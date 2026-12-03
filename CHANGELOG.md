@@ -2,6 +2,11 @@
 
 All notable changes to `handraw-client` are documented in this file.
 
+## v0.6.33 (2026-12-03)
+
+### Fixes
+- **Refresh failed-image IP references & prompt specs on batch resume/retry (#275)**: detects IP reference / appearance description / IP mode changes in `PATCH /api/canvas/batch/{id}/items`, discards zero-completed failed runs cleanly, refreshes failed/canceled images' persisted `jobs.Spec` (`Refs`, `Prompt`, `SiteBody`, model/ratio/resolution) before `Jobs.Retry` on `partial` runs (preserving already-completed slides without re-billing), and syncs canvas config before single-topic retry actions in the batch drawer.
+
 ## v0.6.32 (2026-12-03)
 
 ### Features
