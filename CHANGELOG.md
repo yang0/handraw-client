@@ -2,6 +2,11 @@
 
 All notable changes to `handraw-client` are documented in this file.
 
+## v0.6.34 (2026-12-03)
+
+### Performance
+- **Reduce redundant client background & UI requests (#276)**: adds short-lived in-memory caching for `/api/auth/me` (5m background sync TTL, 60s `?cached=1` UI TTL) and `/api/economy` (30s `?cached=1` UI TTL) with mutation-aware cache invalidation, removes duplicate `/api/auth/me` calls inside `RunSync`, adds adaptive background sync backoff (30m ±20% jitter while active, 2h when idle > 15m), and scopes topbar refreshes so high-frequency `job`/`run` SSE progress events no longer storm `/api/account` or `/api/account/balance`.
+
 ## v0.6.33 (2026-12-03)
 
 ### Fixes
