@@ -3,6 +3,7 @@ import { economySyncHint, formatQuotaSummary, formatYuanMicros, parseEconomy } f
 import { openPrivacyConsentDialog } from "../consent.js";
 import { createTextModelPicker } from "../skills-ui.js";
 import { openClipperSetupModal } from "./inspirations.js";
+import { openPublisherSetupModal } from "./publish-modal.js";
 
 const VALID_SETTINGS_TABS = new Set([
   "settings-account",
@@ -1405,6 +1406,85 @@ export async function renderSettings(root, ctx, params = {}) {
     )
   );
 
+  const pubStatusPill = el("span", { class: "badge", style: { fontSize: "11px" } }, "检测中…");
+  const pubTokenDisplay = el("code", { class: "mono muted", style: { fontSize: "12px", wordBreak: "break-all" } }, "自动读取中…");
+  let pubMeta = { publishToken: "", publisherExtensionDir: "extensions/handraw-publisher", publishEndpoint: curClipEndpoint };
+
+  const refreshPublisherCard = async () => {
+    try {
+      const r = await api("GET", "/api/publisher/status");
+      if (r) {
+        pubMeta = { ...pubMeta, ...r };
+        pubTokenDisplay.textContent = r.publishToken || "尚未生成";
+        pubStatusPill.textContent = r.connected ? `🟢 已连接${r.extensionVersion ? ` v${r.extensionVersion}` : ""}` : "未连接";
+        pubStatusPill.className = "badge " + (r.connected ? "badge-ok" : "");
+      }
+    } catch {
+      pubStatusPill.textContent = "未连接";
+    }
+  };
+  refreshPublisherCard();
+
+  const publisherCard = el("div", { class: "card col", style: { gap: "8px", marginTop: "6px", background: "var(--paper)" } },
+    el("div", { class: "row", style: { justifyContent: "space-between", flexWrap: "wrap", gap: "8px" } },
+      el("div", { class: "col", style: { gap: "2px" } },
+        el("div", { class: "row", style: { gap: "8px", alignItems: "center" } },
+          el("strong", null, "🚀 Chrome / Edge 多平台发布助手扩展（已内置免填 Token）"),
+          pubStatusPill
+        ),
+        el("span", { class: "muted" }, "将文章与套图一键存入微信公众号、小红书、X（推文与长文）草稿箱；手绘风社区直接走客户端官方 API，无需插件")
+      ),
+      el("div", { class: "row", style: { gap: "6px" } },
+        el("button", {
+          type: "button",
+          class: "btn btn-sm btn-primary",
+          onClick: async () => {
+            try {
+              const r = await api("POST", "/api/settings/publisher/prepare", { openFolder: true });
+              if (r?.publisherExtensionDir) await copyText(r.publisherExtensionDir);
+              toast(r?.opened
+                ? "已打开扩展目录并复制路径：拖进 chrome://extensions 即可自动配对"
+                : "扩展已释放并自动配对，已复制目录路径");
+              refreshPublisherCard();
+            } catch (e) { toast(e?.message || "准备扩展失败"); }
+          },
+        }, "📂 一键打开扩展目录"),
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          onClick: () => openPublisherSetupModal(pubMeta),
+        }, "安装指引")
+      )
+    ),
+    el("div", { class: "row", style: { justifyContent: "space-between", flexWrap: "wrap", gap: "8px" } },
+      el("div", { class: "col", style: { gap: "2px", minWidth: 0, flex: "1" } },
+        el("span", { class: "muted", style: { fontSize: "11.5px" } }, `桥接地址：${curClipEndpoint}（已自动预填）`),
+        pubTokenDisplay
+      ),
+      el("div", { class: "row", style: { gap: "6px" } },
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          onClick: async () => toast((await copyText(pubMeta.publishToken)) ? "已复制配对 Token" : "复制失败"),
+        }, "复制 Token"),
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          onClick: async () => {
+            try {
+              const r = await api("POST", "/api/settings/publish-token/rotate", {});
+              if (r?.publishToken) {
+                pubMeta.publishToken = r.publishToken;
+                pubTokenDisplay.textContent = r.publishToken;
+                toast("已重置发布助手配对 Token 并自动同步到扩展配置");
+              }
+            } catch (e) { toast(e?.message || "重置失败"); }
+          },
+        }, "重置")
+      )
+    )
+  );
+
   const prefSection = el("section", {
     id: "settings-preferences",
     class: "card settings-section",
@@ -1419,7 +1499,8 @@ export async function renderSettings(root, ctx, params = {}) {
       )
     ),
     prefForm,
-    clipperCard
+    clipperCard,
+    publisherCard
   );
 
   // 4. Version, Built-in Handraw Skill & Incremental Resource Updates

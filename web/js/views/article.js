@@ -8,6 +8,7 @@ import { closeArticleContextMenu, createArticleLinksController, openArticleConte
 import { createArticleLiveEditor } from "./article-live.js";
 import { createArticleObsidianController } from "./article-obsidian.js";
 import { createArticleTypesetController } from "./article-typeset.js";
+import { openPublishModal } from "./publish-modal.js";
 import {
   getFileExt,
   inferVaultFileKind,
@@ -2558,6 +2559,7 @@ export async function renderArticle(root, ctx, params = {}) {
   document.addEventListener("click", onPlanDocClick);
   const sampleBtn = el("button", { type: "button", class: "btn btn-sm", onClick: () => runGenerate(true, false) }, "封面样张");
   const batchBtn = el("button", { type: "button", class: "btn btn-sm", onClick: () => runGenerate(false, false) }, "生成配图");
+  const publishBtn = el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: openArticlePublishModal }, "🚀 发布");
   const exportBtn = el("button", { type: "button", class: "btn btn-sm", onClick: openExportModal }, "导出");
 
   const bottombar = el("footer", { class: "ic-wechat-bottombar" },
@@ -2573,6 +2575,7 @@ export async function renderArticle(root, ctx, params = {}) {
       planWrap,
       sampleBtn,
       batchBtn,
+      publishBtn,
       exportBtn
     )
   );
@@ -4589,6 +4592,64 @@ export async function renderArticle(root, ctx, params = {}) {
         },
       }, "完成"),
     ]);
+  }
+
+  async function openArticlePublishModal() {
+    if (!state.content.trim() && !state.title.trim()) {
+      toast("请先输入或打开一篇文章");
+      return;
+    }
+    // Collect generated cover & inline slot images, plus any local markdown image links.
+    const media = [];
+    const seenPaths = new Set();
+    let mdWithSlots = state.content || "";
+    const doneSlots = (state.slots || []).filter((sl) => Boolean(sl.imagePath));
+    doneSlots.forEach((sl) => {
+      if (seenPaths.has(sl.imagePath)) return;
+      seenPaths.add(sl.imagePath);
+      const idx = media.length;
+      const placeholder = `local://${idx}`;
+      media.push({
+        path: sl.imagePath,
+        role: sl.role === "cover" ? "cover" : "inline",
+        filename: String(sl.imagePath).split(/[\\/]/).pop() || `slot_${idx}.png`,
+        placeholder,
+      });
+      if (sl.role !== "cover" && sl.anchor && mdWithSlots.includes(sl.anchor)) {
+        const pos = mdWithSlots.indexOf(sl.anchor) + sl.anchor.length;
+        const nextNl = mdWithSlots.indexOf("\n", pos);
+        const insertAt = nextNl >= 0 ? nextNl : mdWithSlots.length;
+        mdWithSlots = mdWithSlots.slice(0, insertAt) + `\n\n![${sl.title || "配图"}](${placeholder})\n` + mdWithSlots.slice(insertAt);
+      }
+    });
+    // Also detect already-embedded local markdown images (![alt](path)) so written-back MD files publish cleanly.
+    mdWithSlots = mdWithSlots.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (full, alt, rawTarget) => {
+      const target = String(rawTarget || "").trim();
+      if (!target || target.startsWith("local://") || /^https?:\/\//i.test(target) || target.startsWith("data:")) {
+        return full;
+      }
+      const cleanPath = target.replace(/^<|>$/g, "");
+      let idx = media.findIndex((m) => m.path === cleanPath);
+      if (idx < 0) {
+        idx = media.length;
+        media.push({
+          path: cleanPath,
+          role: idx === 0 ? "cover" : "inline",
+          filename: cleanPath.split(/[\\/]/).pop() || `img_${idx}.png`,
+          placeholder: `local://${idx}`,
+        });
+      }
+      return `![${alt}](local://${idx})`;
+    });
+
+    await openPublishModal({
+      source: "article",
+      title: state.title || "未命名文章",
+      markdown: mdWithSlots,
+      plainText: state.content || "",
+      media,
+      defaultTargets: ["handraw_web"],
+    });
   }
 
   function openExportModal() {

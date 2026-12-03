@@ -1,0 +1,255 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
+
+	"github.com/yang0/handraw-client/internal/secrets"
+	"github.com/yang0/handraw-client/internal/settings"
+)
+
+func TestPublisherPrepareAndTokenRotate(t *testing.T) {
+	srv, _ := setupTestServer(t, "")
+	h := srv.Handler()
+
+	rr := doReq(t, h, srv.Token, http.MethodPost, "/api/settings/publisher/prepare", map[string]any{"openFolder": false})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("prepare failed: %d %s", rr.Code, rr.Body.String())
+	}
+	var res struct {
+		OK                       bool   `json:"ok"`
+		PublisherExtensionDir    string `json:"publisherExtensionDir"`
+		PublisherExtensionExists bool   `json:"publisherExtensionExists"`
+		PublishToken             string `json:"publishToken"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &res); err != nil {
+		t.Fatal(err)
+	}
+	if !res.OK || !res.PublisherExtensionExists || !strings.HasPrefix(res.PublishToken, "hwp_") {
+		t.Fatalf("unexpected prepare response: %+v", res)
+	}
+	for _, rel := range []string{
+		"manifest.json",
+		"defaults.json",
+		"background/service-worker.js",
+		"background/adapters/weixin.js",
+		"background/adapters/xiaohongshu.js",
+		"background/adapters/x-article.js",
+		"background/adapters/x-post.js",
+		"content/xhs-composer.js",
+		"content/x-composer.js",
+	} {
+		if _, err := os.Stat(filepath.Join(res.PublisherExtensionDir, filepath.FromSlash(rel))); err != nil {
+			t.Fatalf("missing materialized extension file %s: %v", rel, err)
+		}
+	}
+
+	// Rotate token and verify defaults.json updates.
+	rrRot := doReq(t, h, srv.Token, http.MethodPost, "/api/settings/publish-token/rotate", map[string]any{})
+	if rrRot.Code != http.StatusOK {
+		t.Fatalf("rotate failed: %d %s", rrRot.Code, rrRot.Body.String())
+	}
+	var rotRes struct {
+		PublishToken string `json:"publishToken"`
+	}
+	_ = json.Unmarshal(rrRot.Body.Bytes(), &rotRes)
+	if rotRes.PublishToken == "" || rotRes.PublishToken == res.PublishToken {
+		t.Fatalf("expected new rotated token, got %q", rotRes.PublishToken)
+	}
+	rawDef, err := os.ReadFile(filepath.Join(res.PublisherExtensionDir, "defaults.json"))
+	if err != nil || !strings.Contains(string(rawDef), rotRes.PublishToken) {
+		t.Fatalf("defaults.json did not sync rotated token: err=%v body=%s", err, string(rawDef))
+	}
+}
+
+func TestPublisherWebSocketBridgeAndScopedMedia(t *testing.T) {
+	srv, _ := setupTestServer(t, "")
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	pubToken := settings.EnsurePublishToken()
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/api/publisher/ws"
+
+	// 1. Unauthorized WebSocket attempt must be rejected with 403.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_, badResp, err := websocket.Dial(ctx, wsURL+"?token=wrong", &websocket.DialOptions{
+		HTTPHeader: http.Header{"Origin": []string{"chrome-extension://testpubext"}},
+	})
+	if err == nil || badResp == nil || badResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for bad token, got err=%v resp=%v", err, badResp)
+	}
+
+	// 2. Paired Chrome extension connects over WebSocket.
+	conn, _, err := websocket.Dial(ctx, wsURL+"?token="+pubToken, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Origin": []string{"chrome-extension://testpubext"}},
+	})
+	if err != nil {
+		t.Fatalf("dial paired ws failed: %v", err)
+	}
+	defer conn.Close(websocket.StatusNormalClosure, "done")
+
+	if err := wsjson.Write(ctx, conn, map[string]any{"type": "hello", "version": "1.0.0"}); err != nil {
+		t.Fatal(err)
+	}
+	var welcome map[string]any
+	if err := wsjson.Read(ctx, conn, &welcome); err != nil || welcome["type"] != "welcome" {
+		t.Fatalf("expected welcome message, got err=%v msg=%#v", err, welcome)
+	}
+
+	// Verify /api/publisher/status reports connected=true.
+	rrSt := doReq(t, srv.Handler(), srv.Token, http.MethodGet, "/api/publisher/status", nil)
+	if !strings.Contains(rrSt.Body.String(), `"connected":true`) {
+		t.Fatalf("expected connected=true, got %s", rrSt.Body.String())
+	}
+
+	// Prepare a local PNG file inside WorksDir.
+	imgPath := filepath.Join(settings.Get().WorksDir, "cover_test.png")
+	_ = os.MkdirAll(filepath.Dir(imgPath), 0o755)
+	pngBytes := []byte("\x89PNG\r\n\x1a\nfake-png-content")
+	if err := os.WriteFile(imgPath, pngBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Create publish job targeting weixin; read dispatched WS frame.
+	rrJob := doReq(t, srv.Handler(), srv.Token, http.MethodPost, "/api/publisher/jobs", map[string]any{
+		"source":   "article",
+		"title":    "测试文章",
+		"markdown": "# 测试文章\n\n![封面](local://0)",
+		"targets":  []string{"weixin"},
+		"media":    []map[string]any{{"path": imgPath, "role": "cover", "placeholder": "local://0"}},
+	})
+	if rrJob.Code != http.StatusOK {
+		t.Fatalf("create job failed: %d %s", rrJob.Code, rrJob.Body.String())
+	}
+	var jobMsg map[string]any
+	if err := wsjson.Read(ctx, conn, &jobMsg); err != nil {
+		t.Fatalf("read publish_job failed: %v", err)
+	}
+	if jobMsg["type"] != "publish_job" || jobMsg["mode"] != "draft" {
+		t.Fatalf("unexpected ws job msg: %#v", jobMsg)
+	}
+	jobID, _ := jobMsg["jobId"].(string)
+	if jobID == "" {
+		t.Fatalf("missing jobId in ws msg: %#v", jobMsg)
+	}
+
+	// 4. Extension fetches scoped job media with X-Handraw-Publish-Token.
+	mediaReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/publisher/jobs/"+jobID+"/media/0", nil)
+	mediaReq.Header.Set("Origin", "chrome-extension://testpubext")
+	mediaReq.Header.Set("X-Handraw-Publish-Token", pubToken)
+	mResp, err := http.DefaultClient.Do(mediaReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mResp.Body.Close()
+	if mResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for scoped media, got %d", mResp.StatusCode)
+	}
+
+	// Extension reports draft completion over WS.
+	draftURL := "https://mp.weixin.qq.com/cgi-bin/appmsg?appmsgid=999"
+	if err := wsjson.Write(ctx, conn, map[string]any{
+		"type":      "job_progress",
+		"jobId":     jobID,
+		"platform":  "weixin",
+		"status":    "done",
+		"progress":  100,
+		"draftUrl":  draftURL,
+		"draftOnly": true,
+		"message":   "已保存到微信公众号草稿箱",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Poll GET /api/publisher/jobs/{id} until reflected.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		rrGet := doReq(t, srv.Handler(), srv.Token, http.MethodGet, "/api/publisher/jobs/"+jobID, nil)
+		if strings.Contains(rrGet.Body.String(), draftURL) && strings.Contains(rrGet.Body.String(), `"status":"done"`) {
+			return
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for job_progress update on %s", jobID)
+}
+
+func TestPublisherDirectHandrawWebAPI(t *testing.T) {
+	var uploadedCat string
+	var topicPayload map[string]any
+	mockSite := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/studio/uploads":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			uploadedCat, _ = body["category"].(string)
+			_, _ = w.Write([]byte(`{"ok":true,"url":"https://handraw-style.com/uploads/forum_01.png"}`))
+		case "/api/forum/topics":
+			_ = json.NewDecoder(r.Body).Decode(&topicPayload)
+			_, _ = w.Write([]byte(`{"ok":true,"topicId":"top_888"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer mockSite.Close()
+
+	srv, _ := setupTestServer(t, mockSite.URL)
+	_ = secrets.Set(secrets.SiteToken, "hwt_direct_publish_test")
+
+	imgPath := filepath.Join(settings.Get().WorksDir, "direct_cover.png")
+	_ = os.MkdirAll(filepath.Dir(imgPath), 0o755)
+	if err := os.WriteFile(imgPath, []byte("\x89PNG\r\n\x1a\ndirect"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// No browser extension connected at all -> handraw_web must succeed directly via Go API!
+	rr := doReq(t, srv.Handler(), srv.Token, http.MethodPost, "/api/publisher/jobs", map[string]any{
+		"source":   "article",
+		"title":    "直接发到手绘风社区",
+		"markdown": "# 直接发到手绘风社区\n\n正文内容。\n\n![封面](local://0)",
+		"targets":  []string{"handraw_web"},
+		"media":    []map[string]any{{"path": imgPath, "role": "cover", "placeholder": "local://0"}},
+		"overrides": map[string]any{
+			"handraw_web": map[string]any{"category": "guides", "price": 0},
+		},
+	})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("direct handraw_web job failed: %d %s", rr.Code, rr.Body.String())
+	}
+	var createRes struct {
+		Job struct {
+			JobID string `json:"jobId"`
+		} `json:"job"`
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &createRes)
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		rrGet := doReq(t, srv.Handler(), srv.Token, http.MethodGet, "/api/publisher/jobs/"+createRes.Job.JobID, nil)
+		if strings.Contains(rrGet.Body.String(), `"status":"done"`) {
+			if uploadedCat != "forum" {
+				t.Fatalf("expected upload category=forum, got %q", uploadedCat)
+			}
+			bodyStr, _ := topicPayload["body"].(string)
+			if !strings.Contains(bodyStr, "https://handraw-style.com/uploads/forum_01.png") {
+				t.Fatalf("expected rewritten hosted image URL in topic body, got %q", bodyStr)
+			}
+			if !strings.Contains(rrGet.Body.String(), "/topic/top_888") {
+				t.Fatalf("expected live topic URL in job result, got %s", rrGet.Body.String())
+			}
+			return
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for direct handraw_web publish job %s", createRes.Job.JobID)
+}

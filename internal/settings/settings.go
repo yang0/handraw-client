@@ -202,6 +202,8 @@ type Settings struct {
 	AutoShareOnboarded bool `json:"autoShareOnboarded,omitempty"`
 	// ClipToken authenticates the local Chrome Inspiration Clipper extension (#73).
 	ClipToken string `json:"clipToken,omitempty"`
+	// PublishToken authenticates the local Chrome Multi-Platform Publisher extension (#279).
+	PublishToken string `json:"publishToken,omitempty"`
 	// TelemetryDisabled opts out of anonymous desktop usage telemetry (#174).
 	// Default is true (opt-in only after explicit first-run consent, #191).
 	TelemetryDisabled bool `json:"telemetryDisabled"`
@@ -385,6 +387,41 @@ func RotateClipToken() (string, error) {
 	tok := newClipToken()
 	_, err := Update(func(s *Settings) error {
 		s.ClipToken = tok
+		return nil
+	})
+	return tok, err
+}
+
+func newPublishToken() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	return "hwp_" + hex.EncodeToString(b)
+}
+
+// EnsurePublishToken returns the persisted Chrome publisher pairing token,
+// creating one on first use (#279).
+func EnsurePublishToken() string {
+	st := Get()
+	if tok := strings.TrimSpace(st.PublishToken); tok != "" {
+		return tok
+	}
+	tok := newPublishToken()
+	_, _ = Update(func(s *Settings) error {
+		if strings.TrimSpace(s.PublishToken) == "" {
+			s.PublishToken = tok
+		} else {
+			tok = strings.TrimSpace(s.PublishToken)
+		}
+		return nil
+	})
+	return tok
+}
+
+// RotatePublishToken replaces the pairing token for the Chrome publisher extension.
+func RotatePublishToken() (string, error) {
+	tok := newPublishToken()
+	_, err := Update(func(s *Settings) error {
+		s.PublishToken = tok
 		return nil
 	})
 	return tok, err

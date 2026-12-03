@@ -1,5 +1,6 @@
 import { api, clear, closeModal, copyText, el, localImg, packImg, showModal, toast } from "../api.js";
 import { openMediaLightbox, revealWorkPath } from "../lightbox.js";
+import { openPublishModal } from "./publish-modal.js";
 import { preflightGeneratePermissions } from "../economy.js";
 import { openSharedSkillPickerModal } from "../skills-ui.js";
 import { buildGroupedModelSelect } from "./create.js";
@@ -2089,6 +2090,31 @@ export function createXhsBatchController({
           class: "btn btn-sm btn-primary",
           onClick: () => ctx.go("works", { tab: "posts", openPost: postObj.id }),
         }, "📱 预览/编辑笔记") : null,
+        doneImgs.length > 0 ? el("button", {
+          type: "button",
+          class: "btn btn-sm btn-primary",
+          title: "推送本篇套图与文案到小红书/X草稿箱或手绘风社区",
+          onClick: () => {
+            const media = doneImgs.map((im, i) => ({
+              path: im.path,
+              role: i === 0 ? "cover" : "slide",
+              filename: String(im.path || "").split(/[\\/]/).pop() || `slide_${i + 1}.png`,
+              placeholder: `local://${i}`,
+            }));
+            const pTitle = String(postObj?.title || selectedItem.copyTitle || selectedItem.topic || "").trim();
+            const pBody = String(postObj?.body || selectedItem.copyBody || "").trim();
+            const pTags = Array.isArray(postObj?.tags) ? postObj.tags : (Array.isArray(selectedItem.copyTags) ? selectedItem.copyTags : []);
+            openPublishModal({
+              source: "canvas_xhs",
+              title: pTitle,
+              plainText: pBody,
+              markdown: pBody,
+              tags: pTags,
+              media,
+              defaultTargets: ["xiaohongshu"],
+            });
+          },
+        }, "🚀 发布到平台") : null,
         (selectedItem.runId && doneImgs.length > 0) ? el("button", {
           type: "button",
           class: "btn btn-sm",

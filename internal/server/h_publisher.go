@@ -1,0 +1,957 @@
+package server
+
+import (
+	"context"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"html"
+	"mime"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
+	"github.com/google/uuid"
+
+	"github.com/yang0/handraw-client/extensions"
+	"github.com/yang0/handraw-client/internal/appdir"
+	"github.com/yang0/handraw-client/internal/settings"
+)
+
+// PublishBroker manages the loopback WebSocket connection to the second Chrome/Edge
+// extension ("handraw-publisher") and coordinates multi-platform draft publishing
+// (WeChat MP, Xiaohongshu, X Post / X Articles) alongside direct handraw-style.com
+// API publishing (#279).
+type PublishBroker struct {
+	srv *Server
+
+	mu               sync.Mutex
+	conn             *websocket.Conn
+	connID           string
+	extVersion       string
+	connectedAt      time.Time
+	lastSeenAt       time.Time
+	platformAuth     map[string]PublishPlatformAuth
+	pendingAuth      map[string]chan map[string]PublishPlatformAuth
+	jobs             map[string]*PublishJobState
+	jobOrder         []string
+	writeMu          sync.Mutex
+}
+
+type PublishPlatformAuth struct {
+	Platform        string `json:"platform"`
+	IsAuthenticated bool   `json:"isAuthenticated"`
+	Username        string `json:"username,omitempty"`
+	Avatar          string `json:"avatar,omitempty"`
+	LoginURL        string `json:"loginUrl,omitempty"`
+	Error           string `json:"error,omitempty"`
+	CheckedAt       string `json:"checkedAt,omitempty"`
+}
+
+type PublishMediaSpec struct {
+	Idx         int    `json:"idx"`
+	Filename    string `json:"filename"`
+	Mime        string `json:"mime"`
+	Role        string `json:"role,omitempty"`        // cover | inline | slide
+	Placeholder string `json:"placeholder,omitempty"` // local://0
+	AbsPath     string `json:"-"`                     // never leaked to extension JSON
+	Size        int64  `json:"size,omitempty"`
+}
+
+type PublishTargetResult struct {
+	Platform  string `json:"platform"`
+	Status    string `json:"status"` // pending | running | done | error
+	Message   string `json:"message,omitempty"`
+	Progress  int    `json:"progress,omitempty"` // 0..100
+	DraftURL  string `json:"draftUrl,omitempty"`
+	PostURL   string `json:"postUrl,omitempty"`
+	DraftOnly bool   `json:"draftOnly,omitempty"`
+	Error     string `json:"error,omitempty"`
+	UpdatedAt string `json:"updatedAt,omitempty"`
+}
+
+type PublishJobState struct {
+	JobID     string                          `json:"jobId"`
+	Source    string                          `json:"source"` // article | canvas_xhs
+	Title     string                          `json:"title"`
+	Targets   []string                        `json:"targets"`
+	Status    string                          `json:"status"` // running | done | partial | error
+	Results   map[string]*PublishTargetResult `json:"results"`
+	CreatedAt string                          `json:"createdAt"`
+	UpdatedAt string                          `json:"updatedAt"`
+	mediaMap  map[int]PublishMediaSpec
+}
+
+type publishJobRequest struct {
+	Source     string `json:"source"`
+	Title      string `json:"title"`
+	Summary    string `json:"summary"`
+	Markdown   string `json:"markdown"`
+	WechatHTML string `json:"wechatHtml"`
+	PlainText  string `json:"plainText"`
+	Tags       []string `json:"tags"`
+	Targets    []string `json:"targets"` // weixin | xiaohongshu | x_article | x_post | handraw_web
+	Media      []struct {
+		Path        string `json:"path"`
+		Role        string `json:"role"`
+		Filename    string `json:"filename"`
+		Placeholder string `json:"placeholder"`
+	} `json:"media"`
+	Overrides map[string]map[string]any `json:"overrides"`
+}
+
+func newPublishBroker(s *Server) *PublishBroker {
+	return &PublishBroker{
+		srv:          s,
+		platformAuth: map[string]PublishPlatformAuth{},
+		pendingAuth:  map[string]chan map[string]PublishPlatformAuth{},
+		jobs:         map[string]*PublishJobState{},
+	}
+}
+
+func isPublisherBridgePath(path string) bool {
+	if path == "/api/publisher/ws" || path == "/api/publisher/ping" {
+		return true
+	}
+	if strings.HasPrefix(path, "/api/publisher/jobs/") && strings.Contains(path, "/media/") {
+		return true
+	}
+	return false
+}
+
+func (s *Server) authorizedPublisher(r *http.Request) bool {
+	if s.authorized(r) {
+		return true
+	}
+	want := settings.EnsurePublishToken()
+	if want == "" {
+		return false
+	}
+	got := strings.TrimSpace(r.Header.Get("X-Handraw-Publish-Token"))
+	if got == "" {
+		got = strings.TrimSpace(r.URL.Query().Get("token"))
+	}
+	return got != "" && subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1
+}
+
+// EnsurePublisherExtension materializes the embedded handraw-publisher MV3
+// extension into appdir.Root()/extensions/handraw-publisher and writes pre-paired
+// defaults.json (#279).
+func (s *Server) EnsurePublisherExtension() (string, bool) {
+	dst := filepath.Join(appdir.Root(), "extensions", "handraw-publisher")
+	st := settings.Get()
+	defs := extensions.PublisherDefaults{
+		ClientURL:    s.clipBaseURL(),
+		PublishToken: settings.EnsurePublishToken(),
+		SiteBase:     st.SiteBase,
+	}
+	if err := extensions.EnsurePublisher(dst, defs); err == nil {
+		if _, stErr := os.Stat(filepath.Join(dst, "manifest.json")); stErr == nil {
+			return dst, true
+		}
+	}
+	// Fallback to repo tree in dev mode.
+	if wd, err := os.Getwd(); err == nil {
+		cand := filepath.Join(wd, "extensions", "handraw-publisher")
+		if _, stErr := os.Stat(filepath.Join(cand, "manifest.json")); stErr == nil {
+			_ = extensions.WritePublisherDefaults(cand, defs)
+			return cand, true
+		}
+	}
+	return dst, false
+}
+
+func (s *Server) publisherPrepare(w http.ResponseWriter, r *http.Request) (any, error) {
+	var body struct {
+		OpenFolder bool `json:"openFolder"`
+	}
+	_ = decode(r, &body)
+	dir, exists := s.EnsurePublisherExtension()
+	if !exists {
+		return nil, bad("无法释放内置多平台发布助手扩展目录")
+	}
+	opened := false
+	if body.OpenFolder && s.Host != nil {
+		if err := s.Host.OpenPath(dir); err == nil {
+			opened = true
+		}
+	}
+	return map[string]any{
+		"ok":                       true,
+		"publisherExtensionDir":    dir,
+		"publisherExtensionExists": exists,
+		"publishToken":             settings.EnsurePublishToken(),
+		"publishEndpoint":          s.clipBaseURL(),
+		"prePaired":                true,
+		"opened":                   opened,
+	}, nil
+}
+
+func (s *Server) publishTokenRotate(w http.ResponseWriter, r *http.Request) (any, error) {
+	tok, err := settings.RotatePublishToken()
+	if err != nil {
+		return nil, err
+	}
+	dir, exists := s.EnsurePublisherExtension()
+	return map[string]any{
+		"ok":                       true,
+		"publishToken":             tok,
+		"publisherExtensionDir":    dir,
+		"publisherExtensionExists": exists,
+	}, nil
+}
+
+func (s *Server) publisherPing(w http.ResponseWriter, r *http.Request) (any, error) {
+	return map[string]any{
+		"ok":       true,
+		"version":  s.Version,
+		"loggedIn": s.Site != nil && s.Site.LoggedIn(),
+	}, nil
+}
+
+func (b *PublishBroker) sendWS(ctx context.Context, msg any) error {
+	b.mu.Lock()
+	conn := b.conn
+	b.mu.Unlock()
+	if conn == nil {
+		return bad("未检测到「手绘风多平台发布助手」浏览器插件连接，请确认插件已加载或在浏览器点击插件图标唤醒")
+	}
+	b.writeMu.Lock()
+	defer b.writeMu.Unlock()
+	wctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	return wsjson.Write(wctx, conn, msg)
+}
+
+func (b *PublishBroker) statusPayload() map[string]any {
+	b.mu.Lock()
+	connected := b.conn != nil
+	extVersion := b.extVersion
+	connectedAt := ""
+	if !b.connectedAt.IsZero() {
+		connectedAt = b.connectedAt.UTC().Format(time.RFC3339)
+	}
+	authCopy := make(map[string]PublishPlatformAuth, len(b.platformAuth)+1)
+	for k, v := range b.platformAuth {
+		authCopy[k] = v
+	}
+	b.mu.Unlock()
+
+	// Handraw website auth comes straight from the desktop client's own API session (no extension needed).
+	siteLoggedIn := b.srv.Site != nil && b.srv.Site.LoggedIn()
+	siteUser := ""
+	if siteLoggedIn {
+		if me, err := b.srv.cachedSiteMe(context.Background(), 5*time.Minute); err == nil && me != nil {
+			if u, _ := me["username"].(string); u != "" {
+				siteUser = u
+			} else if u, _ := me["displayName"].(string); u != "" {
+				siteUser = u
+			}
+		}
+	}
+	authCopy["handraw_web"] = PublishPlatformAuth{
+		Platform:        "handraw_web",
+		IsAuthenticated: siteLoggedIn,
+		Username:        siteUser,
+		CheckedAt:       time.Now().UTC().Format(time.RFC3339),
+	}
+
+	extDir, extExists := b.srv.EnsurePublisherExtension()
+	return map[string]any{
+		"ok":                       true,
+		"connected":                connected,
+		"extensionVersion":         extVersion,
+		"connectedAt":              connectedAt,
+		"platforms":                authCopy,
+		"publisherExtensionDir":    extDir,
+		"publisherExtensionExists": extExists,
+		"publishToken":             settings.EnsurePublishToken(),
+		"publishEndpoint":          b.srv.clipBaseURL(),
+	}
+}
+
+func (s *Server) publisherStatus(w http.ResponseWriter, r *http.Request) (any, error) {
+	return s.Publisher.statusPayload(), nil
+}
+
+func (s *Server) publisherCheckAuth(w http.ResponseWriter, r *http.Request) (any, error) {
+	b := s.Publisher
+	b.mu.Lock()
+	connected := b.conn != nil
+	b.mu.Unlock()
+	if !connected {
+		return b.statusPayload(), nil
+	}
+	reqID := "auth_" + uuid.NewString()[:8]
+	ch := make(chan map[string]PublishPlatformAuth, 1)
+	b.mu.Lock()
+	b.pendingAuth[reqID] = ch
+	b.mu.Unlock()
+	defer func() {
+		b.mu.Lock()
+		delete(b.pendingAuth, reqID)
+		b.mu.Unlock()
+	}()
+
+	if err := b.sendWS(r.Context(), map[string]any{
+		"type":      "check_auth",
+		"requestId": reqID,
+		"platforms": []string{"weixin", "xiaohongshu", "x"},
+	}); err != nil {
+		return b.statusPayload(), nil
+	}
+
+	select {
+	case res := <-ch:
+		b.mu.Lock()
+		for k, v := range res {
+			b.platformAuth[k] = v
+		}
+		b.mu.Unlock()
+	case <-time.After(12 * time.Second):
+	case <-r.Context().Done():
+	}
+	return b.statusPayload(), nil
+}
+
+func (s *Server) publisherWS(w http.ResponseWriter, r *http.Request) {
+	// Accept WebSocket upgrade from paired Chrome/Edge extension.
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+		InsecureSkipVerify: true, // Host/Origin/Token already enforced by Handler() + authorizedPublisher()
+	})
+	if err != nil {
+		return
+	}
+	conn.SetReadLimit(4 << 20)
+	defer conn.Close(websocket.StatusNormalClosure, "bye")
+
+	b := s.Publisher
+	cid := uuid.NewString()[:8]
+	now := time.Now()
+	b.mu.Lock()
+	if prev := b.conn; prev != nil {
+		_ = prev.Close(websocket.StatusNormalClosure, "replaced")
+	}
+	b.conn = conn
+	b.connID = cid
+	b.connectedAt = now
+	b.lastSeenAt = now
+	b.mu.Unlock()
+
+	s.Emit("publisher", map[string]any{"event": "connected"})
+
+	defer func() {
+		b.mu.Lock()
+		if b.connID == cid {
+			b.conn = nil
+			b.connID = ""
+		}
+		b.mu.Unlock()
+		s.Emit("publisher", map[string]any{"event": "disconnected"})
+	}()
+
+	for {
+		var msg map[string]any
+		if err := wsjson.Read(r.Context(), conn, &msg); err != nil {
+			return
+		}
+		b.mu.Lock()
+		b.lastSeenAt = time.Now()
+		b.mu.Unlock()
+
+		mtype, _ := msg["type"].(string)
+		switch mtype {
+		case "hello":
+			ver, _ := msg["version"].(string)
+			b.mu.Lock()
+			if ver != "" {
+				b.extVersion = ver
+			}
+			b.mu.Unlock()
+			_ = b.sendWS(r.Context(), map[string]any{"type": "welcome", "clientVersion": s.Version})
+			s.Emit("publisher", map[string]any{"event": "connected", "extensionVersion": ver})
+
+		case "ping":
+			_ = b.sendWS(r.Context(), map[string]any{"type": "pong", "ts": time.Now().UnixMilli()})
+
+		case "auth_result":
+			reqID, _ := msg["requestId"].(string)
+			rawPlats, _ := msg["platforms"].(map[string]any)
+			parsed := map[string]PublishPlatformAuth{}
+			for k, v := range rawPlats {
+				if rawBytes, mErr := json.Marshal(v); mErr == nil {
+					var pa PublishPlatformAuth
+					if json.Unmarshal(rawBytes, &pa) == nil {
+						pa.Platform = k
+						if pa.CheckedAt == "" {
+							pa.CheckedAt = time.Now().UTC().Format(time.RFC3339)
+						}
+						parsed[k] = pa
+					}
+				}
+			}
+			b.mu.Lock()
+			for k, v := range parsed {
+				b.platformAuth[k] = v
+			}
+			ch := b.pendingAuth[reqID]
+			b.mu.Unlock()
+			if ch != nil {
+				select {
+				case ch <- parsed:
+				default:
+				}
+			}
+			s.Emit("publisher", map[string]any{"event": "auth_updated", "platforms": parsed})
+
+		case "job_progress":
+			jobID, _ := msg["jobId"].(string)
+			platform, _ := msg["platform"].(string)
+			if jobID == "" || platform == "" {
+				continue
+			}
+			res := &PublishTargetResult{
+				Platform:  platform,
+				Status:    firstStr(strField(msg, "status"), "running"),
+				Message:   strField(msg, "message"),
+				DraftURL:  strField(msg, "draftUrl"),
+				PostURL:   strField(msg, "postUrl"),
+				Error:     strField(msg, "error"),
+				DraftOnly: true,
+				UpdatedAt: time.Now().UTC().Format(time.RFC3339),
+			}
+			if p, ok := msg["progress"].(float64); ok {
+				res.Progress = int(p)
+			}
+			if d, ok := msg["draftOnly"].(bool); ok {
+				res.DraftOnly = d
+			}
+			b.updateJobResult(jobID, platform, res)
+		}
+	}
+}
+
+func strField(m map[string]any, key string) string {
+	v, _ := m[key].(string)
+	return strings.TrimSpace(v)
+}
+
+func (b *PublishBroker) updateJobResult(jobID, platform string, res *PublishTargetResult) {
+	b.mu.Lock()
+	job := b.jobs[jobID]
+	if job == nil {
+		b.mu.Unlock()
+		return
+	}
+	if job.Results == nil {
+		job.Results = map[string]*PublishTargetResult{}
+	}
+	job.Results[platform] = res
+	job.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	job.Status = computeJobAggregateStatus(job.Targets, job.Results)
+	snap := cloneJobState(job)
+	b.mu.Unlock()
+
+	b.srv.Emit("publisher", map[string]any{
+		"event":    "job_progress",
+		"jobId":    jobID,
+		"platform": platform,
+		"result":   res,
+		"job":      snap,
+	})
+}
+
+func computeJobAggregateStatus(targets []string, results map[string]*PublishTargetResult) string {
+	doneCount := 0
+	errCount := 0
+	runningCount := 0
+	for _, t := range targets {
+		r := results[t]
+		if r == nil || r.Status == "pending" || r.Status == "running" {
+			runningCount++
+		} else if r.Status == "done" {
+			doneCount++
+		} else {
+			errCount++
+		}
+	}
+	if runningCount > 0 {
+		return "running"
+	}
+	if errCount == 0 {
+		return "done"
+	}
+	if doneCount > 0 {
+		return "partial"
+	}
+	return "error"
+}
+
+func cloneJobState(j *PublishJobState) *PublishJobState {
+	if j == nil {
+		return nil
+	}
+	cp := *j
+	cp.Targets = append([]string(nil), j.Targets...)
+	cp.Results = make(map[string]*PublishTargetResult, len(j.Results))
+	for k, v := range j.Results {
+		if v != nil {
+			vc := *v
+			cp.Results[k] = &vc
+		}
+	}
+	return &cp
+}
+
+func (s *Server) resolvePublishMediaPath(raw string) (string, error) {
+	p := strings.TrimSpace(raw)
+	if p == "" {
+		return "", bad("图片路径为空")
+	}
+	// Accept local URL forms used by the desktop UI: /files/img?path=... or /files/vault-asset?path=...
+	if strings.HasPrefix(p, "/files/") {
+		if u, err := url.Parse(p); err == nil {
+			qp := strings.TrimSpace(u.Query().Get("path"))
+			if strings.HasPrefix(u.Path, "/files/vault-asset") && qp != "" {
+				if vDir, vErr := s.activeArticleVaultDir(); vErr == nil {
+					if abs, _, rErr := resolveVaultRelPath(vDir, qp, false); rErr == nil {
+						p = abs
+					}
+				}
+			} else if qp != "" {
+				p = qp
+			}
+		}
+	}
+	// Resolve relative path against active article vault or WorksDir.
+	if !filepath.IsAbs(p) {
+		if vDir, err := s.activeArticleVaultDir(); err == nil {
+			cand := filepath.Join(vDir, filepath.FromSlash(p))
+			if st, sErr := os.Stat(cand); sErr == nil && !st.IsDir() {
+				p = cand
+			}
+		}
+	}
+	if !filepath.IsAbs(p) {
+		cand := filepath.Join(settings.Get().WorksDir, filepath.FromSlash(p))
+		if st, sErr := os.Stat(cand); sErr == nil && !st.IsDir() {
+			p = cand
+		}
+	}
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return "", err
+	}
+	info, err := os.Stat(abs)
+	if err != nil || info.IsDir() {
+		return "", notFound("找不到本地图片文件：" + filepath.Base(p))
+	}
+	if info.Size() > 25<<20 {
+		return "", bad("图片超过 25MB 限制：" + filepath.Base(abs))
+	}
+	ext := strings.ToLower(filepath.Ext(abs))
+	switch ext {
+	case ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".avif":
+	default:
+		return "", bad("仅支持常见图片格式（PNG/JPG/WebP/GIF）：" + filepath.Base(abs))
+	}
+	return abs, nil
+}
+
+func (s *Server) publisherCreateJob(w http.ResponseWriter, r *http.Request) (any, error) {
+	var req publishJobRequest
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	if len(req.Targets) == 0 {
+		return nil, bad("请至少选择一个发布平台")
+	}
+	// Deduplicate and validate targets.
+	allowed := map[string]bool{
+		"weixin":      true,
+		"xiaohongshu": true,
+		"x_article":   true,
+		"x_post":      true,
+		"handraw_web": true,
+	}
+	var targets []string
+	var extTargets []string
+	wantHandraw := false
+	seen := map[string]bool{}
+	for _, t := range req.Targets {
+		t = strings.TrimSpace(strings.ToLower(t))
+		if !allowed[t] || seen[t] {
+			continue
+		}
+		seen[t] = true
+		targets = append(targets, t)
+		if t == "handraw_web" {
+			wantHandraw = true
+		} else {
+			extTargets = append(extTargets, t)
+		}
+	}
+	if len(targets) == 0 {
+		return nil, bad("未包含有效的目标平台")
+	}
+	if len(extTargets) > 0 {
+		s.Publisher.mu.Lock()
+		connected := s.Publisher.conn != nil
+		s.Publisher.mu.Unlock()
+		if !connected {
+			return nil, bad("未连接到「手绘风多平台发布助手」浏览器插件，请先在 Chrome/Edge 中加载插件并点击插件图标连接")
+		}
+	}
+
+	mediaSpecs := make([]PublishMediaSpec, 0, len(req.Media))
+	mediaMap := map[int]PublishMediaSpec{}
+	for i, m := range req.Media {
+		abs, err := s.resolvePublishMediaPath(m.Path)
+		if err != nil {
+			return nil, err
+		}
+		info, _ := os.Stat(abs)
+		ext := strings.ToLower(filepath.Ext(abs))
+		mt := mime.TypeByExtension(ext)
+		if mt == "" {
+			mt = "image/png"
+		}
+		fname := strings.TrimSpace(m.Filename)
+		if fname == "" {
+			fname = filepath.Base(abs)
+		}
+		ph := strings.TrimSpace(m.Placeholder)
+		if ph == "" {
+			ph = fmt.Sprintf("local://%d", i)
+		}
+		spec := PublishMediaSpec{
+			Idx:         i,
+			Filename:    fname,
+			Mime:        mt,
+			Role:        strings.TrimSpace(m.Role),
+			Placeholder: ph,
+			AbsPath:     abs,
+			Size:        info.Size(),
+		}
+		mediaSpecs = append(mediaSpecs, spec)
+		mediaMap[i] = spec
+	}
+
+	jobID := "pub_" + time.Now().Format("20060102_150405") + "_" + uuid.NewString()[:6]
+	now := time.Now().UTC().Format(time.RFC3339)
+	results := make(map[string]*PublishTargetResult, len(targets))
+	for _, t := range targets {
+		results[t] = &PublishTargetResult{
+			Platform:  t,
+			Status:    "pending",
+			Message:   "等待开始…",
+			DraftOnly: t != "handraw_web",
+			UpdatedAt: now,
+		}
+	}
+
+	job := &PublishJobState{
+		JobID:     jobID,
+		Source:    firstStr(strings.TrimSpace(req.Source), "article"),
+		Title:     firstStr(strings.TrimSpace(req.Title), "未命名作品"),
+		Targets:   targets,
+		Status:    "running",
+		Results:   results,
+		CreatedAt: now,
+		UpdatedAt: now,
+		mediaMap:  mediaMap,
+	}
+
+	b := s.Publisher
+	b.mu.Lock()
+	b.jobs[jobID] = job
+	b.jobOrder = append([]string{jobID}, b.jobOrder...)
+	if len(b.jobOrder) > 30 {
+		for _, oldID := range b.jobOrder[30:] {
+			delete(b.jobs, oldID)
+		}
+		b.jobOrder = b.jobOrder[:30]
+	}
+	b.mu.Unlock()
+
+	// 1. Direct Go -> API publishing for handraw-style.com (no browser extension needed, #279).
+	if wantHandraw {
+		go s.runDirectHandrawPublish(jobID, req, mediaSpecs)
+	}
+
+	// 2. Dispatch external platform targets to the connected Chrome/Edge extension over WebSocket.
+	if len(extTargets) > 0 {
+		coverIdx := -1
+		for _, m := range mediaSpecs {
+			if m.Role == "cover" {
+				coverIdx = m.Idx
+				break
+			}
+		}
+		if coverIdx < 0 && len(mediaSpecs) > 0 {
+			coverIdx = 0
+		}
+		payload := map[string]any{
+			"type":  "publish_job",
+			"jobId": jobID,
+			"mode":  "draft", // All external platforms save to Draft Box by design (#279).
+			"targets": extTargets,
+			"article": map[string]any{
+				"title":         job.Title,
+				"summary":       strings.TrimSpace(req.Summary),
+				"markdown":      req.Markdown,
+				"wechatHtml":    req.WechatHTML,
+				"plainText":     req.PlainText,
+				"tags":          req.Tags,
+				"coverMediaIdx": coverIdx,
+				"media":         mediaSpecs,
+			},
+			"overrides": req.Overrides,
+		}
+		if err := b.sendWS(r.Context(), payload); err != nil {
+			for _, t := range extTargets {
+				b.updateJobResult(jobID, t, &PublishTargetResult{
+					Platform:  t,
+					Status:    "error",
+					Error:     err.Error(),
+					DraftOnly: true,
+					UpdatedAt: time.Now().UTC().Format(time.RFC3339),
+				})
+			}
+		}
+	}
+
+	b.mu.Lock()
+	snap := cloneJobState(job)
+	b.mu.Unlock()
+	return map[string]any{"ok": true, "job": snap}, nil
+}
+
+func (s *Server) publisherGetJob(w http.ResponseWriter, r *http.Request) (any, error) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	b := s.Publisher
+	b.mu.Lock()
+	job := cloneJobState(b.jobs[id])
+	b.mu.Unlock()
+	if job == nil {
+		return nil, notFound("找不到发布任务：" + id)
+	}
+	return map[string]any{"ok": true, "job": job}, nil
+}
+
+func (s *Server) publisherHistory(w http.ResponseWriter, r *http.Request) (any, error) {
+	b := s.Publisher
+	b.mu.Lock()
+	items := make([]*PublishJobState, 0, len(b.jobOrder))
+	for _, id := range b.jobOrder {
+		if j := b.jobs[id]; j != nil {
+			items = append(items, cloneJobState(j))
+		}
+	}
+	b.mu.Unlock()
+	return map[string]any{"ok": true, "items": items}, nil
+}
+
+func (s *Server) publisherJobMedia(w http.ResponseWriter, r *http.Request) {
+	jobID := strings.TrimSpace(r.PathValue("id"))
+	idxStr := strings.TrimSpace(r.PathValue("idx"))
+	idx, err := strconv.Atoi(idxStr)
+	if err != nil || idx < 0 {
+		http.Error(w, "invalid media index", http.StatusBadRequest)
+		return
+	}
+	b := s.Publisher
+	b.mu.Lock()
+	job := b.jobs[jobID]
+	var spec PublishMediaSpec
+	ok := false
+	if job != nil && job.mediaMap != nil {
+		spec, ok = job.mediaMap[idx]
+	}
+	b.mu.Unlock()
+	if !ok || spec.AbsPath == "" {
+		http.Error(w, "media not found", http.StatusNotFound)
+		return
+	}
+	if spec.Mime != "" {
+		w.Header().Set("Content-Type", spec.Mime)
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	http.ServeFile(w, r, spec.AbsPath)
+}
+
+// runDirectHandrawPublish publishes directly from Go to handraw-style.com via
+// /api/studio/uploads + /api/forum/topics without requiring a browser extension (#279).
+func (s *Server) runDirectHandrawPublish(jobID string, req publishJobRequest, mediaSpecs []PublishMediaSpec) {
+	b := s.Publisher
+	update := func(status, msg string, progress int, postURL, errMsg string) {
+		b.updateJobResult(jobID, "handraw_web", &PublishTargetResult{
+			Platform:  "handraw_web",
+			Status:    status,
+			Message:   msg,
+			Progress:  progress,
+			PostURL:   postURL,
+			DraftOnly: false,
+			Error:     errMsg,
+			UpdatedAt: time.Now().UTC().Format(time.RFC3339),
+		})
+	}
+	if s.Site == nil || !s.Site.LoggedIn() {
+		update("error", "", 0, "", "请先在客户端登录手绘风账号后再直接发布")
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+
+	// 1. Upload local media to handraw-style.com (/api/studio/uploads, category="forum").
+	uploadedURLs := make([]string, len(mediaSpecs))
+	placeholderToURL := map[string]string{}
+	for i, m := range mediaSpecs {
+		update("running", fmt.Sprintf("正在上传图片 %d/%d…", i+1, len(mediaSpecs)), 10+int(float64(i)/float64(max(1, len(mediaSpecs)))*60), "", "")
+		raw, err := os.ReadFile(m.AbsPath)
+		if err != nil {
+			update("error", "", 0, "", "读取本地图片失败："+err.Error())
+			return
+		}
+		dataURL := "data:" + m.Mime + ";base64," + base64.StdEncoding.EncodeToString(raw)
+		var upRes struct {
+			URL  string `json:"url"`
+			Path string `json:"path"`
+		}
+		if err := s.Site.Do(ctx, http.MethodPost, "/api/studio/uploads", map[string]any{
+			"dataUrl":  dataURL,
+			"filename": m.Filename,
+			"category": "forum",
+		}, &upRes); err != nil {
+			update("error", "", 0, "", "上传图片到手绘风失败："+err.Error())
+			return
+		}
+		hosted := firstStr(strings.TrimSpace(upRes.URL), strings.TrimSpace(upRes.Path))
+		if hosted == "" {
+			update("error", "", 0, "", "手绘风图床未返回图片 URL")
+			return
+		}
+		uploadedURLs[i] = hosted
+		if m.Placeholder != "" {
+			placeholderToURL[m.Placeholder] = hosted
+		}
+	}
+
+	update("running", "正在提交帖子到手绘风社区…", 80, "", "")
+
+	// 2. Build clean HTML body with uploaded image URLs.
+	bodyHTML := buildHandrawForumHTML(req.Markdown, req.PlainText, uploadedURLs, placeholderToURL)
+	cat := "guides"
+	price := 0
+	if ov := req.Overrides["handraw_web"]; ov != nil {
+		if c, ok := ov["category"].(string); ok && strings.TrimSpace(c) != "" {
+			cat = strings.TrimSpace(c)
+		}
+		if p, ok := ov["price"].(float64); ok && p >= 0 {
+			price = int(p)
+		}
+	}
+	payload := map[string]any{
+		"title":    firstStr(strings.TrimSpace(req.Title), "手绘风图文分享"),
+		"category": cat,
+		"body":     bodyHTML,
+		"images":   uploadedURLs,
+	}
+	if price > 0 {
+		payload["price"] = price
+	}
+
+	var topicRes struct {
+		TopicID any    `json:"topicId"`
+		ID      any    `json:"id"`
+		URL     string `json:"url"`
+	}
+	if err := s.Site.Do(ctx, http.MethodPost, "/api/forum/topics", payload, &topicRes); err != nil {
+		update("error", "", 0, "", "发布到手绘风社区失败："+err.Error())
+		return
+	}
+	tid := strings.TrimSpace(fmt.Sprintf("%v", topicRes.TopicID))
+	if tid == "" || tid == "<nil>" {
+		tid = strings.TrimSpace(fmt.Sprintf("%v", topicRes.ID))
+	}
+	postURL := strings.TrimSpace(topicRes.URL)
+	if postURL == "" && tid != "" && tid != "<nil>" {
+		base := strings.TrimRight(strings.TrimSpace(settings.Get().SiteBase), "/")
+		if base == "" {
+			base = "https://handraw-style.com"
+		}
+		postURL = base + "/topic/" + tid
+	}
+	update("done", "已发布到手绘风社区", 100, postURL, "")
+}
+
+var mdImgRe = regexp.MustCompile(`!\[([^\]]*)\]\(([^)]+)\)`)
+
+func buildHandrawForumHTML(markdown, plainText string, uploadedURLs []string, placeholderToURL map[string]string) string {
+	src := strings.TrimSpace(markdown)
+	if src == "" {
+		src = strings.TrimSpace(plainText)
+	}
+	// Replace any local://N placeholders or matching filenames with uploaded CDN URLs.
+	keys := make([]string, 0, len(placeholderToURL))
+	for k := range placeholderToURL {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool { return len(keys[i]) > len(keys[j]) })
+	for _, k := range keys {
+		src = strings.ReplaceAll(src, k, placeholderToURL[k])
+	}
+
+	var b strings.Builder
+	usedURL := map[string]bool{}
+	lines := strings.Split(strings.ReplaceAll(src, "\r\n", "\n"), "\n")
+	for _, rawLine := range lines {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		switch {
+		case strings.HasPrefix(line, "### "):
+			b.WriteString("<h3>" + html.EscapeString(strings.TrimSpace(line[4:])) + "</h3>\n")
+		case strings.HasPrefix(line, "## "):
+			b.WriteString("<h2>" + html.EscapeString(strings.TrimSpace(line[3:])) + "</h2>\n")
+		case strings.HasPrefix(line, "# "):
+			// Skip duplicate H1 (topic title already carries H1).
+			continue
+		case strings.HasPrefix(line, "> "):
+			b.WriteString("<blockquote><p>" + html.EscapeString(strings.TrimSpace(line[2:])) + "</p></blockquote>\n")
+		case line == "---" || line == "***":
+			b.WriteString("<hr/>\n")
+		case mdImgRe.MatchString(line):
+			m := mdImgRe.FindStringSubmatch(line)
+			alt, imgSrc := m[1], strings.TrimSpace(m[2])
+			if strings.HasPrefix(imgSrc, "http://") || strings.HasPrefix(imgSrc, "https://") || strings.HasPrefix(imgSrc, "/") {
+				usedURL[imgSrc] = true
+				b.WriteString(fmt.Sprintf(`<p><img src="%s" alt="%s"/></p>`+"\n", html.EscapeString(imgSrc), html.EscapeString(alt)))
+			}
+		default:
+			b.WriteString("<p>" + html.EscapeString(line) + "</p>\n")
+		}
+	}
+	// Append any uploaded images that weren't embedded inline (e.g. Canvas slide series).
+	for _, u := range uploadedURLs {
+		if u != "" && !usedURL[u] {
+			b.WriteString(fmt.Sprintf(`<p><img src="%s" alt=""/></p>`+"\n", html.EscapeString(u)))
+		}
+	}
+	if b.Len() == 0 {
+		return "<p>手绘风图文分享</p>"
+	}
+	return b.String()
+}

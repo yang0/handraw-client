@@ -100,6 +100,7 @@ type Server struct {
 	autoShare      *autoShareManager
 	packImg        *packImageFetcher
 	XHSBatch       *XHSBatchRunner
+	Publisher      *PublishBroker
 	addr           string
 }
 
@@ -130,6 +131,7 @@ func New(version string) *Server {
 		s.Emit("galleries", map[string]any{"updated": true})
 	}
 	s.XHSBatch = newXHSBatchRunner(s)
+	s.Publisher = newPublishBroker(s)
 	s.lastActiveUnix.Store(time.Now().Unix())
 	return s
 }
@@ -400,6 +402,26 @@ func (s *Server) Handler() http.Handler {
 				return
 			}
 			if !s.authorizedClip(r) {
+				http.Error(w, "forbidden", http.StatusForbidden)
+				return
+			}
+			s.mux.ServeHTTP(w, r)
+			return
+		}
+		// Allow paired Chrome extension ("手绘风多平台发布助手") to connect ONLY to
+		// its dedicated loopback WebSocket, ping, and scoped job-media endpoints (#279).
+		if isPublisherBridgePath(r.URL.Path) {
+			if o := r.Header.Get("Origin"); isClipOrigin(o) {
+				w.Header().Set("Access-Control-Allow-Origin", o)
+				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-Handraw-Publish-Token, X-Handraw-Token")
+				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+				w.Header().Set("Vary", "Origin")
+			}
+			if r.Method == http.MethodOptions {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			if !s.authorizedPublisher(r) {
 				http.Error(w, "forbidden", http.StatusForbidden)
 				return
 			}

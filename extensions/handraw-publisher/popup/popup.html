@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>手绘风多平台发布助手</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <header class="hdr">
+    <div class="hdr-title">
+      <img src="../icons/icon-48.png" alt="" class="hdr-ico" />
+      <div>
+        <h1>手绘风多平台发布助手</h1>
+        <p class="sub">公众号 · 小红书 · X 草稿箱一键同步</p>
+      </div>
+    </div>
+    <span id="connBadge" class="badge is-off">未连接</span>
+  </header>
+
+  <section class="card">
+    <div class="row-between">
+      <span class="label">桌面客户端桥接</span>
+      <button id="reconnectBtn" class="btn-link" type="button">重新连接</button>
+    </div>
+    <div id="connHint" class="hint">正在检测 127.0.0.1:18520…</div>
+  </section>
+
+  <section class="card">
+    <div class="row-between">
+      <span class="label">平台登录态（复用浏览器 Cookie）</span>
+      <button id="refreshAuthBtn" class="btn-link" type="button">刷新状态</button>
+    </div>
+    <div id="platformList" class="plat-list"></div>
+  </section>
+
+  <section class="card">
+    <div class="label">最近草稿记录</div>
+    <div id="historyList" class="hist-list">
+      <div class="hint">暂无同步记录，请在手绘风客户端点击「🚀 发布」</div>
+    </div>
+  </section>
+
+  <details class="card cfg">
+    <summary class="label">配对设置（已自动读取 defaults.json）</summary>
+    <div class="cfg-body">
+      <label class="field">
+        <span>客户端地址</span>
+        <input id="clientUrlIn" type="text" placeholder="http://127.0.0.1:18520" />
+      </label>
+      <label class="field">
+        <span>配对 Token（留空保持自动配对）</span>
+        <input id="tokenIn" type="password" placeholder="hwp_..." />
+      </label>
+      <button id="saveCfgBtn" class="btn-primary" type="button">保存并重连</button>
+    </div>
+  </details>
+
+  <script src="popup.js"></script>
+</body>
+</html>

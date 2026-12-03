@@ -15,6 +15,9 @@ import (
 //go:embed all:handraw-clipper
 var ClipperFS embed.FS
 
+//go:embed all:handraw-publisher
+var PublisherFS embed.FS
+
 // ClipperDefaults is written into the extracted extension folder as defaults.json
 // so single-binary installs work immediately after loading in Chrome/Edge without
 // manually copying and pasting the pairing token (#185).
@@ -25,22 +28,28 @@ type ClipperDefaults struct {
 	PairedAt  string `json:"pairedAt,omitempty"`
 }
 
-// EnsureClipper materializes the embedded handraw-clipper Chrome/Edge extension
-// into dstDir (updating any changed extension files) and writes pre-paired
-// defaults.json with mode 0600 (#185).
-func EnsureClipper(dstDir string, defs ClipperDefaults) error {
+// PublisherDefaults is written into the extracted handraw-publisher extension
+// folder as defaults.json so Chrome/Edge auto-pairs with the local desktop client (#279).
+type PublisherDefaults struct {
+	ClientURL    string `json:"clientUrl"`
+	PublishToken string `json:"publishToken"`
+	SiteBase     string `json:"siteBase,omitempty"`
+	PairedAt     string `json:"pairedAt,omitempty"`
+}
+
+func extractEmbeddedExtension(fsys embed.FS, rootName, dstDir string) error {
 	dstDir = strings.TrimSpace(dstDir)
 	if dstDir == "" {
-		return errors.New("empty clipper destination directory")
+		return errors.New("empty extension destination directory")
 	}
 	if err := os.MkdirAll(dstDir, 0o755); err != nil {
 		return err
 	}
-	err := fs.WalkDir(ClipperFS, "handraw-clipper", func(path string, d fs.DirEntry, walkErr error) error {
+	return fs.WalkDir(fsys, rootName, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
-		rel := strings.TrimPrefix(path, "handraw-clipper")
+		rel := strings.TrimPrefix(path, rootName)
 		rel = strings.TrimPrefix(rel, "/")
 		if rel == "" {
 			return nil
@@ -53,7 +62,7 @@ func EnsureClipper(dstDir string, defs ClipperDefaults) error {
 		if d.IsDir() {
 			return os.MkdirAll(dst, 0o755)
 		}
-		data, err := ClipperFS.ReadFile(path)
+		data, err := fsys.ReadFile(path)
 		if err != nil {
 			return err
 		}
@@ -65,10 +74,64 @@ func EnsureClipper(dstDir string, defs ClipperDefaults) error {
 		}
 		return writeAtomic(dst, data, 0o644)
 	})
-	if err != nil {
+}
+
+// EnsureClipper materializes the embedded handraw-clipper Chrome/Edge extension
+// into dstDir (updating any changed extension files) and writes pre-paired
+// defaults.json with mode 0600 (#185).
+func EnsureClipper(dstDir string, defs ClipperDefaults) error {
+	if err := extractEmbeddedExtension(ClipperFS, "handraw-clipper", dstDir); err != nil {
 		return err
 	}
 	return WriteClipperDefaults(dstDir, defs)
+}
+
+// EnsurePublisher materializes the embedded handraw-publisher Chrome/Edge
+// extension into dstDir and writes pre-paired defaults.json with mode 0600 (#279).
+func EnsurePublisher(dstDir string, defs PublisherDefaults) error {
+	if err := extractEmbeddedExtension(PublisherFS, "handraw-publisher", dstDir); err != nil {
+		return err
+	}
+	return WritePublisherDefaults(dstDir, defs)
+}
+
+// WritePublisherDefaults writes or updates defaults.json in dstDir with 0600 permissions.
+func WritePublisherDefaults(dstDir string, defs PublisherDefaults) error {
+	dstDir = strings.TrimSpace(dstDir)
+	if dstDir == "" {
+		return errors.New("empty publisher directory")
+	}
+	if err := os.MkdirAll(dstDir, 0o755); err != nil {
+		return err
+	}
+	defs.ClientURL = strings.TrimRight(strings.TrimSpace(defs.ClientURL), "/")
+	if defs.ClientURL == "" {
+		defs.ClientURL = "http://127.0.0.1:18520"
+	}
+	defs.PublishToken = strings.TrimSpace(defs.PublishToken)
+	defs.SiteBase = strings.TrimRight(strings.TrimSpace(defs.SiteBase), "/")
+	if defs.SiteBase == "" {
+		defs.SiteBase = "https://handraw-style.com"
+	}
+	target := filepath.Join(dstDir, "defaults.json")
+	if raw, err := os.ReadFile(target); err == nil {
+		var prev PublisherDefaults
+		if json.Unmarshal(raw, &prev) == nil &&
+			prev.ClientURL == defs.ClientURL &&
+			prev.PublishToken == defs.PublishToken &&
+			prev.SiteBase == defs.SiteBase &&
+			prev.PairedAt != "" {
+			return nil
+		}
+	}
+	if defs.PairedAt == "" {
+		defs.PairedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	b, err := json.MarshalIndent(defs, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeAtomic(target, append(b, '\n'), 0o600)
 }
 
 // WriteClipperDefaults writes or updates defaults.json in dstDir with 0600 permissions.

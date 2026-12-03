@@ -223,6 +223,18 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/settings/clip-token/rotate", s.h(s.clipTokenRotate))
 	m.HandleFunc("POST /api/settings/clipper/prepare", s.h(s.clipperPrepare))
 
+	// multi-platform browser publisher extension ("手绘风多平台发布助手") + direct site API (#279)
+	m.HandleFunc("POST /api/settings/publisher/prepare", s.h(s.publisherPrepare))
+	m.HandleFunc("POST /api/settings/publish-token/rotate", s.h(s.publishTokenRotate))
+	m.HandleFunc("GET /api/publisher/ping", s.h(s.publisherPing))
+	m.HandleFunc("GET /api/publisher/status", s.h(s.publisherStatus))
+	m.HandleFunc("POST /api/publisher/check-auth", s.h(s.publisherCheckAuth))
+	m.HandleFunc("POST /api/publisher/jobs", s.h(s.publisherCreateJob))
+	m.HandleFunc("GET /api/publisher/jobs/{id}", s.h(s.publisherGetJob))
+	m.HandleFunc("GET /api/publisher/jobs/{id}/media/{idx}", s.publisherJobMedia)
+	m.HandleFunc("GET /api/publisher/history", s.h(s.publisherHistory))
+	m.HandleFunc("GET /api/publisher/ws", s.publisherWS)
+
 	// account + site
 	m.HandleFunc("GET /api/deeplink/pending", s.h(s.pendingDeepLinkGet))
 	m.HandleFunc("GET /api/account", s.h(s.account))

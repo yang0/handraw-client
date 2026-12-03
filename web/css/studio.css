@@ -3251,6 +3251,143 @@ dialog.modal-picker .modal-body {
   color: var(--muted);
   line-height: 1.35;
 }
+
+/* Multi-Platform Publisher Modal (#279) */
+.pub-modal-body {
+  min-width: min(560px, 86vw);
+  max-width: 640px;
+}
+.pub-summary-line {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--line);
+}
+.pub-status-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+}
+.pub-conn-pill {
+  font-size: 12px;
+  font-weight: 600;
+}
+.pub-conn-pill.is-on { color: #2e7d32; }
+.pub-conn-pill.is-off { color: var(--muted); }
+.pub-plat-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 8px;
+}
+.pub-plat-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface);
+  cursor: pointer;
+}
+.pub-plat-card.is-selected {
+  border-color: var(--accent);
+  background: var(--paper);
+}
+.pub-plat-card.is-dim {
+  opacity: 0.72;
+}
+.pub-plat-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+}
+.pub-plat-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.pub-plat-name {
+  font-size: 12.5px;
+  font-weight: 700;
+}
+.pub-plat-badge {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(200, 75, 49, 0.1);
+  color: var(--accent);
+  white-space: nowrap;
+}
+.pub-plat-sub { font-size: 11.5px; }
+.pub-auth-ok { color: #2e7d32; font-weight: 600; }
+.pub-auth-warn { color: #b74227; }
+.btn-link-inline {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: var(--accent);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.btn-link-inline:hover { text-decoration: underline; }
+.pub-tuning-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.pub-tune-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+}
+.pub-tune-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.pub-progress-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+}
+.pub-prog-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+.pub-prog-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.pub-prog-name { font-size: 12px; font-weight: 700; }
+.pub-prog-msg { font-size: 11.5px; color: var(--muted); word-break: break-word; }
+.pub-prog-row.is-error .pub-prog-msg { color: #b74227; }
 .ic-wechat-style-badge {
   display: inline-flex;
   align-items: center;
