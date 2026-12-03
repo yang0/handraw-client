@@ -898,6 +898,19 @@ func (s *Server) runDirectHandrawPublish(jobID string, req publishJobRequest, me
 
 var mdImgRe = regexp.MustCompile(`!\[([^\]]*)\]\(([^)]+)\)`)
 
+func renderHandrawMediaFigure(imgSrc, alt string) string {
+	escSrc := html.EscapeString(imgSrc)
+	escAlt := html.EscapeString(strings.TrimSpace(alt))
+	capHTML := ""
+	if escAlt != "" {
+		capHTML = "<figcaption>" + escAlt + "</figcaption>"
+	}
+	return fmt.Sprintf(
+		`<figure class="hw-intext-media" data-media-url="%s"><div class="hw-intext-media-wrap"><img src="%s" alt="%s"/></div>%s</figure>`+"\n",
+		escSrc, escSrc, escAlt, capHTML,
+	)
+}
+
 func buildHandrawForumHTML(markdown, plainText string, uploadedURLs []string, placeholderToURL map[string]string) string {
 	src := strings.TrimSpace(markdown)
 	if src == "" {
@@ -938,16 +951,17 @@ func buildHandrawForumHTML(markdown, plainText string, uploadedURLs []string, pl
 			alt, imgSrc := m[1], strings.TrimSpace(m[2])
 			if strings.HasPrefix(imgSrc, "http://") || strings.HasPrefix(imgSrc, "https://") || strings.HasPrefix(imgSrc, "/") {
 				usedURL[imgSrc] = true
-				b.WriteString(fmt.Sprintf(`<p><img src="%s" alt="%s"/></p>`+"\n", html.EscapeString(imgSrc), html.EscapeString(alt)))
+				b.WriteString(renderHandrawMediaFigure(imgSrc, alt))
 			}
 		default:
 			b.WriteString("<p>" + html.EscapeString(line) + "</p>\n")
 		}
 	}
-	// Append any uploaded images that weren't embedded inline (e.g. Canvas slide series).
+	// Append any uploaded images that weren't embedded inline (e.g. Note / Canvas slide series)
+	// using native .hw-intext-media figures so Handraw Web renders them cleanly without escaping (#285).
 	for _, u := range uploadedURLs {
 		if u != "" && !usedURL[u] {
-			b.WriteString(fmt.Sprintf(`<p><img src="%s" alt=""/></p>`+"\n", html.EscapeString(u)))
+			b.WriteString(renderHandrawMediaFigure(u, ""))
 		}
 	}
 	if b.Len() == 0 {

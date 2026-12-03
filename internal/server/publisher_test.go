@@ -244,6 +244,9 @@ func TestPublisherDirectHandrawWebAPI(t *testing.T) {
 			if !strings.Contains(bodyStr, "https://handraw-style.com/uploads/forum_01.png") {
 				t.Fatalf("expected rewritten hosted image URL in topic body, got %q", bodyStr)
 			}
+			if !strings.Contains(bodyStr, `class="hw-intext-media"`) {
+				t.Fatalf("expected native hw-intext-media figure in topic body, got %q", bodyStr)
+			}
 			if !strings.Contains(rrGet.Body.String(), "/topic/top_888") {
 				t.Fatalf("expected live topic URL in job result, got %s", rrGet.Body.String())
 			}
