@@ -2,6 +2,17 @@
 
 All notable changes to `handraw-client` are documented in this file.
 
+## v0.6.35 (2026-12-03)
+
+### Features
+- **Multi-platform Draft Publisher & Embedded Browser Extension (#279, #283, #284, #285)**: adds the built-in `handraw-publisher` Chrome/Edge MV3 extension (`extensions/handraw-publisher/`), local WebSocket broker (`/api/publisher/*`), 1-click direct Handraw Community publishing via native `.hw-intext-media` HTML (no extension required), draft-only sync for WeChat Official Account / X Articles / X Posts (Article view) and Xiaohongshu / X Posts (Notes & Canvas Batch views), an interactive 3-step live-reactive extension install guide inside the publish modal, and clean 1-click publish without redundant copy editing boxes.
+- **Redesigned Article Image Insertion & Editorial Cover Banner (#280, #281, #282)**: adds `POST /api/article/vault/import-image` to copy picked/local/pasted/dropped images into Obsidian-compatible `./assets/<slug>/` and insert standard Markdown `![alt](assets/<slug>/<file>.ext)` directly at the editor cursor with `Ctrl+Z` undo, `Ctrl+V` paste, drag-and-drop, inline hover actions (`大图 / 换图 / 说明 / 删除`), AI slot `📝 嵌入正文`, double-click quick insert + toolbar `📁 本地图片` in the reference picker, editorial Cover Banner styling, and SQLite `article_meta` auto-persistence (`PUT /api/article/vault/meta`) so covers survive restarts.
+- **Article AI Illustration Scope Selector & Chinese Cover Prompts (#278)**: adds 3-mode `✨ AI 规划配图 ▾` (`封面 + 插图` / `仅配封面` / `仅配插图`) and enforces Chinese cover titles and Simplified Chinese visible text in cover planning prompts.
+
+### Fixes
+- **Vault Tree Large Media Folder Truncation (#277)**: splits note (`.md`/`.canvas`, cap 20,000) and asset (cap 20,000) scan budgets with `vaultMaxDepth=12` so media-heavy vaults never truncate Markdown files in subdirectories.
+- **Respect `AutoSyncResources` after Device Login**: prevents background resource sync goroutines from racing with Windows temp directory cleanup in CI release builds.
+
 ## v0.6.34 (2026-12-03)
 
 ### Performance

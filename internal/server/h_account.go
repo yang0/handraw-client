@@ -15,6 +15,7 @@ import (
 	"github.com/yang0/handraw-client/internal/jobs"
 	"github.com/yang0/handraw-client/internal/profile"
 	"github.com/yang0/handraw-client/internal/secrets"
+	"github.com/yang0/handraw-client/internal/settings"
 	"github.com/yang0/handraw-client/internal/site"
 	"github.com/yang0/handraw-client/internal/store"
 )
@@ -491,10 +492,12 @@ func (s *Server) tryExchangeDevice(ctx context.Context, deviceCode string) (bool
 	if okSnap != nil {
 		s.Emit("account", okSnap)
 	}
-	go func() {
-		_, _ = s.syncResourcesInternal(context.Background())
-		s.ScanEnabledAutoShareCategories()
-	}()
+	if settings.Get().AutoSyncResources {
+		go func() {
+			_, _ = s.syncResourcesInternal(context.Background())
+			s.ScanEnabledAutoShareCategories()
+		}()
+	}
 	return true, 0
 }
 
