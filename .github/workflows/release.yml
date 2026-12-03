@@ -68,6 +68,37 @@ jobs:
           $exe = "handraw-windows-${{ matrix.arch }}.exe"
           $zip = "handraw-windows-${{ matrix.arch }}.zip"
           go build -trimpath -ldflags "-H windowsgui -X main.Version=$ver -X github.com/yang0/handraw-client/internal/updater.PublicKey=$env:PUB" -o $exe ./cmd/handraw
+      - name: Sign Windows binary (optional Authenticode)
+        shell: pwsh
+        env:
+          PFX_B64: ${{ secrets.WINDOWS_SIGN_PFX_BASE64 }}
+          PFX_PASS: ${{ secrets.WINDOWS_SIGN_PFX_PASSWORD }}
+          TIMESTAMP_URL: ${{ vars.WINDOWS_SIGN_TIMESTAMP_URL || 'http://timestamp.digicert.com' }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:PFX_B64) -or [string]::IsNullOrWhiteSpace($env:PFX_PASS)) {
+            Write-Host "Skipping Windows Authenticode signing (WINDOWS_SIGN_PFX_BASE64 / WINDOWS_SIGN_PFX_PASSWORD not configured)."
+            exit 0
+          }
+          $exe = "handraw-windows-${{ matrix.arch }}.exe"
+          $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" -Recurse -Filter signtool.exe -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match '\\x64\\signtool\.exe$' } |
+            Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $signtool) { throw "signtool.exe not found in Windows Kits" }
+          $pfxPath = Join-Path $env:RUNNER_TEMP "handraw-sign.pfx"
+          try {
+            [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:PFX_B64.Trim()))
+            & $signtool sign /fd SHA256 /tr $env:TIMESTAMP_URL /td SHA256 /f $pfxPath /p $env:PFX_PASS /d "手绘风桌面端" /du "https://handraw-style.com" $exe
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & $signtool verify /pa /v $exe
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            if (Test-Path $pfxPath) { Remove-Item -Force $pfxPath }
+          }
+      - name: Package Windows zip
+        shell: pwsh
+        run: |
+          $exe = "handraw-windows-${{ matrix.arch }}.exe"
+          $zip = "handraw-windows-${{ matrix.arch }}.zip"
           # Ship a .zip archive alongside the bare .exe: browser downloads prefer .zip
           # while the in-app auto-updater continues verifying & replacing the .exe (#261).
           $stage = "dist-win-${{ matrix.arch }}"
