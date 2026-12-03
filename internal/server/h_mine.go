@@ -919,7 +919,7 @@ func (s *Server) syncResourcesInternal(ctx context.Context) (map[string]any, err
 	if !s.Site.LoggedIn() {
 		return nil, site.ErrNotLoggedIn
 	}
-	me, err := s.Site.Me(ctx)
+	me, err := s.cachedSiteMe(ctx, siteMeSyncCacheTTL)
 	if err != nil {
 		return nil, err
 	}
@@ -1319,7 +1319,7 @@ func (s *Server) syncGalleryAssetsInternal(ctx context.Context) (map[string]any,
 	if !s.Site.LoggedIn() {
 		return nil, site.ErrNotLoggedIn
 	}
-	me, err := s.Site.Me(ctx)
+	me, err := s.cachedSiteMe(ctx, siteMeSyncCacheTTL)
 	if err != nil {
 		return nil, err
 	}

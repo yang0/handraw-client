@@ -1437,7 +1437,7 @@ function publishButton(kindPath, item, name, reload) {
   const p = item.published;
   if (p && p.code) {
     return el("button", { type: "button", class: "btn btn-sm", onClick: async () => {
-      const { siteBase } = await api("GET", "/api/account").catch(() => ({}));
+      const { siteBase } = await api("GET", "/api/account?cached=1").catch(() => ({}));
       const url = (siteBase || "https://handraw-style.com").replace(/\/+$/, "") + (p.url || "");
       toast(await copyText(url) ? "社区链接已复制" : url);
     } }, "复制链接");

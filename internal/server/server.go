@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/yang0/handraw-client/internal/appdir"
@@ -92,13 +93,14 @@ type Server struct {
 	login    *loginState
 	dlMu     sync.Mutex
 	pendingDL *DeepLinkIntent
-	cacheMu   sync.Mutex
-	cache     map[string]cached
-	syncResMu sync.Mutex
-	autoShare *autoShareManager
-	packImg   *packImageFetcher
-	XHSBatch  *XHSBatchRunner
-	addr      string
+	cacheMu        sync.Mutex
+	cache          map[string]cached
+	syncResMu      sync.Mutex
+	lastActiveUnix atomic.Int64
+	autoShare      *autoShareManager
+	packImg        *packImageFetcher
+	XHSBatch       *XHSBatchRunner
+	addr           string
 }
 
 type cached struct {
@@ -128,7 +130,72 @@ func New(version string) *Server {
 		s.Emit("galleries", map[string]any{"updated": true})
 	}
 	s.XHSBatch = newXHSBatchRunner(s)
+	s.lastActiveUnix.Store(time.Now().Unix())
 	return s
+}
+
+const (
+	bgSyncActiveInterval = 30 * time.Minute
+	bgSyncIdleThreshold  = 15 * time.Minute
+	bgSyncIdleInterval   = 2 * time.Hour
+	bgSyncCheckTick      = 5 * time.Minute
+	bgSyncDirtyMinGap    = 5 * time.Minute
+)
+
+func jitteredBgSyncInterval(seed string) time.Duration {
+	// Spread clients across [24m, 36m] around bgSyncActiveInterval (30m ±20%) to avoid synchronized bursts (#276).
+	var h uint32 = 2166136261
+	for i := 0; i < len(seed); i++ {
+		h ^= uint32(seed[i])
+		h *= 16777619
+	}
+	offsetSec := int64(h%721) - 360 // [-360s, +360s] = ±6m
+	return bgSyncActiveInterval + time.Duration(offsetSec)*time.Second
+}
+
+func shouldRunBackgroundSync(now, lastSync, lastActive time.Time, hasDirty bool, activeInterval time.Duration) bool {
+	if lastSync.IsZero() {
+		return true
+	}
+	elapsed := now.Sub(lastSync)
+	if elapsed < 0 {
+		return false
+	}
+	if hasDirty && elapsed >= bgSyncDirtyMinGap {
+		return true
+	}
+	if !lastActive.IsZero() && now.Sub(lastActive) >= bgSyncIdleThreshold {
+		return elapsed >= bgSyncIdleInterval
+	}
+	if activeInterval <= 0 {
+		activeInterval = bgSyncActiveInterval
+	}
+	return elapsed >= activeInterval
+}
+
+func (s *Server) touchActivity(path string) {
+	if path == "/api/events" || path == "/api/queue" || path == "/api/update" {
+		return
+	}
+	s.lastActiveUnix.Store(time.Now().Unix())
+}
+
+func (s *Server) hasDirtySyncDocs() bool {
+	if s.DB == nil {
+		return false
+	}
+	for _, kind := range []string{"style", "layout", "recipe", "asset_category", "asset"} {
+		docs, err := s.DB.ListDocs(kind, true)
+		if err != nil {
+			continue
+		}
+		for _, d := range docs {
+			if d.Dirty {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Emit pushes an event to every open page.
@@ -207,12 +274,15 @@ func (s *Server) Listen(ctx context.Context, port int) (string, error) {
 	// Market (https://github.com/yang0/handraw-galleries) rather than auto-installed
 	// on startup (#122).
 	// Automatic background sync of website catalog (official/exclusive/community)
-	// and personal cloud styles/layouts on startup + every 10 minutes (#220, #236).
+	// and personal cloud styles/layouts on startup + adaptive 30m active / 2h idle cadence (#220, #236, #276).
 	go func() {
+		var lastSync time.Time
+		activeInterval := jitteredBgSyncInterval(s.Token)
 		runSyncPass := func(initial bool) {
 			if s.Site == nil {
 				return
 			}
+			lastSync = time.Now()
 			st := settings.Get()
 			if st.AutoSyncResources {
 				cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
@@ -246,14 +316,18 @@ func (s *Server) Listen(ctx context.Context, port int) (string, error) {
 		case <-t.C:
 		}
 		runSyncPass(true)
-		ticker := time.NewTicker(10 * time.Minute)
+		ticker := time.NewTicker(bgSyncCheckTick)
 		defer ticker.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
-			case <-ticker.C:
-				runSyncPass(false)
+			case now := <-ticker.C:
+				lastAct := time.Unix(s.lastActiveUnix.Load(), 0)
+				hasDirty := s.Site != nil && s.Site.LoggedIn() && s.hasDirtySyncDocs()
+				if shouldRunBackgroundSync(now, lastSync, lastAct, hasDirty, activeInterval) {
+					runSyncPass(false)
+				}
 			}
 		}
 	}()
@@ -352,6 +426,9 @@ func (s *Server) Handler() http.Handler {
 			if isStateChanging(r.Method) && r.Header.Get("X-Handraw-Token") == "" {
 				http.Error(w, "forbidden", http.StatusForbidden)
 				return
+			}
+			if strings.HasPrefix(r.URL.Path, "/api/") {
+				s.touchActivity(r.URL.Path)
 			}
 		}
 		s.mux.ServeHTTP(w, r)

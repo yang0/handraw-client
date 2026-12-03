@@ -85,6 +85,110 @@ func (s *Server) nudgeLoginPoll() {
 	}
 }
 
+const (
+	siteMeCacheKeyPrefix      = "site_me:"
+	siteEconomyCacheKeyPrefix = "site_economy:"
+	siteMeSyncCacheTTL        = 5 * time.Minute
+	siteMeAPICacheTTL         = 60 * time.Second
+	siteEconomyAPICacheTTL    = 30 * time.Second
+)
+
+func (s *Server) siteCacheScopeKey(prefix string) string {
+	if s.Site == nil {
+		return prefix
+	}
+	return prefix + s.Site.Base() + ":" + s.Site.TokenFingerprint()
+}
+
+func (s *Server) invalidateAccountCache() {
+	s.cacheMu.Lock()
+	for k := range s.cache {
+		if strings.HasPrefix(k, siteMeCacheKeyPrefix) || strings.HasPrefix(k, siteEconomyCacheKeyPrefix) {
+			delete(s.cache, k)
+		}
+	}
+	s.cacheMu.Unlock()
+}
+
+func (s *Server) invalidateBalanceCache() {
+	s.cacheMu.Lock()
+	for k := range s.cache {
+		if strings.HasPrefix(k, siteEconomyCacheKeyPrefix) {
+			delete(s.cache, k)
+		}
+	}
+	s.cacheMu.Unlock()
+}
+
+// cachedSiteMe returns /api/auth/me using a short-lived in-memory cache scoped
+// to siteBase + tokenFingerprint when maxAge > 0 (#276).
+func (s *Server) cachedSiteMe(ctx context.Context, maxAge time.Duration) (map[string]any, error) {
+	if s.Site == nil || !s.Site.LoggedIn() {
+		return nil, site.ErrNotLoggedIn
+	}
+	key := s.siteCacheScopeKey(siteMeCacheKeyPrefix)
+	if maxAge > 0 {
+		s.cacheMu.Lock()
+		ent, ok := s.cache[key]
+		s.cacheMu.Unlock()
+		if ok && time.Since(ent.at) < maxAge && len(ent.data) > 0 {
+			var out map[string]any
+			if json.Unmarshal(ent.data, &out) == nil && len(out) > 0 {
+				return out, nil
+			}
+		}
+	}
+	me, err := s.Site.Me(ctx)
+	if err != nil {
+		if site.IsAuthError(err) {
+			s.invalidateAccountCache()
+		}
+		return nil, err
+	}
+	if raw, mErr := json.Marshal(me); mErr == nil && len(raw) > 0 {
+		s.cacheMu.Lock()
+		if s.cache == nil {
+			s.cache = map[string]cached{}
+		}
+		s.cache[key] = cached{at: time.Now(), data: raw}
+		s.cacheMu.Unlock()
+	}
+	return me, nil
+}
+
+// cachedSiteEconomy returns /api/economy using a short-lived in-memory cache
+// scoped to siteBase + tokenFingerprint when maxAge > 0 (#276).
+func (s *Server) cachedSiteEconomy(ctx context.Context, maxAge time.Duration) (json.RawMessage, error) {
+	if s.Site == nil || !s.Site.LoggedIn() {
+		return nil, site.ErrNotLoggedIn
+	}
+	key := s.siteCacheScopeKey(siteEconomyCacheKeyPrefix)
+	if maxAge > 0 {
+		s.cacheMu.Lock()
+		ent, ok := s.cache[key]
+		s.cacheMu.Unlock()
+		if ok && time.Since(ent.at) < maxAge && len(ent.data) > 0 {
+			return append(json.RawMessage(nil), ent.data...), nil
+		}
+	}
+	raw, err := s.Site.Economy(ctx)
+	if err != nil {
+		if site.IsAuthError(err) {
+			s.invalidateAccountCache()
+		}
+		return nil, err
+	}
+	if hasNonEmptyJSONObject(raw) {
+		s.cacheMu.Lock()
+		if s.cache == nil {
+			s.cache = map[string]cached{}
+		}
+		s.cache[key] = cached{at: time.Now(), data: append(json.RawMessage(nil), raw...)}
+		s.cacheMu.Unlock()
+	}
+	return raw, nil
+}
+
 func (s *Server) account(w http.ResponseWriter, r *http.Request) (any, error) {
 	skillUser, skillFound := profile.SkillAuthDetected()
 	if !s.Site.LoggedIn() {
@@ -97,7 +201,11 @@ func (s *Server) account(w http.ResponseWriter, r *http.Request) (any, error) {
 	}
 	meCtx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
-	me, err := s.Site.Me(meCtx)
+	var maxAge time.Duration
+	if r.URL.Query().Get("cached") == "1" {
+		maxAge = siteMeAPICacheTTL
+	}
+	me, err := s.cachedSiteMe(meCtx, maxAge)
 	if err != nil {
 		if site.IsAuthError(err) {
 			_ = secrets.Delete(secrets.SiteToken)
@@ -605,7 +713,11 @@ func (s *Server) balance(w http.ResponseWriter, r *http.Request) (any, error) {
 	}
 	ecoCtx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
-	raw, err := s.Site.Economy(ecoCtx)
+	var maxAge time.Duration
+	if r.URL.Query().Get("cached") == "1" {
+		maxAge = siteEconomyAPICacheTTL
+	}
+	raw, err := s.cachedSiteEconomy(ecoCtx, maxAge)
 	if err != nil {
 		if site.IsAuthError(err) {
 			_ = secrets.Delete(secrets.SiteToken)
@@ -668,6 +780,7 @@ func (s *Server) accountCheckin(w http.ResponseWriter, r *http.Request) (any, er
 	if err != nil {
 		return nil, err
 	}
+	s.invalidateBalanceCache()
 	s.Emit("balance", map[string]any{"refresh": true})
 	var out map[string]any
 	_ = json.Unmarshal(raw, &out)

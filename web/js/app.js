@@ -523,19 +523,45 @@ async function start() {
 
   let topbarSeq = 0;
   let lastUpdateEventAt = 0;
+  let lastAccountRefreshAt = 0;
+  let lastKnownAcc = null;
   let topbarInFlight = null;
-  let topbarQueued = false;
+  let topbarPendingOpts = null;
 
-  async function refreshTopbar() {
+  function mergeTopbarOpts(a, b) {
+    if (!a) return { ...b };
+    return {
+      account: Boolean(a.account || b.account),
+      balance: Boolean(a.balance || b.balance),
+      queue: Boolean(a.queue || b.queue),
+      update: Boolean(a.update || b.update),
+      cached: Boolean(a.cached && b.cached),
+    };
+  }
+
+  async function refreshTopbar(opts = {}) {
+    const normalized = {
+      account: opts.account !== false,
+      balance: opts.balance !== false,
+      queue: opts.queue !== false,
+      update: opts.update !== false,
+      cached: Boolean(opts.cached),
+    };
     if (topbarInFlight) {
-      topbarQueued = true;
+      topbarPendingOpts = mergeTopbarOpts(topbarPendingOpts, normalized);
       return topbarInFlight;
     }
+    let next = normalized;
     const run = (async () => {
-      do {
-        topbarQueued = false;
-        await doRefreshTopbar();
-      } while (topbarQueued);
+      while (next) {
+        const cur = next;
+        next = null;
+        await doRefreshTopbar(cur);
+        if (topbarPendingOpts) {
+          next = topbarPendingOpts;
+          topbarPendingOpts = null;
+        }
+      }
     })();
     topbarInFlight = run;
     try {
@@ -545,20 +571,26 @@ async function start() {
     }
   }
 
-  async function doRefreshTopbar() {
+  async function doRefreshTopbar({ account = true, balance = true, queue: wantQueue = true, update: wantUpdate = true, cached = false } = {}) {
     const mySeq = ++topbarSeq;
     const startedAt = Date.now();
-    // #255: keep null on transient network/local errors instead of fabricating
-    // loggedIn:false, which previously hid #btn-economy and flipped #btn-account
-    // back to "登录" during updates or backend busy spikes.
-    const [acc, bal, queue, upd] = await Promise.all([
-      api("GET", "/api/account").catch(() => null),
-      api("GET", "/api/account/balance").catch(() => null),
-      api("GET", "/api/queue").catch(() => null),
-      api("GET", "/api/update").catch(() => null),
+    const qSuffix = cached ? "?cached=1" : "";
+    // #255 & #276: scope each refresh to only the slices that actually changed
+    // so job/run SSE events never storm /api/auth/me or /api/economy.
+    const [accRes, bal, queue, upd] = await Promise.all([
+      account ? api("GET", `/api/account${qSuffix}`).catch(() => null) : Promise.resolve(undefined),
+      balance ? api("GET", `/api/account/balance${qSuffix}`).catch(() => null) : Promise.resolve(undefined),
+      wantQueue ? api("GET", "/api/queue").catch(() => null) : Promise.resolve(undefined),
+      wantUpdate ? api("GET", "/api/update").catch(() => null) : Promise.resolve(undefined),
     ]);
     // #249: overlapping refreshes resolve out of order; only the newest may paint.
     if (mySeq !== topbarSeq) return;
+
+    if (accRes !== undefined && accRes !== null) {
+      lastKnownAcc = accRes;
+      lastAccountRefreshAt = Date.now();
+    }
+    const acc = accRes !== undefined ? accRes : lastKnownAcc;
 
     const accBtn = document.getElementById("btn-account");
     const ecoBtn = document.getElementById("btn-economy");
@@ -576,7 +608,7 @@ async function start() {
             try { ecoPop.hidePopover(); } catch {}
           }
           clear(ecoPop);
-        } else if (bal !== null) {
+        } else if (bal !== undefined && bal !== null) {
           const eco = parseEconomy({ ...bal, loggedIn: true });
           const pillText = formatEconomyPillText(eco);
           const ecoSig = JSON.stringify([pillText, Boolean(eco.hasData), Boolean(eco.offline), eco.cashCents, eco.points, eco.freeRemaining, eco.checkin?.checkedInToday, eco.checkin?.monthCount, siteBase]);
@@ -590,39 +622,41 @@ async function start() {
         }
       }
 
-      const name = acc.user?.displayName || acc.user?.username || acc.user?.name || "用户";
-      const accSig = JSON.stringify([Boolean(acc.loggedIn), name, acc.user?.avatarUrl || "", acc.siteBase || ""]);
-      // #249: rebuilding the avatar <img> on every refresh makes it flicker.
-      if (accBtn && accBtn.dataset.sig !== accSig) {
-        accBtn.dataset.sig = accSig;
-        const label = acc.loggedIn ? `${name} · 账号设置` : "登录";
-        accBtn.classList.toggle("account-avatar", Boolean(acc.loggedIn));
-        accBtn.setAttribute("aria-label", label);
-        accBtn.title = label;
-        clear(accBtn);
-        if (acc.loggedIn) {
-          const fallback = el("span", { "aria-hidden": "true" }, Array.from(name.trim())[0]?.toUpperCase() || "用");
-          accBtn.appendChild(fallback);
-          if (acc.user?.avatarUrl) {
-            try {
-              const src = new URL(acc.user.avatarUrl, acc.siteBase);
-              if (src.protocol === "https:" || src.protocol === "http:") {
-                const img = el("img", {
-                  src: src.href, alt: "", class: "account-avatar-img",
-                  referrerpolicy: "no-referrer",
-                  onLoad: () => fallback.classList.add("hidden"),
-                  onError: () => { img.remove(); fallback.classList.remove("hidden"); },
-                });
-                accBtn.appendChild(img);
-              }
-            } catch {}
+      if (accRes !== undefined && accRes !== null) {
+        const name = acc.user?.displayName || acc.user?.username || acc.user?.name || "用户";
+        const accSig = JSON.stringify([Boolean(acc.loggedIn), name, acc.user?.avatarUrl || "", acc.siteBase || ""]);
+        // #249: rebuilding the avatar <img> on every refresh makes it flicker.
+        if (accBtn && accBtn.dataset.sig !== accSig) {
+          accBtn.dataset.sig = accSig;
+          const label = acc.loggedIn ? `${name} · 账号设置` : "登录";
+          accBtn.classList.toggle("account-avatar", Boolean(acc.loggedIn));
+          accBtn.setAttribute("aria-label", label);
+          accBtn.title = label;
+          clear(accBtn);
+          if (acc.loggedIn) {
+            const fallback = el("span", { "aria-hidden": "true" }, Array.from(name.trim())[0]?.toUpperCase() || "用");
+            accBtn.appendChild(fallback);
+            if (acc.user?.avatarUrl) {
+              try {
+                const src = new URL(acc.user.avatarUrl, acc.siteBase);
+                if (src.protocol === "https:" || src.protocol === "http:") {
+                  const img = el("img", {
+                    src: src.href, alt: "", class: "account-avatar-img",
+                    referrerpolicy: "no-referrer",
+                    onLoad: () => fallback.classList.add("hidden"),
+                    onError: () => { img.remove(); fallback.classList.remove("hidden"); },
+                  });
+                  accBtn.appendChild(img);
+                }
+              } catch {}
+            }
+          } else {
+            accBtn.textContent = "登录";
           }
-        } else {
-          accBtn.textContent = "登录";
         }
       }
     }
-    if (qBtn && qCnt && queue !== null) {
+    if (qBtn && qCnt && queue !== undefined && queue !== null) {
       const rawCount = Number.isFinite(Number(queue?.count))
         ? Number(queue.count)
         : (Array.isArray(queue?.active) ? queue.active.length : (Number.isFinite(Number(queue?.active)) ? Number(queue.active) : 0));
@@ -633,7 +667,7 @@ async function start() {
       qBtn.classList.toggle("hidden", cnt <= 0);
     }
     // An update event newer than this refresh already painted fresher progress.
-    if (upd !== null && startedAt >= lastUpdateEventAt) renderTopbarUpdate(upd);
+    if (upd !== undefined && upd !== null && startedAt >= lastUpdateEventAt) renderTopbarUpdate(upd);
   }
 
   // Paints only the topbar update button. Update events carry the full status,
@@ -965,9 +999,15 @@ async function start() {
 
   window.addEventListener("focus", () => {
     const now = Date.now();
-    if (now - lastFocusRefresh < 15000) return;
+    if (now - lastFocusRefresh < 60000) return;
     lastFocusRefresh = now;
-    refreshTopbar();
+    refreshTopbar({
+      account: now - lastAccountRefreshAt > 300000,
+      balance: Boolean(lastKnownAcc?.loggedIn),
+      queue: true,
+      update: false,
+      cached: true,
+    });
   });
 
   async function applyDeepLinkIntent(intent) {
@@ -1021,8 +1061,17 @@ async function start() {
       // #249: progress ticks repaint only the update button.
       lastUpdateEventAt = Date.now();
       renderTopbarUpdate(msg.data);
-    } else if (msg.type === "account" || msg.type === "balance" || msg.type === "job" || msg.type === "run" || msg.type === "update") {
-      refreshTopbar();
+    } else if (msg.type === "account") {
+      refreshTopbar({ account: true, balance: true, queue: false, update: false, cached: false });
+    } else if (msg.type === "balance") {
+      refreshTopbar({ account: false, balance: true, queue: false, update: false, cached: false });
+    } else if (msg.type === "job") {
+      refreshTopbar({ account: false, balance: false, queue: true, update: false });
+    } else if (msg.type === "run") {
+      const doneLike = ["done", "partial", "failed", "canceled"].includes(msg.data?.status);
+      refreshTopbar({ account: false, balance: doneLike && Boolean(lastKnownAcc?.loggedIn), queue: true, update: false, cached: false });
+    } else if (msg.type === "update") {
+      refreshTopbar({ account: false, balance: false, queue: false, update: true });
     }
     if (msg.type === "plugins") {
       invalidateApiCache(["/api/plugins"]);

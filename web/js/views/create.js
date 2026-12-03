@@ -272,7 +272,7 @@ export async function renderCreate(root, ctx, params = {}) {
     api("GET", "/api/models").catch(() => ({ site: [], providers: [] })),
     api("GET", "/api/settings").catch(() => ({ settings: {} })),
     api("GET", "/api/works?limit=12&hasImages=1").catch(() => ({ items: [] })),
-    api("GET", "/api/account/balance").catch(() => ({ loggedIn: false })),
+    api("GET", "/api/account/balance?cached=1").catch(() => ({ loggedIn: false })),
   ]);
   if (!host.isConnected) return;
 

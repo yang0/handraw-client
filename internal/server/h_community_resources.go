@@ -137,7 +137,9 @@ func looksLikeProtectedCode(code string) bool {
 func (s *Server) invalidateCommunityCache() {
 	s.cacheMu.Lock()
 	for k := range s.cache {
-		if strings.HasPrefix(k, communityCatalogCacheKey) {
+		if strings.HasPrefix(k, communityCatalogCacheKey) ||
+			strings.HasPrefix(k, siteMeCacheKeyPrefix) ||
+			strings.HasPrefix(k, siteEconomyCacheKeyPrefix) {
 			delete(s.cache, k)
 		}
 	}

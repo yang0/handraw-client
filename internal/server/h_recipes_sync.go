@@ -140,7 +140,7 @@ func (s *Server) syncRecipesInternal(ctx context.Context) (map[string]any, error
 	recipeSyncMu.Lock()
 	defer recipeSyncMu.Unlock()
 
-	me, err := s.Site.Me(ctx)
+	me, err := s.cachedSiteMe(ctx, siteMeSyncCacheTTL)
 	if err != nil {
 		return nil, err
 	}
