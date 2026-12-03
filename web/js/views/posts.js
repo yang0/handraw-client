@@ -473,8 +473,11 @@ export async function openPostEditor(root, ctx, postId, onBack) {
         type: "button",
         class: "btn btn-primary",
         onClick: async () => {
+          post.title = titleIn.value;
+          post.body = bodyTa.value;
           await flush();
-          const imgs = (post.resolvedImages || []).filter((im) => im && im.path);
+          const orderedImgs = (post.images || []).map((r) => imgById.get(r.imageId)).filter((im) => im && im.path);
+          const imgs = orderedImgs.length ? orderedImgs : (post.resolvedImages || []).filter((im) => im && im.path);
           if (!imgs.length) {
             toast("请先为笔记添加至少 1 张配图");
             return;

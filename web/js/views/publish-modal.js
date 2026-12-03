@@ -485,6 +485,9 @@ export async function openPublishModal(opts = {}) {
         )
       ));
     }
+
+    // Keep platform copy overrides collapsed by default so publishing from Notes / Articles is 1-click (#284).
+    const overrideCards = [];
     if (selected.has("xiaohongshu")) {
       const titleCnt = el("span", { class: "muted mono", style: { fontSize: "11px" } }, `${Array.from(xhsTitle).length}/20`);
       const titleIn = el("input", {
@@ -499,20 +502,20 @@ export async function openPublishModal(opts = {}) {
       });
       const bodyIn = el("textarea", {
         class: "input",
-        rows: 3,
-        value: xhsBody,
+        rows: 4,
         placeholder: "小红书正文（≤1000 字）",
         onInput: (e) => { xhsBody = e.target.value; },
       });
+      bodyIn.value = xhsBody;
       const tagsIn = el("input", {
         class: "input",
         value: xhsTagsText,
         placeholder: "话题标签（空格分隔，如 AI绘画 手绘风）",
         onInput: (e) => { xhsTagsText = e.target.value; },
       });
-      blocks.push(el("div", { class: "pub-tune-card" },
+      overrideCards.push(el("div", { class: "col", style: { gap: "6px" } },
         el("div", { class: "row", style: { justifyContent: "space-between" } },
-          el("span", { class: "pub-tune-title" }, `📕 小红书草稿设置（将上传 ${Math.min(media.length, 18)} 张图）`),
+          el("span", { class: "pub-tune-title" }, `📕 小红书草稿文案（将上传 ${Math.min(media.length, 18)} 张图）`),
           titleCnt
         ),
         titleIn,
@@ -524,15 +527,22 @@ export async function openPublishModal(opts = {}) {
       const xIn = el("textarea", {
         class: "input",
         rows: 3,
-        value: xPostText,
         placeholder: "X 推文文案（将携带前 4 张图存入 X 草稿箱）",
         onInput: (e) => { xPostText = e.target.value; },
       });
-      blocks.push(el("div", { class: "pub-tune-card" },
-        el("div", { class: "pub-tune-title" }, `🐦 X 推文草稿设置（附带 ${Math.min(media.length, 4)} 张图）`),
+      xIn.value = xPostText;
+      overrideCards.push(el("div", { class: "col", style: { gap: "6px" } },
+        el("div", { class: "pub-tune-title" }, `🐦 X 推文草稿文案（附带 ${Math.min(media.length, 4)} 张图）`),
         xIn
       ));
     }
+    if (overrideCards.length) {
+      blocks.push(el("details", { class: "pub-tune-card pub-tune-details" },
+        el("summary", null, "✏️ 如需临时微调各平台文案（可选，默认直接使用当前已写好的内容）"),
+        el("div", { class: "col", style: { gap: "10px", marginTop: "8px" } }, ...overrideCards)
+      ));
+    }
+
     if (blocks.length) {
       tuningBox.classList.remove("hidden");
       tuningBox.append(...blocks);
@@ -713,10 +723,22 @@ export async function openPublishModal(opts = {}) {
 
   submitBtn.addEventListener("click", () => runPublish(null));
 
+  const plainLen = Array.from(initPlain).length;
+  const plainSnippet = plainLen > 0
+    ? (plainLen > 72 ? `${Array.from(initPlain).slice(0, 72).join("")}…` : initPlain)
+    : "";
+  const summaryParts = [
+    plainLen > 0 ? `已带入正文 ${plainLen} 字` : "无正文",
+    initTags.length > 0 ? `${initTags.length} 个话题` : "",
+    `${media.length} 张配图`,
+    "外部平台仅写入草稿箱，绝不自动群发",
+  ].filter(Boolean);
+
   const body = el("div", { class: "col pub-modal-body", style: { gap: "10px" } },
     el("div", { class: "pub-summary-line" },
       el("strong", null, initTitle),
-      el("span", { class: "muted", style: { fontSize: "12px" } }, `共 ${media.length} 张配图 · 外部平台默认写入草稿箱，绝不自动群发`)
+      plainSnippet ? el("div", { class: "pub-summary-preview muted" }, plainSnippet) : null,
+      el("span", { class: "muted", style: { fontSize: "11.5px" } }, summaryParts.join(" · "))
     ),
     statusBar,
     guideHost,
