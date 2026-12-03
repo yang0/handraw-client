@@ -3911,10 +3911,11 @@ export async function renderArticle(root, ctx, params = {}) {
     const totalCount = Number(vault.fileCount) || 0;
     const noteCount = typeof vault.noteCount === "number" ? vault.noteCount : totalCount;
     const assetCount = Math.max(0, totalCount - noteCount);
+    const truncHint = vault.truncated ? "\n（部分超大规模素材文件已省略，Markdown 文档已优先完整展示）" : "";
     sidebarCountBadge.textContent = assetCount > 0 ? `${totalCount} 项` : `${noteCount} 篇`;
-    sidebarCountBadge.title = assetCount > 0
+    sidebarCountBadge.title = (assetCount > 0
       ? `${vault.dir || ""}\n文档 ${noteCount} 篇 · 其他格式素材 ${assetCount} 个`
-      : (vault.dir || "");
+      : (vault.dir || "")) + truncHint;
 
     const allDirs = collectAllDirPaths(vault.tree || []);
     const dirSet = new Set(allDirs);

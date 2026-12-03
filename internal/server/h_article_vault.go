@@ -19,8 +19,9 @@ import (
 )
 
 const (
-	vaultMaxDepth        = 8
-	vaultMaxFiles        = 3000
+	vaultMaxDepth        = 12
+	vaultMaxNotes        = 20000 // .md / .markdown / .canvas notes
+	vaultMaxAssets       = 20000 // non-note assets (images, videos, audio, pdf, text)
 	vaultMaxBytes        = 8 << 20   // 8 MiB per markdown file
 	vaultPreviewMaxBytes = 512 << 10 // 512 KiB max inline read-only text preview
 )
@@ -72,8 +73,40 @@ func dirHasMarkdown(dir string) bool {
 	if !statIsDir(dir) {
 		return false
 	}
-	_, count := scanVaultTree(dir)
-	return count > 0
+	found := false
+	var walk func(cur string, depth int)
+	walk = func(cur string, depth int) {
+		if found || depth > vaultMaxDepth {
+			return
+		}
+		entries, err := os.ReadDir(cur)
+		if err != nil {
+			return
+		}
+		for _, e := range entries {
+			if found {
+				return
+			}
+			name := e.Name()
+			if name == "" || strings.HasPrefix(name, ".") {
+				continue
+			}
+			if e.IsDir() {
+				low := strings.ToLower(name)
+				if low == "node_modules" || low == "__pycache__" || low == "vendor" {
+					continue
+				}
+				walk(filepath.Join(cur, name), depth+1)
+				continue
+			}
+			if isMarkdownExt(name) {
+				found = true
+				return
+			}
+		}
+	}
+	walk(dir, 0)
+	return found
 }
 
 func dedupeVaultDirs(raw []string) []string {
@@ -162,7 +195,7 @@ func (s *Server) vaultTreePayload(activeAbs string) map[string]any {
 			"vaults":    vaults,
 		}
 	}
-	tree, count := scanVaultTree(activeAbs)
+	tree, count, truncated := scanVaultTreeWithLimits(activeAbs, vaultMaxDepth, vaultMaxNotes, vaultMaxAssets)
 	noteCount := countVaultNotes(tree)
 	return map[string]any{
 		"dir":       activeAbs,
@@ -171,6 +204,7 @@ func (s *Server) vaultTreePayload(activeAbs string) map[string]any {
 		"tree":      tree,
 		"fileCount": count,
 		"noteCount": noteCount,
+		"truncated": truncated,
 		"vaults":    vaults,
 	}
 }
@@ -288,10 +322,23 @@ func countVaultNotes(nodes []vaultNode) int {
 }
 
 func scanVaultTree(rootAbs string) ([]vaultNode, int) {
-	fileCount := 0
+	nodes, count, _ := scanVaultTreeWithLimits(rootAbs, vaultMaxDepth, vaultMaxNotes, vaultMaxAssets)
+	return nodes, count
+}
+
+// scanVaultTreeWithLimits scans a local vault directory into a sorted tree.
+// Notes (.md/.markdown/.canvas) and non-note assets (images/videos/audio/pdf/text)
+// use separate budgets so heavy media folders never starve or truncate Markdown notes (#277).
+func scanVaultTreeWithLimits(rootAbs string, maxDepth, maxNotes, maxAssets int) ([]vaultNode, int, bool) {
+	noteCount := 0
+	assetCount := 0
+	truncated := false
 	var walk func(dir, relPrefix string, depth int) []vaultNode
 	walk = func(dir, relPrefix string, depth int) []vaultNode {
-		if depth > vaultMaxDepth || fileCount >= vaultMaxFiles {
+		if depth > maxDepth || (noteCount >= maxNotes && assetCount >= maxAssets) {
+			if depth > maxDepth {
+				truncated = true
+			}
 			return nil
 		}
 		entries, err := os.ReadDir(dir)
@@ -308,6 +355,10 @@ func scanVaultTree(rootAbs string) ([]vaultNode, int) {
 			low := strings.ToLower(name)
 			if e.IsDir() {
 				if low == "node_modules" || low == "__pycache__" || low == "vendor" {
+					continue
+				}
+				if depth+1 > maxDepth {
+					truncated = true
 					continue
 				}
 				subDir := filepath.Join(dir, name)
@@ -337,8 +388,19 @@ func scanVaultTree(rootAbs string) ([]vaultNode, int) {
 			if kind == "" {
 				continue
 			}
-			if fileCount >= vaultMaxFiles {
-				break
+			isNote := kind == "file" || kind == "canvas"
+			if isNote {
+				if noteCount >= maxNotes {
+					truncated = true
+					continue
+				}
+				noteCount++
+			} else {
+				if assetCount >= maxAssets {
+					truncated = true
+					continue
+				}
+				assetCount++
 			}
 			subRel := name
 			if relPrefix != "" {
@@ -349,7 +411,6 @@ func scanVaultTree(rootAbs string) ([]vaultNode, int) {
 				modMs = info.ModTime().UnixMilli()
 				sz = info.Size()
 			}
-			fileCount++
 			files = append(files, vaultNode{
 				Name:    name,
 				Path:    subRel,
@@ -370,7 +431,7 @@ func scanVaultTree(rootAbs string) ([]vaultNode, int) {
 	if nodes == nil {
 		nodes = []vaultNode{}
 	}
-	return nodes, fileCount
+	return nodes, noteCount + assetCount, truncated
 }
 
 func registerVaultDir(st *settings.Settings, abs string, activate bool) {

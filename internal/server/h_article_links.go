@@ -194,6 +194,10 @@ func trimYAMLQuote(s string) string {
 }
 
 func buildVaultLinkIndex(rootAbs string) *vaultLinkIndex {
+	return buildVaultLinkIndexWithLimits(rootAbs, vaultMaxDepth, 10000, vaultMaxAssets)
+}
+
+func buildVaultLinkIndexWithLimits(rootAbs string, maxDepth, maxNotes, maxAttachments int) *vaultLinkIndex {
 	idx := &vaultLinkIndex{
 		RootDir:      rootAbs,
 		NoteByPath:   map[string]vaultNoteInfo{},
@@ -203,11 +207,11 @@ func buildVaultLinkIndex(rootAbs string) *vaultLinkIndex {
 	if !statIsDir(rootAbs) {
 		return idx
 	}
-	const maxFiles = 3000
-	count := 0
+	noteCount := 0
+	attachCount := 0
 	var walk func(dir, prefix string, depth int)
 	walk = func(dir, prefix string, depth int) {
-		if depth > 10 || count >= maxFiles {
+		if depth > maxDepth || (noteCount >= maxNotes && attachCount >= maxAttachments) {
 			return
 		}
 		entries, err := os.ReadDir(dir)
@@ -215,7 +219,7 @@ func buildVaultLinkIndex(rootAbs string) *vaultLinkIndex {
 			return
 		}
 		for _, e := range entries {
-			if count >= maxFiles {
+			if noteCount >= maxNotes && attachCount >= maxAttachments {
 				break
 			}
 			name := e.Name()
@@ -238,8 +242,11 @@ func buildVaultLinkIndex(rootAbs string) *vaultLinkIndex {
 			if prefix != "" {
 				rel = prefix + "/" + name
 			}
-			count++
 			if isMarkdownExt(name) {
+				if noteCount >= maxNotes {
+					continue
+				}
+				noteCount++
 				raw, rErr := os.ReadFile(filepath.Join(dir, name))
 				if rErr != nil || len(raw) > vaultMaxBytes {
 					continue
@@ -260,6 +267,10 @@ func buildVaultLinkIndex(rootAbs string) *vaultLinkIndex {
 				idx.NoteByPath[rel] = info
 				idx.NoteContent[rel] = content
 			} else {
+				if attachCount >= maxAttachments {
+					continue
+				}
+				attachCount++
 				ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(name), "."))
 				base := strings.TrimSuffix(name, filepath.Ext(name))
 				att := vaultAttachmentInfo{

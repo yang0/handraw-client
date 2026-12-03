@@ -545,10 +545,15 @@ func (s *Server) articleObsidianVaultList(w http.ResponseWriter, r *http.Request
 		return nil, err
 	}
 	entries := make([]vaultFlatEntry, 0, 128)
-	const maxEntries = 6000
+	const (
+		maxNoteAndDirEntries = 20000
+		maxAssetEntries      = 20000
+	)
+	noteAndDirCount := 0
+	assetCount := 0
 	var walk func(dir, prefix string, depth int)
 	walk = func(dir, prefix string, depth int) {
-		if depth > 10 || len(entries) >= maxEntries {
+		if depth > vaultMaxDepth || (noteAndDirCount >= maxNoteAndDirEntries && assetCount >= maxAssetEntries) {
 			return
 		}
 		list, err := os.ReadDir(dir)
@@ -556,7 +561,7 @@ func (s *Server) articleObsidianVaultList(w http.ResponseWriter, r *http.Request
 			return
 		}
 		for _, e := range list {
-			if len(entries) >= maxEntries {
+			if noteAndDirCount >= maxNoteAndDirEntries && assetCount >= maxAssetEntries {
 				break
 			}
 			name := e.Name()
@@ -570,6 +575,21 @@ func (s *Server) articleObsidianVaultList(w http.ResponseWriter, r *http.Request
 			rel := name
 			if prefix != "" {
 				rel = prefix + "/" + name
+			}
+			isPrimary := e.IsDir() || isMarkdownExt(name) || isCanvasExt(name)
+			if isPrimary {
+				if noteAndDirCount >= maxNoteAndDirEntries {
+					if e.IsDir() {
+						walk(filepath.Join(dir, name), rel, depth+1)
+					}
+					continue
+				}
+				noteAndDirCount++
+			} else {
+				if assetCount >= maxAssetEntries {
+					continue
+				}
+				assetCount++
 			}
 			var mtime, sz int64
 			if info, iErr := e.Info(); iErr == nil {
