@@ -3362,6 +3362,99 @@ dialog.modal-picker .modal-body {
 }
 .pub-conn-pill.is-on { color: #2e7d32; }
 .pub-conn-pill.is-off { color: var(--muted); }
+/* Publisher Extension 3-Step Install Guide (#283) */
+.pub-guide-host {
+  border-radius: 10px;
+}
+.pub-guide-host.is-highlight .pub-guide-card {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(200, 75, 49, 0.16);
+}
+.pub-guide-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+.pub-guide-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 13px;
+}
+.pub-guide-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.pub-guide-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+}
+.pub-guide-num {
+  flex: 0 0 20px;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 1px;
+}
+.pub-guide-step-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.pub-guide-step-title {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--ink);
+}
+.pub-guide-path {
+  display: block;
+  margin-top: 4px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: var(--surface);
+  border: 1px dashed var(--line);
+  font-size: 11px;
+  line-height: 1.45;
+  word-break: break-all;
+  user-select: all;
+}
+.pub-guide-adv {
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+  font-size: 12px;
+}
+.pub-guide-adv > summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--ink-muted);
+  font-size: 12px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .pub-guide-card {
+    transition: none;
+  }
+}
 .pub-plat-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
