@@ -2,6 +2,19 @@
 
 All notable changes to `handraw-client` are documented in this file.
 
+## v0.6.36 (2026-12-03)
+
+### Features
+- **Unselected-by-default Article Art Style with Automatic Content-Based Recommendation (#290)**: leaves `style` unselected (`✨ 自动推荐 · 按文章内容匹配`) on new/unconfigured articles instead of pre-selecting the first free style (`FB-027`); injects the available catalog into `POST /api/article/plan`, adds `POST /api/article/recommend-styles`, filters out locked styles and gender/fashion-biased styles for non-fashion articles, and automatically picks and applies the best content-matched style when planning or generating without a manually chosen style.
+- **Delete Local & Site Generation History Across Works, Create, and Canvas (#287)**: adds quick 2-click card delete and multi-select `☑ 批量删除` (`POST /api/works/batch-delete`) in `作品中心 → 本地作品库`, delete buttons in `创作页 → 最近创作` and `画布 → 出图历史与结果`, SSE `run` deletion broadcasts, and single/clear-all delete controls in `作品中心 → 网站生图历史` (`DELETE /api/site/history/{id}` / `DELETE /api/site/history`, paired with `handraw-web#744`).
+
+### Fixes
+- **Sanitize Style Gender/Clothing Subject Leakage & Forbid Traditional Chinese in Simplified Chinese Articles (#289)**: strips concrete gender/garment-silhouette phrases (such as `FB-027`'s `典雅复古的礼帽长裙剪影` and female portrait clauses) from style traits during `prompt.Resolve` while preserving pure visual language, appends a targeted subject-fidelity guard for gender/fashion-biased styles, and explicitly forbids Traditional/variant Chinese characters in Simplified Chinese article covers and inline illustrations (preserving Traditional Chinese for Traditional Chinese articles).
+
+### Performance & Release
+- **Faster Client-Side Image Generation Pipeline (#288)**: switches `makeThumb` and `encodeSiteRefDataURL` from `CatmullRom` to `BiLinear` (~5–6× faster scaling), replaces fixed 3s site task polling with adaptive fast polling (`1.0s → 1.25s → 1.5s → 2.0s → 2.5s`), and pre-warms `/api/studio/config` asynchronously for signed-in users.
+- **Optional Windows Authenticode Signing Hook (#286)**: adds optional Windows Authenticode signing hook and signing guide to the release workflow.
+
 ## v0.6.35 (2026-12-03)
 
 ### Features
