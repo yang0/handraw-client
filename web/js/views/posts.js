@@ -2,6 +2,7 @@
 // preview / editor. The preview is a neutral "小红书风格" mock in the app's
 // own paper/ink look — no third-party logos or brand colors.
 import { api, clear, closeModal, copyText, el, localImg, showModal, toast } from "../api.js";
+import { openPublishModal } from "./publish-modal.js";
 import { masonry } from "../masonry.js";
 
 const PLATFORMS = [
@@ -466,11 +467,37 @@ export async function openPostEditor(root, ctx, postId, onBack) {
     };
     paintStrip();
 
-    // Export & copy
+    // Export, publish & copy
     const actions = el("div", { class: "post-actions" },
       el("button", {
         type: "button",
         class: "btn btn-primary",
+        onClick: async () => {
+          await flush();
+          const imgs = (post.resolvedImages || []).filter((im) => im && im.path);
+          if (!imgs.length) {
+            toast("请先为笔记添加至少 1 张配图");
+            return;
+          }
+          openPublishModal({
+            source: "post",
+            title: post.title || "未命名笔记",
+            plainText: post.body || "",
+            markdown: post.body || "",
+            tags: Array.isArray(post.tags) ? post.tags : [],
+            media: imgs.map((im, i) => ({
+              path: im.path,
+              role: i === 0 ? "cover" : "slide",
+              filename: String(im.path || "").split(/[\\/]/).pop() || `slide_${i + 1}.png`,
+              placeholder: `local://${i}`,
+            })),
+            defaultTargets: ["xiaohongshu"],
+          });
+        },
+      }, "🚀 同步到小红书草稿箱"),
+      el("button", {
+        type: "button",
+        class: "btn",
         onClick: async () => {
           await flush();
           try {

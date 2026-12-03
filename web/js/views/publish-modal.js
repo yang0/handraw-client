@@ -113,10 +113,20 @@ export async function openPublishModal(opts = {}) {
   const initPlain = defaultPlainBody(initMarkdown, opts.plainText);
   const initTags = Array.isArray(opts.tags) ? opts.tags.filter(Boolean) : [];
 
+  const visibleDefs = Array.isArray(opts.allowedTargets) && opts.allowedTargets.length
+    ? PLATFORM_DEFS.filter((d) => opts.allowedTargets.includes(d.id))
+    : (opts.source === "article"
+        ? PLATFORM_DEFS.filter((d) => ["handraw_web", "weixin", "x_article", "x_post"].includes(d.id))
+        : (opts.source === "post" || opts.source === "canvas_xhs"
+            ? PLATFORM_DEFS.filter((d) => ["xiaohongshu", "x_post", "handraw_web"].includes(d.id))
+            : PLATFORM_DEFS));
+  const visibleIds = new Set(visibleDefs.map((d) => d.id));
+
   const selected = new Set(
-    Array.isArray(opts.defaultTargets) && opts.defaultTargets.length
+    (Array.isArray(opts.defaultTargets) && opts.defaultTargets.length
       ? opts.defaultTargets
-      : (opts.source === "canvas_xhs" ? ["xiaohongshu"] : ["handraw_web"])
+      : (opts.source === "canvas_xhs" || opts.source === "post" ? ["xiaohongshu"] : ["handraw_web"])
+    ).filter((id) => visibleIds.has(id))
   );
 
   let statusData = { connected: false, platforms: {} };
@@ -268,7 +278,7 @@ export async function openPublishModal(opts = {}) {
     const plats = statusData.platforms || {};
     const connected = Boolean(statusData.connected);
 
-    for (const def of PLATFORM_DEFS) {
+    for (const def of visibleDefs) {
       const auth = plats[def.authKey] || {};
       const disabled = def.needsExtension && !connected;
       if (disabled && selected.has(def.id)) {
@@ -467,7 +477,12 @@ export async function openPublishModal(opts = {}) {
     }
   });
 
-  showModal("🚀 发布与多平台草稿同步", body, [
+  const modalTitle = opts.source === "article"
+    ? "🚀 发布文章（公众号 · X · 手绘风）"
+    : (opts.source === "post" || opts.source === "canvas_xhs"
+        ? "🚀 发布笔记（小红书草稿箱 · X · 手绘风）"
+        : "🚀 发布与多平台草稿同步");
+  showModal(modalTitle, body, [
     el("button", { type: "button", class: "btn", onClick: () => { cleanup(); closeModal(); } }, "关闭"),
     submitBtn,
   ]);
