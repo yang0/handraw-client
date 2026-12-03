@@ -1766,22 +1766,62 @@ func (s *Server) seriesPlan(w http.ResponseWriter, r *http.Request) (any, error)
 	return map[string]any{"cards": cards, "source": "local"}, nil
 }
 
-func buildArticlePlanMessages(title, content string, includeCover bool) []providers.ChatMessage {
-	sys := strings.TrimSpace(`你是资深的公众号与专栏插画视觉总监。请通读用户提供的 Markdown 文章，为其规划最能提升阅读氛围与传播力的配图方案。
+func buildArticlePlanMessages(title, content, planScope string) []providers.ChatMessage {
+	scope, wantCover, wantInline := normalizeArticlePlanScope(planScope, true)
+	cleanTitle := resolveArticleTitle(title, content)
+	isZh := articleIsChinese(cleanTitle, content)
+
+	var scopeRule string
+	var scopeLabel string
+	switch scope {
+	case "cover":
+		scopeLabel = "仅规划文章封面（1 张，不要规划正文插图）"
+		scopeRule = `1. 本次只需要规划 1 张文章封面（slots 数组长度严格为 1，仅包含 role="cover"，anchor 留空 ""），严禁输出任何 role="inline" 正文插图。`
+	case "inline":
+		scopeLabel = "仅规划正文插图（2~5 张，不要规划文章封面）"
+		scopeRule = `1. 本次只需要规划正文插图（role="inline"，2~5 张），严禁输出任何 role="cover" 封面槽位。`
+	default:
+		scopeLabel = "规划文章封面 + 正文插图"
+		scopeRule = `1. 第 1 个槽位必须是文章封面（role="cover"，anchor 留空 ""），后续规划 2~5 张正文插图（role="inline"），均匀分布在关键观点、步骤或情绪转折段落之后。`
+	}
+
+	langRule := `画面中的所有可见文字（主标题、副标题、图解标签）必须全部使用清晰准确的简体中文，严禁擅自将中文翻译成英文、严禁添加英文装饰字或乱码文字（仅文章原标题自带的专有名词缩写如 AI、GPT、Claude 可保留原词，其余文案必须为简体中文）。`
+	if !isZh {
+		langRule = `Keep all visible cover/illustration text in clear, accurate English matching the article language.`
+	}
+
+	var coverRule string
+	if wantCover {
+		coverRule = `2. 封面槽位（role="cover"）的 theme 必须同时包含三要素（60~140 字）：
+   - 明确的封面主标题文字：基于文章标题提炼或保留高点击率中文主标题（6~20 字），用「封面主标题：「……」」明确写出（可附一句 6~12 字精炼副标题），绝对不能省略标题；
+   - 画面主视觉与文字留白构图：具体描绘核心视觉隐喻、主体/人物动作、道具场景与光影氛围，并留出清晰、干净的标题排版区，图文一体；
+   - 语言规范：` + langRule
+	} else {
+		coverRule = `2. 本次不生成封面，请专注于正文章节的可视化插图设计。`
+	}
+
+	var inlineRule string
+	if wantInline {
+		inlineRule = `3. 每个正文插图（role="inline"）的 anchor 必须是文章原文中真实存在的连续文字片段（10~35 字，不要编造或改写），以便精准定位插入位置；theme 需为具体的视觉画面描述（40~100 字，包含主体、构图、道具与氛围，严禁机械照抄原文或 Markdown 符号），` + langRule
+	} else {
+		inlineRule = `3. 本次不规划正文插图，请把全部精力放在打磨这 1 张封面的标题视觉冲击力与画面隐喻上。`
+	}
+
+	sys := strings.TrimSpace(fmt.Sprintf(`你是资深的公众号与专栏插画视觉总监。请通读用户提供的 Markdown 文章，为其规划最能提升点击率、阅读氛围与传播力的配图方案。
 
 核心要求：
-1. 若需要封面（includeCover=true），第 1 个槽位必须是 role="cover"（anchor 留空 ""），提炼整篇文章最具情绪张力或视觉隐喻的封面画面。
-2. 正文插图（role="inline"）根据文章篇幅规划 2~5 张，均匀分布在关键情绪转折点、核心观点或故事节点之后。
-3. 每个 inline 槽位的 anchor 必须是文章原文中真实存在的连续文字片段（10~35 字，不要编造或改写），以便精准定位插入位置。
-4. 每个槽位的 theme 必须是具体的中文视觉画面描述（35~90 字：包含画面主体、动作神态、场景道具、光影氛围与构图隐喻），严禁机械照抄原文段落或 Markdown 标记符号。
-5. title 为简洁的 4~12 字配图小标题；recommendedStyles 推荐 2~3 个合适的画风编号（如 "FA-013", "FB-001", "FE-001"）。
-6. 严格只输出一个合法 JSON 对象，不要包含额外解释或代码块围栏，格式如下：
-{"recommendedStyles":["FA-013"],"slots":[{"role":"cover|inline","anchor":"正文原文片段或空","title":"配图小标题","theme":"具体视觉画面描述","layout":""}]}`)
+%s
+%s
+%s
+4. title 为简洁的 4~12 字配图小标题；recommendedStyles 推荐 2~3 个合适的画风编号（如 "FA-013", "FB-001", "FE-001"）。
+5. 严格只输出一个合法 JSON 对象，不要包含额外解释或代码块围栏，格式如下：
+{"recommendedStyles":["FA-013"],"slots":[{"role":"cover|inline","anchor":"正文原文片段或空","title":"配图小标题","theme":"具体视觉画面描述（封面须含明确主标题与语言要求）","layout":""}]}`, scopeRule, coverRule, inlineRule))
+
 	trimmedContent := content
 	if runes := []rune(trimmedContent); len(runes) > 9000 {
 		trimmedContent = string(runes[:9000]) + "\n……（正文已截断）"
 	}
-	user := fmt.Sprintf("请分析下面文章，规划配图位（包含封面：%t）。\n文章标题：%s\n\n文章正文：\n%s", includeCover, firstStr(strings.TrimSpace(title), "（未命名）"), trimmedContent)
+	user := fmt.Sprintf("请分析下面文章，规划模式：%s。\n文章标题：%s\n\n文章正文：\n%s", scopeLabel, firstStr(cleanTitle, "（未命名）"), trimmedContent)
 	return []providers.ChatMessage{
 		{Role: "system", Content: sys},
 		{Role: "user", Content: user},
@@ -1797,6 +1837,7 @@ func (s *Server) articlePlan(w http.ResponseWriter, r *http.Request) (any, error
 		CoverRatio   string `json:"coverRatio"`
 		InlineRatio  string `json:"inlineRatio"`
 		IncludeCover *bool  `json:"includeCover"`
+		PlanScope    string `json:"planScope"` // both | cover | inline
 		ModelRef     string `json:"modelRef"`
 	}
 	if err := decode(r, &body); err != nil {
@@ -1808,17 +1849,18 @@ func (s *Server) articlePlan(w http.ResponseWriter, r *http.Request) (any, error
 	body.CoverRatio = firstStr(body.CoverRatio, "2.35:1")
 	body.InlineRatio = firstStr(body.InlineRatio, "4:3")
 	includeCover := body.IncludeCover == nil || *body.IncludeCover
+	planScope, wantCover, wantInline := normalizeArticlePlanScope(body.PlanScope, includeCover)
 	route, err := resolveAIRouteForScene("text", "articlePlan", body.ModelRef)
 	if err != nil {
 		return nil, err
 	}
-	planMsgs := buildArticlePlanMessages(body.Title, body.Content, includeCover)
+	planMsgs := buildArticlePlanMessages(body.Title, body.Content, planScope)
 	planWithHarness := func() (map[string]any, error) {
 		res, err := s.callHarnessText(r.Context(), route, planMsgs, true)
 		if err != nil {
 			return nil, err
 		}
-		slots, styles := articleSlots(json.RawMessage(extractJSON(res.Text)), body.Content, body.CoverRatio, body.InlineRatio, includeCover)
+		slots, styles := articleSlotsWithScope(json.RawMessage(extractJSON(res.Text)), body.Title, body.Content, body.CoverRatio, body.InlineRatio, planScope)
 		if len(slots) == 0 {
 			return nil, bad("本地 Harness 返回的配图规划无法解析")
 		}
@@ -1832,7 +1874,7 @@ func (s *Server) articlePlan(w http.ResponseWriter, r *http.Request) (any, error
 	}
 
 	planWithSiteEndpoint := func() (map[string]any, error) {
-		request := articlePlanRequest(body.Title, body.Content, body.StyleID, body.CoverRatio, body.InlineRatio, includeCover)
+		request := articlePlanRequest(body.Title, body.Content, body.StyleID, body.CoverRatio, body.InlineRatio, planScope)
 		raw, err := s.Site.ArticlePlan(r.Context(), request)
 		if err != nil {
 			return nil, err
@@ -1841,7 +1883,7 @@ func (s *Server) articlePlan(w http.ResponseWriter, r *http.Request) (any, error
 		if src == "local" {
 			return nil, bad("网站 article-plan 接口返回了模板结果，改用 AI 对话规划")
 		}
-		slots, styles := articleSlots(raw, body.Content, body.CoverRatio, body.InlineRatio, includeCover)
+		slots, styles := articleSlotsWithScope(raw, body.Title, body.Content, body.CoverRatio, body.InlineRatio, planScope)
 		if len(slots) == 0 {
 			return nil, bad("线上接口未能规划出有效配图位")
 		}
@@ -1857,7 +1899,7 @@ func (s *Server) articlePlan(w http.ResponseWriter, r *http.Request) (any, error
 		if err != nil {
 			return nil, err
 		}
-		slots, styles := articleSlots(json.RawMessage(extractJSON(firstStr(res.Content, res.Text))), body.Content, body.CoverRatio, body.InlineRatio, includeCover)
+		slots, styles := articleSlotsWithScope(json.RawMessage(extractJSON(firstStr(res.Content, res.Text))), body.Title, body.Content, body.CoverRatio, body.InlineRatio, planScope)
 		if len(slots) == 0 {
 			return nil, bad("官方智能文字服务返回的配图规划无法解析")
 		}
@@ -1890,7 +1932,7 @@ func (s *Server) articlePlan(w http.ResponseWriter, r *http.Request) (any, error
 		if err != nil {
 			return nil, err
 		}
-		slots, styles := articleSlots(json.RawMessage(extractJSON(reply)), body.Content, body.CoverRatio, body.InlineRatio, includeCover)
+		slots, styles := articleSlotsWithScope(json.RawMessage(extractJSON(reply)), body.Title, body.Content, body.CoverRatio, body.InlineRatio, planScope)
 		if len(slots) == 0 {
 			return nil, bad("自定义文本模型返回的配图规划无法解析")
 		}
@@ -1936,25 +1978,36 @@ func (s *Server) articlePlan(w http.ResponseWriter, r *http.Request) (any, error
 			fallbackReason = "未登录手绘风账号且未配置自定义文本模型"
 		}
 	}
-	// Heuristic local fallback: split headings/paragraphs into cover + inline illustration slots.
+	// Heuristic local fallback: split headings/paragraphs into requested cover and/or inline slots.
 	paras := splitParagraphs(body.Content)
 	slots := []map[string]any{}
-	if includeCover {
+	if wantCover {
+		cleanTitle := firstStr(resolveArticleTitle(body.Title, body.Content), firstNRunes(stripMarkdownLead(body.Content), 24))
+		lead := ""
+		if len(paras) > 0 {
+			lead = firstNRunes(stripMarkdownLead(paras[0]), 40)
+		}
+		baseTheme := fmt.Sprintf("围绕文章主题《%s》设计富有视觉焦点与留白层次的手绘封面画面", cleanTitle)
+		if lead != "" && lead != cleanTitle {
+			baseTheme = fmt.Sprintf("围绕《%s》（核心内容：%s）设计富有视觉焦点与留白层次的手绘封面画面", cleanTitle, lead)
+		}
 		slots = append(slots, map[string]any{
 			"id": "slot_cover", "role": "cover", "anchor": "", "title": "文章封面",
-			"theme": firstStr(stripMarkdownLead(body.Title), firstNRunes(stripMarkdownLead(body.Content), 40)), "ratio": body.CoverRatio,
+			"theme": enrichCoverSlotTheme(baseTheme, body.Title, body.Content), "ratio": body.CoverRatio,
 		})
 	}
-	step := 1
-	if len(paras) > 5 {
-		step = len(paras) / 4
-	}
-	for i := 0; i < len(paras) && len(slots) < 6; i += step {
-		slots = append(slots, map[string]any{
-			"id": fmt.Sprintf("slot_%d", len(slots)), "role": "inline",
-			"anchor": firstNRunes(paras[i], 28), "title": fmt.Sprintf("正文配图 %d", len(slots)),
-			"theme": firstNRunes(stripMarkdownLead(paras[i]), 80), "ratio": body.InlineRatio,
-		})
+	if wantInline {
+		step := 1
+		if len(paras) > 5 {
+			step = len(paras) / 4
+		}
+		for i := 0; i < len(paras) && len(slots) < 6; i += step {
+			slots = append(slots, map[string]any{
+				"id": fmt.Sprintf("slot_%d", len(slots)), "role": "inline",
+				"anchor": firstNRunes(paras[i], 28), "title": fmt.Sprintf("正文配图 %d", len(slots)),
+				"theme": firstNRunes(stripMarkdownLead(paras[i]), 80), "ratio": body.InlineRatio,
+			})
+		}
 	}
 	return map[string]any{
 		"source":            "local",

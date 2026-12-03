@@ -2509,7 +2509,53 @@ export async function renderArticle(root, ctx, params = {}) {
   });
 
   const moreParamsBtn = el("button", { type: "button", class: "btn btn-sm", onClick: openMoreSettingsModal }, "⚙ 配图参数");
-  const planBtn = el("button", { type: "button", class: "btn btn-sm", onClick: planArticle }, "✨ AI 规划配图");
+  let planMenuOpen = false;
+  const closePlanMenu = () => {
+    planMenuOpen = false;
+    planMenu.classList.add("hidden");
+    planBtn.setAttribute("aria-expanded", "false");
+  };
+  const planBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm",
+    "aria-haspopup": "menu",
+    "aria-expanded": "false",
+    title: "选择 AI 配图规划范围（封面+插图 / 仅封面 / 仅插图）",
+    onClick: (e) => {
+      e.stopPropagation();
+      if (planning) return;
+      planMenuOpen = !planMenuOpen;
+      planMenu.classList.toggle("hidden", !planMenuOpen);
+      planBtn.setAttribute("aria-expanded", String(planMenuOpen));
+    },
+  }, "✨ AI 规划配图 ▾");
+  const makePlanOption = (scope, label, desc) => el("button", {
+    type: "button",
+    class: "ic-wechat-plan-opt",
+    role: "menuitem",
+    onClick: (e) => {
+      e.stopPropagation();
+      closePlanMenu();
+      planArticle(scope);
+    },
+  },
+    el("span", { class: "ic-wechat-plan-opt-title" }, label),
+    el("span", { class: "ic-wechat-plan-opt-desc" }, desc)
+  );
+  const planMenu = el("div", { class: "ic-wechat-plan-menu hidden", role: "menu", "aria-label": "AI 配图规划范围" },
+    makePlanOption("both", "封面 + 插图", "规划 1 张文章封面 + 正文章节插图"),
+    makePlanOption("cover", "仅配封面", "只规划 1 张带中文标题的文章封面"),
+    makePlanOption("inline", "仅配插图", "只规划正文插图，不动当前封面")
+  );
+  const planWrap = el("div", { class: "ic-wechat-plan-wrap" }, planBtn, planMenu);
+  const onPlanDocClick = (e) => {
+    if (!root.isConnected) {
+      document.removeEventListener("click", onPlanDocClick);
+      return;
+    }
+    if (planMenuOpen && !planWrap.contains(e.target)) closePlanMenu();
+  };
+  document.addEventListener("click", onPlanDocClick);
   const sampleBtn = el("button", { type: "button", class: "btn btn-sm", onClick: () => runGenerate(true, false) }, "封面样张");
   const batchBtn = el("button", { type: "button", class: "btn btn-sm", onClick: () => runGenerate(false, false) }, "生成配图");
   const exportBtn = el("button", { type: "button", class: "btn btn-sm", onClick: openExportModal }, "导出");
@@ -2524,7 +2570,7 @@ export async function renderArticle(root, ctx, params = {}) {
       moreParamsBtn
     ),
     el("div", { class: "ic-wechat-bottombar-right" },
-      planBtn,
+      planWrap,
       sampleBtn,
       batchBtn,
       exportBtn
@@ -2554,6 +2600,8 @@ export async function renderArticle(root, ctx, params = {}) {
       state.sidebarCollapsed = !state.sidebarCollapsed;
       renderStageMode();
       session.persist();
+    } else if (e.key === "Escape" && planMenuOpen) {
+      closePlanMenu();
     } else if (e.key === "Escape" && (state.viewMode === "graph" || state.viewMode === "edgeless") && state.graphFullscreen) {
       state.graphFullscreen = false;
       renderStageMode();
@@ -4596,7 +4644,7 @@ export async function renderArticle(root, ctx, params = {}) {
     ]);
   }
 
-  async function planArticle() {
+  async function planArticle(planScope = "both") {
     if (planning) return;
     if (!state.content.trim()) {
       toast("请先输入或导入文章正文");
@@ -4606,18 +4654,23 @@ export async function renderArticle(root, ctx, params = {}) {
       toast("请检查封面与插图比例格式");
       return;
     }
+    const scope = (planScope === "cover" || planScope === "inline") ? planScope : "both";
+    const wantCover = scope !== "inline";
+    const scopeText = scope === "cover" ? "封面" : (scope === "inline" ? "正文插图" : "封面与插图");
     planning = true;
     planBtn.disabled = true;
+    closePlanMenu();
     const prevPlanText = planBtn.textContent;
-    planBtn.textContent = "⏳ AI 规划中…";
-    planNotice.textContent = "正在调用 AI 分析文章结构并设计配图方案…";
+    planBtn.textContent = scope === "cover" ? "⏳ 规划封面…" : (scope === "inline" ? "⏳ 规划插图…" : "⏳ AI 规划中…");
+    planNotice.textContent = `正在调用 AI 分析文章并规划${scopeText}方案…`;
     const request = {
       title: state.title,
       content: state.content,
       styleId: state.style,
       coverRatio: state.coverRatio,
       inlineRatio: state.inlineRatio,
-      includeCover: state.includeCover,
+      includeCover: wantCover,
+      planScope: scope,
       modelRef: modRes.sceneModels?.articlePlan || state.textModelRef || "",
     };
     try {
@@ -4630,9 +4683,11 @@ export async function renderArticle(root, ctx, params = {}) {
       const viaModel = res.model ? `（${res.model}）` : (res.source === "harness" ? "（本地 Harness）" : (res.source === "site" ? "（官方智能文字服务）" : (res.source === "provider" ? "（自定义文本模型）" : "")));
       const noticeMsg = res.source === "local"
         ? (res.fallbackReason
-            ? `AI 规划暂不可用（${res.fallbackReason}），已降级为本地规则分段模板。`
-            : "已使用本地规则分段模板（未调用 AI，可登录账号或在底部选择文本模型后重试）。")
-        : `AI 规划完成${viaModel}，已生成 ${fresh.length} 个配图位并插入正文对应段落下方。`;
+            ? `AI 规划暂不可用（${res.fallbackReason}），已降级为本地规则模板。`
+            : "已使用本地规则模板（未调用 AI，可登录账号或在底部选择文本模型后重试）。")
+        : (scope === "cover"
+            ? `AI 封面规划完成${viaModel}，已生成封面提示词（含主标题）。`
+            : `AI ${scopeText}规划完成${viaModel}，已生成 ${fresh.length} 个配图位。`);
       const apply = () => {
         const used = new Set();
         const merged = fresh.map((sl) => {
@@ -4640,19 +4695,36 @@ export async function renderArticle(root, ctx, params = {}) {
           if (matches.length !== 1) return sl;
           const old = matches[0];
           used.add(old.id);
-          return old;
+          // Preserve already-generated images; refresh prompt/spec when the slot has no image yet (#278).
+          if (old.imagePath) return old;
+          return {
+            ...old,
+            title: sl.title || old.title,
+            theme: sl.theme,
+            layout: sl.layout !== undefined ? sl.layout : old.layout,
+            ratio: sl.ratio || old.ratio,
+            anchor: sl.role === "cover" ? "" : (sl.anchor || old.anchor),
+            error: "",
+          };
         });
-        state.slots = [...merged, ...state.slots.filter((sl) => !used.has(sl.id))];
+        const untouched = state.slots.filter((sl) => !used.has(sl.id));
+        const combined = [...merged, ...untouched];
+        // Keep cover slot first for clear reading order.
+        state.slots = [
+          ...combined.filter((sl) => sl.role === "cover"),
+          ...combined.filter((sl) => sl.role !== "cover"),
+        ];
         state.recommendedStyles = res.recommendedStyles || [];
         planNotice.textContent = noticeMsg;
-        toast(res.source === "local" ? "AI 暂不可用，已降级为本地模板规划" : `AI 规划完成${viaModel}`);
+        toast(res.source === "local" ? "AI 暂不可用，已降级为本地模板规划" : `AI ${scopeText}规划完成${viaModel}`);
         renderAll();
         session.persist();
       };
-      if (state.slots.length) {
-        showModal("更新配图规划", el("div", { class: "col" },
+      const hasConflict = state.slots.some((sl) => (scope === "cover" ? sl.role === "cover" : (scope === "inline" ? sl.role !== "cover" : true)));
+      if (hasConflict) {
+        showModal(`更新${scopeText}规划`, el("div", { class: "col" },
           el("p", { class: "muted", style: { margin: 0, fontSize: "12.5px" } }, noticeMsg),
-          el("p", null, "匹配的配图位保留已有设置和图片，未匹配的旧图位也会保留，可自行删除。"),
+          el("p", null, "已有成图的图位保留原图，未出图的匹配图位将刷新为新提示词；其他类型图位保持不变。"),
           ...fresh.map((sl) => el("p", null, `${sl.role === "cover" ? "封面" : "正文"}：${sl.theme}`))
         ), [
           el("button", { type: "button", class: "btn", onClick: closeModal }, "保留当前规划"),
@@ -4708,18 +4780,32 @@ export async function renderArticle(root, ctx, params = {}) {
       toast("部分正文插图尚未匹配到正文段落，请点「调提示词」选择插入段落");
       return;
     }
-    const genItems = slots.map((sl) => ({
-      theme: sl.theme.trim(),
-      style: state.style,
-      style2: state.fusion ? state.style2 : "",
-      layout: sl.layout || state.layout,
-      color: state.color,
-      tone: state.tone,
-      mood: state.mood,
-      ratio: sl.ratio || (sl.role === "cover" ? state.coverRatio : state.inlineRatio),
-      mode: state.mode,
-      extra: extraInstructions(state),
-    }));
+    const baseExtra = extraInstructions(state);
+    const articleHasZh = /[\u3400-\u9fff]/.test(`${state.title || ""}\n${(state.content || "").slice(0, 400)}`);
+    const genItems = slots.map((sl) => {
+      const themeText = sl.theme.trim();
+      let itemExtra = baseExtra;
+      if (sl.role === "cover" && (articleHasZh || /[\u3400-\u9fff]/.test(themeText))) {
+        const combined = `${themeText} ${itemExtra}`;
+        if (!/简体中文|中文文字|禁止英文|严禁.*英文/.test(combined)) {
+          itemExtra = [itemExtra, "封面画面中所有文字必须使用清晰准确的简体中文排版，主标题醒目突出，严禁擅自翻译成英文或出现任何英文装饰字。"]
+            .filter(Boolean)
+            .join(" ");
+        }
+      }
+      return {
+        theme: themeText,
+        style: state.style,
+        style2: state.fusion ? state.style2 : "",
+        layout: sl.layout || state.layout,
+        color: state.color,
+        tone: state.tone,
+        mood: state.mood,
+        ratio: sl.ratio || (sl.role === "cover" ? state.coverRatio : state.inlineRatio),
+        mode: state.mode,
+        extra: itemExtra,
+      };
+    });
     if (preflightGeneratePermissions({
       modelRef: state.modelRef,
       items: genItems,

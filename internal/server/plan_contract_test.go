@@ -277,3 +277,82 @@ func TestArticleGenerateMapsSiteCreationSourceAwayFromCloudArticle(t *testing.T)
 		t.Fatalf("expected siteBody.creationSource=series for 2+ article slots, got %#v", meta2.SiteBody["creationSource"])
 	}
 }
+
+func TestArticlePlanScopeAndChineseCoverTitleEnrichment(t *testing.T) {
+	var lastReq map[string]any
+	mockSite := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/studio/article-plan" {
+			_ = json.NewDecoder(r.Body).Decode(&lastReq)
+			// Return both cover (without title/Chinese rule) and inline to verify strict scope filtering + enrichment.
+			_, _ = w.Write([]byte(`{"source":"model","cover":{"subject":"温暖灯光下的手绘书桌与笔记本","purpose":"封面"},"illustrations":[{"afterBlockIdx":1,"subject":"步骤分解图","layout":"IG-001"}]}`))
+			return
+		}
+		w.WriteHeader(404)
+	}))
+	defer mockSite.Close()
+
+	srv, _ := setupTestServer(t, mockSite.URL)
+	_ = secrets.Set(secrets.SiteToken, "hwt_test_scope")
+	h := srv.Handler()
+	content := "# 怎样用AI一次制作100篇小红书图文\n\n从选题规划到批量出图的完整方法论。"
+
+	// 1. planScope="cover" -> strictly 1 cover slot, 0 inline slots, enriched with title + Simplified Chinese guardrail.
+	rrCover := doReq(t, h, srv.Token, "POST", "/api/article/plan", map[string]any{
+		"title": "", "content": content, "coverRatio": "2.35:1", "inlineRatio": "4:3", "planScope": "cover",
+	})
+	if rrCover.Code != 200 {
+		t.Fatalf("cover plan failed: %d %s", rrCover.Code, rrCover.Body.String())
+	}
+	if lastReq["planScope"] != "cover" || lastReq["includeCover"] != true {
+		t.Fatalf("expected planScope=cover & includeCover=true forwarded to site, got %#v", lastReq)
+	}
+	var respCover struct{ Slots []map[string]any }
+	_ = json.Unmarshal(rrCover.Body.Bytes(), &respCover)
+	if len(respCover.Slots) != 1 || respCover.Slots[0]["role"] != "cover" {
+		t.Fatalf("expected strictly 1 cover slot, got %#v", respCover.Slots)
+	}
+	coverTheme, _ := respCover.Slots[0]["theme"].(string)
+	if !strings.Contains(coverTheme, "怎样用AI一次制作100篇小红书图文") {
+		t.Fatalf("expected cover theme to include H1 article title, got %q", coverTheme)
+	}
+	if !strings.Contains(coverTheme, "简体中文") {
+		t.Fatalf("expected cover theme to include Simplified Chinese text guardrail, got %q", coverTheme)
+	}
+
+	// 2. planScope="inline" -> strictly inline slots, 0 cover slots.
+	rrInline := doReq(t, h, srv.Token, "POST", "/api/article/plan", map[string]any{
+		"title": "怎样用AI一次制作100篇小红书图文", "content": content, "planScope": "inline",
+	})
+	if rrInline.Code != 200 {
+		t.Fatalf("inline plan failed: %d %s", rrInline.Code, rrInline.Body.String())
+	}
+	var respInline struct{ Slots []map[string]any }
+	_ = json.Unmarshal(rrInline.Body.Bytes(), &respInline)
+	if len(respInline.Slots) != 1 || respInline.Slots[0]["role"] != "inline" {
+		t.Fatalf("expected strictly 1 inline slot, got %#v", respInline.Slots)
+	}
+
+	// 3. Local fallback with planScope="cover" also returns strictly 1 cover slot with title + Chinese guardrail.
+	_ = secrets.Delete(secrets.SiteToken)
+	rrLocalCover := doReq(t, h, srv.Token, "POST", "/api/article/plan", map[string]any{
+		"title": "手绘风封面测试", "content": "第一段。\n\n第二段。", "planScope": "cover",
+	})
+	if rrLocalCover.Code != 200 {
+		t.Fatalf("local cover plan failed: %d %s", rrLocalCover.Code, rrLocalCover.Body.String())
+	}
+	var respLocal struct{ Slots []map[string]any }
+	_ = json.Unmarshal(rrLocalCover.Body.Bytes(), &respLocal)
+	if len(respLocal.Slots) != 1 || respLocal.Slots[0]["role"] != "cover" {
+		t.Fatalf("expected strictly 1 local cover slot, got %#v", respLocal.Slots)
+	}
+	localTheme, _ := respLocal.Slots[0]["theme"].(string)
+	if !strings.Contains(localTheme, "手绘风封面测试") || !strings.Contains(localTheme, "简体中文") {
+		t.Fatalf("expected local cover theme to contain title & Simplified Chinese rule, got %q", localTheme)
+	}
+
+	// 4. Pure-English article cover must NOT be forced into Chinese.
+	enTheme := enrichCoverSlotTheme("Warm minimalist workspace illustration", "Building Fast Local Agents", "A guide to local desktop agents.")
+	if strings.Contains(enTheme, "简体中文") || !strings.Contains(enTheme, "Building Fast Local Agents") {
+		t.Fatalf("unexpected English cover enrichment: %q", enTheme)
+	}
+}

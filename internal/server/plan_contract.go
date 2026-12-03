@@ -115,7 +115,97 @@ func snapAnchorToContent(anchor, content string, blocks []map[string]any) string
 	return anchor
 }
 
+func normalizeArticlePlanScope(planScope string, includeCover bool) (scope string, wantCover bool, wantInline bool) {
+	switch strings.ToLower(strings.TrimSpace(planScope)) {
+	case "cover", "cover_only":
+		return "cover", true, false
+	case "inline", "inline_only", "illustrations":
+		return "inline", false, true
+	case "both", "all":
+		return "both", true, true
+	default:
+		if includeCover {
+			return "both", true, true
+		}
+		return "inline", false, true
+	}
+}
+
+func resolveArticleTitle(title, content string) string {
+	t := strings.TrimSpace(title)
+	if t != "" && t != "未命名" && t != "（未命名）" && t != "未命名文章" {
+		return stripMarkdownLead(t)
+	}
+	for _, line := range strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "# ") {
+			h := strings.TrimSpace(strings.TrimPrefix(trimmed, "# "))
+			if h != "" {
+				return stripMarkdownLead(h)
+			}
+		}
+	}
+	return stripMarkdownLead(t)
+}
+
+func hasCJKRune(s string) bool {
+	for _, r := range s {
+		if r >= 0x3400 && r <= 0x9FFF {
+			return true
+		}
+	}
+	return false
+}
+
+func articleIsChinese(title, content string) bool {
+	if hasCJKRune(title) {
+		return true
+	}
+	return hasCJKRune(firstNRunes(content, 400))
+}
+
+// enrichCoverSlotTheme ensures cover prompts include an explicit main title and
+// (for Chinese articles) a Simplified Chinese visible-text requirement so image
+// models do not omit the headline or hallucinate English text (#278).
+func enrichCoverSlotTheme(theme, articleTitle, content string) string {
+	out := strings.TrimSpace(theme)
+	if out == "" {
+		return ""
+	}
+	cleanTitle := firstNRunes(resolveArticleTitle(articleTitle, content), 28)
+	if articleIsChinese(articleTitle, content) {
+		hasTitle := strings.Contains(out, "主标题") || strings.Contains(out, "封面标题") || strings.Contains(out, "大标题")
+		if !hasTitle && cleanTitle != "" && strings.Contains(out, cleanTitle) {
+			hasTitle = true
+		}
+		if !hasTitle && cleanTitle != "" {
+			out = fmt.Sprintf("封面主标题：「%s」。%s", cleanTitle, out)
+		}
+		hasZhRule := strings.Contains(out, "简体中文") || strings.Contains(out, "中文文字") || strings.Contains(out, "禁止英文") || strings.Contains(out, "严禁出现英文") || strings.Contains(out, "不要英文")
+		if !hasZhRule {
+			if !strings.HasSuffix(out, "。") && !strings.HasSuffix(out, ".") {
+				out += "。"
+			}
+			out += "画面中主标题及全部可见文字必须使用清晰准确的简体中文排版，主标题醒目突出并留出清晰文字区，严禁擅自翻译成英文或出现任何英文装饰字。"
+		}
+		return out
+	}
+	if cleanTitle != "" {
+		low := strings.ToLower(out)
+		if !strings.Contains(low, "title") && !strings.Contains(low, strings.ToLower(cleanTitle)) {
+			out = fmt.Sprintf("Cover main title: \"%s\". %s", cleanTitle, out)
+		}
+	}
+	return out
+}
+
 func articleSlots(raw json.RawMessage, content, coverRatio, inlineRatio string, includeCover bool) ([]map[string]any, []string) {
+	scope, _, _ := normalizeArticlePlanScope("", includeCover)
+	return articleSlotsWithScope(raw, "", content, coverRatio, inlineRatio, scope)
+}
+
+func articleSlotsWithScope(raw json.RawMessage, title, content, coverRatio, inlineRatio, planScope string) ([]map[string]any, []string) {
+	_, wantCover, wantInline := normalizeArticlePlanScope(planScope, true)
 	var obj struct {
 		Cover             map[string]any   `json:"cover"`
 		Illustrations     []map[string]any `json:"illustrations"`
@@ -127,20 +217,27 @@ func articleSlots(raw json.RawMessage, content, coverRatio, inlineRatio string, 
 	}
 	rows := obj.Slots
 	if len(rows) == 0 {
-		if includeCover && obj.Cover != nil {
+		if wantCover && obj.Cover != nil {
 			obj.Cover["role"] = "cover"
 			rows = append(rows, obj.Cover)
 		}
-		rows = append(rows, obj.Illustrations...)
+		if wantInline {
+			rows = append(rows, obj.Illustrations...)
+		}
 	}
 	blocks := articleBlocks(content)
 	var slots []map[string]any
+	coverCount := 0
 	for _, row := range rows {
 		role := firstStr(planString(row, "role"), "inline")
 		if role != "cover" {
 			role = "inline"
 		}
-		if role == "cover" && !includeCover {
+		if role == "cover" {
+			if !wantCover || coverCount >= 1 {
+				continue
+			}
+		} else if !wantInline {
 			continue
 		}
 		theme := firstStr(planString(row, "theme"), planString(row, "subject"))
@@ -150,14 +247,18 @@ func articleSlots(raw json.RawMessage, content, coverRatio, inlineRatio string, 
 		ratio := inlineRatio
 		if role == "cover" {
 			ratio = coverRatio
+			theme = enrichCoverSlotTheme(theme, title, content)
+			coverCount++
 		}
 		anchor := firstStr(planString(row, "anchor"), planString(row, "anchorText"))
-		if anchor == "" && role != "cover" {
-			if index, ok := row["afterBlockIdx"].(float64); ok && int(index) >= 0 && int(index) < len(blocks) {
-				anchor, _ = blocks[int(index)]["text"].(string)
+		if role == "cover" {
+			anchor = ""
+		} else {
+			if anchor == "" {
+				if index, ok := row["afterBlockIdx"].(float64); ok && int(index) >= 0 && int(index) < len(blocks) {
+					anchor, _ = blocks[int(index)]["text"].(string)
+				}
 			}
-		}
-		if role != "cover" {
 			anchor = snapAnchorToContent(anchor, content, blocks)
 		}
 		slots = append(slots, map[string]any{
@@ -169,9 +270,11 @@ func articleSlots(raw json.RawMessage, content, coverRatio, inlineRatio string, 
 	return slots, obj.RecommendedStyles
 }
 
-func articlePlanRequest(title, content, style, coverRatio, inlineRatio string, includeCover bool) map[string]any {
+func articlePlanRequest(title, content, style, coverRatio, inlineRatio, planScope string) map[string]any {
+	scope, wantCover, _ := normalizeArticlePlanScope(planScope, true)
 	return map[string]any{
 		"title": title, "blocks": articleBlocks(content), "charCount": utf8.RuneCountInString(content),
-		"styleId": style, "coverRatio": coverRatio, "inlineRatio": inlineRatio, "includeCover": includeCover,
+		"styleId": style, "coverRatio": coverRatio, "inlineRatio": inlineRatio,
+		"includeCover": wantCover, "planScope": scope,
 	}
 }
