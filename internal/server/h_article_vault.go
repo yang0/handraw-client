@@ -848,6 +848,148 @@ func (s *Server) articleVaultWriteMeta(w http.ResponseWriter, r *http.Request) (
 	return map[string]any{"ok": true, "path": normRel}, nil
 }
 
+func slugNoSpace(s, fallback string) string {
+	cleaned := sanitizeName(strings.TrimSpace(s))
+	cleaned = strings.Join(strings.Fields(cleaned), "-")
+	cleaned = strings.Trim(cleaned, "-._")
+	if cleaned == "" {
+		return fallback
+	}
+	return cleaned
+}
+
+func cleanMarkdownAlt(s, fallback string) string {
+	out := strings.TrimSpace(s)
+	out = strings.NewReplacer("[", "(", "]", ")", "\r", " ", "\n", " ").Replace(out)
+	out = strings.Join(strings.Fields(out), " ")
+	if out == "" {
+		return fallback
+	}
+	return out
+}
+
+// articleVaultImportImage copies a local image (from Works / Self-built Library / Inspirations /
+// Galleries) or decodes a dataUrl (clipboard paste / drag-drop / local file picker) into the
+// active note's Obsidian-compatible ./assets/<slug>/ directory so inline Markdown insertion
+// writes real portable ![alt](assets/<slug>/<file>.ext) links (#282).
+func (s *Server) articleVaultImportImage(w http.ResponseWriter, r *http.Request) (any, error) {
+	dir, err := s.activeArticleVaultDir()
+	if err != nil {
+		return nil, err
+	}
+	var body struct {
+		NotePath   string `json:"notePath"`
+		SourcePath string `json:"sourcePath"`
+		DataURL    string `json:"dataUrl"`
+		Filename   string `json:"filename"`
+		Alt        string `json:"alt"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	noteAbs, _, err := resolveVaultMarkdownPath(dir, body.NotePath, true)
+	if err != nil {
+		return nil, err
+	}
+	noteDir := filepath.Dir(noteAbs)
+	rootAbs, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+
+	var raw []byte
+	var srcBaseName string
+
+	if strings.TrimSpace(body.DataURL) != "" {
+		decoded, dErr := decodeDataURL(body.DataURL)
+		if dErr != nil || len(decoded) == 0 {
+			return nil, bad("无法解析图片数据")
+		}
+		if len(decoded) > 25<<20 {
+			return nil, bad("图片超过 25MB 大小限制")
+		}
+		raw = decoded
+		srcBaseName = strings.TrimSpace(body.Filename)
+	} else if strings.TrimSpace(body.SourcePath) != "" {
+		srcAbs, rErr := s.resolvePublishMediaPath(body.SourcePath)
+		if rErr != nil {
+			return nil, rErr
+		}
+		srcBaseName = firstStr(strings.TrimSpace(body.Filename), filepath.Base(srcAbs))
+		// If the chosen image already lives inside this note's directory subtree (e.g. ./assets/...),
+		// reuse its existing relative path cleanly without duplicating bytes on disk.
+		if relToNote, relErr := filepath.Rel(noteDir, srcAbs); relErr == nil &&
+			relToNote != "" && relToNote != "." && !strings.HasPrefix(relToNote, "..") && !filepath.IsAbs(relToNote) {
+			normRel := filepath.ToSlash(relToNote)
+			vaultRel, _ := filepath.Rel(rootAbs, srcAbs)
+			stem := strings.TrimSuffix(filepath.Base(srcAbs), filepath.Ext(srcAbs))
+			alt := cleanMarkdownAlt(body.Alt, cleanMarkdownAlt(stem, "插图"))
+			linkHref := strings.ReplaceAll(normRel, " ", "%20")
+			return map[string]any{
+				"ok":        true,
+				"relPath":   normRel,
+				"vaultPath": filepath.ToSlash(vaultRel),
+				"absPath":   srcAbs,
+				"alt":       alt,
+				"markdown":  fmt.Sprintf("![%s](%s)", alt, linkHref),
+			}, nil
+		}
+		data, rdErr := os.ReadFile(srcAbs)
+		if rdErr != nil {
+			return nil, bad("读取来源图片失败：" + rdErr.Error())
+		}
+		raw = data
+	} else {
+		return nil, bad("请提供图片来源路径或图片数据")
+	}
+
+	ext := strings.ToLower(sniffImageExt(raw))
+	if ext == "" {
+		ext = strings.ToLower(filepath.Ext(srcBaseName))
+	}
+	switch ext {
+	case ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".avif":
+	default:
+		ext = ".png"
+	}
+
+	baseSlug := slugNoSpace(firstNRunes(strings.TrimSuffix(filepath.Base(noteAbs), filepath.Ext(noteAbs)), 36), "article")
+	assetRelDir := "assets/" + baseSlug
+	assetAbsDir := filepath.Join(noteDir, filepath.FromSlash(assetRelDir))
+	if err := os.MkdirAll(assetAbsDir, 0o755); err != nil {
+		return nil, err
+	}
+
+	stemRaw := strings.TrimSuffix(filepath.Base(srcBaseName), filepath.Ext(srcBaseName))
+	stem := slugNoSpace(firstNRunes(stemRaw, 28), "img")
+	sum := sha256.Sum256(raw)
+	hash6 := hex.EncodeToString(sum[:3])
+	fname := fmt.Sprintf("%s-%s%s", stem, hash6, ext)
+	dstAbs := filepath.Join(assetAbsDir, fname)
+
+	// Re-check strict vault boundary before writing.
+	if relCheck, cErr := filepath.Rel(rootAbs, dstAbs); cErr != nil || strings.HasPrefix(relCheck, "..") {
+		return nil, bad("目标图片路径超出文章库范围")
+	}
+	if _, stErr := os.Stat(dstAbs); stErr != nil {
+		if wErr := os.WriteFile(dstAbs, raw, 0o644); wErr != nil {
+			return nil, wErr
+		}
+	}
+
+	relPath := assetRelDir + "/" + fname
+	vaultRel, _ := filepath.Rel(rootAbs, dstAbs)
+	alt := cleanMarkdownAlt(body.Alt, cleanMarkdownAlt(stemRaw, "插图"))
+	return map[string]any{
+		"ok":        true,
+		"relPath":   relPath,
+		"vaultPath": filepath.ToSlash(vaultRel),
+		"absPath":   dstAbs,
+		"alt":       alt,
+		"markdown":  fmt.Sprintf("![%s](%s)", alt, relPath),
+	}, nil
+}
+
 func (s *Server) articleVaultDeleteFile(w http.ResponseWriter, r *http.Request) (any, error) {
 	dir, err := s.activeArticleVaultDir()
 	if err != nil {

@@ -3112,6 +3112,87 @@ dialog.modal-picker .modal-body {
   object-fit: contain;
   display: block;
 }
+/* Editorial Cover Banner (#282) */
+.ic-art-cover-banner {
+  margin: 0 0 14px;
+}
+.ic-art-cover-banner-stage {
+  position: relative;
+  width: 100%;
+  max-height: 300px;
+  min-height: 140px;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  cursor: zoom-in;
+  box-shadow: 0 4px 16px rgba(24, 20, 16, 0.08);
+}
+.ic-art-cover-banner-stage img {
+  width: 100%;
+  height: 100%;
+  max-height: 300px;
+  object-fit: cover;
+  display: block;
+}
+.ic-art-cover-pill {
+  position: absolute;
+  left: 12px;
+  top: 10px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #f8f5ef;
+  background: rgba(24, 20, 16, 0.62);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+  pointer-events: none;
+}
+.ic-art-cover-actions {
+  position: absolute;
+  right: 12px;
+  top: 10px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+  border-radius: 999px;
+  background: rgba(24, 20, 16, 0.78);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  opacity: 0;
+  transition: opacity 0.14s ease;
+}
+.ic-art-cover-banner-stage:hover .ic-art-cover-actions,
+.ic-art-cover-banner-stage:focus-within .ic-art-cover-actions {
+  opacity: 1;
+}
+.ic-art-cover-act {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: #f8f5ef;
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 4px 9px;
+  border-radius: 999px;
+  cursor: pointer;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.ic-art-cover-act:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+.ic-art-cover-act.is-danger:hover {
+  background: rgba(210, 62, 48, 0.85);
+  color: #fff;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ic-art-cover-actions {
+    transition: none;
+  }
+}
 .ic-art-inline-grid {
   display: grid;
   grid-template-columns: 148px minmax(0, 1fr);

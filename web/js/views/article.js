@@ -1291,7 +1291,7 @@ export async function renderArticle(root, ctx, params = {}) {
       applyFormat("wikilink");
     },
     hasCoverSlot: () => (state.slots || []).some((s) => s.role === "cover"),
-    onAddCover: () => insertSlotAt("", "cover"),
+    onAddCover: () => openInsertImagePicker(null, "cover", "works"),
     onLinksUpdated: (d) => {
       const cnt = (d.backlinks?.length || 0) + (d.outgoing || []).filter((x) => !x.isImage).length;
       drawerTabLinksBtn.textContent = cnt > 0 ? `🔗 双链 (${cnt})` : "🔗 双链";
@@ -1371,8 +1371,12 @@ export async function renderArticle(root, ctx, params = {}) {
     getSlots: () => state.slots || [],
     renderSlotCard: (sl, no, desc, orphan) => renderSlotCard(sl, no, desc, orphan),
     insertSlotAt: (anchor, role) => insertSlotAt(anchor, role),
-    insertImageAt: (anchor, role) => openInsertImagePicker(anchor, role || "inline", "works"),
-    insertLocalImageAt: (anchor, role) => openInsertLocalImagePicker(anchor, role || "inline"),
+    insertImageAt: (cursorPos, role) => openInsertImagePicker(cursorPos, role || "inline", "works"),
+    insertLocalImageAt: (cursorPos, role) => openInsertLocalImagePicker(cursorPos, role || "inline"),
+    onPasteOrDropImages: (files, cursorPos, sourceLabel) => handleEditorImageFiles(files, cursorPos, sourceLabel),
+    onLightboxImage: (src, alt) => openLightbox(src, alt),
+    onReplaceInlineImage: (fromPos, toPos, rawLine) => replaceInlineImageLine(fromPos, toPos, rawLine),
+    onEditInlineImageCaption: (fromPos, toPos, rawLine) => editInlineImageCaption(fromPos, toPos, rawLine),
     onAskAiSelection: (selArg, mode) => {
       state.rightDrawerTab = "ai";
       const selObj = typeof selArg === "string"
@@ -2513,45 +2517,16 @@ export async function renderArticle(root, ctx, params = {}) {
   });
 
   const moreParamsBtn = el("button", { type: "button", class: "btn btn-sm", onClick: openMoreSettingsModal }, "⚙ 配图参数");
-  let insertImgMenuOpen = false;
-  const closeInsertImgMenu = () => {
-    insertImgMenuOpen = false;
-    insertImgMenu.classList.add("hidden");
-    insertImgBtn.setAttribute("aria-expanded", "false");
-  };
   const insertImgBtn = el("button", {
     type: "button",
     class: "btn btn-sm",
-    "aria-haspopup": "menu",
-    "aria-expanded": "false",
-    title: "直接插入已有图片（支持参考图弹窗或本地图片）",
-    onClick: (e) => {
-      e.stopPropagation();
+    title: "插入图片到正文光标处（支持作品库、图库、灵感库、本地文件，也可直接在编辑器 Ctrl+V 粘贴或拖入图片）",
+    onClick: () => {
       closePlanMenu();
-      insertImgMenuOpen = !insertImgMenuOpen;
-      insertImgMenu.classList.toggle("hidden", !insertImgMenuOpen);
-      insertImgBtn.setAttribute("aria-expanded", String(insertImgMenuOpen));
+      const pos = liveEditor.getEditorView?.()?.state.selection.main.to;
+      openInsertImagePicker(typeof pos === "number" ? pos : null, "inline", "works");
     },
-  }, "🖼 插入图片 ▾");
-  const makeInsertImgOption = (label, desc, run) => el("button", {
-    type: "button",
-    class: "ic-wechat-plan-opt",
-    role: "menuitem",
-    onClick: (e) => {
-      e.stopPropagation();
-      closeInsertImgMenu();
-      run();
-    },
-  },
-    el("span", { class: "ic-wechat-plan-opt-title" }, label),
-    el("span", { class: "ic-wechat-plan-opt-desc" }, desc)
-  );
-  const insertImgMenu = el("div", { class: "ic-wechat-plan-menu hidden", role: "menu", "aria-label": "插入图片方式" },
-    makeInsertImgOption("📚 从参考图弹窗选图", "从作品库、自建图库、灵感库、扩展画廊或本地上传选图", () => openInsertImagePicker("", "inline", "works")),
-    makeInsertImgOption("📁 直接选本地图片", "打开本地文件夹，支持多选 PNG / JPG / WebP 插入正文", () => openInsertLocalImagePicker("", "inline")),
-    makeInsertImgOption("🖼 选封面图（图库 / 本地）", "直接从参考图弹窗或本地文件指定文章封面", () => openInsertImagePicker("", "cover", "works"))
-  );
-  const insertImgWrap = el("div", { class: "ic-wechat-plan-wrap" }, insertImgBtn, insertImgMenu);
+  }, "🖼 插入图片");
 
   let planMenuOpen = false;
   const closePlanMenu = () => {
@@ -2568,7 +2543,6 @@ export async function renderArticle(root, ctx, params = {}) {
     onClick: (e) => {
       e.stopPropagation();
       if (planning) return;
-      closeInsertImgMenu();
       planMenuOpen = !planMenuOpen;
       planMenu.classList.toggle("hidden", !planMenuOpen);
       planBtn.setAttribute("aria-expanded", String(planMenuOpen));
@@ -2599,7 +2573,6 @@ export async function renderArticle(root, ctx, params = {}) {
       return;
     }
     if (planMenuOpen && !planWrap.contains(e.target)) closePlanMenu();
-    if (insertImgMenuOpen && !insertImgWrap.contains(e.target)) closeInsertImgMenu();
   };
   document.addEventListener("click", onPlanDocClick);
   const sampleBtn = el("button", { type: "button", class: "btn btn-sm", onClick: () => runGenerate(true, false) }, "封面样张");
@@ -2617,7 +2590,7 @@ export async function renderArticle(root, ctx, params = {}) {
       moreParamsBtn
     ),
     el("div", { class: "ic-wechat-bottombar-right" },
-      insertImgWrap,
+      insertImgBtn,
       planWrap,
       sampleBtn,
       batchBtn,
@@ -4229,7 +4202,205 @@ export async function renderArticle(root, ctx, params = {}) {
       if (ln) return ln;
     }
     const blocks = paragraphBlocks();
-    return blocks.length ? blocks[blocks.length - 1] : "";
+    return blocks.length ? (blocks[blocks.length - 1]?.trimmed || "") : "";
+  }
+
+  function readFileAsDataUrl(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ""));
+      reader.onerror = () => reject(new Error("读取图片文件失败"));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function sanitizeMdAlt(raw, fallback = "插图") {
+    const cleaned = String(raw || "")
+      .replace(/[\[\]\r\n]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    return cleaned || fallback;
+  }
+
+  // Copy/save an image (from picker sourcePath OR local File) into the active note's
+  // Obsidian-compatible ./assets/<slug>/ directory and return standard Markdown (![alt](relPath)).
+  // Standalone non-vault drafts fall back cleanly to /api/images/import (#282).
+  async function materializeImageForNote({ sourcePath = "", file = null, alt = "" } = {}) {
+    const fallbackName = file
+      ? String(file.name || "").replace(/\.[^.]+$/, "")
+      : String(sourcePath || "").split(/[\\/]/).pop()?.replace(/\.[^.]+$/, "");
+    const cleanAlt = sanitizeMdAlt(alt || fallbackName, "插图");
+
+    if (state.activeFile) {
+      const payload = { notePath: state.activeFile, alt: cleanAlt };
+      if (file) {
+        payload.dataUrl = await readFileAsDataUrl(file);
+        payload.filename = file.name || "paste.png";
+      } else {
+        payload.sourcePath = String(sourcePath || "").trim();
+      }
+      const res = await api("POST", "/api/article/vault/import-image", payload);
+      if (!res?.markdown) throw new Error("导入图片到文章素材目录失败");
+      return res;
+    }
+
+    let finalPath = String(sourcePath || "").trim();
+    if (file && !finalPath) {
+      finalPath = await importTempReferenceFile(file);
+    }
+    if (!finalPath) throw new Error("未获取到有效图片路径");
+    const url = localImg(finalPath, 0);
+    return {
+      ok: true,
+      relPath: url,
+      absPath: finalPath,
+      alt: cleanAlt,
+      markdown: `![${cleanAlt}](${url})`,
+    };
+  }
+
+  function setCoverFromPath(imgPath) {
+    const clean = String(imgPath || "").trim();
+    if (!clean) return;
+    let coverSlot = state.slots.find((s) => s.role === "cover");
+    if (!coverSlot) {
+      coverSlot = {
+        id: randomId(),
+        role: "cover",
+        anchor: "",
+        title: "文章封面",
+        theme: state.title || "文章封面",
+        ratio: state.coverRatio,
+        imagePath: "",
+        variants: [],
+        selected: true,
+      };
+      state.slots.unshift(coverSlot);
+    }
+    applyPickedImageToSlot(coverSlot, clean);
+    toast("已设置文章封面图");
+  }
+
+  async function insertMarkdownImagesAt(cursorPos, items) {
+    const list = Array.isArray(items) ? items : [];
+    if (!list.length) return;
+    const mdLines = [];
+    let failed = 0;
+    for (const item of list) {
+      try {
+        const res = await materializeImageForNote(item);
+        if (res?.markdown) mdLines.push(res.markdown);
+      } catch (err) {
+        failed++;
+        toast(err?.message || "插入图片失败");
+      }
+    }
+    if (!mdLines.length) return;
+    liveEditor.insertBlockAtCursor(mdLines.join("\n\n"), cursorPos, true);
+    renderPreviewStage();
+    syncBottomBar();
+    session.persist();
+    if (state.activeFile) {
+      refreshVaultTree().catch(() => {});
+    }
+    toast(failed > 0
+      ? `已插入 ${mdLines.length} 张图片（${failed} 张失败）`
+      : `已插入 ${mdLines.length} 张图片到正文（Ctrl+Z 可撤销）`);
+  }
+
+  async function handleEditorImageFiles(files, cursorPos = null, sourceLabel = "粘贴") {
+    const list = Array.from(files || []).filter(Boolean);
+    if (!list.length) return;
+    toast(`正在${sourceLabel}并保存 ${list.length} 张图片…`);
+    await insertMarkdownImagesAt(
+      typeof cursorPos === "number" ? cursorPos : null,
+      list.map((f, idx) => ({
+        file: f,
+        alt: String(f.name || "").replace(/\.[^.]+$/, "") || `${sourceLabel}图片${list.length > 1 ? idx + 1 : ""}`,
+      }))
+    );
+  }
+
+  function replaceInlineImageLine(fromPos, toPos, rawLine) {
+    const mdMatch = String(rawLine || "").trim().match(/^!\[([^\]]*)\]\(([^)]+)\)$/);
+    const existingAlt = mdMatch ? mdMatch[1] : "";
+    openReferencePickerModal({
+      currentRefs: [],
+      maxCount: 1,
+      title: "更换正文图片（支持图库 / 本地图片）",
+      initialTab: "works",
+      confirmLabel: "✓ 替换此图",
+      requireSelection: true,
+      quickConfirmOnDblClick: true,
+      onConfirm: async (paths, metaList) => {
+        const picked = Array.isArray(paths) && paths.length ? paths[paths.length - 1] : "";
+        if (!picked) return;
+        const meta = Array.isArray(metaList) && metaList.length ? metaList[metaList.length - 1] : null;
+        try {
+          const res = await materializeImageForNote({
+            sourcePath: picked,
+            alt: existingAlt || meta?.label || "",
+          });
+          if (res?.markdown) {
+            liveEditor.replaceLineRange(fromPos, toPos, res.markdown);
+            renderPreviewStage();
+            if (state.activeFile) refreshVaultTree().catch(() => {});
+            toast("已替换图片（Ctrl+Z 可撤销）");
+          }
+        } catch (err) {
+          toast(err?.message || "替换图片失败");
+        }
+      },
+    });
+  }
+
+  function editInlineImageCaption(fromPos, toPos, rawLine) {
+    const mdMatch = String(rawLine || "").trim().match(/^!\[([^\]]*)\]\(([^)]+)\)$/);
+    if (!mdMatch) return;
+    const curAlt = mdMatch[1] || "";
+    const href = mdMatch[2] || "";
+    const altIn = el("input", { class: "input", value: curAlt, placeholder: "输入图片说明文字…" });
+    const submit = () => {
+      const nextAlt = sanitizeMdAlt(altIn.value, "");
+      liveEditor.replaceLineRange(fromPos, toPos, `![${nextAlt}](${href})`);
+      closeModal();
+      renderPreviewStage();
+      toast("已更新图片说明");
+    };
+    altIn.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); submit(); }
+    });
+    showModal("编辑图片说明", el("div", { class: "col", style: { gap: "8px" } },
+      el("div", { class: "field" }, el("label", null, "图片说明 (Alt 文本)"), altIn),
+      el("span", { class: "muted mono", style: { fontSize: "11.5px", wordBreak: "break-all" } }, href)
+    ), [
+      el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
+      el("button", { type: "button", class: "btn btn-primary", onClick: submit }, "确定"),
+    ]);
+    altIn.focus();
+    altIn.select();
+  }
+
+  async function embedSlotToMarkdown(sl) {
+    if (!sl || !sl.imagePath) return;
+    try {
+      const res = await materializeImageForNote({
+        sourcePath: sl.imagePath,
+        alt: sl.title || sl.theme || "插图",
+      });
+      const anchor = typeof sl.anchor === "string" ? sl.anchor : (sl.anchor?.trimmed || "");
+      liveEditor.insertBlockAfterAnchor(anchor, res.markdown);
+      state.slots = state.slots.filter((s) => s.id !== sl.id);
+      renderFlow();
+      renderPreviewStage();
+      syncBottomBar();
+      session.persist();
+      persistArticleMeta();
+      if (state.activeFile) refreshVaultTree().catch(() => {});
+      toast("已将 AI 配图落盘并嵌入正文（Ctrl+Z 可撤销）");
+    } catch (err) {
+      toast(err?.message || "嵌入正文失败");
+    }
   }
 
   function buildArticleMetaPayload() {
@@ -4299,6 +4470,9 @@ export async function renderArticle(root, ctx, params = {}) {
       title: isCover ? "选择文章封面图（图库 / 本地图片）" : "选择插图（图库 / 本地图片）",
       initialTab,
       stacked,
+      confirmLabel: isCover ? "✓ 设为封面" : "✓ 选用此图",
+      requireSelection: true,
+      quickConfirmOnDblClick: true,
       onConfirm: (paths) => {
         const picked = Array.isArray(paths) && paths.length ? paths[paths.length - 1] : "";
         if (!picked) return;
@@ -4308,67 +4482,40 @@ export async function renderArticle(root, ctx, params = {}) {
     });
   }
 
-  function insertImagesAt(anchorText, paths, role = "inline") {
-    const valid = (Array.isArray(paths) ? paths : []).map((p) => String(p || "").trim()).filter(Boolean);
-    if (!valid.length) return;
+  function openInsertImagePicker(cursorPos = null, role = "inline", initialTab = "works") {
     const isCover = role === "cover";
-    if (isCover) {
-      let coverSlot = state.slots.find((s) => s.role === "cover");
-      if (!coverSlot) {
-        coverSlot = {
-          id: randomId(),
-          role: "cover",
-          anchor: "",
-          title: "文章封面",
-          theme: state.title || "文章封面",
-          ratio: state.coverRatio,
-          imagePath: "",
-          variants: [],
-          selected: true,
-        };
-        state.slots.unshift(coverSlot);
-      }
-      applyPickedImageToSlot(coverSlot, valid[valid.length - 1]);
-      toast("已设置文章封面图");
-      return;
-    }
-    const effectiveAnchor = String(anchorText || "").trim() || currentCursorAnchor();
-    for (const p of valid) {
-      const idx = state.slots.filter((s) => s.role !== "cover").length + 1;
-      const baseName = p.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, "") || `插图 ${idx}`;
-      state.slots.push({
-        id: randomId(),
-        role: "inline",
-        anchor: effectiveAnchor,
-        title: `插图 ${idx}`,
-        theme: baseName,
-        ratio: state.inlineRatio,
-        imagePath: p,
-        variants: [p],
-        selected: true,
-      });
-    }
-    renderFlow();
-    renderPreviewStage();
-    syncBottomBar();
-    session.persist();
-    persistArticleMeta();
-    toast(`已插入 ${valid.length} 张图片到正文`);
-  }
-
-  function openInsertImagePicker(anchorText = "", role = "inline", initialTab = "works") {
-    const isCover = role === "cover";
+    const capturedPos = typeof cursorPos === "number"
+      ? cursorPos
+      : (liveEditor.getEditorView?.()?.state.selection.main.to ?? null);
     openReferencePickerModal({
       currentRefs: [],
       maxCount: isCover ? 1 : 6,
-      title: isCover ? "选择文章封面图（支持图库或本地上传）" : "插入文章图片（从参考图库 / 本地图片选择）",
+      title: isCover ? "选择文章封面图（支持图库 / 本地图片）" : "插入图片到正文（图库 / 本地图片 / 粘贴）",
       initialTab,
-      onConfirm: (paths) => insertImagesAt(anchorText, paths, role),
+      confirmLabel: isCover ? "✓ 设为封面" : "✓ 插入图片",
+      requireSelection: true,
+      quickConfirmOnDblClick: true,
+      onConfirm: (paths, metaList) => {
+        const valid = (Array.isArray(paths) ? paths : []).map((p) => String(p || "").trim()).filter(Boolean);
+        if (!valid.length) return;
+        if (isCover) {
+          setCoverFromPath(valid[valid.length - 1]);
+          return;
+        }
+        const items = valid.map((p, idx) => ({
+          sourcePath: p,
+          alt: Array.isArray(metaList) && metaList[idx]?.label ? metaList[idx].label : "",
+        }));
+        void insertMarkdownImagesAt(capturedPos, items);
+      },
     });
   }
 
-  function openInsertLocalImagePicker(anchorText = "", role = "inline") {
+  function openInsertLocalImagePicker(cursorPos = null, role = "inline") {
     const isCover = role === "cover";
+    const capturedPos = typeof cursorPos === "number"
+      ? cursorPos
+      : (liveEditor.getEditorView?.()?.state.selection.main.to ?? null);
     const inp = el("input", {
       type: "file",
       accept: "image/*",
@@ -4379,18 +4526,16 @@ export async function renderArticle(root, ctx, params = {}) {
       const files = Array.from(inp.files || []);
       inp.remove();
       if (!files.length) return;
-      const imported = [];
-      for (const f of files) {
+      if (isCover) {
         try {
-          const p = await importTempReferenceFile(f);
-          if (p) imported.push(p);
+          const p = await importTempReferenceFile(files[0]);
+          if (p) setCoverFromPath(p);
         } catch (err) {
-          toast(err?.message || `导入 ${f.name} 失败`);
+          toast(err?.message || "导入封面图片失败");
         }
+        return;
       }
-      if (imported.length) {
-        insertImagesAt(anchorText, imported, role);
-      }
+      await handleEditorImageFiles(files, capturedPos, "导入");
     });
     document.body.appendChild(inp);
     inp.click();
@@ -4418,9 +4563,11 @@ export async function renderArticle(root, ctx, params = {}) {
   }
 
   function openLightbox(path, title) {
-    showModal(title || "配图预览",
+    const raw = String(path || "").trim();
+    const src = /^(https?:|data:|\/files\/|blob:)/i.test(raw) ? raw : localImg(raw);
+    showModal(title || "图片预览",
       el("div", { class: "col", style: { alignItems: "center" } },
-        el("img", { src: localImg(path), alt: title || "", style: { maxWidth: "100%", maxHeight: "70vh", borderRadius: "8px" } })
+        el("img", { src, alt: title || "", style: { maxWidth: "100%", maxHeight: "74vh", borderRadius: "8px", objectFit: "contain" } })
       ),
       [el("button", { type: "button", class: "btn btn-primary", onClick: closeModal }, "关闭")]
     );
@@ -4570,6 +4717,57 @@ export async function renderArticle(root, ctx, params = {}) {
     const layoutObj = layouts.find((l) => resourceId(l) === sl.layout);
     const specMeta = `${ratioText}${layoutObj ? ` · ${layoutObj.id} ${layoutObj.name}` : ""}`;
 
+    // Completed cover renders as a crisp, editorial Cover Banner instead of a heavy AI slot form (#282).
+    if (isCover && sl.imagePath && !isGenerating) {
+      return el("section", { class: "ic-art-cover-banner", dataset: { role: "cover", status: "done" } },
+        el("div", {
+          class: "ic-art-cover-banner-stage",
+          style: { aspectRatio: ratioToCss(ratioText) },
+          title: "点击查看大图",
+          onClick: () => openLightbox(sl.imagePath, sl.title || state.title || "文章封面"),
+        },
+          el("img", { src: localImg(sl.imagePath), alt: sl.title || state.title || "文章封面" }),
+          el("span", { class: "ic-art-cover-pill" }, `文章封面 · ${ratioText}`),
+          el("div", {
+            class: "ic-art-cover-actions",
+            onClick: (ev) => ev.stopPropagation(),
+          },
+            el("button", {
+              type: "button",
+              class: "ic-art-cover-act",
+              title: "从作品库、图库或本地换一张封面",
+              onClick: () => pickImageForSlot(sl, { initialTab: "works" }),
+            }, "🖼 换封面"),
+            el("button", {
+              type: "button",
+              class: "ic-art-cover-act",
+              title: "按当前参数用 AI 重新绘制封面",
+              onClick: () => runGenerate(sl.id, false),
+            }, "✨ AI 重绘"),
+            el("button", {
+              type: "button",
+              class: "ic-art-cover-act",
+              title: "调整封面提示词、比例或切换历史版本",
+              onClick: () => openSlotPromptDialog(sl),
+            }, sl.variants.length > 1 ? `调参数 (${sl.variants.length})` : "调参数"),
+            el("button", {
+              type: "button",
+              class: "ic-art-cover-act is-danger",
+              title: "移除文章封面",
+              onClick: () => {
+                state.slots = state.slots.filter((s) => s.id !== sl.id);
+                renderFlow();
+                renderPreviewStage();
+                syncBottomBar();
+                session.persist();
+                persistArticleMeta();
+              },
+            }, "× 移除")
+          )
+        )
+      );
+    }
+
     const mediaBox = el("div", {
       class: (isCover ? "ic-art-cover-box" : "ic-art-thumb-box") + (sl.imagePath ? " has-image" : " is-empty"),
       style: { aspectRatio: ratioToCss(ratioText) },
@@ -4591,6 +4789,14 @@ export async function renderArticle(root, ctx, params = {}) {
         el("span", { class: "muted", style: { fontSize: "11.5px" } }, specMeta)
       ),
       el("div", { class: "row" },
+        !isCover && sl.imagePath && !isGenerating
+          ? el("button", {
+              type: "button",
+              class: "btn btn-sm btn-primary",
+              title: "将这张 AI 配图保存到文章 assets 目录并转为正文 Markdown 图片",
+              onClick: () => embedSlotToMarkdown(sl),
+            }, "📝 嵌入正文")
+          : null,
         el("button", {
           type: "button",
           class: "btn btn-sm",
@@ -4867,13 +5073,20 @@ export async function renderArticle(root, ctx, params = {}) {
         mdWithSlots = mdWithSlots.slice(0, insertAt) + `\n\n![${sl.title || "配图"}](${placeholder})\n` + mdWithSlots.slice(insertAt);
       }
     });
-    // Also detect already-embedded local markdown images (![alt](path)) so written-back MD files publish cleanly.
+    // Also detect already-embedded local markdown images (![alt](path)) so inline & written-back MD files publish cleanly (#282).
+    const activeDir = parentDirOf(state.activeFile || "");
     mdWithSlots = mdWithSlots.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (full, alt, rawTarget) => {
       const target = String(rawTarget || "").trim();
       if (!target || target.startsWith("local://") || /^https?:\/\//i.test(target) || target.startsWith("data:")) {
         return full;
       }
-      const cleanPath = target.replace(/^<|>$/g, "");
+      let cleanPath = target.replace(/^<|>$/g, "");
+      if (!cleanPath.startsWith("/files/") && !/^[a-zA-Z]:[\\/]/.test(cleanPath) && !cleanPath.startsWith("/")) {
+        let decoded = cleanPath;
+        try { decoded = decodeURIComponent(cleanPath); } catch {}
+        const normRel = decoded.replace(/^\.\//, "");
+        cleanPath = activeDir && !normRel.startsWith(activeDir + "/") ? `${activeDir}/${normRel}` : normRel;
+      }
       let idx = media.findIndex((m) => m.path === cleanPath);
       if (idx < 0) {
         idx = media.length;

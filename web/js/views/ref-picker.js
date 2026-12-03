@@ -181,6 +181,9 @@ export function openReferencePickerModal({
   title = "选择参考图",
   initialTab = "mine",
   stacked = false,
+  confirmLabel = "✓ 确认选用",
+  requireSelection = false,
+  quickConfirmOnDblClick = false,
   onConfirm,
 } = {}) {
   const limit = Math.max(1, Number(maxCount) || MAX_REF_IMAGES);
@@ -237,6 +240,12 @@ export function openReferencePickerModal({
     placeholder: "搜索编号、名称、角度或分类…",
     "aria-label": "搜索参考图",
   });
+  const quickUploadBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm rp-upload-quick-btn",
+    title: "从本机文件夹直接选择图片",
+    onClick: () => localFileInput.click(),
+  }, "📁 本地图片");
   const quickPasteBtn = el("button", {
     type: "button",
     class: "btn btn-sm rp-paste-btn",
@@ -290,55 +299,68 @@ export function openReferencePickerModal({
     onClick: () => closeThisModal(),
   }, "取消");
 
+  function formatConfirmText() {
+    if (limit === 1) {
+      return selectedRefs.length > 0 ? confirmLabel : `${confirmLabel} (未选)`;
+    }
+    return `${confirmLabel} (${selectedRefs.length}/${limit})`;
+  }
+
+  function triggerConfirm() {
+    if (requireSelection && selectedRefs.length === 0) {
+      toast("请先点击选择图片，或点击「📁 本地图片」导入");
+      return;
+    }
+    const result = [...selectedRefs];
+    const resultMeta = result.map((p, idx) => {
+      const meta = itemByPath.get(p);
+      if (meta?.source === "gallery" && meta.galleryId && meta.itemId) {
+        return {
+          index: idx + 1,
+          source: "gallery",
+          galleryId: meta.galleryId,
+          itemId: meta.itemId,
+          variant: meta.variant || "",
+          label: meta.name || meta.itemId,
+          localPath: p,
+        };
+      }
+      if (meta?.source === "work" || meta?.source === "inspiration") {
+        return {
+          index: idx + 1,
+          source: meta.source,
+          id: meta.id || "",
+          label: meta.name || "",
+          prompt: meta.prompt || "",
+          promptZh: meta.promptZh || "",
+          localPath: p,
+        };
+      }
+      if (meta?.id) {
+        return {
+          index: idx + 1,
+          source: "asset",
+          assetId: meta.id,
+          label: meta.name || "",
+          localPath: p,
+        };
+      }
+      return {
+        index: idx + 1,
+        source: "upload",
+        label: meta?.name || "",
+        localPath: p,
+      };
+    });
+    closeThisModal();
+    if (typeof onConfirm === "function") onConfirm(result, resultMeta);
+  }
+
   const confirmBtn = el("button", {
     type: "button",
     class: "btn btn-primary",
-    onClick: () => {
-      const result = [...selectedRefs];
-      const resultMeta = result.map((p, idx) => {
-        const meta = itemByPath.get(p);
-        if (meta?.source === "gallery" && meta.galleryId && meta.itemId) {
-          return {
-            index: idx + 1,
-            source: "gallery",
-            galleryId: meta.galleryId,
-            itemId: meta.itemId,
-            variant: meta.variant || "",
-            label: meta.name || meta.itemId,
-            localPath: p,
-          };
-        }
-        if (meta?.source === "work" || meta?.source === "inspiration") {
-          return {
-            index: idx + 1,
-            source: meta.source,
-            id: meta.id || "",
-            label: meta.name || "",
-            prompt: meta.prompt || "",
-            promptZh: meta.promptZh || "",
-            localPath: p,
-          };
-        }
-        if (meta?.id) {
-          return {
-            index: idx + 1,
-            source: "asset",
-            assetId: meta.id,
-            label: meta.name || "",
-            localPath: p,
-          };
-        }
-        return {
-          index: idx + 1,
-          source: "upload",
-          label: meta?.name || "",
-          localPath: p,
-        };
-      });
-      closeThisModal();
-      if (typeof onConfirm === "function") onConfirm(result, resultMeta);
-    },
-  }, `✓ 确认选用 (${selectedRefs.length}/${limit})`);
+    onClick: triggerConfirm,
+  }, formatConfirmText());
 
   const uploadNameInput = el("input", {
     type: "text",
@@ -854,7 +876,7 @@ export function openReferencePickerModal({
       }
     }
 
-    toolbarEl.append(searchInput, toolbarExtras, quickPasteBtn);
+    toolbarEl.append(searchInput, toolbarExtras, quickUploadBtn, quickPasteBtn);
   }
 
   // ---------- Center Grid (自建图库 / 官方图库) ----------
@@ -879,7 +901,9 @@ export function openReferencePickerModal({
       return hay.includes(q);
     });
 
-    statusStrip.textContent = `共 ${visible.length} 项 · 单击图片直接选用/取消，也可拖入文件或按 Ctrl/⌘ + V 粘贴`;
+    statusStrip.textContent = quickConfirmOnDblClick
+      ? `共 ${visible.length} 项 · 单击选中、双击直接插入，也可点右上「📁 本地图片」或按 Ctrl/⌘ + V 粘贴`
+      : `共 ${visible.length} 项 · 单击图片直接选用/取消，也可拖入文件或按 Ctrl/⌘ + V 粘贴`;
 
     if (!pool.length && activeTab === "mine") {
       grid.appendChild(el("div", { class: "ref-picker-empty" },
@@ -964,6 +988,21 @@ export function openReferencePickerModal({
         "aria-pressed": String(isSel),
         dataset: { refPath: it.image || "", assetId: it.id || "" },
         onClick: () => { void selectGridItem(it); },
+        onDblclick: async (e) => {
+          if (!quickConfirmOnDblClick) return;
+          e.preventDefault();
+          if (!it.image && it.remoteUrl) {
+            await selectGridItem(it);
+          }
+          if (it.image) {
+            if (limit === 1) {
+              selectedRefs = [it.image];
+            } else if (!selectedRefs.includes(it.image)) {
+              if (selectedRefs.length < limit) selectedRefs.push(it.image);
+            }
+            triggerConfirm();
+          }
+        },
         onKeydown: (e) => {
           if (e.key === "Enter" || e.key === " ") {
             e.preventDefault();
@@ -1400,7 +1439,8 @@ export function openReferencePickerModal({
   }
 
   function syncSelectionUI() {
-    confirmBtn.textContent = `✓ 确认选用 (${selectedRefs.length}/${limit})`;
+    confirmBtn.textContent = formatConfirmText();
+    confirmBtn.disabled = Boolean(requireSelection && selectedRefs.length === 0);
     clearBtn.disabled = selectedRefs.length === 0;
     renderSelectedDock();
     renderInspector();
@@ -1433,6 +1473,7 @@ export function openReferencePickerModal({
 
   function setUploadingState(busy, message = "") {
     isUploading = busy;
+    quickUploadBtn.disabled = busy;
     quickPasteBtn.disabled = busy;
     if (uploadDropBtn) {
       uploadDropBtn.disabled = busy;
@@ -1457,7 +1498,7 @@ export function openReferencePickerModal({
     }
 
     const shouldSave = Boolean(saveToLibrary);
-    if (!shouldSave && selectedRefs.length >= limit) {
+    if (!shouldSave && limit > 1 && selectedRefs.length >= limit) {
       toast(`最多选用 ${limit} 张参考图，请先移除一张`);
       return;
     }
@@ -1478,7 +1519,10 @@ export function openReferencePickerModal({
           indexItems();
           savedToLibCount++;
           newlyAddedPath = asset.image;
-          if (!selectedRefs.includes(asset.image)) {
+          if (limit === 1) {
+            selectedRefs = [asset.image];
+            addedToSelection = 1;
+          } else if (!selectedRefs.includes(asset.image)) {
             if (selectedRefs.length < limit) {
               selectedRefs.push(asset.image);
               addedToSelection++;
@@ -1487,13 +1531,16 @@ export function openReferencePickerModal({
             }
           }
         } else {
-          if (selectedRefs.length >= limit) {
+          if (limit > 1 && selectedRefs.length >= limit) {
             skippedByLimit++;
             continue;
           }
           const path = await importTempReferenceFile(f);
           itemByPath.set(path, { name: fileDisplayName(f, customName, i, imgFiles.length), image: path, sourceLabel: `${sourceLabel}临时参考图` });
-          if (!selectedRefs.includes(path)) {
+          if (limit === 1) {
+            selectedRefs = [path];
+            addedToSelection = 1;
+          } else if (!selectedRefs.includes(path)) {
             selectedRefs.push(path);
             addedToSelection++;
           }
@@ -1660,7 +1707,8 @@ export function openReferencePickerModal({
     renderCenter();
     renderInspector();
     renderSelectedDock();
-    confirmBtn.textContent = `✓ 确认选用 (${selectedRefs.length}/${limit})`;
+    confirmBtn.textContent = formatConfirmText();
+    confirmBtn.disabled = Boolean(requireSelection && selectedRefs.length === 0);
     clearBtn.disabled = selectedRefs.length === 0;
   }
 

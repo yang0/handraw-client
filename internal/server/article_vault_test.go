@@ -391,3 +391,86 @@ func TestArticleVaultWriteMetaPersistsCoverWithoutTouchingMarkdown(t *testing.T)
 		t.Fatalf("expected persisted cover imagePath in GET /api/article/vault/file, got %d %s", rrRead.Code, rrRead.Body.String())
 	}
 }
+
+func TestArticleVaultImportImageFromSourceAndDataURL(t *testing.T) {
+	srv, _ := setupTestServer(t, "http://127.0.0.1:1")
+	h := srv.Handler()
+
+	vault := t.TempDir()
+	mdPath := filepath.Join(vault, "now", "My Demo.md")
+	_ = os.MkdirAll(filepath.Dir(mdPath), 0o755)
+	if err := os.WriteFile(mdPath, []byte("# My Demo\n\nBody text."), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if rr := doReq(t, h, srv.Token, "POST", "/api/article/vault/root", map[string]any{"dir": vault}); rr.Code != 200 {
+		t.Fatalf("set root failed: %d %s", rr.Code, rr.Body.String())
+	}
+
+	// Minimal valid PNG header bytes.
+	pngBytes := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 13, 'I', 'H', 'D', 'R'}
+	extDir := t.TempDir()
+	srcImg := filepath.Join(extDir, "sketch sample.png")
+	if err := os.WriteFile(srcImg, pngBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Import from external sourcePath -> copied under now/assets/My-Demo/ with space-free path.
+	rrSrc := doReq(t, h, srv.Token, "POST", "/api/article/vault/import-image", map[string]any{
+		"notePath":   "now/My Demo.md",
+		"sourcePath": srcImg,
+		"alt":        "架构草图",
+	})
+	if rrSrc.Code != 200 {
+		t.Fatalf("import-image sourcePath failed: %d %s", rrSrc.Code, rrSrc.Body.String())
+	}
+	var resSrc struct {
+		OK        bool   `json:"ok"`
+		RelPath   string `json:"relPath"`
+		VaultPath string `json:"vaultPath"`
+		AbsPath   string `json:"absPath"`
+		Markdown  string `json:"markdown"`
+	}
+	if err := json.Unmarshal(rrSrc.Body.Bytes(), &resSrc); err != nil {
+		t.Fatal(err)
+	}
+	if !resSrc.OK || !strings.HasPrefix(resSrc.RelPath, "assets/My-Demo/sketch-sample-") || !strings.HasSuffix(resSrc.RelPath, ".png") {
+		t.Fatalf("unexpected relPath: %+v", resSrc)
+	}
+	if strings.Contains(resSrc.RelPath, " ") {
+		t.Fatalf("relPath must not contain spaces: %q", resSrc.RelPath)
+	}
+	if resSrc.Markdown != "![架构草图]("+resSrc.RelPath+")" {
+		t.Fatalf("unexpected markdown: %q", resSrc.Markdown)
+	}
+	if _, err := os.Stat(resSrc.AbsPath); err != nil {
+		t.Fatalf("imported image missing on disk: %v", err)
+	}
+	// Verify /files/vault-asset serves the imported relative image cleanly!
+	rrServe := doReq(t, h, srv.Token, "GET", "/files/vault-asset?path="+resSrc.RelPath+"&from=now/My%20Demo.md", nil)
+	if rrServe.Code != 200 {
+		t.Fatalf("expected /files/vault-asset 200 for imported image, got %d %s", rrServe.Code, rrServe.Body.String())
+	}
+
+	// 2. Import from dataUrl (clipboard paste / drag-drop).
+	dataURL := "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
+	rrData := doReq(t, h, srv.Token, "POST", "/api/article/vault/import-image", map[string]any{
+		"notePath": "now/My Demo.md",
+		"dataUrl":  dataURL,
+		"filename": "paste.png",
+	})
+	if rrData.Code != 200 {
+		t.Fatalf("import-image dataUrl failed: %d %s", rrData.Code, rrData.Body.String())
+	}
+	if !strings.Contains(rrData.Body.String(), `"relPath":"assets/My-Demo/paste-`) {
+		t.Fatalf("unexpected dataUrl response: %s", rrData.Body.String())
+	}
+
+	// 3. Reject path traversal notePath.
+	rrEsc := doReq(t, h, srv.Token, "POST", "/api/article/vault/import-image", map[string]any{
+		"notePath": "../escape.md",
+		"dataUrl":  dataURL,
+	})
+	if rrEsc.Code != 400 {
+		t.Fatalf("expected 400 on traversal notePath, got %d %s", rrEsc.Code, rrEsc.Body.String())
+	}
+}

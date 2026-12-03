@@ -439,18 +439,87 @@ class CodeHeaderWidget extends WidgetType {
 }
 
 class EmbedWidget extends WidgetType {
-  constructor(rawLine, sourcePath, linksCtrl) {
+  constructor(rawLine, sourcePath, linksCtrl, lineFrom = -1, lineTo = -1, imageActions = null) {
     super();
     this.rawLine = rawLine;
     this.sourcePath = sourcePath;
     this.linksCtrl = linksCtrl;
+    this.lineFrom = lineFrom;
+    this.lineTo = lineTo;
+    this.imageActions = imageActions;
   }
   eq(other) {
-    return other.rawLine === this.rawLine && other.sourcePath === this.sourcePath;
+    return other.rawLine === this.rawLine &&
+      other.sourcePath === this.sourcePath &&
+      other.lineFrom === this.lineFrom &&
+      other.lineTo === this.lineTo;
   }
   toDOM(view) {
     const box = el("div", { class: "cm-lp-embed-widget" });
     this.linksCtrl.renderPreviewBlock(box, this.rawLine.trim(), this.sourcePath);
+    const imgEl = box.querySelector("img.ic-link-embed-img");
+    if (imgEl && this.imageActions && this.lineFrom >= 0 && this.lineTo >= this.lineFrom) {
+      box.classList.add("is-image-embed");
+      const trimmed = this.rawLine.trim();
+      const isMdImg = /^!\[[^\]]*\]\([^)]+\)$/.test(trimmed);
+      imgEl.style.cursor = "zoom-in";
+      imgEl.title = "点击查看大图";
+      imgEl.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.imageActions.onLightbox?.(imgEl.currentSrc || imgEl.src, imgEl.alt || "图片预览");
+      });
+      const caption = (imgEl.alt || "").trim();
+      const bar = el("div", { class: "cm-lp-img-toolbar", role: "toolbar", "aria-label": "图片操作" },
+        el("button", {
+          type: "button",
+          class: "cm-lp-img-btn",
+          title: "查看大图",
+          onMouseDown: (ev) => { ev.preventDefault(); ev.stopPropagation(); },
+          onClick: (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            this.imageActions.onLightbox?.(imgEl.currentSrc || imgEl.src, caption || "图片预览");
+          },
+        }, "🔍 大图"),
+        el("button", {
+          type: "button",
+          class: "cm-lp-img-btn",
+          title: "从图库或本地换一张图片",
+          onMouseDown: (ev) => { ev.preventDefault(); ev.stopPropagation(); },
+          onClick: (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            this.imageActions.onReplace?.(this.lineFrom, this.lineTo, trimmed);
+          },
+        }, "🖼 换图"),
+        isMdImg ? el("button", {
+          type: "button",
+          class: "cm-lp-img-btn",
+          title: "修改图片说明文字 (Alt)",
+          onMouseDown: (ev) => { ev.preventDefault(); ev.stopPropagation(); },
+          onClick: (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            this.imageActions.onEditCaption?.(this.lineFrom, this.lineTo, trimmed);
+          },
+        }, "✏️ 说明") : null,
+        el("button", {
+          type: "button",
+          class: "cm-lp-img-btn is-danger",
+          title: "从正文删除此图片（可 Ctrl+Z 撤销）",
+          onMouseDown: (ev) => { ev.preventDefault(); ev.stopPropagation(); },
+          onClick: (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            this.imageActions.onDelete?.(this.lineFrom, this.lineTo);
+          },
+        }, "🗑 删除")
+      );
+      const wrap = imgEl.parentElement || box;
+      wrap.classList.add("cm-lp-img-stage");
+      wrap.appendChild(bar);
+    }
     observeBlockWidgetResize(box, view);
     return box;
   }
@@ -497,7 +566,7 @@ function overlapsSelection(sel, from, to) {
 }
 
 function buildLiveDecorations(state, env) {
-  const { linksCtrl, getActivePath, getSlots, renderSlotCard, onOpenNoteNewTab } = env;
+  const { linksCtrl, getActivePath, getSlots, renderSlotCard, onOpenNoteNewTab, imageActions } = env;
   const sourcePath = getActivePath() || "";
   const doc = state.doc;
   const sel = state.selection;
@@ -513,10 +582,11 @@ function buildLiveDecorations(state, env) {
   const slotsByLine = new Map();
   let slotSeq = 0;
   inlineSlots.forEach((sl) => {
-    if (!sl.anchor) return;
+    const anchor = typeof sl.anchor === "string" ? sl.anchor : (sl.anchor && typeof sl.anchor.trimmed === "string" ? sl.anchor.trimmed : "");
+    if (!anchor) return;
     for (let ln = 1; ln <= lineCount; ln++) {
       const txt = doc.line(ln).text;
-      if (txt.trim() && txt.includes(sl.anchor)) {
+      if (txt.trim() && txt.includes(anchor)) {
         slotSeq += 1;
         if (!slotsByLine.has(ln)) slotsByLine.set(ln, []);
         slotsByLine.get(ln).push({ slot: sl, no: slotSeq, preview: txt.trim().slice(0, 26) });
@@ -655,7 +725,7 @@ function buildLiveDecorations(state, env) {
     if (/^\s*!(?:\[\[[^\[\]]+\]\]|\[[^\]]*\]\([^)]+\))\s*$/.test(text)) {
       inCallout = false;
       addOp(line.to, line.to, Decoration.widget({
-        widget: new EmbedWidget(text, sourcePath, linksCtrl),
+        widget: new EmbedWidget(text, sourcePath, linksCtrl, line.from, line.to, imageActions || null),
         block: true,
         side: 1,
       }), 50);
@@ -994,6 +1064,10 @@ export function createArticleLiveEditor(opts) {
     insertSlotAt,
     insertImageAt,
     insertLocalImageAt,
+    onPasteOrDropImages,
+    onLightboxImage,
+    onReplaceInlineImage,
+    onEditInlineImageCaption,
     onAskAiSelection,
     onExtractSelectionToNote,
     onOpenNoteNewTab,
@@ -1025,13 +1099,58 @@ export function createArticleLiveEditor(opts) {
   let selBarTimer = null;
   let tocTimer = null;
 
+  function deleteLineRange(fromPos, toPos) {
+    if (!cmView) return;
+    const doc = cmView.state.doc;
+    const safeFrom = Math.max(0, Math.min(fromPos, doc.length));
+    const safeTo = Math.max(safeFrom, Math.min(toPos, doc.length));
+    let delFrom = safeFrom;
+    let delTo = safeTo;
+    if (delTo < doc.length && doc.sliceString(delTo, delTo + 1) === "\n") {
+      delTo += 1;
+    } else if (delFrom > 0 && doc.sliceString(delFrom - 1, delFrom) === "\n") {
+      delFrom -= 1;
+    }
+    cmView.dispatch({
+      changes: { from: delFrom, to: delTo, insert: "" },
+      selection: { anchor: Math.min(delFrom, Math.max(0, doc.length - (delTo - delFrom))) },
+      scrollIntoView: true,
+    });
+    cmView.focus();
+  }
+
+  function replaceLineRange(fromPos, toPos, replacement) {
+    if (!cmView) return false;
+    const doc = cmView.state.doc;
+    const safeFrom = Math.max(0, Math.min(fromPos, doc.length));
+    const safeTo = Math.max(safeFrom, Math.min(toPos, doc.length));
+    const next = String(replacement || "");
+    cmView.dispatch({
+      changes: { from: safeFrom, to: safeTo, insert: next },
+      selection: { anchor: Math.min(safeFrom + next.length + 1, doc.length - (safeTo - safeFrom) + next.length) },
+      scrollIntoView: true,
+    });
+    cmView.focus();
+    return true;
+  }
+
+  const liveEnv = {
+    ...opts,
+    imageActions: {
+      onLightbox: (src, alt) => onLightboxImage?.(src, alt),
+      onReplace: (fromPos, toPos, rawLine) => onReplaceInlineImage?.(fromPos, toPos, rawLine),
+      onEditCaption: (fromPos, toPos, rawLine) => onEditInlineImageCaption?.(fromPos, toPos, rawLine),
+      onDelete: (fromPos, toPos) => deleteLineRange(fromPos, toPos),
+    },
+  };
+
   const liveDecoField = StateField.define({
     create(state) {
-      return buildLiveDecorations(state, opts);
+      return buildLiveDecorations(state, liveEnv);
     },
     update(deco, tr) {
       if (tr.docChanged || tr.selection || tr.effects.some((e) => e.is(refreshLiveEffect))) {
-        return buildLiveDecorations(tr.state, opts);
+        return buildLiveDecorations(tr.state, liveEnv);
       }
       return deco;
     },
@@ -1121,6 +1240,57 @@ export function createArticleLiveEditor(opts) {
       scrollIntoView: true,
     });
     cmView.focus();
+  }
+
+  function insertBlockAtCursor(snippet, targetPos = null, placeCursorAfter = true) {
+    const clean = String(snippet || "").trim();
+    if (!clean) return false;
+    if (!cmView) {
+      const cur = String(getContent() || "");
+      const sep = cur.trim() ? "\n\n" : "";
+      setContent(`${cur}${sep}${clean}\n`);
+      return true;
+    }
+    const doc = cmView.state.doc;
+    const rawPos = typeof targetPos === "number" && Number.isFinite(targetPos)
+      ? Math.max(0, Math.min(targetPos, doc.length))
+      : cmView.state.selection.main.to;
+    const line = doc.lineAt(rawPos);
+    const hasLineText = Boolean(line.text.trim());
+    const prefix = hasLineText ? "\n\n" : "";
+    const pos = hasLineText ? line.to : line.from;
+    const nextLine = line.number < doc.lines ? doc.line(line.number + 1) : null;
+    const suffix = nextLine && nextLine.text.trim() ? "\n\n" : "\n";
+    const insert = `${prefix}${clean}${suffix}`;
+    const cursorAnchor = placeCursorAfter
+      ? pos + insert.length
+      : pos + prefix.length + clean.length;
+    cmView.dispatch({
+      changes: { from: pos, to: pos, insert },
+      selection: { anchor: cursorAnchor },
+      scrollIntoView: true,
+    });
+    cmView.focus();
+    return true;
+  }
+
+  function insertBlockAfterAnchor(anchorText, snippet) {
+    const clean = String(snippet || "").trim();
+    if (!clean) return false;
+    const anchor = String(anchorText || "").trim();
+    if (!cmView) return insertBlockAtCursor(clean, null, true);
+    const doc = cmView.state.doc;
+    let targetPos = doc.length;
+    if (anchor) {
+      for (let ln = 1; ln <= doc.lines; ln++) {
+        const l = doc.line(ln);
+        if (l.text.trim() && l.text.includes(anchor)) {
+          targetPos = l.to;
+          break;
+        }
+      }
+    }
+    return insertBlockAtCursor(clean, targetPos, true);
   }
 
   function openExternalLinkModal() {
@@ -1312,8 +1482,8 @@ export function createArticleLiveEditor(opts) {
           },
           { sep: true },
           { icon: "📎", label: "嵌入笔记 / 图片 (![[…]])", onClick: () => linksCtrl.triggerInsertWikilinkCM(cmView, true) },
-          { icon: "🖼", label: "插入图片（参考图弹窗）", onClick: () => insertImageAt?.(activeLine.text.trim(), "inline") },
-          { icon: "📁", label: "插入本地图片", onClick: () => insertLocalImageAt?.(activeLine.text.trim(), "inline") },
+          { icon: "🖼", label: "插入图片（图库 / 本地）", onClick: () => insertImageAt?.(to, "inline") },
+          { icon: "📁", label: "选择本地图片", onClick: () => insertLocalImageAt?.(to, "inline") },
           { icon: "🎨", label: "AI 配图位", onClick: () => insertSlotAt(activeLine.text.trim()) },
         ],
       },
@@ -1450,13 +1620,13 @@ export function createArticleLiveEditor(opts) {
     { group: "结构块", icon: "—", label: "分割线", hint: "---", kw: "hr divider line 分割线 横线", run: () => insertBlockSnippet("---") },
     { group: "双链与手绘风 AI", icon: "🔗", label: "插入内部双链", hint: "[[…]]", kw: "link wikilink 双链 链接 笔记", run: () => linksCtrl.triggerInsertWikilinkCM(cmView, false) },
     { group: "双链与手绘风 AI", icon: "📎", label: "嵌入笔记 / 图片", hint: "![[…]]", kw: "embed image 嵌入 图片", run: () => linksCtrl.triggerInsertWikilinkCM(cmView, true) },
-    { group: "双链与手绘风 AI", icon: "🖼", label: "插入图片（参考图弹窗）", hint: "图库", kw: "image img pic photo ref 图 插图 图库 参考图 选图", run: () => {
-      const ln = cmView ? cmView.state.doc.lineAt(cmView.state.selection.main.to).text.trim() : "";
-      insertImageAt?.(ln, "inline");
+    { group: "双链与手绘风 AI", icon: "🖼", label: "插入图片（图库 / 本地）", hint: "图库", kw: "image img pic photo ref 图 插图 图库 参考图 选图", run: () => {
+      const pos = cmView ? cmView.state.selection.main.to : null;
+      insertImageAt?.(pos, "inline");
     } },
-    { group: "双链与手绘风 AI", icon: "📁", label: "插入本地图片", hint: "本地", kw: "local file upload img 本地 图片 上传 插图", run: () => {
-      const ln = cmView ? cmView.state.doc.lineAt(cmView.state.selection.main.to).text.trim() : "";
-      insertLocalImageAt?.(ln, "inline");
+    { group: "双链与手绘风 AI", icon: "📁", label: "选择本地图片", hint: "本地", kw: "local file upload img 本地 图片 上传 插图", run: () => {
+      const pos = cmView ? cmView.state.selection.main.to : null;
+      insertLocalImageAt?.(pos, "inline");
     } },
     { group: "双链与手绘风 AI", icon: "🎨", label: "插入 AI 配图位", hint: "Slot", kw: "illust image ai 配图 插图 画图", run: () => {
       const ln = cmView ? cmView.state.doc.lineAt(cmView.state.selection.main.to).text.trim() : "";
@@ -1839,6 +2009,48 @@ export function createArticleLiveEditor(opts) {
             openEditorContextMenu(ev);
             return true;
           },
+          paste: (ev, view) => {
+            if (typeof onPasteOrDropImages !== "function") return false;
+            const dt = ev.clipboardData;
+            if (!dt) return false;
+            const imgFiles = [];
+            for (const item of Array.from(dt.items || [])) {
+              if (item.kind === "file" && String(item.type || "").startsWith("image/")) {
+                const f = item.getAsFile();
+                if (f) imgFiles.push(f);
+              }
+            }
+            if (!imgFiles.length) {
+              for (const f of Array.from(dt.files || [])) {
+                if (String(f.type || "").startsWith("image/") || /\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(f.name || "")) {
+                  imgFiles.push(f);
+                }
+              }
+            }
+            if (!imgFiles.length) return false;
+            ev.preventDefault();
+            const pos = view.state.selection.main.to;
+            onPasteOrDropImages(imgFiles, pos, "粘贴");
+            return true;
+          },
+          dragover: (ev) => {
+            if (typeof onPasteOrDropImages !== "function") return false;
+            const types = Array.from(ev.dataTransfer?.types || []);
+            if (!types.includes("Files")) return false;
+            ev.preventDefault();
+            return true;
+          },
+          drop: (ev, view) => {
+            if (typeof onPasteOrDropImages !== "function") return false;
+            const rawFiles = Array.from(ev.dataTransfer?.files || []);
+            const imgFiles = rawFiles.filter((f) => String(f.type || "").startsWith("image/") || /\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(f.name || ""));
+            if (!imgFiles.length) return false;
+            ev.preventDefault();
+            const coordsPos = view.posAtCoords({ x: ev.clientX, y: ev.clientY });
+            const pos = typeof coordsPos === "number" ? coordsPos : view.state.selection.main.to;
+            onPasteOrDropImages(imgFiles, pos, "拖入");
+            return true;
+          },
         }),
         EditorView.updateListener.of((update) => {
           if (update.docChanged && !suppressDocChange) {
@@ -1874,9 +2086,14 @@ export function createArticleLiveEditor(opts) {
 
     if (orphanSlotsBox) {
       clear(orphanSlotsBox);
-      const orphans = inlineSlots.filter((sl) => !sl.anchor || !content.includes(sl.anchor));
+      const anchorStr = (sl) => (typeof sl?.anchor === "string" ? sl.anchor : (sl?.anchor && typeof sl.anchor.trimmed === "string" ? sl.anchor.trimmed : ""));
+      const orphans = inlineSlots.filter((sl) => {
+        const a = anchorStr(sl);
+        return !a || !content.includes(a);
+      });
       orphans.forEach((sl, idx) => {
-        orphanSlotsBox.appendChild(renderSlotCard(sl, inlineSlots.length - orphans.length + idx + 1, sl.anchor ? `原位置「${sl.anchor.slice(0, 20)}」未匹配` : "尚未绑定段落", true));
+        const a = anchorStr(sl);
+        orphanSlotsBox.appendChild(renderSlotCard(sl, inlineSlots.length - orphans.length + idx + 1, a ? `原位置「${a.slice(0, 20)}」未匹配` : "尚未绑定段落", true));
       });
     }
 
@@ -2074,6 +2291,9 @@ export function createArticleLiveEditor(opts) {
   return {
     render,
     applyFormat,
+    insertBlockAtCursor,
+    insertBlockAfterAnchor,
+    replaceLineRange,
     resetEditing,
     getActiveTextarea,
     getSelectionRange,
