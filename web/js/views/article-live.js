@@ -992,6 +992,8 @@ export function createArticleLiveEditor(opts) {
     getSlots,
     renderSlotCard,
     insertSlotAt,
+    insertImageAt,
+    insertLocalImageAt,
     onAskAiSelection,
     onExtractSelectionToNote,
     onOpenNoteNewTab,
@@ -1310,6 +1312,8 @@ export function createArticleLiveEditor(opts) {
           },
           { sep: true },
           { icon: "📎", label: "嵌入笔记 / 图片 (![[…]])", onClick: () => linksCtrl.triggerInsertWikilinkCM(cmView, true) },
+          { icon: "🖼", label: "插入图片（参考图弹窗）", onClick: () => insertImageAt?.(activeLine.text.trim(), "inline") },
+          { icon: "📁", label: "插入本地图片", onClick: () => insertLocalImageAt?.(activeLine.text.trim(), "inline") },
           { icon: "🎨", label: "AI 配图位", onClick: () => insertSlotAt(activeLine.text.trim()) },
         ],
       },
@@ -1446,6 +1450,14 @@ export function createArticleLiveEditor(opts) {
     { group: "结构块", icon: "—", label: "分割线", hint: "---", kw: "hr divider line 分割线 横线", run: () => insertBlockSnippet("---") },
     { group: "双链与手绘风 AI", icon: "🔗", label: "插入内部双链", hint: "[[…]]", kw: "link wikilink 双链 链接 笔记", run: () => linksCtrl.triggerInsertWikilinkCM(cmView, false) },
     { group: "双链与手绘风 AI", icon: "📎", label: "嵌入笔记 / 图片", hint: "![[…]]", kw: "embed image 嵌入 图片", run: () => linksCtrl.triggerInsertWikilinkCM(cmView, true) },
+    { group: "双链与手绘风 AI", icon: "🖼", label: "插入图片（参考图弹窗）", hint: "图库", kw: "image img pic photo ref 图 插图 图库 参考图 选图", run: () => {
+      const ln = cmView ? cmView.state.doc.lineAt(cmView.state.selection.main.to).text.trim() : "";
+      insertImageAt?.(ln, "inline");
+    } },
+    { group: "双链与手绘风 AI", icon: "📁", label: "插入本地图片", hint: "本地", kw: "local file upload img 本地 图片 上传 插图", run: () => {
+      const ln = cmView ? cmView.state.doc.lineAt(cmView.state.selection.main.to).text.trim() : "";
+      insertLocalImageAt?.(ln, "inline");
+    } },
     { group: "双链与手绘风 AI", icon: "🎨", label: "插入 AI 配图位", hint: "Slot", kw: "illust image ai 配图 插图 画图", run: () => {
       const ln = cmView ? cmView.state.doc.lineAt(cmView.state.selection.main.to).text.trim() : "";
       insertSlotAt(ln);

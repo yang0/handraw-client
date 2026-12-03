@@ -9,6 +9,7 @@ import { createArticleLiveEditor } from "./article-live.js";
 import { createArticleObsidianController } from "./article-obsidian.js";
 import { createArticleTypesetController } from "./article-typeset.js";
 import { openPublishModal } from "./publish-modal.js";
+import { importTempReferenceFile, openReferencePickerModal } from "./ref-picker.js";
 import {
   getFileExt,
   inferVaultFileKind,
@@ -1370,6 +1371,8 @@ export async function renderArticle(root, ctx, params = {}) {
     getSlots: () => state.slots || [],
     renderSlotCard: (sl, no, desc, orphan) => renderSlotCard(sl, no, desc, orphan),
     insertSlotAt: (anchor, role) => insertSlotAt(anchor, role),
+    insertImageAt: (anchor, role) => openInsertImagePicker(anchor, role || "inline", "works"),
+    insertLocalImageAt: (anchor, role) => openInsertLocalImagePicker(anchor, role || "inline"),
     onAskAiSelection: (selArg, mode) => {
       state.rightDrawerTab = "ai";
       const selObj = typeof selArg === "string"
@@ -2510,6 +2513,46 @@ export async function renderArticle(root, ctx, params = {}) {
   });
 
   const moreParamsBtn = el("button", { type: "button", class: "btn btn-sm", onClick: openMoreSettingsModal }, "⚙ 配图参数");
+  let insertImgMenuOpen = false;
+  const closeInsertImgMenu = () => {
+    insertImgMenuOpen = false;
+    insertImgMenu.classList.add("hidden");
+    insertImgBtn.setAttribute("aria-expanded", "false");
+  };
+  const insertImgBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm",
+    "aria-haspopup": "menu",
+    "aria-expanded": "false",
+    title: "直接插入已有图片（支持参考图弹窗或本地图片）",
+    onClick: (e) => {
+      e.stopPropagation();
+      closePlanMenu();
+      insertImgMenuOpen = !insertImgMenuOpen;
+      insertImgMenu.classList.toggle("hidden", !insertImgMenuOpen);
+      insertImgBtn.setAttribute("aria-expanded", String(insertImgMenuOpen));
+    },
+  }, "🖼 插入图片 ▾");
+  const makeInsertImgOption = (label, desc, run) => el("button", {
+    type: "button",
+    class: "ic-wechat-plan-opt",
+    role: "menuitem",
+    onClick: (e) => {
+      e.stopPropagation();
+      closeInsertImgMenu();
+      run();
+    },
+  },
+    el("span", { class: "ic-wechat-plan-opt-title" }, label),
+    el("span", { class: "ic-wechat-plan-opt-desc" }, desc)
+  );
+  const insertImgMenu = el("div", { class: "ic-wechat-plan-menu hidden", role: "menu", "aria-label": "插入图片方式" },
+    makeInsertImgOption("📚 从参考图弹窗选图", "从作品库、自建图库、灵感库、扩展画廊或本地上传选图", () => openInsertImagePicker("", "inline", "works")),
+    makeInsertImgOption("📁 直接选本地图片", "打开本地文件夹，支持多选 PNG / JPG / WebP 插入正文", () => openInsertLocalImagePicker("", "inline")),
+    makeInsertImgOption("🖼 选封面图（图库 / 本地）", "直接从参考图弹窗或本地文件指定文章封面", () => openInsertImagePicker("", "cover", "works"))
+  );
+  const insertImgWrap = el("div", { class: "ic-wechat-plan-wrap" }, insertImgBtn, insertImgMenu);
+
   let planMenuOpen = false;
   const closePlanMenu = () => {
     planMenuOpen = false;
@@ -2525,6 +2568,7 @@ export async function renderArticle(root, ctx, params = {}) {
     onClick: (e) => {
       e.stopPropagation();
       if (planning) return;
+      closeInsertImgMenu();
       planMenuOpen = !planMenuOpen;
       planMenu.classList.toggle("hidden", !planMenuOpen);
       planBtn.setAttribute("aria-expanded", String(planMenuOpen));
@@ -2555,6 +2599,7 @@ export async function renderArticle(root, ctx, params = {}) {
       return;
     }
     if (planMenuOpen && !planWrap.contains(e.target)) closePlanMenu();
+    if (insertImgMenuOpen && !insertImgWrap.contains(e.target)) closeInsertImgMenu();
   };
   document.addEventListener("click", onPlanDocClick);
   const sampleBtn = el("button", { type: "button", class: "btn btn-sm", onClick: () => runGenerate(true, false) }, "封面样张");
@@ -2572,6 +2617,7 @@ export async function renderArticle(root, ctx, params = {}) {
       moreParamsBtn
     ),
     el("div", { class: "ic-wechat-bottombar-right" },
+      insertImgWrap,
       planWrap,
       sampleBtn,
       batchBtn,
@@ -2603,8 +2649,9 @@ export async function renderArticle(root, ctx, params = {}) {
       state.sidebarCollapsed = !state.sidebarCollapsed;
       renderStageMode();
       session.persist();
-    } else if (e.key === "Escape" && planMenuOpen) {
+    } else if (e.key === "Escape" && (planMenuOpen || insertImgMenuOpen)) {
       closePlanMenu();
+      closeInsertImgMenu();
     } else if (e.key === "Escape" && (state.viewMode === "graph" || state.viewMode === "edgeless") && state.graphFullscreen) {
       state.graphFullscreen = false;
       renderStageMode();
@@ -4171,6 +4218,137 @@ export async function renderArticle(root, ctx, params = {}) {
     );
   }
 
+  function currentCursorAnchor() {
+    const view = liveEditor.getEditorView?.();
+    if (view) {
+      const ln = view.state.doc.lineAt(view.state.selection.main.to).text.trim();
+      if (ln) return ln;
+    }
+    const blocks = paragraphBlocks();
+    return blocks.length ? blocks[blocks.length - 1] : "";
+  }
+
+  function applyPickedImageToSlot(sl, imgPath) {
+    const clean = String(imgPath || "").trim();
+    if (!clean || !sl) return;
+    sl.imagePath = clean;
+    sl.error = "";
+    if (!Array.isArray(sl.variants)) sl.variants = [];
+    if (!sl.variants.includes(clean)) sl.variants.push(clean);
+    if (!sl.theme) {
+      sl.theme = sl.role === "cover" ? (state.title || "文章封面") : (sl.title || "文章插图");
+    }
+    renderFlow();
+    renderPreviewStage();
+    syncBottomBar();
+    session.persist();
+  }
+
+  function pickImageForSlot(sl, { stacked = false, initialTab = "works" } = {}) {
+    if (!sl) return;
+    const isCover = sl.role === "cover";
+    openReferencePickerModal({
+      currentRefs: sl.imagePath ? [sl.imagePath] : [],
+      maxCount: 1,
+      title: isCover ? "选择文章封面图（图库 / 本地图片）" : "选择插图（图库 / 本地图片）",
+      initialTab,
+      stacked,
+      onConfirm: (paths) => {
+        const picked = Array.isArray(paths) && paths.length ? paths[paths.length - 1] : "";
+        if (!picked) return;
+        applyPickedImageToSlot(sl, picked);
+        toast(isCover ? "已选定文章封面图" : "已选定插图");
+      },
+    });
+  }
+
+  function insertImagesAt(anchorText, paths, role = "inline") {
+    const valid = (Array.isArray(paths) ? paths : []).map((p) => String(p || "").trim()).filter(Boolean);
+    if (!valid.length) return;
+    const isCover = role === "cover";
+    if (isCover) {
+      let coverSlot = state.slots.find((s) => s.role === "cover");
+      if (!coverSlot) {
+        coverSlot = {
+          id: randomId(),
+          role: "cover",
+          anchor: "",
+          title: "文章封面",
+          theme: state.title || "文章封面",
+          ratio: state.coverRatio,
+          imagePath: "",
+          variants: [],
+          selected: true,
+        };
+        state.slots.unshift(coverSlot);
+      }
+      applyPickedImageToSlot(coverSlot, valid[valid.length - 1]);
+      toast("已设置文章封面图");
+      return;
+    }
+    const effectiveAnchor = String(anchorText || "").trim() || currentCursorAnchor();
+    for (const p of valid) {
+      const idx = state.slots.filter((s) => s.role !== "cover").length + 1;
+      const baseName = p.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, "") || `插图 ${idx}`;
+      state.slots.push({
+        id: randomId(),
+        role: "inline",
+        anchor: effectiveAnchor,
+        title: `插图 ${idx}`,
+        theme: baseName,
+        ratio: state.inlineRatio,
+        imagePath: p,
+        variants: [p],
+        selected: true,
+      });
+    }
+    renderFlow();
+    renderPreviewStage();
+    syncBottomBar();
+    session.persist();
+    toast(`已插入 ${valid.length} 张图片到正文`);
+  }
+
+  function openInsertImagePicker(anchorText = "", role = "inline", initialTab = "works") {
+    const isCover = role === "cover";
+    openReferencePickerModal({
+      currentRefs: [],
+      maxCount: isCover ? 1 : 6,
+      title: isCover ? "选择文章封面图（支持图库或本地上传）" : "插入文章图片（从参考图库 / 本地图片选择）",
+      initialTab,
+      onConfirm: (paths) => insertImagesAt(anchorText, paths, role),
+    });
+  }
+
+  function openInsertLocalImagePicker(anchorText = "", role = "inline") {
+    const isCover = role === "cover";
+    const inp = el("input", {
+      type: "file",
+      accept: "image/*",
+      multiple: !isCover,
+      class: "hidden",
+    });
+    inp.addEventListener("change", async () => {
+      const files = Array.from(inp.files || []);
+      inp.remove();
+      if (!files.length) return;
+      const imported = [];
+      for (const f of files) {
+        try {
+          const p = await importTempReferenceFile(f);
+          if (p) imported.push(p);
+        } catch (err) {
+          toast(err?.message || `导入 ${f.name} 失败`);
+        }
+      }
+      if (imported.length) {
+        insertImagesAt(anchorText, imported, role);
+      }
+    });
+    document.body.appendChild(inp);
+    inp.click();
+  }
+
   function insertSlotAt(anchorText, role = "inline") {
     const isCover = role === "cover";
     const slot = {
@@ -4290,6 +4468,15 @@ export async function renderArticle(root, ctx, params = {}) {
       el("button", {
         type: "button",
         class: "btn",
+        title: "不走 AI 生成，直接从参考图弹窗或本地文件选图",
+        onClick: () => {
+          saveFields();
+          pickImageForSlot(sl, { stacked: true, initialTab: "works" });
+        },
+      }, "🖼 直接选图"),
+      el("button", {
+        type: "button",
+        class: "btn",
         onClick: () => {
           if (!saveFields()) return;
           closeModal();
@@ -4353,6 +4540,12 @@ export async function renderArticle(root, ctx, params = {}) {
         el("span", { class: "muted", style: { fontSize: "11.5px" } }, specMeta)
       ),
       el("div", { class: "row" },
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          title: "从参考图弹窗（作品库/自建图库/灵感库）或本地文件直接选图",
+          onClick: () => pickImageForSlot(sl, { initialTab: "works" }),
+        }, sl.imagePath ? "🖼 换图" : "🖼 选图"),
         el("button", {
           type: "button",
           class: "btn btn-sm",
