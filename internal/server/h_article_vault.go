@@ -812,6 +812,42 @@ func (s *Server) articleVaultWriteFile(w http.ResponseWriter, r *http.Request) (
 	}, nil
 }
 
+// articleVaultWriteMeta persists only the article_meta sidecar (slots, cover/inline
+// imagePath, variants, style/ratio prefs) in SQLite without modifying the .md file
+// on disk so generated/picked covers survive tab switches and app restarts (#281).
+func (s *Server) articleVaultWriteMeta(w http.ResponseWriter, r *http.Request) (any, error) {
+	var body struct {
+		Path string          `json:"path"`
+		Meta json.RawMessage `json:"meta"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	dir, err := s.activeArticleVaultDir()
+	if err != nil {
+		return nil, err
+	}
+	absPath, normRel, err := resolveVaultMarkdownPath(dir, body.Path, false)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := os.Stat(absPath); err != nil {
+		return nil, notFound("找不到 Markdown 文件：" + normRel)
+	}
+	if s.DB != nil && len(body.Meta) > 0 {
+		doc := store.Doc{
+			Kind: "article_meta",
+			ID:   vaultMetaKey(absPath),
+			Name: normRel,
+			Data: body.Meta,
+		}
+		if err := s.DB.PutDoc(&doc); err != nil {
+			return nil, err
+		}
+	}
+	return map[string]any{"ok": true, "path": normRel}, nil
+}
+
 func (s *Server) articleVaultDeleteFile(w http.ResponseWriter, r *http.Request) (any, error) {
 	dir, err := s.activeArticleVaultDir()
 	if err != nil {

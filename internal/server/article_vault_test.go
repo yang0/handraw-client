@@ -349,3 +349,45 @@ func TestArticleVaultMultiFormatPreviewRenameAndDelete(t *testing.T) {
 		t.Fatalf("expected 200 deleting banner.webp, got %d %s", rrDelImg.Code, rrDelImg.Body.String())
 	}
 }
+
+func TestArticleVaultWriteMetaPersistsCoverWithoutTouchingMarkdown(t *testing.T) {
+	srv, _ := setupTestServer(t, "http://127.0.0.1:1")
+	h := srv.Handler()
+
+	vault := t.TempDir()
+	mdPath := filepath.Join(vault, "now", "demo.md")
+	_ = os.MkdirAll(filepath.Dir(mdPath), 0o755)
+	origBody := "# 持久化测试\n\n原文内容保持不变。"
+	if err := os.WriteFile(mdPath, []byte(origBody), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if rr := doReq(t, h, srv.Token, "POST", "/api/article/vault/root", map[string]any{"dir": vault}); rr.Code != 200 {
+		t.Fatalf("set root failed: %d %s", rr.Code, rr.Body.String())
+	}
+
+	// Persist cover slot metadata via PUT /api/article/vault/meta.
+	rrMeta := doReq(t, h, srv.Token, "PUT", "/api/article/vault/meta", map[string]any{
+		"path": "now/demo.md",
+		"meta": map[string]any{
+			"title": "持久化测试",
+			"slots": []map[string]any{
+				{"id": "slot_cover", "role": "cover", "title": "文章封面", "imagePath": "E:/works/cover_01.png"},
+			},
+		},
+	})
+	if rrMeta.Code != 200 {
+		t.Fatalf("PUT /api/article/vault/meta failed: %d %s", rrMeta.Code, rrMeta.Body.String())
+	}
+
+	// Verify .md content on disk was NOT touched.
+	diskBytes, err := os.ReadFile(mdPath)
+	if err != nil || string(diskBytes) != origBody {
+		t.Fatalf("expected .md untouched, err=%v got=%q", err, string(diskBytes))
+	}
+
+	// Simulate app restart / reopening the file: GET /api/article/vault/file returns saved cover slot.
+	rrRead := doReq(t, h, srv.Token, "GET", "/api/article/vault/file?path=now/demo.md", nil)
+	if rrRead.Code != 200 || !strings.Contains(rrRead.Body.String(), "E:/works/cover_01.png") {
+		t.Fatalf("expected persisted cover imagePath in GET /api/article/vault/file, got %d %s", rrRead.Code, rrRead.Body.String())
+	}
+}

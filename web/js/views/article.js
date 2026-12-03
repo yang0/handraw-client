@@ -3760,6 +3760,10 @@ export async function renderArticle(root, ctx, params = {}) {
       await openVaultAsset(relPath, openOpts);
       return;
     }
+    // Flush current file's cover/slot metadata before switching away (#281).
+    if (state.activeFile && state.activeFile !== relPath && Array.isArray(state.slots) && state.slots.length > 0) {
+      await persistArticleMeta();
+    }
     try {
       const res = await api("GET", `/api/article/vault/file?path=${encodeURIComponent(relPath)}`);
       if (!openOpts.fromHistory) pushNavHistory(res.path || relPath);
@@ -4228,6 +4232,47 @@ export async function renderArticle(root, ctx, params = {}) {
     return blocks.length ? blocks[blocks.length - 1] : "";
   }
 
+  function buildArticleMetaPayload() {
+    return {
+      title: state.title,
+      style: state.style,
+      style2: state.style2,
+      fusion: state.fusion,
+      layout: state.layout,
+      color: state.color,
+      tone: state.tone,
+      mood: state.mood,
+      mode: state.mode,
+      coverRatio: state.coverRatio,
+      inlineRatio: state.inlineRatio,
+      includeCover: state.includeCover,
+      recommendedStyles: state.recommendedStyles,
+      slots: state.slots,
+    };
+  }
+
+  // Persist cover/inline slots and image paths to SQLite immediately without touching
+  // the Markdown file on disk, so generated/picked covers survive app restarts (#281).
+  async function persistArticleMeta() {
+    if (state.activeFile) {
+      try {
+        await api("PUT", "/api/article/vault/meta", {
+          path: state.activeFile,
+          meta: buildArticleMetaPayload(),
+        });
+      } catch {}
+      return;
+    }
+    if (state.docId) {
+      try {
+        await api("PUT", `/api/docs/article/${encodeURIComponent(state.docId)}`, {
+          name: state.title || "未命名文章",
+          data: { ...state, activeRuns: [], activeRun: null, slotMap: [] },
+        });
+      } catch {}
+    }
+  }
+
   function applyPickedImageToSlot(sl, imgPath) {
     const clean = String(imgPath || "").trim();
     if (!clean || !sl) return;
@@ -4242,6 +4287,7 @@ export async function renderArticle(root, ctx, params = {}) {
     renderPreviewStage();
     syncBottomBar();
     session.persist();
+    persistArticleMeta();
   }
 
   function pickImageForSlot(sl, { stacked = false, initialTab = "works" } = {}) {
@@ -4306,6 +4352,7 @@ export async function renderArticle(root, ctx, params = {}) {
     renderPreviewStage();
     syncBottomBar();
     session.persist();
+    persistArticleMeta();
     toast(`已插入 ${valid.length} 张图片到正文`);
   }
 
@@ -4435,6 +4482,8 @@ export async function renderArticle(root, ctx, params = {}) {
                 closeModal();
                 renderFlow();
                 renderPreviewStage();
+                session.persist();
+                persistArticleMeta();
                 toast(`已切换到版本 ${i + 1}`);
               },
             }, el("img", { src: localImg(vp), alt: `版本 ${i + 1}` })))
@@ -4484,6 +4533,7 @@ export async function renderArticle(root, ctx, params = {}) {
           renderPreviewStage();
           syncBottomBar();
           session.persist();
+          persistArticleMeta();
           runGenerate(sl.id, false);
         },
       }, "保存并生成此图"),
@@ -4497,6 +4547,7 @@ export async function renderArticle(root, ctx, params = {}) {
           renderPreviewStage();
           syncBottomBar();
           session.persist();
+          persistArticleMeta();
         },
       }, "确定"),
     ]);
@@ -4569,6 +4620,7 @@ export async function renderArticle(root, ctx, params = {}) {
             renderFlow();
             syncBottomBar();
             session.persist();
+            persistArticleMeta();
           },
         }, "🗑")
       )
@@ -4973,6 +5025,7 @@ export async function renderArticle(root, ctx, params = {}) {
         toast(res.source === "local" ? "AI 暂不可用，已降级为本地模板规划" : `AI ${scopeText}规划完成${viaModel}`);
         renderAll();
         session.persist();
+        persistArticleMeta();
       };
       const hasConflict = state.slots.some((sl) => (scope === "cover" ? sl.role === "cover" : (scope === "inline" ? sl.role !== "cover" : true)));
       if (hasConflict) {
@@ -5263,6 +5316,7 @@ export async function renderArticle(root, ctx, params = {}) {
     syncBottomBar();
     if (state.viewMode === "preview") renderPreviewStage();
     session.persist();
+    persistArticleMeta();
   }
 
   const unsub = onEvent(async (msg) => {
