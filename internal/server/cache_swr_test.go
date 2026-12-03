@@ -20,6 +20,10 @@ func TestRemoteImageStaleWhileRevalidateAndImmutableHeaders(t *testing.T) {
 	img2 := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 5, 6, 7, 8}
 
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.URL.Path, "/images/") {
+			http.NotFound(w, r)
+			return
+		}
 		n := hits.Add(1)
 		w.Header().Set("Content-Type", "image/png")
 		if n == 1 {

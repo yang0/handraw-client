@@ -121,6 +121,15 @@ func (m *Manager) Start(ctx context.Context, workers int) {
 		m.wg.Add(1)
 		go m.worker(ctx)
 	}
+	// Pre-warm /api/studio/config concurrency limit asynchronously for signed-in
+	// users so the first generation batch does not stall behind siteCfgMu (#288).
+	if m.Site != nil && m.Site.LoggedIn() {
+		m.wg.Add(1)
+		go func() {
+			defer m.wg.Done()
+			_ = m.effectiveSiteLimit(ctx)
+		}()
+	}
 	m.wg.Add(1)
 	go func() {
 		defer m.wg.Done()
@@ -799,7 +808,7 @@ func encodeSiteRefDataURL(refPath string) (string, error) {
 				}
 			}
 			dst := image.NewRGBA(image.Rect(0, 0, w, h))
-			draw.CatmullRom.Scale(dst, dst.Bounds(), src, b, draw.Over, nil)
+			draw.BiLinear.Scale(dst, dst.Bounds(), src, b, draw.Over, nil)
 			var buf bytes.Buffer
 			if eErr := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: 88}); eErr == nil {
 				raw = buf.Bytes()
@@ -1045,6 +1054,7 @@ func (m *Manager) runSite(ctx context.Context, im store.Image, spec Spec) ([]byt
 		_ = m.DB.UpdateImage(im.ID, map[string]any{"remote_task_id": res.TaskID})
 	}
 	deadline := time.Now().Add(10 * time.Minute)
+	pollAttempt := 0
 	for !done(res.Status) {
 		if time.Now().After(deadline) {
 			return nil, 0, errors.New("网站生成超时；稍后重启客户端会继续查询结果，不会重复扣费")
@@ -1052,8 +1062,9 @@ func (m *Manager) runSite(ctx context.Context, im store.Image, spec Spec) ([]byt
 		select {
 		case <-ctx.Done():
 			return nil, 0, ctx.Err()
-		case <-time.After(3 * time.Second):
+		case <-time.After(sitePollDelay(pollAttempt)):
 		}
+		pollAttempt++
 		r2, err := m.Site.Task(ctx, res.TaskID, spec.RequestID)
 		if err != nil {
 			continue
@@ -1112,6 +1123,21 @@ func (m *Manager) runSite(ctx context.Context, im store.Image, spec Spec) ([]byt
 		_ = m.DB.UpdateRun(im.RunID, runFields)
 	}
 	return data, res.AmountCents, nil
+}
+
+func sitePollDelay(attempt int) time.Duration {
+	switch {
+	case attempt <= 0:
+		return 1000 * time.Millisecond
+	case attempt == 1:
+		return 1250 * time.Millisecond
+	case attempt == 2:
+		return 1500 * time.Millisecond
+	case attempt <= 5:
+		return 2000 * time.Millisecond
+	default:
+		return 2500 * time.Millisecond
+	}
 }
 
 func done(s string) bool {
@@ -1275,7 +1301,7 @@ func makeThumb(data []byte, max int) ([]byte, error) {
 		}
 	}
 	dst := image.NewRGBA(image.Rect(0, 0, w, h))
-	draw.CatmullRom.Scale(dst, dst.Bounds(), src, b, draw.Over, nil)
+	draw.BiLinear.Scale(dst, dst.Bounds(), src, b, draw.Over, nil)
 	var out bytes.Buffer
 	err = jpeg.Encode(&out, dst, &jpeg.Options{Quality: 82})
 	return out.Bytes(), err
