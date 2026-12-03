@@ -4664,15 +4664,6 @@ export async function renderArticle(root, ctx, params = {}) {
       el("button", {
         type: "button",
         class: "btn",
-        title: "不走 AI 生成，直接从参考图弹窗或本地文件选图",
-        onClick: () => {
-          saveFields();
-          pickImageForSlot(sl, { stacked: true, initialTab: "works" });
-        },
-      }, "🖼 直接选图"),
-      el("button", {
-        type: "button",
-        class: "btn",
         onClick: () => {
           if (!saveFields()) return;
           closeModal();
