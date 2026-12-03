@@ -648,7 +648,7 @@ export async function renderCreate(root, ctx, params = {}) {
       const im = run.images?.[0];
       const src = im?.thumb ? localImg(im.thumb) : (im?.path ? localImg(im.path) : "/img/logo.svg");
       const isActive = Boolean(activeTurn?.runIds?.includes(run.id));
-      recentBox.appendChild(el("button", {
+      const thumbBtn = el("button", {
         type: "button",
         class: "studio-recent-thumb" + (isActive ? " is-active" : ""),
         title: run.title || run.originalRequest || "作品",
@@ -669,7 +669,34 @@ export async function renderCreate(root, ctx, params = {}) {
       },
         el("img", { src, alt: run.title || "" }),
         el("span", null, run.title || "未命名")
-      ));
+      );
+      const delBtn = el("button", {
+        type: "button",
+        class: "studio-recent-del",
+        title: "删除此生图历史（移入回收站）",
+        "aria-label": `删除 ${run.title || "未命名"}`,
+        onClick: (e) => {
+          e.stopPropagation();
+          showModal("删除生图历史", el("p", null, `确定将「${(run.title || run.originalRequest || "该作品").slice(0, 36)}」移至 .trash 回收站？`), [
+            el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
+            el("button", {
+              type: "button",
+              class: "btn btn-primary",
+              onClick: async () => {
+                closeModal();
+                try {
+                  await api("DELETE", `/api/works/${encodeURIComponent(run.id)}`);
+                  state.recentRuns = (state.recentRuns || []).filter((r) => r.id !== run.id);
+                  renderRecentRuns();
+                  session.persist();
+                  toast("已删除生图历史（移至 .trash）");
+                } catch (err) { toast(err.message || "删除失败"); }
+              },
+            }, "确认删除"),
+          ]);
+        },
+      }, "×");
+      recentBox.appendChild(el("div", { class: "studio-recent-item" }, thumbBtn, delBtn));
     });
   }
 

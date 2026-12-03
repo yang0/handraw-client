@@ -97,40 +97,151 @@ async function drawLocal(stage, ctx, root) {
     onClick: () => { state.starred = !state.starred; loadGrid(); starBtn.className = "pill-btn" + (state.starred ? " pill-accent" : ""); },
   }, "★ 只看星标");
 
+  let selectMode = false;
+  const selectedIds = new Set();
+  let currentItems = [];
+
+  const selectAllBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm",
+    hidden: true,
+    onClick: () => {
+      if (selectedIds.size === currentItems.length && currentItems.length > 0) {
+        selectedIds.clear();
+      } else {
+        currentItems.forEach((r) => selectedIds.add(r.id));
+      }
+      renderCards();
+      syncBulkBar();
+    },
+  }, "全选当前页");
+
+  const bulkDelBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm btn-danger",
+    hidden: true,
+    onClick: () => {
+      const ids = Array.from(selectedIds);
+      if (!ids.length) return;
+      showModal("批量删除本地作品", el("p", null, `确定将选中的 ${ids.length} 条生图历史移至 .trash 回收站？`), [
+        el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
+        el("button", {
+          type: "button",
+          class: "btn btn-primary",
+          onClick: async () => {
+            closeModal();
+            try {
+              const r = await api("POST", "/api/works/batch-delete", { ids });
+              selectedIds.clear();
+              selectMode = false;
+              syncBulkBar();
+              toast(`已删除 ${r.deleted ?? ids.length} 条生图历史`);
+              await loadGrid();
+            } catch (e) { toast(e.message || "删除失败"); }
+          },
+        }, `确认删除 (${ids.length})`),
+      ]);
+    },
+  }, "🗑 批量删除");
+
+  const batchToggleBtn = el("button", {
+    type: "button",
+    class: "pill-btn",
+    onClick: () => {
+      selectMode = !selectMode;
+      if (!selectMode) selectedIds.clear();
+      syncBulkBar();
+      renderCards();
+    },
+  }, "☑ 批量删除");
+
+  function syncBulkBar() {
+    batchToggleBtn.className = "pill-btn" + (selectMode ? " pill-accent" : "");
+    batchToggleBtn.textContent = selectMode ? "完成管理" : "☑ 批量删除";
+    selectAllBtn.hidden = !selectMode || !currentItems.length;
+    selectAllBtn.textContent = selectedIds.size === currentItems.length && currentItems.length > 0 ? "取消全选" : "全选当前页";
+    bulkDelBtn.hidden = !selectMode;
+    bulkDelBtn.disabled = selectedIds.size === 0;
+    bulkDelBtn.textContent = selectedIds.size ? `🗑 删除选中 (${selectedIds.size})` : "🗑 删除选中";
+  }
+
   let timer = null;
   searchIn.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(() => { state.q = searchIn.value; loadGrid(); }, 180); });
   modeSel.addEventListener("change", () => { state.mode = modeSel.value; loadGrid(); });
   pubSel.addEventListener("change", () => { state.published = pubSel.value; loadGrid(); });
 
-  const filterBar = el("div", { class: "row", style: { marginBottom: "14px" } }, searchIn, modeSel, pubSel, starBtn);
+  const filterBar = el("div", { class: "row", style: { marginBottom: "14px", flexWrap: "wrap", gap: "8px" } },
+    searchIn, modeSel, pubSel, starBtn, batchToggleBtn, selectAllBtn, bulkDelBtn
+  );
   const grid = masonry();
   stage.appendChild(filterBar);
   stage.appendChild(grid);
 
-  async function loadGrid() {
-    const qs = new URLSearchParams({
-      q: state.q,
-      mode: state.mode,
-      starred: state.starred ? "1" : "",
-      published: state.published,
-      hasImages: "1",
-      limit: "60",
-    });
-    const res = await api("GET", `/api/works?${qs.toString()}`).catch(() => ({ items: [] }));
-    const items = (res.items || []).filter((run) => (run.images || []).some((i) => i.status === "done" && i.path));
+  function renderCards() {
     clear(grid);
-    if (!items.length) {
+    if (!currentItems.length) {
       grid.appendChild(el("div", { class: "card muted", style: { gridColumn: "1 / -1" } }, "当前筛选下暂无本地作品。所有生成的图片默认均保存于本地目录。"));
       return;
     }
-    items.forEach((run) => {
+    currentItems.forEach((run) => {
       const doneImgs = (run.images || []).filter((i) => i.status === "done" && i.path);
       const im = doneImgs[0];
       const src = versionedLocalImg(im.thumb || im.path, state.imgRev, 480);
       let runMeta = {};
       try { runMeta = typeof run.meta === "string" ? JSON.parse(run.meta) : (run.meta || {}); } catch {}
       const isDirectCard = Boolean(runMeta.directPrompt);
-      grid.appendChild(el("div", { class: "style-card", onClick: () => openRunDetail(run.id, ctx, loadGrid) },
+      const isSelected = selectedIds.has(run.id);
+
+      let armed = false;
+      let armTimer = null;
+      const quickDelBtn = el("button", {
+        type: "button",
+        class: "work-card-del",
+        title: "删除此生图记录（移入回收站）",
+        "aria-label": `删除 ${run.title || "未命名作品"}`,
+        onClick: async (e) => {
+          e.stopPropagation();
+          if (!armed) {
+            armed = true;
+            quickDelBtn.textContent = "确认删除?";
+            quickDelBtn.classList.add("is-armed");
+            clearTimeout(armTimer);
+            armTimer = setTimeout(() => {
+              armed = false;
+              quickDelBtn.textContent = "🗑";
+              quickDelBtn.classList.remove("is-armed");
+            }, 3200);
+            return;
+          }
+          clearTimeout(armTimer);
+          try {
+            await api("DELETE", `/api/works/${encodeURIComponent(run.id)}`);
+            selectedIds.delete(run.id);
+            toast("已移至 .trash 回收站");
+            await loadGrid();
+          } catch (err) { toast(err.message || "删除失败"); }
+        },
+      }, "🗑");
+
+      const selectCheck = selectMode
+        ? el("span", { class: "work-card-check" + (isSelected ? " is-checked" : "") }, isSelected ? "✓" : "")
+        : null;
+
+      grid.appendChild(el("div", {
+        class: "style-card work-local-card" + (selectMode ? " is-select-mode" : "") + (isSelected ? " is-selected" : ""),
+        onClick: () => {
+          if (selectMode) {
+            if (selectedIds.has(run.id)) selectedIds.delete(run.id);
+            else selectedIds.add(run.id);
+            renderCards();
+            syncBulkBar();
+            return;
+          }
+          openRunDetail(run.id, ctx, loadGrid);
+        },
+      },
+        selectCheck,
+        !selectMode ? quickDelBtn : null,
         el("img", { class: "style-thumb", src, alt: run.title || "", loading: "lazy" }),
         el("div", { class: "style-body" },
           el("div", { class: "row", style: { justifyContent: "space-between" } },
@@ -144,6 +255,23 @@ async function drawLocal(stage, ctx, root) {
         )
       ));
     });
+  }
+
+  async function loadGrid() {
+    const qs = new URLSearchParams({
+      q: state.q,
+      mode: state.mode,
+      starred: state.starred ? "1" : "",
+      published: state.published,
+      hasImages: "1",
+      limit: "60",
+    });
+    const res = await api("GET", `/api/works?${qs.toString()}`).catch(() => ({ items: [] }));
+    currentItems = (res.items || []).filter((run) => (run.images || []).some((i) => i.status === "done" && i.path));
+    const visibleIds = new Set(currentItems.map((r) => r.id));
+    Array.from(selectedIds).forEach((id) => { if (!visibleIds.has(id)) selectedIds.delete(id); });
+    syncBulkBar();
+    renderCards();
   }
 
   const unsub = onEvent((msg) => {
@@ -1334,13 +1462,41 @@ async function drawSiteHistory(stage, ctx) {
       stage.appendChild(el("div", { class: "card muted" }, "暂无已完成的网站生图历史。"));
       return;
     }
+    const bar = el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", marginBottom: "12px", gap: "8px" } },
+      el("span", { class: "muted", style: { fontSize: "12.5px" } }, `共 ${list.length} 条网站生图记录`),
+      el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        onClick: () => {
+          showModal("清空网站生图历史", el("p", null, "确定清空网站账号下的私有生图历史？已公开发布到社区的作品不受影响，本地已下载文件不受影响。"), [
+            el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
+            el("button", {
+              type: "button",
+              class: "btn btn-primary",
+              onClick: async () => {
+                closeModal();
+                try {
+                  await api("DELETE", "/api/site/history");
+                  toast("已清空网站生图历史");
+                  clear(stage);
+                  await drawSiteHistory(stage, ctx);
+                } catch (e) { toast(e.message || "清空失败"); }
+              },
+            }, "确认清空"),
+          ]);
+        },
+      }, "🗑 清空网站历史")
+    );
+    stage.appendChild(bar);
     const grid = masonry();
     list.forEach((it) => {
       const imgs = it.images || (it.imageUrl ? [it.imageUrl] : (it.coverUrl ? [it.coverUrl] : []));
       const urls = imgs.map((x) => (typeof x === "string" ? x : (x.url || x.imageUrl || ""))).filter(Boolean);
       const fullURL = urls[0] ? remoteThumb(urls[0], 480, base) : "/img/logo.svg";
       const pageURL = it.url || (it.workId ? `${base}/t/work-${it.workId}` : `${base}/studio`);
-      grid.appendChild(el("div", { class: "style-card" },
+      const histId = String(it.id || it.genId || it.runId || "").trim();
+      let cardEl = null;
+      cardEl = el("div", { class: "style-card" },
         el("img", { class: "style-thumb", src: fullURL, alt: it.title || it.originalRequest || "", loading: "lazy" }),
         el("div", { class: "style-body" },
           el("div", { class: "style-name" }, it.title || it.originalRequest || "网站记录"),
@@ -1352,12 +1508,12 @@ async function drawSiteHistory(stage, ctx) {
             class: "btn btn-sm btn-primary",
             onClick: async () => {
               try {
-                const dl = await api("POST", `/api/site/history/${encodeURIComponent(it.id || it.workId || "site")}/download`, {
+                const dl = await api("POST", `/api/site/history/${encodeURIComponent(histId || it.workId || "site")}/download`, {
                   title: it.title || it.originalRequest || "网站作品",
                   prompt: it.prompt || it.originalRequest || "",
                   model: it.model || "site",
                   images: urls.map((u) => (u.startsWith("http") ? u : base + u)),
-                  siteRunId: it.id || "",
+                  siteRunId: histId,
                   workId: it.workId || it.publishedWorkId || "",
                   workUrl: (it.workId || it.publishedWorkId) ? pageURL : "",
                 });
@@ -1367,9 +1523,32 @@ async function drawSiteHistory(stage, ctx) {
               } catch (e) { toast(e.message); }
             },
           }, "⬇ 下载到本地") : null,
-          el("button", { type: "button", class: "btn btn-sm", onClick: () => openURL(pageURL) }, "↗ 在网站查看")
+          el("button", { type: "button", class: "btn btn-sm", onClick: () => openURL(pageURL) }, "↗ 在网站查看"),
+          histId ? el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            title: "删除此条网站生图历史",
+            onClick: () => {
+              showModal("删除网站生图历史", el("p", null, `确定删除「${(it.title || it.originalRequest || "该记录").slice(0, 36)}」？`), [
+                el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
+                el("button", {
+                  type: "button",
+                  class: "btn btn-primary",
+                  onClick: async () => {
+                    closeModal();
+                    try {
+                      await api("DELETE", `/api/site/history/${encodeURIComponent(histId)}`);
+                      cardEl?.remove();
+                      toast("已删除网站生图记录");
+                    } catch (e) { toast(e.message || "删除失败"); }
+                  },
+                }, "确认删除"),
+              ]);
+            },
+          }, "🗑 删除") : null
         )
-      ));
+      );
+      grid.appendChild(cardEl);
     });
     stage.appendChild(grid);
   } catch (e) {

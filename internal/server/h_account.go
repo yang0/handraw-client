@@ -833,6 +833,48 @@ func (s *Server) siteHistory(w http.ResponseWriter, r *http.Request) (any, error
 	return map[string]any{"data": raw, "siteBase": s.Site.Base()}, nil
 }
 
+func (s *Server) siteHistoryDelete(w http.ResponseWriter, r *http.Request) (any, error) {
+	if !s.Site.LoggedIn() {
+		return nil, site.ErrNotLoggedIn
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		return nil, bad("缺少网站历史记录 ID")
+	}
+	raw, err := s.Site.Send(r.Context(), http.MethodPost, "/api/studio/history/delete", map[string]any{"id": id})
+	if err != nil {
+		var ae *site.APIError
+		if errors.As(err, &ae) && ae.Status == http.StatusForbidden && strings.EqualFold(ae.Code, "token_scope_denied") {
+			return nil, &apiError{
+				Status: http.StatusForbidden,
+				Code:   "site_history_delete_unsupported",
+				Msg:    "当前网站版本暂未放行桌面端删除云端历史权限，请点击「在网站查看」前往网页端删除，或等待网站更新后再试",
+			}
+		}
+		return nil, err
+	}
+	return map[string]any{"ok": true, "id": id, "data": raw}, nil
+}
+
+func (s *Server) siteHistoryClear(w http.ResponseWriter, r *http.Request) (any, error) {
+	if !s.Site.LoggedIn() {
+		return nil, site.ErrNotLoggedIn
+	}
+	raw, err := s.Site.Send(r.Context(), http.MethodPost, "/api/studio/history/delete", map[string]any{"all": true})
+	if err != nil {
+		var ae *site.APIError
+		if errors.As(err, &ae) && ae.Status == http.StatusForbidden && strings.EqualFold(ae.Code, "token_scope_denied") {
+			return nil, &apiError{
+				Status: http.StatusForbidden,
+				Code:   "site_history_delete_unsupported",
+				Msg:    "当前网站版本暂未放行桌面端清空云端历史权限，请前往网页端操作，或等待网站更新后再试",
+			}
+		}
+		return nil, err
+	}
+	return map[string]any{"ok": true, "data": raw}, nil
+}
+
 func (s *Server) siteHistoryDownload(w http.ResponseWriter, r *http.Request) (any, error) {
 	var body struct {
 		Title   string   `json:"title"`

@@ -3744,7 +3744,36 @@ export async function renderCanvas(host, ctx, params = {}) {
           el("button", { type: "button", class: "btn btn-sm", title: "在文件管理器中打开图片存放目录", onClick: () => revealWorkPath({ runId: run.id }) }, "📂 打开目录"),
           el("button", { type: "button", class: "btn btn-sm", onClick: () => exportRun("xiaohongshu") }, "📕 3:4"),
           el("button", { type: "button", class: "btn btn-sm", onClick: () => exportRun("zip") }, "📦 ZIP"),
-          el("button", { type: "button", class: "btn btn-sm", onClick: () => ctx.go("works", { openRun: run.id }) }, "☁ 发布")
+          el("button", { type: "button", class: "btn btn-sm", onClick: () => ctx.go("works", { openRun: run.id }) }, "☁ 发布"),
+          el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            title: "删除本次出图记录（移至 .trash 回收站）",
+            onClick: () => {
+              showModal("删除出图历史", el("p", null, `确定将「${(run.title || "画布生成结果").slice(0, 36)}」移至 .trash 回收站？`), [
+                el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
+                el("button", {
+                  type: "button",
+                  class: "btn btn-primary",
+                  onClick: async () => {
+                    closeModal();
+                    try {
+                      await api("DELETE", `/api/works/${encodeURIComponent(run.id)}`);
+                      state.runsById.delete(run.id);
+                      state.recentRuns = state.recentRuns.filter((r) => r.id !== run.id);
+                      state.graph.nodes.forEach((n) => {
+                        if (n.type === "output" && n.runId === run.id) n.runId = "";
+                      });
+                      state.activeRun = state.recentRuns[0] || null;
+                      renderWorkspace();
+                      renderDrawer();
+                      toast("已删除出图记录（移至 .trash）");
+                    } catch (e) { toast(e.message || "删除失败"); }
+                  },
+                }, "确认删除"),
+              ]);
+            },
+          }, "🗑 删除")
         )
       )
     );

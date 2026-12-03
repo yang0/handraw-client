@@ -216,14 +216,17 @@ func (s *Server) workPatch(w http.ResponseWriter, r *http.Request) (any, error) 
 	return s.work(w, r)
 }
 
-func (s *Server) workDelete(w http.ResponseWriter, r *http.Request) (any, error) {
-	id := r.PathValue("id")
+func (s *Server) deleteRunByID(id string) error {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return bad("缺少作品 ID")
+	}
 	run, err := s.DB.GetRun(id)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if err := s.DB.SoftDeleteRun(id); err != nil {
-		return nil, err
+		return err
 	}
 	s.RemoveAutoShareByTarget(id)
 	if run.Dir != "" {
@@ -260,7 +263,47 @@ func (s *Server) workDelete(w http.ResponseWriter, r *http.Request) (any, error)
 			_ = os.Rename(run.Dir, trash)
 		}
 	}
+	s.Emit("run", map[string]any{"runId": id, "status": "deleted"})
+	return nil
+}
+
+func (s *Server) workDelete(w http.ResponseWriter, r *http.Request) (any, error) {
+	if err := s.deleteRunByID(r.PathValue("id")); err != nil {
+		return nil, err
+	}
 	return okv, nil
+}
+
+func (s *Server) worksBatchDelete(w http.ResponseWriter, r *http.Request) (any, error) {
+	var body struct {
+		IDs []string `json:"ids"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	if len(body.IDs) == 0 {
+		return nil, bad("请先选择要删除的作品记录")
+	}
+	seen := map[string]bool{}
+	deleted := 0
+	var failed []string
+	for _, raw := range body.IDs {
+		id := strings.TrimSpace(raw)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		if err := s.deleteRunByID(id); err != nil {
+			failed = append(failed, id)
+			continue
+		}
+		deleted++
+	}
+	return map[string]any{
+		"ok":      true,
+		"deleted": deleted,
+		"failed":  failed,
+	}, nil
 }
 
 type workPublishOptions struct {

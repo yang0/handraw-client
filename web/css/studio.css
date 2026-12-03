@@ -1182,6 +1182,38 @@ dialog.modal-picker .modal-body {
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 6px;
 }
+.studio-recent-item {
+  position: relative;
+  min-width: 0;
+}
+.studio-recent-item .studio-recent-thumb {
+  width: 100%;
+}
+.studio-recent-del {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  z-index: 2;
+  width: 17px;
+  height: 17px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: rgba(24, 22, 20, 0.72);
+  color: #fff;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.12s ease, background 0.12s ease;
+}
+.studio-recent-item:hover .studio-recent-del,
+.studio-recent-item:focus-within .studio-recent-del {
+  opacity: 1;
+}
+.studio-recent-del:hover {
+  background: var(--err, #b83227);
+}
 .studio-recent-thumb {
   border: 1px solid var(--line);
   border-radius: 8px;
