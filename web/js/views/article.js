@@ -70,7 +70,8 @@ export async function renderArticle(root, ctx, params = {}) {
     dirty: false,
     title: "",
     content: "",
-    style: defaultFreeStyleCode(styles),
+    style: "",
+    styleAuto: true,
     color: "",
     tone: "",
     mode: "graphic-text",
@@ -89,6 +90,7 @@ export async function renderArticle(root, ctx, params = {}) {
     aiMode: "edit", // edit | advise
     aiChat: [],
     recommendedStyles: [],
+    recommendedStyleDetails: [],
     slots: [],
     viewMode: "live", // live | source | preview | graph
     previewKind: "wechat_desktop", // wechat_desktop | wechat_mobile | markdown
@@ -102,6 +104,8 @@ export async function renderArticle(root, ctx, params = {}) {
   });
   root = session.root;
   const state = session.state;
+  if (typeof state.styleAuto !== "boolean") state.styleAuto = !state.style;
+  if (!Array.isArray(state.recommendedStyleDetails)) state.recommendedStyleDetails = [];
   if (!state.viewMode || state.viewMode === "editor" || state.viewMode === "source") state.viewMode = "live";
   if (!Array.isArray(state.openTabs)) state.openTabs = [];
   if (state.activeFile && !state.openTabs.includes(state.activeFile)) state.openTabs.push(state.activeFile);
@@ -2493,14 +2497,15 @@ export async function renderArticle(root, ctx, params = {}) {
   const styleBadgeBtn = el("button", {
     type: "button",
     class: "ic-wechat-style-badge",
-    title: "点击更换手绘画风",
+    title: "点击选择手绘画风，或留空按文章内容自动推荐",
     onClick: () => openResourceDialog("画风", styles, state.style, (id) => {
-      if (!id) return;
-      state.style = id;
+      state.style = id || "";
+      state.styleAuto = !id;
       syncBottomBar();
       renderRecommendedStyles();
       session.persist();
-    }, { empty: "", kind: "style" }),
+      persistArticleMeta();
+    }, { empty: "✨ 自动推荐（按文章内容匹配）", kind: "style" }),
   },
     styleBadgeImg,
     el("div", { class: "ic-wechat-style-meta" }, styleBadgeId, styleBadgeName),
@@ -3765,7 +3770,8 @@ export async function renderArticle(root, ctx, params = {}) {
         dirty: false,
         title: meta.title || res.title || "",
         content: res.content || "",
-        style: meta.style || state.style || defaultFreeStyleCode(styles),
+        style: meta.style && !meta.styleAuto ? meta.style : "",
+        styleAuto: !(meta.style && !meta.styleAuto),
         style2: meta.style2 || "",
         fusion: meta.fusion ?? Boolean(meta.style2),
         layout: meta.layout || "",
@@ -3777,6 +3783,7 @@ export async function renderArticle(root, ctx, params = {}) {
         inlineRatio: meta.inlineRatio || state.inlineRatio || "4:3",
         includeCover: meta.includeCover !== false,
         recommendedStyles: Array.isArray(meta.recommendedStyles) ? meta.recommendedStyles : [],
+        recommendedStyleDetails: Array.isArray(meta.recommendedStyleDetails) ? meta.recommendedStyleDetails : [],
         slots: Array.isArray(meta.slots) ? meta.slots : [],
         viewMode: lastEditorViewMode || "live",
         graphFullscreen: false,
@@ -3815,6 +3822,10 @@ export async function renderArticle(root, ctx, params = {}) {
       liveEditor.resetEditing();
       state.fusion = data.fusion ?? Boolean(data.style2);
       state.title = data.title || r.doc.name || "";
+      state.style = data.style && !data.styleAuto ? data.style : "";
+      state.styleAuto = !(data.style && !data.styleAuto);
+      state.recommendedStyles = Array.isArray(data.recommendedStyles) ? data.recommendedStyles : [];
+      state.recommendedStyleDetails = Array.isArray(data.recommendedStyleDetails) ? data.recommendedStyleDetails : [];
       state.slots = Array.isArray(data.slots) ? data.slots : [];
       renderAll();
       session.persist();
@@ -4119,15 +4130,23 @@ export async function renderArticle(root, ctx, params = {}) {
     inlineRatioMiniIn.value = state.inlineRatio;
     modelSel.value = state.modelRef;
 
-    const stObj = styles.find((s) => s.number === state.style);
+    const stObj = state.style ? styles.find((s) => s.number === state.style) : null;
     if (stObj?.image) {
       styleBadgeImg.src = packImg(stObj.image);
       styleBadgeImg.classList.remove("hidden");
     } else {
       styleBadgeImg.classList.add("hidden");
     }
-    styleBadgeId.textContent = `#${state.style || defaultFreeStyleCode(styles)}`;
-    styleBadgeName.textContent = stObj ? resourceName(stObj) : "选择画风";
+    if (!state.style) {
+      styleBadgeId.textContent = "✨ 自动推荐";
+      styleBadgeName.textContent = "按文章内容匹配";
+    } else if (state.styleAuto) {
+      styleBadgeId.textContent = `✨ #${state.style}`;
+      styleBadgeName.textContent = `${stObj ? resourceName(stObj) : state.style}（自动）`;
+    } else {
+      styleBadgeId.textContent = `#${state.style}`;
+      styleBadgeName.textContent = stObj ? resourceName(stObj) : "选择画风";
+    }
 
     const pendingCount = state.slots.filter((sl) => sl.selected !== false && !sl.imagePath && !isSlotGenerating(sl.id)).length;
     const generatingCount = state.slots.filter((sl) => isSlotGenerating(sl.id)).length;
@@ -4144,19 +4163,25 @@ export async function renderArticle(root, ctx, params = {}) {
     const recs = state.recommendedStyles || [];
     recStylesBar.classList.toggle("hidden", !recs.length);
     if (!recs.length) return;
-    recStylesBar.appendChild(el("span", { class: "studio-row-label" }, "AI 推荐画风"));
+    const details = Array.isArray(state.recommendedStyleDetails) ? state.recommendedStyleDetails : [];
+    recStylesBar.appendChild(el("span", { class: "studio-row-label" }, "✨ AI 按文章推荐画风"));
     recs.forEach((sid) => {
       const obj = styles.find((x) => x.number === sid);
+      const det = details.find((d) => String(d?.id || "").toUpperCase() === String(sid || "").toUpperCase());
+      const label = obj ? `${sid} ${resourceName(obj)}` : (det?.name ? `${sid} ${det.name}` : sid);
       recStylesBar.appendChild(el("button", {
         type: "button",
         class: "btn btn-sm" + (state.style === sid ? " btn-primary" : ""),
+        title: det?.reason ? `${label}：${det.reason}` : label,
         onClick: () => {
           state.style = sid;
+          state.styleAuto = false;
           syncBottomBar();
           renderRecommendedStyles();
           session.persist();
+          persistArticleMeta();
         },
-      }, obj ? `${sid} ${resourceName(obj)}` : sid));
+      }, label));
     });
   }
 
@@ -4407,6 +4432,7 @@ export async function renderArticle(root, ctx, params = {}) {
     return {
       title: state.title,
       style: state.style,
+      styleAuto: Boolean(state.styleAuto),
       style2: state.style2,
       fusion: state.fusion,
       layout: state.layout,
@@ -4418,6 +4444,7 @@ export async function renderArticle(root, ctx, params = {}) {
       inlineRatio: state.inlineRatio,
       includeCover: state.includeCover,
       recommendedStyles: state.recommendedStyles,
+      recommendedStyleDetails: state.recommendedStyleDetails,
       slots: state.slots,
     };
   }
@@ -5004,11 +5031,16 @@ export async function renderArticle(root, ctx, params = {}) {
   }
 
   function openMoreSettingsModal() {
+    let prevStyle = state.style;
     const ctrl = recipeControls(state, { styles, colors, tones, layouts }, () => {
+      if (state.style !== prevStyle) {
+        state.styleAuto = !state.style;
+        prevStyle = state.style;
+      }
       syncBottomBar();
       renderRecommendedStyles();
       session.persist();
-    }, { article: true });
+    }, { article: true, hasDefaultStyle: false });
     const cRatio = ratioControl("封面比例", state.coverRatio, (v) => { state.coverRatio = v; syncBottomBar(); });
     const iRatio = ratioControl("章节插图比例", state.inlineRatio, (v) => { state.inlineRatio = v; syncBottomBar(); });
     const resCtrl = choices("清晰度", [["1k", "1K"], ["2k", "2K"], ["4k", "4K"]], state.resolution, (v) => { state.resolution = v; }, { inline: true });
@@ -5225,8 +5257,21 @@ export async function renderArticle(root, ctx, params = {}) {
           ...combined.filter((sl) => sl.role !== "cover"),
         ];
         state.recommendedStyles = res.recommendedStyles || [];
-        planNotice.textContent = noticeMsg;
-        toast(res.source === "local" ? "AI 暂不可用，已降级为本地模板规划" : `AI ${scopeText}规划完成${viaModel}`);
+        state.recommendedStyleDetails = Array.isArray(res.recommendedStyleDetails) ? res.recommendedStyleDetails : [];
+        let styleAutoNote = "";
+        if ((!state.style || state.styleAuto) && state.recommendedStyles.length > 0) {
+          const topId = state.recommendedStyles[0];
+          state.style = topId;
+          state.styleAuto = true;
+          const topObj = styles.find((x) => x.number === topId);
+          const topDet = state.recommendedStyleDetails.find((d) => String(d?.id || "").toUpperCase() === String(topId || "").toUpperCase());
+          const topLabel = topObj ? `${topId} ${resourceName(topObj)}` : (topDet?.name ? `${topId} ${topDet.name}` : topId);
+          styleAutoNote = `，已按文章内容推荐画风：${topLabel}`;
+        }
+        planNotice.textContent = noticeMsg + styleAutoNote;
+        toast(res.source === "local"
+          ? `AI 暂不可用，已降级为本地模板规划${styleAutoNote}`
+          : `AI ${scopeText}规划完成${viaModel}${styleAutoNote}`);
         renderAll();
         session.persist();
         persistArticleMeta();
@@ -5290,6 +5335,31 @@ export async function renderArticle(root, ctx, params = {}) {
     if (slots.some((sl) => sl.role !== "cover" && (!sl.anchor || !state.content.includes(sl.anchor)))) {
       toast("部分正文插图尚未匹配到正文段落，请点「调提示词」选择插入段落");
       return;
+    }
+    if (!state.style) {
+      let pickedStyle = (state.recommendedStyles || [])[0] || "";
+      if (!pickedStyle) {
+        try {
+          const recRes = await api("POST", "/api/article/recommend-styles", {
+            title: state.title || "",
+            content: state.content || "",
+            theme: slots[0]?.theme || "",
+          });
+          if (Array.isArray(recRes?.recommendedStyles) && recRes.recommendedStyles.length) {
+            state.recommendedStyles = recRes.recommendedStyles;
+            state.recommendedStyleDetails = Array.isArray(recRes.recommendedStyleDetails) ? recRes.recommendedStyleDetails : [];
+            pickedStyle = recRes.recommendedStyles[0];
+          }
+        } catch {}
+      }
+      state.style = pickedStyle || defaultFreeStyleCode(styles);
+      state.styleAuto = true;
+      syncBottomBar();
+      renderRecommendedStyles();
+      session.persist();
+      persistArticleMeta();
+      const autoObj = styles.find((x) => x.number === state.style);
+      toast(`未手动选画风，已按文章内容自动推荐：${state.style}${autoObj ? ` ${resourceName(autoObj)}` : ""}`);
     }
     const baseExtra = extraInstructions(state);
     const articleSample = `${state.title || ""}\n${(state.content || "").slice(0, 800)}`;
@@ -5436,22 +5506,7 @@ export async function renderArticle(root, ctx, params = {}) {
           title: s.title,
           imagePath: s.imagePath || "",
         })),
-        meta: {
-          title: state.title,
-          style: state.style,
-          style2: state.style2,
-          fusion: state.fusion,
-          layout: state.layout,
-          color: state.color,
-          tone: state.tone,
-          mood: state.mood,
-          mode: state.mode,
-          coverRatio: state.coverRatio,
-          inlineRatio: state.inlineRatio,
-          includeCover: state.includeCover,
-          recommendedStyles: state.recommendedStyles,
-          slots: state.slots,
-        },
+        meta: buildArticleMetaPayload(),
       });
       state.activeFile = res.path;
       state.dirty = false;

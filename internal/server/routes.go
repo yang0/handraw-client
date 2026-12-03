@@ -105,6 +105,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/studio/chat-plan", s.h(s.studioChatPlan))
 	m.HandleFunc("POST /api/series/plan", s.h(s.seriesPlan))
 	m.HandleFunc("POST /api/article/plan", s.h(s.articlePlan))
+	m.HandleFunc("POST /api/article/recommend-styles", s.h(s.articleRecommendStyles))
 	m.HandleFunc("POST /api/article/edit", s.h(s.articleEdit))
 	m.HandleFunc("POST /api/article/import", s.h(s.articleImport))
 	m.HandleFunc("POST /api/article/export", s.h(s.articleExport))

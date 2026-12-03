@@ -1877,6 +1877,17 @@ func (s *Server) articlePlan(w http.ResponseWriter, r *http.Request) (any, error
 		return nil, err
 	}
 	planMsgs := buildArticlePlanMessages(body.Title, body.Content, planScope)
+	if len(planMsgs) > 0 {
+		var catSnap communityCatalogSnapshot
+		if s.Site != nil {
+			catSnap = s.communityCatalog(r.Context(), false)
+		}
+		if catBlock := buildCompactCatalogBlock(s.Pack(), catSnap); catBlock != "" {
+			if sysStr, ok := planMsgs[0].Content.(string); ok {
+				planMsgs[0].Content = sysStr + "\n\n" + catBlock
+			}
+		}
+	}
 	planWithHarness := func() (map[string]any, error) {
 		res, err := s.callHarnessText(r.Context(), route, planMsgs, true)
 		if err != nil {
@@ -1886,13 +1897,13 @@ func (s *Server) articlePlan(w http.ResponseWriter, r *http.Request) (any, error
 		if len(slots) == 0 {
 			return nil, bad("本地 Harness 返回的配图规划无法解析")
 		}
-		return map[string]any{
+		return s.attachArticleRecommendedStyles(r.Context(), body.Title, body.Content, map[string]any{
 			"slots":             slots,
 			"recommendedStyles": styles,
 			"source":            "harness",
 			"harness":           route.Harness.ID,
 			"model":             firstStr(res.Model, route.Harness.Name),
-		}, nil
+		}), nil
 	}
 
 	planWithSiteEndpoint := func() (map[string]any, error) {
@@ -1909,7 +1920,7 @@ func (s *Server) articlePlan(w http.ResponseWriter, r *http.Request) (any, error
 		if len(slots) == 0 {
 			return nil, bad("线上接口未能规划出有效配图位")
 		}
-		return map[string]any{"slots": slots, "recommendedStyles": styles, "source": src, "model": "官方文章规划服务"}, nil
+		return s.attachArticleRecommendedStyles(r.Context(), body.Title, body.Content, map[string]any{"slots": slots, "recommendedStyles": styles, "source": src, "model": "官方文章规划服务"}), nil
 	}
 	planWithSiteAIChat := func() (map[string]any, error) {
 		res, err := s.Site.AIChat(r.Context(), site.AIChatRequest{
@@ -1925,12 +1936,12 @@ func (s *Server) articlePlan(w http.ResponseWriter, r *http.Request) (any, error
 		if len(slots) == 0 {
 			return nil, bad("官方智能文字服务返回的配图规划无法解析")
 		}
-		return map[string]any{
+		return s.attachArticleRecommendedStyles(r.Context(), body.Title, body.Content, map[string]any{
 			"slots":             slots,
 			"recommendedStyles": styles,
 			"source":            "site",
 			"model":             firstStr(res.Service, "官方智能文字服务"),
-		}, nil
+		}), nil
 	}
 	planWithSite := func() (map[string]any, error) {
 		if res, err := planWithSiteEndpoint(); err == nil {
@@ -1958,13 +1969,13 @@ func (s *Server) articlePlan(w http.ResponseWriter, r *http.Request) (any, error
 		if len(slots) == 0 {
 			return nil, bad("自定义文本模型返回的配图规划无法解析")
 		}
-		return map[string]any{
+		return s.attachArticleRecommendedStyles(r.Context(), body.Title, body.Content, map[string]any{
 			"slots":             slots,
 			"recommendedStyles": styles,
 			"source":            "provider",
 			"model":             model,
 			"provider":          tp.ID,
-		}, nil
+		}), nil
 	}
 
 	var fallbackReason string
@@ -2031,12 +2042,11 @@ func (s *Server) articlePlan(w http.ResponseWriter, r *http.Request) (any, error
 			})
 		}
 	}
-	return map[string]any{
-		"source":            "local",
-		"fallbackReason":    fallbackReason,
-		"recommendedStyles": []string{"FA-013", "FB-001", "FE-001"},
-		"slots":             slots,
-	}, nil
+	return s.attachArticleRecommendedStyles(r.Context(), body.Title, body.Content, map[string]any{
+		"source":         "local",
+		"fallbackReason": fallbackReason,
+		"slots":          slots,
+	}), nil
 }
 
 func (s *Server) articleImport(w http.ResponseWriter, r *http.Request) (any, error) {
