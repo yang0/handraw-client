@@ -349,13 +349,9 @@ export async function openPublishModal(opts = {}) {
   let running = false;
   let unsubEvents = null;
 
-  // Per-platform editable overrides
+  // Handraw community publish metadata (content editing stays in the Note / Article editor, #284)
   let handrawBoard = "guides";
   let handrawPrice = 0;
-  let xhsTitle = defaultXhsTitle(initTitle);
-  let xhsBody = Array.from(initPlain).slice(0, 960).join("");
-  let xhsTagsText = initTags.map((t) => String(t).replace(/^#+/, "")).join(" ");
-  let xPostText = [initTitle, Array.from(initPlain).slice(0, 200).join("")].filter(Boolean).join("\n\n");
 
   const statusBar = el("div", { class: "pub-status-bar" });
   const guideHost = el("div", { class: "pub-guide-host hidden" });
@@ -483,63 +479,6 @@ export async function openPublishModal(opts = {}) {
           el("label", { class: "row", style: { gap: "6px", fontSize: "12px" } }, "板块", boardSel),
           el("label", { class: "row", style: { gap: "6px", fontSize: "12px" } }, "积分定价（0=免费）", priceIn)
         )
-      ));
-    }
-
-    // Keep platform copy overrides collapsed by default so publishing from Notes / Articles is 1-click (#284).
-    const overrideCards = [];
-    if (selected.has("xiaohongshu")) {
-      const titleCnt = el("span", { class: "muted mono", style: { fontSize: "11px" } }, `${Array.from(xhsTitle).length}/20`);
-      const titleIn = el("input", {
-        class: "input",
-        value: xhsTitle,
-        maxlength: "20",
-        placeholder: "小红书标题（≤20 字）",
-        onInput: (e) => {
-          xhsTitle = e.target.value;
-          titleCnt.textContent = `${Array.from(xhsTitle).length}/20`;
-        },
-      });
-      const bodyIn = el("textarea", {
-        class: "input",
-        rows: 4,
-        placeholder: "小红书正文（≤1000 字）",
-        onInput: (e) => { xhsBody = e.target.value; },
-      });
-      bodyIn.value = xhsBody;
-      const tagsIn = el("input", {
-        class: "input",
-        value: xhsTagsText,
-        placeholder: "话题标签（空格分隔，如 AI绘画 手绘风）",
-        onInput: (e) => { xhsTagsText = e.target.value; },
-      });
-      overrideCards.push(el("div", { class: "col", style: { gap: "6px" } },
-        el("div", { class: "row", style: { justifyContent: "space-between" } },
-          el("span", { class: "pub-tune-title" }, `📕 小红书草稿文案（将上传 ${Math.min(media.length, 18)} 张图）`),
-          titleCnt
-        ),
-        titleIn,
-        bodyIn,
-        tagsIn
-      ));
-    }
-    if (selected.has("x_post")) {
-      const xIn = el("textarea", {
-        class: "input",
-        rows: 3,
-        placeholder: "X 推文文案（将携带前 4 张图存入 X 草稿箱）",
-        onInput: (e) => { xPostText = e.target.value; },
-      });
-      xIn.value = xPostText;
-      overrideCards.push(el("div", { class: "col", style: { gap: "6px" } },
-        el("div", { class: "pub-tune-title" }, `🐦 X 推文草稿文案（附带 ${Math.min(media.length, 4)} 张图）`),
-        xIn
-      ));
-    }
-    if (overrideCards.length) {
-      blocks.push(el("details", { class: "pub-tune-card pub-tune-details" },
-        el("summary", null, "✏️ 如需临时微调各平台文案（可选，默认直接使用当前已写好的内容）"),
-        el("div", { class: "col", style: { gap: "10px", marginTop: "8px" } }, ...overrideCards)
       ));
     }
 
@@ -686,7 +625,10 @@ export async function openPublishModal(opts = {}) {
     running = true;
     syncSubmitBtn();
     try {
-      const parsedTags = xhsTagsText.split(/[\s,，#]+/).map((s) => s.trim()).filter(Boolean);
+      const cleanTags = initTags.map((t) => String(t).replace(/^[#＃]+/, "").trim()).filter(Boolean);
+      const xhsTitle = defaultXhsTitle(initTitle);
+      const xhsBody = Array.from(initPlain).slice(0, 960).join("");
+      const xPostText = [initTitle, Array.from(initPlain).slice(0, 200).join("")].filter(Boolean).join("\n\n");
       const res = await api("POST", "/api/publisher/jobs", {
         source: opts.source || "article",
         title: initTitle,
@@ -694,7 +636,7 @@ export async function openPublishModal(opts = {}) {
         markdown: initMarkdown,
         wechatHtml: initWechatHtml,
         plainText: initPlain,
-        tags: parsedTags.length ? parsedTags : initTags,
+        tags: cleanTags,
         targets,
         media: media.map((m, idx) => ({
           path: m.path,
@@ -704,7 +646,7 @@ export async function openPublishModal(opts = {}) {
         })),
         overrides: {
           handraw_web: { category: handrawBoard, price: handrawPrice },
-          xiaohongshu: { title: xhsTitle, content: xhsBody, tags: parsedTags },
+          xiaohongshu: { title: xhsTitle, content: xhsBody, tags: cleanTags },
           x_post: { text: xPostText },
         },
       });

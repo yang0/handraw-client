@@ -3352,12 +3352,6 @@ dialog.modal-picker .modal-body {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.pub-tune-details > summary {
-  cursor: pointer;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--ink-muted);
-}
 .pub-status-bar {
   display: flex;
   align-items: center;
