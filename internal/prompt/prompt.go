@@ -263,6 +263,9 @@ func Resolve(p *resources.Pack, r Rules, model string, s resources.Style) Decisi
 	if !keepRaw {
 		traits = r.PositiveTraits(s.Traits)
 	}
+	if cleaned, stripped := SanitizeStyleTraitsForSubject(traits); stripped {
+		traits = cleaned
+	}
 	d := Decision{NameActivation: na, TraitsActivation: ta, Note: entry["note"]}
 	switch {
 	case na == "strong":
@@ -477,15 +480,22 @@ func Build(p *resources.Pack, r Rules, in Input) (Result, error) {
 		}
 		if style != nil {
 			d := Resolve(p, r, in.Model, *style)
+			biasGuard := StyleHasSubjectBias(style.GenerationName, style.Traits)
 			if lang == "zh" {
 				parts = append(parts, fmt.Sprintf("风格名称：%s。参考作者/风格名称：%s。", style.GenerationName, style.Reference))
 				if d.Traits != "" {
 					parts = append(parts, "核心风格特征："+d.Traits+"。")
 				}
+				if biasGuard {
+					parts = append(parts, "主体忠实约束：画风仅控制笔触、线条、配色与材质肌理，画面中的人物性别、身份、年龄与服饰必须严格以「主题」为准，严禁擅自加入女性、礼帽、长裙或任何与主题无关的人物与装扮。")
+				}
 			} else {
 				parts = append(parts, fmt.Sprintf("Style name: %s. Reference author/style name: %s.", style.GenerationName, style.Reference))
 				if d.Traits != "" {
 					parts = append(parts, "Core style traits: "+d.Traits+".")
+				}
+				if biasGuard {
+					parts = append(parts, "Subject fidelity: apply this style strictly to brushwork, linework, palette, and texture only; keep character gender, role, attire, and subjects 100% faithful to the Theme without adding unrelated women, dresses, hats, or fashion figures.")
 				}
 			}
 			res.Activation = d.Activation
@@ -560,6 +570,10 @@ func Build(p *resources.Pack, r Rules, in Input) (Result, error) {
 	if d.Traits != "" {
 		traitsZh = "核心风格特征：" + d.Traits + "。"
 		traitsEn = " Core style traits: " + d.Traits + "."
+	}
+	if StyleHasSubjectBias(style.GenerationName, style.Traits) {
+		traitsZh += "主体忠实约束：画风仅控制笔触、线条、配色与材质肌理，画面中的人物性别、身份、年龄与服饰必须严格以「主题」为准，严禁擅自加入女性、礼帽、长裙或任何与主题无关的人物与装扮。"
+		traitsEn += " Subject fidelity: apply this style strictly to brushwork, linework, palette, and texture only; keep character gender, role, attire, and subjects 100% faithful to the Theme without adding unrelated women, dresses, hats, or fashion figures."
 	}
 	refZh, refEn := "", ""
 	if d.UseReference && in.Mode == "pure-image" {

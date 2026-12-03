@@ -1766,10 +1766,29 @@ func (s *Server) seriesPlan(w http.ResponseWriter, r *http.Request) (any, error)
 	return map[string]any{"cards": cards, "source": "local"}, nil
 }
 
+func articleIsTraditionalChinese(title, content string) bool {
+	sample := strings.TrimSpace(title + "\n" + firstNRunes(content, 1200))
+	if sample == "" {
+		return false
+	}
+	const tradChars = "體國學發這時為會實業點萬無與從對進過還關開頭東風長門問間見書車馬鳥魚雲電機應當說語請讓謝買賣貴錢銀鐵鋼銅築護遠來歲經網線繪畫圖書寫題"
+	const simpChars = "体国学发这时为会实业点万无与从对进过还关开头东风长门问间见书车马鸟鱼云电机应当说语请让谢买卖贵钱银铁钢铜筑护远来岁经网线绘画图书写题"
+	tradCnt, simpCnt := 0, 0
+	for _, r := range sample {
+		if strings.ContainsRune(tradChars, r) {
+			tradCnt++
+		} else if strings.ContainsRune(simpChars, r) {
+			simpCnt++
+		}
+	}
+	return tradCnt >= 3 && tradCnt > simpCnt*2
+}
+
 func buildArticlePlanMessages(title, content, planScope string) []providers.ChatMessage {
 	scope, wantCover, wantInline := normalizeArticlePlanScope(planScope, true)
 	cleanTitle := resolveArticleTitle(title, content)
 	isZh := articleIsChinese(cleanTitle, content)
+	isTrad := isZh && articleIsTraditionalChinese(cleanTitle, content)
 
 	var scopeRule string
 	var scopeLabel string
@@ -1785,9 +1804,11 @@ func buildArticlePlanMessages(title, content, planScope string) []providers.Chat
 		scopeRule = `1. 第 1 个槽位必须是文章封面（role="cover"，anchor 留空 ""），后续规划 2~5 张正文插图（role="inline"），均匀分布在关键观点、步骤或情绪转折段落之后。`
 	}
 
-	langRule := `画面中的所有可见文字（主标题、副标题、图解标签）必须全部使用清晰准确的简体中文，严禁擅自将中文翻译成英文、严禁添加英文装饰字或乱码文字（仅文章原标题自带的专有名词缩写如 AI、GPT、Claude 可保留原词，其余文案必须为简体中文）。`
+	langRule := `画面中的所有可见文字（主标题、副标题、图解标签）必须严格使用中国大陆规范简体中文汉字，严禁使用任何繁体字或异体字（如「築」「來」「護」「長」「遠」等必须写作简体「筑」「来」「护」「长」「远」），严禁擅自将中文翻译成英文、严禁添加英文装饰字或乱码文字（仅文章原标题自带的专有名词缩写如 AI、GPT、Claude 可保留原词，其余文案必须为简体中文）。`
 	if !isZh {
 		langRule = `Keep all visible cover/illustration text in clear, accurate English matching the article language.`
+	} else if isTrad {
+		langRule = `畫面中的所有可見文字（主標題、副標題、圖解標籤）請與文章一致使用清晰準確的繁體中文，嚴禁擅自翻譯成英文或添加亂碼文字。`
 	}
 
 	var coverRule string
@@ -1813,8 +1834,9 @@ func buildArticlePlanMessages(title, content, planScope string) []providers.Chat
 %s
 %s
 %s
-4. title 为简洁的 4~12 字配图小标题；recommendedStyles 推荐 2~3 个合适的画风编号（如 "FA-013", "FB-001", "FE-001"）。
-5. 严格只输出一个合法 JSON 对象，不要包含额外解释或代码块围栏，格式如下：
+4. 人物与主体忠实约束：所有配图槽位的人物性别、身份、服饰与场景必须严格贴合文章正文内容，切勿为了装饰而凭空加入与文章无关的女性人物或复古礼服角色。
+5. title 为简洁的 4~12 字配图小标题；recommendedStyles 推荐 2~3 个合适的免费画风编号（如 "FA-036", "FD-002", "FB-003"；非时尚/女性题材文章不要推荐女性肖像或礼服时尚类画风）。
+6. 严格只输出一个合法 JSON 对象，不要包含额外解释或代码块围栏，格式如下：
 {"recommendedStyles":["FA-013"],"slots":[{"role":"cover|inline","anchor":"正文原文片段或空","title":"配图小标题","theme":"具体视觉画面描述（封面须含明确主标题与语言要求）","layout":""}]}`, scopeRule, coverRule, inlineRule))
 
 	trimmedContent := content

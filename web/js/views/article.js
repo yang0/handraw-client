@@ -5292,16 +5292,29 @@ export async function renderArticle(root, ctx, params = {}) {
       return;
     }
     const baseExtra = extraInstructions(state);
-    const articleHasZh = /[\u3400-\u9fff]/.test(`${state.title || ""}\n${(state.content || "").slice(0, 400)}`);
+    const articleSample = `${state.title || ""}\n${(state.content || "").slice(0, 800)}`;
+    const articleHasZh = /[\u3400-\u9fff]/.test(articleSample);
+    const tradMatches = (articleSample.match(/[體國學發這時為會實業點萬無與從對進過還關開頭東風長門問間見書車馬鳥魚雲電機應當說語請讓謝買賣貴錢銀鐵鋼銅築護遠來歲經網線繪畫圖寫題]/g) || []).length;
+    const simpMatches = (articleSample.match(/[体国学发这时为会实业点万无与从对进过还关开头东风长门问间见书车马鸟鱼云电机应当说语请让谢买卖贵钱银铁钢铜筑护远来岁经网线绘画图写题]/g) || []).length;
+    const articleIsTrad = tradMatches >= 3 && tradMatches > simpMatches * 2;
     const genItems = slots.map((sl) => {
       const themeText = sl.theme.trim();
       let itemExtra = baseExtra;
-      if (sl.role === "cover" && (articleHasZh || /[\u3400-\u9fff]/.test(themeText))) {
+      const needSimplifiedZh = !articleIsTrad && (articleHasZh || /[\u3400-\u9fff]/.test(themeText));
+      if (needSimplifiedZh) {
         const combined = `${themeText} ${itemExtra}`;
-        if (!/简体中文|中文文字|禁止英文|严禁.*英文/.test(combined)) {
-          itemExtra = [itemExtra, "封面画面中所有文字必须使用清晰准确的简体中文排版，主标题醒目突出，严禁擅自翻译成英文或出现任何英文装饰字。"]
-            .filter(Boolean)
-            .join(" ");
+        if (sl.role === "cover") {
+          if (!/严禁.*繁体|禁止.*繁体/.test(combined)) {
+            itemExtra = [itemExtra, "封面画面中所有可见文字必须严格使用中国大陆规范简体中文汉字，严禁使用任何繁体字或异体字，主标题醒目突出，严禁擅自翻译成英文或出现任何英文装饰字。"]
+              .filter(Boolean)
+              .join(" ");
+          }
+        } else if (state.mode !== "pure-image" || /标题|文字|标注|标签|图文|图解/.test(themeText)) {
+          if (!/严禁.*繁体|禁止.*繁体/.test(combined)) {
+            itemExtra = [itemExtra, "画面中如出现任何中文文字、标题或标注，必须严格使用中国大陆规范简体中文汉字，严禁使用任何繁体字、异体字或擅自翻译成英文。"]
+              .filter(Boolean)
+              .join(" ");
+          }
         }
       }
       return {
