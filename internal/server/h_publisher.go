@@ -45,6 +45,9 @@ type PublishBroker struct {
 	pendingAuth      map[string]chan map[string]PublishPlatformAuth
 	jobs             map[string]*PublishJobState
 	jobOrder         []string
+	ackedJobs        map[string]bool
+	jobConnID        map[string]string
+	ackWatchTimeout  time.Duration
 	writeMu          sync.Mutex
 }
 
@@ -112,10 +115,117 @@ type publishJobRequest struct {
 
 func newPublishBroker(s *Server) *PublishBroker {
 	return &PublishBroker{
-		srv:          s,
-		platformAuth: map[string]PublishPlatformAuth{},
-		pendingAuth:  map[string]chan map[string]PublishPlatformAuth{},
-		jobs:         map[string]*PublishJobState{},
+		srv:             s,
+		platformAuth:    map[string]PublishPlatformAuth{},
+		pendingAuth:     map[string]chan map[string]PublishPlatformAuth{},
+		jobs:            map[string]*PublishJobState{},
+		ackedJobs:       map[string]bool{},
+		jobConnID:       map[string]string{},
+		ackWatchTimeout: 15 * time.Second,
+	}
+}
+
+func (b *PublishBroker) ackTimeout() time.Duration {
+	b.mu.Lock()
+	d := b.ackWatchTimeout
+	b.mu.Unlock()
+	if d <= 0 {
+		return 15 * time.Second
+	}
+	return d
+}
+
+// failActiveJobsForConn transitions any pending/running external targets owned
+// by a dropped WebSocket connection to error so UI never stays stuck in pending (#300).
+func (b *PublishBroker) failActiveJobsForConn(cid, reason string) {
+	if cid == "" {
+		return
+	}
+	type targetPair struct {
+		jobID    string
+		platform string
+	}
+	var toFail []targetPair
+	b.mu.Lock()
+	for jobID, owner := range b.jobConnID {
+		if owner != cid {
+			continue
+		}
+		job := b.jobs[jobID]
+		if job == nil {
+			delete(b.jobConnID, jobID)
+			continue
+		}
+		for _, t := range job.Targets {
+			if t == "handraw_web" {
+				continue
+			}
+			r := job.Results[t]
+			if r == nil || r.Status == "pending" || r.Status == "running" {
+				toFail = append(toFail, targetPair{jobID: jobID, platform: t})
+			}
+		}
+		delete(b.jobConnID, jobID)
+	}
+	b.mu.Unlock()
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	for _, p := range toFail {
+		b.updateJobResult(p.jobID, p.platform, &PublishTargetResult{
+			Platform:  p.platform,
+			Status:    "error",
+			Error:     reason,
+			DraftOnly: true,
+			UpdatedAt: now,
+		})
+	}
+}
+
+// watchJobAck waits for the extension to acknowledge publish_job; if it stays
+// silent (e.g. suspended Chrome MV3 Service Worker), fail pending targets and
+// evict the zombie socket instead of hanging forever on "等待开始…" (#300).
+func (b *PublishBroker) watchJobAck(jobID, cid string, extTargets []string, timeout time.Duration) {
+	if timeout <= 0 {
+		return
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	<-timer.C
+
+	var stale []string
+	var zombieConn *websocket.Conn
+	b.mu.Lock()
+	acked := b.ackedJobs[jobID]
+	job := b.jobs[jobID]
+	if !acked && job != nil {
+		for _, t := range extTargets {
+			r := job.Results[t]
+			if r == nil || r.Status == "pending" {
+				stale = append(stale, t)
+			}
+		}
+		if len(stale) > 0 && cid != "" && b.connID == cid && b.conn != nil {
+			zombieConn = b.conn
+		}
+	}
+	b.mu.Unlock()
+
+	if len(stale) == 0 {
+		return
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	const errMsg = "浏览器扩展未响应发布任务（连接可能已休眠），请点击 Chrome 右上角「手绘风多平台发布助手」图标或在扩展页刷新 ↻ 后重试"
+	for _, t := range stale {
+		b.updateJobResult(jobID, t, &PublishTargetResult{
+			Platform:  t,
+			Status:    "error",
+			Error:     errMsg,
+			DraftOnly: true,
+			UpdatedAt: now,
+		})
+	}
+	if zombieConn != nil {
+		_ = zombieConn.Close(websocket.StatusGoingAway, "ack timeout")
 	}
 }
 
@@ -409,13 +519,38 @@ func (s *Server) publisherWS(w http.ResponseWriter, r *http.Request) {
 
 	s.Emit("publisher", map[string]any{"event": "connected"})
 
+	// Background liveness monitor: evicts half-open / suspended MV3 Service Worker sockets (#300).
+	wsDone := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(20 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-wsDone:
+				return
+			case <-r.Context().Done():
+				return
+			case <-ticker.C:
+				pctx, pcancel := context.WithTimeout(r.Context(), 6*time.Second)
+				err := conn.Ping(pctx)
+				pcancel()
+				if err != nil {
+					_ = conn.Close(websocket.StatusGoingAway, "ping timeout")
+					return
+				}
+			}
+		}
+	}()
+
 	defer func() {
+		close(wsDone)
 		b.mu.Lock()
 		if b.connID == cid {
 			b.conn = nil
 			b.connID = ""
 		}
 		b.mu.Unlock()
+		b.failActiveJobsForConn(cid, "浏览器发布助手连接已断开，请点击 Chrome 扩展图标或刷新扩展后重试")
 		s.Emit("publisher", map[string]any{"event": "disconnected"})
 	}()
 
@@ -473,12 +608,23 @@ func (s *Server) publisherWS(w http.ResponseWriter, r *http.Request) {
 			}
 			s.Emit("publisher", map[string]any{"event": "auth_updated", "platforms": parsed})
 
+		case "job_ack":
+			jobID, _ := msg["jobId"].(string)
+			if jobID != "" {
+				b.mu.Lock()
+				b.ackedJobs[jobID] = true
+				b.mu.Unlock()
+			}
+
 		case "job_progress":
 			jobID, _ := msg["jobId"].(string)
 			platform, _ := msg["platform"].(string)
 			if jobID == "" || platform == "" {
 				continue
 			}
+			b.mu.Lock()
+			b.ackedJobs[jobID] = true
+			b.mu.Unlock()
 			res := &PublishTargetResult{
 				Platform:  platform,
 				Status:    firstStr(strField(msg, "status"), "running"),
@@ -738,8 +884,14 @@ func (s *Server) publisherCreateJob(w http.ResponseWriter, r *http.Request) (any
 	if len(b.jobOrder) > 30 {
 		for _, oldID := range b.jobOrder[30:] {
 			delete(b.jobs, oldID)
+			delete(b.ackedJobs, oldID)
+			delete(b.jobConnID, oldID)
 		}
 		b.jobOrder = b.jobOrder[:30]
+	}
+	activeConnID := b.connID
+	if len(extTargets) > 0 && activeConnID != "" {
+		b.jobConnID[jobID] = activeConnID
 	}
 	b.mu.Unlock()
 
@@ -761,9 +913,9 @@ func (s *Server) publisherCreateJob(w http.ResponseWriter, r *http.Request) (any
 			coverIdx = 0
 		}
 		payload := map[string]any{
-			"type":  "publish_job",
-			"jobId": jobID,
-			"mode":  "draft", // All external platforms save to Draft Box by design (#279).
+			"type":    "publish_job",
+			"jobId":   jobID,
+			"mode":    "draft", // All external platforms save to Draft Box by design (#279).
 			"targets": extTargets,
 			"article": map[string]any{
 				"title":         job.Title,
@@ -787,6 +939,8 @@ func (s *Server) publisherCreateJob(w http.ResponseWriter, r *http.Request) (any
 					UpdatedAt: time.Now().UTC().Format(time.RFC3339),
 				})
 			}
+		} else {
+			go b.watchJobAck(jobID, activeConnID, extTargets, b.ackTimeout())
 		}
 	}
 

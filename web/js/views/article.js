@@ -5288,7 +5288,7 @@ export async function renderArticle(root, ctx, params = {}) {
       markdown: mdWithSlots,
       plainText: state.content || "",
       media,
-      defaultTargets: ["handraw_web"],
+      defaultTargets: ["handraw_web", "weixin", "x_article"],
     });
   }
 

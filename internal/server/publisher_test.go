@@ -264,3 +264,97 @@ func TestPublisherDirectHandrawWebAPI(t *testing.T) {
 	}
 	t.Fatalf("timed out waiting for direct handraw_web publish job %s", createRes.Job.JobID)
 }
+
+func TestPublisherWatchdogAndDisconnectFailover(t *testing.T) {
+	srv, _ := setupTestServer(t, "")
+	srv.Publisher.ackWatchTimeout = 150 * time.Millisecond
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	pubToken := settings.EnsurePublishToken()
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/api/publisher/ws?token=" + pubToken
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	// 1. Silent/frozen extension: never ACKs -> watchdog fails pending x_article instead of hanging forever (#300).
+	conn1, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Origin": []string{"chrome-extension://testwatchdog"}},
+	})
+	if err != nil {
+		t.Fatalf("dial ws1 failed: %v", err)
+	}
+	defer conn1.Close(websocket.StatusNormalClosure, "done")
+	_ = wsjson.Write(ctx, conn1, map[string]any{"type": "hello", "version": "1.0.5"})
+	var w1 map[string]any
+	_ = wsjson.Read(ctx, conn1, &w1)
+
+	rr1 := doReq(t, srv.Handler(), srv.Token, http.MethodPost, "/api/publisher/jobs", map[string]any{
+		"source":   "article",
+		"title":    "Watchdog test",
+		"markdown": "Hello",
+		"targets":  []string{"x_article"},
+	})
+	if rr1.Code != http.StatusOK {
+		t.Fatalf("create job1 failed: %d %s", rr1.Code, rr1.Body.String())
+	}
+	var j1 struct {
+		Job struct {
+			JobID string `json:"jobId"`
+		} `json:"job"`
+	}
+	_ = json.Unmarshal(rr1.Body.Bytes(), &j1)
+
+	deadline1 := time.Now().Add(2 * time.Second)
+	ok1 := false
+	for time.Now().Before(deadline1) {
+		rrGet := doReq(t, srv.Handler(), srv.Token, http.MethodGet, "/api/publisher/jobs/"+j1.Job.JobID, nil)
+		if strings.Contains(rrGet.Body.String(), `"status":"error"`) && strings.Contains(rrGet.Body.String(), "未响应") {
+			ok1 = true
+			break
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	if !ok1 {
+		t.Fatalf("expected watchdog to fail unacked pending job %s", j1.Job.JobID)
+	}
+
+	// 2. Extension ACKs job and then disconnects mid-flight -> disconnect failover marks job error (#300).
+	srv.Publisher.ackWatchTimeout = 10 * time.Second
+	conn2, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Origin": []string{"chrome-extension://testdisconnect"}},
+	})
+	if err != nil {
+		t.Fatalf("dial ws2 failed: %v", err)
+	}
+	_ = wsjson.Write(ctx, conn2, map[string]any{"type": "hello", "version": "1.0.5"})
+	var w2 map[string]any
+	_ = wsjson.Read(ctx, conn2, &w2)
+
+	rr2 := doReq(t, srv.Handler(), srv.Token, http.MethodPost, "/api/publisher/jobs", map[string]any{
+		"source":   "article",
+		"title":    "Disconnect test",
+		"markdown": "Hello",
+		"targets":  []string{"x_article"},
+	})
+	if rr2.Code != http.StatusOK {
+		t.Fatalf("create job2 failed: %d %s", rr2.Code, rr2.Body.String())
+	}
+	var jobMsg map[string]any
+	if err := wsjson.Read(ctx, conn2, &jobMsg); err != nil {
+		t.Fatalf("read job2 failed: %v", err)
+	}
+	jobID2, _ := jobMsg["jobId"].(string)
+	_ = wsjson.Write(ctx, conn2, map[string]any{"type": "job_ack", "jobId": jobID2})
+	time.Sleep(40 * time.Millisecond)
+	_ = conn2.Close(websocket.StatusGoingAway, "sw suspended")
+
+	deadline2 := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline2) {
+		rrGet := doReq(t, srv.Handler(), srv.Token, http.MethodGet, "/api/publisher/jobs/"+jobID2, nil)
+		if strings.Contains(rrGet.Body.String(), `"status":"error"`) && strings.Contains(rrGet.Body.String(), "连接已断开") {
+			return
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	t.Fatalf("expected disconnect failover to mark active job %s as error", jobID2)
+}

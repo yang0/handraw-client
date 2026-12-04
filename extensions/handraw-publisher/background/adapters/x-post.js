@@ -1,7 +1,7 @@
 // X (Twitter) 图文推文草稿适配器（≤4 张图）
 // 打开 x.com/compose/post 注入多图与文案，并保存至 X 草稿箱（绝不自动公开发推）(#279).
 
-import { checkXAuth } from "./x-article.js";
+import { hasXSessionCookies } from "./x-article.js";
 import { fetchJobMedia, blobToDataUrl } from "../bridge.js";
 
 const X_COMPOSE_URL = "https://x.com/compose/post";
@@ -9,18 +9,27 @@ const X_DRAFTS_URL = "https://x.com/compose/post/unsent/drafts";
 
 function waitForTabComplete(tabId, timeoutMs = 25000) {
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
+    let settled = false;
+    const finish = (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
       chrome.tabs.onUpdated.removeListener(listener);
-      reject(new Error("打开 X 发布页超时"));
+      if (err) reject(err);
+      else resolve();
+    };
+    const timer = setTimeout(() => {
+      finish(new Error("打开 X 发布页超时"));
     }, timeoutMs);
     const listener = (id, info) => {
       if (id === tabId && info.status === "complete") {
-        clearTimeout(timer);
-        chrome.tabs.onUpdated.removeListener(listener);
-        resolve();
+        finish(null);
       }
     };
     chrome.tabs.onUpdated.addListener(listener);
+    chrome.tabs.get(tabId).then((t) => {
+      if (t?.status === "complete") finish(null);
+    }).catch(() => {});
   });
 }
 
@@ -44,8 +53,7 @@ function buildTweetText(article, overrides) {
 
 export async function publishXPostDraft(jobId, article, overrides, reportProgress) {
   reportProgress("running", "正在检查 X 登录态…", 5);
-  const auth = await checkXAuth();
-  if (!auth.isAuthenticated) {
+  if (!(await hasXSessionCookies())) {
     throw new Error("未登录 X，请先在浏览器打开 x.com 登录后重试");
   }
 

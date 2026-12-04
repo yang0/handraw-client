@@ -30,6 +30,12 @@ async function mapWithConcurrency(items, limit, worker) {
   return results;
 }
 
+export async function hasXSessionCookies() {
+  const ct0 = (await getCookieValue("https://x.com", "ct0")) || (await getCookieValue("https://twitter.com", "ct0"));
+  const authToken = (await getCookieValue("https://x.com", "auth_token")) || (await getCookieValue("https://twitter.com", "auth_token"));
+  return Boolean(ct0 && authToken);
+}
+
 export async function checkXAuth() {
   try {
     const ct0 = (await getCookieValue("https://x.com", "ct0")) || (await getCookieValue("https://twitter.com", "ct0"));
@@ -278,18 +284,27 @@ export function markdownToXArticleHtml(markdown, inlineItems) {
 
 function waitForTabComplete(tabId, timeoutMs = 25000) {
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
+    let settled = false;
+    const finish = (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
       chrome.tabs.onUpdated.removeListener(listener);
-      reject(new Error("打开 X Articles 页面超时"));
+      if (err) reject(err);
+      else resolve();
+    };
+    const timer = setTimeout(() => {
+      finish(new Error("打开 X Articles 页面超时"));
     }, timeoutMs);
     const listener = (id, info) => {
       if (id === tabId && info.status === "complete") {
-        clearTimeout(timer);
-        chrome.tabs.onUpdated.removeListener(listener);
-        resolve();
+        finish(null);
       }
     };
     chrome.tabs.onUpdated.addListener(listener);
+    chrome.tabs.get(tabId).then((t) => {
+      if (t?.status === "complete") finish(null);
+    }).catch(() => {});
   });
 }
 
@@ -316,8 +331,9 @@ async function waitUntil(fn, timeoutMs = 25000, stepMs = 400) {
 
 export async function publishXArticleDraft(jobId, article, overrides, reportProgress) {
   reportProgress("running", "正在检查 X 登录态…", 5);
-  const auth = await checkXAuth();
-  if (!auth.isAuthenticated) {
+  // Fast cookie check avoids blocking up to 10s on verify_credentials.json before opening editor (#300).
+  const hasCookies = await hasXSessionCookies();
+  if (!hasCookies) {
     throw new Error("未登录 X，请先在浏览器打开 x.com 登录后重试");
   }
 

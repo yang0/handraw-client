@@ -61,12 +61,25 @@ export async function fetchJobMedia(jobId, idx, filenameHint = "", mimeHint = "i
   const cfg = await loadConfig();
   const base = normalizeBase(cfg.clientUrl);
   const url = `${base}/api/publisher/jobs/${encodeURIComponent(jobId)}/media/${encodeURIComponent(String(idx))}`;
-  const resp = await fetch(url, {
-    method: "GET",
-    headers: {
-      "X-Handraw-Publish-Token": cfg.publishToken,
-    },
-  });
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 30000);
+  let resp;
+  try {
+    resp = await fetch(url, {
+      method: "GET",
+      headers: {
+        "X-Handraw-Publish-Token": cfg.publishToken,
+      },
+      signal: ctrl.signal,
+    });
+  } catch (err) {
+    if (err?.name === "AbortError") {
+      throw new Error(`拉取本地图片 #${idx} 超时`);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
   if (!resp.ok) {
     throw new Error(`拉取本地图片 #${idx} 失败（HTTP ${resp.status}）`);
   }
@@ -99,7 +112,20 @@ export class PublisherBridge {
     this.heartbeatTimer = null;
     this.reconnectAttempts = 0;
     this.lastConnectedAt = 0;
+    this.lastActivityAt = 0;
     this.version = chrome.runtime.getManifest().version || "1.0.0";
+  }
+
+  isHealthy() {
+    if (!this.connected || !this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+    if (this.lastActivityAt > 0 && Date.now() - this.lastActivityAt > 45000) return false;
+    return true;
+  }
+
+  reconnect() {
+    this._cleanupSocket();
+    this.connected = false;
+    this.connect();
   }
 
   async connect() {
@@ -126,6 +152,7 @@ export class PublisherBridge {
         this.lastError = "";
         this.reconnectAttempts = 0;
         this.lastConnectedAt = Date.now();
+        this.lastActivityAt = Date.now();
         if (this.reconnectTimer) {
           clearTimeout(this.reconnectTimer);
           this.reconnectTimer = null;
@@ -136,6 +163,7 @@ export class PublisherBridge {
       };
 
       ws.onmessage = (ev) => {
+        this.lastActivityAt = Date.now();
         try {
           const msg = JSON.parse(String(ev.data || "{}"));
           if (msg.type === "pong" || msg.type === "welcome") return;
@@ -177,12 +205,17 @@ export class PublisherBridge {
 
   _startHeartbeat() {
     this._stopHeartbeat();
-    // 20s ping keeps MV3 Service Worker active while handraw-client is running (Chrome 116+).
+    // 15s ping keeps MV3 Service Worker active and detects silent half-open sockets (#300).
     this.heartbeatTimer = setInterval(() => {
+      if (this.lastActivityAt > 0 && Date.now() - this.lastActivityAt > 40000) {
+        this.reconnect();
+        return;
+      }
       if (!this.send({ type: "ping", ts: Date.now() })) {
         this._stopHeartbeat();
+        this._scheduleReconnect();
       }
-    }, 20000);
+    }, 15000);
   }
 
   _stopHeartbeat() {

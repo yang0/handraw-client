@@ -54,6 +54,50 @@ const DEFAULT_HANDRAW_BOARDS = [
   { id: "experience", label: "官方指南" },
 ];
 
+const PUBLISH_BOARD_STORAGE_KEY = "handraw_publish_board_v1";
+
+function publishTargetsStorageKey(source) {
+  const bucket = source === "post" || source === "canvas_xhs" ? "post" : (source || "article");
+  return `handraw_publish_targets_v1:${bucket}`;
+}
+
+function loadSavedPublishTargets(source, visibleIds, fallbackTargets) {
+  try {
+    const raw = window.localStorage?.getItem(publishTargetsStorageKey(source));
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        const valid = parsed.filter((id) => typeof id === "string" && visibleIds.has(id));
+        if (valid.length > 0) return valid;
+      }
+    }
+  } catch {}
+  return (fallbackTargets || []).filter((id) => visibleIds.has(id));
+}
+
+function savePublishTargets(source, selectedSet) {
+  try {
+    window.localStorage?.setItem(
+      publishTargetsStorageKey(source),
+      JSON.stringify(Array.from(selectedSet))
+    );
+  } catch {}
+}
+
+function loadSavedHandrawBoard(fallbackId) {
+  try {
+    const saved = window.localStorage?.getItem(PUBLISH_BOARD_STORAGE_KEY);
+    if (saved && saved.trim()) return saved.trim();
+  } catch {}
+  return fallbackId;
+}
+
+function saveHandrawBoard(boardId) {
+  try {
+    if (boardId) window.localStorage?.setItem(PUBLISH_BOARD_STORAGE_KEY, String(boardId));
+  } catch {}
+}
+
 function openExternalURL(url) {
   if (!url) return;
   api("POST", "/api/open", { url }).catch(() => window.open(url, "_blank", "noopener"));
@@ -335,12 +379,12 @@ export async function openPublishModal(opts = {}) {
             : PLATFORM_DEFS));
   const visibleIds = new Set(visibleDefs.map((d) => d.id));
 
-  const selected = new Set(
-    (Array.isArray(opts.defaultTargets) && opts.defaultTargets.length
-      ? opts.defaultTargets
-      : (opts.source === "canvas_xhs" || opts.source === "post" ? ["xiaohongshu"] : ["handraw_web"])
-    ).filter((id) => visibleIds.has(id))
-  );
+  const fallbackTargets = Array.isArray(opts.defaultTargets) && opts.defaultTargets.length
+    ? opts.defaultTargets
+    : (opts.source === "canvas_xhs" || opts.source === "post"
+        ? ["xiaohongshu"]
+        : ["handraw_web", "weixin", "x_article"]);
+  const selected = new Set(loadSavedPublishTargets(opts.source, visibleIds, fallbackTargets));
 
   let statusData = { connected: false, platforms: {} };
   let statusLoaded = false;
@@ -348,10 +392,15 @@ export async function openPublishModal(opts = {}) {
   let activeJob = null;
   let running = false;
   let unsubEvents = null;
+  let jobPollTimer = null;
+  const bufferedJobStates = new Map();
 
   // Handraw community publish metadata (content editing stays in the Note / Article editor, #284; live boards #297)
   let handrawBoards = DEFAULT_HANDRAW_BOARDS.slice();
-  let handrawBoard = handrawBoards[0].id;
+  let handrawBoard = loadSavedHandrawBoard(handrawBoards[0].id);
+  if (!handrawBoards.some((b) => b.id === handrawBoard)) {
+    handrawBoard = handrawBoards[0].id;
+  }
   let handrawPrice = 0;
 
   const statusBar = el("div", { class: "pub-status-bar" });
@@ -463,7 +512,10 @@ export async function openPublishModal(opts = {}) {
     if (selected.has("handraw_web")) {
       const boardSel = el("select", {
         class: "input",
-        onChange: (e) => { handrawBoard = e.target.value; },
+        onChange: (e) => {
+          handrawBoard = e.target.value;
+          saveHandrawBoard(handrawBoard);
+        },
       }, ...handrawBoards.map((b) => el("option", {
         value: b.id,
         selected: handrawBoard === b.id,
@@ -514,6 +566,7 @@ export async function openPublishModal(opts = {}) {
         onChange: () => {
           if (chk.checked) selected.add(def.id);
           else selected.delete(def.id);
+          savePublishTargets(opts.source, selected);
           renderPlatforms();
           renderTuning();
           syncSubmitBtn();
@@ -611,11 +664,47 @@ export async function openPublishModal(opts = {}) {
     }
   };
 
+  const stopJobPoll = () => {
+    if (jobPollTimer) {
+      clearInterval(jobPollTimer);
+      jobPollTimer = null;
+    }
+  };
+
+  const applyJobState = (nextJob) => {
+    if (!nextJob) return;
+    activeJob = nextJob;
+    renderProgress();
+    if (activeJob.status !== "running") {
+      running = false;
+      stopJobPoll();
+      syncSubmitBtn();
+    }
+  };
+
+  const startJobPoll = (jobId) => {
+    stopJobPoll();
+    if (!jobId) return;
+    jobPollTimer = setInterval(() => {
+      if (!body.isConnected || !running || !activeJob || activeJob.jobId !== jobId) {
+        stopJobPoll();
+        return;
+      }
+      api("GET", `/api/publisher/jobs/${encodeURIComponent(jobId)}`).then((r) => {
+        if (!body.isConnected || !activeJob || activeJob.jobId !== jobId) return;
+        if (r?.job) applyJobState(r.job);
+      }).catch(() => {});
+    }, 2000);
+  };
+
   const runPublish = async (overrideTargets = null) => {
     const targets = overrideTargets || Array.from(selected);
     if (!targets.length) {
       toast("请至少勾选一个目标平台");
       return;
+    }
+    if (!overrideTargets) {
+      savePublishTargets(opts.source, selected);
     }
     const needsExt = targets.some((t) => t !== "handraw_web");
     if (needsExt && !statusData.connected) {
@@ -628,6 +717,7 @@ export async function openPublishModal(opts = {}) {
       return;
     }
     running = true;
+    stopJobPoll();
     syncSubmitBtn();
     try {
       const cleanTags = initTags.map((t) => String(t).replace(/^[#＃]+/, "").trim()).filter(Boolean);
@@ -655,14 +745,16 @@ export async function openPublishModal(opts = {}) {
           x_post: { text: xPostText },
         },
       });
-      activeJob = res.job;
-      renderProgress();
-      if (activeJob && activeJob.status !== "running") {
-        running = false;
-        syncSubmitBtn();
+      const initialJob = res.job;
+      const buffered = initialJob?.jobId ? bufferedJobStates.get(initialJob.jobId) : null;
+      if (initialJob?.jobId) bufferedJobStates.delete(initialJob.jobId);
+      applyJobState(buffered || initialJob);
+      if (activeJob && activeJob.status === "running") {
+        startJobPoll(activeJob.jobId);
       }
     } catch (e) {
       running = false;
+      stopJobPoll();
       syncSubmitBtn();
       toast(e?.message || "发起发布任务失败");
     }
@@ -695,6 +787,7 @@ export async function openPublishModal(opts = {}) {
   );
 
   const cleanup = () => {
+    stopJobPoll();
     if (typeof unsubEvents === "function") {
       unsubEvents();
       unsubEvents = null;
@@ -730,12 +823,11 @@ export async function openPublishModal(opts = {}) {
         renderGuideHost();
         renderPlatforms();
       }).catch(() => {});
-    } else if (ev.event === "job_progress" && activeJob && ev.jobId === activeJob.jobId && ev.job) {
-      activeJob = ev.job;
-      renderProgress();
-      if (activeJob.status !== "running") {
-        running = false;
-        syncSubmitBtn();
+    } else if (ev.event === "job_progress" && ev.jobId && ev.job) {
+      if (activeJob && ev.jobId === activeJob.jobId) {
+        applyJobState(ev.job);
+      } else {
+        bufferedJobStates.set(ev.jobId, ev.job);
       }
     }
   });
@@ -763,7 +855,10 @@ export async function openPublishModal(opts = {}) {
     const list = Array.isArray(res?.items) ? res.items.filter((x) => x && x.id) : [];
     if (list.length > 0) {
       handrawBoards = list;
-      if (!handrawBoards.some((b) => b.id === handrawBoard)) {
+      const savedBoard = loadSavedHandrawBoard("");
+      if (savedBoard && handrawBoards.some((b) => b.id === savedBoard)) {
+        handrawBoard = savedBoard;
+      } else if (!handrawBoards.some((b) => b.id === handrawBoard)) {
         handrawBoard = handrawBoards[0].id;
       }
       renderTuning();

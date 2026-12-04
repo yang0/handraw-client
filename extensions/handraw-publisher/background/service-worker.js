@@ -51,8 +51,13 @@ async function handlePublishJob(msg) {
     });
   };
 
-  // Run targets sequentially so Tab-based adapters (Xiaohongshu / X Post) never fight for tab focus.
+  // Acknowledge job immediately so desktop watchdog knows the Service Worker is alive (#300).
+  bridge.send({ type: "job_ack", jobId });
   for (const platform of targets) {
+    sendProgress(platform, { status: "running", progress: 2, message: "已收到任务，正在启动…" });
+  }
+
+  const runTarget = async (platform) => {
     const report = (status, message, progress) => sendProgress(platform, { status, message, progress });
     try {
       let res;
@@ -100,7 +105,20 @@ async function handlePublishJob(msg) {
         error: errMsg,
       });
     }
-  }
+  };
+
+  // Pure-HTTP WeChat runs in parallel with tab-based targets (X / Xiaohongshu),
+  // while tab-based targets remain sequential so they never fight for tab focus (#300).
+  const bgTargets = targets.filter((t) => t === "weixin");
+  const tabTargets = targets.filter((t) => t !== "weixin");
+  await Promise.all([
+    ...bgTargets.map((p) => runTarget(p)),
+    (async () => {
+      for (const p of tabTargets) {
+        await runTarget(p);
+      }
+    })(),
+  ]);
 }
 
 async function onBridgeMessage(msg) {
@@ -146,8 +164,12 @@ chrome.runtime.onStartup.addListener(() => {
 });
 
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm?.name === ALARM_KEEPALIVE && !bridge.connected) {
-    bridge.connect();
+  if (alarm?.name === ALARM_KEEPALIVE) {
+    if (!bridge.isHealthy()) {
+      bridge.reconnect();
+    } else {
+      bridge.send({ type: "ping", ts: Date.now() });
+    }
   }
 });
 
