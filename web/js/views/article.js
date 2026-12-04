@@ -1677,6 +1677,24 @@ export async function renderArticle(root, ctx, params = {}) {
     getContent: () => state.content || "",
     getSlots: () => state.slots || [],
     getActivePath: () => state.activeFile || "",
+    getSkills: () => installedSkills,
+    setSkills: (next) => {
+      if (Array.isArray(next)) {
+        installedSkills = next.filter((sk) => sk.enabled !== false);
+      }
+    },
+    getModelsInfo: () => modRes,
+    getDefaultTextModel: () => state.textModelRef || "",
+    onApplyMarkdown: (nextContent) => {
+      lastAiUndo = { title: state.title || "", content: state.content || "", msgId: "" };
+      state.content = String(nextContent || "");
+      markDirty();
+      renderFlow();
+      syncBottomBar();
+      syncTopbarBreadcrumb();
+      session.persist();
+    },
+    onPublish: (pubOpts) => openArticlePublishModal(pubOpts),
     onExport: (fmt, copy) => doExport(fmt, copy),
   });
 
@@ -5227,7 +5245,7 @@ export async function renderArticle(root, ctx, params = {}) {
     ]);
   }
 
-  async function openArticlePublishModal() {
+  async function openArticlePublishModal(pubOpts = {}) {
     if (!state.content.trim() && !state.title.trim()) {
       toast("请先输入或打开一篇文章");
       return;
@@ -5282,6 +5300,8 @@ export async function renderArticle(root, ctx, params = {}) {
       return `![${alt}](local://${idx})`;
     });
 
+    const tsCfg = typesetCtrl.getConfig();
+    const aiHtmlMeta = typesetCtrl.getAiHtmlMeta();
     await openPublishModal({
       source: "article",
       title: state.title || "未命名文章",
@@ -5289,6 +5309,35 @@ export async function renderArticle(root, ctx, params = {}) {
       plainText: state.content || "",
       media,
       defaultTargets: ["handraw_web", "weixin", "x_article"],
+      wechatTypeset: {
+        defaultThemeId: pubOpts?.themeId || tsCfg.themeId,
+        preferAiHtml: Boolean(pubOpts?.preferAiHtml),
+        aiHtmlMeta,
+      },
+      buildWechatHtml: ({ mode, themeId } = {}) => typesetCtrl.buildPublishHtml({
+        markdown: mdWithSlots,
+        title: state.title || "未命名文章",
+        activeFile: state.activeFile || "",
+        media,
+        mode,
+        themeId,
+      }),
+      buildWechatPreviewHtml: ({ mode, themeId } = {}) => typesetCtrl.buildPreviewHtml({
+        mode,
+        themeId,
+      }),
+      onThemeChange: (themeId) => {
+        typesetCtrl.setTheme(themeId);
+        if (state.viewMode === "preview") {
+          renderPreviewStage();
+        }
+      },
+      onOpenTypeset: () => {
+        state.viewMode = "preview";
+        renderStageMode();
+        renderPreviewStage();
+        session.persist();
+      },
     });
   }
 

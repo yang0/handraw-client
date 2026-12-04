@@ -1,4 +1,5 @@
 import { api, el, clear, toast, showModal, showStackedModal, closeModal, onEvent, copyText } from "../api.js";
+import { getAllTypesetThemes, loadTypesetConfig, saveTypesetConfig } from "./article-typeset.js";
 
 const PLATFORM_DEFS = [
   {
@@ -55,6 +56,21 @@ const DEFAULT_HANDRAW_BOARDS = [
 ];
 
 const PUBLISH_BOARD_STORAGE_KEY = "handraw_publish_board_v1";
+const PUBLISH_WX_AUTHOR_STORAGE_KEY = "handraw_publish_weixin_author_v1";
+const PUBLISH_WX_LAYOUT_STORAGE_KEY = "handraw_publish_weixin_layout_v1";
+
+function loadSavedWeixinAuthor() {
+  try { return String(window.localStorage?.getItem(PUBLISH_WX_AUTHOR_STORAGE_KEY) || "").trim(); } catch { return ""; }
+}
+function saveWeixinAuthor(val) {
+  try { window.localStorage?.setItem(PUBLISH_WX_AUTHOR_STORAGE_KEY, String(val || "").trim()); } catch {}
+}
+function loadSavedWeixinLayout() {
+  try { return String(window.localStorage?.getItem(PUBLISH_WX_LAYOUT_STORAGE_KEY) || "").trim(); } catch { return ""; }
+}
+function saveWeixinLayout(val) {
+  try { window.localStorage?.setItem(PUBLISH_WX_LAYOUT_STORAGE_KEY, String(val || "").trim()); } catch {}
+}
 
 function publishTargetsStorageKey(source) {
   const bucket = source === "post" || source === "canvas_xhs" ? "post" : (source || "article");
@@ -403,6 +419,35 @@ export async function openPublishModal(opts = {}) {
   }
   let handrawPrice = 0;
 
+  // WeChat MP typesetting choice (#308): syncs with article-typeset themes + optional AI HTML output
+  const wxTypeset = opts.wechatTypeset || null;
+  const wxThemes = getAllTypesetThemes();
+  const wxAiMeta = wxTypeset?.aiHtmlMeta || null;
+  let weixinAuthor = loadSavedWeixinAuthor();
+  let weixinPreviewOpen = false;
+  let weixinLayoutChoice = (() => {
+    if (wxAiMeta && (wxTypeset?.preferAiHtml || wxAiMeta.activeInStage)) return "__ai_html__";
+    if (wxTypeset?.defaultThemeId && wxThemes.some((t) => t.id === wxTypeset.defaultThemeId)) {
+      return wxTypeset.defaultThemeId;
+    }
+    const saved = loadSavedWeixinLayout();
+    if (saved === "__raw__") return "__raw__";
+    if (saved && wxThemes.some((t) => t.id === saved)) return saved;
+    const tsCfg = loadTypesetConfig();
+    if (tsCfg.themeId && wxThemes.some((t) => t.id === tsCfg.themeId)) return tsCfg.themeId;
+    return wxThemes[0]?.id || "editorial_paper";
+  })();
+
+  const resolveWeixinLayoutSpec = () => {
+    if (weixinLayoutChoice === "__ai_html__" && wxAiMeta) {
+      return { mode: "ai_html", themeId: "" };
+    }
+    if (weixinLayoutChoice === "__raw__") {
+      return { mode: "raw", themeId: "" };
+    }
+    return { mode: "theme", themeId: weixinLayoutChoice || wxThemes[0]?.id || "editorial_paper" };
+  };
+
   const statusBar = el("div", { class: "pub-status-bar" });
   const dupWarnLine = el("div", {
     class: "muted hidden",
@@ -548,6 +593,104 @@ export async function openPublishModal(opts = {}) {
           el("label", { class: "row", style: { gap: "6px", fontSize: "12px" } }, "板块", boardSel),
           el("label", { class: "row", style: { gap: "6px", fontSize: "12px" } }, "积分定价（0=免费）", priceIn)
         )
+      ));
+    }
+
+    if (selected.has("weixin") && (opts.source === "article" || typeof opts.buildWechatHtml === "function")) {
+      const curThemeObj = wxThemes.find((t) => t.id === weixinLayoutChoice) || null;
+      const swatchDot = el("span", {
+        class: "pub-wx-swatch-dot",
+        style: {
+          background: weixinLayoutChoice === "__ai_html__"
+            ? "linear-gradient(135deg, #c84b31, #7c3aed)"
+            : (weixinLayoutChoice === "__raw__" ? "#07c160" : (curThemeObj?.accent || "#c84b31")),
+        },
+      });
+      const layoutSel = el("select", {
+        class: "input",
+        style: { minWidth: "210px", flex: "1 1 210px" },
+        "aria-label": "选择微信公众号排版主题",
+        onChange: (e) => {
+          weixinLayoutChoice = e.target.value;
+          if (weixinLayoutChoice !== "__ai_html__") {
+            saveWeixinLayout(weixinLayoutChoice);
+            if (weixinLayoutChoice !== "__raw__") {
+              saveTypesetConfig({ themeId: weixinLayoutChoice, accentOverride: "" });
+              opts.onThemeChange?.(weixinLayoutChoice);
+            }
+          }
+          renderTuning();
+        },
+      });
+      if (wxAiMeta) {
+        const aiLbl = `✨ 当前 AI 排版成品（${wxAiMeta.themeName || "AI 定制"}）`;
+        layoutSel.appendChild(el("option", { value: "__ai_html__", selected: weixinLayoutChoice === "__ai_html__" }, aiLbl));
+      }
+      wxThemes.forEach((t) => {
+        const prefix = t.isCustom ? "★ " : "";
+        layoutSel.appendChild(el("option", {
+          value: t.id,
+          selected: weixinLayoutChoice === t.id,
+        }, `${prefix}${t.name}${t.desc ? ` · ${t.desc}` : ""}`));
+      });
+      layoutSel.appendChild(el("option", {
+        value: "__raw__",
+        selected: weixinLayoutChoice === "__raw__",
+      }, "微信原生简洁模式（无额外装饰）"));
+
+      const authorIn = el("input", {
+        class: "input",
+        type: "text",
+        placeholder: "作者（选填）",
+        value: weixinAuthor,
+        style: { width: "120px" },
+        onInput: (e) => {
+          weixinAuthor = e.target.value;
+          saveWeixinAuthor(weixinAuthor);
+        },
+      });
+
+      const previewHost = el("div", { class: "pub-wx-preview" + (weixinPreviewOpen ? "" : " hidden") });
+      if (weixinPreviewOpen && typeof opts.buildWechatPreviewHtml === "function") {
+        const spec = resolveWeixinLayoutSpec();
+        const previewHtml = opts.buildWechatPreviewHtml(spec);
+        const mount = el("div", { class: "pub-wx-preview-sheet" });
+        mount.innerHTML = previewHtml || "<p style='padding:16px;color:#888;'>暂无正文可预览</p>";
+        previewHost.appendChild(mount);
+      }
+
+      blocks.push(el("div", { class: "pub-tune-card" },
+        el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
+          el("div", { class: "pub-tune-title", style: { margin: "0" } }, "💬 微信公众号排版设置"),
+          el("div", { class: "row", style: { gap: "6px" } },
+            typeof opts.buildWechatPreviewHtml === "function" ? el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              onClick: () => {
+                weixinPreviewOpen = !weixinPreviewOpen;
+                renderTuning();
+              },
+            }, weixinPreviewOpen ? "收起预览" : "👁 预览排版") : null,
+            typeof opts.onOpenTypeset === "function" ? el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              title: "进入排版台自定义排版 Skill 或使用 AI 辅助排版",
+              onClick: () => {
+                closeModal();
+                opts.onOpenTypeset();
+              },
+            }, "🎨 排版台 / AI 排版") : null
+          )
+        ),
+        el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap", alignItems: "center", marginTop: "6px" } },
+          el("label", { class: "row", style: { gap: "6px", fontSize: "12px", flex: "1 1 240px", alignItems: "center" } },
+            swatchDot,
+            "排版",
+            layoutSel
+          ),
+          el("label", { class: "row", style: { gap: "6px", fontSize: "12px", alignItems: "center" } }, "作者", authorIn)
+        ),
+        previewHost
       ));
     }
 
@@ -736,12 +879,15 @@ export async function openPublishModal(opts = {}) {
       const xhsTitle = defaultXhsTitle(initTitle);
       const xhsBody = Array.from(initPlain).slice(0, 960).join("");
       const xPostText = [initTitle, Array.from(initPlain).slice(0, 200).join("")].filter(Boolean).join("\n\n");
+      const finalWechatHtml = typeof opts.buildWechatHtml === "function"
+        ? String(opts.buildWechatHtml(resolveWeixinLayoutSpec()) || "")
+        : initWechatHtml;
       const res = await api("POST", "/api/publisher/jobs", {
         source: opts.source || "article",
         title: initTitle,
         summary: initSummary,
         markdown: initMarkdown,
-        wechatHtml: initWechatHtml,
+        wechatHtml: finalWechatHtml,
         plainText: initPlain,
         tags: cleanTags,
         targets,
@@ -753,6 +899,10 @@ export async function openPublishModal(opts = {}) {
         })),
         overrides: {
           handraw_web: { category: handrawBoard, price: handrawPrice },
+          weixin: {
+            author: weixinAuthor.trim(),
+            layout: weixinLayoutChoice,
+          },
           xiaohongshu: { title: xhsTitle, content: xhsBody, tags: cleanTags },
           x_post: { text: xPostText },
         },

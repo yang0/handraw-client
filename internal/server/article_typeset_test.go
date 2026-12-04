@@ -1,0 +1,156 @@
+package server
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/yang0/handraw-client/internal/settings"
+)
+
+func TestArticleTypesetDesignAndSkillInjection(t *testing.T) {
+	var capturedSystem string
+	var capturedUser string
+
+	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		for _, m := range req.Messages {
+			if m.Role == "system" {
+				capturedSystem = m.Content
+			} else if m.Role == "user" {
+				capturedUser = m.Content
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{
+				{
+					"message": map[string]any{
+						"content": `{"theme":{"name":"杂志深蓝","desc":"专业科技杂志风","accent":"#2563EB","bg":"#ffffff","text":"#1e293b","muted":"#64748b","quoteBg":"#eff6ff","tableHeadBg":"#dbeafe","border":"#bfdbfe","codeBg":"#0f172a","codeText":"#e2e8f0","headingStyle":"pill","fontSize":16,"lineHeight":1.8,"imgRadius":12,"imgShadow":true,"showCaption":true,"linkMode":"accent"},"summary":"根据科技干货调性与排版 Skill 生成"}`,
+					},
+				},
+			},
+		})
+	}))
+	defer llmSrv.Close()
+
+	srv, cancel := setupTestServer(t, "http://127.0.0.1:1")
+	defer cancel()
+
+	_, _ = settings.Update(func(st *settings.Settings) error {
+		st.Providers = []settings.Provider{{
+			ID: "p_ts", Name: "TestLLM", Kind: "openai", Purpose: "text", BaseURL: llmSrv.URL + "/v1", Enabled: true,
+			Models: []settings.Model{{ID: "gpt-4o-mini", Label: "Test"}},
+		}}
+		return nil
+	})
+
+	// Install a custom inline typesetting skill first.
+	h := srv.Handler()
+	skRes := doReq(t, h, srv.Token, http.MethodPost, "/api/skills/install", map[string]any{
+		"id":          "my-wechat-typeset",
+		"name":        "我的公众号排版规范",
+		"description": "克制科技蓝杂志风格",
+		"content":     "# 我的公众号排版规范\n- 主色使用科技蓝 #2563eb\n- 二级标题用胶囊徽章",
+	})
+	if skRes.Code != http.StatusOK {
+		t.Fatalf("install custom skill failed: %d %s", skRes.Code, skRes.Body.String())
+	}
+
+	rr := doReq(t, h, srv.Token, http.MethodPost, "/api/article/typeset", map[string]any{
+		"title":        "AI Agent 工作流实战指南",
+		"content":      "## 核心架构\n\n这是一个长文测试段落。",
+		"mode":         "design",
+		"skillIds":     []string{"my-wechat-typeset"},
+		"textModelRef": "p_ts:gpt-4o-mini",
+		"instruction":  "适合手机端深度阅读",
+	})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("articleTypeset design failed: %d %s", rr.Code, rr.Body.String())
+	}
+	var resp struct {
+		OK         bool                    `json:"ok"`
+		Mode       string                  `json:"mode"`
+		Theme      articleTypesetThemeSpec `json:"theme"`
+		Summary    string                  `json:"summary"`
+		UsedSkills []map[string]string     `json:"usedSkills"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode resp: %v", err)
+	}
+	if !resp.OK || resp.Mode != "design" {
+		t.Fatalf("unexpected resp: %+v", resp)
+	}
+	if resp.Theme.Accent != "#2563eb" || resp.Theme.HeadingStyle != "pill" || resp.Theme.FontSize != 16 {
+		t.Fatalf("unexpected theme spec: %+v", resp.Theme)
+	}
+	if len(resp.UsedSkills) != 1 || resp.UsedSkills[0]["id"] != "my-wechat-typeset" {
+		t.Fatalf("expected custom skill recorded in usedSkills, got %+v", resp.UsedSkills)
+	}
+	if !strings.Contains(capturedSystem, "我的公众号排版规范") && !strings.Contains(capturedUser, "我的公众号排版规范") {
+		t.Fatalf("expected custom skill prompt to be injected into LLM request")
+	}
+}
+
+func TestArticleTypesetHTMLSanitizesAndTracksMissingImageTokens(t *testing.T) {
+	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{
+				{
+					"message": map[string]any{
+						"content": `{"themeName":"暖纸专栏","summary":"保留图 0，提示缺失图 1","html":"<section style=\"padding:16px;\"><script>alert(1)</script><p onclick=\"evil()\">正文</p><img src=\"{{IMG_0}}\" style=\"max-width:100%;\" /></section>"}`,
+					},
+				},
+			},
+		})
+	}))
+	defer llmSrv.Close()
+
+	srv, cancel := setupTestServer(t, "http://127.0.0.1:1")
+	defer cancel()
+
+	_, _ = settings.Update(func(st *settings.Settings) error {
+		st.Providers = []settings.Provider{{
+			ID: "p_ts2", Name: "TestLLM2", Kind: "openai", Purpose: "text", BaseURL: llmSrv.URL + "/v1", Enabled: true,
+			Models: []settings.Model{{ID: "gpt-4o-mini", Label: "Test2"}},
+		}}
+		return nil
+	})
+
+	rr := doReq(t, srv.Handler(), srv.Token, http.MethodPost, "/api/article/typeset", map[string]any{
+		"title":        "配图测试",
+		"content":      "正文\n\n![图0]({{IMG_0}})\n\n![图1]({{IMG_1}})",
+		"mode":         "html",
+		"textModelRef": "p_ts2:gpt-4o-mini",
+		"imageTokens":  []string{"{{IMG_0}}", "{{IMG_1}}"},
+	})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("articleTypeset html failed: %d %s", rr.Code, rr.Body.String())
+	}
+	var resp struct {
+		OK                 bool     `json:"ok"`
+		HTML               string   `json:"html"`
+		MissingImageTokens []string `json:"missingImageTokens"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode resp: %v", err)
+	}
+	if strings.Contains(strings.ToLower(resp.HTML), "<script") || strings.Contains(strings.ToLower(resp.HTML), "onclick") {
+		t.Fatalf("expected script and inline event handlers stripped, got: %s", resp.HTML)
+	}
+	if !strings.Contains(resp.HTML, "{{IMG_0}}") {
+		t.Fatalf("expected {{IMG_0}} preserved in html: %s", resp.HTML)
+	}
+	if len(resp.MissingImageTokens) != 1 || resp.MissingImageTokens[0] != "{{IMG_1}}" {
+		t.Fatalf("expected missingImageTokens=[{{IMG_1}}], got %+v", resp.MissingImageTokens)
+	}
+}

@@ -9630,6 +9630,135 @@ details.ic-links-sec:not([open]) .ic-links-chev {
   font-size: 12px;
   line-height: 1.55;
 }
+.ic-ts-ai-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line));
+  background: color-mix(in srgb, var(--accent) 4%, var(--paper));
+}
+.ic-ts-model-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ic-ts-model-row > :last-child {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.ic-ts-skill-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
+}
+.ic-ts-skill-chip {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line));
+  background: color-mix(in srgb, var(--accent) 9%, var(--surface));
+  overflow: hidden;
+  max-width: 100%;
+}
+.ic-ts-skill-chip-lbl {
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 11px;
+  padding: 2px 6px 2px 8px;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 190px;
+}
+.ic-ts-skill-chip-x {
+  border: 0;
+  background: transparent;
+  color: var(--ink-muted);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1;
+  padding: 2px 6px 2px 2px;
+  cursor: pointer;
+}
+.ic-ts-skill-chip-x:hover {
+  color: var(--accent);
+}
+.ic-ts-ai-input {
+  font-size: 12px !important;
+  line-height: 1.5;
+  padding: 6px 8px !important;
+  resize: vertical;
+  min-height: 46px;
+}
+.ic-ts-ai-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--line));
+  background: var(--surface);
+}
+.ic-ts-ai-strip {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 7px 16px;
+  background: color-mix(in srgb, var(--accent) 7%, var(--surface));
+  border-bottom: 1px solid color-mix(in srgb, var(--accent) 20%, var(--line));
+}
+.ic-ts-theme-del {
+  flex: 0 0 auto;
+  border: 0;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 15px;
+  line-height: 1;
+  padding: 2px 5px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.ic-ts-theme-del:hover {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.pub-wx-swatch-dot {
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  border: 1px solid rgba(0, 0, 0, 0.12);
+}
+.pub-wx-preview {
+  margin-top: 8px;
+  padding: 10px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  max-height: 320px;
+  overflow-y: auto;
+  display: flex;
+  justify-content: center;
+}
+.pub-wx-preview-sheet {
+  width: 375px;
+  max-width: 100%;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  overflow: hidden;
+  background: #ffffff;
+  box-shadow: 0 6px 20px rgba(24, 20, 16, 0.08);
+}
 
 @media (prefers-reduced-motion: reduce) {
   .ic-wechat-paper,

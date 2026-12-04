@@ -1,6 +1,8 @@
-import { clear, el, getToken, localImg, toast } from "../api.js";
+import { api, clear, closeModal, el, getToken, localImg, showModal, toast } from "../api.js";
+import { createTextModelPicker, openSharedSkillPickerModal } from "../skills-ui.js";
 
 const STORAGE_KEY = "handraw-article-typeset-v1";
+const CUSTOM_THEMES_KEY = "handraw-article-typeset-custom-themes-v1";
 
 export const TYPESET_THEMES = [
   {
@@ -167,6 +169,40 @@ export const TYPESET_THEMES = [
 
 const QUICK_ACCENTS = ["#c84b31", "#4f46e5", "#07c160", "#0284c7", "#c4791d", "#7c3aed", "#1f1f1f"];
 
+const DEFAULT_CFG = {
+  themeId: "editorial_paper",
+  accentOverride: "",
+  fontSize: 15,
+  lineHeight: 1.75,
+  headingStyle: "theme", // theme | bar | pill | center | underline | plain
+  imgRadius: 8,
+  imgShadow: true,
+  showCaption: true,
+  linkMode: "plain", // plain | accent
+  device: "mobile", // mobile | desktop | html
+  skillIds: [],
+  aiMode: "design", // design | html | markdown
+  aiInstruction: "",
+  textModelRef: "",
+};
+
+const CUSTOM_TYPESET_SKILL_TEMPLATE = `# 公众号排版规范
+
+## 视觉基调
+- 整体保持干净克制、适合微信手机端长文深度阅读。
+- 主强调色：暖朱红 #c84b31（或根据文章题材微调为沉稳深蓝/墨绿）。
+- 背景：浅暖白 #fffdf9，正文深炭色 #2c2825，字号 15px，行高 1.8，字间距 0.03em。
+
+## 结构与标题
+- 二级标题（##）：采用序号徽章或左侧 4px 彩色竖条，上下留足呼吸空间。
+- 三级标题（###）：加粗强调色，轻盈区隔小节。
+- 关键结论与金句：使用浅底色引用卡片突出呈现，避免大段纯文字堆砌。
+
+## 段落与细节
+- 手机端每段控制在 2～4 句，关键短语用加粗提炼扫读锚点。
+- 配图圆角 8px、轻阴影，保留居中图注；表格使用柔和表头底色与细边框。
+- 严格保留正文全部文字与图片占位符，不删减内容。`;
+
 const CALLOUT_INLINE_COLORS = {
   note: { icon: "📝", label: "说明", border: "#3b6ea5", bg: "#f1f6fb" },
   info: { icon: "ℹ️", label: "信息", border: "#3b6ea5", bg: "#f1f6fb" },
@@ -179,6 +215,48 @@ const CALLOUT_INLINE_COLORS = {
   quote: { icon: "❝", label: "引用", border: "#64748b", bg: "#f5f7fa" },
 };
 
+export function loadCustomTypesetThemes() {
+  try {
+    const arr = JSON.parse(localStorage.getItem(CUSTOM_THEMES_KEY) || "[]");
+    if (!Array.isArray(arr)) return [];
+    return arr.filter((t) => t && typeof t === "object" && t.id && t.name);
+  } catch {
+    return [];
+  }
+}
+
+export function saveCustomTypesetThemes(list) {
+  try {
+    localStorage.setItem(CUSTOM_THEMES_KEY, JSON.stringify((list || []).slice(0, 24)));
+  } catch {}
+}
+
+export function getAllTypesetThemes() {
+  return [...loadCustomTypesetThemes(), ...TYPESET_THEMES];
+}
+
+export function loadTypesetConfig() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
+    if (saved && typeof saved === "object") {
+      return {
+        ...DEFAULT_CFG,
+        ...saved,
+        skillIds: Array.isArray(saved.skillIds) ? saved.skillIds.filter(Boolean) : [],
+      };
+    }
+  } catch {}
+  return { ...DEFAULT_CFG, skillIds: [] };
+}
+
+export function saveTypesetConfig(patch) {
+  const next = { ...loadTypesetConfig(), ...(patch || {}) };
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+  } catch {}
+  return next;
+}
+
 function escHtml(s) {
   return String(s || "")
     .replace(/&/g, "&amp;")
@@ -187,9 +265,10 @@ function escHtml(s) {
     .replace(/"/g, "&quot;");
 }
 
-function resolveImgSrc(raw, activeFile) {
+function resolveImgSrc(raw, activeFile, forPublish = false) {
   const s = String(raw || "").trim();
   if (!s) return "";
+  if (forPublish && /^local:\/\/\d+$/i.test(s)) return s;
   if (/^https?:\/\//i.test(s) || /^data:/i.test(s)) return s;
   if (s.startsWith("/") || /^[a-zA-Z]:[\\/]/.test(s)) return localImg(s);
   const q = new URLSearchParams({ path: s, from: activeFile || "", t: getToken() });
@@ -309,11 +388,23 @@ function figureHTML(src, alt, cfg, theme) {
   return `<figure style="margin:16px 0;padding:0;text-align:center;"><img src="${escHtml(src)}" alt="${escHtml(alt)}" style="display:block;max-width:100%;height:auto;margin:0 auto;border-radius:${cfg.imgRadius}px;${shadow}" />${cap}</figure>`;
 }
 
-export function compileWeChatInlineHTML({ title, content, slots, activeFile, cfg }) {
-  const theme = TYPESET_THEMES.find((t) => t.id === cfg.themeId) || TYPESET_THEMES[0];
-  const accent = cfg.accentOverride || theme.accent;
-  const hStyle = cfg.headingStyle === "theme" ? theme.headingStyle : cfg.headingStyle;
-  const rt = { ...theme, linkMode: cfg.linkMode };
+export function compileWeChatInlineHTML({
+  title,
+  content,
+  slots,
+  activeFile,
+  cfg,
+  themeOverride = null,
+  forPublish = false,
+  skipTitle = false,
+  skipCover = false,
+}) {
+  const safeCfg = { ...DEFAULT_CFG, ...(cfg || {}) };
+  const allThemes = getAllTypesetThemes();
+  const theme = themeOverride || allThemes.find((t) => t.id === safeCfg.themeId) || TYPESET_THEMES[0];
+  const accent = safeCfg.accentOverride || theme.accent;
+  const hStyle = safeCfg.headingStyle === "theme" ? theme.headingStyle : safeCfg.headingStyle;
+  const rt = { ...theme, linkMode: safeCfg.linkMode };
 
   const stripped = String(content || "").replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "");
   const lines = stripped.replace(/\r\n/g, "\n").split("\n");
@@ -321,16 +412,16 @@ export function compileWeChatInlineHTML({ title, content, slots, activeFile, cfg
 
   // Optional article title if not already duplicated as first H1
   const firstNonEmpty = lines.find((l) => l.trim()) || "";
-  if (title && !firstNonEmpty.trim().startsWith("# ")) {
+  if (!skipTitle && title && !firstNonEmpty.trim().startsWith("# ")) {
     out.push(headingInlineHTML(1, escHtml(title), hStyle, accent, theme));
   }
 
-  // Cover slot
-  const coverSlot = (slots || []).find((s) => s.role === "cover");
+  // Cover slot (skipped when publishing to WeChat MP because cover is set via thumb_media_id)
+  const coverSlot = skipCover ? null : (slots || []).find((s) => s.role === "cover");
   if (coverSlot) {
     if (coverSlot.imagePath) {
-      out.push(figureHTML(localImg(coverSlot.imagePath), coverSlot.title || "文章封面", cfg, theme));
-    } else {
+      out.push(figureHTML(localImg(coverSlot.imagePath), coverSlot.title || "文章封面", safeCfg, theme));
+    } else if (!forPublish) {
       out.push(`<section style="margin:14px 0;padding:12px 14px;border-radius:8px;border:1px dashed ${accent};background:${theme.quoteBg};font-size:13px;color:${accent};text-align:center;">🎨 封面配图位（待生成）：${escHtml(coverSlot.theme || coverSlot.title || "")}</section>`);
     }
   }
@@ -343,8 +434,8 @@ export function compileWeChatInlineHTML({ title, content, slots, activeFile, cfg
       if (sl.anchor && blockRaw.includes(sl.anchor)) {
         usedSlots.add(sl.id);
         if (sl.imagePath) {
-          out.push(figureHTML(localImg(sl.imagePath), sl.title || "", cfg, theme));
-        } else {
+          out.push(figureHTML(localImg(sl.imagePath), sl.title || "", safeCfg, theme));
+        } else if (!forPublish) {
           out.push(`<section style="margin:14px 0;padding:10px 14px;border-radius:8px;border:1px dashed ${theme.border};background:${theme.quoteBg};font-size:12.5px;color:${theme.muted};text-align:center;">🖼 正文配图位（待生成）：${escHtml(sl.theme || sl.title || "")}</section>`);
         }
       }
@@ -402,7 +493,7 @@ export function compileWeChatInlineHTML({ title, content, slots, activeFile, cfg
         ).join("");
         return `<tr>${tds}</tr>`;
       }).join("");
-      out.push(`<section style="margin:16px 0;overflow-x:auto;"><table style="width:100%;border-collapse:collapse;font-size:${Math.max(12.5, cfg.fontSize - 1.5)}px;line-height:1.55;"><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table></section>`);
+      out.push(`<section style="margin:16px 0;overflow-x:auto;"><table style="width:100%;border-collapse:collapse;font-size:${Math.max(12.5, safeCfg.fontSize - 1.5)}px;line-height:1.55;"><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table></section>`);
       appendMatchedSlots(lines.slice(start, i).join("\n"));
       continue;
     }
@@ -450,17 +541,17 @@ export function compileWeChatInlineHTML({ title, content, slots, activeFile, cfg
       const wNum = /^\d+$/.test(wAlias) ? parseInt(wAlias, 10) : 0;
       const wCap = wNum ? "" : wAlias;
       if (videoExtRe.test(wTarget)) {
-        out.push(videoFigureHTML(resolveImgSrc(wTarget, activeFile), wCap, wNum));
+        out.push(videoFigureHTML(resolveImgSrc(wTarget, activeFile, forPublish), wCap, wNum));
         i++;
         continue;
       }
       if (audioExtRe.test(wTarget)) {
-        out.push(audioFigureHTML(resolveImgSrc(wTarget, activeFile), wCap));
+        out.push(audioFigureHTML(resolveImgSrc(wTarget, activeFile, forPublish), wCap));
         i++;
         continue;
       }
       if (imgExtRe.test(wTarget)) {
-        out.push(figureHTML(resolveImgSrc(wTarget, activeFile), wCap, cfg, theme));
+        out.push(figureHTML(resolveImgSrc(wTarget, activeFile, forPublish), wCap, safeCfg, theme));
         i++;
         continue;
       }
@@ -470,11 +561,11 @@ export function compileWeChatInlineHTML({ title, content, slots, activeFile, cfg
       const mAlt = imgMd[1] || "";
       const mHref = cleanMdHref(imgMd[2]);
       if (videoExtRe.test(mHref)) {
-        out.push(videoFigureHTML(resolveImgSrc(mHref, activeFile), mAlt));
+        out.push(videoFigureHTML(resolveImgSrc(mHref, activeFile, forPublish), mAlt));
       } else if (audioExtRe.test(mHref)) {
-        out.push(audioFigureHTML(resolveImgSrc(mHref, activeFile), mAlt));
+        out.push(audioFigureHTML(resolveImgSrc(mHref, activeFile, forPublish), mAlt));
       } else {
-        out.push(figureHTML(resolveImgSrc(mHref, activeFile), mAlt, cfg, theme));
+        out.push(figureHTML(resolveImgSrc(mHref, activeFile, forPublish), mAlt, safeCfg, theme));
       }
       i++;
       continue;
@@ -497,7 +588,7 @@ export function compileWeChatInlineHTML({ title, content, slots, activeFile, cfg
       if (rawSrc) {
         const wM = block.match(/\bwidth\s*=\s*(?:"(\d+)"|'(\d+)'|(\d+))/i);
         const wPx = wM ? parseInt(wM[1] || wM[2] || wM[3], 10) : 0;
-        const resolvedSrc = resolveImgSrc(rawSrc, activeFile);
+        const resolvedSrc = resolveImgSrc(rawSrc, activeFile, forPublish);
         out.push(tagName === "video" ? videoFigureHTML(resolvedSrc, "", wPx) : audioFigureHTML(resolvedSrc, ""));
         i = j + 1;
         continue;
@@ -521,7 +612,7 @@ export function compileWeChatInlineHTML({ title, content, slots, activeFile, cfg
         ).join("");
         out.push(
           `<section style="margin:16px 0;padding:12px 14px;border-radius:8px;border-left:4px solid ${meta.border};background:${meta.bg};">` +
-          `<p style="margin:0;font-weight:700;color:${meta.border};font-size:${cfg.fontSize - 0.5}px;">${meta.icon} ${escHtml(cTitle)}</p>` +
+          `<p style="margin:0;font-weight:700;color:${meta.border};font-size:${safeCfg.fontSize - 0.5}px;">${meta.icon} ${escHtml(cTitle)}</p>` +
           `${cBody}</section>`
         );
       } else {
@@ -576,7 +667,108 @@ export function compileWeChatInlineHTML({ title, content, slots, activeFile, cfg
     appendMatchedSlots(pRaw);
   }
 
-  return `<section style="font-family:${theme.fontFamily};font-size:${cfg.fontSize}px;line-height:${cfg.lineHeight};color:${theme.text};background:${theme.bg};padding:22px 20px 28px;letter-spacing:0.02em;word-break:break-word;box-sizing:border-box;">${out.join("\n")}</section>`;
+  return `<section style="font-family:${theme.fontFamily};font-size:${safeCfg.fontSize}px;line-height:${safeCfg.lineHeight};color:${theme.text};background:${theme.bg};padding:22px 20px 28px;letter-spacing:0.02em;word-break:break-word;box-sizing:border-box;">${out.join("\n")}</section>`;
+}
+
+/**
+ * Tokenizes inline slot images and Markdown/Obsidian local images into stable
+ * `{{IMG_N}}` placeholders before sending Markdown to AI HTML typesetting, so
+ * the model can never corrupt or drop local file paths (#308).
+ */
+function prepareTokenizedMarkdownForAiHtml(content, slots, activeFile) {
+  const imageMap = [];
+  const registerImg = (rawPath, alt) => {
+    const clean = String(rawPath || "").trim();
+    const token = `{{IMG_${imageMap.length}}}`;
+    imageMap.push({
+      token,
+      rawPath: clean,
+      basename: clean.split(/[\\/]/).pop() || "",
+      previewSrc: resolveImgSrc(clean, activeFile, false),
+      alt: String(alt || "").trim(),
+    });
+    return token;
+  };
+
+  let md = String(content || "").replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "");
+  const inlineSlots = (slots || []).filter((sl) => sl && sl.role !== "cover" && sl.imagePath);
+  inlineSlots.forEach((sl) => {
+    if (!sl.anchor || !md.includes(sl.anchor)) return;
+    const pos = md.indexOf(sl.anchor) + sl.anchor.length;
+    const nextNl = md.indexOf("\n", pos);
+    const insertAt = nextNl >= 0 ? nextNl : md.length;
+    const tok = registerImg(sl.imagePath, sl.title || "配图");
+    md = md.slice(0, insertAt) + `\n\n![${sl.title || "配图"}](${tok})\n` + md.slice(insertAt);
+  });
+
+  // Tokenize standard Markdown image embeds ![alt](path)
+  md = md.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (full, alt, rawHref) => {
+    let href = String(rawHref || "").trim();
+    if (href.startsWith("{{IMG_")) return full;
+    if (href.startsWith("<") && href.endsWith(">")) href = href.slice(1, -1).trim();
+    const ti = href.search(/\s+["']/);
+    if (ti > 0) href = href.slice(0, ti).trim();
+    if (!href) return full;
+    const tok = registerImg(href, alt);
+    return `![${alt}](${tok})`;
+  });
+
+  // Tokenize Obsidian wiki image embeds ![[path|alias]]
+  const imgExtRe = /\.(png|jpe?g|webp|gif|svg|bmp|avif|ico)(?:[?#].*)?$/i;
+  md = md.replace(/!\[\[([^\[\]|]+?)(?:\|([^\[\]]*))?\]\]/g, (full, target, alias) => {
+    const clean = String(target || "").trim();
+    if (!imgExtRe.test(clean)) return full;
+    const wAlias = String(alias || "").trim();
+    const cap = /^\d+$/.test(wAlias) ? "" : wAlias;
+    const tok = registerImg(clean, cap);
+    return `![${cap}](${tok})`;
+  });
+
+  return { markdown: md, imageMap };
+}
+
+function hydrateAiHtmlForPreview(templateHtml, imageMap, cfg) {
+  let html = String(templateHtml || "");
+  const fallbackTheme = TYPESET_THEMES[0];
+  (imageMap || []).forEach((item) => {
+    if (html.includes(item.token)) {
+      html = html.split(item.token).join(item.previewSrc);
+    } else if (item.previewSrc) {
+      // Auto-recover any image placeholder the LLM accidentally dropped so no image is ever lost.
+      html += `\n${figureHTML(item.previewSrc, item.alt || "", cfg || DEFAULT_CFG, fallbackTheme)}`;
+    }
+  });
+  return html;
+}
+
+function hydrateAiHtmlForPublish(templateHtml, imageMap, mediaList) {
+  let html = String(templateHtml || "");
+  const norm = (p) => String(p || "").replace(/\\/g, "/").replace(/^\.\//, "").trim();
+  const baseOf = (p) => norm(p).split("/").pop() || "";
+
+  const resolveMediaPlaceholder = (item) => {
+    const rawNorm = norm(item.rawPath);
+    const rawBase = baseOf(item.rawPath);
+    let hit = (mediaList || []).find((m) => norm(m.path) === rawNorm);
+    if (!hit && rawBase) {
+      hit = (mediaList || []).find((m) => baseOf(m.path) === rawBase || m.filename === rawBase);
+    }
+    if (hit) {
+      return hit.placeholder || `local://${(mediaList || []).indexOf(hit)}`;
+    }
+    return /^https?:\/\//i.test(item.rawPath) ? item.rawPath : "";
+  };
+
+  (imageMap || []).forEach((item) => {
+    const targetSrc = resolveMediaPlaceholder(item);
+    if (!targetSrc) return;
+    if (html.includes(item.token)) {
+      html = html.split(item.token).join(targetSrc);
+    } else {
+      html += `\n<figure style="margin:16px 0;padding:0;text-align:center;"><img src="${escHtml(targetSrc)}" alt="${escHtml(item.alt || "")}" style="display:block;max-width:100%;height:auto;margin:0 auto;border-radius:8px;" /></figure>`;
+    }
+  });
+  return html;
 }
 
 async function copyRichHTMLToClipboard(html, plainText) {
@@ -618,56 +810,491 @@ async function copyRichHTMLToClipboard(html, plainText) {
 }
 
 export function createArticleTypesetController(opts) {
-  const { getTitle, getContent, getSlots, getActivePath, onExport } = opts;
+  const {
+    getTitle,
+    getContent,
+    getSlots,
+    getActivePath,
+    getSkills,
+    setSkills,
+    getModelsInfo,
+    getDefaultTextModel,
+    onApplyMarkdown,
+    onPublish,
+    onExport,
+  } = opts;
 
-  let cfg = {
-    themeId: "editorial_paper",
-    accentOverride: "",
-    fontSize: 15,
-    lineHeight: 1.75,
-    headingStyle: "theme", // theme | bar | pill | center | underline | plain
-    imgRadius: 8,
-    imgShadow: true,
-    showCaption: true,
-    linkMode: "plain", // plain | accent
-    device: "mobile", // mobile | desktop | html
-  };
+  let cfg = loadTypesetConfig();
+  let customThemes = loadCustomTypesetThemes();
+  let lastContainer = null;
 
-  try {
-    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
-    if (saved && typeof saved === "object") cfg = { ...cfg, ...saved };
-  } catch {}
+  // Ephemeral AI typesetting state scoped to current session/article
+  let aiBusy = false;
+  let aiDesignTheme = null; // temporary AI-generated theme preview before saving
+  let aiDesignSummary = "";
+  let aiHtmlState = null; // { articleKey, templateHtml, imageMap, themeName, summary, skills, missingTokens }
+  let useAiHtmlInPreview = false;
+
+  const currentArticleKey = () => `${getActivePath?.() || ""}|${(getTitle?.() || "").slice(0, 40)}`;
 
   function persist() {
-    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(cfg)); } catch {}
+    saveTypesetConfig(cfg);
+  }
+
+  function resolveSkillsList() {
+    return Array.isArray(getSkills?.()) ? getSkills() : [];
+  }
+
+  async function refreshSkillsFromServer() {
+    const res = await api("GET", "/api/skills").catch(() => ({ items: [] }));
+    const next = (res.items || []).filter((sk) => sk.enabled !== false);
+    setSkills?.(next);
+    return next;
+  }
+
+  function hasValidAiHtml() {
+    return Boolean(aiHtmlState && aiHtmlState.templateHtml && aiHtmlState.articleKey === currentArticleKey());
+  }
+
+  function openCustomSkillEditorModal(existingSkill = null) {
+    const isEdit = Boolean(existingSkill && existingSkill.id);
+    const nameIn = el("input", {
+      class: "input",
+      type: "text",
+      placeholder: "如：我的科技专栏公众号排版",
+      value: isEdit ? (existingSkill.name || existingSkill.id) : "",
+      disabled: isEdit,
+    });
+    const descIn = el("input", {
+      class: "input",
+      type: "text",
+      placeholder: "一句话说明排版风格与适用场景（可选）",
+      value: isEdit ? (existingSkill.description || "") : "",
+      disabled: isEdit,
+    });
+    const contentIn = el("textarea", {
+      class: "input",
+      rows: "12",
+      style: { fontFamily: "var(--mono)", fontSize: "12.5px", lineHeight: "1.6", resize: "vertical" },
+      placeholder: "输入你的公众号排版 Skill 规则（Markdown 格式，描述配色、标题样式、金句卡片、段距、文末样式等）…",
+    });
+    contentIn.value = isEdit
+      ? (existingSkill.content || "")
+      : CUSTOM_TYPESET_SKILL_TEMPLATE;
+
+    const saveBtn = el("button", { type: "button", class: "btn btn-primary" }, isEdit ? "保存修改" : "创建并挂载此排版 Skill");
+    saveBtn.addEventListener("click", async () => {
+      const contentVal = contentIn.value.trim();
+      const nameVal = nameIn.value.trim();
+      if (!isEdit && !nameVal) {
+        toast("请先填写排版 Skill 名称");
+        nameIn.focus();
+        return;
+      }
+      if (!contentVal) {
+        toast("请填写排版规范正文");
+        contentIn.focus();
+        return;
+      }
+      saveBtn.disabled = true;
+      saveBtn.textContent = "保存中…";
+      try {
+        if (isEdit) {
+          await api("PATCH", `/api/skills/${encodeURIComponent(existingSkill.id)}`, { content: contentVal });
+          await refreshSkillsFromServer();
+          toast(`✓ 已更新排版 Skill「${existingSkill.name || existingSkill.id}」`);
+        } else {
+          const slug = nameVal.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+          const id = `typeset-${slug ? slug.slice(0, 20) + "-" : ""}${Date.now().toString(36)}`;
+          const res = await api("POST", "/api/skills/install", {
+            id,
+            name: nameVal,
+            description: descIn.value.trim() || "自定义公众号排版规范",
+            content: contentVal,
+          });
+          const created = res?.skill;
+          await refreshSkillsFromServer();
+          if (created?.id) {
+            const set = new Set(cfg.skillIds || []);
+            set.add(created.id);
+            cfg.skillIds = Array.from(set);
+            persist();
+          }
+          toast(`✓ 已创建并挂载自定义排版 Skill「${nameVal}」`);
+        }
+        closeModal();
+        if (lastContainer) render(lastContainer);
+      } catch (e) {
+        toast("保存失败：" + (e?.message || e));
+        saveBtn.disabled = false;
+        saveBtn.textContent = isEdit ? "保存修改" : "创建并挂载此排版 Skill";
+      }
+    });
+
+    const formBody = el("div", { class: "col", style: { gap: "10px" } },
+      el("div", { class: "field" }, el("label", null, "Skill 名称"), nameIn),
+      el("div", { class: "field" }, el("label", null, "风格简介（可选）"), descIn),
+      el("div", { class: "field" },
+        el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center" } },
+          el("label", null, "排版规范指令（SKILL.md 内容）"),
+          !isEdit ? el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            onClick: () => { contentIn.value = CUSTOM_TYPESET_SKILL_TEMPLATE; },
+          }, "恢复示例模板") : null
+        ),
+        contentIn
+      ),
+      el("div", { class: "muted", style: { fontSize: "11.5px", lineHeight: "1.5" } },
+        "提示：保存后会成为正式本地 Skill，不仅能在排版台被 AI 辅助排版调用，也可在「文章 AI 助手」与「对话」中复用。"
+      )
+    );
+
+    showModal(
+      isEdit ? `编辑排版 Skill：${existingSkill.name || existingSkill.id}` : "新建自定义排版 Skill",
+      formBody,
+      [
+        el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
+        saveBtn,
+      ]
+    );
+    if (!isEdit) nameIn.focus();
+    else contentIn.focus();
+  }
+
+  async function runAiTypeset(container) {
+    if (aiBusy) return;
+    const title = getTitle?.() || "";
+    const content = getContent?.() || "";
+    const slots = getSlots?.() || [];
+    const activeFile = getActivePath?.() || "";
+    if (!content.trim() && !title.trim()) {
+      toast("请先打开或输入文章内容");
+      return;
+    }
+
+    const mode = cfg.aiMode || "design";
+    const textModelRef = cfg.textModelRef || getDefaultTextModel?.() || "";
+    const skillIds = Array.isArray(cfg.skillIds) ? cfg.skillIds : [];
+
+    aiBusy = true;
+    render(container);
+
+    try {
+      if (mode === "design") {
+        const curTheme = aiDesignTheme || getAllTypesetThemes().find((t) => t.id === cfg.themeId) || TYPESET_THEMES[0];
+        const res = await api("POST", "/api/article/typeset", {
+          title,
+          content,
+          mode: "design",
+          instruction: cfg.aiInstruction || "",
+          skillIds,
+          textModelRef,
+          currentTheme: {
+            name: curTheme.name,
+            accent: cfg.accentOverride || curTheme.accent,
+            bg: curTheme.bg,
+            headingStyle: cfg.headingStyle === "theme" ? curTheme.headingStyle : cfg.headingStyle,
+            fontSize: cfg.fontSize,
+            lineHeight: cfg.lineHeight,
+          },
+        });
+        const t = res?.theme;
+        if (!t) throw new Error("未收到有效排版主题参数");
+        aiDesignTheme = { ...t, id: `ai_preview_${Date.now().toString(36)}` };
+        aiDesignSummary = res.summary || "AI 已生成定制主题";
+        cfg.accentOverride = "";
+        cfg.fontSize = Number(t.fontSize) || cfg.fontSize;
+        cfg.lineHeight = Number(t.lineHeight) || cfg.lineHeight;
+        cfg.headingStyle = t.headingStyle || "theme";
+        cfg.imgRadius = Number.isFinite(Number(t.imgRadius)) ? Number(t.imgRadius) : cfg.imgRadius;
+        if (typeof t.imgShadow === "boolean") cfg.imgShadow = t.imgShadow;
+        if (typeof t.showCaption === "boolean") cfg.showCaption = t.showCaption;
+        if (t.linkMode === "accent" || t.linkMode === "plain") cfg.linkMode = t.linkMode;
+        useAiHtmlInPreview = false;
+        persist();
+        toast(`✨ AI 主题「${t.name}」已应用到预览`);
+      } else if (mode === "html") {
+        const { markdown: tokenizedMd, imageMap } = prepareTokenizedMarkdownForAiHtml(content, slots, activeFile);
+        const res = await api("POST", "/api/article/typeset", {
+          title,
+          content: tokenizedMd,
+          mode: "html",
+          instruction: cfg.aiInstruction || "",
+          skillIds,
+          textModelRef,
+          imageTokens: imageMap.map((im) => im.token),
+        });
+        const htmlTpl = String(res?.html || "").trim();
+        if (!htmlTpl) throw new Error("AI 未返回有效 HTML");
+        aiHtmlState = {
+          articleKey: currentArticleKey(),
+          templateHtml: htmlTpl,
+          imageMap,
+          themeName: res.themeName || "AI 定制排版",
+          summary: res.summary || "已完成 AI 公众号深度排版",
+          skills: (res.usedSkills || []).map((s) => s.name || s.id).filter(Boolean),
+          missingTokens: Array.isArray(res.missingImageTokens) ? res.missingImageTokens : [],
+        };
+        useAiHtmlInPreview = true;
+        toast(
+          aiHtmlState.missingTokens.length
+            ? `✨ AI 深度排版完成（已自动补回 ${aiHtmlState.missingTokens.length} 张未提及的配图）`
+            : `✨ AI 深度排版完成，可直接复制或发布到公众号`
+        );
+      } else if (mode === "markdown") {
+        const res = await api("POST", "/api/article/typeset", {
+          title,
+          content,
+          mode: "markdown",
+          instruction: cfg.aiInstruction || "",
+          skillIds,
+          textModelRef,
+        });
+        const nextMd = String(res?.markdown || "").trim();
+        if (!nextMd) throw new Error("AI 未返回优化后的 Markdown");
+        const sum = res.summary || "已完成段落拆分与层级结构优化";
+        showModal("AI 优化分段与排版结构", el("div", { class: "col", style: { gap: "10px" } },
+          el("div", { class: "badge badge-accent", style: { alignSelf: "flex-start" } }, `✨ ${sum}`),
+          el("div", { class: "muted", style: { fontSize: "12px" } }, "确认后将更新当前文章 Markdown（可在编辑器中 Ctrl+Z 撤销），并立即在排版台刷新预览："),
+          el("pre", {
+            class: "mono",
+            style: {
+              margin: "0",
+              maxHeight: "360px",
+              overflow: "auto",
+              padding: "12px",
+              borderRadius: "8px",
+              border: "1px solid var(--line)",
+              background: "var(--paper)",
+              whiteSpace: "pre-wrap",
+              fontSize: "12px",
+              lineHeight: "1.6",
+            },
+          }, nextMd)
+        ), [
+          el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
+          el("button", {
+            type: "button",
+            class: "btn btn-primary",
+            onClick: () => {
+              onApplyMarkdown?.(nextMd);
+              closeModal();
+              toast("✓ 已应用 AI 结构优化到文章正文");
+              if (lastContainer) render(lastContainer);
+            },
+          }, "✓ 应用到文章正文"),
+        ]);
+      }
+    } catch (e) {
+      toast("AI 辅助排版失败：" + (e?.message || e));
+    } finally {
+      aiBusy = false;
+      if (container && container.isConnected) render(container);
+    }
   }
 
   function render(container) {
     if (!container) return;
+    lastContainer = container;
     clear(container);
 
-    const activeTheme = TYPESET_THEMES.find((t) => t.id === cfg.themeId) || TYPESET_THEMES[0];
+    customThemes = loadCustomTypesetThemes();
+    const allThemes = [...customThemes, ...TYPESET_THEMES];
+    const activeTheme = aiDesignTheme || allThemes.find((t) => t.id === cfg.themeId) || TYPESET_THEMES[0];
     const effectiveAccent = cfg.accentOverride || activeTheme.accent;
 
-    const compiledHTML = compileWeChatInlineHTML({
-      title: getTitle?.() || "",
-      content: getContent?.() || "",
-      slots: getSlots?.() || [],
-      activeFile: getActivePath?.() || "",
-      cfg,
+    const aiHtmlReady = hasValidAiHtml();
+    const showingAiHtml = aiHtmlReady && useAiHtmlInPreview;
+
+    const compiledHTML = showingAiHtml
+      ? hydrateAiHtmlForPreview(aiHtmlState.templateHtml, aiHtmlState.imageMap, cfg)
+      : compileWeChatInlineHTML({
+          title: getTitle?.() || "",
+          content: getContent?.() || "",
+          slots: getSlots?.() || [],
+          activeFile: getActivePath?.() || "",
+          cfg,
+          themeOverride: aiDesignTheme,
+        });
+
+    // ---- 1. AI Typeset & Custom Skill Card ----
+    const skillsList = resolveSkillsList();
+    const skillById = new Map(skillsList.map((s) => [s.id, s]));
+    const activeSkillIds = (cfg.skillIds || []).filter((id) => skillById.has(id));
+
+    const skillChipsWrap = el("div", { class: "ic-ts-skill-chips" });
+    if (activeSkillIds.length) {
+      activeSkillIds.forEach((sid) => {
+        const sk = skillById.get(sid);
+        if (!sk) return;
+        const canEdit = !sk.builtin;
+        skillChipsWrap.appendChild(el("span", { class: "ic-ts-skill-chip", title: sk.description || sk.id },
+          el("button", {
+            type: "button",
+            class: "ic-ts-skill-chip-lbl",
+            title: canEdit ? "点击查看 / 编辑此自定义排版 Skill" : (sk.description || sk.name),
+            onClick: () => {
+              if (canEdit) openCustomSkillEditorModal(sk);
+              else toast(`内置 Skill「${sk.name}」：${sk.description || "只读"}`);
+            },
+          }, `⚡ ${sk.name || sk.id}${canEdit ? " ✎" : ""}`),
+          el("button", {
+            type: "button",
+            class: "ic-ts-skill-chip-x",
+            title: "移除此排版 Skill",
+            onClick: () => {
+              cfg.skillIds = (cfg.skillIds || []).filter((id) => id !== sid);
+              persist();
+              render(container);
+            },
+          }, "×")
+        ));
+      });
+    } else {
+      skillChipsWrap.appendChild(el("span", { class: "muted", style: { fontSize: "11px" } }, "未挂载排版 Skill（可直接新建或从本机导入）"));
+    }
+
+    const modInfo = getModelsInfo?.();
+    const modelPicker = modInfo
+      ? createTextModelPicker(modInfo, cfg.textModelRef || getDefaultTextModel?.() || "", "articleEdit", (val) => {
+          cfg.textModelRef = val;
+          persist();
+        }, { allowEmpty: false })
+      : null;
+
+    const instrInput = el("textarea", {
+      class: "input ic-ts-ai-input",
+      rows: "2",
+      placeholder: "补充排版需求（可选）：如 科技杂志风、重点金句加底色卡片、适合通勤手机速读…",
+    });
+    instrInput.value = cfg.aiInstruction || "";
+    instrInput.addEventListener("input", () => {
+      cfg.aiInstruction = instrInput.value;
+      persist();
     });
 
-    // ---- Left Controls Panel (Theme Picker + Typography Tuning) ----
-    const themeGrid = el("div", { class: "ic-ts-theme-grid" },
-      ...TYPESET_THEMES.map((t) => {
-        const selected = t.id === cfg.themeId;
-        return el("button", {
+    const mkSeg = (options, curVal, onPick) => el("div", { class: "ic-ts-seg" },
+      ...options.map(([v, lbl]) => el("button", {
+        type: "button",
+        class: "ic-ts-seg-btn" + (curVal === v ? " is-active" : ""),
+        onClick: () => { onPick(v); persist(); render(container); },
+      }, lbl))
+    );
+
+    const aiModeSeg = mkSeg([
+      ["design", "🎨 AI 配色主题"],
+      ["html", "✨ AI 深度 HTML"],
+      ["markdown", "📝 优化分段"],
+    ], cfg.aiMode || "design", (v) => { cfg.aiMode = v; });
+
+    const runAiBtn = el("button", {
+      type: "button",
+      class: "btn btn-sm btn-primary",
+      style: { width: "100%", justifyContent: "center" },
+      disabled: aiBusy,
+      onClick: () => runAiTypeset(container),
+    }, aiBusy
+      ? "⏳ AI 正在排版中…"
+      : (cfg.aiMode === "html"
+          ? "✨ AI 生成定制公众号 HTML"
+          : (cfg.aiMode === "markdown" ? "✨ AI 优化分段与层级" : "✨ AI 智能配色与主题")));
+
+    const aiDesignBanner = aiDesignTheme ? el("div", { class: "ic-ts-ai-banner" },
+      el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "6px" } },
+        el("strong", { style: { fontSize: "12px" } }, `✨ 预览中：${aiDesignTheme.name}`),
+        el("button", {
           type: "button",
+          class: "btn btn-sm",
+          onClick: () => {
+            aiDesignTheme = null;
+            aiDesignSummary = "";
+            render(container);
+          },
+        }, "恢复")
+      ),
+      aiDesignSummary ? el("div", { class: "muted", style: { fontSize: "11px", lineHeight: "1.45" } }, aiDesignSummary) : null,
+      el("button", {
+        type: "button",
+        class: "btn btn-sm btn-primary",
+        style: { width: "100%", justifyContent: "center", marginTop: "4px" },
+        onClick: () => {
+          const saved = {
+            ...aiDesignTheme,
+            id: `custom_${Date.now().toString(36)}`,
+            isCustom: true,
+          };
+          customThemes = [saved, ...customThemes.filter((x) => x.name !== saved.name)];
+          saveCustomTypesetThemes(customThemes);
+          cfg.themeId = saved.id;
+          cfg.accentOverride = "";
+          aiDesignTheme = null;
+          aiDesignSummary = "";
+          persist();
+          toast(`✓ 已保存自定义主题「${saved.name}」，发布公众号时也可直接选用`);
+          render(container);
+        },
+      }, "💾 存为我的自定义主题")
+    ) : null;
+
+    const aiCard = el("div", { class: "ic-ts-ai-card" },
+      el("div", { class: "ic-ts-sec-head" },
+        el("strong", null, "✨ AI 辅助排版 & 排版 Skill"),
+        el("span", { class: "badge badge-accent", style: { fontSize: "10.5px" } }, "可定制")
+      ),
+      modelPicker ? el("div", { class: "ic-ts-model-row" },
+        el("span", { class: "muted", style: { fontSize: "11px", flexShrink: "0" } }, "文本引擎"),
+        modelPicker.el
+      ) : null,
+      el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          style: { flex: "1 1 auto" },
+          onClick: () => openSharedSkillPickerModal({
+            title: "选择排版 Skill（支持导入本机客户端 Skill）",
+            selectedIds: cfg.skillIds || [],
+            onChange: (ids, latestList) => {
+              if (Array.isArray(latestList)) setSkills?.(latestList);
+              cfg.skillIds = ids;
+              persist();
+              render(container);
+            },
+            onSkillsUpdated: (latestList) => {
+              if (Array.isArray(latestList)) setSkills?.(latestList);
+              render(container);
+            },
+          }),
+        }, "⚡ 选排版 Skill"),
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          style: { flex: "1 1 auto" },
+          onClick: () => openCustomSkillEditorModal(null),
+        }, "＋ 新建 Skill")
+      ),
+      skillChipsWrap,
+      aiModeSeg,
+      instrInput,
+      runAiBtn,
+      aiDesignBanner
+    );
+
+    // ---- 2. Theme Picker (Custom + Built-in 10) ----
+    const themeGrid = el("div", { class: "ic-ts-theme-grid" },
+      ...allThemes.map((t) => {
+        const selected = !showingAiHtml && !aiDesignTheme && t.id === cfg.themeId;
+        const card = el("div", {
           class: "ic-ts-theme-card" + (selected ? " is-active" : ""),
+          role: "button",
+          tabIndex: "0",
           dataset: { themeId: t.id },
           onClick: () => {
             cfg.themeId = t.id;
             cfg.accentOverride = "";
+            aiDesignTheme = null;
+            aiDesignSummary = "";
+            useAiHtmlInPreview = false;
             persist();
             render(container);
           },
@@ -679,11 +1306,25 @@ export function createArticleTypesetController(opts) {
               el("i", { style: { background: t.muted, width: "92%" } })
             )
           ),
-          el("div", { class: "ic-ts-theme-meta" },
-            el("strong", null, t.name),
-            el("span", { class: "muted" }, t.desc)
-          )
+          el("div", { class: "ic-ts-theme-meta", style: { flex: "1 1 auto" } },
+            el("strong", null, t.isCustom ? `★ ${t.name}` : t.name),
+            el("span", { class: "muted" }, t.desc || "")
+          ),
+          t.isCustom ? el("button", {
+            type: "button",
+            class: "ic-ts-theme-del",
+            title: "删除自定义主题",
+            onClick: (e) => {
+              e.stopPropagation();
+              customThemes = customThemes.filter((x) => x.id !== t.id);
+              saveCustomTypesetThemes(customThemes);
+              if (cfg.themeId === t.id) cfg.themeId = TYPESET_THEMES[0].id;
+              persist();
+              render(container);
+            },
+          }, "×") : null
         );
+        return card;
       })
     );
 
@@ -695,17 +1336,10 @@ export function createArticleTypesetController(opts) {
     });
     colorInput.addEventListener("input", () => {
       cfg.accentOverride = colorInput.value;
+      useAiHtmlInPreview = false;
       persist();
       render(container);
     });
-
-    const mkSeg = (options, curVal, onPick) => el("div", { class: "ic-ts-seg" },
-      ...options.map(([v, lbl]) => el("button", {
-        type: "button",
-        class: "ic-ts-seg-btn" + (curVal === v ? " is-active" : ""),
-        onClick: () => { onPick(v); persist(); render(container); },
-      }, lbl))
-    );
 
     const captionCb = el("input", { type: "checkbox", checked: cfg.showCaption });
     captionCb.checked = Boolean(cfg.showCaption);
@@ -716,9 +1350,10 @@ export function createArticleTypesetController(opts) {
     shadowCb.addEventListener("change", () => { cfg.imgShadow = shadowCb.checked; persist(); render(container); });
 
     const leftPanel = el("aside", { class: "ic-ts-panel", "aria-label": "多主题排版设置" },
+      aiCard,
       el("div", { class: "ic-ts-sec" },
         el("div", { class: "ic-ts-sec-head" },
-          el("strong", null, "排版主题皮肤 (10)"),
+          el("strong", null, `排版主题皮肤 (${allThemes.length})`),
           el("span", { class: "muted", style: { fontSize: "11px" } }, "不改原 MD")
         ),
         themeGrid
@@ -731,7 +1366,7 @@ export function createArticleTypesetController(opts) {
             class: "ic-ts-accent-dot" + (effectiveAccent.toLowerCase() === hex.toLowerCase() ? " is-active" : ""),
             style: { background: hex },
             title: hex,
-            onClick: () => { cfg.accentOverride = hex; persist(); render(container); },
+            onClick: () => { cfg.accentOverride = hex; useAiHtmlInPreview = false; persist(); render(container); },
           })),
           colorInput
         )
@@ -775,15 +1410,44 @@ export function createArticleTypesetController(opts) {
       }, lbl))
     );
 
+    const aiStatusStrip = aiHtmlReady ? el("div", { class: "ic-ts-ai-strip" },
+      el("span", { style: { fontSize: "12px" } },
+        showingAiHtml
+          ? `✨ 当前展示：AI 深度排版「${aiHtmlState.themeName}」${aiHtmlState.skills?.length ? `（${aiHtmlState.skills.join(" + ")}）` : ""}`
+          : `✨ 已生成 AI 深度排版「${aiHtmlState.themeName}」（当前预览的是主题皮肤）`
+      ),
+      el("div", { class: "row", style: { gap: "6px" } },
+        el("button", {
+          type: "button",
+          class: "btn btn-sm" + (!showingAiHtml ? " btn-primary" : ""),
+          onClick: () => { useAiHtmlInPreview = !showingAiHtml; render(container); },
+        }, showingAiHtml ? "切回主题皮肤" : "切回 AI 排版"),
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          onClick: () => { aiHtmlState = null; useAiHtmlInPreview = false; render(container); },
+        }, "清除 AI 排版")
+      )
+    ) : null;
+
     const stageTopbar = el("div", { class: "ic-ts-topbar" },
       deviceSwitch,
       el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
-        el("button", {
+        onPublish ? el("button", {
           type: "button",
           class: "btn btn-sm btn-primary",
+          title: "带着当前选中的公众号排版方案打开发布弹窗",
+          onClick: () => onPublish({
+            preferAiHtml: showingAiHtml,
+            themeId: cfg.themeId,
+          }),
+        }, "🚀 发布到公众号…") : null,
+        el("button", {
+          type: "button",
+          class: "btn btn-sm" + (onPublish ? "" : " btn-primary"),
           title: "复制带完整内联 CSS 的富文本，可直接 Ctrl+V 粘贴到微信公众号后台",
           onClick: () => copyRichHTMLToClipboard(compiledHTML, getContent?.() || ""),
-        }, "📋 复制富文本（粘贴公众号）"),
+        }, "📋 复制富文本"),
         el("button", {
           type: "button",
           class: "btn btn-sm",
@@ -798,6 +1462,9 @@ export function createArticleTypesetController(opts) {
     );
 
     const previewScroll = el("div", { class: "ic-ts-preview-scroll" });
+    const navTitle = showingAiHtml
+      ? `${aiHtmlState.themeName} · AI 排版`
+      : `${activeTheme.name} · 公众号预览`;
     if (cfg.device === "html") {
       previewScroll.appendChild(el("div", { class: "ic-ts-html-box" },
         el("pre", { class: "mono" }, compiledHTML)
@@ -808,7 +1475,7 @@ export function createArticleTypesetController(opts) {
       previewScroll.appendChild(el("div", { class: "ic-ts-phone-frame" },
         el("div", { class: "ic-ts-phone-nav" },
           el("span", null, "‹"),
-          el("strong", null, activeTheme.name + " · 公众号预览"),
+          el("strong", null, navTitle),
           el("span", null, "···")
         ),
         renderMount
@@ -819,9 +1486,88 @@ export function createArticleTypesetController(opts) {
       previewScroll.appendChild(renderMount);
     }
 
-    const rightStage = el("div", { class: "ic-ts-stage" }, stageTopbar, previewScroll);
+    const rightStage = el("div", { class: "ic-ts-stage" }, stageTopbar, aiStatusStrip, previewScroll);
     container.appendChild(el("div", { class: "ic-ts-layout" }, leftPanel, rightStage));
   }
 
-  return { render };
+  function getAiHtmlMeta() {
+    if (!hasValidAiHtml()) return null;
+    return {
+      themeName: aiHtmlState.themeName || "AI 定制排版",
+      summary: aiHtmlState.summary || "",
+      skills: aiHtmlState.skills || [],
+      activeInStage: Boolean(useAiHtmlInPreview),
+    };
+  }
+
+  function buildPublishHtml({ markdown, title, activeFile, media, mode = "theme", themeId = "" } = {}) {
+    if (mode === "raw") return "";
+    if (mode === "ai_html" && hasValidAiHtml()) {
+      return hydrateAiHtmlForPublish(aiHtmlState.templateHtml, aiHtmlState.imageMap, media || []);
+    }
+    const chosenId = themeId || cfg.themeId || TYPESET_THEMES[0].id;
+    const useOverride = aiDesignTheme && (!themeId || themeId === aiDesignTheme.id);
+    return compileWeChatInlineHTML({
+      title: title || getTitle?.() || "",
+      content: markdown ?? (getContent?.() || ""),
+      slots: [],
+      activeFile: activeFile ?? (getActivePath?.() || ""),
+      cfg: {
+        ...cfg,
+        themeId: chosenId,
+        accentOverride: chosenId === cfg.themeId ? cfg.accentOverride : "",
+      },
+      themeOverride: useOverride ? aiDesignTheme : null,
+      forPublish: true,
+      skipTitle: true,
+      skipCover: true,
+    });
+  }
+
+  function buildPreviewHtml({ mode = "theme", themeId = "" } = {}) {
+    if (mode === "ai_html" && hasValidAiHtml()) {
+      return hydrateAiHtmlForPreview(aiHtmlState.templateHtml, aiHtmlState.imageMap, cfg);
+    }
+    if (mode === "raw") {
+      return compileWeChatInlineHTML({
+        title: getTitle?.() || "",
+        content: getContent?.() || "",
+        slots: getSlots?.() || [],
+        activeFile: getActivePath?.() || "",
+        cfg: { ...DEFAULT_CFG, themeId: "classic_wechat", headingStyle: "plain", imgRadius: 4, imgShadow: false },
+        skipTitle: true,
+      });
+    }
+    const chosenId = themeId || cfg.themeId || TYPESET_THEMES[0].id;
+    const useOverride = aiDesignTheme && (!themeId || themeId === aiDesignTheme.id);
+    return compileWeChatInlineHTML({
+      title: getTitle?.() || "",
+      content: getContent?.() || "",
+      slots: getSlots?.() || [],
+      activeFile: getActivePath?.() || "",
+      cfg: {
+        ...cfg,
+        themeId: chosenId,
+        accentOverride: chosenId === cfg.themeId ? cfg.accentOverride : "",
+      },
+      themeOverride: useOverride ? aiDesignTheme : null,
+      skipTitle: true,
+    });
+  }
+
+  return {
+    render,
+    getConfig: () => ({ ...cfg }),
+    setTheme: (id) => {
+      if (!id) return;
+      cfg.themeId = id;
+      cfg.accentOverride = "";
+      aiDesignTheme = null;
+      useAiHtmlInPreview = false;
+      persist();
+    },
+    getAiHtmlMeta,
+    buildPublishHtml,
+    buildPreviewHtml,
+  };
 }
