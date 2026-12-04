@@ -136,8 +136,9 @@ type Input struct {
 	Model    string `json:"model"`
 	Mode     string `json:"mode"` // pure-image | graphic-text
 	Redraw   bool   `json:"redraw"`
-	Language string `json:"language"`        // auto | zh | en (only affects layout prompts)
-	Extra    string `json:"extra,omitempty"` // free-form additions (client extension)
+	Language                  string `json:"language"`        // auto | zh | en (only affects layout prompts)
+	Extra                     string `json:"extra,omitempty"` // free-form additions (client extension)
+	SuppressStyleRefIsolation bool   `json:"suppressStyleRefIsolation,omitempty"`
 }
 
 // Result is the assembled prompt plus what the generator needs.
@@ -576,7 +577,7 @@ func Build(p *resources.Pack, r Rules, in Input) (Result, error) {
 		traitsEn += " Subject fidelity: apply this style strictly to brushwork, linework, palette, and texture only; keep character gender, role, attire, and subjects 100% faithful to the Theme without adding unrelated women, dresses, hats, or fashion figures."
 	}
 	refZh, refEn := "", ""
-	if d.UseReference && in.Mode == "pure-image" {
+	if d.UseReference && in.Mode == "pure-image" && !in.SuppressStyleRefIsolation {
 		if d.ReferencePath != "" {
 			refZh = "参考图：请上传本地参考图 " + d.ReferencePath + "。" + r.ReferenceIsolationZh
 			refEn = " Reference image: upload local reference image " + d.ReferencePath + ". " + r.ReferenceIsolationEn

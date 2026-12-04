@@ -64,4 +64,28 @@ func TestSanitizeStyleTraitsForSubjectAndBuildGuard(t *testing.T) {
 	if !strings.Contains(res.Primary, "主体忠实约束") || !strings.Contains(res.Primary, "男性工程师") {
 		t.Fatalf("expected subject fidelity guard and original theme preserved, got: %s", res.Primary)
 	}
+
+	// FB-028 legacy traits with concrete character/pet/studio must be stripped (#303).
+	fb028Dirty := "松散墨水线条与水粉手绘插画风、率性写意的笔触排线、大头蓬松卷发与胡须大叔与宠物鸭子、温馨充满故事感的欧式生活日常画室。"
+	cleaned28, stripped28 := SanitizeStyleTraitsForSubject(fb028Dirty)
+	if !stripped28 || strings.Contains(cleaned28, "大叔") || strings.Contains(cleaned28, "宠物鸭子") || strings.Contains(cleaned28, "生活日常画室") {
+		t.Fatalf("expected FB-028 character/pet/studio stripped, got: %q", cleaned28)
+	}
+	if !strings.Contains(cleaned28, "松散墨水线条与水粉手绘插画风") || !strings.Contains(cleaned28, "率性写意的笔触排线") {
+		t.Fatalf("expected FB-028 visual traits preserved, got: %q", cleaned28)
+	}
+
+	// SuppressStyleRefIsolation must omit blanket "所附图片仅用于参考画风" when subject/gallery refs are present (#303).
+	resSup, err := Build(p, DefaultRules(), Input{
+		Style:                     "FB-027",
+		Theme:                     "全身单人插画",
+		Mode:                      "pure-image",
+		SuppressStyleRefIsolation: true,
+	})
+	if err != nil {
+		t.Fatalf("Build with SuppressStyleRefIsolation failed: %v", err)
+	}
+	if strings.Contains(resSup.Primary, "所附图片仅用于参考画风") || strings.Contains(resSup.Primary, "不要使用、复制或延续参考图中的任何主体") {
+		t.Fatalf("expected blanket style-ref isolation suppressed, got: %s", resSup.Primary)
+	}
 }

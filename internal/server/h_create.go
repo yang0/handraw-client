@@ -56,14 +56,34 @@ func (s *Server) buildPrompt(w http.ResponseWriter, r *http.Request) (any, error
 		if in.Tone == "" && gctx.Tone != "" {
 			in.Tone = gctx.Tone
 		}
+		in.Theme = synthesizeThemeFromGalleryRefs(in.Theme, gctx)
+		if len(gctx.RefImages) > 0 {
+			in.SuppressStyleRefIsolation = true
+		}
+		var extraBlocks []string
+		if strings.TrimSpace(in.Extra) != "" {
+			extraBlocks = append(extraBlocks, strings.TrimSpace(in.Extra))
+		}
 		if len(gctx.PromptCues) > 0 {
-			cues := strings.Join(gctx.PromptCues, "\n")
-			if strings.TrimSpace(in.Extra) != "" {
-				in.Extra = strings.TrimSpace(in.Extra) + "\n" + cues
-			} else {
-				in.Extra = cues
+			extraBlocks = append(extraBlocks, strings.Join(gctx.PromptCues, "\n"))
+		}
+		if len(gctx.RefImages) > 0 {
+			var dirLines []string
+			idx := 0
+			for _, e := range gctx.Entries {
+				if e.RefImage == "" {
+					continue
+				}
+				idx++
+				if e.Role != "" && e.Note != "" {
+					dirLines = append(dirLines, fmt.Sprintf("- 参考图 %d（%s）：%s", idx, e.Role, e.Note))
+				}
+			}
+			if len(dirLines) > 0 {
+				extraBlocks = append(extraBlocks, "【参考图使用说明（必须严格遵循所附参考图，优先级高于默认泛化想象）】\n"+strings.Join(dirLines, "\n"))
 			}
 		}
+		in.Extra = strings.Join(extraBlocks, "\n")
 	}
 	// The user's own published resources resolve to their local copy (#170).
 	in.Style = s.resolveOwnCode(r.Context(), "style", in.Style)
@@ -924,11 +944,29 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 		}
 	}
 
-	// Resolve extensible gallery references (e.g. hairstyles, poses) into prompt cues and reference images (#48).
+	// Resolve extensible gallery references (e.g. hairstyles, costumes, faces, poses) into
+	// prompt cues, indexed ref metadata, and reference images (#48, #303).
 	var galCtx resolvedGalleryContext
 	if len(body.GalleryRefs) > 0 {
 		galCtx = s.resolveGalleryRefs(ctx, body.GalleryRefs)
-		if len(galCtx.RefImages) > 0 {
+		if len(galCtx.Entries) > 0 {
+			for _, e := range galCtx.Entries {
+				if e.RefImage == "" {
+					continue
+				}
+				body.Refs = append(body.Refs, e.RefImage)
+				body.RefMeta = append(body.RefMeta, RunRefMeta{
+					Source:    "gallery",
+					GalleryID: e.GalleryID,
+					ItemID:    e.ItemID,
+					Variant:   e.Variant,
+					Label:     e.Name,
+					Role:      e.Role,
+					Note:      e.Note,
+					LocalPath: e.RefImage,
+				})
+			}
+		} else if len(galCtx.RefImages) > 0 {
 			body.Refs = append(body.Refs, galCtx.RefImages...)
 		}
 		if body.DirectPrompt {
@@ -939,6 +977,7 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 
 	// Build prompts & per-item reference lists/directives for each item (#155).
 	_, rawModel, _ := strings.Cut(body.ModelRef, ":")
+	canRef := providerSupportsRef(body.ModelRef)
 	var built []prompt.Result
 	var itemPrompts []string
 	var itemBuiltLocally []bool
@@ -977,11 +1016,13 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 			itemThemes = append(itemThemes, firstStr(strings.TrimSpace(it.Theme), rawPrompt))
 			continue
 		}
+		effTheme := synthesizeThemeFromGalleryRefs(it.Theme, galCtx)
 		in := prompt.Input{
 			Style: firstStr(it.Style, galCtx.Style), Style2: it.Style2,
 			Layout: firstStr(it.Layout, galCtx.Layout), Color: firstStr(it.Color, galCtx.Color),
-			Tone: firstStr(it.Tone, galCtx.Tone), Mood: it.Mood, Theme: it.Theme, Ratio: it.Ratio,
+			Tone: firstStr(it.Tone, galCtx.Tone), Mood: it.Mood, Theme: effTheme, Ratio: it.Ratio,
 			Text: it.Text, Model: rawModel, Mode: it.Mode, Redraw: it.Redraw, Extra: it.Extra,
+			SuppressStyleRefIsolation: isSite || len(iRefs) > 0 || !canRef,
 		}
 		// The user's own published resources resolve to their local copy (#170).
 		in.Style = s.resolveOwnCode(ctx, "style", in.Style)
@@ -1389,20 +1430,24 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 	}
 
 	imgs := make([]store.Image, 0, len(body.Items))
-	canRef := providerSupportsRef(body.ModelRef)
 	for i, it := range body.Items {
 		refs := append([]string{}, itemRefsList[i]...)
 		if guidePath != "" && len(refs) < 6 {
 			refs = append(refs, guidePath)
 		}
+		finalItemPrompt := itemPrompts[i]
 		if !body.DirectPrompt && !isSite && canRef && built[i].UseReference && built[i].ReferenceImage != "" && len(refs) < 6 {
 			if resolved := jobs.ResolveRef(built[i].ReferenceImage); resolved != "" {
+				hadSubjectRefs := len(refs) > 0
 				refs = append(refs, resolved)
+				if hadSubjectRefs {
+					finalItemPrompt += fmt.Sprintf("\n- 参考图 %d（画风参考）：仅提取该图的线条、笔触、媒介、材质与配色倾向，不要复制该图中的任何主体、人物、动物、服装、动作或场景。", len(refs))
+				}
 			}
 		}
 		spec := jobs.Spec{
 			ModelRef:   body.ModelRef,
-			Prompt:     itemPrompts[i],
+			Prompt:     finalItemPrompt,
 			Ratio:      itemRatios[i],
 			Resolution: effResolution,
 			Quality:    effQuality,
@@ -1415,10 +1460,10 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 		}
 		if isSite {
 			siteMode := firstStr(it.Mode, "pure-image")
-			siteTheme := it.Theme
+			siteTheme := synthesizeThemeFromGalleryRefs(it.Theme, galCtx)
 			if body.Mode == "edit" {
 				siteMode = "edit"
-				siteTheme = itemPrompts[i]
+				siteTheme = finalItemPrompt
 			} else if itemUsesProtected[i] && !body.PromptCustomized && strings.TrimSpace(it.Prompt) == "" {
 				// Preserve gallery cues / reference-image directives when website composes
 				// the full Skill prompt server-side for protected exclusive/community resources (#212).

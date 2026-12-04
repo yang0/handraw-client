@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -629,6 +630,23 @@ func (s *Server) galleryPackUninstall(w http.ResponseWriter, r *http.Request) (a
 	}, nil
 }
 
+// resolvedGalleryRef captures one resolved gallery item together with its
+// explicit image-role directive so multi-reference prompts bind each attached
+// image by index without conflicting with style-isolation rules (#303).
+type resolvedGalleryRef struct {
+	Kind         string
+	GalleryID    string
+	ItemID       string
+	Variant      string
+	VariantLabel string
+	Name         string
+	Role         string
+	Note         string
+	RefImage     string
+	Cue          string
+	SummaryPiece string
+}
+
 // resolvedGalleryContext holds prompt additions, reference image paths, and
 // core style/layout/color/tone IDs derived from a slice of GalleryRef.
 type resolvedGalleryContext struct {
@@ -638,6 +656,137 @@ type resolvedGalleryContext struct {
 	Tone       string
 	PromptCues []string
 	RefImages  []string
+	Entries    []resolvedGalleryRef
+}
+
+var (
+	poseUnsafeParenZhRe = regexp.MustCompile(`（[^）]*(?:后入|待位|性交|做爱|性爱|情趣|色情|诱惑|挑逗|春宫|裸体|全裸|露出)[^）]*）`)
+	poseUnsafeParenEnRe = regexp.MustCompile(`(?i)\([^)]*(?:后入|待位|nsfw|erotic|sexual|doggy|nude)[^)]*\)`)
+	poseUnsafeTokenRe   = regexp.MustCompile(`(?i)(?:站立后入待位|后入待位|后入式|后入|性感系|情趣系|诱惑系|擦边系|性感|情趣|挑逗)`)
+	poseStraySepRe      = regexp.MustCompile(`[・·、,，\s]{2,}`)
+)
+
+func sanitizePoseText(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	s = poseUnsafeParenZhRe.ReplaceAllString(s, "")
+	s = poseUnsafeParenEnRe.ReplaceAllString(s, "")
+	s = poseUnsafeTokenRe.ReplaceAllString(s, "")
+	// Clean empty brackets left behind after stripping tokens.
+	s = strings.ReplaceAll(s, "（）", "")
+	s = strings.ReplaceAll(s, "()", "")
+	s = regexp.MustCompile(`（[・·、,，\s]*`).ReplaceAllString(s, "（")
+	s = regexp.MustCompile(`[・·、,，\s]*）`).ReplaceAllString(s, "）")
+	s = strings.ReplaceAll(s, "（）", "")
+	s = poseStraySepRe.ReplaceAllString(s, "，")
+	return strings.Trim(s, " ・·、,，；;：:")
+}
+
+func isPoseGalleryKind(kind string) bool {
+	k := strings.ToLower(strings.TrimSpace(kind))
+	return k == "ruic-poses" || k == "poses" || strings.Contains(k, "pose")
+}
+
+func isCostumeGalleryKind(kind string) bool {
+	k := strings.ToLower(strings.TrimSpace(kind))
+	return k == "ruic-costumes" || k == "costumes" || k == "outfits" || strings.Contains(k, "costume") || strings.Contains(k, "outfit")
+}
+
+func isFaceGalleryKind(kind string) bool {
+	k := strings.ToLower(strings.TrimSpace(kind))
+	return k == "ruic-faces" || k == "faces" || k == "portraits" || strings.Contains(k, "face") || strings.Contains(k, "portrait")
+}
+
+func isPlaceholderTheme(theme string) bool {
+	t := strings.TrimSpace(strings.Trim(theme, "。！!. "))
+	switch strings.ToLower(t) {
+	case "", "生图", "画图", "出图", "画一张", "生成图片", "手绘插画", "手绘创作", "插画", "generate", "draw":
+		return true
+	default:
+		return false
+	}
+}
+
+// synthesizeThemeFromGalleryRefs builds a concrete, coherent subject sentence
+// when the user left the theme empty or entered a generic placeholder ("生图")
+// while selecting portrait/costume/pose gallery references (#303).
+func synthesizeThemeFromGalleryRefs(theme string, galCtx resolvedGalleryContext) string {
+	if !isPlaceholderTheme(theme) || len(galCtx.Entries) == 0 {
+		return theme
+	}
+	var facePiece, costumePiece, posePiece string
+	var extras []string
+	for _, e := range galCtx.Entries {
+		switch {
+		case isFaceGalleryKind(e.Kind):
+			if facePiece == "" {
+				facePiece = firstStr(e.SummaryPiece, "人像参考图中的人物面部与发型")
+			}
+		case isCostumeGalleryKind(e.Kind):
+			if costumePiece == "" {
+				costumePiece = firstStr(e.SummaryPiece, "衣装参考图中的穿搭与配饰")
+			}
+		case isPoseGalleryKind(e.Kind):
+			if posePiece == "" {
+				posePiece = firstStr(e.SummaryPiece, "姿态参考图中的动作与身体倾角")
+			}
+		default:
+			if e.SummaryPiece != "" {
+				extras = append(extras, e.SummaryPiece)
+			}
+		}
+	}
+	var parts []string
+	if posePiece != "" {
+		parts = append(parts, "全身单人插画")
+	} else {
+		parts = append(parts, "人物插画")
+	}
+	if facePiece != "" {
+		parts = append(parts, "人物五官与发型采用"+facePiece)
+	}
+	if costumePiece != "" {
+		parts = append(parts, "身穿"+costumePiece)
+	}
+	if posePiece != "" {
+		parts = append(parts, "动作、身体倾角、四肢位置与机位视角严格复刻姿态参考图（"+posePiece+"）")
+	}
+	if len(extras) > 0 {
+		parts = append(parts, "融合"+strings.Join(extras, "、"))
+	}
+	parts = append(parts, "背景简洁自然并与所选画风协调")
+	return strings.Join(parts, "，")
+}
+
+func galleryRefRoleAndNote(kind, label, cleanName, cleanDesc string) (role, note, summary string) {
+	switch {
+	case isCostumeGalleryKind(kind):
+		role = "服装穿搭"
+		summary = cleanName
+		if cleanDesc != "" {
+			summary = cleanDesc
+		}
+		note = "仅提取该图的服装款式、配饰、配色与材质细节；不要采用该图里衣模的正面直立站姿与纯色背景"
+	case isFaceGalleryKind(kind):
+		role = "人物面部"
+		summary = firstStr(cleanName, cleanDesc)
+		note = "仅提取该图人物的五官特征、脸型、发色与发型气质；不要被该图的正面平视构图限制，头部朝向与表情需服从姿态参考图与画面主题"
+	case isPoseGalleryKind(kind):
+		role = "人物姿态"
+		summary = firstStr(cleanName, "姿态参考图动作")
+		note = "【核心构图与动作锚点】严格复刻该姿态参考图的全身动作、身体前倾/扭转角度、手臂与手掌落点、胯部与双腿线条、头部转向及镜头机位视角，完全覆盖衣装参考图与人像参考图的默认正面站姿；忽略线稿关节圆圈与结构辅助线，用目标画风自然重绘"
+	default:
+		role = firstStr(label, "图鉴参考")
+		summary = firstStr(cleanName, cleanDesc)
+		if cleanDesc != "" {
+			note = "参考该图的对应特征：" + cleanDesc
+		} else {
+			note = "重点参考该图对应特征"
+		}
+	}
+	return role, note, summary
 }
 
 func (s *Server) resolveGalleryRefs(ctx context.Context, refs []GalleryRef) resolvedGalleryContext {
@@ -706,20 +855,40 @@ func (s *Server) resolveGalleryRefs(ctx context.Context, refs []GalleryRef) reso
 			variant = chosen.Key
 			variantLabel = chosen.Label
 		}
-		desc := firstStr(it.PromptZh, it.Traits, it.PromptEn, it.Name)
-		if desc != "" {
-			titlePart := it.Name
+		rawName := strings.TrimSpace(it.Name)
+		rawDesc := firstStr(it.PromptZh, it.Traits, it.PromptEn, it.Name)
+		cleanName := rawName
+		cleanDesc := rawDesc
+		if isPoseGalleryKind(kind) {
+			cleanName = sanitizePoseText(rawName)
+			cleanDesc = sanitizePoseText(rawDesc)
+			// Avoid injecting contradictory "正面视角" / "站姿" onto non-front/leaning poses;
+			// let the pose reference image itself govern body angle and camera viewpoint (#303).
+			if variantLabel == "正面" || strings.EqualFold(variant, "front") {
+				variantLabel = ""
+			}
+			cleanDesc = strings.ReplaceAll(cleanDesc, "，站姿）", "）")
+			cleanDesc = strings.ReplaceAll(cleanDesc, "、站姿）", "）")
+			cleanDesc = strings.ReplaceAll(cleanDesc, "（站姿）", "")
+		}
+		var cue string
+		if cleanDesc != "" || cleanName != "" {
+			titlePart := cleanName
 			if variantLabel != "" {
 				titlePart = fmt.Sprintf("%s · %s视角", titlePart, variantLabel)
 			}
-			if titlePart != "" && !strings.Contains(desc, titlePart) {
-				out.PromptCues = append(out.PromptCues, fmt.Sprintf("【%s参考：%s】%s", label, titlePart, desc))
+			if titlePart != "" && cleanDesc != "" && !strings.Contains(cleanDesc, titlePart) {
+				cue = fmt.Sprintf("【%s参考：%s】%s", label, titlePart, cleanDesc)
+			} else if cleanDesc != "" {
+				cue = fmt.Sprintf("【%s参考】%s", label, cleanDesc)
 			} else {
-				out.PromptCues = append(out.PromptCues, fmt.Sprintf("【%s参考】%s", label, desc))
+				cue = fmt.Sprintf("【%s参考：%s】", label, titlePart)
 			}
+			out.PromptCues = append(out.PromptCues, cue)
 		}
+		var imgPath string
 		if meta.ID == "" || meta.SupportsRefImage {
-			imgPath := it.ImagePath
+			imgPath = it.ImagePath
 			if target, ok := s.resolveGalleryImageTarget(kind, id, variant, false); ok {
 				fctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 				if p, err := galleries.EnsureCachedImage(fctx, target); err == nil && p != "" {
@@ -732,6 +901,20 @@ func (s *Server) resolveGalleryRefs(ctx context.Context, refs []GalleryRef) reso
 				out.RefImages = append(out.RefImages, imgPath)
 			}
 		}
+		role, note, summary := galleryRefRoleAndNote(kind, label, cleanName, cleanDesc)
+		out.Entries = append(out.Entries, resolvedGalleryRef{
+			Kind:         kind,
+			GalleryID:    metaKey,
+			ItemID:       id,
+			Variant:      variant,
+			VariantLabel: variantLabel,
+			Name:         cleanName,
+			Role:         role,
+			Note:         note,
+			RefImage:     imgPath,
+			Cue:          cue,
+			SummaryPiece: summary,
+		})
 	}
 	return out
 }

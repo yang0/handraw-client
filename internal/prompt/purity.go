@@ -66,6 +66,7 @@ var styleBiasClausesZh = []string{
 	"礼帽长裙", "礼帽", "长裙", "短裙", "连衣裙", "旗袍", "婚纱", "晚礼服",
 	"女性肖像", "女性情绪", "女性杂志", "女性漫画", "少女漫画", "少女杂志",
 	"复古少女", "阿富汗少女", "现代女性", "女性", "少女", "女孩", "女人", "女子", "淑女", "贵妇", "美女",
+	"胡须大叔", "大叔", "宠物鸭子", "大头蓬松卷发", "生活日常画室",
 }
 
 var styleBiasNameEnRe = regexp.MustCompile(`(?i)\b(?:female|woman|women|girl|girls|gentlewoman|fashion|edwardian|victorian|lady|ladies)\b`)
