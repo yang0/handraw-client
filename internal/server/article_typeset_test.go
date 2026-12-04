@@ -154,3 +154,26 @@ func TestArticleTypesetHTMLSanitizesAndTracksMissingImageTokens(t *testing.T) {
 		t.Fatalf("expected missingImageTokens=[{{IMG_1}}], got %+v", resp.MissingImageTokens)
 	}
 }
+
+func TestNormalizeThemeTokensInHTMLPreservesWhiteTextAndTokenizesPalette(t *testing.T) {
+	in := `<section style="background:#ffffff;color:#2c2825;"><h2 style="border-left:4px solid #c84b31;"><span style="background:#c84b31;color:#ffffff;">标题</span></h2><blockquote style="background-color:#f9f4ec;border:1px solid #e6ddd0;">引用</blockquote></section>`
+	got := normalizeThemeTokensInHTML(in, map[string]any{
+		"accent":  "#c84b31",
+		"bg":      "#ffffff",
+		"text":    "#2c2825",
+		"quoteBg": "#f9f4ec",
+		"border":  "#e6ddd0",
+	})
+	for _, want := range []string{
+		"background:{{BG}}",
+		"color:{{TEXT}}",
+		"border-left:4px solid {{ACCENT}}",
+		"background:{{ACCENT}};color:#ffffff",
+		"background-color:{{QUOTE_BG}}",
+		"border:1px solid {{BORDER}}",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("expected %q in tokenized html:\n%s", want, got)
+		}
+	}
+}

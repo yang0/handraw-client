@@ -727,22 +727,126 @@ function prepareTokenizedMarkdownForAiHtml(content, slots, activeFile) {
   return { markdown: md, imageMap };
 }
 
-function hydrateAiHtmlForPreview(templateHtml, imageMap, cfg) {
+function detectDominantAccentHex(html) {
+  const counts = new Map();
+  const matches = String(html || "").match(/#[0-9a-fA-F]{6}\b/g) || [];
+  for (const raw of matches) {
+    const hex = raw.toLowerCase();
+    const r = parseInt(hex.slice(1, 3), 16) / 255;
+    const g = parseInt(hex.slice(3, 5), 16) / 255;
+    const b = parseInt(hex.slice(5, 7), 16) / 255;
+    const max = Math.max(r, g, b);
+    const min = Math.min(r, g, b);
+    const l = (max + min) / 2;
+    const d = max - min;
+    const s = d === 0 ? 0 : d / (1 - Math.abs(2 * l - 1));
+    // Skip near-white, near-black, and neutral grays so we only pick true accent colors
+    if (l < 0.14 || l > 0.82 || s < 0.24) continue;
+    counts.set(hex, (counts.get(hex) || 0) + 1);
+  }
+  let best = "";
+  let bestCount = 0;
+  for (const [hex, n] of counts.entries()) {
+    if (n > bestCount) {
+      best = hex;
+      bestCount = n;
+    }
+  }
+  return best;
+}
+
+/**
+ * Dynamically applies a theme skin + user typography/accent overrides onto an
+ * AI-generated WeChat HTML template (zero extra LLM calls, live instant re-skinning, #308).
+ */
+function applyThemeTokensToAiHtml(templateHtml, theme, cfg) {
+  const safeCfg = { ...DEFAULT_CFG, ...(cfg || {}) };
+  const t = theme || TYPESET_THEMES[0];
+  const accent = safeCfg.accentOverride || t.accent;
+  const imgShadowCss = safeCfg.imgShadow ? "0 6px 20px rgba(0,0,0,0.08)" : "none";
+  const hadAccentToken = /\{\{ACCENT\}\}/i.test(templateHtml || "");
+
   let html = String(templateHtml || "");
-  const fallbackTheme = TYPESET_THEMES[0];
+  const tokenPairs = [
+    ["{{ACCENT}}", accent],
+    ["{{BG}}", t.bg],
+    ["{{TEXT}}", t.text],
+    ["{{MUTED}}", t.muted],
+    ["{{QUOTE_BG}}", t.quoteBg],
+    ["{{TABLE_HEAD_BG}}", t.tableHeadBg],
+    ["{{BORDER}}", t.border],
+    ["{{CODE_BG}}", t.codeBg],
+    ["{{CODE_TEXT}}", t.codeText],
+    ["{{FONT_FAMILY}}", t.fontFamily],
+    ["{{FONT_SIZE}}", `${safeCfg.fontSize}px`],
+    ["{{LINE_HEIGHT}}", String(safeCfg.lineHeight)],
+    ["{{IMG_RADIUS}}", `${safeCfg.imgRadius}px`],
+    ["{{IMG_SHADOW}}", imgShadowCss],
+  ];
+  for (const [tok, val] of tokenPairs) {
+    html = html.replace(new RegExp(tok.replace(/[{}]/g, "\\$&"), "gi"), val);
+  }
+
+  // Fallback when a model hardcoded a hex color instead of using {{ACCENT}}:
+  // re-map its dominant saturated accent hex to the currently selected theme/accent.
+  if (!hadAccentToken) {
+    const domHex = detectDominantAccentHex(html);
+    if (domHex && domHex.toLowerCase() !== accent.toLowerCase()) {
+      html = html.replace(new RegExp(domHex, "gi"), accent);
+    }
+  }
+
+  // DOM-level typography & image harmonization so fontSize, lineHeight, fontFamily,
+  // paper background, imgRadius, imgShadow, and showCaption ALWAYS respond live.
+  if (typeof document !== "undefined") {
+    try {
+      const holder = document.createElement("div");
+      holder.innerHTML = html;
+      const rootEl = holder.firstElementChild;
+      if (rootEl && rootEl.style) {
+        rootEl.style.fontFamily = t.fontFamily;
+        rootEl.style.fontSize = `${safeCfg.fontSize}px`;
+        rootEl.style.lineHeight = String(safeCfg.lineHeight);
+        rootEl.style.color = t.text;
+        rootEl.style.backgroundColor = t.bg;
+      }
+      holder.querySelectorAll("img").forEach((img) => {
+        img.style.borderRadius = `${safeCfg.imgRadius}px`;
+        img.style.boxShadow = imgShadowCss;
+      });
+      holder.querySelectorAll("figcaption").forEach((cap) => {
+        if (!safeCfg.showCaption) {
+          cap.style.display = "none";
+        } else if (cap.style.display === "none") {
+          cap.style.display = "";
+        }
+      });
+      html = holder.innerHTML;
+    } catch {}
+  }
+
+  return html;
+}
+
+function hydrateAiHtmlForPreview(templateHtml, imageMap, theme, cfg) {
+  const safeCfg = { ...DEFAULT_CFG, ...(cfg || {}) };
+  const t = theme || TYPESET_THEMES[0];
+  let html = applyThemeTokensToAiHtml(templateHtml, t, safeCfg);
   (imageMap || []).forEach((item) => {
     if (html.includes(item.token)) {
       html = html.split(item.token).join(item.previewSrc);
     } else if (item.previewSrc) {
       // Auto-recover any image placeholder the LLM accidentally dropped so no image is ever lost.
-      html += `\n${figureHTML(item.previewSrc, item.alt || "", cfg || DEFAULT_CFG, fallbackTheme)}`;
+      html += `\n${figureHTML(item.previewSrc, item.alt || "", safeCfg, t)}`;
     }
   });
   return html;
 }
 
-function hydrateAiHtmlForPublish(templateHtml, imageMap, mediaList) {
-  let html = String(templateHtml || "");
+function hydrateAiHtmlForPublish(templateHtml, imageMap, mediaList, theme, cfg) {
+  const safeCfg = { ...DEFAULT_CFG, ...(cfg || {}) };
+  const t = theme || TYPESET_THEMES[0];
+  let html = applyThemeTokensToAiHtml(templateHtml, t, safeCfg);
   const norm = (p) => String(p || "").replace(/\\/g, "/").replace(/^\.\//, "").trim();
   const baseOf = (p) => norm(p).split("/").pop() || "";
 
@@ -765,7 +869,7 @@ function hydrateAiHtmlForPublish(templateHtml, imageMap, mediaList) {
     if (html.includes(item.token)) {
       html = html.split(item.token).join(targetSrc);
     } else {
-      html += `\n<figure style="margin:16px 0;padding:0;text-align:center;"><img src="${escHtml(targetSrc)}" alt="${escHtml(item.alt || "")}" style="display:block;max-width:100%;height:auto;margin:0 auto;border-radius:8px;" /></figure>`;
+      html += `\n${figureHTML(targetSrc, item.alt || "", safeCfg, t)}`;
     }
   });
   return html;
@@ -1015,6 +1119,7 @@ export function createArticleTypesetController(opts) {
         persist();
         toast(`✨ AI 主题「${t.name}」已应用到预览`);
       } else if (mode === "html") {
+        const curTheme = aiDesignTheme || getAllTypesetThemes().find((t) => t.id === cfg.themeId) || TYPESET_THEMES[0];
         const { markdown: tokenizedMd, imageMap } = prepareTokenizedMarkdownForAiHtml(content, slots, activeFile);
         const res = await api("POST", "/api/article/typeset", {
           title,
@@ -1023,6 +1128,26 @@ export function createArticleTypesetController(opts) {
           instruction: cfg.aiInstruction || "",
           skillIds,
           textModelRef,
+          currentTheme: {
+            id: curTheme.id,
+            name: curTheme.name,
+            desc: curTheme.desc || "",
+            accent: cfg.accentOverride || curTheme.accent,
+            bg: curTheme.bg,
+            text: curTheme.text,
+            muted: curTheme.muted,
+            quoteBg: curTheme.quoteBg,
+            tableHeadBg: curTheme.tableHeadBg,
+            border: curTheme.border,
+            codeBg: curTheme.codeBg,
+            codeText: curTheme.codeText,
+            headingStyle: cfg.headingStyle === "theme" ? curTheme.headingStyle : cfg.headingStyle,
+            fontFamily: curTheme.fontFamily,
+            fontSize: cfg.fontSize,
+            lineHeight: cfg.lineHeight,
+            imgRadius: cfg.imgRadius,
+            imgShadow: cfg.imgShadow,
+          },
           imageTokens: imageMap.map((im) => im.token),
         });
         const htmlTpl = String(res?.html || "").trim();
@@ -1039,8 +1164,8 @@ export function createArticleTypesetController(opts) {
         useAiHtmlInPreview = true;
         toast(
           aiHtmlState.missingTokens.length
-            ? `✨ AI 深度排版完成（已自动补回 ${aiHtmlState.missingTokens.length} 张未提及的配图）`
-            : `✨ AI 深度排版完成，可直接复制或发布到公众号`
+            ? `✨ AI 深度排版完成（已自动补回 ${aiHtmlState.missingTokens.length} 张配图，左侧可自由换肤调色）`
+            : `✨ AI 深度排版完成，左侧可随时切换主题皮肤与强调主色`
         );
       } else if (mode === "markdown") {
         const res = await api("POST", "/api/article/typeset", {
@@ -1108,7 +1233,7 @@ export function createArticleTypesetController(opts) {
     const showingAiHtml = aiHtmlReady && useAiHtmlInPreview;
 
     const compiledHTML = showingAiHtml
-      ? hydrateAiHtmlForPreview(aiHtmlState.templateHtml, aiHtmlState.imageMap, cfg)
+      ? hydrateAiHtmlForPreview(aiHtmlState.templateHtml, aiHtmlState.imageMap, activeTheme, cfg)
       : compileWeChatInlineHTML({
           title: getTitle?.() || "",
           content: getContent?.() || "",
@@ -1281,22 +1406,29 @@ export function createArticleTypesetController(opts) {
     );
 
     // ---- 2. Theme Picker (Custom + Built-in 10) ----
+    // Works BOTH for standard rendering AND live re-skinning of AI HTML (#308)!
     const themeGrid = el("div", { class: "ic-ts-theme-grid" },
       ...allThemes.map((t) => {
-        const selected = !showingAiHtml && !aiDesignTheme && t.id === cfg.themeId;
+        const selected = !aiDesignTheme && t.id === cfg.themeId;
+        const pickTheme = () => {
+          cfg.themeId = t.id;
+          cfg.accentOverride = "";
+          aiDesignTheme = null;
+          aiDesignSummary = "";
+          persist();
+          render(container);
+        };
         const card = el("div", {
           class: "ic-ts-theme-card" + (selected ? " is-active" : ""),
           role: "button",
           tabIndex: "0",
           dataset: { themeId: t.id },
-          onClick: () => {
-            cfg.themeId = t.id;
-            cfg.accentOverride = "";
-            aiDesignTheme = null;
-            aiDesignSummary = "";
-            useAiHtmlInPreview = false;
-            persist();
-            render(container);
+          onClick: pickTheme,
+          onKeyDown: (e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              pickTheme();
+            }
           },
         },
           el("div", { class: "ic-ts-theme-swatch", style: { background: t.bg, borderColor: t.border } },
@@ -1336,7 +1468,6 @@ export function createArticleTypesetController(opts) {
     });
     colorInput.addEventListener("input", () => {
       cfg.accentOverride = colorInput.value;
-      useAiHtmlInPreview = false;
       persist();
       render(container);
     });
@@ -1354,7 +1485,7 @@ export function createArticleTypesetController(opts) {
       el("div", { class: "ic-ts-sec" },
         el("div", { class: "ic-ts-sec-head" },
           el("strong", null, `排版主题皮肤 (${allThemes.length})`),
-          el("span", { class: "muted", style: { fontSize: "11px" } }, "不改原 MD")
+          el("span", { class: "muted", style: { fontSize: "11px" } }, showingAiHtml ? "实时给 AI 排版换肤" : "不改原 MD")
         ),
         themeGrid
       ),
@@ -1366,7 +1497,7 @@ export function createArticleTypesetController(opts) {
             class: "ic-ts-accent-dot" + (effectiveAccent.toLowerCase() === hex.toLowerCase() ? " is-active" : ""),
             style: { background: hex },
             title: hex,
-            onClick: () => { cfg.accentOverride = hex; useAiHtmlInPreview = false; persist(); render(container); },
+            onClick: () => { cfg.accentOverride = hex; persist(); render(container); },
           })),
           colorInput
         )
@@ -1413,20 +1544,20 @@ export function createArticleTypesetController(opts) {
     const aiStatusStrip = aiHtmlReady ? el("div", { class: "ic-ts-ai-strip" },
       el("span", { style: { fontSize: "12px" } },
         showingAiHtml
-          ? `✨ 当前展示：AI 深度排版「${aiHtmlState.themeName}」${aiHtmlState.skills?.length ? `（${aiHtmlState.skills.join(" + ")}）` : ""}`
-          : `✨ 已生成 AI 深度排版「${aiHtmlState.themeName}」（当前预览的是主题皮肤）`
+          ? `✨ AI 版式「${aiHtmlState.themeName}」 × 皮肤「${activeTheme.name}」${aiHtmlState.skills?.length ? ` · ${aiHtmlState.skills.join(" + ")}` : ""}（左侧可随时换肤、调主色/字号/行距）`
+          : `✨ 已保留 AI 版式「${aiHtmlState.themeName}」（当前预览为标准主题排版）`
       ),
       el("div", { class: "row", style: { gap: "6px" } },
         el("button", {
           type: "button",
           class: "btn btn-sm" + (!showingAiHtml ? " btn-primary" : ""),
           onClick: () => { useAiHtmlInPreview = !showingAiHtml; render(container); },
-        }, showingAiHtml ? "切回主题皮肤" : "切回 AI 排版"),
+        }, showingAiHtml ? "切回标准排版" : "切回 AI 版式"),
         el("button", {
           type: "button",
           class: "btn btn-sm",
           onClick: () => { aiHtmlState = null; useAiHtmlInPreview = false; render(container); },
-        }, "清除 AI 排版")
+        }, "清除 AI 版式")
       )
     ) : null;
 
@@ -1463,7 +1594,7 @@ export function createArticleTypesetController(opts) {
 
     const previewScroll = el("div", { class: "ic-ts-preview-scroll" });
     const navTitle = showingAiHtml
-      ? `${aiHtmlState.themeName} · AI 排版`
+      ? `${aiHtmlState.themeName} · ${activeTheme.name}`
       : `${activeTheme.name} · 公众号预览`;
     if (cfg.device === "html") {
       previewScroll.appendChild(el("div", { class: "ic-ts-html-box" },
@@ -1500,23 +1631,31 @@ export function createArticleTypesetController(opts) {
     };
   }
 
-  function buildPublishHtml({ markdown, title, activeFile, media, mode = "theme", themeId = "" } = {}) {
-    if (mode === "raw") return "";
-    if (mode === "ai_html" && hasValidAiHtml()) {
-      return hydrateAiHtmlForPublish(aiHtmlState.templateHtml, aiHtmlState.imageMap, media || []);
-    }
+  function resolveThemeForId(themeId) {
+    const all = getAllTypesetThemes();
     const chosenId = themeId || cfg.themeId || TYPESET_THEMES[0].id;
     const useOverride = aiDesignTheme && (!themeId || themeId === aiDesignTheme.id);
+    const theme = useOverride ? aiDesignTheme : (all.find((t) => t.id === chosenId) || TYPESET_THEMES[0]);
+    const effCfg = {
+      ...cfg,
+      themeId: chosenId,
+      accentOverride: chosenId === cfg.themeId ? cfg.accentOverride : "",
+    };
+    return { theme, effCfg, useOverride };
+  }
+
+  function buildPublishHtml({ markdown, title, activeFile, media, mode = "theme", themeId = "" } = {}) {
+    if (mode === "raw") return "";
+    const { theme, effCfg, useOverride } = resolveThemeForId(themeId);
+    if (mode === "ai_html" && hasValidAiHtml()) {
+      return hydrateAiHtmlForPublish(aiHtmlState.templateHtml, aiHtmlState.imageMap, media || [], theme, effCfg);
+    }
     return compileWeChatInlineHTML({
       title: title || getTitle?.() || "",
       content: markdown ?? (getContent?.() || ""),
       slots: [],
       activeFile: activeFile ?? (getActivePath?.() || ""),
-      cfg: {
-        ...cfg,
-        themeId: chosenId,
-        accentOverride: chosenId === cfg.themeId ? cfg.accentOverride : "",
-      },
+      cfg: effCfg,
       themeOverride: useOverride ? aiDesignTheme : null,
       forPublish: true,
       skipTitle: true,
@@ -1525,9 +1664,6 @@ export function createArticleTypesetController(opts) {
   }
 
   function buildPreviewHtml({ mode = "theme", themeId = "" } = {}) {
-    if (mode === "ai_html" && hasValidAiHtml()) {
-      return hydrateAiHtmlForPreview(aiHtmlState.templateHtml, aiHtmlState.imageMap, cfg);
-    }
     if (mode === "raw") {
       return compileWeChatInlineHTML({
         title: getTitle?.() || "",
@@ -1538,18 +1674,16 @@ export function createArticleTypesetController(opts) {
         skipTitle: true,
       });
     }
-    const chosenId = themeId || cfg.themeId || TYPESET_THEMES[0].id;
-    const useOverride = aiDesignTheme && (!themeId || themeId === aiDesignTheme.id);
+    const { theme, effCfg, useOverride } = resolveThemeForId(themeId);
+    if (mode === "ai_html" && hasValidAiHtml()) {
+      return hydrateAiHtmlForPreview(aiHtmlState.templateHtml, aiHtmlState.imageMap, theme, effCfg);
+    }
     return compileWeChatInlineHTML({
       title: getTitle?.() || "",
       content: getContent?.() || "",
       slots: getSlots?.() || [],
       activeFile: getActivePath?.() || "",
-      cfg: {
-        ...cfg,
-        themeId: chosenId,
-        accentOverride: chosenId === cfg.themeId ? cfg.accentOverride : "",
-      },
+      cfg: effCfg,
       themeOverride: useOverride ? aiDesignTheme : null,
       skipTitle: true,
     });
@@ -1563,7 +1697,6 @@ export function createArticleTypesetController(opts) {
       cfg.themeId = id;
       cfg.accentOverride = "";
       aiDesignTheme = null;
-      useAiHtmlInPreview = false;
       persist();
     },
     getAiHtmlMeta,
