@@ -9,9 +9,26 @@ import { fetchJobMedia, blobToDataUrl } from "../bridge.js";
 const BEARER_TOKEN =
   "AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs=1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA";
 const X_ARTICLES_URL = "https://x.com/compose/articles";
-const X_MAX_IMAGE_BYTES = 4.8 * 1024 * 1024; // X 媒体上限 5 MB
+const X_MAX_IMAGE_BYTES = 4.8 * 1024 * 1024; // X 媒体硬上限 5 MB
+const X_TARGET_IMAGE_BYTES = 850 * 1024; // 目标压缩体积 <= 850 KB，大幅加速代理上传 (#299)
+const X_PASSTHROUGH_BYTES = 450 * 1024; // 小于 450 KB 的 JPG/PNG 直接透传免重编码
+const X_PREP_CONCURRENCY = 4;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function mapWithConcurrency(items, limit, worker) {
+  const results = new Array(items.length);
+  let cursor = 0;
+  const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (true) {
+      const idx = cursor++;
+      if (idx >= items.length) break;
+      results[idx] = await worker(items[idx], idx);
+    }
+  });
+  await Promise.all(runners);
+  return results;
+}
 
 export async function checkXAuth() {
   try {
@@ -60,56 +77,71 @@ export async function checkXAuth() {
   }
 }
 
-// Convert WebP / unsupported formats or >4.8 MB PNGs to JPEG inside the MV3 Service Worker
-// so X's editor accepts high-res Handraw exports cleanly (#296).
-async function normalizeImageForX(blob, filename) {
+// Compress large Handraw PNGs / WebPs into crisp <=850 KB JPEGs inside the Service Worker
+// so 10+ image X Articles upload 5-10x faster and avoid proxy upload timeouts (#296, #299).
+export async function normalizeImageForX(blob, filename) {
   const mime = String(blob?.type || "").toLowerCase();
-  const safeMimes = new Set(["image/jpeg", "image/png", "image/gif"]);
-  if (safeMimes.has(mime) && blob.size <= X_MAX_IMAGE_BYTES) {
-    return { blob, mime, filename: filename || "image.png" };
+  const safeName = filename || "image.png";
+  // Preserve animated GIFs under X's hard limit.
+  if (mime === "image/gif" && blob.size <= X_MAX_IMAGE_BYTES) {
+    return { blob, mime, filename: safeName };
+  }
+  // Small JPEG/PNG files don't need re-encoding overhead.
+  if ((mime === "image/jpeg" || mime === "image/png") && blob.size <= X_PASSTHROUGH_BYTES) {
+    return { blob, mime, filename: safeName };
   }
   if (typeof createImageBitmap !== "function" || typeof OffscreenCanvas === "undefined") {
-    return { blob, mime: safeMimes.has(mime) ? mime : "image/png", filename: filename || "image.png" };
+    const fallbackMime = mime === "image/jpeg" || mime === "image/png" || mime === "image/gif" ? mime : "image/png";
+    return { blob, mime: fallbackMime, filename: safeName };
   }
   const bitmap = await createImageBitmap(blob);
   try {
-    const scales = [1, 0.85, 0.7, 0.55];
-    const qualities = [0.9, 0.82, 0.72, 0.6];
+    const passes = [
+      { maxDim: 2048, qualities: [0.88, 0.80, 0.72] },
+      { maxDim: 1600, qualities: [0.80, 0.72] },
+      { maxDim: 1280, qualities: [0.72, 0.62] },
+    ];
     let bestBlob = null;
-    for (const scale of scales) {
-      const maxDim = Math.round(2560 * scale);
+    const base = String(safeName).replace(/\.[^.]+$/, "");
+    for (const pass of passes) {
       let w = bitmap.width;
       let h = bitmap.height;
-      if (Math.max(w, h) > maxDim) {
-        const ratio = maxDim / Math.max(w, h);
+      if (Math.max(w, h) > pass.maxDim) {
+        const ratio = pass.maxDim / Math.max(w, h);
         w = Math.max(1, Math.round(w * ratio));
         h = Math.max(1, Math.round(h * ratio));
-      } else if (scale < 1) {
-        w = Math.max(1, Math.round(w * scale));
-        h = Math.max(1, Math.round(h * scale));
       }
       const canvas = new OffscreenCanvas(w, h);
       const ctx = canvas.getContext("2d");
       ctx.fillStyle = "#ffffff";
       ctx.fillRect(0, 0, w, h);
       ctx.drawImage(bitmap, 0, 0, w, h);
-      for (const q of qualities) {
+      for (const q of pass.qualities) {
         const out = await canvas.convertToBlob({ type: "image/jpeg", quality: q });
-        bestBlob = out;
-        if (out.size <= X_MAX_IMAGE_BYTES) {
-          const base = String(filename || "image").replace(/\.[^.]+$/, "");
+        if (!bestBlob || out.size < bestBlob.size) bestBlob = out;
+        if (out.size <= X_TARGET_IMAGE_BYTES) {
+          // If input was already a JPEG smaller than our re-encode and under max limit, keep original.
+          if (mime === "image/jpeg" && blob.size <= out.size && blob.size <= X_MAX_IMAGE_BYTES) {
+            return { blob, mime, filename: safeName };
+          }
           return { blob: out, mime: "image/jpeg", filename: `${base}.jpg` };
         }
       }
     }
+    if (bestBlob && bestBlob.size <= X_MAX_IMAGE_BYTES) {
+      if (mime === "image/jpeg" && blob.size <= bestBlob.size && blob.size <= X_MAX_IMAGE_BYTES) {
+        return { blob, mime, filename: safeName };
+      }
+      return { blob: bestBlob, mime: "image/jpeg", filename: `${base}.jpg` };
+    }
     if (bestBlob) {
-      const base = String(filename || "image").replace(/\.[^.]+$/, "");
       return { blob: bestBlob, mime: "image/jpeg", filename: `${base}.jpg` };
     }
   } finally {
     try { bitmap.close(); } catch {}
   }
-  return { blob, mime: safeMimes.has(mime) ? mime : "image/png", filename: filename || "image.png" };
+  const fallbackMime = mime === "image/jpeg" || mime === "image/png" || mime === "image/gif" ? mime : "image/png";
+  return { blob, mime: fallbackMime, filename: safeName };
 }
 
 function escapeHtml(s) {
@@ -289,18 +321,22 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
     throw new Error("未登录 X，请先在浏览器打开 x.com 登录后重试");
   }
 
-  // 1. Fetch & normalize cover and inline images locally in the Service Worker.
+  // 1. Fetch & compress cover and inline images in parallel inside the Service Worker (#299).
   const mediaList = Array.isArray(article.media) ? article.media : [];
-  let coverFile = null;
-  const inlineItems = [];
-
-  for (let i = 0; i < mediaList.length; i++) {
-    const m = mediaList[i];
-    const pct = 8 + Math.round(((i + 0.5) / Math.max(1, mediaList.length)) * 22);
-    reportProgress("running", `正在准备配图 ${i + 1}/${mediaList.length}…`, pct);
+  let preparedCount = 0;
+  const preparedMedia = await mapWithConcurrency(mediaList, X_PREP_CONCURRENCY, async (m) => {
     const { blob: rawBlob, filename: rawName } = await fetchJobMedia(jobId, m.idx, m.filename, m.mime);
     const norm = await normalizeImageForX(rawBlob, rawName);
     const dataUrl = await blobToDataUrl(norm.blob);
+    preparedCount += 1;
+    const pct = 8 + Math.round((preparedCount / Math.max(1, mediaList.length)) * 22);
+    reportProgress("running", `正在压缩准备配图 ${preparedCount}/${mediaList.length}…`, pct);
+    return { m, norm, dataUrl };
+  });
+
+  let coverFile = null;
+  const inlineItems = [];
+  for (const { m, norm, dataUrl } of preparedMedia) {
     const isCover = m.idx === article.coverMediaIdx || (!coverFile && m.role === "cover");
     if (isCover) {
       coverFile = { dataUrl, filename: norm.filename, mime: norm.mime };
@@ -320,7 +356,7 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
   reportProgress("running", "正在打开 X Articles 编辑器并新建草稿…", 35);
   const tab = await chrome.tabs.create({ url: X_ARTICLES_URL, active: true });
   await waitForTabComplete(tab.id, 30000);
-  await sleep(1500);
+  await sleep(500);
 
   const curTab = await chrome.tabs.get(tab.id);
   if (/\/i\/flow\/login|\/login/i.test(curTab.url || "")) {
@@ -356,7 +392,7 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
       }
       return false;
     });
-  }, 20000, 500);
+  }, 20000, 350);
 
   if (!clickedCreate) {
     throw new Error("未找到 X Articles 新建草稿按钮（请确认当前 X 账号已开通 X Premium 长文权限）");
@@ -373,12 +409,12 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
       }
       return "";
     });
-  }, 30000, 500);
+  }, 30000, 350);
 
   if (!editorReady) {
     throw new Error("等待 X Articles 编辑器加载超时，请查看打开的 X 标签页");
   }
-  await sleep(800);
+  await sleep(350);
 
   // 3. Upload cover image natively via X's own cover fileInput (no Service Worker 403!).
   if (coverFile) {
@@ -411,16 +447,16 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
             clickedApply = true;
             break;
           }
-          await sleepMs(300);
+          await sleepMs(200);
         }
         if (clickedApply) {
           const closeDeadline = Date.now() + 15000;
           while (Date.now() < closeDeadline) {
             if (!document.querySelector('[role="dialog"][aria-modal="true"]')) break;
-            await sleepMs(300);
+            await sleepMs(200);
           }
         }
-        await sleepMs(1000);
+        await sleepMs(350);
         return { ok: true, clickedApply };
       },
       [coverFile]
@@ -453,7 +489,7 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
       }
       titleBox.dispatchEvent(new Event("input", { bubbles: true }));
       titleBox.dispatchEvent(new Event("change", { bubbles: true }));
-      await sleepMs(400);
+      await sleepMs(200);
 
       const editor =
         document.querySelector('[data-testid="composer"][contenteditable="true"]') ||
@@ -463,18 +499,24 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
 
       editor.click();
       editor.focus();
-      await sleepMs(200);
+      await sleepMs(100);
 
       const dt = new DataTransfer();
       dt.setData("text/html", htmlPayload);
       editor.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: dt }));
-      await sleepMs(900);
+
+      // Wait briefly until pasted content hydrates instead of fixed long sleep.
+      const pasteDeadline = Date.now() + 1800;
+      while (Date.now() < pasteDeadline) {
+        if ((editor.innerText || "").replace(/\s+/g, "").length >= 10) break;
+        await sleepMs(150);
+      }
 
       const txt = (editor.innerText || "").replace(/\s+/g, "");
       if (txt.length < 10) {
         editor.focus();
         document.execCommand("insertHTML", false, htmlPayload);
-        await sleepMs(800);
+        await sleepMs(500);
       }
       return { ok: true, chars: (editor.innerText || "").length };
     },
@@ -485,13 +527,13 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
     throw new Error(`写入 X 长文标题/正文失败：${textRes?.error || "未知错误"}`);
   }
 
-  // 5. Upload each inline image natively via Draft.js React Fiber onFilesAdded and place it at its exact marker.
-  // Waits for each upload to finish settling, places cursor on a non-atomic text block, verifies marker removal,
-  // and retries cleanly so 10+ images never drop or leave HANDRAW_IMG_*_SLOT placeholders behind (#298).
-  const uploadAndPlaceInline = async (item) => {
+  // 5. Upload each inline image natively via Draft.js React Fiber onFilesAdded (with Insert-dialog fallback)
+  // and place it at its exact marker without false-positive blob: wait loops (#298, #299).
+  const placedMediaKeys = new Set();
+  const uploadAndPlaceInline = async (item, knownKeys, useDialogFallback = false) => {
     return await execMain(
       tab.id,
-      async (spec) => {
+      async (spec, knownList, preferDialog) => {
         const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
         const findEditor = () => {
           const sels =
@@ -505,6 +547,7 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
           );
         };
         const findDraftNode = (editor) => {
+          if (!editor) return null;
           const fk = Object.keys(editor).find((k) => k.startsWith("__reactFiber$") || k.startsWith("__reactInternalInstance$"));
           if (!fk) return null;
           let f = editor[fk];
@@ -516,6 +559,7 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
           return null;
         };
         const getMediaKeys = (draftNode) => {
+          if (!draftNode?.props?.editorState) return [];
           const keys = [];
           const cs = draftNode.props.editorState.getCurrentContent();
           cs.getBlockMap().forEach((block, key) => {
@@ -535,6 +579,7 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
           return keys;
         };
         const findMarkerBlockKey = (draftNode, marker) => {
+          if (!draftNode?.props?.editorState) return null;
           const cs = draftNode.props.editorState.getCurrentContent();
           let exact = null;
           let partial = null;
@@ -553,10 +598,86 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
           });
           return lastNonAtomic;
         };
-        const isUploadingInDom = () => {
-          if (document.querySelector('[role="progressbar"]')) return true;
-          const imgs = [...document.querySelectorAll('.DraftEditor-editorContainer img, [data-testid="composer"] img')];
-          return imgs.some((im) => /^blob:/i.test(im.getAttribute("src") || ""));
+        // Only check progressbars scoped inside the article body editor — NEVER check blob: URLs,
+        // because X Articles keeps blob: src URLs on inserted images for the entire open session (#299).
+        const hasEditorProgressbar = () => {
+          const bars = [
+            ...document.querySelectorAll(
+              '.DraftEditor-editorContainer [role="progressbar"], [data-testid="composer"] [role="progressbar"]'
+            ),
+          ];
+          return bars.some((el) => {
+            const r = el.getBoundingClientRect();
+            return r.width > 2 && r.height > 2;
+          });
+        };
+        const isMediaBlockReadyInDom = (mediaKey) => {
+          if (hasEditorProgressbar()) return false;
+          const root =
+            document.querySelector('.DraftEditor-editorContainer [data-contents="true"]') ||
+            document.querySelector('.DraftEditor-editorContainer') ||
+            document.querySelector('[data-testid="composer"]');
+          if (!root) return true;
+          const blockEl =
+            root.querySelector(`[data-block="true"][data-offset-key^="${mediaKey}-"]`) ||
+            root.querySelector(`[data-offset-key^="${mediaKey}-"]`)?.closest('[data-block="true"]');
+          if (!blockEl) return false;
+          if (blockEl.querySelector('[role="progressbar"]')) return false;
+          const imgs = [...blockEl.querySelectorAll("img")];
+          if (imgs.length === 0) return false;
+          return imgs.every((im) => im.complete && im.naturalWidth > 0);
+        };
+        const findUploadErrorToast = () => {
+          const nodes = [...document.querySelectorAll('[data-testid="toast"], [role="alert"]')];
+          for (const n of nodes) {
+            const r = n.getBoundingClientRect();
+            if (r.width <= 0 || r.height <= 0) continue;
+            const txt = (n.innerText || "").trim();
+            if (/(upload.*fail|failed to upload|unable to.*upload|too large|media.*error|上传失败|无法上传|图片过大|超出限制)/i.test(txt)) {
+              return txt.slice(0, 120);
+            }
+          }
+          return "";
+        };
+        const clickVisibleApply = () => {
+          const btns = [...document.querySelectorAll('[data-testid="applyButton"]')];
+          for (const b of btns) {
+            const r = b.getBoundingClientRect();
+            if (!b.disabled && r.width > 8 && r.height > 8) {
+              b.click();
+              return true;
+            }
+          }
+          return false;
+        };
+        const selectMarkerInDom = (editor, marker) => {
+          const root =
+            document.querySelector('.DraftEditor-editorContainer [data-contents="true"]') ||
+            editor;
+          if (!root) return false;
+          const blocks = [...root.querySelectorAll('[data-block="true"]')];
+          const target =
+            blocks.find((b) => (b.innerText || "").replace(/\u200b/g, "").trim() === marker) ||
+            blocks.find((b) => (b.innerText || "").includes(marker));
+          if (!target) return false;
+          const walker = document.createTreeWalker(target, NodeFilter.SHOW_TEXT);
+          let node;
+          while ((node = walker.nextNode())) {
+            const idx = (node.textContent || "").indexOf(marker);
+            if (idx !== -1) {
+              target.scrollIntoView({ block: "center" });
+              editor.focus?.();
+              const range = document.createRange();
+              range.setStart(node, idx);
+              range.collapse(true);
+              const sel = window.getSelection();
+              sel.removeAllRanges();
+              sel.addRange(range);
+              document.dispatchEvent(new Event("selectionchange", { bubbles: true }));
+              return true;
+            }
+          }
+          return false;
         };
         const findOnFilesAdded = (editor) => {
           const fk = Object.keys(editor).find((k) => k.startsWith("__reactFiber$") || k.startsWith("__reactInternalInstance$"));
@@ -577,19 +698,69 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
           }
           return null;
         };
+        const triggerInsertMediaDialog = async (file) => {
+          const isVis = (el) => {
+            if (!el) return false;
+            const r = el.getBoundingClientRect();
+            return r.width > 6 && r.height > 6;
+          };
+          const insertBtn =
+            [...document.querySelectorAll('button[aria-label="添加媒体内容"], button[aria-label="Insert media"], button[aria-label="插入"]')].find(isVis) ||
+            [...document.querySelectorAll('button, [role="button"]')].find((el) => isVis(el) && /^(Insert|插入|添加媒体内容)$/i.test((el.innerText || el.getAttribute("aria-label") || "").trim()));
+          if (!insertBtn) return false;
+          insertBtn.click();
+          await sleepMs(250);
+          const menuItem = [...document.querySelectorAll('[role="menuitem"]')].find(
+            (el) => isVis(el) && /媒体|Media|Photos?|Images?|照片/i.test(el.innerText || "")
+          );
+          if (menuItem) {
+            menuItem.click();
+            await sleepMs(250);
+          }
+          const dialogDeadline = Date.now() + 4500;
+          let dialog = null;
+          while (Date.now() < dialogDeadline) {
+            const dialogs = [...document.querySelectorAll('[role="dialog"]')].filter(
+              (d) => isVis(d) && (d.querySelector('input[type="file"]') || /选择文件或将其拖至此处|Drop files here|each block can include/i.test(d.innerText || ""))
+            );
+            if (dialogs.length) {
+              dialog = dialogs.at(-1);
+              break;
+            }
+            await sleepMs(180);
+          }
+          if (!dialog) return false;
+          const input = dialog.querySelector('input[type="file"]');
+          if (input) {
+            const dt = new DataTransfer();
+            dt.items.add(file);
+            input.files = dt.files;
+            input.dispatchEvent(new Event("input", { bubbles: true }));
+            input.dispatchEvent(new Event("change", { bubbles: true }));
+          }
+          const dropDt = new DataTransfer();
+          dropDt.items.add(file);
+          for (const evType of ["dragenter", "dragover", "drop"]) {
+            dialog.dispatchEvent(new DragEvent(evType, { bubbles: true, cancelable: true, dataTransfer: dropDt }));
+          }
+          return true;
+        };
 
         const editor = findEditor();
         if (!editor) return { ok: false, error: "未找到正文编辑器" };
-        const draftNode = findDraftNode(editor);
+        let draftNode = findDraftNode(editor);
         const onFilesAdded = findOnFilesAdded(editor);
-        if (!draftNode || !onFilesAdded) {
-          return { ok: false, error: !onFilesAdded ? "未找到编辑器图片上传钩子" : "未找到 Draft.js 编辑器实例" };
+        if (!draftNode) {
+          return { ok: false, error: "未找到 Draft.js 编辑器实例" };
+        }
+        if (!preferDialog && !onFilesAdded) {
+          return { ok: false, error: "未找到编辑器图片上传钩子" };
         }
 
-        // Wait for any previous image's async upload to finish before starting the next one.
-        const preDeadline = Date.now() + 15000;
-        while (Date.now() < preDeadline && isUploadingInDom()) {
-          await sleepMs(350);
+        // Brief scoped wait only if an active editor upload spinner is actually visible.
+        const preDeadline = Date.now() + 4000;
+        while (Date.now() < preDeadline && hasEditorProgressbar()) {
+          await sleepMs(200);
         }
 
         const initialMarkerKey = findMarkerBlockKey(draftNode, spec.marker);
@@ -597,54 +768,89 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
           return { ok: true, alreadyReplaced: true };
         }
 
-        // Place Draft.js selection on the non-atomic marker block before calling onFilesAdded
-        // so X never ignores uploads when selection was left on an atomic MEDIA block.
-        try {
-          const es0 = draftNode.props.editorState;
-          const EditorState = es0.constructor;
-          const SelectionState = es0.getSelection().constructor;
-          const sel0 = SelectionState.createEmpty(initialMarkerKey);
-          draftNode.props.onChange(EditorState.forceSelection(es0, sel0));
-          await sleepMs(150);
-        } catch {}
+        // Reuse an orphan late-arriving MEDIA block if a previous attempt timed out right before X finished.
+        const knownSet = new Set(knownList || []);
+        const currentMediaKeys = getMediaKeys(draftNode);
+        let newMediaKey = currentMediaKeys.find((k) => !knownSet.has(k)) || "";
 
-        const beforeSet = new Set(getMediaKeys(draftNode));
-        const parts = String(spec.dataUrl).split(",");
-        const bin = atob(parts[1] || "");
-        const bytes = new Uint8Array(bin.length);
-        for (let j = 0; j < bin.length; j++) bytes[j] = bin.charCodeAt(j);
-        const file = new File([bytes], spec.filename || "inline.jpg", { type: spec.mime || "image/jpeg" });
-
-        editor.focus?.();
-        onFilesAdded([file]);
-
-        // Wait up to 35s for X's frontend to append the new MEDIA atomic block.
-        let newMediaKey = "";
-        const deadline = Date.now() + 35000;
-        while (Date.now() < deadline) {
-          const apply = document.querySelector('[data-testid="applyButton"]');
-          if (apply && !apply.disabled) apply.click();
-          const curKeys = getMediaKeys(draftNode);
-          const added = curKeys.find((k) => !beforeSet.has(k));
-          if (added) {
-            newMediaKey = added;
-            break;
-          }
-          await sleepMs(400);
-        }
         if (!newMediaKey) {
-          return { ok: false, error: `等待配图 ${spec.filename} 上传完成超时` };
+          // Place both DOM selection and Draft.js selection onto the non-atomic marker block.
+          selectMarkerInDom(editor, spec.marker);
+          try {
+            const es0 = draftNode.props.editorState;
+            const EditorState = es0.constructor;
+            const SelectionState = es0.getSelection().constructor;
+            const sel0 = SelectionState.createEmpty(initialMarkerKey);
+            draftNode.props.onChange(EditorState.forceSelection(es0, sel0));
+            await sleepMs(80);
+          } catch {}
+
+          const beforeSet = new Set(getMediaKeys(findDraftNode(findEditor()) || draftNode));
+          const parts = String(spec.dataUrl).split(",");
+          const bin = atob(parts[1] || "");
+          const bytes = new Uint8Array(bin.length);
+          for (let j = 0; j < bin.length; j++) bytes[j] = bin.charCodeAt(j);
+          const file = new File([bytes], spec.filename || "inline.jpg", { type: spec.mime || "image/jpeg" });
+
+          if (preferDialog || !onFilesAdded) {
+            const triggered = await triggerInsertMediaDialog(file);
+            if (!triggered) {
+              if (onFilesAdded) {
+                editor.focus?.();
+                onFilesAdded([file]);
+              } else {
+                return { ok: false, error: "无法打开 X 插入媒体对话框" };
+              }
+            }
+          } else {
+            editor.focus?.();
+            onFilesAdded([file]);
+          }
+
+          // Poll every 200ms (up to 45s) re-querying fresh Draft.js fiber each tick.
+          const deadline = Date.now() + 45000;
+          let toastSeenAt = 0;
+          let toastText = "";
+          while (Date.now() < deadline) {
+            clickVisibleApply();
+            const liveDraft = findDraftNode(findEditor()) || draftNode;
+            const curKeys = getMediaKeys(liveDraft);
+            const added = curKeys.find((k) => !beforeSet.has(k));
+            if (added) {
+              newMediaKey = added;
+              draftNode = liveDraft;
+              break;
+            }
+            const errToast = findUploadErrorToast();
+            if (errToast) {
+              toastText = errToast;
+              if (!toastSeenAt) toastSeenAt = Date.now();
+              else if (Date.now() - toastSeenAt > 1200) {
+                return { ok: false, error: `X 拒绝上传配图 ${spec.filename}：${toastText}` };
+              }
+            } else {
+              toastSeenAt = 0;
+            }
+            await sleepMs(200);
+          }
+          if (!newMediaKey) {
+            return { ok: false, error: `等待配图 ${spec.filename} 上传完成超时` };
+          }
         }
 
-        // Wait for X's async upload to finish (no progressbar / blob: preview) so X won't
-        // overwrite our Draft.js blockMap move with a stale pre-move editorState.
-        const settleDeadline = Date.now() + 25000;
-        while (Date.now() < settleDeadline && isUploadingInDom()) {
-          await sleepMs(400);
+        // Wait ONLY until THIS specific media block renders and has no editor progressbar (typically <500ms!).
+        const readyDeadline = Date.now() + 12000;
+        const softNoImgDeadline = Date.now() + 3500;
+        while (Date.now() < readyDeadline) {
+          clickVisibleApply();
+          if (isMediaBlockReadyInDom(newMediaKey)) break;
+          if (!hasEditorProgressbar() && Date.now() > softNoImgDeadline) break;
+          await sleepMs(200);
         }
-        await sleepMs(900);
+        await sleepMs(250);
 
-        // Move the newly uploaded MEDIA block onto the marker block's exact slot & clean the marker.
+        // Re-read fresh Draft.js state, move newMediaKey onto markerKey's exact slot & clean the marker.
+        draftNode = findDraftNode(findEditor()) || draftNode;
         const es = draftNode.props.editorState;
         const EditorState = es.constructor;
         const SelectionState = es.getSelection().constructor;
@@ -690,12 +896,23 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
         let nextEs = EditorState.push(es, nextCs, "remove-range");
         nextEs = EditorState.forceSelection(nextEs, sel);
         draftNode.props.onChange(nextEs);
-        await sleepMs(700);
 
-        const stillPresent = Boolean(findMarkerBlockKey(draftNode, spec.marker));
-        return { ok: !stillPresent, mediaKey: newMediaKey, replacedMarker: !stillPresent, error: stillPresent ? `占位符 ${spec.marker} 未被替换` : "" };
+        const verifyDeadline = Date.now() + 1500;
+        let stillPresent = true;
+        while (Date.now() < verifyDeadline) {
+          await sleepMs(150);
+          const freshDraft = findDraftNode(findEditor()) || draftNode;
+          stillPresent = Boolean(findMarkerBlockKey(freshDraft, spec.marker));
+          if (!stillPresent) break;
+        }
+        return {
+          ok: !stillPresent,
+          mediaKey: newMediaKey,
+          replacedMarker: !stillPresent,
+          error: stillPresent ? `占位符 ${spec.marker} 未被替换` : "",
+        };
       },
-      [item]
+      [item, Array.from(knownKeys), useDialogFallback]
     );
   };
 
@@ -706,16 +923,25 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
 
     let lastErr = "";
     let succeeded = false;
-    for (let attempt = 1; attempt <= 2; attempt++) {
-      const imgRes = await uploadAndPlaceInline(item);
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      const useDialogFallback = attempt === 3;
+      const imgRes = await uploadAndPlaceInline(item, placedMediaKeys, useDialogFallback);
       if (imgRes?.ok) {
+        if (imgRes.mediaKey) placedMediaKeys.add(imgRes.mediaKey);
         succeeded = true;
         break;
       }
       lastErr = imgRes?.error || "未知错误";
-      if (attempt < 2) {
-        reportProgress("running", `正在重试正文配图 ${i + 1}/${inlineItems.length}…`, pct);
-        await sleep(1500);
+      if (attempt < 3) {
+        reportProgress(
+          "running",
+          `正在重试正文配图 ${i + 1}/${inlineItems.length}（第 ${attempt + 1} 次）…`,
+          pct
+        );
+        await execMain(tab.id, () => {
+          document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        }).catch(() => {});
+        await sleep(800);
       }
     }
     if (!succeeded) {
@@ -733,8 +959,14 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
     throw new Error(`以下配图占位符未能成功替换为图片：${leftover.join(", ")}`);
   }
 
-  // 6. Wait briefly for X Articles auto-save to flush the final draft state.
+  // 6. Blur editor & wait briefly for X Articles auto-save to flush the final draft state.
   reportProgress("running", "正在等待 X 草稿自动保存…", 95);
+  await execMain(tab.id, () => {
+    const ed =
+      document.querySelector('[data-testid="composer"][contenteditable="true"]') ||
+      document.querySelector('.DraftEditor-editorContainer [contenteditable="true"]');
+    ed?.blur?.();
+  }).catch(() => {});
   await sleep(2200);
   const finalTab = await chrome.tabs.get(tab.id).catch(() => ({ url: editorReady }));
   const draftUrl = finalTab.url || editorReady || X_ARTICLES_URL;
