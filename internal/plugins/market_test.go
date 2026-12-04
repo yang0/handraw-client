@@ -228,3 +228,65 @@ func TestStallProgressReaderAbortsOnIdle(t *testing.T) {
 		t.Fatalf("stall timeout took too long: %v", elapsed)
 	}
 }
+
+func TestProbeMarketPluginSize(t *testing.T) {
+	// 1. Declared size in index.json returns immediately without network.
+	sz, src, ok := ProbeMarketPluginSize(context.Background(), "demo", MarketVersion{
+		Version:   "1.0.0",
+		SizeBytes: 1234567,
+		Source:    MarketSourceSpec{Type: "git", URL: "https://example.invalid/repo.git"},
+	})
+	if !ok || sz != 1234567 || src != "index" {
+		t.Fatalf("expected index size, got sz=%d src=%q ok=%v", sz, src, ok)
+	}
+
+	// 2. GitHub repo API returns size in KiB -> converted to bytes.
+	ghSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/repos/yang0/dsh-handraw-style" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"size": 372749}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer ghSrv.Close()
+	prevBase := githubAPIBase
+	githubAPIBase = ghSrv.URL
+	defer func() { githubAPIBase = prevBase }()
+
+	sz2, src2, ok2 := ProbeMarketPluginSize(context.Background(), "dsh-plugin-pose-studio", MarketVersion{
+		Version: "0.7.9",
+		Source:  MarketSourceSpec{Type: "git", URL: "https://github.com/yang0/dsh-handraw-style.git"},
+	})
+	if !ok2 || sz2 != 372749*1024 || src2 != "github-repo" {
+		t.Fatalf("expected github repo size, got sz=%d src=%q ok=%v", sz2, src2, ok2)
+	}
+
+	// 3. npm registry dist.size / unpackedSize fallback.
+	npmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/pkg-a/1.0.0":
+			_, _ = w.Write([]byte(`{"dist":{"size":3237846,"unpackedSize":3632214}}`))
+		case "/pkg-b/2.0.0":
+			_, _ = w.Write([]byte(`{"dist":{"unpackedSize":999000}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer npmSrv.Close()
+
+	sz3, src3, ok3 := ProbeMarketPluginSize(context.Background(), "pkg-a", MarketVersion{
+		Version: "1.0.0",
+		Source:  MarketSourceSpec{Type: "npm", Registry: npmSrv.URL},
+	})
+	if !ok3 || sz3 != 3237846 || src3 != "npm-tarball" {
+		t.Fatalf("expected npm tarball size, got sz=%d src=%q ok=%v", sz3, src3, ok3)
+	}
+	sz4, src4, ok4 := ProbeMarketPluginSize(context.Background(), "pkg-b", MarketVersion{
+		Version: "2.0.0",
+		Source:  MarketSourceSpec{Type: "npm", Registry: npmSrv.URL},
+	})
+	if !ok4 || sz4 != 999000 || src4 != "npm-unpacked" {
+		t.Fatalf("expected npm unpacked size, got sz=%d src=%q ok=%v", sz4, src4, ok4)
+	}
+}

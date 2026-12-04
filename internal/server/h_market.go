@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/yang0/handraw-client/internal/plugins"
@@ -95,6 +96,9 @@ type marketViewPlugin struct {
 	LatestVersion    string                 `json:"latestVersion"`
 	LatestCommit     string                 `json:"latestCommit,omitempty"`
 	InstallType      string                 `json:"installType"` // git | npm
+	SizeBytes        int64                  `json:"sizeBytes,omitempty"`
+	SizeSource       string                 `json:"sizeSource,omitempty"`
+	HasSubdir        bool                   `json:"hasSubdir,omitempty"`
 	PublishTimestamp int64                  `json:"publishTimestamp"`
 	Installed        bool                   `json:"installed"`
 	InstalledID      string                 `json:"installedId,omitempty"`
@@ -173,6 +177,116 @@ func (s *Server) setMarketCache(key string, data json.RawMessage) {
 	s.cacheMu.Unlock()
 }
 
+type cachedPluginSize struct {
+	Bytes  int64  `json:"bytes"`
+	Source string `json:"source,omitempty"`
+	Found  bool   `json:"found"`
+}
+
+type sizeProbeTarget struct {
+	name    string
+	cacheKey string
+	version plugins.MarketVersion
+}
+
+func pluginSizeCacheKey(name string, v plugins.MarketVersion) string {
+	return fmt.Sprintf("plugin_size:%s|%s|%s|%s",
+		strings.ToLower(strings.TrimSpace(name)),
+		strings.TrimSpace(v.Version),
+		strings.ToLower(strings.TrimSpace(v.Source.Type)),
+		strings.TrimSpace(v.Source.URL),
+	)
+}
+
+func (s *Server) lookupCachedPluginSize(key string) (cachedPluginSize, bool) {
+	s.cacheMu.Lock()
+	c, ok := s.cache[key]
+	s.cacheMu.Unlock()
+	if !ok {
+		return cachedPluginSize{}, false
+	}
+	var cs cachedPluginSize
+	if err := json.Unmarshal(c.data, &cs); err != nil {
+		return cachedPluginSize{}, false
+	}
+	ttl := 6 * time.Hour
+	if !cs.Found {
+		ttl = 15 * time.Minute
+	}
+	if time.Since(c.at) >= ttl {
+		return cachedPluginSize{}, false
+	}
+	return cs, true
+}
+
+func (s *Server) storeCachedPluginSize(key string, cs cachedPluginSize) {
+	if b, err := json.Marshal(cs); err == nil {
+		s.setMarketCache(key, b)
+	}
+}
+
+func (s *Server) queuePluginSizeProbes(targets []sizeProbeTarget) {
+	if len(targets) == 0 {
+		return
+	}
+	var queued []sizeProbeTarget
+	s.sizeProbeMu.Lock()
+	if s.sizeProbing == nil {
+		s.sizeProbing = map[string]bool{}
+	}
+	for _, t := range targets {
+		if s.sizeProbing[t.cacheKey] {
+			continue
+		}
+		s.sizeProbing[t.cacheKey] = true
+		queued = append(queued, t)
+	}
+	s.sizeProbeMu.Unlock()
+	if len(queued) == 0 {
+		return
+	}
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+
+		var (
+			wg      sync.WaitGroup
+			mu      sync.Mutex
+			sem     = make(chan struct{}, 4)
+			updates = map[string]map[string]any{}
+		)
+		for _, item := range queued {
+			wg.Add(1)
+			go func(t sizeProbeTarget) {
+				defer wg.Done()
+				defer func() {
+					s.sizeProbeMu.Lock()
+					delete(s.sizeProbing, t.cacheKey)
+					s.sizeProbeMu.Unlock()
+				}()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+
+				sz, src, ok := plugins.ProbeMarketPluginSize(ctx, t.name, t.version)
+				s.storeCachedPluginSize(t.cacheKey, cachedPluginSize{Bytes: sz, Source: src, Found: ok})
+				if ok && sz > 0 {
+					mu.Lock()
+					updates[t.name] = map[string]any{
+						"sizeBytes":  sz,
+						"sizeSource": src,
+					}
+					mu.Unlock()
+				}
+			}(item)
+		}
+		wg.Wait()
+		if len(updates) > 0 {
+			s.Emit("plugin_market_sizes", map[string]any{"sizes": updates})
+		}
+	}()
+}
+
 func (s *Server) fetchMarketCachedMirror(ctx context.Context, src settings.PluginMarketSource, preferredMirror string, force bool) (plugins.MarketIndex, string, string, error) {
 	cands := pluginMarketCandidateURLs(src, preferredMirror)
 	if len(cands) == 0 {
@@ -230,6 +344,7 @@ func (s *Server) pluginMarketList(w http.ResponseWriter, r *http.Request) (any, 
 	var items []marketViewPlugin
 	var errs []map[string]string
 	var sourceStatuses []pluginMarketSourceStatus
+	var sizeProbes []sizeProbeTarget
 
 	for _, src := range sources {
 		sst := pluginMarketSourceStatus{
@@ -297,6 +412,29 @@ func (s *Server) pluginMarketList(w http.ResponseWriter, r *http.Request) (any, 
 				instCommit = inst.Install.Commit
 			}
 			updateAvail, updateReason := marketPluginHasUpdate(hasInst, inst, latest)
+			sizeBytes := latest.SizeBytes
+			sizeSource := ""
+			if sizeBytes <= 0 && p.SizeBytes > 0 {
+				sizeBytes = p.SizeBytes
+			}
+			if sizeBytes > 0 {
+				sizeSource = "index"
+			} else {
+				ck := pluginSizeCacheKey(p.Name, latest)
+				if cs, hit := s.lookupCachedPluginSize(ck); hit {
+					if cs.Found && cs.Bytes > 0 {
+						sizeBytes = cs.Bytes
+						sizeSource = cs.Source
+					}
+				} else {
+					sizeProbes = append(sizeProbes, sizeProbeTarget{
+						name:     p.Name,
+						cacheKey: ck,
+						version:  latest,
+					})
+				}
+			}
+			hasSubdir := strings.TrimSpace(latest.Source.Directory) != "" || (p.Repository != nil && strings.TrimSpace(p.Repository.Directory) != "")
 			items = append(items, marketViewPlugin{
 				SourceID:         src.ID,
 				SourceName:       src.Name,
@@ -314,6 +452,9 @@ func (s *Server) pluginMarketList(w http.ResponseWriter, r *http.Request) (any, 
 				LatestVersion:    latest.Version,
 				LatestCommit:     plugins.ShortCommit(latest.Source.Commit),
 				InstallType:      latest.Source.Type,
+				SizeBytes:        sizeBytes,
+				SizeSource:       sizeSource,
+				HasSubdir:        hasSubdir,
 				PublishTimestamp: latest.PublishTimestamp,
 				Installed:        hasInst,
 				InstalledID:      inst.ID,
@@ -345,6 +486,7 @@ func (s *Server) pluginMarketList(w http.ResponseWriter, r *http.Request) (any, 
 	if errs == nil {
 		errs = []map[string]string{}
 	}
+	s.queuePluginSizeProbes(sizeProbes)
 	return map[string]any{
 		"defaultMirror": mirror,
 		"sources":       sourceStatuses,

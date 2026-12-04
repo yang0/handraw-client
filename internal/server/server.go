@@ -97,6 +97,8 @@ type Server struct {
 	cache           map[string]cached
 	pluginInstallMu sync.Mutex
 	pluginInstalls  map[string]*pluginInstallTask
+	sizeProbeMu     sync.Mutex
+	sizeProbing     map[string]bool
 	syncResMu       sync.Mutex
 	lastActiveUnix atomic.Int64
 	autoShare      *autoShareManager
@@ -125,6 +127,7 @@ func New(version string) *Server {
 		login:          &loginState{},
 		cache:          map[string]cached{},
 		pluginInstalls: map[string]*pluginInstallTask{},
+		sizeProbing:    map[string]bool{},
 		packImg:        newPackImageFetcher(4),
 		Host:      nopHost{},
 		Log:       slog.Default(),

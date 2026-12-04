@@ -49,6 +49,7 @@ func TestPluginMarketSourcesAndInstall(t *testing.T) {
 					"versions": [{
 						"version": "1.2.0",
 						"publishTimestamp": 1794000000,
+						"sizeBytes": 2097152,
 						"source": {"type": "git", "url": "` + mockMarket.URL + `/demo.zip", "commit": "abc1234"}
 					}]
 				}]
@@ -88,7 +89,7 @@ func TestPluginMarketSourcesAndInstall(t *testing.T) {
 
 	// List market plugins.
 	rrList := doReq(t, h, srv.Token, "GET", "/api/plugins/market", nil)
-	if rrList.Code != 200 || !strings.Contains(rrList.Body.String(), "dsh-market-demo") || !strings.Contains(rrList.Body.String(), `"installed":false`) {
+	if rrList.Code != 200 || !strings.Contains(rrList.Body.String(), "dsh-market-demo") || !strings.Contains(rrList.Body.String(), `"installed":false`) || !strings.Contains(rrList.Body.String(), `"sizeBytes":2097152`) {
 		t.Fatalf("list market failed: %d %s", rrList.Code, rrList.Body.String())
 	}
 

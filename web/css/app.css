@@ -2848,6 +2848,11 @@ dialog::backdrop {
   color: var(--accent);
   font-weight: 600;
 }
+.pm-chip.size-lg {
+  background: rgba(180, 83, 9, 0.09);
+  color: #9a4b0b;
+  font-weight: 600;
+}
 .pm-chip.warn {
   background: transparent;
   box-shadow: inset 0 0 0 1px var(--line);

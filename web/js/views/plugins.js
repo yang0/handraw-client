@@ -35,6 +35,19 @@ function formatElapsedShort(startedAt) {
   return `${m}m${String(s).padStart(2, "0")}s`;
 }
 
+function formatApproxSize(bytes) {
+  const n = Number(bytes || 0);
+  if (!Number.isFinite(n) || n <= 0) return "";
+  const kb = 1024;
+  const mb = 1024 * kb;
+  const gb = 1024 * mb;
+  if (n >= gb) return `~${(n / gb).toFixed(2)} GB`;
+  if (n >= 100 * mb) return `~${Math.round(n / mb)} MB`;
+  if (n >= mb) return `~${(n / mb).toFixed(1)} MB`;
+  if (n >= kb) return `~${Math.max(1, Math.round(n / kb))} KB`;
+  return `~${Math.round(n)} B`;
+}
+
 function formatCheckTime(ms) {
   if (!ms) return "";
   try {
@@ -588,6 +601,12 @@ function renderMarketTab(stage, root, ctx, buildDshDiscover, subToggle) {
         el("span", { class: "pm-fact-v" }, p.installType === "npm" ? "npm 包" : "Git 仓库")
       ),
       el("div", { class: "pm-fact" },
+        el("span", { class: "pm-fact-k" }, "预计体积"),
+        el("span", { class: "pm-fact-v mono" }, p.sizeBytes > 0
+          ? `${formatApproxSize(p.sizeBytes)}${p.hasSubdir ? "（子目录按需拉取）" : ""}`
+          : "计算中 / 未知")
+      ),
+      el("div", { class: "pm-fact" },
         el("span", { class: "pm-fact-k" }, "来源市场"),
         el("span", { class: "pm-fact-v" }, p.sourceName || p.sourceId)
       )
@@ -875,6 +894,19 @@ function renderMarketTab(stage, root, ctx, buildDshDiscover, subToggle) {
       if (p.installType) {
         metaChips.push(el("span", { class: "pm-chip soft" }, p.installType));
       }
+      if (p.sizeBytes > 0) {
+        const szText = formatApproxSize(p.sizeBytes);
+        const isLarge = p.sizeBytes >= 50 * 1024 * 1024;
+        const szTitle = p.hasSubdir
+          ? `仓库总计 ${szText}（子目录稀疏拉取，实际下载更小）`
+          : (isLarge
+            ? `仓库体积 ${szText}，内置素材较多，安装可能需要几分钟`
+            : (p.installType === "npm" ? `npm 安装包约 ${szText}` : `仓库体积约 ${szText}`));
+        metaChips.push(el("span", {
+          class: "pm-chip mono " + (isLarge ? "size-lg" : "soft"),
+          title: szTitle,
+        }, szText));
+      }
       const pb = pricingBadge(p.pricing);
       if (pb) metaChips.push(pb);
       (p.categories || []).slice(0, 1).forEach((ck) => {
@@ -938,6 +970,22 @@ function renderMarketTab(stage, root, ctx, buildDshDiscover, subToggle) {
     if (!stage.isConnected) {
       if (typeof unsubInstall === "function") { unsubInstall(); unsubInstall = null; }
       if (elapsedTimer) { clearInterval(elapsedTimer); elapsedTimer = null; }
+      return;
+    }
+    if (msg?.type === "plugin_market_sizes") {
+      const sizes = msg.data?.sizes || {};
+      let changed = false;
+      if (marketData && Array.isArray(marketData.plugins)) {
+        for (const item of marketData.plugins) {
+          const patch = sizes[item.name];
+          if (patch && Number(patch.sizeBytes) > 0 && item.sizeBytes !== patch.sizeBytes) {
+            item.sizeBytes = Number(patch.sizeBytes);
+            if (patch.sizeSource) item.sizeSource = patch.sizeSource;
+            changed = true;
+          }
+        }
+      }
+      if (changed) paint();
       return;
     }
     if (msg?.type !== "plugin_install") return;

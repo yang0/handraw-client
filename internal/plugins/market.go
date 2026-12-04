@@ -332,6 +332,7 @@ type MarketSourceSpec struct {
 type MarketVersion struct {
 	Version          string            `json:"version"`
 	PublishTimestamp int64             `json:"publishTimestamp"`
+	SizeBytes        int64             `json:"sizeBytes,omitempty"`
 	Source           MarketSourceSpec  `json:"source"`
 	Engines          map[string]string `json:"engines,omitempty"`
 }
@@ -353,6 +354,7 @@ type MarketPlugin struct {
 	Icon        string               `json:"icon,omitempty"`
 	Author      string               `json:"author,omitempty"`
 	Homepage    string               `json:"homepage,omitempty"`
+	SizeBytes   int64                `json:"sizeBytes,omitempty"`
 	Repository  *MarketRepository    `json:"repository,omitempty"`
 	Pricing     *MarketPricing       `json:"pricing,omitempty"`
 	Delivery    *MarketDelivery      `json:"delivery,omitempty"`
@@ -818,6 +820,71 @@ func resolveNPMTarballURL(ctx context.Context, pkgName, version, registry string
 		lastErr = errors.New("无法解析 npm 插件下载地址")
 	}
 	return "", fmt.Errorf("查询 npm 包 %s@%s 失败：%w", pkgName, version, lastErr)
+}
+
+var githubAPIBase = "https://api.github.com"
+
+// ProbeMarketPluginSize estimates the repository or package size in bytes for a market plugin (#294).
+// It returns declared index size immediately when present, otherwise queries npm registry metadata
+// (dist.size / dist.unpackedSize) or GitHub repo metadata (size in KiB * 1024).
+func ProbeMarketPluginSize(ctx context.Context, pkgName string, ver MarketVersion) (int64, string, bool) {
+	if ver.SizeBytes > 0 {
+		return ver.SizeBytes, "index", true
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+
+	srcType := strings.ToLower(strings.TrimSpace(ver.Source.Type))
+	if srcType == "npm" {
+		registries := []string{}
+		if reg := strings.TrimRight(strings.TrimSpace(ver.Source.Registry), "/"); reg != "" {
+			registries = append(registries, reg)
+		} else {
+			registries = append(registries, "https://registry.npmmirror.com", "https://registry.npmjs.org")
+		}
+		escapedName := url.PathEscape(pkgName)
+		escapedVer := url.PathEscape(ver.Version)
+		for _, reg := range registries {
+			metaURL := fmt.Sprintf("%s/%s/%s", reg, escapedName, escapedVer)
+			b, err := downloadBytes(probeCtx, metaURL, 2<<20)
+			if err != nil {
+				continue
+			}
+			var meta struct {
+				Dist struct {
+					Size         int64 `json:"size"`
+					UnpackedSize int64 `json:"unpackedSize"`
+				} `json:"dist"`
+			}
+			if err := json.Unmarshal(b, &meta); err != nil {
+				continue
+			}
+			if meta.Dist.Size > 0 {
+				return meta.Dist.Size, "npm-tarball", true
+			}
+			if meta.Dist.UnpackedSize > 0 {
+				return meta.Dist.UnpackedSize, "npm-unpacked", true
+			}
+		}
+		return 0, "", false
+	}
+
+	rawURL := strings.TrimSpace(ver.Source.URL)
+	if m := ghGitRe.FindStringSubmatch(rawURL); m != nil {
+		apiURL := fmt.Sprintf("%s/repos/%s/%s", strings.TrimRight(githubAPIBase, "/"), url.PathEscape(m[1]), url.PathEscape(m[2]))
+		b, err := downloadBytes(probeCtx, apiURL, 256<<10)
+		if err != nil {
+			return 0, "", false
+		}
+		var repo struct {
+			Size int64 `json:"size"` // GitHub reports size in KiB
+		}
+		if err := json.Unmarshal(b, &repo); err != nil || repo.Size <= 0 {
+			return 0, "", false
+		}
+		return repo.Size * 1024, "github-repo", true
+	}
+	return 0, "", false
 }
 
 func downloadBytes(ctx context.Context, rawURL string, limit int64) ([]byte, error) {
