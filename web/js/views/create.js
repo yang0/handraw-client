@@ -1468,6 +1468,28 @@ export async function renderCreate(root, ctx, params = {}) {
     const styleLabel = !isDirectTurn && common.style1
       ? `${common.style1} ${common.style1Name || (styleObj ? resourceName(styleObj) : "")}`.trim()
       : "";
+    const styleBadge = (() => {
+      if (!styleLabel) return null;
+      const fullLabel = styleLabel + (common.style2 ? ` + ${common.style2}` : "");
+      if (!state.style) {
+        return el("button", {
+          type: "button",
+          class: "badge",
+          style: { cursor: "pointer", border: "1px dashed var(--line)" },
+          title: "当前为 AI 按内容自动推荐的画风；点击可锁定到左侧沿用",
+          onClick: () => {
+            state.style = common.style1;
+            state.style2 = common.style2 || "";
+            state.fusion = Boolean(state.style2);
+            syncLeftControls();
+            renderAll();
+            session.persist();
+            toast(`已锁定画风「${fullLabel}」到左侧`);
+          },
+        }, `✨ 推荐：${fullLabel} · 锁定`);
+      }
+      return el("span", { class: "badge" }, fullLabel);
+    })();
     const meta = isDirectTurn
       ? el("div", { class: "sc-meta-chips" },
           el("span", { class: "badge badge-accent" }, isMulti ? `⚡ 提示词直出 · ${doneItems.length}/${total} 张` : "⚡ 提示词直出"),
@@ -1476,7 +1498,7 @@ export async function renderCreate(root, ctx, params = {}) {
         )
       : el("div", { class: "sc-meta-chips" },
           el("span", { class: "badge badge-accent" }, isMulti ? `多图 · ${doneItems.length}/${total} 张` : "单图方案"),
-          styleLabel ? el("span", { class: "badge" }, styleLabel + (common.style2 ? ` + ${common.style2}` : "")) : null,
+          styleBadge,
           el("span", { class: "badge" }, MODE_LABELS[common.mode || state.mode] || "图文"),
           el("span", { class: "badge" }, common.ratio || state.ratio || "3:4"),
           common.colors?.length ? el("span", { class: "badge" }, (common.colorNames?.length ? common.colorNames : common.colors).join(" + ")) : null,
@@ -2136,11 +2158,9 @@ export async function renderCreate(root, ctx, params = {}) {
 
   function applyCommonBackToLeft(common, styleLocked) {
     if (!common) return;
-    if (!styleLocked && common.style1) {
-      state.style = common.style1;
-      state.style2 = common.style2 || "";
-      state.fusion = Boolean(state.style2);
-    }
+    // Keep left-panel style empty when the user didn't pick one (#295) so subsequent
+    // turns with new topics continue getting fresh content-matched recommendations
+    // instead of locking onto the first turn's pick.
     if (common.mode) state.mode = common.mode;
     if (common.ratio) state.ratio = common.ratio;
     if (isColorEnabled() && !state.color && common.colors?.length) state.color = common.colors[0];
@@ -2390,7 +2410,7 @@ export async function renderCreate(root, ctx, params = {}) {
     } else {
       const freeFallbackStyle = (styles || []).find((s) => s && !s.promptHidden && !s.siteModelOnly && s.source !== "community" && s.source !== "exclusive")?.number || "FA-002";
       const effectiveStyle = state.style || common.style1 || freeFallbackStyle;
-      const effectiveStyle2 = state.fusion ? (state.style2 || "") : "";
+      const effectiveStyle2 = state.style ? (state.fusion ? (state.style2 || "") : "") : (common.style2 || "");
       const effectiveMode = state.mode || common.mode || "graphic-text";
       const effectiveColor = isColorEnabled() ? (state.color || (common.colors?.[0] || "")) : "";
       const effectiveTone = state.tone || "";

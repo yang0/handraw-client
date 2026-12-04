@@ -3,8 +3,10 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"hash/fnv"
 	"net/http"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -383,40 +385,78 @@ func normalizeChatRatio(r, fallback string) string {
 }
 
 func buildChatPlanMessages(p *resources.Pack, snap communityCatalogSnapshot, body chatPlanRequest) []providers.ChatMessage {
-	overridden := map[string]bool{}
-	snapByCode := map[string]resources.Style{}
-	for _, st := range snap.Styles {
-		k := strings.ToUpper(strings.TrimSpace(st.Number))
-		if k != "" {
-			overridden[k] = true
-			snapByCode[k] = st
+	allStyles := mergedCanvasStyles(p, snap)
+	byCode := make(map[string]resources.Style, len(allStyles))
+	for _, st := range allStyles {
+		if k := strings.ToUpper(strings.TrimSpace(st.Number)); k != "" {
+			byCode[k] = st
 		}
 	}
+	formatStyleEntry := func(st resources.Style) string {
+		name := firstStr(st.NameZh, st.GenerationName, st.Number)
+		if st.PromptHidden || st.SiteModelOnly {
+			return fmt.Sprintf("%s(%s)", st.Number, name)
+		}
+		trait := firstNRunes(strings.TrimSpace(firstStr(st.Traits, st.Description)), 20)
+		if trait != "" {
+			return fmt.Sprintf("%s(%s)-%s", st.Number, name, trait)
+		}
+		return fmt.Sprintf("%s(%s)", st.Number, name)
+	}
+
 	var styleCatalog []string
 	added := map[string]bool{}
+	addStyle := func(st resources.Style) {
+		k := strings.ToUpper(strings.TrimSpace(st.Number))
+		if k == "" || added[k] {
+			return
+		}
+		added[k] = true
+		styleCatalog = append(styleCatalog, formatStyleEntry(st))
+	}
+
 	// Always include user-selected exclusive/community styles with their live name
 	// so the planner recognizes them without leaking stale static names (#212).
 	for _, selCode := range []string{body.Selected.Style1, body.Selected.Style2} {
-		k := strings.ToUpper(strings.TrimSpace(selCode))
-		if k == "" || added[k] {
-			continue
-		}
-		if st, ok := snapByCode[k]; ok {
-			added[k] = true
-			styleCatalog = append(styleCatalog, fmt.Sprintf("%s(%s)", st.Number, firstStr(st.NameZh, st.GenerationName)))
+		if st, ok := byCode[strings.ToUpper(strings.TrimSpace(selCode))]; ok {
+			addStyle(st)
 		}
 	}
-	for _, st := range p.Styles {
-		if len(styleCatalog) >= 40 {
+
+	// Curate a cross-group candidate pool sorted by content affinity first (#295),
+	// avoiding the positional bias of feeding only the first 40 FA-* styles (where FA-002 sits #1).
+	usablePool := filterUsableChatStyles(allStyles, body.Message)
+	for _, rc := range recommendCanvasStylesLocally(body.Message, usablePool, 16) {
+		if st, ok := byCode[strings.ToUpper(strings.TrimSpace(rc.ID))]; ok {
+			addStyle(st)
+		}
+	}
+	// Round-robin fill across all style groups (FA, FB, FC, FD, FE, ...) up to 48 entries.
+	byGroup := map[string][]resources.Style{}
+	var groupKeys []string
+	for _, st := range usablePool {
+		grp := canvasStyleGroupCode(st)
+		if _, exists := byGroup[grp]; !exists {
+			groupKeys = append(groupKeys, grp)
+		}
+		byGroup[grp] = append(byGroup[grp], st)
+	}
+	sort.Strings(groupKeys)
+	for round := 0; len(styleCatalog) < 48; round++ {
+		progressed := false
+		for _, grp := range groupKeys {
+			if len(styleCatalog) >= 48 {
+				break
+			}
+			list := byGroup[grp]
+			if round < len(list) {
+				addStyle(list[round])
+				progressed = true
+			}
+		}
+		if !progressed {
 			break
 		}
-		k := strings.ToUpper(strings.TrimSpace(st.Number))
-		if overridden[k] || added[k] {
-			continue
-		}
-		added[k] = true
-		name := firstStr(st.NameZh, st.GenerationName)
-		styleCatalog = append(styleCatalog, fmt.Sprintf("%s(%s)", st.Number, name))
 	}
 	var layoutCatalog []string
 	for i, l := range p.Layouts {
@@ -460,7 +500,7 @@ func buildChatPlanMessages(p *resources.Pack, snap communityCatalogSnapshot, bod
    - 只要用户表达了想输出多张图，或粘贴了一篇包含多个要点/段落/案例的笔记、文章、文案并要求分段出图、做配图、拆成多张图或做系列套图，必须设 intent="multi"、kind="multi"。
    - 输出几张（2~12 张）、每张的主题与内容如何拆分，完全由你根据原文逻辑与信息密度自主合理决定（例如封面/痛点引入 + 各核心要点 + 案例或互动收尾；每张的 items[i].subject 应忠实保留该段原文的核心观点、具体数字与金句，严禁把多段长笔记硬压成 1 张图，也严禁编造原文不存在的事实）。
    - 若只是单幅主题或单幅场景描述且无需拆图，设 kind="single"，items 只包含 1 项。
-4. 写主题（items[].subject）时绝对不要把画风考虑进去！无论用户锁定或推荐了什么画风（哪怕画风名称带有题材联想，如山海奇兽、赛博朋克、古风等），主题内容都必须 100%% 忠于用户输入，绝不允许为了迎合画风而改写、替换或偏移主题的题材、角色、时代背景或措辞；也不要在 items[].subject 里写入任何画风名称、风格特征或参数标签。若用户在 selected 中已经指定了 style1/style2/mode/ratio/colors/layout，必须尊重用户已选项；未指定时再从可选目录推荐最匹配的编号。无明确结构化版式需求时 items[].layout 优先留空 ""。
+4. 写主题（items[].subject）时绝对不要把画风考虑进去！无论用户锁定或推荐了什么画风（哪怕画风名称带有题材联想，如山海奇兽、赛博朋克、古风等），主题内容都必须 100%% 忠于用户输入，绝不允许为了迎合画风而改写、替换或偏移主题的题材、角色、时代背景或措辞；也不要在 items[].subject 里写入任何画风名称、风格特征或参数标签。若用户在 selected 中已经指定了 style1/style2/mode/ratio/colors/layout，必须尊重用户已选项；未指定时必须结合主题题材、受众与氛围从下方跨分组画风目录中挑选最契合的编号，严禁偷懒固定选列表第 1 个或 FA-002。无明确结构化版式需求时 items[].layout 优先留空 ""。
 5. 影调（tones）、情绪（moods）、留白（whitespace）、目标受众（audience）、业务场景（businessScene）属于左侧「更多设置」的用户自选项，Skill 严禁代填；若用户已填写则作为参考，未填写时不要输出或编造这些字段。%s%s
 6. 只返回严格 JSON，不要包含 Markdown 代码块或多余解释，结构如下：
 {
@@ -644,6 +684,10 @@ func finalizeChatPlanWithOverrides(resp *chatPlanResponse, p *resources.Pack, sn
 	resp.StyleLocked = sel.Style1 != ""
 
 	// Resolve style1 (locked by user if provided). Online exclusive overrides win over bundled pack (#211).
+	hintText := strings.TrimSpace(origMsg)
+	if hintText == "" && len(resp.Items) > 0 {
+		hintText = strings.TrimSpace(resp.Items[0].Subject)
+	}
 	style1 := sel.Style1
 	if style1 == "" {
 		style1 = resp.Common.Style1
@@ -651,7 +695,7 @@ func finalizeChatPlanWithOverrides(resp *chatPlanResponse, p *resources.Pack, sn
 	if st, ok := resolveStyleFromSnapshot(p, snap, style1); ok {
 		// If the user did NOT lock a style, never auto-assign a locked paid exclusive/community style.
 		if sel.Style1 == "" && (st.PromptHidden || st.SiteModelOnly || st.Source == "exclusive" || st.Source == "community") && !st.Unlocked && !st.IsMine {
-			defStyle := defaultFreePackStyle(p, snap)
+			defStyle := pickContentMatchedChatStyle(p, snap, hintText)
 			resp.Common.Style1 = defStyle.Number
 			resp.Common.Style1Name = firstStr(defStyle.NameZh, defStyle.GenerationName, defStyle.Number)
 		} else {
@@ -664,7 +708,7 @@ func finalizeChatPlanWithOverrides(resp *chatPlanResponse, p *resources.Pack, sn
 		resp.Common.Style1 = code
 		resp.Common.Style1Name = firstStr(resp.Common.Style1Name, code)
 	} else {
-		defStyle := defaultFreePackStyle(p, snap)
+		defStyle := pickContentMatchedChatStyle(p, snap, hintText)
 		resp.Common.Style1 = defStyle.Number
 		resp.Common.Style1Name = firstStr(defStyle.NameZh, defStyle.GenerationName, defStyle.Number)
 	}
@@ -832,6 +876,166 @@ func defaultPackStyle(p *resources.Pack) resources.Style {
 		return p.Styles[0]
 	}
 	return resources.Style{Number: "FA-002", NameZh: "手绘插画"}
+}
+
+func filterUsableChatStyles(allStyles []resources.Style, promptText string) []resources.Style {
+	mentioned := extractExplicitStyleMentions(promptText, allStyles)
+	allowBiased := articleMentionsFashionOrWomen(promptText)
+	var filtered []resources.Style
+	var unlockedAll []resources.Style
+	for _, st := range allStyles {
+		code := strings.ToUpper(strings.TrimSpace(st.Number))
+		if code == "" {
+			continue
+		}
+		if isCanvasStyleLocked(st) && !mentioned[code] {
+			continue
+		}
+		unlockedAll = append(unlockedAll, st)
+		if !allowBiased && !mentioned[code] && prompt.StyleHasSubjectBias(st.GenerationName, st.Traits) {
+			continue
+		}
+		filtered = append(filtered, st)
+	}
+	if len(filtered) > 0 {
+		return filtered
+	}
+	return unlockedAll
+}
+
+func hasCanvasStyleRuleMatch(promptText string) bool {
+	low := strings.ToLower(strings.TrimSpace(promptText))
+	if low == "" {
+		return false
+	}
+	for _, rule := range canvasStyleAffinityRules {
+		for _, kw := range rule.promptKeys {
+			if strings.Contains(low, kw) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func countStyleBigramOverlap(promptText string, st resources.Style) int {
+	runes := []rune(strings.ToLower(strings.TrimSpace(promptText)))
+	if len(runes) < 2 {
+		return 0
+	}
+	hay := strings.ToLower(strings.Join([]string{
+		st.NameZh, st.GenerationName, st.Traits, st.Description, st.GroupZh, strings.Join(st.Tags, " "),
+	}, " "))
+	overlap := 0
+	seen := map[string]bool{}
+	for i := 0; i+1 < len(runes); i++ {
+		if runes[i] < 0x4e00 || runes[i+1] < 0x4e00 {
+			continue
+		}
+		gram := string(runes[i : i+2])
+		if seen[gram] {
+			continue
+		}
+		seen[gram] = true
+		if strings.Contains(hay, gram) {
+			overlap++
+		}
+	}
+	return overlap
+}
+
+// pickContentMatchedChatStyle selects a usable (free/unlocked/mine) style that fits promptText
+// instead of blindly defaulting to FA-002 (#295).
+func pickContentMatchedChatStyle(p *resources.Pack, snap communityCatalogSnapshot, promptText string) resources.Style {
+	allStyles := mergedCanvasStyles(p, snap)
+	if len(allStyles) == 0 {
+		return defaultFreePackStyle(p, snap)
+	}
+	pool := filterUsableChatStyles(allStyles, promptText)
+	if len(pool) == 0 {
+		return defaultFreePackStyle(p, snap)
+	}
+	if len(pool) == 1 {
+		return pool[0]
+	}
+	byCode := make(map[string]resources.Style, len(pool))
+	for _, st := range pool {
+		byCode[strings.ToUpper(strings.TrimSpace(st.Number))] = st
+	}
+
+	mentioned := extractExplicitStyleMentions(promptText, pool)
+	recs := recommendCanvasStylesLocally(promptText, pool, 8)
+	if len(recs) == 0 {
+		return defaultFreePackStyle(p, snap)
+	}
+
+	// 1. Explicit style mention always wins.
+	if len(mentioned) > 0 {
+		if st, ok := byCode[strings.ToUpper(strings.TrimSpace(recs[0].ID))]; ok {
+			return st
+		}
+	}
+
+	// 2. Score direct Chinese bigram overlap against style names/traits across the pool
+	// so domain-specific styles (e.g. 科技蓝图架构 / 工笔水墨 / 治愈水彩) beat generic FA-* tie-breakers.
+	bestOverlap := 0
+	var overlapTop []resources.Style
+	for _, st := range pool {
+		ov := countStyleBigramOverlap(promptText, st)
+		if ov <= 0 {
+			continue
+		}
+		if ov > bestOverlap {
+			bestOverlap = ov
+			overlapTop = []resources.Style{st}
+		} else if ov == bestOverlap {
+			overlapTop = append(overlapTop, st)
+		}
+	}
+	if bestOverlap > 0 && len(overlapTop) > 0 {
+		if len(overlapTop) == 1 {
+			return overlapTop[0]
+		}
+		// Break exact overlap ties using affinity recommendation rank first, then stable hash.
+		recRank := map[string]int{}
+		for i, rc := range recs {
+			recRank[strings.ToUpper(strings.TrimSpace(rc.ID))] = i
+		}
+		bestRank := 999
+		var ranked []resources.Style
+		for _, st := range overlapTop {
+			r, ok := recRank[strings.ToUpper(strings.TrimSpace(st.Number))]
+			if !ok {
+				r = 500
+			}
+			if r < bestRank {
+				bestRank = r
+				ranked = []resources.Style{st}
+			} else if r == bestRank {
+				ranked = append(ranked, st)
+			}
+		}
+		h := fnv.New32a()
+		_, _ = h.Write([]byte(strings.TrimSpace(promptText)))
+		return ranked[int(h.Sum32())%len(ranked)]
+	}
+
+	// 3. Affinity rule match without direct bigram overlap -> pick top semantic rule winner.
+	if hasCanvasStyleRuleMatch(promptText) || len(recs) == 1 {
+		if st, ok := byCode[strings.ToUpper(strings.TrimSpace(recs[0].ID))]; ok {
+			return st
+		}
+	}
+
+	// 4. Generic prompt with no keyword hits -> deterministically diversify across top versatile styles
+	// rather than collapsing to alphabetical #1 (FA-002).
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(strings.TrimSpace(promptText)))
+	chosen := recs[int(h.Sum32())%len(recs)]
+	if st, ok := byCode[strings.ToUpper(strings.TrimSpace(chosen.ID))]; ok {
+		return st
+	}
+	return defaultFreePackStyle(p, snap)
 }
 
 var (

@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/yang0/handraw-client/internal/resources"
 	"github.com/yang0/handraw-client/internal/secrets"
 )
 
@@ -643,5 +644,61 @@ func TestStudioChatPlanSkipColor(t *testing.T) {
 	}
 	if fwdColors, ok := lastSiteSelected["colors"].([]any); !ok || len(fwdColors) != 0 {
 		t.Fatalf("expected site payload colors to be empty when skipped, got %#v", lastSiteSelected["colors"])
+	}
+}
+
+func TestChatPlanContentMatchedFallbackAndCrossGroupCatalog(t *testing.T) {
+	pack := &resources.Pack{
+		Styles: []resources.Style{
+			{Number: "FA-002", Group: "FA", NameZh: "极简手绘涂鸦", Traits: "松散黑线、极简留白"},
+			{Number: "FB-011", Group: "FB", NameZh: "新国风工笔水墨", Traits: "宣纸水墨晕染、青绿山水、古典东方意境"},
+			{Number: "FC-018", Group: "FC", NameZh: "科技蓝图信息架构", Traits: "清晰几何线条、蓝图网格、科技架构示意图"},
+			{Number: "FD-009", Group: "FD", NameZh: "日系治愈水彩绘本", Traits: "暖色水彩、温柔治愈美食与猫"},
+			{Number: "FE-005", Group: "FE", NameZh: "复古赛博霓虹海报", Traits: "高对比霓虹、赛博朋克街头夜景"},
+		},
+	}
+
+	// 1. Different topics should resolve to different content-matched styles instead of always FA-002 (#295).
+	inkResp := buildLocalChatPlan(pack, "古风水墨江南烟雨茶馆", chatPlanSelected{})
+	techResp := buildLocalChatPlan(pack, "AI Agent 系统架构与知识图谱科普信息图", chatPlanSelected{})
+	foodResp := buildLocalChatPlan(pack, "周末治愈系手冲咖啡与甜点绘本", chatPlanSelected{})
+
+	if inkResp.Common.Style1 != "FB-011" {
+		t.Fatalf("expected ink prompt to pick FB-011, got %q (%s)", inkResp.Common.Style1, inkResp.Common.Style1Name)
+	}
+	if techResp.Common.Style1 != "FC-018" {
+		t.Fatalf("expected tech diagram prompt to pick FC-018, got %q (%s)", techResp.Common.Style1, techResp.Common.Style1Name)
+	}
+	if foodResp.Common.Style1 != "FD-009" {
+		t.Fatalf("expected cozy cafe prompt to pick FD-009, got %q (%s)", foodResp.Common.Style1, foodResp.Common.Style1Name)
+	}
+
+	// 2. buildChatPlanMessages must expose cross-group styles with traits (not just FA-*).
+	msgs := buildChatPlanMessages(pack, communityCatalogSnapshot{}, chatPlanRequest{
+		Message: "AI Agent 系统架构图",
+	})
+	if len(msgs) == 0 {
+		t.Fatal("expected non-empty chat plan messages")
+	}
+	sys, _ := msgs[0].Content.(string)
+	for _, want := range []string{"FB-011", "FC-018", "FD-009", "FE-005", "严禁偷懒固定选列表第 1 个或 FA-002"} {
+		if !strings.Contains(sys, want) {
+			t.Fatalf("expected system prompt to include %q, got:\n%s", want, sys)
+		}
+	}
+
+	// 3. Locked exclusive style returned when user didn't lock style1 should fall back to content-matched free style.
+	snap := communityCatalogSnapshot{
+		Styles: []resources.Style{
+			{Number: "EX-999", Group: "EX", NameZh: "付费专属风格", Source: "exclusive", PromptHidden: true, Unlocked: false},
+		},
+	}
+	resp := &chatPlanResponse{
+		Common: chatPlanCommon{Style1: "EX-999"},
+		Items:  []chatPlanItem{{Index: 1, Subject: "古风水墨山河长卷"}},
+	}
+	finalizeChatPlanWithOverrides(resp, pack, snap, chatPlanSelected{}, "古风水墨山河长卷")
+	if resp.Common.Style1 != "FB-011" {
+		t.Fatalf("expected locked EX-999 to be replaced by content-matched FB-011, got %q", resp.Common.Style1)
 	}
 }
