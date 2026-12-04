@@ -266,6 +266,36 @@ func parseTypesetMarkdownOutput(raw string) (markdownOut, summary string) {
 	return strings.ReplaceAll(trimmed, "\r\n", "\n"), "已完成公众号段落与层级结构优化"
 }
 
+func parseTypesetExtractSkillOutput(raw, fallbackName string) (name, desc, skillContent string) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return fallbackName, "", ""
+	}
+	candidate := stripJSONCandidate(trimmed)
+	var parsed struct {
+		Name         string `json:"name"`
+		Description  string `json:"description"`
+		Desc         string `json:"desc"`
+		SkillContent string `json:"skillContent"`
+		Content      string `json:"content"`
+	}
+	if json.Unmarshal([]byte(candidate), &parsed) == nil {
+		sc := firstStr(strings.TrimSpace(parsed.SkillContent), strings.TrimSpace(parsed.Content))
+		if sc != "" {
+			n := firstStr(strings.TrimSpace(parsed.Name), fallbackName, "自定义 AI 排版风格")
+			if r := []rune(n); len(r) > 20 {
+				n = string(r[:20])
+			}
+			d := firstStr(strings.TrimSpace(parsed.Description), strings.TrimSpace(parsed.Desc), "从满意的 AI 公众号排版提炼的可复用规范")
+			if r := []rune(d); len(r) > 48 {
+				d = string(r[:48])
+			}
+			return n, d, strings.ReplaceAll(sc, "\r\n", "\n")
+		}
+	}
+	return firstStr(fallbackName, "自定义 AI 排版风格"), "从满意的 AI 公众号排版提炼的可复用规范", strings.ReplaceAll(trimmed, "\r\n", "\n")
+}
+
 func (s *Server) articleTypeset(w http.ResponseWriter, r *http.Request) (any, error) {
 	var req articleTypesetRequest
 	if err := decode(r, &req); err != nil {
@@ -279,7 +309,7 @@ func (s *Server) articleTypeset(w http.ResponseWriter, r *http.Request) (any, er
 
 	mode := strings.ToLower(strings.TrimSpace(req.Mode))
 	switch mode {
-	case "design", "html", "markdown":
+	case "design", "html", "markdown", "extract_skill":
 	default:
 		mode = "design"
 	}
@@ -520,6 +550,67 @@ func (s *Server) articleTypeset(w http.ResponseWriter, r *http.Request) (any, er
 			"markdown":   mdOut,
 			"summary":    summary,
 			"usedSkills": usedSkills,
+		}, chatRes), nil
+
+	case "extract_skill":
+		sysPrompt := strings.TrimSpace(`你是资深公众号视觉系统架构师。用户对 AI 刚刚排版出来的一篇微信公众号 HTML 效果非常满意，希望把这套排版风格提炼成一份**通用的、可复用的排版 Skill（SKILL.md）**，以后任何新文章挂载这个 Skill 都能稳定复刻出同样的视觉与版式风格。
+
+硬性要求：
+1. 必须抽离原文章的具体文字和故事内容，只提炼**版式结构、视觉规范与组件写法**！
+2. 明确总结：整体气质、各级标题（H2/H3）的装饰结构与内联 CSS、正文段距与强调方式、金句/引用卡片样式、要点列表/步骤卡片样式、分割线/表格/图注风格。
+3. 附带 2～4 个精简的核心 HTML 组件参考片段（如 H2 标题组件、引用/金句卡片组件、分割线/要点卡片），且所有颜色与字号必须使用动态主题占位符：{{ACCENT}}、{{BG}}、{{TEXT}}、{{MUTED}}、{{QUOTE_BG}}、{{TABLE_HEAD_BG}}、{{BORDER}}、{{FONT_SIZE}}、{{LINE_HEIGHT}}、{{IMG_RADIUS}}、{{IMG_SHADOW}}，这样未来换肤和调色依然生效！
+4. 严格只输出一个 JSON 对象，字段如下：
+{
+  "name": "简短易记的中文风格名（4-10字）",
+  "description": "一句话视觉亮点简介（12-28字）",
+  "skillContent": "# 风格名\n\n完整可复用的 Markdown 格式排版 Skill 规范..."
+}`)
+		sampleHTML := content
+		if r := []rune(sampleHTML); len(r) > 10000 {
+			sampleHTML = string(r[:10000]) + "\n<!-- 后续正文略，请仅基于以上版式结构提炼通用排版规范 -->"
+		}
+		var userMsg strings.Builder
+		if title != "" {
+			userMsg.WriteString("【参考版式名称】\n")
+			userMsg.WriteString(title)
+			userMsg.WriteString("\n\n")
+		}
+		if cleanedInstruction != "" {
+			userMsg.WriteString("【用户原本的排版提示词】\n")
+			userMsg.WriteString(cleanedInstruction)
+			userMsg.WriteString("\n\n")
+		}
+		if len(req.CurrentTheme) > 0 {
+			if rawCur, err := json.Marshal(req.CurrentTheme); err == nil {
+				userMsg.WriteString("【当时搭配的主题皮肤】\n")
+				userMsg.WriteString(string(rawCur))
+				userMsg.WriteString("\n\n")
+			}
+		}
+		userMsg.WriteString("【用户满意的公众号排版 HTML 样本】\n")
+		userMsg.WriteString(sampleHTML)
+
+		chatRes, err := s.executeHostChatWithJSONFallback(r.Context(), hostChatRequest{
+			ModelRef:   strings.TrimSpace(req.TextModelRef),
+			Scene:      "articleEdit",
+			Capability: "text",
+			System:     sysPrompt,
+			Messages:   []providers.ChatMessage{{Role: "user", Content: userMsg.String()}},
+			JSONMode:   true,
+		})
+		if err != nil {
+			return nil, err
+		}
+		skName, skDesc, skContent := parseTypesetExtractSkillOutput(asString(chatRes["text"]), title)
+		if strings.TrimSpace(skContent) == "" {
+			return nil, bad("提炼排版风格规范失败，请重试")
+		}
+		return attachChatMeta(map[string]any{
+			"ok":           true,
+			"mode":         "extract_skill",
+			"name":         skName,
+			"description":  skDesc,
+			"skillContent": skContent,
 		}, chatRes), nil
 	}
 

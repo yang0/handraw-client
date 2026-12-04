@@ -183,6 +183,7 @@ const DEFAULT_CFG = {
   skillIds: [],
   aiMode: "design", // design | html | markdown
   aiInstruction: "",
+  recentInstructions: [],
   textModelRef: "",
 };
 
@@ -243,10 +244,13 @@ export function loadTypesetConfig() {
         ...DEFAULT_CFG,
         ...saved,
         skillIds: Array.isArray(saved.skillIds) ? saved.skillIds.filter(Boolean) : [],
+        recentInstructions: Array.isArray(saved.recentInstructions)
+          ? saved.recentInstructions.map((s) => String(s || "").trim()).filter(Boolean).slice(0, 6)
+          : [],
       };
     }
   } catch {}
-  return { ...DEFAULT_CFG, skillIds: [] };
+  return { ...DEFAULT_CFG, skillIds: [], recentInstructions: [] };
 }
 
 export function saveTypesetConfig(patch) {
@@ -938,11 +942,219 @@ export function createArticleTypesetController(opts) {
   let aiDesignSummary = "";
   let aiHtmlState = null; // { articleKey, templateHtml, imageMap, themeName, summary, skills, missingTokens }
   let useAiHtmlInPreview = false;
+  let activePromptTextarea = null;
 
   const currentArticleKey = () => `${getActivePath?.() || ""}|${(getTitle?.() || "").slice(0, 40)}`;
 
   function persist() {
     saveTypesetConfig(cfg);
+  }
+
+  function recordRecentInstruction(raw) {
+    const text = String(raw || "").trim();
+    if (!text) return;
+    const prev = Array.isArray(cfg.recentInstructions) ? cfg.recentInstructions : [];
+    cfg.recentInstructions = [text, ...prev.filter((x) => x !== text)].slice(0, 6);
+  }
+
+  function buildLocalStyleSkillDraft(htmlState, theme) {
+    const t = theme || TYPESET_THEMES[0];
+    const effAccent = cfg.accentOverride || t.accent;
+    const snippet = String(htmlState?.templateHtml || "").slice(0, 1400);
+    const parts = [
+      `# ${htmlState?.themeName || "自定义 AI 排版风格"}`,
+      "",
+      "## 视觉与版式要点",
+      `- 风格简介：${htmlState?.summary || "AI 定制微信公众号长文版式"}`,
+      `- 搭配皮肤：${t.name}（强调色使用 {{ACCENT}}，默认 ${effAccent}；底色 {{BG}}；正文 {{TEXT}}；引用底色 {{QUOTE_BG}}；边框 {{BORDER}}）`,
+      `- 阅读参数：正文字号 {{FONT_SIZE}}（默认 ${cfg.fontSize}px），行高 {{LINE_HEIGHT}}（默认 ${cfg.lineHeight}），配图圆角 {{IMG_RADIUS}}（默认 ${cfg.imgRadius}px）。`,
+    ];
+    if (cfg.aiInstruction && cfg.aiInstruction.trim()) {
+      parts.push(`- 核心提示词要求：${cfg.aiInstruction.trim()}`);
+    }
+    parts.push(
+      "",
+      "## 动态换肤规范",
+      "- 所有颜色与排版参数请优先使用 {{ACCENT}}、{{BG}}、{{TEXT}}、{{MUTED}}、{{QUOTE_BG}}、{{TABLE_HEAD_BG}}、{{BORDER}}、{{FONT_SIZE}}、{{LINE_HEIGHT}}、{{IMG_RADIUS}}、{{IMG_SHADOW}}，以便后续自由换肤与调色。",
+      "- 严格保留文章全部文字与 {{IMG_N}} 图片占位符。",
+      "",
+      "## 参考版式 HTML 结构片段（仅复用其组件结构，不要照搬原文章文字）",
+      "```html",
+      snippet,
+      "```"
+    );
+    return parts.join("\n");
+  }
+
+  function openSaveAiStyleModal(activeTheme, container) {
+    if (!hasValidAiHtml()) {
+      toast("请先运行「AI 深度 HTML」排版后再保存风格");
+      return;
+    }
+    const baseTheme = activeTheme || TYPESET_THEMES[0];
+    const effAccent = cfg.accentOverride || baseTheme.accent;
+
+    const nameIn = el("input", {
+      class: "input",
+      type: "text",
+      value: aiHtmlState.themeName || `${baseTheme.name} · AI版式`,
+      placeholder: "给这套满意的 AI 风格起个名字（4-12字）",
+    });
+    const descIn = el("input", {
+      class: "input",
+      type: "text",
+      value: aiHtmlState.summary || `复刻「${aiHtmlState.themeName || "AI 定制"}」版式与结构`,
+      placeholder: "一句话描述这套风格的视觉亮点",
+    });
+    const contentIn = el("textarea", {
+      class: "input",
+      rows: "11",
+      style: { fontFamily: "var(--mono)", fontSize: "12px", lineHeight: "1.55", resize: "vertical" },
+    });
+    contentIn.value = buildLocalStyleSkillDraft(aiHtmlState, baseTheme);
+
+    let userEditedSkill = false;
+    contentIn.addEventListener("input", () => { userEditedSkill = true; });
+    let userEditedName = false;
+    nameIn.addEventListener("input", () => { userEditedName = true; });
+    let userEditedDesc = false;
+    descIn.addEventListener("input", () => { userEditedDesc = true; });
+
+    const extractBadge = el("span", { class: "badge badge-accent", style: { fontSize: "11px" } }, "✨ AI 正在提炼可复用规范…");
+    const runExtract = async (forceOverwrite = false) => {
+      extractBadge.textContent = "✨ AI 正在提炼可复用规范…";
+      try {
+        const res = await api("POST", "/api/article/typeset", {
+          title: aiHtmlState.themeName || "",
+          content: aiHtmlState.templateHtml || "",
+          mode: "extract_skill",
+          instruction: cfg.aiInstruction || "",
+          textModelRef: cfg.textModelRef || getDefaultTextModel?.() || "",
+          currentTheme: {
+            name: baseTheme.name,
+            accent: effAccent,
+            bg: baseTheme.bg,
+            text: baseTheme.text,
+            quoteBg: baseTheme.quoteBg,
+            border: baseTheme.border,
+            fontSize: cfg.fontSize,
+            lineHeight: cfg.lineHeight,
+          },
+        });
+        if (!contentIn.isConnected) return;
+        if (res?.skillContent && (forceOverwrite || !userEditedSkill)) {
+          contentIn.value = res.skillContent;
+        }
+        if (res?.name && (forceOverwrite || !userEditedName)) {
+          nameIn.value = res.name;
+        }
+        if (res?.description && (forceOverwrite || !userEditedDesc)) {
+          descIn.value = res.description;
+        }
+        extractBadge.textContent = "✓ AI 已提炼为可复用排版规范";
+      } catch {
+        if (!contentIn.isConnected) return;
+        extractBadge.textContent = "已生成基础复刻模板（可直接保存）";
+      }
+    };
+
+    const savePresetCb = el("input", { type: "checkbox", checked: true });
+    savePresetCb.checked = true;
+
+    const saveBtn = el("button", { type: "button", class: "btn btn-primary" }, "💾 保存此风格（下次复用）");
+    saveBtn.addEventListener("click", async () => {
+      const nameVal = nameIn.value.trim();
+      const descVal = descIn.value.trim() || "从满意的 AI 排版保存的可复用风格";
+      const contentVal = contentIn.value.trim();
+      if (!nameVal) {
+        toast("请先填写风格名称");
+        nameIn.focus();
+        return;
+      }
+      if (!contentVal) {
+        toast("排版规范内容不能为空");
+        contentIn.focus();
+        return;
+      }
+      saveBtn.disabled = true;
+      saveBtn.textContent = "保存中…";
+      try {
+        const slug = nameVal.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+        const skillId = `typeset-ai-${slug ? slug.slice(0, 18) + "-" : ""}${Date.now().toString(36)}`;
+        const res = await api("POST", "/api/skills/install", {
+          id: skillId,
+          name: nameVal,
+          description: descVal,
+          content: contentVal,
+        });
+        const created = res?.skill;
+        await refreshSkillsFromServer();
+
+        const finalSkillId = created?.id || skillId;
+        const nextSkills = new Set(cfg.skillIds || []);
+        nextSkills.add(finalSkillId);
+        cfg.skillIds = Array.from(nextSkills);
+
+        if (savePresetCb.checked) {
+          const savedPreset = {
+            ...baseTheme,
+            id: `custom_ai_${Date.now().toString(36)}`,
+            name: nameVal,
+            desc: descVal,
+            accent: effAccent,
+            fontSize: cfg.fontSize,
+            lineHeight: cfg.lineHeight,
+            headingStyle: cfg.headingStyle === "theme" ? baseTheme.headingStyle : cfg.headingStyle,
+            imgRadius: cfg.imgRadius,
+            imgShadow: cfg.imgShadow,
+            showCaption: cfg.showCaption,
+            linkMode: cfg.linkMode,
+            isCustom: true,
+            isAiStyle: true,
+            linkedSkillId: finalSkillId,
+            linkedInstruction: (cfg.aiInstruction || "").trim(),
+          };
+          customThemes = [savedPreset, ...customThemes.filter((x) => x.name !== savedPreset.name)];
+          saveCustomTypesetThemes(customThemes);
+          cfg.themeId = savedPreset.id;
+          cfg.accentOverride = "";
+        }
+        persist();
+        closeModal();
+        toast(`✓ 已保存 AI 风格「${nameVal}」，下次在左侧点 ★ 卡片或 ✨ 按钮即可一键复用！`);
+        if (container && container.isConnected) render(container);
+      } catch (e) {
+        toast("保存失败：" + (e?.message || e));
+        saveBtn.disabled = false;
+        saveBtn.textContent = "💾 保存此风格（下次复用）";
+      }
+    });
+
+    showModal("保存满意的 AI 排版风格（下次复用）", el("div", { class: "col", style: { gap: "10px" } },
+      el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
+        extractBadge,
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          onClick: () => runExtract(true),
+        }, "🔄 重新 AI 提炼")
+      ),
+      el("div", { class: "field" }, el("label", null, "风格名称"), nameIn),
+      el("div", { class: "field" }, el("label", null, "风格简介"), descIn),
+      el("div", { class: "field" },
+        el("label", null, "可复用排版 Skill 规范（将自动保存为本地 Skill）"),
+        contentIn
+      ),
+      el("label", { class: "ic-obs-check-lbl" },
+        savePresetCb,
+        el("span", null, "同时存为左侧「★ 我的风格」快捷卡片（记住配色/字号 + 绑定此 Skill，新文章点 ✨ 一键复刻）")
+      )
+    ), [
+      el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
+      saveBtn,
+    ]);
+
+    void runExtract(false);
   }
 
   function resolveSkillsList() {
@@ -1080,6 +1292,13 @@ export function createArticleTypesetController(opts) {
     const mode = cfg.aiMode || "design";
     const textModelRef = cfg.textModelRef || getDefaultTextModel?.() || "";
     const skillIds = Array.isArray(cfg.skillIds) ? cfg.skillIds : [];
+
+    // Always capture the latest textarea value (including IME input) and NEVER clear it (#308).
+    if (activePromptTextarea && activePromptTextarea.isConnected) {
+      cfg.aiInstruction = activePromptTextarea.value;
+    }
+    recordRecentInstruction(cfg.aiInstruction);
+    persist();
 
     aiBusy = true;
     render(container);
@@ -1291,13 +1510,52 @@ export function createArticleTypesetController(opts) {
     const instrInput = el("textarea", {
       class: "input ic-ts-ai-input",
       rows: "2",
-      placeholder: "补充排版需求（可选）：如 科技杂志风、重点金句加底色卡片、适合通勤手机速读…",
+      placeholder: "补充排版需求（自动记住，不会清空）：如 科技杂志风、重点金句加底色卡片、适合通勤手机速读…",
     });
     instrInput.value = cfg.aiInstruction || "";
-    instrInput.addEventListener("input", () => {
+    activePromptTextarea = instrInput;
+    const syncPromptVal = () => {
       cfg.aiInstruction = instrInput.value;
       persist();
-    });
+    };
+    instrInput.addEventListener("input", syncPromptVal);
+    instrInput.addEventListener("change", syncPromptVal);
+    instrInput.addEventListener("blur", syncPromptVal);
+    instrInput.addEventListener("compositionend", syncPromptVal);
+
+    const recentList = Array.isArray(cfg.recentInstructions) ? cfg.recentInstructions : [];
+    const promptMetaRow = el("div", { class: "ic-ts-prompt-bar" },
+      el("span", { class: "muted", style: { fontSize: "10.5px" } }, "排版提示词（自动保留）"),
+      cfg.aiInstruction ? el("button", {
+        type: "button",
+        class: "btn-link-inline",
+        style: { fontSize: "10.5px" },
+        onClick: () => {
+          cfg.aiInstruction = "";
+          instrInput.value = "";
+          persist();
+          render(container);
+        },
+      }, "清空") : null
+    );
+    const recentChipsRow = recentList.length ? el("div", { class: "ic-ts-recent-prompts" },
+      el("span", { class: "muted", style: { fontSize: "10.5px", flexShrink: "0" } }, "最近："),
+      ...recentList.map((txt) => {
+        const shortTxt = Array.from(txt).length > 14 ? `${Array.from(txt).slice(0, 14).join("")}…` : txt;
+        const isSame = (cfg.aiInstruction || "").trim() === txt;
+        return el("button", {
+          type: "button",
+          class: "ic-ts-recent-chip" + (isSame ? " is-active" : ""),
+          title: `点击填入：${txt}`,
+          onClick: () => {
+            cfg.aiInstruction = txt;
+            instrInput.value = txt;
+            persist();
+            render(container);
+          },
+        }, shortTxt);
+      })
+    ) : null;
 
     const mkSeg = (options, curVal, onPick) => el("div", { class: "ic-ts-seg" },
       ...options.map(([v, lbl]) => el("button", {
@@ -1347,6 +1605,13 @@ export function createArticleTypesetController(opts) {
           const saved = {
             ...aiDesignTheme,
             id: `custom_${Date.now().toString(36)}`,
+            fontSize: cfg.fontSize,
+            lineHeight: cfg.lineHeight,
+            imgRadius: cfg.imgRadius,
+            imgShadow: cfg.imgShadow,
+            showCaption: cfg.showCaption,
+            linkMode: cfg.linkMode,
+            linkedInstruction: (cfg.aiInstruction || "").trim(),
             isCustom: true,
           };
           customThemes = [saved, ...customThemes.filter((x) => x.name !== saved.name)];
@@ -1356,10 +1621,22 @@ export function createArticleTypesetController(opts) {
           aiDesignTheme = null;
           aiDesignSummary = "";
           persist();
-          toast(`✓ 已保存自定义主题「${saved.name}」，发布公众号时也可直接选用`);
+          toast(`✓ 已保存自定义主题「${saved.name}」，下次点击即可复用（发布公众号也可选）`);
           render(container);
         },
       }, "💾 存为我的自定义主题")
+    ) : null;
+
+    const aiHtmlSaveBanner = showingAiHtml ? el("div", { class: "ic-ts-ai-banner" },
+      el("div", { class: "muted", style: { fontSize: "11px", lineHeight: "1.45" } },
+        `满意当前「${aiHtmlState.themeName}」效果？可提炼存为永久风格，新文章一键复刻：`
+      ),
+      el("button", {
+        type: "button",
+        class: "btn btn-sm btn-primary",
+        style: { width: "100%", justifyContent: "center" },
+        onClick: () => openSaveAiStyleModal(activeTheme, container),
+      }, "💾 保存此 AI 风格（下次复用）")
     ) : null;
 
     const aiCard = el("div", { class: "ic-ts-ai-card" },
@@ -1400,13 +1677,33 @@ export function createArticleTypesetController(opts) {
       ),
       skillChipsWrap,
       aiModeSeg,
+      promptMetaRow,
       instrInput,
+      recentChipsRow,
       runAiBtn,
-      aiDesignBanner
+      aiDesignBanner,
+      aiHtmlSaveBanner
     );
 
     // ---- 2. Theme Picker (Custom + Built-in 10) ----
     // Works BOTH for standard rendering AND live re-skinning of AI HTML (#308)!
+    const applySavedStyleExtras = (t, { forceInstruction = false } = {}) => {
+      if (Number.isFinite(Number(t.fontSize))) cfg.fontSize = Number(t.fontSize);
+      if (Number.isFinite(Number(t.lineHeight))) cfg.lineHeight = Number(t.lineHeight);
+      if (Number.isFinite(Number(t.imgRadius))) cfg.imgRadius = Number(t.imgRadius);
+      if (typeof t.imgShadow === "boolean") cfg.imgShadow = t.imgShadow;
+      if (typeof t.showCaption === "boolean") cfg.showCaption = t.showCaption;
+      if (t.linkMode === "accent" || t.linkMode === "plain") cfg.linkMode = t.linkMode;
+      if (t.linkedSkillId && skillById.has(t.linkedSkillId)) {
+        const nextSkills = new Set(cfg.skillIds || []);
+        nextSkills.add(t.linkedSkillId);
+        cfg.skillIds = Array.from(nextSkills);
+      }
+      if (t.linkedInstruction && (forceInstruction || !(cfg.aiInstruction || "").trim())) {
+        cfg.aiInstruction = t.linkedInstruction;
+      }
+    };
+
     const themeGrid = el("div", { class: "ic-ts-theme-grid" },
       ...allThemes.map((t) => {
         const selected = !aiDesignTheme && t.id === cfg.themeId;
@@ -1415,9 +1712,13 @@ export function createArticleTypesetController(opts) {
           cfg.accentOverride = "";
           aiDesignTheme = null;
           aiDesignSummary = "";
+          if (t.isCustom) {
+            applySavedStyleExtras(t, { forceInstruction: false });
+          }
           persist();
           render(container);
         };
+        const hasLinkedAi = Boolean(t.isCustom && (t.isAiStyle || t.linkedSkillId));
         const card = el("div", {
           class: "ic-ts-theme-card" + (selected ? " is-active" : ""),
           role: "button",
@@ -1439,9 +1740,29 @@ export function createArticleTypesetController(opts) {
             )
           ),
           el("div", { class: "ic-ts-theme-meta", style: { flex: "1 1 auto" } },
-            el("strong", null, t.isCustom ? `★ ${t.name}` : t.name),
+            el("strong", null, t.isCustom ? `★ ${t.name}` : t.name, hasLinkedAi ? el("span", { class: "ic-ts-ai-tag" }, "AI") : null),
             el("span", { class: "muted" }, t.desc || "")
           ),
+          hasLinkedAi ? el("button", {
+            type: "button",
+            class: "ic-ts-theme-run",
+            title: "一键用此保存的 AI 风格排版当前文章",
+            disabled: aiBusy,
+            onClick: (e) => {
+              e.stopPropagation();
+              cfg.themeId = t.id;
+              cfg.accentOverride = "";
+              aiDesignTheme = null;
+              aiDesignSummary = "";
+              cfg.aiMode = "html";
+              if (t.linkedSkillId && skillById.has(t.linkedSkillId)) {
+                cfg.skillIds = [t.linkedSkillId];
+              }
+              applySavedStyleExtras(t, { forceInstruction: true });
+              persist();
+              void runAiTypeset(container);
+            },
+          }, "✨") : null,
           t.isCustom ? el("button", {
             type: "button",
             class: "ic-ts-theme-del",
@@ -1547,10 +1868,16 @@ export function createArticleTypesetController(opts) {
           ? `✨ AI 版式「${aiHtmlState.themeName}」 × 皮肤「${activeTheme.name}」${aiHtmlState.skills?.length ? ` · ${aiHtmlState.skills.join(" + ")}` : ""}（左侧可随时换肤、调主色/字号/行距）`
           : `✨ 已保留 AI 版式「${aiHtmlState.themeName}」（当前预览为标准主题排版）`
       ),
-      el("div", { class: "row", style: { gap: "6px" } },
+      el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
         el("button", {
           type: "button",
-          class: "btn btn-sm" + (!showingAiHtml ? " btn-primary" : ""),
+          class: "btn btn-sm btn-primary",
+          title: "把这套满意的 AI 排版提炼成可复用风格与 Skill，下次写新文章一键套用",
+          onClick: () => openSaveAiStyleModal(activeTheme, container),
+        }, "💾 保存此风格"),
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
           onClick: () => { useAiHtmlInPreview = !showingAiHtml; render(container); },
         }, showingAiHtml ? "切回标准排版" : "切回 AI 版式"),
         el("button", {

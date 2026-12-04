@@ -177,3 +177,54 @@ func TestNormalizeThemeTokensInHTMLPreservesWhiteTextAndTokenizesPalette(t *test
 		}
 	}
 }
+
+func TestArticleTypesetExtractSkill(t *testing.T) {
+	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{
+				{
+					"message": map[string]any{
+						"content": `{"name":"暖纸编号杂志风","description":"编号胶囊二级标题 + 柔和金句卡片","skillContent":"# 暖纸编号杂志风\n\n## 标题规范\n- 二级标题使用 {{ACCENT}} 编号徽章"}`,
+					},
+				},
+			},
+		})
+	}))
+	defer llmSrv.Close()
+
+	srv, cancel := setupTestServer(t, "http://127.0.0.1:1")
+	defer cancel()
+
+	_, _ = settings.Update(func(st *settings.Settings) error {
+		st.Providers = []settings.Provider{{
+			ID: "p_ts3", Name: "TestLLM3", Kind: "openai", Purpose: "text", BaseURL: llmSrv.URL + "/v1", Enabled: true,
+			Models: []settings.Model{{ID: "gpt-4o-mini", Label: "Test3"}},
+		}}
+		return nil
+	})
+
+	rr := doReq(t, srv.Handler(), srv.Token, http.MethodPost, "/api/article/typeset", map[string]any{
+		"title":        "杂志编号风",
+		"content":      `<section style="background:{{BG}};color:{{TEXT}};"><h2 style="border-left:4px solid {{ACCENT}};">01 引言</h2></section>`,
+		"mode":         "extract_skill",
+		"instruction":  "杂志专栏感",
+		"textModelRef": "p_ts3:gpt-4o-mini",
+	})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("articleTypeset extract_skill failed: %d %s", rr.Code, rr.Body.String())
+	}
+	var resp struct {
+		OK           bool   `json:"ok"`
+		Mode         string `json:"mode"`
+		Name         string `json:"name"`
+		Description  string `json:"description"`
+		SkillContent string `json:"skillContent"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode resp: %v", err)
+	}
+	if !resp.OK || resp.Mode != "extract_skill" || resp.Name != "暖纸编号杂志风" || !strings.Contains(resp.SkillContent, "{{ACCENT}}") {
+		t.Fatalf("unexpected extract_skill resp: %+v", resp)
+	}
+}
