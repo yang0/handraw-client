@@ -358,3 +358,107 @@ func TestPublisherWatchdogAndDisconnectFailover(t *testing.T) {
 	}
 	t.Fatalf("expected disconnect failover to mark active job %s as error", jobID2)
 }
+
+func TestPublisherVersionArbitrationPreventsPingPong(t *testing.T) {
+	srv, _ := setupTestServer(t, "")
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	pubToken := settings.EnsurePublishToken()
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/api/publisher/ws?token=" + pubToken
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	// 1. Old v1.0.2 connects first.
+	oldConn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Origin": []string{"chrome-extension://oldext"}},
+	})
+	if err != nil {
+		t.Fatalf("dial old ext failed: %v", err)
+	}
+	defer oldConn.Close(websocket.StatusNormalClosure, "done")
+	_ = wsjson.Write(ctx, oldConn, map[string]any{"type": "hello", "version": "1.0.2"})
+	var wOld map[string]any
+	if err := wsjson.Read(ctx, oldConn, &wOld); err != nil || wOld["type"] != "welcome" {
+		t.Fatalf("expected old welcome, got err=%v msg=%#v", err, wOld)
+	}
+
+	// 2. Newer v1.0.6 (profile-a) connects and supersedes v1.0.2.
+	newConn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Origin": []string{"chrome-extension://newext"}},
+	})
+	if err != nil {
+		t.Fatalf("dial new ext failed: %v", err)
+	}
+	defer newConn.Close(websocket.StatusNormalClosure, "done")
+	_ = wsjson.Write(ctx, newConn, map[string]any{"type": "hello", "version": "1.0.6", "clientId": "profile-a"})
+	var wNew map[string]any
+	if err := wsjson.Read(ctx, newConn, &wNew); err != nil || wNew["type"] != "welcome" {
+		t.Fatalf("expected new welcome, got err=%v msg=%#v", err, wNew)
+	}
+	// Keep reading on newConn so Ping frames are answered cleanly.
+	newConnClosed := make(chan error, 1)
+	go func() {
+		var tmp map[string]any
+		for {
+			if rErr := wsjson.Read(ctx, newConn, &tmp); rErr != nil {
+				newConnClosed <- rErr
+				return
+			}
+		}
+	}()
+
+	// 3. Old v1.0.2 tries to reconnect -> must be rejected with 4009 without kicking v1.0.6!
+	oldRetry, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Origin": []string{"chrome-extension://oldext"}},
+	})
+	if err != nil {
+		t.Fatalf("dial old retry failed: %v", err)
+	}
+	defer oldRetry.Close(websocket.StatusNormalClosure, "done")
+	_ = wsjson.Write(ctx, oldRetry, map[string]any{"type": "hello", "version": "1.0.2"})
+	var dummy map[string]any
+	rErr := wsjson.Read(ctx, oldRetry, &dummy)
+	if rErr == nil || websocket.CloseStatus(rErr) != wsCloseSuperseded {
+		t.Fatalf("expected old v1.0.2 rejected with 4009, got err=%v status=%v", rErr, websocket.CloseStatus(rErr))
+	}
+
+	rrSt := doReq(t, srv.Handler(), srv.Token, http.MethodGet, "/api/publisher/status", nil)
+	body := rrSt.Body.String()
+	if !strings.Contains(body, `"connected":true`) || !strings.Contains(body, `"extensionVersion":"1.0.6"`) || !strings.Contains(body, "v1.0.2") {
+		t.Fatalf("expected v1.0.6 active with duplicateWarning mentioning v1.0.2, got %s", body)
+	}
+
+	// 4. Another profile (profile-b) with same v1.0.6 without force must NOT kick healthy profile-a.
+	dupConn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Origin": []string{"chrome-extension://dupext"}},
+	})
+	if err != nil {
+		t.Fatalf("dial dup ext failed: %v", err)
+	}
+	defer dupConn.Close(websocket.StatusNormalClosure, "done")
+	_ = wsjson.Write(ctx, dupConn, map[string]any{"type": "hello", "version": "1.0.6", "clientId": "profile-b"})
+	rErr2 := wsjson.Read(ctx, dupConn, &dummy)
+	if rErr2 == nil || websocket.CloseStatus(rErr2) != wsCloseSuperseded {
+		t.Fatalf("expected same-version duplicate rejected with 4009, got err=%v status=%v", rErr2, websocket.CloseStatus(rErr2))
+	}
+	select {
+	case err := <-newConnClosed:
+		t.Fatalf("profile-a should have remained connected, closed with %v", err)
+	default:
+	}
+
+	// 5. Explicit force=true from profile-b cleanly takes over.
+	forceConn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Origin": []string{"chrome-extension://dupext"}},
+	})
+	if err != nil {
+		t.Fatalf("dial force ext failed: %v", err)
+	}
+	defer forceConn.Close(websocket.StatusNormalClosure, "done")
+	_ = wsjson.Write(ctx, forceConn, map[string]any{"type": "hello", "version": "1.0.6", "clientId": "profile-b", "force": true})
+	var wForce map[string]any
+	if err := wsjson.Read(ctx, forceConn, &wForce); err != nil || wForce["type"] != "welcome" {
+		t.Fatalf("expected force welcome, got err=%v msg=%#v", err, wForce)
+	}
+}

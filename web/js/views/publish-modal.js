@@ -404,6 +404,10 @@ export async function openPublishModal(opts = {}) {
   let handrawPrice = 0;
 
   const statusBar = el("div", { class: "pub-status-bar" });
+  const dupWarnLine = el("div", {
+    class: "muted hidden",
+    style: { fontSize: "11.5px", lineHeight: "1.45", padding: "0 2px", color: "var(--warn, #9a6700)" },
+  });
   const guideHost = el("div", { class: "pub-guide-host hidden" });
   const platformGrid = el("div", { class: "pub-plat-grid" });
   const tuningBox = el("div", { class: "pub-tuning-box" });
@@ -504,6 +508,14 @@ export async function openPublishModal(opts = {}) {
       }, "🔄 重检连接") : null
     );
     statusBar.append(pill, rightBtns);
+    const dw = String(statusData.duplicateWarning || "").trim();
+    if (dw) {
+      dupWarnLine.textContent = `ℹ️ ${dw}`;
+      dupWarnLine.classList.remove("hidden");
+    } else {
+      dupWarnLine.textContent = "";
+      dupWarnLine.classList.add("hidden");
+    }
   };
 
   const renderTuning = () => {
@@ -780,6 +792,7 @@ export async function openPublishModal(opts = {}) {
       el("span", { class: "muted", style: { fontSize: "11.5px" } }, summaryParts.join(" · "))
     ),
     statusBar,
+    dupWarnLine,
     guideHost,
     platformGrid,
     tuningBox,

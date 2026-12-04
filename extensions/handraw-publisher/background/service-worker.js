@@ -165,8 +165,9 @@ chrome.runtime.onStartup.addListener(() => {
 
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm?.name === ALARM_KEEPALIVE) {
+    if (bridge.superseded) return;
     if (!bridge.isHealthy()) {
-      bridge.reconnect();
+      bridge.reconnect(false);
     } else {
       bridge.send({ type: "ping", ts: Date.now() });
     }
@@ -179,7 +180,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (msg?.type === "GET_STATE") {
       const cfg = await loadConfig();
       const { recentPublishes = [] } = await chrome.storage.local.get("recentPublishes");
-      if (!bridge.connected) bridge.connect();
+      if (!bridge.connected && !bridge.superseded) bridge.connect(false);
       return {
         ok: true,
         status: latestStatus,
@@ -189,7 +190,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       };
     }
     if (msg?.type === "RECONNECT") {
-      bridge.connect();
+      bridge.reconnect(true);
       return { ok: true, status: latestStatus };
     }
     if (msg?.type === "REFRESH_AUTH") {

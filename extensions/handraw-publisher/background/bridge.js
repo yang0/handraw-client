@@ -101,6 +101,20 @@ export async function blobToDataUrl(blob) {
   return `data:${blob.type || "image/png"};base64,${btoa(binary)}`;
 }
 
+async function getOrCreateClientId() {
+  try {
+    const { clientId } = await chrome.storage.local.get("clientId");
+    if (clientId && typeof clientId === "string") return clientId;
+    const next = (typeof crypto?.randomUUID === "function"
+      ? crypto.randomUUID()
+      : `pub_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`);
+    await chrome.storage.local.set({ clientId: next });
+    return next;
+  } catch {
+    return `pub_${Date.now()}`;
+  }
+}
+
 export class PublisherBridge {
   constructor(onMessage, onStatusChange) {
     this.onMessage = onMessage;
@@ -113,6 +127,7 @@ export class PublisherBridge {
     this.reconnectAttempts = 0;
     this.lastConnectedAt = 0;
     this.lastActivityAt = 0;
+    this.superseded = false;
     this.version = chrome.runtime.getManifest().version || "1.0.0";
   }
 
@@ -122,17 +137,18 @@ export class PublisherBridge {
     return true;
   }
 
-  reconnect() {
+  reconnect(force = false) {
+    this.superseded = false;
     this._cleanupSocket();
     this.connected = false;
-    this.connect();
+    this.connect(force);
   }
 
-  async connect() {
-    if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
+  async connect(force = false) {
+    if (!force && this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
       return;
     }
-    const cfg = await loadConfig();
+    const [cfg, clientId] = await Promise.all([loadConfig(), getOrCreateClientId()]);
     const base = normalizeBase(cfg.clientUrl);
     if (!base || !cfg.publishToken) {
       this.lastError = "未配置本机客户端地址或配对 Token";
@@ -140,7 +156,10 @@ export class PublisherBridge {
       return;
     }
     const wsBase = base.replace(/^http:\/\//i, "ws://").replace(/^https:\/\//i, "wss://");
-    const wsUrl = `${wsBase}/api/publisher/ws?token=${encodeURIComponent(cfg.publishToken)}`;
+    const wsUrl =
+      `${wsBase}/api/publisher/ws?token=${encodeURIComponent(cfg.publishToken)}` +
+      `&v=${encodeURIComponent(this.version)}&cid=${encodeURIComponent(clientId)}` +
+      (force ? "&force=1" : "");
 
     this._cleanupSocket();
     try {
@@ -149,6 +168,7 @@ export class PublisherBridge {
 
       ws.onopen = () => {
         this.connected = true;
+        this.superseded = false;
         this.lastError = "";
         this.reconnectAttempts = 0;
         this.lastConnectedAt = Date.now();
@@ -157,7 +177,7 @@ export class PublisherBridge {
           clearTimeout(this.reconnectTimer);
           this.reconnectTimer = null;
         }
-        this.send({ type: "hello", version: this.version });
+        this.send({ type: "hello", version: this.version, clientId, force: Boolean(force) });
         this._startHeartbeat();
         this._notify();
       };
@@ -173,10 +193,19 @@ export class PublisherBridge {
         }
       };
 
-      ws.onclose = () => {
+      ws.onclose = (ev) => {
         this.connected = false;
         this._stopHeartbeat();
         this.ws = null;
+        if (ev?.code === 4009) {
+          // Superseded by a newer extension version or another active browser profile (#302).
+          // Back off to 60s standby instead of 1s ping-pong reconnects.
+          this.superseded = true;
+          this.lastError = ev.reason || "已由更高版本或其他浏览器窗口接管（点「重连」可切换至此窗口）";
+          this._notify();
+          this._scheduleReconnect(60000);
+          return;
+        }
         this._notify();
         this._scheduleReconnect();
       };
@@ -237,16 +266,19 @@ export class PublisherBridge {
     }
   }
 
-  _scheduleReconnect() {
+  _scheduleReconnect(fixedDelayMs = 0) {
     if (this.reconnectTimer) return;
-    const warm = this.lastConnectedAt > 0 && Date.now() - this.lastConnectedAt < 5 * 60 * 1000;
-    const baseDelay = warm ? 1000 : 8000;
-    const maxDelay = warm ? 6000 : 30000;
-    const delay = Math.min(baseDelay * Math.pow(1.6, Math.min(this.reconnectAttempts, 6)), maxDelay);
-    this.reconnectAttempts++;
+    let delay = fixedDelayMs;
+    if (!delay) {
+      const warm = this.lastConnectedAt > 0 && Date.now() - this.lastConnectedAt < 5 * 60 * 1000;
+      const baseDelay = warm ? 1000 : 8000;
+      const maxDelay = warm ? 6000 : 30000;
+      delay = Math.min(baseDelay * Math.pow(1.6, Math.min(this.reconnectAttempts, 6)), maxDelay);
+      this.reconnectAttempts++;
+    }
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
-      this.connect();
+      this.connect(false);
     }, delay);
   }
 

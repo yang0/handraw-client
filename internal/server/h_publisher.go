@@ -39,6 +39,8 @@ type PublishBroker struct {
 	conn             *websocket.Conn
 	connID           string
 	extVersion       string
+	extClientID      string
+	duplicateWarning string
 	connectedAt      time.Time
 	lastSeenAt       time.Time
 	platformAuth     map[string]PublishPlatformAuth
@@ -402,10 +404,37 @@ func (b *PublishBroker) sendWS(ctx context.Context, msg any) error {
 	return wsjson.Write(wctx, conn, msg)
 }
 
+func compareSemver(a, b string) int {
+	parse := func(s string) [3]int {
+		s = strings.TrimPrefix(strings.TrimSpace(s), "v")
+		if idx := strings.IndexAny(s, "-+"); idx >= 0 {
+			s = s[:idx]
+		}
+		parts := strings.Split(s, ".")
+		var out [3]int
+		for i := 0; i < 3 && i < len(parts); i++ {
+			n, _ := strconv.Atoi(strings.TrimSpace(parts[i]))
+			out[i] = n
+		}
+		return out
+	}
+	pa, pb := parse(a), parse(b)
+	for i := 0; i < 3; i++ {
+		if pa[i] < pb[i] {
+			return -1
+		}
+		if pa[i] > pb[i] {
+			return 1
+		}
+	}
+	return 0
+}
+
 func (b *PublishBroker) statusPayload() map[string]any {
 	b.mu.Lock()
 	connected := b.conn != nil
 	extVersion := b.extVersion
+	dupWarn := b.duplicateWarning
 	connectedAt := ""
 	if !b.connectedAt.IsZero() {
 		connectedAt = b.connectedAt.UTC().Format(time.RFC3339)
@@ -440,6 +469,7 @@ func (b *PublishBroker) statusPayload() map[string]any {
 		"ok":                       true,
 		"connected":                connected,
 		"extensionVersion":         extVersion,
+		"duplicateWarning":         dupWarn,
 		"connectedAt":              connectedAt,
 		"platforms":                authCopy,
 		"publisherExtensionDir":    extDir,
@@ -493,8 +523,11 @@ func (s *Server) publisherCheckAuth(w http.ResponseWriter, r *http.Request) (any
 	return b.statusPayload(), nil
 }
 
+const wsCloseSuperseded = websocket.StatusCode(4009)
+
 func (s *Server) publisherWS(w http.ResponseWriter, r *http.Request) {
-	// Accept WebSocket upgrade from paired Chrome/Edge extension.
+	// Accept WebSocket upgrade from paired Chrome/Edge extension into a candidate
+	// socket first; only promote it after reading hello and arbitrating version/clientId (#302).
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
 		InsecureSkipVerify: true, // Host/Origin/Token already enforced by Handler() + authorizedPublisher()
 	})
@@ -505,19 +538,115 @@ func (s *Server) publisherWS(w http.ResponseWriter, r *http.Request) {
 	defer conn.Close(websocket.StatusNormalClosure, "bye")
 
 	b := s.Publisher
-	cid := uuid.NewString()[:8]
-	now := time.Now()
-	b.mu.Lock()
-	if prev := b.conn; prev != nil {
-		_ = prev.Close(websocket.StatusNormalClosure, "replaced")
-	}
-	b.conn = conn
-	b.connID = cid
-	b.connectedAt = now
-	b.lastSeenAt = now
-	b.mu.Unlock()
 
-	s.Emit("publisher", map[string]any{"event": "connected"})
+	// Read initial hello handshake (all extension versions send hello immediately in ws.onopen).
+	var firstMsg map[string]any
+	hctx, hcancel := context.WithTimeout(r.Context(), 5*time.Second)
+	err = wsjson.Read(hctx, conn, &firstMsg)
+	hcancel()
+	if err != nil {
+		return
+	}
+
+	incomingVer := strings.TrimSpace(r.URL.Query().Get("v"))
+	incomingClientID := strings.TrimSpace(r.URL.Query().Get("cid"))
+	forceTakeover := r.URL.Query().Get("force") == "1"
+	isHello := false
+	if mtype, _ := firstMsg["type"].(string); mtype == "hello" {
+		isHello = true
+		if v := strField(firstMsg, "version"); v != "" {
+			incomingVer = v
+		}
+		if c := strField(firstMsg, "clientId"); c != "" {
+			incomingClientID = c
+		}
+		if f, ok := firstMsg["force"].(bool); ok && f {
+			forceTakeover = true
+		}
+	}
+
+	// Arbitrate against any currently active extension connection so an older version
+	// (e.g. v1.0.2 in another browser/profile) or duplicate standby profile never kicks
+	// a newer / healthy active extension into a ping-pong loop (#302).
+	cid := uuid.NewString()[:8]
+	for {
+		b.mu.Lock()
+		prev := b.conn
+		prevConnID := b.connID
+		prevVer := b.extVersion
+		prevClientID := b.extClientID
+
+		if prev != nil {
+			// 1. Strictly older extension version -> reject immediately without touching active conn.
+			if incomingVer != "" && prevVer != "" && compareSemver(incomingVer, prevVer) < 0 {
+				b.duplicateWarning = fmt.Sprintf(
+					"检测到另一浏览器/配置仍在运行旧版发布助手 (v%s)，已自动忽略并锁定使用 v%s",
+					incomingVer, prevVer,
+				)
+				b.mu.Unlock()
+				_ = conn.Close(wsCloseSuperseded, "superseded by newer extension v"+prevVer)
+				return
+			}
+
+			// 2. Same version from a different (or unnamed) profile without explicit force ->
+			// check if the existing connection is healthy before allowing takeover.
+			sameProfile := incomingClientID != "" && prevClientID != "" && incomingClientID == prevClientID
+			isNewer := incomingVer != "" && prevVer != "" && compareSemver(incomingVer, prevVer) > 0
+			if !isNewer && !sameProfile && !forceTakeover {
+				b.mu.Unlock()
+				pctx, pcancel := context.WithTimeout(r.Context(), 1500*time.Millisecond)
+				pingErr := prev.Ping(pctx)
+				pcancel()
+				if pingErr == nil {
+					b.mu.Lock()
+					if b.connID == prevConnID {
+						b.duplicateWarning = "检测到另一浏览器/配置也运行了发布助手，已锁定当前连接；如需切换请在新窗口插件弹窗点击「重连」"
+					}
+					b.mu.Unlock()
+					_ = conn.Close(wsCloseSuperseded, "another browser profile is already connected")
+					return
+				}
+				// Existing socket is dead/zombie -> close it and retry promotion loop.
+				_ = prev.Close(websocket.StatusGoingAway, "replaced dead socket")
+				b.mu.Lock()
+				if b.connID == prevConnID {
+					b.conn = nil
+					b.connID = ""
+					b.extClientID = ""
+				}
+				b.mu.Unlock()
+				continue
+			}
+
+			// 3. Takeover allowed (newer version, same profile reconnecting, or explicit force).
+			if isNewer {
+				b.duplicateWarning = fmt.Sprintf(
+					"已自动从旧版发布助手 (v%s) 升级切换至 v%s（建议关闭或刷新另一浏览器中的旧版插件）",
+					prevVer, incomingVer,
+				)
+			} else if forceTakeover {
+				b.duplicateWarning = ""
+			}
+			_ = prev.Close(wsCloseSuperseded, "replaced")
+		}
+
+		now := time.Now()
+		b.conn = conn
+		b.connID = cid
+		if incomingVer != "" {
+			b.extVersion = incomingVer
+		}
+		b.extClientID = incomingClientID
+		b.connectedAt = now
+		b.lastSeenAt = now
+		b.mu.Unlock()
+		break
+	}
+
+	if isHello {
+		_ = b.sendWS(r.Context(), map[string]any{"type": "welcome", "clientVersion": s.Version})
+	}
+	s.Emit("publisher", map[string]any{"event": "connected", "extensionVersion": incomingVer})
 
 	// Background liveness monitor: evicts half-open / suspended MV3 Service Worker sockets (#300).
 	wsDone := make(chan struct{})
@@ -545,20 +674,20 @@ func (s *Server) publisherWS(w http.ResponseWriter, r *http.Request) {
 	defer func() {
 		close(wsDone)
 		b.mu.Lock()
-		if b.connID == cid {
+		wasActive := b.connID == cid
+		if wasActive {
 			b.conn = nil
 			b.connID = ""
+			b.extClientID = ""
 		}
 		b.mu.Unlock()
-		b.failActiveJobsForConn(cid, "浏览器发布助手连接已断开，请点击 Chrome 扩展图标或刷新扩展后重试")
-		s.Emit("publisher", map[string]any{"event": "disconnected"})
+		if wasActive {
+			b.failActiveJobsForConn(cid, "浏览器发布助手连接已断开，请点击 Chrome 扩展图标或刷新扩展后重试")
+			s.Emit("publisher", map[string]any{"event": "disconnected"})
+		}
 	}()
 
-	for {
-		var msg map[string]any
-		if err := wsjson.Read(r.Context(), conn, &msg); err != nil {
-			return
-		}
+	handleMsg := func(msg map[string]any) {
 		b.mu.Lock()
 		b.lastSeenAt = time.Now()
 		b.mu.Unlock()
@@ -620,7 +749,7 @@ func (s *Server) publisherWS(w http.ResponseWriter, r *http.Request) {
 			jobID, _ := msg["jobId"].(string)
 			platform, _ := msg["platform"].(string)
 			if jobID == "" || platform == "" {
-				continue
+				return
 			}
 			b.mu.Lock()
 			b.ackedJobs[jobID] = true
@@ -643,6 +772,18 @@ func (s *Server) publisherWS(w http.ResponseWriter, r *http.Request) {
 			}
 			b.updateJobResult(jobID, platform, res)
 		}
+	}
+
+	if !isHello {
+		handleMsg(firstMsg)
+	}
+
+	for {
+		var msg map[string]any
+		if err := wsjson.Read(r.Context(), conn, &msg); err != nil {
+			return
+		}
+		handleMsg(msg)
 	}
 }
 
