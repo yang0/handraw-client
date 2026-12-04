@@ -3,6 +3,7 @@ package plugins
 import (
 	"archive/tar"
 	"archive/zip"
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -10,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -17,7 +19,10 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/yang0/handraw-client/internal/ziputil"
@@ -26,6 +31,257 @@ import (
 // Max unpacked size per plugin (2 GiB) so asset-heavy galleries (poses, outfits, styles) install cleanly.
 const maxPluginUnpackedBytes int64 = 2 << 30
 const maxPluginSingleFileBytes int64 = 256 << 20
+
+// InstallProgress reports live stage, percentage, and byte counters during plugin installs (#293).
+type InstallProgress struct {
+	Stage           string `json:"stage"`                     // connecting | downloading | extracting | enabling
+	Message         string `json:"message"`                   // human-readable Chinese progress summary
+	Percent         int    `json:"percent,omitempty"`         // 0..100 (0 when indeterminate)
+	DownloadedBytes int64  `json:"downloadedBytes,omitempty"` // bytes received so far when known
+	TotalBytes      int64  `json:"totalBytes,omitempty"`      // total bytes when known
+	Mirror          string `json:"mirror,omitempty"`          // gitee | github | npm | url
+}
+
+type installProgressCtxKey struct{}
+type preferMirrorCtxKey struct{}
+
+// WithInstallProgress attaches a live progress callback to a plugin install context.
+func WithInstallProgress(ctx context.Context, fn func(InstallProgress)) context.Context {
+	if fn == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, installProgressCtxKey{}, fn)
+}
+
+// WithPreferMirror hints which domestic mirror (e.g. "gitee") to try first for official GitHub repos.
+func WithPreferMirror(ctx context.Context, mirror string) context.Context {
+	return context.WithValue(ctx, preferMirrorCtxKey{}, strings.ToLower(strings.TrimSpace(mirror)))
+}
+
+func preferredMirrorFromCtx(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	if v, ok := ctx.Value(preferMirrorCtxKey{}).(string); ok {
+		return v
+	}
+	return ""
+}
+
+func emitInstallProgress(ctx context.Context, p InstallProgress) {
+	if ctx == nil {
+		return
+	}
+	if fn, ok := ctx.Value(installProgressCtxKey{}).(func(InstallProgress)); ok && fn != nil {
+		fn(p)
+	}
+}
+
+func newPluginDownloadClient(totalTimeout time.Duration) *http.Client {
+	if totalTimeout <= 0 {
+		totalTimeout = 10 * time.Minute
+	}
+	return &http.Client{
+		Timeout: totalTimeout,
+		Transport: &http.Transport{
+			Proxy: http.ProxyFromEnvironment,
+			DialContext: (&net.Dialer{
+				Timeout:   15 * time.Second,
+				KeepAlive: 30 * time.Second,
+			}).DialContext,
+			TLSHandshakeTimeout:   15 * time.Second,
+			ResponseHeaderTimeout: 30 * time.Second,
+			IdleConnTimeout:       60 * time.Second,
+		},
+	}
+}
+
+func formatBytesShort(n int64) string {
+	if n <= 0 {
+		return "0 B"
+	}
+	const (
+		kb = 1024
+		mb = 1024 * kb
+		gb = 1024 * mb
+	)
+	switch {
+	case n >= gb:
+		return fmt.Sprintf("%.2f GB", float64(n)/float64(gb))
+	case n >= mb:
+		return fmt.Sprintf("%.1f MB", float64(n)/float64(mb))
+	case n >= kb:
+		return fmt.Sprintf("%.0f KB", float64(n)/float64(kb))
+	default:
+		return fmt.Sprintf("%d B", n)
+	}
+}
+
+// stallProgressReader wraps an HTTP response body to abort if no bytes arrive within
+// idleTimeout and periodically emit live download progress via ctx (#293).
+type stallProgressReader struct {
+	ctx        context.Context
+	src        io.ReadCloser
+	total      int64
+	mirror     string
+	downloaded int64
+	lastBytes  int64
+	lastEmit   time.Time
+	lastActive atomic.Int64
+	stalled    atomic.Bool
+	done       chan struct{}
+	closeOnce  sync.Once
+}
+
+func newStallProgressReader(ctx context.Context, src io.ReadCloser, total int64, mirror string, idleTimeout time.Duration) *stallProgressReader {
+	if idleTimeout <= 0 {
+		idleTimeout = 35 * time.Second
+	}
+	now := time.Now()
+	sr := &stallProgressReader{
+		ctx:      ctx,
+		src:      src,
+		total:    total,
+		mirror:   mirror,
+		lastEmit: now,
+		done:     make(chan struct{}),
+	}
+	sr.lastActive.Store(now.UnixNano())
+	checkEvery := idleTimeout / 3
+	if checkEvery > 2*time.Second {
+		checkEvery = 2 * time.Second
+	}
+	if checkEvery < 50*time.Millisecond {
+		checkEvery = 50 * time.Millisecond
+	}
+	go func() {
+		tick := time.NewTicker(checkEvery)
+		defer tick.Stop()
+		for {
+			select {
+			case <-sr.done:
+				return
+			case <-ctx.Done():
+				_ = src.Close()
+				return
+			case <-tick.C:
+				last := time.Unix(0, sr.lastActive.Load())
+				if time.Since(last) >= idleTimeout {
+					sr.stalled.Store(true)
+					_ = src.Close()
+					return
+				}
+			}
+		}
+	}()
+	return sr
+}
+
+func (sr *stallProgressReader) Read(p []byte) (int, error) {
+	n, err := sr.src.Read(p)
+	if n > 0 {
+		now := time.Now()
+		sr.lastActive.Store(now.UnixNano())
+		sr.downloaded += int64(n)
+		if now.Sub(sr.lastEmit) >= 300*time.Millisecond {
+			dt := now.Sub(sr.lastEmit).Seconds()
+			speed := int64(0)
+			if dt > 0 {
+				speed = int64(float64(sr.downloaded-sr.lastBytes) / dt)
+			}
+			pct := 0
+			msg := fmt.Sprintf("下载中 %s", formatBytesShort(sr.downloaded))
+			if sr.total > 0 {
+				pct = int(sr.downloaded * 100 / sr.total)
+				if pct > 99 {
+					pct = 99
+				}
+				msg = fmt.Sprintf("下载中 %d%% · %s / %s", pct, formatBytesShort(sr.downloaded), formatBytesShort(sr.total))
+			}
+			if speed > 0 {
+				msg += fmt.Sprintf(" (%s/s)", formatBytesShort(speed))
+			}
+			emitInstallProgress(sr.ctx, InstallProgress{
+				Stage:           "downloading",
+				Message:         msg,
+				Percent:         pct,
+				DownloadedBytes: sr.downloaded,
+				TotalBytes:      sr.total,
+				Mirror:          sr.mirror,
+			})
+			sr.lastEmit = now
+			sr.lastBytes = sr.downloaded
+		}
+	}
+	if err != nil {
+		if sr.stalled.Load() {
+			return n, errors.New("下载停滞超过 35 秒已自动中断，请检查网络或代理后重试")
+		}
+		if sr.ctx.Err() != nil {
+			return n, sr.ctx.Err()
+		}
+	}
+	return n, err
+}
+
+func (sr *stallProgressReader) Close() error {
+	sr.closeOnce.Do(func() { close(sr.done) })
+	return sr.src.Close()
+}
+
+// giteeMirrorForGitHubRepo maps official yang0 GitHub repos onto their domestic Gitee mirror.
+func giteeMirrorForGitHubRepo(repoURL string) string {
+	m := ghGitRe.FindStringSubmatch(strings.TrimSpace(repoURL))
+	if m == nil {
+		return ""
+	}
+	if !strings.EqualFold(m[1], "yang0") {
+		return ""
+	}
+	repo := strings.TrimSuffix(m[2], ".git")
+	if repo == "" {
+		return ""
+	}
+	return fmt.Sprintf("https://gitee.com/yang02010/%s.git", repo)
+}
+
+var (
+	gitRecvRe    = regexp.MustCompile(`(?i)Receiving objects:\s+(\d+)%\s+\([^)]+\)(?:,\s*([0-9.]+\s*[KMG]i?B)(?:\s*\|\s*([0-9.]+\s*[KMG]i?B/s))?)?`)
+	gitResolveRe = regexp.MustCompile(`(?i)Resolving deltas:\s+(\d+)%`)
+	gitUpdateRe  = regexp.MustCompile(`(?i)Updating files:\s+(\d+)%`)
+	gitEnumRe    = regexp.MustCompile(`(?i)(?:Enumerating|Counting|Compressing) objects:\s+(\d+)%`)
+)
+
+func parseGitProgressLine(line, mirror string) (InstallProgress, bool) {
+	s := strings.TrimSpace(line)
+	if s == "" {
+		return InstallProgress{}, false
+	}
+	if m := gitRecvRe.FindStringSubmatch(s); m != nil {
+		pct, _ := strconv.Atoi(m[1])
+		msg := fmt.Sprintf("下载中 %d%%", pct)
+		if m[2] != "" {
+			msg += " · " + strings.TrimSpace(m[2])
+		}
+		if m[3] != "" {
+			msg += " (" + strings.TrimSpace(m[3]) + ")"
+		}
+		return InstallProgress{Stage: "downloading", Message: msg, Percent: pct, Mirror: mirror}, true
+	}
+	if m := gitResolveRe.FindStringSubmatch(s); m != nil {
+		pct, _ := strconv.Atoi(m[1])
+		return InstallProgress{Stage: "extracting", Message: fmt.Sprintf("校验解压 %d%%", pct), Percent: pct, Mirror: mirror}, true
+	}
+	if m := gitUpdateRe.FindStringSubmatch(s); m != nil {
+		pct, _ := strconv.Atoi(m[1])
+		return InstallProgress{Stage: "extracting", Message: fmt.Sprintf("写入文件 %d%%", pct), Percent: pct, Mirror: mirror}, true
+	}
+	if m := gitEnumRe.FindStringSubmatch(s); m != nil {
+		pct, _ := strconv.Atoi(m[1])
+		return InstallProgress{Stage: "connecting", Message: fmt.Sprintf("准备拉取 %d%%", pct), Percent: pct / 4, Mirror: mirror}, true
+	}
+	return InstallProgress{}, false
+}
 
 // MarketLocalizedText maps BCP-47 language codes ("zh", "en", ...) to strings.
 type MarketLocalizedText map[string]string
@@ -262,10 +518,44 @@ func (r *Runtime) InstallGit(ctx context.Context, repoURL, commit, subdir, sourc
 
 	// Strategy 1: Native Git shallow clone / sparse-checkout (works on GitHub, Gitee, GitLab, any repo size).
 	if gitBin, err := exec.LookPath("git"); err == nil && gitBin != "" {
-		if c, gitErr := r.installViaGitCLI(ctx, gitBin, repoURL, commit, cleanSub, sourceTag); gitErr == nil {
-			return c, nil
-		} else if !ghGitRe.MatchString(repoURL) {
-			return Community{}, fmt.Errorf("Git 拉取插件失败：%w", gitErr)
+		// Build ordered mirror candidates: when domestic Gitee mirror is preferred (default in China)
+		// and this is an official yang0 GitHub repo, try Gitee first (fails fast in <1s if 401/404 or
+		// commit not synced yet), then GitHub.
+		type gitCand struct {
+			url    string
+			mirror string
+		}
+		var cands []gitCand
+		giteeMirror := giteeMirrorForGitHubRepo(repoURL)
+		if giteeMirror != "" && preferredMirrorFromCtx(ctx) != "github" {
+			cands = append(cands, gitCand{url: giteeMirror, mirror: "gitee"})
+		}
+		cands = append(cands, gitCand{url: repoURL, mirror: mirrorLabelForURL(repoURL)})
+		if giteeMirror != "" && preferredMirrorFromCtx(ctx) == "github" {
+			cands = append(cands, gitCand{url: giteeMirror, mirror: "gitee"})
+		}
+
+		var lastGitErr error
+		for _, cand := range cands {
+			if ctx.Err() != nil {
+				return Community{}, ctx.Err()
+			}
+			emitInstallProgress(ctx, InstallProgress{
+				Stage:   "connecting",
+				Message: fmt.Sprintf("正在连接 %s 仓库…", cand.mirror),
+				Mirror:  cand.mirror,
+			})
+			c, gitErr := r.installViaGitCLI(ctx, gitBin, cand.url, repoURL, cand.mirror, commit, cleanSub, sourceTag)
+			if gitErr == nil {
+				return c, nil
+			}
+			lastGitErr = gitErr
+			if ctx.Err() != nil {
+				return Community{}, ctx.Err()
+			}
+		}
+		if !ghGitRe.MatchString(repoURL) {
+			return Community{}, fmt.Errorf("Git 拉取插件失败：%w", lastGitErr)
 		}
 		// If git CLI failed on a GitHub URL (e.g. proxy mismatch), fall through to HTTPS streaming tar.gz.
 	}
@@ -276,6 +566,11 @@ func (r *Runtime) InstallGit(ctx context.Context, repoURL, commit, subdir, sourc
 		if ref == "" {
 			ref = "HEAD"
 		}
+		emitInstallProgress(ctx, InstallProgress{
+			Stage:   "connecting",
+			Message: "正在切换 GitHub 归档直连下载…",
+			Mirror:  "github",
+		})
 		tarURL := fmt.Sprintf("https://codeload.github.com/%s/%s/tar.gz/%s", m[1], m[2], url.PathEscape(ref))
 		c, err := r.InstallTarGzURL(ctx, tarURL, cleanSub, sourceTag)
 		if err == nil {
@@ -295,7 +590,19 @@ func (r *Runtime) InstallGit(ctx context.Context, repoURL, commit, subdir, sourc
 	return Community{}, fmt.Errorf("未检测到本机 git，且暂无法直接归档下载该仓库：%s", repoURL)
 }
 
-func (r *Runtime) installViaGitCLI(ctx context.Context, gitBin, repoURL, commit, cleanSub, sourceTag string) (Community, error) {
+func mirrorLabelForURL(rawURL string) string {
+	low := strings.ToLower(strings.TrimSpace(rawURL))
+	switch {
+	case strings.Contains(low, "gitee.com"):
+		return "gitee"
+	case strings.Contains(low, "github.com"):
+		return "github"
+	default:
+		return "git"
+	}
+}
+
+func (r *Runtime) installViaGitCLI(ctx context.Context, gitBin, fetchURL, canonicalRepoURL, mirror, commit, cleanSub, sourceTag string) (Community, error) {
 	if err := os.MkdirAll(r.Dir, 0o755); err != nil {
 		return Community{}, err
 	}
@@ -308,26 +615,94 @@ func (r *Runtime) installViaGitCLI(ctx context.Context, gitBin, repoURL, commit,
 	gitCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 
-	runGit := func(args ...string) error {
-		cmd := exec.CommandContext(gitCtx, gitBin, args...)
+	// Harden git against Windows Credential Manager prompts and silent 10-minute stalls (#293):
+	// abort cleanly if transfer stays below 1 KB/s for 25 seconds.
+	gitBaseFlags := []string{
+		"-c", "credential.helper=",
+		"-c", "http.lowSpeedLimit=1024",
+		"-c", "http.lowSpeedTime=25",
+		"-c", "core.askPass=",
+	}
+
+	runGit := func(streamProgress bool, args ...string) error {
+		fullArgs := append(append([]string{}, gitBaseFlags...), args...)
+		cmd := exec.CommandContext(gitCtx, gitBin, fullArgs...)
 		cmd.Dir = tmp
-		cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+		cmd.Env = append(os.Environ(),
+			"GIT_TERMINAL_PROMPT=0",
+			"GCM_INTERACTIVE=never",
+			"GIT_ASKPASS=",
+		)
 		hideWindow(cmd)
-		out, err := cmd.CombinedOutput()
+
+		if !streamProgress {
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				msg := strings.TrimSpace(string(out))
+				if len(msg) > 260 {
+					msg = msg[len(msg)-260:]
+				}
+				return fmt.Errorf("%s: %w (%s)", strings.Join(args, " "), err, msg)
+			}
+			return nil
+		}
+
+		stderr, err := cmd.StderrPipe()
 		if err != nil {
-			msg := strings.TrimSpace(string(out))
+			return err
+		}
+		var stdoutBuf bytes.Buffer
+		cmd.Stdout = &stdoutBuf
+		if err := cmd.Start(); err != nil {
+			return err
+		}
+
+		var tailLines []string
+		sc := bufio.NewScanner(stderr)
+		sc.Buffer(make([]byte, 0, 16*1024), 256*1024)
+		sc.Split(func(data []byte, atEOF bool) (advance int, token []byte, err error) {
+			if atEOF && len(data) == 0 {
+				return 0, nil, nil
+			}
+			if i := bytes.IndexAny(data, "\r\n"); i >= 0 {
+				return i + 1, data[:i], nil
+			}
+			if atEOF {
+				return len(data), data, nil
+			}
+			return 0, nil, nil
+		})
+		for sc.Scan() {
+			line := strings.TrimSpace(sc.Text())
+			if line == "" {
+				continue
+			}
+			tailLines = append(tailLines, line)
+			if len(tailLines) > 12 {
+				tailLines = tailLines[len(tailLines)-12:]
+			}
+			if p, ok := parseGitProgressLine(line, mirror); ok {
+				emitInstallProgress(ctx, p)
+			}
+		}
+		waitErr := cmd.Wait()
+		if waitErr != nil {
+			msg := strings.TrimSpace(strings.Join(tailLines, " | "))
+			if msg == "" {
+				msg = strings.TrimSpace(stdoutBuf.String())
+			}
 			if len(msg) > 260 {
 				msg = msg[len(msg)-260:]
 			}
-			return fmt.Errorf("%s: %w (%s)", strings.Join(args, " "), err, msg)
+			return fmt.Errorf("%s: %w (%s)", strings.Join(args, " "), waitErr, msg)
 		}
 		return nil
 	}
 
-	if err := runGit("init", "-q"); err != nil {
+	if err := runGit(false, "init", "-q"); err != nil {
 		return Community{}, err
 	}
-	if err := runGit("remote", "add", "origin", repoURL); err != nil {
+	if err := runGit(false, "remote", "add", "origin", fetchURL); err != nil {
 		return Community{}, err
 	}
 	targetRef := commit
@@ -337,19 +712,23 @@ func (r *Runtime) installViaGitCLI(ctx context.Context, gitBin, repoURL, commit,
 
 	if cleanSub != "" {
 		// Monorepo sparse-checkout: fetch only the plugin subdirectory blobs!
-		_ = runGit("sparse-checkout", "init", "--cone")
-		_ = runGit("sparse-checkout", "set", cleanSub)
-		if err := runGit("fetch", "--depth", "1", "--filter=blob:none", "origin", targetRef); err != nil {
-			if err2 := runGit("fetch", "--depth", "1", "origin", targetRef); err2 != nil {
+		_ = runGit(false, "sparse-checkout", "init", "--cone")
+		_ = runGit(false, "sparse-checkout", "set", cleanSub)
+		if err := runGit(true, "fetch", "--depth", "1", "--filter=blob:none", "--progress", "origin", targetRef); err != nil {
+			if ctx.Err() != nil {
+				return Community{}, ctx.Err()
+			}
+			if err2 := runGit(true, "fetch", "--depth", "1", "--progress", "origin", targetRef); err2 != nil {
 				return Community{}, err2
 			}
 		}
 	} else {
-		if err := runGit("fetch", "--depth", "1", "origin", targetRef); err != nil {
+		if err := runGit(true, "fetch", "--depth", "1", "--progress", "origin", targetRef); err != nil {
 			return Community{}, err
 		}
 	}
-	if err := runGit("checkout", "--force", "-q", "FETCH_HEAD"); err != nil {
+	emitInstallProgress(ctx, InstallProgress{Stage: "extracting", Message: "正在检出并整理插件文件…", Percent: 92, Mirror: mirror})
+	if err := runGit(true, "checkout", "--force", "--progress", "FETCH_HEAD"); err != nil {
 		return Community{}, err
 	}
 
@@ -395,7 +774,7 @@ func (r *Runtime) installViaGitCLI(ctx context.Context, gitBin, repoURL, commit,
 	meta := InstallMeta{
 		Type:    "git",
 		Source:  sourceTag,
-		RepoURL: repoURL,
+		RepoURL: canonicalRepoURL,
 		Subdir:  cleanSub,
 		Commit:  resolvedCommit,
 	}
@@ -470,7 +849,7 @@ func (r *Runtime) InstallZipURL(ctx context.Context, rawURL, subdir, source stri
 		return Community{}, err
 	}
 	req.Header.Set("User-Agent", "handraw-client")
-	client := &http.Client{Timeout: 10 * time.Minute}
+	client := newPluginDownloadClient(10 * time.Minute)
 	resp, err := client.Do(req)
 	if err != nil {
 		return Community{}, fmt.Errorf("下载插件压缩包失败：%w", err)
@@ -485,7 +864,9 @@ func (r *Runtime) InstallZipURL(ctx context.Context, rawURL, subdir, source stri
 	}
 	tmpPath := tmpFile.Name()
 	defer os.Remove(tmpPath)
-	n, err := io.Copy(tmpFile, io.LimitReader(resp.Body, maxPluginUnpackedBytes+1))
+	sr := newStallProgressReader(ctx, resp.Body, resp.ContentLength, mirrorLabelForURL(rawURL), 35*time.Second)
+	defer sr.Close()
+	n, err := io.Copy(tmpFile, io.LimitReader(sr, maxPluginUnpackedBytes+1))
 	_ = tmpFile.Close()
 	if err != nil {
 		return Community{}, fmt.Errorf("保存插件压缩包失败：%w", err)
@@ -493,6 +874,7 @@ func (r *Runtime) InstallZipURL(ctx context.Context, rawURL, subdir, source stri
 	if n > maxPluginUnpackedBytes {
 		return Community{}, errors.New("插件压缩包超过 2 GB 限制")
 	}
+	emitInstallProgress(ctx, InstallProgress{Stage: "extracting", Message: "正在解压插件包…", Percent: 95})
 	zr, err := zip.OpenReader(tmpPath)
 	if err != nil {
 		return Community{}, errors.New("下载的文件不是有效的 zip（可能网络中断或源地址返回了错误页）")
@@ -509,7 +891,7 @@ func (r *Runtime) InstallTarGzURL(ctx context.Context, rawURL, subdir, source st
 		return Community{}, err
 	}
 	req.Header.Set("User-Agent", "handraw-client")
-	client := &http.Client{Timeout: 10 * time.Minute}
+	client := newPluginDownloadClient(10 * time.Minute)
 	resp, err := client.Do(req)
 	if err != nil {
 		return Community{}, fmt.Errorf("下载插件包失败：%w", err)
@@ -518,7 +900,9 @@ func (r *Runtime) InstallTarGzURL(ctx context.Context, rawURL, subdir, source st
 	if resp.StatusCode != 200 {
 		return Community{}, fmt.Errorf("下载插件包失败：HTTP %d", resp.StatusCode)
 	}
-	return r.InstallTarGzStream(resp.Body, subdir, source)
+	sr := newStallProgressReader(ctx, resp.Body, resp.ContentLength, mirrorLabelForURL(rawURL), 35*time.Second)
+	defer sr.Close()
+	return r.InstallTarGzStream(sr, subdir, source)
 }
 
 // InstallZipSubdir unpacks a plugin zip byte slice, optionally extracting only

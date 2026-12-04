@@ -2915,6 +2915,79 @@ dialog::backdrop {
   color: var(--ink-muted);
   cursor: default;
 }
+.pm-act.pm-cancel {
+  background: rgba(200, 75, 49, 0.08);
+  color: var(--accent);
+  border: 1px solid rgba(200, 75, 49, 0.28);
+}
+.pm-act.pm-cancel:hover:not(:disabled) {
+  background: rgba(200, 75, 49, 0.16);
+}
+.pm-card.is-installing {
+  border-color: rgba(200, 75, 49, 0.42);
+}
+.pm-install-live {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+}
+.pm-install-live-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--ink);
+}
+.pm-install-live-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pm-install-elapsed {
+  font-size: 11px;
+  color: var(--ink-muted);
+  flex-shrink: 0;
+}
+.pm-install-track {
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--line);
+  overflow: hidden;
+  position: relative;
+}
+.pm-install-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.2s ease;
+}
+.pm-install-fill.is-indeterminate {
+  width: 38%;
+  animation: pmInstallSlide 1.3s ease-in-out infinite;
+}
+@keyframes pmInstallSlide {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(280%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pm-install-fill,
+  .pm-install-fill.is-indeterminate {
+    transition: none;
+    animation: none;
+    width: 100%;
+    opacity: 0.45;
+  }
+}
 .pm-act:disabled:not(.busy) {
   opacity: 0.55;
   cursor: default;

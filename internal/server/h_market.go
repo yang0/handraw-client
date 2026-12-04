@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,6 +14,69 @@ import (
 	"github.com/yang0/handraw-client/internal/plugins"
 	"github.com/yang0/handraw-client/internal/settings"
 )
+
+type pluginInstallTask struct {
+	Name            string             `json:"name"`
+	Title           string             `json:"title,omitempty"`
+	Version         string             `json:"version,omitempty"`
+	Status          string             `json:"status"` // running | done | error | canceled
+	Stage           string             `json:"stage"`  // connecting | downloading | extracting | enabling
+	Message         string             `json:"message"`
+	Percent         int                `json:"percent,omitempty"`
+	DownloadedBytes int64              `json:"downloadedBytes,omitempty"`
+	TotalBytes      int64              `json:"totalBytes,omitempty"`
+	Mirror          string             `json:"mirror,omitempty"`
+	StartedAt       int64              `json:"startedAt"`
+	Error           string             `json:"error,omitempty"`
+	cancel          context.CancelFunc `json:"-"`
+}
+
+func (s *Server) snapshotPluginInstalls() []pluginInstallTask {
+	s.pluginInstallMu.Lock()
+	defer s.pluginInstallMu.Unlock()
+	out := make([]pluginInstallTask, 0, len(s.pluginInstalls))
+	for _, t := range s.pluginInstalls {
+		if t != nil {
+			out = append(out, *t)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].StartedAt < out[j].StartedAt })
+	return out
+}
+
+func (s *Server) pluginMarketInstalls(w http.ResponseWriter, r *http.Request) (any, error) {
+	return map[string]any{"installs": s.snapshotPluginInstalls()}, nil
+}
+
+func (s *Server) pluginMarketInstallCancel(w http.ResponseWriter, r *http.Request) (any, error) {
+	var body struct {
+		Name string `json:"name"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	name := strings.TrimSpace(body.Name)
+	if name == "" {
+		return nil, bad("缺少插件名称")
+	}
+	s.pluginInstallMu.Lock()
+	task := s.pluginInstalls[name]
+	var cancel context.CancelFunc
+	var snap pluginInstallTask
+	if task != nil {
+		cancel = task.cancel
+		task.Status = "canceled"
+		task.Message = "正在取消安装…"
+		snap = *task
+	}
+	s.pluginInstallMu.Unlock()
+	if cancel == nil {
+		return map[string]any{"ok": true, "canceled": false}, nil
+	}
+	s.Emit("plugin_install", snap)
+	cancel()
+	return map[string]any{"ok": true, "canceled": true}, nil
+}
 
 type marketViewPlugin struct {
 	SourceID         string                 `json:"sourceId"`
@@ -441,11 +505,92 @@ func (s *Server) pluginMarketInstall(w http.ResponseWriter, r *http.Request) (an
 		}
 	}
 
-	c, err := s.Plugins.InstallFromMarketVersion(r.Context(), targetPlugin.Name, chosen, targetSrc.URL)
+	installCtx, installCancel := context.WithCancel(r.Context())
+	defer installCancel()
+
+	task := &pluginInstallTask{
+		Name:      targetPlugin.Name,
+		Title:     firstStr(targetPlugin.Title.Pick("zh", "en"), targetPlugin.Name),
+		Version:   chosen.Version,
+		Status:    "running",
+		Stage:     "connecting",
+		Message:   "正在准备下载插件…",
+		StartedAt: time.Now().UnixMilli(),
+		cancel:    installCancel,
+	}
+	s.pluginInstallMu.Lock()
+	if s.pluginInstalls == nil {
+		s.pluginInstalls = map[string]*pluginInstallTask{}
+	}
+	if existing := s.pluginInstalls[targetPlugin.Name]; existing != nil && existing.Status == "running" {
+		s.pluginInstallMu.Unlock()
+		return nil, bad("该插件已在安装中，请等待完成或先取消")
+	}
+	s.pluginInstalls[targetPlugin.Name] = task
+	initSnap := *task
+	s.pluginInstallMu.Unlock()
+	s.Emit("plugin_install", initSnap)
+
+	finishTask := func(status, msg, errMsg string) {
+		s.pluginInstallMu.Lock()
+		if cur := s.pluginInstalls[targetPlugin.Name]; cur == task {
+			delete(s.pluginInstalls, targetPlugin.Name)
+		}
+		task.Status = status
+		if msg != "" {
+			task.Message = msg
+		}
+		task.Error = errMsg
+		if status == "done" {
+			task.Percent = 100
+		}
+		snap := *task
+		s.pluginInstallMu.Unlock()
+		s.Emit("plugin_install", snap)
+	}
+
+	updateProgress := func(p plugins.InstallProgress) {
+		s.pluginInstallMu.Lock()
+		if task.Status == "canceled" {
+			s.pluginInstallMu.Unlock()
+			return
+		}
+		if p.Stage != "" {
+			task.Stage = p.Stage
+		}
+		if p.Message != "" {
+			task.Message = p.Message
+		}
+		if p.Percent > 0 {
+			task.Percent = p.Percent
+		}
+		if p.DownloadedBytes > 0 {
+			task.DownloadedBytes = p.DownloadedBytes
+		}
+		if p.TotalBytes > 0 {
+			task.TotalBytes = p.TotalBytes
+		}
+		if p.Mirror != "" {
+			task.Mirror = p.Mirror
+		}
+		snap := *task
+		s.pluginInstallMu.Unlock()
+		s.Emit("plugin_install", snap)
+	}
+
+	installCtx = plugins.WithPreferMirror(installCtx, firstStr(st.PreferredMarketMirror, "gitee"))
+	installCtx = plugins.WithInstallProgress(installCtx, updateProgress)
+
+	c, err := s.Plugins.InstallFromMarketVersion(installCtx, targetPlugin.Name, chosen, targetSrc.URL)
 	if err != nil {
 		if wasEnabled && s.DSH != nil {
-			_ = s.SyncDSH(r.Context())
+			_ = s.SyncDSH(context.Background())
 		}
+		if errors.Is(err, context.Canceled) || installCtx.Err() != nil {
+			finishTask("canceled", "已取消安装", "")
+			return nil, bad("已取消安装")
+		}
+		finishTask("error", "安装失败", err.Error())
 		return nil, bad(err.Error())
 	}
 	if c.Install != nil {
@@ -462,6 +607,7 @@ func (s *Server) pluginMarketInstall(w http.ResponseWriter, r *http.Request) (an
 	s.invalidatePluginUpdateCache()
 	shouldEnable := body.Enable || wasEnabled
 	if shouldEnable && !(c.Kind == "dsh" && c.DSH != nil && c.DSH.Compat == "unsupported") {
+		updateProgress(plugins.InstallProgress{Stage: "enabling", Message: "正在启用并启动插件工作台…", Percent: 97})
 		_, _ = settings.Update(func(st *settings.Settings) error {
 			if st.Plugins == nil {
 				st.Plugins = map[string]bool{}
@@ -471,16 +617,18 @@ func (s *Server) pluginMarketInstall(w http.ResponseWriter, r *http.Request) (an
 		})
 		c.Enabled = true
 		if c.Kind == "dsh" && s.DSH != nil {
-			if err := s.SyncDSH(r.Context()); err != nil {
+			if err := s.SyncDSH(installCtx); err != nil {
 				_, _ = settings.Update(func(st *settings.Settings) error {
 					st.Plugins["community:"+c.ID] = false
 					return nil
 				})
 				c.Enabled = false
+				finishTask("error", "插件已安装，但启用失败", err.Error())
 				return nil, bad("插件已安装，但启用失败：" + err.Error())
 			}
 		}
 	}
+	finishTask("done", "安装完成", "")
 	s.Emit("plugins", s.Plugins.States())
 	return map[string]any{"plugin": c}, nil
 }

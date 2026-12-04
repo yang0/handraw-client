@@ -1,4 +1,4 @@
-import { api, clear, closeModal, el, openURL, showModal, toast } from "../api.js";
+import { api, clear, closeModal, el, onEvent, openURL, showModal, toast } from "../api.js";
 import { fallbackPluginIcon } from "../plugin-icons.js";
 import {
   mirrorTag,
@@ -22,8 +22,18 @@ const state = {
   checkingUpdates: false,
   updatingAll: false,
   busyIds: new Set(),
+  installProgress: new Map(), // pluginName -> { stage, message, percent, mirror, startedAt, canceling }
   lastCheck: null, // { at, outdatedCount, plugins: [] }
 };
+
+function formatElapsedShort(startedAt) {
+  if (!startedAt) return "";
+  const sec = Math.max(0, Math.floor((Date.now() - Number(startedAt)) / 1000));
+  if (sec < 60) return `${sec}s`;
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m}m${String(s).padStart(2, "0")}s`;
+}
 
 function formatCheckTime(ms) {
   if (!ms) return "";
@@ -484,10 +494,54 @@ function renderMarketTab(stage, root, ctx, buildDshDiscover, subToggle) {
   const gridHost = el("div", { class: "col", style: { gap: "10px" } });
   let marketData = null;
 
+  let elapsedTimer = null;
+  const syncElapsedTimer = () => {
+    const hasActive = state.installProgress.size > 0;
+    if (hasActive && !elapsedTimer) {
+      elapsedTimer = setInterval(() => {
+        if (!stage.isConnected || state.installProgress.size === 0) {
+          clearInterval(elapsedTimer);
+          elapsedTimer = null;
+          return;
+        }
+        paint();
+      }, 1000);
+    } else if (!hasActive && elapsedTimer) {
+      clearInterval(elapsedTimer);
+      elapsedTimer = null;
+    }
+  };
+
+  const cancelMarketInstall = async (p) => {
+    if (!p?.name) return;
+    const prev = state.installProgress.get(p.name) || {};
+    state.installProgress.set(p.name, { ...prev, canceling: true, message: "正在取消安装…" });
+    paint();
+    try {
+      const res = await api("POST", "/api/plugins/market/install/cancel", { name: p.name });
+      if (!res?.canceled) {
+        state.busyIds.delete(`mkt:${p.name}`);
+        state.installProgress.delete(p.name);
+        syncElapsedTimer();
+        if (stage.isConnected) paint();
+      }
+      toast(`已取消安装「${p.title || p.name}」`);
+    } catch (e) {
+      toast(e?.message || "取消失败");
+    }
+  };
+
   const installOrUpdateMarketPlugin = async (p, version) => {
     const busyKey = `mkt:${p.name}`;
     if (state.busyIds.has(busyKey)) return;
     state.busyIds.add(busyKey);
+    state.installProgress.set(p.name, {
+      stage: "connecting",
+      message: "正在连接插件仓库…",
+      percent: 0,
+      startedAt: Date.now(),
+    });
+    syncElapsedTimer();
     paint();
     try {
       await api("POST", "/api/plugins/market/install", {
@@ -502,9 +556,14 @@ function renderMarketTab(stage, root, ctx, buildDshDiscover, subToggle) {
       closeModal();
       await loadMarket(false);
     } catch (e) {
-      toast(e.message || "操作失败");
+      const msg = String(e?.message || "操作失败");
+      if (!msg.includes("已取消")) {
+        toast(msg);
+      }
     } finally {
       state.busyIds.delete(busyKey);
+      state.installProgress.delete(p.name);
+      syncElapsedTimer();
       if (stage.isConnected) paint();
     }
   };
@@ -601,21 +660,31 @@ function renderMarketTab(stage, root, ctx, buildDshDiscover, subToggle) {
       }, "打开插件"));
     }
     if (!p.installed || hasUp) {
-      const modalActBtn = el("button", {
-        type: "button",
-        class: "btn btn-primary",
-        disabled: isBusy,
-        onClick: async () => {
-          modalActBtn.disabled = true;
-          modalActBtn.textContent = hasUp ? "更新中…" : "安装中…";
-          await installOrUpdateMarketPlugin(p, p.latestVersion);
-          if (modalActBtn.isConnected) {
-            modalActBtn.disabled = false;
-            modalActBtn.textContent = hasUp ? `更新到 v${p.latestVersion}` : "安装并启用";
-          }
-        },
-      }, isBusy ? (hasUp ? "更新中…" : "安装中…") : (hasUp ? `更新到 v${p.latestVersion}` : "安装并启用"));
-      footerBtns.push(modalActBtn);
+      if (isBusy) {
+        footerBtns.push(el("button", {
+          type: "button",
+          class: "btn",
+          onClick: async () => {
+            await cancelMarketInstall(p);
+            closeModal();
+          },
+        }, "✕ 取消安装"));
+      } else {
+        const modalActBtn = el("button", {
+          type: "button",
+          class: "btn btn-primary",
+          onClick: async () => {
+            modalActBtn.disabled = true;
+            modalActBtn.textContent = hasUp ? "更新中…" : "安装中…";
+            await installOrUpdateMarketPlugin(p, p.latestVersion);
+            if (modalActBtn.isConnected) {
+              modalActBtn.disabled = false;
+              modalActBtn.textContent = hasUp ? `更新到 v${p.latestVersion}` : "安装并启用";
+            }
+          },
+        }, hasUp ? `更新到 v${p.latestVersion}` : "安装并启用");
+        footerBtns.push(modalActBtn);
+      }
     } else {
       footerBtns.push(el("button", { type: "button", class: "btn", disabled: true }, "已安装最新"));
     }
@@ -739,15 +808,22 @@ function renderMarketTab(stage, root, ctx, buildDshDiscover, subToggle) {
     list.forEach((p) => {
       const { src, fb } = iconURLForMarket(p, ctx.token);
       const busyKey = `mkt:${p.name}`;
-      const isBusy = state.busyIds.has(busyKey);
+      const prog = state.installProgress.get(p.name) || null;
+      const isBusy = state.busyIds.has(busyKey) || Boolean(prog);
       const hasUp = Boolean(p.updateAvailable);
 
       let actBtn;
       if (isBusy) {
-        actBtn = el("button", { type: "button", class: "pm-act busy", disabled: true },
-          el("span", { class: "pm-spin", "aria-hidden": "true" }),
-          el("span", null, hasUp ? "更新中" : "安装中")
-        );
+        actBtn = el("button", {
+          type: "button",
+          class: "pm-act pm-cancel",
+          disabled: Boolean(prog?.canceling),
+          title: "点击立即中止当前安装任务",
+          onClick: (ev) => {
+            ev.stopPropagation();
+            cancelMarketInstall(p);
+          },
+        }, prog?.canceling ? "取消中…" : "✕ 取消");
       } else if (hasUp) {
         actBtn = el("button", {
           type: "button",
@@ -805,8 +881,29 @@ function renderMarketTab(stage, root, ctx, buildDshDiscover, subToggle) {
         metaChips.push(el("span", { class: "pm-chip" }, cats[ck] || ck));
       });
 
+      const liveProgressEl = isBusy ? (() => {
+        const pct = Math.max(0, Math.min(100, Number(prog?.percent || 0)));
+        const elapsed = formatElapsedShort(prog?.startedAt);
+        const msg = prog?.message || (hasUp ? "正在更新插件…" : "正在安装插件…");
+        return el("div", { class: "pm-install-live", role: "status" },
+          el("div", { class: "pm-install-live-row" },
+            el("span", { class: "pm-install-live-text" },
+              el("span", { class: "pm-spin", "aria-hidden": "true" }),
+              el("span", null, msg)
+            ),
+            elapsed ? el("span", { class: "pm-install-elapsed mono" }, elapsed) : null
+          ),
+          el("div", { class: "pm-install-track" },
+            el("div", {
+              class: "pm-install-fill" + (pct > 0 ? "" : " is-indeterminate"),
+              style: pct > 0 ? { width: `${pct}%` } : undefined,
+            })
+          )
+        );
+      })() : null;
+
       const card = el("article", {
-        class: "pm-card",
+        class: "pm-card" + (isBusy ? " is-installing" : ""),
         tabindex: "0",
         role: "button",
         "aria-label": `${p.title || p.name}，点击查看详情`,
@@ -826,6 +923,7 @@ function renderMarketTab(stage, root, ctx, buildDshDiscover, subToggle) {
           ),
           actBtn
         ),
+        liveProgressEl,
         el("p", { class: "pm-card-desc", title: p.description || "" }, p.description || p.name),
         el("div", { class: "pm-card-meta" }, ...metaChips)
       );
@@ -833,6 +931,55 @@ function renderMarketTab(stage, root, ctx, buildDshDiscover, subToggle) {
     });
     gridHost.appendChild(grid);
   };
+
+  // Hydrate any in-flight backend installs (e.g. if user navigated away and returned) and subscribe to live SSE progress (#293).
+  let unsubInstall = null;
+  unsubInstall = onEvent((msg) => {
+    if (!stage.isConnected) {
+      if (typeof unsubInstall === "function") { unsubInstall(); unsubInstall = null; }
+      if (elapsedTimer) { clearInterval(elapsedTimer); elapsedTimer = null; }
+      return;
+    }
+    if (msg?.type !== "plugin_install") return;
+    const ev = msg.data || {};
+    const name = String(ev.name || "").trim();
+    if (!name) return;
+    const busyKey = `mkt:${name}`;
+    if (ev.status === "running") {
+      state.busyIds.add(busyKey);
+      const prev = state.installProgress.get(name) || {};
+      state.installProgress.set(name, {
+        ...prev,
+        stage: ev.stage || prev.stage || "connecting",
+        message: ev.message || prev.message || "正在安装…",
+        percent: typeof ev.percent === "number" ? ev.percent : (prev.percent || 0),
+        mirror: ev.mirror || prev.mirror || "",
+        startedAt: ev.startedAt || prev.startedAt || Date.now(),
+        canceling: false,
+      });
+    } else {
+      state.busyIds.delete(busyKey);
+      state.installProgress.delete(name);
+      if (ev.status === "done") {
+        loadMarket(false);
+      }
+    }
+    syncElapsedTimer();
+    paint();
+  });
+
+  api("GET", "/api/plugins/market/installs").then((res) => {
+    if (!stage.isConnected) return;
+    const list = Array.isArray(res?.installs) ? res.installs : [];
+    for (const it of list) {
+      if (it?.name && it.status === "running") {
+        state.busyIds.add(`mkt:${it.name}`);
+        state.installProgress.set(it.name, it);
+      }
+    }
+    syncElapsedTimer();
+    if (list.length) paint();
+  }).catch(() => {});
 
   const loadMarket = async (refresh = false) => {
     marketData = null;

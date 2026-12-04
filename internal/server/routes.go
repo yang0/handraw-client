@@ -303,6 +303,8 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/plugins/market/sources", s.h(s.pluginMarketAddSource))
 	m.HandleFunc("DELETE /api/plugins/market/sources/{id}", s.h(s.pluginMarketRemoveSource))
 	m.HandleFunc("POST /api/plugins/market/install", s.h(s.pluginMarketInstall))
+	m.HandleFunc("GET /api/plugins/market/installs", s.h(s.pluginMarketInstalls))
+	m.HandleFunc("POST /api/plugins/market/install/cancel", s.h(s.pluginMarketInstallCancel))
 	m.HandleFunc("PATCH /api/plugins/{id}", s.h(s.pluginPatch))
 	m.HandleFunc("POST /api/plugins/install", s.h(s.pluginInstall))
 	m.HandleFunc("DELETE /api/plugins/{id}", s.h(s.pluginRemove))

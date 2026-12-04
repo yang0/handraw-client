@@ -120,3 +120,45 @@ func TestPluginMarketSourcesAndInstall(t *testing.T) {
 		t.Fatalf("delete custom source failed: %d %s", rrDel.Code, rrDel.Body.String())
 	}
 }
+
+func TestPluginMarketInstallsListAndCancel(t *testing.T) {
+	srv, cancel := setupTestServer(t, "")
+	defer cancel()
+	h := srv.Handler()
+
+	// Idle state returns empty list.
+	rrList := doReq(t, h, srv.Token, "GET", "/api/plugins/market/installs", nil)
+	if rrList.Code != 200 || !strings.Contains(rrList.Body.String(), `"installs":[]`) {
+		t.Fatalf("expected empty installs list, got %d %s", rrList.Code, rrList.Body.String())
+	}
+
+	// Cancelling a non-existent install succeeds gracefully with canceled=false.
+	rrMiss := doReq(t, h, srv.Token, "POST", "/api/plugins/market/install/cancel", map[string]any{"name": "dsh-missing"})
+	if rrMiss.Code != 200 || !strings.Contains(rrMiss.Body.String(), `"canceled":false`) {
+		t.Fatalf("expected canceled=false for missing install, got %d %s", rrMiss.Code, rrMiss.Body.String())
+	}
+
+	// Register a synthetic active install task and verify listing + cancellation invokes its cancel func.
+	canceled := false
+	srv.pluginInstallMu.Lock()
+	srv.pluginInstalls["dsh-slow"] = &pluginInstallTask{
+		Name:      "dsh-slow",
+		Stage:     "downloading",
+		Message:   "下载中 30%",
+		Percent:   30,
+		Status:    "running",
+		StartedAt: 1700000000000,
+		cancel:    func() { canceled = true },
+	}
+	srv.pluginInstallMu.Unlock()
+
+	rrActive := doReq(t, h, srv.Token, "GET", "/api/plugins/market/installs", nil)
+	if rrActive.Code != 200 || !strings.Contains(rrActive.Body.String(), `"name":"dsh-slow"`) || !strings.Contains(rrActive.Body.String(), `"percent":30`) {
+		t.Fatalf("expected active install snapshot, got %d %s", rrActive.Code, rrActive.Body.String())
+	}
+
+	rrCancel := doReq(t, h, srv.Token, "POST", "/api/plugins/market/install/cancel", map[string]any{"name": "dsh-slow"})
+	if rrCancel.Code != 200 || !strings.Contains(rrCancel.Body.String(), `"canceled":true`) || !canceled {
+		t.Fatalf("expected active install to cancel, got %d %s canceled=%v", rrCancel.Code, rrCancel.Body.String(), canceled)
+	}
+}

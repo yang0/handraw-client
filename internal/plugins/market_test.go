@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func tgzOf(t *testing.T, files map[string]string) []byte {
@@ -171,5 +173,58 @@ func TestInstallGitShallowAndSparseSubdir(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(c.Dir, "BIG_UNRELATED.txt")); err == nil {
 		t.Fatal("sparse subdir install leaked unrelated root file")
+	}
+}
+
+func TestParseGitProgressLine(t *testing.T) {
+	p, ok := parseGitProgressLine("Receiving objects:  42% (126/300), 18.40 MiB | 1.25 MiB/s", "gitee")
+	if !ok || p.Stage != "downloading" || p.Percent != 42 || p.Mirror != "gitee" || !strings.Contains(p.Message, "18.40 MiB") || !strings.Contains(p.Message, "1.25 MiB/s") {
+		t.Fatalf("unexpected receiving progress: ok=%v p=%+v", ok, p)
+	}
+	p2, ok := parseGitProgressLine("Resolving deltas: 100% (45/45), done.", "github")
+	if !ok || p2.Stage != "extracting" || p2.Percent != 100 {
+		t.Fatalf("unexpected resolving progress: ok=%v p=%+v", ok, p2)
+	}
+	p3, ok := parseGitProgressLine("Updating files:  75% (15/20)", "github")
+	if !ok || p3.Stage != "extracting" || p3.Percent != 75 {
+		t.Fatalf("unexpected updating progress: ok=%v p=%+v", ok, p3)
+	}
+	if _, ok := parseGitProgressLine("remote: Total 300 (delta 45)", "github"); ok {
+		t.Fatal("expected non-progress line to be ignored")
+	}
+}
+
+func TestGiteeMirrorForGitHubRepo(t *testing.T) {
+	if got := giteeMirrorForGitHubRepo("https://github.com/yang0/handraw-style.git"); got != "https://gitee.com/yang02010/handraw-style.git" {
+		t.Fatalf("unexpected mirror: %q", got)
+	}
+	if got := giteeMirrorForGitHubRepo("https://github.com/yang0/dsh-handraw-style"); got != "https://gitee.com/yang02010/dsh-handraw-style.git" {
+		t.Fatalf("unexpected mirror without .git: %q", got)
+	}
+	if got := giteeMirrorForGitHubRepo("https://github.com/someoneelse/demo.git"); got != "" {
+		t.Fatalf("expected third-party repo not to map to yang02010 gitee, got %q", got)
+	}
+}
+
+func TestStallProgressReaderAbortsOnIdle(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer pw.Close()
+
+	var events []InstallProgress
+	ctx := WithInstallProgress(context.Background(), func(p InstallProgress) {
+		events = append(events, p)
+	})
+	sr := newStallProgressReader(ctx, pr, 1024, "github", 150*time.Millisecond)
+	defer sr.Close()
+
+	buf := make([]byte, 32)
+	start := time.Now()
+	_, err := sr.Read(buf)
+	elapsed := time.Since(start)
+	if err == nil || !strings.Contains(err.Error(), "停滞") {
+		t.Fatalf("expected stall timeout error, got err=%v elapsed=%v", err, elapsed)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("stall timeout took too long: %v", elapsed)
 	}
 }

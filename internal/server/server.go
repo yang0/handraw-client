@@ -93,9 +93,11 @@ type Server struct {
 	login    *loginState
 	dlMu     sync.Mutex
 	pendingDL *DeepLinkIntent
-	cacheMu        sync.Mutex
-	cache          map[string]cached
-	syncResMu      sync.Mutex
+	cacheMu         sync.Mutex
+	cache           map[string]cached
+	pluginInstallMu sync.Mutex
+	pluginInstalls  map[string]*pluginInstallTask
+	syncResMu       sync.Mutex
 	lastActiveUnix atomic.Int64
 	autoShare      *autoShareManager
 	packImg        *packImageFetcher
@@ -119,10 +121,11 @@ func New(version string) *Server {
 		Skills:    skills.New(appdir.Skills()),
 		Galleries: galleries.New(),
 		DSH:       dshbridge.New(filepath.Join(appdir.Cache(), "dsh-bridge")),
-		events:    newHub(),
-		login:     &loginState{},
-		cache:     map[string]cached{},
-		packImg:   newPackImageFetcher(4),
+		events:         newHub(),
+		login:          &loginState{},
+		cache:          map[string]cached{},
+		pluginInstalls: map[string]*pluginInstallTask{},
+		packImg:        newPackImageFetcher(4),
 		Host:      nopHost{},
 		Log:       slog.Default(),
 	}
