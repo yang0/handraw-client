@@ -2,6 +2,16 @@
 
 All notable changes to `handraw-client` are documented in this file.
 
+## v0.6.37 (2026-12-04)
+
+### Features
+- **Live Plugin Market Install Progress, Gitee Mirror Fallback, Stall Guard & Cancel (#293)**: hardens Git plugin installs against credential prompts and silent 10-minute hangs (`http.lowSpeedLimit=1024`, `http.lowSpeedTime=25`, `credential.helper=`, `GCM_INTERACTIVE=never`), adds a 35-second idle stall guard for HTTP archives, prefers domestic `gitee.com/yang02010/<repo>.git` mirrors for official `yang0` repos with instant fallback to GitHub, adds `GET /api/plugins/market/installs` and `POST /api/plugins/market/install/cancel` with live SSE `plugin_install` progress, and renders real-time stage/percent/elapsed bars and `✕ 取消` buttons on market cards and detail modals.
+- **Approximate Repository & Package Size Before Install (#294)**: supports optional `sizeBytes` in DSH Format 1 `index.json` and non-blocking 6-hour cached probing of GitHub repo size and npm tarball/unpacked size (streamed via SSE `plugin_market_sizes`), displaying compact size badges on market cards (highlighting `>= 50 MB` repos) and detailed estimates in plugin detail modals.
+- **Automatic Desktop Shortcut on First Run & Updates (#292)**: creates/refreshes the desktop shortcut cleanly on first launch and after in-app updates.
+
+### Fixes
+- **Article Auto-Save on Debounce, File/Tab Switch & App Navigation (#291)**: ensures article edits auto-save reliably on debounced typing and before switching files, tabs, or navigating away.
+
 ## v0.6.36 (2026-12-03)
 
 ### Features
