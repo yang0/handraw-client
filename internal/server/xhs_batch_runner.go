@@ -185,12 +185,11 @@ func (r *XHSBatchRunner) computeStats(b *XHSBatchDoc) batchSummaryStats {
 		case "pending":
 			st.Pending++
 		}
-		if it.RunID != "" && r.s != nil && r.s.DB != nil {
-			if imgs, err := r.s.DB.Images(it.RunID); err == nil {
-				for _, im := range imgs {
-					if im.Status == "done" {
-						st.DoneImages++
-					}
+		if r.s != nil && r.s.DB != nil {
+			resolved := r.resolveTopicSlideImages(it)
+			for _, im := range resolved {
+				if im != nil && im.Status == "done" {
+					st.DoneImages++
 				}
 			}
 		}
@@ -460,8 +459,12 @@ func (r *XHSBatchRunner) RetryTopic(batchID, topicID, stage string) (*XHSBatchDo
 		it.CopyResult = nil
 		it.Status = "copy_failed"
 	case "redraw":
-		// Regenerate all images using the user's edited PlanSlides without discarding slides (#304).
+		// Regenerate all images using the user's edited PlanSlides without discarding slides (#304, #307).
 		it.RunID = ""
+		for sIdx := range it.PlanSlides {
+			it.PlanSlides[sIdx].ImageID = ""
+			it.PlanSlides[sIdx].ImageRunID = ""
+		}
 		if len(it.PlanSlides) > 0 {
 			it.Status = "plan_ready"
 			it.PlanApproved = true
@@ -514,6 +517,340 @@ func (r *XHSBatchRunner) launchLocked(batchID string) {
 	ctx, cancel := context.WithCancel(parent)
 	r.active[batchID] = cancel
 	go r.runLoop(ctx, batchID)
+}
+
+// PlanSingleTopic plans storyboard slides for one topic immediately without
+// starting image generation (#307).
+func (r *XHSBatchRunner) PlanSingleTopic(ctx context.Context, batchID, topicID string) (*XHSBatchDoc, error) {
+	r.mu.Lock()
+	if _, running := r.active[batchID]; running {
+		r.mu.Unlock()
+		return nil, bad("请先暂停当前批跑任务，再单独规划单篇分镜")
+	}
+	b, err := r.loadDoc(batchID)
+	if err != nil {
+		r.mu.Unlock()
+		return nil, err
+	}
+	found := -1
+	for i := range b.Items {
+		if b.Items[i].ID == topicID {
+			found = i
+			break
+		}
+	}
+	if found < 0 {
+		r.mu.Unlock()
+		return nil, notFound("找不到对应选题条目")
+	}
+	b.Items[found].Enabled = true
+	b.Items[found].Status = "planning"
+	b.Items[found].Error = ""
+	b.Items[found].Attempts++
+	b.CurrentIndex = found
+	_ = r.saveDocLocked(b)
+	snap := *b
+	r.mu.Unlock()
+	r.emitBatch(&snap)
+
+	slides, resolvedStyle, styleReason, pErr := r.planTopicSlides(ctx, &snap, found)
+	if pErr != nil {
+		_, _ = r.updateItem(batchID, topicID, func(_ *XHSBatchDoc, it *BatchTopicItem) {
+			it.Status = "failed"
+			it.Error = "分镜规划失败：" + pErr.Error()
+		})
+		return nil, pErr
+	}
+	updated, err := r.updateItem(batchID, topicID, func(doc *XHSBatchDoc, it *BatchTopicItem) {
+		it.PlanSlides = slides
+		it.ResolvedStyle = resolvedStyle
+		it.StyleReason = styleReason
+		it.Status = "plan_ready"
+		it.PlanApproved = false
+		it.Error = ""
+		if doc.Status == "idle" {
+			doc.Status = "paused_plan_review"
+			doc.PauseReason = fmt.Sprintf("第 %d 篇分镜已规划完成，审校后可单张出图、本篇出图或批量出图", found+1)
+		}
+	})
+	return updated, err
+}
+
+// RunSingleTopic generates ONLY the chosen topic (skipping any slides that
+// already have a completed image unless redraw=true) and then returns to a
+// paused review state without automatically running subsequent topics (#307).
+func (r *XHSBatchRunner) RunSingleTopic(batchID, topicID string, redraw bool) (*XHSBatchDoc, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if _, running := r.active[batchID]; running {
+		return nil, bad("当前批量任务正在运行中，请先暂停后再执行单篇出图")
+	}
+	b, err := r.loadDoc(batchID)
+	if err != nil {
+		return nil, err
+	}
+	found := -1
+	for i := range b.Items {
+		if b.Items[i].ID == topicID {
+			found = i
+			break
+		}
+	}
+	if found < 0 {
+		return nil, notFound("找不到对应选题条目")
+	}
+	it := &b.Items[found]
+	it.Enabled = true
+	it.Error = ""
+	it.PlanApproved = true
+	if redraw {
+		it.RunID = ""
+		for sIdx := range it.PlanSlides {
+			it.PlanSlides[sIdx].ImageID = ""
+			it.PlanSlides[sIdx].ImageRunID = ""
+		}
+		if len(it.PlanSlides) > 0 {
+			it.Status = "plan_ready"
+		} else {
+			it.Status = "pending"
+		}
+	} else if it.Status == "failed" || it.Status == "skipped" || it.Status == "done" {
+		if len(it.PlanSlides) > 0 {
+			it.Status = "plan_ready"
+		} else {
+			it.Status = "pending"
+		}
+	}
+	b.CurrentIndex = found
+	b.Status = "running"
+	b.PauseReason = ""
+	if err := r.saveDocLocked(b); err != nil {
+		return nil, err
+	}
+
+	parent := r.parentCtx
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithCancel(parent)
+	r.active[batchID] = cancel
+	go r.runSingleTopicLoop(ctx, batchID, found)
+
+	copyDoc := *b
+	go r.emitBatch(&copyDoc)
+	return &copyDoc, nil
+}
+
+func (r *XHSBatchRunner) runSingleTopicLoop(ctx context.Context, batchID string, idx int) {
+	defer func() {
+		r.mu.Lock()
+		delete(r.active, batchID)
+		r.mu.Unlock()
+	}()
+
+	stop, _ := r.processOneTopic(ctx, batchID, idx)
+	if stop || ctx.Err() != nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	cur, err := r.loadDoc(batchID)
+	if err != nil || cur.Status != "running" {
+		return
+	}
+	if r.findNextToExecute(cur) < 0 {
+		cur.Status = "completed"
+		cur.PauseReason = ""
+	} else {
+		hasPlanReady := false
+		for _, item := range cur.Items {
+			if item.Enabled && item.Status == "plan_ready" {
+				hasPlanReady = true
+				break
+			}
+		}
+		if hasPlanReady || cur.GateMode == GatePlanFirst || cur.GateMode == GatePlanEach {
+			cur.Status = "paused_plan_review"
+		} else {
+			cur.Status = "paused"
+		}
+		cur.PauseReason = fmt.Sprintf("第 %d 篇已完成出图与配文，可继续审校其他篇目或点击「批量出图」跑完剩余", idx+1)
+	}
+	_ = r.saveDocLocked(cur)
+	r.emitBatch(cur)
+}
+
+// GenerateSingleSlide generates (or regenerates) one individual storyboard slide
+// using the same field-assembled prompt pipeline as the Create tab (#307).
+func (r *XHSBatchRunner) GenerateSingleSlide(ctx context.Context, batchID, topicID string, slideIdx int) (map[string]any, error) {
+	r.mu.Lock()
+	if _, running := r.active[batchID]; running {
+		r.mu.Unlock()
+		return nil, bad("批量任务正在运行中，请先暂停后再执行单张出图")
+	}
+	b, err := r.loadDoc(batchID)
+	if err != nil {
+		r.mu.Unlock()
+		return nil, err
+	}
+	found := -1
+	for i := range b.Items {
+		if b.Items[i].ID == topicID {
+			found = i
+			break
+		}
+	}
+	if found < 0 {
+		r.mu.Unlock()
+		return nil, notFound("找不到对应选题条目")
+	}
+	it := b.Items[found]
+	if slideIdx < 0 || slideIdx >= len(it.PlanSlides) {
+		r.mu.Unlock()
+		return nil, bad("分镜页码超出范围")
+	}
+	if strings.TrimSpace(effectiveSlideTheme(it.PlanSlides[slideIdx], slideIdx)) == "" {
+		r.mu.Unlock()
+		return nil, bad("请先填写该页主题后再出图")
+	}
+	snap := *b
+	r.mu.Unlock()
+
+	// Ensure a valid style is resolved for this topic before generating.
+	resolvedStyle := strings.TrimSpace(it.ResolvedStyle)
+	resolvedReason := it.StyleReason
+	if resolvedStyle == "" || !r.isResolvedStyleValidForBatch(ctx, &snap, found) {
+		fixedStyle, reason, aiCands := r.resolveDeterministicStyle(ctx, &snap, found)
+		if fixedStyle != "" {
+			resolvedStyle = fixedStyle
+			resolvedReason = reason
+		} else if len(aiCands) > 0 {
+			resolvedStyle = aiCands[r.enabledOrdinal(&snap, found)%len(aiCands)].Number
+			resolvedReason = firstStr(reason, "候选画风")
+		} else {
+			resolvedStyle = firstStr(snap.VisualConfig.Style1, snap.Persona.DefaultStyle, "FA-002")
+		}
+		it.ResolvedStyle = resolvedStyle
+		it.StyleReason = resolvedReason
+	}
+
+	item := buildSlideGenerateItem(&snap, it, slideIdx)
+	topicSub := sanitizeName(firstNRunes(firstStr(it.Topic, fmt.Sprintf("笔记%02d", it.Index+1)), 22))
+	if topicSub == "" {
+		topicSub = fmt.Sprintf("笔记%02d", it.Index+1)
+	}
+	req := generateRequest{
+		Mode:            "canvas",
+		Title:           firstNRunes(fmt.Sprintf("%s · P%d", it.Topic, slideIdx+1), 36),
+		OriginalRequest: effectiveSlideTheme(it.PlanSlides[slideIdx], slideIdx),
+		ModelRef:        snap.VisualConfig.ModelRef,
+		Resolution:      firstStr(snap.VisualConfig.Resolution, "1k"),
+		Quality:         snap.VisualConfig.Quality,
+		Confirmed:       true,
+		GroupID:         snap.ID,
+		GroupTitle:      firstStr(snap.Title, snap.Persona.Name, "小红书批量笔记"),
+		OutputRelDir:    batchOutputRelDir(&snap),
+		OutputSubDir:    fmt.Sprintf("%02d_%s", it.Index+1, topicSub),
+		Items:           []generateItem{item},
+	}
+
+	res, err := r.s.executeGenerate(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	var runObj *store.Run
+	if ro, ok := res["run"].(*store.Run); ok && ro != nil {
+		runObj = ro
+	}
+	if runObj == nil || runObj.ID == "" {
+		return nil, bad("提交单张出图未返回 runId")
+	}
+	imgs, _ := r.s.DB.Images(runObj.ID)
+	var createdImg store.Image
+	if len(imgs) > 0 {
+		createdImg = imgs[0]
+		runObj.Images = imgs
+	}
+
+	updated, err := r.updateItem(batchID, topicID, func(_ *XHSBatchDoc, target *BatchTopicItem) {
+		target.ResolvedStyle = resolvedStyle
+		if resolvedReason != "" {
+			target.StyleReason = resolvedReason
+		}
+		if slideIdx >= 0 && slideIdx < len(target.PlanSlides) {
+			target.PlanSlides[slideIdx].ImageID = createdImg.ID
+			target.PlanSlides[slideIdx].ImageRunID = runObj.ID
+		}
+		if target.RunID == "" {
+			target.RunID = runObj.ID
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	// Watch the single image asynchronously so the batch UI and any existing post
+	// draft refresh automatically once generation completes.
+	if createdImg.ID != "" {
+		go r.watchSingleSlideImage(batchID, topicID, createdImg.ID)
+	}
+
+	out := r.summaryView(updated)
+	out["run"] = runObj
+	out["image"] = createdImg
+	out["topicId"] = topicID
+	out["slideIndex"] = slideIdx
+	return out, nil
+}
+
+func (r *XHSBatchRunner) watchSingleSlideImage(batchID, topicID, imageID string) {
+	parent := r.parentCtx
+	if parent == nil {
+		parent = context.Background()
+	}
+	interval := r.pollInterval
+	if interval <= 0 {
+		interval = 250 * time.Millisecond
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	deadline := time.Now().Add(15 * time.Minute)
+	for {
+		if time.Now().After(deadline) {
+			return
+		}
+		im, err := r.s.DB.GetImage(imageID)
+		if err != nil {
+			return
+		}
+		if im.Status != "queued" && im.Status != "running" {
+			r.mu.Lock()
+			b, lErr := r.loadDoc(batchID)
+			if lErr == nil {
+				for i := range b.Items {
+					if b.Items[i].ID == topicID {
+						if im.Status == "done" && b.Items[i].PostID != "" {
+							_, _, _ = r.assembleTopicPost(b, b.Items[i])
+						}
+						break
+					}
+				}
+				copyDoc := *b
+				r.mu.Unlock()
+				r.emitBatch(&copyDoc)
+				return
+			}
+			r.mu.Unlock()
+			return
+		}
+		select {
+		case <-parent.Done():
+			return
+		case <-ticker.C:
+		}
+	}
 }
 
 func (r *XHSBatchRunner) runLoop(ctx context.Context, batchID string) {
@@ -1136,20 +1473,20 @@ func (r *XHSBatchRunner) planTopicSlides(ctx context.Context, b *XHSBatchDoc, id
 	useIPPlanning := hasIPRefs && ipMode != IPRefModeNone
 
 	var sys strings.Builder
-	sys.WriteString("你是资深小红书图文视觉策划师。请根据博主身份、单篇选题和目标图片张数，规划一套结构清晰、可直接生图的小红书多图分镜。\n")
+	sys.WriteString("你是资深小红书图文内容策划主编。请根据博主身份、单篇选题和目标图片张数，规划一套结构清晰的多页内容分镜。\n")
 	sys.WriteString("硬性要求：\n")
-	sys.WriteString(fmt.Sprintf("1. 必须严格规划 %d 页分镜：第 1 页为高点击封面（role=cover），中间页为核心干货/步骤/对比（role=body），最后一页（张数>=3时）为总结清单或互动引导（role=summary）。\n", count))
-	sys.WriteString("2. 每页提供：title（页标题，<=12字）、theme（具体画面视觉描述，包含构图、主体与关键元素，30~70字）、text（画面上要呈现的精炼短文字，封面突出主标题，内容页1~2句要点）。\n")
-	sys.WriteString("3. 所有画面描述必须紧扣博主身份与本篇选题，避免空洞套话。\n")
+	sys.WriteString(fmt.Sprintf("1. 必须严格规划 %d 页分镜：第 1 页为小红书封面图（role=cover），中间页为核心干货/步骤/对比（role=body），最后一页（张数>=3时）为总结清单或互动引导（role=summary）。\n", count))
+	sys.WriteString("2. 视觉构图、笔触、色调、光影与版式完全交由生图模型结合画风和图型自行发挥，请勿编写画面视觉描述，也不要拆分为「图中文案」和「视觉描述」两个字段。每页只输出：title（简短页签，<=10字）和 theme（单一统一的本页主题与核心内容要点，清晰直接、可包含标题与要点，不要写镜头/构图/画风词）。\n")
+	sys.WriteString("3. 特别注意：第 1 页（role=cover）是小红书封面图，请在 theme 中直接给出有点击欲的封面主题/主标题（可注明这是小红书封面图），内容页与结尾页紧扣博主身份与本篇选题，避免空洞套话。\n")
 	nextRule := 4
 	if useIPPlanning {
 		switch ipMode {
 		case IPRefModeAll:
-			sys.WriteString(fmt.Sprintf("%d. 本博主配有固定 IP 形象参考图且策略为「每页出镜」：请为每页设置 useRef=true、refReason（12字内理由），并在每页 theme 中自然安排该 IP 形象的动作或表情。\n", nextRule))
+			sys.WriteString(fmt.Sprintf("%d. 本博主配有固定 IP 形象参考图且策略为「每页出镜」：请为每页设置 useRef=true 与 refReason（12字内理由）。\n", nextRule))
 		case IPRefModeCoverSummary:
-			sys.WriteString(fmt.Sprintf("%d. 本博主配有固定 IP 形象参考图且策略为「仅封面与结尾出镜」：封面（cover）与结尾（summary）页请设 useRef=true 并在 theme 中安排 IP 出镜；其余中间干货页设 useRef=false 且 theme 不要强行画人物，专注信息/物件/场景可视化，每页附 12 字内 refReason。\n", nextRule))
+			sys.WriteString(fmt.Sprintf("%d. 本博主配有固定 IP 形象参考图且策略为「仅封面与结尾出镜」：封面（cover）与结尾（summary）页请设 useRef=true，其余中间干货页设 useRef=false，每页附 12 字内 refReason。\n", nextRule))
 		default: // auto
-			sys.WriteString(fmt.Sprintf("%d. 本博主配有固定 IP 形象参考图，请你按每页内容智能决定是否传入 IP 参考图（输出 useRef: true/false 与 12 字内 refReason）：封面主视觉、情绪体验/情景互动/试吃测评、结尾引导页优先设 useRef=true（在 theme 中自然写入 IP 形象动作）；纯数据对比表、食材/清单罗列、步骤图解或特写物件页请设 useRef=false（theme 不要强行塞人物，保持信息构图清爽）。\n", nextRule))
+			sys.WriteString(fmt.Sprintf("%d. 本博主配有固定 IP 形象参考图，请你按每页内容智能决定是否传入 IP 参考图（输出 useRef: true/false 与 12 字内 refReason）：封面、体验/情绪/场景互动与结尾引导页优先设 useRef=true；纯数据对比、清单罗列、步骤要点或物件说明页请设 useRef=false。\n", nextRule))
 		}
 		nextRule++
 	}
@@ -1158,9 +1495,9 @@ func (r *XHSBatchRunner) planTopicSlides(ctx context.Context, b *XHSBatchDoc, id
 	}
 	sys.WriteString("严格只输出一个 JSON 对象，不要包含 Markdown 代码块或任何额外解释：\n")
 	if useIPPlanning {
-		sys.WriteString(`{"style":"画风编号(如有候选)","styleReason":"选择理由","slides":[{"role":"cover","title":"封面","theme":"画面描述","text":"画面文字","useRef":true,"refReason":"封面IP出镜吸睛"}]}`)
+		sys.WriteString(`{"style":"画风编号(如有候选)","styleReason":"选择理由","slides":[{"role":"cover","title":"封面","theme":"小红书封面图：本页核心主题与主标题","useRef":true,"refReason":"封面IP出镜吸睛"}]}`)
 	} else {
-		sys.WriteString(`{"style":"画风编号(如有候选)","styleReason":"选择理由","slides":[{"role":"cover","title":"封面","theme":"画面描述","text":"画面文字"}]}`)
+		sys.WriteString(`{"style":"画风编号(如有候选)","styleReason":"选择理由","slides":[{"role":"cover","title":"封面","theme":"小红书封面图：本页核心主题与主标题"}]}`)
 	}
 
 	var user strings.Builder
@@ -1232,9 +1569,10 @@ func (r *XHSBatchRunner) planTopicSlides(ctx context.Context, b *XHSBatchDoc, id
 	_ = json.Unmarshal([]byte(cand), &parsed)
 
 	// Normalize slide count strictly to requested imageCount.
+	// Unify into a single Theme field (no separate Text vs visual description, #307).
 	var slides []BatchSlidePlan
 	for i, sl := range parsed.Slides {
-		theme := strings.TrimSpace(sl.Theme)
+		theme := slideUnifiedTheme(sl)
 		if theme == "" {
 			theme = strings.TrimSpace(sl.Title)
 		}
@@ -1256,7 +1594,7 @@ func (r *XHSBatchRunner) planTopicSlides(ctx context.Context, b *XHSBatchDoc, id
 			Role:      role,
 			Title:     strings.TrimSpace(sl.Title),
 			Theme:     theme,
-			Text:      strings.TrimSpace(sl.Text),
+			Text:      "",
 			Layout:    strings.TrimSpace(sl.Layout),
 			UseRef:    sl.UseRef,
 			RefReason: strings.TrimSpace(sl.RefReason),
@@ -1269,25 +1607,21 @@ func (r *XHSBatchRunner) planTopicSlides(ctx context.Context, b *XHSBatchDoc, id
 		i := len(slides)
 		role := "body"
 		title := fmt.Sprintf("要点 %d", i)
-		theme := fmt.Sprintf("围绕「%s」展开第 %d 个关键可视化要点画面", it.Topic, i)
-		text := fmt.Sprintf("要点 %d", i)
+		theme := fmt.Sprintf("围绕「%s」展开第 %d 个核心要点", it.Topic, i)
 		if i == 0 {
 			role = "cover"
 			title = "封面"
-			theme = fmt.Sprintf("小红书高点击手绘封面：%s，画面主题鲜明、信息层级清晰", it.Topic)
-			text = firstNRunes(it.Topic, 18)
+			theme = fmt.Sprintf("小红书封面图：%s", it.Topic)
 		} else if count >= 3 && i == count-1 {
 			role = "summary"
 			title = "总结清单"
-			theme = fmt.Sprintf("围绕「%s」的总结清单与收藏提醒视觉页", it.Topic)
-			text = "收藏这份清单，下次直接抄作业"
+			theme = fmt.Sprintf("「%s」总结清单与收藏互动提醒", it.Topic)
 		}
 		slides = append(slides, BatchSlidePlan{
 			Index: i,
 			Role:  role,
 			Title: title,
 			Theme: theme,
-			Text:  text,
 		})
 	}
 	slides = applyIPRefModeToSlides(slides, ipMode, hasIPRefs)
@@ -1402,11 +1736,161 @@ func (r *XHSBatchRunner) refreshFailedImageForRetry(b *XHSBatchDoc, it BatchTopi
 	})
 }
 
+func buildSlideGenerateItem(b *XHSBatchDoc, it BatchTopicItem, sIdx int) generateItem {
+	sl := it.PlanSlides[sIdx]
+	ipSpecs, globalSpecs := splitBatchRefs(b)
+	hasIPRefs := len(ipSpecs) > 0
+	layout := firstStr(sl.Layout, b.VisualConfig.Layout, b.Persona.DefaultLayout)
+	ratio := firstStr(b.VisualConfig.Ratio, b.Persona.DefaultRatio, "3:4")
+	mode := firstStr(b.VisualConfig.Mode, "graphic-text")
+	extra := ""
+	if b.VisualConfig.Whitespace != "" {
+		extra = "留白程度：" + b.VisualConfig.Whitespace
+	}
+	var slideSpecs []generateItemRef
+	if slideShouldUseIPRef(b, sl, sIdx, len(it.PlanSlides), hasIPRefs) {
+		slideSpecs = append(slideSpecs, ipSpecs...)
+	}
+	if len(globalSpecs) > 0 {
+		slideSpecs = append(slideSpecs, globalSpecs...)
+	}
+	var slideRefs []string
+	for _, sp := range slideSpecs {
+		if p := strings.TrimSpace(firstStr(sp.Path, sp.LocalPath)); p != "" {
+			slideRefs = append(slideRefs, p)
+		}
+	}
+	return generateItem{
+		Theme:    effectiveSlideTheme(sl, sIdx),
+		Text:     "", // unified into Theme so prompt.Build assembles structured fields like Create tab (#307)
+		Style:    it.ResolvedStyle,
+		Style2:   b.VisualConfig.Style2,
+		Layout:   layout,
+		Color:    b.VisualConfig.Color,
+		Tone:     b.VisualConfig.Tone,
+		Mood:     b.VisualConfig.Mood,
+		Ratio:    ratio,
+		Mode:     mode,
+		Extra:    extra,
+		Refs:     slideRefs,
+		RefSpecs: slideSpecs,
+	}
+}
+
+// resolveTopicSlideImages returns the active store.Image for each storyboard slide
+// in slide order, preferring per-slide pinned ImageID over topic-level RunID (#307).
+func (r *XHSBatchRunner) resolveTopicSlideImages(it BatchTopicItem) []*store.Image {
+	if r.s == nil || r.s.DB == nil {
+		return nil
+	}
+	runByIdx := map[int]store.Image{}
+	var runImgs []store.Image
+	if it.RunID != "" {
+		if imgs, err := r.s.DB.Images(it.RunID); err == nil {
+			runImgs = imgs
+			for _, im := range imgs {
+				runByIdx[im.Idx] = im
+			}
+		}
+	}
+	if len(it.PlanSlides) == 0 {
+		out := make([]*store.Image, 0, len(runImgs))
+		for i := range runImgs {
+			cp := runImgs[i]
+			out = append(out, &cp)
+		}
+		return out
+	}
+	out := make([]*store.Image, len(it.PlanSlides))
+	for sIdx, sl := range it.PlanSlides {
+		if sl.ImageID != "" {
+			if im, err := r.s.DB.GetImage(sl.ImageID); err == nil {
+				cp := im
+				out[sIdx] = &cp
+				continue
+			}
+		}
+		if im, ok := runByIdx[sIdx]; ok {
+			cp := im
+			out[sIdx] = &cp
+		}
+	}
+	return out
+}
+
+func (r *XHSBatchRunner) inspectImageIDs(runID string, imgIDs []string) (string, int, int, string, bool) {
+	doneCnt, failedCnt := 0, 0
+	lastErr := ""
+	cbTrip := false
+	for _, id := range imgIDs {
+		if id == "" {
+			continue
+		}
+		im, err := r.s.DB.GetImage(id)
+		if err != nil {
+			continue
+		}
+		switch im.Status {
+		case "done":
+			doneCnt++
+		case "failed", "canceled":
+			failedCnt++
+			if im.Error != "" {
+				lastErr = im.Error
+				if isCircuitBreakerError(errors.New(im.Error)) {
+					cbTrip = true
+				}
+			}
+		}
+	}
+	return runID, doneCnt, failedCnt, lastErr, cbTrip
+}
+
+func (r *XHSBatchRunner) waitForImageIDs(ctx context.Context, runID string, imgIDs []string) (string, int, int, string, bool) {
+	interval := r.pollInterval
+	if interval <= 0 {
+		interval = 250 * time.Millisecond
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	for {
+		active := 0
+		for _, id := range imgIDs {
+			if id == "" {
+				continue
+			}
+			if im, err := r.s.DB.GetImage(id); err == nil {
+				if im.Status == "queued" || im.Status == "running" {
+					active++
+				}
+			}
+		}
+		if active == 0 {
+			return r.inspectImageIDs(runID, imgIDs)
+		}
+		select {
+		case <-ctx.Done():
+			return runID, 0, 0, "", false
+		case <-ticker.C:
+		}
+	}
+}
+
 func (r *XHSBatchRunner) runTopicImages(ctx context.Context, b *XHSBatchDoc, idx int) (runID string, doneCnt, failedCnt int, lastErr string, cbTrip bool) {
 	it := b.Items[idx]
 	runID = it.RunID
 
-	if runID != "" {
+	// Check whether any slides already have pinned images (from single-slide generation, #307).
+	hasPinnedSlides := false
+	for _, sl := range it.PlanSlides {
+		if sl.ImageID != "" {
+			hasPinnedSlides = true
+			break
+		}
+	}
+
+	if runID != "" && !hasPinnedSlides {
 		imgs, err := r.s.DB.Images(runID)
 		if err == nil && len(imgs) > 0 {
 			existingDone := 0
@@ -1445,47 +1929,48 @@ func (r *XHSBatchRunner) runTopicImages(ctx context.Context, b *XHSBatchDoc, idx
 		}
 	}
 
-	// Build generateRequest from the topic's pinned planSlides and resolvedStyle.
-	// Deliver IP/character reference images strictly per slide according to sl.UseRef (#273).
-	ipSpecs, globalSpecs := splitBatchRefs(b)
-	hasIPRefs := len(ipSpecs) > 0
-	items := make([]generateItem, 0, len(it.PlanSlides))
-	for sIdx, sl := range it.PlanSlides {
-		layout := firstStr(sl.Layout, b.VisualConfig.Layout, b.Persona.DefaultLayout)
-		ratio := firstStr(b.VisualConfig.Ratio, b.Persona.DefaultRatio, "3:4")
-		mode := firstStr(b.VisualConfig.Mode, "graphic-text")
-		extra := ""
-		if b.VisualConfig.Whitespace != "" {
-			extra = "留白程度：" + b.VisualConfig.Whitespace
+	// Slide-aware incremental generation (#307): skip slides that already have a
+	// completed image (e.g. from single-slide cover testing), retry/replace only
+	// missing or failed slides so credits are never wasted.
+	resolved := r.resolveTopicSlideImages(it)
+	var missingSlideIdxs []int
+	var trackIDs []string
+	hasActive := false
+	for sIdx := range it.PlanSlides {
+		var cur *store.Image
+		if sIdx < len(resolved) {
+			cur = resolved[sIdx]
 		}
-		var slideSpecs []generateItemRef
-		if slideShouldUseIPRef(b, sl, sIdx, len(it.PlanSlides), hasIPRefs) {
-			slideSpecs = append(slideSpecs, ipSpecs...)
+		if cur != nil && cur.Status == "done" && cur.Path != "" {
+			trackIDs = append(trackIDs, cur.ID)
+			continue
 		}
-		if len(globalSpecs) > 0 {
-			slideSpecs = append(slideSpecs, globalSpecs...)
+		if cur != nil && (cur.Status == "queued" || cur.Status == "running") {
+			trackIDs = append(trackIDs, cur.ID)
+			hasActive = true
+			continue
 		}
-		var slideRefs []string
-		for _, sp := range slideSpecs {
-			if p := strings.TrimSpace(firstStr(sp.Path, sp.LocalPath)); p != "" {
-				slideRefs = append(slideRefs, p)
+		missingSlideIdxs = append(missingSlideIdxs, sIdx)
+	}
+
+	if len(missingSlideIdxs) == 0 {
+		if runID == "" {
+			for _, sl := range it.PlanSlides {
+				if sl.ImageRunID != "" {
+					runID = sl.ImageRunID
+					break
+				}
 			}
 		}
-		items = append(items, generateItem{
-			Theme:    sl.Theme,
-			Text:     sl.Text,
-			Style:    it.ResolvedStyle,
-			Style2:   b.VisualConfig.Style2,
-			Layout:   layout,
-			Color:    b.VisualConfig.Color,
-			Tone:     b.VisualConfig.Tone,
-			Mood:     b.VisualConfig.Mood,
-			Ratio:    ratio,
-			Mode:     mode,
-			Extra:    extra,
-			Refs:     slideRefs,
-			RefSpecs: slideSpecs,
-		})
+		if hasActive {
+			return r.waitForImageIDs(ctx, runID, trackIDs)
+		}
+		return r.inspectImageIDs(runID, trackIDs)
+	}
+
+	items := make([]generateItem, 0, len(missingSlideIdxs))
+	for _, sIdx := range missingSlideIdxs {
+		items = append(items, buildSlideGenerateItem(b, it, sIdx))
 	}
 
 	topicSub := sanitizeName(firstNRunes(firstStr(it.Topic, fmt.Sprintf("笔记%02d", it.Index+1)), 22))
@@ -1510,19 +1995,40 @@ func (r *XHSBatchRunner) runTopicImages(ctx context.Context, b *XHSBatchDoc, idx
 
 	res, err := r.s.executeGenerate(ctx, req)
 	if err != nil {
-		return "", 0, len(items), err.Error(), isCircuitBreakerError(err)
+		return runID, len(trackIDs), len(items), err.Error(), isCircuitBreakerError(err)
 	}
+	newRunID := ""
 	if runObj, ok := res["run"].(*store.Run); ok && runObj != nil {
-		runID = runObj.ID
+		newRunID = runObj.ID
 	}
-	if runID == "" {
-		return "", 0, len(items), "提交生图任务未返回 runId", false
+	if newRunID == "" {
+		return runID, len(trackIDs), len(items), "提交生图任务未返回 runId", false
 	}
-	// Persist runID checkpoint immediately so crash/restart never double-submits.
+	if runID == "" || !hasPinnedSlides {
+		runID = newRunID
+	}
+	newImgs, _ := r.s.DB.Images(newRunID)
+	slideBindings := map[int]store.Image{}
+	for pos, sIdx := range missingSlideIdxs {
+		if pos < len(newImgs) {
+			slideBindings[sIdx] = newImgs[pos]
+			trackIDs = append(trackIDs, newImgs[pos].ID)
+		}
+	}
+	// Persist runID and per-slide ImageID checkpoints immediately so crash/restart never double-submits.
 	_, _ = r.updateItem(b.ID, it.ID, func(_ *XHSBatchDoc, item *BatchTopicItem) {
 		item.RunID = runID
+		for sIdx, im := range slideBindings {
+			if sIdx >= 0 && sIdx < len(item.PlanSlides) {
+				item.PlanSlides[sIdx].ImageID = im.ID
+				item.PlanSlides[sIdx].ImageRunID = newRunID
+			}
+		}
 	})
-	return r.waitForRunImages(ctx, runID)
+	if len(trackIDs) > 0 && hasPinnedSlides {
+		return r.waitForImageIDs(ctx, runID, trackIDs)
+	}
+	return r.waitForRunImages(ctx, newRunID)
 }
 
 func (r *XHSBatchRunner) inspectRunImages(runID string) (string, int, int, string, bool) {
@@ -1583,10 +2089,10 @@ func (r *XHSBatchRunner) waitForRunImages(ctx context.Context, runID string) (st
 func (r *XHSBatchRunner) runTopicCopy(ctx context.Context, b *XHSBatchDoc, idx int) (*BatchCopyResult, error) {
 	it := b.Items[idx]
 	slides := make([]canvasCopySlideItem, 0, len(it.PlanSlides))
-	for _, sl := range it.PlanSlides {
+	for sIdx, sl := range it.PlanSlides {
 		slides = append(slides, canvasCopySlideItem{
-			Theme:  sl.Theme,
-			Text:   sl.Text,
+			Theme:  effectiveSlideTheme(sl, sIdx),
+			Text:   "",
 			Style:  it.ResolvedStyle,
 			Layout: firstStr(sl.Layout, b.VisualConfig.Layout),
 			Ratio:  firstStr(b.VisualConfig.Ratio, "3:4"),
@@ -1645,18 +2151,16 @@ func (r *XHSBatchRunner) runTopicCopy(ctx context.Context, b *XHSBatchDoc, idx i
 }
 
 func (r *XHSBatchRunner) assembleTopicPost(b *XHSBatchDoc, it BatchTopicItem) (string, bool, error) {
-	if it.RunID == "" {
-		return "", false, errors.New("缺少生图记录 runId")
-	}
-	imgs, err := r.s.DB.Images(it.RunID)
-	if err != nil {
-		return "", false, err
-	}
+	resolved := r.resolveTopicSlideImages(it)
 	var refs []postImageRef
 	hasFailed := false
-	for _, im := range imgs {
+	for _, im := range resolved {
+		if im == nil {
+			hasFailed = true
+			continue
+		}
 		if im.Status == "done" && im.Path != "" {
-			refs = append(refs, postImageRef{RunID: it.RunID, ImageID: im.ID})
+			refs = append(refs, postImageRef{RunID: firstStr(im.RunID, it.RunID), ImageID: im.ID})
 		} else if im.Status == "failed" || im.Status == "canceled" {
 			hasFailed = true
 		}

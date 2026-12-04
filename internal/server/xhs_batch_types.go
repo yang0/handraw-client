@@ -50,14 +50,53 @@ type PersonaProfile struct {
 }
 
 type BatchSlidePlan struct {
-	Index     int    `json:"index"`
-	Role      string `json:"role,omitempty"` // cover | body | summary
-	Title     string `json:"title,omitempty"`
-	Theme     string `json:"theme"`
-	Text      string `json:"text,omitempty"`
-	Layout    string `json:"layout,omitempty"`
-	UseRef    *bool  `json:"useRef,omitempty"`
-	RefReason string `json:"refReason,omitempty"`
+	Index      int    `json:"index"`
+	Role       string `json:"role,omitempty"` // cover | body | summary
+	Title      string `json:"title,omitempty"`
+	Theme      string `json:"theme"`
+	Text       string `json:"text,omitempty"`       // legacy only; unified into Theme (#307)
+	Layout     string `json:"layout,omitempty"`
+	UseRef     *bool  `json:"useRef,omitempty"`
+	RefReason  string `json:"refReason,omitempty"`
+	ImageID    string `json:"imageId,omitempty"`    // pinned generated image ID (#307)
+	ImageRunID string `json:"imageRunId,omitempty"` // run ID owning ImageID (#307)
+}
+
+// isCoverSlide reports whether a storyboard slide is a Xiaohongshu cover (#307).
+func isCoverSlide(sl BatchSlidePlan, idx int) bool {
+	role := strings.ToLower(strings.TrimSpace(sl.Role))
+	if role != "" {
+		return role == "cover"
+	}
+	return idx == 0
+}
+
+// slideUnifiedTheme returns the single unified content theme for a slide.
+// For legacy batches saved before #307 that separated Theme and Text, it
+// preserves both without losing copy.
+func slideUnifiedTheme(sl BatchSlidePlan) string {
+	theme := strings.TrimSpace(sl.Theme)
+	text := strings.TrimSpace(sl.Text)
+	if theme == "" {
+		return text
+	}
+	if text == "" || strings.Contains(theme, text) {
+		return theme
+	}
+	return theme + "\n" + text
+}
+
+// effectiveSlideTheme produces the Theme field passed to prompt.Build /
+// executeGenerate so cover slides explicitly identify themselves as 小红书封面图 (#307).
+func effectiveSlideTheme(sl BatchSlidePlan, idx int) string {
+	base := slideUnifiedTheme(sl)
+	if base == "" {
+		return ""
+	}
+	if isCoverSlide(sl, idx) && !strings.Contains(base, "小红书封面") {
+		return "小红书封面图：" + base
+	}
+	return base
 }
 
 type BatchCopyResult struct {

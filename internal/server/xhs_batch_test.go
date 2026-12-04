@@ -1102,3 +1102,151 @@ func TestXHSBatchPlanEachSwitchToAutoAndRedrawWithEditedCopy(t *testing.T) {
 		t.Fatalf("expected 8 total images after redrawing 2-slide topic, got %d", imgHits.Load())
 	}
 }
+
+func TestXHSBatchUnifiedThemeCoverMarkerAndSingleSlideOrTopicRun(t *testing.T) {
+	srv, _ := setupTestServer(t, "http://127.0.0.1:1")
+	_, _, imgHits := setupMockOpenAIForBatch(t)
+	srv.xhsBatch().pollInterval = 25 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	srv.Jobs.Start(ctx, 2)
+	srv.xhsBatch().SetParentContext(ctx)
+
+	h := srv.Handler()
+	rrStart := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/batch/start", map[string]any{
+		"title":         "统一主题与单张单篇出图测试",
+		"gateMode":      "plan_each",
+		"styleStrategy": "single",
+		"persona":       map[string]any{"name": "效率博主", "niche": "AI 工作流", "defaultImageCount": 3},
+		"visualConfig":  map[string]any{"modelRef": "mockxhs:img-1", "style1": "FA-001", "resolution": "1k", "ratio": "3:4"},
+		"copyConfig":    map[string]any{"platform": "xiaohongshu", "modelRef": "mockxhs:txt-1"},
+		"items": []map[string]any{
+			{"id": "u1", "topic": "手冲咖啡新手 5 大避坑指南", "imageCount": 3, "enabled": true},
+			{"id": "u2", "topic": "一人公司提效清单", "imageCount": 2, "enabled": true},
+		},
+	})
+	if rrStart.Code != 200 {
+		t.Fatalf("start batch failed: %d %s", rrStart.Code, rrStart.Body.String())
+	}
+	var startResp struct {
+		Batch XHSBatchDoc `json:"batch"`
+	}
+	_ = json.Unmarshal(rrStart.Body.Bytes(), &startResp)
+	batchID := startResp.Batch.ID
+
+	// 1. Topic 1 plans and pauses. Planned slides must have unified Theme and empty Text.
+	p1 := waitForBatchStatus(t, srv, batchID, "paused_plan_review")
+	if len(p1.Items[0].PlanSlides) != 3 {
+		t.Fatalf("expected 3 planned slides, got %d", len(p1.Items[0].PlanSlides))
+	}
+	for sIdx, sl := range p1.Items[0].PlanSlides {
+		if strings.TrimSpace(sl.Theme) == "" {
+			t.Fatalf("slide %d has empty Theme", sIdx)
+		}
+		if sl.Text != "" {
+			t.Fatalf("slide %d expected unified Theme with empty Text, got Text=%q", sIdx, sl.Text)
+		}
+	}
+
+	// 2. Edit slide 0 (cover, without writing "小红书封面") and slide 1 (body).
+	p1.Items[0].PlanSlides[0].Role = "cover"
+	p1.Items[0].PlanSlides[0].Theme = "手冲咖啡新手 5 大避坑｜照着做不再又苦又涩"
+	p1.Items[0].PlanSlides[0].Text = ""
+	p1.Items[0].PlanSlides[1].Role = "body"
+	p1.Items[0].PlanSlides[1].Theme = "避坑一：水温别超 92 度，深烘豆 88 度最稳"
+	p1.Items[0].PlanSlides[1].Text = ""
+	rrPatch := doReq(t, h, srv.Token, http.MethodPatch, "/api/canvas/batch/"+batchID+"/items", map[string]any{
+		"items": p1.Items,
+	})
+	if rrPatch.Code != 200 {
+		t.Fatalf("patch unified slides failed: %d %s", rrPatch.Code, rrPatch.Body.String())
+	}
+
+	// 3. Single-slide generate on P1 cover ONLY -> 1 image generated, prompt includes "小红书封面图" and NO "文字要求：".
+	rrSlide0 := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/batch/"+batchID+"/items/u1/slides/0/generate", map[string]any{})
+	if rrSlide0.Code != 200 {
+		t.Fatalf("single slide generate failed: %d %s", rrSlide0.Code, rrSlide0.Body.String())
+	}
+	var slide0Resp struct {
+		Image store.Image `json:"image"`
+	}
+	_ = json.Unmarshal(rrSlide0.Body.Bytes(), &slide0Resp)
+	if slide0Resp.Image.ID == "" {
+		t.Fatalf("single slide generate returned empty image ID")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		im, err := srv.DB.GetImage(slide0Resp.Image.ID)
+		if err == nil && im.Status == "done" {
+			if !strings.Contains(im.Prompt, "小红书封面图") {
+				t.Fatalf("cover slide prompt must state 小红书封面图, got %q", im.Prompt)
+			}
+			if strings.Contains(im.Prompt, "文字要求：") {
+				t.Fatalf("unified theme prompt must not append duplicate 文字要求, got %q", im.Prompt)
+			}
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if imgHits.Load() != 1 {
+		t.Fatalf("expected exactly 1 image after single-slide generate, got %d", imgHits.Load())
+	}
+
+	// 4. Single-topic run on u1 -> MUST skip already-done P1 and only generate P2 & P3 (2 new hits -> total 3),
+	// assemble all 3 images in order, and pause WITHOUT auto-running u2!
+	rrRunTopic := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/batch/"+batchID+"/items/u1/run", map[string]any{
+		"redraw": false,
+	})
+	if rrRunTopic.Code != 200 {
+		t.Fatalf("run single topic failed: %d %s", rrRunTopic.Code, rrRunTopic.Body.String())
+	}
+	afterSingleTopic := waitForBatchStatus(t, srv, batchID, "paused_plan_review", "paused")
+	if afterSingleTopic.Items[0].Status != "done" || afterSingleTopic.Items[0].PostID == "" {
+		t.Fatalf("expected u1 done with postId, got status=%q postId=%q", afterSingleTopic.Items[0].Status, afterSingleTopic.Items[0].PostID)
+	}
+	if afterSingleTopic.Items[1].Status != "pending" {
+		t.Fatalf("single-topic run must not auto-run u2, got u2 status=%q", afterSingleTopic.Items[1].Status)
+	}
+	if imgHits.Load() != 3 {
+		t.Fatalf("single-topic run must skip already-done P1 (expected 3 total image hits, got %d)", imgHits.Load())
+	}
+	_, postData, pErr := srv.loadPost(afterSingleTopic.Items[0].PostID)
+	if pErr != nil || len(postData.Images) != 3 {
+		t.Fatalf("expected assembled post with 3 ordered images, err=%v len=%d", pErr, len(postData.Images))
+	}
+	if postData.Images[0].ImageID != slide0Resp.Image.ID {
+		t.Fatalf("expected assembled post cover to reuse P1 single-generated image %s, got %s", slide0Resp.Image.ID, postData.Images[0].ImageID)
+	}
+	// Body slide P2 must NOT be labeled as 小红书封面图.
+	p2Im, err := srv.DB.GetImage(postData.Images[1].ImageID)
+	if err != nil {
+		t.Fatalf("load P2 image: %v", err)
+	}
+	if strings.Contains(p2Im.Prompt, "小红书封面图") {
+		t.Fatalf("body slide must not be prefixed with 小红书封面图, got %q", p2Im.Prompt)
+	}
+
+	// 5. Single-topic plan on u2 -> plans u2 slides without generating any new images.
+	rrPlanU2 := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/batch/"+batchID+"/items/u2/plan", map[string]any{})
+	if rrPlanU2.Code != 200 {
+		t.Fatalf("plan single topic u2 failed: %d %s", rrPlanU2.Code, rrPlanU2.Body.String())
+	}
+	if imgHits.Load() != 3 {
+		t.Fatalf("plan single topic must not generate images, got %d hits", imgHits.Load())
+	}
+	rrGet := doReq(t, h, srv.Token, http.MethodGet, "/api/canvas/batch/"+batchID, nil)
+	if rrGet.Code != 200 {
+		t.Fatalf("get batch detail failed: %d %s", rrGet.Code, rrGet.Body.String())
+	}
+	var detailResp struct {
+		Batch  XHSBatchDoc            `json:"batch"`
+		Images map[string]store.Image `json:"images"`
+	}
+	_ = json.Unmarshal(rrGet.Body.Bytes(), &detailResp)
+	if detailResp.Batch.Items[1].Status != "plan_ready" || len(detailResp.Batch.Items[1].PlanSlides) != 2 {
+		t.Fatalf("expected u2 plan_ready with 2 slides, got status=%q slides=%d", detailResp.Batch.Items[1].Status, len(detailResp.Batch.Items[1].PlanSlides))
+	}
+	if _, ok := detailResp.Images[slide0Resp.Image.ID]; !ok {
+		t.Fatalf("GET /api/canvas/batch/{id} must include single-slide generated image %s in images map", slide0Resp.Image.ID)
+	}
+}

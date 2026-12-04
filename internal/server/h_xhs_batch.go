@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/yang0/handraw-client/internal/providers"
@@ -376,13 +377,36 @@ func (s *Server) canvasBatchGet(w http.ResponseWriter, r *http.Request) (any, er
 		return nil, err
 	}
 	runs := map[string]any{}
+	images := map[string]store.Image{}
 	posts := map[string]any{}
+	loadRunInto := func(rid string) {
+		if rid == "" {
+			return
+		}
+		if _, exists := runs[rid]; exists {
+			return
+		}
+		if run, err := s.DB.GetRun(rid); err == nil {
+			imgs, _ := s.DB.Images(rid)
+			run.Images = imgs
+			runs[rid] = run
+			for _, im := range imgs {
+				images[im.ID] = im
+			}
+		}
+	}
 	for _, it := range b.Items {
-		if it.RunID != "" {
-			if run, err := s.DB.GetRun(it.RunID); err == nil {
-				imgs, _ := s.DB.Images(it.RunID)
-				run.Images = imgs
-				runs[it.RunID] = run
+		loadRunInto(it.RunID)
+		for _, sl := range it.PlanSlides {
+			if sl.ImageRunID != "" {
+				loadRunInto(sl.ImageRunID)
+			}
+			if sl.ImageID != "" {
+				if _, ok := images[sl.ImageID]; !ok {
+					if im, err := s.DB.GetImage(sl.ImageID); err == nil {
+						images[im.ID] = im
+					}
+				}
 			}
 		}
 		if it.PostID != "" {
@@ -393,6 +417,7 @@ func (s *Server) canvasBatchGet(w http.ResponseWriter, r *http.Request) (any, er
 	}
 	res := runner.summaryView(b)
 	res["runs"] = runs
+	res["images"] = images
 	res["posts"] = posts
 	res["running"] = runner.isRunning(b.ID)
 	return res, nil
@@ -596,7 +621,7 @@ func (s *Server) canvasBatchPatchItems(w http.ResponseWriter, r *http.Request) (
 
 func (s *Server) canvasBatchRetryTopic(w http.ResponseWriter, r *http.Request) (any, error) {
 	var body struct {
-		Stage string `json:"stage"` // all | images | copy
+		Stage string `json:"stage"` // all | images | redraw | copy
 	}
 	_ = decode(r, &body)
 	runner := s.xhsBatch()
@@ -605,6 +630,37 @@ func (s *Server) canvasBatchRetryTopic(w http.ResponseWriter, r *http.Request) (
 		return nil, err
 	}
 	return runner.summaryView(b), nil
+}
+
+func (s *Server) canvasBatchPlanTopic(w http.ResponseWriter, r *http.Request) (any, error) {
+	runner := s.xhsBatch()
+	b, err := runner.PlanSingleTopic(r.Context(), r.PathValue("id"), r.PathValue("topicId"))
+	if err != nil {
+		return nil, err
+	}
+	return runner.summaryView(b), nil
+}
+
+func (s *Server) canvasBatchRunTopic(w http.ResponseWriter, r *http.Request) (any, error) {
+	var body struct {
+		Redraw bool `json:"redraw"`
+	}
+	_ = decode(r, &body)
+	runner := s.xhsBatch()
+	b, err := runner.RunSingleTopic(r.PathValue("id"), r.PathValue("topicId"), body.Redraw)
+	if err != nil {
+		return nil, err
+	}
+	return runner.summaryView(b), nil
+}
+
+func (s *Server) canvasBatchGenerateSlide(w http.ResponseWriter, r *http.Request) (any, error) {
+	slideIdx, err := strconv.Atoi(strings.TrimSpace(r.PathValue("slideIndex")))
+	if err != nil || slideIdx < 0 {
+		return nil, bad("无效的分镜页码")
+	}
+	runner := s.xhsBatch()
+	return runner.GenerateSingleSlide(r.Context(), r.PathValue("id"), r.PathValue("topicId"), slideIdx)
 }
 
 // canvasBatchExportAll writes every completed note in the batch to a clean

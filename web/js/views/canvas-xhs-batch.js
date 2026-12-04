@@ -42,6 +42,56 @@ function isPlanPauseGate(mode) {
   return mode === "plan_first" || mode === "plan_each";
 }
 
+function isCoverSlide(sl, sIdx) {
+  const role = String(sl?.role || "").trim().toLowerCase();
+  if (role) return role === "cover";
+  return sIdx === 0;
+}
+
+function slideUnifiedThemeText(sl) {
+  const theme = String(sl?.theme || "").trim();
+  const text = String(sl?.text || "").trim();
+  if (!theme) return text;
+  if (!text || theme.includes(text)) return theme;
+  return `${theme}\n${text}`;
+}
+
+function effectiveSlideThemeForPreview(sl, sIdx) {
+  const base = slideUnifiedThemeText(sl);
+  if (!base) return "";
+  if (isCoverSlide(sl, sIdx) && !base.includes("小红书封面")) {
+    return `小红书封面图：${base}`;
+  }
+  return base;
+}
+
+function resolveSlideImageFromDetail(item, sl, sIdx, runs = {}, imagesMap = {}) {
+  if (sl?.imageId) {
+    if (imagesMap && imagesMap[sl.imageId]) return imagesMap[sl.imageId];
+    if (sl.imageRunId && runs?.[sl.imageRunId]?.images) {
+      const hit = runs[sl.imageRunId].images.find((im) => im.id === sl.imageId);
+      if (hit) return hit;
+    }
+    for (const runObj of Object.values(runs || {})) {
+      const hit = (runObj?.images || []).find((im) => im.id === sl.imageId);
+      if (hit) return hit;
+    }
+  }
+  const runImgs = item?.runId ? (runs?.[item.runId]?.images || []) : [];
+  if (runImgs.length) {
+    return runImgs.find((im) => im.idx === sIdx) || runImgs[sIdx] || null;
+  }
+  return null;
+}
+
+function resolveTopicImagesFromDetail(item, runs = {}, imagesMap = {}) {
+  const slides = Array.isArray(item?.planSlides) ? item.planSlides : [];
+  if (slides.length) {
+    return slides.map((sl, sIdx) => resolveSlideImageFromDetail(item, sl, sIdx, runs, imagesMap));
+  }
+  return item?.runId ? (runs?.[item.runId]?.images || []) : [];
+}
+
 function formatCopyStats(text) {
   const s = String(text || "");
   const chars = [...s].length;
@@ -225,6 +275,8 @@ export function createXhsBatchController({
   let drawerSelectedTopicId = "";
   let drawerLastAutoCanaryBatchId = "";
   let drawerLastAutoPlanReviewBatchId = "";
+  let lastAutoStudioKey = "";
+  let activeReviewStudio = null; // { batchId, refreshFromServer, close }
   let slideReviewModalOpen = false;
   let slideEditsDirty = false;
   let sseRefreshTimer = null;
@@ -1758,30 +1810,37 @@ export function createXhsBatchController({
         el("button", {
           type: "button",
           class: "btn btn-sm btn-primary",
+          onClick: () => openReviewStudio(node.batchId, "", node),
+        }, "⛶ 全屏审稿台"),
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
           onClick: () => { state.activeBatchId = node.batchId; state.activePanel = "batch"; renderDrawer(); },
-        }, "📊 进度面板")
+        }, "📊 进度")
       );
     } else if (isPaused && node.batchId) {
       appendNodes(actions,
-        el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => resumeBatch(node.batchId, node) }, resumeLabel),
         bStatus === "paused_plan_review"
           ? el("button", {
               type: "button",
-              class: "btn btn-sm",
-              onClick: () => openSlideReviewModal(node.batchId, "", node),
-            }, "📝 大窗审校文案")
+              class: "btn btn-sm btn-primary",
+              onClick: () => openReviewStudio(node.batchId, "", node),
+            }, "⛶ 进入全屏审稿台")
+          : el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => resumeBatch(node.batchId, node) }, resumeLabel),
+        bStatus === "paused_plan_review"
+          ? el("button", { type: "button", class: "btn btn-sm", onClick: () => resumeBatch(node.batchId, node) }, "🚀 直接批量出图")
           : el("button", {
               type: "button",
               class: "btn btn-sm",
-              onClick: () => { state.activeBatchId = node.batchId; state.activePanel = "batch"; renderDrawer(); },
-            }, "📋 审校/详情"),
+              onClick: () => openReviewStudio(node.batchId, "", node),
+            }, "⛶ 全屏审稿台"),
         el("button", { type: "button", class: "btn btn-sm", onClick: () => cancelBatch(node.batchId) }, "✕ 取消")
       );
     } else {
       const startLabel = bStatus === "completed"
         ? "▶ 新开一轮批跑"
         : (pauseAfterPlan
-            ? `📝 先出分镜并暂停审校 (${enabledTopics.length} 篇)`
+            ? `📝 先出分镜并暂停审稿 (${enabledTopics.length} 篇)`
             : `▶ 启动批跑直出 (${enabledTopics.length} 篇)`);
       appendNodes(actions,
         el("button", {
@@ -1794,8 +1853,8 @@ export function createXhsBatchController({
           ? el("button", {
               type: "button",
               class: "btn btn-sm",
-              onClick: () => { state.activeBatchId = node.batchId; state.activePanel = "batch"; renderDrawer(); },
-            }, "📚 笔记合集")
+              onClick: () => openReviewStudio(node.batchId, "", node),
+            }, "⛶ 全屏审稿台")
           : null
       );
     }
@@ -1864,174 +1923,754 @@ export function createXhsBatchController({
     }
   }
 
-  // ==================== Wide Storyboard & Long-Copy Review Modal (#304) ====================
-  async function openSlideReviewModal(batchId, initialTopicId = "", runnerNode = null) {
+  // ==================== Full-Screen Editorial Review Studio (#307) ====================
+  function closeReviewStudio() {
+    if (activeReviewStudio && typeof activeReviewStudio.close === "function") {
+      activeReviewStudio.close();
+    }
+  }
+
+  async function openReviewStudio(batchId, initialTopicId = "", runnerNode = null) {
     if (!batchId) return;
-    const detail = await refreshBatchDetail(batchId, false) || batchDetails.get(batchId);
-    if (!detail?.batch) {
+    if (activeReviewStudio) {
+      if (activeReviewStudio.batchId === batchId) {
+        if (initialTopicId && typeof activeReviewStudio.selectTopic === "function") {
+          activeReviewStudio.selectTopic(initialTopicId);
+        }
+        if (typeof activeReviewStudio.refreshFromServer === "function") {
+          void activeReviewStudio.refreshFromServer();
+        }
+        return;
+      }
+      activeReviewStudio.close();
+    }
+
+    const initialDetail = await refreshBatchDetail(batchId, false) || batchDetails.get(batchId);
+    if (!initialDetail?.batch) {
       toast("找不到该批次记录");
       return;
     }
-    const batch = detail.batch;
-    const runs = detail.runs || {};
-    const allItems = batch.items || [];
-    const reviewItems = allItems.filter((it) => it.enabled !== false);
-    if (!reviewItems.length) {
+    const enabledCount = (initialDetail.batch.items || []).filter((it) => it.enabled !== false).length;
+    if (!enabledCount) {
       toast("当前批次没有已启用的选题");
       return;
     }
 
-    const batchIpRefCount = (batch.persona?.refSpecs?.length || 0) || (batch.visualConfig?.refSpecs?.length || 0) || (batch.visualConfig?.refs?.length || 0);
-    const batchIpMode = batch.visualConfig?.ipRefMode || batch.persona?.ipRefMode || "auto";
-    const hasBatchIPRefs = batchIpRefCount > 0 && batchIpMode !== "none";
-    const slideUsesIp = (sl, sIdx, total) => {
-      if (!hasBatchIPRefs) return false;
-      if (typeof sl?.useRef === "boolean") return sl.useRef;
-      if (batchIpMode === "all") return true;
-      return sIdx === 0 || sl?.role === "cover" || sl?.role === "summary" || (total >= 3 && sIdx === total - 1);
+    let detail = initialDetail;
+    let workingItems = [];
+    const dirtyTopicIds = new Set();
+    const generatingSlideKeys = new Set(); // `${topicId}:${slideIdx}`
+    const planningTopicIds = new Set();
+    let saving = false;
+    let studioLayout = "grid"; // "grid" | "list"
+    let topicFilter = "all"; // "all" | "review" | "done" | "issue"
+    let topicSearch = "";
+    let pollTimer = null;
+    let closed = false;
+
+    const cloneItemForStudio = (it) => ({
+      ...it,
+      planSlides: Array.isArray(it.planSlides)
+        ? it.planSlides.map((sl, sIdx) => ({
+            ...sl,
+            index: sIdx,
+            role: sl.role || (sIdx === 0 ? "cover" : "body"),
+            theme: slideUnifiedThemeText(sl),
+            text: "",
+          }))
+        : [],
+    });
+
+    const syncWorkingItemsFromDetail = (freshDetail) => {
+      detail = freshDetail;
+      const freshItems = freshDetail?.batch?.items || [];
+      if (!workingItems.length) {
+        workingItems = freshItems.map(cloneItemForStudio);
+        return;
+      }
+      const prevById = new Map(workingItems.map((x) => [x.id, x]));
+      workingItems = freshItems.map((srvIt) => {
+        const prev = prevById.get(srvIt.id);
+        if (prev && dirtyTopicIds.has(srvIt.id)) {
+          // Keep user's unsaved slide/style edits intact while absorbing live server statuses & image bindings.
+          const mergedSlides = prev.planSlides.map((localSl, sIdx) => {
+            const srvSl = Array.isArray(srvIt.planSlides) ? srvIt.planSlides[sIdx] : null;
+            return {
+              ...localSl,
+              imageId: srvSl?.imageId || localSl.imageId || "",
+              imageRunId: srvSl?.imageRunId || localSl.imageRunId || "",
+            };
+          });
+          return {
+            ...srvIt,
+            styleOverride: prev.styleOverride,
+            planSlides: mergedSlides,
+            imageCount: mergedSlides.length || srvIt.imageCount,
+          };
+        }
+        return cloneItemForStudio(srvIt);
+      });
     };
 
-    // Deep-clone items locally so edits are isolated until saved and SSE cannot wipe them.
-    const workingItems = allItems.map((it) => ({
-      ...it,
-      planSlides: Array.isArray(it.planSlides) ? it.planSlides.map((sl) => ({ ...sl })) : [],
-    }));
-    const dirtyTopicIds = new Set();
-    let saving = false;
+    syncWorkingItemsFromDetail(initialDetail);
 
     const findInitialTopic = () => {
       if (initialTopicId) {
         const hit = workingItems.find((it) => it.id === initialTopicId);
         if (hit) return hit;
       }
-      return workingItems.find((it) => it.enabled && it.status === "plan_ready" && !it.planApproved)
-        || workingItems.find((it) => it.enabled && Array.isArray(it.planSlides) && it.planSlides.length > 0)
-        || workingItems.find((it) => it.enabled)
+      return workingItems.find((it) => it.enabled !== false && it.status === "plan_ready" && !it.planApproved)
+        || workingItems.find((it) => it.enabled !== false && it.planSlides.length > 0)
+        || workingItems.find((it) => it.enabled !== false)
         || workingItems[0];
     };
     let activeTopicId = findInitialTopic()?.id || "";
 
-    const topicTabsBar = el("div", { class: "pc-xhs-modal-topics", role: "tablist", "aria-label": "切换审校篇目" });
-    const topicMetaBar = el("div", { class: "pc-xhs-modal-meta" });
-    const slidesContainer = el("div", { class: "col pc-xhs-modal-slides", style: { gap: "10px" } });
-    const statusHintEl = el("span", { class: "muted", style: { fontSize: "12px", marginRight: "auto" } }, "");
-    const saveBtn = el("button", { type: "button", class: "btn" }, "💾 保存分镜修改");
-    const primaryBtn = el("button", { type: "button", class: "btn btn-primary" }, "✅ 保存并开始出图");
-    const autoRestBtn = el("button", { type: "button", class: "btn" }, "⚡ 保存并改为不停跑完剩余");
-
-    const isRunning = batch.status === "running";
-    const isPlanReview = batch.status === "paused_plan_review";
     const roleOptions = [
-      ["cover", "封面"],
-      ["body", "干货"],
-      ["summary", "结尾"],
+      ["cover", "📕 小红书封面图"],
+      ["body", "📄 内容页"],
+      ["summary", "🏁 结尾页"],
     ];
 
-    const syncFooterState = () => {
-      const cur = workingItems.find((it) => it.id === activeTopicId) || workingItems[0];
-      const hasDirty = dirtyTopicIds.size > 0;
-      statusHintEl.textContent = saving
-        ? "正在保存修改…"
-        : (hasDirty ? `● 有 ${dirtyTopicIds.size} 篇分镜/文案修改尚未保存` : "支持换行与长文案，已与当前批次同步");
-      saveBtn.disabled = saving || isRunning;
-      saveBtn.textContent = hasDirty ? "💾 保存修改 ●" : "💾 保存分镜修改";
+    const getBatch = () => detail?.batch || {};
+    const getStats = () => detail?.stats || { enabled: workingItems.filter((x) => x.enabled !== false).length, done: 0, partial: 0, doneImages: 0, totalImages: 0 };
+    const getRuns = () => detail?.runs || {};
+    const getImagesMap = () => detail?.images || {};
+    const getPosts = () => detail?.posts || {};
+    const getRunnerNode = () => runnerNode
+      || (state.graph.nodes || []).find((n) => n.type === "batch_runner" && n.batchId === batchId)
+      || null;
 
-      if (isPlanReview) {
-        primaryBtn.hidden = false;
-        primaryBtn.disabled = saving;
-        primaryBtn.textContent = hasDirty ? "✅ 保存并开始出图" : "✅ 确认分镜，开始出图";
-        const hasMorePending = workingItems.some((it) => it.enabled && it.id !== cur?.id && ["pending", "plan_ready"].includes(it.status));
-        autoRestBtn.hidden = !(batch.gateMode === "plan_each" && hasMorePending);
-        autoRestBtn.disabled = saving;
-      } else if (!isRunning && cur && cur.planSlides.length > 0 && cur.runId) {
-        primaryBtn.hidden = false;
-        primaryBtn.disabled = saving;
-        primaryBtn.textContent = "🎨 保存并按新文案重出图";
-        autoRestBtn.hidden = true;
-      } else {
-        primaryBtn.hidden = true;
-        autoRestBtn.hidden = true;
-      }
+    const getIPConfig = () => {
+      const b = getBatch();
+      const cnt = (b.persona?.refSpecs?.length || 0) || (b.visualConfig?.refSpecs?.length || 0) || (b.visualConfig?.refs?.length || 0);
+      const mode = b.visualConfig?.ipRefMode || b.persona?.ipRefMode || "auto";
+      return { hasIP: cnt > 0 && mode !== "none", mode };
+    };
+
+    const slideUsesIp = (sl, sIdx, total) => {
+      const { hasIP, mode } = getIPConfig();
+      if (!hasIP) return false;
+      if (typeof sl?.useRef === "boolean") return sl.useRef;
+      if (mode === "all") return true;
+      return isCoverSlide(sl, sIdx) || sl?.role === "summary" || (total >= 3 && sIdx === total - 1);
+    };
+
+    const overlay = el("div", {
+      class: "xhs-studio-overlay",
+      role: "dialog",
+      "aria-modal": "true",
+      "aria-label": "小红书全屏审稿工作台",
+    });
+
+    const headerEl = el("header", { class: "xhs-studio-header" });
+    const railSearchIn = el("input", {
+      type: "search",
+      class: "input xhs-studio-search",
+      placeholder: "筛选选题标题或画风…",
+    });
+    const railFilterBar = el("div", { class: "xhs-studio-filters", role: "tablist" });
+    const railListEl = el("div", { class: "xhs-studio-rail-list" });
+    const railEl = el("aside", { class: "xhs-studio-rail" },
+      el("div", { class: "xhs-studio-rail-top" }, railSearchIn, railFilterBar),
+      railListEl
+    );
+
+    const mainHeadEl = el("div", { class: "xhs-studio-main-head" });
+    const mainGridEl = el("div", { class: "xhs-studio-slides" });
+    const mainFootEl = el("div", { class: "xhs-studio-main-foot" });
+    const mainScrollEl = el("div", { class: "xhs-studio-main-scroll" }, mainGridEl, mainFootEl);
+    const mainEl = el("main", { class: "xhs-studio-main" }, mainHeadEl, mainScrollEl);
+
+    const shellEl = el("div", { class: "xhs-studio-body" }, railEl, mainEl);
+    appendNodes(overlay, headerEl, shellEl);
+
+    const markTopicDirty = (topicId) => {
+      dirtyTopicIds.add(topicId);
+      slideEditsDirty = true;
+      paintHeader();
+      paintRail();
     };
 
     const persistEdits = async ({ silent = false } = {}) => {
       if (saving) return false;
       saving = true;
-      syncFooterState();
+      paintHeader();
       try {
         workingItems.forEach((it) => {
-          it.planSlides.forEach((sl, sIdx) => { sl.index = sIdx; });
+          it.planSlides.forEach((sl, sIdx) => {
+            sl.index = sIdx;
+            sl.text = ""; // unified into Theme (#307)
+          });
           if (it.planSlides.length > 0) it.imageCount = it.planSlides.length;
         });
         const res = await api("PATCH", `/api/canvas/batch/${encodeURIComponent(batchId)}/items`, {
           items: workingItems,
         });
         if (res?.batch) {
-          batchDetails.set(batchId, { ...(batchDetails.get(batchId) || {}), ...res });
+          const merged = { ...(batchDetails.get(batchId) || detail || {}), ...res };
+          batchDetails.set(batchId, merged);
+          dirtyTopicIds.clear();
+          slideEditsDirty = false;
+          syncWorkingItemsFromDetail(merged);
+        } else {
+          dirtyTopicIds.clear();
+          slideEditsDirty = false;
         }
-        dirtyTopicIds.clear();
-        slideEditsDirty = false;
-        if (!silent) toast("分镜与图片文案已保存");
+        if (!silent) toast("分镜主题修改已保存");
         return true;
       } catch (e) {
-        toast(e.message || "保存分镜失败");
+        toast(e.message || "保存分镜修改失败");
         return false;
       } finally {
         saving = false;
-        paintTopicTabs();
-        syncFooterState();
+        paintHeader();
+        paintRail();
       }
     };
 
-    const paintTopicTabs = () => {
-      clear(topicTabsBar);
-      workingItems.filter((it) => it.enabled !== false).forEach((it) => {
+    const previewAssembledPrompt = async (cur, sl, sIdx) => {
+      const b = getBatch();
+      const effTheme = effectiveSlideThemeForPreview(sl, sIdx);
+      if (!effTheme) {
+        toast("请先填写本页主题后再预览提示词");
+        return;
+      }
+      const vc = b.visualConfig || {};
+      const styleCode = cur.styleOverride || cur.resolvedStyle || vc.style1 || b.persona?.defaultStyle || "";
+      const layoutCode = sl.layout || vc.layout || b.persona?.defaultLayout || "";
+      const ratio = vc.ratio || b.persona?.defaultRatio || "3:4";
+      const mode = vc.mode || "graphic-text";
+      const payload = {
+        style: styleCode,
+        style2: vc.style2 || "",
+        layout: layoutCode,
+        color: vc.color || "",
+        tone: vc.tone || "",
+        mood: vc.mood || "",
+        theme: effTheme,
+        ratio,
+        mode,
+        extra: vc.whitespace ? `留白程度：${vc.whitespace}` : "",
+      };
+      try {
+        const res = await api("POST", "/api/prompt", payload);
+        const promptObj = res?.result || res || {};
+        const assembled = promptObj.primary || promptObj.zh || promptObj.en || effTheme;
+        const body = el("div", { class: "col", style: { gap: "10px" } },
+          el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
+            isCoverSlide(sl, sIdx) ? el("span", { class: "badge badge-accent" }, "📕 小红书封面图") : el("span", { class: "badge" }, `P${sIdx + 1}`),
+            styleCode ? el("span", { class: "badge" }, `画风 ${styleCode}`) : null,
+            layoutCode ? el("span", { class: "badge" }, `图型 ${layoutCode}`) : null,
+            el("span", { class: "badge" }, `比例 ${ratio}`),
+            el("span", { class: "badge" }, mode === "pure-image" ? "纯图" : "图文一体")
+          ),
+          res?.siteModelOnlyNotice
+            ? el("p", { class: "muted", style: { margin: 0, fontSize: "12px", color: "var(--accent)" } }, res.siteModelOnlyNotice)
+            : el("p", { class: "muted", style: { margin: 0, fontSize: "12px" } }, "以下提示词与「生图」栏目使用完全相同的结构化字段拼接引擎，视觉构图由生图模型自动发挥："),
+          el("pre", { class: "xhs-studio-prompt-pre" }, assembled)
+        );
+        showModal(`👁 P${sIdx + 1} 拼接提示词预览`, body, [
+          el("button", {
+            type: "button",
+            class: "btn",
+            onClick: async () => toast((await copyText(assembled)) ? "已复制完整生图提示词" : "复制失败"),
+          }, "📋 复制提示词"),
+          el("button", { type: "button", class: "btn btn-primary", onClick: closeModal }, "关闭"),
+        ]);
+      } catch (e) {
+        toast(e.message || "提示词预览失败");
+      }
+    };
+
+    const triggerSingleSlideGenerate = async (cur, sIdx) => {
+      if (getBatch().status === "running") {
+        toast("批量任务正在运行中，请先点击顶部「⏸ 暂停批跑」后再单张出图");
+        return;
+      }
+      const sl = cur.planSlides[sIdx];
+      if (!effectiveSlideThemeForPreview(sl, sIdx)) {
+        toast(`请先填写 P${sIdx + 1} 的本页主题`);
+        return;
+      }
+      const ok = await persistEdits({ silent: true });
+      if (!ok) return;
+
+      const key = `${cur.id}:${sIdx}`;
+      generatingSlideKeys.add(key);
+      paintActiveTopic();
+      scheduleStudioPoll();
+      try {
+        const res = await api(
+          "POST",
+          `/api/canvas/batch/${encodeURIComponent(batchId)}/items/${encodeURIComponent(cur.id)}/slides/${sIdx}/generate`,
+          {}
+        );
+        if (res?.batch) {
+          const nextRuns = { ...getRuns(), ...(res.run?.id ? { [res.run.id]: res.run } : {}) };
+          const nextImages = { ...getImagesMap(), ...(res.image?.id ? { [res.image.id]: res.image } : {}) };
+          const merged = {
+            ...detail,
+            batch: res.batch,
+            stats: res.stats || detail.stats,
+            runs: nextRuns,
+            images: nextImages,
+          };
+          batchDetails.set(batchId, merged);
+          syncWorkingItemsFromDetail(merged);
+        }
+        toast(`已提交 P${sIdx + 1} 单张出图`);
+        paintAll();
+        scheduleStudioPoll();
+      } catch (e) {
+        generatingSlideKeys.delete(key);
+        toast(e.message || "提交单张出图失败");
+        paintActiveTopic();
+      }
+    };
+
+    const triggerSingleTopicPlan = async (cur) => {
+      if (getBatch().status === "running") {
+        toast("请先暂停当前批跑任务");
+        return;
+      }
+      planningTopicIds.add(cur.id);
+      paintActiveTopic();
+      paintRail();
+      try {
+        const res = await api("POST", `/api/canvas/batch/${encodeURIComponent(batchId)}/items/${encodeURIComponent(cur.id)}/plan`, {});
+        if (res?.batch) {
+          const merged = { ...detail, batch: res.batch, stats: res.stats || detail.stats };
+          batchDetails.set(batchId, merged);
+          syncWorkingItemsFromDetail(merged);
+        }
+        toast(`第 ${(cur.index ?? 0) + 1} 篇分镜规划完成`);
+        paintAll();
+      } catch (e) {
+        toast(e.message || "规划本篇分镜失败");
+      } finally {
+        planningTopicIds.delete(cur.id);
+        paintActiveTopic();
+        paintRail();
+      }
+    };
+
+    const triggerSingleTopicRun = async (cur, { redraw = false } = {}) => {
+      if (getBatch().status === "running") {
+        toast("批量任务正在运行中，请先暂停后再执行单篇出图");
+        return;
+      }
+      if (dirtyTopicIds.size > 0) {
+        const ok = await persistEdits({ silent: true });
+        if (!ok) return;
+      }
+      try {
+        const res = await api(
+          "POST",
+          `/api/canvas/batch/${encodeURIComponent(batchId)}/items/${encodeURIComponent(cur.id)}/run`,
+          { redraw }
+        );
+        if (res?.batch) {
+          const merged = { ...detail, batch: res.batch, stats: res.stats || detail.stats };
+          batchDetails.set(batchId, merged);
+          syncWorkingItemsFromDetail(merged);
+        }
+        toast(redraw ? `已开始重出第 ${(cur.index ?? 0) + 1} 篇全部图片` : `已开始出图第 ${(cur.index ?? 0) + 1} 篇（已完成单张自动跳过）`);
+        paintAll();
+        scheduleStudioPoll();
+      } catch (e) {
+        toast(e.message || "启动单篇出图失败");
+      }
+    };
+
+    const triggerBatchRunAll = async () => {
+      const b = getBatch();
+      if (b.status === "running") return;
+      if (dirtyTopicIds.size > 0) {
+        const ok = await persistEdits({ silent: true });
+        if (!ok) return;
+      }
+      const rNode = getRunnerNode();
+      // When user explicitly clicks "批量出图" from per-topic pause, switch gate to auto
+      // so all remaining topics run through without stopping again unexpectedly.
+      if (b.gateMode === "plan_each") {
+        try {
+          if (rNode) {
+            rNode.gateMode = "auto";
+            recordEdit(false);
+          }
+          await api("PATCH", `/api/canvas/batch/${encodeURIComponent(batchId)}/items`, { gateMode: "auto" });
+        } catch (e) {
+          toast(e.message || "切换批量直出失败");
+          return;
+        }
+      }
+      await resumeBatch(batchId, rNode);
+      await refreshFromServer({ forcePaint: true });
+      scheduleStudioPoll();
+    };
+
+    const hasAnyActiveWork = () => {
+      if (getBatch().status === "running") return true;
+      if (generatingSlideKeys.size > 0) return true;
+      const runs = getRuns();
+      const imagesMap = getImagesMap();
+      for (const it of workingItems) {
+        const imgs = resolveTopicImagesFromDetail(it, runs, imagesMap);
+        if (imgs.some((im) => im && (im.status === "queued" || im.status === "running"))) return true;
+      }
+      return false;
+    };
+
+    const scheduleStudioPoll = () => {
+      clearTimeout(pollTimer);
+      if (closed) return;
+      if (!hasAnyActiveWork()) return;
+      pollTimer = setTimeout(async () => {
+        if (closed) return;
+        await refreshFromServer({ forcePaint: false });
+        scheduleStudioPoll();
+      }, 1500);
+    };
+
+    const refreshFromServer = async ({ forcePaint = false } = {}) => {
+      if (closed) return;
+      const fresh = await refreshBatchDetail(batchId, true);
+      if (closed || !fresh?.batch) return;
+      syncWorkingItemsFromDetail(fresh);
+      // Clear generatingSlideKeys for slides whose image reached a terminal state.
+      const runs = getRuns();
+      const imagesMap = getImagesMap();
+      for (const key of [...generatingSlideKeys]) {
+        const [tid, idxStr] = key.split(":");
+        const sIdx = Number(idxStr);
+        const it = workingItems.find((x) => x.id === tid);
+        const sl = it?.planSlides?.[sIdx];
+        const im = resolveSlideImageFromDetail(it, sl, sIdx, runs, imagesMap);
+        if (im && im.status !== "queued" && im.status !== "running") {
+          generatingSlideKeys.delete(key);
+        }
+      }
+
+      const typingInStudio = overlay.contains(document.activeElement)
+        && (document.activeElement?.tagName === "TEXTAREA" || document.activeElement?.tagName === "INPUT");
+      paintHeader();
+      paintRail();
+      if (forcePaint || !typingInStudio) {
+        paintActiveTopic();
+      } else {
+        // Update only image preview slots & badges in place while user is typing.
+        refreshActiveSlidePreviewsInPlace();
+      }
+      scheduleStudioPoll();
+    };
+
+    const paintHeader = () => {
+      clear(headerEl);
+      const b = getBatch();
+      const stats = getStats();
+      const statusMeta = BATCH_STATUS_META[b.status] || BATCH_STATUS_META.idle;
+      const isRunning = b.status === "running";
+      const remainingTopics = workingItems.filter((it) => it.enabled !== false && it.status !== "done" && it.status !== "skipped").length;
+      const batchPauseAfterPlan = isPlanPauseGate(b.gateMode);
+      const hasDirty = dirtyTopicIds.size > 0;
+
+      const leftGroup = el("div", { class: "xhs-studio-head-left" },
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          onClick: () => close(),
+        }, "← 返回画布"),
+        el("strong", { class: "xhs-studio-title", title: b.title || "小红书批量审稿台" }, b.title || "小红书批量审稿台"),
+        el("span", { class: "badge " + statusMeta.cls }, statusMeta.label),
+        el("span", { class: "muted mono xhs-studio-stat-pill" }, `篇目 ${stats.done + stats.partial}/${stats.enabled} · 配图 ${stats.doneImages}/${stats.totalImages}`)
+      );
+
+      const gateToggle = el("div", { class: "xhs-studio-gate-seg", title: "随时切换分镜后暂停审稿或不停直出" },
+        el("button", {
+          type: "button",
+          class: "pc-xhs-gate-chip" + (batchPauseAfterPlan ? " is-active" : ""),
+          onClick: async () => {
+            if (!batchPauseAfterPlan) {
+              await updateBatchGateMode(batchId, "plan_first", getRunnerNode());
+              await refreshFromServer({ forcePaint: false });
+            }
+          },
+        }, "⏸ 分镜后暂停审"),
+        el("button", {
+          type: "button",
+          class: "pc-xhs-gate-chip" + (!batchPauseAfterPlan ? " is-active" : ""),
+          onClick: async () => {
+            if (batchPauseAfterPlan) {
+              await updateBatchGateMode(batchId, "auto", getRunnerNode());
+              await refreshFromServer({ forcePaint: false });
+            }
+          },
+        }, "▶ 不停直出")
+      );
+
+      const rightGroup = el("div", { class: "xhs-studio-head-right" },
+        gateToggle,
+        el("button", {
+          type: "button",
+          class: "btn btn-sm" + (hasDirty ? " is-dirty-btn" : ""),
+          disabled: saving || isRunning,
+          title: "保存全部分镜主题修改 (Ctrl/Cmd+S)",
+          onClick: () => { void persistEdits({ silent: false }); },
+        }, saving ? "保存中…" : (hasDirty ? `💾 保存修改 (${dirtyTopicIds.size}) ●` : "💾 保存修改")),
+        isRunning
+          ? el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              onClick: async () => {
+                await pauseBatch(batchId);
+                await refreshFromServer({ forcePaint: true });
+              },
+            }, "⏸ 暂停批跑")
+          : (remainingTopics > 0
+              ? el("button", {
+                  type: "button",
+                  class: "btn btn-sm btn-primary",
+                  disabled: saving,
+                  title: "保存修改后，批量跑完本批剩余全部选题",
+                  onClick: () => { void triggerBatchRunAll(); },
+                }, `🚀 批量出图（${remainingTopics} 篇）`)
+              : null),
+        (stats.done + stats.partial > 0)
+          ? el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              onClick: () => exportAllBatchPosts(batchId),
+            }, "📦 导出全部")
+          : null
+      );
+
+      appendNodes(headerEl, leftGroup, rightGroup);
+    };
+
+    const paintRail = () => {
+      const enabledItems = workingItems.filter((it) => it.enabled !== false);
+      const reviewCnt = enabledItems.filter((it) => it.status === "plan_ready" || it.status === "pending").length;
+      const doneCnt = enabledItems.filter((it) => it.status === "done").length;
+      const issueCnt = enabledItems.filter((it) => ["failed", "partial", "copy_failed"].includes(it.status)).length;
+
+      clear(railFilterBar);
+      [
+        ["all", `全部 ${enabledItems.length}`],
+        ["review", `待审 ${reviewCnt}`],
+        ["done", `已完成 ${doneCnt}`],
+        ...(issueCnt > 0 ? [["issue", `异常 ${issueCnt}`]] : []),
+      ].forEach(([fid, label]) => {
+        railFilterBar.appendChild(el("button", {
+          type: "button",
+          class: "pc-xhs-filter-pill" + (topicFilter === fid ? " is-active" : ""),
+          onClick: () => {
+            topicFilter = fid;
+            paintRail();
+          },
+        }, label));
+      });
+
+      clear(railListEl);
+      const q = topicSearch.trim().toLowerCase();
+      const runs = getRuns();
+      const imagesMap = getImagesMap();
+      const filtered = enabledItems.filter((it) => {
+        if (topicFilter === "review" && !["plan_ready", "pending", "planning"].includes(it.status)) return false;
+        if (topicFilter === "done" && it.status !== "done") return false;
+        if (topicFilter === "issue" && !["failed", "partial", "copy_failed"].includes(it.status)) return false;
+        if (q) {
+          const hay = `${it.topic || ""} ${it.resolvedStyle || ""} ${it.styleOverride || ""}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+
+      if (!filtered.length) {
+        railListEl.appendChild(el("div", { class: "muted", style: { padding: "20px 10px", textAlign: "center", fontSize: "12px" } }, "暂无匹配篇目"));
+        return;
+      }
+
+      filtered.forEach((it) => {
         const isActive = it.id === activeTopicId;
         const isDirty = dirtyTopicIds.has(it.id);
-        const tm = TOPIC_STATUS_META[it.status] || { label: it.status, cls: "" };
-        topicTabsBar.appendChild(el("button", {
+        const tm = planningTopicIds.has(it.id)
+          ? { label: "规划分镜中…", cls: "badge-accent" }
+          : (TOPIC_STATUS_META[it.status] || { label: it.status, cls: "" });
+        const imgs = resolveTopicImagesFromDetail(it, runs, imagesMap);
+        const doneImgs = imgs.filter((im) => im && im.status === "done" && (im.thumb || im.path));
+        const coverIm = doneImgs[0] || null;
+        const styleCode = it.styleOverride || it.resolvedStyle || "";
+
+        const thumb = coverIm
+          ? el("img", { class: "xhs-studio-rail-thumb", src: localImg(coverIm.thumb || coverIm.path, 140), alt: "", loading: "lazy" })
+          : el("div", { class: "xhs-studio-rail-thumb is-ph" }, `${(it.index ?? 0) + 1}`);
+
+        railListEl.appendChild(el("button", {
           type: "button",
-          role: "tab",
-          "aria-selected": String(isActive),
-          class: "pc-xhs-modal-topic-tab" + (isActive ? " is-active" : ""),
-          title: `${(it.index ?? 0) + 1}. ${it.topic}`,
+          class: "xhs-studio-rail-item" + (isActive ? " is-active" : ""),
           onClick: () => {
             activeTopicId = it.id;
-            paintAll();
+            paintRail();
+            paintActiveTopic();
+            mainScrollEl.scrollTop = 0;
           },
         },
-          el("span", { class: "mono", style: { fontWeight: "600" } }, `#${(it.index ?? 0) + 1}`),
-          el("span", { class: "pc-xhs-modal-topic-name" }, it.topic || "未命名选题"),
-          el("span", { class: "muted mono", style: { fontSize: "10.5px" } }, `${it.planSlides.length || it.imageCount}页`),
-          it.status === "plan_ready" ? el("span", { class: "badge badge-accent", style: { fontSize: "10px", padding: "0 5px" } }, "待审") : null,
-          it.status === "done" ? el("span", { class: "badge badge-ok", style: { fontSize: "10px", padding: "0 5px" } }, "已出图") : null,
-          isDirty ? el("span", { class: "pc-xhs-dirty-dot", title: "有未保存修改" }, "●") : null
+          thumb,
+          el("div", { class: "xhs-studio-rail-info" },
+            el("div", { class: "xhs-studio-rail-title" },
+              el("span", { class: "mono muted", style: { marginRight: "4px" } }, `#${(it.index ?? 0) + 1}`),
+              it.topic || "未命名选题",
+              isDirty ? el("span", { class: "pc-xhs-dirty-dot", title: "有未保存修改" }, " ●") : null
+            ),
+            el("div", { class: "xhs-studio-rail-meta" },
+              el("span", { class: "badge " + tm.cls, style: { fontSize: "10px", padding: "0 5px" } }, tm.label),
+              el("span", { class: "muted mono", style: { fontSize: "10.5px" } }, `${doneImgs.length}/${it.planSlides.length || it.imageCount}图`),
+              styleCode ? el("span", { class: "muted mono", style: { fontSize: "10.5px" } }, styleCode) : null
+            )
+          )
         ));
       });
     };
 
-    const paintActiveTopic = () => {
-      clear(topicMetaBar);
-      clear(slidesContainer);
-      const cur = workingItems.find((it) => it.id === activeTopicId) || workingItems[0];
-      if (!cur) return;
-      const slides = cur.planSlides;
-      const runObj = cur.runId ? runs[cur.runId] : null;
-      const imgs = runObj?.images || [];
-      const styleCode = cur.resolvedStyle || cur.styleOverride || "";
-      const ipCount = hasBatchIPRefs ? slides.filter((sl, k) => slideUsesIp(sl, k, slides.length)).length : 0;
-      const calcTotalChars = () => slides.reduce((sum, sl) => sum + [...String(sl.text || "")].length, 0);
-      const topicMetaSummaryEl = el("span", { class: "muted mono", style: { fontSize: "11.5px" } }, `${slides.length} 页分镜 · 图片总字数 ${calcTotalChars()} 字`);
+    railSearchIn.addEventListener("input", () => {
+      topicSearch = railSearchIn.value;
+      paintRail();
+    });
 
-      appendNodes(topicMetaBar,
-        el("div", { class: "col", style: { gap: "4px", minWidth: "0", flex: "1" } },
-          el("strong", { style: { fontSize: "14px", lineHeight: "1.4" } }, `${(cur.index ?? 0) + 1}. ${cur.topic}`),
-          el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", alignItems: "center" } },
-            styleCode ? renderStyleChip(styleCode, { size: "xs", reason: cur.styleReason || "" }) : el("span", { class: "muted", style: { fontSize: "11px" } }, "画风待分配"),
-            topicMetaSummaryEl,
-            hasBatchIPRefs && slides.length ? el("span", { class: "badge badge-accent", style: { fontSize: "10.5px" } }, `🪪 IP ${ipCount}/${slides.length} 页`) : null
-          )
-        ),
+    const buildSlidePreviewContent = (cur, sl, sIdx) => {
+      const runs = getRuns();
+      const imagesMap = getImagesMap();
+      const im = resolveSlideImageFromDetail(cur, sl, sIdx, runs, imagesMap);
+      const key = `${cur.id}:${sIdx}`;
+      const isGen = generatingSlideKeys.has(key) || (im && (im.status === "queued" || im.status === "running"));
+
+      if (isGen) {
+        return el("div", { class: "xhs-studio-card-preview is-loading" },
+          el("span", { class: "xhs-studio-spin" }, "⚡"),
+          el("span", null, im?.status === "running" ? "生图模型绘制中…" : "排队出图中…")
+        );
+      }
+      if (im && im.status === "done" && (im.thumb || im.path)) {
+        const allDone = resolveTopicImagesFromDetail(cur, runs, imagesMap)
+          .map((x, k) => ({ im: x, idx: k }))
+          .filter((x) => x.im && x.im.status === "done" && (x.im.path || x.im.thumb));
+        const startPos = Math.max(0, allDone.findIndex((x) => x.idx === sIdx));
+        return el("div", {
+          class: "xhs-studio-card-preview has-image",
+          title: "点击放大查看高清原图",
+          onClick: () => openMediaLightbox({
+            items: allDone.map((x) => ({
+              path: x.im.path || x.im.thumb,
+              thumb: x.im.thumb || x.im.path,
+              title: `${cur.topic} · P${x.idx + 1}${isCoverSlide(cur.planSlides[x.idx], x.idx) ? "（小红书封面图）" : ""}`,
+              width: x.im.width || 0,
+              height: x.im.height || 0,
+              imageId: x.im.id || "",
+              runId: x.im.runId || cur.runId || "",
+              raw: x.im,
+            })),
+            index: startPos,
+            title: cur.topic,
+          }),
+        },
+          el("img", { src: localImg(im.thumb || im.path, 480), alt: `P${sIdx + 1}`, loading: "lazy" }),
+          el("span", { class: "xhs-studio-preview-badge" }, "✓ 已出图 · 点击放大")
+        );
+      }
+      if (im && (im.status === "failed" || im.status === "canceled")) {
+        return el("div", { class: "xhs-studio-card-preview is-failed" },
+          el("span", { style: { fontWeight: "600" } }, "✕ 生成失败"),
+          im.error ? el("span", { class: "muted", style: { fontSize: "11px" } }, im.error) : null
+        );
+      }
+      return null;
+    };
+
+    const refreshActiveSlidePreviewsInPlace = () => {
+      const cur = workingItems.find((it) => it.id === activeTopicId);
+      if (!cur) return;
+      mainGridEl.querySelectorAll("[data-studio-slide-preview]").forEach((host) => {
+        const sIdx = Number(host.dataset.studioSlidePreview);
+        const sl = cur.planSlides[sIdx];
+        if (!sl) return;
+        clear(host);
+        const prev = buildSlidePreviewContent(cur, sl, sIdx);
+        if (prev) host.appendChild(prev);
+      });
+    };
+
+    const paintActiveTopic = () => {
+      clear(mainHeadEl);
+      clear(mainGridEl);
+      clear(mainFootEl);
+
+      const cur = workingItems.find((it) => it.id === activeTopicId) || workingItems.find((it) => it.enabled !== false) || workingItems[0];
+      if (!cur) return;
+      activeTopicId = cur.id;
+
+      const b = getBatch();
+      const isRunning = b.status === "running";
+      const isPlanningThis = planningTopicIds.has(cur.id) || cur.status === "planning";
+      const runs = getRuns();
+      const imagesMap = getImagesMap();
+      const posts = getPosts();
+      const postObj = cur.postId ? posts[cur.postId] : null;
+      const slides = cur.planSlides;
+      const imgs = resolveTopicImagesFromDetail(cur, runs, imagesMap);
+      const doneImgs = imgs.filter((im) => im && im.status === "done" && (im.thumb || im.path));
+      const { hasIP } = getIPConfig();
+      const ipCount = hasIP ? slides.filter((sl, k) => slideUsesIp(sl, k, slides.length)).length : 0;
+      const styleCode = cur.styleOverride || cur.resolvedStyle || b.visualConfig?.style1 || "";
+      const layoutCode = b.visualConfig?.layout || b.persona?.defaultLayout || "";
+      const layoutObj = findLayoutObj(layoutCode);
+      const ratio = b.visualConfig?.ratio || b.persona?.defaultRatio || "3:4";
+      const calcTotalChars = () => slides.reduce((sum, sl) => sum + [...String(sl.theme || "")].length, 0);
+      const totalCharsEl = el("span", { class: "muted mono", style: { fontSize: "12px" } }, `${slides.length} 页分镜 · 已出 ${doneImgs.length}/${slides.length} 图 · 共 ${calcTotalChars()} 字`);
+
+      const styleChip = renderStyleChip(styleCode || "未指定", {
+        size: "xs",
+        reason: cur.styleOverride ? "本篇指定" : (cur.styleReason || "点击可为本篇换画风"),
+        onClick: isRunning ? null : () => {
+          openResourceDialog({
+            title: `为第 ${(cur.index ?? 0) + 1} 篇选择画风`,
+            items: catalog.styles || [],
+            selected: styleCode,
+            onPick: (id) => {
+              cur.styleOverride = id;
+              cur.resolvedStyle = id;
+              cur.styleReason = "审稿台指定画风";
+              markTopicDirty(cur.id);
+              paintActiveTopic();
+            },
+          });
+        },
+      });
+
+      const layoutToggle = el("div", { class: "xhs-studio-layout-seg", role: "group", "aria-label": "分镜排版视图" },
+        el("button", {
+          type: "button",
+          class: "pc-xhs-gate-chip" + (studioLayout === "grid" ? " is-active" : ""),
+          title: "多列网格同屏俯瞰整篇分镜",
+          onClick: () => {
+            studioLayout = "grid";
+            paintActiveTopic();
+          },
+        }, "⊞ 并排同屏审"),
+        el("button", {
+          type: "button",
+          class: "pc-xhs-gate-chip" + (studioLayout === "list" ? " is-active" : ""),
+          title: "单列宽栏适合精修长内容",
+          onClick: () => {
+            studioLayout = "list";
+            paintActiveTopic();
+          },
+        }, "☰ 宽栏长文审")
+      );
+
+      const topicActions = el("div", { class: "row xhs-studio-topic-acts", style: { gap: "6px", flexWrap: "wrap", alignItems: "center" } });
+      appendNodes(topicActions,
+        layoutToggle,
         !isRunning && slides.length < 12 ? el("button", {
           type: "button",
           class: "btn btn-sm",
@@ -2041,234 +2680,343 @@ export function createXhsBatchController({
               role: slides.length === 0 ? "cover" : "body",
               theme: "",
               text: "",
-              useRef: hasBatchIPRefs ? batchIpMode === "all" : false,
-              refReason: hasBatchIPRefs ? (batchIpMode === "all" ? "整批每页带 IP 形象" : "新增分镜页") : "",
+              useRef: hasIP ? getIPConfig().mode === "all" : false,
+              refReason: hasIP ? "新增分镜页" : "",
             });
-            dirtyTopicIds.add(cur.id);
-            slideEditsDirty = true;
-            paintAll();
+            markTopicDirty(cur.id);
+            paintActiveTopic();
           },
-        }, "＋ 新增一页分镜") : null
+        }, "＋ 新增一页") : null,
+        !isRunning && !slides.length ? el("button", {
+          type: "button",
+          class: "btn btn-sm btn-primary",
+          disabled: isPlanningThis,
+          onClick: () => { void triggerSingleTopicPlan(cur); },
+        }, isPlanningThis ? "✨ 规划中…" : "✨ 规划本篇分镜") : null,
+        !isRunning && slides.length > 0 ? el("button", {
+          type: "button",
+          class: "btn btn-sm btn-primary",
+          disabled: saving,
+          title: "只生成当前这一篇的配图、文案与笔记（已单张出图成功的页面自动跳过），跑完即停",
+          onClick: () => { void triggerSingleTopicRun(cur, { redraw: false }); },
+        }, doneImgs.length > 0 && doneImgs.length < slides.length ? `▶ 补出本篇剩余 (${slides.length - doneImgs.length} 张)` : "▶ 仅出本篇") : null,
+        !isRunning && slides.length > 0 && doneImgs.length > 0 ? el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          disabled: saving,
+          title: "按当前修改后的分镜主题，重新绘制本篇全部图片",
+          onClick: () => { void triggerSingleTopicRun(cur, { redraw: true }); },
+        }, "↻ 重出本篇全图") : null
       );
 
-      if (!slides.length) {
-        slidesContainer.appendChild(el("div", { class: "muted", style: { padding: "28px 16px", textAlign: "center", background: "var(--paper)", borderRadius: "10px", border: "1px dashed var(--line)" } },
-          cur.status === "pending"
-            ? "该篇目尚未规划分镜。若需先审全部篇目，可将衔接方式设为「全部先审再出图」；或点上方「＋ 新增一页分镜」手动编写。"
-            : "当前篇目暂无分镜脚本。"
-        ));
-        return;
+      appendNodes(mainHeadEl,
+        el("div", { class: "col", style: { gap: "6px", minWidth: "0", flex: "1" } },
+          el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
+            el("h2", { class: "xhs-studio-topic-heading" }, `${(cur.index ?? 0) + 1}. ${cur.topic}`),
+            cur.angle ? el("span", { class: "muted", style: { fontSize: "12px" } }, `· ${cur.angle}`) : null
+          ),
+          el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
+            styleChip,
+            layoutCode ? el("span", { class: "badge" }, `图型 ${layoutCode}${layoutObj ? " " + resourceName(layoutObj) : ""}`) : null,
+            el("span", { class: "badge" }, `比例 ${ratio}`),
+            hasIP && slides.length ? el("span", { class: "badge badge-accent" }, `🪪 IP ${ipCount}/${slides.length} 页`) : null,
+            totalCharsEl
+          )
+        ),
+        topicActions
+      );
+
+      if (cur.error) {
+        mainHeadEl.appendChild(el("div", { class: "xhs-studio-error-bar" }, `⚠ ${cur.error}`));
       }
 
-      slides.forEach((sl, sIdx) => {
-        const im = imgs[sIdx];
-        const copyStatsEl = el("span", { class: "pc-xhs-copy-stat mono" }, formatCopyStats(sl.text));
+      mainGridEl.className = "xhs-studio-slides " + (studioLayout === "list" ? "is-list" : "is-grid");
 
-        const roleSel = el("select", {
-          class: "select select-sm pc-xhs-role-sel",
-          disabled: isRunning,
-          "aria-label": `第 ${sIdx + 1} 页角色`,
-        },
-          ...roleOptions.map(([val, lbl]) => el("option", { value: val, selected: (sl.role || (sIdx === 0 ? "cover" : "body")) === val }, lbl))
-        );
-        roleSel.addEventListener("change", () => {
-          sl.role = roleSel.value;
-          dirtyTopicIds.add(cur.id);
-          slideEditsDirty = true;
-          paintTopicTabs();
-          syncFooterState();
-        });
-
-        const txTa = el("textarea", {
-          class: "textarea pc-xhs-modal-ta is-copy",
-          rows: "5",
-          disabled: isRunning,
-          placeholder: "输入要渲染在图片上的文字内容（支持多行换行、清单要点、标题+副标题长文案）…",
-        });
-        txTa.value = sl.text || "";
-        txTa.addEventListener("input", () => {
-          sl.text = txTa.value;
-          copyStatsEl.textContent = formatCopyStats(sl.text);
-          topicMetaSummaryEl.textContent = `${slides.length} 页分镜 · 图片总字数 ${calcTotalChars()} 字`;
-          dirtyTopicIds.add(cur.id);
-          slideEditsDirty = true;
-          paintTopicTabs();
-          syncFooterState();
-        });
-        bindAutoGrowTextarea(txTa, 118, 380);
-
-        const thTa = el("textarea", {
-          class: "textarea pc-xhs-modal-ta",
-          rows: "5",
-          disabled: isRunning,
-          placeholder: "描述本页的画面构图、主体元素、色调光影与信息层级…",
-        });
-        thTa.value = sl.theme || "";
-        thTa.addEventListener("input", () => {
-          sl.theme = thTa.value;
-          dirtyTopicIds.add(cur.id);
-          slideEditsDirty = true;
-          paintTopicTabs();
-          syncFooterState();
-        });
-        bindAutoGrowTextarea(thTa, 118, 380);
-
-        let ipToggleBtn = null;
-        if (hasBatchIPRefs) {
-          const paintToggle = () => {
-            const on = slideUsesIp(sl, sIdx, slides.length);
-            ipToggleBtn.className = "pc-xhs-slide-ip-btn" + (on ? " is-on" : "");
-            ipToggleBtn.textContent = on ? "🪪 带 IP 出镜" : "📄 纯画面";
-          };
-          ipToggleBtn = el("button", {
-            type: "button",
-            class: "pc-xhs-slide-ip-btn",
-            disabled: isRunning,
-            onClick: () => {
-              const next = !slideUsesIp(sl, sIdx, slides.length);
-              sl.useRef = next;
-              sl.refReason = next ? "手动设为带 IP" : "手动设为纯画面";
-              dirtyTopicIds.add(cur.id);
-              slideEditsDirty = true;
-              paintToggle();
-              paintTopicTabs();
-              syncFooterState();
-            },
-          });
-          paintToggle();
-        }
-
-        const thumbEl = (im && im.status === "done" && (im.thumb || im.path))
-          ? el("img", {
-              class: "pc-xhs-modal-slide-thumb",
-              src: localImg(im.thumb || im.path, 240),
-              alt: `P${sIdx + 1}`,
-              title: "点击查看大图",
-              onClick: () => openMediaLightbox({
-                items: [{ path: im.path || im.thumb, thumb: im.thumb || im.path, title: `${cur.topic} · P${sIdx + 1}` }],
-                index: 0,
-                title: `${cur.topic} · P${sIdx + 1}`,
-              }),
-            })
-          : null;
-
-        slidesContainer.appendChild(el("div", { class: "col pc-xhs-modal-slide-card", style: { gap: "8px" } },
-          el("div", { class: "row pc-xhs-modal-slide-head" },
-            el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
-              el("span", { class: "pc-xhs-slide-num mono" }, `P${sIdx + 1}`),
-              roleSel,
-              copyStatsEl,
-              sl.refReason && hasBatchIPRefs ? el("span", { class: "muted", style: { fontSize: "11px" } }, `· ${sl.refReason}`) : null
-            ),
-            el("div", { class: "row", style: { gap: "5px", alignItems: "center" } },
-              ipToggleBtn,
-              el("button", {
-                type: "button",
-                class: "btn btn-sm",
-                style: { padding: "2px 8px", fontSize: "11px" },
-                onClick: async () => toast((await copyText(sl.text || "")) ? `已复制 P${sIdx + 1} 图片文案` : "复制失败"),
-              }, "📋 复制文案"),
-              !isRunning && slides.length > 1 ? el("button", {
-                type: "button",
-                class: "icon-btn",
-                title: `删除第 ${sIdx + 1} 页`,
-                onClick: () => {
-                  slides.splice(sIdx, 1);
-                  dirtyTopicIds.add(cur.id);
-                  slideEditsDirty = true;
-                  paintAll();
-                },
-              }, "×") : null
-            )
+      if (!slides.length) {
+        mainGridEl.appendChild(el("div", { class: "xhs-studio-empty" },
+          el("strong", { style: { fontSize: "15px" } }, isPlanningThis ? "✨ 正在为本篇规划分镜主题…" : "本篇尚未生成分镜"),
+          el("p", { class: "muted", style: { margin: "6px 0 14px", maxWidth: "480px", lineHeight: "1.6" } },
+            "点击下方按钮即可只为本篇规划多页内容分镜（每页只保留统一主题，视觉构图交由生图模型自动设计，封面自动标注小红书封面图），或者直接手动添加分镜页。"
           ),
-          el("div", { class: "pc-xhs-modal-slide-grid" + (thumbEl ? " has-thumb" : "") },
-            thumbEl,
-            el("label", { class: "pc-xhs-field pc-xhs-modal-field" },
-              el("span", null, "🔤 图片中文案（画面文字 · 支持换行与长文案）"),
-              txTa
-            ),
-            el("label", { class: "pc-xhs-field pc-xhs-modal-field" },
-              el("span", null, "🎨 画面视觉描述（构图 / 元素 / 氛围）"),
-              thTa
-            )
+          el("div", { class: "row", style: { gap: "8px", justifyContent: "center" } },
+            !isRunning ? el("button", {
+              type: "button",
+              class: "btn btn-primary",
+              disabled: isPlanningThis,
+              onClick: () => { void triggerSingleTopicPlan(cur); },
+            }, isPlanningThis ? "规划中…" : "✨ 立即规划本篇分镜") : null,
+            !isRunning ? el("button", {
+              type: "button",
+              class: "btn",
+              onClick: () => {
+                slides.push({ index: 0, role: "cover", theme: "", text: "" });
+                markTopicDirty(cur.id);
+                paintActiveTopic();
+              },
+            }, "＋ 手动添加封面页") : null
           )
         ));
-      });
+      } else {
+        slides.forEach((sl, sIdx) => {
+          const isCover = isCoverSlide(sl, sIdx);
+          const im = resolveSlideImageFromDetail(cur, sl, sIdx, runs, imagesMap);
+          const key = `${cur.id}:${sIdx}`;
+          const isSlideGen = generatingSlideKeys.has(key) || (im && (im.status === "queued" || im.status === "running"));
+          const hasDoneImg = Boolean(im && im.status === "done" && (im.thumb || im.path));
+          const statsEl = el("span", { class: "pc-xhs-copy-stat mono" }, formatCopyStats(sl.theme));
+
+          const roleSel = el("select", {
+            class: "select select-sm pc-xhs-role-sel" + (isCover ? " is-cover" : ""),
+            disabled: isRunning,
+            "aria-label": `第 ${sIdx + 1} 页类型`,
+          },
+            ...roleOptions.map(([val, lbl]) => el("option", { value: val, selected: (sl.role || (sIdx === 0 ? "cover" : "body")) === val }, lbl))
+          );
+          roleSel.addEventListener("change", () => {
+            sl.role = roleSel.value;
+            markTopicDirty(cur.id);
+            paintActiveTopic();
+          });
+
+          const themeTa = el("textarea", {
+            class: "textarea xhs-studio-theme-ta",
+            rows: studioLayout === "list" ? "5" : "6",
+            disabled: isRunning,
+            placeholder: isCover
+              ? "输入小红书封面图主题（例如：手冲咖啡新手 5 大避坑指南｜照着做不再又苦又涩）。生图时会自动标注为「小红书封面图」，画面设计由生图模型结合画风/图型自动发挥…"
+              : "输入本页主题与核心内容要点（支持多行与长文案）。视觉构图与排版将由生图模型结合画风与图型自动设计…",
+          });
+          themeTa.value = sl.theme || "";
+          themeTa.addEventListener("input", () => {
+            sl.theme = themeTa.value;
+            sl.text = "";
+            statsEl.textContent = formatCopyStats(sl.theme);
+            totalCharsEl.textContent = `${slides.length} 页分镜 · 已出 ${doneImgs.length}/${slides.length} 图 · 共 ${calcTotalChars()} 字`;
+            markTopicDirty(cur.id);
+          });
+          bindAutoGrowTextarea(themeTa, studioLayout === "list" ? 132 : 148, 420);
+
+          let ipToggleBtn = null;
+          if (hasIP) {
+            const paintToggle = () => {
+              const on = slideUsesIp(sl, sIdx, slides.length);
+              ipToggleBtn.className = "pc-xhs-slide-ip-btn" + (on ? " is-on" : "");
+              ipToggleBtn.textContent = on ? "🪪 带 IP" : "📄 纯画面";
+            };
+            ipToggleBtn = el("button", {
+              type: "button",
+              class: "pc-xhs-slide-ip-btn",
+              disabled: isRunning,
+              onClick: () => {
+                const next = !slideUsesIp(sl, sIdx, slides.length);
+                sl.useRef = next;
+                sl.refReason = next ? "手动设为带 IP" : "手动设为纯画面";
+                markTopicDirty(cur.id);
+                paintToggle();
+              },
+            });
+            paintToggle();
+          }
+
+          const previewHost = el("div", { "data-studio-slide-preview": String(sIdx) });
+          const previewContent = buildSlidePreviewContent(cur, sl, sIdx);
+          if (previewContent) previewHost.appendChild(previewContent);
+
+          const singleGenBtn = el("button", {
+            type: "button",
+            class: "btn btn-sm" + (hasDoneImg ? "" : " btn-primary"),
+            disabled: isRunning || isSlideGen || saving,
+            title: hasDoneImg ? `按当前主题单独重出 P${sIdx + 1}` : `只生成 P${sIdx + 1} 这一张图（测试效果或单独出图）`,
+            onClick: () => { void triggerSingleSlideGenerate(cur, sIdx); },
+          }, isSlideGen ? "⚡ 出图中…" : (hasDoneImg ? "↻ 重出这张" : "🎨 单张出图"));
+
+          const moveLeftBtn = !isRunning && sIdx > 0 ? el("button", {
+            type: "button",
+            class: "icon-btn",
+            title: "前移一页",
+            onClick: () => {
+              [slides[sIdx - 1], slides[sIdx]] = [slides[sIdx], slides[sIdx - 1]];
+              markTopicDirty(cur.id);
+              paintActiveTopic();
+            },
+          }, "‹") : null;
+
+          const moveRightBtn = !isRunning && sIdx < slides.length - 1 ? el("button", {
+            type: "button",
+            class: "icon-btn",
+            title: "后移一页",
+            onClick: () => {
+              [slides[sIdx], slides[sIdx + 1]] = [slides[sIdx + 1], slides[sIdx]];
+              markTopicDirty(cur.id);
+              paintActiveTopic();
+            },
+          }, "›") : null;
+
+          const card = el("article", {
+            class: "xhs-studio-slide-card" + (isCover ? " is-cover" : "") + (hasDoneImg ? " has-done-img" : ""),
+          },
+            el("div", { class: "xhs-studio-card-head" },
+              el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
+                el("span", { class: "pc-xhs-slide-num mono" + (isCover ? " is-cover" : "") }, `P${sIdx + 1}`),
+                roleSel,
+                statsEl
+              ),
+              el("div", { class: "row", style: { gap: "3px", alignItems: "center" } },
+                ipToggleBtn,
+                moveLeftBtn,
+                moveRightBtn,
+                !isRunning && slides.length > 1 ? el("button", {
+                  type: "button",
+                  class: "icon-btn",
+                  title: `删除 P${sIdx + 1}`,
+                  onClick: () => {
+                    slides.splice(sIdx, 1);
+                    markTopicDirty(cur.id);
+                    paintActiveTopic();
+                  },
+                }, "×") : null
+              )
+            ),
+            isCover
+              ? el("div", { class: "xhs-studio-cover-hint" }, "📌 封面页：生图时将自动按「小红书封面图」+ 选定画风/图型拼接提示词")
+              : null,
+            previewHost,
+            el("label", { class: "pc-xhs-field xhs-studio-theme-field" },
+              el("span", null, isCover ? "封面主题（视觉与版式由生图模型自动设计）" : "本页主题（视觉与版式由生图模型自动设计）"),
+              themeTa
+            ),
+            el("div", { class: "xhs-studio-card-foot" },
+              el("div", { class: "row", style: { gap: "4px", alignItems: "center" } },
+                el("button", {
+                  type: "button",
+                  class: "btn btn-sm",
+                  title: "查看按生图栏目规则字段拼接后的完整提示词",
+                  onClick: () => { void previewAssembledPrompt(cur, sl, sIdx); },
+                }, "👁 提示词"),
+                el("button", {
+                  type: "button",
+                  class: "btn btn-sm",
+                  title: "复制本页主题内容",
+                  onClick: async () => toast((await copyText(sl.theme || "")) ? `已复制 P${sIdx + 1} 主题` : "复制失败"),
+                }, "📋 复制")
+              ),
+              singleGenBtn
+            )
+          );
+          mainGridEl.appendChild(card);
+        });
+      }
+
+      // Topic footer: generated note copy & publish/export shortcuts
+      const copyTitle = postObj?.title || cur.copyResult?.activeTitle || "";
+      const copyBody = postObj?.body || cur.copyResult?.content || "";
+      if (copyTitle || copyBody || postObj?.id || doneImgs.length > 0) {
+        const footActs = el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", alignItems: "center" } });
+        appendNodes(footActs,
+          postObj?.id ? el("button", {
+            type: "button",
+            class: "btn btn-sm btn-primary",
+            onClick: () => {
+              close();
+              ctx.go("works", { tab: "posts", openPost: postObj.id });
+            },
+          }, "📱 预览/编辑完整笔记") : null,
+          doneImgs.length > 0 ? el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            onClick: () => {
+              const media = doneImgs.map((im, i) => ({
+                path: im.path,
+                role: i === 0 ? "cover" : "slide",
+                filename: String(im.path || "").split(/[\\/]/).pop() || `slide_${i + 1}.png`,
+                placeholder: `local://${i}`,
+              }));
+              const pTags = Array.isArray(postObj?.tags) ? postObj.tags : (Array.isArray(cur.copyResult?.tags) ? cur.copyResult.tags : []);
+              openPublishModal({
+                source: "canvas_xhs",
+                title: copyTitle || cur.topic,
+                plainText: copyBody,
+                markdown: copyBody,
+                tags: pTags,
+                media,
+                defaultTargets: ["xiaohongshu"],
+              });
+            },
+          }, "🚀 发布到平台") : null,
+          cur.runId && doneImgs.length > 0 ? el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            onClick: () => revealWorkPath({ runId: cur.runId }),
+          }, "📂 打开图片目录") : null,
+          copyBody ? el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            onClick: async () => toast((await copyText([copyTitle, copyBody].filter(Boolean).join("\n\n"))) ? "已复制笔记配文" : "复制失败"),
+          }, "📋 复制笔记配文") : null
+        );
+
+        mainFootEl.appendChild(el("section", { class: "xhs-studio-note-bar" },
+          el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "10px", flexWrap: "wrap" } },
+            el("strong", { style: { fontSize: "13.5px" } }, copyTitle ? `📝 笔记配文：${copyTitle}` : "📝 本篇产出与发布"),
+            footActs
+          ),
+          copyBody ? el("div", { class: "xhs-studio-note-body muted" }, copyBody) : null
+        ));
+      }
     };
 
     const paintAll = () => {
-      paintTopicTabs();
+      paintHeader();
+      paintRail();
       paintActiveTopic();
-      syncFooterState();
     };
-    paintAll();
 
-    saveBtn.addEventListener("click", () => { void persistEdits({ silent: false }); });
-    primaryBtn.addEventListener("click", async () => {
-      const cur = workingItems.find((it) => it.id === activeTopicId) || workingItems[0];
-      if (dirtyTopicIds.size > 0) {
-        const ok = await persistEdits({ silent: true });
-        if (!ok) return;
-      }
-      if (isPlanReview) {
-        closeModal();
-        await resumeBatch(batchId, runnerNode);
+    const onKeyDown = (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        void persistEdits({ silent: false });
         return;
       }
-      if (!isRunning && cur?.id && cur.runId) {
-        try {
-          await api("POST", `/api/canvas/batch/${encodeURIComponent(batchId)}/items/${encodeURIComponent(cur.id)}/retry`, { stage: "redraw" });
-          closeModal();
-          toast(`已按最新分镜文案重出第 ${(cur.index ?? 0) + 1} 篇图片`);
-          renderWorkspace();
-        } catch (e) {
-          toast(e.message || "触发重出图失败");
+      if (e.key === "Escape") {
+        // Don't close full-screen studio if a sub-modal (prompt preview / style picker / lightbox) is open on top.
+        if (document.querySelector(".modal-backdrop:not([hidden]), .lightbox-backdrop, .media-lightbox")) return;
+        e.preventDefault();
+        close();
+      }
+    };
+
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      clearTimeout(pollTimer);
+      document.removeEventListener("keydown", onKeyDown);
+      overlay.remove();
+      slideReviewModalOpen = false;
+      activeReviewStudio = null;
+      renderWorkspace();
+    };
+
+    activeReviewStudio = {
+      batchId,
+      refreshFromServer,
+      selectTopic: (tid) => {
+        if (workingItems.some((x) => x.id === tid)) {
+          activeTopicId = tid;
+          paintRail();
+          paintActiveTopic();
         }
-      }
-    });
-    autoRestBtn.addEventListener("click", async () => {
-      if (dirtyTopicIds.size > 0) {
-        const ok = await persistEdits({ silent: true });
-        if (!ok) return;
-      }
-      const targetNode = runnerNode
-        || (state.graph.nodes || []).find((n) => n.type === "batch_runner" && n.batchId === batchId)
-        || null;
-      if (targetNode) {
-        targetNode.gateMode = "auto";
-        recordEdit(false);
-      }
-      try {
-        await api("PATCH", `/api/canvas/batch/${encodeURIComponent(batchId)}/items`, { gateMode: "auto" });
-      } catch (e) {
-        toast(e.message || "切换全自动失败");
-        return;
-      }
-      closeModal();
-      await resumeBatch(batchId, targetNode);
-    });
-
-    const modalBody = el("div", { class: "col pc-xhs-modal-body", style: { gap: "10px" } },
-      topicTabsBar,
-      topicMetaBar,
-      slidesContainer
-    );
-
-    slideReviewModalOpen = true;
-    showModal("📑 分镜脚本与图片长文案审校台", modalBody, [
-      statusHintEl,
-      el("button", { type: "button", class: "btn", onClick: closeModal }, "关闭"),
-      saveBtn,
-      autoRestBtn,
-      primaryBtn,
-    ], {
-      className: "modal-xhs-storyboard",
-      onClose: () => {
-        slideReviewModalOpen = false;
-        renderDrawer();
       },
-    });
+      close,
+    };
+    slideReviewModalOpen = true;
+    document.body.appendChild(overlay);
+    document.addEventListener("keydown", onKeyDown);
+    paintAll();
+    scheduleStudioPoll();
   }
+
+  // Backward-compatible alias for any internal callers.
+  const openSlideReviewModal = openReviewStudio;
 
   // ==================== Batch Drawer (L0 Sticky + L1 Master Directory + L2 Focused Detail) ====================
   async function renderBatchDrawer(drawerBody, drawerTitle) {
@@ -2302,7 +3050,7 @@ export function createXhsBatchController({
       return;
     }
 
-    const { batch, stats, runs = {}, posts = {} } = detail;
+    const { batch, stats, runs = {}, images: imagesMap = {}, posts = {} } = detail;
     const allItems = batch.items || [];
     const runnerNode = (state.graph.nodes || []).find((n) => n.type === "batch_runner" && n.batchId === batchId) || null;
     const statusMeta = BATCH_STATUS_META[batch.status] || BATCH_STATUS_META.idle;
@@ -2362,44 +3110,26 @@ export function createXhsBatchController({
     const hasPlannedSlides = allItems.some((it) => Array.isArray(it.planSlides) && it.planSlides.length > 0);
     const hasMorePendingForEach = batch.gateMode === "plan_each" && allItems.filter((it) => it.enabled && ["pending", "plan_ready"].includes(it.status)).length > 1;
     appendNodes(headerActions,
-      isRunning ? el("button", { type: "button", class: "btn btn-sm", onClick: () => pauseBatch(batchId) }, "⏸ 暂停批跑") : null,
-      batch.status === "paused_plan_review" ? el("button", {
-        type: "button",
-        class: "btn btn-sm",
-        onClick: () => openSlideReviewModal(batchId, drawerSelectedTopicId, runnerNode),
-      }, "⤢ 大窗审校文案") : null,
-      isPaused ? el("button", {
+      el("button", {
         type: "button",
         class: "btn btn-sm btn-primary",
+        title: "进入全屏审稿工作台，同屏并排审校多个分镜并支持单张/本篇/批量出图",
+        onClick: () => openReviewStudio(batchId, drawerSelectedTopicId, runnerNode),
+      }, "⛶ 全屏审稿台"),
+      isRunning ? el("button", { type: "button", class: "btn btn-sm", onClick: () => pauseBatch(batchId) }, "⏸ 暂停批跑") : null,
+      isPaused ? el("button", {
+        type: "button",
+        class: "btn btn-sm",
         onClick: async () => {
-          if (slideEditsDirty) {
-            try {
-              await api("PATCH", `/api/canvas/batch/${encodeURIComponent(batchId)}/items`, { items: batch.items });
-              slideEditsDirty = false;
-            } catch (e) {
-              toast(e.message || "保存分镜修改失败");
-              return;
-            }
-          }
           await resumeBatch(batchId, runnerNode);
         },
-      }, batch.status === "paused_canary" ? "✅ 首篇满意，继续跑剩余" : batch.status === "paused_plan_review" ? "✅ 确认分镜，开始出图" : "▶ 继续执行") : null,
+      }, batch.status === "paused_canary" ? "✅ 首篇满意，继续跑剩余" : batch.status === "paused_plan_review" ? "🚀 直接批量出图" : "▶ 继续执行") : null,
       (batch.status === "paused_plan_review" && hasMorePendingForEach) ? el("button", {
         type: "button",
         class: "btn btn-sm",
         title: "确认当前篇目后，将后续篇目切换为不停直出",
         onClick: async () => {
-          if (slideEditsDirty) {
-            try {
-              await api("PATCH", `/api/canvas/batch/${encodeURIComponent(batchId)}/items`, { items: batch.items, gateMode: "auto" });
-              slideEditsDirty = false;
-            } catch (e) {
-              toast(e.message || "保存失败");
-              return;
-            }
-          } else {
-            await updateBatchGateMode(batchId, "auto", runnerNode);
-          }
+          await updateBatchGateMode(batchId, "auto", runnerNode);
           await resumeBatch(batchId, runnerNode);
         },
       }, "⚡ 改为不停跑完") : null,
@@ -2512,10 +3242,9 @@ export function createXhsBatchController({
 
       const idx = selectedItem.index ?? 0;
       const tm = TOPIC_STATUS_META[selectedItem.status] || { label: selectedItem.status, cls: "" };
-      const runObj = selectedItem.runId ? runs[selectedItem.runId] : null;
       const postObj = selectedItem.postId ? posts[selectedItem.postId] : null;
-      const imgs = runObj?.images || [];
-      const doneImgs = imgs.filter((im) => im.status === "done" && (im.path || im.thumb));
+      const imgs = resolveTopicImagesFromDetail(selectedItem, runs, imagesMap);
+      const doneImgs = imgs.filter((im) => im && im.status === "done" && (im.path || im.thumb));
       const slides = Array.isArray(selectedItem.planSlides) ? selectedItem.planSlides : [];
       const ipSlideCount = slides.filter((sl, sIdx) => slideUsesIp(sl, sIdx, slides.length)).length;
 
@@ -2575,13 +3304,14 @@ export function createXhsBatchController({
       };
 
       // 3-column image grid with P# & IP corner tag
-      const imgGrid = imgs.length
+      const hasAnySlot = imgs.some(Boolean);
+      const imgGrid = hasAnySlot
         ? el("div", { class: "pc-xhs-detail-grid" },
             ...imgs.map((im, iIdx) => {
               const sl = slides[iIdx];
               const usedIp = slideUsesIp(sl, iIdx, slides.length || imgs.length);
               const tagEl = el("span", { class: "pc-xhs-grid-tag" + (usedIp ? " is-ip" : "") }, usedIp ? `P${iIdx + 1} · IP` : `P${iIdx + 1}`);
-              if (im.status === "done" && (im.thumb || im.path)) {
+              if (im && im.status === "done" && (im.thumb || im.path)) {
                 return el("div", { class: "pc-xhs-detail-cell", onClick: () => openTopicLightbox(im) },
                   el("img", {
                     src: localImg(im.thumb || im.path, 360),
@@ -2592,14 +3322,14 @@ export function createXhsBatchController({
                   tagEl
                 );
               }
-              return el("div", { class: "pc-xhs-detail-cell is-slot " + (im.status === "failed" ? "is-failed" : "") },
-                el("span", null, im.status === "failed" ? "生成失败" : (im.status === "running" ? "绘制中…" : "排队中")),
+              return el("div", { class: "pc-xhs-detail-cell is-slot " + (im?.status === "failed" ? "is-failed" : "") },
+                el("span", null, !im ? "未出图" : (im.status === "failed" ? "生成失败" : (im.status === "running" ? "绘制中…" : "排队中"))),
                 tagEl
               );
             })
           )
         : el("div", { class: "muted", style: { fontSize: "11.5px", padding: "8px 10px", background: "var(--paper)", borderRadius: "8px", border: "1px dashed var(--line)" } },
-            slides.length ? "已完成分镜规划，尚未出图；可在下方审改分镜与 IP 出镜开关。" : "等待规划分镜与出图…"
+            slides.length ? "已完成分镜规划，请点下方「⛶ 进入全屏审稿台」同屏审校与单张/批量出图。" : "等待规划分镜与出图…"
           );
 
       // Copy summary card (expandable for long note copy, #304)
@@ -2637,166 +3367,38 @@ export function createXhsBatchController({
         );
       }
 
-      // Slide plan editor: multi-line auto-growing textareas + wide review modal trigger (#304)
+      // Compact read-only storyboard summary in sidebar; all editing happens in the Full-Screen Review Studio (#307).
       let slidesBox = null;
       if (slides.length) {
-        const slidesSummaryText = el("span", null,
-          `📑 分镜与图片文案（${slides.length} 页${hasBatchIPRefs ? ` · 🪪 ${ipSlideCount} 页带 IP` : ""}）`
-        );
-        const updateSlidesSummary = () => {
-          const curIpCnt = slides.filter((s, k) => slideUsesIp(s, k, slides.length)).length;
-          slidesSummaryText.textContent = `📑 分镜与图片文案（${slides.length} 页${hasBatchIPRefs ? ` · 🪪 ${curIpCnt} 页带 IP` : ""}）`;
-        };
-        const expandSlidesBtn = el("button", {
-          type: "button",
-          class: "btn btn-sm",
-          style: { padding: "2px 8px", fontSize: "11px" },
-          title: "打开宽屏审校台，大字号舒适查看与编辑长文案",
-          onClick: (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            openSlideReviewModal(batchId, selectedItem.id, runnerNode);
-          },
-        }, "⤢ 大窗编辑");
-        const slidesSummary = el("summary", { class: "pc-xhs-slides-summary" }, slidesSummaryText, expandSlidesBtn);
-        const det = el("details", {
-          class: "pc-xhs-slides-details",
-          open: batch.status === "paused_plan_review" || selectedItem.status === "plan_ready" || !imgs.length,
-        }, slidesSummary);
-        const slidesEditor = el("div", { class: "col", style: { gap: "8px", marginTop: "8px" } });
-        const roleLabels = { cover: "封面", body: "干货", summary: "结尾" };
-        let drawerSaveBtn = null;
-        const markDrawerDirty = () => {
-          slideEditsDirty = true;
-          if (drawerSaveBtn) {
-            drawerSaveBtn.classList.add("btn-primary");
-            drawerSaveBtn.textContent = hasBatchIPRefs ? "💾 保存分镜与 IP 修改 ●" : "💾 保存分镜修改 ●";
-          }
-        };
-
-        slides.forEach((sl, sIdx) => {
-          const statEl = el("span", { class: "pc-xhs-copy-stat mono" }, formatCopyStats(sl.text));
-
-          const txTa = el("textarea", {
-            class: "textarea pc-xhs-slide-ta is-copy",
-            rows: "3",
-            "data-xhs-slide-field": "1",
-            disabled: isRunning,
-            placeholder: "画面文字（支持换行与长文案，点右上「⤢ 大窗编辑」可宽屏审校）",
-          });
-          txTa.value = sl.text || "";
-          txTa.addEventListener("input", () => {
-            sl.text = txTa.value;
-            statEl.textContent = formatCopyStats(sl.text);
-            markDrawerDirty();
-          });
-          bindAutoGrowTextarea(txTa, 68, 220);
-
-          const thTa = el("textarea", {
-            class: "textarea pc-xhs-slide-ta",
-            rows: "2",
-            "data-xhs-slide-field": "1",
-            disabled: isRunning,
-            placeholder: "画面视觉描述（构图、主体元素、氛围）",
-          });
-          thTa.value = sl.theme || "";
-          thTa.addEventListener("input", () => {
-            sl.theme = thTa.value;
-            markDrawerDirty();
-          });
-          bindAutoGrowTextarea(thTa, 52, 160);
-
-          let ipToggleBtn = null;
-          if (hasBatchIPRefs) {
-            const paintToggle = () => {
-              const on = slideUsesIp(sl, sIdx, slides.length);
-              ipToggleBtn.className = "pc-xhs-slide-ip-btn" + (on ? " is-on" : "");
-              ipToggleBtn.textContent = on ? "🪪 带 IP" : "📄 纯画面";
-              ipToggleBtn.title = `${sl.refReason ? `${sl.refReason} · ` : ""}${isRunning ? "运行中暂不可切换" : "点击切换本页是否传入 IP 参考图"}`;
-            };
-            ipToggleBtn = el("button", {
-              type: "button",
-              class: "pc-xhs-slide-ip-btn",
-              disabled: isRunning,
-              onClick: () => {
-                const next = !slideUsesIp(sl, sIdx, slides.length);
-                sl.useRef = next;
-                sl.refReason = next ? "手动设为带 IP" : "手动设为纯画面";
-                paintToggle();
-                updateSlidesSummary();
-                markDrawerDirty();
-              },
-            });
-            paintToggle();
-          }
-
-          slidesEditor.appendChild(el("div", { class: "col pc-xhs-slide-card", style: { gap: "6px" } },
-            el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "6px" } },
-              el("div", { class: "row", style: { gap: "5px", alignItems: "center", flexWrap: "wrap" } },
-                el("span", { class: "pc-xhs-slide-num mono" }, `P${sIdx + 1}`),
-                sl.role ? el("span", { class: "muted", style: { fontSize: "10.5px" } }, roleLabels[sl.role] || sl.role) : null,
-                statEl
-              ),
-              el("div", { class: "row", style: { gap: "4px", alignItems: "center" } },
-                ipToggleBtn,
-                el("button", {
-                  type: "button",
-                  class: "pc-xhs-mini-link",
-                  title: "复制本页图片文案",
-                  onClick: async () => toast((await copyText(sl.text || "")) ? `已复制 P${sIdx + 1} 文案` : "复制失败"),
-                }, "复制")
-              )
-            ),
-            el("label", { class: "pc-xhs-field" },
-              el("span", null, "🔤 图片中文案（画面文字）"),
-              txTa
-            ),
-            el("label", { class: "pc-xhs-field" },
-              el("span", null, "🎨 画面视觉描述"),
-              thTa
-            )
-          ));
-        });
-        if (!isRunning) {
-          drawerSaveBtn = el("button", {
-            type: "button",
-            class: "btn btn-sm" + (slideEditsDirty ? " btn-primary" : ""),
-            onClick: async () => {
-              try {
-                await api("PATCH", `/api/canvas/batch/${encodeURIComponent(batchId)}/items`, { items: batch.items });
-                slideEditsDirty = false;
-                drawerSaveBtn.classList.remove("btn-primary");
-                drawerSaveBtn.textContent = hasBatchIPRefs ? "💾 保存分镜与 IP 设置" : "💾 保存分镜修改";
-                toast(`已保存第 ${idx + 1} 篇分镜${hasBatchIPRefs ? "与 IP 出镜" : ""}设置`);
-              } catch (e) {
-                toast(e.message || "保存分镜失败");
-              }
-            },
-          }, hasBatchIPRefs ? "💾 保存分镜与 IP 设置" : "💾 保存分镜修改");
-
-          const slideFooterRow = el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
-            drawerSaveBtn,
-            imgs.length > 0 ? el("button", {
-              type: "button",
-              class: "btn btn-sm",
-              title: "保存修改后的图片文案，并按当前分镜重新出图（不会重置你的分镜编辑）",
-              onClick: async () => {
-                try {
-                  await api("PATCH", `/api/canvas/batch/${encodeURIComponent(batchId)}/items`, { items: batch.items });
-                  slideEditsDirty = false;
-                  await api("POST", `/api/canvas/batch/${encodeURIComponent(batchId)}/items/${encodeURIComponent(selectedItem.id)}/retry`, { stage: "redraw" });
-                  toast(`已按最新分镜文案重出第 ${idx + 1} 篇图片`);
-                  renderDrawer();
-                } catch (e) {
-                  toast(e.message || "触发重出图失败");
-                }
-              },
-            }, "🎨 按当前分镜重出图") : null
+        const previewLines = slides.map((sl, sIdx) => {
+          const isCover = isCoverSlide(sl, sIdx);
+          const themeTxt = slideUnifiedThemeText(sl);
+          return el("div", { class: "pc-xhs-slide-preview-row" },
+            el("span", { class: "pc-xhs-slide-num mono" + (isCover ? " is-cover" : "") }, isCover ? `P${sIdx + 1} 封面` : `P${sIdx + 1}`),
+            el("span", { class: "pc-xhs-slide-preview-text" }, themeTxt || "（未填写主题）")
           );
-          slidesEditor.appendChild(slideFooterRow);
-        }
-        det.appendChild(slidesEditor);
-        slidesBox = det;
+        });
+        slidesBox = el("div", { class: "col pc-xhs-slide-summary-box", style: { gap: "6px" } },
+          el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "6px" } },
+            el("span", { class: "muted", style: { fontSize: "11.5px", fontWeight: "600" } },
+              `📑 分镜主题（${slides.length} 页${hasBatchIPRefs ? ` · 🪪 ${ipSlideCount} 页带 IP` : ""}）`
+            ),
+            el("button", {
+              type: "button",
+              class: "btn btn-sm btn-primary",
+              onClick: () => openReviewStudio(batchId, selectedItem.id, runnerNode),
+            }, "⛶ 全屏审稿与出图")
+          ),
+          el("div", { class: "col", style: { gap: "4px" } }, ...previewLines)
+        );
+      } else {
+        slidesBox = el("div", { class: "row", style: { justifyContent: "flex-end" } },
+          el("button", {
+            type: "button",
+            class: "btn btn-sm btn-primary",
+            onClick: () => openReviewStudio(batchId, selectedItem.id, runnerNode),
+          }, "⛶ 进入全屏审稿台")
+        );
       }
 
       const itemActs = el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } });
@@ -2958,10 +3560,9 @@ export function createXhsBatchController({
         shown.forEach((it) => {
           const idx = it.index ?? 0;
           const tm = TOPIC_STATUS_META[it.status] || { label: it.status, cls: "" };
-          const runObj = it.runId ? runs[it.runId] : null;
           const postObj = it.postId ? posts[it.postId] : null;
-          const imgs = runObj?.images || [];
-          const doneImgs = imgs.filter((im) => im.status === "done" && (im.thumb || im.path));
+          const imgs = resolveTopicImagesFromDetail(it, runs, imagesMap);
+          const doneImgs = imgs.filter((im) => im && im.status === "done" && (im.thumb || im.path));
           const firstImg = doneImgs[0] || null;
           const slides = Array.isArray(it.planSlides) ? it.planSlides : [];
           const ipCnt = hasBatchIPRefs && slides.length ? slides.filter((s, k) => slideUsesIp(s, k, slides.length)).length : 0;
@@ -2997,12 +3598,12 @@ export function createXhsBatchController({
               ? el("button", {
                   type: "button",
                   class: "icon-btn pc-xhs-dir-quick",
-                  title: "大窗审校分镜与图片文案",
+                  title: "进入全屏审稿台审校与出图",
                   onClick: (e) => {
                     e.stopPropagation();
-                    openSlideReviewModal(batchId, it.id, runnerNode);
+                    openReviewStudio(batchId, it.id, runnerNode);
                   },
-                }, "📝")
+                }, "⛶")
             : (!isRunning && (it.status === "partial" || it.status === "failed"))
               ? el("button", {
                   type: "button",
@@ -3024,8 +3625,12 @@ export function createXhsBatchController({
             class: "pc-xhs-dir-row" + (!it.enabled ? " is-disabled" : "") + (["failed", "partial", "copy_failed"].includes(it.status) ? " is-issue" : ""),
             role: "button",
             tabIndex: "0",
-            title: "点击进入单篇详情、查看全部配图与分镜 IP 开关",
+            title: it.status === "plan_ready" ? "点击直接进入全屏审稿台" : "点击查看本篇进度与配图",
             onClick: () => {
+              if (it.status === "plan_ready" && slides.length > 0) {
+                openReviewStudio(batchId, it.id, runnerNode);
+                return;
+              }
               drawerSelectedTopicId = it.id;
               renderDetailLevel(it);
             },
@@ -3240,10 +3845,30 @@ export function createXhsBatchController({
     if (activeBannerBatchId === data.batch.id && (!RECOVERABLE_PAUSED_STATUSES.has(data.batch.status) || isBatchOnCurrentCanvas(data.batch.id))) {
       hideRecoverBannerIfMatch(data.batch.id);
     }
-    const hasNode = (state.graph.nodes || []).some((n) => n.type === "batch_runner" && n.batchId === data.batch.id);
-    if (!hasNode && state.activeBatchId !== data.batch.id) return;
+    const runnerNode = (state.graph.nodes || []).find((n) => n.type === "batch_runner" && n.batchId === data.batch.id) || null;
+    if (!runnerNode && state.activeBatchId !== data.batch.id) return;
+
+    // Auto-open the Full-Screen Review Studio once when entering paused_plan_review (#307).
+    if (data.batch.status === "paused_plan_review" && !activeReviewStudio) {
+      const autoKey = `${data.batch.id}:${data.batch.updatedAt || ""}:${data.batch.currentIndex ?? 0}`;
+      if (lastAutoStudioKey !== autoKey) {
+        lastAutoStudioKey = autoKey;
+        const target = (data.batch.items || []).find((it) => it.enabled !== false && it.status === "plan_ready" && !it.planApproved)
+          || (data.batch.items || []).find((it) => it.enabled !== false && it.status === "plan_ready");
+        setTimeout(() => {
+          if (!activeReviewStudio) {
+            void openReviewStudio(data.batch.id, target?.id || "", runnerNode);
+          }
+        }, 120);
+      }
+    }
+
     clearTimeout(sseRefreshTimer);
     sseRefreshTimer = setTimeout(() => {
+      if (activeReviewStudio && activeReviewStudio.batchId === data.batch.id) {
+        void activeReviewStudio.refreshFromServer({ forcePaint: false });
+        return;
+      }
       if (slideReviewModalOpen) return;
       if (document.activeElement?.dataset?.xhsSlideField === "1") return;
       // renderWorkspace already updates the active drawer once cleanly (no double render!).
@@ -3256,6 +3881,8 @@ export function createXhsBatchController({
     renderTopicsNodeBody,
     renderBatchRunnerNodeBody,
     renderBatchDrawer,
+    openReviewStudio,
+    closeReviewStudio,
     checkRecoverableBatches,
     handleBatchSSE,
     startOrSyncBatch,

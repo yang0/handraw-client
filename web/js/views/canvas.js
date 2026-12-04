@@ -4529,6 +4529,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     if (!root.isConnected) {
       document.removeEventListener("click", onDocClick);
       unbindPaste();
+      xhsBatch.closeReviewStudio();
       unsub();
       return;
     }
