@@ -675,6 +675,37 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
           }
           return false;
         };
+        const dismissInsertMediaDialogs = () => {
+          let closed = false;
+          const dialogs = [...document.querySelectorAll('[role="dialog"]')];
+          for (const d of dialogs) {
+            const r = d.getBoundingClientRect();
+            if (r.width <= 10 || r.height <= 10) continue;
+            // Never cancel an active crop dialog with an Apply button.
+            const apply = d.querySelector('[data-testid="applyButton"]');
+            if (apply && !apply.disabled) {
+              apply.click();
+              continue;
+            }
+            const txt = d.innerText || "";
+            const isInsertModal =
+              Boolean(d.querySelector('input[type="file"]')) ||
+              /选择文件或将其拖至此处|Drop files here|each block can include|添加媒体|Insert media|上传媒体|媒体内容/i.test(txt);
+            if (!isInsertModal) continue;
+            const closeBtn =
+              d.querySelector('[data-testid="app-bar-close"]') ||
+              d.querySelector('button[aria-label="关闭"], button[aria-label="Close"], button[aria-label="閉じる"], button[aria-label="Cancel"], button[aria-label="取消"]');
+            if (closeBtn) {
+              closeBtn.click();
+              closed = true;
+            } else {
+              d.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true }));
+              document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true }));
+              closed = true;
+            }
+          }
+          return closed;
+        };
         const selectMarkerInDom = (editor, marker, selectFull = false) => {
           const root =
             document.querySelector('.DraftEditor-editorContainer [data-contents="true"]') ||
@@ -910,6 +941,7 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
           if (!entityBusy && !hasEditorProgressbar() && Date.now() > softNoImgDeadline) break;
           await sleepMs(200);
         }
+        dismissInsertMediaDialogs();
         await sleepMs(550);
 
         // Re-read fresh Draft.js state, move newMediaKey onto markerKey's exact slot & clean the marker.
@@ -1065,9 +1097,41 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
     throw new Error(`以下配图占位符未能成功替换为图片：${leftover.join(", ")}`);
   }
 
-  // 6. Blur editor & wait briefly for X Articles auto-save to flush the final draft state.
+  // 6. Dismiss any stray Insert-Media dialog, blur editor & wait briefly for X Articles auto-save.
   reportProgress("running", "正在等待 X 草稿自动保存…", 95);
-  await execMain(tab.id, () => {
+  await execMain(tab.id, async () => {
+    const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+    for (let pass = 0; pass < 3; pass++) {
+      let dismissed = false;
+      const dialogs = [...document.querySelectorAll('[role="dialog"]')];
+      for (const d of dialogs) {
+        const r = d.getBoundingClientRect();
+        if (r.width <= 10 || r.height <= 10) continue;
+        const apply = d.querySelector('[data-testid="applyButton"]');
+        if (apply && !apply.disabled) {
+          apply.click();
+          dismissed = true;
+          continue;
+        }
+        const txt = d.innerText || "";
+        const isInsertModal =
+          Boolean(d.querySelector('input[type="file"]')) ||
+          /选择文件或将其拖至此处|Drop files here|each block can include|添加媒体|Insert media|上传媒体|媒体内容/i.test(txt);
+        if (!isInsertModal) continue;
+        const closeBtn =
+          d.querySelector('[data-testid="app-bar-close"]') ||
+          d.querySelector('button[aria-label="关闭"], button[aria-label="Close"], button[aria-label="閉じる"], button[aria-label="Cancel"], button[aria-label="取消"]');
+        if (closeBtn) {
+          closeBtn.click();
+        } else {
+          d.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true }));
+          document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true }));
+        }
+        dismissed = true;
+      }
+      if (!dismissed) break;
+      await sleepMs(250);
+    }
     const ed =
       document.querySelector('[data-testid="composer"][contenteditable="true"]') ||
       document.querySelector('.DraftEditor-editorContainer [contenteditable="true"]');
