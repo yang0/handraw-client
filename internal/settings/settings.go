@@ -213,6 +213,9 @@ type Settings struct {
 	PrivacyConsentVersion string `json:"privacyConsentVersion,omitempty"`
 	// PrivacyConsentAt records the RFC3339 timestamp of the user's consent decision.
 	PrivacyConsentAt string `json:"privacyConsentAt,omitempty"`
+	// DesktopShortcutVersion records the app version for which desktop shortcut
+	// presence was last verified (first run and once after each update, #292).
+	DesktopShortcutVersion string `json:"desktopShortcutVersion,omitempty"`
 }
 
 // AutoShareCategory configures opt-in automatic sharing & default pricing for

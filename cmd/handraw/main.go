@@ -102,6 +102,20 @@ func main() {
 			}
 		}(st.LaunchAtLogin)
 	}
+	go func(curVer, lastChecked string) {
+		created, err := desktop.EnsureDesktopShortcutForVersion(curVer, lastChecked, func(ver string) error {
+			_, err := settings.Update(func(s *settings.Settings) error {
+				s.DesktopShortcutVersion = ver
+				return nil
+			})
+			return err
+		})
+		if err != nil {
+			log.Printf("检查桌面快捷方式失败：%v", err)
+		} else if created {
+			log.Printf("已自动创建桌面快捷方式（%s）", curVer)
+		}
+	}(Version, st.DesktopShortcutVersion)
 
 	addr, err := srv.Listen(ctx, server.DefaultPort)
 	if err != nil {
