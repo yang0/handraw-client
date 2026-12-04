@@ -1,6 +1,10 @@
 package desktop
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/yang0/handraw-client/internal/settings"
+)
 
 func TestComputeMainWindowLayout(t *testing.T) {
 	tests := []struct {
@@ -104,4 +108,56 @@ func TestClampWindowRectToWorkArea(t *testing.T) {
 	if changed2 || same != okRect {
 		t.Fatalf("expected valid rect unchanged, got %+v (changed=%v)", same, changed2)
 	}
+}
+
+func TestResolveMainWindowLayout(t *testing.T) {
+	primary := windowRect{X: 0, Y: 0, Width: 1920, Height: 1040}
+	secondary := windowRect{X: 1920, Y: 0, Width: 1920, Height: 1040}
+	screens := []windowRect{primary, secondary}
+
+	t.Run("nil saved bounds falls back to default", func(t *testing.T) {
+		got, maxd := resolveMainWindowLayout(nil, screens, primary)
+		if maxd || got.Width != 1280 || got.Height != 840 {
+			t.Fatalf("unexpected fallback: %+v max=%v", got, maxd)
+		}
+	})
+
+	t.Run("restores exact saved size and position on primary monitor", func(t *testing.T) {
+		saved := &settings.WindowBounds{X: 120, Y: 60, Width: 1520, Height: 910, Maximized: false}
+		got, maxd := resolveMainWindowLayout(saved, screens, primary)
+		if maxd || got.X != 120 || got.Y != 60 || got.Width != 1520 || got.Height != 910 || got.Centered {
+			t.Fatalf("unexpected restored layout: %+v max=%v", got, maxd)
+		}
+	})
+
+	t.Run("restores window on secondary monitor", func(t *testing.T) {
+		saved := &settings.WindowBounds{X: 2050, Y: 80, Width: 1400, Height: 880, Maximized: true}
+		got, maxd := resolveMainWindowLayout(saved, screens, primary)
+		if !maxd || got.X != 2050 || got.Y != 80 || got.Width != 1400 || got.Height != 880 {
+			t.Fatalf("unexpected secondary restore: %+v max=%v", got, maxd)
+		}
+	})
+
+	t.Run("unplugged secondary monitor falls back cleanly onto primary preserving size", func(t *testing.T) {
+		saved := &settings.WindowBounds{X: 2050, Y: 80, Width: 1440, Height: 860}
+		got, maxd := resolveMainWindowLayout(saved, []windowRect{primary}, primary)
+		if maxd {
+			t.Fatalf("expected non-maximized")
+		}
+		if got.Width != 1440 || got.Height != 860 {
+			t.Fatalf("expected saved size preserved, got %+v", got)
+		}
+		if got.X < primary.X || got.X+got.Width > primary.X+primary.Width || got.Y < primary.Y || got.Y+got.Height > primary.Y+primary.Height {
+			t.Fatalf("expected recentered inside primary, got %+v", got)
+		}
+	})
+
+	t.Run("oversized saved bounds clamp safely inside smaller monitor", func(t *testing.T) {
+		laptop := windowRect{X: 0, Y: 0, Width: 1280, Height: 680}
+		saved := &settings.WindowBounds{X: 100, Y: 50, Width: 1800, Height: 1000}
+		got, _ := resolveMainWindowLayout(saved, []windowRect{laptop}, laptop)
+		if got.Width > laptop.Width || got.Height > laptop.Height || got.Y < laptop.Y {
+			t.Fatalf("expected clamped into laptop work area, got %+v", got)
+		}
+	})
 }

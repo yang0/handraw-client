@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
@@ -37,10 +38,16 @@ type desktopHost struct {
 	tray      *application.SystemTray
 	hotkeys   *hotkeyManager
 	quitting  atomic.Bool
-	ready     chan struct{}
-	readyOnce sync.Once
-	mainMinW  int
-	mainMinH  int
+	ready            chan struct{}
+	readyOnce        sync.Once
+	mainMinW         int
+	mainMinH         int
+	mainShown        atomic.Bool
+	pendingMaximize  atomic.Bool
+	boundsMu         sync.Mutex
+	lastNormalBounds windowRect
+	lastMaximized    bool
+	boundsSaveTimer  *time.Timer
 }
 
 func (h *desktopHost) whenReady(fn func()) {
@@ -88,6 +95,69 @@ func appRectToWindowRect(r application.Rect) windowRect {
 	return windowRect{X: r.X, Y: r.Y, Width: r.Width, Height: r.Height}
 }
 
+func (h *desktopHost) captureMainBounds() {
+	if h.main == nil || !h.mainShown.Load() {
+		return
+	}
+	if h.main.IsMinimised() || h.main.IsFullscreen() {
+		return
+	}
+	if h.main.IsMaximised() {
+		h.boundsMu.Lock()
+		h.lastMaximized = true
+		h.boundsMu.Unlock()
+		return
+	}
+	cur := appRectToWindowRect(h.main.Bounds())
+	if cur.Width < minAllowedWidth || cur.Height < minAllowedHeight {
+		return
+	}
+	h.boundsMu.Lock()
+	h.lastNormalBounds = cur
+	h.lastMaximized = false
+	h.boundsMu.Unlock()
+}
+
+func (h *desktopHost) flushSavedMainBounds() {
+	h.boundsMu.Lock()
+	if h.boundsSaveTimer != nil {
+		h.boundsSaveTimer.Stop()
+		h.boundsSaveTimer = nil
+	}
+	norm := h.lastNormalBounds
+	maxed := h.lastMaximized
+	h.boundsMu.Unlock()
+
+	if norm.Width < minAllowedWidth || norm.Height < minAllowedHeight {
+		return
+	}
+	want := &settings.WindowBounds{
+		X:         norm.X,
+		Y:         norm.Y,
+		Width:     norm.Width,
+		Height:    norm.Height,
+		Maximized: maxed,
+	}
+	cur := settings.Get().MainWindow
+	if cur != nil && *cur == *want {
+		return
+	}
+	_, _ = settings.Update(func(st *settings.Settings) error {
+		st.MainWindow = want
+		return nil
+	})
+}
+
+func (h *desktopHost) scheduleSaveMainBounds() {
+	h.captureMainBounds()
+	h.boundsMu.Lock()
+	if h.boundsSaveTimer != nil {
+		h.boundsSaveTimer.Stop()
+	}
+	h.boundsSaveTimer = time.AfterFunc(400*time.Millisecond, h.flushSavedMainBounds)
+	h.boundsMu.Unlock()
+}
+
 func (h *desktopHost) clampMainToScreen() {
 	if h.main == nil || h.main.IsMaximised() || h.main.IsFullscreen() || h.main.IsMinimised() {
 		return
@@ -132,11 +202,20 @@ func (h *desktopHost) ShowMain() {
 				h.main.UnMinimise()
 			}
 			ensureMainWindowChrome(h.main)
-			h.clampMainToScreen()
+			wantMax := h.pendingMaximize.Swap(false)
+			if !wantMax {
+				h.clampMainToScreen()
+			}
 			h.main.Show()
 			ensureMainWindowChrome(h.main)
-			h.clampMainToScreen()
+			if wantMax {
+				h.main.Maximise()
+			} else {
+				h.clampMainToScreen()
+			}
 			h.main.Focus()
+			h.mainShown.Store(true)
+			h.captureMainBounds()
 		})
 	})
 }
@@ -188,6 +267,7 @@ func (h *desktopHost) Restart() {
 
 func (h *desktopHost) Quit() {
 	h.quitting.Store(true)
+	h.flushSavedMainBounds()
 	if h.app != nil {
 		h.app.Quit()
 	}
@@ -245,6 +325,7 @@ func Run(version string, srv *server.Server, addr string, showMain bool, deepLin
 		},
 		OnShutdown: func() {
 			h.quitting.Store(true)
+			h.flushSavedMainBounds()
 			h.hotkeys.Stop()
 		},
 		ErrorHandler: func(err error) { log.Println("handraw:", err) },
@@ -263,9 +344,26 @@ func Run(version string, srv *server.Server, addr string, showMain bool, deepLin
 	if prim := h.app.Screen.GetPrimary(); prim != nil {
 		primaryWork = appRectToWindowRect(prim.WorkArea)
 	}
-	mainLayout := computeMainWindowLayout(primaryWork)
+	var allWorks []windowRect
+	for _, scr := range h.app.Screen.GetAll() {
+		if scr != nil && scr.WorkArea.Width > 0 && scr.WorkArea.Height > 0 {
+			allWorks = append(allWorks, appRectToWindowRect(scr.WorkArea))
+		}
+	}
+	savedWin := settings.Get().MainWindow
+	mainLayout, startMax := resolveMainWindowLayout(savedWin, allWorks, primaryWork)
 	h.mainMinW = mainLayout.MinWidth
 	h.mainMinH = mainLayout.MinHeight
+	h.lastNormalBounds = windowRect{
+		X:      mainLayout.X,
+		Y:      mainLayout.Y,
+		Width:  mainLayout.Width,
+		Height: mainLayout.Height,
+	}
+	h.lastMaximized = startMax
+	if startMax {
+		h.pendingMaximize.Store(true)
+	}
 
 	mainOpts := application.WebviewWindowOptions{
 		Name:             "main",
@@ -288,7 +386,18 @@ func Run(version string, srv *server.Server, addr string, showMain bool, deepLin
 	h.main = h.app.Window.NewWithOptions(mainOpts)
 	ensureMainWindowChrome(h.main)
 
+	onBoundsChange := func(*application.WindowEvent) {
+		h.scheduleSaveMainBounds()
+	}
+	h.main.OnWindowEvent(events.Common.WindowDidMove, onBoundsChange)
+	h.main.OnWindowEvent(events.Common.WindowDidResize, onBoundsChange)
+	h.main.OnWindowEvent(events.Common.WindowMaximise, onBoundsChange)
+	h.main.OnWindowEvent(events.Common.WindowUnMaximise, onBoundsChange)
+	h.main.OnWindowEvent(events.Common.WindowRestore, onBoundsChange)
+
 	h.main.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
+		h.captureMainBounds()
+		h.flushSavedMainBounds()
 		if h.quitting.Load() || !settings.Get().MinimizeToTray {
 			return
 		}

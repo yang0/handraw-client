@@ -1,5 +1,7 @@
 package desktop
 
+import "github.com/yang0/handraw-client/internal/settings"
+
 const (
 	defaultMainWidth  = 1280
 	defaultMainHeight = 840
@@ -135,4 +137,101 @@ func clampWindowRectToWorkArea(bounds, workArea windowRect, minWidth, minHeight 
 	}
 
 	return out, out != bounds
+}
+
+func rectOverlapArea(a, b windowRect) int {
+	if a.Width <= 0 || a.Height <= 0 || b.Width <= 0 || b.Height <= 0 {
+		return 0
+	}
+	x1 := max(a.X, b.X)
+	y1 := max(a.Y, b.Y)
+	x2 := min(a.X+a.Width, b.X+b.Width)
+	y2 := min(a.Y+a.Height, b.Y+b.Height)
+	if x2 <= x1 || y2 <= y1 {
+		return 0
+	}
+	return (x2 - x1) * (y2 - y1)
+}
+
+func pickTargetWorkArea(saved windowRect, screens []windowRect, primaryWork windowRect) windowRect {
+	bestArea := 0
+	var best windowRect
+	for _, s := range screens {
+		if s.Width <= 0 || s.Height <= 0 {
+			continue
+		}
+		if area := rectOverlapArea(saved, s); area > bestArea {
+			bestArea = area
+			best = s
+		}
+	}
+	if bestArea > 0 {
+		return best
+	}
+	if primaryWork.Width > 0 && primaryWork.Height > 0 {
+		return primaryWork
+	}
+	for _, s := range screens {
+		if s.Width > 0 && s.Height > 0 {
+			return s
+		}
+	}
+	return windowRect{}
+}
+
+// resolveMainWindowLayout computes the initial main window geometry, restoring
+// the user's saved size, position, and maximized state when valid while safely
+// clamping inside a currently connected monitor's work area (#301).
+func resolveMainWindowLayout(saved *settings.WindowBounds, screens []windowRect, primaryWork windowRect) (mainWindowLayout, bool) {
+	if saved == nil || saved.Width <= 0 || saved.Height <= 0 {
+		return computeMainWindowLayout(primaryWork), false
+	}
+	savedRect := windowRect{
+		X:      saved.X,
+		Y:      saved.Y,
+		Width:  saved.Width,
+		Height: saved.Height,
+	}
+	targetWork := pickTargetWorkArea(savedRect, screens, primaryWork)
+	ideal := computeMainWindowLayout(targetWork)
+
+	rect := savedRect
+	if rect.Width < ideal.MinWidth {
+		rect.Width = ideal.MinWidth
+	}
+	if rect.Height < ideal.MinHeight {
+		rect.Height = ideal.MinHeight
+	}
+	if targetWork.Width > 0 && targetWork.Height > 0 {
+		// If the saved rect has zero overlap with any current screen (e.g. an
+		// unplugged secondary monitor), re-center it on the fallback screen
+		// while preserving the user's chosen size (clamped to fit).
+		if rectOverlapArea(savedRect, targetWork) == 0 {
+			if rect.Width > targetWork.Width {
+				rect.Width = max(ideal.MinWidth, targetWork.Width-clampEdgeMargin)
+				if rect.Width > targetWork.Width {
+					rect.Width = targetWork.Width
+				}
+			}
+			if rect.Height > targetWork.Height {
+				rect.Height = max(ideal.MinHeight, targetWork.Height-clampEdgeMargin)
+				if rect.Height > targetWork.Height {
+					rect.Height = targetWork.Height
+				}
+			}
+			rect.X = targetWork.X + max(0, (targetWork.Width-rect.Width)/2)
+			rect.Y = targetWork.Y + max(0, (targetWork.Height-rect.Height)/2)
+		}
+		rect, _ = clampWindowRectToWorkArea(rect, targetWork, ideal.MinWidth, ideal.MinHeight)
+	}
+
+	return mainWindowLayout{
+		X:         rect.X,
+		Y:         rect.Y,
+		Width:     rect.Width,
+		Height:    rect.Height,
+		MinWidth:  ideal.MinWidth,
+		MinHeight: ideal.MinHeight,
+		Centered:  false,
+	}, saved.Maximized
 }

@@ -216,6 +216,19 @@ type Settings struct {
 	// DesktopShortcutVersion records the app version for which desktop shortcut
 	// presence was last verified (first run and once after each update, #292).
 	DesktopShortcutVersion string `json:"desktopShortcutVersion,omitempty"`
+	// MainWindow remembers the desktop main window's last size, position, and
+	// maximized state across restarts (#301).
+	MainWindow *WindowBounds `json:"mainWindow,omitempty"`
+}
+
+// WindowBounds stores the main desktop window's last DIP position, size, and
+// maximized flag (#301).
+type WindowBounds struct {
+	X         int  `json:"x"`
+	Y         int  `json:"y"`
+	Width     int  `json:"width"`
+	Height    int  `json:"height"`
+	Maximized bool `json:"maximized,omitempty"`
 }
 
 // AutoShareCategory configures opt-in automatic sharing & default pricing for
