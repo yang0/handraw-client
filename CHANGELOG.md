@@ -2,6 +2,11 @@
 
 All notable changes to `handraw-client` are documented in this file.
 
+## v0.6.38 (2026-12-04)
+
+### Fixes
+- **Content-Matched Auto Style Recommendation in Create View (#295)**: replaces hardcoded `FA-002` fallback and locked-style replacement in `POST /api/studio/chat-plan` with full-catalog content-matched style selection (combining Chinese bigram overlap, cross-group affinity rules, gender/fashion bias filtering for non-fashion topics, and deterministic diversity); upgrades `buildChatPlanMessages` to supply up to 48 cross-group (`FA..FZ`) styles with concise traits instead of only the first 40 `FA-*` styles; and stops `create.js` from auto-locking AI-recommended styles onto the left panel (adding a 1-click `✨ 推荐：<画风> · 锁定` pill instead so subsequent new topics continue getting fresh recommendations).
+
 ## v0.6.37 (2026-12-04)
 
 ### Features
