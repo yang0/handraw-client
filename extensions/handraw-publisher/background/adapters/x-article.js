@@ -167,10 +167,8 @@ export function markdownToXArticleHtml(markdown, inlineItems) {
       blocks.push("<p>———</p>");
       continue;
     }
-    const imgMatch = line.match(/^!\[([^\]]*)\]\(([^)]+)\)$/);
-    if (imgMatch) {
-      flushList();
-      const target = imgMatch[2].trim();
+    const resolveInlineItem = (rawTarget) => {
+      const target = String(rawTarget || "").trim();
       let matched = byPlaceholder.get(target) || null;
       if (!matched) {
         for (const [fname, item] of byFilename.entries()) {
@@ -180,9 +178,35 @@ export function markdownToXArticleHtml(markdown, inlineItems) {
           }
         }
       }
+      return matched;
+    };
+
+    const imgMatch = line.match(/^!\[([^\]]*)\]\(([^)]+)\)$/);
+    if (imgMatch) {
+      flushList();
+      const matched = resolveInlineItem(imgMatch[2]);
       if (matched) {
         usedMarkers.add(matched.marker);
         blocks.push(`<p>${matched.marker}</p>`);
+      }
+      continue;
+    }
+    if (/!\[[^\]]*\]\([^)]+\)/.test(line)) {
+      flushList();
+      const parts = line.split(/(!\[[^\]]*\]\([^)]+\))/g);
+      for (const part of parts) {
+        const p = part.trim();
+        if (!p) continue;
+        const m = p.match(/^!\[([^\]]*)\]\(([^)]+)\)$/);
+        if (m) {
+          const matched = resolveInlineItem(m[2]);
+          if (matched) {
+            usedMarkers.add(matched.marker);
+            blocks.push(`<p>${matched.marker}</p>`);
+          }
+        } else {
+          blocks.push(`<p>${formatInlineMarkdown(p)}</p>`);
+        }
       }
       continue;
     }
@@ -462,12 +486,10 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
   }
 
   // 5. Upload each inline image natively via Draft.js React Fiber onFilesAdded and place it at its exact marker.
-  for (let i = 0; i < inlineItems.length; i++) {
-    const item = inlineItems[i];
-    const pct = 64 + Math.round(((i + 0.5) / Math.max(1, inlineItems.length)) * 30);
-    reportProgress("running", `正在插入正文配图 ${i + 1}/${inlineItems.length}…`, pct);
-
-    const imgRes = await execMain(
+  // Waits for each upload to finish settling, places cursor on a non-atomic text block, verifies marker removal,
+  // and retries cleanly so 10+ images never drop or leave HANDRAW_IMG_*_SLOT placeholders behind (#298).
+  const uploadAndPlaceInline = async (item) => {
+    return await execMain(
       tab.id,
       async (spec) => {
         const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -512,6 +534,30 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
           });
           return keys;
         };
+        const findMarkerBlockKey = (draftNode, marker) => {
+          const cs = draftNode.props.editorState.getCurrentContent();
+          let exact = null;
+          let partial = null;
+          cs.getBlockMap().forEach((blk, key) => {
+            if (blk.getType() === "atomic") return;
+            const txt = (blk.getText() || "").replace(/\u200b/g, "").trim();
+            if (txt === marker) exact = key;
+            else if (!partial && txt.includes(marker)) partial = key;
+          });
+          return exact || partial;
+        };
+        const findNonAtomicAnchorKey = (bm) => {
+          let lastNonAtomic = null;
+          bm.forEach((blk, key) => {
+            if (blk.getType() !== "atomic") lastNonAtomic = key;
+          });
+          return lastNonAtomic;
+        };
+        const isUploadingInDom = () => {
+          if (document.querySelector('[role="progressbar"]')) return true;
+          const imgs = [...document.querySelectorAll('.DraftEditor-editorContainer img, [data-testid="composer"] img')];
+          return imgs.some((im) => /^blob:/i.test(im.getAttribute("src") || ""));
+        };
         const findOnFilesAdded = (editor) => {
           const fk = Object.keys(editor).find((k) => k.startsWith("__reactFiber$") || k.startsWith("__reactInternalInstance$"));
           if (!fk) return null;
@@ -540,6 +586,28 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
           return { ok: false, error: !onFilesAdded ? "未找到编辑器图片上传钩子" : "未找到 Draft.js 编辑器实例" };
         }
 
+        // Wait for any previous image's async upload to finish before starting the next one.
+        const preDeadline = Date.now() + 15000;
+        while (Date.now() < preDeadline && isUploadingInDom()) {
+          await sleepMs(350);
+        }
+
+        const initialMarkerKey = findMarkerBlockKey(draftNode, spec.marker);
+        if (!initialMarkerKey) {
+          return { ok: true, alreadyReplaced: true };
+        }
+
+        // Place Draft.js selection on the non-atomic marker block before calling onFilesAdded
+        // so X never ignores uploads when selection was left on an atomic MEDIA block.
+        try {
+          const es0 = draftNode.props.editorState;
+          const EditorState = es0.constructor;
+          const SelectionState = es0.getSelection().constructor;
+          const sel0 = SelectionState.createEmpty(initialMarkerKey);
+          draftNode.props.onChange(EditorState.forceSelection(es0, sel0));
+          await sleepMs(150);
+        } catch {}
+
         const beforeSet = new Set(getMediaKeys(draftNode));
         const parts = String(spec.dataUrl).split(",");
         const bin = atob(parts[1] || "");
@@ -550,9 +618,9 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
         editor.focus?.();
         onFilesAdded([file]);
 
-        // Wait up to 25s for X's frontend to upload the image and append its MEDIA atomic block.
+        // Wait up to 35s for X's frontend to append the new MEDIA atomic block.
         let newMediaKey = "";
-        const deadline = Date.now() + 25000;
+        const deadline = Date.now() + 35000;
         while (Date.now() < deadline) {
           const apply = document.querySelector('[data-testid="applyButton"]');
           if (apply && !apply.disabled) apply.click();
@@ -567,46 +635,102 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
         if (!newMediaKey) {
           return { ok: false, error: `等待配图 ${spec.filename} 上传完成超时` };
         }
-        await sleepMs(600);
 
-        // Move the newly uploaded MEDIA block directly onto the marker block's slot & drop the marker text.
+        // Wait for X's async upload to finish (no progressbar / blob: preview) so X won't
+        // overwrite our Draft.js blockMap move with a stale pre-move editorState.
+        const settleDeadline = Date.now() + 25000;
+        while (Date.now() < settleDeadline && isUploadingInDom()) {
+          await sleepMs(400);
+        }
+        await sleepMs(900);
+
+        // Move the newly uploaded MEDIA block onto the marker block's exact slot & clean the marker.
         const es = draftNode.props.editorState;
         const EditorState = es.constructor;
         const SelectionState = es.getSelection().constructor;
         const cs = es.getCurrentContent();
         const bm = cs.getBlockMap();
-        let markerKey = null;
-        bm.forEach((blk, key) => {
-          if ((blk.getText() || "").replace(/\u200b/g, "").trim() === spec.marker && blk.getType() !== "atomic") {
-            markerKey = key;
+        const markerKey = findMarkerBlockKey(draftNode, spec.marker);
+        if (!markerKey) {
+          return { ok: true, mediaKey: newMediaKey, replacedMarker: true };
+        }
+        if (!bm.has(newMediaKey)) {
+          return { ok: false, error: `配图块 ${newMediaKey} 在上传落稳后丢失` };
+        }
+
+        const markerBlk = bm.get(markerKey);
+        const markerRawText = (markerBlk.getText() || "").replace(/\u200b/g, "");
+        const leftoverText = markerRawText.split(spec.marker).join("").trim();
+        const ordered = [];
+        bm.forEach((_blk, key) => {
+          if (key === markerKey) {
+            ordered.push(newMediaKey);
+            if (leftoverText) ordered.push(key);
+          } else if (key !== newMediaKey) {
+            ordered.push(key);
           }
         });
-        if (markerKey && bm.has(newMediaKey)) {
-          const ordered = [];
-          bm.forEach((_blk, key) => {
-            if (key === markerKey) {
-              ordered.push(newMediaKey);
-            } else if (key !== newMediaKey) {
-              ordered.push(key);
-            }
-          });
-          let nextBm = bm.constructor();
-          for (const k of ordered) nextBm = nextBm.set(k, bm.get(k));
-          const sel = SelectionState.createEmpty(ordered.at(-1));
-          const nextCs = cs.set("blockMap", nextBm).set("selectionBefore", sel).set("selectionAfter", sel);
-          let nextEs = EditorState.push(es, nextCs, "remove-range");
-          nextEs = EditorState.moveSelectionToEnd(nextEs);
-          draftNode.props.onChange(nextEs);
-          await sleepMs(500);
+        let nextBm = bm.constructor();
+        for (const k of ordered) {
+          if (k === markerKey && leftoverText) {
+            const orig = bm.get(k);
+            const chars = orig.getCharacterList();
+            const baseChar = chars.size > 0 ? chars.first() : null;
+            const nextChars = baseChar
+              ? chars.constructor(Array.from({ length: leftoverText.length }, () => baseChar))
+              : chars.slice(0, leftoverText.length);
+            nextBm = nextBm.set(k, orig.set("text", leftoverText).set("characterList", nextChars));
+          } else {
+            nextBm = nextBm.set(k, bm.get(k));
+          }
         }
-        return { ok: true, mediaKey: newMediaKey, replacedMarker: Boolean(markerKey) };
+        const safeAnchor = findNonAtomicAnchorKey(nextBm) || ordered.at(-1);
+        const sel = SelectionState.createEmpty(safeAnchor);
+        const nextCs = cs.set("blockMap", nextBm).set("selectionBefore", sel).set("selectionAfter", sel);
+        let nextEs = EditorState.push(es, nextCs, "remove-range");
+        nextEs = EditorState.forceSelection(nextEs, sel);
+        draftNode.props.onChange(nextEs);
+        await sleepMs(700);
+
+        const stillPresent = Boolean(findMarkerBlockKey(draftNode, spec.marker));
+        return { ok: !stillPresent, mediaKey: newMediaKey, replacedMarker: !stillPresent, error: stillPresent ? `占位符 ${spec.marker} 未被替换` : "" };
       },
       [item]
     );
+  };
 
-    if (!imgRes?.ok) {
-      throw new Error(`X 正文配图 ${i + 1} 上传失败：${imgRes?.error || "未知错误"}`);
+  for (let i = 0; i < inlineItems.length; i++) {
+    const item = inlineItems[i];
+    const pct = 64 + Math.round(((i + 0.5) / Math.max(1, inlineItems.length)) * 30);
+    reportProgress("running", `正在插入正文配图 ${i + 1}/${inlineItems.length}…`, pct);
+
+    let lastErr = "";
+    let succeeded = false;
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const imgRes = await uploadAndPlaceInline(item);
+      if (imgRes?.ok) {
+        succeeded = true;
+        break;
+      }
+      lastErr = imgRes?.error || "未知错误";
+      if (attempt < 2) {
+        reportProgress("running", `正在重试正文配图 ${i + 1}/${inlineItems.length}…`, pct);
+        await sleep(1500);
+      }
     }
+    if (!succeeded) {
+      throw new Error(`X 正文配图 ${i + 1} 上传失败：${lastErr}`);
+    }
+  }
+
+  // Final verification: ensure no HANDRAW_IMG_*_SLOT placeholder text was left behind.
+  const leftover = await execMain(tab.id, () => {
+    const txt = document.querySelector('.DraftEditor-editorContainer, [data-testid="composer"]')?.innerText || "";
+    const m = txt.match(/HANDRAW_IMG_\d+_SLOT/g);
+    return m ? Array.from(new Set(m)) : [];
+  });
+  if (Array.isArray(leftover) && leftover.length > 0) {
+    throw new Error(`以下配图占位符未能成功替换为图片：${leftover.join(", ")}`);
   }
 
   // 6. Wait briefly for X Articles auto-save to flush the final draft state.

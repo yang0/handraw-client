@@ -724,12 +724,19 @@ function buildLiveDecorations(state, env) {
     // Standalone embed line ![[...]] or ![alt](url)
     if (/^\s*!(?:\[\[[^\[\]]+\]\]|\[[^\]]*\]\([^)]+\))\s*$/.test(text)) {
       inCallout = false;
-      addOp(line.to, line.to, Decoration.widget({
-        widget: new EmbedWidget(text, sourcePath, linksCtrl, line.from, line.to, imageActions || null),
-        block: true,
-        side: 1,
-      }), 50);
       if (!lineActive) {
+        // Hide raw markdown path (![](images/...)) completely in Live Preview (#298);
+        // cursoring onto the line or switching to Source mode reveals the markdown syntax.
+        addOp(line.from, line.to, Decoration.replace({
+          widget: new EmbedWidget(text, sourcePath, linksCtrl, line.from, line.to, imageActions || null),
+          block: true,
+        }), 50);
+      } else {
+        addOp(line.to, line.to, Decoration.widget({
+          widget: new EmbedWidget(text, sourcePath, linksCtrl, line.from, line.to, imageActions || null),
+          block: true,
+          side: 1,
+        }), 50);
         addOp(line.from, line.to, Decoration.mark({ class: "cm-lp-embed-src-dim" }), 0);
       }
       continue;

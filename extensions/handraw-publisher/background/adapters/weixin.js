@@ -154,6 +154,21 @@ function fallbackMarkdownToWechatHtml(md) {
       const imgMatch = line.match(/^!\[([^\]]*)\]\(([^)]+)\)$/);
       if (imgMatch) {
         out.push(`<p style="text-align:center;margin:16px 0;"><img src="${escapeHtml(imgMatch[2].trim())}" alt="${escapeHtml(imgMatch[1])}" style="max-width:100%;height:auto;border-radius:6px;"/></p>`);
+      } else if (/!\[[^\]]*\]\([^)]+\)/.test(line)) {
+        const parts = line.split(/(!\[[^\]]*\]\([^)]+\))/g);
+        for (const part of parts) {
+          const p = part.trim();
+          if (!p) continue;
+          const m = p.match(/^!\[([^\]]*)\]\(([^)]+)\)$/);
+          if (m) {
+            out.push(`<p style="text-align:center;margin:16px 0;"><img src="${escapeHtml(m[2].trim())}" alt="${escapeHtml(m[1])}" style="max-width:100%;height:auto;border-radius:6px;"/></p>`);
+          } else {
+            let txt = escapeHtml(p);
+            txt = txt.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+            txt = txt.replace(/`([^`]+)`/g, `<code style="background:#f3ede2;color:#b53f27;padding:2px 5px;border-radius:3px;font-size:13px;">$1</code>`);
+            out.push(`<p style="font-size:15px;line-height:1.8;color:#333333;margin:0 0 14px;">${txt}</p>`);
+          }
+        }
       } else {
         let txt = escapeHtml(line);
         txt = txt.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
@@ -163,6 +178,61 @@ function fallbackMarkdownToWechatHtml(md) {
     }
   }
   return out.join("");
+}
+
+// Replace local://N placeholders atomically so local://1 NEVER clobbers local://10+ (#298).
+export function replaceWeixinMediaPlaceholders(rawHtml, mediaList, uploadedMap) {
+  let contentHtml = String(rawHtml || "");
+  const usedIndices = new Set();
+
+  const byPlaceholder = new Map();
+  for (const m of mediaList || []) {
+    const up = uploadedMap.get(m.idx);
+    if (up?.url && m.placeholder) {
+      byPlaceholder.set(String(m.placeholder).trim(), { idx: m.idx, url: up.url });
+    }
+  }
+
+  // 1. Exact single-pass boundary match for local://N tokens (prevents local://1 eating local://10).
+  contentHtml = contentHtml.replace(/local:\/\/(\d+)(?!\d)/g, (full) => {
+    const hit = byPlaceholder.get(full);
+    if (!hit) return full;
+    usedIndices.add(hit.idx);
+    return hit.url;
+  });
+
+  // 2. Fallback for non-local:// custom placeholders (sorted longest-first) and filename src matches.
+  const remaining = (mediaList || [])
+    .filter((m) => !usedIndices.has(m.idx) && uploadedMap.get(m.idx)?.url)
+    .sort((a, b) => String(b.placeholder || b.filename || "").length - String(a.placeholder || a.filename || "").length);
+
+  for (const m of remaining) {
+    const up = uploadedMap.get(m.idx);
+    if (!up?.url) continue;
+    if (m.placeholder && !/^local:\/\/\d+$/.test(m.placeholder) && contentHtml.includes(m.placeholder)) {
+      contentHtml = contentHtml.split(m.placeholder).join(up.url);
+      usedIndices.add(m.idx);
+      continue;
+    }
+    if (m.filename && contentHtml.includes(m.filename)) {
+      const escaped = m.filename.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const re = new RegExp(`src=["'][^"']*${escaped}[^"']*["']`, "gi");
+      if (re.test(contentHtml)) {
+        contentHtml = contentHtml.replace(re, `src="${up.url}"`);
+        usedIndices.add(m.idx);
+      }
+    }
+  }
+
+  // 3. Append any remaining inline images that weren't referenced in HTML (e.g. Canvas slide sets).
+  for (const m of mediaList || []) {
+    if (m.role === "cover" || usedIndices.has(m.idx)) continue;
+    const up = uploadedMap.get(m.idx);
+    if (up?.url) {
+      contentHtml += `<p style="text-align:center;margin:16px 0;"><img src="${up.url}" style="max-width:100%;height:auto;border-radius:6px;"/></p>`;
+    }
+  }
+  return contentHtml;
 }
 
 function stripExternalLinks(html) {
@@ -209,33 +279,8 @@ export async function publishWeixinDraft(jobId, article, overrides, reportProgre
       contentHtml = fallbackMarkdownToWechatHtml(article.markdown || article.plainText || "");
     }
 
-    // Replace local://N placeholders or matching filenames with uploaded mmbiz URLs.
-    const usedIndices = new Set();
-    for (const m of mediaList) {
-      const up = uploaded.get(m.idx);
-      if (!up?.url) continue;
-      if (m.placeholder && contentHtml.includes(m.placeholder)) {
-        contentHtml = contentHtml.split(m.placeholder).join(up.url);
-        usedIndices.add(m.idx);
-      }
-      if (m.filename && contentHtml.includes(m.filename)) {
-        // Replace src="...filename" safely
-        const escaped = m.filename.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-        const re = new RegExp(`src=["'][^"']*${escaped}[^"']*["']`, "gi");
-        if (re.test(contentHtml)) {
-          contentHtml = contentHtml.replace(re, `src="${up.url}"`);
-          usedIndices.add(m.idx);
-        }
-      }
-    }
-    // Append any remaining inline images that weren't referenced in HTML (e.g. Canvas slide sets).
-    for (const m of mediaList) {
-      if (m.role === "cover" || usedIndices.has(m.idx)) continue;
-      const up = uploaded.get(m.idx);
-      if (up?.url) {
-        contentHtml += `<p style="text-align:center;margin:16px 0;"><img src="${up.url}" style="max-width:100%;height:auto;border-radius:6px;"/></p>`;
-      }
-    }
+    // Replace local://N placeholders or matching filenames with uploaded mmbiz URLs atomically (#298).
+    contentHtml = replaceWeixinMediaPlaceholders(contentHtml, mediaList, uploaded);
 
     contentHtml = stripExternalLinks(contentHtml).replace(/>\s+</g, "><");
 
