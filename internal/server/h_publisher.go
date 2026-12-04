@@ -219,6 +219,65 @@ func (s *Server) publisherPing(w http.ResponseWriter, r *http.Request) (any, err
 	}, nil
 }
 
+// HandrawForumBoard describes a live forum board on handraw-style.com (#297).
+type HandrawForumBoard struct {
+	ID         string `json:"id"`
+	Label      string `json:"label"`
+	Desc       string `json:"desc,omitempty"`
+	Visibility string `json:"visibility,omitempty"`
+}
+
+func defaultHandrawForumBoards() []HandrawForumBoard {
+	return []HandrawForumBoard{
+		{ID: "showcase", Label: "杂七杂八", Desc: "随便聊聊", Visibility: "public"},
+		{ID: "prompts", Label: "贴图与提示词", Desc: "画风、图型、作品讨论、贴图与提示词技巧交流", Visibility: "public"},
+		{ID: "windvane", Label: "风向标", Desc: "社群的聊天记录+网络热帖转载", Visibility: "public"},
+		{ID: "experience", Label: "官方指南", Desc: "手绘skill，网站，客户端等官方应用的使用指南", Visibility: "public"},
+	}
+}
+
+func (s *Server) publisherHandrawBoards(w http.ResponseWriter, r *http.Request) (any, error) {
+	fallback := defaultHandrawForumBoards()
+	if s.Site == nil {
+		return map[string]any{"ok": true, "source": "fallback", "items": fallback}, nil
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+	defer cancel()
+	var remote struct {
+		Items []struct {
+			Key        string `json:"key"`
+			ID         string `json:"id"`
+			Label      string `json:"label"`
+			ShortLabel string `json:"shortLabel"`
+			Desc       string `json:"desc"`
+			Visibility string `json:"visibility"`
+		} `json:"items"`
+	}
+	if err := s.Site.Do(ctx, http.MethodGet, "/api/forum/boards", nil, &remote); err != nil || len(remote.Items) == 0 {
+		return map[string]any{"ok": true, "source": "fallback", "items": fallback}, nil
+	}
+	out := make([]HandrawForumBoard, 0, len(remote.Items))
+	seen := map[string]bool{}
+	for _, it := range remote.Items {
+		id := firstStr(strings.TrimSpace(it.Key), strings.TrimSpace(it.ID))
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		label := firstStr(strings.TrimSpace(it.Label), strings.TrimSpace(it.ShortLabel), id)
+		out = append(out, HandrawForumBoard{
+			ID:         id,
+			Label:      label,
+			Desc:       strings.TrimSpace(it.Desc),
+			Visibility: firstStr(strings.TrimSpace(it.Visibility), "public"),
+		})
+	}
+	if len(out) == 0 {
+		return map[string]any{"ok": true, "source": "fallback", "items": fallback}, nil
+	}
+	return map[string]any{"ok": true, "source": "site", "items": out}, nil
+}
+
 func (b *PublishBroker) sendWS(ctx context.Context, msg any) error {
 	b.mu.Lock()
 	conn := b.conn
@@ -852,7 +911,7 @@ func (s *Server) runDirectHandrawPublish(jobID string, req publishJobRequest, me
 
 	// 2. Build clean HTML body with uploaded image URLs.
 	bodyHTML := buildHandrawForumHTML(req.Markdown, req.PlainText, uploadedURLs, placeholderToURL)
-	cat := "guides"
+	cat := "showcase"
 	price := 0
 	if ov := req.Overrides["handraw_web"]; ov != nil {
 		if c, ok := ov["category"].(string); ok && strings.TrimSpace(c) != "" {

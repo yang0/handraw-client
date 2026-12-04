@@ -189,6 +189,8 @@ func TestPublisherDirectHandrawWebAPI(t *testing.T) {
 	var topicPayload map[string]any
 	mockSite := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/api/forum/boards":
+			_, _ = w.Write([]byte(`{"ok":true,"items":[{"key":"showcase","label":"杂七杂八","visibility":"public"},{"key":"prompts","label":"贴图与提示词","visibility":"public"},{"key":"tools","label":"好用的工具","visibility":"private"}]}`))
 		case "/api/studio/uploads":
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
@@ -212,6 +214,12 @@ func TestPublisherDirectHandrawWebAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Live forum boards endpoint proxies handraw-style.com/api/forum/boards (#297).
+	rrBoards := doReq(t, srv.Handler(), srv.Token, http.MethodGet, "/api/publisher/handraw-boards", nil)
+	if rrBoards.Code != http.StatusOK || !strings.Contains(rrBoards.Body.String(), `"id":"showcase"`) || !strings.Contains(rrBoards.Body.String(), `"id":"tools"`) {
+		t.Fatalf("GET /api/publisher/handraw-boards failed: %d %s", rrBoards.Code, rrBoards.Body.String())
+	}
+
 	// No browser extension connected at all -> handraw_web must succeed directly via Go API!
 	rr := doReq(t, srv.Handler(), srv.Token, http.MethodPost, "/api/publisher/jobs", map[string]any{
 		"source":   "article",
@@ -220,7 +228,7 @@ func TestPublisherDirectHandrawWebAPI(t *testing.T) {
 		"targets":  []string{"handraw_web"},
 		"media":    []map[string]any{{"path": imgPath, "role": "cover", "placeholder": "local://0"}},
 		"overrides": map[string]any{
-			"handraw_web": map[string]any{"category": "guides", "price": 0},
+			"handraw_web": map[string]any{"category": "prompts", "price": 0},
 		},
 	})
 	if rr.Code != http.StatusOK {

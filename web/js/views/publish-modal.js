@@ -47,11 +47,11 @@ const PLATFORM_DEFS = [
   },
 ];
 
-const HANDRAW_BOARDS = [
-  ["guides", "教程攻略"],
-  ["prompts", "提示词与配方"],
-  ["showcase", "作品分享"],
-  ["tools", "好用的工具"],
+const DEFAULT_HANDRAW_BOARDS = [
+  { id: "showcase", label: "杂七杂八" },
+  { id: "prompts", label: "贴图与提示词" },
+  { id: "windvane", label: "风向标" },
+  { id: "experience", label: "官方指南" },
 ];
 
 function openExternalURL(url) {
@@ -349,8 +349,9 @@ export async function openPublishModal(opts = {}) {
   let running = false;
   let unsubEvents = null;
 
-  // Handraw community publish metadata (content editing stays in the Note / Article editor, #284)
-  let handrawBoard = "guides";
+  // Handraw community publish metadata (content editing stays in the Note / Article editor, #284; live boards #297)
+  let handrawBoards = DEFAULT_HANDRAW_BOARDS.slice();
+  let handrawBoard = handrawBoards[0].id;
   let handrawPrice = 0;
 
   const statusBar = el("div", { class: "pub-status-bar" });
@@ -463,7 +464,11 @@ export async function openPublishModal(opts = {}) {
       const boardSel = el("select", {
         class: "input",
         onChange: (e) => { handrawBoard = e.target.value; },
-      }, ...HANDRAW_BOARDS.map(([v, label]) => el("option", { value: v, selected: handrawBoard === v }, label)));
+      }, ...handrawBoards.map((b) => el("option", {
+        value: b.id,
+        selected: handrawBoard === b.id,
+        title: b.desc || "",
+      }, b.visibility === "private" ? `${b.label}（私密）` : b.label)));
       const priceIn = el("input", {
         class: "input",
         type: "number",
@@ -751,6 +756,19 @@ export async function openPublishModal(opts = {}) {
   renderGuideHost();
   renderPlatforms();
   renderTuning();
+
+  // Fetch live Handraw forum boards asynchronously (#297).
+  api("GET", "/api/publisher/handraw-boards").then((res) => {
+    if (!body.isConnected) return;
+    const list = Array.isArray(res?.items) ? res.items.filter((x) => x && x.id) : [];
+    if (list.length > 0) {
+      handrawBoards = list;
+      if (!handrawBoards.some((b) => b.id === handrawBoard)) {
+        handrawBoard = handrawBoards[0].id;
+      }
+      renderTuning();
+    }
+  }).catch(() => {});
 
   // Fetch live broker status asynchronously.
   try {

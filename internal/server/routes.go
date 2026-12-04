@@ -232,6 +232,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/settings/publish-token/rotate", s.h(s.publishTokenRotate))
 	m.HandleFunc("GET /api/publisher/ping", s.h(s.publisherPing))
 	m.HandleFunc("GET /api/publisher/status", s.h(s.publisherStatus))
+	m.HandleFunc("GET /api/publisher/handraw-boards", s.h(s.publisherHandrawBoards))
 	m.HandleFunc("POST /api/publisher/check-auth", s.h(s.publisherCheckAuth))
 	m.HandleFunc("POST /api/publisher/jobs", s.h(s.publisherCreateJob))
 	m.HandleFunc("GET /api/publisher/jobs/{id}", s.h(s.publisherGetJob))
