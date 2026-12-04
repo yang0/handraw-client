@@ -54,3 +54,19 @@ func TestFetchOriginalSendsOriginalParam(t *testing.T) {
 		t.Fatalf("expected original=1 and 4K bytes, got original=%q data=%q", gotOriginal, string(data))
 	}
 }
+
+func TestIsOriginalUpgradable(t *testing.T) {
+	base := "https://handraw-style.com"
+	if !IsOriginalUpgradable(base, "/generated/req_1.png") {
+		t.Fatal("expected /generated/req_1.png to be upgradable")
+	}
+	if !IsOriginalUpgradable(base, "https://handraw-style.com/generated/req_1.png?w=960") {
+		t.Fatal("expected same-origin /generated/ with w=960 to be upgradable")
+	}
+	if IsOriginalUpgradable(base, "/generated/req_1.png?original=1") {
+		t.Fatal("expected ?original=1 URL not to be flagged as upgradable")
+	}
+	if IsOriginalUpgradable(base, "https://cdn.example.com/generated/req_1.png") {
+		t.Fatal("expected cross-origin URL not to be upgradable")
+	}
+}

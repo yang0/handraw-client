@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/yang0/handraw-client/internal/secrets"
 	"github.com/yang0/handraw-client/internal/skills"
@@ -112,6 +113,54 @@ func TestResolveSiteSpecRefreshesStaleCacheFor4K(t *testing.T) {
 	}
 	if specID != "spec-26-4k" || effRes != "4k" {
 		t.Fatalf("expected spec-26-4k/4k, got %q/%q", specID, effRes)
+	}
+}
+
+func TestResolveSiteSpecStaleWhileRevalidateReturnsImmediatelyWhenExactMatchExists(t *testing.T) {
+	refreshDone := make(chan struct{}, 1)
+	releaseLive := make(chan struct{})
+	fakeSite := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/economy/public-models" {
+			<-releaseLive
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok": true,
+				"specifications": []map[string]any{
+					{"id": "spec-26-4k-v2", "model": "gpt-image-2.6", "resolution": "4k", "quality": "auto", "enabled": true, "verified": true},
+				},
+			})
+			select {
+			case refreshDone <- struct{}{}:
+			default:
+			}
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer fakeSite.Close()
+
+	srv, cancel := setupTestServer(t, fakeSite.URL)
+	defer cancel()
+
+	// Seed persisted SQLite cache with an exact 4k match (cold in-memory cache).
+	persisted := json.RawMessage(`{"ok":true,"specifications":[{"id":"spec-26-1k","model":"gpt-image-2.6","resolution":"1k","quality":"auto","enabled":true,"verified":true},{"id":"spec-26-4k","model":"gpt-image-2.6","resolution":"4k","quality":"auto","enabled":true,"verified":true}]}`)
+	_ = srv.DB.SetKV("site_models_cache", persisted)
+
+	start := time.Now()
+	specID, effRes, _ := srv.resolveSiteSpec(context.Background(), "gpt-image-2.6", "4k", "standard")
+	if elapsed := time.Since(start); elapsed > 150*time.Millisecond {
+		t.Fatalf("expected SWR resolveSiteSpec to return immediately from SQLite cache, took %v", elapsed)
+	}
+	if specID != "spec-26-4k" || effRes != "4k" {
+		t.Fatalf("expected cached spec-26-4k/4k, got %q/%q", specID, effRes)
+	}
+
+	// Release background refresh and ensure it completes cleanly before server closes.
+	close(releaseLive)
+	select {
+	case <-refreshDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected background refresh of /api/economy/public-models to run")
 	}
 }
 

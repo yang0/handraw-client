@@ -60,6 +60,19 @@ type Spec struct {
 // DefaultWorkers is the default concurrent image generation limit (#154).
 const DefaultWorkers = 5
 
+type refUploadCall struct {
+	done chan struct{}
+	url  string
+	err  error
+}
+
+type siteRunResult struct {
+	data        []byte
+	cost        int
+	remoteURL   string
+	previewOnly bool
+}
+
 type Manager struct {
 	DB              *store.DB
 	Site            *site.Client
@@ -71,22 +84,26 @@ type Manager struct {
 	MaxBusyWait   time.Duration
 	SiteConfigTTL time.Duration
 
-	queue           chan string
-	mu              sync.Mutex
-	workers         int
-	running         map[string]context.CancelFunc
-	waiting         map[string]context.CancelFunc
-	siteInFlight    int
-	sitePending     []string
-	siteCfgMu       sync.Mutex
-	siteMaxInflight int
-	siteCfgAt       time.Time
-	busyAttempts    map[string]int
-	busyFirstAt     map[string]time.Time
-	canceled        map[string]bool // user-canceled ids; guards against resurrection (#167)
-	slotSignal      chan struct{}
-	runCtx          context.Context
-	wg              sync.WaitGroup
+	queue             chan string
+	mu                sync.Mutex
+	workers           int
+	running           map[string]context.CancelFunc
+	waiting           map[string]context.CancelFunc
+	siteInFlight      int
+	sitePending       []string
+	siteCfgMu         sync.Mutex
+	siteMaxInflight   int
+	siteCfgAt         time.Time
+	siteCfgRefreshing bool
+	refCacheMu        sync.Mutex
+	refCache          map[string]string
+	refInflight       map[string]*refUploadCall
+	busyAttempts      map[string]int
+	busyFirstAt       map[string]time.Time
+	canceled          map[string]bool // user-canceled ids; guards against resurrection (#167)
+	slotSignal        chan struct{}
+	runCtx            context.Context
+	wg                sync.WaitGroup
 }
 
 func New(db *store.DB, sc *site.Client, emit func(Event)) *Manager {
@@ -101,6 +118,8 @@ func New(db *store.DB, sc *site.Client, emit func(Event)) *Manager {
 		workers:      DefaultWorkers,
 		running:      map[string]context.CancelFunc{},
 		waiting:      map[string]context.CancelFunc{},
+		refCache:     map[string]string{},
+		refInflight:  map[string]*refUploadCall{},
 		busyAttempts: map[string]int{},
 		busyFirstAt:  map[string]time.Time{},
 		canceled:     map[string]bool{},
@@ -294,9 +313,15 @@ func (m *Manager) maxBusyWait() time.Duration {
 // effectiveSiteLimit fetches and caches /api/studio/config.maxInflightPerUser
 // so desktop batches stay within the site's per-user inflight cap and keep
 // excess items cleanly queued instead of self-triggering HTTP 429 (#154).
+// Once populated, stale entries are served immediately (stale-while-revalidate)
+// and refreshed asynchronously so submissions never stall behind a config RTT (#305).
 func (m *Manager) effectiveSiteLimit(ctx context.Context) int {
 	m.mu.Lock()
 	limit := m.workers
+	cached := m.siteMaxInflight
+	cfgAt := m.siteCfgAt
+	refreshing := m.siteCfgRefreshing
+	bgParent := m.runCtx
 	m.mu.Unlock()
 	if limit <= 0 {
 		limit = DefaultWorkers
@@ -306,31 +331,75 @@ func (m *Manager) effectiveSiteLimit(ctx context.Context) int {
 	}
 	ttl := m.SiteConfigTTL
 	if ttl <= 0 {
-		ttl = 60 * time.Second
+		ttl = 10 * time.Minute
 	}
-	m.siteCfgMu.Lock()
-	defer m.siteCfgMu.Unlock()
-
-	m.mu.Lock()
-	cached := m.siteMaxInflight
-	fresh := !m.siteCfgAt.IsZero() && time.Since(m.siteCfgAt) < ttl
-	m.mu.Unlock()
-	if !fresh {
-		cfgCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		cfg, err := m.Site.StudioConfig(cfgCtx)
-		cancel()
-		m.mu.Lock()
-		if err == nil {
-			m.siteMaxInflight = cfg.MaxInflightPerUser
-			cached = cfg.MaxInflightPerUser
+	if !cfgAt.IsZero() {
+		if time.Since(cfgAt) >= ttl && !refreshing {
+			m.mu.Lock()
+			if !m.siteCfgRefreshing {
+				m.siteCfgRefreshing = true
+				refreshParent := bgParent
+				if refreshParent == nil {
+					refreshParent = ctx
+				}
+				if refreshParent == nil {
+					refreshParent = context.Background()
+				}
+				m.wg.Add(1)
+				go func() {
+					defer m.wg.Done()
+					defer func() {
+						m.mu.Lock()
+						m.siteCfgRefreshing = false
+						m.mu.Unlock()
+					}()
+					m.refreshSiteConfig(refreshParent)
+				}()
+			}
+			m.mu.Unlock()
 		}
-		m.siteCfgAt = time.Now()
-		m.mu.Unlock()
+		if cached > 0 && cached < limit {
+			return cached
+		}
+		return limit
 	}
+	cached = m.refreshSiteConfig(ctx)
 	if cached > 0 && cached < limit {
 		return cached
 	}
 	return limit
+}
+
+func (m *Manager) refreshSiteConfig(ctx context.Context) int {
+	m.siteCfgMu.Lock()
+	defer m.siteCfgMu.Unlock()
+
+	ttl := m.SiteConfigTTL
+	if ttl <= 0 {
+		ttl = 10 * time.Minute
+	}
+	freshWindow := 5 * time.Second
+	if ttl < freshWindow {
+		freshWindow = ttl
+	}
+	m.mu.Lock()
+	cached := m.siteMaxInflight
+	fresh := !m.siteCfgAt.IsZero() && time.Since(m.siteCfgAt) < freshWindow
+	m.mu.Unlock()
+	if fresh {
+		return cached
+	}
+	cfgCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	cfg, err := m.Site.StudioConfig(cfgCtx)
+	cancel()
+	m.mu.Lock()
+	if err == nil {
+		m.siteMaxInflight = cfg.MaxInflightPerUser
+		cached = cfg.MaxInflightPerUser
+	}
+	m.siteCfgAt = time.Now()
+	m.mu.Unlock()
+	return cached
 }
 
 func (m *Manager) releaseSiteSlot(parent context.Context, serverSlotFreed bool) {
@@ -543,8 +612,10 @@ func (m *Manager) process(parent context.Context, imageID string) {
 
 	var data []byte
 	var cost int
+	var siteRes siteRunResult
 	if isSite {
-		data, cost, err = m.runSite(ctx, im, spec)
+		siteRes, err = m.runSite(ctx, im, spec)
+		data, cost = siteRes.data, siteRes.cost
 	} else {
 		data, err = m.runProvider(ctx, spec)
 	}
@@ -571,6 +642,20 @@ func (m *Manager) process(parent context.Context, imageID string) {
 		}
 		m.clearBusyState(imageID)
 		m.fail(im, err.Error())
+		return
+	}
+	if isSite && siteRes.previewOnly && siteRes.remoteURL != "" {
+		baseName, previewPath, saveErr := m.savePreview(im, data, cost)
+		if saveErr != nil {
+			m.clearBusyState(imageID)
+			m.fail(im, "保存图片失败："+saveErr.Error())
+			return
+		}
+		m.clearBusyState(imageID)
+		m.refreshRun(im.RunID)
+		m.Emit(Event{Type: "image", RunID: im.RunID, ImageID: imageID, Status: "done"})
+		m.Emit(Event{Type: "balance"})
+		m.startOriginalUpgrade(parent, im, baseName, siteRes.remoteURL, previewPath)
 		return
 	}
 	if err := m.save(im, data, cost); err != nil {
@@ -776,24 +861,29 @@ func sniffRefMime(raw []byte) string {
 	return ""
 }
 
-// encodeSiteRefDataURL encodes a local reference image as a compact data URL
-// accepted by handraw-web's /api/studio/generate refImages field (#67).
-func encodeSiteRefDataURL(refPath string) (string, error) {
+// prepareSiteRefBytes reads a local reference image (or detects already-hosted URLs)
+// and compacts files >512 KiB to <=1600px JPEG so uploads stay fast on slow uplinks (#305).
+func prepareSiteRefBytes(refPath string) (raw []byte, mime string, passthrough string, err error) {
 	refPath = strings.TrimSpace(refPath)
 	if refPath == "" {
-		return "", nil
+		return nil, "", "", nil
 	}
-	if strings.HasPrefix(refPath, "data:image/") || strings.HasPrefix(refPath, "http://") || strings.HasPrefix(refPath, "https://") || strings.HasPrefix(refPath, "/images/") {
-		return refPath, nil
+	if strings.HasPrefix(refPath, "data:image/") ||
+		strings.HasPrefix(refPath, "http://") ||
+		strings.HasPrefix(refPath, "https://") ||
+		strings.HasPrefix(refPath, "/images/") ||
+		strings.HasPrefix(refPath, "/uploads/") ||
+		strings.HasPrefix(refPath, "/generated/") {
+		return nil, "", refPath, nil
 	}
-	raw, err := os.ReadFile(refPath)
+	raw, err = os.ReadFile(refPath)
 	if err != nil {
-		return "", fmt.Errorf("读取参考图失败：%w", err)
+		return nil, "", "", fmt.Errorf("读取参考图失败：%w", err)
 	}
-	mime := sniffRefMime(raw)
-	// Re-encode oversized files (>2 MiB) or unknown formats to <=1600px JPEG so
-	// multi-reference edit uploads stay well below web proxy payload limits.
-	if mime == "" || len(raw) > 2<<20 {
+	mime = sniffRefMime(raw)
+	// Re-encode large files (>512 KiB) or unknown formats to <=1600px JPEG so
+	// multi-reference uploads are dramatically smaller while keeping crisp detail.
+	if mime == "" || len(raw) > 512<<10 {
 		if src, _, dErr := image.Decode(bytes.NewReader(raw)); dErr == nil {
 			b := src.Bounds()
 			w, h := b.Dx(), b.Dy()
@@ -810,16 +900,198 @@ func encodeSiteRefDataURL(refPath string) (string, error) {
 			dst := image.NewRGBA(image.Rect(0, 0, w, h))
 			draw.BiLinear.Scale(dst, dst.Bounds(), src, b, draw.Over, nil)
 			var buf bytes.Buffer
-			if eErr := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: 88}); eErr == nil {
-				raw = buf.Bytes()
-				mime = "image/jpeg"
+			if eErr := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: 86}); eErr == nil {
+				if mime == "" || buf.Len() < len(raw) {
+					raw = buf.Bytes()
+					mime = "image/jpeg"
+				}
 			}
 		}
 	}
 	if mime == "" {
 		mime = "image/png"
 	}
+	return raw, mime, "", nil
+}
+
+// encodeSiteRefDataURL encodes a local reference image as a compact data URL
+// accepted by handraw-web's /api/studio/generate refImages field (#67).
+func encodeSiteRefDataURL(refPath string) (string, error) {
+	raw, mime, passthrough, err := prepareSiteRefBytes(refPath)
+	if err != nil || passthrough != "" || len(raw) == 0 {
+		return passthrough, err
+	}
 	return "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(raw), nil
+}
+
+type cachedSiteRefEntry struct {
+	Base string `json:"base"`
+	URL  string `json:"url"`
+}
+
+func (m *Manager) lookupCachedSiteRef(base, tokenFP, shaHex string) string {
+	key := base + "|" + tokenFP + "|" + shaHex
+	m.refCacheMu.Lock()
+	if u := m.refCache[key]; u != "" {
+		m.refCacheMu.Unlock()
+		return u
+	}
+	m.refCacheMu.Unlock()
+	if m.DB != nil && len(shaHex) >= 24 {
+		kvKey := "site_ref_v1:" + tokenFP + ":" + shaHex[:24]
+		var entry cachedSiteRefEntry
+		if err := m.DB.GetKV(kvKey, &entry); err == nil && entry.Base == base && strings.TrimSpace(entry.URL) != "" {
+			u := strings.TrimSpace(entry.URL)
+			m.refCacheMu.Lock()
+			if m.refCache == nil {
+				m.refCache = map[string]string{}
+			}
+			m.refCache[key] = u
+			m.refCacheMu.Unlock()
+			return u
+		}
+	}
+	return ""
+}
+
+func (m *Manager) storeCachedSiteRef(base, tokenFP, shaHex, hostedURL string) {
+	hostedURL = strings.TrimSpace(hostedURL)
+	if hostedURL == "" {
+		return
+	}
+	key := base + "|" + tokenFP + "|" + shaHex
+	m.refCacheMu.Lock()
+	if m.refCache == nil {
+		m.refCache = map[string]string{}
+	}
+	m.refCache[key] = hostedURL
+	m.refCacheMu.Unlock()
+	if m.DB != nil && len(shaHex) >= 24 {
+		kvKey := "site_ref_v1:" + tokenFP + ":" + shaHex[:24]
+		_ = m.DB.SetKV(kvKey, cachedSiteRefEntry{Base: base, URL: hostedURL})
+	}
+}
+
+// resolveSiteRefURL returns a hosted /uploads/... URL for refPath when possible
+// (deduplicated by content SHA-256 across redraws, concurrent batch items, and
+// restarts), falling back seamlessly to an inline data URL if /api/studio/uploads
+// is unavailable (#305).
+func (m *Manager) resolveSiteRefURL(ctx context.Context, refPath string) (string, error) {
+	raw, mime, passthrough, err := prepareSiteRefBytes(refPath)
+	if err != nil || passthrough != "" || len(raw) == 0 {
+		return passthrough, err
+	}
+	sum := sha256.Sum256(raw)
+	shaHex := hex.EncodeToString(sum[:])
+	base := ""
+	tokenFP := "anon"
+	if m.Site != nil {
+		base = m.Site.Base()
+		tokenFP = m.Site.TokenFingerprint()
+	}
+	if m.Site != nil && base != "" {
+		if cached := m.lookupCachedSiteRef(base, tokenFP, shaHex); cached != "" {
+			return cached, nil
+		}
+	}
+	dataURL := "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(raw)
+	if m.Site == nil || !m.Site.LoggedIn() {
+		return dataURL, nil
+	}
+
+	key := base + "|" + tokenFP + "|" + shaHex
+	m.refCacheMu.Lock()
+	if m.refInflight == nil {
+		m.refInflight = map[string]*refUploadCall{}
+	}
+	if call, ok := m.refInflight[key]; ok {
+		m.refCacheMu.Unlock()
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-call.done:
+			if call.err == nil && call.url != "" {
+				return call.url, nil
+			}
+			return dataURL, nil
+		}
+	}
+	call := &refUploadCall{done: make(chan struct{})}
+	m.refInflight[key] = call
+	m.refCacheMu.Unlock()
+
+	upCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	hosted, upErr := m.Site.UploadRef(upCtx, dataURL, filepath.Base(refPath))
+	cancel()
+	if upErr == nil && hosted != "" {
+		m.storeCachedSiteRef(base, tokenFP, shaHex, hosted)
+	}
+	call.url = hosted
+	call.err = upErr
+	close(call.done)
+
+	m.refCacheMu.Lock()
+	delete(m.refInflight, key)
+	m.refCacheMu.Unlock()
+
+	if upErr == nil && hosted != "" {
+		return hosted, nil
+	}
+	return dataURL, nil
+}
+
+// prepareSiteRefURLs deduplicates up to 6 refs and resolves them concurrently
+// while preserving the exact input order (#305).
+func (m *Manager) prepareSiteRefURLs(ctx context.Context, refs []string) ([]string, error) {
+	unique := make([]string, 0, min(len(refs), 6))
+	seen := map[string]bool{}
+	for _, rp := range refs {
+		if len(unique) >= 6 {
+			break
+		}
+		rp = strings.TrimSpace(rp)
+		if rp == "" || seen[rp] {
+			continue
+		}
+		seen[rp] = true
+		unique = append(unique, rp)
+	}
+	if len(unique) == 0 {
+		return nil, nil
+	}
+	if len(unique) == 1 {
+		u, err := m.resolveSiteRefURL(ctx, unique[0])
+		if err != nil {
+			return nil, err
+		}
+		if u == "" {
+			return nil, nil
+		}
+		return []string{u}, nil
+	}
+	out := make([]string, len(unique))
+	errs := make([]error, len(unique))
+	var wg sync.WaitGroup
+	for i, rp := range unique {
+		wg.Add(1)
+		go func(idx int, path string) {
+			defer wg.Done()
+			out[idx], errs[idx] = m.resolveSiteRefURL(ctx, path)
+		}(i, rp)
+	}
+	wg.Wait()
+	for _, e := range errs {
+		if e != nil {
+			return nil, e
+		}
+	}
+	res := make([]string, 0, len(out))
+	for _, u := range out {
+		if u != "" {
+			res = append(res, u)
+		}
+	}
+	return res, nil
 }
 
 func isTransientSiteError(err error) bool {
@@ -944,7 +1216,7 @@ func friendlySiteError(ctx context.Context, sc *site.Client, spec Spec, err erro
 	return err
 }
 
-func (m *Manager) runSite(ctx context.Context, im store.Image, spec Spec) ([]byte, int, error) {
+func (m *Manager) runSite(ctx context.Context, im store.Image, spec Spec) (siteRunResult, error) {
 	body := map[string]any{}
 	for k, v := range spec.SiteBody {
 		body[k] = v
@@ -956,24 +1228,9 @@ func (m *Manager) runSite(ctx context.Context, im store.Image, spec Spec) ([]byt
 		body["visibility"] = "private"
 	}
 	if len(spec.Refs) > 0 {
-		refURLs := make([]string, 0, len(spec.Refs))
-		seen := map[string]bool{}
-		for _, rp := range spec.Refs {
-			if len(refURLs) >= 6 {
-				break
-			}
-			rp = strings.TrimSpace(rp)
-			if rp == "" || seen[rp] {
-				continue
-			}
-			seen[rp] = true
-			dataURL, rErr := encodeSiteRefDataURL(rp)
-			if rErr != nil {
-				return nil, 0, rErr
-			}
-			if dataURL != "" {
-				refURLs = append(refURLs, dataURL)
-			}
+		refURLs, rErr := m.prepareSiteRefURLs(ctx, spec.Refs)
+		if rErr != nil {
+			return siteRunResult{}, rErr
 		}
 		if len(refURLs) > 0 {
 			body["refImages"] = refURLs
@@ -995,14 +1252,14 @@ func (m *Manager) runSite(ctx context.Context, im store.Image, spec Spec) ([]byt
 				err = nil
 				res = site.GenerateResult{}
 			} else {
-				return nil, 0, err
+				return siteRunResult{}, err
 			}
 		}
 	}
 	if res.Status == "" {
 		if spec.QuoteID == "" {
 			if qErr := m.requoteSiteItem(ctx, im, &spec, body); qErr != nil {
-				return nil, 0, qErr
+				return siteRunResult{}, qErr
 			}
 			requoted = true
 		}
@@ -1023,7 +1280,7 @@ func (m *Manager) runSite(ctx context.Context, im store.Image, spec Spec) ([]byt
 		if err != nil && isTransientSiteError(err) {
 			select {
 			case <-ctx.Done():
-				return nil, 0, ctx.Err()
+				return siteRunResult{}, ctx.Err()
 			case <-time.After(1500 * time.Millisecond):
 			}
 			tRes, tErr := m.Site.Task(ctx, "", spec.RequestID)
@@ -1047,7 +1304,7 @@ func (m *Manager) runSite(ctx context.Context, im store.Image, spec Spec) ([]byt
 			}
 		}
 		if err != nil {
-			return nil, 0, friendlySiteError(ctx, m.Site, spec, err)
+			return siteRunResult{}, friendlySiteError(ctx, m.Site, spec, err)
 		}
 	}
 	if res.TaskID != "" {
@@ -1057,11 +1314,11 @@ func (m *Manager) runSite(ctx context.Context, im store.Image, spec Spec) ([]byt
 	pollAttempt := 0
 	for !done(res.Status) {
 		if time.Now().After(deadline) {
-			return nil, 0, errors.New("网站生成超时；稍后重启客户端会继续查询结果，不会重复扣费")
+			return siteRunResult{}, errors.New("网站生成超时；稍后重启客户端会继续查询结果，不会重复扣费")
 		}
 		select {
 		case <-ctx.Done():
-			return nil, 0, ctx.Err()
+			return siteRunResult{}, ctx.Err()
 		case <-time.After(sitePollDelay(pollAttempt)):
 		}
 		pollAttempt++
@@ -1086,17 +1343,30 @@ func (m *Manager) runSite(ctx context.Context, im store.Image, spec Spec) ([]byt
 		if msg == "" {
 			msg = "网站生成失败（" + res.Status + "），费用会自动退还"
 		}
-		return nil, 0, errors.New(msg)
+		return siteRunResult{}, errors.New(msg)
 	}
-	data, _, err := m.Site.FetchOriginal(ctx, res.Images[0])
+	remoteURL := strings.TrimSpace(res.Images[0])
+	previewOnly := site.IsOriginalUpgradable(m.Site.Base(), remoteURL)
+	var data []byte
+	if previewOnly {
+		// Stage 1 (#305): fetch the lightweight display WebP (~150 KB) first so
+		// the UI renders immediately at web speed; lossless ?original=1 syncs in background.
+		data, _, err = m.Site.Fetch(ctx, remoteURL)
+		if err != nil {
+			data, _, err = m.Site.FetchOriginal(ctx, remoteURL)
+			previewOnly = false
+		}
+	} else {
+		data, _, err = m.Site.FetchOriginal(ctx, remoteURL)
+	}
 	if err != nil {
-		return nil, 0, fmt.Errorf("下载网站生成的图片失败：%w", err)
+		return siteRunResult{}, fmt.Errorf("下载网站生成的图片失败：%w", err)
 	}
 	imgFields := map[string]any{}
 	if res.FinalPrompt != "" {
 		imgFields["prompt"] = res.FinalPrompt
 	}
-	if remoteURL := strings.TrimSpace(res.Images[0]); remoteURL != "" && spec.RemoteURL != remoteURL {
+	if remoteURL != "" && spec.RemoteURL != remoteURL {
 		spec.RemoteURL = remoteURL
 		if rawMeta, mErr := json.Marshal(spec); mErr == nil {
 			imgFields["meta"] = json.RawMessage(rawMeta)
@@ -1122,7 +1392,12 @@ func (m *Manager) runSite(ctx context.Context, im store.Image, spec Spec) ([]byt
 	if len(runFields) > 0 {
 		_ = m.DB.UpdateRun(im.RunID, runFields)
 	}
-	return data, res.AmountCents, nil
+	return siteRunResult{
+		data:        data,
+		cost:        res.AmountCents,
+		remoteURL:   remoteURL,
+		previewOnly: previewOnly,
+	}, nil
 }
 
 func sitePollDelay(attempt int) time.Duration {
@@ -1221,6 +1496,133 @@ func sanitizeFileLabel(s string, maxRunes int) string {
 	return strings.Trim(b.String(), "._-")
 }
 
+func computeImageBaseName(run store.Run, im store.Image) string {
+	baseName := fmt.Sprintf("%02d", im.Idx+1)
+	if IsSharedRunMeta(run.Meta) {
+		stamp := time.Now().Format("150405")
+		short := shortRunToken(run.ID)
+		label := sanitizeFileLabel(firstNonEmptyStr(im.Theme, run.Title), 14)
+		if label != "" {
+			baseName = fmt.Sprintf("%s_%s_%s_%02d", stamp, label, short, im.Idx+1)
+		} else {
+			baseName = fmt.Sprintf("%s_%s_%02d", stamp, short, im.Idx+1)
+		}
+	}
+	return baseName
+}
+
+// savePreview writes Stage-1 lightweight display media into .thumbs/ and marks
+// the image done immediately so the UI renders without waiting for a multi-MB
+// lossless original download or CPU thumbnail resize (#305).
+func (m *Manager) savePreview(im store.Image, data []byte, cost int) (string, string, error) {
+	run, err := m.DB.GetRun(im.RunID)
+	if err != nil {
+		return "", "", err
+	}
+	dir := run.Dir
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", "", err
+	}
+	ext := sniffExt(data)
+	baseName := computeImageBaseName(run, im)
+	previewPath := filepath.Join(dir, ".thumbs", baseName+"_preview"+ext)
+	if err := os.MkdirAll(filepath.Dir(previewPath), 0o755); err != nil {
+		return "", "", err
+	}
+	if err := os.WriteFile(previewPath, data, 0o644); err != nil {
+		return "", "", err
+	}
+	sum := sha256.Sum256(data)
+	w, h := 0, 0
+	if cfg, _, err := image.DecodeConfig(bytes.NewReader(data)); err == nil {
+		w, h = cfg.Width, cfg.Height
+	}
+	if err := m.DB.UpdateImage(im.ID, map[string]any{
+		"status": "done", "path": previewPath, "thumb": previewPath,
+		"width": w, "height": h, "sha256": hex.EncodeToString(sum[:]),
+		"cost_cents": cost, "error": "",
+	}); err != nil {
+		return "", "", err
+	}
+	return baseName, previewPath, WriteRunJSON(m.DB, im.RunID)
+}
+
+func (m *Manager) startOriginalUpgrade(parent context.Context, im store.Image, baseName, remoteURL, previewPath string) {
+	if m.Site == nil || strings.TrimSpace(remoteURL) == "" {
+		return
+	}
+	if parent == nil {
+		parent = context.Background()
+	}
+	m.wg.Add(1)
+	go func() {
+		defer m.wg.Done()
+		m.upgradeOriginal(parent, im, baseName, remoteURL, previewPath)
+	}()
+}
+
+// upgradeOriginal performs Stage-2 background sync: downloads ?original=1 lossless
+// bytes into run.Dir, updates DB dimensions/path/sha256 and run.json, and emits a
+// refresh event without blocking the UI or occupying a siteInFlight slot (#305).
+func (m *Manager) upgradeOriginal(parent context.Context, im store.Image, baseName, remoteURL, previewPath string) {
+	if parent.Err() != nil {
+		return
+	}
+	bgCtx, cancel := context.WithTimeout(parent, 3*time.Minute)
+	defer cancel()
+
+	origData, _, err := m.Site.FetchOriginal(bgCtx, remoteURL)
+	if err != nil || len(origData) == 0 {
+		return
+	}
+	curIm, err := m.DB.GetImage(im.ID)
+	if err != nil || curIm.Status != "done" || curIm.Path != previewPath {
+		return
+	}
+	run, err := m.DB.GetRun(im.RunID)
+	if err != nil || strings.TrimSpace(run.Dir) == "" {
+		return
+	}
+	if err := os.MkdirAll(run.Dir, 0o755); err != nil {
+		return
+	}
+	ext := sniffExt(origData)
+	origPath := filepath.Join(run.Dir, baseName+ext)
+	tmpPath := origPath + ".tmp"
+	if err := os.WriteFile(tmpPath, origData, 0o644); err != nil {
+		return
+	}
+	if err := os.Rename(tmpPath, origPath); err != nil {
+		_ = os.Remove(tmpPath)
+		if wErr := os.WriteFile(origPath, origData, 0o644); wErr != nil {
+			return
+		}
+	}
+	sum := sha256.Sum256(origData)
+	w, h := curIm.Width, curIm.Height
+	if cfg, _, err := image.DecodeConfig(bytes.NewReader(origData)); err == nil && cfg.Width > 0 && cfg.Height > 0 {
+		w, h = cfg.Width, cfg.Height
+	}
+	thumb := curIm.Thumb
+	if thumb == "" {
+		if t, tErr := makeThumb(origData, 480); tErr == nil {
+			tp := filepath.Join(run.Dir, ".thumbs", baseName+".jpg")
+			_ = os.MkdirAll(filepath.Dir(tp), 0o755)
+			if os.WriteFile(tp, t, 0o644) == nil {
+				thumb = tp
+			}
+		}
+	}
+	if err := m.DB.UpdateImage(im.ID, map[string]any{
+		"path": origPath, "thumb": thumb, "width": w, "height": h,
+		"sha256": hex.EncodeToString(sum[:]),
+	}); err != nil {
+		return
+	}
+	_ = WriteRunJSON(m.DB, im.RunID)
+	m.Emit(Event{Type: "image", RunID: im.RunID, ImageID: im.ID, Status: "done"})
+}
+
 // save writes the original and a thumbnail next to run.json (or with unique
 // time-prefixed filenames inside a shared workflow/studio folder, #263).
 func (m *Manager) save(im store.Image, data []byte, cost int) error {
@@ -1233,18 +1635,7 @@ func (m *Manager) save(im store.Image, data []byte, cost int) error {
 		return err
 	}
 	ext := sniffExt(data)
-	shared := IsSharedRunMeta(run.Meta)
-	baseName := fmt.Sprintf("%02d", im.Idx+1)
-	if shared {
-		stamp := time.Now().Format("150405")
-		short := shortRunToken(run.ID)
-		label := sanitizeFileLabel(firstNonEmptyStr(im.Theme, run.Title), 14)
-		if label != "" {
-			baseName = fmt.Sprintf("%s_%s_%s_%02d", stamp, label, short, im.Idx+1)
-		} else {
-			baseName = fmt.Sprintf("%s_%s_%02d", stamp, short, im.Idx+1)
-		}
-	}
+	baseName := computeImageBaseName(run, im)
 	name := baseName + ext
 	path := filepath.Join(dir, name)
 	if err := os.WriteFile(path, data, 0o644); err != nil {

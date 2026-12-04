@@ -584,11 +584,34 @@ func matchSiteSpec(specs []siteSpecEntry, modelOrID, wantRes, wantQual string) (
 	return sp, ok
 }
 
+func (s *Server) refreshSiteModelsAsync(cacheKey string) {
+	if s.Site == nil {
+		return
+	}
+	guardKey := "site_models_refreshing:" + cacheKey
+	if _, active := s.getMarketCache(guardKey, 15*time.Second); active {
+		return
+	}
+	s.setMarketCache(guardKey, json.RawMessage(`1`))
+	go func() {
+		pubCtx, cancel := context.WithTimeout(context.Background(), siteModelsFetchTimeout)
+		raw, err := s.Site.PublicModels(pubCtx)
+		cancel()
+		if err == nil && len(raw) > 0 {
+			s.setMarketCache(cacheKey, raw)
+			if s.DB != nil {
+				_ = s.DB.SetKV("site_models_cache", raw)
+			}
+		}
+	}()
+}
+
 // resolveSiteSpec maps a website model + desired resolution/quality to a verified
 // specification ID from /api/economy/public-models (#61, #218).
-// Uses the 5-min in-memory cache when an exact resolution match exists, and
-// refreshes live specs before ever falling back to a different resolution tier
-// so a stale SQLite cache never silently downgrades 4K/2K to 1K.
+// Uses stale-while-revalidate when an exact resolution match already exists in
+// memory or persisted SQLite cache so pre-submit never stalls on a live RTT (#305),
+// and refreshes synchronously whenever the requested resolution tier is missing
+// so a stale cache never silently downgrades 4K/2K to 1K.
 func (s *Server) resolveSiteSpec(ctx context.Context, modelOrID, wantRes, wantQual string) (specID, effRes, effQual string) {
 	effRes = firstStr(strings.TrimSpace(wantRes), "1k")
 	effQual = firstStr(strings.TrimSpace(wantQual), "standard")
@@ -598,6 +621,24 @@ func (s *Server) resolveSiteSpec(ctx context.Context, modelOrID, wantRes, wantQu
 		if raw, ok := s.getMarketCache(cacheKey, 5*time.Minute); ok && len(raw) > 0 {
 			if sp, found, exact := matchSiteSpecStrict(parseSiteSpecs(raw), modelOrID, wantRes, wantQual); found && exact {
 				return sp.ID, firstStr(sp.Resolution, effRes), firstStr(sp.Quality, effQual)
+			}
+		}
+		// Stale-while-revalidate (#305): serve an exact match from stale memory
+		// or SQLite cache immediately and refresh live specs in the background.
+		if raw, ok := s.getMarketCache(cacheKey, 24*time.Hour); ok && len(raw) > 0 {
+			if sp, found, exact := matchSiteSpecStrict(parseSiteSpecs(raw), modelOrID, wantRes, wantQual); found && exact {
+				s.refreshSiteModelsAsync(cacheKey)
+				return sp.ID, firstStr(sp.Resolution, effRes), firstStr(sp.Quality, effQual)
+			}
+		}
+		if s.DB != nil {
+			var persisted json.RawMessage
+			if s.DB.GetKV("site_models_cache", &persisted) == nil && len(persisted) > 0 {
+				if sp, found, exact := matchSiteSpecStrict(parseSiteSpecs(persisted), modelOrID, wantRes, wantQual); found && exact {
+					s.setMarketCache(cacheKey, persisted)
+					s.refreshSiteModelsAsync(cacheKey)
+					return sp.ID, firstStr(sp.Resolution, effRes), firstStr(sp.Quality, effQual)
+				}
 			}
 		}
 		pubCtx, cancel := context.WithTimeout(ctx, siteModelsFetchTimeout)

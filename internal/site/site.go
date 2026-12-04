@@ -314,6 +314,17 @@ func WithOriginalQuery(base, ref string) string {
 	return pu.String()
 }
 
+// IsOriginalUpgradable reports whether ref is a same-origin /generated/ or
+// /uploads/ media URL that serves a lightweight WebP display variant by default
+// and can be upgraded to the lossless full-resolution original via ?original=1 (#305).
+func IsOriginalUpgradable(base, ref string) bool {
+	raw := strings.TrimSpace(ref)
+	if raw == "" {
+		return false
+	}
+	return WithOriginalQuery(base, raw) != raw
+}
+
 // FetchOriginal downloads a site image with `?original=1` appended on same-origin
 // /generated/ and /uploads/ paths so 2K/4K outputs are never downscaled to display WebP (#218).
 func (c *Client) FetchOriginal(ctx context.Context, ref string) ([]byte, string, error) {
@@ -557,6 +568,45 @@ func (c *Client) Task(ctx context.Context, taskID, requestID string) (GenerateRe
 	var out GenerateResult
 	err := c.Do(ctx, "GET", "/api/studio/tasks?"+q.Encode(), nil, &out)
 	return out, err
+}
+
+// UploadRef uploads a reference image data URL to /api/studio/uploads with
+// cat="import" (internal ref pool: does not pollute the user's asset library
+// and is deduplicated server-side by SHA-256) and returns the hosted /uploads/...
+// URL so subsequent generations avoid re-uploading large base64 payloads (#305).
+func (c *Client) UploadRef(ctx context.Context, dataURL, name string) (string, error) {
+	const endpoint = "/api/studio/uploads"
+	cacheKey := c.Base() + "|" + endpoint
+	if st, ok := c.optCache.get(cacheKey); ok {
+		return "", &APIError{Status: st, Code: "endpoint_unavailable", Message: "网站暂未开放参考图上传端点"}
+	}
+	if strings.TrimSpace(name) == "" {
+		name = "参考图"
+	}
+	var out struct {
+		URL   string `json:"url"`
+		Image string `json:"image"`
+		Path  string `json:"path"`
+	}
+	c2 := *c
+	c2.HTTP = &http.Client{Timeout: 30 * time.Second, Transport: c.transport()}
+	err := c2.Do(ctx, "POST", endpoint, map[string]any{
+		"dataUrl": dataURL,
+		"nameZh":  name,
+		"cat":     "import",
+	}, &out)
+	if err != nil {
+		var ae *APIError
+		if errors.As(err, &ae) && (ae.Status == 403 || ae.Status == 404) {
+			c.optCache.remember(cacheKey, ae.Status)
+		}
+		return "", err
+	}
+	hosted := strings.TrimSpace(firstNonEmpty(out.URL, out.Image, out.Path))
+	if hosted == "" {
+		return "", errors.New("网站未返回参考图 URL")
+	}
+	return hosted, nil
 }
 
 // ---------- planning (free on the site) ----------
