@@ -2167,9 +2167,85 @@ export async function renderCanvas(host, ctx, params = {}) {
         ta.addEventListener("input", () => { values[idx] = ta.value; recordEdit(false); });
         card.appendChild(ta);
       } else if (fieldName === "text") {
-        const inp = el("input", { class: "input", type: "text", style: { fontSize: "12.5px" }, value: String(val || ""), placeholder: "可选：画面主标/角标文字，如「新手避坑指南」…" });
-        inp.addEventListener("input", () => { values[idx] = inp.value; recordEdit(false); });
-        card.appendChild(inp);
+        const formatTextStats = (s) => {
+          const str = String(s || "");
+          const chars = [...str].length;
+          if (!chars) return "0 字";
+          const lines = str.split(/\r?\n/).length;
+          return lines > 1 ? `${chars} 字 · ${lines} 行` : `${chars} 字`;
+        };
+        const ta = el("textarea", {
+          class: "textarea pc-canvas-text-ta",
+          rows: "2",
+          placeholder: "可选：画面文字（支持换行与长文案，点下方「⤢ 大窗编辑」可展开查看）…",
+        });
+        ta.value = String(val || "");
+        const statEl = el("span", { class: "muted mono", style: { fontSize: "10.5px" } }, formatTextStats(ta.value));
+        const syncTaHeight = () => {
+          ta.style.height = "auto";
+          ta.style.height = `${Math.min(200, Math.max(54, ta.scrollHeight + 2))}px`;
+        };
+        ta.addEventListener("input", () => {
+          values[idx] = ta.value;
+          statEl.textContent = formatTextStats(ta.value);
+          syncTaHeight();
+          recordEdit(false);
+        });
+        ta.addEventListener("wheel", (e) => {
+          if (ta.scrollHeight > ta.clientHeight + 2) e.stopPropagation();
+        }, { passive: true });
+        requestAnimationFrame(syncTaHeight);
+
+        const openLongTextModal = () => {
+          const bigTa = el("textarea", {
+            class: "textarea pc-canvas-longtext-ta",
+            rows: "11",
+            placeholder: "输入要渲染在图片中的文字内容（支持多行换行、要点列表与长文案）…",
+          });
+          bigTa.value = String(values[idx] || "");
+          const bigStat = el("span", { class: "muted mono", style: { fontSize: "12px", marginRight: "auto" } }, formatTextStats(bigTa.value));
+          bigTa.addEventListener("input", () => {
+            bigStat.textContent = formatTextStats(bigTa.value);
+          });
+          const body = el("div", { class: "col", style: { gap: "8px" } },
+            el("div", { class: "muted", style: { fontSize: "12px" } }, "支持多行排版与较长信息图/干货卡片文案；保存后自动同步回当前画布节点。"),
+            bigTa
+          );
+          showModal(`🔤 编辑画面文字（第 ${idx + 1} 项）`, body, [
+            bigStat,
+            el("button", {
+              type: "button",
+              class: "btn",
+              onClick: async () => toast((await copyText(bigTa.value)) ? "已复制画面文字" : "复制失败"),
+            }, "📋 复制全文"),
+            el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
+            el("button", {
+              type: "button",
+              class: "btn btn-primary",
+              onClick: () => {
+                values[idx] = bigTa.value;
+                ta.value = bigTa.value;
+                statEl.textContent = formatTextStats(bigTa.value);
+                syncTaHeight();
+                recordEdit(false);
+                closeModal();
+                toast("已更新画面文字");
+              },
+            }, "保存并关闭"),
+          ], { className: "modal-canvas-longtext" });
+          requestAnimationFrame(() => bigTa.focus());
+        };
+
+        card.appendChild(ta);
+        card.appendChild(el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "6px" } },
+          statEl,
+          el("button", {
+            type: "button",
+            class: "pc-xhs-mini-link",
+            title: "在大窗口中舒适查看和编辑长文案",
+            onClick: openLongTextModal,
+          }, "⤢ 大窗编辑")
+        ));
       } else if (fieldName === "style1") {
         const pair = typeof val === "object" && val ? { ...val } : { style1: String(val || ""), style2: "" };
         const makeStyleCard = (subKey, lbl) => {

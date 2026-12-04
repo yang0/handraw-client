@@ -991,3 +991,114 @@ func TestXHSBatchResumeRefreshesUpdatedIPRefOnPartialRun(t *testing.T) {
 		}
 	}
 }
+
+func TestXHSBatchPlanEachSwitchToAutoAndRedrawWithEditedCopy(t *testing.T) {
+	srv, _ := setupTestServer(t, "http://127.0.0.1:1")
+	_, _, imgHits := setupMockOpenAIForBatch(t)
+	srv.xhsBatch().pollInterval = 25 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	srv.Jobs.Start(ctx, 2)
+	srv.xhsBatch().SetParentContext(ctx)
+
+	h := srv.Handler()
+	rrStart := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/batch/start", map[string]any{
+		"title":         "逐篇审分镜与重出图回归",
+		"gateMode":      "plan_each",
+		"styleStrategy": "single",
+		"persona":       map[string]any{"name": "效率博主", "niche": "AI 工具", "defaultImageCount": 2},
+		"visualConfig":  map[string]any{"modelRef": "mockxhs:img-1", "style1": "FA-001", "resolution": "1k", "ratio": "3:4"},
+		"copyConfig":    map[string]any{"platform": "xiaohongshu", "modelRef": "mockxhs:txt-1"},
+		"items": []map[string]any{
+			{"id": "e1", "topic": "逐篇审校主题 1", "imageCount": 2, "enabled": true},
+			{"id": "e2", "topic": "逐篇审校主题 2", "imageCount": 2, "enabled": true},
+			{"id": "e3", "topic": "逐篇审校主题 3", "imageCount": 2, "enabled": true},
+		},
+	})
+	if rrStart.Code != 200 {
+		t.Fatalf("start plan_each failed: %d %s", rrStart.Code, rrStart.Body.String())
+	}
+	var startResp struct {
+		Batch XHSBatchDoc `json:"batch"`
+	}
+	_ = json.Unmarshal(rrStart.Body.Bytes(), &startResp)
+	batchID := startResp.Batch.ID
+
+	// 1. Topic 1 plans and pauses BEFORE generating any images; Topics 2 & 3 stay pending.
+	p1 := waitForBatchStatus(t, srv, batchID, "paused_plan_review")
+	if imgHits.Load() != 0 {
+		t.Fatalf("plan_each must not generate images before review, got %d", imgHits.Load())
+	}
+	if p1.Items[0].Status != "plan_ready" || p1.Items[1].Status != "pending" || p1.Items[2].Status != "pending" {
+		t.Fatalf("unexpected statuses after topic 1 plan: %q %q %q", p1.Items[0].Status, p1.Items[1].Status, p1.Items[2].Status)
+	}
+
+	// 2. Edit Topic 1's multi-line long on-image copy via PATCH, then resume.
+	longCopy := "第一行：主标题核心卖点\n第二行：痛点拆解与真实数据对比\n第三行：直接照抄的三步清单"
+	p1.Items[0].PlanSlides[0].Text = longCopy
+	rrPatch1 := doReq(t, h, srv.Token, http.MethodPatch, "/api/canvas/batch/"+batchID+"/items", map[string]any{
+		"items": p1.Items,
+	})
+	if rrPatch1.Code != 200 {
+		t.Fatalf("patch edited multi-line slide copy failed: %d %s", rrPatch1.Code, rrPatch1.Body.String())
+	}
+	rrRes1 := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/batch/"+batchID+"/resume", nil)
+	if rrRes1.Code != 200 {
+		t.Fatalf("resume after topic 1 review failed: %d %s", rrRes1.Code, rrRes1.Body.String())
+	}
+
+	// 3. Topic 1 completes (2 images), then Topic 2 plans and pauses again at paused_plan_review!
+	p2 := waitForBatchStatus(t, srv, batchID, "paused_plan_review")
+	if p2.Items[0].Status != "done" || p2.Items[1].Status != "plan_ready" || p2.Items[2].Status != "pending" {
+		t.Fatalf("expected topic 0 done, topic 1 plan_ready, topic 2 pending; got %q %q %q", p2.Items[0].Status, p2.Items[1].Status, p2.Items[2].Status)
+	}
+	if p2.Items[0].PlanSlides[0].Text != longCopy {
+		t.Fatalf("multi-line slide copy was altered: %q", p2.Items[0].PlanSlides[0].Text)
+	}
+	if imgHits.Load() != 2 {
+		t.Fatalf("expected exactly 2 images generated after approving topic 1, got %d", imgHits.Load())
+	}
+
+	// 4. Switch gateMode from plan_each -> auto mid-batch and resume -> Topics 2 & 3 finish non-stop.
+	rrSwitchAuto := doReq(t, h, srv.Token, http.MethodPatch, "/api/canvas/batch/"+batchID+"/items", map[string]any{
+		"gateMode": "auto",
+	})
+	if rrSwitchAuto.Code != 200 {
+		t.Fatalf("patch gateMode=auto failed: %d %s", rrSwitchAuto.Code, rrSwitchAuto.Body.String())
+	}
+	rrRes2 := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/batch/"+batchID+"/resume", nil)
+	if rrRes2.Code != 200 {
+		t.Fatalf("resume in auto mode failed: %d %s", rrRes2.Code, rrRes2.Body.String())
+	}
+	done := waitForBatchStatus(t, srv, batchID, "completed")
+	if imgHits.Load() != 6 || done.Items[1].Status != "done" || done.Items[2].Status != "done" {
+		t.Fatalf("expected 6 total images and all completed, got imgs=%d statuses=%q/%q/%q", imgHits.Load(), done.Items[0].Status, done.Items[1].Status, done.Items[2].Status)
+	}
+
+	// 5. Edit a completed topic's slide copy and trigger stage="redraw" -> preserves edited slides and draws fresh images.
+	oldRunID := done.Items[0].RunID
+	updatedCopy := "全新修订文案第一行\n全新修订文案第二行"
+	done.Items[0].PlanSlides[0].Text = updatedCopy
+	rrPatchDone := doReq(t, h, srv.Token, http.MethodPatch, "/api/canvas/batch/"+batchID+"/items", map[string]any{
+		"items": done.Items,
+	})
+	if rrPatchDone.Code != 200 {
+		t.Fatalf("patch completed topic slides failed: %d %s", rrPatchDone.Code, rrPatchDone.Body.String())
+	}
+	rrRedraw := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/batch/"+batchID+"/items/e1/retry", map[string]any{
+		"stage": "redraw",
+	})
+	if rrRedraw.Code != 200 {
+		t.Fatalf("retry stage=redraw failed: %d %s", rrRedraw.Code, rrRedraw.Body.String())
+	}
+	afterRedraw := waitForBatchStatus(t, srv, batchID, "completed")
+	if afterRedraw.Items[0].PlanSlides[0].Text != updatedCopy {
+		t.Fatalf("redraw must preserve edited slide copy, got %q", afterRedraw.Items[0].PlanSlides[0].Text)
+	}
+	if afterRedraw.Items[0].RunID == "" || afterRedraw.Items[0].RunID == oldRunID {
+		t.Fatalf("redraw must generate a fresh runID (old=%s new=%s)", oldRunID, afterRedraw.Items[0].RunID)
+	}
+	if imgHits.Load() != 8 {
+		t.Fatalf("expected 8 total images after redrawing 2-slide topic, got %d", imgHits.Load())
+	}
+}

@@ -13,6 +13,7 @@ const (
 
 	GateCanary    = "canary"
 	GatePlanFirst = "plan_first"
+	GatePlanEach  = "plan_each"
 	GateAuto      = "auto"
 
 	StyleStrategySingle         = "single"
@@ -79,6 +80,7 @@ type BatchTopicItem struct {
 	StyleReason   string           `json:"styleReason,omitempty"`
 	Enabled       bool             `json:"enabled"`
 	Status        string           `json:"status"` // pending | planning | plan_ready | generating | copywriting | assembling | done | partial | failed | copy_failed | skipped
+	PlanApproved  bool             `json:"planApproved,omitempty"`
 	PlanSlides    []BatchSlidePlan `json:"planSlides,omitempty"`
 	RunID         string           `json:"runId,omitempty"`
 	CopyResult    *BatchCopyResult `json:"copyResult,omitempty"`
@@ -146,6 +148,8 @@ func NormalizeGateMode(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case GatePlanFirst, "plan", "review_plan":
 		return GatePlanFirst
+	case GatePlanEach, "each", "plan_per_topic":
+		return GatePlanEach
 	case GateAuto, "full_auto":
 		return GateAuto
 	default:
@@ -695,7 +699,20 @@ func MergeBatchTopicItems(existing, incoming []BatchTopicItem, defaultCount int)
 		if found {
 			used[prev.ID] = true
 			// Completed or in-progress items keep their persisted artifacts intact.
-			if prev.Status == "done" || prev.Status == "generating" || prev.Status == "copywriting" || prev.Status == "assembling" {
+			// Allow updating PlanSlides on completed items so users can refine long
+			// on-image copy and trigger a fresh redraw without losing history (#304).
+			if prev.Status == "done" {
+				if len(inc.PlanSlides) > 0 {
+					prev.PlanSlides = inc.PlanSlides
+					for sIdx := range prev.PlanSlides {
+						prev.PlanSlides[sIdx].Index = sIdx
+					}
+					prev.ImageCount = clampBatchImageCount(len(prev.PlanSlides), defaultCount)
+				}
+				out = append(out, prev)
+				continue
+			}
+			if prev.Status == "generating" || prev.Status == "copywriting" || prev.Status == "assembling" {
 				out = append(out, prev)
 				continue
 			}
@@ -719,6 +736,10 @@ func MergeBatchTopicItems(existing, incoming []BatchTopicItem, defaultCount int)
 			}
 			if len(inc.PlanSlides) > 0 {
 				merged.PlanSlides = inc.PlanSlides
+				for sIdx := range merged.PlanSlides {
+					merged.PlanSlides[sIdx].Index = sIdx
+				}
+				merged.ImageCount = clampBatchImageCount(len(merged.PlanSlides), defaultCount)
 			}
 			out = append(out, merged)
 			continue

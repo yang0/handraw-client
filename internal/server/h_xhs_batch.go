@@ -484,7 +484,24 @@ func (s *Server) canvasBatchPatchItems(w http.ResponseWriter, r *http.Request) (
 		b.Persona = *req.Persona
 	}
 	if req.GateMode != nil {
+		prevGate := b.GateMode
 		b.GateMode = NormalizeGateMode(*req.GateMode)
+		if prevGate != b.GateMode {
+			if b.GateMode == GatePlanFirst {
+				for i := range b.Items {
+					if b.Items[i].Enabled && b.Items[i].Status == "pending" {
+						b.PlanApproved = false
+						break
+					}
+				}
+			} else if b.GateMode == GatePlanEach {
+				for i := range b.Items {
+					if b.Items[i].Enabled && b.Items[i].Status == "pending" {
+						b.Items[i].PlanApproved = false
+					}
+				}
+			}
+		}
 	}
 	if req.StyleStrategy != nil {
 		b.StyleStrategy = NormalizeStyleStrategy(*req.StyleStrategy)

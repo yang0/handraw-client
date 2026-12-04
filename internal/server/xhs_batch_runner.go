@@ -303,7 +303,31 @@ func (r *XHSBatchRunner) Resume(batchID string) (*XHSBatchDoc, error) {
 		b.CanaryApproved = true
 	}
 	if b.Status == "paused_plan_review" {
-		b.PlanApproved = true
+		if b.GateMode == GatePlanEach {
+			approvedOne := false
+			if b.CurrentIndex >= 0 && b.CurrentIndex < len(b.Items) {
+				curIt := &b.Items[b.CurrentIndex]
+				if curIt.Enabled && curIt.Status == "plan_ready" && !curIt.PlanApproved {
+					curIt.PlanApproved = true
+					approvedOne = true
+				}
+			}
+			if !approvedOne {
+				for i := range b.Items {
+					if b.Items[i].Enabled && b.Items[i].Status == "plan_ready" && !b.Items[i].PlanApproved {
+						b.Items[i].PlanApproved = true
+						break
+					}
+				}
+			}
+		} else {
+			b.PlanApproved = true
+			for i := range b.Items {
+				if b.Items[i].Enabled && b.Items[i].Status == "plan_ready" {
+					b.Items[i].PlanApproved = true
+				}
+			}
+		}
 	}
 	// Reset transient error states on items that should retry on resume, and
 	// invalidate any stale ResolvedStyle that is no longer compatible with the
@@ -435,14 +459,26 @@ func (r *XHSBatchRunner) RetryTopic(batchID, topicID, stage string) (*XHSBatchDo
 	case "copy":
 		it.CopyResult = nil
 		it.Status = "copy_failed"
+	case "redraw":
+		// Regenerate all images using the user's edited PlanSlides without discarding slides (#304).
+		it.RunID = ""
+		if len(it.PlanSlides) > 0 {
+			it.Status = "plan_ready"
+			it.PlanApproved = true
+		} else {
+			it.Status = "pending"
+			it.PlanApproved = false
+		}
 	case "images":
 		if len(it.PlanSlides) > 0 {
 			it.Status = "partial"
+			it.PlanApproved = true
 		} else {
 			it.Status = "pending"
 		}
 	default: // "all"
 		it.PlanSlides = nil
+		it.PlanApproved = false
 		it.RunID = ""
 		it.CopyResult = nil
 		it.ResolvedStyle = ""
@@ -450,10 +486,11 @@ func (r *XHSBatchRunner) RetryTopic(batchID, topicID, stage string) (*XHSBatchDo
 		it.Status = "pending"
 	}
 	// When retrying a single topic on an already completed/paused batch, allow it to run through.
-	if b.Status == "completed" || b.Status == "canceled" || b.Status == "paused_error" || b.Status == "paused" || b.Status == "paused_recovered" {
+	if b.Status == "completed" || b.Status == "canceled" || b.Status == "paused_error" || b.Status == "paused" || b.Status == "paused_recovered" || b.Status == "paused_canary" || b.Status == "paused_plan_review" {
+		wasCanary := b.Status == "paused_canary"
 		b.Status = "running"
 		b.PauseReason = ""
-		if b.GateMode == GateCanary {
+		if b.GateMode == GateCanary && !wasCanary {
 			b.CanaryApproved = true
 		}
 		if b.GateMode == GatePlanFirst {
@@ -529,6 +566,30 @@ func (r *XHSBatchRunner) runLoop(ctx context.Context, batchID string) {
 			}
 			r.mu.Unlock()
 			return
+		}
+
+		// Gate 2 (plan_each): plan one topic's storyboard + on-image copy, then pause for review before drawing (#304).
+		if b.GateMode == GatePlanEach && !b.Items[nextIdx].PlanApproved {
+			if b.Items[nextIdx].Status == "pending" || len(b.Items[nextIdx].PlanSlides) == 0 {
+				stop := r.stepPlanOnly(ctx, batchID, nextIdx)
+				if stop {
+					return
+				}
+			}
+			r.mu.Lock()
+			if cur, err := r.loadDoc(batchID); err == nil && cur.Status == "running" && cur.GateMode == GatePlanEach {
+				if nextIdx < len(cur.Items) && cur.Items[nextIdx].Status == "plan_ready" && !cur.Items[nextIdx].PlanApproved {
+					cur.Status = "paused_plan_review"
+					cur.CurrentIndex = nextIdx
+					cur.PauseReason = fmt.Sprintf("第 %d 篇分镜与画面文案已就绪，请审校修改后点击「确认分镜，开始出图」", nextIdx+1)
+					_ = r.saveDocLocked(cur)
+					r.emitBatch(cur)
+					r.mu.Unlock()
+					return
+				}
+			}
+			r.mu.Unlock()
+			continue
 		}
 
 		stop, completedTopic := r.processOneTopic(ctx, batchID, nextIdx)
