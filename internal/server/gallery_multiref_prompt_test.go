@@ -110,10 +110,12 @@ func TestGalleryMultiRefPromptBindingAndPoseSanitization(t *testing.T) {
 	}
 	p := firstStr(out.Primary, out.Result.Primary, out.Prompt.Primary, rr.Body.String())
 
-	// Must NOT contain blanket anti-pose isolation, placeholder theme, unsafe pose words, or FB-028 uncle/duck leak.
+	// Must NOT contain blanket anti-pose isolation, placeholder theme, unsafe pose words,
+	// hardcoded anti-female bias guard, or FB-028 uncle/duck leak.
 	for _, forbidden := range []string{
 		"所附图片仅用于参考画风",
 		"不要使用、复制或延续参考图中的任何主体",
+		"严禁擅自加入女性、礼帽、长裙",
 		"主题：生图。",
 		"后入待位",
 		"性感系",
@@ -138,6 +140,31 @@ func TestGalleryMultiRefPromptBindingAndPoseSanitization(t *testing.T) {
 	} {
 		if !strings.Contains(p, want) {
 			t.Fatalf("compiled multi-ref prompt missing %q, got:\n%s", want, p)
+		}
+	}
+
+	// 2. Also verify ref-picker.js path: gallery items arrive in RefMeta (source=="gallery")
+	// rather than GalleryRefs, with placeholder theme "出图".
+	refMetas := []RunRefMeta{
+		{Index: 1, Source: "gallery", GalleryID: "ruic-costumes", ItemID: "SPR-0008", Label: "配饰 · SPR-0008", LocalPath: filepath.Join(imgDir, "spr-0008.png")},
+		{Index: 2, Source: "gallery", GalleryID: "ruic-faces", ItemID: "f009cb", Label: "脸部 · 短发 · f009cb", LocalPath: filepath.Join(imgDir, "f009cb.png")},
+		{Index: 3, Source: "gallery", GalleryID: "ruic-poses", ItemID: "P-WALL-01", Variant: "front", Label: "手扶墙顶胯（站立后入待位）", LocalPath: filepath.Join(imgDir, "p-wall-01.png")},
+	}
+	var gctx resolvedGalleryContext
+	srv.enrichGalleryRefMetas(nil, refMetas, &gctx)
+	synth := synthesizeThemeFromGalleryRefs("出图", gctx)
+	if synth == "出图" || !strings.Contains(synth, "手扶墙顶胯") {
+		t.Fatalf("expected ref-picker gallery metas to synthesize concrete theme from '出图', got: %q", synth)
+	}
+	_, dir, _ := resolveItemRefsAndDirective(
+		[]string{refMetas[0].LocalPath, refMetas[1].LocalPath, refMetas[2].LocalPath},
+		refMetas,
+		generateItem{},
+		"",
+	)
+	for _, want := range []string{"参考图 1（服装穿搭）", "参考图 2（人物面部）", "参考图 3（人物姿态）", "核心构图与动作锚点"} {
+		if !strings.Contains(dir, want) {
+			t.Fatalf("ref-picker directive missing %q, got:\n%s", want, dir)
 		}
 	}
 }

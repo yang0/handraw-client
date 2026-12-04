@@ -969,10 +969,14 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 		} else if len(galCtx.RefImages) > 0 {
 			body.Refs = append(body.Refs, galCtx.RefImages...)
 		}
-		if body.DirectPrompt {
-			// In direct-prompt mode keep the user's prompt untouched, only attach reference images.
-			galCtx.PromptCues = nil
-		}
+	}
+	// Also enrich gallery refs picked via ref-picker.js (sent in body.RefMeta with source=="gallery", #303).
+	if len(body.RefMeta) > 0 {
+		s.enrichGalleryRefMetas(ctx, body.RefMeta, &galCtx)
+	}
+	if body.DirectPrompt {
+		// In direct-prompt mode keep the user's prompt untouched, only attach reference images.
+		galCtx.PromptCues = nil
 	}
 
 	// Build prompts & per-item reference lists/directives for each item (#155).
@@ -1414,7 +1418,7 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 		Mode:            body.Mode,
 		Title:           resolveRunTitle(body.Title, body.Items, itemThemes, defaultRunTitle),
 		OriginalRequest: firstStr(strings.TrimSpace(body.OriginalRequest), itemThemes[0], body.Input.Theme),
-		PromptZh:        firstStr(firstRes.Zh, itemPrompts[0]),
+		PromptZh:        firstStr(itemPrompts[0], firstRes.Zh),
 		PromptEn:        firstRes.En,
 		Recipe:          persistedRecipe,
 		Model:           body.ModelRef,

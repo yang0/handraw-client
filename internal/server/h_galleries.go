@@ -918,3 +918,109 @@ func (s *Server) resolveGalleryRefs(ctx context.Context, refs []GalleryRef) reso
 	}
 	return out
 }
+
+// enrichGalleryRefMetas resolves gallery items that arrived via ref-picker.js
+// inside body.RefMeta (source=="gallery") rather than body.GalleryRefs, filling
+// missing Role/Note directives and merging their cues/entries into galCtx (#303).
+func (s *Server) enrichGalleryRefMetas(ctx context.Context, metas []RunRefMeta, galCtx *resolvedGalleryContext) {
+	if len(metas) == 0 || galCtx == nil {
+		return
+	}
+	seenEntry := map[string]bool{}
+	for _, e := range galCtx.Entries {
+		seenEntry[strings.ToLower(e.GalleryID+"|"+e.ItemID+"|"+e.Variant)] = true
+	}
+	var metaLookup map[string]galleries.Meta
+	if s.Galleries != nil {
+		metaLookup = map[string]galleries.Meta{}
+		for _, m := range s.allGalleriesList() {
+			metaLookup[m.ID] = m
+		}
+	}
+	for i := range metas {
+		m := &metas[i]
+		if !strings.EqualFold(strings.TrimSpace(m.Source), "gallery") || strings.TrimSpace(m.GalleryID) == "" {
+			continue
+		}
+		kind := strings.ToLower(strings.TrimSpace(m.GalleryID))
+		id := strings.TrimSpace(m.ItemID)
+		variant := strings.TrimSpace(m.Variant)
+		label := kind
+		if metaLookup != nil {
+			if gm, ok := metaLookup[kind]; ok && gm.Name != "" {
+				label = gm.Name
+			}
+		}
+		rawName := strings.TrimSpace(m.Label)
+		rawDesc := ""
+		variantLabel := ""
+		if s.Galleries != nil && id != "" {
+			if it, ok := s.lookupGalleryItem(kind, id); ok {
+				if strings.TrimSpace(it.Name) != "" {
+					rawName = strings.TrimSpace(it.Name)
+				}
+				rawDesc = firstStr(it.PromptZh, it.Traits, it.PromptEn, it.Name)
+				if len(it.Variants) > 0 {
+					for _, v := range it.Variants {
+						if strings.EqualFold(v.Key, variant) {
+							variantLabel = v.Label
+							break
+						}
+					}
+				}
+			}
+		}
+		cleanName := rawName
+		cleanDesc := rawDesc
+		if isPoseGalleryKind(kind) {
+			cleanName = sanitizePoseText(rawName)
+			cleanDesc = sanitizePoseText(rawDesc)
+			if variantLabel == "正面" || strings.EqualFold(variant, "front") {
+				variantLabel = ""
+			}
+			cleanDesc = strings.ReplaceAll(cleanDesc, "，站姿）", "）")
+			cleanDesc = strings.ReplaceAll(cleanDesc, "、站姿）", "）")
+			cleanDesc = strings.ReplaceAll(cleanDesc, "（站姿）", "")
+		}
+		role, note, summary := galleryRefRoleAndNote(kind, label, cleanName, cleanDesc)
+		if strings.TrimSpace(m.Role) == "" {
+			m.Role = role
+		}
+		if strings.TrimSpace(m.Note) == "" {
+			m.Note = note
+		}
+		key := strings.ToLower(kind + "|" + id + "|" + variant)
+		if seenEntry[key] {
+			continue
+		}
+		seenEntry[key] = true
+		var cue string
+		if cleanDesc != "" || cleanName != "" {
+			titlePart := cleanName
+			if variantLabel != "" {
+				titlePart = fmt.Sprintf("%s · %s视角", titlePart, variantLabel)
+			}
+			if titlePart != "" && cleanDesc != "" && !strings.Contains(cleanDesc, titlePart) {
+				cue = fmt.Sprintf("【%s参考：%s】%s", label, titlePart, cleanDesc)
+			} else if cleanDesc != "" {
+				cue = fmt.Sprintf("【%s参考】%s", label, cleanDesc)
+			} else {
+				cue = fmt.Sprintf("【%s参考：%s】", label, titlePart)
+			}
+			galCtx.PromptCues = append(galCtx.PromptCues, cue)
+		}
+		galCtx.Entries = append(galCtx.Entries, resolvedGalleryRef{
+			Kind:         kind,
+			GalleryID:    kind,
+			ItemID:       id,
+			Variant:      variant,
+			VariantLabel: variantLabel,
+			Name:         cleanName,
+			Role:         m.Role,
+			Note:         m.Note,
+			RefImage:     m.LocalPath,
+			Cue:          cue,
+			SummaryPiece: summary,
+		})
+	}
+}

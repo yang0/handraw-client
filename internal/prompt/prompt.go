@@ -488,7 +488,7 @@ func Build(p *resources.Pack, r Rules, in Input) (Result, error) {
 					parts = append(parts, "核心风格特征："+d.Traits+"。")
 				}
 				if biasGuard {
-					parts = append(parts, "主体忠实约束：画风仅控制笔触、线条、配色与材质肌理，画面中的人物性别、身份、年龄与服饰必须严格以「主题」为准，严禁擅自加入女性、礼帽、长裙或任何与主题无关的人物与装扮。")
+					parts = append(parts, "主体忠实约束：画风仅控制笔触、线条、配色与材质肌理，画面中的人物性别、身份、年龄、服饰与场景必须严格以「主题」及所附参考图为准，严禁擅自混入风格例图中与主题或参考图无关的人物、动物或场景。")
 				}
 			} else {
 				parts = append(parts, fmt.Sprintf("Style name: %s. Reference author/style name: %s.", style.GenerationName, style.Reference))
@@ -496,7 +496,7 @@ func Build(p *resources.Pack, r Rules, in Input) (Result, error) {
 					parts = append(parts, "Core style traits: "+d.Traits+".")
 				}
 				if biasGuard {
-					parts = append(parts, "Subject fidelity: apply this style strictly to brushwork, linework, palette, and texture only; keep character gender, role, attire, and subjects 100% faithful to the Theme without adding unrelated women, dresses, hats, or fashion figures.")
+					parts = append(parts, "Subject fidelity: apply this style strictly to brushwork, linework, palette, and texture only; keep character gender, identity, attire, pose, and setting 100% faithful to the Theme and attached reference images without introducing unrelated people, animals, or rooms from style examples.")
 				}
 			}
 			res.Activation = d.Activation
@@ -573,8 +573,8 @@ func Build(p *resources.Pack, r Rules, in Input) (Result, error) {
 		traitsEn = " Core style traits: " + d.Traits + "."
 	}
 	if StyleHasSubjectBias(style.GenerationName, style.Traits) {
-		traitsZh += "主体忠实约束：画风仅控制笔触、线条、配色与材质肌理，画面中的人物性别、身份、年龄与服饰必须严格以「主题」为准，严禁擅自加入女性、礼帽、长裙或任何与主题无关的人物与装扮。"
-		traitsEn += " Subject fidelity: apply this style strictly to brushwork, linework, palette, and texture only; keep character gender, role, attire, and subjects 100% faithful to the Theme without adding unrelated women, dresses, hats, or fashion figures."
+		traitsZh += "主体忠实约束：画风仅控制笔触、线条、配色与材质肌理，画面中的人物性别、身份、年龄、服饰与场景必须严格以「主题」及所附参考图为准，严禁擅自混入风格例图中与主题或参考图无关的人物、动物或场景。"
+		traitsEn += " Subject fidelity: apply this style strictly to brushwork, linework, palette, and texture only; keep character gender, identity, attire, pose, and setting 100% faithful to the Theme and attached reference images without introducing unrelated people, animals, or rooms from style examples."
 	}
 	refZh, refEn := "", ""
 	if d.UseReference && in.Mode == "pure-image" && !in.SuppressStyleRefIsolation {
