@@ -1,4 +1,4 @@
-import { api, clear, closeModal, el, localImg, money, onEvent, packImg, randomId, showModal, toast } from "../api.js";
+import { api, clear, closeModal, el, getToken, localImg, money, onEvent, packImg, randomId, showModal, toast } from "../api.js";
 import { maybeHandleInsufficientCashError, preflightGeneratePermissions } from "../economy.js";
 import { createTextModelPicker, openSharedSkillPickerModal } from "../skills-ui.js";
 import { computeParagraphDiff, mergeAcceptedHunks, renderCopilotMarkdown, renderInlineWordDiff } from "./article-diff.js";
@@ -124,6 +124,126 @@ export async function renderArticle(root, ctx, params = {}) {
   let assetMountedPath = "";
   const submittingSlotIds = new Set();
   let planning = false;
+  const AUTOSAVE_DELAY_MS = 1200;
+  let editRevision = 0;
+  let autoSaveTimer = null;
+  let autoSaveBadgeTimer = null;
+  let autoSaveStatus = ""; // "" | "saving" | "saved" | "error"
+  let saveInFlight = null;
+  let keepaliveSentRevision = -1;
+  let articleDisposed = false;
+
+  function canAutoSaveCurrent() {
+    if (!state.editorActive || !state.dirty) return false;
+    if (state.activeFile || state.docId) return true;
+    return Boolean((state.title || "").trim() || (state.content || "").trim());
+  }
+
+  function collectVaultFilePaths(nodes, out = new Set()) {
+    for (const n of (nodes || [])) {
+      if (n.kind === "dir") collectVaultFilePaths(n.children || [], out);
+      else if (n.path) out.add(String(n.path).toLowerCase());
+    }
+    return out;
+  }
+
+  function resolveNewAutoSavePath(rawTitle) {
+    const safe = String(rawTitle || "未命名文章").replace(/[\\/:*?"<>|]/g, "-").trim() || "未命名文章";
+    const prefix = state.selectedDir ? `${String(state.selectedDir).replace(/^\/+|\/+$/g, "")}/` : "";
+    const existing = collectVaultFilePaths(vault?.tree || []);
+    let candidate = `${prefix}${safe}.md`;
+    let n = 2;
+    while (existing.has(candidate.toLowerCase()) && n < 500) {
+      candidate = `${prefix}${safe}-${n}.md`;
+      n += 1;
+    }
+    return candidate;
+  }
+
+  function clearAutoSaveTimer() {
+    if (autoSaveTimer) {
+      clearTimeout(autoSaveTimer);
+      autoSaveTimer = null;
+    }
+  }
+
+  function scheduleAutoSave() {
+    clearAutoSaveTimer();
+    if (articleDisposed || !canAutoSaveCurrent()) return;
+    autoSaveTimer = setTimeout(() => {
+      autoSaveTimer = null;
+      if (articleDisposed || !canAutoSaveCurrent()) return;
+      void persistCurrentArticle({ silent: true, embedImages: false });
+    }, AUTOSAVE_DELAY_MS);
+  }
+
+  function markDirty({ schedule = true } = {}) {
+    state.dirty = true;
+    editRevision += 1;
+    if (autoSaveStatus === "saved" || autoSaveStatus === "error") {
+      autoSaveStatus = "";
+    }
+    if (autoSaveBadgeTimer) {
+      clearTimeout(autoSaveBadgeTimer);
+      autoSaveBadgeTimer = null;
+    }
+    if (schedule) scheduleAutoSave();
+  }
+
+  async function flushAutoSave() {
+    clearAutoSaveTimer();
+    if (saveInFlight) {
+      try { await saveInFlight; } catch {}
+    }
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (!canAutoSaveCurrent()) return true;
+      const ok = await persistCurrentArticle({ silent: true, embedImages: false });
+      if (!ok) return false;
+    }
+    return !canAutoSaveCurrent();
+  }
+
+  function flushAutoSaveKeepalive() {
+    session.persist();
+    if (!canAutoSaveCurrent() || keepaliveSentRevision === editRevision) return;
+    const tok = getToken();
+    const headers = { "Content-Type": "application/json" };
+    if (tok) headers["X-Handraw-Token"] = tok;
+    keepaliveSentRevision = editRevision;
+    try {
+      if (state.activeFile || !state.docId) {
+        const targetPath = state.activeFile || resolveNewAutoSavePath(state.title);
+        fetch("/api/article/vault/file", {
+          method: "PUT",
+          headers,
+          keepalive: true,
+          body: JSON.stringify({
+            path: targetPath,
+            title: state.title || "",
+            content: state.content || "",
+            embedImages: false,
+            slots: (state.slots || []).map((s) => ({
+              role: s.role,
+              anchor: s.anchor,
+              title: s.title,
+              imagePath: s.imagePath || "",
+            })),
+            meta: buildArticleMetaPayload(),
+          }),
+        }).catch(() => {});
+      } else if (state.docId) {
+        fetch(`/api/docs/article/${encodeURIComponent(state.docId)}`, {
+          method: "PUT",
+          headers,
+          keepalive: true,
+          body: JSON.stringify({
+            name: state.title || "未命名文章",
+            data: { ...state, activeRuns: [], activeRun: null, slotMap: [] },
+          }),
+        }).catch(() => {});
+      }
+    } catch {}
+  }
 
   function isRunActive(run) {
     return Boolean(run?.images?.some((im) => im.status === "queued" || im.status === "running"));
@@ -213,19 +333,23 @@ export async function renderArticle(root, ctx, params = {}) {
     const fd = new FormData();
     fd.append("file", f);
     try {
+      if (state.dirty && !(await flushAutoSave())) {
+        fileIn.value = "";
+        return;
+      }
       const res = await api("POST", "/api/article/import", fd);
       state.activeFile = "";
       state.docId = "";
       state.editorActive = true;
-      state.dirty = true;
       state.viewMode = lastEditorViewMode || "live";
       if (res.title) state.title = res.title;
       state.content = res.content || "";
       state.slots = [];
+      markDirty();
       liveEditor.resetEditing();
       renderAll();
       session.persist();
-      toast("已导入文稿，可点击保存写入本地 Markdown");
+      toast("已导入文稿，将自动保存到本地 Markdown");
     } catch (e) {
       toast(e.message);
     }
@@ -691,7 +815,7 @@ export async function renderArticle(root, ctx, params = {}) {
 
   titleInput.addEventListener("input", () => {
     state.title = titleInput.value;
-    state.dirty = true;
+    markDirty();
     titleCount.textContent = `${state.title.length}/64`;
     syncTopbarBreadcrumb();
     session.persist();
@@ -854,7 +978,7 @@ export async function renderArticle(root, ctx, params = {}) {
     if (!lastAiUndo) return;
     state.title = lastAiUndo.title;
     state.content = lastAiUndo.content;
-    state.dirty = true;
+    markDirty();
     if (lastAiUndo.msgId && Array.isArray(state.aiChat)) {
       const m = state.aiChat.find((x) => x.id === lastAiUndo.msgId);
       if (m) m.applied = false;
@@ -945,7 +1069,7 @@ export async function renderArticle(root, ctx, params = {}) {
     lastAiUndo = { title: state.title || "", content: state.content || "", msgId: msg.id };
     state.title = nextTitle;
     state.content = nextContent;
-    state.dirty = true;
+    markDirty();
     msg.applied = true;
     msg.discarded = false;
     activeDiffReview = null;
@@ -955,7 +1079,7 @@ export async function renderArticle(root, ctx, params = {}) {
     renderStageMode();
     renderCopilotPanel();
     session.persist();
-    toast("已应用 AI 改稿到正文，按 Ctrl+S 可写回本地 Markdown");
+    toast("已应用 AI 改稿到正文，将自动保存");
   }
 
   function renderInlineDiffReview() {
@@ -979,7 +1103,7 @@ export async function renderArticle(root, ctx, params = {}) {
         lastAiUndo = { title: state.title || "", content: state.content || "", msgId: "" };
         state.title = mergedTitle;
         state.content = mergedContent;
-        state.dirty = true;
+        markDirty();
         activeDiffReview = null;
         renderFlow();
         syncBottomBar();
@@ -1364,7 +1488,7 @@ export async function renderArticle(root, ctx, params = {}) {
     getContent: () => state.content || "",
     setContent: (next) => {
       state.content = String(next ?? "");
-      state.dirty = true;
+      markDirty();
       syncTitleHeaderVisibility();
       charCounter.textContent = `正文字数 ${state.content.length}`;
       syncTopbarBreadcrumb();
@@ -1405,7 +1529,8 @@ export async function renderArticle(root, ctx, params = {}) {
     tocHostEl: centerCol,
   });
 
-  function openBoardView(dir = "") {
+  async function openBoardView(dir = "") {
+    if (state.dirty && !(await flushAutoSave())) return;
     state.editorActive = true;
     state.viewMode = "board";
     state.graphFullscreen = false;
@@ -1415,8 +1540,9 @@ export async function renderArticle(root, ctx, params = {}) {
     session.persist();
   }
 
-  function openVaultCanvas(canvasRelPath) {
+  async function openVaultCanvas(canvasRelPath) {
     if (!canvasRelPath) return;
+    if (state.dirty && !(await flushAutoSave())) return;
     state.editorActive = true;
     state.activeCanvas = canvasRelPath;
     state.viewMode = "edgeless";
@@ -1610,7 +1736,10 @@ export async function renderArticle(root, ctx, params = {}) {
       }
     };
     if (isActiveNoteTab && state.dirty && !isActiveAssetTab) {
-      guardDirtyBeforeSwitch(doClose);
+      flushAutoSave().then((ok) => {
+        if (ok) doClose();
+        else guardDirtyBeforeSwitch(doClose);
+      });
     } else {
       doClose();
     }
@@ -1653,7 +1782,7 @@ export async function renderArticle(root, ctx, params = {}) {
             return;
           }
           if (state.activeFile !== relPath) {
-            guardDirtyBeforeSwitch(() => openVaultFile(relPath));
+            openVaultFile(relPath);
           }
         },
         onMouseDown: (ev) => {
@@ -1862,7 +1991,7 @@ export async function renderArticle(root, ctx, params = {}) {
     getDoc: computeActiveDocSnapshot,
     setDocContent: (nextContent) => {
       state.content = String(nextContent ?? "");
-      state.dirty = true;
+      markDirty();
       renderFlow();
       syncTopbarBreadcrumb();
       if (state.viewMode === "preview") renderPreviewStage();
@@ -2627,9 +2756,8 @@ export async function renderArticle(root, ctx, params = {}) {
       state.sidebarCollapsed = !state.sidebarCollapsed;
       renderStageMode();
       session.persist();
-    } else if (e.key === "Escape" && (planMenuOpen || insertImgMenuOpen)) {
+    } else if (e.key === "Escape" && planMenuOpen) {
       closePlanMenu();
-      closeInsertImgMenu();
     } else if (e.key === "Escape" && (state.viewMode === "graph" || state.viewMode === "edgeless") && state.graphFullscreen) {
       state.graphFullscreen = false;
       renderStageMode();
@@ -2650,6 +2778,12 @@ export async function renderArticle(root, ctx, params = {}) {
   }
 
   function syncTopbarBreadcrumb() {
+    const saveBtnLabel = (baseLabel) => {
+      if (autoSaveStatus === "saving") return "⏳ 自动保存中…";
+      if (autoSaveStatus === "error" && state.dirty) return "⚠️ 保存重试 ●";
+      if (autoSaveStatus === "saved" && !state.dirty) return "✓ 已自动保存";
+      return state.dirty ? `${baseLabel} ●` : baseLabel;
+    };
     if (state.viewMode === "asset" && state.activeAsset) {
       activeBreadcrumb.textContent = `${state.activeAsset}（只读）`;
       activeBreadcrumb.title = `${vault.dir}/${state.activeAsset}`;
@@ -2657,17 +2791,17 @@ export async function renderArticle(root, ctx, params = {}) {
     } else if (state.activeFile) {
       activeBreadcrumb.textContent = state.activeFile + (state.dirty ? " ●" : "");
       activeBreadcrumb.title = `${vault.dir}/${state.activeFile}`;
-      saveBtn.textContent = state.dirty ? "💾 保存 MD ●" : "💾 保存 MD";
+      saveBtn.textContent = saveBtnLabel("💾 保存 MD");
       saveBtn.classList.remove("hidden");
     } else if (state.docId) {
       activeBreadcrumb.textContent = (state.title || "本地草稿") + (state.dirty ? " ●" : "");
       activeBreadcrumb.title = "本地草稿";
-      saveBtn.textContent = "💾 保存草稿";
+      saveBtn.textContent = saveBtnLabel("💾 保存草稿");
       saveBtn.classList.remove("hidden");
     } else {
       activeBreadcrumb.textContent = state.dirty ? "未保存文稿 ●" : "";
       activeBreadcrumb.title = "";
-      saveBtn.textContent = "💾 存为 MD";
+      saveBtn.textContent = saveBtnLabel("💾 存为 MD");
       saveBtn.classList.remove("hidden");
     }
     renderOpenTabsBar();
@@ -2743,12 +2877,17 @@ export async function renderArticle(root, ctx, params = {}) {
     session.persist();
   }
 
-  function guardDirtyBeforeSwitch(proceed) {
+  async function guardDirtyBeforeSwitch(proceed) {
     if (!state.editorActive || !state.dirty) {
       proceed();
       return;
     }
-    showModal("当前文档有未保存修改", el("p", null, "切换目录前是否先保存当前文档的修改？"), [
+    const saved = await flushAutoSave();
+    if (saved) {
+      proceed();
+      return;
+    }
+    showModal("自动保存失败，仍有未保存修改", el("p", null, "当前文档自动保存未成功，是否重试保存或放弃修改后切换？"), [
       el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
       el("button", {
         type: "button",
@@ -2762,11 +2901,12 @@ export async function renderArticle(root, ctx, params = {}) {
         type: "button",
         class: "btn btn-primary",
         onClick: async () => {
-          await saveDraft();
+          const ok = await saveDraft();
+          if (!ok) return;
           closeModal();
           proceed();
         },
-      }, "保存并切换"),
+      }, "重试保存并切换"),
     ]);
   }
 
@@ -3160,6 +3300,7 @@ export async function renderArticle(root, ctx, params = {}) {
       const fullRel = currentDir ? `${currentDir}/${raw}` : raw;
       const baseName = raw.split("/").pop().replace(/\.(md|markdown)$/i, "") || "未命名文章";
       try {
+        if (state.dirty && !(await flushAutoSave())) return;
         const created = await api("PUT", "/api/article/vault/file", {
           path: fullRel,
           title: baseName,
@@ -3705,6 +3846,7 @@ export async function renderArticle(root, ctx, params = {}) {
 
   async function openVaultAsset(relPath, openOpts = {}) {
     if (!relPath) return;
+    if (state.dirty && !(await flushAutoSave())) return;
     try {
       const res = await api("GET", `/api/article/vault/preview?path=${encodeURIComponent(relPath)}`);
       if (!openOpts.fromHistory) pushNavHistory(res.path || relPath);
@@ -3731,11 +3873,23 @@ export async function renderArticle(root, ctx, params = {}) {
     if (!relPath) return;
     const guessedKind = inferVaultFileKind(relPath);
     if (guessedKind === "canvas") {
-      openVaultCanvas(relPath);
+      await openVaultCanvas(relPath);
       return;
     }
     if (isVaultAssetKind(guessedKind)) {
       await openVaultAsset(relPath, openOpts);
+      return;
+    }
+    // Auto-save any dirty edits to the current document before switching away (#291).
+    if (state.dirty && state.activeFile !== relPath) {
+      if (!(await flushAutoSave())) return;
+    } else if (state.activeFile === relPath && state.dirty) {
+      // Clicking the currently active dirty note in the tree should not discard local edits.
+      state.viewMode = lastEditorViewMode || "live";
+      state.graphFullscreen = false;
+      renderStageMode();
+      renderSidebar();
+      session.persist();
       return;
     }
     // Flush current file's cover/slot metadata before switching away (#281).
@@ -3804,6 +3958,11 @@ export async function renderArticle(root, ctx, params = {}) {
 
   async function loadDraft(id) {
     if (!id) return;
+    if (state.dirty && (state.activeFile || state.docId !== id)) {
+      if (!(await flushAutoSave())) return;
+    } else if (!state.activeFile && state.docId === id && state.dirty) {
+      return;
+    }
     try {
       const r = await api("GET", `/api/docs/article/${encodeURIComponent(id)}`);
       const data = typeof r.doc?.data === "string" ? JSON.parse(r.doc.data) : (r.doc?.data || {});
@@ -5166,20 +5325,21 @@ export async function renderArticle(root, ctx, params = {}) {
         class: "btn btn-primary",
         onClick: async () => {
           try {
+            if (state.dirty && !(await flushAutoSave())) return;
             const res = await api("POST", "/api/article/import", { url: urlIn.value.trim() });
             state.activeFile = "";
             state.docId = "";
             state.editorActive = true;
-            state.dirty = true;
             state.viewMode = lastEditorViewMode || "live";
             if (res.title) state.title = res.title;
             state.content = res.content || "";
             state.slots = [];
+            markDirty();
             liveEditor.resetEditing();
             closeModal();
             renderAll();
             session.persist();
-            toast("已抓取网页正文");
+            toast("已抓取网页正文，将自动保存到本地 Markdown");
           } catch (e) { toast(e.message); }
         },
       }, "抓取"),
@@ -5488,66 +5648,138 @@ export async function renderArticle(root, ctx, params = {}) {
     }
   }
 
-  async function saveVaultFile(embedImages = false) {
-    let targetPath = state.activeFile;
-    if (!targetPath) {
-      const safe = (state.title || "未命名文章").replace(/[\\/:*?"<>|]/g, "-").trim() || "未命名文章";
-      targetPath = `${safe}.md`;
-    }
-    try {
-      const res = await api("PUT", "/api/article/vault/file", {
-        path: targetPath,
-        title: state.title,
-        content: state.content,
-        embedImages,
-        slots: state.slots.map((s) => ({
-          role: s.role,
-          anchor: s.anchor,
-          title: s.title,
-          imagePath: s.imagePath || "",
-        })),
-        meta: buildArticleMetaPayload(),
-      });
-      state.activeFile = res.path;
-      state.dirty = false;
-      ensureOpenTab(res.path);
-      if (embedImages && res.content) {
-        state.content = res.content;
-        renderFlow();
+  async function persistCurrentArticle({ silent = false, embedImages = false } = {}) {
+    if (!state.editorActive) return true;
+    const run = async () => {
+      if (!state.editorActive) return true;
+      if (!embedImages && !state.dirty && silent) return true;
+      clearAutoSaveTimer();
+      const snapRev = editRevision;
+      const snapActiveFile = state.activeFile || "";
+      const snapDocId = state.docId || "";
+      const snapTitle = state.title || "";
+      const snapContent = state.content || "";
+      const isVaultMode = Boolean(snapActiveFile || !snapDocId);
+
+      autoSaveStatus = "saving";
+      if (!articleDisposed) syncTopbarBreadcrumb();
+
+      try {
+        if (isVaultMode) {
+          const targetPath = snapActiveFile || resolveNewAutoSavePath(snapTitle);
+          const res = await api("PUT", "/api/article/vault/file", {
+            path: targetPath,
+            title: snapTitle,
+            content: snapContent,
+            embedImages,
+            slots: (state.slots || []).map((s) => ({
+              role: s.role,
+              anchor: s.anchor,
+              title: s.title,
+              imagePath: s.imagePath || "",
+            })),
+            meta: buildArticleMetaPayload(),
+          });
+          const stillSameDoc = state.activeFile === snapActiveFile && state.docId === snapDocId;
+          if (stillSameDoc) {
+            state.activeFile = res.path;
+            ensureOpenTab(res.path);
+            if (editRevision === snapRev) {
+              state.dirty = false;
+              keepaliveSentRevision = snapRev;
+            }
+            if (embedImages && res.content && editRevision === snapRev) {
+              state.content = res.content;
+              if (!articleDisposed) renderFlow();
+            }
+          }
+          if (!articleDisposed && (!snapActiveFile || !silent)) {
+            await refreshVaultTree();
+          }
+          if (stillSameDoc && editRevision === snapRev) {
+            autoSaveStatus = "saved";
+            if (autoSaveBadgeTimer) clearTimeout(autoSaveBadgeTimer);
+            autoSaveBadgeTimer = setTimeout(() => {
+              autoSaveBadgeTimer = null;
+              if (autoSaveStatus === "saved") {
+                autoSaveStatus = "";
+                if (!articleDisposed) syncTopbarBreadcrumb();
+              }
+            }, 2500);
+          } else {
+            autoSaveStatus = "";
+            if (stillSameDoc && state.dirty) scheduleAutoSave();
+          }
+          if (!articleDisposed) syncTopbarBreadcrumb();
+          session.persist();
+          if (!silent) {
+            toast(embedImages
+              ? `已将 ${res.writtenImages || 0} 张配图写入 ${res.path}`
+              : `已保存到 ${res.path}`);
+          }
+          return true;
+        }
+
+        const res = await api("PUT", `/api/docs/article/${encodeURIComponent(snapDocId || "new")}`, {
+          name: snapTitle || "未命名文章",
+          data: { ...state, title: snapTitle, content: snapContent, activeRuns: [], activeRun: null, slotMap: [] },
+        });
+        const stillSameDoc = !state.activeFile && state.docId === snapDocId;
+        if (stillSameDoc) {
+          state.docId = res.doc.id;
+          if (editRevision === snapRev) {
+            state.dirty = false;
+            keepaliveSentRevision = snapRev;
+          }
+        }
+        if (!articleDisposed && (!silent || !snapDocId)) {
+          const dRes = await api("GET", "/api/docs/article").catch(() => ({ items: [] }));
+          drafts = dRes.items || [];
+          renderSidebar();
+        }
+        if (stillSameDoc && editRevision === snapRev) {
+          autoSaveStatus = "saved";
+          if (autoSaveBadgeTimer) clearTimeout(autoSaveBadgeTimer);
+          autoSaveBadgeTimer = setTimeout(() => {
+            autoSaveBadgeTimer = null;
+            if (autoSaveStatus === "saved") {
+              autoSaveStatus = "";
+              if (!articleDisposed) syncTopbarBreadcrumb();
+            }
+          }, 2500);
+        } else {
+          autoSaveStatus = "";
+          if (stillSameDoc && state.dirty) scheduleAutoSave();
+        }
+        if (!articleDisposed) syncTopbarBreadcrumb();
+        session.persist();
+        if (!silent) toast("文稿与配图位已保存");
+        return true;
+      } catch (e) {
+        autoSaveStatus = "error";
+        if (!articleDisposed) syncTopbarBreadcrumb();
+        toast(silent ? `自动保存失败：${e.message || "写入失败"}` : (e.message || "保存失败"));
+        return false;
       }
-      syncTopbarBreadcrumb();
-      await refreshVaultTree();
-      session.persist();
-      toast(embedImages
-        ? `已将 ${res.writtenImages || 0} 张配图写入 ${res.path}`
-        : `已保存到 ${res.path}`);
-    } catch (e) {
-      toast(e.message || "保存失败");
+    };
+
+    const prev = saveInFlight;
+    const next = (prev ? prev.catch(() => false).then(run) : run());
+    saveInFlight = next;
+    try {
+      return await next;
+    } finally {
+      if (saveInFlight === next) saveInFlight = null;
     }
   }
 
+  async function saveVaultFile(embedImages = false) {
+    return persistCurrentArticle({ silent: false, embedImages });
+  }
+
   async function saveDraft() {
-    if (!state.editorActive) return;
-    if (state.activeFile || !state.docId) {
-      await saveVaultFile(false);
-      return;
-    }
-    try {
-      const res = await api("PUT", `/api/docs/article/${encodeURIComponent(state.docId || "new")}`, {
-        name: state.title || "未命名文章",
-        data: { ...state, activeRuns: [], activeRun: null, slotMap: [] },
-      });
-      state.docId = res.doc.id;
-      state.dirty = false;
-      const dRes = await api("GET", "/api/docs/article").catch(() => ({ items: [] }));
-      drafts = dRes.items || [];
-      syncTopbarBreadcrumb();
-      renderSidebar();
-      session.persist();
-      toast("文稿与配图位已保存");
-    } catch (e) {
-      toast(e.message);
-    }
+    if (!state.editorActive) return true;
+    return persistCurrentArticle({ silent: false, embedImages: false });
   }
 
   async function refreshRun(targetRunId = "") {
@@ -5591,20 +5823,54 @@ export async function renderArticle(root, ctx, params = {}) {
     persistArticleMeta();
   }
 
-  const unsub = onEvent(async (msg) => {
+  const onWindowBlurFlush = () => {
+    if (canAutoSaveCurrent()) void flushAutoSave();
+  };
+  const onVisibilityFlush = () => {
+    if (document.hidden && canAutoSaveCurrent()) void flushAutoSave();
+  };
+  const onBeforeUnloadFlush = () => {
+    flushAutoSaveKeepalive();
+  };
+  window.addEventListener("blur", onWindowBlurFlush);
+  document.addEventListener("visibilitychange", onVisibilityFlush);
+  window.addEventListener("beforeunload", onBeforeUnloadFlush);
+
+  let unsub = () => {};
+
+  function disposeArticle() {
+    if (articleDisposed) return;
+    articleDisposed = true;
+    clearAutoSaveTimer();
+    if (autoSaveBadgeTimer) {
+      clearTimeout(autoSaveBadgeTimer);
+      autoSaveBadgeTimer = null;
+    }
+    document.removeEventListener("keydown", onArticleGlobalKeydown);
+    window.removeEventListener("blur", onWindowBlurFlush);
+    document.removeEventListener("visibilitychange", onVisibilityFlush);
+    window.removeEventListener("beforeunload", onBeforeUnloadFlush);
+    closeVaultPopover();
+    closeTreeContextMenu();
+    closeArticleContextMenu();
+    closeSelectionBubble();
+    clear(assetStageBox);
+    assetMountedPath = "";
+    liveEditor.dispose();
+    edgelessCtrl.destroy();
+    obsidianCtrl.dispose();
+    linksCtrl.dispose();
+    unsub();
+  }
+
+  ctx?.setViewLifecycle?.(root, {
+    beforeLeave: () => flushAutoSave(),
+    onUnmount: disposeArticle,
+  });
+
+  unsub = onEvent(async (msg) => {
     if (!root.isConnected) {
-      document.removeEventListener("keydown", onArticleGlobalKeydown);
-      closeVaultPopover();
-      closeTreeContextMenu();
-      closeArticleContextMenu();
-      closeSelectionBubble();
-      clear(assetStageBox);
-      assetMountedPath = "";
-      liveEditor.dispose();
-      edgelessCtrl.destroy();
-      obsidianCtrl.dispose();
-      linksCtrl.dispose();
-      unsub();
+      disposeArticle();
       return;
     }
     const rid = msg.data?.runId || msg.data?.id;
@@ -5623,6 +5889,7 @@ export async function renderArticle(root, ctx, params = {}) {
   });
 
   renderAll();
+  if (canAutoSaveCurrent()) scheduleAutoSave();
   linksCtrl.refresh(state.activeFile || "");
   refreshRun().catch(() => {});
   if (params.docId) await loadDraft(params.docId);

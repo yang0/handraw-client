@@ -308,6 +308,12 @@ async function start() {
     go,
     refreshNav,
     refreshTopbar,
+    setViewLifecycle(node, { beforeLeave, onUnmount } = {}) {
+      const pane = node?.closest?.(".view-pane") || main.querySelector(".view-pane:not(.is-staging)");
+      if (!pane) return;
+      if (typeof beforeLeave === "function") pane._beforeLeave = beforeLeave;
+      if (typeof onUnmount === "function") pane._onUnmount = onUnmount;
+    },
   };
   let updatingNow = false;
   let latestUpdateStatus = {};
@@ -398,6 +404,18 @@ async function start() {
       api("POST", "/api/telemetry/event", { event: "client_tab_view", props: { tab: viewKind } }).catch(() => {});
     }
 
+    // Flush any active view's pending auto-save before switching away (#291).
+    const outgoingPane = main.querySelector(".view-pane:not(.is-staging)");
+    if (outgoingPane && typeof outgoingPane._beforeLeave === "function") {
+      try {
+        await Promise.race([
+          Promise.resolve().then(() => outgoingPane._beforeLeave()).catch(() => {}),
+          new Promise((resolve) => setTimeout(resolve, 2500)),
+        ]);
+      } catch {}
+      if (navSeq !== myNavSeq) return;
+    }
+
     // #257: double-buffered connected staging pane keeps the previous view visible
     // while the next view finishes its initial data fetch, eliminating blank flashes.
     const hasExisting = main.children.length > 0;
@@ -425,7 +443,12 @@ async function start() {
       main.dataset.view = viewKind;
       main.classList.remove("is-padded-view");
       for (const child of Array.from(main.children)) {
-        if (child !== nextPane) child.remove();
+        if (child !== nextPane) {
+          if (typeof child._onUnmount === "function") {
+            try { child._onUnmount(); } catch {}
+          }
+          child.remove();
+        }
       }
       nextPane.classList.remove("is-staging");
       main.scrollTop = 0;
