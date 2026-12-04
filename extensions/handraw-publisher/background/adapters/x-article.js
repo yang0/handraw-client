@@ -219,14 +219,27 @@ export function markdownToXArticleHtml(markdown, inlineItems) {
       return matched;
     };
 
+    const emitMarkerFor = (matched) => {
+      if (!matched) return;
+      if (!usedMarkers.has(matched.marker)) {
+        usedMarkers.add(matched.marker);
+        blocks.push(`<p>${matched.marker}</p>`);
+        return;
+      }
+      // Same image referenced multiple times in markdown -> assign a distinct marker & clone
+      // so every HANDRAW_IMG_*_SLOT in the HTML has a unique 1-to-1 upload entry (#298).
+      if (Array.isArray(inlineItems)) {
+        const nextMarker = `HANDRAW_IMG_${inlineItems.length + 1}_SLOT`;
+        inlineItems.push({ ...matched, marker: nextMarker });
+        usedMarkers.add(nextMarker);
+        blocks.push(`<p>${nextMarker}</p>`);
+      }
+    };
+
     const imgMatch = line.match(/^!\[([^\]]*)\]\(([^)]+)\)$/);
     if (imgMatch) {
       flushList();
-      const matched = resolveInlineItem(imgMatch[2]);
-      if (matched) {
-        usedMarkers.add(matched.marker);
-        blocks.push(`<p>${matched.marker}</p>`);
-      }
+      emitMarkerFor(resolveInlineItem(imgMatch[2]));
       continue;
     }
     if (/!\[[^\]]*\]\([^)]+\)/.test(line)) {
@@ -237,11 +250,7 @@ export function markdownToXArticleHtml(markdown, inlineItems) {
         if (!p) continue;
         const m = p.match(/^!\[([^\]]*)\]\(([^)]+)\)$/);
         if (m) {
-          const matched = resolveInlineItem(m[2]);
-          if (matched) {
-            usedMarkers.add(matched.marker);
-            blocks.push(`<p>${matched.marker}</p>`);
-          }
+          emitMarkerFor(resolveInlineItem(m[2]));
         } else {
           blocks.push(`<p>${formatInlineMarkdown(p)}</p>`);
         }
@@ -546,10 +555,10 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
   // 5. Upload each inline image natively via Draft.js React Fiber onFilesAdded (with Insert-dialog fallback)
   // and place it at its exact marker without false-positive blob: wait loops (#298, #299).
   const placedMediaKeys = new Set();
-  const uploadAndPlaceInline = async (item, knownKeys, useDialogFallback = false) => {
+  const uploadAndPlaceInline = async (item, knownKeys, useDialogFallback = false, existingMediaKey = "") => {
     return await execMain(
       tab.id,
-      async (spec, knownList, preferDialog) => {
+      async (spec, knownList, preferDialog, preferredExistingKey) => {
         const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
         const findEditor = () => {
           const sels =
@@ -666,7 +675,7 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
           }
           return false;
         };
-        const selectMarkerInDom = (editor, marker) => {
+        const selectMarkerInDom = (editor, marker, selectFull = false) => {
           const root =
             document.querySelector('.DraftEditor-editorContainer [data-contents="true"]') ||
             editor;
@@ -685,7 +694,8 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
               editor.focus?.();
               const range = document.createRange();
               range.setStart(node, idx);
-              range.collapse(true);
+              if (selectFull) range.setEnd(node, idx + marker.length);
+              else range.collapse(true);
               const sel = window.getSelection();
               sel.removeAllRanges();
               sel.addRange(range);
@@ -694,6 +704,34 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
             }
           }
           return false;
+        };
+        const isMediaEntityUploading = (draftNode, mediaKey) => {
+          try {
+            const cs = draftNode?.props?.editorState?.getCurrentContent?.();
+            const blk = cs?.getBlockMap?.()?.get?.(mediaKey);
+            if (!blk) return false;
+            let uploading = false;
+            blk.findEntityRanges(
+              (c) => Boolean(c.getEntity()),
+              (start) => {
+                if (uploading) return;
+                const ek = blk.getCharacterList().get(start)?.getEntity?.();
+                if (!ek) return;
+                const data = cs.getEntity(ek)?.getData?.() || {};
+                if (
+                  data.isUploading === true ||
+                  data.uploading === true ||
+                  data.status === "uploading" ||
+                  (typeof data.progress === "number" && data.progress >= 0 && data.progress < 100)
+                ) {
+                  uploading = true;
+                }
+              }
+            );
+            return uploading;
+          } catch {
+            return false;
+          }
         };
         const findOnFilesAdded = (editor) => {
           const fk = Object.keys(editor).find((k) => k.startsWith("__reactFiber$") || k.startsWith("__reactInternalInstance$"));
@@ -784,10 +822,16 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
           return { ok: true, alreadyReplaced: true };
         }
 
-        // Reuse an orphan late-arriving MEDIA block if a previous attempt timed out right before X finished.
+        // Reuse preferredExistingKey (recovery pass when X reverted marker removal) or an orphan
+        // late-arriving MEDIA block if a previous attempt timed out right before X finished.
         const knownSet = new Set(knownList || []);
         const currentMediaKeys = getMediaKeys(draftNode);
-        let newMediaKey = currentMediaKeys.find((k) => !knownSet.has(k)) || "";
+        let newMediaKey = "";
+        if (preferredExistingKey && currentMediaKeys.includes(preferredExistingKey)) {
+          newMediaKey = preferredExistingKey;
+        } else {
+          newMediaKey = currentMediaKeys.find((k) => !knownSet.has(k)) || "";
+        }
 
         if (!newMediaKey) {
           // Place both DOM selection and Draft.js selection onto the non-atomic marker block.
@@ -854,16 +898,19 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
           }
         }
 
-        // Wait ONLY until THIS specific media block renders and has no editor progressbar (typically <500ms!).
+        // Wait ONLY until THIS specific media block renders, has no editor progressbar,
+        // and its Draft.js entity is not marked uploading (typically <600ms!).
         const readyDeadline = Date.now() + 12000;
         const softNoImgDeadline = Date.now() + 3500;
         while (Date.now() < readyDeadline) {
           clickVisibleApply();
-          if (isMediaBlockReadyInDom(newMediaKey)) break;
-          if (!hasEditorProgressbar() && Date.now() > softNoImgDeadline) break;
+          const liveDraft = findDraftNode(findEditor()) || draftNode;
+          const entityBusy = isMediaEntityUploading(liveDraft, newMediaKey);
+          if (!entityBusy && isMediaBlockReadyInDom(newMediaKey)) break;
+          if (!entityBusy && !hasEditorProgressbar() && Date.now() > softNoImgDeadline) break;
           await sleepMs(200);
         }
-        await sleepMs(250);
+        await sleepMs(550);
 
         // Re-read fresh Draft.js state, move newMediaKey onto markerKey's exact slot & clean the marker.
         draftNode = findDraftNode(findEditor()) || draftNode;
@@ -913,13 +960,27 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
         nextEs = EditorState.forceSelection(nextEs, sel);
         draftNode.props.onChange(nextEs);
 
-        const verifyDeadline = Date.now() + 1500;
+        const verifyDeadline = Date.now() + 1200;
         let stillPresent = true;
         while (Date.now() < verifyDeadline) {
           await sleepMs(150);
           const freshDraft = findDraftNode(findEditor()) || draftNode;
           stillPresent = Boolean(findMarkerBlockKey(freshDraft, spec.marker));
           if (!stillPresent) break;
+        }
+        // DOM delete fallback if Draft.js ignored blockMap removal (e.g. first-block edge case).
+        if (stillPresent) {
+          const liveEd = findEditor();
+          if (liveEd && selectMarkerInDom(liveEd, spec.marker, true)) {
+            try {
+              if (!document.execCommand("delete", false)) {
+                document.execCommand("insertText", false, "");
+              }
+            } catch {}
+            await sleepMs(350);
+            const freshDraft = findDraftNode(findEditor()) || draftNode;
+            stillPresent = Boolean(findMarkerBlockKey(freshDraft, spec.marker));
+          }
         }
         return {
           ok: !stillPresent,
@@ -928,7 +989,7 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
           error: stillPresent ? `占位符 ${spec.marker} 未被替换` : "",
         };
       },
-      [item, Array.from(knownKeys), useDialogFallback]
+      [item, Array.from(knownKeys), useDialogFallback, existingMediaKey]
     );
   };
 
@@ -943,7 +1004,10 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
       const useDialogFallback = attempt === 3;
       const imgRes = await uploadAndPlaceInline(item, placedMediaKeys, useDialogFallback);
       if (imgRes?.ok) {
-        if (imgRes.mediaKey) placedMediaKeys.add(imgRes.mediaKey);
+        if (imgRes.mediaKey) {
+          placedMediaKeys.add(imgRes.mediaKey);
+          item.placedMediaKey = imgRes.mediaKey;
+        }
         succeeded = true;
         break;
       }
@@ -965,13 +1029,39 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
     }
   }
 
-  // Final verification: ensure no HANDRAW_IMG_*_SLOT placeholder text was left behind.
-  const leftover = await execMain(tab.id, () => {
-    const txt = document.querySelector('.DraftEditor-editorContainer, [data-testid="composer"]')?.innerText || "";
-    const m = txt.match(/HANDRAW_IMG_\d+_SLOT/g);
-    return m ? Array.from(new Set(m)) : [];
-  });
-  if (Array.isArray(leftover) && leftover.length > 0) {
+  // Final verification + automatic recovery pass if X's async upload/autosave callback
+  // reverted an earlier marker deletion (e.g. HANDRAW_IMG_1_SLOT) (#298).
+  const scanLeftoverMarkers = async () => {
+    const res = await execMain(tab.id, () => {
+      const txt = document.querySelector('.DraftEditor-editorContainer, [data-testid="composer"]')?.innerText || "";
+      const m = txt.match(/HANDRAW_IMG_\d+_SLOT/g);
+      return m ? Array.from(new Set(m)) : [];
+    });
+    return Array.isArray(res) ? res : [];
+  };
+
+  await sleep(1000);
+  let leftover = await scanLeftoverMarkers();
+  for (let round = 1; round <= 2 && leftover.length > 0; round++) {
+    reportProgress("running", `正在复核补位残留配图（${leftover.length} 张）…`, 93);
+    for (const marker of leftover) {
+      const matched = inlineItems.find((it) => it.marker === marker);
+      if (!matched) continue;
+      const recRes = await uploadAndPlaceInline(
+        matched,
+        placedMediaKeys,
+        round === 2,
+        matched.placedMediaKey || ""
+      );
+      if (recRes?.ok && recRes.mediaKey) {
+        placedMediaKeys.add(recRes.mediaKey);
+        matched.placedMediaKey = recRes.mediaKey;
+      }
+    }
+    await sleep(800);
+    leftover = await scanLeftoverMarkers();
+  }
+  if (leftover.length > 0) {
     throw new Error(`以下配图占位符未能成功替换为图片：${leftover.join(", ")}`);
   }
 
