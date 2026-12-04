@@ -191,10 +191,61 @@ export function ratioControl(label, value, onChange, { compact = false } = {}) {
 }
 
 export function resourceId(item) { return item?.number || item?.id || ""; }
-export function defaultFreeStyleCode(styles, fallback = "FA-002") {
+function listFreeStyleCodes(styles) {
   const list = Array.isArray(styles) ? styles : [];
-  const free = list.find((s) => s && !s.promptHidden && !s.siteModelOnly && s.source !== "community" && s.source !== "exclusive" && (s.number || s.id));
-  return free ? (free.number || free.id) : fallback;
+  const seen = new Set();
+  const codes = [];
+  for (const s of list) {
+    if (!s || s.promptHidden || s.siteModelOnly || s.source === "community" || s.source === "exclusive") continue;
+    const code = String(s.number || s.id || "").trim();
+    if (!code) continue;
+    const key = code.toUpperCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    codes.push(code);
+  }
+  return codes;
+}
+function normalizeExcludedStyleCodes(exclude) {
+  return new Set(
+    (Array.isArray(exclude) ? exclude : [exclude])
+      .map((v) => String(typeof v === "object" && v ? (v.style1 || v.number || v.id || "") : (v || "")).trim().toUpperCase())
+      .filter(Boolean)
+  );
+}
+export function defaultFreeStyleCode(styles, fallback = "FA-002") {
+  const codes = listFreeStyleCodes(styles);
+  return codes.length ? codes[0] : fallback;
+}
+export function randomFreeStyleCode(styles, exclude = [], fallback = "FA-002") {
+  const codes = listFreeStyleCodes(styles);
+  if (!codes.length) return fallback;
+  const blocked = normalizeExcludedStyleCodes(exclude);
+  const pool = codes.filter((c) => !blocked.has(c.toUpperCase()));
+  const pickFrom = pool.length ? pool : codes;
+  return pickFrom[Math.floor(Math.random() * pickFrom.length)];
+}
+export function randomFreeStyleCodes(styles, count = 1, exclude = [], fallback = "FA-002") {
+  const n = Math.max(1, Math.floor(Number(count) || 1));
+  const codes = listFreeStyleCodes(styles);
+  if (!codes.length) return Array.from({ length: n }, () => fallback);
+  const blocked = normalizeExcludedStyleCodes(exclude);
+  const shuffle = (arr) => {
+    const out = [...arr];
+    for (let i = out.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [out[i], out[j]] = [out[j], out[i]];
+    }
+    return out;
+  };
+  const preferred = shuffle(codes.filter((c) => !blocked.has(c.toUpperCase())));
+  const remaining = shuffle(codes.filter((c) => blocked.has(c.toUpperCase())));
+  const ordered = [...preferred, ...remaining];
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    out.push(ordered[i % ordered.length]);
+  }
+  return out;
 }
 export function resourceName(item) { return item?.nameZh || item?.name_zh || item?.name || item?.generation_name || item?.name_en || resourceId(item); }
 export function resourceThumbUrl(item) {

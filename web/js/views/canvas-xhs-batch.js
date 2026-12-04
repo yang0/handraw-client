@@ -4,7 +4,7 @@ import { openPublishModal } from "./publish-modal.js";
 import { preflightGeneratePermissions } from "../economy.js";
 import { openSharedSkillPickerModal } from "../skills-ui.js";
 import { buildGroupedModelSelect } from "./create.js";
-import { RATIOS, defaultFreeStyleCode, openResourceDialog, resourceId, resourceName } from "./studio-controls.js";
+import { RATIOS, openResourceDialog, randomFreeStyleCode, randomFreeStyleCodes, resourceId, resourceName } from "./studio-controls.js";
 
 export const XHS_BATCH_NODE_ENTRIES = [
   {
@@ -169,17 +169,25 @@ export function normalizeXhsBatchNode(n, catalog) {
     };
   }
   if (n.type === "batch_runner") {
-    const defStyle = defaultFreeStyleCode(catalog?.styles) || "FA-002";
+    const existingStyle1 = String(n.style1 || "").trim();
+    const hasPool = Array.isArray(n.stylePool);
+    const initialPool = (!existingStyle1 && !hasPool)
+      ? Array.from(new Set(randomFreeStyleCodes(catalog?.styles, 2)))
+      : [];
+    const style1 = existingStyle1 || initialPool[0] || randomFreeStyleCode(catalog?.styles);
+    const stylePool = hasPool
+      ? n.stylePool.filter(Boolean)
+      : (initialPool.length ? initialPool : Array.from(new Set([style1, ...randomFreeStyleCodes(catalog?.styles, 1, [style1])])));
     return {
       ...n,
       title: n.title || "3. 轮询出图 + 文案工厂",
       batchId: String(n.batchId || ""),
       gateMode: ["canary", "plan_first", "plan_each", "auto"].includes(n.gateMode) ? n.gateMode : "canary",
       styleStrategy: ["single", "pool_round_robin", "pool_ai", "ai_auto"].includes(n.styleStrategy) ? n.styleStrategy : "single",
-      style1: String(n.style1 || defStyle),
+      style1,
       layout: String(n.layout ?? "SC-008"),
       ratio: String(n.ratio || "3:4"),
-      stylePool: Array.isArray(n.stylePool) ? n.stylePool.filter(Boolean) : [defStyle],
+      stylePool,
       onError: n.onError === "skip" ? "skip" : "pause",
       ipRefMode: ["auto", "cover_summary", "all", "none"].includes(n.ipRefMode) ? n.ipRefMode : "",
       modelRef: String(n.modelRef || ""),
@@ -380,7 +388,7 @@ export function createXhsBatchController({
 
     const cleanRefs = normalizeRefList ? normalizeRefList([...personaRefs, ...refs]) : [];
     const ipRefMode = runnerNode.ipRefMode || personaNode?.ipRefMode || "auto";
-    const fallbackStyle = defaultFreeStyleCode(catalog?.styles) || "FA-002";
+    const fallbackStyle = runnerNode._fallbackStyle || (runnerNode._fallbackStyle = randomFreeStyleCode(catalog?.styles));
     // Runner's own style1/layout/ratio is the single source of truth; upstream parameters act only as optional extras.
     return {
       modelRef: runnerNode.modelRef || state.modelRef || "",

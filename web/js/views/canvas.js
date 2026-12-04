@@ -20,10 +20,11 @@ import {
   DEFAULT_MOODS,
   RATIOS,
   WHITESPACE_OPTIONS,
-  defaultFreeStyleCode,
   field,
   isLogoLayout,
   openResourceDialog,
+  randomFreeStyleCode,
+  randomFreeStyleCodes,
   resourceId,
   resourceName,
   studioMount,
@@ -280,8 +281,8 @@ function normalizeRecommendedStyles(raw, catalog) {
   return out;
 }
 
-function initialCandidate(field, catalog) {
-  if (field === "style1") return defaultFreeStyleCode(catalog?.styles);
+function initialCandidate(field, catalog, existingValues = []) {
+  if (field === "style1") return randomFreeStyleCode(catalog?.styles, existingValues);
   if (field === "ratio") return "3:4";
   if (field === "mode") return "graphic-text";
   if (field === "whitespace") return "";
@@ -290,8 +291,26 @@ function initialCandidate(field, catalog) {
   return "";
 }
 
+function randomizeTemplateStyles(graph, catalog) {
+  if (!graph || !Array.isArray(graph.nodes)) return graph;
+  for (const n of graph.nodes) {
+    if (!n) continue;
+    if (n.type === "parameters" && Array.isArray(n.fields?.style1) && n.fields.style1.length) {
+      n.fields.style1 = randomFreeStyleCodes(catalog?.styles, n.fields.style1.length);
+    } else if (n.type === "parameter" && n.parameter === "style1" && Array.isArray(n.values) && n.values.length) {
+      n.values = randomFreeStyleCodes(catalog?.styles, n.values.length);
+    } else if (n.type === "batch_runner") {
+      const targetLen = Math.max(2, Array.isArray(n.stylePool) ? n.stylePool.length : 2);
+      const pool = Array.from(new Set(randomFreeStyleCodes(catalog?.styles, targetLen)));
+      n.style1 = pool[0] || randomFreeStyleCode(catalog?.styles);
+      n.stylePool = pool.length ? pool : [n.style1];
+    }
+  }
+  return graph;
+}
+
 function blankGraph(catalog) {
-  const s1 = defaultFreeStyleCode(catalog?.styles);
+  const s1 = randomFreeStyleCode(catalog?.styles);
   return {
     format: 2,
     nodes: [
@@ -404,7 +423,7 @@ function normalizeGraphData(raw, catalog, recipes) {
     if (n.type === "themes") {
       migratedNodes.push({ id: n.id, type: "parameter", parameter: "prompt", values: n.data?.items?.length ? n.data.items : [""], x: n.x ?? 40, y: n.y ?? 40 });
     } else if (n.type === "styles") {
-      migratedNodes.push({ id: n.id, type: "parameter", parameter: "style1", values: n.data?.items?.length ? n.data.items : ["FA-002"], x: n.x ?? 40, y: n.y ?? 260 });
+      migratedNodes.push({ id: n.id, type: "parameter", parameter: "style1", values: n.data?.items?.length ? n.data.items : [randomFreeStyleCode(catalog?.styles)], x: n.x ?? 40, y: n.y ?? 260 });
     } else if (n.type === "recipe") {
       const rec = n.data?.recipeId ? recipes.find((r) => r.id === n.data.recipeId) : null;
       migratedNodes.push({
@@ -415,7 +434,7 @@ function normalizeGraphData(raw, catalog, recipes) {
         y: n.y ?? 360,
         fieldOrder: ["style1", "layout", "ratio"],
         fields: {
-          style1: [rec?.styleIds?.[0] || n.data?.style || "FA-002"],
+          style1: [rec?.styleIds?.[0] || n.data?.style || randomFreeStyleCode(catalog?.styles)],
           layout: [rec?.layoutId || n.data?.layout || ""],
           ratio: [rec?.ratio || n.data?.ratio || "3:4"],
         },
@@ -706,7 +725,7 @@ export async function renderCanvas(host, ctx, params = {}) {
           });
         }
       } else if (src.type === "parameter") {
-        const vals = Array.isArray(src.values) ? src.values : [initialCandidate(src.parameter, catalog)];
+        const vals = Array.isArray(src.values) ? src.values : (src.values = [initialCandidate(src.parameter, catalog)]);
         list.push({
           field: src.parameter,
           name: PARAM_LABELS[src.parameter] || src.parameter,
@@ -795,7 +814,8 @@ export async function renderCanvas(host, ctx, params = {}) {
   }
 
   function rowToGenerateItem(row) {
-    const s1 = typeof row.style1 === "object" && row.style1 ? (row.style1.style1 || "") : (row.style1 || defaultFreeStyleCode(catalog?.styles));
+    const fallbackStyle = state.fallbackStyle || (state.fallbackStyle = randomFreeStyleCode(catalog?.styles));
+    const s1 = typeof row.style1 === "object" && row.style1 ? (row.style1.style1 || "") : (row.style1 || fallbackStyle);
     const s2 = typeof row.style1 === "object" && row.style1 ? (row.style1.style2 || "") : "";
     const color = Array.isArray(row.colors) ? (row.colors[0] || "") : (row.colors || "");
     const tone = Array.isArray(row.tones) ? (row.tones[0] || "") : (row.tones || "");
@@ -1107,7 +1127,8 @@ export async function renderCanvas(host, ctx, params = {}) {
     state.name = tpl.name;
     state.nameManual = false;
     state.autoTitlePromptSig = "";
-    state.graph = normalizeGraphData(data, catalog, recipes);
+    state.fallbackStyle = "";
+    state.graph = randomizeTemplateStyles(normalizeGraphData(data, catalog, recipes), catalog);
     state.view = "free";
     if (state.activePanel === "assistant") state.activePanel = "";
     recordEdit(true);
@@ -2145,7 +2166,7 @@ export async function renderCanvas(host, ctx, params = {}) {
           class: "btn btn-sm",
           style: { padding: "1px 6px", fontSize: "10.5px" },
           onClick: () => {
-            if (values.length === 1) values[0] = initialCandidate(fieldName, catalog);
+            if (values.length === 1) values[0] = initialCandidate(fieldName, catalog, [val]);
             else values.splice(idx, 1);
             recordEdit(true);
           },
@@ -2376,7 +2397,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       type: "button",
       class: "pc-add-candidate",
       onClick: () => {
-        values.push(initialCandidate(fieldName, catalog));
+        values.push(initialCandidate(fieldName, catalog, values));
         recordEdit(true);
       },
     }, fieldName === "refs" ? "＋ 添加下一组参考图方案" : `＋ 添加${PARAM_LABELS[fieldName] || fieldName}候选`));
@@ -3965,6 +3986,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     state.name = "未命名画布";
     state.nameManual = false;
     state.autoTitlePromptSig = "";
+    state.fallbackStyle = "";
     state.graph = blankGraph(catalog);
     state.view = "free";
     state.panX = 0;
@@ -4459,7 +4481,11 @@ export async function renderCanvas(host, ctx, params = {}) {
 
   function openTemplatesModal() {
     const body = el("div", { class: "col", style: { gap: "8px", maxHeight: "56vh", overflowY: "auto" } });
-    [...builtins, ...userTpls].forEach((tpl) => {
+    const entries = [
+      ...builtins.map((tpl) => ({ tpl, isBuiltin: true })),
+      ...userTpls.map((tpl) => ({ tpl, isBuiltin: false })),
+    ];
+    entries.forEach(({ tpl, isBuiltin }) => {
       const data = typeof tpl.data === "string" ? JSON.parse(tpl.data) : (tpl.data || tpl);
       const hasRef = (data.nodes || []).some((n) => n.type === "reference");
       const hasCopy = (data.nodes || []).some((n) => n.type === "copy");
@@ -4482,7 +4508,10 @@ export async function renderCanvas(host, ctx, params = {}) {
             state.name = tpl.name;
             state.nameManual = false;
             state.autoTitlePromptSig = "";
-            state.graph = ensurePostNode(normalizeGraphData(data, catalog, recipes));
+            state.fallbackStyle = "";
+            let graph = normalizeGraphData(data, catalog, recipes);
+            if (isBuiltin) graph = randomizeTemplateStyles(graph, catalog);
+            state.graph = ensurePostNode(graph);
             if (state.activePanel === "assistant") state.activePanel = "";
             closeModal();
             recordEdit(true);
