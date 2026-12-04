@@ -1,75 +1,17 @@
 // X (Twitter) Articles 长文草稿箱适配器
-// 基于 ct0 CSRF Cookie + upload.x.com 分片上传 + GraphQL 动态 QueryID，只存草稿箱绝不自动发布 (#279).
+// 打开真实 x.com/compose/articles 编辑器标签页，通过 MAIN world 原生上传封面、填充标题与正文、
+// 并调用编辑器 React Fiber onFilesAdded 插入正文配图并精确定位，彻底避免 MV3 Service Worker 403 (#279, #296).
+// 绝不点击发布按钮，仅保存至 X Articles 草稿箱。
 
-import { fetchWithTimeout, getCookieValue, withHeaderRules } from "../dnr.js";
-import { fetchJobMedia } from "../bridge.js";
-
-const X_HEADER_RULES = [
-  {
-    urlFilter: "*://upload.x.com/*",
-    headers: {
-      Origin: "https://x.com",
-      Referer: "https://x.com/",
-    },
-    resourceTypes: ["xmlhttprequest", "other"],
-  },
-  {
-    urlFilter: "*://upload.twitter.com/*",
-    headers: {
-      Origin: "https://x.com",
-      Referer: "https://x.com/",
-    },
-    resourceTypes: ["xmlhttprequest", "other"],
-  },
-  {
-    urlFilter: "*://x.com/i/api/*",
-    headers: {
-      Origin: "https://x.com",
-      Referer: "https://x.com/compose/articles",
-    },
-    resourceTypes: ["xmlhttprequest", "other"],
-  },
-  {
-    urlFilter: "*://api.x.com/*",
-    headers: {
-      Origin: "https://x.com",
-      Referer: "https://x.com/",
-    },
-    resourceTypes: ["xmlhttprequest", "other"],
-  },
-];
-
-const X_MAX_IMAGE_BYTES = 4.8 * 1024 * 1024; // X upload.x.com tweet_image cap is 5 MB
-const X_CHUNK_BYTES = 1024 * 1024; // 1 MB per APPEND segment
+import { fetchWithTimeout, getCookieValue } from "../dnr.js";
+import { fetchJobMedia, blobToDataUrl } from "../bridge.js";
 
 const BEARER_TOKEN =
   "AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs=1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA";
+const X_ARTICLES_URL = "https://x.com/compose/articles";
+const X_MAX_IMAGE_BYTES = 4.8 * 1024 * 1024; // X 媒体上限 5 MB
 
-const OPERATIONS = {
-  createDraft: "ArticleEntityDraftCreate",
-  updateTitle: "ArticleEntityUpdateTitle",
-  updateContent: "ArticleEntityUpdateContent",
-  updateCoverMedia: "ArticleEntityUpdateCoverMedia",
-};
-
-const FALLBACK_QUERY_IDS = {
-  ArticleEntityDraftCreate: "t5-e2kJcCqqJ_MsZ0c07Rg",
-  ArticleEntityUpdateTitle: "5wp_YbfxSfYJTiLWb4tYnA",
-  ArticleEntityUpdateContent: "IzVdegTuct9uoXRK5L93Qg",
-  ArticleEntityUpdateCoverMedia: "AbzX20PDk6TTzqmN67hiPQ",
-};
-
-const GRAPHQL_FEATURES = {
-  profile_label_improvements_pcf_label_in_post_enabled: true,
-  responsive_web_profile_redirect_enabled: false,
-  rweb_tipjar_consumption_enabled: true,
-  verified_phone_label_enabled: false,
-  responsive_web_graphql_skip_user_profile_image_extensions_enabled: false,
-  responsive_web_graphql_timeline_navigation_enabled: true,
-};
-
-const CACHE_KEY = "x_article_query_ids_v1";
-const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export async function checkXAuth() {
   try {
@@ -106,7 +48,7 @@ export async function checkXAuth() {
       platform: "x",
       isAuthenticated: true,
       username,
-      loginUrl: "https://x.com/compose/articles",
+      loginUrl: X_ARTICLES_URL,
     };
   } catch (err) {
     return {
@@ -118,136 +60,18 @@ export async function checkXAuth() {
   }
 }
 
-async function getXHeaders() {
-  const ct0 = (await getCookieValue("https://x.com", "ct0")) || (await getCookieValue("https://twitter.com", "ct0"));
-  if (!ct0) throw new Error("未登录 X，请先在浏览器打开 x.com 登录后重试");
-  return {
-    authorization: `Bearer ${BEARER_TOKEN}`,
-    "x-csrf-token": ct0,
-    "x-twitter-auth-type": "OAuth2Session",
-    "x-twitter-active-user": "yes",
-    "x-twitter-client-language": "zh-cn",
-  };
-}
-
-async function discoverQueryIds() {
-  const pages = ["https://x.com/compose/articles", "https://x.com/explore"];
-  const bundleUrls = new Set();
-  const reBundle = /https:\/\/abs\.twimg\.com\/responsive-web\/client-web(?:-legacy)?\/[A-Za-z0-9.-]+\.js/g;
-  for (const url of pages) {
-    try {
-      const resp = await fetchWithTimeout(url, { method: "GET", credentials: "include" }, 15000);
-      const html = await resp.text();
-      for (const m of html.matchAll(reBundle)) {
-        bundleUrls.add(m[0]);
-      }
-      if (bundleUrls.size > 0) break;
-    } catch {}
-  }
-
-  const targetOps = new Set(Object.values(OPERATIONS));
-  const found = {};
-  const patterns = [
-    /queryId\s*:\s*["']([A-Za-z0-9_-]+)["']\s*,\s*operationName\s*:\s*["']([^"']+)["']/g,
-    /operationName\s*:\s*["']([^"']+)["']\s*,\s*queryId\s*:\s*["']([A-Za-z0-9_-]+)["']/g,
-  ];
-
-  const urls = Array.from(bundleUrls).slice(0, 20);
-  for (const bu of urls) {
-    if (Object.keys(found).length >= targetOps.size) break;
-    try {
-      const js = await (await fetchWithTimeout(bu, { method: "GET", credentials: "omit" }, 15000)).text();
-      for (const m of js.matchAll(patterns[0])) {
-        if (targetOps.has(m[2])) found[m[2]] = m[1];
-      }
-      for (const m of js.matchAll(patterns[1])) {
-        if (targetOps.has(m[1])) found[m[1]] = m[2];
-      }
-    } catch {}
-  }
-
-  if (Object.keys(found).length > 0) {
-    await chrome.storage.local.set({
-      [CACHE_KEY]: { ids: found, fetchedAt: Date.now() },
-    });
-  }
-  return found;
-}
-
-async function getQueryId(opKey, forceRefresh = false) {
-  const opName = OPERATIONS[opKey];
-  if (!forceRefresh) {
-    const stored = (await chrome.storage.local.get(CACHE_KEY))[CACHE_KEY];
-    if (stored && Date.now() - stored.fetchedAt < CACHE_TTL_MS && stored.ids?.[opName]) {
-      return stored.ids[opName];
-    }
-  }
-  const discovered = await discoverQueryIds();
-  return discovered[opName] || FALLBACK_QUERY_IDS[opName];
-}
-
-async function xGraphQL(opKey, variables) {
-  const run = async (forceRefresh) => {
-    const queryId = await getQueryId(opKey, forceRefresh);
-    const opName = OPERATIONS[opKey];
-    const headers = await getXHeaders();
-    const resp = await fetchWithTimeout(
-      `https://x.com/i/api/graphql/${queryId}/${opName}`,
-      {
-        method: "POST",
-        credentials: "include",
-        headers: { ...headers, "content-type": "application/json" },
-        body: JSON.stringify({ variables, features: GRAPHQL_FEATURES, queryId }),
-      },
-      30000
-    );
-    const text = await resp.text();
-    let data = {};
-    try { data = JSON.parse(text); } catch {}
-    return { status: resp.status, data, text };
-  };
-
-  let res = await run(false);
-  if (res.status === 404) {
-    res = await run(true);
-  }
-  if (res.status >= 400 || res.data?.errors?.length) {
-    const msg = res.data?.errors?.[0]?.message || `X GraphQL ${opKey} 失败（HTTP ${res.status}）`;
-    throw new Error(msg);
-  }
-  return res.data;
-}
-
-async function readShortErrText(resp) {
-  try {
-    const t = (await resp.text()).trim();
-    if (!t) return "";
-    try {
-      const j = JSON.parse(t);
-      const msg = j?.error || j?.errors?.[0]?.message || j?.title || j?.detail || "";
-      if (msg) return String(msg).slice(0, 140);
-    } catch {}
-    return t.replace(/\s+/g, " ").slice(0, 140);
-  } catch {
-    return "";
-  }
-}
-
 // Convert WebP / unsupported formats or >4.8 MB PNGs to JPEG inside the MV3 Service Worker
-// so upload.x.com (5 MB limit, JPEG/PNG/GIF) accepts high-res Handraw exports reliably (#296).
+// so X's editor accepts high-res Handraw exports cleanly (#296).
 async function normalizeImageForX(blob, filename) {
-  let curBlob = blob;
-  let mime = String(curBlob?.type || "").toLowerCase();
+  const mime = String(blob?.type || "").toLowerCase();
   const safeMimes = new Set(["image/jpeg", "image/png", "image/gif"]);
-  const needsConvert = !safeMimes.has(mime) || curBlob.size > X_MAX_IMAGE_BYTES;
-  if (!needsConvert) {
-    return { blob: curBlob, mime, filename: filename || "image.png" };
+  if (safeMimes.has(mime) && blob.size <= X_MAX_IMAGE_BYTES) {
+    return { blob, mime, filename: filename || "image.png" };
   }
   if (typeof createImageBitmap !== "function" || typeof OffscreenCanvas === "undefined") {
-    return { blob: curBlob, mime: safeMimes.has(mime) ? mime : "image/png", filename: filename || "image.png" };
+    return { blob, mime: safeMimes.has(mime) ? mime : "image/png", filename: filename || "image.png" };
   }
-
-  const bitmap = await createImageBitmap(curBlob);
+  const bitmap = await createImageBitmap(blob);
   try {
     const scales = [1, 0.85, 0.7, 0.55];
     const qualities = [0.9, 0.82, 0.72, 0.6];
@@ -285,297 +109,518 @@ async function normalizeImageForX(blob, filename) {
   } finally {
     try { bitmap.close(); } catch {}
   }
-  return { blob: curBlob, mime: safeMimes.has(mime) ? mime : "image/png", filename: filename || "image.png" };
+  return { blob, mime: safeMimes.has(mime) ? mime : "image/png", filename: filename || "image.png" };
 }
 
-async function uploadImageToX(rawBlob, rawFilename) {
-  const headers = await getXHeaders();
-  const { blob, mime, filename } = await normalizeImageForX(rawBlob, rawFilename);
-  const uploadBase = "https://upload.x.com/i/media/upload.json";
-
-  // 1. INIT (query params match X web client; DNR injects Origin/Referer: https://x.com)
-  const initQuery = new URLSearchParams({
-    command: "INIT",
-    total_bytes: String(blob.size),
-    media_type: mime || "image/jpeg",
-    media_category: "tweet_image",
-  });
-  const initResp = await fetchWithTimeout(
-    `${uploadBase}?${initQuery.toString()}`,
-    {
-      method: "POST",
-      credentials: "include",
-      headers,
-    },
-    30000
-  );
-  if (!initResp.ok) {
-    const detail = await readShortErrText(initResp);
-    throw new Error(`X 图片上传 INIT 失败（HTTP ${initResp.status}${detail ? `: ${detail}` : ""}）`);
-  }
-  const initJson = await initResp.json();
-  const mediaId = String(initJson.media_id_string || initJson.media_id || "");
-  if (!mediaId) throw new Error("X 未返回 media_id");
-
-  // 2. APPEND in <= 1 MB segments
-  const totalBytes = blob.size;
-  let segmentIndex = 0;
-  for (let offset = 0; offset < totalBytes; offset += X_CHUNK_BYTES) {
-    const chunk = blob.slice(offset, Math.min(offset + X_CHUNK_BYTES, totalBytes), mime);
-    const appendQuery = new URLSearchParams({
-      command: "APPEND",
-      media_id: mediaId,
-      segment_index: String(segmentIndex),
-    });
-    const appendForm = new FormData();
-    appendForm.append("media", chunk, filename || "image.jpg");
-    const appendResp = await fetchWithTimeout(
-      `${uploadBase}?${appendQuery.toString()}`,
-      { method: "POST", credentials: "include", headers, body: appendForm },
-      45000
-    );
-    if (!appendResp.ok) {
-      const detail = await readShortErrText(appendResp);
-      throw new Error(`X 图片上传 APPEND #${segmentIndex} 失败（HTTP ${appendResp.status}${detail ? `: ${detail}` : ""}）`);
-    }
-    segmentIndex++;
-  }
-
-  // 3. FINALIZE
-  const finQuery = new URLSearchParams({ command: "FINALIZE", media_id: mediaId });
-  const finResp = await fetchWithTimeout(
-    `${uploadBase}?${finQuery.toString()}`,
-    {
-      method: "POST",
-      credentials: "include",
-      headers,
-    },
-    30000
-  );
-  if (!finResp.ok) {
-    const detail = await readShortErrText(finResp);
-    throw new Error(`X 图片上传 FINALIZE 失败（HTTP ${finResp.status}${detail ? `: ${detail}` : ""}）`);
-  }
-  let finJson = {};
-  try { finJson = await finResp.json(); } catch {}
-
-  // 4. Optional async processing poll
-  let proc = finJson?.processing_info;
-  let polls = 0;
-  while (proc && (proc.state === "pending" || proc.state === "in_progress") && polls < 12) {
-    polls++;
-    const waitMs = Math.min(5000, Math.max(800, Number(proc.check_after_secs || 1) * 1000));
-    await new Promise((r) => setTimeout(r, waitMs));
-    const stQuery = new URLSearchParams({ command: "STATUS", media_id: mediaId });
-    const stResp = await fetchWithTimeout(`${uploadBase}?${stQuery.toString()}`, { method: "GET", credentials: "include", headers }, 15000);
-    if (!stResp.ok) break;
-    const stJson = await stResp.json().catch(() => ({}));
-    proc = stJson?.processing_info;
-    if (proc?.state === "failed") {
-      throw new Error(`X 图片处理失败：${proc?.error?.message || proc?.error?.name || "unknown"}`);
-    }
-  }
-  return mediaId;
+function escapeHtml(s) {
+  return String(s || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
 }
 
-function randomBlockKey() {
-  return Math.random().toString(36).slice(2, 7);
+function formatInlineMarkdown(raw) {
+  let out = escapeHtml(raw);
+  out = out.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  out = out.replace(/`([^`]+)`/g, "<code>$1</code>");
+  out = out.replace(/\*([^*]+)\*/g, "<em>$1</em>");
+  return out;
 }
 
-// Convert Markdown into X Articles Draft.js contentState blocks (supporting headings, paragraphs,
-// quotes, lists, inline bold/italic/code, horizontal dividers, and uploaded media atomic blocks).
-function markdownToDraftState(markdown, mediaIdByPlaceholder, mediaIdByFilename, unusedInlineMediaIds) {
+// Convert Markdown into clean HTML for X Articles Draft.js paste, replacing inline image syntax
+// with exact placeholder paragraphs so each uploaded image can be moved to its exact position.
+export function markdownToXArticleHtml(markdown, inlineItems) {
+  const byPlaceholder = new Map();
+  const byFilename = new Map();
+  for (const it of inlineItems || []) {
+    if (it.origPlaceholder) byPlaceholder.set(it.origPlaceholder, it);
+    if (it.origFilename) byFilename.set(it.origFilename, it);
+    if (it.filename) byFilename.set(it.filename, it);
+  }
+
   const lines = String(markdown || "").replace(/\r\n/g, "\n").split("\n");
   const blocks = [];
-  const entityMap = [];
-  let entityKeyCounter = 0;
+  const usedMarkers = new Set();
+  let listType = ""; // ul | ol
+  let listBuf = [];
 
-  const pushAtomicMedia = (mediaId) => {
-    const key = String(entityKeyCounter++);
-    entityMap.push({
-      key,
-      value: {
-        type: "MEDIA",
-        mutability: "IMMUTABLE",
-        data: {
-          mediaItems: [{ localMediaId: mediaId, mediaCategory: "DraftTweetImage", mediaId }],
-        },
-      },
-    });
-    blocks.push({
-      key: randomBlockKey(),
-      text: " ",
-      type: "atomic",
-      depth: 0,
-      inlineStyleRanges: [],
-      entityRanges: [{ key: Number(key), length: 1, offset: 0 }],
-      data: {},
-    });
+  const flushList = () => {
+    if (!listType || listBuf.length === 0) return;
+    blocks.push(`<${listType}>${listBuf.map((li) => `<li>${li}</li>`).join("")}</${listType}>`);
+    listType = "";
+    listBuf = [];
   };
 
-  const pushDivider = () => {
-    const key = String(entityKeyCounter++);
-    entityMap.push({
-      key,
-      value: { type: "DIVIDER", mutability: "IMMUTABLE", data: {} },
-    });
-    blocks.push({
-      key: randomBlockKey(),
-      text: " ",
-      type: "atomic",
-      depth: 0,
-      inlineStyleRanges: [],
-      entityRanges: [{ key: Number(key), length: 1, offset: 0 }],
-      data: {},
-    });
-  };
-
-  const pushStyledText = (type, rawText) => {
-    // Strip basic markdown emphasis while recording Bold/Italic/Code ranges cleanly.
-    const inlineStyleRanges = [];
-    let clean = "";
-    const tokenRe = /(\*\*([^*]+)\*\*|`([^`]+)`|\*([^*]+)\*)/g;
-    let last = 0;
-    for (const m of rawText.matchAll(tokenRe)) {
-      clean += rawText.slice(last, m.index);
-      const offset = clean.length;
-      if (m[2] !== undefined) {
-        clean += m[2];
-        inlineStyleRanges.push({ offset, length: m[2].length, style: "Bold" });
-      } else if (m[3] !== undefined) {
-        clean += m[3];
-        inlineStyleRanges.push({ offset, length: m[3].length, style: "Code" });
-      } else if (m[4] !== undefined) {
-        clean += m[4];
-        inlineStyleRanges.push({ offset, length: m[4].length, style: "Italic" });
-      }
-      last = m.index + m[0].length;
-    }
-    clean += rawText.slice(last);
-    blocks.push({
-      key: randomBlockKey(),
-      text: clean,
-      type,
-      depth: 0,
-      inlineStyleRanges,
-      entityRanges: [],
-      data: {},
-    });
-  };
-
-  const usedMediaIds = new Set();
   for (const rawLine of lines) {
     const line = rawLine.trim();
-    if (!line) continue;
-    if (line.startsWith("# ")) continue; // Article title lives in title field
+    if (!line) {
+      flushList();
+      continue;
+    }
+    if (line.startsWith("# ")) {
+      flushList();
+      continue; // Title goes into dedicated Article Title box
+    }
     if (line === "---" || line === "***") {
-      pushDivider();
+      flushList();
+      blocks.push("<p>———</p>");
       continue;
     }
     const imgMatch = line.match(/^!\[([^\]]*)\]\(([^)]+)\)$/);
     if (imgMatch) {
+      flushList();
       const target = imgMatch[2].trim();
-      let mediaId = mediaIdByPlaceholder.get(target) || "";
-      if (!mediaId) {
-        for (const [fname, mid] of mediaIdByFilename.entries()) {
-          if (target.includes(fname)) {
-            mediaId = mid;
+      let matched = byPlaceholder.get(target) || null;
+      if (!matched) {
+        for (const [fname, item] of byFilename.entries()) {
+          if (fname && target.includes(fname)) {
+            matched = item;
             break;
           }
         }
       }
-      if (mediaId) {
-        usedMediaIds.add(mediaId);
-        pushAtomicMedia(mediaId);
+      if (matched) {
+        usedMarkers.add(matched.marker);
+        blocks.push(`<p>${matched.marker}</p>`);
       }
       continue;
     }
     if (line.startsWith("## ")) {
-      pushStyledText("header-two", line.slice(3).trim());
+      flushList();
+      blocks.push(`<h2>${formatInlineMarkdown(line.slice(3).trim())}</h2>`);
     } else if (line.startsWith("### ")) {
-      pushStyledText("header-three", line.slice(4).trim());
+      flushList();
+      blocks.push(`<h3>${formatInlineMarkdown(line.slice(4).trim())}</h3>`);
     } else if (line.startsWith("> ")) {
-      pushStyledText("blockquote", line.slice(2).trim());
+      flushList();
+      blocks.push(`<blockquote>${formatInlineMarkdown(line.slice(2).trim())}</blockquote>`);
     } else if (/^[-*+]\s+/.test(line)) {
-      pushStyledText("unordered-list-item", line.replace(/^[-*+]\s+/, ""));
+      if (listType !== "ul") flushList();
+      listType = "ul";
+      listBuf.push(formatInlineMarkdown(line.replace(/^[-*+]\s+/, "")));
     } else if (/^\d+\.\s+/.test(line)) {
-      pushStyledText("ordered-list-item", line.replace(/^\d+\.\s+/, ""));
+      if (listType !== "ol") flushList();
+      listType = "ol";
+      listBuf.push(formatInlineMarkdown(line.replace(/^\d+\.\s+/, "")));
     } else {
-      pushStyledText("unstyled", line);
+      flushList();
+      blocks.push(`<p>${formatInlineMarkdown(line)}</p>`);
+    }
+  }
+  flushList();
+
+  // Append any inline images that were not explicitly referenced in markdown.
+  for (const it of inlineItems || []) {
+    if (!usedMarkers.has(it.marker)) {
+      blocks.push(`<p>${it.marker}</p>`);
     }
   }
 
-  for (const mid of unusedInlineMediaIds) {
-    if (mid && !usedMediaIds.has(mid)) {
-      pushAtomicMedia(mid);
-    }
-  }
+  return blocks.join("") || "<p> </p>";
+}
 
-  if (blocks.length === 0) {
-    pushStyledText("unstyled", " ");
+function waitForTabComplete(tabId, timeoutMs = 25000) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      chrome.tabs.onUpdated.removeListener(listener);
+      reject(new Error("打开 X Articles 页面超时"));
+    }, timeoutMs);
+    const listener = (id, info) => {
+      if (id === tabId && info.status === "complete") {
+        clearTimeout(timer);
+        chrome.tabs.onUpdated.removeListener(listener);
+        resolve();
+      }
+    };
+    chrome.tabs.onUpdated.addListener(listener);
+  });
+}
+
+async function execMain(tabId, func, args = []) {
+  const results = await chrome.scripting.executeScript({
+    target: { tabId },
+    world: "MAIN",
+    func,
+    args,
+  });
+  return results?.[0]?.result;
+}
+
+async function waitUntil(fn, timeoutMs = 25000, stepMs = 400) {
+  const deadline = Date.now() + timeoutMs;
+  let last = null;
+  while (Date.now() < deadline) {
+    last = await fn();
+    if (last) return last;
+    await sleep(stepMs);
   }
-  return { blocks, entityMap };
+  return last;
 }
 
 export async function publishXArticleDraft(jobId, article, overrides, reportProgress) {
-  return withHeaderRules(X_HEADER_RULES, async () => {
-    reportProgress("running", "正在检查 X 登录态…", 5);
-    const auth = await checkXAuth();
-    if (!auth.isAuthenticated) {
-      throw new Error("未登录 X，请先在浏览器打开 x.com 登录后重试");
+  reportProgress("running", "正在检查 X 登录态…", 5);
+  const auth = await checkXAuth();
+  if (!auth.isAuthenticated) {
+    throw new Error("未登录 X，请先在浏览器打开 x.com 登录后重试");
+  }
+
+  // 1. Fetch & normalize cover and inline images locally in the Service Worker.
+  const mediaList = Array.isArray(article.media) ? article.media : [];
+  let coverFile = null;
+  const inlineItems = [];
+
+  for (let i = 0; i < mediaList.length; i++) {
+    const m = mediaList[i];
+    const pct = 8 + Math.round(((i + 0.5) / Math.max(1, mediaList.length)) * 22);
+    reportProgress("running", `正在准备配图 ${i + 1}/${mediaList.length}…`, pct);
+    const { blob: rawBlob, filename: rawName } = await fetchJobMedia(jobId, m.idx, m.filename, m.mime);
+    const norm = await normalizeImageForX(rawBlob, rawName);
+    const dataUrl = await blobToDataUrl(norm.blob);
+    const isCover = m.idx === article.coverMediaIdx || (!coverFile && m.role === "cover");
+    if (isCover) {
+      coverFile = { dataUrl, filename: norm.filename, mime: norm.mime };
+    } else {
+      inlineItems.push({
+        marker: `HANDRAW_IMG_${inlineItems.length + 1}_SLOT`,
+        origPlaceholder: m.placeholder || "",
+        origFilename: m.filename || "",
+        filename: norm.filename,
+        mime: norm.mime,
+        dataUrl,
+      });
     }
+  }
 
-    const mediaList = Array.isArray(article.media) ? article.media : [];
-    let coverMediaId = "";
-    const mediaIdByPlaceholder = new Map();
-    const mediaIdByFilename = new Map();
-    const inlineMediaIds = [];
+  // 2. Open real X Articles page in an active tab so all uploads run natively in x.com origin.
+  reportProgress("running", "正在打开 X Articles 编辑器并新建草稿…", 35);
+  const tab = await chrome.tabs.create({ url: X_ARTICLES_URL, active: true });
+  await waitForTabComplete(tab.id, 30000);
+  await sleep(1500);
 
-    for (let i = 0; i < mediaList.length; i++) {
-      const m = mediaList[i];
-      reportProgress("running", `正在上传 X 长文配图 ${i + 1}/${mediaList.length}…`, 10 + Math.round(((i + 0.5) / Math.max(1, mediaList.length)) * 50));
-      const { blob, filename } = await fetchJobMedia(jobId, m.idx, m.filename, m.mime);
-      const mediaId = await uploadImageToX(blob, filename);
-      if (m.idx === article.coverMediaIdx || (!coverMediaId && m.role === "cover")) {
-        coverMediaId = mediaId;
-      } else {
-        inlineMediaIds.push(mediaId);
+  const curTab = await chrome.tabs.get(tab.id);
+  if (/\/i\/flow\/login|\/login/i.test(curTab.url || "")) {
+    throw new Error("X 登录已失效，请在新标签页登录后重试");
+  }
+
+  // Click the "Create / 撰写" button to open a brand new draft editor (/compose/articles/edit/<id>).
+  const clickedCreate = await waitUntil(async () => {
+    return await execMain(tab.id, () => {
+      if (/\/compose\/articles\/edit\/\d+/.test(location.href)) return true;
+      const sels = [
+        'button[aria-label="create"]',
+        'button[aria-label="Create"]',
+        'button[aria-label="撰写"]',
+        'button[aria-label="写文章"]',
+        '[data-testid="createArticle"]',
+        '[data-testid="empty_state_button_text"]',
+      ];
+      for (const s of sels) {
+        const el = document.querySelector(s);
+        if (el) {
+          el.click();
+          return true;
+        }
       }
-      if (m.placeholder) mediaIdByPlaceholder.set(m.placeholder, mediaId);
-      if (m.filename) mediaIdByFilename.set(m.filename, mediaId);
-    }
+      const fallback = [...document.querySelectorAll('button, a, [role="button"]')].find((node) => {
+        const txt = `${node.getAttribute("aria-label") || ""} ${node.innerText || ""}`.trim();
+        return /^(create|撰写|写文章|write)$/i.test(txt);
+      });
+      if (fallback) {
+        fallback.click();
+        return true;
+      }
+      return false;
+    });
+  }, 20000, 500);
 
-    reportProgress("running", "正在创建 X Articles 草稿…", 68);
-    const createRes = await xGraphQL("createDraft", {});
-    const draftId =
-      createRes?.data?.article_entity_draft_create?.article_entity?.rest_id ||
-      createRes?.data?.article_entity_draft_create?.rest_id ||
-      "";
-    if (!draftId) {
-      throw new Error("创建 X Articles 草稿失败（请确认当前 X 账号已开通 X Premium 长文权限）");
-    }
+  if (!clickedCreate) {
+    throw new Error("未找到 X Articles 新建草稿按钮（请确认当前 X 账号已开通 X Premium 长文权限）");
+  }
 
-    const title = String(overrides?.title || article.title || "Untitled Article").trim();
-    reportProgress("running", "正在写入标题、封面与正文到 X 草稿箱…", 82);
-    await xGraphQL("updateTitle", { articleEntityId: draftId, title });
+  // Wait for editor URL + title textarea to appear.
+  const editorReady = await waitUntil(async () => {
+    return await execMain(tab.id, () => {
+      const titleBox = document.querySelector(
+        'textarea[placeholder="添加标题"], textarea[placeholder="Add a title"], textarea[placeholder="タイトルを追加"], textarea[name="Article Title"]'
+      );
+      if (titleBox && /\/compose\/articles\/edit\/\d+/.test(location.href)) {
+        return location.href;
+      }
+      return "";
+    });
+  }, 30000, 500);
 
-    if (coverMediaId) {
-      await xGraphQL("updateCoverMedia", { articleEntityId: draftId, mediaId: coverMediaId }).catch(() => {});
-    }
+  if (!editorReady) {
+    throw new Error("等待 X Articles 编辑器加载超时，请查看打开的 X 标签页");
+  }
+  await sleep(800);
 
-    const contentState = markdownToDraftState(
-      article.markdown || article.plainText || "",
-      mediaIdByPlaceholder,
-      mediaIdByFilename,
-      inlineMediaIds
+  // 3. Upload cover image natively via X's own cover fileInput (no Service Worker 403!).
+  if (coverFile) {
+    reportProgress("running", "正在上传 X 长文封面图…", 48);
+    const coverRes = await execMain(
+      tab.id,
+      async (fileSpec) => {
+        const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+        const parts = String(fileSpec.dataUrl).split(",");
+        const bin = atob(parts[1] || "");
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        const file = new File([bytes], fileSpec.filename || "cover.jpg", { type: fileSpec.mime || "image/jpeg" });
+
+        const input = document.querySelector('input[data-testid="fileInput"], input[type="file"][accept*="image"]');
+        if (!input) return { ok: false, error: "未找到封面上传控件" };
+
+        const dt = new DataTransfer();
+        dt.items.add(file);
+        input.files = dt.files;
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+
+        // Wait for crop dialog "Apply / 应用" button and click it if shown.
+        const deadline = Date.now() + 20000;
+        let clickedApply = false;
+        while (Date.now() < deadline) {
+          const apply = document.querySelector('[data-testid="applyButton"]');
+          if (apply && !apply.disabled) {
+            apply.click();
+            clickedApply = true;
+            break;
+          }
+          await sleepMs(300);
+        }
+        if (clickedApply) {
+          const closeDeadline = Date.now() + 15000;
+          while (Date.now() < closeDeadline) {
+            if (!document.querySelector('[role="dialog"][aria-modal="true"]')) break;
+            await sleepMs(300);
+          }
+        }
+        await sleepMs(1000);
+        return { ok: true, clickedApply };
+      },
+      [coverFile]
     );
-    await xGraphQL("updateContent", { articleEntityId: draftId, contentState });
+    if (!coverRes?.ok) {
+      throw new Error(`X 长文封面上传失败：${coverRes?.error || "未知错误"}`);
+    }
+  }
 
-    const draftUrl = `https://x.com/compose/articles/edit/${draftId}`;
-    return {
-      draftUrl,
-      draftOnly: true,
-      message: "已保存到 X Articles 草稿箱",
-    };
-  });
+  // 4. Fill article title & paste formatted HTML body.
+  reportProgress("running", "正在写入标题与正文内容…", 60);
+  const title = String(overrides?.title || article.title || "Untitled Article").trim();
+  const bodyHtml = markdownToXArticleHtml(article.markdown || article.plainText || "", inlineItems);
+
+  const textRes = await execMain(
+    tab.id,
+    async (titleText, htmlPayload) => {
+      const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+      const titleBox = document.querySelector(
+        'textarea[placeholder="添加标题"], textarea[placeholder="Add a title"], textarea[placeholder="タイトルを追加"], textarea[name="Article Title"]'
+      );
+      if (!titleBox) return { ok: false, error: "未找到标题输入框" };
+
+      titleBox.focus();
+      const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")?.set;
+      if (nativeSetter) {
+        nativeSetter.call(titleBox, titleText);
+      } else {
+        titleBox.value = titleText;
+      }
+      titleBox.dispatchEvent(new Event("input", { bubbles: true }));
+      titleBox.dispatchEvent(new Event("change", { bubbles: true }));
+      await sleepMs(400);
+
+      const editor =
+        document.querySelector('[data-testid="composer"][contenteditable="true"]') ||
+        document.querySelector('.DraftEditor-editorContainer [contenteditable="true"]') ||
+        [...document.querySelectorAll('[contenteditable="true"]')].at(-1);
+      if (!editor) return { ok: false, error: "未找到正文编辑区" };
+
+      editor.click();
+      editor.focus();
+      await sleepMs(200);
+
+      const dt = new DataTransfer();
+      dt.setData("text/html", htmlPayload);
+      editor.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: dt }));
+      await sleepMs(900);
+
+      const txt = (editor.innerText || "").replace(/\s+/g, "");
+      if (txt.length < 10) {
+        editor.focus();
+        document.execCommand("insertHTML", false, htmlPayload);
+        await sleepMs(800);
+      }
+      return { ok: true, chars: (editor.innerText || "").length };
+    },
+    [title, bodyHtml]
+  );
+
+  if (!textRes?.ok) {
+    throw new Error(`写入 X 长文标题/正文失败：${textRes?.error || "未知错误"}`);
+  }
+
+  // 5. Upload each inline image natively via Draft.js React Fiber onFilesAdded and place it at its exact marker.
+  for (let i = 0; i < inlineItems.length; i++) {
+    const item = inlineItems[i];
+    const pct = 64 + Math.round(((i + 0.5) / Math.max(1, inlineItems.length)) * 30);
+    reportProgress("running", `正在插入正文配图 ${i + 1}/${inlineItems.length}…`, pct);
+
+    const imgRes = await execMain(
+      tab.id,
+      async (spec) => {
+        const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+        const findEditor = () => {
+          const sels =
+            "[data-contents='true'] [contenteditable='true'], [contenteditable='true'][role='textbox'], [contenteditable='true'].public-DraftEditor-content, [contenteditable='true']";
+          const all = [...document.querySelectorAll(sels)];
+          return (
+            all.find((n) => {
+              const r = n.getBoundingClientRect();
+              return r.width > 200 && r.height > 80;
+            }) || all.at(-1)
+          );
+        };
+        const findDraftNode = (editor) => {
+          const fk = Object.keys(editor).find((k) => k.startsWith("__reactFiber$") || k.startsWith("__reactInternalInstance$"));
+          if (!fk) return null;
+          let f = editor[fk];
+          for (let d = 0; d < 100 && f; d++) {
+            const sn = f.stateNode;
+            if (sn?.props?.editorState && typeof sn.props.onChange === "function") return sn;
+            f = f.return;
+          }
+          return null;
+        };
+        const getMediaKeys = (draftNode) => {
+          const keys = [];
+          const cs = draftNode.props.editorState.getCurrentContent();
+          cs.getBlockMap().forEach((block, key) => {
+            if (block.getType() !== "atomic") return;
+            let et = "";
+            block.findEntityRanges(
+              (c) => Boolean(c.getEntity()),
+              (start) => {
+                if (et) return;
+                const ek = block.getCharacterList().get(start)?.getEntity?.();
+                if (!ek) return;
+                try { et = cs.getEntity(ek).getType() || ""; } catch {}
+              }
+            );
+            if (et === "MEDIA" || et === "IMAGE") keys.push(key);
+          });
+          return keys;
+        };
+        const findOnFilesAdded = (editor) => {
+          const fk = Object.keys(editor).find((k) => k.startsWith("__reactFiber$") || k.startsWith("__reactInternalInstance$"));
+          if (!fk) return null;
+          const walkChild = (node, depth) => {
+            if (!node || depth > 8) return null;
+            const props = node.memoizedProps || node.stateNode?.props;
+            if (typeof props?.onFilesAdded === "function") return props.onFilesAdded;
+            return walkChild(node.child, depth + 1) || walkChild(node.sibling, depth);
+          };
+          let f = editor[fk];
+          for (let d = 0; d < 160 && f; d++) {
+            const props = f.memoizedProps || f.stateNode?.props;
+            if (typeof props?.onFilesAdded === "function") return props.onFilesAdded;
+            const hit = walkChild(f.child, 0);
+            if (hit) return hit;
+            f = f.return;
+          }
+          return null;
+        };
+
+        const editor = findEditor();
+        if (!editor) return { ok: false, error: "未找到正文编辑器" };
+        const draftNode = findDraftNode(editor);
+        const onFilesAdded = findOnFilesAdded(editor);
+        if (!draftNode || !onFilesAdded) {
+          return { ok: false, error: !onFilesAdded ? "未找到编辑器图片上传钩子" : "未找到 Draft.js 编辑器实例" };
+        }
+
+        const beforeSet = new Set(getMediaKeys(draftNode));
+        const parts = String(spec.dataUrl).split(",");
+        const bin = atob(parts[1] || "");
+        const bytes = new Uint8Array(bin.length);
+        for (let j = 0; j < bin.length; j++) bytes[j] = bin.charCodeAt(j);
+        const file = new File([bytes], spec.filename || "inline.jpg", { type: spec.mime || "image/jpeg" });
+
+        editor.focus?.();
+        onFilesAdded([file]);
+
+        // Wait up to 25s for X's frontend to upload the image and append its MEDIA atomic block.
+        let newMediaKey = "";
+        const deadline = Date.now() + 25000;
+        while (Date.now() < deadline) {
+          const apply = document.querySelector('[data-testid="applyButton"]');
+          if (apply && !apply.disabled) apply.click();
+          const curKeys = getMediaKeys(draftNode);
+          const added = curKeys.find((k) => !beforeSet.has(k));
+          if (added) {
+            newMediaKey = added;
+            break;
+          }
+          await sleepMs(400);
+        }
+        if (!newMediaKey) {
+          return { ok: false, error: `等待配图 ${spec.filename} 上传完成超时` };
+        }
+        await sleepMs(600);
+
+        // Move the newly uploaded MEDIA block directly onto the marker block's slot & drop the marker text.
+        const es = draftNode.props.editorState;
+        const EditorState = es.constructor;
+        const SelectionState = es.getSelection().constructor;
+        const cs = es.getCurrentContent();
+        const bm = cs.getBlockMap();
+        let markerKey = null;
+        bm.forEach((blk, key) => {
+          if ((blk.getText() || "").replace(/\u200b/g, "").trim() === spec.marker && blk.getType() !== "atomic") {
+            markerKey = key;
+          }
+        });
+        if (markerKey && bm.has(newMediaKey)) {
+          const ordered = [];
+          bm.forEach((_blk, key) => {
+            if (key === markerKey) {
+              ordered.push(newMediaKey);
+            } else if (key !== newMediaKey) {
+              ordered.push(key);
+            }
+          });
+          let nextBm = bm.constructor();
+          for (const k of ordered) nextBm = nextBm.set(k, bm.get(k));
+          const sel = SelectionState.createEmpty(ordered.at(-1));
+          const nextCs = cs.set("blockMap", nextBm).set("selectionBefore", sel).set("selectionAfter", sel);
+          let nextEs = EditorState.push(es, nextCs, "remove-range");
+          nextEs = EditorState.moveSelectionToEnd(nextEs);
+          draftNode.props.onChange(nextEs);
+          await sleepMs(500);
+        }
+        return { ok: true, mediaKey: newMediaKey, replacedMarker: Boolean(markerKey) };
+      },
+      [item]
+    );
+
+    if (!imgRes?.ok) {
+      throw new Error(`X 正文配图 ${i + 1} 上传失败：${imgRes?.error || "未知错误"}`);
+    }
+  }
+
+  // 6. Wait briefly for X Articles auto-save to flush the final draft state.
+  reportProgress("running", "正在等待 X 草稿自动保存…", 95);
+  await sleep(2200);
+  const finalTab = await chrome.tabs.get(tab.id).catch(() => ({ url: editorReady }));
+  const draftUrl = finalTab.url || editorReady || X_ARTICLES_URL;
+
+  const imgSummary = [coverFile ? "封面 1 张" : "", inlineItems.length ? `正文配图 ${inlineItems.length} 张` : ""]
+    .filter(Boolean)
+    .join("、");
+  return {
+    draftUrl,
+    draftOnly: true,
+    message: imgSummary ? `已保存到 X Articles 草稿箱（含${imgSummary}）` : "已保存到 X Articles 草稿箱",
+  };
 }
