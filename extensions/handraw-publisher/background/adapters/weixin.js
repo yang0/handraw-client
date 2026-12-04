@@ -11,18 +11,53 @@ const HEADER_RULES = [
       Origin: "https://mp.weixin.qq.com",
       Referer: "https://mp.weixin.qq.com/",
     },
-    resourceTypes: ["xmlhttprequest"],
+    resourceTypes: ["xmlhttprequest", "other"],
   },
 ];
 
 let cachedMeta = null;
 
+// Strictly parse WeChat MP login state from final redirected URL + HTML (#296).
+// Logged-out https://mp.weixin.qq.com/ contains unrelated JS objects with `t: "...account-logout...svg"`,
+// so we ONLY accept strictly numeric 6..20-digit tokens from /cgi-bin/ authenticated pages.
+export function parseWeixinHomeAuth(finalUrl, html) {
+  const urlStr = String(finalUrl || "");
+  const body = String(html || "");
+  const urlTokenMatch = urlStr.match(/[?&]token=(\d{6,20})(?:&|#|$)/);
+  let token = urlTokenMatch ? urlTokenMatch[1] : "";
+  if (!token && /\/cgi-bin\//i.test(urlStr)) {
+    const htmlTokenMatch =
+      body.match(/[?&]token=(\d{6,20})\b/) ||
+      body.match(/window\.wx\s*=\s*\{[\s\S]{0,1200}?\bt\s*:\s*["'](\d{6,20})["']/);
+    if (htmlTokenMatch) token = htmlTokenMatch[1];
+  }
+  if (!/^\d{6,20}$/.test(token)) {
+    return { isAuthenticated: false, token: "", nickName: "", userName: "", ticket: "", avatar: "" };
+  }
+  const nickMatch = body.match(/nick_name\s*:\s*["']([^"']+)["']/);
+  const userMatch = body.match(/user_name\s*:\s*["']([^"']+)["']/);
+  const ticketMatch = body.match(/ticket\s*:\s*["']([^"']+)["']/);
+  const headMatch =
+    body.match(/head_img\s*:\s*['"]([^'"]+)['"]/) ||
+    body.match(/class="weui-desktop-account__thumb"[^>]*src="([^"]+)"/);
+  let avatar = headMatch ? headMatch[1] : "";
+  if (avatar.startsWith("http://")) avatar = avatar.replace("http://", "https://");
+  return {
+    isAuthenticated: true,
+    token,
+    userName: userMatch ? userMatch[1] : "",
+    nickName: nickMatch ? nickMatch[1] : "微信公众号",
+    ticket: ticketMatch ? ticketMatch[1] : "",
+    avatar,
+  };
+}
+
 export async function checkWeixinAuth() {
   try {
     const resp = await fetchWithTimeout("https://mp.weixin.qq.com/", { method: "GET", credentials: "include" }, 15000);
     const html = await resp.text();
-    const tokenMatch = html.match(/data:\s*\{[\s\S]*?t:\s*["']([^"']+)["']/) || html.match(/[?&]token=(\d{6,})/);
-    if (!tokenMatch) {
+    const parsed = parseWeixinHomeAuth(resp.url || "", html);
+    if (!parsed.isAuthenticated) {
       cachedMeta = null;
       return {
         platform: "weixin",
@@ -30,19 +65,13 @@ export async function checkWeixinAuth() {
         loginUrl: "https://mp.weixin.qq.com/",
       };
     }
-    const nickMatch = html.match(/nick_name:\s*["']([^"']+)["']/);
-    const userMatch = html.match(/user_name:\s*["']([^"']+)["']/);
-    const ticketMatch = html.match(/ticket:\s*["']([^"']+)["']/);
-    const headMatch = html.match(/head_img:\s*['"]([^'"]+)['"]/) || html.match(/class="weui-desktop-account__thumb"[^>]*src="([^"]+)"/);
-    let avatar = headMatch ? headMatch[1] : "";
-    if (avatar.startsWith("http://")) avatar = avatar.replace("http://", "https://");
 
     cachedMeta = {
-      token: tokenMatch[1],
-      userName: userMatch ? userMatch[1] : "",
-      nickName: nickMatch ? nickMatch[1] : "微信公众号",
-      ticket: ticketMatch ? ticketMatch[1] : "",
-      avatar,
+      token: parsed.token,
+      userName: parsed.userName,
+      nickName: parsed.nickName,
+      ticket: parsed.ticket,
+      avatar: parsed.avatar,
     };
     return {
       platform: "weixin",
@@ -52,6 +81,7 @@ export async function checkWeixinAuth() {
       loginUrl: "https://mp.weixin.qq.com/",
     };
   } catch (err) {
+    cachedMeta = null;
     return {
       platform: "weixin",
       isAuthenticated: false,

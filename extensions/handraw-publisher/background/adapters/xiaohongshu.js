@@ -9,7 +9,13 @@ const XHS_DRAFT_URL = "https://creator.xiaohongshu.com/new/note-manager?tab=draf
 
 export async function checkXiaohongshuAuth() {
   try {
-    const ok = await hasCookies("xiaohongshu.com", ["web_session", "a1", "customer-sso-sid", "access-token-creator.xiaohongshu.com"]);
+    // Only check genuine authenticated session cookies (exclude guest fingerprint cookie `a1`) (#296).
+    const ok = await hasCookies("xiaohongshu.com", [
+      "web_session",
+      "customer-sso-sid",
+      "access-token-creator.xiaohongshu.com",
+      "galaxy_creator_session_id",
+    ]);
     return {
       platform: "xiaohongshu",
       isAuthenticated: ok,

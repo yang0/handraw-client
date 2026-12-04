@@ -23,7 +23,7 @@ export async function withHeaderRules(rules, fn) {
       condition: {
         urlFilter: rule.urlFilter,
         initiatorDomains: [chrome.runtime.id],
-        resourceTypes: rule.resourceTypes || ["xmlhttprequest"],
+        resourceTypes: rule.resourceTypes || ["xmlhttprequest", "other"],
       },
     };
   });
