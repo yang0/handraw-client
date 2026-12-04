@@ -98,7 +98,24 @@ func isSamePathCI(a, b string) bool {
 	if ca == "" || cb == "" {
 		return false
 	}
-	return strings.EqualFold(ca, cb)
+	if strings.EqualFold(ca, cb) {
+		return true
+	}
+	if ra, err := filepath.EvalSymlinks(ca); err == nil && ra != "" {
+		ca = filepath.Clean(ra)
+	}
+	if rb, err := filepath.EvalSymlinks(cb); err == nil && rb != "" {
+		cb = filepath.Clean(rb)
+	}
+	if strings.EqualFold(ca, cb) {
+		return true
+	}
+	if fa, err1 := os.Stat(ca); err1 == nil {
+		if fb, err2 := os.Stat(cb); err2 == nil {
+			return os.SameFile(fa, fb)
+		}
+	}
+	return false
 }
 
 func renderLinuxDesktopShortcut(exePath string) string {
