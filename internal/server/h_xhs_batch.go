@@ -666,6 +666,17 @@ func (s *Server) canvasBatchRunTopic(w http.ResponseWriter, r *http.Request) (an
 	return runner.summaryView(b), nil
 }
 
+func (s *Server) canvasBatchPlanSlide(w http.ResponseWriter, r *http.Request) (any, error) {
+	slideIdx, err := strconv.Atoi(strings.TrimSpace(r.PathValue("slideIndex")))
+	if err != nil || slideIdx < 0 {
+		return nil, bad("无效的分镜页码")
+	}
+	var opts PlanSingleSlideOptions
+	_ = decode(r, &opts)
+	runner := s.xhsBatch()
+	return runner.PlanSingleSlide(r.Context(), r.PathValue("id"), r.PathValue("topicId"), slideIdx, opts)
+}
+
 func (s *Server) canvasBatchGenerateSlide(w http.ResponseWriter, r *http.Request) (any, error) {
 	slideIdx, err := strconv.Atoi(strings.TrimSpace(r.PathValue("slideIndex")))
 	if err != nil || slideIdx < 0 {

@@ -2086,6 +2086,8 @@ export function createXhsBatchController({
     let workingItems = [];
     const dirtyTopicIds = new Set();
     const generatingSlideKeys = new Set(); // `${topicId}:${slideIdx}`
+    const planningSlideKeys = new Set(); // `${topicId}:${slideIdx}` (#333)
+    const previousSlideSnapshots = new Map(); // `${topicId}:${slideIdx}` -> slide snapshot before single-slide replan (#333)
     const planningTopicIds = new Set();
     let saving = false;
     let studioLayout = "grid"; // "grid" | "list"
@@ -2321,6 +2323,203 @@ export function createXhsBatchController({
       } catch (e) {
         toast(e.message || "提示词预览失败");
       }
+    };
+
+    const cloneSlideSnapshot = (sl) => sl ? ({
+      ...sl,
+      characterIds: Array.isArray(sl.characterIds) ? [...sl.characterIds] : undefined,
+      characterLooks: sl.characterLooks && typeof sl.characterLooks === "object" ? { ...sl.characterLooks } : undefined,
+      propIds: Array.isArray(sl.propIds) ? [...sl.propIds] : undefined,
+    }) : null;
+
+    const clearTopicSlideSnapshots = (topicId) => {
+      for (const k of [...previousSlideSnapshots.keys()]) {
+        if (k.startsWith(`${topicId}:`)) previousSlideSnapshots.delete(k);
+      }
+    };
+
+    const triggerSingleSlideReplan = async (cur, sIdx, { instruction = "", keepLayout = false, autoGenerate = false } = {}) => {
+      if (getBatch().status === "running") {
+        toast("批量任务正在运行中，请先点击顶部「⏸ 暂停批跑」后再重规划单镜");
+        return;
+      }
+      if (dirtyTopicIds.size > 0) {
+        const ok = await persistEdits({ silent: true });
+        if (!ok) return;
+      }
+      const liveTopic = workingItems.find((x) => x.id === cur.id) || cur;
+      const prevSnap = cloneSlideSnapshot(liveTopic.planSlides?.[sIdx]);
+      const key = `${cur.id}:${sIdx}`;
+      planningSlideKeys.add(key);
+      paintActiveTopic();
+      try {
+        const res = await api(
+          "POST",
+          `/api/canvas/batch/${encodeURIComponent(batchId)}/items/${encodeURIComponent(cur.id)}/slides/${sIdx}/plan`,
+          {
+            instruction: String(instruction || "").trim(),
+            keepLayout: Boolean(keepLayout),
+            keepRole: true,
+          }
+        );
+        if (prevSnap) {
+          previousSlideSnapshots.set(key, prevSnap);
+        }
+        if (res?.batch) {
+          const merged = { ...detail, batch: res.batch, stats: res.stats || detail.stats };
+          batchDetails.set(batchId, merged);
+          syncWorkingItemsFromDetail(merged);
+        }
+        planningSlideKeys.delete(key);
+        paintAll();
+        if (autoGenerate) {
+          const freshCur = workingItems.find((x) => x.id === cur.id);
+          if (freshCur) {
+            await triggerSingleSlideGenerate(freshCur, sIdx);
+            return;
+          }
+        }
+        toast(`✨ P${sIdx + 1} 分镜已重新规划（不满意可点卡片底部「↩ 撤回」）`);
+      } catch (e) {
+        planningSlideKeys.delete(key);
+        toast(e.message || `重新规划 P${sIdx + 1} 分镜失败`);
+        paintActiveTopic();
+      }
+    };
+
+    const openSingleSlideReplanModal = (cur, sl, sIdx) => {
+      if (getBatch().status === "running") {
+        toast("批量任务正在运行中，请先点击顶部「⏸ 暂停批跑」后再重规划单镜");
+        return;
+      }
+      const b = getBatch();
+      const slides = cur.planSlides || [];
+      const total = slides.length;
+      const isCover = isCoverSlide(sl, sIdx);
+      const isLast = total >= 3 && (sIdx === total - 1 || sl?.role === "summary");
+      const prevSl = sIdx > 0 ? slides[sIdx - 1] : null;
+      const nextSl = sIdx + 1 < total ? slides[sIdx + 1] : null;
+      const slideEffLayout = String(sl?.layout || b.visualConfig?.layout || "").trim();
+
+      const presets = isNovelPromo()
+        ? [
+            ...(isCover ? ["🔥 强化首屏反差悬念与冲突钩子，主标题更抓人"] : []),
+            "🎬 改为纯故事画面与人物动作推进，彻底去掉知识讲解/说教总结味",
+            "⚡ 聚焦关键动作瞬间与物证细节特写，拉高戏剧张力",
+            "💬 突出人物神态对手戏与精炼短台词，避免重复啰嗦",
+            "🌫️ 改为情绪留白与主角内心独白卡，放慢叙事呼吸感",
+            ...(isLast ? ["🪝 停在反转最高点戛然而止，强化断章追更钩子"] : []),
+          ]
+        : [
+            ...(isCover ? ["🔥 换更有点击欲、痛点更具体的爆款封面主标题"] : []),
+            "🎯 换一个更贴近日常真实场景的切入角度",
+            "📋 提炼成更精炼好读、信息密度更高的干货要点",
+            "💡 增加反常识对比或具体实操避坑细节",
+          ];
+
+      const dirTa = el("textarea", {
+        class: "textarea",
+        rows: "3",
+        placeholder: isNovelPromo()
+          ? "可选：输入你对这一镜的修改想法（例如：不要讲背景设定，改成我在悬崖半空手滑抓紧竹竿、崖顶舞岩冷笑往下看的四格分镜）… 留空则由 AI 结合前后镜自动换新切法"
+          : "可选：输入你对这一页的修改方向（例如：改成新手最容易踩的 3 个水温误区对比）… 留空则结合上下文自动换新切法",
+      });
+
+      const chipRow = el("div", { class: "xhs-replan-chips" },
+        ...presets.map((txt) => {
+          const cleanTxt = txt.replace(/^[^\s]+\s*/, "");
+          return el("button", {
+            type: "button",
+            class: "xhs-replan-chip",
+            onClick: () => {
+              const curVal = dirTa.value.trim();
+              dirTa.value = curVal ? `${curVal}；${cleanTxt}` : cleanTxt;
+              dirTa.focus();
+            },
+          }, txt);
+        })
+      );
+
+      let keepLayoutChk = null;
+      if (slideEffLayout) {
+        keepLayoutChk = el("input", { type: "checkbox" });
+      }
+
+      const snippet = (text, max = 56) => {
+        const clean = String(text || "").replace(/\s+/g, " ").trim();
+        if (!clean) return "（空）";
+        return clean.length > max ? clean.slice(0, max) + "…" : clean;
+      };
+
+      const ctxBox = el("div", { class: "xhs-replan-ctx" },
+        prevSl
+          ? el("div", { class: "xhs-replan-ctx-row is-neighbor" },
+              el("span", { class: "xhs-replan-ctx-tag mono" }, `上一镜 P${sIdx}`),
+              el("span", { class: "muted" }, snippet(prevSl.theme))
+            )
+          : null,
+        el("div", { class: "xhs-replan-ctx-row is-target" },
+          el("span", { class: "xhs-replan-ctx-tag mono is-target" }, `当前 P${sIdx + 1}`),
+          el("span", null, snippet(sl?.theme, 72))
+        ),
+        nextSl
+          ? el("div", { class: "xhs-replan-ctx-row is-neighbor" },
+              el("span", { class: "xhs-replan-ctx-tag mono" }, `下一镜 P${sIdx + 2}`),
+              el("span", { class: "muted" }, snippet(nextSl.theme))
+            )
+          : null
+      );
+
+      const submit = (autoGen) => {
+        const instruction = dirTa.value.trim();
+        const keepLayout = Boolean(keepLayoutChk?.checked);
+        closeModal();
+        void triggerSingleSlideReplan(cur, sIdx, { instruction, keepLayout, autoGenerate: autoGen });
+      };
+
+      dirTa.addEventListener("keydown", (ev) => {
+        if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") {
+          ev.preventDefault();
+          submit(false);
+        }
+      });
+
+      const body = el("div", { class: "col", style: { gap: "12px" } },
+        el("p", { class: "muted", style: { margin: 0, fontSize: "12.5px", lineHeight: "1.55" } },
+          `AI 将读取前后分镜脉络与${isNovelPromo() ? "当前章节设定圣经" : "本篇选题定位"}，只重新规划 P${sIdx + 1} 这一页，其余 ${Math.max(0, total - 1)} 页及已生成的图片完全保持不变。`
+        ),
+        ctxBox,
+        el("div", { class: "pc-xhs-field" },
+          el("span", null, "快捷微调方向（点击可叠加填入）"),
+          chipRow
+        ),
+        el("label", { class: "pc-xhs-field" },
+          el("span", null, "导演指令 / 重规划想法（可留空，Ctrl/Cmd+Enter 立即重规划）"),
+          dirTa
+        ),
+        keepLayoutChk
+          ? el("label", { class: "row", style: { gap: "7px", alignItems: "center", fontSize: "12.5px", cursor: "pointer", userSelect: "none" } },
+              keepLayoutChk,
+              el("span", null, `锁定当前图型版式（${slideEffLayout}），不让 AI 更换版式`)
+            )
+          : null
+      );
+
+      showModal(`✨ 单独重新规划 P${sIdx + 1} 分镜`, body, [
+        el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
+        el("button", {
+          type: "button",
+          class: "btn",
+          title: "重新规划此页分镜后，自动立即提交单张出图",
+          onClick: () => submit(true),
+        }, "⚡ 重规划并直接出图"),
+        el("button", {
+          type: "button",
+          class: "btn btn-primary",
+          onClick: () => submit(false),
+        }, "✨ 仅重规划此镜"),
+      ]);
+      setTimeout(() => dirTa.focus(), 30);
     };
 
     const triggerSingleSlideGenerate = async (cur, sIdx) => {
@@ -2902,6 +3101,8 @@ export function createXhsBatchController({
           const im = resolveSlideImageFromDetail(cur, sl, sIdx, runs, imagesMap);
           const key = `${cur.id}:${sIdx}`;
           const isSlideGen = generatingSlideKeys.has(key) || (im && (im.status === "queued" || im.status === "running"));
+          const isSlidePlanning = planningSlideKeys.has(key);
+          const prevSlideSnap = previousSlideSnapshots.get(key) || null;
           const hasDoneImg = Boolean(im && im.status === "done" && (im.thumb || im.path));
           const statsEl = el("span", { class: "pc-xhs-copy-stat mono" }, formatCopyStats(sl.theme));
 
@@ -3102,16 +3303,45 @@ export function createXhsBatchController({
           const singleGenBtn = el("button", {
             type: "button",
             class: "btn btn-sm" + (hasDoneImg ? "" : " btn-primary"),
-            disabled: isRunning || isSlideGen || saving,
+            disabled: isRunning || isSlideGen || isSlidePlanning || saving,
             title: hasDoneImg ? `按当前主题单独重出 P${sIdx + 1}` : `只生成 P${sIdx + 1} 这一张图（测试效果或单独出图）`,
             onClick: () => { void triggerSingleSlideGenerate(cur, sIdx); },
           }, isSlideGen ? "⚡ 出图中…" : (hasDoneImg ? "↻ 重出这张" : "🎨 单张出图"));
+
+          const singleReplanBtn = el("button", {
+            type: "button",
+            class: "btn btn-sm xhs-studio-replan-btn" + (isSlidePlanning ? " is-busy" : ""),
+            disabled: isRunning || isSlidePlanning || isSlideGen || saving,
+            title: `结合前后镜脉络单独重新规划 P${sIdx + 1}（可输入导演想法或一键去讲解味，不影响其他分镜）`,
+            onClick: () => openSingleSlideReplanModal(cur, sl, sIdx),
+          }, isSlidePlanning ? "✨ 规划中…" : "✨ 重规划");
+
+          const undoReplanBtn = prevSlideSnap && !isRunning && !isSlidePlanning ? el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            title: `撤回本次单镜重规划，恢复 P${sIdx + 1} 上一版分镜文案与绑定`,
+            onClick: () => {
+              const curSlide = slides[sIdx] || {};
+              slides[sIdx] = {
+                ...cloneSlideSnapshot(prevSlideSnap),
+                index: sIdx,
+                imageId: curSlide.imageId || prevSlideSnap.imageId || "",
+                imageRunId: curSlide.imageRunId || prevSlideSnap.imageRunId || "",
+              };
+              previousSlideSnapshots.delete(key);
+              markTopicDirty(cur.id);
+              paintActiveTopic();
+              void persistEdits({ silent: true });
+              toast(`↩ 已恢复 P${sIdx + 1} 重规划前的上一版分镜`);
+            },
+          }, "↩ 撤回") : null;
 
           const moveLeftBtn = !isRunning && sIdx > 0 ? el("button", {
             type: "button",
             class: "icon-btn",
             title: "前移一页",
             onClick: () => {
+              clearTopicSlideSnapshots(cur.id);
               [slides[sIdx - 1], slides[sIdx]] = [slides[sIdx], slides[sIdx - 1]];
               markTopicDirty(cur.id);
               paintActiveTopic();
@@ -3123,6 +3353,7 @@ export function createXhsBatchController({
             class: "icon-btn",
             title: "后移一页",
             onClick: () => {
+              clearTopicSlideSnapshots(cur.id);
               [slides[sIdx], slides[sIdx + 1]] = [slides[sIdx + 1], slides[sIdx]];
               markTopicDirty(cur.id);
               paintActiveTopic();
@@ -3130,7 +3361,7 @@ export function createXhsBatchController({
           }, "›") : null;
 
           const card = el("article", {
-            class: "xhs-studio-slide-card" + (isCover ? " is-cover" : "") + (hasDoneImg ? " has-done-img" : ""),
+            class: "xhs-studio-slide-card" + (isCover ? " is-cover" : "") + (hasDoneImg ? " has-done-img" : "") + (isSlidePlanning ? " is-replanning" : ""),
           },
             el("div", { class: "xhs-studio-card-head" },
               el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
@@ -3148,6 +3379,7 @@ export function createXhsBatchController({
                   class: "icon-btn",
                   title: `删除 P${sIdx + 1}`,
                   onClick: () => {
+                    clearTopicSlideSnapshots(cur.id);
                     slides.splice(sIdx, 1);
                     markTopicDirty(cur.id);
                     paintActiveTopic();
@@ -3172,7 +3404,9 @@ export function createXhsBatchController({
               themeTa
             ),
             el("div", { class: "xhs-studio-card-foot" },
-              el("div", { class: "row", style: { gap: "4px", alignItems: "center" } },
+              el("div", { class: "row", style: { gap: "4px", alignItems: "center", flexWrap: "wrap" } },
+                singleReplanBtn,
+                undoReplanBtn,
                 el("button", {
                   type: "button",
                   class: "btn btn-sm",

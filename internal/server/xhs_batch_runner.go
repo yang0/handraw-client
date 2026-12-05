@@ -593,6 +593,89 @@ func (r *XHSBatchRunner) PlanSingleTopic(ctx context.Context, batchID, topicID s
 	return updated, err
 }
 
+type PlanSingleSlideOptions struct {
+	Instruction string `json:"instruction"`
+	KeepLayout  bool   `json:"keepLayout"`
+	KeepRole    bool   `json:"keepRole"`
+}
+
+// PlanSingleSlide re-plans ONLY one target storyboard slide (PlanSlides[slideIdx])
+// with full awareness of neighboring slides (prev / current / next) and optional
+// director instructions, leaving all other slides and existing images untouched (#333).
+func (r *XHSBatchRunner) PlanSingleSlide(ctx context.Context, batchID, topicID string, slideIdx int, opts PlanSingleSlideOptions) (map[string]any, error) {
+	r.mu.Lock()
+	if _, running := r.active[batchID]; running {
+		r.mu.Unlock()
+		return nil, bad("请先暂停当前批跑任务，再单独重新规划分镜")
+	}
+	b, err := r.loadDoc(batchID)
+	if err != nil {
+		r.mu.Unlock()
+		return nil, err
+	}
+	found := -1
+	for i := range b.Items {
+		if b.Items[i].ID == topicID {
+			found = i
+			break
+		}
+	}
+	if found < 0 {
+		r.mu.Unlock()
+		return nil, notFound("找不到对应选题条目")
+	}
+	if slideIdx < 0 || slideIdx >= len(b.Items[found].PlanSlides) {
+		r.mu.Unlock()
+		return nil, bad("分镜页码超出范围")
+	}
+	oldSlide := b.Items[found].PlanSlides[slideIdx]
+	snap := *b
+	snap.Items = append([]BatchTopicItem(nil), b.Items...)
+	snap.Items[found].PlanSlides = append([]BatchSlidePlan(nil), b.Items[found].PlanSlides...)
+	r.mu.Unlock()
+
+	opts.Instruction = strings.TrimSpace(opts.Instruction)
+	var newSlide BatchSlidePlan
+	if NormalizeWorkflowKind(snap.WorkflowKind) == WorkflowKindNovelPromo {
+		newSlide, err = r.planSingleNovelPromoSlide(ctx, &snap, found, slideIdx, opts)
+	} else {
+		newSlide, err = r.planSingleXHSSlide(ctx, &snap, found, slideIdx, opts)
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	newSlide.Index = slideIdx
+	if opts.KeepRole && strings.TrimSpace(oldSlide.Role) != "" {
+		newSlide.Role = strings.TrimSpace(oldSlide.Role)
+	}
+	if opts.KeepLayout && strings.TrimSpace(oldSlide.Layout) != "" {
+		newSlide.Layout = strings.TrimSpace(oldSlide.Layout)
+	}
+	// Preserve existing rendered image binding so the user can review the new
+	// storyboard script first or undo without losing their image (#333).
+	newSlide.ImageID = oldSlide.ImageID
+	newSlide.ImageRunID = oldSlide.ImageRunID
+
+	updated, uErr := r.updateItem(batchID, topicID, func(_ *XHSBatchDoc, it *BatchTopicItem) {
+		if slideIdx >= 0 && slideIdx < len(it.PlanSlides) {
+			it.PlanSlides[slideIdx] = newSlide
+		}
+		if it.Status == "failed" && len(it.PlanSlides) > 0 {
+			it.Status = "plan_ready"
+			it.Error = ""
+		}
+	})
+	if uErr != nil {
+		return nil, uErr
+	}
+	out := r.summaryView(updated)
+	out["slide"] = newSlide
+	out["topicId"] = topicID
+	out["slideIndex"] = slideIdx
+	return out, nil
+}
+
 // RunSingleTopic generates ONLY the chosen topic (skipping any slides that
 // already have a completed image unless redraw=true) and then returns to a
 // paused review state without automatically running subsequent topics (#307).
@@ -1673,6 +1756,133 @@ func (r *XHSBatchRunner) planTopicSlides(ctx context.Context, b *XHSBatchDoc, id
 		resolvedStyle = firstStr(b.VisualConfig.Style1, b.Persona.DefaultStyle, "FA-002")
 	}
 	return slides, resolvedStyle, resolvedReason, nil
+}
+
+func (r *XHSBatchRunner) planSingleXHSSlide(ctx context.Context, b *XHSBatchDoc, idx, slideIdx int, opts PlanSingleSlideOptions) (BatchSlidePlan, error) {
+	it := b.Items[idx]
+	total := len(it.PlanSlides)
+	oldSlide := it.PlanSlides[slideIdx]
+	ipSpecs, _ := splitBatchRefs(b)
+	hasIPRefs := len(ipSpecs) > 0
+	ipMode := NormalizeIPRefMode(firstStr(b.VisualConfig.IPRefMode, b.Persona.IPRefMode))
+	useIPPlanning := hasIPRefs && ipMode != IPRefModeNone
+
+	targetRole := strings.TrimSpace(oldSlide.Role)
+	if targetRole == "" {
+		if slideIdx == 0 {
+			targetRole = "cover"
+		} else if total >= 3 && slideIdx == total-1 {
+			targetRole = "summary"
+		} else {
+			targetRole = "body"
+		}
+	}
+
+	var sys strings.Builder
+	sys.WriteString("你是资深小红书图文内容策划主编。当前一篇多图笔记的分镜框架已基本就绪，请你**只针对指定的单独一页分镜**进行重新规划，其余各页已锁定不变。\n")
+	sys.WriteString("硬性要求：\n")
+	sys.WriteString(fmt.Sprintf("1. 当前目标页是第 %d/%d 页（P%d，页面角色 role=%s）。你只需输出这一页的新分镜，必须与紧邻上一页和下一页自然承接，严禁与前后页内容重复或撞车。\n", slideIdx+1, total, slideIdx+1, targetRole))
+	sys.WriteString("2. 视觉构图、笔触、色调与版式交由生图模型结合画风和图型自行发挥，请勿写镜头/构图/画风术语，也不要拆成「图中文案」与「视觉描述」。只输出：title（简短页签，<=10字）和 theme（单一统一的本页核心内容与要点）。\n")
+	if targetRole == "cover" || slideIdx == 0 {
+		sys.WriteString("3. 本页是小红书封面图（role=cover）：theme 中请直接给出更有点击欲、差异化的封面主题与主标题（可注明「小红书封面图：…」）。\n")
+	} else {
+		sys.WriteString("3. 本页为内容页/总结页：theme 需语义自洽、干货具体，严禁写「小红书第X张卡片」「总主题」等元标注。\n")
+	}
+	if opts.Instruction != "" {
+		sys.WriteString("4. **最高优先级**：必须严格落实下方【用户重规划要求】中的修改方向。\n")
+	} else {
+		sys.WriteString("4. 用户未指定具体修改词，请在保留本页在整篇结构中职责的前提下，换一个比【当前旧版分镜】更具体、更有吸引力的切入角度或表达方式，严禁原样照搬旧版。\n")
+	}
+	if useIPPlanning {
+		sys.WriteString("5. 根据本页内容决定是否让固定 IP 出镜（输出 useRef: true/false 与 12 字内 refReason）。\n")
+	}
+	sys.WriteString(`严格只输出一个 JSON 对象，不要包含 Markdown 代码块或任何额外解释：
+{"slide":{"role":"` + targetRole + `","title":"页签","theme":"本页全新规划的主题与核心内容要点","useRef":true,"refReason":"理由"}}`)
+
+	var user strings.Builder
+	if b.Persona.Name != "" || b.Persona.Niche != "" {
+		user.WriteString("【博主身份】" + firstStr(b.Persona.Niche, b.Persona.Name) + "\n")
+	}
+	if b.Persona.Audience != "" {
+		user.WriteString("【目标受众】" + b.Persona.Audience + "\n")
+	}
+	if b.Persona.Tone != "" {
+		user.WriteString("【表达口吻】" + b.Persona.Tone + "\n")
+	}
+	if b.Persona.Taboos != "" {
+		user.WriteString("【避雷/禁忌】" + b.Persona.Taboos + "\n")
+	}
+	user.WriteString("【本篇选题】" + it.Topic + "\n")
+	if it.Angle != "" {
+		user.WriteString("【切入角度】" + it.Angle + "\n")
+	}
+	user.WriteString("\n【全篇分镜上下文脉络（其余页已锁定，请确保前后衔接且不重复）】\n")
+	for i, s := range it.PlanSlides {
+		tag := fmt.Sprintf("P%d", i+1)
+		switch {
+		case i == slideIdx-1:
+			tag += "（紧邻上一页）"
+		case i == slideIdx:
+			tag = fmt.Sprintf("👉 P%d（当前待重规划页 · 旧版待替换）", i+1)
+		case i == slideIdx+1:
+			tag += "（紧邻下一页）"
+		}
+		user.WriteString(fmt.Sprintf("- %s [%s] %s：%s\n", tag, firstStr(s.Role, "body"), firstStr(s.Title, "分镜"), firstNRunes(slideUnifiedTheme(s), 180)))
+	}
+	if opts.Instruction != "" {
+		user.WriteString("\n【用户重规划要求（最高优先级，必须落实）】\n" + opts.Instruction + "\n")
+	}
+
+	chatRes, err := r.s.executeHostChatWithJSONFallback(ctx, hostChatRequest{
+		ModelRef:   strings.TrimSpace(b.CopyConfig.ModelRef),
+		Scene:      "canvas",
+		Capability: "text",
+		System:     sys.String(),
+		Messages:   []providers.ChatMessage{{Role: "user", Content: user.String()}},
+		JSONMode:   true,
+	})
+	if err != nil {
+		return BatchSlidePlan{}, err
+	}
+	raw := strings.TrimSpace(asString(chatRes["text"]))
+	cand := stripJSONCandidate(raw)
+	var wrapper struct {
+		Slide  *BatchSlidePlan  `json:"slide"`
+		Slides []BatchSlidePlan `json:"slides"`
+	}
+	var picked BatchSlidePlan
+	if json.Unmarshal([]byte(cand), &wrapper) == nil && wrapper.Slide != nil && (strings.TrimSpace(wrapper.Slide.Theme) != "" || strings.TrimSpace(wrapper.Slide.Text) != "") {
+		picked = *wrapper.Slide
+	} else if len(wrapper.Slides) > 0 {
+		picked = wrapper.Slides[0]
+	} else {
+		_ = json.Unmarshal([]byte(cand), &picked)
+	}
+
+	theme := slideUnifiedTheme(picked)
+	if theme == "" {
+		theme = strings.TrimSpace(picked.Title)
+	}
+	if theme == "" {
+		return BatchSlidePlan{}, bad("模型未返回有效的单镜重规划内容，请重试")
+	}
+	role := firstStr(strings.TrimSpace(picked.Role), targetRole)
+	out := BatchSlidePlan{
+		Index:     slideIdx,
+		Role:      role,
+		Title:     firstStr(strings.TrimSpace(picked.Title), oldSlide.Title, fmt.Sprintf("P%d", slideIdx+1)),
+		Theme:     theme,
+		Text:      "",
+		Layout:    firstStr(strings.TrimSpace(picked.Layout), oldSlide.Layout),
+		UseRef:    picked.UseRef,
+		RefReason: strings.TrimSpace(picked.RefReason),
+	}
+	// Apply batch IP ref mode policy consistently for this slide slot.
+	tmp := make([]BatchSlidePlan, total)
+	copy(tmp, it.PlanSlides)
+	tmp[slideIdx] = out
+	tmp = applyIPRefModeToSlides(tmp, ipMode, hasIPRefs)
+	return tmp[slideIdx], nil
 }
 
 // refreshFailedImageForRetry updates a failed/canceled image's persisted jobs.Spec

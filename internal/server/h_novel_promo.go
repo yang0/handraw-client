@@ -1741,6 +1741,293 @@ func (r *XHSBatchRunner) planNovelPromoSlides(ctx context.Context, b *XHSBatchDo
 	return slides, resolvedStyle, resolvedReason, nil
 }
 
+// planSingleNovelPromoSlide re-plans ONLY slideIdx within an episode while seeing
+// the full neighboring P1..Pn storyboard flow, Active Chapter Bible, POV rules,
+// and optional user director instruction (#333).
+func (r *XHSBatchRunner) planSingleNovelPromoSlide(ctx context.Context, b *XHSBatchDoc, idx, slideIdx int, opts PlanSingleSlideOptions) (BatchSlidePlan, error) {
+	it := b.Items[idx]
+	total := len(it.PlanSlides)
+	oldSlide := it.PlanSlides[slideIdx]
+	strategy := NormalizeFormatStrategy(b.FormatStrategy)
+	validLayouts := r.validLayoutMap(ctx)
+	bible := NormalizeNovelBible(b.NovelBible)
+
+	charLookup := map[string]string{}
+	propLookup := map[string]string{}
+	sceneLookup := map[string]string{}
+	if bible != nil {
+		for _, ch := range bible.Characters {
+			charLookup[strings.ToLower(ch.ID)] = ch.ID
+			if ch.Name != "" {
+				charLookup[strings.ToLower(ch.Name)] = ch.ID
+			}
+			for _, al := range ch.Aliases {
+				if strings.TrimSpace(al) != "" {
+					charLookup[strings.ToLower(strings.TrimSpace(al))] = ch.ID
+				}
+			}
+		}
+		for _, pr := range bible.Props {
+			propLookup[strings.ToLower(pr.ID)] = pr.ID
+			if pr.Name != "" {
+				propLookup[strings.ToLower(pr.Name)] = pr.ID
+			}
+		}
+		for _, sc := range bible.Scenes {
+			sceneLookup[strings.ToLower(sc.ID)] = sc.ID
+			if sc.Name != "" {
+				sceneLookup[strings.ToLower(sc.Name)] = sc.ID
+			}
+		}
+	}
+
+	targetRole := strings.TrimSpace(oldSlide.Role)
+	if targetRole == "" {
+		if slideIdx == 0 {
+			targetRole = "cover"
+		} else if total >= 3 && slideIdx == total-1 {
+			targetRole = "summary"
+		} else {
+			targetRole = "body"
+		}
+	}
+
+	var slotGuide string
+	switch {
+	case slideIdx == 0 || targetRole == "cover":
+		slotGuide = "本页是第 1 页悬念封面（role=cover, visualKind=cover）：选用 SC-001 / SC-008 / SB-004，写出极具反差悬念的推文封面主标题与开场故事画面。"
+	case total >= 3 && (slideIdx == total-1 || targetRole == "summary"):
+		slotGuide = "本页是最后一页结尾断章卡（role=summary, visualKind=cliffhanger）：选用 SB-005 或 SC-014，顺着高潮瞬间戛然而止留钩子，严禁写完大结局或硬造与原著矛盾的假悬念。"
+	case strategy == FormatStrategyInfographicDecode:
+		slotGuide = "本页是中段剧情/解密页：可在 comic_panel（SB-002/SB-003/SB-006/SB-007/SB-008/SC-025）与 clue_infographic（IG-002/IG-004/IG-008/IG-009/IP-008，大标题必须剧情化）中择优。"
+	case strategy == FormatStrategySocialStoryCards:
+		slotGuide = "本页是中段情绪故事卡：优先 quote_card（SC-003/SC-005/SC-007/SC-008/SC-024）或关键冲突页 comic_panel（SC-025）。"
+	case strategy == FormatStrategySingleLayout:
+		locked := firstStr(strings.TrimSpace(b.VisualConfig.Layout), oldSlide.Layout, "SB-002")
+		slotGuide = fmt.Sprintf("本篇锁定单一图型，layout 请填 %q。", locked)
+	default: // hybrid_promo / comic_storyboard
+		slotGuide = "本页是中段沉浸叙事页：对手戏与动作推进优先用 visualKind=comic_panel（SB-002 四格、SB-003 大小格、SB-006 中央大格爆发、SB-007 对角切割、SB-008 Z字阅读、SC-025 漫画社媒卡）；内心独白或名台词留白可用 visualKind=quote_card（SC-005/SC-007/SC-003/SC-008/SC-024）。**严禁使用 IP-008 人物关系图或 IG-* 知识讲解/线索表版式，全程保持故事沉浸感不跳戏！**"
+	}
+	if opts.KeepLayout && strings.TrimSpace(oldSlide.Layout) != "" {
+		slotGuide += fmt.Sprintf("（注意：用户已锁定本镜图型版式为 %q，layout 必须保持 %q，请按该版式的分格/图文节奏组织本镜内容。）", oldSlide.Layout, oldSlide.Layout)
+	}
+
+	pov := "first_person"
+	if bible != nil {
+		pov = NormalizeNovelPOV(bible.NarrativePOV)
+	}
+
+	var sys strings.Builder
+	sys.WriteString("你是顶级小说漫画推文分镜导演。当前本集分镜其余各页均已定稿锁定，请你**只针对指定的单独一镜**进行重新规划。\n")
+	sys.WriteString(fmt.Sprintf("硬性要求：\n1. 目标槽位为第 %d/%d 镜（P%d，role=%s）。只需输出这一镜的新方案，严禁输出整集列表。\n", slideIdx+1, total, slideIdx+1, targetRole))
+	sys.WriteString("2. **前后镜无缝桥接铁律**：必须紧承紧邻上一镜（如有）的动作、空间位置与情绪往下推进，并自然过渡到紧邻下一镜（如有）；**严禁重复上一镜已演过的动作/台词，严禁抢演下一镜才发生的反转或高潮**。\n")
+	sys.WriteString("3. " + slotGuide + "\n")
+	sys.WriteString("4. **精准挂载本镜实际在场资产与造型**：从「设定圣经资产表」中只挑本镜实际登场的 characterIds（0~3个）、propIds（0~2个）与 sceneId（0~1个）；若角色有多套造型（looks）且本镜处于特定造型可填 characterLooks，场景有变体可填 sceneVariantId。\n")
+	sys.WriteString("5. **分镜净度与沉浸铁律**：theme 直接写清具体动作细节、物证/神态变化与精炼短台词/旁白；严禁在开头写版式名（如「四格起承转合：」「情绪暴击卡：」），多格漫画严禁用「一、二、三、四」或「1. 2. 3. 4.」编号（改用「左上格/右上格/左下格/右下格」或自然衔接）；同一句台词绝不在同页写两次；严禁「眼神一冷/死死攥拳」等套话。\n")
+	sys.WriteString("6. " + novelPOVPromptGuide(pov, bible, "storyboard") + "\n")
+	if opts.Instruction != "" {
+		sys.WriteString("7. **最高优先级**：必须严格执行下方【用户导演重规划要求】对本镜镜头、动作、情绪或台词的修改指令！\n")
+	} else {
+		sys.WriteString("7. 用户未填写具体指令，请在承担本幕叙事职责的前提下，彻底跳出【当前旧版分镜】的平淡或出戏切法，重新设计更具戏剧张力与电影感的画面动作和台词。\n")
+	}
+	sys.WriteString(`严格只输出一个 JSON 对象，不要包含 Markdown 代码块或任何额外解释：
+{"slide":{"role":"` + targetRole + `","visualKind":"comic_panel","layout":"SB-006","title":"简短幕名","theme":"具体情境动作与台词内容","characterIds":["char_1"],"characterLooks":{},"propIds":[],"sceneId":"scene_1"}}`)
+
+	var user strings.Builder
+	if bible != nil {
+		if bible.Title != "" {
+			user.WriteString("【小说标题】《" + bible.Title + "》\n")
+		}
+		if bible.Genre != "" {
+			user.WriteString("【题材类型】" + bible.Genre + "\n")
+		}
+		if bible.EraSpec != "" {
+			user.WriteString("【年代与服制建筑基准】" + bible.EraSpec + "\n")
+		}
+		if bible.WorldSummary != "" {
+			user.WriteString("【世界观基调】" + bible.WorldSummary + "\n")
+		}
+		user.WriteString(fmt.Sprintf("【叙事视角】%s（%s）\n", novelPOVLabel(pov), pov))
+		user.WriteString("\n【设定圣经资产表（仅可引用以下 ID）】\n")
+		for _, ch := range bible.Characters {
+			activeLk := resolveCharacterLookForSlide(ch, BatchSlidePlan{}, nil)
+			lookHint := ""
+			if len(ch.Looks) > 1 {
+				var lOpts []string
+				for _, lk := range ch.Looks {
+					lOpts = append(lOpts, lk.ID+"("+lk.Label+")")
+				}
+				lookHint = fmt.Sprintf("｜可选造型：%s（默认 %s）", strings.Join(lOpts, ", "), activeLk.ID)
+			}
+			user.WriteString(fmt.Sprintf("- 人物 %s：%s（%s）｜外貌：%s%s\n", ch.ID, ch.Name, firstStr(ch.RoleTag, "角色"), firstStr(activeLk.Appearance, ch.Appearance), lookHint))
+		}
+		for _, pr := range bible.Props {
+			user.WriteString(fmt.Sprintf("- 道具 %s：%s｜特征：%s\n", pr.ID, pr.Name, pr.Description))
+		}
+		for _, sc := range bible.Scenes {
+			varHint := ""
+			if len(sc.Variants) > 0 {
+				var vOpts []string
+				for _, v := range sc.Variants {
+					vOpts = append(vOpts, v.ID+"("+v.Label+")")
+				}
+				varHint = "｜状态变体：" + strings.Join(vOpts, ", ")
+			}
+			user.WriteString(fmt.Sprintf("- 场景 %s：%s｜环境：%s%s\n", sc.ID, sc.Name, sc.Description, varHint))
+		}
+		user.WriteString("\n")
+	}
+	user.WriteString("【本集推文标题】" + it.Topic + "\n")
+	if it.OpeningHook != "" {
+		user.WriteString("【首屏开场钩子】" + it.OpeningHook + "\n")
+	}
+	if it.SourceExcerpt != "" {
+		user.WriteString("【本集因果细纲与关键台词】\n" + it.SourceExcerpt + "\n")
+	}
+	if it.Payoff != "" {
+		user.WriteString("【本集阶段兑现】" + it.Payoff + "\n")
+	}
+	if it.Cliffhanger != "" {
+		user.WriteString("【结尾断章钩子】" + it.Cliffhanger + "\n")
+	}
+	user.WriteString("\n【本集全部分镜脉络（其余页已锁定，请重点衔接紧邻上一镜与下一镜）】\n")
+	for i, s := range it.PlanSlides {
+		tag := fmt.Sprintf("P%d", i+1)
+		switch {
+		case i == slideIdx-1:
+			tag += "（紧邻上一镜 · 必须自然承接）"
+		case i == slideIdx:
+			tag = fmt.Sprintf("👉 P%d（当前待重规划目标镜 · 旧版待替换）", i+1)
+		case i == slideIdx+1:
+			tag += "（紧邻下一镜 · 必须自然铺垫且勿抢演）"
+		}
+		user.WriteString(fmt.Sprintf("- %s [%s / %s] %s：%s\n",
+			tag, firstStr(s.Role, "body"), firstStr(s.Layout, "auto"), firstStr(s.Title, "分镜"), firstNRunes(slideUnifiedTheme(s), 200)))
+	}
+	if opts.Instruction != "" {
+		user.WriteString("\n【用户导演重规划要求（最高优先级，必须严格落实）】\n" + opts.Instruction + "\n")
+	}
+
+	chatRes, err := r.s.executeHostChatWithJSONFallback(ctx, hostChatRequest{
+		ModelRef:   strings.TrimSpace(b.CopyConfig.ModelRef),
+		Scene:      "canvas",
+		Capability: "text",
+		System:     sys.String(),
+		Messages:   []providers.ChatMessage{{Role: "user", Content: user.String()}},
+		JSONMode:   true,
+	})
+	if err != nil {
+		return BatchSlidePlan{}, err
+	}
+	raw := strings.TrimSpace(asString(chatRes["text"]))
+	cand := stripJSONCandidate(raw)
+	var wrapper struct {
+		Slide  *BatchSlidePlan  `json:"slide"`
+		Slides []BatchSlidePlan `json:"slides"`
+	}
+	var sl BatchSlidePlan
+	if json.Unmarshal([]byte(cand), &wrapper) == nil && wrapper.Slide != nil && (strings.TrimSpace(wrapper.Slide.Theme) != "" || strings.TrimSpace(wrapper.Slide.Text) != "") {
+		sl = *wrapper.Slide
+	} else if len(wrapper.Slides) > 0 {
+		sl = wrapper.Slides[0]
+	} else {
+		_ = json.Unmarshal([]byte(cand), &sl)
+	}
+
+	theme := sanitizeNovelSlideTheme(slideUnifiedTheme(sl))
+	if theme == "" {
+		theme = strings.TrimSpace(sl.Title)
+	}
+	if theme == "" {
+		return BatchSlidePlan{}, bad("模型未返回有效的单镜重规划内容，请重试")
+	}
+
+	role := firstStr(strings.TrimSpace(sl.Role), targetRole)
+	vk := strings.ToLower(strings.TrimSpace(sl.VisualKind))
+	if strategy == FormatStrategyHybridPromo && (vk == "world_map" || vk == "clue_infographic") {
+		vk = "comic_panel"
+	}
+	rawLayout := resolveSafeNovelLayout(sl.Layout, vk, strategy, b.VisualConfig.Layout, slideIdx, total, validLayouts)
+	if opts.KeepLayout && strings.TrimSpace(oldSlide.Layout) != "" {
+		rawLayout = strings.TrimSpace(oldSlide.Layout)
+	}
+	if vk == "" {
+		switch {
+		case slideIdx == 0 || role == "cover":
+			vk = "cover"
+		case total >= 3 && slideIdx == total-1:
+			vk = "cliffhanger"
+		case strings.HasPrefix(rawLayout, "IP-"):
+			vk = "world_map"
+		case strings.HasPrefix(rawLayout, "IG-"):
+			vk = "clue_infographic"
+		case strings.HasPrefix(rawLayout, "SC-") && rawLayout != "SC-025":
+			vk = "quote_card"
+		default:
+			vk = "comic_panel"
+		}
+	}
+
+	var rawCharTokens []string
+	charLooks := map[string]string{}
+	for _, tok := range sl.CharacterIDs {
+		cleanTok := strings.TrimSpace(strings.TrimPrefix(tok, "@"))
+		if parts := strings.SplitN(cleanTok, ":", 2); len(parts) == 2 {
+			rawCharTokens = append(rawCharTokens, parts[0])
+			if canonC := charLookup[strings.ToLower(strings.TrimSpace(parts[0]))]; canonC != "" && strings.TrimSpace(parts[1]) != "" {
+				charLooks[canonC] = strings.TrimSpace(parts[1])
+			}
+		} else {
+			rawCharTokens = append(rawCharTokens, cleanTok)
+		}
+	}
+	for rawCK, rawLV := range sl.CharacterLooks {
+		if canonC := charLookup[strings.ToLower(strings.TrimSpace(strings.TrimPrefix(rawCK, "@")))]; canonC != "" && strings.TrimSpace(rawLV) != "" {
+			charLooks[canonC] = strings.TrimSpace(rawLV)
+		}
+	}
+	if len(charLooks) == 0 {
+		charLooks = nil
+	}
+	cIDs := canonicalizeAssetIDs(rawCharTokens, charLookup, 3)
+	pIDs := canonicalizeAssetIDs(sl.PropIDs, propLookup, 2)
+	sID := ""
+	sVarID := strings.TrimSpace(sl.SceneVariantID)
+	rawSceneTok := strings.TrimSpace(sl.SceneID)
+	if parts := strings.SplitN(rawSceneTok, ":", 2); len(parts) == 2 {
+		rawSceneTok = parts[0]
+		if sVarID == "" {
+			sVarID = strings.TrimSpace(parts[1])
+		}
+	}
+	if oneScene := canonicalizeAssetIDs([]string{rawSceneTok}, sceneLookup, 1); len(oneScene) > 0 {
+		sID = oneScene[0]
+	}
+
+	useRef := boolPtr(true)
+	if sl.UseRef != nil {
+		useRef = sl.UseRef
+	} else if oldSlide.UseRef != nil {
+		useRef = oldSlide.UseRef
+	}
+
+	return BatchSlidePlan{
+		Index:          slideIdx,
+		Role:           role,
+		VisualKind:     vk,
+		Title:          firstStr(strings.TrimSpace(sl.Title), oldSlide.Title, fmt.Sprintf("第 %d 幕", slideIdx+1)),
+		Theme:          theme,
+		Layout:         rawLayout,
+		CharacterIDs:   cIDs,
+		CharacterLooks: charLooks,
+		PropIDs:        pIDs,
+		SceneID:        sID,
+		SceneVariantID: sVarID,
+		UseRef:         useRef,
+		RefReason:      firstStr(strings.TrimSpace(sl.RefReason), oldSlide.RefReason),
+	}, nil
+}
+
 // ---------- Vertical Webtoon Long-Strip Stitching Export ----------
 
 func stitchVerticalLongStrip(imgPaths []string, targetWidth int, gap int, outFormat string) ([][]byte, string, error) {

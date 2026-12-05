@@ -1640,3 +1640,267 @@ func TestSingleSlideRegeneratePreservesSlotIndexAndPreviewCache(t *testing.T) {
 		t.Fatalf("expected fresh preview JPEG bytes after P3 redraw overwrite, got identical stale bytes")
 	}
 }
+
+// #333: Single-slide re-planning must pass neighboring P_{k-1}/P_k/P_{k+1} context
+// and optional director instructions, sanitize hybrid_promo immersion & canonical
+// Bible asset bindings, honor keepLayout, and leave all other slides & images untouched.
+func TestPlanSingleSlidePreservesNeighborsAndAppliesContextAndDirectorInstruction(t *testing.T) {
+	srv, _ := setupTestServer(t, "http://127.0.0.1:1")
+	h := srv.Handler()
+
+	// Seed layouts so hybrid_promo layout resolution recognizes SB-002 / SB-006 / SC-001 / IG-004.
+	layoutsJSON := `[
+		{"id":"SC-001","nameZh":"大标题封面卡"},
+		{"id":"SB-002","nameZh":"四格起承转合"},
+		{"id":"SB-006","nameZh":"中央大格爆发"},
+		{"id":"SC-014","nameZh":"留白悬念收尾卡"},
+		{"id":"IG-004","nameZh":"双栏对照表"}
+	]`
+	_ = os.WriteFile(filepath.Join(srv.PackDir, "references", "layouts.json"), []byte(layoutsJSON), 0o644)
+	if loadedPack, lErr := resources.Load(srv.PackDir); lErr == nil {
+		resources.SetCurrent(loadedPack)
+	}
+
+	var mu sync.Mutex
+	var capturedUserMsgs []string
+	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/chat/completions") {
+			var req struct {
+				Messages []struct {
+					Role    string `json:"role"`
+					Content string `json:"content"`
+				} `json:"messages"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			userMsg := ""
+			sysMsg := ""
+			for _, m := range req.Messages {
+				if m.Role == "system" {
+					sysMsg = m.Content
+				} else if m.Role == "user" {
+					userMsg = m.Content
+				}
+			}
+			mu.Lock()
+			capturedUserMsgs = append(capturedUserMsgs, userMsg)
+			mu.Unlock()
+
+			reply := ""
+			if strings.Contains(sysMsg, "小说漫画推文分镜导演") {
+				// Deliberately test sanitizer & hybrid_promo explainer-layout guard too!
+				reply = `{"slide":{"role":"body","visualKind":"clue_infographic","layout":"IG-004","title":"柴房对峙","theme":"四格起承转合：一、周管家踹开木门；二、我把碎银按在草席下，抬头直视他：「银子在这，你敢拿吗？」","characterIds":["陈渊","char_2"],"characterLooks":{"char_1":"look_damaged"},"propIds":["碎银"],"sceneId":"柴房"}}`
+			} else {
+				reply = `{"slide":{"role":"body","title":"90度黄金水温","theme":"深烘豆用 88 度、浅烘豆用 92 度，手摸壶壁微烫不灼手刚刚好","useRef":true,"refReason":"测试策略覆盖"}}`
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{
+					{"message": map[string]any{"content": reply}},
+				},
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(mockLLM.Close)
+
+	_, err := settings.Update(func(st *settings.Settings) error {
+		st.Providers = append(st.Providers, settings.Provider{
+			ID:      "mockreplan",
+			Name:    "MockReplan",
+			Kind:    "openai",
+			Purpose: "text",
+			BaseURL: mockLLM.URL + "/v1",
+			Enabled: true,
+			Models:  []settings.Model{{ID: "txt-replan", Label: "Txt Replan", Kind: "text"}},
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("update settings: %v", err)
+	}
+	_ = secrets.Set("provider:mockreplan", "sk-replan-key")
+
+	// Part A: Novel Promo single-slide re-plan on P2 (slideIndex = 1)
+	novelDoc := XHSBatchDoc{
+		ID:             "xhsb_replan_novel_333",
+		WorkflowKind:   WorkflowKindNovelPromo,
+		FormatStrategy: FormatStrategyHybridPromo,
+		Title:          "风雪柴房测试",
+		Status:         "paused_plan_review",
+		GateMode:       GatePlanFirst,
+		VisualConfig:   BatchVisualConfig{Style1: "FA-001", Ratio: "3:4"},
+		CopyConfig:     BatchCopyConfig{ModelRef: "mockreplan:txt-replan"},
+		NovelBible: &NovelBible{
+			Title:        "残银录",
+			Genre:        "古风权谋",
+			NarrativePOV: "first_person",
+			Characters: []NovelCharacter{
+				{
+					ID: "char_1", Name: "陈渊", RoleTag: "第一人称主角", Appearance: "少年灰衣",
+					ActiveLookID: "look_default",
+					Looks: []NovelCharacterLook{
+						{ID: "look_default", Label: "日常灰衣", Appearance: "少年灰衣"},
+						{ID: "look_damaged", Label: "风雪战损", Appearance: "衣襟染霜破损"},
+					},
+				},
+				{ID: "char_2", Name: "周管家", RoleTag: "反派管事", Appearance: "锦袍山羊胡"},
+			},
+			Props:  []NovelProp{{ID: "prop_1", Name: "碎银", Description: "带官印残痕的碎银"}},
+			Scenes: []NovelScene{{ID: "scene_1", Name: "柴房", Description: "漏风破旧柴房"}},
+		},
+		Items: []BatchTopicItem{
+			{
+				ID:           "ep1",
+				Index:        0,
+				Topic:        "周管家深夜搜柴房",
+				ImageCount:   4,
+				Enabled:      true,
+				Status:       "partial",
+				PlanApproved: true,
+				PlanSlides: []BatchSlidePlan{
+					{Index: 0, Role: "cover", VisualKind: "cover", Layout: "SC-001", Title: "P1封面", Theme: "P1开场：风雪夜柴房门栓被铁靴踹裂", ImageID: "img_p1"},
+					{Index: 1, Role: "body", VisualKind: "quote_card", Layout: "SB-002", Title: "P2旧版说教", Theme: "P2旧版：这里介绍陈府三房的势力结构与银两制度", ImageID: "img_existing_p2", ImageRunID: "run_existing_p2"},
+					{Index: 2, Role: "body", VisualKind: "comic_panel", Layout: "SB-006", Title: "P3逼问", Theme: "P3承接：周管家举着灯笼逼近草席半步", ImageID: "img_p3"},
+					{Index: 3, Role: "summary", VisualKind: "cliffhanger", Layout: "SC-014", Title: "P4断章", Theme: "P4结尾：碎银底部的官印露出一角", ImageID: "img_p4"},
+				},
+			},
+		},
+	}
+	srv.xhsBatch().mu.Lock()
+	if err := srv.xhsBatch().saveDocLocked(&novelDoc); err != nil {
+		srv.xhsBatch().mu.Unlock()
+		t.Fatalf("saveDocLocked novel: %v", err)
+	}
+	srv.xhsBatch().mu.Unlock()
+
+	// 1. Re-plan P2 with director instruction (keepLayout=false -> replaces IG-004 with safe comic layout).
+	rr1 := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/batch/"+novelDoc.ID+"/items/ep1/slides/1/plan", map[string]any{
+		"instruction": "去掉势力讲解，改成周管家踹门进屋、我把碎银藏进草席并正面顶回去的对手戏",
+		"keepLayout":  false,
+		"keepRole":    true,
+	})
+	if rr1.Code != 200 {
+		t.Fatalf("single-slide plan P2 failed: %d %s", rr1.Code, rr1.Body.String())
+	}
+	var resp1 struct {
+		Batch      XHSBatchDoc    `json:"batch"`
+		Slide      BatchSlidePlan `json:"slide"`
+		SlideIndex int            `json:"slideIndex"`
+	}
+	_ = json.Unmarshal(rr1.Body.Bytes(), &resp1)
+	if resp1.SlideIndex != 1 {
+		t.Fatalf("expected slideIndex=1, got %d", resp1.SlideIndex)
+	}
+	mu.Lock()
+	uMsg1 := capturedUserMsgs[len(capturedUserMsgs)-1]
+	mu.Unlock()
+	for _, want := range []string{
+		"P1（紧邻上一镜",
+		"P2（当前待重规划目标镜",
+		"P3（紧邻下一镜",
+		"去掉势力讲解，改成周管家踹门进屋",
+		"人物 char_1：陈渊",
+	} {
+		if !strings.Contains(uMsg1, want) {
+			t.Fatalf("LLM user prompt missing context %q:\n%s", want, uMsg1)
+		}
+	}
+	// Verify hybrid_promo sanitizer stripped "四格起承转合：" and "一、/二、", blocked IG-004, canonicalized IDs & look, and kept ImageID!
+	gotP2 := resp1.Batch.Items[0].PlanSlides[1]
+	if strings.HasPrefix(gotP2.Layout, "IG-") || gotP2.VisualKind == "clue_infographic" {
+		t.Fatalf("hybrid_promo single-slide replan must block explainer layout/kind, got layout=%q kind=%q", gotP2.Layout, gotP2.VisualKind)
+	}
+	if strings.Contains(gotP2.Theme, "四格起承转合") || strings.Contains(gotP2.Theme, "一、") {
+		t.Fatalf("expected theme sanitized of layout label and Chinese numbering, got %q", gotP2.Theme)
+	}
+	if len(gotP2.CharacterIDs) != 2 || gotP2.CharacterIDs[0] != "char_1" || gotP2.CharacterLooks["char_1"] != "look_damaged" {
+		t.Fatalf("expected canonical characterIds & characterLooks on replanned P2, got ids=%v looks=%v", gotP2.CharacterIDs, gotP2.CharacterLooks)
+	}
+	if len(gotP2.PropIDs) != 1 || gotP2.PropIDs[0] != "prop_1" || gotP2.SceneID != "scene_1" {
+		t.Fatalf("expected canonical prop_1 & scene_1, got props=%v scene=%q", gotP2.PropIDs, gotP2.SceneID)
+	}
+	if gotP2.ImageID != "img_existing_p2" || gotP2.ImageRunID != "run_existing_p2" {
+		t.Fatalf("single-slide replan must preserve existing rendered image binding until user redraws, got %+v", gotP2)
+	}
+	// Neighbors P1, P3, P4 must be 100% untouched!
+	if resp1.Batch.Items[0].PlanSlides[0].Theme != "P1开场：风雪夜柴房门栓被铁靴踹裂" ||
+		resp1.Batch.Items[0].PlanSlides[2].Theme != "P3承接：周管家举着灯笼逼近草席半步" ||
+		resp1.Batch.Items[0].PlanSlides[3].Theme != "P4结尾：碎银底部的官印露出一角" {
+		t.Fatalf("neighboring slides were unexpectedly mutated: %+v", resp1.Batch.Items[0].PlanSlides)
+	}
+
+	// 2. Verify keepLayout=true locks existing layout ("SB-006").
+	novelDocLocked := resp1.Batch
+	novelDocLocked.Items[0].PlanSlides[1].Layout = "SB-006"
+	srv.xhsBatch().mu.Lock()
+	_ = srv.xhsBatch().saveDocLocked(&novelDocLocked)
+	srv.xhsBatch().mu.Unlock()
+
+	rrKeep := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/batch/"+novelDoc.ID+"/items/ep1/slides/1/plan", map[string]any{
+		"keepLayout": true,
+	})
+	if rrKeep.Code != 200 {
+		t.Fatalf("single-slide plan with keepLayout failed: %d %s", rrKeep.Code, rrKeep.Body.String())
+	}
+	var respKeep struct {
+		Slide BatchSlidePlan `json:"slide"`
+	}
+	_ = json.Unmarshal(rrKeep.Body.Bytes(), &respKeep)
+	if respKeep.Slide.Layout != "SB-006" {
+		t.Fatalf("expected keepLayout=true to preserve SB-006, got %q", respKeep.Slide.Layout)
+	}
+
+	// Part B: Standard XHS Batch single-slide re-plan respects IPRefModeCoverSummary on middle slide.
+	refFile := filepath.Join(t.TempDir(), "ip.png")
+	_ = os.WriteFile(refFile, makeSolidPNGBytes(t, 8, 8, color.RGBA{R: 255, A: 255}), 0o644)
+	xhsDoc := XHSBatchDoc{
+		ID:           "xhsb_replan_xhs_333",
+		WorkflowKind: WorkflowKindXHSBatch,
+		Title:        "咖啡干货批次",
+		Status:       "paused_plan_review",
+		Persona: PersonaProfile{
+			Name:      "咖啡师阿白",
+			Niche:     "手冲咖啡教程",
+			IPRefMode: IPRefModeCoverSummary,
+			RefSpecs:  []generateItemRef{{Path: refFile, Role: "角色长相"}},
+		},
+		VisualConfig: BatchVisualConfig{Style1: "FA-001", Ratio: "3:4", IPRefMode: IPRefModeCoverSummary},
+		CopyConfig:   BatchCopyConfig{ModelRef: "mockreplan:txt-replan"},
+		Items: []BatchTopicItem{
+			{
+				ID:     "t1",
+				Index:  0,
+				Topic:  "手冲咖啡水温控制指南",
+				Status: "plan_ready",
+				PlanSlides: []BatchSlidePlan{
+					{Index: 0, Role: "cover", Title: "封面", Theme: "小红书封面图：手冲不苦秘诀"},
+					{Index: 1, Role: "body", Title: "旧要点", Theme: "旧的水温泛泛介绍"},
+					{Index: 2, Role: "summary", Title: "总结", Theme: "收藏照着冲"},
+				},
+			},
+		},
+	}
+	srv.xhsBatch().mu.Lock()
+	_ = srv.xhsBatch().saveDocLocked(&xhsDoc)
+	srv.xhsBatch().mu.Unlock()
+
+	rrXHS := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/batch/"+xhsDoc.ID+"/items/t1/slides/1/plan", map[string]any{
+		"instruction": "给出浅烘与深烘具体度数对比",
+	})
+	if rrXHS.Code != 200 {
+		t.Fatalf("XHS single-slide plan failed: %d %s", rrXHS.Code, rrXHS.Body.String())
+	}
+	var respXHS struct {
+		Batch XHSBatchDoc    `json:"batch"`
+		Slide BatchSlidePlan `json:"slide"`
+	}
+	_ = json.Unmarshal(rrXHS.Body.Bytes(), &respXHS)
+	if !strings.Contains(respXHS.Slide.Theme, "88 度") || respXHS.Slide.UseRef == nil || *respXHS.Slide.UseRef {
+		t.Fatalf("expected XHS middle slide updated with cover_summary useRef=false, got %+v (useRef=%v)", respXHS.Slide, respXHS.Slide.UseRef)
+	}
+	if respXHS.Batch.Items[0].PlanSlides[0].Theme != "小红书封面图：手冲不苦秘诀" ||
+		respXHS.Batch.Items[0].PlanSlides[2].Theme != "收藏照着冲" {
+		t.Fatalf("XHS neighboring slides mutated: %+v", respXHS.Batch.Items[0].PlanSlides)
+	}
+}
