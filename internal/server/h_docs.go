@@ -1,12 +1,16 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/yang0/handraw-client/internal/jobs"
+	"github.com/yang0/handraw-client/internal/providers"
 	"github.com/yang0/handraw-client/internal/store"
 )
 
@@ -412,4 +416,191 @@ func (s *Server) canvasSync(w http.ResponseWriter, r *http.Request) (any, error)
 		return map[string]any{"ok": true, "pushed": pushed, "conflicts": conflicts, "pullError": err.Error()}, nil
 	}
 	return map[string]any{"ok": true, "pushed": pushed, "conflicts": conflicts, "remote": remoteRaw}, nil
+}
+
+type canvasAutoTitleRequest struct {
+	Kind            string   `json:"kind"` // novel_promo | xhs_batch | combo
+	CurrentName     string   `json:"currentName"`
+	NovelTitle      string   `json:"novelTitle"`
+	Genre           string   `json:"genre"`
+	WorldSummary    string   `json:"worldSummary"`
+	Characters      []string `json:"characters"`
+	PersonaName     string   `json:"personaName"`
+	PersonaNiche    string   `json:"personaNiche"`
+	Topics          []string `json:"topics"`
+	Themes          []string `json:"themes"`
+	CopyRequirement string   `json:"copyRequirement"`
+	ModelRef        string   `json:"modelRef"`
+}
+
+func sanitizeCanvasShortTitle(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if idx := strings.IndexAny(s, "\r\n"); idx >= 0 {
+		s = strings.TrimSpace(s[:idx])
+	}
+	for _, pfx := range []string{"缩略名：", "缩略名:", "画布名称：", "画布名称:", "名称：", "名称:", "标题：", "标题:"} {
+		s = strings.TrimSpace(strings.TrimPrefix(s, pfx))
+	}
+	s = strings.Trim(s, " \t\"'`「」『』《》【】[]（）()。.!！?？,;，；:")
+	s = strings.Join(strings.Fields(s), " ")
+	runes := []rune(s)
+	if len(runes) > 14 {
+		s = strings.TrimRight(string(runes[:14]), "·-—_，、：: ")
+	}
+	return strings.TrimSpace(s)
+}
+
+func fallbackShortCanvasTitle(req canvasAutoTitleRequest) string {
+	if nt := sanitizeCanvasShortTitle(req.NovelTitle); nt != "" {
+		r := []rune(nt)
+		if len(r) > 9 {
+			nt = string(r[:9])
+		}
+		if req.Kind == "novel_promo" && !strings.Contains(nt, "推文") && len([]rune(nt)) <= 10 {
+			return nt + "·推文"
+		}
+		return nt
+	}
+	for _, list := range [][]string{req.Topics, req.Themes} {
+		for _, item := range list {
+			if clean := sanitizeCanvasShortTitle(item); len([]rune(clean)) >= 2 {
+				r := []rune(clean)
+				if len(r) > 12 {
+					clean = string(r[:12])
+				}
+				return clean
+			}
+		}
+	}
+	if niche := sanitizeCanvasShortTitle(firstStr(req.PersonaNiche, req.PersonaName)); niche != "" {
+		r := []rune(niche)
+		if len(r) > 10 {
+			niche = string(r[:10])
+		}
+		return niche
+	}
+	if cr := sanitizeCanvasShortTitle(req.CopyRequirement); cr != "" {
+		r := []rune(cr)
+		if len(r) > 12 {
+			cr = string(r[:12])
+		}
+		return cr
+	}
+	switch req.Kind {
+	case "novel_promo":
+		return "小说推文项目"
+	case "xhs_batch":
+		return "小红书批跑项目"
+	default:
+		return "创意生图项目"
+	}
+}
+
+// canvasAutoTitle generates a concise 4-12 char abbreviated Chinese title for an
+// executed canvas via the configured fast text LLM, falling back deterministically
+// when offline or no text model is available (#316).
+func (s *Server) canvasAutoTitle(w http.ResponseWriter, r *http.Request) (any, error) {
+	var req canvasAutoTitleRequest
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	fallback := fallbackShortCanvasTitle(req)
+
+	var summary strings.Builder
+	if req.Kind != "" {
+		summary.WriteString("工作流类型：" + req.Kind + "\n")
+	}
+	if s := strings.TrimSpace(req.NovelTitle); s != "" {
+		summary.WriteString("小说标题：" + firstNRunes(s, 40) + "\n")
+	}
+	if s := strings.TrimSpace(req.Genre); s != "" {
+		summary.WriteString("题材：" + firstNRunes(s, 24) + "\n")
+	}
+	if s := strings.TrimSpace(req.WorldSummary); s != "" {
+		summary.WriteString("世界观：" + firstNRunes(s, 80) + "\n")
+	}
+	if len(req.Characters) > 0 {
+		limit := min(len(req.Characters), 5)
+		summary.WriteString("核心角色：" + strings.Join(req.Characters[:limit], "、") + "\n")
+	}
+	if s := strings.TrimSpace(firstStr(req.PersonaNiche, req.PersonaName)); s != "" {
+		summary.WriteString("博主定位：" + firstNRunes(s, 60) + "\n")
+	}
+	if len(req.Topics) > 0 {
+		limit := min(len(req.Topics), 5)
+		trimmed := make([]string, 0, limit)
+		for _, tp := range req.Topics[:limit] {
+			if t := firstNRunes(strings.TrimSpace(tp), 36); t != "" {
+				trimmed = append(trimmed, t)
+			}
+		}
+		if len(trimmed) > 0 {
+			summary.WriteString("选题/分集：" + strings.Join(trimmed, "；") + "\n")
+		}
+	}
+	if len(req.Themes) > 0 {
+		limit := min(len(req.Themes), 5)
+		trimmed := make([]string, 0, limit)
+		for _, th := range req.Themes[:limit] {
+			if t := firstNRunes(strings.TrimSpace(th), 48); t != "" {
+				trimmed = append(trimmed, t)
+			}
+		}
+		if len(trimmed) > 0 {
+			summary.WriteString("画面主题：" + strings.Join(trimmed, "；") + "\n")
+		}
+	}
+	if s := strings.TrimSpace(req.CopyRequirement); s != "" {
+		summary.WriteString("文案需求：" + firstNRunes(s, 60) + "\n")
+	}
+
+	if strings.TrimSpace(summary.String()) == "" {
+		return map[string]any{"title": fallback, "source": "fallback"}, nil
+	}
+
+	sysPrompt := `你是创作工作台的画布缩略命名助手。请根据画布执行的内容，提炼一个极简、高辨识度的中文缩略名字。
+硬性要求：
+1. 长度严格控制在 4~12 个汉字（或中英混排不超过 14 字符），越精炼越容易在列表中一眼认出。
+2. 禁止使用书名号、引号、括号、句号或换行；不要包含「画布」「工作流」「未命名」「自动保存」等无意义后缀。
+3. 示例风格：凡人·掌天瓶推文、烬雪断簪古风漫、柯基科学喂养批、赛博猫咖封面对比。
+严格只输出一个 JSON 对象：{"title":"缩略名"}`
+
+	aiCtx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+	defer cancel()
+
+	chatRes, err := s.executeHostChatWithJSONFallback(aiCtx, hostChatRequest{
+		ModelRef:   strings.TrimSpace(req.ModelRef),
+		Scene:      "canvas",
+		Capability: "text",
+		System:     sysPrompt,
+		Messages:   []providers.ChatMessage{{Role: "user", Content: fmt.Sprintf("请为以下已执行画布起一个缩略名：\n%s", summary.String())}},
+		JSONMode:   true,
+	})
+	if err != nil {
+		return map[string]any{"title": fallback, "source": "fallback"}, nil
+	}
+
+	raw := strings.TrimSpace(asString(chatRes["text"]))
+	var parsed struct {
+		Title string `json:"title"`
+		Name  string `json:"name"`
+	}
+	title := ""
+	if cand := stripJSONCandidate(raw); cand != "" && json.Unmarshal([]byte(cand), &parsed) == nil {
+		title = sanitizeCanvasShortTitle(firstStr(parsed.Title, parsed.Name))
+	}
+	if title == "" {
+		title = sanitizeCanvasShortTitle(raw)
+	}
+	if len([]rune(title)) < 2 {
+		return map[string]any{"title": fallback, "source": "fallback"}, nil
+	}
+	return map[string]any{
+		"title":  title,
+		"source": "ai",
+		"model":  chatRes["model"],
+	}, nil
 }

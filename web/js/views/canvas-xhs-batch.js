@@ -282,6 +282,7 @@ export function createXhsBatchController({
   renderWorkspace,
   renderDrawer,
   saveCanvas,
+  autoSaveExecutedCanvas,
   normalizeRefList,
   openRefPickerForList,
 }) {
@@ -1119,6 +1120,9 @@ export function createXhsBatchController({
       node.items = append ? [...(node.items || []), ...incoming] : incoming;
       node.items.forEach((it, idx) => { it.index = idx; });
       recordEdit(true);
+      if (typeof autoSaveExecutedCanvas === "function") {
+        void autoSaveExecutedCanvas({ reason: "xhs_topics" });
+      }
       toast(`已生成 ${incoming.length} 条选题（共 ${node.items.length} 条），请人工审校后开跑`);
     } catch (e) {
       toast(e.message || "AI 生成选题失败");
@@ -1544,7 +1548,11 @@ export function createXhsBatchController({
     })) {
       return;
     }
-    if (state.dirty) await saveCanvas();
+    if (typeof autoSaveExecutedCanvas === "function") {
+      await autoSaveExecutedCanvas({ reason: "batch_start", triggerAIName: false });
+    } else if (state.dirty) {
+      await saveCanvas();
+    }
     payload.canvasId = state.docId || payload.canvasId;
     try {
       const res = await api("POST", "/api/canvas/batch/start", payload);
@@ -1555,7 +1563,11 @@ export function createXhsBatchController({
         state.activePanel = "batch";
         hideRecoverBannerIfMatch(res.batch.id);
         recordEdit(true);
-        await saveCanvas();
+        if (typeof autoSaveExecutedCanvas === "function") {
+          await autoSaveExecutedCanvas({ reason: "batch_started", triggerAIName: true });
+        } else {
+          await saveCanvas();
+        }
         toast(node?.type === "novel_director" ? "小说推文工作流已启动" : "批量小红书任务已启动");
       }
     } catch (e) {

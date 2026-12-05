@@ -70,7 +70,18 @@ function stripCanvasComboSuffix(raw) {
 }
 
 function isPlaceholderCanvasTitle(raw) {
-  return CANVAS_PLACEHOLDER_TITLES.has(stripCanvasComboSuffix(raw));
+  const s = stripCanvasComboSuffix(raw);
+  if (CANVAS_PLACEHOLDER_TITLES.has(s)) return true;
+  if (
+    s.startsWith("小说推文工坊")
+    || s.startsWith("小红书批量内容工厂")
+    || s.startsWith("一题多风格")
+    || s.startsWith("品牌多图对比")
+    || s.startsWith("社媒图文矩阵")
+  ) {
+    return true;
+  }
+  return false;
 }
 
 function cleanCanvasTitleCandidate(raw, maxLen = 28) {
@@ -574,6 +585,9 @@ export async function renderCanvas(host, ctx, params = {}) {
     if (!state.lastSnapshot) {
       state.lastSnapshot = JSON.stringify({ name: state.name, graph: state.graph });
     }
+    if (!(state.aiNamedDocIds instanceof Set)) {
+      state.aiNamedDocIds = new Set();
+    }
   } else {
     const freshGraph = blankGraph(catalog);
     state = {
@@ -584,6 +598,8 @@ export async function renderCanvas(host, ctx, params = {}) {
       name: "未命名画布",
       nameManual: false,
       autoTitlePromptSig: "",
+      aiNamedDocIds: new Set(),
+      executed: Boolean(requestedDocId),
       modelRef: modRes.defaultModel || "site:gpt-image-2.6",
       view: "free", // free | guided
       panX: 0,
@@ -632,7 +648,11 @@ export async function renderCanvas(host, ctx, params = {}) {
     state.name = doc.name || "未命名画布";
     state.nameManual = Boolean(doc.name && !isPlaceholderCanvasTitle(doc.name));
     state.autoTitlePromptSig = "";
+    state.executed = Boolean(doc.id);
     const d = typeof doc.data === "string" ? JSON.parse(doc.data) : (doc.data || {});
+    if (d.aiNamed && doc.id && state.aiNamedDocIds instanceof Set) {
+      state.aiNamedDocIds.add(doc.id);
+    }
     state.outputRelDir = typeof d.outputRelDir === "string" ? d.outputRelDir.trim() : "";
     state.outputDir = "";
     state.graph = normalizeGraphData(d, catalog, recipes);
@@ -650,6 +670,30 @@ export async function renderCanvas(host, ctx, params = {}) {
     state.undoStack = [];
     state.redoStack = [];
     state.lastSnapshot = JSON.stringify({ name: state.name, graph: state.graph });
+
+    const batchNode = (state.graph.nodes || []).find((n) => (n.type === "batch_runner" || n.type === "novel_director") && n.batchId);
+    state.activeBatchId = batchNode?.batchId || "";
+  }
+
+  function hydrateLoadedCanvasRuntime() {
+    const batchNodes = (state.graph.nodes || []).filter((n) => (n.type === "batch_runner" || n.type === "novel_director") && n.batchId);
+    batchNodes.forEach((n) => {
+      if (xhsBatch && typeof xhsBatch.refreshBatchDetail === "function") {
+        void xhsBatch.refreshBatchDetail(n.batchId, true).then((d) => {
+          if (d) renderWorkspace();
+        });
+      }
+    });
+    const outRunIds = [...new Set((state.graph.nodes || []).filter((n) => n.type === "output" && n.runId).map((n) => n.runId))];
+    outRunIds.slice(0, 6).forEach((rid) => {
+      if (state.runsById.has(rid)) return;
+      void api("GET", `/api/works/${encodeURIComponent(rid)}`).then((detail) => {
+        if (detail?.run) {
+          upsertRun(detail.run);
+          renderWorkspace();
+        }
+      }).catch(() => {});
+    });
   }
 
   if (shouldFetchRequestedDoc && state.docId) {
@@ -1008,43 +1052,201 @@ export async function renderCanvas(host, ctx, params = {}) {
     recordEdit(false);
   });
 
+  let aiNamingBusy = false;
+  const aiNameBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm",
+    style: { padding: "4px 7px" },
+    title: "让 AI 根据当前画布内容自动起一个简洁缩略名",
+    onClick: async () => {
+      if (aiNamingBusy) return;
+      aiNamingBusy = true;
+      aiNameBtn.disabled = true;
+      aiNameBtn.textContent = "…";
+      try {
+        const res = await requestCanvasAIShortTitle({ force: true, showToast: true });
+        if (res?.title && state.docId) {
+          await saveCanvas({ silent: true, auto: true });
+        }
+      } finally {
+        aiNamingBusy = false;
+        aiNameBtn.disabled = false;
+        aiNameBtn.textContent = "✨";
+      }
+    },
+  }, "✨");
+  const titleWrap = el("div", { class: "pc-title-wrap" }, titleIn, aiNameBtn);
+
   const recentBtn = el("button", {
     type: "button",
     class: "btn btn-sm",
     "aria-expanded": "false",
-    onClick: (e) => {
+    onClick: async (e) => {
       e.stopPropagation();
       const wrap = recentBtn.closest(".pc-open-canvases");
       const open = !wrap.classList.contains("is-open");
       wrap.classList.toggle("is-open", open);
       recentBtn.setAttribute("aria-expanded", String(open));
-      if (open) renderRecentMenu();
+      if (open) {
+        renderRecentMenu();
+        // Refresh saved list quietly so newly auto-saved or renamed canvases stay current.
+        try {
+          const fresh = await api("GET", "/api/docs/canvas");
+          if (Array.isArray(fresh?.items)) {
+            docs = fresh.items;
+            syncRecentBtnLabel();
+            if (wrap.classList.contains("is-open")) renderRecentMenu();
+          }
+        } catch {}
+      }
     },
-  }, "📂 打开 ⌄");
+  }, docs.length ? `📂 打开 (${docs.length}) ⌄` : "📂 打开 ⌄");
+
+  function syncRecentBtnLabel() {
+    recentBtn.textContent = docs.length ? `📂 打开 (${docs.length}) ⌄` : "📂 打开 ⌄";
+  }
+
+  let recentSearchQuery = "";
   const recentList = el("div", { class: "pc-recent-list", role: "menu" });
   const recentWrap = el("div", { class: "pc-open-canvases" }, recentBtn, recentList);
 
+  function formatDocTime(raw) {
+    const s = String(raw || "").trim();
+    if (!s) return "本地保存";
+    const dt = new Date(s);
+    if (!Number.isNaN(dt.getTime())) {
+      const mm = String(dt.getMonth() + 1).padStart(2, "0");
+      const dd = String(dt.getDate()).padStart(2, "0");
+      const hh = String(dt.getHours()).padStart(2, "0");
+      const mi = String(dt.getMinutes()).padStart(2, "0");
+      return `${mm}-${dd} ${hh}:${mi}`;
+    }
+    return s.slice(0, 16).replace("T", " ");
+  }
+
+  function confirmDeleteSavedCanvas(docItem) {
+    const name = docItem.name || docItem.id;
+    let deleting = false;
+    showModal(
+      "删除已保存画布",
+      el("div", { class: "col", style: { gap: "8px" } },
+        el("div", null, `确定要删除画布「${name}」吗？`),
+        el("div", { class: "muted", style: { fontSize: "12px" } },
+          "仅删除该画布配置记录，不会删除已生成到本地磁盘的作品图片或设定圣经库。"
+        )
+      ),
+      [
+        el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
+        el("button", {
+          type: "button",
+          class: "btn btn-danger",
+          onClick: async () => {
+            if (deleting) return;
+            deleting = true;
+            try {
+              await api("DELETE", `/api/docs/canvas/${encodeURIComponent(docItem.id)}`);
+              docs = docs.filter((x) => x.id !== docItem.id);
+              if (state.docId === docItem.id) {
+                state.docId = "";
+                state.executed = false;
+                state.dirty = true;
+                updateStatusAndSummaries();
+              }
+              syncRecentBtnLabel();
+              closeModal();
+              renderRecentMenu();
+              toast(`已删除画布「${name}」`);
+            } catch (err) {
+              toast(err?.message || "删除画布失败");
+            } finally {
+              deleting = false;
+            }
+          },
+        }, "确认删除"),
+      ]
+    );
+  }
+
   function renderRecentMenu() {
     clear(recentList);
-    recentList.appendChild(el("span", { class: "muted", style: { padding: "4px 8px", fontSize: "11px" } }, `已保存画布 (${docs.length})`));
+    recentList.appendChild(el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", padding: "3px 6px" } },
+      el("span", { class: "muted", style: { fontSize: "11px" } }, `已保存画布 (${docs.length})`),
+      el("span", { class: "muted", style: { fontSize: "10.5px" } }, "执行自动保存")
+    ));
     if (!docs.length) {
-      recentList.appendChild(el("span", { class: "muted", style: { padding: "8px" } }, "暂无已保存画布"));
+      recentList.appendChild(el("span", { class: "muted", style: { padding: "10px 8px", fontSize: "12px" } }, "暂无已保存画布（运行任意画布后将自动保存）"));
       return;
     }
-    docs.forEach((d) => {
-      recentList.appendChild(el("button", {
-        type: "button",
-        role: "menuitem",
-        onClick: async () => {
-          recentWrap.classList.remove("is-open");
-          recentBtn.setAttribute("aria-expanded", "false");
-          try {
-            const r = await api("GET", `/api/docs/canvas/${encodeURIComponent(d.id)}`);
-            if (r.doc) { loadDocObj(r.doc); renderWorkspace(); }
-          } catch (err) { toast(err.message); }
+
+    const rowsHost = el("div", { class: "col", style: { gap: "2px" } });
+    const paintRows = () => {
+      clear(rowsHost);
+      const q = recentSearchQuery.trim().toLowerCase();
+      const filtered = q
+        ? docs.filter((d) => String(d.name || d.id || "").toLowerCase().includes(q))
+        : docs;
+      if (!filtered.length) {
+        rowsHost.appendChild(el("span", { class: "muted", style: { padding: "8px", fontSize: "12px" } }, "未找到匹配画布"));
+        return;
+      }
+      filtered.forEach((d) => {
+        const isCurrent = Boolean(state.docId && state.docId === d.id);
+        const openBtn = el("button", {
+          type: "button",
+          class: "pc-recent-open",
+          role: "menuitem",
+          title: `重新打开「${d.name || d.id}」`,
+          onClick: async () => {
+            recentWrap.classList.remove("is-open");
+            recentBtn.setAttribute("aria-expanded", "false");
+            try {
+              const r = await api("GET", `/api/docs/canvas/${encodeURIComponent(d.id)}`);
+              if (r.doc) {
+                loadDocObj(r.doc);
+                renderWorkspace();
+                hydrateLoadedCanvasRuntime();
+                setTimeout(fitView, 20);
+                toast(`已打开画布「${r.doc.name || d.id}」`);
+              }
+            } catch (err) { toast(err.message || "打开画布失败"); }
+          },
         },
-      }, el("strong", null, d.name || d.id), el("small", null, String(d.updatedAt || "").slice(0, 10) || "本地保存")));
-    });
+          el("div", { class: "row", style: { gap: "5px", alignItems: "center", minWidth: "0" } },
+            el("strong", { style: { flex: "1", minWidth: "0" } }, d.name || d.id),
+            isCurrent ? el("span", { class: "badge badge-accent", style: { fontSize: "9.5px", padding: "0 5px", flexShrink: "0" } }, "当前") : null
+          ),
+          el("small", null, formatDocTime(d.updatedAt))
+        );
+        const delBtn = el("button", {
+          type: "button",
+          class: "pc-recent-del",
+          title: `删除画布「${d.name || d.id}」`,
+          "aria-label": `删除画布 ${d.name || d.id}`,
+          onClick: (ev) => {
+            ev.stopPropagation();
+            confirmDeleteSavedCanvas(d);
+          },
+        }, "🗑");
+        rowsHost.appendChild(el("div", { class: "pc-recent-row" + (isCurrent ? " is-active" : "") }, openBtn, delBtn));
+      });
+    };
+
+    if (docs.length >= 5) {
+      const searchIn = el("input", {
+        type: "search",
+        class: "input pc-recent-search",
+        value: recentSearchQuery,
+        placeholder: "搜索已保存画布名称…",
+        onClick: (ev) => ev.stopPropagation(),
+      });
+      searchIn.addEventListener("input", () => {
+        recentSearchQuery = searchIn.value;
+        paintRows();
+      });
+      recentList.appendChild(searchIn);
+    }
+    paintRows();
+    recentList.appendChild(rowsHost);
   }
 
   const statusSpan = el("span", { dataset: { pcStatus: "1" }, role: "status" }, "已就绪");
@@ -1131,6 +1333,12 @@ export async function renderCanvas(host, ctx, params = {}) {
       return;
     }
     const data = typeof tpl.data === "string" ? JSON.parse(tpl.data) : (tpl.data || tpl);
+    state.docId = "";
+    state.workspaceKey = uid("wf");
+    state.outputRelDir = "";
+    state.outputDir = "";
+    state.activeBatchId = "";
+    state.executed = false;
     state.name = tpl.name;
     state.nameManual = false;
     state.autoTitlePromptSig = "";
@@ -1150,6 +1358,12 @@ export async function renderCanvas(host, ctx, params = {}) {
       return;
     }
     const data = typeof tpl.data === "string" ? JSON.parse(tpl.data) : (tpl.data || tpl);
+    state.docId = "";
+    state.workspaceKey = uid("wf");
+    state.outputRelDir = "";
+    state.outputDir = "";
+    state.activeBatchId = "";
+    state.executed = false;
     state.name = tpl.name;
     state.nameManual = false;
     state.autoTitlePromptSig = "";
@@ -1178,7 +1392,7 @@ export async function renderCanvas(host, ctx, params = {}) {
 
   const headerBar = el("header", { class: "pc-header" },
     el("div", { class: "pc-document-actions", role: "toolbar", "aria-label": "画布文档" },
-      titleIn,
+      titleWrap,
       el("button", { type: "button", class: "btn btn-sm", onClick: newCanvas }, "＋ 新建"),
       el("button", { type: "button", class: "btn btn-sm", onClick: openSaveDialog }, "💾 保存"),
       recentWrap,
@@ -1545,7 +1759,8 @@ export async function renderCanvas(host, ctx, params = {}) {
     recordEdit: (...args) => recordEdit(...args),
     renderWorkspace: () => renderWorkspace(),
     renderDrawer: () => renderDrawer(),
-    saveCanvas: () => saveCanvas(),
+    saveCanvas: (...args) => saveCanvas(...args),
+    autoSaveExecutedCanvas: (...args) => autoSaveExecutedCanvas(...args),
     normalizeRefList,
     openRefPickerForList,
   });
@@ -1560,6 +1775,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     renderDrawer: () => renderDrawer(),
     openRefPickerForList,
     xhsBatch,
+    autoSaveExecutedCanvas: (...args) => autoSaveExecutedCanvas(...args),
   });
 
   const workspaceArea = el("div", { class: "pc-workspace" },
@@ -4083,6 +4299,8 @@ export async function renderCanvas(host, ctx, params = {}) {
     state.workspaceKey = uid("wf");
     state.outputRelDir = "";
     state.outputDir = "";
+    state.activeBatchId = "";
+    state.executed = false;
     state.name = "未命名画布";
     state.nameManual = false;
     state.autoTitlePromptSig = "";
@@ -4256,19 +4474,153 @@ export async function renderCanvas(host, ctx, params = {}) {
     searchIn.focus();
   }
 
+  function buildCanvasAutoTitlePayload() {
+    const nodes = state.graph?.nodes || [];
+    const novelSrc = nodes.find((n) => n.type === "novel_source");
+    const novelBible = nodes.find((n) => n.type === "novel_bible");
+    const novelDir = nodes.find((n) => n.type === "novel_director");
+    const persona = nodes.find((n) => n.type === "persona");
+    const topicsNode = nodes.find((n) => n.type === "topics");
+    const batchNode = nodes.find((n) => n.type === "batch_runner");
+    const copyNodes = nodes.filter((n) => n.type === "copy");
+
+    const kind = (novelSrc || novelBible || novelDir)
+      ? "novel_promo"
+      : ((persona || topicsNode || batchNode) ? "xhs_batch" : "combo");
+
+    const themes = [];
+    for (const n of nodes) {
+      if (n.type === "parameters" && Array.isArray(n.fields?.theme)) {
+        for (const t of n.fields.theme) {
+          const s = String(t || "").trim();
+          if (s && themes.length < 5) themes.push(s.slice(0, 60));
+        }
+      } else if (n.type === "prompt" && n.text) {
+        const s = String(n.text || "").trim();
+        if (s && themes.length < 5) themes.push(s.slice(0, 60));
+      }
+    }
+    if (!themes.length && state.assistantPrompt) {
+      themes.push(String(state.assistantPrompt).trim().slice(0, 60));
+    }
+
+    const topics = [];
+    if (novelSrc?.episodes?.length) {
+      for (const ep of novelSrc.episodes) {
+        const tp = String(ep?.topic || "").trim();
+        if (tp && topics.length < 5) topics.push(tp.slice(0, 48));
+      }
+    }
+    if (topicsNode?.items?.length) {
+      for (const it of topicsNode.items) {
+        const tp = String(it?.topic || "").trim();
+        if (tp && topics.length < 5) topics.push(tp.slice(0, 48));
+      }
+    }
+
+    const characters = (novelBible?.characters || [])
+      .map((c) => String(c?.name || "").trim())
+      .filter(Boolean)
+      .slice(0, 5);
+
+    const modelRef = novelSrc?.modelRef
+      || novelDir?.copyModelRef
+      || topicsNode?.modelRef
+      || batchNode?.copyModelRef
+      || copyNodes[0]?.modelRef
+      || state.assistantModelRef
+      || modRes?.sceneModels?.canvas
+      || modRes?.defaultTextModel
+      || "";
+
+    return {
+      kind,
+      currentName: state.name || "",
+      novelTitle: String(novelBible?.novelTitle || novelSrc?.novelTitle || "").trim(),
+      genre: String(novelBible?.genre || "").trim(),
+      worldSummary: String(novelBible?.worldSummary || "").trim(),
+      characters,
+      personaName: String(persona?.name || "").trim(),
+      personaNiche: String(persona?.niche || "").trim(),
+      topics,
+      themes,
+      copyRequirement: String(copyNodes[0]?.requirement || "").trim(),
+      modelRef,
+    };
+  }
+
+  function deriveLocalShortFallbackName() {
+    const p = buildCanvasAutoTitlePayload();
+    if (p.novelTitle) {
+      const nt = cleanCanvasTitleCandidate(p.novelTitle, 9) || p.novelTitle.slice(0, 9);
+      return p.kind === "novel_promo" && !nt.includes("推文") ? `${nt}·推文` : nt;
+    }
+    for (const arr of [p.topics, p.themes]) {
+      for (const s of arr) {
+        const c = cleanCanvasTitleCandidate(s, 12);
+        if (c) return c;
+      }
+    }
+    if (p.personaNiche || p.personaName) {
+      const c = cleanCanvasTitleCandidate(p.personaNiche || p.personaName, 11);
+      if (c) return c;
+    }
+    if (p.copyRequirement) {
+      const c = cleanCanvasTitleCandidate(p.copyRequirement, 12);
+      if (c) return c;
+    }
+    return p.kind === "novel_promo" ? "小说推文项目" : (p.kind === "xhs_batch" ? "小红书批跑" : "创意生图画布");
+  }
+
+  function buildCanvasDocDataPayload() {
+    return {
+      format: 2,
+      nodes: state.graph.nodes,
+      edges: state.graph.edges,
+      view: state.view,
+      panX: state.panX,
+      panY: state.panY,
+      scale: state.scale,
+      executed: Boolean(state.executed),
+      aiNamed: Boolean(state.docId && state.aiNamedDocIds instanceof Set && state.aiNamedDocIds.has(state.docId)),
+      ...(state.outputRelDir ? { outputRelDir: state.outputRelDir } : {}),
+      ...(state.assistantRecommendedStyles?.length ? { recommendedStyles: state.assistantRecommendedStyles } : {}),
+    };
+  }
+
   function openSaveDialog() {
     let defaultName = state.name || "";
-    const isGenericName = !state.nameManual && (
-      isPlaceholderCanvasTitle(defaultName)
-      || defaultName === "小红书批量内容工厂（身份 → 选题 → 轮询图文）"
-    );
+    const isGenericName = !state.nameManual && isPlaceholderCanvasTitle(defaultName);
     if (isGenericName) {
-      const pNode = (state.graph.nodes || []).find((n) => n.type === "persona");
-      const nicheTitle = cleanCanvasTitleCandidate(pNode?.niche || "", 30);
-      if (nicheTitle) defaultName = nicheTitle;
+      defaultName = deriveLocalShortFallbackName();
     }
-    const nameInput = el("input", { class: "input", value: defaultName, placeholder: "例如：封面画风对比测试" });
-    showModal("保存画布", field("画布名称", nameInput), [
+    const nameInput = el("input", { class: "input", value: defaultName, placeholder: "例如：凡人·掌天瓶推文", style: { flex: "1" } });
+    const aiSuggestBtn = el("button", {
+      type: "button",
+      class: "btn btn-sm",
+      title: "让 AI 根据画布内容生成一个简洁缩略名",
+      onClick: async () => {
+        aiSuggestBtn.disabled = true;
+        aiSuggestBtn.textContent = "✨ 起名中…";
+        try {
+          const res = await api("POST", "/api/canvas/auto-title", buildCanvasAutoTitlePayload());
+          if (res?.title) {
+            nameInput.value = res.title;
+            nameInput.focus();
+            nameInput.select();
+          }
+        } catch (err) {
+          toast(err?.message || "AI 起名失败");
+        } finally {
+          aiSuggestBtn.disabled = false;
+          aiSuggestBtn.textContent = "✨ AI 缩略起名";
+        }
+      },
+    }, "✨ AI 缩略起名");
+    showModal("保存画布", el("div", { class: "col", style: { gap: "8px", minWidth: "min(420px, 84vw)" } },
+      el("div", { class: "row", style: { gap: "6px", alignItems: "center" } }, nameInput, aiSuggestBtn),
+      el("span", { class: "muted", style: { fontSize: "11.5px" } }, "执行过的画布会自动保存；也可随时在顶部「📂 打开」菜单中重新打开或删除。")
+    ), [
       el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
       el("button", {
         type: "button",
@@ -4286,29 +4638,96 @@ export async function renderCanvas(host, ctx, params = {}) {
     nameInput.select();
   }
 
-  async function saveCanvas() {
+  let activeSaveChain = Promise.resolve();
+
+  async function saveCanvas({ silent = false, auto = false } = {}) {
+    const run = async () => {
+      try {
+        const res = await api("PUT", `/api/docs/canvas/${encodeURIComponent(state.docId || "new")}`, {
+          name: state.name || "未命名画布",
+          data: buildCanvasDocDataPayload(),
+        });
+        state.docId = res.doc.id;
+        state.dirty = false;
+        state.lastSnapshot = JSON.stringify({ name: state.name, graph: state.graph });
+        docs = (await api("GET", "/api/docs/canvas").catch(() => ({ items: docs }))).items || [];
+        syncRecentBtnLabel();
+        updateStatusAndSummaries();
+        if (!silent) toast("画布已保存到本地");
+        else if (auto && statusSpan) statusSpan.textContent = "已自动保存";
+        return res.doc;
+      } catch (e) {
+        if (!silent) toast(e.message);
+        return null;
+      }
+    };
+    const next = activeSaveChain.then(run, run);
+    activeSaveChain = next.then(() => undefined, () => undefined);
+    return next;
+  }
+
+  async function requestCanvasAIShortTitle({ targetDocId = "", force = false, showToast = false } = {}) {
+    const docIdAtStart = targetDocId || state.docId || "";
+    if (!force && state.nameManual) return null;
+    if (!force && docIdAtStart && state.aiNamedDocIds instanceof Set && state.aiNamedDocIds.has(docIdAtStart)) {
+      return null;
+    }
+    const payload = buildCanvasAutoTitlePayload();
     try {
-      const res = await api("PUT", `/api/docs/canvas/${encodeURIComponent(state.docId || "new")}`, {
-        name: state.name || "未命名画布",
-        data: {
-          format: 2,
-          nodes: state.graph.nodes,
-          edges: state.graph.edges,
-          view: state.view,
-          panX: state.panX,
-          panY: state.panY,
-          scale: state.scale,
-          ...(state.outputRelDir ? { outputRelDir: state.outputRelDir } : {}),
-          ...(state.assistantRecommendedStyles?.length ? { recommendedStyles: state.assistantRecommendedStyles } : {}),
-        },
-      });
-      state.docId = res.doc.id;
-      state.dirty = false;
-      state.lastSnapshot = JSON.stringify({ name: state.name, graph: state.graph });
-      docs = (await api("GET", "/api/docs/canvas").catch(() => ({ items: [] }))).items || [];
-      updateStatusAndSummaries();
-      toast("画布已保存到本地");
-    } catch (e) { toast(e.message); }
+      const res = await api("POST", "/api/canvas/auto-title", payload);
+      const shortTitle = String(res?.title || "").trim();
+      if (!shortTitle) return null;
+      if (docIdAtStart && state.aiNamedDocIds instanceof Set) {
+        state.aiNamedDocIds.add(docIdAtStart);
+      }
+      const sameDoc = !docIdAtStart || state.docId === docIdAtStart;
+      if (sameDoc && (force || !state.nameManual)) {
+        state.name = shortTitle;
+        if (force) state.nameManual = true;
+        if (document.activeElement !== titleIn) titleIn.value = shortTitle;
+        if (state.docId) {
+          await saveCanvas({ silent: true, auto: true });
+        } else {
+          updateStatusAndSummaries();
+        }
+      } else if (docIdAtStart && !sameDoc) {
+        // User already switched away while AI was naming; rename that saved doc directly in SQLite.
+        try {
+          const got = await api("GET", `/api/docs/canvas/${encodeURIComponent(docIdAtStart)}`);
+          if (got?.doc) {
+            const parsedData = typeof got.doc.data === "string" ? JSON.parse(got.doc.data) : (got.doc.data || {});
+            parsedData.aiNamed = true;
+            await api("PUT", `/api/docs/canvas/${encodeURIComponent(docIdAtStart)}`, {
+              name: shortTitle,
+              data: parsedData,
+            });
+            docs = (await api("GET", "/api/docs/canvas").catch(() => ({ items: docs }))).items || [];
+            syncRecentBtnLabel();
+          }
+        } catch {}
+      }
+      if (showToast) {
+        toast(`已为画布起名：「${shortTitle}」`);
+      }
+      return res;
+    } catch {
+      return null;
+    }
+  }
+
+  async function autoSaveExecutedCanvas({ reason = "", triggerAIName = true } = {}) {
+    state.executed = true;
+    const needsName = !state.nameManual && isPlaceholderCanvasTitle(state.name);
+    if (needsName) {
+      state.name = deriveLocalShortFallbackName();
+      if (document.activeElement !== titleIn) titleIn.value = state.name;
+    }
+    const saved = await saveCanvas({ silent: true, auto: true });
+    const savedId = saved?.id || state.docId || "";
+    if (triggerAIName && savedId && !state.nameManual && !(state.aiNamedDocIds instanceof Set && state.aiNamedDocIds.has(savedId))) {
+      void requestCanvasAIShortTitle({ targetDocId: savedId, force: false, showToast: false });
+    }
+    return saved;
   }
 
   async function syncCanvas() {
@@ -4381,6 +4800,7 @@ export async function renderCanvas(host, ctx, params = {}) {
         usedSkills: Array.isArray(res.usedSkills) ? res.usedSkills : [],
       };
       recordEdit(true);
+      void autoSaveExecutedCanvas({ reason: "copy_node" });
       toast(`「${copyNode.title || "文案生成"}」已生成 ${titles.length} 个备选标题与正文`);
       schedulePostSync();
     } catch (e) {
@@ -4569,6 +4989,7 @@ export async function renderCanvas(host, ctx, params = {}) {
         state.activePanel = "";
       }
       renderWorkspace();
+      void autoSaveExecutedCanvas({ reason: "generate_items" });
       toast(`已提交 ${items.length} 张组合生图（${effRes.toUpperCase()}）`);
     } catch (e) {
       if (maybeHandleAssetLockedError(e, {
@@ -4623,6 +5044,12 @@ export async function renderCanvas(host, ctx, params = {}) {
           class: "btn btn-sm btn-primary",
           style: { flexShrink: "0" },
           onClick: () => {
+            state.docId = "";
+            state.workspaceKey = uid("wf");
+            state.outputRelDir = "";
+            state.outputDir = "";
+            state.activeBatchId = "";
+            state.executed = false;
             state.name = tpl.name;
             state.nameManual = false;
             state.autoTitlePromptSig = "";
@@ -4678,4 +5105,5 @@ export async function renderCanvas(host, ctx, params = {}) {
   });
 
   renderWorkspace();
+  if (state.docId) hydrateLoadedCanvasRuntime();
 }

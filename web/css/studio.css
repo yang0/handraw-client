@@ -3727,33 +3727,79 @@ dialog.modal-picker .modal-body {
   left: 0;
   top: calc(100% + 4px);
   z-index: 20;
-  width: 270px;
-  max-height: min(420px, 65vh);
+  width: 320px;
+  max-height: min(440px, 68vh);
   overflow-y: auto;
   padding: 6px;
   border: 1px solid var(--line);
   border-radius: 12px;
   background: var(--surface);
   box-shadow: var(--shadow);
-  gap: 2px;
+  gap: 3px;
 }
 .pc-open-canvases.is-open > .pc-recent-list { display: grid; }
-.pc-recent-list > button {
+.pc-recent-search {
+  width: 100%;
+  padding: 5px 8px;
+  font-size: 12px;
+  margin-bottom: 4px;
+}
+.pc-recent-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  padding: 2px 3px 2px 2px;
+}
+.pc-recent-row:hover {
+  background: var(--surface-2);
+  border-color: var(--line);
+}
+.pc-recent-row.is-active {
+  background: var(--accent-soft, rgba(196, 62, 47, 0.08));
+  border-color: color-mix(in srgb, var(--accent) 38%, var(--line));
+}
+.pc-recent-open {
+  flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 2px;
   text-align: left;
-  padding: 7px 9px;
-  border-radius: 8px;
-  border: 1px solid transparent;
+  padding: 5px 7px;
+  border: none;
+  border-radius: 6px;
   background: transparent;
   color: var(--ink);
   cursor: pointer;
   font: inherit;
 }
-.pc-recent-list > button:hover { background: var(--surface-2); border-color: var(--line); }
+.pc-recent-del {
+  flex-shrink: 0;
+  width: 26px;
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-muted);
+  cursor: pointer;
+  font-size: 13px;
+}
+.pc-recent-del:hover {
+  background: rgba(183, 66, 39, 0.12);
+  color: #b74227;
+}
 .pc-recent-list strong { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pc-recent-list small { font-size: 10.5px; color: var(--ink-muted); }
+.pc-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
 
 .pc-workspace {
   position: relative;

@@ -158,6 +158,7 @@ func (s *Server) routes() {
 
 	m.HandleFunc("POST /api/canvas/assistant", s.h(s.canvasAssistant))
 	m.HandleFunc("POST /api/canvas/copy", s.h(s.canvasCopy))
+	m.HandleFunc("POST /api/canvas/auto-title", s.h(s.canvasAutoTitle))
 	// Xiaohongshu batch workflow: personas, topic queues, resumable runner (#259)
 	m.HandleFunc("GET /api/canvas/personas", s.h(s.canvasPersonaList))
 	m.HandleFunc("POST /api/canvas/personas", s.h(s.canvasPersonaSave))

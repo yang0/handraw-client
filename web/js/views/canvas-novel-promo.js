@@ -339,6 +339,7 @@ export function createNovelPromoController({
   renderDrawer,
   openRefPickerForList,
   xhsBatch,
+  autoSaveExecutedCanvas,
 }) {
   let biblesCache = [];
   let biblesLoaded = false;
@@ -1129,6 +1130,9 @@ export function createNovelPromoController({
             }
           }
           recordEdit(true);
+          if (typeof autoSaveExecutedCanvas === "function") {
+            void autoSaveExecutedCanvas({ reason: "novel_analyze" });
+          }
           const cCnt = res?.bible?.characters?.length || 0;
           const pCnt = res?.bible?.props?.length || 0;
           const sCnt = res?.bible?.scenes?.length || 0;
@@ -1584,6 +1588,9 @@ export function createNovelPromoController({
               note: desc,
             }];
             recordEdit(false);
+            if (typeof autoSaveExecutedCanvas === "function") {
+              void autoSaveExecutedCanvas({ reason: "novel_asset_done", triggerAIName: false });
+            }
           }
           if (batchSession.active && batchSession.nodeId === job.nodeId) {
             batchSession.completed++;
@@ -1626,9 +1633,20 @@ export function createNovelPromoController({
       toast("请先填写名称与静态外观锚点词");
       return false;
     }
-    const { modelRef } = resolveEffectiveAssetVisual(bibleNode, kind, item);
-    const allowed = await preflightGeneratePermissions({ modelRef, count: 1 });
-    if (!allowed) return false;
+    const { modelRef, style, layout } = resolveEffectiveAssetVisual(bibleNode, kind, item);
+    if (preflightGeneratePermissions({
+      modelRef,
+      items: [{ style, layout }],
+      styles: catalog?.styles || [],
+      layouts: catalog?.layouts || [],
+      actionLabel: "解锁并生定妆图",
+      onUnlocked: () => { void triggerSingleAssetSheet(bibleNode, kind, item); },
+    })) {
+      return false;
+    }
+    if (typeof autoSaveExecutedCanvas === "function") {
+      void autoSaveExecutedCanvas({ reason: "novel_asset_single" });
+    }
     return submitOneAssetJob(bibleNode, kind, item);
   }
 
@@ -1644,9 +1662,24 @@ export function createNovelPromoController({
       toast("当前没有可提交生图的有效设定项（请确认已填写名称或外观描述）");
       return;
     }
-    const { modelRef } = resolveEffectiveAssetVisual(bibleNode, valid[0].kind, valid[0].item);
-    const allowed = await preflightGeneratePermissions({ modelRef, count: valid.length });
-    if (!allowed) return;
+    const { modelRef, style } = resolveEffectiveAssetVisual(bibleNode, valid[0].kind, valid[0].item);
+    const checkItems = valid.map(({ kind, item }) => {
+      const v = resolveEffectiveAssetVisual(bibleNode, kind, item);
+      return { style: v.style || style, layout: v.layout };
+    });
+    if (preflightGeneratePermissions({
+      modelRef,
+      items: checkItems,
+      styles: catalog?.styles || [],
+      layouts: catalog?.layouts || [],
+      actionLabel: "解锁并批量出定妆图",
+      onUnlocked: () => { void triggerBatchAssetSheets(bibleNode, entries); },
+    })) {
+      return;
+    }
+    if (typeof autoSaveExecutedCanvas === "function") {
+      void autoSaveExecutedCanvas({ reason: "novel_asset_batch" });
+    }
 
     batchSession = {
       active: true,

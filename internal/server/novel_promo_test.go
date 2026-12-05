@@ -644,3 +644,108 @@ func TestNovelBibleAsyncAssetSheetPreviewAndLiveStatus(t *testing.T) {
 	}
 	t.Fatalf("timed out waiting for async asset sheet to reach done: %+v", liveOut.Runs[subOut.RunID])
 }
+
+func TestCanvasAutoTitleAndDocReopenDelete(t *testing.T) {
+	failLLM := false
+	mockAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/chat/completions") {
+			if failLLM {
+				http.Error(w, "upstream down", http.StatusBadGateway)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{{"message": map[string]any{"content": `{"title":"《凡人·掌天瓶推文》"}`}}},
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(mockAPI.Close)
+
+	srv, stopJobs := setupTestServer(t, "")
+	defer stopJobs()
+
+	_, err := settings.Update(func(st *settings.Settings) error {
+		st.Providers = append(st.Providers, settings.Provider{
+			ID:      "mocktitle",
+			Name:    "MockTitle",
+			Kind:    "openai",
+			Purpose: "text",
+			BaseURL: mockAPI.URL + "/v1",
+			Enabled: true,
+			Models:  []settings.Model{{ID: "fast-txt", Label: "Fast", Kind: "text"}},
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = secrets.Set("provider:mocktitle", "sk-test")
+	h := srv.Handler()
+
+	// 1. AI short naming returns sanitized short title without quotes/brackets.
+	rrAI := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/auto-title", map[string]any{
+		"kind":       "novel_promo",
+		"novelTitle": "凡人修仙传人界篇",
+		"characters": []string{"韩立", "墨大夫"},
+		"topics":     []string{"七玄门少年偶得神秘小绿瓶"},
+		"modelRef":   "mocktitle:fast-txt",
+	})
+	if rrAI.Code != 200 {
+		t.Fatalf("auto-title failed: %d %s", rrAI.Code, rrAI.Body.String())
+	}
+	var aiOut struct {
+		Title  string `json:"title"`
+		Source string `json:"source"`
+	}
+	_ = json.Unmarshal(rrAI.Body.Bytes(), &aiOut)
+	if aiOut.Source != "ai" || aiOut.Title != "凡人·掌天瓶推文" {
+		t.Fatalf("expected sanitized AI title 凡人·掌天瓶推文, got %+v", aiOut)
+	}
+
+	// 2. Fallback short title works deterministically when LLM fails.
+	failLLM = true
+	rrFB := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/auto-title", map[string]any{
+		"kind":       "novel_promo",
+		"novelTitle": "凡人修仙传",
+		"modelRef":   "mocktitle:fast-txt",
+	})
+	if rrFB.Code != 200 {
+		t.Fatalf("auto-title fallback failed: %d %s", rrFB.Code, rrFB.Body.String())
+	}
+	_ = json.Unmarshal(rrFB.Body.Bytes(), &aiOut)
+	if aiOut.Source != "fallback" || aiOut.Title != "凡人修仙传·推文" {
+		t.Fatalf("expected deterministic fallback title, got %+v", aiOut)
+	}
+
+	// 3. Auto-saved canvas can be created, listed, reopened, and deleted.
+	rrPut := doReq(t, h, srv.Token, http.MethodPut, "/api/docs/canvas/new", map[string]any{
+		"name": "凡人·掌天瓶推文",
+		"data": map[string]any{"format": 2, "nodes": []any{}, "edges": []any{}, "executed": true, "aiNamed": true},
+	})
+	if rrPut.Code != 200 {
+		t.Fatalf("save canvas failed: %d %s", rrPut.Code, rrPut.Body.String())
+	}
+	var putOut struct {
+		Doc store.Doc `json:"doc"`
+	}
+	_ = json.Unmarshal(rrPut.Body.Bytes(), &putOut)
+	if putOut.Doc.ID == "" || putOut.Doc.Name != "凡人·掌天瓶推文" {
+		t.Fatalf("unexpected saved doc: %+v", putOut.Doc)
+	}
+
+	rrGet := doReq(t, h, srv.Token, http.MethodGet, "/api/docs/canvas/"+putOut.Doc.ID, nil)
+	if rrGet.Code != 200 || !strings.Contains(rrGet.Body.String(), "凡人·掌天瓶推文") {
+		t.Fatalf("reopen canvas failed: %d %s", rrGet.Code, rrGet.Body.String())
+	}
+
+	rrDel := doReq(t, h, srv.Token, http.MethodDelete, "/api/docs/canvas/"+putOut.Doc.ID, nil)
+	if rrDel.Code != 200 {
+		t.Fatalf("delete canvas failed: %d %s", rrDel.Code, rrDel.Body.String())
+	}
+	rrList := doReq(t, h, srv.Token, http.MethodGet, "/api/docs/canvas", nil)
+	if strings.Contains(rrList.Body.String(), putOut.Doc.ID) {
+		t.Fatalf("deleted canvas should no longer appear in list: %s", rrList.Body.String())
+	}
+}
