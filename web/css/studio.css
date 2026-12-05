@@ -8741,3 +8741,42 @@ dialog.modal-resource-editor .modal-body {
 @media (prefers-reduced-motion: reduce) {
   .pc-novel-asset-card { transition: none; }
 }
+
+.pc-novel-book-banner {
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: var(--accent-soft, rgba(196, 62, 47, 0.08));
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line));
+}
+.pc-novel-slice-preview {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--card, #fff);
+  border: 1px solid var(--line);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 155px;
+  overflow-y: auto;
+}
+.pc-novel-search-results {
+  max-height: 240px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.pc-novel-hit-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  cursor: pointer;
+}
+.pc-novel-hit-row:hover {
+  border-color: var(--accent);
+}

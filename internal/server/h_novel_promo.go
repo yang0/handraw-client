@@ -201,21 +201,136 @@ func (s *Server) canvasNovelBibleDelete(w http.ResponseWriter, r *http.Request) 
 
 // ---------- Novel Analysis (World Bible + Episode Outlines) ----------
 
+func mergeIncrementalNovelBible(existing, incoming *NovelBible) *NovelBible {
+	normInc := NormalizeNovelBible(incoming)
+	normEx := NormalizeNovelBible(existing)
+	if normEx == nil {
+		return normInc
+	}
+	if normInc == nil {
+		return normEx
+	}
+	merged := *normEx
+	if merged.Title == "" {
+		merged.Title = normInc.Title
+	}
+	if merged.Genre == "" {
+		merged.Genre = normInc.Genre
+	}
+	if merged.WorldSummary == "" {
+		merged.WorldSummary = normInc.WorldSummary
+	}
+	merged.NarrativePOV = normInc.NarrativePOV
+
+	charByName := map[string]int{}
+	for i, ch := range merged.Characters {
+		charByName[strings.ToLower(strings.TrimSpace(ch.Name))] = i
+	}
+	for _, ch := range normInc.Characters {
+		k := strings.ToLower(strings.TrimSpace(ch.Name))
+		if k == "" {
+			continue
+		}
+		if idx, ok := charByName[k]; ok {
+			if merged.Characters[idx].Appearance == "" {
+				merged.Characters[idx].Appearance = ch.Appearance
+			}
+			if merged.Characters[idx].RoleTag == "" {
+				merged.Characters[idx].RoleTag = ch.RoleTag
+			}
+			if ch.Wardrobe != "" && merged.Characters[idx].Wardrobe == "" {
+				merged.Characters[idx].Wardrobe = ch.Wardrobe
+			}
+			continue
+		}
+		if len(merged.Characters) < 12 {
+			ch.ID = fmt.Sprintf("char_%d", len(merged.Characters)+1)
+			charByName[k] = len(merged.Characters)
+			merged.Characters = append(merged.Characters, ch)
+		}
+	}
+
+	propByName := map[string]int{}
+	for i, pr := range merged.Props {
+		propByName[strings.ToLower(strings.TrimSpace(pr.Name))] = i
+	}
+	for _, pr := range normInc.Props {
+		k := strings.ToLower(strings.TrimSpace(pr.Name))
+		if k == "" {
+			continue
+		}
+		if idx, ok := propByName[k]; ok {
+			if merged.Props[idx].Description == "" {
+				merged.Props[idx].Description = pr.Description
+			}
+			continue
+		}
+		if len(merged.Props) < 12 {
+			pr.ID = fmt.Sprintf("prop_%d", len(merged.Props)+1)
+			propByName[k] = len(merged.Props)
+			merged.Props = append(merged.Props, pr)
+		}
+	}
+
+	sceneByName := map[string]int{}
+	for i, sc := range merged.Scenes {
+		sceneByName[strings.ToLower(strings.TrimSpace(sc.Name))] = i
+	}
+	for _, sc := range normInc.Scenes {
+		k := strings.ToLower(strings.TrimSpace(sc.Name))
+		if k == "" {
+			continue
+		}
+		if idx, ok := sceneByName[k]; ok {
+			if merged.Scenes[idx].Description == "" {
+				merged.Scenes[idx].Description = sc.Description
+			}
+			continue
+		}
+		if len(merged.Scenes) < 12 {
+			sc.ID = fmt.Sprintf("scene_%d", len(merged.Scenes)+1)
+			sceneByName[k] = len(merged.Scenes)
+			merged.Scenes = append(merged.Scenes, sc)
+		}
+	}
+	return &merged
+}
+
 func (s *Server) canvasNovelAnalyze(w http.ResponseWriter, r *http.Request) (any, error) {
 	var req struct {
-		Title             string `json:"title"`
-		Text              string `json:"text"`
-		SplitMode         string `json:"splitMode"`         // single | episodes
-		EpisodeCount      int    `json:"episodeCount"`      // 1..15
-		DefaultImageCount int    `json:"defaultImageCount"` // 4..12
-		NarrativePOV      string `json:"narrativePov"`      // first_person | third_person | dialogue
-		Direction         string `json:"direction"`
-		ModelRef          string `json:"modelRef"`
+		Title             string      `json:"title"`
+		Text              string      `json:"text"`
+		BookID            string      `json:"bookId"`
+		StartRune         int         `json:"startRune"`
+		WindowRunes       int         `json:"windowRunes"`
+		ExistingBible     *NovelBible `json:"existingBible"`
+		IncrementalBible  bool        `json:"incrementalBible"`
+		SplitMode         string      `json:"splitMode"`         // single | episodes
+		EpisodeCount      int         `json:"episodeCount"`      // 1..15
+		DefaultImageCount int         `json:"defaultImageCount"` // 4..12
+		NarrativePOV      string      `json:"narrativePov"`      // first_person | third_person | dialogue
+		Direction         string      `json:"direction"`
+		ModelRef          string      `json:"modelRef"`
 	}
 	if err := decode(r, &req); err != nil {
 		return nil, err
 	}
 	rawText := strings.TrimSpace(req.Text)
+	if rawText == "" && strings.TrimSpace(req.BookID) != "" {
+		meta, mErr := loadNovelBookMeta(req.BookID)
+		if mErr != nil {
+			return nil, mErr
+		}
+		content, cErr := loadNovelBookContent(req.BookID)
+		if cErr != nil {
+			return nil, cErr
+		}
+		if req.Title == "" {
+			req.Title = meta.Title
+		}
+		sliced := sliceNovelByRuneWindow(meta, content, req.StartRune, req.WindowRunes)
+		rawText = strings.TrimSpace(asString(sliced["text"]))
+	}
 	if len([]rune(rawText)) < 20 {
 		return nil, bad("请先粘贴至少 20 字的小说原文或导入 .txt / .md 文件")
 	}
@@ -301,6 +416,18 @@ func (s *Server) canvasNovelAnalyze(w http.ResponseWriter, r *http.Request) (any
 	if dir := strings.TrimSpace(req.Direction); dir != "" {
 		userMsg.WriteString("【改编重点/偏好提示】" + dir + "\n")
 	}
+	if req.IncrementalBible && req.ExistingBible != nil && (len(req.ExistingBible.Characters) > 0 || len(req.ExistingBible.Props) > 0 || len(req.ExistingBible.Scenes) > 0) {
+		userMsg.WriteString("\n【前序分批已锁定的设定资产（如本段再次登场请保持同名一致，并重点补充本段新登场的人物/道具/场景）】\n")
+		for _, ch := range req.ExistingBible.Characters {
+			userMsg.WriteString(fmt.Sprintf("- 已有角色：%s（%s）\n", ch.Name, ch.Appearance))
+		}
+		for _, pr := range req.ExistingBible.Props {
+			userMsg.WriteString(fmt.Sprintf("- 已有道具：%s（%s）\n", pr.Name, pr.Description))
+		}
+		for _, sc := range req.ExistingBible.Scenes {
+			userMsg.WriteString(fmt.Sprintf("- 已有场景：%s（%s）\n", sc.Name, sc.Description))
+		}
+	}
 	userMsg.WriteString("\n【小说原文内容】\n" + sampled)
 
 	chatRes, err := s.executeHostChatWithJSONFallback(r.Context(), hostChatRequest{
@@ -336,6 +463,9 @@ func (s *Server) canvasNovelAnalyze(w http.ResponseWriter, r *http.Request) (any
 	}
 	parsed.Bible.NarrativePOV = pov
 	normBible := NormalizeNovelBible(&parsed.Bible)
+	if req.IncrementalBible && req.ExistingBible != nil {
+		normBible = mergeIncrementalNovelBible(req.ExistingBible, normBible)
+	}
 
 	var episodes []BatchTopicItem
 	for i, ep := range parsed.Episodes {

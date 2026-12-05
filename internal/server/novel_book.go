@@ -1,0 +1,947 @@
+package server
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/yang0/handraw-client/internal/appdir"
+)
+
+const (
+	novelTargetSegmentRunes = 3200
+	novelMaxSegmentRunes    = 5200
+	novelDefaultWindowRunes = 12000
+	novelMaxWindowRunes     = 40000
+)
+
+var (
+	reOptionalHeadingLine = regexp.MustCompile(`^\s*(?:(?:第[一二三四五六七八九十百千万零〇两廿卅0-9]+[卷集部篇]\s*.*?\s*)?第[一二三四五六七八九十百千万零〇两廿卅0-9]+[章节回幕篇]|Chapter\s+\d+|【第[^】]{1,20}】|(?:楔子|序章|引子|尾声|番外)(?:\s+.*)?)\s*$`)
+	reBoilerplateNoise    = regexp.MustCompile(`(?i)(?:制作说明|版权信息|知轩藏书|多看\s*\d|定价[:：]|仅供个人学习|请勿用于商业|本书由.+整理|txt下载|电子书免费)`)
+)
+
+type NovelSegment struct {
+	Index     int    `json:"index"`
+	ByteStart int    `json:"byteStart"`
+	ByteEnd   int    `json:"byteEnd"`
+	RuneStart int    `json:"runeStart"`
+	RuneCount int    `json:"runeCount"`
+	Title     string `json:"title"`
+	HasHeader bool   `json:"hasHeader,omitempty"`
+	Preview   string `json:"preview"`
+}
+
+type NovelBookMeta struct {
+	ID              string         `json:"id"`
+	Title           string         `json:"title"`
+	FileName        string         `json:"fileName,omitempty"`
+	TotalBytes      int            `json:"totalBytes"`
+	TotalRunes      int            `json:"totalRunes"`
+	StoryStartRune  int            `json:"storyStartRune"`
+	StructureKind   string         `json:"structureKind"` // unstructured_blocks | chapters | mixed
+	DetectedHeaders int            `json:"detectedHeaders"`
+	SegmentCount    int            `json:"segmentCount"`
+	CreatedAt       int64          `json:"createdAt"`
+	Segments        []NovelSegment `json:"segments,omitempty"`
+}
+
+type NovelSearchHit struct {
+	Index        int     `json:"index"`
+	RuneOffset   int     `json:"runeOffset"`
+	Percent      float64 `json:"percent"`
+	SegmentIndex int     `json:"segmentIndex"`
+	SegmentTitle string  `json:"segmentTitle"`
+	Snippet      string  `json:"snippet"`
+}
+
+func novelBooksRootDir() string {
+	dir := filepath.Join(appdir.Root(), "novels")
+	_ = os.MkdirAll(dir, 0o755)
+	return dir
+}
+
+func novelBookDir(bookID string) string {
+	clean := regexp.MustCompile(`[^a-zA-Z0-9_-]`).ReplaceAllString(strings.TrimSpace(bookID), "")
+	if clean == "" {
+		return ""
+	}
+	return filepath.Join(novelBooksRootDir(), clean)
+}
+
+func isLikelyHeadingLine(trimmed string) bool {
+	if trimmed == "" {
+		return false
+	}
+	rc := utf8.RuneCountInString(trimmed)
+	if rc > 38 {
+		return false
+	}
+	if strings.HasPrefix(trimmed, "“") || strings.HasPrefix(trimmed, "\"") || strings.HasPrefix(trimmed, "「") {
+		return false
+	}
+	if strings.HasSuffix(trimmed, "。") || strings.HasSuffix(trimmed, "！") || strings.HasSuffix(trimmed, "？") || strings.HasSuffix(trimmed, "，") {
+		return false
+	}
+	return reOptionalHeadingLine.MatchString(trimmed)
+}
+
+func isLikelyShortSubtitle(trimmed string) bool {
+	if trimmed == "" {
+		return false
+	}
+	rc := utf8.RuneCountInString(trimmed)
+	if rc < 2 || rc > 18 {
+		return false
+	}
+	for _, forbid := range []string{"。", "！", "？", "，", "“", "”", "「", "」", "：", ":"} {
+		if strings.Contains(trimmed, forbid) {
+			return false
+		}
+	}
+	return !reOptionalHeadingLine.MatchString(trimmed)
+}
+
+func makeSnippetLead(text string, maxRunes int) string {
+	collapsed := strings.Join(strings.Fields(text), " ")
+	if collapsed == "" {
+		return ""
+	}
+	r := []rune(collapsed)
+	if len(r) <= maxRunes {
+		return string(r)
+	}
+	return string(r[:maxRunes]) + "…"
+}
+
+// splitGiantLineBySentence breaks an unstructured mega-paragraph (e.g. 50,000 chars with no \n)
+// along natural sentence punctuation near targetRunes so it never cuts mid-sentence.
+func splitGiantLineBySentence(line string, baseByte int, baseRune int) []struct {
+	byteStart int
+	byteEnd   int
+	runeStart int
+	runeCount int
+	text      string
+} {
+	var parts []struct {
+		byteStart int
+		byteEnd   int
+		runeStart int
+		runeCount int
+		text      string
+	}
+	startByte := 0
+	startRune := 0
+	curRunes := 0
+	lastGoodBreakByte := -1
+	lastGoodBreakRune := 0
+	totalRunes := 0
+
+	for idx, r := range line {
+		nextByte := idx + utf8.RuneLen(r)
+		curRunes++
+		totalRunes++
+		if r == '。' || r == '！' || r == '？' || r == '”' || r == '」' || r == '；' || r == '.' || r == '!' || r == '?' {
+			lastGoodBreakByte = nextByte
+			lastGoodBreakRune = totalRunes
+		}
+		if curRunes >= novelTargetSegmentRunes && lastGoodBreakByte > startByte {
+			parts = append(parts, struct {
+				byteStart int
+				byteEnd   int
+				runeStart int
+				runeCount int
+				text      string
+			}{
+				byteStart: baseByte + startByte,
+				byteEnd:   baseByte + lastGoodBreakByte,
+				runeStart: baseRune + startRune,
+				runeCount: lastGoodBreakRune - startRune,
+				text:      line[startByte:lastGoodBreakByte],
+			})
+			curRunes = totalRunes - lastGoodBreakRune
+			startByte = lastGoodBreakByte
+			startRune = lastGoodBreakRune
+			lastGoodBreakByte = -1
+		} else if curRunes >= novelMaxSegmentRunes {
+			parts = append(parts, struct {
+				byteStart int
+				byteEnd   int
+				runeStart int
+				runeCount int
+				text      string
+			}{
+				byteStart: baseByte + startByte,
+				byteEnd:   baseByte + nextByte,
+				runeStart: baseRune + startRune,
+				runeCount: totalRunes - startRune,
+				text:      line[startByte:nextByte],
+			})
+			curRunes = 0
+			startByte = nextByte
+			startRune = totalRunes
+			lastGoodBreakByte = -1
+		}
+	}
+	if startByte < len(line) {
+		parts = append(parts, struct {
+			byteStart int
+			byteEnd   int
+			runeStart int
+			runeCount int
+			text      string
+		}{
+			byteStart: baseByte + startByte,
+			byteEnd:   baseByte + len(line),
+			runeStart: baseRune + startRune,
+			runeCount: totalRunes - startRune,
+			text:      line[startByte:],
+		})
+	}
+	return parts
+}
+
+// IndexNovelContent indexes ANY novel text (from 100% unstructured plain text with zero
+// chapter headings up to multi-million-word serialized novels) into O(1)-seekable narrative
+// segments aligned to natural paragraph/sentence boundaries (#312).
+func IndexNovelContent(bookID, title, fileName, normalizedUTF8 string) NovelBookMeta {
+	type lineSpan struct {
+		byteStart int
+		byteEnd   int
+		runeStart int
+		runeCount int
+		raw       string
+		trimmed   string
+	}
+
+	var spans []lineSpan
+	bytePos := 0
+	runePos := 0
+	for bytePos < len(normalizedUTF8) {
+		nl := strings.IndexByte(normalizedUTF8[bytePos:], '\n')
+		var lineEnd int
+		var nextBytePos int
+		if nl < 0 {
+			lineEnd = len(normalizedUTF8)
+			nextBytePos = len(normalizedUTF8)
+		} else {
+			lineEnd = bytePos + nl
+			nextBytePos = lineEnd + 1
+		}
+		rawLine := normalizedUTF8[bytePos:lineEnd]
+		rc := utf8.RuneCountInString(rawLine)
+		if rc > novelMaxSegmentRunes {
+			subParts := splitGiantLineBySentence(rawLine, bytePos, runePos)
+			for _, sp := range subParts {
+				spans = append(spans, lineSpan{
+					byteStart: sp.byteStart,
+					byteEnd:   sp.byteEnd,
+					runeStart: sp.runeStart,
+					runeCount: sp.runeCount,
+					raw:       sp.text,
+					trimmed:   strings.TrimSpace(sp.text),
+				})
+			}
+		} else {
+			spans = append(spans, lineSpan{
+				byteStart: bytePos,
+				byteEnd:   nextBytePos,
+				runeStart: runePos,
+				runeCount: rc + (nextBytePos - lineEnd),
+				raw:       rawLine,
+				trimmed:   strings.TrimSpace(rawLine),
+			})
+		}
+		runePos += rc + (nextBytePos - lineEnd)
+		bytePos = nextBytePos
+	}
+
+	var segments []NovelSegment
+	curStartIdx := 0
+	curRunes := 0
+	curHeader := ""
+	detectedHeaders := 0
+
+	flushSegment := func(endIdxExclusive int) {
+		if endIdxExclusive <= curStartIdx || curStartIdx >= len(spans) {
+			return
+		}
+		bStart := spans[curStartIdx].byteStart
+		bEnd := spans[endIdxExclusive-1].byteEnd
+		rStart := spans[curStartIdx].runeStart
+		rCount := 0
+		var bodyBuf strings.Builder
+		for k := curStartIdx; k < endIdxExclusive; k++ {
+			rCount += spans[k].runeCount
+			if bodyBuf.Len() < 420 && spans[k].trimmed != "" {
+				if curHeader != "" && k == curStartIdx {
+					continue
+				}
+				if bodyBuf.Len() > 0 {
+					bodyBuf.WriteByte(' ')
+				}
+				bodyBuf.WriteString(spans[k].trimmed)
+			}
+		}
+		if strings.TrimSpace(normalizedUTF8[bStart:bEnd]) == "" {
+			curStartIdx = endIdxExclusive
+			curRunes = 0
+			curHeader = ""
+			return
+		}
+		preview := makeSnippetLead(bodyBuf.String(), 85)
+		segIdx := len(segments)
+		segTitle := curHeader
+		hasHdr := segTitle != ""
+		if segTitle == "" {
+			wanStart := float64(rStart) / 10000.0
+			lead := makeSnippetLead(bodyBuf.String(), 18)
+			if lead != "" {
+				segTitle = fmt.Sprintf("片段 %03d（%.1f万字）· %s", segIdx+1, wanStart, lead)
+			} else {
+				segTitle = fmt.Sprintf("片段 %03d（%.1f万字）", segIdx+1, wanStart)
+			}
+		}
+		segments = append(segments, NovelSegment{
+			Index:     segIdx,
+			ByteStart: bStart,
+			ByteEnd:   bEnd,
+			RuneStart: rStart,
+			RuneCount: rCount,
+			Title:     segTitle,
+			HasHeader: hasHdr,
+			Preview:   preview,
+		})
+		curStartIdx = endIdxExclusive
+		curRunes = 0
+		curHeader = ""
+	}
+
+	for i := 0; i < len(spans); i++ {
+		tr := spans[i].trimmed
+		if isLikelyHeadingLine(tr) {
+			if curRunes >= 180 {
+				flushSegment(i)
+			}
+			headerTitle := tr
+			// Look ahead up to 3 blank lines for a standalone short subtitle (e.g. "第一章\n\n山边小村")
+			for j := i + 1; j < len(spans) && j <= i+3; j++ {
+				if spans[j].trimmed == "" {
+					continue
+				}
+				if isLikelyShortSubtitle(spans[j].trimmed) && utf8.RuneCountInString(headerTitle) <= 12 {
+					headerTitle = headerTitle + " " + spans[j].trimmed
+				}
+				break
+			}
+			if curHeader == "" {
+				curHeader = headerTitle
+				detectedHeaders++
+			}
+			curRunes += spans[i].runeCount
+			continue
+		}
+
+		curRunes += spans[i].runeCount
+		// Even inside an unstructured book or an ultra-long chapter, split cleanly at paragraph breaks!
+		if curRunes >= novelTargetSegmentRunes && tr != "" {
+			if curHeader == "" || curRunes >= novelMaxSegmentRunes*2 {
+				flushSegment(i + 1)
+			}
+		}
+	}
+	flushSegment(len(spans))
+
+	// Detect leading ebook copyright/제작说明 noise block so "黄金开篇" jumps straight into story text.
+	storyStartRune := 0
+	if len(segments) > 1 {
+		seg0Text := normalizedUTF8[segments[0].ByteStart:segments[0].ByteEnd]
+		if segments[0].RuneCount < 900 && reBoilerplateNoise.MatchString(seg0Text) {
+			storyStartRune = segments[1].RuneStart
+		} else if segments[1].HasHeader && !segments[0].HasHeader && segments[0].RuneCount < 1200 {
+			storyStartRune = segments[1].RuneStart
+		}
+	}
+
+	structureKind := "unstructured_blocks"
+	if len(segments) > 0 {
+		ratio := float64(detectedHeaders) / float64(len(segments))
+		if detectedHeaders >= 3 && ratio >= 0.65 {
+			structureKind = "chapters"
+		} else if detectedHeaders >= 2 {
+			structureKind = "mixed"
+		}
+	}
+
+	cleanTitle := strings.TrimSpace(title)
+	if cleanTitle == "" && fileName != "" {
+		base := filepath.Base(fileName)
+		ext := filepath.Ext(base)
+		cleanTitle = strings.TrimSpace(strings.TrimSuffix(base, ext))
+		cleanTitle = strings.Trim(cleanTitle, "《》 ")
+	}
+	if cleanTitle == "" {
+		cleanTitle = "导入长篇小说"
+	}
+
+	return NovelBookMeta{
+		ID:              bookID,
+		Title:           cleanTitle,
+		FileName:        fileName,
+		TotalBytes:      len(normalizedUTF8),
+		TotalRunes:      runePos,
+		StoryStartRune:  storyStartRune,
+		StructureKind:   structureKind,
+		DetectedHeaders: detectedHeaders,
+		SegmentCount:    len(segments),
+		CreatedAt:       time.Now().Unix(),
+		Segments:        segments,
+	}
+}
+
+func saveNovelBook(title, fileName, rawText string) (NovelBookMeta, error) {
+	cleaned := strings.TrimPrefix(rawText, "\uFEFF")
+	cleaned = strings.ReplaceAll(cleaned, "\r\n", "\n")
+	cleaned = strings.ReplaceAll(cleaned, "\r", "\n")
+	if strings.TrimSpace(cleaned) == "" {
+		return NovelBookMeta{}, bad("小说内容为空")
+	}
+
+	sum := sha256.Sum256([]byte(cleaned))
+	bookID := "nbook_" + hex.EncodeToString(sum[:6])
+	dir := novelBookDir(bookID)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return NovelBookMeta{}, err
+	}
+
+	contentPath := filepath.Join(dir, "content.txt")
+	metaPath := filepath.Join(dir, "meta.json")
+
+	// Fast path if identical book was already indexed on disk.
+	if existingMeta, err := loadNovelBookMeta(bookID); err == nil && existingMeta.TotalBytes == len(cleaned) {
+		if strings.TrimSpace(title) != "" && existingMeta.Title != strings.TrimSpace(title) {
+			existingMeta.Title = strings.TrimSpace(title)
+			if mb, mErr := json.Marshal(existingMeta); mErr == nil {
+				_ = os.WriteFile(metaPath, mb, 0o644)
+			}
+		}
+		return existingMeta, nil
+	}
+
+	if err := os.WriteFile(contentPath, []byte(cleaned), 0o644); err != nil {
+		return NovelBookMeta{}, err
+	}
+	meta := IndexNovelContent(bookID, title, fileName, cleaned)
+	mb, err := json.Marshal(meta)
+	if err != nil {
+		return NovelBookMeta{}, err
+	}
+	if err := os.WriteFile(metaPath, mb, 0o644); err != nil {
+		return NovelBookMeta{}, err
+	}
+	return meta, nil
+}
+
+func loadNovelBookMeta(bookID string) (NovelBookMeta, error) {
+	dir := novelBookDir(bookID)
+	if dir == "" {
+		return NovelBookMeta{}, notFound("无效的书源 ID")
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "meta.json"))
+	if err != nil {
+		return NovelBookMeta{}, notFound("找不到已导入的小说书源，请重新导入文件")
+	}
+	var meta NovelBookMeta
+	if err := json.Unmarshal(raw, &meta); err != nil {
+		return NovelBookMeta{}, err
+	}
+	return meta, nil
+}
+
+func loadNovelBookContent(bookID string) (string, error) {
+	dir := novelBookDir(bookID)
+	if dir == "" {
+		return "", notFound("无效的书源 ID")
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "content.txt"))
+	if err != nil {
+		return "", notFound("找不到小说原文缓存，请重新导入文件")
+	}
+	return string(raw), nil
+}
+
+// runeOffsetToByteOffset maps a character offset to an exact UTF-8 byte offset using
+// the indexed segments in O(log S + segment_size) instead of scanning millions of runes!
+func runeOffsetToByteOffset(meta NovelBookMeta, content string, targetRune int) (byteOff int, actualRune int, segIdx int) {
+	if targetRune <= 0 || len(meta.Segments) == 0 {
+		return 0, 0, 0
+	}
+	if targetRune >= meta.TotalRunes {
+		return len(content), meta.TotalRunes, len(meta.Segments) - 1
+	}
+	idx := sort.Search(len(meta.Segments), func(i int) bool {
+		return meta.Segments[i].RuneStart+meta.Segments[i].RuneCount > targetRune
+	})
+	if idx >= len(meta.Segments) {
+		idx = len(meta.Segments) - 1
+	}
+	seg := meta.Segments[idx]
+	rem := targetRune - seg.RuneStart
+	if rem <= 0 {
+		return seg.ByteStart, seg.RuneStart, idx
+	}
+	bPos := seg.ByteStart
+	rPos := seg.RuneStart
+	for bPos < seg.ByteEnd && bPos < len(content) && rem > 0 {
+		_, sz := utf8.DecodeRuneInString(content[bPos:])
+		bPos += sz
+		rPos++
+		rem--
+	}
+	return bPos, rPos, idx
+}
+
+// snapByteWindowToParagraphs adjusts [startByte, endByte] outward/inward slightly so extracted
+// excerpts always begin and end on clean paragraph or sentence boundaries (never mid-word).
+func snapByteWindowToParagraphs(content string, startByte, endByte int) (int, int) {
+	if startByte < 0 {
+		startByte = 0
+	}
+	if endByte > len(content) {
+		endByte = len(content)
+	}
+	if startByte >= endByte {
+		return 0, minInt(len(content), 1000)
+	}
+	if startByte > 0 {
+		// Look backward up to 300 bytes for '\n', else forward up to 300 bytes for '\n' or '。'
+		backLimit := maxInt(0, startByte-300)
+		if nl := strings.LastIndexByte(content[backLimit:startByte], '\n'); nl >= 0 {
+			startByte = backLimit + nl + 1
+		} else {
+			fwdLimit := minInt(endByte, startByte+300)
+			if nlFwd := strings.IndexByte(content[startByte:fwdLimit], '\n'); nlFwd >= 0 {
+				startByte = startByte + nlFwd + 1
+			}
+		}
+	}
+	if endByte < len(content) {
+		fwdLimit := minInt(len(content), endByte+450)
+		if nl := strings.IndexByte(content[endByte:fwdLimit], '\n'); nl >= 0 {
+			endByte = endByte + nl
+		} else if idxP := strings.IndexAny(content[endByte:fwdLimit], "。！？\n"); idxP >= 0 {
+			_, sz := utf8.DecodeRuneInString(content[endByte+idxP:])
+			endByte = endByte + idxP + sz
+		}
+	}
+	for startByte < endByte && !utf8.RuneStart(content[startByte]) {
+		startByte++
+	}
+	for endByte < len(content) && !utf8.RuneStart(content[endByte]) {
+		endByte++
+	}
+	return startByte, endByte
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+func sliceNovelByRuneWindow(meta NovelBookMeta, content string, startRune, windowRunes int) map[string]any {
+	if windowRunes < 1500 {
+		windowRunes = novelDefaultWindowRunes
+	}
+	if windowRunes > novelMaxWindowRunes {
+		windowRunes = novelMaxWindowRunes
+	}
+	if startRune < 0 {
+		startRune = 0
+	}
+	if startRune >= meta.TotalRunes && meta.TotalRunes > 0 {
+		startRune = maxInt(0, meta.TotalRunes-windowRunes)
+	}
+	endTargetRune := minInt(meta.TotalRunes, startRune+windowRunes)
+
+	bStart, _, segStart := runeOffsetToByteOffset(meta, content, startRune)
+	bEnd, _, segEnd := runeOffsetToByteOffset(meta, content, endTargetRune)
+	bStart, bEnd = snapByteWindowToParagraphs(content, bStart, bEnd)
+
+	extracted := strings.TrimSpace(content[bStart:bEnd])
+	extractedRunes := utf8.RuneCountInString(extracted)
+	actualEndRune := minInt(meta.TotalRunes, startRune+extractedRunes)
+
+	pctStart := 0.0
+	pctEnd := 100.0
+	if meta.TotalRunes > 0 {
+		pctStart = float64(startRune) * 100.0 / float64(meta.TotalRunes)
+		pctEnd = float64(actualEndRune) * 100.0 / float64(meta.TotalRunes)
+	}
+	label := fmt.Sprintf("%.1f%%~%.1f%%（%.2f万~%.2f万字，共 %d 字）",
+		pctStart, pctEnd, float64(startRune)/10000.0, float64(actualEndRune)/10000.0, extractedRunes)
+
+	return map[string]any{
+		"bookId":        meta.ID,
+		"text":          extracted,
+		"runeCount":     extractedRunes,
+		"startRune":     startRune,
+		"endRune":       actualEndRune,
+		"nextStartRune": actualEndRune,
+		"hasMore":       actualEndRune < meta.TotalRunes,
+		"percentStart":  pctStart,
+		"percentEnd":    pctEnd,
+		"segmentStart":  segStart,
+		"segmentEnd":    segEnd,
+		"label":         label,
+	}
+}
+
+func summaryBookView(meta NovelBookMeta) map[string]any {
+	return map[string]any{
+		"id":              meta.ID,
+		"title":           meta.Title,
+		"fileName":        meta.FileName,
+		"totalBytes":      meta.TotalBytes,
+		"totalRunes":      meta.TotalRunes,
+		"storyStartRune":  meta.StoryStartRune,
+		"structureKind":   meta.StructureKind,
+		"detectedHeaders": meta.DetectedHeaders,
+		"segmentCount":    meta.SegmentCount,
+		"createdAt":       meta.CreatedAt,
+	}
+}
+
+// ---------- HTTP Handlers for Large / Unstructured Novel Books ----------
+
+func (s *Server) canvasNovelBookList(w http.ResponseWriter, r *http.Request) (any, error) {
+	entries, err := os.ReadDir(novelBooksRootDir())
+	if err != nil {
+		return map[string]any{"items": []any{}}, nil
+	}
+	type item struct {
+		meta NovelBookMeta
+	}
+	var list []item
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		if m, mErr := loadNovelBookMeta(e.Name()); mErr == nil {
+			list = append(list, item{meta: m})
+		}
+	}
+	sort.Slice(list, func(i, j int) bool {
+		return list[i].meta.CreatedAt > list[j].meta.CreatedAt
+	})
+	var out []map[string]any
+	for i, it := range list {
+		if i >= 25 {
+			break
+		}
+		out = append(out, summaryBookView(it.meta))
+	}
+	return map[string]any{"items": out}, nil
+}
+
+func (s *Server) canvasNovelBookImport(w http.ResponseWriter, r *http.Request) (any, error) {
+	ct := strings.ToLower(r.Header.Get("Content-Type"))
+	var (
+		title       string
+		fileName    string
+		rawText     string
+		windowRunes = novelDefaultWindowRunes
+	)
+
+	if strings.HasPrefix(ct, "multipart/form-data") {
+		if err := r.ParseMultipartForm(100 << 20); err != nil {
+			return nil, bad("解析上传小说文件失败（最大支持 100MB）：" + err.Error())
+		}
+		title = strings.TrimSpace(r.FormValue("title"))
+		if wStr := strings.TrimSpace(r.FormValue("windowRunes")); wStr != "" {
+			if n, nErr := strconv.Atoi(wStr); nErr == nil && n > 0 {
+				windowRunes = n
+			}
+		}
+		f, hdr, err := r.FormFile("file")
+		if err != nil {
+			return nil, bad("请选择要导入的 .txt 或 .md 小说文件")
+		}
+		defer f.Close()
+		fileName = hdr.Filename
+		rawBytes, err := io.ReadAll(io.LimitReader(f, 100<<20))
+		if err != nil {
+			return nil, err
+		}
+		if utf8.Valid(rawBytes) {
+			rawText = string(rawBytes)
+		} else {
+			// Replace invalid sequences safely if caller bypassed frontend TextDecoder("gb18030")
+			rawText = string(bytes.ToValidUTF8(rawBytes, []byte("")))
+		}
+	} else {
+		var body struct {
+			Title       string `json:"title"`
+			FileName    string `json:"fileName"`
+			Text        string `json:"text"`
+			WindowRunes int    `json:"windowRunes"`
+		}
+		if err := decode(r, &body); err != nil {
+			return nil, err
+		}
+		title = body.Title
+		fileName = body.FileName
+		rawText = body.Text
+		if body.WindowRunes > 0 {
+			windowRunes = body.WindowRunes
+		}
+	}
+
+	meta, err := saveNovelBook(title, fileName, rawText)
+	if err != nil {
+		return nil, err
+	}
+	content, err := loadNovelBookContent(meta.ID)
+	if err != nil {
+		return nil, err
+	}
+	initialSlice := sliceNovelByRuneWindow(meta, content, meta.StoryStartRune, windowRunes)
+	previewSegs := meta.Segments
+	if len(previewSegs) > 60 {
+		previewSegs = previewSegs[:60]
+	}
+	return map[string]any{
+		"book":         summaryBookView(meta),
+		"segments":     previewSegs,
+		"initialSlice": initialSlice,
+	}, nil
+}
+
+func (s *Server) canvasNovelBookGet(w http.ResponseWriter, r *http.Request) (any, error) {
+	id := r.PathValue("id")
+	meta, err := loadNovelBookMeta(id)
+	if err != nil {
+		return nil, err
+	}
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if offset < 0 {
+		offset = 0
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 80
+	}
+
+	end := minInt(len(meta.Segments), offset+limit)
+	var segSlice []NovelSegment
+	if offset < len(meta.Segments) {
+		segSlice = meta.Segments[offset:end]
+	}
+
+	var searchHits []NovelSearchHit
+	if q != "" {
+		content, cErr := loadNovelBookContent(id)
+		if cErr == nil {
+			searchHits = searchNovelKeyword(meta, content, q, 40)
+		}
+	}
+
+	return map[string]any{
+		"book":       summaryBookView(meta),
+		"segments":   segSlice,
+		"offset":     offset,
+		"limit":      limit,
+		"total":      len(meta.Segments),
+		"query":      q,
+		"searchHits": searchHits,
+	}, nil
+}
+
+func searchNovelKeyword(meta NovelBookMeta, content, query string, maxHits int) []NovelSearchHit {
+	q := strings.TrimSpace(query)
+	if q == "" || content == "" {
+		return nil
+	}
+	if maxHits <= 0 {
+		maxHits = 40
+	}
+	var hits []NovelSearchHit
+	searchFrom := 0
+	lastHitByte := -1000
+
+	for len(hits) < maxHits && searchFrom < len(content) {
+		rel := strings.Index(content[searchFrom:], q)
+		if rel < 0 {
+			break
+		}
+		matchByte := searchFrom + rel
+		searchFrom = matchByte + len(q)
+		// Coalesce dense occurrences within the same 400-byte paragraph neighborhood.
+		if matchByte-lastHitByte < 400 {
+			continue
+		}
+		lastHitByte = matchByte
+
+		// Binary search segment owning matchByte
+		segIdx := sort.Search(len(meta.Segments), func(i int) bool {
+			return meta.Segments[i].ByteEnd > matchByte
+		})
+		if segIdx >= len(meta.Segments) {
+			segIdx = maxInt(0, len(meta.Segments)-1)
+		}
+		var runeOff int
+		var segTitle string
+		if len(meta.Segments) > 0 {
+			seg := meta.Segments[segIdx]
+			segTitle = seg.Title
+			if matchByte >= seg.ByteStart {
+				runeOff = seg.RuneStart + utf8.RuneCountInString(content[seg.ByteStart:matchByte])
+			}
+		} else {
+			runeOff = utf8.RuneCountInString(content[:matchByte])
+		}
+
+		snipStart := maxInt(0, matchByte-120)
+		for snipStart < matchByte && !utf8.RuneStart(content[snipStart]) {
+			snipStart++
+		}
+		snipEnd := minInt(len(content), matchByte+len(q)+160)
+		for snipEnd < len(content) && !utf8.RuneStart(content[snipEnd]) {
+			snipEnd++
+		}
+		snippet := strings.Join(strings.Fields(content[snipStart:snipEnd]), " ")
+		pct := 0.0
+		if meta.TotalRunes > 0 {
+			pct = float64(runeOff) * 100.0 / float64(meta.TotalRunes)
+		}
+
+		hits = append(hits, NovelSearchHit{
+			Index:        len(hits),
+			RuneOffset:   runeOff,
+			Percent:      pct,
+			SegmentIndex: segIdx,
+			SegmentTitle: segTitle,
+			Snippet:      "…" + snippet + "…",
+		})
+	}
+	return hits
+}
+
+func (s *Server) canvasNovelBookSlice(w http.ResponseWriter, r *http.Request) (any, error) {
+	id := r.PathValue("id")
+	meta, err := loadNovelBookMeta(id)
+	if err != nil {
+		return nil, err
+	}
+	content, err := loadNovelBookContent(id)
+	if err != nil {
+		return nil, err
+	}
+
+	var req struct {
+		Mode         string   `json:"mode"`         // opening | char_window | percent | segments | around_rune
+		StartRune    int      `json:"startRune"`    // for char_window
+		AroundRune   int      `json:"aroundRune"`   // for keyword search hit
+		Percent      *float64 `json:"percent"`      // 0..100
+		WindowRunes  int      `json:"windowRunes"`  // 2000..40000
+		SegmentStart int      `json:"segmentStart"` // 0-based inclusive
+		SegmentEnd   int      `json:"segmentEnd"`   // 0-based inclusive
+	}
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+
+	win := req.WindowRunes
+	if win <= 0 {
+		win = novelDefaultWindowRunes
+	}
+	if win > novelMaxWindowRunes {
+		win = novelMaxWindowRunes
+	}
+
+	switch strings.ToLower(strings.TrimSpace(req.Mode)) {
+	case "opening":
+		return sliceNovelByRuneWindow(meta, content, meta.StoryStartRune, win), nil
+	case "around_rune":
+		// Put search hit ~20% into the window so there is setup context before the climax + full payoff after!
+		lead := win / 5
+		start := maxInt(0, req.AroundRune-lead)
+		return sliceNovelByRuneWindow(meta, content, start, win), nil
+	case "percent":
+		pct := 0.0
+		if req.Percent != nil {
+			pct = *req.Percent
+		}
+		if pct < 0 {
+			pct = 0
+		}
+		if pct > 99.5 {
+			pct = 99.5
+		}
+		start := int(float64(meta.TotalRunes) * pct / 100.0)
+		return sliceNovelByRuneWindow(meta, content, start, win), nil
+	case "segments":
+		if len(meta.Segments) == 0 {
+			return sliceNovelByRuneWindow(meta, content, 0, win), nil
+		}
+		s0 := maxInt(0, minInt(len(meta.Segments)-1, req.SegmentStart))
+		s1 := maxInt(s0, minInt(len(meta.Segments)-1, req.SegmentEnd))
+		bStart := meta.Segments[s0].ByteStart
+		bEnd := meta.Segments[s1].ByteEnd
+		rStart := meta.Segments[s0].RuneStart
+		rawSegText := content[bStart:bEnd]
+		rc := utf8.RuneCountInString(rawSegText)
+		truncated := false
+		if rc > novelMaxWindowRunes {
+			// Cap safely at novelMaxWindowRunes so a 500-segment selection never blows up LLM context.
+			res := sliceNovelByRuneWindow(meta, content, rStart, novelMaxWindowRunes)
+			res["truncated"] = true
+			return res, nil
+		}
+		extracted := strings.TrimSpace(rawSegText)
+		endRune := minInt(meta.TotalRunes, rStart+rc)
+		pctStart := 0.0
+		pctEnd := 100.0
+		if meta.TotalRunes > 0 {
+			pctStart = float64(rStart) * 100.0 / float64(meta.TotalRunes)
+			pctEnd = float64(endRune) * 100.0 / float64(meta.TotalRunes)
+		}
+		return map[string]any{
+			"bookId":        meta.ID,
+			"text":          extracted,
+			"runeCount":     utf8.RuneCountInString(extracted),
+			"startRune":     rStart,
+			"endRune":       endRune,
+			"nextStartRune": endRune,
+			"hasMore":       endRune < meta.TotalRunes,
+			"percentStart":  pctStart,
+			"percentEnd":    pctEnd,
+			"segmentStart":  s0,
+			"segmentEnd":    s1,
+			"truncated":     truncated,
+			"label":         fmt.Sprintf("片区 #%d~#%d（%.2f万~%.2f万字，共 %d 字）", s0+1, s1+1, float64(rStart)/10000.0, float64(endRune)/10000.0, utf8.RuneCountInString(extracted)),
+		}, nil
+	default: // char_window
+		return sliceNovelByRuneWindow(meta, content, req.StartRune, win), nil
+	}
+}

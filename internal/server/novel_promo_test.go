@@ -380,3 +380,129 @@ func TestNovelPromoEndToEndAnalyzeAssetSheetHybridPlanAndLongstrip(t *testing.T)
 		t.Fatalf("expected 设定圣经.json in export root: %v", err)
 	}
 }
+
+func TestNovelBookUnstructuredSlicingSearchAndIncrementalBible(t *testing.T) {
+	srv, _ := setupTestServer(t, "http://127.0.0.1:1")
+	h := srv.Handler()
+
+	// 1. Build a completely UNSTRUCTURED plain-text novel (~65,000 chars, ZERO chapter headings,
+	// including a giant 11,000-char single-line paragraph with no newlines) + a unique plot keyword in the middle.
+	var sb strings.Builder
+	for i := 0; i < 180; i++ {
+		sb.WriteString("少年韩立在山林间默默行走，青石小路蜿蜒曲折，晨雾笼罩着远处的峭壁与松林。")
+		sb.WriteString("他怀中揣着干粮，心中盘算着如何通过山门考核，眼神平静却透着远超同龄人的谨慎。\n")
+	}
+	// Inject a giant single-line unstructured paragraph with NO newlines + a distinct climax keyword!
+	for i := 0; i < 120; i++ {
+		sb.WriteString("夜色深沉如水，石屋内的药香愈发诡异，墙角的丹炉发出低沉嗡鸣。")
+		if i == 60 {
+			sb.WriteString("就在微弱月光映照下，草丛里露出一只布满暗金叶纹的掌天瓶，瓶口凝结着一滴翠绿欲滴的神秘绿液。")
+		}
+	}
+	sb.WriteString("\n")
+	for i := 0; i < 180; i++ {
+		sb.WriteString("此后数月，他在后山僻静药园独自打坐吐纳，从不轻易显露行迹，一步步积蓄实力。\n")
+	}
+	unstructuredText := sb.String()
+
+	// Import unstructured novel via POST /api/canvas/novel/books/import
+	rrImp := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/books/import", map[string]any{
+		"title":       "无章回非结构化测试长篇",
+		"text":        unstructuredText,
+		"windowRunes": 8000,
+	})
+	if rrImp.Code != 200 {
+		t.Fatalf("import unstructured book failed: %d %s", rrImp.Code, rrImp.Body.String())
+	}
+	var impOut struct {
+		Book struct {
+			ID            string `json:"id"`
+			TotalRunes    int    `json:"totalRunes"`
+			StructureKind string `json:"structureKind"`
+			SegmentCount  int    `json:"segmentCount"`
+		} `json:"book"`
+		InitialSlice struct {
+			Text          string `json:"text"`
+			RuneCount     int    `json:"runeCount"`
+			EndRune       int    `json:"endRune"`
+			NextStartRune int    `json:"nextStartRune"`
+		} `json:"initialSlice"`
+	}
+	if err := json.Unmarshal(rrImp.Body.Bytes(), &impOut); err != nil {
+		t.Fatal(err)
+	}
+	if impOut.Book.StructureKind != "unstructured_blocks" || impOut.Book.SegmentCount < 8 {
+		t.Fatalf("expected unstructured_blocks with >=8 segments, got %+v", impOut.Book)
+	}
+	if impOut.InitialSlice.RuneCount < 5000 || impOut.InitialSlice.RuneCount > 10000 {
+		t.Fatalf("unexpected initial slice runeCount: %d", impOut.InitialSlice.RuneCount)
+	}
+
+	// 2. Full-text search for "掌天瓶" inside the giant unstructured paragraph!
+	rrSearch := doReq(t, h, srv.Token, http.MethodGet, "/api/canvas/novel/books/"+impOut.Book.ID+"?q=掌天瓶", nil)
+	if rrSearch.Code != 200 {
+		t.Fatalf("search failed: %d %s", rrSearch.Code, rrSearch.Body.String())
+	}
+	var searchOut struct {
+		SearchHits []NovelSearchHit `json:"searchHits"`
+	}
+	_ = json.Unmarshal(rrSearch.Body.Bytes(), &searchOut)
+	if len(searchOut.SearchHits) != 1 || !strings.Contains(searchOut.SearchHits[0].Snippet, "掌天瓶") {
+		t.Fatalf("expected 1 search hit for 掌天瓶, got %+v", searchOut.SearchHits)
+	}
+
+	// 3. Slice around the search hit ("around_rune") -> extracted text must contain "掌天瓶" cleanly!
+	rrAround := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/books/"+impOut.Book.ID+"/slice", map[string]any{
+		"mode":        "around_rune",
+		"aroundRune":  searchOut.SearchHits[0].RuneOffset,
+		"windowRunes": 6000,
+	})
+	if rrAround.Code != 200 {
+		t.Fatalf("slice around_rune failed: %d %s", rrAround.Code, rrAround.Body.String())
+	}
+	var aroundOut struct {
+		Text string `json:"text"`
+	}
+	_ = json.Unmarshal(rrAround.Body.Bytes(), &aroundOut)
+	if !strings.Contains(aroundOut.Text, "掌天瓶") {
+		t.Fatalf("expected around_rune slice to contain 掌天瓶")
+	}
+
+	// 4. Incremental NovelBible merge: preserves existing locked refSpecs while appending new entities!
+	existingBible := &NovelBible{
+		Title: "凡人传",
+		Characters: []NovelCharacter{
+			{ID: "char_1", Name: "韩立", RoleTag: "男主", Appearance: "青布短衫山村清秀少年", RefSpecs: []generateItemRef{{Path: "/tmp/hanli_sheet.png"}}},
+		},
+	}
+	nextBible := &NovelBible{
+		Characters: []NovelCharacter{
+			{ID: "char_1", Name: "韩立", Appearance: "被覆盖测试"},
+			{ID: "char_2", Name: "墨大夫", RoleTag: "反派", Appearance: "阴鸷老者灰袍山羊胡"},
+		},
+		Props: []NovelProp{
+			{ID: "prop_1", Name: "掌天瓶", Description: "墨绿叶纹小瓶"},
+		},
+	}
+	mergedBible := mergeIncrementalNovelBible(existingBible, nextBible)
+	if len(mergedBible.Characters) != 2 || mergedBible.Characters[0].Appearance != "青布短衫山村清秀少年" || len(mergedBible.Characters[0].RefSpecs) != 1 {
+		t.Fatalf("existing protagonist appearance/refSpecs should stay locked on incremental merge: %+v", mergedBible.Characters)
+	}
+	if mergedBible.Characters[1].Name != "墨大夫" || len(mergedBible.Props) != 1 || mergedBible.Props[0].Name != "掌天瓶" {
+		t.Fatalf("expected new character 墨大夫 and prop 掌天瓶 appended: %+v", mergedBible)
+	}
+
+	// 5. Optional local benchmark smoke check when HANDRAW_BENCH_NOVEL_FILE is set.
+	if realSample := strings.TrimSpace(os.Getenv("HANDRAW_BENCH_NOVEL_FILE")); realSample != "" {
+		if rawReal, err := os.ReadFile(realSample); err == nil && len(rawReal) > 1000000 {
+			t0 := time.Now()
+			meta := IndexNovelContent("nbook_real", "", filepath.Base(realSample), strings.ReplaceAll(string(rawReal), "\r\n", "\n"))
+			elapsed := time.Since(t0)
+			if meta.TotalRunes < 1000000 || meta.SegmentCount < 100 {
+				t.Fatalf("large novel index unexpected: totalRunes=%d segments=%d", meta.TotalRunes, meta.SegmentCount)
+			}
+			t.Logf("Indexed large novel (%d runes, %d segments, storyStartRune=%d) in %v",
+				meta.TotalRunes, meta.SegmentCount, meta.StoryStartRune, elapsed)
+		}
+	}
+}
