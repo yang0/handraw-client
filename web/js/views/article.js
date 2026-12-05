@@ -1685,6 +1685,11 @@ export async function renderArticle(root, ctx, params = {}) {
     },
     getModelsInfo: () => modRes,
     getDefaultTextModel: () => state.textModelRef || "",
+    isAiDrawerOpen: () => Boolean(state.aiDrawerOpen && (state.rightDrawerTab || "ai") === "ai"),
+    onToggleAiDrawer: (force) => {
+      state.rightDrawerTab = "ai";
+      toggleAiDrawer(force);
+    },
     onApplyMarkdown: (nextContent) => {
       lastAiUndo = { title: state.title || "", content: state.content || "", msgId: "" };
       state.content = String(nextContent || "");
@@ -2079,6 +2084,7 @@ export async function renderArticle(root, ctx, params = {}) {
   );
 
   const linksPaneBody = el("div", { class: "ic-obs-drawer-pane hidden" }, linksCtrl.panelEl);
+  const typesetAiPaneBody = el("div", { class: "ic-obs-drawer-pane ic-ts-ai-drawer-pane hidden", "aria-label": "AI 排版助手" });
 
   const aiDrawer = el("aside", { class: "ic-art-copilot hidden", "aria-label": "右侧工具与插件面板" },
     el("div", { class: "ic-obs-drawer-tabs", role: "tablist" },
@@ -2087,6 +2093,7 @@ export async function renderArticle(root, ctx, params = {}) {
       drawerTabObsBtn
     ),
     aiPaneBody,
+    typesetAiPaneBody,
     linksPaneBody,
     obsPaneBody
   );
@@ -2139,7 +2146,7 @@ export async function renderArticle(root, ctx, params = {}) {
     renderStageMode();
     renderCopilotPanel();
     session.persist();
-    if (next && state.editorActive) {
+    if (next && state.editorActive && state.viewMode !== "preview") {
       setTimeout(() => aiInput.focus(), 40);
     }
   }
@@ -5055,6 +5062,7 @@ export async function renderArticle(root, ctx, params = {}) {
 
   function renderPreviewStage() {
     typesetCtrl.render(typesetStageBox);
+    typesetCtrl.renderAiPanel(typesetAiPaneBody);
   }
 
   function renderStageMode() {
@@ -5186,10 +5194,12 @@ export async function renderArticle(root, ctx, params = {}) {
     drawerResizer.classList.toggle("hidden", !drawerOpen);
     copilotBackdrop.classList.toggle("hidden", !drawerOpen);
     const tab = state.rightDrawerTab || "ai";
+    drawerTabAiBtn.textContent = isPreview ? "✨ AI 排版" : "✨ AI 助手";
     drawerTabAiBtn.classList.toggle("is-active", tab === "ai");
     drawerTabLinksBtn.classList.toggle("is-active", tab === "links");
     drawerTabObsBtn.classList.toggle("is-active", tab === "obsidian");
-    aiPaneBody.classList.toggle("hidden", tab !== "ai");
+    aiPaneBody.classList.toggle("hidden", tab !== "ai" || isPreview);
+    typesetAiPaneBody.classList.toggle("hidden", tab !== "ai" || !isPreview);
     linksPaneBody.classList.toggle("hidden", tab !== "links");
     obsPaneBody.classList.toggle("hidden", tab !== "obsidian");
     obsidianCtrl.updateHostVisibility(showingObs);

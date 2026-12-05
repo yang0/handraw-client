@@ -927,6 +927,8 @@ export function createArticleTypesetController(opts) {
     setSkills,
     getModelsInfo,
     getDefaultTextModel,
+    isAiDrawerOpen,
+    onToggleAiDrawer,
     onApplyMarkdown,
     onPublish,
     onExport,
@@ -935,6 +937,7 @@ export function createArticleTypesetController(opts) {
   let cfg = loadTypesetConfig();
   let customThemes = loadCustomTypesetThemes();
   let lastContainer = null;
+  let lastAiContainer = null;
 
   // Ephemeral AI typesetting state scoped to current session/article
   let aiBusy = false;
@@ -1438,31 +1441,27 @@ export function createArticleTypesetController(opts) {
     }
   }
 
-  function render(container) {
-    if (!container) return;
-    lastContainer = container;
-    clear(container);
+  function rerenderBoth() {
+    if (lastContainer && lastContainer.isConnected) render(lastContainer);
+    else if (lastAiContainer && lastAiContainer.isConnected) renderAiPanel(lastAiContainer);
+  }
+
+  function renderAiPanel(aiContainer) {
+    if (!aiContainer) return;
+    lastAiContainer = aiContainer;
+    const prevScroll = aiContainer.querySelector(".ic-ts-ai-drawer-body")?.scrollTop || 0;
+    const wasFocused = activePromptTextarea && document.activeElement === activePromptTextarea;
+    const selStart = wasFocused ? activePromptTextarea.selectionStart : null;
+    const selEnd = wasFocused ? activePromptTextarea.selectionEnd : null;
+
+    clear(aiContainer);
 
     customThemes = loadCustomTypesetThemes();
     const allThemes = [...customThemes, ...TYPESET_THEMES];
     const activeTheme = aiDesignTheme || allThemes.find((t) => t.id === cfg.themeId) || TYPESET_THEMES[0];
-    const effectiveAccent = cfg.accentOverride || activeTheme.accent;
-
     const aiHtmlReady = hasValidAiHtml();
     const showingAiHtml = aiHtmlReady && useAiHtmlInPreview;
 
-    const compiledHTML = showingAiHtml
-      ? hydrateAiHtmlForPreview(aiHtmlState.templateHtml, aiHtmlState.imageMap, activeTheme, cfg)
-      : compileWeChatInlineHTML({
-          title: getTitle?.() || "",
-          content: getContent?.() || "",
-          slots: getSlots?.() || [],
-          activeFile: getActivePath?.() || "",
-          cfg,
-          themeOverride: aiDesignTheme,
-        });
-
-    // ---- 1. AI Typeset & Custom Skill Card ----
     const skillsList = resolveSkillsList();
     const skillById = new Map(skillsList.map((s) => [s.id, s]));
     const activeSkillIds = (cfg.skillIds || []).filter((id) => skillById.has(id));
@@ -1490,13 +1489,13 @@ export function createArticleTypesetController(opts) {
             onClick: () => {
               cfg.skillIds = (cfg.skillIds || []).filter((id) => id !== sid);
               persist();
-              render(container);
+              rerenderBoth();
             },
           }, "×")
         ));
       });
     } else {
-      skillChipsWrap.appendChild(el("span", { class: "muted", style: { fontSize: "11px" } }, "未挂载排版 Skill（可直接新建或从本机导入）"));
+      skillChipsWrap.appendChild(el("span", { class: "muted", style: { fontSize: "11.5px" } }, "未挂载排版 Skill（可选已有、从本机导入或直接新建）"));
     }
 
     const modInfo = getModelsInfo?.();
@@ -1509,8 +1508,8 @@ export function createArticleTypesetController(opts) {
 
     const instrInput = el("textarea", {
       class: "input ic-ts-ai-input",
-      rows: "2",
-      placeholder: "补充排版需求（自动记住，不会清空）：如 科技杂志风、重点金句加底色卡片、适合通勤手机速读…",
+      rows: "4",
+      placeholder: "输入你的排版要求（自动保留，不会清空）：如 杂志专栏感、二级标题用编号徽章、金句加柔和卡片、手机端段距透气…",
     });
     instrInput.value = cfg.aiInstruction || "";
     activePromptTextarea = instrInput;
@@ -1525,23 +1524,23 @@ export function createArticleTypesetController(opts) {
 
     const recentList = Array.isArray(cfg.recentInstructions) ? cfg.recentInstructions : [];
     const promptMetaRow = el("div", { class: "ic-ts-prompt-bar" },
-      el("span", { class: "muted", style: { fontSize: "10.5px" } }, "排版提示词（自动保留）"),
+      el("span", { class: "muted", style: { fontSize: "11px" } }, "排版提示词（自动保留）"),
       cfg.aiInstruction ? el("button", {
         type: "button",
         class: "btn-link-inline",
-        style: { fontSize: "10.5px" },
+        style: { fontSize: "11px" },
         onClick: () => {
           cfg.aiInstruction = "";
           instrInput.value = "";
           persist();
-          render(container);
+          renderAiPanel(aiContainer);
         },
       }, "清空") : null
     );
     const recentChipsRow = recentList.length ? el("div", { class: "ic-ts-recent-prompts" },
-      el("span", { class: "muted", style: { fontSize: "10.5px", flexShrink: "0" } }, "最近："),
+      el("span", { class: "muted", style: { fontSize: "11px", flexShrink: "0" } }, "最近："),
       ...recentList.map((txt) => {
-        const shortTxt = Array.from(txt).length > 14 ? `${Array.from(txt).slice(0, 14).join("")}…` : txt;
+        const shortTxt = Array.from(txt).length > 16 ? `${Array.from(txt).slice(0, 16).join("")}…` : txt;
         const isSame = (cfg.aiInstruction || "").trim() === txt;
         return el("button", {
           type: "button",
@@ -1551,32 +1550,30 @@ export function createArticleTypesetController(opts) {
             cfg.aiInstruction = txt;
             instrInput.value = txt;
             persist();
-            render(container);
+            renderAiPanel(aiContainer);
           },
         }, shortTxt);
       })
     ) : null;
 
-    const mkSeg = (options, curVal, onPick) => el("div", { class: "ic-ts-seg" },
-      ...options.map(([v, lbl]) => el("button", {
+    const aiModeSeg = el("div", { class: "ic-ts-seg" },
+      ...[
+        ["design", "🎨 AI 配色主题"],
+        ["html", "✨ AI 深度 HTML"],
+        ["markdown", "📝 优化分段"],
+      ].map(([v, lbl]) => el("button", {
         type: "button",
-        class: "ic-ts-seg-btn" + (curVal === v ? " is-active" : ""),
-        onClick: () => { onPick(v); persist(); render(container); },
+        class: "ic-ts-seg-btn" + ((cfg.aiMode || "design") === v ? " is-active" : ""),
+        onClick: () => { cfg.aiMode = v; persist(); renderAiPanel(aiContainer); },
       }, lbl))
     );
-
-    const aiModeSeg = mkSeg([
-      ["design", "🎨 AI 配色主题"],
-      ["html", "✨ AI 深度 HTML"],
-      ["markdown", "📝 优化分段"],
-    ], cfg.aiMode || "design", (v) => { cfg.aiMode = v; });
 
     const runAiBtn = el("button", {
       type: "button",
       class: "btn btn-sm btn-primary",
-      style: { width: "100%", justifyContent: "center" },
+      style: { width: "100%", justifyContent: "center", padding: "7px 12px" },
       disabled: aiBusy,
-      onClick: () => runAiTypeset(container),
+      onClick: () => runAiTypeset(lastContainer),
     }, aiBusy
       ? "⏳ AI 正在排版中…"
       : (cfg.aiMode === "html"
@@ -1592,11 +1589,11 @@ export function createArticleTypesetController(opts) {
           onClick: () => {
             aiDesignTheme = null;
             aiDesignSummary = "";
-            render(container);
+            rerenderBoth();
           },
         }, "恢复")
       ),
-      aiDesignSummary ? el("div", { class: "muted", style: { fontSize: "11px", lineHeight: "1.45" } }, aiDesignSummary) : null,
+      aiDesignSummary ? el("div", { class: "muted", style: { fontSize: "11.5px", lineHeight: "1.45" } }, aiDesignSummary) : null,
       el("button", {
         type: "button",
         class: "btn btn-sm btn-primary",
@@ -1622,67 +1619,140 @@ export function createArticleTypesetController(opts) {
           aiDesignSummary = "";
           persist();
           toast(`✓ 已保存自定义主题「${saved.name}」，下次点击即可复用（发布公众号也可选）`);
-          render(container);
+          rerenderBoth();
         },
       }, "💾 存为我的自定义主题")
     ) : null;
 
     const aiHtmlSaveBanner = showingAiHtml ? el("div", { class: "ic-ts-ai-banner" },
+      el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "6px" } },
+        el("strong", { style: { fontSize: "12px" } }, `✨ 当前版式：${aiHtmlState.themeName}`),
+        el("span", { class: "badge badge-accent", style: { fontSize: "10px" } }, `皮肤 · ${activeTheme.name}`)
+      ),
+      aiHtmlState.summary ? el("div", { class: "muted", style: { fontSize: "11.5px", lineHeight: "1.45" } }, aiHtmlState.summary) : null,
       el("div", { class: "muted", style: { fontSize: "11px", lineHeight: "1.45" } },
-        `满意当前「${aiHtmlState.themeName}」效果？可提炼存为永久风格，新文章一键复刻：`
+        "左侧可随时切换主题皮肤与主色/字号；满意这套 AI 风格可直接保存供新文章复用："
       ),
       el("button", {
         type: "button",
         class: "btn btn-sm btn-primary",
-        style: { width: "100%", justifyContent: "center" },
-        onClick: () => openSaveAiStyleModal(activeTheme, container),
+        style: { width: "100%", justifyContent: "center", marginTop: "2px" },
+        onClick: () => openSaveAiStyleModal(activeTheme, lastContainer),
       }, "💾 保存此 AI 风格（下次复用）")
     ) : null;
 
-    const aiCard = el("div", { class: "ic-ts-ai-card" },
-      el("div", { class: "ic-ts-sec-head" },
-        el("strong", null, "✨ AI 辅助排版 & 排版 Skill"),
-        el("span", { class: "badge badge-accent", style: { fontSize: "10.5px" } }, "可定制")
+    const header = el("div", { class: "ic-cop-head" },
+      el("div", { class: "ic-cop-head-title" },
+        el("strong", null, "✨ AI 排版助手"),
+        el("span", { class: "muted", style: { fontSize: "11.5px" } }, "结合皮肤与 Skill 智能排版")
       ),
-      modelPicker ? el("div", { class: "ic-ts-model-row" },
-        el("span", { class: "muted", style: { fontSize: "11px", flexShrink: "0" } }, "文本引擎"),
+      onToggleAiDrawer ? el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        title: "关闭右侧抽屉",
+        onClick: () => onToggleAiDrawer(false),
+      }, "✕") : null
+    );
+
+    const body = el("div", { class: "ic-ts-ai-drawer-body" },
+      modelPicker ? el("div", { class: "ic-ts-sec" },
+        el("div", { class: "ic-ts-sec-head" }, el("strong", null, "文本模型引擎")),
         modelPicker.el
       ) : null,
-      el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
-        el("button", {
-          type: "button",
-          class: "btn btn-sm",
-          style: { flex: "1 1 auto" },
-          onClick: () => openSharedSkillPickerModal({
-            title: "选择排版 Skill（支持导入本机客户端 Skill）",
-            selectedIds: cfg.skillIds || [],
-            onChange: (ids, latestList) => {
-              if (Array.isArray(latestList)) setSkills?.(latestList);
-              cfg.skillIds = ids;
-              persist();
-              render(container);
-            },
-            onSkillsUpdated: (latestList) => {
-              if (Array.isArray(latestList)) setSkills?.(latestList);
-              render(container);
-            },
-          }),
-        }, "⚡ 选排版 Skill"),
-        el("button", {
-          type: "button",
-          class: "btn btn-sm",
-          style: { flex: "1 1 auto" },
-          onClick: () => openCustomSkillEditorModal(null),
-        }, "＋ 新建 Skill")
+      el("div", { class: "ic-ts-sec" },
+        el("div", { class: "ic-ts-sec-head" },
+          el("strong", null, "排版 Skill（可自定义/导入）"),
+          el("span", { class: "muted", style: { fontSize: "11px" } }, activeSkillIds.length ? `已选 ${activeSkillIds.length}` : "可选")
+        ),
+        el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
+          el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            style: { flex: "1 1 auto" },
+            onClick: () => openSharedSkillPickerModal({
+              title: "选择排版 Skill（支持导入本机客户端 Skill）",
+              selectedIds: cfg.skillIds || [],
+              onChange: (ids, latestList) => {
+                if (Array.isArray(latestList)) setSkills?.(latestList);
+                cfg.skillIds = ids;
+                persist();
+                rerenderBoth();
+              },
+              onSkillsUpdated: (latestList) => {
+                if (Array.isArray(latestList)) setSkills?.(latestList);
+                rerenderBoth();
+              },
+            }),
+          }, "⚡ 选择 / 导入 Skill"),
+          el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            style: { flex: "1 1 auto" },
+            onClick: () => openCustomSkillEditorModal(null),
+          }, "＋ 新建自定义 Skill")
+        ),
+        skillChipsWrap
       ),
-      skillChipsWrap,
-      aiModeSeg,
-      promptMetaRow,
-      instrInput,
-      recentChipsRow,
+      el("div", { class: "ic-ts-sec" },
+        el("div", { class: "ic-ts-sec-head" }, el("strong", null, "AI 排版模式")),
+        aiModeSeg
+      ),
+      el("div", { class: "ic-ts-sec" },
+        promptMetaRow,
+        instrInput,
+        recentChipsRow
+      ),
       runAiBtn,
       aiDesignBanner,
       aiHtmlSaveBanner
+    );
+
+    aiContainer.append(header, body);
+    body.scrollTop = prevScroll;
+    if (wasFocused && instrInput.isConnected) {
+      instrInput.focus({ preventScroll: true });
+      if (typeof selStart === "number" && typeof selEnd === "number") {
+        try { instrInput.setSelectionRange(selStart, selEnd); } catch {}
+      }
+    }
+  }
+
+  function render(container) {
+    if (!container) return;
+    lastContainer = container;
+    // Preserve scroll positions across re-renders so clicking controls at the bottom NEVER jumps back to top (#308).
+    const prevPanelScroll = container.querySelector(".ic-ts-panel")?.scrollTop || 0;
+    const prevPreviewScroll = container.querySelector(".ic-ts-preview-scroll")?.scrollTop || 0;
+    clear(container);
+
+    customThemes = loadCustomTypesetThemes();
+    const allThemes = [...customThemes, ...TYPESET_THEMES];
+    const activeTheme = aiDesignTheme || allThemes.find((t) => t.id === cfg.themeId) || TYPESET_THEMES[0];
+    const effectiveAccent = cfg.accentOverride || activeTheme.accent;
+
+    const aiHtmlReady = hasValidAiHtml();
+    const showingAiHtml = aiHtmlReady && useAiHtmlInPreview;
+
+    const compiledHTML = showingAiHtml
+      ? hydrateAiHtmlForPreview(aiHtmlState.templateHtml, aiHtmlState.imageMap, activeTheme, cfg)
+      : compileWeChatInlineHTML({
+          title: getTitle?.() || "",
+          content: getContent?.() || "",
+          slots: getSlots?.() || [],
+          activeFile: getActivePath?.() || "",
+          cfg,
+          themeOverride: aiDesignTheme,
+        });
+
+    const skillsList = resolveSkillsList();
+    const skillById = new Map(skillsList.map((s) => [s.id, s]));
+
+    const mkSeg = (options, curVal, onPick) => el("div", { class: "ic-ts-seg" },
+      ...options.map(([v, lbl]) => el("button", {
+        type: "button",
+        class: "ic-ts-seg-btn" + (curVal === v ? " is-active" : ""),
+        onClick: () => { onPick(v); persist(); render(container); },
+      }, lbl))
     );
 
     // ---- 2. Theme Picker (Custom + Built-in 10) ----
@@ -1802,7 +1872,6 @@ export function createArticleTypesetController(opts) {
     shadowCb.addEventListener("change", () => { cfg.imgShadow = shadowCb.checked; persist(); render(container); });
 
     const leftPanel = el("aside", { class: "ic-ts-panel", "aria-label": "多主题排版设置" },
-      aiCard,
       el("div", { class: "ic-ts-sec" },
         el("div", { class: "ic-ts-sec-head" },
           el("strong", null, `排版主题皮肤 (${allThemes.length})`),
@@ -1891,6 +1960,12 @@ export function createArticleTypesetController(opts) {
     const stageTopbar = el("div", { class: "ic-ts-topbar" },
       deviceSwitch,
       el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
+        onToggleAiDrawer ? el("button", {
+          type: "button",
+          class: "btn btn-sm" + (isAiDrawerOpen?.() ? " is-active" : ""),
+          title: "打开 / 收起右侧 AI 排版助手（自定义排版 Skill & AI 辅助排版）",
+          onClick: () => onToggleAiDrawer(),
+        }, aiBusy ? "⏳ AI 排版中…" : "✨ AI 排版助手") : null,
         onPublish ? el("button", {
           type: "button",
           class: "btn btn-sm btn-primary",
@@ -1946,6 +2021,18 @@ export function createArticleTypesetController(opts) {
 
     const rightStage = el("div", { class: "ic-ts-stage" }, stageTopbar, aiStatusStrip, previewScroll);
     container.appendChild(el("div", { class: "ic-ts-layout" }, leftPanel, rightStage));
+
+    // Restore scroll offsets immediately and on next frame so parameter clicks never jump to top (#308).
+    leftPanel.scrollTop = prevPanelScroll;
+    previewScroll.scrollTop = prevPreviewScroll;
+    requestAnimationFrame(() => {
+      if (leftPanel.isConnected) leftPanel.scrollTop = prevPanelScroll;
+      if (previewScroll.isConnected) previewScroll.scrollTop = prevPreviewScroll;
+    });
+
+    if (lastAiContainer && lastAiContainer.isConnected) {
+      renderAiPanel(lastAiContainer);
+    }
   }
 
   function getAiHtmlMeta() {
@@ -2018,6 +2105,7 @@ export function createArticleTypesetController(opts) {
 
   return {
     render,
+    renderAiPanel,
     getConfig: () => ({ ...cfg }),
     setTheme: (id) => {
       if (!id) return;

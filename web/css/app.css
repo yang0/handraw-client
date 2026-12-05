@@ -9639,6 +9639,22 @@ details.ic-links-sec:not([open]) .ic-links-chev {
   border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line));
   background: color-mix(in srgb, var(--accent) 4%, var(--paper));
 }
+.ic-ts-ai-drawer-pane {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+.ic-ts-ai-drawer-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
 .ic-ts-model-row {
   display: flex;
   align-items: center;
