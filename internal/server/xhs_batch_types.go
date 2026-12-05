@@ -216,6 +216,7 @@ type BatchTopicItem struct {
 	ID            string           `json:"id"`
 	Index         int              `json:"index"`
 	Topic         string           `json:"topic"`
+	SourceLabel   string           `json:"sourceLabel,omitempty"`   // chapter/slice label for multi-chapter serialization (#328)
 	Angle         string           `json:"angle,omitempty"`
 	OpeningHook   string           `json:"openingHook,omitempty"`   // concrete first-screen opening hook (#323)
 	SourceExcerpt string           `json:"sourceExcerpt,omitempty"` // episode plot excerpt from original novel (#310)
@@ -470,7 +471,7 @@ func NormalizeNovelBible(nb *NovelBible) *NovelBible {
 			Wardrobe:   strings.TrimSpace(ch.Wardrobe),
 			RefSpecs:   cleanAssetRefSpecs(ch.RefSpecs, "角色长相", app, name),
 		})
-		if len(chars) >= 12 {
+		if len(chars) >= 36 {
 			break
 		}
 	}
@@ -496,7 +497,7 @@ func NormalizeNovelBible(nb *NovelBible) *NovelBible {
 			Description: desc,
 			RefSpecs:    cleanAssetRefSpecs(pr.RefSpecs, "服装道具", desc, name),
 		})
-		if len(props) >= 12 {
+		if len(props) >= 24 {
 			break
 		}
 	}
@@ -522,7 +523,7 @@ func NormalizeNovelBible(nb *NovelBible) *NovelBible {
 			Description: desc,
 			RefSpecs:    cleanAssetRefSpecs(sc.RefSpecs, "场景氛围", desc, name),
 		})
-		if len(scenes) >= 12 {
+		if len(scenes) >= 24 {
 			break
 		}
 	}
@@ -1048,6 +1049,7 @@ func normalizeBatchDoc(b *XHSBatchDoc) {
 		}
 		it.Index = i
 		it.Topic = strings.TrimSpace(it.Topic)
+		it.SourceLabel = strings.TrimSpace(it.SourceLabel)
 		it.Angle = strings.TrimSpace(it.Angle)
 		it.OpeningHook = strings.TrimSpace(it.OpeningHook)
 		it.SourceExcerpt = strings.TrimSpace(it.SourceExcerpt)
@@ -1352,6 +1354,9 @@ func MergeBatchTopicItems(existing, incoming []BatchTopicItem, defaultCount int)
 			}
 			merged := prev
 			merged.Topic = topic
+			if strings.TrimSpace(inc.SourceLabel) != "" {
+				merged.SourceLabel = strings.TrimSpace(inc.SourceLabel)
+			}
 			if strings.TrimSpace(inc.Angle) != "" {
 				merged.Angle = strings.TrimSpace(inc.Angle)
 			}

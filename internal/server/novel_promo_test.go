@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -1142,5 +1143,138 @@ func TestNovelHybridPromoImmersionAndThemeSanitizer(t *testing.T) {
 	s2 := sanitizeNovelSlideTheme("线索对比信息图：白布包摊在旧木桌上，几块碎银滚出来。")
 	if strings.HasPrefix(s2, "线索对比") || !strings.HasPrefix(s2, "白布包摊在旧木桌上") {
 		t.Fatalf("expected infographic meta prefix stripped, got: %q", s2)
+	}
+}
+
+func TestNovelSerializedContinuationPreviousContextAndBibleGrowth(t *testing.T) {
+	// 1. Expanded incremental Bible merge supports >12 characters across serialized chapters while preserving Style & RefSpecs (#328).
+	var ch1Chars []NovelCharacter
+	for i := 1; i <= 10; i++ {
+		ch1Chars = append(ch1Chars, NovelCharacter{
+			ID:         fmt.Sprintf("char_%d", i),
+			Name:       fmt.Sprintf("前章角色%d", i),
+			Appearance: "旧章锚点",
+			RefSpecs:   []generateItemRef{{Path: fmt.Sprintf("/tmp/c%d.png", i)}},
+		})
+	}
+	var ch2Chars []NovelCharacter
+	for i := 11; i <= 16; i++ {
+		ch2Chars = append(ch2Chars, NovelCharacter{
+			ID:         fmt.Sprintf("char_%d", i),
+			Name:       fmt.Sprintf("续章新角色%d", i),
+			Appearance: "新章锚点",
+		})
+	}
+	merged := mergeIncrementalNovelBible(
+		&NovelBible{Title: "连载长篇", Style: "FA-019", Characters: ch1Chars},
+		&NovelBible{Title: "连载长篇", Style: "FA-002", Characters: ch2Chars},
+	)
+	if len(merged.Characters) != 16 || merged.Style != "FA-019" || len(merged.Characters[0].RefSpecs) != 1 {
+		t.Fatalf("expected 16 merged characters preserving style FA-019 and refSpecs, got len=%d style=%q", len(merged.Characters), merged.Style)
+	}
+
+	// 2. mergeBatchItems keeps Chapter 1 completed ("done") episodes intact when Chapter 2 pending episodes are appended.
+	existing := []BatchTopicItem{
+		{ID: "ep_ch1", Index: 0, Topic: "第一章：告别山村", SourceLabel: "第一章", Status: "done", RunID: "run_ch1", PostID: "post_ch1", Enabled: true, ImageCount: 9},
+	}
+	incoming := []BatchTopicItem{
+		{ID: "ep_ch1", Index: 0, Topic: "第一章：告别山村", SourceLabel: "第一章", Enabled: true, ImageCount: 9},
+		{ID: "ep_ch2", Index: 1, Topic: "第二章：七玄门入门试炼", SourceLabel: "第二章", Enabled: true, ImageCount: 8},
+	}
+	mergedItems := MergeBatchTopicItems(existing, incoming, 7)
+	if len(mergedItems) != 2 {
+		t.Fatalf("expected 2 merged episodes, got %d", len(mergedItems))
+	}
+	if mergedItems[0].Status != "done" || mergedItems[0].RunID != "run_ch1" || mergedItems[0].PostID != "post_ch1" {
+		t.Fatalf("Chapter 1 completed episode must remain untouched: %+v", mergedItems[0])
+	}
+	if mergedItems[1].SourceLabel != "第二章" || mergedItems[1].Status != "pending" {
+		t.Fatalf("Chapter 2 appended episode unexpected: %+v", mergedItems[1])
+	}
+
+	// 3. /api/canvas/novel/analyze injects previousContext and merges existingBible cleanly.
+	var capturedUser string
+	mockAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/chat/completions") {
+			var body struct {
+				Messages []struct {
+					Role    string `json:"role"`
+					Content string `json:"content"`
+				} `json:"messages"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			for _, m := range body.Messages {
+				if m.Role == "user" {
+					capturedUser += m.Content + "\n"
+				}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{{
+					"message": map[string]any{
+						"content": `{
+							"storyCore": "少年抵达七玄门山脚，必须在限时登山试炼中撑过体能极限才能留下。",
+							"pacingReason": "第二章完整单章，保留 1 集",
+							"bible": {"title":"青石村少年","genre":"古风修仙","characters":[{"id":"char_1","name":"墨大夫","roleTag":"师父","appearance":"瘦削阴郁老者黑布长袍"}]},
+							"episodes": [{"topic":"马车刚停七玄门山脚，我才知道这场入门考验要命","openingHook":"木门推开，几十个孩子被赶上陡峭山道","sourceExcerpt":"承接上章马车抵达山门，管事立下规矩……","payoff":"撑到山顶被墨大夫挑中","cliffhanger":"墨大夫盯着我的脉象微微一笑","imageCount":8}]
+						}`,
+					},
+				}},
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(mockAPI.Close)
+
+	srv, stopJobs := setupTestServer(t, "")
+	defer stopJobs()
+	_, err := settings.Update(func(st *settings.Settings) error {
+		st.Providers = append(st.Providers, settings.Provider{
+			ID:      "mockser",
+			Name:    "MockSer",
+			Kind:    "openai",
+			Purpose: "text",
+			BaseURL: mockAPI.URL + "/v1",
+			Enabled: true,
+			Models:  []settings.Model{{ID: "txt-ser", Label: "Ser", Kind: "text"}},
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = secrets.Set("provider:mockser", "sk-test")
+	h := srv.Handler()
+
+	rr := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/analyze", map[string]any{
+		"title":            "青石村少年",
+		"text":             "第二章 七玄门试炼\n\n" + strings.Repeat("马车停在七玄门青石阶前，数十名少年列队迎接入门考验，墨大夫在一旁默默打量。", 45),
+		"splitMode":        "episodes",
+		"episodeCountAuto": true,
+		"incrementalBible": true,
+		"previousContext":  "上一集标题：《告别山村》；上一集结尾悬念：马车驶向七玄门山门。",
+		"existingBible": map[string]any{
+			"title": "青石村少年",
+			"style": "FA-019",
+			"characters": []map[string]any{
+				{"id": "char_1", "name": "陈舟", "roleTag": "男主", "appearance": "黑瘦山村少年", "refSpecs": []map[string]any{{"path": "/tmp/chenzhou.png"}}},
+				{"id": "char_2", "name": "陈母", "roleTag": "主角之母", "appearance": "朴素农妇", "refSpecs": []map[string]any{{"path": "/tmp/chenmu.png"}}},
+			},
+		},
+		"modelRef": "mockser:txt-ser",
+	})
+	if rr.Code != 200 {
+		t.Fatalf("serialized chapter 2 analyze failed: %d %s", rr.Code, rr.Body.String())
+	}
+	if !strings.Contains(capturedUser, "前情承接") || !strings.Contains(capturedUser, "告别山村") {
+		t.Fatalf("expected previousContext injected into user prompt, got: %s", capturedUser)
+	}
+	var out struct {
+		Bible NovelBible `json:"bible"`
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &out)
+	if len(out.Bible.Characters) != 3 || out.Bible.Style != "FA-019" {
+		t.Fatalf("expected 3 merged characters (陈舟+陈母+墨大夫) preserving style FA-019, got %+v", out.Bible)
 	}
 }

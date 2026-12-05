@@ -539,7 +539,7 @@ func mergeIncrementalNovelBible(existing, incoming *NovelBible) *NovelBible {
 			}
 			continue
 		}
-		if len(merged.Characters) < 12 {
+		if len(merged.Characters) < 36 {
 			ch.ID = fmt.Sprintf("char_%d", len(merged.Characters)+1)
 			charByName[k] = len(merged.Characters)
 			merged.Characters = append(merged.Characters, ch)
@@ -561,7 +561,7 @@ func mergeIncrementalNovelBible(existing, incoming *NovelBible) *NovelBible {
 			}
 			continue
 		}
-		if len(merged.Props) < 12 {
+		if len(merged.Props) < 24 {
 			pr.ID = fmt.Sprintf("prop_%d", len(merged.Props)+1)
 			propByName[k] = len(merged.Props)
 			merged.Props = append(merged.Props, pr)
@@ -583,7 +583,7 @@ func mergeIncrementalNovelBible(existing, incoming *NovelBible) *NovelBible {
 			}
 			continue
 		}
-		if len(merged.Scenes) < 12 {
+		if len(merged.Scenes) < 24 {
 			sc.ID = fmt.Sprintf("scene_%d", len(merged.Scenes)+1)
 			sceneByName[k] = len(merged.Scenes)
 			merged.Scenes = append(merged.Scenes, sc)
@@ -634,6 +634,7 @@ func (s *Server) canvasNovelAnalyze(w http.ResponseWriter, r *http.Request) (any
 		ImageCountAuto    bool        `json:"imageCountAuto"`    // true = AI recommends per-episode image count (#318)
 		NarrativePOV      string      `json:"narrativePov"`      // first_person | third_person | dialogue
 		AdaptStyle        string      `json:"adaptStyle"`        // viral_hook | faithful_immersive (#323)
+		PreviousContext   string      `json:"previousContext"`   // ending handoff summary from prior chapter (#328)
 		Direction         string      `json:"direction"`
 		ModelRef          string      `json:"modelRef"`
 	}
@@ -785,6 +786,9 @@ func (s *Server) canvasNovelAnalyze(w http.ResponseWriter, r *http.Request) (any
 	}
 	if dir := strings.TrimSpace(req.Direction); dir != "" {
 		userMsg.WriteString("【改编重点/偏好提示】" + dir + "\n")
+	}
+	if prevCtx := strings.TrimSpace(req.PreviousContext); prevCtx != "" {
+		userMsg.WriteString("\n【前情承接（上一章/上一集结尾状态与悬念；本段首集开头请自然顺接，勿把前章已登场的角色重新当作陌生人做冗长背景科普）】\n" + firstNRunes(prevCtx, 600) + "\n")
 	}
 	if req.IncrementalBible && req.ExistingBible != nil && (len(req.ExistingBible.Characters) > 0 || len(req.ExistingBible.Props) > 0 || len(req.ExistingBible.Scenes) > 0) {
 		userMsg.WriteString("\n【前序分批已锁定的设定资产（如本段再次登场请保持同名一致，并重点补充本段新登场的人物/道具/场景）】\n")

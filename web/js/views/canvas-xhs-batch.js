@@ -579,6 +579,7 @@ export function createXhsBatchController({
         id: ep.id,
         index: idx,
         topic: String(ep.topic || "").trim(),
+        sourceLabel: String(ep.sourceLabel || "").trim(),
         openingHook: String(ep.openingHook || "").trim(),
         angle: String(ep.angle || "").trim(),
         sourceExcerpt: String(ep.sourceExcerpt || "").trim(),

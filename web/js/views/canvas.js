@@ -1929,7 +1929,9 @@ export async function renderCanvas(host, ctx, params = {}) {
     renderDrawer: () => renderDrawer(),
     openRefPickerForList,
     xhsBatch,
+    saveCanvas: (...args) => saveCanvas(...args),
     autoSaveExecutedCanvas: (...args) => autoSaveExecutedCanvas(...args),
+    openContinuationCanvas: (...args) => openContinuationCanvas(...args),
   });
 
   const workspaceArea = el("div", { class: "pc-workspace" },
@@ -4448,6 +4450,32 @@ export async function renderCanvas(host, ctx, params = {}) {
   }
 
   // ==================== Actions ====================
+  async function openContinuationCanvas({ name = "", graph = null, selectedId = "" } = {}) {
+    if (!graph || !Array.isArray(graph.nodes)) return false;
+    // Archive the current chapter canvas first so its episodes & outputs are safely preserved in 📂 打开 (#328).
+    await saveCanvas({ silent: true });
+    state.docId = "";
+    state.workspaceKey = uid("wf");
+    state.outputRelDir = "";
+    state.outputDir = "";
+    state.activeBatchId = "";
+    state.executed = false;
+    state.name = String(name || "").trim() || "小说连载·续章";
+    state.nameManual = false;
+    state.autoTitlePromptSig = "";
+    state.graph = graph;
+    state.selectedId = selectedId || "";
+    state.selectedEdgeId = "";
+    state.connectFrom = "";
+    state.dirty = false;
+    state.undoStack = [];
+    state.redoStack = [];
+    state.lastSnapshot = JSON.stringify({ name: state.name, graph: state.graph });
+    renderWorkspace();
+    await saveCanvas({ silent: true });
+    return true;
+  }
+
   function newCanvas() {
     state.docId = "";
     state.workspaceKey = uid("wf");

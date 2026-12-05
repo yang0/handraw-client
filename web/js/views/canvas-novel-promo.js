@@ -219,6 +219,10 @@ export function normalizeNovelPromoNode(n, catalog) {
       sliceWindowRunes: clampInt(n.sliceWindowRunes, 2000, 40000, 12000),
       sliceLabel: String(n.sliceLabel || ""),
       incrementalBible: Boolean(n.incrementalBible),
+      episodeWriteMode: ["auto", "append", "replace"].includes(n.episodeWriteMode) ? n.episodeWriteMode : "auto",
+      lastAnalyzedTextSig: String(n.lastAnalyzedTextSig || ""),
+      previousContext: String(n.previousContext || ""),
+      chapterSeq: Math.max(1, Number(n.chapterSeq || 1)),
       splitMode: n.splitMode === "episodes" ? "episodes" : "single",
       episodeCountMode: n.episodeCountMode === "custom" ? "custom" : "auto",
       episodeCount: clampInt(n.episodeCount, 2, 15, 3),
@@ -234,6 +238,7 @@ export function normalizeNovelPromoNode(n, catalog) {
         id: String(ep?.id || shortId("tp")),
         index: idx,
         topic: String(ep?.topic || ""),
+        sourceLabel: String(ep?.sourceLabel || ""),
         openingHook: String(ep?.openingHook || ""),
         angle: String(ep?.angle || ""),
         sourceExcerpt: String(ep?.sourceExcerpt || ""),
@@ -364,7 +369,9 @@ export function createNovelPromoController({
   renderDrawer,
   openRefPickerForList,
   xhsBatch,
+  saveCanvas,
   autoSaveExecutedCanvas,
+  openContinuationCanvas,
 }) {
   let biblesCache = [];
   let biblesLoaded = false;
@@ -467,17 +474,166 @@ export function createNovelPromoController({
     }
   }
 
+  function computeNovelTextSig(text) {
+    const clean = String(text || "").replace(/\s+/g, "").trim();
+    if (!clean) return "";
+    return `${clean.length}:${clean.slice(0, 48)}:${clean.slice(-48)}`;
+  }
+
+  function detectEpisodeSourceLabel(node) {
+    const raw = String(node?.novelText || "").trim();
+    const headMatch = raw.match(/(?:^|\n)\s*((?:第[一二三四五六七八九十百千万零〇0-9]+[章节回集幕]|Chapter\s+\d+)[^\n]{0,20})/i);
+    if (headMatch && headMatch[1]) {
+      return headMatch[1].trim().slice(0, 18);
+    }
+    if (node?.sliceLabel) {
+      return String(node.sliceLabel).split("（")[0].trim().slice(0, 18);
+    }
+    return `第 ${Math.max(1, Number(node?.chapterSeq || 1))} 章`;
+  }
+
+  function buildPreviousContextFromEpisodes(episodes) {
+    const list = (Array.isArray(episodes) ? episodes : []).filter((ep) => String(ep?.topic || ep?.sourceExcerpt || "").trim());
+    if (!list.length) return "";
+    const last = list[list.length - 1];
+    const parts = [];
+    if (last.topic) parts.push(`上一集标题：《${last.topic}》`);
+    if (last.payoff) parts.push(`上一集已兑现结果：${last.payoff}`);
+    else if (last.sourceExcerpt) parts.push(`上一集剧情梗概：${String(last.sourceExcerpt).slice(0, 140)}`);
+    if (last.cliffhanger) parts.push(`上一集结尾悬念：${last.cliffhanger}`);
+    if (last.suspense) parts.push(`未解长线伏笔：${last.suspense}`);
+    return parts.join("；");
+  }
+
+  function countBibleLockedRefs(bNode) {
+    if (!bNode) return 0;
+    const all = [
+      ...(Array.isArray(bNode.characters) ? bNode.characters : []),
+      ...(Array.isArray(bNode.props) ? bNode.props : []),
+      ...(Array.isArray(bNode.scenes) ? bNode.scenes : []),
+    ];
+    return all.filter((x) => Array.isArray(x?.refSpecs) && x.refSpecs.length > 0).length;
+  }
+
+  async function syncBibleToLibrary(bibleNode, { silent = false } = {}) {
+    if (!bibleNode) return null;
+    const sNode = findConnectedNode(bibleNode.id, "novel_source");
+    const dNode = findConnectedNode(bibleNode.id, "novel_director");
+    const payload = buildNovelBibleFromNode(bibleNode, sNode, dNode);
+    if (!payload?.title && !(payload?.characters?.length)) {
+      if (!silent) toast("请先填写书名或添加至少 1 位人物设定");
+      return null;
+    }
+    try {
+      const res = await api("POST", "/api/canvas/novel/bibles", payload);
+      if (res?.bible?.id) {
+        const wasSaved = bibleNode.presetId && bibleNode.presetId !== CUSTOM_BIBLE_ID && !String(bibleNode.presetId).startsWith("preset_");
+        bibleNode.presetId = res.bible.id;
+        await ensureBiblesLoaded();
+        recordEdit(false);
+        if (!silent) {
+          renderWorkspace();
+          toast(`${wasSaved ? "已更新" : "已保存"}设定圣经「${res.bible.title}」（含 ${countBibleLockedRefs(bibleNode)} 张定妆图与统一画风），后续连载可直接复用`);
+        }
+        return res.bible;
+      }
+    } catch (e) {
+      if (!silent) toast(e?.message || "保存设定圣经失败");
+    }
+    return null;
+  }
+
   function mergeAnalyzedBibleIntoNode(bibleNode, incomingBible, incremental = false) {
     if (!bibleNode || !incomingBible) return;
-    const prevCharsByName = new Map((bibleNode.characters || []).map((c) => [String(c.name || "").trim(), c]));
-    const prevPropsByName = new Map((bibleNode.props || []).map((p) => [String(p.name || "").trim(), p]));
-    const prevScenesByName = new Map((bibleNode.scenes || []).map((s) => [String(s.name || "").trim(), s]));
+    const prevChars = Array.isArray(bibleNode.characters) ? bibleNode.characters : [];
+    const prevProps = Array.isArray(bibleNode.props) ? bibleNode.props : [];
+    const prevScenes = Array.isArray(bibleNode.scenes) ? bibleNode.scenes : [];
+    const prevCharsByName = new Map(prevChars.map((c) => [String(c.name || "").trim(), c]));
+    const prevPropsByName = new Map(prevProps.map((p) => [String(p.name || "").trim(), p]));
+    const prevScenesByName = new Map(prevScenes.map((s) => [String(s.name || "").trim(), s]));
 
     if (!incremental) bibleNode.presetId = CUSTOM_BIBLE_ID;
-    bibleNode.novelTitle = incomingBible.title || bibleNode.novelTitle || "";
-    bibleNode.genre = incomingBible.genre || bibleNode.genre || "";
-    bibleNode.worldSummary = incomingBible.worldSummary || bibleNode.worldSummary || "";
+    bibleNode.novelTitle = (incremental && bibleNode.novelTitle) ? bibleNode.novelTitle : (incomingBible.title || bibleNode.novelTitle || "");
+    bibleNode.genre = (incremental && bibleNode.genre) ? bibleNode.genre : (incomingBible.genre || bibleNode.genre || "");
+    bibleNode.worldSummary = (incremental && bibleNode.worldSummary) ? bibleNode.worldSummary : (incomingBible.worldSummary || bibleNode.worldSummary || "");
     bibleNode.narrativePov = incomingBible.narrativePov || bibleNode.narrativePov || "first_person";
+
+    if (incremental) {
+      // Safe serialized merge: keep 100% of prior chapter assets & casting sheets, append only new ones (#328).
+      const mergedChars = prevChars.map((c) => ({ ...c }));
+      const charIdx = new Map(mergedChars.map((c, i) => [String(c.name || "").trim().toLowerCase(), i]));
+      for (const ch of (incomingBible.characters || [])) {
+        const key = String(ch?.name || "").trim().toLowerCase();
+        if (!key) continue;
+        if (charIdx.has(key)) {
+          const ex = mergedChars[charIdx.get(key)];
+          if (!ex.appearance && ch.appearance) ex.appearance = ch.appearance;
+          if (!ex.roleTag && ch.roleTag) ex.roleTag = ch.roleTag;
+          if (!ex.wardrobe && ch.wardrobe) ex.wardrobe = ch.wardrobe;
+          if ((!ex.refSpecs || !ex.refSpecs.length) && ch.refSpecs?.length) ex.refSpecs = ch.refSpecs;
+        } else if (mergedChars.length < 36) {
+          charIdx.set(key, mergedChars.length);
+          mergedChars.push({
+            id: `char_${mergedChars.length + 1}`,
+            name: ch.name || "",
+            roleTag: ch.roleTag || "",
+            appearance: ch.appearance || "",
+            wardrobe: ch.wardrobe || "",
+            layout: "",
+            ratio: "",
+            refSpecs: Array.isArray(ch.refSpecs) ? ch.refSpecs : [],
+          });
+        }
+      }
+      bibleNode.characters = mergedChars;
+
+      const mergedProps = prevProps.map((p) => ({ ...p }));
+      const propIdx = new Map(mergedProps.map((p, i) => [String(p.name || "").trim().toLowerCase(), i]));
+      for (const pr of (incomingBible.props || [])) {
+        const key = String(pr?.name || "").trim().toLowerCase();
+        if (!key) continue;
+        if (propIdx.has(key)) {
+          const ex = mergedProps[propIdx.get(key)];
+          if (!ex.description && pr.description) ex.description = pr.description;
+          if ((!ex.refSpecs || !ex.refSpecs.length) && pr.refSpecs?.length) ex.refSpecs = pr.refSpecs;
+        } else if (mergedProps.length < 24) {
+          propIdx.set(key, mergedProps.length);
+          mergedProps.push({
+            id: `prop_${mergedProps.length + 1}`,
+            name: pr.name || "",
+            description: pr.description || "",
+            layout: "",
+            ratio: "",
+            refSpecs: Array.isArray(pr.refSpecs) ? pr.refSpecs : [],
+          });
+        }
+      }
+      bibleNode.props = mergedProps;
+
+      const mergedScenes = prevScenes.map((s) => ({ ...s }));
+      const sceneIdx = new Map(mergedScenes.map((s, i) => [String(s.name || "").trim().toLowerCase(), i]));
+      for (const sc of (incomingBible.scenes || [])) {
+        const key = String(sc?.name || "").trim().toLowerCase();
+        if (!key) continue;
+        if (sceneIdx.has(key)) {
+          const ex = mergedScenes[sceneIdx.get(key)];
+          if (!ex.description && sc.description) ex.description = sc.description;
+          if ((!ex.refSpecs || !ex.refSpecs.length) && sc.refSpecs?.length) ex.refSpecs = sc.refSpecs;
+        } else if (mergedScenes.length < 24) {
+          sceneIdx.set(key, mergedScenes.length);
+          mergedScenes.push({
+            id: `scene_${mergedScenes.length + 1}`,
+            name: sc.name || "",
+            description: sc.description || "",
+            layout: "",
+            ratio: "",
+            refSpecs: Array.isArray(sc.refSpecs) ? sc.refSpecs : [],
+          });
+        }
+      }
+      bibleNode.scenes = mergedScenes;
+      return;
+    }
 
     bibleNode.characters = (incomingBible.characters || []).map((ch, idx) => {
       const prev = prevCharsByName.get(String(ch.name || "").trim());
@@ -485,8 +641,10 @@ export function createNovelPromoController({
         id: prev?.id || ch.id || `char_${idx + 1}`,
         name: ch.name || "",
         roleTag: ch.roleTag || prev?.roleTag || "",
-        appearance: (incremental && prev?.appearance) ? prev.appearance : (ch.appearance || prev?.appearance || ""),
+        appearance: ch.appearance || prev?.appearance || "",
         wardrobe: ch.wardrobe || prev?.wardrobe || "",
+        layout: prev?.layout || "",
+        ratio: prev?.ratio || "",
         refSpecs: (ch.refSpecs && ch.refSpecs.length) ? ch.refSpecs : (prev?.refSpecs || []),
       };
     });
@@ -495,7 +653,9 @@ export function createNovelPromoController({
       return {
         id: prev?.id || pr.id || `prop_${idx + 1}`,
         name: pr.name || "",
-        description: (incremental && prev?.description) ? prev.description : (pr.description || prev?.description || ""),
+        description: pr.description || prev?.description || "",
+        layout: prev?.layout || "",
+        ratio: prev?.ratio || "",
         refSpecs: (pr.refSpecs && pr.refSpecs.length) ? pr.refSpecs : (prev?.refSpecs || []),
       };
     });
@@ -504,10 +664,176 @@ export function createNovelPromoController({
       return {
         id: prev?.id || sc.id || `scene_${idx + 1}`,
         name: sc.name || "",
-        description: (incremental && prev?.description) ? prev.description : (sc.description || prev?.description || ""),
+        description: sc.description || prev?.description || "",
+        layout: prev?.layout || "",
+        ratio: prev?.ratio || "",
         refSpecs: (sc.refSpecs && sc.refSpecs.length) ? sc.refSpecs : (prev?.refSpecs || []),
       };
     });
+  }
+
+  // ==================== Serialized Multi-Chapter Continuation Wizard (#328) ====================
+  function openContinueNextChapterModal(anchorNode) {
+    const sNode = anchorNode?.type === "novel_source"
+      ? anchorNode
+      : (findConnectedNode(anchorNode?.id, "novel_source") || (state.graph?.nodes || []).find((n) => n.type === "novel_source"));
+    if (!sNode) {
+      toast("当前画布未找到「1. 小说原作与分集」节点");
+      return;
+    }
+    const bNode = findConnectedNode(sNode.id, "novel_bible");
+    const dNode = findConnectedNode(sNode.id, "novel_director");
+    const nextSeq = Math.max(2, Number(sNode.chapterSeq || 1) + 1);
+    const hasBookMore = Boolean(sNode.bookId && sNode.bookTotalRunes > 0 && (sNode.sliceEndRune || 0) < sNode.bookTotalRunes);
+    const prevSummary = buildPreviousContextFromEpisodes(sNode.episodes);
+    const lockedRefCount = countBibleLockedRefs(bNode);
+    const bibleCount = (bNode?.characters?.length || 0) + (bNode?.props?.length || 0) + (bNode?.scenes?.length || 0);
+
+    const runNewCanvasContinuation = async () => {
+      closeModal();
+      if (activeSourceStudio) activeSourceStudio.close();
+      if (activeBibleStudio) activeBibleStudio.close();
+
+      // 1. Auto-sync current Novel Bible (with all casting sheets & style) to library so Chapter 2+ shares it.
+      if (bNode && bibleCount > 0) {
+        await syncBibleToLibrary(bNode, { silent: true });
+      }
+
+      // 2. Optionally fetch next slice if full book is attached.
+      let nextSlice = null;
+      if (hasBookMore) {
+        try {
+          nextSlice = await api("POST", `/api/canvas/novel/books/${encodeURIComponent(sNode.bookId)}/slice`, {
+            startRune: sNode.sliceEndRune || 0,
+            windowRunes: sNode.sliceWindowRunes || 12000,
+          });
+        } catch (e) {
+          toast(e?.message || "读取下一段失败，可进入续章后手动选段");
+        }
+      }
+
+      // 3. Clone current graph cleanly for Chapter N+1.
+      const clonedGraph = JSON.parse(JSON.stringify({
+        nodes: state.graph?.nodes || [],
+        edges: state.graph?.edges || [],
+      }));
+      const nextS = clonedGraph.nodes.find((n) => n.id === sNode.id) || clonedGraph.nodes.find((n) => n.type === "novel_source");
+      const nextD = clonedGraph.nodes.find((n) => n.id === dNode?.id) || clonedGraph.nodes.find((n) => n.type === "novel_director");
+      if (nextS) {
+        nextS.chapterSeq = nextSeq;
+        nextS.incrementalBible = true;
+        nextS.episodeWriteMode = "auto";
+        nextS.lastAnalyzedTextSig = "";
+        nextS.previousContext = prevSummary;
+        nextS.episodes = [];
+        nextS.aiPacingReason = "";
+        nextS.aiStoryCore = "";
+        if (nextSlice) {
+          nextS.novelText = String(nextSlice.text || "");
+          nextS.sliceStartRune = Number(nextSlice.startRune || 0);
+          nextS.sliceEndRune = Number(nextSlice.endRune || 0);
+          nextS.sliceLabel = String(nextSlice.label || "");
+        } else if (!nextS.bookId) {
+          nextS.novelText = "";
+          nextS.sliceLabel = "";
+        }
+      }
+      if (nextD) {
+        nextD.batchId = "";
+      }
+
+      const bookName = String(sNode.novelTitle || bNode?.novelTitle || "小说连载").trim();
+      const nextCanvasName = `${bookName}·第${nextSeq}章`;
+
+      if (typeof openContinuationCanvas === "function") {
+        await openContinuationCanvas({
+          name: nextCanvasName,
+          graph: clonedGraph,
+          selectedId: nextS?.id || "",
+        });
+        const liveNextS = (state.graph?.nodes || []).find((n) => n.type === "novel_source");
+        if (liveNextS) {
+          openSourceReviewStudio(liveNextS);
+        }
+        toast(
+          hasBookMore && nextSlice
+            ? `已封存前章并新建「${nextCanvasName}」：已自动继承设定圣经（${lockedRefCount} 张定妆图）并翻到下一段正文`
+            : `已封存前章并新建「${nextCanvasName}」：已自动继承设定圣经（${lockedRefCount} 张定妆图），直接粘贴第 ${nextSeq} 章原文即可拆解`
+        );
+      }
+    };
+
+    const runSameCanvasAppend = async () => {
+      closeModal();
+      sNode.chapterSeq = nextSeq;
+      sNode.incrementalBible = true;
+      sNode.episodeWriteMode = "append";
+      if (prevSummary) sNode.previousContext = prevSummary;
+
+      if (hasBookMore) {
+        try {
+          const nextSlice = await api("POST", `/api/canvas/novel/books/${encodeURIComponent(sNode.bookId)}/slice`, {
+            startRune: sNode.sliceEndRune || 0,
+            windowRunes: sNode.sliceWindowRunes || 12000,
+          });
+          applySliceResultToSourceNode(sNode, null, nextSlice);
+        } catch (e) {
+          toast(e?.message || "读取下一段失败");
+        }
+      } else {
+        sNode.novelText = "";
+        sNode.sliceLabel = "";
+      }
+      recordEdit(true);
+      openSourceReviewStudio(sNode);
+      toast(
+        hasBookMore
+          ? `已保留前章 ${sNode.episodes?.length || 0} 集并翻到下一段，点击「✨ AI 拆解」将追加到现有分集后`
+          : `已保留前章 ${sNode.episodes?.length || 0} 集并开启增量合并，粘贴第 ${nextSeq} 章原文后拆解将自动追加`
+      );
+    };
+
+    const body = el("div", { class: "col", style: { gap: "10px", minWidth: "min(500px, 88vw)" } },
+      el("div", { class: "muted", style: { fontSize: "12.5px", lineHeight: "1.6" } },
+        `当前已保留 ${sNode.episodes?.length || 0} 集大纲、${bibleCount} 项设定圣经资产（含 ${lockedRefCount} 张已锁定定妆图）。选择你的连载推进方式：`
+      ),
+      prevSummary
+        ? el("div", { class: "pc-novel-pacing-note", style: { fontSize: "11.5px" } }, `🔗 将自动带入前情承接：${prevSummary.slice(0, 110)}${prevSummary.length > 110 ? "…" : ""}`)
+        : null,
+      el("div", {
+        class: "col",
+        style: {
+          gap: "6px", padding: "11px 12px", borderRadius: "10px",
+          border: "1.5px solid var(--accent)", background: "rgba(181, 83, 47, 0.05)",
+        },
+      },
+        el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px" } },
+          el("strong", { style: { fontSize: "13.5px" } }, `📖 另开独立续章画布（第 ${nextSeq} 章 · 推荐）`),
+          el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => { void runNewCanvasContinuation(); } }, "一键开启续章 →")
+        ),
+        el("div", { class: "muted", style: { fontSize: "11.5px", lineHeight: "1.55" } },
+          "① 自动封存当前章画布（随时在顶部「📂 打开」回看第 1 章分段与成片）；② 自动把设定圣经（含全部定妆图与统一画风）同步入库并完整继承到新画布；③ 自动开启连载增量合并（只给新出场角色补定妆图）并带入前情承接。"
+        )
+      ),
+      el("div", {
+        class: "col",
+        style: {
+          gap: "6px", padding: "11px 12px", borderRadius: "10px",
+          border: "1px solid var(--line)", background: "var(--paper)",
+        },
+      },
+        el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px" } },
+          el("strong", { style: { fontSize: "13.5px" } }, "＋ 留在当前画布追加续集（同画布连载）"),
+          el("button", { type: "button", class: "btn btn-sm", onClick: () => { void runSameCanvasAppend(); } }, "同画布追加 →")
+        ),
+        el("div", { class: "muted", style: { fontSize: "11.5px", lineHeight: "1.55" } },
+          "保留当前画布里第 1 章的全部已拆解分集与已出成片，自动切换为「追加分集 + 增量合并设定」，适合把 2~5 章放在同一张画布里集中管理。"
+        )
+      )
+    );
+    showModal("📖 续做下一章（保留前章 + 复用设定圣经）", body, [
+      el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
+    ]);
   }
 
   // ==================== Million-Word Unstructured Book Navigator & Search Modal ====================
@@ -884,10 +1210,23 @@ export function createNovelPromoController({
 
     const isEpAuto = node.splitMode === "episodes" && node.episodeCountMode !== "custom";
     const isImgAuto = node.imageCountMode !== "custom";
+    const curTextSig = computeNovelTextSig(node.novelText);
+    const existingEps = Array.isArray(node.episodes) ? node.episodes : [];
+    const shouldAppend = existingEps.length > 0 && (
+      node.episodeWriteMode === "append"
+      || (node.episodeWriteMode !== "replace" && Boolean(node.lastAnalyzedTextSig) && node.lastAnalyzedTextSig !== curTextSig)
+    );
 
     try {
       const bNode = findConnectedNode(node.id, "novel_bible");
-      const existingBible = (node.incrementalBible && bNode) ? buildNovelBibleFromNode(bNode, node) : null;
+      const hasLockedBible = countBibleLockedRefs(bNode) > 0;
+      const effectiveIncremental = Boolean(node.incrementalBible || shouldAppend || (hasLockedBible && node.incrementalBible !== false));
+      if (effectiveIncremental && !node.incrementalBible) {
+        node.incrementalBible = true;
+      }
+      const existingBible = (effectiveIncremental && bNode) ? buildNovelBibleFromNode(bNode, node) : null;
+      const effectivePrevCtx = String(node.previousContext || "").trim()
+        || (shouldAppend ? buildPreviousContextFromEpisodes(existingEps) : "");
       const res = await api("POST", "/api/canvas/novel/analyze", {
         title: node.novelTitle || "",
         text: node.novelText,
@@ -895,7 +1234,7 @@ export function createNovelPromoController({
         startRune: node.sliceStartRune || 0,
         windowRunes: node.sliceWindowRunes || 12000,
         existingBible,
-        incrementalBible: Boolean(node.incrementalBible),
+        incrementalBible: effectiveIncremental,
         splitMode: node.splitMode || "single",
         episodeCount: isEpAuto ? 0 : (node.episodeCount || 3),
         episodeCountAuto: isEpAuto,
@@ -903,18 +1242,28 @@ export function createNovelPromoController({
         imageCountAuto: isImgAuto,
         narrativePov: node.narrativePov || "first_person",
         adaptStyle: node.adaptStyle === "faithful_immersive" ? "faithful_immersive" : "viral_hook",
+        previousContext: effectivePrevCtx,
         direction: node.direction || "",
         modelRef: modelRefOverride || node.modelRef || modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "",
       });
       if (res?.bible) {
         if (res.bible.title && !node.novelTitle) node.novelTitle = res.bible.title;
-        if (bNode) mergeAnalyzedBibleIntoNode(bNode, res.bible, Boolean(node.incrementalBible));
+        if (bNode) {
+          mergeAnalyzedBibleIntoNode(bNode, res.bible, effectiveIncremental);
+          // If linked to a saved library Bible and incremental merge added new chapter entities, auto-sync back.
+          if (effectiveIncremental && bNode.presetId && bNode.presetId !== CUSTOM_BIBLE_ID && !String(bNode.presetId).startsWith("preset_")) {
+            void syncBibleToLibrary(bNode, { silent: true });
+          }
+        }
       }
+      const srcTag = detectEpisodeSourceLabel(node);
+      let addedCount = 0;
       if (Array.isArray(res?.episodes) && res.episodes.length) {
-        node.episodes = res.episodes.map((ep, i) => ({
+        const mapped = res.episodes.map((ep, i) => ({
           id: ep.id || shortId("tp"),
           index: i,
           topic: ep.topic || "",
+          sourceLabel: srcTag,
           openingHook: ep.openingHook || "",
           angle: ep.angle || "",
           sourceExcerpt: ep.sourceExcerpt || "",
@@ -925,7 +1274,14 @@ export function createNovelPromoController({
           enabled: true,
           status: "pending",
         }));
+        addedCount = mapped.length;
+        if (shouldAppend) {
+          node.episodes = [...existingEps, ...mapped].map((ep, idx) => ({ ...ep, index: idx }));
+        } else {
+          node.episodes = mapped;
+        }
       }
+      node.lastAnalyzedTextSig = curTextSig;
       node.aiPacingReason = String(res?.pacingReason || "").trim();
       node.aiStoryCore = String(res?.storyCore || "").trim();
       if (res?.recommendedStyle) {
@@ -940,10 +1296,14 @@ export function createNovelPromoController({
       if (typeof autoSaveExecutedCanvas === "function") {
         void autoSaveExecutedCanvas({ reason: "novel_analyze" });
       }
-      const cCnt = res?.bible?.characters?.length || 0;
-      const pCnt = res?.bible?.props?.length || 0;
-      const sCnt = res?.bible?.scenes?.length || 0;
-      toast(`拆解完成：共 ${cCnt} 人物 / ${pCnt} 道具 / ${sCnt} 场景，生成 ${node.episodes.length} 集推文大纲`);
+      const cCnt = bNode?.characters?.length || res?.bible?.characters?.length || 0;
+      const pCnt = bNode?.props?.length || res?.bible?.props?.length || 0;
+      const sCnt = bNode?.scenes?.length || res?.bible?.scenes?.length || 0;
+      toast(
+        shouldAppend
+          ? `已追加 ${addedCount} 集（保留前章 ${existingEps.length} 集，共 ${node.episodes.length} 集）；设定圣经增量合并至 ${cCnt} 人物 / ${pCnt} 道具 / ${sCnt} 场景`
+          : `拆解完成：共 ${cCnt} 人物 / ${pCnt} 道具 / ${sCnt} 场景，生成 ${node.episodes.length} 集推文大纲`
+      );
       return true;
     } catch (e) {
       toast(e?.message || "AI 拆解小说失败");
@@ -1190,6 +1550,50 @@ export function createNovelPromoController({
         },
       });
 
+      const writeModeSel = el("select", {
+        class: "select select-sm",
+        style: { flex: "1" },
+        title: "已有分集时，再次点 AI 拆解是保留前章追加，还是覆盖重拆",
+      },
+        el("option", { value: "auto", selected: (node.episodeWriteMode || "auto") === "auto" }, "✨ 智能（新章自动追加 / 同章覆盖重拆）"),
+        el("option", { value: "append", selected: node.episodeWriteMode === "append" }, "＋ 始终追加到现有分集后（保留前章）"),
+        el("option", { value: "replace", selected: node.episodeWriteMode === "replace" }, "↻ 覆盖重拆当前分集")
+      );
+      writeModeSel.addEventListener("change", () => {
+        node.episodeWriteMode = writeModeSel.value;
+        recordEdit(false);
+      });
+
+      let prevCtxBox = null;
+      if (node.previousContext) {
+        const prevTa = el("textarea", {
+          class: "textarea",
+          rows: "2",
+          style: { fontSize: "11.5px", lineHeight: "1.5", minHeight: "48px" },
+          placeholder: "上一章结尾状态与悬念（将自动喂给 AI 衔接本章开头）…",
+        });
+        prevTa.value = node.previousContext;
+        prevTa.addEventListener("input", () => {
+          node.previousContext = prevTa.value;
+          recordEdit(false);
+        });
+        prevCtxBox = el("div", { class: "col", style: { gap: "4px", padding: "7px 8px", borderRadius: "8px", background: "rgba(181, 83, 47, 0.06)", border: "1px solid rgba(181, 83, 47, 0.22)" } },
+          el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center" } },
+            el("span", { style: { fontSize: "11.5px", fontWeight: "600", color: "var(--accent)" } }, "🔗 前情承接（已自动带入上章结尾）"),
+            el("button", {
+              type: "button",
+              class: "pc-link-btn",
+              onClick: () => {
+                node.previousContext = "";
+                recordEdit(false);
+                paintSourcePane();
+              },
+            }, "清空")
+          ),
+          prevTa
+        );
+      }
+
       const strategyBox = el("div", { class: "pc-novel-source-strategy" },
         el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
           el("span", { class: "muted", style: { fontSize: "11.5px", whiteSpace: "nowrap" } }, "拆解段数"),
@@ -1207,14 +1611,19 @@ export function createNovelPromoController({
           el("span", { class: "muted", style: { fontSize: "11.5px", whiteSpace: "nowrap" } }, "改编节奏"),
           adaptStyleSel
         ),
+        (Array.isArray(node.episodes) && node.episodes.length > 0) ? el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
+          el("span", { class: "muted", style: { fontSize: "11.5px", whiteSpace: "nowrap" } }, "分集写入"),
+          writeModeSel
+        ) : null,
         el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
           povSel,
           modelPicker.el
         ),
         dirIn,
+        prevCtxBox,
         el("label", { class: "row muted", style: { gap: "5px", alignItems: "center", fontSize: "11.5px", cursor: "pointer" } },
           incChk,
-          el("span", null, "连载增量合并设定圣经（拆解新片段时保留已有角色定妆图，仅追加新出场角色/道具/场景）")
+          el("span", null, "🔒 连载增量合并设定圣经（保留老角色外貌与全部定妆图，仅追加新出场角色/道具/场景）")
         ),
         el("button", {
           type: "button",
@@ -1292,7 +1701,13 @@ export function createNovelPromoController({
             disabled: isAnalyzing,
             title: "按左侧当前原文与段数/张数配置，由 AI 拆解提取设定圣经与逐集大纲",
             onClick: () => { void runNovelAnalyze(node); },
-          }, isAnalyzing ? "✨ 拆解中…" : (eps.length ? "✨ 重新 AI 拆解" : "✨ AI 拆解")),
+          }, isAnalyzing ? "✨ 拆解中…" : (eps.length ? "✨ AI 拆解" : "✨ AI 拆解")),
+          eps.length ? el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            title: "保留当前章分段与设定圣经定妆图，继续做下一章（支持另开续章画布或同画布追加）",
+            onClick: () => openContinueNextChapterModal(node),
+          }, "📖 续做下一章") : null,
           eps.length ? el("button", {
             type: "button",
             class: "btn btn-sm",
@@ -1477,6 +1892,7 @@ export function createNovelPromoController({
             el("div", { class: "row", style: { gap: "6px", alignItems: "center", flex: "1", minWidth: "200px" } },
               chk,
               el("span", { class: "pc-xhs-slide-num mono is-cover" }, `E${idx + 1}`),
+              ep.sourceLabel ? el("span", { class: "badge", style: { fontSize: "10.5px", whiteSpace: "nowrap" }, title: `来源选段：${ep.sourceLabel}` }, ep.sourceLabel) : null,
               topicIn
             ),
             el("div", { class: "row", style: { gap: "4px", alignItems: "center" } },
@@ -1818,6 +2234,13 @@ export function createNovelPromoController({
       onClick: () => openSourceReviewStudio(node),
     }, "⛶ 全屏审稿");
 
+    const nextChapterBtn = (Array.isArray(node.episodes) && node.episodes.length > 0) ? el("button", {
+      type: "button",
+      class: "btn btn-sm",
+      title: "封存本章分段并自动复用设定圣经（含定妆图与统一画风），继续制作下一章",
+      onClick: () => openContinueNextChapterModal(node),
+    }, "📖 续做下一章") : null;
+
     const epList = el("div", { class: "col pc-novel-ep-list", style: { gap: "5px" } });
     const episodes = Array.isArray(node.episodes) ? node.episodes : [];
     episodes.forEach((ep, idx) => {
@@ -1838,6 +2261,7 @@ export function createNovelPromoController({
           onClick: () => openSourceReviewStudio(node, { focusEpId: ep.id }),
         },
           el("span", { class: "pc-novel-ep-idx mono" }, `E${idx + 1}`),
+          ep.sourceLabel ? el("span", { class: "badge", style: { fontSize: "10px", padding: "0 4px", flexShrink: "0" } }, ep.sourceLabel) : null,
           el("span", { class: "pc-novel-ep-title" }, ep.topic || "点击进入全屏审稿台填写标题"),
           el("span", { class: "badge mono" }, `${ep.imageCount || 7}图`)
         ),
@@ -1890,7 +2314,7 @@ export function createNovelPromoController({
       povSel,
       adaptStyleSel,
       incLabel,
-      el("div", { class: "row", style: { gap: "6px", alignItems: "center" } }, analyzeBtn, expandStudioBtn),
+      el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } }, analyzeBtn, expandStudioBtn, nextChapterBtn),
       pacingNoteEl,
       el("div", { class: "col", style: { gap: "4px", marginTop: "2px" } },
         el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center" } },
@@ -2269,7 +2693,15 @@ export function createNovelPromoController({
               label: item.name || job.name,
               note: desc,
             }];
+            // Protect newly generated casting sheets by defaulting connected source node to incremental Bible merge (#328).
+            const sNodeDone = findConnectedNode(bNode?.id, "novel_source");
+            if (sNodeDone && !sNodeDone.incrementalBible) {
+              sNodeDone.incrementalBible = true;
+            }
             recordEdit(false);
+            if (bNode?.presetId && bNode.presetId !== CUSTOM_BIBLE_ID && !String(bNode.presetId).startsWith("preset_")) {
+              void syncBibleToLibrary(bNode, { silent: true });
+            }
             if (typeof autoSaveExecutedCanvas === "function") {
               void autoSaveExecutedCanvas({ reason: "novel_asset_done", triggerAIName: false });
             }
@@ -3432,38 +3864,28 @@ export function createNovelPromoController({
         node.characters = JSON.parse(JSON.stringify(found.characters || []));
         node.props = JSON.parse(JSON.stringify(found.props || []));
         node.scenes = JSON.parse(JSON.stringify(found.scenes || []));
+        // Auto-enable incremental Bible merge on connected source node so Chapter 2+ analysis never wipes loaded casting sheets (#328).
+        const sNode = findConnectedNode(node.id, "novel_source");
+        if (sNode) {
+          if (!sNode.novelTitle && found.title) sNode.novelTitle = found.title;
+          sNode.narrativePov = node.narrativePov;
+          sNode.incrementalBible = true;
+        }
+        const refCnt = countBibleLockedRefs(node);
+        toast(`已复用设定圣经「${found.title}」（含 ${refCnt} 张定妆图${found.style ? ` · 画风 ${found.style}` : ""}），已自动开启连载增量合并`);
       }
       recordEdit(true);
     });
 
+    const curCustom = biblesCache.find((b) => !b.builtin && b.id === node.presetId);
     const saveBibleBtn = el("button", {
       type: "button",
       class: "btn btn-sm",
-      title: "保存当前人物/道具/场景设定集，供后续百万字连载或其他画布直接复用",
-      onClick: async () => {
-        const sNode = findConnectedNode(node.id, "novel_source");
-        const dNode = findConnectedNode(node.id, "novel_director");
-        const payload = buildNovelBibleFromNode(node, sNode, dNode);
-        if (!payload?.title && !(payload?.characters?.length)) {
-          toast("请先填写书名或添加至少 1 位人物设定");
-          return;
-        }
-        try {
-          const res = await api("POST", "/api/canvas/novel/bibles", payload);
-          if (res?.bible?.id) {
-            node.presetId = res.bible.id;
-            await ensureBiblesLoaded();
-            recordEdit(false);
-            renderWorkspace();
-            toast(`已保存设定圣经「${res.bible.title}」，后续连载可直接选用`);
-          }
-        } catch (e) {
-          toast(e?.message || "保存设定圣经失败");
-        }
-      },
-    }, "💾 存库");
-
-    const curCustom = biblesCache.find((b) => !b.builtin && b.id === node.presetId);
+      title: curCustom
+        ? `原地更新已入库的设定圣经「${curCustom.title}」（同步最新角色、定妆图与统一画风）`
+        : "保存当前人物/道具/场景设定集（含全部定妆图与统一画风），供后续续章或其他画布一键复用",
+      onClick: () => { void syncBibleToLibrary(node, { silent: false }); },
+    }, curCustom ? "💾 更新库" : "💾 存库");
     const delBibleBtn = curCustom ? el("button", {
       type: "button",
       class: "btn btn-sm btn-danger",
@@ -3944,7 +4366,13 @@ export function createNovelPromoController({
           class: "btn btn-sm",
           title: "按分镜顺序无损拼接竖版高清条漫长图（适配公众号/微博长图/社群分享）",
           onClick: () => xhsBatch.exportLongstripBatch(node.batchId),
-        }, "📜 导出条漫长图")
+        }, "📜 导出条漫长图"),
+        el("button", {
+          type: "button",
+          class: "btn btn-sm btn-primary",
+          title: "封存本章分段与成片，自动复用设定圣经（含全部定妆图与统一画风）继续制作下一章",
+          onClick: () => openContinueNextChapterModal(node),
+        }, "📖 续做下一章")
       );
     }
 
