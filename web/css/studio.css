@@ -3775,6 +3775,7 @@ dialog.modal-picker .modal-body {
   cursor: pointer;
   font: inherit;
 }
+.pc-recent-act,
 .pc-recent-del {
   flex-shrink: 0;
   width: 26px;
@@ -3788,6 +3789,10 @@ dialog.modal-picker .modal-body {
   color: var(--ink-muted);
   cursor: pointer;
   font-size: 13px;
+}
+.pc-recent-act:hover {
+  background: var(--accent-soft, rgba(196, 62, 47, 0.1));
+  color: var(--accent);
 }
 .pc-recent-del:hover {
   background: rgba(183, 66, 39, 0.12);

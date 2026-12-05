@@ -787,7 +787,11 @@ export function createNovelPromoController({
         toast("文件内容为空");
         return false;
       }
-      const baseName = f.name.replace(/\.(txt|md|markdown)$/i, "").replace(/^[《「『]|[》」』]$/g, "").trim();
+      const baseName = f.name
+        .replace(/\.(txt|md|markdown)$/i, "")
+        .replace(/[《》「」『』]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
       const approxLen = decoded.length;
       if (approxLen > LARGE_NOVEL_THRESHOLD_RUNES) {
         const fd = new FormData();

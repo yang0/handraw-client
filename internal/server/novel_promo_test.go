@@ -686,37 +686,42 @@ func TestCanvasAutoTitleAndDocReopenDelete(t *testing.T) {
 
 	// 1. AI short naming returns sanitized short title without quotes/brackets.
 	rrAI := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/auto-title", map[string]any{
-		"kind":       "novel_promo",
-		"novelTitle": "凡人修仙传人界篇",
-		"characters": []string{"韩立", "墨大夫"},
-		"topics":     []string{"七玄门少年偶得神秘小绿瓶"},
-		"modelRef":   "mocktitle:fast-txt",
+		"kind":          "novel_promo",
+		"currentName":   "小说推文工坊",
+		"novelTitle":    "《凡人修仙传》人界篇",
+		"sliceLabel":    "第1~3章",
+		"characters":    []string{"韩立", "墨大夫"},
+		"topics":        []string{"七玄门少年偶得神秘小绿瓶"},
+		"existingNames": []string{"凡人修仙传·老画布"},
+		"modelRef":      "mocktitle:fast-txt",
 	})
 	if rrAI.Code != 200 {
 		t.Fatalf("auto-title failed: %d %s", rrAI.Code, rrAI.Body.String())
 	}
 	var aiOut struct {
-		Title  string `json:"title"`
-		Source string `json:"source"`
+		Title        string `json:"title"`
+		Source       string `json:"source"`
+		UsedFallback bool   `json:"usedFallback"`
 	}
 	_ = json.Unmarshal(rrAI.Body.Bytes(), &aiOut)
 	if aiOut.Source != "ai" || aiOut.Title != "凡人·掌天瓶推文" {
 		t.Fatalf("expected sanitized AI title 凡人·掌天瓶推文, got %+v", aiOut)
 	}
 
-	// 2. Fallback short title works deterministically when LLM fails.
+	// 2. When AI fails/is unreachable, fall back cleanly to keeping the existing/old name (#319).
 	failLLM = true
 	rrFB := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/auto-title", map[string]any{
-		"kind":       "novel_promo",
-		"novelTitle": "凡人修仙传",
-		"modelRef":   "mocktitle:fast-txt",
+		"kind":        "novel_promo",
+		"currentName": "小说推文工坊（旧名兜底）",
+		"novelTitle":  "凡人修仙传",
+		"modelRef":    "mocktitle:fast-txt",
 	})
 	if rrFB.Code != 200 {
 		t.Fatalf("auto-title fallback failed: %d %s", rrFB.Code, rrFB.Body.String())
 	}
 	_ = json.Unmarshal(rrFB.Body.Bytes(), &aiOut)
-	if aiOut.Source != "fallback" || aiOut.Title != "凡人修仙传·推文" {
-		t.Fatalf("expected deterministic fallback title, got %+v", aiOut)
+	if aiOut.Source != "old_name" || !aiOut.UsedFallback || aiOut.Title != "小说推文工坊（旧名兜底）" {
+		t.Fatalf("expected old_name fallback preserving currentName, got %+v", aiOut)
 	}
 
 	// 3. Auto-saved canvas can be created, listed, reopened, and deleted.
