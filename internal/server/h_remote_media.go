@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/yang0/handraw-client/internal/appdir"
@@ -21,8 +23,8 @@ const (
 	remoteImgTTL           = 30 * 24 * time.Hour // static /images/, /uploads/, /generated/ previews (#257)
 	remoteAvatarImgTTL     = 24 * time.Hour
 	maxRemoteImgBytes      = 15 << 20
-	remoteBreakerThreshold = 4
-	remoteBreakerCooldown  = 20 * time.Second
+	remoteBreakerThreshold = 8
+	remoteBreakerCooldown  = 10 * time.Second
 )
 
 type remoteHostBreaker struct {
@@ -83,6 +85,24 @@ func (s *Server) recordRemoteFailure(host string) {
 	if b.failures >= remoteBreakerThreshold {
 		b.openUntil = time.Now().Add(remoteBreakerCooldown)
 	}
+}
+
+// shouldTripRemoteBreaker returns false for caller cancellations and slow-link
+// timeouts so sluggish networks do not cascade into a host-wide 503 blackout (#321).
+func shouldTripRemoteBreaker(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	return true
+}
+
+func remoteImgCachePath(targetURL string) string {
+	sum := sha256.Sum256([]byte(targetURL))
+	key := hex.EncodeToString(sum[:])
+	return filepath.Join(appdir.Cache(), "remote-img", key[:2], key+".img")
 }
 
 func (s *Server) fetchRemoteWithRetry(ctx context.Context, targetURL string) ([]byte, string, error) {
@@ -194,6 +214,12 @@ func resolveRemoteMediaURL(s *Server, rawURL string, width int) (string, error) 
 				resolvedW = parsedW
 			}
 		}
+		// Static official catalog /images/ thumbnails at w=480 are ~10-18 KB WebP;
+		// canonicalize w < 480 onto 480 so Gallery, Create/Canvas pickers, background
+		// prewarm, and Cloudflare edge cache share a single hot cache entry (#321).
+		if strings.HasPrefix(u.Path, "/images/") && resolvedW < 480 {
+			resolvedW = 480
+		}
 		q.Set("w", strconv.Itoa(resolvedW))
 		u.RawQuery = q.Encode()
 	}
@@ -229,9 +255,7 @@ func (s *Server) fileRemote(w http.ResponseWriter, r *http.Request) {
 // (stale-while-revalidate when expired so cached thumbnails never stall UI
 // switches) or lazily fetches it via bounded concurrency + singleflight (#192, #242, #257).
 func (s *Server) serveCachedRemoteURL(w http.ResponseWriter, r *http.Request, targetURL string) {
-	sum := sha256.Sum256([]byte(targetURL))
-	key := hex.EncodeToString(sum[:])
-	cachePath := filepath.Join(appdir.Cache(), "remote-img", key[:2], key+".img")
+	cachePath := remoteImgCachePath(targetURL)
 	ttl, cacheControl := remoteImageCachePolicy(targetURL)
 
 	if st, err := os.Stat(cachePath); err == nil && st.Size() > 0 {
@@ -265,7 +289,7 @@ func (s *Server) serveCachedRemoteURL(w http.ResponseWriter, r *http.Request, ta
 	}
 	fetcher := s.packImg
 	if fetcher == nil {
-		fetcher = newPackImageFetcher(4)
+		fetcher = newPackImageFetcher(defaultPackImgConcurrency)
 	}
 	data, ct, err := fetcher.fetch(r.Context(), "remote:"+targetURL, func(fctx context.Context) ([]byte, string, error) {
 		return s.fetchRemoteWithRetry(fctx, targetURL)
@@ -277,7 +301,7 @@ func (s *Server) serveCachedRemoteURL(w http.ResponseWriter, r *http.Request, ta
 			http.Error(w, "远端缩略图不可用", upstream.Status)
 			return
 		}
-		if r.Context().Err() == nil {
+		if r.Context().Err() == nil && shouldTripRemoteBreaker(err) {
 			s.recordRemoteFailure(hostKey)
 		}
 		if serveCachedRemoteImage(w, cachePath, "stale", "private, max-age=60") {
@@ -316,7 +340,7 @@ func (s *Server) refreshCachedRemoteURL(cachePath, targetURL string) {
 	defer cancel()
 	fetcher := s.packImg
 	if fetcher == nil {
-		fetcher = newPackImageFetcher(4)
+		fetcher = newPackImageFetcher(defaultPackImgConcurrency)
 	}
 	data, ct, err := fetcher.fetch(ctx, "remote:"+targetURL, func(fctx context.Context) ([]byte, string, error) {
 		return s.Site.Fetch(fctx, targetURL)
@@ -372,4 +396,180 @@ func detectRemoteImageMIME(b []byte) string {
 		return "image/webp"
 	}
 	return ct
+}
+
+// collectGalleryPrewarmURLs gathers canonical w=480 thumbnail URLs for static
+// official catalog items (styles, layouts, colors, tones) in visual priority
+// order so opening Gallery hits the local disk cache instead of cold network (#321).
+func (s *Server) collectGalleryPrewarmURLs() []string {
+	if s == nil || s.Site == nil {
+		return nil
+	}
+	p := s.Pack()
+	if p == nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	addRel := func(raw string) {
+		clean := strings.TrimPrefix(strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/"), "/")
+		if !strings.HasPrefix(clean, "images/") || !allowedPackImageExt(clean) {
+			return
+		}
+		targetURL, err := resolveRemoteMediaURL(s, "/"+clean, 480)
+		if err != nil || seen[targetURL] {
+			return
+		}
+		seen[targetURL] = true
+		out = append(out, targetURL)
+	}
+	// Prioritize the first screens of styles and layouts before the long tail.
+	const headLimit = 48
+	for i, st := range p.Styles {
+		if i >= headLimit {
+			break
+		}
+		addRel(st.Image)
+	}
+	for i, lay := range p.Layouts {
+		if i >= headLimit {
+			break
+		}
+		addRel(lay.Image)
+	}
+	for _, c := range p.Colors {
+		addRel(c.Image)
+	}
+	for _, t := range p.Tones {
+		addRel(t.Image)
+	}
+	for i := headLimit; i < len(p.Styles); i++ {
+		addRel(p.Styles[i].Image)
+	}
+	for i := headLimit; i < len(p.Layouts); i++ {
+		addRel(p.Layouts[i].Image)
+	}
+	return out
+}
+
+// prewarmGalleryThumbnails gently populates appdir.Cache()/remote-img with
+// uncached static gallery thumbnails using low-priority workers that yield
+// whenever foreground image requests are active (#321).
+func (s *Server) prewarmGalleryThumbnails(ctx context.Context, urls []string, workers int) int {
+	if s == nil || s.Site == nil || len(urls) == 0 {
+		return 0
+	}
+	if workers < 1 {
+		workers = 2
+	}
+	queue := make([]string, 0, len(urls))
+	for _, u := range urls {
+		cachePath := remoteImgCachePath(u)
+		if st, err := os.Stat(cachePath); err == nil && st.Size() > 0 && time.Since(st.ModTime()) < remoteImgTTL {
+			continue
+		}
+		queue = append(queue, u)
+	}
+	if len(queue) == 0 {
+		return 0
+	}
+	jobsCh := make(chan string)
+	var warmed atomic.Int32
+	var consecFail atomic.Int32
+	var stopOnce sync.Once
+	preCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for targetURL := range jobsCh {
+				if preCtx.Err() != nil {
+					return
+				}
+				// Always yield to foreground user image loads so prewarming never adds contention.
+				for s.packImg != nil && s.packImg.foregroundActive() > 0 {
+					select {
+					case <-preCtx.Done():
+						return
+					case <-time.After(300 * time.Millisecond):
+					}
+				}
+				if s.remoteBreakerIsOpen(remoteHostKey(targetURL)) {
+					stopOnce.Do(cancel)
+					return
+				}
+				cachePath := remoteImgCachePath(targetURL)
+				if st, err := os.Stat(cachePath); err == nil && st.Size() > 0 && time.Since(st.ModTime()) < remoteImgTTL {
+					continue
+				}
+				fctx, fcancel := context.WithTimeout(preCtx, 15*time.Second)
+				data, ct, err := s.Site.Fetch(fctx, targetURL)
+				fcancel()
+				if err != nil {
+					if preCtx.Err() != nil {
+						return
+					}
+					if consecFail.Add(1) >= 6 {
+						// Likely offline or unreachable; pause prewarming quietly for this session.
+						stopOnce.Do(cancel)
+						return
+					}
+					continue
+				}
+				consecFail.Store(0)
+				if len(data) == 0 || len(data) > maxRemoteImgBytes {
+					continue
+				}
+				if ct == "" || !strings.HasPrefix(strings.ToLower(ct), "image/") {
+					ct = detectRemoteImageMIME(data)
+				}
+				if !strings.HasPrefix(strings.ToLower(ct), "image/") {
+					continue
+				}
+				writeCachedRemoteImage(cachePath, data)
+				warmed.Add(1)
+				select {
+				case <-preCtx.Done():
+					return
+				case <-time.After(60 * time.Millisecond):
+				}
+			}
+		}()
+	}
+
+	go func() {
+		defer close(jobsCh)
+		for _, u := range queue {
+			select {
+			case <-preCtx.Done():
+				return
+			case jobsCh <- u:
+			}
+		}
+	}()
+	wg.Wait()
+	return int(warmed.Load())
+}
+
+// StartGalleryPrewarm schedules an idle, low-priority background pass that
+// caches static official gallery thumbnails locally after startup (#321).
+func (s *Server) StartGalleryPrewarm(ctx context.Context) {
+	if s == nil || s.Site == nil {
+		return
+	}
+	go func() {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(6 * time.Second):
+		}
+		urls := s.collectGalleryPrewarmURLs()
+		if len(urls) == 0 {
+			return
+		}
+		s.prewarmGalleryThumbnails(ctx, urls, 2)
+	}()
 }

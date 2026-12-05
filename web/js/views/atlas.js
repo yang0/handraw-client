@@ -1,4 +1,4 @@
-import { api, clear, closeModal, copyText, el, galleryImg, localImg, onEvent, openURL, packImg, showModal, toast, toWebp } from "../api.js";
+import { api, bindRemoteImgRetry, clear, closeModal, copyText, el, galleryImg, localImg, onEvent, openURL, packImg, showModal, toast, toWebp } from "../api.js";
 import { categoryDefaultPrice, createSectionAutoShareToggle, getAutoShareSnapshot } from "../autoshare.js";
 import { openLayoutEditorModal, openStyleEditorModal } from "./resource-editor.js";
 import {
@@ -300,7 +300,7 @@ async function drawStyles(stage, groups, ctx) {
   const grid = masonry();
   const sentinel = el("div", { style: { height: "20px" } });
   let offset = 0;
-  const batchSize = 36;
+  const batchSize = 24;
 
   const appendBatch = () => {
     const slice = items.slice(offset, offset + batchSize);
@@ -319,13 +319,14 @@ async function drawStyles(stage, groups, ctx) {
             : el("span", { class: "badge badge-ok" }, s.isMine ? "我的共享" : "✓ 已解锁 · 网站模型"))
         : (s.source && s.source !== "official" ? el("span", { class: "badge badge-accent" }, s.source === "mine" ? "我的" : "已解锁") : null);
       const card = el("div", { class: "style-card" },
-        el("img", {
+        bindRemoteImgRetry(el("img", {
           class: "style-thumb",
           src: packImg(s.image),
           alt: s.generation_name,
           loading: "lazy",
+          decoding: "async",
           onClick: () => openStyleDetail(s.number, ctx, drawStylesWrap),
-        }),
+        })),
         el("div", { class: "style-body", onClick: () => openStyleDetail(s.number, ctx, drawStylesWrap) },
           el("div", { class: "row", style: { justifyContent: "space-between", gap: "6px" } },
             el("span", { class: "style-code" }, s.number),
@@ -513,7 +514,7 @@ async function drawLayouts(stage, ctx) {
       const isLocked = isProtected && !l.unlocked && !l.isMine;
       const cost = Math.max(1, Number(l.unlockCost || 1));
       return el("div", { class: "style-card" },
-        el("img", { class: "style-thumb", src: packImg(l.image), alt: l.name, loading: "lazy" }),
+        bindRemoteImgRetry(el("img", { class: "style-thumb", src: packImg(l.image), alt: l.name, loading: "lazy", decoding: "async" })),
         el("div", { class: "style-body" },
           el("div", { class: "row", style: { justifyContent: "space-between", gap: "6px" } },
             el("div", { class: "style-code" }, `${l.id} · ${layoutNames[l.category] || l.category}`),
@@ -559,7 +560,7 @@ async function drawColors(stage, ctx) {
     kind: "colors", title: "主题色", allLabel: "全部主题色", items: res.items || [],
     groupKey: (c) => c.category, groupLabel: (c) => c.category_zh || c.category,
     card: (c) => el("div", { class: "style-card" },
-      el("img", { class: "style-thumb", src: packImg(c.image), alt: c.name_zh, loading: "lazy" }),
+      bindRemoteImgRetry(el("img", { class: "style-thumb", src: packImg(c.image), alt: c.name_zh, loading: "lazy", decoding: "async" })),
       el("div", { class: "style-body" },
         el("div", { class: "style-code" }, `${c.id} · ${c.category_zh}`),
         el("div", { class: "style-name" }, `${c.name_zh} / ${c.name_en}`),
@@ -578,7 +579,7 @@ async function drawTones(stage, ctx) {
     kind: "tones", title: "影调", allLabel: "全部影调", items: res.items || [],
     groupKey: (t) => t.category, groupLabel: (t) => t.category_zh || t.category,
     card: (t) => el("div", { class: "style-card" },
-      el("img", { class: "style-thumb", src: packImg(t.image), alt: t.name_zh, loading: "lazy" }),
+      bindRemoteImgRetry(el("img", { class: "style-thumb", src: packImg(t.image), alt: t.name_zh, loading: "lazy", decoding: "async" })),
       el("div", { class: "style-body" },
         el("div", { class: "style-code" }, `${t.id} · ${t.category_zh}`),
         el("div", { class: "style-name" }, `${t.name_zh} / ${t.name_en}`),
@@ -2270,14 +2271,14 @@ async function drawExtensionGallery(stage, meta, ctx) {
       return item.thumbUrl || item.imageUrl ? galleryImg(item.thumbUrl || item.imageUrl) : "/img/logo.svg";
     };
 
-    const imgEl = el("img", {
+    const imgEl = bindRemoteImgRetry(el("img", {
       class: "style-thumb",
       src: currentThumbUrl(),
       alt: displayName,
       loading: "lazy",
       decoding: "async",
       onClick: () => openExtensionItemDetail(meta, item, ctx, activeVar?.key || ""),
-    });
+    }));
     const angleBadgeEl = activeVar
       ? el("span", { class: "pose-card-angle-badge" }, `${variants.length}视角 · ${activeVar.label}`)
       : null;
@@ -2295,6 +2296,7 @@ async function drawExtensionGallery(stage, meta, ctx) {
           onClick: (e) => {
             e.stopPropagation();
             activeVar = v;
+            imgEl.restoreRemoteImg?.();
             imgEl.src = currentThumbUrl();
             if (angleBadgeEl) angleBadgeEl.textContent = `${variants.length}视角 · ${v.label}`;
             angleChipsBar.querySelectorAll(".pose-angle-chip").forEach((b) => {

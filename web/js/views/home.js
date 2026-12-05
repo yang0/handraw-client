@@ -1,4 +1,4 @@
-import { api, clear, el, localImg, openURL, remoteThumb, toast } from "../api.js";
+import { api, bindRemoteImgRetry, clear, el, localImg, onEvent, openURL, remoteThumb, toast } from "../api.js";
 import { mountSlotPanels } from "../plugins-host.js";
 import { createCardSizeSwitcher, masonry } from "../masonry.js";
 import { openInspirationRemixModal, openWorkRemixModal } from "./work-remix-modal.js";
@@ -18,11 +18,10 @@ function discoveryCard(item, siteBase, ctx) {
     if (src.protocol === "https:" || src.protocol === "http:") {
       absImageUrl = src.href;
       const ratio = Math.min(3, Math.max(0.5, Number(item.aspectRatio) || (item.kind === "topic" ? 4 / 3 : 3 / 4)));
-      image = el("img", {
+      image = bindRemoteImgRetry(el("img", {
         class: "discover-image", src: remoteThumb(src.href, 480), alt: "", loading: "lazy", decoding: "async",
         style: { aspectRatio: `auto ${ratio}` },
-        onError: (event) => event.currentTarget.remove(),
-      });
+      }), { retries: 2, placeholderText: "图片加载失败 · 点击重试" });
     }
   }
   const resource = item.kind === "style" || item.kind === "layout";
@@ -144,20 +143,89 @@ function mountDiscovery(root, initialBase, ctx) {
       el("button", { type: "button", class: "btn btn-sm", onClick: load }, "重试")));
   }
 
-  async function load() {
-    stage.replaceChildren(el("p", { class: "muted" }, "正在加载发现内容…"));
-    try {
-      const feed = await api("GET", "/api/site/discover");
-      siteBase = feed.siteBase || siteBase;
-      clear(stage);
-      if (!feed.items?.length) {
-        if (feed.offline) unavailable();
-        else stage.appendChild(el("p", { class: "muted" }, "暂无发现内容。"));
-        return;
+  let io = null;
+  let unsubDiscover = null;
+
+  function cleanupObservers() {
+    if (io) {
+      io.disconnect();
+      io = null;
+    }
+    if (unsubDiscover) {
+      unsubDiscover();
+      unsubDiscover = null;
+    }
+  }
+
+  function renderDiscoverItems(feed) {
+    cleanupObservers();
+    clear(stage);
+    if (!feed.items?.length) {
+      if (feed.offline) unavailable();
+      else stage.appendChild(el("p", { class: "muted" }, "暂无发现内容。"));
+      return;
+    }
+    if (feed.offline) stage.appendChild(el("p", { class: "muted" }, "暂时无法连接网站，正在显示本地缓存。"));
+    const grid = masonry({ class: "discover-grid" });
+    const sentinel = el("div", { style: { height: "20px" } });
+    const allItems = feed.items;
+    const batchSize = 16;
+    let offset = 0;
+    const appendBatch = () => {
+      const slice = allItems.slice(offset, offset + batchSize);
+      offset += slice.length;
+      slice.forEach((item) => grid.appendChild(discoveryCard(item, siteBase, ctx)));
+      if (offset >= allItems.length) {
+        sentinel.remove();
+        if (io) {
+          io.disconnect();
+          io = null;
+        }
       }
-      if (feed.offline) stage.appendChild(el("p", { class: "muted" }, "暂时无法连接网站，正在显示本地缓存。"));
-      stage.appendChild(masonry({ class: "discover-grid" }, feed.items.map((item) => discoveryCard(item, siteBase, ctx))));
+    };
+    stage.append(grid, sentinel);
+    appendBatch();
+    if (offset < allItems.length && typeof IntersectionObserver !== "undefined") {
+      io = new IntersectionObserver((entries) => {
+        if (!stage.isConnected) {
+          cleanupObservers();
+          return;
+        }
+        if (entries.some((e) => e.isIntersecting)) appendBatch();
+      }, { rootMargin: "320px" });
+      io.observe(sentinel);
+    } else if (offset < allItems.length) {
+      while (offset < allItems.length) appendBatch();
+    }
+  }
+
+  async function load({ swr = true } = {}) {
+    if (!stage.childElementCount) {
+      stage.replaceChildren(el("p", { class: "muted" }, "正在加载发现内容…"));
+    }
+    try {
+      const feed = await api("GET", swr ? "/api/site/discover?swr=1" : "/api/site/discover");
+      if (!stage.isConnected) return;
+      siteBase = feed.siteBase || siteBase;
+      renderDiscoverItems(feed);
+      if (feed.stale) {
+        unsubDiscover = onEvent((msg) => {
+          if (!stage.isConnected) {
+            cleanupObservers();
+            return;
+          }
+          if (msg?.type === "discover_updated") {
+            cleanupObservers();
+            // Silently swap in fresh discovery items only when user is still near top
+            // so reading/scrolling further down never jumps unexpectedly (#321).
+            if ((window.scrollY || 0) < 220) {
+              void load({ swr: false });
+            }
+          }
+        });
+      }
     } catch {
+      if (!stage.isConnected) return;
       clear(stage);
       unavailable();
     }

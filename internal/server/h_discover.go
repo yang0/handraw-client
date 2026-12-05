@@ -96,19 +96,12 @@ type discoveryFeed struct {
 	SiteBase string          `json:"siteBase"`
 	CachedAt time.Time       `json:"cachedAt"`
 	Offline  bool            `json:"offline,omitempty"`
+	Stale    bool            `json:"stale,omitempty"`
 	Items    []discoveryCard `json:"items"`
 }
 
-func (s *Server) siteDiscover(_ http.ResponseWriter, r *http.Request) (any, error) {
-	base := s.Site.Base()
-	var cached discoveryFeed
-	_ = s.DB.GetKV(discoveryCacheKey, &cached)
-	hasCache := cached.SiteBase == base && cached.Items != nil
-	if hasCache && time.Since(cached.CachedAt) < discoveryCacheTTL {
-		return cached, nil
-	}
-
-	ctx, cancel := context.WithTimeout(r.Context(), discoveryTimeout)
+func (s *Server) fetchDiscoveryFeed(ctx context.Context, base string) (discoveryFeed, bool, bool) {
+	ctx, cancel := context.WithTimeout(ctx, discoveryTimeout)
 	defer cancel()
 	var works struct{ Items []discoverySourceItem }
 	var boot discoveryBoot
@@ -146,11 +139,7 @@ func (s *Server) siteDiscover(_ http.ResponseWriter, r *http.Request) (any, erro
 		(errs["boot"] == nil && (len(boot.Works) > 0 || len(boot.Inspirations) > 0 || len(boot.Topics) > 0))
 
 	if !allComplete && !hasPartialPrimary {
-		if hasCache {
-			cached.Offline = true
-			return cached, nil
-		}
-		return discoveryFeed{SiteBase: base, Offline: true, Items: []discoveryCard{}}, nil
+		return discoveryFeed{}, false, false
 	}
 
 	worksItems := works.Items
@@ -163,13 +152,63 @@ func (s *Server) siteDiscover(_ http.ResponseWriter, r *http.Request) (any, erro
 	}
 
 	cards := buildDiscoveryCards(base, worksItems, boot, catItems)
-	if !allComplete && len(cards) == 0 && hasCache {
-		cached.Offline = true
-		return cached, nil
+	if !allComplete && len(cards) == 0 {
+		return discoveryFeed{}, false, false
 	}
 	feed := discoveryFeed{SiteBase: base, CachedAt: time.Now(), Items: cards}
 	if allComplete {
 		_ = s.DB.SetKV(discoveryCacheKey, feed)
+	}
+	return feed, allComplete, true
+}
+
+func (s *Server) refreshDiscoveryAsync(base string) {
+	s.discoverRefreshMu.Lock()
+	if s.discoverRefreshing {
+		s.discoverRefreshMu.Unlock()
+		return
+	}
+	s.discoverRefreshing = true
+	s.discoverRefreshMu.Unlock()
+
+	go func() {
+		defer func() {
+			s.discoverRefreshMu.Lock()
+			s.discoverRefreshing = false
+			s.discoverRefreshMu.Unlock()
+		}()
+		feed, _, ok := s.fetchDiscoveryFeed(context.Background(), base)
+		if ok && len(feed.Items) > 0 {
+			s.Emit("discover_updated", map[string]any{"count": len(feed.Items)})
+		}
+	}()
+}
+
+func (s *Server) siteDiscover(_ http.ResponseWriter, r *http.Request) (any, error) {
+	base := s.Site.Base()
+	var cached discoveryFeed
+	_ = s.DB.GetKV(discoveryCacheKey, &cached)
+	hasCache := cached.SiteBase == base && cached.Items != nil
+	if hasCache && time.Since(cached.CachedAt) < discoveryCacheTTL {
+		return cached, nil
+	}
+	// Stale-while-revalidate for Home discovery (?swr=1): serve cached cards
+	// immediately and refresh asynchronously so Home never stalls on 3 large
+	// upstream JSON fetches (#321).
+	if r.URL.Query().Get("swr") == "1" && hasCache && len(cached.Items) > 0 {
+		s.refreshDiscoveryAsync(base)
+		staleCopy := cached
+		staleCopy.Stale = true
+		return staleCopy, nil
+	}
+
+	feed, _, ok := s.fetchDiscoveryFeed(r.Context(), base)
+	if !ok {
+		if hasCache {
+			cached.Offline = true
+			return cached, nil
+		}
+		return discoveryFeed{SiteBase: base, Offline: true, Items: []discoveryCard{}}, nil
 	}
 	return feed, nil
 }

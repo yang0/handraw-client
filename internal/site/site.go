@@ -65,18 +65,20 @@ func (oc *optionalEndpointCache) remember(key string, status int) {
 }
 
 type Client struct {
-	HTTP     *http.Client
-	Version  string
-	base     func() string
-	optCache *optionalEndpointCache
+	HTTP      *http.Client
+	MediaHTTP *http.Client
+	Version   string
+	base      func() string
+	optCache  *optionalEndpointCache
 }
 
 func New(version string) *Client {
 	return &Client{
-		HTTP:     netutil.NewClient(60 * time.Second),
-		Version:  version,
-		base:     func() string { return strings.TrimRight(settings.Get().SiteBase, "/") },
-		optCache: &optionalEndpointCache{status: map[string]int{}},
+		HTTP:      netutil.NewClient(60 * time.Second),
+		MediaHTTP: &http.Client{Timeout: 5 * time.Minute, Transport: netutil.NewTransport()},
+		Version:   version,
+		base:      func() string { return strings.TrimRight(settings.Get().SiteBase, "/") },
+		optCache:  &optionalEndpointCache{status: map[string]int{}},
 	}
 }
 
@@ -85,6 +87,19 @@ func (c *Client) transport() http.RoundTripper {
 		return c.HTTP.Transport
 	}
 	return netutil.SharedTransport()
+}
+
+// mediaTransport returns a dedicated HTTP transport for image downloads so
+// gallery/home thumbnail bursts never head-of-line block JSON API calls on a
+// shared HTTP/2 connection (#321).
+func (c *Client) mediaTransport() http.RoundTripper {
+	if c != nil && c.HTTP != nil && c.HTTP.Transport != nil && c.HTTP.Transport != netutil.SharedTransport() {
+		return c.HTTP.Transport
+	}
+	if c != nil && c.MediaHTTP != nil && c.MediaHTTP.Transport != nil {
+		return c.MediaHTTP.Transport
+	}
+	return c.transport()
 }
 
 // NewWithBase is for tests.
@@ -348,9 +363,10 @@ func (c *Client) Fetch(ctx context.Context, ref string) ([]byte, string, error) 
 			strings.EqualFold(target.Scheme, bu.Scheme) &&
 			strings.EqualFold(target.Host, bu.Host)
 	}
+	mt := c.mediaTransport()
 	hc := &http.Client{
 		Timeout:   5 * time.Minute,
-		Transport: c.transport(),
+		Transport: mt,
 		CheckRedirect: func(r *http.Request, via []*http.Request) error {
 			if len(via) >= 10 {
 				return errors.New("重定向次数过多")
@@ -390,7 +406,7 @@ func (c *Client) Fetch(ctx context.Context, ref string) ([]byte, string, error) 
 			break
 		}
 		if attempt < len(retryDelays) && ctx.Err() == nil && netutil.IsTransientReset(err) {
-			if tr, ok := c.transport().(*http.Transport); ok {
+			if tr, ok := mt.(*http.Transport); ok {
 				tr.CloseIdleConnections()
 			}
 			select {

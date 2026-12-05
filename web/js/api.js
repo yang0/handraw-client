@@ -343,6 +343,129 @@ export function remoteThumb(src, width = 480, siteBase = "") {
   return `/files/remote?url=${encodeURIComponent(full)}&w=${encodeURIComponent(w)}${mediaTokenQuery()}`;
 }
 
+function stripRetryParam(rawUrl) {
+  try {
+    const u = new URL(rawUrl, location.origin);
+    u.searchParams.delete("_r");
+    return u.origin === location.origin ? (u.pathname + u.search) : u.href;
+  } catch {
+    return String(rawUrl || "").replace(/([?&])_r=[^&]*(&?)/g, (_, p1, p2) => (p2 ? p1 : "")).replace(/[?&]$/, "");
+  }
+}
+
+function appendRetryParam(baseUrl, attempt) {
+  const sep = baseUrl.includes("?") ? "&" : "?";
+  return `${baseUrl}${sep}_r=${encodeURIComponent(`${attempt}_${Date.now()}`)}`;
+}
+
+// bindRemoteImgRetry adds automatic backoff retries and a click-to-retry
+// placeholder for proxied remote images so transient 502/503 or slow-link
+// glitches recover smoothly instead of leaving broken icons or deleting <img> (#321).
+export function bindRemoteImgRetry(img, {
+  retries = 2,
+  placeholderText = "图片加载失败 · 点击重试",
+} = {}) {
+  if (!img || img._remoteRetryBound) return img;
+  img._remoteRetryBound = true;
+  img.dataset.localFallback = "1";
+
+  let attempts = 0;
+  let retryTimer = null;
+  let trackedBase = stripRetryParam(img.getAttribute("src") || "");
+  let placeholder = null;
+
+  const clearTimer = () => {
+    if (retryTimer) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+  };
+
+  img.addEventListener("load", () => {
+    clearTimer();
+    attempts = 0;
+    trackedBase = stripRetryParam(img.getAttribute("src") || "");
+  });
+
+  img.addEventListener("error", () => {
+    if (!img.isConnected) return;
+    const currentAttr = String(img.getAttribute("src") || "").trim();
+    if (!currentAttr || currentAttr.startsWith("data:") || currentAttr.startsWith("blob:") || currentAttr.endsWith("/img/logo.svg")) {
+      return;
+    }
+    const baseSrc = stripRetryParam(currentAttr);
+    if (baseSrc !== trackedBase) {
+      trackedBase = baseSrc;
+      attempts = 0;
+    }
+    if (attempts < retries) {
+      attempts += 1;
+      const delay = attempts === 1 ? 900 : 2200;
+      clearTimer();
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        if (!img.isConnected) return;
+        if (stripRetryParam(img.getAttribute("src") || "") !== baseSrc) return;
+        img.src = appendRetryParam(baseSrc, attempts);
+      }, delay);
+      return;
+    }
+    // Exhausted automatic retries: report once and show a click-to-retry placeholder
+    // matching the image's box class/aspect ratio so masonry layout stays intact.
+    if (navigator.onLine !== false) {
+      const route = baseSrc.startsWith("/files/remote")
+        ? "/files/remote"
+        : (baseSrc.startsWith("/files/pack/") ? baseSrc.slice(0, 96) : "external_media");
+      reportClientError({
+        category: "media_broken",
+        severity: "warn",
+        route,
+        location: location.hash || "#home",
+        domain: "handraw-style.com",
+        message: `img load failed after ${retries} retries (${route})`,
+      });
+    }
+    if (!placeholder) {
+      placeholder = el("button", {
+        type: "button",
+        class: img.className || "style-thumb",
+        style: {
+          display: "grid",
+          placeItems: "center",
+          border: "none",
+          cursor: "pointer",
+          padding: "12px",
+          fontSize: "12px",
+          color: "var(--ink-muted, var(--muted))",
+          background: "var(--surface-2)",
+          aspectRatio: img.style.aspectRatio || "4 / 3",
+          width: "100%",
+        },
+        title: "点击重新加载图片",
+        onClick: (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          attempts = 0;
+          trackedBase = baseSrc;
+          img.src = appendRetryParam(baseSrc, "manual");
+          placeholder.replaceWith(img);
+        },
+      }, placeholderText);
+    }
+    img.replaceWith(placeholder);
+  });
+
+  img.restoreRemoteImg = () => {
+    clearTimer();
+    attempts = 0;
+    if (placeholder && placeholder.isConnected) {
+      placeholder.replaceWith(img);
+    }
+  };
+
+  return img;
+}
+
 // toWebp encodes an image as a WebP data URL for sharing (docs/sharing-v2.md:
 // long edge <= maxEdge, quality 0.85). square crops to the centre square.
 // Resolves "" when the WebView cannot encode WebP; the backend then falls back.

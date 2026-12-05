@@ -103,10 +103,12 @@ type Server struct {
 	syncResMu       sync.Mutex
 	lastActiveUnix atomic.Int64
 	autoShare      *autoShareManager
-	packImg         *packImageFetcher
-	remoteBreakerMu sync.Mutex
-	remoteBreakers  map[string]*remoteHostBreaker
-	XHSBatch        *XHSBatchRunner
+	packImg            *packImageFetcher
+	remoteBreakerMu    sync.Mutex
+	remoteBreakers     map[string]*remoteHostBreaker
+	discoverRefreshMu  sync.Mutex
+	discoverRefreshing bool
+	XHSBatch           *XHSBatchRunner
 	Publisher      *PublishBroker
 	addr           string
 }
@@ -131,7 +133,7 @@ func New(version string) *Server {
 		cache:          map[string]cached{},
 		pluginInstalls: map[string]*pluginInstallTask{},
 		sizeProbing:    map[string]bool{},
-		packImg:        newPackImageFetcher(4),
+		packImg:        newPackImageFetcher(defaultPackImgConcurrency),
 		Host:      nopHost{},
 		Log:       slog.Default(),
 	}
@@ -281,6 +283,7 @@ func (s *Server) Listen(ctx context.Context, port int) (string, error) {
 	if s.DSH != nil && s.Plugins != nil {
 		go func() { _ = s.SyncDSH(ctx) }()
 	}
+	s.StartGalleryPrewarm(ctx)
 	// Extension galleries are installed on demand by the user from the Gallery
 	// Market (https://github.com/yang0/handraw-galleries) rather than auto-installed
 	// on startup (#122).

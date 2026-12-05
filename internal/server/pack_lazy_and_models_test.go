@@ -227,9 +227,9 @@ func TestFilePackLazyFetchDedupsCapsConcurrencyAndRetries429(t *testing.T) {
 		t.Fatalf("expected 1 coalesced upstream hit for T-14.webp, got %d", dedupHits.Load())
 	}
 
-	// 3. Burst of 12 distinct images respects max concurrency cap of 4.
+	// 3. Burst of 18 distinct images respects max concurrency cap (defaultPackImgConcurrency).
 	maxInflight.Store(0)
-	for i := 1; i <= 12; i++ {
+	for i := 1; i <= 18; i++ {
 		wg.Add(1)
 		path := fmt.Sprintf("/files/pack/images/tones/burst-%02d.webp", i)
 		go func(u string) {
@@ -241,8 +241,8 @@ func TestFilePackLazyFetchDedupsCapsConcurrencyAndRetries429(t *testing.T) {
 		}(path)
 	}
 	wg.Wait()
-	if peak := maxInflight.Load(); peak > 4 {
-		t.Fatalf("expected peak upstream concurrency <= 4, got %d", peak)
+	if peak := maxInflight.Load(); peak > int32(defaultPackImgConcurrency) {
+		t.Fatalf("expected peak upstream concurrency <= %d, got %d", defaultPackImgConcurrency, peak)
 	}
 }
 

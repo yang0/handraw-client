@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/yang0/handraw-client/internal/resources"
@@ -28,25 +29,46 @@ type packFetchCall struct {
 	res  packFetchResult
 }
 
+const (
+	defaultPackImgConcurrency = 10
+	packFetchQueueTimeout     = 60 * time.Second
+	packFetchUpstreamTimeout  = 22 * time.Second
+)
+
 // packImageFetcher bounds concurrent upstream lazy fetches for embedded pack
-// thumbnails and deduplicates concurrent requests for the same path (#192).
+// thumbnails and deduplicates concurrent requests for the same path (#192, #321).
 type packImageFetcher struct {
-	mu       sync.Mutex
-	inflight map[string]*packFetchCall
-	sem      chan struct{}
+	mu               sync.Mutex
+	inflight         map[string]*packFetchCall
+	sem              chan struct{}
+	activeForeground atomic.Int32
+	queueTimeout     time.Duration
+	upstreamTimeout  time.Duration
 }
 
 func newPackImageFetcher(maxConcurrent int) *packImageFetcher {
 	if maxConcurrent < 1 {
-		maxConcurrent = 4
+		maxConcurrent = defaultPackImgConcurrency
 	}
 	return &packImageFetcher{
-		inflight: map[string]*packFetchCall{},
-		sem:      make(chan struct{}, maxConcurrent),
+		inflight:        map[string]*packFetchCall{},
+		sem:             make(chan struct{}, maxConcurrent),
+		queueTimeout:    packFetchQueueTimeout,
+		upstreamTimeout: packFetchUpstreamTimeout,
 	}
 }
 
+func (f *packImageFetcher) foregroundActive() int32 {
+	if f == nil {
+		return 0
+	}
+	return f.activeForeground.Load()
+}
+
 func (f *packImageFetcher) fetch(ctx context.Context, key string, fn func(context.Context) ([]byte, string, error)) ([]byte, string, error) {
+	f.activeForeground.Add(1)
+	defer f.activeForeground.Add(-1)
+
 	f.mu.Lock()
 	if call, ok := f.inflight[key]; ok {
 		f.mu.Unlock()
@@ -61,6 +83,15 @@ func (f *packImageFetcher) fetch(ctx context.Context, key string, fn func(contex
 	f.inflight[key] = call
 	f.mu.Unlock()
 
+	qTimeout := f.queueTimeout
+	if qTimeout <= 0 {
+		qTimeout = packFetchQueueTimeout
+	}
+	uTimeout := f.upstreamTimeout
+	if uTimeout <= 0 {
+		uTimeout = packFetchUpstreamTimeout
+	}
+
 	go func() {
 		defer func() {
 			f.mu.Lock()
@@ -68,17 +99,21 @@ func (f *packImageFetcher) fetch(ctx context.Context, key string, fn func(contex
 			f.mu.Unlock()
 			close(call.done)
 		}()
-		// Acquire bounded concurrency slot using an independent bounded context so
-		// one cancelled browser tab does not starve coalesced waiters.
-		fctx, cancel := context.WithTimeout(context.Background(), 18*time.Second)
-		defer cancel()
+		// Wait for a bounded concurrency slot first, then start the per-image
+		// upstream fetch timeout so queued gallery/home cards never time out
+		// prematurely while waiting in line (#321).
+		waitCtx, waitCancel := context.WithTimeout(context.Background(), qTimeout)
 		select {
 		case f.sem <- struct{}{}:
+			waitCancel()
 			defer func() { <-f.sem }()
-		case <-fctx.Done():
-			call.res = packFetchResult{err: fctx.Err()}
+		case <-waitCtx.Done():
+			waitCancel()
+			call.res = packFetchResult{err: waitCtx.Err()}
 			return
 		}
+		fctx, cancel := context.WithTimeout(context.Background(), uTimeout)
+		defer cancel()
 		var data []byte
 		var ct string
 		var err error

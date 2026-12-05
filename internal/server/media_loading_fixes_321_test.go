@@ -1,0 +1,253 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/yang0/handraw-client/internal/site"
+)
+
+func TestPackImageFetcherQueueWaitDoesNotEatUpstreamTimeout(t *testing.T) {
+	f := newPackImageFetcher(2)
+	f.queueTimeout = 2 * time.Second
+	f.upstreamTimeout = 130 * time.Millisecond
+
+	// 6 distinct items * 70ms with 2 slots takes ~210ms total (> 130ms upstreamTimeout).
+	// Because upstreamTimeout starts AFTER acquiring the semaphore slot, all 6 must succeed (#321).
+	var wg sync.WaitGroup
+	errs := make(chan error, 6)
+	for i := 0; i < 6; i++ {
+		wg.Add(1)
+		key := fmt.Sprintf("img-%d", i)
+		go func(k string) {
+			defer wg.Done()
+			data, _, err := f.fetch(context.Background(), k, func(fctx context.Context) ([]byte, string, error) {
+				select {
+				case <-time.After(70 * time.Millisecond):
+					return []byte("ok"), "image/webp", nil
+				case <-fctx.Done():
+					return nil, "", fctx.Err()
+				}
+			})
+			if err != nil || string(data) != "ok" {
+				errs <- fmt.Errorf("%s failed: err=%v data=%q", k, err, string(data))
+			}
+		}(key)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+}
+
+func TestStaticCatalogImagesUnifySmallWidthTo480(t *testing.T) {
+	png := tinyPNG(t)
+	var hits atomic.Int32
+	var seenW atomic.Value
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.URL.Path, "/images/") {
+			http.NotFound(w, r)
+			return
+		}
+		hits.Add(1)
+		seenW.Store(r.URL.Query().Get("w"))
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(png)
+	}))
+	defer upstream.Close()
+
+	srv, _ := setupTestServer(t, upstream.URL)
+	h := srv.Handler()
+
+	// Requesting /images/... at w=160, w=240, and w=480 must share a single w=480 cache entry (#321).
+	for i, wVal := range []string{"160", "240", "480"} {
+		rr := doReq(t, h, srv.Token, http.MethodGet, "/files/remote?url="+url.QueryEscape("/images/individual/FA/FA-001.webp")+"&w="+wVal, nil)
+		if rr.Code != 200 {
+			t.Fatalf("req %d (w=%s) expected 200, got %d", i, wVal, rr.Code)
+		}
+		if i > 0 && rr.Header().Get("X-Handraw-Cache") != "hit" {
+			t.Fatalf("req %d (w=%s) expected cache hit, got %q", i, wVal, rr.Header().Get("X-Handraw-Cache"))
+		}
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("expected 1 upstream hit across w=160/240/480, got %d", hits.Load())
+	}
+	if gotW, _ := seenW.Load().(string); gotW != "480" {
+		t.Fatalf("expected canonical upstream w=480, got %q", gotW)
+	}
+
+	// Non-catalog /generated/ keeps smaller width, and /images/ w=960 keeps 960.
+	genURL, err := resolveRemoteMediaURL(srv, "/generated/work_1.png", 160)
+	if err != nil || !containsQueryParam(genURL, "w", "160") {
+		t.Fatalf("expected /generated/ w=160 preserved, got %q err=%v", genURL, err)
+	}
+	hiResURL, err := resolveRemoteMediaURL(srv, "/images/individual/FA/FA-001.webp", 960)
+	if err != nil || !containsQueryParam(hiResURL, "w", "960") {
+		t.Fatalf("expected /images/ w=960 preserved, got %q err=%v", hiResURL, err)
+	}
+}
+
+func containsQueryParam(rawURL, key, want string) bool {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+	return u.Query().Get(key) == want
+}
+
+func TestRemoteBreakerDoesNotTripOnTimeouts(t *testing.T) {
+	if shouldTripRemoteBreaker(context.DeadlineExceeded) {
+		t.Fatal("context.DeadlineExceeded must not trip host-wide circuit breaker")
+	}
+	if shouldTripRemoteBreaker(fmt.Errorf("wrapped: %w", context.DeadlineExceeded)) {
+		t.Fatal("wrapped context.DeadlineExceeded must not trip host-wide circuit breaker")
+	}
+	if shouldTripRemoteBreaker(context.Canceled) {
+		t.Fatal("context.Canceled must not trip host-wide circuit breaker")
+	}
+	if !shouldTripRemoteBreaker(&site.APIError{Status: 502, Message: "bad gateway"}) {
+		t.Fatal("upstream 502 should count toward circuit breaker")
+	}
+	if !shouldTripRemoteBreaker(errors.New("connection refused")) {
+		t.Fatal("connection refused should count toward circuit breaker")
+	}
+}
+
+func TestSiteDiscoverStaleWhileRevalidate(t *testing.T) {
+	var version atomic.Int32
+	version.Store(1)
+	refreshedCh := make(chan struct{}, 1)
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		v := version.Load()
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/works/feed":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"items": []map[string]any{
+					{"id": fmt.Sprintf("work_v%d", v), "title": fmt.Sprintf("V%d", v), "images": []string{"/generated/v.png"}, "publishedAtMs": int64(v * 100)},
+				},
+			})
+		case "/api/boot":
+			fmt.Fprint(w, `{"topics":[]}`)
+		case "/data/catalog.json":
+			fmt.Fprint(w, `{"resources":[]}`)
+			if v == 2 {
+				select {
+				case refreshedCh <- struct{}{}:
+				default:
+				}
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mock.Close()
+
+	srv, _ := setupTestServer(t, mock.URL)
+	h := srv.Handler()
+
+	// Seed cache with v1.
+	rr1 := doReq(t, h, srv.Token, http.MethodGet, "/api/site/discover", nil)
+	if rr1.Code != 200 {
+		t.Fatalf("initial discover failed: %d", rr1.Code)
+	}
+	var f1 discoveryFeed
+	_ = json.Unmarshal(rr1.Body.Bytes(), &f1)
+	if len(f1.Items) != 1 || f1.Items[0].ID != "work_v1" {
+		t.Fatalf("unexpected v1 items: %+v", f1.Items)
+	}
+
+	// Expire cache and bump upstream to v2.
+	f1.CachedAt = time.Now().Add(-2 * discoveryCacheTTL)
+	if err := srv.DB.SetKV(discoveryCacheKey, f1); err != nil {
+		t.Fatal(err)
+	}
+	version.Store(2)
+
+	// ?swr=1 returns stale v1 immediately and refreshes v2 in background.
+	rrStale := doReq(t, h, srv.Token, http.MethodGet, "/api/site/discover?swr=1", nil)
+	if rrStale.Code != 200 {
+		t.Fatalf("swr discover failed: %d", rrStale.Code)
+	}
+	var fStale discoveryFeed
+	_ = json.Unmarshal(rrStale.Body.Bytes(), &fStale)
+	if !fStale.Stale || len(fStale.Items) != 1 || fStale.Items[0].ID != "work_v1" {
+		t.Fatalf("expected immediate stale v1 response, got stale=%v items=%+v", fStale.Stale, fStale.Items)
+	}
+
+	select {
+	case <-refreshedCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for background SWR refresh")
+	}
+	// Wait briefly for KV write to finish after HTTP response.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		rrFresh := doReq(t, h, srv.Token, http.MethodGet, "/api/site/discover?swr=1", nil)
+		var fFresh discoveryFeed
+		_ = json.Unmarshal(rrFresh.Body.Bytes(), &fFresh)
+		if !fFresh.Stale && len(fFresh.Items) == 1 && fFresh.Items[0].ID == "work_v2" {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatal("expected SWR background refresh to update discover cache to v2")
+}
+
+func TestGalleryPrewarmCachesUncachedAndSkipsCached(t *testing.T) {
+	png := tinyPNG(t)
+	var hits atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.URL.Path, "/images/") {
+			http.NotFound(w, r)
+			return
+		}
+		hits.Add(1)
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(png)
+	}))
+	defer upstream.Close()
+
+	srv, _ := setupTestServer(t, upstream.URL)
+	h := srv.Handler()
+	u1, _ := resolveRemoteMediaURL(srv, "/images/individual/FA/FA-001.webp", 480)
+	u2, _ := resolveRemoteMediaURL(srv, "/images/individual/FA/FA-002.webp", 480)
+
+	warmed := srv.prewarmGalleryThumbnails(context.Background(), []string{u1, u2}, 2)
+	if warmed != 2 || hits.Load() != 2 {
+		t.Fatalf("expected 2 warmed thumbnails and 2 hits, got warmed=%d hits=%d", warmed, hits.Load())
+	}
+
+	// Second prewarm pass must skip already-cached files completely.
+	warmed2 := srv.prewarmGalleryThumbnails(context.Background(), []string{u1, u2}, 2)
+	if warmed2 != 0 || hits.Load() != 2 {
+		t.Fatalf("expected 0 warmed on second pass, got warmed=%d hits=%d", warmed2, hits.Load())
+	}
+
+	// Subsequent /files/remote request hits local disk cache directly without upstream I/O.
+	rr := doReq(t, h, srv.Token, http.MethodGet, "/files/remote?url="+url.QueryEscape("/images/individual/FA/FA-001.webp")+"&w=480", nil)
+	if rr.Code != 200 || rr.Header().Get("X-Handraw-Cache") != "hit" || hits.Load() != 2 {
+		t.Fatalf("expected prewarmed cache hit, got code=%d cache=%q hits=%d", rr.Code, rr.Header().Get("X-Handraw-Cache"), hits.Load())
+	}
+}
+
+func TestSiteClientUsesDedicatedMediaTransport(t *testing.T) {
+	sc := site.New("0.6.40")
+	if sc.HTTP == nil || sc.MediaHTTP == nil {
+		t.Fatal("expected both HTTP and MediaHTTP clients initialized")
+	}
+	if sc.HTTP.Transport == sc.MediaHTTP.Transport {
+		t.Fatal("MediaHTTP must use a dedicated transport separate from JSON API HTTP transport")
+	}
+}
