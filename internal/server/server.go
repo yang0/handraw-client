@@ -104,6 +104,7 @@ type Server struct {
 	lastActiveUnix atomic.Int64
 	autoShare      *autoShareManager
 	packImg            *packImageFetcher
+	galleryThumbs      *galleryThumbsPack
 	remoteBreakerMu    sync.Mutex
 	remoteBreakers     map[string]*remoteHostBreaker
 	discoverRefreshMu  sync.Mutex
@@ -261,6 +262,7 @@ func (s *Server) Listen(ctx context.Context, port int) (string, error) {
 		}
 	}
 	s.addr = "http://" + ln.Addr().String()
+	s.initGalleryThumbsPack()
 	if s.XHSBatch != nil {
 		s.XHSBatch.SetParentContext(ctx)
 		s.XHSBatch.RecoverOnStartup()
@@ -274,6 +276,9 @@ func (s *Server) Listen(ctx context.Context, port int) (string, error) {
 		s.StopAutoShare()
 		if s.DSH != nil {
 			s.DSH.Stop()
+		}
+		if s.galleryThumbs != nil {
+			_ = s.galleryThumbs.Close()
 		}
 		sh, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()

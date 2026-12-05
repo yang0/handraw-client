@@ -218,10 +218,10 @@ func (u *Updater) Check(ctx context.Context) (Status, error) {
 
 func (u *Updater) applyReleaseStatus(rel *Release, checkedAt time.Time) Status {
 	latest := strings.TrimPrefix(rel.Tag, "v")
-	asset := assetName()
+	asset := selectReleaseAsset(rel, runtime.GOOS, runtime.GOARCH)
 	// A release may ship some platforms first (e.g. Windows before macOS),
 	// or the current OS may not publish prebuilt binaries (e.g. Linux nogui).
-	// Only offer it when this platform has an asset and signed checksums (#180).
+	// Only offer it when this platform has an asset and signed checksums (#180, #322).
 	avail := asset != "" && Newer(latest, u.Version) && releaseHas(rel, asset, "SHA256SUMS", "SHA256SUMS.sig")
 	mode := u.currentMode()
 	u.mu.Lock()
@@ -327,6 +327,50 @@ func assetNameFor(goos, goarch string) string {
 	default:
 		return ""
 	}
+}
+
+// updateAssetNamesFor lists preferred in-app auto-updater assets in priority
+// order. On macOS we prefer the slim "-update.zip" (without gallery-thumbs.zip)
+// so app upgrades never re-download bundled gallery thumbnails, falling back to
+// the full ".zip" on older releases (#322).
+func updateAssetNamesFor(goos, goarch string) []string {
+	switch goos {
+	case "windows":
+		return []string{"handraw-windows-" + goarch + ".exe"}
+	case "darwin":
+		return []string{"handraw-darwin-" + goarch + "-update.zip", "handraw-darwin-" + goarch + ".zip"}
+	default:
+		return nil
+	}
+}
+
+func isValidUpdateAssetFor(name, goos, goarch string) bool {
+	if name == "" {
+		return false
+	}
+	for _, cand := range updateAssetNamesFor(goos, goarch) {
+		if cand == name {
+			return true
+		}
+	}
+	return false
+}
+
+func selectReleaseAsset(rel *Release, goos, goarch string) string {
+	cands := updateAssetNamesFor(goos, goarch)
+	if len(cands) == 0 {
+		return ""
+	}
+	if rel != nil {
+		for _, cand := range cands {
+			for _, a := range rel.Assets {
+				if a.Name == cand {
+					return cand
+				}
+			}
+		}
+	}
+	return assetNameFor(goos, goarch)
 }
 
 // Newer reports whether SemVer a is newer than b ("dev" is treated as oldest).
@@ -479,7 +523,7 @@ func (u *Updater) Download(ctx context.Context) error {
 		u.mu.Unlock()
 		return errors.New("没有可用的新版本")
 	}
-	name := assetName()
+	name := selectReleaseAsset(u.release, runtime.GOOS, runtime.GOARCH)
 	if name == "" {
 		u.mu.Unlock()
 		return errors.New("当前系统平台暂不支持自动更新")

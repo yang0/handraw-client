@@ -11,6 +11,7 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -165,8 +166,7 @@ func (u *Updater) LoadStaged() {
 		u.syncModeFields()
 		return
 	}
-	wantAsset := assetName()
-	if wantAsset == "" || st.StagedAsset != wantAsset || st.StagedPath == "" || st.StagedSHA256 == "" {
+	if !isValidUpdateAssetFor(st.StagedAsset, runtime.GOOS, runtime.GOARCH) || st.StagedPath == "" || st.StagedSHA256 == "" {
 		u.syncModeFields()
 		return
 	}
@@ -193,7 +193,7 @@ func (u *Updater) LoadStaged() {
 	u.set(func(s *Status) {
 		s.Latest = st.StagedVersion
 		s.StagedVersion = st.StagedVersion
-		s.AssetName = wantAsset
+		s.AssetName = st.StagedAsset
 		s.Available = true
 		s.Ready = true
 		s.Progress = 100

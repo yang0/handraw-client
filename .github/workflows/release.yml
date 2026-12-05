@@ -100,11 +100,29 @@ jobs:
           $exe = "handraw-windows-${{ matrix.arch }}.exe"
           $zip = "handraw-windows-${{ matrix.arch }}.zip"
           # Ship a .zip archive alongside the bare .exe: browser downloads prefer .zip
-          # while the in-app auto-updater continues verifying & replacing the .exe (#261).
+          # (which bundles gallery-thumbs.zip for instant offline Gallery startup),
+          # while the in-app auto-updater continues verifying & replacing the bare .exe
+          # without re-downloading gallery thumbnails (#261, #322).
           $stage = "dist-win-${{ matrix.arch }}"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item $exe (Join-Path $stage "handraw.exe")
-          Compress-Archive -Path (Join-Path $stage "handraw.exe") -DestinationPath $zip -Force
+          $thumbsPath = Join-Path $stage "gallery-thumbs.zip"
+          try {
+            $meta = Invoke-RestMethod -Uri "https://handraw-style.com/static/client/gallery-thumbs.json" -TimeoutSec 20
+            if ($meta -and $meta.url -and $meta.sha256) {
+              Invoke-WebRequest -Uri $meta.url -OutFile $thumbsPath -TimeoutSec 90
+              $gotHash = (Get-FileHash -Path $thumbsPath -Algorithm SHA256).Hash.ToLowerInvariant()
+              if ($gotHash -ne $meta.sha256.ToLowerInvariant()) {
+                Remove-Item -Force $thumbsPath -ErrorAction SilentlyContinue
+                throw "gallery-thumbs.zip sha256 mismatch: got $gotHash want $($meta.sha256)"
+              }
+              Write-Host "Bundled gallery-thumbs.zip ($($meta.version), $($meta.count) images)"
+            }
+          } catch {
+            Write-Warning "Failed to bundle gallery-thumbs.zip (continuing without pre-bundled thumbs): $_"
+            Remove-Item -Force $thumbsPath -ErrorAction SilentlyContinue
+          }
+          Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zip -Force
       - uses: actions/upload-artifact@v4
         with:
           name: windows-${{ matrix.arch }}
@@ -141,11 +159,30 @@ jobs:
           go build -trimpath -ldflags "-s -w -X main.Version=$TAG -X github.com/yang0/handraw-client/internal/updater.PublicKey=$PUB" -o "$app/Contents/MacOS/handraw" ./cmd/handraw
           cp packaging/macos/handraw.icns "$app/Contents/Resources/handraw.icns"
           sed "s/__VERSION__/$ver/g" packaging/macos/Info.plist > "$app/Contents/Info.plist"
+          # Slim auto-updater bundle (no gallery-thumbs.zip so app updates never re-download images, #322).
+          (cd dist && ditto -c -k --keepParent "手绘风.app" "../handraw-darwin-${{ matrix.arch }}-update.zip")
+          # Bundle pre-built gallery-thumbs.zip into the full new-user archive.
+          python3 - "$app/Contents/Resources/gallery-thumbs.zip" <<'PY' || rm -f "$app/Contents/Resources/gallery-thumbs.zip"
+          import hashlib, json, sys, urllib.request
+          dst = sys.argv[1]
+          meta = json.loads(urllib.request.urlopen("https://handraw-style.com/static/client/gallery-thumbs.json", timeout=20).read())
+          url, want = meta.get("url", ""), (meta.get("sha256") or "").lower()
+          if url and want:
+              data = urllib.request.urlopen(url, timeout=90).read()
+              got = hashlib.sha256(data).hexdigest().lower()
+              if got != want:
+                  raise RuntimeError(f"sha256 mismatch: {got} != {want}")
+              with open(dst, "wb") as f:
+                  f.write(data)
+              print(f"Bundled gallery-thumbs.zip ({meta.get('version')}, {meta.get('count')} images)")
+          PY
           (cd dist && ditto -c -k --keepParent "手绘风.app" "../handraw-darwin-${{ matrix.arch }}.zip")
       - uses: actions/upload-artifact@v4
         with:
           name: macos-${{ matrix.arch }}
-          path: handraw-darwin-${{ matrix.arch }}.zip
+          path: |
+            handraw-darwin-${{ matrix.arch }}.zip
+            handraw-darwin-${{ matrix.arch }}-update.zip
 
   publish:
     needs: [windows, macos]

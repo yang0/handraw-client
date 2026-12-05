@@ -503,3 +503,34 @@ func TestAssetNameUnsupportedOS(t *testing.T) {
 		t.Fatalf("linux nogui should not claim a non-existent release asset, got %q", got)
 	}
 }
+
+func TestSelectReleaseAssetPrefersMacOSUpdateZip(t *testing.T) {
+	relWithSlim := &Release{
+		Tag: "v0.6.40",
+		Assets: []Asset{
+			{Name: "handraw-darwin-arm64.zip"},
+			{Name: "handraw-darwin-arm64-update.zip"},
+			{Name: "handraw-windows-amd64.exe"},
+			{Name: "handraw-windows-amd64.zip"},
+		},
+	}
+	if got := selectReleaseAsset(relWithSlim, "darwin", "arm64"); got != "handraw-darwin-arm64-update.zip" {
+		t.Fatalf("expected slim macOS update zip, got %q", got)
+	}
+	if got := selectReleaseAsset(relWithSlim, "windows", "amd64"); got != "handraw-windows-amd64.exe" {
+		t.Fatalf("expected bare Windows exe for updater, got %q", got)
+	}
+	if !isValidUpdateAssetFor("handraw-darwin-arm64-update.zip", "darwin", "arm64") || !isValidUpdateAssetFor("handraw-darwin-arm64.zip", "darwin", "arm64") {
+		t.Fatalf("both slim and legacy macOS zip names must be valid staged assets")
+	}
+
+	relLegacy := &Release{
+		Tag: "v0.6.39",
+		Assets: []Asset{
+			{Name: "handraw-darwin-arm64.zip"},
+		},
+	}
+	if got := selectReleaseAsset(relLegacy, "darwin", "arm64"); got != "handraw-darwin-arm64.zip" {
+		t.Fatalf("expected fallback to legacy macOS zip when -update.zip absent, got %q", got)
+	}
+}

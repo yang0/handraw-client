@@ -273,6 +273,20 @@ func (s *Server) serveCachedRemoteURL(w http.ResponseWriter, r *http.Request, ta
 		}
 	}
 
+	// Layer 2: serve immutable official catalog thumbnails directly from the
+	// pre-bundled local gallery-thumbs.zip baseline archive with zero network I/O (#322).
+	if s.galleryThumbs != nil {
+		if rel, ok := baselinePackRelPath(targetURL); ok {
+			if data, found := s.galleryThumbs.Read(rel); found && len(data) > 0 {
+				w.Header().Set("Content-Type", detectRemoteImageMIME(data))
+				w.Header().Set("Cache-Control", cacheControl)
+				w.Header().Set("X-Handraw-Cache", "pack")
+				_, _ = w.Write(data)
+				return
+			}
+		}
+	}
+
 	if s.Site == nil {
 		http.Error(w, "拉取远端缩略图失败", http.StatusBadGateway)
 		return
@@ -454,8 +468,12 @@ func (s *Server) collectGalleryPrewarmURLs() []string {
 
 // prewarmGalleryThumbnails gently populates appdir.Cache()/remote-img with
 // uncached static gallery thumbnails using low-priority workers that yield
-// whenever foreground image requests are active (#321).
+// whenever foreground image requests are active (#321, #322).
 func (s *Server) prewarmGalleryThumbnails(ctx context.Context, urls []string, workers int) int {
+	return s.prewarmGalleryThumbnailsForce(ctx, urls, workers, false)
+}
+
+func (s *Server) prewarmGalleryThumbnailsForce(ctx context.Context, urls []string, workers int, forceOverwrite bool) int {
 	if s == nil || s.Site == nil || len(urls) == 0 {
 		return 0
 	}
@@ -464,9 +482,16 @@ func (s *Server) prewarmGalleryThumbnails(ctx context.Context, urls []string, wo
 	}
 	queue := make([]string, 0, len(urls))
 	for _, u := range urls {
-		cachePath := remoteImgCachePath(u)
-		if st, err := os.Stat(cachePath); err == nil && st.Size() > 0 && time.Since(st.ModTime()) < remoteImgTTL {
-			continue
+		if !forceOverwrite {
+			cachePath := remoteImgCachePath(u)
+			if st, err := os.Stat(cachePath); err == nil && st.Size() > 0 && time.Since(st.ModTime()) < remoteImgTTL {
+				continue
+			}
+			if s.galleryThumbs != nil {
+				if rel, ok := baselinePackRelPath(u); ok && s.galleryThumbs.Has(rel) {
+					continue
+				}
+			}
 		}
 		queue = append(queue, u)
 	}
@@ -502,8 +527,15 @@ func (s *Server) prewarmGalleryThumbnails(ctx context.Context, urls []string, wo
 					return
 				}
 				cachePath := remoteImgCachePath(targetURL)
-				if st, err := os.Stat(cachePath); err == nil && st.Size() > 0 && time.Since(st.ModTime()) < remoteImgTTL {
-					continue
+				if !forceOverwrite {
+					if st, err := os.Stat(cachePath); err == nil && st.Size() > 0 && time.Since(st.ModTime()) < remoteImgTTL {
+						continue
+					}
+					if s.galleryThumbs != nil {
+						if rel, ok := baselinePackRelPath(targetURL); ok && s.galleryThumbs.Has(rel) {
+							continue
+						}
+					}
 				}
 				fctx, fcancel := context.WithTimeout(preCtx, 15*time.Second)
 				data, ct, err := s.Site.Fetch(fctx, targetURL)
@@ -554,8 +586,10 @@ func (s *Server) prewarmGalleryThumbnails(ctx context.Context, urls []string, wo
 	return int(warmed.Load())
 }
 
-// StartGalleryPrewarm schedules an idle, low-priority background pass that
-// caches static official gallery thumbnails locally after startup (#321).
+// StartGalleryPrewarm schedules an idle, low-priority background pass that:
+//  1. Bootstraps gallery-thumbs.zip once for upgraded users without a baseline pack,
+//     or incrementally fetches only changed/added thumbnails when a newer manifest exists.
+//  2. Gently prewarms any remaining catalog /images/* not yet in Layer 1 or Layer 2 (#321, #322).
 func (s *Server) StartGalleryPrewarm(ctx context.Context) {
 	if s == nil || s.Site == nil {
 		return
@@ -566,6 +600,7 @@ func (s *Server) StartGalleryPrewarm(ctx context.Context) {
 			return
 		case <-time.After(6 * time.Second):
 		}
+		s.syncGalleryThumbsPack(ctx)
 		urls := s.collectGalleryPrewarmURLs()
 		if len(urls) == 0 {
 			return
