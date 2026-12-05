@@ -95,6 +95,15 @@ function shortId(prefix) {
   return `${prefix}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
+function appendNodes(parent, ...items) {
+  for (const item of items) {
+    if (item === null || item === undefined || item === false) continue;
+    if (Array.isArray(item)) appendNodes(parent, ...item);
+    else parent.append(item);
+  }
+  return parent;
+}
+
 export function decodeNovelFileBytes(buffer) {
   const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
   let text = "";
@@ -1181,7 +1190,7 @@ export function createNovelPromoController({
       ));
     });
 
-    wrap.append(
+    appendNodes(wrap,
       fileInput,
       el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
         titleIn,
@@ -1858,7 +1867,7 @@ export function createNovelPromoController({
     const mainEl = el("main", { class: "xhs-studio-main" }, mainHeadEl, mainScrollEl);
 
     const shellEl = el("div", { class: "xhs-studio-body" }, railEl, mainEl);
-    overlay.append(headerEl, shellEl);
+    appendNodes(overlay, headerEl, shellEl);
 
     const hiddenUploadIn = el("input", { type: "file", accept: "image/*", hidden: true });
     let pendingUploadTarget = null;
@@ -2216,7 +2225,7 @@ export function createNovelPromoController({
           : null
       );
 
-      headerEl.append(leftGroup, rightGroup);
+      appendNodes(headerEl, leftGroup, rightGroup);
     };
 
     const paintRail = () => {
@@ -2416,7 +2425,7 @@ export function createNovelPromoController({
         }, "☰ 宽栏精修")
       );
 
-      mainHeadEl.append(
+      appendNodes(mainHeadEl,
         el("div", { class: "col", style: { gap: "8px", flex: "1", minWidth: "0" } },
           el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
             styleChip,
@@ -3004,7 +3013,7 @@ export function createNovelPromoController({
       }, isBatchForNode ? "⚡ 批量生图中…" : `⚡ 批量出图 (${missingAssets.length})`) : (allEntries.length ? el("span", { class: "muted", style: { fontSize: "11px" } }, "✓ 全部已锁图") : null)
     );
 
-    wrap.append(
+    appendNodes(wrap,
       el("div", { class: "row", style: { gap: "6px", alignItems: "center" } }, presetSel, saveBibleBtn, delBibleBtn),
       worldIn,
       el("label", { class: "pc-xhs-field" },
@@ -3208,7 +3217,7 @@ export function createNovelPromoController({
     }
 
     if (node.batchId && stats && ((stats.done || 0) + (stats.partial || 0) > 0 || (stats.doneImages || 0) > 0)) {
-      actions.append(
+      appendNodes(actions,
         el("button", {
           type: "button",
           class: "btn btn-sm",
@@ -3223,7 +3232,7 @@ export function createNovelPromoController({
       );
     }
 
-    wrap.append(
+    appendNodes(wrap,
       el("label", { class: "pc-xhs-field" },
         el("span", null, "图型编排策略（支持漫画 / 社媒卡 / 信息图）"),
         fmtSel,
