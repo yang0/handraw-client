@@ -1544,9 +1544,12 @@ export async function renderCanvas(host, ctx, params = {}) {
     onClick: applyXhsBatchFactoryTemplate,
   }, "📕 批量小红书");
 
+  const novelProjectSlot = el("div", { class: "pc-novel-proj-slot", hidden: true });
+
   const headerBar = el("header", { class: "pc-header" },
     el("div", { class: "pc-document-actions", role: "toolbar", "aria-label": "画布文档" },
       titleWrap,
+      novelProjectSlot,
       el("button", { type: "button", class: "btn btn-sm", onClick: newCanvas }, "＋ 新建"),
       el("button", { type: "button", class: "btn btn-sm", onClick: openSaveDialog }, "💾 保存"),
       recentWrap,
@@ -1932,6 +1935,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     saveCanvas: (...args) => saveCanvas(...args),
     autoSaveExecutedCanvas: (...args) => autoSaveExecutedCanvas(...args),
     openContinuationCanvas: (...args) => openContinuationCanvas(...args),
+    openCanvasById: (...args) => openCanvasDocById(...args),
   });
 
   const workspaceArea = el("div", { class: "pc-workspace" },
@@ -4445,11 +4449,36 @@ export async function renderCanvas(host, ctx, params = {}) {
       drawEdges();
       updatePortsHighlight();
     }
+    if (novelPromo && typeof novelPromo.syncHeaderProjectSlot === "function") {
+      novelPromo.syncHeaderProjectSlot(novelProjectSlot);
+    }
     updateStatusAndSummaries();
     renderDrawer();
   }
 
   // ==================== Actions ====================
+  async function openCanvasDocById(docId) {
+    const cleanId = String(docId || "").trim();
+    if (!cleanId) return false;
+    if (state.docId === cleanId) return true;
+    if (state.dirty && state.docId) {
+      await saveCanvas({ silent: true, auto: true });
+    }
+    try {
+      const r = await api("GET", `/api/docs/canvas/${encodeURIComponent(cleanId)}`);
+      if (r?.doc) {
+        loadDocObj(r.doc);
+        renderWorkspace();
+        hydrateLoadedCanvasRuntime();
+        setTimeout(fitView, 20);
+        toast(`已切换至「${r.doc.name || cleanId}」`);
+        return true;
+      }
+    } catch (err) {
+      toast(err?.message || "打开章节画布失败");
+    }
+    return false;
+  }
   async function openContinuationCanvas({ name = "", graph = null, selectedId = "" } = {}) {
     if (!graph || !Array.isArray(graph.nodes)) return false;
     // Archive the current chapter canvas first so its episodes & outputs are safely preserved in 📂 打开 (#328).

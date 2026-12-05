@@ -2103,6 +2103,8 @@ export function createXhsBatchController({
             role: sl.role || (sIdx === 0 ? "cover" : "body"),
             theme: slideUnifiedThemeText(sl),
             text: "",
+            characterLooks: sl.characterLooks && typeof sl.characterLooks === "object" ? { ...sl.characterLooks } : undefined,
+            sceneVariantId: sl.sceneVariantId ? String(sl.sceneVariantId) : undefined,
           }))
         : [],
     });
@@ -2946,20 +2948,53 @@ export function createXhsBatchController({
             const pills = [];
             (nb.characters || []).forEach((ch) => {
               const active = cIds.includes(ch.id);
-              pills.push(el("button", {
+              const looks = Array.isArray(ch.looks) ? ch.looks : [];
+              const toggleBtn = el("button", {
                 type: "button",
                 class: "pc-novel-cast-pill" + (active ? " is-active" : ""),
                 disabled: isRunning,
                 title: `${active ? "已在本镜出场（点击移出）" : "未出场（点击加入本镜）"}：${ch.name}｜${ch.appearance || ""}`,
                 onClick: () => {
                   const next = new Set(Array.isArray(sl.characterIds) ? sl.characterIds : []);
-                  if (next.has(ch.id)) next.delete(ch.id);
-                  else next.add(ch.id);
+                  if (next.has(ch.id)) {
+                    next.delete(ch.id);
+                    if (sl.characterLooks && sl.characterLooks[ch.id]) {
+                      const nextMap = { ...sl.characterLooks };
+                      delete nextMap[ch.id];
+                      sl.characterLooks = Object.keys(nextMap).length ? nextMap : undefined;
+                    }
+                  } else {
+                    next.add(ch.id);
+                  }
                   sl.characterIds = [...next];
                   markTopicDirty(cur.id);
                   paintActiveTopic();
                 },
-              }, `👤 ${ch.name}`));
+              }, `👤 ${ch.name}`);
+
+              if (active && looks.length > 1) {
+                const curLookId = String(sl.characterLooks?.[ch.id] || "");
+                const defLook = looks.find((lk) => lk.id === ch.activeLookId) || looks[0];
+                const lookSel = el("select", {
+                  class: "pc-novel-look-sel",
+                  disabled: isRunning,
+                  title: `为本镜单独指定「${ch.name}」的时期/场景造型（换装不换脸）`,
+                },
+                  el("option", { value: "", selected: !curLookId }, `默认(${defLook?.label || "常态"})`),
+                  ...looks.map((lk) => el("option", { value: lk.id, selected: curLookId === lk.id }, `🎭 ${lk.label || lk.id}`))
+                );
+                lookSel.addEventListener("change", () => {
+                  const v = lookSel.value;
+                  const nextMap = { ...(sl.characterLooks || {}) };
+                  if (v) nextMap[ch.id] = v;
+                  else delete nextMap[ch.id];
+                  sl.characterLooks = Object.keys(nextMap).length ? nextMap : undefined;
+                  markTopicDirty(cur.id);
+                });
+                pills.push(el("span", { class: "pc-novel-cast-combo" }, toggleBtn, lookSel));
+              } else {
+                pills.push(toggleBtn);
+              }
             });
             (nb.props || []).forEach((pr) => {
               const active = pIds.includes(pr.id);
@@ -2980,17 +3015,37 @@ export function createXhsBatchController({
             });
             (nb.scenes || []).forEach((sc) => {
               const active = sId === sc.id;
-              pills.push(el("button", {
+              const vars = Array.isArray(sc.variants) ? sc.variants : [];
+              const scBtn = el("button", {
                 type: "button",
                 class: "pc-novel-cast-pill is-scene" + (active ? " is-active" : ""),
                 disabled: isRunning,
                 title: `${active ? "当前所在场景（点击取消）" : "点击设为本镜场景"}：${sc.name}｜${sc.description || ""}`,
                 onClick: () => {
                   sl.sceneId = active ? "" : sc.id;
+                  if (active) sl.sceneVariantId = undefined;
                   markTopicDirty(cur.id);
                   paintActiveTopic();
                 },
-              }, `🏯 ${sc.name}`));
+              }, `🏯 ${sc.name}`);
+              if (active && vars.length > 0) {
+                const curVar = String(sl.sceneVariantId || "");
+                const varSel = el("select", {
+                  class: "pc-novel-look-sel",
+                  disabled: isRunning,
+                  title: `切换本镜「${sc.name}」的状态变体`,
+                },
+                  el("option", { value: "", selected: !curVar }, "默认态"),
+                  ...vars.map((v) => el("option", { value: v.id, selected: curVar === v.id }, `🏮 ${v.label || v.id}`))
+                );
+                varSel.addEventListener("change", () => {
+                  sl.sceneVariantId = varSel.value || undefined;
+                  markTopicDirty(cur.id);
+                });
+                pills.push(el("span", { class: "pc-novel-cast-combo" }, scBtn, varSel));
+              } else {
+                pills.push(scBtn);
+              }
             });
             if (pills.length) {
               novelAssetsBar = el("div", { class: "pc-novel-cast-bar" },

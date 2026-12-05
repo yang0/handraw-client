@@ -90,6 +90,101 @@ const SLICE_WINDOW_PRESETS = [
 
 const CUSTOM_BIBLE_ID = "__custom__";
 
+const NOVEL_ASSET_SCOPE_OPTIONS = [
+  ["core", "★ 常驻核心（跨全书常驻）"],
+  ["arc", "◈ 阶段重要（本卷/数章）"],
+  ["ephemeral", "○ 本章过场（下章自动归档）"],
+];
+
+export function normalizeNovelAssetScope(raw, fallback = "arc") {
+  const s = String(raw || "").trim().toLowerCase();
+  if (s === "core" || s === "arc" || s === "ephemeral") return s;
+  return fallback;
+}
+
+export function syncCharacterActiveLookFields(ch) {
+  if (!ch || typeof ch !== "object") return ch;
+  if (!Array.isArray(ch.looks) || !ch.looks.length) {
+    const initDesc = [String(ch.appearance || "").trim(), ch.wardrobe ? `服饰：${String(ch.wardrobe).trim()}` : ""].filter(Boolean).join("；");
+    ch.looks = [{
+      id: "look_1",
+      label: "默认常态",
+      periodTag: "",
+      appearance: initDesc,
+      lockBaseRef: false,
+      refSpecs: Array.isArray(ch.refSpecs) ? ch.refSpecs.filter(Boolean) : [],
+    }];
+  } else {
+    ch.looks = ch.looks.map((lk, idx) => ({
+      id: String(lk?.id || `look_${idx + 1}`),
+      label: String(lk?.label || (idx === 0 ? "默认常态" : `造型${idx + 1}`)),
+      periodTag: String(lk?.periodTag || ""),
+      appearance: String(lk?.appearance || ""),
+      lockBaseRef: idx === 0 ? Boolean(lk?.lockBaseRef) : lk?.lockBaseRef !== false,
+      refSpecs: Array.isArray(lk?.refSpecs) ? lk.refSpecs.filter(Boolean) : [],
+    }));
+  }
+  let active = ch.looks.find((lk) => lk.id === ch.activeLookId) || ch.looks[0];
+  ch.activeLookId = active.id;
+  ch.appearance = String(active.appearance || ch.appearance || "");
+  ch.refSpecs = Array.isArray(active.refSpecs) ? active.refSpecs.filter(Boolean) : [];
+  return ch;
+}
+
+export function normalizeNovelCharacterItem(ch, idx = 0) {
+  const rawAliases = Array.isArray(ch?.aliases)
+    ? ch.aliases
+    : (typeof ch?.aliases === "string" ? ch.aliases.split(/[、,，/｜|]+/) : []);
+  const item = {
+    id: String(ch?.id || `char_${idx + 1}`),
+    name: String(ch?.name || ""),
+    aliases: rawAliases.map((s) => String(s || "").trim()).filter(Boolean).slice(0, 8),
+    roleTag: String(ch?.roleTag || ""),
+    scope: normalizeNovelAssetScope(ch?.scope, idx < 2 ? "core" : "arc"),
+    baseFeatures: String(ch?.baseFeatures || ""),
+    appearance: String(ch?.appearance || ""),
+    wardrobe: String(ch?.wardrobe || ""),
+    activeLookId: String(ch?.activeLookId || ""),
+    looks: Array.isArray(ch?.looks) ? JSON.parse(JSON.stringify(ch.looks)) : [],
+    layout: String(ch?.layout || ""),
+    ratio: String(ch?.ratio || ""),
+    refSpecs: Array.isArray(ch?.refSpecs) ? ch.refSpecs.filter(Boolean) : [],
+  };
+  return syncCharacterActiveLookFields(item);
+}
+
+export function normalizeNovelPropItem(pr, idx = 0) {
+  return {
+    id: String(pr?.id || `prop_${idx + 1}`),
+    name: String(pr?.name || ""),
+    scope: normalizeNovelAssetScope(pr?.scope, "arc"),
+    description: String(pr?.description || ""),
+    layout: String(pr?.layout || ""),
+    ratio: String(pr?.ratio || ""),
+    refSpecs: Array.isArray(pr?.refSpecs) ? pr.refSpecs.filter(Boolean) : [],
+  };
+}
+
+export function normalizeNovelSceneItem(sc, idx = 0) {
+  const variants = (Array.isArray(sc?.variants) ? sc.variants : []).map((v, vIdx) => ({
+    id: String(v?.id || `var_${vIdx + 1}`),
+    label: String(v?.label || `变体${vIdx + 1}`),
+    description: String(v?.description || ""),
+    refSpecs: Array.isArray(v?.refSpecs) ? v.refSpecs.filter(Boolean) : [],
+  }));
+  return {
+    id: String(sc?.id || `scene_${idx + 1}`),
+    name: String(sc?.name || ""),
+    scope: normalizeNovelAssetScope(sc?.scope, "arc"),
+    description: String(sc?.description || ""),
+    activeVariantId: String(sc?.activeVariantId || ""),
+    variants,
+    layout: String(sc?.layout || ""),
+    ratio: String(sc?.ratio || ""),
+    refSpecs: Array.isArray(sc?.refSpecs) ? sc.refSpecs.filter(Boolean) : [],
+  };
+}
+
 function clampInt(val, min, max, fallback) {
   const n = Number(val);
   if (!Number.isFinite(n)) return fallback;
@@ -208,6 +303,8 @@ export function normalizeNovelPromoNode(n, catalog) {
     return {
       ...n,
       title: n.title || "1. 小说原作与分集",
+      projectId: String(n.projectId || ""),
+      chapterId: String(n.chapterId || ""),
       novelTitle: String(n.novelTitle || ""),
       novelText: String(n.novelText || ""),
       bookId: String(n.bookId || ""),
@@ -254,44 +351,24 @@ export function normalizeNovelPromoNode(n, catalog) {
   }
 
   if (n.type === "novel_bible") {
-    const normChars = (Array.isArray(n.characters) ? n.characters : []).map((ch, idx) => ({
-      id: String(ch?.id || `char_${idx + 1}`),
-      name: String(ch?.name || ""),
-      roleTag: String(ch?.roleTag || ""),
-      appearance: String(ch?.appearance || ""),
-      wardrobe: String(ch?.wardrobe || ""),
-      layout: String(ch?.layout || ""),
-      ratio: String(ch?.ratio || ""),
-      refSpecs: Array.isArray(ch?.refSpecs) ? ch.refSpecs.filter(Boolean) : [],
-    }));
-    const normProps = (Array.isArray(n.props) ? n.props : []).map((pr, idx) => ({
-      id: String(pr?.id || `prop_${idx + 1}`),
-      name: String(pr?.name || ""),
-      description: String(pr?.description || ""),
-      layout: String(pr?.layout || ""),
-      ratio: String(pr?.ratio || ""),
-      refSpecs: Array.isArray(pr?.refSpecs) ? pr.refSpecs.filter(Boolean) : [],
-    }));
-    const normScenes = (Array.isArray(n.scenes) ? n.scenes : []).map((sc, idx) => ({
-      id: String(sc?.id || `scene_${idx + 1}`),
-      name: String(sc?.name || ""),
-      description: String(sc?.description || ""),
-      layout: String(sc?.layout || ""),
-      ratio: String(sc?.ratio || ""),
-      refSpecs: Array.isArray(sc?.refSpecs) ? sc.refSpecs.filter(Boolean) : [],
-    }));
+    const normChars = (Array.isArray(n.characters) ? n.characters : []).map((ch, idx) => normalizeNovelCharacterItem(ch, idx));
+    const normProps = (Array.isArray(n.props) ? n.props : []).map((pr, idx) => normalizeNovelPropItem(pr, idx));
+    const normScenes = (Array.isArray(n.scenes) ? n.scenes : []).map((sc, idx) => normalizeNovelSceneItem(sc, idx));
     return {
       ...n,
       title: n.title || "2. 设定圣经（人物·道具·场景）",
+      projectId: String(n.projectId || ""),
       presetId: String(n.presetId || CUSTOM_BIBLE_ID),
       novelTitle: String(n.novelTitle || ""),
       genre: String(n.genre || ""),
+      eraSpec: String(n.eraSpec || ""),
       worldSummary: String(n.worldSummary || ""),
       style: String(n.style || "").trim(),
       styleUserPicked: Boolean(n.styleUserPicked || String(n.style || "").trim()),
       narrativePov: ["first_person", "third_person", "dialogue"].includes(n.narrativePov) ? n.narrativePov : "first_person",
       imageModelRef: String(n.imageModelRef || ""), // "" = follow director
       resolution: ["1k", "2k", "4k"].includes(n.resolution) ? n.resolution : "",
+      vaultMode: n.vaultMode === "vault" ? "vault" : "onstage",
       activeTab: ["characters", "props", "scenes"].includes(n.activeTab) ? n.activeTab : "characters",
       characters: normChars,
       props: normProps,
@@ -332,29 +409,43 @@ export function buildNovelBibleFromNode(bNode, sNode = null, dNode = null) {
   if (!bNode) return null;
   return {
     id: bNode.presetId && bNode.presetId !== CUSTOM_BIBLE_ID && !String(bNode.presetId).startsWith("preset_") ? bNode.presetId : "",
+    projectId: String(bNode.projectId || sNode?.projectId || "").trim(),
     title: String(bNode.novelTitle || sNode?.novelTitle || "").trim(),
     genre: String(bNode.genre || "").trim(),
+    eraSpec: String(bNode.eraSpec || "").trim(),
     worldSummary: String(bNode.worldSummary || "").trim(),
     style: String(bNode.style || dNode?.style1 || "").trim(),
     narrativePov: bNode.narrativePov || sNode?.narrativePov || "first_person",
-    characters: (bNode.characters || []).map((ch, idx) => ({
-      id: ch.id || `char_${idx + 1}`,
-      name: String(ch.name || "").trim(),
-      roleTag: String(ch.roleTag || "").trim(),
-      appearance: String(ch.appearance || "").trim(),
-      wardrobe: String(ch.wardrobe || "").trim(),
-      refSpecs: Array.isArray(ch.refSpecs) ? ch.refSpecs.filter(Boolean) : [],
-    })).filter((ch) => ch.name || ch.appearance || ch.refSpecs.length),
+    characters: (bNode.characters || []).map((rawCh, idx) => {
+      const ch = normalizeNovelCharacterItem(rawCh, idx);
+      return {
+        id: ch.id || `char_${idx + 1}`,
+        name: String(ch.name || "").trim(),
+        aliases: ch.aliases || [],
+        roleTag: String(ch.roleTag || "").trim(),
+        scope: ch.scope,
+        baseFeatures: String(ch.baseFeatures || "").trim(),
+        appearance: String(ch.appearance || "").trim(),
+        wardrobe: String(ch.wardrobe || "").trim(),
+        activeLookId: ch.activeLookId,
+        looks: ch.looks,
+        refSpecs: Array.isArray(ch.refSpecs) ? ch.refSpecs.filter(Boolean) : [],
+      };
+    }).filter((ch) => ch.name || ch.appearance || ch.refSpecs.length || ch.looks?.some((l) => l.appearance || l.refSpecs?.length)),
     props: (bNode.props || []).map((pr, idx) => ({
       id: pr.id || `prop_${idx + 1}`,
       name: String(pr.name || "").trim(),
+      scope: normalizeNovelAssetScope(pr.scope, "arc"),
       description: String(pr.description || "").trim(),
       refSpecs: Array.isArray(pr.refSpecs) ? pr.refSpecs.filter(Boolean) : [],
     })).filter((pr) => pr.name || pr.description || pr.refSpecs.length),
     scenes: (bNode.scenes || []).map((sc, idx) => ({
       id: sc.id || `scene_${idx + 1}`,
       name: String(sc.name || "").trim(),
+      scope: normalizeNovelAssetScope(sc.scope, "arc"),
       description: String(sc.description || "").trim(),
+      activeVariantId: String(sc.activeVariantId || ""),
+      variants: Array.isArray(sc.variants) ? sc.variants : [],
       refSpecs: Array.isArray(sc.refSpecs) ? sc.refSpecs.filter(Boolean) : [],
     })).filter((sc) => sc.name || sc.description || sc.refSpecs.length),
   };
@@ -372,9 +463,14 @@ export function createNovelPromoController({
   saveCanvas,
   autoSaveExecutedCanvas,
   openContinuationCanvas,
+  openCanvasById,
 }) {
   let biblesCache = [];
   let biblesLoaded = false;
+  let projectsList = [];
+  let projectsLoaded = false;
+  const projectsById = new Map(); // projectId -> full NovelProject (with Vault & Chapters)
+  const inflightProjectLoads = new Set();
   const analyzingIds = new Set();
   const importingBookIds = new Set();
   const assetJobs = new Map(); // `${nodeId}:${kind}:${assetId}` -> live job tracking object
@@ -403,6 +499,480 @@ export function createNovelPromoController({
       biblesLoaded = true;
     } catch {
       biblesLoaded = true;
+    }
+  }
+
+  async function ensureProjectsLoaded({ force = false } = {}) {
+    if (projectsLoaded && !force) return projectsList;
+    try {
+      const res = await api("GET", "/api/canvas/novel/projects");
+      projectsList = Array.isArray(res?.items) ? res.items : [];
+      projectsLoaded = true;
+    } catch {
+      projectsLoaded = true;
+    }
+    return projectsList;
+  }
+
+  async function loadProjectDetail(projectId, { force = false } = {}) {
+    const pid = String(projectId || "").trim();
+    if (!pid) return null;
+    if (!force && projectsById.has(pid)) return projectsById.get(pid);
+    if (inflightProjectLoads.has(pid)) return projectsById.get(pid) || null;
+    inflightProjectLoads.add(pid);
+    try {
+      const res = await api("GET", `/api/canvas/novel/projects/${encodeURIComponent(pid)}`);
+      if (res?.project?.id) {
+        projectsById.set(res.project.id, res.project);
+        return res.project;
+      }
+    } catch {
+      // Ignore missing/deleted project
+    } finally {
+      inflightProjectLoads.delete(pid);
+    }
+    return null;
+  }
+
+  function getGraphNovelNodes() {
+    const nodes = state.graph?.nodes || [];
+    const sNode = nodes.find((n) => n.type === "novel_source") || null;
+    const bNode = (sNode ? findConnectedNode(sNode.id, "novel_bible") : null) || nodes.find((n) => n.type === "novel_bible") || null;
+    const dNode = (sNode ? findConnectedNode(sNode.id, "novel_director") : null) || (bNode ? findConnectedNode(bNode.id, "novel_director") : null) || nodes.find((n) => n.type === "novel_director") || null;
+    return { sNode, bNode, dNode };
+  }
+
+  function getActiveProjectId() {
+    const { sNode, bNode } = getGraphNovelNodes();
+    const pid = String(sNode?.projectId || bNode?.projectId || "").trim();
+    if (pid) {
+      if (sNode && sNode.projectId !== pid) sNode.projectId = pid;
+      if (bNode && bNode.projectId !== pid) bNode.projectId = pid;
+    }
+    return pid;
+  }
+
+  function buildCurrentChapterSummary() {
+    const { sNode, bNode, dNode } = getGraphNovelNodes();
+    const seq = Math.max(1, Number(sNode?.chapterSeq || 1));
+    const eps = Array.isArray(sNode?.episodes) ? sNode.episodes : [];
+    const batchLive = dNode?.batchId ? xhsBatch?.getBatchDetail?.(dNode.batchId) : null;
+    const doneImages = Number(batchLive?.stats?.doneImages || 0);
+    let status = "draft";
+    if (doneImages > 0 || batchLive?.batch?.status === "completed") status = "done";
+    else if (dNode?.batchId) status = "planned";
+    else if (eps.length > 0) status = "analyzed";
+    const srcLabel = sNode ? detectEpisodeSourceLabel(sNode) : `第 ${seq} 章`;
+    return {
+      id: String(sNode?.chapterId || `ch_${seq}`),
+      seq,
+      title: srcLabel || `第 ${seq} 章`,
+      sliceLabel: String(sNode?.sliceLabel || ""),
+      startRune: Number(sNode?.sliceStartRune || 0),
+      endRune: Number(sNode?.sliceEndRune || 0),
+      canvasId: String(state.docId || ""),
+      batchId: String(dNode?.batchId || ""),
+      episodeCount: eps.length,
+      doneImages,
+      status,
+      handoffSummary: buildPreviousContextFromEpisodes(eps),
+      activeCharacterIds: (bNode?.characters || []).map((c) => c.id).filter(Boolean),
+      activePropIds: (bNode?.props || []).map((p) => p.id).filter(Boolean),
+      activeSceneIds: (bNode?.scenes || []).map((s) => s.id).filter(Boolean),
+    };
+  }
+
+  async function syncCurrentChapterToProject({ silent = true, forceCreate = false } = {}) {
+    const { sNode, bNode, dNode } = getGraphNovelNodes();
+    if (!sNode && !bNode) return null;
+    let pid = getActiveProjectId();
+    if (!pid && !forceCreate) return null;
+
+    if (!state.docId && typeof saveCanvas === "function") {
+      await saveCanvas({ silent: true, auto: true });
+    }
+    const chSummary = buildCurrentChapterSummary();
+    if (sNode && !sNode.chapterId) sNode.chapterId = chSummary.id;
+    const chapterBible = bNode ? buildNovelBibleFromNode(bNode, sNode, dNode) : null;
+    const styleCode = resolveCanonicalNovelStyle(bNode, dNode);
+
+    try {
+      if (!pid) {
+        const bookTitle = String(sNode?.novelTitle || bNode?.novelTitle || state.name || "未命名连载小说")
+          .replace(/·第\d+章$/, "")
+          .trim() || "未命名连载小说";
+        const createdRes = await api("POST", "/api/canvas/novel/projects", {
+          title: bookTitle,
+          genre: bNode?.genre || "",
+          eraSpec: bNode?.eraSpec || "",
+          worldSummary: bNode?.worldSummary || "",
+          style: styleCode || "",
+          narrativePov: sNode?.narrativePov || bNode?.narrativePov || "first_person",
+          adaptStyle: sNode?.adaptStyle || "viral_hook",
+          bookId: sNode?.bookId || "",
+          vault: chapterBible || { title: bookTitle },
+          chapters: [chSummary],
+        });
+        const savedProj = createdRes?.project;
+        if (savedProj?.id) {
+          pid = savedProj.id;
+          if (sNode) sNode.projectId = pid;
+          if (bNode) bNode.projectId = pid;
+          projectsById.set(pid, savedProj);
+          await ensureProjectsLoaded({ force: true });
+          recordEdit(false);
+          if (state.docId && typeof saveCanvas === "function") {
+            await saveCanvas({ silent: true, auto: true });
+          }
+          if (!silent) {
+            renderWorkspace();
+            toast(`📚 已创建连载小说项目《${savedProj.title}》，当前画布已登记为第 ${chSummary.seq} 章`);
+          }
+          return savedProj;
+        }
+        return null;
+      }
+
+      const syncRes = await api("POST", `/api/canvas/novel/projects/${encodeURIComponent(pid)}/sync-chapter`, {
+        chapter: chSummary,
+        chapterBible,
+        style: styleCode || "",
+        eraSpec: bNode?.eraSpec || "",
+        worldSummary: bNode?.worldSummary || "",
+        bookId: sNode?.bookId || "",
+      });
+      if (syncRes?.project?.id) {
+        projectsById.set(syncRes.project.id, syncRes.project);
+        void ensureProjectsLoaded({ force: true });
+        if (!silent) {
+          renderWorkspace();
+          toast(`📚 已同步至《${syncRes.project.title}》全书总库`);
+        }
+        return syncRes.project;
+      }
+    } catch (e) {
+      if (!silent) toast(e?.message || "同步小说连载项目失败");
+    }
+    return null;
+  }
+
+  function applyScopedProjectBibleToNode(bibleNode, scopedBible) {
+    if (!bibleNode || !scopedBible) return;
+    if (scopedBible.projectId) bibleNode.projectId = scopedBible.projectId;
+    if (scopedBible.title) bibleNode.novelTitle = scopedBible.title;
+    if (scopedBible.genre) bibleNode.genre = scopedBible.genre;
+    if (scopedBible.eraSpec) bibleNode.eraSpec = scopedBible.eraSpec;
+    if (scopedBible.worldSummary) bibleNode.worldSummary = scopedBible.worldSummary;
+    if (scopedBible.style && !bibleNode.styleUserPicked) {
+      applyCanonicalNovelStyle(bibleNode, scopedBible.style, { userPicked: false });
+    }
+    bibleNode.narrativePov = scopedBible.narrativePov || bibleNode.narrativePov || "first_person";
+    const prevCharsById = new Map((bibleNode.characters || []).map((c) => [c.id, c]));
+    const prevPropsById = new Map((bibleNode.props || []).map((p) => [p.id, p]));
+    const prevScenesById = new Map((bibleNode.scenes || []).map((s) => [s.id, s]));
+    bibleNode.characters = (scopedBible.characters || []).map((ch, idx) => {
+      const prev = prevCharsById.get(ch.id);
+      return normalizeNovelCharacterItem({ ...ch, layout: prev?.layout || ch.layout || "", ratio: prev?.ratio || ch.ratio || "" }, idx);
+    });
+    bibleNode.props = (scopedBible.props || []).map((pr, idx) => {
+      const prev = prevPropsById.get(pr.id);
+      return normalizeNovelPropItem({ ...pr, layout: prev?.layout || pr.layout || "", ratio: prev?.ratio || pr.ratio || "" }, idx);
+    });
+    bibleNode.scenes = (scopedBible.scenes || []).map((sc, idx) => {
+      const prev = prevScenesById.get(sc.id);
+      return normalizeNovelSceneItem({ ...sc, layout: prev?.layout || sc.layout || "", ratio: prev?.ratio || sc.ratio || "" }, idx);
+    });
+  }
+
+  async function archiveAssetOutOfChapter(bibleNode, kind, itemId) {
+    if (!bibleNode) return;
+    // Ensure asset & any refSpecs are safely stored in NovelProject Vault before removing from this chapter's on-stage list!
+    await syncCurrentChapterToProject({ silent: true, forceCreate: true });
+    const list = kind === "character" ? bibleNode.characters : (kind === "prop" ? bibleNode.props : bibleNode.scenes);
+    const pos = (list || []).findIndex((x) => x.id === itemId);
+    if (pos < 0) return;
+    const [removed] = list.splice(pos, 1);
+    recordEdit(false);
+    if (activeBibleStudio) activeBibleStudio.paintAll();
+    else renderWorkspace();
+    toast(`📥 已将「${removed?.name || "设定项"}」归档至全书总库（移出本章登场，后续章节可随时一键召回）`);
+  }
+
+  function recallVaultAssetToChapter(bibleNode, kind, vaultItem) {
+    if (!bibleNode || !vaultItem) return false;
+    if (kind === "character") {
+      bibleNode.characters = bibleNode.characters || [];
+      if (bibleNode.characters.some((c) => c.id === vaultItem.id || (c.name && c.name === vaultItem.name))) {
+        toast(`「${vaultItem.name}」已在本章登场列表中`);
+        return false;
+      }
+      bibleNode.characters.push(normalizeNovelCharacterItem(JSON.parse(JSON.stringify(vaultItem)), bibleNode.characters.length));
+    } else if (kind === "prop") {
+      bibleNode.props = bibleNode.props || [];
+      if (bibleNode.props.some((p) => p.id === vaultItem.id || (p.name && p.name === vaultItem.name))) {
+        toast(`「${vaultItem.name}」已在本章登场列表中`);
+        return false;
+      }
+      bibleNode.props.push(normalizeNovelPropItem(JSON.parse(JSON.stringify(vaultItem)), bibleNode.props.length));
+    } else {
+      bibleNode.scenes = bibleNode.scenes || [];
+      if (bibleNode.scenes.some((s) => s.id === vaultItem.id || (s.name && s.name === vaultItem.name))) {
+        toast(`「${vaultItem.name}」已在本章登场列表中`);
+        return false;
+      }
+      bibleNode.scenes.push(normalizeNovelSceneItem(JSON.parse(JSON.stringify(vaultItem)), bibleNode.scenes.length));
+    }
+    recordEdit(false);
+    if (activeBibleStudio) activeBibleStudio.paintAll();
+    else renderWorkspace();
+    toast(`＋ 已召回「${vaultItem.name}」（含全部定妆图与历史造型）至本章登场`);
+    return true;
+  }
+
+  async function openNovelProjectModal() {
+    const { sNode, bNode, dNode } = getGraphNovelNodes();
+    await ensureProjectsLoaded({ force: true });
+    let pid = getActiveProjectId();
+    let proj = pid ? await loadProjectDetail(pid, { force: true }) : null;
+
+    if (!proj) {
+      // Offer 1-click creation OR binding to an existing NovelProject
+      const bookGuess = String(sNode?.novelTitle || bNode?.novelTitle || state.name || "未命名连载小说")
+        .replace(/·第\d+章$/, "")
+        .trim() || "未命名连载小说";
+      const titleIn = el("input", { class: "input", value: bookGuess, placeholder: "输入小说书名，如：凡人修仙传" });
+      const eraIn = el("input", {
+        class: "input",
+        value: bNode?.eraSpec || "",
+        placeholder: "具象年代与服制建筑基准（如：架空五代北宋乡野粗麻短褐与夯土农舍，勿填泛泛古装）",
+      });
+      const existingBox = projectsList.length
+        ? el("div", { class: "col", style: { gap: "6px", marginTop: "6px" } },
+            el("span", { class: "muted", style: { fontSize: "12px", fontWeight: "600" } }, "或将当前画布并入已有连载小说项目："),
+            ...projectsList.map((p) => el("div", { class: "pc-novel-vault-row" },
+              el("div", { class: "col", style: { gap: "2px", minWidth: "0" } },
+                el("strong", { style: { fontSize: "13px" } }, `📚 《${p.title}》`),
+                el("span", { class: "muted mono", style: { fontSize: "11px" } },
+                  `共 ${p.chapterCount || 0} 章 · 总库 ${p.characterCount || 0} 人物 / ${p.propCount || 0} 道具 / ${p.sceneCount || 0} 场景`
+                )
+              ),
+              el("button", {
+                type: "button",
+                class: "btn btn-sm",
+                onClick: async () => {
+                  const full = await loadProjectDetail(p.id, { force: true });
+                  if (!full) return;
+                  if (sNode) {
+                    sNode.projectId = full.id;
+                    sNode.chapterSeq = Math.max(1, (full.chapters?.length || 0) + 1);
+                    sNode.chapterId = `ch_${sNode.chapterSeq}`;
+                    if (!sNode.novelTitle) sNode.novelTitle = full.title;
+                    if (!sNode.bookId && full.bookId) sNode.bookId = full.bookId;
+                  }
+                  if (bNode) {
+                    bNode.projectId = full.id;
+                    if (!bNode.novelTitle) bNode.novelTitle = full.title;
+                    if (!bNode.eraSpec && full.eraSpec) bNode.eraSpec = full.eraSpec;
+                    if (full.style && !bNode.styleUserPicked) applyCanonicalNovelStyle(bNode, full.style, { userPicked: true, dirNode: dNode });
+                  }
+                  await syncCurrentChapterToProject({ silent: true });
+                  closeModal();
+                  renderWorkspace();
+                  openNovelProjectModal();
+                },
+              }, "并入此书 →")
+            ))
+          )
+        : null;
+
+      showModal("📚 开启连载小说项目（章节串联 + 全书资产总库）", el("div", { class: "col", style: { gap: "10px", minWidth: "min(540px, 90vw)" } },
+        el("div", { class: "muted", style: { fontSize: "12.5px", lineHeight: "1.6" } },
+          "将当前画布升级为「连载小说项目」后：不同章节画布一键切换串联；过场场景自动沉淀进「全书资产总库」不再越积越多；同一角色支持跨时期/多场景多套造型（锁脸换装）。"
+        ),
+        el("label", { class: "pc-xhs-field" }, el("span", null, "小说书名"), titleIn),
+        el("label", { class: "pc-xhs-field" }, el("span", null, "全书具象年代与器物服制基准（防朝代混搭）"), eraIn),
+        existingBox
+      ), [
+        el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
+        el("button", {
+          type: "button",
+          class: "btn btn-primary",
+          onClick: async () => {
+            const nextTitle = titleIn.value.trim() || bookGuess;
+            if (sNode) sNode.novelTitle = nextTitle;
+            if (bNode) {
+              bNode.novelTitle = nextTitle;
+              bNode.eraSpec = eraIn.value.trim();
+            }
+            closeModal();
+            const created = await syncCurrentChapterToProject({ silent: false, forceCreate: true });
+            if (created) openNovelProjectModal();
+          },
+        }, "✨ 创建连载项目并登记第 1 章"),
+      ]);
+      return;
+    }
+
+    // Active NovelProject Overview & Chapter Switcher Modal
+    const titleIn = el("input", { class: "input", value: proj.title || "", style: { fontWeight: "700", flex: "1" } });
+    const eraIn = el("input", {
+      class: "input",
+      value: proj.eraSpec || bNode?.eraSpec || "",
+      placeholder: "具象年代与服制建筑基准（如：架空五代北宋乡野粗麻短褐、青砖飞檐酒楼）",
+    });
+    const vaultChars = proj.vault?.characters?.length || 0;
+    const vaultProps = proj.vault?.props?.length || 0;
+    const vaultScenes = proj.vault?.scenes?.length || 0;
+    const onStageCnt = (bNode?.characters?.length || 0) + (bNode?.props?.length || 0) + (bNode?.scenes?.length || 0);
+
+    const statusTextMap = {
+      done: ["✓ 已出成片", "badge-ok"],
+      planned: ["🎬 已排分镜", "badge-accent"],
+      analyzed: ["📋 已拆大纲", "badge-warn"],
+      draft: ["草稿", ""],
+    };
+
+    const chaptersBox = el("div", { class: "col", style: { gap: "6px", maxHeight: "42vh", overflowY: "auto" } });
+    (proj.chapters || []).forEach((ch) => {
+      const isCurrent = Boolean((state.docId && ch.canvasId === state.docId) || (!ch.canvasId && Number(sNode?.chapterSeq || 1) === ch.seq));
+      const [stLbl, stCls] = statusTextMap[ch.status] || statusTextMap.draft;
+      chaptersBox.appendChild(el("div", {
+        class: "pc-novel-vault-row" + (isCurrent ? " is-active" : ""),
+      },
+        el("div", { class: "col", style: { gap: "3px", minWidth: "0", flex: "1" } },
+          el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
+            el("span", { class: "badge badge-accent mono" }, `第 ${ch.seq} 章`),
+            el("strong", { style: { fontSize: "13px" } }, ch.title || `第 ${ch.seq} 章`),
+            ch.sliceLabel ? el("span", { class: "muted mono", style: { fontSize: "11px" } }, ch.sliceLabel) : null,
+            el("span", { class: `badge ${stCls}`.trim(), style: { fontSize: "10.5px" } }, stLbl),
+            ch.episodeCount ? el("span", { class: "muted mono", style: { fontSize: "11px" } }, `${ch.episodeCount} 集`) : null
+          ),
+          ch.handoffSummary
+            ? el("span", { class: "muted", style: { fontSize: "11.5px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }, title: ch.handoffSummary }, `承接摘要：${ch.handoffSummary}`)
+            : null
+        ),
+        isCurrent
+          ? el("span", { class: "badge badge-accent", style: { flexShrink: "0" } }, "● 当前章节")
+          : (ch.canvasId && typeof openCanvasById === "function"
+              ? el("button", {
+                  type: "button",
+                  class: "btn btn-sm",
+                  onClick: async () => {
+                    closeModal();
+                    await openCanvasById(ch.canvasId);
+                  },
+                }, "切换至此章 →")
+              : el("span", { class: "muted", style: { fontSize: "11px" } }, "未绑定画布"))
+      ));
+    });
+
+    const body = el("div", { class: "col", style: { gap: "12px", minWidth: "min(640px, 92vw)" } },
+      el("div", { class: "card col", style: { gap: "8px", padding: "10px 12px", background: "var(--paper)" } },
+        el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
+          el("span", { class: "muted", style: { fontSize: "12px" } }, "连载书名："),
+          titleIn,
+          proj.style ? el("span", { class: "badge badge-accent mono" }, `统一画风 ${proj.style}`) : null
+        ),
+        el("div", { class: "row", style: { gap: "8px", alignItems: "center" } },
+          el("span", { class: "muted", style: { fontSize: "12px", whiteSpace: "nowrap" } }, "年代与服制："),
+          eraIn
+        ),
+        el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" } },
+          el("span", { class: "muted mono", style: { fontSize: "11.5px" } },
+            `🗄️ 全书总库沉淀：👤 ${vaultChars} 人物 · 🗡️ ${vaultProps} 道具 · 🏯 ${vaultScenes} 场景 ｜ 🎬 当前章登场：${onStageCnt} 项`
+          ),
+          bNode ? el("button", {
+            type: "button",
+            class: "pc-link-btn",
+            onClick: () => {
+              closeModal();
+              bNode.vaultMode = "vault";
+              openBibleReviewStudio(bNode);
+            },
+          }, "🗄️ 打开全书资产总库 →") : null
+        )
+      ),
+      el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center" } },
+        el("strong", { style: { fontSize: "13px" } }, `📑 章节连载台账（共 ${proj.chapters?.length || 0} 章）`),
+        sNode ? el("button", {
+          type: "button",
+          class: "btn btn-sm btn-primary",
+          onClick: () => {
+            closeModal();
+            openContinueNextChapterModal(sNode);
+          },
+        }, "＋ 新建下一章") : null
+      ),
+      chaptersBox
+    );
+
+    showModal(`📚 小说连载台 · 《${proj.title}》`, body, [
+      el("button", { type: "button", class: "btn", onClick: closeModal }, "关闭"),
+      el("button", {
+        type: "button",
+        class: "btn btn-primary",
+        onClick: async () => {
+          proj.title = titleIn.value.trim() || proj.title;
+          proj.eraSpec = eraIn.value.trim();
+          if (sNode) sNode.novelTitle = proj.title;
+          if (bNode) {
+            bNode.novelTitle = proj.title;
+            bNode.eraSpec = proj.eraSpec;
+          }
+          await api("POST", "/api/canvas/novel/projects", proj);
+          const synced = await syncCurrentChapterToProject({ silent: true });
+          if (synced) projectsById.set(synced.id, synced);
+          closeModal();
+          renderWorkspace();
+          toast(`已保存《${proj.title}》项目设置与当前章进度`);
+        },
+      }, "💾 保存并同步本章"),
+    ]);
+  }
+
+  function syncHeaderProjectSlot(slotEl) {
+    if (!slotEl) return;
+    const { sNode, bNode, dNode } = getGraphNovelNodes();
+    if (!sNode && !bNode && !dNode) {
+      slotEl.hidden = true;
+      clear(slotEl);
+      return;
+    }
+    slotEl.hidden = false;
+    clear(slotEl);
+    const pid = getActiveProjectId();
+    if (!pid) {
+      slotEl.appendChild(el("button", {
+        type: "button",
+        class: "pc-novel-proj-pill is-unbound",
+        title: "将当前画布升级为「连载小说项目」：串联多章节画布、沉淀全书资产总库、支持角色跨时期多套造型",
+        onClick: () => { void openNovelProjectModal(); },
+      }, "📚 设为连载小说"));
+      return;
+    }
+    const cached = projectsById.get(pid);
+    if (!cached && !inflightProjectLoads.has(pid)) {
+      void loadProjectDetail(pid).then((loaded) => {
+        if (loaded) syncHeaderProjectSlot(slotEl);
+      });
+    }
+    const seq = Math.max(1, Number(sNode?.chapterSeq || 1));
+    const bookTitle = cached?.title || sNode?.novelTitle || bNode?.novelTitle || "连载小说";
+    const totalCh = Math.max(seq, cached?.chapters?.length || 1);
+    slotEl.appendChild(el("button", {
+      type: "button",
+      class: "pc-novel-proj-pill",
+      title: "打开小说连载台：一键切换第 1..N 章画布、查看全书资产总库或新建下一章",
+      onClick: () => { void openNovelProjectModal(); },
+    }, `📚 《${bookTitle}》 · 第 ${seq}/${totalCh} 章 ▾`));
+    if (sNode) {
+      slotEl.appendChild(el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        style: { padding: "3px 8px", fontSize: "11.5px" },
+        title: "封存当前章并开启下一章画布（自动共享全书资产总库与前情承接）",
+        onClick: () => openContinueNextChapterModal(sNode),
+      }, "＋ 下一章"));
     }
   }
 
@@ -694,10 +1264,11 @@ export function createNovelPromoController({
       if (activeSourceStudio) activeSourceStudio.close();
       if (activeBibleStudio) activeBibleStudio.close();
 
-      // 1. Auto-sync current Novel Bible (with all casting sheets & style) to library so Chapter 2+ shares it.
+      // 1. Auto-upgrade / sync current chapter & Vault into NovelProject (#329, #330) + library Bible backup.
       if (bNode && bibleCount > 0) {
         await syncBibleToLibrary(bNode, { silent: true });
       }
+      const proj = await syncCurrentChapterToProject({ silent: true, forceCreate: true });
 
       // 2. Optionally fetch next slice if full book is attached.
       let nextSlice = null;
@@ -712,15 +1283,18 @@ export function createNovelPromoController({
         }
       }
 
-      // 3. Clone current graph cleanly for Chapter N+1.
+      // 3. Clone current graph cleanly for Chapter N+1, keeping ONLY core/arc assets on-stage while ephemeral scenes stay archived in Vault (#330)!
       const clonedGraph = JSON.parse(JSON.stringify({
         nodes: state.graph?.nodes || [],
         edges: state.graph?.edges || [],
       }));
       const nextS = clonedGraph.nodes.find((n) => n.id === sNode.id) || clonedGraph.nodes.find((n) => n.type === "novel_source");
+      const nextB = clonedGraph.nodes.find((n) => n.id === bNode?.id) || clonedGraph.nodes.find((n) => n.type === "novel_bible");
       const nextD = clonedGraph.nodes.find((n) => n.id === dNode?.id) || clonedGraph.nodes.find((n) => n.type === "novel_director");
       if (nextS) {
+        if (proj?.id) nextS.projectId = proj.id;
         nextS.chapterSeq = nextSeq;
+        nextS.chapterId = `ch_${nextSeq}`;
         nextS.incrementalBible = true;
         nextS.episodeWriteMode = "auto";
         nextS.lastAnalyzedTextSig = "";
@@ -738,11 +1312,19 @@ export function createNovelPromoController({
           nextS.sliceLabel = "";
         }
       }
+      if (nextB) {
+        if (proj?.id) nextB.projectId = proj.id;
+        nextB.vaultMode = "onstage";
+        // Auto-prune one-off ephemeral assets from Chapter N+1 initial on-stage list; they remain safely recallable in Project Vault!
+        nextB.characters = (nextB.characters || []).filter((c) => normalizeNovelAssetScope(c.scope, "arc") !== "ephemeral");
+        nextB.props = (nextB.props || []).filter((p) => normalizeNovelAssetScope(p.scope, "arc") !== "ephemeral");
+        nextB.scenes = (nextB.scenes || []).filter((s) => normalizeNovelAssetScope(s.scope, "arc") === "core");
+      }
       if (nextD) {
         nextD.batchId = "";
       }
 
-      const bookName = String(sNode.novelTitle || bNode?.novelTitle || "小说连载").trim();
+      const bookName = String(proj?.title || sNode.novelTitle || bNode?.novelTitle || "小说连载").trim();
       const nextCanvasName = `${bookName}·第${nextSeq}章`;
 
       if (typeof openContinuationCanvas === "function") {
@@ -751,14 +1333,17 @@ export function createNovelPromoController({
           graph: clonedGraph,
           selectedId: nextS?.id || "",
         });
+        // Register the new Chapter N+1 canvas into NovelProject ledger immediately so top-bar switcher shows it!
+        await syncCurrentChapterToProject({ silent: true });
+        renderWorkspace();
         const liveNextS = (state.graph?.nodes || []).find((n) => n.type === "novel_source");
         if (liveNextS) {
           openSourceReviewStudio(liveNextS);
         }
         toast(
           hasBookMore && nextSlice
-            ? `已封存前章并新建「${nextCanvasName}」：已自动继承设定圣经（${lockedRefCount} 张定妆图）并翻到下一段正文`
-            : `已封存前章并新建「${nextCanvasName}」：已自动继承设定圣经（${lockedRefCount} 张定妆图），直接粘贴第 ${nextSeq} 章原文即可拆解`
+            ? `已封存前章至《${bookName}》并新建「第 ${nextSeq} 章」：常驻角色定妆已继承，旧章过场场景已自动归入全书总库`
+            : `已封存前章至《${bookName}》并新建「第 ${nextSeq} 章」：粘贴第 ${nextSeq} 章原文拆解即可按需召回老角色并补充新造型`
         );
       }
     };
@@ -1219,15 +1804,18 @@ export function createNovelPromoController({
 
     try {
       const bNode = findConnectedNode(node.id, "novel_bible");
+      const activePid = String(node.projectId || bNode?.projectId || "").trim();
       const hasLockedBible = countBibleLockedRefs(bNode) > 0;
       const effectiveIncremental = Boolean(node.incrementalBible || shouldAppend || (hasLockedBible && node.incrementalBible !== false));
       if (effectiveIncremental && !node.incrementalBible) {
         node.incrementalBible = true;
       }
-      const existingBible = (effectiveIncremental && bNode) ? buildNovelBibleFromNode(bNode, node) : null;
+      const existingBible = (!activePid && effectiveIncremental && bNode) ? buildNovelBibleFromNode(bNode, node) : null;
       const effectivePrevCtx = String(node.previousContext || "").trim()
         || (shouldAppend ? buildPreviousContextFromEpisodes(existingEps) : "");
       const res = await api("POST", "/api/canvas/novel/analyze", {
+        projectId: activePid,
+        eraSpec: bNode?.eraSpec || "",
         title: node.novelTitle || "",
         text: node.novelText,
         bookId: node.bookId || "",
@@ -1246,11 +1834,24 @@ export function createNovelPromoController({
         direction: node.direction || "",
         modelRef: modelRefOverride || node.modelRef || modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "",
       });
+      if (res?.project?.id) {
+        projectsById.set(res.project.id, res.project);
+        node.projectId = res.project.id;
+        if (bNode) bNode.projectId = res.project.id;
+      }
       if (res?.bible) {
         if (res.bible.title && !node.novelTitle) node.novelTitle = res.bible.title;
         if (bNode) {
-          mergeAnalyzedBibleIntoNode(bNode, res.bible, effectiveIncremental);
-          // If linked to a saved library Bible and incremental merge added new chapter entities, auto-sync back.
+          if (activePid) {
+            // Two-tier Project Vault scoping: backend already merged into Vault and returned lean On-Stage Bible (#330, #331)!
+            applyScopedProjectBibleToNode(bNode, res.bible);
+          } else {
+            if (res.bible.eraSpec && !bNode.eraSpec) bNode.eraSpec = res.bible.eraSpec;
+            mergeAnalyzedBibleIntoNode(bNode, res.bible, effectiveIncremental);
+            bNode.characters = (bNode.characters || []).map((c, idx) => normalizeNovelCharacterItem(c, idx));
+            bNode.props = (bNode.props || []).map((p, idx) => normalizeNovelPropItem(p, idx));
+            bNode.scenes = (bNode.scenes || []).map((s, idx) => normalizeNovelSceneItem(s, idx));
+          }
           if (effectiveIncremental && bNode.presetId && bNode.presetId !== CUSTOM_BIBLE_ID && !String(bNode.presetId).startsWith("preset_")) {
             void syncBibleToLibrary(bNode, { silent: true });
           }
@@ -1294,7 +1895,11 @@ export function createNovelPromoController({
       }
       recordEdit(true);
       if (typeof autoSaveExecutedCanvas === "function") {
-        void autoSaveExecutedCanvas({ reason: "novel_analyze" });
+        void autoSaveExecutedCanvas({ reason: "novel_analyze" }).then(() => {
+          if (getActiveProjectId()) void syncCurrentChapterToProject({ silent: true });
+        });
+      } else if (getActiveProjectId()) {
+        void syncCurrentChapterToProject({ silent: true });
       }
       const cCnt = bNode?.characters?.length || res?.bible?.characters?.length || 0;
       const pCnt = bNode?.props?.length || res?.bible?.props?.length || 0;
@@ -2407,9 +3012,182 @@ export function createNovelPromoController({
   function getAssetDescText(kind, item) {
     if (!item) return "";
     if (kind === "character") {
-      return [item.appearance, item.wardrobe ? `当前服饰：${item.wardrobe}` : ""].filter(Boolean).join("；");
+      syncCharacterActiveLookFields(item);
+      const activeLk = (item.looks || []).find((l) => l.id === item.activeLookId) || item.looks?.[0];
+      return [activeLk?.appearance || item.appearance, item.wardrobe ? `当前服饰：${item.wardrobe}` : ""].filter(Boolean).join("；");
     }
     return String(item.description || "");
+  }
+
+  function resolveCharacterLookMetaForGeneration(item) {
+    if (!item) return { lookId: "", lookLabel: "", baseFeatures: "", baseRefPath: "", lockBaseRef: false };
+    syncCharacterActiveLookFields(item);
+    const looks = item.looks || [];
+    const active = looks.find((l) => l.id === item.activeLookId) || looks[0];
+    const primaryRefPath = String(looks[0]?.refSpecs?.[0]?.path || looks[0]?.refSpecs?.[0]?.localPath || "").trim();
+    const isSecondaryLook = Boolean(active && looks[0] && active.id !== looks[0].id);
+    const lockBaseRef = Boolean(isSecondaryLook && active.lockBaseRef !== false && primaryRefPath);
+    return {
+      lookId: active?.id || "look_1",
+      lookLabel: active?.label || "默认常态",
+      baseFeatures: String(item.baseFeatures || "").trim(),
+      baseRefPath: lockBaseRef ? primaryRefPath : "",
+      lockBaseRef,
+    };
+  }
+
+  function openAddCharacterLookModal(bibleNode, ch, onDone = null) {
+    syncCharacterActiveLookFields(ch);
+    const looks = ch.looks || [];
+    const hasPrimaryRef = Boolean(looks[0]?.refSpecs?.[0]?.path || looks[0]?.refSpecs?.[0]?.localPath);
+    const labelIn = el("input", {
+      class: "input",
+      placeholder: "例如：十四岁七玄门青衫 / 夜行黑斗篷 / 筑基期道袍",
+    });
+    const periodIn = el("input", {
+      class: "input",
+      placeholder: "阶段或场景标签（如：七玄门入门期 / 潜行夜战）",
+    });
+    const appTa = el("textarea", {
+      class: "textarea",
+      rows: "4",
+      placeholder: "填写该时期/场景的年龄体态、发型发饰与全身服饰配色材质（五官骨相会自动沿用角色恒定特征）…",
+      value: ch.appearance || "",
+    });
+    const lockChk = el("input", { type: "checkbox", checked: true });
+    const body = el("div", { class: "col", style: { gap: "10px", minWidth: "min(480px, 88vw)" } },
+      el("div", { class: "muted", style: { fontSize: "12px", lineHeight: "1.55" } },
+        `为「${ch.name || "角色"}」新增一套独立时期或场景造型。不同章节可激活不同默认造型，同一集的不同分镜也可在审片台按页切换造型！`
+      ),
+      el("label", { class: "pc-xhs-field" }, el("span", null, "造型名称（必填）"), labelIn),
+      el("label", { class: "pc-xhs-field" }, el("span", null, "适用时期 / 场景标签"), periodIn),
+      el("label", { class: "pc-xhs-field" }, el("span", null, "本套造型外貌与服饰描述"), appTa),
+      el("label", { class: "row", style: { gap: "6px", alignItems: "center", fontSize: "12px", cursor: "pointer" } },
+        lockChk,
+        el("span", null, hasPrimaryRef
+          ? "🔗 生成此造型定妆图时，自动垫入首套主定妆图锁定五官神韵（换装/成长不换脸 · 推荐）"
+          : "🔗 锁定首套主定妆脸部神韵（首套定妆图生成后自动生效）")
+      )
+    );
+    showModal(`🎭 新增角色时期/场景造型 · ${ch.name || "角色"}`, body, [
+      el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
+      el("button", {
+        type: "button",
+        class: "btn btn-primary",
+        onClick: () => {
+          const lbl = labelIn.value.trim();
+          if (!lbl) {
+            toast("请填写造型名称（如：十四岁青衫 / 夜行装）");
+            return;
+          }
+          const newId = `look_${looks.length + 1}_${Math.random().toString(36).slice(2, 5)}`;
+          ch.looks.push({
+            id: newId,
+            label: lbl,
+            periodTag: periodIn.value.trim(),
+            appearance: appTa.value.trim() || ch.appearance || "",
+            lockBaseRef: lockChk.checked,
+            refSpecs: [],
+          });
+          ch.activeLookId = newId;
+          syncCharacterActiveLookFields(ch);
+          recordEdit(false);
+          closeModal();
+          if (typeof onDone === "function") onDone();
+          toast(`已新增并切换至造型「${lbl}」，可点「🎨 单张生图」生成锁脸衍生定妆图`);
+        },
+      }, "＋ 添加并切换至此造型"),
+    ]);
+    requestAnimationFrame(() => labelIn.focus());
+  }
+
+  function openAddSceneVariantModal(bibleNode, sc, onDone = null) {
+    sc.variants = Array.isArray(sc.variants) ? sc.variants : [];
+    const labelIn = el("input", { class: "input", placeholder: "例如：雨夜战损态 / 灯火庆典态 / 清晨薄雾" });
+    const descTa = el("textarea", {
+      class: "textarea",
+      rows: "3",
+      placeholder: "描述同一主场景在该状态下的光影、天气或陈设变化（勿写人物）…",
+      value: sc.description || "",
+    });
+    showModal(`🏯 新增场景状态变体 · ${sc.name || "场景"}`, el("div", { class: "col", style: { gap: "10px", minWidth: "min(440px, 86vw)" } },
+      el("label", { class: "pc-xhs-field" }, el("span", null, "状态变体名称"), labelIn),
+      el("label", { class: "pc-xhs-field" }, el("span", null, "环境与光影变化描述"), descTa)
+    ), [
+      el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
+      el("button", {
+        type: "button",
+        class: "btn btn-primary",
+        onClick: () => {
+          const lbl = labelIn.value.trim();
+          if (!lbl) {
+            toast("请填写场景变体名称");
+            return;
+          }
+          sc.variants.push({
+            id: `var_${sc.variants.length + 1}_${Math.random().toString(36).slice(2, 5)}`,
+            label: lbl,
+            description: descTa.value.trim(),
+            refSpecs: [],
+          });
+          recordEdit(false);
+          closeModal();
+          if (typeof onDone === "function") onDone();
+          toast(`已为场景「${sc.name}」添加变体「${lbl}」`);
+        },
+      }, "保存变体"),
+    ]);
+    requestAnimationFrame(() => labelIn.focus());
+  }
+
+  function renderCharacterLookBar(bibleNode, ch, { compact = false, onChanged = null } = {}) {
+    syncCharacterActiveLookFields(ch);
+    const looks = ch.looks || [];
+    const bar = el("div", { class: "pc-novel-look-bar" + (compact ? " is-compact" : "") });
+    looks.forEach((lk, idx) => {
+      const isAct = lk.id === ch.activeLookId;
+      const hasLkRef = Boolean(lk.refSpecs?.[0]?.path || lk.refSpecs?.[0]?.localPath);
+      const chip = el("button", {
+        type: "button",
+        class: "pc-novel-look-chip" + (isAct ? " is-active" : ""),
+        title: `${lk.label}${lk.periodTag ? `（${lk.periodTag}）` : ""}${hasLkRef ? " · 已锁图" : " · 待锁图"}\n${lk.appearance || ""}`,
+        onClick: (ev) => {
+          ev.stopPropagation();
+          ch.activeLookId = lk.id;
+          syncCharacterActiveLookFields(ch);
+          recordEdit(false);
+          if (typeof onChanged === "function") onChanged();
+        },
+      }, `${isAct ? "✓ " : ""}${lk.label || `造型${idx + 1}`}${hasLkRef ? " 🔒" : ""}`);
+      bar.appendChild(chip);
+
+      if (!compact && isAct && idx > 0) {
+        bar.appendChild(el("button", {
+          type: "button",
+          class: "icon-btn",
+          style: { fontSize: "11px", padding: "0 4px" },
+          title: `删除造型「${lk.label}」`,
+          onClick: (ev) => {
+            ev.stopPropagation();
+            ch.looks.splice(idx, 1);
+            ch.activeLookId = ch.looks[0]?.id || "look_1";
+            syncCharacterActiveLookFields(ch);
+            recordEdit(false);
+            if (typeof onChanged === "function") onChanged();
+          },
+        }, "×"));
+      }
+    });
+    bar.appendChild(el("button", {
+      type: "button",
+      class: "pc-novel-look-chip is-add",
+      title: "为同一角色添加新时期/新场景造型（支持参考主定妆图锁脸换装）",
+      onClick: (ev) => {
+        ev.stopPropagation();
+        openAddCharacterLookModal(bibleNode, ch, onChanged);
+      },
+    }, compact ? "＋造型" : "＋ 新时期/场景造型"));
+    return bar;
   }
 
   function collectAllBibleEntries(bibleNode) {
@@ -2514,11 +3292,14 @@ export function createNovelPromoController({
       return false;
     }
     const { modelRef, style, resolution, layout, ratio } = resolveEffectiveAssetVisual(bibleNode, kind, item);
+    const lookMeta = kind === "character" ? resolveCharacterLookMetaForGeneration(item) : null;
     const job = {
       key,
       nodeId: bibleNode.id,
       kind,
       itemId: item.id,
+      lookId: lookMeta?.lookId || "",
+      lookLabel: lookMeta?.lookLabel || "",
       name: item.name || meta.label,
       refRole: meta.role,
       note: desc,
@@ -2546,6 +3327,12 @@ export function createNovelPromoController({
         id: item.id,
         name: item.name || "",
         roleTag: item.roleTag || "",
+        baseFeatures: lookMeta?.baseFeatures || "",
+        lookId: lookMeta?.lookId || "",
+        lookLabel: lookMeta?.lookLabel || "",
+        baseRefPath: lookMeta?.baseRefPath || "",
+        lockBaseRef: Boolean(lookMeta?.lockBaseRef),
+        eraSpec: bibleNode.eraSpec || "",
         description: desc,
         worldSummary: bibleNode.worldSummary || "",
         style,
@@ -2687,12 +3474,24 @@ export function createNovelPromoController({
           const item = findBibleAssetItem(bNode, job.kind, job.itemId);
           if (item) {
             const desc = getAssetDescText(job.kind, item);
-            item.refSpecs = [{
+            const newSpec = {
               path: nextPath,
               role: job.refRole,
-              label: item.name || job.name,
+              label: (job.kind === "character" && job.lookLabel && job.lookLabel !== "默认常态")
+                ? `${item.name || job.name}（${job.lookLabel}）`
+                : (item.name || job.name),
               note: desc,
-            }];
+            };
+            if (job.kind === "character") {
+              syncCharacterActiveLookFields(item);
+              const targetLk = (item.looks || []).find((l) => l.id === job.lookId) || (item.looks || []).find((l) => l.id === item.activeLookId) || item.looks?.[0];
+              if (targetLk) {
+                targetLk.refSpecs = [newSpec];
+              }
+              syncCharacterActiveLookFields(item);
+            } else {
+              item.refSpecs = [newSpec];
+            }
             // Protect newly generated casting sheets by defaulting connected source node to incremental Bible merge (#328).
             const sNodeDone = findConnectedNode(bNode?.id, "novel_source");
             if (sNodeDone && !sNodeDone.incrementalBible) {
@@ -2701,6 +3500,9 @@ export function createNovelPromoController({
             recordEdit(false);
             if (bNode?.presetId && bNode.presetId !== CUSTOM_BIBLE_ID && !String(bNode.presetId).startsWith("preset_")) {
               void syncBibleToLibrary(bNode, { silent: true });
+            }
+            if (getActiveProjectId()) {
+              void syncCurrentChapterToProject({ silent: true });
             }
             if (typeof autoSaveExecutedCanvas === "function") {
               void autoSaveExecutedCanvas({ reason: "novel_asset_done", triggerAIName: false });
@@ -2865,12 +3667,19 @@ export function createNovelPromoController({
       return;
     }
     const { style, layout, ratio } = resolveEffectiveAssetVisual(bibleNode, kind, item);
+    const lookMeta = kind === "character" ? resolveCharacterLookMetaForGeneration(item) : null;
     try {
       const spec = await api("POST", "/api/canvas/novel/asset-image", {
         kind,
         id: item.id,
         name: item.name || "",
         roleTag: item.roleTag || "",
+        baseFeatures: lookMeta?.baseFeatures || "",
+        lookId: lookMeta?.lookId || "",
+        lookLabel: lookMeta?.lookLabel || "",
+        baseRefPath: lookMeta?.baseRefPath || "",
+        lockBaseRef: Boolean(lookMeta?.lockBaseRef),
+        eraSpec: bibleNode.eraSpec || "",
         description: desc,
         worldSummary: bibleNode.worldSummary || "",
         style,
@@ -2995,12 +3804,20 @@ export function createNovelPromoController({
         const up = await api("POST", "/api/images/import", fd);
         if (up?.path) {
           const meta = KIND_META[target.kind] || KIND_META.character;
-          target.item.refSpecs = [{
+          const uploadedSpec = {
             path: up.path,
             role: meta.role,
             label: target.item.name || meta.label,
             note: getAssetDescText(target.kind, target.item),
-          }];
+          };
+          if (target.kind === "character") {
+            syncCharacterActiveLookFields(target.item);
+            const lk = (target.item.looks || []).find((l) => l.id === target.item.activeLookId) || target.item.looks?.[0];
+            if (lk) lk.refSpecs = [uploadedSpec];
+            syncCharacterActiveLookFields(target.item);
+          } else {
+            target.item.refSpecs = [uploadedSpec];
+          }
           recordEdit(false);
           refreshLiveSlots();
           toast(`已为「${target.item.name || meta.label}」绑定本地定妆参考图`);
@@ -3200,7 +4017,14 @@ export function createNovelPromoController({
             title: "解绑此参考图（改回仅使用文字视觉锚点）",
             onClick: (ev) => {
               ev.stopPropagation();
-              item.refSpecs = [];
+              if (kind === "character") {
+                syncCharacterActiveLookFields(item);
+                const lk = (item.looks || []).find((l) => l.id === item.activeLookId) || item.looks?.[0];
+                if (lk) lk.refSpecs = [];
+                syncCharacterActiveLookFields(item);
+              } else {
+                item.refSpecs = [];
+              }
               assetJobs.delete(key);
               recordEdit(false);
               refreshLiveSlots();
@@ -3503,17 +4327,63 @@ export function createNovelPromoController({
         recordEdit(false);
       });
 
+      const eraIn = el("input", {
+        class: "input",
+        type: "text",
+        value: bibleNode.eraSpec || "",
+        placeholder: "具象年代与服制建筑基准（如：架空北宋乡野粗麻短褐与夯土农舍，防朝代混搭）…",
+        style: { flex: "1", minWidth: "220px", padding: "5px 9px", fontSize: "12.5px" },
+      });
+      eraIn.addEventListener("change", () => {
+        bibleNode.eraSpec = eraIn.value.trim();
+        recordEdit(false);
+      });
+
       const worldIn = el("input", {
         class: "input",
         type: "text",
         value: bibleNode.worldSummary || "",
-        placeholder: "世界观时代建筑与光影基调（会自动注入所有定妆提示词）…",
-        style: { flex: "1", minWidth: "220px", padding: "5px 9px", fontSize: "12.5px" },
+        placeholder: "世界观美术与光影色调氛围（会自动注入所有定妆提示词）…",
+        style: { flex: "1", minWidth: "200px", padding: "5px 9px", fontSize: "12.5px" },
       });
       worldIn.addEventListener("change", () => {
         bibleNode.worldSummary = worldIn.value.trim();
         recordEdit(false);
       });
+
+      const activePid = getActiveProjectId();
+      if (activePid && !projectsById.has(activePid) && !inflightProjectLoads.has(activePid)) {
+        void loadProjectDetail(activePid).then(() => paintAll());
+      }
+      const projObj = activePid ? projectsById.get(activePid) : null;
+      const vaultCnt = projObj
+        ? ((projObj.vault?.characters?.length || 0) + (projObj.vault?.props?.length || 0) + (projObj.vault?.scenes?.length || 0))
+        : 0;
+      const curVaultMode = bibleNode.vaultMode === "vault" ? "vault" : "onstage";
+      const tierSwitch = el("div", { class: "xhs-studio-layout-seg", role: "tablist", title: "切换「本章登场精简设定」与「全书资产总库」" },
+        el("button", {
+          type: "button",
+          class: "pc-xhs-gate-chip" + (curVaultMode === "onstage" ? " is-active" : ""),
+          onClick: () => {
+            bibleNode.vaultMode = "onstage";
+            paintSubHeader();
+            paintMainCards();
+          },
+        }, `🎬 本章登场 (${(bibleNode.characters?.length || 0) + (bibleNode.props?.length || 0) + (bibleNode.scenes?.length || 0)})`),
+        el("button", {
+          type: "button",
+          class: "pc-xhs-gate-chip" + (curVaultMode === "vault" ? " is-active" : ""),
+          onClick: async () => {
+            if (!getActiveProjectId()) {
+              await syncCurrentChapterToProject({ silent: false, forceCreate: true });
+            } else {
+              await syncCurrentChapterToProject({ silent: true });
+            }
+            bibleNode.vaultMode = "vault";
+            paintAll();
+          },
+        }, `🗄️ 全书总库 (${vaultCnt || "开启"})`)
+      );
 
       const layoutToggle = el("div", { class: "xhs-studio-layout-seg", role: "group" },
         el("button", {
@@ -3539,6 +4409,7 @@ export function createNovelPromoController({
       appendNodes(mainHeadEl,
         el("div", { class: "col", style: { gap: "8px", flex: "1", minWidth: "0" } },
           el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
+            tierSwitch,
             styleChip,
             el("div", { class: "row", style: { gap: "5px", alignItems: "center" } },
               el("span", { class: "muted", style: { fontSize: "12px" } }, "生图模型："),
@@ -3548,6 +4419,7 @@ export function createNovelPromoController({
           ),
           el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
             genreIn,
+            eraIn,
             worldIn
           )
         ),
@@ -3558,6 +4430,94 @@ export function createNovelPromoController({
     const paintMainCards = () => {
       clear(mainGridEl);
       clear(mainFootEl);
+
+      // Vault Browser Mode (#330): inspect full-novel Asset Vault & 1-click recall into current chapter!
+      if (bibleNode.vaultMode === "vault") {
+        mainGridEl.className = "xhs-studio-slides is-list";
+        const pid = getActiveProjectId();
+        const proj = pid ? projectsById.get(pid) : null;
+        if (!proj) {
+          mainGridEl.appendChild(el("div", { class: "xhs-studio-empty" },
+            el("strong", { style: { fontSize: "15px" } }, "正在初始化全书资产总库…"),
+            el("button", {
+              type: "button",
+              class: "btn btn-primary",
+              onClick: async () => {
+                await syncCurrentChapterToProject({ silent: false, forceCreate: true });
+                paintAll();
+              },
+            }, "📚 立即创建连载小说总库")
+          ));
+          return;
+        }
+        const vChars = proj.vault?.characters || [];
+        const vProps = proj.vault?.props || [];
+        const vScenes = proj.vault?.scenes || [];
+        const onStageCharIds = new Set((bibleNode.characters || []).map((c) => c.id));
+        const onStageCharNames = new Set((bibleNode.characters || []).map((c) => c.name));
+        const onStagePropNames = new Set((bibleNode.props || []).map((p) => p.name));
+        const onStageSceneNames = new Set((bibleNode.scenes || []).map((s) => s.name));
+
+        const scopeLabelMap = { core: "★ 常驻核心", arc: "◈ 阶段重要", ephemeral: "○ 过场归档" };
+        const vaultWrap = el("div", { class: "col", style: { gap: "14px" } },
+          el("div", { class: "pc-novel-pacing-note" },
+            `🗄️ 全书资产总库《${proj.title}》：保存全书所有章节沉淀的人物（含跨时期多套造型）、关键道具与历史场景定妆图。本章未出场的旧场景静默存放在此，不占用本章提示词与界面；需要回归时点右侧「＋ 召回至本章」即可秒级恢复！`
+          )
+        );
+
+        const renderVaultGroup = (groupTitle, kind, list, checkOnStage) => {
+          const box = el("div", { class: "col", style: { gap: "6px" } },
+            el("strong", { style: { fontSize: "13.5px" } }, `${groupTitle} (${list.length})`)
+          );
+          if (!list.length) {
+            box.appendChild(el("span", { class: "muted", style: { fontSize: "12px" } }, "暂无沉淀资产"));
+            return box;
+          }
+          list.forEach((vItem) => {
+            const isOn = checkOnStage(vItem);
+            const refP = vItem.refSpecs?.[0]?.path || vItem.looks?.[0]?.refSpecs?.[0]?.path || "";
+            const lookCount = Array.isArray(vItem.looks) ? vItem.looks.length : 0;
+            box.appendChild(el("div", { class: "pc-novel-vault-row" + (isOn ? " is-active" : "") },
+              refP
+                ? el("img", { src: localImg(refP, 120), alt: vItem.name || "", style: { width: "44px", height: "44px", borderRadius: "7px", objectFit: "cover", flexShrink: "0" } })
+                : el("span", { class: "pc-novel-asset-thumb is-empty" }, KIND_META[kind]?.icon || "📦"),
+              el("div", { class: "col", style: { gap: "2px", flex: "1", minWidth: "0" } },
+                el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
+                  el("strong", { style: { fontSize: "13px" } }, vItem.name || "未命名"),
+                  vItem.roleTag ? el("span", { class: "badge", style: { fontSize: "10.5px" } }, vItem.roleTag) : null,
+                  vItem.aliases?.length ? el("span", { class: "muted", style: { fontSize: "11px" } }, `别名：${vItem.aliases.join("/")}`) : null,
+                  el("span", { class: "pc-novel-scope-pill is-" + normalizeNovelAssetScope(vItem.scope, "arc") }, scopeLabelMap[normalizeNovelAssetScope(vItem.scope, "arc")]),
+                  lookCount > 1 ? el("span", { class: "badge badge-accent", style: { fontSize: "10.5px" } }, `🎭 ${lookCount} 套时期造型`) : null,
+                  refP ? el("span", { class: "pc-novel-ref-dot" }, "● 已锁图") : null
+                ),
+                el("span", { class: "muted", style: { fontSize: "11.5px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } },
+                  vItem.appearance || vItem.description || ""
+                )
+              ),
+              isOn
+                ? el("span", { class: "badge badge-ok", style: { flexShrink: "0" } }, "✓ 本章登场中")
+                : el("button", {
+                    type: "button",
+                    class: "btn btn-sm btn-primary",
+                    style: { flexShrink: "0" },
+                    onClick: () => {
+                      recallVaultAssetToChapter(bibleNode, kind, vItem);
+                    },
+                  }, "＋ 召回至本章")
+            ));
+          });
+          return box;
+        };
+
+        appendNodes(vaultWrap,
+          renderVaultGroup("👤 全书人物库", "character", vChars, (x) => onStageCharIds.has(x.id) || onStageCharNames.has(x.name)),
+          renderVaultGroup("🗡️ 全书关键道具库", "prop", vProps, (x) => onStagePropNames.has(x.name)),
+          renderVaultGroup("🏯 全书场景库", "scene", vScenes, (x) => onStageSceneNames.has(x.name))
+        );
+        mainGridEl.appendChild(vaultWrap);
+        return;
+      }
+
       mainGridEl.className = "xhs-studio-slides " + (studioLayout === "list" ? "is-list" : "is-grid");
 
       const filtered = getFilteredEntries();
@@ -3646,41 +4606,106 @@ export function createNovelPromoController({
           recordEdit(false);
         });
 
+        if (kind === "character") syncCharacterActiveLookFields(item);
+        const scopeSel = el("select", {
+          class: "select select-sm",
+          style: { width: "108px", padding: "2px 6px", fontSize: "11px" },
+          title: "设定常驻级别：过场场景/配角在进入下一章时会自动归入全书总库，防止圣经越积越多",
+        },
+          ...NOVEL_ASSET_SCOPE_OPTIONS.map(([val, lbl]) => el("option", { value: val, selected: normalizeNovelAssetScope(item.scope, "arc") === val }, lbl.slice(0, 6)))
+        );
+        scopeSel.addEventListener("change", () => {
+          item.scope = scopeSel.value;
+          recordEdit(false);
+        });
+
         const previewHost = el("div", { "data-bible-preview-key": cardKey }, buildAssetPreviewDOM(kind, item));
+
+        const lookBarEl = kind === "character"
+          ? renderCharacterLookBar(bibleNode, item, { compact: false, onChanged: () => paintAll() })
+          : null;
+
+        const baseIdentityRow = kind === "character"
+          ? (() => {
+              const bfIn = el("input", {
+                class: "input",
+                type: "text",
+                value: item.baseFeatures || "",
+                placeholder: "跨时期恒定面部骨相与神韵（如：皮肤微黑、眉眼沉稳内敛的普通农家少年骨相）",
+                style: { flex: "1", fontSize: "12px", padding: "4px 8px" },
+              });
+              bfIn.addEventListener("input", () => {
+                item.baseFeatures = bfIn.value;
+                recordEdit(false);
+              });
+              const aliasIn = el("input", {
+                class: "input",
+                type: "text",
+                value: Array.isArray(item.aliases) ? item.aliases.join("、") : "",
+                placeholder: "小名/别称（如：二愣子）",
+                style: { width: "136px", fontSize: "12px", padding: "4px 8px" },
+              });
+              aliasIn.addEventListener("change", () => {
+                item.aliases = aliasIn.value.split(/[、,，/｜|]+/).map((s) => s.trim()).filter(Boolean).slice(0, 8);
+                recordEdit(false);
+              });
+              return el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } }, bfIn, aliasIn);
+            })()
+          : null;
+
+        const sceneVariantRow = kind === "scene"
+          ? (() => {
+              const vars = Array.isArray(item.variants) ? item.variants : [];
+              return el("div", { class: "pc-novel-look-bar is-compact" },
+                ...vars.map((v, vIdx) => el("span", { class: "pc-novel-look-chip", title: v.description || "" },
+                  `🏮 ${v.label}`,
+                  el("button", {
+                    type: "button",
+                    class: "icon-btn",
+                    style: { fontSize: "10px", padding: "0 2px", marginLeft: "3px" },
+                    onClick: () => {
+                      item.variants.splice(vIdx, 1);
+                      recordEdit(false);
+                      paintMainCards();
+                    },
+                  }, "×")
+                )),
+                el("button", {
+                  type: "button",
+                  class: "pc-novel-look-chip is-add",
+                  onClick: () => openAddSceneVariantModal(bibleNode, item, () => paintMainCards()),
+                }, "＋ 状态变体（昼夜/天气/战损）")
+              );
+            })()
+          : null;
+
+        const activeLookObj = kind === "character"
+          ? ((item.looks || []).find((l) => l.id === item.activeLookId) || item.looks?.[0])
+          : null;
 
         const descTa = el("textarea", {
           class: "textarea xhs-studio-theme-ta",
           rows: "4",
           style: { minHeight: "108px", fontSize: "13px", lineHeight: "1.6" },
           placeholder: kind === "character"
-            ? "静态外貌与常服锚点（年龄感、脸型五官、发型发色、标志性服饰与配色，勿写单镜头临时动作）…"
+            ? "当前激活造型的外貌与常服锚点（年龄体态、发型发色、标志性服饰与配色，勿写单镜头临时动作）…"
             : (kind === "prop"
               ? "道具材质、颜色、具体器型与表面纹样细节（勿写人物动作）…"
               : "纯环境空间建筑结构、标志性陈设与光影天气氛围（勿写任何人物）…"),
         });
-        descTa.value = kind === "character" ? (item.appearance || "") : (item.description || "");
+        descTa.value = kind === "character" ? (activeLookObj?.appearance ?? item.appearance ?? "") : (item.description || "");
         descTa.addEventListener("input", () => {
-          if (kind === "character") item.appearance = descTa.value;
-          else item.description = descTa.value;
+          if (kind === "character") {
+            if (activeLookObj) activeLookObj.appearance = descTa.value;
+            item.appearance = descTa.value;
+          } else {
+            item.description = descTa.value;
+          }
           recordEdit(false);
         });
         bindAutoGrowAssetTa(descTa, 108, 320);
 
-        const wardrobeIn = kind === "character"
-          ? el("input", {
-              class: "input",
-              type: "text",
-              value: item.wardrobe || "",
-              placeholder: "可选：阶段换装 / 状态补充（如：筑基期青色宗门道袍）",
-              style: { fontSize: "12.5px" },
-            })
-          : null;
-        if (wardrobeIn) {
-          wardrobeIn.addEventListener("input", () => {
-            item.wardrobe = wardrobeIn.value;
-            recordEdit(false);
-          });
-        }
+        const wardrobeIn = null;
 
         const singleGenBtn = el("button", {
           type: "button",
@@ -3697,15 +4722,23 @@ export function createNovelPromoController({
             el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
               el("span", { class: "pc-xhs-slide-num mono" + (kind === "character" ? " is-cover" : "") }, `${meta.icon} ${meta.label}#${idx + 1}`),
               nameIn,
-              roleIn
+              roleIn,
+              scopeSel
             ),
             el("div", { class: "row", style: { gap: "4px", alignItems: "center" } },
               layoutBtn,
               ratioSel,
               el("button", {
                 type: "button",
+                class: "btn btn-sm",
+                style: { padding: "2px 6px", fontSize: "11px" },
+                title: "归档至全书资产总库并移出本章（不丢失定妆图，后续章节可随时一键召回）",
+                onClick: () => { void archiveAssetOutOfChapter(bibleNode, kind, item.id); },
+              }, "📥 归档"),
+              el("button", {
+                type: "button",
                 class: "icon-btn",
-                title: `删除此${meta.label}`,
+                title: `从当前章彻底移除此${meta.label}`,
                 onClick: () => {
                   const list = kind === "character" ? bibleNode.characters : (kind === "prop" ? bibleNode.props : bibleNode.scenes);
                   const pos = list.findIndex((x) => x.id === item.id);
@@ -3717,9 +4750,14 @@ export function createNovelPromoController({
               }, "×")
             )
           ),
+          lookBarEl,
+          baseIdentityRow,
+          sceneVariantRow,
           previewHost,
           el("label", { class: "pc-xhs-field xhs-studio-theme-field" },
-            el("span", null, `锁定${meta.label}静态视觉锚点（正片每镜出场时自动注入）`),
+            el("span", null, kind === "character" && activeLookObj
+              ? `当前造型「${activeLookObj.label}」静态视觉锚点（正片出场时自动注入）`
+              : `锁定${meta.label}静态视觉锚点（正片每镜出场时自动注入）`),
             descTa
           ),
           wardrobeIn,
@@ -3737,12 +4775,20 @@ export function createNovelPromoController({
                 title: "从图鉴或历史作品库选择已有图片锁定为定妆图",
                 onClick: () => {
                   openRefPickerForList(item.refSpecs || [], 1, meta.role, (picked) => {
-                    item.refSpecs = (picked || []).slice(0, 1).map((r) => ({
+                    const nextSpecs = (picked || []).slice(0, 1).map((r) => ({
                       ...r,
                       role: meta.role,
                       label: item.name || meta.label,
                       note: getAssetDescText(kind, item),
                     }));
+                    if (kind === "character") {
+                      syncCharacterActiveLookFields(item);
+                      const lk = (item.looks || []).find((l) => l.id === item.activeLookId) || item.looks?.[0];
+                      if (lk) lk.refSpecs = nextSpecs;
+                      syncCharacterActiveLookFields(item);
+                    } else {
+                      item.refSpecs = nextSpecs;
+                    }
                     recordEdit(false);
                     refreshLiveSlots();
                   });
@@ -3903,6 +4949,17 @@ export function createNovelPromoController({
       },
     }, "🗑") : null;
 
+    const eraNodeIn = el("input", {
+      class: "input",
+      type: "text",
+      value: node.eraSpec || "",
+      placeholder: "具象年代与服制基准（如：架空北宋乡野粗麻短褐与夯土农舍）",
+    });
+    eraNodeIn.addEventListener("change", () => {
+      node.eraSpec = eraNodeIn.value.trim();
+      recordEdit(false);
+    });
+
     const worldIn = el("input", {
       class: "input",
       type: "text",
@@ -4052,6 +5109,11 @@ export function createNovelPromoController({
         statusPill = el("span", { class: "pc-novel-ref-dot", title: "已锁定视觉参考图" }, "● 锁图");
       }
 
+      if (curKind === "character") syncCharacterActiveLookFields(item);
+      const compactLookBar = (curKind === "character" && (item.looks?.length > 1 || item.name))
+        ? renderCharacterLookBar(node, item, { compact: true, onChanged: () => renderWorkspace() })
+        : null;
+
       cardsBox.appendChild(el("div", {
         class: "pc-novel-asset-card" + (refPath ? " has-ref" : "") + (isGen ? " is-generating" : ""),
         title: "点击进入全屏定妆审校台编辑或单张生图",
@@ -4059,11 +5121,13 @@ export function createNovelPromoController({
       },
         thumbNode,
         el("div", { class: "pc-novel-asset-meta" },
-          el("div", { class: "row", style: { gap: "4px", alignItems: "center" } },
+          el("div", { class: "row", style: { gap: "4px", alignItems: "center", flexWrap: "wrap" } },
             el("strong", null, item.name || "未命名"),
             item.roleTag ? el("span", { class: "badge", style: { fontSize: "10px", padding: "1px 5px" } }, item.roleTag) : null,
+            item.scope === "ephemeral" ? el("span", { class: "pc-novel-scope-pill is-ephemeral" }, "过场") : null,
             statusPill
           ),
+          compactLookBar,
           el("span", { class: "pc-novel-asset-desc muted" }, desc || "点击在全屏定妆台补充静态外观锚点词…")
         ),
         el("div", { class: "row", style: { gap: "3px", alignItems: "center", flexShrink: "0" } },
@@ -4077,6 +5141,15 @@ export function createNovelPromoController({
               void triggerSingleAssetSheet(node, curKind, item);
             },
           }, isGen ? "⚡" : (refPath ? "↻" : "🎨定妆")),
+          getActiveProjectId() ? el("button", {
+            type: "button",
+            class: "icon-btn",
+            title: "归档至全书总库（移出本章登场，定妆图不丢失）",
+            onClick: (ev) => {
+              ev.stopPropagation();
+              void archiveAssetOutOfChapter(node, curKind, item.id);
+            },
+          }, "📥") : null,
           el("button", {
             type: "button",
             class: "icon-btn",
@@ -4137,8 +5210,34 @@ export function createNovelPromoController({
       }, isBatchForNode ? "⚡ 批量生图中…" : `⚡ 批量出图 (${missingAssets.length})`) : (allEntries.length ? el("span", { class: "muted", style: { fontSize: "11px" } }, "✓ 全部已锁图") : null)
     );
 
+    const nodePid = getActiveProjectId();
+    const cachedNodeProj = nodePid ? projectsById.get(nodePid) : null;
+    const nodeVaultTotal = cachedNodeProj
+      ? ((cachedNodeProj.vault?.characters?.length || 0) + (cachedNodeProj.vault?.props?.length || 0) + (cachedNodeProj.vault?.scenes?.length || 0))
+      : 0;
+    const vaultHintRow = el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "6px", padding: "4px 7px", borderRadius: "7px", background: "var(--paper)", border: "1px dashed var(--line)", fontSize: "11px" } },
+      el("span", { class: "muted" }, nodePid
+        ? `🎬 本章登场 ${chars.length + props.length + scenes.length} 项 · 🗄️ 全书总库 ${nodeVaultTotal} 项`
+        : "🎬 当前展示本章登场设定（可升为连载总库防膨胀）"),
+      el("button", {
+        type: "button",
+        class: "pc-link-btn",
+        onClick: async () => {
+          if (!getActiveProjectId()) {
+            await syncCurrentChapterToProject({ silent: false, forceCreate: true });
+          } else {
+            await syncCurrentChapterToProject({ silent: true });
+          }
+          node.vaultMode = "vault";
+          openBibleReviewStudio(node);
+        },
+      }, nodePid ? "🗄️ 总库召回" : "📚 建全书总库")
+    );
+
     appendNodes(wrap,
       el("div", { class: "row", style: { gap: "6px", alignItems: "center" } }, presetSel, saveBibleBtn, delBibleBtn),
+      vaultHintRow,
+      eraNodeIn,
       worldIn,
       el("div", { class: "pc-xhs-field" },
         el("span", null, "🖌️ 统一画风（定妆基准图与正片分镜共用）"),
@@ -4406,6 +5505,8 @@ export function createNovelPromoController({
     renderNovelDirectorNodeBody,
     openBibleReviewStudio,
     closeBibleStudio,
+    openNovelProjectModal,
+    syncHeaderProjectSlot,
     handleJobSSE,
   };
 }

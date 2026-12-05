@@ -1278,3 +1278,366 @@ func TestNovelSerializedContinuationPreviousContextAndBibleGrowth(t *testing.T) 
 		t.Fatalf("expected 3 merged characters (陈舟+陈母+墨大夫) preserving style FA-019, got %+v", out.Bible)
 	}
 }
+
+func TestNovelProjectLifecycleAndChapterVaultScoping(t *testing.T) {
+	var capturedAnalyzeUser string
+	mockAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/chat/completions") {
+			var body struct {
+				Messages []struct {
+					Role    string `json:"role"`
+					Content string `json:"content"`
+				} `json:"messages"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			for _, m := range body.Messages {
+				if m.Role == "user" {
+					capturedAnalyzeUser += m.Content + "\n"
+				}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{{
+					"message": map[string]any{
+						"content": `{
+							"storyCore": "入门四年后，十四岁的韩立在神手谷药园暗中催熟灵药，同时提防墨大夫的试探。",
+							"pacingReason": "单章完整剧情，保留 1 集",
+							"bible": {
+								"title": "凡人修仙传",
+								"genre": "古风仙侠",
+								"eraSpec": "架空五代北宋乡野与江湖门派：粗麻短褐、青布弟子服与竹木药庐",
+								"characters": [
+									{
+										"id": "char_1",
+										"name": "二愣子",
+										"roleTag": "男主",
+										"scope": "core",
+										"baseFeatures": "皮肤微黑、眉眼沉稳内敛的普通少年骨相",
+										"appearance": "14岁清瘦少年，身着七玄门内门青布长衫，腰系药囊",
+										"looks": [{"id":"look_new","label":"十四岁七玄门青衫","periodTag":"七玄门学医期","appearance":"14岁清瘦少年，身着七玄门内门青布长衫，腰系药囊"}]
+									},
+									{
+										"id": "char_new",
+										"name": "墨大夫",
+										"roleTag": "师父",
+										"scope": "arc",
+										"appearance": "五十余岁瘦高灰袍老者，留山羊胡，眼神阴鸷"
+									}
+								],
+								"scenes": [
+									{
+										"id": "scene_new",
+										"name": "神手谷药庐",
+										"scope": "core",
+										"description": "群山环抱的幽静竹木药庐，晾晒草药竹匾与青石药臼错落"
+									}
+								]
+							},
+							"episodes": [
+								{
+									"topic": "拜入神手谷第四年，师父看我的眼神越来越像在看一味药引",
+									"openingHook": "夜半推窗，药庐外竹影里站着一动不动的灰袍身影",
+									"sourceExcerpt": "我借口晾晒黄精避开墨大夫盘问，暗中核对无名口诀层数……",
+									"payoff": "口诀突破第三层稳住暗伤",
+									"cliffhanger": "墨大夫突然留下字条命我今夜子时独自进内堂",
+									"imageCount": 8
+								}
+							]
+						}`,
+					},
+				}},
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(mockAPI.Close)
+
+	srv, stopJobs := setupTestServer(t, "")
+	defer stopJobs()
+	_, err := settings.Update(func(st *settings.Settings) error {
+		st.Providers = append(st.Providers, settings.Provider{
+			ID:      "mockproj",
+			Name:    "MockProj",
+			Kind:    "openai",
+			Purpose: "text",
+			BaseURL: mockAPI.URL + "/v1",
+			Enabled: true,
+			Models:  []settings.Model{{ID: "txt-p", Label: "TxtP", Kind: "text"}},
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = secrets.Set("provider:mockproj", "sk-test")
+	h := srv.Handler()
+
+	// 1. Create NovelProject with Chapter 1 (including core protagonist 韩立 alias 二愣子, arc 三叔, and ephemeral 村口土路).
+	rrCreate := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/projects", map[string]any{
+		"title":   "凡人修仙传",
+		"genre":   "古风仙侠",
+		"eraSpec": "架空五代北宋乡野与江湖门派：粗麻短褐、夯土农舍与青砖酒楼",
+		"style":   "FA-019",
+		"vault": map[string]any{
+			"title": "凡人修仙传",
+			"style": "FA-019",
+			"characters": []map[string]any{
+				{
+					"id":           "char_1",
+					"name":         "韩立",
+					"aliases":      []string{"二愣子"},
+					"roleTag":      "男主",
+					"scope":        "core",
+					"baseFeatures": "皮肤微黑、眉眼沉稳内敛的普通少年骨相",
+					"looks": []map[string]any{
+						{
+							"id":         "look_1",
+							"label":      "十岁山村粗布装",
+							"periodTag":  "十岁山村期",
+							"appearance": "10岁黑瘦山村孩童，穿补丁粗麻短褐背柴篓",
+							"refSpecs":   []map[string]any{{"path": "/tmp/hanli_10.png", "role": "角色长相", "label": "韩立"}},
+						},
+					},
+				},
+				{
+					"id":         "char_2",
+					"name":       "三叔",
+					"roleTag":    "配角",
+					"scope":      "arc",
+					"appearance": "圆脸留小胡子的酒楼大掌柜，穿崭新绸缎长衫",
+				},
+			},
+			"scenes": []map[string]any{
+				{
+					"id":          "scene_1",
+					"name":        "村口土路",
+					"scope":       "ephemeral",
+					"description": "黄土夯实的山村小路与低矮土墙茅屋",
+					"refSpecs":    []map[string]any{{"path": "/tmp/village_road.png", "role": "场景氛围", "label": "村口土路"}},
+				},
+			},
+		},
+		"chapters": []map[string]any{
+			{
+				"id":             "ch_1",
+				"seq":            1,
+				"title":          "第一章 山边小村",
+				"canvasId":       "canvas_ch1",
+				"episodeCount":   1,
+				"status":         "done",
+				"handoffSummary": "上一集结尾悬念：韩立随三叔乘马车离开山村前往七玄门。",
+			},
+		},
+	})
+	if rrCreate.Code != 200 {
+		t.Fatalf("create novel project failed: %d %s", rrCreate.Code, rrCreate.Body.String())
+	}
+	var createOut struct {
+		Project NovelProject `json:"project"`
+	}
+	_ = json.Unmarshal(rrCreate.Body.Bytes(), &createOut)
+	projID := createOut.Project.ID
+	if projID == "" || len(createOut.Project.Chapters) != 1 {
+		t.Fatalf("unexpected created project: %+v", createOut.Project)
+	}
+
+	// 2. Analyze Chapter 2 bound to projectId:
+	//    - Vault roster + Chapter 1 handoffSummary should be auto-injected.
+	//    - Returned active chapter Bible must contain ONLY appearing entities (韩立 + 墨大夫 + 神手谷药庐), NOT 村口土路 or 三叔 (#330)!
+	//    - 韩立 must match via alias "二愣子" and now hold 2 period Looks (look_1 keeping /tmp/hanli_10.png + look_2 active for Chapter 2) (#331)!
+	rrCh2 := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/analyze", map[string]any{
+		"projectId":        projID,
+		"text":             "第二章 神手谷\n\n" + strings.Repeat("二愣子入神手谷已满四年，穿上了七玄门内门青布衫，每日在药庐跟着墨大夫识药炼功。", 38),
+		"splitMode":        "episodes",
+		"episodeCountAuto": true,
+		"modelRef":         "mockproj:txt-p",
+	})
+	if rrCh2.Code != 200 {
+		t.Fatalf("chapter 2 analyze with projectId failed: %d %s", rrCh2.Code, rrCh2.Body.String())
+	}
+	if !strings.Contains(capturedAnalyzeUser, "全书资产总库名录") || !strings.Contains(capturedAnalyzeUser, "离开山村前往七玄门") {
+		t.Fatalf("expected compact vault roster and auto handoffSummary in prompt, got: %s", capturedAnalyzeUser)
+	}
+
+	var ch2Out struct {
+		Bible   NovelBible   `json:"bible"`
+		Project NovelProject `json:"project"`
+	}
+	_ = json.Unmarshal(rrCh2.Body.Bytes(), &ch2Out)
+
+	// Verify active chapter 2 Bible is lean (no 村口土路, no 三叔!).
+	if len(ch2Out.Bible.Scenes) != 1 || ch2Out.Bible.Scenes[0].Name != "神手谷药庐" {
+		t.Fatalf("ephemeral scene 村口土路 must NOT bloat Chapter 2 active Bible, got scenes: %+v", ch2Out.Bible.Scenes)
+	}
+	if len(ch2Out.Bible.Characters) != 2 || ch2Out.Bible.Characters[0].Name != "韩立" || ch2Out.Bible.Characters[1].Name != "墨大夫" {
+		t.Fatalf("expected active Chapter 2 characters [韩立, 墨大夫], got: %+v", ch2Out.Bible.Characters)
+	}
+	hanLi := ch2Out.Bible.Characters[0]
+	if len(hanLi.Looks) != 2 || hanLi.ActiveLookID != "look_2" || len(hanLi.Looks[0].RefSpecs) != 1 {
+		t.Fatalf("expected 韩立 to have 2 looks with look_1 refSpec preserved and look_2 active, got: %+v", hanLi)
+	}
+
+	// Verify full Project Vault still retains 100% of historical assets & refSpecs (韩立 + 三叔 + 墨大夫, 村口土路 + 神手谷药庐)!
+	if len(ch2Out.Project.Vault.Characters) != 3 || len(ch2Out.Project.Vault.Scenes) != 2 {
+		t.Fatalf("expected full Project Vault to preserve all 3 chars and 2 scenes, got chars=%d scenes=%d",
+			len(ch2Out.Project.Vault.Characters), len(ch2Out.Project.Vault.Scenes))
+	}
+	if len(ch2Out.Project.Vault.Scenes[0].RefSpecs) != 1 || ch2Out.Project.Vault.Scenes[0].RefSpecs[0].Path != "/tmp/village_road.png" {
+		t.Fatalf("expected archived scene 村口土路 to keep its refSpec in Vault: %+v", ch2Out.Project.Vault.Scenes[0])
+	}
+
+	// 3. Sync Chapter 2 canvas into project ledger -> 2 ordered chapters ready for instant switching.
+	rrSync := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/projects/"+projID+"/sync-chapter", map[string]any{
+		"chapter": map[string]any{
+			"id":           "ch_2",
+			"seq":          2,
+			"title":        "第二章 神手谷",
+			"canvasId":     "canvas_ch2",
+			"episodeCount": 1,
+			"status":       "analyzed",
+		},
+		"chapterBible": ch2Out.Bible,
+	})
+	if rrSync.Code != 200 {
+		t.Fatalf("sync chapter 2 failed: %d %s", rrSync.Code, rrSync.Body.String())
+	}
+	rrList := doReq(t, h, srv.Token, http.MethodGet, "/api/canvas/novel/projects", nil)
+	if rrList.Code != 200 || !strings.Contains(rrList.Body.String(), "canvas_ch1") || !strings.Contains(rrList.Body.String(), "canvas_ch2") {
+		t.Fatalf("expected project list to expose both chapter canvases: %d %s", rrList.Code, rrList.Body.String())
+	}
+}
+
+func TestNovelCharacterMultiLooksAndSlideLookBinding(t *testing.T) {
+	// 1. Legacy flat character normalizes losslessly into Looks[0] (#331).
+	legacyBible := NormalizeNovelBible(&NovelBible{
+		Title:   "测试书",
+		EraSpec: "架空北宋江湖：粗麻与青衫",
+		Characters: []NovelCharacter{
+			{
+				ID:         "char_1",
+				Name:       "韩立",
+				Aliases:    []string{"二愣子"},
+				RoleTag:    "男主",
+				Appearance: "10岁山村黑瘦少年，穿粗麻补丁短衣",
+				RefSpecs:   []generateItemRef{{Path: "/tmp/look1.png", Role: "角色长相", Label: "韩立"}},
+			},
+		},
+	})
+	if len(legacyBible.Characters[0].Looks) != 1 || legacyBible.Characters[0].Looks[0].ID != "look_1" {
+		t.Fatalf("expected legacy character to synthesize look_1, got %+v", legacyBible.Characters[0])
+	}
+
+	// 2. Add look_2 (with its own sheet) and look_3 (not yet rendered -> should fall back to look_1 face ref!).
+	multiBible := NormalizeNovelBible(&NovelBible{
+		Title:   "测试书",
+		EraSpec: "架空北宋江湖：粗麻与青衫",
+		Characters: []NovelCharacter{
+			{
+				ID:           "char_1",
+				Name:         "韩立",
+				Aliases:      []string{"二愣子"},
+				RoleTag:      "男主",
+				BaseFeatures: "眉眼沉稳内敛的黑瘦少年骨相",
+				ActiveLookID: "look_1",
+				Looks: []NovelCharacterLook{
+					{
+						ID:         "look_1",
+						Label:      "十岁粗布装",
+						Appearance: "10岁穿粗麻补丁短衣",
+						RefSpecs:   []generateItemRef{{Path: "/tmp/look1.png", Role: "角色长相"}},
+					},
+					{
+						ID:          "look_2",
+						Label:       "夜行黑斗篷",
+						Appearance:  "披玄黑夜行连帽斗篷遮掩身形",
+						LockBaseRef: true,
+						RefSpecs:    []generateItemRef{{Path: "/tmp/look2_night.png", Role: "角色长相"}},
+					},
+					{
+						ID:          "look_3",
+						Label:       "十四岁七玄门青衫",
+						Appearance:  "14岁身着七玄门青布长衫",
+						LockBaseRef: true,
+						RefSpecs:    nil, // No dedicated sheet yet -> fallback to look_1 face ref
+					},
+				},
+			},
+		},
+		Scenes: []NovelScene{
+			{
+				ID:          "scene_1",
+				Name:        "神手谷药庐",
+				Description: "白日阳光通透的竹木药庐",
+				RefSpecs:    []generateItemRef{{Path: "/tmp/scene_day.png", Role: "场景氛围"}},
+				Variants: []NovelSceneVariant{
+					{
+						ID:          "var_night",
+						Label:       "暴雨夜战态",
+						Description: "暴雨倾盆电闪雷鸣下的残破药庐",
+						RefSpecs:    []generateItemRef{{Path: "/tmp/scene_storm.png", Role: "场景氛围"}},
+					},
+				},
+			},
+		},
+	})
+
+	// Slide A: default active look_1 + base scene
+	refsA, anchorA := assembleNovelSlideRefsAndAnchors(multiBible, BatchSlidePlan{
+		CharacterIDs: []string{"char_1"},
+		SceneID:      "scene_1",
+	}, 0, IPRefModeAll)
+	if len(refsA) != 2 || refsA[0].Path != "/tmp/look1.png" || refsA[1].Path != "/tmp/scene_day.png" || !strings.Contains(anchorA, "架空北宋江湖") {
+		t.Fatalf("Slide A default look/scene mismatch: refs=%+v anchor=%s", refsA, anchorA)
+	}
+
+	// Slide B: per-slide CharacterLooks override -> look_2 + SceneVariantID -> var_night
+	refsB, anchorB := assembleNovelSlideRefsAndAnchors(multiBible, BatchSlidePlan{
+		CharacterIDs:   []string{"char_1"},
+		CharacterLooks: map[string]string{"char_1": "look_2"},
+		SceneID:        "scene_1",
+		SceneVariantID: "var_night",
+	}, 1, IPRefModeAll)
+	if len(refsB) != 2 || refsB[0].Path != "/tmp/look2_night.png" || refsB[1].Path != "/tmp/scene_storm.png" {
+		t.Fatalf("Slide B look_2/var_night ref override mismatch: %+v", refsB)
+	}
+	if !strings.Contains(anchorB, "夜行黑斗篷") || !strings.Contains(anchorB, "暴雨夜战态") {
+		t.Fatalf("Slide B anchor text should reflect look_2 and var_night, got: %s", anchorB)
+	}
+
+	// Slide C: inline char_1:look_3 syntax -> uses look_3 outfit text while falling back to look_1 face ref!
+	refsC, anchorC := assembleNovelSlideRefsAndAnchors(multiBible, BatchSlidePlan{
+		CharacterIDs: []string{"char_1:look_3"},
+	}, 2, IPRefModeAll)
+	if len(refsC) != 1 || refsC[0].Path != "/tmp/look1.png" || !strings.Contains(anchorC, "十四岁七玄门青衫") {
+		t.Fatalf("Slide C unrendered look_3 should inject look_3 text + fallback look_1 face ref, got refs=%+v anchor=%s", refsC, anchorC)
+	}
+
+	// 3. /api/canvas/novel/asset-image previewOnly with lockBaseRef + baseRefPath + eraSpec + baseFeatures.
+	srv, stopJobs := setupTestServer(t, "")
+	defer stopJobs()
+	rrPrev := doReq(t, srv.Handler(), srv.Token, http.MethodPost, "/api/canvas/novel/asset-image", map[string]any{
+		"kind":         "character",
+		"id":           "char_1",
+		"name":         "韩立",
+		"roleTag":      "男主",
+		"baseFeatures": "皮肤微黑、眉眼沉稳内敛的普通少年骨相",
+		"lookId":       "look_2",
+		"lookLabel":    "十四岁七玄门青衫",
+		"baseRefPath":  "/tmp/look1.png",
+		"lockBaseRef":  true,
+		"eraSpec":      "架空北宋江湖门派",
+		"description":  "14岁清瘦少年，身着七玄门青布长衫",
+		"style":        "FA-019",
+		"previewOnly":  true,
+	})
+	if rrPrev.Code != 200 {
+		t.Fatalf("face-locked asset preview failed: %d %s", rrPrev.Code, rrPrev.Body.String())
+	}
+	var prev map[string]any
+	_ = json.Unmarshal(rrPrev.Body.Bytes(), &prev)
+	themeStr := asString(prev["theme"])
+	if prev["lockBaseRef"] != true || !strings.Contains(themeStr, "十四岁七玄门青衫") || !strings.Contains(themeStr, "架空北宋江湖门派") || !strings.Contains(themeStr, "参考主定妆图保持同一张脸") {
+		t.Fatalf("unexpected face-locked asset preview: %+v", prev)
+	}
+}

@@ -1,0 +1,734 @@
+package server
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/yang0/handraw-client/internal/store"
+)
+
+const novelProjectDocKind = "novel_project"
+
+type NovelProjectChapter struct {
+	ID                 string   `json:"id"`
+	Seq                int      `json:"seq"`
+	Title              string   `json:"title"`
+	SliceLabel         string   `json:"sliceLabel,omitempty"`
+	StartRune          int      `json:"startRune,omitempty"`
+	EndRune            int      `json:"endRune,omitempty"`
+	CanvasID           string   `json:"canvasId,omitempty"`
+	BatchID            string   `json:"batchId,omitempty"`
+	EpisodeCount       int      `json:"episodeCount,omitempty"`
+	DoneImages         int      `json:"doneImages,omitempty"`
+	Status             string   `json:"status,omitempty"` // draft | analyzed | planned | done
+	HandoffSummary     string   `json:"handoffSummary,omitempty"`
+	ActiveCharacterIDs []string `json:"activeCharacterIds,omitempty"`
+	ActivePropIDs      []string `json:"activePropIds,omitempty"`
+	ActiveSceneIDs     []string `json:"activeSceneIds,omitempty"`
+	UpdatedAt          string   `json:"updatedAt,omitempty"`
+}
+
+// NovelProject is the top-level serialized novel container linking all chapters,
+// canvases, book-source progress, cross-chapter handoff summaries, and the shared
+// full-novel Asset Vault (#329, #330, #331).
+type NovelProject struct {
+	ID           string                `json:"id"`
+	Title        string                `json:"title"`
+	Genre        string                `json:"genre,omitempty"`
+	EraSpec      string                `json:"eraSpec,omitempty"`
+	WorldSummary string                `json:"worldSummary,omitempty"`
+	Style        string                `json:"style,omitempty"`
+	NarrativePOV string                `json:"narrativePov,omitempty"`
+	AdaptStyle   string                `json:"adaptStyle,omitempty"`
+	BookID       string                `json:"bookId,omitempty"`
+	Vault        NovelBible            `json:"vault"`
+	Chapters     []NovelProjectChapter `json:"chapters"`
+	CreatedAt    string                `json:"createdAt,omitempty"`
+	UpdatedAt    string                `json:"updatedAt,omitempty"`
+}
+
+func NormalizeNovelProject(in *NovelProject) *NovelProject {
+	if in == nil {
+		return nil
+	}
+	cp := *in
+	cp.ID = strings.TrimSpace(cp.ID)
+	cp.Title = firstStr(strings.TrimSpace(cp.Title), strings.TrimSpace(cp.Vault.Title), "未命名连载小说")
+	cp.Genre = firstStr(strings.TrimSpace(cp.Genre), strings.TrimSpace(cp.Vault.Genre))
+	cp.EraSpec = firstStr(strings.TrimSpace(cp.EraSpec), strings.TrimSpace(cp.Vault.EraSpec))
+	cp.WorldSummary = firstStr(strings.TrimSpace(cp.WorldSummary), strings.TrimSpace(cp.Vault.WorldSummary))
+	cp.Style = firstStr(strings.TrimSpace(cp.Style), strings.TrimSpace(cp.Vault.Style))
+	cp.NarrativePOV = NormalizeNovelPOV(firstStr(cp.NarrativePOV, cp.Vault.NarrativePOV))
+	cp.AdaptStyle = NormalizeNovelAdaptStyle(cp.AdaptStyle)
+	cp.BookID = strings.TrimSpace(cp.BookID)
+
+	normVault := NormalizeNovelVaultBible(&cp.Vault)
+	if normVault == nil {
+		normVault = &NovelBible{}
+	}
+	normVault.ProjectID = cp.ID
+	normVault.Title = cp.Title
+	normVault.Genre = cp.Genre
+	normVault.EraSpec = cp.EraSpec
+	normVault.WorldSummary = cp.WorldSummary
+	normVault.Style = cp.Style
+	normVault.NarrativePOV = cp.NarrativePOV
+	cp.Vault = *normVault
+
+	var chapters []NovelProjectChapter
+	for i, ch := range cp.Chapters {
+		seq := ch.Seq
+		if seq <= 0 {
+			seq = i + 1
+		}
+		cid := strings.TrimSpace(ch.ID)
+		if cid == "" {
+			cid = fmt.Sprintf("ch_%d", seq)
+		}
+		title := strings.TrimSpace(ch.Title)
+		if title == "" {
+			title = fmt.Sprintf("第 %d 章", seq)
+		}
+		status := strings.ToLower(strings.TrimSpace(ch.Status))
+		switch status {
+		case "analyzed", "planned", "done":
+		default:
+			status = "draft"
+		}
+		chapters = append(chapters, NovelProjectChapter{
+			ID:                 cid,
+			Seq:                seq,
+			Title:              title,
+			SliceLabel:         strings.TrimSpace(ch.SliceLabel),
+			StartRune:          ch.StartRune,
+			EndRune:            ch.EndRune,
+			CanvasID:           strings.TrimSpace(ch.CanvasID),
+			BatchID:            strings.TrimSpace(ch.BatchID),
+			EpisodeCount:       ch.EpisodeCount,
+			DoneImages:         ch.DoneImages,
+			Status:             status,
+			HandoffSummary:     strings.TrimSpace(ch.HandoffSummary),
+			ActiveCharacterIDs: cleanStringList(ch.ActiveCharacterIDs, 36),
+			ActivePropIDs:      cleanStringList(ch.ActivePropIDs, 24),
+			ActiveSceneIDs:     cleanStringList(ch.ActiveSceneIDs, 24),
+			UpdatedAt:          ch.UpdatedAt,
+		})
+	}
+	sort.SliceStable(chapters, func(i, j int) bool {
+		return chapters[i].Seq < chapters[j].Seq
+	})
+	cp.Chapters = chapters
+	return &cp
+}
+
+// mergeBibleIntoNovelVault merges an active chapter's NovelBible (including newly
+// discovered characters, new period/outfit Looks, scene variants, and newly generated
+// casting sheets) into the persistent full-novel Vault without losing any historical
+// assets or locked reference images (#330, #331).
+func mergeBibleIntoNovelVault(vault *NovelBible, incoming *NovelBible) *NovelBible {
+	normV := NormalizeNovelVaultBible(vault)
+	normI := NormalizeNovelVaultBible(incoming)
+	if normV == nil {
+		return normI
+	}
+	if normI == nil {
+		return normV
+	}
+	merged := *normV
+	if merged.Title == "" {
+		merged.Title = normI.Title
+	}
+	if merged.Genre == "" {
+		merged.Genre = normI.Genre
+	}
+	if normI.EraSpec != "" && merged.EraSpec == "" {
+		merged.EraSpec = normI.EraSpec
+	}
+	if merged.WorldSummary == "" {
+		merged.WorldSummary = normI.WorldSummary
+	}
+	if normI.Style != "" {
+		merged.Style = normI.Style
+	}
+	if normI.NarrativePOV != "" {
+		merged.NarrativePOV = normI.NarrativePOV
+	}
+
+	charIndex := map[string]int{}
+	registerCharKeys := func(idx int, c NovelCharacter) {
+		if c.ID != "" {
+			charIndex["id:"+strings.ToLower(strings.TrimSpace(c.ID))] = idx
+		}
+		if c.Name != "" {
+			charIndex["nm:"+strings.ToLower(strings.TrimSpace(c.Name))] = idx
+		}
+		for _, al := range c.Aliases {
+			if strings.TrimSpace(al) != "" {
+				charIndex["nm:"+strings.ToLower(strings.TrimSpace(al))] = idx
+			}
+		}
+	}
+	for i, ch := range merged.Characters {
+		registerCharKeys(i, ch)
+	}
+
+	for _, inc := range normI.Characters {
+		idx := -1
+		if inc.ID != "" {
+			if hit, ok := charIndex["id:"+strings.ToLower(strings.TrimSpace(inc.ID))]; ok {
+				idx = hit
+			}
+		}
+		if idx < 0 && inc.Name != "" {
+			if hit, ok := charIndex["nm:"+strings.ToLower(strings.TrimSpace(inc.Name))]; ok {
+				idx = hit
+			}
+		}
+		if idx < 0 {
+			for _, al := range inc.Aliases {
+				if hit, ok := charIndex["nm:"+strings.ToLower(strings.TrimSpace(al))]; ok {
+					idx = hit
+					break
+				}
+			}
+		}
+
+		if idx >= 0 {
+			ex := &merged.Characters[idx]
+			if ex.RoleTag == "" && inc.RoleTag != "" {
+				ex.RoleTag = inc.RoleTag
+			}
+			if ex.BaseFeatures == "" && inc.BaseFeatures != "" {
+				ex.BaseFeatures = inc.BaseFeatures
+			}
+			if inc.Scope == "core" || (ex.Scope == "ephemeral" && inc.Scope == "arc") {
+				ex.Scope = inc.Scope
+			}
+			ex.Aliases = cleanStringList(append(ex.Aliases, inc.Aliases...), 8)
+			if inc.Name != "" && !strings.EqualFold(inc.Name, ex.Name) {
+				ex.Aliases = cleanStringList(append(ex.Aliases, inc.Name), 8)
+			}
+			// Merge Looks: match by ID or Label; append genuinely new period/outfit Looks!
+			for _, incLk := range inc.Looks {
+				matchedLk := -1
+				for lIdx, exLk := range ex.Looks {
+					if strings.EqualFold(exLk.ID, incLk.ID) || strings.EqualFold(exLk.Label, incLk.Label) {
+						matchedLk = lIdx
+						break
+					}
+					// Avoid creating duplicate "默认常态" when incoming just echoed the base look without a distinct period label.
+					if incLk.Label == "默认常态" && lIdx == 0 && len(inc.Looks) == 1 {
+						matchedLk = 0
+						break
+					}
+				}
+				if matchedLk >= 0 {
+					dst := &ex.Looks[matchedLk]
+					if dst.Appearance == "" && incLk.Appearance != "" {
+						dst.Appearance = incLk.Appearance
+					}
+					if dst.PeriodTag == "" && incLk.PeriodTag != "" {
+						dst.PeriodTag = incLk.PeriodTag
+					}
+					if len(incLk.RefSpecs) > 0 {
+						dst.RefSpecs = incLk.RefSpecs
+					}
+				} else if len(ex.Looks) < 12 && (incLk.Appearance != "" || len(incLk.RefSpecs) > 0) {
+					newLook := incLk
+					newLook.ID = fmt.Sprintf("look_%d", len(ex.Looks)+1)
+					if newLook.Label == "" || newLook.Label == "默认常态" {
+						newLook.Label = firstStr(newLook.PeriodTag, fmt.Sprintf("新造型%d", len(ex.Looks)+1))
+					}
+					newLook.LockBaseRef = true
+					ex.Looks = append(ex.Looks, newLook)
+					ex.ActiveLookID = newLook.ID
+				}
+			}
+			if inc.ActiveLookID != "" {
+				for _, lk := range ex.Looks {
+					if strings.EqualFold(lk.ID, inc.ActiveLookID) || strings.EqualFold(lk.Label, inc.ActiveLookID) {
+						ex.ActiveLookID = lk.ID
+						break
+					}
+				}
+			}
+			registerCharKeys(idx, *ex)
+			continue
+		}
+
+		if len(merged.Characters) < 120 {
+			inc.ID = fmt.Sprintf("char_%d", len(merged.Characters)+1)
+			registerCharKeys(len(merged.Characters), inc)
+			merged.Characters = append(merged.Characters, inc)
+		}
+	}
+
+	propByName := map[string]int{}
+	for i, pr := range merged.Props {
+		propByName[strings.ToLower(strings.TrimSpace(pr.Name))] = i
+	}
+	for _, pr := range normI.Props {
+		k := strings.ToLower(strings.TrimSpace(pr.Name))
+		if k == "" {
+			continue
+		}
+		if idx, ok := propByName[k]; ok {
+			ex := &merged.Props[idx]
+			if ex.Description == "" && pr.Description != "" {
+				ex.Description = pr.Description
+			}
+			if pr.Scope == "core" || (ex.Scope == "ephemeral" && pr.Scope == "arc") {
+				ex.Scope = pr.Scope
+			}
+			if len(pr.RefSpecs) > 0 {
+				ex.RefSpecs = pr.RefSpecs
+			}
+			continue
+		}
+		if len(merged.Props) < 80 {
+			pr.ID = fmt.Sprintf("prop_%d", len(merged.Props)+1)
+			propByName[k] = len(merged.Props)
+			merged.Props = append(merged.Props, pr)
+		}
+	}
+
+	sceneByName := map[string]int{}
+	for i, sc := range merged.Scenes {
+		sceneByName[strings.ToLower(strings.TrimSpace(sc.Name))] = i
+	}
+	for _, sc := range normI.Scenes {
+		k := strings.ToLower(strings.TrimSpace(sc.Name))
+		if k == "" {
+			continue
+		}
+		if idx, ok := sceneByName[k]; ok {
+			ex := &merged.Scenes[idx]
+			if ex.Description == "" && sc.Description != "" {
+				ex.Description = sc.Description
+			}
+			if sc.Scope == "core" || (ex.Scope == "ephemeral" && sc.Scope == "arc") {
+				ex.Scope = sc.Scope
+			}
+			if len(sc.RefSpecs) > 0 {
+				ex.RefSpecs = sc.RefSpecs
+			}
+			for _, incVar := range sc.Variants {
+				foundV := -1
+				for vIdx, exVar := range ex.Variants {
+					if strings.EqualFold(exVar.ID, incVar.ID) || strings.EqualFold(exVar.Label, incVar.Label) {
+						foundV = vIdx
+						break
+					}
+				}
+				if foundV >= 0 {
+					if ex.Variants[foundV].Description == "" && incVar.Description != "" {
+						ex.Variants[foundV].Description = incVar.Description
+					}
+					if len(incVar.RefSpecs) > 0 {
+						ex.Variants[foundV].RefSpecs = incVar.RefSpecs
+					}
+				} else if len(ex.Variants) < 8 {
+					incVar.ID = fmt.Sprintf("var_%d", len(ex.Variants)+1)
+					ex.Variants = append(ex.Variants, incVar)
+				}
+			}
+			continue
+		}
+		if len(merged.Scenes) < 100 {
+			sc.ID = fmt.Sprintf("scene_%d", len(merged.Scenes)+1)
+			sceneByName[k] = len(merged.Scenes)
+			merged.Scenes = append(merged.Scenes, sc)
+		}
+	}
+
+	return NormalizeNovelVaultBible(&merged)
+}
+
+// formatVaultRosterForAnalyze builds a super-compact roster index of the full Novel Vault
+// so canvasNovelAnalyze can recall returning characters/props/scenes and detect new Looks
+// without dumping 100 full descriptions into the LLM context (#330, #331).
+func formatVaultRosterForAnalyze(vault *NovelBible) string {
+	if vault == nil || (len(vault.Characters) == 0 && len(vault.Props) == 0 && len(vault.Scenes) == 0) {
+		return ""
+	}
+	var sb strings.Builder
+	sb.WriteString("【全书资产总库名录（仅供精准召回本章实际出场的老资产；本章未出场的旧场景/过场配角绝不要塞进本章 bible！）】\n")
+	if vault.EraSpec != "" {
+		sb.WriteString("- 全书年代与器物服制基准：" + vault.EraSpec + "\n")
+	}
+	for _, ch := range vault.Characters {
+		var lkNames []string
+		for _, lk := range ch.Looks {
+			lkNames = append(lkNames, lk.ID+":"+lk.Label)
+		}
+		aliasPart := ""
+		if len(ch.Aliases) > 0 {
+			aliasPart = "｜别名:" + strings.Join(ch.Aliases, "/")
+		}
+		sb.WriteString(fmt.Sprintf("- 已有角色 [%s] %s（%s%s｜级别:%s｜已有造型:%s）\n",
+			ch.ID, ch.Name, firstStr(ch.RoleTag, "角色"), aliasPart, firstStr(ch.Scope, "arc"), strings.Join(lkNames, ", ")))
+	}
+	for _, pr := range vault.Props {
+		sb.WriteString(fmt.Sprintf("- 已有道具 [%s] %s（级别:%s｜%s）\n",
+			pr.ID, pr.Name, firstStr(pr.Scope, "arc"), firstNRunes(pr.Description, 28)))
+	}
+	for _, sc := range vault.Scenes {
+		sb.WriteString(fmt.Sprintf("- 已有场景 [%s] %s（级别:%s｜%s）\n",
+			sc.ID, sc.Name, firstStr(sc.Scope, "arc"), firstNRunes(sc.Description, 28)))
+	}
+	return sb.String()
+}
+
+// buildScopedActiveChapterBible constructs the lean, bloat-free Active Chapter Bible
+// containing ONLY entities that actually appear in the current chapter, hydrated with
+// their locked casting sheets and multi-period Looks from the Vault (#330, #331).
+func buildScopedActiveChapterBible(vault *NovelBible, analyzed *NovelBible) *NovelBible {
+	normA := NormalizeNovelBible(analyzed)
+	normV := NormalizeNovelVaultBible(vault)
+	if normV == nil {
+		return normA
+	}
+	if normA == nil {
+		return &NovelBible{
+			ProjectID:    normV.ProjectID,
+			Title:        normV.Title,
+			Genre:        normV.Genre,
+			EraSpec:      normV.EraSpec,
+			WorldSummary: normV.WorldSummary,
+			Style:        normV.Style,
+			NarrativePOV: normV.NarrativePOV,
+		}
+	}
+
+	// First merge newly discovered/updated entities into a working copy of Vault so IDs & Looks are unified.
+	updatedVault := mergeBibleIntoNovelVault(normV, normA)
+
+	findVaultChar := func(inc NovelCharacter) (NovelCharacter, bool) {
+		for _, vc := range updatedVault.Characters {
+			if (inc.ID != "" && strings.EqualFold(vc.ID, inc.ID)) || strings.EqualFold(vc.Name, inc.Name) {
+				return vc, true
+			}
+			for _, al := range vc.Aliases {
+				if strings.EqualFold(al, inc.Name) {
+					return vc, true
+				}
+			}
+		}
+		return NovelCharacter{}, false
+	}
+
+	seenChar := map[string]bool{}
+	var activeChars []NovelCharacter
+	for _, inc := range normA.Characters {
+		if vc, ok := findVaultChar(inc); ok && !seenChar[vc.ID] {
+			seenChar[vc.ID] = true
+			// Activate the look matching this chapter if AI specified a new/specific look.
+			if len(inc.Looks) > 0 {
+				targetLbl := inc.Looks[len(inc.Looks)-1].Label
+				for _, lk := range vc.Looks {
+					if strings.EqualFold(lk.ID, inc.ActiveLookID) || (targetLbl != "" && targetLbl != "默认常态" && strings.EqualFold(lk.Label, targetLbl)) {
+						vc.ActiveLookID = lk.ID
+						break
+					}
+				}
+			}
+			activeChars = append(activeChars, vc)
+		}
+	}
+	// Safety fallback: if AI returned 0 characters, include core protagonist(s) from Vault.
+	if len(activeChars) == 0 {
+		for _, vc := range updatedVault.Characters {
+			if vc.Scope == "core" {
+				activeChars = append(activeChars, vc)
+				if len(activeChars) >= 2 {
+					break
+				}
+			}
+		}
+	}
+
+	seenProp := map[string]bool{}
+	var activeProps []NovelProp
+	for _, inc := range normA.Props {
+		for _, vp := range updatedVault.Props {
+			if (inc.ID != "" && strings.EqualFold(vp.ID, inc.ID)) || strings.EqualFold(vp.Name, inc.Name) {
+				if !seenProp[vp.ID] {
+					seenProp[vp.ID] = true
+					activeProps = append(activeProps, vp)
+				}
+				break
+			}
+		}
+	}
+
+	seenScene := map[string]bool{}
+	var activeScenes []NovelScene
+	for _, inc := range normA.Scenes {
+		for _, vs := range updatedVault.Scenes {
+			if (inc.ID != "" && strings.EqualFold(vs.ID, inc.ID)) || strings.EqualFold(vs.Name, inc.Name) {
+				if !seenScene[vs.ID] {
+					seenScene[vs.ID] = true
+					activeScenes = append(activeScenes, vs)
+				}
+				break
+			}
+		}
+	}
+
+	active := &NovelBible{
+		ProjectID:    updatedVault.ProjectID,
+		Title:        firstStr(updatedVault.Title, normA.Title),
+		Genre:        firstStr(updatedVault.Genre, normA.Genre),
+		EraSpec:      firstStr(updatedVault.EraSpec, normA.EraSpec),
+		WorldSummary: firstStr(updatedVault.WorldSummary, normA.WorldSummary),
+		Style:        firstStr(updatedVault.Style, normA.Style),
+		NarrativePOV: firstStr(normA.NarrativePOV, updatedVault.NarrativePOV),
+		Characters:   activeChars,
+		Props:        activeProps,
+		Scenes:       activeScenes,
+	}
+	return NormalizeNovelBible(active)
+}
+
+func (s *Server) loadNovelProject(id string) (*NovelProject, error) {
+	id = strings.TrimSpace(id)
+	if id == "" || s.DB == nil {
+		return nil, store.ErrNotFound
+	}
+	doc, err := s.DB.GetDoc(novelProjectDocKind, id)
+	if err != nil {
+		return nil, err
+	}
+	var proj NovelProject
+	if err := json.Unmarshal(doc.Data, &proj); err != nil {
+		return nil, err
+	}
+	proj.ID = doc.ID
+	if proj.CreatedAt == "" {
+		proj.CreatedAt = doc.CreatedAt
+	}
+	proj.UpdatedAt = doc.UpdatedAt
+	return NormalizeNovelProject(&proj), nil
+}
+
+func (s *Server) saveNovelProjectDoc(proj *NovelProject) (*NovelProject, error) {
+	norm := NormalizeNovelProject(proj)
+	if norm == nil {
+		return nil, bad("无效的小说项目数据")
+	}
+	if norm.ID == "" {
+		norm.ID = "np_" + newShortID()
+	}
+	norm.Vault.ProjectID = norm.ID
+	now := time.Now().UTC().Format(time.RFC3339)
+	if norm.CreatedAt == "" {
+		norm.CreatedAt = now
+	}
+	norm.UpdatedAt = now
+	raw, err := json.Marshal(norm)
+	if err != nil {
+		return nil, err
+	}
+	doc := store.Doc{
+		ID:    norm.ID,
+		Kind:  novelProjectDocKind,
+		Name:  norm.Title,
+		Data:  raw,
+		Dirty: false,
+	}
+	if err := s.DB.PutDoc(&doc); err != nil {
+		return nil, err
+	}
+	return norm, nil
+}
+
+// ---------- NovelProject HTTP Handlers (#329, #330, #331) ----------
+
+func (s *Server) canvasNovelProjectList(w http.ResponseWriter, r *http.Request) (any, error) {
+	var items []map[string]any
+	if s.DB != nil {
+		if docs, err := s.DB.ListDocs(novelProjectDocKind, false); err == nil {
+			for _, doc := range docs {
+				var proj NovelProject
+				if json.Unmarshal(doc.Data, &proj) != nil {
+					continue
+				}
+				proj.ID = doc.ID
+				norm := NormalizeNovelProject(&proj)
+				if norm == nil {
+					continue
+				}
+				items = append(items, map[string]any{
+					"id":             norm.ID,
+					"title":          norm.Title,
+					"genre":          norm.Genre,
+					"eraSpec":        norm.EraSpec,
+					"style":          norm.Style,
+					"narrativePov":   norm.NarrativePOV,
+					"adaptStyle":     norm.AdaptStyle,
+					"bookId":         norm.BookID,
+					"chapterCount":   len(norm.Chapters),
+					"characterCount": len(norm.Vault.Characters),
+					"propCount":      len(norm.Vault.Props),
+					"sceneCount":     len(norm.Vault.Scenes),
+					"chapters":       norm.Chapters,
+					"updatedAt":      firstStr(doc.UpdatedAt, norm.UpdatedAt),
+				})
+			}
+		}
+	}
+	if items == nil {
+		items = []map[string]any{}
+	}
+	return map[string]any{"items": items}, nil
+}
+
+func (s *Server) canvasNovelProjectGet(w http.ResponseWriter, r *http.Request) (any, error) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	proj, err := s.loadNovelProject(id)
+	if err != nil {
+		return nil, notFound("未找到该小说连载项目")
+	}
+	return map[string]any{"project": proj}, nil
+}
+
+func (s *Server) canvasNovelProjectSave(w http.ResponseWriter, r *http.Request) (any, error) {
+	var in NovelProject
+	if err := decode(r, &in); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(in.ID) != "" {
+		if existing, err := s.loadNovelProject(in.ID); err == nil && existing != nil {
+			in.CreatedAt = existing.CreatedAt
+			if len(in.Vault.Characters) == 0 && len(in.Vault.Props) == 0 && len(in.Vault.Scenes) == 0 {
+				in.Vault = existing.Vault
+			} else {
+				mergedV := mergeBibleIntoNovelVault(&existing.Vault, &in.Vault)
+				if mergedV != nil {
+					in.Vault = *mergedV
+				}
+			}
+			if len(in.Chapters) == 0 {
+				in.Chapters = existing.Chapters
+			}
+		}
+	}
+	saved, err := s.saveNovelProjectDoc(&in)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"project": saved}, nil
+}
+
+func (s *Server) canvasNovelProjectSyncChapter(w http.ResponseWriter, r *http.Request) (any, error) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	proj, err := s.loadNovelProject(id)
+	if err != nil {
+		return nil, notFound("未找到该小说连载项目")
+	}
+	var req struct {
+		Chapter      NovelProjectChapter `json:"chapter"`
+		ChapterBible *NovelBible         `json:"chapterBible"`
+		Style        string              `json:"style"`
+		EraSpec      string              `json:"eraSpec"`
+		WorldSummary string              `json:"worldSummary"`
+		BookID       string              `json:"bookId"`
+	}
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+
+	if strings.TrimSpace(req.Style) != "" {
+		proj.Style = strings.TrimSpace(req.Style)
+	}
+	if strings.TrimSpace(req.EraSpec) != "" {
+		proj.EraSpec = strings.TrimSpace(req.EraSpec)
+	}
+	if strings.TrimSpace(req.WorldSummary) != "" {
+		proj.WorldSummary = strings.TrimSpace(req.WorldSummary)
+	}
+	if strings.TrimSpace(req.BookID) != "" {
+		proj.BookID = strings.TrimSpace(req.BookID)
+	}
+
+	if req.ChapterBible != nil {
+		mergedV := mergeBibleIntoNovelVault(&proj.Vault, req.ChapterBible)
+		if mergedV != nil {
+			proj.Vault = *mergedV
+		}
+		if len(req.Chapter.ActiveCharacterIDs) == 0 {
+			for _, c := range req.ChapterBible.Characters {
+				req.Chapter.ActiveCharacterIDs = append(req.Chapter.ActiveCharacterIDs, c.ID)
+			}
+		}
+		if len(req.Chapter.ActivePropIDs) == 0 {
+			for _, p := range req.ChapterBible.Props {
+				req.Chapter.ActivePropIDs = append(req.Chapter.ActivePropIDs, p.ID)
+			}
+		}
+		if len(req.Chapter.ActiveSceneIDs) == 0 {
+			for _, sc := range req.ChapterBible.Scenes {
+				req.Chapter.ActiveSceneIDs = append(req.Chapter.ActiveSceneIDs, sc.ID)
+			}
+		}
+	}
+
+	ch := req.Chapter
+	if ch.Seq <= 0 {
+		ch.Seq = len(proj.Chapters) + 1
+	}
+	if strings.TrimSpace(ch.ID) == "" {
+		ch.ID = fmt.Sprintf("ch_%d", ch.Seq)
+	}
+	ch.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+
+	replaced := false
+	for i := range proj.Chapters {
+		ex := &proj.Chapters[i]
+		if (ch.CanvasID != "" && ex.CanvasID == ch.CanvasID) || ex.ID == ch.ID || ex.Seq == ch.Seq {
+			if ch.CanvasID == "" {
+				ch.CanvasID = ex.CanvasID
+			}
+			if ch.BatchID == "" {
+				ch.BatchID = ex.BatchID
+			}
+			if ch.HandoffSummary == "" {
+				ch.HandoffSummary = ex.HandoffSummary
+			}
+			proj.Chapters[i] = ch
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		proj.Chapters = append(proj.Chapters, ch)
+	}
+
+	saved, err := s.saveNovelProjectDoc(proj)
+	if err != nil {
+		return nil, err
+	}
+	var hydrated *NovelBible
+	if req.ChapterBible != nil {
+		hydrated = buildScopedActiveChapterBible(&saved.Vault, req.ChapterBible)
+	}
+	return map[string]any{
+		"project":      saved,
+		"chapterBible": hydrated,
+	}, nil
+}
+
+func (s *Server) canvasNovelProjectDelete(w http.ResponseWriter, r *http.Request) (any, error) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		return nil, bad("缺少项目 ID")
+	}
+	if err := s.DB.DeleteDocHard(novelProjectDocKind, id); err != nil {
+		return nil, err
+	}
+	return map[string]any{"ok": true}, nil
+}

@@ -589,7 +589,7 @@ func mergeIncrementalNovelBible(existing, incoming *NovelBible) *NovelBible {
 			merged.Scenes = append(merged.Scenes, sc)
 		}
 	}
-	return &merged
+	return NormalizeNovelBible(&merged)
 }
 
 func novelAdaptStyleLabel(style string) string {
@@ -620,6 +620,8 @@ func novelAdaptStyleGuide(style string) string {
 
 func (s *Server) canvasNovelAnalyze(w http.ResponseWriter, r *http.Request) (any, error) {
 	var req struct {
+		ProjectID         string      `json:"projectId"`         // serialized NovelProject container (#329)
+		EraSpec           string      `json:"eraSpec"`           // concrete historical/material era anchor (#330)
 		Title             string      `json:"title"`
 		Text              string      `json:"text"`
 		BookID            string      `json:"bookId"`
@@ -640,6 +642,30 @@ func (s *Server) canvasNovelAnalyze(w http.ResponseWriter, r *http.Request) (any
 	}
 	if err := decode(r, &req); err != nil {
 		return nil, err
+	}
+
+	var proj *NovelProject
+	if pid := strings.TrimSpace(req.ProjectID); pid != "" {
+		if loaded, pErr := s.loadNovelProject(pid); pErr == nil && loaded != nil {
+			proj = loaded
+			if strings.TrimSpace(req.Title) == "" && proj.Title != "" {
+				req.Title = proj.Title
+			}
+			if strings.TrimSpace(req.EraSpec) == "" && proj.EraSpec != "" {
+				req.EraSpec = proj.EraSpec
+			}
+			if strings.TrimSpace(req.BookID) == "" && strings.TrimSpace(req.Text) == "" && proj.BookID != "" {
+				req.BookID = proj.BookID
+			}
+			if strings.TrimSpace(req.PreviousContext) == "" && len(proj.Chapters) > 0 {
+				for idx := len(proj.Chapters) - 1; idx >= 0; idx-- {
+					if hs := strings.TrimSpace(proj.Chapters[idx].HandoffSummary); hs != "" {
+						req.PreviousContext = hs
+						break
+					}
+				}
+			}
+		}
 	}
 	rawText := strings.TrimSpace(req.Text)
 	if rawText == "" && strings.TrimSpace(req.BookID) != "" {
@@ -689,8 +715,12 @@ func (s *Server) canvasNovelAnalyze(w http.ResponseWriter, r *http.Request) (any
 	adaptStyle := NormalizeNovelAdaptStyle(req.AdaptStyle)
 	sampled := sampleNovelTextForAnalysis(rawText, splitMode, epCount)
 
+	povBibleRef := req.ExistingBible
+	if proj != nil && len(proj.Vault.Characters) > 0 {
+		povBibleRef = &proj.Vault
+	}
 	povRule := novelPOVLabel(pov)
-	povGuide := novelPOVPromptGuide(pov, req.ExistingBible, "analyze")
+	povGuide := novelPOVPromptGuide(pov, povBibleRef, "analyze")
 	adaptLabel := novelAdaptStyleLabel(adaptStyle)
 	adaptGuide := novelAdaptStyleGuide(adaptStyle)
 
@@ -717,14 +747,18 @@ func (s *Server) canvasNovelAnalyze(w http.ResponseWriter, r *http.Request) (any
 【任务一：先定「故事核与信息差（storyCore）」】
 动笔拆集前，先用一句话写透本段原文最有吸引力的戏剧内核：`+"`谁为了什么具体目标，在什么现实阻碍/信息差下被迫做出什么抉择，为什么读者会在意`"+`（45~90字，拒绝空泛大词）。
 
-【任务二：提取「一致性设定圣经（bible）」】
-1. 提取贯穿剧情的核心出场人物（characters，2~6人）、叙事关键道具（props，1~4件）、核心常驻场景（scenes，1~4处）。
-2. **极其重要——纯静态视觉锚点 + 叙事道具判据**：
-   - 人物的 appearance 只能写跨分镜恒定不变的外貌与常服特征（年龄感、脸型五官、发型发色、标志性服饰款式与配色、配饰特征，30~70字），**严禁写入单镜头临时动作、受伤流血或剧情事件**！
+【任务二：提取「一致性设定圣经（bible）」——只列本章实际登场资产】
+1. **只提取本段原文实际登场的人物/道具/场景（防跨章膨胀铁律）**：
+   - 提取本章核心出场人物（characters，2~6人）、本章推动剧情的关键道具（props，0~4件）、本章实际发生戏份的场景（scenes，1~4处）。
+   - 若下方提供了「全书资产总库名录」，当老角色/老道具/常驻主场景在本章再次出场（包括以小名、绰号、称谓出场）时，**必须直接复用总库中的标准 id 与 name**，并把小名/绰号填入 ` + "`aliases`" + ` 数组；**全书总库中本章完全没出场的旧场景（如前章村口/旧屋）或一次性路人，绝对不要塞进本章 bible**！
+2. **具象年代基准 + 资产常驻级别（scope） + 多时期角色造型（looks）**：
+   - ` + "`eraSpec`" + `：写出具体的历史/架空朝代参照与器物服制建筑材质基准（25~50字，如「架空五代北宋乡野与江湖门派：粗麻交领短褐、夯土茅草农舍、青砖飞檐酒楼」，**严禁只写“古装/古代/现代/架空”空泛词**；若总库已有 eraSpec 则直接沿用）。
+   - 为每个人物、道具、场景标注 ` + "`scope`" + `：` + "`\"core\"`" + `（贯穿全书的核心主角/本命关键物/常驻主据点）、` + "`\"arc\"`" + `（跨数章阶段性重要配角/阶段场景）、` + "`\"ephemeral\"`" + `（仅单章/单幕过场人物或一次性过渡场景，后续章节自动归档）。
+   - 人物拆分为「跨时期恒定骨相 ` + "`baseFeatures`" + `（脸型眉眼、肤色、标志性特征与神韵，18~38字）」+「本章当前时期外貌与常服 ` + "`appearance`" + `（当前年龄体态、发型发饰与本章标志性服饰款式配色，30~65字）」+ ` + "`looks`" + ` 造型列表（` + "`[{\"id\":\"look_1\",\"label\":\"十岁山村粗布装\",\"periodTag\":\"十岁山村期\",\"appearance\":\"...\"}]`" + `）。若总库老角色在本章跨入**新年龄时期、新门派身份、或整章换了全新服饰造型**，请在 ` + "`looks`" + ` 中给出新造型（写明具象 ` + "`label`" + ` 与 ` + "`periodTag`" + `），**严禁写入单镜头临时动作或受伤流血**！
    - 人物的 roleTag 请准确标注其在故事中的身份与相对主角的关系（例如：男主/女主/主角之父/主角之母/师父/反派/配角），方便下游精准把握视角与称谓。
    - **叙事道具黄金判据**：一件物件该不该进 props，只问一句——*它坏了、丢了、被换掉，剧情会不会塌？* 会塌才是关键道具（信物/契约/法宝/证物），不会塌只是背景陈设（普通茶碗/桌椅/蜡烛）归场景描述管，勿塞进 props。description 只写材质、颜色、器型、尺寸与纹样（20~50字），**严禁写人物动作**。
    - 场景的 description 只能写时代建筑结构、室内外标志性陈设、主色调与光影天气氛围（25~60字），**严禁写入任何人物**。
-3. ID 命名固定规范：人物用 char_1, char_2...；道具用 prop_1, prop_2...；场景用 scene_1, scene_2...。
+3. ID 命名固定规范：新增人物用 char_1, char_2...（召回老人物保留原 ID）；道具用 prop_1, prop_2...；场景用 scene_1, scene_2...。
 
 【任务三：%s】
 1. **分集完整度与阅读连贯性铁律（极重要）**：
@@ -757,10 +791,11 @@ func (s *Server) canvasNovelAnalyze(w http.ResponseWriter, r *http.Request) (any
   "bible": {
     "title": "书名或推文代号",
     "genre": "题材类型（如古风仙侠/现代言情/规则怪谈/悬疑推理）",
-    "worldSummary": "时代背景、美术基调与整体色彩光影氛围（40字内）",
-    "characters": [{"id":"char_1","name":"姓名","roleTag":"男主/女主/主角之父/主角之母/反派/配角","appearance":"五官发型与常服静态视觉锚点"}],
-    "props": [{"id":"prop_1","name":"关键叙事道具名","description":"材质颜色造型纹样静态视觉锚点"}],
-    "scenes": [{"id":"scene_1","name":"场景名","description":"建筑陈设与光影天气纯环境视觉锚点"}]
+    "eraSpec": "具象年代与服制建筑物质基准（如架空北宋乡野与江湖门派：粗麻短褐与夯土青瓦，勿写空泛古装）",
+    "worldSummary": "美术基调与整体色彩光影氛围（40字内）",
+    "characters": [{"id":"char_1","name":"姓名","aliases":["小名或别称"],"roleTag":"男主/女主/主角之父/主角之母/师父/反派/配角","scope":"core","baseFeatures":"跨时期恒定脸型眉眼与气质特征","appearance":"本章当前年龄体态发型与常服静态锚点","looks":[{"id":"look_1","label":"时期或造型名","periodTag":"阶段标签","appearance":"本章当前年龄体态发型与常服静态锚点"}]}],
+    "props": [{"id":"prop_1","name":"关键叙事道具名","scope":"core","description":"材质颜色造型纹样静态视觉锚点"}],
+    "scenes": [{"id":"scene_1","name":"场景名","scope":"arc","description":"建筑陈设与光影天气纯环境视觉锚点"}]
   },
   "episodes": [
     {
@@ -790,7 +825,11 @@ func (s *Server) canvasNovelAnalyze(w http.ResponseWriter, r *http.Request) (any
 	if prevCtx := strings.TrimSpace(req.PreviousContext); prevCtx != "" {
 		userMsg.WriteString("\n【前情承接（上一章/上一集结尾状态与悬念；本段首集开头请自然顺接，勿把前章已登场的角色重新当作陌生人做冗长背景科普）】\n" + firstNRunes(prevCtx, 600) + "\n")
 	}
-	if req.IncrementalBible && req.ExistingBible != nil && (len(req.ExistingBible.Characters) > 0 || len(req.ExistingBible.Props) > 0 || len(req.ExistingBible.Scenes) > 0) {
+	if proj != nil {
+		if roster := formatVaultRosterForAnalyze(&proj.Vault); roster != "" {
+			userMsg.WriteString("\n" + roster)
+		}
+	} else if req.IncrementalBible && req.ExistingBible != nil && (len(req.ExistingBible.Characters) > 0 || len(req.ExistingBible.Props) > 0 || len(req.ExistingBible.Scenes) > 0) {
 		userMsg.WriteString("\n【前序分批已锁定的设定资产（如本段再次登场请保持同名一致，并重点补充本段新登场的人物/道具/场景）】\n")
 		for _, ch := range req.ExistingBible.Characters {
 			userMsg.WriteString(fmt.Sprintf("- 已有角色：%s（%s）\n", ch.Name, ch.Appearance))
@@ -840,9 +879,42 @@ func (s *Server) canvasNovelAnalyze(w http.ResponseWriter, r *http.Request) (any
 	if strings.TrimSpace(parsed.Bible.Title) == "" {
 		parsed.Bible.Title = firstStr(strings.TrimSpace(req.Title), "小说推文企划")
 	}
+	if strings.TrimSpace(parsed.Bible.EraSpec) == "" && strings.TrimSpace(req.EraSpec) != "" {
+		parsed.Bible.EraSpec = strings.TrimSpace(req.EraSpec)
+	}
 	parsed.Bible.NarrativePOV = pov
 	normBible := NormalizeNovelBible(&parsed.Bible)
-	if req.IncrementalBible && req.ExistingBible != nil {
+
+	var savedProj *NovelProject
+	if proj != nil {
+		normBible.ProjectID = proj.ID
+		if normBible.Style == "" && proj.Style != "" {
+			normBible.Style = proj.Style
+		}
+		mergedVault := mergeBibleIntoNovelVault(&proj.Vault, normBible)
+		activeScoped := buildScopedActiveChapterBible(&proj.Vault, normBible)
+		if mergedVault != nil {
+			proj.Vault = *mergedVault
+		}
+		if proj.Genre == "" && normBible.Genre != "" {
+			proj.Genre = normBible.Genre
+		}
+		if proj.EraSpec == "" && normBible.EraSpec != "" {
+			proj.EraSpec = normBible.EraSpec
+		}
+		if proj.WorldSummary == "" && normBible.WorldSummary != "" {
+			proj.WorldSummary = normBible.WorldSummary
+		}
+		proj.NarrativePOV = pov
+		proj.AdaptStyle = adaptStyle
+		if sp, sErr := s.saveNovelProjectDoc(proj); sErr == nil {
+			savedProj = sp
+		} else {
+			savedProj = proj
+		}
+		normBible = activeScoped
+		normBible.ProjectID = proj.ID
+	} else if req.IncrementalBible && req.ExistingBible != nil {
 		normBible = mergeIncrementalNovelBible(req.ExistingBible, normBible)
 	}
 
@@ -911,7 +983,7 @@ func (s *Server) canvasNovelAnalyze(w http.ResponseWriter, r *http.Request) (any
 		recommendedStyle = recs[0].ID
 	}
 
-	return map[string]any{
+	resPayload := map[string]any{
 		"bible":                   normBible,
 		"episodes":                episodes,
 		"storyCore":               strings.TrimSpace(parsed.StoryCore),
@@ -922,7 +994,12 @@ func (s *Server) canvasNovelAnalyze(w http.ResponseWriter, r *http.Request) (any
 		"recommendedStyle":        recommendedStyle,
 		"recommendedStyles":       recs,
 		"model":                   chatRes["model"],
-	}, nil
+	}
+	if savedProj != nil {
+		resPayload["project"] = savedProj
+		resPayload["vault"] = savedProj.Vault
+	}
+	return resPayload, nil
 }
 
 // ---------- Anchor Asset Sheet Generation (Character / Prop / Empty-Stage Scene) ----------
@@ -933,6 +1010,12 @@ func (s *Server) canvasNovelAssetImage(w http.ResponseWriter, r *http.Request) (
 		ID           string `json:"id"`
 		Name         string `json:"name"`
 		RoleTag      string `json:"roleTag"`
+		BaseFeatures string `json:"baseFeatures"` // invariant facial/identity anchor (#331)
+		LookID       string `json:"lookId"`       // character look ID (#331)
+		LookLabel    string `json:"lookLabel"`    // e.g. "十四岁七玄门青衫" (#331)
+		BaseRefPath  string `json:"baseRefPath"`  // primary look sheet path for face-locked derivation (#331)
+		LockBaseRef  bool   `json:"lockBaseRef"`
+		EraSpec      string `json:"eraSpec"` // concrete historical/material era anchor (#330)
 		Description  string `json:"description"`
 		WorldSummary string `json:"worldSummary"`
 		Style        string `json:"style"`
@@ -954,16 +1037,24 @@ func (s *Server) canvasNovelAssetImage(w http.ResponseWriter, r *http.Request) (
 	}
 
 	var (
-		theme   string
-		layout  string
-		ratio   string
-		mode    string
-		refRole string
-		title   string
+		theme    string
+		layout   string
+		ratio    string
+		mode     string
+		refRole  string
+		title    string
+		itemRefs []generateItemRef
 	)
 	worldHint := ""
-	if ws := strings.TrimSpace(req.WorldSummary); ws != "" {
-		worldHint = "世界观与年代基调：" + firstNRunes(ws, 80) + "。"
+	var worldParts []string
+	if es := strings.TrimSpace(req.EraSpec); es != "" {
+		worldParts = append(worldParts, firstNRunes(es, 70))
+	}
+	if ws := strings.TrimSpace(req.WorldSummary); ws != "" && ws != strings.TrimSpace(req.EraSpec) {
+		worldParts = append(worldParts, firstNRunes(ws, 80))
+	}
+	if len(worldParts) > 0 {
+		worldHint = "世界观与年代服制基调：" + strings.Join(worldParts, "；") + "。"
 	}
 
 	switch kind {
@@ -1015,9 +1106,28 @@ func (s *Server) canvasNovelAssetImage(w http.ResponseWriter, r *http.Request) (
 		if strings.TrimSpace(req.RoleTag) != "" {
 			roleNote = "（" + strings.TrimSpace(req.RoleTag) + "）"
 		}
-		title = "角色定妆 · " + firstStr(name, "主角")
-		theme = fmt.Sprintf("角色形象三视图定妆基准卡：「%s」%s。%s外貌五官、发型与标志性常服设定：%s。硬性要求：同一角色的正面、侧面与全身标准定妆设定图，干净浅色背景，面部五官、发型与服饰细节前后高度一致，严禁出现其他无关人物。",
-			firstStr(name, "主角"), roleNote, worldHint, desc)
+		lookLbl := strings.TrimSpace(req.LookLabel)
+		lookSuffix := ""
+		if lookLbl != "" && lookLbl != "默认常态" {
+			lookSuffix = " · " + lookLbl
+		}
+		baseFeatNote := ""
+		if bf := strings.TrimSpace(req.BaseFeatures); bf != "" && bf != desc {
+			baseFeatNote = "跨时期恒定面部骨相与神韵：" + firstNRunes(bf, 60) + "。"
+		}
+		lockFaceNote := ""
+		if req.LockBaseRef && strings.TrimSpace(req.BaseRefPath) != "" {
+			itemRefs = []generateItemRef{{
+				Path:  strings.TrimSpace(req.BaseRefPath),
+				Role:  "角色长相",
+				Label: firstStr(name, "主角") + "（主定妆基准）",
+				Note:  "严格保持参考图中同一角色的面部骨相、五官比例与神韵一致，仅按新时期/新造型描述更换年龄体态、发型或全身服饰",
+			}}
+			lockFaceNote = "必须与参考主定妆图保持同一张脸的五官骨相与神韵一致，仅切换至本次新时期体态与服饰造型。"
+		}
+		title = "角色定妆 · " + firstStr(name, "主角") + lookSuffix
+		theme = fmt.Sprintf("角色形象三视图定妆基准卡：「%s」%s%s。%s%s当前造型外貌与常服设定：%s。%s硬性要求：同一角色的正面、侧面与全身标准定妆设定图，干净浅色背景，面部五官、发型与服饰细节前后高度一致，严禁出现其他无关人物。",
+			firstStr(name, "主角"), roleNote, lookSuffix, worldHint, baseFeatNote, desc, lockFaceNote)
 	}
 
 	styleCode := strings.TrimSpace(req.Style)
@@ -1026,6 +1136,10 @@ func (s *Server) canvasNovelAssetImage(w http.ResponseWriter, r *http.Request) (
 			"ok":                        true,
 			"kind":                      kind,
 			"id":                        req.ID,
+			"lookId":                    strings.TrimSpace(req.LookID),
+			"lookLabel":                 strings.TrimSpace(req.LookLabel),
+			"lockBaseRef":               len(itemRefs) > 0,
+			"baseRefPath":               strings.TrimSpace(req.BaseRefPath),
 			"name":                      name,
 			"refRole":                   refRole,
 			"title":                     title,
@@ -1053,6 +1167,7 @@ func (s *Server) canvasNovelAssetImage(w http.ResponseWriter, r *http.Request) (
 				Layout:                    layout,
 				Ratio:                     ratio,
 				Mode:                      mode,
+				RefSpecs:                  itemRefs,
 				SuppressGraphicTextSuffix: true,
 			},
 		},
@@ -1084,21 +1199,24 @@ func (s *Server) canvasNovelAssetImage(w http.ResponseWriter, r *http.Request) (
 			}
 		}
 		return map[string]any{
-			"ok":       true,
-			"runId":    runObj.ID,
-			"imageId":  firstImgID,
-			"status":   firstImgStatus,
-			"kind":     kind,
-			"id":       req.ID,
-			"name":     name,
-			"refRole":  refRole,
-			"title":    title,
-			"theme":    theme,
-			"style":    styleCode,
-			"layout":   layout,
-			"ratio":    ratio,
-			"mode":     mode,
-			"modelRef": runObj.Model,
+			"ok":          true,
+			"runId":       runObj.ID,
+			"imageId":     firstImgID,
+			"status":      firstImgStatus,
+			"kind":        kind,
+			"id":          req.ID,
+			"lookId":      strings.TrimSpace(req.LookID),
+			"lookLabel":   strings.TrimSpace(req.LookLabel),
+			"lockBaseRef": len(itemRefs) > 0,
+			"name":        name,
+			"refRole":     refRole,
+			"title":       title,
+			"theme":       theme,
+			"style":       styleCode,
+			"layout":      layout,
+			"ratio":       ratio,
+			"mode":        mode,
+			"modelRef":    runObj.Model,
 		}, nil
 	}
 
@@ -1112,20 +1230,26 @@ func (s *Server) canvasNovelAssetImage(w http.ResponseWriter, r *http.Request) (
 		if len(imgs) > 0 {
 			im := imgs[0]
 			if im.Status == "done" && strings.TrimSpace(im.Path) != "" {
+				refLabel := name
+				if lookLbl := strings.TrimSpace(req.LookLabel); lookLbl != "" && lookLbl != "默认常态" {
+					refLabel = name + "（" + lookLbl + "）"
+				}
 				refSpec := generateItemRef{
 					Path:  im.Path,
 					Role:  refRole,
-					Label: name,
+					Label: refLabel,
 					Note:  desc,
 				}
 				return map[string]any{
-					"ok":      true,
-					"kind":    kind,
-					"id":      req.ID,
-					"runId":   runObj.ID,
-					"imageId": im.ID,
-					"path":    im.Path,
-					"refSpec": refSpec,
+					"ok":        true,
+					"kind":      kind,
+					"id":        req.ID,
+					"lookId":    strings.TrimSpace(req.LookID),
+					"lookLabel": strings.TrimSpace(req.LookLabel),
+					"runId":     runObj.ID,
+					"imageId":   im.ID,
+					"path":      im.Path,
+					"refSpec":   refSpec,
 				}, nil
 			}
 			if im.Status == "failed" || im.Status == "canceled" {
@@ -1296,6 +1420,11 @@ func (r *XHSBatchRunner) planNovelPromoSlides(ctx context.Context, b *XHSBatchDo
 			if ch.Name != "" {
 				charLookup[strings.ToLower(ch.Name)] = ch.ID
 			}
+			for _, al := range ch.Aliases {
+				if strings.TrimSpace(al) != "" {
+					charLookup[strings.ToLower(strings.TrimSpace(al))] = ch.ID
+				}
+			}
 		}
 		for _, pr := range bible.Props {
 			propLookup[strings.ToLower(pr.ID)] = pr.ID
@@ -1348,7 +1477,7 @@ func (r *XHSBatchRunner) planNovelPromoSlides(ctx context.Context, b *XHSBatchDo
 	sys.WriteString("你是顶级小说漫画推文分镜导演。请结合「设定圣经」与「本集原著情节」，规划一套人物/道具/场景前后严格连贯的高完读率推文分镜。\n")
 	sys.WriteString(fmt.Sprintf("硬性要求：\n1. 必须严格规划 %d 页分镜。\n", count))
 	sys.WriteString("2. " + strategyGuide + "\n")
-	sys.WriteString("3. **按镜精准挂载在场资产（极其重要，决定跨画面一致性）**：每页必须从下方「设定圣经资产表」中只挑选**本页画面实际登场**的 characterIds（数组，0~3个ID）、propIds（数组，0~2个ID）与 sceneId（字符串，0~1个ID）。本页未出场的角色绝不要填入 characterIds，以免串场！封面或远景中若有已设定角色出场（如背景人物），也务必挂载其 characterId 以防体型面容走样。\n")
+	sys.WriteString("3. **按镜精准挂载在场资产与专属造型（极其重要，决定跨画面一致性）**：每页必须从下方「设定圣经资产表」中只挑选**本页画面实际登场**的 characterIds（数组，0~3个ID）、propIds（数组，0~2个ID）与 sceneId（字符串，0~1个ID）。本页未出场的角色绝不要填入 characterIds，以免串场！封面或远景中若有已设定角色出场（如背景人物），也务必挂载其 characterId。若某登场角色拥有多套可选造型（looks）且本页剧情切换到特定造型（如潜行装/入门青衫/战损态），可额外填写 \"characterLooks\":{\"char_1\":\"look_2\"} 指定本页造型（不填则自动沿用本章默认激活造型）；场景若有状态变体可填 \"sceneVariantId\":\"var_2\"。\n")
 	sys.WriteString("4. **分镜文案净度与沉浸铁律（极重要）**：\n   - 每页 theme 直接写清画面情境、**看得见的具体动作与物证变化**及精炼短台词/旁白（不要写摄影机位参数或画风术语，画风由底层统一注入）；\n   - 第 1 页务必落地「开场钩子」，中段扎实兑现「本集阶段结果」，尾页紧扣「结尾断章钩子」且绝不捏造与原著已明说事实相矛盾的假悬念；\n   - **严禁版式名与序号泄漏**：绝对不要在 theme 开头写「四格起承转合：」「情绪暴击卡：」「线索对比信息图：」「IP人物关系卡：」「留白收尾卡：」等卡片类型名；多格漫画严禁使用「一、」「二、」「三、」「四、」或「1. 2. 3. 4.」编号开头（改用「左上格/右上格/左下格/右下格」或自然剧情衔接），防止编号和版式名被直接印进画面文字框！\n   - **严禁单页台词重复**：同一页内同一句人物台词只写一次，不要在动作描述后又另起一句重复抄写同一句台词，避免画面出现两个一模一样的对话气泡；严禁「眼神一冷/死死攥拳/更大危机才刚开始」等空话套词。\n")
 	sys.WriteString("5. " + novelPOVPromptGuide(pov, bible, "storyboard") + "\n")
 	if len(aiCands) > 0 {
@@ -1365,19 +1494,39 @@ func (r *XHSBatchRunner) planNovelPromoSlides(ctx context.Context, b *XHSBatchDo
 		if bible.Genre != "" {
 			user.WriteString("【题材类型】" + bible.Genre + "\n")
 		}
+		if bible.EraSpec != "" {
+			user.WriteString("【年代与服制建筑基准】" + bible.EraSpec + "\n")
+		}
 		if bible.WorldSummary != "" {
 			user.WriteString("【世界观基调】" + bible.WorldSummary + "\n")
 		}
 		user.WriteString(fmt.Sprintf("【叙事视角】%s（%s）\n", novelPOVLabel(pov), pov))
 		user.WriteString("\n【设定圣经资产表（characterIds / propIds / sceneId 只能引用以下 ID）】\n")
 		for _, ch := range bible.Characters {
-			user.WriteString(fmt.Sprintf("- 人物 %s：%s（%s）｜外貌：%s\n", ch.ID, ch.Name, firstStr(ch.RoleTag, "角色"), ch.Appearance))
+			activeLk := resolveCharacterLookForSlide(ch, BatchSlidePlan{}, nil)
+			lookHint := ""
+			if len(ch.Looks) > 1 {
+				var opts []string
+				for _, lk := range ch.Looks {
+					opts = append(opts, lk.ID+"("+lk.Label+")")
+				}
+				lookHint = fmt.Sprintf("｜可选造型：%s（本章默认 %s）", strings.Join(opts, ", "), activeLk.ID)
+			}
+			user.WriteString(fmt.Sprintf("- 人物 %s：%s（%s）｜外貌：%s%s\n", ch.ID, ch.Name, firstStr(ch.RoleTag, "角色"), firstStr(activeLk.Appearance, ch.Appearance), lookHint))
 		}
 		for _, pr := range bible.Props {
 			user.WriteString(fmt.Sprintf("- 道具 %s：%s｜特征：%s\n", pr.ID, pr.Name, pr.Description))
 		}
 		for _, sc := range bible.Scenes {
-			user.WriteString(fmt.Sprintf("- 场景 %s：%s｜环境：%s\n", sc.ID, sc.Name, sc.Description))
+			varHint := ""
+			if len(sc.Variants) > 0 {
+				var vOpts []string
+				for _, v := range sc.Variants {
+					vOpts = append(vOpts, v.ID+"("+v.Label+")")
+				}
+				varHint = "｜状态变体：" + strings.Join(vOpts, ", ")
+			}
+			user.WriteString(fmt.Sprintf("- 场景 %s：%s｜环境：%s%s\n", sc.ID, sc.Name, sc.Description, varHint))
 		}
 		user.WriteString("\n")
 	}
@@ -1469,10 +1618,39 @@ func (r *XHSBatchRunner) planNovelPromoSlides(ctx context.Context, b *XHSBatchDo
 			}
 		}
 
-		cIDs := canonicalizeAssetIDs(sl.CharacterIDs, charLookup, 3)
+		var rawCharTokens []string
+		charLooks := map[string]string{}
+		for _, tok := range sl.CharacterIDs {
+			cleanTok := strings.TrimSpace(strings.TrimPrefix(tok, "@"))
+			if parts := strings.SplitN(cleanTok, ":", 2); len(parts) == 2 {
+				rawCharTokens = append(rawCharTokens, parts[0])
+				if canonC := charLookup[strings.ToLower(strings.TrimSpace(parts[0]))]; canonC != "" && strings.TrimSpace(parts[1]) != "" {
+					charLooks[canonC] = strings.TrimSpace(parts[1])
+				}
+			} else {
+				rawCharTokens = append(rawCharTokens, cleanTok)
+			}
+		}
+		for rawCK, rawLV := range sl.CharacterLooks {
+			if canonC := charLookup[strings.ToLower(strings.TrimSpace(strings.TrimPrefix(rawCK, "@")))]; canonC != "" && strings.TrimSpace(rawLV) != "" {
+				charLooks[canonC] = strings.TrimSpace(rawLV)
+			}
+		}
+		if len(charLooks) == 0 {
+			charLooks = nil
+		}
+		cIDs := canonicalizeAssetIDs(rawCharTokens, charLookup, 3)
 		pIDs := canonicalizeAssetIDs(sl.PropIDs, propLookup, 2)
 		sID := ""
-		if oneScene := canonicalizeAssetIDs([]string{sl.SceneID}, sceneLookup, 1); len(oneScene) > 0 {
+		sVarID := strings.TrimSpace(sl.SceneVariantID)
+		rawSceneTok := strings.TrimSpace(sl.SceneID)
+		if parts := strings.SplitN(rawSceneTok, ":", 2); len(parts) == 2 {
+			rawSceneTok = parts[0]
+			if sVarID == "" {
+				sVarID = strings.TrimSpace(parts[1])
+			}
+		}
+		if oneScene := canonicalizeAssetIDs([]string{rawSceneTok}, sceneLookup, 1); len(oneScene) > 0 {
 			sID = oneScene[0]
 		}
 
@@ -1481,17 +1659,19 @@ func (r *XHSBatchRunner) planNovelPromoSlides(ctx context.Context, b *XHSBatchDo
 			useRef = sl.UseRef
 		}
 		slides = append(slides, BatchSlidePlan{
-			Index:        idxNow,
-			Role:         role,
-			VisualKind:   vk,
-			Title:        firstStr(strings.TrimSpace(sl.Title), fmt.Sprintf("第 %d 幕", idxNow+1)),
-			Theme:        theme,
-			Layout:       rawLayout,
-			CharacterIDs: cIDs,
-			PropIDs:      pIDs,
-			SceneID:      sID,
-			UseRef:       useRef,
-			RefReason:    strings.TrimSpace(sl.RefReason),
+			Index:          idxNow,
+			Role:           role,
+			VisualKind:     vk,
+			Title:          firstStr(strings.TrimSpace(sl.Title), fmt.Sprintf("第 %d 幕", idxNow+1)),
+			Theme:          theme,
+			Layout:         rawLayout,
+			CharacterIDs:   cIDs,
+			CharacterLooks: charLooks,
+			PropIDs:        pIDs,
+			SceneID:        sID,
+			SceneVariantID: sVarID,
+			UseRef:         useRef,
+			RefReason:      strings.TrimSpace(sl.RefReason),
 		})
 		if len(slides) >= count {
 			break

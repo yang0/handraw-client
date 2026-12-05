@@ -59,33 +59,60 @@ type PersonaProfile struct {
 	Builtin           bool              `json:"builtin,omitempty"`
 }
 
+type NovelCharacterLook struct {
+	ID          string            `json:"id"`                    // look_1, look_2...
+	Label       string            `json:"label"`                 // 如 "十岁山村·粗布短褂" / "十四岁七玄门·青衫" / "夜行黑斗篷"
+	PeriodTag   string            `json:"periodTag,omitempty"`   // 适用时期或场景说明 (#331)
+	Appearance  string            `json:"appearance"`            // 该时期/造型完整静态外貌与服饰描述
+	LockBaseRef bool              `json:"lockBaseRef,omitempty"` // 生成新造型定妆图时默认参考首套主定妆图锁五官 (#331)
+	RefSpecs    []generateItemRef `json:"refSpecs,omitempty"`    // 该造型专属定妆基准图
+}
+
 type NovelCharacter struct {
-	ID         string            `json:"id"`
-	Name       string            `json:"name"`
-	RoleTag    string            `json:"roleTag,omitempty"`    // 女主 | 男主 | 反派 | 配角
-	Appearance string            `json:"appearance"`           // 锁定五官/发型/常服视觉锚点
-	Wardrobe   string            `json:"wardrobe,omitempty"`   // 可选换装/状态补充
-	RefSpecs   []generateItemRef `json:"refSpecs,omitempty"`   // 角色定妆图（如 IP-002 三视图）
+	ID           string               `json:"id"`
+	Name         string               `json:"name"`
+	Aliases      []string             `json:"aliases,omitempty"`      // 别名/外号（如 ["二愣子"]），防同人异名重复建档 (#330)
+	RoleTag      string               `json:"roleTag,omitempty"`      // 女主 | 男主 | 主角之父 | 反派 | 配角
+	Scope        string               `json:"scope,omitempty"`        // core | arc | ephemeral (#330)
+	BaseFeatures string               `json:"baseFeatures,omitempty"` // 跨时期恒定骨相五官与辨识印记 (#331)
+	ActiveLookID string               `json:"activeLookId,omitempty"` // 本章默认激活造型 ID (#331)
+	Looks        []NovelCharacterLook `json:"looks,omitempty"`        // 多时期/多场景造型变体列表 (#331)
+	Appearance   string               `json:"appearance"`             // 兼容层：自动镜像当前激活造型外貌描述
+	Wardrobe     string               `json:"wardrobe,omitempty"`     // 兼容层补充
+	RefSpecs     []generateItemRef    `json:"refSpecs,omitempty"`     // 兼容层：自动镜像当前激活造型定妆图
 }
 
 type NovelProp struct {
 	ID          string            `json:"id"`
 	Name        string            `json:"name"`
+	Scope       string            `json:"scope,omitempty"`    // core | arc | ephemeral (#330)
 	Description string            `json:"description"`        // 锁定材质/颜色/造型纹样锚点
 	RefSpecs    []generateItemRef `json:"refSpecs,omitempty"` // 道具设定图
 }
 
+type NovelSceneVariant struct {
+	ID          string            `json:"id"`                 // var_1, var_2...
+	Label       string            `json:"label"`              // 如 "白昼常态" / "深夜油灯" / "雨夜战损"
+	Description string            `json:"description"`        // 该状态下的光照/天气/陈设描述
+	RefSpecs    []generateItemRef `json:"refSpecs,omitempty"` // 该状态专属空镜参考图
+}
+
 type NovelScene struct {
-	ID          string            `json:"id"`
-	Name        string            `json:"name"`
-	Description string            `json:"description"`        // 锁定时代建筑/陈设/光影色调锚点
-	RefSpecs    []generateItemRef `json:"refSpecs,omitempty"` // 无人空镜概念图
+	ID              string              `json:"id"`
+	Name            string              `json:"name"`
+	Scope           string              `json:"scope,omitempty"`           // core | arc | ephemeral (#330)
+	ActiveVariantID string              `json:"activeVariantId,omitempty"` // 本章默认激活状态变体 (#331)
+	Variants        []NovelSceneVariant `json:"variants,omitempty"`        // 常驻主场景可选时段/状态子变体 (#331)
+	Description     string              `json:"description"`               // 锁定时代建筑/陈设/光影色调锚点
+	RefSpecs        []generateItemRef   `json:"refSpecs,omitempty"`        // 无人空镜概念图
 }
 
 type NovelBible struct {
 	ID           string           `json:"id,omitempty"`
+	ProjectID    string           `json:"projectId,omitempty"`    // linked NovelProject ID (#329)
 	Title        string           `json:"title"`
 	Genre        string           `json:"genre,omitempty"`
+	EraSpec      string           `json:"eraSpec,omitempty"`      // 具体朝代/年代器物服制锚点 (#329)
 	WorldSummary string           `json:"worldSummary,omitempty"`
 	Style        string           `json:"style,omitempty"`        // canonical unified art style owned by Novel Bible (#325)
 	NarrativePOV string           `json:"narrativePov,omitempty"` // first_person | third_person | dialogue
@@ -96,20 +123,22 @@ type NovelBible struct {
 }
 
 type BatchSlidePlan struct {
-	Index        int      `json:"index"`
-	Role         string   `json:"role,omitempty"`         // cover | body | summary | cliffhanger
-	VisualKind   string   `json:"visualKind,omitempty"`   // cover | world_map | comic_panel | quote_card | clue_infographic | cliffhanger (#310)
-	Title        string   `json:"title,omitempty"`
-	Theme        string   `json:"theme"`
-	Text         string   `json:"text,omitempty"`         // legacy only; unified into Theme (#307)
-	Layout       string   `json:"layout,omitempty"`
-	CharacterIDs []string `json:"characterIds,omitempty"` // on-stage characters (#310)
-	PropIDs      []string `json:"propIds,omitempty"`      // on-stage key props (#310)
-	SceneID      string   `json:"sceneId,omitempty"`      // active scene (#310)
-	UseRef       *bool    `json:"useRef,omitempty"`
-	RefReason    string   `json:"refReason,omitempty"`
-	ImageID      string   `json:"imageId,omitempty"`      // pinned generated image ID (#307)
-	ImageRunID   string   `json:"imageRunId,omitempty"`   // run ID owning ImageID (#307)
+	Index          int               `json:"index"`
+	Role           string            `json:"role,omitempty"`           // cover | body | summary | cliffhanger
+	VisualKind     string            `json:"visualKind,omitempty"`     // cover | world_map | comic_panel | quote_card | clue_infographic | cliffhanger (#310)
+	Title          string            `json:"title,omitempty"`
+	Theme          string            `json:"theme"`
+	Text           string            `json:"text,omitempty"`           // legacy only; unified into Theme (#307)
+	Layout         string            `json:"layout,omitempty"`
+	CharacterIDs   []string          `json:"characterIds,omitempty"`   // on-stage characters (#310)
+	CharacterLooks map[string]string `json:"characterLooks,omitempty"` // per-slide outfit/period override: charId -> lookId (#331)
+	PropIDs        []string          `json:"propIds,omitempty"`        // on-stage key props (#310)
+	SceneID        string            `json:"sceneId,omitempty"`        // active scene (#310)
+	SceneVariantID string            `json:"sceneVariantId,omitempty"` // optional per-slide scene state variant (#331)
+	UseRef         *bool             `json:"useRef,omitempty"`
+	RefReason      string            `json:"refReason,omitempty"`
+	ImageID        string            `json:"imageId,omitempty"`        // pinned generated image ID (#307)
+	ImageRunID     string            `json:"imageRunId,omitempty"`     // run ID owning ImageID (#307)
 }
 
 // isCoverSlide reports whether a storyboard slide is a Xiaohongshu cover (#307).
@@ -439,13 +468,49 @@ func cleanAssetRefSpecs(specs []generateItemRef, role, fallbackNote, label strin
 	return out
 }
 
+func NormalizeNovelAssetScope(raw, fallback string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "core", "常驻", "核心":
+		return "core"
+	case "ephemeral", "transient", "once", "过场", "临时", "单章":
+		return "ephemeral"
+	case "arc", "阶段", "篇章":
+		return "arc"
+	default:
+		if fallback != "" {
+			return fallback
+		}
+		return "arc"
+	}
+}
+
+func defaultCharacterScopeFromRoleTag(roleTag string) string {
+	rt := strings.TrimSpace(roleTag)
+	for _, kw := range []string{"主角", "男主", "女主", "第一人称", "叙述者", "主人公"} {
+		if strings.Contains(rt, kw) && !strings.Contains(rt, "之") {
+			return "core"
+		}
+	}
+	return "arc"
+}
+
 func NormalizeNovelBible(nb *NovelBible) *NovelBible {
+	return NormalizeNovelBibleWithCaps(nb, 36, 24, 24)
+}
+
+func NormalizeNovelVaultBible(nb *NovelBible) *NovelBible {
+	return NormalizeNovelBibleWithCaps(nb, 120, 80, 100)
+}
+
+func NormalizeNovelBibleWithCaps(nb *NovelBible, maxChars, maxProps, maxScenes int) *NovelBible {
 	if nb == nil {
 		return nil
 	}
 	cp := *nb
+	cp.ProjectID = strings.TrimSpace(cp.ProjectID)
 	cp.Title = strings.TrimSpace(cp.Title)
 	cp.Genre = strings.TrimSpace(cp.Genre)
+	cp.EraSpec = strings.TrimSpace(cp.EraSpec)
 	cp.WorldSummary = strings.TrimSpace(cp.WorldSummary)
 	cp.Style = strings.TrimSpace(cp.Style)
 	cp.NarrativePOV = NormalizeNovelPOV(cp.NarrativePOV)
@@ -453,8 +518,58 @@ func NormalizeNovelBible(nb *NovelBible) *NovelBible {
 	for i, ch := range cp.Characters {
 		name := strings.TrimSpace(ch.Name)
 		app := strings.TrimSpace(ch.Appearance)
-		if name == "" && app == "" && len(ch.RefSpecs) == 0 {
-			continue
+		wardrobe := strings.TrimSpace(ch.Wardrobe)
+		var normLooks []NovelCharacterLook
+		for lIdx, lk := range ch.Looks {
+			lApp := strings.TrimSpace(lk.Appearance)
+			lLbl := strings.TrimSpace(lk.Label)
+			lSpecs := cleanAssetRefSpecs(lk.RefSpecs, "角色长相", firstStr(lApp, app), firstStr(name, lLbl))
+			if lApp == "" && lLbl == "" && len(lSpecs) == 0 {
+				continue
+			}
+			lID := strings.TrimSpace(lk.ID)
+			if lID == "" {
+				lID = fmt.Sprintf("look_%d", lIdx+1)
+			}
+			if lLbl == "" {
+				if lIdx == 0 {
+					lLbl = "默认常态"
+				} else {
+					lLbl = fmt.Sprintf("造型%d", lIdx+1)
+				}
+			}
+			normLooks = append(normLooks, NovelCharacterLook{
+				ID:          lID,
+				Label:       lLbl,
+				PeriodTag:   strings.TrimSpace(lk.PeriodTag),
+				Appearance:  lApp,
+				LockBaseRef: lk.LockBaseRef,
+				RefSpecs:    lSpecs,
+			})
+			if len(normLooks) >= 12 {
+				break
+			}
+		}
+		topSpecs := cleanAssetRefSpecs(ch.RefSpecs, "角色长相", app, name)
+		if len(normLooks) == 0 {
+			fullApp := app
+			if wardrobe != "" && !strings.Contains(fullApp, wardrobe) {
+				if fullApp != "" {
+					fullApp = fullApp + "；当前穿着：" + wardrobe
+				} else {
+					fullApp = wardrobe
+				}
+			}
+			if name == "" && fullApp == "" && len(topSpecs) == 0 {
+				continue
+			}
+			normLooks = []NovelCharacterLook{{
+				ID:          "look_1",
+				Label:       "默认常态",
+				Appearance:  fullApp,
+				LockBaseRef: true,
+				RefSpecs:    topSpecs,
+			}}
 		}
 		if name == "" {
 			name = fmt.Sprintf("角色%d", i+1)
@@ -463,15 +578,41 @@ func NormalizeNovelBible(nb *NovelBible) *NovelBible {
 		if id == "" {
 			id = fmt.Sprintf("char_%d", i+1)
 		}
+		activeID := strings.TrimSpace(ch.ActiveLookID)
+		activeIdx := 0
+		for k, lk := range normLooks {
+			if strings.EqualFold(lk.ID, activeID) || strings.EqualFold(lk.Label, activeID) {
+				activeIdx = k
+				break
+			}
+		}
+		activeLook := normLooks[activeIdx]
+		// If top-level Appearance/RefSpecs were updated by legacy callers on a single-look character, keep them synced.
+		if len(normLooks) == 1 {
+			if app != "" && activeLook.Appearance == "" {
+				normLooks[0].Appearance = app
+				activeLook = normLooks[0]
+			}
+			if len(topSpecs) > 0 && len(activeLook.RefSpecs) == 0 {
+				normLooks[0].RefSpecs = topSpecs
+				activeLook = normLooks[0]
+			}
+		}
+		roleTag := strings.TrimSpace(ch.RoleTag)
 		chars = append(chars, NovelCharacter{
-			ID:         id,
-			Name:       name,
-			RoleTag:    strings.TrimSpace(ch.RoleTag),
-			Appearance: app,
-			Wardrobe:   strings.TrimSpace(ch.Wardrobe),
-			RefSpecs:   cleanAssetRefSpecs(ch.RefSpecs, "角色长相", app, name),
+			ID:           id,
+			Name:         name,
+			Aliases:      cleanStringList(ch.Aliases, 8),
+			RoleTag:      roleTag,
+			Scope:        NormalizeNovelAssetScope(ch.Scope, defaultCharacterScopeFromRoleTag(roleTag)),
+			BaseFeatures: strings.TrimSpace(ch.BaseFeatures),
+			ActiveLookID: activeLook.ID,
+			Looks:        normLooks,
+			Appearance:   firstStr(activeLook.Appearance, app),
+			Wardrobe:     wardrobe,
+			RefSpecs:     activeLook.RefSpecs,
 		})
-		if len(chars) >= 36 {
+		if maxChars > 0 && len(chars) >= maxChars {
 			break
 		}
 	}
@@ -494,10 +635,11 @@ func NormalizeNovelBible(nb *NovelBible) *NovelBible {
 		props = append(props, NovelProp{
 			ID:          id,
 			Name:        name,
+			Scope:       NormalizeNovelAssetScope(pr.Scope, "arc"),
 			Description: desc,
 			RefSpecs:    cleanAssetRefSpecs(pr.RefSpecs, "服装道具", desc, name),
 		})
-		if len(props) >= 24 {
+		if maxProps > 0 && len(props) >= maxProps {
 			break
 		}
 	}
@@ -507,7 +649,33 @@ func NormalizeNovelBible(nb *NovelBible) *NovelBible {
 	for i, sc := range cp.Scenes {
 		name := strings.TrimSpace(sc.Name)
 		desc := strings.TrimSpace(sc.Description)
-		if name == "" && desc == "" && len(sc.RefSpecs) == 0 {
+		var normVars []NovelSceneVariant
+		for vIdx, sv := range sc.Variants {
+			vDesc := strings.TrimSpace(sv.Description)
+			vLbl := strings.TrimSpace(sv.Label)
+			vSpecs := cleanAssetRefSpecs(sv.RefSpecs, "场景氛围", firstStr(vDesc, desc), firstStr(name, vLbl))
+			if vDesc == "" && vLbl == "" && len(vSpecs) == 0 {
+				continue
+			}
+			vID := strings.TrimSpace(sv.ID)
+			if vID == "" {
+				vID = fmt.Sprintf("var_%d", vIdx+1)
+			}
+			if vLbl == "" {
+				vLbl = fmt.Sprintf("状态%d", vIdx+1)
+			}
+			normVars = append(normVars, NovelSceneVariant{
+				ID:          vID,
+				Label:       vLbl,
+				Description: vDesc,
+				RefSpecs:    vSpecs,
+			})
+			if len(normVars) >= 8 {
+				break
+			}
+		}
+		topSpecs := cleanAssetRefSpecs(sc.RefSpecs, "场景氛围", desc, name)
+		if name == "" && desc == "" && len(topSpecs) == 0 && len(normVars) == 0 {
 			continue
 		}
 		if name == "" {
@@ -517,13 +685,31 @@ func NormalizeNovelBible(nb *NovelBible) *NovelBible {
 		if id == "" {
 			id = fmt.Sprintf("scene_%d", i+1)
 		}
+		activeVarID := strings.TrimSpace(sc.ActiveVariantID)
+		effDesc := desc
+		effSpecs := topSpecs
+		for _, sv := range normVars {
+			if strings.EqualFold(sv.ID, activeVarID) || strings.EqualFold(sv.Label, activeVarID) {
+				activeVarID = sv.ID
+				if sv.Description != "" {
+					effDesc = sv.Description
+				}
+				if len(sv.RefSpecs) > 0 {
+					effSpecs = sv.RefSpecs
+				}
+				break
+			}
+		}
 		scenes = append(scenes, NovelScene{
-			ID:          id,
-			Name:        name,
-			Description: desc,
-			RefSpecs:    cleanAssetRefSpecs(sc.RefSpecs, "场景氛围", desc, name),
+			ID:              id,
+			Name:            name,
+			Scope:           NormalizeNovelAssetScope(sc.Scope, "arc"),
+			ActiveVariantID: activeVarID,
+			Variants:        normVars,
+			Description:     effDesc,
+			RefSpecs:        effSpecs,
 		})
-		if len(scenes) >= 24 {
+		if maxScenes > 0 && len(scenes) >= maxScenes {
 			break
 		}
 	}
@@ -603,10 +789,65 @@ func defaultLayoutForNovelVisualKind(visualKind, formatStrategy, configuredLayou
 	}
 }
 
-// assembleNovelSlideRefsAndAnchors resolves on-stage characters (<=3 refs), key props
-// (<=2 refs), and active scene (<=1 ref) within the 6-reference budget, while always
-// returning a structured textual anchor block so even assets without reference images
-// remain visually consistent across comic panels, social cards, and infographics (#310).
+func resolveCharacterLookForSlide(ch NovelCharacter, sl BatchSlidePlan, inlineLookOverrides map[string]string) NovelCharacterLook {
+	wanted := ""
+	if inlineLookOverrides != nil {
+		wanted = strings.TrimSpace(inlineLookOverrides[ch.ID])
+	}
+	if wanted == "" && len(sl.CharacterLooks) > 0 {
+		for k, v := range sl.CharacterLooks {
+			kt := strings.TrimSpace(k)
+			if strings.EqualFold(kt, ch.ID) || strings.EqualFold(kt, ch.Name) {
+				wanted = strings.TrimSpace(v)
+				break
+			}
+		}
+	}
+	if wanted == "" {
+		wanted = strings.TrimSpace(ch.ActiveLookID)
+	}
+	if len(ch.Looks) > 0 {
+		if wanted != "" {
+			for _, lk := range ch.Looks {
+				if strings.EqualFold(strings.TrimSpace(lk.ID), wanted) || strings.EqualFold(strings.TrimSpace(lk.Label), wanted) {
+					return lk
+				}
+			}
+		}
+		return ch.Looks[0]
+	}
+	desc := strings.TrimSpace(ch.Appearance)
+	if ch.Wardrobe != "" && !strings.Contains(desc, ch.Wardrobe) {
+		desc = strings.TrimSpace(desc + "；当前穿着：" + ch.Wardrobe)
+	}
+	return NovelCharacterLook{
+		ID:         "look_1",
+		Label:      "默认常态",
+		Appearance: desc,
+		RefSpecs:   ch.RefSpecs,
+	}
+}
+
+func resolveSceneVariantForSlide(sc NovelScene, sl BatchSlidePlan, inlineVarID string) (label string, desc string, specs []generateItemRef) {
+	wanted := firstStr(strings.TrimSpace(inlineVarID), strings.TrimSpace(sl.SceneVariantID), strings.TrimSpace(sc.ActiveVariantID))
+	if wanted != "" && len(sc.Variants) > 0 {
+		for _, sv := range sc.Variants {
+			if strings.EqualFold(strings.TrimSpace(sv.ID), wanted) || strings.EqualFold(strings.TrimSpace(sv.Label), wanted) {
+				d := firstStr(strings.TrimSpace(sv.Description), strings.TrimSpace(sc.Description))
+				r := sv.RefSpecs
+				if len(r) == 0 {
+					r = sc.RefSpecs
+				}
+				return strings.TrimSpace(sv.Label), d, r
+			}
+		}
+	}
+	return "", strings.TrimSpace(sc.Description), sc.RefSpecs
+}
+
+// assembleNovelSlideRefsAndAnchors resolves on-stage characters (<=3 refs, look-aware #331),
+// key props (<=2 refs), and active scene (<=1 ref, variant-aware #331) within the 6-reference
+// budget, while always returning a structured textual anchor block (#310).
 func assembleNovelSlideRefsAndAnchors(bible *NovelBible, sl BatchSlidePlan, idx int, ipMode string) ([]generateItemRef, string) {
 	if bible == nil {
 		return nil, ""
@@ -618,6 +859,11 @@ func assembleNovelSlideRefsAndAnchors(bible *NovelBible, sl BatchSlidePlan, idx 
 		}
 		if ch.Name != "" {
 			charByKey[strings.ToLower(strings.TrimSpace(ch.Name))] = ch
+		}
+		for _, al := range ch.Aliases {
+			if strings.TrimSpace(al) != "" {
+				charByKey[strings.ToLower(strings.TrimSpace(al))] = ch
+			}
 		}
 	}
 	propByKey := map[string]NovelProp{}
@@ -640,11 +886,21 @@ func assembleNovelSlideRefsAndAnchors(bible *NovelBible, sl BatchSlidePlan, idx 
 	}
 
 	seenChar := map[string]bool{}
+	inlineLookMap := map[string]string{}
 	var activeChars []NovelCharacter
 	for _, cid := range sl.CharacterIDs {
-		k := strings.ToLower(strings.TrimSpace(cid))
+		rawToken := strings.TrimSpace(cid)
+		lookPart := ""
+		if colon := strings.IndexByte(rawToken, ':'); colon > 0 {
+			lookPart = strings.TrimSpace(rawToken[colon+1:])
+			rawToken = strings.TrimSpace(rawToken[:colon])
+		}
+		k := strings.ToLower(rawToken)
 		if ch, ok := charByKey[k]; ok && !seenChar[ch.ID] {
 			seenChar[ch.ID] = true
+			if lookPart != "" {
+				inlineLookMap[ch.ID] = lookPart
+			}
 			activeChars = append(activeChars, ch)
 		}
 	}
@@ -673,28 +929,50 @@ func assembleNovelSlideRefsAndAnchors(bible *NovelBible, sl BatchSlidePlan, idx 
 	}
 
 	var activeScene *NovelScene
-	if sid := strings.ToLower(strings.TrimSpace(sl.SceneID)); sid != "" {
-		if sc, ok := sceneByKey[sid]; ok {
+	inlineSceneVar := ""
+	if rawScene := strings.TrimSpace(sl.SceneID); rawScene != "" {
+		if colon := strings.IndexByte(rawScene, ':'); colon > 0 {
+			inlineSceneVar = strings.TrimSpace(rawScene[colon+1:])
+			rawScene = strings.TrimSpace(rawScene[:colon])
+		}
+		if sc, ok := sceneByKey[strings.ToLower(rawScene)]; ok {
 			cp := sc
 			activeScene = &cp
 		}
 	}
 
 	var anchorLines []string
+	if era := strings.TrimSpace(bible.EraSpec); era != "" {
+		anchorLines = append(anchorLines, "- 年代与器物服制锚点："+firstNRunes(era, 80))
+	}
 	if ws := strings.TrimSpace(bible.WorldSummary); ws != "" {
 		anchorLines = append(anchorLines, "- 世界观基调："+firstNRunes(ws, 90))
 	}
+	resolvedLooks := map[string]NovelCharacterLook{}
 	for _, ch := range activeChars {
-		desc := strings.TrimSpace(ch.Appearance)
-		if ch.Wardrobe != "" {
-			desc = strings.TrimSpace(desc + "；当前穿着：" + ch.Wardrobe)
+		lk := resolveCharacterLookForSlide(ch, sl, inlineLookMap)
+		resolvedLooks[ch.ID] = lk
+		desc := strings.TrimSpace(lk.Appearance)
+		if ch.BaseFeatures != "" && !strings.Contains(desc, ch.BaseFeatures) {
+			if desc != "" {
+				desc = strings.TrimSpace(ch.BaseFeatures) + "；" + desc
+			} else {
+				desc = strings.TrimSpace(ch.BaseFeatures)
+			}
 		}
 		if desc == "" {
 			continue
 		}
-		tag := ""
+		tagParts := []string{}
 		if ch.RoleTag != "" {
-			tag = "（" + ch.RoleTag + "）"
+			tagParts = append(tagParts, ch.RoleTag)
+		}
+		if lk.Label != "" && lk.Label != "默认常态" {
+			tagParts = append(tagParts, lk.Label)
+		}
+		tag := ""
+		if len(tagParts) > 0 {
+			tag = "（" + strings.Join(tagParts, " · ") + "）"
 		}
 		anchorLines = append(anchorLines, fmt.Sprintf("- 出场人物「%s」%s：%s", ch.Name, tag, desc))
 	}
@@ -703,8 +981,17 @@ func assembleNovelSlideRefsAndAnchors(bible *NovelBible, sl BatchSlidePlan, idx 
 			anchorLines = append(anchorLines, fmt.Sprintf("- 关键道具「%s」：%s", pr.Name, strings.TrimSpace(pr.Description)))
 		}
 	}
-	if activeScene != nil && strings.TrimSpace(activeScene.Description) != "" {
-		anchorLines = append(anchorLines, fmt.Sprintf("- 所在场景「%s」：%s", activeScene.Name, strings.TrimSpace(activeScene.Description)))
+	var sceneVarLabel, sceneDesc string
+	var sceneSpecs []generateItemRef
+	if activeScene != nil {
+		sceneVarLabel, sceneDesc, sceneSpecs = resolveSceneVariantForSlide(*activeScene, sl, inlineSceneVar)
+		if sceneDesc != "" {
+			scTitle := activeScene.Name
+			if sceneVarLabel != "" {
+				scTitle += " · " + sceneVarLabel
+			}
+			anchorLines = append(anchorLines, fmt.Sprintf("- 所在场景「%s」：%s", scTitle, sceneDesc))
+		}
 	}
 	if NormalizeNovelPOV(bible.NarrativePOV) == "first_person" && len(anchorLines) > 0 {
 		anchorLines = append(anchorLines, "- 画面文字视角提醒：若画面包含旁白或气泡文案，保持第一人称「我」的口吻，对主角亲属使用自然称呼（如父亲/母亲/爹/娘/爸/妈），切勿将上方用于识人的「姓+亲属」角色标签直接照搬到画面文字中")
@@ -748,15 +1035,28 @@ func assembleNovelSlideRefsAndAnchors(bible *NovelBible, sl BatchSlidePlan, idx 
 		if len(specs) >= charRefCap {
 			break
 		}
-		if len(ch.RefSpecs) == 0 {
+		lk := resolvedLooks[ch.ID]
+		refList := lk.RefSpecs
+		if len(refList) == 0 && len(ch.Looks) > 0 {
+			// Fallback to primary base look ref for facial identity if current look has no sheet yet.
+			refList = ch.Looks[0].RefSpecs
+		}
+		if len(refList) == 0 {
+			refList = ch.RefSpecs
+		}
+		if len(refList) == 0 {
 			continue
 		}
-		chDesc := strings.TrimSpace(ch.Appearance)
-		if ch.Wardrobe != "" {
-			chDesc = strings.TrimSpace(chDesc + "；" + ch.Wardrobe)
+		chDesc := strings.TrimSpace(lk.Appearance)
+		if ch.BaseFeatures != "" && !strings.Contains(chDesc, ch.BaseFeatures) {
+			chDesc = strings.TrimSpace(ch.BaseFeatures + "；" + chDesc)
 		}
-		note := fmt.Sprintf("出场人物「%s」定妆基准：%s。必须严格保持该角色五官、发型与标志性服饰，严禁与其他角色混脸", ch.Name, firstStr(chDesc, "保持参考图角色形象一致"))
-		addSpec(ch.RefSpecs[0], "角色长相", ch.Name, note, charRefCap)
+		lookNote := ""
+		if lk.Label != "" && lk.Label != "默认常态" {
+			lookNote = "（当前造型：" + lk.Label + "）"
+		}
+		note := fmt.Sprintf("出场人物「%s」%s定妆基准：%s。必须严格保持该角色五官骨相与本造型服饰，严禁与其他角色混脸", ch.Name, lookNote, firstStr(chDesc, "保持参考图角色形象一致"))
+		addSpec(refList[0], "角色长相", ch.Name, note, charRefCap)
 	}
 
 	propRefCap := len(specs) + 2
@@ -774,9 +1074,13 @@ func assembleNovelSlideRefsAndAnchors(bible *NovelBible, sl BatchSlidePlan, idx 
 		addSpec(pr.RefSpecs[0], "服装道具", pr.Name, note, propRefCap)
 	}
 
-	if activeScene != nil && len(activeScene.RefSpecs) > 0 && len(specs) < 6 {
-		note := fmt.Sprintf("本镜场景「%s」空间与光影基准：%s。仅参考环境建筑结构与光影色调，不要引入多余路人", activeScene.Name, firstStr(strings.TrimSpace(activeScene.Description), "保持参考图环境与光影氛围一致"))
-		addSpec(activeScene.RefSpecs[0], "场景氛围", activeScene.Name, note, 6)
+	if activeScene != nil && len(sceneSpecs) > 0 && len(specs) < 6 {
+		scLabel := activeScene.Name
+		if sceneVarLabel != "" {
+			scLabel += " · " + sceneVarLabel
+		}
+		note := fmt.Sprintf("本镜场景「%s」空间与光影基准：%s。仅参考环境建筑结构与光影色调，不要引入多余路人", scLabel, firstStr(sceneDesc, "保持参考图环境与光影氛围一致"))
+		addSpec(sceneSpecs[0], "场景氛围", scLabel, note, 6)
 	}
 
 	return specs, anchorBlock
@@ -940,12 +1244,21 @@ func batchRefsSignature(b *XHSBatchDoc) string {
 	parts = append(parts, "wf:"+NormalizeWorkflowKind(b.WorkflowKind))
 	parts = append(parts, "fmt:"+NormalizeFormatStrategy(b.FormatStrategy))
 	if b.NovelBible != nil {
+		parts = append(parts, "era:"+b.NovelBible.EraSpec)
 		for _, ch := range b.NovelBible.Characters {
 			refP := ""
 			if len(ch.RefSpecs) > 0 {
 				refP = strings.ToLower(strings.TrimSpace(firstStr(ch.RefSpecs[0].Path, ch.RefSpecs[0].LocalPath)))
 			}
-			parts = append(parts, "nc:"+ch.ID+"|"+ch.Name+"|"+ch.Appearance+"|"+ch.Wardrobe+"|"+refP)
+			var lkParts []string
+			for _, lk := range ch.Looks {
+				lp := ""
+				if len(lk.RefSpecs) > 0 {
+					lp = strings.ToLower(strings.TrimSpace(firstStr(lk.RefSpecs[0].Path, lk.RefSpecs[0].LocalPath)))
+				}
+				lkParts = append(lkParts, lk.ID+":"+lk.Appearance+":"+lp)
+			}
+			parts = append(parts, "nc:"+ch.ID+"|"+ch.Name+"|"+ch.ActiveLookID+"|"+ch.Appearance+"|"+refP+"|"+strings.Join(lkParts, ","))
 		}
 		for _, pr := range b.NovelBible.Props {
 			refP := ""
@@ -1063,7 +1376,22 @@ func normalizeBatchDoc(b *XHSBatchDoc) {
 			it.PlanSlides[sIdx].CharacterIDs = cleanStringList(it.PlanSlides[sIdx].CharacterIDs, 6)
 			it.PlanSlides[sIdx].PropIDs = cleanStringList(it.PlanSlides[sIdx].PropIDs, 4)
 			it.PlanSlides[sIdx].SceneID = strings.TrimSpace(it.PlanSlides[sIdx].SceneID)
+			it.PlanSlides[sIdx].SceneVariantID = strings.TrimSpace(it.PlanSlides[sIdx].SceneVariantID)
 			it.PlanSlides[sIdx].VisualKind = strings.TrimSpace(it.PlanSlides[sIdx].VisualKind)
+			if len(it.PlanSlides[sIdx].CharacterLooks) > 0 {
+				cleanedLooks := map[string]string{}
+				for ck, cv := range it.PlanSlides[sIdx].CharacterLooks {
+					ckt, cvt := strings.TrimSpace(ck), strings.TrimSpace(cv)
+					if ckt != "" && cvt != "" {
+						cleanedLooks[ckt] = cvt
+					}
+				}
+				if len(cleanedLooks) > 0 {
+					it.PlanSlides[sIdx].CharacterLooks = cleanedLooks
+				} else {
+					it.PlanSlides[sIdx].CharacterLooks = nil
+				}
+			}
 		}
 		if strings.TrimSpace(it.Status) == "" {
 			if it.Enabled {

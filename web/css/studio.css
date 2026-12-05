@@ -8997,3 +8997,161 @@ dialog.modal-resource-editor .modal-body {
     overflow-y: auto;
   }
 }
+
+/* ==================== Serialized NovelProject, Vault Scoping & Multi-Looks (#329, #330, #331) ==================== */
+.pc-novel-proj-slot {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+.pc-novel-proj-slot[hidden] {
+  display: none;
+}
+.pc-novel-proj-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 260px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--line));
+  background: var(--accent-soft, rgba(181, 83, 47, 0.08));
+  color: var(--accent);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+.pc-novel-proj-pill:hover {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, var(--paper));
+}
+.pc-novel-proj-pill.is-unbound {
+  border-style: dashed;
+  background: var(--paper);
+  color: var(--ink);
+}
+.pc-novel-proj-pill.is-unbound:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.pc-novel-look-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin: 2px 0;
+}
+.pc-novel-look-bar.is-compact {
+  gap: 3px;
+}
+.pc-novel-look-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink-muted);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background-color 0.12s ease, color 0.12s ease;
+}
+.pc-novel-look-bar.is-compact .pc-novel-look-chip {
+  padding: 1px 6px;
+  font-size: 10px;
+}
+.pc-novel-look-chip:hover {
+  border-color: var(--accent);
+  color: var(--ink);
+}
+.pc-novel-look-chip.is-active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+.pc-novel-look-chip.is-add {
+  border-style: dashed;
+  background: transparent;
+  color: var(--accent);
+}
+
+.pc-novel-cast-combo {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  border-radius: 999px;
+  background: var(--paper);
+  border: 1px solid color-mix(in srgb, var(--accent) 36%, var(--line));
+  padding-right: 4px;
+}
+.pc-novel-cast-combo .pc-novel-cast-pill {
+  border: none;
+}
+.pc-novel-look-sel {
+  border: none;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 3px;
+  cursor: pointer;
+  max-width: 128px;
+}
+.pc-novel-look-sel:focus {
+  outline: 1px solid var(--accent);
+  border-radius: 4px;
+}
+
+.pc-novel-scope-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink-muted);
+}
+.pc-novel-scope-pill.is-core {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  background: var(--accent-soft, rgba(181, 83, 47, 0.1));
+  color: var(--accent);
+}
+.pc-novel-scope-pill.is-ephemeral {
+  border-style: dashed;
+  opacity: 0.85;
+}
+
+.pc-novel-vault-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+.pc-novel-vault-row.is-active {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+  background: color-mix(in srgb, var(--accent) 5%, var(--surface));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pc-novel-proj-pill,
+  .pc-novel-look-chip {
+    transition: none;
+  }
+}
