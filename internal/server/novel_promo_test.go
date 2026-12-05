@@ -1641,3 +1641,87 @@ func TestNovelCharacterMultiLooksAndSlideLookBinding(t *testing.T) {
 		t.Fatalf("unexpected face-locked asset preview: %+v", prev)
 	}
 }
+
+// #334: Dedicated novel_book node in tpl_novel_promo_studio + Book Library rename (PATCH) and delete (DELETE).
+func TestNovelBookLibraryPatchDeleteAndFourNodeTemplate(t *testing.T) {
+	srv, stopJobs := setupTestServer(t, "")
+	defer stopJobs()
+	h := srv.Handler()
+
+	// 1. Builtin tpl_novel_promo_studio must expose the 4-node pipeline starting with novel_book -> novel_source.
+	rrTpl := doReq(t, h, srv.Token, http.MethodGet, "/api/docs/template", nil)
+	if rrTpl.Code != 200 {
+		t.Fatalf("GET /api/docs/template failed: %d %s", rrTpl.Code, rrTpl.Body.String())
+	}
+	var tplOut struct {
+		Items []struct {
+			ID   string          `json:"id"`
+			Data json.RawMessage `json:"data"`
+		} `json:"items"`
+	}
+	_ = json.Unmarshal(rrTpl.Body.Bytes(), &tplOut)
+	foundBookNode := false
+	for _, item := range tplOut.Items {
+		if item.ID == "tpl_novel_promo_studio" {
+			rawStr := string(item.Data)
+			if rawStr == "" {
+				rawStr = rrTpl.Body.String()
+			}
+			if strings.Contains(rawStr, `"novel_book"`) && strings.Contains(rawStr, `"from":"novel_book1","to":"novel_src1"`) {
+				foundBookNode = true
+			}
+		}
+	}
+	if !foundBookNode && !(strings.Contains(rrTpl.Body.String(), `"novel_book"`) && strings.Contains(rrTpl.Body.String(), `"novel_book1"`)) {
+		t.Fatalf("expected 4-node novel_book1 -> novel_src1 in tpl_novel_promo_studio, got %s", rrTpl.Body.String())
+	}
+
+	// 2. Import even a short novel into the Book Library, rename via PATCH, verify in GET list, then DELETE cleanly.
+	rrImp := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/books/import", map[string]any{
+		"title":       "七玄门旧事",
+		"fileName":    "qixuanmen.txt",
+		"text":        "第一章 考核\n正午的日头把炼骨崖的石壁照得惨白，山脚下站着三十多个十来岁的孩子，韩立夹在人群最后头一言不发。",
+		"windowRunes": 6000,
+	})
+	if rrImp.Code != 200 {
+		t.Fatalf("import short novel failed: %d %s", rrImp.Code, rrImp.Body.String())
+	}
+	var impResp struct {
+		Book struct {
+			ID    string `json:"id"`
+			Title string `json:"title"`
+		} `json:"book"`
+	}
+	_ = json.Unmarshal(rrImp.Body.Bytes(), &impResp)
+	if impResp.Book.ID == "" || impResp.Book.Title != "七玄门旧事" {
+		t.Fatalf("unexpected imported book: %+v", impResp.Book)
+	}
+
+	// Rename via PATCH /api/canvas/novel/books/{id}
+	rrPatch := doReq(t, h, srv.Token, http.MethodPatch, "/api/canvas/novel/books/"+impResp.Book.ID, map[string]any{
+		"title": "凡人修仙传·七玄门卷",
+	})
+	if rrPatch.Code != 200 {
+		t.Fatalf("PATCH book title failed: %d %s", rrPatch.Code, rrPatch.Body.String())
+	}
+	rrList1 := doReq(t, h, srv.Token, http.MethodGet, "/api/canvas/novel/books", nil)
+	if !strings.Contains(rrList1.Body.String(), "凡人修仙传·七玄门卷") {
+		t.Fatalf("expected renamed book in list, got %s", rrList1.Body.String())
+	}
+
+	// Path traversal ID must be rejected
+	rrBad := doReq(t, h, srv.Token, http.MethodDelete, "/api/canvas/novel/books/..%2Fbad", nil)
+	if rrBad.Code == 200 {
+		t.Fatalf("expected path traversal book id to be rejected")
+	}
+
+	// Delete via DELETE /api/canvas/novel/books/{id}
+	rrDel := doReq(t, h, srv.Token, http.MethodDelete, "/api/canvas/novel/books/"+impResp.Book.ID, nil)
+	if rrDel.Code != 200 {
+		t.Fatalf("DELETE book failed: %d %s", rrDel.Code, rrDel.Body.String())
+	}
+	rrList2 := doReq(t, h, srv.Token, http.MethodGet, "/api/canvas/novel/books", nil)
+	if strings.Contains(rrList2.Body.String(), impResp.Book.ID) {
+		t.Fatalf("expected deleted book removed from list, got %s", rrList2.Body.String())
+	}
+}

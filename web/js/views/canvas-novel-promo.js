@@ -8,10 +8,18 @@ const LARGE_NOVEL_THRESHOLD_RUNES = 18000;
 
 export const NOVEL_PROMO_NODE_ENTRIES = [
   {
-    type: "novel_source",
-    name: "📖 小说原作与分集",
+    type: "novel_book",
+    name: "📚 小说导入与管理",
     group: "小说推文",
-    detail: "支持百万字级非结构化/长篇 .txt/.md 书源挂载、进度滑块、关键词搜名场面、连载接力与自选拆解模型",
+    detail: "导入 .txt/.md 全本小说并持久化入库，管理书库（切换/改名/删除）、全书选段/搜名场面、连载章节台账与新建下一章",
+    out: true,
+  },
+  {
+    type: "novel_source",
+    name: "📖 本章原文与分集",
+    group: "小说推文",
+    detail: "承接上游小说当前选段或直接粘贴本章正文，选择拆解模型/段数/张数/视角，AI 一键拆解推文分集大纲",
+    in: true,
     out: true,
   },
   {
@@ -297,6 +305,26 @@ export function buildVendorImageModelSelect(modelsData = {}, currentRef = "", { 
 }
 
 export function normalizeNovelPromoNode(n, catalog) {
+  if (n.type === "novel_book") {
+    return {
+      ...n,
+      title: n.title || "1. 小说导入与管理",
+      projectId: String(n.projectId || ""),
+      chapterId: String(n.chapterId || ""),
+      chapterSeq: Math.max(1, Number(n.chapterSeq || 1)),
+      novelTitle: String(n.novelTitle || ""),
+      eraSpec: String(n.eraSpec || ""),
+      bookId: String(n.bookId || ""),
+      bookTotalRunes: Number(n.bookTotalRunes || 0),
+      bookSegmentCount: Number(n.bookSegmentCount || 0),
+      bookStructureKind: String(n.bookStructureKind || ""),
+      sliceStartRune: Number(n.sliceStartRune || 0),
+      sliceEndRune: Number(n.sliceEndRune || 0),
+      sliceWindowRunes: clampInt(n.sliceWindowRunes, 2000, 40000, 12000),
+      sliceLabel: String(n.sliceLabel || ""),
+    };
+  }
+
   if (n.type === "novel_source") {
     const defImgCnt = clampInt(n.defaultImageCount, 3, 12, 7);
     const rawEps = Array.isArray(n.episodes) ? n.episodes : [];
@@ -536,16 +564,58 @@ export function createNovelPromoController({
 
   function getGraphNovelNodes() {
     const nodes = state.graph?.nodes || [];
-    const sNode = nodes.find((n) => n.type === "novel_source") || null;
+    const bkNode = nodes.find((n) => n.type === "novel_book") || null;
+    const sNode = (bkNode ? findConnectedNode(bkNode.id, "novel_source") : null) || nodes.find((n) => n.type === "novel_source") || null;
     const bNode = (sNode ? findConnectedNode(sNode.id, "novel_bible") : null) || nodes.find((n) => n.type === "novel_bible") || null;
     const dNode = (sNode ? findConnectedNode(sNode.id, "novel_director") : null) || (bNode ? findConnectedNode(bNode.id, "novel_director") : null) || nodes.find((n) => n.type === "novel_director") || null;
-    return { sNode, bNode, dNode };
+    return { bkNode, sNode, bNode, dNode };
+  }
+
+  function findLinkedUpstreamBookNode(sourceNode) {
+    if (!sourceNode) return null;
+    const edges = state.graph?.edges || [];
+    const nodes = state.graph?.nodes || [];
+    for (const e of edges) {
+      if (e.to === sourceNode.id) {
+        const hit = nodes.find((n) => n.id === e.from && n.type === "novel_book");
+        if (hit) return hit;
+      }
+    }
+    return null;
+  }
+
+  function syncBookNodeDownstream(bkNode, sNode = null, bNode = null) {
+    if (!bkNode) return;
+    const { sNode: defS, bNode: defB } = getGraphNovelNodes();
+    const s = sNode || defS;
+    const b = bNode || defB;
+    if (s) {
+      if (bkNode.projectId && !s.projectId) s.projectId = bkNode.projectId;
+      if (bkNode.novelTitle) s.novelTitle = bkNode.novelTitle;
+      if (bkNode.bookId) {
+        s.bookId = bkNode.bookId;
+        s.bookTotalRunes = Number(bkNode.bookTotalRunes || s.bookTotalRunes || 0);
+        s.bookSegmentCount = Number(bkNode.bookSegmentCount || s.bookSegmentCount || 0);
+        s.bookStructureKind = String(bkNode.bookStructureKind || s.bookStructureKind || "");
+        s.sliceStartRune = Number(bkNode.sliceStartRune ?? s.sliceStartRune ?? 0);
+        s.sliceEndRune = Number(bkNode.sliceEndRune ?? s.sliceEndRune ?? 0);
+        s.sliceWindowRunes = Number(bkNode.sliceWindowRunes || s.sliceWindowRunes || 12000);
+        if (bkNode.sliceLabel) s.sliceLabel = bkNode.sliceLabel;
+      }
+      if (bkNode.chapterSeq) s.chapterSeq = Math.max(1, Number(bkNode.chapterSeq));
+    }
+    if (b) {
+      if (bkNode.projectId && !b.projectId) b.projectId = bkNode.projectId;
+      if (bkNode.novelTitle && (!b.novelTitle || b.novelTitle === "烬雪断簪录")) b.novelTitle = bkNode.novelTitle;
+      if (bkNode.eraSpec && !b.eraSpec) b.eraSpec = bkNode.eraSpec;
+    }
   }
 
   function getActiveProjectId() {
-    const { sNode, bNode } = getGraphNovelNodes();
-    const pid = String(sNode?.projectId || bNode?.projectId || "").trim();
+    const { bkNode, sNode, bNode } = getGraphNovelNodes();
+    const pid = String(bkNode?.projectId || sNode?.projectId || bNode?.projectId || "").trim();
     if (pid) {
+      if (bkNode && bkNode.projectId !== pid) bkNode.projectId = pid;
       if (sNode && sNode.projectId !== pid) sNode.projectId = pid;
       if (bNode && bNode.projectId !== pid) bNode.projectId = pid;
     }
@@ -553,8 +623,8 @@ export function createNovelPromoController({
   }
 
   function buildCurrentChapterSummary() {
-    const { sNode, bNode, dNode } = getGraphNovelNodes();
-    const seq = Math.max(1, Number(sNode?.chapterSeq || 1));
+    const { bkNode, sNode, bNode, dNode } = getGraphNovelNodes();
+    const seq = Math.max(1, Number(bkNode?.chapterSeq || sNode?.chapterSeq || 1));
     const eps = Array.isArray(sNode?.episodes) ? sNode.episodes : [];
     const batchLive = dNode?.batchId ? xhsBatch?.getBatchDetail?.(dNode.batchId) : null;
     const doneImages = Number(batchLive?.stats?.doneImages || 0);
@@ -564,12 +634,12 @@ export function createNovelPromoController({
     else if (eps.length > 0) status = "analyzed";
     const srcLabel = sNode ? detectEpisodeSourceLabel(sNode) : `第 ${seq} 章`;
     return {
-      id: String(sNode?.chapterId || `ch_${seq}`),
+      id: String(sNode?.chapterId || bkNode?.chapterId || `ch_${seq}`),
       seq,
       title: srcLabel || `第 ${seq} 章`,
-      sliceLabel: String(sNode?.sliceLabel || ""),
-      startRune: Number(sNode?.sliceStartRune || 0),
-      endRune: Number(sNode?.sliceEndRune || 0),
+      sliceLabel: String(bkNode?.sliceLabel || sNode?.sliceLabel || ""),
+      startRune: Number(bkNode?.sliceStartRune || sNode?.sliceStartRune || 0),
+      endRune: Number(bkNode?.sliceEndRune || sNode?.sliceEndRune || 0),
       canvasId: String(state.docId || ""),
       batchId: String(dNode?.batchId || ""),
       episodeCount: eps.length,
@@ -583,8 +653,8 @@ export function createNovelPromoController({
   }
 
   async function syncCurrentChapterToProject({ silent = true, forceCreate = false } = {}) {
-    const { sNode, bNode, dNode } = getGraphNovelNodes();
-    if (!sNode && !bNode) return null;
+    const { bkNode, sNode, bNode, dNode } = getGraphNovelNodes();
+    if (!bkNode && !sNode && !bNode) return null;
     let pid = getActiveProjectId();
     if (!pid && !forceCreate) return null;
 
@@ -592,30 +662,32 @@ export function createNovelPromoController({
       await saveCanvas({ silent: true, auto: true });
     }
     const chSummary = buildCurrentChapterSummary();
+    if (bkNode && !bkNode.chapterId) bkNode.chapterId = chSummary.id;
     if (sNode && !sNode.chapterId) sNode.chapterId = chSummary.id;
     const chapterBible = bNode ? buildNovelBibleFromNode(bNode, sNode, dNode) : null;
     const styleCode = resolveCanonicalNovelStyle(bNode, dNode);
 
     try {
       if (!pid) {
-        const bookTitle = String(sNode?.novelTitle || bNode?.novelTitle || state.name || "未命名连载小说")
+        const bookTitle = String(bkNode?.novelTitle || sNode?.novelTitle || bNode?.novelTitle || state.name || "未命名连载小说")
           .replace(/·第\d+章$/, "")
           .trim() || "未命名连载小说";
         const createdRes = await api("POST", "/api/canvas/novel/projects", {
           title: bookTitle,
           genre: bNode?.genre || "",
-          eraSpec: bNode?.eraSpec || "",
+          eraSpec: bkNode?.eraSpec || bNode?.eraSpec || "",
           worldSummary: bNode?.worldSummary || "",
           style: styleCode || "",
           narrativePov: sNode?.narrativePov || bNode?.narrativePov || "first_person",
           adaptStyle: sNode?.adaptStyle || "viral_hook",
-          bookId: sNode?.bookId || "",
+          bookId: bkNode?.bookId || sNode?.bookId || "",
           vault: chapterBible || { title: bookTitle },
           chapters: [chSummary],
         });
         const savedProj = createdRes?.project;
         if (savedProj?.id) {
           pid = savedProj.id;
+          if (bkNode) bkNode.projectId = pid;
           if (sNode) sNode.projectId = pid;
           if (bNode) bNode.projectId = pid;
           projectsById.set(pid, savedProj);
@@ -637,9 +709,9 @@ export function createNovelPromoController({
         chapter: chSummary,
         chapterBible,
         style: styleCode || "",
-        eraSpec: bNode?.eraSpec || "",
+        eraSpec: bkNode?.eraSpec || bNode?.eraSpec || "",
         worldSummary: bNode?.worldSummary || "",
-        bookId: sNode?.bookId || "",
+        bookId: bkNode?.bookId || sNode?.bookId || "",
       });
       if (syncRes?.project?.id) {
         projectsById.set(syncRes.project.id, syncRes.project);
@@ -932,8 +1004,8 @@ export function createNovelPromoController({
 
   function syncHeaderProjectSlot(slotEl) {
     if (!slotEl) return;
-    const { sNode, bNode, dNode } = getGraphNovelNodes();
-    if (!sNode && !bNode && !dNode) {
+    const { bkNode, sNode, bNode, dNode } = getGraphNovelNodes();
+    if (!bkNode && !sNode && !bNode && !dNode) {
       slotEl.hidden = true;
       clear(slotEl);
       return;
@@ -956,8 +1028,8 @@ export function createNovelPromoController({
         if (loaded) syncHeaderProjectSlot(slotEl);
       });
     }
-    const seq = Math.max(1, Number(sNode?.chapterSeq || 1));
-    const bookTitle = cached?.title || sNode?.novelTitle || bNode?.novelTitle || "连载小说";
+    const seq = Math.max(1, Number(bkNode?.chapterSeq || sNode?.chapterSeq || 1));
+    const bookTitle = cached?.title || bkNode?.novelTitle || sNode?.novelTitle || bNode?.novelTitle || "连载小说";
     const totalCh = Math.max(seq, cached?.chapters?.length || 1);
     slotEl.appendChild(el("button", {
       type: "button",
@@ -965,13 +1037,13 @@ export function createNovelPromoController({
       title: "打开小说连载台：一键切换第 1..N 章画布、查看全书资产总库或新建下一章",
       onClick: () => { void openNovelProjectModal(); },
     }, `📚 《${bookTitle}》 · 第 ${seq}/${totalCh} 章 ▾`));
-    if (sNode) {
+    if (bkNode || sNode) {
       slotEl.appendChild(el("button", {
         type: "button",
         class: "btn btn-sm",
         style: { padding: "3px 8px", fontSize: "11.5px" },
         title: "封存当前章并开启下一章画布（自动共享全书资产总库与前情承接）",
-        onClick: () => openContinueNextChapterModal(sNode),
+        onClick: () => openContinueNextChapterModal(bkNode || sNode),
       }, "＋ 下一章"));
     }
   }
@@ -1027,20 +1099,43 @@ export function createNovelPromoController({
   }
 
   function applySliceResultToSourceNode(node, bookSummary, sliceRes) {
-    if (bookSummary?.id) {
-      node.bookId = bookSummary.id;
-      node.bookTotalRunes = Number(bookSummary.totalRunes || 0);
-      node.bookSegmentCount = Number(bookSummary.segmentCount || 0);
-      node.bookStructureKind = String(bookSummary.structureKind || "");
-      if (bookSummary.title && (!node.novelTitle || node.novelTitle === "烬雪断簪录")) {
-        node.novelTitle = bookSummary.title;
+    const applyMeta = (target) => {
+      if (!target) return;
+      if (bookSummary?.id) {
+        target.bookId = bookSummary.id;
+        target.bookTotalRunes = Number(bookSummary.totalRunes || 0);
+        target.bookSegmentCount = Number(bookSummary.segmentCount || 0);
+        target.bookStructureKind = String(bookSummary.structureKind || "");
+        if (bookSummary.title) {
+          target.novelTitle = bookSummary.title;
+        }
       }
-    }
-    if (sliceRes) {
+      if (sliceRes) {
+        target.sliceStartRune = Number(sliceRes.startRune || 0);
+        target.sliceEndRune = Number(sliceRes.endRune || 0);
+        target.sliceLabel = String(sliceRes.label || "");
+      }
+    };
+
+    applyMeta(node);
+    if (node.type === "novel_source" && sliceRes) {
       node.novelText = String(sliceRes.text || "");
-      node.sliceStartRune = Number(sliceRes.startRune || 0);
-      node.sliceEndRune = Number(sliceRes.endRune || 0);
-      node.sliceLabel = String(sliceRes.label || "");
+      const upBk = findLinkedUpstreamBookNode(node);
+      if (upBk) applyMeta(upBk);
+    } else if (node.type === "novel_book") {
+      const sNode = findConnectedNode(node.id, "novel_source");
+      if (sNode) {
+        applyMeta(sNode);
+        if (sliceRes) {
+          sNode.novelText = String(sliceRes.text || "");
+          sNode.splitMode = "episodes";
+          sNode.episodeCountMode = sNode.episodeCountMode || "auto";
+        }
+      }
+      const bNode = sNode ? findConnectedNode(sNode.id, "novel_bible") : (state.graph?.nodes || []).find((n) => n.type === "novel_bible");
+      if (bNode && node.novelTitle && (!bNode.novelTitle || bNode.novelTitle === "烬雪断簪录")) {
+        bNode.novelTitle = node.novelTitle;
+      }
     }
   }
 
@@ -1244,17 +1339,23 @@ export function createNovelPromoController({
 
   // ==================== Serialized Multi-Chapter Continuation Wizard (#328) ====================
   function openContinueNextChapterModal(anchorNode) {
+    const { bkNode: graphBk, sNode: graphS } = getGraphNovelNodes();
+    const bkNode = anchorNode?.type === "novel_book" ? anchorNode : graphBk;
     const sNode = anchorNode?.type === "novel_source"
       ? anchorNode
-      : (findConnectedNode(anchorNode?.id, "novel_source") || (state.graph?.nodes || []).find((n) => n.type === "novel_source"));
+      : (findConnectedNode(anchorNode?.id, "novel_source") || graphS);
     if (!sNode) {
-      toast("当前画布未找到「1. 小说原作与分集」节点");
+      toast("当前画布未找到「本章原文与分集」节点");
       return;
     }
     const bNode = findConnectedNode(sNode.id, "novel_bible");
     const dNode = findConnectedNode(sNode.id, "novel_director");
-    const nextSeq = Math.max(2, Number(sNode.chapterSeq || 1) + 1);
-    const hasBookMore = Boolean(sNode.bookId && sNode.bookTotalRunes > 0 && (sNode.sliceEndRune || 0) < sNode.bookTotalRunes);
+    const curBookId = String(bkNode?.bookId || sNode.bookId || "");
+    const curTotalRunes = Number(bkNode?.bookTotalRunes || sNode.bookTotalRunes || 0);
+    const curEndRune = Number(bkNode?.sliceEndRune || sNode.sliceEndRune || 0);
+    const curWinRunes = Number(bkNode?.sliceWindowRunes || sNode.sliceWindowRunes || 12000);
+    const nextSeq = Math.max(2, Number(bkNode?.chapterSeq || sNode.chapterSeq || 1) + 1);
+    const hasBookMore = Boolean(curBookId && curTotalRunes > 0 && curEndRune < curTotalRunes);
     const prevSummary = buildPreviousContextFromEpisodes(sNode.episodes);
     const lockedRefCount = countBibleLockedRefs(bNode);
     const bibleCount = (bNode?.characters?.length || 0) + (bNode?.props?.length || 0) + (bNode?.scenes?.length || 0);
@@ -1274,9 +1375,9 @@ export function createNovelPromoController({
       let nextSlice = null;
       if (hasBookMore) {
         try {
-          nextSlice = await api("POST", `/api/canvas/novel/books/${encodeURIComponent(sNode.bookId)}/slice`, {
-            startRune: sNode.sliceEndRune || 0,
-            windowRunes: sNode.sliceWindowRunes || 12000,
+          nextSlice = await api("POST", `/api/canvas/novel/books/${encodeURIComponent(curBookId)}/slice`, {
+            startRune: curEndRune,
+            windowRunes: curWinRunes,
           });
         } catch (e) {
           toast(e?.message || "读取下一段失败，可进入续章后手动选段");
@@ -1288,9 +1389,20 @@ export function createNovelPromoController({
         nodes: state.graph?.nodes || [],
         edges: state.graph?.edges || [],
       }));
+      const nextBk = clonedGraph.nodes.find((n) => n.id === bkNode?.id) || clonedGraph.nodes.find((n) => n.type === "novel_book");
       const nextS = clonedGraph.nodes.find((n) => n.id === sNode.id) || clonedGraph.nodes.find((n) => n.type === "novel_source");
       const nextB = clonedGraph.nodes.find((n) => n.id === bNode?.id) || clonedGraph.nodes.find((n) => n.type === "novel_bible");
       const nextD = clonedGraph.nodes.find((n) => n.id === dNode?.id) || clonedGraph.nodes.find((n) => n.type === "novel_director");
+      if (nextBk) {
+        if (proj?.id) nextBk.projectId = proj.id;
+        nextBk.chapterSeq = nextSeq;
+        nextBk.chapterId = `ch_${nextSeq}`;
+        if (nextSlice) {
+          nextBk.sliceStartRune = Number(nextSlice.startRune || 0);
+          nextBk.sliceEndRune = Number(nextSlice.endRune || 0);
+          nextBk.sliceLabel = String(nextSlice.label || "");
+        }
+      }
       if (nextS) {
         if (proj?.id) nextS.projectId = proj.id;
         nextS.chapterSeq = nextSeq;
@@ -1675,47 +1787,215 @@ export function createNovelPromoController({
     ]);
   }
 
-  async function openSwitchHistoryBookModal(node) {
-    try {
-      const res = await api("GET", "/api/canvas/novel/books");
-      const items = Array.isArray(res?.items) ? res.items : [];
-      if (!items.length) {
-        toast("暂无历史导入的长篇小说书源");
+  async function openNovelBookManagerModal(node) {
+    const paintManager = async () => {
+      await ensureProjectsLoaded({ force: true });
+      let items = [];
+      try {
+        const res = await api("GET", "/api/canvas/novel/books");
+        items = Array.isArray(res?.items) ? res.items : [];
+      } catch (e) {
+        toast(e?.message || "加载小说书库失败");
         return;
       }
-      const list = el("div", { class: "col", style: { gap: "6px", maxHeight: "50vh", overflowY: "auto", minWidth: "min(520px, 84vw)" } });
-      items.forEach((bk) => {
-        list.appendChild(el("div", { class: "card row", style: { justifyContent: "space-between", alignItems: "center", padding: "8px 12px", gap: "10px" } },
-          el("div", { class: "col", style: { gap: "2px", minWidth: "0" } },
-            el("strong", null, `《${bk.title}》`),
-            el("span", { class: "muted mono", style: { fontSize: "11.5px" } },
-              `${formatRuneCount(bk.totalRunes)} · 共 ${bk.segmentCount} 段${bk.fileName ? " · " + bk.fileName : ""}`
-            )
-          ),
+
+      let q = "";
+      const activeBookId = String(node?.bookId || "");
+      const searchIn = el("input", {
+        class: "input",
+        type: "search",
+        placeholder: "搜索已导入的小说书名或文件名…",
+        style: { flex: "1" },
+      });
+      const hiddenImportIn = el("input", { type: "file", accept: ".txt,.md,.markdown", hidden: true });
+      hiddenImportIn.addEventListener("change", async () => {
+        const f = hiddenImportIn.files?.[0];
+        hiddenImportIn.value = "";
+        if (!f) return;
+        closeModal();
+        const ok = await importNovelFileIntoNode(node, f);
+        if (ok) void openNovelBookManagerModal(node);
+      });
+
+      const listBox = el("div", { class: "col", style: { gap: "7px", maxHeight: "52vh", overflowY: "auto" } });
+      const renderRows = () => {
+        clear(listBox);
+        const kw = q.trim().toLowerCase();
+        const filtered = items.filter((bk) => !kw || `${bk.title || ""} ${bk.fileName || ""}`.toLowerCase().includes(kw));
+        if (!filtered.length) {
+          listBox.appendChild(el("div", { class: "pc-novel-book-empty" },
+            el("strong", { style: { fontSize: "13.5px" } }, items.length ? "没有匹配的小说" : "书库中还没有已导入的小说"),
+            el("span", { class: "muted", style: { fontSize: "12px" } }, "支持导入任意大小（千字短篇至几百万字长篇）的 .txt / .md 文件，自动识别 UTF-8 / GBK 编码并建立高速选段索引。"),
+            el("button", {
+              type: "button",
+              class: "btn btn-sm btn-primary",
+              onClick: () => hiddenImportIn.click(),
+            }, "📂 导入本地小说 (.txt / .md)")
+          ));
+          return;
+        }
+        filtered.forEach((bk) => {
+          const isCurrent = activeBookId && bk.id === activeBookId;
+          const linkedProj = projectsList.find((p) => p.bookId === bk.id || (p.title && bk.title && p.title === bk.title));
+          let renaming = false;
+          const rowHost = el("div", { class: "pc-novel-vault-row" + (isCurrent ? " is-active" : "") });
+
+          const paintRow = () => {
+            clear(rowHost);
+            if (renaming) {
+              const nameIn = el("input", { class: "input", value: bk.title || "", style: { flex: "1" } });
+              const saveRename = async () => {
+                const nextTitle = nameIn.value.trim();
+                if (!nextTitle) {
+                  toast("书名不能为空");
+                  return;
+                }
+                try {
+                  await api("PATCH", `/api/canvas/novel/books/${encodeURIComponent(bk.id)}`, { title: nextTitle });
+                  bk.title = nextTitle;
+                  if (node?.bookId === bk.id) {
+                    node.novelTitle = nextTitle;
+                    syncBookNodeDownstream(node);
+                    recordEdit(false);
+                    renderWorkspace();
+                  }
+                  renaming = false;
+                  paintRow();
+                  toast(`已重命名为《${nextTitle}》`);
+                } catch (e) {
+                  toast(e?.message || "重命名失败");
+                }
+              };
+              nameIn.addEventListener("keydown", (ev) => {
+                if (ev.key === "Enter") { ev.preventDefault(); void saveRename(); }
+                if (ev.key === "Escape") { renaming = false; paintRow(); }
+              });
+              rowHost.append(
+                nameIn,
+                el("div", { class: "row", style: { gap: "4px", flexShrink: "0" } },
+                  el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: saveRename }, "保存"),
+                  el("button", { type: "button", class: "btn btn-sm", onClick: () => { renaming = false; paintRow(); } }, "取消")
+                )
+              );
+              setTimeout(() => nameIn.focus(), 10);
+              return;
+            }
+
+            rowHost.append(
+              el("div", { class: "col", style: { gap: "3px", minWidth: "0", flex: "1" } },
+                el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
+                  el("strong", { style: { fontSize: "13px" } }, `📖 《${bk.title}》`),
+                  isCurrent ? el("span", { class: "badge badge-accent" }, "● 当前挂载") : null,
+                  linkedProj ? el("span", { class: "badge mono" }, `连载项目 · ${linkedProj.chapterCount || 1} 章`) : null
+                ),
+                el("span", { class: "muted mono", style: { fontSize: "11px" } },
+                  `全书 ${formatRuneCount(bk.totalRunes)} · ${bk.segmentCount || 1} 片区${bk.fileName ? ` · ${bk.fileName}` : ""}`
+                )
+              ),
+              el("div", { class: "row", style: { gap: "5px", flexShrink: "0", alignItems: "center" } },
+                el("button", {
+                  type: "button",
+                  class: "btn btn-sm" + (isCurrent ? "" : " btn-primary"),
+                  onClick: async () => {
+                    try {
+                      const sl = await api("POST", `/api/canvas/novel/books/${encodeURIComponent(bk.id)}/slice`, {
+                        mode: "opening",
+                        windowRunes: node.sliceWindowRunes || 12000,
+                      });
+                      node.novelTitle = bk.title || node.novelTitle;
+                      if (linkedProj?.id) {
+                        const fullProj = await loadProjectDetail(linkedProj.id, { force: true });
+                        if (fullProj?.id) {
+                          node.projectId = fullProj.id;
+                          if (fullProj.eraSpec) node.eraSpec = fullProj.eraSpec;
+                          const { sNode, bNode, dNode } = getGraphNovelNodes();
+                          if (sNode) sNode.projectId = fullProj.id;
+                          if (bNode) {
+                            bNode.projectId = fullProj.id;
+                            if (fullProj.eraSpec && !bNode.eraSpec) bNode.eraSpec = fullProj.eraSpec;
+                            if (fullProj.style && !bNode.styleUserPicked) applyCanonicalNovelStyle(bNode, fullProj.style, { userPicked: true, dirNode: dNode });
+                          }
+                        }
+                      }
+                      applySliceResultToSourceNode(node, bk, sl);
+                      recordEdit(true);
+                      closeModal();
+                      toast(`已挂载《${bk.title}》并推送开篇选段至本章原文节点`);
+                    } catch (e) {
+                      toast(e?.message || "载入小说失败");
+                    }
+                  },
+                }, isCurrent ? "重新截取开篇" : "选用此书"),
+                el("button", {
+                  type: "button",
+                  class: "btn btn-sm",
+                  title: "修改书名",
+                  onClick: () => { renaming = true; paintRow(); },
+                }, "✏️"),
+                el("button", {
+                  type: "button",
+                  class: "btn btn-sm",
+                  title: "从小说书库中删除此书源",
+                  onClick: async () => {
+                    try {
+                      await api("DELETE", `/api/canvas/novel/books/${encodeURIComponent(bk.id)}`, {});
+                      items = items.filter((x) => x.id !== bk.id);
+                      const { bkNode, sNode } = getGraphNovelNodes();
+                      for (const target of [node, bkNode, sNode]) {
+                        if (target && target.bookId === bk.id) {
+                          target.bookId = "";
+                          target.bookTotalRunes = 0;
+                          target.sliceLabel = "";
+                        }
+                      }
+                      recordEdit(false);
+                      renderWorkspace();
+                      renderRows();
+                      toast(`已从书库移除《${bk.title}》`);
+                    } catch (e) {
+                      toast(e?.message || "删除书源失败");
+                    }
+                  },
+                }, "🗑️")
+              )
+            );
+          };
+          paintRow();
+          listBox.appendChild(rowHost);
+        });
+      };
+
+      searchIn.addEventListener("input", () => {
+        q = searchIn.value;
+        renderRows();
+      });
+      renderRows();
+
+      const body = el("div", { class: "col", style: { gap: "10px", minWidth: "min(620px, 90vw)" } },
+        hiddenImportIn,
+        el("div", { class: "row", style: { gap: "8px", alignItems: "center" } },
+          searchIn,
           el("button", {
             type: "button",
             class: "btn btn-sm btn-primary",
-            onClick: async () => {
-              const sl = await api("POST", `/api/canvas/novel/books/${encodeURIComponent(bk.id)}/slice`, {
-                mode: "opening",
-                windowRunes: node.sliceWindowRunes || 12000,
-              });
-              node.novelTitle = bk.title || node.novelTitle;
-              applySliceResultToSourceNode(node, bk, sl);
-              recordEdit(true);
-              closeModal();
-              toast(`已切换至《${bk.title}》黄金开篇片段`);
-            },
-          }, "选用此书")
-        ));
-      });
-      showModal("已导入的长篇书源库", list, [el("button", { type: "button", class: "btn", onClick: closeModal }, "关闭")]);
-    } catch (e) {
-      toast(e?.message || "加载书源列表失败");
-    }
+            onClick: () => hiddenImportIn.click(),
+          }, "📂 导入新小说 (.txt/.md)")
+        ),
+        listBox
+      );
+
+      showModal(`📚 小说书库管理（已收录 ${items.length} 本）`, body, [
+        el("button", { type: "button", class: "btn", onClick: closeModal }, "关闭"),
+      ]);
+    };
+    await paintManager();
   }
 
-  // ==================== Node 1: Novel Source & Fullscreen Episode Review Studio (#318) ====================
+  async function openSwitchHistoryBookModal(node) {
+    return openNovelBookManagerModal(node);
+  }
+
+  // ==================== Node 1: Novel Import & Management + Node 2: Chapter Source (#318, #334) ====================
   function getSplitSelectValue(node) {
     if (node.splitMode !== "episodes") return "single";
     return node.episodeCountMode === "custom" ? "episodes_custom" : "episodes_auto";
@@ -1750,28 +2030,19 @@ export function createNovelPromoController({
         .replace(/[《》「」『』]/g, " ")
         .replace(/\s+/g, " ")
         .trim();
-      const approxLen = decoded.length;
-      if (approxLen > LARGE_NOVEL_THRESHOLD_RUNES) {
-        const fd = new FormData();
-        fd.append("title", baseName || node.novelTitle || "");
-        fd.append("windowRunes", String(node.sliceWindowRunes || 12000));
-        fd.append("file", new Blob([decoded], { type: "text/plain;charset=utf-8" }), f.name);
-        const res = await api("POST", "/api/canvas/novel/books/import", fd);
-        node.novelTitle = res.book?.title || baseName || node.novelTitle;
-        node.splitMode = "episodes";
+      const fd = new FormData();
+      fd.append("title", baseName || node.novelTitle || "");
+      fd.append("windowRunes", String(node.sliceWindowRunes || 12000));
+      fd.append("file", new Blob([decoded], { type: "text/plain;charset=utf-8" }), f.name);
+      const res = await api("POST", "/api/canvas/novel/books/import", fd);
+      node.novelTitle = res.book?.title || baseName || node.novelTitle;
+      if (node.type === "novel_source") {
+        node.splitMode = decoded.length > LARGE_NOVEL_THRESHOLD_RUNES ? "episodes" : node.splitMode;
         node.episodeCountMode = node.episodeCountMode || "auto";
-        applySliceResultToSourceNode(node, res.book, res.initialSlice);
-        recordEdit(true);
-        toast(`已挂载全本《${node.novelTitle}》（${formatRuneCount(res.book?.totalRunes)}），默认截取黄金开篇，可点「🔍 选段/搜剧情」定位任意位置`);
-      } else {
-        node.bookId = "";
-        node.bookTotalRunes = 0;
-        node.sliceLabel = "";
-        node.novelText = decoded;
-        if (baseName) node.novelTitle = baseName;
-        recordEdit(true);
-        toast(`已导入《${node.novelTitle || f.name}》（${formatNovelCharCount(decoded)}）`);
       }
+      applySliceResultToSourceNode(node, res.book, res.initialSlice);
+      recordEdit(true);
+      toast(`已导入并收录《${node.novelTitle}》（全书 ${formatRuneCount(res.book?.totalRunes)}），选段已自动同步至本章原文`);
       return true;
     } catch (e) {
       toast(e?.message || "导入小说文件失败");
@@ -2607,10 +2878,284 @@ export function createNovelPromoController({
     }
   }
 
+  function spawnUpstreamBookNode(sourceNode) {
+    if (!sourceNode || !state.graph) return null;
+    const existing = findLinkedUpstreamBookNode(sourceNode) || (state.graph.nodes || []).find((n) => n.type === "novel_book");
+    if (existing) {
+      if (!(state.graph.edges || []).some((e) => e.from === existing.id && e.to === sourceNode.id)) {
+        state.graph.edges = state.graph.edges || [];
+        state.graph.edges.push({ id: shortId("edge"), from: existing.id, to: sourceNode.id });
+      }
+      syncBookNodeDownstream(existing, sourceNode);
+      recordEdit(true);
+      return existing;
+    }
+    const { bNode } = getGraphNovelNodes();
+    const bk = normalizeNovelPromoNode({
+      id: shortId("nbook"),
+      type: "novel_book",
+      title: "1. 小说导入与管理",
+      x: Math.max(16, (sourceNode.x || 36) - 388),
+      y: sourceNode.y || 52,
+      projectId: sourceNode.projectId || bNode?.projectId || "",
+      chapterId: sourceNode.chapterId || "",
+      chapterSeq: sourceNode.chapterSeq || 1,
+      novelTitle: sourceNode.novelTitle || bNode?.novelTitle || "",
+      eraSpec: bNode?.eraSpec || "",
+      bookId: sourceNode.bookId || "",
+      bookTotalRunes: sourceNode.bookTotalRunes || 0,
+      bookSegmentCount: sourceNode.bookSegmentCount || 0,
+      bookStructureKind: sourceNode.bookStructureKind || "",
+      sliceStartRune: sourceNode.sliceStartRune || 0,
+      sliceEndRune: sourceNode.sliceEndRune || 0,
+      sliceWindowRunes: sourceNode.sliceWindowRunes || 12000,
+      sliceLabel: sourceNode.sliceLabel || "",
+    }, catalog);
+    if (sourceNode.title === "1. 小说原作与分集") sourceNode.title = "2. 本章原文与分集";
+    state.graph.nodes.unshift(bk);
+    state.graph.edges = state.graph.edges || [];
+    state.graph.edges.push({ id: shortId("edge"), from: bk.id, to: sourceNode.id });
+    recordEdit(true);
+    toast("📚 已在左侧挂载独立的「小说导入与管理」节点");
+    return bk;
+  }
+
+  function renderNovelBookNodeBody(node) {
+    const wrap = el("div", { class: "col pc-xhs-node-body pc-novel-node-body", style: { gap: "8px" } });
+    const isImporting = importingBookIds.has(node.id);
+    const { sNode, bNode } = getGraphNovelNodes();
+
+    // Hydrate from legacy downstream node if user just loaded an older canvas or connected nodes
+    if (!node.bookId && sNode?.bookId) {
+      node.bookId = sNode.bookId;
+      node.bookTotalRunes = sNode.bookTotalRunes || 0;
+      node.bookSegmentCount = sNode.bookSegmentCount || 0;
+      node.bookStructureKind = sNode.bookStructureKind || "";
+      node.sliceStartRune = sNode.sliceStartRune || 0;
+      node.sliceEndRune = sNode.sliceEndRune || 0;
+      node.sliceLabel = sNode.sliceLabel || "";
+    }
+    if (!node.novelTitle && (sNode?.novelTitle || bNode?.novelTitle)) {
+      node.novelTitle = sNode?.novelTitle || bNode?.novelTitle || "";
+    }
+    if (!node.eraSpec && bNode?.eraSpec) {
+      node.eraSpec = bNode.eraSpec;
+    }
+
+    const fileInput = el("input", { type: "file", accept: ".txt,.md,.markdown", hidden: true });
+    fileInput.addEventListener("change", async () => {
+      const f = fileInput.files?.[0];
+      fileInput.value = "";
+      if (f) await importNovelFileIntoNode(node, f);
+    });
+
+    const titleIn = el("input", {
+      class: "input",
+      type: "text",
+      value: node.novelTitle || "",
+      placeholder: "小说书名（如：凡人修仙传）",
+      style: { flex: "1", minWidth: "0", fontWeight: "600" },
+    });
+    titleIn.addEventListener("change", () => {
+      node.novelTitle = titleIn.value.trim();
+      syncBookNodeDownstream(node, sNode, bNode);
+      recordEdit(false);
+    });
+
+    const importBtn = el("button", {
+      type: "button",
+      class: "btn btn-sm" + (node.bookId ? "" : " btn-primary"),
+      disabled: isImporting,
+      title: "导入 .txt / .md 小说文件并自动收入书库索引（支持 UTF-8 / GBK 与百万字全本）",
+      onClick: () => fileInput.click(),
+    }, isImporting ? "⏳ 索引中…" : "📂 导入小说");
+
+    const libraryBtn = el("button", {
+      type: "button",
+      class: "btn btn-sm",
+      title: "打开小说书库：查看所有已导入小说、切换载入、重命名或删除",
+      onClick: () => { void openNovelBookManagerModal(node); },
+    }, "📚 书库");
+
+    const eraIn = el("input", {
+      class: "input",
+      type: "text",
+      value: node.eraSpec || "",
+      placeholder: "具象年代与服制建筑（如：架空五代北宋粗麻短褐与夯土农舍）",
+      style: { fontSize: "12px" },
+    });
+    eraIn.addEventListener("change", () => {
+      node.eraSpec = eraIn.value.trim();
+      if (bNode) bNode.eraSpec = node.eraSpec;
+      recordEdit(false);
+    });
+
+    let bookSection = null;
+    if (node.bookId) {
+      const totalRunes = Math.max(1, Number(node.bookTotalRunes || 0));
+      const pctEnd = Math.min(100, Math.max(1, ((Number(node.sliceEndRune || 0) / totalRunes) * 100)));
+      const hasMoreNext = node.bookTotalRunes > 0 && (node.sliceEndRune || 0) < node.bookTotalRunes;
+      bookSection = el("div", { class: "pc-novel-book-banner col", style: { gap: "6px" } },
+        el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "6px" } },
+          el("span", { style: { fontSize: "11.5px", fontWeight: "600", color: "var(--accent)" } },
+            `📖 全书索引：${formatRuneCount(node.bookTotalRunes)}（${node.bookSegmentCount || 1} 片区）`
+          ),
+          el("button", {
+            type: "button",
+            class: "pc-link-btn",
+            title: "解绑当前书源（书库中仍保留）",
+            onClick: () => {
+              node.bookId = "";
+              node.bookTotalRunes = 0;
+              node.sliceLabel = "";
+              if (sNode) {
+                sNode.bookId = "";
+                sNode.bookTotalRunes = 0;
+                sNode.sliceLabel = "";
+              }
+              recordEdit(true);
+            },
+          }, "解绑")
+        ),
+        el("div", { class: "pc-novel-book-progress" },
+          el("div", { class: "pc-novel-book-progress-bar", style: { width: `${pctEnd.toFixed(1)}%` } })
+        ),
+        el("div", { class: "muted mono", style: { fontSize: "11px" } },
+          `推送选段：${node.sliceLabel || (sNode?.novelText ? formatNovelCharCount(sNode.novelText) : "尚未选段")}`
+        ),
+        el("div", { class: "row", style: { gap: "5px", flexWrap: "wrap" } },
+          el("button", {
+            type: "button",
+            class: "btn btn-sm btn-primary",
+            onClick: () => openBookNavigatorModal(node, () => renderWorkspace()),
+          }, "🔍 选段 / 全书搜名场面"),
+          hasMoreNext ? el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            title: "顺序切入紧邻下一段并自动推送到右侧「本章原文」节点",
+            onClick: async () => {
+              try {
+                const res = await api("POST", `/api/canvas/novel/books/${encodeURIComponent(node.bookId)}/slice`, {
+                  mode: "char_window",
+                  startRune: node.sliceEndRune || 0,
+                  windowRunes: node.sliceWindowRunes || 12000,
+                });
+                applySliceResultToSourceNode(node, null, res);
+                if (sNode) sNode.incrementalBible = true;
+                recordEdit(true);
+                toast(`已切入下一段并推送至本章：${res.label}`);
+              } catch (e) {
+                toast(e?.message || "切入下一段失败");
+              }
+            },
+          }, "⏭ 接力下一段") : null
+        )
+      );
+    } else {
+      bookSection = el("div", { class: "pc-novel-book-empty" },
+        el("span", { class: "muted", style: { fontSize: "11.5px", lineHeight: "1.5" } },
+          "导入 .txt / .md 小说即可自动建库、搜名场面并按进度选段推送给右侧节点；也可从书库一键调取已导入小说。"
+        ),
+        el("div", { class: "row", style: { gap: "6px", justifyContent: "center" } },
+          el("button", { type: "button", class: "btn btn-sm btn-primary", disabled: isImporting, onClick: () => fileInput.click() }, "📂 选择小说文件"),
+          el("button", { type: "button", class: "btn btn-sm", onClick: () => { void openNovelBookManagerModal(node); } }, "📚 打开小说书库")
+        )
+      );
+    }
+
+    // Embedded Serialized Chapter Management Ledger inside Node 1
+    const pid = getActiveProjectId();
+    const cachedProj = pid ? projectsById.get(pid) : null;
+    if (pid && !cachedProj && !inflightProjectLoads.has(pid)) {
+      void loadProjectDetail(pid).then((loaded) => {
+        if (loaded) renderWorkspace();
+      });
+    }
+    const curSeq = Math.max(1, Number(node.chapterSeq || sNode?.chapterSeq || 1));
+    const chapters = cachedProj?.chapters || [];
+    const chapterChips = chapters.length
+      ? el("div", { class: "row", style: { gap: "5px", flexWrap: "wrap" } },
+          ...chapters.map((ch) => {
+            const isCur = Boolean((state.docId && ch.canvasId === state.docId) || (!ch.canvasId && ch.seq === curSeq));
+            return el("button", {
+              type: "button",
+              class: "pc-novel-look-chip" + (isCur ? " is-active" : ""),
+              title: isCur ? `当前所在：第 ${ch.seq} 章` : `点击切换至第 ${ch.seq} 章画布（${ch.title || ""}）`,
+              onClick: async () => {
+                if (isCur) return;
+                if (ch.canvasId && typeof openCanvasById === "function") {
+                  await openCanvasById(ch.canvasId);
+                } else {
+                  void openNovelProjectModal();
+                }
+              },
+            }, `${isCur ? "● " : ""}第${ch.seq}章${ch.status === "done" ? " ✓" : ""}`);
+          })
+        )
+      : null;
+
+    const projectCard = el("div", { class: "pc-novel-chapter-box col", style: { gap: "6px" } },
+      el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "6px" } },
+        el("strong", { style: { fontSize: "11.5px" } },
+          pid ? `📑 连载章节管理（当前第 ${curSeq}/${Math.max(curSeq, chapters.length || 1)} 章）` : `📑 连载与多章管理（当前第 ${curSeq} 章）`
+        ),
+        el("button", {
+          type: "button",
+          class: "pc-link-btn",
+          onClick: () => { void openNovelProjectModal(); },
+        }, pid ? "台账与总库 ▸" : "开启连载台账 ▸")
+      ),
+      chapterChips,
+      cachedProj?.vault
+        ? el("span", { class: "muted mono", style: { fontSize: "10.5px" } },
+            `全书总库沉淀：👤 ${cachedProj.vault.characters?.length || 0} · 🗡️ ${cachedProj.vault.props?.length || 0} · 🏯 ${cachedProj.vault.scenes?.length || 0}`
+          )
+        : null,
+      el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          style: { flex: "1" },
+          title: "封存本章画布与分段，继承全书设定圣经与前情摘要开启下一章",
+          onClick: () => openContinueNextChapterModal(node),
+        }, "＋ 新建下一章"),
+        bNode ? el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          title: "查看全书资产总库并按需召回老角色/旧场景",
+          onClick: () => {
+            bNode.vaultMode = "vault";
+            openBibleReviewStudio(bNode);
+          },
+        }, "🗄️ 全书总库") : null
+      )
+    );
+
+    appendNodes(wrap,
+      fileInput,
+      el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
+        titleIn,
+        importBtn,
+        libraryBtn
+      ),
+      bookSection,
+      el("label", { class: "pc-xhs-field" },
+        el("span", null, "🏛️ 全书具象年代与服制建筑基准（防朝代混搭）"),
+        eraIn
+      ),
+      projectCard
+    );
+    return [wrap];
+  }
+
   function renderNovelSourceNodeBody(node) {
     const wrap = el("div", { class: "col pc-xhs-node-body pc-novel-node-body", style: { gap: "8px" } });
     const isAnalyzing = analyzingIds.has(node.id);
     const isImporting = importingBookIds.has(node.id);
+    const linkedBookNode = findLinkedUpstreamBookNode(node);
+    if (linkedBookNode) {
+      syncBookNodeDownstream(linkedBookNode, node);
+    }
 
     const titleIn = el("input", {
       class: "input",
@@ -2886,17 +3431,40 @@ export function createNovelPromoController({
       ? el("div", { class: "pc-novel-pacing-note", style: { fontSize: "11px", padding: "5px 8px" } }, `✨ ${node.aiPacingReason}`)
       : null;
 
+    const upstreamLinkBar = linkedBookNode
+      ? el("div", { class: "pc-novel-upstream-bar row", style: { justifyContent: "space-between", alignItems: "center", gap: "6px" } },
+          el("span", { style: { fontSize: "11.5px", minWidth: "0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } },
+            `🔗 书源：《${linkedBookNode.novelTitle || node.novelTitle || "未命名小说"}》 · 第 ${linkedBookNode.chapterSeq || node.chapterSeq || 1} 章`
+          ),
+          linkedBookNode.bookId
+            ? el("button", {
+                type: "button",
+                class: "pc-link-btn",
+                style: { flexShrink: "0" },
+                onClick: () => openBookNavigatorModal(linkedBookNode, () => renderWorkspace()),
+              }, "🔍 换选段")
+            : el("button", {
+                type: "button",
+                class: "pc-link-btn",
+                style: { flexShrink: "0" },
+                onClick: () => { void openNovelBookManagerModal(linkedBookNode); },
+              }, "📚 书库")
+        )
+      : null;
+
     appendNodes(wrap,
-      fileInput,
-      el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
+      !linkedBookNode ? fileInput : null,
+      upstreamLinkBar,
+      !linkedBookNode ? el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
         titleIn,
         importBtn,
-        !node.bookId ? el("button", { type: "button", class: "btn btn-sm", title: "从已导入的长篇书源库中选择", onClick: () => openSwitchHistoryBookModal(node) }, "📚") : null
-      ),
-      bookCard,
+        el("button", { type: "button", class: "btn btn-sm", title: "管理小说书库", onClick: () => { void openNovelBookManagerModal(node); } }, "📚"),
+        el("button", { type: "button", class: "btn btn-sm", title: "在左侧独立拆分出「📚 小说导入与管理」节点", onClick: () => spawnUpstreamBookNode(node) }, "拆分节点")
+      ) : null,
+      !linkedBookNode ? bookCard : null,
       el("div", { class: "col", style: { gap: "4px" } },
         el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center" } },
-          el("span", { class: "muted", style: { fontSize: "11.5px" } }, node.bookId ? "当前待拆解选段原文" : "小说原文（短篇直贴 / 长篇导入）"),
+          el("span", { class: "muted", style: { fontSize: "11.5px" } }, (linkedBookNode?.bookId || node.bookId) ? "本章待拆解选段原文" : "本章原文（可直接粘贴，或在左侧节点导入全书）"),
           el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
             charBadge,
             el("button", { type: "button", class: "pc-link-btn", onClick: () => openSourceReviewStudio(node) }, "⛶ 展开")
@@ -2919,7 +3487,7 @@ export function createNovelPromoController({
       povSel,
       adaptStyleSel,
       incLabel,
-      el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } }, analyzeBtn, expandStudioBtn, nextChapterBtn),
+      el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } }, analyzeBtn, expandStudioBtn, !linkedBookNode ? nextChapterBtn : null),
       pacingNoteEl,
       el("div", { class: "col", style: { gap: "4px", marginTop: "2px" } },
         el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center" } },
@@ -5500,12 +6068,14 @@ export function createNovelPromoController({
   }
 
   return {
+    renderNovelBookNodeBody,
     renderNovelSourceNodeBody,
     renderNovelBibleNodeBody,
     renderNovelDirectorNodeBody,
     openBibleReviewStudio,
     closeBibleStudio,
     openNovelProjectModal,
+    openNovelBookManagerModal,
     syncHeaderProjectSlot,
     handleJobSSE,
   };

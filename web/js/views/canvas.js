@@ -374,13 +374,13 @@ function dedupeGraphEdges(edges) {
 function normalizeGraphData(raw, catalog, recipes) {
   const nodes = Array.isArray(raw?.nodes) ? cloneData(raw.nodes) : [];
   const edges = dedupeGraphEdges(Array.isArray(raw?.edges) ? cloneData(raw.edges) : []);
-  const hasV2 = nodes.some((n) => ["parameters", "parameter", "reference", "combine", "output", "copy", "post", "persona", "topics", "batch_runner", "novel_source", "novel_bible", "novel_director"].includes(n.type));
+  const hasV2 = nodes.some((n) => ["parameters", "parameter", "reference", "combine", "output", "copy", "post", "persona", "topics", "batch_runner", "novel_book", "novel_source", "novel_bible", "novel_director"].includes(n.type));
   if (hasV2 || !nodes.length) {
     const cleanNodes = (nodes.length ? nodes : blankGraph(catalog).nodes).map((n) => {
       if (n.type === "persona" || n.type === "topics" || n.type === "batch_runner") {
         return normalizeXhsBatchNode(n, catalog);
       }
-      if (n.type === "novel_source" || n.type === "novel_bible" || n.type === "novel_director") {
+      if (n.type === "novel_book" || n.type === "novel_source" || n.type === "novel_bible" || n.type === "novel_director") {
         return normalizeNovelPromoNode(n, catalog);
       }
       if (n.type === "reference") {
@@ -1527,13 +1527,13 @@ export async function renderCanvas(host, ctx, params = {}) {
     if (state.activePanel === "assistant") state.activePanel = "";
     recordEdit(true);
     setTimeout(fitView, 20);
-    toast("已载入「小说推文工坊」：粘贴/导入小说 → 拆解人物道具场景设定圣经 → 混排漫画/社媒卡/信息图出图");
+    toast("已载入「小说推文工坊」：小说导入与管理 → 本章分集拆解 → 设定圣经 → 漫剧分镜出图");
   }
 
   const novelPromoQuickBtn = el("button", {
     type: "button",
     class: "btn btn-sm",
-    title: "一键载入「小说原作 → 人物/道具/场景设定圣经 → 漫画分镜/社媒卡/信息图混排」小说推文工坊",
+    title: "一键载入「小说导入管理 → 本章分集拆解 → 设定圣经 → 漫剧导演台」4 节点小说推文工坊",
     onClick: applyNovelPromoTemplate,
   }, "📖 小说推文");
 
@@ -1663,7 +1663,8 @@ export async function renderCanvas(host, ctx, params = {}) {
     if (n.type === "persona") return n.title || "博主身份";
     if (n.type === "topics") return n.title || "批量选题";
     if (n.type === "batch_runner") return n.title || "轮询出图+文";
-    if (n.type === "novel_source") return n.title || "小说原作与分集";
+    if (n.type === "novel_book") return n.title || "小说导入与管理";
+    if (n.type === "novel_source") return n.title || "本章原文与分集";
     if (n.type === "novel_bible") return n.title || "设定圣经";
     if (n.type === "novel_director") return n.title || "漫画推文导演台";
     return n.type;
@@ -1701,6 +1702,11 @@ export async function renderCanvas(host, ctx, params = {}) {
       if (t === "topics") {
         return [
           { type: "batch_runner", label: "🔁 轮询出图+文", hint: "逐篇出图+配文并支持断点续跑", recommended: true },
+        ];
+      }
+      if (t === "novel_book") {
+        return [
+          { type: "novel_source", label: "📖 本章原文与分集", hint: "将当前选段推送到本章进行拆解", recommended: true },
         ];
       }
       if (t === "novel_source") {
@@ -1752,9 +1758,14 @@ export async function renderCanvas(host, ctx, params = {}) {
         { type: "copy", label: "📝 文案生成", hint: "同步文案平台与口吻配置" },
       ];
     }
+    if (t === "novel_source") {
+      return [
+        { type: "novel_book", label: "📚 小说导入与管理", hint: "导入全本小说、管理书库与连载章节", recommended: true },
+      ];
+    }
     if (t === "novel_bible") {
       return [
-        { type: "novel_source", label: "📖 小说原作与分集", hint: "提供小说正文并一键拆解设定", recommended: true },
+        { type: "novel_source", label: "📖 本章原文与分集", hint: "提供本章正文并一键拆解设定", recommended: true },
       ];
     }
     if (t === "novel_director") {
@@ -1854,7 +1865,8 @@ export async function renderCanvas(host, ctx, params = {}) {
     ctxWorldPos = { x: Math.max(16, Math.round(worldX)), y: Math.max(16, Math.round(worldY)) };
     clear(ctxMenuEl);
     const items = [
-      { label: "📖 添加小说原作节点", hint: "粘贴章节或导入 .txt/.md", fn: () => addNodeOfType("novel_source", "", ctxWorldPos) },
+      { label: "📚 添加小说导入与管理节点", hint: "导入 .txt/.md 全书 / 书库与连载管理", fn: () => addNodeOfType("novel_book", "", ctxWorldPos) },
+      { label: "📖 添加本章原文与分集节点", hint: "拆解本章推文分集大纲", fn: () => addNodeOfType("novel_source", "", ctxWorldPos) },
       { label: "🎭 添加设定圣经节点", hint: "人物/道具/场景一致性锁图", fn: () => addNodeOfType("novel_bible", "", ctxWorldPos) },
       { label: "🎬 添加漫画推文导演台", hint: "漫画/社媒卡/信息图混排出图", fn: () => addNodeOfType("novel_director", "", ctxWorldPos) },
       { sep: true },
@@ -1970,7 +1982,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     if (type === "parameters") return 390;
     if (type === "batch_runner" || type === "novel_director") return 372;
     if (type === "novel_bible") return 364;
-    if (type === "topics" || type === "copy" || type === "novel_source") return 360;
+    if (type === "topics" || type === "copy" || type === "novel_source" || type === "novel_book") return 360;
     if (type === "reference") return 340;
     if (type === "persona") return 320;
     return 300;
@@ -2227,14 +2239,19 @@ export async function renderCanvas(host, ctx, params = {}) {
       if (fromNode.type === "persona") return "博主身份节点只能连到「批量选题」或「轮询出图+文」节点";
       if (fromNode.type === "topics") return "批量选题节点只能连到「轮询出图+文」节点";
       return "轮询出图+文节点已是批量终点，会自动生成独立笔记";
+    } else if (toNode.type === "novel_book") {
+      return "「小说导入与管理」是起始书源节点，请从其右侧输出圆点连向「本章原文与分集」";
+    } else if (toNode.type === "novel_source") {
+      if (fromNode.type !== "novel_book") return "本章原文与分集节点仅接收「小说导入与管理」节点";
     } else if (toNode.type === "novel_bible") {
-      if (fromNode.type !== "novel_source") return "设定圣经节点仅接收「小说原作与分集」节点";
+      if (fromNode.type !== "novel_source") return "设定圣经节点仅接收「本章原文与分集」节点";
     } else if (toNode.type === "novel_director") {
       if (!["novel_source", "novel_bible", "reference", "copy", "parameters"].includes(fromNode.type)) {
-        return "漫画推文导演台仅接收小说原作、设定圣经、参考图、参数或文案节点";
+        return "漫画推文导演台仅接收本章原文、设定圣经、参考图、参数或文案节点";
       }
-    } else if (fromNode.type === "novel_source" || fromNode.type === "novel_bible" || fromNode.type === "novel_director") {
-      if (fromNode.type === "novel_source") return "小说原作节点只能连到「设定圣经」或「漫画推文导演台」";
+    } else if (fromNode.type === "novel_book" || fromNode.type === "novel_source" || fromNode.type === "novel_bible" || fromNode.type === "novel_director") {
+      if (fromNode.type === "novel_book") return "小说导入与管理节点请连接到「本章原文与分集」节点";
+      if (fromNode.type === "novel_source") return "本章原文节点只能连到「设定圣经」或「漫画推文导演台」";
       if (fromNode.type === "novel_bible") return "设定圣经节点只能连到「漫画推文导演台」";
       return "漫画推文导演台已是推文生产终点";
     } else if (toNode.type === "post") {
@@ -2957,7 +2974,8 @@ export async function renderCanvas(host, ctx, params = {}) {
       : node.type === "persona" ? (node.title || "博主身份")
       : node.type === "topics" ? (node.title || "批量选题清单")
       : node.type === "batch_runner" ? (node.title || "轮询出图 + 文案")
-      : node.type === "novel_source" ? (node.title || "小说原作与分集")
+      : node.type === "novel_book" ? (node.title || "小说导入与管理")
+      : node.type === "novel_source" ? (node.title || "本章原文与分集")
       : node.type === "novel_bible" ? (node.title || "设定圣经（人物·道具·场景）")
       : node.type === "novel_director" ? (node.title || "漫画推文导演台")
       : "批量出图";
@@ -2970,6 +2988,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       : node.type === "persona" ? " pc-xhs-persona-node"
       : node.type === "topics" ? " pc-xhs-topics-node"
       : node.type === "batch_runner" ? " pc-xhs-batch-node"
+      : node.type === "novel_book" ? " pc-novel-book-node"
       : node.type === "novel_source" ? " pc-novel-source-node"
       : node.type === "novel_bible" ? " pc-novel-bible-node"
       : node.type === "novel_director" ? " pc-novel-director-node"
@@ -2982,7 +3001,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     });
 
     if (!guidedMode) {
-      const hasIn = node.type === "output" || node.type === "combine" || node.type === "copy" || node.type === "post" || node.type === "topics" || node.type === "batch_runner" || node.type === "novel_bible" || node.type === "novel_director";
+      const hasIn = node.type === "output" || node.type === "combine" || node.type === "copy" || node.type === "post" || node.type === "topics" || node.type === "batch_runner" || node.type === "novel_source" || node.type === "novel_bible" || node.type === "novel_director";
       const hasOut = node.type !== "post" && node.type !== "batch_runner" && node.type !== "novel_director";
       if (hasIn) {
         let suppressInClick = false;
@@ -3594,6 +3613,8 @@ export async function renderCanvas(host, ctx, params = {}) {
       body.append(...xhsBatch.renderTopicsNodeBody(node));
     } else if (node.type === "batch_runner") {
       body.append(...xhsBatch.renderBatchRunnerNodeBody(node));
+    } else if (node.type === "novel_book") {
+      body.append(...novelPromo.renderNovelBookNodeBody(node));
     } else if (node.type === "novel_source") {
       body.append(...novelPromo.renderNovelSourceNodeBody(node));
     } else if (node.type === "novel_bible") {
@@ -4607,17 +4628,30 @@ export async function renderCanvas(host, ctx, params = {}) {
       node = normalizeXhsBatchNode({ id, type: "topics", title: "批量选题清单", x, y }, catalog);
     } else if (type === "batch_runner") {
       node = normalizeXhsBatchNode({ id, type: "batch_runner", title: "轮询出图 + 文案", x, y }, catalog);
+    } else if (type === "novel_book") {
+      node = normalizeNovelPromoNode({ id, type: "novel_book", title: "1. 小说导入与管理", x, y }, catalog);
     } else if (type === "novel_source") {
-      node = normalizeNovelPromoNode({ id, type: "novel_source", title: "1. 小说原作与分集", x, y }, catalog);
+      const hasBook = existing.some((n) => n.type === "novel_book");
+      node = normalizeNovelPromoNode({ id, type: "novel_source", title: hasBook ? "2. 本章原文与分集" : "小说原作与分集", x, y }, catalog);
     } else if (type === "novel_bible") {
-      node = normalizeNovelPromoNode({ id, type: "novel_bible", title: "2. 设定圣经（人物·道具·场景）", x, y }, catalog);
+      const hasBook = existing.some((n) => n.type === "novel_book");
+      node = normalizeNovelPromoNode({ id, type: "novel_bible", title: hasBook ? "3. 设定圣经（人物·道具·场景）" : "2. 设定圣经（人物·道具·场景）", x, y }, catalog);
     } else if (type === "novel_director") {
-      node = normalizeNovelPromoNode({ id, type: "novel_director", title: "3. 漫画推文导演台", x, y }, catalog);
+      const hasBook = existing.some((n) => n.type === "novel_book");
+      node = normalizeNovelPromoNode({ id, type: "novel_director", title: hasBook ? "4. 漫画推文导演台" : "3. 漫画推文导演台", x, y }, catalog);
     } else {
       node = { id, type: "output", mode: "cartesian", repeat: 1, resolution: "1k", x, y };
     }
     state.graph.nodes.push(node);
     if (type === "post" && !customPos) wirePostNode(node);
+    if (type === "novel_book" && !customPos) {
+      const sDst = existing.find((n) => n.type === "novel_source");
+      if (sDst && !canConnect(id, sDst.id)) state.graph.edges.push({ id: uid("edge"), from: id, to: sDst.id });
+    }
+    if (type === "novel_source" && !customPos) {
+      const bkSrc = existing.find((n) => n.type === "novel_book");
+      if (bkSrc && !canConnect(bkSrc.id, id)) state.graph.edges.push({ id: uid("edge"), from: bkSrc.id, to: id });
+    }
     if (type === "topics" && !customPos) {
       const pSrc = existing.find((n) => n.type === "persona");
       if (pSrc && !canConnect(pSrc.id, id)) state.graph.edges.push({ id: uid("edge"), from: pSrc.id, to: id });
@@ -4655,7 +4689,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     const paint = () => {
       clear(listBox);
       const q = searchIn.value.trim().toLowerCase();
-      ["小红书批量", "生成流程", "高级节点", "单项参数"].forEach((grp) => {
+      ["小说推文", "小红书批量", "生成流程", "高级节点", "单项参数"].forEach((grp) => {
         const items = NODE_MENU_ENTRIES.filter((it) => it.group === grp && `${it.name} ${it.detail} ${it.parameter || ""}`.toLowerCase().includes(q));
         if (!items.length) return;
         listBox.appendChild(el("span", { class: "studio-row-label", style: { marginTop: "6px" } }, grp));
@@ -4687,6 +4721,7 @@ export async function renderCanvas(host, ctx, params = {}) {
 
   function extractAutoTitlePayloadFromGraph(nodes = [], currentName = "", excludeDocId = "", extraExisting = null) {
     const list = Array.isArray(nodes) ? nodes : [];
+    const novelBook = list.find((n) => n.type === "novel_book");
     const novelSrc = list.find((n) => n.type === "novel_source");
     const novelBible = list.find((n) => n.type === "novel_bible");
     const novelDir = list.find((n) => n.type === "novel_director");
@@ -4695,7 +4730,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     const batchNode = list.find((n) => n.type === "batch_runner");
     const copyNodes = list.filter((n) => n.type === "copy");
 
-    const kind = (novelSrc || novelBible || novelDir)
+    const kind = (novelBook || novelSrc || novelBible || novelDir)
       ? "novel_promo"
       : ((persona || topicsNode || batchNode) ? "xhs_batch" : "combo");
 
@@ -4744,7 +4779,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       || modRes?.defaultTextModel
       || "";
 
-    const cleanNovelTitle = String(novelSrc?.novelTitle || novelBible?.novelTitle || "")
+    const cleanNovelTitle = String(novelBook?.novelTitle || novelSrc?.novelTitle || novelBible?.novelTitle || "")
       .replace(/[《》「」『』]/g, " ")
       .replace(/\s+/g, " ")
       .trim();

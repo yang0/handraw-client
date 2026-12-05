@@ -72,12 +72,14 @@ func novelBooksRootDir() string {
 	return dir
 }
 
+var reValidBookID = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
+
 func novelBookDir(bookID string) string {
-	clean := regexp.MustCompile(`[^a-zA-Z0-9_-]`).ReplaceAllString(strings.TrimSpace(bookID), "")
-	if clean == "" {
+	trimmed := strings.TrimSpace(bookID)
+	if trimmed == "" || !reValidBookID.MatchString(trimmed) {
 		return ""
 	}
-	return filepath.Join(novelBooksRootDir(), clean)
+	return filepath.Join(novelBooksRootDir(), trimmed)
 }
 
 func isLikelyHeadingLine(trimmed string) bool {
@@ -655,12 +657,61 @@ func (s *Server) canvasNovelBookList(w http.ResponseWriter, r *http.Request) (an
 	})
 	var out []map[string]any
 	for i, it := range list {
-		if i >= 25 {
+		if i >= 100 {
 			break
 		}
 		out = append(out, summaryBookView(it.meta))
 	}
 	return map[string]any{"items": out}, nil
+}
+
+func (s *Server) canvasNovelBookPatch(w http.ResponseWriter, r *http.Request) (any, error) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	dir := novelBookDir(id)
+	if dir == "" {
+		return nil, notFound("无效的书源 ID")
+	}
+	meta, err := loadNovelBookMeta(id)
+	if err != nil {
+		return nil, err
+	}
+	var body struct {
+		Title string `json:"title"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	nextTitle := strings.TrimSpace(body.Title)
+	if nextTitle == "" {
+		return nil, bad("书名不能为空")
+	}
+	meta.Title = nextTitle
+	mb, err := json.Marshal(meta)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "meta.json"), mb, 0o644); err != nil {
+		return nil, err
+	}
+	return map[string]any{"book": summaryBookView(meta)}, nil
+}
+
+func (s *Server) canvasNovelBookDelete(w http.ResponseWriter, r *http.Request) (any, error) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	dir := novelBookDir(id)
+	if dir == "" {
+		return nil, notFound("无效的书源 ID")
+	}
+	if _, err := os.Stat(dir); err != nil {
+		if os.IsNotExist(err) {
+			return map[string]any{"ok": true}, nil
+		}
+		return nil, err
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		return nil, err
+	}
+	return map[string]any{"ok": true}, nil
 }
 
 func (s *Server) canvasNovelBookImport(w http.ResponseWriter, r *http.Request) (any, error) {

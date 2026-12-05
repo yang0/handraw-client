@@ -26,11 +26,18 @@ func builtinTemplates() []workflowTemplate {
 	return []workflowTemplate{
 		{
 			ID:   "tpl_novel_promo_studio",
-			Name: "小说推文工坊（原作拆解 → 设定圣经 → 沉浸漫剧分镜出图）",
-			Desc: "3 节点小说推文流水线：粘贴小说或导入 .txt/.md → AI 提取人物/道具/场景一致性设定圣经（统一画风与定妆图）→ 沉浸漫剧分镜与情绪故事卡混排并导出套图或条漫长图",
+			Name: "小说推文工坊（小说导入管理 → 本章拆解 → 设定圣经 → 漫剧导演台）",
+			Desc: "4 节点小说推文流水线：独立管理 .txt/.md 书源与连载章节 → 拆解本章分集大纲 → 锁定人物/道具/场景一致性设定圣经 → 沉浸漫剧分镜出图与条漫导出",
 			Nodes: []any{
 				map[string]any{
-					"id": "novel_src1", "type": "novel_source", "title": "1. 小说原作与分集", "x": 36, "y": 52,
+					"id": "novel_book1", "type": "novel_book", "title": "1. 小说导入与管理", "x": 28, "y": 52,
+					"novelTitle":       "烬雪断簪录",
+					"eraSpec":          "架空明制深冬皇城，朱墙白雪、飞鱼服与木簪粗袄分明",
+					"sliceWindowRunes": 12000,
+					"chapterSeq":       1,
+				},
+				map[string]any{
+					"id": "novel_src1", "type": "novel_source", "title": "2. 本章原文与分集", "x": 412, "y": 52,
 					"novelTitle":        "烬雪断簪录",
 					"splitMode":         "single",
 					"episodeCount":      3,
@@ -52,10 +59,11 @@ func builtinTemplates() []workflowTemplate {
 					},
 				},
 				map[string]any{
-					"id": "novel_bible1", "type": "novel_bible", "title": "2. 设定圣经（人物·道具·场景）", "x": 424, "y": 52,
+					"id": "novel_bible1", "type": "novel_bible", "title": "3. 设定圣经（人物·道具·场景）", "x": 800, "y": 52,
 					"presetId":     "preset_novel_palace",
 					"novelTitle":   "烬雪断簪录",
 					"genre":        "古风悬疑言情",
+					"eraSpec":      "架空明制深冬皇城，朱墙白雪、飞鱼服与木簪粗袄分明",
 					"worldSummary": "架空王朝冬夜皇城，朱墙白雪与冷冽宫灯交织，清冷克制的东方水墨手绘电影感",
 					"narrativePov": "first_person",
 					"characters": []any{
@@ -72,7 +80,7 @@ func builtinTemplates() []workflowTemplate {
 					},
 				},
 				map[string]any{
-					"id": "novel_dir1", "type": "novel_director", "title": "3. 漫画推文导演台", "x": 824, "y": 52,
+					"id": "novel_dir1", "type": "novel_director", "title": "4. 漫画推文导演台", "x": 1196, "y": 52,
 					"gateMode":       "plan_first",
 					"formatStrategy": "hybrid_promo",
 					"styleStrategy":  "single",
@@ -86,6 +94,7 @@ func builtinTemplates() []workflowTemplate {
 				},
 			},
 			Edges: []any{
+				map[string]any{"id": "e_np0", "from": "novel_book1", "to": "novel_src1"},
 				map[string]any{"id": "e_np1", "from": "novel_src1", "to": "novel_bible1"},
 				map[string]any{"id": "e_np2", "from": "novel_src1", "to": "novel_dir1"},
 				map[string]any{"id": "e_np3", "from": "novel_bible1", "to": "novel_dir1"},

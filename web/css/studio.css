@@ -9219,6 +9219,46 @@ dialog.modal-resource-editor .modal-body {
   color: var(--accent);
 }
 
+/* Dedicated Novel Import & Management Node (#334) */
+.pc-novel-book-node {
+  width: 360px;
+}
+.pc-novel-book-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 11px;
+  border-radius: 9px;
+  border: 1px dashed var(--line);
+  background: var(--paper);
+  text-align: center;
+}
+.pc-novel-book-progress {
+  height: 5px;
+  width: 100%;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--line) 70%, transparent);
+  overflow: hidden;
+}
+.pc-novel-book-progress-bar {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+}
+.pc-novel-chapter-box {
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+}
+.pc-novel-upstream-bar {
+  padding: 6px 9px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--line));
+  background: color-mix(in srgb, var(--accent) 5%, var(--paper));
+  color: var(--ink);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .pc-novel-proj-pill,
   .pc-novel-look-chip,
