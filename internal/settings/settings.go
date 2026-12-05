@@ -171,9 +171,10 @@ type Settings struct {
 	// AutoUpdateMode controls desktop auto-updates: "auto" (silent download &
 	// apply on quit, default), "notify" (check & notify only), or "off" (#182).
 	AutoUpdateMode     string               `json:"autoUpdateMode,omitempty"`
-	CostLimitCents     int                  `json:"costLimitCents"`
-	DefaultModel       string               `json:"defaultModel"`       // "site:<id>" or "<providerId>:<modelId>"
-	DefaultTextModel   string               `json:"defaultTextModel"`   // "", "site:auto", "site:<id>", "<providerId>:<modelId>", or "harness:<id>"
+	CostLimitCents              int    `json:"costLimitCents"`
+	DefaultModel                string `json:"defaultModel"`                          // "site:<id>" or "<providerId>:<modelId>"
+	DefaultModelMigratedVersion string `json:"defaultModelMigratedVersion,omitempty"` // one-time migration marker (#309)
+	DefaultTextModel            string `json:"defaultTextModel"`                      // "", "site:auto", "site:<id>", "<providerId>:<modelId>", or "harness:<id>"
 	DefaultVisionModel string               `json:"defaultVisionModel"` // "", "site:auto", "site:<id>", or "<providerId>:<modelId>"
 	QuickShotHotkey    string               `json:"quickShotHotkey"`
 	QuickShotEnabled   bool                 `json:"quickShotEnabled"`
@@ -304,6 +305,13 @@ func NormalizeAutoShare(in AutoShareConfig) AutoShareConfig {
 // CurrentPrivacyConsentVersion identifies the active first-run privacy & usage notice (#191).
 const CurrentPrivacyConsentVersion = "2026-11"
 
+// DefaultSiteImageModelRef is the recommended built-in site image model across all tabs (#309).
+const DefaultSiteImageModelRef = "site:gpt-image-2.6"
+
+// CurrentDefaultModelMigration marks the one-time automatic upgrade of legacy
+// empty or site:gpt-image-2.5 defaults to site:gpt-image-2.6 (#309).
+const CurrentDefaultModelMigration = "gpt-image-2.6"
+
 // HasPrivacyConsent reports whether the user has explicitly accepted the first-run notice.
 func (s Settings) HasPrivacyConsent() bool {
 	return strings.TrimSpace(s.PrivacyConsentVersion) != ""
@@ -317,8 +325,10 @@ func Defaults() Settings {
 		AutoSyncResources: true,
 		AutoCheckUpdate:   true,
 		AutoUpdateMode:    "auto",
-		CostLimitCents:    200,
-		QuickShotHotkey:   "Alt+Space",
+		CostLimitCents:              200,
+		DefaultModel:                DefaultSiteImageModelRef,
+		DefaultModelMigratedVersion: CurrentDefaultModelMigration,
+		QuickShotHotkey:             "Alt+Space",
 		QuickShotEnabled:  true,
 		MinimizeToTray:    true,
 		LaunchAtLogin:     false,
@@ -523,9 +533,11 @@ func load() Settings {
 	if err != nil {
 		return s
 	}
-	// Clear AutoUpdateMode before unmarshaling so legacy files that only store
-	// autoCheckUpdate=false migrate to "off" instead of keeping Default "auto".
+	// Clear AutoUpdateMode and default-model migration markers before unmarshaling
+	// so legacy files accurately trigger one-time migrations instead of inheriting Defaults().
 	s.AutoUpdateMode = ""
+	s.DefaultModel = ""
+	s.DefaultModelMigratedVersion = ""
 	if err := json.Unmarshal(b, &s); err != nil {
 		// Keep the broken file for the user; start from defaults.
 		_ = os.Rename(appdir.Settings(), appdir.Settings()+".broken")
@@ -547,6 +559,14 @@ func load() Settings {
 	s.SkillMarkets = backfillOfficialMarkets(s.SkillMarkets, DefaultSkillMarkets())
 	s.ObsidianMarkets = backfillOfficialMarkets(s.ObsidianMarkets, DefaultObsidianMarkets())
 	s.AutoShare = NormalizeAutoShare(s.AutoShare)
+	if s.DefaultModelMigratedVersion != CurrentDefaultModelMigration {
+		curDef := strings.TrimSpace(s.DefaultModel)
+		if curDef == "" || strings.EqualFold(curDef, "site:gpt-image-2.5") {
+			s.DefaultModel = DefaultSiteImageModelRef
+		}
+		s.DefaultModelMigratedVersion = CurrentDefaultModelMigration
+		_ = save(s)
+	}
 	return s
 }
 

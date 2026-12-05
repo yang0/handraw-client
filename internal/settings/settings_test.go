@@ -93,3 +93,49 @@ func TestAutoUpdateModeMigration(t *testing.T) {
 		t.Fatalf("expected legacy autoCheckUpdate=true to migrate to auto, got mode=%q check=%v", st.AutoUpdateMode, st.AutoCheckUpdate)
 	}
 }
+
+func TestDefaultModelMigrationToGPTImage26(t *testing.T) {
+	appdir.SetRoot(t.TempDir())
+	Reset()
+	t.Cleanup(Reset)
+
+	// 1. Fresh defaults use site:gpt-image-2.6.
+	if st := Get(); st.DefaultModel != DefaultSiteImageModelRef || st.DefaultModelMigratedVersion != CurrentDefaultModelMigration {
+		t.Fatalf("expected fresh defaultModel=%q migrated=%q, got model=%q migrated=%q",
+			DefaultSiteImageModelRef, CurrentDefaultModelMigration, st.DefaultModel, st.DefaultModelMigratedVersion)
+	}
+
+	// 2. Legacy settings.json with defaultModel="site:gpt-image-2.5" migrates once to site:gpt-image-2.6.
+	if err := os.WriteFile(appdir.Settings(), []byte(`{"defaultModel":"site:gpt-image-2.5"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	Reset()
+	st := Get()
+	if st.DefaultModel != DefaultSiteImageModelRef {
+		t.Fatalf("expected legacy site:gpt-image-2.5 to migrate to %q, got %q", DefaultSiteImageModelRef, st.DefaultModel)
+	}
+	if st.DefaultModelMigratedVersion != CurrentDefaultModelMigration {
+		t.Fatalf("expected migration marker %q, got %q", CurrentDefaultModelMigration, st.DefaultModelMigratedVersion)
+	}
+
+	// 3. After migration, explicit user switch back to site:gpt-image-2.5 persists across reload.
+	if _, err := Update(func(s *Settings) error {
+		s.DefaultModel = "site:gpt-image-2.5"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	Reset()
+	if st2 := Get(); st2.DefaultModel != "site:gpt-image-2.5" {
+		t.Fatalf("expected post-migration manual override to persist, got %q", st2.DefaultModel)
+	}
+
+	// 4. Legacy custom BYOK provider defaultModel is preserved untouched.
+	if err := os.WriteFile(appdir.Settings(), []byte(`{"defaultModel":"openai:gpt-image-1"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	Reset()
+	if st3 := Get(); st3.DefaultModel != "openai:gpt-image-1" || st3.DefaultModelMigratedVersion != CurrentDefaultModelMigration {
+		t.Fatalf("expected custom BYOK defaultModel preserved, got model=%q migrated=%q", st3.DefaultModel, st3.DefaultModelMigratedVersion)
+	}
+}

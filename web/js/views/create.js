@@ -1135,15 +1135,19 @@ export async function renderCreate(root, ctx, params = {}) {
     const protectedList = findProtectedSelections();
     const requireSite = protectedList.length > 0;
     let firstSiteOpt = null;
+    let preferredSiteOpt = null;
+    const preferredSiteRef = String(modRes.defaultModel || "").startsWith("site:") ? modRes.defaultModel : "site:gpt-image-2.6";
     for (const opt of Array.from(modelSel.options)) {
       const isSiteOpt = String(opt.value || "").startsWith("site:");
       if (isSiteOpt && !firstSiteOpt) firstSiteOpt = opt;
+      if (isSiteOpt && opt.value === preferredSiteRef) preferredSiteOpt = opt;
       opt.disabled = requireSite && !isSiteOpt;
     }
     if (requireSite && !String(state.modelRef || "").startsWith("site:")) {
-      if (firstSiteOpt) {
-        modelSel.value = firstSiteOpt.value;
-        state.modelRef = firstSiteOpt.value;
+      const targetSiteOpt = preferredSiteOpt || firstSiteOpt;
+      if (targetSiteOpt) {
+        modelSel.value = targetSiteOpt.value;
+        state.modelRef = targetSiteOpt.value;
         refreshQuote();
       }
     }

@@ -67,11 +67,23 @@ export function studioSession(host, kind, defaults) {
   if (!saved) {
     try { saved = JSON.parse(sessionStorage.getItem(`studio-draft:${kind}`) || "null"); } catch {}
   }
+  // One-time migration: upgrade cached session drafts from legacy site:gpt-image-2.5
+  // to the new site:gpt-image-2.6 default while preserving any subsequent manual choice (#309).
+  const migKey = `handraw-default-model-mig-26-v1:${kind}`;
+  let migrated = false;
+  try { migrated = localStorage.getItem(migKey) === "1"; } catch {}
+  if (!migrated) {
+    if (saved && typeof saved === "object" && String(saved.modelRef || "").trim().toLowerCase() === "site:gpt-image-2.5") {
+      saved.modelRef = defaults?.modelRef || "site:gpt-image-2.6";
+    }
+    try { localStorage.setItem(migKey, "1"); } catch {}
+  }
   const state = Object.assign({}, defaults, saved || {});
   sessions.set(kind, state);
   const persist = () => {
     try { sessionStorage.setItem(`studio-draft:${kind}`, JSON.stringify(state)); } catch {}
   };
+  if (!migrated && saved) persist();
   for (const name of ["input", "change", "click"]) root.addEventListener(name, () => queueMicrotask(persist));
   return { root, state, persist };
 }

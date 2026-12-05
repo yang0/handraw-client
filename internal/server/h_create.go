@@ -958,7 +958,7 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 		body.Mode = "single"
 	}
 	if body.ModelRef == "" {
-		body.ModelRef = settings.Get().DefaultModel
+		body.ModelRef = firstStr(strings.TrimSpace(settings.Get().DefaultModel), DefaultSiteImageModelRef)
 	}
 	if body.ModelRef == "" {
 		return nil, bad("请先选择生图模型")

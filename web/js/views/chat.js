@@ -357,12 +357,24 @@ export async function renderChat(root, ctx, params = {}) {
   if (!page.isConnected) return;
 
   let skillsList = Array.isArray(skillsRes.items) ? skillsRes.items : [];
+  const defaultImgModel = modRes.defaultModel || "site:gpt-image-2.6";
+  // One-time migration for legacy saved chat sessions pinned to site:gpt-image-2.5 (#309).
+  const chatModelMigKey = "handraw-chat-model-mig-26-v1";
+  let needChatModelMig = false;
+  try { needChatModelMig = localStorage.getItem(chatModelMigKey) !== "1"; } catch {}
+  const migratedSessions = [];
   let sessions = (docsRes.items || []).map((d) => {
     let data = {};
     try {
       data = typeof d.data === "string" ? JSON.parse(d.data) : (d.data || {});
     } catch {}
-    return {
+    let imgRef = data.imageModelRef || defaultImgModel;
+    let upgraded = false;
+    if (needChatModelMig && String(imgRef).trim().toLowerCase() === "site:gpt-image-2.5") {
+      imgRef = defaultImgModel;
+      upgraded = true;
+    }
+    const sess = {
       id: d.id,
       name: d.name || "新聊天",
       updatedAt: d.updatedAt || data.updatedAt || Date.now(),
@@ -371,11 +383,19 @@ export async function renderChat(root, ctx, params = {}) {
         skillIds: Array.isArray(data.skillIds) ? data.skillIds : [],
         directPrompt: Boolean(data.directPrompt),
         textModelRef: data.textModelRef || modRes.sceneModels?.chat || modRes.defaultTextModel || "site:auto",
-        imageModelRef: data.imageModelRef || modRes.defaultModel || "site:gpt-image-2.6",
+        imageModelRef: imgRef,
         ratio: data.ratio || "3:4",
       },
     };
+    if (upgraded) migratedSessions.push(sess);
+    return sess;
   });
+  if (needChatModelMig) {
+    try { localStorage.setItem(chatModelMigKey, "1"); } catch {}
+    for (const ms of migratedSessions) {
+      persistChatSession(ms);
+    }
+  }
 
   const makeBlankSession = () => ({
     id: uid("chat"),
