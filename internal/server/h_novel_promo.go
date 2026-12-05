@@ -542,6 +542,7 @@ func (s *Server) canvasNovelAssetImage(w http.ResponseWriter, r *http.Request) (
 		ModelRef     string `json:"modelRef"`
 		Resolution   string `json:"resolution"`
 		Wait         *bool  `json:"wait"`
+		PreviewOnly  bool   `json:"previewOnly"`
 	}
 	if err := decode(r, &req); err != nil {
 		return nil, err
@@ -572,21 +573,27 @@ func (s *Server) canvasNovelAssetImage(w http.ResponseWriter, r *http.Request) (
 		layout = strings.TrimSpace(req.Layout)
 		ratio = firstStr(strings.TrimSpace(req.Ratio), "1:1")
 		mode = "pure-visual"
+		if layout != "" {
+			mode = "graphic-text"
+		}
 		title = "道具定妆 · " + firstStr(name, "关键信物")
 		theme = fmt.Sprintf("小说关键道具独立美术设定图：「%s」。%s外观材质与造型细节：%s。硬性要求：干净浅色纯背景居中展示该单一道具的清晰结构与材质细节，画面中严禁出现任何人物、手部或多余杂物。",
 			firstStr(name, "关键道具"), worldHint, desc)
 	case "scene":
 		refRole = "场景氛围"
-		layout = ""
+		layout = strings.TrimSpace(req.Layout)
 		ratio = firstStr(strings.TrimSpace(req.Ratio), "3:4")
 		mode = "pure-visual"
+		if layout != "" {
+			mode = "graphic-text"
+		}
 		title = "场景空镜 · " + firstStr(name, "核心场景")
 		theme = fmt.Sprintf("小说核心场景无人空镜环境设定图：「%s」。%s空间结构、陈设与光影色调：%s。硬性约束：纯环境空镜基准图，画面中严禁出现任何人物、角色背影剪影或动物，仅完整呈现空间建筑、陈设道具与光影氛围。",
 			firstStr(name, "核心场景"), worldHint, desc)
 	default:
 		kind = "character"
 		refRole = "角色长相"
-		layout = firstStr(strings.TrimSpace( req.Layout ), "IP-002")
+		layout = firstStr(strings.TrimSpace(req.Layout), "IP-002")
 		if p, pErr := s.packWithOnlineOfficial(r.Context(), false); pErr == nil && p != nil && len(p.Layouts) > 0 {
 			foundLay := false
 			for _, ly := range p.Layouts {
@@ -614,6 +621,23 @@ func (s *Server) canvasNovelAssetImage(w http.ResponseWriter, r *http.Request) (
 			firstStr(name, "主角"), roleNote, worldHint, desc)
 	}
 
+	styleCode := strings.TrimSpace(req.Style)
+	if req.PreviewOnly {
+		return map[string]any{
+			"ok":      true,
+			"kind":    kind,
+			"id":      req.ID,
+			"name":    name,
+			"refRole": refRole,
+			"title":   title,
+			"theme":   theme,
+			"style":   styleCode,
+			"layout":  layout,
+			"ratio":   ratio,
+			"mode":    mode,
+		}, nil
+	}
+
 	genRes, err := s.executeGenerate(r.Context(), generateRequest{
 		Mode:            "canvas",
 		Title:           firstNRunes(title, 36),
@@ -625,7 +649,7 @@ func (s *Server) canvasNovelAssetImage(w http.ResponseWriter, r *http.Request) (
 		Items: []generateItem{
 			{
 				Theme:  theme,
-				Style:  strings.TrimSpace(req.Style),
+				Style:  styleCode,
 				Layout: layout,
 				Ratio:  ratio,
 				Mode:   mode,
@@ -645,10 +669,35 @@ func (s *Server) canvasNovelAssetImage(w http.ResponseWriter, r *http.Request) (
 		shouldWait = *req.Wait
 	}
 	if !shouldWait {
+		firstImgID := ""
+		firstImgStatus := "queued"
+		if len(runObj.Images) > 0 {
+			firstImgID = runObj.Images[0].ID
+			if runObj.Images[0].Status != "" {
+				firstImgStatus = runObj.Images[0].Status
+			}
+		} else if imgs, _ := s.DB.Images(runObj.ID); len(imgs) > 0 {
+			firstImgID = imgs[0].ID
+			if imgs[0].Status != "" {
+				firstImgStatus = imgs[0].Status
+			}
+		}
 		return map[string]any{
-			"ok":    true,
-			"runId": runObj.ID,
-			"kind":  kind,
+			"ok":       true,
+			"runId":    runObj.ID,
+			"imageId":  firstImgID,
+			"status":   firstImgStatus,
+			"kind":     kind,
+			"id":       req.ID,
+			"name":     name,
+			"refRole":  refRole,
+			"title":    title,
+			"theme":    theme,
+			"style":    styleCode,
+			"layout":   layout,
+			"ratio":    ratio,
+			"mode":     mode,
+			"modelRef": runObj.Model,
 		}, nil
 	}
 
@@ -688,6 +737,37 @@ func (s *Server) canvasNovelAssetImage(w http.ResponseWriter, r *http.Request) (
 		case <-ticker.C:
 		}
 	}
+}
+
+// canvasNovelAssetStatus performs a lightweight local SQLite lookup of in-flight
+// or completed Novel Bible asset runs (#314) without triggering 200-run scans or
+// remote publish reconciliation.
+func (s *Server) canvasNovelAssetStatus(w http.ResponseWriter, r *http.Request) (any, error) {
+	var req struct {
+		RunIDs []string `json:"runIds"`
+	}
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	runs := map[string]store.Run{}
+	if s.DB == nil {
+		return map[string]any{"runs": runs}, nil
+	}
+	seen := map[string]bool{}
+	for _, rawID := range req.RunIDs {
+		rid := strings.TrimSpace(rawID)
+		if rid == "" || seen[rid] {
+			continue
+		}
+		seen[rid] = true
+		if len(seen) > 64 {
+			break
+		}
+		if run, err := s.DB.GetRun(rid); err == nil && run.ID != "" {
+			runs[rid] = run
+		}
+	}
+	return map[string]any{"runs": runs}, nil
 }
 
 // ---------- Hybrid-Format Novel Promo Storyboard Slide Planner ----------

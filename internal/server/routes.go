@@ -188,6 +188,7 @@ func (s *Server) routes() {
 	m.HandleFunc("DELETE /api/canvas/novel/bibles/{id}", s.h(s.canvasNovelBibleDelete))
 	m.HandleFunc("POST /api/canvas/novel/analyze", s.h(s.canvasNovelAnalyze))
 	m.HandleFunc("POST /api/canvas/novel/asset-image", s.h(s.canvasNovelAssetImage))
+	m.HandleFunc("POST /api/canvas/novel/asset-status", s.h(s.canvasNovelAssetStatus))
 	m.HandleFunc("POST /api/images/import", s.h(s.uploadImage))
 
 	// docs: articles, canvases (+ sync)

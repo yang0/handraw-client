@@ -363,7 +363,21 @@ function qualityChip(ranking, id) {
   return parts.length ? el("span", { class: "hrq-row" }, ...parts) : null;
 }
 
-export function openResourceDialog(title, items, selected, onSelect, { empty = "不指定", allowRandom = true, createKind = "", kind = "" } = {}) {
+export function openResourceDialog(title, items, selected, onSelect, opts = {}) {
+  if (title && typeof title === "object") {
+    const cfg = title;
+    title = cfg.title || "选择资源";
+    items = Array.isArray(cfg.items) ? cfg.items : [];
+    selected = cfg.selected || "";
+    onSelect = cfg.onSelect || cfg.onPick || (() => {});
+    opts = {
+      empty: cfg.empty !== undefined ? cfg.empty : (cfg.allowEmpty ? "纯视觉（不套图型）" : ""),
+      allowRandom: cfg.allowRandom ?? false,
+      createKind: cfg.createKind || "",
+      kind: cfg.kind || (items[0]?.number ? "style" : (items[0]?.prompt_zh !== undefined || items[0]?.name_en !== undefined ? "layout" : "")),
+    };
+  }
+  const { empty = "不指定", allowRandom = true, createKind = "", kind = "" } = opts || {};
   const search = el("input", { class: "input", type: "search", placeholder: "搜索编号、名称或关键词…", autofocus: true });
   const catBar = el("div", { class: "studio-cat-tabs", role: "group", "aria-label": `${title}分类` });
   // Styles / layouts get the website's 推荐 order and a waterfall layout (#168).

@@ -8780,3 +8780,99 @@ dialog.modal-resource-editor .modal-body {
 .pc-novel-hit-row:hover {
   border-color: var(--accent);
 }
+
+/* ==================== Novel Bible Fullscreen Casting Studio & Live Progress (#314) ==================== */
+.pc-novel-live-box {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--accent-soft, rgba(196, 62, 47, 0.08));
+  border: 1px solid color-mix(in srgb, var(--accent) 36%, var(--line));
+}
+.pc-novel-asset-card.is-generating {
+  border-color: var(--accent);
+  background: var(--accent-soft, rgba(196, 62, 47, 0.06));
+}
+.pc-novel-asset-thumb.is-spinning {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 15px;
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 48%, var(--line));
+  background: var(--accent-soft, rgba(196, 62, 47, 0.1));
+}
+.pc-bible-studio-card.is-highlighted {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 24%, transparent), 0 4px 14px rgba(42, 33, 24, 0.08);
+}
+.pc-bible-preview-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 112px;
+  padding: 14px 12px;
+  border-radius: 10px;
+  border: 1px dashed var(--line);
+  background: var(--paper);
+  color: var(--muted);
+  font-size: 12px;
+  text-align: center;
+}
+.pc-bible-live-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px dashed color-mix(in srgb, var(--accent) 48%, var(--line));
+  background: var(--accent-soft, rgba(196, 62, 47, 0.06));
+}
+.pc-bible-steps {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.pc-bible-step-pill {
+  font-size: 10.5px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+}
+.pc-bible-step-pill.is-done {
+  border-color: color-mix(in srgb, var(--accent) 30%, var(--line));
+  color: var(--ink);
+}
+.pc-bible-step-pill.is-active {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #fff;
+  font-weight: 600;
+}
+.pc-bible-preview-unlink {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  background: rgba(34, 28, 22, 0.72);
+  color: #fff;
+  font-size: 11px;
+  cursor: pointer;
+}
+.pc-bible-preview-unlink:hover {
+  background: rgba(183, 66, 39, 0.92);
+}
+.pc-bible-quick-add-row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 5px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .pc-bible-studio-card { transition: none; }
+}

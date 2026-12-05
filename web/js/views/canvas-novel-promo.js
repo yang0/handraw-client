@@ -1,7 +1,8 @@
-import { api, clear, closeModal, el, localImg, showModal, toast } from "../api.js";
-import { openMediaLightbox } from "../lightbox.js";
+import { api, clear, closeModal, copyText, el, localImg, remoteThumb, showModal, toast } from "../api.js";
+import { preflightGeneratePermissions } from "../economy.js";
+import { openMediaLightbox, revealWorkPath } from "../lightbox.js";
 import { createTextModelPicker } from "../skills-ui.js";
-import { openResourceDialog, randomFreeStyleCode, resourceName } from "./studio-controls.js";
+import { openResourceDialog, randomFreeStyleCode, resourceId, resourceName } from "./studio-controls.js";
 
 const LARGE_NOVEL_THRESHOLD_RUNES = 18000;
 
@@ -232,18 +233,24 @@ export function normalizeNovelPromoNode(n, catalog) {
       roleTag: String(ch?.roleTag || ""),
       appearance: String(ch?.appearance || ""),
       wardrobe: String(ch?.wardrobe || ""),
+      layout: String(ch?.layout || ""),
+      ratio: String(ch?.ratio || ""),
       refSpecs: Array.isArray(ch?.refSpecs) ? ch.refSpecs.filter(Boolean) : [],
     }));
     const normProps = (Array.isArray(n.props) ? n.props : []).map((pr, idx) => ({
       id: String(pr?.id || `prop_${idx + 1}`),
       name: String(pr?.name || ""),
       description: String(pr?.description || ""),
+      layout: String(pr?.layout || ""),
+      ratio: String(pr?.ratio || ""),
       refSpecs: Array.isArray(pr?.refSpecs) ? pr.refSpecs.filter(Boolean) : [],
     }));
     const normScenes = (Array.isArray(n.scenes) ? n.scenes : []).map((sc, idx) => ({
       id: String(sc?.id || `scene_${idx + 1}`),
       name: String(sc?.name || ""),
       description: String(sc?.description || ""),
+      layout: String(sc?.layout || ""),
+      ratio: String(sc?.ratio || ""),
       refSpecs: Array.isArray(sc?.refSpecs) ? sc.refSpecs.filter(Boolean) : [],
     }));
     return {
@@ -255,6 +262,7 @@ export function normalizeNovelPromoNode(n, catalog) {
       worldSummary: String(n.worldSummary || ""),
       narrativePov: ["first_person", "third_person", "dialogue"].includes(n.narrativePov) ? n.narrativePov : "first_person",
       imageModelRef: String(n.imageModelRef || ""), // "" = follow director
+      resolution: ["1k", "2k", "4k"].includes(n.resolution) ? n.resolution : "",
       activeTab: ["characters", "props", "scenes"].includes(n.activeTab) ? n.activeTab : "characters",
       characters: normChars,
       props: normProps,
@@ -336,8 +344,23 @@ export function createNovelPromoController({
   let biblesLoaded = false;
   const analyzingIds = new Set();
   const importingBookIds = new Set();
-  const generatingAssetKeys = new Set(); // `${nodeId}:${kind}:${assetId}`
-  let batchAssetGenBusy = false;
+  const assetJobs = new Map(); // `${nodeId}:${kind}:${assetId}` -> live job tracking object
+  let activeBibleStudio = null; // { nodeId, refreshLiveSlots, paintAll, close }
+  let pollAssetTimer = null;
+  let elapsedTickTimer = null;
+  let syncInFlight = false;
+  let batchSession = {
+    active: false,
+    nodeId: "",
+    total: 0,
+    completed: 0,
+    failed: 0,
+    canceled: 0,
+    pending: [], // [{ nodeId, kind, itemId }]
+    concurrency: 2,
+    stopped: false,
+    startedAt: 0,
+  };
 
   async function ensureBiblesLoaded() {
     try {
@@ -1217,24 +1240,196 @@ export function createNovelPromoController({
     return [wrap];
   }
 
-  // ==================== Node 2: Consistency World Bible (Characters / Props / Scenes) ====================
-  async function generateSingleAssetSheet(bibleNode, kind, item) {
-    const dirNode = findConnectedNode(bibleNode.id, "novel_director");
-    const key = `${bibleNode.id}:${kind}:${item.id}`;
-    if (generatingAssetKeys.has(key)) return false;
+  // ==================== Node 2: Consistency World Bible + Fullscreen Casting Studio (#314) ====================
+  const KIND_META = {
+    character: { label: "人物", icon: "👤", role: "角色长相", defLayout: "IP-002", defRatio: "4:3" },
+    prop: { label: "关键道具", icon: "🗡️", role: "服装道具", defLayout: "", defRatio: "1:1" },
+    scene: { label: "核心场景", icon: "🏯", role: "场景氛围", defLayout: "", defRatio: "3:4" },
+  };
 
-    const desc = kind === "character"
-      ? [item.appearance, item.wardrobe ? `当前服饰：${item.wardrobe}` : ""].filter(Boolean).join("；")
-      : (item.description || "");
-    if (!item.name && !desc) {
-      toast("请先填写名称与外观特征描述");
+  function assetJobKey(nodeId, kind, itemId) {
+    return `${nodeId}:${kind}:${itemId}`;
+  }
+
+  function isJobInFlightStatus(st) {
+    return st === "submitting" || st === "queued" || st === "running";
+  }
+
+  function isJobActiveStatus(st) {
+    return isJobInFlightStatus(st) || st === "batch_waiting";
+  }
+
+  function formatElapsedSec(startedAt) {
+    if (!startedAt) return "0s";
+    const sec = Math.max(1, Math.floor((Date.now() - startedAt) / 1000));
+    if (sec >= 60) {
+      const m = Math.floor(sec / 60);
+      const s = String(sec % 60).padStart(2, "0");
+      return `${m}:${s}`;
+    }
+    return `${sec}s`;
+  }
+
+  function bindAutoGrowAssetTa(ta, minHeight = 108, maxHeight = 320) {
+    const resize = () => {
+      if (!ta) return;
+      ta.style.height = "auto";
+      ta.style.height = `${Math.min(maxHeight, Math.max(minHeight, ta.scrollHeight + 2))}px`;
+    };
+    ta.addEventListener("input", resize);
+    ta.addEventListener("wheel", (e) => {
+      if (ta.scrollHeight > ta.clientHeight + 2) e.stopPropagation();
+    }, { passive: true });
+    requestAnimationFrame(resize);
+    return resize;
+  }
+
+  function findBibleNodeById(nodeId) {
+    return (state.graph.nodes || []).find((n) => n.id === nodeId && n.type === "novel_bible") || null;
+  }
+
+  function findBibleAssetItem(bibleNode, kind, itemId) {
+    if (!bibleNode) return null;
+    const list = kind === "character" ? bibleNode.characters : (kind === "prop" ? bibleNode.props : bibleNode.scenes);
+    return (list || []).find((x) => x.id === itemId) || null;
+  }
+
+  function getAssetDescText(kind, item) {
+    if (!item) return "";
+    if (kind === "character") {
+      return [item.appearance, item.wardrobe ? `当前服饰：${item.wardrobe}` : ""].filter(Boolean).join("；");
+    }
+    return String(item.description || "");
+  }
+
+  function collectAllBibleEntries(bibleNode) {
+    if (!bibleNode) return [];
+    const out = [];
+    (bibleNode.characters || []).forEach((item, idx) => out.push({ kind: "character", item, idx }));
+    (bibleNode.props || []).forEach((item, idx) => out.push({ kind: "prop", item, idx }));
+    (bibleNode.scenes || []).forEach((item, idx) => out.push({ kind: "scene", item, idx }));
+    return out;
+  }
+
+  function collectLockedLightboxItems(bibleNode) {
+    return collectAllBibleEntries(bibleNode)
+      .map(({ kind, item }) => {
+        const path = item.refSpecs?.[0]?.path || item.refSpecs?.[0]?.localPath || "";
+        if (!path) return null;
+        const meta = KIND_META[kind] || KIND_META.character;
+        return {
+          key: `${kind}:${item.id}`,
+          path,
+          thumb: path,
+          title: `${meta.icon} ${meta.label}定妆 · ${item.name || meta.label}${item.roleTag ? `（${item.roleTag}）` : ""}`,
+        };
+      })
+      .filter(Boolean);
+  }
+
+  function openBibleAssetLightbox(bibleNode, kind, itemId) {
+    const items = collectLockedLightboxItems(bibleNode);
+    if (!items.length) return;
+    const idx = Math.max(0, items.findIndex((x) => x.key === `${kind}:${itemId}`));
+    openMediaLightbox({
+      items,
+      index: idx,
+      title: `${bibleNode.novelTitle || "设定圣经"} · 定妆基准图`,
+    });
+  }
+
+  function resolveEffectiveAssetVisual(bibleNode, kind, item) {
+    const dirNode = findConnectedNode(bibleNode.id, "novel_director");
+    const meta = KIND_META[kind] || KIND_META.character;
+    const modelRef = bibleNode.imageModelRef || dirNode?.modelRef || state.modelRef || modRes?.defaultModel || "site:gpt-image-2.6";
+    const style = String(dirNode?.style1 || "").trim();
+    const resolution = bibleNode.resolution || dirNode?.resolution || "1k";
+    const layout = String(item?.layout || meta.defLayout || "").trim();
+    const ratio = String(item?.ratio || meta.defRatio || "3:4").trim();
+    return { dirNode, modelRef, style, resolution, layout, ratio };
+  }
+
+  function hasAnyInFlightAssetJob() {
+    for (const j of assetJobs.values()) {
+      if (isJobActiveStatus(j.status)) return true;
+    }
+    return batchSession.active && batchSession.pending.length > 0;
+  }
+
+  function notifyAssetProgressUI({ structural = false } = {}) {
+    if (activeBibleStudio) {
+      if (structural) activeBibleStudio.paintAll();
+      else activeBibleStudio.refreshLiveSlots();
+    } else {
+      renderWorkspace();
+    }
+  }
+
+  function ensureElapsedTicker() {
+    if (elapsedTickTimer) return;
+    elapsedTickTimer = setInterval(() => {
+      if (!hasAnyInFlightAssetJob()) {
+        clearInterval(elapsedTickTimer);
+        elapsedTickTimer = null;
+        return;
+      }
+      document.querySelectorAll("[data-bible-elapsed-key]").forEach((node) => {
+        const key = node.dataset.bibleElapsedKey;
+        const job = assetJobs.get(key);
+        if (job && isJobInFlightStatus(job.status)) {
+          node.textContent = formatElapsedSec(job.startedAt);
+        }
+      });
+    }, 1000);
+  }
+
+  function scheduleAssetStatusPoll(delayMs = 1100) {
+    clearTimeout(pollAssetTimer);
+    if (!hasAnyInFlightAssetJob()) return;
+    ensureElapsedTicker();
+    pollAssetTimer = setTimeout(async () => {
+      await syncActiveAssetRuns();
+      if (hasAnyInFlightAssetJob()) {
+        scheduleAssetStatusPoll(1200);
+      }
+    }, delayMs);
+  }
+
+  async function submitOneAssetJob(bibleNode, kind, item) {
+    const key = assetJobKey(bibleNode.id, kind, item.id);
+    const meta = KIND_META[kind] || KIND_META.character;
+    const desc = getAssetDescText(kind, item);
+    if (!String(item.name || "").trim() && !String(desc || "").trim()) {
+      toast(`请先填写${meta.label}名称或外观特征描述`);
       return false;
     }
+    const { modelRef, style, resolution, layout, ratio } = resolveEffectiveAssetVisual(bibleNode, kind, item);
+    const job = {
+      key,
+      nodeId: bibleNode.id,
+      kind,
+      itemId: item.id,
+      name: item.name || meta.label,
+      refRole: meta.role,
+      note: desc,
+      runId: "",
+      imageId: "",
+      status: "submitting",
+      startedAt: Date.now(),
+      finishedAt: 0,
+      remoteUrl: "",
+      path: "",
+      thumb: "",
+      error: "",
+      modelRef,
+      style,
+      layout,
+      ratio,
+    };
+    assetJobs.set(key, job);
+    ensureElapsedTicker();
+    notifyAssetProgressUI({ structural: false });
 
-    const chosenImageModel = bibleNode.imageModelRef || dirNode?.modelRef || state.modelRef || "";
-
-    generatingAssetKeys.add(key);
-    renderWorkspace();
     try {
       const res = await api("POST", "/api/canvas/novel/asset-image", {
         kind,
@@ -1243,188 +1438,1237 @@ export function createNovelPromoController({
         roleTag: item.roleTag || "",
         description: desc,
         worldSummary: bibleNode.worldSummary || "",
-        style: dirNode?.style1 || "",
-        modelRef: chosenImageModel,
-        resolution: dirNode?.resolution || "1k",
+        style,
+        layout: item.layout || "",
+        ratio: item.ratio || "",
+        modelRef,
+        resolution,
+        wait: false,
       });
-      if (res?.refSpec?.path) {
-        item.refSpecs = [res.refSpec];
-        recordEdit(true);
-        toast(`已生成「${item.name}」定妆基准图`);
-        return true;
-      }
+      job.runId = String(res?.runId || "");
+      job.imageId = String(res?.imageId || "");
+      job.status = String(res?.status || "queued");
+      job.refRole = res?.refRole || meta.role;
+      job.layout = res?.layout ?? job.layout;
+      job.ratio = res?.ratio || job.ratio;
+      job.modelRef = res?.modelRef || job.modelRef;
+      notifyAssetProgressUI({ structural: false });
+      scheduleAssetStatusPoll(500);
+      return true;
     } catch (e) {
-      toast(e?.message || `生成「${item.name || "资产"}」定妆图失败`);
-    } finally {
-      generatingAssetKeys.delete(key);
-      renderWorkspace();
+      job.status = "failed";
+      job.error = e?.message || "提交定妆生图失败";
+      job.finishedAt = Date.now();
+      if (batchSession.active && batchSession.nodeId === bibleNode.id) {
+        batchSession.failed++;
+      }
+      toast(job.error);
+      notifyAssetProgressUI({ structural: false });
+      void pumpBatchQueue();
+      return false;
     }
-    return false;
   }
 
-  function openAssetEditorModal(bibleNode, kind, idx) {
-    const list = kind === "character" ? bibleNode.characters : (kind === "prop" ? bibleNode.props : bibleNode.scenes);
-    const item = list?.[idx];
-    if (!item) return;
-
-    const kindLabel = kind === "character" ? "人物" : (kind === "prop" ? "关键道具" : "核心场景");
-    const defaultRole = kind === "character" ? "角色长相" : (kind === "prop" ? "服装道具" : "场景氛围");
-
-    const nameIn = el("input", { class: "input", type: "text", value: item.name || "", placeholder: `${kindLabel}名称` });
-    const roleTagIn = kind === "character"
-      ? el("input", { class: "input", type: "text", value: item.roleTag || "", placeholder: "男主 / 女主 / 反派 / 配角", style: { width: "150px" } })
-      : null;
-    const descTa = el("textarea", {
-      class: "textarea",
-      rows: "4",
-      placeholder: kind === "character"
-        ? "静态外貌与常服锚点（如：18岁山村清秀少年，皮肤微黑，浓眉黑眸眼神沉稳内敛，身穿洗得发白的青布短衫）——请勿写入单镜头临时动作"
-        : (kind === "prop"
-          ? "道具材质、颜色、器型与纹样锚点（如：巴掌大小的墨绿色古朴小瓶，瓶身布满暗金色叶片花纹，瓶颈细长）"
-          : "纯环境建筑、陈设与光影天气锚点（如：云雾缭绕的险峻青石山门，苍松古柏掩映飞檐楼阁，晨曦金光穿透山雾）"),
-    });
-    descTa.value = kind === "character" ? (item.appearance || "") : (item.description || "");
-    const wardrobeIn = kind === "character"
-      ? el("input", { class: "input", type: "text", value: item.wardrobe || "", placeholder: "可选：特殊换装/状态补充（如：黄枫谷青色弟子道袍）" })
-      : null;
-
-    let draftRefs = Array.isArray(item.refSpecs) ? [...item.refSpecs] : [];
-    const refPreviewWrap = el("div", { class: "row", style: { gap: "10px", alignItems: "center", flexWrap: "wrap" } });
-    const fileIn = el("input", { type: "file", accept: "image/*", hidden: true });
-
-    const paintRefPreview = () => {
-      clear(refPreviewWrap);
-      const curRef = draftRefs[0];
-      const path = curRef?.path || curRef?.localPath || "";
-      if (path) {
-        const imgUrl = localImg(path, 320);
-        refPreviewWrap.append(
-          el("img", {
-            src: imgUrl,
-            alt: item.name || kindLabel,
-            style: { width: "84px", height: "84px", objectFit: "cover", borderRadius: "8px", border: "1px solid var(--line)", cursor: "zoom-in" },
-            onClick: () => openMediaLightbox([{ src: localImg(path, 0), title: `${kindLabel}定妆图 · ${nameIn.value || item.name}` }], 0),
-          }),
-          el("div", { class: "col", style: { gap: "4px" } },
-            el("span", { class: "badge badge-ok" }, `✓ 已锁定${kindLabel}定妆图`),
-            el("button", {
-              type: "button",
-              class: "btn btn-sm",
-              onClick: () => {
-                draftRefs = [];
-                paintRefPreview();
-              },
-            }, "✕ 移除参考图（仅用文字锚点）")
-          )
-        );
-      } else {
-        refPreviewWrap.appendChild(el("span", { class: "muted", style: { fontSize: "12px" } },
-          kind === "scene"
-            ? "尚未绑定场景空镜图（未绑定时自动使用上方环境文字锚点；点击下方可一键生成无人空镜基准图）"
-            : `尚未绑定${kindLabel}定妆参考图（未绑定时自动使用文字锚点；绑定后出图模型将同时锁死视觉参考图）`
-        ));
+  async function pumpBatchQueue() {
+    if (!batchSession.active) return;
+    const bNode = findBibleNodeById(batchSession.nodeId);
+    if (!bNode || batchSession.stopped) {
+      // Drain remaining pending items if stopped
+      while (batchSession.pending.length > 0) {
+        const next = batchSession.pending.shift();
+        const k = assetJobKey(next.nodeId, next.kind, next.itemId);
+        if (assetJobs.get(k)?.status === "batch_waiting") {
+          assetJobs.delete(k);
+        }
       }
-    };
-    paintRefPreview();
+    } else {
+      let inFlight = 0;
+      for (const j of assetJobs.values()) {
+        if (j.nodeId === batchSession.nodeId && isJobInFlightStatus(j.status)) {
+          inFlight++;
+        }
+      }
+      while (inFlight < batchSession.concurrency && batchSession.pending.length > 0 && !batchSession.stopped) {
+        const next = batchSession.pending.shift();
+        const item = findBibleAssetItem(bNode, next.kind, next.itemId);
+        const k = assetJobKey(next.nodeId, next.kind, next.itemId);
+        if (!item) {
+          assetJobs.delete(k);
+          continue;
+        }
+        inFlight++;
+        void submitOneAssetJob(bNode, next.kind, item);
+      }
+    }
 
-    fileIn.addEventListener("change", async () => {
-      const f = fileIn.files?.[0];
-      fileIn.value = "";
-      if (!f) return;
+    // Check if entire batch session reached quiescence
+    let stillActive = batchSession.pending.length > 0;
+    if (!stillActive) {
+      for (const j of assetJobs.values()) {
+        if (j.nodeId === batchSession.nodeId && isJobInFlightStatus(j.status)) {
+          stillActive = true;
+          break;
+        }
+      }
+    }
+    if (!stillActive && batchSession.active) {
+      const { completed, total, failed, stopped } = batchSession;
+      batchSession.active = false;
+      notifyAssetProgressUI({ structural: false });
+      if (stopped) {
+        toast(`已停止后续排队（已完成 ${completed}/${total} 张）`);
+      } else if (total > 0) {
+        toast(failed > 0
+          ? `批量定妆结束：成功 ${completed} 张，失败 ${failed} 张`
+          : `🎉 批量定妆完成：共锁定 ${completed} 张设定基准图`);
+      }
+    }
+  }
+
+  async function syncActiveAssetRuns() {
+    if (syncInFlight) return;
+    const activeByRunId = new Map();
+    for (const job of assetJobs.values()) {
+      if (job.runId && isJobInFlightStatus(job.status)) {
+        activeByRunId.set(job.runId, job);
+      }
+    }
+    if (activeByRunId.size === 0) {
+      if (batchSession.active) await pumpBatchQueue();
+      return;
+    }
+
+    syncInFlight = true;
+    let stateChanged = false;
+    let terminalReached = false;
+    try {
+      const res = await api("POST", "/api/canvas/novel/asset-status", {
+        runIds: [...activeByRunId.keys()],
+      });
+      const runsMap = res?.runs || {};
+      for (const [rid, job] of activeByRunId.entries()) {
+        const run = runsMap[rid];
+        const im = run?.images?.[0];
+        if (!im) continue;
+
+        const nextStatus = String(im.status || job.status);
+        const nextRemote = String(im.remoteUrl || "");
+        const nextPath = String(im.path || "");
+        const nextThumb = String(im.thumb || im.path || "");
+        const nextErr = String(im.error || "");
+
+        if (
+          nextStatus !== job.status
+          || nextRemote !== job.remoteUrl
+          || nextPath !== job.path
+          || nextErr !== job.error
+        ) {
+          stateChanged = true;
+        }
+        job.status = nextStatus;
+        if (nextRemote) job.remoteUrl = nextRemote;
+        if (nextPath) job.path = nextPath;
+        if (nextThumb) job.thumb = nextThumb;
+        if (nextErr) job.error = nextErr;
+
+        if (nextStatus === "done" && nextPath) {
+          job.finishedAt = job.finishedAt || Date.now();
+          const bNode = findBibleNodeById(job.nodeId);
+          const item = findBibleAssetItem(bNode, job.kind, job.itemId);
+          if (item) {
+            const desc = getAssetDescText(job.kind, item);
+            item.refSpecs = [{
+              path: nextPath,
+              role: job.refRole,
+              label: item.name || job.name,
+              note: desc,
+            }];
+            recordEdit(false);
+          }
+          if (batchSession.active && batchSession.nodeId === job.nodeId) {
+            batchSession.completed++;
+          } else {
+            toast(`✓ 已锁定「${item?.name || job.name}」定妆基准图`);
+          }
+          terminalReached = true;
+        } else if (nextStatus === "failed" || nextStatus === "canceled") {
+          job.finishedAt = job.finishedAt || Date.now();
+          if (batchSession.active && batchSession.nodeId === job.nodeId) {
+            if (nextStatus === "canceled") batchSession.canceled++;
+            else batchSession.failed++;
+          }
+          terminalReached = true;
+        }
+      }
+    } catch {
+      // Ignore transient poll errors; next tick or SSE will retry.
+    } finally {
+      syncInFlight = false;
+    }
+
+    if (terminalReached && batchSession.active) {
+      await pumpBatchQueue();
+    }
+    if (stateChanged || terminalReached) {
+      notifyAssetProgressUI({ structural: false });
+    }
+  }
+
+  async function triggerSingleAssetSheet(bibleNode, kind, item) {
+    const key = assetJobKey(bibleNode.id, kind, item.id);
+    const existing = assetJobs.get(key);
+    if (existing && isJobInFlightStatus(existing.status)) {
+      toast("该项正在生成定妆图中，请稍候…");
+      return false;
+    }
+    const desc = getAssetDescText(kind, item);
+    if (!String(item.name || "").trim() && !String(desc || "").trim()) {
+      toast("请先填写名称与静态外观锚点词");
+      return false;
+    }
+    const { modelRef } = resolveEffectiveAssetVisual(bibleNode, kind, item);
+    const allowed = await preflightGeneratePermissions({ modelRef, count: 1 });
+    if (!allowed) return false;
+    return submitOneAssetJob(bibleNode, kind, item);
+  }
+
+  async function triggerBatchAssetSheets(bibleNode, entries) {
+    const valid = (entries || []).filter(({ kind, item }) => {
+      if (!item) return false;
+      const key = assetJobKey(bibleNode.id, kind, item.id);
+      if (isJobInFlightStatus(assetJobs.get(key)?.status)) return false;
+      const desc = getAssetDescText(kind, item);
+      return Boolean(String(item.name || "").trim() || String(desc || "").trim());
+    });
+    if (!valid.length) {
+      toast("当前没有可提交生图的有效设定项（请确认已填写名称或外观描述）");
+      return;
+    }
+    const { modelRef } = resolveEffectiveAssetVisual(bibleNode, valid[0].kind, valid[0].item);
+    const allowed = await preflightGeneratePermissions({ modelRef, count: valid.length });
+    if (!allowed) return;
+
+    batchSession = {
+      active: true,
+      nodeId: bibleNode.id,
+      total: valid.length,
+      completed: 0,
+      failed: 0,
+      canceled: 0,
+      pending: valid.map(({ kind, item }, idx) => {
+        const k = assetJobKey(bibleNode.id, kind, item.id);
+        assetJobs.set(k, {
+          key: k,
+          nodeId: bibleNode.id,
+          kind,
+          itemId: item.id,
+          name: item.name || KIND_META[kind]?.label || "资产",
+          refRole: KIND_META[kind]?.role || "角色长相",
+          status: "batch_waiting",
+          queueIndex: idx + 1,
+          queueTotal: valid.length,
+          startedAt: 0,
+        });
+        return { nodeId: bibleNode.id, kind, itemId: item.id };
+      }),
+      concurrency: 2,
+      stopped: false,
+      startedAt: Date.now(),
+    };
+    notifyAssetProgressUI({ structural: false });
+    await pumpBatchQueue();
+  }
+
+  async function cancelAssetGeneration(key) {
+    const job = assetJobs.get(key);
+    if (!job) return;
+    if (job.status === "batch_waiting") {
+      batchSession.pending = batchSession.pending.filter(
+        (p) => assetJobKey(p.nodeId, p.kind, p.itemId) !== key
+      );
+      assetJobs.delete(key);
+      batchSession.canceled++;
+      notifyAssetProgressUI({ structural: false });
+      await pumpBatchQueue();
+      return;
+    }
+    if (job.imageId && isJobInFlightStatus(job.status)) {
+      try {
+        await api("POST", `/api/images/${encodeURIComponent(job.imageId)}/cancel`, {});
+        job.status = "canceled";
+        job.finishedAt = Date.now();
+        notifyAssetProgressUI({ structural: false });
+        if (batchSession.active) await pumpBatchQueue();
+      } catch (e) {
+        toast(e?.message || "取消任务失败");
+      }
+    }
+  }
+
+  function stopBatchPendingQueue() {
+    if (!batchSession.active) return;
+    batchSession.stopped = true;
+    void pumpBatchQueue();
+  }
+
+  async function previewAssetAssembledPrompt(bibleNode, kind, item) {
+    const desc = getAssetDescText(kind, item);
+    if (!String(item.name || "").trim() && !String(desc || "").trim()) {
+      toast("请先填写名称与静态外观特征词后再预览提示词");
+      return;
+    }
+    const { style, layout, ratio } = resolveEffectiveAssetVisual(bibleNode, kind, item);
+    try {
+      const spec = await api("POST", "/api/canvas/novel/asset-image", {
+        kind,
+        id: item.id,
+        name: item.name || "",
+        roleTag: item.roleTag || "",
+        description: desc,
+        worldSummary: bibleNode.worldSummary || "",
+        style,
+        layout: item.layout || "",
+        ratio: item.ratio || "",
+        previewOnly: true,
+      });
+      const promptRes = await api("POST", "/api/prompt", {
+        style: spec.style || style,
+        layout: spec.layout || "",
+        theme: spec.theme || desc,
+        ratio: spec.ratio || ratio,
+        mode: spec.mode || "graphic-text",
+      });
+      const pObj = promptRes?.result || promptRes || {};
+      const assembled = pObj.primary || pObj.zh || pObj.en || spec.theme || desc;
+      const meta = KIND_META[kind] || KIND_META.character;
+      const body = el("div", { class: "col", style: { gap: "10px", minWidth: "min(620px, 86vw)" } },
+        el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
+          el("span", { class: "badge badge-accent" }, `${meta.icon} ${meta.label}定妆 · ${item.name || "未命名"}`),
+          spec.style ? el("span", { class: "badge" }, `画风 ${spec.style}`) : null,
+          spec.layout ? el("span", { class: "badge" }, `版式 ${spec.layout}`) : el("span", { class: "badge" }, "纯视觉设定图"),
+          el("span", { class: "badge" }, `比例 ${spec.ratio || ratio}`)
+        ),
+        promptRes?.siteModelOnlyNotice
+          ? el("p", { class: "muted", style: { margin: 0, fontSize: "12px", color: "var(--accent)" } }, promptRes.siteModelOnlyNotice)
+          : el("p", { class: "muted", style: { margin: 0, fontSize: "12px" } }, "以下提示词与正式定妆生图使用完全相同的规则拼接引擎："),
+        el("pre", { class: "xhs-studio-prompt-pre" }, assembled)
+      );
+      showModal(`👁 定妆提示词预览 · ${item.name || meta.label}`, body, [
+        el("button", {
+          type: "button",
+          class: "btn",
+          onClick: async () => toast((await copyText(assembled)) ? "已复制完整定妆提示词" : "复制失败"),
+        }, "📋 复制提示词"),
+        el("button", { type: "button", class: "btn btn-primary", onClick: closeModal }, "关闭"),
+      ]);
+    } catch (e) {
+      toast(e?.message || "预览定妆提示词失败");
+    }
+  }
+
+  // ==================== Fullscreen Novel Bible Review & Casting Studio (#314) ====================
+  function closeBibleStudio() {
+    if (activeBibleStudio && typeof activeBibleStudio.close === "function") {
+      activeBibleStudio.close();
+    }
+  }
+
+  function openBibleReviewStudio(bibleNode, { focusKind = "", focusId = "" } = {}) {
+    if (!bibleNode) return;
+    if (xhsBatch && typeof xhsBatch.closeReviewStudio === "function") {
+      xhsBatch.closeReviewStudio();
+    }
+    if (activeBibleStudio) {
+      if (activeBibleStudio.nodeId === bibleNode.id) {
+        if (focusKind && focusId && typeof activeBibleStudio.focusAsset === "function") {
+          activeBibleStudio.focusAsset(focusKind, focusId);
+        } else {
+          activeBibleStudio.paintAll();
+        }
+        return;
+      }
+      activeBibleStudio.close();
+    }
+
+    let studioFilter = focusKind && ["character", "prop", "scene"].includes(focusKind) ? "all" : "all"; // all | character | prop | scene | unlocked | locked
+    let studioSearch = "";
+    let studioLayout = "grid"; // grid | list
+    let highlightedCardKey = focusKind && focusId ? `${focusKind}:${focusId}` : "";
+    let savingBible = false;
+    let closed = false;
+
+    const overlay = el("div", {
+      class: "xhs-studio-overlay",
+      role: "dialog",
+      "aria-modal": "true",
+      "aria-label": "小说设定圣经全屏定妆审校台",
+    });
+
+    const headerEl = el("header", { class: "xhs-studio-header" });
+    const railSearchIn = el("input", {
+      type: "search",
+      class: "input xhs-studio-search",
+      placeholder: "搜索姓名、身份或外观特征词…",
+    });
+    const railFilterBar = el("div", { class: "xhs-studio-filters", role: "tablist" });
+    const railQuickAddBar = el("div", { class: "pc-bible-quick-add-row" });
+    const railListEl = el("div", { class: "xhs-studio-rail-list" });
+    const railEl = el("aside", { class: "xhs-studio-rail" },
+      el("div", { class: "xhs-studio-rail-top" }, railSearchIn, railFilterBar, railQuickAddBar),
+      railListEl
+    );
+
+    const mainHeadEl = el("div", { class: "xhs-studio-main-head" });
+    const mainGridEl = el("div", { class: "xhs-studio-slides is-grid" });
+    const mainFootEl = el("div", { class: "xhs-studio-main-foot" });
+    const mainScrollEl = el("div", { class: "xhs-studio-main-scroll" }, mainGridEl, mainFootEl);
+    const mainEl = el("main", { class: "xhs-studio-main" }, mainHeadEl, mainScrollEl);
+
+    const shellEl = el("div", { class: "xhs-studio-body" }, railEl, mainEl);
+    overlay.append(headerEl, shellEl);
+
+    const hiddenUploadIn = el("input", { type: "file", accept: "image/*", hidden: true });
+    let pendingUploadTarget = null;
+    hiddenUploadIn.addEventListener("change", async () => {
+      const f = hiddenUploadIn.files?.[0];
+      hiddenUploadIn.value = "";
+      const target = pendingUploadTarget;
+      pendingUploadTarget = null;
+      if (!f || !target) return;
       try {
         const fd = new FormData();
         fd.append("file", f);
         const up = await api("POST", "/api/images/import", fd);
         if (up?.path) {
-          draftRefs = [{ path: up.path, role: defaultRole, label: nameIn.value.trim() || item.name, note: descTa.value.trim() }];
-          paintRefPreview();
+          const meta = KIND_META[target.kind] || KIND_META.character;
+          target.item.refSpecs = [{
+            path: up.path,
+            role: meta.role,
+            label: target.item.name || meta.label,
+            note: getAssetDescText(target.kind, target.item),
+          }];
+          recordEdit(false);
+          refreshLiveSlots();
+          toast(`已为「${target.item.name || meta.label}」绑定本地定妆参考图`);
         }
       } catch (e) {
-        toast(e?.message || "上传参考图失败");
+        toast(e?.message || "导入定妆参考图失败");
       }
     });
+    overlay.appendChild(hiddenUploadIn);
 
-    const genBtn = el("button", {
-      type: "button",
-      class: "btn btn-sm btn-primary",
-      onClick: async () => {
-        item.name = nameIn.value.trim() || item.name;
-        if (kind === "character") {
-          item.roleTag = roleTagIn.value.trim();
-          item.appearance = descTa.value.trim();
-          item.wardrobe = wardrobeIn.value.trim();
+    const getFilteredEntries = () => {
+      const all = collectAllBibleEntries(bibleNode);
+      const q = studioSearch.trim().toLowerCase();
+      return all.filter(({ kind, item }) => {
+        const hasRef = Boolean(item.refSpecs?.[0]?.path || item.refSpecs?.[0]?.localPath);
+        if (studioFilter === "character" && kind !== "character") return false;
+        if (studioFilter === "prop" && kind !== "prop") return false;
+        if (studioFilter === "scene" && kind !== "scene") return false;
+        if (studioFilter === "unlocked" && hasRef) return false;
+        if (studioFilter === "locked" && !hasRef) return false;
+        if (q) {
+          const hay = `${item.name || ""} ${item.roleTag || ""} ${getAssetDescText(kind, item)}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+    };
+
+    const getCountsSummary = () => {
+      const chars = bibleNode.characters || [];
+      const props = bibleNode.props || [];
+      const scenes = bibleNode.scenes || [];
+      const hasRef = (it) => Boolean(it?.refSpecs?.[0]?.path || it?.refSpecs?.[0]?.localPath);
+      const lockedChars = chars.filter(hasRef).length;
+      const lockedProps = props.filter(hasRef).length;
+      const lockedScenes = scenes.filter(hasRef).length;
+      const allEntries = collectAllBibleEntries(bibleNode);
+      const unlockedEntries = allEntries.filter(({ kind, item }) => !hasRef(item) && (item.name || getAssetDescText(kind, item)));
+      let inFlightCnt = 0;
+      let waitingCnt = 0;
+      const activeNames = [];
+      for (const { kind, item } of allEntries) {
+        const j = assetJobs.get(assetJobKey(bibleNode.id, kind, item.id));
+        if (!j) continue;
+        if (isJobInFlightStatus(j.status)) {
+          inFlightCnt++;
+          if (activeNames.length < 3) activeNames.push(item.name || KIND_META[kind]?.label || "资产");
+        } else if (j.status === "batch_waiting") {
+          waitingCnt++;
+        }
+      }
+      return {
+        chars,
+        props,
+        scenes,
+        lockedChars,
+        lockedProps,
+        lockedScenes,
+        totalAll: allEntries.length,
+        lockedAll: lockedChars + lockedProps + lockedScenes,
+        unlockedEntries,
+        inFlightCnt,
+        waitingCnt,
+        activeNames,
+      };
+    };
+
+    const saveBibleToLibrary = async () => {
+      if (savingBible) return;
+      const sNode = findConnectedNode(bibleNode.id, "novel_source");
+      const payload = buildNovelBibleFromNode(bibleNode, sNode);
+      if (!payload?.title && !(payload?.characters?.length)) {
+        toast("请先填写书名或至少添加 1 位人物设定");
+        return;
+      }
+      savingBible = true;
+      paintHeader();
+      try {
+        const res = await api("POST", "/api/canvas/novel/bibles", payload);
+        if (res?.bible?.id) {
+          bibleNode.presetId = res.bible.id;
+          await ensureBiblesLoaded();
+        }
+        recordEdit(false);
+        toast(`已保存当前设定圣经「${payload.title || "未命名"}」及定妆绑定`);
+      } catch (e) {
+        toast(e?.message || "保存设定圣经失败");
+      } finally {
+        savingBible = false;
+        paintHeader();
+      }
+    };
+
+    const addNewAssetAndFocus = (kind) => {
+      let created = null;
+      if (kind === "character") {
+        created = { id: `char_${(bibleNode.characters?.length || 0) + 1}_${Math.random().toString(36).slice(2, 5)}`, name: "", roleTag: "配角", appearance: "", wardrobe: "", layout: "", ratio: "", refSpecs: [] };
+        bibleNode.characters = bibleNode.characters || [];
+        bibleNode.characters.push(created);
+      } else if (kind === "prop") {
+        created = { id: `prop_${(bibleNode.props?.length || 0) + 1}_${Math.random().toString(36).slice(2, 5)}`, name: "", description: "", layout: "", ratio: "", refSpecs: [] };
+        bibleNode.props = bibleNode.props || [];
+        bibleNode.props.push(created);
+      } else {
+        created = { id: `scene_${(bibleNode.scenes?.length || 0) + 1}_${Math.random().toString(36).slice(2, 5)}`, name: "", description: "", layout: "", ratio: "", refSpecs: [] };
+        bibleNode.scenes = bibleNode.scenes || [];
+        bibleNode.scenes.push(created);
+      }
+      if (studioFilter !== "all" && studioFilter !== kind && studioFilter !== "unlocked") {
+        studioFilter = "all";
+      }
+      highlightedCardKey = `${kind}:${created.id}`;
+      recordEdit(false);
+      paintAll();
+      requestAnimationFrame(() => {
+        const cardEl = mainGridEl.querySelector(`[data-bible-card-key="${highlightedCardKey}"]`);
+        if (cardEl) {
+          cardEl.scrollIntoView({ behavior: "smooth", block: "center" });
+          const firstInput = cardEl.querySelector("input");
+          if (firstInput) firstInput.focus();
+        }
+      });
+    };
+
+    const buildAssetPreviewDOM = (kind, item) => {
+      const meta = KIND_META[kind] || KIND_META.character;
+      const key = assetJobKey(bibleNode.id, kind, item.id);
+      const job = assetJobs.get(key);
+      const refPath = item.refSpecs?.[0]?.path || item.refSpecs?.[0]?.localPath || "";
+
+      if (job && isJobActiveStatus(job.status)) {
+        const st = job.status;
+        const stepIdx = st === "batch_waiting" ? 0 : (st === "submitting" ? 1 : (st === "queued" ? 2 : (job.remoteUrl ? 4 : 3)));
+        const stageText = st === "batch_waiting"
+          ? `⏳ 批量队列待调度（第 ${job.queueIndex || "?"}/${job.queueTotal || "?"} 项）`
+          : (st === "submitting"
+            ? "① 正在组装定妆提示词并提交任务…"
+            : (st === "queued"
+              ? "② 已进入生图队列，等待模型通道响应…"
+              : (job.remoteUrl
+                ? "④ 已出预览图，正在拉取无损高清原图并锁死参考…"
+                : `③ 模型正在绘制${kind === "character" ? "角色三视图 (IP-002)" : (kind === "prop" ? "道具设定图" : "场景无人空镜")}…`)));
+
+        const stepsRow = el("div", { class: "pc-bible-steps" },
+          ...[
+            [1, "1.组装提示词"],
+            [2, "2.队列调度"],
+            [3, "3.模型绘制"],
+            [4, "4.原图锁死"],
+          ].map(([idx, lbl]) => el("span", {
+            class: "pc-bible-step-pill" + (stepIdx === idx ? " is-active" : (stepIdx > idx ? " is-done" : "")),
+          }, lbl))
+        );
+
+        const remotePreviewNode = job.remoteUrl
+          ? el("img", {
+              src: remoteThumb(job.remoteUrl, 480),
+              alt: item.name || meta.label,
+              style: { maxHeight: "180px", width: "auto", borderRadius: "8px", margin: "4px auto 0", display: "block", border: "1px solid var(--line)" },
+            })
+          : null;
+
+        return el("div", { class: "pc-bible-live-stage" },
+          el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px" } },
+            el("strong", { style: { fontSize: "12.5px", color: "var(--accent)" } }, stageText),
+            el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
+              isJobInFlightStatus(st)
+                ? el("span", { class: "badge badge-accent mono", "data-bible-elapsed-key": key }, formatElapsedSec(job.startedAt))
+                : null,
+              el("button", {
+                type: "button",
+                class: "btn btn-sm",
+                style: { padding: "2px 8px", fontSize: "11px" },
+                onClick: () => { void cancelAssetGeneration(key); },
+              }, "✕ 取消")
+            )
+          ),
+          stepsRow,
+          job.modelRef ? el("div", { class: "muted mono", style: { fontSize: "11px" } },
+            `模型：${job.modelRef}${job.style ? ` · 画风 ${job.style}` : ""}${job.layout ? ` · 版式 ${job.layout}` : ""} · 比例 ${job.ratio || meta.defRatio}`
+          ) : null,
+          remotePreviewNode
+        );
+      }
+
+      if (refPath) {
+        return el("div", {
+          class: "xhs-studio-card-preview has-image",
+          title: "点击全屏放大检视定妆细节（支持左右键切换全部定妆图）",
+          onClick: () => openBibleAssetLightbox(bibleNode, kind, item.id),
+        },
+          el("img", { src: localImg(refPath, 640), alt: item.name || meta.label, loading: "lazy" }),
+          el("span", { class: "xhs-studio-preview-badge" }, `✓ 已锁${meta.label}基准图 · 点击放大`),
+          el("button", {
+            type: "button",
+            class: "pc-bible-preview-unlink",
+            title: "解绑此参考图（改回仅使用文字视觉锚点）",
+            onClick: (ev) => {
+              ev.stopPropagation();
+              item.refSpecs = [];
+              assetJobs.delete(key);
+              recordEdit(false);
+              refreshLiveSlots();
+            },
+          }, "✕ 解绑")
+        );
+      }
+
+      if (job && job.status === "failed") {
+        return el("div", { class: "xhs-studio-card-preview is-failed" },
+          el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center" } },
+            el("span", { style: { fontWeight: "600" } }, "✕ 定妆图生成失败"),
+            el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              onClick: () => { void triggerSingleAssetSheet(bibleNode, kind, item); },
+            }, "↻ 重试")
+          ),
+          job.error ? el("span", { class: "muted", style: { fontSize: "11.5px" } }, job.error) : null
+        );
+      }
+
+      return el("div", { class: "pc-bible-preview-empty" },
+        el("span", { style: { fontSize: "20px" } }, meta.icon),
+        el("span", null, kind === "character"
+          ? "尚未生成角色三视图 · 可点右下「🎨 单张生图」或顶部「🚀 批量出图」"
+          : (kind === "prop" ? "尚未生成关键道具图 · 可单张生图或批量补齐" : "尚未生成场景无人空镜图 · 可单张生图或批量补齐"))
+      );
+    };
+
+    const syncActionBtnState = (btn, kind, item) => {
+      if (!btn) return;
+      const key = assetJobKey(bibleNode.id, kind, item.id);
+      const job = assetJobs.get(key);
+      const hasRef = Boolean(item.refSpecs?.[0]?.path || item.refSpecs?.[0]?.localPath);
+      const active = Boolean(job && isJobActiveStatus(job.status));
+      btn.disabled = active;
+      btn.className = "btn btn-sm" + (!hasRef && !active ? " btn-primary" : "");
+      btn.textContent = active
+        ? (job.status === "batch_waiting" ? "⏳ 排队待出…" : "⚡ 绘制中…")
+        : (hasRef ? "↻ 重出这张" : "🎨 单张生图");
+    };
+
+    const refreshLiveSlots = () => {
+      if (closed) return;
+      paintHeader();
+      paintRail();
+      mainGridEl.querySelectorAll("[data-bible-preview-key]").forEach((host) => {
+        const [kind, itemId] = String(host.dataset.biblePreviewKey || "").split(":");
+        const item = findBibleAssetItem(bibleNode, kind, itemId);
+        if (!item) return;
+        clear(host);
+        host.appendChild(buildAssetPreviewDOM(kind, item));
+      });
+      mainGridEl.querySelectorAll("[data-bible-genbtn-key]").forEach((btn) => {
+        const [kind, itemId] = String(btn.dataset.bibleGenbtnKey || "").split(":");
+        const item = findBibleAssetItem(bibleNode, kind, itemId);
+        if (!item) return;
+        syncActionBtnState(btn, kind, item);
+      });
+    };
+
+    const paintHeader = () => {
+      clear(headerEl);
+      const sNode = findConnectedNode(bibleNode.id, "novel_source");
+      const bookTitle = bibleNode.novelTitle || sNode?.novelTitle || "未命名小说";
+      const counts = getCountsSummary();
+      const filtered = getFilteredEntries();
+      const isBatchRunning = batchSession.active && batchSession.nodeId === bibleNode.id;
+      const anyActive = counts.inFlightCnt > 0 || counts.waitingCnt > 0 || isBatchRunning;
+
+      let statusBadge = el("span", { class: "badge" }, "待定妆审校");
+      if (anyActive) {
+        const detailTxt = counts.activeNames.length
+          ? `⚡ 绘制中 (${counts.activeNames.join("、")})`
+          : `⚡ 定妆生图中 (${counts.inFlightCnt} 进行中)`;
+        statusBadge = el("span", { class: "badge badge-accent" }, detailTxt);
+      } else if (counts.totalAll > 0 && counts.lockedAll === counts.totalAll) {
+        statusBadge = el("span", { class: "badge badge-ok" }, "✓ 全部设定已锁图");
+      } else if (counts.lockedAll > 0) {
+        statusBadge = el("span", { class: "badge badge-warn" }, `已锁 ${counts.lockedAll}/${counts.totalAll}`);
+      }
+
+      const leftGroup = el("div", { class: "xhs-studio-head-left" },
+        el("button", { type: "button", class: "btn btn-sm", onClick: () => close() }, "← 返回画布"),
+        el("strong", { class: "xhs-studio-title" }, `🎭 设定圣经 · 全屏定妆台 · 《${bookTitle}》`),
+        statusBadge,
+        el("span", { class: "muted mono xhs-studio-stat-pill" },
+          `👤 人物 ${counts.lockedChars}/${counts.chars.length} · 🗡️ 道具 ${counts.lockedProps}/${counts.props.length} · 🏯 场景 ${counts.lockedScenes}/${counts.scenes.length}`
+        )
+      );
+
+      const rightGroup = el("div", { class: "xhs-studio-head-right" },
+        counts.lockedAll > 0 ? el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          title: "打开小说设定圣经定妆图本地输出文件夹",
+          onClick: () => revealWorkPath({ relDir: "工作流/小说设定圣经", create: true }),
+        }, "📂 定妆图目录") : null,
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          disabled: savingBible,
+          title: "保存当前设定圣经到跨画布复用库 (Ctrl/Cmd+S)",
+          onClick: () => { void saveBibleToLibrary(); },
+        }, savingBible ? "保存中…" : "💾 保存设定库"),
+        isBatchRunning
+          ? el("span", { class: "badge badge-accent mono", style: { padding: "5px 10px" } },
+              `进度 ${batchSession.completed}/${batchSession.total}${counts.waitingCnt > 0 ? ` · 待出 ${counts.waitingCnt}` : ""}`
+            )
+          : null,
+        (isBatchRunning && batchSession.pending.length > 0)
+          ? el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              onClick: () => stopBatchPendingQueue(),
+            }, `⏸ 停止后续排队 (${batchSession.pending.length})`)
+          : null,
+        (!isBatchRunning && counts.unlockedEntries.length > 0)
+          ? el("button", {
+              type: "button",
+              class: "btn btn-sm btn-primary",
+              title: "一键为所有尚未锁定参考图的人物、道具与场景批量生成定妆图，实时观看绘制进度",
+              onClick: () => { void triggerBatchAssetSheets(bibleNode, counts.unlockedEntries); },
+            }, `🚀 批量补齐未锁图 (${counts.unlockedEntries.length} 张)`)
+          : null,
+        (!isBatchRunning && filtered.length > 0)
+          ? el("button", {
+              type: "button",
+              class: "btn btn-sm" + (counts.unlockedEntries.length === 0 ? " btn-primary" : ""),
+              title: "按当前选定画风与生图模型，批量生成/重新生成右侧当前筛选列表中的全部资产图",
+              onClick: () => { void triggerBatchAssetSheets(bibleNode, filtered); },
+            }, counts.unlockedEntries.length === 0 ? `↻ 批量重出当前列表 (${filtered.length} 张)` : `⚡ 批量出当前筛选 (${filtered.length} 张)`)
+          : null
+      );
+
+      headerEl.append(leftGroup, rightGroup);
+    };
+
+    const paintRail = () => {
+      const counts = getCountsSummary();
+      clear(railFilterBar);
+      [
+        ["all", `全部 ${counts.totalAll}`],
+        ["character", `👤 人物 ${counts.chars.length}`],
+        ["prop", `🗡️ 道具 ${counts.props.length}`],
+        ["scene", `🏯 场景 ${counts.scenes.length}`],
+        ["unlocked", `⏳ 待锁图 ${counts.totalAll - counts.lockedAll}`],
+        ["locked", `✓ 已锁图 ${counts.lockedAll}`],
+      ].forEach(([fid, label]) => {
+        railFilterBar.appendChild(el("button", {
+          type: "button",
+          class: "pc-xhs-filter-pill" + (studioFilter === fid ? " is-active" : ""),
+          onClick: () => {
+            studioFilter = fid;
+            paintHeader();
+            paintRail();
+            paintMainCards();
+          },
+        }, label));
+      });
+
+      clear(railQuickAddBar);
+      [
+        ["character", "＋ 人物"],
+        ["prop", "＋ 道具"],
+        ["scene", "＋ 场景"],
+      ].forEach(([k, lbl]) => {
+        railQuickAddBar.appendChild(el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          onClick: () => addNewAssetAndFocus(k),
+        }, lbl));
+      });
+
+      clear(railListEl);
+      const filtered = getFilteredEntries();
+      if (!filtered.length) {
+        railListEl.appendChild(el("div", { class: "muted", style: { padding: "20px 10px", textAlign: "center", fontSize: "12px" } }, "暂无匹配设定资产"));
+        return;
+      }
+
+      filtered.forEach(({ kind, item }) => {
+        const meta = KIND_META[kind] || KIND_META.character;
+        const cardKey = `${kind}:${item.id}`;
+        const jobKey = assetJobKey(bibleNode.id, kind, item.id);
+        const job = assetJobs.get(jobKey);
+        const refPath = item.refSpecs?.[0]?.path || item.refSpecs?.[0]?.localPath || "";
+        const active = Boolean(job && isJobActiveStatus(job.status));
+
+        let thumb;
+        if (active) {
+          thumb = el("div", { class: "xhs-studio-rail-thumb is-ph", style: { color: "var(--accent)", borderColor: "var(--accent)" } }, "⚡");
+        } else if (refPath) {
+          thumb = el("img", { class: "xhs-studio-rail-thumb", src: localImg(refPath, 140), alt: item.name || "", loading: "lazy" });
         } else {
-          item.description = descTa.value.trim();
+          thumb = el("div", { class: "xhs-studio-rail-thumb is-ph" }, meta.icon);
         }
-        genBtn.disabled = true;
-        genBtn.textContent = "🎨 生成定妆图中…";
-        const ok = await generateSingleAssetSheet(bibleNode, kind, item);
-        genBtn.disabled = false;
-        genBtn.textContent = kind === "character" ? "🎨 AI 生成角色三视图 (IP-002)" : (kind === "prop" ? "🎨 AI 生成道具设定图" : "🎨 AI 生成无人空镜图");
-        if (ok && item.refSpecs?.length) {
-          draftRefs = [...item.refSpecs];
-          paintRefPreview();
-        }
-      },
-    }, kind === "character" ? "🎨 AI 生成角色三视图 (IP-002)" : (kind === "prop" ? "🎨 AI 生成道具设定图" : "🎨 AI 生成无人空镜图"));
 
-    const pickGalleryBtn = openRefPickerForList ? el("button", {
-      type: "button",
-      class: "btn btn-sm",
-      onClick: () => {
-        openRefPickerForList(draftRefs, 1, defaultRole, (pickedList) => {
-          draftRefs = (pickedList || []).slice(0, 1).map((r) => ({
-            ...r,
-            role: defaultRole,
-            label: nameIn.value.trim() || item.name,
-            note: descTa.value.trim(),
-          }));
-          paintRefPreview();
+        let stateBadge;
+        if (active) {
+          stateBadge = job.status === "batch_waiting"
+            ? el("span", { class: "badge", style: { fontSize: "10px", padding: "0 5px" } }, "⏳ 排队中")
+            : el("span", { class: "badge badge-accent mono", style: { fontSize: "10px", padding: "0 5px" } },
+                `⚡ 绘制中 ${formatElapsedSec(job.startedAt)}`
+              );
+        } else if (job?.status === "failed") {
+          stateBadge = el("span", { class: "badge badge-err", style: { fontSize: "10px", padding: "0 5px" } }, "✕ 失败");
+        } else if (refPath) {
+          stateBadge = el("span", { class: "badge badge-ok", style: { fontSize: "10px", padding: "0 5px" } }, "✓ 已锁图");
+        } else {
+          stateBadge = el("span", { class: "badge", style: { fontSize: "10px", padding: "0 5px" } }, "文字锚点");
+        }
+
+        railListEl.appendChild(el("button", {
+          type: "button",
+          class: "xhs-studio-rail-item" + (highlightedCardKey === cardKey ? " is-active" : ""),
+          onClick: () => {
+            highlightedCardKey = cardKey;
+            paintRail();
+            const cardEl = mainGridEl.querySelector(`[data-bible-card-key="${cardKey}"]`);
+            if (cardEl) {
+              cardEl.classList.add("is-highlighted");
+              cardEl.scrollIntoView({ behavior: "smooth", block: "center" });
+            }
+          },
+        },
+          thumb,
+          el("div", { class: "xhs-studio-rail-info" },
+            el("div", { class: "xhs-studio-rail-title" }, item.name || `未命名${meta.label}`),
+            el("div", { class: "xhs-studio-rail-meta" },
+              el("span", { class: "muted", style: { fontSize: "10.5px" } }, item.roleTag || meta.label),
+              stateBadge
+            )
+          )
+        ));
+      });
+    };
+
+    railSearchIn.addEventListener("input", () => {
+      studioSearch = railSearchIn.value;
+      paintRail();
+      paintMainCards();
+    });
+
+    const paintSubHeader = () => {
+      clear(mainHeadEl);
+      const dirNode = findConnectedNode(bibleNode.id, "novel_director");
+      const curStyle = dirNode?.style1 || "";
+
+      const styleChip = xhsBatch.renderStyleChip(curStyle || "未选画风", {
+        size: "xs",
+        reason: "定妆图与推文分镜共用统一画风 · 点击更换",
+        modelRef: bibleNode.imageModelRef || dirNode?.modelRef || state.modelRef || "",
+        onClick: () => {
+          openResourceDialog({
+            title: "选择统一漫画推文画风（定妆基准图与正片分镜共用）",
+            items: catalog?.styles || [],
+            selected: curStyle,
+            onPick: (picked) => {
+              if (picked && dirNode) {
+                dirNode.style1 = picked;
+                dirNode.styleUserPicked = true;
+                recordEdit(false);
+                paintSubHeader();
+              }
+            },
+          });
+        },
+      });
+
+      const modelSel = buildVendorImageModelSelect(modRes, bibleNode.imageModelRef || "", {
+        allowFollow: true,
+        followLabel: "🔗 跟随导演台生图模型",
+      });
+      modelSel.style.width = "220px";
+      modelSel.addEventListener("change", () => {
+        bibleNode.imageModelRef = modelSel.value;
+        recordEdit(false);
+        paintSubHeader();
+      });
+
+      const effRes = bibleNode.resolution || dirNode?.resolution || "1k";
+      const resSel = el("select", { class: "select select-sm", style: { width: "74px" }, title: "定妆图清晰度" },
+        ...["1k", "2k", "4k"].map((r) => el("option", { value: r, selected: effRes === r }, r.toUpperCase()))
+      );
+      resSel.addEventListener("change", () => {
+        bibleNode.resolution = resSel.value;
+        recordEdit(false);
+      });
+
+      const genreIn = el("input", {
+        class: "input",
+        type: "text",
+        value: bibleNode.genre || "",
+        placeholder: "题材（如：古风仙侠）",
+        style: { width: "145px", padding: "5px 8px", fontSize: "12.5px" },
+      });
+      genreIn.addEventListener("change", () => {
+        bibleNode.genre = genreIn.value.trim();
+        recordEdit(false);
+      });
+
+      const worldIn = el("input", {
+        class: "input",
+        type: "text",
+        value: bibleNode.worldSummary || "",
+        placeholder: "世界观时代建筑与光影基调（会自动注入所有定妆提示词）…",
+        style: { flex: "1", minWidth: "220px", padding: "5px 9px", fontSize: "12.5px" },
+      });
+      worldIn.addEventListener("change", () => {
+        bibleNode.worldSummary = worldIn.value.trim();
+        recordEdit(false);
+      });
+
+      const layoutToggle = el("div", { class: "xhs-studio-layout-seg", role: "group" },
+        el("button", {
+          type: "button",
+          class: "pc-xhs-gate-chip" + (studioLayout === "grid" ? " is-active" : ""),
+          onClick: () => {
+            studioLayout = "grid";
+            paintSubHeader();
+            paintMainCards();
+          },
+        }, "⊞ 并排同屏审"),
+        el("button", {
+          type: "button",
+          class: "pc-xhs-gate-chip" + (studioLayout === "list" ? " is-active" : ""),
+          onClick: () => {
+            studioLayout = "list";
+            paintSubHeader();
+            paintMainCards();
+          },
+        }, "☰ 宽栏精修")
+      );
+
+      mainHeadEl.append(
+        el("div", { class: "col", style: { gap: "8px", flex: "1", minWidth: "0" } },
+          el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
+            styleChip,
+            el("div", { class: "row", style: { gap: "5px", alignItems: "center" } },
+              el("span", { class: "muted", style: { fontSize: "12px" } }, "生图模型："),
+              modelSel,
+              resSel
+            )
+          ),
+          el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
+            genreIn,
+            worldIn
+          )
+        ),
+        layoutToggle
+      );
+    };
+
+    const paintMainCards = () => {
+      clear(mainGridEl);
+      clear(mainFootEl);
+      mainGridEl.className = "xhs-studio-slides " + (studioLayout === "list" ? "is-list" : "is-grid");
+
+      const filtered = getFilteredEntries();
+      if (!filtered.length) {
+        mainGridEl.appendChild(el("div", { class: "xhs-studio-empty" },
+          el("strong", { style: { fontSize: "15px" } }, "当前筛选下暂无设定资产"),
+          el("p", { class: "muted", style: { margin: "6px 0 14px", maxWidth: "460px", lineHeight: "1.6" } },
+            "可在左侧点击「＋ 人物 / ＋ 道具 / ＋ 场景」手动添加，或返回画布在「1. 小说原作与分集」点击 AI 拆解自动提取。"
+          ),
+          el("div", { class: "row", style: { gap: "8px" } },
+            el("button", { type: "button", class: "btn btn-primary", onClick: () => addNewAssetAndFocus("character") }, "＋ 新增人物"),
+            el("button", { type: "button", class: "btn", onClick: () => addNewAssetAndFocus("prop") }, "＋ 新增道具"),
+            el("button", { type: "button", class: "btn", onClick: () => addNewAssetAndFocus("scene") }, "＋ 新增场景")
+          )
+        ));
+        return;
+      }
+
+      filtered.forEach(({ kind, item, idx }) => {
+        const meta = KIND_META[kind] || KIND_META.character;
+        const cardKey = `${kind}:${item.id}`;
+        const effLayout = String(item.layout || meta.defLayout || "").trim();
+        const effRatio = String(item.ratio || meta.defRatio || "3:4").trim();
+        const layObj = effLayout
+          ? (catalog?.layouts || []).find((l) => String(resourceId(l) || "").toUpperCase() === effLayout.toUpperCase())
+          : null;
+
+        const nameIn = el("input", {
+          class: "input",
+          type: "text",
+          value: item.name || "",
+          placeholder: `${meta.label}名称`,
+          style: { width: "132px", fontWeight: "600", padding: "4px 8px", fontSize: "13px" },
+        });
+        nameIn.addEventListener("input", () => {
+          item.name = nameIn.value.trim();
+          recordEdit(false);
+          paintRail();
+        });
+
+        const roleIn = kind === "character"
+          ? el("input", {
+              class: "input",
+              type: "text",
+              value: item.roleTag || "",
+              placeholder: "女主/男主/配角",
+              style: { width: "92px", padding: "4px 7px", fontSize: "12px" },
+            })
+          : null;
+        if (roleIn) {
+          roleIn.addEventListener("input", () => {
+            item.roleTag = roleIn.value.trim();
+            recordEdit(false);
+            paintRail();
+          });
+        }
+
+        const layoutBtn = el("button", {
+          type: "button",
+          class: "pc-novel-slide-layout-pill",
+          title: "点击切换此定妆图的版式（人物默认 IP-002 三视图，道具/场景默认纯视觉设定图）",
+          onClick: () => {
+            openResourceDialog({
+              title: `选择「${item.name || meta.label}」定妆图版式`,
+              items: catalog?.layouts || [],
+              selected: effLayout,
+              allowEmpty: true,
+              onPick: (picked) => {
+                item.layout = picked || "";
+                recordEdit(false);
+                paintMainCards();
+              },
+            });
+          },
+        }, effLayout ? `📐 ${effLayout}${layObj ? " " + resourceName(layObj) : ""}` : "📐 纯视觉设定");
+
+        const ratioSel = el("select", {
+          class: "select select-sm",
+          style: { width: "70px", padding: "2px 6px", fontSize: "11.5px" },
+          title: "定妆图画幅比例",
+        },
+          ...["4:3", "1:1", "3:4", "16:9", "9:16"].map((r) => el("option", { value: r, selected: effRatio === r }, r))
+        );
+        ratioSel.addEventListener("change", () => {
+          item.ratio = ratioSel.value;
+          recordEdit(false);
+        });
+
+        const previewHost = el("div", { "data-bible-preview-key": cardKey }, buildAssetPreviewDOM(kind, item));
+
+        const descTa = el("textarea", {
+          class: "textarea xhs-studio-theme-ta",
+          rows: "4",
+          style: { minHeight: "108px", fontSize: "13px", lineHeight: "1.6" },
+          placeholder: kind === "character"
+            ? "静态外貌与常服锚点（年龄感、脸型五官、发型发色、标志性服饰与配色，勿写单镜头临时动作）…"
+            : (kind === "prop"
+              ? "道具材质、颜色、具体器型与表面纹样细节（勿写人物动作）…"
+              : "纯环境空间建筑结构、标志性陈设与光影天气氛围（勿写任何人物）…"),
+        });
+        descTa.value = kind === "character" ? (item.appearance || "") : (item.description || "");
+        descTa.addEventListener("input", () => {
+          if (kind === "character") item.appearance = descTa.value;
+          else item.description = descTa.value;
+          recordEdit(false);
+        });
+        bindAutoGrowAssetTa(descTa, 108, 320);
+
+        const wardrobeIn = kind === "character"
+          ? el("input", {
+              class: "input",
+              type: "text",
+              value: item.wardrobe || "",
+              placeholder: "可选：阶段换装 / 状态补充（如：筑基期青色宗门道袍）",
+              style: { fontSize: "12.5px" },
+            })
+          : null;
+        if (wardrobeIn) {
+          wardrobeIn.addEventListener("input", () => {
+            item.wardrobe = wardrobeIn.value;
+            recordEdit(false);
+          });
+        }
+
+        const singleGenBtn = el("button", {
+          type: "button",
+          "data-bible-genbtn-key": cardKey,
+          onClick: () => { void triggerSingleAssetSheet(bibleNode, kind, item); },
+        });
+        syncActionBtnState(singleGenBtn, kind, item);
+
+        const card = el("article", {
+          class: "xhs-studio-slide-card pc-bible-studio-card" + (highlightedCardKey === cardKey ? " is-highlighted" : ""),
+          "data-bible-card-key": cardKey,
+        },
+          el("div", { class: "xhs-studio-card-head" },
+            el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
+              el("span", { class: "pc-xhs-slide-num mono" + (kind === "character" ? " is-cover" : "") }, `${meta.icon} ${meta.label}#${idx + 1}`),
+              nameIn,
+              roleIn
+            ),
+            el("div", { class: "row", style: { gap: "4px", alignItems: "center" } },
+              layoutBtn,
+              ratioSel,
+              el("button", {
+                type: "button",
+                class: "icon-btn",
+                title: `删除此${meta.label}`,
+                onClick: () => {
+                  const list = kind === "character" ? bibleNode.characters : (kind === "prop" ? bibleNode.props : bibleNode.scenes);
+                  const pos = list.findIndex((x) => x.id === item.id);
+                  if (pos >= 0) list.splice(pos, 1);
+                  assetJobs.delete(assetJobKey(bibleNode.id, kind, item.id));
+                  recordEdit(false);
+                  paintAll();
+                },
+              }, "×")
+            )
+          ),
+          previewHost,
+          el("label", { class: "pc-xhs-field xhs-studio-theme-field" },
+            el("span", null, `锁定${meta.label}静态视觉锚点（正片每镜出场时自动注入）`),
+            descTa
+          ),
+          wardrobeIn,
+          el("div", { class: "xhs-studio-card-foot" },
+            el("div", { class: "row", style: { gap: "4px", alignItems: "center", flexWrap: "wrap" } },
+              el("button", {
+                type: "button",
+                class: "btn btn-sm",
+                title: "预览拼接后的完整定妆提示词",
+                onClick: () => { void previewAssetAssembledPrompt(bibleNode, kind, item); },
+              }, "👁 提示词"),
+              openRefPickerForList ? el("button", {
+                type: "button",
+                class: "btn btn-sm",
+                title: "从图鉴或历史作品库选择已有图片锁定为定妆图",
+                onClick: () => {
+                  openRefPickerForList(item.refSpecs || [], 1, meta.role, (picked) => {
+                    item.refSpecs = (picked || []).slice(0, 1).map((r) => ({
+                      ...r,
+                      role: meta.role,
+                      label: item.name || meta.label,
+                      note: getAssetDescText(kind, item),
+                    }));
+                    recordEdit(false);
+                    refreshLiveSlots();
+                  });
+                },
+              }, "🖼 选图") : null,
+              el("button", {
+                type: "button",
+                class: "btn btn-sm",
+                title: "上传本地图片锁定为定妆基准图",
+                onClick: () => {
+                  pendingUploadTarget = { kind, item };
+                  hiddenUploadIn.click();
+                },
+              }, "📁 上传")
+            ),
+            singleGenBtn
+          )
+        );
+        mainGridEl.appendChild(card);
+      });
+    };
+
+    const paintAll = () => {
+      paintHeader();
+      paintSubHeader();
+      paintRail();
+      paintMainCards();
+    };
+
+    const onKeyDown = (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        void saveBibleToLibrary();
+        return;
+      }
+      if (e.key === "Escape") {
+        if (document.querySelector(".modal-backdrop:not([hidden]), .lightbox-backdrop, .media-lightbox, .lb-backdrop")) return;
+        e.preventDefault();
+        close();
+      }
+    };
+
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      document.removeEventListener("keydown", onKeyDown);
+      overlay.remove();
+      activeBibleStudio = null;
+      recordEdit(true);
+    };
+
+    activeBibleStudio = {
+      nodeId: bibleNode.id,
+      refreshLiveSlots,
+      paintAll,
+      focusAsset: (kind, id) => {
+        highlightedCardKey = `${kind}:${id}`;
+        studioFilter = "all";
+        paintAll();
+        requestAnimationFrame(() => {
+          const cardEl = mainGridEl.querySelector(`[data-bible-card-key="${highlightedCardKey}"]`);
+          if (cardEl) cardEl.scrollIntoView({ behavior: "smooth", block: "center" });
         });
       },
-    }, "🖼 从图鉴 / 作品库选图") : null;
+      close,
+    };
 
-    const uploadBtn = el("button", {
-      type: "button",
-      class: "btn btn-sm",
-      onClick: () => fileIn.click(),
-    }, "📁 上传本地图片");
-
-    const body = el("div", { class: "col", style: { gap: "10px", minWidth: "min(560px, 84vw)" } },
-      fileIn,
-      el("div", { class: "row", style: { gap: "8px" } },
-        el("label", { class: "pc-xhs-field", style: { flex: "1" } }, el("span", null, `${kindLabel}名称`), nameIn),
-        roleTagIn ? el("label", { class: "pc-xhs-field" }, el("span", null, "身份定位"), roleTagIn) : null
-      ),
-      el("label", { class: "pc-xhs-field" }, el("span", null, `锁定${kindLabel}视觉锚点词（跨分镜复用）`), descTa),
-      wardrobeIn ? el("label", { class: "pc-xhs-field" }, el("span", null, "换装 / 状态补充（可选）"), wardrobeIn) : null,
-      el("div", { class: "card col", style: { gap: "8px", padding: "10px 12px", background: "var(--paper)" } },
-        el("strong", { style: { fontSize: "12.5px" } }, `${kindLabel}定妆基准图（可选 · 双轨一致性强化）`),
-        refPreviewWrap,
-        el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } }, genBtn, pickGalleryBtn, uploadBtn)
-      )
-    );
-
-    showModal(`编辑${kindLabel}设定 · ${item.name || kindLabel}`, body, [
-      el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
-      el("button", {
-        type: "button",
-        class: "btn btn-primary",
-        onClick: () => {
-          item.name = nameIn.value.trim() || item.name;
-          if (kind === "character") {
-            item.roleTag = roleTagIn.value.trim();
-            item.appearance = descTa.value.trim();
-            item.wardrobe = wardrobeIn.value.trim();
-          } else {
-            item.description = descTa.value.trim();
-          }
-          item.refSpecs = draftRefs;
-          recordEdit(true);
-          closeModal();
-        },
-      }, "保存设定"),
-    ]);
+    document.body.appendChild(overlay);
+    document.addEventListener("keydown", onKeyDown);
+    paintAll();
+    if (highlightedCardKey) {
+      requestAnimationFrame(() => {
+        const cardEl = mainGridEl.querySelector(`[data-bible-card-key="${highlightedCardKey}"]`);
+        if (cardEl) cardEl.scrollIntoView({ behavior: "smooth", block: "center" });
+      });
+    }
+    if (hasAnyInFlightAssetJob()) {
+      scheduleAssetStatusPoll(400);
+    }
   }
 
   function renderNovelBibleNodeBody(node) {
@@ -1525,7 +2769,6 @@ export function createNovelPromoController({
       recordEdit(false);
     });
 
-    // Explicit Asset Sheet Image Vendor + Model Selector on Node 2 (#312)
     const assetImgModelSel = buildVendorImageModelSelect(modRes, node.imageModelRef || "", {
       allowFollow: true,
       followLabel: "🔗 跟随右侧导演台生图模型（默认）",
@@ -1539,6 +2782,49 @@ export function createNovelPromoController({
     const props = node.props || [];
     const scenes = node.scenes || [];
     const activeTab = ["characters", "props", "scenes"].includes(node.activeTab) ? node.activeTab : "characters";
+
+    // Live Generation Progress Banner on the Canvas Node (#314)
+    const allEntries = collectAllBibleEntries(node);
+    const activeNodeJobs = allEntries
+      .map(({ kind, item }) => ({ kind, item, job: assetJobs.get(assetJobKey(node.id, kind, item.id)) }))
+      .filter((x) => x.job && isJobActiveStatus(x.job.status));
+    const isBatchForNode = batchSession.active && batchSession.nodeId === node.id;
+
+    let liveProgressBox = null;
+    if (activeNodeJobs.length > 0 || isBatchForNode) {
+      const inFlightList = activeNodeJobs.filter((x) => isJobInFlightStatus(x.job.status));
+      const waitingCnt = activeNodeJobs.filter((x) => x.job.status === "batch_waiting").length;
+      const total = isBatchForNode ? batchSession.total : activeNodeJobs.length;
+      const done = isBatchForNode ? batchSession.completed : 0;
+      const pct = total > 0 ? Math.min(100, Math.max(8, Math.round(((done + inFlightList.length * 0.35) / total) * 100))) : 25;
+      const namesStr = inFlightList.map((x) => x.item.name || KIND_META[x.kind]?.label).filter(Boolean).slice(0, 2).join("、");
+
+      liveProgressBox = el("div", { class: "pc-novel-live-box col", style: { gap: "5px" } },
+        el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "6px", fontSize: "11.5px" } },
+          el("strong", { style: { color: "var(--accent)" } },
+            namesStr ? `⚡ 正在绘制：${namesStr}` : "⚡ 正在调度定妆生图…"
+          ),
+          el("span", { class: "mono muted" },
+            isBatchForNode ? `${done}/${total} 完成${waitingCnt ? ` · 待出 ${waitingCnt}` : ""}` : "实时生成中"
+          )
+        ),
+        el("div", { class: "pc-xhs-progress-track" },
+          el("div", { class: "pc-xhs-progress-fill", style: { width: `${pct}%` } })
+        ),
+        el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "6px" } },
+          el("button", {
+            type: "button",
+            class: "pc-link-btn",
+            onClick: () => openBibleReviewStudio(node),
+          }, "⛶ 全屏查看绘制过程与提示词"),
+          (isBatchForNode && batchSession.pending.length > 0) ? el("button", {
+            type: "button",
+            class: "pc-link-btn",
+            onClick: () => stopBatchPendingQueue(),
+          }, "⏸ 停止排队") : null
+        )
+      );
+    }
 
     const tabBar = el("div", { class: "pc-novel-tabs", role: "tablist" },
       ...[
@@ -1562,45 +2848,69 @@ export function createNovelPromoController({
     const cardsBox = el("div", { class: "col pc-novel-asset-list", style: { gap: "6px" } });
     curList.forEach((item, idx) => {
       const refPath = item.refSpecs?.[0]?.path || item.refSpecs?.[0]?.localPath || "";
-      const key = `${node.id}:${curKind}:${item.id}`;
-      const isGen = generatingAssetKeys.has(key);
+      const key = assetJobKey(node.id, curKind, item.id);
+      const job = assetJobs.get(key);
+      const isGen = Boolean(job && isJobActiveStatus(job.status));
       const desc = curKind === "character" ? item.appearance : item.description;
-      const thumbNode = refPath
-        ? el("img", {
-            class: "pc-novel-asset-thumb",
-            src: localImg(refPath, 160),
-            alt: item.name || "",
-            onClick: (ev) => {
-              ev.stopPropagation();
-              openMediaLightbox([{ src: localImg(refPath, 0), title: item.name || "定妆基准图" }], 0);
-            },
-          })
-        : el("span", { class: "pc-novel-asset-thumb is-empty" }, curKind === "character" ? "👤" : (curKind === "prop" ? "🗡️" : "🏯"));
+
+      let thumbNode;
+      if (isGen) {
+        thumbNode = el("span", { class: "pc-novel-asset-thumb is-spinning", title: "正在生成定妆基准图…" }, "⚡");
+      } else if (refPath) {
+        thumbNode = el("img", {
+          class: "pc-novel-asset-thumb",
+          src: localImg(refPath, 160),
+          alt: item.name || "",
+          title: "点击放大查看定妆基准图",
+          onClick: (ev) => {
+            ev.stopPropagation();
+            openBibleAssetLightbox(node, curKind, item.id);
+          },
+        });
+      } else {
+        thumbNode = el("span", { class: "pc-novel-asset-thumb is-empty" }, curKind === "character" ? "👤" : (curKind === "prop" ? "🗡️" : "🏯"));
+      }
+
+      let statusPill = null;
+      if (isGen) {
+        statusPill = job.status === "batch_waiting"
+          ? el("span", { class: "badge", style: { fontSize: "10px", padding: "1px 5px" } }, "排队")
+          : el("span", {
+              class: "badge badge-accent mono",
+              style: { fontSize: "10px", padding: "1px 5px" },
+              "data-bible-elapsed-key": key,
+            }, formatElapsedSec(job.startedAt));
+      } else if (job?.status === "failed") {
+        statusPill = el("span", { class: "badge badge-err", style: { fontSize: "10px", padding: "1px 5px" }, title: job.error || "" }, "失败");
+      } else if (refPath) {
+        statusPill = el("span", { class: "pc-novel-ref-dot", title: "已锁定视觉参考图" }, "● 锁图");
+      }
 
       cardsBox.appendChild(el("div", {
-        class: "pc-novel-asset-card" + (refPath ? " has-ref" : ""),
-        onClick: () => openAssetEditorModal(node, curKind, idx),
+        class: "pc-novel-asset-card" + (refPath ? " has-ref" : "") + (isGen ? " is-generating" : ""),
+        title: "点击进入全屏定妆审校台编辑或单张生图",
+        onClick: () => openBibleReviewStudio(node, { focusKind: curKind, focusId: item.id }),
       },
         thumbNode,
         el("div", { class: "pc-novel-asset-meta" },
           el("div", { class: "row", style: { gap: "4px", alignItems: "center" } },
             el("strong", null, item.name || "未命名"),
             item.roleTag ? el("span", { class: "badge", style: { fontSize: "10px", padding: "1px 5px" } }, item.roleTag) : null,
-            refPath ? el("span", { class: "pc-novel-ref-dot", title: "已锁定视觉参考图" }, "● 锁图") : null
+            statusPill
           ),
-          el("span", { class: "pc-novel-asset-desc muted" }, desc || "点击补充静态外观锚点词…")
+          el("span", { class: "pc-novel-asset-desc muted" }, desc || "点击在全屏定妆台补充静态外观锚点词…")
         ),
         el("div", { class: "row", style: { gap: "3px", alignItems: "center", flexShrink: "0" } },
           el("button", {
             type: "button",
             class: "btn btn-sm",
             disabled: isGen,
-            title: refPath ? "重新生成定妆基准图" : "用选定生图模型与统一画风一键生成定妆基准图",
+            title: refPath ? "重新生成此项定妆基准图" : "用选定生图模型与统一画风单张生成定妆基准图",
             onClick: (ev) => {
               ev.stopPropagation();
-              void generateSingleAssetSheet(node, curKind, item);
+              void triggerSingleAssetSheet(node, curKind, item);
             },
-          }, isGen ? "…" : (refPath ? "↻" : "🎨定妆")),
+          }, isGen ? "⚡" : (refPath ? "↻" : "🎨定妆")),
           el("button", {
             type: "button",
             class: "icon-btn",
@@ -1615,54 +2925,50 @@ export function createNovelPromoController({
       ));
     });
 
-    const missingAssets = [
-      ...chars.filter((c) => !(c.refSpecs?.length) && (c.name || c.appearance)).map((item) => ({ kind: "character", item })),
-      ...props.filter((p) => !(p.refSpecs?.length) && (p.name || p.description)).slice(0, 2).map((item) => ({ kind: "prop", item })),
-      ...scenes.filter((s) => !(s.refSpecs?.length) && (s.name || s.description)).slice(0, 2).map((item) => ({ kind: "scene", item })),
-    ];
+    const missingAssets = allEntries.filter(
+      ({ kind, item }) => !(item.refSpecs?.length) && (item.name || getAssetDescText(kind, item))
+    );
 
     const addLabel = activeTab === "characters" ? "＋ 人物" : (activeTab === "props" ? "＋ 道具" : "＋ 场景");
-    const footRow = el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "6px" } },
-      el("button", {
-        type: "button",
-        class: "btn btn-sm",
-        onClick: () => {
-          if (activeTab === "characters") {
-            node.characters.push({ id: `char_${node.characters.length + 1}_${Math.random().toString(36).slice(2, 5)}`, name: "", roleTag: "配角", appearance: "", wardrobe: "", refSpecs: [] });
-            recordEdit(true);
-            openAssetEditorModal(node, "character", node.characters.length - 1);
-          } else if (activeTab === "props") {
-            node.props.push({ id: `prop_${node.props.length + 1}_${Math.random().toString(36).slice(2, 5)}`, name: "", description: "", refSpecs: [] });
-            recordEdit(true);
-            openAssetEditorModal(node, "prop", node.props.length - 1);
-          } else {
-            node.scenes.push({ id: `scene_${node.scenes.length + 1}_${Math.random().toString(36).slice(2, 5)}`, name: "", description: "", refSpecs: [] });
-            recordEdit(true);
-            openAssetEditorModal(node, "scene", node.scenes.length - 1);
-          }
-        },
-      }, addLabel),
+    const footRow = el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "5px", flexWrap: "wrap" } },
+      el("div", { class: "row", style: { gap: "5px", alignItems: "center" } },
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          onClick: () => {
+            let newItem;
+            if (activeTab === "characters") {
+              newItem = { id: `char_${node.characters.length + 1}_${Math.random().toString(36).slice(2, 5)}`, name: "", roleTag: "配角", appearance: "", wardrobe: "", refSpecs: [] };
+              node.characters.push(newItem);
+              recordEdit(true);
+              openBibleReviewStudio(node, { focusKind: "character", focusId: newItem.id });
+            } else if (activeTab === "props") {
+              newItem = { id: `prop_${node.props.length + 1}_${Math.random().toString(36).slice(2, 5)}`, name: "", description: "", refSpecs: [] };
+              node.props.push(newItem);
+              recordEdit(true);
+              openBibleReviewStudio(node, { focusKind: "prop", focusId: newItem.id });
+            } else {
+              newItem = { id: `scene_${node.scenes.length + 1}_${Math.random().toString(36).slice(2, 5)}`, name: "", description: "", refSpecs: [] };
+              node.scenes.push(newItem);
+              recordEdit(true);
+              openBibleReviewStudio(node, { focusKind: "scene", focusId: newItem.id });
+            }
+          },
+        }, addLabel),
+        el("button", {
+          type: "button",
+          class: "btn btn-sm btn-primary",
+          title: "打开全屏定妆审校台：同屏审改全部人物/道具/场景，支持提示词预览、单张生图、批量生图与实时绘制进度",
+          onClick: () => openBibleReviewStudio(node),
+        }, "⛶ 全屏定妆台")
+      ),
       missingAssets.length ? el("button", {
         type: "button",
         class: "btn btn-sm",
-        disabled: batchAssetGenBusy,
-        title: `按选定生图模型依次为 ${missingAssets.length} 个未锁图的核心人物/道具/场景生成定妆基准图（可选，不生成也可直接靠文字锚点出图）`,
-        onClick: async () => {
-          batchAssetGenBusy = true;
-          renderWorkspace();
-          let okCnt = 0;
-          try {
-            for (const entry of missingAssets) {
-              const ok = await generateSingleAssetSheet(node, entry.kind, entry.item);
-              if (ok) okCnt++;
-            }
-            toast(`已完成 ${okCnt}/${missingAssets.length} 张核心设定定妆图`);
-          } finally {
-            batchAssetGenBusy = false;
-            renderWorkspace();
-          }
-        },
-      }, batchAssetGenBusy ? "⚡ 生成定妆中…" : `⚡ 补齐定妆图 (${missingAssets.length})`) : el("span", { class: "muted", style: { fontSize: "11px" } }, "✓ 核心资产已齐备")
+        disabled: isBatchForNode,
+        title: `一键批量为全部 ${missingAssets.length} 个未锁图的人物/道具/场景生成定妆基准图`,
+        onClick: () => { void triggerBatchAssetSheets(node, missingAssets); },
+      }, isBatchForNode ? "⚡ 批量生图中…" : `⚡ 批量出图 (${missingAssets.length})`) : (allEntries.length ? el("span", { class: "muted", style: { fontSize: "11px" } }, "✓ 全部已锁图") : null)
     );
 
     wrap.append(
@@ -1672,11 +2978,24 @@ export function createNovelPromoController({
         el("span", null, "🎨 定妆生图模型（选厂商 / 模型）"),
         assetImgModelSel
       ),
+      liveProgressBox,
       tabBar,
-      curList.length ? cardsBox : el("div", { class: "muted", style: { fontSize: "11.5px", padding: "8px 2px" } }, "暂无条目，可由左侧小说一键拆解或手动添加"),
+      curList.length ? cardsBox : el("div", { class: "muted", style: { fontSize: "11.5px", padding: "8px 2px" } }, "暂无条目，可由左侧小说一键拆解或点下方「⛶ 全屏定妆台」添加"),
       footRow
     );
     return [wrap];
+  }
+
+  function handleJobSSE(msg) {
+    const rid = msg?.data?.runId || msg?.data?.id || "";
+    if (!rid) return false;
+    for (const job of assetJobs.values()) {
+      if (job.runId === rid && isJobInFlightStatus(job.status)) {
+        void syncActiveAssetRuns();
+        return true;
+      }
+    }
+    return false;
   }
 
   // ==================== Node 3: Novel Promo Director (Hybrid Layouts + Consistency Execution) ====================
@@ -1902,5 +3221,8 @@ export function createNovelPromoController({
     renderNovelSourceNodeBody,
     renderNovelBibleNodeBody,
     renderNovelDirectorNodeBody,
+    openBibleReviewStudio,
+    closeBibleStudio,
+    handleJobSSE,
   };
 }

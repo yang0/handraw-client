@@ -4648,6 +4648,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       document.removeEventListener("click", onDocClick);
       unbindPaste();
       xhsBatch.closeReviewStudio();
+      novelPromo.closeBibleStudio();
       unsub();
       return;
     }
@@ -4655,13 +4656,16 @@ export async function renderCanvas(host, ctx, params = {}) {
       xhsBatch.handleBatchSSE(msg.data);
       return;
     }
+    if (msg.type === "image" || msg.type === "job" || msg.type === "run") {
+      novelPromo.handleJobSSE(msg);
+    }
     const rid = msg.data?.runId || msg.data?.id;
     const isTracked = rid && (
       state.runsById.has(rid)
       || state.activeRun?.id === rid
       || state.graph.nodes.some((n) => n.type === "output" && n.runId === rid)
     );
-    if ((msg.type === "job" || msg.type === "run") && isTracked) {
+    if ((msg.type === "image" || msg.type === "job" || msg.type === "run") && isTracked) {
       try {
         const detail = await api("GET", `/api/works/${encodeURIComponent(rid)}`);
         if (detail?.run) {

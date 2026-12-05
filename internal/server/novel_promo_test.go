@@ -21,6 +21,7 @@ import (
 	"github.com/yang0/handraw-client/internal/resources"
 	"github.com/yang0/handraw-client/internal/secrets"
 	"github.com/yang0/handraw-client/internal/settings"
+	"github.com/yang0/handraw-client/internal/store"
 )
 
 func makeTestSolidPNG(t *testing.T, w, h int, c color.RGBA) []byte {
@@ -505,4 +506,141 @@ func TestNovelBookUnstructuredSlicingSearchAndIncrementalBible(t *testing.T) {
 				meta.TotalRunes, meta.SegmentCount, meta.StoryStartRune, elapsed)
 		}
 	}
+}
+
+func TestNovelBibleAsyncAssetSheetPreviewAndLiveStatus(t *testing.T) {
+	pngBytes := tinyPNG(t)
+	b64PNG := base64.StdEncoding.EncodeToString(pngBytes)
+
+	releaseGen := make(chan struct{})
+	genStarted := make(chan struct{})
+	mockAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/images/generations"):
+			select {
+			case genStarted <- struct{}{}:
+			default:
+			}
+			<-releaseGen
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": []map[string]any{{"b64_json": b64PNG}},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(mockAPI.Close)
+	t.Cleanup(func() {
+		select {
+		case <-releaseGen:
+		default:
+			close(releaseGen)
+		}
+	})
+
+	srv, stopJobs := setupTestServer(t, "")
+	defer stopJobs()
+
+	_, err := settings.Update(func(st *settings.Settings) error {
+		st.Providers = append(st.Providers, settings.Provider{
+			ID:      "mockbible",
+			Name:    "MockBible",
+			Kind:    "openai",
+			Purpose: "image",
+			BaseURL: mockAPI.URL + "/v1",
+			Enabled: true,
+			Models: []settings.Model{
+				{ID: "img-sheet", Label: "Img Sheet", Kind: "image"},
+			},
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = secrets.Set("provider:mockbible", "sk-test")
+	h := srv.Handler()
+
+	// 1. previewOnly=true returns exact assembled spec without creating a run.
+	rrPrev := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/asset-image", map[string]any{
+		"kind":         "character",
+		"id":           "char_1",
+		"name":         "韩立",
+		"roleTag":      "男主",
+		"description":  "18岁山村清秀少年，身穿青布短衫",
+		"worldSummary": "古风修仙山门云海",
+		"style":        "FA-001",
+		"previewOnly":  true,
+	})
+	if rrPrev.Code != 200 {
+		t.Fatalf("previewOnly failed: %d %s", rrPrev.Code, rrPrev.Body.String())
+	}
+	var prevOut map[string]any
+	_ = json.Unmarshal(rrPrev.Body.Bytes(), &prevOut)
+	if prevOut["refRole"] != "角色长相" || !strings.Contains(asString(prevOut["theme"]), "韩立") {
+		t.Fatalf("unexpected previewOnly response: %+v", prevOut)
+	}
+
+	// 2. wait=false returns immediately with runId + imageId while generation is in flight.
+	rrSub := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/asset-image", map[string]any{
+		"kind":        "prop",
+		"id":          "prop_1",
+		"name":        "掌天瓶",
+		"description": "墨绿色叶片花纹古朴小瓶",
+		"style":       "FA-001",
+		"modelRef":    "mockbible:img-sheet",
+		"wait":        false,
+	})
+	if rrSub.Code != 200 {
+		t.Fatalf("async asset-image failed: %d %s", rrSub.Code, rrSub.Body.String())
+	}
+	var subOut struct {
+		RunID    string `json:"runId"`
+		ImageID  string `json:"imageId"`
+		RefRole  string `json:"refRole"`
+		ModelRef string `json:"modelRef"`
+	}
+	_ = json.Unmarshal(rrSub.Body.Bytes(), &subOut)
+	if subOut.RunID == "" || subOut.ImageID == "" || subOut.RefRole != "服装道具" {
+		t.Fatalf("unexpected async submit response: %+v", subOut)
+	}
+
+	// Wait until mock provider receives the in-flight request, then check live /asset-status -> running!
+	select {
+	case <-genStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for mock generation to start")
+	}
+
+	rrLive := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/asset-status", map[string]any{
+		"runIds": []string{subOut.RunID},
+	})
+	if rrLive.Code != 200 {
+		t.Fatalf("asset-status failed: %d %s", rrLive.Code, rrLive.Body.String())
+	}
+	var liveOut struct {
+		Runs map[string]store.Run `json:"runs"`
+	}
+	_ = json.Unmarshal(rrLive.Body.Bytes(), &liveOut)
+	runWhileActive := liveOut.Runs[subOut.RunID]
+	if len(runWhileActive.Images) != 1 || (runWhileActive.Images[0].Status != "running" && runWhileActive.Images[0].Status != "queued") {
+		t.Fatalf("expected live status queued/running while blocked, got %+v", runWhileActive.Images)
+	}
+
+	// Release mock generation and verify /asset-status transitions to done with local image path!
+	close(releaseGen)
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		rrDone := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/asset-status", map[string]any{
+			"runIds": []string{subOut.RunID},
+		})
+		_ = json.Unmarshal(rrDone.Body.Bytes(), &liveOut)
+		rDone := liveOut.Runs[subOut.RunID]
+		if len(rDone.Images) == 1 && rDone.Images[0].Status == "done" && rDone.Images[0].Path != "" {
+			return
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for async asset sheet to reach done: %+v", liveOut.Runs[subOut.RunID])
 }
