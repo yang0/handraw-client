@@ -26,8 +26,8 @@ func builtinTemplates() []workflowTemplate {
 	return []workflowTemplate{
 		{
 			ID:   "tpl_novel_promo_studio",
-			Name: "小说推文工坊（原作拆解 → 设定圣经 → 漫画/社媒卡/信息图混排）",
-			Desc: "3 节点小说推文流水线：粘贴小说或导入 .txt/.md → AI 提取人物/道具/场景一致性设定圣经（支持一键定妆图）→ 漫画分镜/社媒卡/信息图混合编排并导出套图或条漫长图",
+			Name: "小说推文工坊（原作拆解 → 设定圣经 → 沉浸漫剧分镜出图）",
+			Desc: "3 节点小说推文流水线：粘贴小说或导入 .txt/.md → AI 提取人物/道具/场景一致性设定圣经（统一画风与定妆图）→ 沉浸漫剧分镜与情绪故事卡混排并导出套图或条漫长图",
 			Nodes: []any{
 				map[string]any{
 					"id": "novel_src1", "type": "novel_source", "title": "1. 小说原作与分集", "x": 36, "y": 52,

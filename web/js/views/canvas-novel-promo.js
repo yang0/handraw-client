@@ -34,9 +34,9 @@ export const NOVEL_PROMO_NODE_ENTRIES = [
 export const NOVEL_FORMAT_STRATEGIES = [
   {
     id: "hybrid_promo",
-    label: "✨ 混合爆款推文（漫画分镜 + 社媒卡 + 信息图）",
-    short: "混合混排",
-    desc: "封面钩子卡 + 人物关系/世界观信息图 + 多格漫画名场面 + 金句社媒卡 + 结尾断章悬念卡智能混排",
+    label: "🔥 沉浸漫剧混排（漫画分镜 + 情绪故事卡，推荐）",
+    short: "沉浸漫剧混排",
+    desc: "全篇故事沉浸不跳戏：封面钩子 + 多格漫画名场面 + 情绪独白/名台词故事卡 + 留白断章悬念卡（不含知识讲解类信息图）",
   },
   {
     id: "comic_storyboard",

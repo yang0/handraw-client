@@ -745,7 +745,7 @@ func (s *Server) canvasNovelAnalyze(w http.ResponseWriter, r *http.Request) (any
    - angle：核心信息差与情绪冲突抓手（15~35字，点明谁知情/谁误判/看点在哪）
    - sourceExcerpt：因果咬合、画面感强的连贯情节细纲与 1~2 句原著锋芒短台词（180~340字，写清具体动作、筹码易手与处境变化，供下游分镜导演直接落镜）
    - payoff：本集看得见的阶段兑现（20~45字，交代本集给了观众什么扎实情绪或局势结果）
-   - cliffhanger：集尾短钩（20~45字，由本集结果自然长出的具体新疑问、新威胁或反常细节，严禁万能空话）
+   - cliffhanger：集尾短钩（20~45字，由本集结果自然长出的具体新疑问、新威胁或反常细节，严禁万能空话，也严禁为了拉悬念而编造与原文已明确交代事实相矛盾的说法）
    - suspense：长线未解伏笔（可选，15~35字，留待后文回收的暗线或隐藏规则）
    - imageCount：%s
 
@@ -1185,6 +1185,29 @@ func (r *XHSBatchRunner) validLayoutMap(ctx context.Context) map[string]bool {
 	return valid
 }
 
+var (
+	reNovelSlideMetaPrefix = regexp.MustCompile(`^(?:IP人物关系卡|人物关系卡|线索对比信息图|设定解密信息图|信息对比卡|四格起承转合|中央大格爆发|大格\+小格|对角切割|Z字阅读四格|Z字阅读|情绪暴击卡|名台词文字卡|留白收尾卡|小说推文悬念封面|顶部大格开场|底部大格收尾)[：:]\s*`)
+	reNovelPanelNumMarker  = regexp.MustCompile(`(^|[；;\n])\s*[一二三四五六][、.．]\s*`)
+)
+
+func isExplainerNovelLayout(code string) bool {
+	u := strings.ToUpper(strings.TrimSpace(code))
+	return strings.HasPrefix(u, "IG-") || u == "IP-008"
+}
+
+// sanitizeNovelSlideTheme strips layout-type meta prefixes (e.g. "线索对比信息图：", "四格起承转合：")
+// and bare panel list numbers ("一、", "二、", "四、") so image models never stamp script metadata
+// onto rendered comic narration boxes or headings (#327).
+func sanitizeNovelSlideTheme(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	s = reNovelSlideMetaPrefix.ReplaceAllString(s, "")
+	s = reNovelPanelNumMarker.ReplaceAllString(s, "$1")
+	return strings.TrimSpace(s)
+}
+
 func resolveSafeNovelLayout(rawLayout, visualKind, formatStrategy, configuredLayout string, idx, total int, validLayouts map[string]bool) string {
 	isValid := func(c string) bool {
 		u := strings.ToUpper(strings.TrimSpace(c))
@@ -1197,20 +1220,32 @@ func resolveSafeNovelLayout(rawLayout, visualKind, formatStrategy, configuredLay
 		return validLayouts[u]
 	}
 
-	if NormalizeFormatStrategy(formatStrategy) == FormatStrategySingleLayout && isValid(configuredLayout) {
+	normStrategy := NormalizeFormatStrategy(formatStrategy)
+	if normStrategy == FormatStrategySingleLayout && isValid(configuredLayout) {
 		return strings.ToUpper(strings.TrimSpace(configuredLayout))
 	}
-	if isValid(rawLayout) {
+	// In default immersive hybrid_promo, reject knowledge-explainer layouts (IP-008 / IG-*)
+	// even if an LLM accidentally emits them, keeping 100% story immersion (#327).
+	if isValid(rawLayout) && !(normStrategy == FormatStrategyHybridPromo && isExplainerNovelLayout(rawLayout)) {
 		return strings.ToUpper(strings.TrimSpace(rawLayout))
 	}
 	cand := defaultLayoutForNovelVisualKind(visualKind, formatStrategy, configuredLayout, idx, total)
 	if isValid(cand) {
 		return cand
 	}
-	if isValid(configuredLayout) {
+	if isValid(configuredLayout) && !(normStrategy == FormatStrategyHybridPromo && isExplainerNovelLayout(configuredLayout)) {
 		return strings.ToUpper(strings.TrimSpace(configuredLayout))
 	}
-	for _, fallback := range []string{"SC-001", "SB-002", "SC-008", "IG-002"} {
+	fallbacks := []string{"SB-002", "SC-005", "SC-008", "SC-001"}
+	if idx == 0 || strings.EqualFold(strings.TrimSpace(visualKind), "cover") {
+		fallbacks = []string{"SC-001", "SC-008", "SB-002"}
+	} else if total >= 3 && idx == total-1 {
+		fallbacks = []string{"SC-014", "SB-005", "SB-002", "SC-001"}
+	}
+	if normStrategy == FormatStrategyInfographicDecode {
+		fallbacks = append(fallbacks, "IG-002")
+	}
+	for _, fallback := range fallbacks {
 		if isValid(fallback) {
 			return fallback
 		}
@@ -1287,17 +1322,18 @@ func (r *XHSBatchRunner) planNovelPromoSlides(ctx context.Context, b *XHSBatchDo
 	case FormatStrategyInfographicDecode:
 		strategyGuide = `图型编排策略为「设定解密信息图混排流」（适合悬疑推理/无限流/世界观拆解）：
 - 第 1 页（visualKind=cover）选用 SC-001 或 IG-005，抛出核心谜面/规则钩子；
-- 中间页交替使用 visualKind=clue_infographic（IG-002 中心主图标注、IG-004 双列证词/势力对比、IG-008 多路径推理步骤、IG-009 时间轴节点复盘、IP-008 角色关系卡）与 visualKind=comic_panel（SB-002 / SB-006 关键案发/冲突现场分镜）；
+- 中间页交替使用 visualKind=clue_infographic（IG-002 中心主图标注、IG-004 双列证词/势力对比、IG-008 多路径推理步骤、IG-009 时间轴节点复盘、IP-008 角色关系卡）与 visualKind=comic_panel（SB-002 / SB-006 关键案发/冲突现场分镜）；注意：信息图大标题必须写**具体剧情化标题**（如「一包碎银的背面」），严禁把「线索对比」「人物关系卡」这类版式术语印作大标题！
 - 最后一页（visualKind=cliffhanger）选用 SC-014 或 SB-005 抛出细思极恐的未解伏笔。`
 	case FormatStrategySingleLayout:
 		locked := firstStr(strings.TrimSpace(b.VisualConfig.Layout), "SB-002")
 		strategyGuide = fmt.Sprintf(`图型编排策略为「锁定单一图型」：所有页的 layout 统一填 "%s"，按封面钩子 → 冲突递进 → 结尾断章悬念规划每页剧情文案。`, locked)
 	default: // hybrid_promo
-		strategyGuide = `图型编排策略为「混合爆款推文（漫画分镜 + 社媒卡 + 信息图智能混排）」：
-- 第 1 页（role=cover, visualKind=cover）：选用 SC-001 或 SC-008 或 SB-004，写出抓人眼球的爆款推文封面主标题与开场极端处境；
-- 第 2 页（张数>=5且有多角色/关键设定时，推荐 visualKind=world_map）：选用 IP-008（IP角色关系卡）或 IG-002（中心主图标注信息图），一图帮读者 3 秒理清核心人物关系/身份反差或关键信物设定；
-- 中段核心剧情页：重对手戏与动作冲突页用 visualKind=comic_panel（从 SB-002 四格起承转合、SB-003 大格+小格、SB-006 中央大格爆发、SB-008 Z字阅读、SC-025 漫画型社媒卡中优选）；重情绪暴击、心理独白或名台词页用 visualKind=quote_card（从 SC-005 气泡文字思考IP卡、SC-003 上下双格图文卡、SC-007 引号关键词文字卡中优选）；若有线索反转或规则对比可用 visualKind=clue_infographic（IG-004 / IG-009）；
-- 最后一页（role=summary, visualKind=cliffhanger）：选用 SB-005（底部大格收尾）或 SC-014（留白主视觉卡），必须卡在反转揭晓前一秒留悬念（如「未完待续…」），严禁直接写完大结局！`
+		strategyGuide = `图型编排策略为「沉浸漫剧混排（漫画分镜 + 情绪故事卡，全程叙事沉浸不跳戏）」：
+- 第 1 页（role=cover, visualKind=cover）：选用 SC-001 或 SC-008 或 SB-004，写出抓人眼球的推文封面主标题与开场故事画面；
+- 中段核心剧情页（约占 60%~70%）：重人物对手戏、动作推进与场景转换用 visualKind=comic_panel（从 SB-002 四格起承转合、SB-003 大格+小格、SB-006 中央大格爆发、SB-007 对角切割、SB-008 Z字阅读、SC-025 漫画型社媒卡中按节奏轮换）；
+- 中段情绪喘息/独白页（约占 20%~30%）：重内心独白、情感冲击或名台词留白用 visualKind=quote_card（从 SC-005 气泡文字思考IP卡、SC-007 引号关键词文字卡、SC-003 上下双格图文卡、SC-008/SC-024 留白图文卡中优选）；
+- 最后一页（role=summary, visualKind=cliffhanger）：选用 SB-005（底部大格收尾）或 SC-014（留白主视觉悬念卡），顺着剧情高点自然断章留悬念（如「未完待续…」），严禁直接写完大结局！
+- **全程沉浸铁律**：本模式**严禁插入 IP-008 人物关系图、IG-* 信息图/线索对比表/知识讲解卡**，禁止出现箭头图解、双栏对照清单或 PPT 讲解口吻，让读者从第 1 页到最后一页完全沉浸在故事画面与情绪流里！`
 	}
 
 	pov := "first_person"
@@ -1308,14 +1344,14 @@ func (r *XHSBatchRunner) planNovelPromoSlides(ctx context.Context, b *XHSBatchDo
 	sys.WriteString("你是顶级小说漫画推文分镜导演。请结合「设定圣经」与「本集原著情节」，规划一套人物/道具/场景前后严格连贯的高完读率推文分镜。\n")
 	sys.WriteString(fmt.Sprintf("硬性要求：\n1. 必须严格规划 %d 页分镜。\n", count))
 	sys.WriteString("2. " + strategyGuide + "\n")
-	sys.WriteString("3. **按镜精准挂载在场资产（极其重要，决定跨画面一致性）**：每页必须从下方「设定圣经资产表」中只挑选**本页画面实际登场**的 characterIds（数组，0~3个ID）、propIds（数组，0~2个ID）与 sceneId（字符串，0~1个ID）。本页未出场的角色绝不要填入 characterIds，以免串场！即使是角色关系信息图（IP-008/IG-002），也要填入相关角色的 characterIds 以锁定头像面容一致。\n")
-	sys.WriteString("4. 每页 theme 写出清晰有张力的本页剧情情境、**看得见的具体动作与物证变化**及图上锋利短台词/旁白（不要写生硬的摄影机位参数或画风术语，画风由底层统一注入；第 1 页务必落地「开场钩子」，中段扎实兑现「本集阶段结果」，尾页紧扣「结尾断章钩子」留具体悬念，严禁「眼神一冷/死死攥拳/更大危机才刚开始」等空话套词）。\n")
+	sys.WriteString("3. **按镜精准挂载在场资产（极其重要，决定跨画面一致性）**：每页必须从下方「设定圣经资产表」中只挑选**本页画面实际登场**的 characterIds（数组，0~3个ID）、propIds（数组，0~2个ID）与 sceneId（字符串，0~1个ID）。本页未出场的角色绝不要填入 characterIds，以免串场！封面或远景中若有已设定角色出场（如背景人物），也务必挂载其 characterId 以防体型面容走样。\n")
+	sys.WriteString("4. **分镜文案净度与沉浸铁律（极重要）**：\n   - 每页 theme 直接写清画面情境、**看得见的具体动作与物证变化**及精炼短台词/旁白（不要写摄影机位参数或画风术语，画风由底层统一注入）；\n   - 第 1 页务必落地「开场钩子」，中段扎实兑现「本集阶段结果」，尾页紧扣「结尾断章钩子」且绝不捏造与原著已明说事实相矛盾的假悬念；\n   - **严禁版式名与序号泄漏**：绝对不要在 theme 开头写「四格起承转合：」「情绪暴击卡：」「线索对比信息图：」「IP人物关系卡：」「留白收尾卡：」等卡片类型名；多格漫画严禁使用「一、」「二、」「三、」「四、」或「1. 2. 3. 4.」编号开头（改用「左上格/右上格/左下格/右下格」或自然剧情衔接），防止编号和版式名被直接印进画面文字框！\n   - **严禁单页台词重复**：同一页内同一句人物台词只写一次，不要在动作描述后又另起一句重复抄写同一句台词，避免画面出现两个一模一样的对话气泡；严禁「眼神一冷/死死攥拳/更大危机才刚开始」等空话套词。\n")
 	sys.WriteString("5. " + novelPOVPromptGuide(pov, bible, "storyboard") + "\n")
 	if len(aiCands) > 0 {
 		sys.WriteString("6. 请从下方「可选画风候选列表」中挑选 1 个最契合本小说世界观的 style 编号（整集所有页共用同一画风），并附 15 字内 styleReason。\n")
 	}
 	sys.WriteString(`严格只输出一个 JSON 对象，不要包含 Markdown 代码块或额外说明：
-{"style":"画风编号(如有候选)","styleReason":"选择理由","slides":[{"role":"cover","visualKind":"cover","layout":"SC-001","title":"悬念封面","theme":"小说推文悬念封面：主标题与开场冲突情境","characterIds":["char_1"],"propIds":["prop_1"],"sceneId":"scene_1"}]}`)
+{"style":"画风编号(如有候选)","styleReason":"选择理由","slides":[{"role":"cover","visualKind":"cover","layout":"SC-001","title":"悬念封面","theme":"清晨薄雾里，我背着半人高柴捆走在村口泥路上……主标题：……","characterIds":["char_1"],"propIds":["prop_1"],"sceneId":"scene_1"}]}`)
 
 	var user strings.Builder
 	if bible != nil {
@@ -1389,7 +1425,7 @@ func (r *XHSBatchRunner) planNovelPromoSlides(ctx context.Context, b *XHSBatchDo
 
 	var slides []BatchSlidePlan
 	for _, sl := range parsed.Slides {
-		theme := slideUnifiedTheme(sl)
+		theme := sanitizeNovelSlideTheme(slideUnifiedTheme(sl))
 		if theme == "" {
 			theme = strings.TrimSpace(sl.Title)
 		}
@@ -1408,6 +1444,9 @@ func (r *XHSBatchRunner) planNovelPromoSlides(ctx context.Context, b *XHSBatchDo
 			}
 		}
 		vk := strings.ToLower(strings.TrimSpace(sl.VisualKind))
+		if strategy == FormatStrategyHybridPromo && (vk == "world_map" || vk == "clue_infographic") {
+			vk = "comic_panel"
+		}
 		rawLayout := resolveSafeNovelLayout(sl.Layout, vk, strategy, b.VisualConfig.Layout, idxNow, count, validLayouts)
 		if vk == "" {
 			switch {

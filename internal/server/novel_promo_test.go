@@ -308,8 +308,8 @@ func TestNovelPromoEndToEndAnalyzeAssetSheetHybridPlanAndLongstrip(t *testing.T)
 	if len(slides) != 4 {
 		t.Fatalf("expected 4 hybrid slides, got %d: %+v", len(slides), slides)
 	}
-	// Verify hybrid layout mix: SC-001 (social cover), IP-008 (relationship map), SB-002 (4-panel comic), SC-014 (cliffhanger card).
-	wantLayouts := []string{"SC-001", "IP-008", "SB-002", "SC-014"}
+	// Verify immersive hybrid_promo remaps any stray IP-008 relationship diagram to an immersive comic layout (#327).
+	wantLayouts := []string{"SC-001", "SB-002", "SB-002", "SC-014"}
 	for i, wl := range wantLayouts {
 		if slides[i].Layout != wl {
 			t.Fatalf("slide %d expected layout %q, got %q", i, wl, slides[i].Layout)
@@ -1101,5 +1101,46 @@ func TestNovelDramaticCraftAdaptStyleAndHookPayoffFlow(t *testing.T) {
 	gotStyle, _, _ := runner.resolveDeterministicStyle(context.Background(), batchDoc, 0)
 	if gotStyle != "FA-019" {
 		t.Fatalf("expected NovelBible.Style FA-019 to override fallback VisualConfig.Style1, got %q", gotStyle)
+	}
+}
+
+func TestNovelHybridPromoImmersionAndThemeSanitizer(t *testing.T) {
+	valid := map[string]bool{
+		"SC-001": true, "SC-005": true, "SC-014": true,
+		"SB-002": true, "SB-003": true, "SB-006": true,
+		"IP-008": true, "IG-002": true, "IG-004": true,
+	}
+
+	// 1. Default hybrid_promo strictly rejects knowledge-explainer layouts (IP-008 / IG-*).
+	for _, badLay := range []string{"IP-008", "IG-002", "IG-004"} {
+		got := resolveSafeNovelLayout(badLay, "world_map", FormatStrategyHybridPromo, "SB-002", 1, 9, valid)
+		if isExplainerNovelLayout(got) {
+			t.Fatalf("hybrid_promo must NOT allow explainer layout %s, got %s", badLay, got)
+		}
+	}
+	// Default visualKind fallback for slide 2 of a 9-slide hybrid_promo stays comic/story (no IP-008).
+	if def2 := defaultLayoutForNovelVisualKind("", FormatStrategyHybridPromo, "", 1, 9); isExplainerNovelLayout(def2) {
+		t.Fatalf("hybrid_promo slide 2 default must be story/comic, got %s", def2)
+	}
+
+	// 2. Explicit infographic_decode still allows IP-008 and IG-004 for mystery/rules decoding.
+	if got := resolveSafeNovelLayout("IP-008", "world_map", FormatStrategyInfographicDecode, "SB-002", 1, 9, valid); got != "IP-008" {
+		t.Fatalf("infographic_decode should keep IP-008, got %s", got)
+	}
+	if got := resolveSafeNovelLayout("IG-004", "clue_infographic", FormatStrategyInfographicDecode, "SB-002", 4, 9, valid); got != "IG-004" {
+		t.Fatalf("infographic_decode should keep IG-004, got %s", got)
+	}
+
+	// 3. sanitizeNovelSlideTheme strips layout meta prefixes and bare Chinese panel list markers (#327).
+	s1 := sanitizeNovelSlideTheme("四格起承转合：一、我把半人高的柴捆靠在柴垛上；二、我垂着手给三叔见礼；四、他转头冲我爹说免费习武。")
+	if strings.Contains(s1, "四格起承转合") || strings.Contains(s1, "一、") || strings.Contains(s1, "二、") || strings.Contains(s1, "四、") {
+		t.Fatalf("expected meta prefix and panel numbers stripped, got: %q", s1)
+	}
+	if !strings.Contains(s1, "我把半人高的柴捆靠在柴垛上") || !strings.Contains(s1, "我垂着手给三叔见礼") {
+		t.Fatalf("normal prose should be preserved, got: %q", s1)
+	}
+	s2 := sanitizeNovelSlideTheme("线索对比信息图：白布包摊在旧木桌上，几块碎银滚出来。")
+	if strings.HasPrefix(s2, "线索对比") || !strings.HasPrefix(s2, "白布包摊在旧木桌上") {
+		t.Fatalf("expected infographic meta prefix stripped, got: %q", s2)
 	}
 }

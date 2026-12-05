@@ -564,15 +564,18 @@ func defaultLayoutForNovelVisualKind(visualKind, formatStrategy, configuredLayou
 					vk = "comic_panel"
 				}
 			default:
-				if idx == 1 && total >= 5 {
-					vk = "world_map"
-				} else if idx%3 == 0 {
+				if idx%3 == 0 {
 					vk = "quote_card"
 				} else {
 					vk = "comic_panel"
 				}
 			}
 		}
+	}
+	// Immersive default hybrid_promo strictly stays in narrative story/comic modes without
+	// jarring explainer diagrams (IP-008 / IG-*), which belong to infographic_decode (#327).
+	if strategy == FormatStrategyHybridPromo && (vk == "world_map" || vk == "clue_infographic") {
+		vk = "comic_panel"
 	}
 	comicLayouts := []string{"SB-002", "SB-003", "SB-006", "SB-008", "SC-025", "SB-007"}
 	socialLayouts := []string{"SC-005", "SC-003", "SC-007", "SC-008", "SC-014", "SC-024"}
