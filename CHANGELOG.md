@@ -2,6 +2,19 @@
 
 All notable changes to `handraw-client` are documented in this file.
 
+## v0.6.39 (2026-12-05)
+
+### Features
+- **Article AI Typesetting, Custom Skills, Live Theme Skinning & WeChat Layout Picker (#308)**: adds `POST /api/article/typeset` (`design` / `html` / `markdown` / `extract_skill` modes), moves the AI Typesetting Assistant into the right-hand collapsible/resizable drawer matching edit mode, supports custom local typesetting Skills and persistent prompt history, enables live theme skinning and color/typography tuning on AI-generated HTML via semantic tokens (`{{ACCENT}}`, `{{BG}}`, etc.), adds 1-click `💾 保存此风格（下次复用）` style distillation, preserves scroll position when tweaking bottom controls, and adds a WeChat layout/theme picker with live preview inside the publish modal.
+- **Unified Default Image Model Migration to `site:gpt-image-2.6` (#309)**: upgrades the default image model to `site:gpt-image-2.6` across Create, Series, Article, Canvas, Chat, and Quick Shot, with a one-time automatic migration for legacy empty or `site:gpt-image-2.5` settings, session drafts, and chat histories while preserving custom BYOK providers and future manual switches.
+- **Canvas XHS Batch Storyboard Studio & Editor Upgrades (#304, #306, #307)**: unifies the storyboard theme with a cover marker and full-screen review studio, adds a pause/non-stop storyboard review toggle and spacious long-copy editor, and randomizes the initial free art style on fresh canvases.
+- **Remember Desktop Main Window Bounds (#301)**: saves and restores the main window's last size, position, and maximized state across restarts.
+- **Multi-Platform Publisher Improvements (#296, #297, #298, #299, #300, #302)**: defaults Community/WeChat/X with remembered selection, loads live Handraw forum boards, runs X Articles cover/inline image uploads in a real `x.com/compose/articles` tab with PNG compression and duplicate-marker / leftover-dialog cleanup, fixes WeChat auth false positives and 10+ image ordering, hides raw Markdown image syntax in live preview, and arbitrates extension version/profile over WebSocket hello.
+
+### Performance & Fixes
+- **Faster Desktop Site Image Generation (#305)**: introduces two-stage fast preview + background full-res `?original=1` sync, SHA-256 cached `/api/studio/uploads` reference deduplication, and stale-while-revalidate `StudioConfig` / site spec caching.
+- **Multi-Ref Gallery Role Binding & Prompt Fidelity (#303)**: binds multi-reference gallery roles by index, neutralizes pose cues and style bias guards, enriches ref-picker gallery `RefMeta`, cleans `FB-028` subject leakage traits, and records full resolved `PromptZh`.
+
 ## v0.6.38 (2026-12-04)
 
 ### Fixes
