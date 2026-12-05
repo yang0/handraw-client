@@ -201,9 +201,17 @@ func batchOutputRelDir(b *XHSBatchDoc) string {
 	if b == nil {
 		return ""
 	}
-	folder := sanitizeName(firstNRunes(firstStr(b.Title, b.Persona.Name, "小红书批量笔记"), 24))
+	fallback := "小红书批量笔记"
+	novelTitle := ""
+	if NormalizeWorkflowKind(b.WorkflowKind) == WorkflowKindNovelPromo {
+		fallback = "小说漫画推文"
+		if b.NovelBible != nil {
+			novelTitle = strings.TrimSpace(b.NovelBible.Title)
+		}
+	}
+	folder := sanitizeName(firstNRunes(firstStr(b.Title, novelTitle, b.Persona.Name, fallback), 24))
 	if folder == "" {
-		folder = "小红书批量笔记"
+		folder = fallback
 	}
 	return filepath.ToSlash(filepath.Join("工作流", folder+"_"+strings.TrimPrefix(b.ID, "xhsb_")))
 }
@@ -248,6 +256,15 @@ func (r *XHSBatchRunner) Start(doc XHSBatchDoc) (*XHSBatchDoc, error) {
 			}
 			if !doc.PlanApproved {
 				doc.PlanApproved = existing.PlanApproved
+			}
+			if doc.WorkflowKind == "" {
+				doc.WorkflowKind = existing.WorkflowKind
+			}
+			if doc.FormatStrategy == "" {
+				doc.FormatStrategy = existing.FormatStrategy
+			}
+			if doc.NovelBible == nil && existing.NovelBible != nil {
+				doc.NovelBible = existing.NovelBible
 			}
 		}
 	}
@@ -710,7 +727,7 @@ func (r *XHSBatchRunner) GenerateSingleSlide(ctx context.Context, batchID, topic
 		r.mu.Unlock()
 		return nil, bad("分镜页码超出范围")
 	}
-	if strings.TrimSpace(effectiveSlideTheme(it.PlanSlides[slideIdx], slideIdx)) == "" {
+	if strings.TrimSpace(effectiveSlideThemeForWorkflow(it.PlanSlides[slideIdx], slideIdx, b.WorkflowKind)) == "" {
 		r.mu.Unlock()
 		return nil, bad("请先填写该页主题后再出图")
 	}
@@ -743,7 +760,7 @@ func (r *XHSBatchRunner) GenerateSingleSlide(ctx context.Context, batchID, topic
 	req := generateRequest{
 		Mode:            "canvas",
 		Title:           firstNRunes(fmt.Sprintf("%s · P%d", it.Topic, slideIdx+1), 36),
-		OriginalRequest: effectiveSlideTheme(it.PlanSlides[slideIdx], slideIdx),
+		OriginalRequest: effectiveSlideThemeForWorkflow(it.PlanSlides[slideIdx], slideIdx, snap.WorkflowKind),
 		ModelRef:        snap.VisualConfig.ModelRef,
 		Resolution:      firstStr(snap.VisualConfig.Resolution, "1k"),
 		Quality:         snap.VisualConfig.Quality,
@@ -1464,6 +1481,9 @@ func (r *XHSBatchRunner) resolveDeterministicStyle(ctx context.Context, b *XHSBa
 }
 
 func (r *XHSBatchRunner) planTopicSlides(ctx context.Context, b *XHSBatchDoc, idx int) ([]BatchSlidePlan, string, string, error) {
+	if NormalizeWorkflowKind(b.WorkflowKind) == WorkflowKindNovelPromo {
+		return r.planNovelPromoSlides(ctx, b, idx)
+	}
 	it := b.Items[idx]
 	count := clampBatchImageCount(it.ImageCount, b.Persona.DefaultImageCount)
 	fixedStyle, styleReason, aiCands := r.resolveDeterministicStyle(ctx, b, idx)
@@ -1669,18 +1689,36 @@ func (r *XHSBatchRunner) refreshFailedImageForRetry(b *XHSBatchDoc, it BatchTopi
 		sl = it.PlanSlides[im.Idx]
 	}
 	var slideSpecs []generateItemRef
-	if slideShouldUseIPRef(b, sl, im.Idx, len(it.PlanSlides), hasIPRefs) {
+	var anchorBlock string
+	if NormalizeWorkflowKind(b.WorkflowKind) == WorkflowKindNovelPromo && b.NovelBible != nil {
+		novelSpecs, anchor := assembleNovelSlideRefsAndAnchors(b.NovelBible, sl, im.Idx, firstStr(b.VisualConfig.IPRefMode, b.Persona.IPRefMode))
+		slideSpecs = append(slideSpecs, novelSpecs...)
+		anchorBlock = anchor
+	} else if slideShouldUseIPRef(b, sl, im.Idx, len(it.PlanSlides), hasIPRefs) {
 		slideSpecs = append(slideSpecs, ipSpecs...)
 	}
 	if len(globalSpecs) > 0 {
-		slideSpecs = append(slideSpecs, globalSpecs...)
+		for _, gs := range globalSpecs {
+			if len(slideSpecs) >= 6 {
+				break
+			}
+			slideSpecs = append(slideSpecs, gs)
+		}
 	}
 	resolvedRefs, refDir, _ := resolveItemRefsAndDirective(nil, nil, generateItem{RefSpecs: slideSpecs}, "")
 	spec.Refs = resolvedRefs
 
-	basePrompt := stripRefDirectiveBlock(firstStr(spec.Prompt, im.Prompt))
+	basePrompt := stripNovelAnchorBlock(stripRefDirectiveBlock(firstStr(spec.Prompt, im.Prompt)))
+	var suffixParts []string
+	if anchorBlock != "" {
+		suffixParts = append(suffixParts, anchorBlock)
+	}
 	if refDir != "" {
-		spec.Prompt = strings.TrimSpace(basePrompt + "\n\n" + refDir)
+		suffixParts = append(suffixParts, refDir)
+	}
+	suffix := strings.TrimSpace(strings.Join(suffixParts, "\n\n"))
+	if suffix != "" {
+		spec.Prompt = strings.TrimSpace(basePrompt + "\n\n" + suffix)
 	} else {
 		spec.Prompt = basePrompt
 	}
@@ -1699,17 +1737,17 @@ func (r *XHSBatchRunner) refreshFailedImageForRetry(b *XHSBatchDoc, it BatchTopi
 	}
 	if spec.SiteBody != nil {
 		if rawTheme, ok := spec.SiteBody["theme"].(string); ok && strings.TrimSpace(rawTheme) != "" {
-			cleanTheme := stripRefDirectiveBlock(rawTheme)
-			if refDir != "" {
-				spec.SiteBody["theme"] = strings.TrimSpace(cleanTheme + "\n\n" + refDir)
+			cleanTheme := stripNovelAnchorBlock(stripRefDirectiveBlock(rawTheme))
+			if suffix != "" {
+				spec.SiteBody["theme"] = strings.TrimSpace(cleanTheme + "\n\n" + suffix)
 			} else {
 				spec.SiteBody["theme"] = cleanTheme
 			}
 		}
 		if rawP, ok := spec.SiteBody["prompt"].(string); ok && strings.TrimSpace(rawP) != "" {
-			cleanP := stripRefDirectiveBlock(rawP)
-			if refDir != "" {
-				spec.SiteBody["prompt"] = strings.TrimSpace(cleanP + "\n\n" + refDir)
+			cleanP := stripNovelAnchorBlock(stripRefDirectiveBlock(rawP))
+			if suffix != "" {
+				spec.SiteBody["prompt"] = strings.TrimSpace(cleanP + "\n\n" + suffix)
 			} else {
 				spec.SiteBody["prompt"] = cleanP
 			}
@@ -1740,19 +1778,40 @@ func buildSlideGenerateItem(b *XHSBatchDoc, it BatchTopicItem, sIdx int) generat
 	sl := it.PlanSlides[sIdx]
 	ipSpecs, globalSpecs := splitBatchRefs(b)
 	hasIPRefs := len(ipSpecs) > 0
+	isNovel := NormalizeWorkflowKind(b.WorkflowKind) == WorkflowKindNovelPromo
 	layout := firstStr(sl.Layout, b.VisualConfig.Layout, b.Persona.DefaultLayout)
+	if isNovel {
+		if b.FormatStrategy == FormatStrategySingleLayout && strings.TrimSpace(b.VisualConfig.Layout) != "" {
+			layout = strings.TrimSpace(b.VisualConfig.Layout)
+		} else if strings.TrimSpace(sl.Layout) != "" {
+			layout = strings.TrimSpace(sl.Layout)
+		} else {
+			layout = defaultLayoutForNovelVisualKind(sl.VisualKind, b.FormatStrategy, b.VisualConfig.Layout, sIdx, len(it.PlanSlides))
+		}
+	}
 	ratio := firstStr(b.VisualConfig.Ratio, b.Persona.DefaultRatio, "3:4")
 	mode := firstStr(b.VisualConfig.Mode, "graphic-text")
-	extra := ""
+	var extraParts []string
 	if b.VisualConfig.Whitespace != "" {
-		extra = "留白程度：" + b.VisualConfig.Whitespace
+		extraParts = append(extraParts, "留白程度："+b.VisualConfig.Whitespace)
 	}
 	var slideSpecs []generateItemRef
-	if slideShouldUseIPRef(b, sl, sIdx, len(it.PlanSlides), hasIPRefs) {
+	if isNovel && b.NovelBible != nil {
+		novelSpecs, anchorBlock := assembleNovelSlideRefsAndAnchors(b.NovelBible, sl, sIdx, firstStr(b.VisualConfig.IPRefMode, b.Persona.IPRefMode))
+		slideSpecs = append(slideSpecs, novelSpecs...)
+		if anchorBlock != "" {
+			extraParts = append(extraParts, anchorBlock)
+		}
+	} else if slideShouldUseIPRef(b, sl, sIdx, len(it.PlanSlides), hasIPRefs) {
 		slideSpecs = append(slideSpecs, ipSpecs...)
 	}
 	if len(globalSpecs) > 0 {
-		slideSpecs = append(slideSpecs, globalSpecs...)
+		for _, gs := range globalSpecs {
+			if len(slideSpecs) >= 6 {
+				break
+			}
+			slideSpecs = append(slideSpecs, gs)
+		}
 	}
 	var slideRefs []string
 	for _, sp := range slideSpecs {
@@ -1761,7 +1820,7 @@ func buildSlideGenerateItem(b *XHSBatchDoc, it BatchTopicItem, sIdx int) generat
 		}
 	}
 	return generateItem{
-		Theme:    effectiveSlideTheme(sl, sIdx),
+		Theme:    effectiveSlideThemeForWorkflow(sl, sIdx, b.WorkflowKind),
 		Text:     "", // unified into Theme so prompt.Build assembles structured fields like Create tab (#307)
 		Style:    it.ResolvedStyle,
 		Style2:   b.VisualConfig.Style2,
@@ -1771,7 +1830,7 @@ func buildSlideGenerateItem(b *XHSBatchDoc, it BatchTopicItem, sIdx int) generat
 		Mood:     b.VisualConfig.Mood,
 		Ratio:    ratio,
 		Mode:     mode,
-		Extra:    extra,
+		Extra:    strings.Join(extraParts, "\n\n"),
 		Refs:     slideRefs,
 		RefSpecs: slideSpecs,
 	}
@@ -2091,7 +2150,7 @@ func (r *XHSBatchRunner) runTopicCopy(ctx context.Context, b *XHSBatchDoc, idx i
 	slides := make([]canvasCopySlideItem, 0, len(it.PlanSlides))
 	for sIdx, sl := range it.PlanSlides {
 		slides = append(slides, canvasCopySlideItem{
-			Theme:  effectiveSlideTheme(sl, sIdx),
+			Theme:  effectiveSlideThemeForWorkflow(sl, sIdx, b.WorkflowKind),
 			Text:   "",
 			Style:  it.ResolvedStyle,
 			Layout: firstStr(sl.Layout, b.VisualConfig.Layout),
@@ -2099,6 +2158,29 @@ func (r *XHSBatchRunner) runTopicCopy(ctx context.Context, b *XHSBatchDoc, idx i
 		})
 	}
 	var reqParts []string
+	if NormalizeWorkflowKind(b.WorkflowKind) == WorkflowKindNovelPromo {
+		reqParts = append(reqParts, "内容类型：高完读率小说漫画推文导读（开篇强冲突钩子留人，中段高张力节奏铺垫，结尾必须停在悬念断章处引发追更评论，严禁剧透最终结局）")
+		if b.NovelBible != nil {
+			if b.NovelBible.Title != "" {
+				reqParts = append(reqParts, "小说书名/代号：《"+b.NovelBible.Title+"》")
+			}
+			if b.NovelBible.Genre != "" {
+				reqParts = append(reqParts, "题材类型："+b.NovelBible.Genre)
+			}
+			switch NormalizeNovelPOV(b.NovelBible.NarrativePOV) {
+			case "first_person":
+				reqParts = append(reqParts, "叙事口吻：第一人称沉浸代入视角（「我」）")
+			case "dialogue":
+				reqParts = append(reqParts, "叙事口吻：名场面对话还原 + 短句悬念旁白")
+			default:
+				reqParts = append(reqParts, "叙事口吻：第三人称强画面感叙事")
+			}
+		}
+		if it.Cliffhanger != "" {
+			reqParts = append(reqParts, "本集结尾断章钩子："+it.Cliffhanger)
+		}
+		reqParts = append(reqParts, "推荐标签方向：包含 #小说推文 #漫画推文 及对应题材标签")
+	}
 	if b.Persona.Niche != "" || b.Persona.Name != "" {
 		reqParts = append(reqParts, "博主身份："+firstStr(b.Persona.Niche, b.Persona.Name))
 	}

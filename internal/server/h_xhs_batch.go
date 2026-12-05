@@ -470,10 +470,13 @@ func (s *Server) canvasBatchCancel(w http.ResponseWriter, r *http.Request) (any,
 func (s *Server) canvasBatchPatchItems(w http.ResponseWriter, r *http.Request) (any, error) {
 	id := r.PathValue("id")
 	var req struct {
-		Items         []BatchTopicItem   `json:"items"`
-		Merge         bool               `json:"merge"`
-		Persona       *PersonaProfile    `json:"persona"`
-		GateMode      *string            `json:"gateMode"`
+		Items          []BatchTopicItem   `json:"items"`
+		Merge          bool               `json:"merge"`
+		WorkflowKind   *string            `json:"workflowKind"`
+		FormatStrategy *string            `json:"formatStrategy"`
+		NovelBible     *NovelBible        `json:"novelBible"`
+		Persona        *PersonaProfile    `json:"persona"`
+		GateMode       *string            `json:"gateMode"`
 		StyleStrategy *string            `json:"styleStrategy"`
 		StylePool     *[]string          `json:"stylePool"`
 		OnError       *string            `json:"onError"`
@@ -507,6 +510,15 @@ func (s *Server) canvasBatchPatchItems(w http.ResponseWriter, r *http.Request) (
 
 	if req.Persona != nil {
 		b.Persona = *req.Persona
+	}
+	if req.WorkflowKind != nil {
+		b.WorkflowKind = NormalizeWorkflowKind(*req.WorkflowKind)
+	}
+	if req.FormatStrategy != nil {
+		b.FormatStrategy = NormalizeFormatStrategy(*req.FormatStrategy)
+	}
+	if req.NovelBible != nil {
+		b.NovelBible = NormalizeNovelBible(req.NovelBible)
 	}
 	if req.GateMode != nil {
 		prevGate := b.GateMode
@@ -754,6 +766,11 @@ func (s *Server) canvasBatchExportAll(w http.ResponseWriter, r *http.Request) (a
 	}
 	if exportedCount == 0 {
 		return nil, bad("该批次尚无已完成的笔记可供导出")
+	}
+	if NormalizeWorkflowKind(b.WorkflowKind) == WorkflowKindNovelPromo && b.NovelBible != nil {
+		if nbBytes, mErr := json.MarshalIndent(b.NovelBible, "", "  "); mErr == nil {
+			_ = os.WriteFile(filepath.Join(rootDir, "设定圣经.json"), nbBytes, 0o644)
+		}
 	}
 	if body.Reveal && s.Host != nil {
 		_ = s.Host.OpenPath(rootDir)

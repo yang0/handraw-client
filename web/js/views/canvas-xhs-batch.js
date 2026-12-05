@@ -5,6 +5,11 @@ import { preflightGeneratePermissions } from "../economy.js";
 import { openSharedSkillPickerModal } from "../skills-ui.js";
 import { buildGroupedModelSelect } from "./create.js";
 import { RATIOS, openResourceDialog, randomFreeStyleCode, randomFreeStyleCodes, resourceId, resourceName } from "./studio-controls.js";
+import { buildNovelBibleFromNode } from "./canvas-novel-promo.js";
+
+function isBatchRunnerNode(n) {
+  return Boolean(n && (n.type === "batch_runner" || n.type === "novel_director"));
+}
 
 export const XHS_BATCH_NODE_ENTRIES = [
   {
@@ -293,7 +298,7 @@ export function createXhsBatchController({
   function isBatchOnCurrentCanvas(batchId) {
     if (!batchId) return false;
     if (state.activeBatchId === batchId) return true;
-    return (state.graph.nodes || []).some((n) => n.type === "batch_runner" && n.batchId === batchId);
+    return (state.graph.nodes || []).some((n) => isBatchRunnerNode(n) && n.batchId === batchId);
   }
 
   function hideRecoverBannerIfMatch(batchId = "") {
@@ -530,6 +535,74 @@ export function createXhsBatchController({
   }
 
   function buildBatchPayloadFromNode(runnerNode) {
+    if (runnerNode?.type === "novel_director") {
+      const sNode = upstreamNodesOf(runnerNode.id, "novel_source")[0] || (state.graph.nodes || []).find((n) => n.type === "novel_source");
+      const bNode = upstreamNodesOf(runnerNode.id, "novel_bible")[0] || (state.graph.nodes || []).find((n) => n.type === "novel_bible");
+      const cNode = upstreamNodesOf(runnerNode.id, "copy")[0];
+      const novelBible = buildNovelBibleFromNode(bNode, sNode);
+      const defImgCnt = clampInt(sNode?.defaultImageCount, 3, 12, 7);
+      const visualConfig = collectBatchVisualConfig(runnerNode, null);
+      const persona = {
+        name: novelBible?.title || sNode?.novelTitle || "小说推文导演",
+        niche: novelBible?.genre ? `小说漫画推文（${novelBible.genre}）` : "小说漫画推文",
+        audience: "小说读者与漫剧受众",
+        tone: runnerNode.tone || "悬念沉浸",
+        pillars: novelBible?.worldSummary || "",
+        taboos: "严禁剧透大结局，严禁人物串脸与设定前后矛盾",
+        defaultStyle: runnerNode.style1 || "",
+        defaultLayout: runnerNode.layout || "SB-002",
+        defaultRatio: runnerNode.ratio || "3:4",
+        defaultImageCount: defImgCnt,
+      };
+      const items = (sNode?.episodes || []).map((ep, idx) => ({
+        id: ep.id,
+        index: idx,
+        topic: String(ep.topic || "").trim(),
+        angle: String(ep.angle || "").trim(),
+        sourceExcerpt: String(ep.sourceExcerpt || "").trim(),
+        cliffhanger: String(ep.cliffhanger || "").trim(),
+        imageCount: clampInt(ep.imageCount, 3, 12, defImgCnt),
+        styleOverride: String(ep.styleOverride || "").trim(),
+        enabled: ep.enabled !== false,
+      })).filter((it) => it.topic);
+
+      const isGenericName = !state.name
+        || state.name === "未命名画布"
+        || state.name.startsWith("小说推文工坊");
+      const batchTitle = isGenericName
+        ? (novelBible?.title || sNode?.novelTitle || "小说漫画推文")
+        : state.name;
+
+      return {
+        tNode: sNode,
+        pNode: bNode,
+        visualConfig,
+        payload: {
+          id: runnerNode.batchId || "",
+          title: batchTitle,
+          workflowKind: "novel_promo",
+          formatStrategy: runnerNode.formatStrategy || "hybrid_promo",
+          novelBible,
+          canvasId: state.docId || "",
+          nodeId: runnerNode.id,
+          persona,
+          gateMode: runnerNode.gateMode || "plan_first",
+          styleStrategy: runnerNode.styleStrategy || "single",
+          stylePool: Array.isArray(runnerNode.stylePool) ? runnerNode.stylePool : [],
+          onError: runnerNode.onError || "pause",
+          visualConfig,
+          copyConfig: {
+            platform: cNode?.platform || runnerNode.platform || "xiaohongshu",
+            tone: cNode?.tone || runnerNode.tone || "悬念沉浸",
+            requirement: cNode?.requirement || runnerNode.copyRequirement || "",
+            modelRef: cNode?.modelRef || runnerNode.copyModelRef || modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "",
+            skillIds: Array.isArray(cNode?.skillIds) && cNode.skillIds.length ? cNode.skillIds : (runnerNode.skillIds || []),
+          },
+          items,
+        },
+      };
+    }
+
     const pNode = findPersonaFor(runnerNode);
     const tNode = upstreamNodesOf(runnerNode.id, "topics")[0] || (state.graph.nodes || []).find((n) => n.type === "topics");
     const cNode = upstreamNodesOf(runnerNode.id, "copy")[0];
@@ -1433,7 +1506,9 @@ export function createXhsBatchController({
   async function startOrSyncBatch(node) {
     const { payload } = buildBatchPayloadFromNode(node);
     if (!payload.items.some((it) => it.enabled)) {
-      toast("请先在上游「批量选题」节点中启用至少 1 条选题");
+      toast(node?.type === "novel_director"
+        ? "请先在「1. 小说原作与分集」节点拆解或添加至少 1 集推文大纲"
+        : "请先在上游「批量选题」节点中启用至少 1 条选题");
       return;
     }
     if ((payload.styleStrategy === "pool_round_robin" || payload.styleStrategy === "pool_ai") && !(payload.stylePool || []).length) {
@@ -1465,7 +1540,7 @@ export function createXhsBatchController({
         hideRecoverBannerIfMatch(res.batch.id);
         recordEdit(true);
         await saveCanvas();
-        toast("批量小红书任务已启动");
+        toast(node?.type === "novel_director" ? "小说推文工作流已启动" : "批量小红书任务已启动");
       }
     } catch (e) {
       toast(e.message || "启动批跑失败");
@@ -1486,8 +1561,8 @@ export function createXhsBatchController({
   async function resumeBatch(batchId, node = null) {
     try {
       const targetNode = node
-        || (state.graph.nodes || []).find((n) => n.type === "batch_runner" && n.batchId === batchId)
-        || (state.graph.nodes || []).find((n) => n.type === "batch_runner")
+        || (state.graph.nodes || []).find((n) => isBatchRunnerNode(n) && n.batchId === batchId)
+        || (state.graph.nodes || []).find((n) => isBatchRunnerNode(n))
         || null;
       if (targetNode) {
         const { payload } = buildBatchPayloadFromNode(targetNode);
@@ -1510,6 +1585,9 @@ export function createXhsBatchController({
         }
         await api("PATCH", `/api/canvas/batch/${encodeURIComponent(batchId)}/items`, {
           items: payload.items,
+          workflowKind: payload.workflowKind,
+          formatStrategy: payload.formatStrategy,
+          novelBible: payload.novelBible,
           persona: payload.persona,
           gateMode: payload.gateMode,
           styleStrategy: payload.styleStrategy,
@@ -1552,9 +1630,21 @@ export function createXhsBatchController({
   async function exportAllBatchPosts(batchId) {
     try {
       const res = await api("POST", `/api/canvas/batch/${encodeURIComponent(batchId)}/export-all`, { reveal: true });
-      toast(`已批量导出 ${res.count} 篇小红书笔记到：${res.dir}`);
+      toast(`已批量导出 ${res.count} 篇作品到：${res.dir}`);
     } catch (e) {
       toast(e.message || "批量导出失败");
+    }
+  }
+
+  async function exportLongstripBatch(batchId, topicId = "") {
+    try {
+      const res = await api("POST", `/api/canvas/batch/${encodeURIComponent(batchId)}/export-longstrip`, {
+        topicId: topicId || "",
+        reveal: true,
+      });
+      toast(`已拼接导出 ${res.files?.length || res.count || 1} 张竖版条漫长图到：${res.dir}`);
+    } catch (e) {
+      toast(e.message || "导出条漫长图失败");
     }
   }
 
@@ -1903,7 +1993,7 @@ export function createXhsBatchController({
   async function updateBatchGateMode(batchId, nextGate, runnerNode = null) {
     try {
       const targetNode = runnerNode
-        || (state.graph.nodes || []).find((n) => n.type === "batch_runner" && n.batchId === batchId)
+        || (state.graph.nodes || []).find((n) => isBatchRunnerNode(n) && n.batchId === batchId)
         || null;
       if (targetNode) {
         targetNode.gateMode = nextGate;
@@ -2026,19 +2116,25 @@ export function createXhsBatchController({
     };
     let activeTopicId = findInitialTopic()?.id || "";
 
-    const roleOptions = [
-      ["cover", "📕 小红书封面图"],
-      ["body", "📄 内容页"],
-      ["summary", "🏁 结尾页"],
-    ];
-
     const getBatch = () => detail?.batch || {};
+    const isNovelPromo = () => getBatch()?.workflowKind === "novel_promo";
+    const getRoleOptions = () => isNovelPromo()
+      ? [
+          ["cover", "📖 悬念封面"],
+          ["body", "🎬 剧情分镜页"],
+          ["summary", "🪝 断章悬念页"],
+        ]
+      : [
+          ["cover", "📕 小红书封面图"],
+          ["body", "📄 内容页"],
+          ["summary", "🏁 结尾页"],
+        ];
     const getStats = () => detail?.stats || { enabled: workingItems.filter((x) => x.enabled !== false).length, done: 0, partial: 0, doneImages: 0, totalImages: 0 };
     const getRuns = () => detail?.runs || {};
     const getImagesMap = () => detail?.images || {};
     const getPosts = () => detail?.posts || {};
     const getRunnerNode = () => runnerNode
-      || (state.graph.nodes || []).find((n) => n.type === "batch_runner" && n.batchId === batchId)
+      || (state.graph.nodes || []).find((n) => isBatchRunnerNode(n) && n.batchId === batchId)
       || null;
 
     const getIPConfig = () => {
@@ -2770,13 +2866,97 @@ export function createXhsBatchController({
             disabled: isRunning,
             "aria-label": `第 ${sIdx + 1} 页类型`,
           },
-            ...roleOptions.map(([val, lbl]) => el("option", { value: val, selected: (sl.role || (sIdx === 0 ? "cover" : "body")) === val }, lbl))
+            ...getRoleOptions().map(([val, lbl]) => el("option", { value: val, selected: (sl.role || (sIdx === 0 ? "cover" : "body")) === val }, lbl))
           );
           roleSel.addEventListener("change", () => {
             sl.role = roleSel.value;
             markTopicDirty(cur.id);
             paintActiveTopic();
           });
+
+          const slideEffLayout = String(sl.layout || b.visualConfig?.layout || "").trim();
+          const slideLayObj = slideEffLayout ? findLayoutObj(slideEffLayout) : null;
+          const slideLayPill = el("button", {
+            type: "button",
+            class: "pc-novel-slide-layout-pill",
+            disabled: isRunning,
+            title: "点击切换本页图型（可自由选 漫画分镜 SB-* / 社媒卡 SC-* / 信息图 IG-* / IP卡 IP-*）",
+            onClick: () => {
+              openResourceDialog({
+                title: `切换 P${sIdx + 1} 图型版式（漫画分镜 / 社媒卡 / 信息图）`,
+                items: catalog?.layouts || [],
+                selected: slideEffLayout,
+                onPick: (picked) => {
+                  sl.layout = picked || "";
+                  markTopicDirty(cur.id);
+                  paintActiveTopic();
+                },
+              });
+            },
+          }, slideEffLayout ? `📐 ${slideEffLayout}${slideLayObj ? " " + resourceName(slideLayObj) : ""}` : "📐 自动图型");
+
+          let novelAssetsBar = null;
+          if (isNovelPromo() && b.novelBible) {
+            const nb = b.novelBible;
+            const cIds = Array.isArray(sl.characterIds) ? sl.characterIds : [];
+            const pIds = Array.isArray(sl.propIds) ? sl.propIds : [];
+            const sId = String(sl.sceneId || "");
+            const pills = [];
+            (nb.characters || []).forEach((ch) => {
+              const active = cIds.includes(ch.id);
+              pills.push(el("button", {
+                type: "button",
+                class: "pc-novel-cast-pill" + (active ? " is-active" : ""),
+                disabled: isRunning,
+                title: `${active ? "已在本镜出场（点击移出）" : "未出场（点击加入本镜）"}：${ch.name}｜${ch.appearance || ""}`,
+                onClick: () => {
+                  const next = new Set(Array.isArray(sl.characterIds) ? sl.characterIds : []);
+                  if (next.has(ch.id)) next.delete(ch.id);
+                  else next.add(ch.id);
+                  sl.characterIds = [...next];
+                  markTopicDirty(cur.id);
+                  paintActiveTopic();
+                },
+              }, `👤 ${ch.name}`));
+            });
+            (nb.props || []).forEach((pr) => {
+              const active = pIds.includes(pr.id);
+              pills.push(el("button", {
+                type: "button",
+                class: "pc-novel-cast-pill is-prop" + (active ? " is-active" : ""),
+                disabled: isRunning,
+                title: `${active ? "本镜携带该道具（点击移出）" : "点击将道具加入本镜"}：${pr.name}｜${pr.description || ""}`,
+                onClick: () => {
+                  const next = new Set(Array.isArray(sl.propIds) ? sl.propIds : []);
+                  if (next.has(pr.id)) next.delete(pr.id);
+                  else next.add(pr.id);
+                  sl.propIds = [...next];
+                  markTopicDirty(cur.id);
+                  paintActiveTopic();
+                },
+              }, `🗡️ ${pr.name}`));
+            });
+            (nb.scenes || []).forEach((sc) => {
+              const active = sId === sc.id;
+              pills.push(el("button", {
+                type: "button",
+                class: "pc-novel-cast-pill is-scene" + (active ? " is-active" : ""),
+                disabled: isRunning,
+                title: `${active ? "当前所在场景（点击取消）" : "点击设为本镜场景"}：${sc.name}｜${sc.description || ""}`,
+                onClick: () => {
+                  sl.sceneId = active ? "" : sc.id;
+                  markTopicDirty(cur.id);
+                  paintActiveTopic();
+                },
+              }, `🏯 ${sc.name}`));
+            });
+            if (pills.length) {
+              novelAssetsBar = el("div", { class: "pc-novel-cast-bar" },
+                el("span", { class: "muted", style: { fontSize: "11px", flexShrink: "0" } }, "本镜绑定："),
+                ...pills
+              );
+            }
+          }
 
           const themeTa = el("textarea", {
             class: "textarea xhs-studio-theme-ta",
@@ -2859,6 +3039,7 @@ export function createXhsBatchController({
               el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
                 el("span", { class: "pc-xhs-slide-num mono" + (isCover ? " is-cover" : "") }, `P${sIdx + 1}`),
                 roleSel,
+                slideLayPill,
                 statsEl
               ),
               el("div", { class: "row", style: { gap: "3px", alignItems: "center" } },
@@ -2878,8 +3059,11 @@ export function createXhsBatchController({
               )
             ),
             isCover
-              ? el("div", { class: "xhs-studio-cover-hint" }, "📌 封面页：生图时将自动按「小红书封面图」+ 选定画风/图型拼接提示词")
+              ? el("div", { class: "xhs-studio-cover-hint" }, isNovelPromo()
+                  ? "📌 悬念封面页：自动注入本镜出场人物/场景一致性锚点与选定图型提示词"
+                  : "📌 封面页：生图时将自动按「小红书封面图」+ 选定画风/图型拼接提示词")
               : null,
+            novelAssetsBar,
             previewHost,
             el("label", { class: "pc-xhs-field xhs-studio-theme-field" },
               el("span", null, isCover ? "封面主题（视觉与版式由生图模型自动设计）" : "本页主题（视觉与版式由生图模型自动设计）"),
@@ -2943,6 +3127,12 @@ export function createXhsBatchController({
               });
             },
           }, "🚀 发布到平台") : null,
+          doneImgs.length > 0 ? el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            title: "将本集所有已完成分镜无损纵向拼接为一张高清竖版条漫长图",
+            onClick: () => exportLongstripBatch(batchId, cur.id),
+          }, "📜 导出本集条漫长图") : null,
           cur.runId && doneImgs.length > 0 ? el("button", {
             type: "button",
             class: "btn btn-sm",
@@ -3022,7 +3212,7 @@ export function createXhsBatchController({
   async function renderBatchDrawer(drawerBody, drawerTitle) {
     const mySeq = ++drawerRenderSeq;
     drawerTitle.textContent = "📊 批量进度与笔记合集";
-    const batchId = state.activeBatchId || (state.graph.nodes || []).find((n) => n.type === "batch_runner" && n.batchId)?.batchId || "";
+    const batchId = state.activeBatchId || (state.graph.nodes || []).find((n) => isBatchRunnerNode(n) && n.batchId)?.batchId || "";
     if (!batchId) {
       clear(drawerBody);
       drawerBody.appendChild(el("div", { class: "muted", style: { padding: "14px", lineHeight: "1.6" } }, "当前画布尚未启动批量任务。请先在「3. 轮询出图 + 文案工厂」节点点击「启动批跑」。"));
@@ -3052,7 +3242,7 @@ export function createXhsBatchController({
 
     const { batch, stats, runs = {}, images: imagesMap = {}, posts = {} } = detail;
     const allItems = batch.items || [];
-    const runnerNode = (state.graph.nodes || []).find((n) => n.type === "batch_runner" && n.batchId === batchId) || null;
+    const runnerNode = (state.graph.nodes || []).find((n) => isBatchRunnerNode(n) && n.batchId === batchId) || null;
     const statusMeta = BATCH_STATUS_META[batch.status] || BATCH_STATUS_META.idle;
     const isRunning = batch.status === "running";
     const isPaused = ["paused", "paused_canary", "paused_plan_review", "paused_error", "paused_recovered"].includes(batch.status);
@@ -3134,6 +3324,7 @@ export function createXhsBatchController({
         },
       }, "⚡ 改为不停跑完") : null,
       (stats.done + stats.partial > 0) ? el("button", { type: "button", class: "btn btn-sm", onClick: () => exportAllBatchPosts(batchId) }, "📦 导出") : null,
+      (stats.doneImages > 0) ? el("button", { type: "button", class: "btn btn-sm", title: "拼接导出高清竖版条漫长图", onClick: () => exportLongstripBatch(batchId) }, "📜 条漫长图") : null,
       (detail.outputRelDir || detail.outputDir) ? el("button", {
         type: "button",
         class: "btn btn-sm",
@@ -3148,6 +3339,9 @@ export function createXhsBatchController({
           const { payload } = buildBatchPayloadFromNode(runnerNode);
           await api("PATCH", `/api/canvas/batch/${encodeURIComponent(batchId)}/items`, {
             items: payload.items,
+            workflowKind: payload.workflowKind,
+            formatStrategy: payload.formatStrategy,
+            novelBible: payload.novelBible,
             persona: payload.persona,
             gateMode: payload.gateMode,
             styleStrategy: payload.styleStrategy,
@@ -3845,7 +4039,7 @@ export function createXhsBatchController({
     if (activeBannerBatchId === data.batch.id && (!RECOVERABLE_PAUSED_STATUSES.has(data.batch.status) || isBatchOnCurrentCanvas(data.batch.id))) {
       hideRecoverBannerIfMatch(data.batch.id);
     }
-    const runnerNode = (state.graph.nodes || []).find((n) => n.type === "batch_runner" && n.batchId === data.batch.id) || null;
+    const runnerNode = (state.graph.nodes || []).find((n) => isBatchRunnerNode(n) && n.batchId === data.batch.id) || null;
     if (!runnerNode && state.activeBatchId !== data.batch.id) return;
 
     // Auto-open the Full-Screen Review Studio once when entering paused_plan_review (#307).
@@ -3886,5 +4080,13 @@ export function createXhsBatchController({
     checkRecoverableBatches,
     handleBatchSSE,
     startOrSyncBatch,
+    pauseBatch,
+    resumeBatch,
+    cancelBatch,
+    exportAllBatchPosts,
+    exportLongstripBatch,
+    getBatchDetail: (batchId) => batchDetails.get(batchId),
+    refreshBatchDetail,
+    renderStyleChip,
   };
 }

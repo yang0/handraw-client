@@ -8,8 +8,18 @@ import (
 )
 
 const (
-	personaDocKind  = "persona"
-	xhsBatchDocKind = "xhs_batch"
+	personaDocKind    = "persona"
+	xhsBatchDocKind   = "xhs_batch"
+	novelBibleDocKind = "novel_bible"
+
+	WorkflowKindXHSBatch   = "xhs_batch"
+	WorkflowKindNovelPromo = "novel_promo"
+
+	FormatStrategyHybridPromo       = "hybrid_promo"
+	FormatStrategyComicStoryboard   = "comic_storyboard"
+	FormatStrategySocialStoryCards  = "social_story_cards"
+	FormatStrategyInfographicDecode = "infographic_decode"
+	FormatStrategySingleLayout      = "single_layout"
 
 	GateCanary    = "canary"
 	GatePlanFirst = "plan_first"
@@ -49,17 +59,56 @@ type PersonaProfile struct {
 	Builtin           bool              `json:"builtin,omitempty"`
 }
 
+type NovelCharacter struct {
+	ID         string            `json:"id"`
+	Name       string            `json:"name"`
+	RoleTag    string            `json:"roleTag,omitempty"`    // 女主 | 男主 | 反派 | 配角
+	Appearance string            `json:"appearance"`           // 锁定五官/发型/常服视觉锚点
+	Wardrobe   string            `json:"wardrobe,omitempty"`   // 可选换装/状态补充
+	RefSpecs   []generateItemRef `json:"refSpecs,omitempty"`   // 角色定妆图（如 IP-002 三视图）
+}
+
+type NovelProp struct {
+	ID          string            `json:"id"`
+	Name        string            `json:"name"`
+	Description string            `json:"description"`        // 锁定材质/颜色/造型纹样锚点
+	RefSpecs    []generateItemRef `json:"refSpecs,omitempty"` // 道具设定图
+}
+
+type NovelScene struct {
+	ID          string            `json:"id"`
+	Name        string            `json:"name"`
+	Description string            `json:"description"`        // 锁定时代建筑/陈设/光影色调锚点
+	RefSpecs    []generateItemRef `json:"refSpecs,omitempty"` // 无人空镜概念图
+}
+
+type NovelBible struct {
+	ID           string           `json:"id,omitempty"`
+	Title        string           `json:"title"`
+	Genre        string           `json:"genre,omitempty"`
+	WorldSummary string           `json:"worldSummary,omitempty"`
+	NarrativePOV string           `json:"narrativePov,omitempty"` // first_person | third_person | dialogue
+	Characters   []NovelCharacter `json:"characters"`
+	Props        []NovelProp      `json:"props"`
+	Scenes       []NovelScene     `json:"scenes"`
+	Builtin      bool             `json:"builtin,omitempty"`
+}
+
 type BatchSlidePlan struct {
-	Index      int    `json:"index"`
-	Role       string `json:"role,omitempty"` // cover | body | summary
-	Title      string `json:"title,omitempty"`
-	Theme      string `json:"theme"`
-	Text       string `json:"text,omitempty"`       // legacy only; unified into Theme (#307)
-	Layout     string `json:"layout,omitempty"`
-	UseRef     *bool  `json:"useRef,omitempty"`
-	RefReason  string `json:"refReason,omitempty"`
-	ImageID    string `json:"imageId,omitempty"`    // pinned generated image ID (#307)
-	ImageRunID string `json:"imageRunId,omitempty"` // run ID owning ImageID (#307)
+	Index        int      `json:"index"`
+	Role         string   `json:"role,omitempty"`         // cover | body | summary | cliffhanger
+	VisualKind   string   `json:"visualKind,omitempty"`   // cover | world_map | comic_panel | quote_card | clue_infographic | cliffhanger (#310)
+	Title        string   `json:"title,omitempty"`
+	Theme        string   `json:"theme"`
+	Text         string   `json:"text,omitempty"`         // legacy only; unified into Theme (#307)
+	Layout       string   `json:"layout,omitempty"`
+	CharacterIDs []string `json:"characterIds,omitempty"` // on-stage characters (#310)
+	PropIDs      []string `json:"propIds,omitempty"`      // on-stage key props (#310)
+	SceneID      string   `json:"sceneId,omitempty"`      // active scene (#310)
+	UseRef       *bool    `json:"useRef,omitempty"`
+	RefReason    string   `json:"refReason,omitempty"`
+	ImageID      string   `json:"imageId,omitempty"`      // pinned generated image ID (#307)
+	ImageRunID   string   `json:"imageRunId,omitempty"`   // run ID owning ImageID (#307)
 }
 
 // isCoverSlide reports whether a storyboard slide is a Xiaohongshu cover (#307).
@@ -89,12 +138,24 @@ func slideUnifiedTheme(sl BatchSlidePlan) string {
 // effectiveSlideTheme produces the Theme field passed to prompt.Build /
 // executeGenerate so cover slides explicitly identify themselves as 小红书封面图 (#307).
 func effectiveSlideTheme(sl BatchSlidePlan, idx int) string {
+	return effectiveSlideThemeForWorkflow(sl, idx, WorkflowKindXHSBatch)
+}
+
+func effectiveSlideThemeForWorkflow(sl BatchSlidePlan, idx int, workflowKind string) string {
 	base := slideUnifiedTheme(sl)
 	if base == "" {
 		return ""
 	}
-	if isCoverSlide(sl, idx) && !strings.Contains(base, "小红书封面") {
-		return "小红书封面图：" + base
+	if isCoverSlide(sl, idx) {
+		if NormalizeWorkflowKind(workflowKind) == WorkflowKindNovelPromo {
+			if !strings.Contains(base, "封面") {
+				return "小说推文悬念封面：" + base
+			}
+			return base
+		}
+		if !strings.Contains(base, "小红书封面") {
+			return "小红书封面图：" + base
+		}
 	}
 	return base
 }
@@ -113,6 +174,8 @@ type BatchTopicItem struct {
 	Index         int              `json:"index"`
 	Topic         string           `json:"topic"`
 	Angle         string           `json:"angle,omitempty"`
+	SourceExcerpt string           `json:"sourceExcerpt,omitempty"` // episode plot excerpt from original novel (#310)
+	Cliffhanger   string           `json:"cliffhanger,omitempty"`   // episode cliffhanger hook (#310)
 	ImageCount    int              `json:"imageCount"`
 	StyleOverride string           `json:"styleOverride,omitempty"`
 	ResolvedStyle string           `json:"resolvedStyle,omitempty"`
@@ -157,6 +220,9 @@ type BatchCopyConfig struct {
 type XHSBatchDoc struct {
 	ID             string            `json:"id"`
 	Title          string            `json:"title"`
+	WorkflowKind   string            `json:"workflowKind,omitempty"`   // xhs_batch (default) | novel_promo (#310)
+	FormatStrategy string            `json:"formatStrategy,omitempty"` // hybrid_promo | comic_storyboard | social_story_cards | infographic_decode | single_layout (#310)
+	NovelBible     *NovelBible       `json:"novelBible,omitempty"`     // world consistency bible (#310)
 	CanvasID       string            `json:"canvasId,omitempty"`
 	NodeID         string            `json:"nodeId,omitempty"`
 	Persona        PersonaProfile    `json:"persona"`
@@ -227,6 +293,430 @@ func NormalizeIPRefMode(raw string) string {
 	default:
 		return IPRefModeAuto
 	}
+}
+
+func NormalizeWorkflowKind(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case WorkflowKindNovelPromo, "novel", "comic_promo":
+		return WorkflowKindNovelPromo
+	default:
+		return WorkflowKindXHSBatch
+	}
+}
+
+func NormalizeFormatStrategy(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case FormatStrategyComicStoryboard, "comic", "storyboard":
+		return FormatStrategyComicStoryboard
+	case FormatStrategySocialStoryCards, "social", "social_card", "cards":
+		return FormatStrategySocialStoryCards
+	case FormatStrategyInfographicDecode, "infographic", "decode":
+		return FormatStrategyInfographicDecode
+	case FormatStrategySingleLayout, "single", "locked":
+		return FormatStrategySingleLayout
+	default:
+		return FormatStrategyHybridPromo
+	}
+}
+
+func NormalizeNovelPOV(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "third_person", "third", "第三人称":
+		return "third_person"
+	case "dialogue", "original_dialogue", "对话", "原著对话":
+		return "dialogue"
+	default:
+		return "first_person"
+	}
+}
+
+func cleanStringList(in []string, max int) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, s := range in {
+		v := strings.TrimSpace(s)
+		if v == "" {
+			continue
+		}
+		k := strings.ToLower(v)
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		out = append(out, v)
+		if max > 0 && len(out) >= max {
+			break
+		}
+	}
+	return out
+}
+
+func cleanAssetRefSpecs(specs []generateItemRef, role, fallbackNote, label string) []generateItemRef {
+	if len(specs) == 0 {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []generateItemRef
+	for _, sp := range specs {
+		p := strings.TrimSpace(firstStr(sp.Path, sp.LocalPath))
+		if p == "" {
+			continue
+		}
+		k := strings.ToLower(p)
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		sp.Path = p
+		sp.LocalPath = ""
+		sp.Role = firstStr(strings.TrimSpace(sp.Role), role)
+		sp.Label = firstStr(strings.TrimSpace(sp.Label), label)
+		sp.Note = firstStr(strings.TrimSpace(sp.Note), fallbackNote)
+		out = append(out, sp)
+		if len(out) >= 3 {
+			break
+		}
+	}
+	return out
+}
+
+func NormalizeNovelBible(nb *NovelBible) *NovelBible {
+	if nb == nil {
+		return nil
+	}
+	cp := *nb
+	cp.Title = strings.TrimSpace(cp.Title)
+	cp.Genre = strings.TrimSpace(cp.Genre)
+	cp.WorldSummary = strings.TrimSpace(cp.WorldSummary)
+	cp.NarrativePOV = NormalizeNovelPOV(cp.NarrativePOV)
+	var chars []NovelCharacter
+	for i, ch := range cp.Characters {
+		name := strings.TrimSpace(ch.Name)
+		app := strings.TrimSpace(ch.Appearance)
+		if name == "" && app == "" && len(ch.RefSpecs) == 0 {
+			continue
+		}
+		if name == "" {
+			name = fmt.Sprintf("角色%d", i+1)
+		}
+		id := strings.TrimSpace(ch.ID)
+		if id == "" {
+			id = fmt.Sprintf("char_%d", i+1)
+		}
+		chars = append(chars, NovelCharacter{
+			ID:         id,
+			Name:       name,
+			RoleTag:    strings.TrimSpace(ch.RoleTag),
+			Appearance: app,
+			Wardrobe:   strings.TrimSpace(ch.Wardrobe),
+			RefSpecs:   cleanAssetRefSpecs(ch.RefSpecs, "角色长相", app, name),
+		})
+		if len(chars) >= 12 {
+			break
+		}
+	}
+	cp.Characters = chars
+
+	var props []NovelProp
+	for i, pr := range cp.Props {
+		name := strings.TrimSpace(pr.Name)
+		desc := strings.TrimSpace(pr.Description)
+		if name == "" && desc == "" && len(pr.RefSpecs) == 0 {
+			continue
+		}
+		if name == "" {
+			name = fmt.Sprintf("道具%d", i+1)
+		}
+		id := strings.TrimSpace(pr.ID)
+		if id == "" {
+			id = fmt.Sprintf("prop_%d", i+1)
+		}
+		props = append(props, NovelProp{
+			ID:          id,
+			Name:        name,
+			Description: desc,
+			RefSpecs:    cleanAssetRefSpecs(pr.RefSpecs, "服装道具", desc, name),
+		})
+		if len(props) >= 12 {
+			break
+		}
+	}
+	cp.Props = props
+
+	var scenes []NovelScene
+	for i, sc := range cp.Scenes {
+		name := strings.TrimSpace(sc.Name)
+		desc := strings.TrimSpace(sc.Description)
+		if name == "" && desc == "" && len(sc.RefSpecs) == 0 {
+			continue
+		}
+		if name == "" {
+			name = fmt.Sprintf("场景%d", i+1)
+		}
+		id := strings.TrimSpace(sc.ID)
+		if id == "" {
+			id = fmt.Sprintf("scene_%d", i+1)
+		}
+		scenes = append(scenes, NovelScene{
+			ID:          id,
+			Name:        name,
+			Description: desc,
+			RefSpecs:    cleanAssetRefSpecs(sc.RefSpecs, "场景氛围", desc, name),
+		})
+		if len(scenes) >= 12 {
+			break
+		}
+	}
+	cp.Scenes = scenes
+	return &cp
+}
+
+const novelAnchorMarker = "【本镜一致性设定锚点（跨分镜必须严格统一外貌、道具与环境细节）】"
+
+func stripNovelAnchorBlock(raw string) string {
+	idx := strings.Index(raw, novelAnchorMarker)
+	if idx < 0 {
+		return strings.TrimSpace(raw)
+	}
+	return strings.TrimSpace(raw[:idx])
+}
+
+func defaultLayoutForNovelVisualKind(visualKind, formatStrategy, configuredLayout string, idx, total int) string {
+	strategy := NormalizeFormatStrategy(formatStrategy)
+	if strategy == FormatStrategySingleLayout && strings.TrimSpace(configuredLayout) != "" {
+		return strings.TrimSpace(configuredLayout)
+	}
+	vk := strings.ToLower(strings.TrimSpace(visualKind))
+	if vk == "" {
+		if idx == 0 {
+			vk = "cover"
+		} else if total >= 3 && idx == total-1 {
+			vk = "cliffhanger"
+		} else {
+			switch strategy {
+			case FormatStrategyComicStoryboard:
+				vk = "comic_panel"
+			case FormatStrategySocialStoryCards:
+				vk = "quote_card"
+			case FormatStrategyInfographicDecode:
+				if idx%2 == 1 {
+					vk = "clue_infographic"
+				} else {
+					vk = "comic_panel"
+				}
+			default:
+				if idx == 1 && total >= 5 {
+					vk = "world_map"
+				} else if idx%3 == 0 {
+					vk = "quote_card"
+				} else {
+					vk = "comic_panel"
+				}
+			}
+		}
+	}
+	comicLayouts := []string{"SB-002", "SB-003", "SB-006", "SB-008", "SC-025", "SB-007"}
+	socialLayouts := []string{"SC-005", "SC-003", "SC-007", "SC-008", "SC-014", "SC-024"}
+	infoLayouts := []string{"IG-002", "IG-004", "IG-005", "IG-008", "IG-009"}
+	switch vk {
+	case "cover":
+		if strategy == FormatStrategyComicStoryboard {
+			return "SB-004"
+		}
+		return "SC-001"
+	case "world_map":
+		return "IP-008"
+	case "quote_card":
+		return socialLayouts[idx%len(socialLayouts)]
+	case "clue_infographic":
+		return infoLayouts[idx%len(infoLayouts)]
+	case "cliffhanger":
+		if strategy == FormatStrategyComicStoryboard {
+			return "SB-005"
+		}
+		return "SC-014"
+	default:
+		return comicLayouts[idx%len(comicLayouts)]
+	}
+}
+
+// assembleNovelSlideRefsAndAnchors resolves on-stage characters (<=3 refs), key props
+// (<=2 refs), and active scene (<=1 ref) within the 6-reference budget, while always
+// returning a structured textual anchor block so even assets without reference images
+// remain visually consistent across comic panels, social cards, and infographics (#310).
+func assembleNovelSlideRefsAndAnchors(bible *NovelBible, sl BatchSlidePlan, idx int, ipMode string) ([]generateItemRef, string) {
+	if bible == nil {
+		return nil, ""
+	}
+	charByKey := map[string]NovelCharacter{}
+	for _, ch := range bible.Characters {
+		if ch.ID != "" {
+			charByKey[strings.ToLower(strings.TrimSpace(ch.ID))] = ch
+		}
+		if ch.Name != "" {
+			charByKey[strings.ToLower(strings.TrimSpace(ch.Name))] = ch
+		}
+	}
+	propByKey := map[string]NovelProp{}
+	for _, pr := range bible.Props {
+		if pr.ID != "" {
+			propByKey[strings.ToLower(strings.TrimSpace(pr.ID))] = pr
+		}
+		if pr.Name != "" {
+			propByKey[strings.ToLower(strings.TrimSpace(pr.Name))] = pr
+		}
+	}
+	sceneByKey := map[string]NovelScene{}
+	for _, sc := range bible.Scenes {
+		if sc.ID != "" {
+			sceneByKey[strings.ToLower(strings.TrimSpace(sc.ID))] = sc
+		}
+		if sc.Name != "" {
+			sceneByKey[strings.ToLower(strings.TrimSpace(sc.Name))] = sc
+		}
+	}
+
+	seenChar := map[string]bool{}
+	var activeChars []NovelCharacter
+	for _, cid := range sl.CharacterIDs {
+		k := strings.ToLower(strings.TrimSpace(cid))
+		if ch, ok := charByKey[k]; ok && !seenChar[ch.ID] {
+			seenChar[ch.ID] = true
+			activeChars = append(activeChars, ch)
+		}
+	}
+	if len(activeChars) == 0 && len(bible.Characters) > 0 {
+		vk := strings.ToLower(strings.TrimSpace(sl.VisualKind))
+		if vk == "world_map" {
+			for _, ch := range bible.Characters {
+				activeChars = append(activeChars, ch)
+				if len(activeChars) >= 3 {
+					break
+				}
+			}
+		} else if idx == 0 || sl.Role == "cover" {
+			activeChars = append(activeChars, bible.Characters[0])
+		}
+	}
+
+	seenProp := map[string]bool{}
+	var activeProps []NovelProp
+	for _, pid := range sl.PropIDs {
+		k := strings.ToLower(strings.TrimSpace(pid))
+		if pr, ok := propByKey[k]; ok && !seenProp[pr.ID] {
+			seenProp[pr.ID] = true
+			activeProps = append(activeProps, pr)
+		}
+	}
+
+	var activeScene *NovelScene
+	if sid := strings.ToLower(strings.TrimSpace(sl.SceneID)); sid != "" {
+		if sc, ok := sceneByKey[sid]; ok {
+			cp := sc
+			activeScene = &cp
+		}
+	}
+
+	var anchorLines []string
+	if ws := strings.TrimSpace(bible.WorldSummary); ws != "" {
+		anchorLines = append(anchorLines, "- 世界观基调："+firstNRunes(ws, 90))
+	}
+	for _, ch := range activeChars {
+		desc := strings.TrimSpace(ch.Appearance)
+		if ch.Wardrobe != "" {
+			desc = strings.TrimSpace(desc + "；当前穿着：" + ch.Wardrobe)
+		}
+		if desc == "" {
+			continue
+		}
+		tag := ""
+		if ch.RoleTag != "" {
+			tag = "（" + ch.RoleTag + "）"
+		}
+		anchorLines = append(anchorLines, fmt.Sprintf("- 出场人物「%s」%s：%s", ch.Name, tag, desc))
+	}
+	for _, pr := range activeProps {
+		if strings.TrimSpace(pr.Description) != "" {
+			anchorLines = append(anchorLines, fmt.Sprintf("- 关键道具「%s」：%s", pr.Name, strings.TrimSpace(pr.Description)))
+		}
+	}
+	if activeScene != nil && strings.TrimSpace(activeScene.Description) != "" {
+		anchorLines = append(anchorLines, fmt.Sprintf("- 所在场景「%s」：%s", activeScene.Name, strings.TrimSpace(activeScene.Description)))
+	}
+
+	var anchorBlock string
+	if len(anchorLines) > 0 {
+		anchorBlock = novelAnchorMarker + "\n" + strings.Join(anchorLines, "\n")
+	}
+
+	allowVisualRefs := NormalizeIPRefMode(ipMode) != IPRefModeNone && (sl.UseRef == nil || *sl.UseRef)
+	if !allowVisualRefs {
+		return nil, anchorBlock
+	}
+
+	seenRefPath := map[string]bool{}
+	var specs []generateItemRef
+	addSpec := func(raw generateItemRef, role, label, note string, capTotal int) {
+		if len(specs) >= capTotal || len(specs) >= 6 {
+			return
+		}
+		p := strings.TrimSpace(firstStr(raw.Path, raw.LocalPath))
+		if p == "" {
+			return
+		}
+		key := strings.ToLower(p)
+		if seenRefPath[key] {
+			return
+		}
+		seenRefPath[key] = true
+		raw.Path = p
+		raw.LocalPath = ""
+		raw.Role = role
+		raw.Label = label
+		raw.Note = note
+		specs = append(specs, raw)
+	}
+
+	charRefCap := 3
+	for _, ch := range activeChars {
+		if len(specs) >= charRefCap {
+			break
+		}
+		if len(ch.RefSpecs) == 0 {
+			continue
+		}
+		chDesc := strings.TrimSpace(ch.Appearance)
+		if ch.Wardrobe != "" {
+			chDesc = strings.TrimSpace(chDesc + "；" + ch.Wardrobe)
+		}
+		note := fmt.Sprintf("出场人物「%s」定妆基准：%s。必须严格保持该角色五官、发型与标志性服饰，严禁与其他角色混脸", ch.Name, firstStr(chDesc, "保持参考图角色形象一致"))
+		addSpec(ch.RefSpecs[0], "角色长相", ch.Name, note, charRefCap)
+	}
+
+	propRefCap := len(specs) + 2
+	if propRefCap > 5 {
+		propRefCap = 5
+	}
+	for _, pr := range activeProps {
+		if len(specs) >= propRefCap {
+			break
+		}
+		if len(pr.RefSpecs) == 0 {
+			continue
+		}
+		note := fmt.Sprintf("本镜关键道具「%s」造型基准：%s。严格保持材质、颜色与造型细节一致", pr.Name, firstStr(strings.TrimSpace(pr.Description), "保持参考图道具特征一致"))
+		addSpec(pr.RefSpecs[0], "服装道具", pr.Name, note, propRefCap)
+	}
+
+	if activeScene != nil && len(activeScene.RefSpecs) > 0 && len(specs) < 6 {
+		note := fmt.Sprintf("本镜场景「%s」空间与光影基准：%s。仅参考环境建筑结构与光影色调，不要引入多余路人", activeScene.Name, firstStr(strings.TrimSpace(activeScene.Description), "保持参考图环境与光影氛围一致"))
+		addSpec(activeScene.RefSpecs[0], "场景氛围", activeScene.Name, note, 6)
+	}
+
+	return specs, anchorBlock
 }
 
 func boolPtr(v bool) *bool { return &v }
@@ -384,6 +874,31 @@ func batchRefsSignature(b *XHSBatchDoc) string {
 	}
 	parts = append(parts, "desc:"+strings.TrimSpace(b.Persona.IPDescription))
 	parts = append(parts, "mode:"+NormalizeIPRefMode(firstStr(b.VisualConfig.IPRefMode, b.Persona.IPRefMode)))
+	parts = append(parts, "wf:"+NormalizeWorkflowKind(b.WorkflowKind))
+	parts = append(parts, "fmt:"+NormalizeFormatStrategy(b.FormatStrategy))
+	if b.NovelBible != nil {
+		for _, ch := range b.NovelBible.Characters {
+			refP := ""
+			if len(ch.RefSpecs) > 0 {
+				refP = strings.ToLower(strings.TrimSpace(firstStr(ch.RefSpecs[0].Path, ch.RefSpecs[0].LocalPath)))
+			}
+			parts = append(parts, "nc:"+ch.ID+"|"+ch.Name+"|"+ch.Appearance+"|"+ch.Wardrobe+"|"+refP)
+		}
+		for _, pr := range b.NovelBible.Props {
+			refP := ""
+			if len(pr.RefSpecs) > 0 {
+				refP = strings.ToLower(strings.TrimSpace(firstStr(pr.RefSpecs[0].Path, pr.RefSpecs[0].LocalPath)))
+			}
+			parts = append(parts, "np:"+pr.ID+"|"+pr.Name+"|"+pr.Description+"|"+refP)
+		}
+		for _, sc := range b.NovelBible.Scenes {
+			refP := ""
+			if len(sc.RefSpecs) > 0 {
+				refP = strings.ToLower(strings.TrimSpace(firstStr(sc.RefSpecs[0].Path, sc.RefSpecs[0].LocalPath)))
+			}
+			parts = append(parts, "ns:"+sc.ID+"|"+sc.Name+"|"+sc.Description+"|"+refP)
+		}
+	}
 	return strings.Join(parts, ";")
 }
 
@@ -431,6 +946,13 @@ func cleanStylePool(pool []string) []string {
 }
 
 func normalizeBatchDoc(b *XHSBatchDoc) {
+	b.WorkflowKind = NormalizeWorkflowKind(b.WorkflowKind)
+	if b.WorkflowKind == WorkflowKindNovelPromo || b.FormatStrategy != "" {
+		b.FormatStrategy = NormalizeFormatStrategy(b.FormatStrategy)
+	}
+	if b.NovelBible != nil {
+		b.NovelBible = NormalizeNovelBible(b.NovelBible)
+	}
 	b.GateMode = NormalizeGateMode(b.GateMode)
 	b.StyleStrategy = NormalizeStyleStrategy(b.StyleStrategy)
 	b.OnError = NormalizeOnError(b.OnError)
@@ -465,9 +987,17 @@ func normalizeBatchDoc(b *XHSBatchDoc) {
 		it.Index = i
 		it.Topic = strings.TrimSpace(it.Topic)
 		it.Angle = strings.TrimSpace(it.Angle)
+		it.SourceExcerpt = strings.TrimSpace(it.SourceExcerpt)
+		it.Cliffhanger = strings.TrimSpace(it.Cliffhanger)
 		it.StyleOverride = strings.TrimSpace(it.StyleOverride)
 		it.ResolvedStyle = strings.TrimSpace(it.ResolvedStyle)
 		it.ImageCount = clampBatchImageCount(it.ImageCount, defCount)
+		for sIdx := range it.PlanSlides {
+			it.PlanSlides[sIdx].CharacterIDs = cleanStringList(it.PlanSlides[sIdx].CharacterIDs, 6)
+			it.PlanSlides[sIdx].PropIDs = cleanStringList(it.PlanSlides[sIdx].PropIDs, 4)
+			it.PlanSlides[sIdx].SceneID = strings.TrimSpace(it.PlanSlides[sIdx].SceneID)
+			it.PlanSlides[sIdx].VisualKind = strings.TrimSpace(it.PlanSlides[sIdx].VisualKind)
+		}
 		if strings.TrimSpace(it.Status) == "" {
 			if it.Enabled {
 				it.Status = "pending"
@@ -759,6 +1289,12 @@ func MergeBatchTopicItems(existing, incoming []BatchTopicItem, defaultCount int)
 			merged.Topic = topic
 			if strings.TrimSpace(inc.Angle) != "" {
 				merged.Angle = strings.TrimSpace(inc.Angle)
+			}
+			if strings.TrimSpace(inc.SourceExcerpt) != "" {
+				merged.SourceExcerpt = strings.TrimSpace(inc.SourceExcerpt)
+			}
+			if strings.TrimSpace(inc.Cliffhanger) != "" {
+				merged.Cliffhanger = strings.TrimSpace(inc.Cliffhanger)
 			}
 			merged.ImageCount = clampBatchImageCount(inc.ImageCount, defaultCount)
 			nextOverride := strings.TrimSpace(inc.StyleOverride)

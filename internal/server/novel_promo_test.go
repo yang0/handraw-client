@@ -1,0 +1,382 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"image"
+	"image/color"
+	"image/png"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/yang0/handraw-client/internal/jobs"
+	"github.com/yang0/handraw-client/internal/resources"
+	"github.com/yang0/handraw-client/internal/secrets"
+	"github.com/yang0/handraw-client/internal/settings"
+)
+
+func makeTestSolidPNG(t *testing.T, w, h int, c color.RGBA) []byte {
+	t.Helper()
+	im := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			im.SetRGBA(x, y, c)
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, im); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestNovelPromoDualTrackConsistencyAndRefBudget(t *testing.T) {
+	bible := NormalizeNovelBible(&NovelBible{
+		Title:        "烬雪断簪录",
+		Genre:        "古风悬疑",
+		WorldSummary: "冬夜皇城朱墙白雪，冷暖烛光对比",
+		Characters: []NovelCharacter{
+			{ID: "char_1", Name: "沈清秋", RoleTag: "女主", Appearance: "素白旧袄黑发木簪", RefSpecs: []generateItemRef{{Path: "/tmp/c1.png"}}},
+			{ID: "char_2", Name: "谢危楼", RoleTag: "男主", Appearance: "玄黑飞鱼大氅银冠泪痣", RefSpecs: []generateItemRef{{Path: "/tmp/c2.png"}}},
+			{ID: "char_3", Name: "先太子", RoleTag: "反派", Appearance: "银甲染血披风", RefSpecs: []generateItemRef{{Path: "/tmp/c3.png"}}},
+			{ID: "char_4", Name: "小宫女", RoleTag: "配角", Appearance: "青绿双丫髻宫装", RefSpecs: []generateItemRef{{Path: "/tmp/c4.png"}}},
+		},
+		Props: []NovelProp{
+			{ID: "prop_1", Name: "青玉断簪", Description: "半截雕凤青玉发簪", RefSpecs: []generateItemRef{{Path: "/tmp/p1.png"}}},
+			{ID: "prop_2", Name: "密诏火漆信", Description: "麒麟火漆泛黄密函"}, // text-only prop (no ref image)
+			{ID: "prop_3", Name: "玄铁长刀", Description: "寒光狭长绣春刀", RefSpecs: []generateItemRef{{Path: "/tmp/p3.png"}}},
+			{ID: "prop_4", Name: "铜手炉", Description: "雕花紫铜小手炉", RefSpecs: []generateItemRef{{Path: "/tmp/p4.png"}}},
+		},
+		Scenes: []NovelScene{
+			{ID: "scene_1", Name: "冷宫偏殿", Description: "残窗风雪孤烛摇曳", RefSpecs: []generateItemRef{{Path: "/tmp/s1.png"}}},
+			{ID: "scene_2", Name: "朱雀长廊", Description: "朱红宫柱积雪宫灯", RefSpecs: []generateItemRef{{Path: "/tmp/s2.png"}}},
+		},
+	})
+
+	// 1. Only char_1 + prop_1 + prop_2 (text-only) + scene_1 appear: char_2/char_3/scene_2 MUST NOT leak!
+	sl1 := BatchSlidePlan{
+		Index:        1,
+		Role:         "body",
+		VisualKind:   "comic_panel",
+		CharacterIDs: []string{"沈清秋"}, // test name-based resolution too!
+		PropIDs:      []string{"prop_1", "prop_2"},
+		SceneID:      "scene_1",
+	}
+	specs1, anchor1 := assembleNovelSlideRefsAndAnchors(bible, sl1, 1, IPRefModeAll)
+	if len(specs1) != 3 {
+		t.Fatalf("expected exactly 3 refSpecs (char_1 + prop_1 + scene_1), got %d: %+v", len(specs1), specs1)
+	}
+	if specs1[0].Role != "角色长相" || specs1[1].Role != "服装道具" || specs1[2].Role != "场景氛围" {
+		t.Fatalf("unexpected ref roles: %+v", specs1)
+	}
+	if strings.Contains(anchor1, "谢危楼") || strings.Contains(anchor1, "先太子") || strings.Contains(anchor1, "朱雀长廊") {
+		t.Fatalf("off-stage entities leaked into slide anchor: %s", anchor1)
+	}
+	if !strings.Contains(anchor1, "沈清秋") || !strings.Contains(anchor1, "青玉断簪") || !strings.Contains(anchor1, "密诏火漆信") || !strings.Contains(anchor1, "冷宫偏殿") {
+		t.Fatalf("missing expected on-stage entities (including text-only prop_2) in anchor: %s", anchor1)
+	}
+
+	// 2. Crowded panel with 4 chars + 3 props + 1 scene: strictly capped to 6 visual refs (3 chars + 2 props + 1 scene).
+	slCrowded := BatchSlidePlan{
+		Index:        2,
+		Role:         "body",
+		VisualKind:   "comic_panel",
+		CharacterIDs: []string{"char_1", "char_2", "char_3", "char_4"},
+		PropIDs:      []string{"prop_1", "prop_3", "prop_4"},
+		SceneID:      "scene_2",
+	}
+	specsCrowded, _ := assembleNovelSlideRefsAndAnchors(bible, slCrowded, 2, IPRefModeAll)
+	if len(specsCrowded) != 6 {
+		t.Fatalf("expected 6-slot ref cap (3 chars + 2 props + 1 scene), got %d: %+v", len(specsCrowded), specsCrowded)
+	}
+	if specsCrowded[5].Path != "/tmp/s2.png" || specsCrowded[5].Role != "场景氛围" {
+		t.Fatalf("slot 6 should be scene_2, got %+v", specsCrowded[5])
+	}
+}
+
+func TestNovelPromoEndToEndAnalyzeAssetSheetHybridPlanAndLongstrip(t *testing.T) {
+	srv, _ := setupTestServer(t, "http://127.0.0.1:1")
+	// Seed hybrid layouts (social card, IP relationship map, 4-panel comic, cliffhanger card, and IP-002 character sheet) into test pack.
+	hybridLayouts := `[
+		{"id":"SC-001","category":"social-card","name":"上文下图社媒卡","prompt_zh":"上方主标题，下方主题画面。"},
+		{"id":"SC-014","category":"social-card","name":"留白驱动主视觉信息卡","prompt_zh":"大留白悬念排版。"},
+		{"id":"SB-002","category":"comic-storyboard","name":"四格起承转合","prompt_zh":"四格漫画分镜起承转合。"},
+		{"id":"IP-002","category":"ip-character","name":"角色形象三视图基准图","prompt_zh":"角色正侧背三视图定妆基准卡。"},
+		{"id":"IP-008","category":"ip-character","name":"IP角色关系卡","prompt_zh":"核心人物关系连接图鉴。"},
+		{"id":"IG-002","category":"infographic","name":"中心主图标注信息图","prompt_zh":"中心主体配结构化标注信息图。"}
+	]`
+	_ = os.WriteFile(filepath.Join(srv.PackDir, "references", "layouts.json"), []byte(hybridLayouts), 0o644)
+	if loadedPack, lErr := resources.Load(srv.PackDir); lErr == nil {
+		resources.SetCurrent(loadedPack)
+	}
+
+	samplePNG := makeTestSolidPNG(t, 600, 800, color.RGBA{R: 218, G: 185, B: 152, A: 255})
+	b64PNG := base64.StdEncoding.EncodeToString(samplePNG)
+
+	mockAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/chat/completions"):
+			var req struct {
+				Messages []struct {
+					Role    string `json:"role"`
+					Content string `json:"content"`
+				} `json:"messages"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			sysMsg := ""
+			if len(req.Messages) > 0 {
+				sysMsg = req.Messages[0].Content
+			}
+			var reply string
+			switch {
+			case strings.Contains(sysMsg, "一致性设定圣经"):
+				reply = `{
+					"bible": {
+						"title": "烬雪断簪录",
+						"genre": "古风悬疑言情",
+						"worldSummary": "架空冬夜皇城，朱墙白雪与孤烛暖光交织",
+						"characters": [
+							{"id":"char_1","name":"沈清秋","roleTag":"女主","appearance":"素白交领旧袄，乌发木簪，清冷丹凤眼"},
+							{"id":"char_2","name":"谢危楼","roleTag":"男主","appearance":"玄黑飞鱼大氅，银冠高束墨发，左眼下泪痣"}
+						],
+						"props": [
+							{"id":"prop_1","name":"青玉断簪","description":"断成两截的雕凤青玉发簪"}
+						],
+						"scenes": [
+							{"id":"scene_1","name":"冷宫偏殿","description":"残窗风雪孤烛摇曳的古风偏殿"}
+						]
+					},
+					"episodes": [
+						{
+							"topic": "被废冷宫第三年，昔日被我折簪逐走的死对头成了摄政掌印",
+							"angle": "徒手入炭火夺回青玉断簪",
+							"sourceExcerpt": "雪夜谢危楼闯入冷宫偏殿丢下密诏，沈清秋欲烧青玉断簪，谢危楼徒手夺簪滴血。",
+							"cliffhanger": "殿门忽然被撞开，先太子踏风雪而入……",
+							"imageCount": 4
+						}
+					]
+				}`
+			case strings.Contains(sysMsg, "小说漫画推文分镜导演"):
+				reply = `{
+					"style": "FA-002",
+					"styleReason": "手绘水彩质感契合古风",
+					"slides": [
+						{"role":"cover","visualKind":"cover","layout":"SC-001","title":"悬念封面","theme":"被废冷宫第三年，死对头带锦衣卫撞开了我的门","characterIds":["char_1","char_2"],"sceneId":"scene_1"},
+						{"role":"body","visualKind":"world_map","layout":"IP-008","title":"人物宿怨图鉴","theme":"废后沈清秋 vs 摄政掌印谢危楼：三年前折簪逐京之仇","characterIds":["char_1","char_2"],"propIds":["prop_1"]},
+						{"role":"body","visualKind":"comic_panel","layout":"SB-002","title":"炭火夺簪四格","theme":"我把半截青玉断簪搁上火盆，谢危楼瞳孔骤缩徒手伸入炭火攥住断簪","characterIds":["char_1","char_2"],"propIds":["prop_1"],"sceneId":"scene_1"},
+						{"role":"summary","visualKind":"cliffhanger","layout":"SC-014","title":"断章惊变","theme":"殿外铜锣骤响，本该死在边关的人踏入火光之中……未完待续","characterIds":["char_1"],"sceneId":"scene_1"}
+					]
+				}`
+			default:
+				reply = `{"titles":["被废冷宫第三年，死对头竟徒手进火盆替我捡断簪！"],"content":"大雪封宫第三夜，所有人都以为谢危楼是来赐死我的……最后殿门撞开那一刻鸡皮疙瘩起来了！","tags":["小说推文","漫画推文","古言悬疑"]}`
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{{"message": map[string]any{"content": reply}}},
+			})
+		case strings.HasSuffix(r.URL.Path, "/images/generations"), strings.HasSuffix(r.URL.Path, "/images/edits"):
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": []map[string]any{{"b64_json": b64PNG}},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(mockAPI.Close)
+
+	_, err := settings.Update(func(st *settings.Settings) error {
+		st.Providers = append(st.Providers, settings.Provider{
+			ID:      "mocknovel",
+			Name:    "MockNovel",
+			Kind:    "openai",
+			Purpose: "both",
+			BaseURL: mockAPI.URL + "/v1",
+			Enabled: true,
+			Models: []settings.Model{
+				{ID: "txt-1", Label: "Txt 1", Kind: "text"},
+				{ID: "img-1", Label: "Img 1", Kind: "image", CanRefImage: true},
+			},
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = secrets.Set("provider:mocknovel", "sk-test")
+
+	srv.xhsBatch().pollInterval = 30 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	srv.xhsBatch().SetParentContext(ctx)
+	h := srv.Handler()
+
+	// 1. Built-in templates must expose tpl_novel_promo_studio.
+	rrTpl := doReq(t, h, srv.Token, http.MethodGet, "/api/docs/template", nil)
+	if rrTpl.Code != 200 || !strings.Contains(rrTpl.Body.String(), "tpl_novel_promo_studio") {
+		t.Fatalf("expected tpl_novel_promo_studio in /api/docs/template, got %d %s", rrTpl.Code, rrTpl.Body.String())
+	}
+
+	// 2. Analyze novel text -> returns structured NovelBible + Episode outlines.
+	rrAnalyze := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/analyze", map[string]any{
+		"title":             "烬雪断簪录",
+		"text":              "大雪封宫的第三夜，新任掌印谢危楼带锦衣卫撞开了冷宫偏殿的残门。所有人都以为他是来赐死我这个废后沈清秋的，我摸出那半截青玉断簪搁在火盆边缘……",
+		"splitMode":         "single",
+		"defaultImageCount": 4,
+		"narrativePov":      "first_person",
+		"modelRef":          "mocknovel:txt-1",
+	})
+	if rrAnalyze.Code != 200 {
+		t.Fatalf("novel analyze failed: %d %s", rrAnalyze.Code, rrAnalyze.Body.String())
+	}
+	var analyzeOut struct {
+		Bible    NovelBible       `json:"bible"`
+		Episodes []BatchTopicItem `json:"episodes"`
+	}
+	if err := json.Unmarshal(rrAnalyze.Body.Bytes(), &analyzeOut); err != nil {
+		t.Fatal(err)
+	}
+	if len(analyzeOut.Bible.Characters) != 2 || len(analyzeOut.Bible.Props) != 1 || len(analyzeOut.Bible.Scenes) != 1 || len(analyzeOut.Episodes) != 1 {
+		t.Fatalf("unexpected analyze output: %+v", analyzeOut)
+	}
+
+	// 3. Save & list custom NovelBible CRUD.
+	rrSaveBible := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/bibles", analyzeOut.Bible)
+	if rrSaveBible.Code != 200 {
+		t.Fatalf("save bible failed: %d %s", rrSaveBible.Code, rrSaveBible.Body.String())
+	}
+
+	// 4. Generate an empty-stage Scene anchor image and a Character turnaround image.
+	rrSceneImg := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/asset-image", map[string]any{
+		"kind":         "scene",
+		"id":           "scene_1",
+		"name":         "冷宫偏殿",
+		"description":  "残窗风雪孤烛摇曳",
+		"worldSummary": analyzeOut.Bible.WorldSummary,
+		"style":        "FA-002",
+		"modelRef":     "mocknovel:img-1",
+	})
+	if rrSceneImg.Code != 200 {
+		t.Fatalf("scene asset-image failed: %d %s", rrSceneImg.Code, rrSceneImg.Body.String())
+	}
+	var sceneAssetOut struct {
+		RunID   string          `json:"runId"`
+		RefSpec generateItemRef `json:"refSpec"`
+	}
+	_ = json.Unmarshal(rrSceneImg.Body.Bytes(), &sceneAssetOut)
+	if sceneAssetOut.RefSpec.Path == "" || sceneAssetOut.RefSpec.Role != "场景氛围" {
+		t.Fatalf("unexpected scene refSpec: %+v", sceneAssetOut.RefSpec)
+	}
+	sceneImgs, _ := srv.DB.Images(sceneAssetOut.RunID)
+	if len(sceneImgs) == 0 || !strings.Contains(sceneImgs[0].Prompt, "无人空镜") {
+		t.Fatalf("expected empty-stage guardrail in scene prompt, got %+v", sceneImgs)
+	}
+	analyzeOut.Bible.Scenes[0].RefSpecs = []generateItemRef{sceneAssetOut.RefSpec}
+
+	// 5. Start Novel Promo batch in plan_first + hybrid_promo mode -> pauses after hybrid storyboard planning!
+	rrStart := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/batch/start", map[string]any{
+		"title":          "烬雪断簪录",
+		"workflowKind":   "novel_promo",
+		"formatStrategy": "hybrid_promo",
+		"novelBible":     analyzeOut.Bible,
+		"gateMode":       "plan_first",
+		"styleStrategy":  "single",
+		"visualConfig":   map[string]any{"modelRef": "mocknovel:img-1", "style1": "FA-002", "ratio": "3:4", "resolution": "1k"},
+		"copyConfig":     map[string]any{"platform": "xiaohongshu", "tone": "悬念沉浸", "modelRef": "mocknovel:txt-1"},
+		"items":          analyzeOut.Episodes,
+	})
+	if rrStart.Code != 200 {
+		t.Fatalf("start novel promo batch failed: %d %s", rrStart.Code, rrStart.Body.String())
+	}
+	var startOut struct {
+		Batch XHSBatchDoc `json:"batch"`
+	}
+	_ = json.Unmarshal(rrStart.Body.Bytes(), &startOut)
+	batchID := startOut.Batch.ID
+
+	plannedDoc := waitForBatchStatus(t, srv, batchID, "paused_plan_review")
+	slides := plannedDoc.Items[0].PlanSlides
+	if len(slides) != 4 {
+		t.Fatalf("expected 4 hybrid slides, got %d: %+v", len(slides), slides)
+	}
+	// Verify hybrid layout mix: SC-001 (social cover), IP-008 (relationship map), SB-002 (4-panel comic), SC-014 (cliffhanger card).
+	wantLayouts := []string{"SC-001", "IP-008", "SB-002", "SC-014"}
+	for i, wl := range wantLayouts {
+		if slides[i].Layout != wl {
+			t.Fatalf("slide %d expected layout %q, got %q", i, wl, slides[i].Layout)
+		}
+	}
+
+	// 6. Resume to generate all 4 slides + novel promo copy + post assembly.
+	rrResume := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/batch/"+batchID+"/resume", nil)
+	if rrResume.Code != 200 {
+		t.Fatalf("resume failed: %d %s", rrResume.Code, rrResume.Body.String())
+	}
+	doneDoc := waitForBatchStatus(t, srv, batchID, "completed")
+	if doneDoc.Items[0].Status != "done" || doneDoc.Items[0].PostID == "" {
+		t.Fatalf("expected episode completed with post, got %+v", doneDoc.Items[0])
+	}
+	// Slide 4 (idx=3, "断章惊变") only had char_1 ("沈清秋") + scene_1 ("冷宫偏殿") on stage —
+	// verify its persisted Prompt & Refs included scene_1 + 沈清秋 and did NOT inject off-stage 谢危楼!
+	runImgs, _ := srv.DB.Images(doneDoc.Items[0].RunID)
+	if len(runImgs) != 4 {
+		t.Fatalf("expected 4 generated images in run, got %d", len(runImgs))
+	}
+	slide4Img := runImgs[3]
+	if !strings.Contains(slide4Img.Prompt, "沈清秋") || strings.Contains(slide4Img.Prompt, "谢危楼") {
+		t.Fatalf("slide 4 consistency filter failed (expected 沈清秋 only, no 谢危楼): %s", slide4Img.Prompt)
+	}
+	var slide4Spec jobs.Spec
+	_ = json.Unmarshal(slide4Img.Meta, &slide4Spec)
+	if !slices.Contains(slide4Spec.Refs, sceneAssetOut.RefSpec.Path) {
+		t.Fatalf("expected slide 4 to bind scene_1 ref %q, got %+v", sceneAssetOut.RefSpec.Path, slide4Spec.Refs)
+	}
+	// Slide 2 (idx=1, IP-008 relationship map) did NOT set sceneId — verify scene_1 ref did NOT leak into Slide 2!
+	var slide2Spec jobs.Spec
+	_ = json.Unmarshal(runImgs[1].Meta, &slide2Spec)
+	if slices.Contains(slide2Spec.Refs, sceneAssetOut.RefSpec.Path) {
+		t.Fatalf("expected slide 2 (world_map without sceneId) NOT to include scene_1 ref, got %+v", slide2Spec.Refs)
+	}
+
+	// 7. Export vertical webtoon long-strip image + 设定圣经.json + 推文文案.txt!
+	exportDir := t.TempDir()
+	rrStrip := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/batch/"+batchID+"/export-longstrip", map[string]any{
+		"dest":   exportDir,
+		"width":  1000,
+		"format": "jpg",
+	})
+	if rrStrip.Code != 200 {
+		t.Fatalf("export-longstrip failed: %d %s", rrStrip.Code, rrStrip.Body.String())
+	}
+	var stripOut struct {
+		Dir   string   `json:"dir"`
+		Count int      `json:"count"`
+		Files []string `json:"files"`
+	}
+	_ = json.Unmarshal(rrStrip.Body.Bytes(), &stripOut)
+	if stripOut.Count != 1 || len(stripOut.Files) != 1 {
+		t.Fatalf("unexpected longstrip result: %+v", stripOut)
+	}
+	rawStrip, err := os.ReadFile(stripOut.Files[0])
+	if err != nil {
+		t.Fatalf("read exported longstrip: %v", err)
+	}
+	decodedStrip, _, err := image.Decode(bytes.NewReader(rawStrip))
+	if err != nil {
+		t.Fatalf("decode exported longstrip: %v", err)
+	}
+	if decodedStrip.Bounds().Dx() != 1000 || decodedStrip.Bounds().Dy() < 4000 {
+		t.Fatalf("unexpected stitched strip dimensions: %dx%d", decodedStrip.Bounds().Dx(), decodedStrip.Bounds().Dy())
+	}
+	if _, err := os.Stat(filepath.Join(stripOut.Dir, "设定圣经.json")); err != nil {
+		t.Fatalf("expected 设定圣经.json in export root: %v", err)
+	}
+}

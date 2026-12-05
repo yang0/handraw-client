@@ -21,6 +21,72 @@ type workflowTemplate struct {
 func builtinTemplates() []workflowTemplate {
 	return []workflowTemplate{
 		{
+			ID:   "tpl_novel_promo_studio",
+			Name: "小说推文工坊（原作拆解 → 设定圣经 → 漫画/社媒卡/信息图混排）",
+			Desc: "3 节点小说推文流水线：粘贴小说或导入 .txt/.md → AI 提取人物/道具/场景一致性设定圣经（支持一键定妆图）→ 漫画分镜/社媒卡/信息图混合编排并导出套图或条漫长图",
+			Nodes: []any{
+				map[string]any{
+					"id": "novel_src1", "type": "novel_source", "title": "1. 小说原作与分集", "x": 36, "y": 52,
+					"novelTitle":        "烬雪断簪录",
+					"splitMode":         "single",
+					"episodeCount":      3,
+					"defaultImageCount": 7,
+					"narrativePov":      "first_person",
+					"novelText":         "大雪封宫的第三夜，新任掌印谢危楼带锦衣卫撞开了冷宫偏殿的残门。\n所有人都以为他是来赐死我这个废后沈清秋的。毕竟三年前，是我亲手折断了他的青玉簪，将他逐出京城。\n他披着玄黑飞鱼大氅踏雪而来，靴尖停在我冻僵的指尖前，居高临下地丢下一封盖着暗红麒麟火漆印的密诏。\n「娘娘可知，满朝文武联名请斩你全族？」他嗓音冷得像冰渣，左眼下的泪痣却在孤烛下微微发颤。\n我没有抬头求饶，只是从袖中摸出那半截保存了整整三年的青玉断簪，轻轻搁在火盆边缘。\n谢危楼瞳孔骤缩，竟徒手伸进炭火将断簪攥进掌心，鲜血顺着青玉凤首滴落：「沈清秋，你敢烧它试试！」\n就在这时，殿外风雪朱雀长廊突然响起急促的铜锣声——本该死在边关的先太子，竟带着三千铁骑破门而入……",
+					"episodes": []any{
+						map[string]any{
+							"id":            "tp_novel_demo_1",
+							"topic":         "被废冷宫第三年，昔日被我折簪逐走的死对头成了权倾朝野的摄政掌印",
+							"angle":         "青玉断簪徒手夺炭火的反差名场面 + 殿外先太子破门惊变",
+							"sourceExcerpt": "大雪夜掌印谢危楼闯入冷宫偏殿，向废后沈清秋丢下请斩密诏。沈清秋拿出三年前的半截青玉断簪欲投火盆，谢危楼失态徒手入炭火夺回断簪滴血，殿外朱雀长廊忽传先太子带铁骑破门的铜锣声。",
+							"cliffhanger":   "殿门被风雪撞开，本该死在边关的人踏入火光之中，谢危楼猛地将沈清秋护在身后……",
+							"imageCount":    7,
+							"enabled":       true,
+							"status":        "pending",
+						},
+					},
+				},
+				map[string]any{
+					"id": "novel_bible1", "type": "novel_bible", "title": "2. 设定圣经（人物·道具·场景）", "x": 424, "y": 52,
+					"presetId":     "preset_novel_palace",
+					"novelTitle":   "烬雪断簪录",
+					"genre":        "古风悬疑言情",
+					"worldSummary": "架空王朝冬夜皇城，朱墙白雪与冷冽宫灯交织，清冷克制的东方水墨手绘电影感",
+					"narrativePov": "first_person",
+					"characters": []any{
+						map[string]any{"id": "char_1", "name": "沈清秋", "roleTag": "女主", "appearance": "20岁清冷古风女子，乌黑长发松挽木簪配碎发，冷白皮丹凤眼，眼尾淡红，身穿素白交领广袖旧袄配青灰披风", "refSpecs": []any{}},
+						map[string]any{"id": "char_2", "name": "谢危楼", "roleTag": "男主", "appearance": "24岁冷峻权臣青年，墨发高束银冠，眉骨锋利狭长黑眸，左眼下有一颗小泪痣，身穿玄黑织金飞鱼大氅", "refSpecs": []any{}},
+					},
+					"props": []any{
+						map[string]any{"id": "prop_1", "name": "青玉断簪", "description": "断成两截的温润青玉发簪，簪首精雕展翅凤鸟纹，断口锋利泛着淡淡冷青微光", "refSpecs": []any{}},
+						map[string]any{"id": "prop_2", "name": "密诏火漆信", "description": "泛黄宣纸折叠的加急密函，封口盖着暗红麒麟火漆印，边角微焦", "refSpecs": []any{}},
+					},
+					"scenes": []any{
+						map[string]any{"id": "scene_1", "name": "冷宫偏殿·雪夜", "description": "破败古风宫殿偏殿室内，雕花残破木窗外鹅毛大雪纷飞，木案上一盏孤烛摇曳，冷蓝雪光与暖黄烛火冷暖对撞", "refSpecs": []any{}},
+						map[string]any{"id": "scene_2", "name": "朱雀长廊·风雪", "description": "皇城深宫朱红柱长廊，廊下悬挂白纱宫灯随寒风倾斜，青石阶积满厚雪与一串深脚印", "refSpecs": []any{}},
+					},
+				},
+				map[string]any{
+					"id": "novel_dir1", "type": "novel_director", "title": "3. 漫画推文导演台", "x": 824, "y": 52,
+					"gateMode":       "plan_first",
+					"formatStrategy": "hybrid_promo",
+					"styleStrategy":  "single",
+					"style1":         "",
+					"layout":         "SB-002",
+					"ratio":          "3:4",
+					"onError":        "pause",
+					"resolution":     "1k",
+					"platform":       "xiaohongshu",
+					"tone":           "悬念沉浸",
+				},
+			},
+			Edges: []any{
+				map[string]any{"id": "e_np1", "from": "novel_src1", "to": "novel_bible1"},
+				map[string]any{"id": "e_np2", "from": "novel_src1", "to": "novel_dir1"},
+				map[string]any{"id": "e_np3", "from": "novel_bible1", "to": "novel_dir1"},
+			},
+		},
+		{
 			ID:   "tpl_xhs_batch_factory",
 			Name: "小红书批量内容工厂（身份 → 选题 → 轮询图文）",
 			Desc: "3 节点极简流水线：设定博主身份 → AI 批量出选题并支持 .txt 导入导出 → 统一画风/风格池/AI 决定逐篇出图+配文+组装独立笔记，支持首篇试跑与断点续跑",

@@ -9,6 +9,7 @@ import {
 } from "../economy.js";
 import { createTextModelPicker, openSharedSkillPickerModal } from "../skills-ui.js";
 import { XHS_BATCH_NODE_ENTRIES, createXhsBatchController, normalizeXhsBatchNode } from "./canvas-xhs-batch.js";
+import { NOVEL_PROMO_NODE_ENTRIES, createNovelPromoController, normalizeNovelPromoNode } from "./canvas-novel-promo.js";
 import { buildGroupedModelSelect } from "./create.js";
 import {
   MAX_REF_IMAGES,
@@ -175,6 +176,7 @@ const PARAM_LABELS = {
 };
 
 const NODE_MENU_ENTRIES = [
+  ...NOVEL_PROMO_NODE_ENTRIES,
   ...XHS_BATCH_NODE_ENTRIES,
   { type: "reference", name: "🖼️ 参考图", group: "生成流程", detail: "添加 1~6 张参考图并说明每张图的作用（角色/姿势/画风等）", out: true },
   { type: "parameters", name: "🎛️ 出图参数", group: "生成流程", detail: "在一张卡里编辑主题、画面文字、参考图、画风、图型和比例", out: true },
@@ -304,6 +306,8 @@ function randomizeTemplateStyles(graph, catalog) {
       const pool = Array.from(new Set(randomFreeStyleCodes(catalog?.styles, targetLen)));
       n.style1 = pool[0] || randomFreeStyleCode(catalog?.styles);
       n.stylePool = pool.length ? pool : [n.style1];
+    } else if (n.type === "novel_director") {
+      n.style1 = randomFreeStyleCode(catalog?.styles);
     }
   }
   return graph;
@@ -359,11 +363,14 @@ function dedupeGraphEdges(edges) {
 function normalizeGraphData(raw, catalog, recipes) {
   const nodes = Array.isArray(raw?.nodes) ? cloneData(raw.nodes) : [];
   const edges = dedupeGraphEdges(Array.isArray(raw?.edges) ? cloneData(raw.edges) : []);
-  const hasV2 = nodes.some((n) => ["parameters", "parameter", "reference", "combine", "output", "copy", "post", "persona", "topics", "batch_runner"].includes(n.type));
+  const hasV2 = nodes.some((n) => ["parameters", "parameter", "reference", "combine", "output", "copy", "post", "persona", "topics", "batch_runner", "novel_source", "novel_bible", "novel_director"].includes(n.type));
   if (hasV2 || !nodes.length) {
     const cleanNodes = (nodes.length ? nodes : blankGraph(catalog).nodes).map((n) => {
       if (n.type === "persona" || n.type === "topics" || n.type === "batch_runner") {
         return normalizeXhsBatchNode(n, catalog);
+      }
+      if (n.type === "novel_source" || n.type === "novel_bible" || n.type === "novel_director") {
+        return normalizeNovelPromoNode(n, catalog);
       }
       if (n.type === "reference") {
         return {
@@ -1136,6 +1143,32 @@ export async function renderCanvas(host, ctx, params = {}) {
     toast("已载入「小红书批量内容工厂」：先在左侧填写/选择博主身份，再点击 AI 批量出题");
   }
 
+  function applyNovelPromoTemplate() {
+    const tpl = builtins.find((t) => t.id === "tpl_novel_promo_studio");
+    if (!tpl) {
+      toast("未找到小说推文模板，可通过「＋ 添加节点」添加小说原作与设定圣经节点");
+      return;
+    }
+    const data = typeof tpl.data === "string" ? JSON.parse(tpl.data) : (tpl.data || tpl);
+    state.name = tpl.name;
+    state.nameManual = false;
+    state.autoTitlePromptSig = "";
+    state.fallbackStyle = "";
+    state.graph = randomizeTemplateStyles(normalizeGraphData(data, catalog, recipes), catalog);
+    state.view = "free";
+    if (state.activePanel === "assistant") state.activePanel = "";
+    recordEdit(true);
+    setTimeout(fitView, 20);
+    toast("已载入「小说推文工坊」：粘贴/导入小说 → 拆解人物道具场景设定圣经 → 混排漫画/社媒卡/信息图出图");
+  }
+
+  const novelPromoQuickBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm",
+    title: "一键载入「小说原作 → 人物/道具/场景设定圣经 → 漫画分镜/社媒卡/信息图混排」小说推文工坊",
+    onClick: applyNovelPromoTemplate,
+  }, "📖 小说推文");
+
   const xhsBatchQuickBtn = el("button", {
     type: "button",
     class: "btn btn-sm",
@@ -1150,6 +1183,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       el("button", { type: "button", class: "btn btn-sm", onClick: openSaveDialog }, "💾 保存"),
       recentWrap,
       el("button", { type: "button", class: "btn btn-sm", onClick: openTemplatesModal }, "📐 模板库"),
+      novelPromoQuickBtn,
       xhsBatchQuickBtn,
       assistantBtn,
       el("button", { type: "button", class: "btn btn-sm", onClick: syncCanvas }, "☁ 同步")
@@ -1258,6 +1292,9 @@ export async function renderCanvas(host, ctx, params = {}) {
     if (n.type === "persona") return n.title || "博主身份";
     if (n.type === "topics") return n.title || "批量选题";
     if (n.type === "batch_runner") return n.title || "轮询出图+文";
+    if (n.type === "novel_source") return n.title || "小说原作与分集";
+    if (n.type === "novel_bible") return n.title || "设定圣经";
+    if (n.type === "novel_director") return n.title || "漫画推文导演台";
     return n.type;
   }
   function compatibleCreateEntriesForWire(sourceNode, direction) {
@@ -1295,6 +1332,17 @@ export async function renderCanvas(host, ctx, params = {}) {
           { type: "batch_runner", label: "🔁 轮询出图+文", hint: "逐篇出图+配文并支持断点续跑", recommended: true },
         ];
       }
+      if (t === "novel_source") {
+        return [
+          { type: "novel_bible", label: "🎭 设定圣经", hint: "提取并锁定人物/道具/场景锚点", recommended: true },
+          { type: "novel_director", label: "🎬 漫画推文导演台", hint: "直接提供分集推文大纲" },
+        ];
+      }
+      if (t === "novel_bible") {
+        return [
+          { type: "novel_director", label: "🎬 漫画推文导演台", hint: "按镜注入在场参考图与锚点词", recommended: true },
+        ];
+      }
       return [];
     }
     if (t === "output" || t === "copy") {
@@ -1324,13 +1372,26 @@ export async function renderCanvas(host, ctx, params = {}) {
         { type: "persona", label: "🪪 博主身份", hint: "设定账号人设、受众与口吻", recommended: true },
       ];
     }
-    if (t === "batch_runner") {
+      if (t === "batch_runner") {
       return [
         { type: "topics", label: "📋 批量选题", hint: "提供批量选题清单", recommended: true },
         { type: "persona", label: "🪪 博主身份", hint: "绑定博主身份设定" },
         { type: "parameters", label: "🎛️ 出图参数", hint: "注入画风/图型/比例参数" },
         { type: "reference", label: "🖼️ 参考图", hint: "挂载统一角色或风格参考图" },
         { type: "copy", label: "📝 文案生成", hint: "同步文案平台与口吻配置" },
+      ];
+    }
+    if (t === "novel_bible") {
+      return [
+        { type: "novel_source", label: "📖 小说原作与分集", hint: "提供小说正文并一键拆解设定", recommended: true },
+      ];
+    }
+    if (t === "novel_director") {
+      return [
+        { type: "novel_bible", label: "🎭 设定圣经", hint: "绑定人物/道具/场景一致性设定", recommended: true },
+        { type: "novel_source", label: "📖 小说原作与分集", hint: "提供推文分集大纲与原著细纲", recommended: true },
+        { type: "reference", label: "🖼️ 参考图", hint: "附加全局画风或角色参考图" },
+        { type: "copy", label: "📝 文案生成", hint: "自定义推文导读文案要求" },
       ];
     }
     return [];
@@ -1422,6 +1483,10 @@ export async function renderCanvas(host, ctx, params = {}) {
     ctxWorldPos = { x: Math.max(16, Math.round(worldX)), y: Math.max(16, Math.round(worldY)) };
     clear(ctxMenuEl);
     const items = [
+      { label: "📖 添加小说原作节点", hint: "粘贴章节或导入 .txt/.md", fn: () => addNodeOfType("novel_source", "", ctxWorldPos) },
+      { label: "🎭 添加设定圣经节点", hint: "人物/道具/场景一致性锁图", fn: () => addNodeOfType("novel_bible", "", ctxWorldPos) },
+      { label: "🎬 添加漫画推文导演台", hint: "漫画/社媒卡/信息图混排出图", fn: () => addNodeOfType("novel_director", "", ctxWorldPos) },
+      { sep: true },
       { label: "🪪 添加博主身份节点", hint: "宠物/穿搭等账号人设", fn: () => addNodeOfType("persona", "", ctxWorldPos) },
       { label: "📋 添加批量选题节点", hint: "AI 出题 / .txt 导入保存", fn: () => addNodeOfType("topics", "", ctxWorldPos) },
       { label: "🔁 添加轮询出图+文节点", hint: "小红书批量生产与续跑", fn: () => addNodeOfType("batch_runner", "", ctxWorldPos) },
@@ -1485,6 +1550,18 @@ export async function renderCanvas(host, ctx, params = {}) {
     openRefPickerForList,
   });
 
+  const novelPromo = createNovelPromoController({
+    state,
+    ctx,
+    catalog,
+    modRes,
+    recordEdit: (...args) => recordEdit(...args),
+    renderWorkspace: () => renderWorkspace(),
+    renderDrawer: () => renderDrawer(),
+    openRefPickerForList,
+    xhsBatch,
+  });
+
   const workspaceArea = el("div", { class: "pc-workspace" },
     floatingControls,
     edgeActionsBar,
@@ -1515,8 +1592,9 @@ export async function renderCanvas(host, ctx, params = {}) {
 
   function defaultNodeWidth(type) {
     if (type === "parameters") return 390;
-    if (type === "batch_runner") return 368;
-    if (type === "topics" || type === "copy") return 360;
+    if (type === "batch_runner" || type === "novel_director") return 372;
+    if (type === "novel_bible") return 364;
+    if (type === "topics" || type === "copy" || type === "novel_source") return 360;
     if (type === "reference") return 340;
     if (type === "persona") return 320;
     return 300;
@@ -1566,7 +1644,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     nodes.forEach((n) => getDepth(n.id));
     const maxDepth = Math.max(1, ...Array.from(depth.values()));
     nodes.forEach((n) => {
-      if (n.type === "output" || n.type === "copy" || n.type === "batch_runner") depth.set(n.id, Math.max(depth.get(n.id) || 1, maxDepth));
+      if (n.type === "output" || n.type === "copy" || n.type === "batch_runner" || n.type === "novel_director") depth.set(n.id, Math.max(depth.get(n.id) || 1, maxDepth));
     });
     const outDepth = Math.max(1, ...nodes.filter((n) => n.type === "output" || n.type === "copy").map((n) => depth.get(n.id) || 1));
     nodes.forEach((n) => {
@@ -1773,6 +1851,16 @@ export async function renderCanvas(host, ctx, params = {}) {
       if (fromNode.type === "persona") return "博主身份节点只能连到「批量选题」或「轮询出图+文」节点";
       if (fromNode.type === "topics") return "批量选题节点只能连到「轮询出图+文」节点";
       return "轮询出图+文节点已是批量终点，会自动生成独立笔记";
+    } else if (toNode.type === "novel_bible") {
+      if (fromNode.type !== "novel_source") return "设定圣经节点仅接收「小说原作与分集」节点";
+    } else if (toNode.type === "novel_director") {
+      if (!["novel_source", "novel_bible", "reference", "copy", "parameters"].includes(fromNode.type)) {
+        return "漫画推文导演台仅接收小说原作、设定圣经、参考图、参数或文案节点";
+      }
+    } else if (fromNode.type === "novel_source" || fromNode.type === "novel_bible" || fromNode.type === "novel_director") {
+      if (fromNode.type === "novel_source") return "小说原作节点只能连到「设定圣经」或「漫画推文导演台」";
+      if (fromNode.type === "novel_bible") return "设定圣经节点只能连到「漫画推文导演台」";
+      return "漫画推文导演台已是推文生产终点";
     } else if (toNode.type === "post") {
       if (fromNode.type !== "output" && fromNode.type !== "copy") return "笔记节点只接收「批量出图」和「文案生成」节点";
       if (fromNode.type === "copy" && state.graph.edges.some((e) => e.to === toId && state.graph.nodes.find((n) => n.id === e.from)?.type === "copy")) {
@@ -2476,7 +2564,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     if (copy.type === "output") delete copy.runId;
     if (copy.type === "copy") copy.result = null;
     if (copy.type === "post") { copy.postId = ""; copy.postSig = ""; copy.preview = null; copy.textConflict = false; }
-    if (copy.type === "batch_runner") copy.batchId = "";
+    if (copy.type === "batch_runner" || copy.type === "novel_director") copy.batchId = "";
     state.graph.nodes.push(copy);
     state.selectedId = copy.id;
     recordEdit(true);
@@ -2493,6 +2581,9 @@ export async function renderCanvas(host, ctx, params = {}) {
       : node.type === "persona" ? (node.title || "博主身份")
       : node.type === "topics" ? (node.title || "批量选题清单")
       : node.type === "batch_runner" ? (node.title || "轮询出图 + 文案")
+      : node.type === "novel_source" ? (node.title || "小说原作与分集")
+      : node.type === "novel_bible" ? (node.title || "设定圣经（人物·道具·场景）")
+      : node.type === "novel_director" ? (node.title || "漫画推文导演台")
       : "批量出图";
 
     const typeCls = node.type === "parameters" ? " pc-parameter-group"
@@ -2503,6 +2594,9 @@ export async function renderCanvas(host, ctx, params = {}) {
       : node.type === "persona" ? " pc-xhs-persona-node"
       : node.type === "topics" ? " pc-xhs-topics-node"
       : node.type === "batch_runner" ? " pc-xhs-batch-node"
+      : node.type === "novel_source" ? " pc-novel-source-node"
+      : node.type === "novel_bible" ? " pc-novel-bible-node"
+      : node.type === "novel_director" ? " pc-novel-director-node"
       : "";
 
     const card = el("section", {
@@ -2512,8 +2606,8 @@ export async function renderCanvas(host, ctx, params = {}) {
     });
 
     if (!guidedMode) {
-      const hasIn = node.type === "output" || node.type === "combine" || node.type === "copy" || node.type === "post" || node.type === "topics" || node.type === "batch_runner";
-      const hasOut = node.type !== "post" && node.type !== "batch_runner";
+      const hasIn = node.type === "output" || node.type === "combine" || node.type === "copy" || node.type === "post" || node.type === "topics" || node.type === "batch_runner" || node.type === "novel_bible" || node.type === "novel_director";
+      const hasOut = node.type !== "post" && node.type !== "batch_runner" && node.type !== "novel_director";
       if (hasIn) {
         let suppressInClick = false;
         const inPort = el("button", {
@@ -3124,6 +3218,12 @@ export async function renderCanvas(host, ctx, params = {}) {
       body.append(...xhsBatch.renderTopicsNodeBody(node));
     } else if (node.type === "batch_runner") {
       body.append(...xhsBatch.renderBatchRunnerNodeBody(node));
+    } else if (node.type === "novel_source") {
+      body.append(...novelPromo.renderNovelSourceNodeBody(node));
+    } else if (node.type === "novel_bible") {
+      body.append(...novelPromo.renderNovelBibleNodeBody(node));
+    } else if (node.type === "novel_director") {
+      body.append(...novelPromo.renderNovelDirectorNodeBody(node));
     }
     if (node.type === "output" && node.runId && !postNodeFor(node) && state.graph.nodes.some((n) => n.type === "copy" && n.result)) {
       body.appendChild(el("button", {
@@ -3957,7 +4057,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     autoLayoutBtn.classList.toggle("hidden", guided);
     viewSwitchBtn.textContent = guided ? "自由连线画布" : "引导视图";
     viewSwitchBtn.disabled = !guided && !canGuide();
-    const hasBatchRunner = state.graph.nodes.some((n) => n.type === "batch_runner");
+    const hasBatchRunner = state.graph.nodes.some((n) => n.type === "batch_runner" || n.type === "novel_director");
     const isBatchOnly = hasBatchRunner && !state.graph.nodes.some((n) => n.type === "output");
     batchDrawerBtn.hidden = !hasBatchRunner && !state.activeBatchId;
     previewBtn.hidden = isBatchOnly;
@@ -4078,6 +4178,12 @@ export async function renderCanvas(host, ctx, params = {}) {
       node = normalizeXhsBatchNode({ id, type: "topics", title: "批量选题清单", x, y }, catalog);
     } else if (type === "batch_runner") {
       node = normalizeXhsBatchNode({ id, type: "batch_runner", title: "轮询出图 + 文案", x, y }, catalog);
+    } else if (type === "novel_source") {
+      node = normalizeNovelPromoNode({ id, type: "novel_source", title: "1. 小说原作与分集", x, y }, catalog);
+    } else if (type === "novel_bible") {
+      node = normalizeNovelPromoNode({ id, type: "novel_bible", title: "2. 设定圣经（人物·道具·场景）", x, y }, catalog);
+    } else if (type === "novel_director") {
+      node = normalizeNovelPromoNode({ id, type: "novel_director", title: "3. 漫画推文导演台", x, y }, catalog);
     } else {
       node = { id, type: "output", mode: "cartesian", repeat: 1, resolution: "1k", x, y };
     }
@@ -4089,6 +4195,16 @@ export async function renderCanvas(host, ctx, params = {}) {
     }
     if (type === "batch_runner" && !customPos) {
       for (const srcType of ["persona", "topics", "reference"]) {
+        const src = existing.find((n) => n.type === srcType);
+        if (src && !canConnect(src.id, id)) state.graph.edges.push({ id: uid("edge"), from: src.id, to: id });
+      }
+    }
+    if (type === "novel_bible" && !customPos) {
+      const sSrc = existing.find((n) => n.type === "novel_source");
+      if (sSrc && !canConnect(sSrc.id, id)) state.graph.edges.push({ id: uid("edge"), from: sSrc.id, to: id });
+    }
+    if (type === "novel_director" && !customPos) {
+      for (const srcType of ["novel_source", "novel_bible", "reference"]) {
         const src = existing.find((n) => n.type === srcType);
         if (src && !canConnect(src.id, id)) state.graph.edges.push({ id: uid("edge"), from: src.id, to: id });
       }
@@ -4276,7 +4392,7 @@ export async function renderCanvas(host, ctx, params = {}) {
   }
 
   async function runAllOutputs() {
-    const batchRunners = state.graph.nodes.filter((n) => n.type === "batch_runner");
+    const batchRunners = state.graph.nodes.filter((n) => n.type === "batch_runner" || n.type === "novel_director");
     const outNodes = state.graph.nodes.filter((n) => n.type === "output");
     const copyNodes = state.graph.nodes.filter((n) => n.type === "copy");
     if (batchRunners.length && !outNodes.length) {
@@ -4490,10 +4606,12 @@ export async function renderCanvas(host, ctx, params = {}) {
       const hasRef = (data.nodes || []).some((n) => n.type === "reference");
       const hasCopy = (data.nodes || []).some((n) => n.type === "copy");
       const hasBatch = (data.nodes || []).some((n) => n.type === "batch_runner");
+      const hasNovel = (data.nodes || []).some((n) => n.type === "novel_director");
       body.appendChild(el("div", { class: "card row", style: { justifyContent: "space-between", padding: "10px 12px", gap: "10px" } },
         el("div", { class: "col", style: { gap: "3px", minWidth: "0" } },
           el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
             el("strong", null, tpl.name),
+            hasNovel ? el("span", { class: "badge badge-accent" }, "📖 小说推文") : null,
             hasBatch ? el("span", { class: "badge badge-accent" }, "📕 批量小红书") : null,
             hasCopy ? el("span", { class: "badge badge-ok" }, "配图 + 文案") : null,
             hasRef ? el("span", { class: "badge badge-accent" }, "含参考图") : null

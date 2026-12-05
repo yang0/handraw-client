@@ -1,0 +1,1324 @@
+import { api, clear, closeModal, el, localImg, showModal, toast } from "../api.js";
+import { openMediaLightbox } from "../lightbox.js";
+import { buildGroupedModelSelect } from "./create.js";
+import { openResourceDialog, randomFreeStyleCode, resourceName } from "./studio-controls.js";
+
+export const NOVEL_PROMO_NODE_ENTRIES = [
+  {
+    type: "novel_source",
+    name: "📖 小说原作与分集",
+    group: "小说推文",
+    detail: "粘贴章节或导入 .txt/.md 小说（自动兼容 UTF-8/GBK），一键拆解人物/道具/场景设定圣经与推文分集大纲",
+    out: true,
+  },
+  {
+    type: "novel_bible",
+    name: "🎭 设定圣经（人物·道具·场景）",
+    group: "小说推文",
+    detail: "统一锁定人物外貌、关键道具与场景空镜锚点，支持一键生成 IP-002 角色三视图/空镜基准图并跨画布保存复用",
+    in: true,
+    out: true,
+  },
+  {
+    type: "novel_director",
+    name: "🎬 漫画推文导演台",
+    group: "小说推文",
+    detail: "支持漫画分镜、社媒卡、信息图混合编排，按镜精准绑定在场人物/道具/场景，导出高清套图或竖版条漫长图",
+    in: true,
+  },
+];
+
+export const NOVEL_FORMAT_STRATEGIES = [
+  {
+    id: "hybrid_promo",
+    label: "✨ 混合爆款推文（漫画分镜 + 社媒卡 + 信息图）",
+    short: "混合混排",
+    desc: "封面钩子卡 + 人物关系/世界观信息图 + 多格漫画名场面 + 金句社媒卡 + 结尾断章悬念卡智能混排",
+  },
+  {
+    id: "comic_storyboard",
+    label: "🎞️ 纯漫剧分镜流（全篇 SB-* 多格漫画）",
+    short: "纯漫画分镜",
+    desc: "全篇采用顶部开场、四格起承转合、对角切割、中央爆发与底部收尾漫画分镜版式",
+  },
+  {
+    id: "social_story_cards",
+    label: "🃏 金句社媒故事卡（SC-* 图文卡为主）",
+    short: "社媒故事卡",
+    desc: "适合言情/治愈/现实推文，突出高共鸣原文摘录、气泡独白与角色情境插画",
+  },
+  {
+    id: "infographic_decode",
+    label: "🧩 设定解密信息图（IG-* 线索/关系混排）",
+    short: "解密信息图",
+    desc: "适合悬疑推理/无限流/规则怪谈，高频穿插时间轴复盘、双列对比、证物图鉴与关键现场漫画格",
+  },
+  {
+    id: "single_layout",
+    label: "🎯 锁定单一图型（整篇固定同一版式）",
+    short: "单版式锁定",
+    desc: "整篇所有分镜固定使用下方选定的单一版式（仍可在审片台逐页微调）",
+  },
+];
+
+const NOVEL_POV_OPTIONS = [
+  ["first_person", "第一人称沉浸（「我」）"],
+  ["third_person", "第三人称电影感叙事"],
+  ["dialogue", "原著对话冲突驱动"],
+];
+
+const NOVEL_GATE_OPTIONS = [
+  ["plan_first", "先出分镜审改再出图（推荐）"],
+  ["canary", "首集出完暂停验收"],
+  ["auto", "全程自动直出"],
+];
+
+const CUSTOM_BIBLE_ID = "__custom__";
+
+function clampInt(val, min, max, fallback) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(n)));
+}
+
+function shortId(prefix) {
+  return `${prefix}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+export function decodeNovelFileBytes(buffer) {
+  const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+  let text = "";
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    try {
+      text = new TextDecoder("gb18030").decode(bytes);
+    } catch {
+      text = new TextDecoder("utf-8").decode(bytes);
+    }
+  }
+  return text.replace(/^\uFEFF/, "");
+}
+
+function formatNovelCharCount(raw) {
+  const len = [...String(raw || "").trim()].length;
+  if (!len) return "0 字";
+  if (len >= 10000) return `${(len / 10000).toFixed(1)} 万字`;
+  return `${len} 字`;
+}
+
+export function normalizeNovelPromoNode(n, catalog) {
+  if (n.type === "novel_source") {
+    const defImgCnt = clampInt(n.defaultImageCount, 3, 12, 7);
+    const rawEps = Array.isArray(n.episodes) ? n.episodes : [];
+    return {
+      ...n,
+      title: n.title || "1. 小说原作与分集",
+      novelTitle: String(n.novelTitle || ""),
+      novelText: String(n.novelText || ""),
+      splitMode: n.splitMode === "episodes" ? "episodes" : "single",
+      episodeCount: clampInt(n.episodeCount, 2, 15, 3),
+      defaultImageCount: defImgCnt,
+      narrativePov: ["first_person", "third_person", "dialogue"].includes(n.narrativePov) ? n.narrativePov : "first_person",
+      direction: String(n.direction || ""),
+      modelRef: String(n.modelRef || ""),
+      episodes: rawEps.map((ep, idx) => ({
+        id: String(ep?.id || shortId("tp")),
+        index: idx,
+        topic: String(ep?.topic || ""),
+        angle: String(ep?.angle || ""),
+        sourceExcerpt: String(ep?.sourceExcerpt || ""),
+        cliffhanger: String(ep?.cliffhanger || ""),
+        imageCount: clampInt(ep?.imageCount, 3, 12, defImgCnt),
+        styleOverride: String(ep?.styleOverride || ""),
+        enabled: ep?.enabled !== false,
+        status: String(ep?.status || (ep?.enabled === false ? "skipped" : "pending")),
+      })),
+    };
+  }
+
+  if (n.type === "novel_bible") {
+    const normChars = (Array.isArray(n.characters) ? n.characters : []).map((ch, idx) => ({
+      id: String(ch?.id || `char_${idx + 1}`),
+      name: String(ch?.name || ""),
+      roleTag: String(ch?.roleTag || ""),
+      appearance: String(ch?.appearance || ""),
+      wardrobe: String(ch?.wardrobe || ""),
+      refSpecs: Array.isArray(ch?.refSpecs) ? ch.refSpecs.filter(Boolean) : [],
+    }));
+    const normProps = (Array.isArray(n.props) ? n.props : []).map((pr, idx) => ({
+      id: String(pr?.id || `prop_${idx + 1}`),
+      name: String(pr?.name || ""),
+      description: String(pr?.description || ""),
+      refSpecs: Array.isArray(pr?.refSpecs) ? pr.refSpecs.filter(Boolean) : [],
+    }));
+    const normScenes = (Array.isArray(n.scenes) ? n.scenes : []).map((sc, idx) => ({
+      id: String(sc?.id || `scene_${idx + 1}`),
+      name: String(sc?.name || ""),
+      description: String(sc?.description || ""),
+      refSpecs: Array.isArray(sc?.refSpecs) ? sc.refSpecs.filter(Boolean) : [],
+    }));
+    return {
+      ...n,
+      title: n.title || "2. 设定圣经（人物·道具·场景）",
+      presetId: String(n.presetId || CUSTOM_BIBLE_ID),
+      novelTitle: String(n.novelTitle || ""),
+      genre: String(n.genre || ""),
+      worldSummary: String(n.worldSummary || ""),
+      narrativePov: ["first_person", "third_person", "dialogue"].includes(n.narrativePov) ? n.narrativePov : "first_person",
+      activeTab: ["characters", "props", "scenes"].includes(n.activeTab) ? n.activeTab : "characters",
+      characters: normChars,
+      props: normProps,
+      scenes: normScenes,
+    };
+  }
+
+  if (n.type === "novel_director") {
+    const existingStyle1 = String(n.style1 || "").trim();
+    const style1 = existingStyle1 || randomFreeStyleCode(catalog?.styles);
+    const validStrategies = NOVEL_FORMAT_STRATEGIES.map((s) => s.id);
+    return {
+      ...n,
+      title: n.title || "3. 漫画推文导演台",
+      batchId: String(n.batchId || ""),
+      gateMode: ["plan_first", "plan_each", "canary", "auto"].includes(n.gateMode) ? n.gateMode : "plan_first",
+      formatStrategy: validStrategies.includes(n.formatStrategy) ? n.formatStrategy : "hybrid_promo",
+      styleStrategy: "single",
+      style1,
+      styleUserPicked: Boolean(existingStyle1 || n.styleUserPicked),
+      layout: String(n.layout || "SB-002"),
+      ratio: String(n.ratio || "3:4"),
+      onError: n.onError === "skip" ? "skip" : "pause",
+      ipRefMode: ["auto", "all", "none"].includes(n.ipRefMode) ? n.ipRefMode : "all",
+      modelRef: String(n.modelRef || ""),
+      resolution: ["1k", "2k", "4k"].includes(n.resolution) ? n.resolution : "1k",
+      platform: String(n.platform || "xiaohongshu"),
+      tone: String(n.tone || "悬念沉浸"),
+      copyModelRef: String(n.copyModelRef || ""),
+      copyRequirement: String(n.copyRequirement || ""),
+      skillIds: Array.isArray(n.skillIds) ? n.skillIds.filter(Boolean) : [],
+    };
+  }
+  return n;
+}
+
+export function buildNovelBibleFromNode(bNode, sNode = null) {
+  if (!bNode) return null;
+  return {
+    id: bNode.presetId && bNode.presetId !== CUSTOM_BIBLE_ID && !String(bNode.presetId).startsWith("preset_") ? bNode.presetId : "",
+    title: String(bNode.novelTitle || sNode?.novelTitle || "").trim(),
+    genre: String(bNode.genre || "").trim(),
+    worldSummary: String(bNode.worldSummary || "").trim(),
+    narrativePov: bNode.narrativePov || sNode?.narrativePov || "first_person",
+    characters: (bNode.characters || []).map((ch, idx) => ({
+      id: ch.id || `char_${idx + 1}`,
+      name: String(ch.name || "").trim(),
+      roleTag: String(ch.roleTag || "").trim(),
+      appearance: String(ch.appearance || "").trim(),
+      wardrobe: String(ch.wardrobe || "").trim(),
+      refSpecs: Array.isArray(ch.refSpecs) ? ch.refSpecs.filter(Boolean) : [],
+    })).filter((ch) => ch.name || ch.appearance || ch.refSpecs.length),
+    props: (bNode.props || []).map((pr, idx) => ({
+      id: pr.id || `prop_${idx + 1}`,
+      name: String(pr.name || "").trim(),
+      description: String(pr.description || "").trim(),
+      refSpecs: Array.isArray(pr.refSpecs) ? pr.refSpecs.filter(Boolean) : [],
+    })).filter((pr) => pr.name || pr.description || pr.refSpecs.length),
+    scenes: (bNode.scenes || []).map((sc, idx) => ({
+      id: sc.id || `scene_${idx + 1}`,
+      name: String(sc.name || "").trim(),
+      description: String(sc.description || "").trim(),
+      refSpecs: Array.isArray(sc.refSpecs) ? sc.refSpecs.filter(Boolean) : [],
+    })).filter((sc) => sc.name || sc.description || sc.refSpecs.length),
+  };
+}
+
+export function createNovelPromoController({
+  state,
+  catalog,
+  modRes,
+  recordEdit,
+  renderWorkspace,
+  renderDrawer,
+  openRefPickerForList,
+  xhsBatch,
+}) {
+  let biblesCache = [];
+  let biblesLoaded = false;
+  const analyzingIds = new Set();
+  const generatingAssetKeys = new Set(); // `${nodeId}:${kind}:${assetId}`
+  let batchAssetGenBusy = false;
+
+  async function ensureBiblesLoaded() {
+    try {
+      const res = await api("GET", "/api/canvas/novel/bibles");
+      biblesCache = Array.isArray(res?.items) ? res.items : [];
+      biblesLoaded = true;
+    } catch {
+      biblesLoaded = true;
+    }
+  }
+
+  function findConnectedNode(fromId, targetType) {
+    const edges = state.graph.edges || [];
+    const nodes = state.graph.nodes || [];
+    for (const e of edges) {
+      if (e.from === fromId) {
+        const hit = nodes.find((n) => n.id === e.to && n.type === targetType);
+        if (hit) return hit;
+      }
+      if (e.to === fromId) {
+        const hit = nodes.find((n) => n.id === e.from && n.type === targetType);
+        if (hit) return hit;
+      }
+    }
+    return nodes.find((n) => n.type === targetType) || null;
+  }
+
+  function mergeAnalyzedBibleIntoNode(bibleNode, incomingBible) {
+    if (!bibleNode || !incomingBible) return;
+    const prevCharsByName = new Map((bibleNode.characters || []).map((c) => [String(c.name || "").trim(), c]));
+    const prevPropsByName = new Map((bibleNode.props || []).map((p) => [String(p.name || "").trim(), p]));
+    const prevScenesByName = new Map((bibleNode.scenes || []).map((s) => [String(s.name || "").trim(), s]));
+
+    bibleNode.presetId = CUSTOM_BIBLE_ID;
+    bibleNode.novelTitle = incomingBible.title || bibleNode.novelTitle || "";
+    bibleNode.genre = incomingBible.genre || bibleNode.genre || "";
+    bibleNode.worldSummary = incomingBible.worldSummary || bibleNode.worldSummary || "";
+    bibleNode.narrativePov = incomingBible.narrativePov || bibleNode.narrativePov || "first_person";
+
+    bibleNode.characters = (incomingBible.characters || []).map((ch, idx) => {
+      const prev = prevCharsByName.get(String(ch.name || "").trim());
+      return {
+        id: ch.id || `char_${idx + 1}`,
+        name: ch.name || "",
+        roleTag: ch.roleTag || "",
+        appearance: ch.appearance || "",
+        wardrobe: ch.wardrobe || "",
+        refSpecs: (ch.refSpecs && ch.refSpecs.length) ? ch.refSpecs : (prev?.refSpecs || []),
+      };
+    });
+    bibleNode.props = (incomingBible.props || []).map((pr, idx) => {
+      const prev = prevPropsByName.get(String(pr.name || "").trim());
+      return {
+        id: pr.id || `prop_${idx + 1}`,
+        name: pr.name || "",
+        description: pr.description || "",
+        refSpecs: (pr.refSpecs && pr.refSpecs.length) ? pr.refSpecs : (prev?.refSpecs || []),
+      };
+    });
+    bibleNode.scenes = (incomingBible.scenes || []).map((sc, idx) => {
+      const prev = prevScenesByName.get(String(sc.name || "").trim());
+      return {
+        id: sc.id || `scene_${idx + 1}`,
+        name: sc.name || "",
+        description: sc.description || "",
+        refSpecs: (sc.refSpecs && sc.refSpecs.length) ? sc.refSpecs : (prev?.refSpecs || []),
+      };
+    });
+  }
+
+  // ==================== Node 1: Novel Source & Episode Outlines ====================
+  function openFullNovelTextModal(node) {
+    const titleIn = el("input", {
+      class: "input",
+      type: "text",
+      value: node.novelTitle || "",
+      placeholder: "小说书名或推文企划名称（如：烬雪断簪录）",
+    });
+    const statBadge = el("span", { class: "badge mono" }, formatNovelCharCount(node.novelText));
+    const ta = el("textarea", {
+      class: "textarea",
+      rows: "16",
+      style: { minHeight: "340px", fontFamily: "inherit", lineHeight: "1.65" },
+      placeholder: "粘贴一章、高潮节选或多章小说正文…",
+    });
+    ta.value = node.novelText || "";
+    ta.addEventListener("input", () => {
+      statBadge.textContent = formatNovelCharCount(ta.value);
+    });
+
+    const body = el("div", { class: "col", style: { gap: "10px", minWidth: "min(680px, 86vw)" } },
+      el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px" } },
+        el("div", { style: { flex: "1" } }, titleIn),
+        statBadge
+      ),
+      ta
+    );
+    showModal("编辑小说原文", body, [
+      el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
+      el("button", {
+        type: "button",
+        class: "btn btn-primary",
+        onClick: () => {
+          node.novelTitle = titleIn.value.trim();
+          node.novelText = ta.value;
+          recordEdit(true);
+          closeModal();
+        },
+      }, "保存原文"),
+    ]);
+  }
+
+  function openEpisodeEditorModal(node, epIdx) {
+    const ep = node.episodes?.[epIdx];
+    if (!ep) return;
+    const topicIn = el("input", { class: "input", type: "text", value: ep.topic || "", placeholder: "爆款悬念主标题" });
+    const angleIn = el("input", { class: "input", type: "text", value: ep.angle || "", placeholder: "本集核心冲突或情绪爽点" });
+    const countIn = el("input", { class: "input", type: "number", min: "3", max: "12", value: String(ep.imageCount || 7), style: { width: "90px" } });
+    const excerptTa = el("textarea", {
+      class: "textarea",
+      rows: "5",
+      placeholder: "本集对应的原著关键情节与核心台词细纲（分镜导演将紧扣此细纲设计每幕内容）",
+    });
+    excerptTa.value = ep.sourceExcerpt || "";
+    const cliffIn = el("input", { class: "input", type: "text", value: ep.cliffhanger || "", placeholder: "最后一页断章悬念卡点（留钩子不剧透大结局）" });
+
+    const body = el("div", { class: "col", style: { gap: "10px", minWidth: "min(560px, 84vw)" } },
+      el("div", { class: "row", style: { gap: "8px", alignItems: "flex-end" } },
+        el("label", { class: "pc-xhs-field", style: { flex: "1" } }, el("span", null, "推文悬念主标题"), topicIn),
+        el("label", { class: "pc-xhs-field" }, el("span", null, "张数"), countIn)
+      ),
+      el("label", { class: "pc-xhs-field" }, el("span", null, "冲突钩子切入点"), angleIn),
+      el("label", { class: "pc-xhs-field" }, el("span", null, "本集原著情节与关键对白细纲"), excerptTa),
+      el("label", { class: "pc-xhs-field" }, el("span", null, "结尾断章悬念"), cliffIn)
+    );
+
+    showModal(`编辑第 ${epIdx + 1} 集推文细纲`, body, [
+      el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
+      el("button", {
+        type: "button",
+        class: "btn btn-primary",
+        onClick: () => {
+          ep.topic = topicIn.value.trim() || ep.topic;
+          ep.angle = angleIn.value.trim();
+          ep.imageCount = clampInt(countIn.value, 3, 12, node.defaultImageCount || 7);
+          ep.sourceExcerpt = excerptTa.value.trim();
+          ep.cliffhanger = cliffIn.value.trim();
+          recordEdit(true);
+          closeModal();
+        },
+      }, "保存本集"),
+    ]);
+  }
+
+  function renderNovelSourceNodeBody(node) {
+    const wrap = el("div", { class: "col pc-xhs-node-body pc-novel-node-body", style: { gap: "8px" } });
+    const isAnalyzing = analyzingIds.has(node.id);
+
+    const titleIn = el("input", {
+      class: "input",
+      type: "text",
+      value: node.novelTitle || "",
+      placeholder: "书名 / 企划名（如：烬雪断簪录）",
+      style: { flex: "1", minWidth: "0" },
+    });
+    titleIn.addEventListener("change", () => {
+      node.novelTitle = titleIn.value.trim();
+      const bNode = findConnectedNode(node.id, "novel_bible");
+      if (bNode && !bNode.novelTitle) bNode.novelTitle = node.novelTitle;
+      recordEdit(false);
+    });
+
+    const fileInput = el("input", { type: "file", accept: ".txt,.md,.markdown", hidden: true });
+    const importBtn = el("button", {
+      type: "button",
+      class: "btn btn-sm",
+      title: "导入本地 .txt 或 .md 小说文件（自动识别 UTF-8 / GBK 编码）",
+      onClick: () => fileInput.click(),
+    }, "📂 导入小说");
+
+    fileInput.addEventListener("change", async () => {
+      const f = fileInput.files?.[0];
+      fileInput.value = "";
+      if (!f) return;
+      try {
+        const buf = await f.arrayBuffer();
+        const decoded = decodeNovelFileBytes(buf);
+        if (!decoded.trim()) {
+          toast("文件内容为空");
+          return;
+        }
+        node.novelText = decoded;
+        const baseName = f.name.replace(/\.(txt|md|markdown)$/i, "").trim();
+        if (baseName && (!node.novelTitle || node.novelTitle === "烬雪断簪录")) {
+          node.novelTitle = baseName;
+        }
+        if ([...decoded].length > 5000) {
+          node.splitMode = "episodes";
+        }
+        recordEdit(true);
+        toast(`已导入《${node.novelTitle || f.name}》（${formatNovelCharCount(decoded)}）`);
+      } catch (e) {
+        toast(e?.message || "读取小说文件失败");
+      }
+    });
+
+    const charBadge = el("span", { class: "muted mono", style: { fontSize: "11px" } }, formatNovelCharCount(node.novelText));
+
+    const textPreviewTa = el("textarea", {
+      class: "textarea",
+      rows: "4",
+      style: { minHeight: "82px", maxHeight: "140px", fontSize: "12px", lineHeight: "1.5" },
+      placeholder: "在此粘贴小说章节/高潮片段，或点击右上「📂 导入小说」载入 .txt / .md 文件…",
+    });
+    textPreviewTa.value = node.novelText || "";
+    textPreviewTa.addEventListener("input", () => {
+      node.novelText = textPreviewTa.value;
+      charBadge.textContent = formatNovelCharCount(node.novelText);
+    });
+    textPreviewTa.addEventListener("change", () => recordEdit(false));
+    textPreviewTa.addEventListener("wheel", (e) => {
+      if (textPreviewTa.scrollHeight > textPreviewTa.clientHeight + 2) e.stopPropagation();
+    }, { passive: true });
+
+    const splitSel = el("select", { class: "select select-sm", style: { flex: "1" } },
+      el("option", { value: "single", selected: node.splitMode !== "episodes" }, "单篇高能推文（1 篇精华）"),
+      el("option", { value: "episodes", selected: node.splitMode === "episodes" }, "多集连载推文（自动分集）")
+    );
+    splitSel.addEventListener("change", () => {
+      node.splitMode = splitSel.value;
+      recordEdit(true);
+    });
+
+    const epCntIn = el("input", {
+      class: "input",
+      type: "number",
+      min: "2",
+      max: "15",
+      value: String(node.episodeCount || 3),
+      style: { width: "64px", padding: "4px 6px" },
+      title: "连载拆分集数（2~15 集）",
+    });
+    epCntIn.addEventListener("change", () => {
+      node.episodeCount = clampInt(epCntIn.value, 2, 15, 3);
+      epCntIn.value = String(node.episodeCount);
+      recordEdit(false);
+    });
+
+    const povSel = el("select", { class: "select select-sm", style: { flex: "1" } },
+      ...NOVEL_POV_OPTIONS.map(([val, lbl]) => el("option", { value: val, selected: (node.narrativePov || "first_person") === val }, lbl))
+    );
+    povSel.addEventListener("change", () => {
+      node.narrativePov = povSel.value;
+      const bNode = findConnectedNode(node.id, "novel_bible");
+      if (bNode) bNode.narrativePov = node.narrativePov;
+      recordEdit(false);
+    });
+
+    const imgCntIn = el("input", {
+      class: "input",
+      type: "number",
+      min: "4",
+      max: "12",
+      value: String(node.defaultImageCount || 7),
+      style: { width: "62px", padding: "4px 6px" },
+      title: "默认每集图片张数（4~12 张）",
+    });
+    imgCntIn.addEventListener("change", () => {
+      node.defaultImageCount = clampInt(imgCntIn.value, 4, 12, 7);
+      imgCntIn.value = String(node.defaultImageCount);
+      recordEdit(false);
+    });
+
+    const analyzeBtn = el("button", {
+      type: "button",
+      class: "btn btn-sm btn-primary",
+      style: { width: "100%" },
+      disabled: isAnalyzing,
+      onClick: async () => {
+        if (!String(node.novelText || "").trim()) {
+          toast("请先粘贴小说原文或导入 .txt / .md 文件");
+          return;
+        }
+        analyzingIds.add(node.id);
+        renderWorkspace();
+        try {
+          const res = await api("POST", "/api/canvas/novel/analyze", {
+            title: node.novelTitle || "",
+            text: node.novelText,
+            splitMode: node.splitMode || "single",
+            episodeCount: node.episodeCount || 3,
+            defaultImageCount: node.defaultImageCount || 7,
+            narrativePov: node.narrativePov || "first_person",
+            direction: node.direction || "",
+            modelRef: node.modelRef || modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "",
+          });
+          if (res?.bible) {
+            if (res.bible.title && !node.novelTitle) node.novelTitle = res.bible.title;
+            const bNode = findConnectedNode(node.id, "novel_bible");
+            if (bNode) mergeAnalyzedBibleIntoNode(bNode, res.bible);
+          }
+          if (Array.isArray(res?.episodes) && res.episodes.length) {
+            node.episodes = res.episodes.map((ep, i) => ({
+              id: ep.id || shortId("tp"),
+              index: i,
+              topic: ep.topic || "",
+              angle: ep.angle || "",
+              sourceExcerpt: ep.sourceExcerpt || "",
+              cliffhanger: ep.cliffhanger || "",
+              imageCount: clampInt(ep.imageCount, 4, 12, node.defaultImageCount || 7),
+              enabled: true,
+              status: "pending",
+            }));
+          }
+          if (res?.recommendedStyle) {
+            const dNode = findConnectedNode(node.id, "novel_director");
+            if (dNode && !dNode.styleUserPicked) {
+              dNode.style1 = res.recommendedStyle;
+            }
+          }
+          recordEdit(true);
+          const cCnt = res?.bible?.characters?.length || 0;
+          const pCnt = res?.bible?.props?.length || 0;
+          const sCnt = res?.bible?.scenes?.length || 0;
+          toast(`拆解完成：提取 ${cCnt} 人物 / ${pCnt} 道具 / ${sCnt} 场景，规划 ${node.episodes.length} 集推文大纲`);
+        } catch (e) {
+          toast(e?.message || "AI 拆解小说失败");
+        } finally {
+          analyzingIds.delete(node.id);
+          renderWorkspace();
+        }
+      },
+    }, isAnalyzing ? "✨ 正在拆解人物/道具/场景与分集…" : "✨ AI 拆解设定圣经与分集大纲");
+
+    const epList = el("div", { class: "col pc-novel-ep-list", style: { gap: "5px" } });
+    const episodes = Array.isArray(node.episodes) ? node.episodes : [];
+    episodes.forEach((ep, idx) => {
+      const chk = el("input", {
+        type: "checkbox",
+        checked: ep.enabled !== false,
+        onChange: () => {
+          ep.enabled = chk.checked;
+          recordEdit(true);
+        },
+      });
+      epList.appendChild(el("div", { class: "pc-novel-ep-row" + (ep.enabled === false ? " is-off" : "") },
+        chk,
+        el("button", {
+          type: "button",
+          class: "pc-novel-ep-main",
+          title: [ep.topic, ep.angle ? `钩子：${ep.angle}` : "", ep.cliffhanger ? `断章：${ep.cliffhanger}` : ""].filter(Boolean).join("\n"),
+          onClick: () => openEpisodeEditorModal(node, idx),
+        },
+          el("span", { class: "pc-novel-ep-idx mono" }, `E${idx + 1}`),
+          el("span", { class: "pc-novel-ep-title" }, ep.topic || "点击填写本集标题"),
+          el("span", { class: "badge mono" }, `${ep.imageCount || 7}图`)
+        ),
+        episodes.length > 1 ? el("button", {
+          type: "button",
+          class: "icon-btn",
+          title: "删除本集",
+          onClick: () => {
+            node.episodes.splice(idx, 1);
+            recordEdit(true);
+          },
+        }, "×") : null
+      ));
+    });
+
+    wrap.append(
+      fileInput,
+      el("div", { class: "row", style: { gap: "6px", alignItems: "center" } }, titleIn, importBtn),
+      el("div", { class: "col", style: { gap: "4px" } },
+        el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center" } },
+          el("span", { class: "muted", style: { fontSize: "11.5px" } }, "小说原文（章节或全书）"),
+          el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
+            charBadge,
+            el("button", { type: "button", class: "pc-link-btn", onClick: () => openFullNovelTextModal(node) }, "⛶ 展开编辑")
+          )
+        ),
+        textPreviewTa
+      ),
+      el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
+        splitSel,
+        node.splitMode === "episodes" ? epCntIn : null
+      ),
+      el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
+        povSel,
+        el("span", { class: "muted", style: { fontSize: "11.5px", whiteSpace: "nowrap" } }, "每集张数"),
+        imgCntIn
+      ),
+      analyzeBtn,
+      el("div", { class: "col", style: { gap: "4px", marginTop: "2px" } },
+        el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center" } },
+          el("span", { class: "muted", style: { fontSize: "11.5px", fontWeight: "600" } }, `已拆解推文分集 (${episodes.filter((x) => x.enabled !== false).length}/${episodes.length})`),
+          el("button", {
+            type: "button",
+            class: "pc-link-btn",
+            onClick: () => {
+              node.episodes = node.episodes || [];
+              node.episodes.push({
+                id: shortId("tp"),
+                index: node.episodes.length,
+                topic: `第 ${node.episodes.length + 1} 集：新增高潮剧情`,
+                angle: "",
+                sourceExcerpt: "",
+                cliffhanger: "",
+                imageCount: node.defaultImageCount || 7,
+                enabled: true,
+                status: "pending",
+              });
+              recordEdit(true);
+              openEpisodeEditorModal(node, node.episodes.length - 1);
+            },
+          }, "＋ 新增一集")
+        ),
+        episodes.length ? epList : el("div", { class: "muted", style: { fontSize: "11.5px", padding: "6px 0" } }, "点击上方「AI 拆解设定圣经与分集大纲」自动生成")
+      )
+    );
+    return [wrap];
+  }
+
+  // ==================== Node 2: Consistency World Bible (Characters / Props / Scenes) ====================
+  async function generateSingleAssetSheet(bibleNode, kind, item) {
+    const dirNode = findConnectedNode(bibleNode.id, "novel_director");
+    const key = `${bibleNode.id}:${kind}:${item.id}`;
+    if (generatingAssetKeys.has(key)) return false;
+
+    const desc = kind === "character"
+      ? [item.appearance, item.wardrobe ? `当前服饰：${item.wardrobe}` : ""].filter(Boolean).join("；")
+      : (item.description || "");
+    if (!item.name && !desc) {
+      toast("请先填写名称与外观特征描述");
+      return false;
+    }
+
+    generatingAssetKeys.add(key);
+    renderWorkspace();
+    try {
+      const res = await api("POST", "/api/canvas/novel/asset-image", {
+        kind,
+        id: item.id,
+        name: item.name || "",
+        roleTag: item.roleTag || "",
+        description: desc,
+        worldSummary: bibleNode.worldSummary || "",
+        style: dirNode?.style1 || "",
+        modelRef: dirNode?.modelRef || state.modelRef || "",
+        resolution: dirNode?.resolution || "1k",
+      });
+      if (res?.refSpec?.path) {
+        item.refSpecs = [res.refSpec];
+        recordEdit(true);
+        toast(`已生成「${item.name}」定妆基准图`);
+        return true;
+      }
+    } catch (e) {
+      toast(e?.message || `生成「${item.name || "资产"}」定妆图失败`);
+    } finally {
+      generatingAssetKeys.delete(key);
+      renderWorkspace();
+    }
+    return false;
+  }
+
+  function openAssetEditorModal(bibleNode, kind, idx) {
+    const list = kind === "character" ? bibleNode.characters : (kind === "prop" ? bibleNode.props : bibleNode.scenes);
+    const item = list?.[idx];
+    if (!item) return;
+
+    const kindLabel = kind === "character" ? "人物" : (kind === "prop" ? "关键道具" : "核心场景");
+    const defaultRole = kind === "character" ? "角色长相" : (kind === "prop" ? "服装道具" : "场景氛围");
+
+    const nameIn = el("input", { class: "input", type: "text", value: item.name || "", placeholder: `${kindLabel}名称` });
+    const roleTagIn = kind === "character"
+      ? el("input", { class: "input", type: "text", value: item.roleTag || "", placeholder: "女主 / 男主 / 反派 / 配角", style: { width: "150px" } })
+      : null;
+    const descTa = el("textarea", {
+      class: "textarea",
+      rows: "4",
+      placeholder: kind === "character"
+        ? "静态外貌与常服锚点（如：20岁清冷古风女子，乌黑长发松挽木簪，冷白皮丹凤眼，素白交领广袖旧袄配青灰披风）——请勿写入单镜头临时动作"
+        : (kind === "prop"
+          ? "道具材质、颜色、器型与纹样锚点（如：断成两截的温润青玉发簪，簪首雕凤鸟纹，断口泛冷青微光）"
+          : "纯环境建筑、陈设与光影天气锚点（如：破败古风偏殿室内，残破雕花木窗外大雪纷飞，冷蓝雪光与孤烛暖光对撞）"),
+    });
+    descTa.value = kind === "character" ? (item.appearance || "") : (item.description || "");
+    const wardrobeIn = kind === "character"
+      ? el("input", { class: "input", type: "text", value: item.wardrobe || "", placeholder: "可选：特殊换装/状态补充（如：大婚红衣 / 战损染血）" })
+      : null;
+
+    let draftRefs = Array.isArray(item.refSpecs) ? [...item.refSpecs] : [];
+    const refPreviewWrap = el("div", { class: "row", style: { gap: "10px", alignItems: "center", flexWrap: "wrap" } });
+    const fileIn = el("input", { type: "file", accept: "image/*", hidden: true });
+
+    const paintRefPreview = () => {
+      clear(refPreviewWrap);
+      const curRef = draftRefs[0];
+      const path = curRef?.path || curRef?.localPath || "";
+      if (path) {
+        const imgUrl = localImg(path, 320);
+        refPreviewWrap.append(
+          el("img", {
+            src: imgUrl,
+            alt: item.name || kindLabel,
+            style: { width: "84px", height: "84px", objectFit: "cover", borderRadius: "8px", border: "1px solid var(--line)", cursor: "zoom-in" },
+            onClick: () => openMediaLightbox([{ src: localImg(path, 0), title: `${kindLabel}定妆图 · ${nameIn.value || item.name}` }], 0),
+          }),
+          el("div", { class: "col", style: { gap: "4px" } },
+            el("span", { class: "badge badge-ok" }, `✓ 已锁定${kindLabel}定妆图`),
+            el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              onClick: () => {
+                draftRefs = [];
+                paintRefPreview();
+              },
+            }, "✕ 移除参考图（仅用文字锚点）")
+          )
+        );
+      } else {
+        refPreviewWrap.appendChild(el("span", { class: "muted", style: { fontSize: "12px" } },
+          kind === "scene"
+            ? "尚未绑定场景空镜图（未绑定时自动使用上方环境文字锚点；点击下方可一键生成无人空镜基准图）"
+            : `尚未绑定${kindLabel}定妆参考图（未绑定时自动使用文字锚点；绑定后出图模型将同时锁死视觉参考图）`
+        ));
+      }
+    };
+    paintRefPreview();
+
+    fileIn.addEventListener("change", async () => {
+      const f = fileIn.files?.[0];
+      fileIn.value = "";
+      if (!f) return;
+      try {
+        const fd = new FormData();
+        fd.append("file", f);
+        const up = await api("POST", "/api/images/import", fd);
+        if (up?.path) {
+          draftRefs = [{ path: up.path, role: defaultRole, label: nameIn.value.trim() || item.name, note: descTa.value.trim() }];
+          paintRefPreview();
+        }
+      } catch (e) {
+        toast(e?.message || "上传参考图失败");
+      }
+    });
+
+    const genBtn = el("button", {
+      type: "button",
+      class: "btn btn-sm btn-primary",
+      onClick: async () => {
+        item.name = nameIn.value.trim() || item.name;
+        if (kind === "character") {
+          item.roleTag = roleTagIn.value.trim();
+          item.appearance = descTa.value.trim();
+          item.wardrobe = wardrobeIn.value.trim();
+        } else {
+          item.description = descTa.value.trim();
+        }
+        genBtn.disabled = true;
+        genBtn.textContent = "🎨 生成定妆图中…";
+        const ok = await generateSingleAssetSheet(bibleNode, kind, item);
+        genBtn.disabled = false;
+        genBtn.textContent = kind === "character" ? "🎨 AI 生成角色三视图 (IP-002)" : (kind === "prop" ? "🎨 AI 生成道具设定图" : "🎨 AI 生成无人空镜图");
+        if (ok && item.refSpecs?.length) {
+          draftRefs = [...item.refSpecs];
+          paintRefPreview();
+        }
+      },
+    }, kind === "character" ? "🎨 AI 生成角色三视图 (IP-002)" : (kind === "prop" ? "🎨 AI 生成道具设定图" : "🎨 AI 生成无人空镜图"));
+
+    const pickGalleryBtn = openRefPickerForList ? el("button", {
+      type: "button",
+      class: "btn btn-sm",
+      onClick: () => {
+        openRefPickerForList(draftRefs, 1, defaultRole, (pickedList) => {
+          draftRefs = (pickedList || []).slice(0, 1).map((r) => ({
+            ...r,
+            role: defaultRole,
+            label: nameIn.value.trim() || item.name,
+            note: descTa.value.trim(),
+          }));
+          paintRefPreview();
+        });
+      },
+    }, "🖼 从图鉴 / 作品库选图") : null;
+
+    const uploadBtn = el("button", {
+      type: "button",
+      class: "btn btn-sm",
+      onClick: () => fileIn.click(),
+    }, "📁 上传本地图片");
+
+    const body = el("div", { class: "col", style: { gap: "10px", minWidth: "min(560px, 84vw)" } },
+      fileIn,
+      el("div", { class: "row", style: { gap: "8px" } },
+        el("label", { class: "pc-xhs-field", style: { flex: "1" } }, el("span", null, `${kindLabel}名称`), nameIn),
+        roleTagIn ? el("label", { class: "pc-xhs-field" }, el("span", null, "身份定位"), roleTagIn) : null
+      ),
+      el("label", { class: "pc-xhs-field" }, el("span", null, `锁定${kindLabel}视觉锚点词（跨分镜复用）`), descTa),
+      wardrobeIn ? el("label", { class: "pc-xhs-field" }, el("span", null, "换装 / 状态补充（可选）"), wardrobeIn) : null,
+      el("div", { class: "card col", style: { gap: "8px", padding: "10px 12px", background: "var(--paper)" } },
+        el("strong", { style: { fontSize: "12.5px" } }, `${kindLabel}定妆基准图（可选 · 双轨一致性强化）`),
+        refPreviewWrap,
+        el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } }, genBtn, pickGalleryBtn, uploadBtn)
+      )
+    );
+
+    showModal(`编辑${kindLabel}设定 · ${item.name || kindLabel}`, body, [
+      el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
+      el("button", {
+        type: "button",
+        class: "btn btn-primary",
+        onClick: () => {
+          item.name = nameIn.value.trim() || item.name;
+          if (kind === "character") {
+            item.roleTag = roleTagIn.value.trim();
+            item.appearance = descTa.value.trim();
+            item.wardrobe = wardrobeIn.value.trim();
+          } else {
+            item.description = descTa.value.trim();
+          }
+          item.refSpecs = draftRefs;
+          recordEdit(true);
+          closeModal();
+        },
+      }, "保存设定"),
+    ]);
+  }
+
+  function renderNovelBibleNodeBody(node) {
+    const wrap = el("div", { class: "col pc-xhs-node-body pc-novel-node-body", style: { gap: "8px" } });
+
+    const presetSel = el("select", { class: "select select-sm", style: { flex: "1", minWidth: "0" }, "aria-label": "选择或加载小说设定圣经" });
+    const fillPresets = () => {
+      clear(presetSel);
+      presetSel.appendChild(el("option", { value: CUSTOM_BIBLE_ID }, "✨ 当前画布设定圣经"));
+      const mine = biblesCache.filter((b) => !b.builtin);
+      const builtins = biblesCache.filter((b) => b.builtin);
+      if (mine.length) {
+        const g = el("optgroup", { label: "已保存的小说设定集" });
+        mine.forEach((b) => g.appendChild(el("option", { value: b.id }, `[我的] ${b.title}`)));
+        presetSel.appendChild(g);
+      }
+      if (builtins.length) {
+        const g = el("optgroup", { label: "内置示例设定集" });
+        builtins.forEach((b) => g.appendChild(el("option", { value: b.id }, `[示例] ${b.title}`)));
+        presetSel.appendChild(g);
+      }
+      const cur = String(node.presetId || CUSTOM_BIBLE_ID);
+      presetSel.value = Array.from(presetSel.options).some((o) => o.value === cur) ? cur : CUSTOM_BIBLE_ID;
+    };
+    fillPresets();
+    if (!biblesLoaded) {
+      ensureBiblesLoaded().then(() => fillPresets());
+    }
+
+    presetSel.addEventListener("change", () => {
+      const pickedId = presetSel.value;
+      node.presetId = pickedId;
+      const found = biblesCache.find((b) => b.id === pickedId);
+      if (found) {
+        node.novelTitle = found.title || "";
+        node.genre = found.genre || "";
+        node.worldSummary = found.worldSummary || "";
+        node.narrativePov = found.narrativePov || "first_person";
+        node.characters = JSON.parse(JSON.stringify(found.characters || []));
+        node.props = JSON.parse(JSON.stringify(found.props || []));
+        node.scenes = JSON.parse(JSON.stringify(found.scenes || []));
+      }
+      recordEdit(true);
+    });
+
+    const saveBibleBtn = el("button", {
+      type: "button",
+      class: "btn btn-sm",
+      title: "保存当前人物/道具/场景设定集，供续集或其他画布复用",
+      onClick: async () => {
+        const sNode = findConnectedNode(node.id, "novel_source");
+        const payload = buildNovelBibleFromNode(node, sNode);
+        if (!payload?.title && !(payload?.characters?.length)) {
+          toast("请先填写书名或添加至少 1 位人物设定");
+          return;
+        }
+        try {
+          const res = await api("POST", "/api/canvas/novel/bibles", payload);
+          if (res?.bible?.id) {
+            node.presetId = res.bible.id;
+            await ensureBiblesLoaded();
+            recordEdit(false);
+            renderWorkspace();
+            toast(`已保存设定圣经「${res.bible.title}」，后续连载可直接选用`);
+          }
+        } catch (e) {
+          toast(e?.message || "保存设定圣经失败");
+        }
+      },
+    }, "💾 存库");
+
+    const curCustom = biblesCache.find((b) => !b.builtin && b.id === node.presetId);
+    const delBibleBtn = curCustom ? el("button", {
+      type: "button",
+      class: "btn btn-sm btn-danger",
+      title: `删除已存设定集「${curCustom.title}」`,
+      onClick: async () => {
+        try {
+          await api("DELETE", `/api/canvas/novel/bibles/${encodeURIComponent(curCustom.id)}`);
+          node.presetId = CUSTOM_BIBLE_ID;
+          await ensureBiblesLoaded();
+          renderWorkspace();
+          toast("已删除设定集");
+        } catch (e) {
+          toast(e?.message || "删除失败");
+        }
+      },
+    }, "🗑") : null;
+
+    const worldIn = el("input", {
+      class: "input",
+      type: "text",
+      value: node.worldSummary || "",
+      placeholder: "世界观与光影基调（如：冬夜皇城朱墙白雪、清冷水墨电影感）",
+    });
+    worldIn.addEventListener("change", () => {
+      node.worldSummary = worldIn.value.trim();
+      recordEdit(false);
+    });
+
+    const chars = node.characters || [];
+    const props = node.props || [];
+    const scenes = node.scenes || [];
+    const activeTab = ["characters", "props", "scenes"].includes(node.activeTab) ? node.activeTab : "characters";
+
+    const tabBar = el("div", { class: "pc-novel-tabs", role: "tablist" },
+      ...[
+        ["characters", `👤 人物 (${chars.length})`],
+        ["props", `🗡️ 道具 (${props.length})`],
+        ["scenes", `🏯 场景 (${scenes.length})`],
+      ].map(([id, label]) => el("button", {
+        type: "button",
+        class: "pc-novel-tab" + (activeTab === id ? " is-active" : ""),
+        onClick: () => {
+          node.activeTab = id;
+          renderWorkspace();
+        },
+      }, label))
+    );
+
+    const kindMap = { characters: "character", props: "prop", scenes: "scene" };
+    const curKind = kindMap[activeTab];
+    const curList = activeTab === "characters" ? chars : (activeTab === "props" ? props : scenes);
+
+    const cardsBox = el("div", { class: "col pc-novel-asset-list", style: { gap: "6px" } });
+    curList.forEach((item, idx) => {
+      const refPath = item.refSpecs?.[0]?.path || item.refSpecs?.[0]?.localPath || "";
+      const key = `${node.id}:${curKind}:${item.id}`;
+      const isGen = generatingAssetKeys.has(key);
+      const desc = curKind === "character" ? item.appearance : item.description;
+      const thumbNode = refPath
+        ? el("img", {
+            class: "pc-novel-asset-thumb",
+            src: localImg(refPath, 160),
+            alt: item.name || "",
+            onClick: (ev) => {
+              ev.stopPropagation();
+              openMediaLightbox([{ src: localImg(refPath, 0), title: item.name || "定妆基准图" }], 0);
+            },
+          })
+        : el("span", { class: "pc-novel-asset-thumb is-empty" }, curKind === "character" ? "👤" : (curKind === "prop" ? "🗡️" : "🏯"));
+
+      cardsBox.appendChild(el("div", {
+        class: "pc-novel-asset-card" + (refPath ? " has-ref" : ""),
+        onClick: () => openAssetEditorModal(node, curKind, idx),
+      },
+        thumbNode,
+        el("div", { class: "pc-novel-asset-meta" },
+          el("div", { class: "row", style: { gap: "4px", alignItems: "center" } },
+            el("strong", null, item.name || "未命名"),
+            item.roleTag ? el("span", { class: "badge", style: { fontSize: "10px", padding: "1px 5px" } }, item.roleTag) : null,
+            refPath ? el("span", { class: "pc-novel-ref-dot", title: "已锁定视觉参考图" }, "● 锁图") : null
+          ),
+          el("span", { class: "pc-novel-asset-desc muted" }, desc || "点击补充静态外观锚点词…")
+        ),
+        el("div", { class: "row", style: { gap: "3px", alignItems: "center", flexShrink: "0" } },
+          el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            disabled: isGen,
+            title: refPath ? "重新生成定妆基准图" : "用统一画风一键生成定妆基准图",
+            onClick: (ev) => {
+              ev.stopPropagation();
+              void generateSingleAssetSheet(node, curKind, item);
+            },
+          }, isGen ? "…" : (refPath ? "↻" : "🎨定妆")),
+          el("button", {
+            type: "button",
+            class: "icon-btn",
+            title: "删除此项",
+            onClick: (ev) => {
+              ev.stopPropagation();
+              curList.splice(idx, 1);
+              recordEdit(true);
+            },
+          }, "×")
+        )
+      ));
+    });
+
+    const missingAssets = [
+      ...chars.filter((c) => !(c.refSpecs?.length) && (c.name || c.appearance)).map((item) => ({ kind: "character", item })),
+      ...props.filter((p) => !(p.refSpecs?.length) && (p.name || p.description)).slice(0, 2).map((item) => ({ kind: "prop", item })),
+      ...scenes.filter((s) => !(s.refSpecs?.length) && (s.name || s.description)).slice(0, 2).map((item) => ({ kind: "scene", item })),
+    ];
+
+    const addLabel = activeTab === "characters" ? "＋ 人物" : (activeTab === "props" ? "＋ 道具" : "＋ 场景");
+    const footRow = el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "6px" } },
+      el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        onClick: () => {
+          if (activeTab === "characters") {
+            node.characters.push({ id: `char_${node.characters.length + 1}_${Math.random().toString(36).slice(2, 5)}`, name: "", roleTag: "配角", appearance: "", wardrobe: "", refSpecs: [] });
+            recordEdit(true);
+            openAssetEditorModal(node, "character", node.characters.length - 1);
+          } else if (activeTab === "props") {
+            node.props.push({ id: `prop_${node.props.length + 1}_${Math.random().toString(36).slice(2, 5)}`, name: "", description: "", refSpecs: [] });
+            recordEdit(true);
+            openAssetEditorModal(node, "prop", node.props.length - 1);
+          } else {
+            node.scenes.push({ id: `scene_${node.scenes.length + 1}_${Math.random().toString(36).slice(2, 5)}`, name: "", description: "", refSpecs: [] });
+            recordEdit(true);
+            openAssetEditorModal(node, "scene", node.scenes.length - 1);
+          }
+        },
+      }, addLabel),
+      missingAssets.length ? el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        disabled: batchAssetGenBusy,
+        title: `按统一画风依次为 ${missingAssets.length} 个未锁图的核心人物/道具/场景生成定妆基准图（可选，不生成也可直接靠文字锚点出图）`,
+        onClick: async () => {
+          batchAssetGenBusy = true;
+          renderWorkspace();
+          let okCnt = 0;
+          try {
+            for (const entry of missingAssets) {
+              const ok = await generateSingleAssetSheet(node, entry.kind, entry.item);
+              if (ok) okCnt++;
+            }
+            toast(`已完成 ${okCnt}/${missingAssets.length} 张核心设定定妆图`);
+          } finally {
+            batchAssetGenBusy = false;
+            renderWorkspace();
+          }
+        },
+      }, batchAssetGenBusy ? "⚡ 生成定妆中…" : `⚡ 补齐定妆图 (${missingAssets.length})`) : el("span", { class: "muted", style: { fontSize: "11px" } }, "✓ 核心资产已齐备")
+    );
+
+    wrap.append(
+      el("div", { class: "row", style: { gap: "6px", alignItems: "center" } }, presetSel, saveBibleBtn, delBibleBtn),
+      worldIn,
+      tabBar,
+      curList.length ? cardsBox : el("div", { class: "muted", style: { fontSize: "11.5px", padding: "8px 2px" } }, "暂无条目，可由左侧小说一键拆解或手动添加"),
+      footRow
+    );
+    return [wrap];
+  }
+
+  // ==================== Node 3: Novel Promo Director (Hybrid Layouts + Consistency Execution) ====================
+  function renderNovelDirectorNodeBody(node) {
+    const wrap = el("div", { class: "col pc-xhs-node-body pc-novel-node-body", style: { gap: "9px" } });
+
+    const live = node.batchId ? xhsBatch.getBatchDetail(node.batchId) : null;
+    if (node.batchId && !live) {
+      xhsBatch.refreshBatchDetail(node.batchId, true).then((d) => { if (d) renderWorkspace(); });
+    }
+    const batch = live?.batch || null;
+    const stats = live?.stats || null;
+    const isRunning = batch?.status === "running";
+    const isPaused = batch && ["paused", "paused_canary", "paused_plan_review", "paused_error", "paused_recovered"].includes(batch.status);
+
+    const curStrategy = NOVEL_FORMAT_STRATEGIES.find((s) => s.id === node.formatStrategy) || NOVEL_FORMAT_STRATEGIES[0];
+    const fmtSel = el("select", { class: "select select-sm", disabled: isRunning },
+      ...NOVEL_FORMAT_STRATEGIES.map((s) => el("option", { value: s.id, selected: curStrategy.id === s.id }, s.label))
+    );
+    fmtSel.addEventListener("change", () => {
+      node.formatStrategy = fmtSel.value;
+      recordEdit(true);
+    });
+
+    let lockedLayoutRow = null;
+    if (curStrategy.id === "single_layout") {
+      const layObj = (catalog?.layouts || []).find((l) => String(l.id || l.number || "").toUpperCase() === String(node.layout || "").toUpperCase());
+      lockedLayoutRow = el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        disabled: isRunning,
+        onClick: () => {
+          openResourceDialog({
+            title: "选择整篇固定的推文图型（漫画分镜 / 社媒卡 / 信息图）",
+            items: catalog?.layouts || [],
+            selected: node.layout || "SB-002",
+            onPick: (picked) => {
+              if (picked) {
+                node.layout = picked;
+                recordEdit(true);
+              }
+            },
+          });
+        },
+      }, `📐 固定版式：${node.layout || "SB-002"}${layObj ? " · " + resourceName(layObj) : ""}（点击更换）`);
+    }
+
+    const pickStyle = () => {
+      if (isRunning) return;
+      openResourceDialog({
+        title: "选择统一漫画推文画风（定妆图与全部分镜共用）",
+        items: catalog?.styles || [],
+        selected: node.style1 || "",
+        onPick: (picked) => {
+          if (picked) {
+            node.style1 = picked;
+            node.styleUserPicked = true;
+            recordEdit(true);
+          }
+        },
+      });
+    };
+    const styleChip = xhsBatch.renderStyleChip(node.style1, {
+      size: "md",
+      reason: "全篇与定妆图共用统一画风 · 点击更换",
+      onClick: pickStyle,
+      modelRef: node.modelRef || state.modelRef || "",
+    });
+
+    const ratioSel = el("select", { class: "select select-sm", style: { flex: "1" }, disabled: isRunning },
+      ...[
+        ["3:4", "3:4 小红书推文"],
+        ["9:16", "9:16 竖屏漫剧"],
+        ["1:1", "1:1 方图推文"],
+        ["4:3", "4:3 横版连环画"],
+      ].map(([v, l]) => el("option", { value: v, selected: (node.ratio || "3:4") === v }, l))
+    );
+    ratioSel.addEventListener("change", () => {
+      node.ratio = ratioSel.value;
+      recordEdit(false);
+    });
+
+    const resSel = el("select", { class: "select select-sm", style: { width: "76px" }, disabled: isRunning },
+      ...["1k", "2k", "4k"].map((r) => el("option", { value: r, selected: (node.resolution || "1k") === r }, r.toUpperCase()))
+    );
+    resSel.addEventListener("change", () => {
+      node.resolution = resSel.value;
+      recordEdit(false);
+    });
+
+    const mSel = buildGroupedModelSelect(modRes, node.modelRef || state.modelRef || "");
+    mSel.disabled = Boolean(isRunning);
+    mSel.addEventListener("change", () => {
+      node.modelRef = mSel.value;
+      state.modelRef = mSel.value;
+      recordEdit(true);
+    });
+
+    const gateSel = el("select", { class: "select select-sm", disabled: isRunning },
+      ...NOVEL_GATE_OPTIONS.map(([v, l]) => el("option", { value: v, selected: (node.gateMode || "plan_first") === v }, l))
+    );
+    gateSel.addEventListener("change", () => {
+      node.gateMode = gateSel.value;
+      recordEdit(false);
+    });
+
+    let progressBox = null;
+    if (batch && stats) {
+      const pct = stats.totalImages > 0
+        ? Math.round(((stats.doneImages || 0) / stats.totalImages) * 100)
+        : (stats.enabled > 0 ? Math.round((((stats.done || 0) + (stats.partial || 0)) / stats.enabled) * 100) : 0);
+      progressBox = el("div", { class: "col", style: { gap: "4px", padding: "8px 10px", borderRadius: "8px", background: "var(--paper)", border: "1px solid var(--line)" } },
+        el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", fontSize: "12px" } },
+          el("strong", null, batch.status === "paused_plan_review" ? "📋 分镜已就绪，待审阅出图" : (isRunning ? "⚡ 正在生成推文…" : `状态：${batch.status}`)),
+          el("span", { class: "mono muted" }, `${stats.done || 0}/${stats.enabled || 0} 集 · ${stats.doneImages || 0}/${stats.totalImages || 0} 图`)
+        ),
+        el("div", { class: "pc-xhs-progress-track" },
+          el("div", { class: "pc-xhs-progress-fill", style: { width: `${Math.min(100, Math.max(4, pct))}%` } })
+        )
+      );
+    }
+
+    const actions = el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } });
+    if (isRunning) {
+      actions.appendChild(el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        onClick: () => xhsBatch.pauseBatch(node.batchId),
+      }, "⏸ 暂停"));
+    } else if (isPaused && node.batchId) {
+      actions.appendChild(el("button", {
+        type: "button",
+        class: "btn btn-sm btn-primary",
+        onClick: () => xhsBatch.resumeBatch(node.batchId, node),
+      }, batch?.status === "paused_plan_review" ? "▶ 确认分镜并出图" : "▶ 继续生成"));
+      actions.appendChild(el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        onClick: () => xhsBatch.startOrSyncBatch(node),
+      }, "↻ 重新启动"));
+    } else {
+      actions.appendChild(el("button", {
+        type: "button",
+        class: "btn btn-sm btn-primary",
+        style: { flex: "1" },
+        onClick: () => xhsBatch.startOrSyncBatch(node),
+      }, node.gateMode === "plan_first" ? "🎬 规划分镜脚本" : "▶ 启动推文生成"));
+    }
+
+    if (node.batchId) {
+      actions.appendChild(el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        onClick: () => xhsBatch.openReviewStudio(node.batchId, "", node),
+      }, "🎞️ 分镜审片台"));
+      actions.appendChild(el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        onClick: () => {
+          state.activeBatchId = node.batchId;
+          state.activePanel = "batch";
+          renderDrawer();
+        },
+      }, "📊 进度抽屉"));
+    }
+
+    if (node.batchId && stats && ((stats.done || 0) + (stats.partial || 0) > 0 || (stats.doneImages || 0) > 0)) {
+      actions.append(
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          onClick: () => xhsBatch.exportAllBatchPosts(node.batchId),
+        }, "📦 导出套图"),
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          title: "按分镜顺序无损拼接竖版高清条漫长图（适配公众号/微博长图/社群分享）",
+          onClick: () => xhsBatch.exportLongstripBatch(node.batchId),
+        }, "📜 导出条漫长图")
+      );
+    }
+
+    wrap.append(
+      el("label", { class: "pc-xhs-field" },
+        el("span", null, "图型编排策略（支持漫画 / 社媒卡 / 信息图）"),
+        fmtSel,
+        el("span", { class: "muted", style: { fontSize: "11px", lineHeight: "1.4" } }, curStrategy.desc)
+      ),
+      lockedLayoutRow,
+      el("div", { class: "pc-xhs-field" },
+        el("span", null, "统一画风（锁定跨画面笔触与色调）"),
+        styleChip
+      ),
+      el("div", { class: "row", style: { gap: "6px", alignItems: "center" } }, ratioSel, resSel),
+      el("label", { class: "pc-xhs-field" }, el("span", null, "生图模型"), mSel),
+      el("label", { class: "pc-xhs-field" }, el("span", null, "导演审核节奏"), gateSel),
+      progressBox,
+      actions
+    );
+    return [wrap];
+  }
+
+  return {
+    renderNovelSourceNodeBody,
+    renderNovelBibleNodeBody,
+    renderNovelDirectorNodeBody,
+  };
+}

@@ -177,6 +177,13 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/canvas/batch/{id}/items/{topicId}/slides/{slideIndex}/generate", s.h(s.canvasBatchGenerateSlide))
 	m.HandleFunc("POST /api/canvas/batch/{id}/items/{topicId}/retry", s.h(s.canvasBatchRetryTopic))
 	m.HandleFunc("POST /api/canvas/batch/{id}/export-all", s.h(s.canvasBatchExportAll))
+	m.HandleFunc("POST /api/canvas/batch/{id}/export-longstrip", s.h(s.canvasBatchExportLongstrip))
+	// Novel promo workflow: novel analysis, consistency bible, anchor sheets (#310)
+	m.HandleFunc("GET /api/canvas/novel/bibles", s.h(s.canvasNovelBibleList))
+	m.HandleFunc("POST /api/canvas/novel/bibles", s.h(s.canvasNovelBibleSave))
+	m.HandleFunc("DELETE /api/canvas/novel/bibles/{id}", s.h(s.canvasNovelBibleDelete))
+	m.HandleFunc("POST /api/canvas/novel/analyze", s.h(s.canvasNovelAnalyze))
+	m.HandleFunc("POST /api/canvas/novel/asset-image", s.h(s.canvasNovelAssetImage))
 	m.HandleFunc("POST /api/images/import", s.h(s.uploadImage))
 
 	// docs: articles, canvases (+ sync)
