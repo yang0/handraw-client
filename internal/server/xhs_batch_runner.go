@@ -1497,7 +1497,7 @@ func (r *XHSBatchRunner) planTopicSlides(ctx context.Context, b *XHSBatchDoc, id
 	sys.WriteString("硬性要求：\n")
 	sys.WriteString(fmt.Sprintf("1. 必须严格规划 %d 页分镜：第 1 页为小红书封面图（role=cover），中间页为核心干货/步骤/对比（role=body），最后一页（张数>=3时）为总结清单或互动引导（role=summary）。\n", count))
 	sys.WriteString("2. 视觉构图、笔触、色调、光影与版式完全交由生图模型结合画风和图型自行发挥，请勿编写画面视觉描述，也不要拆分为「图中文案」和「视觉描述」两个字段。每页只输出：title（简短页签，<=10字）和 theme（单一统一的本页主题与核心内容要点，清晰直接、可包含标题与要点，不要写镜头/构图/画风词）。\n")
-	sys.WriteString("3. 特别注意：第 1 页（role=cover）是小红书封面图，请在 theme 中直接给出有点击欲的封面主题/主标题（可注明这是小红书封面图），内容页与结尾页紧扣博主身份与本篇选题，避免空洞套话。\n")
+	sys.WriteString("3. 特别注意：第 1 页（role=cover）是小红书封面图，请在 theme 中直接给出有点击欲的封面主题/主标题（可注明这是小红书封面图）；后续内容页与结尾页紧扣博主身份与本篇选题、语义自洽具体，不要在 theme 中写「小红书第X张卡片」「总主题」等元标注（系统会在生图时自动作为不显示在图上的隐藏背景附带给生图模型）。\n")
 	nextRule := 4
 	if useIPPlanning {
 		switch ipMode {
@@ -1820,7 +1820,7 @@ func buildSlideGenerateItem(b *XHSBatchDoc, it BatchTopicItem, sIdx int) generat
 		}
 	}
 	return generateItem{
-		Theme:    effectiveSlideThemeForWorkflow(sl, sIdx, b.WorkflowKind),
+		Theme:    effectiveSlideThemeForGeneration(sl, sIdx, len(it.PlanSlides), it.Topic, b.WorkflowKind),
 		Text:     "", // unified into Theme so prompt.Build assembles structured fields like Create tab (#307)
 		Style:    it.ResolvedStyle,
 		Style2:   b.VisualConfig.Style2,

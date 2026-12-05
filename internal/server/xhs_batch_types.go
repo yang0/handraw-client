@@ -135,8 +135,8 @@ func slideUnifiedTheme(sl BatchSlidePlan) string {
 	return theme + "\n" + text
 }
 
-// effectiveSlideTheme produces the Theme field passed to prompt.Build /
-// executeGenerate so cover slides explicitly identify themselves as 小红书封面图 (#307).
+// effectiveSlideTheme produces the clean display/copywriting Theme field so
+// cover slides explicitly identify themselves as 小红书封面图 (#307).
 func effectiveSlideTheme(sl BatchSlidePlan, idx int) string {
 	return effectiveSlideThemeForWorkflow(sl, idx, WorkflowKindXHSBatch)
 }
@@ -158,6 +158,48 @@ func effectiveSlideThemeForWorkflow(sl BatchSlidePlan, idx int, workflowKind str
 		}
 	}
 	return base
+}
+
+const xhsHiddenCardContextMarker = "背景上下文，仅供生图理解"
+
+// effectiveSlideThemeForGeneration builds the Theme passed into image
+// generation (prompt.Build / site server-side prompt composition).
+// Cover slides keep their 小红书封面图 prefix (#307). Because subsequent cards
+// are generated statelessly, non-cover Xiaohongshu slides append a clearly
+// fenced hidden-context note specifying (1) this slide's Xiaohongshu card role
+// and position, and (2) the overarching post topic, while explicitly forbidding
+// the image model from rendering those meta-annotations onto the image (#315).
+func effectiveSlideThemeForGeneration(sl BatchSlidePlan, idx, totalSlides int, topic, workflowKind string) string {
+	base := effectiveSlideThemeForWorkflow(sl, idx, workflowKind)
+	if base == "" {
+		return ""
+	}
+	if isCoverSlide(sl, idx) || NormalizeWorkflowKind(workflowKind) != WorkflowKindXHSBatch {
+		return base
+	}
+	if strings.Contains(base, xhsHiddenCardContextMarker) {
+		return base
+	}
+	pageNum := idx + 1
+	if pageNum < 2 {
+		pageNum = 2
+	}
+	roleLabel := "内页卡片"
+	if strings.EqualFold(strings.TrimSpace(sl.Role), "summary") {
+		roleLabel = "结尾总结卡片"
+	}
+	cardPos := fmt.Sprintf("小红书图文笔记的第 %d 张%s", pageNum, roleLabel)
+	if totalSlides > 0 {
+		cardPos = fmt.Sprintf("小红书图文笔记的第 %d/%d 张%s", pageNum, totalSlides, roleLabel)
+	}
+	topicClause := ""
+	if cleanTopic := strings.TrimSpace(topic); cleanTopic != "" {
+		topicClause = "，所属整篇主题是：" + cleanTopic
+	}
+	return fmt.Sprintf(
+		"%s\n（%s，严禁将括号内任何文字绘制或显示在图片上：本图是%s%s。请结合该总主题的领域场景与小红书卡片视觉节奏构图，图上文字仅呈现上方本页内容，切勿将平台名、页码卡片身份、总主题标注或本段说明画进图片。）",
+		base, xhsHiddenCardContextMarker, cardPos, topicClause,
+	)
 }
 
 type BatchCopyResult struct {

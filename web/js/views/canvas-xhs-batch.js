@@ -61,13 +61,29 @@ function slideUnifiedThemeText(sl) {
   return `${theme}\n${text}`;
 }
 
-function effectiveSlideThemeForPreview(sl, sIdx) {
+const XHS_HIDDEN_CARD_CONTEXT_MARKER = "背景上下文，仅供生图理解";
+
+function effectiveSlideThemeForPreview(sl, sIdx, totalSlides = 0, topic = "", workflowKind = "xhs_batch") {
   const base = slideUnifiedThemeText(sl);
   if (!base) return "";
-  if (isCoverSlide(sl, sIdx) && !base.includes("小红书封面")) {
-    return `小红书封面图：${base}`;
+  const isNovel = String(workflowKind || "").trim().toLowerCase() === "novel_promo";
+  if (isCoverSlide(sl, sIdx)) {
+    if (isNovel) {
+      return base.includes("封面") ? base : `小说推文悬念封面：${base}`;
+    }
+    return base.includes("小红书封面") ? base : `小红书封面图：${base}`;
   }
-  return base;
+  if (isNovel || base.includes(XHS_HIDDEN_CARD_CONTEXT_MARKER)) {
+    return base;
+  }
+  const pageNum = Math.max(2, Number(sIdx) + 1);
+  const roleLabel = String(sl?.role || "").trim().toLowerCase() === "summary" ? "结尾总结卡片" : "内页卡片";
+  const cardPos = totalSlides > 0
+    ? `小红书图文笔记的第 ${pageNum}/${totalSlides} 张${roleLabel}`
+    : `小红书图文笔记的第 ${pageNum} 张${roleLabel}`;
+  const cleanTopic = String(topic || "").trim();
+  const topicClause = cleanTopic ? `，所属整篇主题是：${cleanTopic}` : "";
+  return `${base}\n（${XHS_HIDDEN_CARD_CONTEXT_MARKER}，严禁将括号内任何文字绘制或显示在图片上：本图是${cardPos}${topicClause}。请结合该总主题的领域场景与小红书卡片视觉节奏构图，图上文字仅呈现上方本页内容，切勿将平台名、页码卡片身份、总主题标注或本段说明画进图片。）`;
 }
 
 function resolveSlideImageFromDetail(item, sl, sIdx, runs = {}, imagesMap = {}) {
@@ -2227,7 +2243,13 @@ export function createXhsBatchController({
 
     const previewAssembledPrompt = async (cur, sl, sIdx) => {
       const b = getBatch();
-      const effTheme = effectiveSlideThemeForPreview(sl, sIdx);
+      const effTheme = effectiveSlideThemeForPreview(
+        sl,
+        sIdx,
+        Array.isArray(cur?.planSlides) ? cur.planSlides.length : 0,
+        cur?.topic || "",
+        b.workflowKind || "xhs_batch"
+      );
       if (!effTheme) {
         toast("请先填写本页主题后再预览提示词");
         return;
@@ -2285,7 +2307,7 @@ export function createXhsBatchController({
         return;
       }
       const sl = cur.planSlides[sIdx];
-      if (!effectiveSlideThemeForPreview(sl, sIdx)) {
+      if (!slideUnifiedThemeText(sl)) {
         toast(`请先填写 P${sIdx + 1} 的本页主题`);
         return;
       }
@@ -3062,7 +3084,12 @@ export function createXhsBatchController({
               ? el("div", { class: "xhs-studio-cover-hint" }, isNovelPromo()
                   ? "📌 悬念封面页：自动注入本镜出场人物/场景一致性锚点与选定图型提示词"
                   : "📌 封面页：生图时将自动按「小红书封面图」+ 选定画风/图型拼接提示词")
-              : null,
+              : (!isNovelPromo()
+                  ? el("div", {
+                      class: "xhs-studio-cover-hint",
+                      style: { background: "var(--surface-2, rgba(0,0,0,0.035))", color: "var(--ink-soft, var(--muted))" },
+                    }, `📌 第 ${sIdx + 1}/${slides.length} 张${sl.role === "summary" ? "结尾总结卡" : "内页卡"}：生图时自动附带卡片位置与本篇总主题作为隐藏背景（不显示在图上）`)
+                  : null),
             novelAssetsBar,
             previewHost,
             el("label", { class: "pc-xhs-field xhs-studio-theme-field" },

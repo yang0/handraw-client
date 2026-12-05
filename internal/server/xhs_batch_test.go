@@ -1217,13 +1217,40 @@ func TestXHSBatchUnifiedThemeCoverMarkerAndSingleSlideOrTopicRun(t *testing.T) {
 	if postData.Images[0].ImageID != slide0Resp.Image.ID {
 		t.Fatalf("expected assembled post cover to reuse P1 single-generated image %s, got %s", slide0Resp.Image.ID, postData.Images[0].ImageID)
 	}
-	// Body slide P2 must NOT be labeled as 小红书封面图.
+	// Body slide P2 must NOT be labeled as 小红书封面图, and MUST carry hidden
+	// Xiaohongshu card-position + overall topic context without polluting sl.Theme (#315).
 	p2Im, err := srv.DB.GetImage(postData.Images[1].ImageID)
 	if err != nil {
 		t.Fatalf("load P2 image: %v", err)
 	}
 	if strings.Contains(p2Im.Prompt, "小红书封面图") {
 		t.Fatalf("body slide must not be prefixed with 小红书封面图, got %q", p2Im.Prompt)
+	}
+	for _, want := range []string{
+		"避坑一：水温别超 92 度，深烘豆 88 度最稳",
+		"小红书图文笔记的第 2/3 张内页卡片",
+		"所属整篇主题是：手冲咖啡新手 5 大避坑指南",
+		"严禁将括号内任何文字绘制或显示在图片上",
+	} {
+		if !strings.Contains(p2Im.Prompt, want) {
+			t.Fatalf("body slide P2 prompt missing %q, got %q", want, p2Im.Prompt)
+		}
+	}
+	if strings.Contains(afterSingleTopic.Items[0].PlanSlides[1].Theme, xhsHiddenCardContextMarker) {
+		t.Fatalf("persisted slide Theme must stay clean without hidden context, got %q", afterSingleTopic.Items[0].PlanSlides[1].Theme)
+	}
+	p3Im, err := srv.DB.GetImage(postData.Images[2].ImageID)
+	if err != nil {
+		t.Fatalf("load P3 image: %v", err)
+	}
+	for _, want := range []string{
+		"小红书图文笔记的第 3/3 张结尾总结卡片",
+		"所属整篇主题是：手冲咖啡新手 5 大避坑指南",
+		"严禁将括号内任何文字绘制或显示在图片上",
+	} {
+		if !strings.Contains(p3Im.Prompt, want) {
+			t.Fatalf("summary slide P3 prompt missing %q, got %q", want, p3Im.Prompt)
+		}
 	}
 
 	// 5. Single-topic plan on u2 -> plans u2 slides without generating any new images.
@@ -1248,5 +1275,60 @@ func TestXHSBatchUnifiedThemeCoverMarkerAndSingleSlideOrTopicRun(t *testing.T) {
 	}
 	if _, ok := detailResp.Images[slide0Resp.Image.ID]; !ok {
 		t.Fatalf("GET /api/canvas/batch/{id} must include single-slide generated image %s in images map", slide0Resp.Image.ID)
+	}
+}
+
+func TestEffectiveSlideThemeForGeneration(t *testing.T) {
+	topic := "手冲咖啡新手 5 大避坑指南"
+
+	// 1. Cover slide keeps 小红书封面图 prefix and does not inject inner-card context.
+	cover := effectiveSlideThemeForGeneration(BatchSlidePlan{Role: "cover", Theme: "新手手冲不再又苦又涩"}, 0, 6, topic, WorkflowKindXHSBatch)
+	if cover != "小红书封面图：新手手冲不再又苦又涩" {
+		t.Fatalf("unexpected cover theme: %q", cover)
+	}
+
+	// 2. Body slide puts own content first, then fenced non-displayed Xiaohongshu card + topic context.
+	body := effectiveSlideThemeForGeneration(BatchSlidePlan{Role: "body", Theme: "水温控制在 90-92 度"}, 1, 6, topic, WorkflowKindXHSBatch)
+	if !strings.HasPrefix(body, "水温控制在 90-92 度\n（") {
+		t.Fatalf("body theme must start with slide content before hidden context, got %q", body)
+	}
+	for _, want := range []string{
+		"小红书图文笔记的第 2/6 张内页卡片",
+		"所属整篇主题是：手冲咖啡新手 5 大避坑指南",
+		"严禁将括号内任何文字绘制或显示在图片上",
+		"切勿将平台名、页码卡片身份、总主题标注或本段说明画进图片",
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("body theme missing %q: %q", want, body)
+		}
+	}
+
+	// 3. Summary slide identifies itself as 结尾总结卡片.
+	summary := effectiveSlideThemeForGeneration(BatchSlidePlan{Role: "summary", Theme: "收藏照着冲，评论区交作业"}, 5, 6, topic, WorkflowKindXHSBatch)
+	if !strings.Contains(summary, "小红书图文笔记的第 6/6 张结尾总结卡片") || !strings.Contains(summary, "所属整篇主题是："+topic) {
+		t.Fatalf("summary theme missing role/topic context: %q", summary)
+	}
+
+	// 4. Idempotency: calling again on already-annotated string must not duplicate.
+	again := effectiveSlideThemeForGeneration(BatchSlidePlan{Role: "body", Theme: body}, 1, 6, topic, WorkflowKindXHSBatch)
+	if again != body {
+		t.Fatalf("expected idempotent result, got %q", again)
+	}
+
+	// 5. Empty topic still injects card position cleanly without trailing colon.
+	noTopic := effectiveSlideThemeForGeneration(BatchSlidePlan{Role: "body", Theme: "第二步：闷蒸 30 秒"}, 1, 4, "", WorkflowKindXHSBatch)
+	if !strings.Contains(noTopic, "小红书图文笔记的第 2/4 张内页卡片") || strings.Contains(noTopic, "所属整篇主题是：") {
+		t.Fatalf("unexpected no-topic theme: %q", noTopic)
+	}
+
+	// 6. Novel promo non-cover slides are untouched.
+	novelBody := effectiveSlideThemeForGeneration(BatchSlidePlan{Role: "body", Theme: "女主推开石门"}, 1, 6, "古风悬疑", WorkflowKindNovelPromo)
+	if novelBody != "女主推开石门" {
+		t.Fatalf("novel promo body slide should remain untouched, got %q", novelBody)
+	}
+
+	// 7. Empty slide theme stays empty.
+	if got := effectiveSlideThemeForGeneration(BatchSlidePlan{Role: "body"}, 1, 6, topic, WorkflowKindXHSBatch); got != "" {
+		t.Fatalf("empty slide theme must remain empty, got %q", got)
 	}
 }
