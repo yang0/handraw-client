@@ -836,10 +836,22 @@ func (s *Server) fileVaultAsset(w http.ResponseWriter, r *http.Request) {
 
 	normCand := func(p string) string {
 		s := strings.TrimSpace(strings.ReplaceAll(p, "\\", "/"))
+		// Strip Obsidian embed alias/size (e.g. "img.png|300"), hash fragments, and query strings (#311).
+		if idx := strings.IndexByte(s, '|'); idx >= 0 {
+			s = strings.TrimSpace(s[:idx])
+		}
+		if idx := strings.IndexByte(s, '#'); idx >= 0 {
+			s = strings.TrimSpace(s[:idx])
+		}
+		if idx := strings.IndexByte(s, '?'); idx >= 0 {
+			s = strings.TrimSpace(s[:idx])
+		}
 		if unesc, uErr := url.PathUnescape(s); uErr == nil && unesc != "" {
 			s = unesc
 		}
-		return strings.TrimPrefix(s, "./")
+		s = strings.TrimPrefix(s, "./")
+		s = strings.TrimPrefix(s, "/")
+		return s
 	}
 
 	// O(1) fast-path candidates (relative to source note first, then direct vault-relative)
@@ -868,8 +880,12 @@ func (s *Server) fileVaultAsset(w http.ResponseWriter, r *http.Request) {
 	// Fallback: Obsidian shortest-path lookup across vault attachments.
 	resolved := cand
 	idx := buildVaultLinkIndex(rootAbs)
-	if rp, ok, _ := idx.resolveTarget(rawPath, fromNote); ok {
+	if rp, ok, _ := idx.resolveTarget(cand, fromNote); ok {
 		resolved = rp
+	} else if cand != rawPath {
+		if rp, ok, _ := idx.resolveTarget(rawPath, fromNote); ok {
+			resolved = rp
+		}
 	}
 	abs, _, rErr := resolveVaultAnyFilePath(rootAbs, resolved)
 	if rErr != nil {

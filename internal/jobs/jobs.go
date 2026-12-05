@@ -79,10 +79,11 @@ type Manager struct {
 	Emit            func(Event)
 	PluginProviders func() []settings.Provider
 	// Overridable timings for tests (zero uses defaults).
-	BusyRetryBase time.Duration
-	BusyRetryMax  time.Duration
-	MaxBusyWait   time.Duration
-	SiteConfigTTL time.Duration
+	BusyRetryBase          time.Duration
+	BusyRetryMax           time.Duration
+	MaxBusyWait            time.Duration
+	SiteConfigTTL          time.Duration
+	SiteDownloadRetryDelay time.Duration
 
 	queue             chan string
 	mu                sync.Mutex
@@ -95,6 +96,8 @@ type Manager struct {
 	siteMaxInflight   int
 	siteCfgAt         time.Time
 	siteCfgRefreshing bool
+	siteThrottleCap   int
+	siteThrottleUntil time.Time
 	refCacheMu        sync.Mutex
 	refCache          map[string]string
 	refInflight       map[string]*refUploadCall
@@ -321,13 +324,21 @@ func (m *Manager) effectiveSiteLimit(ctx context.Context) int {
 	cached := m.siteMaxInflight
 	cfgAt := m.siteCfgAt
 	refreshing := m.siteCfgRefreshing
+	throttleCap := m.siteThrottleCap
+	throttleUntil := m.siteThrottleUntil
 	bgParent := m.runCtx
 	m.mu.Unlock()
 	if limit <= 0 {
 		limit = DefaultWorkers
 	}
+	applyThrottle := func(n int) int {
+		if throttleCap > 0 && time.Now().Before(throttleUntil) && throttleCap < n {
+			return throttleCap
+		}
+		return n
+	}
 	if m.Site == nil {
-		return limit
+		return applyThrottle(limit)
 	}
 	ttl := m.SiteConfigTTL
 	if ttl <= 0 {
@@ -359,15 +370,35 @@ func (m *Manager) effectiveSiteLimit(ctx context.Context) int {
 			m.mu.Unlock()
 		}
 		if cached > 0 && cached < limit {
-			return cached
+			return applyThrottle(cached)
 		}
-		return limit
+		return applyThrottle(limit)
 	}
 	cached = m.refreshSiteConfig(ctx)
 	if cached > 0 && cached < limit {
-		return cached
+		return applyThrottle(cached)
 	}
-	return limit
+	return applyThrottle(limit)
+}
+
+// noteFreeConcurrencyLimit temporarily caps local site concurrency when the
+// server reports free_concurrency_limited so batches don't burst into repeated 429s (#311).
+func (m *Manager) noteFreeConcurrencyLimit() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cur := m.siteMaxInflight
+	if cur <= 0 || cur > m.workers {
+		cur = m.workers
+	}
+	if m.siteThrottleCap > 0 && time.Now().Before(m.siteThrottleUntil) && m.siteThrottleCap < cur {
+		cur = m.siteThrottleCap
+	}
+	next := 2
+	if cur <= 2 {
+		next = 1
+	}
+	m.siteThrottleCap = next
+	m.siteThrottleUntil = time.Now().Add(60 * time.Second)
 }
 
 func (m *Manager) refreshSiteConfig(ctx context.Context) int {
@@ -632,6 +663,10 @@ func (m *Manager) process(parent context.Context, imageID string) {
 					m.mu.Lock()
 					m.siteCfgAt = time.Time{}
 					m.mu.Unlock()
+					var ae *site.APIError
+					if errors.As(err, &ae) && strings.EqualFold(strings.TrimSpace(ae.Code), "free_concurrency_limited") {
+						m.noteFreeConcurrencyLimit()
+					}
 				}
 				_ = m.DB.UpdateImage(imageID, map[string]any{"status": "queued", "error": "", "remote_task_id": ""})
 				m.refreshRun(im.RunID)
@@ -701,11 +736,20 @@ func (m *Manager) runProvider(ctx context.Context, spec Spec) ([]byte, error) {
 		req.Size = pickSizeForResolution(sizes, spec.Ratio, spec.Resolution, req.Size)
 	}
 	for _, r := range spec.Refs {
-		b, err := os.ReadFile(r)
+		resolvedPath := ResolveRef(r)
+		if resolvedPath == "" {
+			continue
+		}
+		b, err := os.ReadFile(resolvedPath)
 		if err != nil {
+			// Skip missing pack-relative style reference paths gracefully instead of
+			// failing the entire BYOK job when an online-only style has no local file (#311).
+			if strings.HasPrefix(strings.ReplaceAll(strings.TrimSpace(r), "\\", "/"), "images/") && os.IsNotExist(err) {
+				continue
+			}
 			return nil, fmt.Errorf("读取参考图失败：%w", err)
 		}
-		req.Refs = append(req.Refs, providers.RefImage{Name: filepath.Base(r), Data: b})
+		req.Refs = append(req.Refs, providers.RefImage{Name: filepath.Base(resolvedPath), Data: b})
 	}
 	if spec.Mask != "" {
 		b, err := os.ReadFile(spec.Mask)
@@ -1216,7 +1260,70 @@ func friendlySiteError(ctx context.Context, sc *site.Client, spec Spec, err erro
 	return err
 }
 
+func (m *Manager) fetchSiteImageWithRetry(ctx context.Context, remoteURL string) ([]byte, bool, error) {
+	baseDelay := m.SiteDownloadRetryDelay
+	if baseDelay <= 0 {
+		baseDelay = time.Second
+	}
+	const maxAttempts = 3
+	var lastErr error
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		previewOnly := site.IsOriginalUpgradable(m.Site.Base(), remoteURL)
+		var data []byte
+		var err error
+		if previewOnly {
+			// Stage 1 (#305): fetch the lightweight display WebP (~150 KB) first so
+			// the UI renders immediately at web speed; lossless ?original=1 syncs in background.
+			data, _, err = m.Site.Fetch(ctx, remoteURL)
+			if err != nil {
+				data, _, err = m.Site.FetchOriginal(ctx, remoteURL)
+				previewOnly = false
+			}
+		} else {
+			data, _, err = m.Site.FetchOriginal(ctx, remoteURL)
+		}
+		if err == nil && len(data) > 0 {
+			return data, previewOnly, nil
+		}
+		if err == nil {
+			err = errors.New("空图片响应")
+		}
+		lastErr = err
+		if ctx.Err() != nil {
+			break
+		}
+		var ae *site.APIError
+		if errors.As(err, &ae) && ae.Status >= 400 && ae.Status < 500 && ae.Status != 429 && ae.Status != 408 {
+			break
+		}
+		if attempt < maxAttempts {
+			wait := time.Duration(attempt) * baseDelay
+			select {
+			case <-ctx.Done():
+				return nil, false, ctx.Err()
+			case <-time.After(wait):
+			}
+		}
+	}
+	return nil, false, lastErr
+}
+
 func (m *Manager) runSite(ctx context.Context, im store.Image, spec Spec) (siteRunResult, error) {
+	// Idempotent download-only recovery (#311): if a previous attempt already
+	// generated and charged for the image on the site and only failed while
+	// downloading the body, reuse spec.RemoteURL directly instead of regenerating.
+	if savedURL := strings.TrimSpace(spec.RemoteURL); savedURL != "" {
+		data, previewOnly, dErr := m.fetchSiteImageWithRetry(ctx, savedURL)
+		if dErr == nil {
+			return siteRunResult{
+				data:        data,
+				cost:        im.CostCents,
+				remoteURL:   savedURL,
+				previewOnly: previewOnly,
+			}, nil
+		}
+		return siteRunResult{}, fmt.Errorf("下载网站生成的图片失败：%w", dErr)
+	}
 	body := map[string]any{}
 	for k, v := range spec.SiteBody {
 		body[k] = v
@@ -1346,25 +1453,15 @@ func (m *Manager) runSite(ctx context.Context, im store.Image, spec Spec) (siteR
 		return siteRunResult{}, errors.New(msg)
 	}
 	remoteURL := strings.TrimSpace(res.Images[0])
-	previewOnly := site.IsOriginalUpgradable(m.Site.Base(), remoteURL)
-	var data []byte
-	if previewOnly {
-		// Stage 1 (#305): fetch the lightweight display WebP (~150 KB) first so
-		// the UI renders immediately at web speed; lossless ?original=1 syncs in background.
-		data, _, err = m.Site.Fetch(ctx, remoteURL)
-		if err != nil {
-			data, _, err = m.Site.FetchOriginal(ctx, remoteURL)
-			previewOnly = false
-		}
-	} else {
-		data, _, err = m.Site.FetchOriginal(ctx, remoteURL)
-	}
-	if err != nil {
-		return siteRunResult{}, fmt.Errorf("下载网站生成的图片失败：%w", err)
-	}
+	// Persist RemoteURL, FinalPrompt, remote_run_id, and published_work_id BEFORE
+	// downloading the image body so a download timeout never loses an already-billed
+	// image or causes double-charging on Retry (#311).
 	imgFields := map[string]any{}
 	if res.FinalPrompt != "" {
 		imgFields["prompt"] = res.FinalPrompt
+	}
+	if res.AmountCents > 0 {
+		imgFields["cost_cents"] = res.AmountCents
 	}
 	if remoteURL != "" && spec.RemoteURL != remoteURL {
 		spec.RemoteURL = remoteURL
@@ -1391,6 +1488,11 @@ func (m *Manager) runSite(ctx context.Context, im store.Image, spec Spec) (siteR
 	}
 	if len(runFields) > 0 {
 		_ = m.DB.UpdateRun(im.RunID, runFields)
+	}
+
+	data, previewOnly, err := m.fetchSiteImageWithRetry(ctx, remoteURL)
+	if err != nil {
+		return siteRunResult{}, fmt.Errorf("下载网站生成的图片失败：%w", err)
 	}
 	return siteRunResult{
 		data:        data,
@@ -1810,12 +1912,21 @@ func RunDir(runID string) string {
 
 // ResolveRef maps a reference to a local file: pack image paths become files.
 func ResolveRef(ref string) string {
-	if strings.HasPrefix(ref, "images/") {
+	clean := strings.TrimSpace(ref)
+	if clean == "" {
+		return ""
+	}
+	norm := strings.ReplaceAll(clean, "\\", "/")
+	if strings.HasPrefix(norm, "images/") {
 		if p := resources.Current(); p != nil {
-			if f, ok := p.ImagePath(ref); ok {
-				return f
+			if f, ok := p.ImagePath(norm); ok {
+				if st, err := os.Stat(f); err == nil && !st.IsDir() {
+					return f
+				}
 			}
 		}
+		// Never leak an unresolved pack-relative "images/..." path into os.ReadFile (#311).
+		return ""
 	}
-	return ref
+	return clean
 }

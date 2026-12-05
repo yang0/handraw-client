@@ -13,6 +13,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -517,7 +518,18 @@ func GenerateImage(ctx context.Context, p Provider, r ImageRequest) ([]Image, er
 			}
 			imgs = append(imgs, Image{Data: b})
 		} else if d.URL != "" {
-			imgs = append(imgs, Image{URL: d.URL})
+			rawURL := strings.TrimSpace(d.URL)
+			if strings.HasPrefix(strings.ToLower(rawURL), "data:") {
+				if idx := strings.Index(rawURL, ";base64,"); idx > 0 {
+					b, err := base64.StdEncoding.DecodeString(rawURL[idx+len(";base64,"):])
+					if err != nil {
+						return nil, fmt.Errorf("图片数据损坏：%w", err)
+					}
+					imgs = append(imgs, Image{Data: b})
+					continue
+				}
+			}
+			imgs = append(imgs, Image{URL: ResolveMediaURL(p.BaseURL, rawURL)})
 		}
 	}
 	if len(imgs) == 0 {
@@ -594,6 +606,35 @@ func mimeOf(name string) string {
 }
 
 const maxDownloadedImageBytes int64 = 64 << 20
+
+// ResolveMediaURL resolves a provider-returned image URL against the provider's
+// BaseURL so gateways returning relative paths (e.g. "/v1/media/xxx.webp")
+// download cleanly instead of failing with `unsupported protocol scheme ""` (#311).
+func ResolveMediaURL(baseURL, rawURL string) string {
+	raw := strings.TrimSpace(rawURL)
+	if raw == "" {
+		return ""
+	}
+	ref, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	if ref.IsAbs() {
+		return ref.String()
+	}
+	normBase := NormalizeBaseURL(baseURL)
+	if normBase == "" {
+		return raw
+	}
+	if !strings.HasSuffix(normBase, "/") {
+		normBase += "/"
+	}
+	base, err := url.Parse(normBase)
+	if err != nil || !base.IsAbs() {
+		return raw
+	}
+	return base.ResolveReference(ref).String()
+}
 
 // Download fetches an image URL returned by a provider with a strict 64MB cap.
 func Download(ctx context.Context, url string) ([]byte, error) {

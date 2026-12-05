@@ -430,11 +430,13 @@ export function openResourceDialog(title, items, selected, onSelect, { empty = "
     if (item.image) {
       const wrap = el("div", { class: "studio-resource-thumb-wrap", dataset: { fallback: id || "+" } });
       if (waterfall) wrap.style.aspectRatio = "3 / 4";
+      const thumbUrl = resourceThumbUrl(item);
       const img = el("img", {
-        src: resourceThumbUrl(item),
+        src: thumbUrl,
         alt: "",
         decoding: "async",
         loading: idx < 18 ? "eager" : "lazy",
+        ...(thumbUrl.startsWith("/files/local") ? { "data-local-fallback": "1" } : {}),
         ...(idx < 10 ? { fetchpriority: "high" } : {}),
       });
       const adoptRatio = () => {
@@ -733,9 +735,23 @@ export function resourcePicker(label, items, value, onChange, empty = "不指定
           el("span", { class: "make-image-picker-hint" }, toggle.disabledHint || `Skill 推荐将跳过${caption}`))
       );
     } else {
+      let thumbChild;
+      if (item?.image) {
+        const thumbUrl = resourceThumbUrl(item);
+        const tImg = el("img", {
+          src: thumbUrl,
+          alt: "",
+          ...(thumbUrl.startsWith("/files/local") ? { "data-local-fallback": "1" } : {}),
+        });
+        tImg.addEventListener("error", () => {
+          tImg.replaceWith(el("span", { class: "make-image-picker-placeholder", "aria-hidden": "true" }, "🖼"));
+        });
+        thumbChild = tImg;
+      } else {
+        thumbChild = el("span", { class: "make-image-picker-placeholder", "aria-hidden": "true" }, "＋");
+      }
       button.append(
-        el("div", { class: "make-image-picker-thumb" },
-          item?.image ? el("img", { src: resourceThumbUrl(item), alt: "" }) : el("span", { class: "make-image-picker-placeholder", "aria-hidden": "true" }, "＋")),
+        el("div", { class: "make-image-picker-thumb" }, thumbChild),
         el("div", { class: "make-image-picker-info" },
           el("span", { class: "make-image-picker-badge" }, caption + (item ? ` · ${resourceId(item)}` : "")),
           el("strong", { class: "make-image-picker-name" }, item ? resourceName(item) : empty),

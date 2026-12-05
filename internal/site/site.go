@@ -612,18 +612,36 @@ func (c *Client) UploadRef(ctx context.Context, dataURL, name string) (string, e
 // ---------- planning (free on the site) ----------
 
 func (c *Client) ArticlePlan(ctx context.Context, body map[string]any) (json.RawMessage, error) {
+	const endpoint = "/api/studio/article-plan"
+	cacheKey := c.Base() + "|" + endpoint
+	if st, ok := c.optCache.get(cacheKey); ok {
+		return nil, &APIError{Status: st, Code: "endpoint_unavailable", Message: "网站暂未开放该专用端点"}
+	}
 	var out json.RawMessage
 	c2 := *c
 	c2.HTTP = &http.Client{Timeout: 4 * time.Minute, Transport: c.transport()}
-	err := c2.Do(ctx, "POST", "/api/studio/article-plan", body, &out)
+	err := c2.Do(ctx, "POST", endpoint, body, &out)
+	var ae *APIError
+	if errors.As(err, &ae) && (ae.Status == 403 || ae.Status == 404) {
+		c.optCache.remember(cacheKey, ae.Status)
+	}
 	return out, err
 }
 
 func (c *Client) BatchPlan(ctx context.Context, body map[string]any) (json.RawMessage, error) {
+	const endpoint = "/api/studio/batch-plan"
+	cacheKey := c.Base() + "|" + endpoint
+	if st, ok := c.optCache.get(cacheKey); ok {
+		return nil, &APIError{Status: st, Code: "endpoint_unavailable", Message: "网站暂未开放该专用端点"}
+	}
 	var out json.RawMessage
 	c2 := *c
 	c2.HTTP = &http.Client{Timeout: 4 * time.Minute, Transport: c.transport()}
-	err := c2.Do(ctx, "POST", "/api/studio/batch-plan", body, &out)
+	err := c2.Do(ctx, "POST", endpoint, body, &out)
+	var ae *APIError
+	if errors.As(err, &ae) && (ae.Status == 403 || ae.Status == 404) {
+		c.optCache.remember(cacheKey, ae.Status)
+	}
 	return out, err
 }
 

@@ -1686,12 +1686,21 @@ export function createArticleLinksController(opts) {
       );
     }
 
-    return el("img", {
+    const imgEl = el("img", {
       src,
       alt: displayName,
       class: "ic-link-embed-img",
+      ...(src.startsWith("/files/") ? { "data-local-fallback": "1" } : {}),
       style: width ? { maxWidth: `${width}px`, width: "100%" } : { width: "100%" },
     });
+    imgEl.addEventListener("error", () => {
+      const ph = el("div", {
+        class: "ic-link-embed-err",
+        style: { padding: "10px 12px", borderRadius: "8px", border: "1px dashed var(--line)", fontSize: "12px", color: "var(--ink-muted)" },
+      }, `🖼 附件未找到或已移动：${displayName}`);
+      imgEl.replaceWith(ph);
+    });
+    return imgEl;
   }
 
   function appendInlineWithLinks(parent, text, sourcePath, depth = 0) {

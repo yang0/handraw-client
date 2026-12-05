@@ -838,7 +838,7 @@ func Chat(ctx context.Context, st Status, req ChatRequest) (ChatResult, error) {
 	}
 
 	outStr := stdout.String()
-	errStr := strings.TrimSpace(stripANSI(stderr.String()))
+	errStr := filterBenignCLILines(stripANSI(stderr.String()))
 
 	// Codex writes its clean final message to -o <tmpfile>.
 	if st.Driver == "codex" && codexOutFile != "" {
@@ -859,18 +859,24 @@ func Chat(ctx context.Context, st Status, req ChatRequest) (ChatResult, error) {
 	parsed, parseErr := ParseOutput(st.Driver, outStr)
 	if err != nil {
 		if parseErr != nil {
-			return ChatResult{}, fmt.Errorf("%s 执行失败：%v", st.Name, parseErr)
+			return ChatResult{}, classifyCLIError(st.Name, parseErr.Error())
 		}
-		detail := firstNonEmpty(errStr, truncateErr(stripANSI(outStr)), err.Error())
-		return ChatResult{}, fmt.Errorf("%s 执行失败：%s", st.Name, detail)
+		detail := firstNonEmpty(errStr, filterBenignCLILines(stripANSI(outStr)), err.Error())
+		if classified := classifyCLIError(st.Name, detail); classified != nil {
+			var ce *CLIError
+			if errors.As(classified, &ce) {
+				return ChatResult{}, ce
+			}
+		}
+		return ChatResult{}, fmt.Errorf("%s 执行失败：%s", st.Name, truncateErr(detail))
 	}
 	if parseErr != nil {
-		return ChatResult{}, fmt.Errorf("%s 返回错误：%v", st.Name, parseErr)
+		return ChatResult{}, classifyCLIError(st.Name, parseErr.Error())
 	}
 	parsed = strings.TrimSpace(parsed)
 	if parsed == "" {
 		if errStr != "" {
-			return ChatResult{}, fmt.Errorf("%s 未返回正文：%s", st.Name, truncateErr(errStr))
+			return ChatResult{}, classifyCLIError(st.Name, errStr)
 		}
 		return ChatResult{}, fmt.Errorf("%s 返回内容为空", st.Name)
 	}
@@ -881,6 +887,72 @@ func Chat(ctx context.Context, st Status, req ChatRequest) (ChatResult, error) {
 		Model:     model,
 		ElapsedMs: elapsed,
 	}, nil
+}
+
+// CLIError is a typed error from a local AI CLI harness carrying an HTTP status
+// and machine-readable code so rate limits / auth failures don't report as 500 (#311).
+type CLIError struct {
+	Status  int
+	Code    string
+	Message string
+}
+
+func (e *CLIError) Error() string { return e.Message }
+
+func classifyCLIError(harnessName, detail string) error {
+	clean := strings.TrimSpace(detail)
+	low := strings.ToLower(clean)
+	switch {
+	case strings.Contains(low, "429") ||
+		strings.Contains(low, "rate limit") ||
+		strings.Contains(low, "rate_limit") ||
+		strings.Contains(low, "too many requests") ||
+		strings.Contains(clean, "频率限制") ||
+		strings.Contains(clean, "使用量已超出") ||
+		strings.Contains(clean, "请求过于频繁"):
+		return &CLIError{
+			Status:  429,
+			Code:    "rate_limited",
+			Message: fmt.Sprintf("%s 触发频率限制：%s", harnessName, truncateErr(clean)),
+		}
+	case strings.Contains(low, "401") ||
+		strings.Contains(low, "unauthorized") ||
+		strings.Contains(low, "invalid token") ||
+		strings.Contains(low, "not logged in") ||
+		strings.Contains(clean, "未登录") ||
+		strings.Contains(clean, "认证失败"):
+		return &CLIError{
+			Status:  401,
+			Code:    "auth_failed",
+			Message: fmt.Sprintf("%s 登录或鉴权失效：%s", harnessName, truncateErr(clean)),
+		}
+	default:
+		return fmt.Errorf("%s 未返回正文：%s", harnessName, truncateErr(clean))
+	}
+}
+
+// filterBenignCLILines strips non-fatal Windows/Node/CLI startup banners (such as
+// CodeBuddy's Git Bash notice on Windows) so they never obscure real errors or
+// pollute plain-text output (#311).
+func filterBenignCLILines(raw string) string {
+	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
+	var kept []string
+	for _, ln := range lines {
+		tr := strings.TrimSpace(ln)
+		if tr == "" {
+			continue
+		}
+		low := strings.ToLower(tr)
+		if strings.HasPrefix(low, "note: git bash not detected") ||
+			strings.Contains(low, "git bash-only features") ||
+			strings.Contains(low, "deprecationwarning") ||
+			strings.Contains(low, "experimentalwarning") ||
+			strings.HasPrefix(low, "(use `node --trace-warnings") {
+			continue
+		}
+		kept = append(kept, tr)
+	}
+	return strings.TrimSpace(strings.Join(kept, "\n"))
 }
 
 // BuildArgs constructs CLI flags and optional stdin payload for each supported
@@ -1294,7 +1366,7 @@ func ParseOutput(driver, raw string) (string, error) {
 	}
 
 	// 3. Plain text fallback (e.g. --output-format text or custom CLIs).
-	return cleaned, nil
+	return filterBenignCLILines(cleaned), nil
 }
 
 func parseSingleJSONObj(b []byte) (text string, isErr bool, errMsg string, ok bool) {

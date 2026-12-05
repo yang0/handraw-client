@@ -4928,7 +4928,13 @@ export async function renderArticle(root, ctx, params = {}) {
           title: "点击查看大图",
           onClick: () => openLightbox(sl.imagePath, sl.title || state.title || "文章封面"),
         },
-          el("img", { src: localImg(sl.imagePath), alt: sl.title || state.title || "文章封面" }),
+          (() => {
+            const cImg = el("img", { src: localImg(sl.imagePath), alt: sl.title || state.title || "文章封面", "data-local-fallback": "1" });
+            cImg.addEventListener("error", () => {
+              cImg.replaceWith(el("div", { class: "muted", style: { display: "grid", placeItems: "center", width: "100%", height: "100%", fontSize: "12px" } }, "本地封面图已移动或删除"));
+            });
+            return cImg;
+          })(),
           el("span", { class: "ic-art-cover-pill" }, `文章封面 · ${ratioText}`),
           el("div", {
             class: "ic-art-cover-actions",
@@ -4977,7 +4983,13 @@ export async function renderArticle(root, ctx, params = {}) {
       onClick: () => (sl.imagePath ? openLightbox(sl.imagePath, sl.title || "配图") : openSlotPromptDialog(sl)),
     },
     sl.imagePath
-      ? el("img", { src: localImg(sl.imagePath), alt: sl.title || "配图" })
+      ? (() => {
+          const sImg = el("img", { src: localImg(sl.imagePath), alt: sl.title || "配图", "data-local-fallback": "1" });
+          sImg.addEventListener("error", () => {
+            sImg.replaceWith(el("div", { class: "muted", style: { display: "grid", placeItems: "center", width: "100%", height: "100%", fontSize: "11.5px", padding: "8px", textAlign: "center" } }, "本地配图已移动或删除"));
+          });
+          return sImg;
+        })()
       : el("div", { class: "col", style: { alignItems: "center", gap: "4px", padding: "10px", textAlign: "center" } },
           el("span", { style: { fontSize: "20px", opacity: "0.45", color: "var(--accent)" } }, status === "generating" ? "⏳" : (status === "queued" ? "🕒" : "🖼")),
           el("span", { class: "muted", style: { fontSize: "11px" } }, status === "generating" ? "正在绘制…" : (status === "queued" ? "排队等待空位…" : `${ratioText} · 点击设提示词`))

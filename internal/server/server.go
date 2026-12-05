@@ -28,6 +28,7 @@ import (
 	"github.com/yang0/handraw-client/internal/appdir"
 	"github.com/yang0/handraw-client/internal/dshbridge"
 	"github.com/yang0/handraw-client/internal/galleries"
+	"github.com/yang0/handraw-client/internal/harnesses"
 	"github.com/yang0/handraw-client/internal/jobs"
 	"github.com/yang0/handraw-client/internal/obsidian"
 	"github.com/yang0/handraw-client/internal/plugins"
@@ -102,8 +103,10 @@ type Server struct {
 	syncResMu       sync.Mutex
 	lastActiveUnix atomic.Int64
 	autoShare      *autoShareManager
-	packImg        *packImageFetcher
-	XHSBatch       *XHSBatchRunner
+	packImg         *packImageFetcher
+	remoteBreakerMu sync.Mutex
+	remoteBreakers  map[string]*remoteHostBreaker
+	XHSBatch        *XHSBatchRunner
 	Publisher      *PublishBroker
 	addr           string
 }
@@ -544,9 +547,15 @@ func (s *Server) h(fn handler) http.HandlerFunc {
 			code := ""
 			var ae *apiError
 			var se *site.APIError
+			var he *harnesses.CLIError
 			switch {
 			case errors.As(err, &ae):
 				status, code = ae.Status, ae.Code
+			case errors.As(err, &he):
+				status, code = he.Status, he.Code
+				if status < 400 {
+					status = 502
+				}
 			case errors.As(err, &se):
 				status, code = se.Status, se.Code
 				if status < 400 {
@@ -643,6 +652,9 @@ func (s *Server) observeMedia(routeName string, fn http.HandlerFunc) http.Handle
 			st = http.StatusOK
 		}
 		isRemoteHost403 := routeName == "GET /files/remote" && st == http.StatusForbidden
+		if cw.Header().Get("X-Handraw-Circuit") == "open" {
+			return
+		}
 		if st >= 500 || st == http.StatusTooManyRequests || isRemoteHost403 {
 			dom := ""
 			if routeName == "GET /files/remote" {

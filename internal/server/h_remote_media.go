@@ -18,10 +18,90 @@ import (
 )
 
 const (
-	remoteImgTTL       = 30 * 24 * time.Hour // static /images/, /uploads/, /generated/ previews (#257)
-	remoteAvatarImgTTL = 24 * time.Hour
-	maxRemoteImgBytes  = 15 << 20
+	remoteImgTTL           = 30 * 24 * time.Hour // static /images/, /uploads/, /generated/ previews (#257)
+	remoteAvatarImgTTL     = 24 * time.Hour
+	maxRemoteImgBytes      = 15 << 20
+	remoteBreakerThreshold = 4
+	remoteBreakerCooldown  = 20 * time.Second
 )
+
+type remoteHostBreaker struct {
+	failures  int
+	openUntil time.Time
+}
+
+func remoteHostKey(targetURL string) string {
+	u, err := url.Parse(strings.TrimSpace(targetURL))
+	if err != nil || u.Host == "" {
+		return "default"
+	}
+	return strings.ToLower(u.Hostname())
+}
+
+func (s *Server) remoteBreakerIsOpen(host string) bool {
+	s.remoteBreakerMu.Lock()
+	defer s.remoteBreakerMu.Unlock()
+	if s.remoteBreakers == nil {
+		return false
+	}
+	b := s.remoteBreakers[host]
+	if b == nil {
+		return false
+	}
+	if !b.openUntil.IsZero() && time.Now().Before(b.openUntil) {
+		return true
+	}
+	if !b.openUntil.IsZero() {
+		// Cooldown expired: allow a half-open probe.
+		b.openUntil = time.Time{}
+		b.failures = remoteBreakerThreshold - 1
+	}
+	return false
+}
+
+func (s *Server) recordRemoteSuccess(host string) {
+	s.remoteBreakerMu.Lock()
+	defer s.remoteBreakerMu.Unlock()
+	if s.remoteBreakers == nil {
+		return
+	}
+	delete(s.remoteBreakers, host)
+}
+
+func (s *Server) recordRemoteFailure(host string) {
+	s.remoteBreakerMu.Lock()
+	defer s.remoteBreakerMu.Unlock()
+	if s.remoteBreakers == nil {
+		s.remoteBreakers = map[string]*remoteHostBreaker{}
+	}
+	b := s.remoteBreakers[host]
+	if b == nil {
+		b = &remoteHostBreaker{}
+		s.remoteBreakers[host] = b
+	}
+	b.failures++
+	if b.failures >= remoteBreakerThreshold {
+		b.openUntil = time.Now().Add(remoteBreakerCooldown)
+	}
+}
+
+func (s *Server) fetchRemoteWithRetry(ctx context.Context, targetURL string) ([]byte, string, error) {
+	data, ct, err := s.Site.Fetch(ctx, targetURL)
+	if err == nil {
+		return data, ct, nil
+	}
+	// Do not retry 4xx responses or canceled client contexts.
+	var upstream *site.APIError
+	if ctx.Err() != nil || (errors.As(err, &upstream) && upstream.Status >= 400 && upstream.Status < 500) {
+		return nil, "", err
+	}
+	select {
+	case <-ctx.Done():
+		return nil, "", ctx.Err()
+	case <-time.After(200 * time.Millisecond):
+	}
+	return s.Site.Fetch(ctx, targetURL)
+}
 
 func remoteImageCachePolicy(targetURL string) (time.Duration, string) {
 	if u, err := url.Parse(targetURL); err == nil && strings.HasPrefix(u.Path, "/avatars/") {
@@ -173,12 +253,22 @@ func (s *Server) serveCachedRemoteURL(w http.ResponseWriter, r *http.Request, ta
 		http.Error(w, "拉取远端缩略图失败", http.StatusBadGateway)
 		return
 	}
+	hostKey := remoteHostKey(targetURL)
+	if s.remoteBreakerIsOpen(hostKey) {
+		if serveCachedRemoteImage(w, cachePath, "stale", "private, max-age=60") {
+			return
+		}
+		w.Header().Set("X-Handraw-Circuit", "open")
+		w.Header().Set("Retry-After", "20")
+		http.Error(w, "远端图片暂不可用，请稍后重试", http.StatusServiceUnavailable)
+		return
+	}
 	fetcher := s.packImg
 	if fetcher == nil {
 		fetcher = newPackImageFetcher(4)
 	}
 	data, ct, err := fetcher.fetch(r.Context(), "remote:"+targetURL, func(fctx context.Context) ([]byte, string, error) {
-		return s.Site.Fetch(fctx, targetURL)
+		return s.fetchRemoteWithRetry(fctx, targetURL)
 	})
 	if err != nil {
 		var upstream *site.APIError
@@ -186,6 +276,9 @@ func (s *Server) serveCachedRemoteURL(w http.ResponseWriter, r *http.Request, ta
 			w.Header().Set("X-Handraw-Upstream-Status", strconv.Itoa(upstream.Status))
 			http.Error(w, "远端缩略图不可用", upstream.Status)
 			return
+		}
+		if r.Context().Err() == nil {
+			s.recordRemoteFailure(hostKey)
 		}
 		if serveCachedRemoteImage(w, cachePath, "stale", "private, max-age=60") {
 			return
@@ -196,6 +289,7 @@ func (s *Server) serveCachedRemoteURL(w http.ResponseWriter, r *http.Request, ta
 		http.Error(w, "拉取远端缩略图失败", http.StatusBadGateway)
 		return
 	}
+	s.recordRemoteSuccess(hostKey)
 	if len(data) == 0 || len(data) > maxRemoteImgBytes {
 		http.Error(w, "远端图片尺寸异常", http.StatusBadGateway)
 		return
