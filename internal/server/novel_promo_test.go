@@ -1061,4 +1061,26 @@ func TestNovelDramaticCraftAdaptStyleAndHookPayoffFlow(t *testing.T) {
 	if len(capturedPrompts) < 2 || !strings.Contains(capturedPrompts[1], "忠实原著沉浸流") {
 		t.Fatalf("expected faithful_immersive style injected in prompt")
 	}
+
+	// 3. NovelBible owns canonical art style: preserved through normalization, incremental merge, and batch resolution (#325).
+	nb1 := NormalizeNovelBible(&NovelBible{Title: "青石村少年", Style: "  FA-019  "})
+	if nb1.Style != "FA-019" {
+		t.Fatalf("expected trimmed NovelBible.Style FA-019, got %q", nb1.Style)
+	}
+	merged := mergeIncrementalNovelBible(nb1, &NovelBible{Title: "青石村少年", Style: "FA-099"})
+	if merged.Style != "FA-019" {
+		t.Fatalf("incremental merge should preserve locked NovelBible.Style FA-019, got %q", merged.Style)
+	}
+	runner := newXHSBatchRunner(srv)
+	batchDoc := &XHSBatchDoc{
+		WorkflowKind:  WorkflowKindNovelPromo,
+		StyleStrategy: StyleStrategySingle,
+		NovelBible:    nb1,
+		VisualConfig:  BatchVisualConfig{Style1: "FA-002"},
+		Items:         []BatchTopicItem{{ID: "tp_1", Topic: "测试分集", Enabled: true}},
+	}
+	gotStyle, _, _ := runner.resolveDeterministicStyle(context.Background(), batchDoc, 0)
+	if gotStyle != "FA-019" {
+		t.Fatalf("expected NovelBible.Style FA-019 to override fallback VisualConfig.Style1, got %q", gotStyle)
+	}
 }

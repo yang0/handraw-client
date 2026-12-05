@@ -282,6 +282,8 @@ export function normalizeNovelPromoNode(n, catalog) {
       novelTitle: String(n.novelTitle || ""),
       genre: String(n.genre || ""),
       worldSummary: String(n.worldSummary || ""),
+      style: String(n.style || "").trim(),
+      styleUserPicked: Boolean(n.styleUserPicked || String(n.style || "").trim()),
       narrativePov: ["first_person", "third_person", "dialogue"].includes(n.narrativePov) ? n.narrativePov : "first_person",
       imageModelRef: String(n.imageModelRef || ""), // "" = follow director
       resolution: ["1k", "2k", "4k"].includes(n.resolution) ? n.resolution : "",
@@ -321,13 +323,14 @@ export function normalizeNovelPromoNode(n, catalog) {
   return n;
 }
 
-export function buildNovelBibleFromNode(bNode, sNode = null) {
+export function buildNovelBibleFromNode(bNode, sNode = null, dNode = null) {
   if (!bNode) return null;
   return {
     id: bNode.presetId && bNode.presetId !== CUSTOM_BIBLE_ID && !String(bNode.presetId).startsWith("preset_") ? bNode.presetId : "",
     title: String(bNode.novelTitle || sNode?.novelTitle || "").trim(),
     genre: String(bNode.genre || "").trim(),
     worldSummary: String(bNode.worldSummary || "").trim(),
+    style: String(bNode.style || dNode?.style1 || "").trim(),
     narrativePov: bNode.narrativePov || sNode?.narrativePov || "first_person",
     characters: (bNode.characters || []).map((ch, idx) => ({
       id: ch.id || `char_${idx + 1}`,
@@ -410,6 +413,40 @@ export function createNovelPromoController({
       }
     }
     return nodes.find((n) => n.type === targetType) || null;
+  }
+
+  // Canonical art style lives on Node 2 (novel_bible) so casting sheets and storyboards share
+  // one single art direction; falls back to legacy director.style1 for older saved canvases (#325).
+  function resolveCanonicalNovelStyle(bibleNode = null, dirNode = null) {
+    const bNode = bibleNode || (state.graph?.nodes || []).find((n) => n.type === "novel_bible") || null;
+    const dNode = dirNode || (bNode ? findConnectedNode(bNode.id, "novel_director") : (state.graph?.nodes || []).find((n) => n.type === "novel_director")) || null;
+    const explicit = String(bNode?.style || "").trim() || String(dNode?.style1 || "").trim();
+    if (explicit) {
+      if (bNode && !bNode.style) bNode.style = explicit;
+      if (dNode && dNode.style1 !== explicit) dNode.style1 = explicit;
+      return explicit;
+    }
+    const fallback = randomFreeStyleCode(catalog?.styles);
+    if (fallback) {
+      if (bNode) bNode.style = fallback;
+      if (dNode) dNode.style1 = fallback;
+    }
+    return fallback;
+  }
+
+  function applyCanonicalNovelStyle(bibleNode, picked, { userPicked = true, dirNode = null } = {}) {
+    const code = String(picked || "").trim();
+    if (!code) return;
+    const bNode = bibleNode || (state.graph?.nodes || []).find((n) => n.type === "novel_bible") || null;
+    const dNode = dirNode || (bNode ? findConnectedNode(bNode.id, "novel_director") : (state.graph?.nodes || []).find((n) => n.type === "novel_director")) || null;
+    if (bNode) {
+      bNode.style = code;
+      if (userPicked) bNode.styleUserPicked = true;
+    }
+    if (dNode) {
+      dNode.style1 = code;
+      if (userPicked) dNode.styleUserPicked = true;
+    }
   }
 
   function applySliceResultToSourceNode(node, bookSummary, sliceRes) {
@@ -893,7 +930,9 @@ export function createNovelPromoController({
       node.aiStoryCore = String(res?.storyCore || "").trim();
       if (res?.recommendedStyle) {
         const dNode = findConnectedNode(node.id, "novel_director");
-        if (dNode && !dNode.styleUserPicked) {
+        if (bNode && !bNode.styleUserPicked) {
+          applyCanonicalNovelStyle(bNode, res.recommendedStyle, { userPicked: false, dirNode: dNode });
+        } else if (!bNode && dNode && !dNode.styleUserPicked) {
           dNode.style1 = res.recommendedStyle;
         }
       }
@@ -1989,7 +2028,7 @@ export function createNovelPromoController({
     const dirNode = findConnectedNode(bibleNode.id, "novel_director");
     const meta = KIND_META[kind] || KIND_META.character;
     const modelRef = bibleNode.imageModelRef || dirNode?.modelRef || state.modelRef || modRes?.defaultModel || "site:gpt-image-2.6";
-    const style = String(dirNode?.style1 || "").trim();
+    const style = resolveCanonicalNovelStyle(bibleNode, dirNode);
     const resolution = bibleNode.resolution || dirNode?.resolution || "1k";
     const layout = String(item?.layout || meta.defLayout || "").trim();
     const ratio = String(item?.ratio || meta.defRatio || "3:4").trim();
@@ -2977,21 +3016,20 @@ export function createNovelPromoController({
     const paintSubHeader = () => {
       clear(mainHeadEl);
       const dirNode = findConnectedNode(bibleNode.id, "novel_director");
-      const curStyle = dirNode?.style1 || "";
+      const curStyle = resolveCanonicalNovelStyle(bibleNode, dirNode);
 
       const styleChip = xhsBatch.renderStyleChip(curStyle || "未选画风", {
         size: "xs",
-        reason: "定妆图与推文分镜共用统一画风 · 点击更换",
+        reason: "由「设定圣经」统一锁定，定妆图与下游分镜共用 · 点击更换",
         modelRef: bibleNode.imageModelRef || dirNode?.modelRef || state.modelRef || "",
         onClick: () => {
           openResourceDialog({
-            title: "选择统一漫画推文画风（定妆基准图与正片分镜共用）",
+            title: "选择设定圣经统一画风（定妆基准图与正片分镜共用）",
             items: catalog?.styles || [],
             selected: curStyle,
             onPick: (picked) => {
-              if (picked && dirNode) {
-                dirNode.style1 = picked;
-                dirNode.styleUserPicked = true;
+              if (picked) {
+                applyCanonicalNovelStyle(bibleNode, picked, { userPicked: true, dirNode });
                 recordEdit(false);
                 paintSubHeader();
               }
@@ -3388,6 +3426,7 @@ export function createNovelPromoController({
         node.novelTitle = found.title || "";
         node.genre = found.genre || "";
         node.worldSummary = found.worldSummary || "";
+        if (found.style) applyCanonicalNovelStyle(node, found.style, { userPicked: true });
         node.narrativePov = found.narrativePov || "first_person";
         node.characters = JSON.parse(JSON.stringify(found.characters || []));
         node.props = JSON.parse(JSON.stringify(found.props || []));
@@ -3402,7 +3441,8 @@ export function createNovelPromoController({
       title: "保存当前人物/道具/场景设定集，供后续百万字连载或其他画布直接复用",
       onClick: async () => {
         const sNode = findConnectedNode(node.id, "novel_source");
-        const payload = buildNovelBibleFromNode(node, sNode);
+        const dNode = findConnectedNode(node.id, "novel_director");
+        const payload = buildNovelBibleFromNode(node, sNode, dNode);
         if (!payload?.title && !(payload?.characters?.length)) {
           toast("请先填写书名或添加至少 1 位人物设定");
           return;
@@ -3449,6 +3489,27 @@ export function createNovelPromoController({
     worldIn.addEventListener("change", () => {
       node.worldSummary = worldIn.value.trim();
       recordEdit(false);
+    });
+
+    const dirNodeForBible = findConnectedNode(node.id, "novel_director");
+    const canonicalStyle = resolveCanonicalNovelStyle(node, dirNodeForBible);
+    const bibleStyleChip = xhsBatch.renderStyleChip(canonicalStyle || "未选画风", {
+      size: "md",
+      reason: "定妆基准图与下游正片分镜共用统一画风 · 点击更换",
+      modelRef: node.imageModelRef || dirNodeForBible?.modelRef || state.modelRef || "",
+      onClick: () => {
+        openResourceDialog({
+          title: "选择设定圣经统一画风（定妆基准图与正片分镜共用）",
+          items: catalog?.styles || [],
+          selected: canonicalStyle,
+          onPick: (picked) => {
+            if (picked) {
+              applyCanonicalNovelStyle(node, picked, { userPicked: true, dirNode: dirNodeForBible });
+              recordEdit(true);
+            }
+          },
+        });
+      },
     });
 
     const assetImgModelSel = buildVendorImageModelSelect(modRes, node.imageModelRef || "", {
@@ -3656,6 +3717,10 @@ export function createNovelPromoController({
     appendNodes(wrap,
       el("div", { class: "row", style: { gap: "6px", alignItems: "center" } }, presetSel, saveBibleBtn, delBibleBtn),
       worldIn,
+      el("div", { class: "pc-xhs-field" },
+        el("span", null, "🖌️ 统一画风（定妆基准图与正片分镜共用）"),
+        bibleStyleChip
+      ),
       el("label", { class: "pc-xhs-field" },
         el("span", null, "🎨 定妆生图模型（选厂商 / 模型）"),
         assetImgModelSel
@@ -3725,27 +3790,37 @@ export function createNovelPromoController({
       }, `📐 固定版式：${node.layout || "SB-002"}${layObj ? " · " + resourceName(layObj) : ""}（点击更换）`);
     }
 
-    const pickStyle = () => {
-      if (isRunning) return;
-      openResourceDialog({
-        title: "选择统一漫画推文画风（定妆图与全部分镜共用）",
-        items: catalog?.styles || [],
-        selected: node.style1 || "",
-        onPick: (picked) => {
-          if (picked) {
-            node.style1 = picked;
-            node.styleUserPicked = true;
-            recordEdit(true);
-          }
-        },
-      });
-    };
-    const styleChip = xhsBatch.renderStyleChip(node.style1, {
-      size: "md",
-      reason: "全篇与定妆图共用统一画风 · 点击更换",
-      onClick: pickStyle,
-      modelRef: node.modelRef || state.modelRef || "",
-    });
+    const bNodeForDir = findConnectedNode(node.id, "novel_bible");
+    const inheritedStyle = resolveCanonicalNovelStyle(bNodeForDir, node);
+    const inheritedStyleObj = (catalog?.styles || []).find((s) => String(resourceId(s) || "").toUpperCase() === String(inheritedStyle || "").toUpperCase());
+    const inheritedStyleLabel = inheritedStyle
+      ? `${inheritedStyle}${inheritedStyleObj ? " · " + resourceName(inheritedStyleObj) : ""}`
+      : "未选定（请先在「2. 设定圣经」选择画风）";
+    const styleInheritBar = el("div", {
+      class: "row",
+      style: {
+        justifyContent: "space-between",
+        alignItems: "center",
+        gap: "8px",
+        padding: "7px 10px",
+        borderRadius: "8px",
+        background: "var(--paper)",
+        border: "1px dashed var(--line)",
+        fontSize: "12px",
+      },
+    },
+      el("div", { class: "col", style: { gap: "2px", minWidth: "0", flex: "1" } },
+        el("span", { class: "muted", style: { fontSize: "11px" } }, "🔗 统一画风（继承自「2. 设定圣经」）"),
+        el("strong", { style: { fontSize: "12.5px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }, title: inheritedStyleLabel }, inheritedStyleLabel)
+      ),
+      bNodeForDir ? el("button", {
+        type: "button",
+        class: "pc-link-btn",
+        disabled: isRunning,
+        title: "打开「2. 设定圣经」全屏定妆台调整统一画风",
+        onClick: () => openBibleReviewStudio(bNodeForDir),
+      }, "去设定圣经调整") : null
+    );
 
     const ratioSel = el("select", { class: "select select-sm", style: { flex: "1" }, disabled: isRunning },
       ...[
@@ -3879,10 +3954,7 @@ export function createNovelPromoController({
         el("span", { class: "muted", style: { fontSize: "11px", lineHeight: "1.4" } }, curStrategy.desc)
       ),
       lockedLayoutRow,
-      el("div", { class: "pc-xhs-field" },
-        el("span", null, "统一画风（锁定跨画面笔触与色调）"),
-        styleChip
-      ),
+      styleInheritBar,
       el("div", { class: "row", style: { gap: "6px", alignItems: "center" } }, ratioSel, resSel),
       el("div", { class: "pc-xhs-field" },
         el("span", null, "🧠 分镜与文案模型（选文字厂商 / 渠道）"),

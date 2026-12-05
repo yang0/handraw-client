@@ -1412,7 +1412,11 @@ func (r *XHSBatchRunner) resolveDeterministicStyle(ctx context.Context, b *XHSBa
 	for _, st := range eligible {
 		byCode[strings.ToUpper(strings.TrimSpace(st.Number))] = st
 	}
-	fallbackStyle := firstStr(b.VisualConfig.Style1, b.Persona.DefaultStyle)
+	bibleStyle := ""
+	if NormalizeWorkflowKind(b.WorkflowKind) == WorkflowKindNovelPromo && b.NovelBible != nil {
+		bibleStyle = strings.TrimSpace(b.NovelBible.Style)
+	}
+	fallbackStyle := firstStr(bibleStyle, b.VisualConfig.Style1, b.Persona.DefaultStyle)
 	if fallbackStyle == "" && len(eligible) > 0 {
 		fallbackStyle = eligible[0].Number
 	}

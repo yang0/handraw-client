@@ -513,6 +513,9 @@ func mergeIncrementalNovelBible(existing, incoming *NovelBible) *NovelBible {
 	if merged.WorldSummary == "" {
 		merged.WorldSummary = normInc.WorldSummary
 	}
+	if merged.Style == "" {
+		merged.Style = normInc.Style
+	}
 	merged.NarrativePOV = normInc.NarrativePOV
 
 	charByName := map[string]int{}

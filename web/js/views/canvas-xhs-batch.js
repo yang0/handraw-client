@@ -556,9 +556,13 @@ export function createXhsBatchController({
       const sNode = upstreamNodesOf(runnerNode.id, "novel_source")[0] || (state.graph.nodes || []).find((n) => n.type === "novel_source");
       const bNode = upstreamNodesOf(runnerNode.id, "novel_bible")[0] || (state.graph.nodes || []).find((n) => n.type === "novel_bible");
       const cNode = upstreamNodesOf(runnerNode.id, "copy")[0];
-      const novelBible = buildNovelBibleFromNode(bNode, sNode);
+      const novelBible = buildNovelBibleFromNode(bNode, sNode, runnerNode);
       const defImgCnt = clampInt(sNode?.defaultImageCount, 3, 12, 7);
       const visualConfig = collectBatchVisualConfig(runnerNode, null);
+      const canonicalBibleStyle = String(bNode?.style || novelBible?.style || runnerNode.style1 || "").trim();
+      if (canonicalBibleStyle) {
+        visualConfig.style1 = canonicalBibleStyle;
+      }
       const persona = {
         name: novelBible?.title || sNode?.novelTitle || "小说推文导演",
         niche: novelBible?.genre ? `小说漫画推文（${novelBible.genre}）` : "小说漫画推文",
@@ -566,7 +570,7 @@ export function createXhsBatchController({
         tone: runnerNode.tone || "悬念沉浸",
         pillars: novelBible?.worldSummary || "",
         taboos: "严禁剧透大结局，严禁人物串脸与设定前后矛盾",
-        defaultStyle: runnerNode.style1 || "",
+        defaultStyle: canonicalBibleStyle || runnerNode.style1 || "",
         defaultLayout: runnerNode.layout || "SB-002",
         defaultRatio: runnerNode.ratio || "3:4",
         defaultImageCount: defImgCnt,

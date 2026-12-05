@@ -87,6 +87,7 @@ type NovelBible struct {
 	Title        string           `json:"title"`
 	Genre        string           `json:"genre,omitempty"`
 	WorldSummary string           `json:"worldSummary,omitempty"`
+	Style        string           `json:"style,omitempty"`        // canonical unified art style owned by Novel Bible (#325)
 	NarrativePOV string           `json:"narrativePov,omitempty"` // first_person | third_person | dialogue
 	Characters   []NovelCharacter `json:"characters"`
 	Props        []NovelProp      `json:"props"`
@@ -445,6 +446,7 @@ func NormalizeNovelBible(nb *NovelBible) *NovelBible {
 	cp.Title = strings.TrimSpace(cp.Title)
 	cp.Genre = strings.TrimSpace(cp.Genre)
 	cp.WorldSummary = strings.TrimSpace(cp.WorldSummary)
+	cp.Style = strings.TrimSpace(cp.Style)
 	cp.NarrativePOV = NormalizeNovelPOV(cp.NarrativePOV)
 	var chars []NovelCharacter
 	for i, ch := range cp.Characters {
