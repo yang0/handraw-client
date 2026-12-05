@@ -25,7 +25,300 @@ import (
 	"github.com/yang0/handraw-client/internal/store"
 )
 
-var reNovelChapterHeading = regexp.MustCompile(`(?m)^\s*(?:第[一二三四五六七八九十百千万零〇0-9]+[章节回集卷幕]|Chapter\s+\d+|【第.+?】).*$`)
+// reNovelStoryChapterHeading matches actual story chapter/section headings while excluding
+// volume/arc wrappers (卷/部/篇) so a single chapter preceded by a volume title is not
+// miscounted as 2 chapters (#320).
+var reNovelStoryChapterHeading = regexp.MustCompile(`(?im)^\s*(?:第[一二三四五六七八九十百千万零〇0-9]+[章节回集幕](?:\s|$|[：:、.·\-—《「【（(])|Chapter\s+\d+(?:\s|$|[：:.\-—])|【第[一二三四五六七八九十百千万零〇0-9]+[章节回集幕].*?】).*$`)
+
+type novelEpisodeGuidance struct {
+	ChapterCount       int
+	ChapterHeadings    []string
+	HasTrailingStub    bool
+	TrailingStubRunes  int
+	MinEpisodes        int
+	MaxEpisodes        int
+	PreferredHint      int
+	SplitAdvice        string
+}
+
+// analyzeNovelEpisodeStructure inspects chapter boundaries and text length to recommend
+// coherence-first episode bounds without chopping a single chapter or arc in half (#320).
+func analyzeNovelEpisodeStructure(rawText string, runeLen int) novelEpisodeGuidance {
+	cleaned := strings.ReplaceAll(strings.ReplaceAll(rawText, "\r\n", "\n"), "\r", "\n")
+	rawLocs := reNovelStoryChapterHeading.FindAllStringIndex(cleaned, 24)
+
+	type headingSpan struct {
+		title     string
+		byteStart int
+	}
+	var spans []headingSpan
+	for _, loc := range rawLocs {
+		line := strings.TrimSpace(cleaned[loc[0]:loc[1]])
+		// Guard against normal prose lines accidentally starting with "第一章..."
+		if line == "" || len([]rune(line)) > 48 {
+			continue
+		}
+		spans = append(spans, headingSpan{title: line, byteStart: loc[0]})
+	}
+
+	g := novelEpisodeGuidance{}
+	// If a multi-chapter slice ends with a tiny trailing chapter stub (< 700 runes, e.g. from
+	// fixed-window slicing of a full book), do not inflate chapter count for that stub.
+	if len(spans) >= 2 {
+		lastBody := strings.TrimSpace(cleaned[spans[len(spans)-1].byteStart:])
+		lastRunes := len([]rune(lastBody))
+		if lastRunes < 700 {
+			g.HasTrailingStub = true
+			g.TrailingStubRunes = lastRunes
+			spans = spans[:len(spans)-1]
+		}
+	}
+
+	g.ChapterCount = len(spans)
+	for i, sp := range spans {
+		if i >= 10 {
+			break
+		}
+		g.ChapterHeadings = append(g.ChapterHeadings, sp.title)
+	}
+
+	switch {
+	case g.ChapterCount == 1:
+		if runeLen <= 7500 {
+			g.MinEpisodes, g.MaxEpisodes, g.PreferredHint = 1, 2, 1
+			g.SplitAdvice = "原文仅包含 1 个完整章节，强烈建议合并为 1 集完整叙事（可通过增加本集配图张数至 7~10 张承载画面细节）；除非本章内部明显包含两个各自完整起承转合的独立大事件，否则绝不要把单章硬腰斩成两段导致阅读断裂。"
+		} else {
+			g.MinEpisodes, g.MaxEpisodes, g.PreferredHint = 1, 3, 2
+			g.SplitAdvice = "原文为超长单章，请优先按自然场景转场与完整冲突弧光拆为 1~2 集，绝不在同一场戏或对话中途硬截断。"
+		}
+	case g.ChapterCount >= 2:
+		avgPerCh := runeLen / g.ChapterCount
+		minEp := g.ChapterCount / 2
+		if minEp < 1 {
+			minEp = 1
+		}
+		if minEp > 6 {
+			minEp = 6
+		}
+		maxEp := g.ChapterCount
+		if avgPerCh > 6500 {
+			maxEp = g.ChapterCount + 1
+		}
+		if maxEp > 10 {
+			maxEp = 10
+		}
+		if minEp > maxEp {
+			minEp = maxEp
+		}
+		pref := (runeLen + 2250) / 4500
+		if pref < minEp {
+			pref = minEp
+		}
+		if pref > maxEp {
+			pref = maxEp
+		}
+		g.MinEpisodes, g.MaxEpisodes, g.PreferredHint = minEp, maxEp, pref
+		g.SplitAdvice = fmt.Sprintf("原文检测到 %d 个完整章节。请严格以完整章节边界或完整剧情弧光为单位分集（相邻短章若共属同一事件可合并为 1 集，绝不把单一章节从中间硬腰斩成两段导致阅读不连贯）。", g.ChapterCount)
+	default:
+		switch {
+		case runeLen <= 5500:
+			g.MinEpisodes, g.MaxEpisodes, g.PreferredHint = 1, 2, 1
+		case runeLen <= 10500:
+			g.MinEpisodes, g.MaxEpisodes, g.PreferredHint = 1, 3, 2
+		case runeLen <= 18000:
+			g.MinEpisodes, g.MaxEpisodes, g.PreferredHint = 2, 4, 3
+		default:
+			g.MinEpisodes, g.MaxEpisodes, g.PreferredHint = 3, 6, 4
+		}
+		g.SplitAdvice = "原文未标注明显章节标题，请按完整事件弧光与时空转场切分：单一完整事件强烈建议保持 1 集（宁可 1 集饱满连贯，绝不硬拆凑数）；多事件仅在阶段性冲突收束、新悬念刚起处自然换集。"
+	}
+	if g.HasTrailingStub {
+		g.SplitAdvice += fmt.Sprintf("（注意：文本末尾仅有约 %d 字的下一章残段，请直接忽略该未展开残尾留待下一批处理，勿单独强凑一集。）", g.TrailingStubRunes)
+	}
+	return g
+}
+
+var chineseCompoundSurnames = map[string]bool{
+	"欧阳": true, "司马": true, "诸葛": true, "上官": true, "慕容": true,
+	"独孤": true, "东方": true, "西门": true, "南宫": true, "北冥": true,
+	"皇甫": true, "令狐": true, "长孙": true, "宇文": true, "端木": true,
+	"百里": true, "公孙": true, "轩辕": true, "夏侯": true, "尉迟": true,
+	"太史": true, "申屠": true, "闻人": true, "澹台": true, "司徒": true,
+	"司空": true, "钟离": true, "鲜于": true, "公冶": true, "宗政": true,
+	"濮阳": true, "淳于": true, "单于": true, "公羊": true, "赫连": true,
+	"拓跋": true,
+}
+
+var nonSurnamePrefixes = map[rune]bool{
+	'老': true, '小': true, '大': true, '阿': true, '第': true,
+	'师': true, '前': true, '废': true, '新': true, '圣': true,
+	'神': true, '魔': true, '仙': true, '妖': true, '鬼': true,
+	'黑': true, '白': true, '红': true, '青': true, '紫': true,
+}
+
+func isHanRune(r rune) bool {
+	return r >= 0x4e00 && r <= 0x9fff
+}
+
+// extractChineseSurname heuristically extracts a 1- or 2-character Chinese surname from a
+// character's full name without hardcoding any specific novel or person (#320).
+func extractChineseSurname(name string) string {
+	s := strings.TrimSpace(name)
+	s = strings.Trim(s, "《》「」『』\"'（）()")
+	runes := []rune(s)
+	if len(runes) < 2 {
+		return ""
+	}
+	if len(runes) >= 3 {
+		two := string(runes[:2])
+		if chineseCompoundSurnames[two] {
+			return two
+		}
+	}
+	if !isHanRune(runes[0]) || !isHanRune(runes[1]) || nonSurnamePrefixes[runes[0]] {
+		return ""
+	}
+	return string(runes[:1])
+}
+
+func isRelativeRoleTag(roleTag string) bool {
+	rt := strings.TrimSpace(roleTag)
+	if rt == "" {
+		return false
+	}
+	for _, kw := range []string{
+		"之父", "之母", "之兄", "之姐", "之妹", "之弟", "之叔", "之伯", "之姑", "之爷", "之奶",
+		"父母", "父亲", "母亲", "亲父", "亲母", "生父", "生母", "养父", "养母",
+		"兄长", "大哥", "二哥", "姐姐", "妹妹", "弟弟", "叔父", "伯父", "三叔", "大伯",
+		"祖父", "祖母", "爷爷", "奶奶", "家人", "双亲",
+	} {
+		if strings.Contains(rt, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+// detectNovelPOVProtagonist finds the first-person POV anchor character from NovelBible.
+func detectNovelPOVProtagonist(bible *NovelBible) string {
+	if bible == nil {
+		return ""
+	}
+	isExcluded := func(rt string) bool {
+		if isRelativeRoleTag(rt) {
+			return true
+		}
+		for _, kw := range []string{"师父", "师尊", "师傅", "反派", "配角", "宿敌", "好友", "挚友", "妻子", "丈夫", "下属", "仆人"} {
+			if strings.Contains(rt, kw) {
+				return true
+			}
+		}
+		return false
+	}
+	// Pass 1: explicit POV / primary protagonist marker.
+	for _, ch := range bible.Characters {
+		rt := strings.TrimSpace(ch.RoleTag)
+		if isExcluded(rt) {
+			continue
+		}
+		if strings.Contains(rt, "第一人称") || strings.Contains(rt, "叙述者") || strings.Contains(rt, "主角") || strings.Contains(rt, "主人公") {
+			return strings.TrimSpace(ch.Name)
+		}
+	}
+	// Pass 2: male/female lead tag.
+	for _, ch := range bible.Characters {
+		rt := strings.TrimSpace(ch.RoleTag)
+		if isExcluded(rt) {
+			continue
+		}
+		if strings.Contains(rt, "男主") || strings.Contains(rt, "女主") {
+			return strings.TrimSpace(ch.Name)
+		}
+	}
+	return ""
+}
+
+// detectNovelProtagonistRelatives identifies asset-table labels that represent the
+// protagonist's own family members (e.g. "<protagonistSurname>父/母/兄/叔" or relative
+// roleTags) so first-person prompts remind the LLM not to echo third-person labels (#320).
+func detectNovelProtagonistRelatives(bible *NovelBible, protagonist string) []string {
+	if bible == nil {
+		return nil
+	}
+	surname := extractChineseSurname(protagonist)
+	kinshipSuffixes := []string{
+		"父", "母", "爹", "娘", "爸", "妈", "兄", "哥", "姐", "妹", "弟",
+		"叔", "伯", "姑", "姨", "舅", "爷", "奶", "公", "婆",
+		"老爹", "老娘", "家老爹", "家老娘", "老爷", "夫人",
+		"大哥", "二哥", "三哥", "小妹", "大姐", "三叔", "大伯", "二叔",
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, ch := range bible.Characters {
+		name := strings.TrimSpace(ch.Name)
+		if name == "" || name == protagonist || seen[name] {
+			continue
+		}
+		matched := false
+		if isRelativeRoleTag(ch.RoleTag) {
+			matched = true
+		} else if surname != "" && strings.HasPrefix(name, surname) {
+			suffix := strings.TrimPrefix(name, surname)
+			for _, ks := range kinshipSuffixes {
+				if suffix == ks {
+					matched = true
+					break
+				}
+			}
+		}
+		if matched {
+			seen[name] = true
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+func novelPOVLabel(pov string) string {
+	switch NormalizeNovelPOV(pov) {
+	case "third_person":
+		return "第三人称高张力电影感叙事"
+	case "dialogue":
+		return "名场面对话冲突驱动 + 短句旁白"
+	default:
+		return "第一人称沉浸代入视角（「我」）"
+	}
+}
+
+// novelPOVPromptGuide returns generalizable, genre-agnostic narrative perspective &
+// kinship/deixis rewriting rules shared across analyze, storyboard, and copy stages (#320).
+func novelPOVPromptGuide(pov string, bible *NovelBible, stage string) string {
+	norm := NormalizeNovelPOV(pov)
+	switch norm {
+	case "third_person":
+		return "叙事视角规范（第三人称电影感）：统一使用客观第三人称称呼各角色，镜头感强、动作与神态描写克制利落，不突然切入「我」的旁白。"
+	case "dialogue":
+		return "叙事视角规范（名场面对话驱动）：以人物交锋台词为核心，配以精炼短句旁白交代神态与局势，台词称呼贴合角色身份与时代背景。"
+	default:
+		var sb strings.Builder
+		sb.WriteString("第一人称（「我」）沉浸改写与称谓铁律（极重要）：\n")
+		sb.WriteString("- 锁定视角主体：先锚定原著的核心视角主角为「我」。所有旁白、心理独白、悬念标题与画面文案均须站在「我」的亲历视角展开，旁白中不得再用主角的第三人称姓名称呼自己（仅在初次自我介绍或他人对话直呼主角名时保留原名）。\n")
+		sb.WriteString("- 亲属与家族称谓自然转化（严禁第三人称「姓+亲属」机械残留）：原著第三人称常以「主角同姓+亲属/辈分」指代主角家人（如「某父/某母/某爹/某娘/某兄/某姐/某妹/某叔/某伯/某家老爹」等）。改为第一人称「我」后，凡属「我」自己的父母、兄妹、叔伯等直系/本家亲属，**绝不可再冠以主角自己的姓氏**，必须改回「我」口中自然且贴合时代语境的称呼——古风/仙侠/历史题材用「父亲/母亲」「爹/娘」「大哥/小妹」「三叔/大伯」「家里/我家」等，现代/都市题材用「我爸/我妈」「爸/妈」「我哥/我姐」「我家」等。\n")
+		sb.WriteString("- 区分本家与外姓：对**非主角家族**的外姓人物（如外姓长辈、师门同门、对手家族等），保留原著正常称呼（如「某师兄」「某老爷」「某大夫」或直呼姓名），不要误改。\n")
+		sb.WriteString("- 领属指代同步切换：将「主角的师父/主角一家/主角的房间」等第三人称抽离说法自然改为「我师父/师父」「我们一家/我家」「我房里」。\n")
+		if protagonist := detectNovelPOVProtagonist(bible); protagonist != "" {
+			sb.WriteString(fmt.Sprintf("- 本作视角锚点：当前第一人称「我」即主角「%s」", protagonist))
+			if relatives := detectNovelProtagonistRelatives(bible, protagonist); len(relatives) > 0 {
+				sb.WriteString(fmt.Sprintf("；设定资产表中的亲属识人标签（%s）仅供绑定角色外貌 ID，写入第一人称文案/旁白/台词时必须改用「我」的自然亲属称呼，切勿原样照抄", strings.Join(relatives, "、")))
+			}
+			sb.WriteString("。\n")
+		} else if stage == "storyboard" || stage == "copy" {
+			sb.WriteString("- 设定圣经资产表中的角色名（含「某父/某母」或主角本名）仅用于绑定视觉 ID 与画师识人；写入第一人称分镜文案、旁白气泡与推文正文时，严禁照搬「主角同姓+亲属」标签或用第三人称姓名称呼「我」自己。\n")
+		}
+		sb.WriteString("- 输出前通读自检：一旦发现同一句中「我」与「主角同姓+父/母/爹/娘/兄/弟/姐/妹/叔/伯」并存，或旁白以第三人称视角称呼「我」本人，必须立即改顺。")
+		return sb.String()
+	}
+}
 
 // sampleNovelTextForAnalysis keeps long novels within a safe LLM token window while
 // preserving authentic plot details across either a single highlight excerpt or N episodes.
@@ -346,30 +639,12 @@ func (s *Server) canvasNovelAnalyze(w http.ResponseWriter, r *http.Request) (any
 	imgAuto := req.ImageCountAuto || req.DefaultImageCount <= 0
 
 	epCount := req.EpisodeCount
-	minRecEp, maxRecEp := 2, 4
+	guidance := analyzeNovelEpisodeStructure(rawText, runeLen)
+	minRecEp, maxRecEp := guidance.MinEpisodes, guidance.MaxEpisodes
 	if splitMode == "single" {
 		epCount = 1
 	} else if epAuto {
-		matches := reNovelChapterHeading.FindAllString(rawText, 16)
-		switch {
-		case runeLen < 2500:
-			minRecEp, maxRecEp, epCount = 1, 2, 2
-		case runeLen < 6500:
-			minRecEp, maxRecEp, epCount = 2, 4, 3
-		case runeLen < 14000:
-			minRecEp, maxRecEp, epCount = 3, 6, 4
-		default:
-			minRecEp, maxRecEp, epCount = 4, 8, 6
-		}
-		if len(matches) >= 2 && len(matches) <= 10 {
-			epCount = len(matches)
-			if epCount < minRecEp {
-				minRecEp = epCount
-			}
-			if epCount > maxRecEp {
-				maxRecEp = epCount
-			}
-		}
+		epCount = guidance.PreferredHint
 	} else {
 		if epCount < 2 {
 			epCount = 2
@@ -382,12 +657,8 @@ func (s *Server) canvasNovelAnalyze(w http.ResponseWriter, r *http.Request) (any
 	pov := NormalizeNovelPOV(req.NarrativePOV)
 	sampled := sampleNovelTextForAnalysis(rawText, splitMode, epCount)
 
-	povRule := "第一人称沉浸代入视角（「我」）"
-	if pov == "third_person" {
-		povRule = "第三人称高张力电影感叙事"
-	} else if pov == "dialogue" {
-		povRule = "名场面对话冲突驱动 + 短句旁白"
-	}
+	povRule := novelPOVLabel(pov)
+	povGuide := novelPOVPromptGuide(pov, req.ExistingBible, "analyze")
 
 	epTaskDesc := fmt.Sprintf("严格拆解 %d 集爆款漫画推文大纲（episodes）", epCount)
 	epModeHint := fmt.Sprintf("固定 %d 集", epCount)
@@ -395,44 +666,52 @@ func (s *Server) canvasNovelAnalyze(w http.ResponseWriter, r *http.Request) (any
 		epTaskDesc = "浓缩为 1 篇高能爆款漫画推文大纲（episodes，严格 1 集）"
 		epModeHint = "单篇 1 集"
 	} else if epAuto {
-		epTaskDesc = fmt.Sprintf("由你根据原文情节密度、反转节点与自然断章位置，AI 自主推荐并拆解最合适的集数（建议 %d~%d 集，绝不硬凑水字数也绝不生硬腰斩高潮），并在 pacingReason 中用一句话简述分集与张数理由", minRecEp, maxRecEp)
-		epModeHint = fmt.Sprintf("AI 智能推荐集数（参考范围 %d~%d 集）", minRecEp, maxRecEp)
+		epTaskDesc = fmt.Sprintf("由你根据原文完整章节结构、事件弧光与自然转场，AI 自主推荐并拆解最连贯的集数（参考范围 %d~%d 集，优先倾向 %d 集；%s），并在 pacingReason 中用一句话说明分集与张数安排理由", minRecEp, maxRecEp, guidance.PreferredHint, guidance.SplitAdvice)
+		epModeHint = fmt.Sprintf("AI 智能推荐集数（参考范围 %d~%d 集，倾向 %d 集）", minRecEp, maxRecEp, guidance.PreferredHint)
 	}
 
 	imgRuleDesc := fmt.Sprintf("建议配图张数（严格围绕 %d 张设定）", defImages)
 	imgModeHint := fmt.Sprintf("每集约 %d 张图", defImages)
 	if imgAuto {
-		imgRuleDesc = "由你按本集戏份与画面切换密度自主推荐配图张数（5~10 张之间弹性分配：动作/反转密集的高潮集可给 8~10 张，铺垫悬念集给 5~7 张）"
+		imgRuleDesc = "由你按本集戏份与画面切换密度自主推荐配图张数（5~10 张之间弹性分配：单一完整章节合并为 1 集或动作/反转密集的高潮集可给 8~10 张，铺垫悬念集给 5~7 张）"
 		imgModeHint = "AI 按每集戏份智能推荐张数（5~10 张）"
 	}
 
-	sysPrompt := fmt.Sprintf(`你是顶级小说漫画推文总导演与世界观美术设定师，精通把长短篇小说改编成高完读率、强悬念钩子、跨画面角色/道具/场景严格一致的漫画推文。
+	sysPrompt := fmt.Sprintf(`你是顶级小说漫画推文总导演与世界观美术设定师，精通把长短篇小说改编成高完读率、强悬念钩子、阅读流畅连贯、跨画面角色/道具/场景严格一致的漫画推文。
 请从用户提供的小说文本中完成两项核心任务：
 
 【任务一：提取「一致性设定圣经（bible）」】
 1. 提取贯穿剧情的核心出场人物（characters，2~6人）、关键信物/道具（props，1~4件）、核心常驻场景（scenes，1~4处）。
 2. **极其重要——纯静态视觉锚点原则**：
    - 人物的 appearance 只能写跨分镜恒定不变的外貌与常服特征（年龄感、脸型五官、发型发色、标志性服饰款式与配色、配饰特征，30~70字），**严禁写入单镜头临时动作、受伤流血或剧情事件**！
+   - 人物的 roleTag 请准确标注其在故事中的身份与相对主角的关系（例如：男主/女主/主角之父/主角之母/师父/反派/配角），方便下游精准把握视角与称谓。
    - 道具的 description 只能写材质、颜色、具体器型、尺寸与表面纹样细节（20~50字），**严禁出现人物动作**。
    - 场景的 description 只能写时代建筑结构、室内外标志性陈设、主色调与光影天气氛围（25~60字），**严禁写入任何人物**。
 3. ID 命名固定规范：人物用 char_1, char_2...；道具用 prop_1, prop_2...；场景用 scene_1, scene_2...。
 
 【任务二：%s】
-1. 推文叙事铁律（%s）：绝不平铺直叙写流水账！每集必须具备：
+1. **分集完整度与阅读连贯性铁律（极重要）**：
+   - **宁缺毋滥、一集一个完整故事单元**：每一集必须包含完整的「开场情境 → 冲突推进 → 情绪/反转节点 → 自然断章点」。若原文只是单个完整章节或一段单一连续事件，**宁可保持 1 集并用更多配图张数承载细节，绝不为了凑集数把同一场戏、同一章剧情拦腰硬拆成两段导致阅读割裂**！
+   - **只按自然结构边界切分**：多集切分点只能落在完整章节结尾、明显时空转换、或阶段性冲突尘埃落定且新悬念刚起之处，严禁切在对话中途或同一事件半截。
+   - **相邻集无缝承接**：若拆为多集，第 2 集起的 sourceExcerpt 开头必须用一句话自然承接上一集结尾状态，确保连读流畅不跳戏。
+   - **忽略切片残尾**：若输入文本末尾仅剩下一章开头几百字未展开的残段，勿为其强凑一集，直接留待下一批处理。
+2. **%s**
+   （以上视角与称谓铁律严格适用于每集的 topic、angle、sourceExcerpt 与 cliffhanger！）
+3. 推文叙事结构：绝不写成干瘪流水账或碎片要点！每集必须具备：
    - topic：极具点击欲的推文悬念钩子主标题（14~28字，突出身份反差/极端处境/反常举动）
    - angle：本集核心爽点或情绪冲突切入点（15~35字）
-   - sourceExcerpt：从原文提炼出的本集关键情节脉络与核心台词细纲（120~280字，保留原著名场面台词与细节供下游分镜导演使用）
+   - sourceExcerpt：从原文提炼出的本集连贯情节脉络与关键台词细纲（160~320字，按时间因果自然串联，保留原著名场面台词与细节供下游分镜导演使用）
    - cliffhanger：本集最后一页的断章卡点悬念（15~35字，卡在反转揭晓前一秒，严禁剧透大结局）
    - imageCount：%s
 
 严格只输出一个合法 JSON 对象，不要包含 Markdown 代码块或任何解释：
 {
-  "pacingReason": "简述为何拆为该集数及每集张数安排（35字内）",
+  "pacingReason": "简述为何拆为该集数及每集张数安排（45字内）",
   "bible": {
     "title": "书名或推文代号",
     "genre": "题材类型（如古风仙侠/现代言情/规则怪谈/悬疑推理）",
     "worldSummary": "时代背景、美术基调与整体色彩光影氛围（40字内）",
-    "characters": [{"id":"char_1","name":"姓名","roleTag":"女主/男主/反派/配角","appearance":"五官发型与常服静态视觉锚点"}],
+    "characters": [{"id":"char_1","name":"姓名","roleTag":"男主/女主/主角之父/主角之母/反派/配角","appearance":"五官发型与常服静态视觉锚点"}],
     "props": [{"id":"prop_1","name":"道具名","description":"材质颜色造型纹样静态视觉锚点"}],
     "scenes": [{"id":"scene_1","name":"场景名","description":"建筑陈设与光影天气纯环境视觉锚点"}]
   },
@@ -440,18 +719,21 @@ func (s *Server) canvasNovelAnalyze(w http.ResponseWriter, r *http.Request) (any
     {
       "topic": "爆款悬念标题",
       "angle": "核心冲突钩子",
-      "sourceExcerpt": "本集原著核心情节与关键对白细纲",
+      "sourceExcerpt": "本集连贯原著情节与关键对白细纲（遵循所选叙事视角与称谓规范）",
       "cliffhanger": "结尾断章悬念点",
       "imageCount": %d
     }
   ]
-}`, epTaskDesc, povRule, imgRuleDesc, defImages)
+}`, epTaskDesc, povGuide, imgRuleDesc, defImages)
 
 	var userMsg strings.Builder
 	if strings.TrimSpace(req.Title) != "" {
 		userMsg.WriteString("【小说标题】" + strings.TrimSpace(req.Title) + "\n")
 	}
 	userMsg.WriteString(fmt.Sprintf("【拆解模式】%s（%s，%s，原文约 %d 字，视角：%s）\n", splitMode, epModeHint, imgModeHint, runeLen, povRule))
+	if guidance.ChapterCount > 0 {
+		userMsg.WriteString(fmt.Sprintf("【检测到完整章节】共 %d 章：%s\n", guidance.ChapterCount, strings.Join(guidance.ChapterHeadings, " ｜ ")))
+	}
 	if dir := strings.TrimSpace(req.Direction); dir != "" {
 		userMsg.WriteString("【改编重点/偏好提示】" + dir + "\n")
 	}
@@ -958,14 +1240,19 @@ func (r *XHSBatchRunner) planNovelPromoSlides(ctx context.Context, b *XHSBatchDo
 - 最后一页（role=summary, visualKind=cliffhanger）：选用 SB-005（底部大格收尾）或 SC-014（留白主视觉卡），必须卡在反转揭晓前一秒留悬念（如「未完待续…」），严禁直接写完大结局！`
 	}
 
+	pov := "first_person"
+	if bible != nil {
+		pov = NormalizeNovelPOV(bible.NarrativePOV)
+	}
 	var sys strings.Builder
 	sys.WriteString("你是顶级小说漫画推文分镜导演。请结合「设定圣经」与「本集原著情节」，规划一套人物/道具/场景前后严格连贯的高完读率推文分镜。\n")
 	sys.WriteString(fmt.Sprintf("硬性要求：\n1. 必须严格规划 %d 页分镜。\n", count))
 	sys.WriteString("2. " + strategyGuide + "\n")
 	sys.WriteString("3. **按镜精准挂载在场资产（极其重要，决定跨画面一致性）**：每页必须从下方「设定圣经资产表」中只挑选**本页画面实际登场**的 characterIds（数组，0~3个ID）、propIds（数组，0~2个ID）与 sceneId（字符串，0~1个ID）。本页未出场的角色绝不要填入 characterIds，以免串场！即使是角色关系信息图（IP-008/IG-002），也要填入相关角色的 characterIds 以锁定头像面容一致。\n")
 	sys.WriteString("4. 每页 theme 写出清晰有张力的本页剧情情境、人物对手戏动作与图上对白/旁白短句（不要写生硬的摄影机位参数或画风术语，画风由底层统一注入；图上展示中文精炼有冲击力，避免超长段落堆砌）。\n")
+	sys.WriteString("5. " + novelPOVPromptGuide(pov, bible, "storyboard") + "\n")
 	if len(aiCands) > 0 {
-		sys.WriteString("5. 请从下方「可选画风候选列表」中挑选 1 个最契合本小说世界观的 style 编号（整集所有页共用同一画风），并附 15 字内 styleReason。\n")
+		sys.WriteString("6. 请从下方「可选画风候选列表」中挑选 1 个最契合本小说世界观的 style 编号（整集所有页共用同一画风），并附 15 字内 styleReason。\n")
 	}
 	sys.WriteString(`严格只输出一个 JSON 对象，不要包含 Markdown 代码块或额外说明：
 {"style":"画风编号(如有候选)","styleReason":"选择理由","slides":[{"role":"cover","visualKind":"cover","layout":"SC-001","title":"悬念封面","theme":"小说推文悬念封面：主标题与开场冲突情境","characterIds":["char_1"],"propIds":["prop_1"],"sceneId":"scene_1"}]}`)
@@ -981,7 +1268,7 @@ func (r *XHSBatchRunner) planNovelPromoSlides(ctx context.Context, b *XHSBatchDo
 		if bible.WorldSummary != "" {
 			user.WriteString("【世界观基调】" + bible.WorldSummary + "\n")
 		}
-		user.WriteString(fmt.Sprintf("【叙事视角】%s\n", NormalizeNovelPOV(bible.NarrativePOV)))
+		user.WriteString(fmt.Sprintf("【叙事视角】%s（%s）\n", novelPOVLabel(pov), pov))
 		user.WriteString("\n【设定圣经资产表（characterIds / propIds / sceneId 只能引用以下 ID）】\n")
 		for _, ch := range bible.Characters {
 			user.WriteString(fmt.Sprintf("- 人物 %s：%s（%s）｜外貌：%s\n", ch.ID, ch.Name, firstStr(ch.RoleTag, "角色"), ch.Appearance))

@@ -2167,14 +2167,9 @@ func (r *XHSBatchRunner) runTopicCopy(ctx context.Context, b *XHSBatchDoc, idx i
 			if b.NovelBible.Genre != "" {
 				reqParts = append(reqParts, "题材类型："+b.NovelBible.Genre)
 			}
-			switch NormalizeNovelPOV(b.NovelBible.NarrativePOV) {
-			case "first_person":
-				reqParts = append(reqParts, "叙事口吻：第一人称沉浸代入视角（「我」）")
-			case "dialogue":
-				reqParts = append(reqParts, "叙事口吻：名场面对话还原 + 短句悬念旁白")
-			default:
-				reqParts = append(reqParts, "叙事口吻：第三人称强画面感叙事")
-			}
+			pov := NormalizeNovelPOV(b.NovelBible.NarrativePOV)
+			reqParts = append(reqParts, "叙事口吻："+novelPOVLabel(pov))
+			reqParts = append(reqParts, novelPOVPromptGuide(pov, b.NovelBible, "copy"))
 		}
 		if it.Cliffhanger != "" {
 			reqParts = append(reqParts, "本集结尾断章钩子："+it.Cliffhanger)

@@ -836,3 +836,111 @@ func TestNovelAnalyzeAIRecommendedEpisodeAndImageCounts(t *testing.T) {
 		t.Fatalf("unexpected AI-recommended analyze response: %+v", out)
 	}
 }
+
+func TestNovelEpisodeStructureCoherenceFirst(t *testing.T) {
+	// 1. Single chapter (~3,400 runes) preceded by a volume header ("第一卷 ...") MUST be treated as 1 chapter
+	//    and prefer 1 cohesive episode rather than forcing a 2-episode split (#320).
+	singleCh := "第一卷 山海初启\n\n第一章 青石小村\n\n" + strings.Repeat("清晨薄雾笼罩山村，少年背起竹篓踏上山路，听闻镇上宗门招收外门弟子，心中波澜起伏。", 85)
+	g1 := analyzeNovelEpisodeStructure(singleCh, len([]rune(singleCh)))
+	if g1.ChapterCount != 1 {
+		t.Fatalf("expected 1 story chapter (excluding volume wrapper), got %d (%v)", g1.ChapterCount, g1.ChapterHeadings)
+	}
+	if g1.MinEpisodes != 1 || g1.PreferredHint != 1 || g1.MaxEpisodes != 2 {
+		t.Fatalf("expected coherence-first bounds 1..2 (pref 1) for single chapter, got %+v", g1)
+	}
+	if !strings.Contains(g1.SplitAdvice, "1 集") {
+		t.Fatalf("expected advice preferring 1 cohesive episode, got: %s", g1.SplitAdvice)
+	}
+
+	// 2. Multi-chapter slice with a short truncated trailing chapter stub (<700 runes) excludes the stub.
+	body := strings.Repeat("山谷中灵雾翻涌，众人各怀心思，一场暗流涌动的试炼悄然拉开帷幕。", 90)
+	multiStub := "第一章 入门风波\n" + body + "\n\n第二章 试炼开启\n" + body + "\n\n第三章 秘境惊变\n" + body + "\n\n第四章 暗影再现\n刚推开石门，四周便暗了下来。"
+	g2 := analyzeNovelEpisodeStructure(multiStub, len([]rune(multiStub)))
+	if g2.ChapterCount != 3 || !g2.HasTrailingStub {
+		t.Fatalf("expected 3 full chapters + trailing stub ignored, got %+v", g2)
+	}
+	if g2.MaxEpisodes != 3 || !strings.Contains(g2.SplitAdvice, "残段") {
+		t.Fatalf("unexpected multi-chapter stub guidance: %+v", g2)
+	}
+
+	// 3. Unstructured ~3,200-rune excerpt without headings prefers 1 cohesive episode.
+	unstructured := "第一章的故事其实早就埋下了伏笔，只是当时村里谁也没料到后来的那场大雨会彻底改变每个人的命运走向和前途。\n" + strings.Repeat("雨夜里灯火摇曳，屋内几人沉默对坐，窗外雷声滚滚。", 120)
+	g3 := analyzeNovelEpisodeStructure(unstructured, len([]rune(unstructured)))
+	if g3.ChapterCount != 0 {
+		t.Fatalf("long prose sentence should not be counted as chapter heading, got %+v", g3)
+	}
+	if g3.MinEpisodes != 1 || g3.PreferredHint != 1 {
+		t.Fatalf("expected unstructured medium text to prefer 1 episode, got %+v", g3)
+	}
+}
+
+func TestNovelFirstPersonPOVKinshipRulesGeneralizable(t *testing.T) {
+	// 1. Single-character surname protagonist + relatives + unrelated surnames.
+	bible1 := NormalizeNovelBible(&NovelBible{
+		Title:        "青云纪事",
+		Genre:        "古风仙侠",
+		NarrativePOV: "first_person",
+		Characters: []NovelCharacter{
+			{ID: "char_1", Name: "林凡", RoleTag: "男主", Appearance: "青布短衫少年"},
+			{ID: "char_2", Name: "林父", RoleTag: "配角", Appearance: "朴素中年农夫"},
+			{ID: "char_3", Name: "林母", RoleTag: "主角之母", Appearance: "温婉妇人"},
+			{ID: "char_4", Name: "林三叔", RoleTag: "配角", Appearance: "精明商贩"},
+			{ID: "char_5", Name: "陈大夫", RoleTag: "师父", Appearance: "白须老者"},
+			{ID: "char_6", Name: "张师兄", RoleTag: "配角", Appearance: "青袍青年"},
+		},
+	})
+	if got := detectNovelPOVProtagonist(bible1); got != "林凡" {
+		t.Fatalf("expected protagonist 林凡, got %q", got)
+	}
+	rels1 := strings.Join(detectNovelProtagonistRelatives(bible1, "林凡"), ",")
+	for _, want := range []string{"林父", "林母", "林三叔"} {
+		if !strings.Contains(rels1, want) {
+			t.Fatalf("expected relative %q flagged, got %q", want, rels1)
+		}
+	}
+	for _, avoid := range []string{"陈大夫", "张师兄"} {
+		if strings.Contains(rels1, avoid) {
+			t.Fatalf("unrelated character %q should not be flagged as protagonist relative: %q", avoid, rels1)
+		}
+	}
+
+	// 2. Compound surname protagonist ("欧阳明") + relative roleTag.
+	bible2 := NormalizeNovelBible(&NovelBible{
+		Title:        "长歌行",
+		Genre:        "武侠江湖",
+		NarrativePOV: "first_person",
+		Characters: []NovelCharacter{
+			{ID: "char_1", Name: "欧阳明", RoleTag: "主角", Appearance: "玄衣少侠"},
+			{ID: "char_2", Name: "欧阳父", RoleTag: "配角", Appearance: "威严家主"},
+			{ID: "char_3", Name: "小昭", RoleTag: "主角之妹", Appearance: "双髻少女"},
+			{ID: "char_4", Name: "李长老", RoleTag: "反派", Appearance: "黑袍老者"},
+		},
+	})
+	if sn := extractChineseSurname("欧阳明"); sn != "欧阳" {
+		t.Fatalf("expected compound surname 欧阳, got %q", sn)
+	}
+	rels2 := strings.Join(detectNovelProtagonistRelatives(bible2, "欧阳明"), ",")
+	if !strings.Contains(rels2, "欧阳父") || !strings.Contains(rels2, "小昭") || strings.Contains(rels2, "李长老") {
+		t.Fatalf("unexpected compound-surname relative detection: %q", rels2)
+	}
+
+	// 3. Shared POV guide includes both general linguistic rules and dynamic anchor.
+	guide := novelPOVPromptGuide("first_person", bible1, "storyboard")
+	for _, must := range []string{"第一人称（「我」）沉浸改写与称谓铁律", "亲属与家族称谓自然转化", "区分本家与外姓", "林凡", "林父"} {
+		if !strings.Contains(guide, must) {
+			t.Fatalf("POV guide missing %q:\n%s", must, guide)
+		}
+	}
+
+	// 4. Image anchor block carries first-person guard only for first_person POV.
+	_, anchorFP := assembleNovelSlideRefsAndAnchors(bible1, BatchSlidePlan{CharacterIDs: []string{"char_1", "char_2"}}, 1, IPRefModeNone)
+	if !strings.Contains(anchorFP, "画面文字视角提醒") {
+		t.Fatalf("expected first-person on-image text guard in anchor: %s", anchorFP)
+	}
+	bibleTP := *bible1
+	bibleTP.NarrativePOV = "third_person"
+	_, anchorTP := assembleNovelSlideRefsAndAnchors(&bibleTP, BatchSlidePlan{CharacterIDs: []string{"char_1", "char_2"}}, 1, IPRefModeNone)
+	if strings.Contains(anchorTP, "画面文字视角提醒") {
+		t.Fatalf("third_person anchor should not include first-person guard: %s", anchorTP)
+	}
+}

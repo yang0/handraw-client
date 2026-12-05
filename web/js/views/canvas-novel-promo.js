@@ -1036,7 +1036,7 @@ export function createNovelPromoController({
 
       const splitVal = getSplitSelectValue(node);
       const splitSel = el("select", { class: "select select-sm", style: { flex: "1", minWidth: "160px" } },
-        el("option", { value: "episodes_auto", selected: splitVal === "episodes_auto" }, "✨ 多集拆解 · AI 推荐段数"),
+        el("option", { value: "episodes_auto", selected: splitVal === "episodes_auto" }, "✨ AI 推荐段数（按剧情连贯自适应）"),
         el("option", { value: "episodes_custom", selected: splitVal === "episodes_custom" }, "多集拆解 · 自填段数"),
         el("option", { value: "single", selected: splitVal === "single" }, "单篇高能精华（1 篇）")
       );
@@ -1609,7 +1609,7 @@ export function createNovelPromoController({
     // Split count: AI Recommended vs Custom N vs Single (#318)
     const splitVal = getSplitSelectValue(node);
     const splitSel = el("select", { class: "select select-sm", style: { flex: "1" } },
-      el("option", { value: "episodes_auto", selected: splitVal === "episodes_auto" }, "✨ 多集拆解 · AI 推荐段数"),
+      el("option", { value: "episodes_auto", selected: splitVal === "episodes_auto" }, "✨ AI 推荐段数（按剧情连贯自适应）"),
       el("option", { value: "episodes_custom", selected: splitVal === "episodes_custom" }, "多集拆解 · 自填段数"),
       el("option", { value: "single", selected: splitVal === "single" }, "单篇高能推文（1 篇精华）")
     );

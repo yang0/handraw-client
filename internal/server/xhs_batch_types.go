@@ -688,6 +688,9 @@ func assembleNovelSlideRefsAndAnchors(bible *NovelBible, sl BatchSlidePlan, idx 
 	if activeScene != nil && strings.TrimSpace(activeScene.Description) != "" {
 		anchorLines = append(anchorLines, fmt.Sprintf("- 所在场景「%s」：%s", activeScene.Name, strings.TrimSpace(activeScene.Description)))
 	}
+	if NormalizeNovelPOV(bible.NarrativePOV) == "first_person" && len(anchorLines) > 0 {
+		anchorLines = append(anchorLines, "- 画面文字视角提醒：若画面包含旁白或气泡文案，保持第一人称「我」的口吻，对主角亲属使用自然称呼（如父亲/母亲/爹/娘/爸/妈），切勿将上方用于识人的「姓+亲属」角色标签直接照搬到画面文字中")
+	}
 
 	var anchorBlock string
 	if len(anchorLines) > 0 {
