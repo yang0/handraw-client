@@ -754,9 +754,10 @@ type generateItem struct {
 	Mood     string            `json:"mood"`
 	Ratio    string            `json:"ratio"`
 	Text     string            `json:"text"`
-	Mode     string            `json:"mode"`
-	Redraw   bool              `json:"redraw"`
-	Extra    string            `json:"extra"`
+	Mode                      string            `json:"mode"`
+	Redraw                    bool              `json:"redraw"`
+	SuppressGraphicTextSuffix bool              `json:"suppressGraphicTextSuffix,omitempty"`
+	Extra                     string            `json:"extra"`
 	Prompt   string            `json:"prompt"`
 	Refs     []string          `json:"refs,omitempty"`
 	RefSpecs []generateItemRef `json:"refSpecs,omitempty"`
@@ -1068,6 +1069,7 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 			Tone: firstStr(it.Tone, galCtx.Tone), Mood: it.Mood, Theme: effTheme, Ratio: it.Ratio,
 			Text: it.Text, Model: rawModel, Mode: it.Mode, Redraw: it.Redraw, Extra: it.Extra,
 			SuppressStyleRefIsolation: isSite || len(iRefs) > 0 || !canRef,
+			SuppressGraphicTextSuffix: it.SuppressGraphicTextSuffix,
 		}
 		// The user's own published resources resolve to their local copy (#170).
 		in.Style = s.resolveOwnCode(ctx, "style", in.Style)

@@ -578,8 +578,27 @@ func TestNovelBibleAsyncAssetSheetPreviewAndLiveStatus(t *testing.T) {
 	}
 	var prevOut map[string]any
 	_ = json.Unmarshal(rrPrev.Body.Bytes(), &prevOut)
-	if prevOut["refRole"] != "角色长相" || !strings.Contains(asString(prevOut["theme"]), "韩立") {
+	if prevOut["refRole"] != "角色长相" || !strings.Contains(asString(prevOut["theme"]), "韩立") || prevOut["suppressGraphicTextSuffix"] != true {
 		t.Fatalf("unexpected previewOnly response: %+v", prevOut)
+	}
+
+	// 1b. /api/prompt for a Novel Bible casting sheet (suppressGraphicTextSuffix=true) omits poster copywriting suffix (#326).
+	rrPrompt := doReq(t, h, srv.Token, http.MethodPost, "/api/prompt", map[string]any{
+		"style":                     prevOut["style"],
+		"layout":                    prevOut["layout"],
+		"theme":                     prevOut["theme"],
+		"ratio":                     prevOut["ratio"],
+		"mode":                      prevOut["mode"],
+		"suppressGraphicTextSuffix": true,
+	})
+	if rrPrompt.Code != 200 {
+		t.Fatalf("preview /api/prompt failed: %d %s", rrPrompt.Code, rrPrompt.Body.String())
+	}
+	promptBody := rrPrompt.Body.String()
+	for _, forbidden := range []string{"如果主题直白包含画面元素", "文字参与构图", "画面隐喻", "图片必须有文字"} {
+		if strings.Contains(promptBody, forbidden) {
+			t.Fatalf("Novel Bible casting prompt must NOT include poster suffix %q, got: %s", forbidden, promptBody)
+		}
 	}
 
 	// 2. wait=false returns immediately with runId + imageId while generation is in flight.

@@ -139,6 +139,7 @@ type Input struct {
 	Language                  string `json:"language"`        // auto | zh | en (only affects layout prompts)
 	Extra                     string `json:"extra,omitempty"` // free-form additions (client extension)
 	SuppressStyleRefIsolation bool   `json:"suppressStyleRefIsolation,omitempty"`
+	SuppressGraphicTextSuffix bool   `json:"suppressGraphicTextSuffix,omitempty"` // omit poster copywriting suffix for visual reference sheets (#326)
 }
 
 // Result is the assembled prompt plus what the generator needs.
@@ -524,9 +525,11 @@ func Build(p *resources.Pack, r Rules, in Input) (Result, error) {
 				parts = append(parts, r.LogoDesignInstruction)
 			}
 			res.GraphicText = false
-		} else if !isEcom {
+		} else if !isEcom && !in.SuppressGraphicTextSuffix {
 			parts = append(parts, r.GraphicTextSuffix)
 			res.GraphicText = true
+		} else {
+			res.GraphicText = false
 		}
 		if lang == "zh" {
 			res.Zh = strings.Join(parts, "") + extZh
@@ -540,7 +543,7 @@ func Build(p *resources.Pack, r Rules, in Input) (Result, error) {
 	}
 
 	suffix := ""
-	if in.Mode == "graphic-text" {
+	if in.Mode == "graphic-text" && !in.SuppressGraphicTextSuffix {
 		suffix = r.GraphicTextSuffix
 		res.GraphicText = true
 	}

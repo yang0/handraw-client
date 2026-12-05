@@ -1019,17 +1019,18 @@ func (s *Server) canvasNovelAssetImage(w http.ResponseWriter, r *http.Request) (
 	styleCode := strings.TrimSpace(req.Style)
 	if req.PreviewOnly {
 		return map[string]any{
-			"ok":      true,
-			"kind":    kind,
-			"id":      req.ID,
-			"name":    name,
-			"refRole": refRole,
-			"title":   title,
-			"theme":   theme,
-			"style":   styleCode,
-			"layout":  layout,
-			"ratio":   ratio,
-			"mode":    mode,
+			"ok":                        true,
+			"kind":                      kind,
+			"id":                        req.ID,
+			"name":                      name,
+			"refRole":                   refRole,
+			"title":                     title,
+			"theme":                     theme,
+			"style":                     styleCode,
+			"layout":                    layout,
+			"ratio":                     ratio,
+			"mode":                      mode,
+			"suppressGraphicTextSuffix": true,
 		}, nil
 	}
 
@@ -1043,11 +1044,12 @@ func (s *Server) canvasNovelAssetImage(w http.ResponseWriter, r *http.Request) (
 		OutputRelDir:    filepath.ToSlash(filepath.Join("工作流", "小说设定圣经")),
 		Items: []generateItem{
 			{
-				Theme:  theme,
-				Style:  styleCode,
-				Layout: layout,
-				Ratio:  ratio,
-				Mode:   mode,
+				Theme:                     theme,
+				Style:                     styleCode,
+				Layout:                    layout,
+				Ratio:                     ratio,
+				Mode:                      mode,
+				SuppressGraphicTextSuffix: true,
 			},
 		},
 	})

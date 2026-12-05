@@ -2451,7 +2451,8 @@ export function createNovelPromoController({
         layout: spec.layout || "",
         theme: spec.theme || desc,
         ratio: spec.ratio || ratio,
-        mode: spec.mode || "graphic-text",
+        mode: spec.mode || "pure-visual",
+        suppressGraphicTextSuffix: spec.suppressGraphicTextSuffix !== false,
       });
       const pObj = promptRes?.result || promptRes || {};
       const assembled = pObj.primary || pObj.zh || pObj.en || spec.theme || desc;
