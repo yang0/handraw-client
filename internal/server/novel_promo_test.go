@@ -749,3 +749,85 @@ func TestCanvasAutoTitleAndDocReopenDelete(t *testing.T) {
 		t.Fatalf("deleted canvas should no longer appear in list: %s", rrList.Body.String())
 	}
 }
+
+func TestNovelAnalyzeAIRecommendedEpisodeAndImageCounts(t *testing.T) {
+	var capturedPrompt string
+	mockAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/chat/completions") {
+			var body struct {
+				Messages []struct {
+					Content string `json:"content"`
+				} `json:"messages"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			for _, m := range body.Messages {
+				capturedPrompt += m.Content + "\n"
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{{
+					"message": map[string]any{
+						"content": `{
+							"pacingReason": "本段含入宗、得宝、首战 3 处强转折，推荐拆 3 集，高潮集配 9 张",
+							"bible": {"title":"凡人传","genre":"古风修仙","characters":[{"id":"char_1","name":"韩立","roleTag":"男主","appearance":"清秀山村少年青布短衫"}]},
+							"episodes": [
+								{"topic":"第一集：山村少年踏入七玄门","angle":"反差起势","sourceExcerpt":"韩立离家拜师","cliffhanger":"墨大夫眼神诡异","imageCount":6},
+								{"topic":"第二集：后山捡到神秘小绿瓶","angle":"金手指觉醒","sourceExcerpt":"小绿瓶催熟灵草","cliffhanger":"窗外脚步逼近","imageCount":7},
+								{"topic":"第三集：暗室反杀惊天反转","angle":"智斗高潮","sourceExcerpt":"韩立识破夺舍阴谋","cliffhanger":"真正危机才刚开始","imageCount":9}
+							]
+						}`,
+					},
+				}},
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(mockAPI.Close)
+
+	srv, stopJobs := setupTestServer(t, "")
+	defer stopJobs()
+	_, err := settings.Update(func(st *settings.Settings) error {
+		st.Providers = append(st.Providers, settings.Provider{
+			ID:      "mockrec",
+			Name:    "MockRec",
+			Kind:    "openai",
+			Purpose: "text",
+			BaseURL: mockAPI.URL + "/v1",
+			Enabled: true,
+			Models:  []settings.Model{{ID: "txt-rec", Label: "Rec", Kind: "text"}},
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = secrets.Set("provider:mockrec", "sk-test")
+	h := srv.Handler()
+
+	rr := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/analyze", map[string]any{
+		"title":            "凡人传",
+		"text":             strings.Repeat("韩立在七玄门后山发现墨绿色小瓶，连夜试药催熟千年灵草，识破墨大夫图谋。", 40),
+		"splitMode":        "episodes",
+		"episodeCount":     0,
+		"episodeCountAuto": true,
+		"imageCountAuto":   true,
+		"modelRef":         "mockrec:txt-rec",
+	})
+	if rr.Code != 200 {
+		t.Fatalf("analyze auto counts failed: %d %s", rr.Code, rr.Body.String())
+	}
+	var out struct {
+		Episodes                []BatchTopicItem `json:"episodes"`
+		RecommendedEpisodeCount int              `json:"recommendedEpisodeCount"`
+		RecommendedImageCount   int              `json:"recommendedImageCount"`
+		PacingReason            string           `json:"pacingReason"`
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &out)
+	if !strings.Contains(capturedPrompt, "AI 智能推荐集数") || !strings.Contains(capturedPrompt, "AI 按每集戏份智能推荐张数") {
+		t.Fatalf("expected AI recommendation prompts sent to LLM, got: %s", capturedPrompt)
+	}
+	if out.RecommendedEpisodeCount != 3 || len(out.Episodes) != 3 || out.Episodes[2].ImageCount != 9 || out.PacingReason == "" {
+		t.Fatalf("unexpected AI-recommended analyze response: %+v", out)
+	}
+}

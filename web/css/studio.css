@@ -8922,3 +8922,73 @@ dialog.modal-resource-editor .modal-body {
 @media (prefers-reduced-motion: reduce) {
   .pc-bible-studio-card { transition: none; }
 }
+
+/* ==================== Novel Source Fullscreen Review Studio (#318) ==================== */
+.pc-novel-source-studio-body {
+  display: grid;
+  grid-template-columns: minmax(360px, 46%) minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.pc-novel-source-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  padding: 14px 18px 18px;
+  background: var(--surface);
+  border-right: 1px solid var(--line);
+  overflow: hidden;
+}
+.pc-novel-source-strategy {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  flex-shrink: 0;
+}
+.pc-novel-source-ta {
+  flex: 1;
+  min-height: 200px;
+  width: 100%;
+  resize: none;
+  padding: 14px 16px;
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1.75;
+  background: var(--paper);
+  border-radius: 10px;
+  overflow-y: auto;
+}
+.pc-novel-ep-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--paper);
+}
+.pc-novel-pacing-note {
+  padding: 7px 11px;
+  border-radius: 8px;
+  background: var(--accent-soft, rgba(196, 62, 47, 0.08));
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line));
+  color: var(--accent);
+  font-size: 12px;
+  line-height: 1.5;
+}
+@media (max-width: 960px) {
+  .pc-novel-source-studio-body {
+    grid-template-columns: 1fr;
+    grid-template-rows: minmax(280px, 45%) minmax(0, 1fr);
+  }
+  .pc-novel-source-pane {
+    border-right: none;
+    border-bottom: 1px solid var(--line);
+    overflow-y: auto;
+  }
+}

@@ -306,8 +306,10 @@ func (s *Server) canvasNovelAnalyze(w http.ResponseWriter, r *http.Request) (any
 		ExistingBible     *NovelBible `json:"existingBible"`
 		IncrementalBible  bool        `json:"incrementalBible"`
 		SplitMode         string      `json:"splitMode"`         // single | episodes
-		EpisodeCount      int         `json:"episodeCount"`      // 1..15
-		DefaultImageCount int         `json:"defaultImageCount"` // 4..12
+		EpisodeCount      int         `json:"episodeCount"`      // 1..15 (0 = AI recommended)
+		EpisodeCountAuto  bool        `json:"episodeCountAuto"`  // true = AI recommends episode count (#318)
+		DefaultImageCount int         `json:"defaultImageCount"` // 4..12 (0 = AI recommended)
+		ImageCountAuto    bool        `json:"imageCountAuto"`    // true = AI recommends per-episode image count (#318)
 		NarrativePOV      string      `json:"narrativePov"`      // first_person | third_person | dialogue
 		Direction         string      `json:"direction"`
 		ModelRef          string      `json:"modelRef"`
@@ -331,25 +333,44 @@ func (s *Server) canvasNovelAnalyze(w http.ResponseWriter, r *http.Request) (any
 		sliced := sliceNovelByRuneWindow(meta, content, req.StartRune, req.WindowRunes)
 		rawText = strings.TrimSpace(asString(sliced["text"]))
 	}
-	if len([]rune(rawText)) < 20 {
+	runeLen := len([]rune(rawText))
+	if runeLen < 20 {
 		return nil, bad("请先粘贴至少 20 字的小说原文或导入 .txt / .md 文件")
 	}
 	splitMode := strings.ToLower(strings.TrimSpace(req.SplitMode))
 	if splitMode != "episodes" {
 		splitMode = "single"
 	}
+
+	epAuto := splitMode == "episodes" && (req.EpisodeCountAuto || req.EpisodeCount <= 0)
+	imgAuto := req.ImageCountAuto || req.DefaultImageCount <= 0
+
 	epCount := req.EpisodeCount
+	minRecEp, maxRecEp := 2, 4
 	if splitMode == "single" {
 		epCount = 1
-	} else {
-		if epCount <= 0 {
-			matches := reNovelChapterHeading.FindAllString(rawText, 16)
-			if len(matches) >= 2 && len(matches) <= 12 {
-				epCount = len(matches)
-			} else {
-				epCount = 3
+	} else if epAuto {
+		matches := reNovelChapterHeading.FindAllString(rawText, 16)
+		switch {
+		case runeLen < 2500:
+			minRecEp, maxRecEp, epCount = 1, 2, 2
+		case runeLen < 6500:
+			minRecEp, maxRecEp, epCount = 2, 4, 3
+		case runeLen < 14000:
+			minRecEp, maxRecEp, epCount = 3, 6, 4
+		default:
+			minRecEp, maxRecEp, epCount = 4, 8, 6
+		}
+		if len(matches) >= 2 && len(matches) <= 10 {
+			epCount = len(matches)
+			if epCount < minRecEp {
+				minRecEp = epCount
+			}
+			if epCount > maxRecEp {
+				maxRecEp = epCount
 			}
 		}
+	} else {
 		if epCount < 2 {
 			epCount = 2
 		}
@@ -368,6 +389,23 @@ func (s *Server) canvasNovelAnalyze(w http.ResponseWriter, r *http.Request) (any
 		povRule = "名场面对话冲突驱动 + 短句旁白"
 	}
 
+	epTaskDesc := fmt.Sprintf("严格拆解 %d 集爆款漫画推文大纲（episodes）", epCount)
+	epModeHint := fmt.Sprintf("固定 %d 集", epCount)
+	if splitMode == "single" {
+		epTaskDesc = "浓缩为 1 篇高能爆款漫画推文大纲（episodes，严格 1 集）"
+		epModeHint = "单篇 1 集"
+	} else if epAuto {
+		epTaskDesc = fmt.Sprintf("由你根据原文情节密度、反转节点与自然断章位置，AI 自主推荐并拆解最合适的集数（建议 %d~%d 集，绝不硬凑水字数也绝不生硬腰斩高潮），并在 pacingReason 中用一句话简述分集与张数理由", minRecEp, maxRecEp)
+		epModeHint = fmt.Sprintf("AI 智能推荐集数（参考范围 %d~%d 集）", minRecEp, maxRecEp)
+	}
+
+	imgRuleDesc := fmt.Sprintf("建议配图张数（严格围绕 %d 张设定）", defImages)
+	imgModeHint := fmt.Sprintf("每集约 %d 张图", defImages)
+	if imgAuto {
+		imgRuleDesc = "由你按本集戏份与画面切换密度自主推荐配图张数（5~10 张之间弹性分配：动作/反转密集的高潮集可给 8~10 张，铺垫悬念集给 5~7 张）"
+		imgModeHint = "AI 按每集戏份智能推荐张数（5~10 张）"
+	}
+
 	sysPrompt := fmt.Sprintf(`你是顶级小说漫画推文总导演与世界观美术设定师，精通把长短篇小说改编成高完读率、强悬念钩子、跨画面角色/道具/场景严格一致的漫画推文。
 请从用户提供的小说文本中完成两项核心任务：
 
@@ -379,16 +417,17 @@ func (s *Server) canvasNovelAnalyze(w http.ResponseWriter, r *http.Request) (any
    - 场景的 description 只能写时代建筑结构、室内外标志性陈设、主色调与光影天气氛围（25~60字），**严禁写入任何人物**。
 3. ID 命名固定规范：人物用 char_1, char_2...；道具用 prop_1, prop_2...；场景用 scene_1, scene_2...。
 
-【任务二：拆解 %d 集爆款漫画推文大纲（episodes）】
+【任务二：%s】
 1. 推文叙事铁律（%s）：绝不平铺直叙写流水账！每集必须具备：
    - topic：极具点击欲的推文悬念钩子主标题（14~28字，突出身份反差/极端处境/反常举动）
    - angle：本集核心爽点或情绪冲突切入点（15~35字）
    - sourceExcerpt：从原文提炼出的本集关键情节脉络与核心台词细纲（120~280字，保留原著名场面台词与细节供下游分镜导演使用）
    - cliffhanger：本集最后一页的断章卡点悬念（15~35字，卡在反转揭晓前一秒，严禁剧透大结局）
-   - imageCount：建议配图张数（围绕 %d 张在 5~10 张之间按情节密度设定）
+   - imageCount：%s
 
 严格只输出一个合法 JSON 对象，不要包含 Markdown 代码块或任何解释：
 {
+  "pacingReason": "简述为何拆为该集数及每集张数安排（35字内）",
   "bible": {
     "title": "书名或推文代号",
     "genre": "题材类型（如古风仙侠/现代言情/规则怪谈/悬疑推理）",
@@ -406,13 +445,13 @@ func (s *Server) canvasNovelAnalyze(w http.ResponseWriter, r *http.Request) (any
       "imageCount": %d
     }
   ]
-}`, epCount, povRule, defImages, defImages)
+}`, epTaskDesc, povRule, imgRuleDesc, defImages)
 
 	var userMsg strings.Builder
 	if strings.TrimSpace(req.Title) != "" {
 		userMsg.WriteString("【小说标题】" + strings.TrimSpace(req.Title) + "\n")
 	}
-	userMsg.WriteString(fmt.Sprintf("【拆解模式】%s（共 %d 集，默认每集约 %d 张图，视角：%s）\n", splitMode, epCount, defImages, povRule))
+	userMsg.WriteString(fmt.Sprintf("【拆解模式】%s（%s，%s，原文约 %d 字，视角：%s）\n", splitMode, epModeHint, imgModeHint, runeLen, povRule))
 	if dir := strings.TrimSpace(req.Direction); dir != "" {
 		userMsg.WriteString("【改编重点/偏好提示】" + dir + "\n")
 	}
@@ -443,8 +482,9 @@ func (s *Server) canvasNovelAnalyze(w http.ResponseWriter, r *http.Request) (any
 	}
 	raw := strings.TrimSpace(asString(chatRes["text"]))
 	var parsed struct {
-		Bible    NovelBible `json:"bible"`
-		Episodes []struct {
+		PacingReason string     `json:"pacingReason"`
+		Bible        NovelBible `json:"bible"`
+		Episodes     []struct {
 			Topic         string `json:"topic"`
 			Title         string `json:"title"`
 			Angle         string `json:"angle"`
@@ -468,6 +508,7 @@ func (s *Server) canvasNovelAnalyze(w http.ResponseWriter, r *http.Request) (any
 	}
 
 	var episodes []BatchTopicItem
+	imgSum := 0
 	for i, ep := range parsed.Episodes {
 		tp := firstStr(strings.TrimSpace(ep.Topic), strings.TrimSpace(ep.Title))
 		if tp == "" {
@@ -477,6 +518,11 @@ func (s *Server) canvasNovelAnalyze(w http.ResponseWriter, r *http.Request) (any
 		if excerpt == "" && epCount == 1 {
 			excerpt = firstNRunes(rawText, 600)
 		}
+		cnt := clampBatchImageCount(ep.ImageCount, defImages)
+		if !imgAuto && ep.ImageCount <= 0 {
+			cnt = defImages
+		}
+		imgSum += cnt
 		episodes = append(episodes, BatchTopicItem{
 			ID:            "tp_" + newShortID(),
 			Index:         len(episodes),
@@ -484,7 +530,7 @@ func (s *Server) canvasNovelAnalyze(w http.ResponseWriter, r *http.Request) (any
 			Angle:         strings.TrimSpace(ep.Angle),
 			SourceExcerpt: excerpt,
 			Cliffhanger:   strings.TrimSpace(ep.Cliffhanger),
-			ImageCount:    clampBatchImageCount(ep.ImageCount, defImages),
+			ImageCount:    cnt,
 			Enabled:       true,
 			Status:        "pending",
 		})
@@ -493,6 +539,7 @@ func (s *Server) canvasNovelAnalyze(w http.ResponseWriter, r *http.Request) (any
 		}
 	}
 	if len(episodes) == 0 {
+		imgSum = defImages
 		episodes = append(episodes, BatchTopicItem{
 			ID:            "tp_" + newShortID(),
 			Index:         0,
@@ -502,6 +549,11 @@ func (s *Server) canvasNovelAnalyze(w http.ResponseWriter, r *http.Request) (any
 			Enabled:       true,
 			Status:        "pending",
 		})
+	}
+	avgImgs := clampBatchImageCount((imgSum+len(episodes)/2)/len(episodes), defImages)
+	pacingReason := strings.TrimSpace(parsed.PacingReason)
+	if pacingReason == "" && (epAuto || imgAuto) {
+		pacingReason = fmt.Sprintf("AI 结合原文约 %d 字的剧情节点，推荐拆为 %d 集、平均每集 %d 张图", runeLen, len(episodes), avgImgs)
 	}
 
 	recs := s.recommendArticleStyles(
@@ -518,11 +570,14 @@ func (s *Server) canvasNovelAnalyze(w http.ResponseWriter, r *http.Request) (any
 	}
 
 	return map[string]any{
-		"bible":             normBible,
-		"episodes":          episodes,
-		"recommendedStyle":  recommendedStyle,
-		"recommendedStyles": recs,
-		"model":             chatRes["model"],
+		"bible":                   normBible,
+		"episodes":                episodes,
+		"recommendedEpisodeCount": len(episodes),
+		"recommendedImageCount":   avgImgs,
+		"pacingReason":            pacingReason,
+		"recommendedStyle":        recommendedStyle,
+		"recommendedStyles":       recs,
+		"model":                   chatRes["model"],
 	}, nil
 }
 
