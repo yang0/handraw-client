@@ -9,12 +9,15 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/yang0/handraw-client/internal/resources"
 )
 
 const (
 	discoveryLimit    = 50
 	discoveryCacheKey = "site_discovery_v3"
 	discoveryCacheTTL = 5 * time.Minute
+	discoveryTimeout  = 12 * time.Second
 )
 
 type discoveryQuality struct {
@@ -60,6 +63,7 @@ type discoveryResourceRanking struct {
 }
 
 type discoveryBoot struct {
+	Works              []discoverySourceItem
 	Topics             []discoverySourceItem
 	Inspirations       []discoverySourceItem
 	OfficialOverrides  []discoverySourceItem
@@ -104,36 +108,110 @@ func (s *Server) siteDiscover(_ http.ResponseWriter, r *http.Request) (any, erro
 		return cached, nil
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), discoveryTimeout)
 	defer cancel()
 	var works struct{ Items []discoverySourceItem }
 	var boot discoveryBoot
 	var catalog struct{ Resources []discoverySourceItem }
-	results := make(chan error, 3)
-	for path, dest := range map[string]any{
-		"/api/works/feed?sort=newest&limit=100": &works,
-		"/api/boot?surface=discover":            &boot,
-		"/data/catalog.json":                    &catalog,
-	} {
-		go func() { results <- s.Site.Public(ctx, http.MethodGet, path, nil, dest) }()
+
+	type fetchTarget struct {
+		key  string
+		path string
+		dest any
 	}
-	failed := false
-	for range cap(results) {
-		if err := <-results; err != nil {
-			failed = true
-			cancel()
-		}
+	type fetchResult struct {
+		key string
+		err error
 	}
-	if failed || works.Items == nil || boot.Topics == nil || catalog.Resources == nil {
+	targets := []fetchTarget{
+		{key: "works", path: "/api/works/feed?sort=newest&limit=100", dest: &works},
+		{key: "boot", path: "/api/boot?surface=discover", dest: &boot},
+		{key: "catalog", path: "/data/catalog.json", dest: &catalog},
+	}
+	results := make(chan fetchResult, len(targets))
+	for _, t := range targets {
+		go func(t fetchTarget) {
+			results <- fetchResult{key: t.key, err: s.Site.Public(ctx, http.MethodGet, t.path, nil, t.dest)}
+		}(t)
+	}
+	errs := make(map[string]error, len(targets))
+	for range targets {
+		res := <-results
+		errs[res.key] = res.err
+	}
+
+	allComplete := errs["works"] == nil && errs["boot"] == nil && errs["catalog"] == nil &&
+		works.Items != nil && boot.Topics != nil && catalog.Resources != nil
+	hasPartialPrimary := (errs["works"] == nil && len(works.Items) > 0) ||
+		(errs["boot"] == nil && (len(boot.Works) > 0 || len(boot.Inspirations) > 0 || len(boot.Topics) > 0))
+
+	if !allComplete && !hasPartialPrimary {
 		if hasCache {
 			cached.Offline = true
 			return cached, nil
 		}
 		return discoveryFeed{SiteBase: base, Offline: true, Items: []discoveryCard{}}, nil
 	}
-	feed := discoveryFeed{SiteBase: base, CachedAt: time.Now(), Items: buildDiscoveryCards(base, works.Items, boot, catalog.Resources)}
-	_ = s.DB.SetKV(discoveryCacheKey, feed)
+
+	worksItems := works.Items
+	if len(worksItems) == 0 && len(boot.Works) > 0 {
+		worksItems = boot.Works
+	}
+	catItems := catalog.Resources
+	if errs["catalog"] != nil && len(catItems) == 0 {
+		catItems = localPackDiscoveryResources()
+	}
+
+	cards := buildDiscoveryCards(base, worksItems, boot, catItems)
+	if !allComplete && len(cards) == 0 && hasCache {
+		cached.Offline = true
+		return cached, nil
+	}
+	feed := discoveryFeed{SiteBase: base, CachedAt: time.Now(), Items: cards}
+	if allComplete {
+		_ = s.DB.SetKV(discoveryCacheKey, feed)
+	}
 	return feed, nil
+}
+
+func localPackDiscoveryResources() []discoverySourceItem {
+	p := resources.Current()
+	if p == nil {
+		return nil
+	}
+	out := make([]discoverySourceItem, 0, len(p.Styles)+len(p.Layouts))
+	for _, st := range p.Styles {
+		img := strings.TrimSpace(st.RemoteImageURL)
+		if img == "" && strings.TrimSpace(st.Image) != "" {
+			img = "/" + strings.TrimLeft(strings.ReplaceAll(st.Image, `\`, "/"), "/")
+		}
+		if st.Number == "" || img == "" {
+			continue
+		}
+		out = append(out, discoverySourceItem{
+			ID:     st.Number,
+			Kind:   "style",
+			Name:   firstDiscoveryText(st.NameZh, st.GenerationName, st.Number),
+			Image:  img,
+			Author: firstDiscoveryText(st.AuthorName, st.Author),
+		})
+	}
+	for _, ly := range p.Layouts {
+		img := strings.TrimSpace(ly.Image)
+		if img != "" && !strings.HasPrefix(img, "http://") && !strings.HasPrefix(img, "https://") {
+			img = "/" + strings.TrimLeft(strings.ReplaceAll(img, `\`, "/"), "/")
+		}
+		if ly.ID == "" || img == "" {
+			continue
+		}
+		out = append(out, discoverySourceItem{
+			ID:    ly.ID,
+			Kind:  "layout",
+			Name:  firstDiscoveryText(ly.Name, ly.NameEn, ly.ID),
+			Image: img,
+		})
+	}
+	return out
 }
 
 func buildDiscoveryCards(base string, works []discoverySourceItem, boot discoveryBoot, catalog []discoverySourceItem) []discoveryCard {

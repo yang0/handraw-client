@@ -64,15 +64,20 @@ func TestRunSitePersistsRemoteURLBeforeDownloadAndRetriesWithoutDoubleCharge(t *
 	}))
 	defer srv.Close()
 
+	t.Setenv("HANDRAW_HOME", tmp)
 	t.Setenv("HANDRAW_SECRETS", "memory")
-	t.Cleanup(func() { _ = secrets.Delete(secrets.SiteToken) })
+	settings.Reset()
+	t.Cleanup(func() {
+		settings.Reset()
+		_ = secrets.Delete(secrets.SiteToken)
+	})
 	_ = secrets.Set(secrets.SiteToken, "hwt_test_311")
 	_, _ = settings.Update(func(st *settings.Settings) error {
 		st.SiteBase = srv.URL
 		st.WorksDir = tmp
 		return nil
 	})
-	sc := site.New(srv.URL)
+	sc := site.NewWithBase(srv.URL, "test")
 	mgr := New(db, sc, nil)
 	mgr.SiteDownloadRetryDelay = 10 * time.Millisecond
 

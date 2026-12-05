@@ -7,10 +7,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"testing"
+	"time"
 
 	"github.com/yang0/handraw-client/internal/appdir"
 	"github.com/yang0/handraw-client/internal/harnesses"
@@ -559,15 +563,140 @@ func load() Settings {
 	s.SkillMarkets = backfillOfficialMarkets(s.SkillMarkets, DefaultSkillMarkets())
 	s.ObsidianMarkets = backfillOfficialMarkets(s.ObsidianMarkets, DefaultObsidianMarkets())
 	s.AutoShare = NormalizeAutoShare(s.AutoShare)
+	dirty := false
+	if !testing.Testing() {
+		if healPollutedSettings(&s, isLoopbackAddrListening) {
+			dirty = true
+		}
+	}
 	if s.DefaultModelMigratedVersion != CurrentDefaultModelMigration {
 		curDef := strings.TrimSpace(s.DefaultModel)
 		if curDef == "" || strings.EqualFold(curDef, "site:gpt-image-2.5") {
 			s.DefaultModel = DefaultSiteImageModelRef
 		}
 		s.DefaultModelMigratedVersion = CurrentDefaultModelMigration
+		dirty = true
+	}
+	if dirty {
 		_ = save(s)
 	}
 	return s
+}
+
+func isLoopbackAddrListening(addr string) bool {
+	conn, err := net.DialTimeout("tcp", addr, 150*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
+}
+
+func isLoopbackHostname(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(strings.Trim(host, "[]")))
+	if h == "localhost" || strings.HasSuffix(h, ".localhost") {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		return ip.IsLoopback()
+	}
+	return false
+}
+
+func isDeletedTempTestPath(raw string) bool {
+	p := strings.TrimSpace(raw)
+	if p == "" {
+		return false
+	}
+	if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	norm := strings.ToLower(strings.ReplaceAll(filepath.Clean(p), `\`, "/"))
+	origSegs := strings.Split(strings.ReplaceAll(filepath.Clean(p), `\`, "/"), "/")
+	inTemp := strings.Contains(norm, "/temp/") || strings.Contains(norm, "/tmp/") || strings.Contains(norm, "/var/folders/")
+	if tmpRoot := strings.TrimSpace(os.TempDir()); tmpRoot != "" {
+		tmpNorm := strings.ToLower(strings.ReplaceAll(filepath.Clean(tmpRoot), `\`, "/"))
+		if strings.HasPrefix(norm, tmpNorm+"/") {
+			inTemp = true
+		}
+	}
+	if !inTemp {
+		return false
+	}
+	for _, seg := range origSegs {
+		if strings.HasPrefix(seg, "Test") && len(seg) > 4 {
+			return true
+		}
+		low := strings.ToLower(seg)
+		if strings.HasPrefix(low, "handraw-test-") ||
+			strings.HasPrefix(low, "hw") ||
+			low == "demo-vault" ||
+			low == "sync-test-vault" ||
+			low == "harness-vault" {
+			return true
+		}
+	}
+	return false
+}
+
+// healPollutedSettings repairs settings.json fields accidentally overwritten by
+// historical un-isolated `go test` runs (ephemeral dead 127.0.0.1 httptest
+// SiteBase, deleted t.TempDir() WorksDir, or deleted temp test vaults) (#313).
+func healPollutedSettings(s *Settings, probeLoopback func(addr string) bool) bool {
+	if s == nil {
+		return false
+	}
+	dirty := false
+	defBase := Defaults().SiteBase
+	if curBase := strings.TrimSpace(s.SiteBase); curBase != "" && !strings.EqualFold(curBase, defBase) {
+		if strings.TrimSpace(os.Getenv("HANDRAW_ALLOW_LOCAL_SITE")) == "" {
+			if u, err := url.Parse(curBase); err == nil && isLoopbackHostname(u.Hostname()) {
+				port := u.Port()
+				if port == "" {
+					if strings.EqualFold(u.Scheme, "https") {
+						port = "443"
+					} else {
+						port = "80"
+					}
+				}
+				alive := false
+				if probeLoopback != nil {
+					alive = probeLoopback(net.JoinHostPort(u.Hostname(), port))
+				}
+				if !alive {
+					s.SiteBase = defBase
+					dirty = true
+				}
+			}
+		}
+	}
+
+	defWorks := appdir.DefaultWorks()
+	if !strings.EqualFold(filepath.Clean(s.WorksDir), filepath.Clean(defWorks)) && isDeletedTempTestPath(s.WorksDir) {
+		s.WorksDir = defWorks
+		dirty = true
+	}
+
+	if len(s.ArticleVaultDirs) > 0 {
+		kept := make([]string, 0, len(s.ArticleVaultDirs))
+		for _, vd := range s.ArticleVaultDirs {
+			if isDeletedTempTestPath(vd) {
+				dirty = true
+				continue
+			}
+			kept = append(kept, vd)
+		}
+		s.ArticleVaultDirs = kept
+	}
+	if isDeletedTempTestPath(s.ArticleVaultDir) {
+		if len(s.ArticleVaultDirs) > 0 {
+			s.ArticleVaultDir = s.ArticleVaultDirs[0]
+		} else {
+			s.ArticleVaultDir = ""
+		}
+		dirty = true
+	}
+	return dirty
 }
 
 func save(s Settings) error {

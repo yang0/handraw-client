@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"testing"
 )
 
 const (
@@ -22,8 +23,10 @@ type driveInfo struct {
 }
 
 var (
-	once sync.Once
-	root string
+	mu            sync.Mutex
+	customRoot    string
+	defaultCached string
+	testFallback  string
 )
 
 // Root is the data directory:
@@ -34,24 +37,47 @@ var (
 //   - On macOS: ~/Library/Application Support/handraw-client.
 //   - Elsewhere: $XDG_DATA_HOME/handraw-client or ~/.local/share/handraw-client.
 //
-// HANDRAW_HOME always overrides it (tests, portable installs).
+// SetRoot (explicit test override) and HANDRAW_HOME always take precedence.
+// Under `go test` (`testing.Testing()`), Root never falls through to the real
+// per-user directory so un-isolated tests cannot pollute user data (#313).
 func Root() string {
-	once.Do(func() {
-		if v := os.Getenv("HANDRAW_HOME"); v != "" {
-			root = v
-		} else {
-			root = defaultRoot()
+	mu.Lock()
+	defer mu.Unlock()
+
+	if customRoot != "" {
+		_ = os.MkdirAll(customRoot, 0o755)
+		return customRoot
+	}
+	if v := strings.TrimSpace(os.Getenv("HANDRAW_HOME")); v != "" {
+		_ = os.MkdirAll(v, 0o755)
+		return v
+	}
+	if testing.Testing() {
+		if testFallback == "" {
+			dir, err := os.MkdirTemp("", "handraw-test-home-*")
+			if err != nil {
+				dir = filepath.Join(os.TempDir(), "handraw-test-home")
+			}
+			testFallback = dir
 		}
-		_ = os.MkdirAll(root, 0o755)
-	})
-	return root
+		_ = os.MkdirAll(testFallback, 0o755)
+		return testFallback
+	}
+	if defaultCached == "" {
+		defaultCached = defaultRoot()
+	}
+	_ = os.MkdirAll(defaultCached, 0o755)
+	return defaultCached
 }
 
-// SetRoot overrides the root (tests only); must run before Root is used.
+// SetRoot overrides the root (tests only). Passing "" clears the explicit override.
 func SetRoot(dir string) {
-	once.Do(func() {})
-	root = dir
-	_ = os.MkdirAll(root, 0o755)
+	mu.Lock()
+	defer mu.Unlock()
+	customRoot = strings.TrimSpace(dir)
+	if customRoot != "" {
+		_ = os.MkdirAll(customRoot, 0o755)
+	}
 }
 
 func defaultRoot() string {
@@ -256,6 +282,9 @@ func Settings() string        { return filepath.Join(Root(), "settings.json") }
 // On Windows, when Root() resides on a non-system drive (e.g. G:\handraw-client),
 // generated works default to <Root>\works so bulk images also stay off C:.
 func DefaultWorks() string {
+	if testing.Testing() {
+		return filepath.Join(Root(), "works")
+	}
 	return defaultWorksFor(runtime.GOOS, Root(), systemDriveRoot())
 }
 

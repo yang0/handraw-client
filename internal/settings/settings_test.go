@@ -2,6 +2,8 @@ package settings
 
 import (
 	"os"
+	"path/filepath"
+	"reflect"
 	"testing"
 
 	"github.com/yang0/handraw-client/internal/appdir"
@@ -65,7 +67,10 @@ func TestSettingsPersistenceAndUnifiedMarkets(t *testing.T) {
 func TestAutoUpdateModeMigration(t *testing.T) {
 	appdir.SetRoot(t.TempDir())
 	Reset()
-	t.Cleanup(Reset)
+	t.Cleanup(func() {
+		appdir.SetRoot("")
+		Reset()
+	})
 
 	// Fresh defaults -> "auto", LaunchAtLogin=false, TelemetryDisabled=true, no consent yet (#191).
 	if st0 := Get(); st0.EffectiveAutoUpdateMode() != "auto" || st0.LaunchAtLogin || !st0.TelemetryDisabled || st0.HasPrivacyConsent() {
@@ -97,7 +102,10 @@ func TestAutoUpdateModeMigration(t *testing.T) {
 func TestDefaultModelMigrationToGPTImage26(t *testing.T) {
 	appdir.SetRoot(t.TempDir())
 	Reset()
-	t.Cleanup(Reset)
+	t.Cleanup(func() {
+		appdir.SetRoot("")
+		Reset()
+	})
 
 	// 1. Fresh defaults use site:gpt-image-2.6.
 	if st := Get(); st.DefaultModel != DefaultSiteImageModelRef || st.DefaultModelMigratedVersion != CurrentDefaultModelMigration {
@@ -137,5 +145,69 @@ func TestDefaultModelMigrationToGPTImage26(t *testing.T) {
 	Reset()
 	if st3 := Get(); st3.DefaultModel != "openai:gpt-image-1" || st3.DefaultModelMigratedVersion != CurrentDefaultModelMigration {
 		t.Fatalf("expected custom BYOK defaultModel preserved, got model=%q migrated=%q", st3.DefaultModel, st3.DefaultModelMigratedVersion)
+	}
+}
+
+func TestHealPollutedSettingsRepairsDeadLoopbackAndDeletedTempPaths(t *testing.T) {
+	home := t.TempDir()
+	appdir.SetRoot(home)
+	Reset()
+	t.Cleanup(func() {
+		appdir.SetRoot("")
+		Reset()
+	})
+	t.Setenv("HANDRAW_ALLOW_LOCAL_SITE", "")
+
+	realVaultA := filepath.Join(home, "vault-a")
+	realVaultB := filepath.Join(home, "vault-b")
+	if err := os.MkdirAll(realVaultA, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(realVaultB, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	deletedTestWorks := filepath.Join(os.TempDir(), "TestRunSitePersistsRemoteURL731634969", "001")
+	deletedTempVault := filepath.Join(os.TempDir(), "hw129_7va2mady", "demo-vault")
+
+	// 1. Dead loopback httptest URL + deleted Go test temp worksDir + deleted temp vaults heal cleanly.
+	s := Defaults()
+	s.SiteBase = "http://127.0.0.1:55944"
+	s.WorksDir = deletedTestWorks
+	s.ArticleVaultDir = deletedTempVault
+	s.ArticleVaultDirs = []string{realVaultA, deletedTempVault, realVaultB}
+
+	changed := healPollutedSettings(&s, func(addr string) bool { return false })
+	if !changed {
+		t.Fatal("expected healPollutedSettings to report dirty=true")
+	}
+	if s.SiteBase != Defaults().SiteBase {
+		t.Fatalf("expected dead loopback siteBase healed to %q, got %q", Defaults().SiteBase, s.SiteBase)
+	}
+	if s.WorksDir != appdir.DefaultWorks() {
+		t.Fatalf("expected deleted temp worksDir healed to %q, got %q", appdir.DefaultWorks(), s.WorksDir)
+	}
+	if want := []string{realVaultA, realVaultB}; !reflect.DeepEqual(s.ArticleVaultDirs, want) {
+		t.Fatalf("expected real vaults preserved and dead temp vault pruned, got %v want %v", s.ArticleVaultDirs, want)
+	}
+	if s.ArticleVaultDir != realVaultA {
+		t.Fatalf("expected active ArticleVaultDir to fall back to %q, got %q", realVaultA, s.ArticleVaultDir)
+	}
+
+	// 2. Live local dev server on loopback OR custom HTTPS domain is preserved.
+	liveDev := Defaults()
+	liveDev.SiteBase = "http://127.0.0.1:3000"
+	if healPollutedSettings(&liveDev, func(addr string) bool { return addr == "127.0.0.1:3000" }) {
+		t.Fatal("expected live local dev server to remain untouched")
+	}
+	if liveDev.SiteBase != "http://127.0.0.1:3000" {
+		t.Fatalf("unexpected siteBase change: %q", liveDev.SiteBase)
+	}
+
+	customHTTPS := Defaults()
+	customHTTPS.SiteBase = "https://mirror.example.com"
+	customHTTPS.WorksDir = filepath.FromSlash("/data/user-custom-works-dir")
+	if healPollutedSettings(&customHTTPS, func(string) bool { return false }) {
+		t.Fatal("expected custom HTTPS domain and non-temp user folder to remain untouched")
 	}
 }

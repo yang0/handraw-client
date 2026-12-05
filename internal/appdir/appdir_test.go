@@ -174,6 +174,36 @@ func TestWindowsListFixedDrivesLive(t *testing.T) {
 	}
 }
 
+func TestRootIsolatesTestingAndHonorsDynamicHandrawHome(t *testing.T) {
+	SetRoot("")
+	t.Cleanup(func() { SetRoot("") })
+	t.Setenv("HANDRAW_HOME", "")
+
+	// 1. With no SetRoot and empty HANDRAW_HOME, go test must use an isolated temp directory.
+	r1 := Root()
+	if !strings.Contains(strings.ToLower(r1), "handraw-test-home") {
+		t.Fatalf("expected isolated test fallback root under go test, got %q", r1)
+	}
+
+	// 2. Subsequent t.Setenv("HANDRAW_HOME", ...) must dynamically take effect even after Root() ran.
+	customEnv := t.TempDir()
+	t.Setenv("HANDRAW_HOME", customEnv)
+	if got := Root(); got != customEnv {
+		t.Fatalf("expected dynamic HANDRAW_HOME %q, got %q", customEnv, got)
+	}
+
+	// 3. Explicit SetRoot overrides HANDRAW_HOME, and SetRoot("") clears the override.
+	override := t.TempDir()
+	SetRoot(override)
+	if got := Root(); got != override {
+		t.Fatalf("expected SetRoot override %q, got %q", override, got)
+	}
+	SetRoot("")
+	if got := Root(); got != customEnv {
+		t.Fatalf("expected clearing SetRoot to fall back to HANDRAW_HOME %q, got %q", customEnv, got)
+	}
+}
+
 // selectWindowsRoot builds paths with filepath.Join, which only understands
 // drive letters on Windows; on macOS/Linux these cases are meaningless (#167).
 func skipUnlessWindowsPaths(t *testing.T) {

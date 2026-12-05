@@ -302,3 +302,46 @@ func TestDiscoveryInspirationsAndServerResourceRanking(t *testing.T) {
 		t.Fatalf("expected third card to be top ranked style, got %+v", cards[2])
 	}
 }
+
+func TestSiteDiscoverDegradesGracefullyOnPartialUpstreamFailure(t *testing.T) {
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/works/feed":
+			// Simulate /api/works/feed failing while /api/boot?surface=discover succeeds with works + inspirations.
+			http.Error(w, "bad gateway", http.StatusBadGateway)
+		case "/api/boot":
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{
+				"works":[{"id":"boot_w1","author":"alice","images":["/generated/w1.png"],"publishedAtMs":100}],
+				"inspirations":[{"id":"boot_insp1","title":"灵感卡片","imageUrl":"/generated/i1.webp","width":800,"height":1000,"createdAtMs":90}],
+				"topics":[{"id":"boot_t1","title":"社区讨论","publishedAtMs":80}]
+			}`)
+		case "/data/catalog.json":
+			// Simulate /data/catalog.json also failing so local pack resources supply style cards.
+			http.Error(w, "gateway timeout", http.StatusGatewayTimeout)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mock.Close()
+
+	srv, _ := setupTestServer(t, mock.URL)
+	resp := doReq(t, srv.Handler(), srv.Token, "GET", "/api/site/discover", nil)
+	if resp.Code != 200 {
+		t.Fatalf("expected 200 OK on partial upstream failure, got %d %s", resp.Code, resp.Body.String())
+	}
+	var feed discoveryFeed
+	if err := json.Unmarshal(resp.Body.Bytes(), &feed); err != nil {
+		t.Fatalf("unmarshal feed: %v", err)
+	}
+	if feed.Offline || len(feed.Items) < 3 {
+		t.Fatalf("expected non-offline degraded feed with boot works + inspirations + local styles, got offline=%v items=%+v", feed.Offline, feed.Items)
+	}
+	kinds := map[string]bool{}
+	for _, it := range feed.Items {
+		kinds[it.Kind] = true
+	}
+	if !kinds["work"] || !kinds["inspiration"] || !kinds["style"] {
+		t.Fatalf("expected work, inspiration, and local-pack style cards in degraded feed, got kinds=%v", kinds)
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"sync"
+	"testing"
 
 	"github.com/zalando/go-keyring"
 )
@@ -24,7 +25,9 @@ var (
 )
 
 // memory mode is for tests and machines with no credential store.
-func memory() bool { return os.Getenv("HANDRAW_SECRETS") == "memory" }
+// Always enabled under `go test` so unit tests can never overwrite or delete
+// credentials in the real OS keyring (#313).
+func memory() bool { return os.Getenv("HANDRAW_SECRETS") == "memory" || testing.Testing() }
 
 func Set(name, value string) error {
 	if memory() {

@@ -76,6 +76,7 @@ func setupTestServer(t *testing.T, mockSiteURL string) (*Server, context.CancelF
 	settings.Reset()
 	profile.SetHome(filepath.Join(root, "profile"))
 	t.Cleanup(func() {
+		appdir.SetRoot("")
 		profile.SetHome("")
 		settings.Reset()
 	})
