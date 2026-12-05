@@ -1028,6 +1028,7 @@ export function createNovelPromoController({
 
     const paintSourcePane = () => {
       clear(sourcePaneEl);
+      const isAnalyzing = analyzingIds.has(node.id);
 
       const splitVal = getSplitSelectValue(node);
       const splitSel = el("select", { class: "select select-sm", style: { flex: "1", minWidth: "160px" } },
@@ -1144,7 +1145,14 @@ export function createNovelPromoController({
         el("label", { class: "row muted", style: { gap: "5px", alignItems: "center", fontSize: "11.5px", cursor: "pointer" } },
           incChk,
           el("span", null, "连载增量合并设定圣经（拆解新片段时保留已有角色定妆图，仅追加新出场角色/道具/场景）")
-        )
+        ),
+        el("button", {
+          type: "button",
+          class: "btn btn-sm btn-primary",
+          style: { width: "100%", marginTop: "2px" },
+          disabled: isAnalyzing,
+          onClick: () => { void runNovelAnalyze(node, { modelRefOverride: modelPicker.value || "" }); },
+        }, isAnalyzing ? "✨ 正在拆解人物/道具/场景与分集…" : "✨ AI 拆解当前选段（提取设定圣经 + 分集）")
       );
 
       const novelTa = el("textarea", {
@@ -1205,6 +1213,13 @@ export function createNovelPromoController({
             : el("span", { class: "muted", style: { fontSize: "12px" } }, "每集大纲将直接送入右侧「设定圣经 + 漫画推文导演台」生成分镜，可在此逐集增删、调整张数与断章钩子。")
         ),
         el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", alignItems: "center" } },
+          el("button", {
+            type: "button",
+            class: "btn btn-sm btn-primary",
+            disabled: isAnalyzing,
+            title: "按左侧当前原文与段数/张数配置，由 AI 拆解提取设定圣经与逐集大纲",
+            onClick: () => { void runNovelAnalyze(node); },
+          }, isAnalyzing ? "✨ 拆解中…" : (eps.length ? "✨ 重新 AI 拆解" : "✨ AI 拆解")),
           eps.length ? el("button", {
             type: "button",
             class: "btn btn-sm",
@@ -1218,7 +1233,7 @@ export function createNovelPromoController({
           }, eps.every((x) => x.enabled !== false) ? "全部停用" : "全部启用") : null,
           el("button", {
             type: "button",
-            class: "btn btn-sm btn-primary",
+            class: "btn btn-sm",
             onClick: () => {
               const newEp = {
                 id: shortId("tp"),
