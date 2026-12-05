@@ -1,18 +1,25 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"image"
+	"image/color"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/yang0/handraw-client/internal/jobs"
 	"github.com/yang0/handraw-client/internal/resources"
 	"github.com/yang0/handraw-client/internal/secrets"
 	"github.com/yang0/handraw-client/internal/settings"
@@ -1223,6 +1230,9 @@ func TestXHSBatchUnifiedThemeCoverMarkerAndSingleSlideOrTopicRun(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load P2 image: %v", err)
 	}
+	if p2Im.Idx != 1 || filepath.Base(p2Im.Path) != "02.png" {
+		t.Fatalf("incremental P2 must preserve slot index 1 (02.png), got idx=%d path=%q", p2Im.Idx, p2Im.Path)
+	}
 	if strings.Contains(p2Im.Prompt, "小红书封面图") {
 		t.Fatalf("body slide must not be prefixed with 小红书封面图, got %q", p2Im.Prompt)
 	}
@@ -1242,6 +1252,9 @@ func TestXHSBatchUnifiedThemeCoverMarkerAndSingleSlideOrTopicRun(t *testing.T) {
 	p3Im, err := srv.DB.GetImage(postData.Images[2].ImageID)
 	if err != nil {
 		t.Fatalf("load P3 image: %v", err)
+	}
+	if p3Im.Idx != 2 || filepath.Base(p3Im.Path) != "03.png" {
+		t.Fatalf("incremental P3 must preserve slot index 2 (03.png), got idx=%d path=%q", p3Im.Idx, p3Im.Path)
 	}
 	for _, want := range []string{
 		"小红书图文笔记的第 3/3 张结尾总结卡片",
@@ -1330,5 +1343,300 @@ func TestEffectiveSlideThemeForGeneration(t *testing.T) {
 	// 7. Empty slide theme stays empty.
 	if got := effectiveSlideThemeForGeneration(BatchSlidePlan{Role: "body"}, 1, 6, topic, WorkflowKindXHSBatch); got != "" {
 		t.Fatalf("empty slide theme must remain empty, got %q", got)
+	}
+}
+
+func makeSolidPNGBytes(t *testing.T, w, h int, c color.RGBA) []byte {
+	t.Helper()
+	im := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			im.SetRGBA(x, y, c)
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, im); err != nil {
+		t.Fatalf("encode test png: %v", err)
+	}
+	return buf.Bytes()
+}
+
+// #332: Regenerating a failed middle slide (e.g. P3 / slideIdx=2) must write to
+// 03.png (never overwriting P1's 01.png or the episode's primary run.json), and
+// redrawing P3 in place must immediately invalidate /files/local preview ETag/cache.
+func TestSingleSlideRegeneratePreservesSlotIndexAndPreviewCache(t *testing.T) {
+	srv, _ := setupTestServer(t, "http://127.0.0.1:1")
+	h := srv.Handler()
+
+	var imgSeq atomic.Int32
+	palette := []color.RGBA{
+		{R: 20, G: 200, B: 60, A: 255},  // 1st single-slide regen of P3: green
+		{R: 30, G: 90, B: 245, A: 255},  // 2nd single-slide redraw of P3: blue
+	}
+	var promptMu sync.Mutex
+	var capturedPrompts []string
+	mockAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/images/generations") {
+			var body struct {
+				Prompt string `json:"prompt"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			promptMu.Lock()
+			capturedPrompts = append(capturedPrompts, body.Prompt)
+			promptMu.Unlock()
+			n := int(imgSeq.Add(1)) - 1
+			col := palette[n%len(palette)]
+			pngBytes := makeSolidPNGBytes(t, 64, 64, col)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": []map[string]any{{"b64_json": base64.StdEncoding.EncodeToString(pngBytes)}},
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(mockAPI.Close)
+
+	_, err := settings.Update(func(st *settings.Settings) error {
+		st.Providers = append(st.Providers, settings.Provider{
+			ID:      "mockslot",
+			Name:    "MockSlot",
+			Kind:    "openai",
+			Purpose: "image",
+			BaseURL: mockAPI.URL + "/v1",
+			Enabled: true,
+			Models:  []settings.Model{{ID: "img-slot", Label: "Img Slot", Kind: "image"}},
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("update settings: %v", err)
+	}
+	_ = secrets.Set("provider:mockslot", "sk-slot-key")
+
+	srv.xhsBatch().pollInterval = 25 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	srv.Jobs.Start(ctx, 2)
+	srv.xhsBatch().SetParentContext(ctx)
+
+	batchDoc := XHSBatchDoc{
+		ID:            "xhsb_slot_332",
+		WorkflowKind:  WorkflowKindNovelPromo,
+		Title:         "炼骨崖测试画布",
+		Status:        "paused_error",
+		GateMode:      GatePlanFirst,
+		StyleStrategy: StyleStrategySingle,
+		OnError:       OnErrorPause,
+		VisualConfig: BatchVisualConfig{
+			ModelRef:   "mockslot:img-slot",
+			Style1:     "FA-001",
+			Resolution: "1k",
+			Ratio:      "3:4",
+		},
+		Items: []BatchTopicItem{
+			{
+				ID:           "ep1",
+				Index:        0,
+				Topic:        "山脚集合立军令状",
+				ImageCount:   4,
+				Enabled:      true,
+				Status:       "done",
+				PlanApproved: true,
+			},
+			{
+				ID:            "ep2",
+				Index:         1,
+				Topic:         "爬炼骨崖半空手滑",
+				ImageCount:    4,
+				Enabled:       true,
+				Status:        "partial",
+				PlanApproved:  true,
+				ResolvedStyle: "FA-001",
+				RunID:         "run_ep2_primary",
+				PlanSlides: []BatchSlidePlan{
+					{Index: 0, Role: "cover", VisualKind: "cover", Layout: "SC-001", Title: "P1封面", Theme: "P1悬念封面：正午惨白岩壁"},
+					{Index: 1, Role: "body", VisualKind: "comic_panel", Layout: "SC-001", Title: "P2铺垫", Theme: "P2画面：山脚抬头仰望陡坡"},
+					{Index: 2, Role: "body", VisualKind: "comic_panel", Layout: "SC-001", Title: "P3手滑", Theme: "P3特写：扶着竹竿一步一挪腿像灌铅"},
+					{Index: 3, Role: "summary", VisualKind: "cliffhanger", Layout: "SC-001", Title: "P4断章", Theme: "P4结尾钩子：崖顶朝下比小拇指"},
+				},
+			},
+		},
+	}
+
+	// Seed Episode 2's output folder and primary 4-slide run (P1/P2/P4 done, P3 failed).
+	topicSub := sanitizeName(firstNRunes(batchDoc.Items[1].Topic, 22))
+	epDir := filepath.Join(settings.Get().WorksDir, filepath.FromSlash(batchOutputRelDir(&batchDoc)), "02_"+topicSub)
+	if err := os.MkdirAll(filepath.Join(epDir, ".thumbs"), 0o755); err != nil {
+		t.Fatalf("mkdir epDir: %v", err)
+	}
+	p1OrigBytes := makeSolidPNGBytes(t, 64, 64, color.RGBA{R: 230, G: 40, B: 40, A: 255}) // red P1
+	p2OrigBytes := makeSolidPNGBytes(t, 64, 64, color.RGBA{R: 220, G: 180, B: 30, A: 255})
+	p4OrigBytes := makeSolidPNGBytes(t, 64, 64, color.RGBA{R: 150, G: 50, B: 210, A: 255})
+	p1Path := filepath.Join(epDir, "01.png")
+	p1Thumb := filepath.Join(epDir, ".thumbs", "01.jpg")
+	p2Path := filepath.Join(epDir, "02.png")
+	p4Path := filepath.Join(epDir, "04.png")
+	for p, b := range map[string][]byte{p1Path: p1OrigBytes, p1Thumb: p1OrigBytes, p2Path: p2OrigBytes, p4Path: p4OrigBytes} {
+		if err := os.WriteFile(p, b, 0o644); err != nil {
+			t.Fatalf("seed %s: %v", p, err)
+		}
+	}
+	if err := srv.DB.InsertRun(&store.Run{
+		ID:     "run_ep2_primary",
+		Mode:   "canvas",
+		Title:  "爬炼骨崖半空手滑",
+		Status: "partial",
+		Dir:    epDir,
+	}, []store.Image{
+		{ID: "img_ep2_0", RunID: "run_ep2_primary", Idx: 0, Status: "done", Path: p1Path, Thumb: p1Thumb, Theme: "P1"},
+		{ID: "img_ep2_1", RunID: "run_ep2_primary", Idx: 1, Status: "done", Path: p2Path, Thumb: p2Path, Theme: "P2"},
+		{ID: "img_ep2_2", RunID: "run_ep2_primary", Idx: 2, Status: "failed", Theme: "P3", Error: "upstream timeout"},
+		{ID: "img_ep2_3", RunID: "run_ep2_primary", Idx: 3, Status: "done", Path: p4Path, Thumb: p4Path, Theme: "P4"},
+	}); err != nil {
+		t.Fatalf("InsertRun primary: %v", err)
+	}
+	if err := jobs.WriteRunJSON(srv.DB, "run_ep2_primary"); err != nil {
+		t.Fatalf("WriteRunJSON primary: %v", err)
+	}
+	primaryRunJSONBefore, err := os.ReadFile(filepath.Join(epDir, "run.json"))
+	if err != nil {
+		t.Fatalf("read primary run.json: %v", err)
+	}
+
+	srv.xhsBatch().mu.Lock()
+	if err := srv.xhsBatch().saveDocLocked(&batchDoc); err != nil {
+		srv.xhsBatch().mu.Unlock()
+		t.Fatalf("saveDocLocked: %v", err)
+	}
+	srv.xhsBatch().mu.Unlock()
+
+	// Warm /files/local for P1 (unversioned URL must use no-cache + ETag, NOT immutable).
+	rrP1 := doReq(t, h, srv.Token, http.MethodGet, "/files/local?p="+url.QueryEscape(p1Path)+"&w=480", nil)
+	if rrP1.Code != 200 {
+		t.Fatalf("GET P1 preview failed: %d", rrP1.Code)
+	}
+	if strings.Contains(rrP1.Header().Get("Cache-Control"), "immutable") {
+		t.Fatalf("unversioned /files/local must not be immutable, got %q", rrP1.Header().Get("Cache-Control"))
+	}
+	p1ETag := rrP1.Header().Get("ETag")
+	if p1ETag == "" {
+		t.Fatalf("expected ETag on /files/local preview")
+	}
+
+	// 1. Single-slide regenerate P3 (slideIdx = 2).
+	rrGen1 := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/batch/"+batchDoc.ID+"/items/ep2/slides/2/generate", map[string]any{})
+	if rrGen1.Code != 200 {
+		t.Fatalf("single-slide generate P3 failed: %d %s", rrGen1.Code, rrGen1.Body.String())
+	}
+	var gen1 struct {
+		Run   store.Run   `json:"run"`
+		Image store.Image `json:"image"`
+	}
+	_ = json.Unmarshal(rrGen1.Body.Bytes(), &gen1)
+	if gen1.Image.Idx != 2 {
+		t.Fatalf("expected single-slide P3 image Idx=2, got %d", gen1.Image.Idx)
+	}
+
+	var p3Done1 store.Image
+	deadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		im, gErr := srv.DB.GetImage(gen1.Image.ID)
+		if gErr == nil && im.Status == "done" {
+			p3Done1 = im
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if p3Done1.Status != "done" {
+		t.Fatalf("P3 first regen did not finish in time: %+v", p3Done1)
+	}
+	if filepath.Dir(p3Done1.Path) != epDir || filepath.Base(p3Done1.Path) != "03.png" {
+		t.Fatalf("expected P3 regen to write %s/03.png, got %q", epDir, p3Done1.Path)
+	}
+	promptMu.Lock()
+	gotPrompts := append([]string(nil), capturedPrompts...)
+	promptMu.Unlock()
+	if len(gotPrompts) == 0 || !strings.Contains(gotPrompts[0], "扶着竹竿一步一挪") || strings.Contains(gotPrompts[0], "正午惨白岩壁") {
+		t.Fatalf("expected P3 prompt (not P1), got %v", gotPrompts)
+	}
+
+	// P1's 01.png and primary run.json must remain 100% untouched!
+	gotP1After, err := os.ReadFile(p1Path)
+	if err != nil || !bytes.Equal(gotP1After, p1OrigBytes) {
+		t.Fatalf("P1 01.png was corrupted/overwritten by P3 single-slide regeneration!")
+	}
+	primaryRunJSONAfter, err := os.ReadFile(filepath.Join(epDir, "run.json"))
+	if err != nil || !bytes.Equal(primaryRunJSONAfter, primaryRunJSONBefore) {
+		t.Fatalf("primary episode run.json was clobbered by single-slide sub-run!")
+	}
+	if _, err := os.Stat(filepath.Join(epDir, ".meta", gen1.Run.ID+".json")); err != nil {
+		t.Fatalf("expected sub-run metadata tucked in .meta/%s.json: %v", gen1.Run.ID, err)
+	}
+
+	// Fetch P3 preview #1 (green) and verify ETag + versioned immutable behavior.
+	p3PreviewURL := "/files/local?p=" + url.QueryEscape(p3Done1.Thumb) + "&w=480"
+	rrPrev1 := doReq(t, h, srv.Token, http.MethodGet, p3PreviewURL, nil)
+	if rrPrev1.Code != 200 {
+		t.Fatalf("GET P3 preview #1 failed: %d", rrPrev1.Code)
+	}
+	etag1 := rrPrev1.Header().Get("ETag")
+	body1 := append([]byte(nil), rrPrev1.Body.Bytes()...)
+
+	// Conditional request with matching ETag returns 304 Not Modified.
+	req304 := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8787"+p3PreviewURL, nil)
+	req304.Host = "127.0.0.1:8787"
+	req304.Header.Set("X-Handraw-Token", srv.Token)
+	req304.Header.Set("If-None-Match", etag1)
+	rr304 := httptest.NewRecorder()
+	h.ServeHTTP(rr304, req304)
+	if rr304.Code != http.StatusNotModified {
+		t.Fatalf("expected 304 Not Modified for unchanged preview, got %d", rr304.Code)
+	}
+
+	// Versioned URL (?v=...) gets immutable Cache-Control.
+	rrVer := doReq(t, h, srv.Token, http.MethodGet, p3PreviewURL+"&v="+p3Done1.SHA256[:12], nil)
+	if rrVer.Code != 200 || !strings.Contains(rrVer.Header().Get("Cache-Control"), "immutable") {
+		t.Fatalf("versioned /files/local should return immutable Cache-Control, got code=%d cc=%q", rrVer.Code, rrVer.Header().Get("Cache-Control"))
+	}
+
+	// 2. Redraw P3 in place a second time (blue) -> overwrites 03.png / .thumbs/03.jpg.
+	rrGen2 := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/batch/"+batchDoc.ID+"/items/ep2/slides/2/generate", map[string]any{})
+	if rrGen2.Code != 200 {
+		t.Fatalf("second single-slide redraw P3 failed: %d %s", rrGen2.Code, rrGen2.Body.String())
+	}
+	var gen2 struct {
+		Image store.Image `json:"image"`
+	}
+	_ = json.Unmarshal(rrGen2.Body.Bytes(), &gen2)
+	var p3Done2 store.Image
+	deadline2 := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline2) {
+		im, gErr := srv.DB.GetImage(gen2.Image.ID)
+		if gErr == nil && im.Status == "done" {
+			p3Done2 = im
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if p3Done2.Status != "done" || p3Done2.Thumb != p3Done1.Thumb {
+		t.Fatalf("expected P3 second redraw to overwrite same slot thumb %q, got %+v", p3Done1.Thumb, p3Done2)
+	}
+
+	// Re-fetching unversioned preview with stale If-None-Match MUST return 200 OK with NEW bytes!
+	reqFresh := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8787"+p3PreviewURL, nil)
+	reqFresh.Host = "127.0.0.1:8787"
+	reqFresh.Header.Set("X-Handraw-Token", srv.Token)
+	reqFresh.Header.Set("If-None-Match", etag1)
+	rrFresh := httptest.NewRecorder()
+	h.ServeHTTP(rrFresh, reqFresh)
+	if rrFresh.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK after in-place redraw overwrite, got %d", rrFresh.Code)
+	}
+	if rrFresh.Header().Get("ETag") == etag1 {
+		t.Fatalf("expected updated ETag after redraw overwrite, still %q", etag1)
+	}
+	if bytes.Equal(rrFresh.Body.Bytes(), body1) {
+		t.Fatalf("expected fresh preview JPEG bytes after P3 redraw overwrite, got identical stale bytes")
 	}
 }

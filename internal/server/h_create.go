@@ -757,10 +757,11 @@ type generateItem struct {
 	Mode                      string            `json:"mode"`
 	Redraw                    bool              `json:"redraw"`
 	SuppressGraphicTextSuffix bool              `json:"suppressGraphicTextSuffix,omitempty"`
-	Extra                     string            `json:"extra"`
-	Prompt   string            `json:"prompt"`
-	Refs     []string          `json:"refs,omitempty"`
-	RefSpecs []generateItemRef `json:"refSpecs,omitempty"`
+	Extra     string            `json:"extra"`
+	Prompt    string            `json:"prompt"`
+	SlotIndex *int              `json:"slotIndex,omitempty"`
+	Refs      []string          `json:"refs,omitempty"`
+	RefSpecs  []generateItemRef `json:"refSpecs,omitempty"`
 }
 
 func defaultRefRoleDirective(role string) string {
@@ -924,6 +925,7 @@ type generateRequest struct {
 	GroupTitle            string           `json:"groupTitle"`
 	OutputRelDir          string           `json:"outputRelDir"`
 	OutputSubDir          string           `json:"outputSubDir"`
+	SubRun                bool             `json:"subRun,omitempty"`
 	ParentID              string           `json:"parentId"`
 	ForkOf                string           `json:"forkOf"`
 	Recipe                json.RawMessage  `json:"recipe"`
@@ -1343,7 +1345,7 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 		return nil, err
 	}
 	auxDir := dir
-	if sharedDir {
+	if sharedDir || body.SubRun {
 		auxDir = filepath.Join(dir, ".meta")
 		_ = os.MkdirAll(auxDir, 0o755)
 	}
@@ -1351,7 +1353,7 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 	if body.MaskDataURL != "" {
 		if mBytes, err := decodeDataURL(body.MaskDataURL); err == nil {
 			maskName := "mask.png"
-			if sharedDir {
+			if sharedDir || body.SubRun {
 				maskName = runID + "_mask.png"
 			}
 			maskPath = filepath.Join(auxDir, maskName)
@@ -1362,7 +1364,7 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 	if body.AnnotatedGuideDataURL != "" {
 		if gBytes, err := decodeDataURL(body.AnnotatedGuideDataURL); err == nil {
 			guideName := "annotated_guide" + sniffImageExt(gBytes)
-			if sharedDir {
+			if sharedDir || body.SubRun {
 				guideName = runID + "_" + guideName
 			}
 			guidePath = filepath.Join(auxDir, guideName)
@@ -1404,6 +1406,9 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 		if sharedDir {
 			metaObj["sharedDir"] = true
 		}
+		if body.SubRun {
+			metaObj["subRun"] = true
+		}
 		if outputRelDir != "" {
 			metaObj["outputRelDir"] = outputRelDir
 		}
@@ -1436,7 +1441,7 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 			body.Resolution,
 			body.Quality,
 		)
-		if len(refMetaList) > 0 || body.AutoShareSkip || body.AutoSharePrice > 0 || sharedDir || outputRelDir != "" {
+		if len(refMetaList) > 0 || body.AutoShareSkip || body.AutoSharePrice > 0 || sharedDir || body.SubRun || outputRelDir != "" {
 			metaMap := map[string]any{}
 			if len(refMetaList) > 0 {
 				metaMap["refs"] = refMetaList
@@ -1449,6 +1454,9 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 			}
 			if sharedDir {
 				metaMap["sharedDir"] = true
+			}
+			if body.SubRun {
+				metaMap["subRun"] = true
 			}
 			if outputRelDir != "" {
 				metaMap["outputRelDir"] = outputRelDir
@@ -1594,9 +1602,13 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 			spec.SiteBody = sb
 		}
 		meta, _ := json.Marshal(spec)
+		slotIdx := i
+		if it.SlotIndex != nil && *it.SlotIndex >= 0 {
+			slotIdx = *it.SlotIndex
+		}
 		imgs = append(imgs, store.Image{
 			ID:     jobs.NewID("img"),
-			Idx:    i,
+			Idx:    slotIdx,
 			Status: "queued",
 			Theme:  itemThemes[i],
 			Prompt: itemPrompts[i],

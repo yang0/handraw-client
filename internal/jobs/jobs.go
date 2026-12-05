@@ -1545,14 +1545,27 @@ func IsSharedRunMeta(meta json.RawMessage) bool {
 	return json.Unmarshal(meta, &m) == nil && m.SharedDir
 }
 
+// IsSubRunMeta returns true when a run is a single-slide or partial-slide
+// sub-run inside an episode/topic directory whose primary run.json should not
+// be overwritten (#332).
+func IsSubRunMeta(meta json.RawMessage) bool {
+	if len(meta) == 0 {
+		return false
+	}
+	var m struct {
+		SubRun bool `json:"subRun"`
+	}
+	return json.Unmarshal(meta, &m) == nil && m.SubRun
+}
+
 // RunJSONPath returns the metadata file path for a run: dedicated run folders
-// keep `run.json` beside the images, while shared workflow/studio folders tuck
-// metadata into `.meta/<runId>.json` so the user only sees clean image files (#263).
+// keep `run.json` beside the images, while shared workflow/studio folders and
+// single-slide sub-runs tuck metadata into `.meta/<runId>.json` (#263, #332).
 func RunJSONPath(run store.Run) string {
 	if strings.TrimSpace(run.Dir) == "" {
 		return ""
 	}
-	if IsSharedRunMeta(run.Meta) {
+	if IsSharedRunMeta(run.Meta) || IsSubRunMeta(run.Meta) {
 		return filepath.Join(run.Dir, ".meta", run.ID+".json")
 	}
 	return filepath.Join(run.Dir, "run.json")
@@ -1631,7 +1644,7 @@ func (m *Manager) savePreview(im store.Image, data []byte, cost int) (string, st
 	if err := os.MkdirAll(filepath.Dir(previewPath), 0o755); err != nil {
 		return "", "", err
 	}
-	if err := os.WriteFile(previewPath, data, 0o644); err != nil {
+	if err := writeImageFileWithMonotonicMtime(previewPath, data); err != nil {
 		return "", "", err
 	}
 	sum := sha256.Sum256(data)
@@ -1690,6 +1703,10 @@ func (m *Manager) upgradeOriginal(parent context.Context, im store.Image, baseNa
 	}
 	ext := sniffExt(origData)
 	origPath := filepath.Join(run.Dir, baseName+ext)
+	var prevOrigMod time.Time
+	if oldSt, stErr := os.Stat(origPath); stErr == nil {
+		prevOrigMod = oldSt.ModTime()
+	}
 	tmpPath := origPath + ".tmp"
 	if err := os.WriteFile(tmpPath, origData, 0o644); err != nil {
 		return
@@ -1698,6 +1715,12 @@ func (m *Manager) upgradeOriginal(parent context.Context, im store.Image, baseNa
 		_ = os.Remove(tmpPath)
 		if wErr := os.WriteFile(origPath, origData, 0o644); wErr != nil {
 			return
+		}
+	}
+	if !prevOrigMod.IsZero() {
+		if newSt, stErr := os.Stat(origPath); stErr == nil && !newSt.ModTime().After(prevOrigMod) {
+			nextMod := prevOrigMod.Add(time.Millisecond)
+			_ = os.Chtimes(origPath, nextMod, nextMod)
 		}
 	}
 	sum := sha256.Sum256(origData)
@@ -1740,7 +1763,7 @@ func (m *Manager) save(im store.Image, data []byte, cost int) error {
 	baseName := computeImageBaseName(run, im)
 	name := baseName + ext
 	path := filepath.Join(dir, name)
-	if err := os.WriteFile(path, data, 0o644); err != nil {
+	if err := writeImageFileWithMonotonicMtime(path, data); err != nil {
 		return err
 	}
 	sum := sha256.Sum256(data)
@@ -1752,7 +1775,7 @@ func (m *Manager) save(im store.Image, data []byte, cost int) error {
 	if t, err := makeThumb(data, 480); err == nil {
 		tp := filepath.Join(dir, ".thumbs", baseName+".jpg")
 		_ = os.MkdirAll(filepath.Dir(tp), 0o755)
-		if os.WriteFile(tp, t, 0o644) == nil {
+		if writeImageFileWithMonotonicMtime(tp, t) == nil {
 			thumb = tp
 		}
 	}
@@ -1761,6 +1784,23 @@ func (m *Manager) save(im store.Image, data []byte, cost int) error {
 		return err
 	}
 	return WriteRunJSON(m.DB, im.RunID)
+}
+
+func writeImageFileWithMonotonicMtime(path string, data []byte) error {
+	var prevMod time.Time
+	if oldSt, err := os.Stat(path); err == nil {
+		prevMod = oldSt.ModTime()
+	}
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		return err
+	}
+	if !prevMod.IsZero() {
+		if newSt, err := os.Stat(path); err == nil && !newSt.ModTime().After(prevMod) {
+			nextMod := prevMod.Add(time.Millisecond)
+			_ = os.Chtimes(path, nextMod, nextMod)
+		}
+	}
+	return nil
 }
 
 func sniffExt(b []byte) string {

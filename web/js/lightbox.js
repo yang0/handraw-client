@@ -1,4 +1,4 @@
-import { api, clear, closeModal, copyText, el, localImg, showModal, toast } from "./api.js";
+import { api, clear, closeModal, copyText, el, imgCacheKey, localImg, showModal, toast } from "./api.js";
 
 /**
  * Open a directory or highlight a specific image file inside WorksDir (#263).
@@ -181,7 +181,8 @@ export function openMediaLightbox({ items = [], index = 0, title = "大图预览
     titleEl.textContent = curTitle;
     titleEl.title = curTitle;
 
-    imgEl.src = localImg(cur.path || cur.thumb);
+    const ver = cur.version || imgCacheKey(cur.raw) || cur.imageId || "";
+    imgEl.src = localImg(cur.path || cur.thumb, undefined, ver);
     imgEl.alt = curTitle;
 
     const w = cur.width || 0;

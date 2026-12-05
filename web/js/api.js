@@ -269,19 +269,29 @@ export function packImg(rel, width = 480) {
   return remoteThumb(clean, w);
 }
 
-export function localRawImg(p) {
+export function imgCacheKey(im) {
+  if (!im || typeof im !== "object") return "";
+  if (im.sha256) return String(im.sha256).slice(0, 12);
+  if (im.updatedAt) return String(im.updatedAt);
+  if (im.id) return String(im.id);
+  return "";
+}
+
+export function localRawImg(p, version = "") {
   if (!p) return "/img/logo.svg";
   if (p.startsWith("/files/") || p.startsWith("http") || p.startsWith("data:")) return p;
   if (p.startsWith("images/")) return packImg(p);
-  return "/files/local?p=" + encodeURIComponent(p) + mediaTokenQuery();
+  const vq = version ? "&v=" + encodeURIComponent(version) : "";
+  return "/files/local?p=" + encodeURIComponent(p) + vq + mediaTokenQuery();
 }
 
-export function localImg(p, width = MAX_DISPLAY_IMAGE_WIDTH) {
+export function localImg(p, width = MAX_DISPLAY_IMAGE_WIDTH, version = "") {
   if (!p) return "/img/logo.svg";
   if (p.startsWith("/files/") || p.startsWith("http") || p.startsWith("data:")) return p;
   const w = clampDisplayImageWidth(width, MAX_DISPLAY_IMAGE_WIDTH);
   if (p.startsWith("images/")) return packImg(p, Math.min(480, w));
-  return "/files/local?p=" + encodeURIComponent(p) + "&w=" + encodeURIComponent(w) + mediaTokenQuery();
+  const vq = version ? "&v=" + encodeURIComponent(version) : "";
+  return "/files/local?p=" + encodeURIComponent(p) + "&w=" + encodeURIComponent(w) + vq + mediaTokenQuery();
 }
 
 export function galleryImg(url, width = 480) {

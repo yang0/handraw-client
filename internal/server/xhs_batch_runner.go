@@ -769,6 +769,7 @@ func (r *XHSBatchRunner) GenerateSingleSlide(ctx context.Context, batchID, topic
 		GroupTitle:      firstStr(snap.Title, snap.Persona.Name, "小红书批量笔记"),
 		OutputRelDir:    batchOutputRelDir(&snap),
 		OutputSubDir:    fmt.Sprintf("%02d_%s", it.Index+1, topicSub),
+		SubRun:          len(it.PlanSlides) > 1 || strings.TrimSpace(it.RunID) != "",
 		Items:           []generateItem{item},
 	}
 
@@ -1823,20 +1824,22 @@ func buildSlideGenerateItem(b *XHSBatchDoc, it BatchTopicItem, sIdx int) generat
 			slideRefs = append(slideRefs, p)
 		}
 	}
+	slotIdx := sIdx
 	return generateItem{
-		Theme:    effectiveSlideThemeForGeneration(sl, sIdx, len(it.PlanSlides), it.Topic, b.WorkflowKind),
-		Text:     "", // unified into Theme so prompt.Build assembles structured fields like Create tab (#307)
-		Style:    it.ResolvedStyle,
-		Style2:   b.VisualConfig.Style2,
-		Layout:   layout,
-		Color:    b.VisualConfig.Color,
-		Tone:     b.VisualConfig.Tone,
-		Mood:     b.VisualConfig.Mood,
-		Ratio:    ratio,
-		Mode:     mode,
-		Extra:    strings.Join(extraParts, "\n\n"),
-		Refs:     slideRefs,
-		RefSpecs: slideSpecs,
+		Theme:     effectiveSlideThemeForGeneration(sl, sIdx, len(it.PlanSlides), it.Topic, b.WorkflowKind),
+		Text:      "", // unified into Theme so prompt.Build assembles structured fields like Create tab (#307)
+		Style:     it.ResolvedStyle,
+		Style2:    b.VisualConfig.Style2,
+		Layout:    layout,
+		Color:     b.VisualConfig.Color,
+		Tone:      b.VisualConfig.Tone,
+		Mood:      b.VisualConfig.Mood,
+		Ratio:     ratio,
+		Mode:      mode,
+		Extra:     strings.Join(extraParts, "\n\n"),
+		SlotIndex: &slotIdx,
+		Refs:      slideRefs,
+		RefSpecs:  slideSpecs,
 	}
 }
 
@@ -2052,6 +2055,7 @@ func (r *XHSBatchRunner) runTopicImages(ctx context.Context, b *XHSBatchDoc, idx
 		GroupTitle:      firstStr(b.Title, b.Persona.Name, "小红书批量笔记"),
 		OutputRelDir:    batchOutputRelDir(b),
 		OutputSubDir:    fmt.Sprintf("%02d_%s", it.Index+1, topicSub),
+		SubRun:          len(missingSlideIdxs) < len(it.PlanSlides) && strings.TrimSpace(it.RunID) != "",
 		// Leave top-level Refs empty so executeGenerate never leaks IP refs onto useRef=false slides.
 		Items: items,
 	}

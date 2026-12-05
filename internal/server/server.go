@@ -774,15 +774,18 @@ func (s *Server) serveLocal(w http.ResponseWriter, r *http.Request, path string)
 		http.NotFound(w, r)
 		return
 	}
-	w.Header().Set("Cache-Control", "private, max-age=86400")
+	w.Header().Set("Cache-Control", localCacheControl(r))
 	if isActiveDocumentExt(clean) {
 		// Library folders can hold downloaded gallery content; an HTML/SVG file
 		// opened directly must not run as a same-origin page with the token (#171).
 		w.Header().Set("Content-Security-Policy", "sandbox")
 	} else if reqW := qint(r, "w", 0); reqW > 0 {
-		if serveLocalPreview(w, clean, st, reqW) {
+		if serveLocalPreview(w, r, clean, st, reqW) {
 			return
 		}
+	}
+	if checkLocalETagNotModified(w, r, localFileETag(st)) {
+		return
 	}
 	http.ServeFile(w, r, clean)
 }

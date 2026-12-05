@@ -1,4 +1,4 @@
-import { api, clear, closeModal, copyText, el, localImg, packImg, showModal, toast } from "../api.js";
+import { api, clear, closeModal, copyText, el, imgCacheKey, localImg, packImg, showModal, toast } from "../api.js";
 import { openMediaLightbox, revealWorkPath } from "../lightbox.js";
 import { openPublishModal } from "./publish-modal.js";
 import { preflightGeneratePermissions } from "../economy.js";
@@ -2643,7 +2643,7 @@ export function createXhsBatchController({
         const styleCode = it.styleOverride || it.resolvedStyle || "";
 
         const thumb = coverIm
-          ? el("img", { class: "xhs-studio-rail-thumb", src: localImg(coverIm.thumb || coverIm.path, 140), alt: "", loading: "lazy" })
+          ? el("img", { class: "xhs-studio-rail-thumb", src: localImg(coverIm.thumb || coverIm.path, 140, imgCacheKey(coverIm)), alt: "", loading: "lazy" })
           : el("div", { class: "xhs-studio-rail-thumb is-ph" }, `${(it.index ?? 0) + 1}`);
 
         railListEl.appendChild(el("button", {
@@ -2714,7 +2714,7 @@ export function createXhsBatchController({
             title: cur.topic,
           }),
         },
-          el("img", { src: localImg(im.thumb || im.path, 480), alt: `P${sIdx + 1}`, loading: "lazy" }),
+          el("img", { src: localImg(im.thumb || im.path, 480, imgCacheKey(im)), alt: `P${sIdx + 1}`, loading: "lazy" }),
           el("span", { class: "xhs-studio-preview-badge" }, "✓ 已出图 · 点击放大")
         );
       }
@@ -3610,7 +3610,7 @@ export function createXhsBatchController({
               if (im && im.status === "done" && (im.thumb || im.path)) {
                 return el("div", { class: "pc-xhs-detail-cell", onClick: () => openTopicLightbox(im) },
                   el("img", {
-                    src: localImg(im.thumb || im.path, 360),
+                    src: localImg(im.thumb || im.path, 360, imgCacheKey(im)),
                     alt: `图 ${iIdx + 1}`,
                     loading: "lazy",
                     title: `${im.theme || `图 ${iIdx + 1}`}（点击放大查看）`,
@@ -3865,7 +3865,7 @@ export function createXhsBatchController({
           const styleCode = it.resolvedStyle || it.styleOverride || "";
 
           const coverEl = firstImg
-            ? el("img", { class: "pc-xhs-dir-cover", src: localImg(firstImg.thumb || firstImg.path, 160), alt: "", loading: "lazy" })
+            ? el("img", { class: "pc-xhs-dir-cover", src: localImg(firstImg.thumb || firstImg.path, 160, imgCacheKey(firstImg)), alt: "", loading: "lazy" })
             : el("div", { class: "pc-xhs-dir-cover is-ph" + (["failed", "copy_failed"].includes(it.status) ? " is-failed" : "") },
                 ["generating", "planning", "copywriting", "assembling"].includes(it.status) ? "⚡"
                   : ["failed", "copy_failed"].includes(it.status) ? "!"

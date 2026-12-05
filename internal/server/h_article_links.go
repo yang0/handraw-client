@@ -902,7 +902,7 @@ func (s *Server) fileVaultAsset(w http.ResponseWriter, r *http.Request) {
 
 func serveVaultOrPreview(w http.ResponseWriter, r *http.Request, abs string, st os.FileInfo) {
 	if reqW := qint(r, "w", 0); reqW > 0 && !isActiveDocumentExt(abs) {
-		if serveLocalPreview(w, abs, st, reqW) {
+		if serveLocalPreview(w, r, abs, st, reqW) {
 			return
 		}
 	}
