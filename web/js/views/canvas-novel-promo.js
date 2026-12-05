@@ -70,6 +70,11 @@ const NOVEL_POV_OPTIONS = [
   ["dialogue", "原著对话冲突驱动"],
 ];
 
+const NOVEL_ADAPT_STYLE_OPTIONS = [
+  ["viral_hook", "🔥 爆款强钩子推文（信息差 + 强悬念）"],
+  ["faithful_immersive", "📖 忠实原著沉浸流（顺叙保韵味）"],
+];
+
 const NOVEL_GATE_OPTIONS = [
   ["plan_first", "先出分镜审改再出图（推荐）"],
   ["canary", "首集出完暂停验收"],
@@ -220,16 +225,21 @@ export function normalizeNovelPromoNode(n, catalog) {
       imageCountMode: n.imageCountMode === "custom" ? "custom" : "auto",
       defaultImageCount: defImgCnt,
       aiPacingReason: String(n.aiPacingReason || ""),
+      aiStoryCore: String(n.aiStoryCore || ""),
       narrativePov: ["first_person", "third_person", "dialogue"].includes(n.narrativePov) ? n.narrativePov : "first_person",
+      adaptStyle: n.adaptStyle === "faithful_immersive" ? "faithful_immersive" : "viral_hook",
       direction: String(n.direction || ""),
       modelRef: String(n.modelRef || ""),
       episodes: rawEps.map((ep, idx) => ({
         id: String(ep?.id || shortId("tp")),
         index: idx,
         topic: String(ep?.topic || ""),
+        openingHook: String(ep?.openingHook || ""),
         angle: String(ep?.angle || ""),
         sourceExcerpt: String(ep?.sourceExcerpt || ""),
+        payoff: String(ep?.payoff || ""),
         cliffhanger: String(ep?.cliffhanger || ""),
+        suspense: String(ep?.suspense || ""),
         imageCount: clampInt(ep?.imageCount, 3, 12, defImgCnt),
         styleOverride: String(ep?.styleOverride || ""),
         enabled: ep?.enabled !== false,
@@ -855,6 +865,7 @@ export function createNovelPromoController({
         defaultImageCount: isImgAuto ? 0 : (node.defaultImageCount || 7),
         imageCountAuto: isImgAuto,
         narrativePov: node.narrativePov || "first_person",
+        adaptStyle: node.adaptStyle === "faithful_immersive" ? "faithful_immersive" : "viral_hook",
         direction: node.direction || "",
         modelRef: modelRefOverride || node.modelRef || modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "",
       });
@@ -867,15 +878,19 @@ export function createNovelPromoController({
           id: ep.id || shortId("tp"),
           index: i,
           topic: ep.topic || "",
+          openingHook: ep.openingHook || "",
           angle: ep.angle || "",
           sourceExcerpt: ep.sourceExcerpt || "",
+          payoff: ep.payoff || "",
           cliffhanger: ep.cliffhanger || "",
+          suspense: ep.suspense || "",
           imageCount: clampInt(ep.imageCount, 4, 12, node.defaultImageCount || 7),
           enabled: true,
           status: "pending",
         }));
       }
       node.aiPacingReason = String(res?.pacingReason || "").trim();
+      node.aiStoryCore = String(res?.storyCore || "").trim();
       if (res?.recommendedStyle) {
         const dNode = findConnectedNode(node.id, "novel_director");
         if (dNode && !dNode.styleUserPicked) {
@@ -1096,6 +1111,14 @@ export function createNovelPromoController({
         recordEdit(false);
       });
 
+      const adaptStyleSel = el("select", { class: "select select-sm", style: { flex: "1" }, title: "选择推文改编节奏风格" },
+        ...NOVEL_ADAPT_STYLE_OPTIONS.map(([val, lbl]) => el("option", { value: val, selected: (node.adaptStyle || "viral_hook") === val }, lbl))
+      );
+      adaptStyleSel.addEventListener("change", () => {
+        node.adaptStyle = adaptStyleSel.value;
+        recordEdit(false);
+      });
+
       const modelPicker = createTextModelPicker(
         modRes,
         node.modelRef || modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "",
@@ -1140,6 +1163,10 @@ export function createNovelPromoController({
           imgModeSel,
           node.imageCountMode === "custom" ? imgCntIn : null,
           node.imageCountMode === "custom" ? el("span", { class: "muted", style: { fontSize: "11.5px" } }, "张") : null
+        ),
+        el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
+          el("span", { class: "muted", style: { fontSize: "11.5px", whiteSpace: "nowrap" } }, "改编节奏"),
+          adaptStyleSel
         ),
         el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
           povSel,
@@ -1212,9 +1239,12 @@ export function createNovelPromoController({
           el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
             el("h2", { class: "xhs-studio-topic-heading" }, `📋 分集大纲审校（已启用 ${enabledCount}/${eps.length} 集 · 合计 ${totalImgs} 张）`)
           ),
+          node.aiStoryCore
+            ? el("div", { class: "pc-novel-pacing-note", style: { background: "rgba(181, 83, 47, 0.08)", borderColor: "rgba(181, 83, 47, 0.24)" } }, `💡 故事核与信息差：${node.aiStoryCore}`)
+            : null,
           node.aiPacingReason
             ? el("div", { class: "pc-novel-pacing-note" }, `✨ AI 推荐说明：${node.aiPacingReason}`)
-            : el("span", { class: "muted", style: { fontSize: "12px" } }, "每集大纲将直接送入右侧「设定圣经 + 漫画推文导演台」生成分镜，可在此逐集增删、调整张数与断章钩子。")
+            : (!node.aiStoryCore ? el("span", { class: "muted", style: { fontSize: "12px" } }, "每集大纲将直接送入右侧「设定圣经 + 漫画推文导演台」生成分镜，可在此逐集精修开场钩子、因果细纲、阶段兑现与断章悬念。") : null)
         ),
         el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", alignItems: "center" } },
           el("button", {
@@ -1243,9 +1273,12 @@ export function createNovelPromoController({
                 id: shortId("tp"),
                 index: eps.length,
                 topic: `第 ${eps.length + 1} 集：新增高能剧情`,
+                openingHook: "",
                 angle: "",
                 sourceExcerpt: "",
+                payoff: "",
                 cliffhanger: "",
+                suspense: "",
                 imageCount: node.defaultImageCount || 7,
                 enabled: true,
                 status: "pending",
@@ -1321,11 +1354,23 @@ export function createNovelPromoController({
           paintHeader();
         });
 
+        const openingHookIn = el("input", {
+          class: "input",
+          type: "text",
+          value: ep.openingHook || "",
+          placeholder: "首屏 3 秒具象开场钩子（反常画面 / 逼人处境 / 物证穿帮 / 点睛独白，将直接喂给第 1 页封面）…",
+          style: { fontSize: "12.5px" },
+        });
+        openingHookIn.addEventListener("input", () => {
+          ep.openingHook = openingHookIn.value;
+          recordEdit(false);
+        });
+
         const angleIn = el("input", {
           class: "input",
           type: "text",
           value: ep.angle || "",
-          placeholder: "本集核心爽点 / 情绪冲突钩子…",
+          placeholder: "核心信息差 / 情绪冲突抓手（谁知情、谁误判、看点在哪）…",
           style: { fontSize: "12.5px" },
         });
         angleIn.addEventListener("input", () => {
@@ -1336,25 +1381,49 @@ export function createNovelPromoController({
         const excerptTa = el("textarea", {
           class: "textarea xhs-studio-theme-ta",
           rows: "4",
-          style: { minHeight: "102px", fontSize: "13px", lineHeight: "1.65" },
-          placeholder: "本集对应的原著关键情节脉络与核心台词细纲（分镜导演将紧扣此细纲设计每页画面与对白）…",
+          style: { minHeight: "106px", fontSize: "13px", lineHeight: "1.65" },
+          placeholder: "因果咬合的连贯情节细纲（因为→所以→但是→所以）：写清看得见的动作、物证变化与 1~2 句原著锋芒短台词…",
         });
         excerptTa.value = ep.sourceExcerpt || "";
         excerptTa.addEventListener("input", () => {
           ep.sourceExcerpt = excerptTa.value;
           recordEdit(false);
         });
-        bindAutoGrowAssetTa(excerptTa, 102, 280);
+        bindAutoGrowAssetTa(excerptTa, 106, 300);
+
+        const payoffIn = el("input", {
+          class: "input",
+          type: "text",
+          value: ep.payoff || "",
+          placeholder: "本集砸实的具体阶段结果（先喂肉：救下谁 / 赢回哪口气 / 拿到什么筹码 / 关系挪到哪一步）…",
+          style: { fontSize: "12.5px" },
+        });
+        payoffIn.addEventListener("input", () => {
+          ep.payoff = payoffIn.value;
+          recordEdit(false);
+        });
 
         const cliffIn = el("input", {
           class: "input",
           type: "text",
           value: ep.cliffhanger || "",
-          placeholder: "最后一页断章悬念卡点（卡在反转揭晓前一秒，严禁剧透结局）…",
+          placeholder: "从结果自然长出的具象新险境或致命疑问（严禁“更大危机才刚开始”等万能空话）…",
           style: { fontSize: "12.5px" },
         });
         cliffIn.addEventListener("input", () => {
           ep.cliffhanger = cliffIn.value;
+          recordEdit(false);
+        });
+
+        const suspenseIn = el("input", {
+          class: "input",
+          type: "text",
+          value: ep.suspense || "",
+          placeholder: "可选：留待后文回收的长线未解暗线/伏笔…",
+          style: { fontSize: "12.5px" },
+        });
+        suspenseIn.addEventListener("input", () => {
+          ep.suspense = suspenseIn.value;
           recordEdit(false);
         });
 
@@ -1410,9 +1479,14 @@ export function createNovelPromoController({
               }, "×") : null
             )
           ),
-          el("label", { class: "pc-xhs-field" }, el("span", null, "冲突钩子切入点"), angleIn),
-          el("label", { class: "pc-xhs-field" }, el("span", null, "本集原著情节与核心台词细纲"), excerptTa),
-          el("label", { class: "pc-xhs-field" }, el("span", null, "结尾断章悬念"), cliffIn)
+          el("label", { class: "pc-xhs-field" }, el("span", null, "🪝 开场钩子（首屏 3 秒抓人切入）"), openingHookIn),
+          el("label", { class: "pc-xhs-field" }, el("span", null, "🎯 核心信息差与冲突抓手"), angleIn),
+          el("label", { class: "pc-xhs-field" }, el("span", null, "📖 因果细纲与原著锋芒台词（写看得见的动作）"), excerptTa),
+          el("label", { class: "pc-xhs-field" }, el("span", null, "🥩 本集阶段兑现（先喂肉）"), payoffIn),
+          el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap" } },
+            el("label", { class: "pc-xhs-field", style: { flex: "1.3", minWidth: "220px" } }, el("span", null, "⚡ 结尾断章钩子（由结果长出新悬念）"), cliffIn),
+            el("label", { class: "pc-xhs-field", style: { flex: "1", minWidth: "180px" } }, el("span", null, "🧵 长线伏笔（可选）"), suspenseIn)
+          )
         );
         cardsWrap.appendChild(card);
       });
@@ -1668,6 +1742,14 @@ export function createNovelPromoController({
       recordEdit(false);
     });
 
+    const adaptStyleSel = el("select", { class: "select select-sm", style: { width: "100%" }, title: "选择改编节奏风格" },
+      ...NOVEL_ADAPT_STYLE_OPTIONS.map(([val, lbl]) => el("option", { value: val, selected: (node.adaptStyle || "viral_hook") === val }, lbl))
+    );
+    adaptStyleSel.addEventListener("change", () => {
+      node.adaptStyle = adaptStyleSel.value;
+      recordEdit(false);
+    });
+
     const incCheckbox = el("input", {
       type: "checkbox",
       checked: Boolean(node.incrementalBible),
@@ -1713,7 +1795,7 @@ export function createNovelPromoController({
         el("button", {
           type: "button",
           class: "pc-novel-ep-main",
-          title: [ep.topic, ep.angle ? `钩子：${ep.angle}` : "", ep.cliffhanger ? `断章：${ep.cliffhanger}` : ""].filter(Boolean).join("\n"),
+          title: [ep.topic, ep.openingHook ? `开场钩：${ep.openingHook}` : "", ep.payoff ? `兑现：${ep.payoff}` : "", ep.cliffhanger ? `断章：${ep.cliffhanger}` : ""].filter(Boolean).join("\n"),
           onClick: () => openSourceReviewStudio(node, { focusEpId: ep.id }),
         },
           el("span", { class: "pc-novel-ep-idx mono" }, `E${idx + 1}`),
@@ -1767,6 +1849,7 @@ export function createNovelPromoController({
         node.imageCountMode === "custom" ? imgCntIn : null
       ),
       povSel,
+      adaptStyleSel,
       incLabel,
       el("div", { class: "row", style: { gap: "6px", alignItems: "center" } }, analyzeBtn, expandStudioBtn),
       pacingNoteEl,
@@ -1782,9 +1865,12 @@ export function createNovelPromoController({
                 id: shortId("tp"),
                 index: node.episodes.length,
                 topic: `第 ${node.episodes.length + 1} 集：新增高潮剧情`,
+                openingHook: "",
                 angle: "",
                 sourceExcerpt: "",
+                payoff: "",
                 cliffhanger: "",
+                suspense: "",
                 imageCount: node.defaultImageCount || 7,
                 enabled: true,
                 status: "pending",

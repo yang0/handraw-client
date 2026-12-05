@@ -944,3 +944,121 @@ func TestNovelFirstPersonPOVKinshipRulesGeneralizable(t *testing.T) {
 		t.Fatalf("third_person anchor should not include first-person guard: %s", anchorTP)
 	}
 }
+
+func TestNovelDramaticCraftAdaptStyleAndHookPayoffFlow(t *testing.T) {
+	if NormalizeNovelAdaptStyle("") != "viral_hook" || NormalizeNovelAdaptStyle("faithful_immersive") != "faithful_immersive" {
+		t.Fatalf("unexpected NormalizeNovelAdaptStyle behavior")
+	}
+	var capturedPrompts []string
+	mockAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/chat/completions") {
+			var body struct {
+				Messages []struct {
+					Content string `json:"content"`
+				} `json:"messages"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			var joined strings.Builder
+			for _, m := range body.Messages {
+				joined.WriteString(m.Content + "\n")
+			}
+			capturedPrompts = append(capturedPrompts, joined.String())
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{{
+					"message": map[string]any{
+						"content": `{
+							"storyCore": "山村少年为了替家里挣一口活命粮踏入宗门试炼，却在众人以为他资质最差时独自握住决定生死的关键信物。",
+							"pacingReason": "原文为完整单章，保持 1 集连贯叙事并配 8 张分镜承载细节",
+							"bible": {"title":"青石村少年","genre":"古风修仙","characters":[{"id":"char_1","name":"陈舟","roleTag":"男主","appearance":"清瘦山村少年布衣草鞋"}]},
+							"episodes": [
+								{
+									"topic": "全村都笑我资质垫底，却不知我袖里藏着能改写试炼名次的旧玉牌",
+									"openingHook": "试炼石碑毫无亮光，管事当众把我的木牌划掉，而我却听见石碑底座传来一声只有我能听见的轻响",
+									"angle": "众人误判我是废材，唯独读者先看到玉牌暗纹发烫的信息差",
+									"sourceExcerpt": "因为三叔塞来的举荐名额只剩最后一个，所以我硬着头皮上了试炼台；但是测灵碑毫无反应，管事当场把木牌扔回我脚边嗤笑「赶紧滚回山里种地」；所以我弯腰捡牌时顺手摸到袖中旧玉牌滚烫发亮，反手将半截碎牌按进碑底缺口，青光骤起震得管事倒退两步。",
+									"payoff": "石碑青光大作惊呆全场，管事被迫当众拾回木牌把我名字补进内门候补榜",
+									"cliffhanger": "散场后我刚回到偏房，却发现枕边多了一张写着「半夜子时，拿着碑底那半块玉来后山」的陌生字条",
+									"suspense": "那枚旧玉牌究竟是母亲早年留下的信物，还是宗门失踪长老的遗物",
+									"imageCount": 8
+								}
+							]
+						}`,
+					},
+				}},
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(mockAPI.Close)
+
+	srv, stopJobs := setupTestServer(t, "")
+	defer stopJobs()
+	_, err := settings.Update(func(st *settings.Settings) error {
+		st.Providers = append(st.Providers, settings.Provider{
+			ID:      "mockcraft",
+			Name:    "MockCraft",
+			Kind:    "openai",
+			Purpose: "text",
+			BaseURL: mockAPI.URL + "/v1",
+			Enabled: true,
+			Models:  []settings.Model{{ID: "txt-craft", Label: "Craft", Kind: "text"}},
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = secrets.Set("provider:mockcraft", "sk-test")
+	h := srv.Handler()
+
+	// 1. Default viral_hook analyze returns storyCore + openingHook + payoff + suspense and injects 6-hook + anti-cliché craft rules.
+	rrViral := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/analyze", map[string]any{
+		"title":            "青石村少年",
+		"text":             "第一章 试炼风波\n\n" + strings.Repeat("试炼台前人头攒动，少年攥着木牌走上青石阶，石碑微光闪烁间暗藏玄机。", 60),
+		"splitMode":        "episodes",
+		"episodeCountAuto": true,
+		"imageCountAuto":   true,
+		"narrativePov":     "first_person",
+		"adaptStyle":       "viral_hook",
+		"modelRef":         "mockcraft:txt-craft",
+	})
+	if rrViral.Code != 200 {
+		t.Fatalf("viral_hook analyze failed: %d %s", rrViral.Code, rrViral.Body.String())
+	}
+	var out struct {
+		StoryCore  string           `json:"storyCore"`
+		AdaptStyle string           `json:"adaptStyle"`
+		Episodes   []BatchTopicItem `json:"episodes"`
+	}
+	_ = json.Unmarshal(rrViral.Body.Bytes(), &out)
+	if out.AdaptStyle != "viral_hook" || out.StoryCore == "" || len(out.Episodes) != 1 {
+		t.Fatalf("unexpected viral_hook analyze response: %+v", out)
+	}
+	ep := out.Episodes[0]
+	if ep.OpeningHook == "" || ep.Payoff == "" || ep.Cliffhanger == "" || ep.Suspense == "" {
+		t.Fatalf("expected structured openingHook/payoff/cliffhanger/suspense, got %+v", ep)
+	}
+	for _, must := range []string{"故事核与信息差", "叙事道具黄金判据", "先喂肉再留钩", "反模板黑名单", "行动钩", "穿帮钩"} {
+		if !strings.Contains(capturedPrompts[0], must) {
+			t.Fatalf("viral_hook prompt missing %q", must)
+		}
+	}
+
+	// 2. faithful_immersive style switches prompt craft cleanly without forcing melodrama.
+	rrFaith := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/analyze", map[string]any{
+		"title":            "青石村少年",
+		"text":             "第一章 试炼风波\n\n" + strings.Repeat("晨雾笼罩山村，少年背起行囊告别双亲踏上远行之路。", 55),
+		"splitMode":        "single",
+		"narrativePov":     "first_person",
+		"adaptStyle":       "faithful_immersive",
+		"modelRef":         "mockcraft:txt-craft",
+	})
+	if rrFaith.Code != 200 {
+		t.Fatalf("faithful_immersive analyze failed: %d %s", rrFaith.Code, rrFaith.Body.String())
+	}
+	if len(capturedPrompts) < 2 || !strings.Contains(capturedPrompts[1], "忠实原著沉浸流") {
+		t.Fatalf("expected faithful_immersive style injected in prompt")
+	}
+}

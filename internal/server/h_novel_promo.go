@@ -589,6 +589,32 @@ func mergeIncrementalNovelBible(existing, incoming *NovelBible) *NovelBible {
 	return &merged
 }
 
+func novelAdaptStyleLabel(style string) string {
+	switch NormalizeNovelAdaptStyle(style) {
+	case "faithful_immersive":
+		return "忠实原著沉浸流（顺叙保韵味、反常细节与人物语感留人）"
+	default:
+		return "爆款强钩子推文（强信息差、高张力开场钩与先喂肉再留钩）"
+	}
+}
+
+// novelAdaptStyleGuide provides genre-agnostic dramatic craft rules distilled from
+// top-performing short-drama / motion-comic pipelines without any book hardcoding (#323).
+func novelAdaptStyleGuide(style string) string {
+	switch NormalizeNovelAdaptStyle(style) {
+	case "faithful_immersive":
+		return `改编节奏风格「忠实原著沉浸流」：
+- 尊重原著叙事顺序与题材韵味（适合慢热仙侠、群像权谋、温情生活流、悬疑铺陈），绝不为了凑冲突硬塞狗血吵架或强行魔改人物立场。
+- 开场钩子（openingHook）优先用「反常静景细节 / 命运转折前的细微异样 / 极具人物辨识度的原著锋芒短句或点睛独白」抓住好奇心，不搞千篇一律的“前3秒掀桌打脸”。
+- 依然必须遵循“看得见的动作 + 因果咬合”：把冗长背景说明转化为具体场景动作、实物细节与人物微表情，完整保留原著语感、人物说话锋芒与前后呼应的伏笔包袱。`
+	default:
+		return `改编节奏风格「爆款强钩子推文」：
+- 以高完读率与强代入感为核心：开场直接切在“危机已烧到眉毛、信息差刚露冰山一角、或单看动作与物证就能瞬间勾起好奇”的那一拍；若原著开篇铺垫偏慢，允许提炼本段最具冲击力的一幕作「冷开钩子」切入，再自然补齐前因因果（绝不断桥、绝不编造原著没有的假剧情）。
+- 开场钩子（openingHook）从六种具象路数中择最贴合本段剧情的一种落地：**行动钩**（正在干一件一失手就完蛋的险事）、**恶果钩**（前一步决定立刻反噬）、**穿帮钩**（嘴上说辞与露出物证正面撞车）、**变脸钩**（熟人突翻脸或强弱瞬间易位）、**逼宫钩**（当场二选一退无可退）、**漏底钩**（观众先瞥见颠覆认知的细节而对手浑然不知）。
+- 全程抓紧「信息差」（谁知道真相、谁在误判、观众先看到了什么暗线），让每集既有看得见的阶段兑现（payoff），又有让人忍不住追下一集的具象悬念（cliffhanger）。`
+	}
+}
+
 func (s *Server) canvasNovelAnalyze(w http.ResponseWriter, r *http.Request) (any, error) {
 	var req struct {
 		Title             string      `json:"title"`
@@ -604,6 +630,7 @@ func (s *Server) canvasNovelAnalyze(w http.ResponseWriter, r *http.Request) (any
 		DefaultImageCount int         `json:"defaultImageCount"` // 4..12 (0 = AI recommended)
 		ImageCountAuto    bool        `json:"imageCountAuto"`    // true = AI recommends per-episode image count (#318)
 		NarrativePOV      string      `json:"narrativePov"`      // first_person | third_person | dialogue
+		AdaptStyle        string      `json:"adaptStyle"`        // viral_hook | faithful_immersive (#323)
 		Direction         string      `json:"direction"`
 		ModelRef          string      `json:"modelRef"`
 	}
@@ -655,12 +682,15 @@ func (s *Server) canvasNovelAnalyze(w http.ResponseWriter, r *http.Request) (any
 	}
 	defImages := clampBatchImageCount(req.DefaultImageCount, 7)
 	pov := NormalizeNovelPOV(req.NarrativePOV)
+	adaptStyle := NormalizeNovelAdaptStyle(req.AdaptStyle)
 	sampled := sampleNovelTextForAnalysis(rawText, splitMode, epCount)
 
 	povRule := novelPOVLabel(pov)
 	povGuide := novelPOVPromptGuide(pov, req.ExistingBible, "analyze")
+	adaptLabel := novelAdaptStyleLabel(adaptStyle)
+	adaptGuide := novelAdaptStyleGuide(adaptStyle)
 
-	epTaskDesc := fmt.Sprintf("严格拆解 %d 集爆款漫画推文大纲（episodes）", epCount)
+	epTaskDesc := fmt.Sprintf("严格拆解 %d 集高吸引力漫画推文大纲（episodes）", epCount)
 	epModeHint := fmt.Sprintf("固定 %d 集", epCount)
 	if splitMode == "single" {
 		epTaskDesc = "浓缩为 1 篇高能爆款漫画推文大纲（episodes，严格 1 集）"
@@ -677,60 +707,76 @@ func (s *Server) canvasNovelAnalyze(w http.ResponseWriter, r *http.Request) (any
 		imgModeHint = "AI 按每集戏份智能推荐张数（5~10 张）"
 	}
 
-	sysPrompt := fmt.Sprintf(`你是顶级小说漫画推文总导演与世界观美术设定师，精通把长短篇小说改编成高完读率、强悬念钩子、阅读流畅连贯、跨画面角色/道具/场景严格一致的漫画推文。
-请从用户提供的小说文本中完成两项核心任务：
+	sysPrompt := fmt.Sprintf(`你是顶级小说漫画推文总编剧、分镜总导演与世界观美术设定师，精通把长短篇小说改编成**有信息差、有因果咬合、有具象画面动作、先兑现再留钩**的高完读率漫画推文。
+请从用户提供的小说文本中按顺序完成三项核心任务：
 
-【任务一：提取「一致性设定圣经（bible）」】
-1. 提取贯穿剧情的核心出场人物（characters，2~6人）、关键信物/道具（props，1~4件）、核心常驻场景（scenes，1~4处）。
-2. **极其重要——纯静态视觉锚点原则**：
+【任务一：先定「故事核与信息差（storyCore）」】
+动笔拆集前，先用一句话写透本段原文最有吸引力的戏剧内核：`+"`谁为了什么具体目标，在什么现实阻碍/信息差下被迫做出什么抉择，为什么读者会在意`"+`（45~90字，拒绝空泛大词）。
+
+【任务二：提取「一致性设定圣经（bible）」】
+1. 提取贯穿剧情的核心出场人物（characters，2~6人）、叙事关键道具（props，1~4件）、核心常驻场景（scenes，1~4处）。
+2. **极其重要——纯静态视觉锚点 + 叙事道具判据**：
    - 人物的 appearance 只能写跨分镜恒定不变的外貌与常服特征（年龄感、脸型五官、发型发色、标志性服饰款式与配色、配饰特征，30~70字），**严禁写入单镜头临时动作、受伤流血或剧情事件**！
    - 人物的 roleTag 请准确标注其在故事中的身份与相对主角的关系（例如：男主/女主/主角之父/主角之母/师父/反派/配角），方便下游精准把握视角与称谓。
-   - 道具的 description 只能写材质、颜色、具体器型、尺寸与表面纹样细节（20~50字），**严禁出现人物动作**。
+   - **叙事道具黄金判据**：一件物件该不该进 props，只问一句——*它坏了、丢了、被换掉，剧情会不会塌？* 会塌才是关键道具（信物/契约/法宝/证物），不会塌只是背景陈设（普通茶碗/桌椅/蜡烛）归场景描述管，勿塞进 props。description 只写材质、颜色、器型、尺寸与纹样（20~50字），**严禁写人物动作**。
    - 场景的 description 只能写时代建筑结构、室内外标志性陈设、主色调与光影天气氛围（25~60字），**严禁写入任何人物**。
 3. ID 命名固定规范：人物用 char_1, char_2...；道具用 prop_1, prop_2...；场景用 scene_1, scene_2...。
 
-【任务二：%s】
+【任务三：%s】
 1. **分集完整度与阅读连贯性铁律（极重要）**：
-   - **宁缺毋滥、一集一个完整故事单元**：每一集必须包含完整的「开场情境 → 冲突推进 → 情绪/反转节点 → 自然断章点」。若原文只是单个完整章节或一段单一连续事件，**宁可保持 1 集并用更多配图张数承载细节，绝不为了凑集数把同一场戏、同一章剧情拦腰硬拆成两段导致阅读割裂**！
+   - **宁缺毋滥、一集一个完整故事单元**：每一集必须包含完整的「开场钩子 → 因果冲突推进 → 看得见的阶段兑现 → 由结果长出的新悬念」。若原文只是单个完整章节或一段单一连续事件，**宁可保持 1 集并用更多配图张数承载细节，绝不为了凑集数把同一场戏、同一章剧情拦腰硬拆成两段导致阅读割裂**！
    - **只按自然结构边界切分**：多集切分点只能落在完整章节结尾、明显时空转换、或阶段性冲突尘埃落定且新悬念刚起之处，严禁切在对话中途或同一事件半截。
    - **相邻集无缝承接**：若拆为多集，第 2 集起的 sourceExcerpt 开头必须用一句话自然承接上一集结尾状态，确保连读流畅不跳戏。
    - **忽略切片残尾**：若输入文本末尾仅剩下一章开头几百字未展开的残段，勿为其强凑一集，直接留待下一批处理。
 2. **%s**
-   （以上视角与称谓铁律严格适用于每集的 topic、angle、sourceExcerpt 与 cliffhanger！）
-3. 推文叙事结构：绝不写成干瘪流水账或碎片要点！每集必须具备：
-   - topic：极具点击欲的推文悬念钩子主标题（14~28字，突出身份反差/极端处境/反常举动）
-   - angle：本集核心爽点或情绪冲突切入点（15~35字）
-   - sourceExcerpt：从原文提炼出的本集连贯情节脉络与关键台词细纲（160~320字，按时间因果自然串联，保留原著名场面台词与细节供下游分镜导演使用）
-   - cliffhanger：本集最后一页的断章卡点悬念（15~35字，卡在反转揭晓前一秒，严禁剧透大结局）
+3. **%s**
+   （以上视角与称谓铁律严格适用于每集的 topic、openingHook、angle、sourceExcerpt、payoff、cliffhanger 与 suspense！）
+4. **编剧级细纲与钩子写作铁律（消灭干瘪摘要与 AI 套话）**：
+   - **「所以 / 但是」因果咬合**：sourceExcerpt 必须按「因为 A（起因/信息差）→ 所以出招 B → 但是撞上阻力/反扑 C → 所以付代价/换招式 D」推进，绝不能写成「主角做了A，然后发生了B，然后去了C」的平铺流水账！
+   - **写看得见的那一下动作，禁止抽象总结**：不要写「众人从偏帮转为信服」「他展现了惊人实力」「气氛剑拔弩张」，要写具体可拍的动作、实物证物变化、人物表情反差与保留原著锋芒的 1~2 句原味短台词。
+   - **先喂肉再留钩**：切走前必须先在 payoff 写清本集砸实的阶段结果（救下谁/赢回哪口气/拿到什么筹码/关系或处境挪了哪一步），再在 cliffhanger 写出从这个结果顺势长出的**具象新险境或致命疑问**（断了谁财路/露了谁马脚/藏着什么反常物证/逼近什么死线）。
+   - **反模板黑名单（严禁出现）**：禁止「眼神一冷」「死死攥紧拳头」「嘴角勾起一抹冷笑」「更大的危机才刚开始」「真正的考验才刚刚开始」「命运的齿轮开始转动」「风暴正在酝酿」等万能空话，也禁止靠“故意把半句话吞回去硬切”冒充钩子！
+5. 每集字段规范：
+   - topic：强点击欲推文主标题（14~28字，具体情境 + 反差/悬念，绝不写成平淡目录名）
+   - openingHook：首屏开场钩子（25~55字，具体写清第 1 屏先抛出的反常画面、逼人处境、物证冲突或点睛独白，让读者 3 秒停手）
+   - angle：核心信息差与情绪冲突抓手（15~35字，点明谁知情/谁误判/看点在哪）
+   - sourceExcerpt：因果咬合、画面感强的连贯情节细纲与 1~2 句原著锋芒短台词（180~340字，写清具体动作、筹码易手与处境变化，供下游分镜导演直接落镜）
+   - payoff：本集看得见的阶段兑现（20~45字，交代本集给了观众什么扎实情绪或局势结果）
+   - cliffhanger：集尾短钩（20~45字，由本集结果自然长出的具体新疑问、新威胁或反常细节，严禁万能空话）
+   - suspense：长线未解伏笔（可选，15~35字，留待后文回收的暗线或隐藏规则）
    - imageCount：%s
 
 严格只输出一个合法 JSON 对象，不要包含 Markdown 代码块或任何解释：
 {
+  "storyCore": "一句话写透本段故事核与核心信息差（45~90字）",
   "pacingReason": "简述为何拆为该集数及每集张数安排（45字内）",
   "bible": {
     "title": "书名或推文代号",
     "genre": "题材类型（如古风仙侠/现代言情/规则怪谈/悬疑推理）",
     "worldSummary": "时代背景、美术基调与整体色彩光影氛围（40字内）",
     "characters": [{"id":"char_1","name":"姓名","roleTag":"男主/女主/主角之父/主角之母/反派/配角","appearance":"五官发型与常服静态视觉锚点"}],
-    "props": [{"id":"prop_1","name":"道具名","description":"材质颜色造型纹样静态视觉锚点"}],
+    "props": [{"id":"prop_1","name":"关键叙事道具名","description":"材质颜色造型纹样静态视觉锚点"}],
     "scenes": [{"id":"scene_1","name":"场景名","description":"建筑陈设与光影天气纯环境视觉锚点"}]
   },
   "episodes": [
     {
-      "topic": "爆款悬念标题",
-      "angle": "核心冲突钩子",
-      "sourceExcerpt": "本集连贯原著情节与关键对白细纲（遵循所选叙事视角与称谓规范）",
-      "cliffhanger": "结尾断章悬念点",
+      "topic": "具体情境+反差悬念的爆款标题",
+      "openingHook": "首屏3秒具象开场钩子（反常画面/逼人困境/物证冲突/点睛独白）",
+      "angle": "核心信息差与情绪看点",
+      "sourceExcerpt": "因果咬合的连贯情节细纲：具体可见动作+筹码变化+1~2句原著锋芒台词（遵循所选视角与称谓规范）",
+      "payoff": "本集砸实的具体阶段结果（先喂肉）",
+      "cliffhanger": "从结果长出的具体新险境或反常疑问（绝无万能空话）",
+      "suspense": "留给后文的长线伏笔（可选）",
       "imageCount": %d
     }
   ]
-}`, epTaskDesc, povGuide, imgRuleDesc, defImages)
+}`, epTaskDesc, adaptGuide, povGuide, imgRuleDesc, defImages)
 
 	var userMsg strings.Builder
 	if strings.TrimSpace(req.Title) != "" {
 		userMsg.WriteString("【小说标题】" + strings.TrimSpace(req.Title) + "\n")
 	}
-	userMsg.WriteString(fmt.Sprintf("【拆解模式】%s（%s，%s，原文约 %d 字，视角：%s）\n", splitMode, epModeHint, imgModeHint, runeLen, povRule))
+	userMsg.WriteString(fmt.Sprintf("【拆解模式】%s（%s，%s，原文约 %d 字，视角：%s，节奏风格：%s）\n", splitMode, epModeHint, imgModeHint, runeLen, povRule, adaptLabel))
 	if guidance.ChapterCount > 0 {
 		userMsg.WriteString(fmt.Sprintf("【检测到完整章节】共 %d 章：%s\n", guidance.ChapterCount, strings.Join(guidance.ChapterHeadings, " ｜ ")))
 	}
@@ -764,14 +810,18 @@ func (s *Server) canvasNovelAnalyze(w http.ResponseWriter, r *http.Request) (any
 	}
 	raw := strings.TrimSpace(asString(chatRes["text"]))
 	var parsed struct {
+		StoryCore    string     `json:"storyCore"`
 		PacingReason string     `json:"pacingReason"`
 		Bible        NovelBible `json:"bible"`
 		Episodes     []struct {
 			Topic         string `json:"topic"`
 			Title         string `json:"title"`
 			Angle         string `json:"angle"`
+			OpeningHook   string `json:"openingHook"`
 			SourceExcerpt string `json:"sourceExcerpt"`
+			Payoff        string `json:"payoff"`
 			Cliffhanger   string `json:"cliffhanger"`
+			Suspense      string `json:"suspense"`
 			ImageCount    int    `json:"imageCount"`
 		} `json:"episodes"`
 	}
@@ -810,8 +860,11 @@ func (s *Server) canvasNovelAnalyze(w http.ResponseWriter, r *http.Request) (any
 			Index:         len(episodes),
 			Topic:         tp,
 			Angle:         strings.TrimSpace(ep.Angle),
+			OpeningHook:   strings.TrimSpace(ep.OpeningHook),
 			SourceExcerpt: excerpt,
+			Payoff:        strings.TrimSpace(ep.Payoff),
 			Cliffhanger:   strings.TrimSpace(ep.Cliffhanger),
+			Suspense:      strings.TrimSpace(ep.Suspense),
 			ImageCount:    cnt,
 			Enabled:       true,
 			Status:        "pending",
@@ -854,6 +907,8 @@ func (s *Server) canvasNovelAnalyze(w http.ResponseWriter, r *http.Request) (any
 	return map[string]any{
 		"bible":                   normBible,
 		"episodes":                episodes,
+		"storyCore":               strings.TrimSpace(parsed.StoryCore),
+		"adaptStyle":              adaptStyle,
 		"recommendedEpisodeCount": len(episodes),
 		"recommendedImageCount":   avgImgs,
 		"pacingReason":            pacingReason,
@@ -1249,7 +1304,7 @@ func (r *XHSBatchRunner) planNovelPromoSlides(ctx context.Context, b *XHSBatchDo
 	sys.WriteString(fmt.Sprintf("硬性要求：\n1. 必须严格规划 %d 页分镜。\n", count))
 	sys.WriteString("2. " + strategyGuide + "\n")
 	sys.WriteString("3. **按镜精准挂载在场资产（极其重要，决定跨画面一致性）**：每页必须从下方「设定圣经资产表」中只挑选**本页画面实际登场**的 characterIds（数组，0~3个ID）、propIds（数组，0~2个ID）与 sceneId（字符串，0~1个ID）。本页未出场的角色绝不要填入 characterIds，以免串场！即使是角色关系信息图（IP-008/IG-002），也要填入相关角色的 characterIds 以锁定头像面容一致。\n")
-	sys.WriteString("4. 每页 theme 写出清晰有张力的本页剧情情境、人物对手戏动作与图上对白/旁白短句（不要写生硬的摄影机位参数或画风术语，画风由底层统一注入；图上展示中文精炼有冲击力，避免超长段落堆砌）。\n")
+	sys.WriteString("4. 每页 theme 写出清晰有张力的本页剧情情境、**看得见的具体动作与物证变化**及图上锋利短台词/旁白（不要写生硬的摄影机位参数或画风术语，画风由底层统一注入；第 1 页务必落地「开场钩子」，中段扎实兑现「本集阶段结果」，尾页紧扣「结尾断章钩子」留具体悬念，严禁「眼神一冷/死死攥拳/更大危机才刚开始」等空话套词）。\n")
 	sys.WriteString("5. " + novelPOVPromptGuide(pov, bible, "storyboard") + "\n")
 	if len(aiCands) > 0 {
 		sys.WriteString("6. 请从下方「可选画风候选列表」中挑选 1 个最契合本小说世界观的 style 编号（整集所有页共用同一画风），并附 15 字内 styleReason。\n")
@@ -1282,14 +1337,23 @@ func (r *XHSBatchRunner) planNovelPromoSlides(ctx context.Context, b *XHSBatchDo
 		user.WriteString("\n")
 	}
 	user.WriteString("【本集推文标题】" + it.Topic + "\n")
+	if it.OpeningHook != "" {
+		user.WriteString("【首屏开场钩子（第 1 页务必落地）】" + it.OpeningHook + "\n")
+	}
 	if it.Angle != "" {
-		user.WriteString("【冲突切入点】" + it.Angle + "\n")
+		user.WriteString("【核心信息差/冲突抓手】" + it.Angle + "\n")
 	}
 	if it.SourceExcerpt != "" {
-		user.WriteString("【本集原著情节与台词细纲】\n" + it.SourceExcerpt + "\n")
+		user.WriteString("【本集因果细纲与关键台词】\n" + it.SourceExcerpt + "\n")
+	}
+	if it.Payoff != "" {
+		user.WriteString("【本集阶段兑现（中后段务必砸实）】" + it.Payoff + "\n")
 	}
 	if it.Cliffhanger != "" {
-		user.WriteString("【结尾断章卡点】" + it.Cliffhanger + "\n")
+		user.WriteString("【结尾断章钩子（最后一页落点）】" + it.Cliffhanger + "\n")
+	}
+	if it.Suspense != "" {
+		user.WriteString("【长线伏笔暗线】" + it.Suspense + "\n")
 	}
 	user.WriteString(fmt.Sprintf("【目标配图张数】%d 张（画幅比例 %s）\n", count, firstStr(b.VisualConfig.Ratio, "3:4")))
 	if len(aiCands) > 0 {

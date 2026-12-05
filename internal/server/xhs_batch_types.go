@@ -216,8 +216,11 @@ type BatchTopicItem struct {
 	Index         int              `json:"index"`
 	Topic         string           `json:"topic"`
 	Angle         string           `json:"angle,omitempty"`
+	OpeningHook   string           `json:"openingHook,omitempty"`   // concrete first-screen opening hook (#323)
 	SourceExcerpt string           `json:"sourceExcerpt,omitempty"` // episode plot excerpt from original novel (#310)
+	Payoff        string           `json:"payoff,omitempty"`        // tangible episode stage payoff ("先喂肉") (#323)
 	Cliffhanger   string           `json:"cliffhanger,omitempty"`   // episode cliffhanger hook (#310)
+	Suspense      string           `json:"suspense,omitempty"`      // longer-running unresolved thread (#323)
 	ImageCount    int              `json:"imageCount"`
 	StyleOverride string           `json:"styleOverride,omitempty"`
 	ResolvedStyle string           `json:"resolvedStyle,omitempty"`
@@ -369,6 +372,15 @@ func NormalizeNovelPOV(raw string) string {
 		return "dialogue"
 	default:
 		return "first_person"
+	}
+}
+
+func NormalizeNovelAdaptStyle(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "faithful_immersive", "faithful", "immersive", "原著", "忠实原著":
+		return "faithful_immersive"
+	default:
+		return "viral_hook"
 	}
 }
 
@@ -1032,8 +1044,11 @@ func normalizeBatchDoc(b *XHSBatchDoc) {
 		it.Index = i
 		it.Topic = strings.TrimSpace(it.Topic)
 		it.Angle = strings.TrimSpace(it.Angle)
+		it.OpeningHook = strings.TrimSpace(it.OpeningHook)
 		it.SourceExcerpt = strings.TrimSpace(it.SourceExcerpt)
+		it.Payoff = strings.TrimSpace(it.Payoff)
 		it.Cliffhanger = strings.TrimSpace(it.Cliffhanger)
+		it.Suspense = strings.TrimSpace(it.Suspense)
 		it.StyleOverride = strings.TrimSpace(it.StyleOverride)
 		it.ResolvedStyle = strings.TrimSpace(it.ResolvedStyle)
 		it.ImageCount = clampBatchImageCount(it.ImageCount, defCount)
@@ -1335,11 +1350,20 @@ func MergeBatchTopicItems(existing, incoming []BatchTopicItem, defaultCount int)
 			if strings.TrimSpace(inc.Angle) != "" {
 				merged.Angle = strings.TrimSpace(inc.Angle)
 			}
+			if strings.TrimSpace(inc.OpeningHook) != "" {
+				merged.OpeningHook = strings.TrimSpace(inc.OpeningHook)
+			}
 			if strings.TrimSpace(inc.SourceExcerpt) != "" {
 				merged.SourceExcerpt = strings.TrimSpace(inc.SourceExcerpt)
 			}
+			if strings.TrimSpace(inc.Payoff) != "" {
+				merged.Payoff = strings.TrimSpace(inc.Payoff)
+			}
 			if strings.TrimSpace(inc.Cliffhanger) != "" {
 				merged.Cliffhanger = strings.TrimSpace(inc.Cliffhanger)
+			}
+			if strings.TrimSpace(inc.Suspense) != "" {
+				merged.Suspense = strings.TrimSpace(inc.Suspense)
 			}
 			merged.ImageCount = clampBatchImageCount(inc.ImageCount, defaultCount)
 			nextOverride := strings.TrimSpace(inc.StyleOverride)

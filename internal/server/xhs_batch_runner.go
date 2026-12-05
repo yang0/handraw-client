@@ -2171,9 +2171,19 @@ func (r *XHSBatchRunner) runTopicCopy(ctx context.Context, b *XHSBatchDoc, idx i
 			reqParts = append(reqParts, "叙事口吻："+novelPOVLabel(pov))
 			reqParts = append(reqParts, novelPOVPromptGuide(pov, b.NovelBible, "copy"))
 		}
-		if it.Cliffhanger != "" {
-			reqParts = append(reqParts, "本集结尾断章钩子："+it.Cliffhanger)
+		if it.OpeningHook != "" {
+			reqParts = append(reqParts, "开篇抓人钩子（开头前两句直接抛冲突或反常细节）："+it.OpeningHook)
 		}
+		if it.Payoff != "" {
+			reqParts = append(reqParts, "本集阶段兑现（正文须砸实这一结果，先喂肉再留钩）："+it.Payoff)
+		}
+		if it.Cliffhanger != "" {
+			reqParts = append(reqParts, "本集结尾断章钩子（禁止万能空话，紧扣此具体悬念收束）："+it.Cliffhanger)
+		}
+		if it.Suspense != "" {
+			reqParts = append(reqParts, "长线暗线伏笔（可顺手留白吊胃口）："+it.Suspense)
+		}
+		reqParts = append(reqParts, "去套话硬约束：禁止「眼神一冷」「死死攥拳」「嘴角勾起冷笑」「更大的危机才刚开始」「命运的齿轮开始转动」等模板空话，用具体细节、动作与带锋芒的短句写正文")
 		reqParts = append(reqParts, "推荐标签方向：包含 #小说推文 #漫画推文 及对应题材标签")
 	}
 	if b.Persona.Niche != "" || b.Persona.Name != "" {
