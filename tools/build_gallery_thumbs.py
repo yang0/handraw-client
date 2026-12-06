@@ -62,6 +62,9 @@ def build_pack(src_root: Path, out_dir: Path, public_base: str, version: str, ma
 
     thumbs_dir = out_dir / "gallery-thumbs"
     thumbs_dir.mkdir(parents=True, exist_ok=True)
+    # Ensure nginx / non-owner readers can always traverse gallery-thumbs/
+    # regardless of the invoking user's umask (#372).
+    os.chmod(thumbs_dir, 0o755)
     zip_name = f"gallery-thumbs-{version}.zip"
     zip_path = thumbs_dir / zip_name
     tmp_zip = thumbs_dir / f".{zip_name}.tmp"

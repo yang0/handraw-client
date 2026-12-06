@@ -101,8 +101,15 @@ const EXPECTED_4XX_CODES = new Set([
   "quote_required",
   "endpoint_unavailable",
   "provider_unreachable",
+  "provider_auth_failed",
+  "provider_not_found",
+  "provider_rate_limited",
   "conflict",
   "not_found",
+]);
+
+const EXPECTED_5XX_CODES = new Set([
+  "harness_timeout",
 ]);
 
 let isPageUnloading = false;
@@ -176,7 +183,7 @@ export async function api(method, path, body) {
       err.data = data;
       err.conflictTarget = data && data.conflictTarget;
       if (!cleanPath.startsWith("/api/telemetry")) {
-        if (resp.status >= 500) {
+        if (resp.status >= 500 && !EXPECTED_5XX_CODES.has(String(err.code || ""))) {
           reportClientError({
             category: "api_5xx",
             severity: "error",
@@ -482,6 +489,49 @@ export function bindRemoteImgRetry(img, {
       placeholder.replaceWith(img);
     }
   };
+
+  return img;
+}
+
+// bindLocalImgFallback handles missing/moved local user files gracefully
+// (optional fallbackSrc retry -> clean placeholder or compact logo) and marks
+// data-local-fallback="1" so expected local deletions don't trigger media_broken (#372).
+export function bindLocalImgFallback(img, {
+  fallbackSrc = "",
+  placeholderText = "本地原图已移动或删除",
+  compact = false,
+} = {}) {
+  if (!img || img._localFallbackBound) return img;
+  img._localFallbackBound = true;
+  img.dataset.localFallback = "1";
+
+  let triedFallback = false;
+  img.addEventListener("error", () => {
+    if (!img.isConnected) return;
+    const cur = String(img.getAttribute("src") || "").trim();
+    if (!cur || cur.startsWith("data:") || cur.endsWith("/img/logo.svg")) return;
+    if (!triedFallback && fallbackSrc && fallbackSrc !== cur) {
+      triedFallback = true;
+      img.src = fallbackSrc;
+      return;
+    }
+    if (compact) {
+      img.src = "/img/logo.svg";
+      return;
+    }
+    const ph = el("div", {
+      class: `${img.className || "style-thumb"} muted`.trim(),
+      style: {
+        display: "grid",
+        placeItems: "center",
+        fontSize: "12px",
+        padding: "10px",
+        textAlign: "center",
+        background: "var(--surface-2)",
+      },
+    }, placeholderText);
+    img.replaceWith(ph);
+  });
 
   return img;
 }

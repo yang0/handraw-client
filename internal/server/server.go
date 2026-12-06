@@ -34,6 +34,7 @@ import (
 	"github.com/yang0/handraw-client/internal/plugins"
 	"github.com/yang0/handraw-client/internal/profile"
 	"github.com/yang0/handraw-client/internal/prompt"
+	"github.com/yang0/handraw-client/internal/providers"
 	"github.com/yang0/handraw-client/internal/resources"
 	"github.com/yang0/handraw-client/internal/settings"
 	"github.com/yang0/handraw-client/internal/site"
@@ -557,6 +558,7 @@ func (s *Server) h(fn handler) http.HandlerFunc {
 			code := ""
 			var ae *apiError
 			var se *site.APIError
+			var pe *providers.APIError
 			var he *harnesses.CLIError
 			switch {
 			case errors.As(err, &ae):
@@ -565,6 +567,21 @@ func (s *Server) h(fn handler) http.HandlerFunc {
 				status, code = he.Status, he.Code
 				if status < 400 {
 					status = 502
+				}
+			case errors.As(err, &pe):
+				status = pe.Status
+				if status < 400 {
+					status = 502
+				}
+				switch status {
+				case http.StatusUnauthorized, http.StatusForbidden:
+					code = "provider_auth_failed"
+				case http.StatusNotFound:
+					code = "provider_not_found"
+				case http.StatusTooManyRequests:
+					code = "provider_rate_limited"
+				default:
+					code = "provider_error"
 				}
 			case errors.As(err, &se):
 				status, code = se.Status, se.Code
@@ -591,7 +608,7 @@ func (s *Server) h(fn handler) http.HandlerFunc {
 					}
 				}
 			}
-			if status >= 500 && s.Telemetry != nil && !strings.HasPrefix(r.URL.Path, "/api/telemetry") {
+			if status >= 500 && code != "harness_timeout" && s.Telemetry != nil && !strings.HasPrefix(r.URL.Path, "/api/telemetry") {
 				s.Telemetry.ReportError(telemetry.ErrorReport{
 					Category: "http_5xx",
 					Severity: "error",

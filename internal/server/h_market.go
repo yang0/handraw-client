@@ -788,26 +788,59 @@ func (s *Server) marketIcon(w http.ResponseWriter, r *http.Request) {
 	if b, ok := s.getMarketCache(cacheKey, 30*time.Minute); ok {
 		body = b
 	} else {
-		req, err := http.NewRequestWithContext(r.Context(), "GET", rawURL, nil)
-		if err != nil {
-			http.NotFound(w, r)
-			return
+		client := &http.Client{Timeout: 10 * time.Second}
+		if s.Site != nil && s.Site.MediaHTTP != nil {
+			client = s.Site.MediaHTTP
 		}
-		req.Header.Set("User-Agent", "handraw-client")
-		resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
-		if err != nil || resp.StatusCode != 200 {
-			if resp != nil {
-				resp.Body.Close()
+		var fetched []byte
+		for attempt := 0; attempt < 2; attempt++ {
+			if attempt > 0 {
+				select {
+				case <-r.Context().Done():
+					http.NotFound(w, r)
+					return
+				case <-time.After(250 * time.Millisecond):
+				}
 			}
+			reqCtx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+			req, err := http.NewRequestWithContext(reqCtx, "GET", rawURL, nil)
+			if err != nil {
+				cancel()
+				http.NotFound(w, r)
+				return
+			}
+			req.Header.Set("User-Agent", "handraw-client")
+			resp, err := client.Do(req)
+			if err != nil {
+				cancel()
+				if r.Context().Err() != nil {
+					http.NotFound(w, r)
+					return
+				}
+				continue
+			}
+			status := resp.StatusCode
+			if status == http.StatusOK {
+				b, rerr := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
+				resp.Body.Close()
+				cancel()
+				if rerr == nil && len(b) > 0 {
+					fetched = b
+					break
+				}
+				continue
+			}
+			resp.Body.Close()
+			cancel()
+			if status < 500 && status != http.StatusTooManyRequests {
+				break
+			}
+		}
+		if len(fetched) == 0 {
 			http.NotFound(w, r)
 			return
 		}
-		body, err = io.ReadAll(io.LimitReader(resp.Body, 256<<10))
-		resp.Body.Close()
-		if err != nil || len(body) == 0 {
-			http.NotFound(w, r)
-			return
-		}
+		body = fetched
 		s.setMarketCache(cacheKey, body)
 	}
 	trimmed := strings.TrimSpace(string(body))

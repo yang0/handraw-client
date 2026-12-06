@@ -1,4 +1,4 @@
-import { api, clear, closeModal, el, galleryImg, localImg, money, onEvent, openURL, packImg, showModal, toast } from "../api.js";
+import { api, bindLocalImgFallback, clear, closeModal, el, galleryImg, localImg, money, onEvent, openURL, packImg, showModal, toast } from "../api.js";
 import { openMediaLightbox, revealWorkPath } from "../lightbox.js";
 import { createAutoShareMicroPill, createAutoShareTargetRibbon } from "../autoshare.js";
 import {
@@ -688,6 +688,7 @@ export async function renderCreate(root, ctx, params = {}) {
     list.forEach((run) => {
       const im = run.images?.[0];
       const src = im?.thumb ? localImg(im.thumb) : (im?.path ? localImg(im.path) : "/img/logo.svg");
+      const fallbackSrc = im?.thumb && im?.path && im.thumb !== im.path ? localImg(im.path) : "";
       const isActive = Boolean(activeTurn?.runIds?.includes(run.id));
       const thumbBtn = el("button", {
         type: "button",
@@ -708,7 +709,7 @@ export async function renderCreate(root, ctx, params = {}) {
           } catch (e) { toast(e.message); }
         },
       },
-        el("img", { src, alt: run.title || "" }),
+        bindLocalImgFallback(el("img", { src, alt: run.title || "" }), { fallbackSrc, compact: true }),
         el("span", null, run.title || "未命名")
       );
       const delBtn = el("button", {
@@ -916,7 +917,7 @@ export async function renderCreate(root, ctx, params = {}) {
     });
     localRefs.forEach((rp, idx) => {
       refsStrip.appendChild(el("div", { class: "make-image-ref-thumb" },
-        el("img", { src: localImg(rp), alt: `参考图 ${idx + 1}` }),
+        bindLocalImgFallback(el("img", { src: localImg(rp), alt: `参考图 ${idx + 1}` }), { compact: true }),
         el("button", {
           type: "button",
           "aria-label": `移除参考图 ${idx + 1}`,
@@ -1723,12 +1724,12 @@ export async function renderCreate(root, ctx, params = {}) {
 
     const body = el("div", { class: "sc-stage-body" });
     if (item.status === "done" && item.path) {
-      body.appendChild(el("img", {
+      body.appendChild(bindLocalImgFallback(el("img", {
         class: "sc-stage-img",
         src: localImg(item.path),
         alt: item.title || item.subject || "生成图像",
         onClick: () => openLightbox(item),
-      }));
+      })));
     } else if (item.status === "queued" || item.status === "running") {
       body.appendChild(el("div", { class: "sc-stage-status" },
         el("span", { class: "dot-pulse" }),
@@ -1842,7 +1843,7 @@ export async function renderCreate(root, ctx, params = {}) {
     turn.items.forEach((item, idx) => {
       const isSelected = idx === state.selectedItemIndex;
       const thumbNode = item.status === "done" && item.path
-        ? el("img", {
+        ? bindLocalImgFallback(el("img", {
             src: localImg(item.thumb || item.path),
             alt: item.title || `图 ${idx + 1}`,
             class: "sc-grid-img",
@@ -1852,7 +1853,7 @@ export async function renderCreate(root, ctx, params = {}) {
               lastStageRenderKey = "";
               renderAll();
             },
-          })
+          }), { fallbackSrc: item.thumb && item.path && item.thumb !== item.path ? localImg(item.path) : "" })
         : el("div", { class: "sc-grid-placeholder", style: { aspectRatio: ratioToCss(item.ratio || state.ratio) } },
             (item.status === "queued" || item.status === "running") ? el("span", { class: "dot-pulse" }) : null,
             el("span", { class: "muted", style: { fontSize: "12px" } },
@@ -1907,7 +1908,10 @@ export async function renderCreate(root, ctx, params = {}) {
       const isSelected = idx === state.selectedItemIndex;
       let pic;
       if (item.status === "done" && item.path) {
-        pic = el("img", { src: localImg(item.thumb || item.path), alt: item.title || `图 ${idx + 1}` });
+        pic = bindLocalImgFallback(
+          el("img", { src: localImg(item.thumb || item.path), alt: item.title || `图 ${idx + 1}` }),
+          { fallbackSrc: item.thumb && item.path && item.thumb !== item.path ? localImg(item.path) : "", compact: true }
+        );
       } else if (item.status === "queued" || item.status === "running") {
         pic = el("span", { class: "dot-pulse" });
       } else if (item.status === "failed" || item.status === "canceled") {

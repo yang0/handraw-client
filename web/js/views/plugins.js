@@ -92,6 +92,7 @@ function makePluginIcon(src, fb, cls = "pm-logo-img") {
     src,
     alt: "",
     class: cls,
+    "data-local-fallback": "1",
     onError: (ev) => {
       if (ev.currentTarget.dataset.fb) return;
       ev.currentTarget.dataset.fb = "1";

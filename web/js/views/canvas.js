@@ -1,4 +1,4 @@
-import { api, clear, cloneData, closeModal, copyText, el, hasOwn, localImg, money, onEvent, packImg, showModal, toast } from "../api.js";
+import { api, bindLocalImgFallback, bindRemoteImgRetry, clear, cloneData, closeModal, copyText, el, hasOwn, localImg, money, onEvent, packImg, showModal, toast } from "../api.js";
 import { openMediaLightbox, revealWorkPath } from "../lightbox.js";
 import {
   findLockedPaidAssets,
@@ -3180,7 +3180,7 @@ export async function renderCanvas(host, ctx, params = {}) {
             title: "点击查看大图",
             onClick: () => openImageLightbox(item.path, item.label || `参考图 ${idx + 1}`),
           },
-            el("img", { src: localImg(item.path), alt: item.label || `参考图 ${idx + 1}` }),
+            bindLocalImgFallback(el("img", { src: localImg(item.path), alt: item.label || `参考图 ${idx + 1}` }), { compact: true }),
             el("span", { class: "pc-ref-idx-badge" }, `图${idx + 1}`)
           ),
           el("div", { class: "pc-ref-item-meta" },
@@ -3647,7 +3647,11 @@ export async function renderCanvas(host, ctx, params = {}) {
           const info = formatValueSummary(fk, row[fk]);
           if (!info.text) return;
           valsWrap.appendChild(el("span", { style: { display: "inline-flex", alignItems: "center", gap: "3px" } },
-            info.img ? el("img", { src: info.local ? localImg(info.img) : packImg(info.img), alt: "" }) : null,
+            info.img
+              ? (info.local
+                  ? bindLocalImgFallback(el("img", { src: localImg(info.img), alt: "" }), { compact: true })
+                  : bindRemoteImgRetry(el("img", { src: packImg(info.img), alt: "" })))
+              : null,
             info.text.slice(0, 26)
           ));
         });
@@ -4155,13 +4159,13 @@ export async function renderCanvas(host, ctx, params = {}) {
         imgs.slice(0, 6).forEach((im) => {
           if (im.status === "done" && (im.thumb || im.path)) {
             thumbs.appendChild(el("div", { class: "pc-out-thumb-card" },
-              el("img", {
+              bindLocalImgFallback(el("img", {
                 src: localImg(im.thumb || im.path),
                 alt: im.theme || "成品图",
                 title: "点击放大查看（支持缩放与左右翻页）",
                 onPointerdown: (e) => e.stopPropagation(),
                 onClick: (e) => { e.stopPropagation(); openRunImageLightbox(nodeRun, im, node); },
-              }),
+              }), { fallbackSrc: im.thumb && im.path && im.thumb !== im.path ? localImg(im.path) : "", compact: true }),
               el("span", { class: "pc-out-thumb-zoomhint", "aria-hidden": "true" }, "🔍 放大"),
               el("button", {
                 type: "button",
@@ -4594,7 +4598,7 @@ export async function renderCanvas(host, ctx, params = {}) {
         onClick: () => openPostFromNode(node),
       },
         pv.cover
-          ? el("img", { src: localImg(pv.cover), alt: pv.title || "笔记封面", loading: "lazy" })
+          ? bindLocalImgFallback(el("img", { src: localImg(pv.cover), alt: pv.title || "笔记封面", loading: "lazy" }), { compact: true })
           : el("div", { class: "pc-post-preview-empty" }, "暂无图片"),
         el("div", { class: "pc-post-preview-meta" },
           el("strong", null, pv.title || "（还没有标题）"),
@@ -5072,7 +5076,7 @@ export async function renderCanvas(host, ctx, params = {}) {
                 class: "pc-plan-ref-chip",
                 title: rs.note ? `${rs.role || "参考"}：${rs.note}` : (rs.role || rs.label || "参考图"),
               },
-                el("img", { src: localImg(rs.path), alt: "" }),
+                bindLocalImgFallback(el("img", { src: localImg(rs.path), alt: "" }), { compact: true }),
                 `图${rIdx + 1}${rs.role ? `·${rs.role}` : ""}${rs.note ? `(${rs.note.slice(0, 12)}${rs.note.length > 12 ? "…" : ""})` : ""}`
               ))
             )
@@ -5191,12 +5195,12 @@ export async function renderCanvas(host, ctx, params = {}) {
         el("span", { class: "badge" }, ({ queued: "排队中", running: "绘制中…", done: "已完成", failed: "生成失败" })[im.status] || im.status)
       );
       if (im.status === "done" && (im.path || im.thumb)) {
-        card.appendChild(el("img", {
+        card.appendChild(bindLocalImgFallback(el("img", {
           src: localImg(im.thumb || im.path),
           alt: im.theme || "",
           title: "点击放大查看（支持缩放与左右翻页）",
           onClick: () => openRunImageLightbox(run, im),
-        }));
+        }), { fallbackSrc: im.thumb && im.path && im.thumb !== im.path ? localImg(im.path) : "" }));
         card.appendChild(el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
           el("button", { type: "button", class: "btn btn-sm", onClick: () => openRunImageLightbox(run, im) }, "🔍 放大"),
           el("button", { type: "button", class: "btn btn-sm", title: "打开目录并高亮选中这张图片", onClick: () => revealWorkPath({ runId: run.id, path: im.path || "" }) }, "📂 定位"),

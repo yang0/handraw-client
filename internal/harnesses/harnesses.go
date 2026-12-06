@@ -831,7 +831,11 @@ func Chat(ctx context.Context, st Status, req ChatRequest) (ChatResult, error) {
 	elapsed := time.Since(start).Milliseconds()
 
 	if runCtx.Err() == context.DeadlineExceeded {
-		return ChatResult{}, fmt.Errorf("%s 响应超时（已等待 %d 秒），可在「设置 → 本地 Harness」中调大超时或换其他引擎", st.Name, clampTimeout(st.TimeoutSec))
+		return ChatResult{}, &CLIError{
+			Status:  504,
+			Code:    "harness_timeout",
+			Message: fmt.Sprintf("%s 响应超时（已等待 %d 秒），可在「设置 → 本地 Harness」中调大超时或换其他引擎", st.Name, clampTimeout(st.TimeoutSec)),
+		}
 	}
 	if runCtx.Err() == context.Canceled {
 		return ChatResult{}, context.Canceled

@@ -1,4 +1,4 @@
-import { api, clear, closeModal, copyText, el, localImg, localRawImg, onEvent, openURL, remoteThumb, showModal, toast, toWebp } from "../api.js";
+import { api, bindLocalImgFallback, bindRemoteImgRetry, clear, closeModal, copyText, el, localImg, localRawImg, onEvent, openURL, remoteThumb, showModal, toast, toWebp } from "../api.js";
 import { categoryDefaultPrice, createAutoShareTargetRibbon, createSectionAutoShareToggle, getAutoShareSnapshot } from "../autoshare.js";
 import { createCardSizeSwitcher, masonry } from "../masonry.js";
 import { openLayoutEditorModal, openStyleEditorModal } from "./resource-editor.js";
@@ -187,6 +187,7 @@ async function drawLocal(stage, ctx, root) {
       const doneImgs = (run.images || []).filter((i) => i.status === "done" && i.path);
       const im = doneImgs[0];
       const src = versionedLocalImg(im.thumb || im.path, state.imgRev, 480);
+      const fallbackSrc = im.thumb && im.path && im.thumb !== im.path ? versionedLocalImg(im.path, state.imgRev, 480) : "";
       let runMeta = {};
       try { runMeta = typeof run.meta === "string" ? JSON.parse(run.meta) : (run.meta || {}); } catch {}
       const isDirectCard = Boolean(runMeta.directPrompt);
@@ -242,7 +243,10 @@ async function drawLocal(stage, ctx, root) {
       },
         selectCheck,
         !selectMode ? quickDelBtn : null,
-        el("img", { class: "style-thumb", src, alt: run.title || "", loading: "lazy" }),
+        bindLocalImgFallback(
+          el("img", { class: "style-thumb", src, alt: run.title || "", loading: "lazy" }),
+          { fallbackSrc }
+        ),
         el("div", { class: "style-body" },
           el("div", { class: "row", style: { justifyContent: "space-between" } },
             isDirectCard
@@ -508,7 +512,7 @@ async function openRunDetail(runId, ctx, onChanged) {
     zoomBtn
   );
 
-  const heroImg = el("img", { class: "wd-hero-img", alt: run.title || "作品预览", hidden: !doneImages.length });
+  const heroImg = el("img", { class: "wd-hero-img", alt: run.title || "作品预览", hidden: !doneImages.length, "data-local-fallback": "1" });
   const emptyHero = el("div", { class: "muted", hidden: Boolean(doneImages.length) }, "暂无已完成图片");
   const brokenRefetchBtn = el("button", { type: "button", class: "btn btn-sm btn-primary", "data-refetch-action": "current" }, "🔄 重新拉取当前图片");
   const brokenCard = el("div", { class: "wd-broken-card", hidden: true },
@@ -1502,8 +1506,10 @@ async function drawSiteHistory(stage, ctx) {
       const pageURL = it.url || (it.workId ? `${base}/t/work-${it.workId}` : `${base}/studio`);
       const histId = String(it.id || it.genId || it.runId || "").trim();
       let cardEl = null;
+      const thumbImg = el("img", { class: "style-thumb", src: fullURL, alt: it.title || it.originalRequest || "", loading: "lazy", decoding: "async" });
+      if (fullURL !== "/img/logo.svg") bindRemoteImgRetry(thumbImg);
       cardEl = el("div", { class: "style-card" },
-        el("img", { class: "style-thumb", src: fullURL, alt: it.title || it.originalRequest || "", loading: "lazy" }),
+        thumbImg,
         el("div", { class: "style-body" },
           el("div", { class: "style-name" }, it.title || it.originalRequest || "网站记录"),
           el("div", { class: "muted" }, it.model || it.createdAt || "")
@@ -1580,8 +1586,10 @@ async function drawSiteCollections(stage, ctx) {
       const thumb = it.coverUrl || it.imageUrl || it.image || "/img/logo.svg";
       const src = thumb === "/img/logo.svg" ? thumb : remoteThumb(thumb, 480, base);
       const pageURL = it.url || (it.workId ? `${base}/t/work-${it.workId}` : (it.id ? `${base}/t/${it.id}` : base));
+      const thumbImg = el("img", { class: "style-thumb", src, alt: it.title || it.name || "", loading: "lazy", decoding: "async" });
+      if (src !== "/img/logo.svg") bindRemoteImgRetry(thumbImg);
       grid.appendChild(el("div", { class: "style-card" },
-        el("img", { class: "style-thumb", src, alt: it.title || it.name || "", loading: "lazy" }),
+        thumbImg,
         el("div", { class: "style-body" },
           el("div", { class: "style-name" }, it.title || it.name || "收藏项目"),
           el("div", { class: "muted" }, it.author || it.kind || "")

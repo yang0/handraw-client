@@ -284,7 +284,11 @@ func runAgyWarmTurn(ctx context.Context, w *agyWarmWorker, st Status, model, pro
 		select {
 		case <-ctx.Done():
 			if ctx.Err() == context.DeadlineExceeded {
-				return ChatResult{}, false, fmt.Errorf("%s 响应超时（已等待 %d 秒），可在「设置 → 本地 Harness」中调大超时或换其他模型", st.Name, clampTimeout(st.TimeoutSec))
+				return ChatResult{}, false, &CLIError{
+					Status:  504,
+					Code:    "harness_timeout",
+					Message: fmt.Sprintf("%s 响应超时（已等待 %d 秒），可在「设置 → 本地 Harness」中调大超时或换其他模型", st.Name, clampTimeout(st.TimeoutSec)),
+				}
 			}
 			return ChatResult{}, false, ctx.Err()
 		case item, ok := <-w.lines:
