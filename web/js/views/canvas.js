@@ -1861,6 +1861,21 @@ export async function renderCanvas(host, ctx, params = {}) {
           ),
           el("small", null, formatDocTime(d.updatedAt))
         );
+        const refactorSavedBtn = el("button", {
+          type: "button",
+          class: "pc-recent-act",
+          title: `用 AI 整改「${d.name || d.id}」工作流（无损补接节点/调整配置）`,
+          "aria-label": `AI 整改画布 ${d.name || d.id}`,
+          onClick: async (ev) => {
+            ev.stopPropagation();
+            recentWrap.classList.remove("is-open");
+            recentBtn.setAttribute("aria-expanded", "false");
+            if (!isCurrent) {
+              await openCanvasDocById(d.id);
+            }
+            canvasArchitect.openOnboardingDialog({ fresh: false });
+          },
+        }, "🛠");
         const renameBtn = el("button", {
           type: "button",
           class: "pc-recent-act",
@@ -1881,7 +1896,7 @@ export async function renderCanvas(host, ctx, params = {}) {
             confirmDeleteSavedCanvas(d);
           },
         }, "🗑");
-        rowsHost.appendChild(el("div", { class: "pc-recent-row" + (isCurrent ? " is-active" : "") }, openBtn, renameBtn, delBtn));
+        rowsHost.appendChild(el("div", { class: "pc-recent-row" + (isCurrent ? " is-active" : "") }, openBtn, refactorSavedBtn, renameBtn, delBtn));
       });
     };
 
@@ -1969,15 +1984,16 @@ export async function renderCanvas(host, ctx, params = {}) {
   const assistantBtn = el("button", {
     type: "button",
     class: "btn btn-sm",
+    title: "唤起 AI 工作流共创与无损整改向导（支持为当前画布补接节点、修改连线与参数）",
     onClick: () => {
-      if (!(state.graph?.nodes?.length)) {
-        canvasArchitect.openOnboardingDialog();
+      if (state.onboardingActive && state.graph?.nodes?.length > 0) {
+        state.onboardingActive = false;
+        renderWorkspace();
         return;
       }
-      state.activePanel = state.activePanel === "assistant" ? "" : "assistant";
-      renderDrawer();
+      canvasArchitect.openOnboardingDialog({ fresh: false });
     },
-  }, "✨ AI 助手");
+  }, "✨ AI 改流程");
   const runAllBtn = el("button", {
     type: "button",
     class: "btn btn-sm btn-primary",
@@ -2041,7 +2057,7 @@ export async function renderCanvas(host, ctx, params = {}) {
   const novelPromoQuickBtn = el("button", {
     type: "button",
     class: "btn btn-sm",
-    title: "一键载入「小说导入管理 → 本章分集拆解 → 设定圣经 → 漫剧导演台」4 节点小说推文工坊",
+    title: "一键载入「小说导入 → 本章分集拆解 → 设定圣经 → 漫剧导演台 → 漫剧视频合成」5 节点小说推文工坊",
     onClick: applyNovelPromoTemplate,
   }, "📖 小说推文");
 
@@ -2516,6 +2532,9 @@ export async function renderCanvas(host, ctx, params = {}) {
     normalizeRecommendedStyles,
     cleanCanvasTitleCandidate,
     openCanvasDocById: (...args) => openCanvasDocById(...args),
+    loadDocObj: (...args) => loadDocObj(...args),
+    hydrateLoadedCanvasRuntime: (...args) => hydrateLoadedCanvasRuntime(...args),
+    saveCanvas: (...args) => saveCanvas(...args),
     enterBlankManualCanvas,
     recordEdit: (...args) => recordEdit(...args),
     renderWorkspace: () => renderWorkspace(),
@@ -4745,7 +4764,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       return;
     }
     drawerEl.hidden = false;
-    assistantBtn.classList.toggle("btn-primary", state.activePanel === "assistant");
+    assistantBtn.classList.toggle("btn-primary", Boolean(state.onboardingActive && state.graph?.nodes?.length > 0) || state.activePanel === "assistant");
     batchDrawerBtn.classList.toggle("btn-primary", state.activePanel === "batch");
     historyBtn.classList.toggle("btn-primary", state.activePanel === "history");
     previewBtn.classList.toggle("btn-primary", state.activePanel === "preview");

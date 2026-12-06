@@ -10,6 +10,7 @@ import (
 
 	"github.com/yang0/handraw-client/internal/secrets"
 	"github.com/yang0/handraw-client/internal/settings"
+	"github.com/yang0/handraw-client/internal/store"
 )
 
 func TestCanvasArchitectMultiTurnClarifyAndProposalWithMockLLM(t *testing.T) {
@@ -352,5 +353,226 @@ func TestCanvasArchitectSanitizesMalformedCustomGraphAndSequentialEdges(t *testi
 	postX, _ := asCoordFloat(byID["post1"]["x"])
 	if !(refX < outX && paramX < copyX && outX < postX && copyX < postX) {
 		t.Fatalf("expected left-to-right column layout, got refX=%v paramX=%v outX=%v copyX=%v postX=%v", refX, paramX, outX, copyX, postX)
+	}
+}
+
+func TestCanvasArchitectAutoMatchesSavedNovelCanvasAndAddsVideoNodeNonDestructively(t *testing.T) {
+	srv, _ := setupTestServer(t, "")
+	h := srv.Handler()
+
+	legacyGraph := map[string]any{
+		"format": 2,
+		"nodes": []any{
+			map[string]any{"id": "nb_custom_1", "type": "novel_book", "title": "1. 小说导入与管理", "x": 28, "y": 52, "bookId": "book_fanren", "novelTitle": "凡人修仙传"},
+			map[string]any{"id": "ns_custom_2", "type": "novel_source", "title": "2. 本章原文与分集", "x": 412, "y": 52, "bookId": "book_fanren", "novelTitle": "凡人修仙传", "novelText": "韩立在神手谷悄悄握紧了那只神秘的小绿瓶……", "episodes": []any{map[string]any{"id": "ep_1", "topic": "墨大夫夺舍惊魂"}}},
+			map[string]any{"id": "nbi_custom_3", "type": "novel_bible", "title": "3. 设定圣经", "x": 800, "y": 52, "style": "FA-002", "characters": []any{map[string]any{"id": "char_hl", "name": "韩立", "voiceId": "zh_male_m191_uranus_bigtts"}}},
+			map[string]any{"id": "nd_custom_4", "type": "novel_director", "title": "4. 漫画推文导演台", "x": 1196, "y": 52, "style1": "FA-002", "ratio": "3:4", "batchId": "batch_keep_88"},
+		},
+		"edges": []any{
+			map[string]any{"id": "e1", "from": "nb_custom_1", "to": "ns_custom_2"},
+			map[string]any{"id": "e2", "from": "ns_custom_2", "to": "nbi_custom_3"},
+			map[string]any{"id": "e3", "from": "ns_custom_2", "to": "nd_custom_4"},
+			map[string]any{"id": "e4", "from": "nbi_custom_3", "to": "nd_custom_4"},
+		},
+	}
+	rawBytes, _ := json.Marshal(legacyGraph)
+	if err := srv.DB.PutDoc(&store.Doc{
+		Kind: "canvas",
+		ID:   "canvas_legacy_novel",
+		Name: "凡人修仙传·第二章",
+		Data: rawBytes,
+	}); err != nil {
+		t.Fatalf("insert saved canvas failed: %v", err)
+	}
+
+	// User types in the blank initial dialog without manually selecting any doc first:
+	rr := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/architect", map[string]any{
+		"messages": []map[string]any{
+			{"role": "user", "content": "之前我做了小说推文，没有接视频生成节点，现在想接了"},
+		},
+	})
+	if rr.Code != 200 {
+		t.Fatalf("architect refactor failed: %d %s", rr.Code, rr.Body.String())
+	}
+
+	var out struct {
+		Status          string                   `json:"status"`
+		MatchedSavedDoc map[string]any           `json:"matchedSavedDoc"`
+		Proposal        *canvasArchitectProposal `json:"proposal"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode failed: %v", err)
+	}
+	if out.Status != "ready" || out.Proposal == nil {
+		t.Fatalf("expected ready refactor proposal, got status=%q body=%s", out.Status, rr.Body.String())
+	}
+	if asString(out.MatchedSavedDoc["id"]) != "canvas_legacy_novel" || out.Proposal.TargetDocID != "canvas_legacy_novel" {
+		t.Fatalf("expected auto-matched saved doc canvas_legacy_novel, got matched=%v target=%q", out.MatchedSavedDoc, out.Proposal.TargetDocID)
+	}
+	if !out.Proposal.IsRefactor || out.Proposal.AddedCount != 1 || (out.Proposal.KeptCount+out.Proposal.UpdatedCount) != 4 || out.Proposal.RemovedCount != 0 || len(out.Proposal.Nodes) != 5 {
+		t.Fatalf("expected 4 preserved (kept+updated) + 1 added = 5 nodes, got %+v", out.Proposal)
+	}
+
+	byID := map[string]map[string]any{}
+	for _, nr := range out.Proposal.Nodes {
+		nm, _ := nr.(map[string]any)
+		byID[asString(nm["id"])] = nm
+	}
+	// Verify all custom node IDs and heavy user assets survived intact!
+	if asString(byID["ns_custom_2"]["novelText"]) != "韩立在神手谷悄悄握紧了那只神秘的小绿瓶……" {
+		t.Fatalf("expected novelText preserved on ns_custom_2, got %+v", byID["ns_custom_2"])
+	}
+	if len(asAnySlice(byID["ns_custom_2"]["episodes"])) != 1 {
+		t.Fatalf("expected episodes preserved on ns_custom_2, got %+v", byID["ns_custom_2"]["episodes"])
+	}
+	if len(asAnySlice(byID["nbi_custom_3"]["characters"])) != 1 {
+		t.Fatalf("expected characters preserved on nbi_custom_3, got %+v", byID["nbi_custom_3"]["characters"])
+	}
+	if asString(byID["nd_custom_4"]["batchId"]) != "batch_keep_88" {
+		t.Fatalf("expected batchId preserved on nd_custom_4, got %+v", byID["nd_custom_4"])
+	}
+	if byID["novel_video1"] == nil || asString(byID["novel_video1"]["type"]) != "novel_video" {
+		t.Fatalf("expected novel_video1 added, got nodes=%+v", out.Proposal.Nodes)
+	}
+
+	// Verify wire from custom director ID -> novel_video1!
+	hasDirToVideo := false
+	for _, er := range out.Proposal.Edges {
+		em, _ := er.(map[string]any)
+		if asString(em["from"]) == "nd_custom_4" && asString(em["to"]) == "novel_video1" {
+			hasDirToVideo = true
+		}
+	}
+	if !hasDirToVideo {
+		t.Fatalf("expected edge nd_custom_4 -> novel_video1, got edges=%+v", out.Proposal.Edges)
+	}
+}
+
+func TestCanvasArchitectInCanvasRefactorPreservesOmittedNodesAndAssetsWithMockLLM(t *testing.T) {
+	srv, _ := setupTestServer(t, "http://127.0.0.1:1")
+
+	// Simulate a sloppy LLM that only outputs novel_dir1 + novel_video1 (forgetting upstream nodes & omitting assets).
+	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reply := `{
+			"status": "ready",
+			"reply": "已为你接好第 5 节点漫剧视频合成，并将导演台比例改为 9:16",
+			"proposal": {
+				"title": "剑来 · 第一章",
+				"workflowType": "novel_promo",
+				"nodes": [
+					{"id": "novel_dir1", "type": "novel_director", "title": "4. 漫画推文导演台", "ratio": "9:16"},
+					{"id": "novel_video1", "type": "novel_video", "title": "5. 漫剧视频合成", "narratorVoiceId": "zh_male_dayi_saturn_bigtts", "dialogueEnabled": true}
+				],
+				"edges": [
+					{"from": "novel_dir1", "to": "novel_video1"}
+				]
+			}
+		}`
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]any{"content": reply}}},
+		})
+	}))
+	t.Cleanup(mockLLM.Close)
+
+	_, _ = settings.Update(func(st *settings.Settings) error {
+		st.Providers = append(st.Providers, settings.Provider{
+			ID:      "mockrefactor",
+			Name:    "MockRefactor",
+			Kind:    "openai",
+			Purpose: "text",
+			BaseURL: mockLLM.URL + "/v1",
+			Enabled: true,
+			Models:  []settings.Model{{ID: "ref-txt", Label: "Ref Txt", Kind: "text"}},
+		})
+		return nil
+	})
+	_ = secrets.Set("provider:mockrefactor", "sk-ref")
+
+	existingGraph := map[string]any{
+		"docId": "doc_jianlai",
+		"name":  "剑来·泥瓶巷",
+		"nodes": []any{
+			map[string]any{"id": "novel_book1", "type": "novel_book", "title": "1. 小说导入与管理", "x": 28, "y": 52, "bookId": "bk_jl"},
+			map[string]any{"id": "novel_src1", "type": "novel_source", "title": "2. 本章原文与分集", "x": 412, "y": 52, "novelText": "陈平安坐在泥瓶巷门槛上……"},
+			map[string]any{"id": "novel_bible1", "type": "novel_bible", "title": "3. 设定圣经", "x": 800, "y": 52, "style": "FA-002", "characters": []any{map[string]any{"id": "c1", "name": "陈平安"}}},
+			map[string]any{"id": "novel_dir1", "type": "novel_director", "title": "4. 漫画推文导演台", "x": 1196, "y": 52, "style1": "FA-002", "ratio": "3:4", "batchId": "bat_jl_1"},
+		},
+		"edges": []any{
+			map[string]any{"id": "e0", "from": "novel_book1", "to": "novel_src1"},
+			map[string]any{"id": "e1", "from": "novel_src1", "to": "novel_bible1"},
+			map[string]any{"id": "e2", "from": "novel_src1", "to": "novel_dir1"},
+			map[string]any{"id": "e3", "from": "novel_bible1", "to": "novel_dir1"},
+		},
+	}
+
+	rr := doReq(t, srv.Handler(), srv.Token, http.MethodPost, "/api/canvas/architect", map[string]any{
+		"modelRef":      "mockrefactor:ref-txt",
+		"existingGraph": existingGraph,
+		"messages": []map[string]any{
+			{"role": "user", "content": "帮我接上漫剧视频合成节点，并把画幅改成 9:16"},
+		},
+	})
+	if rr.Code != 200 {
+		t.Fatalf("in-canvas refactor failed: %d %s", rr.Code, rr.Body.String())
+	}
+
+	var out struct {
+		Status   string                   `json:"status"`
+		Proposal *canvasArchitectProposal `json:"proposal"`
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &out)
+	if out.Status != "ready" || out.Proposal == nil || len(out.Proposal.Nodes) != 5 {
+		t.Fatalf("expected omitted upstream nodes to be preserved (total 5 nodes), got %+v", out.Proposal)
+	}
+	if out.Proposal.Title != "剑来·泥瓶巷" {
+		t.Fatalf("expected existing canvas name preserved, got %q", out.Proposal.Title)
+	}
+
+	byID := map[string]map[string]any{}
+	for _, nr := range out.Proposal.Nodes {
+		nm, _ := nr.(map[string]any)
+		byID[asString(nm["id"])] = nm
+	}
+	if asString(byID["novel_src1"]["novelText"]) != "陈平安坐在泥瓶巷门槛上……" {
+		t.Fatalf("expected omitted novel_src1 novelText preserved, got %+v", byID["novel_src1"])
+	}
+	if asString(byID["novel_dir1"]["ratio"]) != "9:16" || asString(byID["novel_dir1"]["batchId"]) != "bat_jl_1" {
+		t.Fatalf("expected novel_dir1 ratio updated to 9:16 while keeping batchId, got %+v", byID["novel_dir1"])
+	}
+}
+
+func TestCanvasArchitectAmbiguousSavedCanvasesPromptsSelection(t *testing.T) {
+	srv, _ := setupTestServer(t, "")
+	h := srv.Handler()
+
+	for _, name := range []string{"仙逆·第一章", "遮天·第一章"} {
+		g := map[string]any{
+			"format": 2,
+			"nodes": []any{
+				map[string]any{"id": "ns1", "type": "novel_source", "title": "本章原文"},
+				map[string]any{"id": "nd1", "type": "novel_director", "title": "导演台"},
+			},
+			"edges": []any{map[string]any{"id": "e1", "from": "ns1", "to": "nd1"}},
+		}
+		b, _ := json.Marshal(g)
+		_ = srv.DB.PutDoc(&store.Doc{Kind: "canvas", ID: "id_" + name, Name: name, Data: b})
+	}
+
+	rr := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/architect", map[string]any{
+		"messages": []map[string]any{
+			{"role": "user", "content": "之前我做了小说推文，没接视频节点，现在帮我接上"},
+		},
+	})
+	if rr.Code != 200 {
+		t.Fatalf("ambiguous canvas request failed: %d %s", rr.Code, rr.Body.String())
+	}
+	var out struct {
+		Status        string                  `json:"status"`
+		CandidateDocs []architectCandidateDoc `json:"candidateDocs"`
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &out)
+	if out.Status != "select_canvas" || len(out.CandidateDocs) != 2 {
+		t.Fatalf("expected select_canvas with 2 candidateDocs, got status=%q cands=%+v", out.Status, out.CandidateDocs)
 	}
 }

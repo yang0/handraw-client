@@ -486,7 +486,7 @@ func architectNodeDefaultSize(ntype string) (int, int) {
 	switch ntype {
 	case "parameters":
 		return 390, 340
-	case "batch_runner", "novel_director":
+	case "batch_runner", "novel_director", "novel_video":
 		return 372, 340
 	case "novel_bible":
 		return 364, 320
@@ -836,6 +836,57 @@ func rewireAndValidateArchitectEdges(
 			if len(copyIDs) > 0 {
 				expanded = append(expanded, rawPair{from: copyIDs[0], to: pid})
 			}
+		}
+	} else if wfType == "novel_promo" {
+		// Ensure standard novel_promo pipeline nodes are wired in order if any edge was omitted.
+		findFirstByType := func(nt string) string {
+			for _, n := range nodes {
+				if asString(n["type"]) == nt {
+					return asString(n["id"])
+				}
+			}
+			return ""
+		}
+		bookID := findFirstByType("novel_book")
+		srcID := findFirstByType("novel_source")
+		bibleID := findFirstByType("novel_bible")
+		dirID := findFirstByType("novel_director")
+		vidID := findFirstByType("novel_video")
+		if bookID != "" && srcID != "" {
+			expanded = append(expanded, rawPair{from: bookID, to: srcID})
+		}
+		if srcID != "" && bibleID != "" {
+			expanded = append(expanded, rawPair{from: srcID, to: bibleID})
+		}
+		if srcID != "" && dirID != "" {
+			expanded = append(expanded, rawPair{from: srcID, to: dirID})
+		}
+		if bibleID != "" && dirID != "" {
+			expanded = append(expanded, rawPair{from: bibleID, to: dirID})
+		}
+		if dirID != "" && vidID != "" {
+			expanded = append(expanded, rawPair{from: dirID, to: vidID})
+		}
+	} else if wfType == "xhs_batch" {
+		findFirstByType := func(nt string) string {
+			for _, n := range nodes {
+				if asString(n["type"]) == nt {
+					return asString(n["id"])
+				}
+			}
+			return ""
+		}
+		pID := findFirstByType("persona")
+		tID := findFirstByType("topics")
+		rID := findFirstByType("batch_runner")
+		if pID != "" && tID != "" {
+			expanded = append(expanded, rawPair{from: pID, to: tID})
+		}
+		if pID != "" && rID != "" {
+			expanded = append(expanded, rawPair{from: pID, to: rID})
+		}
+		if tID != "" && rID != "" {
+			expanded = append(expanded, rawPair{from: tID, to: rID})
 		}
 	}
 

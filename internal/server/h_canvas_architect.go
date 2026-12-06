@@ -12,16 +12,25 @@ import (
 )
 
 type canvasArchitectNodePreview struct {
-	ID     string `json:"id"`
-	Type   string `json:"type"`
-	Label  string `json:"label"`
-	Detail string `json:"detail,omitempty"`
+	ID         string `json:"id"`
+	Type       string `json:"type"`
+	Label      string `json:"label"`
+	Detail     string `json:"detail,omitempty"`
+	DiffStatus string `json:"diffStatus,omitempty"` // "" | "kept" | "updated" | "added"
 }
 
 type canvasArchitectProposal struct {
 	Title             string                       `json:"title"`
 	Summary           string                       `json:"summary"`
 	WorkflowType      string                       `json:"workflowType"` // novel_promo | xhs_batch | custom_graph
+	IsRefactor        bool                         `json:"isRefactor,omitempty"`
+	TargetDocID       string                       `json:"targetDocId,omitempty"`
+	AddedCount        int                          `json:"addedCount,omitempty"`
+	UpdatedCount      int                          `json:"updatedCount,omitempty"`
+	KeptCount         int                          `json:"keptCount,omitempty"`
+	RemovedCount      int                          `json:"removedCount,omitempty"`
+	AddedNodeIDs      []string                     `json:"addedNodeIds,omitempty"`
+	UpdatedNodeIDs    []string                     `json:"updatedNodeIds,omitempty"`
 	NodePreview       []canvasArchitectNodePreview `json:"nodePreview"`
 	RecommendedStyles any                          `json:"recommendedStyles,omitempty"`
 	Nodes             []any                        `json:"nodes"`
@@ -30,8 +39,10 @@ type canvasArchitectProposal struct {
 
 func (s *Server) canvasArchitect(w http.ResponseWriter, r *http.Request) (any, error) {
 	var body struct {
-		Messages []providers.ChatMessage `json:"messages"`
-		ModelRef string                  `json:"modelRef"`
+		Messages      []providers.ChatMessage       `json:"messages"`
+		ModelRef      string                        `json:"modelRef"`
+		ExistingGraph *canvasArchitectExistingGraph `json:"existingGraph,omitempty"`
+		ForceFresh    bool                          `json:"forceFresh,omitempty"`
 	}
 	if err := decode(r, &body); err != nil {
 		return nil, err
@@ -54,14 +65,38 @@ func (s *Server) canvasArchitect(w http.ResponseWriter, r *http.Request) (any, e
 		}
 	}
 	if len(userTexts) == 0 {
-		return nil, bad("请先描述你想创建的画布内容或工作流")
+		return nil, bad("请先描述你想创建或调整的画布工作流需求")
 	}
 	if len(cleanMsgs) > 16 {
 		cleanMsgs = cleanMsgs[len(cleanMsgs)-16:]
 	}
 	combinedUserPrompt := strings.Join(userTexts, "；")
 
-	sysPrompt := s.buildCanvasArchitectSystemPrompt(r.Context(), len(userTexts))
+	activeExisting := body.ExistingGraph
+	var autoMatchedDoc map[string]any
+	if !body.ForceFresh && !activeExisting.hasNodes() {
+		matched, candidates := s.resolveSavedCanvasFromPrompt(combinedUserPrompt)
+		if len(candidates) >= 2 {
+			return map[string]any{
+				"status":        "select_canvas",
+				"reply":         "检测到你有以下几张匹配的历史画布，请点击你要整改的那一张，我立即为你无损补齐工作流（原有内容与出图记录完整保留）：",
+				"candidateDocs": candidates,
+				"quickOptions":  []string{"不改旧画布，直接新建一套全新工作流"},
+				"proposal":      nil,
+				"source":        "local",
+			}, nil
+		}
+		if matched != nil && matched.hasNodes() {
+			activeExisting = matched
+			autoMatchedDoc = map[string]any{
+				"id":        matched.DocID,
+				"name":      matched.Name,
+				"nodeCount": len(matched.Nodes),
+			}
+		}
+	}
+
+	sysPrompt := s.buildCanvasArchitectSystemPrompt(r.Context(), len(userTexts), activeExisting)
 	chatRes, err := s.executeHostChatWithJSONFallback(r.Context(), hostChatRequest{
 		ModelRef:   strings.TrimSpace(body.ModelRef),
 		Scene:      "canvas",
@@ -75,11 +110,14 @@ func (s *Server) canvasArchitect(w http.ResponseWriter, r *http.Request) (any, e
 		cand := extractJSON(rawText)
 		var parsed map[string]any
 		if cand != "" && json.Unmarshal([]byte(cand), &parsed) == nil && len(parsed) > 0 {
-			out := s.normalizeCanvasArchitectOutput(r.Context(), userTexts, combinedUserPrompt, parsed)
+			out := s.normalizeCanvasArchitectOutputWithExisting(r.Context(), userTexts, combinedUserPrompt, parsed, activeExisting)
 			if out != nil {
 				out["source"] = firstStr(asString(chatRes["source"]), "ai")
 				if m := asString(chatRes["model"]); m != "" {
 					out["model"] = m
+				}
+				if autoMatchedDoc != nil {
+					out["matchedSavedDoc"] = autoMatchedDoc
 				}
 				return out, nil
 			}
@@ -87,10 +125,19 @@ func (s *Server) canvasArchitect(w http.ResponseWriter, r *http.Request) (any, e
 	}
 
 	// Deterministic local multi-turn fallback when offline or no text model is available.
-	return s.buildLocalCanvasArchitectFallback(r.Context(), userTexts, combinedUserPrompt), nil
+	var fallbackOut map[string]any
+	if activeExisting.hasNodes() {
+		fallbackOut = s.buildLocalCanvasRefactorFallback(r.Context(), activeExisting, userTexts, combinedUserPrompt)
+	} else {
+		fallbackOut = s.buildLocalCanvasArchitectFallback(r.Context(), userTexts, combinedUserPrompt)
+	}
+	if autoMatchedDoc != nil {
+		fallbackOut["matchedSavedDoc"] = autoMatchedDoc
+	}
+	return fallbackOut, nil
 }
 
-func (s *Server) buildCanvasArchitectSystemPrompt(ctx context.Context, userTurnCount int) string {
+func (s *Server) buildCanvasArchitectSystemPrompt(ctx context.Context, userTurnCount int, existing *canvasArchitectExistingGraph) string {
 	p := s.Pack()
 	var snap communityCatalogSnapshot
 	if s.Site != nil {
@@ -101,9 +148,10 @@ func (s *Server) buildCanvasArchitectSystemPrompt(ctx context.Context, userTurnC
 		exampleStyle = def.Number
 	}
 	catalogBlock := buildCompactCatalogBlock(p, snap)
+	refactorSection := buildCanvasRefactorPromptSection(existing)
 
-	return fmt.Sprintf(`你是「手绘风（Handraw）」节点画布的 AI 工作流共创架构师。用户刚刚新建了一张空白画布，你需要通过自然、简洁的多轮对话帮用户理清意图，并在意图明确后给出结构化的「待创建工作流方案（proposal）」供用户确认。
-
+	return fmt.Sprintf(`你是「手绘风（Handraw）」节点画布的 AI 工作流共创架构师。你需要通过自然、简洁的多轮对话帮用户新建工作流，或对已有画布进行无损升级整改，并在意图明确后给出结构化的「工作流方案（proposal）」供用户确认。
+%s
 当前是用户的第 %d 轮发言。请严格只输出一个合法 JSON 对象（不要输出 Markdown 代码块）：
 
 ### 模式 A：当用户需求还不明确，需要追问澄清时（status = "clarify"）
@@ -200,10 +248,20 @@ func (s *Server) buildCanvasArchitectSystemPrompt(ctx context.Context, userTurnC
 }
 
 画风选择铁律：必须从下方真实画风目录中挑选免费/已解锁画风编号（不要选标有「需解锁」的画风）：
-%s`, userTurnCount, exampleStyle, exampleStyle, exampleStyle, exampleStyle, exampleStyle, catalogBlock)
+%s`, refactorSection, userTurnCount, exampleStyle, exampleStyle, exampleStyle, exampleStyle, exampleStyle, catalogBlock)
 }
 
 func (s *Server) normalizeCanvasArchitectOutput(ctx context.Context, userTexts []string, combinedPrompt string, raw map[string]any) map[string]any {
+	return s.normalizeCanvasArchitectOutputWithExisting(ctx, userTexts, combinedPrompt, raw, nil)
+}
+
+func (s *Server) normalizeCanvasArchitectOutputWithExisting(
+	ctx context.Context,
+	userTexts []string,
+	combinedPrompt string,
+	raw map[string]any,
+	existing *canvasArchitectExistingGraph,
+) map[string]any {
 	status := strings.ToLower(strings.TrimSpace(asString(raw["status"])))
 	reply := strings.TrimSpace(asString(raw["reply"]))
 	quickOpts := extractArchitectQuickOptions(raw["quickOptions"])
@@ -238,12 +296,16 @@ func (s *Server) normalizeCanvasArchitectOutput(ctx context.Context, userTexts [
 		return nil
 	}
 
-	proposal := s.finalizeArchitectProposal(ctx, combinedPrompt, propMap)
+	proposal := s.finalizeArchitectProposalWithExisting(ctx, combinedPrompt, propMap, existing)
 	if proposal == nil || len(proposal.Nodes) == 0 {
 		return nil
 	}
 	if reply == "" {
-		reply = fmt.Sprintf("已为你规划好「%s」工作流（共 %d 个节点）。确认后即可动态铺设到画布，也可继续补充调整意见。", proposal.Title, len(proposal.Nodes))
+		if proposal.IsRefactor {
+			reply = fmt.Sprintf("已为「%s」生成无损整改方案（%s）。确认后即可增量应用到画布，原有数据完整保留。", proposal.Title, proposal.Summary)
+		} else {
+			reply = fmt.Sprintf("已为你规划好「%s」工作流（共 %d 个节点）。确认后即可动态铺设到画布，也可继续补充调整意见。", proposal.Title, len(proposal.Nodes))
+		}
 	}
 	if len(quickOpts) == 0 {
 		switch proposal.WorkflowType {
@@ -265,6 +327,15 @@ func (s *Server) normalizeCanvasArchitectOutput(ctx context.Context, userTexts [
 }
 
 func (s *Server) finalizeArchitectProposal(ctx context.Context, combinedPrompt string, propMap map[string]any) *canvasArchitectProposal {
+	return s.finalizeArchitectProposalWithExisting(ctx, combinedPrompt, propMap, nil)
+}
+
+func (s *Server) finalizeArchitectProposalWithExisting(
+	ctx context.Context,
+	combinedPrompt string,
+	propMap map[string]any,
+	existing *canvasArchitectExistingGraph,
+) *canvasArchitectProposal {
 	wfType := strings.ToLower(strings.TrimSpace(asString(propMap["workflowType"])))
 	rawNodes := asAnySlice(propMap["nodes"])
 	if len(rawNodes) == 0 {
@@ -334,7 +405,7 @@ func (s *Server) finalizeArchitectProposal(ctx context.Context, combinedPrompt s
 		summary = defaultArchitectSummary(wfType, preview)
 	}
 
-	return &canvasArchitectProposal{
+	prop := &canvasArchitectProposal{
 		Title:             title,
 		Summary:           summary,
 		WorkflowType:      wfType,
@@ -343,6 +414,10 @@ func (s *Server) finalizeArchitectProposal(ctx context.Context, combinedPrompt s
 		Nodes:             finalNodes,
 		Edges:             finalEdges,
 	}
+	if existing.hasNodes() {
+		prop = mergeArchitectProposalWithExisting(existing, prop, combinedPrompt, fallbackStyle)
+	}
+	return prop
 }
 
 func (s *Server) enrichSpecialWorkflowStyles(ctx context.Context, promptText, wfType string, propMap map[string]any) map[string]any {

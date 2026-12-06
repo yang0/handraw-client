@@ -63,6 +63,41 @@ const ARCHITECT_PRESETS = [
   },
 ];
 
+const PROTECTED_CLIENT_NODE_KEYS = [
+  "bookId",
+  "projectId",
+  "batchId",
+  "runId",
+  "novelText",
+  "rawText",
+  "episodes",
+  "characters",
+  "props",
+  "scenes",
+  "refs",
+  "avatarRef",
+  "chaptersMeta",
+  "chapterCount",
+  "totalRunes",
+  "selectedChapterIdx",
+  "selectedStartChapter",
+  "selectedEndChapter",
+  "selectedEpisodeIdx",
+  "copyText",
+  "copyTitle",
+  "copyTags",
+  "selectedImages",
+  "publishedAt",
+];
+
+function isFilledVal(v) {
+  if (v === null || v === undefined) return false;
+  if (typeof v === "string") return v.trim().length > 0;
+  if (Array.isArray(v)) return v.length > 0;
+  if (typeof v === "object") return Object.keys(v).length > 0;
+  return true;
+}
+
 function formatDocRelTime(iso) {
   if (!iso) return "";
   const d = new Date(iso);
@@ -102,6 +137,98 @@ export function sortNodesTopologically(nodes, edges) {
   });
 }
 
+function buildRefactorDiagnosticSuggestions(graph) {
+  const nodes = Array.isArray(graph?.nodes) ? graph.nodes : [];
+  const types = new Set(nodes.map((n) => n.type));
+  const cards = [];
+
+  const isNovel = ["novel_book", "novel_source", "novel_bible", "novel_director", "novel_video"].some((t) => types.has(t));
+  const isBatch = ["persona", "topics", "batch_runner"].some((t) => types.has(t));
+
+  if (isNovel) {
+    if (!types.has("novel_video")) {
+      cards.push({
+        icon: "🎞️",
+        badge: "强烈推荐升级",
+        title: "补接「5. 漫剧视频合成」节点",
+        desc: "在漫剧导演台下游接入火山多角色 TTS 配音与 9:16 分格导览视频合成，原有小说/圣经/出图全部保留",
+        prompt: "帮我在现有小说推文画布下游接上「5. 漫剧视频合成」节点（支持火山多角色配音与 9:16 分格视频）",
+      });
+    }
+    if (!types.has("novel_book")) {
+      cards.push({
+        icon: "📚",
+        badge: "补齐上游",
+        title: "补接「1. 小说导入与管理」书库节点",
+        desc: "在上游接入全本 .txt/.md 书库管理、章节目录跳转与名场面检索",
+        prompt: "帮我在现有小说推文画布上游补上「1. 小说导入与管理」节点并连好线",
+      });
+    }
+    cards.push({
+      icon: "📱",
+      badge: "比例适配",
+      title: "将分镜出图比例切换为 9:16 竖屏",
+      desc: "适合抖音/视频号/快手全屏沉浸漫剧，同步更新导演台画幅设置",
+      prompt: "帮我把当前小说推文工作流的出图比例调整为 9:16 竖屏",
+    });
+    cards.push({
+      icon: "🎥",
+      badge: "叙事微调",
+      title: "切换为第三人称电影感叙事视角",
+      desc: "同步更新本章分集与设定圣经的叙事视角，不改动已有正文与角色资产",
+      prompt: "把当前小说工作流的叙事视角改为第三人称电影感叙事",
+    });
+    return cards.slice(0, 4);
+  }
+
+  if (isBatch) {
+    if (!types.has("reference")) {
+      cards.push({
+        icon: "🖼️",
+        badge: "锁定 IP",
+        title: "增加「参考图」节点固定博主出镜形象",
+        desc: "挂载角色参考图连入轮询出图节点，确保每篇笔记人物形象统一",
+        prompt: "帮我在当前小红书批量工厂中增加一个「参考图」节点，连入轮询出图节点用来固定博主 IP 形象",
+      });
+    }
+    cards.push({
+      icon: "📐",
+      badge: "画幅调整",
+      title: "统一调整默认画幅比例为 9:16",
+      desc: "同步修改博主身份与批量出图节点的画幅比例参数",
+      prompt: "帮我把当前批量工作流的出图比例统一改为 9:16 竖屏",
+    });
+    return cards;
+  }
+
+  if (!types.has("reference")) {
+    cards.push({
+      icon: "🖼️",
+      badge: "垫图/锁脸",
+      title: "增加「参考图」节点锁定角色或构图",
+      desc: "新增参考图输入节点并自动并联接入出图与文案节点",
+      prompt: "帮我在当前画布增加一个「参考图」节点，并连接到下游出图节点",
+    });
+  }
+  if (!types.has("copy")) {
+    cards.push({
+      icon: "📝",
+      badge: "图文一体",
+      title: "补接「文案生成 + 图文笔记」节点",
+      desc: "根据画面参数同步生成标题正文标签，并汇总到小红书/公众号笔记预览卡",
+      prompt: "帮我在当前画布补接「文案生成」和「图文笔记」节点并连好线",
+    });
+  }
+  cards.push({
+    icon: "📐",
+    badge: "画幅调整",
+    title: "修改画幅比例为 16:9 横版 / 9:16 竖版",
+    desc: "保留现有提示词与参考图，统一调整画面输出比例",
+    prompt: "帮我把当前画布的出图比例改为 16:9 横版",
+  });
+  return cards.slice(0, 4);
+}
+
 export function createCanvasArchitectController({
   state,
   catalog,
@@ -126,6 +253,9 @@ export function createCanvasArchitectController({
   normalizeRecommendedStyles,
   cleanCanvasTitleCandidate,
   openCanvasDocById,
+  loadDocObj,
+  hydrateLoadedCanvasRuntime,
+  saveCanvas,
   enterBlankManualCanvas,
   recordEdit,
   renderWorkspace,
@@ -134,7 +264,7 @@ export function createCanvasArchitectController({
   const overlayHost = el("div", {
     class: "pc-architect-backdrop hidden",
     role: "region",
-    "aria-label": "新建画布 AI 共创引导",
+    "aria-label": "AI 画布工作流共创与整改窗口",
   });
   const materializeBanner = el("div", {
     class: "pc-materialize-pill hidden",
@@ -145,9 +275,25 @@ export function createCanvasArchitectController({
 
   let showSavedDocsView = false;
   let savedDocsQuery = "";
+  let targetSavedDoc = null; // { id, name, updatedAt, rawDoc, graph } when refactoring a saved canvas from blank onboarding
+  let forceFreshOnOpenCanvas = false; // true only if user explicitly toggles "新建另一套画布" while an existing canvas is open
+  let forceFreshNextTurn = false;
   let animTimers = [];
   const animatingNodeIds = new Set();
   const animatingEdgeIds = new Set();
+
+  // Close on backdrop click or Escape ONLY when current canvas already has nodes (so blank onboarding doesn't close accidentally).
+  overlayHost.addEventListener("mousedown", (ev) => {
+    if (ev.target === overlayHost && state.onboardingActive && !state.architectBusy && state.graph?.nodes?.length > 0) {
+      closeDialogToCurrentCanvas();
+    }
+  });
+  window.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && state.onboardingActive && !state.architectBusy && state.graph?.nodes?.length > 0) {
+      ev.stopPropagation();
+      closeDialogToCurrentCanvas();
+    }
+  });
 
   function clearAnimTimers() {
     animTimers.forEach((t) => clearTimeout(t));
@@ -157,10 +303,101 @@ export function createCanvasArchitectController({
     materializeBanner.classList.add("hidden");
   }
 
+  function closeDialogToCurrentCanvas() {
+    state.onboardingActive = false;
+    showSavedDocsView = false;
+    forceFreshOnOpenCanvas = false;
+    renderWorkspace();
+  }
+
   function ensureArchitectState() {
     if (!Array.isArray(state.architectMessages)) state.architectMessages = [];
     if (typeof state.architectDraft !== "string") state.architectDraft = "";
     if (typeof state.architectBusy !== "boolean") state.architectBusy = false;
+  }
+
+  function getActiveMode() {
+    if (targetSavedDoc?.graph?.nodes?.length) return "refactor_saved";
+    if (state.graph?.nodes?.length > 0 && !forceFreshOnOpenCanvas) return "refactor_current";
+    return "new";
+  }
+
+  function getActiveExistingGraphPayload() {
+    const mode = getActiveMode();
+    if (mode === "refactor_saved" && targetSavedDoc?.graph?.nodes?.length) {
+      return {
+        docId: targetSavedDoc.id || "",
+        name: targetSavedDoc.name || "已有画布",
+        nodes: targetSavedDoc.graph.nodes,
+        edges: targetSavedDoc.graph.edges || [],
+      };
+    }
+    if (mode === "refactor_current" && state.graph?.nodes?.length) {
+      return {
+        docId: state.docId || "",
+        name: state.name || "当前画布",
+        nodes: state.graph.nodes,
+        edges: state.graph.edges || [],
+      };
+    }
+    return null;
+  }
+
+  async function bindSavedDocById(docId, { autoSubmitPrompt = "" } = {}) {
+    const cleanId = String(docId || "").trim();
+    if (!cleanId) return false;
+    try {
+      const r = await api("GET", `/api/docs/canvas/${encodeURIComponent(cleanId)}`);
+      const doc = r?.doc;
+      if (!doc) {
+        toast("未能读取该历史画布");
+        return false;
+      }
+      const rawData = typeof doc.data === "string" ? JSON.parse(doc.data) : (doc.data || {});
+      const normGraph = normalizeGraphData(rawData, catalog, recipes);
+      targetSavedDoc = {
+        id: doc.id,
+        name: doc.name || cleanId,
+        updatedAt: doc.updatedAt,
+        rawDoc: doc,
+        graph: normGraph,
+      };
+      showSavedDocsView = false;
+      forceFreshNextTurn = false;
+      if (!autoSubmitPrompt) {
+        state.architectMessages = [];
+        paint({ focusInput: true });
+      } else {
+        await submitUserTurn(autoSubmitPrompt, { skipPushUserBubble: true });
+      }
+      return true;
+    } catch (err) {
+      toast(err?.message || "读取历史画布失败");
+      return false;
+    }
+  }
+
+  function preserveClientExistingNodeAssets(targetNodes, baseNodes) {
+    if (!Array.isArray(targetNodes) || !Array.isArray(baseNodes) || !baseNodes.length) return;
+    const baseById = new Map(baseNodes.map((n) => [n.id, n]));
+    const singletonTypes = new Set([
+      "novel_book", "novel_source", "novel_bible", "novel_director", "novel_video",
+      "persona", "topics", "batch_runner", "combine", "output", "copy", "post",
+    ]);
+
+    targetNodes.forEach((tn) => {
+      let bn = baseById.get(tn.id);
+      if (!bn && singletonTypes.has(tn.type)) {
+        const sameType = baseNodes.filter((b) => b.type === tn.type);
+        if (sameType.length === 1) bn = sameType[0];
+      }
+      if (!bn) return;
+      PROTECTED_CLIENT_NODE_KEYS.forEach((key) => {
+        if (isFilledVal(bn[key]) && !isFilledVal(tn[key])) {
+          tn[key] = JSON.parse(JSON.stringify(bn[key]));
+        }
+      });
+    });
   }
 
   function buildInstantPresetProposal(presetId) {
@@ -303,20 +540,67 @@ export function createCanvasArchitectController({
     });
   }
 
-  function materializeProposal(proposal) {
+  async function materializeProposal(proposal) {
     if (!proposal || !Array.isArray(proposal.nodes) || !proposal.nodes.length) {
       toast("当前方案节点为空，请重新生成方案");
       return;
     }
     clearAnimTimers();
 
+    const mode = getActiveMode();
+    const isRefactor = Boolean(proposal.isRefactor || mode === "refactor_saved" || mode === "refactor_current");
+
+    // If refactoring a saved canvas from the initial onboarding dialog, hydrate that canvas doc first!
+    if (isRefactor && (mode === "refactor_saved" || (proposal.targetDocId && !state.docId))) {
+      let docToLoad = targetSavedDoc?.rawDoc || null;
+      const wantedId = proposal.targetDocId || targetSavedDoc?.id || "";
+      if (!docToLoad && wantedId) {
+        try {
+          const got = await api("GET", `/api/docs/canvas/${encodeURIComponent(wantedId)}`);
+          docToLoad = got?.doc || null;
+        } catch {}
+      }
+      if (docToLoad && typeof loadDocObj === "function") {
+        loadDocObj(docToLoad);
+        if (typeof hydrateLoadedCanvasRuntime === "function") {
+          hydrateLoadedCanvasRuntime();
+        }
+      }
+      targetSavedDoc = null;
+    } else if (forceFreshOnOpenCanvas && state.docId) {
+      // User explicitly chose "新建另一套画布" while an old canvas was open -> save old doc first, then start fresh docId!
+      if (state.dirty && typeof saveCanvas === "function") {
+        await saveCanvas({ silent: true, auto: true });
+      }
+      state.docId = "";
+      state.outputRelDir = "";
+      state.outputDir = "";
+      state.activeBatchId = "";
+      state.executed = false;
+      forceFreshOnOpenCanvas = false;
+    }
+
+    const preRefactorNodes = isRefactor && Array.isArray(state.graph?.nodes)
+      ? JSON.parse(JSON.stringify(state.graph.nodes))
+      : [];
+    const preRefactorEdges = isRefactor && Array.isArray(state.graph?.edges)
+      ? JSON.parse(JSON.stringify(state.graph.edges))
+      : [];
+    const preSnapshot = isRefactor && preRefactorNodes.length
+      ? JSON.stringify({ name: state.name, graph: { format: 2, nodes: preRefactorNodes, edges: preRefactorEdges } })
+      : "";
+
     let targetGraph = normalizeGraphData({ nodes: proposal.nodes, edges: proposal.edges || [] }, catalog, recipes);
+    if (isRefactor && preRefactorNodes.length) {
+      preserveClientExistingNodeAssets(targetGraph.nodes, preRefactorNodes);
+    }
+
     const isSpecialBatch = targetGraph.nodes.some((n) => n.type === "novel_director" || n.type === "novel_video" || n.type === "batch_runner");
-    if (!isSpecialBatch) {
+    if (!isSpecialBatch && !isRefactor) {
       targetGraph = ensurePostNode(targetGraph);
     }
 
-    // Ensure clean left-to-right non-overlapping layout for newly materialized AI graphs (#338).
+    // Ensure clean left-to-right non-overlapping layout (#338).
     if (typeof layoutNodesInTopologicalColumns === "function" && targetGraph.nodes.length > 1) {
       const byId = new Map(targetGraph.nodes.map((n) => [n.id, n]));
       let needsRelayout = false;
@@ -348,31 +632,87 @@ export function createCanvasArchitectController({
     const orderedNodes = sortNodesTopologically(targetGraph.nodes, targetGraph.edges);
     const allEdges = targetGraph.edges || [];
 
-    const nextTitle = cleanCanvasTitleCandidate(proposal.title || "", 24) || String(proposal.title || "").trim();
-    if (nextTitle && nextTitle !== "未命名画布") {
-      state.name = nextTitle;
-      state.nameManual = false;
+    // Update activeBatchId if present on novel_director / batch_runner.
+    const batchOwner = orderedNodes.find((n) => (n.type === "novel_director" || n.type === "batch_runner") && n.batchId);
+    if (batchOwner?.batchId) {
+      state.activeBatchId = batchOwner.batchId;
     }
-    state.assistantRecommendedStyles = normalizeRecommendedStyles(proposal.recommendedStyles, catalog);
-    state.assistantRecBarDismissed = false;
+
+    const nextTitle = cleanCanvasTitleCandidate(proposal.title || "", 24) || String(proposal.title || "").trim();
+    if (!isRefactor || !state.name || state.name === "未命名画布") {
+      if (nextTitle && nextTitle !== "未命名画布") {
+        state.name = nextTitle;
+        state.nameManual = false;
+      }
+    }
+    if (proposal.recommendedStyles) {
+      const recs = normalizeRecommendedStyles(proposal.recommendedStyles, catalog);
+      if (recs.length) {
+        state.assistantRecommendedStyles = recs;
+        state.assistantRecBarDismissed = false;
+      }
+    }
     state.activePanel = "";
-    state.selectedId = orderedNodes[0]?.id || "";
     state.selectedEdgeId = "";
     state.connectFrom = "";
 
+    const baseNodeIdSet = new Set(preRefactorNodes.map((n) => n.id));
+    const baseEdgePairSet = new Set(preRefactorEdges.map((e) => `${e.from}->${e.to}`));
+    const newlyAddedNodes = isRefactor
+      ? orderedNodes.filter((n) => !baseNodeIdSet.has(n.id))
+      : orderedNodes;
+    state.selectedId = newlyAddedNodes[0]?.id || orderedNodes[0]?.id || "";
+
+    const commitRefactorHistoryAndAutoSave = () => {
+      if (isRefactor && preSnapshot) {
+        const finalSnap = JSON.stringify({ name: state.name, graph: state.graph });
+        if (finalSnap !== preSnapshot) {
+          state.undoStack.push(preSnapshot);
+          if (state.undoStack.length > 40) state.undoStack.shift();
+          state.redoStack = [];
+          state.lastSnapshot = finalSnap;
+          state.dirty = true;
+        }
+        if (state.docId && typeof saveCanvas === "function") {
+          void saveCanvas({ silent: true, auto: true });
+        }
+      } else {
+        state.undoStack = [];
+        state.redoStack = [];
+        state.lastSnapshot = JSON.stringify({ name: state.name, graph: state.graph });
+        state.dirty = true;
+      }
+      updateStatusAndSummaries();
+    };
+
     const reducedMotion = Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches);
-    if (reducedMotion) {
+    if (reducedMotion || (isRefactor && newlyAddedNodes.length === 0)) {
       state.onboardingActive = false;
       state.materializing = false;
       state.graph = { format: 2, nodes: orderedNodes, edges: allEdges };
       overlayHost.classList.add("hidden");
-      recordEdit(true);
-      setTimeout(fitView, 20);
-      toast(`✨ 已创建「${state.name}」工作流（共 ${orderedNodes.length} 个节点）`);
+      renderWorkspace();
+      commitRefactorHistoryAndAutoSave();
+      setTimeout(() => {
+        fitView();
+        const highlightIds = Array.isArray(proposal.updatedNodeIds) ? proposal.updatedNodeIds : [];
+        highlightIds.forEach((uid) => {
+          const card = Array.from(nodesLayer.children).find((c) => c.dataset?.card === String(uid));
+          if (card && !reducedMotion) {
+            card.classList.add("is-entry-pulse");
+            setTimeout(() => card.classList.remove("is-entry-pulse"), 1300);
+          }
+        });
+      }, 20);
+      toast(isRefactor
+        ? `✨ 已无损更新「${state.name}」工作流（可按 Ctrl+Z 撤回）`
+        : `✨ 已创建「${state.name}」工作流（共 ${orderedNodes.length} 个节点）`);
       return;
     }
 
-    // Smooth choreographed materialization: fade out dialog -> staggered topological nodes -> flowing Bezier wires -> settle!
+    // Choreographed materialization:
+    // - For fresh canvas: stagger all nodes & wires left-to-right.
+    // - For refactor: keep existing nodes anchored on stage immediately, and smoothly materialize ONLY newly added nodes & wires!
     state.materializing = true;
     const cardEl = overlayHost.querySelector(".pc-architect-card");
     if (cardEl) cardEl.classList.add("is-closing");
@@ -383,21 +723,42 @@ export function createCanvasArchitectController({
       overlayHost.classList.add("hidden");
       overlayHost.classList.remove("is-closing");
 
-      state.graph = { format: 2, nodes: [], edges: [] };
+      const anchoredNodes = isRefactor ? orderedNodes.filter((n) => baseNodeIdSet.has(n.id)) : [];
+      const placedNodeIds = new Set(anchoredNodes.map((n) => n.id));
+      const anchoredEdges = isRefactor
+        ? allEdges.filter((e) => placedNodeIds.has(e.from) && placedNodeIds.has(e.to) && baseEdgePairSet.has(`${e.from}->${e.to}`))
+        : [];
+      const placedEdgeIds = new Set(anchoredEdges.map((e) => e.id));
+
+      state.graph = { format: 2, nodes: [...anchoredNodes], edges: [...anchoredEdges] };
       clear(nodesLayer);
       while (edgeSvg.firstChild) edgeSvg.removeChild(edgeSvg.firstChild);
       frameViewportForNodes(orderedNodes);
 
-      materializeBanner.textContent = `✨ 正在铺设「${state.name}」工作流 (0/${orderedNodes.length})…`;
+      anchoredNodes.forEach((an) => {
+        try {
+          const c = renderNodeCard(an, false);
+          if (c) nodesLayer.appendChild(c);
+        } catch (err) {
+          console.error("[architect] render anchored node failed:", an, err);
+        }
+      });
+      if (anchoredEdges.length) {
+        drawEdges();
+        updatePortsHighlight();
+      }
+
+      materializeBanner.textContent = isRefactor
+        ? `✨ 正在为「${state.name}」增补节点 (0/${newlyAddedNodes.length})…`
+        : `✨ 正在铺设「${state.name}」工作流 (0/${newlyAddedNodes.length})…`;
       materializeBanner.classList.remove("hidden");
 
-      const placedNodeIds = new Set();
-      const placedEdgeIds = new Set();
-      const stepDelayMs = 175;
-
-      orderedNodes.forEach((node, idx) => {
+      const stepDelayMs = 185;
+      newlyAddedNodes.forEach((node, idx) => {
         const timer = setTimeout(() => {
-          materializeBanner.textContent = `✨ 正在铺设节点 (${idx + 1}/${orderedNodes.length})：${nodeShortName(node)}`;
+          materializeBanner.textContent = isRefactor
+            ? `✨ 正在接入新节点 (${idx + 1}/${newlyAddedNodes.length})：${nodeShortName(node)}`
+            : `✨ 正在铺设节点 (${idx + 1}/${newlyAddedNodes.length})：${nodeShortName(node)}`;
 
           let domCard = null;
           try {
@@ -419,7 +780,6 @@ export function createCanvasArchitectController({
           }, 520);
           animTimers.push(rmCls);
 
-          // Connect any edges whose both endpoints are now materialized on stage!
           let addedWire = false;
           allEdges.forEach((edge) => {
             if (placedEdgeIds.has(edge.id)) return;
@@ -443,54 +803,54 @@ export function createCanvasArchitectController({
         animTimers.push(timer);
       });
 
-      const finishDelay = orderedNodes.length * stepDelayMs + 340;
+      const finishDelay = newlyAddedNodes.length * stepDelayMs + 340;
       const tDone = setTimeout(() => {
-        // Ensure any remaining edges whose endpoints were placed are connected cleanly.
-        allEdges.forEach((edge) => {
-          if (!placedEdgeIds.has(edge.id) && placedNodeIds.has(edge.from) && placedNodeIds.has(edge.to)) {
-            placedEdgeIds.add(edge.id);
-            state.graph.edges.push(edge);
-          }
-        });
+        state.graph = { format: 2, nodes: orderedNodes, edges: allEdges };
         state.materializing = false;
         materializeBanner.classList.add("hidden");
         renderWorkspace();
         fitView();
 
-        const firstCard = orderedNodes[0]
-          ? Array.from(nodesLayer.children).find((c) => c.dataset?.card === String(orderedNodes[0].id))
+        const focusTargetId = newlyAddedNodes[0]?.id || orderedNodes[0]?.id;
+        const focusCard = focusTargetId
+          ? Array.from(nodesLayer.children).find((c) => c.dataset?.card === String(focusTargetId))
           : null;
-        if (firstCard) {
-          firstCard.classList.add("is-entry-pulse");
-          const tPulse = setTimeout(() => firstCard.classList.remove("is-entry-pulse"), 1300);
+        if (focusCard) {
+          focusCard.classList.add("is-entry-pulse");
+          const tPulse = setTimeout(() => focusCard.classList.remove("is-entry-pulse"), 1300);
           animTimers.push(tPulse);
         }
 
-        state.undoStack = [];
-        state.redoStack = [];
-        state.lastSnapshot = JSON.stringify({ name: state.name, graph: state.graph });
-        state.dirty = true;
-        updateStatusAndSummaries();
-        toast(`✨ 「${state.name}」工作流搭建完成（共 ${orderedNodes.length} 个节点）`);
+        commitRefactorHistoryAndAutoSave();
+        toast(isRefactor
+          ? `✨ 已为「${state.name}」无损接入 ${newlyAddedNodes.length} 个新节点（按 Ctrl+Z 可撤回）`
+          : `✨ 「${state.name}」工作流搭建完成（共 ${orderedNodes.length} 个节点）`);
       }, finishDelay);
       animTimers.push(tDone);
     }, 190);
     animTimers.push(tStart);
   }
 
-  async function submitUserTurn(rawText) {
+  async function submitUserTurn(rawText, { skipPushUserBubble = false, forceFresh = false } = {}) {
     ensureArchitectState();
     const text = String(rawText || "").trim();
     if (!text || state.architectBusy) return;
 
+    if (text === "不改旧画布，直接新建一套全新工作流") {
+      targetSavedDoc = null;
+      forceFreshNextTurn = true;
+    }
+
     showSavedDocsView = false;
     state.architectDraft = "";
     state.assistantPrompt = text;
-    state.architectMessages.push({
-      id: "m_" + Math.random().toString(36).slice(2, 8),
-      role: "user",
-      content: text,
-    });
+    if (!skipPushUserBubble) {
+      state.architectMessages.push({
+        id: "m_" + Math.random().toString(36).slice(2, 8),
+        role: "user",
+        content: text,
+      });
+    }
     state.architectBusy = true;
     paint();
 
@@ -499,16 +859,41 @@ export function createCanvasArchitectController({
         role: m.role,
         content: m.content,
       }));
+      const existingGraph = (forceFresh || forceFreshNextTurn) ? null : getActiveExistingGraphPayload();
       const res = await api("POST", "/api/canvas/architect", {
         messages: apiMsgs,
         modelRef: state.assistantModelRef || modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "",
+        existingGraph,
+        forceFresh: Boolean(forceFresh || forceFreshNextTurn || forceFreshOnOpenCanvas),
       });
+      forceFreshNextTurn = false;
+
+      // If backend automatically matched one of the user's saved canvases from natural language,
+      // bind `targetSavedDoc` immediately so the banner & confirmation materialize into that saved doc!
+      if (res?.matchedSavedDoc?.id && !targetSavedDoc && !(state.graph?.nodes?.length)) {
+        try {
+          const got = await api("GET", `/api/docs/canvas/${encodeURIComponent(res.matchedSavedDoc.id)}`);
+          if (got?.doc) {
+            const rawData = typeof got.doc.data === "string" ? JSON.parse(got.doc.data) : (got.doc.data || {});
+            targetSavedDoc = {
+              id: got.doc.id,
+              name: got.doc.name || res.matchedSavedDoc.name || got.doc.id,
+              updatedAt: got.doc.updatedAt,
+              rawDoc: got.doc,
+              graph: normalizeGraphData(rawData, catalog, recipes),
+            };
+          }
+        } catch {}
+      }
+
       state.architectMessages.push({
         id: "m_" + Math.random().toString(36).slice(2, 8),
         role: "assistant",
         status: res?.status || (res?.proposal ? "ready" : "clarify"),
         content: String(res?.reply || "").trim() || "我已整理好思路，请查看下方方案：",
         quickOptions: Array.isArray(res?.quickOptions) ? res.quickOptions : [],
+        candidateDocs: Array.isArray(res?.candidateDocs) ? res.candidateDocs : [],
+        pendingUserPrompt: text,
         proposal: res?.proposal || null,
       });
     } catch (e) {
@@ -516,7 +901,7 @@ export function createCanvasArchitectController({
         id: "m_" + Math.random().toString(36).slice(2, 8),
         role: "assistant",
         status: "clarify",
-        content: `请求 AI 架构师遇到问题（${e?.message || "连接异常"}）。你可以重试、切换下方文字模型，或直接点选预置模板创建。`,
+        content: `请求 AI 架构师遇到问题（${e?.message || "连接异常"}）。你可以重试、切换下方文字模型，或直接点选快捷建议。`,
         quickOptions: ["重试刚才的想法"],
         retryText: text,
       });
@@ -542,7 +927,7 @@ export function createCanvasArchitectController({
           role: "assistant",
           status: "ready",
           content: preset.id === "novel_promo"
-            ? "已为你准备好 4 节点「小说漫画推文工坊」蓝图！你可以直接点击下方「✨ 确认创建节点与工作流」，也可以先告诉我小说书名、题材和偏好的叙事视角（如第一人称「我」），我帮你预填进节点后再创建。"
+            ? "已为你准备好 5 节点「小说漫画推文与视频工坊」蓝图！你可以直接点击下方「✨ 确认创建节点与工作流」，也可以先告诉我小说书名、题材和偏好的叙事视角，我帮你预填进节点后再创建。"
             : "已为你准备好 3 节点「小红书批量内容工厂」蓝图！你可以直接点击下方「✨ 确认创建节点与工作流」，或者先告诉我你的博主赛道定位（如手冲咖啡 / 梨形穿搭 / 宠物喂养），我帮你把身份和初始选题一起填好。",
           quickOptions: preset.id === "novel_promo"
             ? ["改为 9:16 竖屏漫剧比例", "改为第三人称电影感叙事", "题材设为悬疑推理解密"]
@@ -554,7 +939,6 @@ export function createCanvasArchitectController({
       return;
     }
 
-    // Conversational clarification starter
     state.architectMessages = [
       {
         id: "m_" + Math.random().toString(36).slice(2, 8),
@@ -580,26 +964,39 @@ export function createCanvasArchitectController({
       ? proposal.nodePreview
       : nodes.map((n, i) => ({ id: n.id || `n_${i}`, type: n.type, label: nodeShortName(n), detail: "" }));
     const recs = normalizeRecommendedStyles(proposal.recommendedStyles, catalog);
+    const isRefactor = Boolean(proposal.isRefactor || getActiveMode() !== "new");
 
-    const wfBadgeLabel = proposal.workflowType === "novel_promo"
-      ? "📖 小说推文流水线"
-      : (proposal.workflowType === "xhs_batch" ? "📕 批量内容工厂" : "🎛️ 定制节点工作流");
+    const wfBadgeLabel = isRefactor
+      ? "🛠 无损整改方案"
+      : (proposal.workflowType === "novel_promo"
+          ? "📖 小说漫剧流水线"
+          : (proposal.workflowType === "xhs_batch" ? "📕 批量内容工厂" : "🎛️ 定制节点工作流"));
 
-    const chainEl = el("div", { class: "pc-architect-chain", role: "list", "aria-label": "待创建节点链路预览" });
+    const chainEl = el("div", { class: "pc-architect-chain", role: "list", "aria-label": "工作流节点链路预览" });
     previews.forEach((np, idx) => {
       if (idx > 0) {
         chainEl.appendChild(el("span", { class: "pc-architect-chain-arrow", "aria-hidden": "true" }, "→"));
       }
-      chainEl.appendChild(el("div", { class: "pc-architect-node-pill", role: "listitem" },
-        el("div", { class: "row", style: { gap: "5px", alignItems: "center" } },
+      const diffSt = np.diffStatus || "";
+      let diffTag = null;
+      if (isRefactor && diffSt) {
+        const lbl = diffSt === "added" ? "✦ 新增" : (diffSt === "updated" ? "已调整" : "保留");
+        diffTag = el("span", { class: `pc-architect-diff-tag is-${diffSt}` }, lbl);
+      }
+      chainEl.appendChild(el("div", {
+        class: "pc-architect-node-pill" + (diffSt ? ` is-${diffSt}` : ""),
+        role: "listitem",
+      },
+        el("div", { class: "row", style: { gap: "5px", alignItems: "center", width: "100%" } },
           el("span", { class: "pc-architect-node-step mono" }, String(idx + 1)),
-          el("strong", null, np.label || np.type)
+          el("strong", { style: { minWidth: "0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, np.label || np.type),
+          diffTag
         ),
         np.detail ? el("small", { class: "muted" }, np.detail) : null
       ));
     });
 
-    const stylesRow = recs.length
+    const stylesRow = (!isRefactor && recs.length)
       ? el("div", { class: "pc-architect-styles-row" },
           el("span", { class: "muted", style: { fontSize: "11.5px", flexShrink: "0" } }, "🎨 预配画风："),
           ...recs.slice(0, 3).map((rc, i) => el("span", {
@@ -612,11 +1009,18 @@ export function createCanvasArchitectController({
         )
       : null;
 
+    const addedN = Number(proposal.addedCount || 0);
+    const confirmLabel = isRefactor
+      ? (addedN > 0
+          ? `✨ 确认应用整改（新增 ${addedN} 个节点 · 保留原有数据）`
+          : `✨ 确认应用工作流修改（共 ${nodes.length} 个节点 · 保留原有数据）`)
+      : `✨ 确认创建节点与工作流（共 ${nodes.length} 个节点）`;
+
     return el("div", { class: "pc-architect-blueprint" },
       el("div", { class: "pc-architect-blueprint-head" },
         el("div", { class: "row", style: { gap: "7px", alignItems: "center", flexWrap: "wrap" } },
           el("span", { class: "badge badge-accent" }, wfBadgeLabel),
-          el("strong", { style: { fontSize: "14px" } }, proposal.title || "待创建工作流方案")
+          el("strong", { style: { fontSize: "14px" } }, proposal.title || "待应用工作流方案")
         ),
         el("span", { class: "muted mono", style: { fontSize: "11.5px" } }, `${nodes.length} 节点 · ${edges.length} 连线`)
       ),
@@ -628,9 +1032,13 @@ export function createCanvasArchitectController({
           type: "button",
           class: "btn btn-primary pc-architect-confirm-btn",
           disabled: state.architectBusy,
-          onClick: () => materializeProposal(proposal),
-        }, `✨ 确认创建节点与工作流（共 ${nodes.length} 个节点）`),
-        el("span", { class: "muted", style: { fontSize: "11.5px" } }, "还可直接在下方继续对话微调比例、画风或增删节点")
+          onClick: () => { void materializeProposal(proposal); },
+        }, confirmLabel),
+        el("span", { class: "muted", style: { fontSize: "11.5px" } },
+          isRefactor
+            ? "应用后随时可按 Ctrl+Z 一键撤回；也可继续在下方对话微调"
+            : "还可直接在下方继续对话微调比例、画风或增删节点"
+        )
       )
     );
   }
@@ -657,19 +1065,39 @@ export function createCanvasArchitectController({
         return;
       }
       filtered.forEach((d) => {
-        listBox.appendChild(el("button", {
-          type: "button",
-          class: "pc-architect-doc-row",
-          onClick: async () => {
-            showSavedDocsView = false;
-            await openCanvasDocById(d.id);
+        listBox.appendChild(el("div", { class: "pc-architect-doc-row" },
+          el("div", {
+            class: "col",
+            style: { gap: "2px", minWidth: "0", textAlign: "left", flex: "1", cursor: "pointer" },
+            onClick: async () => {
+              showSavedDocsView = false;
+              await openCanvasDocById(d.id);
+            },
           },
-        },
-          el("div", { class: "col", style: { gap: "2px", minWidth: "0", textAlign: "left" } },
             el("strong", { style: { fontSize: "13px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, `📄 ${d.name || d.id}`),
             el("span", { class: "muted mono", style: { fontSize: "11px" } }, `最近更新：${formatDocRelTime(d.updatedAt)}`)
           ),
-          el("span", { class: "btn btn-sm", style: { flexShrink: "0" } }, "打开画布 →")
+          el("div", { class: "row", style: { gap: "6px", flexShrink: "0" } },
+            el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              style: { color: "var(--accent)", borderColor: "color-mix(in srgb, var(--accent) 40%, var(--line))" },
+              title: "在 AI 对话窗口中加载该画布结构，无损补接节点或修改配置",
+              onClick: (ev) => {
+                ev.stopPropagation();
+                void bindSavedDocById(d.id);
+              },
+            }, "🛠 AI 整改"),
+            el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              onClick: async (ev) => {
+                ev.stopPropagation();
+                showSavedDocsView = false;
+                await openCanvasDocById(d.id);
+              },
+            }, "打开画布 →")
+          )
         ));
       });
     };
@@ -682,7 +1110,7 @@ export function createCanvasArchitectController({
 
     return el("div", { class: "col", style: { gap: "10px" } },
       el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px" } },
-        el("strong", { style: { fontSize: "13.5px" } }, `📂 选择要打开的已有画布（共 ${docs.length} 张）`),
+        el("strong", { style: { fontSize: "13.5px" } }, `📂 选择要打开或交给 AI 整改的已有画布（共 ${docs.length} 张）`),
         el("button", {
           type: "button",
           class: "btn btn-sm",
@@ -690,10 +1118,51 @@ export function createCanvasArchitectController({
             showSavedDocsView = false;
             paint({ focusInput: true });
           },
-        }, "← 返回 AI 创建向导")
+        }, "← 返回 AI 对话窗")
       ),
       docs.length > 4 ? searchIn : null,
       listBox
+    );
+  }
+
+  function renderRefactorTargetBanner(mode) {
+    const graph = mode === "refactor_saved" ? targetSavedDoc?.graph : state.graph;
+    const title = mode === "refactor_saved" ? (targetSavedDoc?.name || "已有画布") : (state.name || "当前画布");
+    const nodes = Array.isArray(graph?.nodes) ? graph.nodes : [];
+    if (!nodes.length) return null;
+
+    const ordered = sortNodesTopologically(nodes, graph?.edges || []);
+    const chainStr = ordered.map((n) => nodeShortName(n)).join(" → ");
+
+    return el("div", { class: "pc-architect-target-banner" },
+      el("div", { class: "col", style: { gap: "2px", minWidth: "0", flex: "1" } },
+        el("div", { class: "row", style: { gap: "7px", alignItems: "center", flexWrap: "wrap" } },
+          el("span", { class: "badge badge-accent" }, mode === "refactor_saved" ? "🛠 正在整改历史画布" : "🛠 正在修改当前画布"),
+          el("strong", { style: { fontSize: "13px" } }, `📄 ${title}`),
+          el("span", { class: "muted mono", style: { fontSize: "11px" } }, `现有 ${nodes.length} 个节点 · 原有正文/角色/出图数据已锁定保护`)
+        ),
+        el("div", { class: "pc-architect-target-chain" }, `当前链路：${chainStr}`)
+      ),
+      el("div", { class: "row", style: { gap: "6px", flexShrink: "0" } },
+        mode === "refactor_saved" && targetSavedDoc?.id ? el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          onClick: () => {
+            const id = targetSavedDoc.id;
+            targetSavedDoc = null;
+            void openCanvasDocById(id);
+          },
+        }, "📂 直接打开") : null,
+        mode === "refactor_saved" ? el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          onClick: () => {
+            targetSavedDoc = null;
+            state.architectMessages = [];
+            paint({ focusInput: true });
+          },
+        }, "✕ 取消绑定（改为新建）") : null
+      )
     );
   }
 
@@ -709,28 +1178,48 @@ export function createCanvasArchitectController({
 
     const docs = typeof getDocs === "function" ? (getDocs() || []) : [];
     const hasTurns = state.architectMessages.length > 0;
+    const mode = getActiveMode(); // "new" | "refactor_saved" | "refactor_current"
+    const hasOpenCanvasNodes = Boolean(state.graph?.nodes?.length > 0);
 
     const topRightActs = el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
       hasTurns ? el("button", {
         type: "button",
         class: "btn btn-sm",
         disabled: state.architectBusy,
-        title: "清空当前对话，回到预置工作流选择页",
+        title: "清空当前对话记录，重新选择快捷方案",
         onClick: () => {
           state.architectMessages = [];
           showSavedDocsView = false;
           paint({ focusInput: true });
         },
-      }, "↺ 重新选择") : null,
-      docs.length > 0 ? el("button", {
+      }, "↺ 清空对话") : null,
+      hasOpenCanvasNodes ? el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        disabled: state.architectBusy,
+        title: forceFreshOnOpenCanvas
+          ? "切回无损修改当前画布工作流"
+          : "不修改当前画布，让 AI 另起炉灶新建一张全新画布",
+        onClick: () => {
+          forceFreshOnOpenCanvas = !forceFreshOnOpenCanvas;
+          state.architectMessages = [];
+          paint({ focusInput: true });
+        },
+      }, forceFreshOnOpenCanvas ? "🛠 切回修改当前画布" : "✨ 另建新画布") : null,
+      (!hasOpenCanvasNodes && docs.length > 0) ? el("button", {
         type: "button",
         class: "btn btn-sm" + (showSavedDocsView ? " btn-primary" : ""),
         onClick: () => {
           showSavedDocsView = !showSavedDocsView;
           paint();
         },
-      }, `📂 打开已有画布 (${docs.length})`) : null,
-      el("button", {
+      }, `📂 已有画布 / AI 整改 (${docs.length})`) : null,
+      hasOpenCanvasNodes ? el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        title: "关闭 AI 窗口，返回当前画布（Esc）",
+        onClick: () => closeDialogToCurrentCanvas(),
+      }, "✕ 返回当前画布") : el("button", {
         type: "button",
         class: "btn btn-sm",
         title: "跳过 AI 向导，直接进入空白自由节点画布手动搭建",
@@ -738,21 +1227,28 @@ export function createCanvasArchitectController({
       }, "空白自由搭建 →")
     );
 
+    const titleText = mode === "refactor_current"
+      ? "想让 AI 怎么帮你调整当前工作流？"
+      : (mode === "refactor_saved"
+          ? `AI 无损整改：「${targetSavedDoc?.name || "已有画布"}」`
+          : "你想在这张画布创建什么？");
+    const subText = mode === "new"
+      ? "描述新想法、点选预置模板，或直接说「给之前做的小说画布接上视频节点」对已有画布进行无损升级。"
+      : "增补下游节点（如漫剧视频合成 / 参考图 / 文案）、调整比例或修改参数；确认预览后才增量应用，原有内容与出图 100% 保留。";
+
     const headEl = el("header", { class: "pc-architect-head" },
-      el("div", { class: "col", style: { gap: "3px", minWidth: "0" } },
+      el("div", { class: "col", style: { gap: "3px", minWidth: "0", flex: "1" } },
         el("div", { class: "row", style: { gap: "8px", alignItems: "center" } },
-          el("span", { class: "pc-architect-emblem", "aria-hidden": "true" }, "✦"),
-          el("h2", { class: "pc-architect-title" }, "你想在这张画布创建什么？")
+          el("span", { class: "pc-architect-emblem", "aria-hidden": "true" }, mode === "new" ? "✦" : "🛠"),
+          el("h2", { class: "pc-architect-title" }, titleText)
         ),
-        el("p", { class: "pc-architect-sub" },
-          "直接描述想法或点选预置方案；需求不明确时 AI 会和你聊几句理清细节，经你确认蓝图后才正式动态铺设节点。"
-        )
+        el("p", { class: "pc-architect-sub" }, subText)
       ),
       topRightActs
     );
 
     if (showSavedDocsView) {
-      const card = el("div", { class: "pc-architect-card", role: "dialog", "aria-label": "打开已有画布" },
+      const card = el("div", { class: "pc-architect-card", role: "dialog", "aria-label": "选择已有画布打开或整改" },
         headEl,
         renderSavedDocsPanel(docs)
       );
@@ -760,43 +1256,77 @@ export function createCanvasArchitectController({
       return;
     }
 
-    // Preset cards grid (shown cleanly before conversation starts)
+    const targetBanner = mode !== "new" ? renderRefactorTargetBanner(mode) : null;
+
+    // Starter cards: Preset templates in "new" mode, or Smart Diagnostic Refactor Cards in refactor modes!
     let presetsSection = null;
     if (!hasTurns) {
-      const grid = el("div", { class: "pc-architect-presets" });
-      ARCHITECT_PRESETS.forEach((pr) => {
-        grid.appendChild(el("button", {
-          type: "button",
-          class: "pc-architect-preset-card",
-          onClick: () => handlePresetClick(pr),
-        },
-          el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", width: "100%", gap: "6px" } },
-            el("span", { class: "pc-architect-preset-icon", "aria-hidden": "true" }, pr.icon),
-            el("span", { class: "pc-architect-preset-badge" }, pr.badge)
-          ),
-          el("strong", { class: "pc-architect-preset-title" }, pr.title),
-          el("span", { class: "pc-architect-preset-desc" }, pr.desc)
-        ));
-      });
-      presetsSection = el("div", { class: "col", style: { gap: "7px" } },
-        el("span", { class: "muted", style: { fontSize: "11.5px", fontWeight: "600" } }, "⚡ 预置工作流快捷起点（点击预览方案或与 AI 定制）"),
-        grid
-      );
+      if (mode === "new") {
+        const grid = el("div", { class: "pc-architect-presets" });
+        ARCHITECT_PRESETS.forEach((pr) => {
+          grid.appendChild(el("button", {
+            type: "button",
+            class: "pc-architect-preset-card",
+            onClick: () => handlePresetClick(pr),
+          },
+            el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", width: "100%", gap: "6px" } },
+              el("span", { class: "pc-architect-preset-icon", "aria-hidden": "true" }, pr.icon),
+              el("span", { class: "pc-architect-preset-badge" }, pr.badge)
+            ),
+            el("strong", { class: "pc-architect-preset-title" }, pr.title),
+            el("span", { class: "pc-architect-preset-desc" }, pr.desc)
+          ));
+        });
+        presetsSection = el("div", { class: "col", style: { gap: "7px" } },
+          el("span", { class: "muted", style: { fontSize: "11.5px", fontWeight: "600" } }, "⚡ 预置工作流快捷起点（点击预览方案或与 AI 定制）"),
+          grid
+        );
+      } else {
+        const activeGraph = mode === "refactor_saved" ? targetSavedDoc?.graph : state.graph;
+        const diagCards = buildRefactorDiagnosticSuggestions(activeGraph);
+        const grid = el("div", { class: "pc-architect-presets" });
+        diagCards.forEach((dc) => {
+          grid.appendChild(el("button", {
+            type: "button",
+            class: "pc-architect-preset-card",
+            onClick: () => { void submitUserTurn(dc.prompt); },
+          },
+            el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", width: "100%", gap: "6px" } },
+              el("span", { class: "pc-architect-preset-icon", "aria-hidden": "true" }, dc.icon),
+              el("span", { class: "pc-architect-preset-badge" }, dc.badge)
+            ),
+            el("strong", { class: "pc-architect-preset-title" }, dc.title),
+            el("span", { class: "pc-architect-preset-desc" }, dc.desc)
+          ));
+        });
+        presetsSection = el("div", { class: "col", style: { gap: "7px" } },
+          el("span", { class: "muted", style: { fontSize: "11.5px", fontWeight: "600" } }, "⚡ 智能诊断快捷升级（点击让 AI 生成无损整改预览，也可在下方自由输入需求）"),
+          grid
+        );
+      }
     }
 
-    // Quick strip for opening recent existing canvases right from the initial screen
+    // Recent saved canvases strip on the initial blank screen (supports both 1-click Open and 1-click AI Refactor!)
     let recentStrip = null;
-    if (!hasTurns && docs.length > 0) {
+    if (!hasTurns && mode === "new" && !hasOpenCanvasNodes && docs.length > 0) {
       const topDocs = docs.slice(0, 4);
       recentStrip = el("div", { class: "pc-architect-recent-bar" },
-        el("span", { class: "muted", style: { fontSize: "11.5px", flexShrink: "0", fontWeight: "600" } }, "📂 最近画布："),
+        el("span", { class: "muted", style: { fontSize: "11.5px", flexShrink: "0", fontWeight: "600" } }, "📂 已有画布（打开或 AI 整改）："),
         el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", flex: "1", minWidth: "0" } },
-          ...topDocs.map((d) => el("button", {
-            type: "button",
-            class: "pc-architect-recent-pill",
-            title: `打开已有画布「${d.name || d.id}」（${formatDocRelTime(d.updatedAt)}）`,
-            onClick: () => { void openCanvasDocById(d.id); },
-          }, `📄 ${d.name || d.id}`)),
+          ...topDocs.map((d) => el("div", { class: "pc-architect-recent-item" },
+            el("button", {
+              type: "button",
+              class: "pc-architect-recent-open",
+              title: `直接打开画布「${d.name || d.id}」（${formatDocRelTime(d.updatedAt)}）`,
+              onClick: () => { void openCanvasDocById(d.id); },
+            }, `📄 ${d.name || d.id}`),
+            el("button", {
+              type: "button",
+              class: "pc-architect-recent-refactor",
+              title: `让 AI 对「${d.name || d.id}」进行无损升级或增删节点`,
+              onClick: () => { void bindSavedDocById(d.id); },
+            }, "🛠 整改")
+          )),
           docs.length > 4 ? el("button", {
             type: "button",
             class: "pc-link-btn",
@@ -804,7 +1334,7 @@ export function createCanvasArchitectController({
               showSavedDocsView = true;
               paint();
             },
-          }, `查看全部 ${docs.length} 张 ▸`) : null
+          }, `全部 ${docs.length} 张 ▸`) : null
         )
       );
     }
@@ -821,6 +1351,25 @@ export function createCanvasArchitectController({
           ));
           return;
         }
+
+        const candListEl = (Array.isArray(msg.candidateDocs) && msg.candidateDocs.length && !state.architectBusy && isLast)
+          ? el("div", { class: "pc-architect-cand-list" },
+              ...msg.candidateDocs.map((cd) => el("button", {
+                type: "button",
+                class: "pc-architect-cand-btn",
+                onClick: () => {
+                  void bindSavedDocById(cd.id, { autoSubmitPrompt: msg.pendingUserPrompt || "帮我升级并补齐缺失节点" });
+                },
+              },
+                el("div", { class: "col", style: { gap: "2px", minWidth: "0" } },
+                  el("strong", { style: { fontSize: "12.5px" } }, `📄 ${cd.name || cd.id}`),
+                  el("span", { class: "muted", style: { fontSize: "11px" } }, cd.hint || `${cd.nodeCount || 0} 个节点`)
+                ),
+                el("span", { class: "badge badge-accent", style: { flexShrink: "0" } }, "点此整改 →")
+              ))
+            )
+          : null;
+
         const quickRow = (Array.isArray(msg.quickOptions) && msg.quickOptions.length && !state.architectBusy && isLast)
           ? el("div", { class: "pc-architect-quick-opts" },
               ...msg.quickOptions.map((opt) => el("button", {
@@ -833,6 +1382,11 @@ export function createCanvasArchitectController({
                     void submitUserTurn(msg.retryText);
                     return;
                   }
+                  if (opt === "不改旧画布，直接新建一套全新工作流") {
+                    targetSavedDoc = null;
+                    void submitUserTurn(msg.pendingUserPrompt || "新建一套完整工作流", { forceFresh: true });
+                    return;
+                  }
                   void submitUserTurn(opt);
                 },
               }, opt))
@@ -840,9 +1394,10 @@ export function createCanvasArchitectController({
           : null;
 
         threadEl.appendChild(el("div", { class: "pc-architect-msg is-assistant" },
-          el("div", { class: "pc-architect-avatar", "aria-hidden": "true" }, "✦"),
+          el("div", { class: "pc-architect-avatar", "aria-hidden": "true" }, mode === "new" ? "✦" : "🛠"),
           el("div", { class: "col", style: { gap: "8px", flex: "1", minWidth: "0" } },
             el("div", { class: "pc-architect-bubble is-assistant" }, msg.content),
+            candListEl,
             msg.proposal ? renderProposalBlueprintCard(msg.proposal) : null,
             quickRow
           )
@@ -851,23 +1406,29 @@ export function createCanvasArchitectController({
 
       if (state.architectBusy) {
         threadEl.appendChild(el("div", { class: "pc-architect-msg is-assistant" },
-          el("div", { class: "pc-architect-avatar", "aria-hidden": "true" }, "✦"),
+          el("div", { class: "pc-architect-avatar", "aria-hidden": "true" }, mode === "new" ? "✦" : "🛠"),
           el("div", { class: "pc-architect-bubble is-assistant is-thinking" },
             el("span", { class: "pc-architect-dots", "aria-hidden": "true" }, el("i"), el("i"), el("i")),
-            el("span", { class: "muted", style: { fontSize: "12.5px" } }, "AI 正在为你梳理节点与工作流方案…")
+            el("span", { class: "muted", style: { fontSize: "12.5px" } },
+              mode === "new" ? "AI 正在为你梳理节点与工作流方案…" : "AI 正在结合现有画布结构生成无损整改方案…"
+            )
           )
         ));
       }
     }
 
     // Composer
+    const placeholderText = hasTurns
+      ? "继续补充你的回答或调整要求（回车发送，Shift+回车换行）…"
+      : (mode === "new"
+          ? "说说你想创建什么，或直接提整改需求（例如：之前我做了小说推文没接视频生成节点，现在想接上 / 做一套小红书图文）…"
+          : "告诉 AI 你想怎么改（例如：在后面接上漫剧视频合成节点 / 加一个角色参考图节点 / 把画幅改成 9:16）…");
+
     const inputTa = el("textarea", {
       class: "textarea pc-architect-input",
       rows: hasTurns ? "2" : "3",
       disabled: state.architectBusy,
-      placeholder: hasTurns
-        ? "继续补充你的回答或调整要求（回车发送，Shift+回车换行）…"
-        : "说说你想创建什么？例如：我想做一部古风仙侠小说漫画推文 / 帮我做小红书图文 / 搭建品牌插画风格对比…（回车发送）",
+      placeholder: placeholderText,
     });
     inputTa.value = state.architectDraft || "";
     inputTa.addEventListener("input", () => {
@@ -893,7 +1454,7 @@ export function createCanvasArchitectController({
       class: "btn btn-primary",
       disabled: state.architectBusy,
       onClick: () => { void submitUserTurn(inputTa.value); },
-    }, state.architectBusy ? "思考中…" : (hasTurns ? "发送回复 ↵" : "开始共创 ↵"));
+    }, state.architectBusy ? "思考中…" : (hasTurns ? "发送回复 ↵" : (mode === "new" ? "开始共创 ↵" : "生成整改方案 ↵")));
 
     const composerBox = el("div", { class: "pc-architect-composer" },
       inputTa,
@@ -909,9 +1470,10 @@ export function createCanvasArchitectController({
     const card = el("div", {
       class: "pc-architect-card" + (hasTurns ? " has-thread" : ""),
       role: "dialog",
-      "aria-label": "AI 画布工作流共创对话框",
+      "aria-label": "AI 画布工作流共创与整改对话框",
     },
       headEl,
+      targetBanner,
       presetsSection,
       threadEl,
       composerBox,
@@ -936,6 +1498,9 @@ export function createCanvasArchitectController({
     clearAnimTimers();
     showSavedDocsView = false;
     savedDocsQuery = "";
+    targetSavedDoc = null;
+    forceFreshOnOpenCanvas = false;
+    forceFreshNextTurn = false;
     state.onboardingActive = true;
     state.materializing = false;
     state.architectMessages = [];
@@ -947,11 +1512,21 @@ export function createCanvasArchitectController({
     paint,
     resetForNewCanvas,
     clearAnimTimers,
-    openOnboardingDialog: () => {
+    openOnboardingDialog: ({ fresh = false } = {}) => {
+      targetSavedDoc = null;
+      showSavedDocsView = false;
+      forceFreshOnOpenCanvas = Boolean(fresh && state.graph?.nodes?.length);
+      state.architectMessages = [];
       state.onboardingActive = true;
       state.activePanel = "";
       renderWorkspace();
       paint({ focusInput: true });
+    },
+    openRefactorForSavedDoc: (docId) => {
+      state.onboardingActive = true;
+      state.activePanel = "";
+      renderWorkspace();
+      void bindSavedDocById(docId);
     },
   };
 }
