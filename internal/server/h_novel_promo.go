@@ -649,6 +649,7 @@ type novelAnalyzeParams struct {
 	Title             string      `json:"title"`
 	Text              string      `json:"text"`
 	BookID            string      `json:"bookId"`
+	SegmentIndex      *int        `json:"segmentIndex,omitempty"` // 0-based book segment index to apply chapter Look schedule (#373)
 	StartRune         int         `json:"startRune"`
 	WindowRunes       int         `json:"windowRunes"`
 	ExistingBible     *NovelBible `json:"existingBible"`
@@ -989,6 +990,11 @@ func (s *Server) executeNovelAnalyze(ctx context.Context, req novelAnalyzeParams
 		normBible.ProjectID = proj.ID
 		if normBible.Style == "" && establishedStyle != "" {
 			normBible.Style = establishedStyle
+		}
+		if req.SegmentIndex != nil && *req.SegmentIndex >= 0 {
+			if plannedCh := findProjectChapterBySegment(savedProj, *req.SegmentIndex); plannedCh != nil {
+				applyChapterLookScheduleToBible(normBible, plannedCh)
+			}
 		}
 	} else if req.IncrementalBible && req.ExistingBible != nil {
 		normBible = mergeIncrementalNovelBible(req.ExistingBible, normBible)
@@ -1637,6 +1643,22 @@ func (r *XHSBatchRunner) planNovelPromoSlides(ctx context.Context, b *XHSBatchDo
 			}
 			user.WriteString(fmt.Sprintf("- 场景 %s：%s｜环境：%s%s\n", sc.ID, sc.Name, sc.Description, varHint))
 		}
+		if len(bible.LookDirectives) > 0 {
+			user.WriteString("\n【本章经审核的造型与换装调度指令（必须严格遵照执行，不得无故改穿默认造型）】\n")
+			for _, d := range bible.LookDirectives {
+				line := fmt.Sprintf("- 角色 %s（%s）：本章起用造型 %s(%s)", firstStr(d.CharacterID, d.CharacterName), d.CharacterName, firstStr(d.LookID, "look_1"), firstStr(d.LookLabel, "指定造型"))
+				if d.SwitchToLookID != "" || d.SwitchTrigger != "" {
+					line += fmt.Sprintf("；中途换装 → 切换到 %s（触发点：%s），切换后的所有分镜请在 characterLooks 中显式写入 \"%s\":\"%s\"", firstStr(d.SwitchToLookID, "目标造型"), firstStr(d.SwitchTrigger, "剧情换装处"), d.CharacterID, d.SwitchToLookID)
+				}
+				if d.DeltaNote != "" {
+					line += "；临时微状态（无需换定妆，融入画面细节）：" + d.DeltaNote
+				}
+				if d.Reason != "" {
+					line += "（依据：" + d.Reason + "）"
+				}
+				user.WriteString(line + "\n")
+			}
+		}
 		user.WriteString("\n")
 	}
 	user.WriteString("【本集推文标题】" + it.Topic + "\n")
@@ -2023,6 +2045,22 @@ func (r *XHSBatchRunner) planSingleNovelPromoSlide(ctx context.Context, b *XHSBa
 				varHint = "｜状态变体：" + strings.Join(vOpts, ", ")
 			}
 			user.WriteString(fmt.Sprintf("- 场景 %s：%s｜环境：%s%s\n", sc.ID, sc.Name, sc.Description, varHint))
+		}
+		if len(bible.LookDirectives) > 0 {
+			user.WriteString("\n【本章经审核的造型与换装调度指令（必须严格遵照执行，不得无故改穿默认造型）】\n")
+			for _, d := range bible.LookDirectives {
+				line := fmt.Sprintf("- 角色 %s（%s）：本章起用造型 %s(%s)", firstStr(d.CharacterID, d.CharacterName), d.CharacterName, firstStr(d.LookID, "look_1"), firstStr(d.LookLabel, "指定造型"))
+				if d.SwitchToLookID != "" || d.SwitchTrigger != "" {
+					line += fmt.Sprintf("；中途换装 → 切换到 %s（触发点：%s），切换后的所有分镜请在 characterLooks 中显式写入 \"%s\":\"%s\"", firstStr(d.SwitchToLookID, "目标造型"), firstStr(d.SwitchTrigger, "剧情换装处"), d.CharacterID, d.SwitchToLookID)
+				}
+				if d.DeltaNote != "" {
+					line += "；临时微状态（无需换定妆，融入画面细节）：" + d.DeltaNote
+				}
+				if d.Reason != "" {
+					line += "（依据：" + d.Reason + "）"
+				}
+				user.WriteString(line + "\n")
+			}
 		}
 		user.WriteString("\n")
 	}

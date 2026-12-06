@@ -194,6 +194,8 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/canvas/novel/bibles", s.h(s.canvasNovelBibleList))
 	m.HandleFunc("POST /api/canvas/novel/bibles", s.h(s.canvasNovelBibleSave))
 	m.HandleFunc("DELETE /api/canvas/novel/bibles/{id}", s.h(s.canvasNovelBibleDelete))
+	m.HandleFunc("POST /api/canvas/novel/bible/batch-plan", s.h(s.canvasNovelBibleBatchPlan))
+	m.HandleFunc("POST /api/canvas/novel/bible/batch-apply", s.h(s.canvasNovelBibleBatchApply))
 	m.HandleFunc("GET /api/canvas/novel/projects", s.h(s.canvasNovelProjectList))
 	m.HandleFunc("GET /api/canvas/novel/projects/{id}", s.h(s.canvasNovelProjectGet))
 	m.HandleFunc("POST /api/canvas/novel/projects", s.h(s.canvasNovelProjectSave))

@@ -31,10 +31,13 @@ type NovelProjectChapter struct {
 	PacingReason       string           `json:"pacingReason,omitempty"` // Node 2 pacingReason snapshot (#363)
 	Episodes           []BatchTopicItem `json:"episodes,omitempty"`     // Node 2 episode outlines snapshot (#363)
 	ChapterBible       *NovelBible      `json:"chapterBible,omitempty"` // Node 3 scoped chapter Bible snapshot (#363)
-	ActiveCharacterIDs []string         `json:"activeCharacterIds,omitempty"`
-	ActivePropIDs      []string         `json:"activePropIds,omitempty"`
-	ActiveSceneIDs     []string         `json:"activeSceneIds,omitempty"`
-	UpdatedAt          string           `json:"updatedAt,omitempty"`
+	ActiveCharacterIDs []string                `json:"activeCharacterIds,omitempty"`
+	ActivePropIDs      []string                `json:"activePropIds,omitempty"`
+	ActiveSceneIDs     []string                `json:"activeSceneIds,omitempty"`
+	LookAssignments    map[string]string       `json:"lookAssignments,omitempty"` // charID/Name -> active lookID (#373)
+	LookDirectives     []ChapterLookDirective  `json:"lookDirectives,omitempty"`  // per-chapter look switch & delta directives (#373)
+	EndState           *ChapterContinuityState `json:"endState,omitempty"`        // end-of-chapter continuity anchor snapshot (#373)
+	UpdatedAt          string                  `json:"updatedAt,omitempty"`
 }
 
 // NovelProject is the top-level serialized novel container linking all chapters,
@@ -138,6 +141,9 @@ func NormalizeNovelProject(in *NovelProject) *NovelProject {
 			ActiveCharacterIDs: cleanStringList(ch.ActiveCharacterIDs, 36),
 			ActivePropIDs:      cleanStringList(ch.ActivePropIDs, 24),
 			ActiveSceneIDs:     cleanStringList(ch.ActiveSceneIDs, 24),
+			LookAssignments:    cloneStringMap(ch.LookAssignments),
+			LookDirectives:     append([]ChapterLookDirective(nil), ch.LookDirectives...),
+			EndState:           cloneChapterContinuityState(ch.EndState),
 			UpdatedAt:          ch.UpdatedAt,
 		})
 	}
@@ -1306,6 +1312,15 @@ func (s *Server) canvasNovelProjectSyncChapter(w http.ResponseWriter, r *http.Re
 			}
 			if ch.ChapterBible == nil && ex.ChapterBible != nil {
 				ch.ChapterBible = ex.ChapterBible
+			}
+			if len(ch.LookAssignments) == 0 && len(ex.LookAssignments) > 0 {
+				ch.LookAssignments = cloneStringMap(ex.LookAssignments)
+			}
+			if len(ch.LookDirectives) == 0 && len(ex.LookDirectives) > 0 {
+				ch.LookDirectives = append([]ChapterLookDirective(nil), ex.LookDirectives...)
+			}
+			if ch.EndState == nil && ex.EndState != nil {
+				ch.EndState = cloneChapterContinuityState(ex.EndState)
 			}
 			proj.Chapters[i] = ch
 			replaced = true

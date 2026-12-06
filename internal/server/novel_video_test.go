@@ -1884,3 +1884,272 @@ func TestNovelProjectBackfillsStyleFromHistoricalCanvasAndBatch(t *testing.T) {
 		t.Fatalf("expected book history style to remain FA-036 despite newer blank draft canvas, got %+v", hist)
 	}
 }
+
+func TestCrossChapterBibleBatchPlanAndApplyWithReadOnlyAnchor(t *testing.T) {
+	srv, stop := setupTestServer(t, "")
+	defer stop()
+
+	var capturedUserPrompt string
+	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if len(req.Messages) > 0 {
+			capturedUserPrompt = req.Messages[len(req.Messages)-1].Content
+		}
+		planJSON := `{
+			"summary": "第4~5章承接第3章入山剧情，建议为韩立新增七玄门青衣杂役造型",
+			"characters": [
+				{
+					"id": "char_1",
+					"name": "韩立",
+					"aliases": ["二愣子"],
+					"roleTag": "男主",
+					"scope": "core",
+					"baseFeatures": "皮肤微黑、浓眉黑眸",
+					"appearance": "十岁少年，洗旧粗布短褂",
+					"proposedLooks": [
+						{
+							"id": "new_look_1",
+							"label": "七玄门青衣杂役",
+							"periodTag": "第4章入山后~第5章",
+							"appearance": "十岁少年，合身青灰粗布杂役短衫、腰系黑布带",
+							"triggerChapterIndex": 3,
+							"triggerQuote": "领了一套青衣杂役服换上",
+							"reason": "入山后长期穿着制服"
+						}
+					]
+				}
+			],
+			"props": [
+				{"id": "new_prop_1", "name": "掌天瓶", "scope": "core", "description": "墨绿色带细密叶纹的小巧古瓶"}
+			],
+			"scenes": [
+				{"id": "new_scene_1", "name": "神手谷药园", "scope": "arc", "description": "山谷青石篱笆与成片灵草药田"}
+			],
+			"chapterSchedules": [
+				{
+					"segmentIndex": 3,
+					"chapterTitle": "第四章 入门换装",
+					"directives": [
+						{
+							"characterId": "char_1",
+							"characterName": "韩立",
+							"lookId": "look_1",
+							"lookLabel": "村野粗布少年",
+							"switchToLookId": "new_look_1",
+							"switchTrigger": "拜入七玄门领青衣杂役服后切换",
+							"deltaNote": "",
+							"reason": "前半段仍在山道，后半段入山换装"
+						}
+					],
+					"endState": {
+						"location": "七玄门外门大院",
+						"timeNote": "次日黄昏",
+						"summary": "韩立换上青衣杂役服正式留山",
+						"characterLooks": {"韩立": "new_look_1:七玄门青衣杂役"},
+						"keyProps": ["掌天瓶"]
+					}
+				},
+				{
+					"segmentIndex": 4,
+					"chapterTitle": "第五章 雨夜药园",
+					"directives": [
+						{
+							"characterId": "char_1",
+							"characterName": "韩立",
+							"lookId": "new_look_1",
+							"lookLabel": "七玄门青衣杂役",
+							"switchToLookId": "",
+							"switchTrigger": "",
+							"deltaNote": "雨夜淋湿额发、鞋底沾泥（无需新建三视图）",
+							"reason": "延续第4章末青衣杂役造型"
+						}
+					],
+					"endState": {
+						"location": "神手谷药园",
+						"timeNote": "雨夜深夜",
+						"summary": "韩立冒雨照看药园发现异常",
+						"characterLooks": {"韩立": "new_look_1:七玄门青衣杂役"},
+						"characterState": {"韩立": "浑身微湿"},
+						"keyProps": ["掌天瓶"]
+					}
+				}
+			],
+			"continuityWarnings": [
+				{
+					"segmentIndex": 3,
+					"severity": "info",
+					"characterName": "韩立",
+					"issue": "承接第3章末山道剧情，第4章中途换装青衣",
+					"suggestion": "确保前3镜仍穿粗布短褂，换装后切换新造型"
+				}
+			]
+		}`
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{
+				{"message": map[string]any{"content": planJSON}},
+			},
+		})
+	}))
+	defer mockLLM.Close()
+
+	h := srv.Handler()
+	rrProv := doReq(t, h, srv.Token, http.MethodPost, "/api/providers", map[string]any{
+		"id":      "mock_batch_llm",
+		"name":    "Mock Batch LLM",
+		"kind":    "openai",
+		"purpose": "text",
+		"baseUrl": mockLLM.URL + "/v1",
+		"apiKey":  "sk-mock-batch",
+		"enabled": true,
+		"models":  []map[string]any{{"id": "gpt-4o", "label": "gpt-4o"}},
+	})
+	if rrProv.Code != http.StatusOK {
+		t.Fatalf("add mock provider failed: %d %s", rrProv.Code, rrProv.Body.String())
+	}
+
+	// 1. Import a 5-chapter book
+	bookText := "第一章 山边小村\n" + strings.Repeat("韩立在村口拾柴。", 30) + "\n\n" +
+		"第二章 三叔来访\n" + strings.Repeat("三叔带韩立启程。", 30) + "\n\n" +
+		"第三章 山道考核\n" + strings.Repeat("韩立穿着粗布短褂艰难爬上七玄门山道。", 30) + "\n\n" +
+		"第四章 入门换装\n" + strings.Repeat("韩立领了一套青衣杂役服换上，拾得掌天瓶。", 30) + "\n\n" +
+		"第五章 雨夜药园\n" + strings.Repeat("雨夜里韩立在神手谷药园淋湿额发照看灵草。", 30) + "\n"
+	rrImp := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/books/import", map[string]any{
+		"title": "凡人跨章测试",
+		"text":  bookText,
+	})
+	if rrImp.Code != http.StatusOK {
+		t.Fatalf("import failed: %d %s", rrImp.Code, rrImp.Body.String())
+	}
+	var impOut struct {
+		Book NovelBookMeta `json:"book"`
+	}
+	_ = json.Unmarshal(rrImp.Body.Bytes(), &impOut)
+	bookID := impOut.Book.ID
+
+	// 2. Seed NovelProject with Chapter 3 (segIdx=2) already locked with look_1 refSpec & EndState
+	seg2 := 2
+	origCh3EndSummary := "第3章已锁定：韩立站在七玄门山道石阶前"
+	seedProj := &NovelProject{
+		ID:     "nproj_batch_373",
+		Title:  "凡人跨章测试",
+		BookID: bookID,
+		Style:  "FA-036",
+		Vault: NovelBible{
+			Title: "凡人跨章测试",
+			Style: "FA-036",
+			Characters: []NovelCharacter{
+				{
+					ID:           "char_1",
+					Name:         "韩立",
+					Scope:        "core",
+					BaseFeatures: "皮肤微黑、浓眉黑眸",
+					ActiveLookID: "look_1",
+					Appearance:   "十岁少年，洗旧粗布短褂",
+					Looks: []NovelCharacterLook{
+						{
+							ID:         "look_1",
+							Label:      "村野粗布少年",
+							Appearance: "十岁少年，洗旧粗布短褂",
+							RefSpecs:   []generateItemRef{{Path: "locked/hanli_look1.png"}},
+						},
+					},
+					RefSpecs: []generateItemRef{{Path: "locked/hanli_look1.png"}},
+				},
+			},
+		},
+		Chapters: []NovelProjectChapter{
+			{
+				ID:           "seg_2",
+				Seq:          3,
+				SegmentIndex: &seg2,
+				Title:        "第三章 山道考核",
+				Status:       "done",
+				EndState: &ChapterContinuityState{
+					Location:       "七玄门山道",
+					Summary:        origCh3EndSummary,
+					CharacterLooks: map[string]string{"韩立": "look_1:村野粗布少年"},
+				},
+			},
+		},
+	}
+	if _, err := srv.saveNovelProjectDoc(seedProj); err != nil {
+		t.Fatalf("save seed project: %v", err)
+	}
+
+	// 3. Plan Chapters 4~5 (segmentIndices=[3,4]) -> should auto-attach Chapter 3 (index=2) as READ-ONLY anchor
+	rrPlan := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/bible/batch-plan", map[string]any{
+		"bookId":         bookID,
+		"projectId":      "nproj_batch_373",
+		"segmentIndices": []int{3, 4},
+		"modelRef":       "mock_batch_llm:gpt-4o",
+	})
+	if rrPlan.Code != http.StatusOK {
+		t.Fatalf("batch-plan failed: %d %s", rrPlan.Code, rrPlan.Body.String())
+	}
+	if !strings.Contains(capturedUserPrompt, "只读衔接锚点") || !strings.Contains(capturedUserPrompt, "七玄门山道") {
+		t.Fatalf("expected prompt to include Chapter 3 read-only anchor context, got:\n%s", capturedUserPrompt)
+	}
+	var planResp struct {
+		Plan BatchBiblePlanPayload `json:"plan"`
+	}
+	if err := json.Unmarshal(rrPlan.Body.Bytes(), &planResp); err != nil {
+		t.Fatalf("decode plan: %v", err)
+	}
+	if planResp.Plan.Anchor == nil || planResp.Plan.Anchor.SegmentIndex != 2 {
+		t.Fatalf("expected auto read-only anchor segIdx=2, got %+v", planResp.Plan.Anchor)
+	}
+	if len(planResp.Plan.Characters) != 1 || !planResp.Plan.Characters[0].IsExisting || len(planResp.Plan.Characters[0].ProposedLooks) != 1 {
+		t.Fatalf("expected 1 existing character with 1 proposed Look, got %+v", planResp.Plan.Characters)
+	}
+	if planResp.Plan.Characters[0].ProposedLooks[0].ID != "look_2" {
+		t.Fatalf("expected canonicalized proposed look ID look_2, got %q", planResp.Plan.Characters[0].ProposedLooks[0].ID)
+	}
+	if len(planResp.Plan.ChapterSchedules) != 2 || planResp.Plan.ChapterSchedules[0].SegmentIndex != 3 || planResp.Plan.ChapterSchedules[1].SegmentIndex != 4 {
+		t.Fatalf("expected schedules strictly for segments [3,4], got %+v", planResp.Plan.ChapterSchedules)
+	}
+
+	// 4. Apply approved plan -> Vault merges look_2 while keeping look_1 locked ref intact; Chapter 3 untouched; Chapters 4 & 5 scheduled!
+	rrApply := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/bible/batch-apply", planResp.Plan)
+	if rrApply.Code != http.StatusOK {
+		t.Fatalf("batch-apply failed: %d %s", rrApply.Code, rrApply.Body.String())
+	}
+	var applyResp struct {
+		Project         NovelProject `json:"project"`
+		AppliedChapters int          `json:"appliedChapters"`
+		AddedLooks      int          `json:"addedLooks"`
+	}
+	_ = json.Unmarshal(rrApply.Body.Bytes(), &applyResp)
+	if applyResp.AppliedChapters != 2 || applyResp.AddedLooks != 1 {
+		t.Fatalf("expected appliedChapters=2 addedLooks=1, got %+v", applyResp)
+	}
+	hanli := applyResp.Project.Vault.Characters[0]
+	if len(hanli.Looks) != 2 || len(hanli.Looks[0].RefSpecs) != 1 || hanli.Looks[0].RefSpecs[0].Path != "locked/hanli_look1.png" || hanli.Looks[1].Label != "七玄门青衣杂役" {
+		t.Fatalf("expected look_1 ref preserved + look_2 appended, got %+v", hanli.Looks)
+	}
+	ch3 := findProjectChapterBySegment(&applyResp.Project, 2)
+	if ch3 == nil || ch3.EndState == nil || ch3.EndState.Summary != origCh3EndSummary || ch3.Status != "done" {
+		t.Fatalf("expected read-only anchor Chapter 3 untouched, got %+v", ch3)
+	}
+	ch4 := findProjectChapterBySegment(&applyResp.Project, 3)
+	ch5 := findProjectChapterBySegment(&applyResp.Project, 4)
+	if ch4 == nil || ch4.LookAssignments["char_1"] != "look_1" || len(ch4.LookDirectives) != 1 || ch4.LookDirectives[0].SwitchToLookID != "look_2" {
+		t.Fatalf("expected Chapter 4 start look_1 with switchToLookId=look_2, got %+v", ch4)
+	}
+	if ch5 == nil || ch5.LookAssignments["char_1"] != "look_2" || ch5.EndState == nil || ch5.EndState.Location != "神手谷药园" {
+		t.Fatalf("expected Chapter 5 look_2 + endState, got %+v", ch5)
+	}
+
+	// 5. Verify downstream enforcement: applying Chapter 5 schedule activates look_2 + attaches LookDirectives
+	activeCh5Bible := applyResp.Project.Vault
+	applyChapterLookScheduleToBible(&activeCh5Bible, ch5)
+	if activeCh5Bible.Characters[0].ActiveLookID != "look_2" || len(activeCh5Bible.LookDirectives) != 1 || !strings.Contains(activeCh5Bible.LookDirectives[0].DeltaNote, "淋湿额发") {
+		t.Fatalf("expected downstream Chapter 5 bible to enforce look_2 & deltaNote, got activeLook=%q directives=%+v", activeCh5Bible.Characters[0].ActiveLookID, activeCh5Bible.LookDirectives)
+	}
+}

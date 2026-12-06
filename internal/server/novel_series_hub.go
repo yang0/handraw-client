@@ -142,12 +142,27 @@ func (s *Server) ensureBibleMissingAssetsLockedParallel(
 		}
 		name := strings.TrimSpace(ch.Name)
 		activeLk := resolveCharacterLookForSlide(*ch, BatchSlidePlan{}, nil)
+		neededLooks := []NovelCharacterLook{}
+		seenLook := map[string]bool{}
 		hasActiveRef := hasValidAssetRef(activeLk.RefSpecs) || (len(ch.Looks) <= 1 && hasValidAssetRef(ch.RefSpecs))
-		if hasActiveRef {
-			continue
+		if !hasActiveRef {
+			neededLooks = append(neededLooks, activeLk)
+			seenLook[strings.ToLower(activeLk.ID)] = true
 		}
-		desc := strings.TrimSpace(firstStr(activeLk.Appearance, ch.Appearance, ch.BaseFeatures))
-		if name == "" && desc == "" {
+		// Also lock any mid-chapter switch-target Look scheduled in LookDirectives (#373)!
+		for _, dir := range bible.LookDirectives {
+			if strings.TrimSpace(dir.SwitchToLookID) == "" {
+				continue
+			}
+			if !strings.EqualFold(strings.TrimSpace(dir.CharacterID), ch.ID) && !strings.EqualFold(strings.TrimSpace(dir.CharacterName), name) {
+				continue
+			}
+			if swLk := resolveLookInCharacter(ch, dir.SwitchToLookID); swLk != nil && !seenLook[strings.ToLower(swLk.ID)] && !hasValidAssetRef(swLk.RefSpecs) {
+				neededLooks = append(neededLooks, *swLk)
+				seenLook[strings.ToLower(swLk.ID)] = true
+			}
+		}
+		if len(neededLooks) == 0 {
 			continue
 		}
 		baseRefPath := ""
@@ -164,20 +179,26 @@ func (s *Server) ensureBibleMissingAssetsLockedParallel(
 		if strings.EqualFold(strings.TrimSpace(ch.Scope), "core") {
 			prio = 1
 		}
-		tasks = append(tasks, assetTask{
-			kind:         "character",
-			idx:          idx,
-			priority:     prio,
-			id:           ch.ID,
-			name:         firstStr(name, "角色"),
-			roleTag:      ch.RoleTag,
-			baseFeatures: ch.BaseFeatures,
-			lookID:       activeLk.ID,
-			lookLabel:    activeLk.Label,
-			baseRefPath:  baseRefPath,
-			lockBaseRef:  baseRefPath != "",
-			desc:         desc,
-		})
+		for _, targetLk := range neededLooks {
+			desc := strings.TrimSpace(firstStr(targetLk.Appearance, ch.Appearance, ch.BaseFeatures))
+			if name == "" && desc == "" {
+				continue
+			}
+			tasks = append(tasks, assetTask{
+				kind:         "character",
+				idx:          idx,
+				priority:     prio,
+				id:           ch.ID,
+				name:         firstStr(name, "角色"),
+				roleTag:      ch.RoleTag,
+				baseFeatures: ch.BaseFeatures,
+				lookID:       targetLk.ID,
+				lookLabel:    targetLk.Label,
+				baseRefPath:  baseRefPath,
+				lockBaseRef:  baseRefPath != "",
+				desc:         desc,
+			})
+		}
 	}
 	for idx := range bible.Props {
 		pr := &bible.Props[idx]
@@ -1348,11 +1369,13 @@ func (s *Server) runPerChapterAutopilotCoordinator(ctx context.Context, sess *no
 			existingVault = &vc
 		}
 
+		segIdxPtr := segIdx
 		anRes, anErr := s.executeNovelAnalyze(ctx, novelAnalyzeParams{
 			ProjectID:        p.ProjectID,
 			Title:            meta.Title,
 			Text:             sliceText,
 			BookID:           p.BookID,
+			SegmentIndex:     &segIdxPtr,
 			ExistingBible:    existingVault,
 			IncrementalBible: true,
 			SplitMode:        "episodes",
@@ -1381,6 +1404,11 @@ func (s *Server) runPerChapterAutopilotCoordinator(ctx context.Context, sess *no
 		}
 		if p.Style != "" && chapterBible.Style == "" {
 			chapterBible.Style = p.Style
+		}
+		if projCur != nil {
+			if plannedCh := findProjectChapterBySegment(projCur, segIdx); plannedCh != nil {
+				applyChapterLookScheduleToBible(chapterBible, plannedCh)
+			}
 		}
 		storyCore := asString(anRes["storyCore"])
 		pacingReason := asString(anRes["pacingReason"])

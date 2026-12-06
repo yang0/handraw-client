@@ -158,6 +158,31 @@ type NovelScene struct {
 	RefSpecs        []generateItemRef   `json:"refSpecs,omitempty"`        // 无人空镜概念图
 }
 
+// ChapterLookDirective captures an approved per-chapter costume/look directive for a character (#373):
+// which Look is active in this chapter, any mid-chapter switch point + target Look, and temporary
+// micro-state delta notes (e.g. wet hair, mud on sleeves) that do not require a separate turnaround sheet.
+type ChapterLookDirective struct {
+	CharacterID    string `json:"characterId,omitempty"`
+	CharacterName  string `json:"characterName"`
+	LookID         string `json:"lookId,omitempty"`
+	LookLabel      string `json:"lookLabel,omitempty"`
+	SwitchToLookID string `json:"switchToLookId,omitempty"`
+	SwitchTrigger  string `json:"switchTrigger,omitempty"`
+	DeltaNote      string `json:"deltaNote,omitempty"`
+	Reason         string `json:"reason,omitempty"`
+}
+
+// ChapterContinuityState stores an end-of-chapter continuity snapshot (location, time, active looks,
+// temporary damage/props) used as a read-only anchor when planning the next batch of chapters (#373).
+type ChapterContinuityState struct {
+	Location       string            `json:"location,omitempty"`
+	TimeNote       string            `json:"timeNote,omitempty"`
+	Summary        string            `json:"summary,omitempty"`
+	CharacterLooks map[string]string `json:"characterLooks,omitempty"`
+	CharacterState map[string]string `json:"characterState,omitempty"`
+	KeyProps       []string          `json:"keyProps,omitempty"`
+}
+
 type NovelBible struct {
 	ID           string           `json:"id,omitempty"`
 	ProjectID    string           `json:"projectId,omitempty"`    // linked NovelProject ID (#329)
@@ -172,6 +197,7 @@ type NovelBible struct {
 	NarratorVoiceID      string           `json:"narratorVoiceId,omitempty"`      // independent narrator Seed-TTS-2.0 fallback ID (#349)
 	NarratorVoicePrompt  string           `json:"narratorVoicePrompt,omitempty"`  // independent narrator Seed-Audio-1.5 natural-language voice prompt (#349)
 	NarratorAuditionLine string           `json:"narratorAuditionLine,omitempty"` // narrator audition line (#349)
+	LookDirectives       []ChapterLookDirective `json:"lookDirectives,omitempty"` // per-chapter approved look directives & mid-chapter switches (#373)
 	Characters           []NovelCharacter `json:"characters"`
 	Props        []NovelProp      `json:"props"`
 	Scenes       []NovelScene     `json:"scenes"`
