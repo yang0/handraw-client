@@ -832,7 +832,7 @@ export function normalizeNovelPromoNode(n, catalog) {
       style1,
       styleUserPicked: Boolean(existingStyle1 || n.styleUserPicked),
       layout: String(n.layout || "SB-002"),
-      comicNarration: n.comicNarration !== false,
+      comicNarration: Boolean(n.comicNarration),
       comicBubble: n.comicBubble !== false,
       ratio: String(n.ratio || "3:4"),
       onError: n.onError === "skip" ? "skip" : "pause",
@@ -7790,7 +7790,7 @@ export function createNovelPromoController({
     if (curStrategy.id !== "single_layout" || isComicStoryboardLayout(node.layout || "SB-002", catalog?.layouts)) {
       const narrChk = el("input", {
         type: "checkbox",
-        checked: node.comicNarration !== false,
+        checked: Boolean(node.comicNarration),
         disabled: Boolean(isRunning),
       });
       const bubChk = el("input", {
@@ -7806,17 +7806,20 @@ export function createNovelPromoController({
         node.comicBubble = bubChk.checked;
         recordEdit(false);
       });
-      comicParamsRow = el("div", { class: "pc-comic-param-row" },
-        el("span", { class: "muted", style: { fontSize: "11.5px", fontWeight: "600" } }, "💬 漫画分镜参数"),
+      comicParamsRow = el("div", { class: "pc-comic-param-row col", style: { gap: "4px", alignItems: "stretch" } },
+        el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "6px" } },
+          el("span", { class: "muted", style: { fontSize: "11.5px", fontWeight: "600" } }, "💬 漫画分镜文字开关"),
+          el("span", { class: "muted", style: { fontSize: "10.5px" } }, "社媒卡默认正常出文字")
+        ),
         el("div", { class: "row", style: { gap: "10px", alignItems: "center", flexWrap: "wrap" } },
           el("label", {
             class: "pc-comic-param-chk",
-            title: "勾选后拼接关键词：【在图片上方或底部有清晰的旁白陈述】",
-          }, narrChk, el("span", null, "旁白")),
+            title: "默认关闭：漫画分镜不画小字讲解旁白框（避免与视频配音打架、看不清）；勾选后将在漫画分镜上下或格内绘制旁白陈述文字",
+          }, narrChk, el("span", null, "讲解/旁白文字")),
           el("label", {
             class: "pc-comic-param-chk",
-            title: "勾选后拼接关键词：【气泡文字清晰】",
-          }, bubChk, el("span", null, "气泡文字"))
+            title: "默认开启：漫画分镜可画简短角色对白气泡、音效拟声词（轰/铛/咔嚓）与重点冲击词，且视频合成自动配齐对应配音与音效",
+          }, bubChk, el("span", null, "对白·音效·重点词"))
         )
       );
     }
@@ -8003,7 +8006,6 @@ export function createNovelPromoController({
         el("span", { class: "muted", style: { fontSize: "11px", lineHeight: "1.4" } }, curStrategy.desc)
       ),
       lockedLayoutRow,
-      comicParamsRow,
       el("div", { class: "row", style: { gap: "6px", alignItems: "center", justifyContent: "space-between" } },
         el("span", { class: "muted", style: { fontSize: "11.5px" } }, "生图清晰度："),
         resSel
@@ -8121,6 +8123,7 @@ export function createNovelPromoController({
         el("span", null, "📐 画面比例（小红书推文选 3:4 · 抖音/视频号选 9:16）"),
         ratioSel
       ),
+      comicParamsRow,
       progressBox,
       liveEpisodeStripBox,
       actions,
@@ -8173,6 +8176,8 @@ export function createNovelPromoController({
       formatStrategy: dNode?.formatStrategy || "hybrid_promo",
       layout: dNode?.layout || "SB-002",
       ratio: dNode?.ratio || "3:4",
+      comicNarration: Boolean(dNode?.comicNarration),
+      comicBubble: dNode?.comicBubble !== false,
       narrativePov: sNode?.narrativePov || bNode?.narrativePov || "first_person",
       adaptStyle: sNode?.adaptStyle || "viral_hook",
       direction: sNode?.direction || "",

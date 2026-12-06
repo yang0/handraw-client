@@ -1094,7 +1094,7 @@ func (s *Server) buildLocalCanvasRefactorFallback(
 						"formatStrategy": "hybrid_promo",
 						"styleStrategy":  "single",
 						"layout":         "SB-002",
-						"comicNarration": true,
+						"comicNarration": false,
 						"comicBubble":    true,
 						"ratio":          firstStr(wantedRatio, "3:4"),
 						"gateMode":       "plan_first",

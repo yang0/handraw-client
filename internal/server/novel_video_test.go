@@ -1550,3 +1550,93 @@ func TestNovelSeriesRenameAndDeleteDuplicateChapters(t *testing.T) {
 		t.Fatalf("expected kept episode to reflect renamed chapter & topic, got %+v", ov2.Episodes[0])
 	}
 }
+
+// TestNovelComicOnScreenDialogueAndSFXAudioSync verifies (#367):
+// Every dialogue bubble and comic SFX onomatopoeia appearing on screen (both explicit structured
+// fields and inline cues in slide.Theme) MUST be present in the planned video timeline's character
+// voice beats and audible SceneFoley / Seed-Audio-1.5 sound script.
+func TestNovelComicOnScreenDialogueAndSFXAudioSync(t *testing.T) {
+	bible := NormalizeNovelBible(&NovelBible{
+		Title: "凡人修仙传",
+		Genre: "古典仙侠",
+		Characters: []NovelCharacter{
+			{ID: "char_1", Name: "韩立", RoleTag: "男主", VoiceID: "zh_male_qingshuang", VoicePrompt: "十岁质朴农家男童音"},
+			{ID: "char_2", Name: "墨大夫", RoleTag: "师父", VoiceID: "zh_male_shenyeboke", VoicePrompt: "五十多岁低沉沙哑老者嗓音"},
+		},
+	})
+	charByID := map[string]NovelCharacter{}
+	charByName := map[string]NovelCharacter{}
+	charVoiceMap := map[string]string{}
+	for _, ch := range bible.Characters {
+		charByID[ch.ID] = ch
+		charByName[ch.Name] = ch
+		charVoiceMap[ch.ID] = ch.VoiceID
+	}
+
+	sl := BatchSlidePlan{
+		Index:        1,
+		Role:         "body",
+		VisualKind:   "comic_panel",
+		Layout:       "SB-006",
+		CharacterIDs: []string{"char_1", "char_2"},
+		Theme:        "神手谷石屋内，墨大夫骤然挥袖打翻药炉，轰！火光冲天，韩立拔出短刃挡在身前，铛！火花四溅，韩立怒喝：「你根本不是在教我长生诀！」",
+		OnScreenDialogues: []SlideOnScreenDialogue{
+			{CharacterID: "char_2", CharacterName: "墨大夫", Line: "现在才看穿，太晚了！"},
+		},
+		OnScreenSFX: []string{"咔嚓！（石门暗锁闭合脆响）"},
+	}
+
+	onDlgs, onSFX := extractSlideOnScreenAudioCues(sl, charByID, charByName)
+	if len(onDlgs) < 2 {
+		t.Fatalf("expected both explicit (墨大夫) and inline (韩立) on-screen dialogues extracted, got %+v", onDlgs)
+	}
+	if len(onSFX) < 3 {
+		t.Fatalf("expected explicit (咔嚓) + inline (轰！, 铛！) on-screen SFX extracted, got %+v", onSFX)
+	}
+
+	// Simulate an LLM output that forgot both character dialogues and omitted the visual SFX!
+	cfg := NormalizeNovelVideoConfig(NovelVideoConfig{DialogueEnabled: true, SFXEnabled: true})
+	initialBeats := []NovelAudioBeat{
+		{ID: "bt_2_1", SpeakerRole: "narrator", VoiceID: cfg.NarratorVoiceID, Text: "石屋内骤生异变。"},
+	}
+	syncedBeats, syncedFoley := enforceOnScreenAudioSync(1, initialBeats, "室内微风", onDlgs, onSFX, cfg, charVoiceMap, charByID, charByName)
+
+	var foundMo, foundHan bool
+	for _, bt := range syncedBeats {
+		if bt.SpeakerRole == "character" && bt.CharacterName == "墨大夫" && strings.Contains(bt.Text, "现在才看穿") {
+			foundMo = true
+		}
+		if bt.SpeakerRole == "character" && bt.CharacterName == "韩立" && strings.Contains(bt.Text, "你根本不是在教我长生诀") {
+			foundHan = true
+		}
+	}
+	if !foundMo || !foundHan {
+		t.Fatalf("expected BOTH on-screen character dialogues enforced as character beats, foundMo=%v foundHan=%v beats=%+v", foundMo, foundHan, syncedBeats)
+	}
+	if !strings.Contains(syncedFoley, "咔嚓") || !strings.Contains(syncedFoley, "轰") || !strings.Contains(syncedFoley, "铛") {
+		t.Fatalf("expected ALL on-screen SFX (咔嚓/轰/铛) enforced into SceneFoley, got %q", syncedFoley)
+	}
+
+	// Verify Seed-Audio-1.5 sound script prompt renders the synced SFX & both character voices!
+	tl := &NovelVideoTimeline{
+		Config: cfg,
+		Shots: []NovelVideoShot{
+			{
+				Index:             0,
+				Layout:            "SB-006",
+				VisualKind:        "comic_panel",
+				SceneFoley:        syncedFoley,
+				OnScreenDialogues: onDlgs,
+				OnScreenSFX:       onSFX,
+				Beats:             syncedBeats,
+			},
+		},
+	}
+	script := buildSeedAudio15SoundScriptPrompt(tl, bible)
+	if !strings.Contains(script, "画面同步音效与动作拟音") || !strings.Contains(script, "金属兵刃碰撞") || !strings.Contains(script, "剧烈轰鸣") {
+		t.Fatalf("expected Seed-Audio-1.5 prompt to contain visual-synced Foley directions, got:\n%s", script)
+	}
+	if !strings.Contains(script, "角色「墨大夫」") || !strings.Contains(script, "角色「韩立」") {
+		t.Fatalf("expected Seed-Audio-1.5 prompt to voice both on-screen characters, got:\n%s", script)
+	}
+}

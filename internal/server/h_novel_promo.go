@@ -1552,18 +1552,34 @@ func (r *XHSBatchRunner) planNovelPromoSlides(ctx context.Context, b *XHSBatchDo
 	if bible != nil {
 		pov = NormalizeNovelPOV(bible.NarrativePOV)
 	}
+	comicNarrOn, comicBubOn := resolveSlideComicFlags(b, BatchSlidePlan{})
+	var comicTextPolicy string
+	switch {
+	case !comicNarrOn && comicBubOn:
+		comicTextPolicy = `**图型文字分工与声画同步铁律（极重要，专为有声视频观感设计）**：
+   - **社媒卡图型（SC-*：封面/quote_card/cliffhanger）**：正常设计醒目主标题、金句独白或留白短文案，大字呈现效果好；
+   - **漫画分镜图型（SB-*：comic_panel）**：**严禁出现讲解类旁白文字框、长段解说陈述或大段心里独白说明**（视频播放时漫画格内小字看不清且与配音冲突，叙事讲解全部交给配音音轨完成）！漫画分镜画面中**仅允许**出现三类高冲击短文字：① 简短角色对白气泡（每句 ≤ 14 字，如「站住！」、「这瓶子不简单……」）；② 漫画音效拟声词（如 轰！、铛！、咔嚓！、咚！、刷！）；③ 1~4 字大号重点冲击词（如 筑基！、暗算！）；
+   - **声画强对齐登记（必填）**：凡是某页画面中安排出现的**每一句角色对白**，必须同步列入该页 JSON 的 "onScreenDialogues": [{"characterId":"char_1","characterName":"韩立","line":"对白原文"}]；凡是画面中出现的**每一个音效拟声词**，必须同步列入 "onScreenSfx": ["铛！（铁剑出鞘鸣响）"]；大号重点词列入 "onScreenKeywords": ["暗算！"]。后续视频合成将据此确保画面里出现的每一句对白与每一个音效都有对应配音或真实音效！`
+	case !comicNarrOn && !comicBubOn:
+		comicTextPolicy = `**图型文字分工铁律**：
+   - **社媒卡图型（SC-*：封面/quote_card/cliffhanger）**：正常设计醒目主标题、金句或悬念短文案；
+   - **漫画分镜图型（SB-*：comic_panel）**：当前已关闭漫画分镜讲解文字与对白气泡，请只描写纯粹的画面动作、神态与环境冲突，**不要在漫画分镜中安排任何旁白框或对白文字**（如画面有关键动作拟音可记录在 "onScreenSfx" 供视频配音效）。`
+	default:
+		comicTextPolicy = `**声画对齐登记**：凡是在画面中安排出现的角色对白气泡，同步填入 "onScreenDialogues": [{"characterId":"char_1","characterName":"韩立","line":"对白原文"}]；凡是画面中出现的音效拟声词（如轰！/铛！/咔嚓！），同步填入 "onScreenSfx": ["铛！（金属碰撞声）"]，确保视频合成时自动配齐对应角色配音与音效。`
+	}
+
 	var sys strings.Builder
 	sys.WriteString("你是顶级小说漫画推文分镜导演。请结合「设定圣经」与「本集原著情节」，规划一套人物/道具/场景前后严格连贯的高完读率推文分镜。\n")
 	sys.WriteString(fmt.Sprintf("硬性要求：\n1. 必须严格规划 %d 页分镜。\n", count))
 	sys.WriteString("2. " + strategyGuide + "\n")
 	sys.WriteString("3. **按镜精准挂载在场资产与专属造型（极其重要，决定跨画面一致性）**：每页必须从下方「设定圣经资产表」中只挑选**本页画面实际登场**的 characterIds（数组，0~3个ID）、propIds（数组，0~2个ID）与 sceneId（字符串，0~1个ID）。本页未出场的角色绝不要填入 characterIds，以免串场！封面或远景中若有已设定角色出场（如背景人物），也务必挂载其 characterId。若某登场角色拥有多套可选造型（looks）且本页剧情切换到特定造型（如潜行装/入门青衫/战损态），可额外填写 \"characterLooks\":{\"char_1\":\"look_2\"} 指定本页造型（不填则自动沿用本章默认激活造型）；场景若有状态变体可填 \"sceneVariantId\":\"var_2\"。\n")
-	sys.WriteString("4. **分镜文案净度与沉浸铁律（极重要）**：\n   - 每页 theme 直接写清画面情境、**看得见的具体动作与物证变化**及精炼短台词/旁白（不要写摄影机位参数或画风术语，画风由底层统一注入）；\n   - 第 1 页务必落地「开场钩子」，中段扎实兑现「本集阶段结果」，尾页紧扣「结尾断章钩子」且绝不捏造与原著已明说事实相矛盾的假悬念；\n   - **严禁版式名与序号泄漏**：绝对不要在 theme 开头写「四格起承转合：」「情绪暴击卡：」「线索对比信息图：」「IP人物关系卡：」「留白收尾卡：」等卡片类型名；多格漫画严禁使用「一、」「二、」「三、」「四、」或「1. 2. 3. 4.」编号开头（改用「左上格/右上格/左下格/右下格」或自然剧情衔接），防止编号和版式名被直接印进画面文字框！\n   - **严禁单页台词重复**：同一页内同一句人物台词只写一次，不要在动作描述后又另起一句重复抄写同一句台词，避免画面出现两个一模一样的对话气泡；严禁「眼神一冷/死死攥拳/更大危机才刚开始」等空话套词。\n")
+	sys.WriteString("4. **分镜文案净度与沉浸铁律（极重要）**：\n   - 每页 theme 直接写清画面情境、**看得见的具体动作与物证变化**（不要写摄影机位参数或画风术语，画风由底层统一注入）；\n   - " + comicTextPolicy + "\n   - 第 1 页务必落地「开场钩子」，中段扎实兑现「本集阶段结果」，尾页紧扣「结尾断章钩子」且绝不捏造与原著已明说事实相矛盾的假悬念；\n   - **严禁版式名与序号泄漏**：绝对不要在 theme 开头写「四格起承转合：」「情绪暴击卡：」「线索对比信息图：」「IP人物关系卡：」「留白收尾卡：」等卡片类型名；多格漫画严禁使用「一、」「二、」「三、」「四、」或「1. 2. 3. 4.」编号开头（改用「左上格/右上格/左下格/右下格」或自然剧情衔接），防止编号和版式名被直接印进画面文字框！\n   - **严禁单页台词重复**：同一页内同一句人物台词只写一次，不要在动作描述后又另起一句重复抄写同一句台词，避免画面出现两个一模一样的对话气泡；严禁「眼神一冷/死死攥拳/更大危机才刚开始」等空话套词。\n")
 	sys.WriteString("5. " + novelPOVPromptGuide(pov, bible, "storyboard") + "\n")
 	if len(aiCands) > 0 {
 		sys.WriteString("6. 请从下方「可选画风候选列表」中挑选 1 个最契合本小说世界观的 style 编号（整集所有页共用同一画风），并附 15 字内 styleReason。\n")
 	}
 	sys.WriteString(`严格只输出一个 JSON 对象，不要包含 Markdown 代码块或额外说明：
-{"style":"画风编号(如有候选)","styleReason":"选择理由","slides":[{"role":"cover","visualKind":"cover","layout":"SC-001","title":"悬念封面","theme":"清晨薄雾里，我背着半人高柴捆走在村口泥路上……主标题：……","characterIds":["char_1"],"propIds":["prop_1"],"sceneId":"scene_1"}]}`)
+{"style":"画风编号(如有候选)","styleReason":"选择理由","slides":[{"role":"cover","visualKind":"cover","layout":"SC-001","title":"悬念封面","theme":"清晨薄雾里，我背着半人高柴捆走在村口泥路上……主标题：……","characterIds":["char_1"],"propIds":["prop_1"],"sceneId":"scene_1","onScreenDialogues":[{"characterId":"char_1","characterName":"韩立","line":"站住！"}],"onScreenSfx":["铛！（铁剑出鞘清脆鸣响）"],"onScreenKeywords":["暗算！"]}]}`)
 
 	var user strings.Builder
 	if bible != nil {
@@ -1733,24 +1749,64 @@ func (r *XHSBatchRunner) planNovelPromoSlides(ctx context.Context, b *XHSBatchDo
 			sID = oneScene[0]
 		}
 
+		var cleanDlgs []SlideOnScreenDialogue
+		for _, dl := range sl.OnScreenDialogues {
+			line := strings.TrimSpace(dl.Line)
+			if line == "" {
+				continue
+			}
+			cid := strings.TrimSpace(dl.CharacterID)
+			if cid != "" {
+				if canon := charLookup[strings.ToLower(strings.TrimPrefix(cid, "@"))]; canon != "" {
+					cid = canon
+				}
+			}
+			cname := strings.TrimSpace(dl.CharacterName)
+			if cid == "" && cname != "" {
+				if canon := charLookup[strings.ToLower(cname)]; canon != "" {
+					cid = canon
+				}
+			}
+			cleanDlgs = append(cleanDlgs, SlideOnScreenDialogue{
+				CharacterID:   cid,
+				CharacterName: cname,
+				Line:          line,
+			})
+		}
+		var cleanSFX []string
+		for _, sfx := range sl.OnScreenSFX {
+			if t := strings.TrimSpace(sfx); t != "" {
+				cleanSFX = append(cleanSFX, t)
+			}
+		}
+		var cleanKWs []string
+		for _, kw := range sl.OnScreenKeywords {
+			if t := strings.TrimSpace(kw); t != "" {
+				cleanKWs = append(cleanKWs, t)
+			}
+		}
+
 		useRef := boolPtr(true)
 		if sl.UseRef != nil {
 			useRef = sl.UseRef
 		}
 		slides = append(slides, BatchSlidePlan{
-			Index:          idxNow,
-			Role:           role,
-			VisualKind:     vk,
-			Title:          firstStr(strings.TrimSpace(sl.Title), fmt.Sprintf("第 %d 幕", idxNow+1)),
-			Theme:          theme,
-			Layout:         rawLayout,
-			CharacterIDs:   cIDs,
-			CharacterLooks: charLooks,
-			PropIDs:        pIDs,
-			SceneID:        sID,
-			SceneVariantID: sVarID,
-			UseRef:         useRef,
-			RefReason:      strings.TrimSpace(sl.RefReason),
+			Index:             idxNow,
+			Role:              role,
+			VisualKind:        vk,
+			Title:             firstStr(strings.TrimSpace(sl.Title), fmt.Sprintf("第 %d 幕", idxNow+1)),
+			Theme:             theme,
+			Layout:            rawLayout,
+			CharacterIDs:      cIDs,
+			CharacterLooks:    charLooks,
+			PropIDs:           pIDs,
+			SceneID:           sID,
+			SceneVariantID:    sVarID,
+			OnScreenDialogues: cleanDlgs,
+			OnScreenSFX:       cleanSFX,
+			OnScreenKeywords:  cleanKWs,
+			UseRef:            useRef,
+			RefReason:         strings.TrimSpace(sl.RefReason),
 		})
 		if len(slides) >= count {
 			break

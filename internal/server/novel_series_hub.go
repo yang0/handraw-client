@@ -858,6 +858,8 @@ type autopilotLaunchParams struct {
 	FormatStrategy    string
 	Layout            string
 	Ratio             string
+	ComicNarration    bool
+	ComicBubble       bool
 	NarrativePOV      string
 	AdaptStyle        string
 	Direction         string
@@ -1201,11 +1203,11 @@ func (s *Server) runPerChapterAutopilotCoordinator(ctx context.Context, sess *no
 		}
 
 		// Step 3: Node 4 + Node 5 — Create Dedicated Per-Chapter Batch & Synthesize MP4s!
-		narTrue := true
-		bubTrue := true
 		vCfg := p.VideoConfig
 		chBatchID := "xb_" + newShortID()
 		bibleForBatch := *chapterBible
+		comicNarrVal := p.ComicNarration
+		comicBubVal := p.ComicBubble
 		chBatch := XHSBatchDoc{
 			ID:              chBatchID,
 			Title:           fmt.Sprintf("《%s》·%s", meta.Title, shortChapterLbl),
@@ -1225,8 +1227,8 @@ func (s *Server) runPerChapterAutopilotCoordinator(ctx context.Context, sess *no
 				Style1:         firstStr(chapterBible.Style, p.Style),
 				Layout:         firstStr(p.Layout, "SB-002"),
 				Ratio:          firstStr(p.Ratio, "3:4"),
-				ComicNarration: &narTrue,
-				ComicBubble:    &bubTrue,
+				ComicNarration: &comicNarrVal,
+				ComicBubble:    &comicBubVal,
 				IPRefMode:      "auto",
 			},
 			CopyConfig: BatchCopyConfig{
@@ -1394,6 +1396,8 @@ func (s *Server) canvasNovelAutopilotStart(w http.ResponseWriter, r *http.Reques
 		FormatStrategy    string            `json:"formatStrategy"`
 		Layout            string            `json:"layout"`
 		Ratio             string            `json:"ratio"`
+		ComicNarration    *bool             `json:"comicNarration"`
+		ComicBubble       *bool             `json:"comicBubble"`
 		NarrativePOV      string            `json:"narrativePov"`
 		AdaptStyle        string            `json:"adaptStyle"`
 		Direction         string            `json:"direction"`
@@ -1544,6 +1548,15 @@ func (s *Server) canvasNovelAutopilotStart(w http.ResponseWriter, r *http.Reques
 	snap := snapshotAutopilotSessionLocked(sess)
 	novelAutopilotMu.Unlock()
 
+	comicNarr := false
+	if req.ComicNarration != nil {
+		comicNarr = *req.ComicNarration
+	}
+	comicBub := true
+	if req.ComicBubble != nil {
+		comicBub = *req.ComicBubble
+	}
+
 	params := autopilotLaunchParams{
 		BookID:            bookID,
 		ProjectID:         proj.ID,
@@ -1553,6 +1566,8 @@ func (s *Server) canvasNovelAutopilotStart(w http.ResponseWriter, r *http.Reques
 		FormatStrategy:    strings.TrimSpace(req.FormatStrategy),
 		Layout:            strings.TrimSpace(req.Layout),
 		Ratio:             strings.TrimSpace(req.Ratio),
+		ComicNarration:    comicNarr,
+		ComicBubble:       comicBub,
 		NarrativePOV:      pov,
 		AdaptStyle:        adapt,
 		Direction:         strings.TrimSpace(req.Direction),

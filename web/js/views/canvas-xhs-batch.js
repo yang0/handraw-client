@@ -476,7 +476,7 @@ export function createXhsBatchController({
       style1: String(runnerNode.style1 || "").trim() || upStyle1 || personaNode?.defaultStyle || runnerNode.stylePool?.[0] || fallbackStyle,
       style2: upStyle2,
       layout: runnerNode.layout !== undefined ? String(runnerNode.layout || "").trim() : (upLayout || personaNode?.defaultLayout || ""),
-      comicNarration: runnerNode.comicNarration !== false,
+      comicNarration: runnerNode?.type === "novel_director" ? Boolean(runnerNode.comicNarration) : (runnerNode.comicNarration !== false),
       comicBubble: runnerNode.comicBubble !== false,
       ratio: String(runnerNode.ratio || "").trim() || upRatio || personaNode?.defaultRatio || "3:4",
       color,
@@ -1915,7 +1915,7 @@ export function createXhsBatchController({
         ? el("span", { class: "badge" }, `编排 ${payload.formatStrategy || "hybrid_promo"}`)
         : (vc.layout ? el("span", { class: "badge" }, `图型 ${vc.layout}`) : null),
       (bookState.isNovel || isComicStoryboardLayout(vc.layout, catalog?.layouts))
-        ? el("span", { class: "badge" }, `漫画参数：${vc.comicNarration !== false ? "旁白✓" : "旁白×"} ${vc.comicBubble !== false ? "气泡✓" : "气泡×"}`)
+        ? el("span", { class: "badge" }, `漫画分镜：${(typeof vc.comicNarration === "boolean" ? vc.comicNarration : !bookState.isNovel) ? "讲解字✓" : "讲解字×"} ${vc.comicBubble !== false ? "对白音效✓" : "对白音效×"}`)
         : null,
       el("span", { class: "badge" }, `比例 ${vc.ratio || "3:4"} · ${(vc.resolution || "1k").toUpperCase()}`),
       vc.modelRef ? el("span", { class: "badge mono" }, vc.modelRef) : null
@@ -2854,12 +2854,15 @@ export function createXhsBatchController({
       const ratio = vc.ratio || b.persona?.defaultRatio || "3:4";
       const mode = vc.mode || "graphic-text";
       const isComicLay = mode !== "pure-image" && isComicStoryboardLayout(layoutCode, catalog?.layouts);
+      const defaultNarr = !isNovelPromo();
       const payload = {
         style: styleCode,
         style2: vc.style2 || "",
         layout: layoutCode,
         comicNarration: isComicLay
-          ? (typeof sl.comicNarration === "boolean" ? sl.comicNarration : (vc.comicNarration !== false))
+          ? (typeof sl.comicNarration === "boolean"
+              ? sl.comicNarration
+              : (typeof vc.comicNarration === "boolean" ? vc.comicNarration : defaultNarr))
           : false,
         comicBubble: isComicLay
           ? (typeof sl.comicBubble === "boolean" ? sl.comicBubble : (vc.comicBubble !== false))
@@ -3739,7 +3742,7 @@ export function createXhsBatchController({
                 onPick: (picked) => {
                   sl.layout = picked || "";
                   if (isComicStoryboardLayout(picked, catalog?.layouts)) {
-                    if (typeof sl.comicNarration !== "boolean") sl.comicNarration = true;
+                    if (typeof sl.comicNarration !== "boolean") sl.comicNarration = !isNovelPromo();
                     if (typeof sl.comicBubble !== "boolean") sl.comicBubble = true;
                   }
                   markTopicDirty(cur.id);
@@ -3751,9 +3754,10 @@ export function createXhsBatchController({
 
           let slideComicBar = null;
           if (isComicStoryboardLayout(slideEffLayout, catalog?.layouts)) {
+            const defNarr = !isNovelPromo();
             const effNarr = typeof sl.comicNarration === "boolean"
               ? sl.comicNarration
-              : (b.visualConfig?.comicNarration !== false);
+              : (typeof b.visualConfig?.comicNarration === "boolean" ? b.visualConfig.comicNarration : defNarr);
             const effBub = typeof sl.comicBubble === "boolean"
               ? sl.comicBubble
               : (b.visualConfig?.comicBubble !== false);
@@ -3775,16 +3779,24 @@ export function createXhsBatchController({
               sl.comicBubble = bubChk.checked;
               markTopicDirty(cur.id);
             });
+            const syncCues = [];
+            if (Array.isArray(sl.onScreenDialogues) && sl.onScreenDialogues.length) {
+              syncCues.push(`🎙️ 对白×${sl.onScreenDialogues.length}`);
+            }
+            if (Array.isArray(sl.onScreenSfx) && sl.onScreenSfx.length) {
+              syncCues.push(`🔊 音效：${sl.onScreenSfx.slice(0, 3).join(" / ")}`);
+            }
             slideComicBar = el("div", { class: "pc-comic-param-row is-slide" },
-              el("span", { class: "muted", style: { fontSize: "11px", flexShrink: "0" } }, "漫画参数："),
+              el("span", { class: "muted", style: { fontSize: "11px", flexShrink: "0" } }, "漫画分镜："),
               el("label", {
                 class: "pc-comic-param-chk",
-                title: "勾选后拼接关键词：【在图片上方或底部有清晰的旁白陈述】",
-              }, narrChk, el("span", null, "旁白")),
+                title: "关闭时不画小字讲解旁白框（社媒卡不受影响）；勾选后恢复绘制旁白陈述文字框",
+              }, narrChk, el("span", null, "讲解/旁白文字")),
               el("label", {
                 class: "pc-comic-param-chk",
-                title: "勾选后拼接关键词：【气泡文字清晰】",
-              }, bubChk, el("span", null, "气泡文字"))
+                title: "保留简短角色对白气泡、音效拟声词（轰/铛/咔嚓）与重点冲击词，视频自动对齐配音和音效",
+              }, bubChk, el("span", null, "对白·音效·重点词")),
+              syncCues.length ? el("span", { class: "badge mono", style: { fontSize: "10.5px" }, title: "画面中登记的对白与音效词，视频合成时自动配齐配音与真实音效" }, syncCues.join(" · ")) : null
             );
           }
 

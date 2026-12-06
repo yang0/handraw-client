@@ -666,24 +666,28 @@ func (s *Server) planEpisodeVideoTimeline(
 		if len(slideBeats) == 0 {
 			slideBeats = buildLocalSlideBeats(sw.Slide, idx, len(readySlides), *targetItem, cfg, charVoiceMap, charByID, charByName)
 		}
+		onDlgs, onSFX := extractSlideOnScreenAudioCues(sw.Slide, charByID, charByName)
 		tmpShot := NovelVideoShot{Atmosphere: atmos, Beats: slideBeats}
 		sceneFoley := firstStr(strings.TrimSpace(foleyBySlide[idx]), extractLocalSlideFoley(sw.Slide.Theme, atmos), inferFoleyFromBeatsAndAtmosphere(tmpShot, idx == 0))
+		slideBeats, sceneFoley = enforceOnScreenAudioSync(idx, slideBeats, sceneFoley, onDlgs, onSFX, cfg, charVoiceMap, charByID, charByName)
 
 		shots = append(shots, NovelVideoShot{
-			Index:         idx,
-			SlideIndex:    sw.SlideIndex,
-			Role:          sw.Slide.Role,
-			VisualKind:    sw.Slide.VisualKind,
-			Layout:        firstStr(sw.Slide.Layout, b.VisualConfig.Layout),
-			ImagePath:     sw.ImagePath,
-			CameraPreset:  preset,
-			SpotlightMode: cfg.SpotlightMode,
-			SceneFoley:    sceneFoley,
-			ReadingBands:  bands,
-			Atmosphere:    atmos,
-			ImpactFlash:   impactFlash,
-			PanelCount:    panelCnt,
-			Beats:         slideBeats,
+			Index:             idx,
+			SlideIndex:        sw.SlideIndex,
+			Role:              sw.Slide.Role,
+			VisualKind:        sw.Slide.VisualKind,
+			Layout:            firstStr(sw.Slide.Layout, b.VisualConfig.Layout),
+			ImagePath:         sw.ImagePath,
+			CameraPreset:      preset,
+			SpotlightMode:     cfg.SpotlightMode,
+			SceneFoley:        sceneFoley,
+			OnScreenDialogues: onDlgs,
+			OnScreenSFX:       onSFX,
+			ReadingBands:      bands,
+			Atmosphere:        atmos,
+			ImpactFlash:       impactFlash,
+			PanelCount:        panelCnt,
+			Beats:             slideBeats,
 		})
 	}
 
@@ -766,8 +770,20 @@ func (s *Server) generateEpisodeBeatsWithAIFallback(
 	var slideDesc strings.Builder
 	for i, sw := range slides {
 		cleanTheme := stripMetaPromptsFromSlideTheme(sw.Slide.Theme)
-		fmt.Fprintf(&slideDesc, "【第 %d 页漫画】(layout=%s, role=%s, 登场角色ID=%v):\n%s\n",
-			i+1, firstStr(sw.Slide.Layout, "单幅"), firstStr(sw.Slide.Role, "body"), sw.Slide.CharacterIDs, firstNRunes(cleanTheme, 680))
+		onDlgs, onSFX := extractSlideOnScreenAudioCues(sw.Slide, charByID, charByName)
+		fmt.Fprintf(&slideDesc, "【第 %d 页画面】(layout=%s, role=%s, visualKind=%s, 登场角色ID=%v):\n%s\n",
+			i+1, firstStr(sw.Slide.Layout, "单幅"), firstStr(sw.Slide.Role, "body"), firstStr(sw.Slide.VisualKind, "comic_panel"), sw.Slide.CharacterIDs, firstNRunes(cleanTheme, 680))
+		if len(onDlgs) > 0 {
+			var parts []string
+			for _, d := range onDlgs {
+				spk := firstStr(d.CharacterName, d.CharacterID, "角色")
+				parts = append(parts, fmt.Sprintf("%s：「%s」", spk, d.Line))
+			}
+			fmt.Fprintf(&slideDesc, "  ▶ 【画面已出现对白·必须逐条原词配音】%s\n", strings.Join(parts, " ｜ "))
+		}
+		if len(onSFX) > 0 {
+			fmt.Fprintf(&slideDesc, "  ▶ 【画面已出现音效词·必须全部在sceneFoley转化为真实拟音】%s\n", strings.Join(onSFX, "、"))
+		}
 	}
 
 	dialogueRule := "将画面中的人物对白气泡拆为 speakerRole=\"character\" 的独立节拍（填入对应 characterId 与 characterName），与 speakerRole=\"narrator\" 的旁白交错演播！"
@@ -788,11 +804,14 @@ func (s *Server) generateEpisodeBeatsWithAIFallback(
 		bgmInstruction += "；用户指定风格倾向：「" + strings.TrimSpace(cfg.BGMPrompt) + "」"
 	}
 
-	sysPrompt := fmt.Sprintf(`你是顶级有声漫画与电影广播剧总导演（统筹配音剧本、真实动作拟音 SFX/Foley 与影视配乐编排）。由于视频画面直接完整呈现带旁白框与对白气泡的漫画原图（不额外压制冲突字幕），请你为以下 %d 页漫画编写「声画严丝合缝、音效与配乐极具电影临场感」的逐页演播与拟音剧本。
+	sysPrompt := fmt.Sprintf(`你是顶级有声漫画与电影广播剧总导演（统筹配音剧本、真实动作拟音 SFX/Foley 与影视配乐编排）。视频画面中社媒卡会呈现醒目金句文字，而漫画分镜通常不含大段讲解旁白框、仅保留简短角色对白气泡、漫画音效拟声词与重点冲击词。请你为以下 %d 页画面编写「声画严丝合缝、音效与配乐极具电影临场感」的逐页演播与拟音剧本。
 核心铁律：
-1. 忠实对齐漫画气泡与旁白：若某页分镜描述中已写明旁白短句或人物气泡台词（「…」/『…』/“…”），必须按从上到下的阅读顺序优先忠实还原这些台词原文（切勿念出「大格构图/斜角特写」等纯美术作画指令）。
+1. **画面对白与音效 100%% 声画对齐（最高优先级）**：
+   - 凡是某页「画面已出现对白」或分镜气泡台词（「…」/『…』/“…”），必须全部按顺序原词写入该页 beats 并绑定对应说话角色（speakerRole="character"），严禁漏念、改写或吞掉画面气泡台词！
+   - 凡是某页「画面已出现音效词」（如轰！/铛！/咔嚓！/咚！/刷！），必须全部在对应页的 sceneFoley 中转化为逼真可听的物理拟音描述（严禁把拟声词当台词念出，而是作为真实音效响起）！
+   - 对于无讲解文字框的漫画分镜页，由旁白（narrator）自然流畅地串联剧情画面，与角色对白和真实音效交错推进（切勿念出「大格构图/斜角特写」等作画指令）。
 2. 整集配乐编排 scoreDirection（35~85字）：%s。明确写出开场乐器入场、中段冲突推进与结尾悬念收束的电影配乐弧线（具体到乐器层次）。
-3. 逐页高颗粒度动作与环境拟音 sceneFoley（14~34字，每页必填不可留空！）：紧扣该页画面与台词中的物理动作与道具（例如：草鞋踩土路停步与卸下柴捆摩擦声、竹旱烟杆磕鞋底啪嗒两声随后咚地按落木桌、碎银滚落桌面叮当清脆碰撞、老旧马车木轮吱呀碾过土路、油灯芯微爆与夜风吹过漏风屋檐等），供音频大模型生成逼真的临场音效！
+3. 逐页高颗粒度动作与环境拟音 sceneFoley（14~42字，每页必填不可留空！）：优先覆盖该页所有「画面已出现音效词」，再补充物理动作与道具声响（例如：草鞋踩土路停步与卸下柴捆摩擦声、竹旱烟杆磕鞋底啪嗒两声随后咚地按落木桌、碎银滚落桌面叮当清脆碰撞、老旧马车木轮吱呀碾过土路、油灯芯微爆与夜风吹过漏风屋檐等），供音频大模型生成逼真的临场音效！
 4. 每页提取 1~3 个演播节拍（每页总台词 15~55 字），运用自然韵律标点增强呼吸张力；%s
 5. 严格只输出合法 JSON 对象：
 {
@@ -923,9 +942,281 @@ func (s *Server) generateEpisodeBeatsWithAIFallback(
 
 var (
 	reQuotedDialogue  = regexp.MustCompile(`[「“"『]([^」”"』]{1,68})[」”"』]`)
-	reVisualMetaTags  = regexp.MustCompile(`【[^】]*(?:旁白陈述|气泡文字|背景上下文)[^】]*】`)
+	reVisualMetaTags  = regexp.MustCompile(`【[^】]*(?:旁白陈述|气泡文字|背景上下文|漫画分镜禁写|纯视觉无字)[^】]*】`)
 	rePanelPrefixMeta = regexp.MustCompile(`(?:对角大格|斜角小格特写|左上格|右上格|左下格|右下格|顶部横格|底部大格|中景大格|特写格|旁白短句[^：:]*)[：:]`)
+	reExplicitSFXCue  = regexp.MustCompile(`(?:音效词?|拟声词|声效)[：:\s]*[「“"【]?([^」”"】\n，,。；;]{1,20})[」”"】]?`)
+	reComicOnomato    = regexp.MustCompile(`(?:轰隆|咔嚓|哗啦|叮当|咯吱|嘎吱|哐当|啪嗒|砰砰|呼啦|轰|铛|砰|咚|啪|刷|铮|嘶|嗡|噗|嗖|咔嗒)[！!]+`)
+	reStripSpeechPunc = regexp.MustCompile(`[\s，,。\.！!？\?、：:；;“”"‘’'「」『』《》—…\-]+`)
 )
+
+func normalizeComparableSpeech(s string) string {
+	return strings.ToLower(reStripSpeechPunc.ReplaceAllString(strings.TrimSpace(s), ""))
+}
+
+func comicSFXCoreToken(sfx string) string {
+	raw := strings.TrimSpace(sfx)
+	if idx := strings.IndexAny(raw, "（("); idx > 0 {
+		raw = strings.TrimSpace(raw[:idx])
+	}
+	raw = strings.Trim(raw, "！!。，,「」『』“”\"【】 ")
+	return raw
+}
+
+func describeComicSFXAsFoley(sfx string) string {
+	raw := strings.TrimSpace(sfx)
+	if raw == "" {
+		return ""
+	}
+	if strings.Contains(raw, "（") || strings.Contains(raw, "(") {
+		if strings.HasPrefix(raw, "画面音效") {
+			return raw
+		}
+		return "画面音效" + raw
+	}
+	core := comicSFXCoreToken(raw)
+	foleyMap := map[string]string{
+		"轰":  "剧烈轰鸣爆裂巨响",
+		"轰隆": "雷鸣山崩般沉重轰隆巨响",
+		"铛":  "清脆金属兵刃碰撞鸣响",
+		"铮":  "利刃出鞘寒芒清冽铮鸣",
+		"咔嚓": "清脆断裂或机关咬合声",
+		"咔嗒": "机括轻扣落锁咔嗒声",
+		"砰":  "沉重撞击闷响",
+		"砰砰": "急促连续重击砰砰声",
+		"咚":  "沉重物体落地撞击咚响",
+		"啪":  "清脆拍击或抽打啪响",
+		"啪嗒": "器物轻磕或落定啪嗒声",
+		"刷":  "疾风衣袂或身法破空掠过声",
+		"嗖":  "暗器或剑气破空疾掠嗖响",
+		"哗啦": "水浪或器物倾倒散落哗啦声",
+		"呼啦": "衣袍猎猎或风卷掀动呼啦声",
+		"叮当": "碎银或金属器物清脆叮当碰撞声",
+		"哐当": "重物金属摔落哐当声",
+		"咯吱": "老旧木门或木轮吱呀摩擦声",
+		"嘎吱": "木梁或门轴承重嘎吱摩擦声",
+		"嘶":  "倒吸冷气或利刃划破空气嘶声",
+		"嗡":  "法器灵光或阵法低频嗡鸣声",
+		"噗":  "利器刺入或闷吐气息的噗声",
+	}
+	if desc, ok := foleyMap[core]; ok {
+		return fmt.Sprintf("画面音效「%s」：%s", raw, desc)
+	}
+	return fmt.Sprintf("画面音效「%s」对应的真实物理拟音", raw)
+}
+
+// extractSlideOnScreenAudioCues gathers all on-screen dialogues and visual SFX onomatopoeia
+// for a slide (combining explicit structured fields from storyboard planning with deterministic
+// fallback parsing from sl.Theme) so video synthesis guarantees 100% audio-visual sync (#367).
+func extractSlideOnScreenAudioCues(
+	sl BatchSlidePlan,
+	charByID map[string]NovelCharacter,
+	charByName map[string]NovelCharacter,
+) ([]SlideOnScreenDialogue, []string) {
+	var dlgs []SlideOnScreenDialogue
+	seenDlg := map[string]bool{}
+	addDlg := func(cid, cname, line string) {
+		line = strings.TrimSpace(line)
+		norm := normalizeComparableSpeech(line)
+		if norm == "" || utf8.RuneCountInString(norm) < 2 || seenDlg[norm] {
+			return
+		}
+		if cid == "" && cname != "" {
+			if ch, ok := charByName[cname]; ok {
+				cid = ch.ID
+			}
+		}
+		if cname == "" && cid != "" {
+			if ch, ok := charByID[cid]; ok {
+				cname = ch.Name
+			}
+		}
+		if cid == "" && cname == "" && len(sl.CharacterIDs) > 0 {
+			if ch, ok := charByID[sl.CharacterIDs[0]]; ok {
+				cid = ch.ID
+				cname = ch.Name
+			}
+		}
+		seenDlg[norm] = true
+		dlgs = append(dlgs, SlideOnScreenDialogue{
+			CharacterID:   cid,
+			CharacterName: cname,
+			Line:          line,
+		})
+	}
+
+	for _, d := range sl.OnScreenDialogues {
+		addDlg(strings.TrimSpace(d.CharacterID), strings.TrimSpace(d.CharacterName), d.Line)
+	}
+
+	cleanTheme := stripMetaPromptsFromSlideTheme(sl.Theme)
+	// Extract inline quoted dialogues from Theme on non-cover slides (covers often quote titles/hooks)
+	isCover := strings.EqualFold(strings.TrimSpace(sl.Role), "cover") || strings.EqualFold(strings.TrimSpace(sl.VisualKind), "cover")
+	if !isCover && cleanTheme != "" {
+		matches := reQuotedDialogue.FindAllStringSubmatchIndex(cleanTheme, -1)
+		for _, m := range matches {
+			if len(m) < 4 {
+				continue
+			}
+			quote := strings.TrimSpace(cleanTheme[m[2]:m[3]])
+			if quote == "" || utf8.RuneCountInString(quote) > 48 {
+				continue
+			}
+			// Skip pure comic SFX tokens inside quotes (they belong to OnScreenSFX, not spoken dialogue!)
+			if reComicOnomato.MatchString(quote) && utf8.RuneCountInString(comicSFXCoreToken(quote)) <= 2 {
+				continue
+			}
+			// Check short window before quote for speaker name & avoid non-dialogue labels like "主标题："
+			winStart := m[0] - 48
+			if winStart < 0 {
+				winStart = 0
+			}
+			before := cleanTheme[winStart:m[0]]
+			if strings.Contains(before, "标题") || strings.Contains(before, "音效") || strings.Contains(before, "拟声词") {
+				continue
+			}
+			spkID, spkName := "", ""
+			bestPos := -1
+			for name, ch := range charByName {
+				if name == "" {
+					continue
+				}
+				if pos := strings.LastIndex(before, name); pos > bestPos {
+					bestPos = pos
+					spkID = ch.ID
+					spkName = ch.Name
+				}
+			}
+			addDlg(spkID, spkName, quote)
+		}
+	}
+
+	var sfxs []string
+	seenSFX := map[string]bool{}
+	addSFX := func(raw string) {
+		raw = strings.TrimSpace(raw)
+		core := comicSFXCoreToken(raw)
+		if core == "" || seenSFX[core] {
+			return
+		}
+		seenSFX[core] = true
+		sfxs = append(sfxs, raw)
+	}
+	for _, s := range sl.OnScreenSFX {
+		addSFX(s)
+	}
+	if cleanTheme != "" {
+		for _, m := range reExplicitSFXCue.FindAllStringSubmatch(cleanTheme, -1) {
+			if len(m) >= 2 {
+				addSFX(m[1])
+			}
+		}
+		for _, tok := range reComicOnomato.FindAllString(cleanTheme, -1) {
+			addSFX(tok)
+		}
+	}
+	return dlgs, sfxs
+}
+
+// enforceOnScreenAudioSync guarantees that every dialogue bubble shown on screen has a matching
+// spoken beat (voiced by the character when multi-cast dialogue is enabled) and every on-screen
+// comic SFX onomatopoeia has a matching audible Foley cue in sceneFoley (#367).
+func enforceOnScreenAudioSync(
+	slideIdx int,
+	beats []NovelAudioBeat,
+	sceneFoley string,
+	onDlgs []SlideOnScreenDialogue,
+	onSFX []string,
+	cfg NovelVideoConfig,
+	charVoiceMap map[string]string,
+	charByID map[string]NovelCharacter,
+	charByName map[string]NovelCharacter,
+) ([]NovelAudioBeat, string) {
+	outBeats := append([]NovelAudioBeat(nil), beats...)
+	for _, dlg := range onDlgs {
+		normLine := normalizeComparableSpeech(dlg.Line)
+		if normLine == "" {
+			continue
+		}
+		cid := strings.TrimSpace(dlg.CharacterID)
+		cname := strings.TrimSpace(dlg.CharacterName)
+		if cid == "" && cname != "" {
+			if ch, ok := charByName[cname]; ok {
+				cid = ch.ID
+			}
+		}
+		if cname == "" && cid != "" {
+			if ch, ok := charByID[cid]; ok {
+				cname = ch.Name
+			}
+		}
+		vid := cfg.NarratorVoiceID
+		if cid != "" && charVoiceMap[cid] != "" {
+			vid = charVoiceMap[cid]
+		}
+
+		matchedIdx := -1
+		for bi := range outBeats {
+			nb := normalizeComparableSpeech(outBeats[bi].Text)
+			if nb != "" && (strings.Contains(nb, normLine) || (utf8.RuneCountInString(nb) >= 4 && strings.Contains(normLine, nb))) {
+				matchedIdx = bi
+				break
+			}
+		}
+		if matchedIdx >= 0 {
+			// If LLM put an on-screen character bubble under narrator, upgrade it to the character voice!
+			if cfg.DialogueEnabled && outBeats[matchedIdx].SpeakerRole != "character" && cname != "" {
+				nb := normalizeComparableSpeech(outBeats[matchedIdx].Text)
+				if utf8.RuneCountInString(nb) <= utf8.RuneCountInString(normLine)+6 {
+					outBeats[matchedIdx].SpeakerRole = "character"
+					outBeats[matchedIdx].CharacterID = cid
+					outBeats[matchedIdx].CharacterName = cname
+					outBeats[matchedIdx].VoiceID = vid
+				}
+			}
+			continue
+		}
+
+		role := "narrator"
+		if cfg.DialogueEnabled && (cname != "" || cid != "") {
+			role = "character"
+		}
+		outBeats = append(outBeats, NovelAudioBeat{
+			ID:            fmt.Sprintf("bt_%d_%d", slideIdx+1, len(outBeats)+1),
+			SpeakerRole:   role,
+			CharacterID:   cid,
+			CharacterName: cname,
+			VoiceID:       vid,
+			EmotionTag:    "climax",
+			Text:          strings.TrimSpace(dlg.Line),
+			Speed:         1.0,
+			PauseAfterSec: 0.42,
+		})
+	}
+
+	foley := strings.TrimSpace(sceneFoley)
+	var extraSFX []string
+	for _, sfx := range onSFX {
+		core := comicSFXCoreToken(sfx)
+		if core == "" {
+			continue
+		}
+		if foley != "" && strings.Contains(foley, core) {
+			continue
+		}
+		if desc := describeComicSFXAsFoley(sfx); desc != "" {
+			extraSFX = append(extraSFX, desc)
+		}
+	}
+	if len(extraSFX) > 0 {
+		prefix := strings.Join(extraSFX, "；")
+		if foley == "" {
+			foley = prefix
+		} else {
+			foley = prefix + "；" + foley
+		}
+	}
+	return outBeats, foley
+}
 
 func extractLocalSlideFoley(rawTheme, atmos string) string {
 	var cues []string

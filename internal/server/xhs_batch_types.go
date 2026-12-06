@@ -178,32 +178,46 @@ type NovelBible struct {
 	Builtin      bool             `json:"builtin,omitempty"`
 }
 
-type BatchSlidePlan struct {
-	Index          int               `json:"index"`
-	Role           string            `json:"role,omitempty"`           // cover | body | summary | cliffhanger
-	VisualKind     string            `json:"visualKind,omitempty"`     // cover | world_map | comic_panel | quote_card | clue_infographic | cliffhanger (#310)
-	Title          string            `json:"title,omitempty"`
-	Theme          string            `json:"theme"`
-	Text           string            `json:"text,omitempty"`           // legacy only; unified into Theme (#307)
-	Layout         string            `json:"layout,omitempty"`
-	CharacterIDs   []string          `json:"characterIds,omitempty"`   // on-stage characters (#310)
-	CharacterLooks map[string]string `json:"characterLooks,omitempty"` // per-slide outfit/period override: charId -> lookId (#331)
-	PropIDs        []string          `json:"propIds,omitempty"`        // on-stage key props (#310)
-	SceneID        string            `json:"sceneId,omitempty"`        // active scene (#310)
-	SceneVariantID string            `json:"sceneVariantId,omitempty"` // optional per-slide scene state variant (#331)
-	ComicNarration *bool             `json:"comicNarration,omitempty"` // 漫画分镜旁白开关，制作分镜时默认勾选 (#335)
-	ComicBubble    *bool             `json:"comicBubble,omitempty"`    // 漫画分镜气泡文字开关，制作分镜时默认勾选 (#335)
-	UseRef         *bool             `json:"useRef,omitempty"`
-	RefReason      string            `json:"refReason,omitempty"`
-	ImageID        string            `json:"imageId,omitempty"`        // pinned generated image ID (#307)
-	ImageRunID     string            `json:"imageRunId,omitempty"`     // run ID owning ImageID (#307)
+type SlideOnScreenDialogue struct {
+	CharacterID   string `json:"characterId,omitempty"`
+	CharacterName string `json:"characterName,omitempty"`
+	Line          string `json:"line"`
 }
 
-// resolveSlideComicFlags resolves the comic-storyboard narration & speech-bubble
-// switches for a storyboard slide. Both default to TRUE when producing storyboards (#335).
+type BatchSlidePlan struct {
+	Index             int                     `json:"index"`
+	Role              string                  `json:"role,omitempty"`           // cover | body | summary | cliffhanger
+	VisualKind        string                  `json:"visualKind,omitempty"`     // cover | world_map | comic_panel | quote_card | clue_infographic | cliffhanger (#310)
+	Title             string                  `json:"title,omitempty"`
+	Theme             string                  `json:"theme"`
+	Text              string                  `json:"text,omitempty"`           // legacy only; unified into Theme (#307)
+	Layout            string                  `json:"layout,omitempty"`
+	CharacterIDs      []string                `json:"characterIds,omitempty"`   // on-stage characters (#310)
+	CharacterLooks    map[string]string       `json:"characterLooks,omitempty"` // per-slide outfit/period override: charId -> lookId (#331)
+	PropIDs           []string                `json:"propIds,omitempty"`        // on-stage key props (#310)
+	SceneID           string                  `json:"sceneId,omitempty"`        // active scene (#310)
+	SceneVariantID    string                  `json:"sceneVariantId,omitempty"` // optional per-slide scene state variant (#331)
+	ComicNarration    *bool                   `json:"comicNarration,omitempty"` // 漫画分镜讲解/旁白文字开关（小说漫剧默认关闭 #367）
+	ComicBubble       *bool                   `json:"comicBubble,omitempty"`    // 漫画分镜对白气泡/音效拟声词/重点词开关（默认开启 #367）
+	OnScreenDialogues []SlideOnScreenDialogue `json:"onScreenDialogues,omitempty"` // 画面中出现的角色对白气泡原文（视频强制配音对齐 #367）
+	OnScreenSFX       []string                `json:"onScreenSfx,omitempty"`       // 画面中出现的音效拟声词（视频强制音效对齐 #367）
+	OnScreenKeywords  []string                `json:"onScreenKeywords,omitempty"`  // 画面中出现的2~4字重点冲击词 (#367)
+	UseRef            *bool                   `json:"useRef,omitempty"`
+	RefReason         string                  `json:"refReason,omitempty"`
+	ImageID           string                  `json:"imageId,omitempty"`        // pinned generated image ID (#307)
+	ImageRunID        string                  `json:"imageRunId,omitempty"`     // run ID owning ImageID (#307)
+}
+
+// resolveSlideComicFlags resolves the comic-storyboard explanatory narration & speech-bubble/SFX
+// switches for a storyboard slide. For novel_promo (#367), explanatory narration text on comic
+// storyboards defaults to FALSE (social cards SC-* remain full-text), while dialogue bubbles/SFX/
+// keywords default to TRUE. Non-novel XHS batches keep both true by default.
 func resolveSlideComicFlags(b *XHSBatchDoc, sl BatchSlidePlan) (narration, bubble bool) {
 	narration = true
 	bubble = true
+	if b != nil && NormalizeWorkflowKind(b.WorkflowKind) == WorkflowKindNovelPromo {
+		narration = false
+	}
 	if b != nil {
 		if b.VisualConfig.ComicNarration != nil {
 			narration = *b.VisualConfig.ComicNarration

@@ -53,15 +53,29 @@ func IsComicStoryboardLayout(l resources.Layout) bool {
 }
 
 // ComicStoryboardTags returns the bracketed narration / speech-bubble directives
-// enabled for a comic storyboard layout (#335).
+// enabled for a comic storyboard layout (#335, #367).
+// When narration is disabled on a comic storyboard, explicitly suppresses explanatory
+// prose narration boxes so comic panels stay clean for voiced motion-comic playback
+// while preserving crisp dialogue bubbles, SFX onomatopoeia, and impact keywords.
 func ComicStoryboardTags(r Rules, narration, bubble bool) string {
 	var b strings.Builder
-	if narration && strings.TrimSpace(r.ComicNarrationInstruction) != "" {
-		b.WriteString(r.ComicNarrationInstruction)
+	if narration {
+		if strings.TrimSpace(r.ComicNarrationInstruction) != "" {
+			b.WriteString(r.ComicNarrationInstruction)
+		}
+		if bubble && strings.TrimSpace(r.ComicBubbleInstruction) != "" {
+			b.WriteString(r.ComicBubbleInstruction)
+		}
+		return b.String()
 	}
-	if bubble && strings.TrimSpace(r.ComicBubbleInstruction) != "" {
-		b.WriteString(r.ComicBubbleInstruction)
+	if bubble {
+		b.WriteString("【漫画分镜禁写讲解旁白框：严禁在漫画分镜上方、底部或格内绘制讲解说明文字或长段旁白陈述框；仅允许保留清晰简短的角色对白气泡、夸张漫画音效拟声词（如轰/铛/咔嚓/刷）或2~4字大号重点冲击词】")
+		if strings.TrimSpace(r.ComicBubbleInstruction) != "" {
+			b.WriteString(r.ComicBubbleInstruction)
+		}
+		return b.String()
 	}
+	b.WriteString("【纯视觉无字漫画分镜：画面内严禁任何旁白框、讲解说明文字与对话气泡，仅通过人物神态、构图与动作画面叙事】")
 	return b.String()
 }
 
@@ -563,6 +577,12 @@ func Build(p *resources.Pack, r Rules, in Input) (Result, error) {
 				parts = append(parts, r.LogoDesignInstruction)
 			}
 			res.GraphicText = false
+		} else if isComic && !in.ComicNarration {
+			// When explanatory narration text is turned off for comic storyboards (#367),
+			// omit the generic GraphicTextSuffix ("图片必须有文字，文案由你来升华") so image
+			// models do not invent prose caption boxes inside comic panels. Social cards (SC-*)
+			// are unaffected and continue to receive full graphic-text instructions.
+			res.GraphicText = in.ComicBubble
 		} else if !isEcom && !in.SuppressGraphicTextSuffix {
 			parts = append(parts, r.GraphicTextSuffix)
 			res.GraphicText = true

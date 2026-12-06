@@ -258,7 +258,7 @@ func computeTimelineAudioSignature(tl *NovelVideoTimeline, bible *NovelBible) st
 		}
 	}
 	for _, sh := range tl.Shots {
-		fmt.Fprintf(&sb, "sh=%d|at=%s|fl=%s|", sh.Index, sh.Atmosphere, strings.TrimSpace(sh.SceneFoley))
+		fmt.Fprintf(&sb, "sh=%d|at=%s|fl=%s|sfx=%s|", sh.Index, sh.Atmosphere, strings.TrimSpace(sh.SceneFoley), strings.Join(sh.OnScreenSFX, ","))
 		for _, bt := range sh.Beats {
 			cProf := firstStr(charProfID[bt.CharacterID], charProfName[strings.TrimSpace(bt.CharacterName)])
 			fmt.Fprintf(&sb, "bt=%s:%s:%s:%s:%s:%.2f:%.2f:%s:%s|",
@@ -342,9 +342,29 @@ func buildSeedAudio15SoundScriptPrompt(tl *NovelVideoTimeline, bible *NovelBible
 		}
 
 		foley := firstStr(strings.TrimSpace(sh.SceneFoley), inferFoleyFromBeatsAndAtmosphere(sh, sIdx == 0))
+		if len(sh.OnScreenSFX) > 0 {
+			var missingSFX []string
+			for _, sfx := range sh.OnScreenSFX {
+				core := comicSFXCoreToken(sfx)
+				if core != "" && !strings.Contains(foley, core) {
+					missingSFX = append(missingSFX, describeComicSFXAsFoley(sfx))
+				}
+			}
+			if len(missingSFX) > 0 {
+				if foley == "" {
+					foley = strings.Join(missingSFX, "；")
+				} else {
+					foley = strings.Join(missingSFX, "；") + "；" + foley
+				}
+			}
+		}
 		if foley != "" {
 			foley = strings.TrimRight(foley, "。，； ")
-			sb.WriteString("（场景与动作拟音：" + foley + "。）\n")
+			if len(sh.OnScreenSFX) > 0 {
+				sb.WriteString("（画面同步音效与动作拟音：" + foley + "。）\n")
+			} else {
+				sb.WriteString("（场景与动作拟音：" + foley + "。）\n")
+			}
 		}
 
 		for _, bt := range sh.Beats {

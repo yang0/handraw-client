@@ -251,9 +251,11 @@ type NovelVideoShot struct {
 	Layout          string                `json:"layout,omitempty"`          // SB-002 | SC-008 ...
 	ImagePath       string                `json:"imagePath"`                 // source slide image
 	CameraPreset    string                `json:"cameraPreset"`              // transition/stage mode: scroll_glide | page_curl | comic_slash | ink_dissolve | flash_cut
-	SpotlightMode   string                `json:"spotlightMode,omitempty"`   // auto | soft_sweep | off
-	SceneFoley      string                `json:"sceneFoley,omitempty"`      // 场景环境与动作拟音提示（供 Seed-Audio-1.5 生成真实拟音，#342）
-	ReadingBands    []NovelReadingBand    `json:"readingBands,omitempty"`    // full-width horizontal reading tiers [0..1] for spotlight guide
+	SpotlightMode     string                  `json:"spotlightMode,omitempty"`     // auto | soft_sweep | off
+	SceneFoley        string                  `json:"sceneFoley,omitempty"`        // 场景环境与动作拟音提示（供 Seed-Audio-1.5 生成真实拟音，#342）
+	OnScreenDialogues []SlideOnScreenDialogue `json:"onScreenDialogues,omitempty"` // 画面对白气泡原文（声画强对齐 #367）
+	OnScreenSFX       []string                `json:"onScreenSfx,omitempty"`       // 画面音效拟声词（声画强对齐 #367）
+	ReadingBands      []NovelReadingBand      `json:"readingBands,omitempty"`      // full-width horizontal reading tiers [0..1] for spotlight guide
 	Atmosphere      string                `json:"atmosphere"`                // snow | rain | embers | candle | dust | none
 	ImpactFlash     bool                  `json:"impactFlash,omitempty"`     // subtle warm film flash at climax entry
 	PanelCount      int                   `json:"panelCount,omitempty"`      // detected horizontal reading tiers on this slide
