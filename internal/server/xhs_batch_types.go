@@ -60,12 +60,15 @@ type PersonaProfile struct {
 }
 
 type NovelCharacterLook struct {
-	ID          string            `json:"id"`                    // look_1, look_2...
-	Label       string            `json:"label"`                 // 如 "十岁山村·粗布短褂" / "十四岁七玄门·青衫" / "夜行黑斗篷"
-	PeriodTag   string            `json:"periodTag,omitempty"`   // 适用时期或场景说明 (#331)
-	Appearance  string            `json:"appearance"`            // 该时期/造型完整静态外貌与服饰描述
-	LockBaseRef bool              `json:"lockBaseRef,omitempty"` // 生成新造型定妆图时默认参考首套主定妆图锁五官 (#331)
-	RefSpecs    []generateItemRef `json:"refSpecs,omitempty"`    // 该造型专属定妆基准图
+	ID           string            `json:"id"`                     // look_1, look_2...
+	Label        string            `json:"label"`                  // 如 "十岁山村·粗布短褂" / "十四岁七玄门·青衫" / "夜行黑斗篷"
+	PeriodTag    string            `json:"periodTag,omitempty"`    // 适用时期或场景说明 (#331)
+	Appearance   string            `json:"appearance"`             // 该时期/造型完整静态外貌与服饰描述
+	VoiceID      string            `json:"voiceId,omitempty"`      // 可选：该造型专属配音音色 ID（留空则共用角色主声线，#355）
+	VoicePrompt  string            `json:"voicePrompt,omitempty"`  // 可选：该造型专属声线描述（如跨年龄段成长/变身，留空共用主声线，#355）
+	AuditionLine string            `json:"auditionLine,omitempty"` // 可选：该造型专属试听台词 (#355)
+	LockBaseRef  bool              `json:"lockBaseRef,omitempty"`  // 生成新造型定妆图时默认参考首套主定妆图锁五官 (#331)
+	RefSpecs     []generateItemRef `json:"refSpecs,omitempty"`     // 该造型专属定妆基准图
 }
 
 type NovelCharacter struct {
@@ -83,6 +86,51 @@ type NovelCharacter struct {
 	Appearance   string               `json:"appearance"`             // 兼容层：自动镜像当前激活造型外貌描述
 	Wardrobe     string               `json:"wardrobe,omitempty"`     // 兼容层补充
 	RefSpecs     []generateItemRef    `json:"refSpecs,omitempty"`     // 兼容层：自动镜像当前激活造型定妆图
+}
+
+// ActiveLook returns the active NovelCharacterLook for this chapter (or Looks[0] if unset).
+func (ch NovelCharacter) ActiveLook() *NovelCharacterLook {
+	if len(ch.Looks) == 0 {
+		return nil
+	}
+	want := strings.TrimSpace(ch.ActiveLookID)
+	if want != "" {
+		for i := range ch.Looks {
+			if strings.EqualFold(ch.Looks[i].ID, want) || strings.EqualFold(ch.Looks[i].Label, want) {
+				cp := ch.Looks[i]
+				return &cp
+			}
+		}
+	}
+	cp := ch.Looks[0]
+	return &cp
+}
+
+// EffectiveVoicePrompt returns the active look's custom voicePrompt if set, falling back to
+// the character's shared main voicePrompt (#355).
+func (ch NovelCharacter) EffectiveVoicePrompt() string {
+	if lk := ch.ActiveLook(); lk != nil && strings.TrimSpace(lk.VoicePrompt) != "" {
+		return strings.TrimSpace(lk.VoicePrompt)
+	}
+	return strings.TrimSpace(ch.VoicePrompt)
+}
+
+// EffectiveVoiceID returns the active look's custom voiceId if set, falling back to
+// the character's shared main voiceId (#355).
+func (ch NovelCharacter) EffectiveVoiceID() string {
+	if lk := ch.ActiveLook(); lk != nil && strings.TrimSpace(lk.VoiceID) != "" {
+		return strings.TrimSpace(lk.VoiceID)
+	}
+	return strings.TrimSpace(ch.VoiceID)
+}
+
+// EffectiveAuditionLine returns the active look's audition line if set, falling back to
+// the character's main audition line (#355).
+func (ch NovelCharacter) EffectiveAuditionLine() string {
+	if lk := ch.ActiveLook(); lk != nil && strings.TrimSpace(lk.AuditionLine) != "" {
+		return strings.TrimSpace(lk.AuditionLine)
+	}
+	return strings.TrimSpace(ch.AuditionLine)
 }
 
 type NovelProp struct {
@@ -620,12 +668,15 @@ func NormalizeNovelBibleWithCaps(nb *NovelBible, maxChars, maxProps, maxScenes i
 				}
 			}
 			normLooks = append(normLooks, NovelCharacterLook{
-				ID:          lID,
-				Label:       lLbl,
-				PeriodTag:   strings.TrimSpace(lk.PeriodTag),
-				Appearance:  lApp,
-				LockBaseRef: lk.LockBaseRef,
-				RefSpecs:    lSpecs,
+				ID:           lID,
+				Label:        lLbl,
+				PeriodTag:    strings.TrimSpace(lk.PeriodTag),
+				Appearance:   lApp,
+				VoiceID:      strings.TrimSpace(lk.VoiceID),
+				VoicePrompt:  strings.TrimSpace(lk.VoicePrompt),
+				AuditionLine: strings.TrimSpace(lk.AuditionLine),
+				LockBaseRef:  lk.LockBaseRef,
+				RefSpecs:     lSpecs,
 			})
 			if len(normLooks) >= 12 {
 				break

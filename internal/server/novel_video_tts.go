@@ -297,7 +297,7 @@ func resolveVolcAPIKey() (key string, source string) {
 // resolveCharacterVoice assigns a consistent, non-colliding Volcengine speaker ID
 // to a NovelBible character based on explicit ch.VoiceID or RoleTag/Appearance heuristics.
 func resolveCharacterVoice(ch NovelCharacter, narratorVoice string, assigned map[string]string) string {
-	if explicit := strings.TrimSpace(ch.VoiceID); explicit != "" {
+	if explicit := ch.EffectiveVoiceID(); explicit != "" {
 		return explicit
 	}
 	if prev := assigned[ch.ID]; prev != "" {

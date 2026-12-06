@@ -8,6 +8,7 @@ import {
   buildCharacterVoicePickerRow,
   buildNodeAdvancedDrawer,
   createNovelVideoController,
+  getEffectiveCharacterVoice,
   isCharacterVoiceConfigured,
   normalizeNovelVideoNode,
   playVoiceAudition,
@@ -146,6 +147,9 @@ export function syncCharacterActiveLookFields(ch) {
       label: String(lk?.label || (idx === 0 ? "默认常态" : `造型${idx + 1}`)),
       periodTag: String(lk?.periodTag || ""),
       appearance: String(lk?.appearance || ""),
+      voiceId: String(lk?.voiceId || ""),
+      voicePrompt: String(lk?.voicePrompt || ""),
+      auditionLine: String(lk?.auditionLine || ""),
       lockBaseRef: idx === 0 ? Boolean(lk?.lockBaseRef) : lk?.lockBaseRef !== false,
       refSpecs: Array.isArray(lk?.refSpecs) ? lk.refSpecs.filter(Boolean) : [],
     }));
@@ -318,8 +322,47 @@ function isDemoSampleBibleData(bibleObj) {
 
 // Resolve a book's real existing Bible/Vault from NovelProject -> saved NovelBible -> last saved Canvas.
 // Returns null for brand-new novels so callers can initialize a completely clean empty Bible (#346).
+function mergeBibleVoiceDonations(target, donor) {
+  if (!target || !donor) return target;
+  if (target.narratorMode !== "character" && donor.narratorMode === "character" && donor.narratorCharacterId) {
+    const donorChars = Array.isArray(donor.characters) ? donor.characters : [];
+    const boundDonor = donorChars.find((c) => c.id === donor.narratorCharacterId || c.name === donor.narratorCharacterId);
+    const boundName = String(boundDonor?.name || "").trim();
+    const targetHit = (target.characters || []).find((c) => (boundName && c.name === boundName) || c.id === donor.narratorCharacterId);
+    if (targetHit) {
+      target.narratorMode = "character";
+      target.narratorCharacterId = targetHit.id;
+    }
+  }
+  if (!target.narratorVoicePrompt && donor.narratorVoicePrompt) target.narratorVoicePrompt = donor.narratorVoicePrompt;
+  if (!target.narratorVoiceId && donor.narratorVoiceId) target.narratorVoiceId = donor.narratorVoiceId;
+  if (!target.narratorAuditionLine && donor.narratorAuditionLine) target.narratorAuditionLine = donor.narratorAuditionLine;
+
+  const donorChars = Array.isArray(donor.characters) ? donor.characters : [];
+  (target.characters || []).forEach((tc) => {
+    const tName = String(tc?.name || "").trim();
+    if (!tName) return;
+    const dc = donorChars.find((x) => String(x?.name || "").trim() === tName || (Array.isArray(tc.aliases) && tc.aliases.includes(String(x?.name || "").trim())));
+    if (!dc) return;
+    if (!tc.voicePrompt && dc.voicePrompt) tc.voicePrompt = dc.voicePrompt;
+    if (!tc.voiceId && dc.voiceId) tc.voiceId = dc.voiceId;
+    if (!tc.auditionLine && dc.auditionLine) tc.auditionLine = dc.auditionLine;
+    if (Array.isArray(tc.looks) && Array.isArray(dc.looks)) {
+      tc.looks.forEach((tl) => {
+        const dl = dc.looks.find((x) => x.label === tl.label || x.id === tl.id);
+        if (!dl) return;
+        if (!tl.voicePrompt && dl.voicePrompt) tl.voicePrompt = dl.voicePrompt;
+        if (!tl.voiceId && dl.voiceId) tl.voiceId = dl.voiceId;
+        if (!tl.auditionLine && dl.auditionLine) tl.auditionLine = dl.auditionLine;
+      });
+    }
+  });
+  return target;
+}
+
 export async function resolveRealBibleForBook(bookId, bookTitle, history) {
   const cleanTitle = String(bookTitle || "").trim();
+  const candidates = [];
   // 1. NovelProject full-book Vault (authoritative cross-chapter source)
   if (history?.projectId) {
     try {
@@ -329,7 +372,7 @@ export async function resolveRealBibleForBook(bookId, bookTitle, history) {
       if (v && !isDemoSampleBibleData(v)) {
         const hasAssets = (v.characters?.length || 0) + (v.props?.length || 0) + (v.scenes?.length || 0) > 0;
         if (hasAssets || v.worldSummary || v.eraSpec || v.genre) {
-          return {
+          candidates.push({
             presetId: history.bibleId || "custom",
             projectId: proj.id || history.projectId,
             title: proj.title || v.title || cleanTitle,
@@ -347,7 +390,7 @@ export async function resolveRealBibleForBook(bookId, bookTitle, history) {
             props: JSON.parse(JSON.stringify(v.props || [])),
             scenes: JSON.parse(JSON.stringify(v.scenes || [])),
             source: "project",
-          };
+          });
         }
       }
     } catch {}
@@ -361,7 +404,7 @@ export async function resolveRealBibleForBook(bookId, bookTitle, history) {
       const matched = (history?.bibleId ? list.find((b) => b.id === history.bibleId) : null)
         || list.find((b) => String(b.title || "").trim() === cleanTitle);
       if (matched) {
-        return {
+        candidates.push({
           presetId: matched.id,
           projectId: history?.projectId || "",
           title: matched.title || cleanTitle,
@@ -379,7 +422,7 @@ export async function resolveRealBibleForBook(bookId, bookTitle, history) {
           props: JSON.parse(JSON.stringify(matched.props || [])),
           scenes: JSON.parse(JSON.stringify(matched.scenes || [])),
           source: "bible",
-        };
+        });
       }
     } catch {}
   }
@@ -394,7 +437,7 @@ export async function resolveRealBibleForBook(bookId, bookTitle, history) {
       if (nb && !isDemoSampleBibleData(nb)) {
         const hasAssets = (nb.characters?.length || 0) + (nb.props?.length || 0) + (nb.scenes?.length || 0) > 0;
         if (hasAssets || nb.worldSummary || nb.eraSpec) {
-          return {
+          candidates.push({
             presetId: "custom",
             projectId: nb.projectId || history?.projectId || "",
             title: nb.novelTitle || cleanTitle,
@@ -412,12 +455,17 @@ export async function resolveRealBibleForBook(bookId, bookTitle, history) {
             props: JSON.parse(JSON.stringify(nb.props || [])),
             scenes: JSON.parse(JSON.stringify(nb.scenes || [])),
             source: "canvas",
-          };
+          });
         }
       }
     } catch {}
   }
-  return null;
+  if (!candidates.length) return null;
+  const primary = candidates[0];
+  for (let i = 1; i < candidates.length; i++) {
+    mergeBibleVoiceDonations(primary, candidates[i]);
+  }
+  return primary;
 }
 
 // Hydrate Node 3 (novel_bible) with the chosen book's real Bible/Vault, or reset it cleanly empty
@@ -1007,6 +1055,30 @@ export function createNovelPromoController({
     return null;
   }
 
+  let voiceVaultSyncTimer = null;
+  function scheduleVoiceVaultSync(bibleNode = null) {
+    if (voiceVaultSyncTimer) clearTimeout(voiceVaultSyncTimer);
+    voiceVaultSyncTimer = setTimeout(() => {
+      voiceVaultSyncTimer = null;
+      const { bkNode, sNode, bNode } = getGraphNovelNodes();
+      const targetB = bibleNode || bNode;
+      const hasBookOrProj = Boolean(getActiveProjectId() || bkNode?.bookId || sNode?.bookId || targetB?.novelTitle);
+      if (hasBookOrProj) {
+        void syncCurrentChapterToProject({ silent: true, forceCreate: Boolean(bkNode?.bookId || sNode?.bookId) });
+      }
+      if (targetB?.presetId && targetB.presetId !== CUSTOM_BIBLE_ID && !String(targetB.presetId).startsWith("preset_")) {
+        void syncBibleToLibrary(targetB, { silent: true });
+      }
+    }, 700);
+  }
+
+  function hasConfiguredVoicesOnBibleNode(bibleNode) {
+    if (!bibleNode) return false;
+    if (bibleNode.narratorMode === "character" && bibleNode.narratorCharacterId) return true;
+    if (String(bibleNode.narratorVoicePrompt || "").trim() || String(bibleNode.narratorVoiceId || "").trim()) return true;
+    return (bibleNode.characters || []).some((c) => isCharacterVoiceConfigured(c));
+  }
+
   function applyScopedProjectBibleToNode(bibleNode, scopedBible) {
     if (!bibleNode || !scopedBible) return;
     if (scopedBible.projectId) bibleNode.projectId = scopedBible.projectId;
@@ -1018,12 +1090,28 @@ export function createNovelPromoController({
       applyCanonicalNovelStyle(bibleNode, scopedBible.style, { userPicked: false });
     }
     bibleNode.narrativePov = scopedBible.narrativePov || bibleNode.narrativePov || "first_person";
+    if (scopedBible.narratorMode === "character" && scopedBible.narratorCharacterId) {
+      bibleNode.narratorMode = "character";
+      bibleNode.narratorCharacterId = scopedBible.narratorCharacterId;
+    }
+    if (scopedBible.narratorVoiceId) bibleNode.narratorVoiceId = scopedBible.narratorVoiceId;
+    if (scopedBible.narratorVoicePrompt) bibleNode.narratorVoicePrompt = scopedBible.narratorVoicePrompt;
+    if (scopedBible.narratorAuditionLine) bibleNode.narratorAuditionLine = scopedBible.narratorAuditionLine;
+
     const prevCharsById = new Map((bibleNode.characters || []).map((c) => [c.id, c]));
+    const prevCharsByName = new Map((bibleNode.characters || []).filter((c) => c.name).map((c) => [c.name, c]));
     const prevPropsById = new Map((bibleNode.props || []).map((p) => [p.id, p]));
     const prevScenesById = new Map((bibleNode.scenes || []).map((s) => [s.id, s]));
     bibleNode.characters = (scopedBible.characters || []).map((ch, idx) => {
-      const prev = prevCharsById.get(ch.id);
-      return normalizeNovelCharacterItem({ ...ch, layout: prev?.layout || ch.layout || "", ratio: prev?.ratio || ch.ratio || "" }, idx);
+      const prev = prevCharsById.get(ch.id) || prevCharsByName.get(ch.name);
+      return normalizeNovelCharacterItem({
+        ...ch,
+        voiceId: ch.voiceId || prev?.voiceId || "",
+        voicePrompt: ch.voicePrompt || prev?.voicePrompt || "",
+        auditionLine: ch.auditionLine || prev?.auditionLine || "",
+        layout: prev?.layout || ch.layout || "",
+        ratio: prev?.ratio || ch.ratio || "",
+      }, idx);
     });
     bibleNode.props = (scopedBible.props || []).map((pr, idx) => {
       const prev = prevPropsById.get(pr.id);
@@ -2463,12 +2551,13 @@ export function createNovelPromoController({
     try {
       const bNode = findConnectedNode(node.id, "novel_bible");
       const activePid = String(node.projectId || bNode?.projectId || "").trim();
-      const hasLockedBible = countBibleLockedRefs(bNode) > 0;
+      const hasLockedBible = countBibleLockedRefs(bNode) > 0 || hasConfiguredVoicesOnBibleNode(bNode) || (bNode?.characters?.length > 0 && Boolean(node.bookId));
       const effectiveIncremental = Boolean(node.incrementalBible || shouldAppend || (hasLockedBible && node.incrementalBible !== false));
       if (effectiveIncremental && !node.incrementalBible) {
         node.incrementalBible = true;
       }
-      const existingBible = (!activePid && effectiveIncremental && bNode) ? buildNovelBibleFromNode(bNode, node) : null;
+      // Always pass local existingBible when bNode has characters/voices/refs so Vault also merges latest local voice edits (#355)!
+      const existingBible = (bNode && (effectiveIncremental || hasConfiguredVoicesOnBibleNode(bNode))) ? buildNovelBibleFromNode(bNode, node) : null;
       const effectivePrevCtx = String(node.previousContext || "").trim()
         || (shouldAppend ? buildPreviousContextFromEpisodes(existingEps) : "");
       const res = await api("POST", "/api/canvas/novel/analyze", {
@@ -5408,6 +5497,7 @@ export function createNovelPromoController({
                 if (typeof autoSaveExecutedCanvas === "function") {
                   void autoSaveExecutedCanvas({ reason: "voice_cast", triggerAIName: false });
                 }
+                scheduleVoiceVaultSync(bibleNode);
                 paintSubHeader();
               }
             },
@@ -5585,6 +5675,7 @@ export function createNovelPromoController({
                 if (typeof autoSaveExecutedCanvas === "function") {
                   void autoSaveExecutedCanvas({ reason: "voice_cast", triggerAIName: false });
                 }
+                scheduleVoiceVaultSync(bibleNode);
                 paintSubHeader();
                 paintMainCards();
                 toast(skipped > 0
@@ -5611,6 +5702,7 @@ export function createNovelPromoController({
         if (typeof autoSaveExecutedCanvas === "function") {
           void autoSaveExecutedCanvas({ reason: "voice_cast", triggerAIName: false });
         }
+        scheduleVoiceVaultSync(bibleNode);
         if (rerender) {
           paintSubHeader();
           paintMainCards();
@@ -5875,6 +5967,7 @@ export function createNovelPromoController({
                   if (typeof autoSaveExecutedCanvas === "function") {
                     void autoSaveExecutedCanvas({ reason: "voice_cast", triggerAIName: false });
                   }
+                  scheduleVoiceVaultSync(bibleNode);
                 }, {
                   getBible: () => ({
                     title: bibleNode.novelTitle || "",
@@ -6357,6 +6450,8 @@ export function createNovelPromoController({
         ? renderCharacterLookBar(node, item, { compact: true, onChanged: () => renderWorkspace() })
         : null;
 
+      const effCharVoice = curKind === "character" ? getEffectiveCharacterVoice(item) : null;
+
       cardsBox.appendChild(el("div", {
         class: "pc-novel-asset-card" + (refPath ? " has-ref" : "") + (isGen ? " is-generating" : ""),
         title: "点击进入全屏定妆审校台编辑或单张生图",
@@ -6371,7 +6466,11 @@ export function createNovelPromoController({
             statusPill,
             curKind === "character"
               ? (isCharacterVoiceConfigured(item)
-                  ? el("span", { class: "badge badge-ok", style: { fontSize: "10px", padding: "1px 5px" }, title: item.voicePrompt || item.voiceId }, "🎙️ 已配声")
+                  ? el("span", {
+                      class: "badge badge-ok",
+                      style: { fontSize: "10px", padding: "1px 5px" },
+                      title: effCharVoice?.voicePrompt || effCharVoice?.voiceId || "",
+                    }, effCharVoice?.isLookOverride ? "🎭 造型配声" : "🎙️ 已配声")
                   : el("span", { class: "badge", style: { fontSize: "10px", padding: "1px 5px", opacity: "0.7" } }, "○ 待配声"))
               : null,
             (curKind === "character" && node.narratorMode === "character" && (node.narratorCharacterId === item.id || (item.name && node.narratorCharacterId === item.name)))
@@ -6380,8 +6479,8 @@ export function createNovelPromoController({
           ),
           compactLookBar,
           el("span", { class: "pc-novel-asset-desc muted" }, desc || "点击在全屏定妆台补充静态外观锚点词…"),
-          (curKind === "character" && item.voicePrompt)
-            ? el("span", { class: "muted", style: { fontSize: "10.5px", color: "var(--accent)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }, title: item.voicePrompt }, `🎙️ ${item.voicePrompt}`)
+          (curKind === "character" && effCharVoice?.voicePrompt)
+            ? el("span", { class: "muted", style: { fontSize: "10.5px", color: "var(--accent)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }, title: effCharVoice.voicePrompt }, `🎙️ ${effCharVoice.voicePrompt}`)
             : null
         ),
         el("div", { class: "row", style: { gap: "3px", alignItems: "center", flexShrink: "0" } },
@@ -6389,14 +6488,15 @@ export function createNovelPromoController({
             const quickAudBtn = el("button", {
               type: "button",
               class: "icon-btn",
-              title: item.voicePrompt ? `试听「${item.name}」声线：${item.voicePrompt}` : `试听「${item.name}」声线`,
+              title: effCharVoice?.voicePrompt ? `试听「${item.name}」声线：${effCharVoice.voicePrompt}` : `试听「${item.name}」声线`,
               onClick: (ev) => {
                 ev.stopPropagation();
-                const targetVoice = item.voiceId || (String(item.roleTag || "").includes("女") ? "zh_female_wanwanxiaohe_moon_bigtts" : "zh_male_m191_uranus_bigtts");
-                const line = String(item.auditionLine || "").trim()
+                const curEff = getEffectiveCharacterVoice(item);
+                const targetVoice = curEff.voiceId || (String(item.roleTag || "").includes("女") ? "zh_female_wanwanxiaohe_moon_bigtts" : "zh_male_m191_uranus_bigtts");
+                const line = curEff.auditionLine
                   || (item.name ? `我是${item.name}，这件事既然交给我，就绝不会半途而废。` : "这一局，才刚刚开始。");
                 void playVoiceAudition(targetVoice, line, quickAudBtn, {
-                  voicePrompt: item.voicePrompt || "",
+                  voicePrompt: curEff.voicePrompt || "",
                   role: "character",
                   characterName: item.name || "角色",
                 });
@@ -6585,6 +6685,7 @@ export function createNovelPromoController({
       if (typeof autoSaveExecutedCanvas === "function") {
         void autoSaveExecutedCanvas({ reason: "voice_cast", triggerAIName: false });
       }
+      scheduleVoiceVaultSync(node);
     }, {
       compact: true,
       getSampleText: () => {
@@ -6950,6 +7051,7 @@ export function createNovelPromoController({
     xhsBatch,
     autoSaveExecutedCanvas,
     drawEdges,
+    onVoiceChanged: () => scheduleVoiceVaultSync(null),
   });
 
   function syncPipelineStepperBar(barEl, { hidden = false } = {}) {

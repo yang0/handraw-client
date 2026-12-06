@@ -60,8 +60,43 @@ export const QUICK_VOCAL_PRESETS = [
   { label: "阴鸷老怪", prompt: "55岁深沉老者，嗓音低沉沙哑、威严老练，冷笑间透着城府压迫感" },
 ];
 
+export function getActiveCharacterLook(ch) {
+  const looks = Array.isArray(ch?.looks) ? ch.looks : [];
+  if (!looks.length) return null;
+  const want = String(ch?.activeLookId || "").trim();
+  if (want) {
+    const hit = looks.find((lk) => lk.id === want || lk.label === want);
+    if (hit) return hit;
+  }
+  return looks[0];
+}
+
+export function getEffectiveCharacterVoice(ch) {
+  const activeLook = getActiveCharacterLook(ch);
+  const lkPrompt = String(activeLook?.voicePrompt || "").trim();
+  const lkVoiceId = String(activeLook?.voiceId || "").trim();
+  const lkLine = String(activeLook?.auditionLine || "").trim();
+  if (lkPrompt || lkVoiceId) {
+    return {
+      voicePrompt: lkPrompt,
+      voiceId: lkVoiceId || String(ch?.voiceId || "").trim(),
+      auditionLine: lkLine || String(ch?.auditionLine || "").trim(),
+      isLookOverride: true,
+      activeLook,
+    };
+  }
+  return {
+    voicePrompt: String(ch?.voicePrompt || "").trim(),
+    voiceId: String(ch?.voiceId || "").trim(),
+    auditionLine: String(ch?.auditionLine || "").trim(),
+    isLookOverride: false,
+    activeLook,
+  };
+}
+
 export function isCharacterVoiceConfigured(ch) {
-  return Boolean(String(ch?.voicePrompt || "").trim() || String(ch?.voiceId || "").trim());
+  const eff = getEffectiveCharacterVoice(ch);
+  return Boolean(eff.voicePrompt || eff.voiceId);
 }
 
 export const NOVEL_VIDEO_VOICES = [
@@ -475,80 +510,186 @@ export function openVolcApiKeyModal({ onSaved = null } = {}) {
 }
 
 export function buildCharacterVoicePickerRow(charItem, onChange, ctxOpts = {}) {
-  const curVoice = String(charItem?.voiceId || "").trim();
-  const isCustom = Boolean(curVoice && !NOVEL_VIDEO_VOICES.some((v) => v.id === curVoice));
-  const configured = isCharacterVoiceConfigured(charItem);
+  const looks = Array.isArray(charItem?.looks) ? charItem.looks : [];
+  const activeLook = getActiveCharacterLook(charItem);
+  const showLookSwitch = Boolean(
+    activeLook && (
+      looks.length > 1
+      || (activeLook.label && activeLook.label !== "默认常态")
+      || String(activeLook.voicePrompt || "").trim()
+      || String(activeLook.voiceId || "").trim()
+    )
+  );
+  let useLookOverride = Boolean(
+    activeLook && (
+      String(activeLook.voicePrompt || "").trim()
+      || String(activeLook.voiceId || "").trim()
+      || activeLook._useDedicatedVoice
+    )
+  );
+
+  const getTargetStore = () => (useLookOverride && activeLook ? activeLook : charItem);
+  const curVoice = () => String(getTargetStore()?.voiceId || "").trim();
 
   const statusPill = el("span", {
-    class: configured ? "badge badge-ok" : "badge",
+    class: "badge",
     style: { fontSize: "10.5px", padding: "1px 6px" },
-  }, configured ? "✓ 声线已设" : "○ 待配声线");
-
-  const syncStatusPill = () => {
-    const ok = isCharacterVoiceConfigured(charItem);
-    statusPill.className = ok ? "badge badge-ok" : "badge";
-    statusPill.textContent = ok ? "✓ 声线已设" : "○ 待配声线";
-  };
+  });
 
   const sel = el("select", {
     class: "select select-sm",
     style: { flex: "1", minWidth: "135px", fontSize: "11px", padding: "2px 6px" },
     title: "仅当切换至豆包 Seed-TTS-2.0 备用引擎时使用；默认 Seed-Audio-1.5 直接按上方自然语言描述塑造无限种声线",
-  },
-    el("option", { value: "", selected: !curVoice }, "🤖 自动映射（Seed-Audio-1.5 优先按上方描述塑造）"),
-    ...NOVEL_VIDEO_VOICES.map((v) => el("option", {
-      value: v.id,
-      selected: curVoice === v.id,
-    }, `🎙️ ${v.name}`)),
-    el("option", { value: "__custom__", selected: isCustom }, isCustom ? `自定义音色：${curVoice}` : "✏️ 输入自定义火山 Speaker ID…")
-  );
-
-  sel.addEventListener("change", () => {
-    if (sel.value === "__custom__") {
-      const entered = window.prompt("请输入火山引擎 Seed-TTS 2.0 音色 Speaker ID（如 zh_male_dayi_saturn_bigtts）：", curVoice || "");
-      if (entered && entered.trim()) {
-        charItem.voiceId = entered.trim();
-      }
-      syncStatusPill();
-      if (typeof onChange === "function") onChange();
-      return;
-    }
-    charItem.voiceId = sel.value;
-    syncStatusPill();
-    if (typeof onChange === "function") onChange();
   });
 
   const promptIn = el("input", {
     type: "text",
     class: "input",
-    value: charItem?.voicePrompt || "",
-    placeholder: "不限音色！自由描述性别/年龄/音质/口音/情绪（Seed-Audio-1.5 直接按文字塑造）…",
     style: { width: "100%", fontSize: "11.5px", padding: "5px 8px" },
   });
-  promptIn.addEventListener("input", () => {
-    charItem.voicePrompt = promptIn.value;
-    syncStatusPill();
-  });
-  promptIn.addEventListener("change", () => {
-    charItem.voicePrompt = promptIn.value.trim();
-    syncStatusPill();
+
+  const lookModeBar = showLookSwitch ? el("div", {
+    class: "row",
+    style: {
+      justifyContent: "space-between",
+      alignItems: "center",
+      gap: "6px",
+      padding: "3px 7px",
+      borderRadius: "6px",
+      background: "color-mix(in srgb, var(--accent) 6%, var(--surface, #fff))",
+      border: "1px dashed color-mix(in srgb, var(--accent) 26%, var(--line))",
+      fontSize: "11px",
+    },
+  }) : null;
+
+  let aiBtn = null;
+
+  const refreshControls = () => {
+    const store = getTargetStore();
+    const ok = isCharacterVoiceConfigured(charItem);
+    statusPill.className = ok ? "badge badge-ok" : "badge";
+    statusPill.textContent = ok
+      ? (useLookOverride ? "✓ 本造型独立声线" : "✓ 主声线已设")
+      : "○ 待配声线";
+
+    promptIn.value = store?.voicePrompt || "";
+    promptIn.placeholder = useLookOverride && activeLook
+      ? `专属于「${activeLook.label}」时期的声线描述（如：16岁沉稳清朗少年男声，褪去稚气）…`
+      : "角色通用主声线描述（所有未单独配声的造型默认共用此声音）…";
+
+    const v = curVoice();
+    const isCustom = Boolean(v && !NOVEL_VIDEO_VOICES.some((x) => x.id === v));
+    clear(sel);
+    sel.append(
+      el("option", { value: "", selected: !v }, "🤖 自动映射（Seed-Audio-1.5 优先按上方描述塑造）"),
+      ...NOVEL_VIDEO_VOICES.map((vp) => el("option", { value: vp.id, selected: v === vp.id }, `🎙️ ${vp.name}`)),
+      el("option", { value: "__custom__", selected: isCustom }, isCustom ? `自定义音色：${v}` : "✏️ 输入自定义火山 Speaker ID…")
+    );
+
+    if (aiBtn) {
+      const storeHasVoice = Boolean(String(store?.voicePrompt || "").trim() || String(store?.voiceId || "").trim());
+      aiBtn.textContent = storeHasVoice ? "↻ AI 重设" : "✨ AI 设计";
+    }
+
+    if (lookModeBar && activeLook) {
+      clear(lookModeBar);
+      if (useLookOverride) {
+        lookModeBar.append(
+          el("span", { style: { color: "var(--accent)", fontWeight: "600" } },
+            `🎭 当前造型「${activeLook.label}」：使用专属独立声线`
+          ),
+          el("button", {
+            type: "button",
+            class: "pc-link-btn",
+            style: { fontSize: "11px" },
+            title: "清除本造型的独立声线，改回与其他造型共用角色主声线",
+            onClick: (ev) => {
+              ev.stopPropagation();
+              activeLook.voicePrompt = "";
+              activeLook.voiceId = "";
+              activeLook.auditionLine = "";
+              activeLook._useDedicatedVoice = false;
+              useLookOverride = false;
+              refreshControls();
+              if (typeof onChange === "function") onChange();
+            },
+          }, "↩ 改回共用主声线")
+        );
+      } else {
+        const mainSet = Boolean(String(charItem?.voicePrompt || "").trim() || String(charItem?.voiceId || "").trim());
+        lookModeBar.append(
+          el("span", { class: "muted" },
+            `🔗 当前造型「${activeLook.label}」：默认共用角色主声线${mainSet ? " ✓" : ""}`
+          ),
+          el("button", {
+            type: "button",
+            class: "pc-link-btn",
+            style: { fontSize: "11px" },
+            title: "适合跨年龄段成长（如十岁男童→十六岁少年→青年修士）或变身伪装，为此造型单独设定声音",
+            onClick: (ev) => {
+              ev.stopPropagation();
+              activeLook._useDedicatedVoice = true;
+              useLookOverride = true;
+              refreshControls();
+              promptIn.focus();
+            },
+          }, "🎭 为此造型单独配声")
+        );
+      }
+    }
+  };
+
+  sel.addEventListener("change", () => {
+    const store = getTargetStore();
+    if (sel.value === "__custom__") {
+      const entered = window.prompt("请输入火山引擎 Seed-TTS 2.0 音色 Speaker ID（如 zh_male_dayi_saturn_bigtts）：", curVoice() || "");
+      if (entered && entered.trim()) {
+        store.voiceId = entered.trim();
+      }
+      refreshControls();
+      if (typeof onChange === "function") onChange();
+      return;
+    }
+    store.voiceId = sel.value;
+    refreshControls();
     if (typeof onChange === "function") onChange();
   });
 
-  const aiBtn = el("button", {
+  promptIn.addEventListener("input", () => {
+    const store = getTargetStore();
+    store.voicePrompt = promptIn.value;
+    const ok = isCharacterVoiceConfigured(charItem);
+    statusPill.className = ok ? "badge badge-ok" : "badge";
+    statusPill.textContent = ok ? (useLookOverride ? "✓ 本造型独立声线" : "✓ 主声线已设") : "○ 待配声线";
+  });
+  promptIn.addEventListener("change", () => {
+    const store = getTargetStore();
+    store.voicePrompt = promptIn.value.trim();
+    refreshControls();
+    if (typeof onChange === "function") onChange();
+  });
+
+  aiBtn = el("button", {
     type: "button",
     class: "btn btn-sm",
     style: { padding: "2px 8px", fontSize: "11px", flexShrink: "0", color: "var(--accent)" },
-    title: "由 AI 导演根据该人物的年龄、身份与性格设计专属自然语言声线描述与试听台词",
+    title: "由 AI 导演根据该人物（或当前激活时期造型）的年龄、身份与性格设计专属声线描述",
     onClick: async (ev) => {
       ev.stopPropagation();
-      const orig = aiBtn.textContent;
       aiBtn.disabled = true;
       aiBtn.textContent = "⏳ 设计中…";
       try {
-        const biblePayload = typeof ctxOpts?.getBible === "function"
+        const rawBible = typeof ctxOpts?.getBible === "function"
           ? ctxOpts.getBible()
           : (ctxOpts?.bible || { characters: [charItem] });
+        // When designing a dedicated look voice, pass that look's period/appearance so AI tailors age & timbre accurately!
+        const biblePayload = JSON.parse(JSON.stringify(rawBible));
+        if (useLookOverride && activeLook && Array.isArray(biblePayload.characters)) {
+          const targetCh = biblePayload.characters.find((c) => c.id === charItem.id || c.name === charItem.name);
+          if (targetCh) {
+            targetCh.appearance = [activeLook.label, activeLook.periodTag, activeLook.appearance].filter(Boolean).join(" · ");
+          }
+        }
         const sampleText = typeof ctxOpts?.getSampleText === "function" ? ctxOpts.getSampleText() : (ctxOpts?.sampleText || "");
         const res = await aiDesignNovelVoices({
           target: "character",
@@ -558,42 +699,38 @@ export function buildCharacterVoicePickerRow(charItem, onChange, ctxOpts = {}) {
         });
         const hit = (res?.characters || []).find((c) => c.id === charItem.id || c.name === charItem.name) || res?.characters?.[0];
         if (hit) {
-          if (hit.voiceId) {
-            charItem.voiceId = hit.voiceId;
-            sel.value = hit.voiceId;
-          }
-          if (hit.voicePrompt) {
-            charItem.voicePrompt = hit.voicePrompt;
-            promptIn.value = hit.voicePrompt;
-          }
-          if (hit.auditionLine) {
-            charItem.auditionLine = hit.auditionLine;
-          }
-          syncStatusPill();
+          const store = getTargetStore();
+          if (hit.voiceId) store.voiceId = hit.voiceId;
+          if (hit.voicePrompt) store.voicePrompt = hit.voicePrompt;
+          if (hit.auditionLine) store.auditionLine = hit.auditionLine;
+          refreshControls();
           if (typeof onChange === "function") onChange();
-          toast(`✨ 已为「${charItem.name || "角色"}」设计专属声线：${hit.reason || hit.voicePrompt.slice(0, 22)}`);
+          toast(useLookOverride && activeLook
+            ? `✨ 已为「${charItem.name} · ${activeLook.label}」设计专属声线`
+            : `✨ 已为「${charItem.name || "角色"}」设计主声线：${hit.reason || hit.voicePrompt.slice(0, 22)}`);
         }
       } catch (e) {
         toast(e?.message || "AI 设计角色声线失败");
       } finally {
         aiBtn.disabled = false;
-        aiBtn.textContent = isCharacterVoiceConfigured(charItem) ? "↻ AI 重设" : orig;
+        refreshControls();
       }
     },
-  }, configured ? "↻ AI 重设" : "✨ AI 设计");
+  }, "✨ AI 设计");
 
   const audBtn = el("button", {
     type: "button",
     class: "btn btn-sm",
     style: { padding: "2px 7px", fontSize: "11px", flexShrink: "0" },
-    title: "按上方自然语言声线描述实时干声试听（火山方舟 Seed-Audio-1.5 直出）",
+    title: "实时干声试听当前生效声线（火山方舟 Seed-Audio-1.5 直出）",
     onClick: (ev) => {
       ev.stopPropagation();
-      const targetVoice = charItem.voiceId || (String(charItem.roleTag || "").includes("女") ? "zh_female_wanwanxiaohe_moon_bigtts" : "zh_male_m191_uranus_bigtts");
-      const line = String(charItem.auditionLine || "").trim()
+      const eff = getEffectiveCharacterVoice(charItem);
+      const targetVoice = eff.voiceId || (String(charItem.roleTag || "").includes("女") ? "zh_female_wanwanxiaohe_moon_bigtts" : "zh_male_m191_uranus_bigtts");
+      const line = eff.auditionLine
         || (charItem.name ? `我是${charItem.name}，这件事既然交给我，就绝不会半途而废。` : "这一局，才刚刚开始。");
       void playVoiceAudition(targetVoice, line, audBtn, {
-        voicePrompt: charItem.voicePrompt || "",
+        voicePrompt: eff.voicePrompt || "",
         role: "character",
         characterName: charItem.name || "角色",
       });
@@ -609,13 +746,15 @@ export function buildCharacterVoicePickerRow(charItem, onChange, ctxOpts = {}) {
       title: pr.prompt,
       onClick: (ev) => {
         ev.stopPropagation();
-        charItem.voicePrompt = pr.prompt;
-        promptIn.value = pr.prompt;
-        syncStatusPill();
+        const store = getTargetStore();
+        store.voicePrompt = pr.prompt;
+        refreshControls();
         if (typeof onChange === "function") onChange();
       },
     }, pr.label))
   );
+
+  refreshControls();
 
   return el("div", {
     class: "col",
@@ -628,6 +767,7 @@ export function buildCharacterVoicePickerRow(charItem, onChange, ctxOpts = {}) {
       ),
       el("div", { class: "row", style: { gap: "4px", alignItems: "center" } }, aiBtn, audBtn)
     ),
+    lookModeBar,
     promptIn,
     presetChipsRow,
     el("div", { class: "row", style: { gap: "5px", alignItems: "center", width: "100%" } },
@@ -688,10 +828,11 @@ export function buildBibleNarratorVoiceBox(bibleNode, onChange, { compact = fals
       const sampleText = typeof getSampleText === "function" ? getSampleText() : "";
       const fallbackExcerpt = String(sampleText || "").split(/[。\n！？]/).find((x) => x.trim().length >= 8) || "";
       if (bibleNode.narratorMode === "character" && boundChar) {
-        const line = String(boundChar.auditionLine || "").trim()
+        const eff = getEffectiveCharacterVoice(boundChar);
+        const line = eff.auditionLine
           || (fallbackExcerpt ? `${fallbackExcerpt.trim().slice(0, 34)}。` : `我是${boundChar.name}，那一天发生的事，改变了我的一生。`);
-        void playVoiceAudition(boundChar.voiceId || "zh_male_dayi_saturn_bigtts", line, audBtn, {
-          voicePrompt: boundChar.voicePrompt || "",
+        void playVoiceAudition(eff.voiceId || "zh_male_dayi_saturn_bigtts", line, audBtn, {
+          voicePrompt: eff.voicePrompt || "",
           role: "character",
           characterName: boundChar.name,
         });
@@ -734,9 +875,11 @@ export function buildBibleNarratorVoiceBox(bibleNode, onChange, { compact = fals
           });
           const hit = (res?.characters || []).find((c) => c.id === boundChar.id || c.name === boundChar.name) || res?.characters?.[0];
           if (hit) {
-            if (hit.voiceId) boundChar.voiceId = hit.voiceId;
-            if (hit.voicePrompt) boundChar.voicePrompt = hit.voicePrompt;
-            if (hit.auditionLine) boundChar.auditionLine = hit.auditionLine;
+            const effBefore = getEffectiveCharacterVoice(boundChar);
+            const writeStore = effBefore.isLookOverride && effBefore.activeLook ? effBefore.activeLook : boundChar;
+            if (hit.voiceId) writeStore.voiceId = hit.voiceId;
+            if (hit.voicePrompt) writeStore.voicePrompt = hit.voicePrompt;
+            if (hit.auditionLine) writeStore.auditionLine = hit.auditionLine;
             mirrorToVideo();
             if (typeof onChange === "function") onChange(true);
             toast(`✨ 已为兼任旁白的「${boundChar.name}」设计声线`);
@@ -777,23 +920,30 @@ export function buildBibleNarratorVoiceBox(bibleNode, onChange, { compact = fals
   let detailEl = null;
   if (mode === "character") {
     if (boundChar) {
+      const effBound = getEffectiveCharacterVoice(boundChar);
+      const writeStore = effBound.isLookOverride && effBound.activeLook ? effBound.activeLook : boundChar;
       const charPromptIn = el("input", {
         type: "text",
         class: "input",
-        value: boundChar.voicePrompt || "",
-        placeholder: `直接填写「${boundChar.name}」的声线描述（如：十岁质朴农家男童音，尚未变声、音调偏高清亮稚嫩）…`,
+        value: effBound.voicePrompt || "",
+        placeholder: `直接填写「${boundChar.name}」${effBound.isLookOverride && effBound.activeLook ? `（造型：${effBound.activeLook.label}）` : ""}的声线描述…`,
         style: { width: "100%", fontSize: "11.5px", padding: "4px 8px" },
       });
       charPromptIn.addEventListener("input", () => {
-        boundChar.voicePrompt = charPromptIn.value;
+        writeStore.voicePrompt = charPromptIn.value;
         mirrorToVideo();
       });
       charPromptIn.addEventListener("change", () => {
-        boundChar.voicePrompt = charPromptIn.value.trim();
+        writeStore.voicePrompt = charPromptIn.value.trim();
         mirrorToVideo();
         if (typeof onChange === "function") onChange(false);
       });
-      const warnHint = !String(boundChar.voicePrompt || "").trim()
+      const lookNote = effBound.isLookOverride && effBound.activeLook
+        ? el("div", { class: "muted", style: { fontSize: "10.5px", color: "var(--accent)" } },
+            `🎭 当前正使用「${boundChar.name} · ${effBound.activeLook.label}」造型专属声线`
+          )
+        : null;
+      const warnHint = !effBound.voicePrompt
         ? el("div", { style: { fontSize: "10.5px", color: "var(--accent)", lineHeight: "1.35" } },
             `⚠️ 「${boundChar.name}」尚未填写专属声线描述，点右上「✨ AI设计」或选下方快捷质感，可防止漂移成成年男声。`
           )
@@ -805,14 +955,14 @@ export function buildBibleNarratorVoiceBox(bibleNode, onChange, { compact = fals
           class: "pc-xhs-mini-link",
           style: { fontSize: "10.5px", padding: "1px 6px" },
           onClick: () => {
-            boundChar.voicePrompt = pr.prompt;
+            writeStore.voicePrompt = pr.prompt;
             charPromptIn.value = pr.prompt;
             mirrorToVideo();
             if (typeof onChange === "function") onChange(true);
           },
         }, pr.label))
       );
-      detailEl = el("div", { class: "col", style: { gap: "4px" } }, charPromptIn, warnHint, charChips);
+      detailEl = el("div", { class: "col", style: { gap: "4px" } }, lookNote, charPromptIn, warnHint, charChips);
     } else {
       detailEl = el("div", { class: "muted", style: { fontSize: "11px", lineHeight: "1.4" } },
         "请在上方下拉框选择要兼任旁白的角色（如第一人称主角）。"
@@ -969,6 +1119,7 @@ export function createNovelVideoController({
   xhsBatch,
   autoSaveExecutedCanvas = null,
   drawEdges = null,
+  onVoiceChanged = null,
 }) {
   const busyByKey = new Map();
   const renderStampByKey = new Map();
@@ -988,6 +1139,7 @@ export function createNovelVideoController({
     voiceSaveTimer = setTimeout(() => {
       voiceSaveTimer = null;
       void autoSaveExecutedCanvas({ reason: "voice_cast", triggerAIName: false });
+      if (typeof onVoiceChanged === "function") onVoiceChanged();
     }, 600);
   };
 

@@ -543,6 +543,22 @@ func mergeIncrementalNovelBible(existing, incoming *NovelBible) *NovelBible {
 			if merged.Characters[idx].AuditionLine == "" && ch.AuditionLine != "" {
 				merged.Characters[idx].AuditionLine = ch.AuditionLine
 			}
+			for lIdx := range merged.Characters[idx].Looks {
+				dst := &merged.Characters[idx].Looks[lIdx]
+				for _, incLk := range ch.Looks {
+					if strings.EqualFold(dst.ID, incLk.ID) || strings.EqualFold(dst.Label, incLk.Label) {
+						if dst.VoicePrompt == "" && incLk.VoicePrompt != "" {
+							dst.VoicePrompt = incLk.VoicePrompt
+						}
+						if dst.VoiceID == "" && incLk.VoiceID != "" {
+							dst.VoiceID = incLk.VoiceID
+						}
+						if dst.AuditionLine == "" && incLk.AuditionLine != "" {
+							dst.AuditionLine = incLk.AuditionLine
+						}
+					}
+				}
+			}
 			if ch.Wardrobe != "" && merged.Characters[idx].Wardrobe == "" {
 				merged.Characters[idx].Wardrobe = ch.Wardrobe
 			}
@@ -902,6 +918,14 @@ func (s *Server) executeNovelAnalyze(ctx context.Context, req novelAnalyzeParams
 
 	var savedProj *NovelProject
 	if proj != nil {
+		// Merge any local Node 3 existingBible edits (e.g. newly set voices/looks) AND historical canvas/batch voices first (#355)!
+		if req.ExistingBible != nil {
+			if preV := mergeBibleIntoNovelVault(&proj.Vault, req.ExistingBible); preV != nil {
+				proj.Vault = *preV
+			}
+		}
+		s.backfillHistoricalVoicesIntoBible(firstStr(req.BookID, proj.BookID), firstStr(req.Title, proj.Title), &proj.Vault)
+
 		normBible.ProjectID = proj.ID
 		if normBible.Style == "" && proj.Style != "" {
 			normBible.Style = proj.Style
@@ -931,6 +955,9 @@ func (s *Server) executeNovelAnalyze(ctx context.Context, req novelAnalyzeParams
 		normBible.ProjectID = proj.ID
 	} else if req.IncrementalBible && req.ExistingBible != nil {
 		normBible = mergeIncrementalNovelBible(req.ExistingBible, normBible)
+		s.backfillHistoricalVoicesIntoBible(req.BookID, firstStr(req.Title, normBible.Title), normBible)
+	} else {
+		s.backfillHistoricalVoicesIntoBible(req.BookID, firstStr(req.Title, normBible.Title), normBible)
 	}
 
 	var episodes []BatchTopicItem

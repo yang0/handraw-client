@@ -870,3 +870,160 @@ func TestNovelVideoAutoBGMAndCustomBGMPrompt(t *testing.T) {
 		t.Fatalf("expected pre-puberty boy voice profile for 10-year-old male character, got %q", boyProf)
 	}
 }
+
+// TestCrossChapterVoicePersistenceAndPerLookVoiceOverrides verifies (#355):
+// 1. Voices configured on a Chapter 1 canvas are automatically backfilled into NovelProject.Vault
+//    and preserved by buildScopedActiveChapterBible (including NarratorMode="character") in Chapter 3.
+// 2. Different NovelCharacterLooks share the character's main voice by default when look.VoicePrompt=="",
+//    and override with look-specific VoicePrompt/VoiceID when configured on the active look.
+func TestCrossChapterVoicePersistenceAndPerLookVoiceOverrides(t *testing.T) {
+	srv, stop := setupTestServer(t, "")
+	defer stop()
+
+	// Seed a Chapter 1 canvas where the user configured 韩立's voice & narrator binding
+	ch1CanvasJSON, _ := json.Marshal(map[string]any{
+		"nodes": []map[string]any{
+			{
+				"id":         "nb_bk1",
+				"type":       "novel_book",
+				"bookId":     "bk_fanren_355",
+				"novelTitle": "凡人修仙传 人界篇",
+			},
+			{
+				"id":                  "nb_bib1",
+				"type":                "novel_bible",
+				"novelTitle":          "凡人修仙传 人界篇",
+				"narratorMode":        "character",
+				"narratorCharacterId": "c1",
+				"characters": []map[string]any{
+					{
+						"id":          "c1",
+						"name":        "韩立",
+						"roleTag":     "男主",
+						"voiceId":     "zh_male_qingshuang",
+						"voicePrompt": "十岁质朴农家男童音，尚未变声的清亮稚嫩小男孩嗓音",
+					},
+				},
+			},
+		},
+	})
+	if err := srv.DB.PutDoc(&store.Doc{
+		ID:   "canvas_ch1_355",
+		Kind: "canvas",
+		Name: "凡人修仙传·第1章",
+		Data: ch1CanvasJSON,
+	}); err != nil {
+		t.Fatalf("put ch1 canvas: %v", err)
+	}
+
+	// Seed a NovelProject whose Vault initially lacks voicePrompt (stale pre-voice snapshot)
+	proj, err := srv.saveNovelProjectDoc(&NovelProject{
+		ID:     "np_fanren_355",
+		Title:  "凡人修仙传 人界篇",
+		BookID: "bk_fanren_355",
+		Vault: NovelBible{
+			Title: "凡人修仙传 人界篇",
+			Characters: []NovelCharacter{
+				{
+					ID:         "char_1",
+					Name:       "韩立",
+					RoleTag:    "男主",
+					Scope:      "core",
+					Appearance: "十岁农家少年",
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("save project: %v", err)
+	}
+
+	// Calling GET /api/canvas/novel/projects/{id} backfills voices from Chapter 1 canvas into Vault!
+	rr := doReq(t, srv.Handler(), srv.Token, http.MethodGet, "/api/canvas/novel/projects/"+proj.ID, nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("get project failed: %d %s", rr.Code, rr.Body.String())
+	}
+	var gotProj struct {
+		Project NovelProject `json:"project"`
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &gotProj)
+	if gotProj.Project.Vault.NarratorMode != "character" || gotProj.Project.Vault.NarratorCharacterID != "char_1" {
+		t.Fatalf("expected narrator binding backfilled into Vault, got mode=%q id=%q",
+			gotProj.Project.Vault.NarratorMode, gotProj.Project.Vault.NarratorCharacterID)
+	}
+	if len(gotProj.Project.Vault.Characters) == 0 || !strings.Contains(gotProj.Project.Vault.Characters[0].VoicePrompt, "十岁质朴农家男童音") {
+		t.Fatalf("expected 韩立 voicePrompt backfilled into Vault, got %+v", gotProj.Project.Vault.Characters)
+	}
+
+	// Scoping Chapter 3 on-stage Bible from Vault MUST preserve both character voice & narrator binding!
+	ch3Incoming := &NovelBible{
+		Title: "凡人修仙传 人界篇",
+		Characters: []NovelCharacter{
+			{Name: "韩立", Appearance: "十岁农家少年"},
+			{Name: "墨大夫", RoleTag: "反派", Appearance: "五十多岁阴鸷老者"},
+		},
+	}
+	scopedCh3 := buildScopedActiveChapterBible(&gotProj.Project.Vault, ch3Incoming)
+	if scopedCh3.NarratorMode != "character" || scopedCh3.NarratorCharacterID != "char_1" {
+		t.Fatalf("expected Chapter 3 scoped Bible to preserve NarratorMode=character, got %+v", scopedCh3)
+	}
+	if len(scopedCh3.Characters) < 1 || !strings.Contains(scopedCh3.Characters[0].VoicePrompt, "十岁质朴农家男童音") {
+		t.Fatalf("expected Chapter 3 韩立 to retain Chapter 1 voicePrompt, got %+v", scopedCh3.Characters)
+	}
+
+	// Part 2: Per-Look shared voice (default) vs per-look dedicated voice override (#355)
+	multiLookBible := NormalizeNovelBible(&NovelBible{
+		Title:               "凡人修仙传 人界篇",
+		NarratorMode:        "character",
+		NarratorCharacterID: "char_1",
+		Characters: []NovelCharacter{
+			{
+				ID:           "char_1",
+				Name:         "韩立",
+				RoleTag:      "男主",
+				VoiceID:      "zh_male_qingshuang",
+				VoicePrompt:  "十岁质朴农家男童音，尚未变声清亮稚嫩",
+				ActiveLookID: "look_1",
+				Looks: []NovelCharacterLook{
+					{ID: "look_1", Label: "十岁山村·粗布短褂", Appearance: "十岁农家男孩"}, // empty VoicePrompt -> shares main voice
+					{ID: "look_2", Label: "十六岁七玄门·青衫少年", Appearance: "十六岁青衫少年", VoiceID: "zh_male_m191_uranus_bigtts", VoicePrompt: "十六岁沉稳清朗少年男声，褪去童音稚气"},
+					{ID: "look_3", Label: "夜行黑斗篷", Appearance: "身穿黑斗篷"}, // empty VoicePrompt -> shares main voice
+				},
+			},
+		},
+	})
+	tl := &NovelVideoTimeline{
+		Config: NormalizeNovelVideoConfig(NovelVideoConfig{}),
+		Shots: []NovelVideoShot{
+			{Index: 0, Beats: []NovelAudioBeat{
+				{ID: "b1", SpeakerRole: "narrator", Text: "我站在山崖边。"},
+				{ID: "b2", SpeakerRole: "character", CharacterID: "char_1", CharacterName: "韩立", Text: "就是这儿了。"},
+			}},
+		},
+	}
+
+	// Look 1 (shared main voice)
+	sigLook1 := computeTimelineAudioSignature(tl, multiLookBible)
+	promptLook1 := buildSeedAudio15SoundScriptPrompt(tl, multiLookBible)
+	if !strings.Contains(promptLook1, "十岁质朴农家男童音") {
+		t.Fatalf("expected look_1 (blank look voice) to inherit main character voice, got:\n%s", promptLook1)
+	}
+
+	// Switch to Look 2 (dedicated 16yo voice override)
+	multiLookBible.Characters[0].ActiveLookID = "look_2"
+	sigLook2 := computeTimelineAudioSignature(tl, multiLookBible)
+	promptLook2 := buildSeedAudio15SoundScriptPrompt(tl, multiLookBible)
+	if sigLook1 == sigLook2 {
+		t.Fatalf("expected switching to a look with dedicated voice override to invalidate AudioSignature")
+	}
+	if !strings.Contains(promptLook2, "十六岁沉稳清朗少年男声，褪去童音稚气") || strings.Contains(promptLook2, "十岁质朴农家男童音") {
+		t.Fatalf("expected look_2 dedicated voice to override main voice in prompt, got:\n%s", promptLook2)
+	}
+
+	// Switch to Look 3 (another outfit with blank look voice -> shares main voice again!)
+	multiLookBible.Characters[0].ActiveLookID = "look_3"
+	promptLook3 := buildSeedAudio15SoundScriptPrompt(tl, multiLookBible)
+	if !strings.Contains(promptLook3, "十岁质朴农家男童音") {
+		t.Fatalf("expected look_3 (blank look voice) to fall back to shared main voice, got:\n%s", promptLook3)
+	}
+}

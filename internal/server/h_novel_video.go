@@ -605,11 +605,11 @@ func (s *Server) planEpisodeVideoTimeline(
 		if bible.NarratorMode == "character" && strings.TrimSpace(bible.NarratorCharacterID) != "" {
 			for _, ch := range bible.Characters {
 				if ch.ID == strings.TrimSpace(bible.NarratorCharacterID) || strings.EqualFold(strings.TrimSpace(ch.Name), strings.TrimSpace(bible.NarratorCharacterID)) {
-					if strings.TrimSpace(ch.VoiceID) != "" {
-						cfg.NarratorVoiceID = strings.TrimSpace(ch.VoiceID)
+					if effVID := ch.EffectiveVoiceID(); effVID != "" {
+						cfg.NarratorVoiceID = effVID
 					}
-					if strings.TrimSpace(ch.VoicePrompt) != "" {
-						cfg.NarratorVoicePrompt = strings.TrimSpace(ch.VoicePrompt)
+					if effVP := ch.EffectiveVoicePrompt(); effVP != "" {
+						cfg.NarratorVoicePrompt = effVP
 					}
 					break
 				}

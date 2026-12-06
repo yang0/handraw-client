@@ -201,7 +201,8 @@ func resolveEffectiveNarratorAndCast(cfg NovelVideoConfig, bible *NovelBible) (
 	if bible != nil {
 		for i := range bible.Characters {
 			ch := bible.Characters[i]
-			vocal := firstStr(strings.TrimSpace(ch.VoicePrompt), describeCharacterVocalProfile(ch))
+			effVP := ch.EffectiveVoicePrompt()
+			vocal := firstStr(effVP, describeCharacterVocalProfile(ch))
 			charProfileByID[ch.ID] = vocal
 			if nm := strings.TrimSpace(ch.Name); nm != "" {
 				charProfileByName[nm] = vocal
@@ -216,9 +217,9 @@ func resolveEffectiveNarratorAndCast(cfg NovelVideoConfig, bible *NovelBible) (
 	}
 
 	if boundChar != nil {
-		narratorDesc = firstStr(strings.TrimSpace(boundChar.VoicePrompt), charProfileByID[boundChar.ID], describeCharacterVocalProfile(*boundChar))
-		if strings.TrimSpace(boundChar.VoiceID) != "" {
-			narratorVoiceID = strings.TrimSpace(boundChar.VoiceID)
+		narratorDesc = firstStr(boundChar.EffectiveVoicePrompt(), charProfileByID[boundChar.ID], describeCharacterVocalProfile(*boundChar))
+		if effVID := boundChar.EffectiveVoiceID(); effVID != "" {
+			narratorVoiceID = effVID
 		}
 	} else {
 		bibleNarrPrompt := ""
@@ -249,11 +250,11 @@ func computeTimelineAudioSignature(tl *NovelVideoTimeline, bible *NovelBible) st
 		cfg.AudioEngine, cfg.BGMMood, cfg.BGMPrompt, cfg.BGMVolume, cfg.CustomBGMPath, cfg.SFXEnabled,
 		cfg.NarratorSpeed, narrVID, narrDesc, strings.TrimSpace(tl.ScoreDirection))
 	if boundChar != nil {
-		fmt.Fprintf(&sb, "bound=%s:%s:%s:%s|", boundChar.ID, boundChar.Name, boundChar.VoiceID, boundChar.VoicePrompt)
+		fmt.Fprintf(&sb, "bound=%s:%s:%s:%s:%s|", boundChar.ID, boundChar.Name, boundChar.ActiveLookID, boundChar.EffectiveVoiceID(), boundChar.EffectiveVoicePrompt())
 	}
 	if bible != nil {
 		for _, ch := range bible.Characters {
-			fmt.Fprintf(&sb, "ch=%s:%s:%s:%s|", ch.ID, ch.Name, ch.VoiceID, ch.VoicePrompt)
+			fmt.Fprintf(&sb, "ch=%s:%s:%s:%s:%s|", ch.ID, ch.Name, ch.ActiveLookID, ch.EffectiveVoiceID(), ch.EffectiveVoicePrompt())
 		}
 	}
 	for _, sh := range tl.Shots {

@@ -259,6 +259,15 @@ func mergeBibleIntoNovelVault(vault *NovelBible, incoming *NovelBible) *NovelBib
 					if dst.PeriodTag == "" && incLk.PeriodTag != "" {
 						dst.PeriodTag = incLk.PeriodTag
 					}
+					if incLk.VoiceID != "" {
+						dst.VoiceID = incLk.VoiceID
+					}
+					if incLk.VoicePrompt != "" {
+						dst.VoicePrompt = incLk.VoicePrompt
+					}
+					if incLk.AuditionLine != "" {
+						dst.AuditionLine = incLk.AuditionLine
+					}
 					if len(incLk.RefSpecs) > 0 {
 						dst.RefSpecs = incLk.RefSpecs
 					}
@@ -505,16 +514,21 @@ func buildScopedActiveChapterBible(vault *NovelBible, analyzed *NovelBible) *Nov
 	}
 
 	active := &NovelBible{
-		ProjectID:    updatedVault.ProjectID,
-		Title:        firstStr(updatedVault.Title, normA.Title),
-		Genre:        firstStr(updatedVault.Genre, normA.Genre),
-		EraSpec:      firstStr(updatedVault.EraSpec, normA.EraSpec),
-		WorldSummary: firstStr(updatedVault.WorldSummary, normA.WorldSummary),
-		Style:        firstStr(updatedVault.Style, normA.Style),
-		NarrativePOV: firstStr(normA.NarrativePOV, updatedVault.NarrativePOV),
-		Characters:   activeChars,
-		Props:        activeProps,
-		Scenes:       activeScenes,
+		ProjectID:            updatedVault.ProjectID,
+		Title:                firstStr(updatedVault.Title, normA.Title),
+		Genre:                firstStr(updatedVault.Genre, normA.Genre),
+		EraSpec:              firstStr(updatedVault.EraSpec, normA.EraSpec),
+		WorldSummary:         firstStr(updatedVault.WorldSummary, normA.WorldSummary),
+		Style:                firstStr(updatedVault.Style, normA.Style),
+		NarrativePOV:         firstStr(normA.NarrativePOV, updatedVault.NarrativePOV),
+		NarratorMode:         updatedVault.NarratorMode,
+		NarratorCharacterID:  updatedVault.NarratorCharacterID,
+		NarratorVoiceID:      updatedVault.NarratorVoiceID,
+		NarratorVoicePrompt:  updatedVault.NarratorVoicePrompt,
+		NarratorAuditionLine: updatedVault.NarratorAuditionLine,
+		Characters:           activeChars,
+		Props:                activeProps,
+		Scenes:               activeScenes,
 	}
 	return NormalizeNovelBible(active)
 }
@@ -612,11 +626,205 @@ func (s *Server) canvasNovelProjectList(w http.ResponseWriter, r *http.Request) 
 	return map[string]any{"items": items}, nil
 }
 
+// backfillHistoricalVoicesIntoBible scans saved NovelBible, XHSBatch, and Canvas docs for the
+// same book (by bookID or title) and fills any blank character/look/narrator voice settings so
+// voices configured in earlier chapters (before Vault sync) are automatically recovered (#355).
+func (s *Server) backfillHistoricalVoicesIntoBible(bookID, bookTitle string, target *NovelBible) bool {
+	if s == nil || s.DB == nil || target == nil {
+		return false
+	}
+	cleanBID := strings.TrimSpace(bookID)
+	cleanTitle := strings.TrimSpace(firstStr(bookTitle, target.Title))
+	if cleanBID == "" && cleanTitle == "" {
+		return false
+	}
+	isSameTitle := func(t string) bool {
+		ct := strings.Trim(strings.TrimSpace(t), "《》 ")
+		wt := strings.Trim(cleanTitle, "《》 ")
+		return ct != "" && wt != "" && ct != "烬雪断簪录" && strings.EqualFold(ct, wt)
+	}
+
+	var donorBibles []*NovelBible
+
+	// 1. Saved NovelBible docs
+	if docs, err := s.DB.ListDocs(novelBibleDocKind, false); err == nil {
+		for _, d := range docs {
+			var nb NovelBible
+			if json.Unmarshal(d.Data, &nb) == nil && isSameTitle(nb.Title) {
+				donorBibles = append(donorBibles, &nb)
+			}
+		}
+	}
+	// 2. XHSBatch docs (often updated during video render via resolveEffectiveNovelBible!)
+	if docs, err := s.DB.ListDocs(xhsBatchDocKind, false); err == nil {
+		for _, d := range docs {
+			var b XHSBatchDoc
+			if json.Unmarshal(d.Data, &b) == nil && b.NovelBible != nil {
+				sameBookID := cleanBID != "" && b.NovelAutopilot != nil && strings.TrimSpace(b.NovelAutopilot.BookID) == cleanBID
+				if sameBookID || isSameTitle(b.NovelBible.Title) || isSameTitle(b.Title) {
+					donorBibles = append(donorBibles, b.NovelBible)
+				}
+			}
+		}
+	}
+	// 3. Saved Canvas docs containing novel_bible nodes
+	if docs, err := s.DB.ListDocs("canvas", false); err == nil {
+		for _, d := range docs {
+			var raw struct {
+				Nodes []json.RawMessage `json:"nodes"`
+			}
+			if json.Unmarshal(d.Data, &raw) != nil {
+				continue
+			}
+			matchedBook := false
+			var foundBible *NovelBible
+			for _, nRaw := range raw.Nodes {
+				var hdr struct {
+					Type       string `json:"type"`
+					BookID     string `json:"bookId"`
+					NovelTitle string `json:"novelTitle"`
+				}
+				if json.Unmarshal(nRaw, &hdr) != nil {
+					continue
+				}
+				if (cleanBID != "" && hdr.BookID == cleanBID) || isSameTitle(hdr.NovelTitle) {
+					matchedBook = true
+				}
+				if hdr.Type == "novel_bible" {
+					var nbNode struct {
+						NovelTitle           string           `json:"novelTitle"`
+						NarratorMode         string           `json:"narratorMode"`
+						NarratorCharacterID  string           `json:"narratorCharacterId"`
+						NarratorVoiceID      string           `json:"narratorVoiceId"`
+						NarratorVoicePrompt  string           `json:"narratorVoicePrompt"`
+						NarratorAuditionLine string           `json:"narratorAuditionLine"`
+						Characters           []NovelCharacter `json:"characters"`
+					}
+					if json.Unmarshal(nRaw, &nbNode) == nil && len(nbNode.Characters) > 0 {
+						foundBible = &NovelBible{
+							Title:                nbNode.NovelTitle,
+							NarratorMode:         nbNode.NarratorMode,
+							NarratorCharacterID:  nbNode.NarratorCharacterID,
+							NarratorVoiceID:      nbNode.NarratorVoiceID,
+							NarratorVoicePrompt:  nbNode.NarratorVoicePrompt,
+							NarratorAuditionLine: nbNode.NarratorAuditionLine,
+							Characters:           nbNode.Characters,
+						}
+					}
+				}
+			}
+			if matchedBook && foundBible != nil {
+				donorBibles = append(donorBibles, foundBible)
+			}
+		}
+	}
+
+	changed := false
+	for _, donor := range donorBibles {
+		if donor == nil {
+			continue
+		}
+		if target.NarratorMode != "character" && donor.NarratorMode == "character" && strings.TrimSpace(donor.NarratorCharacterID) != "" {
+			// Resolve donor character name so ID differences across canvases still bind accurately!
+			boundName := ""
+			for _, dc := range donor.Characters {
+				if dc.ID == donor.NarratorCharacterID || strings.EqualFold(dc.Name, donor.NarratorCharacterID) {
+					boundName = strings.TrimSpace(dc.Name)
+					break
+				}
+			}
+			matchedTargetID := ""
+			for _, tc := range target.Characters {
+				if (boundName != "" && strings.EqualFold(strings.TrimSpace(tc.Name), boundName)) || tc.ID == donor.NarratorCharacterID {
+					matchedTargetID = tc.ID
+					break
+				}
+			}
+			if matchedTargetID != "" {
+				target.NarratorMode = "character"
+				target.NarratorCharacterID = matchedTargetID
+				changed = true
+			}
+		}
+		if target.NarratorVoicePrompt == "" && strings.TrimSpace(donor.NarratorVoicePrompt) != "" {
+			target.NarratorVoicePrompt = strings.TrimSpace(donor.NarratorVoicePrompt)
+			changed = true
+		}
+		if target.NarratorVoiceID == "" && strings.TrimSpace(donor.NarratorVoiceID) != "" {
+			target.NarratorVoiceID = strings.TrimSpace(donor.NarratorVoiceID)
+			changed = true
+		}
+		if target.NarratorAuditionLine == "" && strings.TrimSpace(donor.NarratorAuditionLine) != "" {
+			target.NarratorAuditionLine = strings.TrimSpace(donor.NarratorAuditionLine)
+			changed = true
+		}
+
+		for tIdx := range target.Characters {
+			tc := &target.Characters[tIdx]
+			tName := strings.TrimSpace(tc.Name)
+			if tName == "" {
+				continue
+			}
+			for _, dc := range donor.Characters {
+				same := strings.EqualFold(strings.TrimSpace(dc.Name), tName)
+				if !same {
+					for _, al := range tc.Aliases {
+						if strings.EqualFold(strings.TrimSpace(al), strings.TrimSpace(dc.Name)) {
+							same = true
+							break
+						}
+					}
+				}
+				if !same {
+					continue
+				}
+				if tc.VoicePrompt == "" && strings.TrimSpace(dc.VoicePrompt) != "" {
+					tc.VoicePrompt = strings.TrimSpace(dc.VoicePrompt)
+					changed = true
+				}
+				if tc.VoiceID == "" && strings.TrimSpace(dc.VoiceID) != "" {
+					tc.VoiceID = strings.TrimSpace(dc.VoiceID)
+					changed = true
+				}
+				if tc.AuditionLine == "" && strings.TrimSpace(dc.AuditionLine) != "" {
+					tc.AuditionLine = strings.TrimSpace(dc.AuditionLine)
+					changed = true
+				}
+				for lIdx := range tc.Looks {
+					tl := &tc.Looks[lIdx]
+					for _, dl := range dc.Looks {
+						if strings.EqualFold(tl.Label, dl.Label) || strings.EqualFold(tl.ID, dl.ID) {
+							if tl.VoicePrompt == "" && strings.TrimSpace(dl.VoicePrompt) != "" {
+								tl.VoicePrompt = strings.TrimSpace(dl.VoicePrompt)
+								changed = true
+							}
+							if tl.VoiceID == "" && strings.TrimSpace(dl.VoiceID) != "" {
+								tl.VoiceID = strings.TrimSpace(dl.VoiceID)
+								changed = true
+							}
+							if tl.AuditionLine == "" && strings.TrimSpace(dl.AuditionLine) != "" {
+								tl.AuditionLine = strings.TrimSpace(dl.AuditionLine)
+								changed = true
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	return changed
+}
+
 func (s *Server) canvasNovelProjectGet(w http.ResponseWriter, r *http.Request) (any, error) {
 	id := strings.TrimSpace(r.PathValue("id"))
 	proj, err := s.loadNovelProject(id)
 	if err != nil {
 		return nil, notFound("未找到该小说连载项目")
+	}
+	if s.backfillHistoricalVoicesIntoBible(proj.BookID, proj.Title, &proj.Vault) {
+		if saved, sErr := s.saveNovelProjectDoc(proj); sErr == nil {
+			proj = saved
+		}
 	}
 	return map[string]any{"project": proj}, nil
 }
