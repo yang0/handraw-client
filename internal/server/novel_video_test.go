@@ -1732,3 +1732,92 @@ func TestEnsureBibleMissingAssetsLockedParallelCoversAllUnlockedAssets(t *testin
 		t.Fatalf("expected progress callbacks from 0 to 5, got %v", progressDone)
 	}
 }
+
+// TestNovelBookSegmentsBatchReadAndUpdatePreservesOffsets verifies (#370):
+// 1. batch-read returns exact chapter text and flags short-chapter & web-scrape ad warnings.
+// 2. batch-update persists edited chapter titles & texts back to disk while keeping untouched
+//    subsequent chapters' byte/rune offsets 100% intact for sliceNovelBySegments.
+func TestNovelBookSegmentsBatchReadAndUpdatePreservesOffsets(t *testing.T) {
+	srv, stop := setupTestServer(t, "")
+	defer stop()
+
+	bookText := "第一章 山边小村\n" + strings.Repeat("韩立背着柴捆走进院子，灶台升起青烟。", 25) + "\n求月票求收藏请访问www.biquge-demo.com\n\n" +
+		"第二章 卷首说明\n" + strings.Repeat("本章为作者请假条与简短剧情过渡说明。", 11) + "\n\n" +
+		"第三章 七玄门测试\n" + strings.Repeat("墨大夫在神手谷石屋里静静看着韩立练功。", 25) + "\n"
+
+	rrImp := doReq(t, srv.Handler(), srv.Token, http.MethodPost, "/api/canvas/novel/books/import", map[string]any{
+		"title":       "校对测试小说",
+		"text":        bookText,
+		"windowRunes": 5000,
+	})
+	if rrImp.Code != http.StatusOK {
+		t.Fatalf("import book failed: %d %s", rrImp.Code, rrImp.Body.String())
+	}
+	var impResp struct {
+		Book NovelBookMeta `json:"book"`
+	}
+	_ = json.Unmarshal(rrImp.Body.Bytes(), &impResp)
+	bookID := impResp.Book.ID
+	if bookID == "" || impResp.Book.SegmentCount != 3 {
+		t.Fatalf("expected 3 segments, got %+v", impResp.Book)
+	}
+
+	// 1. Batch-read all 3 segments and check anomaly detection
+	rrRead := doReq(t, srv.Handler(), srv.Token, http.MethodPost, "/api/canvas/novel/books/"+bookID+"/segments/batch-read", map[string]any{
+		"segmentIndices": []int{0, 1, 2},
+	})
+	if rrRead.Code != http.StatusOK {
+		t.Fatalf("batch-read failed: %d %s", rrRead.Code, rrRead.Body.String())
+	}
+	var readResp struct {
+		Segments []struct {
+			Index     int      `json:"index"`
+			Title     string   `json:"title"`
+			Text      string   `json:"text"`
+			RuneCount int      `json:"runeCount"`
+			Warnings  []string `json:"warnings"`
+		} `json:"segments"`
+	}
+	_ = json.Unmarshal(rrRead.Body.Bytes(), &readResp)
+	if len(readResp.Segments) != 3 {
+		t.Fatalf("expected 3 segments in batch-read, got %d", len(readResp.Segments))
+	}
+	if !strings.Contains(strings.Join(readResp.Segments[0].Warnings, " "), "广告") {
+		t.Fatalf("expected ad-noise warning on chapter 1, got %v", readResp.Segments[0].Warnings)
+	}
+	if !strings.Contains(strings.Join(readResp.Segments[1].Warnings, " "), "字数偏少") {
+		t.Fatalf("expected short-chapter warning on chapter 2, got %v", readResp.Segments[1].Warnings)
+	}
+
+	// 2. Batch-update Chapter 1 (clean ad noise + change length + rename title) while leaving Chapter 3 untouched
+	cleanedCh1 := "第一章 山边小村（精修）\n韩立背着柴捆走进院子，发现三叔正坐在堂屋里抽旱烟。"
+	rrUpd := doReq(t, srv.Handler(), srv.Token, http.MethodPost, "/api/canvas/novel/books/"+bookID+"/segments/batch-update", map[string]any{
+		"updates": []map[string]any{
+			{"index": 0, "title": "第一章 山边小村（精修）", "text": cleanedCh1},
+		},
+	})
+	if rrUpd.Code != http.StatusOK {
+		t.Fatalf("batch-update failed: %d %s", rrUpd.Code, rrUpd.Body.String())
+	}
+
+	// 3. Verify Chapter 1 reflects new title & text AND untouched Chapter 3 slices cleanly with exact recalculated offsets!
+	metaAfter, err := loadNovelBookMeta(bookID)
+	if err != nil {
+		t.Fatalf("load meta after update: %v", err)
+	}
+	contentAfter, err := loadNovelBookContent(bookID)
+	if err != nil {
+		t.Fatalf("load content after update: %v", err)
+	}
+	sl0 := sliceNovelBySegments(metaAfter, contentAfter, 0, 0)
+	sl2 := sliceNovelBySegments(metaAfter, contentAfter, 2, 2)
+	if !strings.Contains(asString(sl0["text"]), "三叔正坐在堂屋里抽旱烟") || strings.Contains(asString(sl0["text"]), "biquge") {
+		t.Fatalf("expected updated chapter 1 text without ad noise, got %q", asString(sl0["text"]))
+	}
+	if !strings.HasPrefix(asString(sl0["label"]), "第一章 山边小村（精修）") {
+		t.Fatalf("expected updated chapter 1 title in slice label, got %q", asString(sl0["label"]))
+	}
+	if !strings.Contains(asString(sl2["text"]), "墨大夫在神手谷石屋里静静看着韩立练功") || strings.Contains(asString(sl2["text"]), "卷首目录") {
+		t.Fatalf("expected untouched chapter 3 offsets recalculated accurately, got %q", asString(sl2["text"]))
+	}
+}

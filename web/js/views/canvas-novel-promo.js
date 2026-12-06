@@ -4637,28 +4637,64 @@ export function createNovelPromoController({
             el("label", { class: "pc-comic-param-chk", style: { fontSize: "11px" } }, autoRefChk, el("span", null, "缺图自动定妆（人/物/景）")),
             el("label", { class: "pc-comic-param-chk", style: { fontSize: "11px" } }, autoVoiceChk, el("span", null, "新角自动配声"))
           ),
-          el("button", {
-            type: "button",
-            class: "btn btn-sm btn-primary",
-            disabled: selList.length === 0,
-            title: "留在当前画布按所选章节队列逐章推进下游节点 (#364, #369)",
-            onClick: () => {
-              if (!topo.hasCoreChain) {
-                autoWireDownstreamPipeline({ includeVideo: true });
-              }
-              const latestTopo = inspectDownstreamTopology();
-              void startNovelMultiChapterAutopilot({
-                bookId: node.bookId,
-                segmentIndices: selList,
-                segmentStart: selList[0],
-                segmentEnd: selList[selList.length - 1],
-                autoCharacterRefs: node.autoCharRefs !== false,
-                autoDesignVoices: node.autoVoices !== false,
-                autoRenderVideo: Boolean(latestTopo.vid),
-                openTheater: false,
-              });
-            },
-          }, selList.length ? `🚀 自动连跑已选 ${selList.length} 章${topo.vid ? "（含成片）" : "（出漫剧图）"}` : "请先点选至少 1 个章节")
+          el("div", { class: "row", style: { gap: "5px", alignItems: "center", flexWrap: "wrap" } },
+            el("button", {
+              type: "button",
+              class: "btn btn-sm btn-primary",
+              style: { flex: "1" },
+              disabled: selList.length === 0,
+              title: "先打开全屏校对台逐章检查章节名、切分边界与正文（避免源头出错），确认无误后一键开始自动连跑 (#370)",
+              onClick: () => {
+                void openMultiChapterProofreadModal({
+                  bookNode: node,
+                  bookId: node.bookId,
+                  segmentIndices: selList,
+                  onConfirmRun: (finalSegs) => {
+                    applySelectedSegments(finalSegs);
+                    if (!topo.hasCoreChain) {
+                      autoWireDownstreamPipeline({ includeVideo: true });
+                    }
+                    const latestTopo = inspectDownstreamTopology();
+                    void startNovelMultiChapterAutopilot({
+                      bookId: node.bookId,
+                      segmentIndices: finalSegs,
+                      segmentStart: finalSegs[0],
+                      segmentEnd: finalSegs[finalSegs.length - 1],
+                      autoCharacterRefs: node.autoCharRefs !== false,
+                      autoDesignVoices: node.autoVoices !== false,
+                      autoRenderVideo: Boolean(latestTopo.vid),
+                      openTheater: false,
+                    });
+                  },
+                });
+              },
+            }, selList.length ? `📋 校对并自动连跑 (${selList.length} 章)` : "请先点选至少 1 个章节")
+          ),
+          selList.length > 0 ? el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "6px" } },
+            el("span", { class: "muted", style: { fontSize: "10.5px" } }, "跑前校对可避免源头错字/错章浪费额度"),
+            el("button", {
+              type: "button",
+              class: "pc-link-btn",
+              style: { fontSize: "10.5px", flexShrink: "0" },
+              title: "若已校对过这几章原文，可跳过校对台立即开始自动连跑",
+              onClick: () => {
+                if (!topo.hasCoreChain) {
+                  autoWireDownstreamPipeline({ includeVideo: true });
+                }
+                const latestTopo = inspectDownstreamTopology();
+                void startNovelMultiChapterAutopilot({
+                  bookId: node.bookId,
+                  segmentIndices: selList,
+                  segmentStart: selList[0],
+                  segmentEnd: selList[selList.length - 1],
+                  autoCharacterRefs: node.autoCharRefs !== false,
+                  autoDesignVoices: node.autoVoices !== false,
+                  autoRenderVideo: Boolean(latestTopo.vid),
+                  openTheater: false,
+                });
+              },
+            }, "⚡ 跳过校对直跑")
+          ) : null
         );
       } else {
         activeModeControls = el("div", { class: "col", style: { gap: "5px" } },
@@ -8630,6 +8666,397 @@ export function createNovelPromoController({
     renderWorkspace();
   }
 
+  let activeProofreadOverlay = null;
+  async function openMultiChapterProofreadModal({
+    bookNode = null,
+    bookId = "",
+    segmentIndices = [],
+    onConfirmRun = null,
+  } = {}) {
+    if (activeProofreadOverlay && typeof activeProofreadOverlay.close === "function") {
+      activeProofreadOverlay.close();
+    }
+    const { bkNode, sNode } = getGraphNovelNodes();
+    const targetBookNode = bookNode || bkNode;
+    const effBookId = String(bookId || targetBookNode?.bookId || sNode?.bookId || "").trim();
+    if (!effBookId) {
+      toast("请先导入或选择一部小说书源");
+      return;
+    }
+    const cleanIndices = [...new Set((segmentIndices || []).map(Number).filter((x) => Number.isInteger(x) && x >= 0))].sort((a, b) => a - b);
+    if (!cleanIndices.length) {
+      toast("请先选择至少 1 个章节再校对");
+      return;
+    }
+
+    let resp = null;
+    try {
+      resp = await api("POST", `/api/canvas/novel/books/${encodeURIComponent(effBookId)}/segments/batch-read`, {
+        segmentIndices: cleanIndices,
+      });
+    } catch (e) {
+      toast(e?.message || "读取所选章节原文失败");
+      return;
+    }
+    const rawSegs = Array.isArray(resp?.segments) ? resp.segments : [];
+    if (!rawSegs.length) {
+      toast("未读取到有效章节内容");
+      return;
+    }
+
+    const AD_NOISE_PATTERNS = [
+      /手机用户请浏览/i,
+      /求推荐票|求月票|求收藏|求订阅/,
+      /笔趣阁|新笔趣阁|起点中文网|纵横中文网|晋江文学城/,
+      /最快更新|无弹窗|记住本站域名|请记住本书首发域名/,
+      /https?:\/\/\S+|www\.\S+|wap\.\S+/i,
+    ];
+    const computeClientWarnings = (text) => {
+      const t = String(text || "").trim();
+      const rc = [...t].length;
+      const w = [];
+      if (rc === 0) w.push("本章正文为空，建议取消勾选或补全正文");
+      else if (rc < 260) w.push(`字数偏少（仅 ${rc} 字），疑似目录页/卷名/请假条`);
+      else if (rc > 12000) w.push(`字数偏多（共 ${rc} 字），疑似多章未切分`);
+      if (AD_NOISE_PATTERNS.some((re) => re.test(t))) {
+        w.push("检测到疑似网文广告/外链杂行（可点击左侧「🧹 一键去广告杂行」）");
+      }
+      return w;
+    };
+
+    const drafts = rawSegs.map((sg, i) => ({
+      index: Number(sg.index),
+      origTitle: String(sg.title || `第 ${Number(sg.index) + 1} 章`),
+      title: String(sg.title || `第 ${Number(sg.index) + 1} 章`),
+      origText: String(sg.text || ""),
+      text: String(sg.text || ""),
+      included: [...String(sg.text || "").trim()].length > 0,
+      viewed: i === 0,
+      dirty: false,
+      warnings: Array.isArray(sg.warnings) ? sg.warnings : computeClientWarnings(sg.text),
+    }));
+
+    let activePos = 0;
+    let saving = false;
+    let closed = false;
+
+    const overlay = el("div", {
+      class: "xhs-studio-overlay",
+      role: "dialog",
+      "aria-modal": "true",
+      "aria-label": "多章原文跑前校对台",
+    });
+    const headerEl = el("header", { class: "xhs-studio-header" });
+    const railTopEl = el("div", { class: "pc-proofread-rail-top" });
+    const railListEl = el("div", { class: "pc-proofread-rail-list" });
+    const editorEl = el("main", { class: "pc-proofread-editor" });
+
+    overlay.append(
+      headerEl,
+      el("div", { class: "pc-proofread-body" },
+        el("aside", { class: "pc-proofread-rail" }, railTopEl, railListEl),
+        editorEl
+      )
+    );
+    document.body.appendChild(overlay);
+
+    const closeProofread = () => {
+      if (closed) return;
+      closed = true;
+      window.removeEventListener("keydown", onKeyDown, true);
+      overlay.remove();
+      if (activeProofreadOverlay?.close === closeProofread) activeProofreadOverlay = null;
+    };
+    const onKeyDown = (ev) => {
+      if (ev.key === "Escape") {
+        if (document.querySelector("dialog[open]")) return;
+        ev.stopPropagation();
+        closeProofread();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+
+    const persistDirtyDrafts = async () => {
+      const updates = drafts
+        .filter((d) => d.dirty || d.title.trim() !== d.origTitle || d.text.trim() !== d.origText)
+        .map((d) => ({
+          index: d.index,
+          title: d.title.trim() || d.origTitle,
+          text: d.text,
+        }));
+      if (!updates.length) return true;
+      await api("POST", `/api/canvas/novel/books/${encodeURIComponent(effBookId)}/segments/batch-update`, {
+        projectId: getActiveProjectId(),
+        updates,
+      });
+      updates.forEach((u) => {
+        const hit = drafts.find((d) => d.index === u.index);
+        if (hit) {
+          hit.origTitle = u.title;
+          hit.origText = u.text.trim();
+          hit.dirty = false;
+        }
+      });
+      bookSegmentsById.delete(effBookId);
+      await ensureBookSegmentsCached(effBookId);
+      // If current canvas is viewing one of the edited segments, refresh its text & label immediately
+      const curSegNow = Number(targetBookNode?.sliceSegmentStart ?? sNode?.sliceSegmentStart ?? -1);
+      const editedCur = updates.find((u) => u.index === curSegNow);
+      if (editedCur) {
+        const rc = [...editedCur.text.trim()].length;
+        const nextLbl = `${editedCur.title}（共 ${rc} 字）`;
+        if (targetBookNode) targetBookNode.sliceLabel = nextLbl;
+        if (sNode) {
+          sNode.sliceLabel = nextLbl;
+          sNode.novelText = editedCur.text.trim();
+        }
+        recordEdit(false);
+      }
+      renderWorkspace();
+      return true;
+    };
+
+    const paintHeader = () => {
+      clear(headerEl);
+      const includedDrafts = drafts.filter((d) => d.included);
+      const dirtyCnt = drafts.filter((d) => d.dirty).length;
+      const warnCnt = includedDrafts.filter((d) => d.warnings.length > 0).length;
+
+      headerEl.append(
+        el("div", { class: "xhs-studio-head-left" },
+          el("button", { type: "button", class: "btn btn-sm", onClick: closeProofread }, "← 返回画布"),
+          el("strong", { class: "xhs-studio-title" }, `📋 《${resp?.title || targetBookNode?.novelTitle || "小说"}》多章原文跑前校对台`),
+          el("span", { class: "badge badge-accent mono" }, `将执行 ${includedDrafts.length} / ${drafts.length} 章`),
+          dirtyCnt > 0 ? el("span", { class: "badge badge-warn mono" }, `未保存修改 ${dirtyCnt} 章`) : null,
+          warnCnt > 0 ? el("span", { class: "badge badge-warn mono" }, `⚠️ 待检查异常 ${warnCnt} 章`) : el("span", { class: "badge badge-ok mono" }, "✓ 原文状态正常")
+        ),
+        el("div", { class: "xhs-studio-head-right" },
+          el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            disabled: saving || dirtyCnt === 0,
+            onClick: async () => {
+              saving = true;
+              paintHeader();
+              try {
+                await persistDirtyDrafts();
+                toast("✓ 已将校对后的章节名称与原文写回书源");
+              } catch (e) {
+                toast(e?.message || "保存校对失败");
+              } finally {
+                saving = false;
+                paintAll();
+              }
+            },
+          }, saving ? "⏳ 保存中…" : "💾 仅保存校对"),
+          typeof onConfirmRun === "function" ? el("button", {
+            type: "button",
+            class: "btn btn-sm btn-primary",
+            disabled: saving || includedDrafts.length === 0,
+            onClick: async () => {
+              saving = true;
+              paintHeader();
+              try {
+                await persistDirtyDrafts();
+                const finalSegs = drafts.filter((d) => d.included).map((d) => d.index);
+                closeProofread();
+                onConfirmRun(finalSegs);
+              } catch (e) {
+                toast(e?.message || "保存校对失败，暂未启动连跑");
+                saving = false;
+                paintHeader();
+              }
+            },
+          }, `🚀 确认无误，开始自动连跑 (${includedDrafts.length} 章)`) : null
+        )
+      );
+    };
+
+    const paintRail = () => {
+      clear(railTopEl);
+      clear(railListEl);
+      const viewedCnt = drafts.filter((d) => d.viewed).length;
+      railTopEl.append(
+        el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "6px" } },
+          el("strong", { style: { fontSize: "12.5px" } }, `待跑章节队列 (${viewedCnt}/${drafts.length} 已浏览)`),
+          el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            title: "自动删除所选章节中的常见网文广告行、求票提示与站外网址行",
+            onClick: () => {
+              let removedLines = 0;
+              let touchedCh = 0;
+              drafts.forEach((d) => {
+                if (!d.included) return;
+                const lines = d.text.split("\n");
+                const kept = [];
+                let chRemoved = 0;
+                for (const ln of lines) {
+                  if (AD_NOISE_PATTERNS.some((re) => re.test(ln))) {
+                    chRemoved++;
+                    continue;
+                  }
+                  kept.push(ln);
+                }
+                if (chRemoved > 0) {
+                  d.text = kept.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+                  d.dirty = true;
+                  d.warnings = computeClientWarnings(d.text);
+                  removedLines += chRemoved;
+                  touchedCh++;
+                }
+              });
+              if (removedLines > 0) {
+                toast(`🧹 已自动清理 ${touchedCh} 章共 ${removedLines} 行疑似广告/外链杂行（记得点保存或直接启动）`);
+                paintAll();
+              } else {
+                toast("✓ 所选章节未发现常见广告/外链杂行");
+              }
+            },
+          }, "🧹 一键去广告杂行")
+        ),
+        el("span", { class: "muted", style: { fontSize: "11px", lineHeight: "1.4" } },
+          "勾选决定是否纳入本次连跑；发现目录页/空章可直接取消勾选跳过，点右侧可改章名和正文。"
+        )
+      );
+
+      drafts.forEach((d, pos) => {
+        const isAct = pos === activePos;
+        const rc = [...d.text.trim()].length;
+        const chk = el("input", {
+          type: "checkbox",
+          checked: d.included,
+          title: "勾选则纳入本次多章自动连跑",
+          onClick: (ev) => ev.stopPropagation(),
+          onChange: () => {
+            d.included = chk.checked;
+            paintHeader();
+            paintRail();
+          },
+        });
+        let stBadge = null;
+        if (!d.included) {
+          stBadge = el("span", { class: "badge pc-novel-mini-badge" }, "已跳过");
+        } else if (d.warnings.length > 0) {
+          stBadge = el("span", { class: "badge badge-warn pc-novel-mini-badge" }, "⚠️ 需检查");
+        } else if (d.dirty) {
+          stBadge = el("span", { class: "badge badge-accent pc-novel-mini-badge" }, "● 已修改");
+        } else if (d.viewed) {
+          stBadge = el("span", { class: "badge badge-ok pc-novel-mini-badge" }, "✓ 已看");
+        } else {
+          stBadge = el("span", { class: "badge pc-novel-mini-badge", style: { opacity: "0.7" } }, "待看");
+        }
+        railListEl.appendChild(el("div", {
+          class: "pc-proofread-ch-row" + (isAct ? " is-active" : "") + (!d.included ? " is-excluded" : ""),
+          onClick: () => {
+            activePos = pos;
+            d.viewed = true;
+            paintRail();
+            paintEditor();
+          },
+        },
+          chk,
+          el("div", { class: "col", style: { gap: "3px", flex: "1", minWidth: "0" } },
+            el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "5px" } },
+              el("strong", { style: { fontSize: "12.5px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, d.title),
+              stBadge
+            ),
+            el("span", { class: "muted mono", style: { fontSize: "11px" } }, `序号 #${d.index + 1} · ${rc} 字`)
+          )
+        ));
+      });
+    };
+
+    const paintEditor = () => {
+      clear(editorEl);
+      const cur = drafts[activePos];
+      if (!cur) return;
+      cur.viewed = true;
+
+      const titleIn = el("input", {
+        class: "input",
+        type: "text",
+        value: cur.title,
+        placeholder: "章节名称（如：第一章 山边小村）",
+        style: { flex: "1", fontWeight: "700", fontSize: "14px" },
+      });
+      const countSpan = el("span", { class: "badge mono" }, `${[...cur.text.trim()].length} 字`);
+      titleIn.addEventListener("input", () => {
+        cur.title = titleIn.value;
+        cur.dirty = cur.title.trim() !== cur.origTitle || cur.text.trim() !== cur.origText;
+        paintHeader();
+        paintRail();
+      });
+
+      const navBar = el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
+        el("span", { class: "muted", style: { fontSize: "12px", flexShrink: "0" } }, "章节名："),
+        titleIn,
+        countSpan,
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          disabled: activePos <= 0,
+          onClick: () => {
+            if (activePos > 0) {
+              activePos--;
+              drafts[activePos].viewed = true;
+              paintRail();
+              paintEditor();
+            }
+          },
+        }, "◀ 上一章"),
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          disabled: activePos >= drafts.length - 1,
+          onClick: () => {
+            if (activePos < drafts.length - 1) {
+              activePos++;
+              drafts[activePos].viewed = true;
+              paintRail();
+              paintEditor();
+            }
+          },
+        }, "下一章 ▶")
+      );
+
+      const warnHost = el("div", { class: "col", style: { gap: "4px" } });
+      const syncWarnHost = () => {
+        clear(warnHost);
+        if (cur.warnings.length > 0) {
+          warnHost.appendChild(el("div", { class: "pc-proofread-warn" }, `⚠️ 源头检查提醒：${cur.warnings.join("；")}`));
+        }
+      };
+      syncWarnHost();
+
+      const ta = el("textarea", {
+        class: "pc-proofread-ta",
+        placeholder: "在此直接删改错别字、剔除作者废话/广告行，或补全缺失段落…",
+      });
+      ta.value = cur.text;
+      ta.addEventListener("input", () => {
+        cur.text = ta.value;
+        cur.dirty = cur.title.trim() !== cur.origTitle || cur.text.trim() !== cur.origText;
+        cur.warnings = computeClientWarnings(cur.text);
+        countSpan.textContent = `${[...cur.text.trim()].length} 字`;
+        syncWarnHost();
+        paintHeader();
+        paintRail();
+      });
+
+      editorEl.append(navBar, warnHost, ta);
+    };
+
+    const paintAll = () => {
+      paintHeader();
+      paintRail();
+      paintEditor();
+    };
+
+    activeProofreadOverlay = { close: closeProofread };
+    paintAll();
+  }
+
   async function openMultiChapterAutopilotModal(refNode = null, { onStarted = null } = {}) {
     const { bkNode, sNode, bNode, dNode } = getGraphNovelNodes();
     const effBookId = String(refNode?.bookId || bkNode?.bookId || sNode?.bookId || "").trim();
@@ -8721,12 +9148,43 @@ export function createNovelPromoController({
       )
     );
 
-    const launchBtn = el("button", {
+    const proofreadFirstBtn = el("button", {
       type: "button",
       class: "btn btn-primary",
+      onClick: () => {
+        const rangeSegs = [];
+        for (let i = startIdx; i <= endIdx; i++) rangeSegs.push(i);
+        closeModal();
+        void openMultiChapterProofreadModal({
+          bookId: effBookId,
+          segmentIndices: rangeSegs,
+          onConfirmRun: async (finalSegs) => {
+            try {
+              const res = await startNovelMultiChapterAutopilot({
+                bookId: effBookId,
+                segmentIndices: finalSegs,
+                segmentStart: finalSegs[0],
+                segmentEnd: finalSegs[finalSegs.length - 1],
+                style: curStyle,
+                autoCharacterRefs: charRefChk.checked,
+                autoDesignVoices: voiceChk.checked,
+                openTheater: false,
+              });
+              if (typeof onStarted === "function") onStarted(res);
+            } catch (e) {
+              toast(e?.message || "启动多章全自动托管失败");
+            }
+          },
+        });
+      },
+    }, "📋 校对原文并启动");
+
+    const launchBtn = el("button", {
+      type: "button",
+      class: "btn",
       onClick: async () => {
         launchBtn.disabled = true;
-        launchBtn.textContent = "⏳ 正在启动全自动流水线…";
+        launchBtn.textContent = "⏳ 正在启动…";
         try {
           closeModal();
           const res = await startNovelMultiChapterAutopilot({
@@ -8743,11 +9201,12 @@ export function createNovelPromoController({
           toast(e?.message || "启动多章全自动托管失败");
         }
       },
-    }, "🚀 交给 AI 全自动制作并出片");
+    }, "⚡ 跳过校对直接启动");
 
     showModal("🤖 多章 AI 全自动托管直出视频", body, [
       el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
       launchBtn,
+      proofreadFirstBtn,
     ]);
   }
 
@@ -9957,6 +10416,7 @@ export function createNovelPromoController({
     openNovelBookManagerModal,
     openNovelSeriesTheaterModal,
     openMultiChapterAutopilotModal,
+    openMultiChapterProofreadModal,
     startNovelMultiChapterAutopilot,
     syncHeaderProjectSlot,
     syncPipelineStepperBar,

@@ -1370,3 +1370,256 @@ func (s *Server) canvasNovelBookSlice(w http.ResponseWriter, r *http.Request) (a
 		return sliceNovelByRuneWindow(meta, content, req.StartRune, win), nil
 	}
 }
+
+var novelAdNoiseMarkers = []string{
+	"手机用户请浏览", "求推荐票", "求月票", "求收藏", "求订阅",
+	"笔趣阁", "新笔趣阁", "起点中文网", "纵横中文网", "晋江文学城",
+	"最快更新", "无弹窗", "记住本站域名", "请记住本书首发域名",
+	"http://", "https://", "www.", "wap.",
+}
+
+func detectNovelChapterProofreadWarnings(title, text string) []string {
+	var warns []string
+	trimmed := strings.TrimSpace(text)
+	rc := utf8.RuneCountInString(trimmed)
+	if rc == 0 {
+		warns = append(warns, "本章正文为空，建议取消勾选或补全正文")
+	} else if rc < 260 {
+		warns = append(warns, fmt.Sprintf("字数偏少（仅 %d 字），疑似目录页/卷名/请假条", rc))
+	} else if rc > 12000 {
+		warns = append(warns, fmt.Sprintf("字数偏多（共 %d 字），疑似多章未切分", rc))
+	}
+	lower := strings.ToLower(trimmed)
+	for _, kw := range novelAdNoiseMarkers {
+		if strings.Contains(lower, strings.ToLower(kw)) {
+			warns = append(warns, "检测到疑似网文广告/外链杂行（可一键清理）")
+			break
+		}
+	}
+	return warns
+}
+
+// POST /api/canvas/novel/books/{id}/segments/batch-read
+// Returns full chapter text, title, rune count, and auto-detected source warnings for
+// multiple selected segments so users can proofread before multi-chapter auto-run (#370).
+func (s *Server) canvasNovelBookSegmentsBatchRead(w http.ResponseWriter, r *http.Request) (any, error) {
+	id := r.PathValue("id")
+	meta, err := loadNovelBookMeta(id)
+	if err != nil {
+		return nil, err
+	}
+	content, err := loadNovelBookContent(id)
+	if err != nil {
+		return nil, err
+	}
+	var req struct {
+		SegmentIndices []int `json:"segmentIndices"`
+	}
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	seen := map[int]bool{}
+	var indices []int
+	for _, idx := range req.SegmentIndices {
+		if idx < 0 || idx >= len(meta.Segments) || seen[idx] {
+			continue
+		}
+		seen[idx] = true
+		indices = append(indices, idx)
+		if len(indices) >= 30 {
+			break
+		}
+	}
+	sort.Ints(indices)
+	if len(indices) == 0 && len(meta.Segments) > 0 {
+		indices = []int{0}
+	}
+
+	type segReadItem struct {
+		Index     int      `json:"index"`
+		Title     string   `json:"title"`
+		Text      string   `json:"text"`
+		RuneCount int      `json:"runeCount"`
+		Warnings  []string `json:"warnings,omitempty"`
+	}
+	out := make([]segReadItem, 0, len(indices))
+	for _, idx := range indices {
+		seg := meta.Segments[idx]
+		b0 := maxInt(0, minInt(len(content), seg.ByteStart))
+		b1 := maxInt(b0, minInt(len(content), seg.ByteEnd))
+		txt := strings.TrimSpace(content[b0:b1])
+		rc := utf8.RuneCountInString(txt)
+		title := strings.TrimSpace(seg.Title)
+		if title == "" {
+			title = fmt.Sprintf("第 %d 章", idx+1)
+		}
+		out = append(out, segReadItem{
+			Index:     idx,
+			Title:     title,
+			Text:      txt,
+			RuneCount: rc,
+			Warnings:  detectNovelChapterProofreadWarnings(title, txt),
+		})
+	}
+	return map[string]any{
+		"bookId":   meta.ID,
+		"title":    meta.Title,
+		"segments": out,
+	}, nil
+}
+
+// POST /api/canvas/novel/books/{id}/segments/batch-update
+// Safely persists edited chapter titles and text back to content.txt + meta.json on disk,
+// recalculating byte/rune offsets for every untouched chapter without data loss (#370).
+func (s *Server) canvasNovelBookSegmentsBatchUpdate(w http.ResponseWriter, r *http.Request) (any, error) {
+	id := r.PathValue("id")
+	meta, err := loadNovelBookMeta(id)
+	if err != nil {
+		return nil, err
+	}
+	oldContent, err := loadNovelBookContent(id)
+	if err != nil {
+		return nil, err
+	}
+	dir := novelBookDir(id)
+	if dir == "" {
+		return nil, notFound("无效的书源 ID")
+	}
+
+	var req struct {
+		ProjectID string `json:"projectId"`
+		Updates   []struct {
+			Index int    `json:"index"`
+			Title string `json:"title"`
+			Text  string `json:"text"`
+		} `json:"updates"`
+	}
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	if len(req.Updates) == 0 {
+		return map[string]any{"ok": true, "updatedCount": 0}, nil
+	}
+
+	type segEdit struct {
+		title string
+		text  string
+	}
+	editByIdx := map[int]segEdit{}
+	for _, u := range req.Updates {
+		if u.Index < 0 || u.Index >= len(meta.Segments) {
+			continue
+		}
+		cleanTxt := strings.ReplaceAll(strings.ReplaceAll(u.Text, "\r\n", "\n"), "\r", "\n")
+		editByIdx[u.Index] = segEdit{
+			title: strings.TrimSpace(u.Title),
+			text:  strings.TrimSpace(cleanTxt),
+		}
+	}
+	if len(editByIdx) == 0 {
+		return map[string]any{"ok": true, "updatedCount": 0}, nil
+	}
+
+	var newBuf strings.Builder
+	newBuf.Grow(len(oldContent) + 1024)
+	prevEnd := 0
+	runeCursor := 0
+	renamedTitles := map[int]string{}
+
+	for i := range meta.Segments {
+		seg := &meta.Segments[i]
+		origStart := maxInt(prevEnd, minInt(len(oldContent), seg.ByteStart))
+		origEnd := maxInt(origStart, minInt(len(oldContent), seg.ByteEnd))
+
+		if origStart > prevEnd {
+			gap := oldContent[prevEnd:origStart]
+			newBuf.WriteString(gap)
+			runeCursor += utf8.RuneCountInString(gap)
+		}
+
+		newByteStart := newBuf.Len()
+		newRuneStart := runeCursor
+
+		if ed, ok := editByIdx[i]; ok {
+			origSlice := oldContent[origStart:origEnd]
+			chunk := ed.text
+			if chunk != "" {
+				if strings.HasSuffix(origSlice, "\n\n") || (i+1 < len(meta.Segments) && !strings.HasSuffix(chunk, "\n")) {
+					chunk += "\n\n"
+				} else if strings.HasSuffix(origSlice, "\n") && !strings.HasSuffix(chunk, "\n") {
+					chunk += "\n"
+				}
+			}
+			newBuf.WriteString(chunk)
+			runeCursor += utf8.RuneCountInString(chunk)
+			if ed.title != "" && ed.title != seg.Title {
+				seg.Title = ed.title
+				renamedTitles[i] = ed.title
+			}
+			seg.Preview = firstNRunes(strings.Join(strings.Fields(ed.text), " "), 42)
+		} else {
+			origSlice := oldContent[origStart:origEnd]
+			newBuf.WriteString(origSlice)
+			runeCursor += utf8.RuneCountInString(origSlice)
+		}
+
+		seg.ByteStart = newByteStart
+		seg.ByteEnd = newBuf.Len()
+		seg.RuneStart = newRuneStart
+		seg.RuneCount = runeCursor - newRuneStart
+		prevEnd = origEnd
+	}
+	if prevEnd < len(oldContent) {
+		tail := oldContent[prevEnd:]
+		newBuf.WriteString(tail)
+		runeCursor += utf8.RuneCountInString(tail)
+	}
+
+	newContent := newBuf.String()
+	meta.TotalBytes = len(newContent)
+	meta.TotalRunes = runeCursor
+
+	if err := os.WriteFile(filepath.Join(dir, "content.txt"), []byte(newContent), 0o644); err != nil {
+		return nil, err
+	}
+	mb, err := json.Marshal(meta)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "meta.json"), mb, 0o644); err != nil {
+		return nil, err
+	}
+
+	// Sync any edited chapter titles to NovelProject.Chapters ledger if linked
+	if len(renamedTitles) > 0 && s.DB != nil {
+		pid := strings.TrimSpace(req.ProjectID)
+		if pid == "" {
+			if found := s.findNovelProjectByBookOrTitle(meta.ID, meta.Title); found != nil {
+				pid = found.ID
+			}
+		}
+		if pid != "" {
+			if proj, pErr := s.loadNovelProject(pid); pErr == nil && proj != nil {
+				modified := false
+				for ci := range proj.Chapters {
+					ch := &proj.Chapters[ci]
+					if ch.SegmentIndex != nil {
+						if nt, ok := renamedTitles[*ch.SegmentIndex]; ok && nt != "" {
+							ch.Title = nt
+							modified = true
+						}
+					}
+				}
+				if modified {
+					_, _ = s.saveNovelProjectDoc(proj)
+				}
+			}
+		}
+	}
+
+	return map[string]any{
+		"ok":           true,
+		"updatedCount": len(editByIdx),
+		"totalRunes":   meta.TotalRunes,
+	}, nil
+}
