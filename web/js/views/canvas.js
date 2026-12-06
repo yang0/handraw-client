@@ -2467,6 +2467,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     autoSaveExecutedCanvas: (...args) => autoSaveExecutedCanvas(...args),
     normalizeRefList,
     openRefPickerForList,
+    ensureNovelBibleReady: (dirNode, opts) => novelPromo?.ensureUpstreamBibleAssetsReady?.(dirNode, opts),
   });
 
   const novelStepperBar = el("div", {

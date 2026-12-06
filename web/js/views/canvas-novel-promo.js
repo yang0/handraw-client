@@ -4379,7 +4379,7 @@ export function createNovelPromoController({
             mEndSel
           ),
           el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap" } },
-            el("label", { class: "pc-comic-param-chk", style: { fontSize: "11px" } }, autoRefChk, el("span", null, "新角自动定妆")),
+            el("label", { class: "pc-comic-param-chk", style: { fontSize: "11px" } }, autoRefChk, el("span", null, "缺图自动定妆（人/物/景）")),
             el("label", { class: "pc-comic-param-chk", style: { fontSize: "11px" } }, autoVoiceChk, el("span", null, "新角自动配声"))
           ),
           el("button", {
@@ -5697,12 +5697,78 @@ export function createNovelPromoController({
         });
         return { nodeId: bibleNode.id, kind, itemId: item.id };
       }),
-      concurrency: 2,
+      concurrency: 3,
       stopped: false,
       startedAt: Date.now(),
     };
     notifyAssetProgressUI({ structural: false });
     await pumpBatchQueue();
+  }
+
+  function hasActiveAssetWorkForNode(bibleNodeId) {
+    if (!bibleNodeId) return false;
+    if (batchSession.active && batchSession.nodeId === bibleNodeId && batchSession.pending.length > 0) {
+      return true;
+    }
+    for (const j of assetJobs.values()) {
+      if (j.nodeId === bibleNodeId && (isJobInFlightStatus(j.status) || j.status === "batch_waiting")) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  async function ensureUpstreamBibleAssetsReady(dirNode, { mode = "await" } = {}) {
+    const bNode = findConnectedNode(dirNode?.id, "novel_bible")
+      || (state.graph?.nodes || []).find((n) => n.type === "novel_bible");
+    if (!bNode) return { triggered: 0, missing: 0 };
+
+    const allEntries = collectAllBibleEntries(bNode);
+    const missing = allEntries.filter(({ kind, item }) => {
+      if (!item) return false;
+      const hasRef = Boolean(item.refSpecs?.[0]?.path || item.refSpecs?.[0]?.localPath);
+      if (hasRef) return false;
+      const k = assetJobKey(bNode.id, kind, item.id);
+      if (isJobInFlightStatus(assetJobs.get(k)?.status) || assetJobs.get(k)?.status === "batch_waiting") {
+        return false;
+      }
+      const desc = getAssetDescText(kind, item);
+      return Boolean(String(item.name || "").trim() || String(desc || "").trim());
+    });
+
+    const alreadyBusy = hasActiveAssetWorkForNode(bNode.id);
+    if (!missing.length && !alreadyBusy) {
+      return { triggered: 0, missing: 0 };
+    }
+
+    if (missing.length > 0) {
+      toast(
+        mode === "parallel"
+          ? `🎨 检测到上游「设定圣经」尚缺 ${missing.length} 张定妆图，已自动开启圣经与分镜规划并行运行！`
+          : `🎨 检测到上游「设定圣经」尚缺 ${missing.length} 张定妆图，先并行补齐三视图/道具/场景定妆，完成后自动继续出图…`
+      );
+      // Kick off parallel casting (3 workers) on Node 3; lights up Node 3 immediately!
+      void triggerBatchAssetSheets(bNode, missing);
+    } else if (alreadyBusy && mode === "await") {
+      toast("⏳ 上游「设定圣经」正在完成定妆图，锁图完毕后将自动接力出漫剧…");
+    }
+
+    if (mode === "parallel") {
+      renderWorkspace();
+      return { triggered: missing.length, missing: missing.length, parallel: true };
+    }
+
+    // Await until Node 3's casting queue and in-flight jobs finish (bounded safety timeout 180s)
+    const deadline = Date.now() + 180000;
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    while (hasActiveAssetWorkForNode(bNode.id) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    }
+    if (getActiveProjectId()) {
+      await syncCurrentChapterToProject({ silent: true });
+    }
+    renderWorkspace();
+    return { triggered: missing.length, missing: missing.length, completed: true };
   }
 
   async function cancelAssetGeneration(key) {
@@ -9465,13 +9531,21 @@ export function createNovelPromoController({
         }
       }
       if (inFlight > 0 || (apActive && apPhase === "casting")) {
-        const pct = (batchSession.active && batchSession.nodeId === node.id && batchSession.total > 0)
-          ? Math.round((batchSession.completed / batchSession.total) * 100)
-          : 0;
+        let pct = 0;
+        let badge = inFlight > 0 ? `🎨 定妆中(${inFlight})` : "🎨 定妆配声";
+        if (batchSession.active && batchSession.nodeId === node.id && batchSession.total > 0) {
+          pct = Math.round((batchSession.completed / batchSession.total) * 100);
+          badge = `🎨 定妆 ${batchSession.completed}/${batchSession.total}`;
+        } else if (apActive && apPhase === "casting" && Number(activeAutopilotSession?.castingTotal || 0) > 0) {
+          const cDone = Number(activeAutopilotSession.castingDone || 0);
+          const cTot = Number(activeAutopilotSession.castingTotal || 0);
+          pct = Math.round((cDone / cTot) * 100);
+          badge = `🎨 定妆 ${cDone}/${cTot}`;
+        }
         return {
           status: "executing",
-          badge: inFlight > 0 ? `🎨 定妆中(${inFlight})` : "🎨 定妆配声",
-          stage: apStage || "正在生成人物三视图定妆与声线配置…",
+          badge,
+          stage: apStage || "正在并行生成人物三视图、道具与场景定妆图…",
           pct,
         };
       }
@@ -9564,6 +9638,7 @@ export function createNovelPromoController({
     syncHeaderProjectSlot,
     syncPipelineStepperBar,
     getNodeExecutionState,
+    ensureUpstreamBibleAssetsReady,
     handleJobSSE,
     handleAutopilotSSE,
   };

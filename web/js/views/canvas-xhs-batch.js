@@ -291,6 +291,7 @@ export function createXhsBatchController({
   autoSaveExecutedCanvas,
   normalizeRefList,
   openRefPickerForList,
+  ensureNovelBibleReady = null,
 }) {
   let personasCache = [];
   let personasLoaded = false;
@@ -1706,6 +1707,18 @@ export function createXhsBatchController({
 
   // ==================== Node 3: Batch Runner (Single Source of Truth for Style) ====================
   async function startOrSyncBatch(node) {
+    // Coordinate upstream Node 3 (Novel Bible) casting sheets BEFORE/IN PARALLEL with Node 4 (#368):
+    // - In plan_first mode, run missing Bible casting sheets IN PARALLEL with LLM storyboard text planning.
+    // - In auto/direct-draw modes, finish locking missing Bible casting sheets FIRST so every comic panel
+    //   receives locked character/prop/scene reference images!
+    if (node?.type === "novel_director" && typeof ensureNovelBibleReady === "function") {
+      const gate = node.gateMode || "plan_first";
+      if (gate === "plan_first") {
+        void ensureNovelBibleReady(node, { mode: "parallel" });
+      } else {
+        await ensureNovelBibleReady(node, { mode: "await" });
+      }
+    }
     const { payload } = buildBatchPayloadFromNode(node);
     if (!payload.items.some((it) => it.enabled)) {
       toast(node?.type === "novel_director"
@@ -2128,6 +2141,9 @@ export function createXhsBatchController({
         || (state.graph.nodes || []).find((n) => isBatchRunnerNode(n))
         || null;
       if (targetNode) {
+        if (targetNode.type === "novel_director" && typeof ensureNovelBibleReady === "function") {
+          await ensureNovelBibleReady(targetNode, { mode: "await" });
+        }
         const { payload } = buildBatchPayloadFromNode(targetNode);
         if ((payload.styleStrategy === "pool_round_robin" || payload.styleStrategy === "pool_ai") && !(payload.stylePool || []).length) {
           toast("风格池为空，请先至少添加 1 个画风再继续执行");

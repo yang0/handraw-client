@@ -30,6 +30,8 @@ type novelAutopilotSession struct {
 	CurrentSegment    int       `json:"currentSegment"`
 	CurrentChapterLbl string    `json:"currentChapterLabel,omitempty"`
 	CurrentBatchID    string    `json:"currentBatchId,omitempty"`
+	CastingDone       int       `json:"castingDone,omitempty"`
+	CastingTotal      int       `json:"castingTotal,omitempty"`
 	CompletedSegments []int     `json:"completedSegments"`
 	StopAfterCurrent  bool      `json:"stopAfterCurrent,omitempty"`
 	UpdatedAt         string    `json:"updatedAt"`
@@ -63,6 +65,8 @@ func snapshotAutopilotSessionLocked(sess *novelAutopilotSession) map[string]any 
 		"currentSegment":      sess.CurrentSegment,
 		"currentChapterLabel": sess.CurrentChapterLbl,
 		"batchId":             sess.CurrentBatchID,
+		"castingDone":         sess.CastingDone,
+		"castingTotal":        sess.CastingTotal,
 		"completedSegments":   cCopy,
 		"completedChapters":   len(cCopy),
 		"remainingChapters":   maxInt(0, len(qCopy)-len(cCopy)),
@@ -87,6 +91,254 @@ func getActiveAutopilotSnapshot(projectID, bookID string) map[string]any {
 		}
 	}
 	return nil
+}
+
+// ensureBibleMissingAssetsLockedParallel generates casting reference sheets in parallel
+// (up to maxConcurrency workers) for EVERY unlocked on-stage character (including both core
+// and arc/supporting characters + active period looks), key prop, and scene in chapterBible (#368).
+// Already-locked assets (from prior chapters or Vault) are skipped automatically.
+func (s *Server) ensureBibleMissingAssetsLockedParallel(
+	ctx context.Context,
+	bible *NovelBible,
+	modelRef, resolution string,
+	maxConcurrency int,
+	onProgress func(done, total int, label string, snap *NovelBible),
+) (int, error) {
+	if bible == nil {
+		return 0, nil
+	}
+	type assetTask struct {
+		kind         string // character | prop | scene
+		idx          int
+		priority     int
+		id           string
+		name         string
+		roleTag      string
+		baseFeatures string
+		lookID       string
+		lookLabel    string
+		baseRefPath  string
+		lockBaseRef  bool
+		desc         string
+	}
+
+	var tasks []assetTask
+	for idx := range bible.Characters {
+		ch := &bible.Characters[idx]
+		if strings.EqualFold(strings.TrimSpace(ch.Scope), "ephemeral") {
+			continue
+		}
+		name := strings.TrimSpace(ch.Name)
+		activeLk := resolveCharacterLookForSlide(*ch, BatchSlidePlan{}, nil)
+		hasActiveRef := len(activeLk.RefSpecs) > 0 || (len(ch.Looks) <= 1 && len(ch.RefSpecs) > 0)
+		if hasActiveRef {
+			continue
+		}
+		desc := strings.TrimSpace(firstStr(activeLk.Appearance, ch.Appearance, ch.BaseFeatures))
+		if name == "" && desc == "" {
+			continue
+		}
+		baseRefPath := ""
+		for _, lk := range ch.Looks {
+			if len(lk.RefSpecs) > 0 && strings.TrimSpace(lk.RefSpecs[0].Path) != "" {
+				baseRefPath = strings.TrimSpace(lk.RefSpecs[0].Path)
+				break
+			}
+		}
+		if baseRefPath == "" && len(ch.RefSpecs) > 0 && strings.TrimSpace(ch.RefSpecs[0].Path) != "" {
+			baseRefPath = strings.TrimSpace(ch.RefSpecs[0].Path)
+		}
+		prio := 2
+		if strings.EqualFold(strings.TrimSpace(ch.Scope), "core") {
+			prio = 1
+		}
+		tasks = append(tasks, assetTask{
+			kind:         "character",
+			idx:          idx,
+			priority:     prio,
+			id:           ch.ID,
+			name:         firstStr(name, "角色"),
+			roleTag:      ch.RoleTag,
+			baseFeatures: ch.BaseFeatures,
+			lookID:       activeLk.ID,
+			lookLabel:    activeLk.Label,
+			baseRefPath:  baseRefPath,
+			lockBaseRef:  baseRefPath != "",
+			desc:         desc,
+		})
+	}
+	for idx := range bible.Props {
+		pr := &bible.Props[idx]
+		if len(pr.RefSpecs) > 0 || strings.EqualFold(strings.TrimSpace(pr.Scope), "ephemeral") {
+			continue
+		}
+		name := strings.TrimSpace(pr.Name)
+		desc := strings.TrimSpace(pr.Description)
+		if name == "" && desc == "" {
+			continue
+		}
+		tasks = append(tasks, assetTask{
+			kind:     "prop",
+			idx:      idx,
+			priority: 3,
+			id:       pr.ID,
+			name:     firstStr(name, "道具"),
+			desc:     desc,
+		})
+	}
+	for idx := range bible.Scenes {
+		sc := &bible.Scenes[idx]
+		if len(sc.RefSpecs) > 0 || strings.EqualFold(strings.TrimSpace(sc.Scope), "ephemeral") {
+			continue
+		}
+		name := strings.TrimSpace(sc.Name)
+		desc := strings.TrimSpace(sc.Description)
+		if name == "" && desc == "" {
+			continue
+		}
+		tasks = append(tasks, assetTask{
+			kind:     "scene",
+			idx:      idx,
+			priority: 4,
+			id:       sc.ID,
+			name:     firstStr(name, "场景"),
+			desc:     desc,
+		})
+	}
+
+	total := len(tasks)
+	if total == 0 {
+		return 0, nil
+	}
+	sort.SliceStable(tasks, func(i, j int) bool {
+		return tasks[i].priority < tasks[j].priority
+	})
+
+	if maxConcurrency <= 0 {
+		maxConcurrency = 3
+	}
+	if maxConcurrency > total {
+		maxConcurrency = total
+	}
+
+	cloneBible := func() *NovelBible {
+		raw, err := json.Marshal(bible)
+		if err != nil {
+			return bible
+		}
+		var cp NovelBible
+		if json.Unmarshal(raw, &cp) != nil {
+			return bible
+		}
+		return &cp
+	}
+
+	var mu sync.Mutex
+	if onProgress != nil {
+		var sampleNames []string
+		for i := 0; i < min(3, len(tasks)); i++ {
+			sampleNames = append(sampleNames, tasks[i].name)
+		}
+		onProgress(0, total, fmt.Sprintf("正在并行补齐 %d 项缺失定妆（%s 等）…", total, strings.Join(sampleNames, "、")), cloneBible())
+	}
+
+	taskCh := make(chan assetTask, total)
+	for _, tk := range tasks {
+		taskCh <- tk
+	}
+	close(taskCh)
+
+	var (
+		doneCnt   int
+		genCnt    int
+		firstErr  error
+		wg        sync.WaitGroup
+	)
+	waitTrue := true
+	styleVal := strings.TrimSpace(bible.Style)
+	eraVal := strings.TrimSpace(bible.EraSpec)
+	worldVal := strings.TrimSpace(bible.WorldSummary)
+
+	for w := 0; w < maxConcurrency; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for tk := range taskCh {
+				if ctx.Err() != nil {
+					return
+				}
+				sheetRes, sErr := s.executeNovelAssetImage(ctx, novelAssetImageReq{
+					Kind:         tk.kind,
+					ID:           tk.id,
+					Name:         tk.name,
+					RoleTag:      tk.roleTag,
+					BaseFeatures: tk.baseFeatures,
+					LookID:       tk.lookID,
+					LookLabel:    tk.lookLabel,
+					BaseRefPath:  tk.baseRefPath,
+					LockBaseRef:  tk.lockBaseRef,
+					EraSpec:      eraVal,
+					Description:  tk.desc,
+					WorldSummary: worldVal,
+					Style:        styleVal,
+					ModelRef:     modelRef,
+					Resolution:   resolution,
+					Wait:         &waitTrue,
+				})
+				mu.Lock()
+				doneCnt++
+				lbl := ""
+				if sErr != nil {
+					if firstErr == nil {
+						firstErr = sErr
+					}
+					lbl = fmt.Sprintf("「%s」定妆未成功，继续其余项 (%d/%d)", tk.name, doneCnt, total)
+				} else if refSpec, ok := sheetRes["refSpec"].(generateItemRef); ok && strings.TrimSpace(refSpec.Path) != "" {
+					switch tk.kind {
+					case "character":
+						ch := &bible.Characters[tk.idx]
+						if len(ch.Looks) > 0 {
+							matchedLk := false
+							for li := range ch.Looks {
+								if tk.lookID != "" && ch.Looks[li].ID == tk.lookID {
+									ch.Looks[li].RefSpecs = []generateItemRef{refSpec}
+									matchedLk = true
+									break
+								}
+							}
+							if !matchedLk {
+								ch.Looks[0].RefSpecs = []generateItemRef{refSpec}
+							}
+							if ch.ActiveLookID == "" || ch.ActiveLookID == tk.lookID || !matchedLk {
+								ch.RefSpecs = []generateItemRef{refSpec}
+							}
+						} else {
+							ch.RefSpecs = []generateItemRef{refSpec}
+						}
+					case "prop":
+						bible.Props[tk.idx].RefSpecs = []generateItemRef{refSpec}
+					case "scene":
+						bible.Scenes[tk.idx].RefSpecs = []generateItemRef{refSpec}
+					}
+					genCnt++
+					lbl = fmt.Sprintf("已锁定「%s」定妆 (%d/%d)", tk.name, doneCnt, total)
+				} else {
+					lbl = fmt.Sprintf("完成「%s」处理 (%d/%d)", tk.name, doneCnt, total)
+				}
+				var snap *NovelBible
+				if onProgress != nil {
+					snap = cloneBible()
+				}
+				curDone := doneCnt
+				mu.Unlock()
+				if onProgress != nil {
+					onProgress(curDone, total, lbl, snap)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	return genCnt, firstErr
 }
 
 // ensureNovelBibleVoicesConfigured guarantees that every character in bible has a distinct,
@@ -1069,15 +1321,9 @@ func (s *Server) runPerChapterAutopilotCoordinator(ctx context.Context, sess *no
 
 		projCur, _ := s.loadNovelProject(p.ProjectID)
 		var existingVault *NovelBible
-		lockedCharBefore := map[string]bool{}
 		if projCur != nil {
 			vc := projCur.Vault
 			existingVault = &vc
-			for _, ch := range vc.Characters {
-				if len(ch.RefSpecs) > 0 && strings.TrimSpace(ch.Name) != "" {
-					lockedCharBefore[strings.ToLower(strings.TrimSpace(ch.Name))] = true
-				}
-			}
 		}
 
 		anRes, anErr := s.executeNovelAnalyze(ctx, novelAnalyzeParams{
@@ -1133,8 +1379,8 @@ func (s *Server) runPerChapterAutopilotCoordinator(ctx context.Context, sess *no
 			return
 		}
 
-		// Step 2: Node 3 — Auto Core Character Refs + Auto Voice Casting
-		emitProgress("casting", fmt.Sprintf("🎭 [%d/%d] 已生成「%s」%d 集大纲，正在锁定角色定妆与配音…", stepIdx+1, len(p.Queue), shortChapterLbl, len(episodes)), map[string]any{
+		// Step 2: Node 3 — Auto Parallel Casting for ALL Missing Chapter Assets (Characters/Props/Scenes) + Voice Casting (#368)
+		emitProgress("casting", fmt.Sprintf("🎭 [%d/%d] 已生成「%s」%d 集大纲，进入设定圣经补齐定妆与配声…", stepIdx+1, len(p.Queue), shortChapterLbl, len(episodes)), map[string]any{
 			"storyCore":    storyCore,
 			"pacingReason": pacingReason,
 			"episodes":     episodes,
@@ -1142,48 +1388,28 @@ func (s *Server) runPerChapterAutopilotCoordinator(ctx context.Context, sess *no
 		})
 
 		if p.AutoCharacterRefs {
-			waitTrue := true
-			genCnt := 0
-			for idx := range chapterBible.Characters {
-				if ctx.Err() != nil {
-					return
-				}
-				ch := &chapterBible.Characters[idx]
-				normKey := strings.ToLower(strings.TrimSpace(ch.Name))
-				if lockedCharBefore[normKey] || !isAutoRefEligibleCoreCharacter(*ch) {
-					continue
-				}
-				emitProgress("casting", fmt.Sprintf("🎨 [%d/%d] 正在为本章新核心角色「%s」绘制三视图定妆…", stepIdx+1, len(p.Queue), ch.Name), nil)
-				sheetRes, sErr := s.executeNovelAssetImage(ctx, novelAssetImageReq{
-					Kind:         "character",
-					ID:           ch.ID,
-					Name:         ch.Name,
-					RoleTag:      ch.RoleTag,
-					BaseFeatures: ch.BaseFeatures,
-					EraSpec:      chapterBible.EraSpec,
-					Description:  firstStr(ch.Appearance, ch.BaseFeatures),
-					WorldSummary: chapterBible.WorldSummary,
-					Style:        firstStr(chapterBible.Style, p.Style),
-					ModelRef:     p.ImageModelRef,
-					Resolution:   p.Resolution,
-					Wait:         &waitTrue,
-				})
-				if sErr == nil {
-					if refSpec, ok := sheetRes["refSpec"].(generateItemRef); ok && strings.TrimSpace(refSpec.Path) != "" {
-						ch.RefSpecs = []generateItemRef{refSpec}
-						if len(ch.Looks) > 0 {
-							ch.Looks[0].RefSpecs = []generateItemRef{refSpec}
-						}
-						genCnt++
-						emitProgress("casting", fmt.Sprintf("✓ [%d/%d] 已锁定「%s」三视图定妆", stepIdx+1, len(p.Queue), ch.Name), map[string]any{
-							"bible": chapterBible,
-						})
-					}
-				}
-				if genCnt >= 2 {
-					break
-				}
-			}
+			_, _ = s.ensureBibleMissingAssetsLockedParallel(
+				ctx,
+				chapterBible,
+				p.ImageModelRef,
+				p.Resolution,
+				3,
+				func(done, total int, label string, snap *NovelBible) {
+					novelAutopilotMu.Lock()
+					sess.CastingDone = done
+					sess.CastingTotal = total
+					novelAutopilotMu.Unlock()
+					emitProgress("casting", fmt.Sprintf("🎨 [%d/%d] %s", stepIdx+1, len(p.Queue), label), map[string]any{
+						"bible":        snap,
+						"castingDone":  done,
+						"castingTotal": total,
+					})
+				},
+			)
+			novelAutopilotMu.Lock()
+			sess.CastingDone = 0
+			sess.CastingTotal = 0
+			novelAutopilotMu.Unlock()
 		}
 
 		if p.AutoDesignVoices {

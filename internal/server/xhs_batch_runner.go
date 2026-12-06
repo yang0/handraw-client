@@ -1607,15 +1607,6 @@ func (r *XHSBatchRunner) appendNextNovelBookSlice(ctx context.Context, batchID s
 
 	r.setAutopilotStage(batchID, fmt.Sprintf("📚 正在自动切取下一段原文（%s）并拆解分集…", firstStr(sliceLabel, meta.Title)))
 
-	lockedNamesBefore := map[string]bool{}
-	if snapBible != nil {
-		for _, ch := range snapBible.Characters {
-			if len(ch.RefSpecs) > 0 && strings.TrimSpace(ch.Name) != "" {
-				lockedNamesBefore[strings.ToLower(strings.TrimSpace(ch.Name))] = true
-			}
-		}
-	}
-
 	eraSpec := ""
 	bookTitle := firstStr(meta.Title, snapTitle)
 	if snapBible != nil {
@@ -1663,50 +1654,20 @@ func (r *XHSBatchRunner) appendNextNovelBookSlice(ctx context.Context, batchID s
 		mergedBible.Style = snapVisual.Style1
 	}
 
-	// Optional: generate anchor reference sheets for newly introduced core characters (capped at 2 per slice).
+	// Generate anchor reference sheets in parallel for all unlocked on-stage characters, props & scenes (#368).
 	if ap.AutoCoreCharacterRefs && mergedBible != nil {
-		generatedSheets := 0
-		waitTrue := true
-		for idx := range mergedBible.Characters {
-			if ctx.Err() != nil {
-				return 0, false, ctx.Err()
-			}
-			ch := &mergedBible.Characters[idx]
-			normKey := strings.ToLower(strings.TrimSpace(ch.Name))
-			if lockedNamesBefore[normKey] || !isAutoRefEligibleCoreCharacter(*ch) {
-				continue
-			}
-			r.setAutopilotStage(batchID, fmt.Sprintf("🎨 正在为新出场核心角色「%s」自动补定妆基准图…", ch.Name))
-			sheetRes, sErr := r.s.executeNovelAssetImage(ctx, novelAssetImageReq{
-				Kind:         "character",
-				ID:           ch.ID,
-				Name:         ch.Name,
-				RoleTag:      ch.RoleTag,
-				BaseFeatures: ch.BaseFeatures,
-				EraSpec:      mergedBible.EraSpec,
-				Description:  firstStr(ch.Appearance, ch.BaseFeatures),
-				WorldSummary: mergedBible.WorldSummary,
-				Style:        firstStr(mergedBible.Style, snapVisual.Style1),
-				ModelRef:     firstStr(ap.AssetImageModelRef, snapVisual.ModelRef),
-				Resolution:   firstStr(ap.AssetResolution, "1k"),
-				Wait:         &waitTrue,
-			})
-			if sErr != nil {
-				if isCircuitBreakerError(sErr) || snapOnError == OnErrorPause {
-					return 0, false, fmt.Errorf("新出场核心角色「%s」补定妆图失败：%w", ch.Name, sErr)
-				}
-				continue
-			}
-			if refSpec, ok := sheetRes["refSpec"].(generateItemRef); ok && strings.TrimSpace(refSpec.Path) != "" {
-				ch.RefSpecs = []generateItemRef{refSpec}
-				if len(ch.Looks) > 0 {
-					ch.Looks[0].RefSpecs = []generateItemRef{refSpec}
-				}
-				generatedSheets++
-			}
-			if generatedSheets >= 2 {
-				break
-			}
+		generatedSheets, sErr := r.s.ensureBibleMissingAssetsLockedParallel(
+			ctx,
+			mergedBible,
+			firstStr(ap.AssetImageModelRef, snapVisual.ModelRef),
+			firstStr(ap.AssetResolution, "1k"),
+			3,
+			func(done, total int, label string, _ *NovelBible) {
+				r.setAutopilotStage(batchID, fmt.Sprintf("🎨 圣经定妆：%s", label))
+			},
+		)
+		if sErr != nil && (isCircuitBreakerError(sErr) || snapOnError == OnErrorPause) {
+			return 0, false, fmt.Errorf("圣经缺失定妆图自动补齐失败：%w", sErr)
 		}
 		if generatedSheets > 0 && strings.TrimSpace(ap.ProjectID) != "" {
 			if proj, pErr := r.s.loadNovelProject(ap.ProjectID); pErr == nil && proj != nil {

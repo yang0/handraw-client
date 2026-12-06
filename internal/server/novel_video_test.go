@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"image"
@@ -15,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/yang0/handraw-client/internal/settings"
 	"github.com/yang0/handraw-client/internal/store"
@@ -1638,5 +1640,86 @@ func TestNovelComicOnScreenDialogueAndSFXAudioSync(t *testing.T) {
 	}
 	if !strings.Contains(script, "角色「墨大夫」") || !strings.Contains(script, "角色「韩立」") {
 		t.Fatalf("expected Seed-Audio-1.5 prompt to voice both on-screen characters, got:\n%s", script)
+	}
+}
+
+// TestEnsureBibleMissingAssetsLockedParallelCoversAllUnlockedAssets verifies (#368):
+// 1. Already-locked characters (e.g. 韩立 from Chapter 1) are preserved and skipped.
+// 2. Missing arc/supporting characters, props, and scenes are ALL generated in parallel
+//    (instead of being skipped by isAutoRefEligibleCoreCharacter) with live progress updates.
+func TestEnsureBibleMissingAssetsLockedParallelCoversAllUnlockedAssets(t *testing.T) {
+	srv, stop := setupTestServer(t, "http://127.0.0.1:1")
+	defer stop()
+	_, _, _ = setupMockOpenAIForBatch(t)
+	srv.xhsBatch().pollInterval = 25 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	srv.Jobs.Start(ctx, 3)
+
+	bible := NormalizeNovelBible(&NovelBible{
+		Title: "凡人修仙传",
+		Style: "FA-002",
+		Characters: []NovelCharacter{
+			{
+				ID:         "char_1",
+				Name:       "韩立",
+				RoleTag:    "男主",
+				Scope:      "core",
+				Appearance: "十岁农家少年",
+				RefSpecs:   []generateItemRef{{Path: "/already/locked/hanli.png", Role: "角色长相", Label: "韩立"}},
+			},
+			{
+				ID:         "char_2",
+				Name:       "三叔",
+				RoleTag:    "亲戚配角",
+				Scope:      "arc", // previously skipped by isAutoRefEligibleCoreCharacter!
+				Appearance: "四十岁精明酒楼掌柜",
+			},
+			{
+				ID:         "char_3",
+				Name:       "墨大夫",
+				RoleTag:    "师父",
+				Scope:      "arc",
+				Appearance: "五十多岁清瘦黑袍老者",
+			},
+		},
+		Props: []NovelProp{
+			{ID: "prop_1", Name: "绿液小瓶", Description: "掌心大小的墨绿色暗纹神秘小瓶"},
+		},
+		Scenes: []NovelScene{
+			{ID: "scene_1", Name: "青牛镇酒楼", Description: "青砖木楼酒肆大堂"},
+		},
+	})
+
+	var progressDone []int
+	var progressTotal int
+	genCnt, err := srv.ensureBibleMissingAssetsLockedParallel(
+		ctx,
+		bible,
+		"mockxhs:img-1",
+		"1k",
+		3,
+		func(done, total int, _ string, _ *NovelBible) {
+			progressDone = append(progressDone, done)
+			progressTotal = total
+		},
+	)
+	if err != nil {
+		t.Fatalf("ensureBibleMissingAssetsLockedParallel failed: %v", err)
+	}
+	if genCnt != 4 || progressTotal != 4 {
+		t.Fatalf("expected 4 newly locked assets (2 arc chars + 1 prop + 1 scene), got genCnt=%d total=%d", genCnt, progressTotal)
+	}
+	if bible.Characters[0].RefSpecs[0].Path != "/already/locked/hanli.png" {
+		t.Fatalf("expected already-locked 韩立 refSpec untouched, got %+v", bible.Characters[0].RefSpecs)
+	}
+	if len(bible.Characters[1].RefSpecs) == 0 || len(bible.Characters[2].RefSpecs) == 0 {
+		t.Fatalf("expected both arc characters locked, got ch1=%+v ch2=%+v", bible.Characters[1].RefSpecs, bible.Characters[2].RefSpecs)
+	}
+	if len(bible.Props[0].RefSpecs) == 0 || len(bible.Scenes[0].RefSpecs) == 0 {
+		t.Fatalf("expected prop & scene locked, got prop=%+v scene=%+v", bible.Props[0].RefSpecs, bible.Scenes[0].RefSpecs)
+	}
+	if len(progressDone) < 5 || progressDone[0] != 0 || progressDone[len(progressDone)-1] != 4 {
+		t.Fatalf("expected progress callbacks from 0 to 4, got %v", progressDone)
 	}
 }

@@ -2412,9 +2412,9 @@ func TestNovelAutopilotBookAutoSliceIncrementalBibleAndOptionalCoreRefs(t *testi
 	if passerby == nil || len(passerby.RefSpecs) != 0 {
 		t.Fatalf("expected ephemeral character 茶棚酒保 NOT to generate ref sheet, got %+v", passerby)
 	}
-	// Total image generations = 1 new character sheet (南宫婉) + 3 episodes * 2 slides = 7!
-	if imgGenCalls.Load() != 7 {
-		t.Fatalf("expected 7 total image calls (1 core sheet + 3*2 slides), got %d", imgGenCalls.Load())
+	// Total image generations = 4 newly unlocked non-ephemeral Bible assets (南宫婉 + prop + 2 scenes) + 3 episodes * 2 slides = 10 (#368)!
+	if imgGenCalls.Load() != 10 {
+		t.Fatalf("expected 10 total image calls (4 non-ephemeral Bible sheets + 3*2 slides), got %d", imgGenCalls.Load())
 	}
 
 	// Verify persisted Canvas doc was automatically updated with advanced book cursor & 6 episodes!
