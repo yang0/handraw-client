@@ -1905,8 +1905,8 @@ func TestNovelBookHistoryResolvesPreviousChapterStyle(t *testing.T) {
 		} `json:"book"`
 	}
 	_ = json.Unmarshal(rrGet.Body.Bytes(), &getOut)
-	if getOut.Book.History == nil || !getOut.Book.History.HasPreviousChapters || getOut.Book.History.Style != "S128" || getOut.Book.History.ChapterCount != 1 {
-		t.Fatalf("expected canvas history with style S128 & 1 chapter, got %+v", getOut.Book.History)
+	if getOut.Book.History == nil || !getOut.Book.History.HasPreviousChapters || getOut.Book.History.Style != "S128" || getOut.Book.History.ChapterCount != 1 || getOut.Book.History.LastCanvasID != "cv_style_inherit_1" {
+		t.Fatalf("expected canvas history with style S128, 1 chapter & lastCanvasId, got %+v", getOut.Book.History)
 	}
 
 	// 4. Save a serialized NovelProject with 2 chapters and style "S205" -> must resolve chapterCount=2 and style="S205".

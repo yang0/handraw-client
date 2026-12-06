@@ -714,8 +714,10 @@ type NovelBookHistory struct {
 	ChapterCount        int    `json:"chapterCount,omitempty"`
 	Style               string `json:"style,omitempty"`
 	ProjectID           string `json:"projectId,omitempty"`
+	BibleID             string `json:"bibleId,omitempty"`
 	EraSpec             string `json:"eraSpec,omitempty"`
 	NarrativePOV        string `json:"narrativePov,omitempty"`
+	LastCanvasID        string `json:"lastCanvasId,omitempty"`
 	LastCanvasName      string `json:"lastCanvasName,omitempty"`
 	Source              string `json:"source,omitempty"`
 	UpdatedAt           string `json:"updatedAt,omitempty"`
@@ -765,6 +767,7 @@ type novelBookHistoryResolver struct {
 		projectID    string
 	}
 	bibles []struct {
+		docID     string
 		bible     *NovelBible
 		updatedAt string
 	}
@@ -875,9 +878,10 @@ func (s *Server) newNovelBookHistoryResolver() *novelBookHistoryResolver {
 				continue
 			}
 			r.bibles = append(r.bibles, struct {
+				docID     string
 				bible     *NovelBible
 				updatedAt string
-			}{bible: norm, updatedAt: doc.UpdatedAt})
+			}{docID: doc.ID, bible: norm, updatedAt: doc.UpdatedAt})
 		}
 	}
 	return r
@@ -964,6 +968,7 @@ func (r *novelBookHistoryResolver) resolve(bookID, bookTitle string) *NovelBookH
 		hist.HasPreviousChapters = true
 		if cv.updatedAt >= lastCanvasTS {
 			lastCanvasTS = cv.updatedAt
+			hist.LastCanvasID = cv.docID
 			hist.LastCanvasName = cv.docName
 		}
 		if hist.ProjectID == "" && cv.projectID != "" {
@@ -990,6 +995,9 @@ func (r *novelBookHistoryResolver) resolve(bookID, bookTitle string) *NovelBookH
 		hist.HasPreviousChapters = true
 		if hist.ChapterCount == 0 {
 			hist.ChapterCount = 1
+		}
+		if hist.BibleID == "" && entry.docID != "" {
+			hist.BibleID = entry.docID
 		}
 		if hist.EraSpec == "" && b.EraSpec != "" {
 			hist.EraSpec = b.EraSpec

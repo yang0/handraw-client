@@ -1,6 +1,11 @@
 import { api, clear, el, packImg, toast } from "../api.js";
 import { createTextModelPicker } from "../skills-ui.js";
-import { decodeNovelFileBytes } from "./canvas-novel-promo.js";
+import {
+  applyBookBibleHydration,
+  decodeNovelFileBytes,
+  parseChapterSeqFromSlice,
+  resolveRealBibleForBook,
+} from "./canvas-novel-promo.js";
 import { randomFreeStyleCode, resourceName } from "./studio-controls.js";
 
 const ARCHITECT_PRESETS = [
@@ -799,12 +804,22 @@ export function createCanvasArchitectController({
         const sliceReq = selectedNovelSegIndex >= 0
           ? { mode: "segments", segmentStart: selectedNovelSegIndex, segmentEnd: selectedNovelSegIndex }
           : { mode: "opening" };
-        const sliceRes = await api("POST", `/api/canvas/novel/books/${encodeURIComponent(selectedNovelBookId)}/slice`, sliceReq);
+        const [sliceRes, hydratedBible] = await Promise.all([
+          api("POST", `/api/canvas/novel/books/${encodeURIComponent(selectedNovelBookId)}/slice`, sliceReq),
+          resolveRealBibleForBook(selectedNovelBookId, chosenBook?.title || "", chosenNovelHistory),
+        ]);
         const bookTitle = String(chosenBook?.title || "").trim();
+        const resolvedChapterSeq = parseChapterSeqFromSlice(sliceRes, 1);
+        const resolvedProjectId = String(hydratedBible?.projectId || chosenNovelHistory?.projectId || "").trim();
+        const resolvedEraSpec = String(hydratedBible?.eraSpec || chosenNovelHistory?.eraSpec || "").trim();
+        const resolvedPov = String(hydratedBible?.narrativePov || chosenNovelHistory?.narrativePov || "").trim();
+
         const applyBookFields = (n) => {
           n.bookId = selectedNovelBookId;
           if (bookTitle) n.novelTitle = bookTitle;
-          if (chosenNovelHistory?.projectId) n.projectId = chosenNovelHistory.projectId;
+          n.projectId = resolvedProjectId;
+          n.chapterSeq = resolvedChapterSeq;
+          n.chapterId = `ch_${resolvedChapterSeq}`;
           if (chosenBook) {
             n.bookTotalRunes = Number(chosenBook.totalRunes || 0);
             n.bookSegmentCount = Number(chosenBook.segmentCount || 0);
@@ -826,24 +841,33 @@ export function createCanvasArchitectController({
         targetGraph.nodes.forEach((n) => {
           if (n.type === "novel_book") {
             applyBookFields(n);
-            if (chosenNovelHistory?.eraSpec) n.eraSpec = chosenNovelHistory.eraSpec;
+            n.eraSpec = resolvedEraSpec;
           } else if (n.type === "novel_source") {
             applyBookFields(n);
-            if (chosenNovelHistory?.narrativePov) n.narrativePov = chosenNovelHistory.narrativePov;
+            if (resolvedPov) n.narrativePov = resolvedPov;
+            // Wipe hardcoded demo template episodes (《烬雪断簪录》) completely (#346)!
+            n.episodes = [];
+            n.aiPacingReason = "";
+            n.aiStoryCore = "";
+            n.lastAnalyzedTextSig = "";
+            n.previousContext = "";
+            n.incrementalBible = Boolean(hydratedBible);
             if (sliceRes?.text) {
               n.novelText = String(sliceRes.text);
               n.splitMode = "episodes";
             }
           } else if (n.type === "novel_bible") {
-            if (bookTitle) n.novelTitle = bookTitle;
-            if (chosenNovelHistory?.projectId) n.projectId = chosenNovelHistory.projectId;
-            if (chosenNovelHistory?.eraSpec) n.eraSpec = chosenNovelHistory.eraSpec;
-            if (chosenNovelHistory?.narrativePov) n.narrativePov = chosenNovelHistory.narrativePov;
+            applyBookBibleHydration(n, bookTitle, hydratedBible, {
+              projectId: resolvedProjectId,
+              eraSpec: resolvedEraSpec,
+              narrativePov: resolvedPov,
+              overrideStyle: String(selectedNovelStyle || chosenNovelHistory?.style || "").trim(),
+            });
           }
         });
         if (bookTitle) {
           const shortCh = String(sliceRes?.label || "").split("（")[0].trim().slice(0, 12);
-          preboundTitleOverride = shortCh ? `${bookTitle}·${shortCh}` : `${bookTitle}·漫剧工坊`;
+          preboundTitleOverride = shortCh ? `${bookTitle}·${shortCh}` : `${bookTitle}·第${resolvedChapterSeq}章`;
         }
       } catch (e) {
         toast(e?.message || "载入所选小说章节失败，已按空模板创建工作流");
