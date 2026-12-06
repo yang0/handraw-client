@@ -2955,7 +2955,14 @@ export async function renderCanvas(host, ctx, params = {}) {
       const bend = Math.max(45, Math.abs(b.x - a.x) * 0.45);
       const d = `M ${a.x} ${a.y} C ${a.x + bend} ${a.y}, ${b.x - bend} ${b.y}, ${b.x} ${b.y}`;
       const g = document.createElementNS(svgNS, "g");
-      g.setAttribute("class", "pc-wire" + (state.selectedEdgeId === edge.id ? " is-selected" : ""));
+      const toExec = toCard.classList.contains("is-comfy-executing");
+      const fromDone = fromCard.classList.contains("is-comfy-done") || fromCard.classList.contains("is-comfy-executing");
+      g.setAttribute(
+        "class",
+        "pc-wire"
+          + (state.selectedEdgeId === edge.id ? " is-selected" : "")
+          + (toExec ? " is-comfy-flowing" : (fromDone ? " is-comfy-done" : ""))
+      );
       if (edge.id) g.setAttribute("data-edge-id", edge.id);
       const line = document.createElementNS(svgNS, "path");
       line.setAttribute("class", "pc-wire-line");
@@ -3702,8 +3709,30 @@ export async function renderCanvas(host, ctx, params = {}) {
       : node.type === "novel_video" ? " pc-novel-video-node"
       : "";
 
+    let execState = novelPromo?.getNodeExecutionState ? novelPromo.getNodeExecutionState(node) : null;
+    if (!execState && node.type === "batch_runner" && node.batchId) {
+      const bLive = xhsBatch?.getBatchDetail?.(node.batchId);
+      if (bLive?.batch?.status === "running") {
+        const st = bLive.stats || {};
+        const p = st.totalImages > 0 ? Math.round(((st.doneImages || 0) / st.totalImages) * 100) : 0;
+        execState = { status: "executing", badge: st.totalImages > 0 ? `⚡ ${st.doneImages || 0}/${st.totalImages} 图` : "⚡ 运行中", pct: p };
+      } else if ((bLive?.stats?.doneImages || 0) > 0) {
+        execState = { status: "done", badge: `✓ ${bLive.stats.doneImages} 图` };
+      }
+    } else if (!execState && node.type === "output" && node.runId) {
+      const runObj = state.runsById.get(node.runId);
+      if (runObj && (runObj.status === "running" || runObj.status === "queued")) {
+        execState = { status: "executing", badge: "⚡ 生图中", pct: 0 };
+      } else if (runObj?.status === "done") {
+        execState = { status: "done", badge: "✓ 已出图" };
+      }
+    }
+    const comfyCls = execState?.status === "executing"
+      ? " is-comfy-executing"
+      : (execState?.status === "done" ? " is-comfy-done" : "");
+
     const card = el("section", {
-      class: "pc-node" + typeCls + (guidedMode ? " pc-parameter-guided" : "") + (state.selectedId === node.id ? " is-selected" : ""),
+      class: "pc-node" + typeCls + comfyCls + (guidedMode ? " pc-parameter-guided" : "") + (state.selectedId === node.id ? " is-selected" : ""),
       dataset: { card: node.id },
       style: guidedMode ? {} : { left: `${node.x || 36}px`, top: `${node.y || 36}px` },
     });
@@ -3869,7 +3898,15 @@ export async function renderCanvas(host, ctx, params = {}) {
         })()
       : el("strong", null, titleText);
 
+    const execPillEl = execState?.badge
+      ? el("span", {
+          class: "pc-node-exec-pill " + (execState.status === "executing" ? "is-executing" : "is-done"),
+          title: execState.stage || execState.badge,
+        }, execState.badge)
+      : null;
+
     const headActs = el("div", { class: "pc-node-head-acts" },
+      execPillEl,
       !guidedMode
         ? el("button", {
             type: "button",
@@ -4344,7 +4381,18 @@ export async function renderCanvas(host, ctx, params = {}) {
       }, "📕 组成笔记"));
     }
 
-    card.append(head, body);
+    if (execState?.status === "executing") {
+      const hasPct = Number(execState.pct) > 0 && Number(execState.pct) < 100;
+      const execRailEl = el("div", { class: "pc-node-exec-rail", "aria-hidden": "true" },
+        el("div", {
+          class: "pc-node-exec-rail-fill" + (hasPct ? "" : " is-indeterminate"),
+          style: hasPct ? { width: `${Math.min(99, Math.max(6, Number(execState.pct)))}%` } : {},
+        })
+      );
+      card.append(head, execRailEl, body);
+    } else {
+      card.append(head, body);
+    }
     return card;
   }
 

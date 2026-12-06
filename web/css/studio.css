@@ -10384,3 +10384,259 @@ dialog.modal-resource-editor .modal-body {
   .pc-series-ep-item,
   .pc-architect-mode-card { transition: none; }
 }
+
+/* ==================== ComfyUI-Style Node Execution Effects & Inline Live Results (#365, #366) ==================== */
+.pc-node {
+  --comfy-exec: #1d8f5b;
+  --comfy-exec-soft: rgba(29, 143, 91, 0.13);
+}
+.pc-node.is-comfy-executing {
+  border-color: var(--comfy-exec) !important;
+  box-shadow:
+    0 0 0 2px rgba(29, 143, 91, 0.24),
+    0 12px 30px rgba(29, 143, 91, 0.18),
+    var(--shadow-sm);
+  animation: pcComfyNodePulse 2.1s ease-in-out infinite;
+  z-index: 6;
+}
+.pc-node.is-comfy-done {
+  border-color: color-mix(in srgb, var(--comfy-exec) 42%, var(--line));
+}
+@keyframes pcComfyNodePulse {
+  0%, 100% {
+    box-shadow:
+      0 0 0 2px rgba(29, 143, 91, 0.20),
+      0 10px 26px rgba(29, 143, 91, 0.14),
+      var(--shadow-sm);
+  }
+  50% {
+    box-shadow:
+      0 0 0 3.5px rgba(29, 143, 91, 0.36),
+      0 14px 34px rgba(29, 143, 91, 0.26),
+      var(--shadow-sm);
+  }
+}
+
+.pc-node-exec-rail {
+  position: relative;
+  width: 100%;
+  height: 3.5px;
+  background: rgba(29, 143, 91, 0.14);
+  overflow: hidden;
+}
+.pc-node-exec-rail-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #1d8f5b, #34d399, var(--accent));
+  border-radius: 999px;
+  transition: width 0.28s ease;
+}
+.pc-node-exec-rail-fill.is-indeterminate {
+  width: 42% !important;
+  animation: pcComfyRailSweep 1.25s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+@keyframes pcComfyRailSweep {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(260%); }
+}
+
+.pc-node-exec-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+  flex-shrink: 0;
+  max-width: 138px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pc-node-exec-pill.is-executing {
+  background: var(--comfy-exec-soft);
+  color: #146c43;
+  border: 1px solid rgba(29, 143, 91, 0.36);
+}
+.pc-node-exec-pill.is-executing::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--comfy-exec);
+  flex-shrink: 0;
+  animation: pcComfyDotBlink 1s ease-in-out infinite;
+}
+@keyframes pcComfyDotBlink {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.35; transform: scale(0.78); }
+}
+.pc-node-exec-pill.is-done {
+  background: color-mix(in srgb, var(--comfy-exec) 9%, var(--paper));
+  color: #1c6b47;
+  border: 1px solid rgba(29, 143, 91, 0.24);
+}
+
+.pc-node-live-stage-banner {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--comfy-exec) 8%, var(--paper));
+  border: 1px solid rgba(29, 143, 91, 0.34);
+  color: #145a39;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.pc-wire.is-comfy-flowing .pc-wire-line {
+  stroke: #1d8f5b !important;
+  stroke-width: 2.8px !important;
+  stroke-dasharray: 9 6;
+  animation: pcComfyWireFlow 0.62s linear infinite;
+  filter: drop-shadow(0 0 3px rgba(29, 143, 91, 0.32));
+}
+.pc-wire.is-comfy-done .pc-wire-line {
+  stroke: color-mix(in srgb, #1d8f5b 55%, var(--line));
+  stroke-width: 2px;
+}
+@keyframes pcComfyWireFlow {
+  from { stroke-dashoffset: 30; }
+  to { stroke-dashoffset: 0; }
+}
+
+/* Inline Comic Slide Strip inside Node 4 (novel_director) */
+.pc-director-ep-results {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 230px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.pc-director-ep-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+}
+.pc-director-ep-card.is-running {
+  border-color: rgba(29, 143, 91, 0.45);
+  background: color-mix(in srgb, #1d8f5b 5%, var(--paper));
+}
+.pc-director-slide-strip {
+  display: flex;
+  gap: 5px;
+  overflow-x: auto;
+  padding-bottom: 3px;
+}
+.pc-director-slide-thumb {
+  position: relative;
+  width: 50px;
+  height: 66px;
+  border-radius: 6px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  background: var(--surface-2, #f3efe8);
+  flex-shrink: 0;
+  padding: 0;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  color: var(--ink-muted);
+}
+.pc-director-slide-thumb:hover {
+  border-color: var(--accent);
+}
+.pc-director-slide-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.pc-director-slide-tag {
+  position: absolute;
+  left: 2px;
+  bottom: 2px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: rgba(18, 16, 15, 0.68);
+  color: #fff;
+  font-size: 9.5px;
+  line-height: 1.45;
+  pointer-events: none;
+}
+.pc-director-slide-thumb.is-generating {
+  border-color: rgba(29, 143, 91, 0.55);
+  color: #146c43;
+  background: linear-gradient(110deg, rgba(29, 143, 91, 0.08) 25%, rgba(29, 143, 91, 0.22) 50%, rgba(29, 143, 91, 0.08) 75%);
+  background-size: 200% 100%;
+  animation: pcComfySlotShimmer 1.4s linear infinite;
+}
+@keyframes pcComfySlotShimmer {
+  from { background-position: 200% 0; }
+  to { background-position: -200% 0; }
+}
+
+.pc-series-ep-row-wrap {
+  display: flex;
+  align-items: stretch;
+  gap: 5px;
+}
+.pc-series-ep-row-wrap > .pc-series-ep-item {
+  flex: 1;
+  min-width: 0;
+}
+.pc-series-ep-side-acts {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+.pc-series-mini-act {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--card, #fff);
+  color: var(--ink-muted);
+  font-size: 11.5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+}
+.pc-series-mini-act:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.pc-series-mini-act.is-danger:hover {
+  border-color: var(--err, #c43e2f);
+  color: var(--err, #c43e2f);
+  background: rgba(196, 62, 47, 0.08);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pc-node.is-comfy-executing,
+  .pc-node-exec-rail-fill.is-indeterminate,
+  .pc-node-exec-pill.is-executing::before,
+  .pc-wire.is-comfy-flowing .pc-wire-line,
+  .pc-director-slide-thumb.is-generating {
+    animation: none !important;
+  }
+  .pc-node-exec-rail-fill.is-indeterminate {
+    width: 100% !important;
+    transform: none !important;
+  }
+}

@@ -1147,11 +1147,20 @@ export function createNovelVideoController({
   void ensureVideoEnvConfig();
 
   onEvent((msg) => {
-    if (msg?.kind !== "novel_video_progress") return;
+    if ((msg?.type || msg?.kind) !== "novel_video_progress") return;
     const d = msg.data || {};
     if (!d.batchId) return;
     const key = `${d.batchId}:${d.topicId || ""}`;
-    busyByKey.set(key, { pct: Number(d.pct || 0), stage: String(d.stage || "") });
+    const pct = Number(d.pct || 0);
+    if (d.done || pct >= 100) {
+      busyByKey.delete(key);
+      renderStampByKey.set(key, Date.now());
+      if (xhsBatch?.refreshBatchDetail) {
+        void xhsBatch.refreshBatchDetail(d.batchId, true).then(() => renderWorkspace());
+      }
+    } else {
+      busyByKey.set(key, { pct, stage: String(d.stage || "") });
+    }
     if (activeVideoStudio && activeVideoStudio.batchId === d.batchId) {
       activeVideoStudio.onProgress(d);
     } else {
@@ -2649,8 +2658,19 @@ export function createNovelVideoController({
     return [wrap];
   }
 
+  function getBatchVideoBusyState(batchId) {
+    if (!batchId) return null;
+    for (const [k, v] of busyByKey.entries()) {
+      if (k.startsWith(batchId + ":")) {
+        return { busy: true, key: k, pct: Number(v.pct || 0), stage: String(v.stage || "") };
+      }
+    }
+    return null;
+  }
+
   return {
     renderNovelVideoNodeBody,
     openNovelVideoStudioModal,
+    getBatchVideoBusyState,
   };
 }

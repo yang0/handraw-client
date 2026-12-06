@@ -1397,3 +1397,156 @@ func TestNovelSeriesOverviewAndAutopilotVoicePreservation(t *testing.T) {
 		t.Fatalf("expected Chapter 2 scoped ChapterBible preserved without Chapter 1 scene leak, got %+v", gotCh2.ChapterBible)
 	}
 }
+
+// TestNovelSeriesRenameAndDeleteDuplicateChapters verifies (#366):
+// 1. Renaming a chapter and episode updates book segment metadata on disk, NovelProject ledger,
+//    XHSBatchDoc sourceLabels/topics, and canvas sliceLabel.
+// 2. Deleting a duplicate Chapter 2 episode + duplicate canvas removes both from series-overview
+//    without affecting the kept Chapter 2 canvas/batch.
+func TestNovelSeriesRenameAndDeleteDuplicateChapters(t *testing.T) {
+	srv, stop := setupTestServer(t, "")
+	defer stop()
+
+	bookText := "第一章 山村少年\n" + strings.Repeat("韩立在村口望着远山，心中记挂家里弟妹。", 45) +
+		"\n\n第二章 青牛镇\n" + strings.Repeat("马车驶入青牛镇春香酒楼，三叔带着韩立等候管事。", 45)
+	rrImp := doReq(t, srv.Handler(), srv.Token, http.MethodPost, "/api/canvas/novel/books/import", map[string]any{
+		"title":       "凡人修仙传·测试卷",
+		"text":        bookText,
+		"windowRunes": 5000,
+	})
+	if rrImp.Code != http.StatusOK {
+		t.Fatalf("import book failed: %d %s", rrImp.Code, rrImp.Body.String())
+	}
+	var impResp struct {
+		Book NovelBookMeta `json:"book"`
+	}
+	_ = json.Unmarshal(rrImp.Body.Bytes(), &impResp)
+	bookID := impResp.Book.ID
+	if bookID == "" || impResp.Book.SegmentCount < 2 {
+		t.Fatalf("expected >=2 book segments, got %+v", impResp.Book)
+	}
+
+	seg1 := 1
+	proj, err := srv.saveNovelProjectDoc(&NovelProject{
+		ID:     "np_366_test",
+		Title:  "凡人修仙传·测试卷",
+		BookID: bookID,
+		Chapters: []NovelProjectChapter{
+			{ID: "ch_2", Seq: 2, SegmentIndex: &seg1, Title: "第二章 青牛镇", CanvasID: "canvas_ch2_keep", BatchID: "xb_ch2_keep", Status: "done"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("save project: %v", err)
+	}
+
+	putCanvas := func(id, name, batchID string) {
+		raw, _ := json.Marshal(map[string]any{
+			"nodes": []map[string]any{
+				{"id": "bk1", "type": "novel_book", "bookId": bookID, "projectId": proj.ID, "sliceSegmentStart": 1, "sliceLabel": "第二章 青牛镇（1200 字）"},
+				{"id": "dir1", "type": "novel_director", "batchId": batchID},
+			},
+		})
+		if err := srv.DB.PutDoc(&store.Doc{ID: id, Kind: "canvas", Name: name, Data: raw}); err != nil {
+			t.Fatalf("put canvas %s: %v", id, err)
+		}
+	}
+	putCanvas("canvas_ch2_keep", "凡人修仙传·第二章正式版", "xb_ch2_keep")
+	putCanvas("canvas_ch2_dup", "凡人修仙传·第二章重复草稿", "xb_ch2_dup")
+
+	runner := srv.xhsBatch()
+	runner.mu.Lock()
+	_ = runner.saveDocLocked(&XHSBatchDoc{
+		ID:           "xb_ch2_keep",
+		WorkflowKind: "novel_promo",
+		CanvasID:     "canvas_ch2_keep",
+		Status:       "completed",
+		NovelBible:   &NovelBible{Title: "凡人修仙传·测试卷"},
+		NovelAutopilot: &NovelAutopilotConfig{
+			BookID:         bookID,
+			ProjectID:      proj.ID,
+			LastSliceLabel: "第二章 青牛镇",
+		},
+		Items: []BatchTopicItem{
+			{ID: "ep_keep", Topic: "春香酒楼初见王护法", SourceLabel: "第二章 青牛镇", Enabled: true, Status: "done"},
+		},
+	})
+	_ = runner.saveDocLocked(&XHSBatchDoc{
+		ID:           "xb_ch2_dup",
+		WorkflowKind: "novel_promo",
+		CanvasID:     "canvas_ch2_dup",
+		Status:       "completed",
+		NovelBible:   &NovelBible{Title: "凡人修仙传·测试卷"},
+		NovelAutopilot: &NovelAutopilotConfig{
+			BookID:         bookID,
+			ProjectID:      proj.ID,
+			LastSliceLabel: "第二章 青牛镇",
+		},
+		Items: []BatchTopicItem{
+			{ID: "ep_dup", Topic: "第二章重复废稿", SourceLabel: "第二章 青牛镇", Enabled: true, Status: "done"},
+		},
+	})
+	runner.mu.Unlock()
+
+	// 1. Verify overview lists both episodes and both canvases initially
+	rrOv1 := doReq(t, srv.Handler(), srv.Token, http.MethodGet, "/api/canvas/novel/series-overview?bookId="+bookID+"&projectId="+proj.ID, nil)
+	if rrOv1.Code != http.StatusOK {
+		t.Fatalf("overview 1 failed: %d %s", rrOv1.Code, rrOv1.Body.String())
+	}
+	var ov1 struct {
+		Episodes []seriesOverviewEpisode `json:"episodes"`
+		Canvases []map[string]any        `json:"canvases"`
+	}
+	_ = json.Unmarshal(rrOv1.Body.Bytes(), &ov1)
+	if len(ov1.Episodes) != 2 || len(ov1.Canvases) != 2 {
+		t.Fatalf("expected 2 episodes and 2 canvases before cleanup, got eps=%d canvases=%d", len(ov1.Episodes), len(ov1.Canvases))
+	}
+
+	// 2. Rename Chapter 2 + kept episode title
+	rrRen := doReq(t, srv.Handler(), srv.Token, http.MethodPost, "/api/canvas/novel/series-rename", map[string]any{
+		"bookId":          bookID,
+		"projectId":       proj.ID,
+		"segmentIndex":    1,
+		"oldChapterLabel": "第二章 青牛镇",
+		"chapterTitle":    "第2章 七玄门测试",
+		"batchId":         "xb_ch2_keep",
+		"topicId":         "ep_keep",
+		"episodeTitle":    "攀爬炼骨崖",
+	})
+	if rrRen.Code != http.StatusOK {
+		t.Fatalf("series-rename failed: %d %s", rrRen.Code, rrRen.Body.String())
+	}
+	metaAfter, err := loadNovelBookMeta(bookID)
+	if err != nil || metaAfter.Segments[1].Title != "第2章 七玄门测试" {
+		t.Fatalf("expected disk book segment renamed to '第2章 七玄门测试', got err=%v seg=%+v", err, metaAfter)
+	}
+
+	// 3. Delete duplicate Chapter 2 episode AND its duplicate canvas
+	rrDel := doReq(t, srv.Handler(), srv.Token, http.MethodPost, "/api/canvas/novel/series-delete", map[string]any{
+		"scope":        "episode",
+		"bookId":       bookID,
+		"projectId":    proj.ID,
+		"batchId":      "xb_ch2_dup",
+		"topicId":      "ep_dup",
+		"canvasId":     "canvas_ch2_dup",
+		"deleteCanvas": true,
+	})
+	if rrDel.Code != http.StatusOK {
+		t.Fatalf("series-delete failed: %d %s", rrDel.Code, rrDel.Body.String())
+	}
+
+	rrOv2 := doReq(t, srv.Handler(), srv.Token, http.MethodGet, "/api/canvas/novel/series-overview?bookId="+bookID+"&projectId="+proj.ID, nil)
+	if rrOv2.Code != http.StatusOK {
+		t.Fatalf("overview 2 failed: %d %s", rrOv2.Code, rrOv2.Body.String())
+	}
+	var ov2 struct {
+		Episodes []seriesOverviewEpisode `json:"episodes"`
+		Canvases []map[string]any        `json:"canvases"`
+	}
+	_ = json.Unmarshal(rrOv2.Body.Bytes(), &ov2)
+	if len(ov2.Episodes) != 1 || len(ov2.Canvases) != 1 {
+		t.Fatalf("expected 1 kept episode and 1 kept canvas after deleting duplicate, got eps=%+v canvases=%+v", ov2.Episodes, ov2.Canvases)
+	}
+	if ov2.Episodes[0].Topic != "攀爬炼骨崖" || ov2.Episodes[0].ChapterLabel != "第2章 七玄门测试" {
+		t.Fatalf("expected kept episode to reflect renamed chapter & topic, got %+v", ov2.Episodes[0])
+	}
+}

@@ -1583,11 +1583,24 @@ func (s *Server) executeFullEpisodeVideoRender(
 		if overrideCfg != nil {
 			cfg = *overrideCfg
 		}
+		s.Emit("novel_video_progress", map[string]any{
+			"batchId": batchID,
+			"topicId": topicID,
+			"pct":     8,
+			"stage":   "🎬 正在编排 60fps 镜头脚本与多角色台本…",
+		})
 		planned, pErr := s.planEpisodeVideoTimeline(ctx, batchID, topicID, effectiveBible, cfg)
 		if pErr != nil {
 			_, _ = runner.updateItem(batchID, topicID, func(_ *XHSBatchDoc, item *BatchTopicItem) {
 				item.VideoStatus = "failed"
 				item.VideoError = pErr.Error()
+			})
+			s.Emit("novel_video_progress", map[string]any{
+				"batchId": batchID,
+				"topicId": topicID,
+				"pct":     100,
+				"done":    true,
+				"error":   pErr.Error(),
 			})
 			return nil, pErr
 		}
@@ -1608,10 +1621,23 @@ func (s *Server) executeFullEpisodeVideoRender(
 		}
 	}
 	if needTTS {
+		s.Emit("novel_video_progress", map[string]any{
+			"batchId": batchID,
+			"topicId": topicID,
+			"pct":     18,
+			"stage":   "🎙️ 正在合成多角色广播剧对白、旁白与场景拟音…",
+		})
 		if err := s.synthesizeTimelineAudioAndSubtitles(ctx, tl, effectiveBible, ""); err != nil {
 			_, _ = runner.updateItem(batchID, topicID, func(_ *XHSBatchDoc, item *BatchTopicItem) {
 				item.VideoStatus = "failed"
 				item.VideoError = err.Error()
+			})
+			s.Emit("novel_video_progress", map[string]any{
+				"batchId": batchID,
+				"topicId": topicID,
+				"pct":     100,
+				"done":    true,
+				"error":   err.Error(),
 			})
 			return nil, err
 		}
@@ -1643,10 +1669,15 @@ func (s *Server) executeFullEpisodeVideoRender(
 
 	tl.Status = "rendering"
 	err = renderMotionComicMP4(ctx, workDir, outMP4, outSRT, tl, func(pct int, stage string) {
+		// Map internal 0..100 render progress into 28..99 so 100 is strictly terminal completion (#365).
+		mapped := 28 + (pct*71)/100
+		if mapped > 99 {
+			mapped = 99
+		}
 		s.Emit("novel_video_progress", map[string]any{
 			"batchId": batchID,
 			"topicId": topicID,
-			"pct":     pct,
+			"pct":     mapped,
 			"stage":   stage,
 		})
 	})
@@ -1656,6 +1687,13 @@ func (s *Server) executeFullEpisodeVideoRender(
 		_, _ = runner.updateItem(batchID, topicID, func(_ *XHSBatchDoc, item *BatchTopicItem) {
 			item.VideoStatus = "failed"
 			item.VideoError = err.Error()
+		})
+		s.Emit("novel_video_progress", map[string]any{
+			"batchId": batchID,
+			"topicId": topicID,
+			"pct":     100,
+			"done":    true,
+			"error":   err.Error(),
 		})
 		return nil, err
 	}
@@ -1672,6 +1710,14 @@ func (s *Server) executeFullEpisodeVideoRender(
 		item.VideoDurationSec = math.Round(durSec*10) / 10
 		item.VideoStatus = "done"
 		item.VideoError = ""
+	})
+	s.Emit("novel_video_progress", map[string]any{
+		"batchId":   batchID,
+		"topicId":   topicID,
+		"pct":       100,
+		"done":      true,
+		"stage":     "✓ 60fps 无抖动 MP4 压制完成",
+		"videoPath": outMP4,
 	})
 	return tl, nil
 }

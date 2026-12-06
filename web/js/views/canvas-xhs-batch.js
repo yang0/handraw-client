@@ -5033,6 +5033,9 @@ export function createXhsBatchController({
   function handleBatchSSE(data) {
     if (!data?.batch?.id) return;
     const prev = batchDetails.get(data.batch.id) || {};
+    const prevDoneImgs = Number(prev.stats?.doneImages || 0);
+    const nextDoneImgs = Number(data.stats?.doneImages || 0);
+    const needFreshImages = nextDoneImgs > prevDoneImgs || (nextDoneImgs > 0 && !prev.images);
     batchDetails.set(data.batch.id, { ...prev, batch: data.batch, stats: data.stats });
     syncNovelGraphFromAutopilotBatch(data.batch);
     if (activeBannerBatchId === data.batch.id && (!RECOVERABLE_PAUSED_STATUSES.has(data.batch.status) || isBatchOnCurrentCanvas(data.batch.id))) {
@@ -5057,10 +5060,13 @@ export function createXhsBatchController({
     }
 
     clearTimeout(sseRefreshTimer);
-    sseRefreshTimer = setTimeout(() => {
+    sseRefreshTimer = setTimeout(async () => {
       if (activeReviewStudio && activeReviewStudio.batchId === data.batch.id) {
         void activeReviewStudio.refreshFromServer({ forcePaint: false });
         return;
+      }
+      if (needFreshImages) {
+        await refreshBatchDetail(data.batch.id, true);
       }
       if (slideReviewModalOpen) return;
       if (document.activeElement?.dataset?.xhsSlideField === "1") return;
@@ -5086,6 +5092,11 @@ export function createXhsBatchController({
     exportAllBatchPosts,
     exportLongstripBatch,
     getBatchDetail: (batchId) => batchDetails.get(batchId),
+    resolveTopicImages: (batchId, item) => {
+      const d = batchDetails.get(batchId);
+      if (!d || !item) return [];
+      return resolveTopicImagesFromDetail(item, d.runs || {}, d.images || {});
+    },
     refreshBatchDetail,
     renderStyleChip,
   };

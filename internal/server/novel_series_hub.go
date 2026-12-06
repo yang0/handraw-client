@@ -304,6 +304,7 @@ type seriesOverviewEpisode struct {
 	TopicID          string  `json:"topicId"`
 	BatchStatus      string  `json:"batchStatus"`
 	CanvasID         string  `json:"canvasId,omitempty"`
+	CanvasName       string  `json:"canvasName,omitempty"`
 	ChapterLabel     string  `json:"chapterLabel,omitempty"`
 	SegmentIndex     int     `json:"segmentIndex"`
 	EpisodeIndex     int     `json:"episodeIndex"`
@@ -388,11 +389,15 @@ func (s *Server) canvasNovelSeriesOverview(w http.ResponseWriter, r *http.Reques
 		return base != "" && strings.EqualFold(base, cleanTitle)
 	}
 
-	// 1. Collect matching canvas docs
+	// 1. Collect matching canvas docs (including duplicate canvases for the same chapter! #366)
 	canvasTitleMap := map[string]string{}
 	segToCanvasID := map[int]string{}
+	var matchingCanvases []map[string]any
 	if s.DB != nil {
 		if cDocs, err := s.DB.ListDocs("canvas", false); err == nil {
+			sort.Slice(cDocs, func(i, j int) bool {
+				return cDocs[i].UpdatedAt > cDocs[j].UpdatedAt
+			})
 			for _, cd := range cDocs {
 				var raw struct {
 					Nodes []struct {
@@ -400,6 +405,8 @@ func (s *Server) canvasNovelSeriesOverview(w http.ResponseWriter, r *http.Reques
 						BookID            string `json:"bookId"`
 						ProjectID         string `json:"projectId"`
 						NovelTitle        string `json:"novelTitle"`
+						SliceLabel        string `json:"sliceLabel"`
+						BatchID           string `json:"batchId"`
 						ChapterSeq        int    `json:"chapterSeq"`
 						SliceSegmentStart *int   `json:"sliceSegmentStart"`
 					} `json:"nodes"`
@@ -409,6 +416,8 @@ func (s *Server) canvasNovelSeriesOverview(w http.ResponseWriter, r *http.Reques
 				}
 				matched := isSameNovel(cd.Name)
 				segIdx := -1
+				chLbl := ""
+				cBatchID := ""
 				for _, n := range raw.Nodes {
 					if (bookID != "" && strings.TrimSpace(n.BookID) == bookID) ||
 						(proj != nil && strings.TrimSpace(n.ProjectID) == proj.ID) ||
@@ -420,12 +429,26 @@ func (s *Server) canvasNovelSeriesOverview(w http.ResponseWriter, r *http.Reques
 					} else if segIdx < 0 && n.ChapterSeq > 0 && (n.Type == "novel_book" || n.Type == "novel_source") {
 						segIdx = n.ChapterSeq - 1
 					}
+					if chLbl == "" && strings.TrimSpace(n.SliceLabel) != "" {
+						chLbl = strings.TrimSpace(strings.Split(n.SliceLabel, "（")[0])
+					}
+					if cBatchID == "" && strings.TrimSpace(n.BatchID) != "" {
+						cBatchID = strings.TrimSpace(n.BatchID)
+					}
 				}
 				if matched {
 					canvasTitleMap[cd.ID] = cd.Name
 					if segIdx >= 0 && segToCanvasID[segIdx] == "" {
 						segToCanvasID[segIdx] = cd.ID
 					}
+					matchingCanvases = append(matchingCanvases, map[string]any{
+						"id":           cd.ID,
+						"name":         cd.Name,
+						"segmentIndex": segIdx,
+						"chapterLabel": chLbl,
+						"batchId":      cBatchID,
+						"updatedAt":    cd.UpdatedAt,
+					})
 				}
 			}
 		}
@@ -610,6 +633,7 @@ func (s *Server) canvasNovelSeriesOverview(w http.ResponseWriter, r *http.Reques
 						TopicID:          it.ID,
 						BatchStatus:      effBatchStatus,
 						CanvasID:         b.CanvasID,
+						CanvasName:       canvasTitleMap[b.CanvasID],
 						ChapterLabel:     chLbl,
 						SegmentIndex:     segIdx,
 						EpisodeIndex:     idx + 1,
@@ -739,12 +763,16 @@ func (s *Server) canvasNovelSeriesOverview(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
+	if matchingCanvases == nil {
+		matchingCanvases = []map[string]any{}
+	}
 	return map[string]any{
 		"title":           firstStr(cleanTitle, "小说漫剧"),
 		"bookId":          bookID,
 		"projectId":       func() string { if proj != nil { return proj.ID }; return "" }(),
 		"book":            bookOut,
 		"project":         projOut,
+		"canvases":        matchingCanvases,
 		"episodes":        episodes,
 		"activeAutopilot": activeAutopilot,
 		"stats": map[string]any{
@@ -1145,6 +1173,9 @@ func (s *Server) runPerChapterAutopilotCoordinator(ctx context.Context, sess *no
 							ch.Looks[0].RefSpecs = []generateItemRef{refSpec}
 						}
 						genCnt++
+						emitProgress("casting", fmt.Sprintf("✓ [%d/%d] 已锁定「%s」三视图定妆", stepIdx+1, len(p.Queue), ch.Name), map[string]any{
+							"bible": chapterBible,
+						})
 					}
 				}
 				if genCnt >= 2 {
@@ -1154,7 +1185,11 @@ func (s *Server) runPerChapterAutopilotCoordinator(ctx context.Context, sess *no
 		}
 
 		if p.AutoDesignVoices {
-			ensureNovelBibleVoicesConfigured(chapterBible)
+			if ensureNovelBibleVoicesConfigured(chapterBible) {
+				emitProgress("casting", fmt.Sprintf("🎙️ [%d/%d] 已为「%s」出场角色匹配专属声线", stepIdx+1, len(p.Queue), shortChapterLbl), map[string]any{
+					"bible": chapterBible,
+				})
+			}
 		}
 
 		// Sync enriched chapterBible into Project Vault
@@ -1245,14 +1280,28 @@ func (s *Server) runPerChapterAutopilotCoordinator(ctx context.Context, sess *no
 			"batchId": started.ID,
 		})
 
-		// Wait until this chapter's XHSBatchRunner (including synchronous autoSynthesizeEpisodeVideo) finishes
+		// Wait until this chapter's XHSBatchRunner (including synchronous autoSynthesizeEpisodeVideo) finishes,
+		// smoothly transitioning phase from "generating" (Node 4) -> "rendering_video" (Node 5) for ComfyUI node glow (#365)!
 		ticker := time.NewTicker(400 * time.Millisecond)
+		inVideoSynthPhase := false
 		for {
 			select {
 			case <-ctx.Done():
 				ticker.Stop()
 				return
 			case <-ticker.C:
+			}
+			if liveDoc, lErr := s.xhsBatch().loadDoc(started.ID); lErr == nil && liveDoc != nil {
+				stText := strings.TrimSpace(liveDoc.AutopilotStage)
+				wantVideoPhase := strings.Contains(stText, "合成") || strings.Contains(stText, "成片") || strings.Contains(stText, "配音")
+				if wantVideoPhase && !inVideoSynthPhase {
+					inVideoSynthPhase = true
+					emitProgress("rendering_video", fmt.Sprintf("🎞️ [%d/%d] 正在为「%s」合成多角色配音与 60fps 视频…", stepIdx+1, len(p.Queue), shortChapterLbl), map[string]any{
+						"batchId": started.ID,
+					})
+				} else if !wantVideoPhase && inVideoSynthPhase {
+					inVideoSynthPhase = false
+				}
 			}
 			if !s.xhsBatch().isRunning(started.ID) {
 				break
@@ -1301,6 +1350,12 @@ func (s *Server) runPerChapterAutopilotCoordinator(ctx context.Context, sess *no
 		sess.CompletedSegments = append(sess.CompletedSegments, segIdx)
 		shouldStopAfter := sess.StopAfterCurrent
 		novelAutopilotMu.Unlock()
+
+		emitProgress("chapter_done", fmt.Sprintf("✓ [%d/%d] 「%s」漫剧与 MP4 成片已就绪", stepIdx+1, len(p.Queue), shortChapterLbl), map[string]any{
+			"batchId":  started.ID,
+			"episodes": finishedDoc.Items,
+			"bible":    chapterBible,
+		})
 
 		if shouldStopAfter && stepIdx+1 < len(p.Queue) {
 			novelAutopilotMu.Lock()
@@ -1517,4 +1572,394 @@ func (s *Server) canvasNovelAutopilotStart(w http.ResponseWriter, r *http.Reques
 		"totalChapters": len(queue),
 		"segments":      queue,
 	}, nil
+}
+
+func (s *Server) deleteDocSafe(kind, id string) {
+	id = strings.TrimSpace(id)
+	if s.DB == nil || id == "" {
+		return
+	}
+	if doc, err := s.DB.GetDoc(kind, id); err == nil && doc.RemoteID != "" {
+		doc.Deleted = true
+		doc.Dirty = true
+		_ = s.DB.PutDoc(&doc)
+	} else {
+		_ = s.DB.DeleteDocHard(kind, id)
+	}
+}
+
+// canvasNovelSeriesDelete deletes duplicate/unwanted episodes, batches, chapter ledger entries,
+// and/or duplicate chapter canvases (#366).
+func (s *Server) canvasNovelSeriesDelete(w http.ResponseWriter, r *http.Request) (any, error) {
+	var req struct {
+		Scope        string `json:"scope"` // "episode" | "chapter" | "canvas"
+		BookID       string `json:"bookId"`
+		ProjectID    string `json:"projectId"`
+		ChapterID    string `json:"chapterId"`
+		SegmentIndex *int   `json:"segmentIndex"`
+		BatchID      string `json:"batchId"`
+		TopicID      string `json:"topicId"`
+		CanvasID     string `json:"canvasId"`
+		DeleteCanvas bool   `json:"deleteCanvas"`
+		DeleteBatch  *bool  `json:"deleteBatch"`
+		DeleteFiles  *bool  `json:"deleteFiles"`
+	}
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	if req.SegmentIndex != nil && *req.SegmentIndex < 0 {
+		req.SegmentIndex = nil
+	}
+	delBatch := true
+	if req.DeleteBatch != nil {
+		delBatch = *req.DeleteBatch
+	}
+	delFiles := true
+	if req.DeleteFiles != nil {
+		delFiles = *req.DeleteFiles
+	}
+
+	removeTimelineAndVideoFiles := func(bID, tID, fallbackVideoPath, fallbackSubPath string) {
+		bID = strings.TrimSpace(bID)
+		tID = strings.TrimSpace(tID)
+		if bID != "" && tID != "" && s.DB != nil {
+			tlDocID := novelVideoTimelineDocID(bID, tID)
+			if vd, gErr := s.DB.GetDoc(novelVideoDocKind, tlDocID); gErr == nil {
+				var tl NovelVideoTimeline
+				if json.Unmarshal(vd.Data, &tl) == nil && delFiles {
+					if tl.VideoPath != "" {
+						_ = os.Remove(tl.VideoPath)
+					}
+					if tl.SubtitlePath != "" {
+						_ = os.Remove(tl.SubtitlePath)
+					}
+				}
+				_ = s.DB.DeleteDocHard(novelVideoDocKind, tlDocID)
+			}
+		}
+		if delFiles {
+			if strings.TrimSpace(fallbackVideoPath) != "" {
+				_ = os.Remove(strings.TrimSpace(fallbackVideoPath))
+			}
+			if strings.TrimSpace(fallbackSubPath) != "" {
+				_ = os.Remove(strings.TrimSpace(fallbackSubPath))
+			}
+		}
+	}
+
+	batchEmptied := map[string]bool{}
+	bID := strings.TrimSpace(req.BatchID)
+	tID := strings.TrimSpace(req.TopicID)
+
+	// 1. Delete single episode or whole batch
+	if bID != "" && (req.Scope != "canvas" || delBatch) {
+		if s.xhsBatch().isRunning(bID) {
+			_, _ = s.xhsBatch().Cancel(bID)
+		}
+		runner := s.xhsBatch()
+		runner.mu.Lock()
+		if bDoc, lErr := runner.loadDoc(bID); lErr == nil && bDoc != nil {
+			if req.Scope == "episode" && tID != "" {
+				var kept []BatchTopicItem
+				for _, it := range bDoc.Items {
+					if it.ID == tID {
+						removeTimelineAndVideoFiles(bID, it.ID, it.VideoPath, it.SubtitlePath)
+						continue
+					}
+					it.Index = len(kept)
+					kept = append(kept, it)
+				}
+				if len(kept) == 0 {
+					batchEmptied[bID] = true
+				} else {
+					bDoc.Items = kept
+					_ = runner.saveDocLocked(bDoc)
+				}
+			} else {
+				for _, it := range bDoc.Items {
+					removeTimelineAndVideoFiles(bID, it.ID, it.VideoPath, it.SubtitlePath)
+				}
+				batchEmptied[bID] = true
+			}
+		}
+		runner.mu.Unlock()
+		if batchEmptied[bID] {
+			s.deleteDocSafe(xhsBatchDocKind, bID)
+		}
+	}
+
+	// 2. Clean up NovelProject.Chapters entry if chapter scope or emptied batch/deleted canvas
+	pid := strings.TrimSpace(req.ProjectID)
+	if pid == "" && strings.TrimSpace(req.BookID) != "" {
+		if found := s.findNovelProjectByBookOrTitle(req.BookID, ""); found != nil {
+			pid = found.ID
+		}
+	}
+	if pid != "" {
+		if proj, pErr := s.loadNovelProject(pid); pErr == nil && proj != nil {
+			var keptCh []NovelProjectChapter
+			changed := false
+			for _, ch := range proj.Chapters {
+				matchChapterScope := req.Scope == "chapter" && (
+					(strings.TrimSpace(req.ChapterID) != "" && ch.ID == strings.TrimSpace(req.ChapterID)) ||
+					(req.SegmentIndex != nil && ch.SegmentIndex != nil && *ch.SegmentIndex == *req.SegmentIndex))
+				matchEmptiedBatch := ch.BatchID != "" && batchEmptied[ch.BatchID]
+				matchCanvasScope := (req.Scope == "canvas" || req.DeleteCanvas) && strings.TrimSpace(req.CanvasID) != "" && ch.CanvasID == strings.TrimSpace(req.CanvasID) && (ch.BatchID == "" || batchEmptied[ch.BatchID])
+				if matchChapterScope || matchEmptiedBatch || matchCanvasScope {
+					if matchChapterScope && ch.BatchID != "" && !batchEmptied[ch.BatchID] {
+						// Also delete the chapter's owned batch & videos when deleting the whole chapter!
+						runner := s.xhsBatch()
+						runner.mu.Lock()
+						if ob, e := runner.loadDoc(ch.BatchID); e == nil && ob != nil {
+							for _, it := range ob.Items {
+								removeTimelineAndVideoFiles(ch.BatchID, it.ID, it.VideoPath, it.SubtitlePath)
+							}
+						}
+						runner.mu.Unlock()
+						s.deleteDocSafe(xhsBatchDocKind, ch.BatchID)
+					}
+					changed = true
+					continue
+				}
+				keptCh = append(keptCh, ch)
+			}
+			if changed {
+				proj.Chapters = keptCh
+				_, _ = s.saveNovelProjectDoc(proj)
+			}
+		}
+	}
+
+	// 3. Delete duplicate canvas doc if requested
+	if (req.Scope == "canvas" || req.DeleteCanvas) && strings.TrimSpace(req.CanvasID) != "" {
+		cid := strings.TrimSpace(req.CanvasID)
+		// If scope == "canvas" and bID was empty, also check if this canvas owned a dedicated batchId and clean it up
+		if req.Scope == "canvas" && delBatch && bID == "" && s.DB != nil {
+			if cd, cErr := s.DB.GetDoc("canvas", cid); cErr == nil {
+				var g struct {
+					Nodes []struct {
+						BatchID string `json:"batchId"`
+					} `json:"nodes"`
+				}
+				if json.Unmarshal(cd.Data, &g) == nil {
+					for _, n := range g.Nodes {
+						if nbID := strings.TrimSpace(n.BatchID); nbID != "" {
+							runner := s.xhsBatch()
+							runner.mu.Lock()
+							if ob, e := runner.loadDoc(nbID); e == nil && ob != nil && ob.CanvasID == cid {
+								for _, it := range ob.Items {
+									removeTimelineAndVideoFiles(nbID, it.ID, it.VideoPath, it.SubtitlePath)
+								}
+								batchEmptied[nbID] = true
+							}
+							runner.mu.Unlock()
+							if batchEmptied[nbID] {
+								s.deleteDocSafe(xhsBatchDocKind, nbID)
+							}
+						}
+					}
+				}
+			}
+		}
+		s.deleteDocSafe("canvas", cid)
+	}
+
+	return map[string]any{"ok": true}, nil
+}
+
+// canvasNovelSeriesRename updates chapter titles (across NovelBook segments, NovelProject ledger,
+// XHSBatch episode sourceLabels, and Canvas nodes) and/or episode titles & canvas names (#366).
+func (s *Server) canvasNovelSeriesRename(w http.ResponseWriter, r *http.Request) (any, error) {
+	var req struct {
+		BookID          string `json:"bookId"`
+		ProjectID       string `json:"projectId"`
+		ChapterID       string `json:"chapterId"`
+		SegmentIndex    *int   `json:"segmentIndex"`
+		OldChapterLabel string `json:"oldChapterLabel"`
+		NewChapterTitle string `json:"newChapterTitle"`
+		ChapterTitle    string `json:"chapterTitle"`
+		BatchID         string `json:"batchId"`
+		TopicID         string `json:"topicId"`
+		NewEpisodeTitle string `json:"newEpisodeTitle"`
+		EpisodeTitle    string `json:"episodeTitle"`
+		CanvasID        string `json:"canvasId"`
+		NewCanvasName   string `json:"newCanvasName"`
+		CanvasName      string `json:"canvasName"`
+	}
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	if req.SegmentIndex != nil && *req.SegmentIndex < 0 {
+		req.SegmentIndex = nil
+	}
+
+	newCh := strings.TrimSpace(firstStr(req.NewChapterTitle, req.ChapterTitle))
+	oldCh := strings.TrimSpace(strings.Split(req.OldChapterLabel, "（")[0])
+	newEp := strings.TrimSpace(firstStr(req.NewEpisodeTitle, req.EpisodeTitle))
+	newCv := strings.TrimSpace(firstStr(req.NewCanvasName, req.CanvasName))
+	if newCh == "" && newEp == "" && newCv == "" {
+		return nil, bad("请输入新的名称")
+	}
+
+	// 1. Update NovelBookMeta segment title on disk
+	if newCh != "" && strings.TrimSpace(req.BookID) != "" && req.SegmentIndex != nil {
+		bid := strings.TrimSpace(req.BookID)
+		dir := novelBookDir(bid)
+		if dir != "" {
+			if meta, mErr := loadNovelBookMeta(bid); mErr == nil {
+				idx := *req.SegmentIndex
+				if idx >= 0 && idx < len(meta.Segments) {
+					if oldCh == "" {
+						oldCh = strings.TrimSpace(meta.Segments[idx].Title)
+					}
+					meta.Segments[idx].Title = newCh
+					if mb, jErr := json.Marshal(meta); jErr == nil {
+						_ = os.WriteFile(filepath.Join(dir, "meta.json"), mb, 0o644)
+					}
+				}
+			}
+		}
+	}
+
+	replaceLabelPrefix := func(lbl string) string {
+		raw := strings.TrimSpace(lbl)
+		if raw == "" {
+			return newCh
+		}
+		if idx := strings.Index(raw, "（"); idx > 0 {
+			return newCh + raw[idx:]
+		}
+		return newCh
+	}
+
+	// 2. Update NovelProject.Chapters
+	pid := strings.TrimSpace(req.ProjectID)
+	if pid == "" && strings.TrimSpace(req.BookID) != "" {
+		if found := s.findNovelProjectByBookOrTitle(req.BookID, ""); found != nil {
+			pid = found.ID
+		}
+	}
+	if newCh != "" && pid != "" {
+		if proj, pErr := s.loadNovelProject(pid); pErr == nil && proj != nil {
+			modified := false
+			for i := range proj.Chapters {
+				ch := &proj.Chapters[i]
+				matched := (strings.TrimSpace(req.ChapterID) != "" && ch.ID == strings.TrimSpace(req.ChapterID)) ||
+					(req.SegmentIndex != nil && ch.SegmentIndex != nil && *ch.SegmentIndex == *req.SegmentIndex) ||
+					(oldCh != "" && strings.EqualFold(strings.TrimSpace(strings.Split(ch.Title, "（")[0]), oldCh))
+				if matched {
+					ch.Title = newCh
+					if ch.SliceLabel != "" {
+						ch.SliceLabel = replaceLabelPrefix(ch.SliceLabel)
+					}
+					for ei := range ch.Episodes {
+						ch.Episodes[ei].SourceLabel = newCh
+					}
+					modified = true
+				}
+			}
+			if modified {
+				_, _ = s.saveNovelProjectDoc(proj)
+			}
+		}
+	}
+
+	// 3. Update XHSBatchDoc (episode title and/or chapter sourceLabel)
+	if s.DB != nil && (newCh != "" || newEp != "") {
+		if bDocs, err := s.DB.ListDocs(xhsBatchDocKind, false); err == nil {
+			runner := s.xhsBatch()
+			for _, bd := range bDocs {
+				if newCh == "" && bd.ID != strings.TrimSpace(req.BatchID) {
+					continue
+				}
+				runner.mu.Lock()
+				bDoc, lErr := runner.loadDoc(bd.ID)
+				if lErr == nil && bDoc != nil {
+					changed := false
+					for i := range bDoc.Items {
+						it := &bDoc.Items[i]
+						if newEp != "" && bd.ID == strings.TrimSpace(req.BatchID) && it.ID == strings.TrimSpace(req.TopicID) {
+							it.Topic = newEp
+							changed = true
+						}
+						if newCh != "" {
+							curSrc := strings.TrimSpace(strings.Split(it.SourceLabel, "（")[0])
+							if (oldCh != "" && strings.EqualFold(curSrc, oldCh)) ||
+								(bd.ID == strings.TrimSpace(req.BatchID) && strings.TrimSpace(req.TopicID) != "" && it.ID == strings.TrimSpace(req.TopicID)) {
+								it.SourceLabel = newCh
+								changed = true
+							}
+						}
+					}
+					if changed {
+						_ = runner.saveDocLocked(bDoc)
+					}
+				}
+				runner.mu.Unlock()
+			}
+		}
+	}
+
+	// 4. Update matching Canvas docs (canvas name and/or sliceLabel on nodes)
+	if s.DB != nil && (newCv != "" || newCh != "") {
+		if cDocs, err := s.DB.ListDocs("canvas", false); err == nil {
+			for _, cd := range cDocs {
+				isTargetCanvas := strings.TrimSpace(req.CanvasID) != "" && cd.ID == strings.TrimSpace(req.CanvasID)
+				if newCh == "" && !isTargetCanvas {
+					continue
+				}
+				var gMap map[string]any
+				if json.Unmarshal(cd.Data, &gMap) != nil {
+					continue
+				}
+				docModified := false
+				if newCv != "" && isTargetCanvas {
+					cd.Name = newCv
+					docModified = true
+				}
+				if newCh != "" {
+					if rawNodes, ok := gMap["nodes"].([]any); ok {
+						matchedBook := isTargetCanvas
+						for _, rn := range rawNodes {
+							nm, ok := rn.(map[string]any)
+							if !ok {
+								continue
+							}
+							if (strings.TrimSpace(req.BookID) != "" && asString(nm["bookId"]) == strings.TrimSpace(req.BookID)) ||
+								(pid != "" && asString(nm["projectId"]) == pid) {
+								matchedBook = true
+							}
+						}
+						if matchedBook {
+							for _, rn := range rawNodes {
+								nm, ok := rn.(map[string]any)
+								if !ok {
+									continue
+								}
+								segVal, hasSeg := nm["sliceSegmentStart"].(float64)
+								curLbl := strings.TrimSpace(strings.Split(asString(nm["sliceLabel"]), "（")[0])
+								if (req.SegmentIndex != nil && hasSeg && int(segVal) == *req.SegmentIndex) ||
+									(oldCh != "" && curLbl != "" && strings.EqualFold(curLbl, oldCh)) {
+									nm["sliceLabel"] = replaceLabelPrefix(asString(nm["sliceLabel"]))
+									docModified = true
+								}
+							}
+							if oldCh != "" && strings.Contains(cd.Name, oldCh) {
+								cd.Name = strings.Replace(cd.Name, oldCh, newCh, 1)
+								docModified = true
+							}
+						}
+					}
+				}
+				if docModified {
+					if updatedRaw, mErr := json.Marshal(gMap); mErr == nil {
+						cd.Data = updatedRaw
+						_ = s.DB.PutDoc(&cd)
+					}
+				}
+			}
+		}
+	}
+
+	return map[string]any{"ok": true, "newChapterTitle": newCh, "newEpisodeTitle": newEp}, nil
 }
