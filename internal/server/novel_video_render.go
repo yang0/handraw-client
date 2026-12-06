@@ -359,6 +359,20 @@ func catmullRomWeight(x float64) float64 {
 	return 0
 }
 
+// mitchellNetravaliWeight evaluates the Mitchell-Netravali cubic kernel (B=1/3, C=1/3),
+// which maintains near-flat frequency response across all fractional sub-pixel phases [0..1)
+// so slow 60fps vertical comic glides never pulse between sharp and blurry (#359).
+func mitchellNetravaliWeight(x float64) float64 {
+	ax := math.Abs(x)
+	if ax < 1.0 {
+		return (7.0/6.0)*ax*ax*ax - 2.0*ax*ax + 8.0/9.0
+	}
+	if ax < 2.0 {
+		return (-7.0/18.0)*ax*ax*ax + 2.0*ax*ax - (10.0/3.0)*ax + 16.0/9.0
+	}
+	return 0
+}
+
 // resampleCardRGB24 resamples src once into a razor-sharp RGB24 buffer of exact dimensions
 // cardW x cardH using separable Catmull-Rom / area-aware filtering so speech bubbles and
 // hand-drawn ink lines never shimmer during 60fps sub-pixel vertical scrolling.
@@ -501,9 +515,9 @@ func computeCardDimensions(srcW, srcH, outW, outH int, presentationMode string, 
 		cardH = maxInt(1, int(math.Round(float64(outW)/aspect)))
 		return cardW, cardH, 0
 	}
-	// Pre-resample master card at ~98% of viewport width so 0.94x..0.992x 2.5D breathing
-	// always keeps 100% of speech bubbles inside outW while sampling near 1:1 pixel density.
-	padX := maxInt(6, int(math.Round(float64(outW)*0.011)))
+	// Pre-resample master card at ~95.6% of viewport width (exact integer pixel lock) so
+	// horizontal manga strokes & speech bubble text stay 1:1 pixel-sharp with zero shimmer (#359).
+	padX := maxInt(10, int(math.Round(float64(outW)*0.022)))
 	cardW = outW - 2*padX
 	cardH = maxInt(1, int(math.Round(float64(cardW)/aspect)))
 
@@ -544,27 +558,14 @@ func computeShotStagePose(
 
 	baseW := float64(ps.cardW)
 	baseH := float64(ps.cardH)
-	vw := float64(outW)
 	vh := float64(outH)
 
 	isCover := strings.EqualFold(ps.shot.Role, "cover") || ps.shot.Index == 0
 
-	// 1. Sub-pixel 2.5D depth breathing (always <= baseW <= outW, so zero horizontal clipping!)
-	var zoom float64
-	switch {
-	case baseW >= vw*0.995:
-		// Full-bleed vertical strip (9:16 or taller)
-		zoom = 1.0
-	case presentationMode == "page_spotlight":
-		zoom = 0.958 + 0.028*smoothU
-	case isCover:
-		zoom = 0.938 + 0.054*smoothU
-	default:
-		zoom = 0.944 + 0.048*smoothU
-	}
-	drawW = baseW * zoom
-	drawH = baseH * zoom
-	drawX0 = (vw - drawW) * 0.5
+	// 1. Pixel-locked 1:1 horizontal framing (zero 2D micro-zoom shimmer on manga ink & dialogue text! #359)
+	drawW = baseW
+	drawH = baseH
+	drawX0 = float64((outW - ps.cardW) / 2)
 
 	// 2. Vertical stage trajectory
 	stageH := vh
@@ -735,61 +736,82 @@ func blendBackdrops(dst, bgA, bgB []byte, weightB float64) {
 	}
 }
 
-// drawCardDropShadow renders a soft 2.5D floating gallery shadow behind the comic card
-// onto the moving atmospheric backdrop so the comic page separates cleanly in depth!
+// drawCardDropShadow renders a soft sub-pixel continuous floating gallery shadow behind the comic card
+// onto the atmospheric backdrop with zero integer snapping during vertical glide (#359).
 func drawCardDropShadow(dst []byte, outW, outH int, leftX, topY, drawW, drawH float64) {
 	spread := maxInt(10, int(math.Round(float64(outW)*0.018)))
-	x0 := int(math.Round(leftX))
-	wInt := int(math.Round(drawW))
-	sy0 := maxInt(0, int(math.Floor(topY))-spread/2)
-	sy1 := minInt(outH, int(math.Ceil(topY+drawH))+spread)
-	if sy1 <= sy0 || wInt <= 0 {
+	spreadF := float64(spread)
+	rightX := leftX + drawW
+	botY := topY + drawH
+	xLeftStart := maxInt(0, int(math.Floor(leftX))-spread)
+	xLeftEnd := minInt(outW, int(math.Floor(leftX)))
+	xRightStart := maxInt(0, int(math.Ceil(rightX)))
+	xRightEnd := minInt(outW, int(math.Ceil(rightX))+spread)
+	sy0 := maxInt(0, int(math.Floor(topY-spreadF*0.5)))
+	sy1 := minInt(outH, int(math.Ceil(botY+spreadF)))
+	if sy1 <= sy0 || drawW <= 0 {
 		return
 	}
 	for sy := sy0; sy < sy1; sy++ {
+		yf := float64(sy) + 0.5
 		vFade := 1.0
-		if float64(sy) < topY {
-			vFade = math.Max(0, 1.0-(topY-float64(sy))/float64(maxInt(1, spread)))
-		} else if float64(sy) > topY+drawH {
-			vFade = math.Max(0, 1.0-(float64(sy)-(topY+drawH))/float64(maxInt(1, spread)))
+		if yf < topY {
+			vFade = math.Max(0, 1.0-(topY-yf)/(spreadF*0.6))
+		} else if yf > botY {
+			vFade = math.Max(0, 1.0-(yf-botY)/spreadF)
 		}
-		for s := 1; s <= spread; s++ {
-			fall := (1.0 - float64(s)/float64(spread+1)) * vFade
-			mul := uint32(256.0 * (1.0 - 0.56*fall*fall))
-			lx := x0 - s
-			if lx >= 0 && lx < outW {
-				li := (sy*outW + lx) * 3
-				dst[li] = uint8((uint32(dst[li]) * mul) >> 8)
-				dst[li+1] = uint8((uint32(dst[li+1]) * mul) >> 8)
-				dst[li+2] = uint8((uint32(dst[li+2]) * mul) >> 8)
+		if vFade <= 0.002 {
+			continue
+		}
+		for lx := xLeftStart; lx < xLeftEnd; lx++ {
+			dist := leftX - (float64(lx) + 0.5)
+			if dist <= 0 || dist >= spreadF {
+				continue
 			}
-			rx := x0 + wInt - 1 + s
-			if rx >= 0 && rx < outW {
-				ri := (sy*outW + rx) * 3
-				dst[ri] = uint8((uint32(dst[ri]) * mul) >> 8)
-				dst[ri+1] = uint8((uint32(dst[ri+1]) * mul) >> 8)
-				dst[ri+2] = uint8((uint32(dst[ri+2]) * mul) >> 8)
+			fall := (1.0 - dist/spreadF) * vFade
+			mul := uint32(math.Round(256.0 * (1.0 - 0.52*fall*fall)))
+			li := (sy*outW + lx) * 3
+			dst[li] = uint8((uint32(dst[li])*mul + 128) >> 8)
+			dst[li+1] = uint8((uint32(dst[li+1])*mul + 128) >> 8)
+			dst[li+2] = uint8((uint32(dst[li+2])*mul + 128) >> 8)
+		}
+		for rx := xRightStart; rx < xRightEnd; rx++ {
+			dist := (float64(rx) + 0.5) - rightX
+			if dist <= 0 || dist >= spreadF {
+				continue
 			}
+			fall := (1.0 - dist/spreadF) * vFade
+			mul := uint32(math.Round(256.0 * (1.0 - 0.52*fall*fall)))
+			ri := (sy*outW + rx) * 3
+			dst[ri] = uint8((uint32(dst[ri])*mul + 128) >> 8)
+			dst[ri+1] = uint8((uint32(dst[ri+1])*mul + 128) >> 8)
+			dst[ri+2] = uint8((uint32(dst[ri+2])*mul + 128) >> 8)
 		}
 	}
-	botStart := maxInt(0, int(math.Ceil(topY+drawH)))
-	botEnd := minInt(outH, botStart+spread)
+	botStart := maxInt(0, int(math.Floor(botY)))
+	botEnd := minInt(outH, int(math.Ceil(botY+spreadF)))
+	xStart := maxInt(0, int(math.Floor(leftX)))
+	xEnd := minInt(outW, int(math.Ceil(rightX)))
 	for sy := botStart; sy < botEnd; sy++ {
-		fall := 1.0 - float64(sy-botStart)/float64(maxInt(1, spread))
-		mul := uint32(256.0 * (1.0 - 0.52*fall*fall))
-		xStart := maxInt(0, x0)
-		xEnd := minInt(outW, x0+wInt)
+		dist := (float64(sy) + 0.5) - botY
+		if dist <= 0 || dist >= spreadF {
+			continue
+		}
+		fall := 1.0 - dist/spreadF
+		mul := uint32(math.Round(256.0 * (1.0 - 0.48*fall*fall)))
 		for x := xStart; x < xEnd; x++ {
 			idx := (sy*outW + x) * 3
-			dst[idx] = uint8((uint32(dst[idx]) * mul) >> 8)
-			dst[idx+1] = uint8((uint32(dst[idx+1]) * mul) >> 8)
-			dst[idx+2] = uint8((uint32(dst[idx+2]) * mul) >> 8)
+			dst[idx] = uint8((uint32(dst[idx])*mul + 128) >> 8)
+			dst[idx+1] = uint8((uint32(dst[idx+1])*mul + 128) >> 8)
+			dst[idx+2] = uint8((uint32(dst[idx+2])*mul + 128) >> 8)
 		}
 	}
 }
 
-// blitScaledCardSubpixel blits ps.cardRGB at continuous floating-point rect (drawX0, drawTopY, drawW, drawH)
-// using fast precomputed-axis 2D bilinear sub-pixel interpolation + warm reading light + anti-aliased borders!
+// blitScaledCardSubpixel blits ps.cardRGB at continuous floating-point rect (drawX0, drawTopY, drawW, drawH).
+// When pixel-locked horizontally (drawW == cardW, drawH == cardH, integer drawX0), it uses a 1D 4-tap
+// Mitchell-Netravali vertical cubic filter with interpolated rowLights and +128 fixed-point rounding,
+// eliminating both horizontal text shimmer and vertical bilinear blur-pulse jitter (#359).
 func blitScaledCardSubpixel(
 	dst []byte,
 	outW, outH int,
@@ -812,25 +834,155 @@ func blitScaledCardSubpixel(
 		return
 	}
 
-	// Subtle warm antique-paper outer hairline frame
-	if screenXStart >= 3 && screenXEnd <= outW-3 {
-		lx := screenXStart - 2
-		rx := screenXEnd + 1
-		for sy := screenYStart; sy < screenYEnd; sy++ {
-			li := (sy*outW + lx) * 3
-			ri := (sy*outW + rx) * 3
-			dst[li] = uint8((uint32(dst[li])*176 + 232*80) >> 8)
-			dst[li+1] = uint8((uint32(dst[li+1])*176 + 216*80) >> 8)
-			dst[li+2] = uint8((uint32(dst[li+2])*176 + 194*80) >> 8)
-			dst[ri] = uint8((uint32(dst[ri])*176 + 232*80) >> 8)
-			dst[ri+1] = uint8((uint32(dst[ri+1])*176 + 216*80) >> 8)
-			dst[ri+2] = uint8((uint32(dst[ri+2])*176 + 194*80) >> 8)
+	cardStride := ps.cardW * 3
+	maxSrcY := ps.cardH - 1
+
+	// Fast, zero-shimmer 1:1 horizontal path with 4-tap Mitchell-Netravali vertical cubic resampling
+	if math.Abs(drawW-float64(ps.cardW)) < 1e-4 &&
+		math.Abs(drawH-float64(ps.cardH)) < 1e-4 &&
+		math.Abs(drawX0-math.Round(drawX0)) < 1e-4 {
+		x0 := int(math.Round(drawX0))
+		visStartX := maxInt(0, x0)
+		visEndX := minInt(outW, x0+ps.cardW)
+		if visEndX <= visStartX {
+			return
 		}
+		srcByteOff := (visStartX - x0) * 3
+		spanBytes := (visEndX - visStartX) * 3
+
+		for sy := screenYStart; sy < screenYEnd; sy++ {
+			relY := (float64(sy) + 0.5) - drawTopY
+			edgeY := 256
+			if relY < 0.5 {
+				edgeY = maxInt(0, minInt(256, int(math.Round((relY+0.5)*256.0))))
+			} else if relY > drawH-0.5 {
+				edgeY = maxInt(0, minInt(256, int(math.Round((drawH-relY+0.5)*256.0))))
+			}
+			if edgeY <= 0 {
+				continue
+			}
+
+			cy := relY - 0.5
+			if cy < 0 {
+				cy = 0
+			} else if cy > float64(maxSrcY) {
+				cy = float64(maxSrcY)
+			}
+			iyBase := int(math.Floor(cy))
+			frac := cy - float64(iyBase)
+
+			iyM1 := maxInt(0, iyBase-1)
+			iy0 := minInt(maxSrcY, maxInt(0, iyBase))
+			iy1 := minInt(maxSrcY, iyBase+1)
+			iy2 := minInt(maxSrcY, iyBase+2)
+
+			wM1 := int32(math.Round(mitchellNetravaliWeight(frac+1.0) * 256.0))
+			w0 := int32(math.Round(mitchellNetravaliWeight(frac) * 256.0))
+			w1 := int32(math.Round(mitchellNetravaliWeight(1.0-frac) * 256.0))
+			w2 := int32(math.Round(mitchellNetravaliWeight(2.0-frac) * 256.0))
+			w0 += 256 - (wM1 + w0 + w1 + w2)
+
+			wyL := uint32(math.Round(frac * 256.0))
+			wyLInv := 256 - wyL
+			lt0 := rowLights[iy0]
+			lt1 := rowLights[iy1]
+			lr := (lt0.r*wyLInv + lt1.r*wyL + 128) >> 8
+			lg := (lt0.g*wyLInv + lt1.g*wyL + 128) >> 8
+			lb := (lt0.b*wyLInv + lt1.b*wyL + 128) >> 8
+
+			rM1 := ps.cardRGB[iyM1*cardStride+srcByteOff:]
+			r0 := ps.cardRGB[iy0*cardStride+srcByteOff:]
+			r1 := ps.cardRGB[iy1*cardStride+srcByteOff:]
+			r2 := ps.cardRGB[iy2*cardStride+srcByteOff:]
+			dstRow := dst[(sy*outW+visStartX)*3:]
+
+			if edgeY >= 256 {
+				for di := 0; di < spanBytes; di += 3 {
+					vr := (wM1*int32(rM1[di]) + w0*int32(r0[di]) + w1*int32(r1[di]) + w2*int32(r2[di]) + 128) >> 8
+					if vr < 0 {
+						vr = 0
+					} else if vr > 255 {
+						vr = 255
+					}
+					rv := (uint32(vr)*lr + 128) >> 8
+					if rv > 255 {
+						rv = 255
+					}
+
+					vg := (wM1*int32(rM1[di+1]) + w0*int32(r0[di+1]) + w1*int32(r1[di+1]) + w2*int32(r2[di+1]) + 128) >> 8
+					if vg < 0 {
+						vg = 0
+					} else if vg > 255 {
+						vg = 255
+					}
+					gv := (uint32(vg)*lg + 128) >> 8
+					if gv > 255 {
+						gv = 255
+					}
+
+					vb := (wM1*int32(rM1[di+2]) + w0*int32(r0[di+2]) + w1*int32(r1[di+2]) + w2*int32(r2[di+2]) + 128) >> 8
+					if vb < 0 {
+						vb = 0
+					} else if vb > 255 {
+						vb = 255
+					}
+					bv := (uint32(vb)*lb + 128) >> 8
+					if bv > 255 {
+						bv = 255
+					}
+
+					dstRow[di] = uint8(rv)
+					dstRow[di+1] = uint8(gv)
+					dstRow[di+2] = uint8(bv)
+				}
+			} else {
+				ea := uint32(edgeY)
+				eaInv := 256 - ea
+				for di := 0; di < spanBytes; di += 3 {
+					vr := (wM1*int32(rM1[di]) + w0*int32(r0[di]) + w1*int32(r1[di]) + w2*int32(r2[di]) + 128) >> 8
+					if vr < 0 {
+						vr = 0
+					} else if vr > 255 {
+						vr = 255
+					}
+					rv := (uint32(vr)*lr + 128) >> 8
+					if rv > 255 {
+						rv = 255
+					}
+
+					vg := (wM1*int32(rM1[di+1]) + w0*int32(r0[di+1]) + w1*int32(r1[di+1]) + w2*int32(r2[di+1]) + 128) >> 8
+					if vg < 0 {
+						vg = 0
+					} else if vg > 255 {
+						vg = 255
+					}
+					gv := (uint32(vg)*lg + 128) >> 8
+					if gv > 255 {
+						gv = 255
+					}
+
+					vb := (wM1*int32(rM1[di+2]) + w0*int32(r0[di+2]) + w1*int32(r1[di+2]) + w2*int32(r2[di+2]) + 128) >> 8
+					if vb < 0 {
+						vb = 0
+					} else if vb > 255 {
+						vb = 255
+					}
+					bv := (uint32(vb)*lb + 128) >> 8
+					if bv > 255 {
+						bv = 255
+					}
+
+					dstRow[di] = uint8((uint32(dstRow[di])*eaInv + rv*ea + 128) >> 8)
+					dstRow[di+1] = uint8((uint32(dstRow[di+1])*eaInv + gv*ea + 128) >> 8)
+					dstRow[di+2] = uint8((uint32(dstRow[di+2])*eaInv + bv*ea + 128) >> 8)
+				}
+			}
+		}
+		return
 	}
 
 	spanW := screenXEnd - screenXStart
 	maxSrcX := ps.cardW - 1
-	maxSrcY := ps.cardH - 1
 	scaleX := float64(ps.cardW) / drawW
 	scaleY := float64(ps.cardH) / drawH
 
@@ -872,7 +1024,6 @@ func blitScaledCardSubpixel(
 		}
 	}
 
-	cardStride := ps.cardW * 3
 	for sy := screenYStart; sy < screenYEnd; sy++ {
 		relY := (float64(sy) + 0.5) - drawTopY
 		edgeY := 256
@@ -899,7 +1050,11 @@ func blitScaledCardSubpixel(
 		wy := uint32(math.Round((cy - float64(iy0)) * 256.0))
 		wyInv := 256 - wy
 
-		lt := rowLights[iy0]
+		lt0 := rowLights[iy0]
+		lt1 := rowLights[iy1]
+		lr := (lt0.r*wyInv + lt1.r*wy + 128) >> 8
+		lg := (lt0.g*wyInv + lt1.g*wy + 128) >> 8
+		lb := (lt0.b*wyInv + lt1.b*wy + 128) >> 8
 		srcRow0 := ps.cardRGB[iy0*cardStride:]
 		srcRow1 := ps.cardRGB[iy1*cardStride:]
 		dstRow := dst[(sy*outW+screenXStart)*3:]
@@ -907,28 +1062,28 @@ func blitScaledCardSubpixel(
 		ey := uint32(edgeY)
 		for i := 0; i < spanW; i++ {
 			xs := xTab[i]
-			ea := (ey * xs.edgeA) >> 8
+			ea := (ey*xs.edgeA + 128) >> 8
 			if ea == 0 {
 				continue
 			}
 
-			r0 := (uint32(srcRow0[xs.off0])*xs.wxInv + uint32(srcRow0[xs.off1])*xs.wx) >> 8
-			r1 := (uint32(srcRow1[xs.off0])*xs.wxInv + uint32(srcRow1[xs.off1])*xs.wx) >> 8
-			rv := (((r0*wyInv + r1*wy) >> 8) * lt.r) >> 8
+			r0 := (uint32(srcRow0[xs.off0])*xs.wxInv + uint32(srcRow0[xs.off1])*xs.wx + 128) >> 8
+			r1 := (uint32(srcRow1[xs.off0])*xs.wxInv + uint32(srcRow1[xs.off1])*xs.wx + 128) >> 8
+			rv := (((r0*wyInv+r1*wy+128)>>8)*lr + 128) >> 8
 			if rv > 255 {
 				rv = 255
 			}
 
-			g0 := (uint32(srcRow0[xs.off0+1])*xs.wxInv + uint32(srcRow0[xs.off1+1])*xs.wx) >> 8
-			g1 := (uint32(srcRow1[xs.off0+1])*xs.wxInv + uint32(srcRow1[xs.off1+1])*xs.wx) >> 8
-			gv := (((g0*wyInv + g1*wy) >> 8) * lt.g) >> 8
+			g0 := (uint32(srcRow0[xs.off0+1])*xs.wxInv + uint32(srcRow0[xs.off1+1])*xs.wx + 128) >> 8
+			g1 := (uint32(srcRow1[xs.off0+1])*xs.wxInv + uint32(srcRow1[xs.off1+1])*xs.wx + 128) >> 8
+			gv := (((g0*wyInv+g1*wy+128)>>8)*lg + 128) >> 8
 			if gv > 255 {
 				gv = 255
 			}
 
-			b0 := (uint32(srcRow0[xs.off0+2])*xs.wxInv + uint32(srcRow0[xs.off1+2])*xs.wx) >> 8
-			b1 := (uint32(srcRow1[xs.off0+2])*xs.wxInv + uint32(srcRow1[xs.off1+2])*xs.wx) >> 8
-			bv := (((b0*wyInv + b1*wy) >> 8) * lt.b) >> 8
+			b0 := (uint32(srcRow0[xs.off0+2])*xs.wxInv + uint32(srcRow0[xs.off1+2])*xs.wx + 128) >> 8
+			b1 := (uint32(srcRow1[xs.off0+2])*xs.wxInv + uint32(srcRow1[xs.off1+2])*xs.wx + 128) >> 8
+			bv := (((b0*wyInv+b1*wy+128)>>8)*lb + 128) >> 8
 			if bv > 255 {
 				bv = 255
 			}
@@ -940,9 +1095,9 @@ func blitScaledCardSubpixel(
 				dstRow[di+2] = uint8(bv)
 			} else {
 				eaInv := 256 - ea
-				dstRow[di] = uint8((uint32(dstRow[di])*eaInv + rv*ea) >> 8)
-				dstRow[di+1] = uint8((uint32(dstRow[di+1])*eaInv + gv*ea) >> 8)
-				dstRow[di+2] = uint8((uint32(dstRow[di+2])*eaInv + bv*ea) >> 8)
+				dstRow[di] = uint8((uint32(dstRow[di])*eaInv + rv*ea + 128) >> 8)
+				dstRow[di+1] = uint8((uint32(dstRow[di+1])*eaInv + gv*ea + 128) >> 8)
+				dstRow[di+2] = uint8((uint32(dstRow[di+2])*eaInv + bv*ea + 128) >> 8)
 			}
 		}
 	}
@@ -1122,21 +1277,38 @@ func blendDualShotTransition(dst, bufA, bufB []byte, outW, outH int, mode string
 // renderSingleFrameRGB24 renders one exact 60fps frame at floating-point timestamp tMsFloat
 // with zero arbitrary cropping, zero horizontal panning, sub-pixel vertical Webtoon scrolling,
 // progressive horizontal reading spotlight, and dual-buffer cinema transitions (#342).
-// blitParallaxBackdrop copies bg into dst with a subtle 0.28x vertical parallax shift
-// driven by ribbon scroll camCenterY so background and foreground move on separate depth planes!
+// blitParallaxBackdrop copies bg into dst with linearly-interpolated vertical parallax
+// so the atmospheric stage never stair-steps row-by-row behind the gliding comic page (#359).
 func blitParallaxBackdrop(dst, bg []byte, outW, outH int, camCenterY float64) {
 	if len(bg) != outW*outH*3 || outH < 8 {
 		copy(dst, bg)
 		return
 	}
-	// Map camCenterY into a smooth cyclic/bounded vertical offset within +-9% of outH
 	maxShift := float64(outH) * 0.08
 	shift := math.Tanh(camCenterY/float64(maxInt(1, outH*4))) * maxShift
 	rowBytes := outW * 3
+	maxY := outH - 1
 	for y := 0; y < outH; y++ {
 		sy := float64(y)*0.86 + float64(outH)*0.07 + shift
-		y0 := minInt(outH-1, maxInt(0, int(sy)))
-		copy(dst[y*rowBytes:(y+1)*rowBytes], bg[y0*rowBytes:(y0+1)*rowBytes])
+		if sy < 0 {
+			sy = 0
+		} else if sy > float64(maxY) {
+			sy = float64(maxY)
+		}
+		y0 := int(sy)
+		y1 := minInt(maxY, y0+1)
+		wy := uint32(math.Round((sy - float64(y0)) * 256.0))
+		dstRow := dst[y*rowBytes : (y+1)*rowBytes]
+		if wy == 0 || y0 == y1 {
+			copy(dstRow, bg[y0*rowBytes:(y0+1)*rowBytes])
+			continue
+		}
+		wyInv := 256 - wy
+		r0 := bg[y0*rowBytes : (y0+1)*rowBytes]
+		r1 := bg[y1*rowBytes : (y1+1)*rowBytes]
+		for i := 0; i < rowBytes; i++ {
+			dstRow[i] = uint8((uint32(r0[i])*wyInv + uint32(r1[i])*wy + 128) >> 8)
+		}
 	}
 }
 
@@ -1184,11 +1356,8 @@ func renderSingleFrameRGB24(
 	}
 	readU := math.Min(1.0, localMs/readSpanMs)
 
-	// Subtle sub-pixel audio-reactive thud on heavy Foley hits (e.g. door crash / pipe slam)
+	// Zero sinusoidal camera vibration on narration plosives (#359): keep stage motion strictly C1-smooth!
 	impactShiftY := 0.0
-	if audioImpact > 0.12 && !inTransition {
-		impactShiftY = math.Sin(tMsFloat*0.085) * float64(audioImpact) * 3.4
-	}
 
 	if !inTransition {
 		// Clean 2.5D Cinema Stage: ZERO chopped neighbor pages cluttering top/bottom!
@@ -1233,8 +1402,8 @@ func renderSingleFrameRGB24(
 		}
 	}
 
-	if audioImpact > 0.35 && !inTransition {
-		tintCrossTransition(dst, float64(audioImpact-0.35)*0.16, color.RGBA{R: 252, G: 245, B: 232})
+	if cur.shot.ImpactFlash && audioImpact > 0.72 && !inTransition {
+		tintCrossTransition(dst, float64(audioImpact-0.72)*0.18, color.RGBA{R: 252, G: 245, B: 232})
 	}
 
 	// Opening 320ms ink fade-in & closing 850ms cliffhanger dim-out
@@ -1471,9 +1640,9 @@ func renderMotionComicMP4(
 	ffArgs = append(ffArgs,
 		"-c:v", "libx264",
 		"-preset", "veryfast",
-		"-crf", "22",
-		"-maxrate", "6500k",
-		"-bufsize", "13000k",
+		"-crf", "20",
+		"-maxrate", "8500k",
+		"-bufsize", "17000k",
 		"-pix_fmt", "yuv420p",
 		"-c:a", "aac",
 		"-b:a", "192k",

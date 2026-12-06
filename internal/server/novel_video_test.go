@@ -1169,3 +1169,61 @@ func TestChapterScopedBibleExcludesOffStageVaultAssets(t *testing.T) {
 		t.Fatalf("expected new scene_1 神手谷竹林石屋 and returning 七玄门试炼山道 without colliding with 青牛镇茅草农舍, got %v", gotSceneNames)
 	}
 }
+
+func TestMotionComicRendererJitterFreeStagePoseAndSubpixelBlit(t *testing.T) {
+	// 1. Verify Mitchell-Netravali kernel satisfies exact partition of unity across fractional phases (#359)
+	for _, frac := range []float64{0.0, 0.13, 0.25, 0.5, 0.77, 0.99} {
+		sum := mitchellNetravaliWeight(frac+1.0) +
+			mitchellNetravaliWeight(frac) +
+			mitchellNetravaliWeight(1.0-frac) +
+			mitchellNetravaliWeight(2.0-frac)
+		if math.Abs(sum-1.0) > 1e-6 {
+			t.Fatalf("expected Mitchell-Netravali weights at frac=%.2f to sum to 1.0, got %.8f", frac, sum)
+		}
+	}
+
+	// 2. Verify horizontal framing stays pixel-locked 1:1 and vertical glide is strictly monotonic with zero oscillation
+	pngPath := filepath.Join(t.TempDir(), "comic_page.png")
+	makeFourPanelComicPNG(t, pngPath)
+	rgba, err := loadSlideRGBA(pngPath)
+	if err != nil {
+		t.Fatalf("loadSlideRGBA: %v", err)
+	}
+	outW, outH := 540, 960
+	cardW, cardH, cardX0 := computeCardDimensions(rgba.Bounds().Dx(), rgba.Bounds().Dy(), outW, outH, "webtoon_cinema", false)
+	ps := preparedVideoShot{
+		shot:          NovelVideoShot{Index: 1, Role: "body", StartMs: 0, EndMs: 4000, DurationMs: 4000},
+		transition:    "scroll_glide",
+		spotlightMode: "auto",
+		bands:         []NovelReadingBand{{Y0: 0, Y1: 0.5}, {Y0: 0.5, Y1: 1.0}},
+		cardW:         cardW,
+		cardH:         cardH,
+		cardX0:        cardX0,
+		cardRGB:       resampleCardRGB24(rgba, cardW, cardH),
+		backdrop:      buildMoodBackdropRGB(rgba, outW, outH),
+	}
+
+	prevY := math.Inf(1)
+	for step := 0; step <= 60; step++ {
+		u := float64(step) / 60.0
+		x0, topY, w, h := computeShotStagePose(ps, outW, outH, "webtoon_cinema", false, u, 0)
+		if w != float64(cardW) || h != float64(cardH) || x0 != math.Floor(x0) {
+			t.Fatalf("expected 1:1 pixel-locked horizontal framing at u=%.2f, got x0=%.3f w=%.3f (cardW=%d) h=%.3f (cardH=%d)", u, x0, w, cardW, h, cardH)
+		}
+		if topY > prevY+1e-9 {
+			t.Fatalf("expected strictly monotonic smooth vertical glide (no bounce/jitter), got topY=%.4f > prevY=%.4f at step %d", topY, prevY, step)
+		}
+		prevY = topY
+	}
+
+	// 3. Verify high audioImpact spikes on a normal non-ImpactFlash narration shot produce identical jitter-free frames
+	dstQuiet := make([]byte, outW*outH*3)
+	dstLoud := make([]byte, outW*outH*3)
+	scA := make([]byte, outW*outH*3)
+	scB := make([]byte, outW*outH*3)
+	renderSingleFrameRGB24(dstQuiet, scA, scB, outW, outH, []preparedVideoShot{ps}, 24, "webtoon_cinema", false, 1250.0, 0.0, 4000)
+	renderSingleFrameRGB24(dstLoud, scA, scB, outW, outH, []preparedVideoShot{ps}, 24, "webtoon_cinema", false, 1250.0, 0.95, 4000)
+	if !bytes.Equal(dstQuiet, dstLoud) {
+		t.Fatalf("expected normal narration shot frame to be 100%% immune to speech audioImpact camera shake (#359)")
+	}
+}
