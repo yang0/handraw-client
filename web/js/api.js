@@ -346,9 +346,19 @@ export function remoteThumb(src, width = 480, siteBase = "") {
     return src;
   }
   // Only route site-hosted media through /files/remote; third-party URLs
-  // (e.g. pbs.twimg.com) are rejected with 403 by /files/remote (#193).
+  // (e.g. pbs.twimg.com) are rejected with 403 by /files/remote (#193), and
+  // non-media same-site HTML pages (e.g. /?view=work&id=...) must never be
+  // proxied as images (#339).
   if (!isRel && !isProxiedSiteImageURL(full, siteBase)) {
     return full;
+  }
+  try {
+    const parsedPath = isRel ? src.split("?")[0] : new URL(full).pathname;
+    if (!/^\/(?:images|uploads|generated|avatars)\//.test(parsedPath)) {
+      return "";
+    }
+  } catch {
+    return "";
   }
   return `/files/remote?url=${encodeURIComponent(full)}&w=${encodeURIComponent(w)}${mediaTokenQuery()}`;
 }

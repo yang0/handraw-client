@@ -1312,7 +1312,11 @@ export async function renderCanvas(host, ctx, params = {}) {
   }
 
   function expandSourceList(sources, mode = "cartesian") {
-    const clean = sources.filter((s) => (s.values || []).length > 0);
+    const clean = sources.filter((s) => (
+      Array.isArray(s.combinedRows)
+        ? s.combinedRows.length > 0
+        : (Array.isArray(s.values) ? s.values.length > 0 : (s.values != null && s.values !== ""))
+    ));
     return { sources: clean, ...expandRowsFromSources(clean, mode) };
   }
 

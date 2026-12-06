@@ -203,7 +203,10 @@ func resolveRemoteMediaURL(s *Server, rawURL string, width int) (string, error) 
 	if !s.allowedRemoteImageHost(u.Hostname()) {
 		return "", &apiError{Status: 403, Msg: "不允许代理访问非站点图片域名"}
 	}
-	if width > 0 && isSiteMediaPath(u.Path) && isResizableImageExt(u.Path) {
+	if !isSiteMediaPath(u.Path) {
+		return "", bad("仅支持代理站点媒体图片路径")
+	}
+	if width > 0 && isResizableImageExt(u.Path) {
 		canonicalSiteImageBase(s, u)
 		q := u.Query()
 		q.Del("original")

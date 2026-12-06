@@ -251,3 +251,32 @@ func TestSiteClientUsesDedicatedMediaTransport(t *testing.T) {
 		t.Fatal("MediaHTTP must use a dedicated transport separate from JSON API HTTP transport")
 	}
 }
+
+func TestRemoteMediaRejectsNonMediaSitePath(t *testing.T) {
+	var hits atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			http.NotFound(w, r)
+			return
+		}
+		hits.Add(1)
+		http.Error(w, "should not be reached", http.StatusForbidden)
+	}))
+	defer upstream.Close()
+
+	srv, _ := setupTestServer(t, upstream.URL)
+	h := srv.Handler()
+	for _, badTarget := range []string{
+		"/?view=work&id=work_123",
+		upstream.URL + "/?view=work&id=work_123",
+		"https://handraw-style.com/forum/?id=topic_1",
+	} {
+		rr := doReq(t, h, srv.Token, http.MethodGet, "/files/remote?url="+url.QueryEscape(badTarget)+"&w=480", nil)
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for non-media site path %q, got %d %s", badTarget, rr.Code, rr.Body.String())
+		}
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("non-media site paths must never be proxied upstream, got %d hits", hits.Load())
+	}
+}
