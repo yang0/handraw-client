@@ -1328,4 +1328,72 @@ func TestNovelSeriesOverviewAndAutopilotVoicePreservation(t *testing.T) {
 	if len(ov.Episodes) != 2 || ov.Episodes[0].VideoPath != mp4File {
 		t.Fatalf("unexpected series-overview episodes: %+v", ov.Episodes)
 	}
+
+	// 4. Verify multi-chapter snapshots on the SAME canvasId never overwrite each other (#363).
+	seg0 := 0
+	seg1 := 1
+	rrSync0 := doReq(t, srv.Handler(), srv.Token, http.MethodPost, "/api/canvas/novel/projects/"+proj.ID+"/sync-chapter", map[string]any{
+		"chapter": NovelProjectChapter{
+			Seq:          1,
+			SegmentIndex: &seg0,
+			Title:        "第一章 山边小村",
+			CanvasID:     "cv_shared_1",
+			BatchID:      "xb_ch1",
+			StoryCore:    "韩立离家进山参选",
+			Episodes:     []BatchTopicItem{{ID: "ep_c1", Topic: "七玄门收徒"}},
+		},
+		"chapterBible": &NovelBible{
+			Title:      "凡人修仙传",
+			Characters: []NovelCharacter{{ID: "char_1", Name: "韩立", RoleTag: "男主", VoicePrompt: "十岁农家男童音"}},
+			Scenes:     []NovelScene{{ID: "scene_1", Name: "青牛镇茅草农舍", Description: "村口农舍"}},
+		},
+	})
+	if rrSync0.Code != http.StatusOK {
+		t.Fatalf("sync chapter 1 failed: %d %s", rrSync0.Code, rrSync0.Body.String())
+	}
+	rrSync1 := doReq(t, srv.Handler(), srv.Token, http.MethodPost, "/api/canvas/novel/projects/"+proj.ID+"/sync-chapter", map[string]any{
+		"chapter": NovelProjectChapter{
+			Seq:          2,
+			SegmentIndex: &seg1,
+			Title:        "第二章 墨大夫",
+			CanvasID:     "cv_shared_1", // same canvas!
+			BatchID:      "xb_ch2",
+			StoryCore:    "神手谷拜师学无名口诀",
+			Episodes:     []BatchTopicItem{{ID: "ep_c2", Topic: "神手谷暗藏玄机"}},
+		},
+		"chapterBible": &NovelBible{
+			Title:      "凡人修仙传",
+			Characters: []NovelCharacter{{ID: "char_1", Name: "韩立", RoleTag: "男主"}, {ID: "char_2", Name: "墨居仁", RoleTag: "师父"}},
+			Scenes:     []NovelScene{{ID: "scene_2", Name: "神手谷竹林石屋", Description: "竹林药庐"}},
+		},
+	})
+	if rrSync1.Code != http.StatusOK {
+		t.Fatalf("sync chapter 2 failed: %d %s", rrSync1.Code, rrSync1.Body.String())
+	}
+
+	reloadedProj, err := srv.loadNovelProject(proj.ID)
+	if err != nil || len(reloadedProj.Chapters) < 2 {
+		t.Fatalf("expected >=2 distinct chapters preserved on shared canvas, got err=%v chapters=%+v", err, reloadedProj.Chapters)
+	}
+	var gotCh1, gotCh2 *NovelProjectChapter
+	for i := range reloadedProj.Chapters {
+		c := &reloadedProj.Chapters[i]
+		if c.SegmentIndex != nil && *c.SegmentIndex == 0 {
+			gotCh1 = c
+		} else if c.SegmentIndex != nil && *c.SegmentIndex == 1 {
+			gotCh2 = c
+		}
+	}
+	if gotCh1 == nil || gotCh2 == nil {
+		t.Fatalf("expected both seg 0 and seg 1 snapshots saved distinctly, got %+v", reloadedProj.Chapters)
+	}
+	if gotCh1.BatchID != "xb_ch1" || len(gotCh1.Episodes) != 1 || gotCh1.Episodes[0].Topic != "七玄门收徒" {
+		t.Fatalf("expected Chapter 1 snapshot intact (not overwritten by Chapter 2 on same canvasId), got %+v", gotCh1)
+	}
+	if gotCh2.BatchID != "xb_ch2" || len(gotCh2.Episodes) != 1 || gotCh2.Episodes[0].Topic != "神手谷暗藏玄机" {
+		t.Fatalf("expected Chapter 2 snapshot stored cleanly, got %+v", gotCh2)
+	}
+	if gotCh2.ChapterBible == nil || len(gotCh2.ChapterBible.Scenes) != 1 || gotCh2.ChapterBible.Scenes[0].Name != "神手谷竹林石屋" {
+		t.Fatalf("expected Chapter 2 scoped ChapterBible preserved without Chapter 1 scene leak, got %+v", gotCh2.ChapterBible)
+	}
 }

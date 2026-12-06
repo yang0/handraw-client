@@ -1028,7 +1028,7 @@ export function createCanvasArchitectController({
           style: finalNovelStyle,
           autoCharacterRefs: true,
           autoDesignVoices: true,
-          openTheater: true,
+          openTheater: false,
         });
       }
       return;
@@ -1159,7 +1159,7 @@ export function createCanvasArchitectController({
             style: finalNovelStyle,
             autoCharacterRefs: true,
             autoDesignVoices: true,
-            openTheater: true,
+            openTheater: false,
           });
         }
       }, finishDelay);

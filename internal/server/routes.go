@@ -199,6 +199,8 @@ func (s *Server) routes() {
 	m.HandleFunc("DELETE /api/canvas/novel/projects/{id}", s.h(s.canvasNovelProjectDelete))
 	m.HandleFunc("GET /api/canvas/novel/series-overview", s.h(s.canvasNovelSeriesOverview))
 	m.HandleFunc("POST /api/canvas/novel/autopilot/start", s.h(s.canvasNovelAutopilotStart))
+	m.HandleFunc("POST /api/canvas/novel/autopilot/stop", s.h(s.canvasNovelAutopilotStop))
+	m.HandleFunc("GET /api/canvas/novel/autopilot/status", s.h(s.canvasNovelAutopilotStatus))
 	m.HandleFunc("POST /api/canvas/novel/analyze", s.h(s.canvasNovelAnalyze))
 	m.HandleFunc("POST /api/canvas/novel/asset-image", s.h(s.canvasNovelAssetImage))
 	m.HandleFunc("POST /api/canvas/novel/asset-status", s.h(s.canvasNovelAssetStatus))

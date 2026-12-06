@@ -929,6 +929,9 @@ export function createNovelPromoController({
   const inflightProjectLoads = new Set();
   const bookSegmentsById = new Map(); // bookId -> [{ index, title, runeCount }]
   const inflightBookSegLoads = new Set();
+  const localChapterSnapshots = new Map(); // `${bookId || projectId}::seg_${segIdx}` -> chapter node snapshot (#363)
+  let activeAutopilotSession = null; // live multi-chapter coordinator state (#364)
+  let checkedAutopilotBookKey = "";
   const analyzingIds = new Set();
   const importingBookIds = new Set();
   const assetJobs = new Map(); // `${nodeId}:${kind}:${assetId}` -> live job tracking object
@@ -1061,7 +1064,10 @@ export function createNovelPromoController({
 
   function buildCurrentChapterSummary() {
     const { bkNode, sNode, bNode, dNode } = getGraphNovelNodes();
-    const seq = Math.max(1, Number(bkNode?.chapterSeq || sNode?.chapterSeq || 1));
+    const rawSeg = Number.isFinite(Number(bkNode?.sliceSegmentStart)) && Number(bkNode?.sliceSegmentStart) >= 0
+      ? Number(bkNode.sliceSegmentStart)
+      : (Number.isFinite(Number(sNode?.sliceSegmentStart)) && Number(sNode?.sliceSegmentStart) >= 0 ? Number(sNode.sliceSegmentStart) : -1);
+    const seq = rawSeg >= 0 ? rawSeg + 1 : Math.max(1, Number(bkNode?.chapterSeq || sNode?.chapterSeq || 1));
     const eps = Array.isArray(sNode?.episodes) ? sNode.episodes : [];
     const batchLive = dNode?.batchId ? xhsBatch?.getBatchDetail?.(dNode.batchId) : null;
     const doneImages = Number(batchLive?.stats?.doneImages || 0);
@@ -1071,8 +1077,9 @@ export function createNovelPromoController({
     else if (eps.length > 0) status = "analyzed";
     const srcLabel = sNode ? detectEpisodeSourceLabel(sNode) : `第 ${seq} 章`;
     return {
-      id: String(sNode?.chapterId || bkNode?.chapterId || `ch_${seq}`),
+      id: rawSeg >= 0 ? `seg_${rawSeg}` : String(sNode?.chapterId || bkNode?.chapterId || `ch_${seq}`),
       seq,
+      segmentIndex: rawSeg >= 0 ? rawSeg : undefined,
       title: srcLabel || `第 ${seq} 章`,
       sliceLabel: String(bkNode?.sliceLabel || sNode?.sliceLabel || ""),
       startRune: Number(bkNode?.sliceStartRune || sNode?.sliceStartRune || 0),
@@ -1082,6 +1089,9 @@ export function createNovelPromoController({
       episodeCount: eps.length,
       doneImages,
       status,
+      storyCore: String(sNode?.aiStoryCore || ""),
+      pacingReason: String(sNode?.aiPacingReason || ""),
+      episodes: JSON.parse(JSON.stringify(eps)),
       handoffSummary: buildPreviousContextFromEpisodes(eps),
       activeCharacterIds: (bNode?.characters || []).map((c) => c.id).filter(Boolean),
       activePropIds: (bNode?.props || []).map((p) => p.id).filter(Boolean),
@@ -1545,36 +1555,39 @@ export function createNovelPromoController({
         if (loaded) syncHeaderProjectSlot(slotEl);
       });
     }
-    const seq = Math.max(1, Number(bkNode?.chapterSeq || sNode?.chapterSeq || 1));
+    const curSegNow = Number.isFinite(Number(bkNode?.sliceSegmentStart)) && Number(bkNode?.sliceSegmentStart) >= 0
+      ? Number(bkNode.sliceSegmentStart)
+      : (Number.isFinite(Number(sNode?.sliceSegmentStart)) && Number(sNode?.sliceSegmentStart) >= 0 ? Number(sNode.sliceSegmentStart) : -1);
+    const seq = curSegNow >= 0 ? curSegNow + 1 : Math.max(1, Number(bkNode?.chapterSeq || sNode?.chapterSeq || 1));
     const bookTitle = cached?.title || bkNode?.novelTitle || sNode?.novelTitle || bNode?.novelTitle || "连载小说";
     const chapters = Array.isArray(cached?.chapters) ? cached.chapters : [];
-    const totalCh = Math.max(seq, chapters.length || 1);
-    const curChIdx = chapters.findIndex((c) => (state.docId && c.canvasId === state.docId) || (!c.canvasId && c.seq === seq));
-    const prevCanvasCh = curChIdx > 0 ? chapters.slice(0, curChIdx).reverse().find((c) => c.canvasId) : null;
-    const nextCanvasCh = curChIdx >= 0 ? chapters.slice(curChIdx + 1).find((c) => c.canvasId) : null;
+    const totalCh = Math.max(seq, chapters.length || 1, Number(bkNode?.bookSegmentCount || sNode?.bookSegmentCount || 1));
+    const curChIdx = chapters.findIndex((c) => (Number.isFinite(Number(c.segmentIndex)) && Number(c.segmentIndex) === curSegNow) || c.seq === seq);
+    const prevCanvasCh = curChIdx > 0 ? chapters[curChIdx - 1] : null;
+    const nextCanvasCh = (curChIdx >= 0 && curChIdx + 1 < chapters.length) ? chapters[curChIdx + 1] : null;
 
-    if (prevCanvasCh && typeof openCanvasById === "function") {
+    if (prevCanvasCh) {
       slotEl.appendChild(el("button", {
         type: "button",
         class: "btn btn-sm",
         style: { padding: "3px 7px", fontSize: "11.5px" },
-        title: `返回上一章画布：第 ${prevCanvasCh.seq} 章（${prevCanvasCh.title || ""}）`,
-        onClick: () => { void openCanvasById(prevCanvasCh.canvasId); },
+        title: `返回已登记上一章：第 ${prevCanvasCh.seq} 章（${prevCanvasCh.title || ""}）`,
+        onClick: () => { void activateProjectChapterEntry(prevCanvasCh); },
       }, "◀ 上一章"));
     }
     slotEl.appendChild(el("button", {
       type: "button",
       class: "pc-novel-proj-pill",
-      title: "打开小说连载台：一键切换第 1..N 章画布、查看全书资产总库或新建下一章",
+      title: "打开小说连载台：一键切换第 1..N 章、查看全书资产总库",
       onClick: () => { void openNovelProjectModal(); },
     }, `📚 《${bookTitle}》 · 第 ${seq}/${totalCh} 章 ▾`));
-    if (nextCanvasCh && typeof openCanvasById === "function") {
+    if (nextCanvasCh) {
       slotEl.appendChild(el("button", {
         type: "button",
         class: "btn btn-sm",
         style: { padding: "3px 7px", fontSize: "11.5px" },
-        title: `前往下一章画布：第 ${nextCanvasCh.seq} 章（${nextCanvasCh.title || ""}）`,
-        onClick: () => { void openCanvasById(nextCanvasCh.canvasId); },
+        title: `前往已登记下一章：第 ${nextCanvasCh.seq} 章（${nextCanvasCh.title || ""}）`,
+        onClick: () => { void activateProjectChapterEntry(nextCanvasCh); },
       }, "下一章 ▶"));
     }
     slotEl.appendChild(el("button", {
@@ -1695,6 +1708,280 @@ export function createNovelPromoController({
       if (bNode && node.novelTitle && (!bNode.novelTitle || bNode.novelTitle === "烬雪断簪录")) {
         bNode.novelTitle = node.novelTitle;
       }
+    }
+  }
+
+  function makeChapterSnapKey(bookId, projectId, segIdx, startRune = 0) {
+    const scope = String(bookId || projectId || "local").trim();
+    if (Number.isFinite(Number(segIdx)) && Number(segIdx) >= 0) {
+      return `${scope}::seg_${Number(segIdx)}`;
+    }
+    return `${scope}::rune_${Number(startRune || 0)}`;
+  }
+
+  function stashOutgoingChapterSnapshot() {
+    const { bkNode, sNode, bNode, dNode } = getGraphNovelNodes();
+    if (!sNode && !bNode && !dNode) return;
+    const bookId = String(bkNode?.bookId || sNode?.bookId || "").trim();
+    const pid = getActiveProjectId();
+    const segIdx = Number.isFinite(Number(bkNode?.sliceSegmentStart)) && Number(bkNode?.sliceSegmentStart) >= 0
+      ? Number(bkNode.sliceSegmentStart)
+      : (Number.isFinite(Number(sNode?.sliceSegmentStart)) && Number(sNode?.sliceSegmentStart) >= 0 ? Number(sNode.sliceSegmentStart) : -1);
+    const startRune = Number(bkNode?.sliceStartRune ?? sNode?.sliceStartRune ?? 0);
+    const eps = Array.isArray(sNode?.episodes) ? sNode.episodes : [];
+    const hasWork = Boolean(eps.length > 0 || dNode?.batchId || (bNode?.chapterScopedTextSig));
+    if (!hasWork) return;
+
+    const key = makeChapterSnapKey(bookId, pid, segIdx, startRune);
+    localChapterSnapshots.set(key, {
+      segmentIndex: segIdx,
+      startRune,
+      sliceLabel: String(bkNode?.sliceLabel || sNode?.sliceLabel || ""),
+      storyCore: String(sNode?.aiStoryCore || ""),
+      pacingReason: String(sNode?.aiPacingReason || ""),
+      episodes: JSON.parse(JSON.stringify(eps)),
+      chapterBible: bNode ? buildNovelBibleFromNode(bNode, sNode, dNode) : null,
+      batchId: String(dNode?.batchId || ""),
+      handoffSummary: buildPreviousContextFromEpisodes(eps),
+    });
+
+    if (bookId || pid) {
+      void syncCurrentChapterToProject({ silent: true, forceCreate: Boolean(bookId) });
+    }
+  }
+
+  async function findSavedSnapshotForSlice(bookId, projectId, sliceRes) {
+    const segIdx = Number.isFinite(Number(sliceRes?.segmentStart)) && Number(sliceRes?.segmentStart) >= 0
+      ? Number(sliceRes.segmentStart)
+      : -1;
+    const startRune = Number(sliceRes?.startRune || 0);
+    const key = makeChapterSnapKey(bookId, projectId, segIdx, startRune);
+    if (localChapterSnapshots.has(key)) {
+      return localChapterSnapshots.get(key);
+    }
+
+    let proj = projectId ? projectsById.get(projectId) : null;
+    if (!proj && projectId) {
+      proj = await loadProjectDetail(projectId);
+    }
+    const cleanLbl = String(sliceRes?.label || "").split("（")[0].trim();
+    if (proj?.chapters?.length) {
+      const hit = proj.chapters.find((ch) => {
+        if (segIdx >= 0 && Number.isFinite(Number(ch.segmentIndex)) && Number(ch.segmentIndex) === segIdx) return true;
+        if (segIdx >= 0 && ch.segmentIndex === undefined && ch.seq === segIdx + 1 && (ch.episodes?.length || ch.batchId)) return true;
+        if (cleanLbl && String(ch.sliceLabel || ch.title || "").split("（")[0].trim() === cleanLbl && (ch.episodes?.length || ch.batchId)) return true;
+        return false;
+      });
+      if (hit && (hit.episodes?.length || hit.batchId || hit.chapterBible)) {
+        // Rehydrate episodes from batch if hit only recorded batchId earlier
+        let resolvedEps = Array.isArray(hit.episodes) ? hit.episodes : [];
+        if (!resolvedEps.length && hit.batchId && xhsBatch?.refreshBatchDetail) {
+          await xhsBatch.refreshBatchDetail(hit.batchId);
+          const det = xhsBatch.getBatchDetail?.(hit.batchId);
+          if (det?.batch?.items?.length) {
+            resolvedEps = det.batch.items;
+          }
+        }
+        return {
+          segmentIndex: segIdx,
+          startRune,
+          storyCore: hit.storyCore || "",
+          pacingReason: hit.pacingReason || "",
+          episodes: resolvedEps,
+          chapterBible: hit.chapterBible || null,
+          batchId: hit.batchId || "",
+          handoffSummary: hit.handoffSummary || "",
+        };
+      }
+    }
+
+    // Fallback: check series-overview for historical batches produced before per-chapter snapshot storage (#363)
+    if (bookId || projectId) {
+      try {
+        const qs = new URLSearchParams();
+        if (bookId) qs.set("bookId", bookId);
+        if (projectId) qs.set("projectId", projectId);
+        const ov = await api("GET", `/api/canvas/novel/series-overview?${qs.toString()}`);
+        if (ov?.project?.id && !proj) {
+          proj = await loadProjectDetail(ov.project.id, { force: true });
+        }
+        const matchedEps = (ov?.episodes || []).filter((ep) =>
+          (segIdx >= 0 && ep.segmentIndex === segIdx) ||
+          (cleanLbl && ep.chapterLabel && (ep.chapterLabel === cleanLbl || cleanLbl.includes(ep.chapterLabel)))
+        );
+        if (matchedEps.length > 0) {
+          const bId = matchedEps[0].batchId;
+          if (bId && xhsBatch?.refreshBatchDetail) {
+            await xhsBatch.refreshBatchDetail(bId);
+            const det = xhsBatch.getBatchDetail?.(bId);
+            const batchItems = (det?.batch?.items || []).filter((it) =>
+              !cleanLbl || !it.sourceLabel || it.sourceLabel.includes(cleanLbl) || cleanLbl.includes(it.sourceLabel)
+            );
+            return {
+              segmentIndex: segIdx,
+              startRune,
+              storyCore: "",
+              pacingReason: "",
+              episodes: batchItems.length ? batchItems : matchedEps.map((me, i) => ({
+                id: me.topicId,
+                index: i,
+                topic: me.topic,
+                openingHook: me.openingHook || "",
+                imageCount: me.slideCount || 7,
+                enabled: true,
+                status: me.status || "done",
+              })),
+              chapterBible: det?.batch?.novelBible || null,
+              batchId: bId,
+            };
+          }
+        }
+      } catch {
+        // ignore overview fallback errors
+      }
+    }
+    return null;
+  }
+
+  // Synchronized Chapter Switch (#363): stashes outgoing chapter work, applies the new chapter slice,
+  // and updates ALL downstream nodes (Node 2 episodes, Node 3 Bible cast, Node 4 director batch, Node 5 video) together!
+  async function switchChapterSliceAndHydrateNodes(targetNode, sliceRes, { bookMeta = null, toastPrefix = "已切换至" } = {}) {
+    if (!sliceRes) return;
+    stashOutgoingChapterSnapshot();
+
+    const { bkNode, sNode, bNode, dNode } = getGraphNovelNodes();
+    const bookId = String(targetNode?.bookId || bkNode?.bookId || sNode?.bookId || sliceRes.bookId || "").trim();
+    const pid = getActiveProjectId();
+    const segIdx = Number.isFinite(Number(sliceRes.segmentStart)) && Number(sliceRes.segmentStart) >= 0
+      ? Number(sliceRes.segmentStart)
+      : -1;
+
+    applySliceResultToSourceNode(targetNode || bkNode || sNode, bookMeta, sliceRes);
+    if (segIdx >= 0) {
+      if (bkNode) {
+        bkNode.chapterSeq = segIdx + 1;
+        bkNode.chapterId = `seg_${segIdx}`;
+      }
+      if (sNode) {
+        sNode.chapterSeq = segIdx + 1;
+        sNode.chapterId = `seg_${segIdx}`;
+      }
+    }
+
+    const snap = await findSavedSnapshotForSlice(bookId, pid, sliceRes);
+    const proj = pid ? projectsById.get(pid) : null;
+
+    if (snap && (snap.episodes?.length || snap.batchId || snap.chapterBible)) {
+      if (sNode) {
+        sNode.episodes = JSON.parse(JSON.stringify(snap.episodes || [])).map((ep, idx) => ({
+          ...ep,
+          index: idx,
+          enabled: ep.enabled !== false,
+        }));
+        sNode.aiStoryCore = String(snap.storyCore || "");
+        sNode.aiPacingReason = String(snap.pacingReason || "");
+        sNode.lastAnalyzedTextSig = sNode.episodes.length ? computeNovelTextSig(sNode.novelText) : "";
+        sNode.incrementalBible = true;
+      }
+      if (bNode) {
+        if (snap.chapterBible) {
+          applyScopedProjectBibleToNode(bNode, snap.chapterBible);
+          if (proj?.vault) {
+            mergeBibleVoiceDonations(bNode, proj.vault);
+          }
+          bNode.chapterScopedTextSig = computeNovelTextSig(sNode?.novelText || sliceRes.text || "");
+        } else if (proj?.vault) {
+          const scoped = filterBibleListsByChapterText(
+            JSON.parse(JSON.stringify(proj.vault.characters || [])),
+            JSON.parse(JSON.stringify(proj.vault.props || [])),
+            JSON.parse(JSON.stringify(proj.vault.scenes || [])),
+            String(sliceRes.text || ""),
+            bNode
+          );
+          bNode.characters = scoped.characters.map((c, i) => normalizeNovelCharacterItem(c, i));
+          bNode.props = scoped.props.map((p, i) => normalizeNovelPropItem(p, i));
+          bNode.scenes = scoped.scenes.map((sc, i) => normalizeNovelSceneItem(sc, i));
+          bNode.chapterScopedTextSig = "";
+        }
+      }
+      if (dNode) {
+        dNode.batchId = String(snap.batchId || "");
+        state.activeBatchId = dNode.batchId;
+        if (dNode.batchId && xhsBatch?.refreshBatchDetail) {
+          void xhsBatch.refreshBatchDetail(dNode.batchId).then(() => renderWorkspace());
+        }
+      }
+      recordEdit(true);
+      if (toastPrefix) {
+        toast(`${toastPrefix}：${sliceRes.label}（已同步恢复本章分集、设定与成片结果）`);
+      }
+      return;
+    }
+
+    // Brand-new unworked chapter: clear previous chapter's stale episodes, batch, and video cleanly!
+    let prevHandoff = "";
+    if (proj?.chapters?.length && segIdx > 0) {
+      const prevCh = [...proj.chapters]
+        .filter((c) => (Number.isFinite(Number(c.segmentIndex)) ? Number(c.segmentIndex) < segIdx : c.seq <= segIdx) && c.handoffSummary)
+        .pop();
+      if (prevCh?.handoffSummary) prevHandoff = prevCh.handoffSummary;
+    }
+    if (sNode) {
+      sNode.episodes = [];
+      sNode.aiStoryCore = "";
+      sNode.aiPacingReason = "";
+      sNode.lastAnalyzedTextSig = "";
+      sNode.previousContext = prevHandoff;
+      sNode.incrementalBible = true;
+    }
+    if (bNode) {
+      const vaultSource = proj?.vault || buildNovelBibleFromNode(bNode, sNode, dNode);
+      if (vaultSource) {
+        const scoped = filterBibleListsByChapterText(
+          JSON.parse(JSON.stringify(vaultSource.characters || [])),
+          JSON.parse(JSON.stringify(vaultSource.props || [])),
+          JSON.parse(JSON.stringify(vaultSource.scenes || [])),
+          String(sliceRes.text || ""),
+          bNode
+        );
+        bNode.characters = scoped.characters.map((c, i) => normalizeNovelCharacterItem(c, i));
+        bNode.props = scoped.props.map((p, i) => normalizeNovelPropItem(p, i));
+        bNode.scenes = scoped.scenes.map((sc, i) => normalizeNovelSceneItem(sc, i));
+      }
+      bNode.chapterScopedTextSig = "";
+    }
+    if (dNode) {
+      dNode.batchId = "";
+      state.activeBatchId = "";
+    }
+    recordEdit(true);
+    if (toastPrefix) {
+      toast(`${toastPrefix}：${sliceRes.label}（待拆解本章分集，老角色定妆与配音已从总库就绪）`);
+    }
+  }
+
+  async function activateProjectChapterEntry(ch) {
+    if (!ch) return;
+    const { bkNode, sNode } = getGraphNovelNodes();
+    const bookId = String(bkNode?.bookId || sNode?.bookId || "").trim();
+    const segIdx = Number.isFinite(Number(ch.segmentIndex)) && Number(ch.segmentIndex) >= 0
+      ? Number(ch.segmentIndex)
+      : (ch.seq > 0 ? ch.seq - 1 : -1);
+    if (bookId && segIdx >= 0) {
+      try {
+        const res = await api("POST", `/api/canvas/novel/books/${encodeURIComponent(bookId)}/slice`, {
+          mode: "segments",
+          segmentStart: segIdx,
+          segmentEnd: segIdx,
+        });
+        await switchChapterSliceAndHydrateNodes(bkNode || sNode, res, { toastPrefix: `已切换至第 ${ch.seq} 章` });
+        return;
+      } catch {
+        // fall through to canvas jump if slice fails
+      }
+    }
+    if (ch.canvasId && ch.canvasId !== state.docId && typeof openCanvasById === "function") {
+      await openCanvasById(ch.canvasId);
     }
   }
 
@@ -2453,10 +2740,9 @@ export function createNovelPromoController({
             }
           }
           applySliceResultToSourceNode(node, book, previewSlice);
-          recordEdit(true);
+          await switchChapterSliceAndHydrateNodes(node, previewSlice, { bookMeta: book, toastPrefix: "已载入选段" });
           closeModal();
           if (typeof onApplied === "function") onApplied();
-          toast(`已载入选段：${node.sliceLabel}`);
         },
       }, "✅ 应用此选段（送入拆解）"),
     ]);
@@ -3005,16 +3291,13 @@ export function createNovelPromoController({
         hasPrev ? el("button", {
           type: "button",
           class: "btn btn-sm",
-          title: "切回上一章/上一段原文 (#360)",
+          title: "切回上一章/上一段原文并同步恢复该章下游结果 (#360, #363)",
           onClick: async () => {
             try {
               const prevReq = buildPrevSliceRequestPayload(node, node.sliceStartRune, node.sliceWindowRunes || 12000);
               const res = await api("POST", `/api/canvas/novel/books/${encodeURIComponent(node.bookId)}/slice`, prevReq);
-              applySliceResultToSourceNode(node, null, res);
-              node.incrementalBible = true;
-              recordEdit(false);
+              await switchChapterSliceAndHydrateNodes(node, res, { toastPrefix: "已切回上一章" });
               paintAll();
-              toast(`已切回上一章/段：${res.label}`);
             } catch (e) {
               toast(e?.message || "切回上一段失败");
             }
@@ -3027,11 +3310,8 @@ export function createNovelPromoController({
             try {
               const nextReq = buildNextSliceRequestPayload(node, node.sliceEndRune, node.sliceWindowRunes || 12000);
               const res = await api("POST", `/api/canvas/novel/books/${encodeURIComponent(node.bookId)}/slice`, nextReq);
-              applySliceResultToSourceNode(node, null, res);
-              node.incrementalBible = true;
-              recordEdit(false);
+              await switchChapterSliceAndHydrateNodes(node, res, { toastPrefix: "已切入下一章" });
               paintAll();
-              toast(`已切入下一章/段：${res.label}`);
             } catch (e) {
               toast(e?.message || "切入下一段失败");
             }
@@ -3879,13 +4159,38 @@ export function createNovelPromoController({
       }
       const curSegIdx = Number.isFinite(Number(node.sliceSegmentStart)) && Number(node.sliceSegmentStart) >= 0
         ? Number(node.sliceSegmentStart)
-        : -1;
+        : 0;
+      const pidForCheck = getActiveProjectId();
+      const checkKey = `${node.bookId}::${pidForCheck}`;
+      if (checkedAutopilotBookKey !== checkKey) {
+        checkedAutopilotBookKey = checkKey;
+        void api("GET", `/api/canvas/novel/autopilot/status?bookId=${encodeURIComponent(node.bookId)}&projectId=${encodeURIComponent(pidForCheck)}`)
+          .then((r) => {
+            if (r?.session) {
+              activeAutopilotSession = r.session;
+              renderWorkspace();
+            }
+          })
+          .catch(() => {});
+      }
+
+      const isApRunning = Boolean(
+        activeAutopilotSession?.running &&
+        (activeAutopilotSession.bookId === node.bookId || (pidForCheck && activeAutopilotSession.projectId === pidForCheck))
+      );
+      const isApDone = Boolean(
+        !isApRunning &&
+        activeAutopilotSession?.status === "completed" &&
+        activeAutopilotSession.bookId === node.bookId
+      );
+
       const quickJumpSel = (cachedSegs && cachedSegs.length > 1)
         ? (() => {
             const sel = el("select", {
               class: "select select-sm",
+              disabled: isApRunning,
               style: { flex: "1", minWidth: "110px", fontSize: "11.5px", padding: "2px 6px" },
-              title: "直接跳转到指定章节并推送到右侧「本章原文」节点 (#360)",
+              title: "直接跳转到指定章节，并同步更新右侧所有节点为该章状态 (#360, #363)",
             },
               ...cachedSegs.map((sg) => el("option", {
                 value: String(sg.index),
@@ -3900,10 +4205,7 @@ export function createNovelPromoController({
                   segmentStart: targetIdx,
                   segmentEnd: targetIdx,
                 });
-                applySliceResultToSourceNode(node, null, res);
-                if (sNode) sNode.incrementalBible = true;
-                recordEdit(true);
-                toast(`已跳转至：${res.label}`);
+                await switchChapterSliceAndHydrateNodes(node, res, { toastPrefix: "已跳转至" });
               } catch (e) {
                 toast(e?.message || "章节跳转失败");
               }
@@ -3911,6 +4213,204 @@ export function createNovelPromoController({
             return sel;
           })()
         : null;
+
+      // Inline mode switch right on Node 1: Single-Chapter vs Multi-Chapter Auto-Run (#364)
+      const curRunMode = node.runMode === "multi" ? "multi" : "single";
+      const modeSegBar = (cachedSegs && cachedSegs.length > 1 && !isApRunning)
+        ? el("div", { class: "xhs-studio-layout-seg", style: { width: "100%", display: "flex" } },
+            el("button", {
+              type: "button",
+              class: "pc-xhs-gate-chip" + (curRunMode === "single" ? " is-active" : ""),
+              style: { flex: "1", justifyContent: "center" },
+              onClick: () => {
+                node.runMode = "single";
+                renderWorkspace();
+              },
+            }, "📖 单章制作"),
+            el("button", {
+              type: "button",
+              class: "pc-xhs-gate-chip" + (curRunMode === "multi" ? " is-active" : ""),
+              style: { flex: "1", justifyContent: "center" },
+              onClick: () => {
+                node.runMode = "multi";
+                if (!Number.isFinite(Number(node.multiStartSeg)) || Number(node.multiStartSeg) < 0) {
+                  node.multiStartSeg = Math.max(0, curSegIdx);
+                }
+                if (!Number.isFinite(Number(node.multiEndSeg)) || Number(node.multiEndSeg) < node.multiStartSeg) {
+                  node.multiEndSeg = Math.min(cachedSegs.length - 1, node.multiStartSeg + 2);
+                }
+                renderWorkspace();
+              },
+            }, "🤖 多章自动连跑")
+          )
+        : null;
+
+      let activeModeControls = null;
+      if (isApRunning) {
+        const qList = Array.isArray(activeAutopilotSession.queue) ? activeAutopilotSession.queue : [];
+        const doneSet = new Set(activeAutopilotSession.completedSegments || []);
+        const curRunSeg = Number(activeAutopilotSession.currentSegment ?? -1);
+        activeModeControls = el("div", {
+          class: "col",
+          style: { gap: "6px", padding: "8px 9px", borderRadius: "8px", background: "var(--card, #fff)", border: "1px solid var(--accent)" },
+        },
+          el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "6px" } },
+            el("strong", { style: { fontSize: "11.5px", color: "var(--accent)" } }, "🤖 多章自动连跑进行中（画布实时推进）"),
+            el("span", { class: "badge badge-accent mono pc-novel-mini-badge" }, `${doneSet.size}/${qList.length} 章`)
+          ),
+          el("div", { class: "muted", style: { fontSize: "11px", lineHeight: "1.45" } }, activeAutopilotSession.stage || "正在自动执行…"),
+          qList.length ? el("div", { class: "row", style: { gap: "4px", flexWrap: "wrap" } },
+            ...qList.map((sIdx) => {
+              const isDone = doneSet.has(sIdx);
+              const isNow = sIdx === curRunSeg && !isDone;
+              return el("span", {
+                class: "badge pc-novel-mini-badge " + (isDone ? "badge-ok" : (isNow ? "badge-accent" : "")),
+              }, `${isDone ? "✓ " : (isNow ? "⚡ " : "")}第${sIdx + 1}章`);
+            })
+          ) : null,
+          el("div", { class: "row", style: { gap: "5px", flexWrap: "wrap" } },
+            el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              style: { flex: "1" },
+              title: "立即暂停并留在当前章画布由人工接管微调",
+              onClick: async () => {
+                await api("POST", "/api/canvas/novel/autopilot/stop", {
+                  projectId: getActiveProjectId(),
+                  bookId: node.bookId,
+                  mode: "pause_takeover",
+                });
+                toast("⏸ 已暂停连跑，当前章已留在画布各节点供人工微调");
+              },
+            }, "⏸ 暂停并接管"),
+            !activeAutopilotSession.stopAfterCurrent ? el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              title: "等当前这一章的 MP4 合成完毕后自动停下，不再开启后续章节",
+              onClick: async () => {
+                await api("POST", "/api/canvas/novel/autopilot/stop", {
+                  projectId: getActiveProjectId(),
+                  bookId: node.bookId,
+                  mode: "stop_after_current",
+                });
+                toast("⏹ 本章视频完成后将自动停止后续章节");
+              },
+            }, "⏹ 本章完即停") : el("span", { class: "badge pc-novel-mini-badge" }, "⏹ 本章完即停")
+          )
+        );
+      } else if (curRunMode === "multi" && cachedSegs && cachedSegs.length > 1) {
+        const mStart = Math.max(0, Math.min(cachedSegs.length - 1, Number(node.multiStartSeg ?? curSegIdx)));
+        const mEnd = Math.max(mStart, Math.min(cachedSegs.length - 1, Number(node.multiEndSeg ?? Math.min(cachedSegs.length - 1, mStart + 2))));
+        node.multiStartSeg = mStart;
+        node.multiEndSeg = mEnd;
+        const mSpan = mEnd - mStart + 1;
+
+        const mStartSel = el("select", { class: "select select-sm", style: { flex: "1", minWidth: "95px", fontSize: "11.5px" } },
+          ...cachedSegs.map((sg) => el("option", { value: String(sg.index), selected: sg.index === mStart }, sg.title || `第 ${sg.index + 1} 章`))
+        );
+        const mEndSel = el("select", { class: "select select-sm", style: { flex: "1", minWidth: "95px", fontSize: "11.5px" } },
+          ...cachedSegs.map((sg) => el("option", { value: String(sg.index), selected: sg.index === mEnd }, sg.title || `第 ${sg.index + 1} 章`))
+        );
+        mStartSel.addEventListener("change", () => {
+          node.multiStartSeg = Number(mStartSel.value);
+          if (node.multiEndSeg < node.multiStartSeg) node.multiEndSeg = node.multiStartSeg;
+          renderWorkspace();
+        });
+        mEndSel.addEventListener("change", () => {
+          node.multiEndSeg = Math.max(node.multiStartSeg, Number(mEndSel.value));
+          renderWorkspace();
+        });
+
+        const autoRefChk = el("input", { type: "checkbox", checked: node.autoCharRefs !== false });
+        autoRefChk.addEventListener("change", () => { node.autoCharRefs = autoRefChk.checked; });
+        const autoVoiceChk = el("input", { type: "checkbox", checked: node.autoVoices !== false });
+        autoVoiceChk.addEventListener("change", () => { node.autoVoices = autoVoiceChk.checked; });
+
+        activeModeControls = el("div", {
+          class: "col",
+          style: { gap: "6px", padding: "7px 8px", borderRadius: "8px", background: "var(--card, #fff)", border: "1px solid color-mix(in srgb, var(--accent) 36%, var(--line))" },
+        },
+          el("div", { class: "row", style: { gap: "4px", alignItems: "center" } },
+            el("span", { class: "muted", style: { fontSize: "11px", flexShrink: "0" } }, "从"),
+            mStartSel,
+            el("span", { class: "muted", style: { fontSize: "11px", flexShrink: "0" } }, "至"),
+            mEndSel
+          ),
+          el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap" } },
+            el("label", { class: "pc-comic-param-chk", style: { fontSize: "11px" } }, autoRefChk, el("span", null, "新角自动定妆")),
+            el("label", { class: "pc-comic-param-chk", style: { fontSize: "11px" } }, autoVoiceChk, el("span", null, "新角自动配声"))
+          ),
+          el("button", {
+            type: "button",
+            class: "btn btn-sm btn-primary",
+            title: "留在当前画布逐章自动推进右侧 2→3→4→5 全部节点并合成 MP4 视频 (#364)",
+            onClick: () => {
+              void startNovelMultiChapterAutopilot({
+                bookId: node.bookId,
+                segmentStart: mStart,
+                segmentEnd: mEnd,
+                autoCharacterRefs: node.autoCharRefs !== false,
+                autoDesignVoices: node.autoVoices !== false,
+                openTheater: false,
+              });
+            },
+          }, `🚀 在当前画布自动连跑 (${mSpan} 章)`),
+          el("span", { class: "muted", style: { fontSize: "10.5px", lineHeight: "1.35" } },
+            "无需跳转页面，右侧 2~5 步节点将按章自动拆集、锁脸配声、绘分镜并合成 MP4；跑完点「🎬 剧集检阅」连播验收。"
+          )
+        );
+      } else {
+        activeModeControls = el("div", { class: "col", style: { gap: "5px" } },
+          el("div", { class: "row", style: { gap: "4px", alignItems: "center", flexWrap: "wrap" } },
+            el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              disabled: !hasPrev,
+              title: "退回上一章，右侧分集、设定、分镜与视频同步切回上一章结果 (#360, #363)",
+              onClick: async () => {
+                try {
+                  const prevReq = buildPrevSliceRequestPayload(node, node.sliceStartRune || 0, node.sliceWindowRunes || 12000);
+                  const res = await api("POST", `/api/canvas/novel/books/${encodeURIComponent(node.bookId)}/slice`, prevReq);
+                  await switchChapterSliceAndHydrateNodes(node, res, { toastPrefix: "已切回上一章" });
+                } catch (e) {
+                  toast(e?.message || "切回上一段失败");
+                }
+              },
+            }, "⏮ 上一章"),
+            quickJumpSel,
+            el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              disabled: !hasMoreNext,
+              title: "切入下一章，右侧节点自动清空旧章残留（若下一章已做过则自动恢复） (#363)",
+              onClick: async () => {
+                try {
+                  const nextReq = buildNextSliceRequestPayload(node, node.sliceEndRune || 0, node.sliceWindowRunes || 12000);
+                  const res = await api("POST", `/api/canvas/novel/books/${encodeURIComponent(node.bookId)}/slice`, nextReq);
+                  await switchChapterSliceAndHydrateNodes(node, res, { toastPrefix: "已切入下一章" });
+                } catch (e) {
+                  toast(e?.message || "切入下一段失败");
+                }
+              },
+            }, "下一章 ⏭")
+          ),
+          el("div", { class: "row", style: { gap: "5px", flexWrap: "wrap" } },
+            el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              style: { flex: "1" },
+              onClick: () => openBookNavigatorModal(node, () => renderWorkspace()),
+            }, "🔍 搜名场面"),
+            el("button", {
+              type: "button",
+              class: "btn btn-sm" + (isApDone ? " btn-primary" : ""),
+              style: { flex: "1" },
+              title: "集中查看本书已做章节数，并连续播放检阅全部 MP4 视频成片 (#361)",
+              onClick: () => { void openNovelSeriesTheaterModal(); },
+            }, isApDone ? "🎬 检阅连跑成片" : "🎬 剧集检阅")
+          )
+        );
+      }
 
       bookSection = el("div", { class: "pc-novel-book-banner col", style: { gap: "6px" } },
         el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "6px" } },
@@ -3940,64 +4440,8 @@ export function createNovelPromoController({
         el("div", { class: "muted mono", style: { fontSize: "11px" } },
           `当前选段：${node.sliceLabel || (sNode?.novelText ? formatNovelCharCount(sNode.novelText) : "尚未选段")}`
         ),
-        el("div", { class: "row", style: { gap: "4px", alignItems: "center", flexWrap: "wrap" } },
-          el("button", {
-            type: "button",
-            class: "btn btn-sm",
-            disabled: !hasPrev,
-            title: "退回上一章/上一段并同步右侧原文 (#360)",
-            onClick: async () => {
-              try {
-                const prevReq = buildPrevSliceRequestPayload(node, node.sliceStartRune || 0, node.sliceWindowRunes || 12000);
-                const res = await api("POST", `/api/canvas/novel/books/${encodeURIComponent(node.bookId)}/slice`, prevReq);
-                applySliceResultToSourceNode(node, null, res);
-                if (sNode) sNode.incrementalBible = true;
-                recordEdit(true);
-                toast(`已切回上一章/段：${res.label}`);
-              } catch (e) {
-                toast(e?.message || "切回上一段失败");
-              }
-            },
-          }, "⏮ 上一章"),
-          quickJumpSel,
-          el("button", {
-            type: "button",
-            class: "btn btn-sm",
-            disabled: !hasMoreNext,
-            title: "顺序切入紧邻下一章/段并自动推送到右侧「本章原文」节点",
-            onClick: async () => {
-              try {
-                const nextReq = buildNextSliceRequestPayload(node, node.sliceEndRune || 0, node.sliceWindowRunes || 12000);
-                const res = await api("POST", `/api/canvas/novel/books/${encodeURIComponent(node.bookId)}/slice`, nextReq);
-                applySliceResultToSourceNode(node, null, res);
-                if (sNode) sNode.incrementalBible = true;
-                recordEdit(true);
-                toast(`已切入下一章/段并推送至本章：${res.label}`);
-              } catch (e) {
-                toast(e?.message || "切入下一段失败");
-              }
-            },
-          }, "下一章 ⏭")
-        ),
-        el("div", { class: "row", style: { gap: "5px", flexWrap: "wrap" } },
-          el("button", {
-            type: "button",
-            class: "btn btn-sm btn-primary",
-            title: "多选连续章节，中间全部交由 AI 自动决策（锁脸、配音、分镜、配乐、60fps 视频），最后集中检阅成片 (#362)",
-            onClick: () => { void openMultiChapterAutopilotModal(node); },
-          }, "🤖 多章全自动出片"),
-          el("button", {
-            type: "button",
-            class: "btn btn-sm",
-            title: "查看本书已做多少章，并集中连续播放检阅全部章节成片视频 (#361)",
-            onClick: () => { void openNovelSeriesTheaterModal(); },
-          }, "🎬 剧集检阅"),
-          el("button", {
-            type: "button",
-            class: "btn btn-sm",
-            onClick: () => openBookNavigatorModal(node, () => renderWorkspace()),
-          }, "🔍 搜名场面")
-        )
+        modeSegBar,
+        activeModeControls
       );
     } else {
       bookSection = el("div", { class: "pc-novel-book-empty" },
@@ -4019,23 +4463,24 @@ export function createNovelPromoController({
         if (loaded) renderWorkspace();
       });
     }
-    const curSeq = Math.max(1, Number(node.chapterSeq || sNode?.chapterSeq || 1));
+    const curSegForChips = Number.isFinite(Number(node.sliceSegmentStart)) && Number(node.sliceSegmentStart) >= 0
+      ? Number(node.sliceSegmentStart)
+      : (Number.isFinite(Number(sNode?.sliceSegmentStart)) && Number(sNode?.sliceSegmentStart) >= 0 ? Number(sNode.sliceSegmentStart) : -1);
+    const curSeq = curSegForChips >= 0 ? curSegForChips + 1 : Math.max(1, Number(node.chapterSeq || sNode?.chapterSeq || 1));
     const chapters = cachedProj?.chapters || [];
     const chapterChips = chapters.length
       ? el("div", { class: "row", style: { gap: "5px", flexWrap: "wrap" } },
           ...chapters.map((ch) => {
-            const isCur = Boolean((state.docId && ch.canvasId === state.docId) || (!ch.canvasId && ch.seq === curSeq));
+            const isCur = (Number.isFinite(Number(ch.segmentIndex)) && curSegForChips >= 0)
+              ? Number(ch.segmentIndex) === curSegForChips
+              : ch.seq === curSeq;
             return el("button", {
               type: "button",
               class: "pc-novel-look-chip" + (isCur ? " is-active" : ""),
-              title: isCur ? `当前所在：第 ${ch.seq} 章` : `点击切换至第 ${ch.seq} 章画布（${ch.title || ""}）`,
+              title: isCur ? `当前所在：第 ${ch.seq} 章` : `点击切换全画布节点至第 ${ch.seq} 章（${ch.title || ""}）`,
               onClick: async () => {
                 if (isCur) return;
-                if (ch.canvasId && typeof openCanvasById === "function") {
-                  await openCanvasById(ch.canvasId);
-                } else {
-                  void openNovelProjectModal();
-                }
+                await activateProjectChapterEntry(ch);
               },
             }, `${isCur ? "● " : ""}第${ch.seq}章${ch.status === "done" ? " ✓" : ""}`);
           })
@@ -7563,30 +8008,105 @@ export function createNovelPromoController({
       } : undefined,
     };
     const res = await api("POST", "/api/canvas/novel/autopilot/start", payload);
+    if (res?.session) {
+      activeAutopilotSession = res.session;
+    }
     if (res?.projectId) {
       if (bkNode) bkNode.projectId = res.projectId;
       if (sNode) sNode.projectId = res.projectId;
       if (bNode) bNode.projectId = res.projectId;
       void loadProjectDetail(res.projectId, { force: true });
     }
-    if (res?.batchId) {
-      state.activeBatchId = res.batchId;
-      if (dNode) {
-        dNode.batchId = res.batchId;
-        dNode.autoRenderVideo = true;
-        dNode.gateMode = "auto";
-      }
-      if (vNode) vNode.autoRenderOnBatch = true;
-      recordEdit(true);
-      if (typeof saveCanvas === "function") {
-        void saveCanvas({ silent: true, auto: true });
-      }
+    recordEdit(true);
+    if (typeof saveCanvas === "function") {
+      void saveCanvas({ silent: true, auto: true });
     }
-    toast(`🤖 已启动 AI 全自动托管（连续制作 ${res?.totalChapters || 1} 章漫剧与 60fps 视频）！`);
+    toast(`🤖 已在当前画布启动多章自动连跑（共 ${res?.totalChapters || 1} 章），右侧各节点将逐章实时推进！`);
     if (openTheater) {
-      void openNovelSeriesTheaterModal({ initialBatchId: res?.batchId || "" });
+      void openNovelSeriesTheaterModal();
     }
     return res;
+  }
+
+  function handleAutopilotSSE(evData) {
+    if (!evData) return;
+    const { bkNode, sNode, bNode, dNode } = getGraphNovelNodes();
+    const curBookId = String(bkNode?.bookId || sNode?.bookId || "").trim();
+    const curPid = getActiveProjectId();
+    if (evData.bookId && curBookId && evData.bookId !== curBookId) return;
+    if (!curBookId && evData.projectId && curPid && evData.projectId !== curPid) return;
+
+    activeAutopilotSession = evData;
+    if (evData.projectId) {
+      if (bkNode) bkNode.projectId = evData.projectId;
+      if (sNode) sNode.projectId = evData.projectId;
+      if (bNode) bNode.projectId = evData.projectId;
+    }
+    const segIdx = Number.isFinite(Number(evData.currentSegment)) ? Number(evData.currentSegment) : -1;
+
+    if (evData.slice) {
+      applySliceResultToSourceNode(bkNode || sNode, null, evData.slice);
+      if (segIdx >= 0) {
+        if (bkNode) {
+          bkNode.chapterSeq = segIdx + 1;
+          bkNode.chapterId = `seg_${segIdx}`;
+        }
+        if (sNode) {
+          sNode.chapterSeq = segIdx + 1;
+          sNode.chapterId = `seg_${segIdx}`;
+        }
+      }
+      if (sNode && Array.isArray(evData.episodes) && evData.episodes.length === 0) {
+        sNode.episodes = [];
+        sNode.aiStoryCore = "";
+        sNode.aiPacingReason = "";
+      }
+      if (dNode && evData.batchId === "") {
+        dNode.batchId = "";
+        state.activeBatchId = "";
+      }
+    }
+
+    if (Array.isArray(evData.episodes) && evData.episodes.length > 0 && sNode) {
+      sNode.episodes = evData.episodes.map((ep, i) => ({
+        ...ep,
+        index: i,
+        enabled: ep.enabled !== false,
+      }));
+      if (evData.storyCore) sNode.aiStoryCore = evData.storyCore;
+      if (evData.pacingReason) sNode.aiPacingReason = evData.pacingReason;
+      sNode.lastAnalyzedTextSig = computeNovelTextSig(sNode.novelText);
+    }
+
+    if (evData.bible && bNode) {
+      applyScopedProjectBibleToNode(bNode, evData.bible);
+      bNode.chapterScopedTextSig = computeNovelTextSig(sNode?.novelText || "");
+    }
+
+    if (evData.batchId && dNode) {
+      const vNode = (state.graph?.nodes || []).find((n) => n.type === "novel_video") || null;
+      const switchedBatch = dNode.batchId !== evData.batchId;
+      dNode.batchId = evData.batchId;
+      dNode.autoRenderVideo = true;
+      dNode.gateMode = "auto";
+      state.activeBatchId = evData.batchId;
+      if (vNode) vNode.autoRenderOnBatch = true;
+      if (switchedBatch && xhsBatch?.refreshBatchDetail) {
+        void xhsBatch.refreshBatchDetail(evData.batchId).then(() => renderWorkspace());
+      }
+    }
+
+    if (evData.status === "completed" || evData.status === "paused" || evData.status === "failed") {
+      if (evData.projectId) {
+        void loadProjectDetail(evData.projectId, { force: true }).then(() => renderWorkspace());
+      }
+      if (evData.status === "completed") {
+        toast(evData.stage || "✅ 多章自动连跑已全部完成！可点击「🎬 剧集与成片检阅」连播验收");
+      } else if (evData.status === "failed" && evData.pauseReason) {
+        toast(`⚠️ ${evData.pauseReason}`);
+      }
+    }
+    renderWorkspace();
   }
 
   async function openMultiChapterAutopilotModal(refNode = null, { onStarted = null } = {}) {
@@ -7695,7 +8215,7 @@ export function createNovelPromoController({
             style: curStyle,
             autoCharacterRefs: charRefChk.checked,
             autoDesignVoices: voiceChk.checked,
-            openTheater: true,
+            openTheater: false,
           });
           if (typeof onStarted === "function") onStarted(res);
         } catch (e) {
@@ -7838,12 +8358,20 @@ export function createNovelPromoController({
       );
 
       const rightGroup = el("div", { class: "xhs-studio-head-right" },
-        ap?.batchId && ap.running ? el("button", {
+        ap?.running ? el("button", {
           type: "button",
           class: "btn btn-sm",
           onClick: async () => {
-            await api("POST", `/api/canvas/batch/${encodeURIComponent(ap.batchId)}/pause`, { reason: "用户手动暂停多章托管，可随时抽检或继续" });
-            toast("⏸ 已暂停 AI 多章托管，随时可继续");
+            if (ap.id) {
+              await api("POST", "/api/canvas/novel/autopilot/stop", {
+                projectId: data?.projectId || qProjId,
+                bookId: data?.bookId || qBookId,
+                mode: "pause_takeover",
+              });
+            } else if (ap.batchId) {
+              await api("POST", `/api/canvas/batch/${encodeURIComponent(ap.batchId)}/pause`, { reason: "用户手动暂停多章托管，可随时抽检或继续" });
+            }
+            toast("⏸ 已暂停 AI 多章连跑，可回画布调优或稍后继续");
             await fetchFreshOverview({ preserveVideoPlayback: true });
           },
         }, "⏸ 暂停 AI 托管") : null,
@@ -8269,5 +8797,6 @@ export function createNovelPromoController({
     syncHeaderProjectSlot,
     syncPipelineStepperBar,
     handleJobSSE,
+    handleAutopilotSSE,
   };
 }

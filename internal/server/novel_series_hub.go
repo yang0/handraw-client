@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -8,11 +9,85 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/yang0/handraw-client/internal/appdir"
 	"github.com/yang0/handraw-client/internal/settings"
 )
+
+type novelAutopilotSession struct {
+	ID                string    `json:"id"`
+	BookID            string    `json:"bookId"`
+	ProjectID         string    `json:"projectId"`
+	CanvasID          string    `json:"canvasId,omitempty"`
+	BookTitle         string    `json:"bookTitle"`
+	Status            string    `json:"status"` // running | stopping_after_current | paused | completed | failed
+	Phase             string    `json:"phase"`  // analyzing | casting | generating | completed | paused | failed
+	Stage             string    `json:"stage"`
+	Error             string    `json:"error,omitempty"`
+	Queue             []int     `json:"queue"`
+	CurrentSegment    int       `json:"currentSegment"`
+	CurrentChapterLbl string    `json:"currentChapterLabel,omitempty"`
+	CurrentBatchID    string    `json:"currentBatchId,omitempty"`
+	CompletedSegments []int     `json:"completedSegments"`
+	StopAfterCurrent  bool      `json:"stopAfterCurrent,omitempty"`
+	UpdatedAt         string    `json:"updatedAt"`
+	cancel            context.CancelFunc
+}
+
+var (
+	novelAutopilotMu       sync.Mutex
+	novelAutopilotSessions = map[string]*novelAutopilotSession{} // keyed by projectId
+)
+
+func snapshotAutopilotSessionLocked(sess *novelAutopilotSession) map[string]any {
+	if sess == nil {
+		return nil
+	}
+	qCopy := append([]int(nil), sess.Queue...)
+	cCopy := append([]int(nil), sess.CompletedSegments...)
+	return map[string]any{
+		"id":                  sess.ID,
+		"bookId":              sess.BookID,
+		"projectId":           sess.ProjectID,
+		"canvasId":            sess.CanvasID,
+		"bookTitle":           sess.BookTitle,
+		"status":              sess.Status,
+		"running":             sess.Status == "running" || sess.Status == "stopping_after_current",
+		"phase":               sess.Phase,
+		"autopilotStage":      sess.Stage,
+		"stage":               sess.Stage,
+		"pauseReason":         sess.Error,
+		"queue":               qCopy,
+		"currentSegment":      sess.CurrentSegment,
+		"currentChapterLabel": sess.CurrentChapterLbl,
+		"batchId":             sess.CurrentBatchID,
+		"completedSegments":   cCopy,
+		"completedChapters":   len(cCopy),
+		"remainingChapters":   maxInt(0, len(qCopy)-len(cCopy)),
+		"stopAfterCurrent":    sess.StopAfterCurrent,
+		"updatedAt":           sess.UpdatedAt,
+	}
+}
+
+func getActiveAutopilotSnapshot(projectID, bookID string) map[string]any {
+	novelAutopilotMu.Lock()
+	defer novelAutopilotMu.Unlock()
+	if pid := strings.TrimSpace(projectID); pid != "" {
+		if s := novelAutopilotSessions[pid]; s != nil {
+			return snapshotAutopilotSessionLocked(s)
+		}
+	}
+	if bid := strings.TrimSpace(bookID); bid != "" {
+		for _, s := range novelAutopilotSessions {
+			if s != nil && s.BookID == bid {
+				return snapshotAutopilotSessionLocked(s)
+			}
+		}
+	}
+	return nil
+}
 
 // ensureNovelBibleVoicesConfigured guarantees that every character in bible has a distinct,
 // age/gender-accurate voiceId & voicePrompt without overwriting any voice already set by the user (#362).
@@ -84,67 +159,117 @@ func ensureNovelBibleVoicesConfigured(bible *NovelBible) bool {
 }
 
 func (s *Server) recordAutopilotChapterInProject(projectID, canvasID, batchID string, segIdx int, shortTitle, sliceLabel string, startRune, endRune, epCount int, status string) {
+	s.upsertProjectChapterSnapshot(projectID, NovelProjectChapter{
+		Seq:          maxInt(1, segIdx+1),
+		SegmentIndex: func() *int {
+			if segIdx >= 0 {
+				v := segIdx
+				return &v
+			}
+			return nil
+		}(),
+		Title:        shortTitle,
+		SliceLabel:   sliceLabel,
+		StartRune:    startRune,
+		EndRune:      endRune,
+		CanvasID:     canvasID,
+		BatchID:      batchID,
+		EpisodeCount: epCount,
+		Status:       status,
+	})
+}
+
+func (s *Server) upsertProjectChapterSnapshot(projectID string, ch NovelProjectChapter) {
 	proj, err := s.loadNovelProject(projectID)
 	if err != nil || proj == nil {
 		return
 	}
-	seq := segIdx + 1
-	if seq <= 0 {
-		seq = len(proj.Chapters) + 1
+	if ch.SegmentIndex != nil && *ch.SegmentIndex >= 0 && ch.Seq <= 0 {
+		ch.Seq = *ch.SegmentIndex + 1
+	}
+	if ch.Seq <= 0 {
+		ch.Seq = len(proj.Chapters) + 1
+	}
+	if strings.TrimSpace(ch.ID) == "" {
+		if ch.SegmentIndex != nil && *ch.SegmentIndex >= 0 {
+			ch.ID = fmt.Sprintf("seg_%d", *ch.SegmentIndex)
+		} else {
+			ch.ID = fmt.Sprintf("ch_%d", ch.Seq)
+		}
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
-	cleanShort := strings.TrimSpace(shortTitle)
+	ch.UpdatedAt = now
+	if ch.ChapterBible != nil {
+		if mv := mergeBibleIntoNovelVault(&proj.Vault, ch.ChapterBible); mv != nil {
+			proj.Vault = *mv
+		}
+		ch.ChapterBible = buildScopedActiveChapterBible(&proj.Vault, ch.ChapterBible)
+	}
+
 	found := -1
-	for i, ch := range proj.Chapters {
-		if (segIdx >= 0 && ch.Seq == seq) ||
-			(cleanShort != "" && strings.EqualFold(strings.TrimSpace(ch.Title), cleanShort)) ||
-			(startRune > 0 && ch.StartRune == startRune) {
+	for i, ex := range proj.Chapters {
+		sameSeg := ch.SegmentIndex != nil && ex.SegmentIndex != nil && *ch.SegmentIndex == *ex.SegmentIndex
+		sameSeq := ch.SegmentIndex == nil && ex.SegmentIndex == nil && ex.Seq == ch.Seq
+		compatSegSeq := (ch.SegmentIndex != nil && ex.SegmentIndex == nil && ex.Seq == *ch.SegmentIndex+1)
+		if sameSeg || sameSeq || compatSegSeq {
 			found = i
 			break
 		}
 	}
 	if found >= 0 {
 		dst := &proj.Chapters[found]
-		if cleanShort != "" {
-			dst.Title = cleanShort
+		if ch.SegmentIndex != nil {
+			dst.SegmentIndex = ch.SegmentIndex
 		}
-		if sliceLabel != "" {
-			dst.SliceLabel = sliceLabel
+		if strings.TrimSpace(ch.Title) != "" {
+			dst.Title = strings.TrimSpace(ch.Title)
 		}
-		if canvasID != "" && dst.CanvasID == "" {
-			dst.CanvasID = canvasID
+		if ch.SliceLabel != "" {
+			dst.SliceLabel = ch.SliceLabel
 		}
-		if batchID != "" {
-			dst.BatchID = batchID
+		if ch.CanvasID != "" && dst.CanvasID == "" {
+			dst.CanvasID = ch.CanvasID
 		}
-		if epCount > 0 {
-			dst.EpisodeCount = epCount
+		if ch.BatchID != "" {
+			dst.BatchID = ch.BatchID
 		}
-		if startRune > 0 {
-			dst.StartRune = startRune
+		if ch.EpisodeCount > 0 {
+			dst.EpisodeCount = ch.EpisodeCount
 		}
-		if endRune > 0 {
-			dst.EndRune = endRune
+		if ch.StartRune > 0 {
+			dst.StartRune = ch.StartRune
 		}
-		if dst.Status != "done" && status != "" {
-			dst.Status = status
+		if ch.EndRune > 0 {
+			dst.EndRune = ch.EndRune
+		}
+		if ch.StoryCore != "" {
+			dst.StoryCore = ch.StoryCore
+		}
+		if ch.PacingReason != "" {
+			dst.PacingReason = ch.PacingReason
+		}
+		if ch.HandoffSummary != "" {
+			dst.HandoffSummary = ch.HandoffSummary
+		}
+		if len(ch.Episodes) > 0 {
+			dst.Episodes = ch.Episodes
+		}
+		if ch.ChapterBible != nil {
+			dst.ChapterBible = ch.ChapterBible
+		}
+		if ch.Status != "" && (dst.Status != "done" || ch.Status == "done" || ch.Status == "running") {
+			dst.Status = ch.Status
 		}
 		dst.UpdatedAt = now
 	} else {
-		proj.Chapters = append(proj.Chapters, NovelProjectChapter{
-			ID:           fmt.Sprintf("ch_%d", seq),
-			Seq:          seq,
-			Title:        firstStr(cleanShort, fmt.Sprintf("第 %d 章", seq)),
-			SliceLabel:   sliceLabel,
-			StartRune:    startRune,
-			EndRune:      endRune,
-			CanvasID:     canvasID,
-			BatchID:      batchID,
-			EpisodeCount: epCount,
-			Status:       firstStr(status, "analyzed"),
-			UpdatedAt:    now,
-		})
+		if strings.TrimSpace(ch.Title) == "" {
+			ch.Title = fmt.Sprintf("第 %d 章", ch.Seq)
+		}
+		proj.Chapters = append(proj.Chapters, ch)
 	}
+	sort.SliceStable(proj.Chapters, func(i, j int) bool {
+		return proj.Chapters[i].Seq < proj.Chapters[j].Seq
+	})
 	_, _ = s.saveNovelProjectDoc(proj)
 }
 
@@ -197,7 +322,7 @@ type seriesOverviewEpisode struct {
 }
 
 // canvasNovelSeriesOverview aggregates adaptation progress, chapters, episodes, and rendered MP4s
-// for a serialized novel into a single Theater / Series Hub response (#361).
+// for a serialized novel into a single Theater / Series Hub response (#361, #363, #364).
 func (s *Server) canvasNovelSeriesOverview(w http.ResponseWriter, r *http.Request) (any, error) {
 	q := r.URL.Query()
 	bookID := strings.TrimSpace(q.Get("bookId"))
@@ -256,7 +381,6 @@ func (s *Server) canvasNovelSeriesOverview(w http.ResponseWriter, r *http.Reques
 		if ct == "" || cleanTitle == "" {
 			return false
 		}
-		// Match exact book title or "《书名》·第X章" prefix
 		if strings.EqualFold(ct, cleanTitle) {
 			return true
 		}
@@ -264,8 +388,8 @@ func (s *Server) canvasNovelSeriesOverview(w http.ResponseWriter, r *http.Reques
 		return base != "" && strings.EqualFold(base, cleanTitle)
 	}
 
-	// 1. Collect matching canvas docs (chapter -> canvasId mapping)
-	canvasTitleMap := map[string]string{} // canvasId -> name
+	// 1. Collect matching canvas docs
+	canvasTitleMap := map[string]string{}
 	segToCanvasID := map[int]string{}
 	if s.DB != nil {
 		if cDocs, err := s.DB.ListDocs("canvas", false); err == nil {
@@ -307,7 +431,7 @@ func (s *Server) canvasNovelSeriesOverview(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
-	// 2. Load video timelines map (batchId::topicId -> NovelVideoTimeline) for accurate video paths/durations
+	// 2. Load video timelines map
 	timelineMap := map[string]NovelVideoTimeline{}
 	if s.DB != nil {
 		if vDocs, err := s.DB.ListDocs(novelVideoDocKind, false); err == nil {
@@ -320,7 +444,6 @@ func (s *Server) canvasNovelSeriesOverview(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
-	// Helper to map an episode's sourceLabel to a book segment index (0-based)
 	matchSegmentIdx := func(lbl string) int {
 		if bookMeta == nil || len(bookMeta.Segments) == 0 {
 			return -1
@@ -338,17 +461,22 @@ func (s *Server) canvasNovelSeriesOverview(w http.ResponseWriter, r *http.Reques
 		return -1
 	}
 
-	// 3. Collect all matching XHSBatch docs (novel_promo)
+	// 3. Collect all matching XHSBatch docs
 	var episodes []seriesOverviewEpisode
-	var activeAutopilot map[string]any
+	activeAutopilot := getActiveAutopilotSnapshot(func() string {
+		if proj != nil {
+			return proj.ID
+		}
+		return projectID
+	}(), bookID)
 	segAdapted := map[int]bool{}
 	segHasVideo := map[int]bool{}
 	segEpCount := map[int]int{}
+	segBatchID := map[int]string{}
 	adaptedChapterLabels := map[string]bool{}
 
 	if s.DB != nil {
 		if bDocs, err := s.DB.ListDocs(xhsBatchDocKind, false); err == nil {
-			// Sort oldest->newest by CreatedAt so episodes follow chronological creation order
 			sort.Slice(bDocs, func(i, j int) bool {
 				return bDocs[i].CreatedAt < bDocs[j].CreatedAt
 			})
@@ -387,21 +515,15 @@ func (s *Server) canvasNovelSeriesOverview(w http.ResponseWriter, r *http.Reques
 				if isRunning {
 					effBatchStatus = "running"
 				}
-				if isRunning || strings.HasPrefix(b.Status, "paused") || (b.NovelAutopilot != nil && b.NovelAutopilot.UseSegmentQueue && !b.NovelAutopilot.BookExhausted) {
-					remCh := 0
-					doneCh := 0
-					if b.NovelAutopilot != nil {
-						remCh = len(b.NovelAutopilot.SegmentQueue)
-						doneCh = len(b.NovelAutopilot.CompletedSegments)
-					}
+				if activeAutopilot == nil && (isRunning || strings.HasPrefix(b.Status, "paused")) && b.NovelAutopilot != nil && b.NovelAutopilot.Enabled {
 					activeAutopilot = map[string]any{
 						"batchId":           b.ID,
 						"status":            effBatchStatus,
 						"running":           isRunning,
 						"autopilotStage":    b.AutopilotStage,
 						"pauseReason":       b.PauseReason,
-						"remainingChapters": remCh,
-						"completedChapters": doneCh,
+						"remainingChapters": len(b.NovelAutopilot.SegmentQueue),
+						"completedChapters": len(b.NovelAutopilot.CompletedSegments),
 					}
 				}
 
@@ -423,6 +545,7 @@ func (s *Server) canvasNovelSeriesOverview(w http.ResponseWriter, r *http.Reques
 					if segIdx >= 0 {
 						segAdapted[segIdx] = true
 						segEpCount[segIdx]++
+						segBatchID[segIdx] = b.ID
 					}
 					if chLbl != "" {
 						adaptedChapterLabels[strings.ToLower(strings.TrimSpace(strings.Split(chLbl, "（")[0]))] = true
@@ -510,19 +633,27 @@ func (s *Server) canvasNovelSeriesOverview(w http.ResponseWriter, r *http.Reques
 
 	if proj != nil {
 		for _, ch := range proj.Chapters {
-			if ch.CanvasID != "" && ch.Seq > 0 && segToCanvasID[ch.Seq-1] == "" {
-				segToCanvasID[ch.Seq-1] = ch.CanvasID
+			cSeg := -1
+			if ch.SegmentIndex != nil && *ch.SegmentIndex >= 0 {
+				cSeg = *ch.SegmentIndex
+			} else if idx := matchSegmentIdx(firstStr(ch.SliceLabel, ch.Title)); idx >= 0 {
+				cSeg = idx
+			}
+			if cSeg >= 0 {
+				segAdapted[cSeg] = true
+				if ch.BatchID != "" && segBatchID[cSeg] == "" {
+					segBatchID[cSeg] = ch.BatchID
+				}
+				if ch.CanvasID != "" && segToCanvasID[cSeg] == "" {
+					segToCanvasID[cSeg] = ch.CanvasID
+				}
 			}
 			if ch.Title != "" {
 				adaptedChapterLabels[strings.ToLower(strings.TrimSpace(strings.Split(ch.Title, "（")[0]))] = true
 			}
-			if idx := matchSegmentIdx(firstStr(ch.SliceLabel, ch.Title)); idx >= 0 {
-				segAdapted[idx] = true
-			}
 		}
 	}
 
-	// Sort episodes cleanly by SegmentIndex (when known) then chronological order
 	sort.SliceStable(episodes, func(i, j int) bool {
 		si, sj := episodes[i].SegmentIndex, episodes[j].SegmentIndex
 		if si >= 0 && sj >= 0 && si != sj {
@@ -579,6 +710,7 @@ func (s *Server) canvasNovelSeriesOverview(w http.ResponseWriter, r *http.Reques
 				"adapted":      segAdapted[i],
 				"hasVideo":     segHasVideo[i],
 				"episodeCount": segEpCount[i],
+				"batchId":      segBatchID[i],
 				"canvasId":     segToCanvasID[i],
 			})
 		}
@@ -627,17 +759,579 @@ func (s *Server) canvasNovelSeriesOverview(w http.ResponseWriter, r *http.Reques
 	}, nil
 }
 
-// canvasNovelAutopilotStart launches an unattended multi-chapter AI full-autopilot pipeline (#362):
-// slices each selected chapter in order -> AI analyzes episodes & Bible -> optionally generates
-// anchor casting sheets for new core characters -> auto-assigns distinct voices for unvoiced characters ->
-// plans & renders all comic slides -> synthesizes multi-role TTS + AI BGM/SFX + 60fps MP4 videos.
+func (s *Server) canvasNovelAutopilotStatus(w http.ResponseWriter, r *http.Request) (any, error) {
+	q := r.URL.Query()
+	snap := getActiveAutopilotSnapshot(q.Get("projectId"), q.Get("bookId"))
+	return map[string]any{"session": snap}, nil
+}
+
+func (s *Server) canvasNovelAutopilotStop(w http.ResponseWriter, r *http.Request) (any, error) {
+	var req struct {
+		ProjectID string `json:"projectId"`
+		BookID    string `json:"bookId"`
+		Mode      string `json:"mode"` // "pause_takeover" (default) | "stop_after_current"
+	}
+	_ = decode(r, &req)
+
+	novelAutopilotMu.Lock()
+	var sess *novelAutopilotSession
+	if pid := strings.TrimSpace(req.ProjectID); pid != "" {
+		sess = novelAutopilotSessions[pid]
+	}
+	if sess == nil && strings.TrimSpace(req.BookID) != "" {
+		for _, cand := range novelAutopilotSessions {
+			if cand != nil && cand.BookID == strings.TrimSpace(req.BookID) {
+				sess = cand
+				break
+			}
+		}
+	}
+	if sess == nil {
+		novelAutopilotMu.Unlock()
+		return map[string]any{"ok": true, "session": nil}, nil
+	}
+
+	activeBatchID := sess.CurrentBatchID
+	if req.Mode == "stop_after_current" {
+		sess.StopAfterCurrent = true
+		sess.Status = "stopping_after_current"
+		sess.Stage = "⏹ 本章视频完成后将自动停止后续章节"
+		sess.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+		snap := snapshotAutopilotSessionLocked(sess)
+		novelAutopilotMu.Unlock()
+		s.Emit("novel_autopilot_event", snap)
+		return map[string]any{"ok": true, "session": snap}, nil
+	}
+
+	sess.Status = "paused"
+	sess.Phase = "paused"
+	sess.Stage = "⏸ 已暂停多章自动连跑，当前章已留在画布各节点供人工调优"
+	sess.Error = "用户手动暂停并接管当前章节"
+	sess.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	if sess.cancel != nil {
+		sess.cancel()
+	}
+	snap := snapshotAutopilotSessionLocked(sess)
+	novelAutopilotMu.Unlock()
+
+	if activeBatchID != "" && s.xhsBatch().isRunning(activeBatchID) {
+		_, _ = s.xhsBatch().Pause(activeBatchID, "已暂停自动连跑，可直接在画布微调当前章")
+	}
+	s.Emit("novel_autopilot_event", snap)
+	return map[string]any{"ok": true, "session": snap}, nil
+}
+
+type autopilotLaunchParams struct {
+	BookID            string
+	ProjectID         string
+	CanvasID          string
+	DirectorNodeID    string
+	Style             string
+	FormatStrategy    string
+	Layout            string
+	Ratio             string
+	NarrativePOV      string
+	AdaptStyle        string
+	Direction         string
+	AnalyzeModelRef   string
+	ImageModelRef     string
+	Resolution        string
+	AutoCharacterRefs bool
+	AutoDesignVoices  bool
+	VideoConfig       NovelVideoConfig
+	Queue             []int
+}
+
+func (s *Server) updateCanvasForChapterSnapshot(canvasID, projectID, style string, segIdx int, slice map[string]any, storyCore, pacingReason string, eps []BatchTopicItem, chapterBible *NovelBible, batchID string) {
+	cid := strings.TrimSpace(canvasID)
+	if cid == "" || s.DB == nil {
+		return
+	}
+	cDoc, err := s.DB.GetDoc("canvas", cid)
+	if err != nil || cDoc.Deleted {
+		return
+	}
+	var gMap map[string]any
+	if json.Unmarshal(cDoc.Data, &gMap) != nil {
+		return
+	}
+	rawNodes, ok := gMap["nodes"].([]any)
+	if !ok {
+		return
+	}
+	for _, rn := range rawNodes {
+		nm, ok := rn.(map[string]any)
+		if !ok {
+			continue
+		}
+		switch asString(nm["type"]) {
+		case "novel_book":
+			nm["projectId"] = projectID
+			nm["chapterSeq"] = segIdx + 1
+			nm["chapterId"] = fmt.Sprintf("seg_%d", segIdx)
+			if slice != nil {
+				nm["sliceMode"] = "segments"
+				nm["sliceSegmentStart"] = segIdx
+				nm["sliceSegmentEnd"] = segIdx
+				if sr, ok := slice["startRune"].(int); ok {
+					nm["sliceStartRune"] = sr
+				}
+				if er, ok := slice["endRune"].(int); ok {
+					nm["sliceEndRune"] = er
+				}
+				if lbl := asString(slice["label"]); lbl != "" {
+					nm["sliceLabel"] = lbl
+				}
+			}
+		case "novel_source":
+			nm["projectId"] = projectID
+			nm["chapterSeq"] = segIdx + 1
+			nm["chapterId"] = fmt.Sprintf("seg_%d", segIdx)
+			if slice != nil {
+				nm["sliceMode"] = "segments"
+				nm["sliceSegmentStart"] = segIdx
+				nm["sliceSegmentEnd"] = segIdx
+				if sr, ok := slice["startRune"].(int); ok {
+					nm["sliceStartRune"] = sr
+				}
+				if er, ok := slice["endRune"].(int); ok {
+					nm["sliceEndRune"] = er
+				}
+				if lbl := asString(slice["label"]); lbl != "" {
+					nm["sliceLabel"] = lbl
+				}
+				if txt := asString(slice["text"]); txt != "" {
+					nm["novelText"] = txt
+				}
+			}
+			if storyCore != "" {
+				nm["aiStoryCore"] = storyCore
+			}
+			if pacingReason != "" {
+				nm["aiPacingReason"] = pacingReason
+			}
+			if eps != nil {
+				nm["episodes"] = eps
+			}
+		case "novel_bible":
+			nm["projectId"] = projectID
+			if style != "" {
+				nm["style"] = style
+			}
+			if chapterBible != nil {
+				nm["genre"] = chapterBible.Genre
+				nm["eraSpec"] = chapterBible.EraSpec
+				nm["worldSummary"] = chapterBible.WorldSummary
+				nm["narratorMode"] = chapterBible.NarratorMode
+				nm["narratorCharacterId"] = chapterBible.NarratorCharacterID
+				nm["narratorVoiceId"] = chapterBible.NarratorVoiceID
+				nm["narratorVoicePrompt"] = chapterBible.NarratorVoicePrompt
+				nm["characters"] = chapterBible.Characters
+				nm["props"] = chapterBible.Props
+				nm["scenes"] = chapterBible.Scenes
+			}
+		case "novel_director":
+			nm["batchId"] = batchID
+			nm["autoRenderVideo"] = true
+			nm["gateMode"] = GateAuto
+			if style != "" {
+				nm["style1"] = style
+			}
+		case "novel_video":
+			nm["autoRenderOnBatch"] = true
+		}
+	}
+	if updatedRaw, mErr := json.Marshal(gMap); mErr == nil {
+		cDoc.Data = updatedRaw
+		_ = s.DB.PutDoc(&cDoc)
+	}
+}
+
+func (s *Server) runPerChapterAutopilotCoordinator(ctx context.Context, sess *novelAutopilotSession, p autopilotLaunchParams) {
+	emitProgress := func(phase, stage string, extra map[string]any) {
+		novelAutopilotMu.Lock()
+		if phase != "" {
+			sess.Phase = phase
+		}
+		if stage != "" {
+			sess.Stage = stage
+		}
+		sess.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+		snap := snapshotAutopilotSessionLocked(sess)
+		novelAutopilotMu.Unlock()
+		for k, v := range extra {
+			snap[k] = v
+		}
+		s.Emit("novel_autopilot_event", snap)
+	}
+
+	failSession := func(errMsg string) {
+		novelAutopilotMu.Lock()
+		if sess.Status == "paused" {
+			novelAutopilotMu.Unlock()
+			return
+		}
+		sess.Status = "failed"
+		sess.Phase = "failed"
+		sess.Error = errMsg
+		sess.Stage = "⚠️ 多章连跑中断：" + errMsg
+		sess.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+		snap := snapshotAutopilotSessionLocked(sess)
+		novelAutopilotMu.Unlock()
+		s.Emit("novel_autopilot_event", snap)
+	}
+
+	meta, err := loadNovelBookMeta(p.BookID)
+	if err != nil {
+		failSession(err.Error())
+		return
+	}
+	content, err := loadNovelBookContent(p.BookID)
+	if err != nil {
+		failSession(err.Error())
+		return
+	}
+
+	prevHandoff := ""
+	if projInit, _ := s.loadNovelProject(p.ProjectID); projInit != nil {
+		for idx := len(projInit.Chapters) - 1; idx >= 0; idx-- {
+			if hs := strings.TrimSpace(projInit.Chapters[idx].HandoffSummary); hs != "" {
+				prevHandoff = hs
+				break
+			}
+		}
+	}
+
+	for stepIdx, segIdx := range p.Queue {
+		if ctx.Err() != nil {
+			return
+		}
+		sliced := sliceNovelBySegments(meta, content, segIdx, segIdx)
+		sliceText := strings.TrimSpace(asString(sliced["text"]))
+		sliceLabel := strings.TrimSpace(asString(sliced["label"]))
+		shortChapterLbl := strings.TrimSpace(strings.Split(sliceLabel, "（")[0])
+		if shortChapterLbl == "" {
+			shortChapterLbl = fmt.Sprintf("第 %d 章", segIdx+1)
+		}
+		startRune, _ := sliced["startRune"].(int)
+		endRune, _ := sliced["endRune"].(int)
+
+		novelAutopilotMu.Lock()
+		sess.CurrentSegment = segIdx
+		sess.CurrentChapterLbl = shortChapterLbl
+		sess.CurrentBatchID = ""
+		novelAutopilotMu.Unlock()
+
+		// Step 1: Node 1 + Node 2 — Slice & AI Analyze
+		emitProgress("analyzing", fmt.Sprintf("📖 [%d/%d] 正在拆解「%s」剧情分集与登场角色…", stepIdx+1, len(p.Queue), shortChapterLbl), map[string]any{
+			"slice": map[string]any{
+				"sliceMode":    "segments",
+				"segmentStart": segIdx,
+				"segmentEnd":   segIdx,
+				"startRune":    startRune,
+				"endRune":      endRune,
+				"label":        sliceLabel,
+				"text":         sliceText,
+			},
+			"episodes": []any{},
+			"batchId":  "",
+		})
+
+		projCur, _ := s.loadNovelProject(p.ProjectID)
+		var existingVault *NovelBible
+		lockedCharBefore := map[string]bool{}
+		if projCur != nil {
+			vc := projCur.Vault
+			existingVault = &vc
+			for _, ch := range vc.Characters {
+				if len(ch.RefSpecs) > 0 && strings.TrimSpace(ch.Name) != "" {
+					lockedCharBefore[strings.ToLower(strings.TrimSpace(ch.Name))] = true
+				}
+			}
+		}
+
+		anRes, anErr := s.executeNovelAnalyze(ctx, novelAnalyzeParams{
+			ProjectID:        p.ProjectID,
+			Title:            meta.Title,
+			Text:             sliceText,
+			BookID:           p.BookID,
+			ExistingBible:    existingVault,
+			IncrementalBible: true,
+			SplitMode:        "episodes",
+			EpisodeCountAuto: true,
+			ImageCountAuto:   true,
+			NarrativePOV:     p.NarrativePOV,
+			AdaptStyle:       p.AdaptStyle,
+			PreviousContext:  prevHandoff,
+			Direction:        p.Direction,
+			ModelRef:         p.AnalyzeModelRef,
+		})
+		if anErr != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			failSession(fmt.Sprintf("%s 拆解失败：%v", shortChapterLbl, anErr))
+			return
+		}
+
+		var chapterBible *NovelBible
+		if nb, ok := anRes["bible"].(*NovelBible); ok && nb != nil {
+			chapterBible = NormalizeNovelBible(nb)
+		}
+		if chapterBible == nil {
+			chapterBible = &NovelBible{ProjectID: p.ProjectID, Title: meta.Title, Style: p.Style, NarrativePOV: p.NarrativePOV}
+		}
+		if p.Style != "" && chapterBible.Style == "" {
+			chapterBible.Style = p.Style
+		}
+		storyCore := asString(anRes["storyCore"])
+		pacingReason := asString(anRes["pacingReason"])
+		rawEps, _ := anRes["episodes"].([]BatchTopicItem)
+		episodes := make([]BatchTopicItem, 0, len(rawEps))
+		for i, ep := range rawEps {
+			if strings.TrimSpace(ep.ID) == "" {
+				ep.ID = "tp_" + newShortID()
+			}
+			ep.Index = i
+			ep.SourceLabel = shortChapterLbl
+			ep.Enabled = true
+			ep.Status = "pending"
+			episodes = append(episodes, ep)
+		}
+		if len(episodes) == 0 {
+			failSession(fmt.Sprintf("%s 未能生成有效分集大纲", shortChapterLbl))
+			return
+		}
+
+		// Step 2: Node 3 — Auto Core Character Refs + Auto Voice Casting
+		emitProgress("casting", fmt.Sprintf("🎭 [%d/%d] 已生成「%s」%d 集大纲，正在锁定角色定妆与配音…", stepIdx+1, len(p.Queue), shortChapterLbl, len(episodes)), map[string]any{
+			"storyCore":    storyCore,
+			"pacingReason": pacingReason,
+			"episodes":     episodes,
+			"bible":        chapterBible,
+		})
+
+		if p.AutoCharacterRefs {
+			waitTrue := true
+			genCnt := 0
+			for idx := range chapterBible.Characters {
+				if ctx.Err() != nil {
+					return
+				}
+				ch := &chapterBible.Characters[idx]
+				normKey := strings.ToLower(strings.TrimSpace(ch.Name))
+				if lockedCharBefore[normKey] || !isAutoRefEligibleCoreCharacter(*ch) {
+					continue
+				}
+				emitProgress("casting", fmt.Sprintf("🎨 [%d/%d] 正在为本章新核心角色「%s」绘制三视图定妆…", stepIdx+1, len(p.Queue), ch.Name), nil)
+				sheetRes, sErr := s.executeNovelAssetImage(ctx, novelAssetImageReq{
+					Kind:         "character",
+					ID:           ch.ID,
+					Name:         ch.Name,
+					RoleTag:      ch.RoleTag,
+					BaseFeatures: ch.BaseFeatures,
+					EraSpec:      chapterBible.EraSpec,
+					Description:  firstStr(ch.Appearance, ch.BaseFeatures),
+					WorldSummary: chapterBible.WorldSummary,
+					Style:        firstStr(chapterBible.Style, p.Style),
+					ModelRef:     p.ImageModelRef,
+					Resolution:   p.Resolution,
+					Wait:         &waitTrue,
+				})
+				if sErr == nil {
+					if refSpec, ok := sheetRes["refSpec"].(generateItemRef); ok && strings.TrimSpace(refSpec.Path) != "" {
+						ch.RefSpecs = []generateItemRef{refSpec}
+						if len(ch.Looks) > 0 {
+							ch.Looks[0].RefSpecs = []generateItemRef{refSpec}
+						}
+						genCnt++
+					}
+				}
+				if genCnt >= 2 {
+					break
+				}
+			}
+		}
+
+		if p.AutoDesignVoices {
+			ensureNovelBibleVoicesConfigured(chapterBible)
+		}
+
+		// Sync enriched chapterBible into Project Vault
+		if projLatest, _ := s.loadNovelProject(p.ProjectID); projLatest != nil {
+			if mv := mergeBibleIntoNovelVault(&projLatest.Vault, chapterBible); mv != nil {
+				projLatest.Vault = *mv
+				_, _ = s.saveNovelProjectDoc(projLatest)
+			}
+		}
+
+		// Step 3: Node 4 + Node 5 — Create Dedicated Per-Chapter Batch & Synthesize MP4s!
+		narTrue := true
+		bubTrue := true
+		vCfg := p.VideoConfig
+		chBatchID := "xb_" + newShortID()
+		bibleForBatch := *chapterBible
+		chBatch := XHSBatchDoc{
+			ID:              chBatchID,
+			Title:           fmt.Sprintf("《%s》·%s", meta.Title, shortChapterLbl),
+			WorkflowKind:    WorkflowKindNovelPromo,
+			FormatStrategy:  firstStr(p.FormatStrategy, "hybrid_promo"),
+			NovelBible:      &bibleForBatch,
+			CanvasID:        p.CanvasID,
+			NodeID:          firstStr(p.DirectorNodeID, "novel_dir1"),
+			GateMode:        GateAuto,
+			StyleStrategy:   StyleStrategySingle,
+			OnError:         OnErrorSkip,
+			AutoRenderVideo: true,
+			VideoConfig:     &vCfg,
+			VisualConfig: BatchVisualConfig{
+				ModelRef:       p.ImageModelRef,
+				Resolution:     p.Resolution,
+				Style1:         firstStr(chapterBible.Style, p.Style),
+				Layout:         firstStr(p.Layout, "SB-002"),
+				Ratio:          firstStr(p.Ratio, "3:4"),
+				ComicNarration: &narTrue,
+				ComicBubble:    &bubTrue,
+				IPRefMode:      "auto",
+			},
+			CopyConfig: BatchCopyConfig{
+				Platform: "xiaohongshu",
+				Tone:     "沉稳悬疑说书感",
+				ModelRef: p.AnalyzeModelRef,
+			},
+			NovelAutopilot: &NovelAutopilotConfig{
+				Enabled:          false, // Coordinator drives chapter transitions cleanly one batch per chapter!
+				BookID:           p.BookID,
+				ProjectID:        p.ProjectID,
+				AutoDesignVoices: p.AutoDesignVoices,
+				BookExhausted:    true,
+			},
+			Items: episodes,
+		}
+
+		started, startErr := s.xhsBatch().Start(chBatch)
+		if startErr != nil {
+			failSession(fmt.Sprintf("启动 %s 分镜出图失败：%v", shortChapterLbl, startErr))
+			return
+		}
+
+		novelAutopilotMu.Lock()
+		sess.CurrentBatchID = started.ID
+		novelAutopilotMu.Unlock()
+
+		segCopy := segIdx
+		handoff := buildBatchPreviousContext(episodes)
+		s.upsertProjectChapterSnapshot(p.ProjectID, NovelProjectChapter{
+			Seq:            segIdx + 1,
+			SegmentIndex:   &segCopy,
+			Title:          shortChapterLbl,
+			SliceLabel:     sliceLabel,
+			StartRune:      startRune,
+			EndRune:        endRune,
+			CanvasID:       p.CanvasID,
+			BatchID:        started.ID,
+			EpisodeCount:   len(episodes),
+			Status:         "running",
+			HandoffSummary: handoff,
+			StoryCore:      storyCore,
+			PacingReason:   pacingReason,
+			Episodes:       started.Items,
+			ChapterBible:   chapterBible,
+		})
+		s.updateCanvasForChapterSnapshot(p.CanvasID, p.ProjectID, firstStr(chapterBible.Style, p.Style), segIdx, sliced, storyCore, pacingReason, started.Items, chapterBible, started.ID)
+
+		emitProgress("generating", fmt.Sprintf("🎬 [%d/%d] 正在绘制「%s」漫剧分镜并自动压制 60fps 视频…", stepIdx+1, len(p.Queue), shortChapterLbl), map[string]any{
+			"bible":   chapterBible,
+			"batchId": started.ID,
+		})
+
+		// Wait until this chapter's XHSBatchRunner (including synchronous autoSynthesizeEpisodeVideo) finishes
+		ticker := time.NewTicker(400 * time.Millisecond)
+		for {
+			select {
+			case <-ctx.Done():
+				ticker.Stop()
+				return
+			case <-ticker.C:
+			}
+			if !s.xhsBatch().isRunning(started.ID) {
+				break
+			}
+		}
+		ticker.Stop()
+
+		finishedDoc, lErr := s.xhsBatch().loadDoc(started.ID)
+		if lErr != nil {
+			failSession(fmt.Sprintf("读取 %s 执行结果失败：%v", shortChapterLbl, lErr))
+			return
+		}
+		if finishedDoc.Status != "completed" {
+			novelAutopilotMu.Lock()
+			sess.Status = "paused"
+			sess.Phase = "paused"
+			sess.Error = firstStr(finishedDoc.PauseReason, "章节任务已暂停")
+			sess.Stage = fmt.Sprintf("⏸ 「%s」已暂停：%s", shortChapterLbl, sess.Error)
+			sess.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+			snap := snapshotAutopilotSessionLocked(sess)
+			novelAutopilotMu.Unlock()
+			s.Emit("novel_autopilot_event", snap)
+			return
+		}
+
+		prevHandoff = buildBatchPreviousContext(finishedDoc.Items)
+		s.upsertProjectChapterSnapshot(p.ProjectID, NovelProjectChapter{
+			Seq:            segIdx + 1,
+			SegmentIndex:   &segCopy,
+			Title:          shortChapterLbl,
+			SliceLabel:     sliceLabel,
+			StartRune:      startRune,
+			EndRune:        endRune,
+			CanvasID:       p.CanvasID,
+			BatchID:        started.ID,
+			EpisodeCount:   len(finishedDoc.Items),
+			Status:         "done",
+			HandoffSummary: prevHandoff,
+			StoryCore:      storyCore,
+			PacingReason:   pacingReason,
+			Episodes:       finishedDoc.Items,
+			ChapterBible:   chapterBible,
+		})
+
+		novelAutopilotMu.Lock()
+		sess.CompletedSegments = append(sess.CompletedSegments, segIdx)
+		shouldStopAfter := sess.StopAfterCurrent
+		novelAutopilotMu.Unlock()
+
+		if shouldStopAfter && stepIdx+1 < len(p.Queue) {
+			novelAutopilotMu.Lock()
+			sess.Status = "completed"
+			sess.Phase = "completed"
+			sess.Stage = fmt.Sprintf("✅ 已完成「%s」并按指令停止后续章节（本轮完成 %d 章）", shortChapterLbl, len(sess.CompletedSegments))
+			sess.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+			snap := snapshotAutopilotSessionLocked(sess)
+			novelAutopilotMu.Unlock()
+			s.Emit("novel_autopilot_event", snap)
+			return
+		}
+	}
+
+	novelAutopilotMu.Lock()
+	sess.Status = "completed"
+	sess.Phase = "completed"
+	sess.Stage = fmt.Sprintf("✅ 已全自动完成 %d 章漫剧与视频合成！点击章节标签可查看各章节点结果，或打开剧集检阅台连播验收", len(sess.CompletedSegments))
+	sess.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	snap := snapshotAutopilotSessionLocked(sess)
+	novelAutopilotMu.Unlock()
+	s.Emit("novel_autopilot_event", snap)
+}
+
+// canvasNovelAutopilotStart launches the node-native per-chapter AI autopilot coordinator (#362, #364).
 func (s *Server) canvasNovelAutopilotStart(w http.ResponseWriter, r *http.Request) (any, error) {
 	var req struct {
 		BookID            string            `json:"bookId"`
 		ProjectID         string            `json:"projectId"`
 		CanvasID          string            `json:"canvasId"`
 		DirectorNodeID    string            `json:"directorNodeId"`
-		BatchID           string            `json:"batchId"`
 		SegmentIndices    []int             `json:"segmentIndices"`
 		SegmentStart      *int              `json:"segmentStart"`
 		SegmentEnd        *int              `json:"segmentEnd"`
@@ -668,7 +1362,6 @@ func (s *Server) canvasNovelAutopilotStart(w http.ResponseWriter, r *http.Reques
 	}
 	totalSegs := maxInt(1, len(meta.Segments))
 
-	// Build clean deduplicated sorted chapter queue
 	var rawSegs []int
 	if len(req.SegmentIndices) > 0 {
 		rawSegs = append(rawSegs, req.SegmentIndices...)
@@ -702,7 +1395,6 @@ func (s *Server) canvasNovelAutopilotStart(w http.ResponseWriter, r *http.Reques
 		return nil, bad("请至少选择 1 个有效章节")
 	}
 
-	// Ensure NovelProject exists & backfill all historical voices/locked refs (#355, #362)
 	var proj *NovelProject
 	if pid := strings.TrimSpace(req.ProjectID); pid != "" {
 		proj, _ = s.loadNovelProject(pid)
@@ -743,18 +1435,12 @@ func (s *Server) canvasNovelAutopilotStart(w http.ResponseWriter, r *http.Reques
 		proj = savedProj
 	}
 
-	autoCharRefs := true
-	if req.AutoCharacterRefs != nil {
-		autoCharRefs = *req.AutoCharacterRefs
-	}
-	autoVoices := true
-	if req.AutoDesignVoices != nil {
-		autoVoices = *req.AutoDesignVoices
-	}
-
 	imgModel := strings.TrimSpace(req.ImageModelRef)
 	if imgModel == "" {
 		imgModel = strings.TrimSpace(settings.Get().DefaultModel)
+	}
+	if imgModel == "" {
+		return nil, bad("请先选择生图模型")
 	}
 	textModel := strings.TrimSpace(req.AnalyzeModelRef)
 	if textModel == "" {
@@ -765,115 +1451,68 @@ func (s *Server) canvasNovelAutopilotStart(w http.ResponseWriter, r *http.Reques
 	if resMode != "2k" && resMode != "4k" {
 		resMode = "1k"
 	}
-
-	narTrue := true
-	bubTrue := true
+	autoCharRefs := true
+	if req.AutoCharacterRefs != nil {
+		autoCharRefs = *req.AutoCharacterRefs
+	}
+	autoVoices := true
+	if req.AutoDesignVoices != nil {
+		autoVoices = *req.AutoDesignVoices
+	}
 	vCfg := NormalizeNovelVideoConfig(NovelVideoConfig{})
 	if req.VideoConfig != nil {
 		vCfg = NormalizeNovelVideoConfig(*req.VideoConfig)
 	}
 
-	batchID := strings.TrimSpace(req.BatchID)
-	if batchID == "" {
-		batchID = "xb_" + newShortID()
+	novelAutopilotMu.Lock()
+	if prev := novelAutopilotSessions[proj.ID]; prev != nil && (prev.Status == "running" || prev.Status == "stopping_after_current") {
+		novelAutopilotMu.Unlock()
+		return nil, bad("本书已有正在运行的多章自动连跑任务，请先暂停或停止后再重新发起")
 	}
-	vaultCopy := proj.Vault
-	batchDoc := XHSBatchDoc{
-		ID:              batchID,
-		Title:           fmt.Sprintf("《%s》多章全自动漫剧 (%d章)", meta.Title, len(queue)),
-		WorkflowKind:    WorkflowKindNovelPromo,
-		FormatStrategy:  firstStr(strings.TrimSpace(req.FormatStrategy), "hybrid_promo"),
-		NovelBible:      &vaultCopy,
-		CanvasID:        strings.TrimSpace(req.CanvasID),
-		NodeID:          firstStr(strings.TrimSpace(req.DirectorNodeID), "novel_dir1"),
-		GateMode:        GateAuto,
-		StyleStrategy:   StyleStrategySingle,
-		OnError:         OnErrorSkip,
-		AutoRenderVideo: true,
-		VideoConfig:     &vCfg,
-		VisualConfig: BatchVisualConfig{
-			ModelRef:       imgModel,
-			Resolution:     resMode,
-			Style1:         chosenStyle,
-			Layout:         firstStr(strings.TrimSpace(req.Layout), "SB-002"),
-			Ratio:          firstStr(strings.TrimSpace(req.Ratio), "3:4"),
-			ComicNarration: &narTrue,
-			ComicBubble:    &bubTrue,
-			IPRefMode:      "auto",
-		},
-		CopyConfig: BatchCopyConfig{
-			Platform: "xiaohongshu",
-			Tone:     "沉稳悬疑说书感",
-			ModelRef: textModel,
-		},
-		NovelAutopilot: &NovelAutopilotConfig{
-			Enabled:               true,
-			BookID:                bookID,
-			ProjectID:             proj.ID,
-			UseSegmentQueue:       true,
-			SegmentQueue:          queue,
-			CompletedSegments:     nil,
-			SplitMode:             "episodes",
-			EpisodeCountAuto:      true,
-			ImageCountAuto:        true,
-			NarrativePOV:          pov,
-			AdaptStyle:            adapt,
-			Direction:             strings.TrimSpace(req.Direction),
-			AnalyzeModelRef:       textModel,
-			AutoCoreCharacterRefs: autoCharRefs,
-			AutoDesignVoices:      autoVoices,
-			AssetImageModelRef:    imgModel,
-			AssetResolution:       resMode,
-			BookExhausted:         false,
-		},
-		Items: nil,
+	runCtx, cancel := context.WithCancel(context.Background())
+	sess := &novelAutopilotSession{
+		ID:                "nas_" + newShortID(),
+		BookID:            bookID,
+		ProjectID:         proj.ID,
+		CanvasID:          strings.TrimSpace(req.CanvasID),
+		BookTitle:         meta.Title,
+		Status:            "running",
+		Phase:             "analyzing",
+		Stage:             fmt.Sprintf("🚀 正在启动多章自动连跑（共 %d 章）…", len(queue)),
+		Queue:             queue,
+		CurrentSegment:    queue[0],
+		CompletedSegments: nil,
+		UpdatedAt:         time.Now().UTC().Format(time.RFC3339),
+		cancel:            cancel,
 	}
+	novelAutopilotSessions[proj.ID] = sess
+	snap := snapshotAutopilotSessionLocked(sess)
+	novelAutopilotMu.Unlock()
 
-	started, startErr := s.xhsBatch().Start(batchDoc)
-	if startErr != nil {
-		return nil, startErr
+	params := autopilotLaunchParams{
+		BookID:            bookID,
+		ProjectID:         proj.ID,
+		CanvasID:          strings.TrimSpace(req.CanvasID),
+		DirectorNodeID:    strings.TrimSpace(req.DirectorNodeID),
+		Style:             chosenStyle,
+		FormatStrategy:    strings.TrimSpace(req.FormatStrategy),
+		Layout:            strings.TrimSpace(req.Layout),
+		Ratio:             strings.TrimSpace(req.Ratio),
+		NarrativePOV:      pov,
+		AdaptStyle:        adapt,
+		Direction:         strings.TrimSpace(req.Direction),
+		AnalyzeModelRef:   textModel,
+		ImageModelRef:     imgModel,
+		Resolution:        resMode,
+		AutoCharacterRefs: autoCharRefs,
+		AutoDesignVoices:  autoVoices,
+		VideoConfig:       vCfg,
+		Queue:             queue,
 	}
-
-	// Bind batchId & projectId onto the canvas doc immediately if canvasId was supplied
-	if cid := strings.TrimSpace(req.CanvasID); cid != "" && s.DB != nil {
-		if cDoc, gErr := s.DB.GetDoc("canvas", cid); gErr == nil && !cDoc.Deleted {
-			var gMap map[string]any
-			if json.Unmarshal(cDoc.Data, &gMap) == nil {
-				if rawNodes, ok := gMap["nodes"].([]any); ok {
-					for _, rn := range rawNodes {
-						nm, ok := rn.(map[string]any)
-						if !ok {
-							continue
-						}
-						switch asString(nm["type"]) {
-						case "novel_book", "novel_source", "novel_bible":
-							nm["projectId"] = proj.ID
-							if chosenStyle != "" && asString(nm["type"]) == "novel_bible" {
-								nm["style"] = chosenStyle
-							}
-						case "novel_director":
-							nm["batchId"] = started.ID
-							nm["autoRenderVideo"] = true
-							nm["gateMode"] = GateAuto
-							if chosenStyle != "" {
-								nm["style1"] = chosenStyle
-							}
-						case "novel_video":
-							nm["autoRenderOnBatch"] = true
-						}
-					}
-					if updatedRaw, mErr := json.Marshal(gMap); mErr == nil {
-						cDoc.Data = updatedRaw
-						_ = s.DB.PutDoc(&cDoc)
-					}
-				}
-			}
-		}
-	}
+	go s.runPerChapterAutopilotCoordinator(runCtx, sess, params)
 
 	return map[string]any{
-		"batch":         s.xhsBatch().summaryView(started),
-		"batchId":       started.ID,
+		"session":       snap,
 		"projectId":     proj.ID,
 		"totalChapters": len(queue),
 		"segments":      queue,

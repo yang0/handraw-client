@@ -14,22 +14,27 @@ import (
 const novelProjectDocKind = "novel_project"
 
 type NovelProjectChapter struct {
-	ID                 string   `json:"id"`
-	Seq                int      `json:"seq"`
-	Title              string   `json:"title"`
-	SliceLabel         string   `json:"sliceLabel,omitempty"`
-	StartRune          int      `json:"startRune,omitempty"`
-	EndRune            int      `json:"endRune,omitempty"`
-	CanvasID           string   `json:"canvasId,omitempty"`
-	BatchID            string   `json:"batchId,omitempty"`
-	EpisodeCount       int      `json:"episodeCount,omitempty"`
-	DoneImages         int      `json:"doneImages,omitempty"`
-	Status             string   `json:"status,omitempty"` // draft | analyzed | planned | done
-	HandoffSummary     string   `json:"handoffSummary,omitempty"`
-	ActiveCharacterIDs []string `json:"activeCharacterIds,omitempty"`
-	ActivePropIDs      []string `json:"activePropIds,omitempty"`
-	ActiveSceneIDs     []string `json:"activeSceneIds,omitempty"`
-	UpdatedAt          string   `json:"updatedAt,omitempty"`
+	ID                 string           `json:"id"`
+	Seq                int              `json:"seq"`
+	SegmentIndex       *int             `json:"segmentIndex,omitempty"` // 0-based book segment index (#363)
+	Title              string           `json:"title"`
+	SliceLabel         string           `json:"sliceLabel,omitempty"`
+	StartRune          int              `json:"startRune,omitempty"`
+	EndRune            int              `json:"endRune,omitempty"`
+	CanvasID           string           `json:"canvasId,omitempty"`
+	BatchID            string           `json:"batchId,omitempty"`
+	EpisodeCount       int              `json:"episodeCount,omitempty"`
+	DoneImages         int              `json:"doneImages,omitempty"`
+	Status             string           `json:"status,omitempty"` // draft | analyzed | planned | running | done
+	HandoffSummary     string           `json:"handoffSummary,omitempty"`
+	StoryCore          string           `json:"storyCore,omitempty"`    // Node 2 storyCore snapshot (#363)
+	PacingReason       string           `json:"pacingReason,omitempty"` // Node 2 pacingReason snapshot (#363)
+	Episodes           []BatchTopicItem `json:"episodes,omitempty"`     // Node 2 episode outlines snapshot (#363)
+	ChapterBible       *NovelBible      `json:"chapterBible,omitempty"` // Node 3 scoped chapter Bible snapshot (#363)
+	ActiveCharacterIDs []string         `json:"activeCharacterIds,omitempty"`
+	ActivePropIDs      []string         `json:"activePropIds,omitempty"`
+	ActiveSceneIDs     []string         `json:"activeSceneIds,omitempty"`
+	UpdatedAt          string           `json:"updatedAt,omitempty"`
 }
 
 // NovelProject is the top-level serialized novel container linking all chapters,
@@ -95,23 +100,41 @@ func NormalizeNovelProject(in *NovelProject) *NovelProject {
 		}
 		status := strings.ToLower(strings.TrimSpace(ch.Status))
 		switch status {
-		case "analyzed", "planned", "done":
+		case "analyzed", "planned", "running", "done":
 		default:
 			status = "draft"
+		}
+		var segCopy *int
+		if ch.SegmentIndex != nil && *ch.SegmentIndex >= 0 {
+			v := *ch.SegmentIndex
+			segCopy = &v
+		}
+		var normChBible *NovelBible
+		if ch.ChapterBible != nil {
+			normChBible = NormalizeNovelBible(ch.ChapterBible)
+		}
+		epCnt := ch.EpisodeCount
+		if epCnt <= 0 && len(ch.Episodes) > 0 {
+			epCnt = len(ch.Episodes)
 		}
 		chapters = append(chapters, NovelProjectChapter{
 			ID:                 cid,
 			Seq:                seq,
+			SegmentIndex:       segCopy,
 			Title:              title,
 			SliceLabel:         strings.TrimSpace(ch.SliceLabel),
 			StartRune:          ch.StartRune,
 			EndRune:            ch.EndRune,
 			CanvasID:           strings.TrimSpace(ch.CanvasID),
 			BatchID:            strings.TrimSpace(ch.BatchID),
-			EpisodeCount:       ch.EpisodeCount,
+			EpisodeCount:       epCnt,
 			DoneImages:         ch.DoneImages,
 			Status:             status,
 			HandoffSummary:     strings.TrimSpace(ch.HandoffSummary),
+			StoryCore:          strings.TrimSpace(ch.StoryCore),
+			PacingReason:       strings.TrimSpace(ch.PacingReason),
+			Episodes:           append([]BatchTopicItem(nil), ch.Episodes...),
+			ChapterBible:       normChBible,
 			ActiveCharacterIDs: cleanStringList(ch.ActiveCharacterIDs, 36),
 			ActivePropIDs:      cleanStringList(ch.ActivePropIDs, 24),
 			ActiveSceneIDs:     cleanStringList(ch.ActiveSceneIDs, 24),
@@ -1193,26 +1216,54 @@ func (s *Server) canvasNovelProjectSyncChapter(w http.ResponseWriter, r *http.Re
 	}
 
 	ch := req.Chapter
+	if ch.SegmentIndex != nil && *ch.SegmentIndex >= 0 && ch.Seq <= 0 {
+		ch.Seq = *ch.SegmentIndex + 1
+	}
 	if ch.Seq <= 0 {
 		ch.Seq = len(proj.Chapters) + 1
 	}
 	if strings.TrimSpace(ch.ID) == "" {
-		ch.ID = fmt.Sprintf("ch_%d", ch.Seq)
+		if ch.SegmentIndex != nil && *ch.SegmentIndex >= 0 {
+			ch.ID = fmt.Sprintf("seg_%d", *ch.SegmentIndex)
+		} else {
+			ch.ID = fmt.Sprintf("ch_%d", ch.Seq)
+		}
+	}
+	if req.ChapterBible != nil {
+		scopedSnap := buildScopedActiveChapterBible(&proj.Vault, req.ChapterBible)
+		ch.ChapterBible = scopedSnap
 	}
 	ch.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 
 	replaced := false
 	for i := range proj.Chapters {
 		ex := &proj.Chapters[i]
-		if (ch.CanvasID != "" && ex.CanvasID == ch.CanvasID) || ex.ID == ch.ID || ex.Seq == ch.Seq {
+		sameSeg := ch.SegmentIndex != nil && ex.SegmentIndex != nil && *ch.SegmentIndex == *ex.SegmentIndex
+		sameIdentity := sameSeg ||
+			(ch.SegmentIndex == nil && ex.SegmentIndex == nil && (ex.ID == ch.ID || ex.Seq == ch.Seq)) ||
+			(ch.SegmentIndex != nil && ex.SegmentIndex == nil && ex.Seq == *ch.SegmentIndex+1) ||
+			(ch.SegmentIndex == nil && ex.SegmentIndex != nil && ch.Seq == *ex.SegmentIndex+1)
+		if sameIdentity {
 			if ch.CanvasID == "" {
 				ch.CanvasID = ex.CanvasID
 			}
-			if ch.BatchID == "" {
+			if ch.BatchID == "" && len(ch.Episodes) > 0 {
 				ch.BatchID = ex.BatchID
 			}
 			if ch.HandoffSummary == "" {
 				ch.HandoffSummary = ex.HandoffSummary
+			}
+			if len(ch.Episodes) == 0 && len(ex.Episodes) > 0 {
+				ch.Episodes = ex.Episodes
+				if ch.StoryCore == "" {
+					ch.StoryCore = ex.StoryCore
+				}
+				if ch.PacingReason == "" {
+					ch.PacingReason = ex.PacingReason
+				}
+			}
+			if ch.ChapterBible == nil && ex.ChapterBible != nil {
+				ch.ChapterBible = ex.ChapterBible
 			}
 			proj.Chapters[i] = ch
 			replaced = true
@@ -1222,6 +1273,9 @@ func (s *Server) canvasNovelProjectSyncChapter(w http.ResponseWriter, r *http.Re
 	if !replaced {
 		proj.Chapters = append(proj.Chapters, ch)
 	}
+	sort.SliceStable(proj.Chapters, func(i, j int) bool {
+		return proj.Chapters[i].Seq < proj.Chapters[j].Seq
+	})
 
 	saved, err := s.saveNovelProjectDoc(proj)
 	if err != nil {

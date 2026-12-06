@@ -6068,6 +6068,10 @@ export async function renderCanvas(host, ctx, params = {}) {
       xhsBatch.handleBatchSSE(msg.data);
       return;
     }
+    if (msg.type === "novel_autopilot_event") {
+      novelPromo.handleAutopilotSSE(msg.data);
+      return;
+    }
     if (msg.type === "image" || msg.type === "job" || msg.type === "run") {
       novelPromo.handleJobSSE(msg);
     }
