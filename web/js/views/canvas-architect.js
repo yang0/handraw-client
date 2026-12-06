@@ -1,5 +1,6 @@
 import { api, clear, el, packImg, toast } from "../api.js";
 import { createTextModelPicker } from "../skills-ui.js";
+import { decodeNovelFileBytes } from "./canvas-novel-promo.js";
 import { randomFreeStyleCode, resourceName } from "./studio-controls.js";
 
 const ARCHITECT_PRESETS = [
@@ -76,6 +77,15 @@ const PROTECTED_CLIENT_NODE_KEYS = [
   "scenes",
   "refs",
   "avatarRef",
+  "sliceMode",
+  "sliceSegmentStart",
+  "sliceSegmentEnd",
+  "sliceStartRune",
+  "sliceEndRune",
+  "sliceLabel",
+  "bookTotalRunes",
+  "bookSegmentCount",
+  "bookStructureKind",
   "chaptersMeta",
   "chapterCount",
   "totalRunes",
@@ -281,6 +291,136 @@ export function createCanvasArchitectController({
   let animTimers = [];
   const animatingNodeIds = new Set();
   const animatingEdgeIds = new Set();
+
+  // Pre-creation Novel Library + Starting Chapter selector state (#344)
+  let novelBooksList = null; // null = not fetched yet
+  let novelBooksLoading = false;
+  let novelBookImporting = false;
+  let selectedNovelBookId = "";
+  let selectedNovelSegments = [];
+  let selectedNovelSegIndex = -1;
+  let selectedNovelSegLoading = false;
+  let novelBookSegCache = new Map(); // bookId -> { book, segments, total }
+
+  function isNovelWorkflowProposal(proposal) {
+    if (!proposal) return false;
+    if (proposal.workflowType === "novel_promo") return true;
+    const nodes = Array.isArray(proposal.nodes) ? proposal.nodes : [];
+    return nodes.some((n) => n.type === "novel_book" || n.type === "novel_source");
+  }
+
+  function formatCompactRunes(count) {
+    const n = Math.max(0, Number(count) || 0);
+    if (!n) return "0 字";
+    if (n >= 10000) return `${(n / 10000).toFixed(n >= 100000 ? 1 : 2)}万字`;
+    return `${n}字`;
+  }
+
+  function pickDefaultStorySegmentIndex(book, segs) {
+    if (!Array.isArray(segs) || !segs.length) return -1;
+    const startRune = Number(book?.storyStartRune || 0);
+    const hit = segs.find((s) => Number(s.runeStart || 0) >= startRune);
+    return hit ? Number(hit.index) : Number(segs[0].index || 0);
+  }
+
+  async function ensureNovelBooksLoaded({ force = false } = {}) {
+    if (novelBooksLoading) return;
+    if (novelBooksList !== null && !force) return;
+    novelBooksLoading = true;
+    try {
+      const res = await api("GET", "/api/canvas/novel/books");
+      novelBooksList = Array.isArray(res?.items) ? res.items : [];
+      if (selectedNovelBookId && !novelBooksList.some((b) => b.id === selectedNovelBookId)) {
+        selectedNovelBookId = "";
+        selectedNovelSegments = [];
+        selectedNovelSegIndex = -1;
+      }
+    } catch {
+      novelBooksList = [];
+    } finally {
+      novelBooksLoading = false;
+      if (state.onboardingActive) paint();
+    }
+  }
+
+  async function selectNovelBookForInit(bookId) {
+    const id = String(bookId || "").trim();
+    selectedNovelBookId = id;
+    if (!id) {
+      selectedNovelSegments = [];
+      selectedNovelSegIndex = -1;
+      paint();
+      return;
+    }
+    const cached = novelBookSegCache.get(id);
+    if (cached) {
+      selectedNovelSegments = cached.segments || [];
+      selectedNovelSegIndex = pickDefaultStorySegmentIndex(cached.book, selectedNovelSegments);
+      paint();
+      return;
+    }
+    selectedNovelSegLoading = true;
+    selectedNovelSegments = [];
+    selectedNovelSegIndex = -1;
+    paint();
+    try {
+      const res = await api("GET", `/api/canvas/novel/books/${encodeURIComponent(id)}?offset=0&limit=80`);
+      const entry = {
+        book: res?.book || {},
+        segments: Array.isArray(res?.segments) ? res.segments : [],
+        total: Number(res?.total || 0),
+      };
+      novelBookSegCache.set(id, entry);
+      if (selectedNovelBookId === id) {
+        selectedNovelSegments = entry.segments;
+        selectedNovelSegIndex = pickDefaultStorySegmentIndex(entry.book, entry.segments);
+      }
+    } catch (e) {
+      toast(e?.message || "读取小说章节目录失败");
+    } finally {
+      selectedNovelSegLoading = false;
+      if (state.onboardingActive) paint();
+    }
+  }
+
+  async function importNovelFileInArchitect(file) {
+    if (!file || novelBookImporting) return;
+    novelBookImporting = true;
+    paint();
+    try {
+      const buf = await file.arrayBuffer();
+      const text = decodeNovelFileBytes(buf);
+      if (!text.trim()) {
+        toast("所选小说文件内容为空");
+        return;
+      }
+      const baseTitle = String(file.name || "导入小说").replace(/\.(txt|md|markdown)$/i, "").replace(/^[《\s]+|[》\s]+$/g, "").trim() || "导入小说";
+      const res = await api("POST", "/api/canvas/novel/books/import", {
+        title: baseTitle,
+        fileName: file.name,
+        text,
+      });
+      const bk = res?.book;
+      if (bk?.id) {
+        const segs = Array.isArray(res?.segments) ? res.segments : [];
+        novelBookSegCache.set(bk.id, { book: bk, segments: segs, total: Number(bk.segmentCount || segs.length) });
+        if (Array.isArray(novelBooksList)) {
+          novelBooksList = [bk, ...novelBooksList.filter((x) => x.id !== bk.id)];
+        } else {
+          novelBooksList = [bk];
+        }
+        selectedNovelBookId = bk.id;
+        selectedNovelSegments = segs;
+        selectedNovelSegIndex = pickDefaultStorySegmentIndex(bk, segs);
+        toast(`✅ 已导入《${bk.title}》（${formatCompactRunes(bk.totalRunes)}）并自动选中起步章`);
+      }
+    } catch (e) {
+      toast(e?.message || "导入小说失败");
+    } finally {
+      novelBookImporting = false;
+      if (state.onboardingActive) paint();
+    }
+  }
 
   // Close on backdrop click or Escape ONLY when current canvas already has nodes (so blank onboarding doesn't close accidentally).
   overlayHost.addEventListener("mousedown", (ev) => {
@@ -595,6 +735,62 @@ export function createCanvasArchitectController({
       preserveClientExistingNodeAssets(targetGraph.nodes, preRefactorNodes);
     }
 
+    // If creating a fresh novel workflow and the user pre-selected a novel (+ starting chapter),
+    // fetch that exact single chapter and pre-populate Node 1 (novel_book), Node 2 (novel_source), and Node 3 (novel_bible) (#344, #343)!
+    let preboundTitleOverride = "";
+    if (!isRefactor && isNovelWorkflowProposal(proposal) && selectedNovelBookId) {
+      const chosenBook = (novelBooksList || []).find((b) => b.id === selectedNovelBookId)
+        || novelBookSegCache.get(selectedNovelBookId)?.book
+        || null;
+      try {
+        const sliceReq = selectedNovelSegIndex >= 0
+          ? { mode: "segments", segmentStart: selectedNovelSegIndex, segmentEnd: selectedNovelSegIndex }
+          : { mode: "opening" };
+        const sliceRes = await api("POST", `/api/canvas/novel/books/${encodeURIComponent(selectedNovelBookId)}/slice`, sliceReq);
+        const bookTitle = String(chosenBook?.title || "").trim();
+        const applyBookFields = (n) => {
+          n.bookId = selectedNovelBookId;
+          if (bookTitle) n.novelTitle = bookTitle;
+          if (chosenBook) {
+            n.bookTotalRunes = Number(chosenBook.totalRunes || 0);
+            n.bookSegmentCount = Number(chosenBook.segmentCount || 0);
+            n.bookStructureKind = String(chosenBook.structureKind || "");
+          }
+          if (sliceRes) {
+            if (sliceRes.sliceMode) n.sliceMode = String(sliceRes.sliceMode);
+            if (Number.isFinite(Number(sliceRes.segmentStart)) && Number(sliceRes.segmentStart) >= 0) {
+              n.sliceSegmentStart = Number(sliceRes.segmentStart);
+            }
+            if (Number.isFinite(Number(sliceRes.segmentEnd)) && Number(sliceRes.segmentEnd) >= 0) {
+              n.sliceSegmentEnd = Number(sliceRes.segmentEnd);
+            }
+            n.sliceStartRune = Number(sliceRes.startRune || 0);
+            n.sliceEndRune = Number(sliceRes.endRune || 0);
+            n.sliceLabel = String(sliceRes.label || "");
+          }
+        };
+        targetGraph.nodes.forEach((n) => {
+          if (n.type === "novel_book") {
+            applyBookFields(n);
+          } else if (n.type === "novel_source") {
+            applyBookFields(n);
+            if (sliceRes?.text) {
+              n.novelText = String(sliceRes.text);
+              n.splitMode = "episodes";
+            }
+          } else if (n.type === "novel_bible" && bookTitle) {
+            n.novelTitle = bookTitle;
+          }
+        });
+        if (bookTitle) {
+          const shortCh = String(sliceRes?.label || "").split("（")[0].trim().slice(0, 12);
+          preboundTitleOverride = shortCh ? `${bookTitle}·${shortCh}` : `${bookTitle}·漫剧工坊`;
+        }
+      } catch (e) {
+        toast(e?.message || "载入所选小说章节失败，已按空模板创建工作流");
+      }
+    }
+
     const isSpecialBatch = targetGraph.nodes.some((n) => n.type === "novel_director" || n.type === "novel_video" || n.type === "batch_runner");
     if (!isSpecialBatch && !isRefactor) {
       targetGraph = ensurePostNode(targetGraph);
@@ -638,7 +834,8 @@ export function createCanvasArchitectController({
       state.activeBatchId = batchOwner.batchId;
     }
 
-    const nextTitle = cleanCanvasTitleCandidate(proposal.title || "", 24) || String(proposal.title || "").trim();
+    const nextTitle = cleanCanvasTitleCandidate(preboundTitleOverride || proposal.title || "", 26)
+      || String(preboundTitleOverride || proposal.title || "").trim();
     if (!isRefactor || !state.name || state.name === "未命名画布") {
       if (nextTitle && nextTitle !== "未命名画布") {
         state.name = nextTitle;
@@ -927,7 +1124,7 @@ export function createCanvasArchitectController({
           role: "assistant",
           status: "ready",
           content: preset.id === "novel_promo"
-            ? "已为你准备好 5 节点「小说漫画推文与视频工坊」蓝图！你可以直接点击下方「✨ 确认创建节点与工作流」，也可以先告诉我小说书名、题材和偏好的叙事视角，我帮你预填进节点后再创建。"
+            ? "已为你准备好 5 节点「小说漫画推文与视频工坊」蓝图！请先在下方选择书库中的小说（或直接导入本地 .txt/.md 文件）并指定起步章节，确认后自动载入该单章原文并搭建完整工作流。"
             : "已为你准备好 3 节点「小红书批量内容工厂」蓝图！你可以直接点击下方「✨ 确认创建节点与工作流」，或者先告诉我你的博主赛道定位（如手冲咖啡 / 梨形穿搭 / 宠物喂养），我帮你把身份和初始选题一起填好。",
           quickOptions: preset.id === "novel_promo"
             ? ["改为 9:16 竖屏漫剧比例", "改为第三人称电影感叙事", "题材设为悬疑推理解密"]
@@ -1009,12 +1206,107 @@ export function createCanvasArchitectController({
         )
       : null;
 
+    const showNovelPicker = !isRefactor && isNovelWorkflowProposal(proposal);
+    if (showNovelPicker && novelBooksList === null && !novelBooksLoading) {
+      void ensureNovelBooksLoaded();
+    }
+
+    let novelPickerEl = null;
+    if (showNovelPicker) {
+      const books = Array.isArray(novelBooksList) ? novelBooksList : [];
+      const selectedBook = books.find((b) => b.id === selectedNovelBookId) || null;
+      const hiddenFileIn = el("input", {
+        type: "file",
+        accept: ".txt,.md,.markdown",
+        hidden: true,
+      });
+      hiddenFileIn.addEventListener("change", () => {
+        const f = hiddenFileIn.files?.[0];
+        hiddenFileIn.value = "";
+        if (f) void importNovelFileInArchitect(f);
+      });
+
+      const booksListEl = el("div", { class: "pc-architect-book-grid" });
+      if (novelBooksLoading && !books.length) {
+        booksListEl.appendChild(el("span", { class: "muted", style: { fontSize: "12px" } }, "正在读取本地小说书库…"));
+      } else {
+        books.forEach((bk) => {
+          const active = bk.id === selectedNovelBookId;
+          booksListEl.appendChild(el("button", {
+            type: "button",
+            class: "pc-architect-book-chip" + (active ? " is-selected" : ""),
+            onClick: () => { void selectNovelBookForInit(active ? "" : bk.id); },
+          },
+            el("strong", { style: { fontSize: "12px" } }, `${active ? "✓ " : "📖 "}《${bk.title}》`),
+            el("span", { class: "muted mono", style: { fontSize: "10.5px" } },
+              `${formatCompactRunes(bk.totalRunes)} · ${bk.segmentCount || 1}${bk.structureKind === "chapters" ? "章" : "段"}`
+            )
+          ));
+        });
+        booksListEl.appendChild(el("button", {
+          type: "button",
+          class: "pc-architect-book-chip is-skip" + (!selectedNovelBookId ? " is-selected" : ""),
+          onClick: () => { void selectNovelBookForInit(""); },
+        },
+          el("strong", { style: { fontSize: "12px" } }, `${!selectedNovelBookId ? "✓ " : ""}暂不选书`),
+          el("span", { class: "muted", style: { fontSize: "10.5px" } }, "先建空模板，进画布后再导入")
+        ));
+      }
+
+      let chapterRow = null;
+      if (selectedBook) {
+        if (selectedNovelSegLoading) {
+          chapterRow = el("div", { class: "muted", style: { fontSize: "11.5px" } }, "正在读取章节目录…");
+        } else if (selectedNovelSegments.length > 0) {
+          const chSel = el("select", { class: "select select-sm", style: { flex: "1", minWidth: "200px" } },
+            ...selectedNovelSegments.map((sg) => el("option", {
+              value: String(sg.index),
+              selected: Number(sg.index) === Number(selectedNovelSegIndex),
+            }, `${sg.title}${sg.runeCount ? `（${sg.runeCount}字）` : ""}`))
+          );
+          chSel.addEventListener("change", () => {
+            selectedNovelSegIndex = Number(chSel.value);
+          });
+          chapterRow = el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap", paddingTop: "2px" } },
+            el("span", { class: "muted", style: { fontSize: "11.5px", fontWeight: "600", flexShrink: "0" } }, "📖 起步单章："),
+            chSel,
+            el("span", { class: "muted", style: { fontSize: "11px" } }, "仅载入该单章，不带入后续章节")
+          );
+        }
+      }
+
+      novelPickerEl = el("div", { class: "pc-architect-novel-picker" },
+        hiddenFileIn,
+        el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
+          el("strong", { style: { fontSize: "12.5px" } },
+            selectedBook
+              ? `📚 已选小说：《${selectedBook.title}》`
+              : "📚 先选择一部小说（或直接导入新小说，创建后自动载入节点）"
+          ),
+          el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            disabled: novelBookImporting,
+            onClick: () => hiddenFileIn.click(),
+          }, novelBookImporting ? "⏳ 导入索引中…" : "📂 导入本地小说 (.txt/.md)")
+        ),
+        booksListEl,
+        chapterRow
+      );
+    }
+
+    const selectedBookForBtn = showNovelPicker && selectedNovelBookId
+      ? (novelBooksList || []).find((b) => b.id === selectedNovelBookId)
+      : null;
+
     const addedN = Number(proposal.addedCount || 0);
     const confirmLabel = isRefactor
       ? (addedN > 0
           ? `✨ 确认应用整改（新增 ${addedN} 个节点 · 保留原有数据）`
           : `✨ 确认应用工作流修改（共 ${nodes.length} 个节点 · 保留原有数据）`)
-      : `✨ 确认创建节点与工作流（共 ${nodes.length} 个节点）`;
+      : (selectedBookForBtn
+          ? `✨ 确认创建并载入《${selectedBookForBtn.title}》（共 ${nodes.length} 个节点）`
+          : `✨ 确认创建节点与工作流（共 ${nodes.length} 个节点）`);
 
     return el("div", { class: "pc-architect-blueprint" },
       el("div", { class: "pc-architect-blueprint-head" },
@@ -1027,11 +1319,12 @@ export function createCanvasArchitectController({
       proposal.summary ? el("div", { class: "pc-architect-blueprint-desc" }, proposal.summary) : null,
       chainEl,
       stylesRow,
+      novelPickerEl,
       el("div", { class: "pc-architect-blueprint-foot" },
         el("button", {
           type: "button",
           class: "btn btn-primary pc-architect-confirm-btn",
-          disabled: state.architectBusy,
+          disabled: state.architectBusy || novelBookImporting,
           onClick: () => { void materializeProposal(proposal); },
         }, confirmLabel),
         el("span", { class: "muted", style: { fontSize: "11.5px" } },
@@ -1494,8 +1787,17 @@ export function createCanvasArchitectController({
     }
   }
 
+  function resetNovelPickerSelection() {
+    selectedNovelBookId = "";
+    selectedNovelSegments = [];
+    selectedNovelSegIndex = -1;
+    selectedNovelSegLoading = false;
+  }
+
   function resetForNewCanvas() {
     clearAnimTimers();
+    resetNovelPickerSelection();
+    novelBooksList = null;
     showSavedDocsView = false;
     savedDocsQuery = "";
     targetSavedDoc = null;
@@ -1513,6 +1815,8 @@ export function createCanvasArchitectController({
     resetForNewCanvas,
     clearAnimTimers,
     openOnboardingDialog: ({ fresh = false } = {}) => {
+      resetNovelPickerSelection();
+      novelBooksList = null;
       targetSavedDoc = null;
       showSavedDocsView = false;
       forceFreshOnOpenCanvas = Boolean(fresh && state.graph?.nodes?.length);

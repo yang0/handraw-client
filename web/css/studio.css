@@ -9774,6 +9774,51 @@ dialog.modal-resource-editor .modal-body {
   border-radius: 50%;
   object-fit: cover;
 }
+.pc-architect-novel-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--surface, #fffdf9);
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--line));
+}
+.pc-architect-book-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 128px;
+  overflow-y: auto;
+}
+.pc-architect-book-chip {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.14s ease, background 0.14s ease, transform 0.14s ease;
+}
+.pc-architect-book-chip:hover {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 5%, var(--paper));
+}
+.pc-architect-book-chip.is-selected {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface, #fff));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 25%, transparent);
+}
+.pc-architect-book-chip.is-selected strong {
+  color: var(--accent);
+}
+.pc-architect-book-chip.is-skip {
+  border-style: dashed;
+}
 .pc-architect-blueprint-foot {
   display: flex;
   align-items: center;

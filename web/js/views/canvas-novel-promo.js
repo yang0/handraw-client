@@ -328,6 +328,9 @@ export function normalizeNovelPromoNode(n, catalog) {
       bookTotalRunes: Number(n.bookTotalRunes || 0),
       bookSegmentCount: Number(n.bookSegmentCount || 0),
       bookStructureKind: String(n.bookStructureKind || ""),
+      sliceMode: String(n.sliceMode || ""),
+      sliceSegmentStart: Number.isFinite(Number(n.sliceSegmentStart)) && n.sliceSegmentStart !== "" && n.sliceSegmentStart !== null && n.sliceSegmentStart !== undefined ? Number(n.sliceSegmentStart) : -1,
+      sliceSegmentEnd: Number.isFinite(Number(n.sliceSegmentEnd)) && n.sliceSegmentEnd !== "" && n.sliceSegmentEnd !== null && n.sliceSegmentEnd !== undefined ? Number(n.sliceSegmentEnd) : -1,
       sliceStartRune: Number(n.sliceStartRune || 0),
       sliceEndRune: Number(n.sliceEndRune || 0),
       sliceWindowRunes: clampInt(n.sliceWindowRunes, 2000, 40000, 12000),
@@ -349,6 +352,9 @@ export function normalizeNovelPromoNode(n, catalog) {
       bookTotalRunes: Number(n.bookTotalRunes || 0),
       bookSegmentCount: Number(n.bookSegmentCount || 0),
       bookStructureKind: String(n.bookStructureKind || ""),
+      sliceMode: String(n.sliceMode || ""),
+      sliceSegmentStart: Number.isFinite(Number(n.sliceSegmentStart)) && n.sliceSegmentStart !== "" && n.sliceSegmentStart !== null && n.sliceSegmentStart !== undefined ? Number(n.sliceSegmentStart) : -1,
+      sliceSegmentEnd: Number.isFinite(Number(n.sliceSegmentEnd)) && n.sliceSegmentEnd !== "" && n.sliceSegmentEnd !== null && n.sliceSegmentEnd !== undefined ? Number(n.sliceSegmentEnd) : -1,
       sliceStartRune: Number(n.sliceStartRune || 0),
       sliceEndRune: Number(n.sliceEndRune || 0),
       sliceWindowRunes: clampInt(n.sliceWindowRunes, 2000, 40000, 12000),
@@ -615,6 +621,13 @@ export function createNovelPromoController({
         s.bookTotalRunes = Number(bkNode.bookTotalRunes || s.bookTotalRunes || 0);
         s.bookSegmentCount = Number(bkNode.bookSegmentCount || s.bookSegmentCount || 0);
         s.bookStructureKind = String(bkNode.bookStructureKind || s.bookStructureKind || "");
+        s.sliceMode = String(bkNode.sliceMode || s.sliceMode || "");
+        if (Number.isFinite(Number(bkNode.sliceSegmentStart)) && Number(bkNode.sliceSegmentStart) >= 0) {
+          s.sliceSegmentStart = Number(bkNode.sliceSegmentStart);
+        }
+        if (Number.isFinite(Number(bkNode.sliceSegmentEnd)) && Number(bkNode.sliceSegmentEnd) >= 0) {
+          s.sliceSegmentEnd = Number(bkNode.sliceSegmentEnd);
+        }
         s.sliceStartRune = Number(bkNode.sliceStartRune ?? s.sliceStartRune ?? 0);
         s.sliceEndRune = Number(bkNode.sliceEndRune ?? s.sliceEndRune ?? 0);
         s.sliceWindowRunes = Number(bkNode.sliceWindowRunes || s.sliceWindowRunes || 12000);
@@ -1129,6 +1142,13 @@ export function createNovelPromoController({
         }
       }
       if (sliceRes) {
+        if (sliceRes.sliceMode) target.sliceMode = String(sliceRes.sliceMode);
+        if (Number.isFinite(Number(sliceRes.segmentStart)) && Number(sliceRes.segmentStart) >= 0) {
+          target.sliceSegmentStart = Number(sliceRes.segmentStart);
+        }
+        if (Number.isFinite(Number(sliceRes.segmentEnd)) && Number(sliceRes.segmentEnd) >= 0) {
+          target.sliceSegmentEnd = Number(sliceRes.segmentEnd);
+        }
         target.sliceStartRune = Number(sliceRes.startRune || 0);
         target.sliceEndRune = Number(sliceRes.endRune || 0);
         target.sliceLabel = String(sliceRes.label || "");
@@ -1155,6 +1175,24 @@ export function createNovelPromoController({
         bNode.novelTitle = node.novelTitle;
       }
     }
+  }
+
+  function buildNextSliceRequestPayload(refNode, fallbackEndRune = 0, fallbackWinRunes = 12000) {
+    const segCount = Number(refNode?.bookSegmentCount || 0);
+    const segEnd = Number(refNode?.sliceSegmentEnd);
+    const isSegmentMode = refNode?.sliceMode === "segments" || (refNode?.bookStructureKind === "chapters" && Number.isFinite(segEnd) && segEnd >= 0);
+    if (isSegmentMode && Number.isFinite(segEnd) && segEnd >= 0 && (segCount <= 0 || segEnd + 1 < segCount)) {
+      return {
+        mode: "segments",
+        segmentStart: segEnd + 1,
+        segmentEnd: segEnd + 1,
+      };
+    }
+    return {
+      mode: "char_window",
+      startRune: Number(refNode?.sliceEndRune ?? fallbackEndRune ?? 0),
+      windowRunes: Number(refNode?.sliceWindowRunes || fallbackWinRunes || 12000),
+    };
   }
 
   function computeNovelTextSig(text) {
@@ -1389,14 +1427,12 @@ export function createNovelPromoController({
       }
       const proj = await syncCurrentChapterToProject({ silent: true, forceCreate: true });
 
-      // 2. Optionally fetch next slice if full book is attached.
+      // 2. Optionally fetch next slice (single next chapter when in chapter/segment mode) if full book is attached.
       let nextSlice = null;
       if (hasBookMore) {
         try {
-          nextSlice = await api("POST", `/api/canvas/novel/books/${encodeURIComponent(curBookId)}/slice`, {
-            startRune: curEndRune,
-            windowRunes: curWinRunes,
-          });
+          const nextReq = buildNextSliceRequestPayload(bkNode || sNode, curEndRune, curWinRunes);
+          nextSlice = await api("POST", `/api/canvas/novel/books/${encodeURIComponent(curBookId)}/slice`, nextReq);
         } catch (e) {
           toast(e?.message || "读取下一段失败，可进入续章后手动选段");
         }
@@ -1416,6 +1452,9 @@ export function createNovelPromoController({
         nextBk.chapterSeq = nextSeq;
         nextBk.chapterId = `ch_${nextSeq}`;
         if (nextSlice) {
+          if (nextSlice.sliceMode) nextBk.sliceMode = String(nextSlice.sliceMode);
+          if (Number.isFinite(Number(nextSlice.segmentStart))) nextBk.sliceSegmentStart = Number(nextSlice.segmentStart);
+          if (Number.isFinite(Number(nextSlice.segmentEnd))) nextBk.sliceSegmentEnd = Number(nextSlice.segmentEnd);
           nextBk.sliceStartRune = Number(nextSlice.startRune || 0);
           nextBk.sliceEndRune = Number(nextSlice.endRune || 0);
           nextBk.sliceLabel = String(nextSlice.label || "");
@@ -1434,6 +1473,9 @@ export function createNovelPromoController({
         nextS.aiStoryCore = "";
         if (nextSlice) {
           nextS.novelText = String(nextSlice.text || "");
+          if (nextSlice.sliceMode) nextS.sliceMode = String(nextSlice.sliceMode);
+          if (Number.isFinite(Number(nextSlice.segmentStart))) nextS.sliceSegmentStart = Number(nextSlice.segmentStart);
+          if (Number.isFinite(Number(nextSlice.segmentEnd))) nextS.sliceSegmentEnd = Number(nextSlice.segmentEnd);
           nextS.sliceStartRune = Number(nextSlice.startRune || 0);
           nextS.sliceEndRune = Number(nextSlice.endRune || 0);
           nextS.sliceLabel = String(nextSlice.label || "");
@@ -1487,10 +1529,8 @@ export function createNovelPromoController({
 
       if (hasBookMore) {
         try {
-          const nextSlice = await api("POST", `/api/canvas/novel/books/${encodeURIComponent(sNode.bookId)}/slice`, {
-            startRune: sNode.sliceEndRune || 0,
-            windowRunes: sNode.sliceWindowRunes || 12000,
-          });
+          const nextReq = buildNextSliceRequestPayload(sNode, sNode.sliceEndRune || 0, sNode.sliceWindowRunes || 12000);
+          const nextSlice = await api("POST", `/api/canvas/novel/books/${encodeURIComponent(sNode.bookId)}/slice`, nextReq);
           applySliceResultToSourceNode(sNode, null, nextSlice);
         } catch (e) {
           toast(e?.message || "读取下一段失败");
@@ -1568,10 +1608,31 @@ export function createNovelPromoController({
     const totalRunes = Number(book.totalRunes || node.bookTotalRunes || 1);
     let curWindowRunes = clampInt(node.sliceWindowRunes, 2000, 40000, 12000);
     let curStartRune = clampInt(node.sliceStartRune, 0, Math.max(0, totalRunes - 1000), Number(book.storyStartRune || 0));
+    let selectedSegStart = Number.isFinite(Number(node.sliceSegmentStart)) && Number(node.sliceSegmentStart) >= 0 ? Number(node.sliceSegmentStart) : -1;
+    let selectedSegEnd = Number.isFinite(Number(node.sliceSegmentEnd)) && Number(node.sliceSegmentEnd) >= 0 ? Number(node.sliceSegmentEnd) : -1;
+    let lastSegBrowserState = { segs: initData.segments || [], offset: 0, total: Number(initData.total || book.segmentCount || 0) };
     let previewSlice = null;
 
     const posLabel = el("strong", { class: "mono", style: { fontSize: "12.5px", color: "var(--accent)" } }, "");
+    const extendNextSegBtn = el("button", {
+      type: "button",
+      class: "btn btn-sm hidden",
+      title: "在当前选中章节的基础上，顺延多包含紧邻的下一章",
+      onClick: () => {
+        if (selectedSegStart < 0) return;
+        const nextEnd = Math.min(Math.max(0, (lastSegBrowserState.total || 1) - 1), Math.max(selectedSegStart, selectedSegEnd) + 1);
+        void fetchPreviewSlice({ mode: "segments", segmentStart: selectedSegStart, segmentEnd: nextEnd });
+      },
+    }, "＋ 顺延包含下一章");
+
     const syncPosLabel = () => {
+      if (previewSlice?.sliceMode === "segments" && selectedSegStart >= 0) {
+        posLabel.textContent = `已选精准章节：${previewSlice.label || `第 ${selectedSegStart + 1} 段`}`;
+        const canExtend = lastSegBrowserState.total > 0 && selectedSegEnd + 1 < lastSegBrowserState.total;
+        extendNextSegBtn.classList.toggle("hidden", !canExtend);
+        return;
+      }
+      extendNextSegBtn.classList.add("hidden");
       const pct = totalRunes > 0 ? ((curStartRune / totalRunes) * 100).toFixed(1) : "0.0";
       posLabel.textContent = `起点：${pct}%（第 ${(curStartRune / 10000).toFixed(2)} 万字 / 全书 ${formatRuneCount(totalRunes)}）`;
     };
@@ -1613,11 +1674,21 @@ export function createNovelPromoController({
         });
         previewSlice = res;
         curStartRune = Number(res.startRune || 0);
+        if (res.sliceMode === "segments" && Number.isFinite(Number(res.segmentStart))) {
+          selectedSegStart = Number(res.segmentStart);
+          selectedSegEnd = Number(res.segmentEnd ?? res.segmentStart);
+        } else {
+          selectedSegStart = -1;
+          selectedSegEnd = -1;
+        }
         rangeInput.value = String(curStartRune);
         wanInput.value = (curStartRune / 10000).toFixed(2);
         syncPosLabel();
+        if (!searchIn.value.trim()) {
+          renderSegmentBrowser(lastSegBrowserState.segs, lastSegBrowserState.offset, lastSegBrowserState.total);
+        }
         const txt = String(res.text || "");
-        previewBox.textContent = `【${res.label}】\n\n` + txt.slice(0, 900) + (txt.length > 900 ? "\n\n……（后续内容已就绪，点击右下「应用此选段」即可载入拆解）" : "");
+        previewBox.textContent = `【${res.label}】\n\n` + txt.slice(0, 900) + (txt.length > 900 ? "\n\n……（仅包含上述精准选段内容，点击右下「应用此选段」即可载入拆解）" : "");
       } catch (e) {
         toast(e?.message || "提取原文片段失败");
       }
@@ -1655,12 +1726,13 @@ export function createNovelPromoController({
     const resultsBox = el("div", { class: "col pc-novel-search-results", style: { gap: "6px" } });
 
     const renderSegmentBrowser = (segs, segOffset, totalSegs) => {
+      lastSegBrowserState = { segs, offset: segOffset, total: totalSegs };
       clear(resultsBox);
       resultsBox.appendChild(el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center" } },
         el("span", { class: "muted", style: { fontSize: "11.5px" } },
           book.structureKind === "unstructured_blocks"
-            ? `自动切分剧情片区（共 ${totalSegs} 段，每段约 3200 字，无章回文本也可直接点选）：`
-            : `全书片区与识别到的目录（共 ${totalSegs} 段，当前第 ${segOffset + 1}~${Math.min(totalSegs, segOffset + segs.length)} 段）：`
+            ? `自动切分剧情片区（共 ${totalSegs} 段，点选即精准载入单段）：`
+            : `全书章节目录（共 ${totalSegs} 章，当前第 ${segOffset + 1}~${Math.min(totalSegs, segOffset + segs.length)} 章 · 点击精准载入单章，不带入后续章节）：`
         ),
         el("div", { class: "row", style: { gap: "4px" } },
           segOffset > 0 ? el("button", {
@@ -1684,13 +1756,20 @@ export function createNovelPromoController({
         )
       ));
       segs.forEach((sg) => {
+        const isPicked = selectedSegStart >= 0 && sg.index >= selectedSegStart && sg.index <= Math.max(selectedSegStart, selectedSegEnd);
         resultsBox.appendChild(el("div", {
-          class: "pc-novel-hit-row",
-          onClick: () => { void fetchPreviewSlice({ mode: "char_window", startRune: sg.runeStart }); },
+          class: "pc-novel-hit-row" + (isPicked ? " is-selected" : ""),
+          style: isPicked ? { borderColor: "var(--accent)", background: "color-mix(in srgb, var(--accent) 8%, var(--paper))" } : null,
+          onClick: () => {
+            // Slice STRICTLY this single chapter/segment without pulling trailing chapters (#343)!
+            void fetchPreviewSlice({ mode: "segments", segmentStart: sg.index, segmentEnd: sg.index });
+          },
         },
-          el("div", { class: "row", style: { justifyContent: "space-between", gap: "8px" } },
-            el("strong", { style: { fontSize: "12px" } }, sg.title),
-            el("span", { class: "muted mono", style: { fontSize: "11px", flexShrink: "0" } }, `${(sg.runeStart / 10000).toFixed(2)}万字`)
+          el("div", { class: "row", style: { justifyContent: "space-between", gap: "8px", alignItems: "center" } },
+            el("strong", { style: { fontSize: "12px", color: isPicked ? "var(--accent)" : "" } }, `${isPicked ? "✓ " : ""}${sg.title}`),
+            el("span", { class: "muted mono", style: { fontSize: "11px", flexShrink: "0" } },
+              `${sg.runeCount ? `${sg.runeCount}字 · ` : ""}${(sg.runeStart / 10000).toFixed(2)}万字`
+            )
           ),
           sg.preview ? el("span", { class: "muted", style: { fontSize: "11px" } }, sg.preview) : null
         ));
@@ -1760,6 +1839,7 @@ export function createNovelPromoController({
               class: "btn btn-sm",
               onClick: () => { void fetchPreviewSlice({ mode: "opening" }); },
             }, "🔥 跳至黄金开篇"),
+            extendNextSegBtn,
             el("span", { class: "muted", style: { fontSize: "11.5px" } }, "起始万字："),
             wanInput,
             el("span", { class: "muted", style: { fontSize: "11.5px" } }, "截取长度："),
@@ -1785,11 +1865,10 @@ export function createNovelPromoController({
           node.sliceWindowRunes = curWindowRunes;
           if (!previewSlice) {
             try {
-              previewSlice = await api("POST", `/api/canvas/novel/books/${encodeURIComponent(node.bookId)}/slice`, {
-                mode: "char_window",
-                startRune: curStartRune,
-                windowRunes: curWindowRunes,
-              });
+              const reqPayload = selectedSegStart >= 0
+                ? { mode: "segments", segmentStart: selectedSegStart, segmentEnd: Math.max(selectedSegStart, selectedSegEnd) }
+                : { mode: "char_window", startRune: curStartRune, windowRunes: curWindowRunes };
+              previewSlice = await api("POST", `/api/canvas/novel/books/${encodeURIComponent(node.bookId)}/slice`, reqPayload);
             } catch (e) {
               toast(e?.message || "提取选段失败");
               return;
@@ -2307,16 +2386,13 @@ export function createNovelPromoController({
           class: "btn btn-sm",
           onClick: async () => {
             try {
-              const res = await api("POST", `/api/canvas/novel/books/${encodeURIComponent(node.bookId)}/slice`, {
-                mode: "char_window",
-                startRune: node.sliceEndRune,
-                windowRunes: node.sliceWindowRunes || 12000,
-              });
+              const nextReq = buildNextSliceRequestPayload(node, node.sliceEndRune, node.sliceWindowRunes || 12000);
+              const res = await api("POST", `/api/canvas/novel/books/${encodeURIComponent(node.bookId)}/slice`, nextReq);
               applySliceResultToSourceNode(node, null, res);
               node.incrementalBible = true;
               recordEdit(false);
               paintAll();
-              toast(`已切入下一段：${res.label}`);
+              toast(`已切入下一章/段：${res.label}`);
             } catch (e) {
               toast(e?.message || "切入下一段失败");
             }
@@ -3053,15 +3129,12 @@ export function createNovelPromoController({
             title: "顺序切入紧邻下一段并自动推送到右侧「本章原文」节点",
             onClick: async () => {
               try {
-                const res = await api("POST", `/api/canvas/novel/books/${encodeURIComponent(node.bookId)}/slice`, {
-                  mode: "char_window",
-                  startRune: node.sliceEndRune || 0,
-                  windowRunes: node.sliceWindowRunes || 12000,
-                });
+                const nextReq = buildNextSliceRequestPayload(node, node.sliceEndRune || 0, node.sliceWindowRunes || 12000);
+                const res = await api("POST", `/api/canvas/novel/books/${encodeURIComponent(node.bookId)}/slice`, nextReq);
                 applySliceResultToSourceNode(node, null, res);
                 if (sNode) sNode.incrementalBible = true;
                 recordEdit(true);
-                toast(`已切入下一段并推送至本章：${res.label}`);
+                toast(`已切入下一章/段并推送至本章：${res.label}`);
               } catch (e) {
                 toast(e?.message || "切入下一段失败");
               }
@@ -3243,15 +3316,12 @@ export function createNovelPromoController({
             title: "顺序切入紧邻的下一段原文继续做连载推文，并自动开启设定圣经增量合并",
             onClick: async () => {
               try {
-                const res = await api("POST", `/api/canvas/novel/books/${encodeURIComponent(node.bookId)}/slice`, {
-                  mode: "char_window",
-                  startRune: node.sliceEndRune,
-                  windowRunes: node.sliceWindowRunes || 12000,
-                });
+                const nextReq = buildNextSliceRequestPayload(node, node.sliceEndRune, node.sliceWindowRunes || 12000);
+                const res = await api("POST", `/api/canvas/novel/books/${encodeURIComponent(node.bookId)}/slice`, nextReq);
                 applySliceResultToSourceNode(node, null, res);
                 node.incrementalBible = true;
                 recordEdit(true);
-                toast(`已切入下一段：${res.label}（拆解时将增量保留已有角色定妆）`);
+                toast(`已切入下一章/段：${res.label}（拆解时将增量保留已有角色定妆）`);
               } catch (e) {
                 toast(e?.message || "切入下一段失败");
               }

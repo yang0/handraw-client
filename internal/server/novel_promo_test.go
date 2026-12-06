@@ -1725,3 +1725,127 @@ func TestNovelBookLibraryPatchDeleteAndFourNodeTemplate(t *testing.T) {
 		t.Fatalf("expected deleted book removed from list, got %s", rrList2.Body.String())
 	}
 }
+
+func TestChapteredBookExactSingleChapterSlicing(t *testing.T) {
+	srv, stop := setupTestServer(t, "")
+	defer stop()
+	h := srv.Handler()
+
+	// Build a 4-chapter novel where each chapter is ~900 chars (well under 12,000-rune char_window).
+	chapters := []struct {
+		title  string
+		marker string
+	}{
+		{"第一章 山边小村", "CH1_VILLAGE_MARKER"},
+		{"第二章 青牛镇", "CH2_TOWN_MARKER"},
+		{"第三章 七玄门考核", "CH3_SECT_MARKER"},
+		{"第四章 神手谷墨大夫", "CH4_DOCTOR_MARKER"},
+	}
+	var sb strings.Builder
+	for _, ch := range chapters {
+		sb.WriteString(ch.title + "\n\n")
+		sb.WriteString("本段起始标识：" + ch.marker + "。\n")
+		for i := 0; i < 22; i++ {
+			sb.WriteString("正午日头把土院地面烤得泛白，少年背着半人高的柴捆沿着泥土路往家走，听见堂屋里飘出断断续续的谈话声。\n")
+		}
+		sb.WriteString("\n")
+	}
+
+	// 1. Importing a chaptered book must default initialSlice strictly to Chapter 1 (no Chapter 2 bleed!).
+	rrImp := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/books/import", map[string]any{
+		"title": "凡人分章精准截取测试",
+		"text":  sb.String(),
+	})
+	if rrImp.Code != 200 {
+		t.Fatalf("import chaptered book failed: %d %s", rrImp.Code, rrImp.Body.String())
+	}
+	var impResp struct {
+		Book struct {
+			ID            string `json:"id"`
+			StructureKind string `json:"structureKind"`
+			SegmentCount  int    `json:"segmentCount"`
+		} `json:"book"`
+		InitialSlice struct {
+			SliceMode    string `json:"sliceMode"`
+			Text         string `json:"text"`
+			Label        string `json:"label"`
+			SegmentStart int    `json:"segmentStart"`
+			SegmentEnd   int    `json:"segmentEnd"`
+		} `json:"initialSlice"`
+	}
+	if err := json.Unmarshal(rrImp.Body.Bytes(), &impResp); err != nil {
+		t.Fatal(err)
+	}
+	if impResp.Book.StructureKind != "chapters" || impResp.Book.SegmentCount != 4 {
+		t.Fatalf("expected chapters structure with 4 segments, got %+v", impResp.Book)
+	}
+	if impResp.InitialSlice.SliceMode != "segments" || impResp.InitialSlice.SegmentStart != 0 || impResp.InitialSlice.SegmentEnd != 0 {
+		t.Fatalf("expected initialSlice in single-segment mode [0..0], got %+v", impResp.InitialSlice)
+	}
+	if !strings.Contains(impResp.InitialSlice.Text, "CH1_VILLAGE_MARKER") || strings.Contains(impResp.InitialSlice.Text, "CH2_TOWN_MARKER") {
+		t.Fatalf("initialSlice must contain ONLY chapter 1 without chapter 2 bleed, got len=%d", len(impResp.InitialSlice.Text))
+	}
+	if !strings.Contains(impResp.InitialSlice.Label, "第一章 山边小村") {
+		t.Fatalf("expected human-readable chapter title label, got %q", impResp.InitialSlice.Label)
+	}
+
+	// 2. Selecting strictly Chapter 2 (index 1..1) must return ONLY Chapter 2 (no Ch1, no Ch3).
+	rrCh2 := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/books/"+impResp.Book.ID+"/slice", map[string]any{
+		"mode":         "segments",
+		"segmentStart": 1,
+		"segmentEnd":   1,
+	})
+	if rrCh2.Code != 200 {
+		t.Fatalf("slice chapter 2 failed: %d %s", rrCh2.Code, rrCh2.Body.String())
+	}
+	var ch2Resp struct {
+		SliceMode        string `json:"sliceMode"`
+		Text             string `json:"text"`
+		Label            string `json:"label"`
+		SegmentStart     int    `json:"segmentStart"`
+		SegmentEnd       int    `json:"segmentEnd"`
+		NextSegmentIndex int    `json:"nextSegmentIndex"`
+		HasMore          bool   `json:"hasMore"`
+	}
+	_ = json.Unmarshal(rrCh2.Body.Bytes(), &ch2Resp)
+	if ch2Resp.SliceMode != "segments" || ch2Resp.SegmentStart != 1 || ch2Resp.SegmentEnd != 1 || ch2Resp.NextSegmentIndex != 2 || !ch2Resp.HasMore {
+		t.Fatalf("unexpected chapter 2 metadata: %+v", ch2Resp)
+	}
+	if !strings.Contains(ch2Resp.Text, "CH2_TOWN_MARKER") || strings.Contains(ch2Resp.Text, "CH1_VILLAGE_MARKER") || strings.Contains(ch2Resp.Text, "CH3_SECT_MARKER") {
+		t.Fatalf("chapter 2 slice bled into adjacent chapters! text=%q", ch2Resp.Text[:minInt(240, len(ch2Resp.Text))])
+	}
+
+	// 3. Explicit 2-chapter span (index 1..2) includes Ch2 + Ch3 and excludes Ch4.
+	rrSpan := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/books/"+impResp.Book.ID+"/slice", map[string]any{
+		"mode":         "segments",
+		"segmentStart": 1,
+		"segmentEnd":   2,
+	})
+	if rrSpan.Code != 200 {
+		t.Fatalf("slice span 2..3 failed: %d %s", rrSpan.Code, rrSpan.Body.String())
+	}
+	var spanResp struct {
+		Text  string `json:"text"`
+		Label string `json:"label"`
+	}
+	_ = json.Unmarshal(rrSpan.Body.Bytes(), &spanResp)
+	if !strings.Contains(spanResp.Text, "CH2_TOWN_MARKER") || !strings.Contains(spanResp.Text, "CH3_SECT_MARKER") || strings.Contains(spanResp.Text, "CH4_DOCTOR_MARKER") {
+		t.Fatalf("expected chapters 2..3 only, got label=%q", spanResp.Label)
+	}
+
+	// 4. Opening mode on chaptered book returns strictly Chapter 1.
+	rrOpen := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/books/"+impResp.Book.ID+"/slice", map[string]any{
+		"mode": "opening",
+	})
+	if rrOpen.Code != 200 {
+		t.Fatalf("opening slice failed: %d %s", rrOpen.Code, rrOpen.Body.String())
+	}
+	var openResp struct {
+		SliceMode string `json:"sliceMode"`
+		Text      string `json:"text"`
+	}
+	_ = json.Unmarshal(rrOpen.Body.Bytes(), &openResp)
+	if openResp.SliceMode != "segments" || !strings.Contains(openResp.Text, "CH1_VILLAGE_MARKER") || strings.Contains(openResp.Text, "CH2_TOWN_MARKER") {
+		t.Fatalf("expected opening on chaptered book to return strictly chapter 1, got %+v", openResp)
+	}
+}

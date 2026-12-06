@@ -25,10 +25,11 @@ const (
 	novelMaxSegmentRunes    = 5200
 	novelDefaultWindowRunes = 12000
 	novelMaxWindowRunes     = 40000
+	novelBookIndexVersion   = 2
 )
 
 var (
-	reOptionalHeadingLine = regexp.MustCompile(`^\s*(?:(?:第[一二三四五六七八九十百千万零〇两廿卅0-9]+[卷集部篇]\s*.*?\s*)?第[一二三四五六七八九十百千万零〇两廿卅0-9]+[章节回幕篇]|Chapter\s+\d+|【第[^】]{1,20}】|(?:楔子|序章|引子|尾声|番外)(?:\s+.*)?)\s*$`)
+	reOptionalHeadingLine = regexp.MustCompile(`(?i)^\s*(?:(?:第[一二三四五六七八九十百千万零〇两廿卅0-9]+[卷集部篇](?:\s+[^第\r\n]{1,20})?\s+)?第[一二三四五六七八九十百千万零〇两廿卅0-9]+[章节回幕篇](?:[\s:：、\-—·].*)?|Chapter\s+\d+(?:[\s:：.\-—].*)?|【第[^】]{1,24}】(?:[\s:：、\-—·].*)?|(?:楔子|序章|引子|尾声|番外)(?:[\s:：、\-—·一二三四五六七八九十0-9].*)?)\s*$`)
 	reBoilerplateNoise    = regexp.MustCompile(`(?i)(?:制作说明|版权信息|知轩藏书|多看\s*\d|定价[:：]|仅供个人学习|请勿用于商业|本书由.+整理|txt下载|电子书免费)`)
 )
 
@@ -45,6 +46,7 @@ type NovelSegment struct {
 
 type NovelBookMeta struct {
 	ID              string         `json:"id"`
+	IndexVersion    int            `json:"indexVersion,omitempty"`
 	Title           string         `json:"title"`
 	FileName        string         `json:"fileName,omitempty"`
 	TotalBytes      int            `json:"totalBytes"`
@@ -399,6 +401,7 @@ func IndexNovelContent(bookID, title, fileName, normalizedUTF8 string) NovelBook
 
 	return NovelBookMeta{
 		ID:              bookID,
+		IndexVersion:    novelBookIndexVersion,
 		Title:           cleanTitle,
 		FileName:        fileName,
 		TotalBytes:      len(normalizedUTF8),
@@ -430,8 +433,8 @@ func saveNovelBook(title, fileName, rawText string) (NovelBookMeta, error) {
 	contentPath := filepath.Join(dir, "content.txt")
 	metaPath := filepath.Join(dir, "meta.json")
 
-	// Fast path if identical book was already indexed on disk.
-	if existingMeta, err := loadNovelBookMeta(bookID); err == nil && existingMeta.TotalBytes == len(cleaned) {
+	// Fast path if identical book was already indexed on disk at current index version.
+	if existingMeta, err := loadNovelBookMeta(bookID); err == nil && existingMeta.TotalBytes == len(cleaned) && existingMeta.IndexVersion >= novelBookIndexVersion {
 		if strings.TrimSpace(title) != "" && existingMeta.Title != strings.TrimSpace(title) {
 			existingMeta.Title = strings.TrimSpace(title)
 			if mb, mErr := json.Marshal(existingMeta); mErr == nil {
@@ -467,6 +470,20 @@ func loadNovelBookMeta(bookID string) (NovelBookMeta, error) {
 	var meta NovelBookMeta
 	if err := json.Unmarshal(raw, &meta); err != nil {
 		return NovelBookMeta{}, err
+	}
+	// Transparently upgrade previously indexed books whose chapter titles (e.g. "第一章 山边小村")
+	// were missed before IndexVersion 2 (#343).
+	if meta.IndexVersion < novelBookIndexVersion {
+		if contentRaw, cErr := os.ReadFile(filepath.Join(dir, "content.txt")); cErr == nil && len(contentRaw) > 0 {
+			upgraded := IndexNovelContent(meta.ID, meta.Title, meta.FileName, string(contentRaw))
+			if meta.CreatedAt > 0 {
+				upgraded.CreatedAt = meta.CreatedAt
+			}
+			if mb, mErr := json.Marshal(upgraded); mErr == nil {
+				_ = os.WriteFile(filepath.Join(dir, "meta.json"), mb, 0o644)
+			}
+			return upgraded, nil
+		}
 	}
 	return meta, nil
 }
@@ -604,6 +621,7 @@ func sliceNovelByRuneWindow(meta NovelBookMeta, content string, startRune, windo
 
 	return map[string]any{
 		"bookId":        meta.ID,
+		"sliceMode":     "char_window",
 		"text":          extracted,
 		"runeCount":     extractedRunes,
 		"startRune":     startRune,
@@ -615,6 +633,79 @@ func sliceNovelByRuneWindow(meta NovelBookMeta, content string, startRune, windo
 		"segmentStart":  segStart,
 		"segmentEnd":    segEnd,
 		"label":         label,
+	}
+}
+
+func findStoryStartSegmentIndex(meta NovelBookMeta) int {
+	if len(meta.Segments) == 0 {
+		return 0
+	}
+	for i, sg := range meta.Segments {
+		if sg.RuneStart >= meta.StoryStartRune {
+			return i
+		}
+	}
+	return 0
+}
+
+// sliceNovelBySegments extracts strictly the exact chapter/segment range [segStart..segEnd]
+// without pulling trailing chapters into the text box (#343).
+func sliceNovelBySegments(meta NovelBookMeta, content string, segStart, segEnd int) map[string]any {
+	if len(meta.Segments) == 0 {
+		return sliceNovelByRuneWindow(meta, content, 0, novelDefaultWindowRunes)
+	}
+	s0 := maxInt(0, minInt(len(meta.Segments)-1, segStart))
+	s1 := maxInt(s0, minInt(len(meta.Segments)-1, segEnd))
+	bStart := meta.Segments[s0].ByteStart
+	bEnd := meta.Segments[s1].ByteEnd
+	rStart := meta.Segments[s0].RuneStart
+	rawSegText := content[bStart:bEnd]
+	rc := utf8.RuneCountInString(rawSegText)
+	if rc > novelMaxWindowRunes {
+		// Cap safely at novelMaxWindowRunes so an extreme multi-hundred-chapter selection never blows up LLM context.
+		res := sliceNovelByRuneWindow(meta, content, rStart, novelMaxWindowRunes)
+		res["truncated"] = true
+		return res
+	}
+	extracted := strings.TrimSpace(rawSegText)
+	extractedRunes := utf8.RuneCountInString(extracted)
+	endRune := minInt(meta.TotalRunes, rStart+rc)
+	pctStart := 0.0
+	pctEnd := 100.0
+	if meta.TotalRunes > 0 {
+		pctStart = float64(rStart) * 100.0 / float64(meta.TotalRunes)
+		pctEnd = float64(endRune) * 100.0 / float64(meta.TotalRunes)
+	}
+
+	title0 := strings.TrimSpace(meta.Segments[s0].Title)
+	if title0 == "" {
+		title0 = fmt.Sprintf("第 %d 段", s0+1)
+	}
+	label := fmt.Sprintf("%s（共 %d 字）", title0, extractedRunes)
+	if s1 > s0 {
+		title1 := strings.TrimSpace(meta.Segments[s1].Title)
+		if title1 == "" {
+			title1 = fmt.Sprintf("第 %d 段", s1+1)
+		}
+		label = fmt.Sprintf("%s ~ %s（共 %d 章 · %d 字）", title0, title1, s1-s0+1, extractedRunes)
+	}
+
+	return map[string]any{
+		"bookId":           meta.ID,
+		"sliceMode":        "segments",
+		"text":             extracted,
+		"runeCount":        extractedRunes,
+		"startRune":        rStart,
+		"endRune":          endRune,
+		"nextStartRune":    endRune,
+		"nextSegmentIndex": s1 + 1,
+		"hasMore":          s1+1 < len(meta.Segments),
+		"percentStart":     pctStart,
+		"percentEnd":       pctEnd,
+		"segmentStart":     s0,
+		"segmentEnd":       s1,
+		"truncated":        false,
+		"label":            label,
 	}
 }
 
@@ -775,7 +866,13 @@ func (s *Server) canvasNovelBookImport(w http.ResponseWriter, r *http.Request) (
 	if err != nil {
 		return nil, err
 	}
-	initialSlice := sliceNovelByRuneWindow(meta, content, meta.StoryStartRune, windowRunes)
+	var initialSlice map[string]any
+	if meta.StructureKind == "chapters" && len(meta.Segments) > 0 {
+		storySegIdx := findStoryStartSegmentIndex(meta)
+		initialSlice = sliceNovelBySegments(meta, content, storySegIdx, storySegIdx)
+	} else {
+		initialSlice = sliceNovelByRuneWindow(meta, content, meta.StoryStartRune, windowRunes)
+	}
 	previewSegs := meta.Segments
 	if len(previewSegs) > 60 {
 		previewSegs = previewSegs[:60]
@@ -932,6 +1029,10 @@ func (s *Server) canvasNovelBookSlice(w http.ResponseWriter, r *http.Request) (a
 
 	switch strings.ToLower(strings.TrimSpace(req.Mode)) {
 	case "opening":
+		if meta.StructureKind == "chapters" && len(meta.Segments) > 0 {
+			storySegIdx := findStoryStartSegmentIndex(meta)
+			return sliceNovelBySegments(meta, content, storySegIdx, storySegIdx), nil
+		}
 		return sliceNovelByRuneWindow(meta, content, meta.StoryStartRune, win), nil
 	case "around_rune":
 		// Put search hit ~20% into the window so there is setup context before the climax + full payoff after!
@@ -952,46 +1053,7 @@ func (s *Server) canvasNovelBookSlice(w http.ResponseWriter, r *http.Request) (a
 		start := int(float64(meta.TotalRunes) * pct / 100.0)
 		return sliceNovelByRuneWindow(meta, content, start, win), nil
 	case "segments":
-		if len(meta.Segments) == 0 {
-			return sliceNovelByRuneWindow(meta, content, 0, win), nil
-		}
-		s0 := maxInt(0, minInt(len(meta.Segments)-1, req.SegmentStart))
-		s1 := maxInt(s0, minInt(len(meta.Segments)-1, req.SegmentEnd))
-		bStart := meta.Segments[s0].ByteStart
-		bEnd := meta.Segments[s1].ByteEnd
-		rStart := meta.Segments[s0].RuneStart
-		rawSegText := content[bStart:bEnd]
-		rc := utf8.RuneCountInString(rawSegText)
-		truncated := false
-		if rc > novelMaxWindowRunes {
-			// Cap safely at novelMaxWindowRunes so a 500-segment selection never blows up LLM context.
-			res := sliceNovelByRuneWindow(meta, content, rStart, novelMaxWindowRunes)
-			res["truncated"] = true
-			return res, nil
-		}
-		extracted := strings.TrimSpace(rawSegText)
-		endRune := minInt(meta.TotalRunes, rStart+rc)
-		pctStart := 0.0
-		pctEnd := 100.0
-		if meta.TotalRunes > 0 {
-			pctStart = float64(rStart) * 100.0 / float64(meta.TotalRunes)
-			pctEnd = float64(endRune) * 100.0 / float64(meta.TotalRunes)
-		}
-		return map[string]any{
-			"bookId":        meta.ID,
-			"text":          extracted,
-			"runeCount":     utf8.RuneCountInString(extracted),
-			"startRune":     rStart,
-			"endRune":       endRune,
-			"nextStartRune": endRune,
-			"hasMore":       endRune < meta.TotalRunes,
-			"percentStart":  pctStart,
-			"percentEnd":    pctEnd,
-			"segmentStart":  s0,
-			"segmentEnd":    s1,
-			"truncated":     truncated,
-			"label":         fmt.Sprintf("片区 #%d~#%d（%.2f万~%.2f万字，共 %d 字）", s0+1, s1+1, float64(rStart)/10000.0, float64(endRune)/10000.0, utf8.RuneCountInString(extracted)),
-		}, nil
+		return sliceNovelBySegments(meta, content, req.SegmentStart, req.SegmentEnd), nil
 	default: // char_window
 		return sliceNovelByRuneWindow(meta, content, req.StartRune, win), nil
 	}
