@@ -2552,6 +2552,8 @@ export function createNovelPromoController({
 
     let highlightedEpId = focusEpId || "";
     let closed = false;
+    let appendingNextChapter = false;
+    const appendUndoStack = [];
 
     const overlay = el("div", {
       class: "xhs-studio-overlay",
@@ -2879,7 +2881,149 @@ export function createNovelPromoController({
         }, "📋 复制原文")
       );
 
-      appendNodes(sourcePaneEl, strategyBox, subBar, novelTa);
+      // Footer bar directly below the reading textarea: one-click "＋ 追加一章" + "↩ 撤回追加" (#347)
+      let taFooterBar = null;
+      const effectiveBookId = String(node.bookId || findLinkedUpstreamBookNode(node)?.bookId || "").trim();
+      if (effectiveBookId) {
+        const upBk = findLinkedUpstreamBookNode(node);
+        const totalSegs = Number(node.bookSegmentCount || upBk?.bookSegmentCount || 0);
+        const totalRunes = Number(node.bookTotalRunes || upBk?.bookTotalRunes || 0);
+        const rawStartSeg = Number.isFinite(Number(node.sliceSegmentStart)) && Number(node.sliceSegmentStart) >= 0
+          ? Number(node.sliceSegmentStart)
+          : (Number.isFinite(Number(upBk?.sliceSegmentStart)) && Number(upBk?.sliceSegmentStart) >= 0 ? Number(upBk.sliceSegmentStart) : -1);
+        const rawEndSeg = Number.isFinite(Number(node.sliceSegmentEnd)) && Number(node.sliceSegmentEnd) >= 0
+          ? Number(node.sliceSegmentEnd)
+          : (Number.isFinite(Number(upBk?.sliceSegmentEnd)) && Number(upBk?.sliceSegmentEnd) >= 0 ? Number(upBk.sliceSegmentEnd) : rawStartSeg);
+        const isChapterBook = (node.bookStructureKind || upBk?.bookStructureKind) !== "unstructured_blocks";
+        const hasMoreToAppend = rawEndSeg >= 0
+          ? (totalSegs <= 0 || rawEndSeg + 1 < totalSegs)
+          : (totalRunes > 0 && Number(node.sliceEndRune || upBk?.sliceEndRune || 0) < totalRunes);
+
+        const appendNextOne = async () => {
+          if (appendingNextChapter || !hasMoreToAppend) return;
+          const curLen = [...String(node.novelText || "")].length;
+          if (curLen >= 38000) {
+            toast("当前原文已接近单次拆解推荐上限（约 4 万字），建议先拆解当前选段后再续做后续章节");
+            return;
+          }
+          appendingNextChapter = true;
+          paintSourcePane();
+          try {
+            const reqPayload = rawEndSeg >= 0
+              ? { mode: "segments", segmentStart: rawEndSeg + 1, segmentEnd: rawEndSeg + 1 }
+              : { mode: "char_window", startRune: Number(node.sliceEndRune || upBk?.sliceEndRune || 0), windowRunes: 3500 };
+            const nextRes = await api("POST", `/api/canvas/novel/books/${encodeURIComponent(effectiveBookId)}/slice`, reqPayload);
+            const nextText = String(nextRes?.text || "").trim();
+            if (!nextText) {
+              toast("后续已无更多正文可追加");
+              return;
+            }
+            appendUndoStack.push({
+              novelText: String(node.novelText || ""),
+              sliceMode: String(node.sliceMode || ""),
+              sliceSegmentStart: rawStartSeg,
+              sliceSegmentEnd: rawEndSeg,
+              sliceEndRune: Number(node.sliceEndRune || 0),
+              sliceLabel: String(node.sliceLabel || ""),
+            });
+
+            const existingText = String(node.novelText || "").trimEnd();
+            const mergedText = existingText ? `${existingText}\n\n${nextText}` : nextText;
+            const mergedRunes = [...mergedText].length;
+            const nextSegStart = rawStartSeg >= 0 ? rawStartSeg : (Number.isFinite(Number(nextRes.segmentStart)) ? Number(nextRes.segmentStart) : -1);
+            const nextSegEnd = Number.isFinite(Number(nextRes.segmentEnd)) && Number(nextRes.segmentEnd) >= 0 ? Number(nextRes.segmentEnd) : (rawEndSeg >= 0 ? rawEndSeg + 1 : -1);
+            const startHead = String(node.sliceLabel || "").split("（")[0].split("~")[0].trim();
+            const endHead = String(nextRes.label || "").split("（")[0].trim();
+            let nextLabel = "";
+            if (nextSegStart >= 0 && nextSegEnd > nextSegStart && startHead && endHead) {
+              const unit = isChapterBook ? "章" : "段";
+              nextLabel = `${startHead} ~ ${endHead}（共 ${nextSegEnd - nextSegStart + 1} ${unit} · ${mergedRunes} 字）`;
+            } else if (startHead && endHead && startHead !== endHead) {
+              nextLabel = `${startHead} ~ ${endHead}（共 ${mergedRunes} 字）`;
+            } else {
+              nextLabel = `${endHead || startHead || "合并选段"}（共 ${mergedRunes} 字）`;
+            }
+
+            node.novelText = mergedText;
+            const syncTargets = upBk ? [node, upBk] : [node];
+            syncTargets.forEach((t) => {
+              if (nextRes.sliceMode) t.sliceMode = String(nextRes.sliceMode);
+              if (nextSegStart >= 0) t.sliceSegmentStart = nextSegStart;
+              if (nextSegEnd >= 0) t.sliceSegmentEnd = nextSegEnd;
+              if (Number(nextRes.endRune || 0) > 0) t.sliceEndRune = Number(nextRes.endRune);
+              t.sliceLabel = nextLabel;
+            });
+
+            recordEdit(false);
+            paintAll();
+            requestAnimationFrame(() => {
+              const taEl = sourcePaneEl.querySelector(".pc-novel-source-ta");
+              if (taEl) taEl.scrollTop = taEl.scrollHeight;
+            });
+            toast(`✅ 已追加：${endHead || "下一章"}（当前共 ${mergedRunes} 字）`);
+          } catch (e) {
+            toast(e?.message || "追加下一章失败");
+          } finally {
+            appendingNextChapter = false;
+            if (!closed) paintSourcePane();
+          }
+        };
+
+        const undoLastAppend = () => {
+          const prev = appendUndoStack.pop();
+          if (!prev) return;
+          node.novelText = prev.novelText;
+          const syncTargets = upBk ? [node, upBk] : [node];
+          syncTargets.forEach((t) => {
+            t.sliceMode = prev.sliceMode;
+            t.sliceSegmentStart = prev.sliceSegmentStart;
+            t.sliceSegmentEnd = prev.sliceSegmentEnd;
+            t.sliceEndRune = prev.sliceEndRune;
+            t.sliceLabel = prev.sliceLabel;
+          });
+          recordEdit(false);
+          paintAll();
+          toast("已撤回刚才追加的章节");
+        };
+
+        const spanCount = (rawStartSeg >= 0 && rawEndSeg >= rawStartSeg) ? (rawEndSeg - rawStartSeg + 1) : 1;
+        const unitLabel = isChapterBook ? "章" : "段";
+        taFooterBar = el("div", {
+          class: "row",
+          style: {
+            justifyContent: "space-between",
+            alignItems: "center",
+            gap: "8px",
+            flexWrap: "wrap",
+            flexShrink: "0",
+            paddingTop: "4px",
+          },
+        },
+          el("span", { class: "muted mono", style: { fontSize: "11.5px" } },
+            `当前已载入 ${spanCount} ${unitLabel} · ${formatNovelCharCount(node.novelText)}${!hasMoreToAppend ? "（已至全书末尾）" : ""}`
+          ),
+          el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
+            appendUndoStack.length > 0 ? el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              disabled: appendingNextChapter,
+              title: "撤回最近一次追加进来的章节，恢复追加前正文",
+              onClick: undoLastAppend,
+            }, `↩ 撤回追加 (${appendUndoStack.length})`) : null,
+            el("button", {
+              type: "button",
+              class: "btn btn-sm" + (hasMoreToAppend ? " btn-primary" : ""),
+              disabled: appendingNextChapter || !hasMoreToAppend,
+              title: hasMoreToAppend
+                ? "把紧邻的下一章正文无缝追加到文本框末尾（保留已有编辑，方便合章拆解或补全误切）"
+                : "已经到达全书最后一章",
+              onClick: () => { void appendNextOne(); },
+            }, appendingNextChapter ? "⏳ 正在追加…" : (isChapterBook ? "＋ 追加一章" : "＋ 追加下一段"))
+          )
+        );
+      }
+
+      appendNodes(sourcePaneEl, strategyBox, subBar, novelTa, taFooterBar);
     };
 
     const paintEpisodesPane = () => {
