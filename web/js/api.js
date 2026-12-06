@@ -1,3 +1,31 @@
+import {
+  AUTH_CANCELED_MESSAGE,
+  configureAuthGateHooks,
+  createAuthCanceledError,
+  ensureLoggedIn,
+  evaluateRequestAuth,
+  getAuthSnapshot,
+  ingestAuthPayload,
+  isAuthCanceledError,
+  isLoggedIn,
+  isSiteImageModelRef,
+  openAuthPromptModal,
+  setAuthState,
+} from "./auth-gate.js";
+
+export {
+  AUTH_CANCELED_MESSAGE,
+  configureAuthGateHooks,
+  createAuthCanceledError,
+  ensureLoggedIn,
+  getAuthSnapshot,
+  isAuthCanceledError,
+  isLoggedIn,
+  isSiteImageModelRef,
+  openAuthPromptModal,
+  setAuthState,
+};
+
 let token = "";
 
 function readCookie(name) {
@@ -118,8 +146,32 @@ if (typeof window !== "undefined") {
   window.addEventListener("pagehide", () => { isPageUnloading = true; });
 }
 
-export async function api(method, path, body) {
+export async function api(method, path, body, opts = {}) {
   const upperMethod = String(method || "GET").toUpperCase();
+  const cleanPath = String(path || "").split("?")[0];
+
+  // Unified bottom-layer auth gate (#375): intercept auth-requiring actions
+  // locally BEFORE sending any request to the server.
+  const gate = evaluateRequestAuth(upperMethod, cleanPath, body, opts);
+  if (gate) {
+    if (gate.kind === "silent") {
+      return cloneData(gate.data);
+    }
+    if (gate.kind === "reject_silent") {
+      throw createAuthCanceledError();
+    }
+    if (gate.kind === "prompt") {
+      const ok = await openAuthPromptModal({
+        mode: "feature",
+        featureName: gate.featureName,
+        allowByok: gate.allowByok,
+      });
+      if (!ok) {
+        throw createAuthCanceledError();
+      }
+    }
+  }
+
   const isMutation = upperMethod !== "GET" && upperMethod !== "HEAD";
   if (isMutation) {
     invalidateApiCache();
@@ -135,23 +187,22 @@ export async function api(method, path, body) {
     }
   }
 
-  const runFetch = async () => {
-    const opts = {
+  const runFetch = async (allowAuthRetry = true) => {
+    const fetchOpts = {
       method: upperMethod,
       headers: { "X-Handraw-Token": getToken() },
     };
     if (body !== undefined && body !== null) {
       if (body instanceof FormData) {
-        opts.body = body;
+        fetchOpts.body = body;
       } else {
-        opts.headers["Content-Type"] = "application/json";
-        opts.body = JSON.stringify(body);
+        fetchOpts.headers["Content-Type"] = "application/json";
+        fetchOpts.body = JSON.stringify(body);
       }
     }
-    const cleanPath = String(path || "").split("?")[0];
     let resp;
     try {
-      resp = await fetch(path, opts);
+      resp = await fetch(path, fetchOpts);
     } catch (netErr) {
       if (!isPageUnloading && netErr?.name !== "AbortError" && !cleanPath.startsWith("/api/telemetry")) {
         // Delay briefly so window quit / restart / OS sleep bursts do not emit
@@ -177,6 +228,27 @@ export async function api(method, path, body) {
       data = { error: txt };
     }
     if (!resp.ok) {
+      // Mid-session token expiration or missed auth gate: flip auth state to
+      // signed-out, prompt friendly re-login, and replay once upon success (#375).
+      if (
+        resp.status === 401 &&
+        data?.code === "login_required" &&
+        allowAuthRetry &&
+        !opts?.skipAuthGate &&
+        !opts?.silentAuth &&
+        !cleanPath.startsWith("/api/account")
+      ) {
+        setAuthState({ loggedIn: false });
+        const relogged = await openAuthPromptModal({
+          mode: "feature",
+          featureName: "当前操作",
+          allowByok: true,
+        });
+        if (relogged) {
+          return runFetch(false);
+        }
+        throw createAuthCanceledError();
+      }
       const err = new Error((data && data.error) || `请求失败（${resp.status}）`);
       err.status = resp.status;
       err.code = data && data.code;
@@ -206,6 +278,7 @@ export async function api(method, path, body) {
       }
       throw err;
     }
+    ingestAuthPayload(cleanPath, data);
     if (canCache) {
       apiGetCache.set(path, { at: Date.now(), data });
     }
@@ -251,12 +324,29 @@ export function clear(node) {
   while (node.firstChild) node.removeChild(node.firstChild);
 }
 
-export function toast(msg) {
+export function toast(msg, opts = {}) {
+  if (!msg || isAuthCanceledError(msg)) return null;
   const reg = document.getElementById("toast-region");
-  if (!reg) return;
-  const t = el("div", { class: "toast" }, msg);
+  if (!reg) return null;
+  const duration = Math.max(1500, Number(opts.duration) || (opts.actionLabel ? 5500 : 3400));
+  const t = el("div", { class: "toast" + (opts.actionLabel ? " toast-with-action" : "") },
+    el("span", null, String(msg)),
+    opts.actionLabel && typeof opts.onAction === "function"
+      ? el("button", {
+          type: "button",
+          class: "btn btn-sm btn-primary toast-action-btn",
+          onClick: async () => {
+            t.remove();
+            try { await opts.onAction(); } catch (err) {
+              if (!isAuthCanceledError(err)) toast(err?.message || "操作失败");
+            }
+          },
+        }, opts.actionLabel)
+      : null
+  );
   reg.appendChild(t);
-  setTimeout(() => t.remove(), 3400);
+  setTimeout(() => t.remove(), duration);
+  return t;
 }
 
 const MAX_DISPLAY_IMAGE_WIDTH = 960;

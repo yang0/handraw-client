@@ -8,7 +8,9 @@ import (
 	"strings"
 
 	"github.com/yang0/handraw-client/internal/appdir"
+	"github.com/yang0/handraw-client/internal/harnesses"
 	"github.com/yang0/handraw-client/internal/resources"
+	"github.com/yang0/handraw-client/internal/settings"
 	"github.com/yang0/handraw-client/internal/store"
 )
 
@@ -411,7 +413,47 @@ func (s *Server) ui(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) boot(w http.ResponseWriter, r *http.Request) (any, error) {
 	p := s.Pack()
-	out := map[string]any{"version": s.Version, "token": s.Token, "stats": s.DB.Stats(), "dataDir": dataRoot()}
+	st := settings.Get()
+	loggedIn := s.Site != nil && s.Site.LoggedIn()
+	siteBase := strings.TrimRight(st.SiteBase, "/")
+	if s.Site != nil && s.Site.Base() != "" {
+		siteBase = strings.TrimRight(s.Site.Base(), "/")
+	}
+	hasImgProv := false
+	hasTxtProv := false
+	for _, prov := range st.Providers {
+		if !prov.Enabled {
+			continue
+		}
+		if len(prov.ImageModels()) > 0 {
+			hasImgProv = true
+		}
+		if len(prov.TextModels()) > 0 {
+			hasTxtProv = true
+		}
+	}
+	hasReadyHarness := false
+	for _, hs := range harnesses.Discover(st.Harnesses) {
+		if hs.Available {
+			hasReadyHarness = true
+			break
+		}
+	}
+	out := map[string]any{
+		"version":                  s.Version,
+		"token":                    s.Token,
+		"stats":                    s.DB.Stats(),
+		"dataDir":                  dataRoot(),
+		"loggedIn":                 loggedIn,
+		"siteBase":                 siteBase,
+		"authOnboarded":            st.AuthOnboarded,
+		"hasImageProvider":         hasImgProv,
+		"hasTextProviderOrHarness": hasTxtProv || hasReadyHarness,
+		"defaultModel":             st.DefaultModel,
+		"defaultTextModel":         st.DefaultTextModel,
+		"defaultVisionModel":       st.DefaultVisionModel,
+		"sceneModels":              st.SceneModels,
+	}
 	if p != nil {
 		out["pack"] = map[string]any{"version": p.Version, "styles": len(p.Styles), "layouts": len(p.Layouts), "colors": len(p.Colors), "tones": len(p.Tones)}
 	}

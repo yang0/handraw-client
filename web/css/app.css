@@ -12536,3 +12536,95 @@ html.no-popover .autoshare-popover.is-popover-open {
     transition: none;
   }
 }
+
+/* ======================== Unified Auth Gate & Action Toasts (#375) ======================== */
+.modal-auth-gate .auth-gate-inner {
+  width: min(560px, 94vw);
+}
+.auth-gate-perks {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+@media (max-width: 620px) {
+  .auth-gate-perks {
+    grid-template-columns: 1fr;
+  }
+}
+.auth-gate-perk {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 11px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.auth-gate-perk strong {
+  font-size: 12.5px;
+  color: var(--ink);
+}
+.auth-gate-perk-ico {
+  font-size: 16px;
+  line-height: 1.2;
+  flex-shrink: 0;
+}
+.auth-gate-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.auth-gate-cta-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+.auth-gate-primary-btn {
+  flex: 1 1 210px;
+  justify-content: center;
+  padding: 10px 16px;
+  font-weight: 600;
+}
+.auth-gate-register-btn {
+  flex: 1 1 170px;
+  justify-content: center;
+  padding: 10px 14px;
+}
+.auth-gate-reg-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line));
+  font-size: 12.5px;
+}
+.auth-gate-err {
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--danger, #b83227) 10%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--danger, #b83227) 30%, var(--line));
+  color: var(--danger, #b83227);
+  font-size: 12.5px;
+}
+.auth-gate-foot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.toast-with-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+.toast-action-btn {
+  padding: 3px 10px;
+  font-size: 12px;
+  border-radius: 999px;
+}

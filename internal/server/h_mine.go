@@ -1805,6 +1805,13 @@ func (s *Server) mineAnalyze(w http.ResponseWriter, r *http.Request) (any, error
 		if siteErr != nil {
 			return nil, analyzeSiteError(siteErr)
 		}
+		if !s.Site.LoggedIn() {
+			return nil, &site.APIError{
+				Status:  http.StatusUnauthorized,
+				Code:    "login_required",
+				Message: "请先登录手绘风账号，或选择第三方接口 / 本地 AI Harness 进行识别提取",
+			}
+		}
 		return nil, &apiError{
 			Status: 503,
 			Code:   "analyze_unavailable",
@@ -1959,6 +1966,13 @@ func (s *Server) mineDistillFromPrompt(ctx context.Context, kind, sourceText, mo
 		if siteErr != nil {
 			return nil, siteErr
 		}
+		if !s.Site.LoggedIn() {
+			return nil, &site.APIError{
+				Status:  http.StatusUnauthorized,
+				Code:    "login_required",
+				Message: "请先登录手绘风账号，或选择第三方接口 / 本地 AI Harness 进行提示词提炼",
+			}
+		}
 		return nil, bad("请先登录手绘风账号，或选择第三方接口 / 本地 AI Harness 进行提示词提炼")
 	}
 }
@@ -2102,6 +2116,13 @@ func (s *Server) mineSuggestName(w http.ResponseWriter, r *http.Request) (any, e
 		}
 		if siteErr != nil {
 			return nil, siteErr
+		}
+		if !s.Site.LoggedIn() {
+			return nil, &site.APIError{
+				Status:  http.StatusUnauthorized,
+				Code:    "login_required",
+				Message: "请先登录手绘风账号，或配置第三方文字接口 / 本地 AI Harness 后再使用 AI 推荐名称",
+			}
 		}
 		return nil, bad("请先登录手绘风账号，或配置第三方文字接口 / 本地 AI Harness 后再使用 AI 推荐名称")
 	}

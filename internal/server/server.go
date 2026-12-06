@@ -36,6 +36,7 @@ import (
 	"github.com/yang0/handraw-client/internal/prompt"
 	"github.com/yang0/handraw-client/internal/providers"
 	"github.com/yang0/handraw-client/internal/resources"
+	"github.com/yang0/handraw-client/internal/secrets"
 	"github.com/yang0/handraw-client/internal/settings"
 	"github.com/yang0/handraw-client/internal/site"
 	"github.com/yang0/handraw-client/internal/skills"
@@ -585,7 +586,20 @@ func (s *Server) h(fn handler) http.HandlerFunc {
 				}
 			case errors.As(err, &se):
 				status, code = se.Status, se.Code
-				if status < 400 {
+				if status == http.StatusUnauthorized {
+					if code == "" || code == "unauthorized" || code == "invalid_token" || code == "token_expired" {
+						code = "login_required"
+					}
+					if s.Site != nil && s.Site.LoggedIn() {
+						_ = secrets.Delete(secrets.SiteToken)
+						s.invalidateCommunityCache()
+						s.Emit("account", map[string]any{
+							"loggedIn": false,
+							"expired":  true,
+							"siteBase": s.Site.Base(),
+						})
+					}
+				} else if status < 400 {
 					status = 502
 				}
 			case errors.Is(err, store.ErrNotFound):

@@ -203,7 +203,14 @@ func (s *Server) executeHostChat(ctx context.Context, req hostChatRequest) (map[
 				return callProvider(tp, model)
 			}
 		}
-		return nil, bad("请先登录手绘风账号使用官方智能文字/视觉服务，或在「设置 → 第三方接口」中添加自定义接口")
+		if !s.Site.LoggedIn() {
+			return nil, &site.APIError{
+				Status:  http.StatusUnauthorized,
+				Code:    "login_required",
+				Message: "请先登录手绘风账号使用官方智能文字/视觉服务，或在「设置 → 第三方接口」中添加自定义接口",
+			}
+		}
+		return nil, bad("官方智能文字/视觉服务暂不可用，请稍后重试或在「设置 → 第三方接口」中添加自定义接口")
 	}
 }
 

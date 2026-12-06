@@ -1,4 +1,4 @@
-import { api, bindLocalImgFallback, clear, closeModal, el, galleryImg, localImg, money, onEvent, openURL, packImg, showModal, toast } from "../api.js";
+import { api, bindLocalImgFallback, clear, closeModal, el, ensureLoggedIn, galleryImg, isSiteImageModelRef, localImg, money, onEvent, openURL, packImg, showModal, toast } from "../api.js";
 import { openMediaLightbox, revealWorkPath } from "../lightbox.js";
 import { createAutoShareMicroPill, createAutoShareTargetRibbon } from "../autoshare.js";
 import {
@@ -2225,6 +2225,18 @@ export async function renderCreate(root, ctx, params = {}) {
     if (!controls.validate()) {
       toast("请填写有效比例，并为双画风融合选择两种画风");
       return;
+    }
+
+    // Intercept BEFORE planning when the target image model requires website login (#375)
+    // so the user logs in once in-place and immediately gets full Website AI planning + rendering.
+    if (isSiteImageModelRef(state.modelRef)) {
+      const ok = await ensureLoggedIn({
+        mode: "feature",
+        featureName: "生图创作",
+        allowByok: true,
+      });
+      if (!ok) return;
+      economyState.loggedIn = true;
     }
 
     if (!state.directPrompt) {

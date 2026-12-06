@@ -205,6 +205,12 @@ type Settings struct {
 	// AutoShareOnboarded records whether the user has seen the first-run
 	// auto-publish welcome prompt (#220).
 	AutoShareOnboarded bool `json:"autoShareOnboarded,omitempty"`
+	// AuthOnboarded records whether the user has completed or dismissed the
+	// first-run register/login welcome guide (#375).
+	AuthOnboarded bool `json:"authOnboarded,omitempty"`
+	// AutoGenerateMultiPlan opts into immediately starting image generation
+	// after multi-image chat-plan instead of pausing on the storyboard review grid (#377).
+	AutoGenerateMultiPlan bool `json:"autoGenerateMultiPlan,omitempty"`
 	// ClipToken authenticates the local Chrome Inspiration Clipper extension (#73).
 	ClipToken string `json:"clipToken,omitempty"`
 	// PublishToken authenticates the local Chrome Multi-Platform Publisher extension (#279).

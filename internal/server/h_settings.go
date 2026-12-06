@@ -69,6 +69,8 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) (any, err
 		Onboarded                  *bool   `json:"onboarded"`
 		AcceptPrivacyConsent       *bool   `json:"acceptPrivacyConsent"`
 		AutoShareOnboarded         *bool   `json:"autoShareOnboarded"`
+		AuthOnboarded              *bool   `json:"authOnboarded"`
+		AutoGenerateMultiPlan      *bool   `json:"autoGenerateMultiPlan"`
 		AutoShare                  *struct {
 			Works *struct {
 				Enabled      *bool `json:"enabled"`
@@ -222,6 +224,12 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) (any, err
 		}
 		if body.AutoShareOnboarded != nil {
 			st.AutoShareOnboarded = *body.AutoShareOnboarded
+		}
+		if body.AuthOnboarded != nil {
+			st.AuthOnboarded = *body.AuthOnboarded
+		}
+		if body.AutoGenerateMultiPlan != nil {
+			st.AutoGenerateMultiPlan = *body.AutoGenerateMultiPlan
 		}
 		if body.AutoShare != nil {
 			prev := settings.NormalizeAutoShare(st.AutoShare)

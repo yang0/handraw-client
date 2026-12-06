@@ -1,4 +1,4 @@
-import { api, closeModal, el, openURL, showModal, toast } from "./api.js";
+import { api, closeModal, el, isLoggedIn, openAuthPromptModal, openURL, showModal, toast } from "./api.js";
 
 /**
  * Formats micro-yuan (1 CNY = 1,000,000 micros) consistently with handraw-web.
@@ -403,8 +403,17 @@ export function preflightGeneratePermissions({
     return false;
   }
 
-  if (loggedIn === false) {
-    toast("使用网站生图模型需先登录手绘风账号，请先点击右上角登录");
+  const effectiveLoggedIn = typeof loggedIn === "boolean" ? loggedIn : isLoggedIn();
+  if (!effectiveLoggedIn) {
+    void openAuthPromptModal({
+      mode: "feature",
+      featureName: "使用手绘风网站模型生图",
+      allowByok: true,
+    }).then((ok) => {
+      if (ok && typeof onUnlocked === "function") {
+        onUnlocked([]);
+      }
+    });
     return true;
   }
 

@@ -1,4 +1,4 @@
-import { api, clear, closeModal, connectEvents, el, getToken, installDialogLightDismiss, invalidateApiCache, money, onEvent, openURL, reportClientError, setColorScheme, setToken, showModal, toast } from "./api.js";
+import { api, clear, closeModal, configureAuthGateHooks, connectEvents, el, getToken, installDialogLightDismiss, invalidateApiCache, isAuthCanceledError, isLoggedIn, money, onEvent, openAuthPromptModal, openURL, reportClientError, setColorScheme, setToken, showModal, toast } from "./api.js";
 import { economySyncHint, formatEconomyPillText, formatYuanMicros, parseEconomy } from "./economy.js";
 import { openAutoPublishOnboardingDialog, startAutoShareTopbarSync } from "./autoshare.js";
 import { initPalette } from "./palette.js";
@@ -128,6 +128,10 @@ function installGlobalErrorHandlers() {
   }, true);
   window.addEventListener("unhandledrejection", (ev) => {
     const reason = ev?.reason;
+    if (isAuthCanceledError(reason)) {
+      ev.preventDefault?.();
+      return;
+    }
     const msg = typeof reason === "string"
       ? reason
       : (reason?.message || String(reason || "Unhandled promise rejection"));
@@ -1001,7 +1005,17 @@ async function start() {
   document.getElementById("btn-submit-plugin")?.addEventListener("click", () => {
     openExtensionSubmitModal(ctx, { channel: "plugin", role: "recommend" });
   });
-  document.getElementById("btn-account")?.addEventListener("click", () => go("settings", { anchor: "settings-account" }));
+  document.getElementById("btn-account")?.addEventListener("click", () => {
+    if (!isLoggedIn()) {
+      void openAuthPromptModal({
+        mode: "feature",
+        featureName: "同步账号资产与领取免费额度",
+        allowByok: true,
+      });
+      return;
+    }
+    go("settings", { anchor: "settings-account" });
+  });
   document.getElementById("btn-update")?.addEventListener("click", () => runImmediateUpdate());
   document.getElementById("btn-queue")?.addEventListener("click", async () => {
     const running = await api("GET", "/api/works?limit=12").catch(() => ({ items: [] }));
@@ -1119,6 +1133,12 @@ async function start() {
     }
   });
 
+  configureAuthGateHooks({
+    onNavigate: (view, params) => go(view, params),
+    onAuthChanged: async () => {
+      await refreshTopbar({ account: true, balance: true, queue: false, update: false, cached: false });
+    },
+  });
   connectEvents();
   initPalette(ctx);
   startAutoShareTopbarSync();
@@ -1147,8 +1167,11 @@ async function start() {
       },
     });
   }
-  if (!settRes.settings?.autoShareOnboarded) {
-    await openAutoPublishOnboardingDialog(settRes.settings || {});
+  if (!isLoggedIn() && !settRes.settings?.authOnboarded && !boot?.authOnboarded) {
+    await openAuthPromptModal({
+      mode: "welcome",
+      allowByok: true,
+    });
   }
 }
 

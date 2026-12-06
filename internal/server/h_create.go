@@ -965,10 +965,6 @@ func (s *Server) generate(w http.ResponseWriter, r *http.Request) (any, error) {
 }
 
 func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map[string]any, error) {
-	p, err := s.packWithOnlineOfficial(ctx, false)
-	if err != nil {
-		return nil, err
-	}
 	if body.Mode == "" {
 		body.Mode = "single"
 	}
@@ -981,6 +977,10 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 	isSite := strings.HasPrefix(body.ModelRef, "site:")
 	if isSite && !s.Site.LoggedIn() {
 		return nil, site.ErrNotLoggedIn
+	}
+	p, err := s.packWithOnlineOfficial(ctx, false)
+	if err != nil {
+		return nil, err
 	}
 	if len(body.Items) == 0 {
 		cnt := body.Count
