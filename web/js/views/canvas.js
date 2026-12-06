@@ -321,6 +321,7 @@ function randomizeTemplateStyles(graph, catalog) {
       n.stylePool = pool.length ? pool : [n.style1];
     } else if (n.type === "novel_director") {
       n.style1 = randomFreeStyleCode(catalog?.styles);
+      n.styleUserPicked = false;
     }
   }
   return graph;
@@ -2354,6 +2355,7 @@ export async function renderCanvas(host, ctx, params = {}) {
             const toId = direction === "out" ? created.id : sourceNode.id;
             if (!canConnect(fromId, toId)) {
               state.graph.edges.push({ id: uid("edge"), from: fromId, to: toId });
+              novelPromo?.syncBookPipelineDownstream?.();
             }
           }
           recordEdit(true);
@@ -2386,6 +2388,7 @@ export async function renderCanvas(host, ctx, params = {}) {
               return;
             }
             state.graph.edges.push({ id: uid("edge"), from: fromId, to: toId });
+            novelPromo?.syncBookPipelineDownstream?.();
             recordEdit(true);
           },
         }, el("span", null, `🔗 ${nodeShortName(target)}`), el("small", { class: "muted", style: { fontSize: "10.5px" } }, "已有节点")));
@@ -2753,6 +2756,9 @@ export async function renderCanvas(host, ctx, params = {}) {
     const targetNode = state.graph.nodes.find((n) => n.type === "combine") || primaryOutputNode();
     if (targetNode && !canConnect(id, targetNode.id)) {
       state.graph.edges.push({ id: uid("edge"), from: id, to: targetNode.id });
+    }
+    if (type.startsWith("novel_")) {
+      novelPromo?.syncBookPipelineDownstream?.();
     }
     state.selectedId = id;
     recordEdit(true);
@@ -3294,6 +3300,9 @@ export async function renderCanvas(host, ctx, params = {}) {
       y,
     };
     state.graph.nodes.push(newNode);
+    if (type.startsWith("novel_")) {
+      novelPromo?.syncBookPipelineDownstream?.();
+    }
     state.selectedId = id;
     if (state.view === "guided") state.view = "free";
     recordEdit(true);
@@ -3782,6 +3791,7 @@ export async function renderCanvas(host, ctx, params = {}) {
             if (err) return toast(err);
             state.graph.edges.push({ id: uid("edge"), from: state.connectFrom, to: node.id });
             state.connectFrom = "";
+            novelPromo?.syncBookPipelineDownstream?.();
             recordEdit(true);
           },
         }, el("span"));
@@ -3818,6 +3828,7 @@ export async function renderCanvas(host, ctx, params = {}) {
               dragWireState = null;
               if (targetId && !canConnect(targetId, node.id)) {
                 state.graph.edges.push({ id: uid("edge"), from: targetId, to: node.id });
+                novelPromo?.syncBookPipelineDownstream?.();
                 recordEdit(true);
               } else {
                 const boardRect = scrollBoard.getBoundingClientRect();
@@ -3888,6 +3899,7 @@ export async function renderCanvas(host, ctx, params = {}) {
               dragWireState = null;
               if (targetId && !canConnect(node.id, targetId)) {
                 state.graph.edges.push({ id: uid("edge"), from: node.id, to: targetId });
+                novelPromo?.syncBookPipelineDownstream?.();
                 recordEdit(true);
               } else {
                 const boardRect = scrollBoard.getBoundingClientRect();
@@ -5444,11 +5456,35 @@ export async function renderCanvas(host, ctx, params = {}) {
       const hasBook = existing.some((n) => n.type === "novel_book");
       node = normalizeNovelPromoNode({ id, type: "novel_source", title: hasBook ? "2. 本章原文与分集" : "小说原作与分集", x, y }, catalog);
     } else if (type === "novel_bible") {
-      const hasBook = existing.some((n) => n.type === "novel_book");
-      node = normalizeNovelPromoNode({ id, type: "novel_bible", title: hasBook ? "3. 设定圣经（人物·道具·场景）" : "2. 设定圣经（人物·道具·场景）", x, y }, catalog);
+      const bkSrc = existing.find((n) => n.type === "novel_book");
+      const hasBook = Boolean(bkSrc);
+      const inheritedStyle = String(bkSrc?.style || "").trim();
+      node = normalizeNovelPromoNode({
+        id,
+        type: "novel_bible",
+        title: hasBook ? "3. 设定圣经（人物·道具·场景）" : "2. 设定圣经（人物·道具·场景）",
+        projectId: String(bkSrc?.projectId || ""),
+        novelTitle: String(bkSrc?.novelTitle || ""),
+        eraSpec: String(bkSrc?.eraSpec || ""),
+        style: inheritedStyle,
+        styleUserPicked: Boolean(inheritedStyle),
+        x,
+        y,
+      }, catalog);
     } else if (type === "novel_director") {
-      const hasBook = existing.some((n) => n.type === "novel_book");
-      node = normalizeNovelPromoNode({ id, type: "novel_director", title: hasBook ? "4. 漫画推文导演台" : "3. 漫画推文导演台", x, y }, catalog);
+      const bkSrc = existing.find((n) => n.type === "novel_book");
+      const bibSrc = existing.find((n) => n.type === "novel_bible");
+      const hasBook = Boolean(bkSrc);
+      const inheritedStyle = String(bibSrc?.style || bkSrc?.style || "").trim();
+      node = normalizeNovelPromoNode({
+        id,
+        type: "novel_director",
+        title: hasBook ? "4. 漫画推文导演台" : "3. 漫画推文导演台",
+        style1: inheritedStyle,
+        styleUserPicked: Boolean(inheritedStyle && (bibSrc?.styleUserPicked || bkSrc?.styleUserPicked || bkSrc?.style)),
+        x,
+        y,
+      }, catalog);
     } else if (type === "novel_video") {
       const hasBook = existing.some((n) => n.type === "novel_book");
       node = normalizeNovelPromoNode({ id, type: "novel_video", title: hasBook ? "5. 漫剧视频合成" : "4. 漫剧视频合成", x, y }, catalog);
@@ -5494,6 +5530,9 @@ export async function renderCanvas(host, ctx, params = {}) {
       if (src && !canConnect(src.id, id)) {
         state.graph.edges.push({ id: uid("edge"), from: src.id, to: id });
       }
+    }
+    if (type.startsWith("novel_")) {
+      novelPromo?.syncBookPipelineDownstream?.();
     }
     state.selectedId = id;
     if (!opts?.skipRecord) recordEdit(true);

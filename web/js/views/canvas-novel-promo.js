@@ -433,18 +433,22 @@ export async function resolveRealBibleForBook(bookId, bookTitle, history) {
       const res = await api("GET", `/api/docs/canvas/${encodeURIComponent(history.lastCanvasId)}`);
       const raw = res?.doc?.data;
       const parsed = typeof raw === "string" ? JSON.parse(raw) : (raw || {});
-      const nb = (parsed?.nodes || []).find((n) => n.type === "novel_bible");
+      const canvasNodes = Array.isArray(parsed?.nodes) ? parsed.nodes : [];
+      const bk = canvasNodes.find((n) => n.type === "novel_book");
+      const nb = canvasNodes.find((n) => n.type === "novel_bible");
+      const nd = canvasNodes.find((n) => n.type === "novel_director");
+      const canvasStyle = String(nb?.style || bk?.style || nd?.style1 || history?.style || "").trim();
       if (nb && !isDemoSampleBibleData(nb)) {
         const hasAssets = (nb.characters?.length || 0) + (nb.props?.length || 0) + (nb.scenes?.length || 0) > 0;
-        if (hasAssets || nb.worldSummary || nb.eraSpec) {
+        if (hasAssets || nb.worldSummary || nb.eraSpec || canvasStyle) {
           candidates.push({
             presetId: "custom",
-            projectId: nb.projectId || history?.projectId || "",
-            title: nb.novelTitle || cleanTitle,
+            projectId: nb.projectId || bk?.projectId || history?.projectId || "",
+            title: nb.novelTitle || bk?.novelTitle || cleanTitle,
             genre: nb.genre || "",
-            eraSpec: nb.eraSpec || history?.eraSpec || "",
+            eraSpec: nb.eraSpec || bk?.eraSpec || history?.eraSpec || "",
             worldSummary: nb.worldSummary || "",
-            style: nb.style || history?.style || "",
+            style: canvasStyle,
             narrativePov: nb.narrativePov || history?.narrativePov || "first_person",
             narratorMode: nb.narratorMode || "custom",
             narratorCharacterId: nb.narratorCharacterId || "",
@@ -457,6 +461,26 @@ export async function resolveRealBibleForBook(bookId, bookTitle, history) {
             source: "canvas",
           });
         }
+      } else if (canvasStyle) {
+        candidates.push({
+          presetId: "custom",
+          projectId: bk?.projectId || history?.projectId || "",
+          title: bk?.novelTitle || cleanTitle,
+          genre: "",
+          eraSpec: bk?.eraSpec || history?.eraSpec || "",
+          worldSummary: "",
+          style: canvasStyle,
+          narrativePov: history?.narrativePov || "first_person",
+          narratorMode: "custom",
+          narratorCharacterId: "",
+          narratorVoiceId: "",
+          narratorVoicePrompt: "",
+          narratorAuditionLine: "",
+          characters: [],
+          props: [],
+          scenes: [],
+          source: "canvas",
+        });
       }
     } catch {}
   }
@@ -464,6 +488,9 @@ export async function resolveRealBibleForBook(bookId, bookTitle, history) {
   const primary = candidates[0];
   for (let i = 1; i < candidates.length; i++) {
     mergeBibleVoiceDonations(primary, candidates[i]);
+    if (!String(primary.style || "").trim() && String(candidates[i]?.style || "").trim()) {
+      primary.style = String(candidates[i].style).trim();
+    }
   }
   return primary;
 }
@@ -712,6 +739,8 @@ export function normalizeNovelPromoNode(n, catalog) {
       chapterSeq: Math.max(1, Number(n.chapterSeq || 1)),
       novelTitle: String(n.novelTitle || ""),
       eraSpec: String(n.eraSpec || ""),
+      style: String(n.style || "").trim(),
+      styleUserPicked: Boolean(n.styleUserPicked),
       bookId: String(n.bookId || ""),
       bookTotalRunes: Number(n.bookTotalRunes || 0),
       bookSegmentCount: Number(n.bookSegmentCount || 0),
@@ -804,7 +833,7 @@ export function normalizeNovelPromoNode(n, catalog) {
       eraSpec: String(n.eraSpec || ""),
       worldSummary: String(n.worldSummary || ""),
       style: String(n.style || "").trim(),
-      styleUserPicked: Boolean(n.styleUserPicked || String(n.style || "").trim()),
+      styleUserPicked: Boolean(n.styleUserPicked),
       narrativePov: ["first_person", "third_person", "dialogue"].includes(n.narrativePov) ? n.narrativePov : "first_person",
       narratorMode: n.narratorMode === "character" ? "character" : "custom",
       narratorCharacterId: String(n.narratorCharacterId || ""),
@@ -828,7 +857,6 @@ export function normalizeNovelPromoNode(n, catalog) {
 
   if (n.type === "novel_director") {
     const existingStyle1 = String(n.style1 || "").trim();
-    const style1 = existingStyle1 || randomFreeStyleCode(catalog?.styles);
     const validStrategies = NOVEL_FORMAT_STRATEGIES.map((s) => s.id);
     return {
       ...n,
@@ -837,8 +865,8 @@ export function normalizeNovelPromoNode(n, catalog) {
       gateMode: ["plan_first", "plan_each", "canary", "auto"].includes(n.gateMode) ? n.gateMode : "plan_first",
       formatStrategy: validStrategies.includes(n.formatStrategy) ? n.formatStrategy : "hybrid_promo",
       styleStrategy: "single",
-      style1,
-      styleUserPicked: Boolean(existingStyle1 || n.styleUserPicked),
+      style1: existingStyle1,
+      styleUserPicked: Boolean(n.styleUserPicked),
       layout: String(n.layout || "SB-002"),
       comicNarration: Boolean(n.comicNarration),
       comicBubble: n.comicBubble !== false,
@@ -993,6 +1021,17 @@ export function createNovelPromoController({
       const res = await api("GET", `/api/canvas/novel/projects/${encodeURIComponent(pid)}`);
       if (res?.project?.id) {
         projectsById.set(res.project.id, res.project);
+        const projStyle = String(res.project.style || res.project.vault?.style || "").trim();
+        const { bkNode, sNode, bNode, dNode } = getGraphNovelNodes();
+        if (projStyle && getActiveProjectId() === res.project.id) {
+          if (bkNode && !bkNode.style) bkNode.style = projStyle;
+          if ((bNode || dNode) && !bNode?.styleUserPicked && !dNode?.styleUserPicked) {
+            applyCanonicalNovelStyle(bNode, projStyle, { userPicked: true, dirNode: dNode });
+          }
+        }
+        if (bkNode && bkNode.projectId === res.project.id) {
+          syncBookNodeDownstream(bkNode, sNode, bNode);
+        }
         return res.project;
       }
     } catch {
@@ -1027,9 +1066,23 @@ export function createNovelPromoController({
 
   function syncBookNodeDownstream(bkNode, sNode = null, bNode = null) {
     if (!bkNode) return;
-    const { sNode: defS, bNode: defB } = getGraphNovelNodes();
+    const { sNode: defS, bNode: defB, dNode: defD } = getGraphNovelNodes();
     const s = sNode || defS;
     const b = bNode || defB;
+    const d = defD;
+    const pid = String(bkNode.projectId || s?.projectId || b?.projectId || "").trim();
+    const cachedProj = pid ? projectsById.get(pid) : null;
+    const summaryProj = !cachedProj && pid ? projectsList.find((p) => p.id === pid) : null;
+    const inheritedStyle = String(
+      bkNode.style
+      || cachedProj?.style
+      || cachedProj?.vault?.style
+      || summaryProj?.style
+      || ""
+    ).trim();
+    if (inheritedStyle && !bkNode.style) {
+      bkNode.style = inheritedStyle;
+    }
     if (s) {
       if (bkNode.projectId && !s.projectId) s.projectId = bkNode.projectId;
       if (bkNode.novelTitle) s.novelTitle = bkNode.novelTitle;
@@ -1056,6 +1109,54 @@ export function createNovelPromoController({
       if (bkNode.projectId && !b.projectId) b.projectId = bkNode.projectId;
       if (bkNode.novelTitle && (!b.novelTitle || b.novelTitle === "烬雪断簪录")) b.novelTitle = bkNode.novelTitle;
       if (bkNode.eraSpec && !b.eraSpec) b.eraSpec = bkNode.eraSpec;
+      const bIsEmpty = !((b.characters?.length || 0) + (b.props?.length || 0) + (b.scenes?.length || 0));
+      if (bIsEmpty && cachedProj?.vault && !isDemoSampleBibleData(cachedProj.vault)) {
+        const vHasAssets = (cachedProj.vault.characters?.length || 0) + (cachedProj.vault.props?.length || 0) + (cachedProj.vault.scenes?.length || 0) > 0;
+        if (vHasAssets || cachedProj.vault.worldSummary || cachedProj.vault.eraSpec) {
+          applyBookBibleHydration(b, bkNode.novelTitle || cachedProj.title, {
+            ...cachedProj.vault,
+            projectId: cachedProj.id,
+            title: cachedProj.title || cachedProj.vault.title || bkNode.novelTitle || "",
+            genre: cachedProj.genre || cachedProj.vault.genre || "",
+            eraSpec: cachedProj.eraSpec || cachedProj.vault.eraSpec || bkNode.eraSpec || "",
+            worldSummary: cachedProj.worldSummary || cachedProj.vault.worldSummary || "",
+            style: inheritedStyle || cachedProj.style || cachedProj.vault.style || "",
+            narrativePov: cachedProj.narrativePov || cachedProj.vault.narrativePov || s?.narrativePov || "first_person",
+          }, {
+            projectId: cachedProj.id,
+            eraSpec: bkNode.eraSpec || cachedProj.eraSpec || "",
+            narrativePov: cachedProj.narrativePov || s?.narrativePov || "",
+            overrideStyle: inheritedStyle,
+            chapterText: String(s?.novelText || ""),
+          });
+        }
+      }
+    }
+    if (inheritedStyle) {
+      if (b && !b.styleUserPicked) {
+        applyCanonicalNovelStyle(b, inheritedStyle, { userPicked: true, dirNode: d });
+      } else if (!b && d && !d.styleUserPicked) {
+        applyCanonicalNovelStyle(null, inheritedStyle, { userPicked: true, dirNode: d });
+      } else if (d && !d.styleUserPicked && d.style1 !== (b?.style || inheritedStyle)) {
+        d.style1 = b?.style || inheritedStyle;
+        d.styleUserPicked = true;
+      }
+    } else if (pid && !cachedProj && !inflightProjectLoads.has(pid)) {
+      void loadProjectDetail(pid).then((loaded) => {
+        if (loaded) renderWorkspace();
+      });
+    }
+  }
+
+  function syncBookPipelineDownstream() {
+    const { bkNode, sNode, bNode, dNode } = getGraphNovelNodes();
+    if (bkNode) {
+      syncBookNodeDownstream(bkNode, sNode, bNode);
+      return;
+    }
+    const bibStyle = String(bNode?.style || "").trim();
+    if (bibStyle && dNode && !dNode.styleUserPicked && dNode.style1 !== bibStyle) {
+      dNode.style1 = bibStyle;
     }
   }
 
@@ -1215,7 +1316,7 @@ export function createNovelPromoController({
     if (scopedBible.eraSpec) bibleNode.eraSpec = scopedBible.eraSpec;
     if (scopedBible.worldSummary) bibleNode.worldSummary = scopedBible.worldSummary;
     if (scopedBible.style && !bibleNode.styleUserPicked) {
-      applyCanonicalNovelStyle(bibleNode, scopedBible.style, { userPicked: false });
+      applyCanonicalNovelStyle(bibleNode, scopedBible.style, { userPicked: true });
     }
     bibleNode.narrativePov = scopedBible.narrativePov || bibleNode.narrativePov || "first_person";
     if (scopedBible.narratorMode === "character" && scopedBible.narratorCharacterId) {
@@ -1674,11 +1775,44 @@ export function createNovelPromoController({
     return nodes.find((n) => n.type === targetType) || null;
   }
 
-  // Canonical art style lives on Node 2 (novel_bible) so casting sheets and storyboards share
-  // one single art direction; falls back to legacy director.style1 for older saved canvases (#325).
+  // Canonical art style lives on Node 3 (novel_bible) and mirrors across Node 1 (novel_book)
+  // and Node 4 (novel_director) so self-built workflows always inherit a book's established style (#325, #371).
   function resolveCanonicalNovelStyle(bibleNode = null, dirNode = null) {
-    const bNode = bibleNode || (state.graph?.nodes || []).find((n) => n.type === "novel_bible") || null;
-    const dNode = dirNode || (bNode ? findConnectedNode(bNode.id, "novel_director") : (state.graph?.nodes || []).find((n) => n.type === "novel_director")) || null;
+    const nodes = state.graph?.nodes || [];
+    const bkNode = nodes.find((n) => n.type === "novel_book") || null;
+    const bNode = bibleNode || nodes.find((n) => n.type === "novel_bible") || null;
+    const dNode = dirNode || (bNode ? findConnectedNode(bNode.id, "novel_director") : nodes.find((n) => n.type === "novel_director")) || null;
+    const pid = String(bkNode?.projectId || bNode?.projectId || getActiveProjectId() || "").trim();
+    const cachedProj = pid ? projectsById.get(pid) : null;
+    const summaryProj = !cachedProj && pid ? projectsList.find((p) => p.id === pid) : null;
+
+    const userPickedBibleStyle = bNode?.styleUserPicked ? String(bNode.style || "").trim() : "";
+    if (userPickedBibleStyle) {
+      if (dNode && dNode.style1 !== userPickedBibleStyle) dNode.style1 = userPickedBibleStyle;
+      if (bkNode && !bkNode.style) bkNode.style = userPickedBibleStyle;
+      return userPickedBibleStyle;
+    }
+
+    const inheritedBookStyle = String(
+      bkNode?.style
+      || cachedProj?.style
+      || cachedProj?.vault?.style
+      || summaryProj?.style
+      || ""
+    ).trim();
+    if (inheritedBookStyle) {
+      if (bkNode && !bkNode.style) bkNode.style = inheritedBookStyle;
+      if (bNode && bNode.style !== inheritedBookStyle) {
+        bNode.style = inheritedBookStyle;
+        bNode.styleUserPicked = true;
+      }
+      if (dNode && !dNode.styleUserPicked && dNode.style1 !== inheritedBookStyle) {
+        dNode.style1 = inheritedBookStyle;
+        dNode.styleUserPicked = true;
+      }
+      return inheritedBookStyle;
+    }
+
     const explicit = String(bNode?.style || "").trim() || String(dNode?.style1 || "").trim();
     if (explicit) {
       if (bNode && !bNode.style) bNode.style = explicit;
@@ -1696,8 +1830,14 @@ export function createNovelPromoController({
   function applyCanonicalNovelStyle(bibleNode, picked, { userPicked = true, dirNode = null } = {}) {
     const code = String(picked || "").trim();
     if (!code) return;
-    const bNode = bibleNode || (state.graph?.nodes || []).find((n) => n.type === "novel_bible") || null;
-    const dNode = dirNode || (bNode ? findConnectedNode(bNode.id, "novel_director") : (state.graph?.nodes || []).find((n) => n.type === "novel_director")) || null;
+    const nodes = state.graph?.nodes || [];
+    const bkNode = nodes.find((n) => n.type === "novel_book") || null;
+    const bNode = bibleNode || nodes.find((n) => n.type === "novel_bible") || null;
+    const dNode = dirNode || (bNode ? findConnectedNode(bNode.id, "novel_director") : nodes.find((n) => n.type === "novel_director")) || null;
+    if (bkNode) {
+      bkNode.style = code;
+      if (userPicked) bkNode.styleUserPicked = true;
+    }
     if (bNode) {
       bNode.style = code;
       if (userPicked) bNode.styleUserPicked = true;
@@ -1934,6 +2074,7 @@ export function createNovelPromoController({
         sNode.incrementalBible = true;
       }
       if (bNode) {
+        const projInheritedStyle = String(proj?.style || proj?.vault?.style || bkNode?.style || "").trim();
         if (snap.chapterBible) {
           applyScopedProjectBibleToNode(bNode, snap.chapterBible);
           if (proj?.vault) {
@@ -1952,6 +2093,9 @@ export function createNovelPromoController({
           bNode.props = scoped.props.map((p, i) => normalizeNovelPropItem(p, i));
           bNode.scenes = scoped.scenes.map((sc, i) => normalizeNovelSceneItem(sc, i));
           bNode.chapterScopedTextSig = "";
+        }
+        if (projInheritedStyle && !bNode.styleUserPicked) {
+          applyCanonicalNovelStyle(bNode, projInheritedStyle, { userPicked: true, dirNode: dNode });
         }
       }
       if (dNode) {
@@ -1997,6 +2141,10 @@ export function createNovelPromoController({
         bNode.characters = scoped.characters.map((c, i) => normalizeNovelCharacterItem(c, i));
         bNode.props = scoped.props.map((p, i) => normalizeNovelPropItem(p, i));
         bNode.scenes = scoped.scenes.map((sc, i) => normalizeNovelSceneItem(sc, i));
+      }
+      const projInheritedStyle = String(proj?.style || proj?.vault?.style || bkNode?.style || "").trim();
+      if (projInheritedStyle && !bNode.styleUserPicked) {
+        applyCanonicalNovelStyle(bNode, projInheritedStyle, { userPicked: true, dirNode: dNode });
       }
       bNode.chapterScopedTextSig = "";
     }
@@ -2926,11 +3074,12 @@ export function createNovelPromoController({
                         projectId: linkedProj?.id || bk.history?.projectId || "",
                       };
                       const hydratedBible = await resolveRealBibleForBook(bk.id, bk.title, bookHist);
-                      const inheritedStyle = String(hydratedBible?.style || bookHist.style || "").trim();
+                      const inheritedStyle = String(hydratedBible?.style || linkedProj?.style || bookHist.style || "").trim();
 
                       if (bookHist.projectId) {
                         node.projectId = bookHist.projectId;
                         if (sNode) sNode.projectId = bookHist.projectId;
+                        void loadProjectDetail(bookHist.projectId);
                       } else if (switchedBook) {
                         node.projectId = "";
                         if (sNode) sNode.projectId = "";
@@ -2939,6 +3088,13 @@ export function createNovelPromoController({
                         node.eraSpec = hydratedBible?.eraSpec || bookHist.eraSpec;
                       } else if (switchedBook) {
                         node.eraSpec = "";
+                      }
+                      if (inheritedStyle) {
+                        node.style = inheritedStyle;
+                        node.styleUserPicked = true;
+                      } else if (switchedBook) {
+                        node.style = "";
+                        node.styleUserPicked = false;
                       }
 
                       if (sNode && switchedBook) {
@@ -2960,8 +3116,8 @@ export function createNovelPromoController({
                           overrideStyle: inheritedStyle,
                         });
                       }
-                      if (inheritedStyle && bNode) {
-                        // Auto-switch style to match this book's previous chapters (still manually adjustable in Node 3 / Node 4) (#345)
+                      if (inheritedStyle && (bNode || dNode)) {
+                        // Auto-switch style to match this book's previous chapters across Node 1 / 3 / 4 (#345, #371)
                         applyCanonicalNovelStyle(bNode, inheritedStyle, { userPicked: true, dirNode: dNode });
                       }
                       applySliceResultToSourceNode(node, bk, sl);
@@ -3159,6 +3315,13 @@ export function createNovelPromoController({
         projectsById.set(res.project.id, res.project);
         node.projectId = res.project.id;
         if (bNode) bNode.projectId = res.project.id;
+      }
+      const establishedStyle = String(res?.project?.style || res?.project?.vault?.style || res?.bible?.style || "").trim();
+      if (establishedStyle) {
+        const dNode = findConnectedNode(node.id, "novel_director");
+        if ((bNode && !bNode.styleUserPicked) || (!bNode && dNode && !dNode.styleUserPicked)) {
+          applyCanonicalNovelStyle(bNode, establishedStyle, { userPicked: true, dirNode: dNode });
+        }
       }
       if (res?.bible) {
         if (res.bible.title && !node.novelTitle) node.novelTitle = res.bible.title;
@@ -4349,6 +4512,9 @@ export function createNovelPromoController({
           }, catalog);
           nodes.push(src);
         }
+        const cachedProj = node.projectId ? projectsById.get(node.projectId) : null;
+        const summaryProj = !cachedProj && node.projectId ? projectsList.find((p) => p.id === node.projectId) : null;
+        const inheritedStyle = String(node.style || cachedProj?.style || cachedProj?.vault?.style || summaryProj?.style || "").trim();
         let bib = nodes.find((n) => n.type === "novel_bible");
         if (!bib) {
           bib = normalizeNovelPromoNode({
@@ -4360,12 +4526,15 @@ export function createNovelPromoController({
             projectId: node.projectId || "",
             novelTitle: node.novelTitle || "",
             eraSpec: node.eraSpec || "",
+            style: inheritedStyle,
+            styleUserPicked: Boolean(inheritedStyle),
             narrativePov: src.narrativePov || "first_person",
           }, catalog);
           nodes.push(bib);
         }
         let dir = nodes.find((n) => n.type === "novel_director");
         if (!dir) {
+          const dirStyle = inheritedStyle || bib.style || "";
           dir = normalizeNovelPromoNode({
             id: shortId("novel_dir"),
             type: "novel_director",
@@ -4373,7 +4542,8 @@ export function createNovelPromoController({
             x: Number(bib.x || baseX + 776) + 388,
             y: baseY,
             formatStrategy: "hybrid_promo",
-            style1: bib.style || "",
+            style1: dirStyle,
+            styleUserPicked: Boolean(dirStyle && (inheritedStyle || bib.styleUserPicked)),
             layout: "SB-002",
             comicNarration: false,
             comicBubble: true,
@@ -10420,6 +10590,7 @@ export function createNovelPromoController({
     startNovelMultiChapterAutopilot,
     syncHeaderProjectSlot,
     syncPipelineStepperBar,
+    syncBookPipelineDownstream,
     getNodeExecutionState,
     getEdgeFlowBadge,
     ensureUpstreamBibleAssetsReady,

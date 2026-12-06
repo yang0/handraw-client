@@ -1821,3 +1821,66 @@ func TestNovelBookSegmentsBatchReadAndUpdatePreservesOffsets(t *testing.T) {
 		t.Fatalf("expected untouched chapter 3 offsets recalculated accurately, got %q", asString(sl2["text"]))
 	}
 }
+
+func TestNovelProjectBackfillsStyleFromHistoricalCanvasAndBatch(t *testing.T) {
+	srv, stop := setupTestServer(t, "")
+	defer stop()
+
+	// 1. Seed a historical canvas where the user picked style FA-036 on novel_director (even if NovelProject.Style was blank)
+	canvasGraph := map[string]any{
+		"nodes": []map[string]any{
+			{"id": "nbk_1", "type": "novel_book", "bookId": "book_style_1", "novelTitle": "青衫剑影"},
+			{"id": "nbib_1", "type": "novel_bible", "novelTitle": "青衫剑影", "characters": []map[string]any{{"id": "c1", "name": "陆青"}}},
+			{"id": "ndir_1", "type": "novel_director", "style1": "FA-036", "styleUserPicked": true, "batchId": "batch_old_1"},
+		},
+	}
+	rawCanvas, _ := json.Marshal(canvasGraph)
+	if err := srv.DB.PutDoc(&store.Doc{ID: "cv_hist_1", Kind: "canvas", Name: "青衫剑影·第1章", Data: rawCanvas}); err != nil {
+		t.Fatalf("save historical canvas: %v", err)
+	}
+
+	// 2. Seed a NovelProject for the same book with empty Style & Vault.Style
+	proj := &NovelProject{
+		ID:     "nproj_style_1",
+		Title:  "青衫剑影",
+		BookID: "book_style_1",
+		Vault: NovelBible{
+			Title:      "青衫剑影",
+			Characters: []NovelCharacter{{ID: "c1", Name: "陆青"}},
+		},
+	}
+	if _, err := srv.saveNovelProjectDoc(proj); err != nil {
+		t.Fatalf("save novel project: %v", err)
+	}
+
+	// 3. GET /api/canvas/novel/projects/{id} should backfill Style & Vault.Style from historical canvas and persist it
+	rr := doReq(t, srv.Handler(), srv.Token, http.MethodGet, "/api/canvas/novel/projects/nproj_style_1", nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("get project failed: %d %s", rr.Code, rr.Body.String())
+	}
+	var resp struct {
+		Project NovelProject `json:"project"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode project: %v", err)
+	}
+	if resp.Project.Style != "FA-036" || resp.Project.Vault.Style != "FA-036" {
+		t.Fatalf("expected style FA-036 backfilled onto project & vault, got proj.Style=%q vault.Style=%q", resp.Project.Style, resp.Project.Vault.Style)
+	}
+
+	// 4. Seed a newer blank draft canvas with an unpicked random style on novel_director; history resolver must NOT let it override FA-036!
+	draftGraph := map[string]any{
+		"nodes": []map[string]any{
+			{"id": "nbk_2", "type": "novel_book", "bookId": "book_style_1", "novelTitle": "青衫剑影"},
+			{"id": "ndir_2", "type": "novel_director", "style1": "FB-099", "styleUserPicked": false},
+		},
+	}
+	rawDraft, _ := json.Marshal(draftGraph)
+	if err := srv.DB.PutDoc(&store.Doc{ID: "cv_draft_2", Kind: "canvas", Name: "新画布草稿", Data: rawDraft}); err != nil {
+		t.Fatalf("save draft canvas: %v", err)
+	}
+	hist := srv.newNovelBookHistoryResolver().resolve("book_style_1", "青衫剑影")
+	if hist == nil || hist.Style != "FA-036" {
+		t.Fatalf("expected book history style to remain FA-036 despite newer blank draft canvas, got %+v", hist)
+	}
+}

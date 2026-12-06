@@ -756,15 +756,17 @@ type novelBookHistoryResolver struct {
 		updatedAt string
 	}
 	canvases []struct {
-		docID        string
-		docName      string
-		updatedAt    string
-		bookIDs      []string
-		titles       []string
-		style        string
-		eraSpec      string
-		narrativePOV string
-		projectID    string
+		docID            string
+		docName          string
+		updatedAt        string
+		bookIDs          []string
+		titles           []string
+		style            string
+		hasExplicitStyle bool
+		hasWork          bool
+		eraSpec          string
+		narrativePOV     string
+		projectID        string
 	}
 	bibles []struct {
 		docID     string
@@ -804,7 +806,9 @@ func (s *Server) newNovelBookHistoryResolver() *novelBookHistoryResolver {
 				continue
 			}
 			var bookIDs, titles []string
-			var bibleStyle, dirStyle, eraSpec, pov, projID string
+			var bookStyle, bibleStyle, dirStyle, eraSpec, pov, projID string
+			hasExplicitStyle := false
+			hasWork := false
 			isNovel := false
 			for _, n := range g.Nodes {
 				nt, _ := n["type"].(string)
@@ -827,14 +831,34 @@ func (s *Server) newNovelBookHistoryResolver() *novelBookHistoryResolver {
 				if pv, _ := n["narrativePov"].(string); strings.TrimSpace(pv) != "" && pov == "" {
 					pov = strings.TrimSpace(pv)
 				}
+				if nt == "novel_book" {
+					if st, _ := n["style"].(string); strings.TrimSpace(st) != "" {
+						bookStyle = strings.TrimSpace(st)
+						if picked, _ := n["styleUserPicked"].(bool); picked {
+							hasExplicitStyle = true
+						}
+					}
+				}
 				if nt == "novel_bible" {
 					if st, _ := n["style"].(string); strings.TrimSpace(st) != "" {
 						bibleStyle = strings.TrimSpace(st)
+						if picked, _ := n["styleUserPicked"].(bool); picked {
+							hasExplicitStyle = true
+						}
+					}
+					if chars, ok := n["characters"].([]any); ok && len(chars) > 0 {
+						hasWork = true
 					}
 				}
 				if nt == "novel_director" {
 					if st, _ := n["style1"].(string); strings.TrimSpace(st) != "" {
 						dirStyle = strings.TrimSpace(st)
+						if picked, _ := n["styleUserPicked"].(bool); picked {
+							hasExplicitStyle = true
+						}
+					}
+					if bid, _ := n["batchId"].(string); strings.TrimSpace(bid) != "" {
+						hasWork = true
 					}
 				}
 			}
@@ -845,25 +869,29 @@ func (s *Server) newNovelBookHistoryResolver() *novelBookHistoryResolver {
 				titles = append(titles, strings.TrimSpace(doc.Name))
 			}
 			r.canvases = append(r.canvases, struct {
-				docID        string
-				docName      string
-				updatedAt    string
-				bookIDs      []string
-				titles       []string
-				style        string
-				eraSpec      string
-				narrativePOV string
-				projectID    string
+				docID            string
+				docName          string
+				updatedAt        string
+				bookIDs          []string
+				titles           []string
+				style            string
+				hasExplicitStyle bool
+				hasWork          bool
+				eraSpec          string
+				narrativePOV     string
+				projectID        string
 			}{
-				docID:        doc.ID,
-				docName:      doc.Name,
-				updatedAt:    doc.UpdatedAt,
-				bookIDs:      bookIDs,
-				titles:       titles,
-				style:        firstStr(bibleStyle, dirStyle),
-				eraSpec:      eraSpec,
-				narrativePOV: pov,
-				projectID:    projID,
+				docID:            doc.ID,
+				docName:          doc.Name,
+				updatedAt:        doc.UpdatedAt,
+				bookIDs:          bookIDs,
+				titles:           titles,
+				style:            firstStr(bibleStyle, bookStyle, dirStyle),
+				hasExplicitStyle: hasExplicitStyle,
+				hasWork:          hasWork,
+				eraSpec:          eraSpec,
+				narrativePOV:     pov,
+				projectID:        projID,
 			})
 		}
 	}
@@ -980,7 +1008,9 @@ func (r *novelBookHistoryResolver) resolve(bookID, bookTitle string) *NovelBookH
 		if hist.NarrativePOV == "" && cv.narrativePOV != "" {
 			hist.NarrativePOV = cv.narrativePOV
 		}
-		applyStyle(cv.style, cv.updatedAt, "canvas")
+		if cv.hasWork || cv.hasExplicitStyle || hist.Style == "" {
+			applyStyle(cv.style, cv.updatedAt, "canvas")
+		}
 	}
 	if matchedCanvases > hist.ChapterCount {
 		hist.ChapterCount = matchedCanvases

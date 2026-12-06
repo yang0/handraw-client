@@ -950,17 +950,24 @@ func (s *Server) executeNovelAnalyze(ctx context.Context, req novelAnalyzeParams
 			}
 		}
 		s.backfillHistoricalVoicesIntoBible(firstStr(req.BookID, proj.BookID), firstStr(req.Title, proj.Title), &proj.Vault)
+		if strings.TrimSpace(proj.Style) == "" && strings.TrimSpace(proj.Vault.Style) != "" {
+			proj.Style = strings.TrimSpace(proj.Vault.Style)
+		}
+		establishedStyle := firstStr(strings.TrimSpace(proj.Style), strings.TrimSpace(proj.Vault.Style))
 		preVaultSnapshot := proj.Vault
 
 		normBible.ProjectID = proj.ID
-		if normBible.Style == "" && proj.Style != "" {
-			normBible.Style = proj.Style
+		if normBible.Style == "" && establishedStyle != "" {
+			normBible.Style = establishedStyle
 		}
 		mergedVault := mergeBibleIntoNovelVault(&proj.Vault, normBible)
 		activeScoped := buildScopedActiveChapterBible(&proj.Vault, normBible)
 		activeScoped = filterScopedBibleByChapterCorpus(&preVaultSnapshot, activeScoped, chapterCorpus)
 		if mergedVault != nil {
 			proj.Vault = *mergedVault
+		}
+		if proj.Style == "" && establishedStyle != "" {
+			proj.Style = establishedStyle
 		}
 		if proj.Genre == "" && normBible.Genre != "" {
 			proj.Genre = normBible.Genre
@@ -980,6 +987,9 @@ func (s *Server) executeNovelAnalyze(ctx context.Context, req novelAnalyzeParams
 		}
 		normBible = activeScoped
 		normBible.ProjectID = proj.ID
+		if normBible.Style == "" && establishedStyle != "" {
+			normBible.Style = establishedStyle
+		}
 	} else if req.IncrementalBible && req.ExistingBible != nil {
 		normBible = mergeIncrementalNovelBible(req.ExistingBible, normBible)
 		s.backfillHistoricalVoicesIntoBible(req.BookID, firstStr(req.Title, normBible.Title), normBible)
@@ -1048,7 +1058,11 @@ func (s *Server) executeNovelAnalyze(ctx context.Context, req novelAnalyzeParams
 		4,
 	)
 	recommendedStyle := ""
-	if len(recs) > 0 {
+	if savedProj != nil && strings.TrimSpace(savedProj.Style) != "" {
+		recommendedStyle = strings.TrimSpace(savedProj.Style)
+	} else if normBible != nil && strings.TrimSpace(normBible.Style) != "" {
+		recommendedStyle = strings.TrimSpace(normBible.Style)
+	} else if len(recs) > 0 {
 		recommendedStyle = recs[0].ID
 	}
 

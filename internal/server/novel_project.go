@@ -964,15 +964,22 @@ func (s *Server) backfillHistoricalVoicesIntoBible(bookID, bookTitle string, tar
 	if docs, err := s.DB.ListDocs(xhsBatchDocKind, false); err == nil {
 		for _, d := range docs {
 			var b XHSBatchDoc
-			if json.Unmarshal(d.Data, &b) == nil && b.NovelBible != nil {
+			if json.Unmarshal(d.Data, &b) == nil {
 				sameBookID := cleanBID != "" && b.NovelAutopilot != nil && strings.TrimSpace(b.NovelAutopilot.BookID) == cleanBID
-				if sameBookID || isSameTitle(b.NovelBible.Title) || isSameTitle(b.Title) {
-					donorBibles = append(donorBibles, b.NovelBible)
+				sameTitle := (b.NovelBible != nil && isSameTitle(b.NovelBible.Title)) || isSameTitle(b.Title)
+				if sameBookID || sameTitle {
+					if b.NovelBible != nil {
+						cp := *b.NovelBible
+						cp.Style = firstStr(strings.TrimSpace(cp.Style), strings.TrimSpace(b.VisualConfig.Style1))
+						donorBibles = append(donorBibles, &cp)
+					} else if st := strings.TrimSpace(b.VisualConfig.Style1); st != "" {
+						donorBibles = append(donorBibles, &NovelBible{Style: st})
+					}
 				}
 			}
 		}
 	}
-	// 3. Saved Canvas docs containing novel_bible nodes
+	// 3. Saved Canvas docs containing novel_bible / novel_book / novel_director nodes
 	if docs, err := s.DB.ListDocs("canvas", false); err == nil {
 		for _, d := range docs {
 			var raw struct {
@@ -983,11 +990,16 @@ func (s *Server) backfillHistoricalVoicesIntoBible(bookID, bookTitle string, tar
 			}
 			matchedBook := false
 			var foundBible *NovelBible
+			canvasBookStyle := ""
+			canvasBibleStyle := ""
+			canvasDirStyle := ""
 			for _, nRaw := range raw.Nodes {
 				var hdr struct {
 					Type       string `json:"type"`
 					BookID     string `json:"bookId"`
 					NovelTitle string `json:"novelTitle"`
+					Style      string `json:"style"`
+					Style1     string `json:"style1"`
 				}
 				if json.Unmarshal(nRaw, &hdr) != nil {
 					continue
@@ -995,9 +1007,16 @@ func (s *Server) backfillHistoricalVoicesIntoBible(bookID, bookTitle string, tar
 				if (cleanBID != "" && hdr.BookID == cleanBID) || isSameTitle(hdr.NovelTitle) {
 					matchedBook = true
 				}
+				if hdr.Type == "novel_book" && strings.TrimSpace(hdr.Style) != "" {
+					canvasBookStyle = strings.TrimSpace(hdr.Style)
+				}
+				if hdr.Type == "novel_director" && strings.TrimSpace(hdr.Style1) != "" {
+					canvasDirStyle = strings.TrimSpace(hdr.Style1)
+				}
 				if hdr.Type == "novel_bible" {
 					var nbNode struct {
 						NovelTitle           string           `json:"novelTitle"`
+						Style                string           `json:"style"`
 						NarratorMode         string           `json:"narratorMode"`
 						NarratorCharacterID  string           `json:"narratorCharacterId"`
 						NarratorVoiceID      string           `json:"narratorVoiceId"`
@@ -1005,21 +1024,35 @@ func (s *Server) backfillHistoricalVoicesIntoBible(bookID, bookTitle string, tar
 						NarratorAuditionLine string           `json:"narratorAuditionLine"`
 						Characters           []NovelCharacter `json:"characters"`
 					}
-					if json.Unmarshal(nRaw, &nbNode) == nil && len(nbNode.Characters) > 0 {
-						foundBible = &NovelBible{
-							Title:                nbNode.NovelTitle,
-							NarratorMode:         nbNode.NarratorMode,
-							NarratorCharacterID:  nbNode.NarratorCharacterID,
-							NarratorVoiceID:      nbNode.NarratorVoiceID,
-							NarratorVoicePrompt:  nbNode.NarratorVoicePrompt,
-							NarratorAuditionLine: nbNode.NarratorAuditionLine,
-							Characters:           nbNode.Characters,
+					if json.Unmarshal(nRaw, &nbNode) == nil {
+						if strings.TrimSpace(nbNode.Style) != "" {
+							canvasBibleStyle = strings.TrimSpace(nbNode.Style)
+						}
+						if len(nbNode.Characters) > 0 {
+							foundBible = &NovelBible{
+								Title:                nbNode.NovelTitle,
+								Style:                strings.TrimSpace(nbNode.Style),
+								NarratorMode:         nbNode.NarratorMode,
+								NarratorCharacterID:  nbNode.NarratorCharacterID,
+								NarratorVoiceID:      nbNode.NarratorVoiceID,
+								NarratorVoicePrompt:  nbNode.NarratorVoicePrompt,
+								NarratorAuditionLine: nbNode.NarratorAuditionLine,
+								Characters:           nbNode.Characters,
+							}
 						}
 					}
 				}
 			}
-			if matchedBook && foundBible != nil {
-				donorBibles = append(donorBibles, foundBible)
+			canvasStyle := firstStr(canvasBibleStyle, canvasBookStyle, canvasDirStyle)
+			if matchedBook {
+				if foundBible != nil {
+					if strings.TrimSpace(foundBible.Style) == "" && canvasStyle != "" {
+						foundBible.Style = canvasStyle
+					}
+					donorBibles = append(donorBibles, foundBible)
+				} else if canvasStyle != "" {
+					donorBibles = append(donorBibles, &NovelBible{Style: canvasStyle})
+				}
 			}
 		}
 	}
@@ -1028,6 +1061,10 @@ func (s *Server) backfillHistoricalVoicesIntoBible(bookID, bookTitle string, tar
 	for _, donor := range donorBibles {
 		if donor == nil {
 			continue
+		}
+		if strings.TrimSpace(target.Style) == "" && strings.TrimSpace(donor.Style) != "" {
+			target.Style = strings.TrimSpace(donor.Style)
+			changed = true
 		}
 		if target.NarratorMode != "character" && donor.NarratorMode == "character" && strings.TrimSpace(donor.NarratorCharacterID) != "" {
 			// Resolve donor character name so ID differences across canvases still bind accurately!
@@ -1126,7 +1163,12 @@ func (s *Server) canvasNovelProjectGet(w http.ResponseWriter, r *http.Request) (
 	if err != nil {
 		return nil, notFound("未找到该小说连载项目")
 	}
-	if s.backfillHistoricalVoicesIntoBible(proj.BookID, proj.Title, &proj.Vault) {
+	backfilled := s.backfillHistoricalVoicesIntoBible(proj.BookID, proj.Title, &proj.Vault)
+	if strings.TrimSpace(proj.Style) == "" && strings.TrimSpace(proj.Vault.Style) != "" {
+		proj.Style = strings.TrimSpace(proj.Vault.Style)
+		backfilled = true
+	}
+	if backfilled {
 		if saved, sErr := s.saveNovelProjectDoc(proj); sErr == nil {
 			proj = saved
 		}
