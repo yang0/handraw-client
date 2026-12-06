@@ -205,6 +205,12 @@ func mergeBibleIntoNovelVault(vault *NovelBible, incoming *NovelBible) *NovelBib
 			if ex.VoiceID == "" && inc.VoiceID != "" {
 				ex.VoiceID = inc.VoiceID
 			}
+			if inc.VoicePrompt != "" {
+				ex.VoicePrompt = inc.VoicePrompt
+			}
+			if inc.AuditionLine != "" {
+				ex.AuditionLine = inc.AuditionLine
+			}
 			if ex.BaseFeatures == "" && inc.BaseFeatures != "" {
 				ex.BaseFeatures = inc.BaseFeatures
 			}

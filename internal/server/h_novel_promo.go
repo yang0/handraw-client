@@ -537,6 +537,12 @@ func mergeIncrementalNovelBible(existing, incoming *NovelBible) *NovelBible {
 			if merged.Characters[idx].VoiceID == "" && ch.VoiceID != "" {
 				merged.Characters[idx].VoiceID = ch.VoiceID
 			}
+			if merged.Characters[idx].VoicePrompt == "" && ch.VoicePrompt != "" {
+				merged.Characters[idx].VoicePrompt = ch.VoicePrompt
+			}
+			if merged.Characters[idx].AuditionLine == "" && ch.AuditionLine != "" {
+				merged.Characters[idx].AuditionLine = ch.AuditionLine
+			}
 			if ch.Wardrobe != "" && merged.Characters[idx].Wardrobe == "" {
 				merged.Characters[idx].Wardrobe = ch.Wardrobe
 			}

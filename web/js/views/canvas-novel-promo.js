@@ -2,7 +2,13 @@ import { api, clear, closeModal, copyText, el, localImg, remoteThumb, showModal,
 import { preflightGeneratePermissions } from "../economy.js";
 import { openMediaLightbox, revealWorkPath } from "../lightbox.js";
 import { createTextModelPicker } from "../skills-ui.js";
-import { buildCharacterVoicePickerRow, createNovelVideoController, normalizeNovelVideoNode } from "./canvas-novel-video.js";
+import {
+  aiDesignNovelVoices,
+  buildCharacterVoicePickerRow,
+  createNovelVideoController,
+  normalizeNovelVideoNode,
+  playVoiceAudition,
+} from "./canvas-novel-video.js";
 import { isComicStoryboardLayout, openResourceDialog, randomFreeStyleCode, resourceId, resourceName } from "./studio-controls.js";
 
 const LARGE_NOVEL_THRESHOLD_RUNES = 18000;
@@ -159,6 +165,8 @@ export function normalizeNovelCharacterItem(ch, idx = 0) {
     roleTag: String(ch?.roleTag || ""),
     scope: normalizeNovelAssetScope(ch?.scope, idx < 2 ? "core" : "arc"),
     voiceId: String(ch?.voiceId || ""),
+    voicePrompt: String(ch?.voicePrompt || ""),
+    auditionLine: String(ch?.auditionLine || ""),
     baseFeatures: String(ch?.baseFeatures || ""),
     appearance: String(ch?.appearance || ""),
     wardrobe: String(ch?.wardrobe || ""),
@@ -5451,11 +5459,67 @@ export function createNovelPromoController({
         }, "☰ 宽栏精修")
       );
 
+      const aiVoicesStudioBtn = (bibleNode.characters || []).length > 0
+        ? el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            style: { color: "var(--accent)", borderColor: "color-mix(in srgb, var(--accent) 42%, var(--line))" },
+            title: "由 AI 配音导演一次性为全员角色设计专属声线描述、音色与试听台词（同步联动节点 5 旁白）",
+            onClick: async () => {
+              const orig = aiVoicesStudioBtn.textContent;
+              aiVoicesStudioBtn.disabled = true;
+              aiVoicesStudioBtn.textContent = "⏳ AI 设计声线中…";
+              try {
+                const sNode = (state.graph?.nodes || []).find((n) => n.type === "novel_source");
+                const vNode = (state.graph?.nodes || []).find((n) => n.type === "novel_video");
+                const res = await aiDesignNovelVoices({
+                  target: "all",
+                  bible: {
+                    title: bibleNode.novelTitle || "",
+                    genre: bibleNode.genre || "",
+                    eraSpec: bibleNode.eraSpec || "",
+                    worldSummary: bibleNode.worldSummary || "",
+                    narrativePov: bibleNode.narrativePov || "first_person",
+                    characters: bibleNode.characters || [],
+                  },
+                  sampleText: sNode?.novelText || "",
+                  currentNarratorVoiceId: vNode?.narratorVoiceId || "",
+                  currentNarratorVoicePrompt: vNode?.narratorVoicePrompt || "",
+                });
+                let cnt = 0;
+                (res?.characters || []).forEach((dc) => {
+                  const ch = (bibleNode.characters || []).find((c) => c.id === dc.id || c.name === dc.name);
+                  if (ch) {
+                    if (dc.voiceId) ch.voiceId = dc.voiceId;
+                    if (dc.voicePrompt) ch.voicePrompt = dc.voicePrompt;
+                    if (dc.auditionLine) ch.auditionLine = dc.auditionLine;
+                    cnt++;
+                  }
+                });
+                if (vNode && res?.narrator && !vNode.narratorVoicePrompt) {
+                  if (res.narrator.voiceId) vNode.narratorVoiceId = res.narrator.voiceId;
+                  if (res.narrator.voicePrompt) vNode.narratorVoicePrompt = res.narrator.voicePrompt;
+                  if (res.narrator.auditionLine) vNode.narratorAuditionLine = res.narrator.auditionLine;
+                }
+                recordEdit(false);
+                paintMainCards();
+                toast(`✨ 已由 AI 完成 ${cnt} 名角色专属声线设计！点每个角色右侧「🔊 试听」即可试听`);
+              } catch (e) {
+                toast(e?.message || "AI 设计全员声线失败");
+              } finally {
+                aiVoicesStudioBtn.disabled = false;
+                aiVoicesStudioBtn.textContent = orig;
+              }
+            },
+          }, "🎙️ AI 设计全员声线")
+        : null;
+
       appendNodes(mainHeadEl,
         el("div", { class: "col", style: { gap: "8px", flex: "1", minWidth: "0" } },
           el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
             tierSwitch,
             styleChip,
+            aiVoicesStudioBtn,
             el("div", { class: "row", style: { gap: "5px", alignItems: "center" } },
               el("span", { class: "muted", style: { fontSize: "12px" } }, "生图模型："),
               modelSel,
@@ -5698,6 +5762,19 @@ export function createNovelPromoController({
                 el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } }, bfIn, aliasIn),
                 buildCharacterVoicePickerRow(item, () => {
                   recordEdit(false);
+                }, {
+                  getBible: () => ({
+                    title: bibleNode.novelTitle || "",
+                    genre: bibleNode.genre || "",
+                    eraSpec: bibleNode.eraSpec || "",
+                    worldSummary: bibleNode.worldSummary || "",
+                    narrativePov: bibleNode.narrativePov || "first_person",
+                    characters: bibleNode.characters || [],
+                  }),
+                  getSampleText: () => {
+                    const sNode = (state.graph?.nodes || []).find((n) => n.type === "novel_source");
+                    return sNode?.novelText || "";
+                  },
                 })
               );
             })()
@@ -6181,9 +6258,31 @@ export function createNovelPromoController({
             statusPill
           ),
           compactLookBar,
-          el("span", { class: "pc-novel-asset-desc muted" }, desc || "点击在全屏定妆台补充静态外观锚点词…")
+          el("span", { class: "pc-novel-asset-desc muted" }, desc || "点击在全屏定妆台补充静态外观锚点词…"),
+          (curKind === "character" && item.voicePrompt)
+            ? el("span", { class: "muted", style: { fontSize: "10.5px", color: "var(--accent)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }, title: item.voicePrompt }, `🎙️ ${item.voicePrompt}`)
+            : null
         ),
         el("div", { class: "row", style: { gap: "3px", alignItems: "center", flexShrink: "0" } },
+          curKind === "character" ? (() => {
+            const quickAudBtn = el("button", {
+              type: "button",
+              class: "icon-btn",
+              title: item.voicePrompt ? `试听「${item.name}」声线：${item.voicePrompt}` : `试听「${item.name}」声线`,
+              onClick: (ev) => {
+                ev.stopPropagation();
+                const targetVoice = item.voiceId || (String(item.roleTag || "").includes("女") ? "zh_female_wanwanxiaohe_moon_bigtts" : "zh_male_m191_uranus_bigtts");
+                const line = String(item.auditionLine || "").trim()
+                  || (item.name ? `我是${item.name}，这件事既然交给我，就绝不会半途而废。` : "这一局，才刚刚开始。");
+                void playVoiceAudition(targetVoice, line, quickAudBtn, {
+                  voicePrompt: item.voicePrompt || "",
+                  role: "character",
+                  characterName: item.name || "角色",
+                });
+              },
+            }, "🔊");
+            return quickAudBtn;
+          })() : null,
           el("button", {
             type: "button",
             class: "btn btn-sm",
@@ -6252,7 +6351,61 @@ export function createNovelPromoController({
           class: "btn btn-sm btn-primary",
           title: "打开全屏定妆审校台：同屏审改全部人物/道具/场景，支持提示词预览、单张生图、批量生图与实时绘制进度",
           onClick: () => openBibleReviewStudio(node),
-        }, "⛶ 全屏定妆台")
+        }, "⛶ 全屏定妆台"),
+        (activeTab === "characters" && chars.length > 0) ? (() => {
+          const aiVoiceNodeBtn = el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            style: { color: "var(--accent)" },
+            title: "由 AI 配音导演一次性设计全部角色声线与试听台词",
+            onClick: async () => {
+              const orig = aiVoiceNodeBtn.textContent;
+              aiVoiceNodeBtn.disabled = true;
+              aiVoiceNodeBtn.textContent = "⏳ 设计中…";
+              try {
+                const sNode = (state.graph?.nodes || []).find((n) => n.type === "novel_source");
+                const vNode = (state.graph?.nodes || []).find((n) => n.type === "novel_video");
+                const res = await aiDesignNovelVoices({
+                  target: "all",
+                  bible: {
+                    title: node.novelTitle || "",
+                    genre: node.genre || "",
+                    eraSpec: node.eraSpec || "",
+                    worldSummary: node.worldSummary || "",
+                    narrativePov: node.narrativePov || "first_person",
+                    characters: node.characters || [],
+                  },
+                  sampleText: sNode?.novelText || "",
+                  currentNarratorVoiceId: vNode?.narratorVoiceId || "",
+                  currentNarratorVoicePrompt: vNode?.narratorVoicePrompt || "",
+                });
+                let cnt = 0;
+                (res?.characters || []).forEach((dc) => {
+                  const ch = (node.characters || []).find((c) => c.id === dc.id || c.name === dc.name);
+                  if (ch) {
+                    if (dc.voiceId) ch.voiceId = dc.voiceId;
+                    if (dc.voicePrompt) ch.voicePrompt = dc.voicePrompt;
+                    if (dc.auditionLine) ch.auditionLine = dc.auditionLine;
+                    cnt++;
+                  }
+                });
+                if (vNode && res?.narrator && !vNode.narratorVoicePrompt) {
+                  if (res.narrator.voiceId) vNode.narratorVoiceId = res.narrator.voiceId;
+                  if (res.narrator.voicePrompt) vNode.narratorVoicePrompt = res.narrator.voicePrompt;
+                  if (res.narrator.auditionLine) vNode.narratorAuditionLine = res.narrator.auditionLine;
+                }
+                recordEdit(true);
+                toast(`✨ 已由 AI 设计 ${cnt} 名角色声线！点角色旁「🔊」即可试听`);
+              } catch (e) {
+                toast(e?.message || "AI 设计角色声线失败");
+              } finally {
+                aiVoiceNodeBtn.disabled = false;
+                aiVoiceNodeBtn.textContent = orig;
+              }
+            },
+          }, "🎙️ AI配声线");
+          return aiVoiceNodeBtn;
+        })() : null
       ),
       missingAssets.length ? el("button", {
         type: "button",

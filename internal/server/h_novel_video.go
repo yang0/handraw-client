@@ -148,20 +148,269 @@ func (s *Server) canvasNovelVideoSecret(w http.ResponseWriter, r *http.Request) 
 	}, nil
 }
 
-// POST /api/canvas/novel/video/audition
-func (s *Server) canvasNovelVideoAudition(w http.ResponseWriter, r *http.Request) (any, error) {
+// POST /api/canvas/novel/video/design-voices
+// Uses the configured text LLM (with deterministic fallback) to design bespoke narrator and/or
+// character vocal profiles (voicePrompt, voiceId, auditionLine, reason) tailored to the novel (#348).
+func (s *Server) canvasNovelVideoDesignVoices(w http.ResponseWriter, r *http.Request) (any, error) {
 	var body struct {
-		VoiceID string  `json:"voiceId"`
-		Text    string  `json:"text"`
-		Speed   float64 `json:"speed"`
+		Target                   string      `json:"target"` // all | narrator | character
+		CharacterID              string      `json:"characterId"`
+		Bible                    *NovelBible `json:"bible"`
+		SampleText               string      `json:"sampleText"`
+		ModelRef                 string      `json:"modelRef"`
+		CurrentNarratorVoiceID   string      `json:"currentNarratorVoiceId"`
+		CurrentNarratorVoiceDesc string      `json:"currentNarratorVoicePrompt"`
 	}
 	if err := decode(r, &body); err != nil {
 		return nil, err
 	}
-	apiKey, _ := resolveVolcAPIKey()
-	if apiKey == "" {
-		return nil, bad("请先配置火山引擎语音合成 API Key")
+
+	target := strings.ToLower(strings.TrimSpace(body.Target))
+	if target != "narrator" && target != "character" {
+		target = "all"
 	}
+	var bible *NovelBible
+	if body.Bible != nil {
+		bible = NormalizeNovelBible(body.Bible)
+	}
+	if bible == nil {
+		bible = &NovelBible{Title: "未命名小说", NarrativePOV: "first_person"}
+	}
+
+	type designedNarrator struct {
+		VoiceID      string `json:"voiceId"`
+		VoicePrompt  string `json:"voicePrompt"`
+		AuditionLine string `json:"auditionLine"`
+		Reason       string `json:"reason"`
+	}
+	type designedCharacter struct {
+		ID           string `json:"id"`
+		Name         string `json:"name"`
+		VoiceID      string `json:"voiceId"`
+		VoicePrompt  string `json:"voicePrompt"`
+		AuditionLine string `json:"auditionLine"`
+		Reason       string `json:"reason"`
+	}
+
+	// Filter target characters
+	var targetChars []NovelCharacter
+	if target == "all" || target == "character" {
+		for _, ch := range bible.Characters {
+			if target == "character" && strings.TrimSpace(body.CharacterID) != "" && ch.ID != strings.TrimSpace(body.CharacterID) {
+				continue
+			}
+			if strings.TrimSpace(ch.Name) == "" {
+				continue
+			}
+			targetChars = append(targetChars, ch)
+		}
+	}
+
+	// Build deterministic baseline first so response is ALWAYS rich & reliable even without LLM!
+	wantFemaleNarr := strings.Contains(strings.ToLower(body.CurrentNarratorVoiceID), "female") ||
+		(body.CurrentNarratorVoiceID == "" && bible.NarrativePOV == "first_person" &&
+			(strings.Contains(bible.Genre, "言情") || strings.Contains(bible.Genre, "宫斗") || strings.Contains(bible.Genre, "大女主") ||
+				(len(bible.Characters) > 0 && strings.Contains(bible.Characters[0].RoleTag, "女主"))))
+	baseNarrVoiceID := DefaultVolcNarratorVoice
+	baseNarrPrompt := fmt.Sprintf("二十八岁青年男性说书人，低沉磁性男中音，吐字干净沉稳、带%s氛围与悬念呼吸感", firstStr(bible.Genre, "古风叙事"))
+	baseNarrLine := fmt.Sprintf("那天夜里的风很凉，没人知道，关于《%s》的故事，其实早在那句话出口前就改写了结局。", firstStr(bible.Title, "这场风波"))
+	if wantFemaleNarr {
+		baseNarrVoiceID = "zh_female_vv_uranus_bigtts"
+		baseNarrPrompt = fmt.Sprintf("二十五岁青年女性讲述者，清冷细腻女声，克制而富有%s电影独白张力，尾音微沉", firstStr(bible.Genre, "叙事"))
+		baseNarrLine = "三年前我以为自己早已看透世态炎凉，直到门扉推开的那一刻，才明白这一局才刚刚开始。"
+	}
+	narrResult := designedNarrator{
+		VoiceID:      baseNarrVoiceID,
+		VoicePrompt:  baseNarrPrompt,
+		AuditionLine: baseNarrLine,
+		Reason:       "依据小说题材、年代基调与叙事视角匹配的高质感旁白声线",
+	}
+
+	assigned := map[string]string{}
+	charResults := make([]designedCharacter, 0, len(targetChars))
+	for _, ch := range targetChars {
+		vid := resolveCharacterVoice(ch, baseNarrVoiceID, assigned)
+		vp := describeCharacterVocalProfile(ch)
+		line := fmt.Sprintf("我是%s，这件事既然到了我手里，就没有半途而废的道理。", ch.Name)
+		if strings.Contains(ch.RoleTag, "反派") || strings.Contains(ch.Appearance, "阴鸷") {
+			line = "呵，区区小事也敢拿来敷衍我，你最好想清楚再开口。"
+		} else if strings.Contains(ch.RoleTag, "父") || strings.Contains(ch.Name, "爹") || strings.Contains(ch.Name, "父") {
+			line = "行，这事就这么定了，往后靠你自己。"
+		} else if strings.Contains(ch.Name, "叔") || strings.Contains(ch.Appearance, "富态") {
+			line = "这孩子听话懂事，机会五年才有一回，错过了可就再也遇不上了。"
+		}
+		charResults = append(charResults, designedCharacter{
+			ID:           ch.ID,
+			Name:         ch.Name,
+			VoiceID:      vid,
+			VoicePrompt:  vp,
+			AuditionLine: line,
+			Reason:       "按人物年龄、身份定位与性格气质自动匹配",
+		})
+	}
+
+	// Build available Seed-TTS-2.0 speaker catalog for LLM reference
+	var voiceCatalogSb strings.Builder
+	for _, v := range BuiltinVolcVoices {
+		fmt.Fprintf(&voiceCatalogSb, "- %s (%s): %s\n", v.ID, v.Name, v.Desc)
+	}
+
+	var userPrompt strings.Builder
+	fmt.Fprintf(&userPrompt, "【小说书名】%s\n", bible.Title)
+	if bible.Genre != "" {
+		fmt.Fprintf(&userPrompt, "【题材风格】%s\n", bible.Genre)
+	}
+	if bible.EraSpec != "" {
+		fmt.Fprintf(&userPrompt, "【年代与世界观】%s\n", bible.EraSpec)
+	}
+	if bible.WorldSummary != "" {
+		fmt.Fprintf(&userPrompt, "【故事氛围】%s\n", firstNRunes(bible.WorldSummary, 220))
+	}
+	fmt.Fprintf(&userPrompt, "【叙事视角】%s\n", bible.NarrativePOV)
+	if strings.TrimSpace(body.SampleText) != "" {
+		fmt.Fprintf(&userPrompt, "【原文节选】\n%s\n", firstNRunes(strings.TrimSpace(body.SampleText), 700))
+	}
+	if len(targetChars) > 0 {
+		userPrompt.WriteString("【需要设计声线的角色列表】\n")
+		for _, ch := range targetChars {
+			fmt.Fprintf(&userPrompt, "- id=%q name=%q roleTag=%q appearance=%q baseFeatures=%q\n",
+				ch.ID, ch.Name, ch.RoleTag, firstNRunes(ch.Appearance, 80), firstNRunes(ch.BaseFeatures, 60))
+		}
+	}
+
+	sysPrompt := fmt.Sprintf(`你是顶级有声广播剧与动态漫配音导演。请根据小说题材、时代质感与人物性格，设计辨识度极高的「旁白声线」与「角色声线方案」（同时服务于火山方舟 Seed-Audio-1.5 自然语言声线塑造 + 豆包 Seed-TTS-2.0 音色库映射）。
+
+【可用 Seed-TTS-2.0 基础音色库】：
+%s
+
+【设计铁律】：
+1. voicePrompt（20~48字中文声线描述）：必须写清「性别 + 具体年龄段 + 音质质感（如低沉微哑/清亮干脆/圆滑洪亮/清冷克制）+ 语速节奏与情绪底色」，让不同角色之间拉开明显听感差异，绝不千篇一律！
+   - 注意：第一人称男主若为10岁左右少年，旁白仍应设计为“沉稳磁性的青年/成年男声讲述者”（除非明确是女频大女主视角），避免AI自动配成童声/女声。
+2. auditionLine（18~36字试听台词）：写一句极有画面感、贴合该人物/小说当下情境的口语试听句，不要使用省略号“……”或破折号“——”（改用逗号、句号、感叹号）。
+3. voiceId：必须从上方音色库 ID 中选最贴合的一个。
+4. 严格只输出合法 JSON 对象：
+{
+  "narrator": {
+    "voiceId": "音色ID",
+    "voicePrompt": "20~48字旁白声线描述",
+    "auditionLine": "18~36字旁白试听台词",
+    "reason": "15字以内设计理由"
+  },
+  "characters": [
+    {
+      "id": "原角色id",
+      "name": "原角色name",
+      "voiceId": "音色ID",
+      "voicePrompt": "20~48字角色声线描述",
+      "auditionLine": "18~36字角色试听台词",
+      "reason": "15字以内设计理由"
+    }
+  ]
+}`, voiceCatalogSb.String())
+
+	validVoiceID := map[string]bool{}
+	for _, v := range BuiltinVolcVoices {
+		validVoiceID[v.ID] = true
+	}
+
+	chatRes, err := s.executeHostChatWithJSONFallback(r.Context(), hostChatRequest{
+		ModelRef:   strings.TrimSpace(body.ModelRef),
+		Scene:      "canvas",
+		Capability: "text",
+		System:     sysPrompt,
+		Messages:   []providers.ChatMessage{{Role: "user", Content: userPrompt.String()}},
+		JSONMode:   true,
+	})
+	sourceMode := "fallback"
+	if err == nil {
+		cand := extractJSON(asString(chatRes["text"]))
+		var parsed struct {
+			Narrator   *designedNarrator   `json:"narrator"`
+			Characters []designedCharacter `json:"characters"`
+		}
+		if cand != "" && json.Unmarshal([]byte(cand), &parsed) == nil {
+			sourceMode = "ai"
+			if parsed.Narrator != nil && strings.TrimSpace(parsed.Narrator.VoicePrompt) != "" {
+				if validVoiceID[strings.TrimSpace(parsed.Narrator.VoiceID)] {
+					narrResult.VoiceID = strings.TrimSpace(parsed.Narrator.VoiceID)
+				}
+				narrResult.VoicePrompt = strings.TrimSpace(parsed.Narrator.VoicePrompt)
+				if strings.TrimSpace(parsed.Narrator.AuditionLine) != "" {
+					narrResult.AuditionLine = cleanSpokenLineForSeedAudio(parsed.Narrator.AuditionLine)
+				}
+				if strings.TrimSpace(parsed.Narrator.Reason) != "" {
+					narrResult.Reason = strings.TrimSpace(parsed.Narrator.Reason)
+				}
+			}
+			byID := map[string]designedCharacter{}
+			byName := map[string]designedCharacter{}
+			for _, c := range parsed.Characters {
+				if c.ID != "" {
+					byID[c.ID] = c
+				}
+				if c.Name != "" {
+					byName[strings.TrimSpace(c.Name)] = c
+				}
+			}
+			for i := range charResults {
+				hit, ok := byID[charResults[i].ID]
+				if !ok {
+					hit, ok = byName[strings.TrimSpace(charResults[i].Name)]
+				}
+				if !ok {
+					continue
+				}
+				if validVoiceID[strings.TrimSpace(hit.VoiceID)] {
+					charResults[i].VoiceID = strings.TrimSpace(hit.VoiceID)
+				}
+				if strings.TrimSpace(hit.VoicePrompt) != "" {
+					charResults[i].VoicePrompt = strings.TrimSpace(hit.VoicePrompt)
+				}
+				if strings.TrimSpace(hit.AuditionLine) != "" {
+					charResults[i].AuditionLine = cleanSpokenLineForSeedAudio(hit.AuditionLine)
+				}
+				if strings.TrimSpace(hit.Reason) != "" {
+					charResults[i].Reason = strings.TrimSpace(hit.Reason)
+				}
+			}
+		}
+	}
+
+	resp := map[string]any{
+		"source": sourceMode,
+		"target": target,
+	}
+	if target == "all" || target == "narrator" {
+		resp["narrator"] = narrResult
+	}
+	if target == "all" || target == "character" {
+		resp["characters"] = charResults
+	}
+	return resp, nil
+}
+
+// POST /api/canvas/novel/video/audition
+// Supports live auditioning via Volcengine Ark Doubao-Seed-Audio-1.5 (honoring bespoke voicePrompt!)
+// with automatic fallback to Seed-TTS-2.0 (#348).
+func (s *Server) canvasNovelVideoAudition(w http.ResponseWriter, r *http.Request) (any, error) {
+	var body struct {
+		VoiceID       string  `json:"voiceId"`
+		VoicePrompt   string  `json:"voicePrompt"`
+		Role          string  `json:"role"`          // narrator | character
+		CharacterName string  `json:"characterName"` // optional
+		AudioEngine   string  `json:"audioEngine"`   // auto | seed_audio_1_5 | seed_tts_2_0
+		Text          string  `json:"text"`
+		Speed         float64 `json:"speed"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	arkKey, _ := resolveVolcArkAPIKey()
+	ttsKey, _ := resolveVolcAPIKey()
+	if arkKey == "" && ttsKey == "" {
+		return nil, bad("请先配置火山方舟 ARK_API_KEY 或豆包语音 API Key")
+	}
+
 	vid := firstStr(strings.TrimSpace(body.VoiceID), DefaultVolcNarratorVoice)
 	sample := strings.TrimSpace(body.Text)
 	if sample == "" {
@@ -172,30 +421,65 @@ func (s *Server) canvasNovelVideoAudition(w http.ResponseWriter, r *http.Request
 			}
 		}
 		if sample == "" {
-			sample = "风雪推开残门……这一局，才刚刚开始！"
+			sample = "风雪推开残门，这一局，才刚刚开始。"
 		}
 	}
 	spd := body.Speed
 	if spd <= 0.6 || spd > 1.5 {
-		spd = 1.0
+		spd = 1.05
 	}
-	clipPath, durMs, err := s.synthVolcSeedTTS(r.Context(), apiKey, vid, sample, spd)
+
+	audDir := filepath.Join(dataRoot(), "auditions")
+	_ = os.MkdirAll(audDir, 0o755)
+
+	enginePref := strings.ToLower(strings.TrimSpace(body.AudioEngine))
+	voicePrompt := strings.TrimSpace(body.VoicePrompt)
+	useSeedAudio := arkKey != "" && enginePref != "seed_tts_2_0" && (voicePrompt != "" || ttsKey == "" || enginePref == "seed_audio_1_5")
+
+	if useSeedAudio {
+		if voicePrompt == "" {
+			voicePrompt = defaultNarratorVoicePromptForID(vid)
+		}
+		clipPath, durMs, err := s.synthesizeSeedAudio15Audition(
+			r.Context(), arkKey, audDir, voicePrompt,
+			firstStr(strings.TrimSpace(body.Role), "narrator"),
+			strings.TrimSpace(body.CharacterName),
+			sample, spd,
+		)
+		if err == nil {
+			return map[string]any{
+				"audioPath":   clipPath,
+				"durationMs":  durMs,
+				"voiceId":     vid,
+				"voicePrompt": voicePrompt,
+				"engine":      "seed_audio_1_5",
+				"text":        sample,
+			}, nil
+		}
+		if ttsKey == "" {
+			return nil, bad(err.Error())
+		}
+	}
+
+	if ttsKey == "" {
+		return nil, bad("请先配置火山引擎语音合成 API Key")
+	}
+	clipPath, durMs, err := s.synthVolcSeedTTS(r.Context(), ttsKey, vid, sample, spd)
 	if err != nil {
 		return nil, bad(err.Error())
 	}
-	// Copy to dataRoot()/auditions so /files/local serves it cleanly inside allowed roots!
-	audDir := filepath.Join(dataRoot(), "auditions")
-	_ = os.MkdirAll(audDir, 0o755)
 	dst := filepath.Join(audDir, filepath.Base(clipPath))
 	if raw, rErr := os.ReadFile(clipPath); rErr == nil {
 		_ = os.WriteFile(dst, raw, 0o644)
 		clipPath = dst
 	}
 	return map[string]any{
-		"audioPath":  clipPath,
-		"durationMs": durMs,
-		"voiceId":    vid,
-		"text":       sample,
+		"audioPath":   clipPath,
+		"durationMs":  durMs,
+		"voiceId":     vid,
+		"voicePrompt": voicePrompt,
+		"engine":      "seed_tts_2_0",
+		"text":        sample,
 	}, nil
 }
 

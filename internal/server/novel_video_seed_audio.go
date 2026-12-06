@@ -94,16 +94,16 @@ func buildSeedAudio15SoundScriptPrompt(tl *NovelVideoTimeline, bible *NovelBible
 	sb.WriteString("影视级有声漫广播剧风格。" + moodDesc + "。\n")
 
 	// 2. Character vocal anchors: ONLY include characters who actually speak in this episode,
-	// and always honor the user's chosen NarratorVoiceID gender (never override male narrator to child/female)!
+	// and always honor explicit AI-designed / user-edited VoicePrompt first (#348)!
 	charProfileByID := map[string]string{}
 	charProfileByName := map[string]string{}
-	narratorDesc := "二十八岁青年男性讲述者，低沉磁性男中音，咬字干净利落、富有电影独白张力"
-	if strings.Contains(strings.ToLower(cfg.NarratorVoiceID), "female") {
-		narratorDesc = "二十五岁青年女性讲述者，清冷细腻女声，吐字清晰富有叙事代入感"
+	narratorDesc := strings.TrimSpace(cfg.NarratorVoicePrompt)
+	if narratorDesc == "" {
+		narratorDesc = defaultNarratorVoicePromptForID(cfg.NarratorVoiceID)
 	}
 	if bible != nil {
 		for _, ch := range bible.Characters {
-			vocal := describeCharacterVocalProfile(ch)
+			vocal := firstStr(strings.TrimSpace(ch.VoicePrompt), describeCharacterVocalProfile(ch))
 			charProfileByID[ch.ID] = vocal
 			if strings.TrimSpace(ch.Name) != "" {
 				charProfileByName[strings.TrimSpace(ch.Name)] = vocal
@@ -160,6 +160,129 @@ func buildSeedAudio15SoundScriptPrompt(tl *NovelVideoTimeline, bible *NovelBible
 		sb.WriteString("结尾最后一句台词落下后，环境余韵与低音配乐短暂延展后自然衰减收束。")
 	}
 	return sb.String()
+}
+
+func defaultNarratorVoicePromptForID(voiceID string) string {
+	low := strings.ToLower(strings.TrimSpace(voiceID))
+	if strings.Contains(low, "female") {
+		return "二十五岁青年女性讲述者，清冷细腻女声，吐字清晰克制、富有电影独白代入感"
+	}
+	return "二十八岁青年男性讲述者，低沉磁性男中音，咬字干净利落、富有影视说书张力"
+}
+
+// synthesizeSeedAudio15Audition generates (and caches by hash) a clean, zero-BGM audition clip
+// using Volcengine Ark Doubao-Seed-Audio-1.5 so users hear the exact vocal timbre of any
+// AI-designed or user-edited voicePrompt (#348).
+func (s *Server) synthesizeSeedAudio15Audition(
+	ctx context.Context,
+	arkKey string,
+	outDir string,
+	voicePrompt string,
+	speakerRole string,
+	speakerName string,
+	sampleText string,
+	speed float64,
+) (clipPath string, durMs int, err error) {
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		return "", 0, err
+	}
+	cleanLine := cleanSpokenLineForSeedAudio(sampleText)
+	if cleanLine == "" {
+		cleanLine = "风雪推开残门，这一局，才刚刚开始。"
+	}
+	cleanPrompt := strings.TrimSpace(voicePrompt)
+	if cleanPrompt == "" {
+		cleanPrompt = defaultNarratorVoicePromptForID("")
+	}
+	roleLabel := "旁白"
+	if speakerRole == "character" && strings.TrimSpace(speakerName) != "" {
+		roleLabel = fmt.Sprintf("角色「%s」", strings.TrimSpace(speakerName))
+	}
+
+	speechRate := int(math.Round((speed - 1.0) * 100.0))
+	if speechRate < -30 {
+		speechRate = -30
+	} else if speechRate > 40 {
+		speechRate = 40
+	}
+
+	script := fmt.Sprintf(
+		"纯净干声试听模式。无背景音乐，无环境杂音，人声近场清晰饱满。\n人物声线设定：%s（%s）。\n严格逐字朗读双引号内的台词原文，绝不增删改写任何字词：\n%s自然投入地说：“%s”\n",
+		roleLabel, cleanPrompt, roleLabel, cleanLine,
+	)
+
+	sum := sha256.Sum256([]byte(defaultSeedAudioModelID + fmt.Sprintf("|aud|sr=%d|", speechRate) + script))
+	cachedMP3 := filepath.Join(outDir, "aud_seed_"+hex.EncodeToString(sum[:10])+".mp3")
+	if st, sErr := os.Stat(cachedMP3); sErr == nil && st.Size() > 1024 {
+		return cachedMP3, probeAudioDurationMs(ctx, cachedMP3), nil
+	}
+
+	endpoint := defaultVolcArkAudioURL
+	if strings.TrimSpace(s.volcArkAudioEndpoint) != "" {
+		endpoint = strings.TrimSpace(s.volcArkAudioEndpoint)
+	}
+	reqPayload := map[string]any{
+		"model": defaultSeedAudioModelID,
+		"content": []map[string]any{
+			{"type": "text", "text": script},
+		},
+		"output_format": "mp3",
+		"audio_config": map[string]any{
+			"sample_rate":   44100,
+			"speech_rate":   speechRate,
+			"loudness_rate": 0,
+			"pitch_rate":    0,
+		},
+		"watermark": false,
+	}
+	bodyBytes, _ := json.Marshal(reqPayload)
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return "", 0, err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("Authorization", "Bearer "+arkKey)
+
+	client := &http.Client{Timeout: 90 * time.Second}
+	resp, err := client.Do(httpReq)
+	if err != nil {
+		return "", 0, fmt.Errorf("连接火山方舟 Seed-Audio-1.5 试听失败：%w", err)
+	}
+	defer resp.Body.Close()
+	respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", 0, fmt.Errorf("Seed-Audio-1.5 试听失败 (HTTP %d)：%s", resp.StatusCode, firstNRunes(string(respBytes), 220))
+	}
+
+	var parsed struct {
+		Content struct {
+			Audios []struct {
+				URL string `json:"url"`
+			} `json:"audios"`
+		} `json:"content"`
+		Error *struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(respBytes, &parsed); err != nil {
+		return "", 0, fmt.Errorf("解析 Seed-Audio-1.5 试听响应失败：%w", err)
+	}
+	if parsed.Error != nil && parsed.Error.Message != "" {
+		return "", 0, fmt.Errorf("Seed-Audio-1.5 试听错误 (%s)：%s", parsed.Error.Code, parsed.Error.Message)
+	}
+	if len(parsed.Content.Audios) == 0 || strings.TrimSpace(parsed.Content.Audios[0].URL) == "" {
+		return "", 0, fmt.Errorf("Seed-Audio-1.5 未返回试听音频地址")
+	}
+
+	audioBytes, err := downloadRemoteBytes(ctx, client, parsed.Content.Audios[0].URL, 32<<20)
+	if err != nil || len(audioBytes) < 1024 {
+		return "", 0, fmt.Errorf("下载 Seed-Audio-1.5 试听音频失败：%v", err)
+	}
+	if err := os.WriteFile(cachedMP3, audioBytes, 0o644); err != nil {
+		return "", 0, err
+	}
+	return cachedMP3, probeAudioDurationMs(ctx, cachedMP3), nil
 }
 
 func describeCharacterVocalProfile(ch NovelCharacter) string {

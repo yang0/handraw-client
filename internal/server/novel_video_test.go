@@ -484,3 +484,131 @@ func TestSeedAudio15PromptSanitizesEllipsisAndExcludesSilentCharacters(t *testin
 		t.Fatalf("expected active speaker 三叔 and male narrator anchor in prompt, got:\n%s", prompt)
 	}
 }
+
+func TestNovelVideoDesignVoicesAndSeedAudio15Audition(t *testing.T) {
+	srv, stop := setupTestServer(t, "")
+	defer stop()
+
+	// Mock Volcengine Ark Seed-Audio-1.5 endpoint for audition testing
+	var capturedScript string
+	fakeMP3 := bytes.Repeat([]byte{0xFF, 0xFB, 0x90, 0x00}, 400)
+	var arkSrv *httptest.Server
+	arkSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/dl/audition.mp3" {
+			w.Header().Set("Content-Type", "audio/mpeg")
+			_, _ = w.Write(fakeMP3)
+			return
+		}
+		var req struct {
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if len(req.Content) > 0 {
+			capturedScript = req.Content[0].Text
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"content": map[string]any{
+				"audios": []map[string]any{
+					{"url": arkSrv.URL + "/dl/audition.mp3"},
+				},
+			},
+		})
+	}))
+	defer arkSrv.Close()
+	srv.volcArkAudioEndpoint = arkSrv.URL
+	t.Setenv("ARK_API_KEY", "test-ark-audition-key")
+
+	h := srv.Handler()
+
+	// 1. POST /api/canvas/novel/video/design-voices returns tailored narrator & character voice profiles
+	rrDes := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/video/design-voices", map[string]any{
+		"target": "all",
+		"bible": map[string]any{
+			"title":        "凡人修仙传",
+			"genre":        "古风修仙",
+			"narrativePov": "first_person",
+			"characters": []map[string]any{
+				{"id": "c_san", "name": "三叔", "roleTag": "配角", "appearance": "四十岁富态中年掌柜"},
+				{"id": "c_fu", "name": "韩父", "roleTag": "配角", "appearance": "四十多岁沧桑老农父亲"},
+			},
+		},
+	})
+	if rrDes.Code != 200 {
+		t.Fatalf("design-voices failed: %d %s", rrDes.Code, rrDes.Body.String())
+	}
+	var desOut struct {
+		Narrator struct {
+			VoiceID      string `json:"voiceId"`
+			VoicePrompt  string `json:"voicePrompt"`
+			AuditionLine string `json:"auditionLine"`
+		} `json:"narrator"`
+		Characters []struct {
+			ID           string `json:"id"`
+			Name         string `json:"name"`
+			VoiceID      string `json:"voiceId"`
+			VoicePrompt  string `json:"voicePrompt"`
+			AuditionLine string `json:"auditionLine"`
+		} `json:"characters"`
+	}
+	if err := json.Unmarshal(rrDes.Body.Bytes(), &desOut); err != nil {
+		t.Fatal(err)
+	}
+	if desOut.Narrator.VoiceID == "" || desOut.Narrator.VoicePrompt == "" || desOut.Narrator.AuditionLine == "" {
+		t.Fatalf("expected non-empty narrator voice design, got %+v", desOut.Narrator)
+	}
+	if len(desOut.Characters) != 2 || desOut.Characters[0].VoicePrompt == "" || desOut.Characters[1].VoicePrompt == "" {
+		t.Fatalf("expected 2 designed character voices, got %+v", desOut.Characters)
+	}
+
+	// 2. POST /api/canvas/novel/video/audition uses Seed-Audio-1.5 when ARK_API_KEY + voicePrompt are present
+	customPrompt := "四十二岁老练商贾，微带沙哑，笑意圆滑精明"
+	rrAud := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/video/audition", map[string]any{
+		"voiceId":       desOut.Characters[0].VoiceID,
+		"voicePrompt":   customPrompt,
+		"role":          "character",
+		"characterName": "三叔",
+		"text":          "一个月后，我来接人。",
+	})
+	if rrAud.Code != 200 {
+		t.Fatalf("audition failed: %d %s", rrAud.Code, rrAud.Body.String())
+	}
+	var audOut struct {
+		AudioPath string `json:"audioPath"`
+		Engine    string `json:"engine"`
+	}
+	_ = json.Unmarshal(rrAud.Body.Bytes(), &audOut)
+	if audOut.Engine != "seed_audio_1_5" || audOut.AudioPath == "" {
+		t.Fatalf("expected seed_audio_1_5 audition clip, got %+v", audOut)
+	}
+	if !strings.Contains(capturedScript, customPrompt) || !strings.Contains(capturedScript, "一个月后，我来接人。") {
+		t.Fatalf("expected custom voicePrompt and text in Seed-Audio-1.5 audition script, got:\n%s", capturedScript)
+	}
+
+	// 3. buildSeedAudio15SoundScriptPrompt must honor custom NarratorVoicePrompt & Character.VoicePrompt
+	tl := &NovelVideoTimeline{
+		Config: NormalizeNovelVideoConfig(NovelVideoConfig{
+			NarratorVoicePrompt: "三十岁沧桑评书男声，节奏沉稳有力",
+		}),
+		Shots: []NovelVideoShot{
+			{
+				Index: 0,
+				Beats: []NovelAudioBeat{
+					{ID: "b1", SpeakerRole: "narrator", Text: "那一夜风雪漫天。"},
+					{ID: "b2", SpeakerRole: "character", CharacterID: "c_san", CharacterName: "三叔", Text: "一个月后，我来接人。"},
+				},
+			},
+		},
+	}
+	bible := &NovelBible{
+		Characters: []NovelCharacter{
+			{ID: "c_san", Name: "三叔", VoicePrompt: customPrompt},
+		},
+	}
+	fullPrompt := buildSeedAudio15SoundScriptPrompt(tl, bible)
+	if !strings.Contains(fullPrompt, "三十岁沧桑评书男声，节奏沉稳有力") || !strings.Contains(fullPrompt, customPrompt) {
+		t.Fatalf("expected custom narrator & character voicePrompts in Seed-Audio-1.5 script, got:\n%s", fullPrompt)
+	}
+}

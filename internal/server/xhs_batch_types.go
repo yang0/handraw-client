@@ -75,6 +75,8 @@ type NovelCharacter struct {
 	RoleTag      string               `json:"roleTag,omitempty"`      // 女主 | 男主 | 主角之父 | 反派 | 配角
 	Scope        string               `json:"scope,omitempty"`        // core | arc | ephemeral (#330)
 	VoiceID      string               `json:"voiceId,omitempty"`      // 绑定专属配音音色 Speaker ID（跨章继承，#340）
+	VoicePrompt  string               `json:"voicePrompt,omitempty"`  // AI 设计或自定义的声线人设描述（Seed-Audio-1.5 广播剧音色锚点，#348）
+	AuditionLine string               `json:"auditionLine,omitempty"` // 角色专属试听台词（#348）
 	BaseFeatures string               `json:"baseFeatures,omitempty"` // 跨时期恒定骨相五官与辨识印记 (#331)
 	ActiveLookID string               `json:"activeLookId,omitempty"` // 本章默认激活造型 ID (#331)
 	Looks        []NovelCharacterLook `json:"looks,omitempty"`        // 多时期/多场景造型变体列表 (#331)
@@ -670,6 +672,8 @@ func NormalizeNovelBibleWithCaps(nb *NovelBible, maxChars, maxProps, maxScenes i
 			RoleTag:      roleTag,
 			Scope:        NormalizeNovelAssetScope(ch.Scope, defaultCharacterScopeFromRoleTag(roleTag)),
 			VoiceID:      strings.TrimSpace(ch.VoiceID),
+			VoicePrompt:  strings.TrimSpace(ch.VoicePrompt),
+			AuditionLine: strings.TrimSpace(ch.AuditionLine),
 			BaseFeatures: strings.TrimSpace(ch.BaseFeatures),
 			ActiveLookID: activeLook.ID,
 			Looks:        normLooks,

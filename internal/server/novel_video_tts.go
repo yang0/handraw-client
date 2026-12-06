@@ -112,9 +112,11 @@ var BuiltinVolcVoices = []VolcVoicePreset{
 }
 
 type NovelVideoConfig struct {
-	AudioEngine      string  `json:"audioEngine,omitempty"`      // auto (默认: 优先火山方舟 Seed-Audio-1.5 全景广播剧) | seed_audio_1_5 | seed_tts_2_0
-	NarratorVoiceID  string  `json:"narratorVoiceId"`            // 默认 zh_male_dayi_saturn_bigtts
-	NarratorSpeed    float64 `json:"narratorSpeed,omitempty"`    // 默认 1.08 (短视频叙事节奏紧凑自然)
+	AudioEngine          string  `json:"audioEngine,omitempty"`          // auto (默认: 优先火山方舟 Seed-Audio-1.5 全景广播剧) | seed_audio_1_5 | seed_tts_2_0
+	NarratorVoiceID      string  `json:"narratorVoiceId"`                // 默认 zh_male_dayi_saturn_bigtts
+	NarratorVoicePrompt  string  `json:"narratorVoicePrompt,omitempty"`  // AI 设计或自定义的旁白声线描述（#348）
+	NarratorAuditionLine string  `json:"narratorAuditionLine,omitempty"` // 旁白试听示例句（#348）
+	NarratorSpeed        float64 `json:"narratorSpeed,omitempty"`        // 默认 1.08 (短视频叙事节奏紧凑自然)
 	DialogueEnabled  bool    `json:"dialogueEnabled"`            // 多角色台词交错演播
 	PresentationMode string  `json:"presentationMode,omitempty"` // webtoon_cinema (默认: 60fps 2.5D条漫长卷) | page_spotlight (整幅稳态演播)
 	SpotlightMode    string  `json:"spotlightMode,omitempty"`    // auto | soft_sweep | off
@@ -139,6 +141,8 @@ func NormalizeNovelVideoConfig(in NovelVideoConfig) NovelVideoConfig {
 		out.AudioEngine = "auto"
 	}
 	out.NarratorVoiceID = strings.TrimSpace(out.NarratorVoiceID)
+	out.NarratorVoicePrompt = strings.TrimSpace(out.NarratorVoicePrompt)
+	out.NarratorAuditionLine = strings.TrimSpace(out.NarratorAuditionLine)
 	if out.NarratorVoiceID == "" {
 		out.NarratorVoiceID = DefaultVolcNarratorVoice
 	}
