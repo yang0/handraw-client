@@ -25,6 +25,7 @@ const CATEGORY_LABELS = {
   community: "社区共享",
   infographic: "信息图",
   storyboard: "分镜剧场",
+  "comic-storyboard": "漫画分镜",
   sketchbook: "手账/笔记",
   comic: "漫画分格",
   card: "社交图文卡",
@@ -47,6 +48,24 @@ export function isLogoLayout(layoutIdOrItem, layouts = null) {
   if (Array.isArray(layouts)) {
     const found = layouts.find((x) => resourceId(x) === code);
     if (found && String(found.category || found.group || "").trim().toLowerCase() === "logo") return true;
+  }
+  return false;
+}
+
+export function isComicStoryboardLayout(layoutIdOrItem, layouts = null) {
+  if (!layoutIdOrItem) return false;
+  if (typeof layoutIdOrItem === "object") {
+    const id = String(layoutIdOrItem.id || layoutIdOrItem.layoutId || layoutIdOrItem.number || "").trim();
+    const cat = String(layoutIdOrItem.category || layoutIdOrItem.group || "").trim().toLowerCase();
+    return cat === "comic-storyboard" || cat === "comic" || cat === "storyboard" || /^SB-/i.test(id);
+  }
+  const code = String(layoutIdOrItem || "").trim();
+  if (!code) return false;
+  if (/^SB-/i.test(code)) return true;
+  if (Array.isArray(layouts)) {
+    const found = layouts.find((x) => resourceId(x) === code);
+    const cat = String(found?.category || found?.group || "").trim().toLowerCase();
+    if (cat === "comic-storyboard" || cat === "comic" || cat === "storyboard") return true;
   }
   return false;
 }
@@ -850,6 +869,8 @@ function moodTokens(raw) {
 export function recipeControls(state, catalog, onChange = () => {}, { article = false, layout = true, hasDefaultStyle = true, colorToggle = false } = {}) {
   state.mode = state.mode === "pure" ? "pure-image" : (state.mode || "");
   state.fusion = state.fusion ?? Boolean(state.style2);
+  if (state.comicNarration === undefined) state.comicNarration = true;
+  if (state.comicBubble === undefined) state.comicBubble = true;
   if (colorToggle && state.colorEnabled === undefined) {
     state.colorEnabled = true;
   }
@@ -944,9 +965,43 @@ export function recipeControls(state, catalog, onChange = () => {}, { article = 
     field("SC-022 拼音", sc022PinyinIn)
   );
 
+  const comicNarrationChk = el("input", { type: "checkbox", checked: state.comicNarration !== false });
+  const comicBubbleChk = el("input", { type: "checkbox", checked: state.comicBubble !== false });
+  comicNarrationChk.addEventListener("change", () => {
+    state.comicNarration = comicNarrationChk.checked;
+    change();
+  });
+  comicBubbleChk.addEventListener("change", () => {
+    state.comicBubble = comicBubbleChk.checked;
+    change();
+  });
+  const comicWrap = el("div", { class: "studio-special-row hidden" },
+    el("span", { class: "studio-row-label" }, "漫画分镜参数"),
+    el("div", { class: "studio-chip-row", style: { gap: "14px", alignItems: "center" } },
+      el("label", {
+        class: "row",
+        style: { gap: "6px", alignItems: "center", fontSize: "12.5px", cursor: "pointer", userSelect: "none" },
+        title: "勾选后拼接关键词：【在图片上方或底部有清晰的旁白陈述】",
+      }, comicNarrationChk, el("span", null, "旁白（上方/底部旁白陈述）")),
+      el("label", {
+        class: "row",
+        style: { gap: "6px", alignItems: "center", fontSize: "12.5px", cursor: "pointer", userSelect: "none" },
+        title: "勾选后拼接关键词：【气泡文字清晰】",
+      }, comicBubbleChk, el("span", null, "气泡文字（气泡文字清晰）"))
+    )
+  );
+
   function syncSpecialLayoutFields() {
     sc021Wrap.classList.toggle("hidden", state.layout !== "SC-021");
     sc022Wrap.classList.toggle("hidden", state.layout !== "SC-022");
+    const comicSelected = isComicStoryboardLayout(state.layout, catalog.layouts || []);
+    comicWrap.classList.toggle("hidden", !comicSelected);
+    if (comicSelected) {
+      if (state.comicNarration === undefined) state.comicNarration = true;
+      if (state.comicBubble === undefined) state.comicBubble = true;
+      comicNarrationChk.checked = state.comicNarration !== false;
+      comicBubbleChk.checked = state.comicBubble !== false;
+    }
     if (state.layout === "SC-021") {
       if (!state.sc021Type) state.sc021Type = SC021_PLAYSTYLES[0];
       sc021Btns.querySelectorAll("button").forEach((b) => {
@@ -1067,7 +1122,7 @@ export function recipeControls(state, catalog, onChange = () => {}, { article = 
   }
 
   const node = el("section", { class: "studio-recipe-controls", "aria-label": "配图设置" },
-    topRow, pickersRow, note, sc021Wrap, sc022Wrap, article ? null : ratio, more
+    topRow, pickersRow, note, sc021Wrap, sc022Wrap, comicWrap, article ? null : ratio, more
   );
 
   let directMode = false;
@@ -1080,6 +1135,7 @@ export function recipeControls(state, catalog, onChange = () => {}, { article = 
       note.classList.add("hidden");
       sc021Wrap.classList.add("hidden");
       sc022Wrap.classList.add("hidden");
+      comicWrap.classList.add("hidden");
     } else {
       note.classList.toggle("hidden", !state.fusion);
       syncSpecialLayoutFields();

@@ -18,6 +18,7 @@ import {
   choices,
   extraInstructions,
   field,
+  isComicStoryboardLayout,
   isLogoLayout,
   ratioToCss,
   recipeControls,
@@ -295,6 +296,8 @@ export async function renderCreate(root, ctx, params = {}) {
     style2: "",
     fusion: false,
     layout: "",
+    comicNarration: true,
+    comicBubble: true,
     color: "",
     colorEnabled: readColorEnabledPref(),
     tone: "",
@@ -465,6 +468,8 @@ export async function renderCreate(root, ctx, params = {}) {
     state.tone = r.tones?.[0] || "";
     state.mood = (Array.isArray(r.moods) && r.moods[0]) || r.mood || "";
     if (r.whitespace !== undefined) state.whitespace = r.whitespace || "";
+    if (r.comicNarration !== undefined) state.comicNarration = Boolean(r.comicNarration);
+    if (r.comicBubble !== undefined) state.comicBubble = Boolean(r.comicBubble);
     state.ratio = r.ratio || state.ratio;
     state.mode = r.mode || state.mode;
     recSel.value = state.recipeId;
@@ -583,6 +588,7 @@ export async function renderCreate(root, ctx, params = {}) {
             controls.sync();
             toast("已选中 Logo 设计图型，已强制切换为纯图模式");
           }
+          renderSelectedSlot();
           renderPlanStrip();
           renderStage(true);
           session.persist();
@@ -591,6 +597,41 @@ export async function renderCreate(root, ctx, params = {}) {
         { allowClear: true, kind: "layout" }
       );
       selectedSlotBox.appendChild(itemLayoutPicker);
+    }
+
+    const slotEffLayout = item.layout || state.layout || "";
+    if (!isDirectSlot && state.mode !== "pure-image" && isComicStoryboardLayout(slotEffLayout, layouts)) {
+      const narrChk = el("input", {
+        type: "checkbox",
+        checked: item.comicNarration !== undefined ? Boolean(item.comicNarration) : (state.comicNarration !== false),
+      });
+      const bubChk = el("input", {
+        type: "checkbox",
+        checked: item.comicBubble !== undefined ? Boolean(item.comicBubble) : (state.comicBubble !== false),
+      });
+      narrChk.addEventListener("change", () => {
+        item.comicNarration = narrChk.checked;
+        session.persist();
+      });
+      bubChk.addEventListener("change", () => {
+        item.comicBubble = bubChk.checked;
+        session.persist();
+      });
+      selectedSlotBox.appendChild(el("div", { class: "studio-more-row" },
+        el("span", { class: "studio-row-label" }, "漫画分镜"),
+        el("div", { class: "row", style: { gap: "12px", alignItems: "center", flexWrap: "wrap" } },
+          el("label", {
+            class: "row",
+            style: { gap: "5px", alignItems: "center", fontSize: "12px", cursor: "pointer", userSelect: "none" },
+            title: "勾选后拼接关键词：【在图片上方或底部有清晰的旁白陈述】",
+          }, narrChk, el("span", null, "旁白")),
+          el("label", {
+            class: "row",
+            style: { gap: "5px", alignItems: "center", fontSize: "12px", cursor: "pointer", userSelect: "none" },
+            title: "勾选后拼接关键词：【气泡文字清晰】",
+          }, bubChk, el("span", null, "气泡文字"))
+        )
+      ));
     }
 
     const ratioSel = el("select", { class: "select select-sm", style: { flex: "1" }, "aria-label": "单张比例" });
@@ -1066,6 +1107,8 @@ export async function renderCreate(root, ctx, params = {}) {
       state.sc021Type = "";
       state.sc022Name = "";
       state.sc022Pinyin = "";
+      state.comicNarration = true;
+      state.comicBubble = true;
       state.moreOpen = false;
       state.forkOf = "";
       state.forkTitle = "";
@@ -2424,11 +2467,19 @@ export async function renderCreate(root, ctx, params = {}) {
         const rawItemLayout = it.layout || state.layout || "";
         const itemIsLogo = isLogoLayout(rawItemLayout, layouts);
         const itemMode = itemIsLogo ? "pure-image" : effectiveMode;
+        const finalLayout = (itemMode === "pure-image" && !itemIsLogo) ? "" : rawItemLayout;
+        const itemIsComic = isComicStoryboardLayout(finalLayout, layouts);
         return {
           theme: it.subject || turn.userMessage || "手绘插画",
           style: effectiveStyle,
           style2: effectiveStyle2,
-          layout: (itemMode === "pure-image" && !itemIsLogo) ? "" : rawItemLayout,
+          layout: finalLayout,
+          comicNarration: itemIsComic
+            ? (it.comicNarration !== undefined ? Boolean(it.comicNarration) : (state.comicNarration !== false))
+            : false,
+          comicBubble: itemIsComic
+            ? (it.comicBubble !== undefined ? Boolean(it.comicBubble) : (state.comicBubble !== false))
+            : false,
           color: effectiveColor,
           tone: effectiveTone,
           mood: mergedMood,
@@ -2439,10 +2490,18 @@ export async function renderCreate(root, ctx, params = {}) {
           extra: baseExtra,
         };
       });
+      const activeRecLayout = state.layout || payloadItems[0]?.layout || "";
+      const activeRecIsComic = isComicStoryboardLayout(activeRecLayout, layouts);
       payloadRecipe = {
         id: state.recipeId,
         styleIds: [effectiveStyle, effectiveStyle2].filter(Boolean),
-        layoutId: state.layout || payloadItems[0]?.layout || "",
+        layoutId: activeRecLayout,
+        ...(activeRecIsComic
+          ? {
+              comicNarration: Boolean(payloadItems[0]?.comicNarration ?? (state.comicNarration !== false)),
+              comicBubble: Boolean(payloadItems[0]?.comicBubble ?? (state.comicBubble !== false)),
+            }
+          : {}),
         color: effectiveColor || payloadItems[0]?.color || "",
         tone: effectiveTone || payloadItems[0]?.tone || "",
         mood: state.mood || payloadItems[0]?.mood || "",

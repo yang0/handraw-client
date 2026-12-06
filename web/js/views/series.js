@@ -2,7 +2,7 @@ import { api, clear, closeModal, el, localImg, money, onEvent, showModal, toast 
 import { maybeHandleInsufficientCashError, preflightGeneratePermissions } from "../economy.js";
 import { buildGroupedModelSelect } from "./create.js";
 import { createTextModelPicker } from "../skills-ui.js";
-import { choices, defaultFreeStyleCode, extraInstructions, field, ratioToCss, recipeControls, resourceId, resourcePicker, studioMount, studioSession } from "./studio-controls.js";
+import { choices, defaultFreeStyleCode, extraInstructions, field, isComicStoryboardLayout, ratioToCss, recipeControls, resourceId, resourcePicker, studioMount, studioSession } from "./studio-controls.js";
 
 export async function renderSeries(host, ctx, params = {}) {
   host = studioMount(host);
@@ -524,12 +524,18 @@ export async function renderSeries(host, ctx, params = {}) {
     if (!controls.validate()) { toast("请检查比例，并为双画风融合选择两种画风"); return; }
     const cards = sampleOnly ? state.cards.slice(0, 1) : state.cards;
     if (!cards.length || cards.some((c) => !c.theme?.trim())) { toast("请为每张图片填写主题"); return; }
-    const batchItems = cards.map((c) => ({
-      theme: c.theme.trim(), style: state.style, style2: state.fusion ? state.style2 : "",
-      layout: c.layout || (state.layoutMode === "fixed" ? state.layout : ""),
-      color: state.color, tone: state.tone, mood: state.mood, ratio: state.ratio,
-      text: state.mode === "pure-image" ? "" : c.text || "", mode: state.mode, extra: extraInstructions(state),
-    }));
+    const batchItems = cards.map((c) => {
+      const effLayout = c.layout || (state.layoutMode === "fixed" ? state.layout : "");
+      const isComic = state.mode !== "pure-image" && isComicStoryboardLayout(effLayout, layouts);
+      return {
+        theme: c.theme.trim(), style: state.style, style2: state.fusion ? state.style2 : "",
+        layout: effLayout,
+        comicNarration: isComic ? (state.comicNarration !== false) : false,
+        comicBubble: isComic ? (state.comicBubble !== false) : false,
+        color: state.color, tone: state.tone, mood: state.mood, ratio: state.ratio,
+        text: state.mode === "pure-image" ? "" : c.text || "", mode: state.mode, extra: extraInstructions(state),
+      };
+    });
     if (preflightGeneratePermissions({
       modelRef: state.modelRef,
       items: batchItems,

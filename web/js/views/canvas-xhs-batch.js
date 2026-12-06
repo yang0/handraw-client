@@ -4,7 +4,7 @@ import { openPublishModal } from "./publish-modal.js";
 import { preflightGeneratePermissions } from "../economy.js";
 import { openSharedSkillPickerModal } from "../skills-ui.js";
 import { buildGroupedModelSelect } from "./create.js";
-import { RATIOS, openResourceDialog, randomFreeStyleCode, randomFreeStyleCodes, resourceId, resourceName } from "./studio-controls.js";
+import { RATIOS, isComicStoryboardLayout, openResourceDialog, randomFreeStyleCode, randomFreeStyleCodes, resourceId, resourceName } from "./studio-controls.js";
 import { buildNovelBibleFromNode } from "./canvas-novel-promo.js";
 
 function isBatchRunnerNode(n) {
@@ -470,6 +470,8 @@ export function createXhsBatchController({
       style1: String(runnerNode.style1 || "").trim() || upStyle1 || personaNode?.defaultStyle || runnerNode.stylePool?.[0] || fallbackStyle,
       style2: upStyle2,
       layout: runnerNode.layout !== undefined ? String(runnerNode.layout || "").trim() : (upLayout || personaNode?.defaultLayout || ""),
+      comicNarration: runnerNode.comicNarration !== false,
+      comicBubble: runnerNode.comicBubble !== false,
       ratio: String(runnerNode.ratio || "").trim() || upRatio || personaNode?.defaultRatio || "3:4",
       color,
       tone,
@@ -1814,6 +1816,10 @@ export function createXhsBatchController({
       onClick: () => {
         openResourceDialog("选择默认图型版式", catalog?.layouts || [], curLayout, (picked) => {
           node.layout = picked || "";
+          if (isComicStoryboardLayout(picked, catalog?.layouts)) {
+            if (node.comicNarration === undefined) node.comicNarration = true;
+            if (node.comicBubble === undefined) node.comicBubble = true;
+          }
           recordEdit(true);
         }, { empty: "不限图型", allowRandom: false, kind: "layout" });
       },
@@ -1826,6 +1832,27 @@ export function createXhsBatchController({
       ...RATIOS.map(([val, lbl]) => el("option", { value: val, selected: (visualConfig.ratio || "3:4") === val }, `${val} ${lbl}`))
     );
     ratioSel.addEventListener("change", () => { node.ratio = ratioSel.value; recordEdit(false); });
+
+    let batchComicRow = null;
+    if (isComicStoryboardLayout(curLayout, catalog?.layouts)) {
+      const narrChk = el("input", { type: "checkbox", checked: node.comicNarration !== false });
+      const bubChk = el("input", { type: "checkbox", checked: node.comicBubble !== false });
+      narrChk.addEventListener("change", () => { node.comicNarration = narrChk.checked; recordEdit(false); });
+      bubChk.addEventListener("change", () => { node.comicBubble = bubChk.checked; recordEdit(false); });
+      batchComicRow = el("div", { class: "pc-comic-param-row" },
+        el("span", { class: "muted", style: { fontSize: "11px", fontWeight: "600" } }, "💬 漫画分镜参数"),
+        el("div", { class: "row", style: { gap: "10px", alignItems: "center", flexWrap: "wrap" } },
+          el("label", {
+            class: "pc-comic-param-chk",
+            title: "勾选后拼接关键词：【在图片上方或底部有清晰的旁白陈述】",
+          }, narrChk, el("span", null, "旁白")),
+          el("label", {
+            class: "pc-comic-param-chk",
+            title: "勾选后拼接关键词：【气泡文字清晰】",
+          }, bubChk, el("span", null, "气泡文字"))
+        )
+      );
+    }
 
     // 4. Gate 2 (clear pause-after-storyboard vs non-stop switch, #304) & Model section
     const curGateMode = ["plan_first", "plan_each", "canary", "auto"].includes(node.gateMode) ? node.gateMode : "canary";
@@ -2011,6 +2038,7 @@ export function createXhsBatchController({
         stylePanel
       ),
       el("div", { class: "row", style: { gap: "6px", alignItems: "center" } }, layoutBtn, ratioSel),
+      batchComicRow,
       ipModeField,
       el("div", { class: "col", style: { gap: "6px" } },
         el("span", { class: "pc-xhs-sec-label" }, "分镜 → 出图衔接（可停 / 不停）"),
@@ -2283,10 +2311,17 @@ export function createXhsBatchController({
       const layoutCode = sl.layout || vc.layout || b.persona?.defaultLayout || "";
       const ratio = vc.ratio || b.persona?.defaultRatio || "3:4";
       const mode = vc.mode || "graphic-text";
+      const isComicLay = mode !== "pure-image" && isComicStoryboardLayout(layoutCode, catalog?.layouts);
       const payload = {
         style: styleCode,
         style2: vc.style2 || "",
         layout: layoutCode,
+        comicNarration: isComicLay
+          ? (typeof sl.comicNarration === "boolean" ? sl.comicNarration : (vc.comicNarration !== false))
+          : false,
+        comicBubble: isComicLay
+          ? (typeof sl.comicBubble === "boolean" ? sl.comicBubble : (vc.comicBubble !== false))
+          : false,
         color: vc.color || "",
         tone: vc.tone || "",
         mood: vc.mood || "",
@@ -3133,12 +3168,55 @@ export function createXhsBatchController({
                 selected: slideEffLayout,
                 onPick: (picked) => {
                   sl.layout = picked || "";
+                  if (isComicStoryboardLayout(picked, catalog?.layouts)) {
+                    if (typeof sl.comicNarration !== "boolean") sl.comicNarration = true;
+                    if (typeof sl.comicBubble !== "boolean") sl.comicBubble = true;
+                  }
                   markTopicDirty(cur.id);
                   paintActiveTopic();
                 },
               });
             },
           }, slideEffLayout ? `📐 ${slideEffLayout}${slideLayObj ? " " + resourceName(slideLayObj) : ""}` : "📐 自动图型");
+
+          let slideComicBar = null;
+          if (isComicStoryboardLayout(slideEffLayout, catalog?.layouts)) {
+            const effNarr = typeof sl.comicNarration === "boolean"
+              ? sl.comicNarration
+              : (b.visualConfig?.comicNarration !== false);
+            const effBub = typeof sl.comicBubble === "boolean"
+              ? sl.comicBubble
+              : (b.visualConfig?.comicBubble !== false);
+            const narrChk = el("input", {
+              type: "checkbox",
+              checked: effNarr,
+              disabled: isRunning,
+            });
+            const bubChk = el("input", {
+              type: "checkbox",
+              checked: effBub,
+              disabled: isRunning,
+            });
+            narrChk.addEventListener("change", () => {
+              sl.comicNarration = narrChk.checked;
+              markTopicDirty(cur.id);
+            });
+            bubChk.addEventListener("change", () => {
+              sl.comicBubble = bubChk.checked;
+              markTopicDirty(cur.id);
+            });
+            slideComicBar = el("div", { class: "pc-comic-param-row is-slide" },
+              el("span", { class: "muted", style: { fontSize: "11px", flexShrink: "0" } }, "漫画参数："),
+              el("label", {
+                class: "pc-comic-param-chk",
+                title: "勾选后拼接关键词：【在图片上方或底部有清晰的旁白陈述】",
+              }, narrChk, el("span", null, "旁白")),
+              el("label", {
+                class: "pc-comic-param-chk",
+                title: "勾选后拼接关键词：【气泡文字清晰】",
+              }, bubChk, el("span", null, "气泡文字"))
+            );
+          }
 
           let novelAssetsBar = null;
           if (isNovelPromo() && b.novelBible) {
@@ -3398,6 +3476,7 @@ export function createXhsBatchController({
                     }, `📌 第 ${sIdx + 1}/${slides.length} 张${sl.role === "summary" ? "结尾总结卡" : "内页卡"}：生图时自动附带卡片位置与本篇总主题作为隐藏背景（不显示在图上）`)
                   : null),
             novelAssetsBar,
+            slideComicBar,
             previewHost,
             el("label", { class: "pc-xhs-field xhs-studio-theme-field" },
               el("span", null, isCover ? "封面主题（视觉与版式由生图模型自动设计）" : "本页主题（视觉与版式由生图模型自动设计）"),

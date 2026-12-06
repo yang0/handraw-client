@@ -29,9 +29,11 @@ type rawRecipeFields struct {
 	Resolution string   `json:"resolution,omitempty"`
 	Quality    string   `json:"quality,omitempty"`
 	Text       string   `json:"text,omitempty"`
-	Extra      string   `json:"extra,omitempty"`
-	Redraw     bool     `json:"redraw,omitempty"`
-	ShootType  string   `json:"shootType,omitempty"`
+	Extra          string   `json:"extra,omitempty"`
+	Redraw         bool     `json:"redraw,omitempty"`
+	ComicNarration bool     `json:"comicNarration,omitempty"`
+	ComicBubble    bool     `json:"comicBubble,omitempty"`
+	ShootType      string   `json:"shootType,omitempty"`
 	SC021Type  string   `json:"sc021Type,omitempty"`
 }
 
@@ -110,6 +112,8 @@ func mergePersistedRecipe(raw, parentRaw json.RawMessage, in prompt.Input, resol
 	textVal := firstStr(in.Text, cur.Text, par.Text)
 	extraVal := firstStr(in.Extra, cur.Extra, par.Extra)
 	redrawVal := in.Redraw || cur.Redraw || par.Redraw
+	comicNarrationVal := in.ComicNarration || cur.ComicNarration || par.ComicNarration
+	comicBubbleVal := in.ComicBubble || cur.ComicBubble || par.ComicBubble
 	recID := firstStr(cur.ID, par.ID)
 
 	out := map[string]any{}
@@ -153,6 +157,12 @@ func mergePersistedRecipe(raw, parentRaw json.RawMessage, in prompt.Input, resol
 	}
 	if redrawVal {
 		out["redraw"] = true
+	}
+	if comicNarrationVal {
+		out["comicNarration"] = true
+	}
+	if comicBubbleVal {
+		out["comicBubble"] = true
 	}
 	if cur.ShootType != "" {
 		out["shootType"] = cur.ShootType

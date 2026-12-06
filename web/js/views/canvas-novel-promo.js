@@ -2,7 +2,7 @@ import { api, clear, closeModal, copyText, el, localImg, remoteThumb, showModal,
 import { preflightGeneratePermissions } from "../economy.js";
 import { openMediaLightbox, revealWorkPath } from "../lightbox.js";
 import { createTextModelPicker } from "../skills-ui.js";
-import { openResourceDialog, randomFreeStyleCode, resourceId, resourceName } from "./studio-controls.js";
+import { isComicStoryboardLayout, openResourceDialog, randomFreeStyleCode, resourceId, resourceName } from "./studio-controls.js";
 
 const LARGE_NOVEL_THRESHOLD_RUNES = 18000;
 
@@ -418,6 +418,8 @@ export function normalizeNovelPromoNode(n, catalog) {
       style1,
       styleUserPicked: Boolean(existingStyle1 || n.styleUserPicked),
       layout: String(n.layout || "SB-002"),
+      comicNarration: n.comicNarration !== false,
+      comicBubble: n.comicBubble !== false,
       ratio: String(n.ratio || "3:4"),
       onError: n.onError === "skip" ? "skip" : "pause",
       ipRefMode: ["auto", "all", "none"].includes(n.ipRefMode) ? n.ipRefMode : "all",
@@ -5880,6 +5882,41 @@ export function createNovelPromoController({
       }, `📐 固定版式：${node.layout || "SB-002"}${layObj ? " · " + resourceName(layObj) : ""}（点击更换）`);
     }
 
+    let comicParamsRow = null;
+    if (curStrategy.id !== "single_layout" || isComicStoryboardLayout(node.layout || "SB-002", catalog?.layouts)) {
+      const narrChk = el("input", {
+        type: "checkbox",
+        checked: node.comicNarration !== false,
+        disabled: Boolean(isRunning),
+      });
+      const bubChk = el("input", {
+        type: "checkbox",
+        checked: node.comicBubble !== false,
+        disabled: Boolean(isRunning),
+      });
+      narrChk.addEventListener("change", () => {
+        node.comicNarration = narrChk.checked;
+        recordEdit(false);
+      });
+      bubChk.addEventListener("change", () => {
+        node.comicBubble = bubChk.checked;
+        recordEdit(false);
+      });
+      comicParamsRow = el("div", { class: "pc-comic-param-row" },
+        el("span", { class: "muted", style: { fontSize: "11.5px", fontWeight: "600" } }, "💬 漫画分镜参数"),
+        el("div", { class: "row", style: { gap: "10px", alignItems: "center", flexWrap: "wrap" } },
+          el("label", {
+            class: "pc-comic-param-chk",
+            title: "勾选后拼接关键词：【在图片上方或底部有清晰的旁白陈述】",
+          }, narrChk, el("span", null, "旁白")),
+          el("label", {
+            class: "pc-comic-param-chk",
+            title: "勾选后拼接关键词：【气泡文字清晰】",
+          }, bubChk, el("span", null, "气泡文字"))
+        )
+      );
+    }
+
     const bNodeForDir = findConnectedNode(node.id, "novel_bible");
     const inheritedStyle = resolveCanonicalNovelStyle(bNodeForDir, node);
     const inheritedStyleObj = (catalog?.styles || []).find((s) => String(resourceId(s) || "").toUpperCase() === String(inheritedStyle || "").toUpperCase());
@@ -6050,6 +6087,7 @@ export function createNovelPromoController({
         el("span", { class: "muted", style: { fontSize: "11px", lineHeight: "1.4" } }, curStrategy.desc)
       ),
       lockedLayoutRow,
+      comicParamsRow,
       styleInheritBar,
       el("div", { class: "row", style: { gap: "6px", alignItems: "center" } }, ratioSel, resSel),
       el("div", { class: "pc-xhs-field" },

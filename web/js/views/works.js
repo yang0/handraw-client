@@ -313,8 +313,10 @@ function parseRunRecipe(run) {
   const quality = String(rec.quality || rec.resolution || "").trim();
   const shootType = String(rec.shootType || "").trim();
   const sc021Type = String(rec.sc021Type || "").trim();
+  const comicNarration = Boolean(rec.comicNarration);
+  const comicBubble = Boolean(rec.comicBubble);
   const count = Number(rec.count || 0) || 0;
-  return { raw: rec, styleIds, layoutId, colors, tones, mood, ratio, mode, quality, shootType, sc021Type, count };
+  return { raw: rec, styleIds, layoutId, colors, tones, mood, ratio, mode, quality, shootType, sc021Type, comicNarration, comicBubble, count };
 }
 
 function extractExpandedPrompts(run, doneImages) {
@@ -415,6 +417,8 @@ async function openRunDetail(runId, ctx, onChanged) {
     redraw: Boolean(rr.redraw),
     shootType: rr.shootType || fallbackRec.shootType || "",
     sc021Type: rr.sc021Type || fallbackRec.sc021Type || "",
+    comicNarration: Boolean(rr.comicNarration || fallbackRec.comicNarration),
+    comicBubble: Boolean(rr.comicBubble || fallbackRec.comicBubble),
   };
   const expandedInfo = extractExpandedPrompts(run, doneImages);
   const originalReqText = String(run.originalRequest || "").trim();
@@ -881,6 +885,8 @@ async function openRunDetail(runId, ctx, onChanged) {
   if (parsedRec.quality) pushChip("规格", parsedRec.quality);
   if (parsedRec.shootType) pushChip("景别", parsedRec.shootType);
   if (parsedRec.sc021Type) pushChip("版式", parsedRec.sc021Type);
+  if (parsedRec.comicNarration) pushChip("旁白", "开启");
+  if (parsedRec.comicBubble) pushChip("气泡文字", "开启");
   if (parsedRec.redraw) pushChip("重绘", "开启");
   if (parsedRec.text) pushChip("画面文案", parsedRec.text);
   if (parsedRec.extra) pushChip("补充要求", parsedRec.extra);

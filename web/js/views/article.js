@@ -25,6 +25,7 @@ import {
   defaultFreeStyleCode,
   extraInstructions,
   field,
+  isComicStoryboardLayout,
   openResourceDialog,
   ratioControl,
   ratioToCss,
@@ -5618,11 +5619,15 @@ export async function renderArticle(root, ctx, params = {}) {
           }
         }
       }
+      const effLayout = sl.layout || state.layout;
+      const isComic = state.mode !== "pure-image" && isComicStoryboardLayout(effLayout, layouts);
       return {
         theme: themeText,
         style: state.style,
         style2: state.fusion ? state.style2 : "",
-        layout: sl.layout || state.layout,
+        layout: effLayout,
+        comicNarration: isComic ? (state.comicNarration !== false) : false,
+        comicBubble: isComic ? (state.comicBubble !== false) : false,
         color: state.color,
         tone: state.tone,
         mood: state.mood,

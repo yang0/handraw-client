@@ -140,8 +140,18 @@ func (s *Server) buildPrompt(w http.ResponseWriter, r *http.Request) (any, error
 		if err != nil {
 			return nil, bad(err.Error())
 		}
+		if localIn.Layout == "" && s.isComicStoryboardLayout(r.Context(), in.Layout) {
+			if cTags := prompt.ComicStoryboardTags(s.Rules(), localIn.ComicNarration, localIn.ComicBubble); cTags != "" {
+				res.Primary += cTags
+				res.Zh += cTags
+			}
+		}
 	} else {
-		res = prompt.Result{Primary: strings.TrimSpace(localIn.Theme), Zh: strings.TrimSpace(localIn.Theme)}
+		base := strings.TrimSpace(localIn.Theme)
+		if s.isComicStoryboardLayout(r.Context(), in.Layout) {
+			base += prompt.ComicStoryboardTags(s.Rules(), localIn.ComicNarration, localIn.ComicBubble)
+		}
+		res = prompt.Result{Primary: base, Zh: base}
 	}
 	// Attach preview asset paths for zero-cost local preview.
 	if res.StyleID != "" {
@@ -756,6 +766,8 @@ type generateItem struct {
 	Text     string            `json:"text"`
 	Mode                      string            `json:"mode"`
 	Redraw                    bool              `json:"redraw"`
+	ComicNarration            bool              `json:"comicNarration,omitempty"`
+	ComicBubble               bool              `json:"comicBubble,omitempty"`
 	SuppressGraphicTextSuffix bool              `json:"suppressGraphicTextSuffix,omitempty"`
 	Extra     string            `json:"extra"`
 	Prompt    string            `json:"prompt"`
@@ -1069,7 +1081,8 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 			Style: firstStr(it.Style, galCtx.Style), Style2: it.Style2,
 			Layout: firstStr(it.Layout, galCtx.Layout), Color: firstStr(it.Color, galCtx.Color),
 			Tone: firstStr(it.Tone, galCtx.Tone), Mood: it.Mood, Theme: effTheme, Ratio: it.Ratio,
-			Text: it.Text, Model: rawModel, Mode: it.Mode, Redraw: it.Redraw, Extra: it.Extra,
+			Text: it.Text, Model: rawModel, Mode: it.Mode, Redraw: it.Redraw,
+			ComicNarration: it.ComicNarration, ComicBubble: it.ComicBubble, Extra: it.Extra,
 			SuppressStyleRefIsolation: isSite || len(iRefs) > 0 || !canRef,
 			SuppressGraphicTextSuffix: it.SuppressGraphicTextSuffix,
 		}
@@ -1434,9 +1447,11 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 				Mood:   firstIt.Mood,
 				Ratio:  firstIt.Ratio,
 				Mode:   firstIt.Mode,
-				Text:   firstIt.Text,
-				Redraw: firstIt.Redraw,
-				Extra:  firstIt.Extra,
+				Text:           firstIt.Text,
+				Redraw:         firstIt.Redraw,
+				ComicNarration: firstIt.ComicNarration,
+				ComicBubble:    firstIt.ComicBubble,
+				Extra:          firstIt.Extra,
 			},
 			body.Resolution,
 			body.Quality,
@@ -1524,6 +1539,11 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 				// the full Skill prompt server-side for protected exclusive/community resources (#212).
 				if len(galCtx.PromptCues) > 0 {
 					siteTheme = strings.TrimSpace(siteTheme + "\n" + strings.Join(galCtx.PromptCues, "\n"))
+				}
+				if s.isComicStoryboardLayout(ctx, firstStr(it.Layout, galCtx.Layout)) {
+					if cTags := prompt.ComicStoryboardTags(s.Rules(), it.ComicNarration, it.ComicBubble); cTags != "" {
+						siteTheme = strings.TrimSpace(siteTheme + "\n" + cTags)
+					}
 				}
 				if itemRefDirectives[i] != "" {
 					siteTheme = strings.TrimSpace(siteTheme + "\n\n" + itemRefDirectives[i])
@@ -2889,6 +2909,27 @@ func (s *Server) isLogoLayout(ctx context.Context, layoutID string) bool {
 	}
 	if s.Site != nil {
 		if lay, ok := s.findCommunityLayout(ctx, code); ok && prompt.IsLogoLayout(lay) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) isComicStoryboardLayout(ctx context.Context, layoutID string) bool {
+	code := strings.ToUpper(strings.TrimSpace(layoutID))
+	if code == "" {
+		return false
+	}
+	if prompt.IsComicStoryboardLayoutID(code) {
+		return true
+	}
+	if p := s.Pack(); p != nil {
+		if l, ok := p.Layout(code); ok && prompt.IsComicStoryboardLayout(l) {
+			return true
+		}
+	}
+	if s.Site != nil {
+		if lay, ok := s.findCommunityLayout(ctx, code); ok && prompt.IsComicStoryboardLayout(lay) {
 			return true
 		}
 	}

@@ -214,3 +214,81 @@ func TestBuildLogoLayoutForcesPureImageMode(t *testing.T) {
 	}
 }
 
+func TestComicStoryboardNarrationAndBubbleParams(t *testing.T) {
+	dir := t.TempDir()
+	if err := resources.EnsureBuiltin(dir); err != nil {
+		t.Fatalf("EnsureBuiltin failed: %v", err)
+	}
+	p, err := resources.Load(dir)
+	if err != nil {
+		t.Fatalf("resources.Load failed: %v", err)
+	}
+	rules := DefaultRules()
+	const narrTag = "【在图片上方或底部有清晰的旁白陈述】"
+	const bubTag = "【气泡文字清晰】"
+
+	// 1. Both checked on SB-002 -> stitches both keywords.
+	resBoth, err := Build(p, rules, Input{
+		Style:          "FA-002",
+		Layout:         "SB-002",
+		Theme:          "雨夜破庙对峙，少年拔剑",
+		Mode:           "graphic-text",
+		ComicNarration: true,
+		ComicBubble:    true,
+	})
+	if err != nil {
+		t.Fatalf("Build both failed: %v", err)
+	}
+	if !strings.Contains(resBoth.Primary, narrTag) || !strings.Contains(resBoth.Primary, bubTag) {
+		t.Fatalf("expected both comic tags in SB-002 prompt, got: %s", resBoth.Primary)
+	}
+
+	// 2. Only narration checked -> stitches narration only.
+	resNarrOnly, err := Build(p, rules, Input{
+		Style:          "FA-002",
+		Layout:         "SB-002",
+		Theme:          "雨夜破庙对峙",
+		Mode:           "graphic-text",
+		ComicNarration: true,
+		ComicBubble:    false,
+	})
+	if err != nil {
+		t.Fatalf("Build narr-only failed: %v", err)
+	}
+	if !strings.Contains(resNarrOnly.Primary, narrTag) || strings.Contains(resNarrOnly.Primary, bubTag) {
+		t.Fatalf("expected only narration tag, got: %s", resNarrOnly.Primary)
+	}
+
+	// 3. Only bubble checked -> stitches bubble only.
+	resBubOnly, err := Build(p, rules, Input{
+		Style:          "FA-002",
+		Layout:         "SB-002",
+		Theme:          "雨夜破庙对峙",
+		Mode:           "graphic-text",
+		ComicNarration: false,
+		ComicBubble:    true,
+	})
+	if err != nil {
+		t.Fatalf("Build bubble-only failed: %v", err)
+	}
+	if strings.Contains(resBubOnly.Primary, narrTag) || !strings.Contains(resBubOnly.Primary, bubTag) {
+		t.Fatalf("expected only bubble tag, got: %s", resBubOnly.Primary)
+	}
+
+	// 4. Non-comic layout (SC-001) must NOT stitch comic tags even if flags are true.
+	resNonComic, err := Build(p, rules, Input{
+		Style:          "FA-002",
+		Layout:         "SC-001",
+		Theme:          "手冲咖啡五步法",
+		Mode:           "graphic-text",
+		ComicNarration: true,
+		ComicBubble:    true,
+	})
+	if err != nil {
+		t.Fatalf("Build non-comic failed: %v", err)
+	}
+	if strings.Contains(resNonComic.Primary, narrTag) || strings.Contains(resNonComic.Primary, bubTag) {
+		t.Fatalf("non-comic layout must not include comic tags, got: %s", resNonComic.Primary)
+	}
+}
+

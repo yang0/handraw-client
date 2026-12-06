@@ -135,10 +135,34 @@ type BatchSlidePlan struct {
 	PropIDs        []string          `json:"propIds,omitempty"`        // on-stage key props (#310)
 	SceneID        string            `json:"sceneId,omitempty"`        // active scene (#310)
 	SceneVariantID string            `json:"sceneVariantId,omitempty"` // optional per-slide scene state variant (#331)
+	ComicNarration *bool             `json:"comicNarration,omitempty"` // 漫画分镜旁白开关，制作分镜时默认勾选 (#335)
+	ComicBubble    *bool             `json:"comicBubble,omitempty"`    // 漫画分镜气泡文字开关，制作分镜时默认勾选 (#335)
 	UseRef         *bool             `json:"useRef,omitempty"`
 	RefReason      string            `json:"refReason,omitempty"`
 	ImageID        string            `json:"imageId,omitempty"`        // pinned generated image ID (#307)
 	ImageRunID     string            `json:"imageRunId,omitempty"`     // run ID owning ImageID (#307)
+}
+
+// resolveSlideComicFlags resolves the comic-storyboard narration & speech-bubble
+// switches for a storyboard slide. Both default to TRUE when producing storyboards (#335).
+func resolveSlideComicFlags(b *XHSBatchDoc, sl BatchSlidePlan) (narration, bubble bool) {
+	narration = true
+	bubble = true
+	if b != nil {
+		if b.VisualConfig.ComicNarration != nil {
+			narration = *b.VisualConfig.ComicNarration
+		}
+		if b.VisualConfig.ComicBubble != nil {
+			bubble = *b.VisualConfig.ComicBubble
+		}
+	}
+	if sl.ComicNarration != nil {
+		narration = *sl.ComicNarration
+	}
+	if sl.ComicBubble != nil {
+		bubble = *sl.ComicBubble
+	}
+	return narration, bubble
 }
 
 // isCoverSlide reports whether a storyboard slide is a Xiaohongshu cover (#307).
@@ -279,8 +303,10 @@ type BatchVisualConfig struct {
 	Tone       string            `json:"tone,omitempty"`
 	Mood       string            `json:"mood,omitempty"`
 	Mode       string            `json:"mode,omitempty"`
-	Whitespace string            `json:"whitespace,omitempty"`
-	IPRefMode  string            `json:"ipRefMode,omitempty"` // auto | cover_summary | all | none
+	Whitespace     string            `json:"whitespace,omitempty"`
+	ComicNarration *bool             `json:"comicNarration,omitempty"` // 漫画分镜旁白全局默认开关 (#335)
+	ComicBubble    *bool             `json:"comicBubble,omitempty"`    // 漫画分镜气泡文字全局默认开关 (#335)
+	IPRefMode      string            `json:"ipRefMode,omitempty"`      // auto | cover_summary | all | none
 	Refs       []string          `json:"refs,omitempty"`
 	RefSpecs   []generateItemRef `json:"refSpecs,omitempty"`
 }

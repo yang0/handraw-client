@@ -8763,6 +8763,35 @@ dialog.modal-resource-editor .modal-body {
   color: var(--accent);
 }
 
+.pc-comic-param-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 5px 9px;
+  border-radius: 8px;
+  background: var(--paper);
+  border: 1px dashed var(--line);
+}
+.pc-comic-param-row.is-slide {
+  justify-content: flex-start;
+  padding: 4px 8px;
+}
+.pc-comic-param-chk {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--ink);
+  cursor: pointer;
+  user-select: none;
+}
+.pc-comic-param-chk input[type="checkbox"] {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
 .pc-novel-cast-bar {
   display: flex;
   align-items: center;

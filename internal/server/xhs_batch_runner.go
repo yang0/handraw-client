@@ -2035,21 +2035,24 @@ func buildSlideGenerateItem(b *XHSBatchDoc, it BatchTopicItem, sIdx int) generat
 		}
 	}
 	slotIdx := sIdx
+	comicNarr, comicBub := resolveSlideComicFlags(b, sl)
 	return generateItem{
-		Theme:     effectiveSlideThemeForGeneration(sl, sIdx, len(it.PlanSlides), it.Topic, b.WorkflowKind),
-		Text:      "", // unified into Theme so prompt.Build assembles structured fields like Create tab (#307)
-		Style:     it.ResolvedStyle,
-		Style2:    b.VisualConfig.Style2,
-		Layout:    layout,
-		Color:     b.VisualConfig.Color,
-		Tone:      b.VisualConfig.Tone,
-		Mood:      b.VisualConfig.Mood,
-		Ratio:     ratio,
-		Mode:      mode,
-		Extra:     strings.Join(extraParts, "\n\n"),
-		SlotIndex: &slotIdx,
-		Refs:      slideRefs,
-		RefSpecs:  slideSpecs,
+		Theme:          effectiveSlideThemeForGeneration(sl, sIdx, len(it.PlanSlides), it.Topic, b.WorkflowKind),
+		Text:           "", // unified into Theme so prompt.Build assembles structured fields like Create tab (#307)
+		Style:          it.ResolvedStyle,
+		Style2:         b.VisualConfig.Style2,
+		Layout:         layout,
+		Color:          b.VisualConfig.Color,
+		Tone:           b.VisualConfig.Tone,
+		Mood:           b.VisualConfig.Mood,
+		Ratio:          ratio,
+		Mode:           mode,
+		ComicNarration: comicNarr,
+		ComicBubble:    comicBub,
+		Extra:          strings.Join(extraParts, "\n\n"),
+		SlotIndex:      &slotIdx,
+		Refs:           slideRefs,
+		RefSpecs:       slideSpecs,
 	}
 }
 

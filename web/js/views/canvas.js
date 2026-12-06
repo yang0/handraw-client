@@ -22,6 +22,7 @@ import {
   RATIOS,
   WHITESPACE_OPTIONS,
   field,
+  isComicStoryboardLayout,
   isLogoLayout,
   openResourceDialog,
   randomFreeStyleCode,
@@ -781,6 +782,9 @@ export async function renderCanvas(host, ctx, params = {}) {
           field: src.parameter,
           name: PARAM_LABELS[src.parameter] || src.parameter,
           values: src.parameter === "refs" ? vals.map((g) => normalizeRefList(Array.isArray(g) ? g : [g])) : vals,
+          extraRowProps: src.parameter === "layout"
+            ? { comicNarration: src.comicNarration !== false, comicBubble: src.comicBubble !== false }
+            : null,
         });
       } else if (src.type === "parameters") {
         const order = src.fieldOrder || Object.keys(src.fields || {});
@@ -796,6 +800,12 @@ export async function renderCanvas(host, ctx, params = {}) {
                 : rawVals,
             };
           });
+        if (hasOwn(src.fields || {}, "layout")) {
+          fieldSources.push(
+            { field: "comicNarration", name: "旁白", values: [src.comicNarration !== false] },
+            { field: "comicBubble", name: "气泡文字", values: [src.comicBubble !== false] }
+          );
+        }
         const combined = expandSourceList(fieldSources, src.mode || "cartesian");
         list.push({
           combinedRows: combined.rows,
@@ -829,7 +839,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     if (!sources.length) return { rows: [], error: "请连接上游参数或参考图节点，或添加候选值", count: 0 };
     const normalized = sources.map((s) => {
       if (s.combinedRows) return s.combinedRows;
-      return (s.values || []).map((val) => ({ [s.field]: val }));
+      return (s.values || []).map((val) => (s.extraRowProps ? { ...s.extraRowProps, [s.field]: val } : { [s.field]: val }));
     });
     const lengths = normalized.map((arr) => arr.length);
     const longest = Math.max(1, ...lengths);
@@ -873,6 +883,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     const mood = Array.isArray(row.moods) ? row.moods.join("，") : (row.moods || "");
     const ws = row.whitespace || "";
     const mode = isLogoLayout(row.layout, catalog?.layouts) ? "pure-image" : (row.mode || "graphic-text");
+    const isComic = mode !== "pure-image" && isComicStoryboardLayout(row.layout, catalog?.layouts);
     const extraParts = [];
     if (ws) extraParts.push(`留白程度：${({ normal: "正常", moderate: "适中", high: "大量" })[ws] || ws}`);
     if (mode === "poster") extraParts.push("海报设计，文字参与构图，突出主标题与视觉层级。");
@@ -893,6 +904,8 @@ export async function renderCanvas(host, ctx, params = {}) {
       style: s1,
       style2: s2,
       layout: row.layout || "",
+      comicNarration: isComic ? (row.comicNarration !== false) : false,
+      comicBubble: isComic ? (row.comicBubble !== false) : false,
       color,
       tone,
       mood,
@@ -2792,6 +2805,10 @@ export async function renderCanvas(host, ctx, params = {}) {
                 node.fields.mode = modesArr;
                 toast("已选中 Logo 设计图型，已强制切换为纯图模式");
               }
+              if (isComicStoryboardLayout(picked, catalog?.layouts)) {
+                if (node.comicNarration === undefined) node.comicNarration = true;
+                if (node.comicBubble === undefined) node.comicBubble = true;
+              }
               recordEdit(true);
             }, { empty: "自由构图", kind: "layout" });
           },
@@ -2803,6 +2820,25 @@ export async function renderCanvas(host, ctx, params = {}) {
           el("span", { class: "make-image-picker-badge" }, code ? `图型 · ${code}` : "图型"),
           el("strong", { class: "make-image-picker-name" }, obj ? resourceName(obj) : "自由构图（点击挑选）")
         )));
+        if (isComicStoryboardLayout(code, catalog?.layouts)) {
+          const narrChk = el("input", { type: "checkbox", checked: node.comicNarration !== false });
+          const bubChk = el("input", { type: "checkbox", checked: node.comicBubble !== false });
+          narrChk.addEventListener("change", () => { node.comicNarration = narrChk.checked; recordEdit(false); });
+          bubChk.addEventListener("change", () => { node.comicBubble = bubChk.checked; recordEdit(false); });
+          card.appendChild(el("div", { class: "pc-comic-param-row" },
+            el("span", { class: "muted", style: { fontSize: "11px", fontWeight: "600" } }, "漫画分镜"),
+            el("div", { class: "row", style: { gap: "10px", alignItems: "center", flexWrap: "wrap" } },
+              el("label", {
+                class: "pc-comic-param-chk",
+                title: "勾选后拼接关键词：【在图片上方或底部有清晰的旁白陈述】",
+              }, narrChk, el("span", null, "旁白")),
+              el("label", {
+                class: "pc-comic-param-chk",
+                title: "勾选后拼接关键词：【气泡文字清晰】",
+              }, bubChk, el("span", null, "气泡文字"))
+            )
+          ));
+        }
       } else if (fieldName === "ratio") {
         const inp = el("input", { class: "input", style: { fontSize: "12px", fontFamily: "var(--font-mono)" }, value: String(val || "3:4"), placeholder: "如 3:4 或 16:9" });
         inp.addEventListener("input", () => { values[idx] = inp.value.trim(); recordEdit(false); });

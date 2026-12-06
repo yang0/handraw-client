@@ -18,9 +18,11 @@ import (
 type Rules struct {
 	ReferenceIsolationZh  string   `json:"reference_isolation_zh"`
 	ReferenceIsolationEn  string   `json:"reference_isolation_en"`
-	GraphicTextSuffix     string   `json:"graphic_text_suffix"`
-	LogoDesignInstruction string   `json:"logo_design_instruction"`
-	RedrawZh              string   `json:"redraw_instruction_zh"`
+	GraphicTextSuffix         string   `json:"graphic_text_suffix"`
+	LogoDesignInstruction     string   `json:"logo_design_instruction"`
+	ComicNarrationInstruction string   `json:"comic_narration_instruction"`
+	ComicBubbleInstruction    string   `json:"comic_bubble_instruction"`
+	RedrawZh                  string   `json:"redraw_instruction_zh"`
 	RedrawEn              string   `json:"redraw_instruction_en"`
 	NegativeWords         []string `json:"negative_trait_words"`
 	NegativeRegex         string   `json:"negative_trait_regex"`
@@ -39,6 +41,30 @@ func IsLogoLayout(l resources.Layout) bool {
 	return strings.EqualFold(strings.TrimSpace(l.Category), "logo") || IsLogoLayoutID(l.ID)
 }
 
+// IsComicStoryboardLayoutID reports whether a layout code belongs to the SB-* comic-storyboard category (#335).
+func IsComicStoryboardLayoutID(id string) bool {
+	return strings.HasPrefix(strings.ToUpper(strings.TrimSpace(id)), "SB-")
+}
+
+// IsComicStoryboardLayout reports whether a Layout is a comic storyboard layout (#335).
+func IsComicStoryboardLayout(l resources.Layout) bool {
+	cat := strings.ToLower(strings.TrimSpace(l.Category))
+	return cat == "comic-storyboard" || cat == "comic" || cat == "storyboard" || IsComicStoryboardLayoutID(l.ID)
+}
+
+// ComicStoryboardTags returns the bracketed narration / speech-bubble directives
+// enabled for a comic storyboard layout (#335).
+func ComicStoryboardTags(r Rules, narration, bubble bool) string {
+	var b strings.Builder
+	if narration && strings.TrimSpace(r.ComicNarrationInstruction) != "" {
+		b.WriteString(r.ComicNarrationInstruction)
+	}
+	if bubble && strings.TrimSpace(r.ComicBubbleInstruction) != "" {
+		b.WriteString(r.ComicBubbleInstruction)
+	}
+	return b.String()
+}
+
 func DefaultRules() Rules {
 	return Rules{
 		ReferenceIsolationZh: "所附图片仅用于参考画风。只提取参考图的风格特征，例如线条、笔触、媒介、材质、色彩倾向和整体视觉语言；" +
@@ -48,9 +74,11 @@ func DefaultRules() Rules {
 			"material texture, color tendencies, and overall visual language. Do not use, copy, or carry over any subject, person, animal, " +
 			"clothing, prop, action, pose, setting, background, composition, layout, text, or story from the reference image. " +
 			"The user's written theme is the sole source for the image content.",
-		GraphicTextSuffix:     "【图片必须有文字。 如果主题直白包含画面元素那就按主题出图，文案由你来升华，但是不要直接描述画面。 如果主题比较概念化，那么文案和主题尽量保持一致，如果文案较长由你提炼，由你先设计画面隐喻（人类和非人类都行）再出图   。    文字参与构图，图文一体】",
-		LogoDesignInstruction: "【高级logo设计，极具设计感】",
-		RedrawZh:              "【请只提取人物的五官特征和姿态，场景轮廓，在画风上严格按 选择的风格重新画，不要在原照片上加质感。】",
+		GraphicTextSuffix:         "【图片必须有文字。 如果主题直白包含画面元素那就按主题出图，文案由你来升华，但是不要直接描述画面。 如果主题比较概念化，那么文案和主题尽量保持一致，如果文案较长由你提炼，由你先设计画面隐喻（人类和非人类都行）再出图   。    文字参与构图，图文一体】",
+		LogoDesignInstruction:     "【高级logo设计，极具设计感】",
+		ComicNarrationInstruction: "【在图片上方或底部有清晰的旁白陈述】",
+		ComicBubbleInstruction:    "【气泡文字清晰】",
+		RedrawZh:                  "【请只提取人物的五官特征和姿态，场景轮廓，在画风上严格按 选择的风格重新画，不要在原照片上加质感。】",
 		RedrawEn:          "[Extract only the character's facial features and posture, and the scene contours. Strictly redraw from scratch according to the selected style; do not add texture or filters onto the original photo.]",
 		NegativeWords:     []string{"避免", "不要", "不准", "禁止"},
 		NegativeRegex:     `无(?:写实纹理|精细材质|真实纹理)`,
@@ -107,6 +135,8 @@ func merge(r, over Rules) Rules {
 	set(&r.ReferenceIsolationEn, over.ReferenceIsolationEn)
 	set(&r.GraphicTextSuffix, over.GraphicTextSuffix)
 	set(&r.LogoDesignInstruction, over.LogoDesignInstruction)
+	set(&r.ComicNarrationInstruction, over.ComicNarrationInstruction)
+	set(&r.ComicBubbleInstruction, over.ComicBubbleInstruction)
 	set(&r.RedrawZh, over.RedrawZh)
 	set(&r.RedrawEn, over.RedrawEn)
 	set(&r.NegativeRegex, over.NegativeRegex)
@@ -134,9 +164,11 @@ type Input struct {
 	Subject  string `json:"subject"`
 	Text     string `json:"text"`
 	Model    string `json:"model"`
-	Mode     string `json:"mode"` // pure-image | graphic-text
-	Redraw   bool   `json:"redraw"`
-	Language                  string `json:"language"`        // auto | zh | en (only affects layout prompts)
+	Mode                      string `json:"mode"` // pure-image | graphic-text
+	Redraw                    bool   `json:"redraw"`
+	ComicNarration            bool   `json:"comicNarration,omitempty"` // 漫画分镜旁白开关 (#335)
+	ComicBubble               bool   `json:"comicBubble,omitempty"`    // 漫画分镜气泡文字开关 (#335)
+	Language                  string `json:"language"`                 // auto | zh | en (only affects layout prompts)
 	Extra                     string `json:"extra,omitempty"` // free-form additions (client extension)
 	SuppressStyleRefIsolation bool   `json:"suppressStyleRefIsolation,omitempty"`
 	SuppressGraphicTextSuffix bool   `json:"suppressGraphicTextSuffix,omitempty"` // omit poster copywriting suffix for visual reference sheets (#326)
@@ -453,6 +485,7 @@ func Build(p *resources.Pack, r Rules, in Input) (Result, error) {
 		res.Language = lang
 		isEcom := l.Category == "ecommerce" || strings.HasPrefix(l.ID, "EC-")
 		isLogo := IsLogoLayout(l)
+		isComic := IsComicStoryboardLayout(l)
 		var parts []string
 		layoutPrompt := l.PromptZh
 		if lang != "zh" {
@@ -519,6 +552,11 @@ func Build(p *resources.Pack, r Rules, in Input) (Result, error) {
 			}
 		} else if extraEn != "" {
 			parts = append(parts, extraEn+".")
+		}
+		if isComic {
+			if cTags := ComicStoryboardTags(r, in.ComicNarration, in.ComicBubble); cTags != "" {
+				parts = append(parts, cTags)
+			}
 		}
 		if isLogo {
 			if strings.TrimSpace(r.LogoDesignInstruction) != "" {

@@ -1904,3 +1904,113 @@ func TestPlanSingleSlidePreservesNeighborsAndAppliesContextAndDirectorInstructio
 		t.Fatalf("XHS neighboring slides mutated: %+v", respXHS.Batch.Items[0].PlanSlides)
 	}
 }
+
+func TestStoryboardDefaultComicNarrationAndBubbleEnabled(t *testing.T) {
+	srv, _ := setupTestServer(t, "http://127.0.0.1:1")
+	layoutsJSON := `[
+		{"id":"SC-001","category":"social","name":"上文下图社媒卡","prompt_zh":"上方留白写标题，下方画主图。"},
+		{"id":"SB-002","category":"comic-storyboard","name":"四格起承转合","prompt_zh":"四格漫画分镜起承转合。"},
+		{"id":"SB-004","category":"comic-storyboard","name":"动作连击分镜","prompt_zh":"动作连击多格漫画分镜。"}
+	]`
+	_ = os.WriteFile(filepath.Join(srv.PackDir, "references", "layouts.json"), []byte(layoutsJSON), 0o644)
+	if loadedPack, lErr := resources.Load(srv.PackDir); lErr == nil {
+		resources.SetCurrent(loadedPack)
+	}
+	_, _, _ = setupMockOpenAIForBatch(t)
+	srv.xhsBatch().pollInterval = 25 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	srv.Jobs.Start(ctx, 2)
+	srv.xhsBatch().SetParentContext(ctx)
+
+	h := srv.Handler()
+	const narrTag = "【在图片上方或底部有清晰的旁白陈述】"
+	const bubTag = "【气泡文字清晰】"
+
+	// 1. Verify /api/prompt stitches both keywords when comicNarration & comicBubble are checked on SB-002.
+	rrPrompt := doReq(t, h, srv.Token, http.MethodPost, "/api/prompt", map[string]any{
+		"style":          "FA-002",
+		"layout":         "SB-002",
+		"theme":          "韩立夜探神手谷",
+		"mode":           "graphic-text",
+		"comicNarration": true,
+		"comicBubble":    true,
+	})
+	if rrPrompt.Code != 200 {
+		t.Fatalf("/api/prompt failed: %d %s", rrPrompt.Code, rrPrompt.Body.String())
+	}
+	if !strings.Contains(rrPrompt.Body.String(), narrTag) || !strings.Contains(rrPrompt.Body.String(), bubTag) {
+		t.Fatalf("/api/prompt missing comic tags: %s", rrPrompt.Body.String())
+	}
+
+	// 2. Verify Storyboard Production defaults BOTH ComicNarration and ComicBubble to true when nil,
+	// stitches them ONLY on SB-* slides (not SC-* cover), and respects explicit per-slide false overrides.
+	fVal := false
+	doc := XHSBatchDoc{
+		ID:           "batch_comic_defaults_335",
+		WorkflowKind: "novel_promo",
+		Title:        "分镜默认全选旁白与气泡回归测试",
+		Status:       "paused_plan_review",
+		NovelBible:   &NovelBible{Title: "凡人测试", Style: "FA-002"},
+		VisualConfig: BatchVisualConfig{
+			ModelRef:   "mockxhs:img-1",
+			Style1:     "FA-002",
+			Resolution: "1k",
+			Ratio:      "3:4",
+			// ComicNarration & ComicBubble intentionally left nil -> must both default to true!
+		},
+		CopyConfig: BatchCopyConfig{Platform: "xiaohongshu", ModelRef: "mockxhs:txt-1"},
+		Items: []BatchTopicItem{
+			{
+				ID:         "ep_comic",
+				Index:      0,
+				Topic:      "七玄门暗流",
+				ImageCount: 3,
+				Enabled:    true,
+				Status:     "plan_ready",
+				PlanSlides: []BatchSlidePlan{
+					{Index: 0, Role: "cover", VisualKind: "cover", Layout: "SC-001", Theme: "封面：山雨欲来"},
+					{Index: 1, Role: "body", VisualKind: "comic_panel", Layout: "SB-002", Theme: "四格对峙：墨大夫缓缓转身"},
+					{Index: 2, Role: "body", VisualKind: "comic_panel", Layout: "SB-004", Theme: "无声潜行：少年贴墙屏息", ComicBubble: &fVal},
+				},
+			},
+		},
+	}
+	srv.xhsBatch().mu.Lock()
+	_ = srv.xhsBatch().saveDocLocked(&doc)
+	srv.xhsBatch().mu.Unlock()
+
+	rrRun := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/batch/"+doc.ID+"/items/ep_comic/run", map[string]any{"redraw": false})
+	if rrRun.Code != 200 {
+		t.Fatalf("run single topic failed: %d %s", rrRun.Code, rrRun.Body.String())
+	}
+	doneDoc := waitForBatchStatus(t, srv, doc.ID, "completed")
+	ep := doneDoc.Items[0]
+	if ep.Status != "done" || len(ep.PlanSlides) != 3 {
+		t.Fatalf("expected ep_comic done with 3 slides, got status=%q err=%q", ep.Status, ep.Error)
+	}
+
+	im0, err := srv.DB.GetImage(ep.PlanSlides[0].ImageID)
+	if err != nil {
+		t.Fatalf("GetImage slide 0 failed: %v", err)
+	}
+	if strings.Contains(im0.Prompt, narrTag) || strings.Contains(im0.Prompt, bubTag) {
+		t.Fatalf("SC-001 cover slide must NOT include comic tags, got: %s", im0.Prompt)
+	}
+
+	im1, err := srv.DB.GetImage(ep.PlanSlides[1].ImageID)
+	if err != nil {
+		t.Fatalf("GetImage slide 1 failed: %v", err)
+	}
+	if !strings.Contains(im1.Prompt, narrTag) || !strings.Contains(im1.Prompt, bubTag) {
+		t.Fatalf("SB-002 storyboard slide must default to BOTH narration & bubble tags, got: %s", im1.Prompt)
+	}
+
+	im2, err := srv.DB.GetImage(ep.PlanSlides[2].ImageID)
+	if err != nil {
+		t.Fatalf("GetImage slide 2 failed: %v", err)
+	}
+	if !strings.Contains(im2.Prompt, narrTag) || strings.Contains(im2.Prompt, bubTag) {
+		t.Fatalf("SB-004 slide with ComicBubble=false must keep narration tag and omit bubble tag, got: %s", im2.Prompt)
+	}
+}
