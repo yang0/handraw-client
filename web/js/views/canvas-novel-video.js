@@ -9,6 +9,47 @@ function appendSafe(parent, ...items) {
   return parent;
 }
 
+const expandedAdvNodeIds = new Set();
+
+// Progressive-disclosure drawer for node cards (#354): keeps cards clean & newcomer-friendly
+// upfront while preserving 100% of expert controls 1 click away without full-canvas re-renders.
+export function buildNodeAdvancedDrawer(nodeId, titleLabel, summaryText, onToggle, ...children) {
+  const key = String(nodeId || "");
+  let isOpen = key ? expandedAdvNodeIds.has(key) : false;
+  const chevEl = el("span", { class: "pc-node-adv-chev", "aria-hidden": "true" }, isOpen ? "▴" : "▾");
+  const sumEl = el("span", { class: "pc-node-adv-summary", title: summaryText || "" }, summaryText || "");
+  const bodyEl = el("div", { class: "pc-node-adv-body", hidden: !isOpen });
+  appendSafe(bodyEl, ...children);
+
+  const wrapEl = el("div", { class: "pc-node-adv-drawer" + (isOpen ? " is-open" : "") });
+  const toggleBtn = el("button", {
+    type: "button",
+    class: "pc-node-adv-toggle",
+    "aria-expanded": isOpen ? "true" : "false",
+    onClick: (ev) => {
+      ev.stopPropagation();
+      isOpen = !isOpen;
+      if (key) {
+        if (isOpen) expandedAdvNodeIds.add(key);
+        else expandedAdvNodeIds.delete(key);
+      }
+      bodyEl.hidden = !isOpen;
+      chevEl.textContent = isOpen ? "▴" : "▾";
+      toggleBtn.setAttribute("aria-expanded", isOpen ? "true" : "false");
+      wrapEl.classList.toggle("is-open", isOpen);
+      if (typeof onToggle === "function") {
+        requestAnimationFrame(() => onToggle(isOpen));
+      }
+    },
+  },
+    el("span", { class: "pc-node-adv-label" }, titleLabel || "⚙️ 高级定制"),
+    sumEl,
+    chevEl
+  );
+  wrapEl.append(toggleBtn, bodyEl);
+  return wrapEl;
+}
+
 export const QUICK_VOCAL_PRESETS = [
   { label: "沉稳说书男", prompt: "28岁青年男性说书人，低沉磁性男中音，吐字干净沉稳、富有影视叙事张力" },
   { label: "10岁清亮男童", prompt: "十岁质朴农家男童音，尚未变声的清亮稚嫩小男孩嗓音，音调偏高干净、透着倔强与懂事" },
@@ -927,6 +968,7 @@ export function createNovelVideoController({
   renderWorkspace,
   xhsBatch,
   autoSaveExecutedCanvas = null,
+  drawEdges = null,
 }) {
   const busyByKey = new Map();
   const renderStampByKey = new Map();
@@ -2404,23 +2446,23 @@ export function createNovelVideoController({
       }, `🚀 批量合成 (${readyItems.length} 集)`) : null
     );
 
-    appendSafe(wrap,
-      keyBar,
+    const engShort = (node.audioEngine || "auto") === "seed_tts_2_0" ? "TTS2.0" : "Seed-Audio";
+    const presShort = (node.presentationMode || "webtoon_cinema") === "page_spotlight" ? "整页稳态" : "60fps长卷";
+    const subShort = (node.subtitleStyle || "none") === "none" ? "原漫无字幕" : "烧录字幕";
+    const advVideoDrawer = buildNodeAdvancedDrawer(
+      node.id,
+      "⚙️ 音画高级参数",
+      `${engShort} · ${presShort} · ${subShort}`,
+      () => { if (typeof drawEdges === "function") drawEdges(); },
       el("label", { class: "pc-xhs-field" },
         el("span", null, "🎭 有声演播引擎"),
         engineSel
       ),
-      narrVoiceBox,
       el("label", { class: "pc-xhs-field" },
         el("span", null, "📜 60fps 画面演播与转场方式（不裁切原漫文字）"),
         presSel
       ),
       dlgRow,
-      el("label", { class: "pc-xhs-field" },
-        el("span", null, "🎵 配乐基调（支持 AI 自动推荐与自然语言自由配器）"),
-        bgmSel,
-        bgmPromptIn
-      ),
       el("label", { class: "pc-xhs-field" },
         el("span", null, "✨ 2.5D 前景动态氛围"),
         atmosSel
@@ -2428,11 +2470,22 @@ export function createNovelVideoController({
       el("label", { class: "pc-xhs-field" },
         el("span", null, "💬 字幕模式（原图自带气泡文字默认不烧录）"),
         subSel
+      )
+    );
+
+    appendSafe(wrap,
+      keyBar,
+      narrVoiceBox,
+      el("label", { class: "pc-xhs-field" },
+        el("span", null, "🎵 配乐基调（支持 AI 自动推荐与自然语言自由配器）"),
+        bgmSel,
+        bgmPromptIn
       ),
       epRow,
       busyBox,
       videoThumbBox,
-      actions
+      actions,
+      advVideoDrawer
     );
     return [wrap];
   }

@@ -293,6 +293,7 @@ export function createCanvasArchitectController({
   let targetSavedDoc = null; // { id, name, updatedAt, rawDoc, graph } when refactoring a saved canvas from blank onboarding
   let forceFreshOnOpenCanvas = false; // true only if user explicitly toggles "新建另一套画布" while an existing canvas is open
   let forceFreshNextTurn = false;
+  let hasAnimatedOpen = false;
   let animTimers = [];
   const animatingNodeIds = new Set();
   const animatingEdgeIds = new Set();
@@ -478,12 +479,7 @@ export function createCanvasArchitectController({
     }
   }
 
-  // Close on backdrop click or Escape ONLY when current canvas already has nodes (so blank onboarding doesn't close accidentally).
-  overlayHost.addEventListener("mousedown", (ev) => {
-    if (ev.target === overlayHost && state.onboardingActive && !state.architectBusy && state.graph?.nodes?.length > 0) {
-      closeDialogToCurrentCanvas();
-    }
-  });
+  // Escape returns to current canvas ONLY when current canvas already has nodes (so blank onboarding doesn't close accidentally).
   window.addEventListener("keydown", (ev) => {
     if (ev.key === "Escape" && state.onboardingActive && !state.architectBusy && state.graph?.nodes?.length > 0) {
       ev.stopPropagation();
@@ -1647,10 +1643,14 @@ export function createCanvasArchitectController({
   function paint({ scrollToBottom = false, focusInput = false } = {}) {
     ensureArchitectState();
     if (!state.onboardingActive) {
+      hasAnimatedOpen = false;
       overlayHost.classList.add("hidden");
       clear(overlayHost);
       return;
     }
+    const prevScrollEl = overlayHost.querySelector(".pc-architect-scroll-body");
+    const prevScrollTop = prevScrollEl ? prevScrollEl.scrollTop : 0;
+
     overlayHost.classList.remove("hidden");
     clear(overlayHost);
 
@@ -1725,12 +1725,26 @@ export function createCanvasArchitectController({
       topRightActs
     );
 
+    const firstEnter = !hasAnimatedOpen;
+    hasAnimatedOpen = true;
+
+    const topBarEl = el("div", { class: "pc-architect-topbar" },
+      el("div", { class: "pc-architect-inner" }, headEl)
+    );
+
     if (showSavedDocsView) {
-      const card = el("div", { class: "pc-architect-card", role: "dialog", "aria-label": "选择已有画布打开或整改" },
-        headEl,
-        renderSavedDocsPanel(docs)
+      const scrollBody = el("div", { class: "pc-architect-scroll-body" },
+        el("div", { class: "pc-architect-inner pc-architect-body-stack" },
+          renderSavedDocsPanel(docs)
+        )
       );
-      overlayHost.appendChild(card);
+      const pageEl = el("div", {
+        class: "pc-architect-page" + (firstEnter ? " is-first-enter" : ""),
+        role: "region",
+        "aria-label": "选择已有画布打开或整改",
+      }, topBarEl, scrollBody);
+      overlayHost.appendChild(pageEl);
+      if (prevScrollTop > 0) scrollBody.scrollTop = prevScrollTop;
       return;
     }
 
@@ -1945,29 +1959,41 @@ export function createCanvasArchitectController({
       )
     );
 
-    const card = el("div", {
-      class: "pc-architect-card" + (hasTurns ? " has-thread" : ""),
-      role: "dialog",
-      "aria-label": "AI 画布工作流共创与整改对话框",
-    },
-      headEl,
-      targetBanner,
-      presetsSection,
-      threadEl,
-      composerBox,
-      recentStrip
+    const scrollBody = el("div", { class: "pc-architect-scroll-body" },
+      el("div", { class: "pc-architect-inner pc-architect-body-stack" },
+        targetBanner,
+        presetsSection,
+        threadEl,
+        recentStrip
+      )
     );
 
-    overlayHost.appendChild(card);
+    const dockEl = el("div", { class: "pc-architect-dock" },
+      el("div", { class: "pc-architect-inner" }, composerBox)
+    );
 
-    if (scrollToBottom && threadEl) {
+    const pageEl = el("div", {
+      class: "pc-architect-page" + (hasTurns ? " has-thread" : "") + (firstEnter ? " is-first-enter" : ""),
+      role: "region",
+      "aria-label": "AI 画布工作流共创与整改工作台",
+    },
+      topBarEl,
+      scrollBody,
+      dockEl
+    );
+
+    overlayHost.appendChild(pageEl);
+
+    if (scrollToBottom) {
       requestAnimationFrame(() => {
-        threadEl.scrollTop = threadEl.scrollHeight;
+        scrollBody.scrollTop = scrollBody.scrollHeight;
       });
+    } else if (prevScrollTop > 0) {
+      scrollBody.scrollTop = prevScrollTop;
     }
     if (focusInput && !state.architectBusy) {
       requestAnimationFrame(() => {
-        inputTa.focus();
+        inputTa.focus({ preventScroll: true });
       });
     }
   }
@@ -1990,6 +2016,7 @@ export function createCanvasArchitectController({
     targetSavedDoc = null;
     forceFreshOnOpenCanvas = false;
     forceFreshNextTurn = false;
+    hasAnimatedOpen = false;
     state.onboardingActive = true;
     state.materializing = false;
     state.architectMessages = [];
@@ -2006,6 +2033,7 @@ export function createCanvasArchitectController({
       novelBooksList = null;
       targetSavedDoc = null;
       showSavedDocsView = false;
+      hasAnimatedOpen = false;
       forceFreshOnOpenCanvas = Boolean(fresh && state.graph?.nodes?.length);
       state.architectMessages = [];
       state.onboardingActive = true;
@@ -2014,6 +2042,7 @@ export function createCanvasArchitectController({
       paint({ focusInput: true });
     },
     openRefactorForSavedDoc: (docId) => {
+      hasAnimatedOpen = false;
       state.onboardingActive = true;
       state.activePanel = "";
       renderWorkspace();

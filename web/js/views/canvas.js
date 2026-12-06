@@ -2469,6 +2469,32 @@ export async function renderCanvas(host, ctx, params = {}) {
     openRefPickerForList,
   });
 
+  const novelStepperBar = el("div", {
+    class: "pc-novel-stepper-bar hidden",
+    role: "navigation",
+    "aria-label": "漫剧制作步骤导航",
+  });
+
+  function focusNodeInViewport(nodeId) {
+    const target = state.graph.nodes.find((n) => n.id === nodeId);
+    if (!target) return;
+    const card = findMountedCardEl(nodeId);
+    const w = card?.offsetWidth || defaultNodeWidth(target.type) || 340;
+    const bw = Math.max(360, scrollBoard.clientWidth);
+    const nextScale = Math.max(0.65, Math.min(1.0, state.scale || 0.85));
+    state.scale = +nextScale.toFixed(2);
+    scrollBoard.scrollLeft = 0;
+    scrollBoard.scrollTop = 0;
+    state.panX = Math.round(bw * 0.5 - (Number(target.x || 0) + w * 0.5) * state.scale);
+    state.panY = Math.round(68 - Number(target.y || 0) * state.scale);
+    applyTransform();
+    if (card) {
+      card.classList.remove("is-entry-pulse");
+      void card.offsetWidth;
+      card.classList.add("is-entry-pulse");
+    }
+  }
+
   const novelPromo = createNovelPromoController({
     state,
     ctx,
@@ -2483,9 +2509,12 @@ export async function renderCanvas(host, ctx, params = {}) {
     autoSaveExecutedCanvas: (...args) => autoSaveExecutedCanvas(...args),
     openContinuationCanvas: (...args) => openContinuationCanvas(...args),
     openCanvasById: (...args) => openCanvasDocById(...args),
+    drawEdges: () => drawEdges(),
+    focusNodeInViewport: (id) => focusNodeInViewport(id),
   });
 
   const workspaceArea = el("div", { class: "pc-workspace" },
+    novelStepperBar,
     floatingControls,
     edgeActionsBar,
     scrollBoard,
@@ -2591,7 +2620,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     scrollBoard.scrollLeft = 0;
     scrollBoard.scrollTop = 0;
     state.panX = Math.round(36 - minX * state.scale);
-    state.panY = Math.round(56 - minY * state.scale);
+    state.panY = Math.round(66 - minY * state.scale);
     applyTransform();
   }
 
@@ -2611,8 +2640,15 @@ export async function renderCanvas(host, ctx, params = {}) {
     };
     nodes.forEach((n) => getDepth(n.id));
     const maxDepth = Math.max(1, ...Array.from(depth.values()));
+    const hasNovelVideo = nodes.some((n) => n.type === "novel_video");
     nodes.forEach((n) => {
-      if (n.type === "output" || n.type === "copy" || n.type === "batch_runner" || n.type === "novel_director") depth.set(n.id, Math.max(depth.get(n.id) || 1, maxDepth));
+      if (n.type === "output" || n.type === "copy" || n.type === "batch_runner") {
+        depth.set(n.id, Math.max(depth.get(n.id) || 1, maxDepth));
+      } else if (n.type === "novel_director" && !hasNovelVideo) {
+        depth.set(n.id, Math.max(depth.get(n.id) || 1, maxDepth));
+      } else if (n.type === "novel_video") {
+        depth.set(n.id, Math.max(depth.get(n.id) || 2, maxDepth));
+      }
     });
     const outDepth = Math.max(1, ...nodes.filter((n) => n.type === "output" || n.type === "copy").map((n) => depth.get(n.id) || 1));
     nodes.forEach((n) => {
@@ -2630,7 +2666,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     sortedCols.forEach((c) => {
       const colNodes = cols.get(c);
       let colMaxW = 300;
-      let curY = 56;
+      let curY = 66;
       colNodes.forEach((n) => {
         const card = findMountedCardEl(n.id);
         const w = card?.offsetWidth || defaultNodeWidth(n.type);
@@ -5161,6 +5197,9 @@ export async function renderCanvas(host, ctx, params = {}) {
     canvasArchitect.paint();
     if (novelPromo && typeof novelPromo.syncHeaderProjectSlot === "function") {
       novelPromo.syncHeaderProjectSlot(novelProjectSlot);
+    }
+    if (novelPromo && typeof novelPromo.syncPipelineStepperBar === "function") {
+      novelPromo.syncPipelineStepperBar(novelStepperBar, { hidden: onboarding || guided || Boolean(state.materializing) });
     }
     updateStatusAndSummaries();
     renderDrawer();

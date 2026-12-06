@@ -9302,47 +9302,72 @@ dialog.modal-resource-editor .modal-body {
   inset: 0;
   z-index: 26;
   display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 20px 24px;
-  background: radial-gradient(circle at 50% 44%, color-mix(in srgb, var(--paper) 82%, transparent), color-mix(in srgb, var(--bg, #f6f2eb) 92%, transparent));
-  backdrop-filter: blur(2px);
-  overflow-y: auto;
-  transition: opacity 0.2s ease;
+  flex-direction: column;
+  background: var(--bg, #f6f2eb);
+  overflow: hidden;
+  transition: opacity 0.18s ease;
 }
 .pc-architect-backdrop.is-closing {
   opacity: 0;
   pointer-events: none;
 }
 
-.pc-architect-card {
-  width: min(860px, 96vw);
-  max-height: min(84vh, 760px);
+.pc-architect-page {
+  width: 100%;
+  height: 100%;
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  padding: 22px 24px;
-  border-radius: 16px;
-  background: var(--surface, #fffdf9);
-  border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--line));
-  box-shadow: 0 22px 54px rgba(32, 24, 18, 0.11), 0 2px 10px rgba(181, 83, 47, 0.06);
-  animation: pcArchitectCardIn 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+  min-height: 0;
+  background: radial-gradient(circle at 50% 0%, color-mix(in srgb, var(--accent) 4%, var(--surface, #fffdf9)), var(--bg, #f6f2eb) 72%);
 }
-.pc-architect-card.is-closing {
-  transform: scale(0.96) translateY(8px);
+.pc-architect-page.is-first-enter {
+  animation: pcArchitectPageFade 0.2s ease-out;
+}
+.pc-architect-page.is-closing {
   opacity: 0;
-  transition: transform 0.19s ease, opacity 0.19s ease;
+  transition: opacity 0.16s ease;
 }
 
-@keyframes pcArchitectCardIn {
-  from {
-    opacity: 0;
-    transform: translateY(12px) scale(0.985);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
+@keyframes pcArchitectPageFade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.pc-architect-inner {
+  width: min(1080px, 100%);
+  margin: 0 auto;
+  padding: 0 28px;
+  box-sizing: border-box;
+}
+
+.pc-architect-topbar {
+  flex-shrink: 0;
+  padding: 16px 0 14px;
+  background: color-mix(in srgb, var(--surface, #fffdf9) 92%, var(--paper));
+  border-bottom: 1px solid var(--line);
+}
+
+.pc-architect-scroll-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  overflow-anchor: none;
+  padding: 20px 0 24px;
+}
+
+.pc-architect-body-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.pc-architect-dock {
+  flex-shrink: 0;
+  padding: 12px 0 16px;
+  background: color-mix(in srgb, var(--surface, #fffdf9) 94%, var(--paper));
+  border-top: 1px solid var(--line);
 }
 
 .pc-architect-head {
@@ -9541,9 +9566,7 @@ dialog.modal-resource-editor .modal-body {
 .pc-architect-docs-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  max-height: 46vh;
-  overflow-y: auto;
+  gap: 7px;
   padding-right: 2px;
 }
 .pc-architect-doc-row {
@@ -9567,10 +9590,8 @@ dialog.modal-resource-editor .modal-body {
 .pc-architect-thread {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  max-height: 44vh;
-  overflow-y: auto;
-  padding: 4px 4px 4px 2px;
+  gap: 14px;
+  padding: 2px 0;
 }
 .pc-architect-msg {
   display: flex;
@@ -9784,11 +9805,9 @@ dialog.modal-resource-editor .modal-body {
   border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--line));
 }
 .pc-architect-book-grid {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  max-height: 128px;
-  overflow-y: auto;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 8px;
 }
 .pc-architect-book-chip {
   display: flex;
@@ -9925,7 +9944,7 @@ dialog.modal-resource-editor .modal-body {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .pc-architect-card,
+  .pc-architect-page,
   .pc-node.is-materializing,
   .pc-node.is-entry-pulse,
   .pc-edges .pc-wire-line.is-drawing,
@@ -9939,6 +9958,125 @@ dialog.modal-resource-editor .modal-body {
   .pc-architect-doc-row {
     transition: none !important;
   }
+}
+
+/* ==================== Progressive Disclosure Drawer & 5-Step Pipeline Bar (#354) ==================== */
+.pc-node-adv-drawer {
+  display: flex;
+  flex-direction: column;
+  border-radius: 8px;
+  border: 1px dashed color-mix(in srgb, var(--ink) 16%, var(--line));
+  background: color-mix(in srgb, var(--paper) 65%, transparent);
+  overflow: hidden;
+}
+.pc-node-adv-drawer.is-open {
+  border-style: solid;
+  border-color: color-mix(in srgb, var(--accent) 28%, var(--line));
+  background: var(--paper);
+}
+.pc-node-adv-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  padding: 5px 8px;
+  border: none;
+  background: transparent;
+  color: var(--ink);
+  font-size: 11.5px;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+.pc-node-adv-toggle:hover {
+  background: color-mix(in srgb, var(--accent) 6%, var(--paper));
+  color: var(--accent);
+}
+.pc-node-adv-label {
+  font-weight: 600;
+  flex-shrink: 0;
+}
+.pc-node-adv-summary {
+  flex: 1;
+  min-width: 0;
+  font-size: 10.5px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
+}
+.pc-node-adv-chev {
+  font-size: 10px;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.pc-node-adv-body {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 7px 9px 9px;
+  border-top: 1px solid var(--line);
+}
+.pc-node-adv-body[hidden] {
+  display: none !important;
+}
+
+.pc-novel-stepper-bar {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 18;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 9px;
+  max-width: calc(100% - 28px);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--surface, #fffdf9) 95%, var(--paper));
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--line));
+  box-shadow: 0 6px 20px rgba(32, 24, 18, 0.08);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.pc-novel-stepper-bar::-webkit-scrollbar {
+  display: none;
+}
+.pc-novel-step-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11.5px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.pc-novel-step-pill:hover {
+  background: color-mix(in srgb, var(--accent) 7%, var(--paper));
+  color: var(--ink);
+}
+.pc-novel-step-pill.is-done {
+  color: #25694b;
+  background: rgba(46, 125, 91, 0.08);
+}
+.pc-novel-step-pill.is-next {
+  color: var(--accent);
+  font-weight: 700;
+  background: color-mix(in srgb, var(--accent) 11%, var(--surface, #fff));
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+}
+.pc-novel-step-arrow {
+  color: var(--muted);
+  opacity: 0.55;
+  font-size: 11px;
+  user-select: none;
 }
 
 
