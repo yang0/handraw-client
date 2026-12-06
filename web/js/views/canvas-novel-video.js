@@ -101,6 +101,7 @@ const TRANSITION_PRESET_OPTIONS = [
 ];
 
 const BGM_MOOD_OPTIONS = [
+  ["auto", "✨ AI 导演自动推荐（按题材与剧情自由配器 · 推荐）"],
   ["palace_suspense", "🏮 古风悬疑（古琴低音弦与空灵泛音）"],
   ["epic_tension", "⚔️ 燃战对峙（脉冲张力弦垫）"],
   ["warm_melancholy", "🍂 质朴叙事（竹笛温润泛音留白）"],
@@ -172,7 +173,8 @@ export function normalizeNovelVideoNode(n) {
     narratorAuditionLine: String(n?.narratorAuditionLine || ""),
     narratorSpeed: Number.isFinite(spd) && spd >= 0.7 && spd <= 1.4 ? spd : 1.08,
     dialogueEnabled: n?.dialogueEnabled !== false,
-    bgmMood: BGM_MOOD_OPTIONS.some(([k]) => k === n?.bgmMood) ? n.bgmMood : "palace_suspense",
+    bgmMood: BGM_MOOD_OPTIONS.some(([k]) => k === n?.bgmMood) ? n.bgmMood : "auto",
+    bgmPrompt: String(n?.bgmPrompt || ""),
     bgmVolume: Number.isFinite(Number(n?.bgmVolume)) ? Math.max(0, Math.min(1, Number(n.bgmVolume))) : 0.24,
     sfxEnabled: n?.sfxEnabled !== false,
     atmosphereMode: ATMOSPHERE_OPTIONS.some(([k]) => k === n?.atmosphereMode) ? n.atmosphereMode : "auto",
@@ -194,7 +196,8 @@ export function extractVideoConfigFromNode(vNode) {
     narratorAuditionLine: clean.narratorAuditionLine || "",
     narratorSpeed: clean.narratorSpeed,
     dialogueEnabled: clean.dialogueEnabled !== false,
-    bgmMood: clean.bgmMood || "palace_suspense",
+    bgmMood: clean.bgmMood || "auto",
+    bgmPrompt: clean.bgmPrompt || "",
     bgmVolume: clean.bgmVolume ?? 0.24,
     sfxEnabled: clean.sfxEnabled !== false,
     atmosphereMode: clean.atmosphereMode || "auto",
@@ -2025,12 +2028,34 @@ export function createNovelVideoController({
     });
 
     const bgmSel = el("select", { class: "select select-sm", style: { flex: "1" } },
-      ...BGM_MOOD_OPTIONS.map(([v, l]) => el("option", { value: v, selected: (node.bgmMood || "palace_suspense") === v }, l))
+      ...BGM_MOOD_OPTIONS.map(([v, l]) => el("option", { value: v, selected: (node.bgmMood || "auto") === v }, l))
     );
     bgmSel.addEventListener("change", () => {
       node.bgmMood = bgmSel.value;
-      recordEdit(false);
+      recordEdit(true);
     });
+
+    const bgmPromptIn = (node.bgmMood || "auto") !== "none"
+      ? (() => {
+          const inp = el("input", {
+            type: "text",
+            class: "input",
+            value: node.bgmPrompt || "",
+            placeholder: (node.bgmMood || "auto") === "auto"
+              ? "选填：留空由 AI 按每集剧情自由配器；也可手写如「苍凉洞箫+古琴+低音大提琴」"
+              : "选填：补充乐器或情绪细节（如「加二胡独奏与克制低音鼓点」）",
+            style: { width: "100%", fontSize: "11px", padding: "4px 8px", marginTop: "4px" },
+          });
+          inp.addEventListener("input", () => {
+            node.bgmPrompt = inp.value;
+          });
+          inp.addEventListener("change", () => {
+            node.bgmPrompt = inp.value.trim();
+            recordEdit(false);
+          });
+          return inp;
+        })()
+      : null;
 
     const atmosSel = el("select", { class: "select select-sm", style: { flex: "1" } },
       ...ATMOSPHERE_OPTIONS.map(([v, l]) => el("option", { value: v, selected: (node.atmosphereMode || "auto") === v }, l))
@@ -2276,8 +2301,9 @@ export function createNovelVideoController({
       ),
       dlgRow,
       el("label", { class: "pc-xhs-field" },
-        el("span", null, "🎵 配乐基调"),
-        bgmSel
+        el("span", null, "🎵 配乐基调（支持 AI 自动推荐与自然语言自由配器）"),
+        bgmSel,
+        bgmPromptIn
       ),
       el("label", { class: "pc-xhs-field" },
         el("span", null, "✨ 2.5D 前景动态氛围"),

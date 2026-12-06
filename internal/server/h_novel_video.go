@@ -80,7 +80,8 @@ func (s *Server) canvasNovelVideoConfig(w http.ResponseWriter, r *http.Request) 
 			{"id": "seed_tts_2_0", "label": "🎙️ 豆包语音 Seed-TTS-2.0（指定角色音色库逐句拼接）"},
 		},
 		"bgmMoods": []map[string]string{
-			{"id": "palace_suspense", "label": "🏮 古风悬疑（古琴低音弦与空灵泛音 · 推荐）"},
+			{"id": "auto", "label": "✨ AI 导演自动推荐（按题材与剧情自由配器与情绪弧线 · 推荐）"},
+			{"id": "palace_suspense", "label": "🏮 古风悬疑（古琴低音弦与空灵泛音）"},
 			{"id": "epic_tension", "label": "⚔️ 燃战对峙（低频脉冲与张力弦垫）"},
 			{"id": "warm_melancholy", "label": "🍂 质朴叙事（竹笛温润泛音与情绪留白）"},
 			{"id": "mystery_night", "label": "🌙 诡谲暗夜（深潜悬念低频）"},
@@ -779,10 +780,18 @@ func (s *Server) generateEpisodeBeatsWithAIFallback(
 		povHint = "第三人称电影感说书"
 	}
 
+	bgmInstruction := fmt.Sprintf("基调偏好=%s", cfg.BGMMood)
+	if cfg.BGMMood == "auto" {
+		bgmInstruction = "由你全权 AI 推荐设计：不要局限于固定模板，请结合小说题材、时代背景与本集剧情转折，自由挑选最契合的乐器组合与配乐风格（如仙侠用古琴竹笛大提琴、都市悬疑用钢琴低频脉冲、科幻用合成器氛围垫、武侠用箫与战鼓、甜宠日常用木吉他与轻钢琴等）"
+	}
+	if strings.TrimSpace(cfg.BGMPrompt) != "" {
+		bgmInstruction += "；用户指定风格倾向：「" + strings.TrimSpace(cfg.BGMPrompt) + "」"
+	}
+
 	sysPrompt := fmt.Sprintf(`你是顶级有声漫画与电影广播剧总导演（统筹配音剧本、真实动作拟音 SFX/Foley 与影视配乐编排）。由于视频画面直接完整呈现带旁白框与对白气泡的漫画原图（不额外压制冲突字幕），请你为以下 %d 页漫画编写「声画严丝合缝、音效与配乐极具电影临场感」的逐页演播与拟音剧本。
 核心铁律：
 1. 忠实对齐漫画气泡与旁白：若某页分镜描述中已写明旁白短句或人物气泡台词（「…」/『…』/“…”），必须按从上到下的阅读顺序优先忠实还原这些台词原文（切勿念出「大格构图/斜角特写」等纯美术作画指令）。
-2. 整集配乐编排 scoreDirection（35~85字）：结合配乐基调（%s）与小说题材，明确写出开场乐器入场、中段冲突推进与结尾悬念收束的电影配乐弧线（如古琴/竹笛/低音大提琴/鼓点等具体乐器层次）。
+2. 整集配乐编排 scoreDirection（35~85字）：%s。明确写出开场乐器入场、中段冲突推进与结尾悬念收束的电影配乐弧线（具体到乐器层次）。
 3. 逐页高颗粒度动作与环境拟音 sceneFoley（14~34字，每页必填不可留空！）：紧扣该页画面与台词中的物理动作与道具（例如：草鞋踩土路停步与卸下柴捆摩擦声、竹旱烟杆磕鞋底啪嗒两声随后咚地按落木桌、碎银滚落桌面叮当清脆碰撞、老旧马车木轮吱呀碾过土路、油灯芯微爆与夜风吹过漏风屋檐等），供音频大模型生成逼真的临场音效！
 4. 每页提取 1~3 个演播节拍（每页总台词 15~55 字），运用自然韵律标点增强呼吸张力；%s
 5. 严格只输出合法 JSON 对象：
@@ -797,7 +806,7 @@ func (s *Server) generateEpisodeBeatsWithAIFallback(
       ]
     }
   ]
-}`, len(slides), cfg.BGMMood, dialogueRule)
+}`, len(slides), bgmInstruction, dialogueRule)
 
 	var userPrompt strings.Builder
 	fmt.Fprintf(&userPrompt, "【本集标题】%s\n【叙事视角】%s\n", it.Topic, povHint)
@@ -1234,9 +1243,16 @@ func (s *Server) enrichTimelineAudioDirection(ctx context.Context, tl *NovelVide
   ]
 }`
 
+	bgmMoodPrompt := tl.Config.BGMMood
+	if bgmMoodPrompt == "auto" {
+		bgmMoodPrompt = "AI自动推荐（不限固定模板，请完全根据小说题材、时代背景与本集剧情张力自由选择最契合的乐器组合与配乐风格）"
+	}
+	if strings.TrimSpace(tl.Config.BGMPrompt) != "" {
+		bgmMoodPrompt += "；用户补充配乐偏好：" + strings.TrimSpace(tl.Config.BGMPrompt)
+	}
 	userPrompt := fmt.Sprintf("【小说书名】%s\n【题材风格】%s\n【时代背景】%s\n【本集标题】%s\n【选定配乐基调】%s\n【逐页演播台词】\n%s",
 		firstStr(bibleTitle, "连载小说"), firstStr(bibleGenre, "东方幻想/古风叙事"), firstStr(bibleEra, "古代"),
-		firstStr(tl.Title, "第1集"), tl.Config.BGMMood, shotsPrompt.String())
+		firstStr(tl.Title, "第1集"), bgmMoodPrompt, shotsPrompt.String())
 
 	modelRef := strings.TrimSpace(tl.Config.ScriptModelRef)
 	if modelRef == "" && tl.BatchID != "" {
@@ -1282,7 +1298,7 @@ func (s *Server) enrichTimelineAudioDirection(ctx context.Context, tl *NovelVide
 
 	// Deterministic safety net so EVERY episode has audible score direction & vivid Foley even offline!
 	if needScore && strings.TrimSpace(tl.ScoreDirection) == "" {
-		tl.ScoreDirection = defaultScoreDirectionForMood(tl.Config.BGMMood, bibleGenre)
+		tl.ScoreDirection = firstStr(strings.TrimSpace(tl.Config.BGMPrompt), defaultScoreDirectionForMood(tl.Config.BGMMood, bibleGenre))
 	}
 	for i := range tl.Shots {
 		if force || strings.TrimSpace(tl.Shots[i].SceneFoley) == "" {
@@ -1320,7 +1336,11 @@ func (s *Server) canvasNovelVideoDirectAudio(w http.ResponseWriter, r *http.Requ
 		tl = loaded
 	}
 	if body.Config != nil {
-		tl.Config = NormalizeNovelVideoConfig(*body.Config)
+		newCfg := NormalizeNovelVideoConfig(*body.Config)
+		if newCfg.BGMMood != tl.Config.BGMMood || newCfg.BGMPrompt != tl.Config.BGMPrompt {
+			tl.ScoreDirection = ""
+		}
+		tl.Config = newCfg
 	}
 	effectiveBible := s.resolveEffectiveNovelBible(tl.BatchID, body.Bible)
 	applyBibleVoicesToTimeline(tl, effectiveBible)
@@ -1358,7 +1378,11 @@ func (s *Server) canvasNovelVideoTTS(w http.ResponseWriter, r *http.Request) (an
 		tl = loaded
 	}
 	if body.Config != nil {
-		tl.Config = NormalizeNovelVideoConfig(*body.Config)
+		newCfg := NormalizeNovelVideoConfig(*body.Config)
+		if newCfg.BGMMood != tl.Config.BGMMood || newCfg.BGMPrompt != tl.Config.BGMPrompt {
+			tl.ScoreDirection = ""
+		}
+		tl.Config = newCfg
 	}
 	effectiveBible := s.resolveEffectiveNovelBible(tl.BatchID, body.Bible)
 	applyBibleVoicesToTimeline(tl, effectiveBible)
@@ -1535,13 +1559,21 @@ func (s *Server) executeFullEpisodeVideoRender(
 		cp.BatchID = batchID
 		cp.TopicID = topicID
 		if overrideCfg != nil {
-			cp.Config = NormalizeNovelVideoConfig(*overrideCfg)
+			newCfg := NormalizeNovelVideoConfig(*overrideCfg)
+			if newCfg.BGMMood != cp.Config.BGMMood || newCfg.BGMPrompt != cp.Config.BGMPrompt {
+				cp.ScoreDirection = ""
+			}
+			cp.Config = newCfg
 		}
 		tl = &cp
 	} else if existing, lErr := s.loadNovelVideoTimeline(batchID, topicID); lErr == nil && len(existing.Shots) > 0 {
 		tl = existing
 		if overrideCfg != nil {
-			tl.Config = NormalizeNovelVideoConfig(*overrideCfg)
+			newCfg := NormalizeNovelVideoConfig(*overrideCfg)
+			if newCfg.BGMMood != tl.Config.BGMMood || newCfg.BGMPrompt != tl.Config.BGMPrompt {
+				tl.ScoreDirection = ""
+			}
+			tl.Config = newCfg
 		}
 	} else {
 		cfg := NovelVideoConfig{DialogueEnabled: true, SFXEnabled: true}

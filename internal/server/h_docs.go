@@ -96,7 +96,7 @@ func builtinTemplates() []workflowTemplate {
 					"id": "novel_video1", "type": "novel_video", "title": "5. 漫剧视频合成", "x": 1592, "y": 52,
 					"narratorVoiceId": "zh_male_dayi_saturn_bigtts",
 					"dialogueEnabled": true,
-					"bgmMood":         "palace_suspense",
+					"bgmMood":         "auto",
 					"sfxEnabled":      true,
 					"atmosphereMode":  "auto",
 					"subtitleStyle":   "none",

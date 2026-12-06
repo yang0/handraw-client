@@ -73,10 +73,25 @@ func extractAlignableRunes(s string) []rune {
 }
 
 // defaultScoreDirectionForMood returns a vivid, audible cinema score arc for Seed-Audio-1.5
-// so episodes reliably render unmistakable BGM instrumentation instead of dry speech (#350).
+// so episodes reliably render unmistakable BGM instrumentation instead of dry speech (#350, #351).
 func defaultScoreDirectionForMood(mood, genre string) string {
 	g := strings.TrimSpace(genre)
 	switch strings.ToLower(strings.TrimSpace(mood)) {
+	case "auto":
+		switch {
+		case strings.Contains(g, "科幻") || strings.Contains(g, "赛博") || strings.Contains(g, "末世") || strings.Contains(g, "机甲"):
+			return "开场由冷冽宽阔的模拟合成器氛围垫与低频电子脉冲清晰入场，中段随危机逼近加入紧绷的低音贝斯与金属质感节拍，结尾留出深空余韵渐弱"
+		case strings.Contains(g, "都市") || strings.Contains(g, "现代") || strings.Contains(g, "推理") || strings.Contains(g, "悬疑") || strings.Contains(g, "商战"):
+			return "开场由克制锐利的独奏钢琴单音与低频弦乐铺底建立电影质感，中段随人物心理博弈加入轻快紧张的弦乐拨奏与脉动节拍，结尾以悬停和弦收束"
+		case strings.Contains(g, "甜") || strings.Contains(g, "校园") || strings.Contains(g, "治愈") || strings.Contains(g, "日常"):
+			return "开场由明快温暖的原声木吉他与轻柔钢琴奏出清澈主旋律，中段配合情绪流动加入柔和弦乐衬托，结尾余韵轻盈舒缓收尾"
+		case strings.Contains(g, "武侠") || strings.Contains(g, "江湖") || strings.Contains(g, "战争") || strings.Contains(g, "历史"):
+			return "开场由苍劲洞箫与低沉中国大鼓奠定江湖厚重气场，中段随冲突激化加入凌厉二胡与紧促弦乐推进张力，结尾箫声与鼓韵悠长回响"
+		case strings.Contains(g, "仙侠") || strings.Contains(g, "修仙") || strings.Contains(g, "玄幻"):
+			return "开场由清越古琴拨弦与竹笛长音奠定古典仙侠山野意境，中段随命运转折渗入低沉大提琴弦乐铺陈厚重悬念张力，结尾琴音与弦乐余韵清晰延展收束"
+		default:
+			return "开场由清冷东方古琴泛音与电影低音弦乐清晰入场奠定叙事氛围，中段随剧情冲突逐步推高弦乐与低频节拍张力，结尾主旋律余韵悠长渐弱收束"
+		}
 	case "epic_tension":
 		return "开场低音大提琴与沉稳战鼓脉冲清晰铺入，中段随人物交锋加入紧迫弦乐拨奏推进张力，结尾以强力低频弦乐与鼓点余韵悬停收束"
 	case "warm_melancholy":
@@ -103,11 +118,11 @@ func openingScoreStageCue(mood, scoreDir string) string {
 		return "深沉冷冽的悬疑弦乐与空灵泛音清晰入场，拉满暗夜未知感"
 	case "none":
 		return ""
-	default:
+	default: // auto | palace_suspense | custom
 		if strings.TrimSpace(scoreDir) != "" {
-			return "影视原声配乐清晰响起：" + firstNRunes(strings.TrimRight(strings.TrimSpace(scoreDir), "。； "), 44)
+			return "影视原声配乐清晰响起：" + firstNRunes(strings.TrimRight(strings.TrimSpace(scoreDir), "。； "), 48)
 		}
-		return "清冷东方古琴泛音与低音弦乐配乐清晰奏响，奠定电影级古风悬疑质感"
+		return "定制电影原声配乐清晰奏响，迅速奠定故事时代质感与情绪基调"
 	}
 }
 
@@ -230,8 +245,8 @@ func computeTimelineAudioSignature(tl *NovelVideoTimeline, bible *NovelBible) st
 	cfg := NormalizeNovelVideoConfig(tl.Config)
 	boundChar, narrDesc, narrVID, charProfID, charProfName := resolveEffectiveNarratorAndCast(cfg, bible)
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "v2|eng=%s|bgm=%s|vol=%.2f|cbgm=%s|sfx=%v|spd=%.2f|nv=%s|np=%s|sd=%s|",
-		cfg.AudioEngine, cfg.BGMMood, cfg.BGMVolume, cfg.CustomBGMPath, cfg.SFXEnabled,
+	fmt.Fprintf(&sb, "v2|eng=%s|bgm=%s|bgmp=%s|vol=%.2f|cbgm=%s|sfx=%v|spd=%.2f|nv=%s|np=%s|sd=%s|",
+		cfg.AudioEngine, cfg.BGMMood, cfg.BGMPrompt, cfg.BGMVolume, cfg.CustomBGMPath, cfg.SFXEnabled,
 		cfg.NarratorSpeed, narrVID, narrDesc, strings.TrimSpace(tl.ScoreDirection))
 	if boundChar != nil {
 		fmt.Fprintf(&sb, "bound=%s:%s:%s:%s|", boundChar.ID, boundChar.Name, boundChar.VoiceID, boundChar.VoicePrompt)
@@ -265,7 +280,7 @@ func buildSeedAudio15SoundScriptPrompt(tl *NovelVideoTimeline, bible *NovelBible
 	if bible != nil {
 		bibleGenre = bible.Genre
 	}
-	scoreArc := firstStr(strings.TrimSpace(tl.ScoreDirection), defaultScoreDirectionForMood(cfg.BGMMood, bibleGenre))
+	scoreArc := firstStr(strings.TrimSpace(tl.ScoreDirection), strings.TrimSpace(cfg.BGMPrompt), defaultScoreDirectionForMood(cfg.BGMMood, bibleGenre))
 
 	// 1. Cinema Radio-Drama Production & Audible Score Direction (#350)
 	if cfg.BGMMood == "none" {

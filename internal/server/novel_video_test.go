@@ -831,3 +831,36 @@ func TestNovelVideoTTSAndRenderHonorUpdatedBibleAndEnrichFoley(t *testing.T) {
 		t.Fatalf("expected fresh AudioSignature stamped on timeline, got %q (old=%q)", resp.Timeline.AudioSignature, oldSig)
 	}
 }
+
+func TestNovelVideoAutoBGMAndCustomBGMPrompt(t *testing.T) {
+	// 1. Default BGMMood is "auto" (AI-recommended)
+	cfg := NormalizeNovelVideoConfig(NovelVideoConfig{})
+	if cfg.BGMMood != "auto" {
+		t.Fatalf("expected default BGMMood='auto', got %q", cfg.BGMMood)
+	}
+
+	// 2. Genre-aware auto score directions differ across genres
+	xianxia := defaultScoreDirectionForMood("auto", "古典仙侠修仙")
+	scifi := defaultScoreDirectionForMood("auto", "赛博朋克科幻")
+	urban := defaultScoreDirectionForMood("auto", "都市悬疑推理")
+	if !strings.Contains(xianxia, "古琴") || !strings.Contains(scifi, "合成器") || !strings.Contains(urban, "钢琴") {
+		t.Fatalf("expected genre-tailored auto score arcs, got xianxia=%q scifi=%q urban=%q", xianxia, scifi, urban)
+	}
+
+	// 3. Custom BGMPrompt flows into Seed-Audio-1.5 prompt and invalidates AudioSignature
+	tlA := &NovelVideoTimeline{
+		Config: NormalizeNovelVideoConfig(NovelVideoConfig{BGMMood: "auto"}),
+		Shots:  []NovelVideoShot{{Index: 0, Beats: []NovelAudioBeat{{ID: "b1", SpeakerRole: "narrator", Text: "推开山门。"}}}},
+	}
+	tlB := &NovelVideoTimeline{
+		Config: NormalizeNovelVideoConfig(NovelVideoConfig{BGMMood: "auto", BGMPrompt: "苍凉洞箫独奏配低沉大提琴与远山钟磬"}),
+		Shots:  tlA.Shots,
+	}
+	if computeTimelineAudioSignature(tlA, nil) == computeTimelineAudioSignature(tlB, nil) {
+		t.Fatalf("expected custom BGMPrompt to invalidate AudioSignature")
+	}
+	promptB := buildSeedAudio15SoundScriptPrompt(tlB, nil)
+	if !strings.Contains(promptB, "苍凉洞箫独奏配低沉大提琴与远山钟磬") {
+		t.Fatalf("expected custom BGMPrompt in Seed-Audio-1.5 prompt, got:\n%s", promptB)
+	}
+}

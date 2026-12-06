@@ -120,7 +120,8 @@ type NovelVideoConfig struct {
 	DialogueEnabled  bool    `json:"dialogueEnabled"`            // 多角色台词交错演播
 	PresentationMode string  `json:"presentationMode,omitempty"` // webtoon_cinema (默认: 60fps 2.5D条漫长卷) | page_spotlight (整幅稳态演播)
 	SpotlightMode    string  `json:"spotlightMode,omitempty"`    // auto | soft_sweep | off
-	BGMMood          string  `json:"bgmMood,omitempty"`          // palace_suspense | epic_tension | warm_melancholy | mystery_night | custom | none
+	BGMMood          string  `json:"bgmMood,omitempty"`          // auto (默认: AI 导演按题材剧情自由配器) | palace_suspense | epic_tension | warm_melancholy | mystery_night | custom | none
+	BGMPrompt        string  `json:"bgmPrompt,omitempty"`        // 可选：用户手写自然语言配乐风格描述（不限流派乐器，#351）
 	CustomBGMPath    string  `json:"customBgmPath,omitempty"`    // 自选本地音乐文件
 	BGMVolume        float64 `json:"bgmVolume,omitempty"`        // 0.0 ~ 1.0 (默认 0.24)
 	SFXEnabled       bool    `json:"sfxEnabled"`                 // 翻页/悬念重音点睛音效
@@ -165,11 +166,12 @@ func NormalizeNovelVideoConfig(in NovelVideoConfig) NovelVideoConfig {
 		out.SpotlightMode = "auto"
 	}
 	switch strings.ToLower(strings.TrimSpace(out.BGMMood)) {
-	case "palace_suspense", "epic_tension", "warm_melancholy", "mystery_night", "custom", "none":
+	case "auto", "palace_suspense", "epic_tension", "warm_melancholy", "mystery_night", "custom", "none":
 		out.BGMMood = strings.ToLower(strings.TrimSpace(out.BGMMood))
 	default:
-		out.BGMMood = "palace_suspense"
+		out.BGMMood = "auto"
 	}
+	out.BGMPrompt = strings.TrimSpace(out.BGMPrompt)
 	if out.BGMVolume < 0 || out.BGMVolume > 1 {
 		out.BGMVolume = 0.24
 	}
