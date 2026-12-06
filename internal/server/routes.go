@@ -246,6 +246,8 @@ func (s *Server) routes() {
 	m.HandleFunc("PATCH /api/works/{id}", s.h(s.workPatch))
 	m.HandleFunc("DELETE /api/works/{id}", s.h(s.workDelete))
 	m.HandleFunc("POST /api/works/batch-delete", s.h(s.worksBatchDelete))
+	m.HandleFunc("POST /api/works/restore", s.h(s.worksRestore))
+	m.HandleFunc("POST /api/works/open-trash", s.h(s.workOpenTrash))
 	m.HandleFunc("POST /api/works/{id}/publish", s.h(s.workPublish))
 	m.HandleFunc("POST /api/works/{id}/export", s.h(s.workExport))
 	m.HandleFunc("POST /api/works/{id}/refetch", s.h(s.workRefetch))

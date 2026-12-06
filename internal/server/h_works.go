@@ -306,6 +306,110 @@ func (s *Server) worksBatchDelete(w http.ResponseWriter, r *http.Request) (any, 
 	}, nil
 }
 
+func (s *Server) restoreRunByID(id string) error {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return bad("缺少作品 ID")
+	}
+	run, err := s.DB.GetRunAny(id)
+	if err != nil {
+		return err
+	}
+	if run.Dir != "" {
+		trash := filepath.Join(settings.Get().WorksDir, ".trash", run.ID)
+		if info, stErr := os.Stat(trash); stErr == nil && info.IsDir() {
+			if _, dirErr := os.Stat(run.Dir); os.IsNotExist(dirErr) {
+				_ = os.MkdirAll(filepath.Dir(run.Dir), 0o755)
+				_ = os.Rename(trash, run.Dir)
+			} else {
+				restoreOne := func(dst string, candidates ...string) {
+					dst = strings.TrimSpace(dst)
+					if dst == "" {
+						return
+					}
+					for _, src := range candidates {
+						if src == "" {
+							continue
+						}
+						if _, sErr := os.Stat(src); sErr == nil {
+							_ = os.MkdirAll(filepath.Dir(dst), 0o755)
+							_ = os.Rename(src, dst)
+							return
+						}
+					}
+				}
+				for _, im := range run.Images {
+					if im.Path != "" {
+						restoreOne(im.Path, filepath.Join(trash, filepath.Base(im.Path)))
+					}
+					if im.Thumb != "" {
+						base := filepath.Base(im.Thumb)
+						restoreOne(im.Thumb, filepath.Join(trash, "t_"+base), filepath.Join(trash, base))
+					}
+				}
+				if rj := jobs.RunJSONPath(run); rj != "" {
+					restoreOne(rj, filepath.Join(trash, filepath.Base(rj)))
+				}
+				_ = os.Remove(trash)
+			}
+		}
+	}
+	if err := s.DB.RestoreRun(id); err != nil {
+		return err
+	}
+	s.Emit("run", map[string]any{"runId": id, "status": "restored"})
+	return nil
+}
+
+func (s *Server) worksRestore(w http.ResponseWriter, r *http.Request) (any, error) {
+	var body struct {
+		IDs []string `json:"ids"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	if len(body.IDs) == 0 {
+		return nil, bad("请先指定要恢复的作品 ID")
+	}
+	seen := map[string]bool{}
+	restored := 0
+	var failed []string
+	for _, raw := range body.IDs {
+		id := strings.TrimSpace(raw)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		if err := s.restoreRunByID(id); err != nil {
+			failed = append(failed, id)
+			continue
+		}
+		restored++
+	}
+	return map[string]any{
+		"ok":       true,
+		"restored": restored,
+		"failed":   failed,
+	}, nil
+}
+
+func (s *Server) workOpenTrash(w http.ResponseWriter, r *http.Request) (any, error) {
+	trashRoot := filepath.Join(filepath.Clean(settings.Get().WorksDir), ".trash")
+	if err := os.MkdirAll(trashRoot, 0o755); err != nil {
+		return nil, err
+	}
+	if s.Host == nil {
+		return map[string]any{"ok": true, "path": trashRoot, "opened": false}, nil
+	}
+	if err := s.Host.OpenPath(trashRoot); err != nil {
+		if strings.Contains(err.Error(), "no desktop host") {
+			return map[string]any{"ok": true, "path": trashRoot, "opened": false}, nil
+		}
+		return nil, err
+	}
+	return map[string]any{"ok": true, "path": trashRoot, "opened": true}, nil
+}
+
 type workPublishOptions struct {
 	Title    string   `json:"title"`
 	Notes    string   `json:"notes"`

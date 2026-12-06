@@ -32,15 +32,21 @@ const VIEWS = {
 };
 
 const CORE_NAV = [
-  { id: "home", ico: "🏠", label: "首页" },
-  { id: "atlas", ico: "🎨", label: "画廊" },
-  { id: "create", ico: "✨", label: "生图" },
-  { id: "chat", ico: "💬", label: "聊天" },
-  { id: "article", ico: "📰", label: "文章", plugin: "article" },
-  { id: "canvas", ico: "🧩", label: "画布", plugin: "canvas" },
-  { id: "works", ico: "🖼", label: "作品" },
-  { id: "inspirations", ico: "💡", label: "灵感库" },
-  { id: "plugins", ico: "🔌", label: "插件" },
+  { id: "home", ico: "🏠", label: "首页", group: "create" },
+  { id: "create", ico: "✨", label: "生图", group: "create" },
+  { id: "article", ico: "📰", label: "文章", plugin: "article", group: "create" },
+  { id: "canvas", ico: "🧩", label: "画布", plugin: "canvas", group: "create" },
+  { id: "chat", ico: "💬", label: "聊天", group: "create" },
+  { id: "atlas", ico: "🎨", label: "画廊", group: "assets" },
+  { id: "works", ico: "🖼", label: "作品", group: "assets" },
+  { id: "inspirations", ico: "💡", label: "灵感库", group: "assets" },
+  { id: "plugins", ico: "🔌", label: "插件", group: "ext" },
+];
+
+const NAV_GROUPS = [
+  { id: "create", label: "创作" },
+  { id: "assets", label: "资产" },
+  { id: "ext", label: "扩展" },
 ];
 
 let currentView = "home";
@@ -329,12 +335,12 @@ async function start() {
     const pluginUpdateCount = Number(plugRes.updates?.outdatedCount || 0);
     clear(navList);
 
-    const addBtn = (id, ico, label, dotCount = 0) => {
+    const makeBtn = (id, ico, label, dotCount = 0) => {
       const isImg = typeof ico === "string" && (ico.startsWith("/") || ico.startsWith("http") || ico.startsWith("data:"));
       const icoNode = isImg
         ? el("span", { class: "nav-ico" }, el("img", { src: ico, alt: "", class: "nav-ico-img" }))
         : el("span", { class: "nav-ico" }, ico);
-      const btn = el("button", {
+      return el("button", {
         type: "button",
         class: "nav-item" + (currentView === id ? " active" : ""),
         dataset: { view: id },
@@ -345,29 +351,63 @@ async function start() {
         el("span", { class: "nav-label" }, label),
         dotCount > 0 ? el("span", { class: "nav-update-dot", "aria-label": `${dotCount} 个插件可更新` }) : null
       );
-      navList.appendChild(btn);
     };
 
-    for (const item of CORE_NAV) {
-      if (item.plugin && !enabledBuiltins.has(item.plugin)) continue;
-      addBtn(item.id, item.ico, item.label, item.id === "plugins" ? pluginUpdateCount : 0);
+    for (const grp of NAV_GROUPS) {
+      const grpItems = CORE_NAV.filter((it) => it.group === grp.id && (!it.plugin || enabledBuiltins.has(it.plugin)));
+      if (!grpItems.length) continue;
+      navList.appendChild(el("div", { class: "nav-group-head", dataset: { group: grp.id } },
+        el("span", { class: "nav-group-label" }, grp.label)
+      ));
+      for (const item of grpItems) {
+        navList.appendChild(makeBtn(item.id, item.ico, item.label, item.id === "plugins" ? pluginUpdateCount : 0));
+      }
     }
 
+    const communityButtons = [];
     for (const c of plugRes.community || []) {
       if (!c.enabled) continue;
       const plugIco = c.page?.icon || fallbackPluginIcon(c);
       if (c.kind === "dsh" && c.dsh?.clientEntry && c.dsh?.compat !== "unsupported") {
-        addBtn(`dsh:${c.id}`, plugIco, c.name || c.id);
+        communityButtons.push(makeBtn(`dsh:${c.id}`, plugIco, c.name || c.id));
         continue;
       }
       if (c.page && c.page.file) {
-        addBtn(`plugin:${c.id}:page`, plugIco, c.page.title || c.name);
+        communityButtons.push(makeBtn(`plugin:${c.id}:page`, plugIco, c.page.title || c.name));
       }
       (c.panels || []).forEach((p, idx) => {
         if (!p.slot || p.slot === "nav" || p.slot === "page") {
-          addBtn(`plugin:${c.id}:${idx}`, plugIco, p.title || c.name);
+          communityButtons.push(makeBtn(`plugin:${c.id}:${idx}`, plugIco, p.title || c.name));
         }
       });
+    }
+
+    if (communityButtons.length) {
+      const isExtActive = currentView.startsWith("dsh:") || currentView.startsWith("plugin:");
+      let extOpen = isExtActive;
+      if (!extOpen) {
+        try { extOpen = localStorage.getItem("nav-ext-open") === "1"; } catch {}
+      }
+      const extChildren = el("div", { class: "nav-ext-children", hidden: !extOpen }, ...communityButtons);
+      const foldBtn = el("button", {
+        type: "button",
+        class: "nav-ext-fold-btn" + (extOpen ? " is-open" : ""),
+        title: extOpen ? "收起已装扩展入口" : `展开 ${communityButtons.length} 个已装扩展`,
+        onClick: () => {
+          extOpen = !extOpen;
+          extChildren.hidden = !extOpen;
+          foldBtn.classList.toggle("is-open", extOpen);
+          foldCaret.textContent = extOpen ? "▾" : "▸";
+          try { localStorage.setItem("nav-ext-open", extOpen ? "1" : "0"); } catch {}
+        },
+      });
+      const foldCaret = el("span", { class: "nav-ext-caret", "aria-hidden": "true" }, extOpen ? "▾" : "▸");
+      foldBtn.append(
+        foldCaret,
+        el("span", { class: "nav-ext-fold-label" }, `已装扩展 (${communityButtons.length})`)
+      );
+      navList.appendChild(foldBtn);
+      navList.appendChild(extChildren);
     }
     updateActiveNav();
   }

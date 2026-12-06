@@ -300,6 +300,20 @@ func (d *DB) GetRun(id string) (Run, error) {
 	return r, err
 }
 
+// GetRunAny fetches a run by ID regardless of soft-deletion state (#378).
+func (d *DB) GetRunAny(id string) (Run, error) {
+	row := d.sql.QueryRow(`SELECT `+runCols+` FROM runs WHERE id = ?`, id)
+	r, err := scanRun(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return r, ErrNotFound
+	}
+	if err != nil {
+		return r, err
+	}
+	r.Images, err = d.Images(id)
+	return r, err
+}
+
 func (d *DB) Images(runID string) ([]Image, error) {
 	rows, err := d.sql.Query(`SELECT id, run_id, idx, status, path, thumb, width, height, sha256, theme, prompt, error, remote_task_id, cost_cents, created_at, updated_at, meta FROM images WHERE run_id = ? ORDER BY idx`, runID)
 	if err != nil {
@@ -499,6 +513,10 @@ func (d *DB) ActiveImages() ([]Image, error) {
 
 func (d *DB) SoftDeleteRun(id string) error {
 	return d.UpdateRun(id, map[string]any{"deleted_at": Now()})
+}
+
+func (d *DB) RestoreRun(id string) error {
+	return d.UpdateRun(id, map[string]any{"deleted_at": ""})
 }
 
 // CountActiveRunsInDir returns how many non-deleted runs share the exact same

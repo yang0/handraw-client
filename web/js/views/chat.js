@@ -1356,8 +1356,8 @@ export async function renderChat(root, ctx, params = {}) {
     if (!sess.data.messages.length && !sendingNow) {
       messagesBox.appendChild(el("div", { class: "chat-empty" },
         el("div", { class: "chat-empty-badge", "aria-hidden": "true" }, "✦"),
-        el("h2", null, "手绘风 AI 聊天工作台"),
-        el("p", null, "自由对话、策划选题、调用 Skill 或直接生图。点击左下角 + 可从自建图库选图或粘贴参考图。"),
+        el("h2", null, "手绘风 AI 选题与提示词助手"),
+        el("p", null, "作为上游策划台自由推敲选题、打磨画面提示词或生成初稿；满意内容可一键送往「生图工作台」精修或「文章」排版配图。"),
         el("div", { class: "chat-starters" },
           ...STARTERS.map((st) => el("button", {
             type: "button",
@@ -1500,8 +1500,53 @@ export async function renderChat(root, ctx, params = {}) {
           metaItems.push(el("span", { class: "chat-meta-tok" }, `${msg.usage.total_tokens} tok`));
         }
 
+        const extractBridgeTheme = (raw) => {
+          const src = String(raw || "").trim();
+          if (!src) return "";
+          const codeMatch = /```(?:prompt|text|markdown)?\s*\n([\s\S]*?)```/i.exec(src);
+          if (codeMatch && codeMatch[1]?.trim()) {
+            return codeMatch[1].trim().slice(0, 1200);
+          }
+          return src
+            .replace(/^#{1,4}\s+/gm, "")
+            .replace(/\*\*([^*]+)\*\*/g, "$1")
+            .trim()
+            .slice(0, 1200);
+        };
+
+        const extractBridgeTitle = (raw) => {
+          const lines = String(raw || "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+          if (!lines.length) return "AI 策划草稿";
+          const h = /^#{1,4}\s+(.+)$/.exec(lines[0]);
+          const cand = (h ? h[1] : lines[0]).replace(/[*`#]/g, "").trim();
+          return cand.slice(0, 36) || "AI 策划草稿";
+        };
+
+        const bridgeCreateBtn = msg.content ? el("button", {
+          type: "button",
+          class: "chat-msg-act-btn is-bridge",
+          title: "将本条策划/提示词一键送入生图工作台继续选画风与生图",
+          onClick: () => {
+            const theme = extractBridgeTheme(msg.content);
+            if (!theme) return;
+            ctx.go("create", { theme });
+          },
+        }, "✨ 送到生图工作台") : null;
+
+        const bridgeArticleBtn = msg.content ? el("button", {
+          type: "button",
+          class: "chat-msg-act-btn is-bridge",
+          title: "将本条内容作为正文草稿转入文章工作台自动配图排版",
+          onClick: () => {
+            ctx.go("article", {
+              draftTitle: extractBridgeTitle(msg.content),
+              draftContent: String(msg.content || "").trim(),
+            });
+          },
+        }, "📰 转入文章创作") : null;
+
         body.appendChild(el("div", { class: "chat-msg-foot" },
-          el("div", { class: "chat-msg-acts" }, copyMdBtn, regenBtn),
+          el("div", { class: "chat-msg-acts" }, copyMdBtn, regenBtn, bridgeCreateBtn, bridgeArticleBtn),
           el("div", { class: "chat-msg-meta" }, ...metaItems)
         ));
 

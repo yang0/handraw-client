@@ -1,4 +1,5 @@
 import { api, bindLocalImgFallback, bindRemoteImgRetry, clear, closeModal, copyText, el, localImg, localRawImg, onEvent, openURL, remoteThumb, showModal, toast, toWebp } from "../api.js";
+import { isLoggedIn } from "../auth-gate.js";
 import { categoryDefaultPrice, createAutoShareTargetRibbon, createSectionAutoShareToggle, getAutoShareSnapshot } from "../autoshare.js";
 import { createCardSizeSwitcher, masonry } from "../masonry.js";
 import { openLayoutEditorModal, openStyleEditorModal } from "./resource-editor.js";
@@ -63,6 +64,14 @@ export async function renderWorks(root, ctx, params = {}) {
       el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => ctx.go("create") }, "+ 新建创作"),
       sizeSwitcher.el
     )
+  ));
+  root.appendChild(el("div", { class: "asset-role-hint" },
+    el("span", null, "📁 自动归档本机每次生成的原片与配方历史 · 想跨平台采集外部参考图或拆解社区配方？"),
+    el("button", {
+      type: "button",
+      class: "btn-link asset-role-jump",
+      onClick: () => ctx.go("inspirations"),
+    }, "前往灵感库 →")
   ));
 
   const stage = el("div");
@@ -131,11 +140,24 @@ async function drawLocal(stage, ctx, root) {
           onClick: async () => {
             closeModal();
             try {
-              const r = await api("POST", "/api/works/batch-delete", { ids });
+              const deletedIds = [...ids];
+              const r = await api("POST", "/api/works/batch-delete", { ids: deletedIds });
               selectedIds.clear();
               selectMode = false;
               syncBulkBar();
-              toast(`已删除 ${r.deleted ?? ids.length} 条生图历史`);
+              toast(`已将 ${r.deleted ?? deletedIds.length} 条记录移至 .trash 回收站`, {
+                duration: 5500,
+                actionLabel: "撤销恢复",
+                onAction: async () => {
+                  try {
+                    await api("POST", "/api/works/restore", { ids: deletedIds });
+                    toast(`✓ 已恢复 ${deletedIds.length} 条作品记录`);
+                    await loadGrid();
+                  } catch (re) {
+                    toast(re?.message || "恢复失败");
+                  }
+                },
+              });
               await loadGrid();
             } catch (e) { toast(e.message || "删除失败"); }
           },
@@ -170,11 +192,31 @@ async function drawLocal(stage, ctx, root) {
   modeSel.addEventListener("change", () => { state.mode = modeSel.value; loadGrid(); });
   pubSel.addEventListener("change", () => { state.published = pubSel.value; loadGrid(); });
 
+  const openTrashBtn = el("button", {
+    type: "button",
+    class: "pill-btn",
+    title: "在系统文件管理器中打开本地 .trash 回收站文件夹",
+    onClick: async () => {
+      try {
+        const res = await api("POST", "/api/works/open-trash", {});
+        if (res?.opened === false && res?.path) {
+          toast(`回收站目录：${res.path}`);
+        } else {
+          toast("已打开本地 .trash 回收站目录");
+        }
+      } catch (e) {
+        toast(e?.message || "打开回收站目录失败");
+      }
+    },
+  }, "🗂 回收站");
+
   const filterBar = el("div", { class: "row", style: { marginBottom: "14px", flexWrap: "wrap", gap: "8px" } },
-    searchIn, modeSel, pubSel, starBtn, batchToggleBtn, selectAllBtn, bulkDelBtn
+    searchIn, modeSel, pubSel, starBtn, batchToggleBtn, openTrashBtn, selectAllBtn, bulkDelBtn
   );
+  const autoPubBannerHost = el("div");
   const grid = masonry();
   stage.appendChild(filterBar);
+  stage.appendChild(autoPubBannerHost);
   stage.appendChild(grid);
 
   function renderCards() {
@@ -216,9 +258,22 @@ async function drawLocal(stage, ctx, root) {
           }
           clearTimeout(armTimer);
           try {
-            await api("DELETE", `/api/works/${encodeURIComponent(run.id)}`);
-            selectedIds.delete(run.id);
-            toast("已移至 .trash 回收站");
+            const deletedId = run.id;
+            await api("DELETE", `/api/works/${encodeURIComponent(deletedId)}`);
+            selectedIds.delete(deletedId);
+            toast("已移至 .trash 回收站", {
+              duration: 5500,
+              actionLabel: "撤销恢复",
+              onAction: async () => {
+                try {
+                  await api("POST", "/api/works/restore", { ids: [deletedId] });
+                  toast("✓ 已从回收站恢复作品");
+                  await loadGrid();
+                } catch (re) {
+                  toast(re?.message || "恢复失败");
+                }
+              },
+            });
             await loadGrid();
           } catch (err) { toast(err.message || "删除失败"); }
         },
@@ -275,6 +330,24 @@ async function drawLocal(stage, ctx, root) {
     const visibleIds = new Set(currentItems.map((r) => r.id));
     Array.from(selectedIds).forEach((id) => { if (!visibleIds.has(id)) selectedIds.delete(id); });
     syncBulkBar();
+    clear(autoPubBannerHost);
+    try {
+      const snap = getAutoShareSnapshot?.() || {};
+      const tipDismissed = localStorage.getItem("handraw_autopub_tip_dismissed") === "1";
+      if (!tipDismissed && isLoggedIn() && currentItems.length >= 2 && !snap.enabled) {
+        autoPubBannerHost.appendChild(el("div", { class: "works-autopub-tip" },
+          el("span", null, "💡 你已在本机积累多幅作品：开启右上角「自动发布」，每次生图可自动分享到社区赚取创作积分（可随时关闭）。"),
+          el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            onClick: () => {
+              try { localStorage.setItem("handraw_autopub_tip_dismissed", "1"); } catch {}
+              clear(autoPubBannerHost);
+            },
+          }, "知道了")
+        ));
+      }
+    } catch {}
     renderCards();
   }
 

@@ -500,6 +500,14 @@ export async function renderInspirations(root, ctx, params = {}) {
     ),
     headerActions
   ));
+  root.appendChild(el("div", { class: "asset-role-hint" },
+    el("span", null, "💡 跨平台采集外部参考图、沉淀提示词与社区配方拆解 · 查找本机每次生图原片历史？"),
+    el("button", {
+      type: "button",
+      class: "btn-link asset-role-jump",
+      onClick: () => ctx.go("works"),
+    }, "前往作品中心 →")
+  ));
 
   const stage = el("div", { class: "col", style: { gap: "14px" } });
   root.appendChild(stage);
