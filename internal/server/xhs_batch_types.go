@@ -117,9 +117,14 @@ type NovelBible struct {
 	Genre        string           `json:"genre,omitempty"`
 	EraSpec      string           `json:"eraSpec,omitempty"`      // 具体朝代/年代器物服制锚点 (#329)
 	WorldSummary string           `json:"worldSummary,omitempty"`
-	Style        string           `json:"style,omitempty"`        // canonical unified art style owned by Novel Bible (#325)
-	NarrativePOV string           `json:"narrativePov,omitempty"` // first_person | third_person | dialogue
-	Characters   []NovelCharacter `json:"characters"`
+	Style                string           `json:"style,omitempty"`                // canonical unified art style owned by Novel Bible (#325)
+	NarrativePOV         string           `json:"narrativePov,omitempty"`         // first_person | third_person | dialogue
+	NarratorMode         string           `json:"narratorMode,omitempty"`         // custom | character (bind narrator voice to a character, e.g. 第一人称韩立, #349)
+	NarratorCharacterID  string           `json:"narratorCharacterId,omitempty"`  // bound character ID when narratorMode == "character" (#349)
+	NarratorVoiceID      string           `json:"narratorVoiceId,omitempty"`      // independent narrator Seed-TTS-2.0 fallback ID (#349)
+	NarratorVoicePrompt  string           `json:"narratorVoicePrompt,omitempty"`  // independent narrator Seed-Audio-1.5 natural-language voice prompt (#349)
+	NarratorAuditionLine string           `json:"narratorAuditionLine,omitempty"` // narrator audition line (#349)
+	Characters           []NovelCharacter `json:"characters"`
 	Props        []NovelProp      `json:"props"`
 	Scenes       []NovelScene     `json:"scenes"`
 	Builtin      bool             `json:"builtin,omitempty"`
@@ -580,6 +585,16 @@ func NormalizeNovelBibleWithCaps(nb *NovelBible, maxChars, maxProps, maxScenes i
 	cp.WorldSummary = strings.TrimSpace(cp.WorldSummary)
 	cp.Style = strings.TrimSpace(cp.Style)
 	cp.NarrativePOV = NormalizeNovelPOV(cp.NarrativePOV)
+	switch strings.ToLower(strings.TrimSpace(cp.NarratorMode)) {
+	case "character":
+		cp.NarratorMode = "character"
+	default:
+		cp.NarratorMode = "custom"
+	}
+	cp.NarratorCharacterID = strings.TrimSpace(cp.NarratorCharacterID)
+	cp.NarratorVoiceID = strings.TrimSpace(cp.NarratorVoiceID)
+	cp.NarratorVoicePrompt = strings.TrimSpace(cp.NarratorVoicePrompt)
+	cp.NarratorAuditionLine = strings.TrimSpace(cp.NarratorAuditionLine)
 	var chars []NovelCharacter
 	for i, ch := range cp.Characters {
 		name := strings.TrimSpace(ch.Name)

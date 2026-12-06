@@ -611,4 +611,39 @@ func TestNovelVideoDesignVoicesAndSeedAudio15Audition(t *testing.T) {
 	if !strings.Contains(fullPrompt, "三十岁沧桑评书男声，节奏沉稳有力") || !strings.Contains(fullPrompt, customPrompt) {
 		t.Fatalf("expected custom narrator & character voicePrompts in Seed-Audio-1.5 script, got:\n%s", fullPrompt)
 	}
+
+	// 4. Character-bound narrator mode (e.g. 第一人称《凡人修仙传》直接用韩立声音, #349)
+	bibleCharNarr := NormalizeNovelBible(&NovelBible{
+		Title:               "凡人修仙传",
+		NarrativePOV:        "first_person",
+		NarratorMode:        "character",
+		NarratorCharacterID: "c_hanli",
+		Characters: []NovelCharacter{
+			{ID: "c_hanli", Name: "韩立", RoleTag: "男主", VoicePrompt: "16岁质朴少年音，嗓音清亮隐忍、带着认真与克制"},
+			{ID: "c_san", Name: "三叔", RoleTag: "配角", VoicePrompt: customPrompt},
+		},
+	})
+	tlCharNarr := &NovelVideoTimeline{
+		Config: NormalizeNovelVideoConfig(NovelVideoConfig{}),
+		Shots: []NovelVideoShot{
+			{
+				Index: 0,
+				Beats: []NovelAudioBeat{
+					{ID: "b1", SpeakerRole: "narrator", Text: "我背着半人高的柴捆走到院门口。"},
+					{ID: "b2", SpeakerRole: "character", CharacterID: "c_hanli", CharacterName: "韩立", Text: "三叔好。"},
+					{ID: "b3", SpeakerRole: "character", CharacterID: "c_san", CharacterName: "三叔", Text: "这孩子听话懂事。"},
+				},
+			},
+		},
+	}
+	charNarrPrompt := buildSeedAudio15SoundScriptPrompt(tlCharNarr, bibleCharNarr)
+	if !strings.Contains(charNarrPrompt, "旁白与主角「韩立」共用同一声线（16岁质朴少年音") {
+		t.Fatalf("expected unified character-bound narrator anchor for 韩立, got:\n%s", charNarrPrompt)
+	}
+	if strings.Contains(charNarrPrompt, "；角色「韩立」") {
+		t.Fatalf("bound narrator character 韩立 should not be duplicated as a second anchor, got:\n%s", charNarrPrompt)
+	}
+	if !strings.Contains(charNarrPrompt, "角色「三叔」") {
+		t.Fatalf("expected active speaker 三叔 preserved alongside bound narrator, got:\n%s", charNarrPrompt)
+	}
 }

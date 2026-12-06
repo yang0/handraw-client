@@ -157,6 +157,22 @@ func mergeBibleIntoNovelVault(vault *NovelBible, incoming *NovelBible) *NovelBib
 	if normI.NarrativePOV != "" {
 		merged.NarrativePOV = normI.NarrativePOV
 	}
+	if normI.NarratorMode == "character" && normI.NarratorCharacterID != "" {
+		merged.NarratorMode = "character"
+		merged.NarratorCharacterID = normI.NarratorCharacterID
+	} else if normI.NarratorMode == "custom" && (normI.NarratorVoicePrompt != "" || normI.NarratorVoiceID != "") {
+		merged.NarratorMode = "custom"
+		merged.NarratorCharacterID = ""
+	}
+	if normI.NarratorVoiceID != "" {
+		merged.NarratorVoiceID = normI.NarratorVoiceID
+	}
+	if normI.NarratorVoicePrompt != "" {
+		merged.NarratorVoicePrompt = normI.NarratorVoicePrompt
+	}
+	if normI.NarratorAuditionLine != "" {
+		merged.NarratorAuditionLine = normI.NarratorAuditionLine
+	}
 
 	charIndex := map[string]int{}
 	registerCharKeys := func(idx int, c NovelCharacter) {

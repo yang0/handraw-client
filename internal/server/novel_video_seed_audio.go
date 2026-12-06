@@ -93,22 +93,43 @@ func buildSeedAudio15SoundScriptPrompt(tl *NovelVideoTimeline, bible *NovelBible
 	}
 	sb.WriteString("影视级有声漫广播剧风格。" + moodDesc + "。\n")
 
-	// 2. Character vocal anchors: ONLY include characters who actually speak in this episode,
-	// and always honor explicit AI-designed / user-edited VoicePrompt first (#348)!
+	// 2. Character & narrator vocal anchors:
+	// - If Bible sets narratorMode == "character" (e.g. 第一人称《凡人修仙传》直接用韩立声音),
+	//   bind narrator directly to that character's voicePrompt so narration & dialogue share one unified voice (#349)!
+	// - Otherwise honor Bible/Config NarratorVoicePrompt verbatim (#348).
 	charProfileByID := map[string]string{}
 	charProfileByName := map[string]string{}
-	narratorDesc := strings.TrimSpace(cfg.NarratorVoicePrompt)
-	if narratorDesc == "" {
-		narratorDesc = defaultNarratorVoicePromptForID(cfg.NarratorVoiceID)
-	}
+	var boundNarratorChar *NovelCharacter
 	if bible != nil {
-		for _, ch := range bible.Characters {
+		for i := range bible.Characters {
+			ch := bible.Characters[i]
 			vocal := firstStr(strings.TrimSpace(ch.VoicePrompt), describeCharacterVocalProfile(ch))
 			charProfileByID[ch.ID] = vocal
 			if strings.TrimSpace(ch.Name) != "" {
 				charProfileByName[strings.TrimSpace(ch.Name)] = vocal
 			}
+			if bible.NarratorMode == "character" && strings.TrimSpace(bible.NarratorCharacterID) != "" {
+				if ch.ID == strings.TrimSpace(bible.NarratorCharacterID) || strings.EqualFold(strings.TrimSpace(ch.Name), strings.TrimSpace(bible.NarratorCharacterID)) {
+					cCopy := ch
+					boundNarratorChar = &cCopy
+				}
+			}
 		}
+	}
+
+	narratorDesc := ""
+	boundCharName := ""
+	if boundNarratorChar != nil {
+		boundCharName = strings.TrimSpace(boundNarratorChar.Name)
+		narratorDesc = firstStr(strings.TrimSpace(boundNarratorChar.VoicePrompt), charProfileByID[boundNarratorChar.ID], describeCharacterVocalProfile(*boundNarratorChar))
+	} else {
+		bibleNarrPrompt := ""
+		bibleNarrID := ""
+		if bible != nil {
+			bibleNarrPrompt = strings.TrimSpace(bible.NarratorVoicePrompt)
+			bibleNarrID = strings.TrimSpace(bible.NarratorVoiceID)
+		}
+		narratorDesc = firstStr(bibleNarrPrompt, strings.TrimSpace(cfg.NarratorVoicePrompt), defaultNarratorVoicePromptForID(firstStr(bibleNarrID, cfg.NarratorVoiceID)))
 	}
 
 	var activeSpeakers []string
@@ -117,6 +138,9 @@ func buildSeedAudio15SoundScriptPrompt(tl *NovelVideoTimeline, bible *NovelBible
 		for _, bt := range sh.Beats {
 			name := strings.TrimSpace(bt.CharacterName)
 			if bt.SpeakerRole == "character" && name != "" && !seenSpeaker[name] {
+				if boundCharName != "" && strings.EqualFold(name, boundCharName) {
+					continue // already unified with narrator anchor!
+				}
 				seenSpeaker[name] = true
 				vProf := firstStr(charProfileByID[bt.CharacterID], charProfileByName[name], "成年角色声线鲜明有辨识度")
 				activeSpeakers = append(activeSpeakers, fmt.Sprintf("角色「%s」（%s）", name, vProf))
@@ -124,7 +148,11 @@ func buildSeedAudio15SoundScriptPrompt(tl *NovelVideoTimeline, bible *NovelBible
 		}
 	}
 
-	sb.WriteString("人物声线设定：旁白（" + narratorDesc + "）")
+	if boundCharName != "" {
+		sb.WriteString(fmt.Sprintf("人物声线设定：旁白与主角「%s」共用同一声线（%s）", boundCharName, narratorDesc))
+	} else {
+		sb.WriteString("人物声线设定：旁白（" + narratorDesc + "）")
+	}
 	for _, sp := range activeSpeakers {
 		sb.WriteString("；" + sp)
 	}

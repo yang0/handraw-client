@@ -600,6 +600,27 @@ func (s *Server) planEpisodeVideoTimeline(
 	charByID := map[string]NovelCharacter{}
 	charByName := map[string]NovelCharacter{}
 	if bible != nil {
+		// Propagate Bible narrator casting into video config (including character-bound narrator like 韩立) (#349)
+		if bible.NarratorMode == "character" && strings.TrimSpace(bible.NarratorCharacterID) != "" {
+			for _, ch := range bible.Characters {
+				if ch.ID == strings.TrimSpace(bible.NarratorCharacterID) || strings.EqualFold(strings.TrimSpace(ch.Name), strings.TrimSpace(bible.NarratorCharacterID)) {
+					if strings.TrimSpace(ch.VoiceID) != "" {
+						cfg.NarratorVoiceID = strings.TrimSpace(ch.VoiceID)
+					}
+					if strings.TrimSpace(ch.VoicePrompt) != "" {
+						cfg.NarratorVoicePrompt = strings.TrimSpace(ch.VoicePrompt)
+					}
+					break
+				}
+			}
+		} else {
+			if strings.TrimSpace(bible.NarratorVoiceID) != "" && cfg.NarratorVoiceID == DefaultVolcNarratorVoice {
+				cfg.NarratorVoiceID = strings.TrimSpace(bible.NarratorVoiceID)
+			}
+			if strings.TrimSpace(bible.NarratorVoicePrompt) != "" && strings.TrimSpace(cfg.NarratorVoicePrompt) == "" {
+				cfg.NarratorVoicePrompt = strings.TrimSpace(bible.NarratorVoicePrompt)
+			}
+		}
 		for _, ch := range bible.Characters {
 			vid := resolveCharacterVoice(ch, cfg.NarratorVoiceID, assignedVoices)
 			charVoiceMap[ch.ID] = vid

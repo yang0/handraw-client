@@ -4,8 +4,10 @@ import { openMediaLightbox, revealWorkPath } from "../lightbox.js";
 import { createTextModelPicker } from "../skills-ui.js";
 import {
   aiDesignNovelVoices,
+  buildBibleNarratorVoiceBox,
   buildCharacterVoicePickerRow,
   createNovelVideoController,
+  isCharacterVoiceConfigured,
   normalizeNovelVideoNode,
   playVoiceAudition,
 } from "./canvas-novel-video.js";
@@ -335,6 +337,11 @@ export async function resolveRealBibleForBook(bookId, bookTitle, history) {
             worldSummary: proj.worldSummary || v.worldSummary || "",
             style: proj.style || v.style || history.style || "",
             narrativePov: proj.narrativePov || v.narrativePov || history.narrativePov || "first_person",
+            narratorMode: v.narratorMode || "custom",
+            narratorCharacterId: v.narratorCharacterId || "",
+            narratorVoiceId: v.narratorVoiceId || "",
+            narratorVoicePrompt: v.narratorVoicePrompt || "",
+            narratorAuditionLine: v.narratorAuditionLine || "",
             characters: JSON.parse(JSON.stringify(v.characters || [])),
             props: JSON.parse(JSON.stringify(v.props || [])),
             scenes: JSON.parse(JSON.stringify(v.scenes || [])),
@@ -362,6 +369,11 @@ export async function resolveRealBibleForBook(bookId, bookTitle, history) {
           worldSummary: matched.worldSummary || "",
           style: matched.style || history?.style || "",
           narrativePov: matched.narrativePov || history?.narrativePov || "first_person",
+          narratorMode: matched.narratorMode || "custom",
+          narratorCharacterId: matched.narratorCharacterId || "",
+          narratorVoiceId: matched.narratorVoiceId || "",
+          narratorVoicePrompt: matched.narratorVoicePrompt || "",
+          narratorAuditionLine: matched.narratorAuditionLine || "",
           characters: JSON.parse(JSON.stringify(matched.characters || [])),
           props: JSON.parse(JSON.stringify(matched.props || [])),
           scenes: JSON.parse(JSON.stringify(matched.scenes || [])),
@@ -390,6 +402,11 @@ export async function resolveRealBibleForBook(bookId, bookTitle, history) {
             worldSummary: nb.worldSummary || "",
             style: nb.style || history?.style || "",
             narrativePov: nb.narrativePov || history?.narrativePov || "first_person",
+            narratorMode: nb.narratorMode || "custom",
+            narratorCharacterId: nb.narratorCharacterId || "",
+            narratorVoiceId: nb.narratorVoiceId || "",
+            narratorVoicePrompt: nb.narratorVoicePrompt || "",
+            narratorAuditionLine: nb.narratorAuditionLine || "",
             characters: JSON.parse(JSON.stringify(nb.characters || [])),
             props: JSON.parse(JSON.stringify(nb.props || [])),
             scenes: JSON.parse(JSON.stringify(nb.scenes || [])),
@@ -414,6 +431,11 @@ export function applyBookBibleHydration(bNode, bookTitle, hydrated, { projectId 
     bNode.eraSpec = hydrated.eraSpec || eraSpec || "";
     bNode.worldSummary = hydrated.worldSummary || "";
     bNode.narrativePov = hydrated.narrativePov || narrativePov || "first_person";
+    bNode.narratorMode = hydrated.narratorMode === "character" ? "character" : "custom";
+    bNode.narratorCharacterId = hydrated.narratorCharacterId || "";
+    bNode.narratorVoiceId = hydrated.narratorVoiceId || "";
+    bNode.narratorVoicePrompt = hydrated.narratorVoicePrompt || "";
+    bNode.narratorAuditionLine = hydrated.narratorAuditionLine || "";
     bNode.characters = JSON.parse(JSON.stringify(hydrated.characters || []));
     bNode.props = JSON.parse(JSON.stringify(hydrated.props || []));
     bNode.scenes = JSON.parse(JSON.stringify(hydrated.scenes || []));
@@ -432,6 +454,11 @@ export function applyBookBibleHydration(bNode, bookTitle, hydrated, { projectId 
   bNode.eraSpec = eraSpec || "";
   bNode.worldSummary = "";
   if (narrativePov) bNode.narrativePov = narrativePov;
+  bNode.narratorMode = "custom";
+  bNode.narratorCharacterId = "";
+  bNode.narratorVoiceId = "";
+  bNode.narratorVoicePrompt = "";
+  bNode.narratorAuditionLine = "";
   bNode.characters = [];
   bNode.props = [];
   bNode.scenes = [];
@@ -615,6 +642,11 @@ export function normalizeNovelPromoNode(n, catalog) {
       style: String(n.style || "").trim(),
       styleUserPicked: Boolean(n.styleUserPicked || String(n.style || "").trim()),
       narrativePov: ["first_person", "third_person", "dialogue"].includes(n.narrativePov) ? n.narrativePov : "first_person",
+      narratorMode: n.narratorMode === "character" ? "character" : "custom",
+      narratorCharacterId: String(n.narratorCharacterId || ""),
+      narratorVoiceId: String(n.narratorVoiceId || ""),
+      narratorVoicePrompt: String(n.narratorVoicePrompt || ""),
+      narratorAuditionLine: String(n.narratorAuditionLine || ""),
       imageModelRef: String(n.imageModelRef || ""), // "" = follow director
       resolution: ["1k", "2k", "4k"].includes(n.resolution) ? n.resolution : "",
       vaultMode: n.vaultMode === "vault" ? "vault" : "onstage",
@@ -673,6 +705,11 @@ export function buildNovelBibleFromNode(bNode, sNode = null, dNode = null) {
     worldSummary: String(bNode.worldSummary || "").trim(),
     style: String(bNode.style || dNode?.style1 || "").trim(),
     narrativePov: bNode.narrativePov || sNode?.narrativePov || "first_person",
+    narratorMode: bNode.narratorMode === "character" ? "character" : "custom",
+    narratorCharacterId: String(bNode.narratorCharacterId || "").trim(),
+    narratorVoiceId: String(bNode.narratorVoiceId || "").trim(),
+    narratorVoicePrompt: String(bNode.narratorVoicePrompt || "").trim(),
+    narratorAuditionLine: String(bNode.narratorAuditionLine || "").trim(),
     characters: (bNode.characters || []).map((rawCh, idx) => {
       const ch = normalizeNovelCharacterItem(rawCh, idx);
       return {
@@ -681,6 +718,9 @@ export function buildNovelBibleFromNode(bNode, sNode = null, dNode = null) {
         aliases: ch.aliases || [],
         roleTag: String(ch.roleTag || "").trim(),
         scope: ch.scope,
+        voiceId: String(ch.voiceId || "").trim(),
+        voicePrompt: String(ch.voicePrompt || "").trim(),
+        auditionLine: String(ch.auditionLine || "").trim(),
         baseFeatures: String(ch.baseFeatures || "").trim(),
         appearance: String(ch.appearance || "").trim(),
         wardrobe: String(ch.wardrobe || "").trim(),
@@ -5459,13 +5499,21 @@ export function createNovelPromoController({
         }, "☰ 宽栏精修")
       );
 
-      const aiVoicesStudioBtn = (bibleNode.characters || []).length > 0
+      const studioChars = bibleNode.characters || [];
+      const studioUnvoiced = studioChars.filter((c) => !isCharacterVoiceConfigured(c));
+      const aiVoicesStudioBtn = studioChars.length > 0
         ? el("button", {
             type: "button",
             class: "btn btn-sm",
             style: { color: "var(--accent)", borderColor: "color-mix(in srgb, var(--accent) 42%, var(--line))" },
-            title: "由 AI 配音导演一次性为全员角色设计专属声线描述、音色与试听台词（同步联动节点 5 旁白）",
+            title: studioUnvoiced.length > 0
+              ? `仅为尚未设定声线的 ${studioUnvoiced.length} 名角色由 AI 自动设计声线，绝不覆盖已设定的角色与旁白`
+              : "全部角色均已设定声线；点击可确认是否让 AI 重新覆盖设计",
             onClick: async () => {
+              const forceOverwrite = studioUnvoiced.length === 0;
+              if (forceOverwrite && !window.confirm("当前全部角色均已设定声线，确定要让 AI 重新覆盖设计吗？（如只想重设单个角色，请点该角色卡片上的「↻ AI 重设」）")) {
+                return;
+              }
               const orig = aiVoicesStudioBtn.textContent;
               aiVoicesStudioBtn.disabled = true;
               aiVoicesStudioBtn.textContent = "⏳ AI 设计声线中…";
@@ -5474,45 +5522,73 @@ export function createNovelPromoController({
                 const vNode = (state.graph?.nodes || []).find((n) => n.type === "novel_video");
                 const res = await aiDesignNovelVoices({
                   target: "all",
-                  bible: {
-                    title: bibleNode.novelTitle || "",
-                    genre: bibleNode.genre || "",
-                    eraSpec: bibleNode.eraSpec || "",
-                    worldSummary: bibleNode.worldSummary || "",
-                    narrativePov: bibleNode.narrativePov || "first_person",
-                    characters: bibleNode.characters || [],
-                  },
+                  bible: buildNovelBibleFromNode(bibleNode, sNode, null),
                   sampleText: sNode?.novelText || "",
-                  currentNarratorVoiceId: vNode?.narratorVoiceId || "",
-                  currentNarratorVoicePrompt: vNode?.narratorVoicePrompt || "",
+                  currentNarratorVoiceId: bibleNode.narratorVoiceId || vNode?.narratorVoiceId || "",
+                  currentNarratorVoicePrompt: bibleNode.narratorVoicePrompt || vNode?.narratorVoicePrompt || "",
                 });
                 let cnt = 0;
+                let skipped = 0;
                 (res?.characters || []).forEach((dc) => {
                   const ch = (bibleNode.characters || []).find((c) => c.id === dc.id || c.name === dc.name);
-                  if (ch) {
-                    if (dc.voiceId) ch.voiceId = dc.voiceId;
-                    if (dc.voicePrompt) ch.voicePrompt = dc.voicePrompt;
-                    if (dc.auditionLine) ch.auditionLine = dc.auditionLine;
-                    cnt++;
+                  if (!ch) return;
+                  if (!forceOverwrite && isCharacterVoiceConfigured(ch)) {
+                    skipped++;
+                    return;
                   }
+                  if (dc.voiceId) ch.voiceId = dc.voiceId;
+                  if (dc.voicePrompt) ch.voicePrompt = dc.voicePrompt;
+                  if (dc.auditionLine) ch.auditionLine = dc.auditionLine;
+                  cnt++;
                 });
-                if (vNode && res?.narrator && !vNode.narratorVoicePrompt) {
-                  if (res.narrator.voiceId) vNode.narratorVoiceId = res.narrator.voiceId;
-                  if (res.narrator.voicePrompt) vNode.narratorVoicePrompt = res.narrator.voicePrompt;
-                  if (res.narrator.auditionLine) vNode.narratorAuditionLine = res.narrator.auditionLine;
+                // Never overwrite existing narrator voice either!
+                const narrAlreadySet = bibleNode.narratorMode === "character"
+                  || Boolean(String(bibleNode.narratorVoicePrompt || "").trim() || String(bibleNode.narratorVoiceId || "").trim());
+                if (res?.narrator && !narrAlreadySet) {
+                  if (res.narrator.voiceId) bibleNode.narratorVoiceId = res.narrator.voiceId;
+                  if (res.narrator.voicePrompt) bibleNode.narratorVoicePrompt = res.narrator.voicePrompt;
+                  if (res.narrator.auditionLine) bibleNode.narratorAuditionLine = res.narrator.auditionLine;
+                  if (vNode) {
+                    vNode.narratorVoiceId = bibleNode.narratorVoiceId;
+                    vNode.narratorVoicePrompt = bibleNode.narratorVoicePrompt;
+                    vNode.narratorAuditionLine = bibleNode.narratorAuditionLine;
+                  }
                 }
                 recordEdit(false);
+                paintSubHeader();
                 paintMainCards();
-                toast(`✨ 已由 AI 完成 ${cnt} 名角色专属声线设计！点每个角色右侧「🔊 试听」即可试听`);
+                toast(skipped > 0
+                  ? `✨ 已为 ${cnt} 名未配声角色设计声线（已保护跳过 ${skipped} 名已设角色）`
+                  : `✨ 已由 AI 完成 ${cnt} 名角色专属声线设计！点每个角色「🔊 试听」即可试听`);
               } catch (e) {
-                toast(e?.message || "AI 设计全员声线失败");
+                toast(e?.message || "AI 设计声线失败");
               } finally {
                 aiVoicesStudioBtn.disabled = false;
                 aiVoicesStudioBtn.textContent = orig;
               }
             },
-          }, "🎙️ AI 设计全员声线")
+          }, studioUnvoiced.length > 0 ? `🎙️ AI 补配声线 (${studioUnvoiced.length})` : "✓ 全员已配声 (↻重设)")
         : null;
+
+      const studioNarrBox = buildBibleNarratorVoiceBox(bibleNode, (rerender) => {
+        const vNode = (state.graph?.nodes || []).find((n) => n.type === "novel_video");
+        if (vNode && bibleNode.narratorMode !== "character") {
+          if (bibleNode.narratorVoiceId) vNode.narratorVoiceId = bibleNode.narratorVoiceId;
+          if (bibleNode.narratorVoicePrompt) vNode.narratorVoicePrompt = bibleNode.narratorVoicePrompt;
+          if (bibleNode.narratorAuditionLine) vNode.narratorAuditionLine = bibleNode.narratorAuditionLine;
+        }
+        recordEdit(false);
+        if (rerender) {
+          paintSubHeader();
+          paintMainCards();
+        }
+      }, {
+        compact: false,
+        getSampleText: () => {
+          const sNode = (state.graph?.nodes || []).find((n) => n.type === "novel_source");
+          return sNode?.novelText || "";
+        },
+      });
 
       appendNodes(mainHeadEl,
         el("div", { class: "col", style: { gap: "8px", flex: "1", minWidth: "0" } },
@@ -5530,7 +5606,8 @@ export function createNovelPromoController({
             genreIn,
             eraIn,
             worldIn
-          )
+          ),
+          studioNarrBox
         ),
         layoutToggle
       );
@@ -6255,7 +6332,15 @@ export function createNovelPromoController({
             el("strong", null, item.name || "未命名"),
             item.roleTag ? el("span", { class: "badge", style: { fontSize: "10px", padding: "1px 5px" } }, item.roleTag) : null,
             item.scope === "ephemeral" ? el("span", { class: "pc-novel-scope-pill is-ephemeral" }, "过场") : null,
-            statusPill
+            statusPill,
+            curKind === "character"
+              ? (isCharacterVoiceConfigured(item)
+                  ? el("span", { class: "badge badge-ok", style: { fontSize: "10px", padding: "1px 5px" }, title: item.voicePrompt || item.voiceId }, "🎙️ 已配声")
+                  : el("span", { class: "badge", style: { fontSize: "10px", padding: "1px 5px", opacity: "0.7" } }, "○ 待配声"))
+              : null,
+            (curKind === "character" && node.narratorMode === "character" && (node.narratorCharacterId === item.id || (item.name && node.narratorCharacterId === item.name)))
+              ? el("span", { class: "badge badge-accent", style: { fontSize: "10px", padding: "1px 5px" }, title: "本书第一人称旁白已绑定使用该角色声线" }, "📢 兼任旁白")
+              : null
           ),
           compactLookBar,
           el("span", { class: "pc-novel-asset-desc muted" }, desc || "点击在全屏定妆台补充静态外观锚点词…"),
@@ -6353,12 +6438,19 @@ export function createNovelPromoController({
           onClick: () => openBibleReviewStudio(node),
         }, "⛶ 全屏定妆台"),
         (activeTab === "characters" && chars.length > 0) ? (() => {
+          const unvoicedChars = chars.filter((c) => !isCharacterVoiceConfigured(c));
           const aiVoiceNodeBtn = el("button", {
             type: "button",
             class: "btn btn-sm",
             style: { color: "var(--accent)" },
-            title: "由 AI 配音导演一次性设计全部角色声线与试听台词",
+            title: unvoicedChars.length > 0
+              ? `仅为未配声线的 ${unvoicedChars.length} 名角色自动设计声线，绝不覆盖已设定的角色与旁白`
+              : "全部角色均已设定声线；点击可选择是否全部重设",
             onClick: async () => {
+              const forceOverwrite = unvoicedChars.length === 0;
+              if (forceOverwrite && !window.confirm("当前全部角色均已设定声线，确定要让 AI 重新覆盖设计吗？（若只想改单个角色，请进「全屏定妆台」点该角色的「↻ AI 重设」）")) {
+                return;
+              }
               const orig = aiVoiceNodeBtn.textContent;
               aiVoiceNodeBtn.disabled = true;
               aiVoiceNodeBtn.textContent = "⏳ 设计中…";
@@ -6367,35 +6459,41 @@ export function createNovelPromoController({
                 const vNode = (state.graph?.nodes || []).find((n) => n.type === "novel_video");
                 const res = await aiDesignNovelVoices({
                   target: "all",
-                  bible: {
-                    title: node.novelTitle || "",
-                    genre: node.genre || "",
-                    eraSpec: node.eraSpec || "",
-                    worldSummary: node.worldSummary || "",
-                    narrativePov: node.narrativePov || "first_person",
-                    characters: node.characters || [],
-                  },
+                  bible: buildNovelBibleFromNode(node, sNode, null),
                   sampleText: sNode?.novelText || "",
-                  currentNarratorVoiceId: vNode?.narratorVoiceId || "",
-                  currentNarratorVoicePrompt: vNode?.narratorVoicePrompt || "",
+                  currentNarratorVoiceId: node.narratorVoiceId || vNode?.narratorVoiceId || "",
+                  currentNarratorVoicePrompt: node.narratorVoicePrompt || vNode?.narratorVoicePrompt || "",
                 });
                 let cnt = 0;
+                let skipped = 0;
                 (res?.characters || []).forEach((dc) => {
                   const ch = (node.characters || []).find((c) => c.id === dc.id || c.name === dc.name);
-                  if (ch) {
-                    if (dc.voiceId) ch.voiceId = dc.voiceId;
-                    if (dc.voicePrompt) ch.voicePrompt = dc.voicePrompt;
-                    if (dc.auditionLine) ch.auditionLine = dc.auditionLine;
-                    cnt++;
+                  if (!ch) return;
+                  if (!forceOverwrite && isCharacterVoiceConfigured(ch)) {
+                    skipped++;
+                    return;
                   }
+                  if (dc.voiceId) ch.voiceId = dc.voiceId;
+                  if (dc.voicePrompt) ch.voicePrompt = dc.voicePrompt;
+                  if (dc.auditionLine) ch.auditionLine = dc.auditionLine;
+                  cnt++;
                 });
-                if (vNode && res?.narrator && !vNode.narratorVoicePrompt) {
-                  if (res.narrator.voiceId) vNode.narratorVoiceId = res.narrator.voiceId;
-                  if (res.narrator.voicePrompt) vNode.narratorVoicePrompt = res.narrator.voicePrompt;
-                  if (res.narrator.auditionLine) vNode.narratorAuditionLine = res.narrator.auditionLine;
+                const narrAlreadySet = node.narratorMode === "character"
+                  || Boolean(String(node.narratorVoicePrompt || "").trim() || String(node.narratorVoiceId || "").trim());
+                if (res?.narrator && !narrAlreadySet) {
+                  if (res.narrator.voiceId) node.narratorVoiceId = res.narrator.voiceId;
+                  if (res.narrator.voicePrompt) node.narratorVoicePrompt = res.narrator.voicePrompt;
+                  if (res.narrator.auditionLine) node.narratorAuditionLine = res.narrator.auditionLine;
+                  if (vNode) {
+                    vNode.narratorVoiceId = node.narratorVoiceId;
+                    vNode.narratorVoicePrompt = node.narratorVoicePrompt;
+                    vNode.narratorAuditionLine = node.narratorAuditionLine;
+                  }
                 }
                 recordEdit(true);
-                toast(`✨ 已由 AI 设计 ${cnt} 名角色声线！点角色旁「🔊」即可试听`);
+                toast(skipped > 0
+                  ? `✨ 已为 ${cnt} 名未配声角色设计声线（已保护跳过 ${skipped} 名已设角色）`
+                  : `✨ 已由 AI 设计 ${cnt} 名角色声线！点角色旁「🔊」即可试听`);
               } catch (e) {
                 toast(e?.message || "AI 设计角色声线失败");
               } finally {
@@ -6403,7 +6501,7 @@ export function createNovelPromoController({
                 aiVoiceNodeBtn.textContent = orig;
               }
             },
-          }, "🎙️ AI配声线");
+          }, unvoicedChars.length > 0 ? `🎙️ AI补配声线(${unvoicedChars.length})` : "✓ 已全配声(↻重设)");
           return aiVoiceNodeBtn;
         })() : null
       ),
@@ -6440,6 +6538,22 @@ export function createNovelPromoController({
       }, nodePid ? "🗄️ 总库召回" : "📚 建全书总库")
     );
 
+    const cardNarratorBox = buildBibleNarratorVoiceBox(node, (rerender) => {
+      const vNode = (state.graph?.nodes || []).find((n) => n.type === "novel_video");
+      if (vNode && node.narratorMode !== "character") {
+        if (node.narratorVoiceId) vNode.narratorVoiceId = node.narratorVoiceId;
+        if (node.narratorVoicePrompt) vNode.narratorVoicePrompt = node.narratorVoicePrompt;
+        if (node.narratorAuditionLine) vNode.narratorAuditionLine = node.narratorAuditionLine;
+      }
+      recordEdit(Boolean(rerender));
+    }, {
+      compact: true,
+      getSampleText: () => {
+        const sNode = (state.graph?.nodes || []).find((n) => n.type === "novel_source");
+        return sNode?.novelText || "";
+      },
+    });
+
     appendNodes(wrap,
       el("div", { class: "row", style: { gap: "6px", alignItems: "center" } }, presetSel, saveBibleBtn, delBibleBtn),
       vaultHintRow,
@@ -6449,6 +6563,7 @@ export function createNovelPromoController({
         el("span", null, "🖌️ 统一画风（定妆基准图与正片分镜共用）"),
         bibleStyleChip
       ),
+      cardNarratorBox,
       el("label", { class: "pc-xhs-field" },
         el("span", null, "🎨 定妆生图模型（选厂商 / 模型）"),
         assetImgModelSel
