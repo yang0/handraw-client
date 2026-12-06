@@ -274,6 +274,31 @@ export async function playVoiceAudition(voiceId, sampleText = "", btnEl = null, 
   }
 }
 
+const VOLC_ARK_APIKEY_URL = "https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey";
+const VOLC_ARK_DOCS_URL = "https://www.volcengine.com/docs/82379";
+const VOLC_SPEECH_CONSOLE_URL = "https://console.volcengine.com/speech";
+const VOLC_SPEECH_DOCS_URL = "https://www.volcengine.com/docs/6561";
+
+function openExternalURL(url) {
+  if (!url) return;
+  api("POST", "/api/open", { url }).catch(() => window.open(url, "_blank", "noopener"));
+}
+
+function makeExternalGuideLink(label, url, title = "") {
+  return el("a", {
+    href: url,
+    target: "_blank",
+    rel: "noopener noreferrer",
+    class: "pc-link-btn",
+    style: { fontSize: "11.5px", textDecoration: "none", whiteSpace: "nowrap" },
+    title: title || url,
+    onClick: (ev) => {
+      ev.preventDefault();
+      openExternalURL(url);
+    },
+  }, label);
+}
+
 export function openVolcApiKeyModal({ onSaved = null } = {}) {
   const arkIn = el("input", {
     type: "password",
@@ -289,6 +314,29 @@ export function openVolcApiKeyModal({ onSaved = null } = {}) {
   });
   const statusEl = el("div", { class: "muted", style: { fontSize: "12px", lineHeight: "1.55" } },
     "密钥加密存储在系统安全凭据库中，绝不明文落盘。优先推荐使用火山方舟 ARK_API_KEY 调用 Doubao-Seed-Audio-1.5 一次性合成「多角色表演 + 场景动作拟音 + 电影配乐 + 字级时间轴」。"
+  );
+  const guideBox = el("div", {
+    class: "col",
+    style: {
+      gap: "4px",
+      padding: "9px 11px",
+      borderRadius: "8px",
+      background: "var(--paper)",
+      border: "1px solid var(--line)",
+      fontSize: "11.5px",
+      lineHeight: "1.55",
+    },
+  },
+    el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
+      el("strong", { style: { fontSize: "12px" } }, "📖 3 步快速开通火山方舟 API Key（推荐）"),
+      el("div", { class: "row", style: { gap: "10px", alignItems: "center" } },
+        makeExternalGuideLink("↗ 注册/获取 API Key", VOLC_ARK_APIKEY_URL, "打开火山方舟控制台 API Key 管理页"),
+        makeExternalGuideLink("📚 火山方舟官方文档", VOLC_ARK_DOCS_URL, "查看火山方舟 API Key 获取与模型开通官方指南")
+      )
+    ),
+    el("div", { class: "muted" }, "1. 点右上「注册/获取 API Key」登录火山方舟控制台（首次使用先完成实名认证）；"),
+    el("div", { class: "muted" }, "2. 在左侧「开通管理 / 模型广场」开通音频大模型 Doubao-Seed-Audio-1.5（全景广播剧 + 拟音 + 配乐）；"),
+    el("div", { class: "muted" }, "3. 在左侧「API Key 管理」点击「创建 API Key」，复制密钥粘贴到下方输入框并保存即可。")
   );
   const saveBtn = el("button", { type: "button", class: "btn btn-primary" }, "保存配置");
   const testBtn = el("button", { type: "button", class: "btn" }, "🔊 试听大壹 2.0");
@@ -355,14 +403,24 @@ export function openVolcApiKeyModal({ onSaved = null } = {}) {
     }
   });
 
-  const body = el("div", { class: "col", style: { gap: "10px", minWidth: "min(480px, 88vw)" } },
+  const body = el("div", { class: "col", style: { gap: "10px", minWidth: "min(520px, 90vw)" } },
     statusEl,
-    el("label", { class: "pc-xhs-field" },
-      el("span", null, "🎬 火山方舟 API Key (ARK_API_KEY · 推荐，驱动 Doubao-Seed-Audio-1.5 全景广播剧)"),
+    guideBox,
+    el("div", { class: "pc-xhs-field" },
+      el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
+        el("span", null, "🎬 火山方舟 API Key (ARK_API_KEY · 推荐)"),
+        makeExternalGuideLink("↗ 前往火山方舟创建 Key", VOLC_ARK_APIKEY_URL, "打开火山方舟 API Key 管理页面")
+      ),
       arkIn
     ),
-    el("label", { class: "pc-xhs-field" },
-      el("span", null, "🎙️ 豆包语音 Seed-TTS 2.0 API Key (VOLC_API_KEY · 可选，单音色库试听)"),
+    el("div", { class: "pc-xhs-field" },
+      el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
+        el("span", null, "🎙️ 豆包语音 Seed-TTS 2.0 API Key (VOLC_API_KEY · 可选)"),
+        el("div", { class: "row", style: { gap: "8px", alignItems: "center" } },
+          makeExternalGuideLink("↗ 豆包语音控制台", VOLC_SPEECH_CONSOLE_URL, "打开火山引擎豆包语音控制台"),
+          makeExternalGuideLink("📖 语音接入文档", VOLC_SPEECH_DOCS_URL, "查看豆包语音合成官方文档")
+        )
+      ),
       ttsIn
     )
   );
