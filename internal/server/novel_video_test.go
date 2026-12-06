@@ -637,13 +637,197 @@ func TestNovelVideoDesignVoicesAndSeedAudio15Audition(t *testing.T) {
 		},
 	}
 	charNarrPrompt := buildSeedAudio15SoundScriptPrompt(tlCharNarr, bibleCharNarr)
-	if !strings.Contains(charNarrPrompt, "旁白与主角「韩立」共用同一声线（16岁质朴少年音") {
+	if !strings.Contains(charNarrPrompt, "主角「韩立」") || !strings.Contains(charNarrPrompt, "共用同一声线（16岁质朴少年音") {
 		t.Fatalf("expected unified character-bound narrator anchor for 韩立, got:\n%s", charNarrPrompt)
+	}
+	if !strings.Contains(charNarrPrompt, "角色「韩立」（旁白独白）") {
+		t.Fatalf("expected narration beats bound to 韩立 to use unified speaker tag, got:\n%s", charNarrPrompt)
+	}
+	if strings.Contains(charNarrPrompt, "旁白语气") || strings.Contains(charNarrPrompt, "旁白语速") {
+		t.Fatalf("bound narrator character 韩立 should not emit separate '旁白...说' line labels, got:\n%s", charNarrPrompt)
 	}
 	if strings.Contains(charNarrPrompt, "；角色「韩立」") {
 		t.Fatalf("bound narrator character 韩立 should not be duplicated as a second anchor, got:\n%s", charNarrPrompt)
 	}
 	if !strings.Contains(charNarrPrompt, "角色「三叔」") {
 		t.Fatalf("expected active speaker 三叔 preserved alongside bound narrator, got:\n%s", charNarrPrompt)
+	}
+	if !strings.Contains(charNarrPrompt, "开场配乐入场") || !strings.Contains(charNarrPrompt, "柴捆") {
+		t.Fatalf("expected audible BGM entry cue and inferred Foley from beat text, got:\n%s", charNarrPrompt)
+	}
+}
+
+// TestNovelVideoTTSAndRenderHonorUpdatedBibleAndEnrichFoley verifies (#350):
+// 1. Updating Node 3 Bible voices + narratorMode="character" invalidates stale AudioSignature.
+// 2. POST /api/canvas/novel/video/tts honors the request's fresh Bible instead of stale batch.NovelBible.
+// 3. Missing SceneFoley & ScoreDirection on an older timeline are automatically enriched before Seed-Audio-1.5 synthesis.
+func TestNovelVideoTTSAndRenderHonorUpdatedBibleAndEnrichFoley(t *testing.T) {
+	srv, stop := setupTestServer(t, "")
+	defer stop()
+	t.Setenv("ARK_API_KEY", "test-ark-key-350")
+	t.Setenv("VOLC_API_KEY", "")
+
+	// Seed a batch whose saved NovelBible has NO voices configured (stale batch snapshot)
+	batchID := "xhsb_stale_350"
+	topicID := "tp_ep1_350"
+	staleBatch := &XHSBatchDoc{
+		ID:    batchID,
+		Title: "凡人修仙传",
+		NovelBible: &NovelBible{
+			Title:        "凡人修仙传",
+			Genre:        "仙侠修仙",
+			NarratorMode: "custom",
+			Characters: []NovelCharacter{
+				{ID: "char_1", Name: "韩立", RoleTag: "男主"},
+				{ID: "char_2", Name: "三叔", RoleTag: "配角"},
+			},
+		},
+		Items: []BatchTopicItem{
+			{ID: topicID, Topic: "二愣子入七玄门", Status: "done"},
+		},
+	}
+	runner := srv.xhsBatch()
+	runner.mu.Lock()
+	if err := runner.saveDocLocked(staleBatch); err != nil {
+		runner.mu.Unlock()
+		t.Fatalf("save stale batch: %v", err)
+	}
+	runner.mu.Unlock()
+
+	// Seed an older saved timeline with EMPTY SceneFoley, EMPTY ScoreDirection, and stale MasterAudioPath
+	oldTL := &NovelVideoTimeline{
+		ID:              novelVideoTimelineDocID(batchID, topicID),
+		BatchID:         batchID,
+		TopicID:         topicID,
+		Title:           "二愣子入七玄门",
+		Config:          NormalizeNovelVideoConfig(NovelVideoConfig{AudioEngine: "seed_audio_1_5", BGMMood: "palace_suspense", DialogueEnabled: true, SFXEnabled: true}),
+		MasterAudioPath: filepath.Join(t.TempDir(), "stale_master.mp3"),
+		Shots: []NovelVideoShot{
+			{
+				Index:      0,
+				Atmosphere: "dust",
+				SceneFoley: "", // empty on legacy timeline!
+				Beats: []NovelAudioBeat{
+					{ID: "bt_1_1", SpeakerRole: "narrator", Text: "爹不吭声，旱烟杆在鞋底磕了磕，屋里只剩啪嗒啪嗒。"},
+					{ID: "bt_1_2", SpeakerRole: "character", CharacterID: "char_1", CharacterName: "韩立", Text: "五年，错过了又得再等五年？"},
+				},
+			},
+			{
+				Index:      1,
+				Atmosphere: "candle",
+				SceneFoley: "", // empty on legacy timeline!
+				Beats: []NovelAudioBeat{
+					{ID: "bt_2_1", SpeakerRole: "narrator", Text: "三四块碎银叮当滚上桌面。"},
+					{ID: "bt_2_2", SpeakerRole: "character", CharacterID: "char_2", CharacterName: "三叔", Text: "一个月后，我来接人。"},
+				},
+			},
+		},
+	}
+	oldSig := computeTimelineAudioSignature(oldTL, staleBatch.NovelBible)
+	oldTL.AudioSignature = oldSig
+	if err := srv.saveNovelVideoTimeline(oldTL); err != nil {
+		t.Fatalf("save old timeline: %v", err)
+	}
+
+	// Mock Ark Seed-Audio-1.5 server returning valid MP3 + JSONL
+	fakeMP3 := bytes.Repeat([]byte{0xFF, 0xFB, 0x90, 0x00}, 900)
+	var capturedPrompt string
+	var arkSrv *httptest.Server
+	arkSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/gen":
+			var req struct {
+				Content []struct {
+					Text string `json:"text"`
+				} `json:"content"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			if len(req.Content) > 0 {
+				capturedPrompt = req.Content[0].Text
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"content":{"audios":[{"url":"` + arkSrv.URL + `/audio.mp3"}],"subtitles":[{"format":"jsonl","url":"` + arkSrv.URL + `/sub.jsonl"}]}}`))
+		case "/audio.mp3":
+			w.Header().Set("Content-Type", "audio/mpeg")
+			_, _ = w.Write(fakeMP3)
+		case "/sub.jsonl":
+			_, _ = w.Write([]byte("{\"char\":\"爹\",\"start\":0.2,\"end\":0.5}\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer arkSrv.Close()
+	srv.volcArkAudioEndpoint = arkSrv.URL + "/gen"
+
+	// User configures custom voices & binds narrator to 韩立 in Node 3 Bible
+	freshBible := &NovelBible{
+		Title:               "凡人修仙传",
+		Genre:               "仙侠修仙",
+		NarrativePOV:        "first_person",
+		NarratorMode:        "character",
+		NarratorCharacterID: "char_1",
+		Characters: []NovelCharacter{
+			{ID: "char_1", Name: "韩立", RoleTag: "男主", VoiceID: "zh_male_qingshuang", VoicePrompt: "十八岁清朗隐忍青年男声，沉着内敛有书卷韧劲"},
+			{ID: "char_2", Name: "三叔", RoleTag: "配角", VoiceID: "zh_male_yuanboxiaoshu_moon_bigtts", VoicePrompt: "四十二岁圆滑热络中年男声，语调洪亮带几分精明笑意"},
+		},
+	}
+
+	// Verify AudioSignature changes immediately when Bible voices / narrator binding change
+	newSig := computeTimelineAudioSignature(oldTL, freshBible)
+	if newSig == oldSig {
+		t.Fatalf("expected AudioSignature to change when Bible voices & narrator binding are updated")
+	}
+
+	// Call POST /api/canvas/novel/video/tts with freshBible
+	rr := doReq(t, srv.Handler(), srv.Token, http.MethodPost, "/api/canvas/novel/video/tts", map[string]any{
+		"batchId": batchID,
+		"topicId": topicID,
+		"bible":   freshBible,
+	})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("tts endpoint failed (%d): %s", rr.Code, rr.Body.String())
+	}
+
+	var resp struct {
+		Timeline NovelVideoTimeline `json:"timeline"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode tts response: %v", err)
+	}
+
+	// Assertions:
+	// 1. Prompt sent to Seed-Audio-1.5 MUST contain the fresh custom voicePrompts & unified 韩立 narrator anchor!
+	if !strings.Contains(capturedPrompt, "十八岁清朗隐忍青年男声，沉着内敛有书卷韧劲") {
+		t.Fatalf("expected fresh 韩立 voicePrompt in Seed-Audio-1.5 prompt, got:\n%s", capturedPrompt)
+	}
+	if !strings.Contains(capturedPrompt, "四十二岁圆滑热络中年男声，语调洪亮带几分精明笑意") {
+		t.Fatalf("expected fresh 三叔 voicePrompt in Seed-Audio-1.5 prompt, got:\n%s", capturedPrompt)
+	}
+	if !strings.Contains(capturedPrompt, "角色「韩立」（旁白独白）") {
+		t.Fatalf("expected unified bound narrator line tag for 韩立, got:\n%s", capturedPrompt)
+	}
+	// 2. Empty SceneFoley & ScoreDirection MUST be auto-enriched with concrete Foley & audible BGM!
+	if strings.TrimSpace(resp.Timeline.ScoreDirection) == "" {
+		t.Fatalf("expected ScoreDirection to be auto-enriched on legacy timeline")
+	}
+	for i, sh := range resp.Timeline.Shots {
+		if strings.TrimSpace(sh.SceneFoley) == "" {
+			t.Fatalf("expected shot %d SceneFoley to be auto-enriched", i)
+		}
+	}
+	if !strings.Contains(capturedPrompt, "旱烟杆") || !strings.Contains(capturedPrompt, "碎银") {
+		t.Fatalf("expected concrete inferred Foley cues (旱烟杆 / 碎银) in prompt, got:\n%s", capturedPrompt)
+	}
+	if !strings.Contains(capturedPrompt, "开场配乐入场") || !strings.Contains(capturedPrompt, "结尾配乐收束") {
+		t.Fatalf("expected audible BGM stage directions in prompt, got:\n%s", capturedPrompt)
+	}
+	// 3. Batch doc NovelBible MUST be synced with the fresh voice casting!
+	updatedBatch, err := runner.loadDoc(batchID)
+	if err != nil || updatedBatch.NovelBible == nil || updatedBatch.NovelBible.NarratorMode != "character" || updatedBatch.NovelBible.NarratorCharacterID != "char_1" {
+		t.Fatalf("expected batch.NovelBible to be refreshed with fresh voice casting, got %+v (err=%v)", updatedBatch, err)
+	}
+	// 4. AudioSignature MUST be stamped on the saved timeline!
+	if resp.Timeline.AudioSignature == "" || resp.Timeline.AudioSignature == oldSig {
+		t.Fatalf("expected fresh AudioSignature stamped on timeline, got %q (old=%q)", resp.Timeline.AudioSignature, oldSig)
 	}
 }

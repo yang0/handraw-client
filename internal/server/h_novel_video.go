@@ -631,8 +631,8 @@ func (s *Server) planEpisodeVideoTimeline(
 		}
 	}
 
-	// Ask LLM (with deterministic local fallback) to craft multi-cast emotional beats & scene Foley per slide!
-	beatsBySlide, foleyBySlide := s.generateEpisodeBeatsWithAIFallback(ctx, b, *targetItem, readySlides, bible, cfg, charVoiceMap, charByID, charByName)
+	// Ask LLM (with deterministic local fallback) to craft multi-cast emotional beats, scene Foley & score arc!
+	beatsBySlide, foleyBySlide, scoreDir := s.generateEpisodeBeatsWithAIFallback(ctx, b, *targetItem, readySlides, bible, cfg, charVoiceMap, charByID, charByName)
 
 	shots := make([]NovelVideoShot, 0, len(readySlides))
 	prevPreset := ""
@@ -665,7 +665,8 @@ func (s *Server) planEpisodeVideoTimeline(
 		if len(slideBeats) == 0 {
 			slideBeats = buildLocalSlideBeats(sw.Slide, idx, len(readySlides), *targetItem, cfg, charVoiceMap, charByID, charByName)
 		}
-		sceneFoley := firstStr(strings.TrimSpace(foleyBySlide[idx]), extractLocalSlideFoley(sw.Slide.Theme, atmos))
+		tmpShot := NovelVideoShot{Atmosphere: atmos, Beats: slideBeats}
+		sceneFoley := firstStr(strings.TrimSpace(foleyBySlide[idx]), extractLocalSlideFoley(sw.Slide.Theme, atmos), inferFoleyFromBeatsAndAtmosphere(tmpShot, idx == 0))
 
 		shots = append(shots, NovelVideoShot{
 			Index:         idx,
@@ -688,6 +689,10 @@ func (s *Server) planEpisodeVideoTimeline(
 	// Populate draft timing estimates so interactive preview works even before TTS runs!
 	populateEstimatedDraftTimings(&shots)
 
+	bibleGenre := ""
+	if bible != nil {
+		bibleGenre = bible.Genre
+	}
 	hookBanner := firstStr(strings.TrimSpace(targetItem.OpeningHook), strings.TrimSpace(targetItem.Topic))
 	tl := &NovelVideoTimeline{
 		ID:              novelVideoTimelineDocID(b.ID, targetItem.ID),
@@ -695,6 +700,7 @@ func (s *Server) planEpisodeVideoTimeline(
 		TopicID:         targetItem.ID,
 		Title:           firstStr(strings.TrimSpace(targetItem.Topic), b.Title, "小说漫剧短片"),
 		OpeningHookText: firstNRunes(hookBanner, 22),
+		ScoreDirection:  firstStr(strings.TrimSpace(scoreDir), defaultScoreDirectionForMood(cfg.BGMMood, bibleGenre)),
 		Config:          cfg,
 		Shots:           shots,
 		TotalDurationMs: shots[len(shots)-1].EndMs,
@@ -744,9 +750,10 @@ func (s *Server) generateEpisodeBeatsWithAIFallback(
 	charVoiceMap map[string]string,
 	charByID map[string]NovelCharacter,
 	charByName map[string]NovelCharacter,
-) (map[int][]NovelAudioBeat, map[int]string) {
+) (map[int][]NovelAudioBeat, map[int]string, string) {
 	out := make(map[int][]NovelAudioBeat, len(slides))
 	foleyOut := make(map[int]string, len(slides))
+	scoreDirection := ""
 
 	var charDesc strings.Builder
 	if bible != nil && cfg.DialogueEnabled {
@@ -772,23 +779,25 @@ func (s *Server) generateEpisodeBeatsWithAIFallback(
 		povHint = "第三人称电影感说书"
 	}
 
-	sysPrompt := fmt.Sprintf(`你是顶级有声漫画与广播剧导演。由于视频画面直接完整呈现带旁白框与对白气泡的漫画原图（不额外压制冲突字幕），请你为以下 %d 页漫画编写「声画严丝合缝」的逐页演播与场景拟音脚本。
+	sysPrompt := fmt.Sprintf(`你是顶级有声漫画与电影广播剧总导演（统筹配音剧本、真实动作拟音 SFX/Foley 与影视配乐编排）。由于视频画面直接完整呈现带旁白框与对白气泡的漫画原图（不额外压制冲突字幕），请你为以下 %d 页漫画编写「声画严丝合缝、音效与配乐极具电影临场感」的逐页演播与拟音剧本。
 核心铁律：
-1. 忠实对齐漫画气泡与旁白：若某页分镜描述中已写明旁白短句或人物气泡台词（「…」/『…』/“…”），必须按从上到下的阅读顺序优先忠实还原这些台词原文（切勿只把「大格构图/斜角特写/肩带勒锁骨」等纯美术作画指令念出来！只念故事旁白与人物对白）。
-2. 每页提取 1~3 个演播节拍（每页总台词 15~55 字），并为每页提炼一句简短真实的动作/环境拟音描述 sceneFoley（10~28字，如「草鞋踩在泥土院落停下，微风吹动树叶」或「竹旱烟杆磕鞋底两声，咚地重重按在木桌上」），供音频大模型生成逼真拟音！
-3. 运用自然韵律标点（……、——、？！）增强呼吸张力；%s
-4. 严格只输出合法 JSON 对象：
+1. 忠实对齐漫画气泡与旁白：若某页分镜描述中已写明旁白短句或人物气泡台词（「…」/『…』/“…”），必须按从上到下的阅读顺序优先忠实还原这些台词原文（切勿念出「大格构图/斜角特写」等纯美术作画指令）。
+2. 整集配乐编排 scoreDirection（35~85字）：结合配乐基调（%s）与小说题材，明确写出开场乐器入场、中段冲突推进与结尾悬念收束的电影配乐弧线（如古琴/竹笛/低音大提琴/鼓点等具体乐器层次）。
+3. 逐页高颗粒度动作与环境拟音 sceneFoley（14~34字，每页必填不可留空！）：紧扣该页画面与台词中的物理动作与道具（例如：草鞋踩土路停步与卸下柴捆摩擦声、竹旱烟杆磕鞋底啪嗒两声随后咚地按落木桌、碎银滚落桌面叮当清脆碰撞、老旧马车木轮吱呀碾过土路、油灯芯微爆与夜风吹过漏风屋檐等），供音频大模型生成逼真的临场音效！
+4. 每页提取 1~3 个演播节拍（每页总台词 15~55 字），运用自然韵律标点增强呼吸张力；%s
+5. 严格只输出合法 JSON 对象：
 {
+  "scoreDirection": "35~85字整集电影配乐编排弧线与乐器层次",
   "slides": [
     {
       "slide": 1,
-      "sceneFoley": "10~28字具体环境声与人物动作拟音",
+      "sceneFoley": "14~34字具体环境声与物理动作拟音（必填）",
       "beats": [
         {"speakerRole": "narrator", "characterId": "", "characterName": "", "emotionTag": "hook|cold|tension|climax|cliffhanger", "text": "演播台词", "speed": 1.03, "pauseAfterSec": 0.42}
       ]
     }
   ]
-}`, len(slides), dialogueRule)
+}`, len(slides), cfg.BGMMood, dialogueRule)
 
 	var userPrompt strings.Builder
 	fmt.Fprintf(&userPrompt, "【本集标题】%s\n【叙事视角】%s\n", it.Topic, povHint)
@@ -818,7 +827,8 @@ func (s *Server) generateEpisodeBeatsWithAIFallback(
 	if err == nil {
 		cand := extractJSON(asString(chatRes["text"]))
 		var parsed struct {
-			Slides []struct {
+			ScoreDirection string `json:"scoreDirection"`
+			Slides         []struct {
 				Slide      int    `json:"slide"`
 				SceneFoley string `json:"sceneFoley"`
 				Beats      []struct {
@@ -833,6 +843,9 @@ func (s *Server) generateEpisodeBeatsWithAIFallback(
 			} `json:"slides"`
 		}
 		if cand != "" && json.Unmarshal([]byte(cand), &parsed) == nil && len(parsed.Slides) > 0 {
+			if strings.TrimSpace(parsed.ScoreDirection) != "" {
+				scoreDirection = strings.TrimSpace(parsed.ScoreDirection)
+			}
 			for idx, sp := range parsed.Slides {
 				sIdx := sp.Slide - 1
 				if sIdx < 0 || sIdx >= len(slides) {
@@ -896,7 +909,7 @@ func (s *Server) generateEpisodeBeatsWithAIFallback(
 			out[i] = buildLocalSlideBeats(sw.Slide, i, len(slides), it, cfg, charVoiceMap, charByID, charByName)
 		}
 	}
-	return out, foleyOut
+	return out, foleyOut, scoreDirection
 }
 
 var (
@@ -1065,12 +1078,267 @@ func buildLocalSlideBeats(
 	}
 }
 
+// resolveEffectiveNovelBible merges the latest frontend Node 3 Bible (overrideBible) over
+// the batch's saved NovelBible so newly configured character voices & narrator binding are
+// ALWAYS honored during TTS and MP4 render, and persists them back onto the batch doc (#350).
+func (s *Server) resolveEffectiveNovelBible(batchID string, overrideBible *NovelBible) *NovelBible {
+	runner := s.xhsBatch()
+	var batchBible *NovelBible
+	if batchID != "" {
+		if b, err := runner.loadDoc(batchID); err == nil && b != nil && b.NovelBible != nil {
+			batchBible = NormalizeNovelBible(b.NovelBible)
+		}
+	}
+	if overrideBible == nil {
+		return batchBible
+	}
+	ov := NormalizeNovelBible(overrideBible)
+	if ov == nil {
+		return batchBible
+	}
+	// If override has characters or explicit narrator settings, prefer it while filling any
+	// blank metadata from batchBible.
+	if batchBible != nil {
+		if ov.Title == "" {
+			ov.Title = batchBible.Title
+		}
+		if ov.Genre == "" {
+			ov.Genre = batchBible.Genre
+		}
+		if ov.EraSpec == "" {
+			ov.EraSpec = batchBible.EraSpec
+		}
+		if ov.WorldSummary == "" {
+			ov.WorldSummary = batchBible.WorldSummary
+		}
+		if len(ov.Characters) == 0 && len(batchBible.Characters) > 0 {
+			ov.Characters = append([]NovelCharacter(nil), batchBible.Characters...)
+		}
+	}
+	// Persist the refreshed Bible back to the batch doc so future reloads/auto-renders keep
+	// the user's latest voice casting (#350).
+	if batchID != "" && runner != nil {
+		runner.mu.Lock()
+		if cur, lErr := runner.loadDoc(batchID); lErr == nil && cur != nil {
+			cur.NovelBible = ov
+			_ = runner.saveDocLocked(cur)
+		}
+		runner.mu.Unlock()
+	}
+	return ov
+}
+
+// applyBibleVoicesToTimeline synchronizes the effective Bible's narrator mode/character binding
+// and per-character voices onto timeline config & beats (so both Seed-Audio-1.5 and Seed-TTS-2.0
+// honor the latest Node 3 casting) (#350).
+func applyBibleVoicesToTimeline(tl *NovelVideoTimeline, bible *NovelBible) {
+	if tl == nil {
+		return
+	}
+	tl.Config = NormalizeNovelVideoConfig(tl.Config)
+	if bible == nil {
+		return
+	}
+	boundChar, narrDesc, narrVID, _, _ := resolveEffectiveNarratorAndCast(tl.Config, bible)
+	tl.Config.NarratorVoiceID = narrVID
+	if boundChar != nil {
+		tl.Config.NarratorVoicePrompt = narrDesc
+	} else if strings.TrimSpace(bible.NarratorVoicePrompt) != "" {
+		tl.Config.NarratorVoicePrompt = strings.TrimSpace(bible.NarratorVoicePrompt)
+	}
+
+	assigned := map[string]string{}
+	charVoiceByID := map[string]string{}
+	charVoiceByName := map[string]string{}
+	for _, ch := range bible.Characters {
+		vid := resolveCharacterVoice(ch, tl.Config.NarratorVoiceID, assigned)
+		if ch.ID != "" {
+			charVoiceByID[ch.ID] = vid
+		}
+		if nm := strings.TrimSpace(ch.Name); nm != "" {
+			charVoiceByName[nm] = vid
+		}
+	}
+
+	for sIdx := range tl.Shots {
+		for bIdx := range tl.Shots[sIdx].Beats {
+			bt := &tl.Shots[sIdx].Beats[bIdx]
+			if bt.SpeakerRole == "character" {
+				if v := firstStr(charVoiceByID[bt.CharacterID], charVoiceByName[strings.TrimSpace(bt.CharacterName)]); v != "" {
+					bt.VoiceID = v
+				}
+			} else {
+				bt.VoiceID = tl.Config.NarratorVoiceID
+			}
+		}
+	}
+}
+
+// enrichTimelineAudioDirection invokes the AI Audio Director LLM (with deterministic local
+// fallback) to craft an episode-level musical score arc (ScoreDirection) and vivid per-shot
+// action/environment Foley cues (SceneFoley) whenever missing or forced (#350).
+func (s *Server) enrichTimelineAudioDirection(ctx context.Context, tl *NovelVideoTimeline, bible *NovelBible, force bool) bool {
+	if tl == nil || len(tl.Shots) == 0 {
+		return false
+	}
+	tl.Config = NormalizeNovelVideoConfig(tl.Config)
+	emptyFoleyCnt := 0
+	for _, sh := range tl.Shots {
+		if strings.TrimSpace(sh.SceneFoley) == "" {
+			emptyFoleyCnt++
+		}
+	}
+	needScore := force || strings.TrimSpace(tl.ScoreDirection) == ""
+	needFoley := force || emptyFoleyCnt > 0
+	if !needScore && !needFoley {
+		return false
+	}
+
+	s.Emit("novel_video_progress", map[string]any{
+		"batchId": tl.BatchID,
+		"topicId": tl.TopicID,
+		"pct":     14,
+		"stage":   "🎼 AI 音频总导演正在编排本集配乐弧线与逐镜动作拟音（SFX/Foley）…",
+	})
+
+	bibleTitle, bibleGenre, bibleEra := "", "", ""
+	if bible != nil {
+		bibleTitle = bible.Title
+		bibleGenre = bible.Genre
+		bibleEra = bible.EraSpec
+	}
+
+	var shotsPrompt strings.Builder
+	for i, sh := range tl.Shots {
+		var lines []string
+		for _, bt := range sh.Beats {
+			spk := "旁白"
+			if bt.SpeakerRole == "character" && strings.TrimSpace(bt.CharacterName) != "" {
+				spk = bt.CharacterName
+			}
+			lines = append(lines, fmt.Sprintf("%s：%s", spk, strings.TrimSpace(bt.Text)))
+		}
+		fmt.Fprintf(&shotsPrompt, "第%d页 (role=%s, atmos=%s): %s\n",
+			i+1, firstStr(sh.Role, "body"), firstStr(sh.Atmosphere, "dust"), strings.Join(lines, " / "))
+	}
+
+	sysPrompt := `你是顶级电影级有声漫与广播剧的「音效与配乐总导演」（专职服务于火山方舟 Doubao-Seed-Audio-1.5 全景音频大模型）。
+请通读本集每一页的台词与氛围，一次性设计：
+1. scoreDirection（40~90字）：结合用户选定的配乐基调与小说题材，设计整集电影配乐编排弧线——明确写出具体乐器（如古琴、竹笛、低音大提琴、二胡、战鼓、钟磬等）、开场铺入方式、中段情绪推进与结尾悬念余韵。若配乐基调为 none 则写「无背景音乐，纯空间环境与拟音」。
+2. shots[].sceneFoley（每页必填，14~36字）：把每一页台词与画面中暗含的真实物理动作音效与环境底声具象化！例如「旱烟杆磕鞋底」就必须写「竹旱烟杆在鞋底轻轻磕击啪嗒两声，随后咚地重重按落木桌」，「碎银滚上桌面」就写「几块碎银叮当清脆地滚落在粗糙木桌面上」，「旧马车停在雾里」就写「清晨山村薄雾微风，老旧马车木轮碾过土路吱呀轻响与远处鸡鸣」。绝不能笼统敷衍或留空！
+3. 严格只输出合法 JSON 对象：
+{
+  "scoreDirection": "40~90字整集电影配乐编排弧线",
+  "shots": [
+    {"index": 1, "sceneFoley": "14~36字具体动作与环境拟音"}
+  ]
+}`
+
+	userPrompt := fmt.Sprintf("【小说书名】%s\n【题材风格】%s\n【时代背景】%s\n【本集标题】%s\n【选定配乐基调】%s\n【逐页演播台词】\n%s",
+		firstStr(bibleTitle, "连载小说"), firstStr(bibleGenre, "东方幻想/古风叙事"), firstStr(bibleEra, "古代"),
+		firstStr(tl.Title, "第1集"), tl.Config.BGMMood, shotsPrompt.String())
+
+	modelRef := strings.TrimSpace(tl.Config.ScriptModelRef)
+	if modelRef == "" && tl.BatchID != "" {
+		if b, err := s.xhsBatch().loadDoc(tl.BatchID); err == nil && b != nil {
+			modelRef = strings.TrimSpace(b.CopyConfig.ModelRef)
+		}
+	}
+
+	chatRes, err := s.executeHostChatWithJSONFallback(ctx, hostChatRequest{
+		ModelRef:   modelRef,
+		Scene:      "canvas",
+		Capability: "text",
+		System:     sysPrompt,
+		Messages:   []providers.ChatMessage{{Role: "user", Content: userPrompt}},
+		JSONMode:   true,
+	})
+	if err == nil {
+		cand := extractJSON(asString(chatRes["text"]))
+		var parsed struct {
+			ScoreDirection string `json:"scoreDirection"`
+			Shots          []struct {
+				Index      int    `json:"index"`
+				SceneFoley string `json:"sceneFoley"`
+			} `json:"shots"`
+		}
+		if cand != "" && json.Unmarshal([]byte(cand), &parsed) == nil {
+			if needScore && strings.TrimSpace(parsed.ScoreDirection) != "" {
+				tl.ScoreDirection = strings.TrimSpace(parsed.ScoreDirection)
+			}
+			for i, item := range parsed.Shots {
+				idx := item.Index - 1
+				if idx < 0 || idx >= len(tl.Shots) {
+					idx = i
+				}
+				if idx >= 0 && idx < len(tl.Shots) && strings.TrimSpace(item.SceneFoley) != "" {
+					if force || strings.TrimSpace(tl.Shots[idx].SceneFoley) == "" {
+						tl.Shots[idx].SceneFoley = strings.TrimSpace(item.SceneFoley)
+					}
+				}
+			}
+		}
+	}
+
+	// Deterministic safety net so EVERY episode has audible score direction & vivid Foley even offline!
+	if needScore && strings.TrimSpace(tl.ScoreDirection) == "" {
+		tl.ScoreDirection = defaultScoreDirectionForMood(tl.Config.BGMMood, bibleGenre)
+	}
+	for i := range tl.Shots {
+		if force || strings.TrimSpace(tl.Shots[i].SceneFoley) == "" {
+			tl.Shots[i].SceneFoley = inferFoleyFromBeatsAndAtmosphere(tl.Shots[i], i == 0)
+		}
+	}
+	return true
+}
+
+// POST /api/canvas/novel/video/direct-audio
+// Explicitly runs the AI Audio Director to craft/refresh ScoreDirection and per-shot SceneFoley (#350).
+func (s *Server) canvasNovelVideoDirectAudio(w http.ResponseWriter, r *http.Request) (any, error) {
+	var body struct {
+		BatchID  string              `json:"batchId"`
+		TopicID  string              `json:"topicId"`
+		Bible    *NovelBible         `json:"bible,omitempty"`
+		Config   *NovelVideoConfig   `json:"config,omitempty"`
+		Timeline *NovelVideoTimeline `json:"timeline,omitempty"`
+		Force    bool                `json:"force,omitempty"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	var tl *NovelVideoTimeline
+	if body.Timeline != nil && len(body.Timeline.Shots) > 0 {
+		cp := *body.Timeline
+		cp.BatchID = firstStr(body.BatchID, cp.BatchID)
+		cp.TopicID = firstStr(body.TopicID, cp.TopicID)
+		tl = &cp
+	} else {
+		loaded, err := s.loadNovelVideoTimeline(body.BatchID, body.TopicID)
+		if err != nil {
+			return nil, bad("请先规划本集漫剧分镜与配音脚本")
+		}
+		tl = loaded
+	}
+	if body.Config != nil {
+		tl.Config = NormalizeNovelVideoConfig(*body.Config)
+	}
+	effectiveBible := s.resolveEffectiveNovelBible(tl.BatchID, body.Bible)
+	applyBibleVoicesToTimeline(tl, effectiveBible)
+	s.enrichTimelineAudioDirection(r.Context(), tl, effectiveBible, body.Force || true)
+	if err := s.saveNovelVideoTimeline(tl); err != nil {
+		return nil, err
+	}
+	return map[string]any{"timeline": tl}, nil
+}
+
 // POST /api/canvas/novel/video/tts
 func (s *Server) canvasNovelVideoTTS(w http.ResponseWriter, r *http.Request) (any, error) {
 	var body struct {
 		BatchID  string              `json:"batchId"`
 		TopicID  string              `json:"topicId"`
 		BeatID   string              `json:"beatId,omitempty"` // optional: re-synthesize just 1 beat
+		Bible    *NovelBible         `json:"bible,omitempty"`
+		Config   *NovelVideoConfig   `json:"config,omitempty"`
 		Timeline *NovelVideoTimeline `json:"timeline,omitempty"`
 	}
 	if err := decode(r, &body); err != nil {
@@ -1089,28 +1357,41 @@ func (s *Server) canvasNovelVideoTTS(w http.ResponseWriter, r *http.Request) (an
 		}
 		tl = loaded
 	}
+	if body.Config != nil {
+		tl.Config = NormalizeNovelVideoConfig(*body.Config)
+	}
+	effectiveBible := s.resolveEffectiveNovelBible(tl.BatchID, body.Bible)
+	applyBibleVoicesToTimeline(tl, effectiveBible)
+	if strings.TrimSpace(body.BeatID) == "" {
+		s.enrichTimelineAudioDirection(r.Context(), tl, effectiveBible, false)
+	}
 
-	if err := s.synthesizeTimelineAudioAndSubtitles(r.Context(), tl, strings.TrimSpace(body.BeatID)); err != nil {
+	if err := s.synthesizeTimelineAudioAndSubtitles(r.Context(), tl, effectiveBible, strings.TrimSpace(body.BeatID)); err != nil {
 		return nil, bad(err.Error())
 	}
+	tl.AudioSignature = computeTimelineAudioSignature(tl, effectiveBible)
 	if err := s.saveNovelVideoTimeline(tl); err != nil {
 		return nil, err
 	}
 	return map[string]any{"timeline": tl}, nil
 }
 
-func (s *Server) synthesizeTimelineAudioAndSubtitles(ctx context.Context, tl *NovelVideoTimeline, onlyBeatID string) error {
+func (s *Server) synthesizeTimelineAudioAndSubtitles(ctx context.Context, tl *NovelVideoTimeline, overrideBible *NovelBible, onlyBeatID string) error {
 	tl.Config = NormalizeNovelVideoConfig(tl.Config)
 	ttsKey, _ := resolveVolcAPIKey()
 	arkKey, _ := resolveVolcArkAPIKey()
 
 	workDir := filepath.Join(dataRoot(), "novel_videos", sanitizeName(firstStr(tl.ID, novelVideoTimelineDocID(tl.BatchID, tl.TopicID))))
 
-	// Load NovelBible from batch doc if available so Seed-Audio-1.5 gets rich character vocal profiles!
-	var bible *NovelBible
-	if b, err := s.xhsBatch().loadDoc(tl.BatchID); err == nil && b != nil && b.NovelBible != nil {
-		bible = b.NovelBible
+	// Always prefer freshly passed overrideBible (Node 3 latest voice casting & narrator binding)
+	// over stale batch-creation-time b.NovelBible (#350)!
+	bible := overrideBible
+	if bible == nil {
+		if b, err := s.xhsBatch().loadDoc(tl.BatchID); err == nil && b != nil && b.NovelBible != nil {
+			bible = b.NovelBible
+		}
 	}
+	applyBibleVoicesToTimeline(tl, bible)
 
 	// Prefer Volcengine Ark Doubao-Seed-Audio-1.5 full-scene drama synthesis when enabled & configured!
 	wantSeedAudio := onlyBeatID == "" && (tl.Config.AudioEngine == "seed_audio_1_5" || (tl.Config.AudioEngine == "auto" && arkKey != ""))
@@ -1121,6 +1402,7 @@ func (s *Server) synthesizeTimelineAudioAndSubtitles(ctx context.Context, tl *No
 		err := s.synthesizeEpisodeWithSeedAudio15(ctx, arkKey, workDir, tl, bible)
 		if err == nil {
 			tl.Status = "tts_ready"
+			tl.AudioSignature = computeTimelineAudioSignature(tl, bible)
 			s.Emit("novel_video_progress", map[string]any{
 				"batchId": tl.BatchID,
 				"topicId": tl.TopicID,
@@ -1176,6 +1458,7 @@ func (s *Server) synthesizeTimelineAudioAndSubtitles(ctx context.Context, tl *No
 		return err
 	}
 	tl.Status = "tts_ready"
+	tl.AudioSignature = computeTimelineAudioSignature(tl, bible)
 	s.Emit("novel_video_progress", map[string]any{
 		"batchId": tl.BatchID,
 		"topicId": tl.TopicID,
@@ -1244,6 +1527,8 @@ func (s *Server) executeFullEpisodeVideoRender(
 		item.VideoError = ""
 	})
 
+	effectiveBible := s.resolveEffectiveNovelBible(batchID, overrideBible)
+
 	var tl *NovelVideoTimeline
 	if providedTL != nil && len(providedTL.Shots) > 0 {
 		cp := *providedTL
@@ -1266,7 +1551,7 @@ func (s *Server) executeFullEpisodeVideoRender(
 		if overrideCfg != nil {
 			cfg = *overrideCfg
 		}
-		planned, pErr := s.planEpisodeVideoTimeline(ctx, batchID, topicID, overrideBible, cfg)
+		planned, pErr := s.planEpisodeVideoTimeline(ctx, batchID, topicID, effectiveBible, cfg)
 		if pErr != nil {
 			_, _ = runner.updateItem(batchID, topicID, func(_ *XHSBatchDoc, item *BatchTopicItem) {
 				item.VideoStatus = "failed"
@@ -1277,21 +1562,29 @@ func (s *Server) executeFullEpisodeVideoRender(
 		tl = planned
 	}
 
-	// Ensure master audio is synthesized (supports both unified Seed-Audio-1.5 master and per-beat Seed-TTS-2.0).
-	needTTS := tl.MasterAudioPath == ""
+	// Sync latest Node 3 character voices & narrator binding into timeline, and auto-enrich
+	// missing ScoreDirection / per-shot Foley via AI Audio Director (#350).
+	applyBibleVoicesToTimeline(tl, effectiveBible)
+	s.enrichTimelineAudioDirection(ctx, tl, effectiveBible, false)
+
+	// Re-synthesize audio whenever master audio is missing OR any voice/narrator-binding/BGM/Foley/beat changed!
+	wantAudioSig := computeTimelineAudioSignature(tl, effectiveBible)
+	needTTS := tl.MasterAudioPath == "" || tl.AudioSignature != wantAudioSig
 	if !needTTS {
 		if st, sErr := os.Stat(tl.MasterAudioPath); sErr != nil || st.Size() < 256 {
 			needTTS = true
 		}
 	}
 	if needTTS {
-		if err := s.synthesizeTimelineAudioAndSubtitles(ctx, tl, ""); err != nil {
+		if err := s.synthesizeTimelineAudioAndSubtitles(ctx, tl, effectiveBible, ""); err != nil {
 			_, _ = runner.updateItem(batchID, topicID, func(_ *XHSBatchDoc, item *BatchTopicItem) {
 				item.VideoStatus = "failed"
 				item.VideoError = err.Error()
 			})
 			return nil, err
 		}
+		tl.AudioSignature = wantAudioSig
+		_ = s.saveNovelVideoTimeline(tl)
 	}
 
 	worksRoot := strings.TrimSpace(settings.Get().WorksDir)

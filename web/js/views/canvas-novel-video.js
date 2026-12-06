@@ -158,7 +158,8 @@ function canonicalTransitionJS(preset, presentationMode = "webtoon_cinema", shot
 }
 
 export function normalizeNovelVideoNode(n) {
-  const narr = String(n?.narratorVoiceId || "zh_male_dayi_saturn_bigtts").trim() || "zh_male_dayi_saturn_bigtts";
+  let narr = String(n?.narratorVoiceId || "zh_male_dayi_saturn_bigtts").trim() || "zh_male_dayi_saturn_bigtts";
+  if (narr === "zh_male_dayi_saturn_bigt") narr = "zh_male_dayi_saturn_bigtts";
   const spd = Number(n?.narratorSpeed);
   return {
     ...n,
@@ -830,6 +831,7 @@ export function createNovelVideoController({
   xhsBatch,
 }) {
   const busyByKey = new Map();
+  const renderStampByKey = new Map();
   let activeVideoStudio = null;
 
   void ensureVideoEnvConfig();
@@ -916,6 +918,7 @@ export function createNovelVideoController({
         reveal,
       });
       busyByKey.delete(key);
+      renderStampByKey.set(key, String(Date.now()));
       if (batchId && xhsBatch?.refreshBatchDetail) {
         await xhsBatch.refreshBatchDetail(batchId, true);
       }
@@ -1381,6 +1384,34 @@ export function createNovelVideoController({
       } catch {}
     };
 
+    const runDirectAudio = async () => {
+      stopPlayback();
+      busyStage = "🎼 AI 音频总导演正在设计整集配乐弧线与逐镜动作拟音…";
+      busyPct = 20;
+      paintHeader();
+      try {
+        if (timeline) timeline.config = extractVideoConfigFromNode(videoNode);
+        const res = await api("POST", "/api/canvas/novel/video/direct-audio", {
+          batchId,
+          topicId: curTopicId,
+          bible: buildBiblePayloadFromNode(bibleNode),
+          config: extractVideoConfigFromNode(videoNode),
+          timeline,
+          force: true,
+        });
+        if (res?.timeline) {
+          timeline = res.timeline;
+          toast("🎼 AI 已完成整集配乐编排与逐页动作拟音设计！点击「🎭 重新合成广播剧音轨」即可生效");
+        }
+      } catch (e) {
+        toast(e?.message || "AI 导演音效与配乐失败");
+      } finally {
+        busyStage = "";
+        busyPct = 0;
+        paintAll();
+      }
+    };
+
     const runSynthesizeTTS = async (onlyBeatId = "") => {
       const env = await ensureVideoEnvConfig();
       if (!env?.volcConfigured) {
@@ -1401,6 +1432,8 @@ export function createNovelVideoController({
           batchId,
           topicId: curTopicId,
           beatId: onlyBeatId,
+          bible: buildBiblePayloadFromNode(bibleNode),
+          config: extractVideoConfigFromNode(videoNode),
           timeline,
         });
         if (res?.timeline) {
@@ -1443,6 +1476,7 @@ export function createNovelVideoController({
         });
         if (res?.timeline) {
           timeline = res.timeline;
+          renderStampByKey.set(`${batchId}:${curTopicId}`, String(Date.now()));
           previewMode = "mp4";
           if (xhsBatch?.refreshBatchDetail) {
             await xhsBatch.refreshBatchDetail(batchId, true);
@@ -1501,6 +1535,13 @@ export function createNovelVideoController({
             disabled: Boolean(busyStage),
             onClick: () => { void loadOrPlanEpisode(true); },
           }, "↻ 重新对齐台本与转场"),
+          el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            disabled: Boolean(busyStage) || !timeline?.shots?.length,
+            title: "由 AI 音频总导演通读本集台词与分镜，一键编排整集配乐弧线与每页真实动作拟音（SFX/Foley）",
+            onClick: () => { void runDirectAudio(); },
+          }, "🎼 AI 导演音效与配乐"),
           el("button", {
             type: "button",
             class: "btn btn-sm",
@@ -1626,6 +1667,54 @@ export function createNovelVideoController({
           })()
         ),
         (() => {
+          const sNode = (state.graph?.nodes || []).find((n) => n.type === "novel_source");
+          const scoreIn = el("input", {
+            type: "text",
+            class: "input",
+            value: timeline.scoreDirection || "",
+            placeholder: "AI 音频总导演编排的整集配乐弧线（如：开场古琴清冷泛音入场，中段大提琴推进冲突，结尾悬念延展）…",
+            style: { flex: "1", minWidth: "220px", fontSize: "12px" },
+          });
+          scoreIn.addEventListener("change", () => {
+            timeline.scoreDirection = scoreIn.value.trim();
+            void saveTimelineQuietly();
+          });
+          const scoreRow = el("div", { class: "col", style: { gap: "4px" } },
+            el("div", { class: "row", style: { gap: "6px", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap" } },
+              el("span", { class: "muted", style: { fontSize: "12px", fontWeight: "600" } }, "🎼 整集影视配乐编排弧线（Seed-Audio-1.5 实时作曲）"),
+              el("button", {
+                type: "button",
+                class: "btn btn-sm",
+                style: { color: "var(--accent)", fontSize: "11px", padding: "2px 8px" },
+                disabled: Boolean(busyStage),
+                onClick: () => { void runDirectAudio(); },
+              }, "✨ AI 重新编排配乐+逐页拟音")
+            ),
+            scoreIn
+          );
+
+          if (bibleNode) {
+            const studioNarrBox = buildBibleNarratorVoiceBox(bibleNode, (rerender) => {
+              if (bibleNode.narratorMode !== "character") {
+                if (bibleNode.narratorVoiceId) videoNode.narratorVoiceId = bibleNode.narratorVoiceId;
+                if (bibleNode.narratorVoicePrompt) videoNode.narratorVoicePrompt = bibleNode.narratorVoicePrompt;
+                if (bibleNode.narratorAuditionLine) videoNode.narratorAuditionLine = bibleNode.narratorAuditionLine;
+                if (timeline.config) {
+                  timeline.config.narratorVoiceId = videoNode.narratorVoiceId;
+                  timeline.config.narratorVoicePrompt = videoNode.narratorVoicePrompt;
+                  timeline.config.narratorAuditionLine = videoNode.narratorAuditionLine;
+                }
+              }
+              recordEdit(false);
+              void saveTimelineQuietly();
+              if (rerender) paintShotsPane();
+            }, {
+              compact: false,
+              getSampleText: () => sNode?.novelText || timeline?.shots?.[0]?.beats?.[0]?.text || "",
+            });
+            return el("div", { class: "col", style: { gap: "8px" } }, studioNarrBox, scoreRow);
+          }
+
           const narrSel = el("select", { class: "select select-sm", style: { width: "185px" } },
             ...NOVEL_VIDEO_VOICES.map((v) => el("option", { value: v.id, selected: (videoNode.narratorVoiceId || "zh_male_dayi_saturn_bigtts") === v.id }, `🎙️ ${v.name}`))
           );
@@ -1648,58 +1737,6 @@ export function createNovelVideoController({
             recordEdit(false);
             void saveTimelineQuietly();
           });
-          const aiNarrBtn = el("button", {
-            type: "button",
-            class: "btn btn-sm",
-            style: { color: "var(--accent)" },
-            title: "由 AI 导演根据当前小说题材、视角与剧情一键设计旁白声线与全部角色声线",
-            onClick: async () => {
-              const orig = aiNarrBtn.textContent;
-              aiNarrBtn.disabled = true;
-              aiNarrBtn.textContent = "⏳ AI 设计中…";
-              try {
-                const sNode = (state.graph?.nodes || []).find((n) => n.type === "novel_source");
-                const res = await aiDesignNovelVoices({
-                  target: "all",
-                  bible: buildBiblePayloadFromNode(bibleNode),
-                  sampleText: sNode?.novelText || "",
-                  currentNarratorVoiceId: videoNode.narratorVoiceId || "",
-                  currentNarratorVoicePrompt: videoNode.narratorVoicePrompt || "",
-                });
-                if (res?.narrator) {
-                  if (res.narrator.voiceId) videoNode.narratorVoiceId = res.narrator.voiceId;
-                  if (res.narrator.voicePrompt) videoNode.narratorVoicePrompt = res.narrator.voicePrompt;
-                  if (res.narrator.auditionLine) videoNode.narratorAuditionLine = res.narrator.auditionLine;
-                  if (timeline.config) {
-                    timeline.config.narratorVoiceId = videoNode.narratorVoiceId;
-                    timeline.config.narratorVoicePrompt = videoNode.narratorVoicePrompt;
-                    timeline.config.narratorAuditionLine = videoNode.narratorAuditionLine;
-                  }
-                }
-                let charUpdated = 0;
-                if (Array.isArray(res?.characters) && Array.isArray(bibleNode?.characters)) {
-                  res.characters.forEach((dc) => {
-                    const ch = bibleNode.characters.find((c) => c.id === dc.id || c.name === dc.name);
-                    if (ch) {
-                      if (dc.voiceId) ch.voiceId = dc.voiceId;
-                      if (dc.voicePrompt) ch.voicePrompt = dc.voicePrompt;
-                      if (dc.auditionLine) ch.auditionLine = dc.auditionLine;
-                      charUpdated++;
-                    }
-                  });
-                }
-                recordEdit(false);
-                void saveTimelineQuietly();
-                paintShotsPane();
-                toast(`✨ 已由 AI 设计旁白声线${charUpdated ? `及 ${charUpdated} 名角色声线` : ""}！点击「🔊 试听旁白」即可试听`);
-              } catch (e) {
-                toast(e?.message || "AI 设计声线失败");
-              } finally {
-                aiNarrBtn.disabled = false;
-                aiNarrBtn.textContent = orig;
-              }
-            },
-          }, "✨ AI 设计旁白+全员声线");
           const audNarrBtn = el("button", {
             type: "button",
             class: "btn btn-sm",
@@ -1714,14 +1751,16 @@ export function createNovelVideoController({
               });
             },
           }, "🔊 试听旁白");
-          return el("div", { class: "col", style: { gap: "6px" } },
-            el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
-              el("span", { class: "muted", style: { fontSize: "12px", fontWeight: "600" } }, "🎙️ 旁白声线："),
-              narrSel,
-              aiNarrBtn,
-              audNarrBtn
+          return el("div", { class: "col", style: { gap: "8px" } },
+            el("div", { class: "col", style: { gap: "6px" } },
+              el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
+                el("span", { class: "muted", style: { fontSize: "12px", fontWeight: "600" } }, "🎙️ 旁白声线："),
+                narrSel,
+                audNarrBtn
+              ),
+              narrPromptIn
             ),
-            narrPromptIn
+            scoreRow
           );
         })()
       );
@@ -2182,9 +2221,11 @@ export function createNovelVideoController({
 
     let videoThumbBox = null;
     if (selectedEp?.videoPath && !activeBusy) {
+      const stamp = renderStampByKey.get(`${batchId}:${selectedEp.id}`) || live?.batch?.updatedAt || selectedEp.videoDurationSec || "";
+      const videoSrc = localImg(selectedEp.videoPath) + (stamp ? `&_t=${encodeURIComponent(String(stamp))}` : "");
       videoThumbBox = el("div", { class: "col", style: { gap: "5px", padding: "7px", borderRadius: "8px", background: "var(--paper)", border: "1px solid var(--line)" } },
         el("video", {
-          src: localImg(selectedEp.videoPath),
+          src: videoSrc,
           controls: true,
           preload: "metadata",
           style: { width: "100%", maxHeight: "210px", borderRadius: "6px", background: "#121215" },

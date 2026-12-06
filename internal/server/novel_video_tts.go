@@ -141,6 +141,9 @@ func NormalizeNovelVideoConfig(in NovelVideoConfig) NovelVideoConfig {
 		out.AudioEngine = "auto"
 	}
 	out.NarratorVoiceID = strings.TrimSpace(out.NarratorVoiceID)
+	if out.NarratorVoiceID == "zh_male_dayi_saturn_bigt" {
+		out.NarratorVoiceID = DefaultVolcNarratorVoice
+	}
 	out.NarratorVoicePrompt = strings.TrimSpace(out.NarratorVoicePrompt)
 	out.NarratorAuditionLine = strings.TrimSpace(out.NarratorAuditionLine)
 	if out.NarratorVoiceID == "" {
@@ -265,6 +268,8 @@ type NovelVideoTimeline struct {
 	TopicID         string             `json:"topicId"`
 	Title           string             `json:"title"`
 	OpeningHookText string             `json:"openingHookText,omitempty"` // 3s top kinetic hook banner
+	ScoreDirection  string             `json:"scoreDirection,omitempty"`  // AI 音频导演编排的整集配乐弧线与乐器指导 (#350)
+	AudioSignature  string             `json:"audioSignature,omitempty"`  // 当前主音轨对应的声线/旁白绑定/配乐/拟音指纹，用于自动失效旧缓存 (#350)
 	Config          NovelVideoConfig   `json:"config"`
 	Shots           []NovelVideoShot   `json:"shots"`
 	Subtitles       []NovelSubtitleCue `json:"subtitles,omitempty"`

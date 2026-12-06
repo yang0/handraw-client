@@ -72,56 +72,139 @@ func extractAlignableRunes(s string) []rune {
 	return out
 }
 
-// buildSeedAudio15SoundScriptPrompt crafts a cohesive cinema radio-drama prompt following
-// Volcengine's Seed-Audio-1.5 Sound Script specification (character vocal anchors + subtle
-// score bed + sequential Foley actions & verbatim dialogue lines across all shots).
-func buildSeedAudio15SoundScriptPrompt(tl *NovelVideoTimeline, bible *NovelBible) string {
-	cfg := NormalizeNovelVideoConfig(tl.Config)
-	var sb strings.Builder
-
-	// 1. Genre & score atmosphere bed
-	moodDesc := "克制细腻的东方古琴与低音弦乐影视配乐低音量铺底，有人声对白时配乐自动轻柔退后，突出人声咬字清晰度与真实动作环境音效"
-	switch cfg.BGMMood {
+// defaultScoreDirectionForMood returns a vivid, audible cinema score arc for Seed-Audio-1.5
+// so episodes reliably render unmistakable BGM instrumentation instead of dry speech (#350).
+func defaultScoreDirectionForMood(mood, genre string) string {
+	g := strings.TrimSpace(genre)
+	switch strings.ToLower(strings.TrimSpace(mood)) {
 	case "epic_tension":
-		moodDesc = "张力十足的影视低音大提琴与鼓点脉冲低音量铺底，随冲突递进收紧，人声清晰突出"
+		return "开场低音大提琴与沉稳战鼓脉冲清晰铺入，中段随人物交锋加入紧迫弦乐拨奏推进张力，结尾以强力低频弦乐与鼓点余韵悬停收束"
 	case "warm_melancholy":
-		moodDesc = "温暖质朴的竹笛、木吉他与柔和弦乐低音量铺底，质朴克制、富有叙事呼吸感，不喧宾夺主"
+		return "开场由清润竹笛与拨弦古琴奏出质朴舒缓的叙事主旋律，中段配合情感起伏以温厚大提琴托底，结尾竹笛与弦乐悠长回响渐弱"
 	case "mystery_night":
-		moodDesc = "深沉冷冽的悬疑低频氛围弦乐轻轻铺底，空间安静深邃，突出近场人声与细节拟音"
+		return "开场低沉冷冽的悬疑低频弦乐与空灵古筝泛音清晰响起，中段加入克制的心跳般低音脉冲拉紧暗夜悬念，结尾余音拉长不散"
 	case "none":
-		moodDesc = "无背景音乐，仅保留真实细腻的空间环境底声与动作拟音，人声近场清晰"
+		return "无背景音乐，全程突出真实细腻的空间环境底声、物理动作拟音与近场人声对白"
+	default: // palace_suspense
+		if strings.Contains(g, "仙侠") || strings.Contains(g, "修仙") || strings.Contains(g, "玄幻") {
+			return "开场由清越古琴拨弦与竹笛长音奠定古典仙侠山野意境，中段随剧情转折渗入低沉大提琴弦乐铺陈命运厚重与悬念张力，结尾琴音与弦乐余韵清晰延展收束"
+		}
+		return "开场由东方古琴清冷泛音与低音大提琴铺底建立影视悬疑氛围，中段随对白博弈逐步收紧弦乐节拍增强压迫感，结尾留出悠长悬念弦乐与琴音余韵"
 	}
-	sb.WriteString("影视级有声漫广播剧风格。" + moodDesc + "。\n")
+}
 
-	// 2. Character & narrator vocal anchors:
-	// - If Bible sets narratorMode == "character" (e.g. 第一人称《凡人修仙传》直接用韩立声音),
-	//   bind narrator directly to that character's voicePrompt so narration & dialogue share one unified voice (#349)!
-	// - Otherwise honor Bible/Config NarratorVoicePrompt verbatim (#348).
-	charProfileByID := map[string]string{}
-	charProfileByName := map[string]string{}
-	var boundNarratorChar *NovelCharacter
+func openingScoreStageCue(mood, scoreDir string) string {
+	switch strings.ToLower(strings.TrimSpace(mood)) {
+	case "epic_tension":
+		return "低音大提琴与沉稳鼓点影视配乐清晰响起，迅速奠定紧绷对峙氛围"
+	case "warm_melancholy":
+		return "清润竹笛与古琴拨弦主旋律柔和清晰地奏响，带出质朴而富有画面感的叙事呼吸"
+	case "mystery_night":
+		return "深沉冷冽的悬疑弦乐与空灵泛音清晰入场，拉满暗夜未知感"
+	case "none":
+		return ""
+	default:
+		if strings.TrimSpace(scoreDir) != "" {
+			return "影视原声配乐清晰响起：" + firstNRunes(strings.TrimRight(strings.TrimSpace(scoreDir), "。； "), 44)
+		}
+		return "清冷东方古琴泛音与低音弦乐配乐清晰奏响，奠定电影级古风悬疑质感"
+	}
+}
+
+// inferFoleyFromBeatsAndAtmosphere mines concrete physical action & environment sound effects
+// from a shot's spoken beats + atmosphere when sceneFoley is missing (#350).
+func inferFoleyFromBeatsAndAtmosphere(sh NovelVideoShot, isOpening bool) string {
+	var allText strings.Builder
+	for _, bt := range sh.Beats {
+		allText.WriteString(bt.Text)
+		allText.WriteRune(' ')
+	}
+	txt := allText.String()
+	checks := [][2]string{
+		{"旱烟杆", "竹旱烟杆在鞋底轻轻磕击发出清脆啪嗒声"},
+		{"啪嗒", "干脆的器物敲击啪嗒声清晰响起"},
+		{"咚", "重物咚地一声沉沉按落在木桌上"},
+		{"碎银", "几块碎银叮当清脆地滚落在粗糙木桌面上"},
+		{"银子", "碎银相互碰撞发出清脆叮当金属声"},
+		{"叮当", "清脆金属叮当碰撞声"},
+		{"马车", "旧马车木轮轻碾土路发出吱呀声与马匹轻嘶"},
+		{"柴捆", "草鞋踩在泥土院落上停步，沉重柴捆靠放柴垛发出干枝摩擦声"},
+		{"背柴", "脚步踏过山间土路，背上柴火枝叶沙沙轻响"},
+		{"油灯", "寂静深沉的乡村深夜，屋外微风穿过漏风屋檐，油灯灯芯偶尔轻爆一声"},
+		{"屋顶", "深夜漏风老屋里细微的风声与远处虫鸣"},
+		{"雾", "清晨山村薄雾里的微风轻拂与远处鸡鸣鸟叫"},
+		{"包袱", "粗布包袱轻轻系紧的布料摩擦声与低微脚步声"},
+		{"山门", "开阔山谷间阵阵山风掠过松林的呼啸环境声"},
+		{"敲门", "沉闷急促的木门敲击声"},
+		{"推门", "老旧木门吱呀一声被缓缓推开"},
+		{"撞开", "厚重木门被猛地撞开伴随一阵穿堂风"},
+		{"拔剑", "冷冽清脆的金属长剑出鞘摩擦声"},
+		{"剑", "兵器寒光破风的清脆轻鸣"},
+		{"茶", "瓷杯轻放桌面与温茶倾倒的水流声"},
+		{"跪", "膝盖重重落在石板地上的沉闷摩擦声"},
+		{"脚步", "沉稳脚步踩在石板与泥土上的清晰足音"},
+		{"大雪", "寒风呼啸夹杂细密风雪吹打窗棂的声响"},
+		{"雨", "细密夜雨敲打屋檐瓦片的淅沥雨声"},
+		{"火", "室内炭火噼啪轻响与空气紧绷底声"},
+		{"钟", "远处山寺沉厚悠远的铜钟回响"},
+		{"雷", "低沉闷雷在远空缓缓滚过"},
+	}
+	var cues []string
+	seen := map[string]bool{}
+	for _, kv := range checks {
+		if strings.Contains(txt, kv[0]) && !seen[kv[1]] {
+			seen[kv[1]] = true
+			cues = append(cues, kv[1])
+			if len(cues) >= 2 {
+				break
+			}
+		}
+	}
+	if len(cues) > 0 {
+		return strings.Join(cues, "，")
+	}
+	base := defaultFoleyForAtmosphere(sh.Atmosphere, isOpening)
+	if base != "" {
+		return base
+	}
+	return "真实细腻的现场空间环境底声与细微衣袂动作摩擦声"
+}
+
+// resolveEffectiveNarratorAndCast resolves the active narrator vocal description, optional bound
+// protagonist character, and per-character vocal profiles from Bible + VideoConfig (#349, #350).
+func resolveEffectiveNarratorAndCast(cfg NovelVideoConfig, bible *NovelBible) (
+	boundChar *NovelCharacter,
+	narratorDesc string,
+	narratorVoiceID string,
+	charProfileByID map[string]string,
+	charProfileByName map[string]string,
+) {
+	charProfileByID = map[string]string{}
+	charProfileByName = map[string]string{}
+	narratorVoiceID = firstStr(strings.TrimSpace(cfg.NarratorVoiceID), DefaultVolcNarratorVoice)
+
 	if bible != nil {
 		for i := range bible.Characters {
 			ch := bible.Characters[i]
 			vocal := firstStr(strings.TrimSpace(ch.VoicePrompt), describeCharacterVocalProfile(ch))
 			charProfileByID[ch.ID] = vocal
-			if strings.TrimSpace(ch.Name) != "" {
-				charProfileByName[strings.TrimSpace(ch.Name)] = vocal
+			if nm := strings.TrimSpace(ch.Name); nm != "" {
+				charProfileByName[nm] = vocal
 			}
 			if bible.NarratorMode == "character" && strings.TrimSpace(bible.NarratorCharacterID) != "" {
 				if ch.ID == strings.TrimSpace(bible.NarratorCharacterID) || strings.EqualFold(strings.TrimSpace(ch.Name), strings.TrimSpace(bible.NarratorCharacterID)) {
 					cCopy := ch
-					boundNarratorChar = &cCopy
+					boundChar = &cCopy
 				}
 			}
 		}
 	}
 
-	narratorDesc := ""
-	boundCharName := ""
-	if boundNarratorChar != nil {
-		boundCharName = strings.TrimSpace(boundNarratorChar.Name)
-		narratorDesc = firstStr(strings.TrimSpace(boundNarratorChar.VoicePrompt), charProfileByID[boundNarratorChar.ID], describeCharacterVocalProfile(*boundNarratorChar))
+	if boundChar != nil {
+		narratorDesc = firstStr(strings.TrimSpace(boundChar.VoicePrompt), charProfileByID[boundChar.ID], describeCharacterVocalProfile(*boundChar))
+		if strings.TrimSpace(boundChar.VoiceID) != "" {
+			narratorVoiceID = strings.TrimSpace(boundChar.VoiceID)
+		}
 	} else {
 		bibleNarrPrompt := ""
 		bibleNarrID := ""
@@ -129,7 +212,73 @@ func buildSeedAudio15SoundScriptPrompt(tl *NovelVideoTimeline, bible *NovelBible
 			bibleNarrPrompt = strings.TrimSpace(bible.NarratorVoicePrompt)
 			bibleNarrID = strings.TrimSpace(bible.NarratorVoiceID)
 		}
-		narratorDesc = firstStr(bibleNarrPrompt, strings.TrimSpace(cfg.NarratorVoicePrompt), defaultNarratorVoicePromptForID(firstStr(bibleNarrID, cfg.NarratorVoiceID)))
+		if bibleNarrID != "" {
+			narratorVoiceID = bibleNarrID
+		}
+		narratorDesc = firstStr(bibleNarrPrompt, strings.TrimSpace(cfg.NarratorVoicePrompt), defaultNarratorVoicePromptForID(narratorVoiceID))
+	}
+	return boundChar, narratorDesc, narratorVoiceID, charProfileByID, charProfileByName
+}
+
+// computeTimelineAudioSignature produces a deterministic fingerprint covering all vocal settings,
+// narrator-character binding, BGM mood/score direction, Foley cues, and beat lines so any change
+// in Node 3 (设定圣经) or Node 5 automatically invalidates stale master_audio.mp3 (#350).
+func computeTimelineAudioSignature(tl *NovelVideoTimeline, bible *NovelBible) string {
+	if tl == nil {
+		return ""
+	}
+	cfg := NormalizeNovelVideoConfig(tl.Config)
+	boundChar, narrDesc, narrVID, charProfID, charProfName := resolveEffectiveNarratorAndCast(cfg, bible)
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "v2|eng=%s|bgm=%s|vol=%.2f|cbgm=%s|sfx=%v|spd=%.2f|nv=%s|np=%s|sd=%s|",
+		cfg.AudioEngine, cfg.BGMMood, cfg.BGMVolume, cfg.CustomBGMPath, cfg.SFXEnabled,
+		cfg.NarratorSpeed, narrVID, narrDesc, strings.TrimSpace(tl.ScoreDirection))
+	if boundChar != nil {
+		fmt.Fprintf(&sb, "bound=%s:%s:%s:%s|", boundChar.ID, boundChar.Name, boundChar.VoiceID, boundChar.VoicePrompt)
+	}
+	if bible != nil {
+		for _, ch := range bible.Characters {
+			fmt.Fprintf(&sb, "ch=%s:%s:%s:%s|", ch.ID, ch.Name, ch.VoiceID, ch.VoicePrompt)
+		}
+	}
+	for _, sh := range tl.Shots {
+		fmt.Fprintf(&sb, "sh=%d|at=%s|fl=%s|", sh.Index, sh.Atmosphere, strings.TrimSpace(sh.SceneFoley))
+		for _, bt := range sh.Beats {
+			cProf := firstStr(charProfID[bt.CharacterID], charProfName[strings.TrimSpace(bt.CharacterName)])
+			fmt.Fprintf(&sb, "bt=%s:%s:%s:%s:%s:%.2f:%.2f:%s:%s|",
+				bt.SpeakerRole, bt.CharacterID, bt.CharacterName, bt.VoiceID, bt.EmotionTag,
+				bt.Speed, bt.PauseAfterSec, strings.TrimSpace(bt.Text), cProf)
+		}
+	}
+	sum := sha256.Sum256([]byte(sb.String()))
+	return hex.EncodeToString(sum[:12])
+}
+
+// buildSeedAudio15SoundScriptPrompt crafts a cohesive cinema radio-drama prompt following
+// Volcengine's Seed-Audio-1.5 Sound Script specification (character vocal anchors + audible
+// cinema score arc + sequential Foley actions & verbatim dialogue lines across all shots).
+func buildSeedAudio15SoundScriptPrompt(tl *NovelVideoTimeline, bible *NovelBible) string {
+	cfg := NormalizeNovelVideoConfig(tl.Config)
+	var sb strings.Builder
+
+	bibleGenre := ""
+	if bible != nil {
+		bibleGenre = bible.Genre
+	}
+	scoreArc := firstStr(strings.TrimSpace(tl.ScoreDirection), defaultScoreDirectionForMood(cfg.BGMMood, bibleGenre))
+
+	// 1. Cinema Radio-Drama Production & Audible Score Direction (#350)
+	if cfg.BGMMood == "none" {
+		sb.WriteString("电影级有声漫全景广播剧制作。无背景音乐，但全程保留真实细腻的空间环境底声与高颗粒度物理动作拟音，人声近场清晰饱满。\n")
+	} else {
+		sb.WriteString("电影级有声漫全景广播剧制作。配乐编排：" + strings.TrimRight(scoreArc, "。") + "。全程保持清晰可听、有层次起伏的立体声影视配乐与真实物理动作拟音（SFX/Foley），人声近场清晰有磁性、配乐与拟音自然交融，严禁做成没有配乐与音效的纯干声朗读。\n")
+	}
+
+	// 2. Character & narrator vocal anchors (#348, #349, #350)
+	boundNarratorChar, narratorDesc, _, charProfileByID, charProfileByName := resolveEffectiveNarratorAndCast(cfg, bible)
+	boundCharName := ""
+	if boundNarratorChar != nil {
+		boundCharName = strings.TrimSpace(boundNarratorChar.Name)
 	}
 
 	var activeSpeakers []string
@@ -139,7 +288,7 @@ func buildSeedAudio15SoundScriptPrompt(tl *NovelVideoTimeline, bible *NovelBible
 			name := strings.TrimSpace(bt.CharacterName)
 			if bt.SpeakerRole == "character" && name != "" && !seenSpeaker[name] {
 				if boundCharName != "" && strings.EqualFold(name, boundCharName) {
-					continue // already unified with narrator anchor!
+					continue // unified with narrator anchor!
 				}
 				seenSpeaker[name] = true
 				vProf := firstStr(charProfileByID[bt.CharacterID], charProfileByName[name], "成年角色声线鲜明有辨识度")
@@ -149,24 +298,35 @@ func buildSeedAudio15SoundScriptPrompt(tl *NovelVideoTimeline, bible *NovelBible
 	}
 
 	if boundCharName != "" {
-		sb.WriteString(fmt.Sprintf("人物声线设定：旁白与主角「%s」共用同一声线（%s）", boundCharName, narratorDesc))
+		sb.WriteString(fmt.Sprintf("人物声线铁律：全篇第一人称旁白独白与主角「%s」的对白严格由同一个人演绎，共用同一声线（%s），全程保持同一性别、年龄与音色质感，绝不可切换成第二个人声音", boundCharName, narratorDesc))
 	} else {
-		sb.WriteString("人物声线设定：旁白（" + narratorDesc + "）")
+		sb.WriteString("人物声线铁律：旁白（" + narratorDesc + "）")
 	}
 	for _, sp := range activeSpeakers {
 		sb.WriteString("；" + sp)
 	}
-	sb.WriteString("。\n严格按以下顺序逐句演播，只允许逐字朗读双引号内的台词原文，严禁自行扩写、重复或添加双引号之外的任何台词字词：\n")
+	sb.WriteString("。\n严格按以下顺序逐句演播，括号内的配乐与场景动作拟音只作声音渲染不可念出文字，双引号内必须逐字朗读原文，严禁扩写、重复或遗漏任何台词：\n")
 
-	// 3. Sequential per-shot Foley + verbatim dialogue/narration lines (cleanly separated per line)
+	// Opening audible music entry cue (#350)
+	if openCue := openingScoreStageCue(cfg.BGMMood, tl.ScoreDirection); openCue != "" {
+		sb.WriteString("（开场配乐入场：" + openCue + "。）\n")
+	}
+
+	// 3. Sequential per-shot Foley + score arc progression + verbatim dialogue/narration lines
+	midIdx := len(tl.Shots) / 2
 	for sIdx, sh := range tl.Shots {
-		foley := strings.TrimSpace(sh.SceneFoley)
-		if foley == "" {
-			foley = defaultFoleyForAtmosphere(sh.Atmosphere, sIdx == 0)
+		if cfg.BGMMood != "none" && len(tl.Shots) >= 4 {
+			if sIdx == midIdx {
+				sb.WriteString("（配乐推进：背景配乐层次微微抬升收紧，增强剧情转折与情绪张力。）\n")
+			} else if sh.Role == "climax" || sh.Role == "cliffhanger" || sIdx == len(tl.Shots)-1 {
+				sb.WriteString("（高潮悬念配乐：低音弦乐与主旋律张力拉紧，突出关键戏剧冲突与未完待续感。）\n")
+			}
 		}
+
+		foley := firstStr(strings.TrimSpace(sh.SceneFoley), inferFoleyFromBeatsAndAtmosphere(sh, sIdx == 0))
 		if foley != "" {
 			foley = strings.TrimRight(foley, "。，； ")
-			sb.WriteString("（场景音效：" + foley + "。）\n")
+			sb.WriteString("（场景与动作拟音：" + foley + "。）\n")
 		}
 
 		for _, bt := range sh.Beats {
@@ -178,6 +338,10 @@ func buildSeedAudio15SoundScriptPrompt(tl *NovelVideoTimeline, bible *NovelBible
 			if bt.SpeakerRole == "character" && strings.TrimSpace(bt.CharacterName) != "" {
 				name := strings.TrimSpace(bt.CharacterName)
 				sb.WriteString(fmt.Sprintf("角色「%s」%s说：“%s”\n", name, tone, line))
+			} else if boundCharName != "" {
+				// Unify narrator beats under the bound character's exact speaker tag so Seed-Audio-1.5
+				// never splits protagonist narration and protagonist dialogue into two different voices!
+				sb.WriteString(fmt.Sprintf("角色「%s」（旁白独白）%s说：“%s”\n", boundCharName, tone, line))
 			} else {
 				sb.WriteString(fmt.Sprintf("旁白%s说：“%s”\n", tone, line))
 			}
@@ -185,7 +349,7 @@ func buildSeedAudio15SoundScriptPrompt(tl *NovelVideoTimeline, bible *NovelBible
 	}
 
 	if cfg.BGMMood != "none" {
-		sb.WriteString("结尾最后一句台词落下后，环境余韵与低音配乐短暂延展后自然衰减收束。")
+		sb.WriteString("（结尾配乐收束：最后一句台词落下后，主旋律影视配乐与环境余韵清晰扬起延展约2秒后自然渐弱收尾。）")
 	}
 	return sb.String()
 }
@@ -319,8 +483,8 @@ func describeCharacterVocalProfile(ch NovelCharacter) string {
 		strings.Contains(combined, "妃") || strings.Contains(combined, "后") ||
 		strings.Contains(combined, "姐") || strings.Contains(combined, "妹") || strings.Contains(combined, "少女")
 	switch {
-	case strings.Contains(combined, "十岁") || strings.Contains(combined, "少年") || strings.Contains(combined, "男孩") || strings.Contains(combined, "孩童"):
-		return "十二三岁质朴少年音，嗓音干净清亮、带着隐忍与认真"
+	case !isFemale && (strings.Contains(combined, "十岁") || strings.Contains(combined, "少年") || strings.Contains(combined, "男孩") || strings.Contains(combined, "孩童")):
+		return "十四五岁质朴男少年音，清朗干脆的少年男声、带着隐忍与认真"
 	case isFemale && (strings.Contains(combined, "少女") || strings.Contains(combined, "小") || strings.Contains(combined, "妹")):
 		return "十七八岁灵动少女音，清脆鲜活"
 	case isFemale:
