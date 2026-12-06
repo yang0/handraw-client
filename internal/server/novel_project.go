@@ -202,6 +202,9 @@ func mergeBibleIntoNovelVault(vault *NovelBible, incoming *NovelBible) *NovelBib
 			if ex.RoleTag == "" && inc.RoleTag != "" {
 				ex.RoleTag = inc.RoleTag
 			}
+			if ex.VoiceID == "" && inc.VoiceID != "" {
+				ex.VoiceID = inc.VoiceID
+			}
 			if ex.BaseFeatures == "" && inc.BaseFeatures != "" {
 				ex.BaseFeatures = inc.BaseFeatures
 			}

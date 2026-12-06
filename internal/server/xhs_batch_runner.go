@@ -345,6 +345,13 @@ func (r *XHSBatchRunner) StartAutopilot(doc XHSBatchDoc, count int) (*XHSBatchDo
 			} else if doc.NovelBible != nil && existing.NovelBible != nil {
 				doc.NovelBible = mergeIncrementalNovelBible(existing.NovelBible, doc.NovelBible)
 			}
+			if doc.VideoConfig == nil && existing.VideoConfig != nil {
+				cp := *existing.VideoConfig
+				doc.VideoConfig = &cp
+			}
+			if !doc.AutoRenderVideo && existing.AutoRenderVideo {
+				doc.AutoRenderVideo = true
+			}
 			if doc.NovelAutopilot == nil && existing.NovelAutopilot != nil {
 				cp := *existing.NovelAutopilot
 				doc.NovelAutopilot = &cp
@@ -1976,6 +1983,9 @@ func (r *XHSBatchRunner) processOneTopic(ctx context.Context, batchID string, id
 			item.Error = ""
 		}
 	})
+	if finalStatus == "done" && b.AutoRenderVideo && r.s != nil {
+		r.s.autoSynthesizeEpisodeVideo(ctx, batchID, topicID)
+	}
 	return false, true
 }
 

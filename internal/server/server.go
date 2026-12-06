@@ -110,8 +110,9 @@ type Server struct {
 	discoverRefreshMu  sync.Mutex
 	discoverRefreshing bool
 	XHSBatch           *XHSBatchRunner
-	Publisher      *PublishBroker
-	addr           string
+	Publisher          *PublishBroker
+	volcTTSEndpoint    string // test override for Volcengine Seed-TTS 2.0 endpoint (#340)
+	addr               string
 }
 
 type cached struct {

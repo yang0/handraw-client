@@ -32,7 +32,7 @@ var validCanvasParamFieldSet = func() map[string]bool {
 func canonicalArchitectNodeType(rawType string, nm map[string]any) (string, string) {
 	t := strings.ToLower(strings.TrimSpace(rawType))
 	switch t {
-	case "novel_book", "novel_source", "novel_bible", "novel_director",
+	case "novel_book", "novel_source", "novel_bible", "novel_director", "novel_video",
 		"persona", "topics", "batch_runner",
 		"reference", "parameters", "parameter", "combine", "output", "copy", "post":
 		return t, ""
@@ -466,6 +466,8 @@ func isValidCanvasV2Edge(fromType, toType string) bool {
 			return true
 		}
 		return false
+	case "novel_video":
+		return fromType == "novel_director"
 	case "post":
 		return fromType == "output" || fromType == "copy"
 	case "combine", "output", "copy":
@@ -1019,7 +1021,8 @@ func ensureNonOverlappingArchitectLayout(
 	}
 	for _, n := range nodes {
 		id := asString(n["id"])
-		if asString(n["type"]) == "post" {
+		nt := asString(n["type"])
+		if nt == "post" || nt == "novel_video" {
 			if depth[id] <= genDepth {
 				depth[id] = genDepth + 1
 			}

@@ -74,6 +74,7 @@ type NovelCharacter struct {
 	Aliases      []string             `json:"aliases,omitempty"`      // 别名/外号（如 ["二愣子"]），防同人异名重复建档 (#330)
 	RoleTag      string               `json:"roleTag,omitempty"`      // 女主 | 男主 | 主角之父 | 反派 | 配角
 	Scope        string               `json:"scope,omitempty"`        // core | arc | ephemeral (#330)
+	VoiceID      string               `json:"voiceId,omitempty"`      // 绑定专属配音音色 Speaker ID（跨章继承，#340）
 	BaseFeatures string               `json:"baseFeatures,omitempty"` // 跨时期恒定骨相五官与辨识印记 (#331)
 	ActiveLookID string               `json:"activeLookId,omitempty"` // 本章默认激活造型 ID (#331)
 	Looks        []NovelCharacterLook `json:"looks,omitempty"`        // 多时期/多场景造型变体列表 (#331)
@@ -286,8 +287,13 @@ type BatchTopicItem struct {
 	PlanSlides    []BatchSlidePlan `json:"planSlides,omitempty"`
 	RunID         string           `json:"runId,omitempty"`
 	CopyResult    *BatchCopyResult `json:"copyResult,omitempty"`
-	PostID        string           `json:"postId,omitempty"`
-	AutoAppended  bool             `json:"autoAppended,omitempty"` // appended automatically by novel autopilot slicing (#336)
+	PostID           string           `json:"postId,omitempty"`
+	VideoPath        string           `json:"videoPath,omitempty"`        // 已合成漫剧成片 MP4 本地路径 (#340)
+	SubtitlePath     string           `json:"subtitlePath,omitempty"`     // 配套 SRT 字幕路径 (#340)
+	VideoDurationSec float64          `json:"videoDurationSec,omitempty"` // 成片时长（秒） (#340)
+	VideoStatus      string           `json:"videoStatus,omitempty"`      // "" | "planning" | "tts" | "rendering" | "done" | "failed" (#340)
+	VideoError       string           `json:"videoError,omitempty"`       // 视频合成失败原因 (#340)
+	AutoAppended     bool             `json:"autoAppended,omitempty"`     // appended automatically by novel autopilot slicing (#336)
 	Error         string           `json:"error,omitempty"`
 	Attempts      int              `json:"attempts,omitempty"`
 }
@@ -366,6 +372,8 @@ type XHSBatchDoc struct {
 	RunQuotaCompleted int                   `json:"runQuotaCompleted,omitempty"` // 本轮定额已完成篇数 (#336)
 	AutopilotStage    string                `json:"autopilotStage,omitempty"`    // 实时自动切段/补定妆阶段提示 (#336)
 	NovelAutopilot    *NovelAutopilotConfig `json:"novelAutopilot,omitempty"`    // 小说书源自动往后切段配置 (#336)
+	AutoRenderVideo   bool                  `json:"autoRenderVideo,omitempty"`   // 连做或出图完成后自动合成漫剧视频 (#340)
+	VideoConfig       *NovelVideoConfig     `json:"videoConfig,omitempty"`       // 漫剧视频合成默认配置 (#340)
 	CurrentIndex      int                   `json:"currentIndex"`
 	VisualConfig      BatchVisualConfig     `json:"visualConfig"`
 	CopyConfig        BatchCopyConfig       `json:"copyConfig"`
@@ -661,6 +669,7 @@ func NormalizeNovelBibleWithCaps(nb *NovelBible, maxChars, maxProps, maxScenes i
 			Aliases:      cleanStringList(ch.Aliases, 8),
 			RoleTag:      roleTag,
 			Scope:        NormalizeNovelAssetScope(ch.Scope, defaultCharacterScopeFromRoleTag(roleTag)),
+			VoiceID:      strings.TrimSpace(ch.VoiceID),
 			BaseFeatures: strings.TrimSpace(ch.BaseFeatures),
 			ActiveLookID: activeLook.ID,
 			Looks:        normLooks,

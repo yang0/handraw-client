@@ -9782,3 +9782,68 @@ dialog.modal-resource-editor .modal-body {
     transition: none !important;
   }
 }
+
+
+/* ==================== Node 5: Motion-Comic Video Synthesis & Studio (#340) ==================== */
+.pc-node.pc-novel-video-node {
+  width: 372px;
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+}
+.pc-node.pc-novel-video-node > header {
+  background: linear-gradient(135deg, color-mix(in srgb, var(--accent-soft) 72%, var(--paper)), var(--paper));
+}
+
+.pc-nv-studio-body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(340px, 410px) minmax(0, 1fr);
+  background: var(--bg);
+  overflow: hidden;
+}
+
+.pc-nv-studio-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 16px;
+  border-right: 1px solid var(--line);
+  background: color-mix(in srgb, var(--paper) 88%, #151316 12%);
+  overflow-y: auto;
+}
+
+.pc-nv-preview-canvas,
+.pc-nv-preview-video {
+  width: min(100%, 324px);
+  aspect-ratio: 9 / 16;
+  height: auto;
+  max-height: calc(100vh - 196px);
+  border-radius: 14px;
+  background: #141316;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 18px 42px rgba(20, 16, 14, 0.26);
+}
+
+.pc-nv-studio-shots {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 20px 32px;
+  overflow-y: auto;
+}
+
+@media (max-width: 960px) {
+  .pc-nv-studio-body {
+    grid-template-columns: 1fr;
+    overflow-y: auto;
+  }
+  .pc-nv-studio-stage {
+    border-right: none;
+    border-bottom: 1px solid var(--line);
+  }
+  .pc-nv-studio-shots {
+    overflow-y: visible;
+  }
+}

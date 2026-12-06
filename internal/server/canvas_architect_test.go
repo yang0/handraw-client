@@ -182,12 +182,16 @@ func TestCanvasArchitectLocalFallbackClarifyAndThreeWorkflowTypes(t *testing.T) 
 		Proposal *canvasArchitectProposal `json:"proposal"`
 	}
 	_ = json.Unmarshal(rrNovel.Body.Bytes(), &novelOut)
-	if novelOut.Status != "ready" || novelOut.Proposal == nil || novelOut.Proposal.WorkflowType != "novel_promo" || len(novelOut.Proposal.Nodes) != 4 {
-		t.Fatalf("expected 4-node novel_promo proposal, got %+v", novelOut)
+	if novelOut.Status != "ready" || novelOut.Proposal == nil || novelOut.Proposal.WorkflowType != "novel_promo" || len(novelOut.Proposal.Nodes) != 5 {
+		t.Fatalf("expected 5-node novel_promo proposal, got %+v", novelOut)
 	}
 	dirNode, _ := novelOut.Proposal.Nodes[3].(map[string]any)
 	if dirNode["comicNarration"] != true || dirNode["comicBubble"] != true || dirNode["ratio"] != "9:16" {
 		t.Fatalf("expected novel_director comicNarration=true comicBubble=true ratio=9:16, got %+v", dirNode)
+	}
+	videoNode, _ := novelOut.Proposal.Nodes[4].(map[string]any)
+	if asString(videoNode["type"]) != "novel_video" || videoNode["dialogueEnabled"] != true {
+		t.Fatalf("expected 5th node novel_video with dialogueEnabled=true, got %+v", videoNode)
 	}
 
 	// 3. Detailed single-post prompt -> custom_graph with parameters + output + copy + post

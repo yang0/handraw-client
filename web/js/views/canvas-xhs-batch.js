@@ -3,6 +3,7 @@ import { openMediaLightbox, revealWorkPath } from "../lightbox.js";
 import { openPublishModal } from "./publish-modal.js";
 import { preflightGeneratePermissions } from "../economy.js";
 import { openSharedSkillPickerModal } from "../skills-ui.js";
+import { extractVideoConfigFromNode } from "./canvas-novel-video.js";
 import { buildGroupedModelSelect } from "./create.js";
 import { RATIOS, isComicStoryboardLayout, openResourceDialog, randomFreeStyleCode, randomFreeStyleCodes, resourceId, resourceName } from "./studio-controls.js";
 import {
@@ -1793,9 +1794,15 @@ export function createXhsBatchController({
       bookState.isNovel ? 7 : 6
     );
 
+    const linkedVideoNode = bookState.isNovel
+      ? (state.graph?.nodes || []).find((n) => n.type === "novel_video") || null
+      : null;
     let curCount = clampInt(rNode.autopilotCount || liveBatch?.runQuotaTarget || 10, 1, 50, 10);
     let curWindowRunes = bookState.windowRunes || 12000;
     let curAutoCoreRefs = Boolean(rNode.autoCoreCharacterRefs);
+    let curAutoRenderVideo = Boolean(
+      bookState.isNovel && (rNode.autoRenderVideo ?? (linkedVideoNode ? linkedVideoNode.autoRenderOnBatch !== false : false))
+    );
     let curOnError = rNode.onError === "skip" ? "skip" : "pause";
     let submitting = false;
 
@@ -1915,38 +1922,57 @@ export function createXhsBatchController({
     );
 
     let novelExtraBox = null;
-    if (bookState.isNovel && bookState.hasMoreBook) {
-      const winSel = el("select", { class: "select select-sm" },
-        ...[
-          [6000, "每次往后切约 0.6 万字（精简 1~2 集/轮）"],
-          [12000, "每次往后切约 1.2 万字（标准 2~4 集/轮，推荐）"],
-          [20000, "每次往后切约 2.0 万字（长跨度 3~6 集/轮）"],
-          [32000, "每次往后切约 3.2 万字（大章节连切）"],
-        ].map(([val, lbl]) => el("option", { value: String(val), selected: curWindowRunes === val }, lbl))
-      );
-      winSel.addEventListener("change", () => {
-        curWindowRunes = Number(winSel.value) || 12000;
-        syncDynamicSummary();
+    if (bookState.isNovel) {
+      const videoChk = el("input", { type: "checkbox", checked: curAutoRenderVideo });
+      videoChk.addEventListener("change", () => {
+        curAutoRenderVideo = videoChk.checked;
       });
-
-      const coreRefChk = el("input", { type: "checkbox", checked: curAutoCoreRefs });
-      coreRefChk.addEventListener("change", () => {
-        curAutoCoreRefs = coreRefChk.checked;
-      });
-
-      novelExtraBox = el("div", { class: "col", style: { gap: "8px", padding: "10px 12px", borderRadius: "9px", background: "var(--paper)", border: "1px solid var(--line)" } },
-        el("label", { class: "pc-xhs-field" },
-          el("span", null, "📖 自动顺延切取原文跨度（列表跑完时自动触发，多拆出的待做集自动保留不吞字）"),
-          winSel
-        ),
-        el("label", {
-          class: "row",
-          style: { gap: "7px", alignItems: "flex-start", fontSize: "12px", lineHeight: "1.5", cursor: "pointer", userSelect: "none" },
-        },
-          coreRefChk,
-          el("span", null, "🎨 遇到新出场核心角色（主角 / 核心反派）时，自动先补 1 张三视图定妆卡再绘分镜（每段最多补 2 张；不勾选则老角色复用已锁定妆图、新角色用静态文字锚点省费直出）")
-        )
+      const autoVideoToggle = el("label", {
+        class: "row",
+        style: { gap: "7px", alignItems: "flex-start", fontSize: "12px", lineHeight: "1.5", cursor: "pointer", userSelect: "none" },
+      },
+        videoChk,
+        el("span", null, "🎞️ 每集配图完成后自动合成 9:16 动态漫视频（调用火山引擎 Seed-TTS 2.0 多角色配音 + 分格导览运镜压制 MP4，需已配置火山密钥）")
       );
+
+      if (bookState.hasMoreBook) {
+        const winSel = el("select", { class: "select select-sm" },
+          ...[
+            [6000, "每次往后切约 0.6 万字（精简 1~2 集/轮）"],
+            [12000, "每次往后切约 1.2 万字（标准 2~4 集/轮，推荐）"],
+            [20000, "每次往后切约 2.0 万字（长跨度 3~6 集/轮）"],
+            [32000, "每次往后切约 3.2 万字（大章节连切）"],
+          ].map(([val, lbl]) => el("option", { value: String(val), selected: curWindowRunes === val }, lbl))
+        );
+        winSel.addEventListener("change", () => {
+          curWindowRunes = Number(winSel.value) || 12000;
+          syncDynamicSummary();
+        });
+
+        const coreRefChk = el("input", { type: "checkbox", checked: curAutoCoreRefs });
+        coreRefChk.addEventListener("change", () => {
+          curAutoCoreRefs = coreRefChk.checked;
+        });
+
+        novelExtraBox = el("div", { class: "col", style: { gap: "8px", padding: "10px 12px", borderRadius: "9px", background: "var(--paper)", border: "1px solid var(--line)" } },
+          el("label", { class: "pc-xhs-field" },
+            el("span", null, "📖 自动顺延切取原文跨度（列表跑完时自动触发，多拆出的待做集自动保留不吞字）"),
+            winSel
+          ),
+          el("label", {
+            class: "row",
+            style: { gap: "7px", alignItems: "flex-start", fontSize: "12px", lineHeight: "1.5", cursor: "pointer", userSelect: "none" },
+          },
+            coreRefChk,
+            el("span", null, "🎨 遇到新出场核心角色（主角 / 核心反派）时，自动先补 1 张三视图定妆卡再绘分镜（每段最多补 2 张；不勾选则老角色复用已锁定妆图、新角色用静态文字锚点省费直出）")
+          ),
+          autoVideoToggle
+        );
+      } else {
+        novelExtraBox = el("div", { class: "col", style: { gap: "8px", padding: "10px 12px", borderRadius: "9px", background: "var(--paper)", border: "1px solid var(--line)" } },
+          autoVideoToggle
+        );
+      }
     }
 
     const errSel = el("select", { class: "select select-sm" },
@@ -1974,6 +2000,8 @@ export function createXhsBatchController({
         rNode.onError = curOnError;
         if (bookState.isNovel) {
           rNode.autoCoreCharacterRefs = curAutoCoreRefs;
+          rNode.autoRenderVideo = curAutoRenderVideo;
+          if (linkedVideoNode) linkedVideoNode.autoRenderOnBatch = curAutoRenderVideo;
           if (bookState.bkNode) bookState.bkNode.sliceWindowRunes = curWindowRunes;
           if (bookState.sNode) bookState.sNode.sliceWindowRunes = curWindowRunes;
         }
@@ -1981,6 +2009,10 @@ export function createXhsBatchController({
         const freshBuilt = buildBatchPayloadFromNode(rNode);
         const batchPayload = freshBuilt.payload;
         batchPayload.onError = curOnError;
+        if (bookState.isNovel) {
+          batchPayload.autoRenderVideo = curAutoRenderVideo;
+          batchPayload.videoConfig = extractVideoConfigFromNode(linkedVideoNode);
+        }
 
         if ((batchPayload.styleStrategy === "pool_round_robin" || batchPayload.styleStrategy === "pool_ai") && !(batchPayload.stylePool || []).length) {
           toast("已选择「风格池」模式，请先至少添加 1 个画风到风格池");

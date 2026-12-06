@@ -1,0 +1,982 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"math"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/yang0/handraw-client/internal/appdir"
+	"github.com/yang0/handraw-client/internal/providers"
+	"github.com/yang0/handraw-client/internal/secrets"
+	"github.com/yang0/handraw-client/internal/settings"
+	"github.com/yang0/handraw-client/internal/store"
+)
+
+func novelVideoTimelineDocID(batchID, topicID string) string {
+	return fmt.Sprintf("nv_%s_%s", sanitizeName(batchID), sanitizeName(topicID))
+}
+
+func (s *Server) loadNovelVideoTimeline(batchID, topicID string) (*NovelVideoTimeline, error) {
+	if s.DB == nil {
+		return nil, os.ErrNotExist
+	}
+	doc, err := s.DB.GetDoc(novelVideoDocKind, novelVideoTimelineDocID(batchID, topicID))
+	if err != nil {
+		return nil, err
+	}
+	var tl NovelVideoTimeline
+	if err := json.Unmarshal(doc.Data, &tl); err != nil {
+		return nil, err
+	}
+	tl.Config = NormalizeNovelVideoConfig(tl.Config)
+	return &tl, nil
+}
+
+func (s *Server) saveNovelVideoTimeline(tl *NovelVideoTimeline) error {
+	if s.DB == nil || tl == nil {
+		return nil
+	}
+	tl.ID = novelVideoTimelineDocID(tl.BatchID, tl.TopicID)
+	tl.Config = NormalizeNovelVideoConfig(tl.Config)
+	tl.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	raw, err := json.Marshal(tl)
+	if err != nil {
+		return err
+	}
+	name := firstStr(strings.TrimSpace(tl.Title), tl.TopicID, "漫剧视频")
+	return s.DB.PutDoc(&store.Doc{
+		ID:   tl.ID,
+		Kind: novelVideoDocKind,
+		Name: name,
+		Data: raw,
+	})
+}
+
+// GET /api/canvas/novel/video/config
+func (s *Server) canvasNovelVideoConfig(w http.ResponseWriter, r *http.Request) (any, error) {
+	key, src := resolveVolcAPIKey()
+	ffPath, ffErr := resolveExternalMediaTool("ffmpeg")
+	return map[string]any{
+		"volcConfigured": key != "",
+		"volcSource":     src, // "keyring" | "env" | ""
+		"ffmpegReady":    ffErr == nil && ffPath != "",
+		"voices":         BuiltinVolcVoices,
+		"bgmMoods": []map[string]string{
+			{"id": "palace_suspense", "label": "🏮 古风悬疑（低音弦与空灵泛音 · 推荐）"},
+			{"id": "epic_tension", "label": "⚔️ 燃战对峙（低频脉冲与张力弦垫）"},
+			{"id": "warm_melancholy", "label": "🍂 凄美叙事（温润泛音与情绪留白）"},
+			{"id": "mystery_night", "label": "🌙 诡谲暗夜（深潜悬念低频）"},
+			{"id": "custom", "label": "🎵 自选本地音乐文件 (.mp3/.wav)"},
+			{"id": "none", "label": "🔇 不叠加背景配乐"},
+		},
+		"atmospheres": []map[string]string{
+			{"id": "auto", "label": "✨ 按场景语义自动匹配（雪/雨/火星/烛火/微尘）"},
+			{"id": "snow", "label": "❄️ 寒夜飘雪"},
+			{"id": "rain", "label": "🌧️ 疾风细雨"},
+			{"id": "embers", "label": "🔥 炭火余烬"},
+			{"id": "candle", "label": "🕯️ 孤烛暖影"},
+			{"id": "dust", "label": "✨ 浮光微尘"},
+			{"id": "none", "label": "🚫 无粒子叠加"},
+		},
+	}, nil
+}
+
+// POST /api/canvas/novel/video/secret
+func (s *Server) canvasNovelVideoSecret(w http.ResponseWriter, r *http.Request) (any, error) {
+	var body struct {
+		APIKey string `json:"apiKey"`
+		Clear  bool   `json:"clear"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	if body.Clear {
+		if err := secrets.Delete(secrets.VolcengineTTSKey); err != nil {
+			return nil, err
+		}
+		k, src := resolveVolcAPIKey()
+		return map[string]any{"ok": true, "volcConfigured": k != "", "volcSource": src}, nil
+	}
+	cleanKey := strings.TrimSpace(body.APIKey)
+	if cleanKey == "" {
+		return nil, bad("请输入有效的火山引擎语音合成 API Key")
+	}
+	if err := secrets.Set(secrets.VolcengineTTSKey, cleanKey); err != nil {
+		return nil, err
+	}
+	return map[string]any{"ok": true, "volcConfigured": true, "volcSource": "keyring"}, nil
+}
+
+// POST /api/canvas/novel/video/audition
+func (s *Server) canvasNovelVideoAudition(w http.ResponseWriter, r *http.Request) (any, error) {
+	var body struct {
+		VoiceID string  `json:"voiceId"`
+		Text    string  `json:"text"`
+		Speed   float64 `json:"speed"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	apiKey, _ := resolveVolcAPIKey()
+	if apiKey == "" {
+		return nil, bad("请先配置火山引擎语音合成 API Key")
+	}
+	vid := firstStr(strings.TrimSpace(body.VoiceID), DefaultVolcNarratorVoice)
+	sample := strings.TrimSpace(body.Text)
+	if sample == "" {
+		for _, v := range BuiltinVolcVoices {
+			if v.ID == vid && v.SampleText != "" {
+				sample = v.SampleText
+				break
+			}
+		}
+		if sample == "" {
+			sample = "风雪推开残门……这一局，才刚刚开始！"
+		}
+	}
+	spd := body.Speed
+	if spd <= 0.6 || spd > 1.5 {
+		spd = 1.0
+	}
+	clipPath, durMs, err := s.synthVolcSeedTTS(r.Context(), apiKey, vid, sample, spd)
+	if err != nil {
+		return nil, bad(err.Error())
+	}
+	// Copy to dataRoot()/auditions so /files/local serves it cleanly inside allowed roots!
+	audDir := filepath.Join(dataRoot(), "auditions")
+	_ = os.MkdirAll(audDir, 0o755)
+	dst := filepath.Join(audDir, filepath.Base(clipPath))
+	if raw, rErr := os.ReadFile(clipPath); rErr == nil {
+		_ = os.WriteFile(dst, raw, 0o644)
+		clipPath = dst
+	}
+	return map[string]any{
+		"audioPath":  clipPath,
+		"durationMs": durMs,
+		"voiceId":    vid,
+		"text":       sample,
+	}, nil
+}
+
+// GET /api/canvas/novel/video/{batchId}/{topicId}
+func (s *Server) canvasNovelVideoGet(w http.ResponseWriter, r *http.Request) (any, error) {
+	batchID := strings.TrimSpace(r.PathValue("batchId"))
+	topicID := strings.TrimSpace(r.PathValue("topicId"))
+	tl, err := s.loadNovelVideoTimeline(batchID, topicID)
+	if err != nil {
+		return map[string]any{"timeline": nil}, nil
+	}
+	return map[string]any{"timeline": tl}, nil
+}
+
+// PUT /api/canvas/novel/video/{batchId}/{topicId}
+func (s *Server) canvasNovelVideoPut(w http.ResponseWriter, r *http.Request) (any, error) {
+	batchID := strings.TrimSpace(r.PathValue("batchId"))
+	topicID := strings.TrimSpace(r.PathValue("topicId"))
+	var body struct {
+		Timeline NovelVideoTimeline `json:"timeline"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	tl := body.Timeline
+	tl.BatchID = batchID
+	tl.TopicID = topicID
+	if err := s.saveNovelVideoTimeline(&tl); err != nil {
+		return nil, err
+	}
+	return map[string]any{"timeline": tl}, nil
+}
+
+type slideWithPath struct {
+	SlideIndex int
+	Slide      BatchSlidePlan
+	ImagePath  string
+}
+
+func (s *Server) collectReadySlidesForVideo(b *XHSBatchDoc, it BatchTopicItem) []slideWithPath {
+	runner := s.xhsBatch()
+	resolved := runner.resolveTopicSlideImages(it)
+	var out []slideWithPath
+	for idx, im := range resolved {
+		if im == nil || im.Status != "done" || strings.TrimSpace(im.Path) == "" {
+			continue
+		}
+		if st, err := os.Stat(im.Path); err != nil || st.IsDir() {
+			continue
+		}
+		var sl BatchSlidePlan
+		if idx < len(it.PlanSlides) {
+			sl = it.PlanSlides[idx]
+		} else {
+			sl = BatchSlidePlan{Index: idx, Theme: im.Theme}
+		}
+		out = append(out, slideWithPath{
+			SlideIndex: idx,
+			Slide:      sl,
+			ImagePath:  im.Path,
+		})
+	}
+	return out
+}
+
+// POST /api/canvas/novel/video/plan
+func (s *Server) canvasNovelVideoPlan(w http.ResponseWriter, r *http.Request) (any, error) {
+	var body struct {
+		BatchID string           `json:"batchId"`
+		TopicID string           `json:"topicId"`
+		Bible   *NovelBible      `json:"bible"`
+		Config  NovelVideoConfig `json:"config"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	tl, err := s.planEpisodeVideoTimeline(r.Context(), body.BatchID, body.TopicID, body.Bible, body.Config)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"timeline": tl}, nil
+}
+
+func (s *Server) planEpisodeVideoTimeline(
+	ctx context.Context,
+	batchID, topicID string,
+	overrideBible *NovelBible,
+	rawCfg NovelVideoConfig,
+) (*NovelVideoTimeline, error) {
+	runner := s.xhsBatch()
+	b, err := runner.loadDoc(batchID)
+	if err != nil {
+		return nil, bad("未找到关联的推文批次，请先在「4. 漫画推文导演台」生成分镜与配图")
+	}
+	var targetItem *BatchTopicItem
+	for i := range b.Items {
+		if topicID == "" || b.Items[i].ID == topicID {
+			if len(s.collectReadySlidesForVideo(b, b.Items[i])) > 0 {
+				targetItem = &b.Items[i]
+				break
+			}
+		}
+	}
+	if targetItem == nil {
+		return nil, bad("该集尚未生成已完成的配图，请先在「4. 漫画推文导演台」完成出图后再规划视频")
+	}
+
+	readySlides := s.collectReadySlidesForVideo(b, *targetItem)
+	cfg := NormalizeNovelVideoConfig(rawCfg)
+	bible := b.NovelBible
+	if overrideBible != nil && len(overrideBible.Characters) > 0 {
+		bible = NormalizeNovelBible(overrideBible)
+	}
+
+	// Map character IDs & names to consistent Volcengine voices!
+	assignedVoices := map[string]string{}
+	charVoiceMap := map[string]string{}
+	charByID := map[string]NovelCharacter{}
+	charByName := map[string]NovelCharacter{}
+	if bible != nil {
+		for _, ch := range bible.Characters {
+			vid := resolveCharacterVoice(ch, cfg.NarratorVoiceID, assignedVoices)
+			charVoiceMap[ch.ID] = vid
+			charByID[ch.ID] = ch
+			if nm := strings.TrimSpace(ch.Name); nm != "" {
+				charByName[nm] = ch
+			}
+		}
+	}
+
+	// Ask LLM (with deterministic local fallback) to craft multi-cast emotional beats per slide!
+	beatsBySlide := s.generateEpisodeBeatsWithAIFallback(ctx, b, *targetItem, readySlides, bible, cfg, charVoiceMap, charByID, charByName)
+
+	shots := make([]NovelVideoShot, 0, len(readySlides))
+	prevPreset := ""
+	for idx, sw := range readySlides {
+		rgba, _ := loadSlideRGBA(sw.ImagePath)
+		sceneHint := sw.Slide.Theme + " " + sw.Slide.Title
+		if bible != nil && sw.Slide.SceneID != "" {
+			for _, sc := range bible.Scenes {
+				if sc.ID == sw.Slide.SceneID {
+					sceneHint += " " + sc.Name + " " + sc.Description
+					break
+				}
+			}
+		}
+		preset, panelCnt, impactFlash, kfs := buildShotCameraChoreography(
+			rgba,
+			firstStr(sw.Slide.Layout, b.VisualConfig.Layout),
+			sw.Slide.Role,
+			sw.Slide.VisualKind,
+			sceneHint,
+			idx,
+			len(readySlides),
+			prevPreset,
+		)
+		prevPreset = preset
+		atmos := inferShotAtmosphere(cfg.AtmosphereMode, sceneHint, idx)
+
+		slideBeats := beatsBySlide[idx]
+		if len(slideBeats) == 0 {
+			slideBeats = buildLocalSlideBeats(sw.Slide, idx, len(readySlides), *targetItem, cfg, charVoiceMap, charByID, charByName)
+		}
+		// Estimate initial preview timing before TTS synthesis (~220ms per Chinese rune + breath pause)
+		shots = append(shots, NovelVideoShot{
+			Index:           idx,
+			SlideIndex:      sw.SlideIndex,
+			Role:            sw.Slide.Role,
+			VisualKind:      sw.Slide.VisualKind,
+			Layout:          firstStr(sw.Slide.Layout, b.VisualConfig.Layout),
+			ImagePath:       sw.ImagePath,
+			CameraPreset:    preset,
+			Atmosphere:      atmos,
+			ImpactFlash:     impactFlash,
+			PanelCount:      panelCnt,
+			CameraKeyframes: kfs,
+			Beats:           slideBeats,
+		})
+	}
+
+	// Populate draft timing estimates so interactive preview works even before TTS runs!
+	populateEstimatedDraftTimings(&shots)
+
+	hookBanner := firstStr(strings.TrimSpace(targetItem.OpeningHook), strings.TrimSpace(targetItem.Topic))
+	tl := &NovelVideoTimeline{
+		ID:              novelVideoTimelineDocID(b.ID, targetItem.ID),
+		BatchID:         b.ID,
+		TopicID:         targetItem.ID,
+		Title:           firstStr(strings.TrimSpace(targetItem.Topic), b.Title, "小说漫剧短片"),
+		OpeningHookText: firstNRunes(hookBanner, 22),
+		Config:          cfg,
+		Shots:           shots,
+		TotalDurationMs: shots[len(shots)-1].EndMs,
+		Status:          "draft",
+	}
+	if err := s.saveNovelVideoTimeline(tl); err != nil {
+		return nil, err
+	}
+	return tl, nil
+}
+
+func populateEstimatedDraftTimings(shots *[]NovelVideoShot) {
+	cursor := 0
+	for i := range *shots {
+		sh := &(*shots)[i]
+		sh.StartMs = cursor
+		for j := range sh.Beats {
+			bt := &sh.Beats[j]
+			dur := bt.AudioDurMs
+			if dur <= 0 {
+				runes := maxInt(4, utf8.RuneCountInString(bt.Text))
+				dur = int(float64(runes) * 215.0 / math.Max(0.8, bt.Speed))
+			}
+			bt.StartMs = cursor
+			bt.EndMs = cursor + dur
+			pauseMs := int(bt.PauseAfterSec * 1000)
+			if pauseMs < 200 {
+				pauseMs = 350
+			}
+			cursor = bt.EndMs + pauseMs
+		}
+		if cursor == sh.StartMs {
+			cursor += 2800
+		}
+		sh.EndMs = cursor
+		sh.DurationMs = sh.EndMs - sh.StartMs
+	}
+}
+
+func (s *Server) generateEpisodeBeatsWithAIFallback(
+	ctx context.Context,
+	b *XHSBatchDoc,
+	it BatchTopicItem,
+	slides []slideWithPath,
+	bible *NovelBible,
+	cfg NovelVideoConfig,
+	charVoiceMap map[string]string,
+	charByID map[string]NovelCharacter,
+	charByName map[string]NovelCharacter,
+) map[int][]NovelAudioBeat {
+	out := make(map[int][]NovelAudioBeat, len(slides))
+
+	var charDesc strings.Builder
+	if bible != nil && cfg.DialogueEnabled {
+		for _, ch := range bible.Characters {
+			fmt.Fprintf(&charDesc, "- characterId=%q 姓名=%q 定位=%q\n", ch.ID, ch.Name, firstStr(ch.RoleTag, "角色"))
+		}
+	}
+
+	var slideDesc strings.Builder
+	for i, sw := range slides {
+		cleanTheme := stripMetaPromptsFromSlideTheme(sw.Slide.Theme)
+		fmt.Fprintf(&slideDesc, "【第 %d 镜】(layout=%s, role=%s, 登场角色ID=%v): %s\n",
+			i+1, firstStr(sw.Slide.Layout, "单幅"), firstStr(sw.Slide.Role, "body"), sw.Slide.CharacterIDs, firstNRunes(cleanTheme, 220))
+	}
+
+	dialogueRule := "允许并鼓励将关键人物原声台词拆成 speakerRole=\"character\" 的独立节拍（填入对应 characterId 与 characterName），与 speakerRole=\"narrator\" 的旁白交错演播，制造广播剧张力！"
+	if !cfg.DialogueEnabled {
+		dialogueRule = "全程使用 speakerRole=\"narrator\" 单人说书演播，不要拆分角色音色。"
+	}
+
+	povHint := "第一人称（我）沉浸代入"
+	if bible != nil && bible.NarrativePOV == "third_person" {
+		povHint = "第三人称电影感说书"
+	}
+
+	sysPrompt := fmt.Sprintf(`你是顶级动态漫与火山引擎 Seed-TTS 2.0 情绪有声剧导演。请为以下 %d 镜小说推文编写高完播率、无模板腔的「逐镜演播节拍脚本」。
+核心铁律：
+1. 拒绝流水账与冗长复述：每镜控制在 1~3 个短促有力的节拍（每镜总字数 18~42 字），整条视频总时长控制在黄金 30~55 秒。
+2. 第 1 镜第 1 拍必须是 3 秒反常/危机暴击钩子（emotionTag="hook"）；最后一镜末拍必须是抓心断章悬念（emotionTag="cliffhanger"）。
+3. 必须运用韵律标点工程控制呼吸感：
+   - 用「……」制造悬念滞空与情绪停顿；
+   - 用「——」制造语调骤沉或反转引出；
+   - 用「？！」强化质问或震惊钩子；
+4. %s
+5. 严格只输出合法 JSON 对象：
+{
+  "slides": [
+    {
+      "slide": 1,
+      "beats": [
+        {"speakerRole": "narrator", "characterId": "", "characterName": "", "emotionTag": "hook|cold|tension|climax|cliffhanger", "text": "带韵律标点的演播台词", "speed": 1.05, "pauseAfterSec": 0.45}
+      ]
+    }
+  ]
+}`, len(slides), dialogueRule)
+
+	var userPrompt strings.Builder
+	fmt.Fprintf(&userPrompt, "【本集标题】%s\n【叙事视角】%s\n", it.Topic, povHint)
+	if it.OpeningHook != "" {
+		fmt.Fprintf(&userPrompt, "【开场钩子】%s\n", it.OpeningHook)
+	}
+	if it.SourceExcerpt != "" {
+		fmt.Fprintf(&userPrompt, "【本集剧情细纲】%s\n", firstNRunes(it.SourceExcerpt, 500))
+	}
+	if it.Cliffhanger != "" {
+		fmt.Fprintf(&userPrompt, "【结尾断章钩子】%s\n", it.Cliffhanger)
+	}
+	if charDesc.Len() > 0 {
+		fmt.Fprintf(&userPrompt, "【可用角色列表】\n%s", charDesc.String())
+	}
+	fmt.Fprintf(&userPrompt, "【逐镜画面】\n%s", slideDesc.String())
+
+	modelRef := firstStr(strings.TrimSpace(cfg.ScriptModelRef), strings.TrimSpace(b.CopyConfig.ModelRef))
+	chatRes, err := s.executeHostChatWithJSONFallback(ctx, hostChatRequest{
+		ModelRef:   modelRef,
+		Scene:      "canvas",
+		Capability: "text",
+		System:     sysPrompt,
+		Messages:   []providers.ChatMessage{{Role: "user", Content: userPrompt.String()}},
+		JSONMode:   true,
+	})
+	if err == nil {
+		cand := extractJSON(asString(chatRes["text"]))
+		var parsed struct {
+			Slides []struct {
+				Slide int `json:"slide"`
+				Beats []struct {
+					SpeakerRole   string  `json:"speakerRole"`
+					CharacterID   string  `json:"characterId"`
+					CharacterName string  `json:"characterName"`
+					EmotionTag    string  `json:"emotionTag"`
+					Text          string  `json:"text"`
+					Speed         float64 `json:"speed"`
+					PauseAfterSec float64 `json:"pauseAfterSec"`
+				} `json:"beats"`
+			} `json:"slides"`
+		}
+		if cand != "" && json.Unmarshal([]byte(cand), &parsed) == nil && len(parsed.Slides) > 0 {
+			for idx, sp := range parsed.Slides {
+				sIdx := sp.Slide - 1
+				if sIdx < 0 || sIdx >= len(slides) {
+					sIdx = idx
+				}
+				if sIdx < 0 || sIdx >= len(slides) {
+					continue
+				}
+				var cleanBeats []NovelAudioBeat
+				for bIdx, rb := range sp.Beats {
+					txt := strings.TrimSpace(rb.Text)
+					if txt == "" {
+						continue
+					}
+					role := "narrator"
+					cid := strings.TrimSpace(rb.CharacterID)
+					cname := strings.TrimSpace(rb.CharacterName)
+					vid := cfg.NarratorVoiceID
+					if cfg.DialogueEnabled && strings.EqualFold(strings.TrimSpace(rb.SpeakerRole), "character") {
+						role = "character"
+						if ch, ok := charByID[cid]; ok {
+							cname = firstStr(cname, ch.Name)
+							vid = firstStr(charVoiceMap[ch.ID], vid)
+						} else if ch, ok := charByName[cname]; ok {
+							cid = ch.ID
+							vid = firstStr(charVoiceMap[ch.ID], vid)
+						}
+					}
+					spd := rb.Speed
+					if spd < 0.85 || spd > 1.22 {
+						spd = cfg.NarratorSpeed
+					}
+					pause := rb.PauseAfterSec
+					if pause < 0.22 || pause > 1.1 {
+						pause = 0.42
+					}
+					cleanBeats = append(cleanBeats, NovelAudioBeat{
+						ID:            fmt.Sprintf("bt_%d_%d", sIdx+1, bIdx+1),
+						SpeakerRole:   role,
+						CharacterID:   cid,
+						CharacterName: cname,
+						VoiceID:       vid,
+						EmotionTag:    firstStr(strings.TrimSpace(rb.EmotionTag), "tension"),
+						Text:          txt,
+						Speed:         spd,
+						PauseAfterSec: pause,
+					})
+				}
+				if len(cleanBeats) > 0 {
+					out[sIdx] = cleanBeats
+				}
+			}
+		}
+	}
+
+	for i, sw := range slides {
+		if len(out[i]) == 0 {
+			out[i] = buildLocalSlideBeats(sw.Slide, i, len(slides), it, cfg, charVoiceMap, charByID, charByName)
+		}
+	}
+	return out
+}
+
+var (
+	reQuotedDialogue = regexp.MustCompile(`[「“"]([^」”"]{2,60})[」”"]`)
+	reVisualMetaTags = regexp.MustCompile(`【[^】]*(?:旁白陈述|气泡文字|背景上下文)[^】]*】`)
+)
+
+func stripMetaPromptsFromSlideTheme(raw string) string {
+	s := reVisualMetaTags.ReplaceAllString(raw, "")
+	s = strings.TrimPrefix(s, "小说推文悬念封面：")
+	s = strings.TrimPrefix(s, "小红书封面图：")
+	return strings.TrimSpace(s)
+}
+
+// buildLocalSlideBeats deterministically extracts narration & character dialogue beats
+// from storyboard slide themes when offline or without an LLM.
+func buildLocalSlideBeats(
+	sl BatchSlidePlan,
+	idx, total int,
+	it BatchTopicItem,
+	cfg NovelVideoConfig,
+	charVoiceMap map[string]string,
+	charByID map[string]NovelCharacter,
+	charByName map[string]NovelCharacter,
+) []NovelAudioBeat {
+	raw := stripMetaPromptsFromSlideTheme(firstStr(sl.Theme, sl.Title))
+	if raw == "" {
+		if idx == 0 && strings.TrimSpace(it.OpeningHook) != "" {
+			raw = strings.TrimSpace(it.OpeningHook)
+		} else if idx == total-1 && strings.TrimSpace(it.Cliffhanger) != "" {
+			raw = strings.TrimSpace(it.Cliffhanger)
+		}
+	}
+	// Take concise story sentences rather than camera composition instructions
+	lines := strings.FieldsFunc(raw, func(r rune) bool { return r == '\n' || r == '｜' || r == '|' })
+	storyLine := ""
+	for _, ln := range lines {
+		t := strings.TrimSpace(ln)
+		if t == "" {
+			continue
+		}
+		if strings.HasPrefix(t, "构图") || strings.HasPrefix(t, "光影") || strings.HasPrefix(t, "景别") {
+			continue
+		}
+		storyLine = t
+		break
+	}
+	if storyLine == "" {
+		storyLine = firstNRunes(raw, 42)
+	}
+
+	emotion := "tension"
+	speed := cfg.NarratorSpeed
+	pause := 0.42
+	if idx == 0 {
+		emotion = "hook"
+		speed = math.Min(1.12, cfg.NarratorSpeed+0.04)
+		pause = 0.50
+	} else if idx == total-1 {
+		emotion = "cliffhanger"
+		speed = math.Max(0.94, cfg.NarratorSpeed-0.05)
+		pause = 0.65
+	}
+
+	// If multi-cast dialogue is enabled and the slide contains quoted speech + an on-stage character, split into Narrator + Character beats!
+	if cfg.DialogueEnabled {
+		if m := reQuotedDialogue.FindStringSubmatchIndex(storyLine); len(m) == 4 {
+			before := strings.TrimSpace(storyLine[:m[0]])
+			quote := strings.TrimSpace(storyLine[m[2]:m[3]])
+			var speakerChar *NovelCharacter
+			for name, ch := range charByName {
+				if name != "" && strings.Contains(before, name) {
+					cp := ch
+					speakerChar = &cp
+					break
+				}
+			}
+			if speakerChar == nil && len(sl.CharacterIDs) > 0 {
+				if ch, ok := charByID[sl.CharacterIDs[0]]; ok {
+					speakerChar = &ch
+				}
+			}
+			if speakerChar != nil && quote != "" {
+				var beats []NovelAudioBeat
+				if cleanBefore := strings.TrimRight(before, "：:，, "); utf8.RuneCountInString(cleanBefore) >= 4 {
+					beats = append(beats, NovelAudioBeat{
+						ID:            fmt.Sprintf("bt_%d_1", idx+1),
+						SpeakerRole:   "narrator",
+						VoiceID:       cfg.NarratorVoiceID,
+						EmotionTag:    emotion,
+						Text:          firstNRunes(cleanBefore, 34) + "……",
+						Speed:         speed,
+						PauseAfterSec: 0.30,
+					})
+				}
+				beats = append(beats, NovelAudioBeat{
+					ID:            fmt.Sprintf("bt_%d_%d", idx+1, len(beats)+1),
+					SpeakerRole:   "character",
+					CharacterID:   speakerChar.ID,
+					CharacterName: speakerChar.Name,
+					VoiceID:       firstStr(charVoiceMap[speakerChar.ID], cfg.NarratorVoiceID),
+					EmotionTag:    "climax",
+					Text:          quote,
+					Speed:         1.0,
+					PauseAfterSec: pause,
+				})
+				if idx == total-1 && strings.TrimSpace(it.Cliffhanger) != "" && !strings.Contains(storyLine, it.Cliffhanger) {
+					beats = append(beats, NovelAudioBeat{
+						ID:            fmt.Sprintf("bt_%d_%d", idx+1, len(beats)+1),
+						SpeakerRole:   "narrator",
+						VoiceID:       cfg.NarratorVoiceID,
+						EmotionTag:    "cliffhanger",
+						Text:          firstNRunes(strings.TrimSpace(it.Cliffhanger), 38),
+						Speed:         math.Max(0.94, cfg.NarratorSpeed-0.05),
+						PauseAfterSec: 0.70,
+					})
+				}
+				return beats
+			}
+		}
+	}
+
+	shortNarr := firstNRunes(storyLine, 38)
+	if idx == 0 && !strings.HasSuffix(shortNarr, "！") && !strings.HasSuffix(shortNarr, "？") {
+		shortNarr += "……"
+	}
+	return []NovelAudioBeat{
+		{
+			ID:            fmt.Sprintf("bt_%d_1", idx+1),
+			SpeakerRole:   "narrator",
+			VoiceID:       cfg.NarratorVoiceID,
+			EmotionTag:    emotion,
+			Text:          shortNarr,
+			Speed:         speed,
+			PauseAfterSec: pause,
+		},
+	}
+}
+
+// POST /api/canvas/novel/video/tts
+func (s *Server) canvasNovelVideoTTS(w http.ResponseWriter, r *http.Request) (any, error) {
+	var body struct {
+		BatchID  string              `json:"batchId"`
+		TopicID  string              `json:"topicId"`
+		BeatID   string              `json:"beatId,omitempty"` // optional: re-synthesize just 1 beat
+		Timeline *NovelVideoTimeline `json:"timeline,omitempty"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	var tl *NovelVideoTimeline
+	if body.Timeline != nil && len(body.Timeline.Shots) > 0 {
+		cp := *body.Timeline
+		cp.BatchID = firstStr(body.BatchID, cp.BatchID)
+		cp.TopicID = firstStr(body.TopicID, cp.TopicID)
+		tl = &cp
+	} else {
+		loaded, err := s.loadNovelVideoTimeline(body.BatchID, body.TopicID)
+		if err != nil {
+			return nil, bad("请先规划本集漫剧分镜与配音脚本")
+		}
+		tl = loaded
+	}
+
+	if err := s.synthesizeTimelineAudioAndSubtitles(r.Context(), tl, strings.TrimSpace(body.BeatID)); err != nil {
+		return nil, bad(err.Error())
+	}
+	if err := s.saveNovelVideoTimeline(tl); err != nil {
+		return nil, err
+	}
+	return map[string]any{"timeline": tl}, nil
+}
+
+func (s *Server) synthesizeTimelineAudioAndSubtitles(ctx context.Context, tl *NovelVideoTimeline, onlyBeatID string) error {
+	apiKey, _ := resolveVolcAPIKey()
+	if apiKey == "" {
+		return fmt.Errorf("请先配置火山引擎语音合成 API Key（VOLC_API_KEY）")
+	}
+	tl.Config = NormalizeNovelVideoConfig(tl.Config)
+
+	totalBeats := 0
+	for _, sh := range tl.Shots {
+		totalBeats += len(sh.Beats)
+	}
+	doneBeats := 0
+
+	for sIdx := range tl.Shots {
+		sh := &tl.Shots[sIdx]
+		for bIdx := range sh.Beats {
+			bt := &sh.Beats[bIdx]
+			doneBeats++
+			if onlyBeatID != "" && bt.ID != onlyBeatID && bt.AudioPath != "" {
+				if st, err := os.Stat(bt.AudioPath); err == nil && st.Size() > 256 {
+					continue
+				}
+			}
+			voiceID := firstStr(strings.TrimSpace(bt.VoiceID), tl.Config.NarratorVoiceID)
+			bt.VoiceID = voiceID
+			s.Emit("novel_video_progress", map[string]any{
+				"batchId": tl.BatchID,
+				"topicId": tl.TopicID,
+				"pct":     int((float64(doneBeats) / float64(maxInt(1, totalBeats))) * 60),
+				"stage":   fmt.Sprintf("🎙️ 正在合成语音节拍 (%d/%d)：%s", doneBeats, totalBeats, firstNRunes(bt.Text, 16)),
+			})
+			clipPath, durMs, err := s.synthVolcSeedTTS(ctx, apiKey, voiceID, bt.Text, bt.Speed)
+			if err != nil {
+				return err
+			}
+			bt.AudioPath = clipPath
+			bt.AudioDurMs = durMs
+		}
+	}
+
+	// Mix master audio inside dataRoot()/novel_videos/<id> so /files/local can stream it to <audio> in Studio!
+	workDir := filepath.Join(dataRoot(), "novel_videos", sanitizeName(firstStr(tl.ID, novelVideoTimelineDocID(tl.BatchID, tl.TopicID))))
+	if _, err := assembleTimelineMasterAudio(ctx, workDir, tl); err != nil {
+		return err
+	}
+	tl.Status = "tts_ready"
+	s.Emit("novel_video_progress", map[string]any{
+		"batchId": tl.BatchID,
+		"topicId": tl.TopicID,
+		"pct":     100,
+		"stage":   "✅ 多角色配音与三轨混音就绪，可实时预览动态漫！",
+	})
+	return nil
+}
+
+// POST /api/canvas/novel/video/render
+func (s *Server) canvasNovelVideoRender(w http.ResponseWriter, r *http.Request) (any, error) {
+	var body struct {
+		BatchID  string              `json:"batchId"`
+		TopicID  string              `json:"topicId"`
+		Bible    *NovelBible         `json:"bible,omitempty"`
+		Config   *NovelVideoConfig   `json:"config,omitempty"`
+		Timeline *NovelVideoTimeline `json:"timeline,omitempty"`
+		Reveal   bool                `json:"reveal,omitempty"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+
+	tl, err := s.executeFullEpisodeVideoRender(r.Context(), body.BatchID, body.TopicID, body.Bible, body.Config, body.Timeline)
+	if err != nil {
+		return nil, bad(err.Error())
+	}
+	if body.Reveal && tl.VideoPath != "" && s.Host != nil {
+		_ = s.Host.OpenPath(filepath.Dir(tl.VideoPath))
+	}
+	return map[string]any{
+		"timeline":     tl,
+		"videoPath":    tl.VideoPath,
+		"subtitlePath": tl.SubtitlePath,
+		"durationMs":   tl.TotalDurationMs,
+	}, nil
+}
+
+func (s *Server) executeFullEpisodeVideoRender(
+	ctx context.Context,
+	batchID, topicID string,
+	overrideBible *NovelBible,
+	overrideCfg *NovelVideoConfig,
+	providedTL *NovelVideoTimeline,
+) (*NovelVideoTimeline, error) {
+	runner := s.xhsBatch()
+	b, err := runner.loadDoc(batchID)
+	if err != nil {
+		return nil, fmt.Errorf("未找到推文批次：%w", err)
+	}
+
+	var targetIdx = -1
+	for i := range b.Items {
+		if (topicID == "" || b.Items[i].ID == topicID) && len(s.collectReadySlidesForVideo(b, b.Items[i])) > 0 {
+			targetIdx = i
+			topicID = b.Items[i].ID
+			break
+		}
+	}
+	if targetIdx < 0 {
+		return nil, fmt.Errorf("未找到已完成配图的分集，请先生成分镜配图")
+	}
+
+	_, _ = runner.updateItem(batchID, topicID, func(_ *XHSBatchDoc, item *BatchTopicItem) {
+		item.VideoStatus = "rendering"
+		item.VideoError = ""
+	})
+
+	var tl *NovelVideoTimeline
+	if providedTL != nil && len(providedTL.Shots) > 0 {
+		cp := *providedTL
+		cp.BatchID = batchID
+		cp.TopicID = topicID
+		if overrideCfg != nil {
+			cp.Config = NormalizeNovelVideoConfig(*overrideCfg)
+		}
+		tl = &cp
+	} else if existing, lErr := s.loadNovelVideoTimeline(batchID, topicID); lErr == nil && len(existing.Shots) > 0 {
+		tl = existing
+		if overrideCfg != nil {
+			tl.Config = NormalizeNovelVideoConfig(*overrideCfg)
+		}
+	} else {
+		cfg := NovelVideoConfig{DialogueEnabled: true, SFXEnabled: true}
+		if b.VideoConfig != nil {
+			cfg = *b.VideoConfig
+		}
+		if overrideCfg != nil {
+			cfg = *overrideCfg
+		}
+		planned, pErr := s.planEpisodeVideoTimeline(ctx, batchID, topicID, overrideBible, cfg)
+		if pErr != nil {
+			_, _ = runner.updateItem(batchID, topicID, func(_ *XHSBatchDoc, item *BatchTopicItem) {
+				item.VideoStatus = "failed"
+				item.VideoError = pErr.Error()
+			})
+			return nil, pErr
+		}
+		tl = planned
+	}
+
+	// Ensure all voice beats and master audio are synthesized.
+	needTTS := tl.MasterAudioPath == ""
+	if !needTTS {
+		if st, sErr := os.Stat(tl.MasterAudioPath); sErr != nil || st.Size() < 256 {
+			needTTS = true
+		}
+	}
+	for _, sh := range tl.Shots {
+		for _, bt := range sh.Beats {
+			if bt.AudioPath == "" {
+				needTTS = true
+				break
+			}
+		}
+	}
+	if needTTS {
+		if err := s.synthesizeTimelineAudioAndSubtitles(ctx, tl, ""); err != nil {
+			_, _ = runner.updateItem(batchID, topicID, func(_ *XHSBatchDoc, item *BatchTopicItem) {
+				item.VideoStatus = "failed"
+				item.VideoError = err.Error()
+			})
+			return nil, err
+		}
+	}
+
+	worksRoot := strings.TrimSpace(settings.Get().WorksDir)
+	if worksRoot == "" {
+		worksRoot = filepath.Join(appdir.Root(), "works")
+	}
+	bookName := ""
+	if b.NovelBible != nil {
+		bookName = b.NovelBible.Title
+	}
+	folderName := sanitizeName(firstNRunes(firstStr(bookName, b.Title, "小说漫剧视频"), 22))
+	if folderName == "" {
+		folderName = "小说漫剧视频"
+	}
+	videoDir := filepath.Join(worksRoot, "videos", folderName)
+	_ = os.MkdirAll(videoDir, 0o755)
+
+	epItem := b.Items[targetIdx]
+	epSlug := sanitizeName(firstNRunes(firstStr(epItem.Topic, fmt.Sprintf("第%02d集", targetIdx+1)), 20))
+	baseFile := fmt.Sprintf("E%02d_%s", targetIdx+1, epSlug)
+	outMP4 := filepath.Join(videoDir, baseFile+".mp4")
+	outSRT := filepath.Join(videoDir, baseFile+".srt")
+	workDir := filepath.Join(dataRoot(), "novel_videos", sanitizeName(novelVideoTimelineDocID(batchID, topicID)))
+
+	tl.Status = "rendering"
+	err = renderMotionComicMP4(ctx, workDir, outMP4, outSRT, tl, func(pct int, stage string) {
+		s.Emit("novel_video_progress", map[string]any{
+			"batchId": batchID,
+			"topicId": topicID,
+			"pct":     pct,
+			"stage":   stage,
+		})
+	})
+	if err != nil {
+		tl.Status = "failed"
+		_ = s.saveNovelVideoTimeline(tl)
+		_, _ = runner.updateItem(batchID, topicID, func(_ *XHSBatchDoc, item *BatchTopicItem) {
+			item.VideoStatus = "failed"
+			item.VideoError = err.Error()
+		})
+		return nil, err
+	}
+
+	tl.VideoPath = outMP4
+	tl.SubtitlePath = outSRT
+	tl.Status = "done"
+	_ = s.saveNovelVideoTimeline(tl)
+
+	durSec := float64(tl.TotalDurationMs) / 1000.0
+	_, _ = runner.updateItem(batchID, topicID, func(_ *XHSBatchDoc, item *BatchTopicItem) {
+		item.VideoPath = outMP4
+		item.SubtitlePath = outSRT
+		item.VideoDurationSec = math.Round(durSec*10) / 10
+		item.VideoStatus = "done"
+		item.VideoError = ""
+	})
+	return tl, nil
+}
+
+// autoSynthesizeEpisodeVideo is invoked automatically by XHSBatchRunner when AutoRenderVideo is enabled.
+func (s *Server) autoSynthesizeEpisodeVideo(ctx context.Context, batchID, topicID string) {
+	runner := s.xhsBatch()
+	b, err := runner.loadDoc(batchID)
+	if err != nil || !b.AutoRenderVideo {
+		return
+	}
+	runner.mu.Lock()
+	if cur, lErr := runner.loadDoc(batchID); lErr == nil {
+		cur.AutopilotStage = "🎞️ 正在合成多角色配音与 9:16 分格动态漫成片…"
+		_ = runner.saveDocLocked(cur)
+		runner.emitBatch(cur)
+	}
+	runner.mu.Unlock()
+
+	_, _ = s.executeFullEpisodeVideoRender(ctx, batchID, topicID, b.NovelBible, b.VideoConfig, nil)
+
+	runner.mu.Lock()
+	if cur, lErr := runner.loadDoc(batchID); lErr == nil {
+		cur.AutopilotStage = ""
+		_ = runner.saveDocLocked(cur)
+		runner.emitBatch(cur)
+	}
+	runner.mu.Unlock()
+}

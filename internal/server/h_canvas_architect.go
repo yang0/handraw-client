@@ -127,19 +127,21 @@ func (s *Server) buildCanvasArchitectSystemPrompt(ctx context.Context, userTurnC
 你可根据需求从以下 **三大原生工作流架构** 中选择最匹配的一种写入 proposal：
 
 #### 架构 1：小说漫画推文工坊（workflowType = "novel_promo"）
-适合：小说推文、网文改编漫画、长篇连载条漫、故事漫剧分镜。
-固定 4 节点与 4 条连线：
+适合：小说推文、网文改编漫画、长篇连载条漫、故事漫剧分镜与动态漫短视频。
+固定 5 节点与 5 条连线：
 "nodes": [
   {"id":"novel_book1","type":"novel_book","title":"1. 小说导入与管理","x":24,"y":52,"novelTitle":"书名","eraSpec":"具象朝代与服制建筑基准（25~45字，勿写空泛古装）"},
   {"id":"novel_src1","type":"novel_source","title":"2. 本章原文与分集","x":412,"y":52,"novelTitle":"书名","narrativePov":"first_person 或 third_person 或 dialogue","adaptStyle":"viral_hook 或 faithful_immersive","defaultImageCount":7},
   {"id":"novel_bible1","type":"novel_bible","title":"3. 设定圣经（人物·道具·场景）","x":800,"y":52,"novelTitle":"书名","genre":"题材","eraSpec":"同上具象年代基准","worldSummary":"美术光影基调","style":"%s","narrativePov":"同上"},
-  {"id":"novel_dir1","type":"novel_director","title":"4. 漫画推文导演台","x":1196,"y":52,"formatStrategy":"hybrid_promo 或 comic_storyboard 或 social_story_cards 或 infographic_decode","styleStrategy":"single","style1":"%s","layout":"SB-002","comicNarration":true,"comicBubble":true,"ratio":"3:4 或 9:16","gateMode":"plan_first","resolution":"1k","platform":"xiaohongshu","tone":"悬念沉浸"}
+  {"id":"novel_dir1","type":"novel_director","title":"4. 漫画推文导演台","x":1196,"y":52,"formatStrategy":"hybrid_promo 或 comic_storyboard 或 social_story_cards 或 infographic_decode","styleStrategy":"single","style1":"%s","layout":"SB-002","comicNarration":true,"comicBubble":true,"ratio":"3:4 或 9:16","gateMode":"plan_first","resolution":"1k","platform":"xiaohongshu","tone":"悬念沉浸"},
+  {"id":"novel_video1","type":"novel_video","title":"5. 漫剧视频合成","x":1592,"y":52,"narratorVoiceId":"zh_male_dayi_saturn_bigtts","dialogueEnabled":true,"bgmMood":"palace_suspense","sfxEnabled":true,"atmosphereMode":"auto","subtitleStyle":"cinema_safe"}
 ],
 "edges": [
   {"id":"e_np0","from":"novel_book1","to":"novel_src1"},
   {"id":"e_np1","from":"novel_src1","to":"novel_bible1"},
   {"id":"e_np2","from":"novel_src1","to":"novel_dir1"},
-  {"id":"e_np3","from":"novel_bible1","to":"novel_dir1"}
+  {"id":"e_np3","from":"novel_bible1","to":"novel_dir1"},
+  {"id":"e_np4","from":"novel_dir1","to":"novel_video1"}
 ]
 
 #### 架构 2：小红书批量内容工厂（workflowType = "xhs_batch"）
@@ -451,7 +453,7 @@ func inferArchitectWorkflowType(nodes []any) string {
 	for _, nr := range nodes {
 		nm, _ := nr.(map[string]any)
 		switch asString(nm["type"]) {
-		case "novel_director", "novel_source", "novel_bible", "novel_book":
+		case "novel_director", "novel_source", "novel_bible", "novel_book", "novel_video":
 			return "novel_promo"
 		case "batch_runner", "persona", "topics":
 			return "xhs_batch"
@@ -505,6 +507,8 @@ func describeCanvasNodeForPreview(ntype string, nm map[string]any) (string, stri
 		return "🎭 设定圣经", "锁定人物三视图、关键道具与场景空镜"
 	case "novel_director":
 		return "🎬 漫画推文导演台", "漫剧混排分镜（默认开启旁白+气泡文字）与连做巡航"
+	case "novel_video":
+		return "🎞️ 漫剧视频合成", "火山多角色有声演播 + 分格导览 9:16 动态漫成片"
 	case "persona":
 		niche := firstStr(strings.TrimSpace(asString(nm["niche"])), strings.TrimSpace(asString(nm["name"])))
 		if niche != "" {
@@ -562,7 +566,7 @@ func defaultArchitectSummary(wfType string, preview []canvasArchitectNodePreview
 	chain := strings.Join(labels, " → ")
 	switch wfType {
 	case "novel_promo":
-		return "4 节点连载漫剧流水线：" + chain
+		return "5 节点连载漫剧流水线：" + chain
 	case "xhs_batch":
 		return "3 节点批量图文矩阵工厂：" + chain
 	default:
@@ -682,18 +686,20 @@ func (s *Server) buildLocalCanvasArchitectFallback(ctx context.Context, userText
 				map[string]any{"id": "novel_src1", "type": "novel_source", "title": "2. 本章原文与分集", "x": 412, "y": 52, "novelTitle": bookTitle, "narrativePov": pov, "adaptStyle": "viral_hook", "defaultImageCount": 7},
 				map[string]any{"id": "novel_bible1", "type": "novel_bible", "title": "3. 设定圣经（人物·道具·场景）", "x": 800, "y": 52, "novelTitle": bookTitle, "genre": genre, "eraSpec": era, "worldSummary": genre + "手绘电影感分镜基调", "narrativePov": pov},
 				map[string]any{"id": "novel_dir1", "type": "novel_director", "title": "4. 漫画推文导演台", "x": 1196, "y": 52, "formatStrategy": "hybrid_promo", "styleStrategy": "single", "layout": "SB-002", "comicNarration": true, "comicBubble": true, "ratio": ratio, "gateMode": "plan_first", "resolution": "1k", "platform": "xiaohongshu", "tone": "悬念沉浸"},
+				map[string]any{"id": "novel_video1", "type": "novel_video", "title": "5. 漫剧视频合成", "x": 1592, "y": 52, "narratorVoiceId": "zh_male_dayi_saturn_bigtts", "dialogueEnabled": true, "bgmMood": "palace_suspense", "sfxEnabled": true, "atmosphereMode": "auto", "subtitleStyle": "cinema_safe"},
 			},
 			"edges": []any{
 				map[string]any{"id": "e_np0", "from": "novel_book1", "to": "novel_src1"},
 				map[string]any{"id": "e_np1", "from": "novel_src1", "to": "novel_bible1"},
 				map[string]any{"id": "e_np2", "from": "novel_src1", "to": "novel_dir1"},
 				map[string]any{"id": "e_np3", "from": "novel_bible1", "to": "novel_dir1"},
+				map[string]any{"id": "e_np4", "from": "novel_dir1", "to": "novel_video1"},
 			},
 		}
 		proposal := s.finalizeArchitectProposal(ctx, combinedPrompt, propMap)
 		return map[string]any{
 			"status":       "ready",
-			"reply":        fmt.Sprintf("已为你定制好《%s》4 节点小说漫画推文流水线（支持全本导入选段、人物三视图锁脸、漫剧混排与打样后连做 10 篇）。确认后立即为你铺设节点！", bookTitle),
+			"reply":        fmt.Sprintf("已为你定制好《%s》5 节点小说漫剧流水线（支持全本导入选段、人物锁脸锁音色、漫剧混排、火山多角色配音与 9:16 分格导览视频合成）。确认后立即为你铺设节点！", bookTitle),
 			"quickOptions": []string{"改为 9:16 竖屏漫剧比例", "改为第三人称电影感叙事"},
 			"proposal":     proposal,
 			"source":       "local",

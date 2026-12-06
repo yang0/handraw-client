@@ -26,8 +26,8 @@ func builtinTemplates() []workflowTemplate {
 	return []workflowTemplate{
 		{
 			ID:   "tpl_novel_promo_studio",
-			Name: "小说推文工坊（小说导入管理 → 本章拆解 → 设定圣经 → 漫剧导演台）",
-			Desc: "4 节点小说推文流水线：独立管理 .txt/.md 书源与连载章节 → 拆解本章分集大纲 → 锁定人物/道具/场景一致性设定圣经 → 沉浸漫剧分镜出图与条漫导出",
+			Name: "小说推文工坊（小说导入 → 本章拆解 → 设定圣经 → 漫剧导演台 → 视频合成）",
+			Desc: "5 节点小说漫剧流水线：管理 .txt/.md 书源 → 拆解本章分集大纲 → 锁脸+锁音色设定圣经 → 沉浸漫剧分镜出图 → 火山多角色 TTS + 分格导览 9:16 视频合成",
 			Nodes: []any{
 				map[string]any{
 					"id": "novel_book1", "type": "novel_book", "title": "1. 小说导入与管理", "x": 28, "y": 52,
@@ -67,8 +67,8 @@ func builtinTemplates() []workflowTemplate {
 					"worldSummary": "架空王朝冬夜皇城，朱墙白雪与冷冽宫灯交织，清冷克制的东方水墨手绘电影感",
 					"narrativePov": "first_person",
 					"characters": []any{
-						map[string]any{"id": "char_1", "name": "沈清秋", "roleTag": "女主", "appearance": "20岁清冷古风女子，乌黑长发松挽木簪配碎发，冷白皮丹凤眼，眼尾淡红，身穿素白交领广袖旧袄配青灰披风", "refSpecs": []any{}},
-						map[string]any{"id": "char_2", "name": "谢危楼", "roleTag": "男主", "appearance": "24岁冷峻权臣青年，墨发高束银冠，眉骨锋利狭长黑眸，左眼下有一颗小泪痣，身穿玄黑织金飞鱼大氅", "refSpecs": []any{}},
+						map[string]any{"id": "char_1", "name": "沈清秋", "roleTag": "女主", "voiceId": "zh_female_wanwanxiaohe_moon_bigtts", "appearance": "20岁清冷古风女子，乌黑长发松挽木簪配碎发，冷白皮丹凤眼，眼尾淡红，身穿素白交领广袖旧袄配青灰披风", "refSpecs": []any{}},
+						map[string]any{"id": "char_2", "name": "谢危楼", "roleTag": "男主", "voiceId": "zh_male_m191_uranus_bigtts", "appearance": "24岁冷峻权臣青年，墨发高束银冠，眉骨锋利狭长黑眸，左眼下有一颗小泪痣，身穿玄黑织金飞鱼大氅", "refSpecs": []any{}},
 					},
 					"props": []any{
 						map[string]any{"id": "prop_1", "name": "青玉断簪", "description": "断成两截的温润青玉发簪，簪首精雕展翅凤鸟纹，断口锋利泛着淡淡冷青微光", "refSpecs": []any{}},
@@ -92,12 +92,22 @@ func builtinTemplates() []workflowTemplate {
 					"platform":       "xiaohongshu",
 					"tone":           "悬念沉浸",
 				},
+				map[string]any{
+					"id": "novel_video1", "type": "novel_video", "title": "5. 漫剧视频合成", "x": 1592, "y": 52,
+					"narratorVoiceId": "zh_male_dayi_saturn_bigtts",
+					"dialogueEnabled": true,
+					"bgmMood":         "palace_suspense",
+					"sfxEnabled":      true,
+					"atmosphereMode":  "auto",
+					"subtitleStyle":   "cinema_safe",
+				},
 			},
 			Edges: []any{
 				map[string]any{"id": "e_np0", "from": "novel_book1", "to": "novel_src1"},
 				map[string]any{"id": "e_np1", "from": "novel_src1", "to": "novel_bible1"},
 				map[string]any{"id": "e_np2", "from": "novel_src1", "to": "novel_dir1"},
 				map[string]any{"id": "e_np3", "from": "novel_bible1", "to": "novel_dir1"},
+				map[string]any{"id": "e_np4", "from": "novel_dir1", "to": "novel_video1"},
 			},
 		},
 		{

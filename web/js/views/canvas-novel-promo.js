@@ -2,6 +2,7 @@ import { api, clear, closeModal, copyText, el, localImg, remoteThumb, showModal,
 import { preflightGeneratePermissions } from "../economy.js";
 import { openMediaLightbox, revealWorkPath } from "../lightbox.js";
 import { createTextModelPicker } from "../skills-ui.js";
+import { buildCharacterVoicePickerRow, createNovelVideoController, normalizeNovelVideoNode } from "./canvas-novel-video.js";
 import { isComicStoryboardLayout, openResourceDialog, randomFreeStyleCode, resourceId, resourceName } from "./studio-controls.js";
 
 const LARGE_NOVEL_THRESHOLD_RUNES = 18000;
@@ -35,6 +36,14 @@ export const NOVEL_PROMO_NODE_ENTRIES = [
     name: "🎬 漫画推文导演台",
     group: "小说推文",
     detail: "支持漫画分镜、社媒卡、信息图混合编排，独立选择分镜文字模型与生图厂商模型，导出套图或竖版条漫长图",
+    in: true,
+    out: true,
+  },
+  {
+    type: "novel_video",
+    name: "🎞️ 漫剧视频合成",
+    group: "小说推文",
+    detail: "火山引擎 Seed-TTS 2.0 多角色有声演播 + 分格导览运镜 + 手绘粒子氛围，一键合成 9:16 竖屏高清 MP4 成片",
     in: true,
   },
 ];
@@ -149,6 +158,7 @@ export function normalizeNovelCharacterItem(ch, idx = 0) {
     aliases: rawAliases.map((s) => String(s || "").trim()).filter(Boolean).slice(0, 8),
     roleTag: String(ch?.roleTag || ""),
     scope: normalizeNovelAssetScope(ch?.scope, idx < 2 ? "core" : "arc"),
+    voiceId: String(ch?.voiceId || ""),
     baseFeatures: String(ch?.baseFeatures || ""),
     appearance: String(ch?.appearance || ""),
     wardrobe: String(ch?.wardrobe || ""),
@@ -402,6 +412,10 @@ export function normalizeNovelPromoNode(n, catalog) {
       props: normProps,
       scenes: normScenes,
     };
+  }
+
+  if (n.type === "novel_video") {
+    return normalizeNovelVideoNode(n);
   }
 
   if (n.type === "novel_director") {
@@ -5221,7 +5235,12 @@ export function createNovelPromoController({
                 item.aliases = aliasIn.value.split(/[、,，/｜|]+/).map((s) => s.trim()).filter(Boolean).slice(0, 8);
                 recordEdit(false);
               });
-              return el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } }, bfIn, aliasIn);
+              return el("div", { class: "col", style: { gap: "6px", width: "100%" } },
+                el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } }, bfIn, aliasIn),
+                buildCharacterVoicePickerRow(item, () => {
+                  recordEdit(false);
+                })
+              );
             })()
           : null;
 
@@ -6126,11 +6145,20 @@ export function createNovelPromoController({
     return [wrap];
   }
 
+  const novelVideo = createNovelVideoController({
+    state,
+    recordEdit,
+    renderWorkspace,
+    xhsBatch,
+  });
+
   return {
     renderNovelBookNodeBody,
     renderNovelSourceNodeBody,
     renderNovelBibleNodeBody,
     renderNovelDirectorNodeBody,
+    renderNovelVideoNodeBody: (node) => novelVideo.renderNovelVideoNodeBody(node),
+    openNovelVideoStudioModal: (...args) => novelVideo.openNovelVideoStudioModal(...args),
     openBibleReviewStudio,
     closeBibleStudio,
     openNovelProjectModal,

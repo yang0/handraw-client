@@ -6,9 +6,9 @@ const ARCHITECT_PRESETS = [
   {
     id: "novel_promo",
     icon: "📖",
-    badge: "4 节点连载",
-    title: "小说漫画推文工坊",
-    desc: "导入全本小说选段 → AI 拆解分集与设定圣经 → 锁角色定妆图 → 漫剧混排与连做 10 篇",
+    badge: "5 节点漫剧",
+    title: "小说漫画推文与视频工坊",
+    desc: "导入全本小说选段 → AI 拆解分集与设定圣经锁脸锁声 → 漫剧混排出图 → 火山多角色 TTS 与 9:16 分格视频合成",
     mode: "blueprint",
   },
   {
@@ -180,6 +180,7 @@ export function createCanvasArchitectController({
             { id: "novel_src1", type: "novel_source", title: "2. 本章原文与分集", x: 412, y: 52, narrativePov: "first_person", adaptStyle: "viral_hook", defaultImageCount: 7 },
             { id: "novel_bible1", type: "novel_bible", title: "3. 设定圣经（人物·道具·场景）", x: 800, y: 52, style: pickedStyle, narrativePov: "first_person" },
             { id: "novel_dir1", type: "novel_director", title: "4. 漫画推文导演台", x: 1196, y: 52, formatStrategy: "hybrid_promo", styleStrategy: "single", style1: pickedStyle, layout: "SB-002", comicNarration: true, comicBubble: true, ratio: "3:4", gateMode: "plan_first" },
+            { id: "novel_video1", type: "novel_video", title: "5. 漫剧视频合成", x: 1592, y: 52, narratorVoiceId: "zh_male_dayi_saturn_bigtts", dialogueEnabled: true, bgmMood: "palace_suspense", sfxEnabled: true, atmosphereMode: "auto", subtitleStyle: "cinema_safe" },
           ];
       nodes.forEach((n) => {
         if (n.type === "novel_bible" && pickedStyle) n.style = pickedStyle;
@@ -196,16 +197,18 @@ export function createCanvasArchitectController({
             { id: "e_np1", from: "novel_src1", to: "novel_bible1" },
             { id: "e_np2", from: "novel_src1", to: "novel_dir1" },
             { id: "e_np3", from: "novel_bible1", to: "novel_dir1" },
+            { id: "e_np4", from: "novel_dir1", to: "novel_video1" },
           ];
       return {
-        title: "小说漫画推文工坊",
-        summary: "4 节点连载流水线：全本导入选段 → 本章分集拆解 → 设定圣经锁脸 → 漫剧导演台（默认开启旁白与气泡文字，支持连做 10 篇）",
+        title: "小说漫画推文与视频工坊",
+        summary: "5 节点连载漫剧流水线：全本导入选段 → 本章分集拆解 → 设定圣经锁脸锁声 → 漫剧导演台 → 火山多角色 TTS + 9:16 分格导览视频合成",
         workflowType: "novel_promo",
         nodePreview: [
           { id: "novel_book1", type: "novel_book", label: "📚 小说导入与管理", detail: "导入 .txt/.md 全本书源、检索名场面与章节管理" },
           { id: "novel_src1", type: "novel_source", label: "📖 本章原文与分集", detail: "AI 拆解高完读分集大纲与开场钩子" },
-          { id: "novel_bible1", type: "novel_bible", label: "🎭 设定圣经", detail: `统一锁定人物三视图/道具/空镜 · 画风 ${pickedStyle}` },
+          { id: "novel_bible1", type: "novel_bible", label: "🎭 设定圣经", detail: `统一锁定人物三视图与专属配音音色 · 画风 ${pickedStyle}` },
           { id: "novel_dir1", type: "novel_director", label: "🎬 漫画推文导演台", detail: "沉浸漫剧混排（旁白✓ 气泡✓）与打样后连做 10 篇" },
+          { id: "novel_video1", type: "novel_video", label: "🎞️ 漫剧视频合成", detail: "火山多角色有声演播 + 分格导览 9:16 动态漫成片" },
         ],
         recommendedStyles: recStyles,
         nodes,
@@ -308,7 +311,7 @@ export function createCanvasArchitectController({
     clearAnimTimers();
 
     let targetGraph = normalizeGraphData({ nodes: proposal.nodes, edges: proposal.edges || [] }, catalog, recipes);
-    const isSpecialBatch = targetGraph.nodes.some((n) => n.type === "novel_director" || n.type === "batch_runner");
+    const isSpecialBatch = targetGraph.nodes.some((n) => n.type === "novel_director" || n.type === "novel_video" || n.type === "batch_runner");
     if (!isSpecialBatch) {
       targetGraph = ensurePostNode(targetGraph);
     }

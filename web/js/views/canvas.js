@@ -395,7 +395,7 @@ function normalizeCanvasNodeTypeAlias(rawType, node) {
   if ([
     "parameters", "parameter", "reference", "combine", "output", "copy", "post",
     "persona", "topics", "batch_runner",
-    "novel_book", "novel_source", "novel_bible", "novel_director",
+    "novel_book", "novel_source", "novel_bible", "novel_director", "novel_video",
   ].includes(t)) {
     return { type: t, forcedParam: "" };
   }
@@ -615,6 +615,7 @@ function isLegalV2EdgeType(fromType, toType) {
   if (toType === "novel_source") return fromType === "novel_book";
   if (toType === "novel_bible") return fromType === "novel_source";
   if (toType === "novel_director") return ["novel_source", "novel_bible", "reference", "copy", "parameters"].includes(fromType);
+  if (toType === "novel_video") return fromType === "novel_director";
   if (toType === "post") return fromType === "output" || fromType === "copy";
   if (toType === "combine" || toType === "output" || toType === "copy") {
     return ["reference", "parameters", "parameter", "combine"].includes(fromType);
@@ -775,7 +776,7 @@ export function layoutNodesInTopologicalColumns(nodes, edges) {
     }
   });
   nodes.forEach((n) => {
-    if (n.type === "post") {
+    if (n.type === "post" || n.type === "novel_video") {
       depth.set(n.id, Math.max(depth.get(n.id) || 0, genDepth + 1));
     }
   });
@@ -839,7 +840,7 @@ function normalizeGraphData(raw, catalog, recipes) {
 
       if (type === "persona" || type === "topics" || type === "batch_runner") {
         cleanNodes.push(normalizeXhsBatchNode(baseNode, catalog));
-      } else if (type === "novel_book" || type === "novel_source" || type === "novel_bible" || type === "novel_director") {
+      } else if (type === "novel_book" || type === "novel_source" || type === "novel_bible" || type === "novel_director" || type === "novel_video") {
         cleanNodes.push(normalizeNovelPromoNode(baseNode, catalog));
       } else if (type === "parameters") {
         cleanNodes.push(normalizeParametersNode(baseNode, catalog));
@@ -2174,6 +2175,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     if (n.type === "novel_source") return n.title || "本章原文与分集";
     if (n.type === "novel_bible") return n.title || "设定圣经";
     if (n.type === "novel_director") return n.title || "漫画推文导演台";
+    if (n.type === "novel_video") return n.title || "漫剧视频合成";
     return n.type;
   }
   function compatibleCreateEntriesForWire(sourceNode, direction) {
@@ -2225,6 +2227,11 @@ export async function renderCanvas(host, ctx, params = {}) {
       if (t === "novel_bible") {
         return [
           { type: "novel_director", label: "🎬 漫画推文导演台", hint: "按镜注入在场参考图与锚点词", recommended: true },
+        ];
+      }
+      if (t === "novel_director") {
+        return [
+          { type: "novel_video", label: "🎞️ 漫剧视频合成", hint: "火山多角色 TTS + 分格导览 9:16 动态漫成片", recommended: true },
         ];
       }
       return [];
@@ -2281,6 +2288,11 @@ export async function renderCanvas(host, ctx, params = {}) {
         { type: "novel_source", label: "📖 小说原作与分集", hint: "提供推文分集大纲与原著细纲", recommended: true },
         { type: "reference", label: "🖼️ 参考图", hint: "附加全局画风或角色参考图" },
         { type: "copy", label: "📝 文案生成", hint: "自定义推文导读文案要求" },
+      ];
+    }
+    if (t === "novel_video") {
+      return [
+        { type: "novel_director", label: "🎬 漫画推文导演台", hint: "提供分集漫剧成图与圣经角色", recommended: true },
       ];
     }
     return [];
@@ -2529,7 +2541,7 @@ export async function renderCanvas(host, ctx, params = {}) {
 
   function defaultNodeWidth(type) {
     if (type === "parameters") return 390;
-    if (type === "batch_runner" || type === "novel_director") return 372;
+    if (type === "batch_runner" || type === "novel_director" || type === "novel_video") return 372;
     if (type === "novel_bible") return 364;
     if (type === "topics" || type === "copy" || type === "novel_source" || type === "novel_book") return 360;
     if (type === "reference") return 340;
@@ -2798,11 +2810,14 @@ export async function renderCanvas(host, ctx, params = {}) {
       if (!["novel_source", "novel_bible", "reference", "copy", "parameters"].includes(fromNode.type)) {
         return "漫画推文导演台仅接收本章原文、设定圣经、参考图、参数或文案节点";
       }
-    } else if (fromNode.type === "novel_book" || fromNode.type === "novel_source" || fromNode.type === "novel_bible" || fromNode.type === "novel_director") {
+    } else if (toNode.type === "novel_video") {
+      if (fromNode.type !== "novel_director") return "漫剧视频合成节点仅接收「漫画推文导演台」节点";
+    } else if (fromNode.type === "novel_book" || fromNode.type === "novel_source" || fromNode.type === "novel_bible" || fromNode.type === "novel_director" || fromNode.type === "novel_video") {
       if (fromNode.type === "novel_book") return "小说导入与管理节点请连接到「本章原文与分集」节点";
       if (fromNode.type === "novel_source") return "本章原文节点只能连到「设定圣经」或「漫画推文导演台」";
       if (fromNode.type === "novel_bible") return "设定圣经节点只能连到「漫画推文导演台」";
-      return "漫画推文导演台已是推文生产终点";
+      if (fromNode.type === "novel_director") return "漫画推文导演台请连接到「漫剧视频合成」节点";
+      return "漫剧视频合成节点已是流水线终点";
     } else if (toNode.type === "post") {
       if (fromNode.type !== "output" && fromNode.type !== "copy") return "笔记节点只接收「批量出图」和「文案生成」节点";
       if (fromNode.type === "copy" && state.graph.edges.some((e) => e.to === toId && state.graph.nodes.find((n) => n.id === e.from)?.type === "copy")) {
@@ -3613,6 +3628,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       : node.type === "novel_source" ? (node.title || "本章原文与分集")
       : node.type === "novel_bible" ? (node.title || "设定圣经（人物·道具·场景）")
       : node.type === "novel_director" ? (node.title || "漫画推文导演台")
+      : node.type === "novel_video" ? (node.title || "漫剧视频合成")
       : "批量出图";
 
     const typeCls = node.type === "parameters" ? " pc-parameter-group"
@@ -3627,6 +3643,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       : node.type === "novel_source" ? " pc-novel-source-node"
       : node.type === "novel_bible" ? " pc-novel-bible-node"
       : node.type === "novel_director" ? " pc-novel-director-node"
+      : node.type === "novel_video" ? " pc-novel-video-node"
       : "";
 
     const card = el("section", {
@@ -3636,8 +3653,8 @@ export async function renderCanvas(host, ctx, params = {}) {
     });
 
     if (!guidedMode) {
-      const hasIn = node.type === "output" || node.type === "combine" || node.type === "copy" || node.type === "post" || node.type === "topics" || node.type === "batch_runner" || node.type === "novel_source" || node.type === "novel_bible" || node.type === "novel_director";
-      const hasOut = node.type !== "post" && node.type !== "batch_runner" && node.type !== "novel_director";
+      const hasIn = node.type === "output" || node.type === "combine" || node.type === "copy" || node.type === "post" || node.type === "topics" || node.type === "batch_runner" || node.type === "novel_source" || node.type === "novel_bible" || node.type === "novel_director" || node.type === "novel_video";
+      const hasOut = node.type !== "post" && node.type !== "batch_runner" && node.type !== "novel_video";
       if (hasIn) {
         let suppressInClick = false;
         const inPort = el("button", {
@@ -4259,6 +4276,8 @@ export async function renderCanvas(host, ctx, params = {}) {
       body.append(...novelPromo.renderNovelBibleNodeBody(node));
     } else if (node.type === "novel_director") {
       body.append(...novelPromo.renderNovelDirectorNodeBody(node));
+    } else if (node.type === "novel_video") {
+      body.append(...novelPromo.renderNovelVideoNodeBody(node));
     }
     if (node.type === "output" && node.runId && !postNodeFor(node) && state.graph.nodes.some((n) => n.type === "copy" && n.result)) {
       body.appendChild(el("button", {
@@ -5297,6 +5316,9 @@ export async function renderCanvas(host, ctx, params = {}) {
     } else if (type === "novel_director") {
       const hasBook = existing.some((n) => n.type === "novel_book");
       node = normalizeNovelPromoNode({ id, type: "novel_director", title: hasBook ? "4. 漫画推文导演台" : "3. 漫画推文导演台", x, y }, catalog);
+    } else if (type === "novel_video") {
+      const hasBook = existing.some((n) => n.type === "novel_book");
+      node = normalizeNovelPromoNode({ id, type: "novel_video", title: hasBook ? "5. 漫剧视频合成" : "4. 漫剧视频合成", x, y }, catalog);
     } else {
       node = { id, type: "output", mode: "cartesian", repeat: 1, resolution: "1k", x, y };
     }
@@ -5323,6 +5345,10 @@ export async function renderCanvas(host, ctx, params = {}) {
     if (type === "novel_bible" && !customPos) {
       const sSrc = existing.find((n) => n.type === "novel_source");
       if (sSrc && !canConnect(sSrc.id, id)) state.graph.edges.push({ id: uid("edge"), from: sSrc.id, to: id });
+    }
+    if (type === "novel_video" && !customPos) {
+      const dSrc = existing.find((n) => n.type === "novel_director");
+      if (dSrc && !canConnect(dSrc.id, id)) state.graph.edges.push({ id: uid("edge"), from: dSrc.id, to: id });
     }
     if (type === "novel_director" && !customPos) {
       for (const srcType of ["novel_source", "novel_bible", "reference"]) {
