@@ -6452,87 +6452,98 @@ export function createNovelPromoController({
 
       const effCharVoice = curKind === "character" ? getEffectiveCharacterVoice(item) : null;
 
+      const statusBadges = [
+        item.scope === "ephemeral" ? el("span", { class: "pc-novel-scope-pill is-ephemeral" }, "过场") : null,
+        statusPill,
+        curKind === "character"
+          ? (isCharacterVoiceConfigured(item)
+              ? el("span", {
+                  class: "badge badge-ok pc-novel-mini-badge",
+                  title: effCharVoice?.voicePrompt || effCharVoice?.voiceId || "",
+                }, effCharVoice?.isLookOverride ? "🎭 造型配声" : "🎙️ 已配声")
+              : el("span", { class: "badge pc-novel-mini-badge", style: { opacity: "0.72" } }, "○ 待配声"))
+          : null,
+        (curKind === "character" && node.narratorMode === "character" && (node.narratorCharacterId === item.id || (item.name && node.narratorCharacterId === item.name)))
+          ? el("span", { class: "badge badge-accent pc-novel-mini-badge", title: "本书第一人称旁白已绑定使用该角色声线" }, "📢 兼任旁白")
+          : null,
+      ].filter(Boolean);
+
+      const actionButtons = [
+        curKind === "character" ? (() => {
+          const quickAudBtn = el("button", {
+            type: "button",
+            class: "pc-novel-asset-act",
+            title: effCharVoice?.voicePrompt ? `试听「${item.name}」声线：${effCharVoice.voicePrompt}` : `试听「${item.name}」声线`,
+            onClick: (ev) => {
+              ev.stopPropagation();
+              const curEff = getEffectiveCharacterVoice(item);
+              const targetVoice = curEff.voiceId || (String(item.roleTag || "").includes("女") ? "zh_female_wanwanxiaohe_moon_bigtts" : "zh_male_m191_uranus_bigtts");
+              const line = curEff.auditionLine
+                || (item.name ? `我是${item.name}，这件事既然交给我，就绝不会半途而废。` : "这一局，才刚刚开始。");
+              void playVoiceAudition(targetVoice, line, quickAudBtn, {
+                voicePrompt: curEff.voicePrompt || "",
+                role: "character",
+                characterName: item.name || "角色",
+              });
+            },
+          }, "🔊");
+          return quickAudBtn;
+        })() : null,
+        el("button", {
+          type: "button",
+          class: "pc-novel-asset-act" + (!isGen && !refPath ? " is-label" : ""),
+          disabled: isGen,
+          title: refPath ? "重新生成此项定妆基准图" : "用选定生图模型与统一画风单张生成定妆基准图",
+          onClick: (ev) => {
+            ev.stopPropagation();
+            void triggerSingleAssetSheet(node, curKind, item);
+          },
+        }, isGen ? "⚡" : (refPath ? "↻" : "🎨定妆")),
+        getActiveProjectId() ? el("button", {
+          type: "button",
+          class: "pc-novel-asset-act",
+          title: "归档至全书总库（移出本章登场，定妆图不丢失）",
+          onClick: (ev) => {
+            ev.stopPropagation();
+            void archiveAssetOutOfChapter(node, curKind, item.id);
+          },
+        }, "📥") : null,
+        el("button", {
+          type: "button",
+          class: "pc-novel-asset-act is-danger",
+          title: "删除此项",
+          onClick: (ev) => {
+            ev.stopPropagation();
+            curList.splice(idx, 1);
+            recordEdit(true);
+          },
+        }, "×"),
+      ].filter(Boolean);
+
       cardsBox.appendChild(el("div", {
         class: "pc-novel-asset-card" + (refPath ? " has-ref" : "") + (isGen ? " is-generating" : ""),
         title: "点击进入全屏定妆审校台编辑或单张生图",
         onClick: () => openBibleReviewStudio(node, { focusKind: curKind, focusId: item.id }),
       },
-        thumbNode,
-        el("div", { class: "pc-novel-asset-meta" },
-          el("div", { class: "row", style: { gap: "4px", alignItems: "center", flexWrap: "wrap" } },
-            el("strong", null, item.name || "未命名"),
-            item.roleTag ? el("span", { class: "badge", style: { fontSize: "10px", padding: "1px 5px" } }, item.roleTag) : null,
-            item.scope === "ephemeral" ? el("span", { class: "pc-novel-scope-pill is-ephemeral" }, "过场") : null,
-            statusPill,
-            curKind === "character"
-              ? (isCharacterVoiceConfigured(item)
-                  ? el("span", {
-                      class: "badge badge-ok",
-                      style: { fontSize: "10px", padding: "1px 5px" },
-                      title: effCharVoice?.voicePrompt || effCharVoice?.voiceId || "",
-                    }, effCharVoice?.isLookOverride ? "🎭 造型配声" : "🎙️ 已配声")
-                  : el("span", { class: "badge", style: { fontSize: "10px", padding: "1px 5px", opacity: "0.7" } }, "○ 待配声"))
-              : null,
-            (curKind === "character" && node.narratorMode === "character" && (node.narratorCharacterId === item.id || (item.name && node.narratorCharacterId === item.name)))
-              ? el("span", { class: "badge badge-accent", style: { fontSize: "10px", padding: "1px 5px" }, title: "本书第一人称旁白已绑定使用该角色声线" }, "📢 兼任旁白")
-              : null
-          ),
+        el("div", { class: "pc-novel-asset-head" },
+          thumbNode,
+          el("div", { class: "pc-novel-asset-head-main" },
+            el("div", { class: "pc-novel-asset-title-row" },
+              el("div", { class: "pc-novel-asset-name-group" },
+                el("strong", { class: "pc-novel-asset-name", title: item.name || "未命名" }, item.name || "未命名"),
+                item.roleTag ? el("span", { class: "badge pc-novel-asset-role", title: item.roleTag }, item.roleTag) : null
+              ),
+              el("div", { class: "pc-novel-asset-actions" }, ...actionButtons)
+            ),
+            statusBadges.length ? el("div", { class: "pc-novel-asset-badges" }, ...statusBadges) : null
+          )
+        ),
+        el("div", { class: "pc-novel-asset-body" },
           compactLookBar,
           el("span", { class: "pc-novel-asset-desc muted" }, desc || "点击在全屏定妆台补充静态外观锚点词…"),
           (curKind === "character" && effCharVoice?.voicePrompt)
-            ? el("span", { class: "muted", style: { fontSize: "10.5px", color: "var(--accent)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }, title: effCharVoice.voicePrompt }, `🎙️ ${effCharVoice.voicePrompt}`)
+            ? el("span", { class: "pc-novel-asset-voice", title: effCharVoice.voicePrompt }, `🎙️ ${effCharVoice.voicePrompt}`)
             : null
-        ),
-        el("div", { class: "row", style: { gap: "3px", alignItems: "center", flexShrink: "0" } },
-          curKind === "character" ? (() => {
-            const quickAudBtn = el("button", {
-              type: "button",
-              class: "icon-btn",
-              title: effCharVoice?.voicePrompt ? `试听「${item.name}」声线：${effCharVoice.voicePrompt}` : `试听「${item.name}」声线`,
-              onClick: (ev) => {
-                ev.stopPropagation();
-                const curEff = getEffectiveCharacterVoice(item);
-                const targetVoice = curEff.voiceId || (String(item.roleTag || "").includes("女") ? "zh_female_wanwanxiaohe_moon_bigtts" : "zh_male_m191_uranus_bigtts");
-                const line = curEff.auditionLine
-                  || (item.name ? `我是${item.name}，这件事既然交给我，就绝不会半途而废。` : "这一局，才刚刚开始。");
-                void playVoiceAudition(targetVoice, line, quickAudBtn, {
-                  voicePrompt: curEff.voicePrompt || "",
-                  role: "character",
-                  characterName: item.name || "角色",
-                });
-              },
-            }, "🔊");
-            return quickAudBtn;
-          })() : null,
-          el("button", {
-            type: "button",
-            class: "btn btn-sm",
-            disabled: isGen,
-            title: refPath ? "重新生成此项定妆基准图" : "用选定生图模型与统一画风单张生成定妆基准图",
-            onClick: (ev) => {
-              ev.stopPropagation();
-              void triggerSingleAssetSheet(node, curKind, item);
-            },
-          }, isGen ? "⚡" : (refPath ? "↻" : "🎨定妆")),
-          getActiveProjectId() ? el("button", {
-            type: "button",
-            class: "icon-btn",
-            title: "归档至全书总库（移出本章登场，定妆图不丢失）",
-            onClick: (ev) => {
-              ev.stopPropagation();
-              void archiveAssetOutOfChapter(node, curKind, item.id);
-            },
-          }, "📥") : null,
-          el("button", {
-            type: "button",
-            class: "icon-btn",
-            title: "删除此项",
-            onClick: (ev) => {
-              ev.stopPropagation();
-              curList.splice(idx, 1);
-              recordEdit(true);
-            },
-          }, "×")
         )
       ));
     });
