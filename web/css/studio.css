@@ -9295,3 +9295,490 @@ dialog.modal-resource-editor .modal-body {
     transition: none;
   }
 }
+
+/* ==================== Centered AI Canvas Architect Onboarding & Materialization (#337) ==================== */
+.pc-architect-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 26;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px 24px;
+  background: radial-gradient(circle at 50% 44%, color-mix(in srgb, var(--paper) 82%, transparent), color-mix(in srgb, var(--bg, #f6f2eb) 92%, transparent));
+  backdrop-filter: blur(2px);
+  overflow-y: auto;
+  transition: opacity 0.2s ease;
+}
+.pc-architect-backdrop.is-closing {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.pc-architect-card {
+  width: min(860px, 96vw);
+  max-height: min(84vh, 760px);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 22px 24px;
+  border-radius: 16px;
+  background: var(--surface, #fffdf9);
+  border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--line));
+  box-shadow: 0 22px 54px rgba(32, 24, 18, 0.11), 0 2px 10px rgba(181, 83, 47, 0.06);
+  animation: pcArchitectCardIn 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.pc-architect-card.is-closing {
+  transform: scale(0.96) translateY(8px);
+  opacity: 0;
+  transition: transform 0.19s ease, opacity 0.19s ease;
+}
+
+@keyframes pcArchitectCardIn {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.pc-architect-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.pc-architect-emblem {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--accent) 14%, var(--paper));
+  color: var(--accent);
+  font-size: 14px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+.pc-architect-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--ink);
+  letter-spacing: 0.01em;
+}
+.pc-architect-sub {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.pc-architect-presets {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 9px;
+}
+.pc-architect-preset-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  padding: 11px 13px;
+  border-radius: 11px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.16s ease, transform 0.16s ease, box-shadow 0.16s ease, background 0.16s ease;
+}
+.pc-architect-preset-card:hover {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 4%, var(--surface, #fff));
+  transform: translateY(-1px);
+  box-shadow: 0 6px 16px rgba(181, 83, 47, 0.08);
+}
+.pc-architect-preset-icon {
+  font-size: 17px;
+  line-height: 1;
+}
+.pc-architect-preset-badge {
+  font-size: 10.5px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 12%, var(--paper));
+  color: var(--accent);
+  font-weight: 600;
+}
+.pc-architect-preset-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.pc-architect-preset-desc {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.pc-architect-recent-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--line);
+  flex-wrap: wrap;
+}
+.pc-architect-recent-pill {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 12px;
+  max-width: 210px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease;
+}
+.pc-architect-recent-pill:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.pc-architect-docs-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 46vh;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.pc-architect-doc-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.pc-architect-doc-row:hover {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 4%, var(--paper));
+}
+
+.pc-architect-thread {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-height: 44vh;
+  overflow-y: auto;
+  padding: 4px 4px 4px 2px;
+}
+.pc-architect-msg {
+  display: flex;
+  gap: 9px;
+  align-items: flex-start;
+}
+.pc-architect-msg.is-user {
+  justify-content: flex-end;
+}
+.pc-architect-avatar {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--accent) 14%, var(--paper));
+  color: var(--accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12.5px;
+  font-weight: 700;
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+.pc-architect-bubble {
+  padding: 9px 13px;
+  border-radius: 12px;
+  font-size: 13px;
+  line-height: 1.58;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.pc-architect-bubble.is-user {
+  max-width: 78%;
+  background: color-mix(in srgb, var(--accent) 13%, var(--paper));
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--line));
+  color: var(--ink);
+  border-bottom-right-radius: 4px;
+}
+.pc-architect-bubble.is-assistant {
+  background: var(--paper);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  border-top-left-radius: 4px;
+}
+.pc-architect-bubble.is-thinking {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.pc-architect-dots {
+  display: inline-flex;
+  gap: 4px;
+}
+.pc-architect-dots i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  opacity: 0.4;
+  animation: pcArchitectDotBounce 1.1s infinite ease-in-out;
+}
+.pc-architect-dots i:nth-child(2) { animation-delay: 0.16s; }
+.pc-architect-dots i:nth-child(3) { animation-delay: 0.32s; }
+@keyframes pcArchitectDotBounce {
+  0%, 80%, 100% { opacity: 0.3; transform: translateY(0); }
+  40% { opacity: 1; transform: translateY(-3px); }
+}
+
+.pc-architect-quick-opts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.pc-architect-opt-chip {
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line));
+  background: color-mix(in srgb, var(--accent) 5%, var(--surface, #fff));
+  color: var(--ink);
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+.pc-architect-opt-chip:hover {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface, #fff));
+  color: var(--accent);
+}
+
+.pc-architect-blueprint {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 13px 14px;
+  border-radius: 12px;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 5%, var(--surface, #fff)), var(--paper));
+  border: 1.5px solid color-mix(in srgb, var(--accent) 42%, var(--line));
+}
+.pc-architect-blueprint-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.pc-architect-blueprint-desc {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+.pc-architect-chain {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.pc-architect-chain-arrow {
+  display: inline-flex;
+  align-items: center;
+  color: var(--accent);
+  font-weight: 700;
+  font-size: 14px;
+  padding: 0 2px;
+}
+.pc-architect-node-pill {
+  flex: 1 1 155px;
+  min-width: 145px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: var(--surface, #fff);
+  border: 1px solid var(--line);
+  font-size: 12px;
+}
+.pc-architect-node-step {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: #fff;
+  font-size: 10.5px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+.pc-architect-styles-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.pc-architect-style-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px 3px 4px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface, #fff);
+  font-size: 11.5px;
+}
+.pc-architect-style-chip.is-primary {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+}
+.pc-architect-style-chip img {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  object-fit: cover;
+}
+.pc-architect-blueprint-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 4px;
+}
+.pc-architect-confirm-btn {
+  padding: 8px 16px;
+  font-weight: 700;
+}
+
+.pc-architect-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+}
+.pc-architect-composer:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.pc-architect-input {
+  border: none !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  padding: 2px 0 !important;
+  resize: none;
+  font-size: 13px;
+  line-height: 1.55;
+  min-height: 44px;
+}
+.pc-architect-input:focus {
+  outline: none !important;
+}
+
+/* Staggered Node & Wire Materialization Animations */
+.pc-materialize-pill {
+  position: absolute;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 24;
+  padding: 7px 16px;
+  border-radius: 999px;
+  background: var(--surface, #fffdf9);
+  border: 1.5px solid var(--accent);
+  color: var(--accent);
+  font-size: 12.5px;
+  font-weight: 700;
+  box-shadow: 0 8px 24px rgba(181, 83, 47, 0.16);
+  pointer-events: none;
+}
+
+.pc-node.is-materializing {
+  animation: pcNodeMaterialize 0.46s cubic-bezier(0.2, 0.9, 0.28, 1) both;
+}
+@keyframes pcNodeMaterialize {
+  0% {
+    opacity: 0;
+    transform: translateY(18px) scale(0.93);
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 32%, transparent), 0 18px 36px rgba(181, 83, 47, 0.18);
+  }
+  70% {
+    opacity: 1;
+    transform: translateY(-2px) scale(1.008);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.pc-node.is-entry-pulse {
+  animation: pcNodeEntryPulse 1.2s ease-out;
+}
+@keyframes pcNodeEntryPulse {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 45%, transparent), var(--shadow);
+  }
+  50% {
+    box-shadow: 0 0 0 7px color-mix(in srgb, var(--accent) 0%, transparent), var(--shadow);
+  }
+  100% {
+    box-shadow: var(--shadow);
+  }
+}
+
+.pc-edges .pc-wire-line.is-drawing {
+  stroke-dasharray: var(--wire-len, 360);
+  stroke-dashoffset: var(--wire-len, 360);
+  stroke-width: 2.8;
+  opacity: 0.95;
+  animation: pcWireFlowDraw 0.42s cubic-bezier(0.32, 0.72, 0, 1) forwards;
+}
+@keyframes pcWireFlowDraw {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pc-architect-card,
+  .pc-node.is-materializing,
+  .pc-node.is-entry-pulse,
+  .pc-edges .pc-wire-line.is-drawing,
+  .pc-architect-dots i {
+    animation: none !important;
+    transition: none !important;
+  }
+  .pc-architect-backdrop,
+  .pc-architect-preset-card,
+  .pc-architect-opt-chip,
+  .pc-architect-doc-row {
+    transition: none !important;
+  }
+}

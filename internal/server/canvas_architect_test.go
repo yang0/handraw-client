@@ -1,0 +1,210 @@
+package server
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/yang0/handraw-client/internal/secrets"
+	"github.com/yang0/handraw-client/internal/settings"
+)
+
+func TestCanvasArchitectMultiTurnClarifyAndProposalWithMockLLM(t *testing.T) {
+	srv, _ := setupTestServer(t, "http://127.0.0.1:1")
+
+	var llmCalls atomic.Int32
+	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/chat/completions") {
+			http.NotFound(w, r)
+			return
+		}
+		var req struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		callNum := llmCalls.Add(1)
+
+		var reply string
+		if callNum == 1 {
+			// Turn 1: vague input -> clarify
+			reply = `{
+				"status": "clarify",
+				"reply": "好的！请问你想围绕什么细分主题创作小红书？是打算精做单篇多图笔记，还是搭建批量 10~20 篇账号矩阵？",
+				"quickOptions": ["手冲咖啡新手避坑 · 批量内容工厂", "手冲咖啡单篇 6 图笔记"],
+				"proposal": null
+			}`
+		} else {
+			// Turn 2: multi-turn history -> ready proposal (with an invalid locked style EX-999 that server must sanitize!)
+			if len(req.Messages) < 4 {
+				t.Errorf("expected system + 3 conversation messages on turn 2, got %d", len(req.Messages))
+			}
+			reply = `{
+				"status": "ready",
+				"reply": "已为你设计好「手冲咖啡批量内容工厂」3 节点流水线，确认无误后点击下方按钮即可一键铺设到画布！",
+				"quickOptions": ["每篇改为 8 张图", "切换为风格池轮换"],
+				"proposal": {
+					"title": "手冲咖啡 · 批量内容工厂",
+					"workflowType": "xhs_batch",
+					"recommendedStyles": [{"id": "EX-999", "reason": "虚构锁定画风应被自动替换为可用画风"}],
+					"nodes": [
+						{"id":"persona1","type":"persona","title":"1. 博主身份","x":40,"y":56,"name":"手冲咖啡师","niche":"居家手冲咖啡避坑"},
+						{"id":"topics1","type":"topics","title":"2. 批量选题","x":420,"y":56,"defaultImageCount":6,"items":[{"id":"tp_1","topic":"手冲咖啡水温怎么控不苦涩","imageCount":6,"enabled":true}]},
+						{"id":"runner1","type":"batch_runner","title":"3. 轮询出图+文","x":820,"y":56,"styleStrategy":"single","style1":"EX-999","ratio":"3:4","gateMode":"plan_first"}
+					],
+					"edges": [
+						{"id":"e1","from":"persona1","to":"topics1"},
+						{"id":"e2","from":"persona1","to":"runner1"},
+						{"id":"e3","from":"topics1","to":"runner1"}
+					]
+				}
+			}`
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]any{"content": reply}}},
+		})
+	}))
+	t.Cleanup(mockLLM.Close)
+
+	_, err := settings.Update(func(st *settings.Settings) error {
+		st.Providers = append(st.Providers, settings.Provider{
+			ID:      "mockarch",
+			Name:    "MockArch",
+			Kind:    "openai",
+			Purpose: "text",
+			BaseURL: mockLLM.URL + "/v1",
+			Enabled: true,
+			Models:  []settings.Model{{ID: "arch-txt", Label: "Arch Txt", Kind: "text"}},
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("update settings failed: %v", err)
+	}
+	_ = secrets.Set("provider:mockarch", "sk-arch")
+
+	h := srv.Handler()
+
+	// Turn 1: Clarify without premature proposal
+	rr1 := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/architect", map[string]any{
+		"modelRef": "mockarch:arch-txt",
+		"messages": []map[string]any{
+			{"role": "user", "content": "我想做小红书"},
+		},
+	})
+	if rr1.Code != 200 {
+		t.Fatalf("turn 1 failed: %d %s", rr1.Code, rr1.Body.String())
+	}
+	var out1 struct {
+		Status       string                   `json:"status"`
+		Reply        string                   `json:"reply"`
+		QuickOptions []string                 `json:"quickOptions"`
+		Proposal     *canvasArchitectProposal `json:"proposal"`
+	}
+	_ = json.Unmarshal(rr1.Body.Bytes(), &out1)
+	if out1.Status != "clarify" || out1.Proposal != nil || len(out1.QuickOptions) == 0 {
+		t.Fatalf("expected clarify turn without proposal, got status=%q proposal=%+v opts=%v", out1.Status, out1.Proposal, out1.QuickOptions)
+	}
+
+	// Turn 2: Follow-up answer produces ready proposal with validated unlocked style & nodePreview
+	rr2 := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/architect", map[string]any{
+		"modelRef": "mockarch:arch-txt",
+		"messages": []map[string]any{
+			{"role": "user", "content": "我想做小红书"},
+			{"role": "assistant", "content": out1.Reply},
+			{"role": "user", "content": "手冲咖啡新手避坑 · 批量内容工厂"},
+		},
+	})
+	if rr2.Code != 200 {
+		t.Fatalf("turn 2 failed: %d %s", rr2.Code, rr2.Body.String())
+	}
+	var out2 struct {
+		Status   string                   `json:"status"`
+		Reply    string                   `json:"reply"`
+		Proposal *canvasArchitectProposal `json:"proposal"`
+	}
+	_ = json.Unmarshal(rr2.Body.Bytes(), &out2)
+	if out2.Status != "ready" || out2.Proposal == nil {
+		t.Fatalf("expected ready proposal on turn 2, got status=%q body=%s", out2.Status, rr2.Body.String())
+	}
+	if out2.Proposal.WorkflowType != "xhs_batch" || len(out2.Proposal.Nodes) != 3 || len(out2.Proposal.NodePreview) != 3 {
+		t.Fatalf("unexpected proposal structure: %+v", out2.Proposal)
+	}
+	runnerNode, _ := out2.Proposal.Nodes[2].(map[string]any)
+	style1 := asString(runnerNode["style1"])
+	if style1 == "" || style1 == "EX-999" {
+		t.Fatalf("expected invalid/locked style EX-999 to be repaired to unlocked pack style, got %q", style1)
+	}
+}
+
+func TestCanvasArchitectLocalFallbackClarifyAndThreeWorkflowTypes(t *testing.T) {
+	srv, _ := setupTestServer(t, "")
+	h := srv.Handler()
+
+	// 1. Underspecified 1st turn -> local clarify
+	rrClarify := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/architect", map[string]any{
+		"messages": []map[string]any{
+			{"role": "user", "content": "做小说"},
+		},
+	})
+	if rrClarify.Code != 200 {
+		t.Fatalf("local clarify failed: %d %s", rrClarify.Code, rrClarify.Body.String())
+	}
+	var clarifyOut struct {
+		Status       string                   `json:"status"`
+		QuickOptions []string                 `json:"quickOptions"`
+		Proposal     *canvasArchitectProposal `json:"proposal"`
+	}
+	_ = json.Unmarshal(rrClarify.Body.Bytes(), &clarifyOut)
+	if clarifyOut.Status != "clarify" || clarifyOut.Proposal != nil || len(clarifyOut.QuickOptions) < 2 {
+		t.Fatalf("expected local clarify on vague '做小说', got %+v", clarifyOut)
+	}
+
+	// 2. Follow-up turn -> 4-node novel_promo proposal with comicNarration & comicBubble enabled by default
+	rrNovel := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/architect", map[string]any{
+		"messages": []map[string]any{
+			{"role": "user", "content": "做小说"},
+			{"role": "assistant", "content": "请问是什么题材和视角？"},
+			{"role": "user", "content": "古风仙侠《青云问道》，第一人称沉浸视角，9:16 竖屏"},
+		},
+	})
+	if rrNovel.Code != 200 {
+		t.Fatalf("local novel proposal failed: %d %s", rrNovel.Code, rrNovel.Body.String())
+	}
+	var novelOut struct {
+		Status   string                   `json:"status"`
+		Proposal *canvasArchitectProposal `json:"proposal"`
+	}
+	_ = json.Unmarshal(rrNovel.Body.Bytes(), &novelOut)
+	if novelOut.Status != "ready" || novelOut.Proposal == nil || novelOut.Proposal.WorkflowType != "novel_promo" || len(novelOut.Proposal.Nodes) != 4 {
+		t.Fatalf("expected 4-node novel_promo proposal, got %+v", novelOut)
+	}
+	dirNode, _ := novelOut.Proposal.Nodes[3].(map[string]any)
+	if dirNode["comicNarration"] != true || dirNode["comicBubble"] != true || dirNode["ratio"] != "9:16" {
+		t.Fatalf("expected novel_director comicNarration=true comicBubble=true ratio=9:16, got %+v", dirNode)
+	}
+
+	// 3. Detailed single-post prompt -> custom_graph with parameters + output + copy + post
+	rrPost := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/architect", map[string]any{
+		"messages": []map[string]any{
+			{"role": "user", "content": "帮我做一套 6 张猫咪冬季护理小红书图文，同时配好文案节点"},
+		},
+	})
+	if rrPost.Code != 200 {
+		t.Fatalf("local custom_graph proposal failed: %d %s", rrPost.Code, rrPost.Body.String())
+	}
+	var postOut struct {
+		Status   string                   `json:"status"`
+		Proposal *canvasArchitectProposal `json:"proposal"`
+	}
+	_ = json.Unmarshal(rrPost.Body.Bytes(), &postOut)
+	if postOut.Status != "ready" || postOut.Proposal == nil || postOut.Proposal.WorkflowType != "custom_graph" || len(postOut.Proposal.Nodes) < 4 {
+		t.Fatalf("expected custom_graph proposal with copy & post nodes, got %+v", postOut)
+	}
+}

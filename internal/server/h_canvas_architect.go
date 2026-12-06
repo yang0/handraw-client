@@ -1,0 +1,830 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/yang0/handraw-client/internal/providers"
+)
+
+type canvasArchitectNodePreview struct {
+	ID     string `json:"id"`
+	Type   string `json:"type"`
+	Label  string `json:"label"`
+	Detail string `json:"detail,omitempty"`
+}
+
+type canvasArchitectProposal struct {
+	Title             string                       `json:"title"`
+	Summary           string                       `json:"summary"`
+	WorkflowType      string                       `json:"workflowType"` // novel_promo | xhs_batch | custom_graph
+	NodePreview       []canvasArchitectNodePreview `json:"nodePreview"`
+	RecommendedStyles any                          `json:"recommendedStyles,omitempty"`
+	Nodes             []any                        `json:"nodes"`
+	Edges             []any                        `json:"edges"`
+}
+
+func (s *Server) canvasArchitect(w http.ResponseWriter, r *http.Request) (any, error) {
+	var body struct {
+		Messages []providers.ChatMessage `json:"messages"`
+		ModelRef string                  `json:"modelRef"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+
+	var cleanMsgs []providers.ChatMessage
+	var userTexts []string
+	for _, m := range body.Messages {
+		role := strings.ToLower(strings.TrimSpace(m.Role))
+		if role != "user" && role != "assistant" {
+			continue
+		}
+		txt := strings.TrimSpace(asString(m.Content))
+		if txt == "" {
+			continue
+		}
+		cleanMsgs = append(cleanMsgs, providers.ChatMessage{Role: role, Content: txt})
+		if role == "user" {
+			userTexts = append(userTexts, txt)
+		}
+	}
+	if len(userTexts) == 0 {
+		return nil, bad("请先描述你想创建的画布内容或工作流")
+	}
+	if len(cleanMsgs) > 16 {
+		cleanMsgs = cleanMsgs[len(cleanMsgs)-16:]
+	}
+	combinedUserPrompt := strings.Join(userTexts, "；")
+
+	sysPrompt := s.buildCanvasArchitectSystemPrompt(r.Context(), len(userTexts))
+	chatRes, err := s.executeHostChatWithJSONFallback(r.Context(), hostChatRequest{
+		ModelRef:   strings.TrimSpace(body.ModelRef),
+		Scene:      "canvas",
+		Capability: "text",
+		System:     sysPrompt,
+		Messages:   cleanMsgs,
+		JSONMode:   true,
+	})
+	if err == nil {
+		rawText := strings.TrimSpace(asString(chatRes["text"]))
+		cand := extractJSON(rawText)
+		var parsed map[string]any
+		if cand != "" && json.Unmarshal([]byte(cand), &parsed) == nil && len(parsed) > 0 {
+			out := s.normalizeCanvasArchitectOutput(r.Context(), userTexts, combinedUserPrompt, parsed)
+			if out != nil {
+				out["source"] = firstStr(asString(chatRes["source"]), "ai")
+				if m := asString(chatRes["model"]); m != "" {
+					out["model"] = m
+				}
+				return out, nil
+			}
+		}
+	}
+
+	// Deterministic local multi-turn fallback when offline or no text model is available.
+	return s.buildLocalCanvasArchitectFallback(r.Context(), userTexts, combinedUserPrompt), nil
+}
+
+func (s *Server) buildCanvasArchitectSystemPrompt(ctx context.Context, userTurnCount int) string {
+	p := s.Pack()
+	var snap communityCatalogSnapshot
+	if s.Site != nil {
+		snap = s.communityCatalog(ctx, false)
+	}
+	exampleStyle := "FA-002"
+	if def := defaultFreePackStyle(p, snap); strings.TrimSpace(def.Number) != "" {
+		exampleStyle = def.Number
+	}
+	catalogBlock := buildCompactCatalogBlock(p, snap)
+
+	return fmt.Sprintf(`你是「手绘风（Handraw）」节点画布的 AI 工作流共创架构师。用户刚刚新建了一张空白画布，你需要通过自然、简洁的多轮对话帮用户理清意图，并在意图明确后给出结构化的「待创建工作流方案（proposal）」供用户确认。
+
+当前是用户的第 %d 轮发言。请严格只输出一个合法 JSON 对象（不要输出 Markdown 代码块）：
+
+### 模式 A：当用户需求还不明确，需要追问澄清时（status = "clarify"）
+适用情况（仅限前 1~2 轮且确实缺少决定工作流结构的核心信息）：
+- 用户只说「我想做小红书 / 做图文 / 搞个账号」，但没说**具体主题领域**，也没说明是做「单篇多图精修」还是「账号批量 10~20 篇流水线」；
+- 用户只说「我想做小说推文 / 做漫剧」，但没说**小说书名或题材类型**（如古风仙侠/悬疑推理/现代言情）或偏好的叙事视角；
+- 用户只说「你好 / 帮我画图 / 做海报」，完全没有画面主题。
+注意：追问必须像资深制作人一样温暖精炼（1~2 个核心问题即可，绝不连珠炮盘问）；如果用户已经回答了 2 轮以上，或者说「你帮我定 / 按默认来 / 先搭出来」，必须立即进入模式 B 给出完整方案！
+
+模式 A 输出格式：
+{
+  "status": "clarify",
+  "reply": "温和精炼的追问（50字以内，点明需要确认的 1~2 个核心点）",
+  "quickOptions": ["可直接点击的回答选项1", "选项2", "选项3"],
+  "proposal": null
+}
+
+### 模式 B：当需求已明确（或用户在修改上一版方案）时，输出工作流蓝图请用户确认（status = "ready"）
+重要原则：此时系统尚未真正创建节点，而是在对话框中展示你的 proposal 蓝图卡片，等用户点击「确认创建」才正式落位节点。因此 reply 请简明介绍你设计的节点链路，并询问用户是否确认创建（或继续提修改意见）。
+
+你可根据需求从以下 **三大原生工作流架构** 中选择最匹配的一种写入 proposal：
+
+#### 架构 1：小说漫画推文工坊（workflowType = "novel_promo"）
+适合：小说推文、网文改编漫画、长篇连载条漫、故事漫剧分镜。
+固定 4 节点与 4 条连线：
+"nodes": [
+  {"id":"novel_book1","type":"novel_book","title":"1. 小说导入与管理","x":24,"y":52,"novelTitle":"书名","eraSpec":"具象朝代与服制建筑基准（25~45字，勿写空泛古装）"},
+  {"id":"novel_src1","type":"novel_source","title":"2. 本章原文与分集","x":412,"y":52,"novelTitle":"书名","narrativePov":"first_person 或 third_person 或 dialogue","adaptStyle":"viral_hook 或 faithful_immersive","defaultImageCount":7},
+  {"id":"novel_bible1","type":"novel_bible","title":"3. 设定圣经（人物·道具·场景）","x":800,"y":52,"novelTitle":"书名","genre":"题材","eraSpec":"同上具象年代基准","worldSummary":"美术光影基调","style":"%s","narrativePov":"同上"},
+  {"id":"novel_dir1","type":"novel_director","title":"4. 漫画推文导演台","x":1196,"y":52,"formatStrategy":"hybrid_promo 或 comic_storyboard 或 social_story_cards 或 infographic_decode","styleStrategy":"single","style1":"%s","layout":"SB-002","comicNarration":true,"comicBubble":true,"ratio":"3:4 或 9:16","gateMode":"plan_first","resolution":"1k","platform":"xiaohongshu","tone":"悬念沉浸"}
+],
+"edges": [
+  {"id":"e_np0","from":"novel_book1","to":"novel_src1"},
+  {"id":"e_np1","from":"novel_src1","to":"novel_bible1"},
+  {"id":"e_np2","from":"novel_src1","to":"novel_dir1"},
+  {"id":"e_np3","from":"novel_bible1","to":"novel_dir1"}
+]
+
+#### 架构 2：小红书批量内容工厂（workflowType = "xhs_batch"）
+适合：运营博主账号、一次批量规划多篇（如 5~20 篇）选题并轮询出图+配文、支持打样后连做 10 篇。
+固定 3 节点与 3 条连线（主动为用户预填贴合赛道的 persona 与 4~6 条高质量差异化初始选题 items）：
+"nodes": [
+  {"id":"persona1","type":"persona","title":"1. 博主身份","x":40,"y":56,"presetId":"__custom__","name":"博主定位名","niche":"细分领域定位","audience":"目标受众","tone":"干货种草","pillars":"内容支柱","taboos":"避雷禁忌","defaultRatio":"3:4","defaultImageCount":6},
+  {"id":"topics1","type":"topics","title":"2. 批量选题","x":420,"y":56,"defaultImageCount":6,"items":[{"id":"tp_1","topic":"具体高吸引选题1","angle":"切入抓手","imageCount":6,"enabled":true},{"id":"tp_2","topic":"具体高吸引选题2","angle":"切入抓手","imageCount":6,"enabled":true},{"id":"tp_3","topic":"具体高吸引选题3","angle":"切入抓手","imageCount":6,"enabled":true},{"id":"tp_4","topic":"具体高吸引选题4","angle":"切入抓手","imageCount":6,"enabled":true}]},
+  {"id":"runner1","type":"batch_runner","title":"3. 轮询出图+文","x":820,"y":56,"styleStrategy":"single","style1":"%s","ratio":"3:4","gateMode":"plan_first","onError":"pause","resolution":"1k"}
+],
+"edges": [
+  {"id":"e_xb1","from":"persona1","to":"topics1"},
+  {"id":"e_xb2","from":"persona1","to":"runner1"},
+  {"id":"e_xb3","from":"topics1","to":"runner1"}
+]
+
+#### 架构 3：自由参数组合画布（workflowType = "custom_graph"）
+适合：单张海报/插画/Logo、单篇多页图文（如 1 篇 6 图小红书笔记配文案）、固定角色参考图多场景套图、多画风横评对比矩阵。
+可用节点：reference（参考图）、parameters（出图参数卡，fields 含 prompt/text/style1/layout/ratio/mode）、combine、output（批量出图，repeat 固定为 1）、copy（文案生成，platform 支持 xiaohongshu|wechat|douyin|moments）、post（笔记组装）。
+出图数量铁律：
+- 单张图：fields.prompt 只放 1 条完整描述，style1/layout/ratio 各 1 项，output.repeat = 1。
+- 单篇多页套图（如 6 张图）：fields.prompt 放 6 条具体分镜画面描述，style1 只放 1 项；若同时填了多项 text 或 layout，mode 必须设为 "zip"；若需要配文，将 parameters 同时连向 output 和 copy，再把 output 和 copy 都连向 post。
+- 多画风对比矩阵：fields.prompt 放 1~3 个主题，fields.style1 放 2~3 个推荐画风，mode 设为 "cartesian"。
+
+模式 B 输出格式：
+{
+  "status": "ready",
+  "reply": "已为你设计好「XXX」工作流方案，共包含 N 个核心节点（简述亮点）。确认无误后点击下方按钮即可一键铺设到画布，也可以继续告诉我需要调整的地方。",
+  "quickOptions": ["改成横版 16:9", "增加角色参考图节点", "换一种手绘画风"],
+  "proposal": {
+    "title": "精炼画布名称（6-18字）",
+    "summary": "一句话说明工作流链路与预计产出（20-45字）",
+    "workflowType": "novel_promo | xhs_batch | custom_graph",
+    "recommendedStyles": [
+      {"id": "%s", "reason": "10-20字推荐理由"}
+    ],
+    "nodes": [...],
+    "edges": [...]
+  }
+}
+
+画风选择铁律：必须从下方真实画风目录中挑选免费/已解锁画风编号（不要选标有「需解锁」的画风）：
+%s`, userTurnCount, exampleStyle, exampleStyle, exampleStyle, exampleStyle, catalogBlock)
+}
+
+func (s *Server) normalizeCanvasArchitectOutput(ctx context.Context, userTexts []string, combinedPrompt string, raw map[string]any) map[string]any {
+	status := strings.ToLower(strings.TrimSpace(asString(raw["status"])))
+	reply := strings.TrimSpace(asString(raw["reply"]))
+	quickOpts := extractArchitectQuickOptions(raw["quickOptions"])
+
+	propMap, _ := raw["proposal"].(map[string]any)
+	hasNodes := false
+	if propMap != nil {
+		if nodes, ok := propMap["nodes"].([]any); ok && len(nodes) > 0 {
+			hasNodes = true
+		}
+	} else if nodes, ok := raw["nodes"].([]any); ok && len(nodes) > 0 {
+		propMap = raw
+		hasNodes = true
+	}
+
+	if status == "clarify" && !hasNodes {
+		if reply == "" {
+			reply = "为了帮你搭出最顺手的工作流，能再补充下具体主题，以及想做单篇作品还是批量连载吗？"
+		}
+		if len(quickOpts) == 0 {
+			quickOpts = []string{"单篇爆款图文（配图+文案）", "批量做 10~20 篇小红书账号矩阵", "长篇小说漫画推文连载"}
+		}
+		return map[string]any{
+			"status":       "clarify",
+			"reply":        reply,
+			"quickOptions": quickOpts,
+			"proposal":     nil,
+		}
+	}
+
+	if !hasNodes {
+		return nil
+	}
+
+	proposal := s.finalizeArchitectProposal(ctx, combinedPrompt, propMap)
+	if proposal == nil || len(proposal.Nodes) == 0 {
+		return nil
+	}
+	if reply == "" {
+		reply = fmt.Sprintf("已为你规划好「%s」工作流（共 %d 个节点）。确认后即可动态铺设到画布，也可继续补充调整意见。", proposal.Title, len(proposal.Nodes))
+	}
+	if len(quickOpts) == 0 {
+		switch proposal.WorkflowType {
+		case "novel_promo":
+			quickOpts = []string{"改为第三人称电影感叙事", "画幅改为 9:16 竖屏漫剧", "偏忠实原著沉浸流"}
+		case "xhs_batch":
+			quickOpts = []string{"每篇改为 8 张配图", "口吻改为幽默吐槽", "切换为多画风风格池轮换"}
+		default:
+			quickOpts = []string{"增加参考图锁角色长相", "画幅改为 16:9 横版", "同步加上小红书文案节点"}
+		}
+	}
+
+	return map[string]any{
+		"status":       "ready",
+		"reply":        reply,
+		"quickOptions": quickOpts,
+		"proposal":     proposal,
+	}
+}
+
+func (s *Server) finalizeArchitectProposal(ctx context.Context, combinedPrompt string, propMap map[string]any) *canvasArchitectProposal {
+	wfType := strings.ToLower(strings.TrimSpace(asString(propMap["workflowType"])))
+	nodes, _ := propMap["nodes"].([]any)
+	if len(nodes) == 0 {
+		return nil
+	}
+	if wfType == "" {
+		wfType = inferArchitectWorkflowType(nodes)
+	}
+
+	var normalized map[string]any
+	if wfType == "custom_graph" {
+		normalized = normalizeCanvasAssistantResponse(combinedPrompt, map[string]any{
+			"title":             propMap["title"],
+			"recommendedStyles": propMap["recommendedStyles"],
+			"nodes":             nodes,
+			"edges":             propMap["edges"],
+		})
+		normalized = s.enrichCanvasAssistantStyles(ctx, combinedPrompt, normalized)
+	} else {
+		normalized = s.enrichSpecialWorkflowStyles(ctx, combinedPrompt, wfType, propMap)
+	}
+
+	finalNodes, _ := normalized["nodes"].([]any)
+	finalEdges, _ := normalized["edges"].([]any)
+	if len(finalNodes) == 0 {
+		return nil
+	}
+	title := strings.TrimSpace(asString(normalized["title"]))
+	if title == "" || title == "未命名画布" {
+		title = extractCleanTitle(combinedPrompt, 18)
+	}
+	if title == "" {
+		switch wfType {
+		case "novel_promo":
+			title = "小说漫画推文工坊"
+		case "xhs_batch":
+			title = "小红书批量内容工厂"
+		default:
+			title = "AI 定制创作画布"
+		}
+	}
+	preview := buildArchitectNodePreview(finalNodes)
+	summary := strings.TrimSpace(asString(propMap["summary"]))
+	if summary == "" {
+		summary = defaultArchitectSummary(wfType, preview)
+	}
+
+	return &canvasArchitectProposal{
+		Title:             title,
+		Summary:           summary,
+		WorkflowType:      wfType,
+		NodePreview:       preview,
+		RecommendedStyles: normalized["recommendedStyles"],
+		Nodes:             finalNodes,
+		Edges:             finalEdges,
+	}
+}
+
+func (s *Server) enrichSpecialWorkflowStyles(ctx context.Context, promptText, wfType string, propMap map[string]any) map[string]any {
+	p := s.Pack()
+	var snap communityCatalogSnapshot
+	if s.Site != nil {
+		snap = s.communityCatalog(ctx, false)
+	}
+	catalogStyles := mergedCanvasStyles(p, snap)
+	localRecs := recommendCanvasStylesLocally(promptText, catalogStyles, 3)
+
+	validFree := map[string]bool{}
+	for _, st := range catalogStyles {
+		if !isCanvasStyleLocked(st) && strings.TrimSpace(st.Number) != "" {
+			validFree[strings.ToUpper(strings.TrimSpace(st.Number))] = true
+		}
+	}
+	primaryStyle := "FA-002"
+	if len(localRecs) > 0 && localRecs[0].ID != "" {
+		primaryStyle = localRecs[0].ID
+	} else if def := defaultFreePackStyle(p, snap); def.Number != "" {
+		primaryStyle = def.Number
+	}
+
+	// Respect LLM-picked style if it is a valid unlocked catalog style.
+	if rawRecs, ok := propMap["recommendedStyles"].([]any); ok && len(rawRecs) > 0 {
+		if rm, ok := rawRecs[0].(map[string]any); ok {
+			cand := strings.ToUpper(strings.TrimSpace(asString(rm["id"])))
+			if validFree[cand] {
+				primaryStyle = cand
+			}
+		}
+	}
+
+	nodes, _ := propMap["nodes"].([]any)
+	for _, nr := range nodes {
+		nm, ok := nr.(map[string]any)
+		if !ok {
+			continue
+		}
+		nt := asString(nm["type"])
+		switch nt {
+		case "novel_bible":
+			cur := strings.ToUpper(strings.TrimSpace(asString(nm["style"])))
+			if !validFree[cur] {
+				nm["style"] = primaryStyle
+			} else {
+				primaryStyle = cur
+			}
+		case "novel_director":
+			cur := strings.ToUpper(strings.TrimSpace(asString(nm["style1"])))
+			if !validFree[cur] {
+				nm["style1"] = primaryStyle
+			}
+			if _, ok := nm["comicNarration"]; !ok {
+				nm["comicNarration"] = true
+			}
+			if _, ok := nm["comicBubble"]; !ok {
+				nm["comicBubble"] = true
+			}
+		case "batch_runner":
+			cur := strings.ToUpper(strings.TrimSpace(asString(nm["style1"])))
+			if !validFree[cur] {
+				nm["style1"] = primaryStyle
+			}
+		}
+	}
+
+	recsOut := propMap["recommendedStyles"]
+	if len(localRecs) > 0 {
+		// Ensure primaryStyle is first in recommendedStyles.
+		reordered := make([]canvasStyleRecommendation, 0, len(localRecs)+1)
+		seen := map[string]bool{}
+		for _, st := range catalogStyles {
+			if strings.EqualFold(st.Number, primaryStyle) {
+				reordered = append(reordered, canvasStyleRecommendation{
+					ID:     st.Number,
+					Name:   canvasStyleDisplayName(st),
+					Reason: "契合当前企划题材与氛围的首选画风",
+				})
+				seen[strings.ToUpper(st.Number)] = true
+				break
+			}
+		}
+		for _, r := range localRecs {
+			k := strings.ToUpper(r.ID)
+			if seen[k] {
+				continue
+			}
+			seen[k] = true
+			reordered = append(reordered, r)
+			if len(reordered) >= 3 {
+				break
+			}
+		}
+		recsOut = reordered
+	}
+
+	return map[string]any{
+		"title":             propMap["title"],
+		"recommendedStyles": recsOut,
+		"nodes":             nodes,
+		"edges":             propMap["edges"],
+	}
+}
+
+func inferArchitectWorkflowType(nodes []any) string {
+	for _, nr := range nodes {
+		nm, _ := nr.(map[string]any)
+		switch asString(nm["type"]) {
+		case "novel_director", "novel_source", "novel_bible", "novel_book":
+			return "novel_promo"
+		case "batch_runner", "persona", "topics":
+			return "xhs_batch"
+		}
+	}
+	return "custom_graph"
+}
+
+func buildArchitectNodePreview(nodes []any) []canvasArchitectNodePreview {
+	out := make([]canvasArchitectNodePreview, 0, len(nodes))
+	for i, nr := range nodes {
+		nm, ok := nr.(map[string]any)
+		if !ok {
+			continue
+		}
+		id := firstStr(strings.TrimSpace(asString(nm["id"])), fmt.Sprintf("n_%d", i+1))
+		ntype := strings.TrimSpace(asString(nm["type"]))
+		label, detail := describeCanvasNodeForPreview(ntype, nm)
+		out = append(out, canvasArchitectNodePreview{
+			ID:     id,
+			Type:   ntype,
+			Label:  label,
+			Detail: detail,
+		})
+	}
+	return out
+}
+
+func describeCanvasNodeForPreview(ntype string, nm map[string]any) (string, string) {
+	switch ntype {
+	case "novel_book":
+		t := strings.TrimSpace(asString(nm["novelTitle"]))
+		if t != "" {
+			return "📚 小说导入与管理", fmt.Sprintf("《%s》全本书库选段与章节串联", t)
+		}
+		return "📚 小说导入与管理", "导入 .txt/.md 全本选段与搜名场面"
+	case "novel_source":
+		pov := asString(nm["narrativePov"])
+		povLbl := "第一人称沉浸"
+		if pov == "third_person" {
+			povLbl = "第三人称电影感"
+		} else if pov == "dialogue" {
+			povLbl = "对话冲突驱动"
+		}
+		return "📖 本章原文与分集", povLbl + " · AI 拆解高完读分集大纲"
+	case "novel_bible":
+		st := strings.TrimSpace(asString(nm["style"]))
+		if st != "" {
+			return "🎭 设定圣经", fmt.Sprintf("锁定人物/道具/场景锚点 · 统一画风 %s", st)
+		}
+		return "🎭 设定圣经", "锁定人物三视图、关键道具与场景空镜"
+	case "novel_director":
+		return "🎬 漫画推文导演台", "漫剧混排分镜（默认开启旁白+气泡文字）与连做巡航"
+	case "persona":
+		niche := firstStr(strings.TrimSpace(asString(nm["niche"])), strings.TrimSpace(asString(nm["name"])))
+		if niche != "" {
+			return "🪪 博主身份", firstNRunes(niche, 26)
+		}
+		return "🪪 博主身份", "锁定赛道受众、口吻与固定 IP 形象"
+	case "topics":
+		cnt := 0
+		if items, ok := nm["items"].([]any); ok {
+			cnt = len(items)
+		}
+		if cnt > 0 {
+			return "📋 批量选题", fmt.Sprintf("已预置 %d 条初始选题（支持 AI 扩写与 .txt 导入）", cnt)
+		}
+		return "📋 批量选题", "AI 批量生成差异化选题并管理张数"
+	case "batch_runner":
+		st := strings.TrimSpace(asString(nm["style1"]))
+		if st != "" {
+			return "🔁 轮询出图+文", fmt.Sprintf("画风 %s · 支持审片后一键连做 10 篇", st)
+		}
+		return "🔁 轮询出图+文", "逐篇分镜、套图、文案与定量连跑"
+	case "reference":
+		return "🖼️ 参考图", firstStr(strings.TrimSpace(asString(nm["title"])), "挂载角色长相/构图/画风参考图")
+	case "parameters":
+		cnt := 1
+		if fields, ok := nm["fields"].(map[string]any); ok {
+			if prompts, ok := fields["prompt"].([]string); ok && len(prompts) > 0 {
+				cnt = len(prompts)
+			} else if promptsAny, ok := fields["prompt"].([]any); ok && len(promptsAny) > 0 {
+				cnt = len(promptsAny)
+			}
+		}
+		if cnt > 1 {
+			return "🎛️ 出图参数", fmt.Sprintf("已预填 %d 页画面分镜与画风图型参数", cnt)
+		}
+		return "🎛️ 出图参数", "配置画面主题、画风、图型与画幅比例"
+	case "combine":
+		return "🔀 参数组合", "汇聚多路参考图与参数候选"
+	case "output":
+		return "🚀 批量出图", "选择生图厂商模型与清晰度批量渲染"
+	case "copy":
+		return "📝 文案生成", "同步生成匹配配图的标题、正文与标签"
+	case "post":
+		return "📕 图文笔记", "汇聚成图与文案，支持手机预览与一键发布"
+	default:
+		return firstStr(strings.TrimSpace(asString(nm["title"])), ntype), ""
+	}
+}
+
+func defaultArchitectSummary(wfType string, preview []canvasArchitectNodePreview) string {
+	labels := make([]string, 0, len(preview))
+	for _, p := range preview {
+		labels = append(labels, p.Label)
+	}
+	chain := strings.Join(labels, " → ")
+	switch wfType {
+	case "novel_promo":
+		return "4 节点连载漫剧流水线：" + chain
+	case "xhs_batch":
+		return "3 节点批量图文矩阵工厂：" + chain
+	default:
+		return fmt.Sprintf("共 %d 个节点的定制创作流：%s", len(preview), chain)
+	}
+}
+
+func extractArchitectQuickOptions(raw any) []string {
+	arr, ok := raw.([]any)
+	if !ok {
+		if sArr, ok2 := raw.([]string); ok2 {
+			return cleanStringList(sArr, 4)
+		}
+		return nil
+	}
+	out := make([]string, 0, 4)
+	for _, item := range arr {
+		s := strings.TrimSpace(asString(item))
+		if s == "" {
+			continue
+		}
+		out = append(out, s)
+		if len(out) >= 4 {
+			break
+		}
+	}
+	return out
+}
+
+// buildLocalCanvasArchitectFallback provides deterministic multi-turn clarification
+// and blueprint generation when no remote/local LLM is reachable.
+func (s *Server) buildLocalCanvasArchitectFallback(ctx context.Context, userTexts []string, combinedPrompt string) map[string]any {
+	firstTurn := len(userTexts) == 1
+	latest := strings.TrimSpace(userTexts[len(userTexts)-1])
+	runeCount := utf8.RuneCountInString(combinedPrompt)
+	low := strings.ToLower(combinedPrompt)
+
+	isNovel := strings.Contains(combinedPrompt, "小说") || strings.Contains(combinedPrompt, "漫剧") ||
+		strings.Contains(combinedPrompt, "条漫") || strings.Contains(combinedPrompt, "推文连载") || strings.Contains(combinedPrompt, "网文")
+	isBatch := (strings.Contains(combinedPrompt, "批量") || strings.Contains(combinedPrompt, "矩阵") ||
+		strings.Contains(combinedPrompt, "账号") || strings.Contains(combinedPrompt, "20篇") || strings.Contains(combinedPrompt, "10篇")) && !isNovel
+
+	// Clarify on Turn 1 when the user's input is underspecified.
+	if firstTurn && !strings.Contains(latest, "直接") && !strings.Contains(latest, "默认") {
+		if isNovel && runeCount <= 10 {
+			return map[string]any{
+				"status": "clarify",
+				"reply":  "没问题！做小说漫画推文前，想先跟你确认两点：这部小说大概是什么题材（或书名）？你更倾向「第一人称（我）沉浸代入」还是「第三人称电影感」叙事？",
+				"quickOptions": []string{
+					"古风仙侠 · 第一人称沉浸视角",
+					"悬疑推理 · 第三人称电影感",
+					"现代言情 · 第一人称情绪故事卡",
+					"先按通用爆款漫剧配置帮我搭好",
+				},
+				"proposal": nil,
+				"source":   "local",
+			}
+		}
+		if (strings.Contains(combinedPrompt, "小红书") || strings.Contains(combinedPrompt, "图文") || strings.Contains(combinedPrompt, "笔记")) && runeCount <= 10 {
+			return map[string]any{
+				"status": "clarify",
+				"reply":  "好的！你想围绕什么主题领域创作？另外是打算先精做「单篇多页图文+文案」，还是搭建「批量选题矩阵（一次做 10~20 篇）」？",
+				"quickOptions": []string{
+					"单篇 6 图干货笔记（配图 + 文案同步出）",
+					"博主批量内容工厂（AI 批量出选题 + 轮询出图配文）",
+					"带固定 IP 角色出镜的种草系列笔记",
+				},
+				"proposal": nil,
+				"source":   "local",
+			}
+		}
+		if runeCount <= 6 {
+			return map[string]any{
+				"status": "clarify",
+				"reply":  "欢迎来到新画布！你想创作什么方向的内容？告诉我想做的主题、张数或平台（例如小红书图文、小说推文漫剧、系列插画海报），我来帮你设计节点工作流。",
+				"quickOptions": []string{
+					"做小说漫画推文连载（导入小说 → 设定圣经 → 漫剧分镜）",
+					"做小红书批量图文账号矩阵",
+					"做单篇 6 张社媒图文并配好文案",
+					"做固定角色多场景系列插画",
+				},
+				"proposal": nil,
+				"source":   "local",
+			}
+		}
+	}
+
+	if isNovel {
+		pov := "first_person"
+		if strings.Contains(combinedPrompt, "第三人称") {
+			pov = "third_person"
+		} else if strings.Contains(combinedPrompt, "对话") {
+			pov = "dialogue"
+		}
+		ratio := "3:4"
+		if strings.Contains(low, "9:16") || strings.Contains(combinedPrompt, "竖屏") {
+			ratio = "9:16"
+		}
+		genre := "古风仙侠"
+		era := "架空五代北宋修仙与江湖世界：粗麻交领短褐、青衫布衣与青砖飞檐楼阁"
+		if strings.Contains(combinedPrompt, "现代") || strings.Contains(combinedPrompt, "都市") || strings.Contains(combinedPrompt, "言情") {
+			genre = "现代都市言情"
+			era = "当代都市生活实景：简约现代通勤穿搭、暖光街角咖啡馆与公寓室内陈设"
+		} else if strings.Contains(combinedPrompt, "悬疑") || strings.Contains(combinedPrompt, "推理") || strings.Contains(combinedPrompt, "怪谈") {
+			genre = "悬疑推理解密"
+			era = "冷调写实悬疑现场：年代感旧街巷、木质案卷桌面与昏黄台灯光影"
+		}
+		bookTitle := extractCleanTitle(combinedPrompt, 14)
+		if bookTitle == "" || bookTitle == "小说推文" {
+			bookTitle = "小说推文企划"
+		}
+		propMap := map[string]any{
+			"title":        bookTitle + " · 漫剧工坊",
+			"workflowType": "novel_promo",
+			"nodes": []any{
+				map[string]any{"id": "novel_book1", "type": "novel_book", "title": "1. 小说导入与管理", "x": 24, "y": 52, "novelTitle": bookTitle, "eraSpec": era},
+				map[string]any{"id": "novel_src1", "type": "novel_source", "title": "2. 本章原文与分集", "x": 412, "y": 52, "novelTitle": bookTitle, "narrativePov": pov, "adaptStyle": "viral_hook", "defaultImageCount": 7},
+				map[string]any{"id": "novel_bible1", "type": "novel_bible", "title": "3. 设定圣经（人物·道具·场景）", "x": 800, "y": 52, "novelTitle": bookTitle, "genre": genre, "eraSpec": era, "worldSummary": genre + "手绘电影感分镜基调", "narrativePov": pov},
+				map[string]any{"id": "novel_dir1", "type": "novel_director", "title": "4. 漫画推文导演台", "x": 1196, "y": 52, "formatStrategy": "hybrid_promo", "styleStrategy": "single", "layout": "SB-002", "comicNarration": true, "comicBubble": true, "ratio": ratio, "gateMode": "plan_first", "resolution": "1k", "platform": "xiaohongshu", "tone": "悬念沉浸"},
+			},
+			"edges": []any{
+				map[string]any{"id": "e_np0", "from": "novel_book1", "to": "novel_src1"},
+				map[string]any{"id": "e_np1", "from": "novel_src1", "to": "novel_bible1"},
+				map[string]any{"id": "e_np2", "from": "novel_src1", "to": "novel_dir1"},
+				map[string]any{"id": "e_np3", "from": "novel_bible1", "to": "novel_dir1"},
+			},
+		}
+		proposal := s.finalizeArchitectProposal(ctx, combinedPrompt, propMap)
+		return map[string]any{
+			"status":       "ready",
+			"reply":        fmt.Sprintf("已为你定制好《%s》4 节点小说漫画推文流水线（支持全本导入选段、人物三视图锁脸、漫剧混排与打样后连做 10 篇）。确认后立即为你铺设节点！", bookTitle),
+			"quickOptions": []string{"改为 9:16 竖屏漫剧比例", "改为第三人称电影感叙事"},
+			"proposal":     proposal,
+			"source":       "local",
+		}
+	}
+
+	if isBatch {
+		niche := extractCleanTitle(combinedPrompt, 20)
+		if niche == "" {
+			niche = "垂直干货种草博主"
+		}
+		propMap := map[string]any{
+			"title":        niche + " · 批量工厂",
+			"workflowType": "xhs_batch",
+			"nodes": []any{
+				map[string]any{
+					"id": "persona1", "type": "persona", "title": "1. 博主身份", "x": 40, "y": 56,
+					"presetId": "preset_custom", "name": niche, "niche": niche,
+					"audience": "关注实用干货与高颜值图文的核心受众", "tone": "干货种草",
+					"defaultRatio": "3:4", "defaultImageCount": 6,
+				},
+				map[string]any{
+					"id": "topics1", "type": "topics", "title": "2. 批量选题", "x": 420, "y": 56,
+					"defaultImageCount": 6,
+					"items": []any{
+						map[string]any{"id": "tp_1", "topic": niche + "：新手最容易踩的 5 个误区", "angle": "反常识避坑", "imageCount": 6, "enabled": true},
+						map[string]any{"id": "tp_2", "topic": niche + "：低成本高质感实操清单", "angle": "直接照抄清单", "imageCount": 6, "enabled": true},
+						map[string]any{"id": "tp_3", "topic": niche + "：进阶玩家都在用的 3 个技巧", "angle": "效率翻倍", "imageCount": 6, "enabled": true},
+					},
+				},
+				map[string]any{
+					"id": "runner1", "type": "batch_runner", "title": "3. 轮询出图+文", "x": 820, "y": 56,
+					"styleStrategy": "single", "ratio": "3:4", "gateMode": "plan_first", "onError": "pause", "resolution": "1k",
+				},
+			},
+			"edges": []any{
+				map[string]any{"id": "e_xb1", "from": "persona1", "to": "topics1"},
+				map[string]any{"id": "e_xb2", "from": "persona1", "to": "runner1"},
+				map[string]any{"id": "e_xb3", "from": "topics1", "to": "runner1"},
+			},
+		}
+		proposal := s.finalizeArchitectProposal(ctx, combinedPrompt, propMap)
+		return map[string]any{
+			"status":       "ready",
+			"reply":        fmt.Sprintf("已为你规划好「%s」小红书批量内容工厂（博主身份 → AI 批量选题 → 分镜审校与定量连做）。确认后即可铺设节点！", niche),
+			"quickOptions": []string{"每篇改为 8 张配图", "切换为多画风风格池轮换"},
+			"proposal":     proposal,
+			"source":       "local",
+		}
+	}
+
+	// Custom graph fallback (single/multi social post or pure image/reference graph)
+	var localSnap communityCatalogSnapshot
+	if s.Site != nil {
+		localSnap = s.communityCatalog(ctx, false)
+	}
+	localRecs := recommendCanvasStylesLocally(combinedPrompt, mergedCanvasStyles(s.Pack(), localSnap), 3)
+	primaryStyle := "FA-002"
+	if len(localRecs) > 0 && localRecs[0].ID != "" {
+		primaryStyle = localRecs[0].ID
+	}
+	ratio := "3:4"
+	if strings.Contains(low, "16:9") || strings.Contains(combinedPrompt, "横版") {
+		ratio = "16:9"
+	} else if strings.Contains(low, "1:1") || strings.Contains(combinedPrompt, "方图") {
+		ratio = "1:1"
+	} else if strings.Contains(low, "9:16") {
+		ratio = "9:16"
+	}
+	wantsRef := strings.Contains(combinedPrompt, "参考图") || strings.Contains(combinedPrompt, "角色") || strings.Contains(combinedPrompt, "锁脸")
+	wantsCopy := strings.Contains(combinedPrompt, "小红书") || strings.Contains(combinedPrompt, "文案") || strings.Contains(combinedPrompt, "笔记") || strings.Contains(combinedPrompt, "公众号")
+
+	var prompts []string
+	if wantsSingleCanvasImage(combinedPrompt) && !wantsCopy {
+		prompts = []string{combinedPrompt}
+	} else {
+		wantN := requestedCanvasImageCount(combinedPrompt)
+		if wantN < 2 {
+			if wantsCopy || hasMultiCanvasImageIntent(combinedPrompt) {
+				wantN = 5
+			} else {
+				wantN = 1
+			}
+		}
+		if wantN == 1 {
+			prompts = []string{combinedPrompt}
+		} else {
+			if wantN > 9 {
+				wantN = 9
+			}
+			cleanT := extractCleanTitle(combinedPrompt, 18)
+			if cleanT == "" {
+				cleanT = combinedPrompt
+			}
+			tpls := []string{
+				"封面主视觉：" + cleanT,
+				"核心看点 1：" + cleanT + "痛点与场景切入",
+				"核心看点 2：" + cleanT + "关键步骤拆解",
+				"核心看点 3：" + cleanT + "实操对比与细节",
+				"避坑提醒：" + cleanT + "常见误区总结",
+				"进阶技巧：" + cleanT + "高阶实用方法",
+				"案例演示：" + cleanT + "真实应用示范",
+				"延伸贴士：" + cleanT + "补充细节",
+				"收尾总结卡：" + cleanT + "一图速记清单",
+			}
+			for i := 0; i < wantN-1 && i < len(tpls)-1; i++ {
+				prompts = append(prompts, tpls[i])
+			}
+			prompts = append(prompts, tpls[len(tpls)-1])
+		}
+	}
+
+	var nodes []any
+	var edges []any
+	paramX := 36
+	if wantsRef {
+		nodes = append(nodes, map[string]any{
+			"id": "ref1", "type": "reference", "title": "主角/视觉参考图", "refMode": "bundle", "defaultRole": "角色长相", "x": 36, "y": 52, "refs": []any{},
+		})
+		paramX = 410
+	}
+	nodes = append(nodes, map[string]any{
+		"id": "params", "type": "parameters", "mode": "cartesian", "x": paramX, "y": 52,
+		"fieldOrder": []string{"prompt", "style1", "layout", "ratio", "mode"},
+		"fields": map[string]any{
+			"prompt": prompts,
+			"style1": []string{primaryStyle},
+			"layout": []string{"SC-008"},
+			"ratio":  []string{ratio},
+			"mode":   []string{"graphic-text"},
+		},
+	})
+	outX := paramX + 460
+	nodes = append(nodes, map[string]any{
+		"id": "output", "type": "output", "mode": "cartesian", "repeat": 1, "resolution": "1k", "x": outX, "y": 52,
+	})
+	if wantsRef {
+		edges = append(edges, map[string]any{"id": "e_ref", "from": "ref1", "to": "output"})
+	}
+	edges = append(edges, map[string]any{"id": "e1", "from": "params", "to": "output"})
+	if wantsCopy {
+		plat := "xiaohongshu"
+		if strings.Contains(combinedPrompt, "公众号") {
+			plat = "wechat"
+		}
+		nodes = append(nodes,
+			map[string]any{"id": "copy1", "type": "copy", "title": "配图文案生成", "platform": plat, "tone": "干货种草", "x": outX, "y": 330},
+			map[string]any{"id": "post1", "type": "post", "title": "图文笔记", "platform": plat, "x": outX + 410, "y": 176},
+		)
+		edges = append(edges,
+			map[string]any{"id": "e2", "from": "params", "to": "copy1"},
+			map[string]any{"id": "e3", "from": "output", "to": "post1"},
+			map[string]any{"id": "e4", "from": "copy1", "to": "post1"},
+		)
+	}
+
+	propMap := map[string]any{
+		"title":             extractCleanTitle(combinedPrompt, 18),
+		"workflowType":      "custom_graph",
+		"recommendedStyles": localRecs,
+		"nodes":             nodes,
+		"edges":             edges,
+	}
+	proposal := s.finalizeArchitectProposal(ctx, combinedPrompt, propMap)
+	return map[string]any{
+		"status":       "ready",
+		"reply":        fmt.Sprintf("已为你规划好「%s」工作流方案（共 %d 个节点，预计每次生成 %d 张配图）。确认后即可动态铺设到画布！", proposal.Title, len(proposal.Nodes), len(prompts)),
+		"quickOptions": []string{"增加参考图节点", "画幅改为 16:9 横版", "再多拆几页分镜"},
+		"proposal":     proposal,
+		"source":       "local",
+	}
+}

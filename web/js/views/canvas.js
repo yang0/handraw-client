@@ -10,6 +10,7 @@ import {
 import { createTextModelPicker, openSharedSkillPickerModal } from "../skills-ui.js";
 import { XHS_BATCH_NODE_ENTRIES, createXhsBatchController, normalizeXhsBatchNode } from "./canvas-xhs-batch.js";
 import { NOVEL_PROMO_NODE_ENTRIES, createNovelPromoController, normalizeNovelPromoNode } from "./canvas-novel-promo.js";
+import { createCanvasArchitectController } from "./canvas-architect.js";
 import { buildGroupedModelSelect } from "./create.js";
 import {
   MAX_REF_IMAGES,
@@ -325,6 +326,10 @@ function randomizeTemplateStyles(graph, catalog) {
   return graph;
 }
 
+function emptyOnboardingGraph() {
+  return { format: 2, nodes: [], edges: [] };
+}
+
 function blankGraph(catalog) {
   const s1 = randomFreeStyleCode(catalog?.styles);
   return {
@@ -572,6 +577,12 @@ export async function renderCanvas(host, ctx, params = {}) {
     // Reset transient drag/wiring flags on view remount.
     state.connectFrom = "";
     state.assistantBusy = false;
+    state.architectBusy = false;
+    state.materializing = false;
+    if (!Array.isArray(state.architectMessages)) state.architectMessages = [];
+    if (typeof state.onboardingActive !== "boolean") {
+      state.onboardingActive = !state.docId && !(state.graph?.nodes?.length);
+    }
     if (!Array.isArray(state.assistantRecommendedStyles)) state.assistantRecommendedStyles = [];
     if (typeof state.assistantRecBarDismissed !== "boolean") state.assistantRecBarDismissed = false;
     state.copyRunningIds = new Set();
@@ -590,7 +601,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       state.aiNamedDocIds = new Set();
     }
   } else {
-    const freshGraph = blankGraph(catalog);
+    const freshGraph = requestedDocId ? blankGraph(catalog) : emptyOnboardingGraph();
     state = {
       docId: requestedDocId,
       workspaceKey: uid("wf"),
@@ -601,6 +612,11 @@ export async function renderCanvas(host, ctx, params = {}) {
       autoTitlePromptSig: "",
       aiNamedDocIds: new Set(),
       executed: Boolean(requestedDocId),
+      onboardingActive: !requestedDocId,
+      materializing: false,
+      architectMessages: [],
+      architectDraft: "",
+      architectBusy: false,
       modelRef: modRes.defaultModel || "site:gpt-image-2.6",
       view: "free", // free | guided
       panX: 0,
@@ -610,7 +626,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       selectedEdgeId: "",
       connectFrom: "",
       dirty: false,
-      activePanel: requestedDocId ? "" : "assistant", // "" | "assistant" | "preview" | "history" | "batch"
+      activePanel: "", // "" | "assistant" | "preview" | "history" | "batch"
       activeBatchId: "",
       assistantPrompt: "",
       assistantModelRef: modRes.sceneModels?.canvas || modRes.defaultTextModel || "",
@@ -644,6 +660,8 @@ export async function renderCanvas(host, ctx, params = {}) {
   }
 
   function loadDocObj(doc) {
+    state.onboardingActive = false;
+    state.materializing = false;
     state.docId = doc.id || "";
     state.workspaceKey = doc.id || uid("wf");
     state.name = doc.name || "未命名画布";
@@ -1483,6 +1501,10 @@ export async function renderCanvas(host, ctx, params = {}) {
     type: "button",
     class: "btn btn-sm",
     onClick: () => {
+      if (!(state.graph?.nodes?.length)) {
+        canvasArchitect.openOnboardingDialog();
+        return;
+      }
       state.activePanel = state.activePanel === "assistant" ? "" : "assistant";
       renderDrawer();
     },
@@ -1510,6 +1532,8 @@ export async function renderCanvas(host, ctx, params = {}) {
     state.nameManual = false;
     state.autoTitlePromptSig = "";
     state.fallbackStyle = "";
+    state.onboardingActive = false;
+    state.materializing = false;
     state.graph = randomizeTemplateStyles(normalizeGraphData(data, catalog, recipes), catalog);
     state.view = "free";
     if (state.activePanel === "assistant") state.activePanel = "";
@@ -1535,6 +1559,8 @@ export async function renderCanvas(host, ctx, params = {}) {
     state.nameManual = false;
     state.autoTitlePromptSig = "";
     state.fallbackStyle = "";
+    state.onboardingActive = false;
+    state.materializing = false;
     state.graph = randomizeTemplateStyles(normalizeGraphData(data, catalog, recipes), catalog);
     state.view = "free";
     if (state.activePanel === "assistant") state.activePanel = "";
@@ -1974,6 +2000,47 @@ export async function renderCanvas(host, ctx, params = {}) {
     ctxMenuEl
   );
 
+  function enterBlankManualCanvas() {
+    state.onboardingActive = false;
+    state.materializing = false;
+    if (!(state.graph?.nodes?.length)) {
+      state.graph = blankGraph(catalog);
+    }
+    state.activePanel = "";
+    recordEdit(true);
+    setTimeout(fitView, 20);
+    toast("已进入自由搭建画布，可随时拖放节点或点击上方 ✨ AI 助手");
+  }
+
+  const canvasArchitect = createCanvasArchitectController({
+    state,
+    catalog,
+    recipes,
+    modRes,
+    getDocs: () => docs,
+    builtins,
+    workspaceArea,
+    scrollBoard,
+    nodesLayer,
+    edgeSvg,
+    renderNodeCard: (...args) => renderNodeCard(...args),
+    drawEdges: () => drawEdges(),
+    updatePortsHighlight: () => updatePortsHighlight(),
+    applyTransform: () => applyTransform(),
+    fitView: () => fitView(),
+    defaultNodeWidth: (t) => defaultNodeWidth(t),
+    nodeShortName: (n) => nodeShortName(n),
+    normalizeGraphData,
+    ensurePostNode,
+    normalizeRecommendedStyles,
+    cleanCanvasTitleCandidate,
+    openCanvasDocById: (...args) => openCanvasDocById(...args),
+    enterBlankManualCanvas,
+    recordEdit: (...args) => recordEdit(...args),
+    renderWorkspace: () => renderWorkspace(),
+    updateStatusAndSummaries: () => updateStatusAndSummaries(),
+  });
+
   root.appendChild(el("div", { class: "pc-stage" }, headerBar, recoverableBanner, workspaceArea));
   xhsBatch.checkRecoverableBatches(recoverableBanner);
 
@@ -2337,6 +2404,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       const d = `M ${a.x} ${a.y} C ${a.x + bend} ${a.y}, ${b.x - bend} ${b.y}, ${b.x} ${b.y}`;
       const g = document.createElementNS(svgNS, "g");
       g.setAttribute("class", "pc-wire" + (state.selectedEdgeId === edge.id ? " is-selected" : ""));
+      if (edge.id) g.setAttribute("data-edge-id", edge.id);
       const line = document.createElementNS(svgNS, "path");
       line.setAttribute("class", "pc-wire-line");
       line.setAttribute("d", d);
@@ -4249,7 +4317,8 @@ export async function renderCanvas(host, ctx, params = {}) {
         ),
         buildBtn,
         ...(drawerRecs ? [drawerRecs] : []),
-        el("div", { class: "row", style: { justifyContent: "space-between", gap: "6px", marginTop: "2px" } },
+        el("div", { class: "row", style: { justifyContent: "space-between", gap: "6px", marginTop: "2px", flexWrap: "wrap" } },
+          el("button", { type: "button", class: "btn btn-sm", onClick: () => canvasArchitect.openOnboardingDialog() }, "💬 多轮共创向导"),
           el("button", { type: "button", class: "btn btn-sm", onClick: openTemplatesModal }, "📐 浏览内置模板"),
           el("button", { type: "button", class: "btn btn-sm", onClick: () => { state.activePanel = ""; renderDrawer(); } }, "手动搭建 →")
         )
@@ -4478,34 +4547,38 @@ export async function renderCanvas(host, ctx, params = {}) {
   }
 
   function renderWorkspace() {
-    const guided = state.view === "guided" && canGuide();
+    const onboarding = Boolean(state.onboardingActive);
+    const guided = !onboarding && state.view === "guided" && canGuide();
     scrollBoard.classList.toggle("hidden", guided);
     guidedContainer.classList.toggle("hidden", !guided);
-    edgeActionsBar.hidden = guided || !state.selectedEdgeId;
-    wireHint.classList.toggle("hidden", guided);
+    edgeActionsBar.hidden = onboarding || guided || !state.selectedEdgeId;
+    floatingControls.classList.toggle("hidden", onboarding);
+    wireHint.classList.toggle("hidden", onboarding || guided);
     zoomOutBtn.classList.toggle("hidden", guided);
     zoomResetBtn.classList.toggle("hidden", guided);
     zoomInBtn.classList.toggle("hidden", guided);
     fitViewBtn.classList.toggle("hidden", guided);
     autoLayoutBtn.classList.toggle("hidden", guided);
     viewSwitchBtn.textContent = guided ? "自由连线画布" : "引导视图";
-    viewSwitchBtn.disabled = !guided && !canGuide();
+    viewSwitchBtn.disabled = onboarding || (!guided && !canGuide());
     const hasBatchRunner = state.graph.nodes.some((n) => n.type === "batch_runner" || n.type === "novel_director");
     const isBatchOnly = hasBatchRunner && !state.graph.nodes.some((n) => n.type === "output");
-    batchDrawerBtn.hidden = !hasBatchRunner && !state.activeBatchId;
-    previewBtn.hidden = isBatchOnly;
-    viewSwitchBtn.hidden = isBatchOnly;
+    batchDrawerBtn.hidden = onboarding || (!hasBatchRunner && !state.activeBatchId);
+    previewBtn.hidden = onboarding || isBatchOnly;
+    viewSwitchBtn.hidden = onboarding || isBatchOnly;
+    runAllBtn.hidden = onboarding;
     runAllBtn.textContent = isBatchOnly ? "▶ 启动批跑" : "▶ 运行生成";
 
     if (guided) {
       renderGuidedView();
-    } else {
+    } else if (!state.materializing) {
       applyTransform();
       clear(nodesLayer);
       state.graph.nodes.forEach((node) => nodesLayer.appendChild(renderNodeCard(node, false)));
       drawEdges();
       updatePortsHighlight();
     }
+    canvasArchitect.paint();
     if (novelPromo && typeof novelPromo.syncHeaderProjectSlot === "function") {
       novelPromo.syncHeaderProjectSlot(novelProjectSlot);
     }
@@ -4549,6 +4622,8 @@ export async function renderCanvas(host, ctx, params = {}) {
     state.name = String(name || "").trim() || "小说连载·续章";
     state.nameManual = false;
     state.autoTitlePromptSig = "";
+    state.onboardingActive = false;
+    state.materializing = false;
     state.graph = graph;
     state.selectedId = selectedId || "";
     state.selectedEdgeId = "";
@@ -4563,6 +4638,7 @@ export async function renderCanvas(host, ctx, params = {}) {
   }
 
   function newCanvas() {
+    canvasArchitect.resetForNewCanvas();
     state.docId = "";
     state.workspaceKey = uid("wf");
     state.outputRelDir = "";
@@ -4573,7 +4649,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     state.nameManual = false;
     state.autoTitlePromptSig = "";
     state.fallbackStyle = "";
-    state.graph = blankGraph(catalog);
+    state.graph = emptyOnboardingGraph();
     state.view = "free";
     state.panX = 0;
     state.panY = 0;
@@ -4581,7 +4657,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     state.selectedId = "";
     state.selectedEdgeId = "";
     state.connectFrom = "";
-    state.activePanel = "assistant";
+    state.activePanel = "";
     state.assistantPrompt = "";
     state.assistantRecommendedStyles = [];
     state.assistantRecBarDismissed = false;
@@ -4590,10 +4666,14 @@ export async function renderCanvas(host, ctx, params = {}) {
     state.redoStack = [];
     state.lastSnapshot = JSON.stringify({ name: state.name, graph: state.graph });
     renderWorkspace();
-    toast("已新建空白画布，可直接用右侧 AI 助手快速搭建");
+    canvasArchitect.paint({ focusInput: true });
   }
 
   function addNodeOfType(type, parameter = "", customPos = null, opts = {}) {
+    if (state.onboardingActive) {
+      state.onboardingActive = false;
+      state.materializing = false;
+    }
     const existing = state.graph.nodes;
     const x = customPos ? customPos.x : (existing.length
       ? Math.round(existing.reduce((mx, n) => Math.max(mx, (n.x || 0) + (n.type === "parameters" ? 410 : 350)), 36))
@@ -5331,6 +5411,8 @@ export async function renderCanvas(host, ctx, params = {}) {
             state.fallbackStyle = "";
             let graph = normalizeGraphData(data, catalog, recipes);
             if (isBuiltin) graph = randomizeTemplateStyles(graph, catalog);
+            state.onboardingActive = false;
+            state.materializing = false;
             state.graph = ensurePostNode(graph);
             if (state.activePanel === "assistant") state.activePanel = "";
             closeModal();
@@ -5349,6 +5431,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     if (!root.isConnected) {
       document.removeEventListener("click", onDocClick);
       unbindPaste();
+      canvasArchitect.clearAnimTimers();
       xhsBatch.closeReviewStudio();
       novelPromo.closeBibleStudio();
       unsub();
@@ -5380,5 +5463,6 @@ export async function renderCanvas(host, ctx, params = {}) {
   });
 
   renderWorkspace();
+  if (state.onboardingActive) canvasArchitect.paint({ focusInput: true });
   if (state.docId) hydrateLoadedCanvasRuntime();
 }
