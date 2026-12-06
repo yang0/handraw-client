@@ -5088,7 +5088,7 @@ export function createNovelPromoController({
               void openMultiChapterBiblePlanModal({
                 bookNode: node,
                 bookId: node.bookId,
-                segmentIndices: Array.isArray(node.selectedSegments) && node.selectedSegments.length ? node.selectedSegments : [],
+                segmentIndices: [],
               });
             },
           }, "🎭 跨章圣经与造型调度（多章窗口 + 衔接锚点）")
@@ -6967,7 +6967,7 @@ export function createNovelPromoController({
             void openMultiChapterBiblePlanModal({
               bookNode: bkForModal,
               bookId: bid,
-              segmentIndices: Array.isArray(bkForModal?.selectedSegments) ? bkForModal.selectedSegments : [],
+              segmentIndices: bkForModal?.runMode === "multi" && Array.isArray(bkForModal?.selectedSegments) ? bkForModal.selectedSegments : [],
             });
           },
         }, "🎭 跨章圣经与造型"),
@@ -8284,7 +8284,7 @@ export function createNovelPromoController({
             void openMultiChapterBiblePlanModal({
               bookNode: bkForModal,
               bookId: bid,
-              segmentIndices: Array.isArray(bkForModal?.selectedSegments) ? bkForModal.selectedSegments : [],
+              segmentIndices: bkForModal?.runMode === "multi" && Array.isArray(bkForModal?.selectedSegments) ? bkForModal.selectedSegments : [],
             });
           },
         }, "🎭 跨章圣经与造型"),
@@ -8382,7 +8382,7 @@ export function createNovelPromoController({
           class: "pc-link-btn",
           title: "按多章窗口（如 1~3 章、4~6 章并以前章作只读衔接锚点）联合构建圣经与 AI 多造型调度表 (#373)",
           onClick: () => {
-            const picked = Array.isArray(linkedBkForBible.selectedSegments) && linkedBkForBible.selectedSegments.length
+            const picked = linkedBkForBible.runMode === "multi" && Array.isArray(linkedBkForBible.selectedSegments) && linkedBkForBible.selectedSegments.length
               ? linkedBkForBible.selectedSegments
               : [];
             void openMultiChapterBiblePlanModal({
@@ -9495,14 +9495,23 @@ export function createNovelPromoController({
       return;
     }
 
+    const activeSegRaw = Number.isFinite(Number(targetBookNode?.sliceSegmentStart)) && Number(targetBookNode?.sliceSegmentStart) >= 0
+      ? Number(targetBookNode.sliceSegmentStart)
+      : (Number.isFinite(Number(sNode?.sliceSegmentStart)) && Number(sNode?.sliceSegmentStart) >= 0
+          ? Number(sNode.sliceSegmentStart)
+          : -1);
+    const activeSegIdx = activeSegRaw >= 0 && activeSegRaw < allSegs.length ? activeSegRaw : -1;
+
     let selectedSet = new Set(
       (Array.isArray(segmentIndices) ? segmentIndices : [])
         .map((x) => Number(x))
         .filter((x) => Number.isInteger(x) && x >= 0 && x < allSegs.length)
     );
     if (!selectedSet.size) {
-      const firstUnadapted = allSegs.find((sg) => !sg.adapted)?.index ?? 0;
-      for (let i = firstUnadapted; i < Math.min(allSegs.length, firstUnadapted + 3); i++) {
+      const startAnchor = activeSegIdx >= 0
+        ? activeSegIdx
+        : (allSegs.find((sg) => !sg.adapted)?.index ?? 0);
+      for (let i = startAnchor; i < Math.min(allSegs.length, startAnchor + 3); i++) {
         selectedSet.add(i);
       }
     }
@@ -9850,6 +9859,21 @@ export function createNovelPromoController({
         }, `${isAnc ? "🔒" : ""}${sg.index + 1}`));
       });
 
+      const quickCurOnlyBtn = activeSegIdx >= 0 ? el("button", {
+        type: "button",
+        class: "pc-link-btn",
+        style: { fontSize: "11px" },
+        disabled: scanning,
+        title: `只选中画布当前第 ${activeSegIdx + 1} 章`,
+        onClick: () => {
+          selectedSet = new Set([activeSegIdx]);
+          anchorMode = "auto";
+          paintHeader();
+          paintRail();
+          if (!plan) paintMain();
+        },
+      }, `仅第${activeSegIdx + 1}章`) : null;
+
       const quickClearBtn = el("button", {
         type: "button",
         class: "pc-link-btn",
@@ -9911,7 +9935,7 @@ export function createNovelPromoController({
         el("div", { class: "col", style: { gap: "6px" } },
           el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "6px" } },
             el("strong", { style: { fontSize: "12.5px" } }, "1. 目标规划章节（建议 3~5 章）"),
-            el("div", { class: "row", style: { gap: "8px" } }, quickClearBtn, quickNextBtn)
+            el("div", { class: "row", style: { gap: "8px" } }, quickCurOnlyBtn, quickClearBtn, quickNextBtn)
           ),
           chipWrap,
           el("span", { class: "muted", style: { fontSize: "11px", lineHeight: "1.45" } }, "示例：先点选 1~3 章扫描；下次点「下一批 3 章」自动变为 4~6 章，并以第 3 章作只读衔接锚点。")
@@ -11431,7 +11455,7 @@ export function createNovelPromoController({
           void openMultiChapterBiblePlanModal({
             bookNode: bkNode,
             bookId: stepBookId,
-            segmentIndices: Array.isArray(bkNode?.selectedSegments) ? bkNode.selectedSegments : [],
+            segmentIndices: bkNode?.runMode === "multi" && Array.isArray(bkNode?.selectedSegments) ? bkNode.selectedSegments : [],
           });
         },
       }, "🎭 跨章圣经与造型"));
