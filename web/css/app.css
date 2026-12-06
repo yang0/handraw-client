@@ -12715,3 +12715,63 @@ html.no-popover .autoshare-popover.is-popover-open {
   font-weight: 700;
   flex-shrink: 0;
 }
+
+/* ======================== Studio Recipe Visual Preview & Plan Strip (#377) ======================== */
+.sc-plan-style-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px 2px 4px;
+}
+.sc-plan-style-thumb {
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  object-fit: cover;
+}
+.sc-recipe-visual-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 18px;
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--line));
+  background: var(--surface);
+  max-width: 560px;
+}
+.sc-recipe-visual-thumbs {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
+}
+.sc-recipe-visual-fig {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  max-width: 148px;
+}
+.sc-recipe-visual-fig img {
+  width: 120px;
+  height: 96px;
+  object-fit: cover;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+}
+.sc-recipe-visual-fig figcaption {
+  font-size: 11.5px;
+  color: var(--ink-2);
+  text-align: center;
+  line-height: 1.3;
+}
+.sc-recipe-visual-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  font-size: 12.5px;
+}

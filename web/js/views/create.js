@@ -1,4 +1,4 @@
-import { api, bindLocalImgFallback, clear, closeModal, el, ensureLoggedIn, galleryImg, isSiteImageModelRef, localImg, money, onEvent, openURL, packImg, showModal, toast } from "../api.js";
+import { api, bindLocalImgFallback, clear, closeModal, el, ensureLoggedIn, galleryImg, isLoggedIn, isSiteImageModelRef, localImg, money, onEvent, openURL, packImg, showModal, toast } from "../api.js";
 import { openMediaLightbox, revealWorkPath } from "../lightbox.js";
 import { createAutoShareMicroPill, createAutoShareTargetRibbon } from "../autoshare.js";
 import {
@@ -286,6 +286,39 @@ export async function renderCreate(root, ctx, params = {}) {
   const siteBase = String(settings.siteBase || "https://handraw-style.com").replace(/\/+$/, "");
   let economyState = parseEconomy(balRes);
   let needsBalanceRefreshOnFocus = false;
+  let latestUnitQuote = null;
+  let lastQuoteKey = "";
+
+  function findSelectedByokModel(ref) {
+    const s = String(ref || "").trim();
+    if (!s || s.startsWith("site:")) return null;
+    const idx = s.indexOf(":");
+    if (idx <= 0) return null;
+    const pid = s.slice(0, idx);
+    const mid = s.slice(idx + 1);
+    const prov = (modRes.providers || []).find((p) => p?.id === pid);
+    return prov?.models?.find((m) => m?.id === mid) || null;
+  }
+
+  function formatBatchCostLabel(count = 1) {
+    const n = Math.max(1, Number(count) || 1);
+    if (!isSiteImageModelRef(state.modelRef)) {
+      const bm = findSelectedByokModel(state.modelRef);
+      if (bm?.priceCents > 0) return `预估 ${money(bm.priceCents * n)}（第三方接口）`;
+      return "自带接口直出";
+    }
+    if (!isLoggedIn()) return "登录享免费额度";
+    if (!latestUnitQuote) return `${state.resolution.toUpperCase()} 计费`;
+    const unitCents = Number(latestUnitQuote.unitCents || latestUnitQuote.totalCents || 0);
+    const freeAvail = Number(economyState?.tier1k?.remaining || latestUnitQuote.freeCount || 0);
+    if (state.resolution === "1k" && freeAvail >= n) return `免额抵扣 ${n} 张`;
+    if (unitCents > 0) {
+      const paidCnt = state.resolution === "1k" ? Math.max(0, n - Math.max(0, freeAvail)) : n;
+      if (paidCnt === 0) return `免额抵扣 ${n} 张`;
+      return `预计 ${money(unitCents * paidCnt)}`;
+    }
+    return "官网计费";
+  }
 
   const p = params.preset || params.recipe || {};
   const session = studioSession(host, "studio", {
@@ -930,6 +963,16 @@ export async function renderCreate(root, ctx, params = {}) {
         }, "×")
       ));
     });
+    if ((localRefs.length > 0 || gRefs.length > 0) && !isSiteImageModelRef(state.modelRef)) {
+      const bm = findSelectedByokModel(state.modelRef);
+      if (bm && !bm.canRefImage && !bm.canEdit) {
+        refsStrip.appendChild(el("span", {
+          class: "badge badge-warn",
+          style: { alignSelf: "center", fontSize: "11.5px" },
+          title: "可在「设置 → 第三方接口」中为该模型勾选垫图/编辑，或直接切换为网站模型",
+        }, "⚠ 所选第三方模型未标记支持参考图垫图"));
+      }
+    }
     syncClearBtn();
   }
 
@@ -1497,11 +1540,28 @@ export async function renderCreate(root, ctx, params = {}) {
         onClick: () => cancelTurnRunning(turn),
       }, "停止生成"));
     } else if (pendingItems.length > 0) {
+      if (isMulti && pendingItems.length === total && items[0]) {
+        actions.appendChild(el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          title: "先只生成第 1 张作为样片确认画风效果，满意后再批量生成其余分镜",
+          onClick: () => {
+            state.selectedItemIndex = 0;
+            state.viewMode = "focused";
+            lastStageRenderKey = "";
+            renderOutput();
+            generateTurnItems(turn, [items[0]], false);
+          },
+        }, "🧪 先试第 1 张样片"));
+      }
+      const costHint = formatBatchCostLabel(pendingItems.length);
       actions.appendChild(el("button", {
         type: "button",
         class: "btn btn-sm btn-primary",
         onClick: () => generateTurnItems(turn, pendingItems, false),
-      }, pendingItems.length === total ? `开始生成全部 ${total} 张` : `继续生成剩余 ${pendingItems.length} 张`));
+      }, pendingItems.length === total
+        ? `🚀 确认生成全部 ${total} 张（${costHint}）`
+        : `继续生成剩余 ${pendingItems.length} 张（${costHint}）`));
     } else if (total > 0) {
       actions.appendChild(el("button", {
         type: "button",
@@ -1519,10 +1579,13 @@ export async function renderCreate(root, ctx, params = {}) {
     const styleBadge = (() => {
       if (!styleLabel) return null;
       const fullLabel = styleLabel + (common.style2 ? ` + ${common.style2}` : "");
+      const thumbNode = styleObj?.image
+        ? el("img", { src: packImg(styleObj.image, 120), alt: "", class: "sc-plan-style-thumb" })
+        : null;
       if (!state.style) {
         return el("button", {
           type: "button",
-          class: "badge",
+          class: "badge sc-plan-style-badge",
           style: { cursor: "pointer", border: "1px dashed var(--line)" },
           title: "当前为 AI 按内容自动推荐的画风；点击可锁定到左侧沿用",
           onClick: () => {
@@ -1534,9 +1597,9 @@ export async function renderCreate(root, ctx, params = {}) {
             session.persist();
             toast(`已锁定画风「${fullLabel}」到左侧`);
           },
-        }, `✨ 推荐：${fullLabel} · 锁定`);
+        }, thumbNode, el("span", null, `✨ 推荐：${fullLabel} · 锁定`));
       }
-      return el("span", { class: "badge" }, fullLabel);
+      return el("span", { class: "badge sc-plan-style-badge" }, thumbNode, el("span", null, fullLabel));
     })();
     const meta = isDirectTurn
       ? el("div", { class: "sc-meta-chips" },
@@ -1639,24 +1702,33 @@ export async function renderCreate(root, ctx, params = {}) {
       return;
     }
 
-    stageBox.appendChild(el("div", { class: "sc-empty-state" },
-      el("div", { class: "sc-empty-icon", "aria-hidden": "true" }, "✦"),
-      el("h2", { class: "sc-empty-title" }, "让灵感从这里开始"),
-      el("p", { class: "muted sc-empty-desc" },
-        "直接描述想画的画面，支持单张精绘或一次规划多张系列图（如「画 4 张…」或分行输入多条场景）。左侧留空画风时将自动为你推荐。"
-      ),
-      previewChips.length
-        ? el("div", { class: "sc-empty-recipe-chips" },
-            ...previewChips.map((ch) => el("div", { class: "make-image-chip" },
-              ch.img ? el("img", { src: ch.img, alt: "" }) : null,
-              el("span", null, ch.label)
-            )),
-            el("span", { class: "badge" }, `${state.mode ? `${MODE_LABELS[state.mode] || state.mode} · ` : ""}${state.ratio} · ${state.resolution.toUpperCase()}`)
-          )
-        : el("div", { class: "row", style: { justifyContent: "center", gap: "6px" } },
-            el("span", { class: "badge" }, "画风：AI 自动推荐（也可左侧自选）"),
-            el("span", { class: "badge" }, `${state.mode ? `${MODE_LABELS[state.mode] || state.mode} · ` : ""}${state.ratio} · ${state.resolution.toUpperCase()}`)
+    const visualPreviewCard = previewChips.length
+      ? el("div", { class: "sc-recipe-visual-card" },
+          el("div", { class: "sc-recipe-visual-thumbs" },
+            ...previewChips.filter((c) => c.img).slice(0, 3).map((ch) => el("figure", { class: "sc-recipe-visual-fig" },
+              el("img", { src: ch.img, alt: ch.label }),
+              el("figcaption", null, ch.label)
+            ))
           ),
+          el("div", { class: "sc-recipe-visual-meta" },
+            el("strong", null, "零费用配方效果预览"),
+            el("span", { class: "muted" }, `${state.mode ? `${MODE_LABELS[state.mode] || state.mode} · ` : ""}${state.ratio} · ${state.resolution.toUpperCase()} · 单张${formatBatchCostLabel(1)}`)
+          )
+        )
+      : null;
+
+    stageBox.appendChild(el("div", { class: "sc-empty-state" },
+      visualPreviewCard || el("div", { class: "sc-empty-icon", "aria-hidden": "true" }, "✦"),
+      el("h2", { class: "sc-empty-title" }, visualPreviewCard ? "已选定视觉配方 · 输入主题即可出图" : "让灵感从这里开始"),
+      el("p", { class: "muted sc-empty-desc" },
+        "直接描述想画的画面，单张一键直出；多张（如「画 4 张…」）会先展示分镜网格与总价供你确认后再扣费。"
+      ),
+      !visualPreviewCard
+        ? el("div", { class: "row", style: { justifyContent: "center", gap: "6px", flexWrap: "wrap" } },
+            el("span", { class: "badge" }, "画风：AI 自动推荐（也可左侧自选）"),
+            el("span", { class: "badge" }, `${state.mode ? `${MODE_LABELS[state.mode] || state.mode} · ` : ""}${state.ratio} · ${state.resolution.toUpperCase()} · ${formatBatchCostLabel(1)}`)
+          )
+        : null,
       exampleWrap
     ));
   }
@@ -1749,14 +1821,38 @@ export async function renderCreate(root, ctx, params = {}) {
           : null
       ));
     } else if (item.status === "failed" || item.status === "canceled") {
+      const isByokModel = !isSiteImageModelRef(state.modelRef);
+      const fallbackSiteRef = String(modRes.defaultModel || "").startsWith("site:") ? modRes.defaultModel : "site:gpt-image-2.6";
       body.appendChild(el("div", { class: "sc-stage-status" },
         el("span", { class: "badge badge-err" }, item.status === "canceled" ? "已取消" : "生成失败"),
         el("p", { class: "muted sc-stage-subject-preview" }, item.error || item.subject || "未能完成绘制"),
-        el("button", {
-          type: "button",
-          class: "btn btn-sm btn-primary",
-          onClick: () => retryOrGenerateItem(turn, item),
-        }, "重试这张")
+        el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap", justifyContent: "center" } },
+          el("button", {
+            type: "button",
+            class: "btn btn-sm btn-primary",
+            onClick: () => retryOrGenerateItem(turn, item),
+          }, "重试这张"),
+          isByokModel && item.status === "failed"
+            ? el("button", {
+                type: "button",
+                class: "btn btn-sm",
+                onClick: async () => {
+                  state.modelRef = fallbackSiteRef;
+                  modelSel.value = fallbackSiteRef;
+                  refreshQuote();
+                  session.persist();
+                  await generateTurnItems(turn, [item], false);
+                },
+              }, "☁ 切换网站模型重试")
+            : null,
+          isByokModel && item.status === "failed"
+            ? el("button", {
+                type: "button",
+                class: "btn btn-sm",
+                onClick: () => ctx.go("settings", { tab: "settings-models" }),
+              }, "⚙ 检查接口配置")
+            : null
+        )
       ));
     } else {
       body.appendChild(el("div", { class: "sc-stage-status sc-stage-idle" },
@@ -2044,6 +2140,19 @@ export async function renderCreate(root, ctx, params = {}) {
   // ---------- Actions: Resolution Hint, Dice, Recipe, Export, Cancel, Plan & Generate ----------
   function refreshQuote() {
     clear(resHintSlot);
+    renderRefs();
+    const qKey = `${state.modelRef}|${state.resolution}`;
+    if (qKey !== lastQuoteKey) {
+      lastQuoteKey = qKey;
+      api("POST", "/api/quote", { modelRef: state.modelRef, resolution: state.resolution, count: 1 })
+        .then((q) => {
+          if (!root.isConnected || `${state.modelRef}|${state.resolution}` !== qKey) return;
+          latestUnitQuote = q;
+          if (!currentTurn()) renderEmptyOrThinking();
+          else renderPlanStrip();
+        })
+        .catch(() => {});
+    }
     const hint = computeResolutionHint({
       loggedIn: Boolean(economyState?.loggedIn),
       modelRef: state.modelRef,
@@ -2419,10 +2528,13 @@ export async function renderCreate(root, ctx, params = {}) {
         items: plannedItems,
       };
 
+      const isMultiPlan = plannedItems.length > 1;
+      const shouldPauseForReview = isMultiPlan && !settings.autoGenerateMultiPlan;
+
       state.turns = [...(state.turns || []), turn];
       state.activeTurnIndex = state.turns.length - 1;
       state.selectedItemIndex = 0;
-      state.viewMode = "focused";
+      state.viewMode = shouldPauseForReview ? "grid" : "focused";
       state.composerMode = "chat";
       lastStageRenderKey = "";
 
@@ -2431,8 +2543,13 @@ export async function renderCreate(root, ctx, params = {}) {
       renderAll();
       session.persist();
 
-      // Immediately start generating the planned items (single or multi)
-      await generateTurnItems(turn, turn.items, false);
+      // Single-image turns generate immediately; multi-image turns pause on the
+      // storyboard review grid ("先看到，再花钱" #377) unless user opted into auto-start.
+      if (shouldPauseForReview) {
+        toast(`已规划 ${plannedItems.length} 张分镜方案，可先试第 1 张样片或点击「确认生成全部」`);
+      } else {
+        await generateTurnItems(turn, turn.items, false);
+      }
     } catch (e) {
       isPlanning = false;
       planningPrompt = "";

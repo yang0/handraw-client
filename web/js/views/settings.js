@@ -1157,6 +1157,7 @@ export async function renderSettings(root, ctx, params = {}) {
   const trayChk = el("input", { id: "pref-tray", name: "minimizeToTray", type: "checkbox", checked: Boolean(settings.minimizeToTray) });
   const launchAtLoginChk = el("input", { id: "pref-launch-at-login", name: "launchAtLogin", type: "checkbox", checked: Boolean(settings.launchAtLogin) });
   const autoSyncChk = el("input", { id: "pref-auto-sync", name: "autoSyncResources", type: "checkbox", checked: Boolean(settings.autoSyncResources) });
+  const autoGenMultiChk = el("input", { id: "pref-auto-gen-multi", name: "autoGenerateMultiPlan", type: "checkbox", checked: Boolean(settings.autoGenerateMultiPlan) });
   const publicChk = el("input", { id: "pref-public-gen", name: "publicSiteGenerations", type: "checkbox", checked: !settings.keepSiteGenerationsPrivate });
   const telemetryChk = el("input", { id: "pref-telemetry", name: "telemetryEnabled", type: "checkbox", checked: !settings.telemetryDisabled });
   const prefStatus = el("span", { class: "muted", role: "status", "aria-live": "polite" });
@@ -1237,6 +1238,7 @@ export async function renderSettings(root, ctx, params = {}) {
           minimizeToTray: trayChk.checked,
           launchAtLogin: launchAtLoginChk.checked,
           autoSyncResources: autoSyncChk.checked,
+          autoGenerateMultiPlan: autoGenMultiChk.checked,
           keepSiteGenerationsPrivate: !publicChk.checked,
           telemetryDisabled: !telemetryChk.checked,
         };
@@ -1288,7 +1290,8 @@ export async function renderSettings(root, ctx, params = {}) {
       el("div", { class: "settings-checks" },
         el("label", { for: "pref-launch-at-login", class: "settings-check" }, launchAtLoginChk, el("span", null, "开机自动启动（后台托盘待命、随时唤出，也方便从 X 等平台随时一键收集提示词）")),
         el("label", { for: "pref-tray", class: "settings-check" }, trayChk, el("span", null, "关闭主窗口时最小化到系统托盘")),
-        el("label", { for: "pref-auto-sync", class: "settings-check" }, autoSyncChk, el("span", null, "登录后自动同步自定义画风"))
+        el("label", { for: "pref-auto-sync", class: "settings-check" }, autoSyncChk, el("span", null, "登录后自动同步自定义画风")),
+        el("label", { for: "pref-auto-gen-multi", class: "settings-check" }, autoGenMultiChk, el("span", null, "多图规划完成后立即自动开画（默认关闭：多图先展示分镜网格与总价预览，确认后再花钱）"))
       )
     ),
     el("fieldset", { class: "settings-fieldset settings-privacy-fieldset" },
@@ -2415,11 +2418,19 @@ function openProviderModal(existing, onSaved) {
         detail
       );
       testViews.set(m.id, { button: testButton, remove: removeButton, progress, message, elapsed, detail, feedback });
+      const looksTextOnly = !isText
+        && /(?:^|[\/_-])(?:deepseek-(?:chat|reasoner|r1|v\d)|claude-\d|qwen2?\.5-(?:coder|math|instruct)|glm-4-(?:plus|air|flash)|llama-3)/i.test(m.id)
+        && !/(?:image|img|flux|sd|dall|paint|draw|kolors|seedream|jimeng|cogview|wanx|recraft|ideogram|midjourney)/i.test(m.id);
       modelsWrap.appendChild(el("div", { class: "col provider-model-entry", style: { gap: "6px", background: "var(--paper)", padding: "7px 9px", borderRadius: "8px", minWidth: 0, border: "1px solid var(--line)" } },
         el("div", { class: "row", style: { justifyContent: "space-between", gap: "8px", flexWrap: "wrap" } },
           el("span", { class: "mono", style: { fontSize: "12px", fontWeight: "600", overflowWrap: "anywhere" } }, m.id),
           controls
         ),
+        looksTextOnly
+          ? el("div", { class: "muted", style: { fontSize: "11.5px", color: "var(--warn, #9a6700)" } },
+              "⚠ 该模型名称像纯文本对话模型；若不支持 /images/generations 生图接口，请切换为「💬 文字」以免生图报 404/403。"
+            )
+          : null,
         feedback
       ));
     });
