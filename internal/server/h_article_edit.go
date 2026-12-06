@@ -73,7 +73,7 @@ func appendArticleHistory(msgs []providers.ChatMessage, history []articleEditHis
 
 func (s *Server) executeHostChatWithJSONFallback(ctx context.Context, req hostChatRequest) (map[string]any, error) {
 	res, err := s.executeHostChat(ctx, req)
-	if err != nil && req.JSONMode {
+	if err != nil && req.JSONMode && ctx.Err() == nil {
 		retry := req
 		retry.JSONMode = false
 		if retryRes, retryErr := s.executeHostChat(ctx, retry); retryErr == nil {

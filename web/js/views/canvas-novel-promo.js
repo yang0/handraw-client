@@ -1,4 +1,4 @@
-import { api, clear, closeModal, copyText, el, localImg, remoteThumb, showModal, showStackedModal, toast } from "../api.js";
+import { api, clear, closeModal, copyText, el, getToken, localImg, remoteThumb, showModal, showStackedModal, toast } from "../api.js";
 import { preflightGeneratePermissions } from "../economy.js";
 import { openMediaLightbox, revealWorkPath } from "../lightbox.js";
 import { createTextModelPicker } from "../skills-ui.js";
@@ -9529,6 +9529,31 @@ export function createNovelPromoController({
     let applying = false;
     let activeTab = "looks"; // looks | assets
     let lastError = "";
+    let scanModelRef = String(sNode?.modelRef || modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "").trim();
+    let scanAbortCtrl = null;
+    let scanStartedAt = 0;
+    let scanTickTimer = null;
+    let scanElapsedSec = 0;
+    let lastScanMeta = null;
+
+    const stopScanTimer = () => {
+      if (scanTickTimer) {
+        clearInterval(scanTickTimer);
+        scanTickTimer = null;
+      }
+    };
+    const abortActiveScan = ({ silent = false } = {}) => {
+      if (scanAbortCtrl) {
+        try { scanAbortCtrl.abort(); } catch {}
+        scanAbortCtrl = null;
+      }
+      stopScanTimer();
+      if (scanning) {
+        scanning = false;
+        if (!silent) toast("已取消本次跨章扫描");
+        paintAll();
+      }
+    };
 
     const headerEl = el("div", { class: "xhs-studio-head" });
     const railEl = el("aside", { class: "pc-batch-bible-rail" });
@@ -9543,6 +9568,7 @@ export function createNovelPromoController({
       if (ev.key === "Escape") closeModalLocal();
     };
     const closeModalLocal = () => {
+      abortActiveScan({ silent: true });
       window.removeEventListener("keydown", onKey);
       overlay.remove();
       if (activeBatchBibleOverlay?.close === closeModalLocal) activeBatchBibleOverlay = null;
@@ -9590,28 +9616,87 @@ export function createNovelPromoController({
         toast("单次跨章规划建议选择 1~10 章（最佳窗口 3~5 章）");
         return;
       }
+      abortActiveScan({ silent: true });
+      const ctrl = new AbortController();
+      scanAbortCtrl = ctrl;
       scanning = true;
       lastError = "";
+      scanStartedAt = Date.now();
+      scanElapsedSec = 0;
+      const clientTimeoutId = setTimeout(() => {
+        try { ctrl.abort(new Error("client_timeout")); } catch {}
+      }, 125000);
+      scanTickTimer = setInterval(() => {
+        if (!scanning) {
+          stopScanTimer();
+          return;
+        }
+        scanElapsedSec = Math.max(0, Math.floor((Date.now() - scanStartedAt) / 1000));
+        const clockEl = mainEl.querySelector("[data-batch-scan-elapsed]");
+        const stageEl = mainEl.querySelector("[data-batch-scan-stage]");
+        const fillEl = mainEl.querySelector("[data-batch-scan-fill]");
+        if (clockEl) clockEl.textContent = `已耗时 ${scanElapsedSec}s`;
+        if (stageEl) {
+          if (scanElapsedSec < 5) stageEl.textContent = "① 正在读取所选章节正文、全书资产总库与只读衔接锚点…";
+          else if (scanElapsedSec < 18) stageEl.textContent = "② 模型正在跨章识别人物别名、评估需要新建的多造型（Look）…";
+          else if (scanElapsedSec < 40) stageEl.textContent = "③ 模型正在编排分章造型调度表、章末状态快照与衔接校对告警…";
+          else stageEl.textContent = `④ 模型仍在深度推理中（已等待 ${scanElapsedSec}s，可随时点「取消扫描」换更快的文本模型或减少章数）…`;
+        }
+        if (fillEl) {
+          const pct = Math.min(94, Math.round(12 + (1 - Math.exp(-scanElapsedSec / 22)) * 82));
+          fillEl.style.width = `${pct}%`;
+        }
+      }, 1000);
       paintAll();
       try {
         const aIdx = resolveAnchorIndex();
-        const res = await api("POST", "/api/canvas/novel/bible/batch-plan", {
-          bookId: effBookId,
-          projectId: getActiveProjectId() || overview?.project?.id || "",
-          segmentIndices: sel,
-          anchorSegmentIndex: aIdx,
-          modelRef: sNode?.modelRef || modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "",
+        const rawResp = await fetch("/api/canvas/novel/bible/batch-plan", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Handraw-Token": getToken(),
+          },
+          body: JSON.stringify({
+            bookId: effBookId,
+            projectId: getActiveProjectId() || overview?.project?.id || "",
+            segmentIndices: sel,
+            anchorSegmentIndex: aIdx,
+            modelRef: scanModelRef,
+          }),
+          signal: ctrl.signal,
         });
+        const rawTxt = await rawResp.text();
+        let res = null;
+        try { res = rawTxt ? JSON.parse(rawTxt) : null; } catch {}
+        if (!rawResp.ok) {
+          throw new Error(res?.error || res?.message || `跨章扫描失败 (HTTP ${rawResp.status})`);
+        }
         plan = res?.plan || null;
         if (!plan) throw new Error("未返回有效跨章规划结果");
         if (!plan.style) {
           plan.style = resolveCanonicalNovelStyle(bNode, dNode) || overview?.project?.style || "";
         }
-        toast(`✨ 跨章圣经与造型扫描完成：${plan.characters?.length || 0} 人物 · ${(plan.characters || []).reduce((n, c) => n + (c.proposedLooks?.length || 0), 0)} 套新造型建议`);
+        lastScanMeta = {
+          model: res?.model || scanModelRef || "默认文本模型",
+          elapsedSec: res?.elapsedMs ? (res.elapsedMs / 1000).toFixed(1) : String(Math.max(1, Math.floor((Date.now() - scanStartedAt) / 1000))),
+        };
+        toast(`✨ 跨章圣经与造型扫描完成（耗时 ${lastScanMeta.elapsedSec}s）：${plan.characters?.length || 0} 人物 · ${(plan.characters || []).reduce((n, c) => n + (c.proposedLooks?.length || 0), 0)} 套新造型建议`);
       } catch (e) {
-        lastError = e?.message || "跨章扫描失败，请重试";
-        toast(lastError);
+        if (ctrl.signal.aborted) {
+          if (ctrl.signal.reason?.message === "client_timeout") {
+            lastError = "AI 跨章扫描等待超时（超过 125 秒）。建议减少单次章节数（如 2~3 章）或在左侧切换更快的文本模型后重试。";
+            toast(lastError);
+          } else {
+            lastError = "";
+          }
+        } else {
+          lastError = e?.message || "跨章扫描失败，请重试";
+          toast(lastError);
+        }
       } finally {
+        clearTimeout(clientTimeoutId);
+        if (scanAbortCtrl === ctrl) scanAbortCtrl = null;
+        stopScanTimer();
         scanning = false;
         paintAll();
       }
@@ -9706,12 +9791,16 @@ export function createNovelPromoController({
           anchorBadge
         ),
         el("div", { class: "xhs-studio-head-right" },
-          el("button", {
+          scanning ? el("button", {
             type: "button",
-            class: "btn btn-sm",
-            disabled: scanning || applying || sel.length === 0,
+            class: "btn btn-sm btn-danger",
+            onClick: () => abortActiveScan(),
+          }, "⏹ 取消扫描") : el("button", {
+            type: "button",
+            class: "btn btn-sm" + (plan ? "" : " btn-primary"),
+            disabled: applying || sel.length === 0,
             onClick: () => { void runBatchScan(); },
-          }, scanning ? "⏳ AI 跨章扫描中…" : (plan ? "↻ 重新扫描" : "✨ 开始 AI 跨章扫描")),
+          }, plan ? "↻ 重新扫描" : `✨ 开始 AI 跨章扫描 (${sel.length} 章)`),
           plan ? el("button", {
             type: "button",
             class: "btn btn-sm" + (typeof onAppliedAndRun === "function" ? "" : " btn-primary"),
@@ -9750,19 +9839,35 @@ export function createNovelPromoController({
           },
           title: `${sg.title}${isAnc ? "（当前只读衔接锚点）" : ""}`,
           onClick: () => {
+            if (scanning) return;
             if (isSel) selectedSet.delete(sg.index);
             else if (selectedSet.size < 10) selectedSet.add(sg.index);
             else toast("单次跨章窗口最多选 10 章（建议 3~5 章）");
             paintHeader();
             paintRail();
+            if (!plan) paintMain();
           },
         }, `${isAnc ? "🔒" : ""}${sg.index + 1}`));
       });
+
+      const quickClearBtn = el("button", {
+        type: "button",
+        class: "pc-link-btn",
+        style: { fontSize: "11px" },
+        disabled: scanning,
+        onClick: () => {
+          selectedSet = new Set();
+          paintHeader();
+          paintRail();
+          if (!plan) paintMain();
+        },
+      }, "清空");
 
       const quickNextBtn = el("button", {
         type: "button",
         class: "pc-link-btn",
         style: { fontSize: "11px" },
+        disabled: scanning,
         title: "快速向后滑动 3 章（自动将上一批最后一章设为只读衔接锚点）",
         onClick: () => {
           const curSel = getSortedSelected();
@@ -9772,11 +9877,12 @@ export function createNovelPromoController({
           anchorMode = "auto";
           paintHeader();
           paintRail();
+          if (!plan) paintMain();
         },
       }, "下一批 3 章 →");
 
       // 2. Read-only continuity anchor selector
-      const anchorSel = el("select", { class: "select", style: { width: "100%", fontSize: "12px" } },
+      const anchorSel = el("select", { class: "select", disabled: scanning, style: { width: "100%", fontSize: "12px" } },
         el("option", { value: "auto", selected: anchorMode === "auto" }, sel[0] > 0 ? `自动：第 ${sel[0]} 章（只读衔接锚点）` : "自动：无前置章（首段建库）"),
         el("option", { value: "none", selected: anchorMode === "none" }, "不启用前置衔接锚点"),
         ...allSegs.filter((sg) => !selectedSet.has(sg.index)).map((sg) => el("option", {
@@ -9788,16 +9894,27 @@ export function createNovelPromoController({
         anchorMode = anchorSel.value;
         paintHeader();
         paintRail();
+        if (!plan) paintMain();
       });
+
+      const batchModelPicker = createTextModelPicker(
+        modRes,
+        scanModelRef,
+        "canvas",
+        (val) => {
+          scanModelRef = val;
+        }
+      );
+      batchModelPicker.el.style.width = "100%";
 
       railEl.append(
         el("div", { class: "col", style: { gap: "6px" } },
-          el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center" } },
+          el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "6px" } },
             el("strong", { style: { fontSize: "12.5px" } }, "1. 目标规划章节（建议 3~5 章）"),
-            quickNextBtn
+            el("div", { class: "row", style: { gap: "8px" } }, quickClearBtn, quickNextBtn)
           ),
           chipWrap,
-          el("span", { class: "muted", style: { fontSize: "11px", lineHeight: "1.45" } }, "示例：先规划 1~3 章；下一批点「下一批 3 章」自动变为 4~6 章，并以第 3 章作只读衔接锚点。")
+          el("span", { class: "muted", style: { fontSize: "11px", lineHeight: "1.45" } }, "示例：先点选 1~3 章扫描；下次点「下一批 3 章」自动变为 4~6 章，并以第 3 章作只读衔接锚点。")
         ),
         el("div", { class: "col", style: { gap: "6px" } },
           el("strong", { style: { fontSize: "12.5px" } }, "2. 只读衔接校对锚点"),
@@ -9805,6 +9922,10 @@ export function createNovelPromoController({
           el("div", { class: "pc-batch-bible-anchor-box muted" },
             "🔒 只读保护原则：锚点章仅用于提供章末服化/地点/伤势状态供 AI 校对连续性，绝不会覆写或改动前章已锁定的定妆与分镜。"
           )
+        ),
+        el("div", { class: "col", style: { gap: "5px" } },
+          el("strong", { style: { fontSize: "12.5px" } }, "3. 分析用文本模型"),
+          batchModelPicker.el
         )
       );
 
@@ -9826,29 +9947,74 @@ export function createNovelPromoController({
 
     const paintMain = () => {
       clear(mainEl);
+      const sel = getSortedSelected();
+      const aIdx = resolveAnchorIndex();
       if (scanning) {
+        const pct = Math.min(94, Math.round(12 + (1 - Math.exp(-scanElapsedSec / 22)) * 82));
         mainEl.appendChild(
-          el("div", { class: "pc-batch-bible-card", style: { alignItems: "center", padding: "36px 20px", gap: "10px" } },
-            el("strong", { style: { fontSize: "15px" } }, "⏳ AI 正在跨章通读原文、比对全书总库与前章锚点…"),
-            el("span", { class: "muted", style: { fontSize: "12.5px" } }, "正在识别人物别名、评估需要新建的独立造型（Look）、编排每章服化调度表与衔接校对告警，请稍候约 10~25 秒。")
+          el("div", { class: "pc-batch-bible-card", style: { padding: "28px 24px", gap: "12px", maxWidth: "680px", margin: "24px auto", width: "100%" } },
+            el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px" } },
+              el("strong", { style: { fontSize: "15px", color: "var(--accent)" } }, `⚡ AI 正在跨章扫描第 ${sel.map((i) => i + 1).join("、")} 章…`),
+              el("span", { class: "badge badge-accent mono", "data-batch-scan-elapsed": "1" }, `已耗时 ${scanElapsedSec}s`)
+            ),
+            el("div", { class: "pc-xhs-progress-track", style: { height: "8px" } },
+              el("div", { class: "pc-xhs-progress-fill", "data-batch-scan-fill": "1", style: { width: `${pct}%`, transition: "width 0.6s ease" } })
+            ),
+            el("div", { class: "muted", style: { fontSize: "12.5px", lineHeight: "1.6" }, "data-batch-scan-stage": "1" },
+              "① 正在读取所选章节正文、全书资产总库与只读衔接锚点…"
+            ),
+            el("div", { class: "muted mono", style: { fontSize: "11px" } },
+              `模型：${scanModelRef || "默认画布文本模型"} · 锚点：${aIdx >= 0 ? `第 ${aIdx + 1} 章（只读）` : "无前置锚点"} · 最长限时 110s`
+            ),
+            el("div", { class: "row", style: { justifyContent: "flex-end", marginTop: "4px" } },
+              el("button", {
+                type: "button",
+                class: "btn btn-sm btn-danger",
+                onClick: () => abortActiveScan(),
+              }, "⏹ 取消扫描")
+            )
           )
         );
         return;
       }
       if (!plan) {
+        const projChapters = Array.isArray(overview?.project?.chapters) ? overview.project.chapters : [];
+        const selectedPreviewRows = sel.map((idx) => {
+          const sg = allSegs.find((x) => x.index === idx);
+          const chMeta = projChapters.find((c) => Number(c.segmentIndex) === idx || c.seq === idx + 1);
+          const hasDirs = Array.isArray(chMeta?.lookDirectives) && chMeta.lookDirectives.length > 0;
+          return el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", padding: "6px 9px", borderRadius: "7px", background: "var(--paper)", border: "1px solid var(--line)", fontSize: "12px" } },
+            el("span", null, el("strong", null, `第 ${idx + 1} 章`), ` · ${sg?.title || `第 ${idx + 1} 章`}`),
+            el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
+              sg?.runeCount ? el("span", { class: "muted mono", style: { fontSize: "11px" } }, formatRuneCount(sg.runeCount)) : null,
+              hasDirs ? el("span", { class: "badge badge-ok", style: { fontSize: "10.5px" } }, `✓ 已有 ${chMeta.lookDirectives.length} 条造型调度`) : null
+            )
+          );
+        });
+
         mainEl.appendChild(
-          el("div", { class: "pc-batch-bible-card", style: { padding: "24px 20px", gap: "10px" } },
-            el("strong", { style: { fontSize: "15px" } }, "🎭 跨章联合圣经 & AI 多造型调度工作台"),
-            el("div", { class: "muted", style: { fontSize: "12.5px", lineHeight: "1.7" } },
-              "在左侧选好本次要一起建圣经的章节窗口（建议 3~5 章）以及前章只读衔接锚点，点击下方按钮，AI 会一次性输出：\n• 哪些角色需要新建多套独立造型（锁脸换装），哪些只是瞬时微状态（淋湿/沾灰，不浪费生图）；\n• 每一章每个角色该用哪套造型、哪一段中途换装；\n• 与前章结尾衔接的服化/地点冲突告警。"
+          el("div", { class: "pc-batch-bible-card", style: { padding: "22px 20px", gap: "12px" } },
+            el("strong", { style: { fontSize: "15px" } }, "🎭 第一步：确认章节窗口与衔接锚点，然后点开始扫描"),
+            el("div", { class: "muted", style: { fontSize: "12.5px", lineHeight: "1.65" } },
+              "在左侧点选本次要联合设定圣经的章节（推荐每次 3~5 章）与前章只读锚点，确认下方待扫章节无误后点击「✨ 开始 AI 跨章扫描」：\n• AI 将通读本批章节，给出需要新建的独立造型（锁脸换装）与每章造型调度表；\n• 若设定下一批（如 4~6 章），自动把第 3 章作为只读衔接锚点校对服化连续性，绝不修改第 3 章。"
             ),
             lastError ? el("div", { class: "pc-batch-bible-warn" }, `⚠️ ${lastError}`) : null,
-            el("div", { class: "row", style: { marginTop: "4px" } },
+            sel.length
+              ? el("div", { class: "col", style: { gap: "5px" } },
+                  el("span", { class: "muted", style: { fontSize: "11.5px", fontWeight: "600" } },
+                    `本次待扫描章节（共 ${sel.length} 章${aIdx >= 0 ? ` · 🔒 只读锚点：第 ${aIdx + 1} 章` : " · 首次建库"}）：`
+                  ),
+                  ...selectedPreviewRows
+                )
+              : el("div", { class: "pc-batch-bible-warn" }, "请在左侧点选至少 1 个目标章节。"),
+            el("div", { class: "row", style: { gap: "8px", marginTop: "4px", alignItems: "center" } },
               el("button", {
                 type: "button",
                 class: "btn btn-primary",
+                disabled: sel.length === 0,
                 onClick: () => { void runBatchScan(); },
-              }, "✨ 开始 AI 跨章扫描圣经与造型建议")
+              }, sel.length ? `✨ 开始 AI 跨章扫描圣经与造型 (${sel.length} 章)` : "请先在左侧选择章节"),
+              el("span", { class: "muted", style: { fontSize: "11.5px" } }, "扫描期间可实时查看耗时并随时取消")
             )
           )
         );
@@ -10089,10 +10255,6 @@ export function createNovelPromoController({
     };
 
     paintAll();
-    // Auto-start scan immediately when opened with selected chapters so user gets instant AI recommendations!
-    if (getSortedSelected().length > 0) {
-      void runBatchScan();
-    }
   }
 
   async function openMultiChapterAutopilotModal(refNode = null, { onStarted = null } = {}) {

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -487,13 +488,13 @@ func (s *Server) canvasNovelBibleBatchPlan(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
-	// Build target chapters text (budget ~22,000 runes total across selected window)
-	perChapterBudget := 22000 / len(segs)
-	if perChapterBudget > 7000 {
-		perChapterBudget = 7000
+	// Build target chapters text (lean budget ~12,000 runes total for fast, reliable LLM JSON turnaround #380)
+	perChapterBudget := 12000 / len(segs)
+	if perChapterBudget > 4200 {
+		perChapterBudget = 4200
 	}
-	if perChapterBudget < 2200 {
-		perChapterBudget = 2200
+	if perChapterBudget < 1400 {
+		perChapterBudget = 1400
 	}
 	var chaptersBuf strings.Builder
 	chapterTitleByIdx := map[int]string{}
@@ -609,7 +610,10 @@ func (s *Server) canvasNovelBibleBatchPlan(w http.ResponseWriter, r *http.Reques
 	}
 	userMsg.WriteString("\n【本次目标章节原文】\n" + chaptersBuf.String())
 
-	chatRes, err := s.executeHostChatWithJSONFallback(ctx, hostChatRequest{
+	scanStart := time.Now()
+	llmCtx, cancelLLM := context.WithTimeout(ctx, 110*time.Second)
+	defer cancelLLM()
+	chatRes, err := s.executeHostChatWithJSONFallback(llmCtx, hostChatRequest{
 		ModelRef:   strings.TrimSpace(req.ModelRef),
 		Scene:      "canvas",
 		Capability: "text",
@@ -618,6 +622,12 @@ func (s *Server) canvasNovelBibleBatchPlan(w http.ResponseWriter, r *http.Reques
 		JSONMode:   true,
 	})
 	if err != nil {
+		if ctx.Err() == context.Canceled {
+			return nil, bad("已取消跨章圣经扫描")
+		}
+		if llmCtx.Err() == context.DeadlineExceeded {
+			return nil, bad("AI 跨章扫描超时（超过 110 秒），建议减少单次章节数（如 2~3 章）或在左侧切换更快的文本模型后重试")
+		}
 		return nil, err
 	}
 	raw := strings.TrimSpace(asString(chatRes["text"]))
@@ -922,8 +932,9 @@ func (s *Server) canvasNovelBibleBatchPlan(w http.ResponseWriter, r *http.Reques
 	}
 
 	return map[string]any{
-		"plan":  plan,
-		"model": chatRes["model"],
+		"plan":      plan,
+		"model":     chatRes["model"],
+		"elapsedMs": time.Since(scanStart).Milliseconds(),
 	}, nil
 }
 
