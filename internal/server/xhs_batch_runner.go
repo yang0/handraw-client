@@ -1662,6 +1662,7 @@ func (r *XHSBatchRunner) appendNextNovelBookSlice(ctx context.Context, batchID s
 			firstStr(ap.AssetImageModelRef, snapVisual.ModelRef),
 			firstStr(ap.AssetResolution, "1k"),
 			3,
+			true, // legacy quota auto-slice skips ephemeral background extras
 			func(done, total int, label string, _ *NovelBible) {
 				r.setAutopilotStage(batchID, fmt.Sprintf("🎨 圣经定妆：%s", label))
 			},

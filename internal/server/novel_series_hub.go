@@ -93,15 +93,27 @@ func getActiveAutopilotSnapshot(projectID, bookID string) map[string]any {
 	return nil
 }
 
+func hasValidAssetRef(specs []generateItemRef) bool {
+	for _, sp := range specs {
+		if strings.TrimSpace(firstStr(sp.Path, sp.LocalPath)) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // ensureBibleMissingAssetsLockedParallel generates casting reference sheets in parallel
-// (up to maxConcurrency workers) for EVERY unlocked on-stage character (including both core
-// and arc/supporting characters + active period looks), key prop, and scene in chapterBible (#368).
+// (up to maxConcurrency workers) for EVERY unlocked on-stage character (including core,
+// arc, and chapter-listed characters + active period looks), key prop, and scene in chapterBible (#368).
 // Already-locked assets (from prior chapters or Vault) are skipped automatically.
+// When skipEphemeral is false (default for per-chapter canvas autopilot), every asset listed
+// in the chapter Bible is locked so no visible character in Node 3 is ever left ungenerated.
 func (s *Server) ensureBibleMissingAssetsLockedParallel(
 	ctx context.Context,
 	bible *NovelBible,
 	modelRef, resolution string,
 	maxConcurrency int,
+	skipEphemeral bool,
 	onProgress func(done, total int, label string, snap *NovelBible),
 ) (int, error) {
 	if bible == nil {
@@ -125,12 +137,12 @@ func (s *Server) ensureBibleMissingAssetsLockedParallel(
 	var tasks []assetTask
 	for idx := range bible.Characters {
 		ch := &bible.Characters[idx]
-		if strings.EqualFold(strings.TrimSpace(ch.Scope), "ephemeral") {
+		if skipEphemeral && strings.EqualFold(strings.TrimSpace(ch.Scope), "ephemeral") {
 			continue
 		}
 		name := strings.TrimSpace(ch.Name)
 		activeLk := resolveCharacterLookForSlide(*ch, BatchSlidePlan{}, nil)
-		hasActiveRef := len(activeLk.RefSpecs) > 0 || (len(ch.Looks) <= 1 && len(ch.RefSpecs) > 0)
+		hasActiveRef := hasValidAssetRef(activeLk.RefSpecs) || (len(ch.Looks) <= 1 && hasValidAssetRef(ch.RefSpecs))
 		if hasActiveRef {
 			continue
 		}
@@ -169,7 +181,7 @@ func (s *Server) ensureBibleMissingAssetsLockedParallel(
 	}
 	for idx := range bible.Props {
 		pr := &bible.Props[idx]
-		if len(pr.RefSpecs) > 0 || strings.EqualFold(strings.TrimSpace(pr.Scope), "ephemeral") {
+		if hasValidAssetRef(pr.RefSpecs) || (skipEphemeral && strings.EqualFold(strings.TrimSpace(pr.Scope), "ephemeral")) {
 			continue
 		}
 		name := strings.TrimSpace(pr.Name)
@@ -188,7 +200,7 @@ func (s *Server) ensureBibleMissingAssetsLockedParallel(
 	}
 	for idx := range bible.Scenes {
 		sc := &bible.Scenes[idx]
-		if len(sc.RefSpecs) > 0 || strings.EqualFold(strings.TrimSpace(sc.Scope), "ephemeral") {
+		if hasValidAssetRef(sc.RefSpecs) || (skipEphemeral && strings.EqualFold(strings.TrimSpace(sc.Scope), "ephemeral")) {
 			continue
 		}
 		name := strings.TrimSpace(sc.Name)
@@ -267,7 +279,7 @@ func (s *Server) ensureBibleMissingAssetsLockedParallel(
 				if ctx.Err() != nil {
 					return
 				}
-				sheetRes, sErr := s.executeNovelAssetImage(ctx, novelAssetImageReq{
+				assetReq := novelAssetImageReq{
 					Kind:         tk.kind,
 					ID:           tk.id,
 					Name:         tk.name,
@@ -284,7 +296,16 @@ func (s *Server) ensureBibleMissingAssetsLockedParallel(
 					ModelRef:     modelRef,
 					Resolution:   resolution,
 					Wait:         &waitTrue,
-				})
+				}
+				sheetRes, sErr := s.executeNovelAssetImage(ctx, assetReq)
+				// Automatic single retry on transient provider failure / rate-limit so a chapter asset is never silently skipped (#368).
+				if sErr != nil && ctx.Err() == nil && !isCircuitBreakerError(sErr) {
+					select {
+					case <-ctx.Done():
+					case <-time.After(1500 * time.Millisecond):
+						sheetRes, sErr = s.executeNovelAssetImage(ctx, assetReq)
+					}
+				}
 				mu.Lock()
 				doneCnt++
 				lbl := ""
@@ -1395,6 +1416,7 @@ func (s *Server) runPerChapterAutopilotCoordinator(ctx context.Context, sess *no
 				p.ImageModelRef,
 				p.Resolution,
 				3,
+				false, // lock ALL characters/props/scenes listed in this chapter's Bible (#368)
 				func(done, total int, label string, snap *NovelBible) {
 					novelAutopilotMu.Lock()
 					sess.CastingDone = done

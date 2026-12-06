@@ -1295,7 +1295,7 @@ func (s *Server) executeNovelAssetImage(ctx context.Context, req novelAssetImage
 		}, nil
 	}
 
-	waitCtx, cancel := context.WithTimeout(ctx, 150*time.Second)
+	waitCtx, cancel := context.WithTimeout(ctx, 240*time.Second)
 	defer cancel()
 	pollDur := 250 * time.Millisecond
 	if s.XHSBatch != nil && s.XHSBatch.pollInterval > 0 && s.XHSBatch.pollInterval < pollDur {

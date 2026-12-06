@@ -6017,8 +6017,8 @@ export function createNovelPromoController({
       return { triggered: missing.length, missing: missing.length, parallel: true };
     }
 
-    // Await until Node 3's casting queue and in-flight jobs finish (bounded safety timeout 180s)
-    const deadline = Date.now() + 180000;
+    // Await until Node 3's casting queue and in-flight jobs finish (bounded safety timeout 420s for multi-asset chapters)
+    const deadline = Date.now() + 420000;
     await new Promise((resolve) => setTimeout(resolve, 120));
     while (hasActiveAssetWorkForNode(bNode.id) && Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, 400));

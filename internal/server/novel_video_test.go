@@ -1682,6 +1682,13 @@ func TestEnsureBibleMissingAssetsLockedParallelCoversAllUnlockedAssets(t *testin
 				Scope:      "arc",
 				Appearance: "五十多岁清瘦黑袍老者",
 			},
+			{
+				ID:         "char_4",
+				Name:       "舞岩",
+				RoleTag:    "同批弟子",
+				Scope:      "ephemeral", // listed in chapter Bible -> MUST NOT be skipped when skipEphemeral=false!
+				Appearance: "十二岁锦衣华服傲气少年",
+			},
 		},
 		Props: []NovelProp{
 			{ID: "prop_1", Name: "绿液小瓶", Description: "掌心大小的墨绿色暗纹神秘小瓶"},
@@ -1699,6 +1706,7 @@ func TestEnsureBibleMissingAssetsLockedParallelCoversAllUnlockedAssets(t *testin
 		"mockxhs:img-1",
 		"1k",
 		3,
+		false,
 		func(done, total int, _ string, _ *NovelBible) {
 			progressDone = append(progressDone, done)
 			progressTotal = total
@@ -1707,19 +1715,20 @@ func TestEnsureBibleMissingAssetsLockedParallelCoversAllUnlockedAssets(t *testin
 	if err != nil {
 		t.Fatalf("ensureBibleMissingAssetsLockedParallel failed: %v", err)
 	}
-	if genCnt != 4 || progressTotal != 4 {
-		t.Fatalf("expected 4 newly locked assets (2 arc chars + 1 prop + 1 scene), got genCnt=%d total=%d", genCnt, progressTotal)
+	if genCnt != 5 || progressTotal != 5 {
+		t.Fatalf("expected 5 newly locked assets (3 unlocked chars incl. ephemeral + 1 prop + 1 scene), got genCnt=%d total=%d", genCnt, progressTotal)
 	}
 	if bible.Characters[0].RefSpecs[0].Path != "/already/locked/hanli.png" {
 		t.Fatalf("expected already-locked 韩立 refSpec untouched, got %+v", bible.Characters[0].RefSpecs)
 	}
-	if len(bible.Characters[1].RefSpecs) == 0 || len(bible.Characters[2].RefSpecs) == 0 {
-		t.Fatalf("expected both arc characters locked, got ch1=%+v ch2=%+v", bible.Characters[1].RefSpecs, bible.Characters[2].RefSpecs)
+	if len(bible.Characters[1].RefSpecs) == 0 || len(bible.Characters[2].RefSpecs) == 0 || len(bible.Characters[3].RefSpecs) == 0 {
+		t.Fatalf("expected all 3 unlocked characters locked (including ephemeral listed in chapter Bible), got ch1=%+v ch2=%+v ch3=%+v",
+			bible.Characters[1].RefSpecs, bible.Characters[2].RefSpecs, bible.Characters[3].RefSpecs)
 	}
 	if len(bible.Props[0].RefSpecs) == 0 || len(bible.Scenes[0].RefSpecs) == 0 {
 		t.Fatalf("expected prop & scene locked, got prop=%+v scene=%+v", bible.Props[0].RefSpecs, bible.Scenes[0].RefSpecs)
 	}
-	if len(progressDone) < 5 || progressDone[0] != 0 || progressDone[len(progressDone)-1] != 4 {
-		t.Fatalf("expected progress callbacks from 0 to 4, got %v", progressDone)
+	if len(progressDone) < 6 || progressDone[0] != 0 || progressDone[len(progressDone)-1] != 5 {
+		t.Fatalf("expected progress callbacks from 0 to 5, got %v", progressDone)
 	}
 }
