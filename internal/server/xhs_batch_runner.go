@@ -271,13 +271,20 @@ func (r *XHSBatchRunner) Start(doc XHSBatchDoc) (*XHSBatchDoc, error) {
 		}
 	}
 	normalizeBatchDoc(&doc)
+	if doc.NovelAutopilot != nil && doc.NovelAutopilot.Enabled && doc.NovelAutopilot.BookID != "" {
+		if doc.NovelAutopilot.UseSegmentQueue {
+			doc.NovelAutopilot.BookExhausted = len(doc.NovelAutopilot.SegmentQueue) == 0
+		} else if meta, mErr := loadNovelBookMeta(doc.NovelAutopilot.BookID); mErr == nil {
+			doc.NovelAutopilot.BookExhausted = doc.NovelAutopilot.NextStartRune >= meta.TotalRunes
+		}
+	}
 	enabled := 0
 	for _, it := range doc.Items {
 		if it.Enabled && it.Topic != "" {
 			enabled++
 		}
 	}
-	if enabled == 0 {
+	if enabled == 0 && !r.canAutoSliceMoreNovel(&doc) {
 		return nil, bad("请先至少启用 1 条有效选题")
 	}
 	if strings.TrimSpace(doc.VisualConfig.ModelRef) == "" {
@@ -388,7 +395,9 @@ func (r *XHSBatchRunner) StartAutopilot(doc XHSBatchDoc, count int) (*XHSBatchDo
 	}
 
 	if doc.NovelAutopilot != nil && doc.NovelAutopilot.Enabled && doc.NovelAutopilot.BookID != "" {
-		if meta, mErr := loadNovelBookMeta(doc.NovelAutopilot.BookID); mErr == nil {
+		if doc.NovelAutopilot.UseSegmentQueue {
+			doc.NovelAutopilot.BookExhausted = len(doc.NovelAutopilot.SegmentQueue) == 0
+		} else if meta, mErr := loadNovelBookMeta(doc.NovelAutopilot.BookID); mErr == nil {
 			doc.NovelAutopilot.BookExhausted = doc.NovelAutopilot.NextStartRune >= meta.TotalRunes
 		}
 	}
@@ -1142,7 +1151,9 @@ func (r *XHSBatchRunner) runLoop(ctx context.Context, batchID string) {
 					if cur, err := r.loadDoc(batchID); err == nil && cur.Status == "running" {
 						cur.Status = "completed"
 						cur.AutopilotStage = ""
-						if cur.RunQuotaCompleted > 0 {
+						if cur.NovelAutopilot != nil && cur.NovelAutopilot.UseSegmentQueue && len(cur.NovelAutopilot.CompletedSegments) > 0 {
+							cur.PauseReason = fmt.Sprintf("✅ AI 全自动托管已完成所选 %d 章（共 %d 集漫剧与成片），可打开「🎬 剧集与成片检阅台」集中检阅！", len(cur.NovelAutopilot.CompletedSegments), len(cur.Items))
+						} else if cur.RunQuotaCompleted > 0 {
 							cur.PauseReason = fmt.Sprintf("✅ 全书正文已拆解并制作完毕（本轮共连做 %d 篇）", cur.RunQuotaCompleted)
 						} else {
 							cur.PauseReason = ""
@@ -1319,7 +1330,13 @@ func (r *XHSBatchRunner) canAutoSliceMoreNovel(b *XHSBatchDoc) bool {
 		return false
 	}
 	ap := b.NovelAutopilot
-	return ap.Enabled && strings.TrimSpace(ap.BookID) != "" && !ap.BookExhausted
+	if !ap.Enabled || strings.TrimSpace(ap.BookID) == "" || ap.BookExhausted {
+		return false
+	}
+	if ap.UseSegmentQueue {
+		return len(ap.SegmentQueue) > 0
+	}
+	return true
 }
 
 func buildBatchPreviousContext(items []BatchTopicItem) string {
@@ -1517,7 +1534,19 @@ func (r *XHSBatchRunner) appendNextNovelBookSlice(ctx context.Context, batchID s
 	if err != nil {
 		return 0, false, err
 	}
-	if ap.NextStartRune >= meta.TotalRunes {
+	if ap.UseSegmentQueue {
+		if len(ap.SegmentQueue) == 0 {
+			r.mu.Lock()
+			if cur, e := r.loadDoc(batchID); e == nil && cur.NovelAutopilot != nil {
+				cur.NovelAutopilot.BookExhausted = true
+				cur.AutopilotStage = ""
+				_ = r.saveDocLocked(cur)
+				r.emitBatch(cur)
+			}
+			r.mu.Unlock()
+			return 0, true, nil
+		}
+	} else if ap.NextStartRune >= meta.TotalRunes {
 		r.mu.Lock()
 		if cur, e := r.loadDoc(batchID); e == nil && cur.NovelAutopilot != nil {
 			cur.NovelAutopilot.BookExhausted = true
@@ -1536,26 +1565,43 @@ func (r *XHSBatchRunner) appendNextNovelBookSlice(ctx context.Context, batchID s
 	if winRunes < 1500 {
 		winRunes = novelDefaultWindowRunes
 	}
-	sliced := sliceNovelByRuneWindow(meta, content, ap.NextStartRune, winRunes)
+	var sliced map[string]any
+	poppedSegIdx := -1
+	if ap.UseSegmentQueue && len(ap.SegmentQueue) > 0 {
+		poppedSegIdx = ap.SegmentQueue[0]
+		sliced = sliceNovelBySegments(meta, content, poppedSegIdx, poppedSegIdx)
+	} else {
+		sliced = sliceNovelByRuneWindow(meta, content, ap.NextStartRune, winRunes)
+	}
 	sliceText := strings.TrimSpace(asString(sliced["text"]))
 	startRune, _ := sliced["startRune"].(int)
 	endRune, _ := sliced["endRune"].(int)
 	hasMore, _ := sliced["hasMore"].(bool)
 	sliceLabel := strings.TrimSpace(asString(sliced["label"]))
-	if endRune <= ap.NextStartRune {
+	if ap.UseSegmentQueue {
+		hasMore = len(ap.SegmentQueue) > 1
+	} else if endRune <= ap.NextStartRune {
 		endRune = minInt(meta.TotalRunes, ap.NextStartRune+winRunes)
 		hasMore = endRune < meta.TotalRunes
 	}
 	if utf8.RuneCountInString(sliceText) < 30 {
 		r.mu.Lock()
 		if cur, e := r.loadDoc(batchID); e == nil && cur.NovelAutopilot != nil {
-			cur.NovelAutopilot.NextStartRune = meta.TotalRunes
-			cur.NovelAutopilot.BookExhausted = true
+			if ap.UseSegmentQueue && len(cur.NovelAutopilot.SegmentQueue) > 0 {
+				cur.NovelAutopilot.SegmentQueue = cur.NovelAutopilot.SegmentQueue[1:]
+				cur.NovelAutopilot.BookExhausted = len(cur.NovelAutopilot.SegmentQueue) == 0
+			} else {
+				cur.NovelAutopilot.NextStartRune = meta.TotalRunes
+				cur.NovelAutopilot.BookExhausted = true
+			}
 			cur.AutopilotStage = ""
 			_ = r.saveDocLocked(cur)
 			r.emitBatch(cur)
 		}
 		r.mu.Unlock()
+		if ap.UseSegmentQueue {
+			return 0, !hasMore, nil
+		}
 		return 0, true, nil
 	}
 
@@ -1672,12 +1718,32 @@ func (r *XHSBatchRunner) appendNextNovelBookSlice(ctx context.Context, batchID s
 		}
 	}
 
+	if ap.AutoDesignVoices && mergedBible != nil {
+		r.setAutopilotStage(batchID, "🎙️ 正在为本章新登场角色自动匹配专属声线（保留既有角色配音）…")
+		if ensureNovelBibleVoicesConfigured(mergedBible) && strings.TrimSpace(ap.ProjectID) != "" && r.s != nil {
+			if proj, pErr := r.s.loadNovelProject(ap.ProjectID); pErr == nil && proj != nil {
+				if mv := mergeBibleIntoNovelVault(&proj.Vault, mergedBible); mv != nil {
+					proj.Vault = *mv
+					_, _ = r.s.saveNovelProjectDoc(proj)
+				}
+			}
+		}
+	}
+
 	newEpisodes, _ := anRes["episodes"].([]BatchTopicItem)
 	if len(newEpisodes) == 0 {
 		r.mu.Lock()
 		if cur, e := r.loadDoc(batchID); e == nil && cur.NovelAutopilot != nil {
-			cur.NovelAutopilot.NextStartRune = endRune
-			cur.NovelAutopilot.BookExhausted = !hasMore
+			if ap.UseSegmentQueue && len(cur.NovelAutopilot.SegmentQueue) > 0 {
+				cur.NovelAutopilot.SegmentQueue = cur.NovelAutopilot.SegmentQueue[1:]
+				if poppedSegIdx >= 0 {
+					cur.NovelAutopilot.CompletedSegments = append(cur.NovelAutopilot.CompletedSegments, poppedSegIdx)
+				}
+				cur.NovelAutopilot.BookExhausted = len(cur.NovelAutopilot.SegmentQueue) == 0
+			} else {
+				cur.NovelAutopilot.NextStartRune = endRune
+				cur.NovelAutopilot.BookExhausted = !hasMore
+			}
 			cur.AutopilotStage = ""
 			_ = r.saveDocLocked(cur)
 			r.emitBatch(cur)
@@ -1693,13 +1759,17 @@ func (r *XHSBatchRunner) appendNextNovelBookSlice(ctx context.Context, batchID s
 		return 0, false, lErr
 	}
 	baseLen := len(cur.Items)
+	shortChapterLabel := strings.TrimSpace(strings.Split(sliceLabel, "（")[0])
+	if shortChapterLabel == "" {
+		shortChapterLabel = sliceLabel
+	}
 	for i := range newEpisodes {
 		ep := newEpisodes[i]
 		if strings.TrimSpace(ep.ID) == "" {
 			ep.ID = "tp_" + newShortID()
 		}
 		ep.Index = baseLen + i
-		ep.SourceLabel = sliceLabel
+		ep.SourceLabel = firstStr(shortChapterLabel, sliceLabel)
 		ep.AutoAppended = true
 		ep.Enabled = true
 		ep.Status = "pending"
@@ -1713,7 +1783,15 @@ func (r *XHSBatchRunner) appendNextNovelBookSlice(ctx context.Context, batchID s
 		cur.NovelAutopilot.LastSliceEndRune = endRune
 		cur.NovelAutopilot.LastSliceLabel = sliceLabel
 		cur.NovelAutopilot.NextStartRune = endRune
-		cur.NovelAutopilot.BookExhausted = !hasMore
+		if ap.UseSegmentQueue && len(cur.NovelAutopilot.SegmentQueue) > 0 {
+			cur.NovelAutopilot.SegmentQueue = cur.NovelAutopilot.SegmentQueue[1:]
+			if poppedSegIdx >= 0 {
+				cur.NovelAutopilot.CompletedSegments = append(cur.NovelAutopilot.CompletedSegments, poppedSegIdx)
+			}
+			cur.NovelAutopilot.BookExhausted = len(cur.NovelAutopilot.SegmentQueue) == 0
+		} else {
+			cur.NovelAutopilot.BookExhausted = !hasMore
+		}
 	}
 	cur.AutopilotStage = ""
 	if sErr := r.saveDocLocked(cur); sErr != nil {
@@ -1722,6 +1800,10 @@ func (r *XHSBatchRunner) appendNextNovelBookSlice(ctx context.Context, batchID s
 	}
 	savedCopy := *cur
 	r.mu.Unlock()
+
+	if r.s != nil && strings.TrimSpace(ap.ProjectID) != "" {
+		r.s.recordAutopilotChapterInProject(ap.ProjectID, savedCopy.CanvasID, savedCopy.ID, poppedSegIdx, shortChapterLabel, sliceLabel, startRune, endRune, len(newEpisodes), "analyzed")
+	}
 
 	r.syncNovelAutopilotBackToCanvasDoc(&savedCopy, sliceText)
 	r.emitBatch(&savedCopy)

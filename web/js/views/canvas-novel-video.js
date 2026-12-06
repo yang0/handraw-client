@@ -1120,6 +1120,7 @@ export function createNovelVideoController({
   autoSaveExecutedCanvas = null,
   drawEdges = null,
   onVoiceChanged = null,
+  onOpenSeriesTheater = null,
 }) {
   const busyByKey = new Map();
   const renderStampByKey = new Map();
@@ -2595,7 +2596,13 @@ export function createNovelVideoController({
         class: "btn btn-sm",
         disabled: Boolean(activeBusy),
         onClick: () => { void batchRenderAllReadyEpisodes(node, batchId, readyItems); },
-      }, `🚀 批量合成 (${readyItems.length} 集)`) : null
+      }, `🚀 批量合成 (${readyItems.length} 集)`) : null,
+      typeof onOpenSeriesTheater === "function" ? el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        title: "集中查看本书已做章节数，并连续播放检阅全部章节的 MP4 成片",
+        onClick: () => { void onOpenSeriesTheater({ initialBatchId: batchId, initialTopicId: selectedEp?.id || "" }); },
+      }, "🎞️ 全书成片检阅") : null
     );
 
     const engShort = (node.audioEngine || "auto") === "seed_tts_2_0" ? "TTS2.0" : "Seed-Audio";

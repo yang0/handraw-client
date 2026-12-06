@@ -385,6 +385,9 @@ type NovelAutopilotConfig struct {
 	Enabled               bool   `json:"enabled"`                         // 是否在分集列表耗尽时自动从小说书源往后切段续做 (#336)
 	BookID                string `json:"bookId,omitempty"`                // 关联的长篇小说书源 ID
 	ProjectID             string `json:"projectId,omitempty"`             // 关联的连载小说项目 ID
+	UseSegmentQueue       bool   `json:"useSegmentQueue,omitempty"`       // 按精准章节索引队列逐章全自动制作 (#362)
+	SegmentQueue          []int  `json:"segmentQueue,omitempty"`          // 待制作的章节索引队列（0-based） (#362)
+	CompletedSegments     []int  `json:"completedSegments,omitempty"`     // 本轮已拆解入列的章节索引 (#362)
 	NextStartRune         int    `json:"nextStartRune"`                   // 下一段起始字数游标
 	WindowRunes           int    `json:"windowRunes,omitempty"`           // 单次自动切段跨度（默认 12000 字）
 	SplitMode             string `json:"splitMode,omitempty"`             // episodes | single
@@ -397,6 +400,7 @@ type NovelAutopilotConfig struct {
 	Direction             string `json:"direction,omitempty"`
 	AnalyzeModelRef       string `json:"analyzeModelRef,omitempty"`       // 小说拆解文字模型
 	AutoCoreCharacterRefs bool   `json:"autoCoreCharacterRefs,omitempty"` // 新出场核心角色自动先补定妆基准图（默认 false）
+	AutoDesignVoices      bool   `json:"autoDesignVoices,omitempty"`      // 新出场角色自动匹配专属声线（不覆盖已有声线） (#362)
 	AssetImageModelRef    string `json:"assetImageModelRef,omitempty"`    // 新核心角色补定妆图生图模型（空则跟随导演台生图模型）
 	AssetResolution       string `json:"assetResolution,omitempty"`       // 定妆图分辨率（默认 1k）
 	BookExhausted         bool   `json:"bookExhausted,omitempty"`
@@ -1493,6 +1497,15 @@ func normalizeBatchDoc(b *XHSBatchDoc) {
 		ap.AssetImageModelRef = strings.TrimSpace(ap.AssetImageModelRef)
 		if ap.AssetResolution != "2k" && ap.AssetResolution != "4k" {
 			ap.AssetResolution = "1k"
+		}
+		if len(ap.SegmentQueue) > 0 {
+			cleanQ := make([]int, 0, len(ap.SegmentQueue))
+			for _, idx := range ap.SegmentQueue {
+				if idx >= 0 {
+					cleanQ = append(cleanQ, idx)
+				}
+			}
+			ap.SegmentQueue = cleanQ
 		}
 	}
 	b.GateMode = NormalizeGateMode(b.GateMode)

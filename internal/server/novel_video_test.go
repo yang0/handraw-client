@@ -1227,3 +1227,105 @@ func TestMotionComicRendererJitterFreeStagePoseAndSubpixelBlit(t *testing.T) {
 		t.Fatalf("expected normal narration shot frame to be 100%% immune to speech audioImpact camera shake (#359)")
 	}
 }
+
+func TestNovelSeriesOverviewAndAutopilotVoicePreservation(t *testing.T) {
+	srv, stopJobs := setupTestServer(t, "")
+	defer stopJobs()
+
+	// 1. Verify ensureNovelBibleVoicesConfigured binds first-person protagonist narrator,
+	// preserves existing Chapter 1 voicePrompt, and fills unvoiced Chapter 3 new characters (#362).
+	bible := &NovelBible{
+		Title:        "凡人修仙传",
+		Genre:        "古风仙侠",
+		NarrativePOV: "first_person",
+		Characters: []NovelCharacter{
+			{ID: "char_1", Name: "韩立", RoleTag: "男主（第一人称“我”）", VoicePrompt: "十岁质朴农家男童音，尚未变声"},
+			{ID: "char_2", Name: "墨居仁", RoleTag: "师父", Appearance: "五十岁阴鸷清癯老者"},
+		},
+	}
+	if !ensureNovelBibleVoicesConfigured(bible) {
+		t.Fatalf("expected ensureNovelBibleVoicesConfigured to configure narrator binding and unvoiced 墨居仁")
+	}
+	if bible.NarratorMode != "character" || bible.NarratorCharacterID != "char_1" {
+		t.Fatalf("expected first_person protagonist 韩立 bound as narrator, got mode=%q id=%q", bible.NarratorMode, bible.NarratorCharacterID)
+	}
+	if got := bible.Characters[0].EffectiveVoicePrompt(); got != "十岁质朴农家男童音，尚未变声" {
+		t.Fatalf("expected existing 韩立 voicePrompt preserved verbatim, got %q", got)
+	}
+	if bible.Characters[1].EffectiveVoicePrompt() == "" || bible.Characters[1].EffectiveVoiceID() == "" {
+		t.Fatalf("expected unvoiced 墨居仁 to receive automatic voiceId & voicePrompt, got %+v", bible.Characters[1])
+	}
+
+	// 2. Verify SegmentQueue autopilot gating stops cleanly when queue empties (#362).
+	runner := srv.xhsBatch()
+	docWithQueue := &XHSBatchDoc{
+		WorkflowKind: WorkflowKindNovelPromo,
+		NovelAutopilot: &NovelAutopilotConfig{
+			Enabled:         true,
+			BookID:          "nb_demo",
+			UseSegmentQueue: true,
+			SegmentQueue:    []int{0, 1, 2},
+		},
+	}
+	if !runner.canAutoSliceMoreNovel(docWithQueue) {
+		t.Fatalf("expected canAutoSliceMoreNovel=true while SegmentQueue has chapters")
+	}
+	docWithQueue.NovelAutopilot.SegmentQueue = nil
+	if runner.canAutoSliceMoreNovel(docWithQueue) {
+		t.Fatalf("expected canAutoSliceMoreNovel=false once SegmentQueue is empty")
+	}
+
+	// 3. Verify GET /api/canvas/novel/series-overview aggregates chapters, episodes, and rendered MP4s (#361).
+	mp4File := filepath.Join(t.TempDir(), "E01_test.mp4")
+	if err := os.WriteFile(mp4File, []byte("fake-mp4-bytes"), 0o644); err != nil {
+		t.Fatalf("write fake mp4: %v", err)
+	}
+	proj, err := srv.saveNovelProjectDoc(&NovelProject{
+		Title: "凡人修仙传",
+		Chapters: []NovelProjectChapter{
+			{ID: "ch_1", Seq: 1, Title: "第一章 山边小村", Status: "done", EpisodeCount: 1},
+			{ID: "ch_2", Seq: 2, Title: "第二章 青牛镇", Status: "analyzed", EpisodeCount: 1},
+		},
+	})
+	if err != nil {
+		t.Fatalf("save project: %v", err)
+	}
+	batchDoc := XHSBatchDoc{
+		ID:           "xb_series_test",
+		Title:        "《凡人修仙传》多章漫剧",
+		WorkflowKind: WorkflowKindNovelPromo,
+		NovelBible:   &NovelBible{ProjectID: proj.ID, Title: "凡人修仙传"},
+		Status:       "completed",
+		Items: []BatchTopicItem{
+			{ID: "tp_1", Index: 0, SourceLabel: "第一章 山边小村", Topic: "十岁农家娃进山应考", Enabled: true, Status: "done", VideoPath: mp4File, VideoStatus: "done", VideoDurationSec: 42.5},
+			{ID: "tp_2", Index: 1, SourceLabel: "第二章 青牛镇", Topic: "三叔引路酒楼见世面", Enabled: true, Status: "done"},
+		},
+	}
+	rawBatch, _ := json.Marshal(batchDoc)
+	if err := srv.DB.PutDoc(&store.Doc{ID: batchDoc.ID, Kind: xhsBatchDocKind, Name: batchDoc.Title, Data: rawBatch}); err != nil {
+		t.Fatalf("put batch doc: %v", err)
+	}
+
+	rec := doReq(t, srv.Handler(), srv.Token, http.MethodGet, "/api/canvas/novel/series-overview?projectId="+proj.ID, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("series-overview HTTP %d: %s", rec.Code, rec.Body.String())
+	}
+	var ov struct {
+		Title    string                  `json:"title"`
+		Episodes []seriesOverviewEpisode `json:"episodes"`
+		Stats    struct {
+			AdaptedChapterCount int `json:"adaptedChapterCount"`
+			TotalEpisodes       int `json:"totalEpisodes"`
+			RenderedVideoCount  int `json:"renderedVideoCount"`
+		} `json:"stats"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &ov); err != nil {
+		t.Fatalf("unmarshal series-overview: %v", err)
+	}
+	if ov.Stats.AdaptedChapterCount != 2 || ov.Stats.TotalEpisodes != 2 || ov.Stats.RenderedVideoCount != 1 {
+		t.Fatalf("unexpected series-overview stats: %+v", ov.Stats)
+	}
+	if len(ov.Episodes) != 2 || ov.Episodes[0].VideoPath != mp4File {
+		t.Fatalf("unexpected series-overview episodes: %+v", ov.Episodes)
+	}
+}

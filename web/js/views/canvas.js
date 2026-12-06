@@ -2542,6 +2542,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     catalog,
     recipes,
     modRes,
+    novelPromo,
     getDocs: () => docs,
     builtins,
     workspaceArea,

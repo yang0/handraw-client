@@ -1683,6 +1683,24 @@ func (s *Server) autoSynthesizeEpisodeVideo(ctx context.Context, batchID, topicI
 	if err != nil || !b.AutoRenderVideo {
 		return
 	}
+	if b.NovelBible != nil && b.NovelAutopilot != nil && b.NovelAutopilot.AutoDesignVoices {
+		if ensureNovelBibleVoicesConfigured(b.NovelBible) {
+			runner.mu.Lock()
+			if cur, lErr := runner.loadDoc(batchID); lErr == nil {
+				cur.NovelBible = NormalizeNovelBible(b.NovelBible)
+				_ = runner.saveDocLocked(cur)
+			}
+			runner.mu.Unlock()
+			if pid := strings.TrimSpace(b.NovelAutopilot.ProjectID); pid != "" {
+				if proj, pErr := s.loadNovelProject(pid); pErr == nil && proj != nil {
+					if mv := mergeBibleIntoNovelVault(&proj.Vault, b.NovelBible); mv != nil {
+						proj.Vault = *mv
+						_, _ = s.saveNovelProjectDoc(proj)
+					}
+				}
+			}
+		}
+	}
 	runner.mu.Lock()
 	if cur, lErr := runner.loadDoc(batchID); lErr == nil {
 		cur.AutopilotStage = "🎞️ 正在合成多角色配音与 9:16 分格动态漫成片…"
@@ -1691,7 +1709,15 @@ func (s *Server) autoSynthesizeEpisodeVideo(ctx context.Context, batchID, topicI
 	}
 	runner.mu.Unlock()
 
-	_, _ = s.executeFullEpisodeVideoRender(ctx, batchID, topicID, b.NovelBible, b.VideoConfig, nil)
+	tl, rErr := s.executeFullEpisodeVideoRender(ctx, batchID, topicID, b.NovelBible, b.VideoConfig, nil)
+	if rErr == nil && tl != nil && b.NovelAutopilot != nil && strings.TrimSpace(b.NovelAutopilot.ProjectID) != "" {
+		for _, it := range b.Items {
+			if it.ID == topicID && strings.TrimSpace(it.SourceLabel) != "" {
+				s.markProjectChapterStatusByLabel(b.NovelAutopilot.ProjectID, it.SourceLabel, "done")
+				break
+			}
+		}
+	}
 
 	runner.mu.Lock()
 	if cur, lErr := runner.loadDoc(batchID); lErr == nil {

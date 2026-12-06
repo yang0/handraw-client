@@ -249,6 +249,7 @@ export function createCanvasArchitectController({
   catalog,
   recipes,
   modRes,
+  novelPromo = null,
   getDocs,
   builtins,
   workspaceArea,
@@ -305,6 +306,8 @@ export function createCanvasArchitectController({
   let selectedNovelBookId = "";
   let selectedNovelSegments = [];
   let selectedNovelSegIndex = -1;
+  let selectedNovelSegEndIndex = -1;
+  let novelExecutionMode = "step"; // "step" (manual canvas review) | "ai_autopilot" (unattended multi-chapter MP4 output) (#362)
   let selectedNovelSegLoading = false;
   let selectedNovelStyle = ""; // auto-inherited from book's previous chapters or manually picked (#345)
   let selectedNovelStyleSource = ""; // "inherited" | "manual" | ""
@@ -404,12 +407,14 @@ export function createCanvasArchitectController({
       }
       selectedNovelSegments = cached.segments || [];
       selectedNovelSegIndex = pickDefaultStorySegmentIndex(cached.book, selectedNovelSegments);
+      selectedNovelSegEndIndex = selectedNovelSegIndex;
       paint();
       return;
     }
     selectedNovelSegLoading = true;
     selectedNovelSegments = [];
     selectedNovelSegIndex = -1;
+    selectedNovelSegEndIndex = -1;
     paint();
     try {
       const res = await api("GET", `/api/canvas/novel/books/${encodeURIComponent(id)}?offset=0&limit=80`);
@@ -428,6 +433,7 @@ export function createCanvasArchitectController({
         }
         selectedNovelSegments = entry.segments;
         selectedNovelSegIndex = pickDefaultStorySegmentIndex(entry.book, entry.segments);
+        selectedNovelSegEndIndex = selectedNovelSegIndex;
       }
     } catch (e) {
       toast(e?.message || "读取小说章节目录失败");
@@ -466,6 +472,7 @@ export function createCanvasArchitectController({
         selectedNovelBookId = bk.id;
         selectedNovelSegments = segs;
         selectedNovelSegIndex = pickDefaultStorySegmentIndex(bk, segs);
+        selectedNovelSegEndIndex = selectedNovelSegIndex;
         applyBookHistoryStyleIfAny(bk, { notify: false });
         toast(bk.history?.style
           ? `✅ 已导入《${bk.title}》并自动沿用前章画风：${formatStyleDisplayLabel(bk.history.style)}`
@@ -1011,6 +1018,19 @@ export function createCanvasArchitectController({
       toast(isRefactor
         ? `✨ 已无损更新「${state.name}」工作流（可按 Ctrl+Z 撤回）`
         : `✨ 已创建「${state.name}」工作流（共 ${orderedNodes.length} 个节点）`);
+      if (!isRefactor && isNovelWorkflowProposal(proposal) && selectedNovelBookId && novelExecutionMode === "ai_autopilot" && novelPromo?.startNovelMultiChapterAutopilot) {
+        const s0 = Math.max(0, selectedNovelSegIndex);
+        const s1 = Math.max(s0, selectedNovelSegEndIndex);
+        void novelPromo.startNovelMultiChapterAutopilot({
+          bookId: selectedNovelBookId,
+          segmentStart: s0,
+          segmentEnd: s1,
+          style: finalNovelStyle,
+          autoCharacterRefs: true,
+          autoDesignVoices: true,
+          openTheater: true,
+        });
+      }
       return;
     }
 
@@ -1129,6 +1149,19 @@ export function createCanvasArchitectController({
         toast(isRefactor
           ? `✨ 已为「${state.name}」无损接入 ${newlyAddedNodes.length} 个新节点（按 Ctrl+Z 可撤回）`
           : `✨ 「${state.name}」工作流搭建完成（共 ${orderedNodes.length} 个节点）`);
+        if (!isRefactor && isNovelWorkflowProposal(proposal) && selectedNovelBookId && novelExecutionMode === "ai_autopilot" && novelPromo?.startNovelMultiChapterAutopilot) {
+          const s0 = Math.max(0, selectedNovelSegIndex);
+          const s1 = Math.max(s0, selectedNovelSegEndIndex);
+          void novelPromo.startNovelMultiChapterAutopilot({
+            bookId: selectedNovelBookId,
+            segmentStart: s0,
+            segmentEnd: s1,
+            style: finalNovelStyle,
+            autoCharacterRefs: true,
+            autoDesignVoices: true,
+            openTheater: true,
+          });
+        }
       }, finishDelay);
       animTimers.push(tDone);
     }, 190);
@@ -1380,23 +1413,78 @@ export function createCanvasArchitectController({
       }
 
       let chapterRow = null;
+      let delegationRow = null;
       if (selectedBook) {
         if (selectedNovelSegLoading) {
           chapterRow = el("div", { class: "muted", style: { fontSize: "11.5px" } }, "正在读取章节目录…");
         } else if (selectedNovelSegments.length > 0) {
-          const chSel = el("select", { class: "select select-sm", style: { flex: "1", minWidth: "200px" } },
+          const effEndIdx = selectedNovelSegEndIndex >= selectedNovelSegIndex ? selectedNovelSegEndIndex : selectedNovelSegIndex;
+          const chStartSel = el("select", { class: "select select-sm", style: { flex: "1", minWidth: "160px" } },
             ...selectedNovelSegments.map((sg) => el("option", {
               value: String(sg.index),
               selected: Number(sg.index) === Number(selectedNovelSegIndex),
             }, `${sg.title}${sg.runeCount ? `（${sg.runeCount}字）` : ""}`))
           );
-          chSel.addEventListener("change", () => {
-            selectedNovelSegIndex = Number(chSel.value);
+          const chEndSel = el("select", { class: "select select-sm", style: { flex: "1", minWidth: "160px" } },
+            ...selectedNovelSegments.map((sg) => el("option", {
+              value: String(sg.index),
+              selected: Number(sg.index) === Number(effEndIdx),
+            }, `${sg.title}${sg.runeCount ? `（${sg.runeCount}字）` : ""}`))
+          );
+          chStartSel.addEventListener("change", () => {
+            selectedNovelSegIndex = Number(chStartSel.value);
+            if (selectedNovelSegEndIndex < selectedNovelSegIndex) {
+              selectedNovelSegEndIndex = selectedNovelSegIndex;
+            }
+            paint();
           });
+          chEndSel.addEventListener("change", () => {
+            selectedNovelSegEndIndex = Math.max(selectedNovelSegIndex, Number(chEndSel.value));
+            if (selectedNovelSegEndIndex > selectedNovelSegIndex) {
+              // Selecting multiple chapters naturally enables AI Full-Autopilot by default (#362)
+              novelExecutionMode = "ai_autopilot";
+            }
+            paint();
+          });
+          const spanCnt = Math.max(1, effEndIdx - selectedNovelSegIndex + 1);
           chapterRow = el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap", paddingTop: "2px" } },
-            el("span", { class: "muted", style: { fontSize: "11.5px", fontWeight: "600", flexShrink: "0" } }, "📖 起步单章："),
-            chSel,
-            el("span", { class: "muted", style: { fontSize: "11px" } }, "仅载入该单章，不带入后续章节")
+            el("span", { class: "muted", style: { fontSize: "11.5px", fontWeight: "600", flexShrink: "0" } }, "📖 章节范围："),
+            el("span", { class: "muted", style: { fontSize: "11.5px" } }, "从"),
+            chStartSel,
+            el("span", { class: "muted", style: { fontSize: "11.5px" } }, "至"),
+            chEndSel,
+            el("span", { class: "badge badge-accent mono", style: { fontSize: "11px" } },
+              spanCnt > 1 ? `连续 ${spanCnt} 章` : "单章"
+            )
+          );
+
+          delegationRow = el("div", { class: "pc-architect-mode-grid" },
+            el("button", {
+              type: "button",
+              class: "pc-architect-mode-card" + (novelExecutionMode !== "ai_autopilot" ? " is-selected" : ""),
+              onClick: () => {
+                novelExecutionMode = "step";
+                paint();
+              },
+            },
+              el("strong", { style: { fontSize: "12px" } }, `${novelExecutionMode !== "ai_autopilot" ? "✓ " : ""}🖐 进入画布分步调优`),
+              el("span", { class: "muted", style: { fontSize: "10.5px", lineHeight: "1.45" } }, "适合首章精细捏脸、试听角色专属声线、逐张审校分镜")
+            ),
+            el("button", {
+              type: "button",
+              class: "pc-architect-mode-card" + (novelExecutionMode === "ai_autopilot" ? " is-selected" : ""),
+              onClick: () => {
+                novelExecutionMode = "ai_autopilot";
+                paint();
+              },
+            },
+              el("strong", { style: { fontSize: "12px", color: novelExecutionMode === "ai_autopilot" ? "var(--accent)" : "var(--ink)" } },
+                `${novelExecutionMode === "ai_autopilot" ? "✓ " : ""}🤖 AI 全托管直出多章视频（放弃中间确认）`
+              ),
+              el("span", { class: "muted", style: { fontSize: "10.5px", lineHeight: "1.45" } },
+                `AI 自动拆集、复用老角色定妆与配音、补新角、绘漫图并压制 ${spanCnt} 章 60fps 视频，最后集中连播检阅`
+              )
+            )
           );
         }
       }
@@ -1473,6 +1561,7 @@ export function createCanvasArchitectController({
         ),
         booksListEl,
         chapterRow,
+        delegationRow,
         styleRow
       );
     }
@@ -1481,14 +1570,20 @@ export function createCanvasArchitectController({
       ? (novelBooksList || []).find((b) => b.id === selectedNovelBookId)
       : null;
 
+    const effSpanEnd = selectedNovelSegEndIndex >= selectedNovelSegIndex ? selectedNovelSegEndIndex : selectedNovelSegIndex;
+    const effSpanChapters = Math.max(1, effSpanEnd - selectedNovelSegIndex + 1);
+    const isAiAutopilotLaunch = Boolean(!isRefactor && selectedBookForBtn && novelExecutionMode === "ai_autopilot");
+
     const addedN = Number(proposal.addedCount || 0);
     const confirmLabel = isRefactor
       ? (addedN > 0
           ? `✨ 确认应用整改（新增 ${addedN} 个节点 · 保留原有数据）`
           : `✨ 确认应用工作流修改（共 ${nodes.length} 个节点 · 保留原有数据）`)
-      : (selectedBookForBtn
-          ? `✨ 确认创建并载入《${selectedBookForBtn.title}》（共 ${nodes.length} 个节点）`
-          : `✨ 确认创建节点与工作流（共 ${nodes.length} 个节点）`);
+      : (isAiAutopilotLaunch
+          ? `🚀 启动 AI 全托管连出《${selectedBookForBtn.title}》${effSpanChapters} 章视频`
+          : (selectedBookForBtn
+              ? `✨ 确认创建并载入《${selectedBookForBtn.title}》（共 ${nodes.length} 个节点）`
+              : `✨ 确认创建节点与工作流（共 ${nodes.length} 个节点）`));
 
     return el("div", { class: "pc-architect-blueprint" },
       el("div", { class: "pc-architect-blueprint-head" },
