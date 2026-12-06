@@ -1,10 +1,49 @@
-import { api, bindRemoteImgRetry, clear, el, localImg, onEvent, openURL, remoteThumb, toast } from "../api.js";
+import { api, bindRemoteImgRetry, clear, el, isLoggedIn, localImg, onEvent, openAuthPromptModal, openURL, remoteThumb, toast } from "../api.js";
 import { mountSlotPanels } from "../plugins-host.js";
 import { createCardSizeSwitcher, masonry } from "../masonry.js";
 import { openInspirationRemixModal, openWorkRemixModal } from "./work-remix-modal.js";
 import { openLayoutEditorModal, openStyleEditorModal } from "./resource-editor.js";
 
 const discoveryLabels = { work: "作品", inspiration: "灵感", style: "画风", layout: "图型", topic: "论坛" };
+
+const HOME_SCENE_PRESETS = [
+  {
+    id: "xhs",
+    label: "📕 小红书 3:4 套图",
+    params: { ratio: "3:4", mode: "graphic-text", directPrompt: false },
+    sample: "画 4 张手冲咖啡新手避坑指南小红书图文卡片，温暖治愈手绘风",
+  },
+  {
+    id: "wechat",
+    label: "📰 公众号 2.35:1 封面",
+    params: { ratio: "2.35:1", mode: "graphic-text", directPrompt: false },
+    sample: "深夜亮着暖灯的街角独立书店，橘猫趴在木质窗台打盹，公众号横版手绘封面",
+  },
+  {
+    id: "infographic",
+    label: "📊 知识信息图",
+    params: { ratio: "3:4", layout: "IG-001", mode: "graphic-text", directPrompt: false },
+    sample: "番茄工作法四步高效专注流程图，结构清晰的手绘知识信息卡片",
+  },
+  {
+    id: "comic",
+    label: "🎬 四格治愈漫画",
+    params: { ratio: "1:1", layout: "SB-001", mode: "graphic-text", directPrompt: false },
+    sample: "周末宅家和橘猫一起做早餐的四格治愈日常漫画",
+  },
+  {
+    id: "poster",
+    label: "🏷 品牌竖版海报",
+    params: { ratio: "9:16", mode: "poster", directPrompt: false },
+    sample: "春日手作器皿市集招贴海报，暖纸水彩墨线插画质感",
+  },
+  {
+    id: "direct",
+    label: "⚡ 提示词直出",
+    params: { ratio: "3:4", directPrompt: true },
+    sample: "Sunlit cozy artist desk by a rain-streaked window, warm desk lamp, watercolor sketchbooks, cinematic film grain",
+  },
+];
 
 function openWebsite(url) {
   void openURL(url).catch((error) => toast(error.message));
@@ -243,11 +282,13 @@ export async function renderHome(container, ctx) {
     api("GET", "/api/settings").catch(() => ({ settings: {} })),
   ]);
 
+  let activeScenePreset = null;
+  const defaultPlaceholder = "描述想画的画面、氛围或分镜，例如：雨夜街角亮着暖灯的小书店，一只橘猫在橱窗里打盹…";
   const themeInput = el("textarea", {
     id: "home-theme-input",
     class: "home-composer-input",
     rows: "2",
-    placeholder: "描述想画的画面、氛围或分镜，例如：雨夜街角亮着暖灯的小书店，一只橘猫在橱窗里打盹…",
+    placeholder: defaultPlaceholder,
   });
 
   const composerField = el("div", { class: "home-composer-field", dataset: { replicatedValue: "" } }, themeInput);
@@ -292,8 +333,9 @@ export async function renderHome(container, ctx) {
 
   composerForm.addEventListener("submit", (event) => {
     event.preventDefault();
-    const theme = themeInput.value.trim();
-    ctx.go("create", theme ? { theme } : {});
+    const theme = themeInput.value.trim() || activeScenePreset?.sample || "";
+    const extraParams = activeScenePreset ? { ...activeScenePreset.params } : {};
+    ctx.go("create", theme ? { ...extraParams, theme } : extraParams);
   });
 
   composerForm.append(
@@ -330,6 +372,40 @@ export async function renderHome(container, ctx) {
     host: root,
   });
 
+  const sceneStrip = el("div", { class: "home-scene-strip", role: "group", "aria-label": "常用创作场景配方" });
+  const sceneFillBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm home-scene-fill-btn hidden",
+    onClick: () => {
+      if (!activeScenePreset) return;
+      themeInput.value = activeScenePreset.sample;
+      syncComposerState();
+      themeInput.focus();
+    },
+  }, "填入示例主题");
+
+  const renderSceneStrip = () => {
+    clear(sceneStrip);
+    HOME_SCENE_PRESETS.forEach((sc) => {
+      const isSelected = activeScenePreset?.id === sc.id;
+      sceneStrip.appendChild(el("button", {
+        type: "button",
+        class: "home-scene-pill" + (isSelected ? " is-active" : ""),
+        "aria-pressed": String(isSelected),
+        title: `示例：${sc.sample}`,
+        onClick: () => {
+          activeScenePreset = isSelected ? null : sc;
+          themeInput.placeholder = activeScenePreset ? `示例：${activeScenePreset.sample}` : defaultPlaceholder;
+          sceneFillBtn.classList.toggle("hidden", !activeScenePreset);
+          renderSceneStrip();
+          themeInput.focus();
+        },
+      }, sc.label));
+    });
+    sceneStrip.appendChild(sceneFillBtn);
+  };
+  renderSceneStrip();
+
   const hero = el("section", { class: "home-hero", "aria-labelledby": "home-hero-title" },
     el("div", { class: "home-hero-head" },
       el("h1", { id: "home-hero-title", class: "home-hero-title" }, "今天想画什么？"),
@@ -349,28 +425,81 @@ export async function renderHome(container, ctx) {
         )
       )
     ),
-    composerForm
+    composerForm,
+    sceneStrip
   );
   root.appendChild(hero);
 
-  // Onboarding guide on first run
-  if (!settRes.settings?.onboarded) {
-    const guide = el("section", { class: "card", style: { marginBottom: "18px", borderColor: "var(--accent)" } },
-      el("div", { class: "row", style: { justifyContent: "space-between" } },
-        el("strong", null, "✨ 上手 3 步：先看到，再出图"),
-        el("button", { type: "button", class: "btn btn-sm", onClick: async () => { await api("PATCH", "/api/settings", { onboarded: true }); guide.remove(); } }, "知道了")
+  // Recent works (only completed works with real images, #80)
+  const recentWorks = (worksRes.items || []).filter((run) => (run.images || []).some((i) => i.status === "done" && i.path));
+
+  // Interactive 3-step activation guide for first-time / zero-work creators (#376)
+  if (!settRes.settings?.onboarded && recentWorks.length === 0) {
+    const signedIn = isLoggedIn();
+    const guide = el("section", { class: "card home-onboard-card" },
+      el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
+        el("strong", null, "✨ 30 秒出第一张手绘图：先看到，再花钱"),
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          onClick: async () => {
+            await api("PATCH", "/api/settings", { onboarded: true }, { skipAuthGate: true }).catch(() => {});
+            guide.remove();
+          },
+        }, "收起引导")
       ),
-      el("div", { class: "row", style: { marginTop: "8px", gap: "16px" } },
-        el("span", { class: "badge badge-accent" }, "1. 在「画廊」挑一个手绘画风"),
-        el("span", { class: "badge badge-accent" }, "2. 输入主题并在左侧零费用预览"),
-        el("span", { class: "badge badge-accent" }, "3. 点生成，默认存本地、按需发布")
+      el("div", { class: "home-onboard-steps" },
+        el("button", {
+          type: "button",
+          class: "home-onboard-step",
+          onClick: () => ctx.go("atlas"),
+        },
+          el("span", { class: "home-onboard-num" }, "1"),
+          el("div", { class: "col", style: { gap: "1px", textAlign: "left" } },
+            el("strong", null, "挑一个手绘画风"),
+            el("span", { class: "muted" }, "370+ 官方画风本地秒翻，先看示例再选")
+          )
+        ),
+        el("button", {
+          type: "button",
+          class: "home-onboard-step",
+          onClick: () => {
+            activeScenePreset = HOME_SCENE_PRESETS[0];
+            themeInput.value = activeScenePreset.sample;
+            sceneFillBtn.classList.remove("hidden");
+            renderSceneStrip();
+            syncComposerState();
+            themeInput.focus();
+          },
+        },
+          el("span", { class: "home-onboard-num" }, "2"),
+          el("div", { class: "col", style: { gap: "1px", textAlign: "left" } },
+            el("strong", null, "一键试填创作主题"),
+            el("span", { class: "muted" }, "支持单图或一次规划小红书多张卡片")
+          )
+        ),
+        el("button", {
+          type: "button",
+          class: "home-onboard-step is-highlight",
+          onClick: async () => {
+            if (!isLoggedIn()) {
+              const ok = await openAuthPromptModal({ mode: "welcome", allowByok: true });
+              if (!ok) return;
+            }
+            const sampleTheme = themeInput.value.trim() || HOME_SCENE_PRESETS[1].sample;
+            ctx.go("create", { ratio: "2.35:1", theme: sampleTheme });
+          },
+        },
+          el("span", { class: "home-onboard-num" }, "3"),
+          el("div", { class: "col", style: { gap: "1px", textAlign: "left" } },
+            el("strong", null, signedIn ? "用免费额度生成首图 →" : "免费注册/登录领额度出图 →"),
+            el("span", { class: "muted" }, "成品默认保存在本机电脑，主动发布才公开")
+          )
+        )
       )
     );
     root.appendChild(guide);
   }
-
-  // Recent works (only completed works with real images, #80)
-  const recentWorks = (worksRes.items || []).filter((run) => (run.images || []).some((i) => i.status === "done" && i.path));
   const secRecent = el("section", { style: { marginBottom: "22px" } },
     el("div", { class: "page-head" },
       el("h2", { style: { margin: 0, fontSize: "16px" } }, "最近创作"),

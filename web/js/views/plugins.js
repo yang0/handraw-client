@@ -196,8 +196,21 @@ export async function renderPlugins(root, ctx, params = {}) {
     ));
   });
 
-  // Minimal single-row header: 4 category tabs on left, mirror switch on far right (no big H1/copy).
-  root.appendChild(el("div", { class: "pm-hub-bar" }, tabBar, mirrorSwitch));
+  const submitExtBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm",
+    title: "推荐好用的插件或提交自己开发的作品收录进官方市场",
+    onClick: () => {
+      const chMap = { plugins: "plugin", galleries: "gallery", skills: "skill", obsidian: "obsidian" };
+      openExtensionSubmitModal(ctx, { channel: chMap[state.tab] || "plugin", role: "recommend" });
+    },
+  }, "🧩 推荐 / 提交插件");
+
+  // Minimal single-row header: 4 category tabs on left, submit + mirror switch on far right.
+  root.appendChild(el("div", { class: "pm-hub-bar" },
+    tabBar,
+    el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } }, submitExtBtn, mirrorSwitch)
+  ));
 
   const stage = el("div", { class: "col", style: { gap: "12px" } });
   root.appendChild(stage);

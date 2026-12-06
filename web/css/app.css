@@ -12628,3 +12628,90 @@ html.no-popover .autoshare-popover.is-popover-open {
   font-size: 12px;
   border-radius: 999px;
 }
+
+/* ======================== Home Scene Strip & 3-Step Activation (#376) ======================== */
+.home-scene-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+.home-scene-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+.home-scene-pill:hover {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  color: var(--ink);
+}
+.home-scene-pill.is-active {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 11%, var(--surface));
+  color: var(--accent);
+  font-weight: 600;
+}
+.home-scene-fill-btn {
+  border-radius: 999px;
+  font-size: 12px;
+}
+.home-onboard-card {
+  margin-bottom: 18px;
+  padding: 14px 16px;
+  border-color: color-mix(in srgb, var(--accent) 38%, var(--line));
+}
+.home-onboard-steps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 10px;
+}
+@media (max-width: 820px) {
+  .home-onboard-steps {
+    grid-template-columns: 1fr;
+  }
+}
+.home-onboard-step {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+.home-onboard-step:hover {
+  border-color: var(--accent);
+  background: var(--surface);
+}
+.home-onboard-step.is-highlight {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  background: color-mix(in srgb, var(--accent) 7%, var(--surface));
+}
+.home-onboard-num {
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  background: var(--accent);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  flex-shrink: 0;
+}

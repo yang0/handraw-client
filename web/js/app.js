@@ -226,7 +226,8 @@ async function start() {
   };
 
   try {
-    if (localStorage.getItem("nav-expanded") === "1") {
+    const savedNav = localStorage.getItem("nav-expanded");
+    if (savedNav === "1" || (savedNav === null && window.innerWidth >= 1080)) {
       sidebar.classList.add("expanded");
       applySavedSidebarWidth();
     }
