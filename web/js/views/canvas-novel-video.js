@@ -11,7 +11,8 @@ function appendSafe(parent, ...items) {
 
 export const QUICK_VOCAL_PRESETS = [
   { label: "沉稳说书男", prompt: "28岁青年男性说书人，低沉磁性男中音，吐字干净沉稳、富有影视叙事张力" },
-  { label: "清亮少年", prompt: "16岁质朴少年音，嗓音清亮干净、带着山村少年的隐忍认真与倔强" },
+  { label: "10岁清亮男童", prompt: "十岁质朴农家男童音，尚未变声的清亮稚嫩小男孩嗓音，音调偏高干净、透着倔强与懂事" },
+  { label: "清亮少年", prompt: "15岁清朗少年男声，音调明亮干净、带着山村少年的隐忍认真与倔强" },
   { label: "圆滑中年", prompt: "40岁富态中年掌柜，声音洪亮微带笑意，语调热络圆滑、暗藏精明" },
   { label: "沧桑老父", prompt: "45岁沧桑中年父亲，嗓音低沉粗粝、寡言沉重，饱经风霜" },
   { label: "清冷女主", prompt: "24岁清冷青年女声，吐字细腻有韧劲，克制冷静、富有电影独白代入感" },
@@ -676,13 +677,48 @@ export function buildBibleNarratorVoiceBox(bibleNode, onChange, { compact = fals
 
   let detailEl = null;
   if (mode === "character") {
-    detailEl = el("div", { class: "muted", style: { fontSize: "11px", lineHeight: "1.4" } },
-      boundChar
-        ? (boundChar.voicePrompt
-            ? `已联动「${boundChar.name}」声线：${boundChar.voicePrompt}`
-            : `已指定由「${boundChar.name}」兼任旁白，点右上「✨ AI设计」或下方角色卡完善其声线描述。`)
-        : "请在上方下拉框选择要兼任旁白的角色（如第一人称主角）。"
-    );
+    if (boundChar) {
+      const charPromptIn = el("input", {
+        type: "text",
+        class: "input",
+        value: boundChar.voicePrompt || "",
+        placeholder: `直接填写「${boundChar.name}」的声线描述（如：十岁质朴农家男童音，尚未变声、音调偏高清亮稚嫩）…`,
+        style: { width: "100%", fontSize: "11.5px", padding: "4px 8px" },
+      });
+      charPromptIn.addEventListener("input", () => {
+        boundChar.voicePrompt = charPromptIn.value;
+        mirrorToVideo();
+      });
+      charPromptIn.addEventListener("change", () => {
+        boundChar.voicePrompt = charPromptIn.value.trim();
+        mirrorToVideo();
+        if (typeof onChange === "function") onChange(false);
+      });
+      const warnHint = !String(boundChar.voicePrompt || "").trim()
+        ? el("div", { style: { fontSize: "10.5px", color: "var(--accent)", lineHeight: "1.35" } },
+            `⚠️ 「${boundChar.name}」尚未填写专属声线描述，点右上「✨ AI设计」或选下方快捷质感，可防止漂移成成年男声。`
+          )
+        : null;
+      const charChips = el("div", { class: "row", style: { gap: "4px", flexWrap: "wrap", alignItems: "center" } },
+        el("span", { class: "muted", style: { fontSize: "10.5px" } }, "快捷质感："),
+        ...QUICK_VOCAL_PRESETS.slice(1, 6).map((pr) => el("button", {
+          type: "button",
+          class: "pc-xhs-mini-link",
+          style: { fontSize: "10.5px", padding: "1px 6px" },
+          onClick: () => {
+            boundChar.voicePrompt = pr.prompt;
+            charPromptIn.value = pr.prompt;
+            mirrorToVideo();
+            if (typeof onChange === "function") onChange(true);
+          },
+        }, pr.label))
+      );
+      detailEl = el("div", { class: "col", style: { gap: "4px" } }, charPromptIn, warnHint, charChips);
+    } else {
+      detailEl = el("div", { class: "muted", style: { fontSize: "11px", lineHeight: "1.4" } },
+        "请在上方下拉框选择要兼任旁白的角色（如第一人称主角）。"
+      );
+    }
   } else {
     const promptIn = el("input", {
       type: "text",
@@ -832,10 +868,28 @@ export function createNovelVideoController({
   recordEdit,
   renderWorkspace,
   xhsBatch,
+  autoSaveExecutedCanvas = null,
 }) {
   const busyByKey = new Map();
   const renderStampByKey = new Map();
   let activeVideoStudio = null;
+  let voiceSaveTimer = null;
+
+  const persistCanvasQuietly = (immediate = false) => {
+    if (typeof autoSaveExecutedCanvas !== "function") return;
+    if (voiceSaveTimer) {
+      clearTimeout(voiceSaveTimer);
+      voiceSaveTimer = null;
+    }
+    if (immediate) {
+      void autoSaveExecutedCanvas({ reason: "voice_cast", triggerAIName: false });
+      return;
+    }
+    voiceSaveTimer = setTimeout(() => {
+      voiceSaveTimer = null;
+      void autoSaveExecutedCanvas({ reason: "voice_cast", triggerAIName: false });
+    }, 600);
+  };
 
   void ensureVideoEnvConfig();
 
@@ -911,6 +965,7 @@ export function createNovelVideoController({
     busyByKey.set(key, { pct: 4, stage: "🎬 正在生成全景广播剧音轨与 60fps 条漫时间轴…" });
     renderWorkspace();
     try {
+      persistCanvasQuietly(true);
       const dirNode = findUpstreamDirectorNode(videoNode);
       const bibleNode = findUpstreamBibleNode(dirNode);
       const res = await api("POST", "/api/canvas/novel/video/render", {
@@ -1430,6 +1485,7 @@ export function createNovelVideoController({
       busyPct = 15;
       paintHeader();
       try {
+        persistCanvasQuietly(true);
         timeline.config = extractVideoConfigFromNode(videoNode);
         const res = await api("POST", "/api/canvas/novel/video/tts", {
           batchId,
@@ -1469,6 +1525,7 @@ export function createNovelVideoController({
       busyPct = 10;
       paintHeader();
       try {
+        persistCanvasQuietly(true);
         if (timeline) timeline.config = extractVideoConfigFromNode(videoNode);
         const res = await api("POST", "/api/canvas/novel/video/render", {
           batchId,
@@ -2165,6 +2222,7 @@ export function createNovelVideoController({
             if (bibleNode.narratorAuditionLine) node.narratorAuditionLine = bibleNode.narratorAuditionLine;
           }
           recordEdit(Boolean(rerender));
+          persistCanvasQuietly(false);
         }, {
           compact: true,
           getSampleText: () => sNodeForNarr?.novelText || "",

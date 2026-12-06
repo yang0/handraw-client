@@ -5381,6 +5381,9 @@ export function createNovelPromoController({
               if (picked) {
                 applyCanonicalNovelStyle(bibleNode, picked, { userPicked: true, dirNode });
                 recordEdit(false);
+                if (typeof autoSaveExecutedCanvas === "function") {
+                  void autoSaveExecutedCanvas({ reason: "voice_cast", triggerAIName: false });
+                }
                 paintSubHeader();
               }
             },
@@ -5555,6 +5558,9 @@ export function createNovelPromoController({
                   }
                 }
                 recordEdit(false);
+                if (typeof autoSaveExecutedCanvas === "function") {
+                  void autoSaveExecutedCanvas({ reason: "voice_cast", triggerAIName: false });
+                }
                 paintSubHeader();
                 paintMainCards();
                 toast(skipped > 0
@@ -5578,6 +5584,9 @@ export function createNovelPromoController({
           if (bibleNode.narratorAuditionLine) vNode.narratorAuditionLine = bibleNode.narratorAuditionLine;
         }
         recordEdit(false);
+        if (typeof autoSaveExecutedCanvas === "function") {
+          void autoSaveExecutedCanvas({ reason: "voice_cast", triggerAIName: false });
+        }
         if (rerender) {
           paintSubHeader();
           paintMainCards();
@@ -5839,6 +5848,9 @@ export function createNovelPromoController({
                 el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } }, bfIn, aliasIn),
                 buildCharacterVoicePickerRow(item, () => {
                   recordEdit(false);
+                  if (typeof autoSaveExecutedCanvas === "function") {
+                    void autoSaveExecutedCanvas({ reason: "voice_cast", triggerAIName: false });
+                  }
                 }, {
                   getBible: () => ({
                     title: bibleNode.novelTitle || "",
@@ -6546,6 +6558,9 @@ export function createNovelPromoController({
         if (node.narratorAuditionLine) vNode.narratorAuditionLine = node.narratorAuditionLine;
       }
       recordEdit(Boolean(rerender));
+      if (typeof autoSaveExecutedCanvas === "function") {
+        void autoSaveExecutedCanvas({ reason: "voice_cast", triggerAIName: false });
+      }
     }, {
       compact: true,
       getSampleText: () => {
@@ -6880,6 +6895,7 @@ export function createNovelPromoController({
     recordEdit,
     renderWorkspace,
     xhsBatch,
+    autoSaveExecutedCanvas,
   });
 
   return {

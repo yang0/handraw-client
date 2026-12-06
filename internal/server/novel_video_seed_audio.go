@@ -245,7 +245,7 @@ func computeTimelineAudioSignature(tl *NovelVideoTimeline, bible *NovelBible) st
 	cfg := NormalizeNovelVideoConfig(tl.Config)
 	boundChar, narrDesc, narrVID, charProfID, charProfName := resolveEffectiveNarratorAndCast(cfg, bible)
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "v2|eng=%s|bgm=%s|bgmp=%s|vol=%.2f|cbgm=%s|sfx=%v|spd=%.2f|nv=%s|np=%s|sd=%s|",
+	fmt.Fprintf(&sb, "v3|eng=%s|bgm=%s|bgmp=%s|vol=%.2f|cbgm=%s|sfx=%v|spd=%.2f|nv=%s|np=%s|sd=%s|",
 		cfg.AudioEngine, cfg.BGMMood, cfg.BGMPrompt, cfg.BGMVolume, cfg.CustomBGMPath, cfg.SFXEnabled,
 		cfg.NarratorSpeed, narrVID, narrDesc, strings.TrimSpace(tl.ScoreDirection))
 	if boundChar != nil {
@@ -282,11 +282,13 @@ func buildSeedAudio15SoundScriptPrompt(tl *NovelVideoTimeline, bible *NovelBible
 	}
 	scoreArc := firstStr(strings.TrimSpace(tl.ScoreDirection), strings.TrimSpace(cfg.BGMPrompt), defaultScoreDirectionForMood(cfg.BGMMood, bibleGenre))
 
-	// 1. Cinema Radio-Drama Production & Audible Score Direction (#350)
+	// 1. Cinema Radio-Drama Production & Audible Score Direction (#350, #352)
+	// Avoid hardcoded "有磁性" here because it strongly biases Seed-Audio-1.5 toward a deep adult male baritone
+	// even when the protagonist/narrator is a young boy, teen, or female character!
 	if cfg.BGMMood == "none" {
-		sb.WriteString("电影级有声漫全景广播剧制作。无背景音乐，但全程保留真实细腻的空间环境底声与高颗粒度物理动作拟音，人声近场清晰饱满。\n")
+		sb.WriteString("电影级有声漫全景广播剧制作。无背景音乐，全程保留真实细腻的空间环境底声与高颗粒度物理动作拟音，人声近场清晰自然、严格贴合每个角色设定的性别与年龄音色。\n")
 	} else {
-		sb.WriteString("电影级有声漫全景广播剧制作。配乐编排：" + strings.TrimRight(scoreArc, "。") + "。全程保持清晰可听、有层次起伏的立体声影视配乐与真实物理动作拟音（SFX/Foley），人声近场清晰有磁性、配乐与拟音自然交融，严禁做成没有配乐与音效的纯干声朗读。\n")
+		sb.WriteString("电影级有声漫全景广播剧制作。配乐编排：" + strings.TrimRight(scoreArc, "。") + "。全程保持清晰可听、有层次起伏的立体声影视配乐与真实物理动作拟音（SFX/Foley），人声近场清晰自然、严格贴合各自角色的性别与年龄音色，配乐与拟音自然交融，严禁做成没有配乐与音效的纯干声朗读。\n")
 	}
 
 	// 2. Character & narrator vocal anchors (#348, #349, #350)
@@ -313,7 +315,7 @@ func buildSeedAudio15SoundScriptPrompt(tl *NovelVideoTimeline, bible *NovelBible
 	}
 
 	if boundCharName != "" {
-		sb.WriteString(fmt.Sprintf("人物声线铁律：全篇第一人称旁白独白与主角「%s」的对白严格由同一个人演绎，共用同一声线（%s），全程保持同一性别、年龄与音色质感，绝不可切换成第二个人声音", boundCharName, narratorDesc))
+		sb.WriteString(fmt.Sprintf("人物声线铁律：本集由主角「%s」亲口以第一人称讲述并演绎自己的对白，没有外部成年男播音员！主角「%s」所有自述与对白必须严格共用同一声线（%s），全程保持同一性别、年龄与音高质感，绝不可切换成低沉成年男旁白", boundCharName, boundCharName, narratorDesc))
 	} else {
 		sb.WriteString("人物声线铁律：旁白（" + narratorDesc + "）")
 	}
@@ -349,15 +351,21 @@ func buildSeedAudio15SoundScriptPrompt(tl *NovelVideoTimeline, bible *NovelBible
 			if line == "" {
 				continue
 			}
-			tone := emotionPerformancePhrase(bt.EmotionTag, bt.SpeakerRole)
 			if bt.SpeakerRole == "character" && strings.TrimSpace(bt.CharacterName) != "" {
 				name := strings.TrimSpace(bt.CharacterName)
+				spkProf := firstStr(charProfileByID[bt.CharacterID], charProfileByName[name])
+				if boundCharName != "" && strings.EqualFold(name, boundCharName) {
+					spkProf = narratorDesc
+				}
+				tone := emotionPerformancePhrase(bt.EmotionTag, bt.SpeakerRole, spkProf)
 				sb.WriteString(fmt.Sprintf("角色「%s」%s说：“%s”\n", name, tone, line))
 			} else if boundCharName != "" {
-				// Unify narrator beats under the bound character's exact speaker tag so Seed-Audio-1.5
-				// never splits protagonist narration and protagonist dialogue into two different voices!
-				sb.WriteString(fmt.Sprintf("角色「%s」（旁白独白）%s说：“%s”\n", boundCharName, tone, line))
+				// Omit the token "旁白" on every line when bound to a character so Seed-Audio-1.5
+				// does NOT snap back to its deep adult-male audiobook narrator prior (#352)!
+				tone := emotionPerformancePhrase(bt.EmotionTag, "character", narratorDesc)
+				sb.WriteString(fmt.Sprintf("角色「%s」%s说：“%s”\n", boundCharName, tone, line))
 			} else {
+				tone := emotionPerformancePhrase(bt.EmotionTag, bt.SpeakerRole, narratorDesc)
 				sb.WriteString(fmt.Sprintf("旁白%s说：“%s”\n", tone, line))
 			}
 		}
@@ -498,8 +506,10 @@ func describeCharacterVocalProfile(ch NovelCharacter) string {
 		strings.Contains(combined, "妃") || strings.Contains(combined, "后") ||
 		strings.Contains(combined, "姐") || strings.Contains(combined, "妹") || strings.Contains(combined, "少女")
 	switch {
-	case !isFemale && (strings.Contains(combined, "十岁") || strings.Contains(combined, "少年") || strings.Contains(combined, "男孩") || strings.Contains(combined, "孩童")):
-		return "十四五岁质朴男少年音，清朗干脆的少年男声、带着隐忍与认真"
+	case !isFemale && (strings.Contains(combined, "十岁") || strings.Contains(combined, "九岁") || strings.Contains(combined, "八岁") || strings.Contains(combined, "十一岁") || strings.Contains(combined, "十二岁") || strings.Contains(combined, "小男孩") || strings.Contains(combined, "男孩") || strings.Contains(combined, "孩童") || strings.Contains(combined, "幼童")):
+		return "十岁质朴农家男童音，尚未变声的清亮稚嫩小男孩嗓音，音调偏高干净、透着倔强与懂事"
+	case !isFemale && strings.Contains(combined, "少年"):
+		return "十五六岁清朗少年男声，音调明亮干净、朝气克制、带着隐忍与认真"
 	case isFemale && (strings.Contains(combined, "少女") || strings.Contains(combined, "小") || strings.Contains(combined, "妹")):
 		return "十七八岁灵动少女音，清脆鲜活"
 	case isFemale:
@@ -539,20 +549,51 @@ func defaultFoleyForAtmosphere(atmos string, isOpening bool) string {
 	}
 }
 
-func emotionPerformancePhrase(emotionTag, role string) string {
+func isLighterPitchVocalProfile(voicePrompt string) bool {
+	vp := strings.TrimSpace(voicePrompt)
+	if vp == "" {
+		return false
+	}
+	for _, kw := range []string{"男童", "童声", "小男孩", "男孩", "孩童", "尚未变声", "音调偏高", "少年", "少女", "女声", "女性", "清脆", "稚嫩", "清亮"} {
+		if strings.Contains(vp, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func emotionPerformancePhrase(emotionTag, role, speakerVoicePrompt string) string {
+	// For children, young teens, and female voices, avoid deep-pitch adjectives ("沉凝"/"低沉"/"压低声音"/"稳健")
+	// that pull Seed-Audio-1.5 down toward a ~100Hz adult male narrator timbre (#352).
+	lightPitch := isLighterPitchVocalProfile(speakerVoicePrompt)
 	switch strings.ToLower(strings.TrimSpace(emotionTag)) {
 	case "hook":
+		if lightPitch {
+			return "语气认真紧绷、带着一丝悬念感地"
+		}
 		return "语气沉凝抓人、略带悬念张力地"
 	case "climax":
+		if lightPitch {
+			return "情绪骤然紧绷、清亮有力地"
+		}
 		if role == "character" {
 			return "情绪骤然紧绷、掷地有声地"
 		}
 		return "语调收紧、字字有力地"
 	case "cliffhanger":
+		if lightPitch {
+			return "放轻语气、带着忐忑与悬念余韵地"
+		}
 		return "压低声音、在句尾留出悬念余韵地"
 	case "cold":
+		if lightPitch {
+			return "语气冷静克制、清澈平静地"
+		}
 		return "声音冷冽低沉、克制平静地"
 	default:
+		if lightPitch {
+			return "自然真诚、贴合自身年龄口吻地"
+		}
 		return "语速自然稳健、富有画面感地"
 	}
 }

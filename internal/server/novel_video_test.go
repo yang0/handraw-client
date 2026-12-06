@@ -640,11 +640,11 @@ func TestNovelVideoDesignVoicesAndSeedAudio15Audition(t *testing.T) {
 	if !strings.Contains(charNarrPrompt, "主角「韩立」") || !strings.Contains(charNarrPrompt, "共用同一声线（16岁质朴少年音") {
 		t.Fatalf("expected unified character-bound narrator anchor for 韩立, got:\n%s", charNarrPrompt)
 	}
-	if !strings.Contains(charNarrPrompt, "角色「韩立」（旁白独白）") {
-		t.Fatalf("expected narration beats bound to 韩立 to use unified speaker tag, got:\n%s", charNarrPrompt)
+	if !strings.Contains(charNarrPrompt, "角色「韩立」自然真诚") {
+		t.Fatalf("expected narration beats bound to 韩立 to use unified pitch-safe speaker tag without '旁白', got:\n%s", charNarrPrompt)
 	}
-	if strings.Contains(charNarrPrompt, "旁白语气") || strings.Contains(charNarrPrompt, "旁白语速") {
-		t.Fatalf("bound narrator character 韩立 should not emit separate '旁白...说' line labels, got:\n%s", charNarrPrompt)
+	if strings.Contains(charNarrPrompt, "有磁性") || strings.Contains(charNarrPrompt, "语气沉凝") || strings.Contains(charNarrPrompt, "旁白独白") || strings.Contains(charNarrPrompt, "旁白语气") || strings.Contains(charNarrPrompt, "旁白语速") {
+		t.Fatalf("character-bound youth narrator prompt must not contain adult-male bias tokens, got:\n%s", charNarrPrompt)
 	}
 	if strings.Contains(charNarrPrompt, "；角色「韩立」") {
 		t.Fatalf("bound narrator character 韩立 should not be duplicated as a second anchor, got:\n%s", charNarrPrompt)
@@ -803,8 +803,8 @@ func TestNovelVideoTTSAndRenderHonorUpdatedBibleAndEnrichFoley(t *testing.T) {
 	if !strings.Contains(capturedPrompt, "四十二岁圆滑热络中年男声，语调洪亮带几分精明笑意") {
 		t.Fatalf("expected fresh 三叔 voicePrompt in Seed-Audio-1.5 prompt, got:\n%s", capturedPrompt)
 	}
-	if !strings.Contains(capturedPrompt, "角色「韩立」（旁白独白）") {
-		t.Fatalf("expected unified bound narrator line tag for 韩立, got:\n%s", capturedPrompt)
+	if !strings.Contains(capturedPrompt, "角色「韩立」") || strings.Contains(capturedPrompt, "旁白独白") || strings.Contains(capturedPrompt, "有磁性") {
+		t.Fatalf("expected unified bound character label for 韩立 without adult-male narrator bias, got:\n%s", capturedPrompt)
 	}
 	// 2. Empty SceneFoley & ScoreDirection MUST be auto-enriched with concrete Foley & audible BGM!
 	if strings.TrimSpace(resp.Timeline.ScoreDirection) == "" {
@@ -862,5 +862,11 @@ func TestNovelVideoAutoBGMAndCustomBGMPrompt(t *testing.T) {
 	promptB := buildSeedAudio15SoundScriptPrompt(tlB, nil)
 	if !strings.Contains(promptB, "苍凉洞箫独奏配低沉大提琴与远山钟磬") {
 		t.Fatalf("expected custom BGMPrompt in Seed-Audio-1.5 prompt, got:\n%s", promptB)
+	}
+
+	// 4. Ten-year-old boy profile explicitly specifies pre-puberty high-pitched boy voice (#352)
+	boyProf := describeCharacterVocalProfile(NovelCharacter{Name: "韩立", RoleTag: "男主", Appearance: "十岁农家皮肤黝黑小男孩"})
+	if !strings.Contains(boyProf, "男童音") || !strings.Contains(boyProf, "尚未变声") {
+		t.Fatalf("expected pre-puberty boy voice profile for 10-year-old male character, got %q", boyProf)
 	}
 }
