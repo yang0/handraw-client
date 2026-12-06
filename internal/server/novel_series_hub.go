@@ -1120,6 +1120,7 @@ type autopilotLaunchParams struct {
 	Resolution        string
 	AutoCharacterRefs bool
 	AutoDesignVoices  bool
+	AutoRenderVideo   bool
 	VideoConfig       NovelVideoConfig
 	Queue             []int
 }
@@ -1445,7 +1446,7 @@ func (s *Server) runPerChapterAutopilotCoordinator(ctx context.Context, sess *no
 			GateMode:        GateAuto,
 			StyleStrategy:   StyleStrategySingle,
 			OnError:         OnErrorSkip,
-			AutoRenderVideo: true,
+			AutoRenderVideo: p.AutoRenderVideo,
 			VideoConfig:     &vCfg,
 			VisualConfig: BatchVisualConfig{
 				ModelRef:       p.ImageModelRef,
@@ -1503,7 +1504,12 @@ func (s *Server) runPerChapterAutopilotCoordinator(ctx context.Context, sess *no
 		})
 		s.updateCanvasForChapterSnapshot(p.CanvasID, p.ProjectID, firstStr(chapterBible.Style, p.Style), segIdx, sliced, storyCore, pacingReason, started.Items, chapterBible, started.ID)
 
-		emitProgress("generating", fmt.Sprintf("🎬 [%d/%d] 正在绘制「%s」漫剧分镜并自动压制 60fps 视频…", stepIdx+1, len(p.Queue), shortChapterLbl), map[string]any{
+		emitProgress("generating", func() string {
+			if p.AutoRenderVideo {
+				return fmt.Sprintf("🎬 [%d/%d] 正在绘制「%s」漫剧分镜并自动压制 60fps 视频…", stepIdx+1, len(p.Queue), shortChapterLbl)
+			}
+			return fmt.Sprintf("🎬 [%d/%d] 正在绘制「%s」漫剧分镜（未接入视频节点，仅出漫剧图）…", stepIdx+1, len(p.Queue), shortChapterLbl)
+		}(), map[string]any{
 			"bible":   chapterBible,
 			"batchId": started.ID,
 		})
@@ -1579,7 +1585,11 @@ func (s *Server) runPerChapterAutopilotCoordinator(ctx context.Context, sess *no
 		shouldStopAfter := sess.StopAfterCurrent
 		novelAutopilotMu.Unlock()
 
-		emitProgress("chapter_done", fmt.Sprintf("✓ [%d/%d] 「%s」漫剧与 MP4 成片已就绪", stepIdx+1, len(p.Queue), shortChapterLbl), map[string]any{
+		doneLabel := "漫剧与 MP4 成片已就绪"
+		if !p.AutoRenderVideo {
+			doneLabel = "漫剧分镜已就绪"
+		}
+		emitProgress("chapter_done", fmt.Sprintf("✓ [%d/%d] 「%s」%s", stepIdx+1, len(p.Queue), shortChapterLbl, doneLabel), map[string]any{
 			"batchId":  started.ID,
 			"episodes": finishedDoc.Items,
 			"bible":    chapterBible,
@@ -1632,6 +1642,7 @@ func (s *Server) canvasNovelAutopilotStart(w http.ResponseWriter, r *http.Reques
 		Resolution        string            `json:"resolution"`
 		AutoCharacterRefs *bool             `json:"autoCharacterRefs"`
 		AutoDesignVoices  *bool             `json:"autoDesignVoices"`
+		AutoRenderVideo   *bool             `json:"autoRenderVideo"`
 		VideoConfig       *NovelVideoConfig `json:"videoConfig"`
 	}
 	if err := decode(r, &req); err != nil {
@@ -1783,6 +1794,11 @@ func (s *Server) canvasNovelAutopilotStart(w http.ResponseWriter, r *http.Reques
 		comicBub = *req.ComicBubble
 	}
 
+	autoRenderVid := true
+	if req.AutoRenderVideo != nil {
+		autoRenderVid = *req.AutoRenderVideo
+	}
+
 	params := autopilotLaunchParams{
 		BookID:            bookID,
 		ProjectID:         proj.ID,
@@ -1802,6 +1818,7 @@ func (s *Server) canvasNovelAutopilotStart(w http.ResponseWriter, r *http.Reques
 		Resolution:        resMode,
 		AutoCharacterRefs: autoCharRefs,
 		AutoDesignVoices:  autoVoices,
+		AutoRenderVideo:   autoRenderVid,
 		VideoConfig:       vCfg,
 		Queue:             queue,
 	}

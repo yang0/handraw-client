@@ -2958,10 +2958,12 @@ export async function renderCanvas(host, ctx, params = {}) {
       const g = document.createElementNS(svgNS, "g");
       const toExec = toCard.classList.contains("is-comfy-executing");
       const fromDone = fromCard.classList.contains("is-comfy-done") || fromCard.classList.contains("is-comfy-executing");
+      const flowBadge = novelPromo?.getEdgeFlowBadge ? novelPromo.getEdgeFlowBadge(edge) : null;
       g.setAttribute(
         "class",
         "pc-wire"
           + (state.selectedEdgeId === edge.id ? " is-selected" : "")
+          + (flowBadge?.isBatch ? " is-batch-queue" : "")
           + (toExec ? " is-comfy-flowing" : (fromDone ? " is-comfy-done" : ""))
       );
       if (edge.id) g.setAttribute("data-edge-id", edge.id);
@@ -2977,6 +2979,29 @@ export async function renderCanvas(host, ctx, params = {}) {
         drawEdges();
       });
       g.append(line, hit);
+      if (flowBadge?.label) {
+        const mx = (a.x + b.x) / 2;
+        const my = (a.y + b.y) / 2;
+        const bg = document.createElementNS(svgNS, "g");
+        bg.setAttribute("class", "pc-wire-badge");
+        bg.setAttribute("transform", `translate(${mx.toFixed(1)}, ${my.toFixed(1)})`);
+        const lblText = String(flowBadge.label);
+        const pillW = Math.max(76, Math.min(168, [...lblText].length * 10 + 18));
+        const rect = document.createElementNS(svgNS, "rect");
+        rect.setAttribute("class", "pc-wire-badge-rect" + (flowBadge.isRunning ? " is-running" : ""));
+        rect.setAttribute("x", String(-pillW / 2));
+        rect.setAttribute("y", "-10.5");
+        rect.setAttribute("width", String(pillW));
+        rect.setAttribute("height", "21");
+        rect.setAttribute("rx", "10.5");
+        const txt = document.createElementNS(svgNS, "text");
+        txt.setAttribute("class", "pc-wire-badge-text" + (flowBadge.isRunning ? " is-running" : ""));
+        txt.setAttribute("x", "0");
+        txt.setAttribute("y", "0.5");
+        txt.textContent = lblText;
+        bg.append(rect, txt);
+        g.appendChild(bg);
+      }
       edgeSvg.appendChild(g);
     }
     drawPreviewWire();
