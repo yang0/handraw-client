@@ -194,12 +194,9 @@ func mergeBibleIntoNovelVault(vault *NovelBible, incoming *NovelBible) *NovelBib
 
 	for _, inc := range normI.Characters {
 		idx := -1
-		if inc.ID != "" {
-			if hit, ok := charIndex["id:"+strings.ToLower(strings.TrimSpace(inc.ID))]; ok {
-				idx = hit
-			}
-		}
-		if idx < 0 && inc.Name != "" {
+		// Match by exact Name FIRST, then Aliases, and ONLY fall back to ID when Name is empty or compatible (#358).
+		// Never collide a brand-new Chapter N character numbered char_2 with Chapter 1's char_2!
+		if inc.Name != "" {
 			if hit, ok := charIndex["nm:"+strings.ToLower(strings.TrimSpace(inc.Name))]; ok {
 				idx = hit
 			}
@@ -209,6 +206,14 @@ func mergeBibleIntoNovelVault(vault *NovelBible, incoming *NovelBible) *NovelBib
 				if hit, ok := charIndex["nm:"+strings.ToLower(strings.TrimSpace(al))]; ok {
 					idx = hit
 					break
+				}
+			}
+		}
+		if idx < 0 && inc.ID != "" {
+			if hit, ok := charIndex["id:"+strings.ToLower(strings.TrimSpace(inc.ID))]; ok {
+				ex := merged.Characters[hit]
+				if inc.Name == "" || strings.EqualFold(strings.TrimSpace(ex.Name), strings.TrimSpace(inc.Name)) {
+					idx = hit
 				}
 			}
 		}
@@ -442,12 +447,38 @@ func buildScopedActiveChapterBible(vault *NovelBible, analyzed *NovelBible) *Nov
 	updatedVault := mergeBibleIntoNovelVault(normV, normA)
 
 	findVaultChar := func(inc NovelCharacter) (NovelCharacter, bool) {
-		for _, vc := range updatedVault.Characters {
-			if (inc.ID != "" && strings.EqualFold(vc.ID, inc.ID)) || strings.EqualFold(vc.Name, inc.Name) {
-				return vc, true
+		incName := strings.TrimSpace(inc.Name)
+		// 1. Exact Name match FIRST (#358)
+		if incName != "" {
+			for _, vc := range updatedVault.Characters {
+				if strings.EqualFold(strings.TrimSpace(vc.Name), incName) {
+					return vc, true
+				}
 			}
-			for _, al := range vc.Aliases {
-				if strings.EqualFold(al, inc.Name) {
+			// 2. Alias match SECOND
+			for _, vc := range updatedVault.Characters {
+				for _, al := range vc.Aliases {
+					if strings.EqualFold(strings.TrimSpace(al), incName) {
+						return vc, true
+					}
+				}
+			}
+		}
+		for _, al := range inc.Aliases {
+			cleanAl := strings.TrimSpace(al)
+			if cleanAl == "" {
+				continue
+			}
+			for _, vc := range updatedVault.Characters {
+				if strings.EqualFold(strings.TrimSpace(vc.Name), cleanAl) {
+					return vc, true
+				}
+			}
+		}
+		// 3. ID fallback ONLY when Name is empty or matches
+		if inc.ID != "" {
+			for _, vc := range updatedVault.Characters {
+				if strings.EqualFold(vc.ID, inc.ID) && (incName == "" || strings.EqualFold(strings.TrimSpace(vc.Name), incName)) {
 					return vc, true
 				}
 			}
@@ -485,31 +516,61 @@ func buildScopedActiveChapterBible(vault *NovelBible, analyzed *NovelBible) *Nov
 		}
 	}
 
+	findVaultProp := func(inc NovelProp) (NovelProp, bool) {
+		incName := strings.TrimSpace(inc.Name)
+		// Match by Name FIRST so new Chapter N props numbered prop_1 never collide with Chapter 1's prop_1 (#358)!
+		if incName != "" {
+			for _, vp := range updatedVault.Props {
+				if strings.EqualFold(strings.TrimSpace(vp.Name), incName) {
+					return vp, true
+				}
+			}
+		}
+		if inc.ID != "" {
+			for _, vp := range updatedVault.Props {
+				if strings.EqualFold(vp.ID, inc.ID) && (incName == "" || strings.EqualFold(strings.TrimSpace(vp.Name), incName)) {
+					return vp, true
+				}
+			}
+		}
+		return NovelProp{}, false
+	}
+
 	seenProp := map[string]bool{}
 	var activeProps []NovelProp
 	for _, inc := range normA.Props {
-		for _, vp := range updatedVault.Props {
-			if (inc.ID != "" && strings.EqualFold(vp.ID, inc.ID)) || strings.EqualFold(vp.Name, inc.Name) {
-				if !seenProp[vp.ID] {
-					seenProp[vp.ID] = true
-					activeProps = append(activeProps, vp)
+		if vp, ok := findVaultProp(inc); ok && !seenProp[vp.ID] {
+			seenProp[vp.ID] = true
+			activeProps = append(activeProps, vp)
+		}
+	}
+
+	findVaultScene := func(inc NovelScene) (NovelScene, bool) {
+		incName := strings.TrimSpace(inc.Name)
+		// Match by Name FIRST so new Chapter N scenes numbered scene_1 never collide with Chapter 1's scene_1 (#358)!
+		if incName != "" {
+			for _, vs := range updatedVault.Scenes {
+				if strings.EqualFold(strings.TrimSpace(vs.Name), incName) {
+					return vs, true
 				}
-				break
 			}
 		}
+		if inc.ID != "" {
+			for _, vs := range updatedVault.Scenes {
+				if strings.EqualFold(vs.ID, inc.ID) && (incName == "" || strings.EqualFold(strings.TrimSpace(vs.Name), incName)) {
+					return vs, true
+				}
+			}
+		}
+		return NovelScene{}, false
 	}
 
 	seenScene := map[string]bool{}
 	var activeScenes []NovelScene
 	for _, inc := range normA.Scenes {
-		for _, vs := range updatedVault.Scenes {
-			if (inc.ID != "" && strings.EqualFold(vs.ID, inc.ID)) || strings.EqualFold(vs.Name, inc.Name) {
-				if !seenScene[vs.ID] {
-					seenScene[vs.ID] = true
-					activeScenes = append(activeScenes, vs)
-				}
-				break
-			}
+		if vs, ok := findVaultScene(inc); ok && !seenScene[vs.ID] {
+			seenScene[vs.ID] = true
+			activeScenes = append(activeScenes, vs)
 		}
 	}
 
@@ -597,6 +658,21 @@ func assetAppearsInChapterCorpus(kind, name string, aliases []string, roleTag st
 	for _, al := range aliases {
 		if checkTerm(al) {
 			return true
+		}
+	}
+	// Descriptive prop/scene names synthesized by AI (e.g. "七玄门外门石阶", "神手谷竹林石屋", "墨大夫药瓶")
+	// rarely appear verbatim in novel text; check 3-rune CJK sliding anchor windows (#358).
+	if kind == "prop" || kind == "scene" {
+		for _, tok := range splitChapterMatchTokens(name) {
+			runes := []rune(strings.TrimSpace(tok))
+			if len(runes) >= 4 {
+				for i := 0; i+3 <= len(runes); i++ {
+					win := string(runes[i : i+3])
+					if strings.Contains(lowerCorpus, strings.ToLower(win)) {
+						return true
+					}
+				}
+			}
 		}
 	}
 	if kind == "character" && (isFirstPerson || strings.Contains(corpus, "我")) {

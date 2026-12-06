@@ -1126,4 +1126,46 @@ func TestChapterScopedBibleExcludesOffStageVaultAssets(t *testing.T) {
 	if !sceneNames["七玄门试炼山道"] || !sceneNames["神手谷石屋"] || sceneNames["青牛镇茅草农舍"] {
 		t.Fatalf("expected 七玄门试炼山道 + 神手谷石屋 in Chapter 3 scenes (excluding 青牛镇茅草农舍), got %v", sceneNames)
 	}
+
+	// 3. Verify ID-collision regression (#358): brand-new Chapter 3 char_2 ("张铁"), prop_1 ("墨大夫药瓶"),
+	// and scene_1 ("神手谷竹林石屋") numbered from 1 by LLM MUST NOT collide with Chapter 1's char_2/prop_1/scene_1!
+	ch3CollisionAnalyzed := &NovelBible{
+		Title:        "凡人修仙传",
+		NarrativePOV: "first_person",
+		Characters: []NovelCharacter{
+			{ID: "char_1", Name: "韩立", RoleTag: "男主"},
+			{ID: "char_2", Name: "张铁", RoleTag: "同门少年", Scope: "arc"},
+		},
+		Props: []NovelProp{
+			{ID: "prop_1", Name: "墨大夫药瓶", Scope: "arc", Description: "青瓷小药瓶"},
+		},
+		Scenes: []NovelScene{
+			{ID: "scene_1", Name: "神手谷竹林石屋", Scope: "arc", Description: "翠竹环绕的青石药庐"},
+			{ID: "scene_2", Name: "七玄门试炼山道", Scope: "arc"},
+		},
+	}
+	scopedNoCollide := buildScopedActiveChapterBible(&proj.Vault, ch3CollisionAnalyzed)
+	filteredNoCollide := filterScopedBibleByChapterCorpus(&preVault, scopedNoCollide, ch3Text)
+
+	gotCharNames := map[string]bool{}
+	for _, c := range filteredNoCollide.Characters {
+		gotCharNames[c.Name] = true
+	}
+	if !gotCharNames["张铁"] || gotCharNames["韩父"] {
+		t.Fatalf("expected new char_2 张铁 NOT to collide with Vault char_2 韩父, got %v", gotCharNames)
+	}
+	gotPropNames := map[string]bool{}
+	for _, p := range filteredNoCollide.Props {
+		gotPropNames[p.Name] = true
+	}
+	if !gotPropNames["墨大夫药瓶"] || gotPropNames["干粮袋"] {
+		t.Fatalf("expected new prop_1 墨大夫药瓶 NOT to collide with Vault prop_1 干粮袋, got %v", gotPropNames)
+	}
+	gotSceneNames := map[string]bool{}
+	for _, sc := range filteredNoCollide.Scenes {
+		gotSceneNames[sc.Name] = true
+	}
+	if !gotSceneNames["神手谷竹林石屋"] || !gotSceneNames["七玄门试炼山道"] || gotSceneNames["青牛镇茅草农舍"] {
+		t.Fatalf("expected new scene_1 神手谷竹林石屋 and returning 七玄门试炼山道 without colliding with 青牛镇茅草农舍, got %v", gotSceneNames)
+	}
 }

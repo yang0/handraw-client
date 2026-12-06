@@ -508,6 +508,19 @@ export function doesAssetAppearInChapterCorpus(kind, item, corpus, bibleNode = n
       if (hasTerm(al)) return true;
     }
   }
+  // Descriptive prop/scene names (e.g. "七玄门外门石阶", "神手谷竹林石屋", "墨大夫药瓶")
+  // rarely appear verbatim as one string in raw text; match 3-char anchor windows (#358).
+  if (kind === "prop" || kind === "scene") {
+    for (const tok of splitChapterAssetMatchTokens(name)) {
+      const chars = Array.from(String(tok || "").trim());
+      if (chars.length >= 4) {
+        for (let i = 0; i + 3 <= chars.length; i++) {
+          const win = chars.slice(i, i + 3).join("").toLowerCase();
+          if (lowerCorpus.includes(win)) return true;
+        }
+      }
+    }
+  }
   if (kind === "character") {
     const isFirstPerson = (bibleNode?.narrativePov === "first_person") || rawCorpus.includes("我");
     if (isFirstPerson) {
@@ -581,6 +594,7 @@ export function applyBookBibleHydration(bNode, bookTitle, hydrated, { projectId 
     bNode.characters = hChars;
     bNode.props = hProps;
     bNode.scenes = hScenes;
+    bNode.chapterScopedTextSig = "";
     const st = String(overrideStyle || hydrated.style || "").trim();
     if (st) {
       bNode.style = st;
@@ -792,6 +806,7 @@ export function normalizeNovelPromoNode(n, catalog) {
       imageModelRef: String(n.imageModelRef || ""), // "" = follow director
       resolution: ["1k", "2k", "4k"].includes(n.resolution) ? n.resolution : "",
       vaultMode: n.vaultMode === "vault" ? "vault" : "onstage",
+      chapterScopedTextSig: String(n.chapterScopedTextSig || ""),
       activeTab: ["characters", "props", "scenes"].includes(n.activeTab) ? n.activeTab : "characters",
       characters: normChars,
       props: normProps,
@@ -1954,6 +1969,7 @@ export function createNovelPromoController({
       if (nextB) {
         if (proj?.id) nextB.projectId = proj.id;
         nextB.vaultMode = "onstage";
+        nextB.chapterScopedTextSig = "";
         if (nextSlice?.text) {
           // Pre-scope Chapter N+1 initial on-stage cast to entities appearing in the next slice (#357); all others stay safe in Project Vault!
           const scopedNext = filterBibleListsByChapterText(nextB.characters || [], nextB.props || [], nextB.scenes || [], nextSlice.text, nextB);
@@ -2727,6 +2743,7 @@ export function createNovelPromoController({
           if (activePid || res?.project?.id) {
             // Two-tier Project Vault scoping: backend already merged into Vault and returned lean On-Stage Bible (#330, #331, #357)!
             applyScopedProjectBibleToNode(bNode, res.bible);
+            bNode.chapterScopedTextSig = curTextSig;
           } else {
             if (res.bible.eraSpec && !bNode.eraSpec) bNode.eraSpec = res.bible.eraSpec;
             mergeAnalyzedBibleIntoNode(bNode, res.bible, effectiveIncremental);
@@ -5174,6 +5191,12 @@ export function createNovelPromoController({
       const all = collectAllBibleEntries(bibleNode);
       const sNode = findConnectedNode(bibleNode.id, "novel_source") || (state.graph?.nodes || []).find((n) => n.type === "novel_source");
       const dNode = findConnectedNode(bibleNode.id, "novel_director") || (state.graph?.nodes || []).find((n) => n.type === "novel_director");
+      // If this chapter was already freshly scoped by backend AI Analyze for the exact current text,
+      // trust all returned characters, props, and scenes (including newly discovered descriptive names) (#358)!
+      const curSig = computeNovelTextSig(sNode?.novelText);
+      if (bibleNode.chapterScopedTextSig && curSig && bibleNode.chapterScopedTextSig === curSig) {
+        return { all, onStage: all, offStage: [], hasChapterCorpus: true };
+      }
       const corpus = buildChapterAssetCorpus(sNode, dNode);
       if (!corpus) {
         return { all, onStage: all, offStage: [], hasChapterCorpus: false };
