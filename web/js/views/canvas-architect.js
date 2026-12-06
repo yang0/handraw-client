@@ -121,6 +121,7 @@ export function createCanvasArchitectController({
   defaultNodeWidth,
   nodeShortName,
   normalizeGraphData,
+  layoutNodesInTopologicalColumns,
   ensurePostNode,
   normalizeRecommendedStyles,
   cleanCanvasTitleCandidate,
@@ -312,6 +313,35 @@ export function createCanvasArchitectController({
       targetGraph = ensurePostNode(targetGraph);
     }
 
+    // Ensure clean left-to-right non-overlapping layout for newly materialized AI graphs (#338).
+    if (typeof layoutNodesInTopologicalColumns === "function" && targetGraph.nodes.length > 1) {
+      const byId = new Map(targetGraph.nodes.map((n) => [n.id, n]));
+      let needsRelayout = false;
+      for (let i = 0; i < targetGraph.nodes.length && !needsRelayout; i++) {
+        for (let j = i + 1; j < targetGraph.nodes.length; j++) {
+          const dx = Math.abs(Number(targetGraph.nodes[i].x || 0) - Number(targetGraph.nodes[j].x || 0));
+          const dy = Math.abs(Number(targetGraph.nodes[i].y || 0) - Number(targetGraph.nodes[j].y || 0));
+          if (dx < 240 && dy < 160) {
+            needsRelayout = true;
+            break;
+          }
+        }
+      }
+      if (!needsRelayout) {
+        for (const e of targetGraph.edges || []) {
+          const fn = byId.get(e.from);
+          const tn = byId.get(e.to);
+          if (fn && tn && Number(fn.x || 0) + 100 > Number(tn.x || 0)) {
+            needsRelayout = true;
+            break;
+          }
+        }
+      }
+      if (needsRelayout) {
+        layoutNodesInTopologicalColumns(targetGraph.nodes, targetGraph.edges || []);
+      }
+    }
+
     const orderedNodes = sortNodesTopologically(targetGraph.nodes, targetGraph.edges);
     const allEdges = targetGraph.edges || [];
 
@@ -364,15 +394,22 @@ export function createCanvasArchitectController({
 
       orderedNodes.forEach((node, idx) => {
         const timer = setTimeout(() => {
-          state.graph.nodes.push(node);
+          materializeBanner.textContent = `✨ 正在铺设节点 (${idx + 1}/${orderedNodes.length})：${nodeShortName(node)}`;
+
+          let domCard = null;
+          try {
+            state.graph.nodes.push(node);
+            domCard = renderNodeCard(node, false);
+          } catch (err) {
+            console.error("[architect] materialize renderNodeCard failed:", node, err);
+          }
+          if (!domCard) return;
+
+          domCard.classList.add("is-materializing");
+          nodesLayer.appendChild(domCard);
           placedNodeIds.add(node.id);
           animatingNodeIds.add(node.id);
 
-          materializeBanner.textContent = `✨ 正在铺设节点 (${idx + 1}/${orderedNodes.length})：${nodeShortName(node)}`;
-
-          const domCard = renderNodeCard(node, false);
-          domCard.classList.add("is-materializing");
-          nodesLayer.appendChild(domCard);
           const rmCls = setTimeout(() => {
             domCard.classList.remove("is-materializing");
             animatingNodeIds.delete(node.id);
@@ -391,19 +428,23 @@ export function createCanvasArchitectController({
             }
           });
           if (addedWire) {
-            drawEdges();
-            animateFreshEdges();
+            requestAnimationFrame(() => {
+              drawEdges();
+              animateFreshEdges();
+              updatePortsHighlight();
+            });
+          } else {
+            updatePortsHighlight();
           }
-          updatePortsHighlight();
         }, idx * stepDelayMs);
         animTimers.push(timer);
       });
 
       const finishDelay = orderedNodes.length * stepDelayMs + 340;
       const tDone = setTimeout(() => {
-        // Ensure any remaining edges are connected cleanly.
+        // Ensure any remaining edges whose endpoints were placed are connected cleanly.
         allEdges.forEach((edge) => {
-          if (!placedEdgeIds.has(edge.id)) {
+          if (!placedEdgeIds.has(edge.id) && placedNodeIds.has(edge.from) && placedNodeIds.has(edge.to)) {
             placedEdgeIds.add(edge.id);
             state.graph.edges.push(edge);
           }
@@ -414,7 +455,7 @@ export function createCanvasArchitectController({
         fitView();
 
         const firstCard = orderedNodes[0]
-          ? nodesLayer.querySelector(`[data-card="${orderedNodes[0].id}"]`)
+          ? Array.from(nodesLayer.children).find((c) => c.dataset?.card === String(orderedNodes[0].id))
           : null;
         if (firstCard) {
           firstCard.classList.add("is-entry-pulse");

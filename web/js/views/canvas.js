@@ -376,67 +376,529 @@ function dedupeGraphEdges(edges) {
   return out;
 }
 
+const CANONICAL_PARAM_FIELDS = [
+  "prompt",
+  "text",
+  "refs",
+  "style1",
+  "layout",
+  "ratio",
+  "colors",
+  "tones",
+  "moods",
+  "whitespace",
+  "mode",
+];
+
+function normalizeCanvasNodeTypeAlias(rawType, node) {
+  const t = String(rawType || "").trim().toLowerCase();
+  if ([
+    "parameters", "parameter", "reference", "combine", "output", "copy", "post",
+    "persona", "topics", "batch_runner",
+    "novel_book", "novel_source", "novel_bible", "novel_director",
+  ].includes(t)) {
+    return { type: t, forcedParam: "" };
+  }
+  if (["ref", "image_ref", "ref_image", "screenshot", "screenshots", "asset", "assets", "material", "materials", "input_image"].includes(t)) {
+    return { type: "reference", forcedParam: "" };
+  }
+  if (["params", "param_group", "config", "prompt_group", "settings"].includes(t)) {
+    return { type: "parameters", forcedParam: "" };
+  }
+  if (["param", "single_param"].includes(t)) {
+    return { type: "parameter", forcedParam: "" };
+  }
+  if (["prompt", "prompts", "theme", "themes"].includes(t)) {
+    return node?.fields && typeof node.fields === "object"
+      ? { type: "parameters", forcedParam: "" }
+      : { type: "parameter", forcedParam: "prompt" };
+  }
+  if (["style", "styles"].includes(t)) {
+    return node?.fields && typeof node.fields === "object"
+      ? { type: "parameters", forcedParam: "" }
+      : { type: "parameter", forcedParam: "style1" };
+  }
+  if (["merge", "mixer", "join"].includes(t)) return { type: "combine", forcedParam: "" };
+  if (["generate", "image_output", "render", "image_gen", "generator", "draw"].includes(t)) return { type: "output", forcedParam: "" };
+  if (["text_copy", "caption", "copywriting", "article", "script"].includes(t)) return { type: "copy", forcedParam: "" };
+  if (["note", "xhs_post", "assemble", "publish", "card"].includes(t)) return { type: "post", forcedParam: "" };
+  return { type: "", forcedParam: "" };
+}
+
+function extractSlideStringItem(item) {
+  if (typeof item === "string") return item;
+  if (item && typeof item === "object") {
+    for (const k of ["prompt", "theme", "desc", "description", "scene", "visual", "content"]) {
+      if (typeof item[k] === "string" && item[k].trim()) {
+        const t = typeof item.title === "string" ? item.title.trim() : "";
+        return t && !item[k].includes(t) ? `${t}：${item[k].trim()}` : item[k].trim();
+      }
+    }
+    if (typeof item.title === "string" && item.title.trim()) return item.title.trim();
+  }
+  if (typeof item === "number") return String(item);
+  return "";
+}
+
+function coerceCanvasParamFieldArray(fieldName, rawVal, catalog) {
+  if (fieldName === "refs") {
+    if (!Array.isArray(rawVal) || !rawVal.length) return [[]];
+    if (rawVal.every((x) => Array.isArray(x))) {
+      return rawVal.map((g) => normalizeRefList(g));
+    }
+    return [normalizeRefList(rawVal)];
+  }
+  if (fieldName === "colors" || fieldName === "tones" || fieldName === "moods") {
+    if (Array.isArray(rawVal)) {
+      if (!rawVal.length) return [[]];
+      if (rawVal.every((x) => Array.isArray(x))) {
+        return rawVal.map((g) => g.map((s) => String(s || "").trim()).filter(Boolean));
+      }
+      const flat = rawVal.map((s) => String(s || "").trim()).filter(Boolean);
+      return [flat];
+    }
+    if (typeof rawVal === "string" && rawVal.trim()) return [[rawVal.trim()]];
+    return [[]];
+  }
+  if (fieldName === "style1") {
+    const normalizeOneStyle = (it) => {
+      if (typeof it === "string") return it.trim();
+      if (it && typeof it === "object") {
+        const s1 = String(it.style1 || it.id || it.style || it.code || "").trim();
+        const s2 = String(it.style2 || "").trim();
+        if (!s1) return "";
+        return s2 ? { style1: s1, style2: s2 } : s1;
+      }
+      return "";
+    };
+    const arr = Array.isArray(rawVal)
+      ? rawVal.map(normalizeOneStyle).filter(Boolean)
+      : [normalizeOneStyle(rawVal)].filter(Boolean);
+    return arr.length ? arr : [randomFreeStyleCode(catalog?.styles)];
+  }
+  const rawArr = Array.isArray(rawVal) ? rawVal : (rawVal != null && rawVal !== "" ? [rawVal] : []);
+  const strArr = rawArr.map(extractSlideStringItem);
+  if (fieldName === "prompt") {
+    const nonEmpty = strArr.map((s) => s.trim()).filter(Boolean);
+    return nonEmpty.length ? nonEmpty : [strArr[0] || ""];
+  }
+  if (fieldName === "ratio") {
+    const clean = strArr.map((s) => s.trim()).filter(Boolean);
+    return clean.length ? clean : ["3:4"];
+  }
+  if (fieldName === "mode") {
+    const clean = strArr
+      .map((s) => s.trim().toLowerCase())
+      .filter((s) => s === "graphic-text" || s === "pure-image" || s === "poster");
+    return clean.length ? clean : ["graphic-text"];
+  }
+  if (fieldName === "layout") {
+    return strArr.length ? strArr.map((s) => s.trim()) : [""];
+  }
+  const clean = strArr.map((s) => s.trim());
+  return clean.length ? clean : [initialCandidate(fieldName, catalog)];
+}
+
+function normalizeParametersNode(n, catalog) {
+  const out = { ...n, type: "parameters" };
+  let rescuedGenMode = "";
+  const rawNodeMode = String(out.mode || "").trim().toLowerCase();
+  if (rawNodeMode === "zip") {
+    out.mode = "zip";
+  } else {
+    if (rawNodeMode === "graphic-text" || rawNodeMode === "pure-image" || rawNodeMode === "poster") {
+      rescuedGenMode = rawNodeMode;
+    }
+    out.mode = "cartesian";
+  }
+
+  const rawFields = (out.fields && typeof out.fields === "object" && !Array.isArray(out.fields))
+    ? { ...out.fields }
+    : ((out.data && typeof out.data === "object" && !Array.isArray(out.data)) ? { ...out.data } : {});
+
+  const keyAliases = {
+    prompts: "prompt",
+    scenes: "prompt",
+    themes: "prompt",
+    description: "prompt",
+    items: "prompt",
+    texts: "text",
+    caption: "text",
+    style: "style1",
+    styles: "style1",
+    layouts: "layout",
+    aspectRatio: "ratio",
+    aspect_ratio: "ratio",
+    color: "colors",
+    tone: "tones",
+    mood: "moods",
+  };
+  for (const [srcK, dstK] of Object.entries({
+    prompt: "prompt", text: "text", style1: "style1", layout: "layout", ratio: "ratio",
+    colors: "colors", tones: "tones", moods: "moods", whitespace: "whitespace",
+    ...keyAliases,
+  })) {
+    if (hasOwn(out, srcK) && !hasOwn(rawFields, dstK)) {
+      rawFields[dstK] = out[srcK];
+    }
+    if (srcK !== "type" && srcK !== "id" && srcK !== "mode" && hasOwn(out, srcK)) {
+      delete out[srcK];
+    }
+  }
+  delete out.data;
+
+  for (const [alias, canonical] of Object.entries(keyAliases)) {
+    if (hasOwn(rawFields, alias)) {
+      if (!hasOwn(rawFields, canonical)) rawFields[canonical] = rawFields[alias];
+      delete rawFields[alias];
+    }
+  }
+  if (rescuedGenMode && !hasOwn(rawFields, "mode")) {
+    rawFields.mode = [rescuedGenMode];
+  }
+
+  const cleanFields = {};
+  for (const fk of CANONICAL_PARAM_FIELDS) {
+    if (hasOwn(rawFields, fk) && rawFields[fk] !== undefined && rawFields[fk] !== null) {
+      cleanFields[fk] = coerceCanvasParamFieldArray(fk, rawFields[fk], catalog);
+    }
+  }
+  if (!hasOwn(cleanFields, "prompt")) cleanFields.prompt = [""];
+  if (!hasOwn(cleanFields, "style1")) cleanFields.style1 = [randomFreeStyleCode(catalog?.styles)];
+  if (!hasOwn(cleanFields, "ratio")) cleanFields.ratio = ["3:4"];
+
+  const rawOrder = Array.isArray(out.fieldOrder) ? out.fieldOrder : [];
+  const order = [];
+  const seen = new Set();
+  for (const rawKey of rawOrder) {
+    const k = keyAliases[rawKey] || String(rawKey || "").trim();
+    if (hasOwn(PARAM_LABELS, k) && hasOwn(cleanFields, k) && !seen.has(k)) {
+      seen.add(k);
+      order.push(k);
+    }
+  }
+  for (const fk of CANONICAL_PARAM_FIELDS) {
+    if (hasOwn(cleanFields, fk) && !seen.has(fk)) {
+      seen.add(fk);
+      order.push(fk);
+    }
+  }
+  out.fields = cleanFields;
+  out.fieldOrder = order;
+  return out;
+}
+
+function normalizeParameterNode(n, catalog, forcedParam = "") {
+  const out = { ...n, type: "parameter" };
+  let param = String(out.parameter || forcedParam || "").trim();
+  const lower = param.toLowerCase();
+  if (lower === "style" || lower === "styles") param = "style1";
+  else if (["prompts", "theme", "themes", "scene", "scenes"].includes(lower)) param = "prompt";
+  else if (lower === "texts" || lower === "caption") param = "text";
+  else if (lower === "aspectratio" || lower === "aspect_ratio") param = "ratio";
+  if (!hasOwn(PARAM_LABELS, param) || param === "refs") param = "prompt";
+  out.parameter = param;
+
+  const rawVals = out.values !== undefined
+    ? out.values
+    : (out.value !== undefined ? out.value : out.data?.items);
+  delete out.value;
+  delete out.data;
+  out.values = coerceCanvasParamFieldArray(param, rawVals, catalog);
+  return out;
+}
+
+function isLegalV2EdgeType(fromType, toType) {
+  if (toType === "topics") return fromType === "persona";
+  if (toType === "batch_runner") return ["persona", "topics", "parameters", "parameter", "reference", "combine", "copy"].includes(fromType);
+  if (toType === "novel_book") return false;
+  if (toType === "novel_source") return fromType === "novel_book";
+  if (toType === "novel_bible") return fromType === "novel_source";
+  if (toType === "novel_director") return ["novel_source", "novel_bible", "reference", "copy", "parameters"].includes(fromType);
+  if (toType === "post") return fromType === "output" || fromType === "copy";
+  if (toType === "combine" || toType === "output" || toType === "copy") {
+    return ["reference", "parameters", "parameter", "combine"].includes(fromType);
+  }
+  return false;
+}
+
+function repairNormalizedV2Graph(cleanNodes, rawEdges) {
+  const byId = new Map(cleanNodes.map((n) => [n.id, n]));
+  const rawPairs = [];
+  const outgoing = new Map();
+  const incoming = new Map();
+
+  for (const e of rawEdges || []) {
+    const from = String(e?.from || e?.source || "").trim();
+    const to = String(e?.to || e?.target || "").trim();
+    if (!from || !to || from === to || !byId.has(from) || !byId.has(to)) continue;
+    rawPairs.push({ id: e.id || "", from, to });
+    if (!outgoing.has(from)) outgoing.set(from, []);
+    outgoing.get(from).push(to);
+    if (!incoming.has(to)) incoming.set(to, []);
+    incoming.get(to).push(from);
+  }
+
+  const findDownstreamSinks = (startId) => {
+    const sinks = [];
+    const seen = new Set([startId]);
+    const q = [...(outgoing.get(startId) || [])];
+    while (q.length) {
+      const cur = q.shift();
+      if (seen.has(cur)) continue;
+      seen.add(cur);
+      const nt = byId.get(cur)?.type;
+      if (["combine", "output", "copy", "batch_runner", "novel_director"].includes(nt)) {
+        sinks.push(cur);
+        if (nt === "output") {
+          for (const nxt of outgoing.get(cur) || []) {
+            if (byId.get(nxt)?.type === "copy" && !seen.has(nxt)) sinks.push(nxt);
+          }
+        }
+      } else {
+        q.push(...(outgoing.get(cur) || []));
+      }
+    }
+    return sinks;
+  };
+
+  const combineIds = cleanNodes.filter((n) => n.type === "combine").map((n) => n.id);
+  const outputIds = cleanNodes.filter((n) => n.type === "output").map((n) => n.id);
+  const copyIds = cleanNodes.filter((n) => n.type === "copy").map((n) => n.id);
+  const postIds = cleanNodes.filter((n) => n.type === "post").map((n) => n.id);
+  const feederIds = cleanNodes.filter((n) => ["reference", "parameters", "parameter", "combine"].includes(n.type)).map((n) => n.id);
+
+  const expanded = [];
+  for (const p of rawPairs) {
+    const ft = byId.get(p.from)?.type;
+    const tt = byId.get(p.to)?.type;
+    if (isLegalV2EdgeType(ft, tt)) {
+      expanded.push(p);
+      continue;
+    }
+    if (["reference", "parameters", "parameter"].includes(ft) && ["parameters", "parameter", "reference"].includes(tt)) {
+      let sinks = findDownstreamSinks(p.to);
+      if (!sinks.length) sinks = combineIds.length ? combineIds : [...outputIds, ...copyIds];
+      sinks.forEach((sk) => {
+        if (sk !== p.from) expanded.push({ id: "", from: p.from, to: sk });
+      });
+      continue;
+    }
+    if (ft === "output" && tt === "copy") {
+      const ups = (incoming.get(p.from) || []).filter((u) => ["reference", "parameters", "parameter", "combine"].includes(byId.get(u)?.type));
+      (ups.length ? ups : feederIds).forEach((u) => expanded.push({ id: "", from: u, to: p.to }));
+      postIds.forEach((pid) => expanded.push({ id: "", from: p.from, to: pid }));
+      continue;
+    }
+    if (ft === "copy" && tt === "output") {
+      const ups = (incoming.get(p.from) || []).filter((u) => ["reference", "parameters", "parameter", "combine"].includes(byId.get(u)?.type));
+      (ups.length ? ups : feederIds).forEach((u) => expanded.push({ id: "", from: u, to: p.to }));
+      postIds.forEach((pid) => expanded.push({ id: "", from: p.from, to: pid }));
+    }
+  }
+
+  const seenEdge = new Set();
+  const postCopyAssigned = new Set();
+  const adj = new Map();
+  const createsCycle = (from, to) => {
+    const stack = [to];
+    const visited = new Set();
+    while (stack.length) {
+      const cur = stack.pop();
+      if (cur === from) return true;
+      if (visited.has(cur)) continue;
+      visited.add(cur);
+      for (const nxt of adj.get(cur) || []) stack.push(nxt);
+    }
+    return false;
+  };
+
+  const validEdges = [];
+  for (const ep of expanded) {
+    const fn = byId.get(ep.from);
+    const tn = byId.get(ep.to);
+    if (!fn || !tn || ep.from === ep.to || !isLegalV2EdgeType(fn.type, tn.type)) continue;
+    const key = `${ep.from}->${ep.to}`;
+    if (seenEdge.has(key)) continue;
+    if (tn.type === "post" && fn.type === "copy" && postCopyAssigned.has(ep.to)) continue;
+    if (createsCycle(ep.from, ep.to)) continue;
+    seenEdge.add(key);
+    if (tn.type === "post" && fn.type === "copy") postCopyAssigned.add(ep.to);
+    if (!adj.has(ep.from)) adj.set(ep.from, []);
+    adj.get(ep.from).push(ep.to);
+    validEdges.push({ id: ep.id || uid("edge"), from: ep.from, to: ep.to });
+  }
+
+  // Repair missing or stacked-on-same-spot coordinates automatically.
+  let needsCoords = cleanNodes.some((n) => typeof n.x !== "number" || !Number.isFinite(n.x) || typeof n.y !== "number" || !Number.isFinite(n.y));
+  if (!needsCoords && cleanNodes.length > 1) {
+    for (let i = 0; i < cleanNodes.length && !needsCoords; i++) {
+      for (let j = i + 1; j < cleanNodes.length; j++) {
+        if (Math.abs(cleanNodes[i].x - cleanNodes[j].x) < 80 && Math.abs(cleanNodes[i].y - cleanNodes[j].y) < 60) {
+          needsCoords = true;
+          break;
+        }
+      }
+    }
+  }
+  if (needsCoords) {
+    layoutNodesInTopologicalColumns(cleanNodes, validEdges);
+  }
+  return validEdges;
+}
+
+export function layoutNodesInTopologicalColumns(nodes, edges) {
+  if (!Array.isArray(nodes) || !nodes.length) return;
+  const edgeList = Array.isArray(edges) ? edges : [];
+  const depth = new Map();
+  const getDepth = (id, seen = new Set()) => {
+    if (depth.has(id)) return depth.get(id);
+    if (seen.has(id)) return 0;
+    seen.add(id);
+    const inEdges = edgeList.filter((e) => e.to === id);
+    const d = inEdges.length ? Math.max(...inEdges.map((e) => getDepth(e.from, new Set(seen)) + 1)) : 0;
+    depth.set(id, d);
+    return d;
+  };
+  nodes.forEach((n) => getDepth(n.id));
+
+  let genDepth = 0;
+  nodes.forEach((n) => {
+    if (["output", "copy", "batch_runner", "novel_director"].includes(n.type)) {
+      genDepth = Math.max(genDepth, depth.get(n.id) || 0);
+    }
+  });
+  if (genDepth < 1 && nodes.length > 1) genDepth = 1;
+  nodes.forEach((n) => {
+    if (["output", "copy", "batch_runner", "novel_director"].includes(n.type)) {
+      depth.set(n.id, Math.max(depth.get(n.id) || 0, genDepth));
+    }
+  });
+  nodes.forEach((n) => {
+    if (n.type === "post") {
+      depth.set(n.id, Math.max(depth.get(n.id) || 0, genDepth + 1));
+    }
+  });
+
+  const cols = new Map();
+  nodes.forEach((n) => {
+    const c = depth.get(n.id) || 0;
+    if (!cols.has(c)) cols.set(c, []);
+    cols.get(c).push(n);
+  });
+  const sortedCols = Array.from(cols.keys()).sort((a, b) => a - b);
+  let curX = 36;
+  sortedCols.forEach((c) => {
+    const colNodes = cols.get(c);
+    let colMaxW = 300;
+    let curY = colNodes.length === 1 && colNodes[0].type === "post" && c > 0 && (cols.get(c - 1)?.length || 0) > 1 ? 176 : 52;
+    colNodes.forEach((n) => {
+      const w = n.type === "parameters" ? 390
+        : (n.type === "batch_runner" || n.type === "novel_director") ? 372
+        : n.type === "novel_bible" ? 364
+        : ["topics", "copy", "novel_source", "novel_book"].includes(n.type) ? 360
+        : n.type === "reference" ? 340
+        : n.type === "persona" ? 320
+        : 300;
+      const h = ["parameters", "batch_runner", "novel_director"].includes(n.type) ? 340
+        : ["topics", "copy", "novel_source", "novel_bible"].includes(n.type) ? 300
+        : 250;
+      n.x = curX;
+      n.y = curY;
+      if (w > colMaxW) colMaxW = w;
+      curY += h + 34;
+    });
+    curX += colMaxW + 88;
+  });
+}
+
 // Convert legacy v1 canvas nodes (themes/styles/recipe/generate/export) into parameter-canvas v2 nodes cleanly
 function normalizeGraphData(raw, catalog, recipes) {
   const nodes = Array.isArray(raw?.nodes) ? cloneData(raw.nodes) : [];
   const edges = dedupeGraphEdges(Array.isArray(raw?.edges) ? cloneData(raw.edges) : []);
-  const hasV2 = nodes.some((n) => ["parameters", "parameter", "reference", "combine", "output", "copy", "post", "persona", "topics", "batch_runner", "novel_book", "novel_source", "novel_bible", "novel_director"].includes(n.type));
-  if (hasV2 || !nodes.length) {
-    const cleanNodes = (nodes.length ? nodes : blankGraph(catalog).nodes).map((n) => {
-      if (n.type === "persona" || n.type === "topics" || n.type === "batch_runner") {
-        return normalizeXhsBatchNode(n, catalog);
+  const hasPureLegacyV1 = nodes.length > 0
+    && nodes.every((n) => ["themes", "styles", "recipe", "generate", "frame", "export"].includes(String(n?.type || "")));
+  if (!hasPureLegacyV1) {
+    const usedIds = new Set();
+    const cleanNodes = [];
+    const sourceNodes = nodes.length ? nodes : blankGraph(catalog).nodes;
+    for (let idx = 0; idx < sourceNodes.length; idx++) {
+      const n = sourceNodes[idx];
+      if (!n || typeof n !== "object") continue;
+      const { type, forcedParam } = normalizeCanvasNodeTypeAlias(n.type, n);
+      if (!type) continue;
+      let id = String(n.id || "").trim();
+      if (!id || usedIds.has(id)) {
+        const base = id || `${type}_${idx + 1}`;
+        id = base;
+        let seq = 2;
+        while (usedIds.has(id)) id = `${base}_${seq++}`;
       }
-      if (n.type === "novel_book" || n.type === "novel_source" || n.type === "novel_bible" || n.type === "novel_director") {
-        return normalizeNovelPromoNode(n, catalog);
-      }
-      if (n.type === "reference") {
-        return {
-          ...n,
-          title: n.title || "参考图",
-          refMode: n.refMode === "variants" ? "variants" : "bundle",
-          defaultRole: n.defaultRole || "",
-          defaultNote: n.defaultNote || "",
-          refs: normalizeRefList(n.refs, n.defaultRole || "", n.defaultNote || ""),
-        };
-      }
-      if (n.type === "output") {
-        return {
-          ...n,
-          repeat: Math.max(1, Math.min(200, Number(n.repeat ?? 1))),
-          resolution: RESOLUTIONS.includes(n.resolution) ? n.resolution : "1k",
-        };
-      }
-      if (n.type === "copy") {
-        const plat = COPY_PLATFORMS.some((p) => p.id === n.platform) ? n.platform : "xiaohongshu";
+      usedIds.add(id);
+      const baseNode = { ...n, id, type };
+
+      if (type === "persona" || type === "topics" || type === "batch_runner") {
+        cleanNodes.push(normalizeXhsBatchNode(baseNode, catalog));
+      } else if (type === "novel_book" || type === "novel_source" || type === "novel_bible" || type === "novel_director") {
+        cleanNodes.push(normalizeNovelPromoNode(baseNode, catalog));
+      } else if (type === "parameters") {
+        cleanNodes.push(normalizeParametersNode(baseNode, catalog));
+      } else if (type === "parameter") {
+        cleanNodes.push(normalizeParameterNode(baseNode, catalog, forcedParam));
+      } else if (type === "combine") {
+        cleanNodes.push({
+          ...baseNode,
+          mode: baseNode.mode === "zip" ? "zip" : "cartesian",
+        });
+      } else if (type === "reference") {
+        cleanNodes.push({
+          ...baseNode,
+          title: baseNode.title || "参考图",
+          refMode: baseNode.refMode === "variants" ? "variants" : "bundle",
+          defaultRole: baseNode.defaultRole || "",
+          defaultNote: baseNode.defaultNote || "",
+          refs: normalizeRefList(baseNode.refs, baseNode.defaultRole || "", baseNode.defaultNote || ""),
+        });
+      } else if (type === "output") {
+        cleanNodes.push({
+          ...baseNode,
+          mode: baseNode.mode === "zip" ? "zip" : "cartesian",
+          repeat: Math.max(1, Math.min(200, Number(baseNode.repeat ?? 1) || 1)),
+          resolution: RESOLUTIONS.includes(baseNode.resolution) ? baseNode.resolution : "1k",
+        });
+      } else if (type === "copy") {
+        const plat = COPY_PLATFORMS.some((p) => p.id === baseNode.platform) ? baseNode.platform : "xiaohongshu";
         const platObj = COPY_PLATFORMS.find((p) => p.id === plat);
-        return {
-          ...n,
-          title: n.title || platObj?.defaultTitle || "文案生成",
+        cleanNodes.push({
+          ...baseNode,
+          title: baseNode.title || platObj?.defaultTitle || "文案生成",
           platform: plat,
-          tone: String(n.tone || "干货种草"),
-          requirement: String(n.requirement || ""),
-          modelRef: String(n.modelRef || ""),
-          skillIds: Array.isArray(n.skillIds) ? n.skillIds.filter(Boolean) : [],
-          result: n.result && typeof n.result === "object" ? n.result : null,
-        };
+          tone: String(baseNode.tone || "干货种草"),
+          requirement: String(baseNode.requirement || ""),
+          modelRef: String(baseNode.modelRef || ""),
+          skillIds: Array.isArray(baseNode.skillIds) ? baseNode.skillIds.filter(Boolean) : [],
+          result: baseNode.result && typeof baseNode.result === "object" ? baseNode.result : null,
+        });
+      } else if (type === "post") {
+        cleanNodes.push({
+          ...baseNode,
+          title: baseNode.title || "小红书笔记",
+          platform: COPY_PLATFORMS.some((p) => p.id === baseNode.platform) ? baseNode.platform : "xiaohongshu",
+          postId: String(baseNode.postId || ""),
+          postSig: String(baseNode.postSig || ""),
+          textConflict: Boolean(baseNode.textConflict),
+          preview: baseNode.preview && typeof baseNode.preview === "object" ? baseNode.preview : null,
+        });
       }
-      if (n.type === "post") {
-        return {
-          ...n,
-          title: n.title || "小红书笔记",
-          platform: COPY_PLATFORMS.some((p) => p.id === n.platform) ? n.platform : "xiaohongshu",
-          postId: String(n.postId || ""),
-          postSig: String(n.postSig || ""),
-          textConflict: Boolean(n.textConflict),
-          preview: n.preview && typeof n.preview === "object" ? n.preview : null,
-        };
-      }
-      return n;
-    });
+    }
+    if (!cleanNodes.length) {
+      return blankGraph(catalog);
+    }
+    const cleanEdges = repairNormalizedV2Graph(cleanNodes, nodes.length ? edges : blankGraph(catalog).edges);
     return {
       format: 2,
       nodes: cleanNodes,
-      edges: nodes.length ? edges : blankGraph(catalog).edges,
+      edges: cleanEdges,
     };
   }
 
@@ -809,7 +1271,8 @@ export async function renderCanvas(host, ctx, params = {}) {
         const fieldSources = order
           .filter((f) => hasOwn(src.fields || {}, f))
           .map((f) => {
-            const rawVals = src.fields[f] || [];
+            const rawField = src.fields[f];
+            const rawVals = Array.isArray(rawField) ? rawField : (rawField != null && rawField !== "" ? [rawField] : []);
             return {
               field: f,
               name: PARAM_LABELS[f] || f,
@@ -856,8 +1319,9 @@ export async function renderCanvas(host, ctx, params = {}) {
   function expandRowsFromSources(sources, mode = "cartesian") {
     if (!sources.length) return { rows: [], error: "请连接上游参数或参考图节点，或添加候选值", count: 0 };
     const normalized = sources.map((s) => {
-      if (s.combinedRows) return s.combinedRows;
-      return (s.values || []).map((val) => (s.extraRowProps ? { ...s.extraRowProps, [s.field]: val } : { [s.field]: val }));
+      if (Array.isArray(s.combinedRows)) return s.combinedRows;
+      const arr = Array.isArray(s.values) ? s.values : (s.values != null && s.values !== "" ? [s.values] : []);
+      return arr.map((val) => (s.extraRowProps ? { ...s.extraRowProps, [s.field]: val } : { [s.field]: val }));
     });
     const lengths = normalized.map((arr) => arr.length);
     const longest = Math.max(1, ...lengths);
@@ -2031,6 +2495,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     defaultNodeWidth: (t) => defaultNodeWidth(t),
     nodeShortName: (n) => nodeShortName(n),
     normalizeGraphData,
+    layoutNodesInTopologicalColumns,
     ensurePostNode,
     normalizeRecommendedStyles,
     cleanCanvasTitleCandidate,
@@ -2072,7 +2537,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     if (!state.graph.nodes.length) return;
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
     state.graph.nodes.forEach((n) => {
-      const card = nodesLayer.querySelector(`[data-card="${n.id}"]`);
+      const card = findMountedCardEl(n.id);
       const w = card?.offsetWidth || defaultNodeWidth(n.type);
       const h = card?.offsetHeight || 260;
       const x = n.x || 0;
@@ -2132,7 +2597,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       let colMaxW = 300;
       let curY = 56;
       colNodes.forEach((n) => {
-        const card = nodesLayer.querySelector(`[data-card="${n.id}"]`);
+        const card = findMountedCardEl(n.id);
         const w = card?.offsetWidth || defaultNodeWidth(n.type);
         const h = card?.offsetHeight || 260;
         n.x = curX;
@@ -2358,8 +2823,17 @@ export async function renderCanvas(host, ctx, params = {}) {
     return "";
   }
 
+  function findMountedCardEl(nodeId) {
+    const target = String(nodeId || "");
+    if (!target) return null;
+    for (const child of nodesLayer.children) {
+      if (child.dataset?.card === target) return child;
+    }
+    return null;
+  }
+
   function portPosition(nodeId, direction) {
-    const card = nodesLayer.querySelector(`[data-card="${nodeId}"]`);
+    const card = findMountedCardEl(nodeId);
     const port = card?.querySelector(`[data-port="${direction}"]`);
     if (port && card) {
       return {
@@ -2398,6 +2872,9 @@ export async function renderCanvas(host, ctx, params = {}) {
     while (edgeSvg.firstChild) edgeSvg.removeChild(edgeSvg.firstChild);
     previewWireEl = null;
     for (const edge of state.graph.edges) {
+      const fromCard = findMountedCardEl(edge.from);
+      const toCard = findMountedCardEl(edge.to);
+      if (!fromCard || !toCard) continue;
       const a = portPosition(edge.from, "out");
       const b = portPosition(edge.to, "in");
       const bend = Math.max(45, Math.abs(b.x - a.x) * 0.45);
@@ -2716,7 +3193,16 @@ export async function renderCanvas(host, ctx, params = {}) {
   }
 
   // ==================== Parameter Field Editor ====================
-  function renderFieldEditor(node, fieldName, values) {
+  function renderFieldEditor(node, fieldName, rawValues) {
+    let values = rawValues;
+    if (!Array.isArray(values)) {
+      values = coerceCanvasParamFieldArray(fieldName, values, catalog);
+      if (node?.type === "parameters" && node.fields && typeof node.fields === "object") {
+        node.fields[fieldName] = values;
+      } else if (node?.type === "parameter") {
+        node.values = values;
+      }
+    }
     const wrap = el("div", { class: "col", style: { gap: "8px" } });
 
     values.forEach((val, idx) => {
@@ -2993,13 +3479,17 @@ export async function renderCanvas(host, ctx, params = {}) {
   function buildMatchingBlock(node, isGuided = false) {
     const outInfo = node.type === "output" ? expandOutputNode(node) : null;
     const sources = node.type === "parameters"
-      ? (node.fieldOrder || Object.keys(node.fields || {})).filter((f) => hasOwn(node.fields || {}, f)).map((f) => ({
-          field: f,
-          name: PARAM_LABELS[f] || f,
-          values: f === "refs"
-            ? (node.fields[f]?.length ? node.fields[f].map((g) => normalizeRefList(Array.isArray(g) ? g : [g])) : [[]])
-            : (node.fields[f] || []),
-        }))
+      ? (node.fieldOrder || Object.keys(node.fields || {})).filter((f) => hasOwn(node.fields || {}, f)).map((f) => {
+          const rawField = node.fields[f];
+          const arr = Array.isArray(rawField) ? rawField : coerceCanvasParamFieldArray(f, rawField, catalog);
+          return {
+            field: f,
+            name: PARAM_LABELS[f] || f,
+            values: f === "refs"
+              ? (arr.length ? arr.map((g) => normalizeRefList(Array.isArray(g) ? g : [g])) : [[]])
+              : arr,
+          };
+        })
       : upstreamSources(node.id);
     const expanded = expandRowsFromSources(sources, node.mode || "cartesian");
     const box = el("div", { class: "pc-matching-preview" });
@@ -3069,6 +3559,43 @@ export async function renderCanvas(host, ctx, params = {}) {
   }
 
   function renderNodeCard(node, guidedMode = false) {
+    try {
+      return renderNodeCardInner(node, guidedMode);
+    } catch (err) {
+      console.error("[canvas] renderNodeCard failed:", node, err);
+      const fallbackCard = el("section", {
+        class: "pc-node",
+        dataset: { card: node?.id || uid("err") },
+        style: guidedMode ? {} : { left: `${node?.x || 36}px`, top: `${node?.y || 36}px` },
+      },
+        el("header", null,
+          el("strong", null, nodeShortName(node)),
+          el("div", { class: "pc-node-head-acts" },
+            el("button", {
+              type: "button",
+              class: "icon-btn",
+              style: { width: "24px", height: "24px" },
+              title: "移除异常节点",
+              onClick: (e) => {
+                e.stopPropagation();
+                state.graph.nodes = state.graph.nodes.filter((n) => n.id !== node?.id);
+                state.graph.edges = state.graph.edges.filter((ed) => ed.from !== node?.id && ed.to !== node?.id);
+                recordEdit(true);
+              },
+            }, "×")
+          )
+        ),
+        el("div", { class: "pc-node-body" },
+          el("div", { class: "badge badge-warn", style: { whiteSpace: "normal", lineHeight: "1.45" } },
+            `节点数据格式已自动隔离（${err?.message || "渲染异常"}），可移除后重新添加`
+          )
+        )
+      );
+      return fallbackCard;
+    }
+  }
+
+  function renderNodeCardInner(node, guidedMode = false) {
     const titleText = node.type === "reference" ? (node.title || "参考图")
       : node.type === "parameters" ? "出图参数"
       : node.type === "parameter" ? (PARAM_LABELS[node.parameter] || node.parameter)
@@ -3360,9 +3887,12 @@ export async function renderCanvas(host, ctx, params = {}) {
 
       const tabsBar = el("div", { class: "pc-field-tabs" },
         ...order.map((f) => {
+          const rawField = node.fields[f];
+          const fieldArr = Array.isArray(rawField) ? rawField : coerceCanvasParamFieldArray(f, rawField, catalog);
+          node.fields[f] = fieldArr;
           const cnt = f === "refs"
-            ? (node.fields[f] || []).reduce((acc, g) => acc + normalizeRefList(Array.isArray(g) ? g : [g]).length, 0)
-            : (node.fields[f]?.length || 0);
+            ? fieldArr.reduce((acc, g) => acc + normalizeRefList(Array.isArray(g) ? g : [g]).length, 0)
+            : fieldArr.length;
           return el("button", {
             type: "button",
             "aria-pressed": String(f === activeField),
@@ -4528,20 +5058,28 @@ export async function renderCanvas(host, ctx, params = {}) {
     undoBtn.disabled = !state.undoStack.length;
     redoBtn.disabled = !state.redoStack.length;
     state.graph.nodes.filter((n) => n.type === "output").forEach((n) => {
-      const badge = nodesLayer.querySelector(`[data-output-summary="${n.id}"]`);
+      const badge = findMountedCardEl(n.id)?.querySelector("[data-output-summary]");
       if (badge) {
-        const exp = expandOutputNode(n);
-        const curRes = RESOLUTIONS.includes(n.resolution) ? n.resolution : "1k";
-        badge.className = "badge" + (exp.error ? " badge-warn" : " badge-accent");
-        badge.textContent = exp.error || `预计输出 ${exp.count} 张 · ${curRes.toUpperCase()}`;
+        try {
+          const exp = expandOutputNode(n);
+          const curRes = RESOLUTIONS.includes(n.resolution) ? n.resolution : "1k";
+          badge.className = "badge" + (exp.error ? " badge-warn" : " badge-accent");
+          badge.textContent = exp.error || `预计输出 ${exp.count} 张 · ${curRes.toUpperCase()}`;
+        } catch (err) {
+          console.error("[canvas] expandOutputNode summary failed:", err);
+        }
       }
     });
     state.graph.nodes.filter((n) => n.type === "copy").forEach((n) => {
-      const badge = nodesLayer.querySelector(`[data-copy-summary="${n.id}"]`);
+      const badge = findMountedCardEl(n.id)?.querySelector("[data-copy-summary]");
       if (badge) {
-        const ce = expandCopyNode(n);
-        badge.className = "badge" + (ce.error ? " badge-warn" : " badge-accent");
-        badge.textContent = ce.error || `已接入 ${ce.count} 页分镜主题 · 将同步生成标题、正文与标签`;
+        try {
+          const ce = expandCopyNode(n);
+          badge.className = "badge" + (ce.error ? " badge-warn" : " badge-accent");
+          badge.textContent = ce.error || `已接入 ${ce.count} 页分镜主题 · 将同步生成标题、正文与标签`;
+        } catch (err) {
+          console.error("[canvas] expandCopyNode summary failed:", err);
+        }
       }
     });
   }

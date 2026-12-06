@@ -157,12 +157,28 @@ func (s *Server) buildCanvasArchitectSystemPrompt(ctx context.Context, userTurnC
 ]
 
 #### 架构 3：自由参数组合画布（workflowType = "custom_graph"）
-适合：单张海报/插画/Logo、单篇多页图文（如 1 篇 6 图小红书笔记配文案）、固定角色参考图多场景套图、多画风横评对比矩阵。
-可用节点：reference（参考图）、parameters（出图参数卡，fields 含 prompt/text/style1/layout/ratio/mode）、combine、output（批量出图，repeat 固定为 1）、copy（文案生成，platform 支持 xiaohongshu|wechat|douyin|moments）、post（笔记组装）。
-出图数量铁律：
-- 单张图：fields.prompt 只放 1 条完整描述，style1/layout/ratio 各 1 项，output.repeat = 1。
-- 单篇多页套图（如 6 张图）：fields.prompt 放 6 条具体分镜画面描述，style1 只放 1 项；若同时填了多项 text 或 layout，mode 必须设为 "zip"；若需要配文，将 parameters 同时连向 output 和 copy，再把 output 和 copy 都连向 post。
-- 多画风对比矩阵：fields.prompt 放 1~3 个主题，fields.style1 放 2~3 个推荐画风，mode 设为 "cartesian"。
+适合：单张海报/插画/Logo、单篇多页图文（如 1 篇 6 图小红书笔记配文案）、上传客户端截图/角色参考图做套图、多画风横评对比矩阵。
+标准节点与连线示例（含参考图+出图+文案+笔记时的标准并联结构）：
+"nodes": [
+  {"id":"ref1","type":"reference","title":"1. 参考图/截图素材","refMode":"bundle","defaultRole":"角色长相","x":36,"y":52,"refs":[]},
+  {"id":"params","type":"parameters","mode":"cartesian","x":36,"y":336,"fieldOrder":["prompt","style1","layout","ratio","mode"],"fields":{"prompt":["分镜1完整画面描述","分镜2完整画面描述"],"style1":["%s"],"layout":["SC-008"],"ratio":["3:4"],"mode":["graphic-text"]}},
+  {"id":"output","type":"output","mode":"cartesian","repeat":1,"resolution":"1k","x":514,"y":52},
+  {"id":"copy1","type":"copy","title":"小红书文案","platform":"xiaohongshu","tone":"干货种草","x":514,"y":336},
+  {"id":"post1","type":"post","title":"小红书笔记","platform":"xiaohongshu","x":962,"y":176}
+],
+"edges": [
+  {"id":"e_ref_out","from":"ref1","to":"output"},
+  {"id":"e_ref_copy","from":"ref1","to":"copy1"},
+  {"id":"e_param_out","from":"params","to":"output"},
+  {"id":"e_param_copy","from":"params","to":"copy1"},
+  {"id":"e_out_post","from":"output","to":"post1"},
+  {"id":"e_copy_post","from":"copy1","to":"post1"}
+]
+结构与出图铁律（必须严格遵守）：
+1. parameters.fields 内所有字段值（prompt、text、style1、layout、ratio、mode）都**必须是字符串数组 ["..."]**，绝不能写成单个字符串！且顶层 node.mode 只能是 "cartesian" 或 "zip"（图文/纯图模式写在 fields.mode: ["graphic-text"] 中）。
+2. 端口连线铁律：reference 与 parameters 都是左侧源头输入节点（无左侧输入圆点），**严禁连接 reference -> parameters**，也**严禁连接 output -> copy**！必须将 reference 和 parameters 并联直连到 output（需要配文时也并联直连到 copy），最后把 output 和 copy 汇入 post（若不需要参考图则省略 ref1；若不需要配文则省略 copy1 和 post1）。
+3. 出图数量控制：单张图 fields.prompt 只放 1 条完整描述；单篇多页套图（如 6 张图）fields.prompt 放 6 条具体分镜描述，style1 只放 1 项，若同时填了多项 text 或 layout，node.mode 必须设为 "zip"；output.repeat 固定为 1。
+4. 多画风对比矩阵：fields.prompt 放 1~3 个主题，fields.style1 放 2~3 个推荐画风，node.mode 设为 "cartesian"。
 
 模式 B 输出格式：
 {
@@ -182,7 +198,7 @@ func (s *Server) buildCanvasArchitectSystemPrompt(ctx context.Context, userTurnC
 }
 
 画风选择铁律：必须从下方真实画风目录中挑选免费/已解锁画风编号（不要选标有「需解锁」的画风）：
-%s`, userTurnCount, exampleStyle, exampleStyle, exampleStyle, exampleStyle, catalogBlock)
+%s`, userTurnCount, exampleStyle, exampleStyle, exampleStyle, exampleStyle, exampleStyle, catalogBlock)
 }
 
 func (s *Server) normalizeCanvasArchitectOutput(ctx context.Context, userTexts []string, combinedPrompt string, raw map[string]any) map[string]any {
@@ -193,10 +209,10 @@ func (s *Server) normalizeCanvasArchitectOutput(ctx context.Context, userTexts [
 	propMap, _ := raw["proposal"].(map[string]any)
 	hasNodes := false
 	if propMap != nil {
-		if nodes, ok := propMap["nodes"].([]any); ok && len(nodes) > 0 {
+		if nodes := asAnySlice(propMap["nodes"]); len(nodes) > 0 {
 			hasNodes = true
 		}
-	} else if nodes, ok := raw["nodes"].([]any); ok && len(nodes) > 0 {
+	} else if nodes := asAnySlice(raw["nodes"]); len(nodes) > 0 {
 		propMap = raw
 		hasNodes = true
 	}
@@ -248,12 +264,28 @@ func (s *Server) normalizeCanvasArchitectOutput(ctx context.Context, userTexts [
 
 func (s *Server) finalizeArchitectProposal(ctx context.Context, combinedPrompt string, propMap map[string]any) *canvasArchitectProposal {
 	wfType := strings.ToLower(strings.TrimSpace(asString(propMap["workflowType"])))
-	nodes, _ := propMap["nodes"].([]any)
-	if len(nodes) == 0 {
+	rawNodes := asAnySlice(propMap["nodes"])
+	if len(rawNodes) == 0 {
 		return nil
 	}
-	if wfType == "" {
-		wfType = inferArchitectWorkflowType(nodes)
+
+	fallbackStyle := "FA-002"
+	if p := s.Pack(); p != nil {
+		var snap communityCatalogSnapshot
+		if s.Site != nil {
+			snap = s.communityCatalog(ctx, false)
+		}
+		if def := defaultFreePackStyle(p, snap); strings.TrimSpace(def.Number) != "" {
+			fallbackStyle = def.Number
+		}
+	}
+
+	sanitizedNodes, sanitizedEdges := sanitizeArchitectProposalGraph(rawNodes, asAnySlice(propMap["edges"]), wfType, fallbackStyle)
+	if len(sanitizedNodes) == 0 {
+		return nil
+	}
+	if wfType == "" || (wfType != "novel_promo" && wfType != "xhs_batch" && wfType != "custom_graph") {
+		wfType = inferArchitectWorkflowType(sanitizedNodes)
 	}
 
 	var normalized map[string]any
@@ -261,12 +293,18 @@ func (s *Server) finalizeArchitectProposal(ctx context.Context, combinedPrompt s
 		normalized = normalizeCanvasAssistantResponse(combinedPrompt, map[string]any{
 			"title":             propMap["title"],
 			"recommendedStyles": propMap["recommendedStyles"],
-			"nodes":             nodes,
-			"edges":             propMap["edges"],
+			"nodes":             sanitizedNodes,
+			"edges":             sanitizedEdges,
 		})
 		normalized = s.enrichCanvasAssistantStyles(ctx, combinedPrompt, normalized)
 	} else {
-		normalized = s.enrichSpecialWorkflowStyles(ctx, combinedPrompt, wfType, propMap)
+		cleanProp := make(map[string]any, len(propMap)+2)
+		for k, v := range propMap {
+			cleanProp[k] = v
+		}
+		cleanProp["nodes"] = sanitizedNodes
+		cleanProp["edges"] = sanitizedEdges
+		normalized = s.enrichSpecialWorkflowStyles(ctx, combinedPrompt, wfType, cleanProp)
 	}
 
 	finalNodes, _ := normalized["nodes"].([]any)
@@ -805,6 +843,9 @@ func (s *Server) buildLocalCanvasArchitectFallback(ctx context.Context, userText
 			map[string]any{"id": "copy1", "type": "copy", "title": "配图文案生成", "platform": plat, "tone": "干货种草", "x": outX, "y": 330},
 			map[string]any{"id": "post1", "type": "post", "title": "图文笔记", "platform": plat, "x": outX + 410, "y": 176},
 		)
+		if wantsRef {
+			edges = append(edges, map[string]any{"id": "e_ref_copy", "from": "ref1", "to": "copy1"})
+		}
 		edges = append(edges,
 			map[string]any{"id": "e2", "from": "params", "to": "copy1"},
 			map[string]any{"id": "e3", "from": "output", "to": "post1"},

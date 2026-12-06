@@ -208,3 +208,145 @@ func TestCanvasArchitectLocalFallbackClarifyAndThreeWorkflowTypes(t *testing.T) 
 		t.Fatalf("expected custom_graph proposal with copy & post nodes, got %+v", postOut)
 	}
 }
+
+func TestCanvasArchitectSanitizesMalformedCustomGraphAndSequentialEdges(t *testing.T) {
+	srv, _ := setupTestServer(t, "http://127.0.0.1:1")
+
+	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Reproduces the exact failure pattern from #338:
+		// 1. Scalar strings in parameters.fields + "style" alias + "graphic-text" on node.mode;
+		// 2. Unknown hallucinated node type ("magic_filter");
+		// 3. Linear sequential edges (ref1 -> params -> output -> copy1 -> post1) that violate v2 port rules;
+		// 4. Overlapping / same-column x coordinates that caused backward vertical wire loops.
+		reply := `{
+			"status": "ready",
+			"reply": "已为你搭建客户端截图宣传图文工作流",
+			"proposal": {
+				"title": "客户端截图宣传图文",
+				"workflowType": "custom_graph",
+				"nodes": [
+					{"id": "ref1", "type": "reference", "title": "1. 客户端截图素材", "x": 36, "y": 52},
+					{"id": "params", "type": "params", "mode": "graphic-text", "x": 500, "y": 52, "fieldOrder": ["prompt", "style", "ratio", "unknownKey"], "fields": {"prompt": "手绘风客户端核心界面亮点拆解", "style": "FA-002", "layout": "SC-008", "ratio": "3:4", "unknownKey": "bad"}},
+					{"id": "ghost1", "type": "magic_filter", "x": 500, "y": 52},
+					{"id": "out1", "type": "generate", "x": 500, "y": 52},
+					{"id": "copy1", "type": "text_copy", "title": "宣传文案", "platform": "xiaohongshu", "x": 500, "y": 320},
+					{"id": "post1", "type": "note", "title": "成品笔记", "x": 500, "y": 520}
+				],
+				"edges": [
+					{"from": "ref1", "to": "params"},
+					{"from": "ghost1", "to": "out1"},
+					{"from": "params", "to": "out1"},
+					{"from": "out1", "to": "copy1"},
+					{"from": "copy1", "to": "post1"}
+				]
+			}
+		}`
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]any{"content": reply}}},
+		})
+	}))
+	t.Cleanup(mockLLM.Close)
+
+	_, err := settings.Update(func(st *settings.Settings) error {
+		st.Providers = append(st.Providers, settings.Provider{
+			ID:      "mocksanitize",
+			Name:    "MockSanitize",
+			Kind:    "openai",
+			Purpose: "text",
+			BaseURL: mockLLM.URL + "/v1",
+			Enabled: true,
+			Models:  []settings.Model{{ID: "san-txt", Label: "San Txt", Kind: "text"}},
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("update settings failed: %v", err)
+	}
+	_ = secrets.Set("provider:mocksanitize", "sk-san")
+
+	rr := doReq(t, srv.Handler(), srv.Token, http.MethodPost, "/api/canvas/architect", map[string]any{
+		"modelRef": "mocksanitize:san-txt",
+		"messages": []map[string]any{
+			{"role": "user", "content": "用客户端截图素材做小红书宣传图文"},
+		},
+	})
+	if rr.Code != 200 {
+		t.Fatalf("architect request failed: %d %s", rr.Code, rr.Body.String())
+	}
+
+	var out struct {
+		Status   string                   `json:"status"`
+		Proposal *canvasArchitectProposal `json:"proposal"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode response failed: %v", err)
+	}
+	if out.Status != "ready" || out.Proposal == nil {
+		t.Fatalf("expected ready proposal, got %+v", out)
+	}
+	if len(out.Proposal.Nodes) != 5 {
+		t.Fatalf("expected 5 valid nodes (unknown magic_filter dropped), got %d: %+v", len(out.Proposal.Nodes), out.Proposal.Nodes)
+	}
+
+	byID := map[string]map[string]any{}
+	for _, nr := range out.Proposal.Nodes {
+		nm, _ := nr.(map[string]any)
+		byID[asString(nm["id"])] = nm
+	}
+	if byID["ghost1"] != nil {
+		t.Fatalf("expected hallucinated ghost1 node to be filtered out")
+	}
+
+	paramsNode := byID["params"]
+	if asString(paramsNode["type"]) != "parameters" || asString(paramsNode["mode"]) != "cartesian" {
+		t.Fatalf("expected canonical parameters node with mode=cartesian, got %+v", paramsNode)
+	}
+	fields, _ := paramsNode["fields"].(map[string]any)
+	for _, reqField := range []string{"prompt", "style1", "layout", "ratio", "mode"} {
+		arr, ok := fields[reqField].([]any)
+		if !ok || len(arr) == 0 {
+			t.Fatalf("expected parameters.fields[%q] to be non-empty JSON array, got %T (%v)", reqField, fields[reqField], fields[reqField])
+		}
+	}
+	if _, hasUnknown := fields["unknownKey"]; hasUnknown {
+		t.Fatalf("expected unknownKey to be stripped from parameters.fields, got %+v", fields)
+	}
+
+	// Verify edges were rewired to legal v2 parallel topology (no edge into params, no out1 -> copy1).
+	edgeSet := map[string]bool{}
+	for _, er := range out.Proposal.Edges {
+		em, _ := er.(map[string]any)
+		from := asString(em["from"])
+		to := asString(em["to"])
+		edgeSet[from+"->"+to] = true
+		if to == "params" || to == "ref1" {
+			t.Fatalf("illegal incoming edge to source node %q: %+v", to, em)
+		}
+		if from == "out1" && to == "copy1" {
+			t.Fatalf("illegal sequential edge out1->copy1 was not rewired")
+		}
+	}
+	for _, mustEdge := range []string{
+		"ref1->out1",
+		"ref1->copy1",
+		"params->out1",
+		"params->copy1",
+		"out1->post1",
+		"copy1->post1",
+	} {
+		if !edgeSet[mustEdge] {
+			t.Fatalf("expected sanitized edge %q, got edges=%v", mustEdge, edgeSet)
+		}
+	}
+
+	// Verify strictly increasing left-to-right column x coordinates without overlaps.
+	refX, _ := asCoordFloat(byID["ref1"]["x"])
+	paramX, _ := asCoordFloat(byID["params"]["x"])
+	outX, _ := asCoordFloat(byID["out1"]["x"])
+	copyX, _ := asCoordFloat(byID["copy1"]["x"])
+	postX, _ := asCoordFloat(byID["post1"]["x"])
+	if !(refX < outX && paramX < copyX && outX < postX && copyX < postX) {
+		t.Fatalf("expected left-to-right column layout, got refX=%v paramX=%v outX=%v copyX=%v postX=%v", refX, paramX, outX, copyX, postX)
+	}
+}
