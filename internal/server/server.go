@@ -111,7 +111,8 @@ type Server struct {
 	discoverRefreshing bool
 	XHSBatch           *XHSBatchRunner
 	Publisher          *PublishBroker
-	volcTTSEndpoint    string // test override for Volcengine Seed-TTS 2.0 endpoint (#340)
+	volcTTSEndpoint      string // test override for Volcengine Seed-TTS 2.0 endpoint (#340)
+	volcArkAudioEndpoint string // test override for Volcengine Ark Seed-Audio-1.5 endpoint (#342)
 	addr               string
 }
 

@@ -86,12 +86,21 @@ func TestComicPanelGutterDetectionAndGuidedCamera(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadSlideRGBA failed: %v", err)
 	}
-	preset, panelCnt, _, kfs := buildShotCameraChoreography(rgba, "SB-002", "body", "comic_panel", "冷宫大雪夜对峙", 1, 4, "crash_push")
-	if preset != "guided_panels" || panelCnt < 4 {
-		t.Fatalf("expected guided_panels with >=4 detected panels, got preset=%q panelCnt=%d", preset, panelCnt)
+	preset0, _, _, _ := buildShotCameraChoreography(rgba, "SC-008", "cover", "cover", "封面大雪封宫", "webtoon_cinema", 0, 4, "")
+	if preset0 != "ink_dissolve" {
+		t.Fatalf("expected cover shot 0 to use ink_dissolve, got %q", preset0)
 	}
-	if len(kfs) < 8 {
-		t.Fatalf("expected multi-stop camera keyframes for 4 panels, got %d keyframes", len(kfs))
+	preset1, panelCnt, _, bands := buildShotCameraChoreography(rgba, "SB-002", "body", "comic_panel", "冷宫大雪夜对峙", "webtoon_cinema", 1, 4, preset0)
+	if preset1 != "page_curl" || panelCnt < 2 || len(bands) < 2 {
+		t.Fatalf("expected shot 1 page_curl with >=2 horizontal reading bands, got preset=%q panelCnt=%d bands=%+v", preset1, panelCnt, bands)
+	}
+	preset2, _, flash2, _ := buildShotCameraChoreography(rgba, "SB-002", "body", "comic_panel", "先太子破门惊变", "webtoon_cinema", 2, 4, preset1)
+	if preset2 != "comic_slash" || !flash2 {
+		t.Fatalf("expected climax shot to use comic_slash with impactFlash, got preset=%q flash=%v", preset2, flash2)
+	}
+	preset3, _, _, _ := buildShotCameraChoreography(rgba, "SB-002", "body", "comic_panel", "廊下对望", "webtoon_cinema", 3, 4, preset2)
+	if preset3 != "scroll_glide" {
+		t.Fatalf("expected standard webtoon continuation shot to use scroll_glide, got %q", preset3)
 	}
 }
 
@@ -210,20 +219,22 @@ func TestNovelMotionComicVideoEndToEndWithMockVolcTTS(t *testing.T) {
 	}
 	runner.mu.Unlock()
 
-	// 3. Plan multi-cast timeline & verify character voice binding + Guided Panel camera
+	// 3. Plan multi-cast timeline & verify character voice binding + non-cropping 60fps transition choreography
 	rrPlan := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/video/plan", map[string]any{
 		"batchId": "xhsb_vid_e2e",
 		"topicId": "tp_ep1",
 		"config": map[string]any{
-			"narratorVoiceId": "zh_male_dayi_saturn_bigtts",
-			"dialogueEnabled": true,
-			"bgmMood":         "palace_suspense",
-			"sfxEnabled":      true,
-			"atmosphereMode":  "snow",
-			"subtitleStyle":   "cinema_safe",
-			"width":           360,
-			"height":          640,
-			"fps":             24,
+			"audioEngine":      "seed_tts_2_0",
+			"presentationMode": "webtoon_cinema",
+			"narratorVoiceId":  "zh_male_dayi_saturn_bigtts",
+			"dialogueEnabled":  true,
+			"bgmMood":          "palace_suspense",
+			"sfxEnabled":       true,
+			"atmosphereMode":   "snow",
+			"subtitleStyle":    "none",
+			"width":            360,
+			"height":           640,
+			"fps":              60,
 		},
 	})
 	if rrPlan.Code != 200 {
@@ -236,8 +247,11 @@ func TestNovelMotionComicVideoEndToEndWithMockVolcTTS(t *testing.T) {
 	if len(planOut.Timeline.Shots) != 2 {
 		t.Fatalf("expected 2 shots in timeline, got %d", len(planOut.Timeline.Shots))
 	}
-	if planOut.Timeline.Shots[1].CameraPreset != "guided_panels" {
-		t.Fatalf("expected slide 2 (SB-002) to use guided_panels camera, got %q", planOut.Timeline.Shots[1].CameraPreset)
+	if planOut.Timeline.Config.SubtitleStyle != "none" || planOut.Timeline.Config.FPS != 60 {
+		t.Fatalf("expected default subtitleStyle=none and fps=60, got %+v", planOut.Timeline.Config)
+	}
+	if planOut.Timeline.Shots[1].CameraPreset != "page_curl" {
+		t.Fatalf("expected slide 2 (cover -> story opening) to use page_curl transition, got %q", planOut.Timeline.Shots[1].CameraPreset)
 	}
 
 	// 4. Render real MP4 video if ffmpeg is available on test host
@@ -289,5 +303,184 @@ func TestNovelMotionComicVideoEndToEndWithMockVolcTTS(t *testing.T) {
 	updatedBatch, _ := runner.loadDoc("xhsb_vid_e2e")
 	if updatedBatch == nil || updatedBatch.Items[0].VideoPath != renderOut.VideoPath || updatedBatch.Items[0].VideoStatus != "done" {
 		t.Fatalf("expected batch item VideoPath=%q VideoStatus=done, got %+v", renderOut.VideoPath, updatedBatch.Items[0])
+	}
+}
+
+func TestSeedAudio15CharTimestampAlignmentAndEndToEndRender(t *testing.T) {
+	srv, stopJobs := setupTestServer(t, "")
+	defer stopJobs()
+
+	wavBytes := makeShortToneWAVBytes(t, 3200)
+	mockArk := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/contents/generations"):
+			if r.Header.Get("Authorization") != "Bearer ark-test-key-999" {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			baseURL := "http://" + r.Host
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":    "ark_req_1",
+				"model": "doubao-seed-audio-1-5-261128",
+				"content": map[string]any{
+					"audios": []map[string]any{
+						{"url": baseURL + "/asset/audio.wav"},
+					},
+					"subtitles": []map[string]any{
+						{"format": "jsonl", "url": baseURL + "/asset/subs.jsonl"},
+						{"format": "srt", "url": baseURL + "/asset/subs.srt"},
+					},
+				},
+				"usage": map[string]any{"duration_ms": 3200},
+			})
+		case r.URL.Path == "/asset/audio.wav":
+			w.Header().Set("Content-Type", "audio/wav")
+			_, _ = w.Write(wavBytes)
+		case r.URL.Path == "/asset/subs.jsonl":
+			lines := []string{
+				`{"char":"全","start":0.20,"end":0.35}`,
+				`{"char":"村","start":0.35,"end":0.50}`,
+				`{"char":"二","start":0.50,"end":0.65}`,
+				`{"char":"愣","start":0.65,"end":0.80}`,
+				`{"char":"子","start":0.80,"end":1.05}`,
+				`{"char":"行","start":1.85,"end":2.40}`,
+			}
+			_, _ = w.Write([]byte(strings.Join(lines, "\n")))
+		case r.URL.Path == "/asset/subs.srt":
+			_, _ = w.Write([]byte("1\n00:00:00,200 --> 00:00:01,050\n全村二愣子\n\n2\n00:00:01,850 --> 00:00:02,400\n行\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(mockArk.Close)
+	srv.volcArkAudioEndpoint = mockArk.URL + "/contents/generations"
+
+	h := srv.Handler()
+	rrSec := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/video/secret", map[string]any{
+		"arkApiKey": "ark-test-key-999",
+	})
+	if rrSec.Code != 200 {
+		t.Fatalf("save ark secret failed: %d %s", rrSec.Code, rrSec.Body.String())
+	}
+
+	runDir := filepath.Join(settings.Get().WorksDir, "2026-12-05", "run_ark_test")
+	_ = os.MkdirAll(runDir, 0o755)
+	s1 := filepath.Join(runDir, "p1.png")
+	s2 := filepath.Join(runDir, "p2.png")
+	makeFourPanelComicPNG(t, s1)
+	makeFourPanelComicPNG(t, s2)
+	_ = srv.DB.InsertRun(&store.Run{ID: "run_ark_test", Mode: "canvas", Status: "done", Dir: runDir}, []store.Image{
+		{ID: "im1", Idx: 0, Status: "done", Path: s1},
+		{ID: "im2", Idx: 1, Status: "done", Path: s2},
+	})
+
+	batchDoc := XHSBatchDoc{
+		ID:           "xhsb_ark_e2e",
+		Title:        "凡人测试",
+		WorkflowKind: WorkflowKindNovelPromo,
+		Status:       "completed",
+		Items: []BatchTopicItem{
+			{
+				ID:     "tp_ark_1",
+				Topic:  "二愣子入七玄门",
+				Status: "done",
+				RunID:  "run_ark_test",
+				PlanSlides: []BatchSlidePlan{
+					{Index: 0, Role: "cover", Layout: "SC-008", Theme: "全村二愣子", ImageID: "im1", ImageRunID: "run_ark_test"},
+					{Index: 1, Role: "body", Layout: "SB-002", Theme: "韩父把旱烟杆咚地按在桌上：「行。」", ImageID: "im2", ImageRunID: "run_ark_test"},
+				},
+			},
+		},
+	}
+	runner := srv.xhsBatch()
+	runner.mu.Lock()
+	_ = runner.saveDocLocked(&batchDoc)
+	runner.mu.Unlock()
+
+	tl := NovelVideoTimeline{
+		ID:      novelVideoTimelineDocID("xhsb_ark_e2e", "tp_ark_1"),
+		BatchID: "xhsb_ark_e2e",
+		TopicID: "tp_ark_1",
+		Title:   "二愣子入七玄门",
+		Config: NovelVideoConfig{
+			AudioEngine:      "seed_audio_1_5",
+			PresentationMode: "webtoon_cinema",
+			SubtitleStyle:    "none",
+			Width:            270,
+			Height:           480,
+			FPS:              30,
+		},
+		Shots: []NovelVideoShot{
+			{
+				Index:        0,
+				ImagePath:    s1,
+				CameraPreset: "ink_dissolve",
+				Beats:        []NovelAudioBeat{{ID: "b1", SpeakerRole: "narrator", Text: "全村二愣子"}},
+			},
+			{
+				Index:        1,
+				ImagePath:    s2,
+				CameraPreset: "scroll_glide",
+				SceneFoley:   "竹旱烟杆咚地按在桌上",
+				Beats:        []NovelAudioBeat{{ID: "b2", SpeakerRole: "character", CharacterName: "韩父", Text: "行。"}},
+			},
+		},
+	}
+
+	rrTTS := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/video/tts", map[string]any{
+		"batchId":  "xhsb_ark_e2e",
+		"topicId":  "tp_ark_1",
+		"timeline": tl,
+	})
+	if rrTTS.Code != 200 {
+		t.Fatalf("seed_audio_1_5 tts failed: %d %s", rrTTS.Code, rrTTS.Body.String())
+	}
+	var ttsOut struct {
+		Timeline NovelVideoTimeline `json:"timeline"`
+	}
+	_ = json.Unmarshal(rrTTS.Body.Bytes(), &ttsOut)
+	// Verify shot cut landed inside the Foley gap [1050ms .. 1850ms] between Beat 1 ("子" ends 1.05s) and Beat 2 ("行" starts 1.85s)!
+	cutMs := ttsOut.Timeline.Shots[0].EndMs
+	if cutMs < 1100 || cutMs > 1850 {
+		t.Fatalf("expected shot 0->1 boundary inside Foley gap [1100..1850ms], got %d (shots=%+v)", cutMs, ttsOut.Timeline.Shots)
+	}
+}
+
+func TestSeedAudio15PromptSanitizesEllipsisAndExcludesSilentCharacters(t *testing.T) {
+	bible := &NovelBible{
+		NarrativePOV: "first_person",
+		Characters: []NovelCharacter{
+			{ID: "c1", Name: "韩立", RoleTag: "男主", Appearance: "十岁山村少年"},
+			{ID: "c2", Name: "三叔", RoleTag: "配角", Appearance: "四十岁富态中年掌柜"},
+			{ID: "c3", Name: "韩母", RoleTag: "配角", Appearance: "四十岁农妇母亲"},
+		},
+	}
+	tl := &NovelVideoTimeline{
+		Config: NormalizeNovelVideoConfig(NovelVideoConfig{
+			NarratorVoiceID: DefaultVolcNarratorVoice,
+			BGMMood:         "warm_melancholy",
+		}),
+		Shots: []NovelVideoShot{
+			{
+				Index:      0,
+				SceneFoley: "山村微风与脚步声",
+				Beats: []NovelAudioBeat{
+					{ID: "b1", SpeakerRole: "narrator", Text: "全村都叫我二愣子……我只听清了五年——指节发白"},
+					{ID: "b2", SpeakerRole: "character", CharacterID: "c2", CharacterName: "三叔", Text: "一个月后，我来接人。"},
+				},
+			},
+		},
+	}
+
+	prompt := buildSeedAudio15SoundScriptPrompt(tl, bible)
+	if strings.Contains(prompt, "……") || strings.Contains(prompt, "——") {
+		t.Fatalf("expected spoken lines in Seed-Audio-1.5 prompt to strip ellipsis/long-dashes, got:\n%s", prompt)
+	}
+	if strings.Contains(prompt, "韩母") {
+		t.Fatalf("expected silent background character 韩母 to be excluded from Seed-Audio-1.5 prompt, got:\n%s", prompt)
+	}
+	if !strings.Contains(prompt, "三叔") || !strings.Contains(prompt, "男性讲述者") {
+		t.Fatalf("expected active speaker 三叔 and male narrator anchor in prompt, got:\n%s", prompt)
 	}
 }

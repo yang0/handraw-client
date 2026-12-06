@@ -178,7 +178,7 @@ func buildCanvasRefactorPromptSection(existing *canvasArchitectExistingGraph) st
 1. **原样保留既有节点 ID**：对于保留或微调的既有节点，输出 JSON 中的 "id" 必须与上方现有节点的 id 完全一致（例如原画布节点叫 "novel_dir1" 或 "nd_123"，你输出的该节点 id 也必须是它），以便系统 100%% 无损继承该节点内的小说原文、分集、角色三视图、参考图和批次数据！你无需在 JSON 中重复抄写长篇 novelText / episodes / characters / refs 数组，后端会按 id 自动无损合并。
 2. **严禁擅自删减现有节点**：除非用户明确要求「删除/去掉/重做某个节点」，否则**必须完整保留上方所有现有节点与原有合理连线**，在此基础上新增节点、补齐连线或修改对应配置属性！
 3. **常见升级规则**：
-   - 若用户想为旧版小说推文画布「接上视频生成 / 漫剧视频 / 配音合成节点」：保留全部既有小说节点，在下游新增 {"id":"novel_video1","type":"novel_video","title":"5. 漫剧视频合成","narratorVoiceId":"zh_male_dayi_saturn_bigtts","dialogueEnabled":true,"bgmMood":"palace_suspense","sfxEnabled":true,"atmosphereMode":"auto","subtitleStyle":"cinema_safe"}，并连接 <现有novel_director的id> -> "novel_video1"！
+   - 若用户想为旧版小说推文画布「接上视频生成 / 漫剧视频 / 配音合成节点」：保留全部既有小说节点，在下游新增 {"id":"novel_video1","type":"novel_video","title":"5. 漫剧视频合成","narratorVoiceId":"zh_male_dayi_saturn_bigtts","dialogueEnabled":true,"bgmMood":"palace_suspense","sfxEnabled":true,"atmosphereMode":"auto","subtitleStyle":"none"}，并连接 <现有novel_director的id> -> "novel_video1"！
    - 若用户想为旧版小说画布「补上小说导入与管理节点」：新增 {"id":"novel_book1","type":"novel_book","title":"1. 小说导入与管理"}，并连接 "novel_book1" -> <现有novel_source的id>。
    - 若用户想在自由画布「增加参考图节点」：新增 {"id":"ref_new","type":"reference","title":"参考图素材","refMode":"bundle"}，并联连接到现有 output（及 copy）。
    - 若用户想在自由画布「增加文案与笔记节点」：新增 copy 与 post 节点，将现有 parameters/reference 连接到 copy，并将现有 output 与 copy 汇入 post。
@@ -1118,7 +1118,7 @@ func (s *Server) buildLocalCanvasRefactorFallback(
 					"bgmMood":         "palace_suspense",
 					"sfxEnabled":      true,
 					"atmosphereMode":  "auto",
-					"subtitleStyle":   "cinema_safe",
+					"subtitleStyle":   "none",
 				}
 				nodes = append(nodes, nv)
 				hasType["novel_video"] = nv

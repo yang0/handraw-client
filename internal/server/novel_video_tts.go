@@ -112,29 +112,50 @@ var BuiltinVolcVoices = []VolcVoicePreset{
 }
 
 type NovelVideoConfig struct {
-	NarratorVoiceID string  `json:"narratorVoiceId"`           // 默认 zh_male_dayi_saturn_bigtts
-	NarratorSpeed   float64 `json:"narratorSpeed,omitempty"`   // 默认 1.03
-	DialogueEnabled bool    `json:"dialogueEnabled"`           // 多角色台词交错演播
-	BGMMood         string  `json:"bgmMood,omitempty"`         // palace_suspense | epic_tension | warm_melancholy | mystery_night | custom | none
-	CustomBGMPath   string  `json:"customBgmPath,omitempty"`   // 自选本地音乐文件
-	BGMVolume       float64 `json:"bgmVolume,omitempty"`       // 0.0 ~ 1.0 (默认 0.24)
-	SFXEnabled      bool    `json:"sfxEnabled"`                // 摇镜/悬念重音点睛音效
-	AtmosphereMode  string  `json:"atmosphereMode,omitempty"`  // auto | snow | rain | embers | candle | dust | none
-	SubtitleStyle   string  `json:"subtitleStyle,omitempty"`   // cinema_safe | minimal | none
-	ScriptModelRef  string  `json:"scriptModelRef,omitempty"`  // 台词节拍拆解文字模型
-	FPS             int     `json:"fps,omitempty"`             // 默认 30
-	Width           int     `json:"width,omitempty"`           // 默认 1080
-	Height          int     `json:"height,omitempty"`          // 默认 1920
+	AudioEngine      string  `json:"audioEngine,omitempty"`      // auto (默认: 优先火山方舟 Seed-Audio-1.5 全景广播剧) | seed_audio_1_5 | seed_tts_2_0
+	NarratorVoiceID  string  `json:"narratorVoiceId"`            // 默认 zh_male_dayi_saturn_bigtts
+	NarratorSpeed    float64 `json:"narratorSpeed,omitempty"`    // 默认 1.08 (短视频叙事节奏紧凑自然)
+	DialogueEnabled  bool    `json:"dialogueEnabled"`            // 多角色台词交错演播
+	PresentationMode string  `json:"presentationMode,omitempty"` // webtoon_cinema (默认: 60fps 2.5D条漫长卷) | page_spotlight (整幅稳态演播)
+	SpotlightMode    string  `json:"spotlightMode,omitempty"`    // auto | soft_sweep | off
+	BGMMood          string  `json:"bgmMood,omitempty"`          // palace_suspense | epic_tension | warm_melancholy | mystery_night | custom | none
+	CustomBGMPath    string  `json:"customBgmPath,omitempty"`    // 自选本地音乐文件
+	BGMVolume        float64 `json:"bgmVolume,omitempty"`        // 0.0 ~ 1.0 (默认 0.24)
+	SFXEnabled       bool    `json:"sfxEnabled"`                 // 翻页/悬念重音点睛音效
+	AtmosphereMode   string  `json:"atmosphereMode,omitempty"`   // auto | snow | rain | embers | candle | dust | none
+	SubtitleStyle    string  `json:"subtitleStyle,omitempty"`    // none (默认: 不烧录字幕，保留原漫文字) | cinema_safe | minimal
+	ScriptModelRef   string  `json:"scriptModelRef,omitempty"`   // 台词节拍拆解文字模型
+	FPS              int     `json:"fps,omitempty"`              // 默认 60
+	Width            int     `json:"width,omitempty"`            // 默认 1080
+	Height           int     `json:"height,omitempty"`           // 默认 1920
 }
 
 func NormalizeNovelVideoConfig(in NovelVideoConfig) NovelVideoConfig {
 	out := in
+	switch strings.ToLower(strings.TrimSpace(out.AudioEngine)) {
+	case "auto", "seed_audio_1_5", "seed_tts_2_0":
+		out.AudioEngine = strings.ToLower(strings.TrimSpace(out.AudioEngine))
+	default:
+		out.AudioEngine = "auto"
+	}
 	out.NarratorVoiceID = strings.TrimSpace(out.NarratorVoiceID)
 	if out.NarratorVoiceID == "" {
 		out.NarratorVoiceID = DefaultVolcNarratorVoice
 	}
 	if out.NarratorSpeed <= 0.6 || out.NarratorSpeed > 1.6 {
-		out.NarratorSpeed = 1.03
+		out.NarratorSpeed = 1.08
+	}
+	switch strings.ToLower(strings.TrimSpace(out.PresentationMode)) {
+	case "webtoon_cinema", "page_spotlight":
+		out.PresentationMode = strings.ToLower(strings.TrimSpace(out.PresentationMode))
+	default:
+		out.PresentationMode = "webtoon_cinema"
+	}
+	switch strings.ToLower(strings.TrimSpace(out.SpotlightMode)) {
+	case "auto", "soft_sweep", "off":
+		out.SpotlightMode = strings.ToLower(strings.TrimSpace(out.SpotlightMode))
+	default:
+		out.SpotlightMode = "auto"
 	}
 	switch strings.ToLower(strings.TrimSpace(out.BGMMood)) {
 	case "palace_suspense", "epic_tension", "warm_melancholy", "mystery_night", "custom", "none":
@@ -155,13 +176,13 @@ func NormalizeNovelVideoConfig(in NovelVideoConfig) NovelVideoConfig {
 		out.AtmosphereMode = "auto"
 	}
 	switch strings.ToLower(strings.TrimSpace(out.SubtitleStyle)) {
-	case "cinema_safe", "minimal", "none":
+	case "none", "cinema_safe", "minimal":
 		out.SubtitleStyle = strings.ToLower(strings.TrimSpace(out.SubtitleStyle))
 	default:
-		out.SubtitleStyle = "cinema_safe"
+		out.SubtitleStyle = "none"
 	}
-	if out.FPS != 24 && out.FPS != 25 && out.FPS != 30 {
-		out.FPS = 30
+	if out.FPS != 24 && out.FPS != 25 && out.FPS != 30 && out.FPS != 60 {
+		out.FPS = 60
 	}
 	if out.Width <= 0 {
 		out.Width = 1080
@@ -208,18 +229,26 @@ type NovelSubtitleCue struct {
 	Text          string `json:"text"`
 }
 
+type NovelReadingBand struct {
+	Y0 float64 `json:"y0"` // normalized top [0.0 ~ 1.0]
+	Y1 float64 `json:"y1"` // normalized bottom [0.0 ~ 1.0]
+}
+
 type NovelVideoShot struct {
 	Index           int                   `json:"index"`
 	SlideIndex      int                   `json:"slideIndex"`
-	Role            string                `json:"role,omitempty"`       // cover | body | climax | cliffhanger
-	VisualKind      string                `json:"visualKind,omitempty"` // cover | comic_panel | quote_card | world_map | cliffhanger
-	Layout          string                `json:"layout,omitempty"`
-	ImagePath       string                `json:"imagePath"`
-	CameraPreset    string                `json:"cameraPreset"`              // guided_panels | crash_push | whip_dialogue | parallax_drift | impact_hit | cliffhanger_pull
+	Role            string                `json:"role,omitempty"`            // cover | body | climax | cliffhanger
+	VisualKind      string                `json:"visualKind,omitempty"`      // cover | comic_panel | quote_card | world_map | cliffhanger
+	Layout          string                `json:"layout,omitempty"`          // SB-002 | SC-008 ...
+	ImagePath       string                `json:"imagePath"`                 // source slide image
+	CameraPreset    string                `json:"cameraPreset"`              // transition/stage mode: scroll_glide | page_curl | comic_slash | ink_dissolve | flash_cut
+	SpotlightMode   string                `json:"spotlightMode,omitempty"`   // auto | soft_sweep | off
+	SceneFoley      string                `json:"sceneFoley,omitempty"`      // 场景环境与动作拟音提示（供 Seed-Audio-1.5 生成真实拟音，#342）
+	ReadingBands    []NovelReadingBand    `json:"readingBands,omitempty"`    // full-width horizontal reading tiers [0..1] for spotlight guide
 	Atmosphere      string                `json:"atmosphere"`                // snow | rain | embers | candle | dust | none
-	ImpactFlash     bool                  `json:"impactFlash,omitempty"`     // 2-frame impact flash + damped shake at shot entry/beat
-	PanelCount      int                   `json:"panelCount,omitempty"`      // detected/inferred panels on this slide
-	CameraKeyframes []NovelCameraKeyframe `json:"cameraKeyframes"`           // deterministic multi-stop sub-pixel camera trajectory
+	ImpactFlash     bool                  `json:"impactFlash,omitempty"`     // subtle warm film flash at climax entry
+	PanelCount      int                   `json:"panelCount,omitempty"`      // detected horizontal reading tiers on this slide
+	CameraKeyframes []NovelCameraKeyframe `json:"cameraKeyframes,omitempty"` // legacy compatibility
 	Beats           []NovelAudioBeat      `json:"beats"`                     // narrator + character voice beats within this shot
 	StartMs         int                   `json:"startMs"`                   // global start ms
 	EndMs           int                   `json:"endMs"`                     // global end ms

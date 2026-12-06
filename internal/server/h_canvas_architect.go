@@ -182,7 +182,7 @@ func (s *Server) buildCanvasArchitectSystemPrompt(ctx context.Context, userTurnC
   {"id":"novel_src1","type":"novel_source","title":"2. 本章原文与分集","x":412,"y":52,"novelTitle":"书名","narrativePov":"first_person 或 third_person 或 dialogue","adaptStyle":"viral_hook 或 faithful_immersive","defaultImageCount":7},
   {"id":"novel_bible1","type":"novel_bible","title":"3. 设定圣经（人物·道具·场景）","x":800,"y":52,"novelTitle":"书名","genre":"题材","eraSpec":"同上具象年代基准","worldSummary":"美术光影基调","style":"%s","narrativePov":"同上"},
   {"id":"novel_dir1","type":"novel_director","title":"4. 漫画推文导演台","x":1196,"y":52,"formatStrategy":"hybrid_promo 或 comic_storyboard 或 social_story_cards 或 infographic_decode","styleStrategy":"single","style1":"%s","layout":"SB-002","comicNarration":true,"comicBubble":true,"ratio":"3:4 或 9:16","gateMode":"plan_first","resolution":"1k","platform":"xiaohongshu","tone":"悬念沉浸"},
-  {"id":"novel_video1","type":"novel_video","title":"5. 漫剧视频合成","x":1592,"y":52,"narratorVoiceId":"zh_male_dayi_saturn_bigtts","dialogueEnabled":true,"bgmMood":"palace_suspense","sfxEnabled":true,"atmosphereMode":"auto","subtitleStyle":"cinema_safe"}
+  {"id":"novel_video1","type":"novel_video","title":"5. 漫剧视频合成","x":1592,"y":52,"narratorVoiceId":"zh_male_dayi_saturn_bigtts","dialogueEnabled":true,"bgmMood":"palace_suspense","sfxEnabled":true,"atmosphereMode":"auto","subtitleStyle":"none"}
 ],
 "edges": [
   {"id":"e_np0","from":"novel_book1","to":"novel_src1"},
@@ -761,7 +761,7 @@ func (s *Server) buildLocalCanvasArchitectFallback(ctx context.Context, userText
 				map[string]any{"id": "novel_src1", "type": "novel_source", "title": "2. 本章原文与分集", "x": 412, "y": 52, "novelTitle": bookTitle, "narrativePov": pov, "adaptStyle": "viral_hook", "defaultImageCount": 7},
 				map[string]any{"id": "novel_bible1", "type": "novel_bible", "title": "3. 设定圣经（人物·道具·场景）", "x": 800, "y": 52, "novelTitle": bookTitle, "genre": genre, "eraSpec": era, "worldSummary": genre + "手绘电影感分镜基调", "narrativePov": pov},
 				map[string]any{"id": "novel_dir1", "type": "novel_director", "title": "4. 漫画推文导演台", "x": 1196, "y": 52, "formatStrategy": "hybrid_promo", "styleStrategy": "single", "layout": "SB-002", "comicNarration": true, "comicBubble": true, "ratio": ratio, "gateMode": "plan_first", "resolution": "1k", "platform": "xiaohongshu", "tone": "悬念沉浸"},
-				map[string]any{"id": "novel_video1", "type": "novel_video", "title": "5. 漫剧视频合成", "x": 1592, "y": 52, "narratorVoiceId": "zh_male_dayi_saturn_bigtts", "dialogueEnabled": true, "bgmMood": "palace_suspense", "sfxEnabled": true, "atmosphereMode": "auto", "subtitleStyle": "cinema_safe"},
+				map[string]any{"id": "novel_video1", "type": "novel_video", "title": "5. 漫剧视频合成", "x": 1592, "y": 52, "narratorVoiceId": "zh_male_dayi_saturn_bigtts", "dialogueEnabled": true, "bgmMood": "palace_suspense", "sfxEnabled": true, "atmosphereMode": "auto", "subtitleStyle": "none"},
 			},
 			"edges": []any{
 				map[string]any{"id": "e_np0", "from": "novel_book1", "to": "novel_src1"},

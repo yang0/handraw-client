@@ -62,17 +62,27 @@ func (s *Server) saveNovelVideoTimeline(tl *NovelVideoTimeline) error {
 
 // GET /api/canvas/novel/video/config
 func (s *Server) canvasNovelVideoConfig(w http.ResponseWriter, r *http.Request) (any, error) {
-	key, src := resolveVolcAPIKey()
+	ttsKey, ttsSrc := resolveVolcAPIKey()
+	arkKey, arkSrc := resolveVolcArkAPIKey()
 	ffPath, ffErr := resolveExternalMediaTool("ffmpeg")
 	return map[string]any{
-		"volcConfigured": key != "",
-		"volcSource":     src, // "keyring" | "env" | ""
+		"volcConfigured": ttsKey != "" || arkKey != "",
+		"volcSource":     firstStr(arkSrc, ttsSrc),
+		"ttsConfigured":  ttsKey != "",
+		"ttsSource":      ttsSrc,
+		"arkConfigured":  arkKey != "",
+		"arkSource":      arkSrc,
 		"ffmpegReady":    ffErr == nil && ffPath != "",
 		"voices":         BuiltinVolcVoices,
+		"audioEngines": []map[string]string{
+			{"id": "auto", "label": "🎭 自动优选（优先火山方舟 Seed-Audio-1.5 全景广播剧 · 含动作拟音与配乐）"},
+			{"id": "seed_audio_1_5", "label": "🎬 火山方舟 Doubao-Seed-Audio-1.5（全景广播剧对白 + 拟音 + 配乐）"},
+			{"id": "seed_tts_2_0", "label": "🎙️ 豆包语音 Seed-TTS-2.0（指定角色音色库逐句拼接）"},
+		},
 		"bgmMoods": []map[string]string{
-			{"id": "palace_suspense", "label": "🏮 古风悬疑（低音弦与空灵泛音 · 推荐）"},
+			{"id": "palace_suspense", "label": "🏮 古风悬疑（古琴低音弦与空灵泛音 · 推荐）"},
 			{"id": "epic_tension", "label": "⚔️ 燃战对峙（低频脉冲与张力弦垫）"},
-			{"id": "warm_melancholy", "label": "🍂 凄美叙事（温润泛音与情绪留白）"},
+			{"id": "warm_melancholy", "label": "🍂 质朴叙事（竹笛温润泛音与情绪留白）"},
 			{"id": "mystery_night", "label": "🌙 诡谲暗夜（深潜悬念低频）"},
 			{"id": "custom", "label": "🎵 自选本地音乐文件 (.mp3/.wav)"},
 			{"id": "none", "label": "🔇 不叠加背景配乐"},
@@ -92,27 +102,50 @@ func (s *Server) canvasNovelVideoConfig(w http.ResponseWriter, r *http.Request) 
 // POST /api/canvas/novel/video/secret
 func (s *Server) canvasNovelVideoSecret(w http.ResponseWriter, r *http.Request) (any, error) {
 	var body struct {
-		APIKey string `json:"apiKey"`
-		Clear  bool   `json:"clear"`
+		APIKey    string `json:"apiKey"`
+		ArkAPIKey string `json:"arkApiKey"`
+		Clear     bool   `json:"clear"`
 	}
 	if err := decode(r, &body); err != nil {
 		return nil, err
 	}
 	if body.Clear {
-		if err := secrets.Delete(secrets.VolcengineTTSKey); err != nil {
+		_ = secrets.Delete(secrets.VolcengineTTSKey)
+		_ = secrets.Delete(secrets.VolcengineArkKey)
+		tk, ts := resolveVolcAPIKey()
+		ak, as := resolveVolcArkAPIKey()
+		return map[string]any{
+			"ok":             true,
+			"volcConfigured": tk != "" || ak != "",
+			"volcSource":     firstStr(as, ts),
+			"ttsConfigured":  tk != "",
+			"arkConfigured":  ak != "",
+		}, nil
+	}
+	cleanTTS := strings.TrimSpace(body.APIKey)
+	cleanArk := strings.TrimSpace(body.ArkAPIKey)
+	if cleanTTS == "" && cleanArk == "" {
+		return nil, bad("请输入火山方舟 API Key（ARK_API_KEY）或豆包语音 API Key（VOLC_API_KEY）")
+	}
+	if cleanTTS != "" {
+		if err := secrets.Set(secrets.VolcengineTTSKey, cleanTTS); err != nil {
 			return nil, err
 		}
-		k, src := resolveVolcAPIKey()
-		return map[string]any{"ok": true, "volcConfigured": k != "", "volcSource": src}, nil
 	}
-	cleanKey := strings.TrimSpace(body.APIKey)
-	if cleanKey == "" {
-		return nil, bad("请输入有效的火山引擎语音合成 API Key")
+	if cleanArk != "" {
+		if err := secrets.Set(secrets.VolcengineArkKey, cleanArk); err != nil {
+			return nil, err
+		}
 	}
-	if err := secrets.Set(secrets.VolcengineTTSKey, cleanKey); err != nil {
-		return nil, err
-	}
-	return map[string]any{"ok": true, "volcConfigured": true, "volcSource": "keyring"}, nil
+	tk, ts := resolveVolcAPIKey()
+	ak, as := resolveVolcArkAPIKey()
+	return map[string]any{
+		"ok":             true,
+		"volcConfigured": tk != "" || ak != "",
+		"volcSource":     firstStr(as, ts),
+		"ttsConfigured":  tk != "",
+		"arkConfigured":  ak != "",
+	}, nil
 }
 
 // POST /api/canvas/novel/video/audition
@@ -293,8 +326,8 @@ func (s *Server) planEpisodeVideoTimeline(
 		}
 	}
 
-	// Ask LLM (with deterministic local fallback) to craft multi-cast emotional beats per slide!
-	beatsBySlide := s.generateEpisodeBeatsWithAIFallback(ctx, b, *targetItem, readySlides, bible, cfg, charVoiceMap, charByID, charByName)
+	// Ask LLM (with deterministic local fallback) to craft multi-cast emotional beats & scene Foley per slide!
+	beatsBySlide, foleyBySlide := s.generateEpisodeBeatsWithAIFallback(ctx, b, *targetItem, readySlides, bible, cfg, charVoiceMap, charByID, charByName)
 
 	shots := make([]NovelVideoShot, 0, len(readySlides))
 	prevPreset := ""
@@ -309,12 +342,13 @@ func (s *Server) planEpisodeVideoTimeline(
 				}
 			}
 		}
-		preset, panelCnt, impactFlash, kfs := buildShotCameraChoreography(
+		preset, panelCnt, impactFlash, bands := buildShotCameraChoreography(
 			rgba,
 			firstStr(sw.Slide.Layout, b.VisualConfig.Layout),
 			sw.Slide.Role,
 			sw.Slide.VisualKind,
 			sceneHint,
+			cfg.PresentationMode,
 			idx,
 			len(readySlides),
 			prevPreset,
@@ -326,20 +360,23 @@ func (s *Server) planEpisodeVideoTimeline(
 		if len(slideBeats) == 0 {
 			slideBeats = buildLocalSlideBeats(sw.Slide, idx, len(readySlides), *targetItem, cfg, charVoiceMap, charByID, charByName)
 		}
-		// Estimate initial preview timing before TTS synthesis (~220ms per Chinese rune + breath pause)
+		sceneFoley := firstStr(strings.TrimSpace(foleyBySlide[idx]), extractLocalSlideFoley(sw.Slide.Theme, atmos))
+
 		shots = append(shots, NovelVideoShot{
-			Index:           idx,
-			SlideIndex:      sw.SlideIndex,
-			Role:            sw.Slide.Role,
-			VisualKind:      sw.Slide.VisualKind,
-			Layout:          firstStr(sw.Slide.Layout, b.VisualConfig.Layout),
-			ImagePath:       sw.ImagePath,
-			CameraPreset:    preset,
-			Atmosphere:      atmos,
-			ImpactFlash:     impactFlash,
-			PanelCount:      panelCnt,
-			CameraKeyframes: kfs,
-			Beats:           slideBeats,
+			Index:         idx,
+			SlideIndex:    sw.SlideIndex,
+			Role:          sw.Slide.Role,
+			VisualKind:    sw.Slide.VisualKind,
+			Layout:        firstStr(sw.Slide.Layout, b.VisualConfig.Layout),
+			ImagePath:     sw.ImagePath,
+			CameraPreset:  preset,
+			SpotlightMode: cfg.SpotlightMode,
+			SceneFoley:    sceneFoley,
+			ReadingBands:  bands,
+			Atmosphere:    atmos,
+			ImpactFlash:   impactFlash,
+			PanelCount:    panelCnt,
+			Beats:         slideBeats,
 		})
 	}
 
@@ -402,26 +439,27 @@ func (s *Server) generateEpisodeBeatsWithAIFallback(
 	charVoiceMap map[string]string,
 	charByID map[string]NovelCharacter,
 	charByName map[string]NovelCharacter,
-) map[int][]NovelAudioBeat {
+) (map[int][]NovelAudioBeat, map[int]string) {
 	out := make(map[int][]NovelAudioBeat, len(slides))
+	foleyOut := make(map[int]string, len(slides))
 
 	var charDesc strings.Builder
 	if bible != nil && cfg.DialogueEnabled {
 		for _, ch := range bible.Characters {
-			fmt.Fprintf(&charDesc, "- characterId=%q 姓名=%q 定位=%q\n", ch.ID, ch.Name, firstStr(ch.RoleTag, "角色"))
+			fmt.Fprintf(&charDesc, "- characterId=%q 姓名=%q 定位=%q 外貌特征=%q\n", ch.ID, ch.Name, firstStr(ch.RoleTag, "角色"), firstNRunes(ch.Appearance, 40))
 		}
 	}
 
 	var slideDesc strings.Builder
 	for i, sw := range slides {
 		cleanTheme := stripMetaPromptsFromSlideTheme(sw.Slide.Theme)
-		fmt.Fprintf(&slideDesc, "【第 %d 镜】(layout=%s, role=%s, 登场角色ID=%v): %s\n",
-			i+1, firstStr(sw.Slide.Layout, "单幅"), firstStr(sw.Slide.Role, "body"), sw.Slide.CharacterIDs, firstNRunes(cleanTheme, 220))
+		fmt.Fprintf(&slideDesc, "【第 %d 页漫画】(layout=%s, role=%s, 登场角色ID=%v):\n%s\n",
+			i+1, firstStr(sw.Slide.Layout, "单幅"), firstStr(sw.Slide.Role, "body"), sw.Slide.CharacterIDs, firstNRunes(cleanTheme, 680))
 	}
 
-	dialogueRule := "允许并鼓励将关键人物原声台词拆成 speakerRole=\"character\" 的独立节拍（填入对应 characterId 与 characterName），与 speakerRole=\"narrator\" 的旁白交错演播，制造广播剧张力！"
+	dialogueRule := "将画面中的人物对白气泡拆为 speakerRole=\"character\" 的独立节拍（填入对应 characterId 与 characterName），与 speakerRole=\"narrator\" 的旁白交错演播！"
 	if !cfg.DialogueEnabled {
-		dialogueRule = "全程使用 speakerRole=\"narrator\" 单人说书演播，不要拆分角色音色。"
+		dialogueRule = "全程使用 speakerRole=\"narrator\" 单人说书演播。"
 	}
 
 	povHint := "第一人称（我）沉浸代入"
@@ -429,22 +467,19 @@ func (s *Server) generateEpisodeBeatsWithAIFallback(
 		povHint = "第三人称电影感说书"
 	}
 
-	sysPrompt := fmt.Sprintf(`你是顶级动态漫与火山引擎 Seed-TTS 2.0 情绪有声剧导演。请为以下 %d 镜小说推文编写高完播率、无模板腔的「逐镜演播节拍脚本」。
+	sysPrompt := fmt.Sprintf(`你是顶级有声漫画与广播剧导演。由于视频画面直接完整呈现带旁白框与对白气泡的漫画原图（不额外压制冲突字幕），请你为以下 %d 页漫画编写「声画严丝合缝」的逐页演播与场景拟音脚本。
 核心铁律：
-1. 拒绝流水账与冗长复述：每镜控制在 1~3 个短促有力的节拍（每镜总字数 18~42 字），整条视频总时长控制在黄金 30~55 秒。
-2. 第 1 镜第 1 拍必须是 3 秒反常/危机暴击钩子（emotionTag="hook"）；最后一镜末拍必须是抓心断章悬念（emotionTag="cliffhanger"）。
-3. 必须运用韵律标点工程控制呼吸感：
-   - 用「……」制造悬念滞空与情绪停顿；
-   - 用「——」制造语调骤沉或反转引出；
-   - 用「？！」强化质问或震惊钩子；
-4. %s
-5. 严格只输出合法 JSON 对象：
+1. 忠实对齐漫画气泡与旁白：若某页分镜描述中已写明旁白短句或人物气泡台词（「…」/『…』/“…”），必须按从上到下的阅读顺序优先忠实还原这些台词原文（切勿只把「大格构图/斜角特写/肩带勒锁骨」等纯美术作画指令念出来！只念故事旁白与人物对白）。
+2. 每页提取 1~3 个演播节拍（每页总台词 15~55 字），并为每页提炼一句简短真实的动作/环境拟音描述 sceneFoley（10~28字，如「草鞋踩在泥土院落停下，微风吹动树叶」或「竹旱烟杆磕鞋底两声，咚地重重按在木桌上」），供音频大模型生成逼真拟音！
+3. 运用自然韵律标点（……、——、？！）增强呼吸张力；%s
+4. 严格只输出合法 JSON 对象：
 {
   "slides": [
     {
       "slide": 1,
+      "sceneFoley": "10~28字具体环境声与人物动作拟音",
       "beats": [
-        {"speakerRole": "narrator", "characterId": "", "characterName": "", "emotionTag": "hook|cold|tension|climax|cliffhanger", "text": "带韵律标点的演播台词", "speed": 1.05, "pauseAfterSec": 0.45}
+        {"speakerRole": "narrator", "characterId": "", "characterName": "", "emotionTag": "hook|cold|tension|climax|cliffhanger", "text": "演播台词", "speed": 1.03, "pauseAfterSec": 0.42}
       ]
     }
   ]
@@ -479,8 +514,9 @@ func (s *Server) generateEpisodeBeatsWithAIFallback(
 		cand := extractJSON(asString(chatRes["text"]))
 		var parsed struct {
 			Slides []struct {
-				Slide int `json:"slide"`
-				Beats []struct {
+				Slide      int    `json:"slide"`
+				SceneFoley string `json:"sceneFoley"`
+				Beats      []struct {
 					SpeakerRole   string  `json:"speakerRole"`
 					CharacterID   string  `json:"characterId"`
 					CharacterName string  `json:"characterName"`
@@ -540,6 +576,9 @@ func (s *Server) generateEpisodeBeatsWithAIFallback(
 						PauseAfterSec: pause,
 					})
 				}
+				if strings.TrimSpace(sp.SceneFoley) != "" {
+					foleyOut[sIdx] = strings.TrimSpace(sp.SceneFoley)
+				}
 				if len(cleanBeats) > 0 {
 					out[sIdx] = cleanBeats
 				}
@@ -552,16 +591,45 @@ func (s *Server) generateEpisodeBeatsWithAIFallback(
 			out[i] = buildLocalSlideBeats(sw.Slide, i, len(slides), it, cfg, charVoiceMap, charByID, charByName)
 		}
 	}
-	return out
+	return out, foleyOut
 }
 
 var (
-	reQuotedDialogue = regexp.MustCompile(`[「“"]([^」”"]{2,60})[」”"]`)
-	reVisualMetaTags = regexp.MustCompile(`【[^】]*(?:旁白陈述|气泡文字|背景上下文)[^】]*】`)
+	reQuotedDialogue  = regexp.MustCompile(`[「“"『]([^」”"』]{1,68})[」”"』]`)
+	reVisualMetaTags  = regexp.MustCompile(`【[^】]*(?:旁白陈述|气泡文字|背景上下文)[^】]*】`)
+	rePanelPrefixMeta = regexp.MustCompile(`(?:对角大格|斜角小格特写|左上格|右上格|左下格|右下格|顶部横格|底部大格|中景大格|特写格|旁白短句[^：:]*)[：:]`)
 )
+
+func extractLocalSlideFoley(rawTheme, atmos string) string {
+	var cues []string
+	checks := [][2]string{
+		{"旱烟杆", "竹旱烟杆轻轻磕击与按落木桌的沉实声响"},
+		{"磕", "器物轻磕鞋底的干脆声响"},
+		{"咚", "重物沉沉落在木桌上的咚响"},
+		{"撞开", "沉重木门被猛地撞开的声响"},
+		{"柴捆", "草鞋踩过泥土院落与卸下柴捆的细碎摩擦声"},
+		{"马车", "院落安静的微风与远处车马停驻的环境底声"},
+		{"拔剑", "清脆冷冽的金属拔剑摩擦声"},
+		{"铜锣", "远处急促响起的铜锣与脚步声"},
+		{"炭火", "室内炭火盆偶尔发出的轻微噼啪声"},
+	}
+	for _, kv := range checks {
+		if strings.Contains(rawTheme, kv[0]) {
+			cues = append(cues, kv[1])
+			if len(cues) >= 2 {
+				break
+			}
+		}
+	}
+	if len(cues) > 0 {
+		return strings.Join(cues, "，")
+	}
+	return defaultFoleyForAtmosphere(atmos, false)
+}
 
 func stripMetaPromptsFromSlideTheme(raw string) string {
 	s := reVisualMetaTags.ReplaceAllString(raw, "")
+	s = rePanelPrefixMeta.ReplaceAllString(s, " ")
 	s = strings.TrimPrefix(s, "小说推文悬念封面：")
 	s = strings.TrimPrefix(s, "小红书封面图：")
 	return strings.TrimSpace(s)
@@ -727,11 +795,44 @@ func (s *Server) canvasNovelVideoTTS(w http.ResponseWriter, r *http.Request) (an
 }
 
 func (s *Server) synthesizeTimelineAudioAndSubtitles(ctx context.Context, tl *NovelVideoTimeline, onlyBeatID string) error {
-	apiKey, _ := resolveVolcAPIKey()
-	if apiKey == "" {
-		return fmt.Errorf("请先配置火山引擎语音合成 API Key（VOLC_API_KEY）")
-	}
 	tl.Config = NormalizeNovelVideoConfig(tl.Config)
+	ttsKey, _ := resolveVolcAPIKey()
+	arkKey, _ := resolveVolcArkAPIKey()
+
+	workDir := filepath.Join(dataRoot(), "novel_videos", sanitizeName(firstStr(tl.ID, novelVideoTimelineDocID(tl.BatchID, tl.TopicID))))
+
+	// Load NovelBible from batch doc if available so Seed-Audio-1.5 gets rich character vocal profiles!
+	var bible *NovelBible
+	if b, err := s.xhsBatch().loadDoc(tl.BatchID); err == nil && b != nil && b.NovelBible != nil {
+		bible = b.NovelBible
+	}
+
+	// Prefer Volcengine Ark Doubao-Seed-Audio-1.5 full-scene drama synthesis when enabled & configured!
+	wantSeedAudio := onlyBeatID == "" && (tl.Config.AudioEngine == "seed_audio_1_5" || (tl.Config.AudioEngine == "auto" && arkKey != ""))
+	if wantSeedAudio {
+		if arkKey == "" {
+			return fmt.Errorf("请先配置火山方舟 API Key（ARK_API_KEY）以使用 Doubao-Seed-Audio-1.5 全景广播剧引擎")
+		}
+		err := s.synthesizeEpisodeWithSeedAudio15(ctx, arkKey, workDir, tl, bible)
+		if err == nil {
+			tl.Status = "tts_ready"
+			s.Emit("novel_video_progress", map[string]any{
+				"batchId": tl.BatchID,
+				"topicId": tl.TopicID,
+				"pct":     100,
+				"stage":   "✅ Doubao-Seed-Audio-1.5 全景广播剧（多角色 + 动作拟音 + 配乐）已就绪！",
+			})
+			return nil
+		}
+		// If AudioEngine == "auto" and Seed-TTS-2.0 key is available, fall back smoothly; otherwise report error.
+		if tl.Config.AudioEngine == "seed_audio_1_5" || ttsKey == "" {
+			return err
+		}
+	}
+
+	if ttsKey == "" {
+		return fmt.Errorf("请先配置火山方舟 API Key（ARK_API_KEY）或豆包语音 API Key（VOLC_API_KEY）")
+	}
 
 	totalBeats := 0
 	for _, sh := range tl.Shots {
@@ -757,7 +858,7 @@ func (s *Server) synthesizeTimelineAudioAndSubtitles(ctx context.Context, tl *No
 				"pct":     int((float64(doneBeats) / float64(maxInt(1, totalBeats))) * 60),
 				"stage":   fmt.Sprintf("🎙️ 正在合成语音节拍 (%d/%d)：%s", doneBeats, totalBeats, firstNRunes(bt.Text, 16)),
 			})
-			clipPath, durMs, err := s.synthVolcSeedTTS(ctx, apiKey, voiceID, bt.Text, bt.Speed)
+			clipPath, durMs, err := s.synthVolcSeedTTS(ctx, ttsKey, voiceID, bt.Text, bt.Speed)
 			if err != nil {
 				return err
 			}
@@ -766,8 +867,6 @@ func (s *Server) synthesizeTimelineAudioAndSubtitles(ctx context.Context, tl *No
 		}
 	}
 
-	// Mix master audio inside dataRoot()/novel_videos/<id> so /files/local can stream it to <audio> in Studio!
-	workDir := filepath.Join(dataRoot(), "novel_videos", sanitizeName(firstStr(tl.ID, novelVideoTimelineDocID(tl.BatchID, tl.TopicID))))
 	if _, err := assembleTimelineMasterAudio(ctx, workDir, tl); err != nil {
 		return err
 	}
@@ -776,7 +875,7 @@ func (s *Server) synthesizeTimelineAudioAndSubtitles(ctx context.Context, tl *No
 		"batchId": tl.BatchID,
 		"topicId": tl.TopicID,
 		"pct":     100,
-		"stage":   "✅ 多角色配音与三轨混音就绪，可实时预览动态漫！",
+		"stage":   "✅ 多角色配音与三轨混音就绪，可实时预览 60fps 有声漫！",
 	})
 	return nil
 }
@@ -873,19 +972,11 @@ func (s *Server) executeFullEpisodeVideoRender(
 		tl = planned
 	}
 
-	// Ensure all voice beats and master audio are synthesized.
+	// Ensure master audio is synthesized (supports both unified Seed-Audio-1.5 master and per-beat Seed-TTS-2.0).
 	needTTS := tl.MasterAudioPath == ""
 	if !needTTS {
 		if st, sErr := os.Stat(tl.MasterAudioPath); sErr != nil || st.Size() < 256 {
 			needTTS = true
-		}
-	}
-	for _, sh := range tl.Shots {
-		for _, bt := range sh.Beats {
-			if bt.AudioPath == "" {
-				needTTS = true
-				break
-			}
 		}
 	}
 	if needTTS {

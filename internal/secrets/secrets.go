@@ -18,6 +18,8 @@ const SiteToken = "site-token"
 
 const VolcengineTTSKey = "volcengine:tts"
 
+const VolcengineArkKey = "volcengine:ark"
+
 // ProviderKey is the keyring entry name for a provider's API key.
 func ProviderKey(providerID string) string { return "provider:" + providerID }
 

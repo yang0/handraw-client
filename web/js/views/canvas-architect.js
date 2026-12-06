@@ -417,7 +417,7 @@ export function createCanvasArchitectController({
             { id: "novel_src1", type: "novel_source", title: "2. 本章原文与分集", x: 412, y: 52, narrativePov: "first_person", adaptStyle: "viral_hook", defaultImageCount: 7 },
             { id: "novel_bible1", type: "novel_bible", title: "3. 设定圣经（人物·道具·场景）", x: 800, y: 52, style: pickedStyle, narrativePov: "first_person" },
             { id: "novel_dir1", type: "novel_director", title: "4. 漫画推文导演台", x: 1196, y: 52, formatStrategy: "hybrid_promo", styleStrategy: "single", style1: pickedStyle, layout: "SB-002", comicNarration: true, comicBubble: true, ratio: "3:4", gateMode: "plan_first" },
-            { id: "novel_video1", type: "novel_video", title: "5. 漫剧视频合成", x: 1592, y: 52, narratorVoiceId: "zh_male_dayi_saturn_bigtts", dialogueEnabled: true, bgmMood: "palace_suspense", sfxEnabled: true, atmosphereMode: "auto", subtitleStyle: "cinema_safe" },
+            { id: "novel_video1", type: "novel_video", title: "5. 漫剧视频合成", x: 1592, y: 52, narratorVoiceId: "zh_male_dayi_saturn_bigtts", dialogueEnabled: true, bgmMood: "palace_suspense", sfxEnabled: true, atmosphereMode: "auto", subtitleStyle: "none" },
           ];
       nodes.forEach((n) => {
         if (n.type === "novel_bible" && pickedStyle) n.style = pickedStyle;

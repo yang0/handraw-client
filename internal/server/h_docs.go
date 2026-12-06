@@ -99,7 +99,7 @@ func builtinTemplates() []workflowTemplate {
 					"bgmMood":         "palace_suspense",
 					"sfxEnabled":      true,
 					"atmosphereMode":  "auto",
-					"subtitleStyle":   "cinema_safe",
+					"subtitleStyle":   "none",
 				},
 			},
 			Edges: []any{

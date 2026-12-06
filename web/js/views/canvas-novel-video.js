@@ -1,6 +1,5 @@
 import { api, clear, closeModal, el, localImg, onEvent, showModal, toast } from "../api.js";
 import { revealWorkPath } from "../lightbox.js";
-import { createTextModelPicker } from "../skills-ui.js";
 
 export const NOVEL_VIDEO_VOICES = [
   {
@@ -61,20 +60,29 @@ export const NOVEL_VIDEO_VOICES = [
   },
 ];
 
-const CAMERA_PRESET_OPTIONS = [
-  ["guided_panels", "🎞️ 多格逐镜导览（Guided View）"],
-  ["crash_push", "⚡ 开场急推聚焦（Hook）"],
-  ["whip_dialogue", "↔️ 对峙正反打横摇"],
-  ["parallax_drift", "🌊 2.5D 宽幅巡礼"],
-  ["impact_hit", "💥 反转震屏闪白"],
-  ["focus_rise", "⬆️ 仰摇递进揭示"],
-  ["cliffhanger_pull", "🌑 断章缓拉暗角"],
+const AUDIO_ENGINE_OPTIONS = [
+  ["auto", "🎭 智能优选（优先火山方舟 Seed-Audio-1.5 全景广播剧 + 动作拟音）"],
+  ["seed_audio_1_5", "🎬 火山方舟 Seed-Audio-1.5（全景多角色 + 真实拟音 + 配乐）"],
+  ["seed_tts_2_0", "🎙️ 豆包语音 Seed-TTS-2.0（指定角色音色库逐句拼接）"],
+];
+
+const PRESENTATION_MODE_OPTIONS = [
+  ["webtoon_cinema", "📜 60fps 沉浸条漫长卷滚屏 + 2.5D 景深（推荐 · 不裁切不乱晃）"],
+  ["page_spotlight", "🔦 60fps 整幅稳态画幅 + 漫书翻页演播"],
+];
+
+const TRANSITION_PRESET_OPTIONS = [
+  ["scroll_glide", "📜 条漫丝滑长卷上推"],
+  ["page_curl", "📖 漫书立体阴影翻页"],
+  ["comic_slash", "⚔️ 漫画斜切刀光转场"],
+  ["ink_dissolve", "🖋️ 水墨晕染叠化"],
+  ["flash_cut", "⚡ 高潮重音胶片闪切"],
 ];
 
 const BGM_MOOD_OPTIONS = [
-  ["palace_suspense", "🏮 古风悬疑（低音弦与空灵泛音）"],
+  ["palace_suspense", "🏮 古风悬疑（古琴低音弦与空灵泛音）"],
   ["epic_tension", "⚔️ 燃战对峙（脉冲张力弦垫）"],
-  ["warm_melancholy", "🍂 凄美叙事（温润泛音留白）"],
+  ["warm_melancholy", "🍂 质朴叙事（竹笛温润泛音留白）"],
   ["mystery_night", "🌙 诡谲暗夜（深潜悬念低频）"],
   ["none", "🔇 不叠加背景配乐"],
 ];
@@ -90,9 +98,9 @@ const ATMOSPHERE_OPTIONS = [
 ];
 
 const SUBTITLE_STYLE_OPTIONS = [
-  ["cinema_safe", "🎬 漫剧安全区字幕 + 角色朱砂名签（推荐）"],
-  ["minimal", "📝 极简纯净字幕（无顶部钩子标）"],
-  ["none", "🚫 不烧录字幕（仅导出外部 .srt）"],
+  ["none", "🚫 不烧录字幕（推荐 · 完整展示原漫旁白与气泡）"],
+  ["cinema_safe", "🎬 底部安全区字幕 + 角色朱砂名签"],
+  ["minimal", "📝 极简纯净字幕"],
 ];
 
 let sharedAuditionAudio = null;
@@ -114,6 +122,20 @@ async function ensureVideoEnvConfig(force = false) {
   return envFetchPromise;
 }
 
+function canonicalTransitionJS(preset, presentationMode = "webtoon_cinema", shotIdx = 0) {
+  const p = String(preset || "").trim().toLowerCase();
+  if (["scroll_glide", "page_curl", "comic_slash", "ink_dissolve", "flash_cut"].includes(p)) {
+    if (presentationMode === "page_spotlight" && p === "scroll_glide") {
+      return shotIdx % 2 === 1 ? "page_curl" : "ink_dissolve";
+    }
+    return p;
+  }
+  if (p === "impact_hit" || p === "crash_push") return shotIdx === 0 ? "ink_dissolve" : "comic_slash";
+  if (shotIdx === 0) return "ink_dissolve";
+  if (shotIdx === 1) return "page_curl";
+  return presentationMode === "page_spotlight" ? (shotIdx % 2 === 1 ? "page_curl" : "ink_dissolve") : "scroll_glide";
+}
+
 export function normalizeNovelVideoNode(n) {
   const narr = String(n?.narratorVoiceId || "zh_male_dayi_saturn_bigtts").trim() || "zh_male_dayi_saturn_bigtts";
   const spd = Number(n?.narratorSpeed);
@@ -121,6 +143,8 @@ export function normalizeNovelVideoNode(n) {
     ...n,
     type: "novel_video",
     title: n?.title || "5. 漫剧视频合成",
+    audioEngine: AUDIO_ENGINE_OPTIONS.some(([k]) => k === n?.audioEngine) ? n.audioEngine : "auto",
+    presentationMode: PRESENTATION_MODE_OPTIONS.some(([k]) => k === n?.presentationMode) ? n.presentationMode : "webtoon_cinema",
     narratorVoiceId: narr,
     narratorSpeed: Number.isFinite(spd) && spd >= 0.7 && spd <= 1.4 ? spd : 1.03,
     dialogueEnabled: n?.dialogueEnabled !== false,
@@ -128,7 +152,7 @@ export function normalizeNovelVideoNode(n) {
     bgmVolume: Number.isFinite(Number(n?.bgmVolume)) ? Math.max(0, Math.min(1, Number(n.bgmVolume))) : 0.24,
     sfxEnabled: n?.sfxEnabled !== false,
     atmosphereMode: ATMOSPHERE_OPTIONS.some(([k]) => k === n?.atmosphereMode) ? n.atmosphereMode : "auto",
-    subtitleStyle: SUBTITLE_STYLE_OPTIONS.some(([k]) => k === n?.subtitleStyle) ? n.subtitleStyle : "cinema_safe",
+    subtitleStyle: SUBTITLE_STYLE_OPTIONS.some(([k]) => k === n?.subtitleStyle) ? n.subtitleStyle : "none",
     scriptModelRef: String(n?.scriptModelRef || ""),
     autoRenderOnBatch: n?.autoRenderOnBatch !== false,
     selectedTopicId: String(n?.selectedTopicId || ""),
@@ -138,6 +162,9 @@ export function normalizeNovelVideoNode(n) {
 export function extractVideoConfigFromNode(vNode) {
   const clean = normalizeNovelVideoNode(vNode || {});
   return {
+    audioEngine: clean.audioEngine || "auto",
+    presentationMode: clean.presentationMode || "webtoon_cinema",
+    spotlightMode: "auto",
     narratorVoiceId: clean.narratorVoiceId,
     narratorSpeed: clean.narratorSpeed,
     dialogueEnabled: clean.dialogueEnabled !== false,
@@ -145,9 +172,9 @@ export function extractVideoConfigFromNode(vNode) {
     bgmVolume: clean.bgmVolume ?? 0.24,
     sfxEnabled: clean.sfxEnabled !== false,
     atmosphereMode: clean.atmosphereMode || "auto",
-    subtitleStyle: clean.subtitleStyle || "cinema_safe",
+    subtitleStyle: clean.subtitleStyle || "none",
     scriptModelRef: clean.scriptModelRef || "",
-    fps: 30,
+    fps: 60,
     width: 1080,
     height: 1920,
   };
@@ -155,7 +182,7 @@ export function extractVideoConfigFromNode(vNode) {
 
 export async function playVoiceAudition(voiceId, sampleText = "", btnEl = null) {
   const env = await ensureVideoEnvConfig();
-  if (!env?.volcConfigured) {
+  if (!env?.ttsConfigured) {
     openVolcApiKeyModal({
       onSaved: () => {
         void playVoiceAudition(voiceId, sampleText, btnEl);
@@ -183,7 +210,7 @@ export async function playVoiceAudition(voiceId, sampleText = "", btnEl = null) 
       toast(`🔊 正在试听音色：${voiceId}`);
     }
   } catch (err) {
-    toast(err?.message || "试听失败，请检查火山引擎 API Key 与音色权限");
+    toast(err?.message || "试听失败，请检查豆包语音 API Key 与音色权限");
   } finally {
     if (btnEl) {
       btnEl.disabled = false;
@@ -193,38 +220,51 @@ export async function playVoiceAudition(voiceId, sampleText = "", btnEl = null) 
 }
 
 export function openVolcApiKeyModal({ onSaved = null } = {}) {
-  const keyIn = el("input", {
+  const arkIn = el("input", {
     type: "password",
     class: "input mono",
-    placeholder: "粘贴火山引擎豆包语音 Seed-TTS 2.0 的 X-Api-Key…",
+    placeholder: "粘贴火山方舟 ARK_API_KEY（驱动 Doubao-Seed-Audio-1.5 全景广播剧+拟音+配乐）…",
+    style: { width: "100%" },
+  });
+  const ttsIn = el("input", {
+    type: "password",
+    class: "input mono",
+    placeholder: "可选：粘贴豆包语音 Seed-TTS 2.0 的 X-Api-Key（指定单音色试听/备用）…",
     style: { width: "100%" },
   });
   const statusEl = el("div", { class: "muted", style: { fontSize: "12px", lineHeight: "1.55" } },
-    "密钥将加密存储在系统凭据管理器（Windows 凭据库 / macOS 钥匙串），绝不明文写入配置文件。对应火山引擎 Seed-TTS 2.0 单向流接口（X-Api-Resource-Id: seed-tts-2.0）。"
+    "密钥加密存储在系统安全凭据库中，绝不明文落盘。优先推荐使用火山方舟 ARK_API_KEY 调用 Doubao-Seed-Audio-1.5 一次性合成「多角色表演 + 场景动作拟音 + 电影配乐 + 字级时间轴」。"
   );
-  const saveBtn = el("button", { type: "button", class: "btn btn-primary" }, "保存并验证");
+  const saveBtn = el("button", { type: "button", class: "btn btn-primary" }, "保存配置");
   const testBtn = el("button", { type: "button", class: "btn" }, "🔊 试听大壹 2.0");
   const clearBtn = el("button", { type: "button", class: "btn" }, "清除已存密钥");
 
   void ensureVideoEnvConfig(true).then((env) => {
-    if (env?.volcConfigured) {
-      statusEl.textContent = `当前状态：✓ 已配置火山语音密钥（来源：${env.volcSource === "env" ? "环境变量 VOLC_API_KEY" : "系统安全凭据库"}）`;
+    const parts = [];
+    if (env?.arkConfigured) parts.push(`✓ 火山方舟 Seed-Audio-1.5 已就绪 (${env.arkSource})`);
+    if (env?.ttsConfigured) parts.push(`✓ 豆包语音 Seed-TTS-2.0 已就绪 (${env.ttsSource})`);
+    if (parts.length) {
+      statusEl.textContent = parts.join(" ｜ ");
       statusEl.style.color = "var(--accent)";
     }
   });
 
   saveBtn.addEventListener("click", async () => {
-    const val = keyIn.value.trim();
-    if (!val) {
-      toast("请先输入火山引擎 API Key");
+    const arkVal = arkIn.value.trim();
+    const ttsVal = ttsIn.value.trim();
+    if (!arkVal && !ttsVal) {
+      toast("请填入火山方舟 API Key 或豆包语音 API Key");
       return;
     }
     saveBtn.disabled = true;
     try {
-      await api("POST", "/api/canvas/novel/video/secret", { apiKey: val });
+      await api("POST", "/api/canvas/novel/video/secret", {
+        arkApiKey: arkVal,
+        apiKey: ttsVal,
+      });
       await ensureVideoEnvConfig(true);
       closeModal();
-      toast("✓ 已保存火山引擎语音合成密钥");
+      toast("✓ 已保存火山引擎音频合成密钥");
       if (typeof onSaved === "function") onSaved();
     } catch (e) {
       toast(e?.message || "保存密钥失败");
@@ -234,10 +274,11 @@ export function openVolcApiKeyModal({ onSaved = null } = {}) {
   });
 
   testBtn.addEventListener("click", async () => {
-    const val = keyIn.value.trim();
-    if (val) {
+    const ttsVal = ttsIn.value.trim();
+    const arkVal = arkIn.value.trim();
+    if (ttsVal || arkVal) {
       try {
-        await api("POST", "/api/canvas/novel/video/secret", { apiKey: val });
+        await api("POST", "/api/canvas/novel/video/secret", { arkApiKey: arkVal, apiKey: ttsVal });
         await ensureVideoEnvConfig(true);
       } catch (e) {
         toast(e?.message || "保存密钥失败");
@@ -251,7 +292,7 @@ export function openVolcApiKeyModal({ onSaved = null } = {}) {
     try {
       await api("POST", "/api/canvas/novel/video/secret", { clear: true });
       await ensureVideoEnvConfig(true);
-      toast("已清除系统凭据库中的火山引擎密钥");
+      toast("已清除系统凭据库中的火山密钥");
       if (typeof onSaved === "function") onSaved();
       closeModal();
     } catch (e) {
@@ -259,26 +300,26 @@ export function openVolcApiKeyModal({ onSaved = null } = {}) {
     }
   });
 
-  const body = el("div", { class: "col", style: { gap: "10px", minWidth: "min(460px, 86vw)" } },
+  const body = el("div", { class: "col", style: { gap: "10px", minWidth: "min(480px, 88vw)" } },
     statusEl,
     el("label", { class: "pc-xhs-field" },
-      el("span", null, "🔑 火山引擎 Seed-TTS 2.0 API Key (X-Api-Key)"),
-      keyIn
+      el("span", null, "🎬 火山方舟 API Key (ARK_API_KEY · 推荐，驱动 Doubao-Seed-Audio-1.5 全景广播剧)"),
+      arkIn
+    ),
+    el("label", { class: "pc-xhs-field" },
+      el("span", null, "🎙️ 豆包语音 Seed-TTS 2.0 API Key (VOLC_API_KEY · 可选，单音色库试听)"),
+      ttsIn
     )
   );
-  showModal("配置火山引擎语音合成 (Seed-TTS 2.0)", body, [
+  showModal("配置火山引擎音频与广播剧合成", body, [
     clearBtn,
     testBtn,
     el("button", { type: "button", class: "btn", onClick: closeModal }, "关闭"),
     saveBtn,
   ]);
-  requestAnimationFrame(() => keyIn.focus());
+  requestAnimationFrame(() => arkIn.focus());
 }
 
-/**
- * Renders a compact character voice binding row inside Novel Bible character cards (#340):
- * locks a consistent Volcengine speaker ID across all chapters of the novel!
- */
 export function buildCharacterVoicePickerRow(charItem, onChange) {
   const curVoice = String(charItem?.voiceId || "").trim();
   const isCustom = Boolean(curVoice && !NOVEL_VIDEO_VOICES.some((v) => v.id === curVoice));
@@ -287,7 +328,7 @@ export function buildCharacterVoicePickerRow(charItem, onChange) {
     style: { flex: "1", minWidth: "150px", fontSize: "11.5px", padding: "3px 6px" },
     title: "为该角色绑定专属配音音色（多角色漫剧视频演播与跨章连载自动继承）",
   },
-    el("option", { value: "", selected: !curVoice }, "🤖 按人设自动分配专属音色"),
+    el("option", { value: "", selected: !curVoice }, "🤖 按人设自动塑造声线"),
     ...NOVEL_VIDEO_VOICES.map((v) => el("option", {
       value: v.id,
       selected: curVoice === v.id,
@@ -312,63 +353,38 @@ export function buildCharacterVoicePickerRow(charItem, onChange) {
     type: "button",
     class: "btn btn-sm",
     style: { padding: "2px 7px", fontSize: "11px", flexShrink: "0" },
-    title: "试听该角色的绑定配音音色",
+    title: "试听该角色的参考音色",
     onClick: (ev) => {
       ev.stopPropagation();
       const targetVoice = charItem.voiceId || (String(charItem.roleTag || "").includes("女") ? "zh_female_wanwanxiaohe_moon_bigtts" : "zh_male_m191_uranus_bigtts");
-      const line = charItem.name
-        ? `我是${charItem.name}……这一局，还没到终盘！`
-        : "";
+      const line = charItem.name ? `我是${charItem.name}……这一局，还没到终盘！` : "";
       void playVoiceAudition(targetVoice, line, audBtn);
     },
   }, "🔊 试听");
 
   return el("div", { class: "row", style: { gap: "6px", alignItems: "center", width: "100%" } },
-    el("span", { class: "muted", style: { fontSize: "11px", flexShrink: "0" } }, "🎙️ 角色配音："),
+    el("span", { class: "muted", style: { fontSize: "11px", flexShrink: "0" } }, "🎙️ 角色声线："),
     sel,
     audBtn
   );
 }
 
-// ==================== Deterministic 60fps Canvas Motion-Comic Preview Math ====================
-function easeCamera(u, mode) {
+// ==================== 60fps Webtoon Scroll & Dual-Shot Cinema Preview Math ====================
+function easeInOutCubicJS(u) {
   if (u <= 0) return 0;
   if (u >= 1) return 1;
-  if (mode === "whipOut") {
-    const inv = 1 - u;
-    return 1 - inv * inv * inv * inv;
-  }
-  if (mode === "snapImpact") {
-    const inv = 1 - u;
-    return 1 - inv * inv * inv * inv * inv;
-  }
-  if (mode === "linear") return u;
-  return u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2;
+  return u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) * 0.5;
 }
 
-function evalShotCameraJS(kfs, tNorm) {
-  if (!Array.isArray(kfs) || !kfs.length) return { cx: 0.5, cy: 0.5, zoom: 1.08 };
-  if (tNorm <= kfs[0].tNorm || kfs.length === 1) {
-    return { cx: kfs[0].cx, cy: kfs[0].cy, zoom: Math.max(1, kfs[0].zoom || 1.05) };
-  }
-  const last = kfs[kfs.length - 1];
-  if (tNorm >= last.tNorm) {
-    return { cx: last.cx, cy: last.cy, zoom: Math.max(1, last.zoom || 1.05) };
-  }
-  for (let i = 0; i < kfs.length - 1; i++) {
-    const a = kfs[i];
-    const b = kfs[i + 1];
-    if (tNorm >= a.tNorm && tNorm <= b.tNorm) {
-      const span = Math.max(1e-5, b.tNorm - a.tNorm);
-      const e = easeCamera((tNorm - a.tNorm) / span, b.easing || "easeInOutCubic");
-      return {
-        cx: a.cx + (b.cx - a.cx) * e,
-        cy: a.cy + (b.cy - a.cy) * e,
-        zoom: Math.max(1, (a.zoom || 1) + ((b.zoom || 1) - (a.zoom || 1)) * e),
-      };
-    }
-  }
-  return { cx: last.cx, cy: last.cy, zoom: Math.max(1, last.zoom || 1.05) };
+function easeInOutQuintJS(u) {
+  if (u <= 0) return 0;
+  if (u >= 1) return 1;
+  return u * u * u * (u * (u * 6 - 15) + 10);
+}
+
+function shotTransDurMsJS(durMs) {
+  const d = Math.max(600, Number(durMs || 2500));
+  return Math.min(600, Math.max(340, d * 0.2));
 }
 
 function drawPreviewAtmosphere(ctx2d, sx0, sy0, sw, sh, mode, tMs, seed) {
@@ -385,54 +401,54 @@ function drawPreviewAtmosphere(ctx2d, sx0, sy0, sw, sh, mode, tMs, seed) {
   ctx2d.clip();
 
   if (mode === "snow") {
-    ctx2d.fillStyle = "rgba(248, 250, 255, 0.58)";
-    for (let i = 0; i < 42; i++) {
-      const sp = 52 + hash(i * 3 + 1) * 75;
-      const px = sx0 + ((hash(i) * sw + Math.sin(t * 1.3 + i) * 14 + sw) % sw);
+    ctx2d.fillStyle = "rgba(248, 250, 255, 0.50)";
+    for (let i = 0; i < 38; i++) {
+      const sp = 48 + hash(i * 3 + 1) * 68;
+      const px = sx0 + ((hash(i) * sw + Math.sin(t * 1.2 + i) * 13 + sw) % sw);
       const py = sy0 + ((hash(i * 7) * sh + t * sp) % sh);
-      const r = 1.4 + hash(i * 5) * 2.2;
+      const r = 1.2 + hash(i * 5) * 2.0;
       ctx2d.beginPath();
       ctx2d.arc(px, py, r, 0, Math.PI * 2);
       ctx2d.fill();
     }
   } else if (mode === "rain") {
-    ctx2d.strokeStyle = "rgba(210, 228, 248, 0.34)";
-    ctx2d.lineWidth = 1.2;
-    for (let i = 0; i < 52; i++) {
-      const sp = 360 + hash(i * 3) * 210;
-      const px = sx0 + ((hash(i) * sw - t * 65 + sw * 10) % sw);
+    ctx2d.strokeStyle = "rgba(210, 228, 248, 0.30)";
+    ctx2d.lineWidth = 1.1;
+    for (let i = 0; i < 46; i++) {
+      const sp = 340 + hash(i * 3) * 190;
+      const px = sx0 + ((hash(i) * sw - t * 58 + sw * 10) % sw);
       const py = sy0 + ((hash(i * 5) * sh + t * sp) % sh);
-      const len = 13 + hash(i * 9) * 14;
+      const len = 12 + hash(i * 9) * 12;
       ctx2d.beginPath();
       ctx2d.moveTo(px, py);
       ctx2d.lineTo(px - len * 0.25, py + len);
       ctx2d.stroke();
     }
   } else if (mode === "embers") {
-    for (let i = 0; i < 34; i++) {
-      const sp = 42 + hash(i * 3) * 62;
-      const px = sx0 + ((hash(i) * sw + Math.sin(t * 2.1 + i) * 14 + sw) % sw);
+    for (let i = 0; i < 30; i++) {
+      const sp = 38 + hash(i * 3) * 56;
+      const px = sx0 + ((hash(i) * sw + Math.sin(t * 1.9 + i) * 13 + sw) % sw);
       const py = sy0 + sh - ((hash(i * 11) * sh + t * sp) % sh);
-      const alpha = 0.35 + 0.3 * Math.sin(t * 6.5 + i);
+      const alpha = 0.32 + 0.28 * Math.sin(t * 5.8 + i);
       ctx2d.fillStyle = `rgba(255, ${Math.round(140 + hash(i * 2) * 80)}, 48, ${alpha.toFixed(2)})`;
       ctx2d.beginPath();
-      ctx2d.arc(px, py, 1.3 + hash(i * 13) * 2.0, 0, Math.PI * 2);
+      ctx2d.arc(px, py, 1.2 + hash(i * 13) * 1.8, 0, Math.PI * 2);
       ctx2d.fill();
     }
   } else if (mode === "candle") {
-    const flick = 0.06 + 0.03 * Math.sin(t * 5.2);
-    const grad = ctx2d.createRadialGradient(sx0 + sw / 2, sy0 + sh / 2, 10, sx0 + sw / 2, sy0 + sh / 2, sw * 0.65);
+    const flick = 0.045 + 0.02 * Math.sin(t * 4.6);
+    const grad = ctx2d.createRadialGradient(sx0 + sw / 2, sy0 + sh / 2, 10, sx0 + sw / 2, sy0 + sh / 2, sw * 0.62);
     grad.addColorStop(0, `rgba(255, 202, 130, ${flick.toFixed(3)})`);
     grad.addColorStop(1, "rgba(0, 0, 0, 0)");
     ctx2d.fillStyle = grad;
     ctx2d.fillRect(sx0, sy0, sw, sh);
   } else {
-    ctx2d.fillStyle = "rgba(250, 242, 224, 0.32)";
-    for (let i = 0; i < 22; i++) {
-      const px = sx0 + ((hash(i) * sw + t * 14) % sw);
-      const py = sy0 + ((hash(i * 7) * sh + Math.sin(t * 0.9 + i) * 12 + sh) % sh);
+    ctx2d.fillStyle = "rgba(250, 242, 224, 0.26)";
+    for (let i = 0; i < 18; i++) {
+      const px = sx0 + ((hash(i) * sw + t * 11) % sw);
+      const py = sy0 + ((hash(i * 7) * sh + Math.sin(t * 0.85 + i) * 11 + sh) % sh);
       ctx2d.beginPath();
-      ctx2d.arc(px, py, 1.2 + hash(i * 11) * 1.5, 0, Math.PI * 2);
+      ctx2d.arc(px, py, 1.1 + hash(i * 11) * 1.4, 0, Math.PI * 2);
       ctx2d.fill();
     }
   }
@@ -445,7 +461,7 @@ export function createNovelVideoController({
   renderWorkspace,
   xhsBatch,
 }) {
-  const busyByKey = new Map(); // `${batchId}:${topicId}` -> { pct, stage }
+  const busyByKey = new Map();
   let activeVideoStudio = null;
 
   void ensureVideoEnvConfig();
@@ -514,7 +530,7 @@ export function createNovelVideoController({
       return null;
     }
     const key = `${batchId}:${topicId}`;
-    busyByKey.set(key, { pct: 4, stage: "🎬 正在拆解多角色配音与分格运镜时间轴…" });
+    busyByKey.set(key, { pct: 4, stage: "🎬 正在生成全景广播剧音轨与 60fps 条漫时间轴…" });
     renderWorkspace();
     try {
       const dirNode = findUpstreamDirectorNode(videoNode);
@@ -531,7 +547,7 @@ export function createNovelVideoController({
         await xhsBatch.refreshBatchDetail(batchId, true);
       }
       renderWorkspace();
-      toast(`🎞️ 漫剧成片已生成（${((res?.durationMs || 0) / 1000).toFixed(1)} 秒）`);
+      toast(`🎞️ 60fps 有声漫成片已生成（${((res?.durationMs || 0) / 1000).toFixed(1)} 秒）`);
       return res;
     } catch (err) {
       busyByKey.delete(key);
@@ -566,7 +582,7 @@ export function createNovelVideoController({
     toast(`✅ 批量视频合成完成（成功 ${okCnt}/${targets.length} 集）`);
   }
 
-  // ==================== Full-Screen Motion-Comic Video Director Studio ====================
+  // ==================== Full-Screen 60fps Audio-Webtoon Video Director Studio ====================
   async function openNovelVideoStudioModal(videoNode, focusTopicId = "") {
     const dirNode = findUpstreamDirectorNode(videoNode);
     const bibleNode = findUpstreamBibleNode(dirNode);
@@ -598,16 +614,16 @@ export function createNovelVideoController({
     let playClockMs = 0;
     let lastRafTs = 0;
     let rafId = 0;
-    let previewMode = "canvas"; // "canvas" (live 60fps editable timeline) | "mp4" (rendered final video)
+    let previewMode = "canvas";
     let closed = false;
-    const imgCache = new Map(); // imagePath -> HTMLImageElement
+    const imgCache = new Map();
     const masterAudioEl = new Audio();
 
     const overlay = el("div", {
       class: "xhs-studio-overlay",
       role: "dialog",
       "aria-modal": "true",
-      "aria-label": "漫剧视频合成导演台",
+      "aria-label": "60fps 有声漫视频合成导演台",
     });
     const headerEl = el("header", { class: "xhs-studio-header" });
     const stagePane = el("div", { class: "pc-nv-studio-stage" });
@@ -622,6 +638,14 @@ export function createNovelVideoController({
       class: "pc-nv-preview-canvas",
     });
     const ctx2d = previewCanvas.getContext("2d");
+    const offscreenA = document.createElement("canvas");
+    offscreenA.width = 540;
+    offscreenA.height = 960;
+    const ctxA = offscreenA.getContext("2d");
+    const offscreenB = document.createElement("canvas");
+    offscreenB.width = 540;
+    offscreenB.height = 960;
+    const ctxB = offscreenB.getContext("2d");
 
     const loadImgCached = (p) => {
       if (!p) return null;
@@ -633,164 +657,244 @@ export function createNovelVideoController({
       return im;
     };
 
-    const findCurrentCue = (tMs) => {
-      const cues = timeline?.subtitles || [];
-      for (const c of cues) {
-        if (tMs >= c.startMs && tMs <= c.endMs) return c;
+    const computeStagePoseJS = (m, W, H, presMode, hasSubs, readU) => {
+      const u = Math.max(0, Math.min(1, readU));
+      const su = 0.3 * u + 0.7 * easeInOutCubicJS(u);
+      const isCover = m.idx === 0 || m.sh.role === "cover";
+      let zoom = 0.944 + 0.048 * su;
+      if (m.cardW >= W * 0.995) zoom = 1.0;
+      else if (presMode === "page_spotlight") zoom = 0.958 + 0.028 * su;
+      else if (isCover) zoom = 0.938 + 0.054 * su;
+
+      const drawW = m.cardW * zoom;
+      const drawH = m.cardH * zoom;
+      const drawX0 = (W - drawW) * 0.5;
+      const stageH = hasSubs ? H * 0.78 : H;
+      const stageTop = hasSubs ? 8 : 0;
+
+      if (drawH > stageH * 0.88) {
+        const topStart = stageTop + Math.min(24, stageH * 0.03);
+        const topEnd = stageTop + stageH - drawH - Math.min(24, stageH * 0.03);
+        const drawTopY = topEnd < topStart ? topStart + (topEnd - topStart) * su : stageTop + (stageH - drawH) * 0.5;
+        return { drawX0, drawTopY, drawW, drawH };
       }
-      // Fallback before TTS: find active beat in shots
-      for (const sh of timeline?.shots || []) {
-        for (const bt of sh.beats || []) {
-          if (tMs >= (bt.startMs || 0) && tMs <= (bt.endMs || 0)) {
-            return {
-              speakerRole: bt.speakerRole,
-              characterName: bt.characterName,
-              text: bt.text,
-            };
+      const centerTop = stageTop + (stageH - drawH) * 0.5;
+      let glideAmp = Math.min(H * 0.037, (stageH - drawH) * 0.30);
+      if (presMode === "page_spotlight") glideAmp = Math.min(H * 0.012, (stageH - drawH) * 0.12);
+      else if (isCover) glideAmp = Math.min(H * 0.014, (stageH - drawH) * 0.14);
+      const drawTopY = centerTop + glideAmp * (1 - 2 * su);
+      return { drawX0, drawTopY, drawW, drawH };
+    };
+
+    const buildPreparedRibbonMetrics = (W, H, shots, presMode, hasSubs) => {
+      const padX = Math.max(4, Math.round(W * 0.011));
+      return shots.map((sh, idx) => {
+        const im = loadImgCached(sh.imagePath);
+        const ready = Boolean(im && im.complete && im.naturalWidth > 0);
+        const aspect = ready ? im.naturalWidth / Math.max(1, im.naturalHeight) : 0.75;
+        let cardW = W - 2 * padX;
+        let cardH = Math.round(cardW / aspect);
+        if (aspect <= 0.61 && !hasSubs) {
+          cardW = W;
+          cardH = Math.round(W / aspect);
+        } else if (presMode === "page_spotlight" || hasSubs) {
+          const maxH = hasSubs ? Math.round(H * 0.75) : H - 2 * padX;
+          if (cardH > maxH) {
+            cardH = maxH;
+            cardW = Math.round(cardH * aspect);
           }
         }
+        return {
+          sh,
+          idx,
+          im: ready ? im : null,
+          transition: canonicalTransitionJS(sh.cameraPreset, presMode, idx),
+          cardW,
+          cardH,
+        };
+      });
+    };
+
+    const drawStagePageOnCtx = (targetCtx, W, H, m, readU, tMs, presMode, hasSubs) => {
+      targetCtx.fillStyle = "#171413";
+      targetCtx.fillRect(0, 0, W, H);
+      if (!m) return;
+
+      if (m.im) {
+        const shift = (0.5 - readU) * H * 0.055;
+        targetCtx.save();
+        targetCtx.globalAlpha = 0.42;
+        targetCtx.filter = "blur(24px) brightness(0.46) sepia(0.14)";
+        targetCtx.drawImage(m.im, -36, -50 + shift, W + 72, H + 100);
+        targetCtx.restore();
+
+        const pose = computeStagePoseJS(m, W, H, presMode, hasSubs, readU);
+        targetCtx.save();
+        targetCtx.shadowColor = "rgba(0,0,0,0.56)";
+        targetCtx.shadowBlur = 18;
+        targetCtx.shadowOffsetY = 5;
+        targetCtx.imageSmoothingEnabled = true;
+        targetCtx.imageSmoothingQuality = "high";
+        targetCtx.drawImage(m.im, pose.drawX0, pose.drawTopY, pose.drawW, pose.drawH);
+        targetCtx.restore();
+
+        // Guided warm reading spotlight overlay on story pages
+        const isCover = m.idx === 0 || m.sh.role === "cover";
+        const spotMode = m.sh.spotlightMode || timeline?.config?.spotlightMode || "auto";
+        if (!isCover && spotMode !== "off") {
+          const bandY = pose.drawTopY + pose.drawH * (0.24 + 0.52 * readU);
+          const grad = targetCtx.createLinearGradient(0, pose.drawTopY, 0, pose.drawTopY + pose.drawH);
+          const topStop = Math.max(0, Math.min(1, (bandY - pose.drawH * 0.24 - pose.drawTopY) / pose.drawH));
+          const botStop = Math.max(0, Math.min(1, (bandY + pose.drawH * 0.24 - pose.drawTopY) / pose.drawH));
+          grad.addColorStop(0, "rgba(24, 18, 12, 0.14)");
+          grad.addColorStop(topStop, "rgba(255, 248, 232, 0.0)");
+          grad.addColorStop(botStop, "rgba(255, 248, 232, 0.0)");
+          grad.addColorStop(1, "rgba(24, 18, 12, 0.21)");
+          targetCtx.fillStyle = grad;
+          targetCtx.fillRect(pose.drawX0, pose.drawTopY, pose.drawW, pose.drawH);
+        }
       }
-      return null;
+
+      drawPreviewAtmosphere(targetCtx, 0, 0, W, H, m.sh.atmosphere, tMs, m.idx);
     };
 
     const paintCanvasFrame = () => {
       const W = 540;
       const H = 960;
-      ctx2d.fillStyle = "#141316";
-      ctx2d.fillRect(0, 0, W, H);
       const shots = timeline?.shots || [];
       if (!shots.length) {
-        ctx2d.fillStyle = "rgba(255,255,255,0.65)";
-        ctx2d.font = "600 16px sans-serif";
+        ctx2d.fillStyle = "#171413";
+        ctx2d.fillRect(0, 0, W, H);
+        ctx2d.fillStyle = "rgba(255,255,255,0.68)";
+        ctx2d.font = "600 15px sans-serif";
         ctx2d.textAlign = "center";
-        ctx2d.fillText("点击上方「✨ AI 规划分格运镜与多角色台词」开始", W / 2, H / 2);
+        ctx2d.fillText("正在生成 60fps 有声条漫演播与台本…", W / 2, H / 2);
         return;
       }
 
+      const presMode = timeline.config?.presentationMode || videoNode.presentationMode || "webtoon_cinema";
+      const subStyle = timeline.config?.subtitleStyle || videoNode.subtitleStyle || "none";
+      const hasSubs = subStyle !== "none";
+      const metrics = buildPreparedRibbonMetrics(W, H, shots, presMode, hasSubs);
+
       const totalMs = Math.max(1000, Number(timeline.totalDurationMs || 10000));
       const tMs = Math.max(0, Math.min(totalMs, playClockMs));
-      let activeIdx = shots.length - 1;
-      for (let i = 0; i < shots.length; i++) {
-        if (tMs < shots[i].endMs || i === shots.length - 1) {
+
+      let activeIdx = metrics.length - 1;
+      for (let i = 0; i < metrics.length; i++) {
+        if (tMs < (metrics[i].sh.endMs || 0) || i === metrics.length - 1) {
           activeIdx = i;
           break;
         }
       }
-      const sh = shots[activeIdx];
-      const localMs = Math.max(0, tMs - (sh.startMs || 0));
-      const durMs = Math.max(1, sh.durationMs || 2500);
-      const tNorm = Math.min(1, localMs / durMs);
-      const im = loadImgCached(sh.imagePath);
+      const cur = metrics[activeIdx];
+      const shotStart = Number(cur.sh.startMs || 0);
+      const shotDur = Math.max(1, Number(cur.sh.durationMs || 2500));
+      const localMs = Math.max(0, Math.min(shotDur, tMs - shotStart));
+      const transMs = shotTransDurMsJS(shotDur);
+      const hasNext = activeIdx + 1 < metrics.length;
+      const readSpan = hasNext ? Math.max(100, shotDur - transMs) : shotDur;
+      const readU = Math.min(1, localMs / readSpan);
+      const inTransition = hasNext && localMs >= shotDur - transMs;
+      const transU = inTransition ? Math.max(0, Math.min(1, (localMs - (shotDur - transMs)) / transMs)) : 0;
+      const nextTrans = inTransition ? metrics[activeIdx + 1].transition : "";
 
-      if (im && im.complete && im.naturalWidth > 0) {
-        // Blurred dark atmospheric backdrop
-        ctx2d.save();
-        ctx2d.globalAlpha = 0.32;
-        ctx2d.filter = "blur(22px) brightness(0.45)";
-        ctx2d.drawImage(im, -30, -30, W + 60, H + 60);
-        ctx2d.restore();
-
-        const srcW = im.naturalWidth;
-        const srcH = im.naturalHeight;
-        const srcAspect = srcW / Math.max(1, srcH);
-        const cam = evalShotCameraJS(sh.cameraKeyframes, tNorm);
-
-        let shakeX = 0;
-        let shakeY = 0;
-        if (sh.impactFlash && localMs < 320) {
-          const u = localMs / 320;
-          const amp = (1 - u) * (1 - u) * 7;
-          shakeX = Math.sin(localMs * 0.11) * amp;
-          shakeY = Math.cos(localMs * 0.15) * amp * 0.7;
-        } else {
-          shakeX = Math.sin((tMs / 1000) * 1.35 + activeIdx) * 1.1;
-          shakeY = Math.cos((tMs / 1000) * 1.05 + activeIdx * 1.7) * 0.9;
-        }
-
-        let stageW = W - 32;
-        let stageH = Math.round(stageW / Math.max(0.72, Math.min(1.35, srcAspect)));
-        const maxStageH = Math.round(H * 0.71);
-        if (srcAspect < 0.64) {
-          stageW = W;
-          stageH = H;
-        } else if (stageH > maxStageH) {
-          stageH = maxStageH;
-          stageW = Math.round(stageH * srcAspect);
-        }
-        const stageX0 = Math.round((W - stageW) / 2 + shakeX);
-        const stageY0 = srcAspect < 0.64 ? 0 : Math.round(Math.max(58, (H * 0.78 - stageH) / 2 + 18) + shakeY);
-
-        const stageAspect = stageW / Math.max(1, stageH);
-        let winW, winH;
-        if (srcAspect > stageAspect) {
-          winH = srcH / cam.zoom;
-          winW = winH * stageAspect;
-        } else {
-          winW = srcW / cam.zoom;
-          winH = winW / stageAspect;
-        }
-        const winX0 = Math.max(0, Math.min(srcW - winW, cam.cx * srcW - winW * 0.5));
-        const winY0 = Math.max(0, Math.min(srcH - winH, cam.cy * srcH - winH * 0.5));
-
-        if (stageW < W) {
-          ctx2d.strokeStyle = "rgba(232, 220, 202, 0.36)";
-          ctx2d.lineWidth = 2;
-          ctx2d.strokeRect(stageX0 - 1, stageY0 - 1, stageW + 2, stageH + 2);
-        }
-        ctx2d.imageSmoothingEnabled = true;
-        ctx2d.imageSmoothingQuality = "high";
-        ctx2d.drawImage(im, winX0, winY0, winW, winH, stageX0, stageY0, stageW, stageH);
-
-        drawPreviewAtmosphere(ctx2d, stageX0, stageY0, stageW, stageH, sh.atmosphere, tMs, activeIdx);
-
-        if (sh.impactFlash && localMs < 110) {
-          ctx2d.fillStyle = `rgba(252, 247, 238, ${((1 - localMs / 110) * 0.45).toFixed(2)})`;
+      if (!inTransition) {
+        drawStagePageOnCtx(ctx2d, W, H, cur, readU, tMs, presMode, hasSubs);
+      } else {
+        const nxt = metrics[activeIdx + 1];
+        if (nextTrans === "scroll_glide" && presMode !== "page_spotlight") {
+          const ge = easeInOutQuintJS(transU);
+          ctx2d.fillStyle = "#171413";
           ctx2d.fillRect(0, 0, W, H);
-        }
-      }
-
-      // Bottom safe-zone gradient & live subtitle preview
-      if ((timeline.config?.subtitleStyle || "cinema_safe") !== "none") {
-        const subGrad = ctx2d.createLinearGradient(0, H * 0.74, 0, H);
-        subGrad.addColorStop(0, "rgba(12, 12, 16, 0)");
-        subGrad.addColorStop(1, "rgba(10, 10, 14, 0.82)");
-        ctx2d.fillStyle = subGrad;
-        ctx2d.fillRect(0, H * 0.74, W, H * 0.26);
-
-        if (tMs < 3500 && timeline.openingHookText && timeline.config?.subtitleStyle === "cinema_safe") {
-          ctx2d.save();
-          ctx2d.font = "700 19px 'Microsoft YaHei UI', 'PingFang SC', sans-serif";
-          ctx2d.textAlign = "center";
-          ctx2d.fillStyle = "#F4ECE1";
-          ctx2d.shadowColor = "rgba(0,0,0,0.85)";
-          ctx2d.shadowBlur = 8;
-          ctx2d.fillText(timeline.openingHookText.slice(0, 22), W / 2, 42);
-          ctx2d.restore();
-        }
-
-        const cue = findCurrentCue(tMs);
-        if (cue && cue.text) {
-          ctx2d.save();
-          ctx2d.textAlign = "center";
-          ctx2d.shadowColor = "rgba(0,0,0,0.92)";
-          ctx2d.shadowBlur = 7;
-          let yBase = H - 108;
-          if (cue.speakerRole === "character" && cue.characterName) {
-            ctx2d.font = "700 14px 'Microsoft YaHei UI', sans-serif";
-            ctx2d.fillStyle = "#E05A46";
-            ctx2d.fillText(`【${cue.characterName}】`, W / 2, yBase - 26);
+          const bgIm = ge >= 0.5 ? (nxt.im || cur.im) : (cur.im || nxt.im);
+          if (bgIm) {
+            ctx2d.save();
+            ctx2d.globalAlpha = 0.42;
+            ctx2d.filter = "blur(24px) brightness(0.46) sepia(0.14)";
+            ctx2d.drawImage(bgIm, -36, -50 + (0.5 - ge) * H * 0.08, W + 72, H + 100);
+            ctx2d.restore();
           }
-          ctx2d.font = "700 20px 'Microsoft YaHei UI', 'PingFang SC', sans-serif";
-          ctx2d.fillStyle = cue.speakerRole === "character" ? "#FFFFFF" : "#F6EFE4";
-          const line = String(cue.text).trim();
-          if (line.length > 16) {
-            const mid = Math.ceil(line.length / 2);
-            ctx2d.fillText(line.slice(0, mid), W / 2, yBase - 4);
-            ctx2d.fillText(line.slice(mid), W / 2, yBase + 24);
+          const curPose = computeStagePoseJS(cur, W, H, presMode, hasSubs, 1.0);
+          const nxtPose = computeStagePoseJS(nxt, W, H, presMode, hasSubs, 0.0);
+          const scrollDist = Math.max(curPose.drawTopY + curPose.drawH + 16, H + 16 - nxtPose.drawTopY);
+          const curTopY = curPose.drawTopY - scrollDist * ge;
+          const nxtTopY = nxtPose.drawTopY + scrollDist * (1 - ge);
+
+          ctx2d.save();
+          ctx2d.shadowColor = "rgba(0,0,0,0.54)";
+          ctx2d.shadowBlur = 16;
+          ctx2d.shadowOffsetY = 4;
+          if (cur.im) ctx2d.drawImage(cur.im, curPose.drawX0, curTopY, curPose.drawW, curPose.drawH);
+          if (nxt.im) ctx2d.drawImage(nxt.im, nxtPose.drawX0, nxtTopY, nxtPose.drawW, nxtPose.drawH);
+          ctx2d.restore();
+
+          const seamY = (curTopY + curPose.drawH + nxtTopY) * 0.5;
+          if (seamY > 2 && seamY < H - 2) {
+            ctx2d.strokeStyle = "rgba(234, 210, 180, 0.30)";
+            ctx2d.lineWidth = 1;
+            ctx2d.beginPath();
+            ctx2d.moveTo(W * 0.32, seamY);
+            ctx2d.lineTo(W * 0.68, seamY);
+            ctx2d.stroke();
+          }
+          drawPreviewAtmosphere(ctx2d, 0, 0, W, H, (ge >= 0.5 ? nxt : cur).sh.atmosphere, tMs, activeIdx);
+        } else {
+          drawStagePageOnCtx(ctxA, W, H, cur, 1.0, tMs, presMode, hasSubs);
+          drawStagePageOnCtx(ctxB, W, H, nxt, 0.0, nxt.sh.startMs || tMs, presMode, hasSubs);
+
+          if (nextTrans === "page_curl") {
+            const p = easeInOutQuintJS(transU);
+            ctx2d.drawImage(offscreenA, 0, 0);
+            ctx2d.save();
+            ctx2d.beginPath();
+            const cut = (W + H * 0.82) * (1 - p);
+            ctx2d.moveTo(W, Math.max(0, (cut - W) / 0.82));
+            ctx2d.lineTo(Math.max(0, cut - H * 0.82), H);
+            ctx2d.lineTo(W, H);
+            ctx2d.closePath();
+            ctx2d.clip();
+            ctx2d.drawImage(offscreenB, 0, 0);
+            ctx2d.restore();
+          } else if (nextTrans === "comic_slash") {
+            const p = easeInOutQuintJS(transU);
+            const slashX = p * (W + H * 0.34 + 30) - 15;
+            const shiftA = Math.round(p * 13);
+            const shiftB = Math.round((1 - p) * 13);
+            ctx2d.drawImage(offscreenA, -shiftA, -Math.round(shiftA / 3));
+            ctx2d.save();
+            ctx2d.beginPath();
+            ctx2d.moveTo(0, 0);
+            ctx2d.lineTo(slashX, 0);
+            ctx2d.lineTo(slashX - H * 0.34, H);
+            ctx2d.lineTo(0, H);
+            ctx2d.closePath();
+            ctx2d.clip();
+            ctx2d.drawImage(offscreenB, shiftB, Math.round(shiftB / 3));
+            ctx2d.restore();
+            ctx2d.strokeStyle = "#161418";
+            ctx2d.lineWidth = 4;
+            ctx2d.beginPath();
+            ctx2d.moveTo(slashX, 0);
+            ctx2d.lineTo(slashX - H * 0.34, H);
+            ctx2d.stroke();
+          } else if (nextTrans === "flash_cut") {
+            if (transU < 0.36) {
+              ctx2d.drawImage(offscreenA, 0, 0);
+              ctx2d.fillStyle = `rgba(252,246,235,${(easeInOutCubicJS(transU / 0.36) * 0.56).toFixed(2)})`;
+              ctx2d.fillRect(0, 0, W, H);
+            } else {
+              ctx2d.drawImage(offscreenB, 0, 0);
+              ctx2d.fillStyle = `rgba(252,246,235,${((1 - easeInOutCubicJS((transU - 0.36) / 0.64)) * 0.56).toFixed(2)})`;
+              ctx2d.fillRect(0, 0, W, H);
+            }
           } else {
-            ctx2d.fillText(line, W / 2, yBase + 8);
+            ctx2d.drawImage(offscreenA, 0, 0);
+            ctx2d.save();
+            ctx2d.globalAlpha = easeInOutCubicJS(transU);
+            ctx2d.drawImage(offscreenB, 0, 0);
+            ctx2d.restore();
           }
-          ctx2d.restore();
         }
       }
     };
@@ -873,7 +977,7 @@ export function createNovelVideoController({
           }
         } catch {}
       }
-      busyStage = "✨ 正在为本集规划分格导览运镜与多角色演播节拍…";
+      busyStage = "✨ 正在对齐原漫旁白气泡、拟音脚本与 60fps 条漫时间轴…";
       busyPct = 20;
       paintAll();
       try {
@@ -885,7 +989,7 @@ export function createNovelVideoController({
         });
         timeline = res?.timeline || null;
         previewMode = "canvas";
-        toast("✨ 已生成分格导览运镜与多角色配音脚本，可立即点播放预览节奏！");
+        toast("✨ 已生成声画对齐台本与 60fps 条漫演播时间轴！");
       } catch (e) {
         toast(e?.message || "规划漫剧脚本失败");
       } finally {
@@ -915,7 +1019,7 @@ export function createNovelVideoController({
         return;
       }
       stopPlayback();
-      busyStage = "🎙️ 正在请求火山引擎 Seed-TTS 2.0 合成多角色演播与三轨混音…";
+      busyStage = "🎭 正在合成全景广播剧（多角色对白 + 场景动作拟音 + 电影配乐）…";
       busyPct = 15;
       paintHeader();
       try {
@@ -930,7 +1034,7 @@ export function createNovelVideoController({
           timeline = res.timeline;
           masterAudioEl.src = localImg(timeline.masterAudioPath) + `&_t=${Date.now()}`;
           previewMode = "canvas";
-          toast("🎙️ 多角色配音与自动闪避 BGM 混音完成！点击左侧播放即可实时试看");
+          toast("🎭 广播剧音轨与字级时间轴对齐完成！点击播放即可 60fps 实时预演");
         }
       } catch (e) {
         toast(e?.message || "配音合成失败");
@@ -952,7 +1056,7 @@ export function createNovelVideoController({
         return;
       }
       stopPlayback();
-      busyStage = "🎞️ 正在渲染亚像素分格运镜并压制 1080×1920 高清 MP4…";
+      busyStage = "🎞️ 正在渲染 60fps 2.5D 条漫长卷并压制 1080×1920 高清 MP4…";
       busyPct = 10;
       paintHeader();
       try {
@@ -970,7 +1074,7 @@ export function createNovelVideoController({
           if (xhsBatch?.refreshBatchDetail) {
             await xhsBatch.refreshBatchDetail(batchId, true);
           }
-          toast("✅ 1080×1920 漫剧成片 MP4 导出完成！");
+          toast("✅ 1080×1920 @ 60fps 有声条漫 MP4 导出完成！");
         }
       } catch (e) {
         toast(e?.message || "渲染 MP4 失败");
@@ -1006,11 +1110,11 @@ export function createNovelVideoController({
 
       headerEl.append(
         el("div", { class: "row", style: { gap: "10px", alignItems: "center", flexWrap: "wrap" } },
-          el("strong", { style: { fontSize: "15px" } }, "🎞️ 漫剧视频导演台"),
+          el("strong", { style: { fontSize: "15px" } }, "🎞️ 60fps 有声漫视频导演台"),
           epSel,
           busyStage
             ? el("span", { class: "badge badge-accent" }, `${busyStage} ${busyPct ? `${busyPct}%` : ""}`)
-            : (timeline?.totalDurationMs ? el("span", { class: "badge mono" }, `总长 ${(timeline.totalDurationMs / 1000).toFixed(1)}s · ${timeline.shots?.length || 0} 镜`) : null)
+            : (timeline?.totalDurationMs ? el("span", { class: "badge mono" }, `总长 ${(timeline.totalDurationMs / 1000).toFixed(1)}s · ${timeline.shots?.length || 0} 页 · 60fps`) : null)
         ),
         el("div", { class: "row", style: { gap: "7px", alignItems: "center", flexWrap: "wrap" } },
           el("button", {
@@ -1023,19 +1127,19 @@ export function createNovelVideoController({
             class: "btn btn-sm",
             disabled: Boolean(busyStage),
             onClick: () => { void loadOrPlanEpisode(true); },
-          }, "↻ 重新规划运镜与台词"),
+          }, "↻ 重新对齐台本与转场"),
           el("button", {
             type: "button",
             class: "btn btn-sm",
             disabled: Boolean(busyStage) || !timeline?.shots?.length,
             onClick: () => { void runSynthesizeTTS(""); },
-          }, timeline?.masterAudioPath ? "🎙️ 重新合成全集配音" : "🎙️ 合成火山多角色配音"),
+          }, timeline?.masterAudioPath ? "🎭 重新合成广播剧音轨" : "🎭 合成全景广播剧音轨"),
           el("button", {
             type: "button",
             class: "btn btn-sm btn-primary",
             disabled: Boolean(busyStage) || !timeline?.shots?.length,
             onClick: () => { void runExportMP4(); },
-          }, "🎞️ 合成导出 1080P MP4"),
+          }, "🎞️ 导出 60fps 1080P MP4"),
           timeline?.videoPath ? el("button", {
             type: "button",
             class: "btn btn-sm",
@@ -1054,7 +1158,7 @@ export function createNovelVideoController({
               type: "button",
               class: "pc-xhs-gate-chip" + (previewMode === "canvas" ? " is-active" : ""),
               onClick: () => { previewMode = "canvas"; paintStagePane(); },
-            }, "🎛️ 60fps 实时运镜预览"),
+            }, "🎛️ 60fps 实时条漫预览"),
             el("button", {
               type: "button",
               class: "pc-xhs-gate-chip" + (previewMode === "mp4" ? " is-active" : ""),
@@ -1083,7 +1187,7 @@ export function createNovelVideoController({
         type: "range",
         min: "0",
         max: String(total),
-        step: "20",
+        step: "16",
         value: String(Math.round(playClockMs)),
         style: { flex: "1", accentColor: "var(--accent)" },
       });
@@ -1102,7 +1206,7 @@ export function createNovelVideoController({
         type: "button",
         class: "btn btn-sm btn-primary",
         onClick: () => { void togglePlay(); },
-      }, isPlaying ? "⏸ 暂停" : "▶ 实时预演");
+      }, isPlaying ? "⏸ 暂停" : "▶ 60fps 预演");
 
       stagePane.append(
         modeSwitch,
@@ -1114,104 +1218,56 @@ export function createNovelVideoController({
         ),
         el("span", { class: "muted", style: { fontSize: "11px", textAlign: "center" } },
           timeline?.masterAudioPath
-            ? "✓ 已挂载多角色语音 + 自动闪避 BGM 三轨混音"
-            : "💡 当前为静音运镜预演；点右上「🎙️ 合成火山多角色配音」即可听真实对白与配乐"
+            ? "✓ 已挂载全景广播剧母带（多角色对白 + 场景拟音 + 配乐）"
+            : "💡 当前为静音长卷预演；点右上「🎭 合成全景广播剧音轨」即可对齐真实人声与拟音"
         )
       );
       paintCanvasFrame();
     };
 
-    const rebuildKeyframesForPreset = (sh, preset) => {
-      sh.cameraPreset = preset;
-      sh.impactFlash = preset === "crash_push" || preset === "impact_hit";
-      if (preset === "crash_push") {
-        sh.cameraKeyframes = [
-          { tNorm: 0, cx: 0.5, cy: 0.48, zoom: 1.02, easing: "whipOut" },
-          { tNorm: 0.32, cx: 0.5, cy: 0.44, zoom: 1.24, easing: "whipOut" },
-          { tNorm: 1, cx: 0.5, cy: 0.42, zoom: 1.31, easing: "easeInOutCubic" },
-        ];
-      } else if (preset === "whip_dialogue") {
-        sh.cameraKeyframes = [
-          { tNorm: 0, cx: 0.39, cy: 0.44, zoom: 1.28, easing: "easeInOutCubic" },
-          { tNorm: 0.45, cx: 0.42, cy: 0.44, zoom: 1.31, easing: "easeInOutCubic" },
-          { tNorm: 0.62, cx: 0.61, cy: 0.47, zoom: 1.30, easing: "whipOut" },
-          { tNorm: 1, cx: 0.58, cy: 0.46, zoom: 1.24, easing: "easeInOutCubic" },
-        ];
-      } else if (preset === "impact_hit") {
-        sh.cameraKeyframes = [
-          { tNorm: 0, cx: 0.5, cy: 0.5, zoom: 1.05, easing: "snapImpact" },
-          { tNorm: 0.18, cx: 0.5, cy: 0.43, zoom: 1.34, easing: "snapImpact" },
-          { tNorm: 1, cx: 0.5, cy: 0.45, zoom: 1.26, easing: "easeInOutCubic" },
-        ];
-      } else if (preset === "cliffhanger_pull") {
-        sh.cameraKeyframes = [
-          { tNorm: 0, cx: 0.5, cy: 0.43, zoom: 1.32, easing: "easeInOutCubic" },
-          { tNorm: 0.75, cx: 0.5, cy: 0.49, zoom: 1.06, easing: "easeInOutCubic" },
-          { tNorm: 1, cx: 0.5, cy: 0.5, zoom: 1.01, easing: "easeInOutCubic" },
-        ];
-      } else if (preset === "focus_rise") {
-        sh.cameraKeyframes = [
-          { tNorm: 0, cx: 0.5, cy: 0.62, zoom: 1.28, easing: "easeInOutCubic" },
-          { tNorm: 1, cx: 0.5, cy: 0.38, zoom: 1.22, easing: "easeInOutCubic" },
-        ];
-      } else if (preset === "guided_panels") {
-        sh.cameraKeyframes = [
-          { tNorm: 0, cx: 0.29, cy: 0.28, zoom: 1.72, easing: "whipOut" },
-          { tNorm: 0.24, cx: 0.71, cy: 0.28, zoom: 1.72, easing: "whipOut" },
-          { tNorm: 0.52, cx: 0.29, cy: 0.72, zoom: 1.72, easing: "whipOut" },
-          { tNorm: 0.78, cx: 0.71, cy: 0.72, zoom: 1.76, easing: "whipOut" },
-          { tNorm: 1, cx: 0.5, cy: 0.52, zoom: 1.04, easing: "easeInOutCubic" },
-        ];
-      } else {
-        sh.cameraKeyframes = [
-          { tNorm: 0, cx: 0.42, cy: 0.53, zoom: 1.18, easing: "easeInOutCubic" },
-          { tNorm: 1, cx: 0.58, cy: 0.46, zoom: 1.23, easing: "easeInOutCubic" },
-        ];
-      }
-    };
-
     const paintShotsPane = () => {
       clear(shotsPane);
       if (!timeline?.shots?.length) {
-        shotsPane.appendChild(el("div", { class: "muted", style: { padding: "32px 16px", textAlign: "center" } }, "正在准备分格运镜与多角色配音时间轴…"));
+        shotsPane.appendChild(el("div", { class: "muted", style: { padding: "32px 16px", textAlign: "center" } }, "正在准备 60fps 有声条漫演播时间轴…"));
         return;
       }
 
       const bibleChars = bibleNode?.characters || [];
-      const hookBar = el("div", { class: "card row", style: { gap: "8px", alignItems: "center", padding: "9px 12px" } },
-        el("span", { class: "muted", style: { fontSize: "12px", flexShrink: "0", fontWeight: "600" } }, "🪝 首屏 3 秒顶部标题钩子："),
+      const presMode = timeline.config?.presentationMode || videoNode.presentationMode || "webtoon_cinema";
+
+      const modeBar = el("div", { class: "card row", style: { gap: "10px", alignItems: "center", padding: "9px 12px", flexWrap: "wrap" } },
+        el("span", { class: "muted", style: { fontSize: "12px", fontWeight: "600" } }, "🎬 画面演播模式："),
         (() => {
-          const inp = el("input", {
-            class: "input",
-            type: "text",
-            value: timeline.openingHookText || "",
-            placeholder: "开场前 3.5 秒展示在画框上方的抓人短标题（留空则不显示）…",
-            style: { flex: "1", fontSize: "12.5px" },
-          });
-          inp.addEventListener("input", () => {
-            timeline.openingHookText = inp.value;
+          const sel = el("select", { class: "select select-sm", style: { flex: "1", minWidth: "220px" } },
+            ...PRESENTATION_MODE_OPTIONS.map(([v, l]) => el("option", { value: v, selected: presMode === v }, l))
+          );
+          sel.addEventListener("change", () => {
+            videoNode.presentationMode = sel.value;
+            if (timeline.config) timeline.config.presentationMode = sel.value;
+            recordEdit(false);
             paintCanvasFrame();
+            void saveTimelineQuietly();
           });
-          inp.addEventListener("change", () => { void saveTimelineQuietly(); });
-          return inp;
+          return sel;
         })()
       );
-      shotsPane.appendChild(hookBar);
+      shotsPane.appendChild(modeBar);
 
       timeline.shots.forEach((sh, sIdx) => {
-        const camSel = el("select", { class: "select select-sm", style: { width: "185px" } },
-          ...CAMERA_PRESET_OPTIONS.map(([v, l]) => el("option", { value: v, selected: sh.cameraPreset === v }, l))
+        const curTrans = canonicalTransitionJS(sh.cameraPreset, presMode, sIdx);
+        const transSel = el("select", { class: "select select-sm", style: { width: "176px" }, title: "进入本页漫画时的转场方式" },
+          ...TRANSITION_PRESET_OPTIONS.map(([v, l]) => el("option", { value: v, selected: curTrans === v }, l))
         );
-        camSel.addEventListener("change", () => {
-          rebuildKeyframesForPreset(sh, camSel.value);
-          playClockMs = sh.startMs || 0;
+        transSel.addEventListener("change", () => {
+          sh.cameraPreset = transSel.value;
+          playClockMs = Math.max(0, (sh.startMs || 0) - 360);
           previewMode = "canvas";
           syncTimeReadout();
           paintCanvasFrame();
           void saveTimelineQuietly();
         });
 
-        const atmosSel = el("select", { class: "select select-sm", style: { width: "130px" } },
+        const atmosSel = el("select", { class: "select select-sm", style: { width: "126px" } },
           ...ATMOSPHERE_OPTIONS.filter(([k]) => k !== "auto").map(([v, l]) => el("option", { value: v, selected: sh.atmosphere === v }, l))
         );
         atmosSel.addEventListener("change", () => {
@@ -1222,10 +1278,22 @@ export function createNovelVideoController({
           void saveTimelineQuietly();
         });
 
-        const beatsCol = el("div", { class: "col", style: { gap: "8px", marginTop: "6px" } });
+        const foleyIn = el("input", {
+          type: "text",
+          class: "input",
+          value: sh.sceneFoley || "",
+          placeholder: "本页场景与动作拟音（如：竹旱烟杆磕鞋底两下，咚地按在木桌上）…",
+          style: { fontSize: "12px" },
+        });
+        foleyIn.addEventListener("change", () => {
+          sh.sceneFoley = foleyIn.value.trim();
+          void saveTimelineQuietly();
+        });
+
+        const beatsCol = el("div", { class: "col", style: { gap: "8px", marginTop: "4px" } });
         (sh.beats || []).forEach((bt, bIdx) => {
           const speakerSel = el("select", { class: "select select-sm", style: { width: "136px", fontWeight: "600" } },
-            el("option", { value: "narrator", selected: bt.speakerRole !== "character" }, "🎙️ 旁白说书"),
+            el("option", { value: "narrator", selected: bt.speakerRole !== "character" }, "🎙️ 旁白叙述"),
             ...bibleChars.map((ch) => el("option", {
               value: `char:${ch.id}`,
               selected: bt.speakerRole === "character" && (bt.characterId === ch.id || bt.characterName === ch.name),
@@ -1254,29 +1322,16 @@ export function createNovelVideoController({
             void saveTimelineQuietly();
           });
 
-          const voiceSel = el("select", { class: "select select-sm", style: { flex: "1", minWidth: "150px" } },
-            ...NOVEL_VIDEO_VOICES.map((v) => el("option", { value: v.id, selected: bt.voiceId === v.id }, v.name)),
-            !NOVEL_VIDEO_VOICES.some((v) => v.id === bt.voiceId) && bt.voiceId
-              ? el("option", { value: bt.voiceId, selected: true }, bt.voiceId)
-              : null
-          );
-          voiceSel.addEventListener("change", () => {
-            bt.voiceId = voiceSel.value;
-            bt.audioPath = "";
-            void saveTimelineQuietly();
-          });
-
           const textTa = el("textarea", {
             class: "textarea",
             rows: "2",
-            style: { minHeight: "52px", fontSize: "12.5px", lineHeight: "1.5" },
-            placeholder: "输入本拍演播词（善用 …… 制造悬念停顿，—— 制造转折降调）…",
+            style: { minHeight: "48px", fontSize: "12.5px", lineHeight: "1.5" },
+            placeholder: "与原漫旁白框/气泡对齐的演播台词…",
           });
           textTa.value = bt.text || "";
           textTa.addEventListener("input", () => {
             bt.text = textTa.value;
             bt.audioPath = "";
-            paintCanvasFrame();
           });
           textTa.addEventListener("change", () => { void saveTimelineQuietly(); });
 
@@ -1290,21 +1345,13 @@ export function createNovelVideoController({
                 const end = textTa.selectionEnd ?? textTa.value.length;
                 textTa.value = textTa.value.slice(0, start) + sym + textTa.value.slice(end);
                 bt.text = textTa.value;
-                bt.audioPath = "";
                 textTa.focus();
                 void saveTimelineQuietly();
               },
             }, `+ ${sym}`)),
             el("span", { class: "muted mono", style: { fontSize: "11px", marginLeft: "auto" } },
-              `语速 ${(bt.speed || 1).toFixed(2)}x · 气口 ${(bt.pauseAfterSec || 0.4).toFixed(2)}s`
+              `${((bt.startMs || 0) / 1000).toFixed(1)}s → ${((bt.endMs || 0) / 1000).toFixed(1)}s`
             ),
-            el("button", {
-              type: "button",
-              class: "btn btn-sm",
-              style: { padding: "1px 7px", fontSize: "11px" },
-              title: "单独重新合成这一句并更新音轨",
-              onClick: () => { void runSynthesizeTTS(bt.id); },
-            }, bt.audioPath ? "↻ 重配此句" : "🔊 合成此句"),
             sh.beats.length > 1 ? el("button", {
               type: "button",
               class: "icon-btn",
@@ -1322,7 +1369,7 @@ export function createNovelVideoController({
             class: "col",
             style: { gap: "5px", padding: "8px 10px", borderRadius: "8px", background: "var(--paper)", border: "1px solid var(--line)" },
           },
-            el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } }, speakerSel, voiceSel),
+            el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } }, speakerSel),
             textTa,
             punctBar
           ));
@@ -1345,7 +1392,7 @@ export function createNovelVideoController({
             });
             paintShotsPane();
           },
-        }, "＋ 在本镜追加一段角色对白 / 旁白节拍"));
+        }, "＋ 追加一段角色对白 / 旁白节拍"));
 
         shotsPane.appendChild(el("article", { class: "card col", style: { gap: "8px", padding: "12px" } },
           el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
@@ -1354,7 +1401,7 @@ export function createNovelVideoController({
                 src: localImg(sh.imagePath, 160),
                 alt: "",
                 style: { width: "44px", height: "58px", objectFit: "cover", borderRadius: "6px", cursor: "pointer", border: "1px solid var(--line)" },
-                title: "点击跳到此镜头实时预览",
+                title: "点击跳到此页实时预览",
                 onClick: () => {
                   previewMode = "canvas";
                   playClockMs = sh.startMs || 0;
@@ -1363,16 +1410,20 @@ export function createNovelVideoController({
               }),
               el("div", { class: "col", style: { gap: "2px" } },
                 el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
-                  el("strong", null, `第 ${sIdx + 1} 镜`),
+                  el("strong", null, `第 ${sIdx + 1} 页`),
                   sh.layout ? el("span", { class: "badge mono" }, sh.layout) : null,
-                  (sh.panelCount || 1) > 1 ? el("span", { class: "badge badge-accent" }, `${sh.panelCount} 格导览`) : null
+                  el("span", { class: "badge badge-accent" }, "完整画幅不裁切")
                 ),
                 el("span", { class: "muted mono", style: { fontSize: "11px" } },
                   `${((sh.startMs || 0) / 1000).toFixed(1)}s → ${((sh.endMs || 0) / 1000).toFixed(1)}s（时长 ${((sh.durationMs || 0) / 1000).toFixed(1)}s）`
                 )
               )
             ),
-            el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } }, camSel, atmosSel)
+            el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } }, transSel, atmosSel)
+          ),
+          el("label", { class: "pc-xhs-field" },
+            el("span", null, "🔊 本页场景环境与动作拟音（Seed-Audio-1.5 实时合成）"),
+            foleyIn
           ),
           beatsCol
         ));
@@ -1402,6 +1453,9 @@ export function createNovelVideoController({
 
   // ==================== Node 5: Motion-Comic Video Node Body ====================
   function renderNovelVideoNodeBody(node) {
+    const cleanNode = normalizeNovelVideoNode(node);
+    Object.assign(node, cleanNode);
+
     const wrap = el("div", { class: "col pc-xhs-node-body pc-novel-node-body", style: { gap: "8px" } });
     const dirNode = findUpstreamDirectorNode(node);
     const bibleNode = findUpstreamBibleNode(dirNode);
@@ -1415,6 +1469,7 @@ export function createNovelVideoController({
     const doneVideoItems = items.filter((it) => it.videoPath);
 
     const volcReady = Boolean(cachedVideoEnv?.volcConfigured);
+    const arkReady = Boolean(cachedVideoEnv?.arkConfigured);
     const keyBar = el("div", {
       class: "row",
       style: {
@@ -1429,7 +1484,9 @@ export function createNovelVideoController({
       },
     },
       el("span", { style: { fontWeight: "600", color: volcReady ? "#25694b" : "var(--accent)" } },
-        volcReady ? "🎙️ 火山 Seed-TTS 2.0 已就绪" : "🔑 待配置火山 Seed-TTS 2.0 密钥"
+        arkReady
+          ? "🎭 火山方舟 Seed-Audio-1.5 全景广播剧已就绪"
+          : (volcReady ? "🎙️ 火山 Seed-TTS 2.0 已就绪" : "🔑 待配置火山方舟 / 豆包语音密钥")
       ),
       el("button", {
         type: "button",
@@ -1438,38 +1495,21 @@ export function createNovelVideoController({
       }, volcReady ? "设置/更换" : "填入密钥 →")
     );
 
-    const narrSel = el("select", { class: "select select-sm", style: { flex: "1", minWidth: "0" } },
-      ...NOVEL_VIDEO_VOICES.map((v) => el("option", { value: v.id, selected: (node.narratorVoiceId || "zh_male_dayi_saturn_bigtts") === v.id }, v.name))
+    const engineSel = el("select", { class: "select select-sm" },
+      ...AUDIO_ENGINE_OPTIONS.map(([v, l]) => el("option", { value: v, selected: (node.audioEngine || "auto") === v }, l))
     );
-    narrSel.addEventListener("change", () => {
-      node.narratorVoiceId = narrSel.value;
+    engineSel.addEventListener("change", () => {
+      node.audioEngine = engineSel.value;
       recordEdit(false);
     });
-    const narrAudBtn = el("button", {
-      type: "button",
-      class: "btn btn-sm",
-      style: { padding: "3px 7px", flexShrink: "0" },
-      title: "试听当前旁白音色",
-      onClick: () => { void playVoiceAudition(node.narratorVoiceId, "", narrAudBtn); },
-    }, "🔊");
 
-    const lockedCharVoices = (bibleNode?.characters || []).filter((c) => c.voiceId).length;
-    const dlgChk = el("input", {
-      type: "checkbox",
-      checked: node.dialogueEnabled !== false,
-      onChange: () => {
-        node.dialogueEnabled = dlgChk.checked;
-        recordEdit(false);
-      },
-    });
-    const dlgRow = el("label", {
-      class: "row",
-      style: { gap: "6px", alignItems: "center", fontSize: "11.5px", cursor: "pointer" },
-      title: "开启后自动拆分角色对白并调用「3. 设定圣经」绑定的专属角色音色与旁白交错演播",
-    },
-      dlgChk,
-      el("span", null, `🎭 多角色对白交错演播${lockedCharVoices ? `（已锁 ${lockedCharVoices} 角音色）` : "（按人设智能配音）"}`)
+    const presSel = el("select", { class: "select select-sm" },
+      ...PRESENTATION_MODE_OPTIONS.map(([v, l]) => el("option", { value: v, selected: (node.presentationMode || "webtoon_cinema") === v }, l))
     );
+    presSel.addEventListener("change", () => {
+      node.presentationMode = presSel.value;
+      recordEdit(false);
+    });
 
     const bgmSel = el("select", { class: "select select-sm", style: { flex: "1" } },
       ...BGM_MOOD_OPTIONS.map(([v, l]) => el("option", { value: v, selected: (node.bgmMood || "palace_suspense") === v }, l))
@@ -1488,24 +1528,30 @@ export function createNovelVideoController({
     });
 
     const subSel = el("select", { class: "select select-sm" },
-      ...SUBTITLE_STYLE_OPTIONS.map(([v, l]) => el("option", { value: v, selected: (node.subtitleStyle || "cinema_safe") === v }, l))
+      ...SUBTITLE_STYLE_OPTIONS.map(([v, l]) => el("option", { value: v, selected: (node.subtitleStyle || "none") === v }, l))
     );
     subSel.addEventListener("change", () => {
       node.subtitleStyle = subSel.value;
       recordEdit(false);
     });
 
-    const scriptPicker = createTextModelPicker(
-      {},
-      node.scriptModelRef || dirNode?.copyModelRef || "",
-      "canvas",
-      (val) => {
-        node.scriptModelRef = val;
+    const lockedChars = (bibleNode?.characters || []).length;
+    const dlgChk = el("input", {
+      type: "checkbox",
+      checked: node.dialogueEnabled !== false,
+      onChange: () => {
+        node.dialogueEnabled = dlgChk.checked;
         recordEdit(false);
-      }
+      },
+    });
+    const dlgRow = el("label", {
+      class: "row",
+      style: { gap: "6px", alignItems: "center", fontSize: "11.5px", cursor: "pointer" },
+    },
+      dlgChk,
+      el("span", null, `🎭 多角色对白 + 场景拟音交错演播${lockedChars ? `（已联动圣经 ${lockedChars} 名角色）` : ""}`)
     );
 
-    // Episode selector & live progress
     let selectedEp = readyItems.find((x) => x.id === node.selectedTopicId) || readyItems[0] || null;
     if (selectedEp) node.selectedTopicId = selectedEp.id;
 
@@ -1526,7 +1572,7 @@ export function createNovelVideoController({
       );
     } else {
       epRow = el("div", { class: "muted", style: { fontSize: "11.5px", padding: "4px 2px" } },
-        dirNode ? "⏳ 等待上游「4. 漫画推文导演台」出图完成后即可一键合成 9:16 动态漫视频" : "🔗 请将左侧「4. 漫画推文导演台」连入本节点"
+        dirNode ? "⏳ 等待上游「4. 漫画推文导演台」出图完成后即可一键合成 60fps 有声漫视频" : "🔗 请将左侧「4. 漫画推文导演台」连入本节点"
       );
     }
 
@@ -1561,7 +1607,7 @@ export function createNovelVideoController({
           style: { width: "100%", maxHeight: "210px", borderRadius: "6px", background: "#121215" },
         }),
         el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", fontSize: "11px" } },
-          el("span", { class: "muted mono" }, `✓ 1080×1920 MP4 · ${selectedEp.videoDurationSec || ""}s`),
+          el("span", { class: "muted mono" }, `✓ 1080×1920 @ 60fps · ${selectedEp.videoDurationSec || ""}s`),
           el("button", {
             type: "button",
             class: "pc-link-btn",
@@ -1578,7 +1624,7 @@ export function createNovelVideoController({
         style: { flex: "1" },
         disabled: Boolean(activeBusy) || !readyItems.length,
         onClick: () => { void openNovelVideoStudioModal(node, selectedEp?.id || ""); },
-      }, "🎬 打开漫剧视频台（预览/精修）"),
+      }, "🎬 打开漫剧视频台（60fps 预览/精修）"),
       selectedEp ? el("button", {
         type: "button",
         class: "btn btn-sm",
@@ -1595,21 +1641,25 @@ export function createNovelVideoController({
 
     wrap.append(
       keyBar,
-      el("div", { class: "pc-xhs-field" },
-        el("span", null, "🎙️ 旁白主讲音色（默认大壹 2.0）"),
-        el("div", { class: "row", style: { gap: "5px", alignItems: "center" } }, narrSel, narrAudBtn)
+      el("label", { class: "pc-xhs-field" },
+        el("span", null, "🎭 有声演播引擎"),
+        engineSel
+      ),
+      el("label", { class: "pc-xhs-field" },
+        el("span", null, "📜 60fps 画面演播与转场方式（不裁切原漫文字）"),
+        presSel
       ),
       dlgRow,
       el("label", { class: "pc-xhs-field" },
-        el("span", null, "🎵 情绪底乐（自动人声闪避 + 悬念气口涌起）"),
+        el("span", null, "🎵 配乐基调"),
         bgmSel
       ),
       el("label", { class: "pc-xhs-field" },
-        el("span", null, "✨ 手绘环境动态氛围层（防死图感）"),
+        el("span", null, "✨ 2.5D 前景动态氛围"),
         atmosSel
       ),
       el("label", { class: "pc-xhs-field" },
-        el("span", null, "💬 竖屏漫剧字幕样式（不遮挡漫画气泡）"),
+        el("span", null, "💬 字幕模式（原图自带气泡文字默认不烧录）"),
         subSel
       ),
       epRow,
@@ -1617,8 +1667,6 @@ export function createNovelVideoController({
       videoThumbBox,
       actions
     );
-    // Keep scriptPicker reference unused-safe while inheriting director copyModelRef cleanly
-    void scriptPicker;
     return [wrap];
   }
 

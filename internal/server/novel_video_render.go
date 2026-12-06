@@ -19,17 +19,6 @@ import (
 	_ "golang.org/x/image/webp"
 )
 
-type normRect struct {
-	X0, Y0, X1, Y1 float64
-}
-
-func (r normRect) center() (float64, float64) {
-	return (r.X0 + r.X1) * 0.5, (r.Y0 + r.Y1) * 0.5
-}
-
-func (r normRect) width() float64  { return math.Max(0.05, r.X1-r.X0) }
-func (r normRect) height() float64 { return math.Max(0.05, r.Y1-r.Y0) }
-
 func loadSlideRGBA(imgPath string) (*image.RGBA, error) {
 	f, err := os.Open(imgPath)
 	if err != nil {
@@ -46,178 +35,108 @@ func loadSlideRGBA(imgPath string) (*image.RGBA, error) {
 	return rgba, nil
 }
 
-// detectComicPanels inspects an SB-* comic storyboard image for horizontal & vertical
-// panel gutters (uniform white/paper/ink divider bands) and falls back to layout-aware
-// multi-panel priors when panels are diagonal or borderless.
-func detectComicPanels(img *image.RGBA, layoutCode string) []normRect {
+// detectHorizontalReadingBands inspects a comic slide for clean full-width horizontal gutters
+// (paper white or solid ink divider lines) so the reading spotlight can progressively illuminate
+// panel tiers top-to-bottom WITHOUT ever cropping or vertically slicing irregular speech bubbles (#342).
+func detectHorizontalReadingBands(img *image.RGBA, layoutCode, role string) []NovelReadingBand {
 	code := strings.ToUpper(strings.TrimSpace(layoutCode))
 	isSB := strings.HasPrefix(code, "SB-")
-	if !isSB && img == nil {
-		return nil
-	}
 
-	if img != nil && isSB {
+	if img != nil {
 		w := img.Bounds().Dx()
 		h := img.Bounds().Dy()
-		if w >= 240 && h >= 240 {
-			hSplits := detectGutterSplits(img, true)
-			if len(hSplits) >= 1 && len(hSplits) <= 4 {
-				var rects []normRect
-				boundsY := append([]float64{0.03}, hSplits...)
-				boundsY = append(boundsY, 0.97)
-				for row := 0; row < len(boundsY)-1; row++ {
-					y0, y1 := boundsY[row], boundsY[row+1]
-					if y1-y0 < 0.16 {
-						continue
+		if w >= 200 && h >= 200 {
+			splits := detectHorizontalGutterSplits(img)
+			if len(splits) >= 1 && len(splits) <= 4 {
+				edges := make([]float64, 0, len(splits)+2)
+				edges = append(edges, 0.0)
+				edges = append(edges, splits...)
+				edges = append(edges, 1.0)
+				var bands []NovelReadingBand
+				for i := 0; i < len(edges)-1; i++ {
+					if edges[i+1]-edges[i] >= 0.15 {
+						bands = append(bands, NovelReadingBand{
+							Y0: math.Round(edges[i]*1000) / 1000,
+							Y1: math.Round(edges[i+1]*1000) / 1000,
+						})
 					}
-					vSplits := detectVerticalSplitInBand(img, y0, y1)
-					if len(vSplits) == 1 {
-						vx := vSplits[0]
-						if vx > 0.28 && vx < 0.72 {
-							rects = append(rects,
-								normRect{X0: 0.03, Y0: y0, X1: vx - 0.01, Y1: y1},
-								normRect{X0: vx + 0.01, Y0: y0, X1: 0.97, Y1: y1},
-							)
-							continue
-						}
-					}
-					rects = append(rects, normRect{X0: 0.04, Y0: y0, X1: 0.96, Y1: y1})
 				}
-				if len(rects) >= 2 && len(rects) <= 6 {
-					return rects
+				if len(bands) >= 2 {
+					return bands
 				}
 			}
 		}
 	}
 
-	if !isSB {
-		return nil
+	if isSB {
+		switch code {
+		case "SB-001", "SB-002":
+			return []NovelReadingBand{
+				{Y0: 0.0, Y1: 0.50},
+				{Y0: 0.50, Y1: 1.0},
+			}
+		default: // SB-003, SB-004 and multi-tier storyboards
+			return []NovelReadingBand{
+				{Y0: 0.0, Y1: 0.34},
+				{Y0: 0.34, Y1: 0.67},
+				{Y0: 0.67, Y1: 1.0},
+			}
+		}
 	}
-	switch code {
-	case "SB-001":
-		return []normRect{
-			{X0: 0.04, Y0: 0.04, X1: 0.96, Y1: 0.49},
-			{X0: 0.04, Y0: 0.51, X1: 0.96, Y1: 0.96},
-		}
-	case "SB-002":
-		return []normRect{
-			{X0: 0.04, Y0: 0.04, X1: 0.49, Y1: 0.49},
-			{X0: 0.51, Y0: 0.04, X1: 0.96, Y1: 0.49},
-			{X0: 0.04, Y0: 0.51, X1: 0.49, Y1: 0.96},
-			{X0: 0.51, Y0: 0.51, X1: 0.96, Y1: 0.96},
-		}
-	case "SB-003":
-		return []normRect{
-			{X0: 0.04, Y0: 0.03, X1: 0.96, Y1: 0.33},
-			{X0: 0.04, Y0: 0.35, X1: 0.96, Y1: 0.65},
-			{X0: 0.04, Y0: 0.67, X1: 0.96, Y1: 0.97},
-		}
-	default: // SB-004 and cinematic irregular storyboards
-		return []normRect{
-			{X0: 0.04, Y0: 0.04, X1: 0.96, Y1: 0.34},
-			{X0: 0.04, Y0: 0.36, X1: 0.49, Y1: 0.68},
-			{X0: 0.51, Y0: 0.36, X1: 0.96, Y1: 0.68},
-			{X0: 0.04, Y0: 0.70, X1: 0.96, Y1: 0.96},
-		}
+
+	if strings.EqualFold(strings.TrimSpace(role), "cover") {
+		return []NovelReadingBand{{Y0: 0.0, Y1: 1.0}}
+	}
+	// Story cards (SC-*): gentle upper-hook -> lower-scene 2-zone sweep
+	return []NovelReadingBand{
+		{Y0: 0.0, Y1: 0.46},
+		{Y0: 0.46, Y1: 1.0},
 	}
 }
 
-func detectGutterSplits(img *image.RGBA, horizontal bool) []float64 {
+func detectHorizontalGutterSplits(img *image.RGBA) []float64 {
 	w := img.Bounds().Dx()
 	h := img.Bounds().Dy()
-	primaryLen := h
-	crossLen := w
-	if !horizontal {
-		primaryLen = w
-		crossLen = h
-	}
-	startIdx := int(float64(primaryLen) * 0.20)
-	endIdx := int(float64(primaryLen) * 0.80)
+	startY := int(float64(h) * 0.18)
+	endY := int(float64(h) * 0.82)
+	marginX := int(float64(w) * 0.08)
+	stepX := maxInt(2, w/72)
 
 	var candidates []int
-	step := maxInt(2, crossLen/64)
-	for p := startIdx; p < endIdx; p++ {
+	for y := startY; y < endY; y++ {
 		var sum, sumSq float64
 		cnt := 0
-		margin := int(float64(crossLen) * 0.08)
-		for c := margin; c < crossLen-margin; c += step {
-			var x, y int
-			if horizontal {
-				x, y = c, p
-			} else {
-				x, y = p, c
-			}
+		for x := marginX; x < w-marginX; x += stepX {
 			off := img.PixOffset(x, y)
 			lum := 0.299*float64(img.Pix[off]) + 0.587*float64(img.Pix[off+1]) + 0.114*float64(img.Pix[off+2])
 			sum += lum
 			sumSq += lum * lum
 			cnt++
 		}
-		if cnt < 4 {
+		if cnt < 6 {
 			continue
 		}
 		mean := sum / float64(cnt)
 		variance := sumSq/float64(cnt) - mean*mean
-		// Comic panel borders/gutters are either very bright paper (>=232) or solid dark ink (<=28) with tiny variance.
-		if variance < 38 && (mean >= 232 || mean <= 28) {
-			candidates = append(candidates, p)
+		if variance < 36 && (mean >= 232 || mean <= 28) {
+			candidates = append(candidates, y)
 		}
 	}
 
-	// Cluster contiguous gutter lines and enforce minimum panel span (0.20).
 	var splits []float64
 	i := 0
 	for i < len(candidates) {
 		j := i
-		for j+1 < len(candidates) && candidates[j+1]-candidates[j] <= 8 {
+		for j+1 < len(candidates) && candidates[j+1]-candidates[j] <= 10 {
 			j++
 		}
-		mid := float64(candidates[i]+candidates[j]) * 0.5 / float64(primaryLen)
-		if len(splits) == 0 || mid-splits[len(splits)-1] >= 0.22 {
+		mid := float64(candidates[i]+candidates[j]) * 0.5 / float64(h)
+		if len(splits) == 0 || mid-splits[len(splits)-1] >= 0.20 {
 			splits = append(splits, mid)
 		}
 		i = j + 1
 	}
 	return splits
-}
-
-func detectVerticalSplitInBand(img *image.RGBA, y0Norm, y1Norm float64) []float64 {
-	w := img.Bounds().Dx()
-	h := img.Bounds().Dy()
-	ya := maxInt(0, int(float64(h)*(y0Norm+0.04)))
-	yb := minInt(h-1, int(float64(h)*(y1Norm-0.04)))
-	if yb-ya < 32 {
-		return nil
-	}
-	startX := int(float64(w) * 0.30)
-	endX := int(float64(w) * 0.70)
-	stepY := maxInt(2, (yb-ya)/36)
-
-	var candidates []int
-	for x := startX; x < endX; x++ {
-		var sum, sumSq float64
-		cnt := 0
-		for y := ya; y <= yb; y += stepY {
-			off := img.PixOffset(x, y)
-			lum := 0.299*float64(img.Pix[off]) + 0.587*float64(img.Pix[off+1]) + 0.114*float64(img.Pix[off+2])
-			sum += lum
-			sumSq += lum * lum
-			cnt++
-		}
-		if cnt < 4 {
-			continue
-		}
-		mean := sum / float64(cnt)
-		variance := sumSq/float64(cnt) - mean*mean
-		if variance < 38 && (mean >= 232 || mean <= 28) {
-			candidates = append(candidates, x)
-		}
-	}
-	if len(candidates) == 0 {
-		return nil
-	}
-	mid := float64(candidates[0]+candidates[len(candidates)-1]) * 0.5 / float64(w)
-	return []float64{mid}
 }
 
 // inferShotAtmosphere picks a subtle hand-drawn living particle atmosphere from scene/theme text.
@@ -243,190 +162,119 @@ func inferShotAtmosphere(mode, text string, shotIdx int) string {
 	}
 }
 
-// buildShotCameraChoreography constructs anti-template sub-pixel camera trajectories:
-// - Multi-panel SB-* pages get Guided View panel-by-panel tracking + whip-pans;
-// - Single-frame pages rotate through plot-driven cinematic grammar without back-to-back repeats.
-func buildShotCameraChoreography(
-	img *image.RGBA,
-	layoutCode, role, visualKind, themeText string,
-	shotIdx, totalShots int,
-	prevPreset string,
-) (preset string, panelCount int, impactFlash bool, keyframes []NovelCameraKeyframe) {
-	panels := detectComicPanels(img, layoutCode)
-	if len(panels) >= 2 {
-		n := len(panels)
-		var kfs []NovelCameraKeyframe
-		// Dwell on each panel for 72% of its slice, then whip-pan smoothly to the next panel in 28%!
-		sliceSpan := 0.88 / float64(n)
-		for i, p := range panels {
-			cx, cy := p.center()
-			zoom := math.Min(2.05, math.Max(1.42, 0.86/math.Max(p.width(), p.height())))
-			// Clamp center so zoomed viewport stays cleanly inside artwork [0..1]
-			halfSpan := 0.5 / zoom
-			cx = math.Max(halfSpan, math.Min(1.0-halfSpan, cx))
-			cy = math.Max(halfSpan, math.Min(1.0-halfSpan, cy))
-
-			tEnter := float64(i) * sliceSpan
-			tHoldEnd := tEnter + sliceSpan*0.72
-			driftX := 0.015
-			if i%2 == 1 {
-				driftX = -0.015
+func canonicalizeShotTransition(preset, presentationMode string, shotIdx int) string {
+	p := strings.ToLower(strings.TrimSpace(preset))
+	switch p {
+	case "scroll_glide", "page_curl", "comic_slash", "ink_dissolve", "flash_cut":
+		if presentationMode == "page_spotlight" && p == "scroll_glide" {
+			if shotIdx%2 == 1 {
+				return "page_curl"
 			}
-			kfs = append(kfs,
-				NovelCameraKeyframe{
-					TNorm:  math.Round(tEnter*1000) / 1000,
-					CX:     cx - driftX,
-					CY:     cy,
-					Zoom:   zoom * 0.98,
-					Easing: "whipOut",
-				},
-				NovelCameraKeyframe{
-					TNorm:  math.Round(tHoldEnd*1000) / 1000,
-					CX:     math.Max(halfSpan, math.Min(1.0-halfSpan, cx+driftX)),
-					CY:     cy,
-					Zoom:   zoom * 1.03,
-					Easing: "easeInOutCubic",
-				},
-			)
+			return "ink_dissolve"
 		}
-		// Final 12%: pull out slightly to reveal page composition before cutting
-		kfs = append(kfs, NovelCameraKeyframe{
-			TNorm:  1.0,
-			CX:     0.50,
-			CY:     0.52,
-			Zoom:   1.04,
-			Easing: "whipOut",
-		})
-		return "guided_panels", n, false, kfs
-	}
-
-	// Single-frame plot-driven camera selection
-	isCover := shotIdx == 0 || role == "cover" || visualKind == "cover"
-	isLast := shotIdx == totalShots-1 || role == "cliffhanger" || visualKind == "cliffhanger"
-	hasClimaxKw := strings.Contains(themeText, "骤缩") || strings.Contains(themeText, "破门") ||
-		strings.Contains(themeText, "滴血") || strings.Contains(themeText, "反转") ||
-		strings.Contains(themeText, "暴") || strings.Contains(themeText, "惊") || strings.Contains(themeText, "斩")
-
-	switch {
-	case isCover:
-		preset = "crash_push"
-	case isLast:
-		preset = "cliffhanger_pull"
-	case hasClimaxKw && prevPreset != "impact_hit":
-		preset = "impact_hit"
-	case visualKind == "world_map" || visualKind == "clue_infographic":
-		preset = "parallax_drift"
-	default:
-		cycle := []string{"whip_dialogue", "parallax_drift", "impact_hit", "focus_rise"}
-		preset = cycle[shotIdx%len(cycle)]
-		if preset == prevPreset {
-			preset = cycle[(shotIdx+1)%len(cycle)]
+		return p
+	case "impact_hit", "crash_push":
+		if shotIdx == 0 {
+			return "ink_dissolve"
 		}
-	}
-
-	switch preset {
-	case "crash_push":
-		// Fast dramatic push-in during first 35%, then slow suspenseful creep
-		return preset, 1, true, []NovelCameraKeyframe{
-			{TNorm: 0.0, CX: 0.50, CY: 0.48, Zoom: 1.02, Easing: "whipOut"},
-			{TNorm: 0.32, CX: 0.50, CY: 0.44, Zoom: 1.24, Easing: "whipOut"},
-			{TNorm: 1.0, CX: 0.50, CY: 0.42, Zoom: 1.31, Easing: "easeInOutCubic"},
-		}
-	case "whip_dialogue":
-		return preset, 1, false, []NovelCameraKeyframe{
-			{TNorm: 0.0, CX: 0.39, CY: 0.44, Zoom: 1.28, Easing: "easeInOutCubic"},
-			{TNorm: 0.45, CX: 0.42, CY: 0.44, Zoom: 1.31, Easing: "easeInOutCubic"},
-			{TNorm: 0.62, CX: 0.61, CY: 0.47, Zoom: 1.30, Easing: "whipOut"},
-			{TNorm: 1.0, CX: 0.58, CY: 0.46, Zoom: 1.24, Easing: "easeInOutCubic"},
-		}
-	case "impact_hit":
-		return preset, 1, true, []NovelCameraKeyframe{
-			{TNorm: 0.0, CX: 0.50, CY: 0.50, Zoom: 1.05, TiltDeg: 0, Easing: "snapImpact"},
-			{TNorm: 0.18, CX: 0.50, CY: 0.43, Zoom: 1.34, TiltDeg: -1.1, Easing: "snapImpact"},
-			{TNorm: 1.0, CX: 0.50, CY: 0.45, Zoom: 1.26, TiltDeg: 0, Easing: "easeInOutCubic"},
-		}
+		return "comic_slash"
 	case "cliffhanger_pull":
-		return preset, 1, false, []NovelCameraKeyframe{
-			{TNorm: 0.0, CX: 0.50, CY: 0.43, Zoom: 1.32, Easing: "easeInOutCubic"},
-			{TNorm: 0.75, CX: 0.50, CY: 0.49, Zoom: 1.06, Easing: "easeInOutCubic"},
-			{TNorm: 1.0, CX: 0.50, CY: 0.50, Zoom: 1.01, Easing: "easeInOutCubic"},
+		return "ink_dissolve"
+	default:
+		if shotIdx == 0 {
+			return "ink_dissolve"
 		}
-	case "focus_rise":
-		return preset, 1, false, []NovelCameraKeyframe{
-			{TNorm: 0.0, CX: 0.50, CY: 0.62, Zoom: 1.28, Easing: "easeInOutCubic"},
-			{TNorm: 1.0, CX: 0.50, CY: 0.38, Zoom: 1.22, Easing: "easeInOutCubic"},
+		if presentationMode == "page_spotlight" {
+			if shotIdx%2 == 1 {
+				return "page_curl"
+			}
+			return "ink_dissolve"
 		}
-	default: // parallax_drift
-		return "parallax_drift", 1, false, []NovelCameraKeyframe{
-			{TNorm: 0.0, CX: 0.42, CY: 0.53, Zoom: 1.18, Easing: "easeInOutCubic"},
-			{TNorm: 1.0, CX: 0.58, CY: 0.46, Zoom: 1.23, Easing: "easeInOutCubic"},
-		}
+		return "scroll_glide"
 	}
 }
 
-func applyCameraEase(u float64, mode string) float64 {
+// buildShotCameraChoreography plans non-cropping 60fps Audio-Webtoon transition grammar
+// and horizontal reading bands for spotlight illumination (#342).
+func buildShotCameraChoreography(
+	img *image.RGBA,
+	layoutCode, role, visualKind, themeText, presentationMode string,
+	shotIdx, totalShots int,
+	prevPreset string,
+) (preset string, panelCount int, impactFlash bool, bands []NovelReadingBand) {
+	bands = detectHorizontalReadingBands(img, layoutCode, role)
+	panelCount = maxInt(1, len(bands))
+
+	hasClimaxKw := strings.Contains(themeText, "骤缩") || strings.Contains(themeText, "破门") ||
+		strings.Contains(themeText, "滴血") || strings.Contains(themeText, "反转") ||
+		strings.Contains(themeText, "惊变") || strings.Contains(themeText, "斩") ||
+		strings.Contains(themeText, "咚") || strings.Contains(themeText, "轰")
+
+	switch {
+	case shotIdx == 0:
+		preset = "ink_dissolve"
+	case shotIdx == 1 && prevPreset == "ink_dissolve":
+		// Opening cover -> first story page: turn the comic book page!
+		preset = "page_curl"
+	case hasClimaxKw && prevPreset != "comic_slash" && prevPreset != "flash_cut":
+		preset = "comic_slash"
+		impactFlash = true
+	case presentationMode == "page_spotlight":
+		if prevPreset == "page_curl" {
+			preset = "ink_dissolve"
+		} else {
+			preset = "page_curl"
+		}
+	default:
+		preset = "scroll_glide"
+	}
+	return preset, panelCount, impactFlash, bands
+}
+
+func easeInOutCubic(u float64) float64 {
 	if u <= 0 {
 		return 0
 	}
 	if u >= 1 {
 		return 1
 	}
-	switch mode {
-	case "whipOut":
-		// Expo/Quint fast launch, silky settle
-		inv := 1.0 - u
-		return 1.0 - inv*inv*inv*inv
-	case "snapImpact":
-		inv := 1.0 - u
-		return 1.0 - inv*inv*inv*inv*inv
-	case "linear":
-		return u
-	default: // easeInOutCubic
-		if u < 0.5 {
-			return 4 * u * u * u
-		}
-		p := -2*u + 2
-		return 1.0 - (p*p*p)/2.0
+	if u < 0.5 {
+		return 4 * u * u * u
 	}
+	p := -2*u + 2
+	return 1.0 - (p*p*p)*0.5
 }
 
-func evalCameraAt(kfs []NovelCameraKeyframe, tNorm float64) (cx, cy, zoom, tilt float64) {
-	if len(kfs) == 0 {
-		return 0.5, 0.5, 1.08, 0
+func easeInOutQuint(u float64) float64 {
+	if u <= 0 {
+		return 0
 	}
-	if tNorm <= kfs[0].TNorm || len(kfs) == 1 {
-		k := kfs[0]
-		return k.CX, k.CY, math.Max(1.0, k.Zoom), k.TiltDeg
+	if u >= 1 {
+		return 1
 	}
-	last := kfs[len(kfs)-1]
-	if tNorm >= last.TNorm {
-		return last.CX, last.CY, math.Max(1.0, last.Zoom), last.TiltDeg
-	}
-	for i := 0; i < len(kfs)-1; i++ {
-		a := kfs[i]
-		b := kfs[i+1]
-		if tNorm >= a.TNorm && tNorm <= b.TNorm {
-			span := b.TNorm - a.TNorm
-			u := 0.0
-			if span > 1e-6 {
-				u = (tNorm - a.TNorm) / span
-			}
-			e := applyCameraEase(u, b.Easing)
-			cx = a.CX + (b.CX-a.CX)*e
-			cy = a.CY + (b.CY-a.CY)*e
-			zoom = math.Max(1.0, a.Zoom+(b.Zoom-a.Zoom)*e)
-			tilt = a.TiltDeg + (b.TiltDeg-a.TiltDeg)*e
-			return
-		}
-	}
-	return last.CX, last.CY, math.Max(1.0, last.Zoom), last.TiltDeg
+	return u * u * u * (u*(u*6.0-15.0) + 10.0)
 }
 
-// buildMoodBackdropRGB pre-computes a blurred, darkened 1080x1920 atmospheric stage
-// derived from the slide artwork's own color palette so 3:4 hand-drawn frames sit seamlessly
-// inside a 9:16 vertical cinema frame with a safe lower subtitle zone.
+func smoothCosineStep(edge0, edge1, x float64) float64 {
+	if edge1 <= edge0 {
+		if x >= edge1 {
+			return 1
+		}
+		return 0
+	}
+	t := (x - edge0) / (edge1 - edge0)
+	if t <= 0 {
+		return 0
+	}
+	if t >= 1 {
+		return 1
+	}
+	return 0.5 - 0.5*math.Cos(t*math.Pi)
+}
+
+// buildMoodBackdropRGB pre-computes a blurred, darkened atmospheric stage derived from
+// the slide artwork's own palette so full-width comic cards sit over rich matched tones.
 func buildMoodBackdropRGB(src *image.RGBA, outW, outH int) []byte {
-	// Downsample to tiny 36x64 grid, box-blur 2 passes, then bilinear-upsample + darken + vignette!
 	gw, gh := 36, 64
 	grid := make([][3]float64, gw*gh)
 	sw := src.Bounds().Dx()
@@ -437,10 +285,9 @@ func buildMoodBackdropRGB(src *image.RGBA, outW, outH int) []byte {
 		for gx := 0; gx < gw; gx++ {
 			sx := minInt(sw-1, (gx*sw)/gw)
 			off := src.PixOffset(sx, sy)
-			// Darken to 24% luminance with deep warm-ink undertone so foreground artwork pops!
-			r := float64(src.Pix[off])*0.22 + 12
-			g := float64(src.Pix[off+1])*0.21 + 11
-			b := float64(src.Pix[off+2])*0.23 + 14
+			r := float64(src.Pix[off])*0.26 + 18
+			g := float64(src.Pix[off+1])*0.23 + 15
+			b := float64(src.Pix[off+2])*0.20 + 13
 			grid[gy*gw+gx] = [3]float64{r, g, b}
 		}
 	}
@@ -469,19 +316,14 @@ func buildMoodBackdropRGB(src *image.RGBA, outW, outH int) []byte {
 
 	rgb := make([]byte, outW*outH*3)
 	for y := 0; y < outH; y++ {
-		fy := (float64(y) / float64(outH-1)) * float64(gh-1)
+		fy := (float64(y) / float64(maxInt(1, outH-1))) * float64(gh-1)
 		y0 := int(fy)
 		y1 := minInt(gh-1, y0+1)
 		wy := fy - float64(y0)
-		nyNorm := (float64(y)/float64(outH) - 0.46) * 2.0
-		// Extra bottom gradient darkening in subtitle safe zone (y > 76%)
-		subShade := 1.0
-		if y > int(float64(outH)*0.75) {
-			u := float64(y-int(float64(outH)*0.75)) / float64(outH-int(float64(outH)*0.75))
-			subShade = 1.0 - 0.48*u
-		}
+		nyNorm := (float64(y)/float64(outH) - 0.5) * 2.0
+
 		for x := 0; x < outW; x++ {
-			fx := (float64(x) / float64(outW-1)) * float64(gw-1)
+			fx := (float64(x) / float64(maxInt(1, outW-1))) * float64(gw-1)
 			x0 := int(fx)
 			x1 := minInt(gw-1, x0+1)
 			wx := fx - float64(x0)
@@ -492,7 +334,7 @@ func buildMoodBackdropRGB(src *image.RGBA, outW, outH int) []byte {
 			c11 := grid[y1*gw+x1]
 
 			nxNorm := (float64(x)/float64(outW) - 0.5) * 2.0
-			vig := math.Max(0.42, 1.0-0.26*(nxNorm*nxNorm+nyNorm*nyNorm)) * subShade
+			vig := math.Max(0.45, 1.0-0.22*(nxNorm*nxNorm+nyNorm*nyNorm))
 
 			idx := (y*outW + x) * 3
 			for ch := 0; ch < 3; ch++ {
@@ -506,211 +348,903 @@ func buildMoodBackdropRGB(src *image.RGBA, outW, outH int) []byte {
 	return rgb
 }
 
-type preparedVideoShot struct {
-	shot     NovelVideoShot
-	src      *image.RGBA
-	backdrop []byte
+func catmullRomWeight(x float64) float64 {
+	ax := math.Abs(x)
+	if ax <= 1.0 {
+		return 1.5*ax*ax*ax - 2.5*ax*ax + 1.0
+	}
+	if ax < 2.0 {
+		return -0.5*ax*ax*ax + 2.5*ax*ax - 4.0*ax + 2.0
+	}
+	return 0
 }
 
-// renderSingleFrameRGB24 renders one 1080x1920 RGB24 frame at exact timestamp tMs
-// with sub-pixel bilinear camera sampling, cross-shot whip transition, impact shake/flash,
-// and living hand-drawn atmosphere particles.
-func renderSingleFrameRGB24(
+// resampleCardRGB24 resamples src once into a razor-sharp RGB24 buffer of exact dimensions
+// cardW x cardH using separable Catmull-Rom / area-aware filtering so speech bubbles and
+// hand-drawn ink lines never shimmer during 60fps sub-pixel vertical scrolling.
+func resampleCardRGB24(src *image.RGBA, cardW, cardH int) []byte {
+	sw := src.Bounds().Dx()
+	sh := src.Bounds().Dy()
+	if cardW <= 0 || cardH <= 0 || sw <= 0 || sh <= 0 {
+		return nil
+	}
+	scaleX := float64(sw) / float64(cardW)
+	scaleY := float64(sh) / float64(cardH)
+	supportX := math.Max(1.0, scaleX)
+	supportY := math.Max(1.0, scaleY)
+
+	// Pass 1: horizontal resample (sw -> cardW) for all sh rows
+	horiz := make([]float32, sh*cardW*3)
+	type tap struct {
+		idx int
+		w   float32
+	}
+	xTaps := make([][]tap, cardW)
+	for dx := 0; dx < cardW; dx++ {
+		center := (float64(dx)+0.5)*scaleX - 0.5
+		rad := 2.0 * supportX
+		left := int(math.Floor(center - rad))
+		right := int(math.Ceil(center + rad))
+		var taps []tap
+		var wSum float64
+		for sx := left; sx <= right; sx++ {
+			clamped := minInt(sw-1, maxInt(0, sx))
+			w := catmullRomWeight((float64(sx) - center) / supportX)
+			if math.Abs(w) < 1e-5 {
+				continue
+			}
+			taps = append(taps, tap{idx: clamped * 4, w: float32(w)})
+			wSum += w
+		}
+		if wSum == 0 {
+			c := minInt(sw-1, maxInt(0, int(math.Round(center))))
+			taps = []tap{{idx: c * 4, w: 1}}
+			wSum = 1
+		}
+		inv := float32(1.0 / wSum)
+		for i := range taps {
+			taps[i].w *= inv
+		}
+		xTaps[dx] = taps
+	}
+
+	pix := src.Pix
+	stride := src.Stride
+	for sy := 0; sy < sh; sy++ {
+		srcRow := pix[sy*stride:]
+		dstRow := horiz[sy*cardW*3:]
+		for dx, taps := range xTaps {
+			var r, g, b float32
+			for _, tp := range taps {
+				r += float32(srcRow[tp.idx]) * tp.w
+				g += float32(srcRow[tp.idx+1]) * tp.w
+				b += float32(srcRow[tp.idx+2]) * tp.w
+			}
+			di := dx * 3
+			dstRow[di] = r
+			dstRow[di+1] = g
+			dstRow[di+2] = b
+		}
+	}
+
+	// Pass 2: vertical resample (sh -> cardH)
+	out := make([]byte, cardW*cardH*3)
+	for dy := 0; dy < cardH; dy++ {
+		center := (float64(dy)+0.5)*scaleY - 0.5
+		rad := 2.0 * supportY
+		top := int(math.Floor(center - rad))
+		bot := int(math.Ceil(center + rad))
+		var taps []tap
+		var wSum float64
+		for sy := top; sy <= bot; sy++ {
+			clamped := minInt(sh-1, maxInt(0, sy))
+			w := catmullRomWeight((float64(sy) - center) / supportY)
+			if math.Abs(w) < 1e-5 {
+				continue
+			}
+			taps = append(taps, tap{idx: clamped * cardW * 3, w: float32(w)})
+			wSum += w
+		}
+		if wSum == 0 {
+			c := minInt(sh-1, maxInt(0, int(math.Round(center))))
+			taps = []tap{{idx: c * cardW * 3, w: 1}}
+			wSum = 1
+		}
+		inv := float32(1.0 / wSum)
+		for i := range taps {
+			taps[i].w *= inv
+		}
+
+		dstRow := out[dy*cardW*3:]
+		rowBytes := cardW * 3
+		for x3 := 0; x3 < rowBytes; x3++ {
+			var v float32
+			for _, tp := range taps {
+				v += horiz[tp.idx+x3] * tp.w
+			}
+			if v <= 0 {
+				dstRow[x3] = 0
+			} else if v >= 255 {
+				dstRow[x3] = 255
+			} else {
+				dstRow[x3] = uint8(v + 0.5)
+			}
+		}
+	}
+	return out
+}
+
+type preparedVideoShot struct {
+	shot          NovelVideoShot
+	transition    string // scroll_glide | page_curl | ink_dissolve | flash_cut
+	spotlightMode string // auto | soft_sweep | off
+	bands         []NovelReadingBand
+	cardW         int
+	cardH         int
+	cardX0        int
+	cardRGB       []byte // pre-resampled razor-sharp cardW * cardH * 3
+	backdrop      []byte // outW * outH * 3
+	ribbonTopY    float64
+	ribbonBotY    float64
+}
+
+type cardRowLight struct {
+	r uint32
+	g uint32
+	b uint32
+}
+
+func computeCardDimensions(srcW, srcH, outW, outH int, presentationMode string, hasSubtitles bool) (cardW, cardH, cardX0 int) {
+	aspect := float64(srcW) / math.Max(1.0, float64(srcH))
+	if aspect <= 0.61 && !hasSubtitles {
+		cardW = outW
+		cardH = maxInt(1, int(math.Round(float64(outW)/aspect)))
+		return cardW, cardH, 0
+	}
+	// Pre-resample master card at ~98% of viewport width so 0.94x..0.992x 2.5D breathing
+	// always keeps 100% of speech bubbles inside outW while sampling near 1:1 pixel density.
+	padX := maxInt(6, int(math.Round(float64(outW)*0.011)))
+	cardW = outW - 2*padX
+	cardH = maxInt(1, int(math.Round(float64(cardW)/aspect)))
+
+	if presentationMode == "page_spotlight" || hasSubtitles {
+		maxH := outH - 2*padX
+		if hasSubtitles {
+			maxH = int(float64(outH) * 0.75)
+		}
+		if cardH > maxH {
+			cardH = maxH
+			cardW = maxInt(1, int(math.Round(float64(cardH)*aspect)))
+		}
+	}
+	cardX0 = (outW - cardW) / 2
+	return cardW, cardH, cardX0
+}
+
+func shotTransitionDurMs(durMs int) float64 {
+	d := float64(maxInt(600, durMs))
+	return math.Min(580.0, math.Max(360.0, d*0.18))
+}
+
+// computeShotStagePose computes continuous floating-point (drawX0, drawTopY, drawW, drawH)
+// for a comic page at reading progress readU in [0..1]:
+// - 100% of horizontal width stays inside [0..outW] (zero bubble cropping!)
+// - Smooth 2.5D forward breath (0.946 -> 0.992 of pre-filtered cardW)
+// - Guided top-to-bottom vertical reading glide (~138px on 1920p) synchronized with narration
+func computeShotStagePose(
+	ps preparedVideoShot,
+	outW, outH int,
+	presentationMode string,
+	hasSubtitles bool,
+	readU float64,
+	impactShiftY float64,
+) (drawX0, drawTopY, drawW, drawH float64) {
+	u := math.Max(0.0, math.Min(1.0, readU))
+	smoothU := 0.30*u + 0.70*easeInOutCubic(u)
+
+	baseW := float64(ps.cardW)
+	baseH := float64(ps.cardH)
+	vw := float64(outW)
+	vh := float64(outH)
+
+	isCover := strings.EqualFold(ps.shot.Role, "cover") || ps.shot.Index == 0
+
+	// 1. Sub-pixel 2.5D depth breathing (always <= baseW <= outW, so zero horizontal clipping!)
+	var zoom float64
+	switch {
+	case baseW >= vw*0.995:
+		// Full-bleed vertical strip (9:16 or taller)
+		zoom = 1.0
+	case presentationMode == "page_spotlight":
+		zoom = 0.958 + 0.028*smoothU
+	case isCover:
+		zoom = 0.938 + 0.054*smoothU
+	default:
+		zoom = 0.944 + 0.048*smoothU
+	}
+	drawW = baseW * zoom
+	drawH = baseH * zoom
+	drawX0 = (vw - drawW) * 0.5
+
+	// 2. Vertical stage trajectory
+	stageH := vh
+	stageTop := 0.0
+	if hasSubtitles {
+		stageH = vh * 0.78
+		stageTop = 16.0
+	}
+
+	if drawH > stageH*0.88 {
+		// Tall vertical comic strip: scroll cleanly from top aligned to bottom aligned
+		topStart := stageTop + math.Min(48.0, stageH*0.03)
+		topEnd := stageTop + stageH - drawH - math.Min(48.0, stageH*0.03)
+		if topEnd < topStart {
+			drawTopY = topStart + (topEnd-topStart)*smoothU + impactShiftY
+		} else {
+			drawTopY = stageTop + (stageH-drawH)*0.5 + impactShiftY
+		}
+		return drawX0, drawTopY, drawW, drawH
+	}
+
+	centerTop := stageTop + (stageH-drawH)*0.5
+	var glideAmp float64
+	switch {
+	case presentationMode == "page_spotlight":
+		glideAmp = math.Min(vh*0.012, (stageH-drawH)*0.12)
+	case isCover:
+		glideAmp = math.Min(vh*0.014, (stageH-drawH)*0.14)
+	default:
+		// Story pages: start slightly lower (+3.7% vh = +71px) so top panels sit at natural eye-level,
+		// and glide smoothly upward (-3.7% vh = -71px, 142px total travel) as lower climax panels speak!
+		glideAmp = math.Min(vh*0.037, (stageH-drawH)*0.30)
+	}
+	offsetY := glideAmp * (1.0 - 2.0*smoothU)
+	drawTopY = centerTop + offsetY + impactShiftY
+	return drawX0, drawTopY, drawW, drawH
+}
+
+// computeReadingFocusRange maps exact timestamp tMsFloat inside shot ps to a smooth horizontal
+// reading band [focusY0, focusY1] in [0..1] synchronized with spoken voiceover beats.
+func computeReadingFocusRange(ps preparedVideoShot, tMsFloat float64) (focusY0, focusY1, settleAll float64) {
+	bands := ps.bands
+	if len(bands) <= 1 || ps.spotlightMode == "off" {
+		return 0.0, 1.0, 1.0
+	}
+	startMs := float64(ps.shot.StartMs)
+	durMs := math.Max(1.0, float64(ps.shot.DurationMs))
+	localMs := math.Max(0, math.Min(durMs, tMsFloat-startMs))
+	tNorm := localMs / durMs
+
+	nB := len(bands)
+	var bandPos float64
+	if len(ps.shot.Beats) <= 1 {
+		readSpan := math.Max(0.25, 1.0-shotTransitionDurMs(ps.shot.DurationMs)/durMs)
+		u := math.Min(1.0, tNorm/readSpan)
+		bandPos = u * float64(nB-1)
+	} else {
+		beats := ps.shot.Beats
+		nb := len(beats)
+		beatFloat := 0.0
+		for bi, bt := range beats {
+			bStart := float64(bt.StartMs)
+			bEnd := float64(bt.EndMs)
+			if bi+1 < nb {
+				bEnd = float64(beats[bi+1].StartMs)
+			} else {
+				bEnd = float64(ps.shot.EndMs)
+			}
+			if tMsFloat >= bStart && (tMsFloat <= bEnd || bi == nb-1) {
+				sub := 0.0
+				if bEnd > bStart {
+					sub = (tMsFloat - bStart) / (bEnd - bStart)
+				}
+				glide := 0.0
+				if sub > 0.68 {
+					glide = easeInOutCubic((sub - 0.68) / 0.32)
+				}
+				beatFloat = float64(bi) + glide
+				break
+			}
+		}
+		if nb > 1 {
+			bandPos = math.Min(float64(nB-1), (beatFloat/float64(nb-1))*float64(nB-1))
+		}
+	}
+
+	idx0 := minInt(nB-1, maxInt(0, int(math.Floor(bandPos))))
+	idx1 := minInt(nB-1, idx0+1)
+	frac := easeInOutCubic(bandPos - float64(idx0))
+
+	focusY0 = bands[idx0].Y0 + (bands[idx1].Y0-bands[idx0].Y0)*frac
+	focusY1 = bands[idx0].Y1 + (bands[idx1].Y1-bands[idx0].Y1)*frac
+
+	if tNorm > 0.86 {
+		settleAll = smoothCosineStep(0.86, 1.0, tNorm) * 0.88
+	}
+	return focusY0, focusY1, settleAll
+}
+
+// buildCardRowLight computes per-source-row warm theatrical reading light (RGB fixed-point 256 = 1.0x):
+// active panel band glows with crisp warm sunlight (~102%), while unread lower panels rest in
+// warm amber lamplight (~79% R, ~76% G, ~73% B) so eyes follow the narration naturally without gray stains!
+func buildCardRowLight(ps preparedVideoShot, tMsFloat float64) []cardRowLight {
+	lights := make([]cardRowLight, ps.cardH)
+	isCover := strings.EqualFold(ps.shot.Role, "cover") || ps.shot.Index == 0
+	if ps.spotlightMode == "off" || len(ps.bands) <= 1 || isCover {
+		for y := range lights {
+			lights[y] = cardRowLight{r: 256, g: 256, b: 256}
+		}
+		return lights
+	}
+
+	focusY0, focusY1, settleAll := computeReadingFocusRange(ps, tMsFloat)
+	feather := 0.19 // wide cosine feather so diagonal borders & speech bubbles are never hard-sliced!
+	invH := 1.0 / math.Max(1.0, float64(ps.cardH-1))
+
+	readBase := [3]float64{0.87, 0.85, 0.82}
+	unreadBase := [3]float64{0.80, 0.77, 0.73}
+	activePeak := [3]float64{1.022, 1.012, 1.00}
+	if ps.spotlightMode == "soft_sweep" {
+		readBase = [3]float64{0.82, 0.79, 0.75}
+		unreadBase = [3]float64{0.73, 0.70, 0.66}
+	}
+
+	for dy := 0; dy < ps.cardH; dy++ {
+		yn := float64(dy) * invH
+		var cr, cg, cb float64
+		if yn >= focusY0 && yn <= focusY1 {
+			cr, cg, cb = activePeak[0], activePeak[1], activePeak[2]
+		} else if yn < focusY0 {
+			u := smoothCosineStep(focusY0-feather, focusY0, yn)
+			cr = readBase[0] + (activePeak[0]-readBase[0])*u
+			cg = readBase[1] + (activePeak[1]-readBase[1])*u
+			cb = readBase[2] + (activePeak[2]-readBase[2])*u
+		} else {
+			u := 1.0 - smoothCosineStep(focusY1, focusY1+feather, yn)
+			cr = unreadBase[0] + (activePeak[0]-unreadBase[0])*u
+			cg = unreadBase[1] + (activePeak[1]-unreadBase[1])*u
+			cb = unreadBase[2] + (activePeak[2]-unreadBase[2])*u
+		}
+		if settleAll > 0 {
+			cr = cr*(1.0-settleAll) + 0.99*settleAll
+			cg = cg*(1.0-settleAll) + 0.99*settleAll
+			cb = cb*(1.0-settleAll) + 0.99*settleAll
+		}
+		lights[dy] = cardRowLight{
+			r: uint32(math.Round(math.Max(64, math.Min(266, cr*256.0)))),
+			g: uint32(math.Round(math.Max(64, math.Min(266, cg*256.0)))),
+			b: uint32(math.Round(math.Max(64, math.Min(266, cb*256.0)))),
+		}
+	}
+	return lights
+}
+
+func blendBackdrops(dst, bgA, bgB []byte, weightB float64) {
+	if weightB <= 0.002 || len(bgB) != len(dst) {
+		copy(dst, bgA)
+		return
+	}
+	if weightB >= 0.998 {
+		copy(dst, bgB)
+		return
+	}
+	wb := uint32(math.Round(weightB * 256.0))
+	wa := 256 - wb
+	for i := 0; i < len(dst); i++ {
+		dst[i] = uint8((uint32(bgA[i])*wa + uint32(bgB[i])*wb) >> 8)
+	}
+}
+
+// drawCardDropShadow renders a soft 2.5D floating gallery shadow behind the comic card
+// onto the moving atmospheric backdrop so the comic page separates cleanly in depth!
+func drawCardDropShadow(dst []byte, outW, outH int, leftX, topY, drawW, drawH float64) {
+	spread := maxInt(10, int(math.Round(float64(outW)*0.018)))
+	x0 := int(math.Round(leftX))
+	wInt := int(math.Round(drawW))
+	sy0 := maxInt(0, int(math.Floor(topY))-spread/2)
+	sy1 := minInt(outH, int(math.Ceil(topY+drawH))+spread)
+	if sy1 <= sy0 || wInt <= 0 {
+		return
+	}
+	for sy := sy0; sy < sy1; sy++ {
+		vFade := 1.0
+		if float64(sy) < topY {
+			vFade = math.Max(0, 1.0-(topY-float64(sy))/float64(maxInt(1, spread)))
+		} else if float64(sy) > topY+drawH {
+			vFade = math.Max(0, 1.0-(float64(sy)-(topY+drawH))/float64(maxInt(1, spread)))
+		}
+		for s := 1; s <= spread; s++ {
+			fall := (1.0 - float64(s)/float64(spread+1)) * vFade
+			mul := uint32(256.0 * (1.0 - 0.56*fall*fall))
+			lx := x0 - s
+			if lx >= 0 && lx < outW {
+				li := (sy*outW + lx) * 3
+				dst[li] = uint8((uint32(dst[li]) * mul) >> 8)
+				dst[li+1] = uint8((uint32(dst[li+1]) * mul) >> 8)
+				dst[li+2] = uint8((uint32(dst[li+2]) * mul) >> 8)
+			}
+			rx := x0 + wInt - 1 + s
+			if rx >= 0 && rx < outW {
+				ri := (sy*outW + rx) * 3
+				dst[ri] = uint8((uint32(dst[ri]) * mul) >> 8)
+				dst[ri+1] = uint8((uint32(dst[ri+1]) * mul) >> 8)
+				dst[ri+2] = uint8((uint32(dst[ri+2]) * mul) >> 8)
+			}
+		}
+	}
+	botStart := maxInt(0, int(math.Ceil(topY+drawH)))
+	botEnd := minInt(outH, botStart+spread)
+	for sy := botStart; sy < botEnd; sy++ {
+		fall := 1.0 - float64(sy-botStart)/float64(maxInt(1, spread))
+		mul := uint32(256.0 * (1.0 - 0.52*fall*fall))
+		xStart := maxInt(0, x0)
+		xEnd := minInt(outW, x0+wInt)
+		for x := xStart; x < xEnd; x++ {
+			idx := (sy*outW + x) * 3
+			dst[idx] = uint8((uint32(dst[idx]) * mul) >> 8)
+			dst[idx+1] = uint8((uint32(dst[idx+1]) * mul) >> 8)
+			dst[idx+2] = uint8((uint32(dst[idx+2]) * mul) >> 8)
+		}
+	}
+}
+
+// blitScaledCardSubpixel blits ps.cardRGB at continuous floating-point rect (drawX0, drawTopY, drawW, drawH)
+// using fast precomputed-axis 2D bilinear sub-pixel interpolation + warm reading light + anti-aliased borders!
+func blitScaledCardSubpixel(
 	dst []byte,
 	outW, outH int,
+	ps preparedVideoShot,
+	drawX0, drawTopY, drawW, drawH float64,
+	rowLights []cardRowLight,
+) {
+	if len(ps.cardRGB) == 0 || drawW < 2 || drawH < 2 {
+		return
+	}
+	if drawX0 > 1.0 {
+		drawCardDropShadow(dst, outW, outH, drawX0, drawTopY, drawW, drawH)
+	}
+
+	screenXStart := maxInt(0, int(math.Floor(drawX0)))
+	screenXEnd := minInt(outW, int(math.Ceil(drawX0+drawW)))
+	screenYStart := maxInt(0, int(math.Floor(drawTopY)))
+	screenYEnd := minInt(outH, int(math.Ceil(drawTopY+drawH)))
+	if screenXEnd <= screenXStart || screenYEnd <= screenYStart {
+		return
+	}
+
+	// Subtle warm antique-paper outer hairline frame
+	if screenXStart >= 3 && screenXEnd <= outW-3 {
+		lx := screenXStart - 2
+		rx := screenXEnd + 1
+		for sy := screenYStart; sy < screenYEnd; sy++ {
+			li := (sy*outW + lx) * 3
+			ri := (sy*outW + rx) * 3
+			dst[li] = uint8((uint32(dst[li])*176 + 232*80) >> 8)
+			dst[li+1] = uint8((uint32(dst[li+1])*176 + 216*80) >> 8)
+			dst[li+2] = uint8((uint32(dst[li+2])*176 + 194*80) >> 8)
+			dst[ri] = uint8((uint32(dst[ri])*176 + 232*80) >> 8)
+			dst[ri+1] = uint8((uint32(dst[ri+1])*176 + 216*80) >> 8)
+			dst[ri+2] = uint8((uint32(dst[ri+2])*176 + 194*80) >> 8)
+		}
+	}
+
+	spanW := screenXEnd - screenXStart
+	maxSrcX := ps.cardW - 1
+	maxSrcY := ps.cardH - 1
+	scaleX := float64(ps.cardW) / drawW
+	scaleY := float64(ps.cardH) / drawH
+
+	type xSample struct {
+		off0  int
+		off1  int
+		wx    uint32
+		wxInv uint32
+		edgeA uint32
+	}
+	xTab := make([]xSample, spanW)
+	for i := 0; i < spanW; i++ {
+		sx := screenXStart + i
+		relX := (float64(sx) + 0.5) - drawX0
+		edge := 256
+		if relX < 0.5 {
+			edge = maxInt(0, minInt(256, int(math.Round((relX+0.5)*256.0))))
+		} else if relX > drawW-0.5 {
+			edge = maxInt(0, minInt(256, int(math.Round((drawW-relX+0.5)*256.0))))
+		}
+		cx := relX*scaleX - 0.5
+		if cx < 0 {
+			cx = 0
+		} else if cx > float64(maxSrcX) {
+			cx = float64(maxSrcX)
+		}
+		ix0 := int(cx)
+		if ix0 > maxSrcX {
+			ix0 = maxSrcX
+		}
+		ix1 := minInt(maxSrcX, ix0+1)
+		wx := uint32(math.Round((cx - float64(ix0)) * 256.0))
+		xTab[i] = xSample{
+			off0:  ix0 * 3,
+			off1:  ix1 * 3,
+			wx:    wx,
+			wxInv: 256 - wx,
+			edgeA: uint32(edge),
+		}
+	}
+
+	cardStride := ps.cardW * 3
+	for sy := screenYStart; sy < screenYEnd; sy++ {
+		relY := (float64(sy) + 0.5) - drawTopY
+		edgeY := 256
+		if relY < 0.5 {
+			edgeY = maxInt(0, minInt(256, int(math.Round((relY+0.5)*256.0))))
+		} else if relY > drawH-0.5 {
+			edgeY = maxInt(0, minInt(256, int(math.Round((drawH-relY+0.5)*256.0))))
+		}
+		if edgeY <= 0 {
+			continue
+		}
+
+		cy := relY*scaleY - 0.5
+		if cy < 0 {
+			cy = 0
+		} else if cy > float64(maxSrcY) {
+			cy = float64(maxSrcY)
+		}
+		iy0 := int(cy)
+		if iy0 > maxSrcY {
+			iy0 = maxSrcY
+		}
+		iy1 := minInt(maxSrcY, iy0+1)
+		wy := uint32(math.Round((cy - float64(iy0)) * 256.0))
+		wyInv := 256 - wy
+
+		lt := rowLights[iy0]
+		srcRow0 := ps.cardRGB[iy0*cardStride:]
+		srcRow1 := ps.cardRGB[iy1*cardStride:]
+		dstRow := dst[(sy*outW+screenXStart)*3:]
+
+		ey := uint32(edgeY)
+		for i := 0; i < spanW; i++ {
+			xs := xTab[i]
+			ea := (ey * xs.edgeA) >> 8
+			if ea == 0 {
+				continue
+			}
+
+			r0 := (uint32(srcRow0[xs.off0])*xs.wxInv + uint32(srcRow0[xs.off1])*xs.wx) >> 8
+			r1 := (uint32(srcRow1[xs.off0])*xs.wxInv + uint32(srcRow1[xs.off1])*xs.wx) >> 8
+			rv := (((r0*wyInv + r1*wy) >> 8) * lt.r) >> 8
+			if rv > 255 {
+				rv = 255
+			}
+
+			g0 := (uint32(srcRow0[xs.off0+1])*xs.wxInv + uint32(srcRow0[xs.off1+1])*xs.wx) >> 8
+			g1 := (uint32(srcRow1[xs.off0+1])*xs.wxInv + uint32(srcRow1[xs.off1+1])*xs.wx) >> 8
+			gv := (((g0*wyInv + g1*wy) >> 8) * lt.g) >> 8
+			if gv > 255 {
+				gv = 255
+			}
+
+			b0 := (uint32(srcRow0[xs.off0+2])*xs.wxInv + uint32(srcRow0[xs.off1+2])*xs.wx) >> 8
+			b1 := (uint32(srcRow1[xs.off0+2])*xs.wxInv + uint32(srcRow1[xs.off1+2])*xs.wx) >> 8
+			bv := (((b0*wyInv + b1*wy) >> 8) * lt.b) >> 8
+			if bv > 255 {
+				bv = 255
+			}
+
+			di := i * 3
+			if ea >= 256 {
+				dstRow[di] = uint8(rv)
+				dstRow[di+1] = uint8(gv)
+				dstRow[di+2] = uint8(bv)
+			} else {
+				eaInv := 256 - ea
+				dstRow[di] = uint8((uint32(dstRow[di])*eaInv + rv*ea) >> 8)
+				dstRow[di+1] = uint8((uint32(dstRow[di+1])*eaInv + gv*ea) >> 8)
+				dstRow[di+2] = uint8((uint32(dstRow[di+2])*eaInv + bv*ea) >> 8)
+			}
+		}
+	}
+}
+
+func drawRibbonSeamDivider(dst []byte, outW, outH int, seamCenterY float64) {
+	sy := int(math.Round(seamCenterY))
+	if sy < 2 || sy >= outH-2 {
+		return
+	}
+	lineHalf := int(float64(outW) * 0.18)
+	cx := outW / 2
+	for x := cx - lineHalf; x <= cx+lineHalf; x++ {
+		dist := math.Abs(float64(x-cx)) / float64(lineHalf)
+		alpha := uint32((1.0 - dist) * 86.0)
+		inv := 256 - alpha
+		idx := (sy*outW + x) * 3
+		dst[idx] = uint8((uint32(dst[idx])*inv + 234*alpha) >> 8)
+		dst[idx+1] = uint8((uint32(dst[idx+1])*inv + 210*alpha) >> 8)
+		dst[idx+2] = uint8((uint32(dst[idx+2])*inv + 180*alpha) >> 8)
+	}
+}
+
+// renderSingleStagePage renders one clean floating comic page onto dst with opposite-plane
+// backdrop parallax, 2.5D breathing scale, vertical reading glide, warm spotlight, and particles!
+func renderSingleStagePage(
+	dst []byte,
+	outW, outH int,
+	ps preparedVideoShot,
+	presentationMode string,
+	hasSubtitles bool,
+	readU float64,
+	tMsFloat float64,
+	impactShiftY float64,
+) {
+	drawX0, drawTopY, drawW, drawH := computeShotStagePose(ps, outW, outH, presentationMode, hasSubtitles, readU, impactShiftY)
+	blitParallaxBackdrop(dst, ps.backdrop, outW, outH, (0.5-readU)*float64(outH)*0.75)
+	lights := buildCardRowLight(ps, tMsFloat)
+	blitScaledCardSubpixel(dst, outW, outH, ps, drawX0, drawTopY, drawW, drawH, lights)
+	renderLivingAtmosphereOverlay(dst, outW, outH, 0, 0, outW, outH, ps.shot.Atmosphere, tMsFloat, ps.shot.Index)
+}
+
+func blendDualShotTransition(dst, bufA, bufB []byte, outW, outH int, mode string, u float64) {
+	if u <= 0.001 {
+		copy(dst, bufA)
+		return
+	}
+	if u >= 0.999 {
+		copy(dst, bufB)
+		return
+	}
+
+	switch mode {
+	case "page_curl":
+		// 3D cylindrical comic-book page curl from bottom-right toward top-left with paper underside flap & fold shadow!
+		p := easeInOutQuint(u)
+		maxDiag := float64(outW) + float64(outH)*0.82
+		curlLine := maxDiag * (1.0 - p)
+		shadowSpan := float64(outW) * 0.085
+		flapSpan := float64(outW) * 0.075
+
+		for y := 0; y < outH; y++ {
+			rowOff := y * outW * 3
+			yf := float64(y) * 0.82
+			for x := 0; x < outW; x++ {
+				diag := float64(x) + yf
+				idx := rowOff + x*3
+				if diag >= curlLine {
+					// Unveiled next page B with soft cast shadow right beneath the curling sheet
+					dist := diag - curlLine
+					shade := uint32(256)
+					if dist < shadowSpan {
+						s := dist / shadowSpan
+						shade = uint32(158.0 + 98.0*s*s)
+					}
+					dst[idx] = uint8((uint32(bufB[idx]) * shade) >> 8)
+					dst[idx+1] = uint8((uint32(bufB[idx+1]) * shade) >> 8)
+					dst[idx+2] = uint8((uint32(bufB[idx+2]) * shade) >> 8)
+				} else {
+					dist := curlLine - diag
+					if dist < flapSpan {
+						// Cylindrical rolled antique-paper underside (specular crest -> soft inner crease)
+						t := dist / flapSpan // 0 at leading edge -> 1 at crease
+						cyl := math.Sin(t * math.Pi)
+						paperMix := uint32((0.55 + 0.36*cyl) * 256.0)
+						inv := 256 - paperMix
+						pr := uint32(236.0 + 18.0*cyl)
+						pg := uint32(224.0 + 18.0*cyl)
+						pb := uint32(204.0 + 16.0*cyl)
+						dst[idx] = uint8((uint32(bufA[idx])*inv + pr*paperMix) >> 8)
+						dst[idx+1] = uint8((uint32(bufA[idx+1])*inv + pg*paperMix) >> 8)
+						dst[idx+2] = uint8((uint32(bufA[idx+2])*inv + pb*paperMix) >> 8)
+					} else {
+						dst[idx] = bufA[idx]
+						dst[idx+1] = bufA[idx+1]
+						dst[idx+2] = bufA[idx+2]
+					}
+				}
+			}
+		}
+
+	case "comic_slash":
+		// Signature manga diagonal ink-border + opposite-direction kinetic slide (zero neighbor duplication)!
+		p := easeInOutQuint(u)
+		maxProj := float64(outW) + float64(outH)*0.34 + 60.0
+		slashPos := p*maxProj - 30.0
+		inkHalf := 4.5
+		gleamWidth := 28.0
+		shiftA := int(math.Round(p * 26.0))
+		shiftB := int(math.Round((1.0 - p) * 26.0))
+
+		for y := 0; y < outH; y++ {
+			rowOff := y * outW * 3
+			ySkew := float64(y) * 0.34
+			ya := maxInt(0, y-shiftA/3)
+			yb := minInt(outH-1, y+shiftB/3)
+			for x := 0; x < outW; x++ {
+				proj := float64(x) + ySkew
+				idx := rowOff + x*3
+				diff := slashPos - proj
+				if math.Abs(diff) <= inkHalf {
+					dst[idx] = 20
+					dst[idx+1] = 18
+					dst[idx+2] = 22
+				} else if diff > inkHalf {
+					xb := minInt(outW-1, x+shiftB)
+					bi := (yb*outW + xb) * 3
+					if diff < inkHalf+gleamWidth {
+						g := 1.0 - (diff-inkHalf)/gleamWidth
+						ga := uint32(g * g * 140.0)
+						inv := 256 - ga
+						dst[idx] = uint8((uint32(bufB[bi])*inv + 252*ga) >> 8)
+						dst[idx+1] = uint8((uint32(bufB[bi+1])*inv + 245*ga) >> 8)
+						dst[idx+2] = uint8((uint32(bufB[bi+2])*inv + 230*ga) >> 8)
+					} else {
+						dst[idx] = bufB[bi]
+						dst[idx+1] = bufB[bi+1]
+						dst[idx+2] = bufB[bi+2]
+					}
+				} else {
+					xa := maxInt(0, x-shiftA)
+					ai := (ya*outW + xa) * 3
+					dst[idx] = bufA[ai]
+					dst[idx+1] = bufA[ai+1]
+					dst[idx+2] = bufA[ai+2]
+				}
+			}
+		}
+
+	case "flash_cut":
+		// Dramatic climax transition: tension flash peaks at u=0.36, snapping cleanly into Shot B as warm flash decays
+		if u < 0.36 {
+			f := easeInOutCubic(u / 0.36)
+			copy(dst, bufA)
+			tintCrossTransition(dst, f*0.58, color.RGBA{R: 252, G: 246, B: 235})
+		} else {
+			decay := 1.0 - easeInOutCubic((u-0.36)/0.64)
+			copy(dst, bufB)
+			tintCrossTransition(dst, decay*0.58, color.RGBA{R: 252, G: 246, B: 235})
+		}
+
+	default: // "ink_dissolve" — organic luminance-guided ink dissolve (dark ink lines emerge first!)
+		p := easeInOutCubic(u)
+		for i := 0; i+2 < len(dst); i += 3 {
+			lumB := (uint32(bufB[i])*77 + uint32(bufB[i+1])*150 + uint32(bufB[i+2])*29) >> 8
+			inkBias := (1.0 - float64(lumB)/255.0) * 0.28
+			alpha := math.Max(0.0, math.Min(1.0, p*1.28-0.28+inkBias))
+			wb := uint32(alpha * 256.0)
+			wa := 256 - wb
+			dst[i] = uint8((uint32(bufA[i])*wa + uint32(bufB[i])*wb) >> 8)
+			dst[i+1] = uint8((uint32(bufA[i+1])*wa + uint32(bufB[i+1])*wb) >> 8)
+			dst[i+2] = uint8((uint32(bufA[i+2])*wa + uint32(bufB[i+2])*wb) >> 8)
+		}
+	}
+}
+
+// renderSingleFrameRGB24 renders one exact 60fps frame at floating-point timestamp tMsFloat
+// with zero arbitrary cropping, zero horizontal panning, sub-pixel vertical Webtoon scrolling,
+// progressive horizontal reading spotlight, and dual-buffer cinema transitions (#342).
+// blitParallaxBackdrop copies bg into dst with a subtle 0.28x vertical parallax shift
+// driven by ribbon scroll camCenterY so background and foreground move on separate depth planes!
+func blitParallaxBackdrop(dst, bg []byte, outW, outH int, camCenterY float64) {
+	if len(bg) != outW*outH*3 || outH < 8 {
+		copy(dst, bg)
+		return
+	}
+	// Map camCenterY into a smooth cyclic/bounded vertical offset within +-9% of outH
+	maxShift := float64(outH) * 0.08
+	shift := math.Tanh(camCenterY/float64(maxInt(1, outH*4))) * maxShift
+	rowBytes := outW * 3
+	for y := 0; y < outH; y++ {
+		sy := float64(y)*0.86 + float64(outH)*0.07 + shift
+		y0 := minInt(outH-1, maxInt(0, int(sy)))
+		copy(dst[y*rowBytes:(y+1)*rowBytes], bg[y0*rowBytes:(y0+1)*rowBytes])
+	}
+}
+
+func renderSingleFrameRGB24(
+	dst, scratchA, scratchB []byte,
+	outW, outH int,
 	shots []preparedVideoShot,
-	tMs int,
+	seamGapPx float64,
+	presentationMode string,
+	hasSubtitles bool,
+	tMsFloat float64,
+	audioImpact float32,
 	totalDurMs int,
 ) {
 	if len(shots) == 0 {
 		return
 	}
+
 	activeIdx := len(shots) - 1
 	for i, ps := range shots {
-		if tMs < ps.shot.EndMs || i == len(shots)-1 {
+		if tMsFloat < float64(ps.shot.EndMs) || i == len(shots)-1 {
 			activeIdx = i
 			break
 		}
 	}
 	cur := shots[activeIdx]
-	localMs := maxInt(0, tMs-cur.shot.StartMs)
-	durMs := maxInt(1, cur.shot.DurationMs)
-	tNorm := math.Min(1.0, float64(localMs)/float64(durMs))
+	shotStart := float64(cur.shot.StartMs)
+	shotDur := math.Max(1.0, float64(cur.shot.DurationMs))
+	localMs := math.Max(0, math.Min(shotDur, tMsFloat-shotStart))
+	transMs := shotTransitionDurMs(cur.shot.DurationMs)
+	hasNext := activeIdx+1 < len(shots)
 
-	copy(dst, cur.backdrop)
+	// Check if we are inside the cross-shot transition window into shots[activeIdx+1]
+	inTransition := hasNext && localMs >= (shotDur-transMs)
+	transU := 0.0
+	nextTransition := ""
+	if inTransition {
+		transU = math.Max(0, math.Min(1.0, (localMs-(shotDur-transMs))/transMs))
+		nextTransition = shots[activeIdx+1].transition
+	}
 
-	cx, cy, zoom, _ := evalCameraAt(cur.shot.CameraKeyframes, tNorm)
+	readSpanMs := shotDur
+	if hasNext {
+		readSpanMs = math.Max(100.0, shotDur-transMs)
+	}
+	readU := math.Min(1.0, localMs/readSpanMs)
 
-	// Damped impact micro-shake at shot start for climax / crash_push shots
-	var shakeX, shakeY float64
-	if cur.shot.ImpactFlash && localMs < 320 {
-		u := float64(localMs) / 320.0
-		amp := (1.0 - u) * (1.0 - u) * 14.0
-		shakeX = math.Sin(float64(localMs)*0.11) * amp
-		shakeY = math.Cos(float64(localMs)*0.15) * amp * 0.7
+	// Subtle sub-pixel audio-reactive thud on heavy Foley hits (e.g. door crash / pipe slam)
+	impactShiftY := 0.0
+	if audioImpact > 0.12 && !inTransition {
+		impactShiftY = math.Sin(tMsFloat*0.085) * float64(audioImpact) * 3.4
+	}
+
+	if !inTransition {
+		// Clean 2.5D Cinema Stage: ZERO chopped neighbor pages cluttering top/bottom!
+		renderSingleStagePage(dst, outW, outH, cur, presentationMode, hasSubtitles, readU, tMsFloat, impactShiftY)
 	} else {
-		// Subtle organic handheld breathing (eliminates frozen digital look)
-		tSec := float64(tMs) / 1000.0
-		shakeX = math.Sin(tSec*1.35+float64(activeIdx)) * 2.2
-		shakeY = math.Cos(tSec*1.05+float64(activeIdx)*1.7) * 1.8
-	}
+		nxt := shots[activeIdx+1]
+		if nextTransition == "scroll_glide" && presentationMode != "page_spotlight" {
+			// Seamless C1-continuous Webtoon Vertical Scroll:
+			// cur exits smoothly upward from its exact end pose while nxt glides upward from off-screen into its exact start pose!
+			glideE := easeInOutQuint(transU)
+			blendBackdrops(scratchA, cur.backdrop, nxt.backdrop, glideE)
+			blitParallaxBackdrop(dst, scratchA, outW, outH, (0.5-glideE)*float64(outH)*1.1)
 
-	srcW := float64(cur.src.Bounds().Dx())
-	srcH := float64(cur.src.Bounds().Dy())
-	srcAspect := srcW / math.Max(1, srcH)
+			curX0, curEndTopY, curW, curH := computeShotStagePose(cur, outW, outH, presentationMode, hasSubtitles, 1.0, 0)
+			nxtX0, nxtStartTopY, nxtW, nxtH := computeShotStagePose(nxt, outW, outH, presentationMode, hasSubtitles, 0.0, 0)
 
-	// Stage card layout:
-	// - Tall 9:16 images (~0.56) fill almost the full stage (top-aligned above subtitle bar);
-	// - 3:4 / 1:1 / 4:3 hand-drawn cards sit cleanly in the upper cinema stage (y=136..1480)
-	//   leaving y=1500..1860 completely open for non-occluding safe-zone subtitles!
-	var stageX0, stageY0, stageW, stageH int
-	if srcAspect < 0.64 {
-		stageW = outW
-		stageH = outH
-		stageX0 = 0
-		stageY0 = 0
-	} else {
-		stageW = outW - 64 // 1016px wide on 1080 canvas
-		stageH = int(math.Round(float64(stageW) / math.Max(0.72, math.Min(1.35, srcAspect))))
-		maxStageH := int(float64(outH) * 0.71) // <= 1363px so bottom 550px is clear for subtitles
-		if stageH > maxStageH {
-			stageH = maxStageH
-			stageW = int(math.Round(float64(stageH) * srcAspect))
-		}
-		stageX0 = (outW - stageW) / 2
-		stageY0 = maxInt(118, (int(float64(outH)*0.78)-stageH)/2+36)
-	}
+			scrollDist := math.Max(curEndTopY+curH+28.0, (float64(outH)+28.0)-nxtStartTopY)
+			curTopY := curEndTopY - scrollDist*glideE
+			nxtTopY := nxtStartTopY + scrollDist*(1.0-glideE)
 
-	stageX0 = minInt(outW-16, maxInt(0, stageX0+int(math.Round(shakeX))))
-	stageY0 = minInt(outH-16, maxInt(0, stageY0+int(math.Round(shakeY))))
-	if stageX0+stageW > outW {
-		stageW = outW - stageX0
-	}
-	if stageY0+stageH > outH {
-		stageH = outH - stageY0
-	}
+			curLights := buildCardRowLight(cur, tMsFloat)
+			nxtLights := buildCardRowLight(nxt, float64(nxt.shot.StartMs))
+			blitScaledCardSubpixel(dst, outW, outH, cur, curX0, curTopY, curW, curH, curLights)
+			blitScaledCardSubpixel(dst, outW, outH, nxt, nxtX0, nxtTopY, nxtW, nxtH, nxtLights)
 
-	// Draw subtle warm-paper/ink frame border around non-fullscreen stage card
-	if stageW < outW {
-		drawCardFrameBorder(dst, outW, outH, stageX0, stageY0, stageW, stageH)
-	}
+			seamY := ((curTopY + curH) + nxtTopY) * 0.5
+			drawRibbonSeamDivider(dst, outW, outH, seamY)
 
-	// Compute visible crop window in source image coordinates with aspect-ratio preservation
-	stageAspect := float64(stageW) / math.Max(1, float64(stageH))
-	var winW, winH float64
-	if srcAspect > stageAspect {
-		winH = srcH / zoom
-		winW = winH * stageAspect
-	} else {
-		winW = srcW / zoom
-		winH = winW / stageAspect
-	}
-	winX0 := cx*srcW - winW*0.5
-	winY0 := cy*srcH - winH*0.5
-	winX0 = math.Max(0, math.Min(srcW-winW, winX0))
-	winY0 = math.Max(0, math.Min(srcH-winH, winY0))
-
-	// Fast sub-pixel bilinear sampling of source RGBA into dst RGB24!
-	pix := cur.src.Pix
-	stride := cur.src.Stride
-	maxSX := cur.src.Bounds().Dx() - 1
-	maxSY := cur.src.Bounds().Dy() - 1
-	invStageW := winW / math.Max(1, float64(stageW-1))
-	invStageH := winH / math.Max(1, float64(stageH-1))
-
-	for dy := 0; dy < stageH; dy++ {
-		sy := winY0 + float64(dy)*invStageH
-		y0 := int(sy)
-		if y0 < 0 {
-			y0 = 0
-		} else if y0 > maxSY {
-			y0 = maxSY
-		}
-		y1 := y0 + 1
-		if y1 > maxSY {
-			y1 = maxSY
-		}
-		wy := uint32((sy - float64(y0)) * 256.0)
-		wyInv := 256 - wy
-		row0 := y0 * stride
-		row1 := y1 * stride
-		dstRow := ((stageY0+dy)*outW + stageX0) * 3
-
-		for dx := 0; dx < stageW; dx++ {
-			sx := winX0 + float64(dx)*invStageW
-			x0 := int(sx)
-			if x0 < 0 {
-				x0 = 0
-			} else if x0 > maxSX {
-				x0 = maxSX
+			atmosOwner := cur
+			atmosIdx := activeIdx
+			if glideE >= 0.5 {
+				atmosOwner = nxt
+				atmosIdx = activeIdx + 1
 			}
-			x1 := x0 + 1
-			if x1 > maxSX {
-				x1 = maxSX
-			}
-			wx := uint32((sx - float64(x0)) * 256.0)
-			wxInv := 256 - wx
-
-			w00 := wxInv * wyInv
-			w10 := wx * wyInv
-			w01 := wxInv * wy
-			w11 := wx * wy
-
-			o00 := row0 + x0*4
-			o10 := row0 + x1*4
-			o01 := row1 + x0*4
-			o11 := row1 + x1*4
-
-			di := dstRow + dx*3
-			dst[di] = uint8((uint32(pix[o00])*w00 + uint32(pix[o10])*w10 + uint32(pix[o01])*w01 + uint32(pix[o11])*w11) >> 16)
-			dst[di+1] = uint8((uint32(pix[o00+1])*w00 + uint32(pix[o10+1])*w10 + uint32(pix[o01+1])*w01 + uint32(pix[o11+1])*w11) >> 16)
-			dst[di+2] = uint8((uint32(pix[o00+2])*w00 + uint32(pix[o10+2])*w10 + uint32(pix[o01+2])*w01 + uint32(pix[o11+2])*w11) >> 16)
-		}
-	}
-
-	// Living hand-drawn atmosphere overlay (snow / rain / embers / candle / dust)
-	renderLivingAtmosphereOverlay(dst, outW, outH, stageX0, stageY0, stageW, stageH, cur.shot.Atmosphere, tMs, activeIdx)
-
-	// Crisp 150ms cross-shot transition fade/flash at shot boundary + cliffhanger dim-out
-	if activeIdx > 0 && localMs < 140 {
-		alpha := (1.0 - float64(localMs)/140.0) * 0.32
-		tintCrossTransition(dst, alpha, color.RGBA{R: 14, G: 14, B: 18})
-	}
-	if cur.shot.ImpactFlash && localMs < 110 {
-		flash := (1.0 - float64(localMs)/110.0) * 0.46
-		tintCrossTransition(dst, flash, color.RGBA{R: 252, G: 247, B: 238})
-	}
-	if activeIdx == len(shots)-1 && totalDurMs > 1200 && tMs > totalDurMs-900 {
-		u := float64(tMs-(totalDurMs-900)) / 900.0
-		tintCrossTransition(dst, u*u*0.62, color.RGBA{R: 8, G: 8, B: 12})
-	}
-}
-
-func drawCardFrameBorder(dst []byte, outW, outH, x0, y0, w, h int) {
-	pad := 4
-	bx0 := maxInt(0, x0-pad)
-	by0 := maxInt(0, y0-pad)
-	bx1 := minInt(outW-1, x0+w+pad)
-	by1 := minInt(outH-1, y0+h+pad)
-	// Warm subtle antique-paper border frame (rgba(235, 224, 208, 0.38))
-	for y := by0; y < by1; y++ {
-		if y >= y0 && y < y0+h {
-			for _, xr := range [][2]int{{bx0, x0}, {x0 + w, bx1}} {
-				for x := xr[0]; x < xr[1]; x++ {
-					i := (y*outW + x) * 3
-					dst[i] = uint8((uint32(dst[i])*158 + 232*98) >> 8)
-					dst[i+1] = uint8((uint32(dst[i+1])*158 + 220*98) >> 8)
-					dst[i+2] = uint8((uint32(dst[i+2])*158 + 202*98) >> 8)
-				}
-			}
+			renderLivingAtmosphereOverlay(dst, outW, outH, 0, 0, outW, outH, atmosOwner.shot.Atmosphere, tMsFloat, atmosIdx)
 		} else {
-			for x := bx0; x < bx1; x++ {
-				i := (y*outW + x) * 3
-				dst[i] = uint8((uint32(dst[i])*158 + 232*98) >> 8)
-				dst[i+1] = uint8((uint32(dst[i+1])*158 + 220*98) >> 8)
-				dst[i+2] = uint8((uint32(dst[i+2])*158 + 202*98) >> 8)
-			}
+			// Dual-buffer cinema transition (page_curl / comic_slash / ink_dissolve / flash_cut):
+			// Each buffer holds ONLY its own clean page -> ZERO duplicate bubble ghosting!
+			renderSingleStagePage(scratchA, outW, outH, cur, presentationMode, hasSubtitles, 1.0, tMsFloat, 0)
+			renderSingleStagePage(scratchB, outW, outH, nxt, presentationMode, hasSubtitles, 0.0, float64(nxt.shot.StartMs), 0)
+			blendDualShotTransition(dst, scratchA, scratchB, outW, outH, nextTransition, transU)
 		}
+	}
+
+	if audioImpact > 0.35 && !inTransition {
+		tintCrossTransition(dst, float64(audioImpact-0.35)*0.16, color.RGBA{R: 252, G: 245, B: 232})
+	}
+
+	// Opening 320ms ink fade-in & closing 850ms cliffhanger dim-out
+	if activeIdx == 0 && tMsFloat < 320.0 {
+		u := 1.0 - easeInOutCubic(tMsFloat/320.0)
+		tintCrossTransition(dst, u*0.65, color.RGBA{R: 10, G: 10, B: 14})
+	}
+	if activeIdx == len(shots)-1 && totalDurMs > 1400 && tMsFloat > float64(totalDurMs)-850.0 {
+		u := easeInOutCubic((tMsFloat - (float64(totalDurMs) - 850.0)) / 850.0)
+		tintCrossTransition(dst, u*0.58, color.RGBA{R: 8, G: 8, B: 12})
 	}
 }
 
@@ -756,11 +1290,11 @@ func blendDisc(dst []byte, outW, outH int, cx, cy, radius float64, r, g, b uint8
 	}
 }
 
-func renderLivingAtmosphereOverlay(dst []byte, outW, outH, sx0, sy0, sw, sh int, mode string, tMs int, seed int) {
-	if mode == "" || mode == "none" {
+func renderLivingAtmosphereOverlay(dst []byte, outW, outH, sx0, sy0, sw, sh int, mode string, tMsFloat float64, seed int) {
+	if mode == "" || mode == "none" || sw <= 0 || sh <= 0 {
 		return
 	}
-	t := float64(tMs) / 1000.0
+	t := tMsFloat / 1000.0
 	hash := func(i int) float64 {
 		h := uint32(i*747796405 + seed*2891336453 + 1013904223)
 		h = ((h >> ((h >> 28) + 4)) ^ h) * 277803737
@@ -770,20 +1304,20 @@ func renderLivingAtmosphereOverlay(dst []byte, outW, outH, sx0, sy0, sw, sh int,
 
 	switch mode {
 	case "snow":
-		for i := 0; i < 54; i++ {
-			speedY := 95.0 + hash(i*3+1)*135.0
-			driftAmp := 18.0 + hash(i*3+2)*26.0
-			rad := 2.2 + hash(i*5)*3.8
-			px := float64(sx0) + math.Mod(hash(i)*float64(sw)+math.Sin(t*1.3+float64(i))*driftAmp+float64(sw), float64(sw))
+		for i := 0; i < 46; i++ {
+			speedY := 85.0 + hash(i*3+1)*115.0
+			driftAmp := 16.0 + hash(i*3+2)*22.0
+			rad := 2.0 + hash(i*5)*3.4
+			px := float64(sx0) + math.Mod(hash(i)*float64(sw)+math.Sin(t*1.2+float64(i))*driftAmp+float64(sw), float64(sw))
 			py := float64(sy0) + math.Mod(hash(i*7)*float64(sh)+t*speedY, float64(sh))
-			blendDisc(dst, outW, outH, px, py, rad, 248, 250, 255, 0.52)
+			blendDisc(dst, outW, outH, px, py, rad, 248, 250, 255, 0.44)
 		}
 	case "rain":
-		for i := 0; i < 68; i++ {
-			speedY := 680.0 + hash(i*3)*380.0
-			px := float64(sx0) + math.Mod(hash(i)*float64(sw)-t*120.0+float64(sw)*10, float64(sw))
+		for i := 0; i < 58; i++ {
+			speedY := 640.0 + hash(i*3)*340.0
+			px := float64(sx0) + math.Mod(hash(i)*float64(sw)-t*110.0+float64(sw)*10, float64(sw))
 			py := float64(sy0) + math.Mod(hash(i*5)*float64(sh)+t*speedY, float64(sh))
-			length := int(22 + hash(i*9)*24)
+			length := int(20 + hash(i*9)*20)
 			for s := 0; s < length; s++ {
 				rx := int(px) - s/4
 				ry := int(py) + s
@@ -791,40 +1325,39 @@ func renderLivingAtmosphereOverlay(dst []byte, outW, outH, sx0, sy0, sw, sh int,
 					continue
 				}
 				idx := (ry*outW + rx) * 3
-				dst[idx] = uint8((uint32(dst[idx])*205 + 210*51) >> 8)
-				dst[idx+1] = uint8((uint32(dst[idx+1])*205 + 225*51) >> 8)
-				dst[idx+2] = uint8((uint32(dst[idx+2])*205 + 245*51) >> 8)
+				dst[idx] = uint8((uint32(dst[idx])*214 + 210*42) >> 8)
+				dst[idx+1] = uint8((uint32(dst[idx+1])*214 + 225*42) >> 8)
+				dst[idx+2] = uint8((uint32(dst[idx+2])*214 + 245*42) >> 8)
 			}
 		}
 	case "embers":
-		for i := 0; i < 42; i++ {
-			speedY := 75.0 + hash(i*3)*115.0
-			px := float64(sx0) + math.Mod(hash(i)*float64(sw)+math.Sin(t*2.1+float64(i))*24.0+float64(sw), float64(sw))
+		for i := 0; i < 36; i++ {
+			speedY := 68.0 + hash(i*3)*98.0
+			px := float64(sx0) + math.Mod(hash(i)*float64(sw)+math.Sin(t*1.9+float64(i))*22.0+float64(sw), float64(sw))
 			py := float64(sy0+sh) - math.Mod(hash(i*11)*float64(sh)+t*speedY, float64(sh))
-			rad := 2.0 + hash(i*13)*3.4
-			flicker := 0.38 + 0.34*math.Sin(t*6.5+float64(i))
+			rad := 1.9 + hash(i*13)*3.0
+			flicker := 0.34 + 0.30*math.Sin(t*5.8+float64(i))
 			blendDisc(dst, outW, outH, px, py, rad, 255, uint8(135+hash(i*2)*85), 48, flicker)
 		}
 	case "candle":
-		// Subtle warm flickering candlelight glow + drifting warm dust motes
-		flick := 0.05 + 0.03*math.Sin(t*5.2) + 0.015*math.Sin(t*11.7)
-		blendDisc(dst, outW, outH, float64(sx0+sw/2), float64(sy0+sh/2), float64(sw)*0.55, 255, 198, 128, flick)
-		for i := 0; i < 24; i++ {
-			px := float64(sx0) + math.Mod(hash(i)*float64(sw)+math.Sin(t*0.8+float64(i))*22.0+float64(sw), float64(sw))
-			py := float64(sy0+sh) - math.Mod(hash(i*5)*float64(sh)+t*28.0, float64(sh))
-			blendDisc(dst, outW, outH, px, py, 2.4+hash(i*9)*2.2, 255, 226, 168, 0.34)
+		flick := 0.035 + 0.02*math.Sin(t*4.6) + 0.01*math.Sin(t*9.8)
+		blendDisc(dst, outW, outH, float64(sx0+sw/2), float64(sy0+sh/2), float64(sw)*0.52, 255, 198, 128, flick)
+		for i := 0; i < 20; i++ {
+			px := float64(sx0) + math.Mod(hash(i)*float64(sw)+math.Sin(t*0.75+float64(i))*20.0+float64(sw), float64(sw))
+			py := float64(sy0+sh) - math.Mod(hash(i*5)*float64(sh)+t*24.0, float64(sh))
+			blendDisc(dst, outW, outH, px, py, 2.2+hash(i*9)*2.0, 255, 226, 168, 0.28)
 		}
 	default: // dust
-		for i := 0; i < 28; i++ {
-			px := float64(sx0) + math.Mod(hash(i)*float64(sw)+t*(12.0+hash(i*3)*18.0), float64(sw))
-			py := float64(sy0) + math.Mod(hash(i*7)*float64(sh)+math.Sin(t*0.9+float64(i))*20.0+float64(sh), float64(sh))
-			blendDisc(dst, outW, outH, px, py, 2.0+hash(i*11)*2.5, 250, 242, 224, 0.30)
+		for i := 0; i < 22; i++ {
+			px := float64(sx0) + math.Mod(hash(i)*float64(sw)+t*(10.0+hash(i*3)*15.0), float64(sw))
+			py := float64(sy0) + math.Mod(hash(i*7)*float64(sh)+math.Sin(t*0.85+float64(i))*18.0+float64(sh), float64(sh))
+			blendDisc(dst, outW, outH, px, py, 1.9+hash(i*11)*2.2, 250, 242, 224, 0.25)
 		}
 	}
 }
 
-// renderMotionComicMP4 encodes a complete 1080x1920 H.264 + AAC .mp4 video and .srt file
-// from a prepared NovelVideoTimeline, reporting live progress via onProgress(0..100, stage).
+// renderMotionComicMP4 encodes a complete 1080x1920 @ 60fps H.264 + AAC .mp4 video
+// (and optional external .srt) from a NovelVideoTimeline (#342).
 func renderMotionComicMP4(
 	ctx context.Context,
 	workDir string,
@@ -850,55 +1383,75 @@ func renderMotionComicMP4(
 		return err
 	}
 
-	outW := tl.Config.Width
-	outH := tl.Config.Height
-	fps := tl.Config.FPS
-	if outW <= 0 {
-		outW = 1080
-	}
-	if outH <= 0 {
-		outH = 1920
-	}
-	if fps <= 0 {
-		fps = 30
-	}
+	cfg := NormalizeNovelVideoConfig(tl.Config)
+	outW := cfg.Width
+	outH := cfg.Height
+	fps := cfg.FPS
+	hasSubtitles := cfg.SubtitleStyle != "none"
 
 	if onProgress != nil {
-		onProgress(12, "正在加载高清手绘分镜与构建景深舞台…")
+		onProgress(12, "正在高精度重采样漫剧长卷与构建 60fps 追光舞台…")
 	}
 
+	seamGapPx := math.Round(float64(outH) * 0.032)
+	ribbonCursorY := 0.0
 	prepared := make([]preparedVideoShot, 0, len(tl.Shots))
-	for _, sh := range tl.Shots {
+
+	for idx, sh := range tl.Shots {
 		rgba, lErr := loadSlideRGBA(sh.ImagePath)
 		if lErr != nil {
 			continue
 		}
-		prepared = append(prepared, preparedVideoShot{
-			shot:     sh,
-			src:      rgba,
-			backdrop: buildMoodBackdropRGB(rgba, outW, outH),
-		})
+		cardW, cardH, cardX0 := computeCardDimensions(rgba.Bounds().Dx(), rgba.Bounds().Dy(), outW, outH, cfg.PresentationMode, hasSubtitles)
+		bands := sh.ReadingBands
+		if len(bands) == 0 {
+			bands = detectHorizontalReadingBands(rgba, sh.Layout, sh.Role)
+		}
+		spotMode := strings.ToLower(strings.TrimSpace(sh.SpotlightMode))
+		if spotMode == "" {
+			spotMode = cfg.SpotlightMode
+		}
+		trans := canonicalizeShotTransition(sh.CameraPreset, cfg.PresentationMode, idx)
+
+		ps := preparedVideoShot{
+			shot:          sh,
+			transition:    trans,
+			spotlightMode: spotMode,
+			bands:         bands,
+			cardW:         cardW,
+			cardH:         cardH,
+			cardX0:        cardX0,
+			cardRGB:       resampleCardRGB24(rgba, cardW, cardH),
+			backdrop:      buildMoodBackdropRGB(rgba, outW, outH),
+			ribbonTopY:    ribbonCursorY,
+			ribbonBotY:    ribbonCursorY + float64(cardH),
+		}
+		ribbonCursorY = ps.ribbonBotY + seamGapPx
+		prepared = append(prepared, ps)
 	}
 	if len(prepared) == 0 {
 		return fmt.Errorf("无法读取任何已完成的分镜图片文件")
 	}
 
-	// Write companion .srt and burn-in .ass inside workDir (relative filename avoids Windows drive colon issues in -vf ass=subtitles.ass!)
+	// Export companion .srt alongside MP4; only burn ASS subtitles onto video when SubtitleStyle != "none"!
 	srtContent := buildSRTContent(tl.Subtitles)
 	if outSRTPath != "" && srtContent != "" {
 		_ = os.WriteFile(outSRTPath, []byte(srtContent), 0o644)
 	}
-	assContent := buildASSContent(outW, outH, tl.OpeningHookText, tl.Subtitles, tl.Config.SubtitleStyle)
 	hasASS := false
-	if assContent != "" {
-		assPath := filepath.Join(workDir, "subtitles.ass")
-		if wErr := os.WriteFile(assPath, []byte(assContent), 0o644); wErr == nil {
-			hasASS = true
+	if hasSubtitles {
+		assContent := buildASSContent(outW, outH, tl.OpeningHookText, tl.Subtitles, cfg.SubtitleStyle)
+		if assContent != "" {
+			assPath := filepath.Join(workDir, "subtitles.ass")
+			if wErr := os.WriteFile(assPath, []byte(assContent), 0o644); wErr == nil {
+				hasASS = true
+			}
 		}
 	}
 
 	totalFrames := maxInt(fps, int(math.Ceil((float64(tl.TotalDurationMs)/1000.0)*float64(fps))))
 	absAudio, _ := filepath.Abs(tl.MasterAudioPath)
+	impactEnv := extractAudioImpactEnvelope(ctx, absAudio, fps, totalFrames)
 	absOutMP4, _ := filepath.Abs(outMP4Path)
 	tmpOutMP4 := absOutMP4 + ".part.mp4"
 	_ = os.Remove(tmpOutMP4)
@@ -918,7 +1471,9 @@ func renderMotionComicMP4(
 	ffArgs = append(ffArgs,
 		"-c:v", "libx264",
 		"-preset", "veryfast",
-		"-crf", "20",
+		"-crf", "22",
+		"-maxrate", "6500k",
+		"-bufsize", "13000k",
 		"-pix_fmt", "yuv420p",
 		"-c:a", "aac",
 		"-b:a", "192k",
@@ -942,16 +1497,20 @@ func renderMotionComicMP4(
 		return fmt.Errorf("启动 ffmpeg 失败：%w", err)
 	}
 
-	// Parallel batch frame rendering across CPU cores while preserving exact frame order!
 	workers := minInt(8, maxInt(2, runtime.NumCPU()))
 	batchSize := workers * 2
 	frameBytes := outW * outH * 3
 	batchBufs := make([][]byte, batchSize)
+	scratchABufs := make([][]byte, batchSize)
+	scratchBBufs := make([][]byte, batchSize)
 	for i := range batchBufs {
 		batchBufs[i] = make([]byte, frameBytes)
+		scratchABufs[i] = make([]byte, frameBytes)
+		scratchBBufs[i] = make([]byte, frameBytes)
 	}
 
 	var writeErr error
+	fpsFloat := float64(fps)
 	for baseFrame := 0; baseFrame < totalFrames; baseFrame += batchSize {
 		if ctx.Err() != nil {
 			writeErr = ctx.Err()
@@ -967,8 +1526,17 @@ func renderMotionComicMP4(
 				defer wg.Done()
 				defer func() { <-sem }()
 				fIdx := baseFrame + off
-				tMs := (fIdx * 1000) / fps
-				renderSingleFrameRGB24(batchBufs[off], outW, outH, prepared, tMs, tl.TotalDurationMs)
+				tMsFloat := (float64(fIdx) * 1000.0) / fpsFloat
+				var imp float32
+				if fIdx >= 0 && fIdx < len(impactEnv) {
+					imp = impactEnv[fIdx]
+				}
+				renderSingleFrameRGB24(
+					batchBufs[off], scratchABufs[off], scratchBBufs[off],
+					outW, outH, prepared, seamGapPx,
+					cfg.PresentationMode, hasSubtitles,
+					tMsFloat, imp, tl.TotalDurationMs,
+				)
 			}(offset)
 		}
 		wg.Wait()
@@ -984,7 +1552,7 @@ func renderMotionComicMP4(
 		}
 		if onProgress != nil {
 			pct := 20 + int((float64(baseFrame+count)/float64(totalFrames))*74.0)
-			onProgress(minInt(95, pct), fmt.Sprintf("正在渲染动态漫分格运镜帧 (%d/%d)…", baseFrame+count, totalFrames))
+			onProgress(minInt(95, pct), fmt.Sprintf("正在渲染 60fps 条漫追光帧 (%d/%d)…", baseFrame+count, totalFrames))
 		}
 	}
 
@@ -1004,7 +1572,7 @@ func renderMotionComicMP4(
 		return err
 	}
 	if onProgress != nil {
-		onProgress(100, "漫剧成片 MP4 压制完成！")
+		onProgress(100, "60fps 有声条漫 MP4 压制完成！")
 	}
 	return nil
 }
