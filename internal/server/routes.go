@@ -168,6 +168,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/canvas/topics/import-file", s.h(s.canvasTopicsImportFile))
 	m.HandleFunc("GET /api/canvas/batches", s.h(s.canvasBatchList))
 	m.HandleFunc("POST /api/canvas/batch/start", s.h(s.canvasBatchStart))
+	m.HandleFunc("POST /api/canvas/batch/autopilot", s.h(s.canvasBatchAutopilot))
 	m.HandleFunc("GET /api/canvas/batch/{id}", s.h(s.canvasBatchGet))
 	m.HandleFunc("POST /api/canvas/batch/{id}/pause", s.h(s.canvasBatchPause))
 	m.HandleFunc("POST /api/canvas/batch/{id}/resume", s.h(s.canvasBatchResume))

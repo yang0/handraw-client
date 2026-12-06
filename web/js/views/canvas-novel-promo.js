@@ -422,6 +422,8 @@ export function normalizeNovelPromoNode(n, catalog) {
       comicBubble: n.comicBubble !== false,
       ratio: String(n.ratio || "3:4"),
       onError: n.onError === "skip" ? "skip" : "pause",
+      autopilotCount: clampInt(n.autopilotCount, 1, 50, 10),
+      autoCoreCharacterRefs: Boolean(n.autoCoreCharacterRefs),
       ipRefMode: ["auto", "all", "none"].includes(n.ipRefMode) ? n.ipRefMode : "all",
       modelRef: String(n.modelRef || ""),
       resolution: ["1k", "2k", "4k"].includes(n.resolution) ? n.resolution : "1k",
@@ -6003,17 +6005,24 @@ export function createNovelPromoController({
       const pct = stats.totalImages > 0
         ? Math.round(((stats.doneImages || 0) / stats.totalImages) * 100)
         : (stats.enabled > 0 ? Math.round((((stats.done || 0) + (stats.partial || 0)) / stats.enabled) * 100) : 0);
+      const quotaActive = Number(batch.runQuotaRemaining || 0) > 0;
+      const quotaTotal = Number(batch.runQuotaTarget || 0) || (Number(batch.runQuotaCompleted || 0) + Number(batch.runQuotaRemaining || 0));
       progressBox = el("div", { class: "col", style: { gap: "4px", padding: "8px 10px", borderRadius: "8px", background: "var(--paper)", border: "1px solid var(--line)" } },
-        el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", fontSize: "12px" } },
-          el("strong", null, batch.status === "paused_plan_review" ? "📋 分镜已就绪，待审阅出图" : (isRunning ? "⚡ 正在生成推文…" : `状态：${batch.status}`)),
+        el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", fontSize: "12px", gap: "6px", flexWrap: "wrap" } },
+          el("strong", null, quotaActive
+            ? `🚀 定额连跑中 (${batch.runQuotaCompleted || 0}/${quotaTotal} 篇)`
+            : (batch.status === "paused_plan_review" ? "📋 分镜已就绪，待审阅出图" : (isRunning ? "⚡ 正在生成推文…" : `状态：${batch.status}`))),
           el("span", { class: "mono muted" }, `${stats.done || 0}/${stats.enabled || 0} 集 · ${stats.doneImages || 0}/${stats.totalImages || 0} 图`)
         ),
         el("div", { class: "pc-xhs-progress-track" },
           el("div", { class: "pc-xhs-progress-fill", style: { width: `${Math.min(100, Math.max(4, pct))}%` } })
-        )
+        ),
+        batch.autopilotStage ? el("div", { class: "muted", style: { fontSize: "11px", color: "var(--accent)" } }, batch.autopilotStage) : null,
+        (!isRunning && batch.pauseReason) ? el("div", { class: "muted", style: { fontSize: "11px", lineHeight: "1.4" } }, batch.pauseReason) : null
       );
     }
 
+    const apCountLabel = clampInt(node.autopilotCount || batch?.runQuotaTarget || 10, 1, 50, 10);
     const actions = el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } });
     if (isRunning) {
       actions.appendChild(el("button", {
@@ -6030,6 +6039,12 @@ export function createNovelPromoController({
       actions.appendChild(el("button", {
         type: "button",
         class: "btn btn-sm",
+        title: "前两篇参数调优满意后，按当前锁定参数定量连续制作 N 篇（支持全本书源自动顺延切段），跑满自动暂停验收",
+        onClick: () => xhsBatch.openAutopilotModal(node),
+      }, `🚀 连做 ${apCountLabel} 篇`));
+      actions.appendChild(el("button", {
+        type: "button",
+        class: "btn btn-sm",
         onClick: () => xhsBatch.startOrSyncBatch(node),
       }, "↻ 重新启动"));
     } else {
@@ -6039,6 +6054,12 @@ export function createNovelPromoController({
         style: { flex: "1" },
         onClick: () => xhsBatch.startOrSyncBatch(node),
       }, node.gateMode === "plan_first" ? "🎬 规划分镜脚本" : "▶ 启动推文生成"));
+      actions.appendChild(el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        title: "前两篇参数调优满意后，按当前锁定参数定量连续制作 N 篇（支持全本书源自动顺延切段），跑满自动暂停验收",
+        onClick: () => xhsBatch.openAutopilotModal(node),
+      }, `🚀 连做 ${apCountLabel} 篇`));
     }
 
     if (node.batchId) {

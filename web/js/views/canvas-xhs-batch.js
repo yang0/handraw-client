@@ -5,7 +5,12 @@ import { preflightGeneratePermissions } from "../economy.js";
 import { openSharedSkillPickerModal } from "../skills-ui.js";
 import { buildGroupedModelSelect } from "./create.js";
 import { RATIOS, isComicStoryboardLayout, openResourceDialog, randomFreeStyleCode, randomFreeStyleCodes, resourceId, resourceName } from "./studio-controls.js";
-import { buildNovelBibleFromNode } from "./canvas-novel-promo.js";
+import {
+  buildNovelBibleFromNode,
+  normalizeNovelCharacterItem,
+  normalizeNovelPropItem,
+  normalizeNovelSceneItem,
+} from "./canvas-novel-promo.js";
 
 function isBatchRunnerNode(n) {
   return Boolean(n && (n.type === "batch_runner" || n.type === "novel_director"));
@@ -539,12 +544,177 @@ export function createXhsBatchController({
     };
   }
 
+  function syncNovelGraphFromAutopilotBatch(batch) {
+    if (!batch || batch.workflowKind !== "novel_promo") return false;
+    const nodes = state.graph?.nodes || [];
+    const rNode = nodes.find((n) => n.type === "novel_director" && (n.batchId === batch.id || (batch.nodeId && n.id === batch.nodeId)));
+    if (!rNode) return false;
+    const bkNode = upstreamNodesOf(rNode.id, "novel_book")[0] || nodes.find((n) => n.type === "novel_book");
+    const sNode = upstreamNodesOf(rNode.id, "novel_source")[0] || nodes.find((n) => n.type === "novel_source");
+    const bNode = upstreamNodesOf(rNode.id, "novel_bible")[0] || nodes.find((n) => n.type === "novel_bible");
+
+    let changed = false;
+    const ap = batch.novelAutopilot;
+    if (ap && ap.lastSliceEndRune > 0) {
+      if (bkNode && ap.lastSliceEndRune > Number(bkNode.sliceEndRune || 0)) {
+        bkNode.sliceStartRune = Number(ap.lastSliceStartRune || 0);
+        bkNode.sliceEndRune = Number(ap.lastSliceEndRune || 0);
+        if (ap.lastSliceLabel) bkNode.sliceLabel = ap.lastSliceLabel;
+        changed = true;
+      }
+      if (sNode && ap.lastSliceEndRune > Number(sNode.sliceEndRune || 0)) {
+        sNode.sliceStartRune = Number(ap.lastSliceStartRune || 0);
+        sNode.sliceEndRune = Number(ap.lastSliceEndRune || 0);
+        if (ap.lastSliceLabel) sNode.sliceLabel = ap.lastSliceLabel;
+        changed = true;
+      }
+    }
+
+    if (sNode && Array.isArray(batch.items) && batch.items.length > 0) {
+      const curEps = Array.isArray(sNode.episodes) ? sNode.episodes : [];
+      const curById = new Map(curEps.map((e) => [e.id, e]));
+      const hasNewAppended = batch.items.some((it) => it.autoAppended && !curById.has(it.id));
+      if (hasNewAppended || batch.items.length > curEps.length) {
+        sNode.episodes = batch.items.map((it, idx) => {
+          const prev = curById.get(it.id) || {};
+          return {
+            ...prev,
+            id: it.id,
+            index: idx,
+            topic: it.topic || prev.topic || "",
+            sourceLabel: it.sourceLabel || prev.sourceLabel || "",
+            openingHook: it.openingHook || prev.openingHook || "",
+            angle: it.angle || prev.angle || "",
+            sourceExcerpt: it.sourceExcerpt || prev.sourceExcerpt || "",
+            payoff: it.payoff || prev.payoff || "",
+            cliffhanger: it.cliffhanger || prev.cliffhanger || "",
+            suspense: it.suspense || prev.suspense || "",
+            imageCount: it.imageCount || prev.imageCount || 7,
+            styleOverride: it.styleOverride || prev.styleOverride || "",
+            autoAppended: Boolean(it.autoAppended || prev.autoAppended),
+            enabled: it.enabled !== false,
+            status: it.status || prev.status || "pending",
+          };
+        });
+        changed = true;
+      }
+    }
+
+    if (bNode && batch.novelBible) {
+      const nb = batch.novelBible;
+      if (Array.isArray(nb.characters) && nb.characters.length > (bNode.characters?.length || 0)) {
+        const prevMap = new Map((bNode.characters || []).map((c) => [c.id, c]));
+        bNode.characters = nb.characters.map((ch, idx) => {
+          const p = prevMap.get(ch.id);
+          return normalizeNovelCharacterItem({ ...ch, layout: p?.layout || "", ratio: p?.ratio || "" }, idx);
+        });
+        changed = true;
+      } else if (Array.isArray(nb.characters)) {
+        // Sync any newly generated character refSpecs from autoCoreCharacterRefs
+        const byName = new Map((bNode.characters || []).map((c) => [String(c.name || "").trim().toLowerCase(), c]));
+        nb.characters.forEach((ch) => {
+          if (ch.refSpecs?.length) {
+            const hit = byName.get(String(ch.name || "").trim().toLowerCase());
+            if (hit && !(hit.refSpecs?.length)) {
+              hit.refSpecs = JSON.parse(JSON.stringify(ch.refSpecs));
+              if (Array.isArray(hit.looks) && hit.looks[0] && !(hit.looks[0].refSpecs?.length)) {
+                hit.looks[0].refSpecs = JSON.parse(JSON.stringify(ch.refSpecs));
+              }
+              changed = true;
+            }
+          }
+        });
+      }
+      if (Array.isArray(nb.props) && nb.props.length > (bNode.props?.length || 0)) {
+        const prevMap = new Map((bNode.props || []).map((p) => [p.id, p]));
+        bNode.props = nb.props.map((pr, idx) => {
+          const p = prevMap.get(pr.id);
+          return normalizeNovelPropItem({ ...pr, layout: p?.layout || "", ratio: p?.ratio || "" }, idx);
+        });
+        changed = true;
+      }
+      if (Array.isArray(nb.scenes) && nb.scenes.length > (bNode.scenes?.length || 0)) {
+        const prevMap = new Map((bNode.scenes || []).map((s) => [s.id, s]));
+        bNode.scenes = nb.scenes.map((sc, idx) => {
+          const p = prevMap.get(sc.id);
+          return normalizeNovelSceneItem({ ...sc, layout: p?.layout || "", ratio: p?.ratio || "" }, idx);
+        });
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  function inspectNovelAutopilotBookState(runnerNode) {
+    if (!runnerNode || runnerNode.type !== "novel_director") {
+      return { isNovel: false, hasBook: false, hasMoreBook: false, bookId: "", remainingRunes: 0, totalRunes: 0, nextStartRune: 0, windowRunes: 12000 };
+    }
+    const nodes = state.graph?.nodes || [];
+    const bkNode = upstreamNodesOf(runnerNode.id, "novel_book")[0] || nodes.find((n) => n.type === "novel_book");
+    const sNode = upstreamNodesOf(runnerNode.id, "novel_source")[0] || nodes.find((n) => n.type === "novel_source");
+    const bNode = upstreamNodesOf(runnerNode.id, "novel_bible")[0] || nodes.find((n) => n.type === "novel_bible");
+    const liveBatch = runnerNode.batchId ? batchDetails.get(runnerNode.batchId)?.batch : null;
+    const bookId = String(bkNode?.bookId || sNode?.bookId || liveBatch?.novelAutopilot?.bookId || "").trim();
+    const totalRunes = Number(bkNode?.bookTotalRunes || sNode?.bookTotalRunes || 0);
+    const nextStartRune = Math.max(
+      Number(bkNode?.sliceEndRune || 0),
+      Number(sNode?.sliceEndRune || 0),
+      Number(liveBatch?.novelAutopilot?.nextStartRune || 0)
+    );
+    const windowRunes = clampInt(bkNode?.sliceWindowRunes || sNode?.sliceWindowRunes || liveBatch?.novelAutopilot?.windowRunes, 2000, 40000, 12000);
+    const exhausted = Boolean(liveBatch?.novelAutopilot?.bookExhausted) || (totalRunes > 0 && nextStartRune >= totalRunes);
+    const remainingRunes = totalRunes > 0 ? Math.max(0, totalRunes - nextStartRune) : 0;
+    const lockedCharRefs = (bNode?.characters || []).filter((c) => c.refSpecs?.length).length;
+    return {
+      isNovel: true,
+      hasBook: Boolean(bookId),
+      hasMoreBook: Boolean(bookId && !exhausted),
+      bookId,
+      bookTitle: String(bkNode?.novelTitle || sNode?.novelTitle || bNode?.novelTitle || "").trim(),
+      projectId: String(bkNode?.projectId || sNode?.projectId || bNode?.projectId || "").trim(),
+      totalRunes,
+      nextStartRune,
+      remainingRunes,
+      windowRunes,
+      lockedCharRefs,
+      sNode,
+      bNode,
+      bkNode,
+    };
+  }
+
+  function buildNovelAutopilotConfig(runnerNode, overrides = {}) {
+    const info = inspectNovelAutopilotBookState(runnerNode);
+    if (!info.isNovel) return null;
+    const { sNode, bNode } = info;
+    return {
+      enabled: overrides.enabled !== undefined ? Boolean(overrides.enabled) : Boolean(info.bookId),
+      bookId: info.bookId,
+      projectId: info.projectId,
+      nextStartRune: info.nextStartRune,
+      windowRunes: clampInt(overrides.windowRunes ?? info.windowRunes, 2000, 40000, 12000),
+      splitMode: sNode?.splitMode === "single" ? "single" : "episodes",
+      episodeCount: clampInt(sNode?.episodeCount, 0, 15, 0),
+      episodeCountAuto: sNode?.episodeCountAuto !== false || !Number(sNode?.episodeCount),
+      defaultImageCount: clampInt(sNode?.defaultImageCount, 3, 12, 7),
+      imageCountAuto: Boolean(sNode?.imageCountAuto),
+      narrativePov: sNode?.narrativePov || bNode?.narrativePov || "first_person",
+      adaptStyle: sNode?.adaptStyle || "viral_hook",
+      direction: String(sNode?.direction || "").trim(),
+      analyzeModelRef: String(sNode?.analyzeModelRef || runnerNode.copyModelRef || modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "").trim(),
+      autoCoreCharacterRefs: Boolean(overrides.autoCoreCharacterRefs ?? runnerNode.autoCoreCharacterRefs),
+      assetImageModelRef: String(bNode?.imageModelRef || "").trim(),
+      assetResolution: String(bNode?.resolution || runnerNode.resolution || "1k").trim(),
+    };
+  }
+
   async function refreshBatchDetail(batchId, silent = true) {
     if (!batchId) return null;
     try {
       const res = await api("GET", `/api/canvas/batch/${encodeURIComponent(batchId)}`);
       if (res?.batch) {
         batchDetails.set(batchId, res);
+        syncNovelGraphFromAutopilotBatch(res.batch);
         return res;
       }
     } catch (e) {
@@ -590,6 +760,7 @@ export function createXhsBatchController({
         suspense: String(ep.suspense || "").trim(),
         imageCount: clampInt(ep.imageCount, 3, 12, defImgCnt),
         styleOverride: String(ep.styleOverride || "").trim(),
+        autoAppended: Boolean(ep.autoAppended),
         enabled: ep.enabled !== false,
       })).filter((it) => it.topic);
 
@@ -1585,6 +1756,328 @@ export function createXhsBatchController({
     }
   }
 
+  function openAutopilotModal(nodeOrBatchId, { beforeStart = null, onStarted = null } = {}) {
+    let rNode = null;
+    let batchId = "";
+    if (nodeOrBatchId && typeof nodeOrBatchId === "object") {
+      rNode = nodeOrBatchId;
+      batchId = String(rNode.batchId || "");
+    } else if (typeof nodeOrBatchId === "string") {
+      batchId = nodeOrBatchId;
+      rNode = (state.graph?.nodes || []).find((n) => isBatchRunnerNode(n) && n.batchId === batchId) || null;
+    }
+    if (!rNode) {
+      toast("未找到当前画布上的批量运行器或漫画推文导演台节点");
+      return;
+    }
+
+    const liveDetail = batchId ? batchDetails.get(batchId) : null;
+    const liveBatch = liveDetail?.batch || null;
+    if (liveBatch?.status === "running") {
+      toast("批量任务正在运行中，请先暂停后再调整定额连做篇数");
+      return;
+    }
+
+    const { payload } = buildBatchPayloadFromNode(rNode);
+    const bookState = inspectNovelAutopilotBookState(rNode);
+    const mergedItems = Array.isArray(liveBatch?.items) && liveBatch.items.length >= payload.items.length
+      ? liveBatch.items
+      : payload.items;
+    const enabledItems = mergedItems.filter((it) => it.enabled !== false && String(it.topic || "").trim());
+    const doneCount = enabledItems.filter((it) => it.status === "done").length;
+    const pendingCount = enabledItems.filter((it) => it.status !== "done" && it.status !== "skipped").length;
+    const avgImgsPerPost = clampInt(
+      enabledItems[0]?.imageCount || payload.persona?.defaultImageCount || (bookState.isNovel ? 7 : 6),
+      1,
+      12,
+      bookState.isNovel ? 7 : 6
+    );
+
+    let curCount = clampInt(rNode.autopilotCount || liveBatch?.runQuotaTarget || 10, 1, 50, 10);
+    let curWindowRunes = bookState.windowRunes || 12000;
+    let curAutoCoreRefs = Boolean(rNode.autoCoreCharacterRefs);
+    let curOnError = rNode.onError === "skip" ? "skip" : "pause";
+    let submitting = false;
+
+    const countIn = el("input", {
+      type: "number",
+      class: "input mono",
+      min: "1",
+      max: "50",
+      value: String(curCount),
+      style: { width: "86px", fontWeight: "700", textAlign: "center" },
+      "aria-label": "连续制作篇数",
+    });
+
+    const presetWrap = el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", alignItems: "center" } });
+    const summaryBanner = el("div", {
+      class: "col",
+      style: {
+        gap: "5px",
+        padding: "10px 12px",
+        borderRadius: "9px",
+        background: "var(--paper)",
+        border: "1px solid var(--line)",
+        fontSize: "12px",
+        lineHeight: "1.55",
+      },
+    });
+    const submitBtn = el("button", { type: "button", class: "btn btn-primary" }, `🚀 立即连做 ${curCount} 篇`);
+
+    const syncDynamicSummary = () => {
+      presetWrap.querySelectorAll("button[data-ap-preset]").forEach((btn) => {
+        const active = Number(btn.dataset.apPreset) === curCount;
+        btn.className = "btn btn-sm" + (active ? " btn-primary" : "");
+      });
+      clear(summaryBanner);
+
+      const canRun = pendingCount > 0 || bookState.hasMoreBook;
+      submitBtn.disabled = submitting || !canRun;
+      submitBtn.textContent = submitting ? "⚡ 正在启动巡航…" : `🚀 立即连做 ${curCount} 篇`;
+
+      if (!canRun) {
+        summaryBanner.style.borderColor = "rgba(183, 66, 39, 0.35)";
+        appendNodes(summaryBanner,
+          el("strong", { style: { color: "#b74227" } }, "⚠ 当前没有剩余待做篇目"),
+          el("span", { class: "muted" }, bookState.isNovel
+            ? (bookState.hasBook
+                ? "当前挂载的小说书源已读至全书末尾，且所有已拆解分集均已完成。可在「1. 小说导入与管理」切换新书或调回选段起点。"
+                : `当前已拆解的 ${doneCount} 集均已完成，且未挂载全本小说文件。请先在「1. 小说导入与管理」导入全本 .txt/.md 小说（支持自动往后切段连做），或在「2. 本章原文与分集」补充新原文。`)
+            : `当前列表中的 ${doneCount} 篇选题均已完成，请先在「📋 批量选题」节点生成或导入更多选题后再启动连做。`
+          )
+        );
+        return;
+      }
+
+      summaryBanner.style.borderColor = "var(--line)";
+      if (bookState.isNovel && bookState.hasMoreBook) {
+        const estTotalImgs = curCount * avgImgsPerPost;
+        const needAutoSlice = curCount > pendingCount;
+        appendNodes(summaryBanner,
+          el("strong", { style: { color: "var(--accent)" } },
+            `📚 小说连载定额巡航：已完成 ${doneCount} 篇 · 本轮目标连做 ${curCount} 篇（预计约 ${estTotalImgs} 张分镜图）`
+          ),
+          el("span", { class: "muted" }, needAutoSlice
+            ? `先跑完当前队列待做的 ${pendingCount} 集，随后自动从《${bookState.bookTitle || "当前小说"}》游标（剩余约 ${(bookState.remainingRunes / 10000).toFixed(2)} 万字）按每段 ${(curWindowRunes / 10000).toFixed(1)} 万字顺延切取原文、AI 拆解分集并增量合并设定（已锁定的 ${bookState.lockedCharRefs} 位角色定妆图全程自动复用），精确完成满 ${curCount} 篇立即自动暂停验收！`
+            : `当前队列已有 ${pendingCount} 集待做，本次将连续制作接下来 ${curCount} 集并自动归档至独立子文件夹，跑满立即暂停，剩余 ${pendingCount - curCount} 集与后续 ${(bookState.remainingRunes / 10000).toFixed(2)} 万字书源留待下一轮。`
+          )
+        );
+      } else {
+        const effRun = Math.min(curCount, pendingCount);
+        const estImgs = effRun * avgImgsPerPost;
+        appendNodes(summaryBanner,
+          el("strong", { style: { color: "var(--accent)" } },
+            `📋 列表定量连跑：已完成 ${doneCount} 篇 · 待做 ${pendingCount} 篇 → 本轮将连跑 ${effRun} 篇（约 ${estImgs} 张图）`
+          ),
+          el("span", { class: "muted" },
+            effRun < curCount
+              ? `当前列表剩余 ${pendingCount} 篇少于设定的 ${curCount} 篇，跑完剩余 ${effRun} 篇后将自动结束任务。`
+              : `将按前两篇调好的当前锁定参数连续自动完成接下来 ${effRun} 篇（分镜 → 套图 → 文案 → 独立子目录归档），完成第 ${doneCount + effRun} 篇后立即自动暂停供你抽检！`
+          )
+        );
+      }
+    };
+
+    [3, 5, 10, 15, 20].forEach((n) => {
+      presetWrap.appendChild(el("button", {
+        type: "button",
+        class: "btn btn-sm" + (curCount === n ? " btn-primary" : ""),
+        "data-ap-preset": String(n),
+        onClick: () => {
+          curCount = n;
+          countIn.value = String(n);
+          syncDynamicSummary();
+        },
+      }, `${n} 篇${n === 10 ? "（推荐）" : ""}`));
+    });
+    presetWrap.appendChild(el("span", { class: "muted", style: { fontSize: "12px", marginLeft: "4px" } }, "自定义："));
+    presetWrap.appendChild(countIn);
+    countIn.addEventListener("input", () => {
+      curCount = clampInt(countIn.value, 1, 50, 10);
+      syncDynamicSummary();
+    });
+
+    const vc = payload.visualConfig || {};
+    const lockedRecipeBox = el("div", {
+      class: "row",
+      style: { gap: "6px", flexWrap: "wrap", padding: "8px 10px", borderRadius: "8px", background: "rgba(181, 83, 47, 0.05)", border: "1px dashed rgba(181, 83, 47, 0.28)" },
+    },
+      el("span", { class: "muted", style: { fontSize: "11.5px", fontWeight: "600" } }, "🔒 沿用当前已调优参数："),
+      el("span", { class: "badge" }, `画风 ${vc.style1 || "自动"}`),
+      bookState.isNovel
+        ? el("span", { class: "badge" }, `编排 ${payload.formatStrategy || "hybrid_promo"}`)
+        : (vc.layout ? el("span", { class: "badge" }, `图型 ${vc.layout}`) : null),
+      (bookState.isNovel || isComicStoryboardLayout(vc.layout, catalog?.layouts))
+        ? el("span", { class: "badge" }, `漫画参数：${vc.comicNarration !== false ? "旁白✓" : "旁白×"} ${vc.comicBubble !== false ? "气泡✓" : "气泡×"}`)
+        : null,
+      el("span", { class: "badge" }, `比例 ${vc.ratio || "3:4"} · ${(vc.resolution || "1k").toUpperCase()}`),
+      vc.modelRef ? el("span", { class: "badge mono" }, vc.modelRef) : null
+    );
+
+    let novelExtraBox = null;
+    if (bookState.isNovel && bookState.hasMoreBook) {
+      const winSel = el("select", { class: "select select-sm" },
+        ...[
+          [6000, "每次往后切约 0.6 万字（精简 1~2 集/轮）"],
+          [12000, "每次往后切约 1.2 万字（标准 2~4 集/轮，推荐）"],
+          [20000, "每次往后切约 2.0 万字（长跨度 3~6 集/轮）"],
+          [32000, "每次往后切约 3.2 万字（大章节连切）"],
+        ].map(([val, lbl]) => el("option", { value: String(val), selected: curWindowRunes === val }, lbl))
+      );
+      winSel.addEventListener("change", () => {
+        curWindowRunes = Number(winSel.value) || 12000;
+        syncDynamicSummary();
+      });
+
+      const coreRefChk = el("input", { type: "checkbox", checked: curAutoCoreRefs });
+      coreRefChk.addEventListener("change", () => {
+        curAutoCoreRefs = coreRefChk.checked;
+      });
+
+      novelExtraBox = el("div", { class: "col", style: { gap: "8px", padding: "10px 12px", borderRadius: "9px", background: "var(--paper)", border: "1px solid var(--line)" } },
+        el("label", { class: "pc-xhs-field" },
+          el("span", null, "📖 自动顺延切取原文跨度（列表跑完时自动触发，多拆出的待做集自动保留不吞字）"),
+          winSel
+        ),
+        el("label", {
+          class: "row",
+          style: { gap: "7px", alignItems: "flex-start", fontSize: "12px", lineHeight: "1.5", cursor: "pointer", userSelect: "none" },
+        },
+          coreRefChk,
+          el("span", null, "🎨 遇到新出场核心角色（主角 / 核心反派）时，自动先补 1 张三视图定妆卡再绘分镜（每段最多补 2 张；不勾选则老角色复用已锁定妆图、新角色用静态文字锚点省费直出）")
+        )
+      );
+    }
+
+    const errSel = el("select", { class: "select select-sm" },
+      el("option", { value: "pause", selected: curOnError === "pause" }, "🛡 遇错或余额不足立即暂停（防异常扣费，推荐）"),
+      el("option", { value: "skip", selected: curOnError === "skip" }, "⏭ 单篇生图/文案偶发失败自动跳过，继续跑下一篇")
+    );
+    errSel.addEventListener("change", () => {
+      curOnError = errSel.value;
+    });
+
+    const handleStart = async () => {
+      if (submitting) return;
+      submitting = true;
+      syncDynamicSummary();
+      try {
+        if (typeof beforeStart === "function") {
+          const ok = await beforeStart();
+          if (ok === false) {
+            submitting = false;
+            syncDynamicSummary();
+            return;
+          }
+        }
+        rNode.autopilotCount = curCount;
+        rNode.onError = curOnError;
+        if (bookState.isNovel) {
+          rNode.autoCoreCharacterRefs = curAutoCoreRefs;
+          if (bookState.bkNode) bookState.bkNode.sliceWindowRunes = curWindowRunes;
+          if (bookState.sNode) bookState.sNode.sliceWindowRunes = curWindowRunes;
+        }
+
+        const freshBuilt = buildBatchPayloadFromNode(rNode);
+        const batchPayload = freshBuilt.payload;
+        batchPayload.onError = curOnError;
+
+        if ((batchPayload.styleStrategy === "pool_round_robin" || batchPayload.styleStrategy === "pool_ai") && !(batchPayload.stylePool || []).length) {
+          toast("已选择「风格池」模式，请先至少添加 1 个画风到风格池");
+          submitting = false;
+          syncDynamicSummary();
+          return;
+        }
+        if (preflightGeneratePermissions({
+          modelRef: batchPayload.visualConfig?.modelRef || "",
+          items: buildBatchPermissionCheckItems(batchPayload),
+          styles: catalog?.styles || [],
+          layouts: catalog?.layouts || [],
+          actionLabel: `解锁并连做 ${curCount} 篇`,
+          onUnlocked: () => {
+            renderWorkspace();
+            openAutopilotModal(rNode, { beforeStart, onStarted });
+          },
+        })) {
+          submitting = false;
+          syncDynamicSummary();
+          return;
+        }
+
+        if (typeof autoSaveExecutedCanvas === "function") {
+          await autoSaveExecutedCanvas({ reason: "autopilot_start", triggerAIName: false });
+        } else if (state.dirty) {
+          await saveCanvas();
+        }
+        batchPayload.canvasId = state.docId || batchPayload.canvasId;
+
+        const novelAutopilot = bookState.isNovel
+          ? buildNovelAutopilotConfig(rNode, {
+              enabled: Boolean(bookState.bookId),
+              windowRunes: curWindowRunes,
+              autoCoreCharacterRefs: curAutoCoreRefs,
+            })
+          : null;
+
+        const res = await api("POST", "/api/canvas/batch/autopilot", {
+          count: curCount,
+          batch: batchPayload,
+          novelAutopilot,
+        });
+        if (res?.batch?.id) {
+          rNode.batchId = res.batch.id;
+          batchDetails.set(res.batch.id, { ...(batchDetails.get(res.batch.id) || {}), ...res });
+          syncNovelGraphFromAutopilotBatch(res.batch);
+          state.activeBatchId = res.batch.id;
+          if (!activeReviewStudio) {
+            state.activePanel = "batch";
+          }
+          hideRecoverBannerIfMatch(res.batch.id);
+          recordEdit(true);
+          if (typeof autoSaveExecutedCanvas === "function") {
+            await autoSaveExecutedCanvas({ reason: "autopilot_started", triggerAIName: true });
+          } else {
+            await saveCanvas();
+          }
+          closeModal();
+          toast(`🚀 已开启定额巡航：按当前参数连续制作 ${curCount} 篇，跑满将自动暂停`);
+          if (typeof onStarted === "function") {
+            await onStarted(res);
+          }
+        }
+      } catch (e) {
+        toast(e?.message || "启动定额连做失败");
+        submitting = false;
+        syncDynamicSummary();
+      }
+    };
+
+    submitBtn.addEventListener("click", () => { void handleStart(); });
+    syncDynamicSummary();
+
+    const body = el("div", { class: "col", style: { gap: "11px", minWidth: "min(560px, 90vw)" } },
+      el("div", { class: "muted", style: { fontSize: "12.5px", lineHeight: "1.55" } },
+        "适合前 1~2 篇手动打样调好画风、人设定妆与版式后，一键锁定配方定量批量生产：每篇独立编号子文件夹归档，跑满设定篇数立即自动暂停验收。"
+      ),
+      el("div", { class: "pc-xhs-field" },
+        el("span", null, "🎯 本轮连续制作篇数（跑满自动暂停）"),
+        presetWrap
+      ),
+      lockedRecipeBox,
+      summaryBanner,
+      novelExtraBox,
+      el("label", { class: "pc-xhs-field" },
+        el("span", null, "🛡 异常安全阀"),
+        errSel
+      )
+    );
+
+    showModal("🚀 定额巡航：按当前参数连做 N 篇", body, [
+      el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
+      submitBtn,
+    ]);
+  }
+
   async function pauseBatch(batchId) {
     try {
       const res = await api("POST", `/api/canvas/batch/${encodeURIComponent(batchId)}/pause`, {});
@@ -1934,15 +2427,23 @@ export function createXhsBatchController({
     let progressEl = null;
     if (batch && stats) {
       const pct = stats.enabled > 0 ? Math.round(((stats.done + stats.partial) / stats.enabled) * 100) : 0;
+      const quotaActive = Number(batch.runQuotaRemaining || 0) > 0;
+      const quotaTarget = Number(batch.runQuotaTarget || 0) || (Number(batch.runQuotaCompleted || 0) + Number(batch.runQuotaRemaining || 0));
       progressEl = el("div", { class: "col pc-xhs-progress-box", style: { gap: "5px" } });
       appendNodes(progressEl,
-        el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center" } },
-          el("span", { class: "badge " + statusMeta.cls }, statusMeta.label),
+        el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "6px", flexWrap: "wrap" } },
+          el("div", { class: "row", style: { gap: "5px", alignItems: "center" } },
+            el("span", { class: "badge " + statusMeta.cls }, statusMeta.label),
+            quotaActive
+              ? el("span", { class: "badge badge-accent mono" }, `🚀 连跑 ${batch.runQuotaCompleted || 0}/${quotaTarget} 篇`)
+              : null
+          ),
           el("span", { class: "muted mono", style: { fontSize: "11px" } }, `篇目 ${stats.done + stats.partial}/${stats.enabled} · 图 ${stats.doneImages}/${stats.totalImages}`)
         ),
         el("div", { class: "pc-xhs-progress-track" },
           el("div", { class: "pc-xhs-progress-fill", style: { width: `${pct}%` } })
         ),
+        batch.autopilotStage ? el("div", { class: "muted", style: { fontSize: "11.5px", color: "var(--accent)" } }, batch.autopilotStage) : null,
         batch.pauseReason ? el("div", { class: "muted", style: { fontSize: "11.5px", color: bStatus === "paused_error" ? "#b74227" : "" } }, batch.pauseReason) : null
       );
     }
@@ -2010,6 +2511,15 @@ export function createXhsBatchController({
             }, "⛶ 全屏审稿台")
           : null
       );
+    }
+    if (!isRunning && enabledTopics.length > 0) {
+      const apCnt = clampInt(node.autopilotCount || batch?.runQuotaTarget || 10, 1, 50, 10);
+      actions.appendChild(el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        title: "按当前调好的参数定量连续自动制作 N 篇，跑满立即自动暂停验收",
+        onClick: () => openAutopilotModal(node),
+      }, `🚀 连做 ${apCnt} 篇`));
     }
     if (node.batchId && stats && (stats.done + stats.partial) > 0) {
       appendNodes(actions,
@@ -2749,6 +3259,13 @@ export function createXhsBatchController({
       const batchPauseAfterPlan = isPlanPauseGate(b.gateMode);
       const hasDirty = dirtyTopicIds.size > 0;
 
+      const rNodeForHeader = getRunnerNode();
+      const headerBookState = inspectNovelAutopilotBookState(rNodeForHeader);
+      const canAutopilotHere = remainingTopics > 0 || headerBookState.hasMoreBook;
+      const apTargetCnt = clampInt(rNodeForHeader?.autopilotCount || b.runQuotaTarget || 10, 1, 50, 10);
+      const quotaActive = Number(b.runQuotaRemaining || 0) > 0;
+      const quotaTotal = Number(b.runQuotaTarget || 0) || (Number(b.runQuotaCompleted || 0) + Number(b.runQuotaRemaining || 0));
+
       const leftGroup = el("div", { class: "xhs-studio-head-left" },
         el("button", {
           type: "button",
@@ -2757,7 +3274,13 @@ export function createXhsBatchController({
         }, "← 返回画布"),
         el("strong", { class: "xhs-studio-title", title: b.title || "小红书批量审稿台" }, b.title || "小红书批量审稿台"),
         el("span", { class: "badge " + statusMeta.cls }, statusMeta.label),
-        el("span", { class: "muted mono xhs-studio-stat-pill" }, `篇目 ${stats.done + stats.partial}/${stats.enabled} · 配图 ${stats.doneImages}/${stats.totalImages}`)
+        quotaActive
+          ? el("span", { class: "badge badge-accent mono" }, `🚀 连跑 ${b.runQuotaCompleted || 0}/${quotaTotal} 篇`)
+          : null,
+        el("span", { class: "muted mono xhs-studio-stat-pill" }, `篇目 ${stats.done + stats.partial}/${stats.enabled} · 配图 ${stats.doneImages}/${stats.totalImages}`),
+        b.autopilotStage
+          ? el("span", { class: "muted", style: { fontSize: "11.5px", color: "var(--accent)" } }, b.autopilotStage)
+          : null
       );
 
       const gateToggle = el("div", { class: "xhs-studio-gate-seg", title: "随时切换分镜后暂停审稿或不停直出" },
@@ -2810,6 +3333,21 @@ export function createXhsBatchController({
                   onClick: () => { void triggerBatchRunAll(); },
                 }, `🚀 批量出图（${remainingTopics} 篇）`)
               : null),
+        !isRunning && canAutopilotHere && rNodeForHeader
+          ? el("button", {
+              type: "button",
+              class: "btn btn-sm" + (remainingTopics === 0 ? " btn-primary" : ""),
+              disabled: saving,
+              title: "按前两篇调好的当前参数连续自动制作 N 篇（小说全本支持自动往后切段续做），跑满立即自动暂停",
+              onClick: () => openAutopilotModal(rNodeForHeader, {
+                beforeStart: async () => (dirtyTopicIds.size > 0 ? persistEdits({ silent: true }) : true),
+                onStarted: async () => {
+                  await refreshFromServer({ forcePaint: true });
+                  scheduleStudioPoll();
+                },
+              }),
+            }, `🚀 连做 ${apTargetCnt} 篇`)
+          : null,
         (stats.done + stats.partial > 0)
           ? el("button", {
               type: "button",
@@ -3729,6 +4267,14 @@ export function createXhsBatchController({
           await resumeBatch(batchId, runnerNode);
         },
       }, batch.status === "paused_canary" ? "✅ 首篇满意，继续跑剩余" : batch.status === "paused_plan_review" ? "🚀 直接批量出图" : "▶ 继续执行") : null,
+      (!isRunning && runnerNode) ? el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        title: "按当前参数连续自动制作指定篇数，跑满自动暂停验收",
+        onClick: () => openAutopilotModal(runnerNode, {
+          onStarted: async () => { renderDrawer(); },
+        }),
+      }, `🚀 连做 ${clampInt(runnerNode.autopilotCount || batch.runQuotaTarget || 10, 1, 50, 10)} 篇`) : null,
       (batch.status === "paused_plan_review" && hasMorePendingForEach) ? el("button", {
         type: "button",
         class: "btn btn-sm",
@@ -3812,6 +4358,11 @@ export function createXhsBatchController({
         el("span", { class: "muted mono" }, `配图 ${stats.doneImages}/${stats.totalImages}`)
       ),
       liveGateBar,
+      Number(batch.runQuotaRemaining || 0) > 0
+        ? el("div", { class: "pc-xhs-pause-note", style: { color: "var(--accent)", fontWeight: "600" } },
+            `🚀 定额巡航连跑中：已完成 ${batch.runQuotaCompleted || 0}/${batch.runQuotaTarget || ((batch.runQuotaCompleted || 0) + (batch.runQuotaRemaining || 0))} 篇${batch.autopilotStage ? ` · ${batch.autopilotStage}` : ""}`
+          )
+        : (batch.autopilotStage ? el("div", { class: "pc-xhs-pause-note" }, batch.autopilotStage) : null),
       batch.pauseReason ? el("div", { class: "pc-xhs-pause-note" }, batch.pauseReason) : null,
       detail.outputDir ? el("div", { class: "pc-dir-bar", style: { marginTop: "0" } },
         el("span", { class: "pc-dir-bar-path mono", title: detail.outputDir }, `📁 ${detail.outputDir}`),
@@ -4451,6 +5002,7 @@ export function createXhsBatchController({
     if (!data?.batch?.id) return;
     const prev = batchDetails.get(data.batch.id) || {};
     batchDetails.set(data.batch.id, { ...prev, batch: data.batch, stats: data.stats });
+    syncNovelGraphFromAutopilotBatch(data.batch);
     if (activeBannerBatchId === data.batch.id && (!RECOVERABLE_PAUSED_STATUSES.has(data.batch.status) || isBatchOnCurrentCanvas(data.batch.id))) {
       hideRecoverBannerIfMatch(data.batch.id);
     }
@@ -4495,6 +5047,7 @@ export function createXhsBatchController({
     checkRecoverableBatches,
     handleBatchSSE,
     startOrSyncBatch,
+    openAutopilotModal,
     pauseBatch,
     resumeBatch,
     cancelBatch,

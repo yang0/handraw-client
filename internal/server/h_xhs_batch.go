@@ -436,6 +436,30 @@ func (s *Server) canvasBatchStart(w http.ResponseWriter, r *http.Request) (any, 
 	return runner.summaryView(started), nil
 }
 
+func (s *Server) canvasBatchAutopilot(w http.ResponseWriter, r *http.Request) (any, error) {
+	var req struct {
+		Count          int                   `json:"count"`
+		Batch          XHSBatchDoc           `json:"batch"`
+		NovelAutopilot *NovelAutopilotConfig `json:"novelAutopilot"`
+	}
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	if req.NovelAutopilot != nil {
+		req.Batch.NovelAutopilot = req.NovelAutopilot
+	}
+	count := req.Count
+	if count <= 0 {
+		count = 10
+	}
+	runner := s.xhsBatch()
+	started, err := runner.StartAutopilot(req.Batch, count)
+	if err != nil {
+		return nil, err
+	}
+	return runner.summaryView(started), nil
+}
+
 func (s *Server) canvasBatchPause(w http.ResponseWriter, r *http.Request) (any, error) {
 	var body struct {
 		Reason string `json:"reason"`
@@ -480,9 +504,10 @@ func (s *Server) canvasBatchPatchItems(w http.ResponseWriter, r *http.Request) (
 		StyleStrategy *string            `json:"styleStrategy"`
 		StylePool     *[]string          `json:"stylePool"`
 		OnError       *string            `json:"onError"`
-		VisualConfig  *BatchVisualConfig `json:"visualConfig"`
-		CopyConfig    *BatchCopyConfig   `json:"copyConfig"`
-		TopicFilePath *string            `json:"topicFilePath"`
+		VisualConfig   *BatchVisualConfig    `json:"visualConfig"`
+		CopyConfig     *BatchCopyConfig      `json:"copyConfig"`
+		NovelAutopilot *NovelAutopilotConfig `json:"novelAutopilot"`
+		TopicFilePath  *string               `json:"topicFilePath"`
 		ApplyToFailed bool               `json:"applyToFailed"`
 	}
 	if err := decode(r, &req); err != nil {
@@ -525,6 +550,7 @@ func (s *Server) canvasBatchPatchItems(w http.ResponseWriter, r *http.Request) (
 		b.GateMode = NormalizeGateMode(*req.GateMode)
 		if prevGate != b.GateMode {
 			if b.GateMode == GatePlanFirst {
+				b.RunQuotaRemaining = 0
 				for i := range b.Items {
 					if b.Items[i].Enabled && b.Items[i].Status == "pending" {
 						b.PlanApproved = false
@@ -532,6 +558,7 @@ func (s *Server) canvasBatchPatchItems(w http.ResponseWriter, r *http.Request) (
 					}
 				}
 			} else if b.GateMode == GatePlanEach {
+				b.RunQuotaRemaining = 0
 				for i := range b.Items {
 					if b.Items[i].Enabled && b.Items[i].Status == "pending" {
 						b.Items[i].PlanApproved = false
@@ -554,6 +581,9 @@ func (s *Server) canvasBatchPatchItems(w http.ResponseWriter, r *http.Request) (
 	}
 	if req.CopyConfig != nil {
 		b.CopyConfig = *req.CopyConfig
+	}
+	if req.NovelAutopilot != nil {
+		b.NovelAutopilot = req.NovelAutopilot
 	}
 	if req.TopicFilePath != nil {
 		b.TopicFilePath = strings.TrimSpace(*req.TopicFilePath)

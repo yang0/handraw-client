@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/yang0/handraw-client/internal/jobs"
 	"github.com/yang0/handraw-client/internal/providers"
@@ -83,6 +84,7 @@ func (r *XHSBatchRunner) RecoverOnStartup() int {
 				}
 			}
 		}
+		b.AutopilotStage = ""
 		b.Status = "paused_recovered"
 		b.PauseReason = "上次运行中途退出，在途图片已自动尝试取回，点击「继续执行」可从断点无缝续跑"
 		if err := r.saveDocLocked(&b); err == nil {
@@ -288,6 +290,122 @@ func (r *XHSBatchRunner) Start(doc XHSBatchDoc) (*XHSBatchDoc, error) {
 		return nil, site.ErrNotLoggedIn
 	}
 
+	// Clear any leftover quota when explicitly starting a regular batch run.
+	doc.RunQuotaTarget = 0
+	doc.RunQuotaRemaining = 0
+	doc.RunQuotaCompleted = 0
+	doc.AutopilotStage = ""
+	doc.Status = "running"
+	doc.PauseReason = ""
+	if err := r.saveDocLocked(&doc); err != nil {
+		return nil, err
+	}
+	r.launchLocked(doc.ID)
+	copyDoc := doc
+	go r.emitBatch(&copyDoc)
+	return &copyDoc, nil
+}
+
+// StartAutopilot syncs the latest batch configuration & items and launches a
+// quota-bounded continuous run of exact `count` episodes/posts (#336).
+func (r *XHSBatchRunner) StartAutopilot(doc XHSBatchDoc, count int) (*XHSBatchDoc, error) {
+	if count < 1 {
+		return nil, bad("连做篇数至少为 1 篇")
+	}
+	if count > 50 {
+		count = 50
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if doc.ID != "" {
+		if _, running := r.active[doc.ID]; running {
+			return nil, bad("该批量任务正在运行中，请先暂停后再设置连做篇数")
+		}
+		if existing, err := r.loadDoc(doc.ID); err == nil {
+			doc.Items = MergeBatchTopicItems(existing.Items, doc.Items, clampBatchImageCount(doc.Persona.DefaultImageCount, 6))
+			if doc.CreatedAt == "" {
+				doc.CreatedAt = existing.CreatedAt
+			}
+			if !doc.CanaryApproved {
+				doc.CanaryApproved = existing.CanaryApproved
+			}
+			if !doc.PlanApproved {
+				doc.PlanApproved = existing.PlanApproved
+			}
+			if doc.WorkflowKind == "" {
+				doc.WorkflowKind = existing.WorkflowKind
+			}
+			if doc.FormatStrategy == "" {
+				doc.FormatStrategy = existing.FormatStrategy
+			}
+			if doc.NovelBible == nil && existing.NovelBible != nil {
+				doc.NovelBible = existing.NovelBible
+			} else if doc.NovelBible != nil && existing.NovelBible != nil {
+				doc.NovelBible = mergeIncrementalNovelBible(existing.NovelBible, doc.NovelBible)
+			}
+			if doc.NovelAutopilot == nil && existing.NovelAutopilot != nil {
+				cp := *existing.NovelAutopilot
+				doc.NovelAutopilot = &cp
+			} else if doc.NovelAutopilot != nil && existing.NovelAutopilot != nil &&
+				doc.NovelAutopilot.BookID != "" && doc.NovelAutopilot.BookID == existing.NovelAutopilot.BookID {
+				if existing.NovelAutopilot.NextStartRune > doc.NovelAutopilot.NextStartRune {
+					doc.NovelAutopilot.NextStartRune = existing.NovelAutopilot.NextStartRune
+					doc.NovelAutopilot.BookExhausted = existing.NovelAutopilot.BookExhausted
+					doc.NovelAutopilot.LastSliceStartRune = existing.NovelAutopilot.LastSliceStartRune
+					doc.NovelAutopilot.LastSliceEndRune = existing.NovelAutopilot.LastSliceEndRune
+					doc.NovelAutopilot.LastSliceLabel = existing.NovelAutopilot.LastSliceLabel
+				}
+			}
+		}
+	}
+
+	normalizeBatchDoc(&doc)
+
+	// Reset previously failed items so starting a new autopilot round retries them cleanly.
+	for i := range doc.Items {
+		if !doc.Items[i].Enabled {
+			continue
+		}
+		if doc.Items[i].Status == "failed" || doc.Items[i].Status == "copy_failed" {
+			if doc.Items[i].Status == "failed" {
+				if len(doc.Items[i].PlanSlides) > 0 {
+					doc.Items[i].Status = "plan_ready"
+				} else {
+					doc.Items[i].Status = "pending"
+				}
+			}
+			doc.Items[i].Error = ""
+		}
+	}
+
+	if doc.NovelAutopilot != nil && doc.NovelAutopilot.Enabled && doc.NovelAutopilot.BookID != "" {
+		if meta, mErr := loadNovelBookMeta(doc.NovelAutopilot.BookID); mErr == nil {
+			doc.NovelAutopilot.BookExhausted = doc.NovelAutopilot.NextStartRune >= meta.TotalRunes
+		}
+	}
+
+	hasUnfinished := r.findNextToExecute(&doc) >= 0
+	canSliceMore := r.canAutoSliceMoreNovel(&doc)
+	if !hasUnfinished && !canSliceMore {
+		return nil, bad("当前待做篇目已全部完成；如需继续连做，请先补充新选题，或在「1. 小说导入与管理」挂载仍有未读正文的全本小说")
+	}
+
+	if strings.TrimSpace(doc.VisualConfig.ModelRef) == "" {
+		doc.VisualConfig.ModelRef = settings.Get().DefaultModel
+	}
+	if strings.TrimSpace(doc.VisualConfig.ModelRef) == "" {
+		return nil, bad("请先选择生图模型")
+	}
+	if strings.HasPrefix(doc.VisualConfig.ModelRef, "site:") && (r.s.Site == nil || !r.s.Site.LoggedIn()) {
+		return nil, site.ErrNotLoggedIn
+	}
+
+	doc.RunQuotaTarget = count
+	doc.RunQuotaRemaining = count
+	doc.RunQuotaCompleted = 0
+	doc.AutopilotStage = ""
 	doc.Status = "running"
 	doc.PauseReason = ""
 	if err := r.saveDocLocked(&doc); err != nil {
@@ -401,6 +519,7 @@ func (r *XHSBatchRunner) Pause(batchID, reason string) (*XHSBatchDoc, error) {
 	}
 	if b.Status == "running" || b.Status == "idle" {
 		b.Status = "paused"
+		b.AutopilotStage = ""
 		b.PauseReason = firstStr(strings.TrimSpace(reason), "已手动暂停，已完成篇目与在途图片均已保留，可随时继续执行")
 		if err := r.saveDocLocked(b); err != nil {
 			return nil, err
@@ -436,6 +555,8 @@ func (r *XHSBatchRunner) Cancel(batchID string) (*XHSBatchDoc, error) {
 		}
 	}
 	b.Status = "canceled"
+	b.RunQuotaRemaining = 0
+	b.AutopilotStage = ""
 	b.PauseReason = "已取消批次（此前已完成的笔记草稿均保留在作品 → 笔记中）"
 	if err := r.saveDocLocked(b); err != nil {
 		return nil, err
@@ -972,8 +1093,10 @@ func (r *XHSBatchRunner) runLoop(ctx context.Context, batchID string) {
 			return
 		}
 
-		// Gate 2 (plan_first): before plan approval, plan ALL enabled pending topics first.
-		if b.GateMode == GatePlanFirst && !b.PlanApproved {
+		quotaMode := b.RunQuotaRemaining > 0
+
+		// Gate 2 (plan_first): before plan approval, plan ALL enabled pending topics first (bypassed during quota-bounded autopilot).
+		if !quotaMode && b.GateMode == GatePlanFirst && !b.PlanApproved {
 			nextIdx := r.findNextForPlanning(b)
 			if nextIdx < 0 {
 				r.mu.Lock()
@@ -995,9 +1118,41 @@ func (r *XHSBatchRunner) runLoop(ctx context.Context, batchID string) {
 
 		nextIdx := r.findNextToExecute(b)
 		if nextIdx < 0 {
+			if quotaMode && r.canAutoSliceMoreNovel(b) {
+				added, exhausted, sliceErr := r.appendNextNovelBookSlice(ctx, batchID)
+				if ctx.Err() != nil {
+					return
+				}
+				if sliceErr != nil {
+					r.tripCircuitBreaker(batchID, "", "自动往后切段拆解小说失败："+sliceErr.Error(), "")
+					return
+				}
+				if added > 0 {
+					continue
+				}
+				if exhausted {
+					r.mu.Lock()
+					if cur, err := r.loadDoc(batchID); err == nil && cur.Status == "running" {
+						cur.Status = "completed"
+						cur.AutopilotStage = ""
+						if cur.RunQuotaCompleted > 0 {
+							cur.PauseReason = fmt.Sprintf("✅ 全书正文已拆解并制作完毕（本轮共连做 %d 篇）", cur.RunQuotaCompleted)
+						} else {
+							cur.PauseReason = ""
+						}
+						cur.RunQuotaRemaining = 0
+						_ = r.saveDocLocked(cur)
+						r.emitBatch(cur)
+					}
+					r.mu.Unlock()
+					return
+				}
+			}
 			r.mu.Lock()
 			if cur, err := r.loadDoc(batchID); err == nil && cur.Status == "running" {
 				cur.Status = "completed"
+				cur.RunQuotaRemaining = 0
+				cur.AutopilotStage = ""
 				cur.PauseReason = ""
 				_ = r.saveDocLocked(cur)
 				r.emitBatch(cur)
@@ -1007,7 +1162,7 @@ func (r *XHSBatchRunner) runLoop(ctx context.Context, batchID string) {
 		}
 
 		// Gate 2 (plan_each): plan one topic's storyboard + on-image copy, then pause for review before drawing (#304).
-		if b.GateMode == GatePlanEach && !b.Items[nextIdx].PlanApproved {
+		if !quotaMode && b.GateMode == GatePlanEach && !b.Items[nextIdx].PlanApproved {
 			if b.Items[nextIdx].Status == "pending" || len(b.Items[nextIdx].PlanSlides) == 0 {
 				stop := r.stepPlanOnly(ctx, batchID, nextIdx)
 				if stop {
@@ -1035,18 +1190,46 @@ func (r *XHSBatchRunner) runLoop(ctx context.Context, batchID string) {
 			return
 		}
 
-		// Gate 2 (canary): after the first topic completes, pause for visual/copy inspection.
 		if completedTopic {
 			r.mu.Lock()
 			cur, err := r.loadDoc(batchID)
-			if err == nil && cur.Status == "running" && cur.GateMode == GateCanary && !cur.CanaryApproved {
-				if r.findNextToExecute(cur) >= 0 {
-					cur.Status = "paused_canary"
-					cur.PauseReason = "首篇试跑已完成，请预览画风与文案效果；满意后点击「继续执行」自动跑完剩余选题"
+			if err == nil && cur.Status == "running" {
+				if cur.RunQuotaRemaining > 0 {
+					cur.RunQuotaCompleted++
+					cur.RunQuotaRemaining--
+					cur.AutopilotStage = ""
+					if cur.RunQuotaRemaining == 0 {
+						hasMoreItems := r.findNextToExecute(cur) >= 0
+						hasMoreBook := r.canAutoSliceMoreNovel(cur)
+						if hasMoreItems || hasMoreBook {
+							target := cur.RunQuotaTarget
+							if target <= 0 {
+								target = cur.RunQuotaCompleted
+							}
+							cur.Status = "paused"
+							cur.PauseReason = fmt.Sprintf("✅ 定额巡航已完成 %d 篇！请抽检成片效果，满意可继续点击「🚀 连做 %d 篇」或进入审片台微调", cur.RunQuotaCompleted, target)
+							_ = r.saveDocLocked(cur)
+							r.emitBatch(cur)
+							r.mu.Unlock()
+							return
+						}
+					}
 					_ = r.saveDocLocked(cur)
 					r.emitBatch(cur)
 					r.mu.Unlock()
-					return
+					continue
+				}
+
+				// Gate 2 (canary): after the first topic completes, pause for visual/copy inspection.
+				if cur.GateMode == GateCanary && !cur.CanaryApproved {
+					if r.findNextToExecute(cur) >= 0 {
+						cur.Status = "paused_canary"
+						cur.PauseReason = "首篇试跑已完成，请预览画风与文案效果；满意后点击「继续执行」自动跑完剩余选题"
+						_ = r.saveDocLocked(cur)
+						r.emitBatch(cur)
+						r.mu.Unlock()
+						return
+					}
 				}
 			}
 			r.mu.Unlock()
@@ -1118,9 +1301,424 @@ func (r *XHSBatchRunner) tripCircuitBreaker(batchID, topicID, errMsg string, ite
 		}
 	}
 	b.Status = "paused_error"
+	b.AutopilotStage = ""
 	b.PauseReason = errMsg
 	_ = r.saveDocLocked(b)
 	r.emitBatch(b)
+}
+
+func (r *XHSBatchRunner) canAutoSliceMoreNovel(b *XHSBatchDoc) bool {
+	if b == nil || NormalizeWorkflowKind(b.WorkflowKind) != WorkflowKindNovelPromo || b.NovelAutopilot == nil {
+		return false
+	}
+	ap := b.NovelAutopilot
+	return ap.Enabled && strings.TrimSpace(ap.BookID) != "" && !ap.BookExhausted
+}
+
+func buildBatchPreviousContext(items []BatchTopicItem) string {
+	var recent []BatchTopicItem
+	for i := len(items) - 1; i >= 0 && len(recent) < 2; i-- {
+		if !items[i].Enabled || strings.TrimSpace(items[i].Topic) == "" {
+			continue
+		}
+		recent = append([]BatchTopicItem{items[i]}, recent...)
+	}
+	if len(recent) == 0 {
+		return ""
+	}
+	var parts []string
+	for _, ep := range recent {
+		var segs []string
+		segs = append(segs, "《"+strings.TrimSpace(ep.Topic)+"》")
+		if p := strings.TrimSpace(ep.Payoff); p != "" {
+			segs = append(segs, "阶段结果："+p)
+		} else if ex := strings.TrimSpace(ep.SourceExcerpt); ex != "" {
+			segs = append(segs, "梗概："+firstNRunes(ex, 120))
+		}
+		if c := strings.TrimSpace(ep.Cliffhanger); c != "" {
+			segs = append(segs, "结尾悬念："+c)
+		}
+		parts = append(parts, strings.Join(segs, "；"))
+	}
+	return strings.Join(parts, "\n")
+}
+
+func isAutoRefEligibleCoreCharacter(ch NovelCharacter) bool {
+	if len(ch.RefSpecs) > 0 {
+		return false
+	}
+	if strings.TrimSpace(ch.Name) == "" || strings.TrimSpace(firstStr(ch.Appearance, ch.BaseFeatures)) == "" {
+		return false
+	}
+	scope := strings.ToLower(strings.TrimSpace(ch.Scope))
+	if scope == "ephemeral" {
+		return false
+	}
+	if scope == "core" {
+		return true
+	}
+	rt := strings.TrimSpace(ch.RoleTag)
+	for _, kw := range []string{"主角", "男主", "女主", "主人公", "核心", "大反派", "宿敌"} {
+		if strings.Contains(rt, kw) && !isRelativeRoleTag(rt) {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *XHSBatchRunner) setAutopilotStage(batchID, stage string) {
+	r.mu.Lock()
+	b, err := r.loadDoc(batchID)
+	if err != nil || b.Status != "running" {
+		r.mu.Unlock()
+		return
+	}
+	b.AutopilotStage = stage
+	_ = r.saveDocLocked(b)
+	snap := *b
+	r.mu.Unlock()
+	r.emitBatch(&snap)
+}
+
+func (r *XHSBatchRunner) syncNovelAutopilotBackToCanvasDoc(b *XHSBatchDoc, slicedText string) {
+	if r.s == nil || r.s.DB == nil || b == nil || strings.TrimSpace(b.CanvasID) == "" {
+		return
+	}
+	doc, err := r.s.DB.GetDoc("canvas", b.CanvasID)
+	if err != nil || doc.Deleted {
+		return
+	}
+	var rawMap map[string]any
+	if json.Unmarshal(doc.Data, &rawMap) != nil || rawMap == nil {
+		return
+	}
+	nodesRaw, ok := rawMap["nodes"].([]any)
+	if !ok || len(nodesRaw) == 0 {
+		return
+	}
+	ap := b.NovelAutopilot
+	var episodesJSON []any
+	if rawEp, mErr := json.Marshal(b.Items); mErr == nil {
+		_ = json.Unmarshal(rawEp, &episodesJSON)
+	}
+	var charsJSON, propsJSON, scenesJSON []any
+	if b.NovelBible != nil {
+		if buf, e := json.Marshal(b.NovelBible.Characters); e == nil {
+			_ = json.Unmarshal(buf, &charsJSON)
+		}
+		if buf, e := json.Marshal(b.NovelBible.Props); e == nil {
+			_ = json.Unmarshal(buf, &propsJSON)
+		}
+		if buf, e := json.Marshal(b.NovelBible.Scenes); e == nil {
+			_ = json.Unmarshal(buf, &scenesJSON)
+		}
+	}
+
+	changed := false
+	for _, nRaw := range nodesRaw {
+		nm, ok := nRaw.(map[string]any)
+		if !ok {
+			continue
+		}
+		ntype, _ := nm["type"].(string)
+		switch ntype {
+		case "novel_book":
+			if ap != nil && ap.LastSliceEndRune > 0 {
+				nm["sliceStartRune"] = ap.LastSliceStartRune
+				nm["sliceEndRune"] = ap.LastSliceEndRune
+				nm["sliceLabel"] = ap.LastSliceLabel
+				changed = true
+			}
+		case "novel_source":
+			if ap != nil && ap.LastSliceEndRune > 0 {
+				nm["sliceStartRune"] = ap.LastSliceStartRune
+				nm["sliceEndRune"] = ap.LastSliceEndRune
+				nm["sliceLabel"] = ap.LastSliceLabel
+				if strings.TrimSpace(slicedText) != "" {
+					nm["novelText"] = slicedText
+				}
+			}
+			if len(episodesJSON) > 0 {
+				nm["episodes"] = episodesJSON
+			}
+			changed = true
+		case "novel_bible":
+			if b.NovelBible != nil {
+				if b.NovelBible.EraSpec != "" {
+					nm["eraSpec"] = b.NovelBible.EraSpec
+				}
+				if b.NovelBible.WorldSummary != "" {
+					nm["worldSummary"] = b.NovelBible.WorldSummary
+				}
+				if charsJSON != nil {
+					nm["characters"] = charsJSON
+				}
+				if propsJSON != nil {
+					nm["props"] = propsJSON
+				}
+				if scenesJSON != nil {
+					nm["scenes"] = scenesJSON
+				}
+				changed = true
+			}
+		case "novel_director":
+			if b.NodeID == "" || nm["id"] == b.NodeID {
+				nm["batchId"] = b.ID
+				changed = true
+			}
+		}
+	}
+	if !changed {
+		return
+	}
+	if updatedBytes, mErr := json.Marshal(rawMap); mErr == nil {
+		doc.Data = updatedBytes
+		doc.Dirty = true
+		_ = r.s.DB.PutDoc(&doc)
+	}
+}
+
+// appendNextNovelBookSlice slices the next window from the attached NovelBook,
+// runs incremental story/bible analysis with previousContext continuity, optionally
+// generates anchor sheets for newly introduced core characters, and appends new
+// episodes directly into the active batch (#336).
+func (r *XHSBatchRunner) appendNextNovelBookSlice(ctx context.Context, batchID string) (added int, exhausted bool, err error) {
+	r.mu.Lock()
+	b, lErr := r.loadDoc(batchID)
+	if lErr != nil {
+		r.mu.Unlock()
+		return 0, false, lErr
+	}
+	if b.Status != "running" || !r.canAutoSliceMoreNovel(b) {
+		r.mu.Unlock()
+		return 0, true, nil
+	}
+	ap := *b.NovelAutopilot
+	var snapBible *NovelBible
+	if b.NovelBible != nil {
+		bCopy := *b.NovelBible
+		snapBible = NormalizeNovelBible(&bCopy)
+	}
+	snapItems := append([]BatchTopicItem(nil), b.Items...)
+	snapVisual := b.VisualConfig
+	snapCopyModel := b.CopyConfig.ModelRef
+	snapOnError := b.OnError
+	snapTitle := b.Title
+	r.mu.Unlock()
+
+	meta, err := loadNovelBookMeta(ap.BookID)
+	if err != nil {
+		return 0, false, err
+	}
+	if ap.NextStartRune >= meta.TotalRunes {
+		r.mu.Lock()
+		if cur, e := r.loadDoc(batchID); e == nil && cur.NovelAutopilot != nil {
+			cur.NovelAutopilot.BookExhausted = true
+			cur.AutopilotStage = ""
+			_ = r.saveDocLocked(cur)
+			r.emitBatch(cur)
+		}
+		r.mu.Unlock()
+		return 0, true, nil
+	}
+	content, err := loadNovelBookContent(ap.BookID)
+	if err != nil {
+		return 0, false, err
+	}
+	winRunes := ap.WindowRunes
+	if winRunes < 1500 {
+		winRunes = novelDefaultWindowRunes
+	}
+	sliced := sliceNovelByRuneWindow(meta, content, ap.NextStartRune, winRunes)
+	sliceText := strings.TrimSpace(asString(sliced["text"]))
+	startRune, _ := sliced["startRune"].(int)
+	endRune, _ := sliced["endRune"].(int)
+	hasMore, _ := sliced["hasMore"].(bool)
+	sliceLabel := strings.TrimSpace(asString(sliced["label"]))
+	if endRune <= ap.NextStartRune {
+		endRune = minInt(meta.TotalRunes, ap.NextStartRune+winRunes)
+		hasMore = endRune < meta.TotalRunes
+	}
+	if utf8.RuneCountInString(sliceText) < 30 {
+		r.mu.Lock()
+		if cur, e := r.loadDoc(batchID); e == nil && cur.NovelAutopilot != nil {
+			cur.NovelAutopilot.NextStartRune = meta.TotalRunes
+			cur.NovelAutopilot.BookExhausted = true
+			cur.AutopilotStage = ""
+			_ = r.saveDocLocked(cur)
+			r.emitBatch(cur)
+		}
+		r.mu.Unlock()
+		return 0, true, nil
+	}
+
+	r.setAutopilotStage(batchID, fmt.Sprintf("📚 正在自动切取下一段原文（%s）并拆解分集…", firstStr(sliceLabel, meta.Title)))
+
+	lockedNamesBefore := map[string]bool{}
+	if snapBible != nil {
+		for _, ch := range snapBible.Characters {
+			if len(ch.RefSpecs) > 0 && strings.TrimSpace(ch.Name) != "" {
+				lockedNamesBefore[strings.ToLower(strings.TrimSpace(ch.Name))] = true
+			}
+		}
+	}
+
+	eraSpec := ""
+	bookTitle := firstStr(meta.Title, snapTitle)
+	if snapBible != nil {
+		if snapBible.EraSpec != "" {
+			eraSpec = snapBible.EraSpec
+		}
+		if snapBible.Title != "" {
+			bookTitle = snapBible.Title
+		}
+	}
+
+	anRes, err := r.s.executeNovelAnalyze(ctx, novelAnalyzeParams{
+		ProjectID:         ap.ProjectID,
+		EraSpec:           eraSpec,
+		Title:             bookTitle,
+		Text:              sliceText,
+		ExistingBible:     snapBible,
+		IncrementalBible:  true,
+		SplitMode:         ap.SplitMode,
+		EpisodeCount:      ap.EpisodeCount,
+		EpisodeCountAuto:  ap.EpisodeCountAuto,
+		DefaultImageCount: ap.DefaultImageCount,
+		ImageCountAuto:    ap.ImageCountAuto,
+		NarrativePOV:      ap.NarrativePOV,
+		AdaptStyle:        ap.AdaptStyle,
+		PreviousContext:   buildBatchPreviousContext(snapItems),
+		Direction:         ap.Direction,
+		ModelRef:          firstStr(ap.AnalyzeModelRef, snapCopyModel),
+	})
+	if err != nil {
+		return 0, false, err
+	}
+	if ctx.Err() != nil {
+		return 0, false, ctx.Err()
+	}
+
+	var analyzedBible *NovelBible
+	if nb, ok := anRes["bible"].(*NovelBible); ok && nb != nil {
+		analyzedBible = nb
+	}
+	// Preserve all existing locked character/prop/scene assets across earlier episodes in this batch
+	// while merging newly discovered assets from the current slice.
+	mergedBible := mergeIncrementalNovelBible(snapBible, analyzedBible)
+	if mergedBible != nil && snapVisual.Style1 != "" && mergedBible.Style == "" {
+		mergedBible.Style = snapVisual.Style1
+	}
+
+	// Optional: generate anchor reference sheets for newly introduced core characters (capped at 2 per slice).
+	if ap.AutoCoreCharacterRefs && mergedBible != nil {
+		generatedSheets := 0
+		waitTrue := true
+		for idx := range mergedBible.Characters {
+			if ctx.Err() != nil {
+				return 0, false, ctx.Err()
+			}
+			ch := &mergedBible.Characters[idx]
+			normKey := strings.ToLower(strings.TrimSpace(ch.Name))
+			if lockedNamesBefore[normKey] || !isAutoRefEligibleCoreCharacter(*ch) {
+				continue
+			}
+			r.setAutopilotStage(batchID, fmt.Sprintf("🎨 正在为新出场核心角色「%s」自动补定妆基准图…", ch.Name))
+			sheetRes, sErr := r.s.executeNovelAssetImage(ctx, novelAssetImageReq{
+				Kind:         "character",
+				ID:           ch.ID,
+				Name:         ch.Name,
+				RoleTag:      ch.RoleTag,
+				BaseFeatures: ch.BaseFeatures,
+				EraSpec:      mergedBible.EraSpec,
+				Description:  firstStr(ch.Appearance, ch.BaseFeatures),
+				WorldSummary: mergedBible.WorldSummary,
+				Style:        firstStr(mergedBible.Style, snapVisual.Style1),
+				ModelRef:     firstStr(ap.AssetImageModelRef, snapVisual.ModelRef),
+				Resolution:   firstStr(ap.AssetResolution, "1k"),
+				Wait:         &waitTrue,
+			})
+			if sErr != nil {
+				if isCircuitBreakerError(sErr) || snapOnError == OnErrorPause {
+					return 0, false, fmt.Errorf("新出场核心角色「%s」补定妆图失败：%w", ch.Name, sErr)
+				}
+				continue
+			}
+			if refSpec, ok := sheetRes["refSpec"].(generateItemRef); ok && strings.TrimSpace(refSpec.Path) != "" {
+				ch.RefSpecs = []generateItemRef{refSpec}
+				if len(ch.Looks) > 0 {
+					ch.Looks[0].RefSpecs = []generateItemRef{refSpec}
+				}
+				generatedSheets++
+			}
+			if generatedSheets >= 2 {
+				break
+			}
+		}
+		if generatedSheets > 0 && strings.TrimSpace(ap.ProjectID) != "" {
+			if proj, pErr := r.s.loadNovelProject(ap.ProjectID); pErr == nil && proj != nil {
+				if mv := mergeBibleIntoNovelVault(&proj.Vault, mergedBible); mv != nil {
+					proj.Vault = *mv
+					_, _ = r.s.saveNovelProjectDoc(proj)
+				}
+			}
+		}
+	}
+
+	newEpisodes, _ := anRes["episodes"].([]BatchTopicItem)
+	if len(newEpisodes) == 0 {
+		r.mu.Lock()
+		if cur, e := r.loadDoc(batchID); e == nil && cur.NovelAutopilot != nil {
+			cur.NovelAutopilot.NextStartRune = endRune
+			cur.NovelAutopilot.BookExhausted = !hasMore
+			cur.AutopilotStage = ""
+			_ = r.saveDocLocked(cur)
+			r.emitBatch(cur)
+		}
+		r.mu.Unlock()
+		return 0, !hasMore, nil
+	}
+
+	r.mu.Lock()
+	cur, lErr := r.loadDoc(batchID)
+	if lErr != nil {
+		r.mu.Unlock()
+		return 0, false, lErr
+	}
+	baseLen := len(cur.Items)
+	for i := range newEpisodes {
+		ep := newEpisodes[i]
+		if strings.TrimSpace(ep.ID) == "" {
+			ep.ID = "tp_" + newShortID()
+		}
+		ep.Index = baseLen + i
+		ep.SourceLabel = sliceLabel
+		ep.AutoAppended = true
+		ep.Enabled = true
+		ep.Status = "pending"
+		cur.Items = append(cur.Items, ep)
+	}
+	if mergedBible != nil {
+		cur.NovelBible = NormalizeNovelBible(mergedBible)
+	}
+	if cur.NovelAutopilot != nil {
+		cur.NovelAutopilot.LastSliceStartRune = startRune
+		cur.NovelAutopilot.LastSliceEndRune = endRune
+		cur.NovelAutopilot.LastSliceLabel = sliceLabel
+		cur.NovelAutopilot.NextStartRune = endRune
+		cur.NovelAutopilot.BookExhausted = !hasMore
+	}
+	cur.AutopilotStage = ""
+	if sErr := r.saveDocLocked(cur); sErr != nil {
+		r.mu.Unlock()
+		return 0, false, sErr
+	}
+	savedCopy := *cur
+	r.mu.Unlock()
+
+	r.syncNovelAutopilotBackToCanvasDoc(&savedCopy, sliceText)
+	r.emitBatch(&savedCopy)
+	return len(newEpisodes), !hasMore, nil
 }
 
 func isCircuitBreakerError(err error) bool {

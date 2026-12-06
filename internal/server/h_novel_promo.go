@@ -618,31 +618,37 @@ func novelAdaptStyleGuide(style string) string {
 	}
 }
 
+type novelAnalyzeParams struct {
+	ProjectID         string      `json:"projectId"`         // serialized NovelProject container (#329)
+	EraSpec           string      `json:"eraSpec"`           // concrete historical/material era anchor (#330)
+	Title             string      `json:"title"`
+	Text              string      `json:"text"`
+	BookID            string      `json:"bookId"`
+	StartRune         int         `json:"startRune"`
+	WindowRunes       int         `json:"windowRunes"`
+	ExistingBible     *NovelBible `json:"existingBible"`
+	IncrementalBible  bool        `json:"incrementalBible"`
+	SplitMode         string      `json:"splitMode"`         // single | episodes
+	EpisodeCount      int         `json:"episodeCount"`      // 1..15 (0 = AI recommended)
+	EpisodeCountAuto  bool        `json:"episodeCountAuto"`  // true = AI recommends episode count (#318)
+	DefaultImageCount int         `json:"defaultImageCount"` // 4..12 (0 = AI recommended)
+	ImageCountAuto    bool        `json:"imageCountAuto"`    // true = AI recommends per-episode image count (#318)
+	NarrativePOV      string      `json:"narrativePov"`      // first_person | third_person | dialogue
+	AdaptStyle        string      `json:"adaptStyle"`        // viral_hook | faithful_immersive (#323)
+	PreviousContext   string      `json:"previousContext"`   // ending handoff summary from prior chapter (#328)
+	Direction         string      `json:"direction"`
+	ModelRef          string      `json:"modelRef"`
+}
+
 func (s *Server) canvasNovelAnalyze(w http.ResponseWriter, r *http.Request) (any, error) {
-	var req struct {
-		ProjectID         string      `json:"projectId"`         // serialized NovelProject container (#329)
-		EraSpec           string      `json:"eraSpec"`           // concrete historical/material era anchor (#330)
-		Title             string      `json:"title"`
-		Text              string      `json:"text"`
-		BookID            string      `json:"bookId"`
-		StartRune         int         `json:"startRune"`
-		WindowRunes       int         `json:"windowRunes"`
-		ExistingBible     *NovelBible `json:"existingBible"`
-		IncrementalBible  bool        `json:"incrementalBible"`
-		SplitMode         string      `json:"splitMode"`         // single | episodes
-		EpisodeCount      int         `json:"episodeCount"`      // 1..15 (0 = AI recommended)
-		EpisodeCountAuto  bool        `json:"episodeCountAuto"`  // true = AI recommends episode count (#318)
-		DefaultImageCount int         `json:"defaultImageCount"` // 4..12 (0 = AI recommended)
-		ImageCountAuto    bool        `json:"imageCountAuto"`    // true = AI recommends per-episode image count (#318)
-		NarrativePOV      string      `json:"narrativePov"`      // first_person | third_person | dialogue
-		AdaptStyle        string      `json:"adaptStyle"`        // viral_hook | faithful_immersive (#323)
-		PreviousContext   string      `json:"previousContext"`   // ending handoff summary from prior chapter (#328)
-		Direction         string      `json:"direction"`
-		ModelRef          string      `json:"modelRef"`
-	}
+	var req novelAnalyzeParams
 	if err := decode(r, &req); err != nil {
 		return nil, err
 	}
+	return s.executeNovelAnalyze(r.Context(), req)
+}
+
+func (s *Server) executeNovelAnalyze(ctx context.Context, req novelAnalyzeParams) (map[string]any, error) {
 
 	var proj *NovelProject
 	if pid := strings.TrimSpace(req.ProjectID); pid != "" {
@@ -843,7 +849,7 @@ func (s *Server) canvasNovelAnalyze(w http.ResponseWriter, r *http.Request) (any
 	}
 	userMsg.WriteString("\n【小说原文内容】\n" + sampled)
 
-	chatRes, err := s.executeHostChatWithJSONFallback(r.Context(), hostChatRequest{
+	chatRes, err := s.executeHostChatWithJSONFallback(ctx, hostChatRequest{
 		ModelRef:   strings.TrimSpace(req.ModelRef),
 		Scene:      "canvas",
 		Capability: "text",
@@ -971,7 +977,7 @@ func (s *Server) canvasNovelAnalyze(w http.ResponseWriter, r *http.Request) (any
 	}
 
 	recs := s.recommendArticleStyles(
-		r.Context(),
+		ctx,
 		normBible.Title,
 		firstNRunes(rawText, 800),
 		normBible.Genre+" "+normBible.WorldSummary,
@@ -1004,31 +1010,37 @@ func (s *Server) canvasNovelAnalyze(w http.ResponseWriter, r *http.Request) (any
 
 // ---------- Anchor Asset Sheet Generation (Character / Prop / Empty-Stage Scene) ----------
 
+type novelAssetImageReq struct {
+	Kind         string `json:"kind"` // character | prop | scene
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	RoleTag      string `json:"roleTag"`
+	BaseFeatures string `json:"baseFeatures"` // invariant facial/identity anchor (#331)
+	LookID       string `json:"lookId"`       // character look ID (#331)
+	LookLabel    string `json:"lookLabel"`    // e.g. "十四岁七玄门青衫" (#331)
+	BaseRefPath  string `json:"baseRefPath"`  // primary look sheet path for face-locked derivation (#331)
+	LockBaseRef  bool   `json:"lockBaseRef"`
+	EraSpec      string `json:"eraSpec"` // concrete historical/material era anchor (#330)
+	Description  string `json:"description"`
+	WorldSummary string `json:"worldSummary"`
+	Style        string `json:"style"`
+	Layout       string `json:"layout"`
+	Ratio        string `json:"ratio"`
+	ModelRef     string `json:"modelRef"`
+	Resolution   string `json:"resolution"`
+	Wait         *bool  `json:"wait"`
+	PreviewOnly  bool   `json:"previewOnly"`
+}
+
 func (s *Server) canvasNovelAssetImage(w http.ResponseWriter, r *http.Request) (any, error) {
-	var req struct {
-		Kind         string `json:"kind"` // character | prop | scene
-		ID           string `json:"id"`
-		Name         string `json:"name"`
-		RoleTag      string `json:"roleTag"`
-		BaseFeatures string `json:"baseFeatures"` // invariant facial/identity anchor (#331)
-		LookID       string `json:"lookId"`       // character look ID (#331)
-		LookLabel    string `json:"lookLabel"`    // e.g. "十四岁七玄门青衫" (#331)
-		BaseRefPath  string `json:"baseRefPath"`  // primary look sheet path for face-locked derivation (#331)
-		LockBaseRef  bool   `json:"lockBaseRef"`
-		EraSpec      string `json:"eraSpec"` // concrete historical/material era anchor (#330)
-		Description  string `json:"description"`
-		WorldSummary string `json:"worldSummary"`
-		Style        string `json:"style"`
-		Layout       string `json:"layout"`
-		Ratio        string `json:"ratio"`
-		ModelRef     string `json:"modelRef"`
-		Resolution   string `json:"resolution"`
-		Wait         *bool  `json:"wait"`
-		PreviewOnly  bool   `json:"previewOnly"`
-	}
+	var req novelAssetImageReq
 	if err := decode(r, &req); err != nil {
 		return nil, err
 	}
+	return s.executeNovelAssetImage(r.Context(), req)
+}
+
+func (s *Server) executeNovelAssetImage(ctx context.Context, req novelAssetImageReq) (map[string]any, error) {
 	kind := strings.ToLower(strings.TrimSpace(req.Kind))
 	name := strings.TrimSpace(req.Name)
 	desc := strings.TrimSpace(req.Description)
@@ -1084,7 +1096,7 @@ func (s *Server) canvasNovelAssetImage(w http.ResponseWriter, r *http.Request) (
 		kind = "character"
 		refRole = "角色长相"
 		layout = firstStr(strings.TrimSpace(req.Layout), "IP-002")
-		if p, pErr := s.packWithOnlineOfficial(r.Context(), false); pErr == nil && p != nil && len(p.Layouts) > 0 {
+		if p, pErr := s.packWithOnlineOfficial(ctx, false); pErr == nil && p != nil && len(p.Layouts) > 0 {
 			foundLay := false
 			for _, ly := range p.Layouts {
 				if strings.EqualFold(strings.TrimSpace(ly.ID), layout) {
@@ -1152,7 +1164,7 @@ func (s *Server) canvasNovelAssetImage(w http.ResponseWriter, r *http.Request) (
 		}, nil
 	}
 
-	genRes, err := s.executeGenerate(r.Context(), generateRequest{
+	genRes, err := s.executeGenerate(ctx, generateRequest{
 		Mode:            "canvas",
 		Title:           firstNRunes(title, 36),
 		OriginalRequest: theme,
@@ -1220,9 +1232,13 @@ func (s *Server) canvasNovelAssetImage(w http.ResponseWriter, r *http.Request) (
 		}, nil
 	}
 
-	waitCtx, cancel := context.WithTimeout(r.Context(), 150*time.Second)
+	waitCtx, cancel := context.WithTimeout(ctx, 150*time.Second)
 	defer cancel()
-	ticker := time.NewTicker(250 * time.Millisecond)
+	pollDur := 250 * time.Millisecond
+	if s.XHSBatch != nil && s.XHSBatch.pollInterval > 0 && s.XHSBatch.pollInterval < pollDur {
+		pollDur = s.XHSBatch.pollInterval
+	}
+	ticker := time.NewTicker(pollDur)
 	defer ticker.Stop()
 
 	for {

@@ -2014,3 +2014,404 @@ func TestStoryboardDefaultComicNarrationAndBubbleEnabled(t *testing.T) {
 		t.Fatalf("SB-004 slide with ComicBubble=false must keep narration tag and omit bubble tag, got: %s", im2.Prompt)
 	}
 }
+
+func TestAutopilotQuotaBoundedListRunPausesAtExactCount(t *testing.T) {
+	srv, _ := setupTestServer(t, "http://127.0.0.1:1")
+	_, _, imgHits := setupMockOpenAIForBatch(t)
+	srv.xhsBatch().pollInterval = 25 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	srv.Jobs.Start(ctx, 3)
+	srv.xhsBatch().SetParentContext(ctx)
+
+	// Simulate user manually completing topics 1 & 2, with topics 3..8 (6 remaining) pending under GatePlanEach.
+	existing := XHSBatchDoc{
+		ID:            "xhsb_ap_list_336",
+		Title:         "打样后定量连做测试",
+		GateMode:      GatePlanEach,
+		StyleStrategy: StyleStrategySingle,
+		Status:        "paused_plan_review",
+		Persona:       PersonaProfile{Name: "效率博主", Niche: "AI 工作流", DefaultImageCount: 2},
+		VisualConfig:  BatchVisualConfig{ModelRef: "mockxhs:img-1", Style1: "FA-001", Resolution: "1k", Ratio: "3:4"},
+		CopyConfig:    BatchCopyConfig{Platform: "xiaohongshu", ModelRef: "mockxhs:txt-1"},
+		Items: []BatchTopicItem{
+			{ID: "t1", Index: 0, Topic: "手动第 1 篇", ImageCount: 2, Enabled: true, Status: "done"},
+			{ID: "t2", Index: 1, Topic: "手动第 2 篇", ImageCount: 2, Enabled: true, Status: "done"},
+			{ID: "t3", Index: 2, Topic: "连做第 3 篇", ImageCount: 2, Enabled: true, Status: "pending"},
+			{ID: "t4", Index: 3, Topic: "连做第 4 篇", ImageCount: 2, Enabled: true, Status: "pending"},
+			{ID: "t5", Index: 4, Topic: "连做第 5 篇", ImageCount: 2, Enabled: true, Status: "pending"},
+			{ID: "t6", Index: 5, Topic: "连做第 6 篇", ImageCount: 2, Enabled: true, Status: "pending"},
+			{ID: "t7", Index: 6, Topic: "留待下轮第 7 篇", ImageCount: 2, Enabled: true, Status: "pending"},
+			{ID: "t8", Index: 7, Topic: "留待下轮第 8 篇", ImageCount: 2, Enabled: true, Status: "pending"},
+		},
+	}
+	srv.xhsBatch().mu.Lock()
+	_ = srv.xhsBatch().saveDocLocked(&existing)
+	srv.xhsBatch().mu.Unlock()
+
+	h := srv.Handler()
+	rrAp := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/batch/autopilot", map[string]any{
+		"count": 4,
+		"batch": existing,
+	})
+	if rrAp.Code != 200 {
+		t.Fatalf("start autopilot failed: %d %s", rrAp.Code, rrAp.Body.String())
+	}
+
+	paused := waitForBatchStatus(t, srv, existing.ID, "paused")
+	if paused.RunQuotaTarget != 4 || paused.RunQuotaCompleted != 4 || paused.RunQuotaRemaining != 0 {
+		t.Fatalf("unexpected quota counters: target=%d completed=%d remaining=%d",
+			paused.RunQuotaTarget, paused.RunQuotaCompleted, paused.RunQuotaRemaining)
+	}
+	// Topics 0..5 must be done; Topics 6..7 must remain pending!
+	for i := 0; i < 6; i++ {
+		if paused.Items[i].Status != "done" {
+			t.Fatalf("expected item %d to be done, got %q (err=%q)", i, paused.Items[i].Status, paused.Items[i].Error)
+		}
+	}
+	for i := 6; i < 8; i++ {
+		if paused.Items[i].Status != "pending" {
+			t.Fatalf("expected item %d beyond quota to remain pending, got %q", i, paused.Items[i].Status)
+		}
+	}
+	// 4 topics * 2 images each = 8 images generated in this autopilot round.
+	if imgHits.Load() != 8 {
+		t.Fatalf("expected 8 images generated for 4 topics, got %d", imgHits.Load())
+	}
+	if !strings.Contains(paused.PauseReason, "4 篇") {
+		t.Fatalf("expected pauseReason mentioning 4 completed posts, got %q", paused.PauseReason)
+	}
+}
+
+func TestNovelAutopilotBookAutoSliceIncrementalBibleAndOptionalCoreRefs(t *testing.T) {
+	srv, _ := setupTestServer(t, "http://127.0.0.1:1")
+	layoutsJSON := `[
+		{"id":"SC-001","category":"social","name":"大标题封面卡","prompt_zh":"封面卡。"},
+		{"id":"SB-002","category":"comic-storyboard","name":"四格起承转合","prompt_zh":"四格漫画分镜。"},
+		{"id":"IP-002","category":"ip","name":"角色三视图","prompt_zh":"角色三视图定妆卡。"}
+	]`
+	_ = os.WriteFile(filepath.Join(srv.PackDir, "references", "layouts.json"), []byte(layoutsJSON), 0o644)
+	if loadedPack, lErr := resources.Load(srv.PackDir); lErr == nil {
+		resources.SetCurrent(loadedPack)
+	}
+
+	var analyzeSliceCalls atomic.Int32
+	var capturedAnalyzeUserMsgs []string
+	var mu sync.Mutex
+
+	var pngBuf bytes.Buffer
+	testImg := image.NewRGBA(image.Rect(0, 0, 16, 16))
+	for y := 0; y < 16; y++ {
+		for x := 0; x < 16; x++ {
+			testImg.Set(x, y, color.RGBA{R: 180, G: 90, B: 60, A: 255})
+		}
+	}
+	_ = png.Encode(&pngBuf, testImg)
+	b64PNG := base64.StdEncoding.EncodeToString(pngBuf.Bytes())
+
+	var imgGenCalls atomic.Int32
+	mockNovel := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/chat/completions"):
+			var req struct {
+				Messages []struct {
+					Role    string `json:"role"`
+					Content string `json:"content"`
+				} `json:"messages"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			sysMsg := ""
+			usrMsg := ""
+			if len(req.Messages) > 0 {
+				sysMsg = req.Messages[0].Content
+			}
+			if len(req.Messages) > 1 {
+				usrMsg = req.Messages[1].Content
+			}
+			var reply string
+			if strings.Contains(sysMsg, "一致性设定圣经（bible）") {
+				n := analyzeSliceCalls.Add(1)
+				mu.Lock()
+				capturedAnalyzeUserMsgs = append(capturedAnalyzeUserMsgs, usrMsg)
+				mu.Unlock()
+				if n == 1 {
+					reply = `{
+						"storyCore":"韩立离开神手谷初入太南小会，与新登场女主南宫婉因奇虫交易产生交锋",
+						"pacingReason":"拆为2集",
+						"bible":{
+							"title":"凡人连载测试",
+							"genre":"古风仙侠",
+							"eraSpec":"架空五代北宋修仙界青衫布衣与坊市楼阁",
+							"worldSummary":"水墨冷青仙侠气韵",
+							"characters":[
+								{"id":"char_1","name":"韩立","roleTag":"男主","scope":"core","baseFeatures":"相貌平平皮肤微黑目光沉静","appearance":"十八岁青衫少年背负药篓"},
+								{"id":"char_2","name":"南宫婉","roleTag":"女主","scope":"core","baseFeatures":"清丽绝俗凤目微挑气质清冷","appearance":"素白宫装长裙挽云髻"},
+								{"id":"char_3","name":"茶棚酒保","roleTag":"路人","scope":"ephemeral","baseFeatures":"麻脸短须","appearance":"灰布短褐肩搭白巾"}
+							],
+							"props":[{"id":"prop_1","name":"掌天瓶","scope":"core","description":"寸许高墨绿小瓶刻满淡金叶纹"}],
+							"scenes":[{"id":"scene_1","name":"太南谷坊市","scope":"arc","description":"青石长街云雾缭绕古木阁楼林立"}]
+						},
+						"episodes":[
+							{"topic":"自动续集3：初探太南坊市","openingHook":"青石阶前摊主亮出残图","angle":"信息差试探","sourceExcerpt":"我按捺不动声色蹲下查验残片","payoff":"低价买下残图","cliffhanger":"白衣女子突然开口叫住我","imageCount":2},
+							{"topic":"自动续集4：素衣女修截胡","openingHook":"南宫婉指尖轻叩玉匣","angle":"筹码博弈","sourceExcerpt":"她出双倍灵石逼我让出残片，我反手提出以丹换物","payoff":"达成密约各取所需","cliffhanger":"坊市外骤起禁制警钟","imageCount":2}
+						]
+					}`
+				} else {
+					reply = `{
+						"storyCore":"禁地血色试炼开启，韩立与南宫婉被迫联手破阵",
+						"pacingReason":"拆为2集",
+						"bible":{
+							"title":"凡人连载测试",
+							"genre":"古风仙侠",
+							"eraSpec":"架空五代北宋修仙界青衫布衣与坊市楼阁",
+							"worldSummary":"水墨冷青仙侠气韵",
+							"characters":[
+								{"id":"char_1","name":"韩立","roleTag":"男主","scope":"core","baseFeatures":"相貌平平皮肤微黑目光沉静","appearance":"十八岁青衫少年背负药篓"},
+								{"id":"char_2","name":"南宫婉","roleTag":"女主","scope":"core","baseFeatures":"清丽绝俗凤目微挑气质清冷","appearance":"素白宫装长裙挽云髻"}
+							],
+							"props":[],
+							"scenes":[{"id":"scene_2","name":"血色禁地石殿","scope":"arc","description":"幽暗古石殿藤蔓缠绕残破阵盘"}]
+						},
+						"episodes":[
+							{"topic":"自动续集5：禁地石殿破阵","openingHook":"阵纹亮起刺目血光","angle":"生死联手","sourceExcerpt":"我祭出青竹蜂云剑斩断石锁","payoff":"破开外层禁制","cliffhanger":"殿心石棺悄然滑开","imageCount":2},
+							{"topic":"自动续集6：墨蛟苏醒（应保留待做）","openingHook":"幽潭翻涌黑鳞破水","angle":"绝境逢生","sourceExcerpt":"墨蛟怒吼扑出水面","payoff":"抢先夺下灵草","cliffhanger":"出口石门正在合拢","imageCount":2}
+						]
+					}`
+				}
+			} else if strings.Contains(sysMsg, "分镜") {
+				reply = `{
+					"slides":[
+						{"role":"cover","visualKind":"cover","layout":"SC-001","title":"悬念封面","theme":"太南暗流涌动","characterIds":["char_1"]},
+						{"role":"body","visualKind":"comic_panel","layout":"SB-002","title":"四格交锋","theme":"韩立与南宫婉隔案对视试探","characterIds":["char_1","char_2"],"sceneId":"scene_1"}
+					]
+				}`
+			} else {
+				reply = `{"titles":["太南坊市暗流！这一手反制绝了"],"content":"推文导读正文内容。","tags":["小说推文","漫画推文"]}`
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{{"message": map[string]any{"content": reply}}},
+			})
+		case strings.HasSuffix(r.URL.Path, "/images/generations"), strings.HasSuffix(r.URL.Path, "/images/edits"):
+			imgGenCalls.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": []map[string]any{{"b64_json": b64PNG}},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(mockNovel.Close)
+
+	_, err := settings.Update(func(st *settings.Settings) error {
+		st.Providers = append(st.Providers, settings.Provider{
+			ID:      "mocknovelap",
+			Name:    "MockNovelAP",
+			Kind:    "openai",
+			Purpose: "both",
+			BaseURL: mockNovel.URL + "/v1",
+			Enabled: true,
+			Models: []settings.Model{
+				{ID: "txt-ap", Label: "Txt AP", Kind: "text"},
+				{ID: "img-ap", Label: "Img AP", Kind: "image"},
+			},
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("update settings: %v", err)
+	}
+	_ = secrets.Set("provider:mocknovelap", "sk-ap-key")
+
+	srv.xhsBatch().pollInterval = 25 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	srv.Jobs.Start(ctx, 3)
+	srv.xhsBatch().SetParentContext(ctx)
+	h := srv.Handler()
+
+	// 1. Import a multi-chapter novel book (~10,000+ runes) so auto-slicing has plenty of unread chapters.
+	var bookSb strings.Builder
+	for chNum := 1; chNum <= 6; chNum++ {
+		bookSb.WriteString("第" + string(rune('零'+chNum)) + "章 风起青萍\n\n")
+		for p := 0; p < 35; p++ {
+			bookSb.WriteString("山风掠过青石台阶，少年背着竹篓踏入雾气弥漫的山谷，袖中紧握那只墨绿小瓶，步步谨慎不敢露半分破绽。\n\n")
+		}
+	}
+	rrImp := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/books/import", map[string]any{
+		"title":       "凡人连载测试",
+		"text":        bookSb.String(),
+		"windowRunes": 2200,
+	})
+	if rrImp.Code != 200 {
+		t.Fatalf("import book failed: %d %s", rrImp.Code, rrImp.Body.String())
+	}
+	var impResp struct {
+		Book struct {
+			ID         string `json:"id"`
+			TotalRunes int    `json:"totalRunes"`
+		} `json:"book"`
+	}
+	_ = json.Unmarshal(rrImp.Body.Bytes(), &impResp)
+	bookID := impResp.Book.ID
+	if bookID == "" || impResp.Book.TotalRunes < 8000 {
+		t.Fatalf("unexpected imported book: %+v", impResp.Book)
+	}
+
+	// 2. Seed protagonist locked ref image & a persisted 4-node canvas doc.
+	heroRefPath := filepath.Join(t.TempDir(), "hanli_ref.png")
+	_ = os.WriteFile(heroRefPath, pngBuf.Bytes(), 0o644)
+
+	rrPutCanvas := doReq(t, h, srv.Token, http.MethodPut, "/api/docs/canvas/cv_novel_ap_336", map[string]any{
+		"name": "凡人连载测试·第1章",
+		"data": map[string]any{
+			"format": 2,
+			"nodes": []any{
+				map[string]any{"id": "nb1", "type": "novel_book", "bookId": bookID, "sliceStartRune": 0, "sliceEndRune": 2200},
+				map[string]any{"id": "ns1", "type": "novel_source", "bookId": bookID, "sliceStartRune": 0, "sliceEndRune": 2200, "episodes": []any{}},
+				map[string]any{"id": "nbi1", "type": "novel_bible", "novelTitle": "凡人连载测试", "characters": []any{}},
+				map[string]any{"id": "nd1", "type": "novel_director", "batchId": "xhsb_novel_ap_336"},
+			},
+			"edges": []any{},
+		},
+	})
+	if rrPutCanvas.Code != 200 {
+		t.Fatalf("put canvas doc failed: %d %s", rrPutCanvas.Code, rrPutCanvas.Body.String())
+	}
+
+	// 3. Seed batch where episodes 1 & 2 were already manually tuned and completed.
+	seedBatch := XHSBatchDoc{
+		ID:             "xhsb_novel_ap_336",
+		WorkflowKind:   WorkflowKindNovelPromo,
+		FormatStrategy: FormatStrategyHybridPromo,
+		Title:          "凡人连载测试",
+		CanvasID:       "cv_novel_ap_336",
+		NodeID:         "nd1",
+		Status:         "paused",
+		NovelBible: &NovelBible{
+			Title:   "凡人连载测试",
+			Genre:   "古风仙侠",
+			EraSpec: "架空五代北宋修仙界青衫布衣与坊市楼阁",
+			Style:   "FA-002",
+			Characters: []NovelCharacter{
+				{
+					ID:           "char_1",
+					Name:         "韩立",
+					RoleTag:      "男主",
+					Scope:        "core",
+					BaseFeatures: "相貌平平皮肤微黑目光沉静",
+					Appearance:   "十八岁青衫少年背负药篓",
+					RefSpecs:     []generateItemRef{{Path: heroRefPath, Role: "角色长相", Label: "韩立"}},
+				},
+			},
+		},
+		VisualConfig: BatchVisualConfig{
+			ModelRef:   "mocknovelap:img-ap",
+			Style1:     "FA-002",
+			Resolution: "1k",
+			Ratio:      "3:4",
+			IPRefMode:  IPRefModeAll,
+		},
+		CopyConfig: BatchCopyConfig{Platform: "xiaohongshu", ModelRef: "mocknovelap:txt-ap"},
+		Items: []BatchTopicItem{
+			{ID: "ep1", Index: 0, Topic: "手动第1集：初入七玄门", Payoff: "拜入墨大夫门下", Cliffhanger: "暗室微光隐现", ImageCount: 2, Enabled: true, Status: "done"},
+			{ID: "ep2", Index: 1, Topic: "手动第2集：拾获小绿瓶", Payoff: "参透催熟灵药玄机", Cliffhanger: "墨大夫眼神渐起杀意", ImageCount: 2, Enabled: true, Status: "done"},
+		},
+	}
+	srv.xhsBatch().mu.Lock()
+	_ = srv.xhsBatch().saveDocLocked(&seedBatch)
+	srv.xhsBatch().mu.Unlock()
+
+	// 4. Launch Autopilot with count=3 and AutoCoreCharacterRefs=true!
+	// Each slice returns 2 episodes, so 2 slices -> 4 new episodes (ep3, ep4, ep5, ep6);
+	// Autopilot must execute EXACTLY 3 (ep3, ep4, ep5), then pause cleanly while keeping ep6 pending!
+	rrStartAp := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/batch/autopilot", map[string]any{
+		"count": 3,
+		"batch": seedBatch,
+		"novelAutopilot": map[string]any{
+			"enabled":               true,
+			"bookId":                bookID,
+			"nextStartRune":         2200,
+			"windowRunes":           2200,
+			"splitMode":             "episodes",
+			"episodeCountAuto":      true,
+			"defaultImageCount":     2,
+			"narrativePov":          "first_person",
+			"adaptStyle":            "viral_hook",
+			"analyzeModelRef":       "mocknovelap:txt-ap",
+			"autoCoreCharacterRefs": true,
+		},
+	})
+	if rrStartAp.Code != 200 {
+		t.Fatalf("start novel autopilot failed: %d %s", rrStartAp.Code, rrStartAp.Body.String())
+	}
+
+	afterAp := waitForBatchStatus(t, srv, seedBatch.ID, "paused")
+	if analyzeSliceCalls.Load() != 2 {
+		t.Fatalf("expected exactly 2 auto-slice analyze calls to fulfill 3 episodes, got %d", analyzeSliceCalls.Load())
+	}
+	if afterAp.RunQuotaCompleted != 3 || afterAp.RunQuotaRemaining != 0 {
+		t.Fatalf("expected 3 completed and 0 remaining quota, got completed=%d remaining=%d", afterAp.RunQuotaCompleted, afterAp.RunQuotaRemaining)
+	}
+	if len(afterAp.Items) != 6 {
+		t.Fatalf("expected 6 total items (2 manual + 4 auto-sliced), got %d", len(afterAp.Items))
+	}
+	for i := 0; i < 5; i++ {
+		if afterAp.Items[i].Status != "done" {
+			t.Fatalf("expected item %d (%s) to be done, got %q (err=%q)", i, afterAp.Items[i].Topic, afterAp.Items[i].Status, afterAp.Items[i].Error)
+		}
+	}
+	// Item 5 (the 4th episode from slice 2) must remain pending with AutoAppended=true so zero book text is lost!
+	if afterAp.Items[5].Status != "pending" || !afterAp.Items[5].AutoAppended {
+		t.Fatalf("expected trailing sliced episode 6 to stay pending & AutoAppended=true, got status=%q autoAppended=%v",
+			afterAp.Items[5].Status, afterAp.Items[5].AutoAppended)
+	}
+
+	// Verify previousContext continuity was injected into slice analysis!
+	mu.Lock()
+	firstSlicePrompt := ""
+	if len(capturedAnalyzeUserMsgs) > 0 {
+		firstSlicePrompt = capturedAnalyzeUserMsgs[0]
+	}
+	mu.Unlock()
+	if !strings.Contains(firstSlicePrompt, "墨大夫眼神渐起杀意") {
+		t.Fatalf("expected previousContext from ep2 cliffhanger in auto-slice prompt, got: %s", firstSlicePrompt)
+	}
+
+	// Verify Bible: 韩立 kept original heroRefPath; 南宫婉 (core) got an auto-generated ref sheet; 茶棚酒保 (ephemeral) did NOT!
+	var hanli, nangong, passerby *NovelCharacter
+	for i := range afterAp.NovelBible.Characters {
+		ch := &afterAp.NovelBible.Characters[i]
+		switch ch.Name {
+		case "韩立":
+			hanli = ch
+		case "南宫婉":
+			nangong = ch
+		case "茶棚酒保":
+			passerby = ch
+		}
+	}
+	if hanli == nil || len(hanli.RefSpecs) == 0 || hanli.RefSpecs[0].Path != heroRefPath {
+		t.Fatalf("expected 韩立 to retain original locked ref sheet %q, got %+v", heroRefPath, hanli)
+	}
+	if nangong == nil || len(nangong.RefSpecs) == 0 || strings.TrimSpace(nangong.RefSpecs[0].Path) == "" {
+		t.Fatalf("expected new core character 南宫婉 to receive auto-generated ref sheet, got %+v", nangong)
+	}
+	if passerby == nil || len(passerby.RefSpecs) != 0 {
+		t.Fatalf("expected ephemeral character 茶棚酒保 NOT to generate ref sheet, got %+v", passerby)
+	}
+	// Total image generations = 1 new character sheet (南宫婉) + 3 episodes * 2 slides = 7!
+	if imgGenCalls.Load() != 7 {
+		t.Fatalf("expected 7 total image calls (1 core sheet + 3*2 slides), got %d", imgGenCalls.Load())
+	}
+
+	// Verify persisted Canvas doc was automatically updated with advanced book cursor & 6 episodes!
+	rrGetCanvas := doReq(t, h, srv.Token, http.MethodGet, "/api/docs/canvas/cv_novel_ap_336", nil)
+	if rrGetCanvas.Code != 200 {
+		t.Fatalf("get synced canvas doc failed: %d", rrGetCanvas.Code)
+	}
+	if !strings.Contains(rrGetCanvas.Body.String(), "自动续集6") || !strings.Contains(rrGetCanvas.Body.String(), "南宫婉") {
+		t.Fatalf("expected persisted canvas doc to contain synced episodes and merged bible: %s", rrGetCanvas.Body.String())
+	}
+}

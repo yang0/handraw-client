@@ -287,6 +287,7 @@ type BatchTopicItem struct {
 	RunID         string           `json:"runId,omitempty"`
 	CopyResult    *BatchCopyResult `json:"copyResult,omitempty"`
 	PostID        string           `json:"postId,omitempty"`
+	AutoAppended  bool             `json:"autoAppended,omitempty"` // appended automatically by novel autopilot slicing (#336)
 	Error         string           `json:"error,omitempty"`
 	Attempts      int              `json:"attempts,omitempty"`
 }
@@ -319,30 +320,59 @@ type BatchCopyConfig struct {
 	SkillIDs    []string `json:"skillIds,omitempty"`
 }
 
+type NovelAutopilotConfig struct {
+	Enabled               bool   `json:"enabled"`                         // 是否在分集列表耗尽时自动从小说书源往后切段续做 (#336)
+	BookID                string `json:"bookId,omitempty"`                // 关联的长篇小说书源 ID
+	ProjectID             string `json:"projectId,omitempty"`             // 关联的连载小说项目 ID
+	NextStartRune         int    `json:"nextStartRune"`                   // 下一段起始字数游标
+	WindowRunes           int    `json:"windowRunes,omitempty"`           // 单次自动切段跨度（默认 12000 字）
+	SplitMode             string `json:"splitMode,omitempty"`             // episodes | single
+	EpisodeCount          int    `json:"episodeCount,omitempty"`          // 0 = AI 自动推荐集数
+	EpisodeCountAuto      bool   `json:"episodeCountAuto,omitempty"`
+	DefaultImageCount     int    `json:"defaultImageCount,omitempty"`
+	ImageCountAuto        bool   `json:"imageCountAuto,omitempty"`
+	NarrativePOV          string `json:"narrativePov,omitempty"`          // first_person | third_person | dialogue
+	AdaptStyle            string `json:"adaptStyle,omitempty"`            // viral_hook | faithful_immersive
+	Direction             string `json:"direction,omitempty"`
+	AnalyzeModelRef       string `json:"analyzeModelRef,omitempty"`       // 小说拆解文字模型
+	AutoCoreCharacterRefs bool   `json:"autoCoreCharacterRefs,omitempty"` // 新出场核心角色自动先补定妆基准图（默认 false）
+	AssetImageModelRef    string `json:"assetImageModelRef,omitempty"`    // 新核心角色补定妆图生图模型（空则跟随导演台生图模型）
+	AssetResolution       string `json:"assetResolution,omitempty"`       // 定妆图分辨率（默认 1k）
+	BookExhausted         bool   `json:"bookExhausted,omitempty"`
+	LastSliceStartRune    int    `json:"lastSliceStartRune,omitempty"`
+	LastSliceEndRune      int    `json:"lastSliceEndRune,omitempty"`
+	LastSliceLabel        string `json:"lastSliceLabel,omitempty"`
+}
+
 type XHSBatchDoc struct {
-	ID             string            `json:"id"`
-	Title          string            `json:"title"`
-	WorkflowKind   string            `json:"workflowKind,omitempty"`   // xhs_batch (default) | novel_promo (#310)
-	FormatStrategy string            `json:"formatStrategy,omitempty"` // hybrid_promo | comic_storyboard | social_story_cards | infographic_decode | single_layout (#310)
-	NovelBible     *NovelBible       `json:"novelBible,omitempty"`     // world consistency bible (#310)
-	CanvasID       string            `json:"canvasId,omitempty"`
-	NodeID         string            `json:"nodeId,omitempty"`
-	Persona        PersonaProfile    `json:"persona"`
-	GateMode       string            `json:"gateMode"`      // canary | plan_first | auto
-	StyleStrategy  string            `json:"styleStrategy"` // single | pool_round_robin | pool_ai | ai_auto
-	StylePool      []string          `json:"stylePool,omitempty"`
-	OnError        string            `json:"onError"` // pause | skip
-	Status         string            `json:"status"`  // idle | running | paused | paused_canary | paused_plan_review | paused_error | paused_recovered | completed | canceled
-	PauseReason    string            `json:"pauseReason,omitempty"`
-	CanaryApproved bool              `json:"canaryApproved,omitempty"`
-	PlanApproved   bool              `json:"planApproved,omitempty"`
-	CurrentIndex   int               `json:"currentIndex"`
-	VisualConfig   BatchVisualConfig `json:"visualConfig"`
-	CopyConfig     BatchCopyConfig   `json:"copyConfig"`
-	Items          []BatchTopicItem  `json:"items"`
-	TopicFilePath  string            `json:"topicFilePath,omitempty"`
-	CreatedAt      string            `json:"createdAt,omitempty"`
-	UpdatedAt      string            `json:"updatedAt,omitempty"`
+	ID                string                `json:"id"`
+	Title             string                `json:"title"`
+	WorkflowKind      string                `json:"workflowKind,omitempty"`   // xhs_batch (default) | novel_promo (#310)
+	FormatStrategy    string                `json:"formatStrategy,omitempty"` // hybrid_promo | comic_storyboard | social_story_cards | infographic_decode | single_layout (#310)
+	NovelBible        *NovelBible           `json:"novelBible,omitempty"`     // world consistency bible (#310)
+	CanvasID          string                `json:"canvasId,omitempty"`
+	NodeID            string                `json:"nodeId,omitempty"`
+	Persona           PersonaProfile        `json:"persona"`
+	GateMode          string                `json:"gateMode"`      // canary | plan_first | auto
+	StyleStrategy     string                `json:"styleStrategy"` // single | pool_round_robin | pool_ai | ai_auto
+	StylePool         []string              `json:"stylePool,omitempty"`
+	OnError           string                `json:"onError"` // pause | skip
+	Status            string                `json:"status"`  // idle | running | paused | paused_canary | paused_plan_review | paused_error | paused_recovered | completed | canceled
+	PauseReason       string                `json:"pauseReason,omitempty"`
+	CanaryApproved    bool                  `json:"canaryApproved,omitempty"`
+	PlanApproved      bool                  `json:"planApproved,omitempty"`
+	RunQuotaTarget    int                   `json:"runQuotaTarget,omitempty"`    // 定额连跑目标篇数 (#336)
+	RunQuotaRemaining int                   `json:"runQuotaRemaining,omitempty"` // 剩余定额篇数（>0 时全自动连跑并在归零时自动暂停） (#336)
+	RunQuotaCompleted int                   `json:"runQuotaCompleted,omitempty"` // 本轮定额已完成篇数 (#336)
+	AutopilotStage    string                `json:"autopilotStage,omitempty"`    // 实时自动切段/补定妆阶段提示 (#336)
+	NovelAutopilot    *NovelAutopilotConfig `json:"novelAutopilot,omitempty"`    // 小说书源自动往后切段配置 (#336)
+	CurrentIndex      int                   `json:"currentIndex"`
+	VisualConfig      BatchVisualConfig     `json:"visualConfig"`
+	CopyConfig        BatchCopyConfig       `json:"copyConfig"`
+	Items             []BatchTopicItem      `json:"items"`
+	TopicFilePath     string                `json:"topicFilePath,omitempty"`
+	CreatedAt         string                `json:"createdAt,omitempty"`
+	UpdatedAt         string                `json:"updatedAt,omitempty"`
 }
 
 type TopicsTextMeta struct {
@@ -1355,6 +1385,37 @@ func normalizeBatchDoc(b *XHSBatchDoc) {
 	if b.NovelBible != nil {
 		b.NovelBible = NormalizeNovelBible(b.NovelBible)
 	}
+	if b.RunQuotaRemaining < 0 {
+		b.RunQuotaRemaining = 0
+	}
+	if b.RunQuotaTarget < 0 {
+		b.RunQuotaTarget = 0
+	}
+	if b.RunQuotaCompleted < 0 {
+		b.RunQuotaCompleted = 0
+	}
+	if b.NovelAutopilot != nil {
+		ap := b.NovelAutopilot
+		ap.BookID = strings.TrimSpace(ap.BookID)
+		ap.ProjectID = strings.TrimSpace(ap.ProjectID)
+		if ap.NextStartRune < 0 {
+			ap.NextStartRune = 0
+		}
+		if ap.WindowRunes <= 0 {
+			ap.WindowRunes = 12000
+		}
+		if ap.SplitMode != "single" {
+			ap.SplitMode = "episodes"
+		}
+		ap.NarrativePOV = NormalizeNovelPOV(ap.NarrativePOV)
+		ap.AdaptStyle = NormalizeNovelAdaptStyle(ap.AdaptStyle)
+		ap.Direction = strings.TrimSpace(ap.Direction)
+		ap.AnalyzeModelRef = strings.TrimSpace(ap.AnalyzeModelRef)
+		ap.AssetImageModelRef = strings.TrimSpace(ap.AssetImageModelRef)
+		if ap.AssetResolution != "2k" && ap.AssetResolution != "4k" {
+			ap.AssetResolution = "1k"
+		}
+	}
 	b.GateMode = NormalizeGateMode(b.GateMode)
 	b.StyleStrategy = NormalizeStyleStrategy(b.StyleStrategy)
 	b.OnError = NormalizeOnError(b.OnError)
@@ -1736,6 +1797,7 @@ func MergeBatchTopicItems(existing, incoming []BatchTopicItem, defaultCount int)
 				merged.StyleReason = ""
 			}
 			merged.StyleOverride = nextOverride
+			merged.AutoAppended = prev.AutoAppended || inc.AutoAppended
 			merged.Enabled = inc.Enabled
 			if !merged.Enabled && (merged.Status == "pending" || merged.Status == "plan_ready") {
 				merged.Status = "skipped"
@@ -1768,9 +1830,9 @@ func MergeBatchTopicItems(existing, incoming []BatchTopicItem, defaultCount int)
 		out = append(out, ni)
 	}
 
-	// Preserve any previously completed items that were omitted from a partial re-import.
+	// Preserve any previously completed items or autopilot-appended episodes omitted from a partial re-sync.
 	for _, ex := range existing {
-		if !used[ex.ID] && ex.Status == "done" {
+		if !used[ex.ID] && (ex.Status == "done" || ex.AutoAppended) {
 			out = append(out, ex)
 		}
 	}
