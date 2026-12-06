@@ -1027,3 +1027,103 @@ func TestCrossChapterVoicePersistenceAndPerLookVoiceOverrides(t *testing.T) {
 		t.Fatalf("expected look_3 (blank look voice) to fall back to shared main voice, got:\n%s", promptLook3)
 	}
 }
+
+func TestChapterScopedBibleExcludesOffStageVaultAssets(t *testing.T) {
+	db, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer db.Close()
+	srv := &Server{DB: db}
+
+	proj, err := srv.saveNovelProjectDoc(&NovelProject{
+		Title:  "凡人修仙传",
+		BookID: "nb_fanren_scope",
+		Vault: NovelBible{
+			Title:               "凡人修仙传",
+			NarrativePOV:        "first_person",
+			NarratorMode:        "character",
+			NarratorCharacterID: "char_1",
+			Characters: []NovelCharacter{
+				{ID: "char_1", Name: "韩立", Aliases: []string{"二愣子"}, RoleTag: "男主（第一人称“我”）", Scope: "core", VoicePrompt: "十岁农家男童音"},
+				{ID: "char_2", Name: "韩父", RoleTag: "主角之父", Scope: "arc", VoicePrompt: "憨厚中年农夫音"},
+				{ID: "char_3", Name: "墨居仁", Aliases: []string{"墨大夫"}, RoleTag: "师父", Scope: "arc", VoicePrompt: "低沉冷峻中年男声"},
+			},
+			Props: []NovelProp{
+				{ID: "prop_1", Name: "干粮袋", Scope: "arc", Description: "粗布干粮袋"},
+				{ID: "prop_2", Name: "七玄门测试木牌", Scope: "arc", Description: "刻字玄木令牌"},
+			},
+			Scenes: []NovelScene{
+				{ID: "scene_1", Name: "青牛镇茅草农舍", Scope: "arc", Description: "村口土坯草屋"},
+				{ID: "scene_2", Name: "七玄门试炼山道", Scope: "arc", Description: "陡峭青石山路"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("save project: %v", err)
+	}
+
+	// 1. Verify project lookup by BookID and Title works even when ProjectID is empty (#357)
+	byBook := srv.findNovelProjectByBookOrTitle("nb_fanren_scope", "")
+	if byBook == nil || byBook.ID != proj.ID {
+		t.Fatalf("expected lookup by bookId to find %s, got %#v", proj.ID, byBook)
+	}
+	byTitle := srv.findNovelProjectByBookOrTitle("", "《凡人修仙传》")
+	if byTitle == nil || byTitle.ID != proj.ID {
+		t.Fatalf("expected lookup by title to find %s, got %#v", proj.ID, byTitle)
+	}
+
+	// 2. Simulate Chapter 3 analysis where LLM accidentally echoes off-stage Vault assets (韩父, 干粮袋, 青牛镇茅草农舍)
+	// alongside actual Chapter 3 assets (韩立 via "我", 墨居仁 via alias "墨大夫", brand-new 张铁, and 神手谷石屋).
+	preVault := proj.Vault
+	ch3Analyzed := &NovelBible{
+		Title:        "凡人修仙传",
+		NarrativePOV: "first_person",
+		Characters: []NovelCharacter{
+			{ID: "char_1", Name: "韩立", RoleTag: "男主"},
+			{ID: "char_2", Name: "韩父", RoleTag: "主角之父"},
+			{ID: "char_3", Name: "墨居仁", RoleTag: "师父"},
+			{ID: "char_4", Name: "张铁", RoleTag: "同门少年", Scope: "arc"},
+		},
+		Props: []NovelProp{
+			{ID: "prop_1", Name: "干粮袋"},
+			{ID: "prop_2", Name: "七玄门测试木牌"},
+		},
+		Scenes: []NovelScene{
+			{ID: "scene_1", Name: "青牛镇茅草农舍"},
+			{ID: "scene_2", Name: "七玄门试炼山道"},
+			{ID: "scene_3", Name: "神手谷石屋", Scope: "arc"},
+		},
+	}
+	ch3Text := "第三章 七玄门收徒。我握着七玄门测试木牌沿着七玄门试炼山道往上爬，身旁的张铁累得气喘吁吁。山顶神手谷里，墨大夫冷眼打量着我们二人。"
+
+	scoped := buildScopedActiveChapterBible(&proj.Vault, ch3Analyzed)
+	filtered := filterScopedBibleByChapterCorpus(&preVault, scoped, ch3Text)
+
+	charNames := map[string]bool{}
+	for _, c := range filtered.Characters {
+		charNames[c.Name] = true
+	}
+	if !charNames["韩立"] || !charNames["墨居仁"] || !charNames["张铁"] {
+		t.Fatalf("expected 韩立, 墨居仁 (alias 墨大夫), 张铁 (new) in Chapter 3 on-stage cast, got %v", charNames)
+	}
+	if charNames["韩父"] {
+		t.Fatalf("expected off-stage Vault character 韩父 to be excluded from Chapter 3 on-stage cast, got %v", charNames)
+	}
+
+	propNames := map[string]bool{}
+	for _, p := range filtered.Props {
+		propNames[p.Name] = true
+	}
+	if !propNames["七玄门测试木牌"] || propNames["干粮袋"] {
+		t.Fatalf("expected only 七玄门测试木牌 in Chapter 3 props (excluding 干粮袋), got %v", propNames)
+	}
+
+	sceneNames := map[string]bool{}
+	for _, sc := range filtered.Scenes {
+		sceneNames[sc.Name] = true
+	}
+	if !sceneNames["七玄门试炼山道"] || !sceneNames["神手谷石屋"] || sceneNames["青牛镇茅草农舍"] {
+		t.Fatalf("expected 七玄门试炼山道 + 神手谷石屋 in Chapter 3 scenes (excluding 青牛镇茅草农舍), got %v", sceneNames)
+	}
+}

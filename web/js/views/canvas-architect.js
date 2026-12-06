@@ -858,6 +858,7 @@ export function createCanvasArchitectController({
               eraSpec: resolvedEraSpec,
               narrativePov: resolvedPov,
               overrideStyle: String(selectedNovelStyle || chosenNovelHistory?.style || "").trim(),
+              chapterText: String(sliceRes?.text || ""),
             });
           }
         });

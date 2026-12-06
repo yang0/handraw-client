@@ -679,21 +679,26 @@ func (s *Server) executeNovelAnalyze(ctx context.Context, req novelAnalyzeParams
 	if pid := strings.TrimSpace(req.ProjectID); pid != "" {
 		if loaded, pErr := s.loadNovelProject(pid); pErr == nil && loaded != nil {
 			proj = loaded
-			if strings.TrimSpace(req.Title) == "" && proj.Title != "" {
-				req.Title = proj.Title
-			}
-			if strings.TrimSpace(req.EraSpec) == "" && proj.EraSpec != "" {
-				req.EraSpec = proj.EraSpec
-			}
-			if strings.TrimSpace(req.BookID) == "" && strings.TrimSpace(req.Text) == "" && proj.BookID != "" {
-				req.BookID = proj.BookID
-			}
-			if strings.TrimSpace(req.PreviousContext) == "" && len(proj.Chapters) > 0 {
-				for idx := len(proj.Chapters) - 1; idx >= 0; idx-- {
-					if hs := strings.TrimSpace(proj.Chapters[idx].HandoffSummary); hs != "" {
-						req.PreviousContext = hs
-						break
-					}
+		}
+	}
+	if proj == nil && (strings.TrimSpace(req.BookID) != "" || strings.TrimSpace(req.Title) != "") {
+		proj = s.findNovelProjectByBookOrTitle(req.BookID, req.Title)
+	}
+	if proj != nil {
+		if strings.TrimSpace(req.Title) == "" && proj.Title != "" {
+			req.Title = proj.Title
+		}
+		if strings.TrimSpace(req.EraSpec) == "" && proj.EraSpec != "" {
+			req.EraSpec = proj.EraSpec
+		}
+		if strings.TrimSpace(req.BookID) == "" && strings.TrimSpace(req.Text) == "" && proj.BookID != "" {
+			req.BookID = proj.BookID
+		}
+		if strings.TrimSpace(req.PreviousContext) == "" && len(proj.Chapters) > 0 {
+			for idx := len(proj.Chapters) - 1; idx >= 0; idx-- {
+				if hs := strings.TrimSpace(proj.Chapters[idx].HandoffSummary); hs != "" {
+					req.PreviousContext = hs
+					break
 				}
 			}
 		}
@@ -916,6 +921,26 @@ func (s *Server) executeNovelAnalyze(ctx context.Context, req novelAnalyzeParams
 	parsed.Bible.NarrativePOV = pov
 	normBible := NormalizeNovelBible(&parsed.Bible)
 
+	var chapterCorpusBuf strings.Builder
+	chapterCorpusBuf.WriteString(rawText)
+	for _, ep := range parsed.Episodes {
+		chapterCorpusBuf.WriteString("\n")
+		chapterCorpusBuf.WriteString(ep.Topic)
+		chapterCorpusBuf.WriteString(" ")
+		chapterCorpusBuf.WriteString(ep.OpeningHook)
+		chapterCorpusBuf.WriteString(" ")
+		chapterCorpusBuf.WriteString(ep.Angle)
+		chapterCorpusBuf.WriteString(" ")
+		chapterCorpusBuf.WriteString(ep.SourceExcerpt)
+		chapterCorpusBuf.WriteString(" ")
+		chapterCorpusBuf.WriteString(ep.Payoff)
+		chapterCorpusBuf.WriteString(" ")
+		chapterCorpusBuf.WriteString(ep.Cliffhanger)
+		chapterCorpusBuf.WriteString(" ")
+		chapterCorpusBuf.WriteString(ep.Suspense)
+	}
+	chapterCorpus := chapterCorpusBuf.String()
+
 	var savedProj *NovelProject
 	if proj != nil {
 		// Merge any local Node 3 existingBible edits (e.g. newly set voices/looks) AND historical canvas/batch voices first (#355)!
@@ -925,6 +950,7 @@ func (s *Server) executeNovelAnalyze(ctx context.Context, req novelAnalyzeParams
 			}
 		}
 		s.backfillHistoricalVoicesIntoBible(firstStr(req.BookID, proj.BookID), firstStr(req.Title, proj.Title), &proj.Vault)
+		preVaultSnapshot := proj.Vault
 
 		normBible.ProjectID = proj.ID
 		if normBible.Style == "" && proj.Style != "" {
@@ -932,6 +958,7 @@ func (s *Server) executeNovelAnalyze(ctx context.Context, req novelAnalyzeParams
 		}
 		mergedVault := mergeBibleIntoNovelVault(&proj.Vault, normBible)
 		activeScoped := buildScopedActiveChapterBible(&proj.Vault, normBible)
+		activeScoped = filterScopedBibleByChapterCorpus(&preVaultSnapshot, activeScoped, chapterCorpus)
 		if mergedVault != nil {
 			proj.Vault = *mergedVault
 		}

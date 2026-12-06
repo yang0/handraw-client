@@ -468,9 +468,93 @@ export async function resolveRealBibleForBook(bookId, bookTitle, history) {
   return primary;
 }
 
+function splitChapterAssetMatchTokens(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return [];
+  const out = [s];
+  const seen = new Set([s.toLowerCase()]);
+  const parts = s.split(/[（()）/／、·・\-—\s,，：:]+/);
+  for (const p of parts) {
+    const t = String(p || "").trim();
+    if (t.length < 2) continue;
+    const lk = t.toLowerCase();
+    if (!seen.has(lk)) {
+      seen.add(lk);
+      out.push(t);
+    }
+  }
+  return out;
+}
+
+function isProtagonistRoleTag(roleTag) {
+  const rt = String(roleTag || "").trim();
+  if (!rt) return false;
+  const relWords = ["之父", "之母", "之妹", "之弟", "之兄", "之姐", "之叔", "之师", "之友", "之徒", "的", "父", "母", "妹", "弟", "兄", "姐", "叔", "伯", "舅", "师父", "师兄", "师姐", "师弟", "师妹", "闺蜜", "反派", "配角", "路人"];
+  if (relWords.some((w) => rt.includes(w))) return false;
+  return rt.includes("男主") || rt.includes("女主") || rt.includes("主角") || rt.includes("第一人称") || rt.includes("“我”") || rt.includes("\"我\"");
+}
+
+export function doesAssetAppearInChapterCorpus(kind, item, corpus, bibleNode = null) {
+  const rawCorpus = String(corpus || "").trim();
+  if (!rawCorpus || !item) return true;
+  if (item.pinnedInChapter) return true;
+  const name = String(item.name || "").trim();
+  if (!name) return true; // brand-new untitled entry just added by user
+  const lowerCorpus = rawCorpus.toLowerCase();
+  const hasTerm = (term) => splitChapterAssetMatchTokens(term).some((tok) => lowerCorpus.includes(tok.toLowerCase()));
+  if (hasTerm(name)) return true;
+  if (Array.isArray(item.aliases)) {
+    for (const al of item.aliases) {
+      if (hasTerm(al)) return true;
+    }
+  }
+  if (kind === "character") {
+    const isFirstPerson = (bibleNode?.narrativePov === "first_person") || rawCorpus.includes("我");
+    if (isFirstPerson) {
+      const narrId = String(bibleNode?.narratorCharacterId || "").trim();
+      if (bibleNode?.narratorMode === "character" && narrId && (item.id === narrId || name === narrId)) {
+        return true;
+      }
+      if (isProtagonistRoleTag(item.roleTag)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function buildChapterAssetCorpus(sNode, dNode = null) {
+  const parts = [];
+  if (sNode?.novelText) parts.push(String(sNode.novelText));
+  if (Array.isArray(sNode?.episodes)) {
+    for (const ep of sNode.episodes) {
+      if (!ep) continue;
+      parts.push(ep.topic || "", ep.openingHook || "", ep.angle || "", ep.sourceExcerpt || "", ep.payoff || "", ep.cliffhanger || "", ep.suspense || "");
+    }
+  }
+  if (dNode?.lastBatchTopic) parts.push(String(dNode.lastBatchTopic));
+  return parts.join("\n").trim();
+}
+
+export function filterBibleListsByChapterText(chars, props, scenes, chapterText, bibleMeta = null) {
+  const corpus = String(chapterText || "").trim();
+  if (!corpus) {
+    return { characters: chars || [], props: props || [], scenes: scenes || [] };
+  }
+  let nextChars = (chars || []).filter((c) => doesAssetAppearInChapterCorpus("character", c, corpus, bibleMeta));
+  if (!nextChars.length && (chars || []).length) {
+    nextChars = (chars || []).filter((c) => c.scope === "core").slice(0, 2);
+    if (!nextChars.length) nextChars = [chars[0]];
+  }
+  const nextProps = (props || []).filter((p) => doesAssetAppearInChapterCorpus("prop", p, corpus, bibleMeta));
+  const nextScenes = (scenes || []).filter((s) => doesAssetAppearInChapterCorpus("scene", s, corpus, bibleMeta));
+  return { characters: nextChars, props: nextProps, scenes: nextScenes };
+}
+
 // Hydrate Node 3 (novel_bible) with the chosen book's real Bible/Vault, or reset it cleanly empty
 // so hardcoded demo sample characters (沈清秋/谢危楼) NEVER leak into another novel (#346)!
-export function applyBookBibleHydration(bNode, bookTitle, hydrated, { projectId = "", eraSpec = "", narrativePov = "", overrideStyle = "" } = {}) {
+// When projectId exists and chapterText is already loaded, pre-scope to assets appearing in this chapter (#357).
+export function applyBookBibleHydration(bNode, bookTitle, hydrated, { projectId = "", eraSpec = "", narrativePov = "", overrideStyle = "", chapterText = "" } = {}) {
   if (!bNode) return false;
   if (hydrated) {
     bNode.presetId = hydrated.presetId || "custom";
@@ -485,9 +569,18 @@ export function applyBookBibleHydration(bNode, bookTitle, hydrated, { projectId 
     bNode.narratorVoiceId = hydrated.narratorVoiceId || "";
     bNode.narratorVoicePrompt = hydrated.narratorVoicePrompt || "";
     bNode.narratorAuditionLine = hydrated.narratorAuditionLine || "";
-    bNode.characters = JSON.parse(JSON.stringify(hydrated.characters || []));
-    bNode.props = JSON.parse(JSON.stringify(hydrated.props || []));
-    bNode.scenes = JSON.parse(JSON.stringify(hydrated.scenes || []));
+    let hChars = JSON.parse(JSON.stringify(hydrated.characters || []));
+    let hProps = JSON.parse(JSON.stringify(hydrated.props || []));
+    let hScenes = JSON.parse(JSON.stringify(hydrated.scenes || []));
+    if (bNode.projectId && String(chapterText || "").trim()) {
+      const scoped = filterBibleListsByChapterText(hChars, hProps, hScenes, chapterText, bNode);
+      hChars = scoped.characters;
+      hProps = scoped.props;
+      hScenes = scoped.scenes;
+    }
+    bNode.characters = hChars;
+    bNode.props = hProps;
+    bNode.scenes = hScenes;
     const st = String(overrideStyle || hydrated.style || "").trim();
     if (st) {
       bNode.style = st;
@@ -1141,25 +1234,58 @@ export function createNovelPromoController({
     if (!bibleNode || !vaultItem) return false;
     if (kind === "character") {
       bibleNode.characters = bibleNode.characters || [];
-      if (bibleNode.characters.some((c) => c.id === vaultItem.id || (c.name && c.name === vaultItem.name))) {
+      const existing = bibleNode.characters.find((c) => c.id === vaultItem.id || (c.name && c.name === vaultItem.name));
+      if (existing) {
+        if (!existing.pinnedInChapter) {
+          existing.pinnedInChapter = true;
+          recordEdit(false);
+          if (activeBibleStudio) activeBibleStudio.paintAll();
+          else renderWorkspace();
+          toast(`＋ 已将「${vaultItem.name}」固定至本章登场列表`);
+          return true;
+        }
         toast(`「${vaultItem.name}」已在本章登场列表中`);
         return false;
       }
-      bibleNode.characters.push(normalizeNovelCharacterItem(JSON.parse(JSON.stringify(vaultItem)), bibleNode.characters.length));
+      const nextItem = normalizeNovelCharacterItem(JSON.parse(JSON.stringify(vaultItem)), bibleNode.characters.length);
+      nextItem.pinnedInChapter = true;
+      bibleNode.characters.push(nextItem);
     } else if (kind === "prop") {
       bibleNode.props = bibleNode.props || [];
-      if (bibleNode.props.some((p) => p.id === vaultItem.id || (p.name && p.name === vaultItem.name))) {
+      const existing = bibleNode.props.find((p) => p.id === vaultItem.id || (p.name && p.name === vaultItem.name));
+      if (existing) {
+        if (!existing.pinnedInChapter) {
+          existing.pinnedInChapter = true;
+          recordEdit(false);
+          if (activeBibleStudio) activeBibleStudio.paintAll();
+          else renderWorkspace();
+          toast(`＋ 已将「${vaultItem.name}」固定至本章登场列表`);
+          return true;
+        }
         toast(`「${vaultItem.name}」已在本章登场列表中`);
         return false;
       }
-      bibleNode.props.push(normalizeNovelPropItem(JSON.parse(JSON.stringify(vaultItem)), bibleNode.props.length));
+      const nextItem = normalizeNovelPropItem(JSON.parse(JSON.stringify(vaultItem)), bibleNode.props.length);
+      nextItem.pinnedInChapter = true;
+      bibleNode.props.push(nextItem);
     } else {
       bibleNode.scenes = bibleNode.scenes || [];
-      if (bibleNode.scenes.some((s) => s.id === vaultItem.id || (s.name && s.name === vaultItem.name))) {
+      const existing = bibleNode.scenes.find((s) => s.id === vaultItem.id || (s.name && s.name === vaultItem.name));
+      if (existing) {
+        if (!existing.pinnedInChapter) {
+          existing.pinnedInChapter = true;
+          recordEdit(false);
+          if (activeBibleStudio) activeBibleStudio.paintAll();
+          else renderWorkspace();
+          toast(`＋ 已将「${vaultItem.name}」固定至本章登场列表`);
+          return true;
+        }
         toast(`「${vaultItem.name}」已在本章登场列表中`);
         return false;
       }
-      bibleNode.scenes.push(normalizeNovelSceneItem(JSON.parse(JSON.stringify(vaultItem)), bibleNode.scenes.length));
+      const nextItem = normalizeNovelSceneItem(JSON.parse(JSON.stringify(vaultItem)), bibleNode.scenes.length);
+      nextItem.pinnedInChapter = true;
+      bibleNode.scenes.push(nextItem);
     }
     recordEdit(false);
     if (activeBibleStudio) activeBibleStudio.paintAll();
@@ -1828,10 +1954,18 @@ export function createNovelPromoController({
       if (nextB) {
         if (proj?.id) nextB.projectId = proj.id;
         nextB.vaultMode = "onstage";
-        // Auto-prune one-off ephemeral assets from Chapter N+1 initial on-stage list; they remain safely recallable in Project Vault!
-        nextB.characters = (nextB.characters || []).filter((c) => normalizeNovelAssetScope(c.scope, "arc") !== "ephemeral");
-        nextB.props = (nextB.props || []).filter((p) => normalizeNovelAssetScope(p.scope, "arc") !== "ephemeral");
-        nextB.scenes = (nextB.scenes || []).filter((s) => normalizeNovelAssetScope(s.scope, "arc") === "core");
+        if (nextSlice?.text) {
+          // Pre-scope Chapter N+1 initial on-stage cast to entities appearing in the next slice (#357); all others stay safe in Project Vault!
+          const scopedNext = filterBibleListsByChapterText(nextB.characters || [], nextB.props || [], nextB.scenes || [], nextSlice.text, nextB);
+          nextB.characters = scopedNext.characters;
+          nextB.props = scopedNext.props;
+          nextB.scenes = scopedNext.scenes;
+        } else {
+          // Auto-prune one-off ephemeral assets from Chapter N+1 initial on-stage list; they remain safely recallable in Project Vault!
+          nextB.characters = (nextB.characters || []).filter((c) => normalizeNovelAssetScope(c.scope, "arc") !== "ephemeral");
+          nextB.props = (nextB.props || []).filter((p) => normalizeNovelAssetScope(p.scope, "arc") !== "ephemeral");
+          nextB.scenes = (nextB.scenes || []).filter((s) => normalizeNovelAssetScope(s.scope, "arc") === "core");
+        }
       }
       if (nextD) {
         nextD.batchId = "";
@@ -2383,6 +2517,7 @@ export function createNovelPromoController({
                           projectId: bookHist.projectId,
                           eraSpec: bookHist.eraSpec,
                           narrativePov: bookHist.narrativePov,
+                          chapterText: String(sl?.text || ""),
                           overrideStyle: inheritedStyle,
                         });
                       }
@@ -2589,8 +2724,8 @@ export function createNovelPromoController({
       if (res?.bible) {
         if (res.bible.title && !node.novelTitle) node.novelTitle = res.bible.title;
         if (bNode) {
-          if (activePid) {
-            // Two-tier Project Vault scoping: backend already merged into Vault and returned lean On-Stage Bible (#330, #331)!
+          if (activePid || res?.project?.id) {
+            // Two-tier Project Vault scoping: backend already merged into Vault and returned lean On-Stage Bible (#330, #331, #357)!
             applyScopedProjectBibleToNode(bNode, res.bible);
           } else {
             if (res.bible.eraSpec && !bNode.eraSpec) bNode.eraSpec = res.bible.eraSpec;
@@ -4962,6 +5097,7 @@ export function createNovelPromoController({
     let studioFilter = focusKind && ["character", "prop", "scene"].includes(focusKind) ? "all" : "all"; // all | character | prop | scene | unlocked | locked
     let studioSearch = "";
     let studioLayout = "grid"; // grid | list
+    let showOffStageInOnstage = false;
     let highlightedCardKey = focusKind && focusId ? `${focusKind}:${focusId}` : "";
     let savingBible = false;
     let closed = false;
@@ -5034,8 +5170,63 @@ export function createNovelPromoController({
     });
     overlay.appendChild(hiddenUploadIn);
 
-    const getFilteredEntries = () => {
+    const getChapterPartition = () => {
       const all = collectAllBibleEntries(bibleNode);
+      const sNode = findConnectedNode(bibleNode.id, "novel_source") || (state.graph?.nodes || []).find((n) => n.type === "novel_source");
+      const dNode = findConnectedNode(bibleNode.id, "novel_director") || (state.graph?.nodes || []).find((n) => n.type === "novel_director");
+      const corpus = buildChapterAssetCorpus(sNode, dNode);
+      if (!corpus) {
+        return { all, onStage: all, offStage: [], hasChapterCorpus: false };
+      }
+      const onStage = [];
+      const offStage = [];
+      for (const entry of all) {
+        if (doesAssetAppearInChapterCorpus(entry.kind, entry.item, corpus, bibleNode)) {
+          onStage.push(entry);
+        } else {
+          offStage.push(entry);
+        }
+      }
+      // Safety fallback: if text is present yet zero characters matched, keep core/first character so cast never appears mysteriously empty.
+      const hasAnyChar = all.some((e) => e.kind === "character");
+      const hasOnStageChar = onStage.some((e) => e.kind === "character");
+      if (hasAnyChar && !hasOnStageChar) {
+        const coreChars = offStage.filter((e) => e.kind === "character" && e.item.scope === "core").slice(0, 2);
+        const fallbackChars = coreChars.length ? coreChars : offStage.filter((e) => e.kind === "character").slice(0, 1);
+        const moveSet = new Set(fallbackChars);
+        for (const f of fallbackChars) onStage.push(f);
+        for (let i = offStage.length - 1; i >= 0; i--) {
+          if (moveSet.has(offStage[i])) offStage.splice(i, 1);
+        }
+      }
+      return { all, onStage, offStage, hasChapterCorpus: true };
+    };
+
+    const getVisibleOnStageBase = () => {
+      const part = getChapterPartition();
+      return showOffStageInOnstage ? part.all : part.onStage;
+    };
+
+    const archiveOffStageAssetsToVault = async () => {
+      const { offStage } = getChapterPartition();
+      if (!offStage.length) return;
+      // Always persist every current asset into NovelProject Vault BEFORE removing off-stage ones from Chapter Bible!
+      await syncCurrentChapterToProject({ silent: true, forceCreate: true });
+      const offCharIds = new Set(offStage.filter((e) => e.kind === "character").map((e) => e.item.id));
+      const offPropIds = new Set(offStage.filter((e) => e.kind === "prop").map((e) => e.item.id));
+      const offSceneIds = new Set(offStage.filter((e) => e.kind === "scene").map((e) => e.item.id));
+      bibleNode.characters = (bibleNode.characters || []).filter((c) => !offCharIds.has(c.id));
+      bibleNode.props = (bibleNode.props || []).filter((p) => !offPropIds.has(p.id));
+      bibleNode.scenes = (bibleNode.scenes || []).filter((s) => !offSceneIds.has(s.id));
+      showOffStageInOnstage = false;
+      recordEdit(false);
+      await syncCurrentChapterToProject({ silent: true });
+      paintAll();
+      toast(`🧹 已将 ${offStage.length} 项本章未登场历史设定归档至「全书总库」，本章画布与定妆台已精简`);
+    };
+
+    const getFilteredEntries = () => {
+      const all = getVisibleOnStageBase();
       const q = studioSearch.trim().toLowerCase();
       return all.filter(({ kind, item }) => {
         const hasRef = Boolean(item.refSpecs?.[0]?.path || item.refSpecs?.[0]?.localPath);
@@ -5053,14 +5244,14 @@ export function createNovelPromoController({
     };
 
     const getCountsSummary = () => {
-      const chars = bibleNode.characters || [];
-      const props = bibleNode.props || [];
-      const scenes = bibleNode.scenes || [];
+      const allEntries = getVisibleOnStageBase();
+      const chars = allEntries.filter((e) => e.kind === "character").map((e) => e.item);
+      const props = allEntries.filter((e) => e.kind === "prop").map((e) => e.item);
+      const scenes = allEntries.filter((e) => e.kind === "scene").map((e) => e.item);
       const hasRef = (it) => Boolean(it?.refSpecs?.[0]?.path || it?.refSpecs?.[0]?.localPath);
       const lockedChars = chars.filter(hasRef).length;
       const lockedProps = props.filter(hasRef).length;
       const lockedScenes = scenes.filter(hasRef).length;
-      const allEntries = collectAllBibleEntries(bibleNode);
       const unlockedEntries = allEntries.filter(({ kind, item }) => !hasRef(item) && (item.name || getAssetDescText(kind, item)));
       let inFlightCnt = 0;
       let waitingCnt = 0;
@@ -5120,15 +5311,15 @@ export function createNovelPromoController({
     const addNewAssetAndFocus = (kind) => {
       let created = null;
       if (kind === "character") {
-        created = { id: `char_${(bibleNode.characters?.length || 0) + 1}_${Math.random().toString(36).slice(2, 5)}`, name: "", roleTag: "配角", appearance: "", wardrobe: "", layout: "", ratio: "", refSpecs: [] };
+        created = { id: `char_${(bibleNode.characters?.length || 0) + 1}_${Math.random().toString(36).slice(2, 5)}`, name: "", roleTag: "配角", appearance: "", wardrobe: "", layout: "", ratio: "", refSpecs: [], pinnedInChapter: true };
         bibleNode.characters = bibleNode.characters || [];
         bibleNode.characters.push(created);
       } else if (kind === "prop") {
-        created = { id: `prop_${(bibleNode.props?.length || 0) + 1}_${Math.random().toString(36).slice(2, 5)}`, name: "", description: "", layout: "", ratio: "", refSpecs: [] };
+        created = { id: `prop_${(bibleNode.props?.length || 0) + 1}_${Math.random().toString(36).slice(2, 5)}`, name: "", description: "", layout: "", ratio: "", refSpecs: [], pinnedInChapter: true };
         bibleNode.props = bibleNode.props || [];
         bibleNode.props.push(created);
       } else {
-        created = { id: `scene_${(bibleNode.scenes?.length || 0) + 1}_${Math.random().toString(36).slice(2, 5)}`, name: "", description: "", layout: "", ratio: "", refSpecs: [] };
+        created = { id: `scene_${(bibleNode.scenes?.length || 0) + 1}_${Math.random().toString(36).slice(2, 5)}`, name: "", description: "", layout: "", ratio: "", refSpecs: [], pinnedInChapter: true };
         bibleNode.scenes = bibleNode.scenes || [];
         bibleNode.scenes.push(created);
       }
@@ -5450,12 +5641,19 @@ export function createNovelPromoController({
           class: "xhs-studio-rail-item" + (highlightedCardKey === cardKey ? " is-active" : ""),
           onClick: () => {
             highlightedCardKey = cardKey;
-            paintRail();
-            const cardEl = mainGridEl.querySelector(`[data-bible-card-key="${cardKey}"]`);
-            if (cardEl) {
-              cardEl.classList.add("is-highlighted");
-              cardEl.scrollIntoView({ behavior: "smooth", block: "center" });
+            if (bibleNode.vaultMode === "vault") {
+              bibleNode.vaultMode = "onstage";
+              paintAll();
+            } else {
+              paintRail();
             }
+            requestAnimationFrame(() => {
+              const cardEl = mainGridEl.querySelector(`[data-bible-card-key="${cardKey}"]`);
+              if (cardEl) {
+                cardEl.classList.add("is-highlighted");
+                cardEl.scrollIntoView({ behavior: "smooth", block: "center" });
+              }
+            });
           },
         },
           thumb,
@@ -5569,6 +5767,7 @@ export function createNovelPromoController({
       const vaultCnt = projObj
         ? ((projObj.vault?.characters?.length || 0) + (projObj.vault?.props?.length || 0) + (projObj.vault?.scenes?.length || 0))
         : 0;
+      const chPart = getChapterPartition();
       const curVaultMode = bibleNode.vaultMode === "vault" ? "vault" : "onstage";
       const tierSwitch = el("div", { class: "xhs-studio-layout-seg", role: "tablist", title: "切换「本章登场精简设定」与「全书资产总库」" },
         el("button", {
@@ -5576,10 +5775,9 @@ export function createNovelPromoController({
           class: "pc-xhs-gate-chip" + (curVaultMode === "onstage" ? " is-active" : ""),
           onClick: () => {
             bibleNode.vaultMode = "onstage";
-            paintSubHeader();
-            paintMainCards();
+            paintAll();
           },
-        }, `🎬 本章登场 (${(bibleNode.characters?.length || 0) + (bibleNode.props?.length || 0) + (bibleNode.scenes?.length || 0)})`),
+        }, `🎬 本章登场 (${chPart.onStage.length})`),
         el("button", {
           type: "button",
           class: "pc-xhs-gate-chip" + (curVaultMode === "vault" ? " is-active" : ""),
@@ -5592,7 +5790,7 @@ export function createNovelPromoController({
             bibleNode.vaultMode = "vault";
             paintAll();
           },
-        }, `🗄️ 全书总库 (${vaultCnt || "开启"})`)
+        }, `🗄️ 全书总库 (${Math.max(vaultCnt, chPart.all.length) || "开启"})`)
       );
 
       const layoutToggle = el("div", { class: "xhs-studio-layout-seg", role: "group" },
@@ -5764,10 +5962,11 @@ export function createNovelPromoController({
         const vChars = proj.vault?.characters || [];
         const vProps = proj.vault?.props || [];
         const vScenes = proj.vault?.scenes || [];
-        const onStageCharIds = new Set((bibleNode.characters || []).map((c) => c.id));
-        const onStageCharNames = new Set((bibleNode.characters || []).map((c) => c.name));
-        const onStagePropNames = new Set((bibleNode.props || []).map((p) => p.name));
-        const onStageSceneNames = new Set((bibleNode.scenes || []).map((s) => s.name));
+        const { onStage: trueOnStage } = getChapterPartition();
+        const onStageCharIds = new Set(trueOnStage.filter((e) => e.kind === "character").map((e) => e.item.id));
+        const onStageCharNames = new Set(trueOnStage.filter((e) => e.kind === "character").map((e) => e.item.name));
+        const onStagePropNames = new Set(trueOnStage.filter((e) => e.kind === "prop").map((e) => e.item.name));
+        const onStageSceneNames = new Set(trueOnStage.filter((e) => e.kind === "scene").map((e) => e.item.name));
 
         const scopeLabelMap = { core: "★ 常驻核心", arc: "◈ 阶段重要", ephemeral: "○ 过场归档" };
         const vaultWrap = el("div", { class: "col", style: { gap: "14px" } },
@@ -5830,6 +6029,43 @@ export function createNovelPromoController({
       }
 
       mainGridEl.className = "xhs-studio-slides " + (studioLayout === "list" ? "is-list" : "is-grid");
+
+      const chPartMain = getChapterPartition();
+      if (chPartMain.offStage.length > 0) {
+        mainGridEl.appendChild(el("div", {
+          class: "pc-novel-pacing-note row",
+          style: {
+            gridColumn: "1 / -1",
+            justifyContent: "space-between",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: "8px",
+            marginBottom: "2px",
+          },
+        },
+          el("span", { style: { fontSize: "12px" } },
+            showOffStageInOnstage
+              ? `👁 当前临时显示本画布全部 ${chPartMain.all.length} 项定妆（其中 ${chPartMain.offStage.length} 项未在本章正文/分集中出现）`
+              : `🎬 已按本章正文与分集自动筛选出 ${chPartMain.onStage.length} 项登场资产，隐藏了 ${chPartMain.offStage.length} 项往章历史定妆（均保留在「🗄️ 全书总库」可随时召回）`
+          ),
+          el("div", { class: "row", style: { gap: "6px", flexShrink: "0", alignItems: "center" } },
+            el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              onClick: () => {
+                showOffStageInOnstage = !showOffStageInOnstage;
+                paintAll();
+              },
+            }, showOffStageInOnstage ? `🎬 仅看本章登场 (${chPartMain.onStage.length})` : `👁 临时显示全部 (${chPartMain.all.length})`),
+            el("button", {
+              type: "button",
+              class: "btn btn-sm btn-primary",
+              title: "先同步至全书总库确保定妆图不丢失，再将未在本章登场的历史项移出本章画布",
+              onClick: () => { void archiveOffStageAssetsToVault(); },
+            }, `🧹 归档未登场项至总库 (${chPartMain.offStage.length})`)
+          )
+        ));
+      }
 
       const filtered = getFilteredEntries();
       if (!filtered.length) {

@@ -533,6 +533,212 @@ func buildScopedActiveChapterBible(vault *NovelBible, analyzed *NovelBible) *Nov
 	return NormalizeNovelBible(active)
 }
 
+func splitChapterMatchTokens(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	out := []string{raw}
+	seen := map[string]bool{strings.ToLower(raw): true}
+	addTok := func(s string) {
+		s = strings.TrimSpace(s)
+		if len([]rune(s)) < 2 {
+			return
+		}
+		lk := strings.ToLower(s)
+		if !seen[lk] {
+			seen[lk] = true
+			out = append(out, s)
+		}
+	}
+	parts := strings.FieldsFunc(raw, func(r rune) bool {
+		switch r {
+		case '（', '）', '(', ')', '/', '／', '、', '·', '・', '-', '—', ' ', ',', '，', '：', ':':
+			return true
+		}
+		return false
+	})
+	for _, p := range parts {
+		addTok(p)
+	}
+	return out
+}
+
+func isProtagonistRoleTag(roleTag string) bool {
+	rt := strings.TrimSpace(roleTag)
+	if rt == "" {
+		return false
+	}
+	// Exclude relational tags like "主角之父", "主角之母", "男主师兄", "女主闺蜜", "主角的妹妹"
+	for _, rel := range []string{"之父", "之母", "之妹", "之弟", "之兄", "之姐", "之叔", "之师", "之友", "之徒", "的", "父", "母", "妹", "弟", "兄", "姐", "叔", "伯", "舅", "师父", "师兄", "师姐", "师弟", "师妹", "闺蜜", "反派", "配角", "路人"} {
+		if strings.Contains(rt, rel) {
+			return false
+		}
+	}
+	return strings.Contains(rt, "男主") || strings.Contains(rt, "女主") || strings.Contains(rt, "主角") || strings.Contains(rt, "第一人称") || strings.Contains(rt, "“我”") || strings.Contains(rt, "\"我\"")
+}
+
+func assetAppearsInChapterCorpus(kind, name string, aliases []string, roleTag string, isBoundNarrator, isFirstPerson bool, corpus string) bool {
+	if strings.TrimSpace(corpus) == "" {
+		return true
+	}
+	lowerCorpus := strings.ToLower(corpus)
+	checkTerm := func(term string) bool {
+		for _, tok := range splitChapterMatchTokens(term) {
+			if strings.Contains(lowerCorpus, strings.ToLower(tok)) {
+				return true
+			}
+		}
+		return false
+	}
+	if checkTerm(name) {
+		return true
+	}
+	for _, al := range aliases {
+		if checkTerm(al) {
+			return true
+		}
+	}
+	if kind == "character" && (isFirstPerson || strings.Contains(corpus, "我")) {
+		if isBoundNarrator {
+			return true
+		}
+		if isProtagonistRoleTag(roleTag) {
+			return true
+		}
+	}
+	return false
+}
+
+// filterScopedBibleByChapterCorpus removes pre-existing Vault assets that were echoed
+// by the LLM during analysis even though they do not appear anywhere in the current
+// chapter's text or episodes (#357). Freshly discovered assets (not yet in preVault)
+// are always preserved, and all Vault assets remain intact in NovelProject.Vault.
+func filterScopedBibleByChapterCorpus(preVault *NovelBible, scoped *NovelBible, chapterCorpus string) *NovelBible {
+	if scoped == nil || strings.TrimSpace(chapterCorpus) == "" {
+		return scoped
+	}
+	preCharIDs := map[string]bool{}
+	preCharNames := map[string]bool{}
+	prePropIDs := map[string]bool{}
+	prePropNames := map[string]bool{}
+	preSceneIDs := map[string]bool{}
+	preSceneNames := map[string]bool{}
+	if preVault != nil {
+		for _, c := range preVault.Characters {
+			if id := strings.ToLower(strings.TrimSpace(c.ID)); id != "" {
+				preCharIDs[id] = true
+			}
+			if nm := strings.ToLower(strings.TrimSpace(c.Name)); nm != "" {
+				preCharNames[nm] = true
+			}
+		}
+		for _, p := range preVault.Props {
+			if id := strings.ToLower(strings.TrimSpace(p.ID)); id != "" {
+				prePropIDs[id] = true
+			}
+			if nm := strings.ToLower(strings.TrimSpace(p.Name)); nm != "" {
+				prePropNames[nm] = true
+			}
+		}
+		for _, sc := range preVault.Scenes {
+			if id := strings.ToLower(strings.TrimSpace(sc.ID)); id != "" {
+				preSceneIDs[id] = true
+			}
+			if nm := strings.ToLower(strings.TrimSpace(sc.Name)); nm != "" {
+				preSceneNames[nm] = true
+			}
+		}
+	}
+
+	isFirstPerson := NormalizeNovelPOV(scoped.NarrativePOV) == "first_person"
+	narrID := strings.TrimSpace(scoped.NarratorCharacterID)
+
+	var keptChars []NovelCharacter
+	for _, ch := range scoped.Characters {
+		inPre := preCharIDs[strings.ToLower(strings.TrimSpace(ch.ID))] || preCharNames[strings.ToLower(strings.TrimSpace(ch.Name))]
+		isNarr := scoped.NarratorMode == "character" && narrID != "" && (strings.EqualFold(ch.ID, narrID) || strings.EqualFold(ch.Name, narrID))
+		if !inPre || assetAppearsInChapterCorpus("character", ch.Name, ch.Aliases, ch.RoleTag, isNarr, isFirstPerson, chapterCorpus) {
+			keptChars = append(keptChars, ch)
+		}
+	}
+	if len(keptChars) == 0 && len(scoped.Characters) > 0 {
+		for _, ch := range scoped.Characters {
+			if ch.Scope == "core" {
+				keptChars = append(keptChars, ch)
+				if len(keptChars) >= 2 {
+					break
+				}
+			}
+		}
+		if len(keptChars) == 0 {
+			keptChars = append(keptChars, scoped.Characters[0])
+		}
+	}
+
+	var keptProps []NovelProp
+	for _, pr := range scoped.Props {
+		inPre := prePropIDs[strings.ToLower(strings.TrimSpace(pr.ID))] || prePropNames[strings.ToLower(strings.TrimSpace(pr.Name))]
+		if !inPre || assetAppearsInChapterCorpus("prop", pr.Name, nil, "", false, false, chapterCorpus) {
+			keptProps = append(keptProps, pr)
+		}
+	}
+
+	var keptScenes []NovelScene
+	for _, sc := range scoped.Scenes {
+		inPre := preSceneIDs[strings.ToLower(strings.TrimSpace(sc.ID))] || preSceneNames[strings.ToLower(strings.TrimSpace(sc.Name))]
+		if !inPre || assetAppearsInChapterCorpus("scene", sc.Name, nil, "", false, false, chapterCorpus) {
+			keptScenes = append(keptScenes, sc)
+		}
+	}
+
+	out := *scoped
+	out.Characters = keptChars
+	out.Props = keptProps
+	out.Scenes = keptScenes
+	return NormalizeNovelBible(&out)
+}
+
+func (s *Server) findNovelProjectByBookOrTitle(bookID, title string) *NovelProject {
+	if s.DB == nil {
+		return nil
+	}
+	cleanBID := strings.TrimSpace(bookID)
+	cleanTitle := strings.Trim(strings.TrimSpace(title), "《》 ")
+	if cleanTitle == "烬雪断簪录" {
+		cleanTitle = ""
+	}
+	if cleanBID == "" && cleanTitle == "" {
+		return nil
+	}
+	docs, err := s.DB.ListDocs(novelProjectDocKind, false)
+	if err != nil {
+		return nil
+	}
+	var titleMatch *NovelProject
+	for _, doc := range docs {
+		var p NovelProject
+		if json.Unmarshal(doc.Data, &p) != nil {
+			continue
+		}
+		p.ID = doc.ID
+		norm := NormalizeNovelProject(&p)
+		if norm == nil {
+			continue
+		}
+		if cleanBID != "" && strings.EqualFold(strings.TrimSpace(norm.BookID), cleanBID) {
+			return norm
+		}
+		if titleMatch == nil && cleanTitle != "" {
+			pt := strings.Trim(strings.TrimSpace(norm.Title), "《》 ")
+			if pt != "" && strings.EqualFold(pt, cleanTitle) {
+				titleMatch = norm
+			}
+		}
+	}
+	return titleMatch
+}
+
 func (s *Server) loadNovelProject(id string) (*NovelProject, error) {
 	id = strings.TrimSpace(id)
 	if id == "" || s.DB == nil {
