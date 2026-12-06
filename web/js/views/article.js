@@ -61,13 +61,21 @@ export async function renderArticle(root, ctx, params = {}) {
   let vault = vaultRes || { dir: "", name: "articles", exists: false, tree: [], fileCount: 0, vaults: [] };
   let installedSkills = (skillsRes.items || []).filter((sk) => sk.enabled !== false);
 
+  const hasCustomVaults = Array.isArray(vault.vaults) && vault.vaults.some((v) => v && !v.isDefault);
+  let initialWorkspaceMode = hasCustomVaults ? "vault" : "lite";
+  try {
+    const savedMode = localStorage.getItem("handraw_article_mode");
+    if (savedMode === "lite" || savedMode === "vault") initialWorkspaceMode = savedMode;
+  } catch {}
+
   const session = studioSession(host, "article", {
     docId: params.docId || "",
+    workspaceMode: initialWorkspaceMode,
     activeFile: "",
     activeCanvas: "",
     activeAsset: "",
     selectedDir: "",
-    editorActive: Boolean(params.docId),
+    editorActive: Boolean(params.docId || params.draftContent),
     dirty: false,
     title: "",
     content: "",
@@ -105,6 +113,22 @@ export async function renderArticle(root, ctx, params = {}) {
   });
   root = session.root;
   const state = session.state;
+  if (state.workspaceMode !== "lite" && state.workspaceMode !== "vault") {
+    state.workspaceMode = initialWorkspaceMode;
+  }
+  const isLiteMode = () => state.workspaceMode === "lite";
+  if (params.draftContent) {
+    state.docId = "";
+    state.activeFile = "";
+    state.activeCanvas = "";
+    state.activeAsset = "";
+    state.editorActive = true;
+    state.title = String(params.draftTitle || "AI 策划草稿").trim();
+    state.content = String(params.draftContent || "");
+    state.slots = [];
+    state.viewMode = "live";
+    state.dirty = true;
+  }
   if (typeof state.styleAuto !== "boolean") state.styleAuto = !state.style;
   if (!Array.isArray(state.recommendedStyleDetails)) state.recommendedStyleDetails = [];
   if (!state.viewMode || state.viewMode === "editor" || state.viewMode === "source") state.viewMode = "live";
@@ -575,7 +599,32 @@ export async function renderArticle(root, ctx, params = {}) {
     title: "运行或管理 Obsidian 插件",
     onClick: () => obsidianCtrl.openQuickActionsPopover(obsidianQuickBtn),
   }, "🧩 插件");
+  const workspaceModeBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm ic-workspace-mode-btn",
+    title: "在「公众号图文快配精简模式」与「本地 Markdown 知识库（Vault）专业模式」之间一键切换",
+    onClick: () => setWorkspaceMode(isLiteMode() ? "vault" : "lite"),
+  }, isLiteMode() ? "🗂 知识库模式" : "⚡ 快配模式");
   const saveBtn = el("button", { type: "button", class: "btn btn-sm", onClick: saveDraft }, "💾 保存");
+
+  function setWorkspaceMode(nextMode) {
+    const target = nextMode === "vault" ? "vault" : "lite";
+    state.workspaceMode = target;
+    try { localStorage.setItem("handraw_article_mode", target); } catch {}
+    if (target === "lite") {
+      if (state.viewMode === "graph" || state.viewMode === "edgeless" || state.viewMode === "board") {
+        state.viewMode = "live";
+      }
+      if (state.rightDrawerTab === "links" || state.rightDrawerTab === "obsidian") {
+        state.rightDrawerTab = "ai";
+      }
+    }
+    workspaceModeBtn.textContent = target === "lite" ? "🗂 知识库模式" : "⚡ 快配模式";
+    workspaceModeBtn.classList.toggle("is-vault", target === "vault");
+    renderAll();
+    session.persist();
+    toast(target === "lite" ? "已切换为「公众号图文快配模式」" : "已切换为「知识库（Vault）专业模式」");
+  }
 
   const topbar = el("header", { class: "ic-wechat-topbar" },
     el("div", { class: "row", style: { minWidth: "0", gap: "6px" } },
@@ -596,6 +645,7 @@ export async function renderArticle(root, ctx, params = {}) {
         graphSwitchBtn
       ),
       wideModeBtn,
+      workspaceModeBtn,
       obsidianQuickBtn,
       aiDrawerToggleBtn,
       saveBtn
@@ -4275,8 +4325,51 @@ export async function renderArticle(root, ctx, params = {}) {
     }
   }
 
+  function startQuickBlankArticle() {
+    state.docId = "";
+    state.activeFile = "";
+    state.activeCanvas = "";
+    state.activeAsset = "";
+    state.editorActive = true;
+    state.title = "";
+    state.content = "";
+    state.slots = [];
+    state.viewMode = "live";
+    state.dirty = false;
+    liveEditor.resetEditing();
+    renderAll();
+    session.persist();
+  }
+
   function renderWelcome() {
     clear(welcomeBox);
+    if (isLiteMode()) {
+      welcomeBox.appendChild(el("div", { class: "ic-vault-welcome-card ic-lite-welcome-card" },
+        el("div", { class: "ic-vault-welcome-ico", "aria-hidden": "true" }, "📰"),
+        el("span", { class: "badge badge-accent" }, "⚡ 公众号图文快配模式"),
+        el("h2", { style: { margin: 0, fontSize: "19px" } }, "一篇长文，5 分钟配齐同画风封面与插图"),
+        el("div", { class: "ic-lite-steps" },
+          el("span", null, "① 粘贴/抓取文章"),
+          el("span", { class: "muted" }, "→"),
+          el("span", null, "② AI 规划配图位"),
+          el("span", { class: "muted" }, "→"),
+          el("span", null, "③ 先出封面样片确认画风"),
+          el("span", { class: "muted" }, "→"),
+          el("span", null, "④ 批量出图并复制公众号排版")
+        ),
+        el("div", { class: "row", style: { gap: "10px", flexWrap: "wrap", justifyContent: "center", marginTop: "4px" } },
+          el("button", { type: "button", class: "btn btn-primary", onClick: startQuickBlankArticle }, "✍️ 直接粘贴 / 撰写文章"),
+          el("button", { type: "button", class: "btn", onClick: openURLImportDialog }, "🔗 抓取公众号 / 网页正文"),
+          el("button", { type: "button", class: "btn", onClick: () => fileIn.click() }, "📄 导入本地文档")
+        ),
+        el("button", {
+          type: "button",
+          class: "btn-link ic-mode-switch-link",
+          onClick: () => setWorkspaceMode("vault"),
+        }, "🗂 需要多文件夹目录树、双链图谱与 Obsidian 插件？切换到知识库专业模式 →")
+      ));
+      return;
+    }
     const vaultsList = Array.isArray(vault.vaults) ? vault.vaults : [];
     const quickVaultChips = vaultsList.length > 1
       ? el("div", { class: "ic-vault-quick-chips" },
@@ -4291,7 +4384,7 @@ export async function renderArticle(root, ctx, params = {}) {
 
     welcomeBox.appendChild(el("div", { class: "ic-vault-welcome-card" },
       el("div", { class: "ic-vault-welcome-ico", "aria-hidden": "true" }, "📚"),
-      el("h2", { style: { margin: 0, fontSize: "18px" } }, "本地 Markdown 文章库"),
+      el("h2", { style: { margin: 0, fontSize: "18px" } }, "本地 Markdown 文章库（专业模式）"),
       el("p", { class: "muted", style: { margin: 0, maxWidth: "460px", lineHeight: "1.6", fontSize: "13px" } },
         "点击左侧目录树中的 .md 文件可进入编辑与配图模式，点击图片、视频、音频、PDF 或文本文件可直接只读预览。"
       ),
@@ -4304,7 +4397,12 @@ export async function renderArticle(root, ctx, params = {}) {
         el("button", { type: "button", class: "btn", onClick: () => openNewCanvasModal(state.selectedDir || "") }, "🎨 新建白板"),
         el("button", { type: "button", class: "btn", onClick: () => linksCtrl.openGraphModal("global") }, "🕸 关系图谱"),
         el("button", { type: "button", class: "btn", onClick: () => fileIn.click() }, "📄 导入文档")
-      )
+      ),
+      el("button", {
+        type: "button",
+        class: "btn-link ic-mode-switch-link",
+        onClick: () => setWorkspaceMode("lite"),
+      }, "⚡ 只想快速给单篇文章配图排版？切回公众号图文快配模式 →")
     ));
   }
 
@@ -4335,12 +4433,31 @@ export async function renderArticle(root, ctx, params = {}) {
 
     const pendingCount = state.slots.filter((sl) => sl.selected !== false && !sl.imagePath && !isSlotGenerating(sl.id)).length;
     const generatingCount = state.slots.filter((sl) => isSlotGenerating(sl.id)).length;
+    const pendingCover = state.slots.some((sl) => sl.role === "cover" && sl.selected !== false && !sl.imagePath && !isSlotGenerating(sl.id));
+    const hasDoneCover = state.slots.some((sl) => sl.role === "cover" && Boolean(sl.imagePath));
+    const pendingInlineCount = state.slots.filter((sl) => sl.role !== "cover" && sl.selected !== false && !sl.imagePath && !isSlotGenerating(sl.id)).length;
     const hasPending = pendingCount > 0;
     planBtn.className = "btn btn-sm" + (!hasPending ? " btn-primary" : "");
-    batchBtn.className = "btn btn-sm" + (hasPending ? " btn-primary" : "");
-    batchBtn.textContent = hasPending
-      ? `生成待出配图 (${pendingCount})`
-      : (generatingCount > 0 ? `并发生图中 (${generatingCount})…` : "生成配图");
+
+    if (pendingCover && pendingInlineCount > 0) {
+      sampleBtn.className = "btn btn-sm btn-primary";
+      sampleBtn.textContent = "🎨 先生成封面样片";
+      sampleBtn.title = "推荐先试生 1 张封面确认画风满意，再一键批量生成正文插图";
+      batchBtn.className = "btn btn-sm";
+      batchBtn.textContent = `全部直出 (${pendingCount})`;
+    } else if (hasDoneCover && pendingInlineCount > 0) {
+      sampleBtn.className = "btn btn-sm";
+      sampleBtn.textContent = "封面样张";
+      batchBtn.className = "btn btn-sm btn-primary";
+      batchBtn.textContent = `🚀 按同款生成其余 (${pendingInlineCount})`;
+    } else {
+      sampleBtn.className = "btn btn-sm";
+      sampleBtn.textContent = "封面样张";
+      batchBtn.className = "btn btn-sm" + (hasPending ? " btn-primary" : "");
+      batchBtn.textContent = hasPending
+        ? `生成待出配图 (${pendingCount})`
+        : (generatingCount > 0 ? `并发生图中 (${generatingCount})…` : "生成配图");
+    }
   }
 
   function renderRecommendedStyles() {
@@ -5088,8 +5205,18 @@ export async function renderArticle(root, ctx, params = {}) {
     const isSpatialStage = isGraph || isEdgeless || isBoard || isPreview || isAsset;
     const isFocusFs = (isGraph || isEdgeless) && Boolean(state.graphFullscreen);
 
-    sidebar.classList.toggle("hidden", Boolean(state.sidebarCollapsed) || isFocusFs);
-    obsidianCtrl.setRibbonSuppressed(isFocusFs);
+    const lite = isLiteMode();
+    sidebar.classList.toggle("hidden", lite || Boolean(state.sidebarCollapsed) || isFocusFs);
+    sidebarToggleBtn.classList.toggle("hidden", lite);
+    obsidianCtrl.setRibbonSuppressed(lite || isFocusFs);
+    edgelessSwitchBtn.classList.toggle("hidden", lite);
+    graphSwitchBtn.classList.toggle("hidden", lite);
+    obsidianQuickBtn.classList.toggle("hidden", lite);
+    drawerTabLinksBtn.classList.toggle("hidden", lite);
+    drawerTabObsBtn.classList.toggle("hidden", lite);
+    paperLinksBar.classList.toggle("hidden", lite);
+    workspaceModeBtn.textContent = lite ? "🗂 知识库模式" : "⚡ 快配模式";
+    workspaceModeBtn.classList.toggle("is-vault", !lite);
     sidebarToggleBtn.classList.toggle("is-active", Boolean(state.sidebarCollapsed));
     sidebarToggleBtn.title = state.sidebarCollapsed ? "展开左侧文档目录 (Ctrl+\\)" : "折叠左侧文档目录 (Ctrl+\\)";
 

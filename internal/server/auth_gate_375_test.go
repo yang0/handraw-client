@@ -20,6 +20,8 @@ func TestUnifiedAuthGateZeroLeakAndBootSnapshot(t *testing.T) {
 	defer mockSite.Close()
 
 	srv, _ := setupTestServer(t, mockSite.URL)
+	_ = secrets.Delete(secrets.SiteToken)
+	t.Cleanup(func() { _ = secrets.Delete(secrets.SiteToken) })
 	h := srv.Handler()
 
 	// 1. /api/boot exposes loggedIn=false, authOnboarded=false, siteBase immediately.

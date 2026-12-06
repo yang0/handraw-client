@@ -5543,13 +5543,63 @@ export async function renderCanvas(host, ctx, params = {}) {
     return node;
   }
 
+  function inferActiveCanvasFlavor() {
+    const nodes = Array.isArray(state.graph?.nodes) ? state.graph.nodes : [];
+    const nm = String(state.name || "");
+    if (nodes.some((n) => ["novel_book", "novel_source", "novel_bible", "novel_director", "novel_video"].includes(n.type)) || /小说|漫剧/.test(nm)) {
+      return "novel";
+    }
+    if (nodes.some((n) => ["persona", "topics", "batch_runner"].includes(n.type)) || /小红书/.test(nm)) {
+      return "xhs";
+    }
+    return "matrix";
+  }
+
   function openAddNodeDialog() {
-    const searchIn = el("input", { class: "input", type: "search", placeholder: "搜索节点，如：参考图、主题、画风、参数组合…" });
+    const activeFlavor = inferActiveCanvasFlavor();
+    let showAllNodes = false;
+    const flavorMeta = {
+      xhs: {
+        badge: "📕 当前：小红书批量图文工坊",
+        groups: ["小红书批量", "生成流程"],
+      },
+      novel: {
+        badge: "🎬 当前：小说漫剧推文工坊",
+        groups: ["小说推文", "生成流程"],
+      },
+      matrix: {
+        badge: "🧩 当前：自由参数矩阵工坊",
+        groups: ["生成流程", "小红书批量", "小说推文"],
+      },
+    }[activeFlavor];
+
+    const searchIn = el("input", { class: "input", type: "search", placeholder: "搜索任意节点，如：参考图、主题、画风、参数组合…" });
+    const scopeBar = el("div", { class: "canvas-node-scope-bar" });
     const listBox = el("div", { class: "col", style: { gap: "6px", maxHeight: "52vh", overflowY: "auto" } });
+    const allGroups = ["小说推文", "小红书批量", "生成流程", "高级节点", "单项参数"];
+
     const paint = () => {
+      clear(scopeBar);
       clear(listBox);
       const q = searchIn.value.trim().toLowerCase();
-      ["小说推文", "小红书批量", "生成流程", "高级节点", "单项参数"].forEach((grp) => {
+      const visibleGroups = (q || showAllNodes) ? allGroups : flavorMeta.groups;
+      const hiddenCount = (q || showAllNodes)
+        ? 0
+        : NODE_MENU_ENTRIES.filter((it) => !visibleGroups.includes(it.group)).length;
+
+      scopeBar.append(
+        el("span", { class: "muted", style: { fontSize: "12px" } }, q ? "🔍 搜索全部 21 种画布节点" : `${flavorMeta.badge} · 已默认精简显示常用关联节点`),
+        !q ? el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          onClick: () => {
+            showAllNodes = !showAllNodes;
+            paint();
+          },
+        }, showAllNodes ? "收起不相关高级节点" : `展开全部节点 (+${hiddenCount})`) : null
+      );
+
+      visibleGroups.forEach((grp) => {
         const items = NODE_MENU_ENTRIES.filter((it) => it.group === grp && `${it.name} ${it.detail} ${it.parameter || ""}`.toLowerCase().includes(q));
         if (!items.length) return;
         listBox.appendChild(el("span", { class: "studio-row-label", style: { marginTop: "6px" } }, grp));
@@ -5572,7 +5622,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       });
     };
     searchIn.addEventListener("input", paint);
-    showModal("添加画布节点", el("div", { class: "col", style: { gap: "10px" } }, searchIn, listBox), [
+    showModal("添加画布节点", el("div", { class: "col", style: { gap: "10px" } }, searchIn, scopeBar, listBox), [
       el("button", { type: "button", class: "btn", onClick: closeModal }, "关闭"),
     ]);
     paint();
