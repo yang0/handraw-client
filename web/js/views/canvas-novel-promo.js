@@ -1983,10 +1983,14 @@ export function createNovelPromoController({
                 el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
                   el("strong", { style: { fontSize: "13px" } }, `📖 《${bk.title}》`),
                   isCurrent ? el("span", { class: "badge badge-accent" }, "● 当前挂载") : null,
-                  linkedProj ? el("span", { class: "badge mono" }, `连载项目 · ${linkedProj.chapterCount || 1} 章`) : null
+                  (linkedProj || bk.history?.hasPreviousChapters)
+                    ? el("span", { class: "badge mono" },
+                        `已做 ${linkedProj?.chapterCount || bk.history?.chapterCount || 1} 章${bk.history?.style ? ` · 画风 ${bk.history.style}` : ""}`
+                      )
+                    : null
                 ),
                 el("span", { class: "muted mono", style: { fontSize: "11px" } },
-                  `全书 ${formatRuneCount(bk.totalRunes)} · ${bk.segmentCount || 1} 片区${bk.fileName ? ` · ${bk.fileName}` : ""}`
+                  `全书 ${formatRuneCount(bk.totalRunes)} · ${bk.segmentCount || 1} ${bk.structureKind === "chapters" ? "章" : "片区"}${bk.fileName ? ` · ${bk.fileName}` : ""}`
                 )
               ),
               el("div", { class: "row", style: { gap: "5px", flexShrink: "0", alignItems: "center" } },
@@ -2000,24 +2004,39 @@ export function createNovelPromoController({
                         windowRunes: node.sliceWindowRunes || 12000,
                       });
                       node.novelTitle = bk.title || node.novelTitle;
+                      const { sNode, bNode, dNode } = getGraphNovelNodes();
+                      let inheritedStyle = String(bk.history?.style || "").trim();
                       if (linkedProj?.id) {
                         const fullProj = await loadProjectDetail(linkedProj.id, { force: true });
                         if (fullProj?.id) {
                           node.projectId = fullProj.id;
                           if (fullProj.eraSpec) node.eraSpec = fullProj.eraSpec;
-                          const { sNode, bNode, dNode } = getGraphNovelNodes();
                           if (sNode) sNode.projectId = fullProj.id;
                           if (bNode) {
                             bNode.projectId = fullProj.id;
                             if (fullProj.eraSpec && !bNode.eraSpec) bNode.eraSpec = fullProj.eraSpec;
-                            if (fullProj.style && !bNode.styleUserPicked) applyCanonicalNovelStyle(bNode, fullProj.style, { userPicked: true, dirNode: dNode });
                           }
+                          if (fullProj.style) inheritedStyle = fullProj.style;
                         }
+                      } else if (bk.history) {
+                        if (bk.history.projectId) {
+                          node.projectId = bk.history.projectId;
+                          if (sNode) sNode.projectId = bk.history.projectId;
+                          if (bNode) bNode.projectId = bk.history.projectId;
+                        }
+                        if (bk.history.eraSpec && !node.eraSpec) node.eraSpec = bk.history.eraSpec;
+                        if (bk.history.eraSpec && bNode && !bNode.eraSpec) bNode.eraSpec = bk.history.eraSpec;
+                      }
+                      if (inheritedStyle && bNode) {
+                        // Auto-switch style to match this book's previous chapters (still manually adjustable in Node 3 / Node 4) (#345)
+                        applyCanonicalNovelStyle(bNode, inheritedStyle, { userPicked: true, dirNode: dNode });
                       }
                       applySliceResultToSourceNode(node, bk, sl);
                       recordEdit(true);
                       closeModal();
-                      toast(`已挂载《${bk.title}》并推送开篇选段至本章原文节点`);
+                      toast(inheritedStyle
+                        ? `已挂载《${bk.title}》并自动沿用前章画风（${inheritedStyle}，可在圣经/导演台手动调整）`
+                        : `已挂载《${bk.title}》并推送开篇选段至本章原文节点`);
                     } catch (e) {
                       toast(e?.message || "载入小说失败");
                     }

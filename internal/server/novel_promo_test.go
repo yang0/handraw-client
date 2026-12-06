@@ -1849,3 +1849,100 @@ func TestChapteredBookExactSingleChapterSlicing(t *testing.T) {
 		t.Fatalf("expected opening on chaptered book to return strictly chapter 1, got %+v", openResp)
 	}
 }
+
+func TestNovelBookHistoryResolvesPreviousChapterStyle(t *testing.T) {
+	srv, stop := setupTestServer(t, "")
+	defer stop()
+	h := srv.Handler()
+
+	// 1. Import a fresh novel book (no previous chapters yet -> history should be absent).
+	rrImp := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/books/import", map[string]any{
+		"title": "凡人画风继承测试",
+		"text":  "第一章 山边小村\n\n" + strings.Repeat("少年背着柴捆走在乡间泥土路上。", 40) + "\n\n第二章 七玄门\n\n" + strings.Repeat("三叔坐在堂屋里喝着茶。", 40),
+	})
+	if rrImp.Code != 200 {
+		t.Fatalf("import book failed: %d %s", rrImp.Code, rrImp.Body.String())
+	}
+	var impOut struct {
+		Book struct {
+			ID      string            `json:"id"`
+			History *NovelBookHistory `json:"history"`
+		} `json:"book"`
+	}
+	_ = json.Unmarshal(rrImp.Body.Bytes(), &impOut)
+	if impOut.Book.ID == "" {
+		t.Fatalf("missing book id")
+	}
+	if impOut.Book.History != nil {
+		t.Fatalf("expected nil history for brand-new book, got %+v", impOut.Book.History)
+	}
+
+	// 2. Save a canvas doc for Chapter 1 using style "S128".
+	rrCv := doReq(t, h, srv.Token, http.MethodPut, "/api/docs/canvas/cv_style_inherit_1", map[string]any{
+		"name": "凡人画风继承测试·第一章",
+		"data": map[string]any{
+			"format": 2,
+			"nodes": []any{
+				map[string]any{"id": "nb1", "type": "novel_book", "bookId": impOut.Book.ID, "novelTitle": "凡人画风继承测试", "eraSpec": "古代低武山村"},
+				map[string]any{"id": "nbi1", "type": "novel_bible", "novelTitle": "凡人画风继承测试", "style": "S128", "narrativePov": "first_person"},
+				map[string]any{"id": "nd1", "type": "novel_director", "style1": "S128"},
+			},
+			"edges": []any{},
+		},
+	})
+	if rrCv.Code != 200 {
+		t.Fatalf("save chapter 1 canvas failed: %d %s", rrCv.Code, rrCv.Body.String())
+	}
+
+	// 3. GET /api/canvas/novel/books & GET /api/canvas/novel/books/{id} must both expose history.style == "S128".
+	rrGet := doReq(t, h, srv.Token, http.MethodGet, "/api/canvas/novel/books/"+impOut.Book.ID, nil)
+	if rrGet.Code != 200 {
+		t.Fatalf("get book failed: %d %s", rrGet.Code, rrGet.Body.String())
+	}
+	var getOut struct {
+		Book struct {
+			History *NovelBookHistory `json:"history"`
+		} `json:"book"`
+	}
+	_ = json.Unmarshal(rrGet.Body.Bytes(), &getOut)
+	if getOut.Book.History == nil || !getOut.Book.History.HasPreviousChapters || getOut.Book.History.Style != "S128" || getOut.Book.History.ChapterCount != 1 {
+		t.Fatalf("expected canvas history with style S128 & 1 chapter, got %+v", getOut.Book.History)
+	}
+
+	// 4. Save a serialized NovelProject with 2 chapters and style "S205" -> must resolve chapterCount=2 and style="S205".
+	rrProj := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/projects", map[string]any{
+		"title":        "凡人画风继承测试",
+		"bookId":       impOut.Book.ID,
+		"style":        "S205",
+		"narrativePov": "third_person",
+		"chapters": []map[string]any{
+			{"id": "ch_1", "seq": 1, "title": "第一章 山边小村", "status": "done"},
+			{"id": "ch_2", "seq": 2, "title": "第二章 七玄门", "status": "done"},
+		},
+	})
+	if rrProj.Code != 200 {
+		t.Fatalf("create novel project failed: %d %s", rrProj.Code, rrProj.Body.String())
+	}
+
+	rrList := doReq(t, h, srv.Token, http.MethodGet, "/api/canvas/novel/books", nil)
+	if rrList.Code != 200 {
+		t.Fatalf("list books failed: %d %s", rrList.Code, rrList.Body.String())
+	}
+	var listOut struct {
+		Items []struct {
+			ID      string            `json:"id"`
+			History *NovelBookHistory `json:"history"`
+		} `json:"items"`
+	}
+	_ = json.Unmarshal(rrList.Body.Bytes(), &listOut)
+	var found *NovelBookHistory
+	for _, it := range listOut.Items {
+		if it.ID == impOut.Book.ID {
+			found = it.History
+			break
+		}
+	}
+	if found == nil || found.Style != "S205" || found.ChapterCount != 2 || found.ProjectID == "" {
+		t.Fatalf("expected project history with style S205 & 2 chapters, got %+v", found)
+	}
+}

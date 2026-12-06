@@ -300,7 +300,38 @@ export function createCanvasArchitectController({
   let selectedNovelSegments = [];
   let selectedNovelSegIndex = -1;
   let selectedNovelSegLoading = false;
+  let selectedNovelStyle = ""; // auto-inherited from book's previous chapters or manually picked (#345)
+  let selectedNovelStyleSource = ""; // "inherited" | "manual" | ""
   let novelBookSegCache = new Map(); // bookId -> { book, segments, total }
+
+  function findStyleObjById(styleId) {
+    const code = String(styleId || "").trim().toUpperCase();
+    if (!code) return null;
+    return (catalog?.styles || []).find((s) => String(s.number || "").trim().toUpperCase() === code) || null;
+  }
+
+  function formatStyleDisplayLabel(styleId) {
+    const code = String(styleId || "").trim();
+    if (!code) return "";
+    const obj = findStyleObjById(code);
+    if (!obj) return code;
+    const nm = resourceName(obj);
+    return nm && nm !== code ? `${code} ${nm}` : code;
+  }
+
+  function applyBookHistoryStyleIfAny(bookObj, { notify = false } = {}) {
+    const histStyle = String(bookObj?.history?.style || "").trim();
+    if (histStyle) {
+      selectedNovelStyle = histStyle;
+      selectedNovelStyleSource = "inherited";
+      if (notify) {
+        toast(`🎨 已自动沿用《${bookObj.title || "本书"}》前章画风：${formatStyleDisplayLabel(histStyle)}（可手动调整）`);
+      }
+    } else if (selectedNovelStyleSource === "inherited") {
+      selectedNovelStyle = "";
+      selectedNovelStyleSource = "";
+    }
+  }
 
   function isNovelWorkflowProposal(proposal) {
     if (!proposal) return false;
@@ -349,11 +380,22 @@ export function createCanvasArchitectController({
     if (!id) {
       selectedNovelSegments = [];
       selectedNovelSegIndex = -1;
+      if (selectedNovelStyleSource === "inherited") {
+        selectedNovelStyle = "";
+        selectedNovelStyleSource = "";
+      }
       paint();
       return;
     }
+    const listBk = (novelBooksList || []).find((b) => b.id === id) || null;
+    if (listBk) {
+      applyBookHistoryStyleIfAny(listBk, { notify: Boolean(listBk.history?.style) });
+    }
     const cached = novelBookSegCache.get(id);
     if (cached) {
+      if (cached.book?.history?.style && !listBk?.history?.style) {
+        applyBookHistoryStyleIfAny(cached.book, { notify: true });
+      }
       selectedNovelSegments = cached.segments || [];
       selectedNovelSegIndex = pickDefaultStorySegmentIndex(cached.book, selectedNovelSegments);
       paint();
@@ -371,7 +413,13 @@ export function createCanvasArchitectController({
         total: Number(res?.total || 0),
       };
       novelBookSegCache.set(id, entry);
+      if (Array.isArray(novelBooksList) && entry.book?.id) {
+        novelBooksList = novelBooksList.map((b) => (b.id === entry.book.id ? { ...b, ...entry.book } : b));
+      }
       if (selectedNovelBookId === id) {
+        if (entry.book?.history?.style && selectedNovelStyle !== entry.book.history.style) {
+          applyBookHistoryStyleIfAny(entry.book, { notify: true });
+        }
         selectedNovelSegments = entry.segments;
         selectedNovelSegIndex = pickDefaultStorySegmentIndex(entry.book, entry.segments);
       }
@@ -412,7 +460,10 @@ export function createCanvasArchitectController({
         selectedNovelBookId = bk.id;
         selectedNovelSegments = segs;
         selectedNovelSegIndex = pickDefaultStorySegmentIndex(bk, segs);
-        toast(`✅ 已导入《${bk.title}》（${formatCompactRunes(bk.totalRunes)}）并自动选中起步章`);
+        applyBookHistoryStyleIfAny(bk, { notify: false });
+        toast(bk.history?.style
+          ? `✅ 已导入《${bk.title}》并自动沿用前章画风：${formatStyleDisplayLabel(bk.history.style)}`
+          : `✅ 已导入《${bk.title}》（${formatCompactRunes(bk.totalRunes)}）并自动选中起步章`);
       }
     } catch (e) {
       toast(e?.message || "导入小说失败");
@@ -735,13 +786,15 @@ export function createCanvasArchitectController({
       preserveClientExistingNodeAssets(targetGraph.nodes, preRefactorNodes);
     }
 
-    // If creating a fresh novel workflow and the user pre-selected a novel (+ starting chapter),
-    // fetch that exact single chapter and pre-populate Node 1 (novel_book), Node 2 (novel_source), and Node 3 (novel_bible) (#344, #343)!
+    // If creating a fresh novel workflow and the user pre-selected a novel (+ starting chapter) or art style,
+    // fetch that exact single chapter and pre-populate Node 1 (novel_book), Node 2 (novel_source), Node 3 (novel_bible), and Node 4 (novel_director) (#344, #343, #345)!
     let preboundTitleOverride = "";
+    let chosenNovelHistory = null;
     if (!isRefactor && isNovelWorkflowProposal(proposal) && selectedNovelBookId) {
       const chosenBook = (novelBooksList || []).find((b) => b.id === selectedNovelBookId)
         || novelBookSegCache.get(selectedNovelBookId)?.book
         || null;
+      chosenNovelHistory = chosenBook?.history || null;
       try {
         const sliceReq = selectedNovelSegIndex >= 0
           ? { mode: "segments", segmentStart: selectedNovelSegIndex, segmentEnd: selectedNovelSegIndex }
@@ -751,6 +804,7 @@ export function createCanvasArchitectController({
         const applyBookFields = (n) => {
           n.bookId = selectedNovelBookId;
           if (bookTitle) n.novelTitle = bookTitle;
+          if (chosenNovelHistory?.projectId) n.projectId = chosenNovelHistory.projectId;
           if (chosenBook) {
             n.bookTotalRunes = Number(chosenBook.totalRunes || 0);
             n.bookSegmentCount = Number(chosenBook.segmentCount || 0);
@@ -772,14 +826,19 @@ export function createCanvasArchitectController({
         targetGraph.nodes.forEach((n) => {
           if (n.type === "novel_book") {
             applyBookFields(n);
+            if (chosenNovelHistory?.eraSpec) n.eraSpec = chosenNovelHistory.eraSpec;
           } else if (n.type === "novel_source") {
             applyBookFields(n);
+            if (chosenNovelHistory?.narrativePov) n.narrativePov = chosenNovelHistory.narrativePov;
             if (sliceRes?.text) {
               n.novelText = String(sliceRes.text);
               n.splitMode = "episodes";
             }
-          } else if (n.type === "novel_bible" && bookTitle) {
-            n.novelTitle = bookTitle;
+          } else if (n.type === "novel_bible") {
+            if (bookTitle) n.novelTitle = bookTitle;
+            if (chosenNovelHistory?.projectId) n.projectId = chosenNovelHistory.projectId;
+            if (chosenNovelHistory?.eraSpec) n.eraSpec = chosenNovelHistory.eraSpec;
+            if (chosenNovelHistory?.narrativePov) n.narrativePov = chosenNovelHistory.narrativePov;
           }
         });
         if (bookTitle) {
@@ -789,6 +848,22 @@ export function createCanvasArchitectController({
       } catch (e) {
         toast(e?.message || "载入所选小说章节失败，已按空模板创建工作流");
       }
+    }
+
+    // Apply auto-inherited previous-chapter style OR user's manual style override cleanly to Node 3 & Node 4 (#345)
+    const finalNovelStyle = (!isRefactor && isNovelWorkflowProposal(proposal))
+      ? String(selectedNovelStyle || chosenNovelHistory?.style || "").trim()
+      : "";
+    if (finalNovelStyle) {
+      targetGraph.nodes.forEach((n) => {
+        if (n.type === "novel_bible") {
+          n.style = finalNovelStyle;
+          n.styleUserPicked = true;
+        } else if (n.type === "novel_director") {
+          n.style1 = finalNovelStyle;
+          n.styleUserPicked = true;
+        }
+      });
     }
 
     const isSpecialBatch = targetGraph.nodes.some((n) => n.type === "novel_director" || n.type === "novel_video" || n.type === "batch_runner");
@@ -842,7 +917,18 @@ export function createCanvasArchitectController({
         state.nameManual = false;
       }
     }
-    if (proposal.recommendedStyles) {
+    if (finalNovelStyle) {
+      const stObj = findStyleObjById(finalNovelStyle);
+      const customRec = normalizeRecommendedStyles([{
+        id: finalNovelStyle,
+        name: stObj ? resourceName(stObj) : finalNovelStyle,
+        reason: selectedNovelStyleSource === "inherited" ? "已自动沿用该书前序章节画风" : "用户创建前手动指定画风",
+      }], catalog);
+      if (customRec.length) {
+        state.assistantRecommendedStyles = customRec;
+        state.assistantRecBarDismissed = false;
+      }
+    } else if (proposal.recommendedStyles) {
       const recs = normalizeRecommendedStyles(proposal.recommendedStyles, catalog);
       if (recs.length) {
         state.assistantRecommendedStyles = recs;
@@ -1162,6 +1248,14 @@ export function createCanvasArchitectController({
       : nodes.map((n, i) => ({ id: n.id || `n_${i}`, type: n.type, label: nodeShortName(n), detail: "" }));
     const recs = normalizeRecommendedStyles(proposal.recommendedStyles, catalog);
     const isRefactor = Boolean(proposal.isRefactor || getActiveMode() !== "new");
+    const showNovelPicker = !isRefactor && isNovelWorkflowProposal(proposal);
+    const defaultNovelStyleId = String(
+      nodes.find((n) => n.type === "novel_bible")?.style
+      || nodes.find((n) => n.type === "novel_director")?.style1
+      || recs[0]?.id
+      || ""
+    ).trim();
+    const activeNovelStyleId = showNovelPicker ? (selectedNovelStyle || defaultNovelStyleId) : "";
 
     const wfBadgeLabel = isRefactor
       ? "🛠 无损整改方案"
@@ -1180,6 +1274,10 @@ export function createCanvasArchitectController({
         const lbl = diffSt === "added" ? "✦ 新增" : (diffSt === "updated" ? "已调整" : "保留");
         diffTag = el("span", { class: `pc-architect-diff-tag is-${diffSt}` }, lbl);
       }
+      let pillDetail = np.detail || "";
+      if (showNovelPicker && np.type === "novel_bible" && activeNovelStyleId) {
+        pillDetail = `统一锁定人物三视图与专属声线 · 画风 ${formatStyleDisplayLabel(activeNovelStyleId)}`;
+      }
       chainEl.appendChild(el("div", {
         class: "pc-architect-node-pill" + (diffSt ? ` is-${diffSt}` : ""),
         role: "listitem",
@@ -1189,14 +1287,18 @@ export function createCanvasArchitectController({
           el("strong", { style: { minWidth: "0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, np.label || np.type),
           diffTag
         ),
-        np.detail ? el("small", { class: "muted" }, np.detail) : null
+        pillDetail ? el("small", { class: "muted" }, pillDetail) : null
       ));
     });
 
-    const stylesRow = (!isRefactor && recs.length)
+    const displayRecs = (showNovelPicker && activeNovelStyleId)
+      ? normalizeRecommendedStyles([{ id: activeNovelStyleId, name: formatStyleDisplayLabel(activeNovelStyleId) }], catalog)
+      : recs;
+
+    const stylesRow = (!isRefactor && !showNovelPicker && displayRecs.length)
       ? el("div", { class: "pc-architect-styles-row" },
           el("span", { class: "muted", style: { fontSize: "11.5px", flexShrink: "0" } }, "🎨 预配画风："),
-          ...recs.slice(0, 3).map((rc, i) => el("span", {
+          ...displayRecs.slice(0, 3).map((rc, i) => el("span", {
             class: "pc-architect-style-chip" + (i === 0 ? " is-primary" : ""),
             title: rc.reason || "",
           },
@@ -1206,7 +1308,6 @@ export function createCanvasArchitectController({
         )
       : null;
 
-    const showNovelPicker = !isRefactor && isNovelWorkflowProposal(proposal);
     if (showNovelPicker && novelBooksList === null && !novelBooksLoading) {
       void ensureNovelBooksLoaded();
     }
@@ -1232,6 +1333,10 @@ export function createCanvasArchitectController({
       } else {
         books.forEach((bk) => {
           const active = bk.id === selectedNovelBookId;
+          const hist = bk.history || null;
+          const histMeta = hist?.style
+            ? ` · 已做${hist.chapterCount || 1}章 · 画风 ${hist.style}`
+            : (hist?.hasPreviousChapters ? ` · 已做${hist.chapterCount || 1}章` : "");
           booksListEl.appendChild(el("button", {
             type: "button",
             class: "pc-architect-book-chip" + (active ? " is-selected" : ""),
@@ -1239,7 +1344,7 @@ export function createCanvasArchitectController({
           },
             el("strong", { style: { fontSize: "12px" } }, `${active ? "✓ " : "📖 "}《${bk.title}》`),
             el("span", { class: "muted mono", style: { fontSize: "10.5px" } },
-              `${formatCompactRunes(bk.totalRunes)} · ${bk.segmentCount || 1}${bk.structureKind === "chapters" ? "章" : "段"}`
+              `${formatCompactRunes(bk.totalRunes)} · ${bk.segmentCount || 1}${bk.structureKind === "chapters" ? "章" : "段"}${histMeta}`
             )
           ));
         });
@@ -1275,6 +1380,61 @@ export function createCanvasArchitectController({
         }
       }
 
+      // Auto-inherited previous-chapter style bar + manual adjustment dropdown (#345)
+      const histStyle = String(selectedBook?.history?.style || "").trim();
+      const catalogStyles = Array.isArray(catalog?.styles) ? catalog.styles : [];
+      const activeRec = displayRecs[0] || null;
+      const hasActiveInCatalog = catalogStyles.some((s) => String(s.number || "").toUpperCase() === activeNovelStyleId.toUpperCase());
+      const styleSel = el("select", {
+        class: "select select-sm",
+        style: { maxWidth: "240px", minWidth: "160px" },
+        title: "手动切换整套小说漫剧的统一画风",
+      },
+        (!hasActiveInCatalog && activeNovelStyleId)
+          ? el("option", { value: activeNovelStyleId, selected: true }, formatStyleDisplayLabel(activeNovelStyleId))
+          : null,
+        ...catalogStyles.map((s) => {
+          const code = String(s.number || "").trim();
+          const nm = resourceName(s);
+          const lbl = nm && nm !== code ? `${code} · ${nm}` : code;
+          return el("option", {
+            value: code,
+            selected: code.toUpperCase() === activeNovelStyleId.toUpperCase(),
+          }, lbl);
+        })
+      );
+      styleSel.addEventListener("change", () => {
+        selectedNovelStyle = styleSel.value;
+        selectedNovelStyleSource = (histStyle && styleSel.value.toUpperCase() === histStyle.toUpperCase()) ? "inherited" : "manual";
+        paint();
+      });
+
+      const styleRow = el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap", paddingTop: "2px" } },
+        el("span", { class: "muted", style: { fontSize: "11.5px", fontWeight: "600", flexShrink: "0" } }, "🎨 漫剧画风："),
+        activeRec?.image ? el("img", {
+          src: packImg(activeRec.image, 64),
+          alt: "",
+          style: { width: "22px", height: "22px", borderRadius: "50%", objectFit: "cover", border: "1px solid var(--line)" },
+        }) : null,
+        styleSel,
+        (selectedNovelStyleSource === "inherited" && histStyle)
+          ? el("span", { class: "badge badge-accent", style: { fontSize: "11px" } }, `✓ 已自动沿用前章画风（可手动调整）`)
+          : (selectedNovelStyleSource === "manual"
+              ? el("span", { class: "badge", style: { fontSize: "11px" } }, "✏️ 已手动调整")
+              : el("span", { class: "muted", style: { fontSize: "11px" } }, "默认推荐画风（可手动切换）")),
+        (histStyle && activeNovelStyleId.toUpperCase() !== histStyle.toUpperCase())
+          ? el("button", {
+              type: "button",
+              class: "pc-link-btn",
+              onClick: () => {
+                selectedNovelStyle = histStyle;
+                selectedNovelStyleSource = "inherited";
+                paint();
+              },
+            }, `↺ 恢复前章画风 (${histStyle})`)
+          : null
+      );
+
       novelPickerEl = el("div", { class: "pc-architect-novel-picker" },
         hiddenFileIn,
         el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
@@ -1291,7 +1451,8 @@ export function createCanvasArchitectController({
           }, novelBookImporting ? "⏳ 导入索引中…" : "📂 导入本地小说 (.txt/.md)")
         ),
         booksListEl,
-        chapterRow
+        chapterRow,
+        styleRow
       );
     }
 
@@ -1792,6 +1953,8 @@ export function createCanvasArchitectController({
     selectedNovelSegments = [];
     selectedNovelSegIndex = -1;
     selectedNovelSegLoading = false;
+    selectedNovelStyle = "";
+    selectedNovelStyleSource = "";
   }
 
   function resetForNewCanvas() {

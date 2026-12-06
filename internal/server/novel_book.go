@@ -709,8 +709,305 @@ func sliceNovelBySegments(meta NovelBookMeta, content string, segStart, segEnd i
 	}
 }
 
-func summaryBookView(meta NovelBookMeta) map[string]any {
-	return map[string]any{
+type NovelBookHistory struct {
+	HasPreviousChapters bool   `json:"hasPreviousChapters"`
+	ChapterCount        int    `json:"chapterCount,omitempty"`
+	Style               string `json:"style,omitempty"`
+	ProjectID           string `json:"projectId,omitempty"`
+	EraSpec             string `json:"eraSpec,omitempty"`
+	NarrativePOV        string `json:"narrativePov,omitempty"`
+	LastCanvasName      string `json:"lastCanvasName,omitempty"`
+	Source              string `json:"source,omitempty"`
+	UpdatedAt           string `json:"updatedAt,omitempty"`
+}
+
+func normalizeBookMatchKey(s string) string {
+	t := strings.TrimSpace(strings.ToLower(s))
+	t = strings.Trim(t, "《》\"'“”()（）[]【】 ")
+	// Strip chapter suffixes such as "·第1章", "·第一章 山边小村", "-第2章"
+	for _, sep := range []string{"·第", "·", "-第", "_第", " 第"} {
+		if idx := strings.Index(t, sep); idx > 0 {
+			prefix := strings.TrimSpace(t[:idx])
+			if utf8.RuneCountInString(prefix) >= 2 {
+				t = prefix
+				break
+			}
+		}
+	}
+	return strings.TrimSpace(t)
+}
+
+func bookTitleMatchesCandidate(bookKey, candTitle string) bool {
+	if bookKey == "" {
+		return false
+	}
+	ck := normalizeBookMatchKey(candTitle)
+	if ck == "" {
+		return false
+	}
+	return ck == bookKey
+}
+
+type novelBookHistoryResolver struct {
+	projects []struct {
+		proj      *NovelProject
+		updatedAt string
+	}
+	canvases []struct {
+		docID        string
+		docName      string
+		updatedAt    string
+		bookIDs      []string
+		titles       []string
+		style        string
+		eraSpec      string
+		narrativePOV string
+		projectID    string
+	}
+	bibles []struct {
+		bible     *NovelBible
+		updatedAt string
+	}
+}
+
+func (s *Server) newNovelBookHistoryResolver() *novelBookHistoryResolver {
+	r := &novelBookHistoryResolver{}
+	if s == nil || s.DB == nil {
+		return r
+	}
+	if docs, err := s.DB.ListDocs(novelProjectDocKind, false); err == nil {
+		for _, doc := range docs {
+			var p NovelProject
+			if json.Unmarshal(doc.Data, &p) != nil {
+				continue
+			}
+			p.ID = doc.ID
+			norm := NormalizeNovelProject(&p)
+			if norm == nil {
+				continue
+			}
+			r.projects = append(r.projects, struct {
+				proj      *NovelProject
+				updatedAt string
+			}{proj: norm, updatedAt: firstStr(doc.UpdatedAt, norm.UpdatedAt)})
+		}
+	}
+	if docs, err := s.DB.ListDocs("canvas", false); err == nil {
+		for _, doc := range docs {
+			var g struct {
+				Nodes []map[string]any `json:"nodes"`
+			}
+			if json.Unmarshal(doc.Data, &g) != nil || len(g.Nodes) == 0 {
+				continue
+			}
+			var bookIDs, titles []string
+			var bibleStyle, dirStyle, eraSpec, pov, projID string
+			isNovel := false
+			for _, n := range g.Nodes {
+				nt, _ := n["type"].(string)
+				switch nt {
+				case "novel_book", "novel_source", "novel_bible", "novel_director", "novel_video":
+					isNovel = true
+				}
+				if bid, _ := n["bookId"].(string); strings.TrimSpace(bid) != "" {
+					bookIDs = append(bookIDs, strings.TrimSpace(bid))
+				}
+				if pid, _ := n["projectId"].(string); strings.TrimSpace(pid) != "" && projID == "" {
+					projID = strings.TrimSpace(pid)
+				}
+				if tit, _ := n["novelTitle"].(string); strings.TrimSpace(tit) != "" {
+					titles = append(titles, strings.TrimSpace(tit))
+				}
+				if era, _ := n["eraSpec"].(string); strings.TrimSpace(era) != "" && eraSpec == "" {
+					eraSpec = strings.TrimSpace(era)
+				}
+				if pv, _ := n["narrativePov"].(string); strings.TrimSpace(pv) != "" && pov == "" {
+					pov = strings.TrimSpace(pv)
+				}
+				if nt == "novel_bible" {
+					if st, _ := n["style"].(string); strings.TrimSpace(st) != "" {
+						bibleStyle = strings.TrimSpace(st)
+					}
+				}
+				if nt == "novel_director" {
+					if st, _ := n["style1"].(string); strings.TrimSpace(st) != "" {
+						dirStyle = strings.TrimSpace(st)
+					}
+				}
+			}
+			if !isNovel {
+				continue
+			}
+			if strings.TrimSpace(doc.Name) != "" {
+				titles = append(titles, strings.TrimSpace(doc.Name))
+			}
+			r.canvases = append(r.canvases, struct {
+				docID        string
+				docName      string
+				updatedAt    string
+				bookIDs      []string
+				titles       []string
+				style        string
+				eraSpec      string
+				narrativePOV string
+				projectID    string
+			}{
+				docID:        doc.ID,
+				docName:      doc.Name,
+				updatedAt:    doc.UpdatedAt,
+				bookIDs:      bookIDs,
+				titles:       titles,
+				style:        firstStr(bibleStyle, dirStyle),
+				eraSpec:      eraSpec,
+				narrativePOV: pov,
+				projectID:    projID,
+			})
+		}
+	}
+	if docs, err := s.DB.ListDocs("novel_bible", false); err == nil {
+		for _, doc := range docs {
+			var b NovelBible
+			if json.Unmarshal(doc.Data, &b) != nil {
+				continue
+			}
+			norm := NormalizeNovelBible(&b)
+			if norm == nil {
+				continue
+			}
+			r.bibles = append(r.bibles, struct {
+				bible     *NovelBible
+				updatedAt string
+			}{bible: norm, updatedAt: doc.UpdatedAt})
+		}
+	}
+	return r
+}
+
+func (r *novelBookHistoryResolver) resolve(bookID, bookTitle string) *NovelBookHistory {
+	if r == nil {
+		return nil
+	}
+	bid := strings.TrimSpace(bookID)
+	bookKey := normalizeBookMatchKey(bookTitle)
+	if bid == "" && bookKey == "" {
+		return nil
+	}
+
+	hist := &NovelBookHistory{}
+	bestStyleTS := ""
+
+	applyStyle := func(st, ts, src string) {
+		st = strings.TrimSpace(st)
+		if st == "" {
+			return
+		}
+		if hist.Style == "" || (ts != "" && ts >= bestStyleTS) {
+			hist.Style = st
+			bestStyleTS = ts
+			hist.Source = src
+			if ts != "" {
+				hist.UpdatedAt = ts
+			}
+		}
+	}
+
+	// 1. Match saved NovelProjects
+	for _, entry := range r.projects {
+		p := entry.proj
+		matched := (bid != "" && p.BookID == bid) || bookTitleMatchesCandidate(bookKey, p.Title)
+		if !matched {
+			continue
+		}
+		if len(p.Chapters) > hist.ChapterCount {
+			hist.ChapterCount = len(p.Chapters)
+		}
+		if len(p.Chapters) > 0 {
+			hist.HasPreviousChapters = true
+		}
+		if hist.ProjectID == "" {
+			hist.ProjectID = p.ID
+		}
+		if hist.EraSpec == "" && p.EraSpec != "" {
+			hist.EraSpec = p.EraSpec
+		}
+		if hist.NarrativePOV == "" && p.NarrativePOV != "" {
+			hist.NarrativePOV = p.NarrativePOV
+		}
+		applyStyle(firstStr(p.Style, p.Vault.Style), entry.updatedAt, "project")
+	}
+
+	// 2. Match saved Canvas documents (even if user hasn't created a formal NovelProject yet!)
+	matchedCanvases := 0
+	lastCanvasTS := ""
+	for _, cv := range r.canvases {
+		matched := false
+		if bid != "" {
+			for _, cbid := range cv.bookIDs {
+				if cbid == bid {
+					matched = true
+					break
+				}
+			}
+		}
+		if !matched && bookKey != "" {
+			for _, tit := range cv.titles {
+				if bookTitleMatchesCandidate(bookKey, tit) {
+					matched = true
+					break
+				}
+			}
+		}
+		if !matched {
+			continue
+		}
+		matchedCanvases++
+		hist.HasPreviousChapters = true
+		if cv.updatedAt >= lastCanvasTS {
+			lastCanvasTS = cv.updatedAt
+			hist.LastCanvasName = cv.docName
+		}
+		if hist.ProjectID == "" && cv.projectID != "" {
+			hist.ProjectID = cv.projectID
+		}
+		if hist.EraSpec == "" && cv.eraSpec != "" {
+			hist.EraSpec = cv.eraSpec
+		}
+		if hist.NarrativePOV == "" && cv.narrativePOV != "" {
+			hist.NarrativePOV = cv.narrativePOV
+		}
+		applyStyle(cv.style, cv.updatedAt, "canvas")
+	}
+	if matchedCanvases > hist.ChapterCount {
+		hist.ChapterCount = matchedCanvases
+	}
+
+	// 3. Match saved NovelBible library entries
+	for _, entry := range r.bibles {
+		b := entry.bible
+		if !bookTitleMatchesCandidate(bookKey, b.Title) {
+			continue
+		}
+		hist.HasPreviousChapters = true
+		if hist.ChapterCount == 0 {
+			hist.ChapterCount = 1
+		}
+		if hist.EraSpec == "" && b.EraSpec != "" {
+			hist.EraSpec = b.EraSpec
+		}
+		if hist.NarrativePOV == "" && b.NarrativePOV != "" {
+			hist.NarrativePOV = b.NarrativePOV
+		}
+		applyStyle(b.Style, entry.updatedAt, "bible")
+	}
+
+	if !hist.HasPreviousChapters && hist.Style == "" {
+		return nil
+	}
+	return hist
+}
+
+func summaryBookView(meta NovelBookMeta, hist ...*NovelBookHistory) map[string]any {
+	m := map[string]any{
 		"id":              meta.ID,
 		"title":           meta.Title,
 		"fileName":        meta.FileName,
@@ -722,6 +1019,10 @@ func summaryBookView(meta NovelBookMeta) map[string]any {
 		"segmentCount":    meta.SegmentCount,
 		"createdAt":       meta.CreatedAt,
 	}
+	if len(hist) > 0 && hist[0] != nil {
+		m["history"] = hist[0]
+	}
+	return m
 }
 
 // ---------- HTTP Handlers for Large / Unstructured Novel Books ----------
@@ -746,12 +1047,13 @@ func (s *Server) canvasNovelBookList(w http.ResponseWriter, r *http.Request) (an
 	sort.Slice(list, func(i, j int) bool {
 		return list[i].meta.CreatedAt > list[j].meta.CreatedAt
 	})
+	histResolver := s.newNovelBookHistoryResolver()
 	var out []map[string]any
 	for i, it := range list {
 		if i >= 100 {
 			break
 		}
-		out = append(out, summaryBookView(it.meta))
+		out = append(out, summaryBookView(it.meta, histResolver.resolve(it.meta.ID, it.meta.Title)))
 	}
 	return map[string]any{"items": out}, nil
 }
@@ -877,8 +1179,9 @@ func (s *Server) canvasNovelBookImport(w http.ResponseWriter, r *http.Request) (
 	if len(previewSegs) > 60 {
 		previewSegs = previewSegs[:60]
 	}
+	hist := s.newNovelBookHistoryResolver().resolve(meta.ID, meta.Title)
 	return map[string]any{
-		"book":         summaryBookView(meta),
+		"book":         summaryBookView(meta, hist),
 		"segments":     previewSegs,
 		"initialSlice": initialSlice,
 	}, nil
@@ -914,8 +1217,9 @@ func (s *Server) canvasNovelBookGet(w http.ResponseWriter, r *http.Request) (any
 		}
 	}
 
+	hist := s.newNovelBookHistoryResolver().resolve(meta.ID, meta.Title)
 	return map[string]any{
-		"book":       summaryBookView(meta),
+		"book":       summaryBookView(meta, hist),
 		"segments":   segSlice,
 		"offset":     offset,
 		"limit":      limit,
