@@ -325,9 +325,9 @@ func buildSeedAudio15SoundScriptPrompt(tl *NovelVideoTimeline, bible *NovelBible
 	}
 	sb.WriteString("。\n严格按以下顺序逐句演播，括号内的配乐与场景动作拟音只作声音渲染不可念出文字，双引号内必须逐字朗读原文，严禁扩写、重复或遗漏任何台词：\n")
 
-	// Opening audible music entry cue (#350)
+	// Opening audible music entry cue — enters concurrently with Shot 1 speech so Page 1 never stalls (#350, #387)
 	if openCue := openingScoreStageCue(cfg.BGMMood, tl.ScoreDirection); openCue != "" {
-		sb.WriteString("（开场配乐入场：" + openCue + "。）\n")
+		sb.WriteString("（开场配乐入场：" + openCue + "，零前奏空拍、与首句人声同步切入。）\n")
 	}
 
 	// 3. Sequential per-shot Foley + score arc progression + verbatim dialogue/narration lines
@@ -360,10 +360,14 @@ func buildSeedAudio15SoundScriptPrompt(tl *NovelVideoTimeline, bible *NovelBible
 		}
 		if foley != "" {
 			foley = strings.TrimRight(foley, "。，； ")
+			fastSyncSuffix := ""
+			if sIdx < 3 && (len(tl.Shots) <= 3 || sIdx < len(tl.Shots)-1) {
+				fastSyncSuffix = "，与本镜人声同步紧凑垫入不留长空拍"
+			}
 			if len(sh.OnScreenSFX) > 0 {
-				sb.WriteString("（画面同步音效与动作拟音：" + foley + "。）\n")
+				sb.WriteString("（画面同步音效与动作拟音：" + foley + fastSyncSuffix + "。）\n")
 			} else {
-				sb.WriteString("（场景与动作拟音：" + foley + "。）\n")
+				sb.WriteString("（场景与动作拟音：" + foley + fastSyncSuffix + "。）\n")
 			}
 		}
 
@@ -987,15 +991,27 @@ func alignTimelineToSeedAudioCharTimings(tl *NovelVideoTimeline, chars []seedAud
 		} else {
 			curEnd := shotSpokenEnd[si]
 			nxtStart := shotSpokenStart[si+1]
+			isFastHook := si < 3 && (len(tl.Shots) <= 3 || si < len(tl.Shots)-1)
 			var boundary int
 			if nxtStart > curEnd+240 {
-				// Place cut ~180ms before next page's voice begins so the transition settles right as they speak!
-				boundary = maxInt(curEnd+120, nxtStart-180)
+				// Cut promptly after Shot[si]'s last syllable settles so Shot[si+1] switches onto screen
+				// right as Shot[si+1]'s entrance Foley & voice hit (<=3s opening hook pacing + tight audio-visual sync #387)!
+				holdAfterMs := 280
+				guardBeforeNextMs := 120
+				if isFastHook {
+					holdAfterMs = 180
+					guardBeforeNextMs = 80
+				}
+				boundary = maxInt(curEnd+120, minInt(nxtStart-guardBeforeNextMs, curEnd+holdAfterMs))
 			} else {
 				boundary = (curEnd + nxtStart) / 2
 			}
-			minEnd := sh.StartMs + 900
-			maxEnd := totalDurMs - (len(tl.Shots)-1-si)*900
+			minShotDur := 900
+			if isFastHook {
+				minShotDur = 700
+			}
+			minEnd := sh.StartMs + minShotDur
+			maxEnd := totalDurMs - (len(tl.Shots)-1-si)*700
 			sh.EndMs = maxInt(minEnd, minInt(maxEnd, boundary))
 		}
 		sh.DurationMs = maxInt(500, sh.EndMs-sh.StartMs)

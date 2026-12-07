@@ -954,8 +954,9 @@ func defaultLayoutForNovelVisualKind(visualKind, formatStrategy, configuredLayou
 	if strategy == FormatStrategyHybridPromo && (vk == "world_map" || vk == "clue_infographic") {
 		vk = "comic_panel"
 	}
-	comicLayouts := []string{"SB-002", "SB-003", "SB-006", "SB-008", "SC-025", "SB-007"}
-	socialLayouts := []string{"SC-005", "SC-003", "SC-007", "SC-008", "SC-014", "SC-024"}
+	fastOpeningComicLayouts := []string{"SB-006", "SB-003", "SB-007", "SC-025"}
+	comicLayouts := []string{"SB-006", "SB-003", "SB-007", "SC-025", "SB-002", "SB-008"}
+	socialLayouts := []string{"SC-005", "SC-008", "SC-007", "SC-003", "SC-014", "SC-024"}
 	infoLayouts := []string{"IG-002", "IG-004", "IG-005", "IG-008", "IG-009"}
 	switch vk {
 	case "cover":
@@ -975,6 +976,9 @@ func defaultLayoutForNovelVisualKind(visualKind, formatStrategy, configuredLayou
 		}
 		return "SC-014"
 	default:
+		if idx < 3 {
+			return fastOpeningComicLayouts[idx%len(fastOpeningComicLayouts)]
+		}
 		return comicLayouts[idx%len(comicLayouts)]
 	}
 }
@@ -1482,13 +1486,13 @@ func clampBatchImageCount(n, fallback int) int {
 		n = fallback
 	}
 	if n <= 0 {
-		n = 6
+		n = 8
 	}
 	if n < 1 {
 		return 1
 	}
-	if n > 12 {
-		return 12
+	if n > 16 {
+		return 16
 	}
 	return n
 }

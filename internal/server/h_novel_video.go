@@ -719,30 +719,149 @@ func (s *Server) planEpisodeVideoTimeline(
 
 func populateEstimatedDraftTimings(shots *[]NovelVideoShot) {
 	cursor := 0
+	total := len(*shots)
 	for i := range *shots {
 		sh := &(*shots)[i]
 		sh.StartMs = cursor
+		isFastHook := i < 3 && i < total-1
 		for j := range sh.Beats {
 			bt := &sh.Beats[j]
 			dur := bt.AudioDurMs
 			if dur <= 0 {
-				runes := maxInt(4, utf8.RuneCountInString(bt.Text))
-				dur = int(float64(runes) * 215.0 / math.Max(0.8, bt.Speed))
+				runes := maxInt(3, utf8.RuneCountInString(bt.Text))
+				effSpd := bt.Speed
+				if effSpd <= 0 {
+					if isFastHook {
+						effSpd = 1.08
+					} else {
+						effSpd = 1.03
+					}
+				}
+				dur = int(float64(runes) * 205.0 / math.Max(0.8, effSpd))
 			}
 			bt.StartMs = cursor
 			bt.EndMs = cursor + dur
-			pauseMs := int(bt.PauseAfterSec * 1000)
-			if pauseMs < 200 {
-				pauseMs = 350
+			pauseMs := int(math.Round(bt.PauseAfterSec * 1000))
+			if isFastHook {
+				if pauseMs < 130 {
+					pauseMs = 190
+				}
+			} else {
+				if pauseMs < 160 {
+					pauseMs = 280
+				}
 			}
 			cursor = bt.EndMs + pauseMs
 		}
 		if cursor == sh.StartMs {
-			cursor += 2800
+			if isFastHook {
+				cursor += 2100
+			} else {
+				cursor += 2800
+			}
 		}
 		sh.EndMs = cursor
 		sh.DurationMs = sh.EndMs - sh.StartMs
 	}
+}
+
+// compactClauseRunes trims pure narrator filler cleanly at a natural Chinese punctuation boundary
+// within [minR, maxR] runes so early shots stay brisk without awkward mid-phrase cuts (#387).
+func compactClauseRunes(s string, minR, maxR int) string {
+	s = strings.TrimSpace(s)
+	rs := []rune(s)
+	if len(rs) <= maxR {
+		return s
+	}
+	bestStop := -1
+	for i := minR; i <= maxR && i < len(rs); i++ {
+		switch rs[i] {
+		case '。', '！', '？', '；', '，', '、', '：':
+			bestStop = i
+		}
+		if bestStop >= minR && (rs[i] == '。' || rs[i] == '！' || rs[i] == '？') {
+			break
+		}
+	}
+	if bestStop >= minR {
+		out := strings.TrimRight(string(rs[:bestStop+1]), "，、：； ")
+		if !strings.HasSuffix(out, "。") && !strings.HasSuffix(out, "！") && !strings.HasSuffix(out, "？") {
+			out += "。"
+		}
+		return out
+	}
+	return strings.TrimRight(string(rs[:maxR]), "，、：； ") + "。"
+}
+
+// trimExcessNarratorForPacing keeps 100% of character & on-screen dialogue beats untouched
+// (preserving strict audio-visual sync), while trimming verbose LLM pure-narrator paragraphs
+// so opening 3 pages switch within ~3s and mid/late pages switch around ~4-5s (#387).
+func trimExcessNarratorForPacing(slideIdx, totalSlides int, beats []NovelAudioBeat, onDlgs []SlideOnScreenDialogue) []NovelAudioBeat {
+	if len(beats) == 0 {
+		return beats
+	}
+	isFastHook := slideIdx < 3 && (totalSlides <= 3 || slideIdx < totalSlides-1)
+	maxPureNarrRunes := 25
+	minClauseRunes := 15
+	if isFastHook {
+		maxPureNarrRunes = 13
+		minClauseRunes = 7
+	}
+	matchesOnScreenDlg := func(txt string) bool {
+		nb := normalizeComparableSpeech(txt)
+		if nb == "" {
+			return false
+		}
+		for _, d := range onDlgs {
+			nd := normalizeComparableSpeech(d.Line)
+			if nd != "" && (strings.Contains(nb, nd) || strings.Contains(nd, nb)) {
+				return true
+			}
+		}
+		return false
+	}
+
+	hasDialogueBeat := len(onDlgs) > 0
+	if !hasDialogueBeat {
+		for _, bt := range beats {
+			if bt.SpeakerRole == "character" {
+				hasDialogueBeat = true
+				break
+			}
+		}
+	}
+
+	out := make([]NovelAudioBeat, 0, len(beats))
+	keptPureNarr := 0
+	for _, bt := range beats {
+		if bt.SpeakerRole == "character" || matchesOnScreenDlg(bt.Text) {
+			out = append(out, bt)
+			continue
+		}
+		// On opening 3 fast-hook slides: if there is already an on-screen dialogue beat, allow at most
+		// 1 ultra-short narrator lead-in (<=8 runes) or drop redundant trailing narrator commentary!
+		if isFastHook && hasDialogueBeat {
+			if keptPureNarr >= 1 {
+				continue
+			}
+			bt.Text = compactClauseRunes(bt.Text, 4, 8)
+			keptPureNarr++
+			out = append(out, bt)
+			continue
+		}
+		if isFastHook && keptPureNarr >= 1 {
+			continue
+		}
+		if utf8.RuneCountInString(bt.Text) > maxPureNarrRunes {
+			bt.Text = compactClauseRunes(bt.Text, minClauseRunes, maxPureNarrRunes)
+		}
+		keptPureNarr++
+		out = append(out, bt)
+	}
+	if len(out) == 0 {
+		return beats[:1]
+	}
+	return out
 }
 
 func (s *Server) generateEpisodeBeatsWithAIFallback(
@@ -771,8 +890,14 @@ func (s *Server) generateEpisodeBeatsWithAIFallback(
 	for i, sw := range slides {
 		cleanTheme := stripMetaPromptsFromSlideTheme(sw.Slide.Theme)
 		onDlgs, onSFX := extractSlideOnScreenAudioCues(sw.Slide, charByID, charByName)
-		fmt.Fprintf(&slideDesc, "【第 %d 页画面】(layout=%s, role=%s, visualKind=%s, 登场角色ID=%v):\n%s\n",
-			i+1, firstStr(sw.Slide.Layout, "单幅"), firstStr(sw.Slide.Role, "body"), firstStr(sw.Slide.VisualKind, "comic_panel"), sw.Slide.CharacterIDs, firstNRunes(cleanTheme, 680))
+		pacingTier := "中段稳步叙事（目标约4~5秒，总台词16~24字；画面对白100%原词优先）"
+		if i < 3 && (len(slides) <= 3 || i < len(slides)-1) {
+			pacingTier = "黄金前3页快切钩子（目标≤3秒切镜！总台词严格8~13字；若有画面对白则100%原词保留并省去多余旁白）"
+		} else if i == len(slides)-1 {
+			pacingTier = "集尾悬念收束（目标约4~5.5秒，总台词16~26字；画面对白100%原词优先）"
+		}
+		fmt.Fprintf(&slideDesc, "【第 %d 页画面】(layout=%s, role=%s, visualKind=%s, 登场角色ID=%v, 节奏档位=%s):\n%s\n",
+			i+1, firstStr(sw.Slide.Layout, "单幅"), firstStr(sw.Slide.Role, "body"), firstStr(sw.Slide.VisualKind, "comic_panel"), sw.Slide.CharacterIDs, pacingTier, firstNRunes(cleanTheme, 680))
 		if len(onDlgs) > 0 {
 			var parts []string
 			for _, d := range onDlgs {
@@ -812,7 +937,10 @@ func (s *Server) generateEpisodeBeatsWithAIFallback(
    - 对于无讲解文字框的漫画分镜页，由旁白（narrator）自然流畅地串联剧情画面，与角色对白和真实音效交错推进（切勿念出「大格构图/斜角特写」等作画指令）。
 2. 整集配乐编排 scoreDirection（35~85字）：%s。明确写出开场乐器入场、中段冲突推进与结尾悬念收束的电影配乐弧线（具体到乐器层次）。
 3. 逐页高颗粒度动作与环境拟音 sceneFoley（14~42字，每页必填不可留空！）：优先覆盖该页所有「画面已出现音效词」，再补充物理动作与道具声响（例如：草鞋踩土路停步与卸下柴捆摩擦声、竹旱烟杆磕鞋底啪嗒两声随后咚地按落木桌、碎银滚落桌面叮当清脆碰撞、老旧马车木轮吱呀碾过土路、油灯芯微爆与夜风吹过漏风屋檐等），供音频大模型生成逼真的临场音效！
-4. 每页提取 1~3 个演播节拍（每页总台词 15~55 字），运用自然韵律标点增强呼吸张力；%s
+4. **两档黄金完播节奏与声画同步铁律（极重要 #387）**：
+   - **声画同步永远第一优先级**：凡某页存在「画面已出现对白」，必须 100%% 原词念完才允许切下一页，严禁删减或截断画面气泡台词；节奏快慢并非机械卡死，当某页气泡台词较长时优先保证声画同步，并删掉该页多余旁白铺垫！
+   - **第 1~3 页（黄金前 3 页快切留人 · 目标 ≤ 3 秒切镜）**：在无长气泡的前提下，每页只写 **1 个极短高张力节拍（8~13 字）**，speed 设 1.07~1.12，pauseAfterSec 设 0.16~0.22；若前 3 页某页已有角色气泡对白，直接让角色气泡冷开或仅配 ≤6 字动作短引，严禁在前 3 页写二三十字慢吞吞的解释旁白导致观众划走！
+   - **第 4 页起至尾页（中后段稳步叙事 · 目标约 4~5 秒切镜）**：每页提取 1~2 个紧凑节拍，单页总台词控制在 **16~24 字**（speed 设 1.02~1.07，pauseAfterSec 设 0.24~0.35，最后一页结尾钩子 pauseAfterSec 可设 0.55~0.70）；%s
 5. 严格只输出合法 JSON 对象：
 {
   "scoreDirection": "35~85字整集电影配乐编排弧线与乐器层次",
@@ -821,7 +949,7 @@ func (s *Server) generateEpisodeBeatsWithAIFallback(
       "slide": 1,
       "sceneFoley": "14~34字具体环境声与物理动作拟音（必填）",
       "beats": [
-        {"speakerRole": "narrator", "characterId": "", "characterName": "", "emotionTag": "hook|cold|tension|climax|cliffhanger", "text": "演播台词", "speed": 1.03, "pauseAfterSec": 0.42}
+        {"speakerRole": "narrator", "characterId": "", "characterName": "", "emotionTag": "hook|cold|tension|climax|cliffhanger", "text": "演播台词", "speed": 1.08, "pauseAfterSec": 0.20}
       ]
     }
   ]
@@ -902,13 +1030,30 @@ func (s *Server) generateEpisodeBeatsWithAIFallback(
 							vid = firstStr(charVoiceMap[ch.ID], vid)
 						}
 					}
+					isFastOpening := sIdx < 3 && (len(slides) <= 3 || sIdx < len(slides)-1)
 					spd := rb.Speed
-					if spd < 0.85 || spd > 1.22 {
-						spd = cfg.NarratorSpeed
+					if spd < 0.85 || spd > 1.24 {
+						if isFastOpening {
+							spd = math.Min(1.14, math.Max(1.07, cfg.NarratorSpeed+0.05))
+						} else {
+							spd = cfg.NarratorSpeed
+						}
+					} else if isFastOpening && spd < 1.05 {
+						spd = 1.07
 					}
 					pause := rb.PauseAfterSec
-					if pause < 0.22 || pause > 1.1 {
-						pause = 0.42
+					if isFastOpening {
+						if pause < 0.14 || pause > 0.36 {
+							pause = 0.20
+						}
+					} else if sIdx == len(slides)-1 && bIdx == len(sp.Beats)-1 {
+						if pause < 0.35 || pause > 1.1 {
+							pause = 0.62
+						}
+					} else {
+						if pause < 0.18 || pause > 0.60 {
+							pause = 0.30
+						}
 					}
 					cleanBeats = append(cleanBeats, NovelAudioBeat{
 						ID:            fmt.Sprintf("bt_%d_%d", sIdx+1, bIdx+1),
@@ -926,7 +1071,8 @@ func (s *Server) generateEpisodeBeatsWithAIFallback(
 					foleyOut[sIdx] = strings.TrimSpace(sp.SceneFoley)
 				}
 				if len(cleanBeats) > 0 {
-					out[sIdx] = cleanBeats
+					onDlgsForTrim, _ := extractSlideOnScreenAudioCues(slides[sIdx].Slide, charByID, charByName)
+					out[sIdx] = trimExcessNarratorForPacing(sIdx, len(slides), cleanBeats, onDlgsForTrim)
 				}
 			}
 		}
@@ -1180,6 +1326,12 @@ func enforceOnScreenAudioSync(
 		if cfg.DialogueEnabled && (cname != "" || cid != "") {
 			role = "character"
 		}
+		dlgPause := 0.30
+		dlgSpeed := 1.03
+		if slideIdx < 3 {
+			dlgPause = 0.20
+			dlgSpeed = 1.07
+		}
 		outBeats = append(outBeats, NovelAudioBeat{
 			ID:            fmt.Sprintf("bt_%d_%d", slideIdx+1, len(outBeats)+1),
 			SpeakerRole:   role,
@@ -1188,8 +1340,8 @@ func enforceOnScreenAudioSync(
 			VoiceID:       vid,
 			EmotionTag:    "climax",
 			Text:          strings.TrimSpace(dlg.Line),
-			Speed:         1.0,
-			PauseAfterSec: 0.42,
+			Speed:         dlgSpeed,
+			PauseAfterSec: dlgPause,
 		})
 	}
 
@@ -1290,16 +1442,21 @@ func buildLocalSlideBeats(
 		storyLine = firstNRunes(raw, 42)
 	}
 
+	isFastHook := idx < 3 && (total <= 3 || idx < total-1)
 	emotion := "tension"
-	speed := cfg.NarratorSpeed
-	pause := 0.42
+	speed := math.Max(1.02, cfg.NarratorSpeed)
+	pause := 0.30
 	if idx == 0 {
 		emotion = "hook"
-		speed = math.Min(1.12, cfg.NarratorSpeed+0.04)
-		pause = 0.50
+		speed = math.Min(1.14, math.Max(1.08, cfg.NarratorSpeed+0.06))
+		pause = 0.20
+	} else if isFastHook {
+		emotion = "hook"
+		speed = math.Min(1.13, math.Max(1.07, cfg.NarratorSpeed+0.05))
+		pause = 0.20
 	} else if idx == total-1 {
 		emotion = "cliffhanger"
-		speed = math.Max(0.94, cfg.NarratorSpeed-0.05)
+		speed = math.Max(0.96, cfg.NarratorSpeed-0.03)
 		pause = 0.65
 	}
 
@@ -1323,15 +1480,30 @@ func buildLocalSlideBeats(
 			}
 			if speakerChar != nil && quote != "" {
 				var beats []NovelAudioBeat
-				if cleanBefore := strings.TrimRight(before, "：:，, "); utf8.RuneCountInString(cleanBefore) >= 4 {
+				cleanBefore := strings.TrimRight(before, "：:，, ")
+				if isFastHook {
+					// On fast-hook opening 3 slides, only keep an ultra-short lead-in if the quote itself is tiny,
+					// otherwise let the character line hit immediately so the shot finishes <=3s with 100% dialogue sync!
+					if utf8.RuneCountInString(quote) <= 6 && utf8.RuneCountInString(cleanBefore) >= 4 {
+						beats = append(beats, NovelAudioBeat{
+							ID:            fmt.Sprintf("bt_%d_1", idx+1),
+							SpeakerRole:   "narrator",
+							VoiceID:       cfg.NarratorVoiceID,
+							EmotionTag:    emotion,
+							Text:          compactClauseRunes(cleanBefore, 4, 7),
+							Speed:         speed,
+							PauseAfterSec: 0.15,
+						})
+					}
+				} else if utf8.RuneCountInString(cleanBefore) >= 4 {
 					beats = append(beats, NovelAudioBeat{
 						ID:            fmt.Sprintf("bt_%d_1", idx+1),
 						SpeakerRole:   "narrator",
 						VoiceID:       cfg.NarratorVoiceID,
 						EmotionTag:    emotion,
-						Text:          firstNRunes(cleanBefore, 34) + "……",
+						Text:          compactClauseRunes(cleanBefore, 8, 16),
 						Speed:         speed,
-						PauseAfterSec: 0.30,
+						PauseAfterSec: 0.22,
 					})
 				}
 				beats = append(beats, NovelAudioBeat{
@@ -1342,7 +1514,7 @@ func buildLocalSlideBeats(
 					VoiceID:       firstStr(charVoiceMap[speakerChar.ID], cfg.NarratorVoiceID),
 					EmotionTag:    "climax",
 					Text:          quote,
-					Speed:         1.0,
+					Speed:         math.Max(1.02, speed-0.03),
 					PauseAfterSec: pause,
 				})
 				if idx == total-1 && strings.TrimSpace(it.Cliffhanger) != "" && !strings.Contains(storyLine, it.Cliffhanger) {
@@ -1351,9 +1523,9 @@ func buildLocalSlideBeats(
 						SpeakerRole:   "narrator",
 						VoiceID:       cfg.NarratorVoiceID,
 						EmotionTag:    "cliffhanger",
-						Text:          firstNRunes(strings.TrimSpace(it.Cliffhanger), 38),
-						Speed:         math.Max(0.94, cfg.NarratorSpeed-0.05),
-						PauseAfterSec: 0.70,
+						Text:          compactClauseRunes(strings.TrimSpace(it.Cliffhanger), 10, 22),
+						Speed:         math.Max(0.96, cfg.NarratorSpeed-0.03),
+						PauseAfterSec: 0.65,
 					})
 				}
 				return beats
@@ -1361,9 +1533,11 @@ func buildLocalSlideBeats(
 		}
 	}
 
-	shortNarr := firstNRunes(storyLine, 38)
-	if idx == 0 && !strings.HasSuffix(shortNarr, "！") && !strings.HasSuffix(shortNarr, "？") {
-		shortNarr += "……"
+	var shortNarr string
+	if isFastHook {
+		shortNarr = compactClauseRunes(storyLine, 7, 12)
+	} else {
+		shortNarr = compactClauseRunes(storyLine, 14, 22)
 	}
 	return []NovelAudioBeat{
 		{

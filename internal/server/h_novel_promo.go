@@ -747,7 +747,7 @@ func (s *Server) executeNovelAnalyze(ctx context.Context, req novelAnalyzeParams
 			epCount = 15
 		}
 	}
-	defImages := clampBatchImageCount(req.DefaultImageCount, 7)
+	defImages := clampBatchImageCount(req.DefaultImageCount, 8)
 	pov := NormalizeNovelPOV(req.NarrativePOV)
 	adaptStyle := NormalizeNovelAdaptStyle(req.AdaptStyle)
 	sampled := sampleNovelTextForAnalysis(rawText, splitMode, epCount)
@@ -774,8 +774,8 @@ func (s *Server) executeNovelAnalyze(ctx context.Context, req novelAnalyzeParams
 	imgRuleDesc := fmt.Sprintf("建议配图张数（严格围绕 %d 张设定）", defImages)
 	imgModeHint := fmt.Sprintf("每集约 %d 张图", defImages)
 	if imgAuto {
-		imgRuleDesc = "由你按本集戏份与画面切换密度自主推荐配图张数（5~10 张之间弹性分配：单一完整章节合并为 1 集或动作/反转密集的高潮集可给 8~10 张，铺垫悬念集给 5~7 张）"
-		imgModeHint = "AI 按每集戏份智能推荐张数（5~10 张）"
+		imgRuleDesc = "由你按本集戏份与「前 3 页 ≤3秒快切留人 + 中后段每页 4~5 秒稳步推进」的短视频完播节奏自主推荐配图张数（7~13 张之间弹性分配：单一完整章节合并为 1 集或动作/对手戏密集集给 9~13 张，短篇悬念铺垫集给 7~9 张，确保单页不塞过多台词导致卡画面）"
+		imgModeHint = "AI 按快切留存节奏智能推荐张数（7~13 张）"
 	}
 
 	sysPrompt := fmt.Sprintf(`你是顶级小说漫画推文总编剧、分镜总导演与世界观美术设定师，精通把长短篇小说改编成**有信息差、有因果咬合、有具象画面动作、先兑现再留钩**的高完读率漫画推文。
@@ -1517,7 +1517,7 @@ func canonicalizeAssetIDs(raw []string, validIDs map[string]string, max int) []s
 
 func (r *XHSBatchRunner) planNovelPromoSlides(ctx context.Context, b *XHSBatchDoc, idx int) ([]BatchSlidePlan, string, string, error) {
 	it := b.Items[idx]
-	count := clampBatchImageCount(it.ImageCount, clampBatchImageCount(b.Persona.DefaultImageCount, 7))
+	count := clampBatchImageCount(it.ImageCount, clampBatchImageCount(b.Persona.DefaultImageCount, 8))
 	strategy := NormalizeFormatStrategy(b.FormatStrategy)
 	fixedStyle, styleReason, aiCands := r.resolveDeterministicStyle(ctx, b, idx)
 	validLayouts := r.validLayoutMap(ctx)
@@ -1605,11 +1605,14 @@ func (r *XHSBatchRunner) planNovelPromoSlides(ctx context.Context, b *XHSBatchDo
 	sys.WriteString("你是顶级小说漫画推文分镜导演。请结合「设定圣经」与「本集原著情节」，规划一套人物/道具/场景前后严格连贯的高完读率推文分镜。\n")
 	sys.WriteString(fmt.Sprintf("硬性要求：\n1. 必须严格规划 %d 页分镜。\n", count))
 	sys.WriteString("2. " + strategyGuide + "\n")
-	sys.WriteString("3. **按镜精准挂载在场资产与专属造型（极其重要，决定跨画面一致性）**：每页必须从下方「设定圣经资产表」中只挑选**本页画面实际登场**的 characterIds（数组，0~3个ID）、propIds（数组，0~2个ID）与 sceneId（字符串，0~1个ID）。本页未出场的角色绝不要填入 characterIds，以免串场！封面或远景中若有已设定角色出场（如背景人物），也务必挂载其 characterId。若某登场角色拥有多套可选造型（looks）且本页剧情切换到特定造型（如潜行装/入门青衫/战损态），可额外填写 \"characterLooks\":{\"char_1\":\"look_2\"} 指定本页造型（不填则自动沿用本章默认激活造型）；场景若有状态变体可填 \"sceneVariantId\":\"var_2\"。\n")
-	sys.WriteString("4. **分镜文案净度与沉浸铁律（极重要）**：\n   - 每页 theme 直接写清画面情境、**看得见的具体动作与物证变化**（不要写摄影机位参数或画风术语，画风由底层统一注入）；\n   - " + comicTextPolicy + "\n   - 第 1 页务必落地「开场钩子」，中段扎实兑现「本集阶段结果」，尾页紧扣「结尾断章钩子」且绝不捏造与原著已明说事实相矛盾的假悬念；\n   - **严禁版式名与序号泄漏**：绝对不要在 theme 开头写「四格起承转合：」「情绪暴击卡：」「线索对比信息图：」「IP人物关系卡：」「留白收尾卡：」等卡片类型名；多格漫画严禁使用「一、」「二、」「三、」「四、」或「1. 2. 3. 4.」编号开头（改用「左上格/右上格/左下格/右下格」或自然剧情衔接），防止编号和版式名被直接印进画面文字框！\n   - **严禁单页台词重复**：同一页内同一句人物台词只写一次，不要在动作描述后又另起一句重复抄写同一句台词，避免画面出现两个一模一样的对话气泡；严禁「眼神一冷/死死攥拳/更大危机才刚开始」等空话套词。\n")
-	sys.WriteString("5. " + novelPOVPromptGuide(pov, bible, "storyboard") + "\n")
+	sys.WriteString("3. **短视频黄金节奏与画面信息密度曲线（极重要，防前 3 页拖沓划走 · 兼顾声画同步 #387）**：\n" +
+		"   - **前 3 页（第 1~3 页 · 黄金 3 秒快切留人区）**：一页只拍「**单一瞬间冲击 / 单一反常特写 / 单次利落反应**」！前 3 页优先选用单幅或双格高冲击图型（如 SC-001、SC-008、SB-006 中央大格爆发、SB-007 对角切割、SC-025、SC-005、SB-003），**严禁在前 3 页塞入 SB-002 / SB-008 四格长流程或多轮往返长对话**！前 3 页每页最多安排 `0~1` 句极短气泡对白（≤ 10 字，甚至纯动作+拟声词无气泡），确保配音在 **3 秒以内**干脆说完即切下一页，牢牢锁住观众！\n" +
+		"   - **第 4 页起至尾页（中后段稳步叙事区 · 目标约 4~5 秒/页）**：每页承载 `1~2` 个紧凑因果动作，气泡对白控制在 `0~2` 句精炼短句（单页气泡总字数尽量 ≤ 18 字）；若原著有一段多轮长对话或连续过招，请**拆到相邻两页连续推进**，绝不要把四五句台词全堆在同一张图里导致画面停滞七八秒！同时注意：凡已画进画面的对白气泡，下游必须 100% 完整配音（音画同步最高优先级），因此源头分镜切忌单页台词过载。\n")
+	sys.WriteString("4. **按镜精准挂载在场资产与专属造型（极其重要，决定跨画面一致性）**：每页必须从下方「设定圣经资产表」中只挑选**本页画面实际登场**的 characterIds（数组，0~3个ID）、propIds（数组，0~2个ID）与 sceneId（字符串，0~1个ID）。本页未出场的角色绝不要填入 characterIds，以免串场！封面或远景中若有已设定角色出场（如背景人物），也务必挂载其 characterId。若某登场角色拥有多套可选造型（looks）且本页剧情切换到特定造型（如潜行装/入门青衫/战损态），可额外填写 \"characterLooks\":{\"char_1\":\"look_2\"} 指定本页造型（不填则自动沿用本章默认激活造型）；场景若有状态变体可填 \"sceneVariantId\":\"var_2\"。\n")
+	sys.WriteString("5. **分镜文案净度与沉浸铁律（极重要）**：\n   - 每页 theme 直接写清画面情境、**看得见的具体动作与物证变化**（不要写摄影机位参数或画风术语，画风由底层统一注入）；\n   - " + comicTextPolicy + "\n   - 第 1 页务必落地「开场钩子」，中段扎实兑现「本集阶段结果」，尾页紧扣「结尾断章钩子」且绝不捏造与原著已明说事实相矛盾的假悬念；\n   - **严禁版式名与序号泄漏**：绝对不要在 theme 开头写「四格起承转合：」「情绪暴击卡：」「线索对比信息图：」「IP人物关系卡：」「留白收尾卡：」等卡片类型名；多格漫画严禁使用「一、」「二、」「三、」「四、」或「1. 2. 3. 4.」编号开头（改用「左上格/右上格/左下格/右下格」或自然剧情衔接），防止编号和版式名被直接印进画面文字框！\n   - **严禁单页台词重复**：同一页内同一句人物台词只写一次，不要在动作描述后又另起一句重复抄写同一句台词，避免画面出现两个一模一样的对话气泡；严禁「眼神一冷/死死攥拳/更大危机才刚开始」等空话套词。\n")
+	sys.WriteString("6. " + novelPOVPromptGuide(pov, bible, "storyboard") + "\n")
 	if len(aiCands) > 0 {
-		sys.WriteString("6. 请从下方「可选画风候选列表」中挑选 1 个最契合本小说世界观的 style 编号（整集所有页共用同一画风），并附 15 字内 styleReason。\n")
+		sys.WriteString("7. 请从下方「可选画风候选列表」中挑选 1 个最契合本小说世界观的 style 编号（整集所有页共用同一画风），并附 15 字内 styleReason。\n")
 	}
 	sys.WriteString(`严格只输出一个 JSON 对象，不要包含 Markdown 代码块或额外说明：
 {"style":"画风编号(如有候选)","styleReason":"选择理由","slides":[{"role":"cover","visualKind":"cover","layout":"SC-001","title":"悬念封面","theme":"清晨薄雾里，我背着半人高柴捆走在村口泥路上……主标题：……","characterIds":["char_1"],"propIds":["prop_1"],"sceneId":"scene_1","onScreenDialogues":[{"characterId":"char_1","characterName":"韩立","line":"站住！"}],"onScreenSfx":["铛！（铁剑出鞘清脆鸣响）"],"onScreenKeywords":["暗算！"]}]}`)
@@ -2013,7 +2016,11 @@ func (r *XHSBatchRunner) planSingleNovelPromoSlide(ctx context.Context, b *XHSBa
 	sys.WriteString("你是顶级小说漫画推文分镜导演。当前本集分镜其余各页均已定稿锁定，请你**只针对指定的单独一镜**进行重新规划。\n")
 	sys.WriteString(fmt.Sprintf("硬性要求：\n1. 目标槽位为第 %d/%d 镜（P%d，role=%s）。只需输出这一镜的新方案，严禁输出整集列表。\n", slideIdx+1, total, slideIdx+1, targetRole))
 	sys.WriteString("2. **前后镜无缝桥接铁律**：必须紧承紧邻上一镜（如有）的动作、空间位置与情绪往下推进，并自然过渡到紧邻下一镜（如有）；**严禁重复上一镜已演过的动作/台词，严禁抢演下一镜才发生的反转或高潮**。\n")
-	sys.WriteString("3. " + slotGuide + "\n")
+	pacingHint := "本镜位于中后段叙事区（目标单镜时长约 4~5 秒）：承载 1~2 个紧凑动作，气泡对白 ≤ 2 句（总字数 ≤ 18 字），避免单页堆砌过多对话导致切镜拖沓。"
+	if slideIdx < 3 {
+		pacingHint = "本镜位于黄金前 3 页快切留人区（目标单镜时长 ≤ 3 秒）：只拍单一高冲击瞬间或反常特写，优先单幅/双格（如 SB-006/SB-007/SC-025/SC-008），严禁塞入四格长流程，气泡对白最多 0~1 句极短词（≤ 10 字）！"
+	}
+	sys.WriteString("3. " + slotGuide + " " + pacingHint + "\n")
 	sys.WriteString("4. **精准挂载本镜实际在场资产与造型**：从「设定圣经资产表」中只挑本镜实际登场的 characterIds（0~3个）、propIds（0~2个）与 sceneId（0~1个）；若角色有多套造型（looks）且本镜处于特定造型可填 characterLooks，场景有变体可填 sceneVariantId。\n")
 	sys.WriteString("5. **分镜净度与沉浸铁律**：theme 直接写清具体动作细节、物证/神态变化与精炼短台词/旁白；严禁在开头写版式名（如「四格起承转合：」「情绪暴击卡：」），多格漫画严禁用「一、二、三、四」或「1. 2. 3. 4.」编号（改用「左上格/右上格/左下格/右下格」或自然衔接）；同一句台词绝不在同页写两次；严禁「眼神一冷/死死攥拳」等套话。\n")
 	sys.WriteString("6. " + novelPOVPromptGuide(pov, bible, "storyboard") + "\n")

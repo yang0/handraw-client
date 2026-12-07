@@ -2397,3 +2397,105 @@ func TestCrossChapterBibleBatchAdviseSemanticOutfitInference(t *testing.T) {
 		t.Fatalf("unexpected advise response: %+v", advOut)
 	}
 }
+
+func TestFastOpeningThreePagesPacingWithStrictAudioVisualSync(t *testing.T) {
+	// 1. Storyboard capacity & fast-hook opening layouts (#387)
+	if got := clampBatchImageCount(14, 8); got != 14 {
+		t.Fatalf("expected clampBatchImageCount(14, 8)=14, got %d", got)
+	}
+	for idx := 1; idx < 3; idx++ {
+		lay := defaultLayoutForNovelVisualKind("comic_panel", FormatStrategyHybridPromo, "", idx, 9)
+		if lay == "SB-002" || lay == "SB-008" {
+			t.Fatalf("opening page %d must avoid heavy 4-panel layout by default, got %q", idx+1, lay)
+		}
+	}
+
+	// 2. Two-gear shot duration curve: Pages 1..3 <= 3.0s, Pages 4..6 ~3.5s-5.5s
+	cfg := NormalizeNovelVideoConfig(NovelVideoConfig{DialogueEnabled: true, NarratorSpeed: 1.03})
+	charVoiceMap := map[string]string{"char_1": DefaultVolcNarratorVoice}
+	charByID := map[string]NovelCharacter{"char_1": {ID: "char_1", Name: "韩立"}}
+	charByName := map[string]NovelCharacter{"韩立": {ID: "char_1", Name: "韩立"}}
+	topic := BatchTopicItem{
+		OpeningHook: "柴房门栓在风雪夜被一脚踹裂！",
+		Cliffhanger: "月光下那只小绿瓶表面竟渗出了一滴晶莹绿液，正缓缓滚落。",
+	}
+
+	slides := []BatchSlidePlan{
+		{Index: 0, Role: "cover", VisualKind: "cover", Theme: "风雪夜柴房门栓被铁靴猛地踹裂，寒风倒灌进屋内，油灯火苗剧烈摇晃。"},
+		{Index: 1, Role: "body", VisualKind: "comic_panel", Theme: "青石板上一双沾满黑血的鹿皮靴踏过门槛，刀鞘重重磕在门框上发出闷响。"},
+		{Index: 2, Role: "body", VisualKind: "comic_panel", Theme: "少年背靠柴垛屏住呼吸，指尖悄然扣住了袖口藏着的那枚生锈铁钎。"},
+		{Index: 3, Role: "body", VisualKind: "comic_panel", Theme: "黑衣刀客环视昏暗柴房，忽然俯身拨开散落干草，一步步逼近角落柴垛。"},
+		{Index: 4, Role: "body", VisualKind: "comic_panel", Theme: "千钧一发之际院外骤然响起急促铜锣声，刀客脸色微变转身掠出院墙消失不见。"},
+		{Index: 5, Role: "summary", VisualKind: "cliffhanger", Theme: "月光重新洒进残破柴房，草屑间竟遗落了一只遍布神秘花纹的翠绿小瓶。"},
+	}
+	shots := make([]NovelVideoShot, len(slides))
+	for i, sl := range slides {
+		shots[i] = NovelVideoShot{
+			Index: i,
+			Role:  sl.Role,
+			Beats: buildLocalSlideBeats(sl, i, len(slides), topic, cfg, charVoiceMap, charByID, charByName),
+		}
+	}
+	populateEstimatedDraftTimings(&shots)
+	for i := 0; i < 3; i++ {
+		if shots[i].DurationMs > 3000 {
+			t.Fatalf("expected opening fast-hook shot %d <= 3000ms, got %dms (beats=%+v)", i+1, shots[i].DurationMs, shots[i].Beats)
+		}
+	}
+	for i := 3; i < len(shots); i++ {
+		if shots[i].DurationMs < 3100 || shots[i].DurationMs > 5800 {
+			t.Fatalf("expected mid/late narrative shot %d in [3100..5800ms], got %dms (beats=%+v)", i+1, shots[i].DurationMs, shots[i].Beats)
+		}
+	}
+
+	// 3. Audio-Visual Sync Override (Highest Priority): verbose LLM pure narrator on P2 IS trimmed,
+	//    while a longer on-screen dialogue bubble on P2 is 100% preserved verbatim without truncation!
+	longBubble := "小子，这株百年黄精你到底是在哪座山头挖出来的？"
+	onDlgs := []SlideOnScreenDialogue{{CharacterID: "char_1", CharacterName: "韩立", Line: longBubble}}
+	verboseBeats := []NovelAudioBeat{
+		{ID: "b_n1", SpeakerRole: "narrator", Text: "清晨薄雾笼罩着青牛镇热闹的集市，药铺掌柜眯起眼睛仔细打量着眼前衣衫陈旧的少年"},
+		{ID: "b_c1", SpeakerRole: "character", CharacterID: "char_1", CharacterName: "韩立", Text: longBubble},
+		{ID: "b_n2", SpeakerRole: "narrator", Text: "空气仿佛在一瞬间凝固了，四周路人纷纷投来好奇的目光"},
+	}
+	trimmed := trimExcessNarratorForPacing(1, 8, verboseBeats, onDlgs)
+	foundVerbatimBubble := false
+	for _, bt := range trimmed {
+		if bt.Text == longBubble {
+			foundVerbatimBubble = true
+		}
+	}
+	if !foundVerbatimBubble {
+		t.Fatalf("expected on-screen dialogue bubble preserved 100%% verbatim for audio-visual sync, got %+v", trimmed)
+	}
+	if len(trimmed) > 2 {
+		t.Fatalf("expected redundant trailing narrator beat dropped on opening slide 2, got %+v", trimmed)
+	}
+
+	// 4. Seed-Audio-1.5 zero-delay opening cue & prompt cut right after speech end
+	tl := &NovelVideoTimeline{
+		Config: NormalizeNovelVideoConfig(NovelVideoConfig{BGMMood: "epic_tension"}),
+		Shots: []NovelVideoShot{
+			{Index: 0, SceneFoley: "铁靴踹裂木门", Beats: []NovelAudioBeat{{ID: "s1", SpeakerRole: "narrator", Text: "门栓断了。"}}},
+			{Index: 1, SceneFoley: "拔刀出鞘铮鸣", Beats: []NovelAudioBeat{{ID: "s2", SpeakerRole: "narrator", Text: "寒光逼命。"}}},
+		},
+	}
+	scriptPrompt := buildSeedAudio15SoundScriptPrompt(tl, nil)
+	if !strings.Contains(scriptPrompt, "开场配乐入场") || !strings.Contains(scriptPrompt, "零前奏空拍") {
+		t.Fatalf("expected simultaneous zero-delay opening music cue in Seed-Audio prompt, got:\n%s", scriptPrompt)
+	}
+	charTimings := []seedAudioCharTiming{
+		{Char: "门", Start: 0.15, End: 0.35},
+		{Char: "栓", Start: 0.35, End: 0.55},
+		{Char: "断", Start: 0.55, End: 0.78},
+		{Char: "了", Start: 0.78, End: 1.00},
+		// 1.2s Foley gap [1.00s .. 2.20s] belonging to Shot 1's sword draw entrance!
+		{Char: "寒", Start: 2.20, End: 2.45},
+		{Char: "光", Start: 2.45, End: 2.70},
+		{Char: "逼", Start: 2.70, End: 2.95},
+		{Char: "命", Start: 2.95, End: 3.20},
+	}
+	alignTimelineToSeedAudioCharTimings(tl, charTimings, 3600)
+	if tl.Shots[0].EndMs > 1300 {
+		t.Fatalf("expected Shot 0 to cut promptly around 1180ms (not linger until 2020ms!), got %dms", tl.Shots[0].EndMs)
+	}
+}

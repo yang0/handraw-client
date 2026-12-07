@@ -1019,11 +1019,15 @@ func assembleTimelineMasterAudio(ctx context.Context, workDir string, tl *NovelV
 			inIdx++
 
 			pauseMs := int(math.Round(bt.PauseAfterSec * 1000))
-			if pauseMs < 150 {
-				pauseMs = 300
+			if sIdx < 3 && (len(tl.Shots) <= 3 || sIdx < len(tl.Shots)-1) {
+				if pauseMs < 110 {
+					pauseMs = 180
+				}
+			} else if pauseMs < 150 {
+				pauseMs = 260
 			}
 			if sIdx == len(tl.Shots)-1 && bIdx == len(sh.Beats)-1 {
-				pauseMs = maxInt(pauseMs, 950) // dramatic tail hold on cliffhanger
+				pauseMs = maxInt(pauseMs, 850) // dramatic tail hold on cliffhanger
 			}
 			silFile := filepath.Join(workDir, fmt.Sprintf("sil_%d_%d.wav", sIdx, bIdx))
 			silSamples := make([]float64, maxInt(240, (pauseMs*24000)/1000))
