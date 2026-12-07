@@ -335,6 +335,7 @@ body.is-resizing-sidebar iframe {
 }
 .view-pane.is-padded {
   display: block;
+  flex: 0 0 auto;
   padding: 12px 16px;
 }
 .view-pane.is-staging {
@@ -13100,4 +13101,54 @@ dialog.modal.modal-wide {
   border-radius: 8px;
   background: var(--surface-2);
   border: 1px solid var(--line);
+}
+
+/* ── Sticky Top Navigation Bar for Asset Views (#383) ── */
+.view-pane[data-view="atlas"] > .page-head,
+.view-pane[data-view="works"] > .page-head,
+.view-pane[data-view="inspirations"] > .page-head {
+  position: sticky;
+  top: 0;
+  z-index: 32;
+  margin: -12px -16px 14px;
+  padding: 12px 16px 10px;
+  background: var(--paper);
+  border-bottom: 1px solid transparent;
+  transition: background-color 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+}
+.view-pane[data-view="atlas"] > .page-head.is-stuck,
+.view-pane[data-view="works"] > .page-head.is-stuck,
+.view-pane[data-view="inspirations"] > .page-head.is-stuck {
+  background: color-mix(in srgb, var(--paper) 90%, var(--surface));
+  backdrop-filter: blur(10px);
+  border-bottom-color: var(--line);
+  box-shadow: 0 4px 14px rgba(30, 27, 24, 0.06);
+}
+.view-pane[data-view="atlas"] .atlas-groups {
+  top: calc(var(--asset-sticky-head-h, 58px) + 10px);
+  max-height: calc(100vh - var(--asset-sticky-head-h, 58px) - 76px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+@media (max-width: 960px) {
+  .view-pane[data-view="atlas"] .atlas-groups {
+    position: static;
+    max-height: none;
+    overflow-y: visible;
+  }
+}
+.view-pane[data-view="inspirations"] .insp-batch-bar {
+  top: calc(var(--asset-sticky-head-h, 58px) + 8px);
+}
+@media (min-width: 861px) {
+  .view-pane[data-view="works"] .post-phone-col {
+    top: calc(var(--asset-sticky-head-h, 58px) + 12px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .view-pane[data-view="atlas"] > .page-head,
+  .view-pane[data-view="works"] > .page-head,
+  .view-pane[data-view="inspirations"] > .page-head {
+    transition: none;
+  }
 }

@@ -419,8 +419,34 @@ async function start() {
   }
 
   const PADDED_VIEWS = new Set(["home", "atlas", "works", "inspirations", "plugins", "settings"]);
+  const ASSET_STICKY_VIEWS = new Set(["atlas", "works", "inspirations"]);
   let navSeq = 0;
   let navLoadingTimer = null;
+  let stickyResizeObs = null;
+  let stickyMutObs = null;
+  let observedStickyHead = null;
+
+  const syncStickyAssetHeader = () => {
+    const pane = main.querySelector(".view-pane:not(.is-staging)");
+    const view = pane?.dataset?.view || "";
+    if (!pane || !ASSET_STICKY_VIEWS.has(view)) return;
+    const head = Array.from(pane.children).find((elNode) => elNode.classList?.contains("page-head")) || null;
+    if (!head) return;
+    if (observedStickyHead !== head && typeof ResizeObserver === "function") {
+      stickyResizeObs?.disconnect();
+      stickyResizeObs = new ResizeObserver(() => {
+        const h = Math.round(head.getBoundingClientRect().height || head.offsetHeight || 56);
+        if (h > 0) main.style.setProperty("--asset-sticky-head-h", `${h}px`);
+      });
+      stickyResizeObs.observe(head);
+      observedStickyHead = head;
+    }
+    const h = Math.round(head.getBoundingClientRect().height || head.offsetHeight || 56);
+    if (h > 0) main.style.setProperty("--asset-sticky-head-h", `${h}px`);
+    head.classList.toggle("is-stuck", main.scrollTop > 4);
+  };
+
+  main.addEventListener("scroll", syncStickyAssetHeader, { passive: true });
 
   async function go(view, params = {}) {
     const myNavSeq = ++navSeq;
@@ -497,6 +523,18 @@ async function start() {
       }
       nextPane.classList.remove("is-staging");
       main.scrollTop = 0;
+      stickyMutObs?.disconnect();
+      stickyResizeObs?.disconnect();
+      observedStickyHead = null;
+      if (ASSET_STICKY_VIEWS.has(viewKind)) {
+        if (typeof MutationObserver === "function") {
+          stickyMutObs = new MutationObserver(() => syncStickyAssetHeader());
+          stickyMutObs.observe(nextPane, { childList: true });
+        }
+        requestAnimationFrame(syncStickyAssetHeader);
+      } else {
+        main.style.removeProperty("--asset-sticky-head-h");
+      }
       return true;
     };
 
