@@ -7807,6 +7807,7 @@ export function createNovelPromoController({
         if (!closed) {
           paintHeader();
           paintChapterRow();
+          if (!getFilteredEntries().length) paintMainCards();
         }
       },
       onApplied: ({ savedProj, finalSegs, launchAfter }) => {
@@ -8352,21 +8353,54 @@ export function createNovelPromoController({
         const viewSegObj = isUnplannedOtherCh ? allSegs.find((s) => s.index === viewScope) : null;
         const segTitle = isUnplannedOtherCh ? (viewSegObj?.title || `第 ${viewScope + 1} 章`) : "";
         const segShortLbl = isUnplannedOtherCh ? formatSegmentShortLabel(viewSegObj, viewScope) : "";
+        const selCount = plannerAdvisor.getSelectedCount ? plannerAdvisor.getSelectedCount() : 3;
+        const curSpanCount = plannerAdvisor.getPlanSpanCount ? plannerAdvisor.getPlanSpanCount() : 3;
+        const spanOptions = [1, 2, 3, 4, 5, 8, 10];
+        const emptyCountSel = effBookId ? el("select", {
+          class: "select select-sm",
+          style: { width: "auto", minWidth: "118px", fontSize: "12.5px" },
+          title: "自由选择从本章起连续规划的章节数量（支持 1 章、4 章或手动挑章）(#406)",
+        },
+          ...spanOptions.map((n) => el("option", {
+            value: String(n),
+            selected: curSpanCount === n && selCount === n,
+          }, n === 1 ? "仅规划本章 (1章)" : (n === 3 ? "连续规划 3 章（默认）" : `连续规划 ${n} 章`))),
+          (!spanOptions.includes(selCount) && selCount > 0) ? el("option", { value: "custom", selected: true }, `已自选 ${selCount} 章`) : null
+        ) : null;
+        if (emptyCountSel) {
+          emptyCountSel.addEventListener("change", () => {
+            const n = Number(emptyCountSel.value);
+            if (Number.isInteger(n) && n >= 1) {
+              plannerAdvisor.setPlanSpanCount(n);
+            }
+          });
+        }
+        const effectiveCnt = Math.max(1, selCount || curSpanCount || 3);
+        const ctaText = isUnplannedOtherCh
+          ? (effectiveCnt === 1 ? `✨ AI 规划${segShortLbl}设定（1 章）` : `✨ AI 规划${segShortLbl}起 ${effectiveCnt} 章设定`)
+          : `✨ AI 规划 ${effectiveCnt} 章设定`;
         mainGridEl.appendChild(el("div", { class: "xhs-studio-empty" },
           el("strong", { style: { fontSize: "15px" } },
             isUnplannedOtherCh ? `📖 ${segTitle} 尚未规划角色与场景设定` : "当前筛选下暂无设定卡片"
           ),
           el("p", { class: "muted", style: { margin: "6px 0 14px", maxWidth: "480px", lineHeight: "1.6" } },
             isUnplannedOtherCh
-              ? "点击下方按钮，AI 将默认从本章起连续规划 3 章的人物、多造型、道具与场景（自动挂接前一章作连续性锚点），并仅为你出当前章的定妆图。"
+              ? "可自由选择规划 1 章、3 章、4 章或手动挑章：AI 将按所选范围规划人物、多造型、道具与场景（自动挂接前一章作连续性锚点），并仅为你出当前章的定妆图。"
               : "点击上方「✨ AI 规划设定」自动提取角色/道具/场景，或点「＋ 人物 / ＋ 道具 / ＋ 场景」手动添加。"
           ),
-          el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap", justifyContent: "center" } },
+          el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap", justifyContent: "center", alignItems: "center" } },
+            emptyCountSel,
             effBookId ? el("button", {
               type: "button",
               class: "btn btn-primary",
               onClick: () => { void plannerAdvisor.triggerScan(); },
-            }, isUnplannedOtherCh ? `✨ AI 规划${segShortLbl}起 3 章设定` : "✨ AI 规划默认 3 章设定") : null,
+            }, ctaText) : null,
+            effBookId ? el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              title: "展开顶部章节勾选栏，自由点选任意章节组合（最多 100 章）",
+              onClick: () => { plannerAdvisor.openCustomPicker(); },
+            }, "⚙ 手动挑章") : null,
             el("button", { type: "button", class: "btn", onClick: () => addNewAssetAndFocus("character") }, "＋ 新增人物"),
             el("button", { type: "button", class: "btn", onClick: () => addNewAssetAndFocus("prop") }, "＋ 新增道具"),
             el("button", { type: "button", class: "btn", onClick: () => addNewAssetAndFocus("scene") }, "＋ 新增场景")
@@ -10518,26 +10552,45 @@ export function createNovelPromoController({
         .map((x) => Number(x))
         .filter((x) => Number.isInteger(x) && x >= 0)
     );
+    let planSpanCount = 3;
     const getSortedSelected = () => [...selectedSet].sort((a, b) => a - b);
 
-    const computeDefault3Segments = () => {
+    const computeDefault3Segments = (count = planSpanCount) => {
+      const targetCnt = Math.max(1, Math.min(100, Number(count) || 3));
       if (!allSegs.length) return [];
       const isProd = (sg) => Boolean(sg?.produced || sg?.adapted);
-      const unproducedSegs = allSegs.filter((sg) => !isProd(sg));
+      const unproducedSegs = allSegs.filter((sg) => !isProd(sg) && !isNonStoryPrefaceSegment(sg));
       if (typeof curViewScope === "number" && curViewScope >= 0 && curViewScope < allSegs.length) {
         const picked = [];
-        for (let i = curViewScope; i < allSegs.length && picked.length < 3; i++) {
+        for (let i = curViewScope; i < allSegs.length && picked.length < targetCnt; i++) {
           if (!isProd(allSegs[i]) || i === curViewScope) picked.push(i);
         }
         if (picked.length) return picked;
       }
       if (unproducedSegs.length) {
-        return unproducedSegs.slice(0, 3).map((sg) => sg.index);
+        return unproducedSegs.slice(0, targetCnt).map((sg) => sg.index);
       }
       const base = (activeSegIdx >= 0 && activeSegIdx < allSegs.length ? activeSegIdx : 0);
       const arr = [];
-      for (let i = base; i < Math.min(allSegs.length, base + 3); i++) arr.push(i);
+      for (let i = base; i < Math.min(allSegs.length, base + targetCnt); i++) arr.push(i);
       return arr;
+    };
+
+    const applyPlanSpanCount = (n) => {
+      const cnt = Math.max(1, Math.min(100, Number(n) || 3));
+      planSpanCount = cnt;
+      userCustomizedSegs = cnt !== 3;
+      const base = (typeof curViewScope === "number" && curViewScope >= 0 && curViewScope < allSegs.length)
+        ? curViewScope
+        : (activeSegIdx >= 0 && activeSegIdx < allSegs.length ? activeSegIdx : 0);
+      const picked = [];
+      for (let i = base; i < allSegs.length && picked.length < cnt; i++) {
+        picked.push(i);
+      }
+      selectedSet = new Set(picked.length ? picked : computeDefault3Segments(cnt));
+      anchorMode = "auto";
+      paintHeader();
+      paintTopBar();
     };
 
     // anchorMode: "auto" (min-1 if >0), "none", or specific index string
@@ -10982,17 +11035,34 @@ export function createNovelPromoController({
       const sel = getSortedSelected();
       const aIdx = resolveAnchorIndex();
       const rangeLabel = sel.length
-        ? (sel.length === 1 ? `第${sel[0] + 1}章` : `第${sel[0] + 1}~${sel[sel.length - 1] + 1}章（共${sel.length}章）`)
+        ? (sel.length === 1 ? formatSegIdxLabel(sel[0]) : `${formatSegIdxLabel(sel[0])}~${formatSegIdxLabel(sel[sel.length - 1])}（共${sel.length}章）`)
         : "未选章节";
+
+      const topSpanOpts = [1, 2, 3, 4, 5, 8, 10];
+      const topSpanSel = el("select", {
+        class: "select select-sm",
+        disabled: scanning,
+        style: { width: "auto", fontSize: "11.5px", padding: "2px 6px", height: "24px" },
+        title: "快速切换从当前章起规划的章数（支持 1 章、3 章、4 章等）(#406)",
+      },
+        ...topSpanOpts.map((n) => el("option", {
+          value: String(n),
+          selected: planSpanCount === n && sel.length === n,
+        }, n === 1 ? "1章(仅本章)" : (n === 3 ? "3章(默认)" : `${n}章`))),
+        (!topSpanOpts.includes(sel.length) && sel.length > 0) ? el("option", { value: "custom", selected: true }, `自选 ${sel.length} 章`) : null
+      );
+      topSpanSel.addEventListener("change", () => {
+        const n = Number(topSpanSel.value);
+        if (Number.isInteger(n) && n >= 1) applyPlanSpanCount(n);
+      });
 
       const summaryRow = el("div", { class: "pc-cast-ai-row" },
         el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
           el("strong", { style: { fontSize: "12px" } }, "✨ AI 规划:"),
-          el("span", { class: "badge badge-accent mono", style: { fontSize: "11px" } },
-            userCustomizedSegs ? `自选 ${rangeLabel}` : `默认3章 · ${rangeLabel}`
-          ),
+          topSpanSel,
+          el("span", { class: "badge badge-accent mono", style: { fontSize: "11px" } }, rangeLabel),
           el("span", { class: "badge " + (aIdx >= 0 ? "badge-ok" : "") + " mono", style: { fontSize: "10.5px" }, title: "只读锚点仅用于比对前章服化与地点连续性，绝不覆写前章已锁图设定" },
-            aIdx >= 0 ? `🔒 锚点:第${aIdx + 1}章` : "无前置锚点"
+            aIdx >= 0 ? `🔒 锚点:${formatSegIdxLabel(aIdx)}` : "无前置锚点"
           ),
           el("span", { class: "muted", style: { fontSize: "11px" } }, "规划角色/造型/道具/场景 · 仅出当前章定妆图"),
           el("button", {
@@ -11003,7 +11073,7 @@ export function createNovelPromoController({
               customPickerOpen = !customPickerOpen;
               paintTopBar();
             },
-          }, customPickerOpen ? "收起范围/模型 ▴" : "⚙ 调整范围/模型 ▾")
+          }, customPickerOpen ? "收起挑章/模型 ▴" : "⚙ 手动挑章/模型 ▾")
         ),
         el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexShrink: "0" } },
           scanning ? el("button", {
@@ -11111,12 +11181,12 @@ export function createNovelPromoController({
       }, "下批3章→");
 
       const anchorSel = el("select", { class: "select select-sm", disabled: scanning, style: { width: "168px", fontSize: "11.5px", padding: "3px 6px" }, title: "只读锚点仅用于提供前章结尾服化/地点状态校对连续性，绝不修改前章定妆" },
-        el("option", { value: "auto", selected: anchorMode === "auto" }, sel[0] > 0 ? `🔒 锚点:第${sel[0]}章(自动)` : "锚点:无前置章"),
+        el("option", { value: "auto", selected: anchorMode === "auto" }, aIdx >= 0 ? `🔒 锚点:${formatSegIdxLabel(aIdx)}(自动)` : "锚点:无前置章"),
         el("option", { value: "none", selected: anchorMode === "none" }, "关闭前置锚点"),
         ...allSegs.filter((sg) => !selectedSet.has(sg.index)).map((sg) => el("option", {
           value: String(sg.index),
           selected: anchorMode === String(sg.index),
-        }, `🔒 第${sg.index + 1}章·${sg.title}`))
+        }, `🔒 ${formatSegmentShortLabel(sg, sg.index)}·${sg.title}`))
       );
       anchorSel.addEventListener("change", () => {
         anchorMode = anchorSel.value;
@@ -11854,6 +11924,13 @@ export function createNovelPromoController({
       syncContext,
       paintAll,
       getSelectedSet: () => new Set(selectedSet),
+      getSelectedCount: () => selectedSet.size,
+      getPlanSpanCount: () => planSpanCount,
+      setPlanSpanCount: (n) => applyPlanSpanCount(n),
+      openCustomPicker: () => {
+        customPickerOpen = true;
+        paintTopBar();
+      },
       getAnchorIndex: () => resolveAnchorIndex(),
       setCustomSegments: (segs, nextRunCb = null) => {
         if (typeof nextRunCb === "function") runCbRef = nextRunCb;
