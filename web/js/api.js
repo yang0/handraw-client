@@ -138,6 +138,8 @@ const EXPECTED_4XX_CODES = new Set([
 
 const EXPECTED_5XX_CODES = new Set([
   "harness_timeout",
+  "site_timeout",
+  "site_unreachable",
 ]);
 
 let isPageUnloading = false;

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"runtime"
@@ -126,6 +127,28 @@ func (e *APIError) Error() string {
 	return fmt.Sprintf("网站返回 %d %s", e.Status, e.Code)
 }
 
+// NetworkError represents a transport-level timeout or connectivity failure
+// talking to the website so local handlers can return 504/502 instead of 500 (#414).
+type NetworkError struct {
+	Timeout bool
+	Message string
+	Err     error
+}
+
+func (e *NetworkError) Error() string { return e.Message }
+func (e *NetworkError) Unwrap() error { return e.Err }
+
+func isTimeoutError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
+}
+
 var ErrNotLoggedIn = &APIError{Status: 401, Code: "login_required", Message: "请先登录手绘风账号"}
 
 func IsAuthError(err error) bool {
@@ -208,15 +231,27 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any, aut
 			}
 			select {
 			case <-ctx.Done():
-				return fmt.Errorf("无法连接网站：%w", ctx.Err())
+				return &NetworkError{
+					Timeout: isTimeoutError(ctx.Err()),
+					Message: fmt.Sprintf("无法连接网站：%v", ctx.Err()),
+					Err:     ctx.Err(),
+				}
 			case <-time.After(250 * time.Millisecond):
 			}
 			continue
 		}
 		if friendly := netutil.FriendlyNetworkError(err); friendly != "" {
-			return fmt.Errorf("无法连接网站：%s（%w）", friendly, err)
+			return &NetworkError{
+				Timeout: isTimeoutError(err),
+				Message: fmt.Sprintf("无法连接网站：%s（%v）", friendly, err),
+				Err:     err,
+			}
 		}
-		return fmt.Errorf("无法连接网站：%w", err)
+		return &NetworkError{
+			Timeout: isTimeoutError(err),
+			Message: fmt.Sprintf("无法连接网站：%v", err),
+			Err:     err,
+		}
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
@@ -364,8 +399,12 @@ func (c *Client) Fetch(ctx context.Context, ref string) ([]byte, string, error) 
 			strings.EqualFold(target.Host, bu.Host)
 	}
 	mt := c.mediaTransport()
+	fetchTimeout := 5 * time.Minute
+	if c != nil && c.MediaHTTP != nil && c.MediaHTTP.Timeout > 0 {
+		fetchTimeout = c.MediaHTTP.Timeout
+	}
 	hc := &http.Client{
-		Timeout:   5 * time.Minute,
+		Timeout:   fetchTimeout,
 		Transport: mt,
 		CheckRedirect: func(r *http.Request, via []*http.Request) error {
 			if len(via) >= 10 {

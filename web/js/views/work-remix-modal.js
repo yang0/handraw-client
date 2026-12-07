@@ -1,4 +1,4 @@
-import { api, clear, closeModal, copyText, el, localImg, localRawImg, openURL, remoteThumb, showModal, toast, toWebp } from "../api.js";
+import { api, bindLocalImgFallback, bindRemoteImgRetry, clear, closeModal, copyText, el, localImg, localRawImg, openURL, remoteThumb, showModal, toast, toWebp } from "../api.js";
 import { categoryDefaultPrice, getAutoShareSnapshot } from "../autoshare.js";
 
 function absSiteUrl(pathOrUrl, siteBase) {
@@ -163,7 +163,9 @@ export function openShareInspirationModal(item, ctx, onDone) {
   const conflictArea = el("div", { class: "col", style: { gap: "6px" } });
   const body = el("div", { class: "col", style: { gap: "12px" } },
     previewImgSrc ? el("div", { class: "row", style: { gap: "12px", alignItems: "center" } },
-      el("img", { src: previewImgSrc, alt: "", style: { width: "76px", height: "76px", objectFit: "cover", borderRadius: "8px", border: "1px solid var(--line)" } }),
+      (item.imagePath
+        ? bindLocalImgFallback(el("img", { src: previewImgSrc, alt: "", style: { width: "76px", height: "76px", objectFit: "cover", borderRadius: "8px", border: "1px solid var(--line)" } }), { compact: true })
+        : bindRemoteImgRetry(el("img", { src: previewImgSrc, alt: "", style: { width: "76px", height: "76px", objectFit: "cover", borderRadius: "8px", border: "1px solid var(--line)" } }))),
       el("div", { class: "col", style: { gap: "4px", flex: "1" } },
         el("strong", null, item.title || "准备分享灵感"),
         el("span", { class: "muted" }, "不限图片来源（支持纯提示词创作或从 X / 网页收集整理的优质提示词），系统按内容指纹保护首位分享者的解锁收益权并防止与社区作品重复。")
@@ -519,7 +521,9 @@ export function openBatchShareInspirationsModal(items, ctx, opts = {}) {
         dataset: { id: it.id, status: entry.status },
       },
         thumbSrc
-          ? el("img", { class: "insp-batch-thumb", src: thumbSrc, alt: it.title || "" })
+          ? (it.imagePath
+            ? bindLocalImgFallback(el("img", { class: "insp-batch-thumb", src: thumbSrc, alt: it.title || "" }), { compact: true })
+            : bindRemoteImgRetry(el("img", { class: "insp-batch-thumb", src: thumbSrc, alt: it.title || "" })))
           : el("div", { class: "insp-batch-thumb insp-batch-thumb-empty" }, "文"),
         el("div", { class: "col insp-batch-row-info" },
           el("div", { class: "insp-batch-row-title", title: it.title || "未命名灵感" }, it.title || "未命名灵感"),
@@ -980,7 +984,7 @@ export async function openWorkRemixModal(workId, ctx, opts = {}) {
 
     const body = el("div", { class: "insp-modal-layout" },
       el("div", { class: "insp-modal-media" },
-        imgUrl ? el("img", { src: remoteThumb(imgUrl, 760), alt: title, class: "insp-modal-img" }) : el("div", { class: "muted" }, "暂无预览图")
+        imgUrl ? bindRemoteImgRetry(el("img", { src: remoteThumb(imgUrl, 760), alt: title, class: "insp-modal-img" })) : el("div", { class: "muted" }, "暂无预览图")
       ),
       el("div", { class: "insp-modal-info col" },
         el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "flex-start" } },
@@ -1203,7 +1207,7 @@ export async function openInspirationRemixModal(inspId, ctx, opts = {}) {
                 }
                 const refAbsUrl = absSiteUrl(rf?.url || "", siteBase);
                 return el("div", { style: { borderRadius: "8px", overflow: "hidden", border: "1px solid var(--line)", background: "var(--paper)", display: "flex", flexDirection: "column" } },
-                  refAbsUrl ? el("img", { src: remoteThumb(refAbsUrl, 240), alt: rf?.label || `参考图 ${idx}`, style: { width: "100%", aspectRatio: "1/1", objectFit: "cover", display: "block" }, loading: "lazy" }) : null,
+                  refAbsUrl ? bindRemoteImgRetry(el("img", { src: remoteThumb(refAbsUrl, 240), alt: rf?.label || `参考图 ${idx}`, style: { width: "100%", aspectRatio: "1/1", objectFit: "cover", display: "block" }, loading: "lazy" })) : null,
                   el("div", { style: { padding: "5px 7px", fontSize: "11.5px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" } }, `图 ${idx} · ${rf?.label || "参考垫图"}`)
                 );
               })
@@ -1384,7 +1388,7 @@ export async function openInspirationRemixModal(inspId, ctx, opts = {}) {
     const body = el("div", { class: "col", style: { gap: "10px" } },
       el("div", { class: "insp-modal-layout" },
         el("div", { class: "insp-modal-media" },
-          imgUrl ? el("img", { src: remoteThumb(imgUrl, 760), alt: title, class: "insp-modal-img" }) : el("div", { class: "muted" }, "暂无预览图")
+          imgUrl ? bindRemoteImgRetry(el("img", { src: remoteThumb(imgUrl, 760), alt: title, class: "insp-modal-img" })) : el("div", { class: "muted" }, "暂无预览图")
         ),
         el("div", { class: "insp-modal-info col" },
           el("div", { class: "col", style: { gap: "4px" } },

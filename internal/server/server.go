@@ -560,6 +560,7 @@ func (s *Server) h(fn handler) http.HandlerFunc {
 			code := ""
 			var ae *apiError
 			var se *site.APIError
+			var sne *site.NetworkError
 			var pe *providers.APIError
 			var he *harnesses.CLIError
 			switch {
@@ -569,6 +570,12 @@ func (s *Server) h(fn handler) http.HandlerFunc {
 				status, code = he.Status, he.Code
 				if status < 400 {
 					status = 502
+				}
+			case errors.As(err, &sne):
+				if sne.Timeout {
+					status, code = http.StatusGatewayTimeout, "site_timeout"
+				} else {
+					status, code = http.StatusBadGateway, "site_unreachable"
 				}
 			case errors.As(err, &pe):
 				status = pe.Status
@@ -623,7 +630,7 @@ func (s *Server) h(fn handler) http.HandlerFunc {
 					}
 				}
 			}
-			if status >= 500 && code != "harness_timeout" && s.Telemetry != nil && !strings.HasPrefix(r.URL.Path, "/api/telemetry") {
+			if status >= 500 && code != "harness_timeout" && code != "site_timeout" && code != "site_unreachable" && s.Telemetry != nil && !strings.HasPrefix(r.URL.Path, "/api/telemetry") {
 				s.Telemetry.ReportError(telemetry.ErrorReport{
 					Category: "http_5xx",
 					Severity: "error",
@@ -694,7 +701,7 @@ func (s *Server) observeMedia(routeName string, fn http.HandlerFunc) http.Handle
 			st = http.StatusOK
 		}
 		isRemoteHost403 := routeName == "GET /files/remote" && st == http.StatusForbidden
-		if cw.Header().Get("X-Handraw-Circuit") == "open" {
+		if cw.Header().Get("X-Handraw-Circuit") == "open" || r.Context().Err() != nil {
 			return
 		}
 		if st >= 500 || st == http.StatusTooManyRequests || isRemoteHost403 {
@@ -712,9 +719,6 @@ func (s *Server) observeMedia(routeName string, fn http.HandlerFunc) http.Handle
 				dom = "local"
 			}
 			sev := "warn"
-			if st >= 500 {
-				sev = "error"
-			}
 			msg := fmt.Sprintf("%s returned HTTP %d", routeName, st)
 			if up := strings.TrimSpace(cw.Header().Get("X-Handraw-Upstream-Status")); up != "" {
 				msg += " (upstream " + up + ")"

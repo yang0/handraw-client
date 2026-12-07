@@ -1,5 +1,15 @@
 import { api, clear, closeModal, el, localImg, onEvent, openURL, remoteThumb, showModal, toast } from "./api.js";
 
+function isPopoverOpen(popEl) {
+  if (!popEl) return false;
+  if (popEl.classList.contains("is-open")) return true;
+  try {
+    return typeof popEl.matches === "function" && popEl.matches(":popover-open");
+  } catch {
+    return false;
+  }
+}
+
 export const WORK_PRICE_TIERS = [1, 2, 3, 5, 10, 20];
 export const INSP_PRICE_PRESETS = [1, 2, 3, 5, 10, 20];
 export const RESOURCE_PRICE_PRESETS = [2, 5, 10, 20, 50];
@@ -281,7 +291,9 @@ export function renderAutoShareTopbar(btnEl, popEl, snap) {
     appendNodes(btnEl, ico, el("span", { class: "as-top-label" }, label), badgeNode, dotNode);
   }
 
-  renderAutoSharePopoverBody(popEl, snap);
+  if (isPopoverOpen(popEl)) {
+    renderAutoSharePopoverBody(popEl, snap);
+  }
 }
 
 function renderAutoSharePopoverBody(popEl, snap) {
@@ -406,6 +418,7 @@ function renderAutoShareQueueRow(it, clockOffsetMs) {
       src: thumbSrc,
       alt: "",
       loading: "lazy",
+      "data-local-fallback": "1",
       onError: () => {
         const ph = el("div", { class: "as-row-thumb as-row-thumb-ph", "aria-hidden": "true" }, createPublishIcon("as-svg-ico"));
         imgEl.replaceWith(ph);
@@ -587,10 +600,25 @@ export function startAutoShareTopbarSync() {
     ensureTicker(snap);
   };
 
+  // Lazily populate popover thumbnails only when opened so cold startup does not
+  // fetch/decode 30 hidden queue thumbnails in the background (#414).
+  const onPopoverBeforeToggle = (ev) => {
+    if (ev?.newState === "open") {
+      renderAutoSharePopoverBody(pop, getAutoShareSnapshot());
+    }
+  };
+  const onBtnClick = () => {
+    renderAutoSharePopoverBody(pop, getAutoShareSnapshot());
+  };
+  pop.addEventListener("beforetoggle", onPopoverBeforeToggle);
+  btn.addEventListener("click", onBtnClick);
+
   const unsub = subscribeAutoShare(render);
   fetchAutoShareSnapshot().then(render);
   return () => {
     unsub();
+    pop.removeEventListener("beforetoggle", onPopoverBeforeToggle);
+    btn.removeEventListener("click", onBtnClick);
     if (tickTimer) {
       window.clearInterval(tickTimer);
       tickTimer = null;

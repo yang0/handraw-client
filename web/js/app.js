@@ -1,4 +1,4 @@
-import { api, clear, closeModal, configureAuthGateHooks, connectEvents, el, getToken, installDialogLightDismiss, invalidateApiCache, isAuthCanceledError, isLoggedIn, money, onEvent, openAuthPromptModal, openURL, reportClientError, setColorScheme, setToken, showModal, toast } from "./api.js";
+import { api, clear, closeModal, configureAuthGateHooks, connectEvents, el, getToken, installDialogLightDismiss, invalidateApiCache, isAuthCanceledError, isLoggedIn, money, onEvent, openAuthPromptModal, openURL, remoteThumb, reportClientError, setColorScheme, setToken, showModal, toast } from "./api.js";
 import { economySyncHint, formatEconomyPillText, formatYuanMicros, parseEconomy } from "./economy.js";
 import { openAutoPublishOnboardingDialog, startAutoShareTopbarSync } from "./autoshare.js";
 import { initPalette } from "./palette.js";
@@ -755,8 +755,9 @@ async function start() {
                 const src = new URL(acc.user.avatarUrl, acc.siteBase);
                 if (src.protocol === "https:" || src.protocol === "http:") {
                   const img = el("img", {
-                    src: src.href, alt: "", class: "account-avatar-img",
+                    src: remoteThumb(src.href, 96), alt: "", class: "account-avatar-img",
                     referrerpolicy: "no-referrer",
+                    "data-local-fallback": "1",
                     onLoad: () => fallback.classList.add("hidden"),
                     onError: () => { img.remove(); fallback.classList.remove("hidden"); },
                   });

@@ -23,7 +23,7 @@ const (
 	remoteImgTTL           = 30 * 24 * time.Hour // static /images/, /uploads/, /generated/ previews (#257)
 	remoteAvatarImgTTL     = 24 * time.Hour
 	maxRemoteImgBytes      = 15 << 20
-	remoteBreakerThreshold = 8
+	remoteBreakerThreshold = 5
 	remoteBreakerCooldown  = 10 * time.Second
 )
 
@@ -312,16 +312,25 @@ func (s *Server) serveCachedRemoteURL(w http.ResponseWriter, r *http.Request, ta
 		return s.fetchRemoteWithRetry(fctx, targetURL)
 	})
 	if err != nil {
+		if r.Context().Err() != nil {
+			// Caller navigated away or aborted the image request; do not emit 502/telemetry (#414).
+			return
+		}
 		var upstream *site.APIError
 		if errors.As(err, &upstream) && upstream.Status >= 400 && upstream.Status < 500 {
 			w.Header().Set("X-Handraw-Upstream-Status", strconv.Itoa(upstream.Status))
 			http.Error(w, "远端缩略图不可用", upstream.Status)
 			return
 		}
-		if r.Context().Err() == nil && shouldTripRemoteBreaker(err) {
+		if shouldTripRemoteBreaker(err) {
 			s.recordRemoteFailure(hostKey)
 		}
 		if serveCachedRemoteImage(w, cachePath, "stale", "private, max-age=60") {
+			return
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			w.Header().Set("X-Handraw-Upstream-Status", "timeout")
+			http.Error(w, "拉取远端缩略图超时", http.StatusGatewayTimeout)
 			return
 		}
 		if errors.As(err, &upstream) && upstream.Status > 0 {

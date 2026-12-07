@@ -1,4 +1,4 @@
-import { api, clear, connectEvents, el, localImg, onEvent, setColorScheme, setToken, toast } from "./api.js";
+import { api, bindLocalImgFallback, clear, connectEvents, el, localImg, onEvent, setColorScheme, setToken, toast } from "./api.js";
 import { buildGroupedModelSelect } from "./views/create.js";
 
 async function startQuick() {
@@ -136,7 +136,10 @@ async function startQuick() {
       stage.appendChild(el("span", { class: "badge badge-err" }, im.error || "生成失败"));
       return;
     }
-    stage.appendChild(el("img", { src: localImg(im.thumb || im.path), alt: run?.title || "", style: { width: "76px", height: "76px", objectFit: "cover", borderRadius: "8px" } }));
+    stage.appendChild(bindLocalImgFallback(
+      el("img", { src: localImg(im.thumb || im.path), alt: run?.title || "", style: { width: "76px", height: "76px", objectFit: "cover", borderRadius: "8px" } }),
+      { fallbackSrc: im.thumb && im.path && im.thumb !== im.path ? localImg(im.path) : "", compact: true }
+    ));
     stage.appendChild(el("div", { class: "col", style: { flex: "1" } },
       el("strong", null, run?.title || "已完成"),
       el("div", { class: "row" },

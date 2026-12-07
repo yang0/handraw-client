@@ -215,7 +215,7 @@ func bootBackend(ctx context.Context) (*server.Server, func(), error) {
 					if st == "failed" {
 						for _, im := range imgs {
 							msg := strings.TrimSpace(im.Error)
-							if msg != "" && !isExpectedJobBusinessError(msg) {
+							if msg != "" && !isExpectedJobBusinessError(msg) && !isExpectedByokUpstreamError(mode, msg) {
 								tel.ReportError(telemetry.ErrorReport{
 									Category: "job_tech_fail",
 									Severity: "error",
@@ -312,6 +312,27 @@ func isExpectedJobBusinessError(msg string) bool {
 		"安全过滤", "安全策略", "防护限制", "违反了", "内容审核", "敏感", "违规", "不合规",
 		"content policy", "policy violation", "safety", "prohibited", "moderation",
 		"已取消", "canceled", "cancelled", "context canceled",
+	} {
+		if strings.Contains(low, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+// isExpectedByokUpstreamError filters third-party custom gateway auth/quota/503
+// outages so user-configured BYOK backend outages do not emit client job_tech_fail
+// alerts while still displaying the full error message on the image card (#414).
+func isExpectedByokUpstreamError(mode, msg string) bool {
+	if mode != "byok" {
+		return false
+	}
+	low := strings.ToLower(strings.TrimSpace(msg))
+	for _, kw := range []string{
+		"接口返回 401", "接口返回 403", "接口返回 429", "接口返回 503",
+		"service unavailable", "rate limit", "too many requests",
+		"unauthorized", "forbidden", "invalid api key", "invalid_api_key",
+		"password_verify_failed", "鉴权失败", "授权未完成",
 	} {
 		if strings.Contains(low, kw) {
 			return true
