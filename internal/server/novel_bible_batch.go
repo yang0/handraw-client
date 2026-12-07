@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
@@ -11,6 +12,18 @@ import (
 
 	"github.com/yang0/handraw-client/internal/providers"
 )
+
+var (
+	// batchBibleWindowSize controls how many chapters are scanned in one LLM call
+	// before advancing the rolling virtual vault & continuity anchor (#395).
+	batchBibleWindowSize = 2
+	// batchBibleCallTimeout bounds a single micro-window LLM call before adaptive bisection/compaction (#395).
+	batchBibleCallTimeout = 95 * time.Second
+	// batchBibleCompactTimeout bounds a compact 1-chapter fallback retry (#395).
+	batchBibleCompactTimeout = 110 * time.Second
+)
+
+var errBatchScanBadJSON = errors.New("batch_scan_bad_json")
 
 func normalizeBatchAssetScope(raw, fallback string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
@@ -387,18 +400,663 @@ func matchVaultScene(vault *NovelBible, id, name string) *NovelScene {
 	return nil
 }
 
+func cloneNovelBibleDeep(in *NovelBible) *NovelBible {
+	if in == nil {
+		return &NovelBible{}
+	}
+	b, err := json.Marshal(in)
+	if err != nil {
+		cp := *in
+		return &cp
+	}
+	var out NovelBible
+	if err := json.Unmarshal(b, &out); err != nil {
+		cp := *in
+		return &cp
+	}
+	return &out
+}
+
+func cloneBatchBiblePlanDeep(in *BatchBiblePlanPayload) *BatchBiblePlanPayload {
+	if in == nil {
+		return nil
+	}
+	b, err := json.Marshal(in)
+	if err != nil {
+		cp := *in
+		return &cp
+	}
+	var out BatchBiblePlanPayload
+	if err := json.Unmarshal(b, &out); err != nil {
+		cp := *in
+		return &cp
+	}
+	return &out
+}
+
+func batchScopeRank(scope string) int {
+	switch normalizeBatchAssetScope(scope, "arc") {
+	case "core":
+		return 3
+	case "arc":
+		return 2
+	default:
+		return 1
+	}
+}
+
+func strongerBatchScope(a, b string) string {
+	na := normalizeBatchAssetScope(a, "arc")
+	nb := normalizeBatchAssetScope(b, "arc")
+	if batchScopeRank(nb) > batchScopeRank(na) {
+		return nb
+	}
+	return na
+}
+
+// overlayPlanOntoVault applies a window plan's newly discovered characters, looks,
+// props (including true-name promotions), and scenes onto an in-memory rolling virtual
+// vault so subsequent micro-windows reuse canonical IDs and maintain continuity (#395).
+func overlayPlanOntoVault(vault *NovelBible, plan *BatchBiblePlanPayload) {
+	if vault == nil || plan == nil {
+		return
+	}
+	if vault.Genre == "" && strings.TrimSpace(plan.Genre) != "" {
+		vault.Genre = strings.TrimSpace(plan.Genre)
+	}
+	if vault.EraSpec == "" && strings.TrimSpace(plan.EraSpec) != "" {
+		vault.EraSpec = strings.TrimSpace(plan.EraSpec)
+	}
+	if vault.WorldSummary == "" && strings.TrimSpace(plan.WorldSummary) != "" {
+		vault.WorldSummary = strings.TrimSpace(plan.WorldSummary)
+	}
+	for _, pc := range plan.Characters {
+		if strings.TrimSpace(pc.Name) == "" {
+			continue
+		}
+		vc := matchVaultCharacter(vault, pc.ID, pc.Name, pc.Aliases)
+		if vc == nil {
+			nc := NovelCharacter{
+				ID:           firstStr(strings.TrimSpace(pc.ID), fmt.Sprintf("char_%d", len(vault.Characters)+1)),
+				Name:         strings.TrimSpace(pc.Name),
+				Aliases:      cleanStringList(pc.Aliases, 8),
+				RoleTag:      strings.TrimSpace(pc.RoleTag),
+				Scope:        normalizeBatchAssetScope(pc.Scope, "arc"),
+				BaseFeatures: strings.TrimSpace(pc.BaseFeatures),
+				Appearance:   strings.TrimSpace(pc.Appearance),
+			}
+			if len(pc.ExistingLooks) > 0 {
+				nc.Looks = append([]NovelCharacterLook(nil), pc.ExistingLooks...)
+			} else if nc.Appearance != "" {
+				nc.Looks = []NovelCharacterLook{{
+					ID:         "look_1",
+					Label:      "默认常态",
+					Appearance: nc.Appearance,
+				}}
+			}
+			vault.Characters = append(vault.Characters, nc)
+			vc = &vault.Characters[len(vault.Characters)-1]
+		} else {
+			vc.Aliases = cleanStringList(append(vc.Aliases, pc.Aliases...), 8)
+			vc.Scope = strongerBatchScope(vc.Scope, pc.Scope)
+			if vc.RoleTag == "" {
+				vc.RoleTag = strings.TrimSpace(pc.RoleTag)
+			}
+			if vc.BaseFeatures == "" {
+				vc.BaseFeatures = strings.TrimSpace(pc.BaseFeatures)
+			}
+			if vc.Appearance == "" {
+				vc.Appearance = strings.TrimSpace(pc.Appearance)
+			}
+		}
+		for _, pl := range pc.ProposedLooks {
+			lbl := strings.TrimSpace(pl.Label)
+			app := strings.TrimSpace(pl.Appearance)
+			if lbl == "" && app == "" {
+				continue
+			}
+			if resolveLookInCharacter(vc, pl.ID) != nil || resolveLookInCharacter(vc, lbl) != nil {
+				continue
+			}
+			lkID := firstStr(strings.TrimSpace(pl.ID), fmt.Sprintf("look_%d", len(vc.Looks)+1))
+			vc.Looks = append(vc.Looks, NovelCharacterLook{
+				ID:         lkID,
+				Label:      firstStr(lbl, lkID),
+				PeriodTag:  strings.TrimSpace(pl.PeriodTag),
+				Appearance: app,
+			})
+		}
+	}
+	for _, pp := range plan.Props {
+		if strings.TrimSpace(pp.Name) == "" {
+			continue
+		}
+		lookupID := firstStr(strings.TrimSpace(pp.MergeIntoID), strings.TrimSpace(pp.ID))
+		vp := matchVaultProp(vault, lookupID, pp.Name, pp.Aliases)
+		if vp == nil {
+			var rev *int
+			if pp.RevealedAtSegment != nil {
+				v := *pp.RevealedAtSegment
+				rev = &v
+			}
+			vault.Props = append(vault.Props, NovelProp{
+				ID:                firstStr(strings.TrimSpace(pp.ID), fmt.Sprintf("prop_%d", len(vault.Props)+1)),
+				Name:              strings.TrimSpace(pp.Name),
+				Aliases:           cleanStringList(pp.Aliases, 8),
+				Inscription:       strings.TrimSpace(pp.Inscription),
+				RevealedAtSegment: rev,
+				Scope:             normalizeBatchAssetScope(pp.Scope, "arc"),
+				Description:       strings.TrimSpace(pp.Description),
+			})
+		} else {
+			if strings.TrimSpace(pp.MergeIntoID) != "" && strings.TrimSpace(pp.Name) != "" {
+				vp.Aliases = cleanStringList(append(append([]string{vp.Name}, vp.Aliases...), pp.Aliases...), 8)
+				vp.Name = strings.TrimSpace(pp.Name)
+			} else {
+				vp.Aliases = cleanStringList(append(vp.Aliases, pp.Aliases...), 8)
+			}
+			vp.Scope = strongerBatchScope(vp.Scope, pp.Scope)
+			if vp.Description == "" {
+				vp.Description = strings.TrimSpace(pp.Description)
+			}
+			if vp.Inscription == "" {
+				vp.Inscription = strings.TrimSpace(pp.Inscription)
+			}
+			if vp.RevealedAtSegment == nil && pp.RevealedAtSegment != nil {
+				v := *pp.RevealedAtSegment
+				vp.RevealedAtSegment = &v
+			}
+		}
+	}
+	for _, ps := range plan.Scenes {
+		if strings.TrimSpace(ps.Name) == "" {
+			continue
+		}
+		vs := matchVaultScene(vault, ps.ID, ps.Name)
+		if vs == nil {
+			vault.Scenes = append(vault.Scenes, NovelScene{
+				ID:          firstStr(strings.TrimSpace(ps.ID), fmt.Sprintf("scene_%d", len(vault.Scenes)+1)),
+				Name:        strings.TrimSpace(ps.Name),
+				Scope:       normalizeBatchAssetScope(ps.Scope, "arc"),
+				Description: strings.TrimSpace(ps.Description),
+			})
+		} else {
+			vs.Scope = strongerBatchScope(vs.Scope, ps.Scope)
+			if vs.Description == "" {
+				vs.Description = strings.TrimSpace(ps.Description)
+			}
+		}
+	}
+}
+
+func matchPlanCharacter(list []BatchPlanCharacter, id, name string, aliases []string) int {
+	cleanID := strings.TrimSpace(id)
+	cleanName := strings.TrimSpace(name)
+	for i := range list {
+		if cleanID != "" && strings.EqualFold(strings.TrimSpace(list[i].ID), cleanID) {
+			return i
+		}
+	}
+	for i := range list {
+		c := list[i]
+		if cleanName != "" && strings.EqualFold(strings.TrimSpace(c.Name), cleanName) {
+			return i
+		}
+		for _, al := range c.Aliases {
+			if cleanName != "" && strings.EqualFold(strings.TrimSpace(al), cleanName) {
+				return i
+			}
+		}
+		for _, al := range aliases {
+			if strings.EqualFold(strings.TrimSpace(c.Name), strings.TrimSpace(al)) {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+func matchPlanProp(list []BatchPlanProp, id, mergeIntoID, name string, aliases []string) int {
+	for _, wantID := range []string{strings.TrimSpace(mergeIntoID), strings.TrimSpace(id)} {
+		if wantID == "" {
+			continue
+		}
+		for i := range list {
+			if strings.EqualFold(strings.TrimSpace(list[i].ID), wantID) || strings.EqualFold(strings.TrimSpace(list[i].MergeIntoID), wantID) {
+				return i
+			}
+		}
+	}
+	cleanName := strings.TrimSpace(name)
+	for i := range list {
+		p := list[i]
+		if cleanName != "" && strings.EqualFold(strings.TrimSpace(p.Name), cleanName) {
+			return i
+		}
+		for _, al := range p.Aliases {
+			if cleanName != "" && strings.EqualFold(strings.TrimSpace(al), cleanName) {
+				return i
+			}
+		}
+		for _, al := range aliases {
+			if strings.EqualFold(strings.TrimSpace(p.Name), strings.TrimSpace(al)) {
+				return i
+			}
+			for _, exAl := range p.Aliases {
+				if strings.EqualFold(strings.TrimSpace(exAl), strings.TrimSpace(al)) {
+					return i
+				}
+			}
+		}
+	}
+	return -1
+}
+
+func matchPlanScene(list []BatchPlanScene, id, name string) int {
+	cleanID := strings.TrimSpace(id)
+	cleanName := strings.TrimSpace(name)
+	for i := range list {
+		if (cleanID != "" && strings.EqualFold(strings.TrimSpace(list[i].ID), cleanID)) ||
+			(cleanName != "" && strings.EqualFold(strings.TrimSpace(list[i].Name), cleanName)) {
+			return i
+		}
+	}
+	return -1
+}
+
+// mergeBatchBiblePlans folds a micro-window plan (src) into the accumulated multi-chapter
+// plan (dst), keeping IsExisting / ExistingLooks strictly faithful to the real saved origVault
+// while deduplicating characters, proposed looks, props, scenes, schedules, and warnings (#395).
+func mergeBatchBiblePlans(dst *BatchBiblePlanPayload, src *BatchBiblePlanPayload, origVault *NovelBible) {
+	if dst == nil || src == nil {
+		return
+	}
+	if dst.BookID == "" {
+		dst.BookID = src.BookID
+	}
+	if dst.ProjectID == "" {
+		dst.ProjectID = src.ProjectID
+	}
+	if dst.Title == "" {
+		dst.Title = src.Title
+	}
+	if dst.Genre == "" {
+		dst.Genre = src.Genre
+	}
+	if dst.EraSpec == "" {
+		dst.EraSpec = src.EraSpec
+	}
+	if dst.WorldSummary == "" {
+		dst.WorldSummary = src.WorldSummary
+	}
+	if dst.Style == "" {
+		dst.Style = src.Style
+	}
+	if dst.Anchor == nil && src.Anchor != nil {
+		cp := *src.Anchor
+		cp.EndState = cloneChapterContinuityState(src.Anchor.EndState)
+		dst.Anchor = &cp
+	}
+
+	segSet := map[int]bool{}
+	for _, s := range dst.SegmentIndices {
+		segSet[s] = true
+	}
+	for _, s := range src.SegmentIndices {
+		segSet[s] = true
+	}
+	mergedSegs := make([]int, 0, len(segSet))
+	for s := range segSet {
+		mergedSegs = append(mergedSegs, s)
+	}
+	sort.Ints(mergedSegs)
+	dst.SegmentIndices = mergedSegs
+
+	charRemap := map[string]string{}
+	lookRemap := map[string]string{}
+
+	for _, sc := range src.Characters {
+		if strings.TrimSpace(sc.Name) == "" {
+			continue
+		}
+		idx := matchPlanCharacter(dst.Characters, sc.ID, sc.Name, sc.Aliases)
+		if idx < 0 {
+			nc := sc
+			// Ground IsExisting / ExistingLooks strictly against the real saved origVault
+			origMatch := matchVaultCharacter(origVault, sc.ID, sc.Name, sc.Aliases)
+			if origMatch != nil {
+				nc.IsExisting = true
+				nc.ID = origMatch.ID
+				nc.ExistingLooks = append([]NovelCharacterLook(nil), origMatch.Looks...)
+			} else {
+				nc.IsExisting = false
+				nc.ExistingLooks = nil
+			}
+			dst.Characters = append(dst.Characters, nc)
+			if sc.ID != "" && sc.ID != nc.ID {
+				charRemap[strings.ToLower(sc.ID)] = nc.ID
+			}
+			continue
+		}
+
+		dc := &dst.Characters[idx]
+		if sc.ID != "" && !strings.EqualFold(sc.ID, dc.ID) {
+			charRemap[strings.ToLower(sc.ID)] = dc.ID
+		}
+		dc.Aliases = cleanStringList(append(dc.Aliases, sc.Aliases...), 8)
+		dc.Scope = strongerBatchScope(dc.Scope, sc.Scope)
+		if dc.RoleTag == "" {
+			dc.RoleTag = sc.RoleTag
+		}
+		if dc.BaseFeatures == "" {
+			dc.BaseFeatures = sc.BaseFeatures
+		}
+		if dc.Appearance == "" {
+			dc.Appearance = sc.Appearance
+		}
+
+		existingIDs := map[string]bool{}
+		existingLabels := map[string]string{}
+		for _, el := range dc.ExistingLooks {
+			existingIDs[strings.ToLower(el.ID)] = true
+			existingLabels[strings.ToLower(strings.TrimSpace(el.Label))] = el.ID
+		}
+		for _, pl := range dc.ProposedLooks {
+			existingIDs[strings.ToLower(pl.ID)] = true
+			existingLabels[strings.ToLower(strings.TrimSpace(pl.Label))] = pl.ID
+		}
+		nextNum := len(dc.ExistingLooks) + len(dc.ProposedLooks) + 1
+		if !dc.IsExisting && nextNum < 2 {
+			nextNum = 2
+		}
+		for _, pl := range sc.ProposedLooks {
+			lblKey := strings.ToLower(strings.TrimSpace(pl.Label))
+			if lblKey != "" {
+				if mappedID, dup := existingLabels[lblKey]; dup {
+					if pl.ID != "" {
+						lookRemap[dc.ID+"::"+strings.ToLower(pl.ID)] = mappedID
+					}
+					continue
+				}
+			}
+			if pl.ID != "" && existingIDs[strings.ToLower(pl.ID)] {
+				newID := fmt.Sprintf("look_%d", nextNum)
+				for existingIDs[strings.ToLower(newID)] {
+					nextNum++
+					newID = fmt.Sprintf("look_%d", nextNum)
+				}
+				nextNum++
+				lookRemap[dc.ID+"::"+strings.ToLower(pl.ID)] = newID
+				pl.ID = newID
+			} else if pl.ID == "" {
+				pl.ID = fmt.Sprintf("look_%d", nextNum)
+				nextNum++
+			}
+			existingIDs[strings.ToLower(pl.ID)] = true
+			if lblKey != "" {
+				existingLabels[lblKey] = pl.ID
+			}
+			dc.ProposedLooks = append(dc.ProposedLooks, pl)
+		}
+	}
+
+	for _, sp := range src.Props {
+		if strings.TrimSpace(sp.Name) == "" {
+			continue
+		}
+		idx := matchPlanProp(dst.Props, sp.ID, sp.MergeIntoID, sp.Name, sp.Aliases)
+		if idx < 0 {
+			np := sp
+			origMatch := matchVaultProp(origVault, firstStr(sp.MergeIntoID, sp.ID), sp.Name, sp.Aliases)
+			if origMatch != nil {
+				np.IsExisting = true
+				np.ID = origMatch.ID
+				np.HasLockedRef = len(origMatch.RefSpecs) > 0
+			} else {
+				np.IsExisting = false
+				np.HasLockedRef = false
+			}
+			dst.Props = append(dst.Props, np)
+			continue
+		}
+		dp := &dst.Props[idx]
+		dp.Aliases = cleanStringList(append(dp.Aliases, sp.Aliases...), 8)
+		dp.Scope = strongerBatchScope(dp.Scope, sp.Scope)
+		if sp.MergeIntoID != "" || (isDescriptivePlaceholderPropName(dp.Name) && !isDescriptivePlaceholderPropName(sp.Name)) {
+			if dp.ReplacedOldName == "" && !strings.EqualFold(dp.Name, sp.Name) {
+				dp.ReplacedOldName = dp.Name
+			}
+			if dp.MergeIntoID == "" {
+				dp.MergeIntoID = sp.MergeIntoID
+			}
+			dp.Aliases = cleanStringList(append([]string{dp.Name}, dp.Aliases...), 8)
+			dp.Name = sp.Name
+		}
+		if dp.Description == "" {
+			dp.Description = sp.Description
+		}
+		if dp.Inscription == "" {
+			dp.Inscription = sp.Inscription
+		}
+		if dp.RevealedAtSegment == nil && sp.RevealedAtSegment != nil {
+			v := *sp.RevealedAtSegment
+			dp.RevealedAtSegment = &v
+		}
+		if sp.RedrawRef {
+			dp.RedrawRef = true
+		}
+	}
+
+	for _, ss := range src.Scenes {
+		if strings.TrimSpace(ss.Name) == "" {
+			continue
+		}
+		idx := matchPlanScene(dst.Scenes, ss.ID, ss.Name)
+		if idx < 0 {
+			ns := ss
+			if origMatch := matchVaultScene(origVault, ss.ID, ss.Name); origMatch != nil {
+				ns.IsExisting = true
+				ns.ID = origMatch.ID
+			} else {
+				ns.IsExisting = false
+			}
+			dst.Scenes = append(dst.Scenes, ns)
+			continue
+		}
+		ds := &dst.Scenes[idx]
+		ds.Scope = strongerBatchScope(ds.Scope, ss.Scope)
+		if ds.Description == "" {
+			ds.Description = ss.Description
+		}
+	}
+
+	schedMap := map[int]BatchPlanChapterSchedule{}
+	for _, cs := range dst.ChapterSchedules {
+		schedMap[cs.SegmentIndex] = cs
+	}
+	for _, cs := range src.ChapterSchedules {
+		cp := cs
+		if len(cp.Directives) > 0 {
+			norm := make([]ChapterLookDirective, len(cp.Directives))
+			for i, d := range cp.Directives {
+				if mapped := charRemap[strings.ToLower(strings.TrimSpace(d.CharacterID))]; mapped != "" {
+					d.CharacterID = mapped
+				}
+				if mapped := lookRemap[d.CharacterID+"::"+strings.ToLower(strings.TrimSpace(d.LookID))]; mapped != "" {
+					d.LookID = mapped
+				}
+				if mapped := lookRemap[d.CharacterID+"::"+strings.ToLower(strings.TrimSpace(d.SwitchToLookID))]; mapped != "" {
+					d.SwitchToLookID = mapped
+				}
+				norm[i] = d
+			}
+			cp.Directives = norm
+		}
+		schedMap[cp.SegmentIndex] = cp
+	}
+	mergedScheds := make([]BatchPlanChapterSchedule, 0, len(schedMap))
+	for _, segIdx := range dst.SegmentIndices {
+		if cs, ok := schedMap[segIdx]; ok {
+			mergedScheds = append(mergedScheds, cs)
+		}
+	}
+	dst.ChapterSchedules = mergedScheds
+
+	warnSeen := map[string]bool{}
+	for _, w := range dst.ContinuityWarnings {
+		warnSeen[fmt.Sprintf("%d|%s|%s", w.SegmentIndex, strings.ToLower(w.CharacterName), strings.TrimSpace(w.Issue))] = true
+	}
+	for _, w := range src.ContinuityWarnings {
+		key := fmt.Sprintf("%d|%s|%s", w.SegmentIndex, strings.ToLower(w.CharacterName), strings.TrimSpace(w.Issue))
+		if !warnSeen[key] {
+			warnSeen[key] = true
+			dst.ContinuityWarnings = append(dst.ContinuityWarnings, w)
+		}
+	}
+
+	if srcSum := strings.TrimSpace(src.Summary); srcSum != "" {
+		if dst.Summary == "" {
+			dst.Summary = srcSum
+		} else {
+			totalLooks := 0
+			for _, c := range dst.Characters {
+				totalLooks += len(c.ProposedLooks)
+			}
+			dst.Summary = fmt.Sprintf("已完成 %d 章滚动跨章设定：%d 角色（%d 套新造型建议）、%d 道具、%d 场景。", len(dst.SegmentIndices), len(dst.Characters), totalLooks, len(dst.Props), len(dst.Scenes))
+		}
+	}
+}
+
+func isRecoverableBatchScanErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errBatchScanBadJSON) {
+		return true
+	}
+	low := strings.ToLower(err.Error())
+	for _, kw := range []string{
+		"deadline exceeded",
+		"timeout",
+		"timed out",
+		"超时",
+		"context_length",
+		"maximum context",
+		"too long",
+		"token limit",
+		"max_tokens",
+		"unexpected end of json",
+	} {
+		if strings.Contains(low, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func buildAnchorPromptBlock(meta NovelBookMeta, content string, proj *NovelProject, anchorIdx int, overrideEndState *ChapterContinuityState, tailBudget int) (*BatchPlanAnchorInfo, string) {
+	if anchorIdx < 0 || anchorIdx >= len(meta.Segments) {
+		return nil, ""
+	}
+	if tailBudget <= 0 {
+		tailBudget = 900
+	}
+	aSeg := meta.Segments[anchorIdx]
+	aSlice := sliceNovelBySegments(meta, content, anchorIdx, anchorIdx)
+	aRaw := strings.TrimSpace(asString(aSlice["text"]))
+	tail := lastNRunes(aRaw, tailBudget)
+	anchorInfo := &BatchPlanAnchorInfo{
+		SegmentIndex: anchorIdx,
+		ChapterTitle: firstStr(aSeg.Title, fmt.Sprintf("第 %d 章", anchorIdx+1)),
+		TailExcerpt:  lastNRunes(aRaw, 320),
+	}
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("【只读衔接锚点：第 %d 章《%s》（严禁修改此章已锁定的资产与造型，仅作衔接校对基准）】\n", anchorIdx+1, anchorInfo.ChapterTitle))
+
+	var endState *ChapterContinuityState
+	var handoffSummary string
+	var fallbackLooks []string
+	if overrideEndState != nil {
+		anchorInfo.HasSavedMeta = true
+		endState = cloneChapterContinuityState(overrideEndState)
+	} else if proj != nil {
+		if aCh := findProjectChapterBySegment(proj, anchorIdx); aCh != nil {
+			anchorInfo.HasSavedMeta = true
+			if aCh.EndState != nil {
+				endState = cloneChapterContinuityState(aCh.EndState)
+			} else if aCh.ChapterBible != nil && len(aCh.ChapterBible.Characters) > 0 {
+				for _, c := range aCh.ChapterBible.Characters {
+					if lk := c.ActiveLook(); lk != nil {
+						fallbackLooks = append(fallbackLooks, fmt.Sprintf("%s=%s:%s", c.Name, lk.ID, lk.Label))
+					}
+				}
+			}
+			handoffSummary = aCh.HandoffSummary
+		}
+	}
+	if endState != nil {
+		anchorInfo.EndState = endState
+		if endState.Location != "" {
+			sb.WriteString("- 章末地点：" + endState.Location + "\n")
+		}
+		if endState.TimeNote != "" {
+			sb.WriteString("- 章末时间节点：" + endState.TimeNote + "\n")
+		}
+		if endState.Summary != "" {
+			sb.WriteString("- 章末衔接概要：" + endState.Summary + "\n")
+		}
+		if len(endState.CharacterLooks) > 0 {
+			var pairs []string
+			for k, v := range endState.CharacterLooks {
+				pairs = append(pairs, k+"="+v)
+			}
+			sort.Strings(pairs)
+			sb.WriteString("- 章末角色穿着造型：" + strings.Join(pairs, "；") + "\n")
+		}
+		if len(endState.CharacterState) > 0 {
+			var pairs []string
+			for k, v := range endState.CharacterState {
+				pairs = append(pairs, k+"("+v+")")
+			}
+			sort.Strings(pairs)
+			sb.WriteString("- 章末角色状态/伤势：" + strings.Join(pairs, "；") + "\n")
+		}
+		if len(endState.KeyProps) > 0 {
+			sb.WriteString("- 章末随身关键道具：" + strings.Join(endState.KeyProps, "、") + "\n")
+		}
+	} else if len(fallbackLooks) > 0 {
+		sb.WriteString("- 前章圣经激活造型：" + strings.Join(fallbackLooks, "；") + "\n")
+	}
+	if handoffSummary != "" {
+		sb.WriteString("- 前章剧情交接：" + firstNRunes(handoffSummary, 400) + "\n")
+	}
+	if tail != "" {
+		sb.WriteString("- 前章结尾原文摘录：\n" + tail + "\n")
+	}
+	return anchorInfo, sb.String()
+}
+
+type batchScanEnv struct {
+	bookID   string
+	meta     NovelBookMeta
+	content  string
+	proj     *NovelProject
+	modelRef string
+	sysPrompt string
+}
+
 // POST /api/canvas/novel/bible/batch-plan
-// Scans a multi-chapter window (e.g., Chapters 1-3, then Chapters 4-6 with Chapter 3 as a
-// READ-ONLY continuity anchor) to produce an editable cross-chapter Bible diff, AI Look
-// recommendations, per-chapter Look Schedule, and continuity warnings (#373).
+// Scans any number of chapters using a rolling micro-window fold (<=2 chapters per LLM call)
+// with virtual vault propagation and automatic adaptive bisection on timeout/truncation (#373, #395).
 func (s *Server) canvasNovelBibleBatchPlan(w http.ResponseWriter, r *http.Request) (any, error) {
 	ctx := r.Context()
 	var req struct {
-		BookID             string `json:"bookId"`
-		ProjectID          string `json:"projectId"`
-		SegmentIndices     []int  `json:"segmentIndices"`
-		AnchorSegmentIndex *int   `json:"anchorSegmentIndex"` // nil = auto (min-1 if >0); -1 = disable anchor
-		ModelRef           string `json:"modelRef"`
+		BookID             string                 `json:"bookId"`
+		ProjectID          string                 `json:"projectId"`
+		SegmentIndices     []int                  `json:"segmentIndices"`
+		AnchorSegmentIndex *int                   `json:"anchorSegmentIndex"` // nil = auto (min-1 if >0); -1 = disable anchor
+		CarryPlan          *BatchBiblePlanPayload `json:"carryPlan,omitempty"`
+		ModelRef           string                 `json:"modelRef"`
 	}
 	if err := decode(r, &req); err != nil {
 		return nil, err
@@ -428,11 +1086,11 @@ func (s *Server) canvasNovelBibleBatchPlan(w http.ResponseWriter, r *http.Reques
 	if len(segs) == 0 {
 		return nil, bad("请至少选择 1 个有效章节进行跨章圣经与造型规划")
 	}
-	if len(segs) > 10 {
-		return nil, bad("单次跨章规划建议选择 1~10 章（最佳窗口 3~5 章），请缩小本次勾选范围")
+	if len(segs) > 100 {
+		return nil, bad("单次跨章规划最多支持 100 章，请分批勾选")
 	}
 
-	// Determine Read-Only Continuity Anchor chapter (never overwritten by target window!)
+	// Determine initial Read-Only Continuity Anchor chapter (never overwritten by target window!)
 	anchorIdx := -1
 	if req.AnchorSegmentIndex != nil {
 		if *req.AnchorSegmentIndex >= 0 && *req.AnchorSegmentIndex < len(meta.Segments) && !seen[*req.AnchorSegmentIndex] {
@@ -443,98 +1101,26 @@ func (s *Server) canvasNovelBibleBatchPlan(w http.ResponseWriter, r *http.Reques
 	}
 
 	proj := s.findExistingNovelProjectForBook(req.ProjectID, bookID, meta.Title)
-	var vault *NovelBible
+	var origVault *NovelBible
 	if proj != nil {
 		s.backfillHistoricalVoicesIntoBible(bookID, meta.Title, &proj.Vault)
-		vault = &proj.Vault
+		origVault = &proj.Vault
 	}
+	rollingVault := cloneNovelBibleDeep(origVault)
 
-	// Build Read-Only Anchor Context
-	var anchorInfo *BatchPlanAnchorInfo
-	var anchorTextForPrompt strings.Builder
-	if anchorIdx >= 0 {
-		aSeg := meta.Segments[anchorIdx]
-		aSlice := sliceNovelBySegments(meta, content, anchorIdx, anchorIdx)
-		aRaw := strings.TrimSpace(asString(aSlice["text"]))
-		tail := lastNRunes(aRaw, 1200)
-		anchorInfo = &BatchPlanAnchorInfo{
-			SegmentIndex: anchorIdx,
-			ChapterTitle: firstStr(aSeg.Title, fmt.Sprintf("第 %d 章", anchorIdx+1)),
-			TailExcerpt:  lastNRunes(aRaw, 320),
-		}
-		anchorTextForPrompt.WriteString(fmt.Sprintf("【只读衔接锚点：第 %d 章《%s》（严禁修改此章已锁定的资产与造型，仅作衔接校对基准）】\n", anchorIdx+1, anchorInfo.ChapterTitle))
-		if proj != nil {
-			if aCh := findProjectChapterBySegment(proj, anchorIdx); aCh != nil {
-				anchorInfo.HasSavedMeta = true
-				if aCh.EndState != nil {
-					anchorInfo.EndState = cloneChapterContinuityState(aCh.EndState)
-					if aCh.EndState.Location != "" {
-						anchorTextForPrompt.WriteString("- 章末地点：" + aCh.EndState.Location + "\n")
-					}
-					if aCh.EndState.TimeNote != "" {
-						anchorTextForPrompt.WriteString("- 章末时间节点：" + aCh.EndState.TimeNote + "\n")
-					}
-					if aCh.EndState.Summary != "" {
-						anchorTextForPrompt.WriteString("- 章末衔接概要：" + aCh.EndState.Summary + "\n")
-					}
-					if len(aCh.EndState.CharacterLooks) > 0 {
-						var pairs []string
-						for k, v := range aCh.EndState.CharacterLooks {
-							pairs = append(pairs, k+"="+v)
-						}
-						sort.Strings(pairs)
-						anchorTextForPrompt.WriteString("- 章末角色穿着造型：" + strings.Join(pairs, "；") + "\n")
-					}
-					if len(aCh.EndState.CharacterState) > 0 {
-						var pairs []string
-						for k, v := range aCh.EndState.CharacterState {
-							pairs = append(pairs, k+"("+v+")")
-						}
-						sort.Strings(pairs)
-						anchorTextForPrompt.WriteString("- 章末角色状态/伤势：" + strings.Join(pairs, "；") + "\n")
-					}
-					if len(aCh.EndState.KeyProps) > 0 {
-						anchorTextForPrompt.WriteString("- 章末随身关键道具：" + strings.Join(aCh.EndState.KeyProps, "、") + "\n")
-					}
-				} else if aCh.ChapterBible != nil && len(aCh.ChapterBible.Characters) > 0 {
-					var pairs []string
-					for _, c := range aCh.ChapterBible.Characters {
-						lk := c.ActiveLook()
-						if lk != nil {
-							pairs = append(pairs, fmt.Sprintf("%s=%s:%s", c.Name, lk.ID, lk.Label))
-						}
-					}
-					if len(pairs) > 0 {
-						anchorTextForPrompt.WriteString("- 前章圣经激活造型：" + strings.Join(pairs, "；") + "\n")
-					}
-				}
-				if aCh.HandoffSummary != "" {
-					anchorTextForPrompt.WriteString("- 前章剧情交接：" + firstNRunes(aCh.HandoffSummary, 400) + "\n")
+	var mergedPlan *BatchBiblePlanPayload
+	var rollingEndState *ChapterContinuityState
+	if req.CarryPlan != nil {
+		mergedPlan = cloneBatchBiblePlanDeep(req.CarryPlan)
+		overlayPlanOntoVault(rollingVault, mergedPlan)
+		if anchorIdx >= 0 {
+			for i := len(mergedPlan.ChapterSchedules) - 1; i >= 0; i-- {
+				if mergedPlan.ChapterSchedules[i].SegmentIndex == anchorIdx {
+					rollingEndState = cloneChapterContinuityState(&mergedPlan.ChapterSchedules[i].EndState)
+					break
 				}
 			}
 		}
-		if tail != "" {
-			anchorTextForPrompt.WriteString("- 前章结尾原文摘录：\n" + tail + "\n")
-		}
-	}
-
-	// Build target chapters text (lean budget ~12,000 runes total for fast, reliable LLM JSON turnaround #380)
-	perChapterBudget := 12000 / len(segs)
-	if perChapterBudget > 4200 {
-		perChapterBudget = 4200
-	}
-	if perChapterBudget < 1400 {
-		perChapterBudget = 1400
-	}
-	var chaptersBuf strings.Builder
-	chapterTitleByIdx := map[int]string{}
-	for _, segIdx := range segs {
-		seg := meta.Segments[segIdx]
-		title := firstStr(strings.TrimSpace(seg.Title), fmt.Sprintf("第 %d 章", segIdx+1))
-		chapterTitleByIdx[segIdx] = title
-		sl := sliceNovelBySegments(meta, content, segIdx, segIdx)
-		txt := sampleChapterForBatchBible(asString(sl["text"]), perChapterBudget)
-		chaptersBuf.WriteString(fmt.Sprintf("\n=== 目标章节 [segmentIndex=%d] 第 %d 章：%s ===\n%s\n", segIdx, segIdx+1, title, txt))
 	}
 
 	sysPrompt := `你是顶级长篇连载动画/漫剧总设定师兼场记服化总监（Script Supervisor & Character Wardrobe Director）。
@@ -630,8 +1216,197 @@ func (s *Server) canvasNovelBibleBatchPlan(w http.ResponseWriter, r *http.Reques
   ]
 }`
 
+	env := batchScanEnv{
+		bookID:    bookID,
+		meta:      meta,
+		content:   content,
+		proj:      proj,
+		modelRef:  strings.TrimSpace(req.ModelRef),
+		sysPrompt: sysPrompt,
+	}
+
+	winSize := batchBibleWindowSize
+	if winSize < 1 {
+		winSize = 2
+	}
+	scanStart := time.Now()
+	var lastModel any
+	windowsScanned := 0
+	curAnchorIdx := anchorIdx
+
+	for pos := 0; pos < len(segs); pos += winSize {
+		end := pos + winSize
+		if end > len(segs) {
+			end = len(segs)
+		}
+		chunk := segs[pos:end]
+		winPlan, modelUsed, subCount, wErr := s.scanBatchWindowWithBisection(ctx, env, chunk, curAnchorIdx, rollingEndState, rollingVault, origVault, 0)
+		if wErr != nil {
+			if ctx.Err() == context.Canceled {
+				return nil, bad("已取消跨章圣经扫描")
+			}
+			return nil, wErr
+		}
+		windowsScanned += subCount
+		if modelUsed != nil {
+			lastModel = modelUsed
+		}
+		if mergedPlan == nil {
+			mergedPlan = winPlan
+		} else {
+			mergeBatchBiblePlans(mergedPlan, winPlan, origVault)
+		}
+		overlayPlanOntoVault(rollingVault, mergedPlan)
+		// Advance rolling read-only continuity anchor to the last chapter of this completed window
+		lastSeg := chunk[len(chunk)-1]
+		curAnchorIdx = lastSeg
+		rollingEndState = nil
+		for i := len(winPlan.ChapterSchedules) - 1; i >= 0; i-- {
+			if winPlan.ChapterSchedules[i].SegmentIndex == lastSeg {
+				rollingEndState = cloneChapterContinuityState(&winPlan.ChapterSchedules[i].EndState)
+				break
+			}
+		}
+	}
+
+	if mergedPlan == nil {
+		return nil, bad("未生成有效跨章规划结果")
+	}
+	if mergedPlan.Characters == nil {
+		mergedPlan.Characters = []BatchPlanCharacter{}
+	}
+	if mergedPlan.Props == nil {
+		mergedPlan.Props = []BatchPlanProp{}
+	}
+	if mergedPlan.Scenes == nil {
+		mergedPlan.Scenes = []BatchPlanScene{}
+	}
+	if mergedPlan.ContinuityWarnings == nil {
+		mergedPlan.ContinuityWarnings = []BatchPlanContinuityWarning{}
+	}
+
+	return map[string]any{
+		"plan":           *mergedPlan,
+		"model":          lastModel,
+		"elapsedMs":      time.Since(scanStart).Milliseconds(),
+		"windowsScanned": windowsScanned,
+	}, nil
+}
+
+func (s *Server) scanBatchWindowWithBisection(
+	ctx context.Context,
+	env batchScanEnv,
+	wSegs []int,
+	anchorIdx int,
+	anchorEndState *ChapterContinuityState,
+	rollingVault *NovelBible,
+	origVault *NovelBible,
+	budgetOverride int,
+) (*BatchBiblePlanPayload, any, int, error) {
+	winPlan, modelUsed, err := s.scanBatchWindowOnce(ctx, env, wSegs, anchorIdx, anchorEndState, rollingVault, origVault, budgetOverride)
+	if err == nil {
+		return winPlan, modelUsed, 1, nil
+	}
+	if ctx.Err() == context.Canceled {
+		return nil, nil, 0, ctx.Err()
+	}
+	if !isRecoverableBatchScanErr(err) {
+		return nil, nil, 0, err
+	}
+
+	// Adaptive bisection: split multi-chapter window into smaller halves when slow or truncated (#395).
+	if len(wSegs) > 1 {
+		mid := len(wSegs) / 2
+		leftSegs := wSegs[:mid]
+		rightSegs := wSegs[mid:]
+		leftPlan, leftModel, leftCnt, lErr := s.scanBatchWindowWithBisection(ctx, env, leftSegs, anchorIdx, anchorEndState, rollingVault, origVault, budgetOverride)
+		if lErr != nil {
+			return nil, nil, leftCnt, lErr
+		}
+		// Advance rolling virtual vault & continuity anchor from left half into right half
+		nextVault := cloneNovelBibleDeep(rollingVault)
+		overlayPlanOntoVault(nextVault, leftPlan)
+		rightAnchorIdx := leftSegs[len(leftSegs)-1]
+		var rightAnchorState *ChapterContinuityState
+		for i := len(leftPlan.ChapterSchedules) - 1; i >= 0; i-- {
+			if leftPlan.ChapterSchedules[i].SegmentIndex == rightAnchorIdx {
+				rightAnchorState = cloneChapterContinuityState(&leftPlan.ChapterSchedules[i].EndState)
+				break
+			}
+		}
+		rightPlan, rightModel, rightCnt, rErr := s.scanBatchWindowWithBisection(ctx, env, rightSegs, rightAnchorIdx, rightAnchorState, nextVault, origVault, budgetOverride)
+		if rErr != nil {
+			return nil, nil, leftCnt + rightCnt, rErr
+		}
+		combined := cloneBatchBiblePlanDeep(leftPlan)
+		mergeBatchBiblePlans(combined, rightPlan, origVault)
+		modelOut := rightModel
+		if modelOut == nil {
+			modelOut = leftModel
+		}
+		return combined, modelOut, leftCnt + rightCnt, nil
+	}
+
+	// Single-chapter compact fallback retry when even 1 chapter hit timeout or JSON truncation (#395).
+	if budgetOverride == 0 {
+		compactPlan, compactModel, cErr := s.scanBatchWindowOnce(ctx, env, wSegs, anchorIdx, anchorEndState, rollingVault, origVault, 1600)
+		if cErr == nil {
+			return compactPlan, compactModel, 1, nil
+		}
+		err = cErr
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return nil, nil, 1, bad(fmt.Sprintf("第 %d 章 AI 深度推理耗时过长（已自动降级单章精简重试仍超时），建议切换响应更快的文本模型后重试", wSegs[0]+1))
+	}
+	return nil, nil, 1, err
+}
+
+func (s *Server) scanBatchWindowOnce(
+	ctx context.Context,
+	env batchScanEnv,
+	segs []int,
+	anchorIdx int,
+	anchorEndState *ChapterContinuityState,
+	vault *NovelBible,
+	origVault *NovelBible,
+	budgetOverride int,
+) (*BatchBiblePlanPayload, any, error) {
+	seen := map[int]bool{}
+	for _, idx := range segs {
+		seen[idx] = true
+	}
+
+	tailBudget := 900
+	if budgetOverride > 0 {
+		tailBudget = 400
+	}
+	anchorInfo, anchorPromptText := buildAnchorPromptBlock(env.meta, env.content, env.proj, anchorIdx, anchorEndState, tailBudget)
+
+	// Lean per-chapter text budget so every 1~2 chapter micro-window stays fast & reliable (#380, #395).
+	perChapterBudget := 6800 / max(1, len(segs))
+	if perChapterBudget > 3800 {
+		perChapterBudget = 3800
+	}
+	if perChapterBudget < 1600 {
+		perChapterBudget = 1600
+	}
+	if budgetOverride > 0 {
+		perChapterBudget = budgetOverride
+	}
+
+	var chaptersBuf strings.Builder
+	chapterTitleByIdx := map[int]string{}
+	for _, segIdx := range segs {
+		seg := env.meta.Segments[segIdx]
+		title := firstStr(strings.TrimSpace(seg.Title), fmt.Sprintf("第 %d 章", segIdx+1))
+		chapterTitleByIdx[segIdx] = title
+		sl := sliceNovelBySegments(env.meta, env.content, segIdx, segIdx)
+		txt := sampleChapterForBatchBible(asString(sl["text"]), perChapterBudget)
+		chaptersBuf.WriteString(fmt.Sprintf("\n=== 目标章节 [segmentIndex=%d] 第 %d 章：%s ===\n%s\n", segIdx, segIdx+1, title, txt))
+	}
+
 	var userMsg strings.Builder
-	userMsg.WriteString(fmt.Sprintf("【小说书名】《%s》\n", meta.Title))
+	userMsg.WriteString(fmt.Sprintf("【小说书名】《%s》\n", env.meta.Title))
 	var segLabels []string
 	for _, idx := range segs {
 		segLabels = append(segLabels, fmt.Sprintf("segmentIndex=%d(第%d章:%s)", idx, idx+1, chapterTitleByIdx[idx]))
@@ -642,33 +1417,40 @@ func (s *Server) canvasNovelBibleBatchPlan(w http.ResponseWriter, r *http.Reques
 			userMsg.WriteString("\n" + roster)
 		}
 	}
-	if anchorTextForPrompt.Len() > 0 {
-		userMsg.WriteString("\n" + anchorTextForPrompt.String())
+	if anchorPromptText != "" {
+		userMsg.WriteString("\n" + anchorPromptText)
 	}
-	if probeCtx := BuildLookaheadProbeContext(meta, content, segs[len(segs)-1], 25); probeCtx != "" {
+	probeWindow := 25
+	if budgetOverride > 0 {
+		probeWindow = 10
+	}
+	if probeCtx := BuildLookaheadProbeContext(env.meta, env.content, segs[len(segs)-1], probeWindow); probeCtx != "" {
 		userMsg.WriteString("\n" + probeCtx)
 	}
 	userMsg.WriteString("\n【本次目标章节原文】\n" + chaptersBuf.String())
 
-	scanStart := time.Now()
-	llmCtx, cancelLLM := context.WithTimeout(ctx, 110*time.Second)
+	timeout := batchBibleCallTimeout
+	if budgetOverride > 0 && batchBibleCompactTimeout > 0 {
+		timeout = batchBibleCompactTimeout
+	}
+	llmCtx, cancelLLM := context.WithTimeout(ctx, timeout)
 	defer cancelLLM()
 	chatRes, err := s.executeHostChatWithJSONFallback(llmCtx, hostChatRequest{
-		ModelRef:   strings.TrimSpace(req.ModelRef),
+		ModelRef:   env.modelRef,
 		Scene:      "canvas",
 		Capability: "text",
-		System:     sysPrompt,
+		System:     env.sysPrompt,
 		Messages:   []providers.ChatMessage{{Role: "user", Content: userMsg.String()}},
 		JSONMode:   true,
 	})
 	if err != nil {
 		if ctx.Err() == context.Canceled {
-			return nil, bad("已取消跨章圣经扫描")
+			return nil, nil, ctx.Err()
 		}
 		if llmCtx.Err() == context.DeadlineExceeded {
-			return nil, bad("AI 跨章扫描超时（超过 110 秒），建议减少单次章节数（如 2~3 章）或在左侧切换更快的文本模型后重试")
+			return nil, nil, context.DeadlineExceeded
 		}
-		return nil, err
+		return nil, nil, err
 	}
 	raw := strings.TrimSpace(asString(chatRes["text"]))
 	cand := stripJSONCandidate(raw)
@@ -685,23 +1467,23 @@ func (s *Server) canvasNovelBibleBatchPlan(w http.ResponseWriter, r *http.Reques
 		ContinuityWarnings []BatchPlanContinuityWarning `json:"continuityWarnings"`
 	}
 	if uErr := json.Unmarshal([]byte(cand), &parsed); uErr != nil {
-		return nil, bad("AI 跨章圣经规划返回格式异常，请重试（" + firstNRunes(raw, 80) + "）")
+		return nil, chatRes["model"], fmt.Errorf("%w: AI 跨章圣经规划返回格式异常（%s）", errBatchScanBadJSON, firstNRunes(raw, 80))
 	}
 
-	// Ground & enrich every character/prop/scene against the real NovelProject.Vault
+	// Ground & enrich every character/prop/scene against the rolling vault while recording real origVault IsExisting
 	plan := BatchBiblePlanPayload{
-		BookID:         bookID,
-		Title:          meta.Title,
-		Genre:          firstStr(strings.TrimSpace(parsed.Genre), func() string { if proj != nil { return proj.Genre }; return "" }()),
-		EraSpec:        firstStr(strings.TrimSpace(parsed.EraSpec), func() string { if proj != nil { return proj.EraSpec }; return "" }()),
-		WorldSummary:   firstStr(strings.TrimSpace(parsed.WorldSummary), func() string { if proj != nil { return proj.WorldSummary }; return "" }()),
+		BookID:         env.bookID,
+		Title:          env.meta.Title,
+		Genre:          firstStr(strings.TrimSpace(parsed.Genre), func() string { if env.proj != nil { return env.proj.Genre }; return "" }()),
+		EraSpec:        firstStr(strings.TrimSpace(parsed.EraSpec), func() string { if env.proj != nil { return env.proj.EraSpec }; return "" }()),
+		WorldSummary:   firstStr(strings.TrimSpace(parsed.WorldSummary), func() string { if env.proj != nil { return env.proj.WorldSummary }; return "" }()),
 		SegmentIndices: segs,
 		Anchor:         anchorInfo,
 		Summary:        strings.TrimSpace(parsed.Summary),
 	}
-	if proj != nil {
-		plan.ProjectID = proj.ID
-		plan.Style = firstStr(proj.Style, proj.Vault.Style)
+	if env.proj != nil {
+		plan.ProjectID = env.proj.ID
+		plan.Style = firstStr(env.proj.Style, env.proj.Vault.Style)
 	}
 
 	charIDAlias := map[string]string{} // LLM id / name -> canonical plan character ID
@@ -717,6 +1499,7 @@ func (s *Server) canvasNovelBibleBatchPlan(w http.ResponseWriter, r *http.Reques
 		}
 		origID := strings.TrimSpace(c.ID)
 		matched := matchVaultCharacter(vault, origID, name, c.Aliases)
+		origMatched := matchVaultCharacter(origVault, origID, name, c.Aliases)
 		item := BatchPlanCharacter{
 			Name:         name,
 			Aliases:      cleanStringList(c.Aliases, 8),
@@ -727,7 +1510,7 @@ func (s *Server) canvasNovelBibleBatchPlan(w http.ResponseWriter, r *http.Reques
 			Approved:     true,
 		}
 		if matched != nil {
-			item.IsExisting = true
+			item.IsExisting = origMatched != nil
 			item.ID = matched.ID
 			item.Name = firstStr(matched.Name, name)
 			if item.RoleTag == "" {
@@ -739,7 +1522,9 @@ func (s *Server) canvasNovelBibleBatchPlan(w http.ResponseWriter, r *http.Reques
 			if item.Appearance == "" {
 				item.Appearance = matched.Appearance
 			}
-			item.ExistingLooks = append([]NovelCharacterLook(nil), matched.Looks...)
+			if origMatched != nil {
+				item.ExistingLooks = append([]NovelCharacterLook(nil), origMatched.Looks...)
+			}
 			for _, exLk := range matched.Looks {
 				lookIDAlias[item.ID+"::"+strings.ToLower(exLk.ID)] = exLk.ID
 				lookIDAlias[item.ID+"::"+strings.ToLower(exLk.Label)] = exLk.ID
@@ -757,10 +1542,13 @@ func (s *Server) canvasNovelBibleBatchPlan(w http.ResponseWriter, r *http.Reques
 			charIDAlias[strings.ToLower(al)] = item.ID
 		}
 
-		// Filter & normalize proposedLooks (skip duplicates that already exist in ExistingLooks)
-		nextLookNum := len(item.ExistingLooks) + 1
-		if nextLookNum < 2 && !item.IsExisting {
-			// For brand-new characters, look_1 is their default appearance; proposed looks start at look_2 unless no default
+		// Filter & normalize proposedLooks (skip duplicates that already exist in matched.Looks)
+		var knownLooks []NovelCharacterLook
+		if matched != nil {
+			knownLooks = matched.Looks
+		}
+		nextLookNum := len(knownLooks) + 1
+		if nextLookNum < 2 && matched == nil {
 			nextLookNum = 2
 		}
 		for _, pl := range c.ProposedLooks {
@@ -772,8 +1560,7 @@ func (s *Server) canvasNovelBibleBatchPlan(w http.ResponseWriter, r *http.Reques
 			if lbl == "" {
 				lbl = fmt.Sprintf("造型%d", nextLookNum)
 			}
-			// If this label already exists in ExistingLooks, map alias to existing look and don't propose duplicate
-			if dup := resolveLookInCharacter(&NovelCharacter{Looks: item.ExistingLooks}, lbl); dup != nil {
+			if dup := resolveLookInCharacter(&NovelCharacter{Looks: knownLooks}, lbl); dup != nil {
 				if pl.ID != "" {
 					lookIDAlias[item.ID+"::"+strings.ToLower(strings.TrimSpace(pl.ID))] = dup.ID
 				}
@@ -824,6 +1611,7 @@ func (s *Server) canvasNovelBibleBatchPlan(w http.ResponseWriter, r *http.Reques
 		}
 		lookupID := firstStr(strings.TrimSpace(p.MergeIntoID), strings.TrimSpace(p.ID))
 		matched := matchVaultProp(vault, lookupID, name, p.Aliases)
+		origMatched := matchVaultProp(origVault, lookupID, name, p.Aliases)
 		var revCopy *int
 		if p.RevealedAtSegment != nil && *p.RevealedAtSegment >= 0 {
 			v := *p.RevealedAtSegment
@@ -840,10 +1628,9 @@ func (s *Server) canvasNovelBibleBatchPlan(w http.ResponseWriter, r *http.Reques
 			Approved:          true,
 		}
 		if matched != nil {
-			item.IsExisting = true
+			item.IsExisting = origMatched != nil
 			item.ID = matched.ID
-			item.HasLockedRef = len(matched.RefSpecs) > 0
-			// True-name promotion: Vault had placeholder (e.g. "墨大夫的旧书") and now revealed as "长生经" (#382)!
+			item.HasLockedRef = origMatched != nil && len(origMatched.RefSpecs) > 0
 			if !strings.EqualFold(strings.TrimSpace(matched.Name), name) &&
 				(strings.TrimSpace(p.MergeIntoID) != "" || (isDescriptivePlaceholderPropName(matched.Name) && !isDescriptivePlaceholderPropName(name))) {
 				item.MergeIntoID = matched.ID
@@ -851,7 +1638,6 @@ func (s *Server) canvasNovelBibleBatchPlan(w http.ResponseWriter, r *http.Reques
 				item.Name = name
 				item.Aliases = cleanStringList(append(append([]string{matched.Name}, matched.Aliases...), item.Aliases...), 8)
 				if item.HasLockedRef && !p.RedrawRef && item.Inscription != "" && matched.Inscription == "" {
-					// Default-suggest redraw when old placeholder ref lacked the newly revealed inscription!
 					item.RedrawRef = true
 				}
 			} else {
@@ -885,6 +1671,7 @@ func (s *Server) canvasNovelBibleBatchPlan(w http.ResponseWriter, r *http.Reques
 			continue
 		}
 		matched := matchVaultScene(vault, sc.ID, name)
+		origMatched := matchVaultScene(origVault, sc.ID, name)
 		item := BatchPlanScene{
 			Name:        name,
 			Scope:       normalizeBatchAssetScope(sc.Scope, "arc"),
@@ -892,7 +1679,7 @@ func (s *Server) canvasNovelBibleBatchPlan(w http.ResponseWriter, r *http.Reques
 			Approved:    true,
 		}
 		if matched != nil {
-			item.IsExisting = true
+			item.IsExisting = origMatched != nil
 			item.ID = matched.ID
 			item.Name = matched.Name
 			if item.Description == "" {
@@ -1012,11 +1799,7 @@ func (s *Server) canvasNovelBibleBatchPlan(w http.ResponseWriter, r *http.Reques
 		plan.ContinuityWarnings = []BatchPlanContinuityWarning{}
 	}
 
-	return map[string]any{
-		"plan":      plan,
-		"model":     chatRes["model"],
-		"elapsedMs": time.Since(scanStart).Milliseconds(),
-	}, nil
+	return &plan, chatRes["model"], nil
 }
 
 // POST /api/canvas/novel/bible/batch-apply

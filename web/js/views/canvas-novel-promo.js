@@ -9796,9 +9796,15 @@ export function createNovelPromoController({
     let lastError = "";
     let scanModelRef = String(sNode?.modelRef || modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "").trim();
     let scanAbortCtrl = null;
+    let scanRunSeq = 0;
     let scanStartedAt = 0;
     let scanTickTimer = null;
     let scanElapsedSec = 0;
+    let scanBatchIndex = 0;
+    let scanBatchTotal = 0;
+    let scanCurrentChunk = [];
+    let scanBisectCount = 0;
+    let scanLiveStats = "";
     let lastScanMeta = null;
     let chatBusy = false;
     let chatAbortCtrl = null;
@@ -9819,8 +9825,9 @@ export function createNovelPromoController({
       }
     };
     const abortActiveScan = ({ silent = false } = {}) => {
+      scanRunSeq += 1;
       if (scanAbortCtrl) {
-        try { scanAbortCtrl.abort(); } catch {}
+        try { scanAbortCtrl.abort(new Error("user_cancel")); } catch {}
         scanAbortCtrl = null;
       }
       stopScanTimer();
@@ -9871,99 +9878,198 @@ export function createNovelPromoController({
       return opts;
     };
 
+    const formatChapterSpan = (indices) => {
+      const list = Array.isArray(indices) ? indices : [];
+      if (!list.length) return "";
+      if (list.length <= 6) return `第 ${list.map((i) => i + 1).join("、")} 章`;
+      return `第 ${list[0] + 1}~${list[list.length - 1] + 1} 章（共 ${list.length} 章）`;
+    };
+
     const runBatchScan = async () => {
       const sel = getSortedSelected();
       if (!sel.length) {
         toast("请先在顶部选择至少 1 个目标章节");
         return;
       }
-      if (sel.length > 10) {
-        toast("单次跨章规划建议选择 1~10 章（最佳窗口 3~5 章）");
+      if (sel.length > 100) {
+        toast("单次跨章规划最多支持 100 章，请分批勾选");
         return;
       }
       abortActiveScan({ silent: true });
-      const ctrl = new AbortController();
-      scanAbortCtrl = ctrl;
+      const myRunSeq = ++scanRunSeq;
+      const BATCH_CHUNK_SIZE = 2;
+      const queue = [];
+      for (let i = 0; i < sel.length; i += BATCH_CHUNK_SIZE) {
+        queue.push(sel.slice(i, i + BATCH_CHUNK_SIZE));
+      }
+
       scanning = true;
       lastError = "";
       scanStartedAt = Date.now();
       scanElapsedSec = 0;
-      const clientTimeoutId = setTimeout(() => {
-        try { ctrl.abort(new Error("client_timeout")); } catch {}
-      }, 125000);
-      scanTickTimer = setInterval(() => {
-        if (!scanning) {
-          stopScanTimer();
-          return;
-        }
+      scanBatchIndex = 1;
+      scanBatchTotal = queue.length;
+      scanCurrentChunk = queue[0] || [];
+      scanBisectCount = 0;
+      scanLiveStats = "";
+      let completedBatches = 0;
+      let chunkStartedAt = Date.now();
+
+      const updateScanProgressUI = () => {
+        if (!scanning || destroyed) return;
         scanElapsedSec = Math.max(0, Math.floor((Date.now() - scanStartedAt) / 1000));
+        const chunkElapsed = Math.max(0, Math.floor((Date.now() - chunkStartedAt) / 1000));
         const clockEl = mainEl.querySelector("[data-batch-scan-elapsed]");
         const stageEl = mainEl.querySelector("[data-batch-scan-stage]");
         const fillEl = mainEl.querySelector("[data-batch-scan-fill]");
-        if (clockEl) clockEl.textContent = `已耗时 ${scanElapsedSec}s`;
+        const metaEl = mainEl.querySelector("[data-batch-scan-meta]");
+        const totalBatches = Math.max(1, scanBatchTotal);
+        const chunkLabel = formatChapterSpan(scanCurrentChunk);
+        if (clockEl) clockEl.textContent = `第 ${Math.min(scanBatchIndex, totalBatches)}/${totalBatches} 批 · 已耗时 ${scanElapsedSec}s`;
         if (stageEl) {
-          if (scanElapsedSec < 5) stageEl.textContent = "① 正在读取所选章节正文、全书资产总库与只读衔接锚点…";
-          else if (scanElapsedSec < 18) stageEl.textContent = "② 模型正在跨章识别人物别名、评估需要新建的多造型（Look）…";
-          else if (scanElapsedSec < 40) stageEl.textContent = "③ 模型正在编排分章造型调度表、章末状态快照与衔接校对告警…";
-          else stageEl.textContent = `④ 模型仍在深度推理中（已等待 ${scanElapsedSec}s，可随时点「取消扫描」换更快的文本模型或减少章数）…`;
+          const bisectHint = scanBisectCount > 0 ? `（已自动二分降级 ${scanBisectCount} 次防超时）` : "";
+          const statsHint = scanLiveStats ? ` · ${scanLiveStats}` : "";
+          if (chunkElapsed < 4) {
+            stageEl.textContent = `① 正在分段扫描 ${chunkLabel}，携带前序角色库与只读衔接锚点…${statsHint}${bisectHint}`;
+          } else if (chunkElapsed < 20) {
+            stageEl.textContent = `② 正在抽取 ${chunkLabel} 人物/造型调度、道具真名与章末状态快照…${statsHint}${bisectHint}`;
+          } else {
+            stageEl.textContent = `③ 当前批次（${chunkLabel}）模型深度推理中（本批已等 ${chunkElapsed}s，超时会自动二分单章精简重试）…${statsHint}${bisectHint}`;
+          }
         }
         if (fillEl) {
-          const pct = Math.min(94, Math.round(12 + (1 - Math.exp(-scanElapsedSec / 22)) * 82));
+          const basePct = (completedBatches / totalBatches) * 92;
+          const withinChunk = (1 - Math.exp(-chunkElapsed / 18)) * (92 / totalBatches) * 0.88;
+          const pct = Math.min(96, Math.max(8, Math.round(basePct + withinChunk)));
           fillEl.style.width = `${pct}%`;
         }
+        if (metaEl) {
+          const aIdxNow = resolveAnchorIndex();
+          metaEl.textContent = `模型：${scanModelRef || "默认画布文本模型"} · 初始锚点：${aIdxNow >= 0 ? `第 ${aIdxNow + 1} 章（只读）` : "无前置锚点"} · 滚动微窗口分段（每批 ${BATCH_CHUNK_SIZE} 章自动衔接，超时自动二分单章）`;
+        }
+      };
+
+      scanTickTimer = setInterval(() => {
+        if (!scanning || myRunSeq !== scanRunSeq) {
+          stopScanTimer();
+          return;
+        }
+        updateScanProgressUI();
       }, 1000);
       paintAll();
+
+      let accumulatedPlan = null;
+      let curAnchor = resolveAnchorIndex();
+      let totalWindowsScanned = 0;
+      let lastModel = "";
       try {
-        const aIdx = resolveAnchorIndex();
-        const rawResp = await fetch("/api/canvas/novel/bible/batch-plan", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "X-Handraw-Token": getToken(),
-          },
-          body: JSON.stringify({
-            bookId: effBookId,
-            projectId: getActiveProjectId() || overview?.project?.id || "",
-            segmentIndices: sel,
-            anchorSegmentIndex: aIdx,
-            modelRef: scanModelRef,
-          }),
-          signal: ctrl.signal,
-        });
-        const rawTxt = await rawResp.text();
-        let res = null;
-        try { res = rawTxt ? JSON.parse(rawTxt) : null; } catch {}
-        if (!rawResp.ok) {
-          throw new Error(res?.error || res?.message || `跨章扫描失败 (HTTP ${rawResp.status})`);
+        while (queue.length > 0) {
+          if (destroyed || myRunSeq !== scanRunSeq) return;
+          const chunk = queue.shift();
+          scanBatchIndex = completedBatches + 1;
+          scanBatchTotal = completedBatches + 1 + queue.length;
+          scanCurrentChunk = chunk;
+          chunkStartedAt = Date.now();
+          updateScanProgressUI();
+
+          const ctrl = new AbortController();
+          scanAbortCtrl = ctrl;
+          // 220s per 1~2 chapter micro-batch so backend has full budget for bisection + compact retry
+          const chunkTimeoutId = setTimeout(() => {
+            try { ctrl.abort(new Error("client_timeout")); } catch {}
+          }, 220000);
+          try {
+            const rawResp = await fetch("/api/canvas/novel/bible/batch-plan", {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "X-Handraw-Token": getToken(),
+              },
+              body: JSON.stringify({
+                bookId: effBookId,
+                projectId: getActiveProjectId() || overview?.project?.id || "",
+                segmentIndices: chunk,
+                anchorSegmentIndex: curAnchor,
+                carryPlan: accumulatedPlan || undefined,
+                modelRef: scanModelRef,
+              }),
+              signal: ctrl.signal,
+            });
+            const rawTxt = await rawResp.text();
+            let res = null;
+            try { res = rawTxt ? JSON.parse(rawTxt) : null; } catch {}
+            if (!rawResp.ok) {
+              throw new Error(res?.error || res?.message || `跨章扫描失败 (HTTP ${rawResp.status})`);
+            }
+            if (!res?.plan) throw new Error("未返回有效跨章规划结果");
+            accumulatedPlan = res.plan;
+            totalWindowsScanned += Number(res?.windowsScanned || 1);
+            if (res?.model) lastModel = res.model;
+            curAnchor = chunk[chunk.length - 1];
+            completedBatches += 1;
+            const chCount = accumulatedPlan.characters?.length || 0;
+            const lkCount = (accumulatedPlan.characters || []).reduce((n, c) => n + (c.proposedLooks?.length || 0), 0);
+            const prCount = accumulatedPlan.props?.length || 0;
+            scanLiveStats = `已累计 ${chCount} 人物 / ${lkCount} 套新造型 / ${prCount} 道具`;
+            updateScanProgressUI();
+          } catch (chunkErr) {
+            if (ctrl.signal.aborted) {
+              if (ctrl.signal.reason?.message === "client_timeout") {
+                if (chunk.length > 1) {
+                  // Frontend adaptive bisection safety net: split timed-out 2-chapter chunk into single chapters
+                  const mid = Math.floor(chunk.length / 2);
+                  queue.unshift(chunk.slice(mid));
+                  queue.unshift(chunk.slice(0, mid));
+                  scanBisectCount += 1;
+                  scanBatchTotal = completedBatches + queue.length;
+                  updateScanProgressUI();
+                  continue;
+                }
+                throw new Error(`第 ${chunk[0] + 1} 章等待超时，建议在顶部切换响应更快的文本模型后重试`);
+              }
+              return;
+            }
+            throw chunkErr;
+          } finally {
+            clearTimeout(chunkTimeoutId);
+            if (scanAbortCtrl === ctrl) scanAbortCtrl = null;
+          }
         }
-        plan = res?.plan || null;
+
+        if (destroyed || myRunSeq !== scanRunSeq) return;
+        plan = accumulatedPlan;
         if (!plan) throw new Error("未返回有效跨章规划结果");
         if (!plan.style) {
           plan.style = resolveCanonicalNovelStyle(bNode, dNode) || overview?.project?.style || "";
         }
         lastScanMeta = {
-          model: res?.model || scanModelRef || "默认文本模型",
-          elapsedSec: res?.elapsedMs ? (res.elapsedMs / 1000).toFixed(1) : String(Math.max(1, Math.floor((Date.now() - scanStartedAt) / 1000))),
+          model: lastModel || scanModelRef || "默认文本模型",
+          elapsedSec: ((Date.now() - scanStartedAt) / 1000).toFixed(1),
+          windowsScanned: totalWindowsScanned,
         };
-        toast(`✨ AI 跨章角色与造型规划完成（耗时 ${lastScanMeta.elapsedSec}s）：${plan.characters?.length || 0} 人物 · ${(plan.characters || []).reduce((n, c) => n + (c.proposedLooks?.length || 0), 0)} 套新造型建议`);
+        const totalLooks = (plan.characters || []).reduce((n, c) => n + (c.proposedLooks?.length || 0), 0);
+        toast(`✨ AI 跨章角色与造型规划完成（${sel.length} 章 · ${totalWindowsScanned} 批滚动 · 耗时 ${lastScanMeta.elapsedSec}s）：${plan.characters?.length || 0} 人物 · ${totalLooks} 套新造型建议`);
       } catch (e) {
-        if (ctrl.signal.aborted) {
-          if (ctrl.signal.reason?.message === "client_timeout") {
-            lastError = "AI 跨章扫描等待超时（超过 125 秒）。建议减少单次章节数（如 2~3 章）或在顶部切换更快的文本模型后重试。";
-            toast(lastError);
-          } else {
-            lastError = "";
+        if (myRunSeq !== scanRunSeq) return;
+        const errMsg = e?.message || "跨章扫描失败，请重试";
+        if (accumulatedPlan && Array.isArray(accumulatedPlan.chapterSchedules) && accumulatedPlan.chapterSchedules.length > 0) {
+          plan = accumulatedPlan;
+          if (!plan.style) {
+            plan.style = resolveCanonicalNovelStyle(bNode, dNode) || overview?.project?.style || "";
           }
+          lastError = "";
+          toast(`已完成前 ${accumulatedPlan.chapterSchedules.length} 章规划，后续章节中断：${errMsg}`);
         } else {
-          lastError = e?.message || "跨章扫描失败，请重试";
+          lastError = errMsg;
           toast(lastError);
         }
       } finally {
-        clearTimeout(clientTimeoutId);
-        if (scanAbortCtrl === ctrl) scanAbortCtrl = null;
-        stopScanTimer();
-        scanning = false;
-        paintAll();
+        if (myRunSeq === scanRunSeq) {
+          scanAbortCtrl = null;
+          stopScanTimer();
+          scanning = false;
+          if (!destroyed) paintAll();
+        }
       }
     };
 
@@ -10150,8 +10256,8 @@ export function createNovelPromoController({
             if (scanning) return;
             userCustomizedSegs = true;
             if (isSel) selectedSet.delete(sg.index);
-            else if (selectedSet.size < 10) selectedSet.add(sg.index);
-            else toast("单次规划窗口最多选 10 章（建议 3~5 章）");
+            else if (selectedSet.size < 100) selectedSet.add(sg.index);
+            else toast("单次规划窗口最多选 100 章（系统自动按每批 2 章滚动分段扫描）");
             paintHeader();
             paintTopBar();
           },
@@ -10572,13 +10678,15 @@ export function createNovelPromoController({
       }
       mainEl.hidden = false;
       if (scanning) {
-        const pct = Math.min(94, Math.round(12 + (1 - Math.exp(-scanElapsedSec / 22)) * 82));
+        const totalBatches = Math.max(1, scanBatchTotal);
+        const pct = Math.min(96, Math.max(8, Math.round(((Math.max(0, scanBatchIndex - 1)) / totalBatches) * 92 + 8)));
+        const chunkLabel = formatChapterSpan(scanCurrentChunk);
         mainEl.appendChild(
           el("div", { class: "pc-cast-plan-drawer" },
             el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px" } },
-              el("strong", { style: { fontSize: "14px", color: "var(--accent)" } }, `⚡ AI 正在跨章规划第 ${sel.map((i) => i + 1).join("、")} 章角色、多造型、道具与场景…`),
+              el("strong", { style: { fontSize: "14px", color: "var(--accent)" } }, `⚡ AI 正在跨章滚动规划 ${formatChapterSpan(sel)} 角色、多造型、道具与场景…`),
               el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
-                el("span", { class: "badge badge-accent mono", "data-batch-scan-elapsed": "1" }, `已耗时 ${scanElapsedSec}s`),
+                el("span", { class: "badge badge-accent mono", "data-batch-scan-elapsed": "1" }, `第 ${Math.min(scanBatchIndex, totalBatches)}/${totalBatches} 批 · 已耗时 ${scanElapsedSec}s`),
                 el("button", { type: "button", class: "btn btn-sm btn-danger", onClick: () => abortActiveScan() }, "⏹ 取消")
               )
             ),
@@ -10586,10 +10694,10 @@ export function createNovelPromoController({
               el("div", { class: "pc-xhs-progress-fill", "data-batch-scan-fill": "1", style: { width: `${pct}%`, transition: "width 0.6s ease" } })
             ),
             el("div", { class: "muted", style: { fontSize: "12px", lineHeight: "1.5" }, "data-batch-scan-stage": "1" },
-              "① 正在读取所选章节正文、既有设定与前章只读衔接锚点…"
+              `① 正在分段扫描 ${chunkLabel || formatChapterSpan(sel)}，携带前序角色库与只读衔接锚点…${scanLiveStats ? ` · ${scanLiveStats}` : ""}`
             ),
-            el("div", { class: "muted mono", style: { fontSize: "11px" } },
-              `模型：${scanModelRef || "默认画布文本模型"} · 锚点：${aIdx >= 0 ? `第 ${aIdx + 1} 章（只读）` : "无前置锚点"} · 最长限时 110s`
+            el("div", { class: "muted mono", style: { fontSize: "11px" }, "data-batch-scan-meta": "1" },
+              `模型：${scanModelRef || "默认画布文本模型"} · 初始锚点：${aIdx >= 0 ? `第 ${aIdx + 1} 章（只读）` : "无前置锚点"} · 滚动微窗口分段（每批 2 章自动衔接，超时自动二分单章）`
             )
           )
         );
