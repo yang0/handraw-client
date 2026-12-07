@@ -321,6 +321,7 @@ globalThis.localStorage = {
 };
 globalThis.sessionStorage = globalThis.localStorage;
 globalThis.document = {
+  cookie: "",
   createElement: (tag) => new FakeEl(tag),
   createTextNode: (txt) => new FakeText(txt),
   createDocumentFragment: () => new FakeEl("fragment"),
@@ -369,6 +370,33 @@ globalThis.fetch = async (url) => {
     };
   } else if (u.includes("/api/canvas/novel/books")) {
     body = { books: [] };
+  } else if (u.includes("/api/canvas/novel/projects/proj_1")) {
+    body = {
+      project: {
+        id: "proj_1",
+        title: "凡人修仙传",
+        style: "USR-S42A5E3423F",
+        bookId: "book_1",
+        vault: {
+          title: "凡人修仙传",
+          style: "USR-S42A5E3423F",
+          characters: [{ id: "char_1", name: "韩立", roleTag: "主角", appearance: "皮肤微黑少年" }],
+        },
+        chapters: [
+          {
+            id: "seg_1",
+            seq: 2,
+            segmentIndex: 1,
+            storyCore: "三叔一句每月一两银子送韩立走出山村",
+            episodes: [{ id: "ep_saved_1", topic: "十岁那年三叔一句每月一两银子，把我送出了山村", imageCount: 8, enabled: true }],
+            chapterBible: {
+              style: "USR-S42A5E3423F",
+              characters: [{ id: "char_1", name: "韩立", roleTag: "主角", appearance: "皮肤微黑少年" }],
+            },
+          },
+        ],
+      },
+    };
   } else if (u.includes("/api/canvas/novel/projects")) {
     body = { projects: [] };
   } else if (u.includes("/api/canvas/novel/series-overview")) {
@@ -524,6 +552,52 @@ for (const [label, runMode, populated] of [
   runPass("initial");
   await new Promise((r) => setTimeout(r, 30));
   runPass("hydrated");
+}
+
+// Regression test (#404): reopening or mounting a chapter after restart when style is already set
+// must STILL fetch project detail and restore persisted chapter decomposition into sNode.episodes!
+{
+  const state = makeState("single", true);
+  const [bk, ns, bib] = state.graph.nodes;
+  bk.style = "USR-S42A5E3423F";
+  bk.sliceSegmentStart = 1;
+  bk.sliceSegmentEnd = 1;
+  ns.sliceSegmentStart = 1;
+  ns.sliceSegmentEnd = 1;
+  ns.episodes = [];
+  bib.characters = [];
+  bib.props = [];
+  bib.scenes = [];
+  const ctrl = mod.createNovelPromoController({
+    state,
+    data: { styles: [{ code: "USR-S42A5E3423F", name: "自定义画风" }], layouts: [{ code: "SB-002", name: "四格漫剧" }], models: [] },
+    xhsBatch: {
+      getBatchDetail: () => null,
+      refreshBatchDetail: async () => null,
+      renderStyleChip: () => new FakeEl("button"),
+      resolveTopicImages: () => [],
+      openReviewStudio: noop,
+      closeReviewStudio: noop,
+      openAutopilotModal: noop,
+      startOrSyncBatch: noop,
+      pauseBatch: noop,
+      resumeBatch: noop,
+      startBatch: async () => {},
+    },
+    renderWorkspace: noop,
+    recordEdit: noop,
+    saveCanvas: async () => {},
+    openCanvasById: async () => true,
+    loadTextModels: async () => ({ models: [], defaultModel: "" }),
+    getTextModelRef: () => "",
+    setTextModelRef: noop,
+  });
+  ctrl.syncBookPipelineDownstream();
+  await new Promise((r) => setTimeout(r, 40));
+  if (!Array.isArray(ns.episodes) || ns.episodes.length !== 1 || !String(ns.episodes[0].topic || "").includes("三叔")) {
+    console.error("FAILED [#404] expected syncBookPipelineDownstream to restore persisted chapter episodes after restart, got:", ns.episodes);
+    process.exit(1);
+  }
 }
 console.log("ALL_NOVEL_NODE_RENDERERS_OK");
 `

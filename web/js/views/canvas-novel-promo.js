@@ -1088,6 +1088,69 @@ export function createNovelPromoController({
     return null;
   }
 
+  function findPersistedChapterInProject(proj, { segmentIndex = -1, sliceLabel = "" } = {}) {
+    if (!proj?.chapters?.length) return null;
+    const cleanLbl = String(sliceLabel || "").split("（")[0].trim();
+    return proj.chapters.find((ch) => {
+      if (segmentIndex >= 0 && Number.isFinite(Number(ch.segmentIndex)) && Number(ch.segmentIndex) === segmentIndex) return true;
+      if (segmentIndex >= 0 && ch.segmentIndex === undefined && ch.seq === segmentIndex + 1 && (ch.episodes?.length || ch.batchId)) return true;
+      if (cleanLbl && String(ch.sliceLabel || ch.title || "").split("（")[0].trim() === cleanLbl && (ch.episodes?.length || ch.batchId)) return true;
+      return false;
+    }) || null;
+  }
+
+  // Hydrate persisted chapter decomposition (episodes/storyCore/pacingReason + chapterBible/batchId)
+  // onto Node 2/3/4 whenever mounting a book or reopening a canvas after restart (#404).
+  function hydratePersistedChapterWorkFromProject(bkNode, sNode, bNode, dNode, proj, { force = false, sliceText = "" } = {}) {
+    if (!proj?.chapters?.length || !sNode) return null;
+    const segIdx = Number.isFinite(Number(bkNode?.sliceSegmentStart)) && Number(bkNode?.sliceSegmentStart) >= 0
+      ? Number(bkNode.sliceSegmentStart)
+      : (Number.isFinite(Number(sNode.sliceSegmentStart)) && Number(sNode.sliceSegmentStart) >= 0 ? Number(sNode.sliceSegmentStart) : -1);
+    const sliceLbl = String(bkNode?.sliceLabel || sNode.sliceLabel || "");
+    const hit = findPersistedChapterInProject(proj, { segmentIndex: segIdx, sliceLabel: sliceLbl });
+    if (!hit) return null;
+
+    let restoredEps = 0;
+    const hasLocalEps = Array.isArray(sNode.episodes) && sNode.episodes.length > 0;
+    if ((force || (!hasLocalEps && !sNode.userClearedEpisodes)) && Array.isArray(hit.episodes) && hit.episodes.length > 0) {
+      sNode.episodes = JSON.parse(JSON.stringify(hit.episodes)).map((ep, idx) => ({
+        ...ep,
+        index: idx,
+        enabled: ep.enabled !== false,
+      }));
+      sNode.userClearedEpisodes = false;
+      sNode.aiStoryCore = String(hit.storyCore || sNode.aiStoryCore || "");
+      sNode.aiPacingReason = String(hit.pacingReason || sNode.aiPacingReason || "");
+      if (sNode.novelText || sliceText) {
+        sNode.lastAnalyzedTextSig = computeNovelTextSig(sNode.novelText || sliceText);
+      }
+      sNode.incrementalBible = true;
+      if (hit.id) sNode.chapterId = hit.id;
+      if (hit.seq) sNode.chapterSeq = Math.max(1, Number(hit.seq));
+      if (bkNode) {
+        if (hit.id) bkNode.chapterId = hit.id;
+        if (hit.seq) bkNode.chapterSeq = Math.max(1, Number(hit.seq));
+      }
+      restoredEps = sNode.episodes.length;
+    }
+
+    if (bNode && hit.chapterBible && (force || (!bNode.userClearedBible && !((bNode.characters?.length || 0) + (bNode.props?.length || 0) + (bNode.scenes?.length || 0))))) {
+      applyScopedProjectBibleToNode(bNode, hit.chapterBible);
+      if (proj.vault) mergeBibleVoiceDonations(bNode, proj.vault);
+      bNode.chapterScopedTextSig = computeNovelTextSig(sNode.novelText || sliceText || "");
+    }
+
+    if (dNode && !dNode.batchId && hit.batchId && (force || restoredEps > 0)) {
+      dNode.batchId = String(hit.batchId || "");
+      state.activeBatchId = dNode.batchId;
+      if (dNode.batchId && xhsBatch?.refreshBatchDetail) {
+        void xhsBatch.refreshBatchDetail(dNode.batchId).then(() => renderWorkspace());
+      }
+    }
+
+    return { hit, restoredEps };
+  }
+
   function syncBookNodeDownstream(bkNode, sNode = null, bNode = null) {
     if (!bkNode) return;
     const { sNode: defS, bNode: defB, dNode: defD } = getGraphNovelNodes();
@@ -1128,6 +1191,9 @@ export function createNovelPromoController({
         if (bkNode.sliceLabel) s.sliceLabel = bkNode.sliceLabel;
       }
       if (bkNode.chapterSeq) s.chapterSeq = Math.max(1, Number(bkNode.chapterSeq));
+      if (cachedProj?.chapters?.length) {
+        hydratePersistedChapterWorkFromProject(bkNode, s, b, d, cachedProj, { force: false });
+      }
     }
     if (b) {
       const bkTitleClean = String(bkNode.novelTitle || "").trim();
@@ -1186,7 +1252,8 @@ export function createNovelPromoController({
         d.style1 = b?.style || inheritedStyle;
         d.styleUserPicked = true;
       }
-    } else if (pid && !cachedProj && !inflightProjectLoads.has(pid)) {
+    }
+    if (pid && !cachedProj && !inflightProjectLoads.has(pid)) {
       void loadProjectDetail(pid).then((loaded) => {
         if (loaded) renderWorkspace();
       });
@@ -3634,10 +3701,11 @@ export function createNovelPromoController({
                         node.multiStartSeg = -1;
                         node.multiEndSeg = -1;
                       }
+                      let loadedBookProj = null;
                       if (bookHist.projectId) {
                         node.projectId = bookHist.projectId;
                         if (sNode) sNode.projectId = bookHist.projectId;
-                        void loadProjectDetail(bookHist.projectId);
+                        loadedBookProj = await loadProjectDetail(bookHist.projectId, { force: true });
                       } else if (switchedBook || bibleMismatched) {
                         node.projectId = "";
                         if (sNode) sNode.projectId = "";
@@ -3657,6 +3725,7 @@ export function createNovelPromoController({
 
                       if (sNode && (switchedBook || bibleMismatched)) {
                         sNode.episodes = [];
+                        sNode.userClearedEpisodes = false;
                         sNode.aiPacingReason = "";
                         sNode.aiStoryCore = "";
                         sNode.lastAnalyzedTextSig = "";
@@ -3688,12 +3757,17 @@ export function createNovelPromoController({
                         applyCanonicalNovelStyle(bNode, inheritedStyle, { userPicked: true, dirNode: dNode });
                       }
                       applySliceResultToSourceNode(node, bk, sl);
+                      const restoredWork = loadedBookProj
+                        ? hydratePersistedChapterWorkFromProject(node, sNode, bNode, dNode, loadedBookProj, { force: true, sliceText: String(sl?.text || "") })
+                        : null;
                       syncBookNodeDownstream(node, sNode, bNode);
                       recordEdit(true);
                       closeModal();
-                      toast(hydratedBible
-                        ? `已挂载《${bk.title}》，下游角色设定已同步为本书设定（${hydratedBible.characters?.length || 0} 人物）${inheritedStyle ? `与画风 ${inheritedStyle}` : ""}`
-                        : `已挂载《${bk.title}》并清空旧书设定，可直接点「🎭 角色与定妆工作台」或「AI 拆解」生成本书专属设定`);
+                      toast(restoredWork?.restoredEps > 0
+                        ? `已挂载《${bk.title}》，已自动恢复「${sl?.label || "开篇"}」已存拆解分集（${restoredWork.restoredEps} 集）与本书设定，无需重复拆解`
+                        : (hydratedBible
+                            ? `已挂载《${bk.title}》，下游角色设定已同步为本书设定（${hydratedBible.characters?.length || 0} 人物）${inheritedStyle ? `与画风 ${inheritedStyle}` : ""}`
+                            : `已挂载《${bk.title}》并清空旧书设定，可直接点「🎭 角色与定妆工作台」或「AI 拆解」生成本书专属设定`));
                     } catch (e) {
                       toast(e?.message || "载入小说失败");
                     }
@@ -3843,6 +3917,7 @@ export function createNovelPromoController({
       if (sNode && (switchedBook || bibleMismatched)) {
         sNode.projectId = bookHist.projectId || "";
         sNode.episodes = [];
+        sNode.userClearedEpisodes = false;
         sNode.aiPacingReason = "";
         sNode.aiStoryCore = "";
         sNode.lastAnalyzedTextSig = "";
@@ -3870,11 +3945,20 @@ export function createNovelPromoController({
         applyCanonicalNovelStyle(bNode, inheritedStyle, { userPicked: true, dirNode: dNode });
       }
       applySliceResultToSourceNode(node, res.book, res.initialSlice);
+      let loadedImportProj = null;
+      if (bookHist.projectId) {
+        loadedImportProj = await loadProjectDetail(bookHist.projectId, { force: true });
+      }
+      const restoredImportWork = loadedImportProj
+        ? hydratePersistedChapterWorkFromProject(bookTarget || node, sNode, bNode, dNode, loadedImportProj, { force: true, sliceText: String(res.initialSlice?.text || "") })
+        : null;
       if (bookTarget) syncBookNodeDownstream(bookTarget, sNode, bNode);
       recordEdit(true);
-      toast(hydratedBible
-        ? `已导入《${newTitle}》（全书 ${formatRuneCount(res.book?.totalRunes)}），下游角色设定已同步为本书设定`
-        : `已导入《${newTitle}》（全书 ${formatRuneCount(res.book?.totalRunes)}），已清空旧书设定，可点「🎭 角色与定妆工作台」或「AI 拆解」`);
+      toast(restoredImportWork?.restoredEps > 0
+        ? `已导入《${newTitle}》，已自动恢复已存拆解分集（${restoredImportWork.restoredEps} 集）与本书设定，无需重复拆解`
+        : (hydratedBible
+            ? `已导入《${newTitle}》（全书 ${formatRuneCount(res.book?.totalRunes)}），下游角色设定已同步为本书设定`
+            : `已导入《${newTitle}》（全书 ${formatRuneCount(res.book?.totalRunes)}），已清空旧书设定，可点「🎭 角色与定妆工作台」或「AI 拆解」`));
       return true;
     } catch (e) {
       toast(e?.message || "导入小说文件失败");
@@ -3999,6 +4083,7 @@ export function createNovelPromoController({
         }
       }
       node.lastAnalyzedTextSig = curTextSig;
+      node.userClearedEpisodes = false;
       node.aiPacingReason = String(res?.pacingReason || "").trim();
       node.aiStoryCore = String(res?.storyCore || "").trim();
       if (res?.recommendedStyle) {
