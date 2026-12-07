@@ -1145,3 +1145,87 @@ func TestNovelProjectDeleteAssetConcurrentAndClearAll(t *testing.T) {
 		t.Fatalf("expected entire vault cleared, got %+v", afterAll.Project.Vault)
 	}
 }
+
+// TestNovelBibleBatchAdviseIntentRouting verifies (#413) that batch-advise classifies broad planning
+// requests as action="plan" (with optional planSpanCount) and targeted wardrobe tweaks as action="advise".
+func TestNovelBibleBatchAdviseIntentRouting(t *testing.T) {
+	srv, _ := setupTestServer(t, "http://127.0.0.1:1")
+	h := srv.Handler()
+
+	modelRef := registerMockBatchTextProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/chat/completions") {
+			http.NotFound(w, r)
+			return
+		}
+		var req struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		lastUser := ""
+		for i := len(req.Messages) - 1; i >= 0; i-- {
+			if req.Messages[i].Role == "user" {
+				lastUser = req.Messages[i].Content
+				break
+			}
+		}
+		var payload map[string]any
+		if strings.Contains(lastUser, "重新规划") || strings.Contains(lastUser, "后面4章") {
+			payload = map[string]any{
+				"action":        "plan",
+				"planSpanCount": 4,
+				"reply":         "好的，我将按你的要求为您重新规划接下来 4 章的角色、道具与场景设定。",
+				"patch":         map[string]any{},
+			}
+		} else {
+			payload = map[string]any{
+				"action": "advise",
+				"reply":  "建议给韩立新增一套外门青衣杂役造型。",
+				"patch": map[string]any{
+					"addOrUpdateLooks": []map[string]any{
+						{"characterId": "char_1", "characterName": "韩立", "label": "外门青衣杂役", "appearance": "青色粗布短褂腰系灰布带"},
+					},
+				},
+			}
+		}
+		b, _ := json.Marshal(payload)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]any{"content": string(b)}}},
+		})
+	})
+
+	rrPlanIntent := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/bible/batch-advise", map[string]any{
+		"userPrompt": "帮我按写实古风重新规划后面4章的角色和场景",
+		"modelRef":   modelRef,
+	})
+	if rrPlanIntent.Code != 200 {
+		t.Fatalf("plan intent call failed: %d %s", rrPlanIntent.Code, rrPlanIntent.Body.String())
+	}
+	var resp1 struct {
+		Action        string `json:"action"`
+		PlanSpanCount int    `json:"planSpanCount"`
+	}
+	_ = json.Unmarshal(rrPlanIntent.Body.Bytes(), &resp1)
+	if resp1.Action != "plan" || resp1.PlanSpanCount != 4 {
+		t.Fatalf("expected action=plan & planSpanCount=4, got %+v", resp1)
+	}
+
+	rrAdviseIntent := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/bible/batch-advise", map[string]any{
+		"userPrompt": "韩立进七玄门后换青衣",
+		"modelRef":   modelRef,
+	})
+	if rrAdviseIntent.Code != 200 {
+		t.Fatalf("advise intent call failed: %d %s", rrAdviseIntent.Code, rrAdviseIntent.Body.String())
+	}
+	var resp2 struct {
+		Action string                 `json:"action"`
+		Patch  *BatchBibleAdvisePatch `json:"patch"`
+	}
+	_ = json.Unmarshal(rrAdviseIntent.Body.Bytes(), &resp2)
+	if resp2.Action != "advise" || resp2.Patch == nil || len(resp2.Patch.AddOrUpdateLooks) != 1 {
+		t.Fatalf("expected action=advise with 1 look patch, got %+v", resp2)
+	}
+}

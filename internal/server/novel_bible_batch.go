@@ -3497,9 +3497,14 @@ func (s *Server) canvasNovelBibleBatchAdvise(w http.ResponseWriter, r *http.Requ
 1. **看视觉语义，不只看字面**：小说原文往往不会专门交代“某人换了衣服”，但落到漫画/动画画面上，一旦发生**身份跃迁**（如开篇山村砍柴粗布短褂 → 拜入宗门杂役/弟子穿青衣门服）、**场合切换**（居家日常 → 正式大典/比武/赴宴/潜行夜探/远行）、**季节或年龄跨度**，如果不换装在视觉上就会极度违和！请主动站在观众和美术导演视角识别这类「视觉语义隐性换装（basisKind="semantic"）」。
 2. **克制精简，区分真换装与微状态**：只对跨多镜/跨章的显著变化建议建独立造型；临时淋雨、沾泥、擦伤等直接作为 deltaNote 建议，替用户省定妆图成本。
 3. **可直接输出一键采纳补丁（patch）**：如果你的建议包含具体的新增/修改造型，或调整某章角色造型调度，请同时填在 JSON 的 patch 字段里（无具体改动时 patch 留空对象即可），方便用户一键点击应用到卡片。
+4. **自动判断意图（action）**：你必须根据用户输入自动区分两种模式：
+   - "plan"（大范围跨章规划/重扫）：当用户要求**规划后续章节、重新规划/重新提取本章或多章的全部角色/道具/场景、切换整体年代/风格重做整批设定**时，输出 "action": "plan"（若用户明确提到具体章数如“规划后面5章”可填 "planSpanCount": 5，否则填 0 沿用当前界面所选章数），reply 给出一句简短确认，patch 留空。
+   - "advise"（局部微调/排查/问答）：当用户针对已有角色调整某套造型、补充换装、修改单章调度、排查穿帮或普通咨询时，输出 "action": "advise"，并在 patch 中输出精准改动。
 
 严格只输出一个 JSON 对象，不要包含 Markdown 代码块：
 {
+  "action": "advise|plan",
+  "planSpanCount": 0,
   "reply": "给用户的清晰建议（分段分点，200字以内，说明为什么在视觉上需要这样安排）",
   "patch": {
     "addOrUpdateLooks": [
@@ -3578,21 +3583,35 @@ func (s *Server) canvasNovelBibleBatchAdvise(w http.ResponseWriter, r *http.Requ
 	cand := stripJSONCandidate(raw)
 
 	var out struct {
-		Reply string                 `json:"reply"`
-		Patch *BatchBibleAdvisePatch `json:"patch"`
+		Action        string                 `json:"action"`
+		PlanSpanCount int                    `json:"planSpanCount"`
+		Reply         string                 `json:"reply"`
+		Patch         *BatchBibleAdvisePatch `json:"patch"`
 	}
 	if uErr := json.Unmarshal([]byte(cand), &out); uErr != nil || strings.TrimSpace(out.Reply) == "" {
 		// Graceful plain-text fallback so advisor NEVER fails even if a model replies in prose!
 		out.Reply = firstStr(strings.TrimSpace(raw), "已完成分析，但未能解析为结构化补丁，请换个问法或再试一次。")
 		out.Patch = nil
 	}
-	if out.Patch != nil && len(out.Patch.AddOrUpdateLooks) == 0 && len(out.Patch.UpdateDirectives) == 0 {
+	action := strings.ToLower(strings.TrimSpace(out.Action))
+	if action != "plan" {
+		action = "advise"
+	}
+	planSpan := out.PlanSpanCount
+	if planSpan < 0 {
+		planSpan = 0
+	} else if planSpan > 100 {
+		planSpan = 100
+	}
+	if action == "plan" || (out.Patch != nil && len(out.Patch.AddOrUpdateLooks) == 0 && len(out.Patch.UpdateDirectives) == 0) {
 		out.Patch = nil
 	}
 	return map[string]any{
-		"reply":     strings.TrimSpace(out.Reply),
-		"patch":     out.Patch,
-		"model":     chatRes["model"],
-		"elapsedMs": time.Since(start).Milliseconds(),
+		"action":        action,
+		"planSpanCount": planSpan,
+		"reply":         strings.TrimSpace(out.Reply),
+		"patch":         out.Patch,
+		"model":         chatRes["model"],
+		"elapsedMs":     time.Since(start).Milliseconds(),
 	}, nil
 }

@@ -11155,10 +11155,6 @@ dialog.modal-resource-editor .modal-body {
   border-color: color-mix(in srgb, var(--accent) 50%, var(--line));
   background: color-mix(in srgb, var(--accent) 9%, var(--card, #fffdf9));
 }
-.pc-cast-ch-pill.is-anchor {
-  border-color: rgba(45, 134, 89, 0.55);
-  background: rgba(45, 134, 89, 0.11);
-}
 .pc-cast-ai-row {
   display: flex;
   align-items: center;
@@ -11264,16 +11260,26 @@ dialog.modal-resource-editor .modal-body {
 .pc-cast-hero-ta {
   width: 100%;
   resize: vertical;
-  min-height: 82px;
+  min-height: 86px;
   font-size: 13px;
   line-height: 1.55;
   padding: 10px 12px;
   border-radius: 10px;
 }
+.pc-cast-sidebar-ta {
+  width: 100%;
+  resize: none;
+  min-height: 54px;
+  font-size: 12px;
+  line-height: 1.45;
+  padding: 7px 9px;
+  border-radius: 9px;
+}
 .pc-cast-hero-cta {
-  padding: 8px 18px;
-  font-size: 13.5px;
+  padding: 7px 16px;
+  font-size: 13px;
   font-weight: 600;
+  white-space: nowrap;
 }
 .pc-cast-hero-manual {
   display: flex;
@@ -11284,20 +11290,79 @@ dialog.modal-resource-editor .modal-body {
   padding-top: 10px;
   border-top: 1px dashed var(--line);
 }
-.pc-cast-scope-advanced {
+/* Unified co-located AI composer bar shared by Hero & Right Co-Pilot (#413) */
+.pc-cast-composer {
   display: flex;
   flex-direction: column;
-  gap: 7px;
-  padding: 9px 10px;
-  border-radius: 10px;
-  border: 1px solid var(--line);
-  background: var(--paper);
+  gap: 8px;
+  width: 100%;
 }
-.pc-cast-copilot-scope {
-  padding: 7px 8px;
-  border-radius: 9px;
-  border: 1px solid var(--line);
-  background: var(--card, #fffdf9);
+.pc-cast-composer.is-hero {
+  gap: 10px;
+}
+.pc-cast-composer-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.pc-cast-composer-bar.is-sidebar {
+  gap: 6px;
+  flex-wrap: nowrap;
+}
+.pc-cast-composer-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.pc-cast-composer-bar.is-hero .pc-cast-composer-span {
+  width: auto;
+  flex-shrink: 0;
+  min-width: 108px;
+  height: 34px;
+  font-size: 12.5px;
+  padding: 4px 8px;
+}
+.pc-cast-composer-bar.is-sidebar .pc-cast-composer-span {
+  width: auto;
+  flex-shrink: 0;
+  min-width: 82px;
+  height: 28px;
+  font-size: 11.5px;
+  padding: 2px 6px;
+}
+.pc-cast-composer-controls .hm-picker {
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: 240px;
+}
+.pc-cast-composer-bar.is-sidebar .pc-cast-composer-controls .hm-picker {
+  max-width: 145px;
+}
+.pc-cast-composer-model-btn {
+  width: 100%;
+  height: 34px;
+  font-size: 12.5px;
+  padding: 4px 9px;
+}
+.pc-cast-composer-model-btn.is-compact {
+  height: 28px;
+  font-size: 11.5px;
+  padding: 2px 7px;
+}
+.pc-cast-composer-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.pc-cast-composer-bar.is-sidebar .pc-cast-composer-actions .btn {
+  height: 28px;
+  white-space: nowrap;
+  padding: 0 10px;
 }
 .pc-cast-pager {
   display: flex;
