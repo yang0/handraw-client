@@ -1,15 +1,24 @@
 package server
 
 import (
+	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"hash/fnv"
+	"image"
+	"image/jpeg"
 	"net/http"
+	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 
+	"golang.org/x/image/draw"
+
+	"github.com/yang0/handraw-client/internal/harnesses"
 	"github.com/yang0/handraw-client/internal/prompt"
 	"github.com/yang0/handraw-client/internal/providers"
 	"github.com/yang0/handraw-client/internal/resources"
@@ -50,6 +59,7 @@ type chatPlanRequest struct {
 	History       []chatPlanTurn   `json:"history"`
 	Selected      chatPlanSelected `json:"selected"`
 	ModelRef      string           `json:"modelRef"`
+	RefPaths      []string         `json:"refPaths,omitempty"`
 	DesignRequest bool             `json:"designRequest,omitempty"`
 }
 
@@ -71,6 +81,7 @@ type chatPlanCommon struct {
 
 type chatPlanItem struct {
 	Index       int    `json:"index"`
+	Role        string `json:"role,omitempty"` // cover | body | summary (#389)
 	Title       string `json:"title"`
 	Subject     string `json:"subject"`
 	DisplayCopy string `json:"displayCopy"`
@@ -131,6 +142,7 @@ func (s *Server) studioChatPlan(w http.ResponseWriter, r *http.Request) (any, er
 	}
 	body.Selected = normalizeChatSelected(body.Selected)
 	snap := s.communityCatalog(r.Context(), false)
+	refDataURLs, refLocalPaths := encodePlanRefThumbnails(body.RefPaths)
 
 	route, err := resolveAIRouteForScene("text", "studioPlan", body.ModelRef)
 	if err != nil {
@@ -138,6 +150,21 @@ func (s *Server) studioChatPlan(w http.ResponseWriter, r *http.Request) (any, er
 	}
 
 	planWithSite := func() (*chatPlanResponse, error) {
+		if len(refDataURLs) > 0 {
+			msgs := buildChatPlanMessagesWithRefs(p, snap, body, refDataURLs)
+			aiRes, vErr := s.Site.AIChat(r.Context(), site.AIChatRequest{
+				Capability:   "vision",
+				Messages:     msgs,
+				JSONMode:     true,
+				FeatureScope: "studio_plan",
+			})
+			if vErr == nil && strings.TrimSpace(aiRes.Content) != "" {
+				raw := json.RawMessage(extractJSON(aiRes.Content))
+				if resp, pErr := parseAndNormalizeChatPlan(raw, p, body.Selected, "site"); pErr == nil {
+					return resp, nil
+				}
+			}
+		}
 		hist := make([]map[string]string, 0, len(body.History))
 		start := 0
 		if len(body.History) > 8 {
@@ -234,6 +261,15 @@ func (s *Server) studioChatPlan(w http.ResponseWriter, r *http.Request) (any, er
 	}
 
 	planWithProvider := func(tp settings.Provider, model string) (*chatPlanResponse, error) {
+		if len(refDataURLs) > 0 && providerModelSupportsVision(tp, model) {
+			vMsgs := buildChatPlanMessagesWithRefs(p, snap, body, refDataURLs)
+			if vReply, vErr := providers.Chat(r.Context(), tp, model, vMsgs, true); vErr == nil {
+				vRaw := json.RawMessage(extractJSON(vReply))
+				if vResp, pErr := parseAndNormalizeChatPlan(vRaw, p, body.Selected, "provider"); pErr == nil {
+					return vResp, nil
+				}
+			}
+		}
 		msgs := buildChatPlanMessages(p, snap, body)
 		reply, err := providers.Chat(r.Context(), tp, model, msgs, true)
 		if err != nil {
@@ -249,6 +285,28 @@ func (s *Server) studioChatPlan(w http.ResponseWriter, r *http.Request) (any, er
 
 	planWithHarness := func() (*chatPlanResponse, error) {
 		msgs := buildChatPlanMessages(p, snap, body)
+		if len(refLocalPaths) > 0 {
+			hMsgs := make([]harnesses.Message, 0, len(msgs))
+			for _, m := range msgs {
+				txt, _ := m.Content.(string)
+				hMsgs = append(hMsgs, harnesses.Message{Role: m.Role, Content: txt})
+			}
+			if len(hMsgs) > 0 {
+				prev, _ := hMsgs[len(hMsgs)-1].Content.(string)
+				hMsgs[len(hMsgs)-1].Content = prev + "\n\n【用户挂载了参考实拍图】请结合所附参考图中的产品/人物/场景特征规划分页主题，使大纲贴合实物细节。"
+			}
+			if hRes, hErr := harnesses.Chat(r.Context(), route.Harness, harnesses.ChatRequest{
+				Messages: hMsgs,
+				Images:   refLocalPaths,
+				JSONMode: true,
+				Model:    route.HarnessSubModel,
+			}); hErr == nil {
+				hRaw := json.RawMessage(extractJSON(hRes.Text))
+				if hResp, pErr := parseAndNormalizeChatPlan(hRaw, p, body.Selected, "harness"); pErr == nil {
+					return hResp, nil
+				}
+			}
+		}
 		res, err := s.callHarnessText(r.Context(), route, msgs, true)
 		if err != nil {
 			return nil, err
@@ -517,6 +575,7 @@ func buildChatPlanMessages(p *resources.Pack, snap communityCatalogSnapshot, bod
   "items": [
     {
       "index": 1,
+      "role": "cover" | "body" | "summary",
       "title": "短标题（12字内）",
       "subject": "原样主题或细化/拆分后的纯主题要点（严禁设计画面、构图、镜头或光影细节，不含画面文字字段）",
       "displayCopy": "仅用户明确要求必现文字时填写，纯图模式留空",
@@ -560,6 +619,102 @@ func buildChatPlanMessages(p *resources.Pack, snap communityCatalogSnapshot, bod
 	return msgs
 }
 
+func buildChatPlanMessagesWithRefs(p *resources.Pack, snap communityCatalogSnapshot, body chatPlanRequest, dataURLs []string) []providers.ChatMessage {
+	msgs := buildChatPlanMessages(p, snap, body)
+	if len(dataURLs) == 0 || len(msgs) == 0 {
+		return msgs
+	}
+	lastIdx := len(msgs) - 1
+	baseText, _ := msgs[lastIdx].Content.(string)
+	baseText += "\n\n【用户挂载了参考实拍图】请仔细观察所附参考图中的真实主体（如产品形态色彩、人物穿搭造型、美食或空间陈设细节），在规划分页主题（items[].subject）与标题时自然呼应图中的真实细节，使大纲与实拍图紧密契合。"
+	parts := make([]any, 0, 1+len(dataURLs))
+	parts = append(parts, map[string]any{"type": "text", "text": baseText})
+	for _, du := range dataURLs {
+		parts = append(parts, map[string]any{
+			"type":      "image_url",
+			"image_url": map[string]any{"url": du},
+		})
+	}
+	msgs[lastIdx].Content = parts
+	return msgs
+}
+
+func providerModelSupportsVision(tp settings.Provider, modelID string) bool {
+	for _, m := range tp.Models {
+		if m.ID == modelID {
+			if m.CanVision || m.Kind == "vision" {
+				return true
+			}
+			break
+		}
+	}
+	return providers.LooksVision(modelID)
+}
+
+func encodePlanRefThumbnails(refPaths []string) (dataURLs []string, localPaths []string) {
+	if len(refPaths) == 0 {
+		return nil, nil
+	}
+	seen := map[string]bool{}
+	for _, raw := range refPaths {
+		if len(dataURLs) >= 4 {
+			break
+		}
+		p := normalizeLocalRef(raw)
+		if p == "" {
+			continue
+		}
+		clean := filepath.Clean(p)
+		key := strings.ToLower(clean)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		b, err := os.ReadFile(clean)
+		if err != nil || len(b) == 0 {
+			continue
+		}
+		absPath := clean
+		if abs, aErr := filepath.Abs(clean); aErr == nil {
+			absPath = abs
+		}
+		if src, _, dErr := image.Decode(bytes.NewReader(b)); dErr == nil {
+			bd := src.Bounds()
+			sw, sh := bd.Dx(), bd.Dy()
+			const maxEdge = 768
+			if sw > maxEdge || sh > maxEdge {
+				if sw >= sh {
+					sh = max(1, sh*maxEdge/sw)
+					sw = maxEdge
+				} else {
+					sw = max(1, sw*maxEdge/sh)
+					sh = maxEdge
+				}
+			}
+			dst := image.NewRGBA(image.Rect(0, 0, sw, sh))
+			draw.CatmullRom.Scale(dst, dst.Bounds(), src, bd, draw.Over, nil)
+			var out bytes.Buffer
+			if jpeg.Encode(&out, dst, &jpeg.Options{Quality: 78}) == nil {
+				dataURLs = append(dataURLs, "data:image/jpeg;base64,"+base64.StdEncoding.EncodeToString(out.Bytes()))
+				localPaths = append(localPaths, absPath)
+				continue
+			}
+		}
+		mime := "image/png"
+		switch strings.ToLower(filepath.Ext(clean)) {
+		case ".jpg", ".jpeg":
+			mime = "image/jpeg"
+		case ".webp":
+			mime = "image/webp"
+		}
+		if len(b) <= 2<<20 {
+			dataURLs = append(dataURLs, "data:"+mime+";base64,"+base64.StdEncoding.EncodeToString(b))
+			localPaths = append(localPaths, absPath)
+		}
+	}
+	return dataURLs, localPaths
+}
+
 func parseAndNormalizeChatPlan(raw json.RawMessage, p *resources.Pack, sel chatPlanSelected, source string) (*chatPlanResponse, error) {
 	var parsed struct {
 		OK            bool   `json:"ok"`
@@ -589,6 +744,7 @@ func parseAndNormalizeChatPlan(raw json.RawMessage, p *resources.Pack, sel chatP
 		} `json:"common"`
 		Items []struct {
 			Index       int    `json:"index"`
+			Role        string `json:"role"`
 			Title       string `json:"title"`
 			Subject     string `json:"subject"`
 			Theme       string `json:"theme"`
@@ -659,6 +815,7 @@ func parseAndNormalizeChatPlan(raw json.RawMessage, p *resources.Pack, sel chatP
 		}
 		resp.Items = append(resp.Items, chatPlanItem{
 			Index:       len(resp.Items) + 1,
+			Role:        strings.ToLower(strings.TrimSpace(it.Role)),
 			Title:       firstStr(strings.TrimSpace(it.Title), fmt.Sprintf("图 %d", len(resp.Items)+1)),
 			Subject:     subj,
 			DisplayCopy: firstStr(strings.TrimSpace(it.DisplayCopy), strings.TrimSpace(it.Text)),
@@ -797,6 +954,26 @@ func finalizeChatPlanWithOverrides(resp *chatPlanResponse, p *resources.Pack, sn
 	for i := range resp.Items {
 		it := &resp.Items[i]
 		it.Index = i + 1
+		if len(resp.Items) > 1 {
+			switch strings.ToLower(strings.TrimSpace(it.Role)) {
+			case "cover":
+				it.Role = "cover"
+			case "summary", "ending", "outro":
+				it.Role = "summary"
+			case "body", "content":
+				it.Role = "body"
+			default:
+				if i == 0 {
+					it.Role = "cover"
+				} else if i == len(resp.Items)-1 && len(resp.Items) >= 3 {
+					it.Role = "summary"
+				} else {
+					it.Role = "body"
+				}
+			}
+		} else {
+			it.Role = ""
+		}
 		if resp.Intent != "preserve_input" {
 			it.Subject = strings.TrimSpace(reStrayCopyLine.ReplaceAllString(it.Subject, ""))
 		}

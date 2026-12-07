@@ -13152,3 +13152,202 @@ dialog.modal.modal-wide {
     transition: none;
   }
 }
+
+/* ── Wave B: Inline XHS Storyboard Outline Cards & Integrated Copy/Publish Dock (#389) ── */
+.sc-grid-card-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px 6px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+.sc-grid-pnum {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+}
+.sc-grid-role-pill {
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--ink-muted);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.sc-grid-role-pill.is-cover {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 32%, var(--line));
+}
+.sc-grid-role-pill.is-summary {
+  background: rgba(40, 110, 73, 0.12);
+  color: var(--ok);
+  border-color: rgba(40, 110, 73, 0.25);
+}
+.sc-grid-title-input {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 2px 6px;
+}
+.sc-grid-title-input:hover,
+.sc-grid-title-input:focus {
+  border-color: var(--line);
+  background: var(--surface-2);
+  outline: none;
+}
+.sc-grid-drag-handle {
+  cursor: grab;
+  color: var(--ink-muted);
+  font-size: 13px;
+  user-select: none;
+  padding: 0 2px;
+}
+.sc-grid-del-btn {
+  border: none;
+  background: transparent;
+  color: var(--ink-muted);
+  cursor: pointer;
+  font-size: 15px;
+  line-height: 1;
+  padding: 0 3px;
+}
+.sc-grid-del-btn:hover {
+  color: var(--err);
+}
+.sc-grid-subj-input {
+  width: 100%;
+  resize: vertical;
+  min-height: 58px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.48;
+  padding: 6px 8px;
+}
+.sc-grid-subj-input:focus {
+  border-color: var(--accent);
+  outline: none;
+  background: var(--surface);
+}
+.sc-grid-char-hint {
+  font-size: 11px;
+}
+.sc-grid-char-hint.is-dense {
+  color: var(--warn);
+  font-weight: 600;
+}
+.sc-grid-card.is-dragging {
+  opacity: 0.55;
+}
+.sc-grid-card.is-drag-over {
+  outline: 2px dashed var(--accent);
+  outline-offset: 2px;
+}
+.sc-grid-add-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 220px;
+  padding: 18px;
+  border-radius: 12px;
+  border: 1.5px dashed var(--line);
+  background: transparent;
+  color: var(--ink-muted);
+  font: inherit;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+.sc-grid-add-card:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.sc-grid-add-ico {
+  font-size: 24px;
+  line-height: 1;
+}
+
+.sc-xhs-copy-dock {
+  margin-top: 12px;
+}
+.sc-xhs-dock-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--line));
+}
+.sc-xhs-dock-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+.sc-xhs-titles {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.sc-xhs-title-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.sc-xhs-title-item:hover,
+.sc-xhs-title-item.is-active {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 7%, var(--surface));
+}
+.sc-xhs-title-text {
+  font-weight: 600;
+  min-width: 0;
+}
+.sc-xhs-body-ta {
+  font-size: 13px;
+  line-height: 1.6;
+  min-height: 104px;
+}
+.sc-xhs-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.sc-xhs-tag-pill {
+  font-size: 12px;
+  color: var(--accent);
+}

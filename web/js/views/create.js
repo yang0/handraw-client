@@ -1,4 +1,4 @@
-import { api, bindLocalImgFallback, clear, closeModal, el, ensureLoggedIn, galleryImg, isLoggedIn, isSiteImageModelRef, localImg, money, onEvent, openURL, packImg, showModal, toast } from "../api.js";
+import { api, bindLocalImgFallback, clear, closeModal, copyText, el, ensureLoggedIn, galleryImg, isLoggedIn, isSiteImageModelRef, localImg, money, onEvent, openURL, packImg, showModal, toast } from "../api.js";
 import { openMediaLightbox, revealWorkPath } from "../lightbox.js";
 import { createAutoShareMicroPill, createAutoShareTargetRibbon } from "../autoshare.js";
 import {
@@ -10,6 +10,7 @@ import {
   preflightGeneratePermissions,
 } from "../economy.js";
 import { openRecipeEditor, openRecipeManagerModal } from "./recipes.js";
+import { openPublishModal } from "./publish-modal.js";
 import { mountSlotPanels } from "../plugins-host.js";
 import { createTextModelPicker } from "../skills-ui.js";
 import { bindPageImagePaste, importTempReferenceFile, MAX_REF_IMAGES, openReferencePickerModal } from "./ref-picker.js";
@@ -43,6 +44,53 @@ function writeColorEnabledPref(enabled) {
   try {
     localStorage.setItem(COLOR_ENABLED_STORAGE_KEY, enabled ? "1" : "0");
   } catch {}
+}
+
+const COVER_ANCHOR_STORAGE_KEY = "handraw_studio_cover_anchor_v1";
+
+function readCoverAnchorPref() {
+  try {
+    return localStorage.getItem(COVER_ANCHOR_STORAGE_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
+
+function writeCoverAnchorPref(enabled) {
+  try {
+    localStorage.setItem(COVER_ANCHOR_STORAGE_KEY, enabled ? "1" : "0");
+  } catch {}
+}
+
+const SLIDE_ROLE_ORDER = ["cover", "body", "summary"];
+const SLIDE_ROLE_LABELS = {
+  cover: "封面",
+  body: "内容",
+  summary: "总结",
+};
+
+function normalizeSlideRole(rawRole, idx = 0, total = 1) {
+  const r = String(rawRole || "").trim().toLowerCase();
+  if (r === "cover" || r === "body" || r === "summary") return r;
+  if (total <= 1 || idx === 0) return "cover";
+  if (total >= 3 && idx === total - 1) return "summary";
+  return "body";
+}
+
+function buildTurnSeriesContext(turn, idx, total) {
+  if (!turn || total <= 1) return "";
+  const topic = String(turn.userMessage || "").trim().replace(/\s+/g, " ").slice(0, 64);
+  const item = turn.items?.[idx];
+  const role = normalizeSlideRole(item?.role, idx, total);
+  const roleDesc = role === "cover"
+    ? "首图封面主视觉"
+    : (role === "summary" ? "尾页总结收藏卡" : "内页干货分卡");
+  const lines = [
+    "【同套系列图文一致性锚点（仅作版式与画风统一参照，严禁把其他页文字画进本图）】",
+  ];
+  if (topic) lines.push(`所属套图总主题：《${topic}》`);
+  lines.push(`当前位置：第 ${idx + 1}/${total} 页 · ${roleDesc}（请保持与首图同一套笔触媒介、色温、纸张底色、卡片边框留白比例与字形气质，只绘制本页主题与本页文字）`);
+  return lines.join("\n");
 }
 
 export function buildGroupedModelSelect(modelsData = {}, currentRef = "", opts = {}) {
@@ -216,6 +264,7 @@ function runToTurn(run, fallbackRatio = "3:4", fallbackMode = "graphic-text") {
   const items = imgs.map((im, idx) => ({
     id: uid("it"),
     index: idx + 1,
+    role: normalizeSlideRole("", idx, imgs.length),
     title: imgs.length > 1 ? `第 ${idx + 1} 张` : (run.title || "当前画面"),
     subject: (isDirect ? (im.prompt || run.promptZh || run.originalRequest) : (im.theme || run.originalRequest)) || run.title || "",
     displayCopy: "",
@@ -344,6 +393,7 @@ export async function renderCreate(root, ctx, params = {}) {
     resolution: settings.defaultResolution || "1k",
     quality: "standard",
     redraw: false,
+    coverVisualAnchor: readCoverAnchorPref(),
     modelRef: modRes.defaultModel || "site:gpt-image-2.6",
     textModelRef: modRes.sceneModels?.studioPlan || modRes.defaultTextModel || "",
     refs: [],
@@ -367,6 +417,9 @@ export async function renderCreate(root, ctx, params = {}) {
   const state = session.state;
   if (state.colorEnabled === undefined) {
     state.colorEnabled = readColorEnabledPref();
+  }
+  if (state.coverVisualAnchor === undefined) {
+    state.coverVisualAnchor = readCoverAnchorPref();
   }
   const isColorEnabled = () => state.colorEnabled !== false;
   const activeColor = () => (isColorEnabled() ? (state.color || "") : "");
@@ -437,6 +490,17 @@ export async function renderCreate(root, ctx, params = {}) {
   let isRollingThemes = false;
   let rollSeq = 0;
   let lastStageRenderKey = "";
+  let gridPersistTimer = null;
+  let dragSlideIdx = -1;
+  let isGeneratingXhsCopy = false;
+
+  function schedulePersist() {
+    if (gridPersistTimer) clearTimeout(gridPersistTimer);
+    gridPersistTimer = setTimeout(() => {
+      gridPersistTimer = null;
+      session.persist();
+    }, 300);
+  }
 
   const currentTurn = () => {
     if (!Array.isArray(state.turns) || state.activeTurnIndex < 0 || state.activeTurnIndex >= state.turns.length) {
@@ -881,6 +945,7 @@ export async function renderCreate(root, ctx, params = {}) {
   const stageBox = el("div", { class: "sc-stage-wrap" });
   const gridBox = el("div", { class: "sc-grid-view hidden" });
   const thumbRail = el("div", { class: "sc-thumb-rail hidden", role: "group", "aria-label": "画面缩略图列表" });
+  const xhsCopyDock = el("div", { class: "sc-xhs-copy-dock hidden", "aria-label": "小红书成套文案与发布工作区" });
 
   const outputScroll = el("div", { class: "make-image-output-scroll" },
     forkBanner,
@@ -888,7 +953,8 @@ export async function renderCreate(root, ctx, params = {}) {
     planStrip,
     stageBox,
     gridBox,
-    thumbRail
+    thumbRail,
+    xhsCopyDock
   );
 
   // Composer elements
@@ -1494,6 +1560,24 @@ export async function renderCreate(root, ctx, params = {}) {
     const actions = el("div", { class: "sc-plan-actions" });
 
     if (isMulti) {
+      if (!turn.directPrompt) {
+        const anchorOn = state.coverVisualAnchor !== false;
+        actions.appendChild(el("button", {
+          type: "button",
+          class: "btn btn-sm" + (anchorOn ? " is-active" : ""),
+          "data-cover-anchor-toggle": "1",
+          "aria-pressed": String(anchorOn),
+          style: anchorOn ? { borderColor: "var(--accent)", color: "var(--accent)", background: "var(--accent-soft)" } : undefined,
+          title: "开启后先渲染 P1 封面成片，再将 P1 实图作为版式与画风锚点自动驱动 P2..Pn，大幅减少套图跨页跑偏",
+          onClick: () => {
+            state.coverVisualAnchor = !anchorOn;
+            writeCoverAnchorPref(state.coverVisualAnchor);
+            renderPlanStrip();
+            session.persist();
+            toast(state.coverVisualAnchor ? "已开启首图视觉锚定（先出封面再锚定内页）" : "已关闭首图视觉锚定（全套并发生成）");
+          },
+        }, anchorOn ? "🔗 首图锚定: 开" : "🔗 首图锚定: 关"));
+      }
       actions.appendChild(el("div", { class: "sc-view-toggle", role: "group", "aria-label": "浏览视图" },
         el("button", {
           type: "button",
@@ -1629,6 +1713,7 @@ export async function renderCreate(root, ctx, params = {}) {
     clear(stageBox);
     gridBox.classList.add("hidden");
     thumbRail.classList.add("hidden");
+    xhsCopyDock.classList.add("hidden");
     lastStageRenderKey = "";
 
     if (isPlanning) {
@@ -1927,6 +2012,21 @@ export async function renderCreate(root, ctx, params = {}) {
     }
   }
 
+  function computeGridDensityHint(subject, displayCopy) {
+    const copyLen = Array.from(String(displayCopy || "").trim()).length;
+    const subjLen = Array.from(String(subject || "").trim()).length;
+    if (copyLen > 22) {
+      return { dense: true, text: `画面字 ${copyLen} 字 · ⚠ 文字偏密，精简短句成图更清晰` };
+    }
+    if (subjLen > 120) {
+      return { dense: true, text: `描述 ${subjLen} 字 · ⚠ 文字偏密，精简短句成图更清晰` };
+    }
+    return {
+      dense: false,
+      text: copyLen > 0 ? `描述 ${subjLen} 字 · 画面字 ${copyLen} 字` : `描述 ${subjLen} 字`,
+    };
+  }
+
   function renderGridView() {
     clear(gridBox);
     const turn = currentTurn();
@@ -1936,8 +2036,15 @@ export async function renderCreate(root, ctx, params = {}) {
     }
     gridBox.classList.remove("hidden");
 
+    const total = turn.items.length;
+    const isDirectTurn = Boolean(turn.directPrompt || state.directPrompt);
+    const showDisplayCopy = !isDirectTurn && (turn.common?.mode || state.mode) !== "pure-image";
+
     turn.items.forEach((item, idx) => {
+      item.role = normalizeSlideRole(item.role, idx, total);
       const isSelected = idx === state.selectedItemIndex;
+      const waitingCoverAnchor = Boolean(turn._autoChainRest && idx > 0 && item.status === "idle");
+
       const thumbNode = item.status === "done" && item.path
         ? bindLocalImgFallback(el("img", {
             src: localImg(item.thumb || item.path),
@@ -1951,44 +2058,208 @@ export async function renderCreate(root, ctx, params = {}) {
             },
           }), { fallbackSrc: item.thumb && item.path && item.thumb !== item.path ? localImg(item.path) : "" })
         : el("div", { class: "sc-grid-placeholder", style: { aspectRatio: ratioToCss(item.ratio || state.ratio) } },
-            (item.status === "queued" || item.status === "running") ? el("span", { class: "dot-pulse" }) : null,
+            (item.status === "queued" || item.status === "running" || waitingCoverAnchor) ? el("span", { class: "dot-pulse" }) : null,
             el("span", { class: "muted", style: { fontSize: "12px" } },
               item.status === "running" ? "正在绘制…"
               : item.status === "queued" ? "排队中…"
+              : waitingCoverAnchor ? "等待 P1 封面锚定…"
               : item.status === "failed" ? "生成失败"
               : item.status === "canceled" ? "已取消"
-              : "待生成"
+              : "待生成 · 可直接编辑下方分镜"
             )
           );
 
-      gridBox.appendChild(el("article", { class: "sc-grid-card" + (isSelected ? " is-selected" : "") },
+      const roleBtn = el("button", {
+        type: "button",
+        class: `sc-grid-role-pill is-${item.role}`,
+        "data-slide-role": item.role,
+        title: "点击切换本页定位（封面 / 内容 / 总结）",
+        onClick: (e) => {
+          e.stopPropagation();
+          const curIdx = SLIDE_ROLE_ORDER.indexOf(item.role);
+          const nextRole = SLIDE_ROLE_ORDER[(curIdx + 1) % SLIDE_ROLE_ORDER.length];
+          item.role = nextRole;
+          roleBtn.className = `sc-grid-role-pill is-${nextRole}`;
+          roleBtn.dataset.slideRole = nextRole;
+          roleBtn.textContent = SLIDE_ROLE_LABELS[nextRole] || "内容";
+          session.persist();
+        },
+      }, SLIDE_ROLE_LABELS[item.role] || "内容");
+
+      const titleIn = el("input", {
+        type: "text",
+        class: "sc-grid-title-input",
+        value: item.title || `第 ${idx + 1} 张`,
+        placeholder: `P${idx + 1} 小标题`,
+        "aria-label": `P${idx + 1} 分镜标题`,
+      });
+      titleIn.addEventListener("input", () => {
+        item.title = titleIn.value;
+        schedulePersist();
+      });
+
+      const dragHandle = el("span", {
+        class: "sc-grid-drag-handle",
+        title: "按住拖拽调整分镜页序",
+        "aria-hidden": "true",
+      }, "⋮⋮");
+
+      const densityInfo = computeGridDensityHint(item.subject, item.displayCopy);
+      const densityNode = el("span", {
+        class: "muted sc-grid-char-hint" + (densityInfo.dense ? " is-dense" : ""),
+      }, densityInfo.text);
+      const refreshDensity = () => {
+        const next = computeGridDensityHint(item.subject, item.displayCopy);
+        densityNode.textContent = next.text;
+        densityNode.classList.toggle("is-dense", next.dense);
+      };
+
+      const subjTa = el("textarea", {
+        class: "sc-grid-subj-input",
+        rows: "3",
+        placeholder: "输入本页画面主体、干货要点与排版描述…",
+        "aria-label": `P${idx + 1} 画面描述`,
+      });
+      subjTa.value = item.subject || "";
+      subjTa.addEventListener("focus", () => {
+        state.selectedItemIndex = idx;
+      });
+      subjTa.addEventListener("input", () => {
+        item.subject = subjTa.value;
+        item.subjectEdited = true;
+        if (state.composerMode === "image" && state.selectedItemIndex === idx) {
+          subjectInput.value = item.subject;
+        }
+        refreshDensity();
+        schedulePersist();
+      });
+
+      let copyRow = null;
+      if (showDisplayCopy) {
+        const copyIn = el("input", {
+          type: "text",
+          class: "input",
+          style: { fontSize: "12px", padding: "5px 8px" },
+          value: item.displayCopy || "",
+          placeholder: "画面大字文案（选填，建议 ≤18 字更清晰）",
+          "aria-label": `P${idx + 1} 画面文字`,
+        });
+        copyIn.addEventListener("input", () => {
+          item.displayCopy = copyIn.value;
+          refreshDensity();
+          schedulePersist();
+        });
+        copyRow = copyIn;
+      }
+
+      const card = el("article", {
+        class: "sc-grid-card" + (isSelected ? " is-selected" : ""),
+        "data-grid-slide-idx": String(idx),
+      },
+        el("div", { class: "sc-grid-card-top" },
+          dragHandle,
+          el("span", { class: "sc-grid-pnum" }, `P${idx + 1}`),
+          roleBtn,
+          titleIn,
+          total > 2
+            ? el("button", {
+                type: "button",
+                class: "sc-grid-del-btn",
+                title: "删除此页分镜",
+                "aria-label": `删除 P${idx + 1}`,
+                onClick: () => deleteItemAt(idx),
+              }, "×")
+            : null
+        ),
         el("div", { class: "sc-grid-media" },
           el("span", { class: "sc-grid-badge" }, `#${idx + 1}`),
           thumbNode
         ),
         el("div", { class: "sc-grid-body" },
-          el("strong", { class: "sc-grid-title", title: item.title || "" }, item.title || `第 ${idx + 1} 张`),
-          el("p", { class: "muted sc-grid-sub" }, item.subject || ""),
-          el("div", { class: "row", style: { gap: "6px", marginTop: "auto" } },
-            el("button", {
-              type: "button",
-              class: "btn btn-sm",
-              onClick: () => {
-                state.selectedItemIndex = idx;
-                state.viewMode = "focused";
-                lastStageRenderKey = "";
-                renderAll();
-              },
-            }, "查看"),
-            el("button", {
-              type: "button",
-              class: "btn btn-sm",
-              onClick: () => generateTurnItems(turn, [item], false),
-            }, item.status === "done" ? "重绘" : "生成")
+          subjTa,
+          copyRow,
+          el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "6px", marginTop: "auto", paddingTop: "4px" } },
+            densityNode,
+            el("div", { class: "row", style: { gap: "6px" } },
+              el("button", {
+                type: "button",
+                class: "btn btn-sm",
+                onClick: () => {
+                  state.selectedItemIndex = idx;
+                  state.viewMode = "focused";
+                  lastStageRenderKey = "";
+                  renderAll();
+                },
+              }, "查看"),
+              el("button", {
+                type: "button",
+                class: "btn btn-sm",
+                onClick: () => generateTurnItems(turn, [item], false),
+              }, item.status === "done" ? "重绘" : "生成")
+            )
           )
         )
-      ));
+      );
+
+      dragHandle.addEventListener("mousedown", () => {
+        card.draggable = true;
+      });
+      card.addEventListener("mouseup", () => {
+        card.draggable = false;
+      });
+      card.addEventListener("dragstart", (e) => {
+        dragSlideIdx = idx;
+        card.classList.add("is-dragging");
+        if (e.dataTransfer) {
+          e.dataTransfer.effectAllowed = "move";
+          try { e.dataTransfer.setData("text/plain", String(idx)); } catch {}
+        }
+      });
+      card.addEventListener("dragend", () => {
+        dragSlideIdx = -1;
+        card.draggable = false;
+        card.classList.remove("is-dragging");
+        gridBox.querySelectorAll(".sc-grid-card.is-drag-over").forEach((n) => n.classList.remove("is-drag-over"));
+      });
+      card.addEventListener("dragover", (e) => {
+        if (dragSlideIdx < 0 || dragSlideIdx === idx) return;
+        e.preventDefault();
+        card.classList.add("is-drag-over");
+      });
+      card.addEventListener("dragleave", () => {
+        card.classList.remove("is-drag-over");
+      });
+      card.addEventListener("drop", (e) => {
+        e.preventDefault();
+        card.classList.remove("is-drag-over");
+        const from = dragSlideIdx;
+        dragSlideIdx = -1;
+        if (from < 0 || from === idx || from >= turn.items.length) return;
+        const [moved] = turn.items.splice(from, 1);
+        turn.items.splice(idx, 0, moved);
+        turn.items.forEach((it, i) => { it.index = i + 1; });
+        state.selectedItemIndex = idx;
+        lastStageRenderKey = "";
+        renderAll();
+        session.persist();
+        toast(`已调整分镜顺序：P${from + 1} → P${idx + 1}`);
+      });
+
+      gridBox.appendChild(card);
     });
+
+    if (turn.items.length < 12) {
+      gridBox.appendChild(el("button", {
+        type: "button",
+        class: "sc-grid-add-card",
+        "data-grid-add-slide": "1",
+        onClick: () => addItemToTurn(turn, true),
+      },
+        el("span", { class: "sc-grid-add-ico", "aria-hidden": "true" }, "＋"),
+        el("strong", null, "添加一页分镜"),
+        el("span", { class: "muted", style: { fontSize: "12px" } }, `当前 ${turn.items.length} / 12 页`)
+      ));
+    }
   }
 
   function renderThumbRail() {
@@ -2039,6 +2310,285 @@ export async function renderCreate(root, ctx, params = {}) {
     }
   }
 
+  function formatFullXhsCopyText(copy) {
+    if (!copy) return "";
+    const title = String(copy.activeTitle || copy.titles?.[0] || "").trim();
+    const body = String(copy.content || "").trim();
+    const tags = (copy.tags || []).map((t) => `#${String(t).replace(/^[#＃]+/, "").trim()}`).filter((t) => t.length > 1).join(" ");
+    return [title, body, tags].filter(Boolean).join("\n\n");
+  }
+
+  async function ensureTurnXhsCopy(turn, opts = {}) {
+    if (!turn || isGeneratingXhsCopy) return turn?.xhsCopy || null;
+    if (turn.xhsCopy && !opts.force) return turn.xhsCopy;
+
+    const effTextRef = String(state.textModelRef || "").trim();
+    const hasLocalTextAlt = Boolean(
+      (Array.isArray(modRes.textProviders) && modRes.textProviders.some((p) => (p?.models || []).length > 0)) ||
+      (Array.isArray(modRes.harnesses) && modRes.harnesses.some((h) => h?.available))
+    );
+    if ((!effTextRef || effTextRef.startsWith("site:")) && !isLoggedIn() && !hasLocalTextAlt) {
+      const ok = await ensureLoggedIn({
+        mode: "feature",
+        featureName: "小红书成套文案生成",
+        allowByok: true,
+      });
+      if (!ok) return null;
+      economyState.loggedIn = true;
+    }
+
+    isGeneratingXhsCopy = true;
+    renderXhsCopyDock();
+    try {
+      const slides = (turn.items || []).map((it, idx) => ({
+        theme: `${SLIDE_ROLE_LABELS[normalizeSlideRole(it.role, idx, turn.items.length)] || "内容"}｜${it.title ? `${it.title}：` : ""}${it.subject || ""}`.trim(),
+        text: it.displayCopy || "",
+        style: state.style || turn.common?.style1 || "",
+        layout: it.layout || state.layout || "",
+        ratio: it.ratio || state.ratio || "3:4",
+      }));
+      const res = await api("POST", "/api/canvas/copy", {
+        platform: "xiaohongshu",
+        tone: "干货种草",
+        title: turn.userMessage || turn.items?.[0]?.title || "",
+        modelRef: effTextRef,
+        items: slides,
+      });
+      const titles = Array.isArray(res?.titles) && res.titles.length
+        ? res.titles.map((t) => String(t || "").trim()).filter(Boolean)
+        : [String(res?.title || turn.items?.[0]?.title || turn.userMessage || "小红书图文笔记").trim().slice(0, 20)];
+      const tags = Array.isArray(res?.tags)
+        ? res.tags.map((t) => String(t || "").replace(/^[#＃]+/, "").trim()).filter(Boolean)
+        : [];
+      turn.xhsCopy = {
+        titles,
+        activeTitle: titles[0] || "",
+        content: String(res?.content || res?.body || "").trim(),
+        tags,
+      };
+      session.persist();
+      toast("已生成小红书备选标题、正文与话题标签");
+      return turn.xhsCopy;
+    } catch (e) {
+      toast(e.message || "生成小红书文案失败");
+      return null;
+    } finally {
+      isGeneratingXhsCopy = false;
+      renderXhsCopyDock();
+    }
+  }
+
+  async function assembleTurnXhsPost(turn) {
+    const doneItems = (turn?.items || []).filter((it) => it.status === "done" && it.imageId && it.runId);
+    if (!doneItems.length) {
+      toast("请先生成至少 1 张配图后再组装真机笔记预览");
+      return null;
+    }
+    const copy = await ensureTurnXhsCopy(turn);
+    if (!copy) return null;
+    try {
+      const res = await api("POST", "/api/posts/assemble", {
+        postId: turn.xhsPostId || "",
+        canvasId: "studio",
+        nodeId: turn.id,
+        platform: "xiaohongshu",
+        images: doneItems.map((it) => ({ runId: it.runId, imageId: it.imageId })),
+        copy: {
+          titles: copy.titles || [copy.activeTitle].filter(Boolean),
+          activeTitle: copy.activeTitle || copy.titles?.[0] || "",
+          content: copy.content || "",
+          tags: copy.tags || [],
+        },
+        overwriteText: true,
+      });
+      if (res?.post?.id) {
+        turn.xhsPostId = res.post.id;
+        session.persist();
+      }
+      return res?.post || null;
+    } catch (e) {
+      toast(e.message || "组装小红书笔记失败");
+      return null;
+    }
+  }
+
+  async function previewTurnXhsOnPhone(turn) {
+    const post = await assembleTurnXhsPost(turn);
+    if (!post?.id) return;
+    ctx.go("works", { tab: "posts", openPost: post.id });
+  }
+
+  async function publishTurnToXhsDraft(turn) {
+    const doneItems = (turn?.items || []).filter((it) => it.status === "done" && it.path);
+    if (!doneItems.length) {
+      toast("请先生成至少 1 张配图后再发小红书草稿箱");
+      return;
+    }
+    const copy = await ensureTurnXhsCopy(turn);
+    if (!copy) return;
+    await openPublishModal({
+      source: "canvas_xhs",
+      defaultTargets: ["xiaohongshu"],
+      title: copy.activeTitle || copy.titles?.[0] || turn.userMessage || "小红书图文笔记",
+      plainText: copy.content || "",
+      tags: copy.tags || [],
+      media: doneItems.map((it, i) => ({
+        path: it.path,
+        thumb: it.thumb || it.path,
+        name: it.title || `P${i + 1}`,
+      })),
+    });
+  }
+
+  function renderXhsCopyDock() {
+    clear(xhsCopyDock);
+    const turn = currentTurn();
+    if (!turn || isPlanning || (turn.items || []).length <= 1) {
+      xhsCopyDock.classList.add("hidden");
+      return;
+    }
+    xhsCopyDock.classList.remove("hidden");
+
+    const doneCount = (turn.items || []).filter((it) => it.status === "done" && it.path).length;
+
+    if (isGeneratingXhsCopy) {
+      xhsCopyDock.appendChild(el("div", { class: "sc-xhs-dock-bar" },
+        el("div", { class: "row", style: { gap: "8px", alignItems: "center" } },
+          el("span", { class: "dot-pulse" }),
+          el("strong", { style: { fontSize: "13px" } }, "📕 AI 正在结合全部配图分镜撰写小红书标题、正文与标签…")
+        )
+      ));
+      return;
+    }
+
+    if (!turn.xhsCopy) {
+      xhsCopyDock.appendChild(el("div", { class: "sc-xhs-dock-bar" },
+        el("div", { class: "col", style: { gap: "2px" } },
+          el("strong", { style: { fontSize: "13px" } }, "📕 单篇小红书成套文案 & 草稿直发"),
+          el("span", { class: "muted", style: { fontSize: "12px" } }, `按当前 ${turn.items.length} 页分镜一键生成 4 条备选标题、种草正文与高热话题标签`)
+        ),
+        el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap" } },
+          el("button", {
+            type: "button",
+            class: "btn btn-sm btn-primary",
+            "data-xhs-gen-copy": "1",
+            onClick: () => ensureTurnXhsCopy(turn, { force: true }),
+          }, "✨ 生成标题·正文·标签"),
+          doneCount > 0
+            ? el("button", {
+                type: "button",
+                class: "btn btn-sm",
+                onClick: () => previewTurnXhsOnPhone(turn),
+              }, "📱 手机预览笔记")
+            : null,
+          doneCount > 0
+            ? el("button", {
+                type: "button",
+                class: "btn btn-sm",
+                onClick: () => publishTurnToXhsDraft(turn),
+              }, "🚀 发小红书草稿箱")
+            : null
+        )
+      ));
+      return;
+    }
+
+    const copy = turn.xhsCopy;
+    const titlesWrap = el("div", { class: "sc-xhs-titles" });
+    const activeTitleInput = el("input", {
+      type: "text",
+      class: "input",
+      value: copy.activeTitle || copy.titles?.[0] || "",
+      placeholder: "当前选用标题（建议 ≤20 字）",
+      "aria-label": "当前小红书标题",
+    });
+    activeTitleInput.addEventListener("input", () => {
+      copy.activeTitle = activeTitleInput.value;
+      schedulePersist();
+    });
+
+    (copy.titles || []).forEach((t, i) => {
+      const isAct = t === (copy.activeTitle || copy.titles?.[0]);
+      titlesWrap.appendChild(el("button", {
+        type: "button",
+        class: "sc-xhs-title-item" + (isAct ? " is-active" : ""),
+        onClick: () => {
+          copy.activeTitle = t;
+          activeTitleInput.value = t;
+          copyText(t, "已选用并复制标题");
+          renderXhsCopyDock();
+          session.persist();
+        },
+      },
+        el("span", { class: "badge" + (i === 0 ? " badge-accent" : "") }, i === 0 ? "推荐" : `备选 ${i + 1}`),
+        el("span", { class: "sc-xhs-title-text" }, t)
+      ));
+    });
+
+    const bodyTa = el("textarea", {
+      class: "input sc-xhs-body-ta",
+      rows: "5",
+      placeholder: "小红书笔记正文…",
+      "aria-label": "小红书笔记正文",
+    });
+    bodyTa.value = copy.content || "";
+    bodyTa.addEventListener("input", () => {
+      copy.content = bodyTa.value;
+      schedulePersist();
+    });
+
+    const tagsWrap = el("div", { class: "sc-xhs-tags" });
+    (copy.tags || []).forEach((tag) => {
+      const clean = String(tag || "").replace(/^[#＃]+/, "").trim();
+      if (!clean) return;
+      tagsWrap.appendChild(el("button", {
+        type: "button",
+        class: "btn btn-sm sc-xhs-tag-pill",
+        title: "点击复制标签",
+        onClick: () => copyText(`#${clean}`, `已复制 #${clean}`),
+      }, `#${clean}`));
+    });
+
+    xhsCopyDock.appendChild(el("div", { class: "sc-xhs-dock-panel" },
+      el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" } },
+        el("div", { class: "row", style: { gap: "8px", alignItems: "center" } },
+          el("strong", { style: { fontSize: "13.5px" } }, "📕 单篇小红书成套文案 & 草稿直发"),
+          el("span", { class: "badge" }, `${doneCount}/${turn.items.length} 张已成片`)
+        ),
+        el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
+          el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            onClick: () => ensureTurnXhsCopy(turn, { force: true }),
+          }, "🔄 换一批文案"),
+          el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            onClick: () => copyText(formatFullXhsCopyText(copy), "已复制完整标题+正文+标签"),
+          }, "📋 复制全文"),
+          el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            disabled: doneCount === 0,
+            title: doneCount === 0 ? "请先生成至少 1 张配图" : "组装为小红书笔记并打开真机预览",
+            onClick: () => previewTurnXhsOnPhone(turn),
+          }, "📱 手机真机预览"),
+          el("button", {
+            type: "button",
+            class: "btn btn-sm btn-primary",
+            disabled: doneCount === 0,
+            title: doneCount === 0 ? "请先生成至少 1 张配图" : "一键将成套多图+标题+正文+标签推入小红书草稿箱",
+            onClick: () => publishTurnToXhsDraft(turn),
+          }, "🚀 发小红书草稿箱")
+        )
+      ),
+      titlesWrap,
+      activeTitleInput,
+      bodyTa,
+      tagsWrap
+    ));
+  }
+
   function renderOutput() {
     renderTurnBar();
     renderPlanStrip();
@@ -2048,6 +2598,7 @@ export async function renderCreate(root, ctx, params = {}) {
       renderStage(false);
       renderGridView();
       renderThumbRail();
+      renderXhsCopyDock();
     }
   }
 
@@ -2072,12 +2623,13 @@ export async function renderCreate(root, ctx, params = {}) {
     session.persist();
   }
 
-  function addItemToTurn(turn) {
+  function addItemToTurn(turn, stayInGrid = false) {
     if (!turn || turn.items.length >= 12) return;
     const nextNum = turn.items.length + 1;
     turn.items.push({
       id: uid("it"),
       index: nextNum,
+      role: nextNum === 1 ? "cover" : "body",
       title: `第 ${nextNum} 张`,
       subject: "",
       displayCopy: "",
@@ -2096,11 +2648,18 @@ export async function renderCreate(root, ctx, params = {}) {
     });
     turn.kind = turn.items.length > 1 ? "multi" : "single";
     state.selectedItemIndex = turn.items.length - 1;
-    state.viewMode = "focused";
-    state.composerMode = "image";
+    if (!stayInGrid && state.viewMode !== "grid") {
+      state.viewMode = "focused";
+      state.composerMode = "image";
+    }
     lastStageRenderKey = "";
     renderAll();
-    subjectInput.focus();
+    if (state.viewMode === "grid") {
+      const inputs = gridBox.querySelectorAll(".sc-grid-subj-input");
+      inputs[inputs.length - 1]?.focus();
+    } else {
+      subjectInput.focus();
+    }
     session.persist();
   }
 
@@ -2288,6 +2847,7 @@ export async function renderCreate(root, ctx, params = {}) {
 
   async function cancelTurnRunning(turn) {
     if (!turn) return;
+    turn._autoChainRest = false;
     const runningItems = (turn.items || []).filter((it) => (it.status === "queued" || it.status === "running") && it.imageId);
     for (const it of runningItems) {
       await api("POST", `/api/images/${encodeURIComponent(it.imageId)}/cancel`).catch(() => {});
@@ -2477,6 +3037,7 @@ export async function renderCreate(root, ctx, params = {}) {
         message,
         history,
         modelRef: state.textModelRef || "",
+        refPaths: Array.isArray(state.refs) ? state.refs : [],
         selected: {
           style1: state.style || "",
           style2: state.fusion ? (state.style2 || "") : "",
@@ -2500,6 +3061,7 @@ export async function renderCreate(root, ctx, params = {}) {
       const plannedItems = (plan.items || []).map((it, idx) => ({
         id: uid("it"),
         index: idx + 1,
+        role: normalizeSlideRole(it.role, idx, (plan.items || []).length),
         title: it.title || (plan.items.length > 1 ? `第 ${idx + 1} 张` : message.slice(0, 14)),
         subject: it.subject || message,
         displayCopy: it.displayCopy || "",
@@ -2526,6 +3088,8 @@ export async function renderCreate(root, ctx, params = {}) {
         common: plan.common || {},
         runIds: [],
         items: plannedItems,
+        xhsCopy: null,
+        xhsPostId: "",
       };
 
       const isMultiPlan = plannedItems.length > 1;
@@ -2560,12 +3124,36 @@ export async function renderCreate(root, ctx, params = {}) {
     }
   }
 
-  async function generateTurnItems(turn, targetItems, confirmed) {
-    if (!turn || !targetItems?.length || isSubmitting) return;
+  async function generateTurnItems(turn, rawTargetItems, confirmed) {
+    if (!turn || !rawTargetItems?.length || isSubmitting) return;
+
+    const isDirect = Boolean(turn.directPrompt || state.directPrompt);
+    const allTurnItems = Array.isArray(turn.items) ? turn.items : [];
+    const isMultiTurn = allTurnItems.length > 1;
+    const useCoverAnchor = Boolean(isMultiTurn && !isDirect && state.coverVisualAnchor !== false);
+    const coverItem = allTurnItems[0] || null;
+
+    let targetItems = rawTargetItems;
+    // Two-phase cover-anchored batching (#388, #389): when generating multiple slides
+    // that include P1 before P1 has a rendered cover image (or when regenerating the whole set),
+    // render P1 first and auto-chain P2..Pn via SSE once P1 finishes.
+    if (useCoverAnchor && coverItem && rawTargetItems.length > 1 && rawTargetItems.includes(coverItem)) {
+      const restTargets = rawTargetItems.filter((it) => it !== coverItem);
+      restTargets.forEach((it) => {
+        it.status = "idle";
+        it.error = "";
+      });
+      turn._autoChainRest = true;
+      targetItems = [coverItem];
+    }
+
+    const coverAnchorPath = (useCoverAnchor && coverItem && !targetItems.includes(coverItem) && coverItem.status === "done" && coverItem.path)
+      ? coverItem.path
+      : "";
+
     isSubmitting = true;
     syncComposerState();
 
-    const isDirect = Boolean(turn.directPrompt || state.directPrompt);
     const common = turn.common || {};
     const isSeriesBatch = targetItems.length > 1;
 
@@ -2602,6 +3190,18 @@ export async function renderCreate(root, ctx, params = {}) {
         const itemMode = itemIsLogo ? "pure-image" : effectiveMode;
         const finalLayout = (itemMode === "pure-image" && !itemIsLogo) ? "" : rawItemLayout;
         const itemIsComic = isComicStoryboardLayout(finalLayout, layouts);
+        const slideIdx = Math.max(0, allTurnItems.indexOf(it));
+        const seriesCtx = isMultiTurn ? buildTurnSeriesContext(turn, slideIdx, allTurnItems.length) : "";
+        const itemExtra = [baseExtra, seriesCtx].filter(Boolean).join("\n\n");
+        const itemRefSpecs = coverAnchorPath && slideIdx > 0
+          ? [{
+              path: coverAnchorPath,
+              localPath: coverAnchorPath,
+              source: "cover_anchor",
+              role: "首图版式与画风锚点",
+              label: "P1 封面成片",
+            }]
+          : undefined;
         return {
           theme: it.subject || turn.userMessage || "手绘插画",
           style: effectiveStyle,
@@ -2620,7 +3220,8 @@ export async function renderCreate(root, ctx, params = {}) {
           text: itemMode === "pure-image" ? "" : (it.displayCopy || ""),
           mode: itemMode,
           redraw: Boolean(state.redraw),
-          extra: baseExtra,
+          extra: itemExtra,
+          ...(itemRefSpecs ? { refs: [coverAnchorPath], refSpecs: itemRefSpecs } : {}),
         };
       });
       const activeRecLayout = state.layout || payloadItems[0]?.layout || "";
@@ -2653,9 +3254,12 @@ export async function renderCreate(root, ctx, params = {}) {
       actionLabel: "继续生成",
       onUnlocked: () => {
         syncSiteModelGuard();
-        generateTurnItems(turn, targetItems, confirmed);
+        generateTurnItems(turn, rawTargetItems, confirmed);
       },
     })) {
+      turn._autoChainRest = false;
+      isSubmitting = false;
+      syncComposerState();
       return;
     }
 
@@ -2695,7 +3299,15 @@ export async function renderCreate(root, ctx, params = {}) {
           el("p", { class: "muted" }, "可在「设置」中调整确认阈值，或改用自己配置的 API 接口直出生图。")
         );
         showModal("费用二次确认", body, [
-          el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
+          el("button", {
+            type: "button",
+            class: "btn",
+            onClick: () => {
+              turn._autoChainRest = false;
+              closeModal();
+              renderAll();
+            },
+          }, "取消"),
           el("button", {
             type: "button",
             class: "btn btn-primary",
@@ -2727,7 +3339,11 @@ export async function renderCreate(root, ctx, params = {}) {
       state.recentRuns = [{ ...run, images: imgs }, ...(state.recentRuns || []).filter((r) => r.id !== run.id)].slice(0, 12);
       lastStageRenderKey = "";
       renderAll();
-      toast(targetItems.length > 1 ? `已提交 ${targetItems.length} 张生成任务` : "已提交生成队列，完成后自动显影");
+      if (turn._autoChainRest && targetItems.length === 1 && targetItems[0] === coverItem) {
+        toast("🔗 首图锚定已启动：先渲染 P1 封面，完成后自动锚定续跑其余分镜");
+      } else {
+        toast(targetItems.length > 1 ? `已提交 ${targetItems.length} 张生成任务` : "已提交生成队列，完成后自动显影");
+      }
     } catch (e) {
       if (maybeHandleAssetLockedError(e, {
         styles,
@@ -2751,6 +3367,9 @@ export async function renderCreate(root, ctx, params = {}) {
           generateTurnItems(turn, targetItems, false);
         },
       })) {
+        turn._autoChainRest = false;
+        renderPlanStrip();
+        renderGridView();
         toast(e.message || "提交生成失败");
       }
     } finally {
@@ -2810,9 +3429,36 @@ export async function renderCreate(root, ctx, params = {}) {
         renderStage(false);
         renderGridView();
         renderThumbRail();
+        renderXhsCopyDock();
         syncComposerState();
         renderRecentRuns();
         session.persist();
+      }
+
+      // Auto-chain Phase 2 once P1 cover image finishes rendering (#388, #389)
+      for (const turn of state.turns || []) {
+        if (!turn._autoChainRest || !turn.runIds?.includes(runId)) continue;
+        const p1 = turn.items?.[0];
+        if (!p1) {
+          turn._autoChainRest = false;
+          continue;
+        }
+        if (p1.status === "failed" || p1.status === "canceled") {
+          turn._autoChainRest = false;
+          if (activeTurn && turn.id === activeTurn.id) {
+            renderPlanStrip();
+            renderGridView();
+          }
+          session.persist();
+          continue;
+        }
+        if (p1.status === "done" && p1.path && !isSubmitting) {
+          turn._autoChainRest = false;
+          const restIdle = (turn.items || []).slice(1).filter((it) => it.status === "idle");
+          if (restIdle.length > 0) {
+            void generateTurnItems(turn, restIdle, false);
+          }
+        }
       }
     } catch {}
   }
