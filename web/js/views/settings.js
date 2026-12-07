@@ -594,6 +594,8 @@ export async function renderSettings(root, ctx, params = {}) {
             imgModels.length ? el("span", { class: "badge badge-accent" }, `🎨 生图 ${imgModels.length}`) : null,
             txtModels.length ? el("span", { class: "badge" }, `💬 文字/视觉 ${txtModels.length}`) : null,
             !imgModels.length && !txtModels.length ? el("span", { class: "badge" }, "综合接口") : null,
+            p.imageProtocol === "chat" ? el("span", { class: "badge" }, "Chat 生图协议") : (p.imageProtocol === "images" ? el("span", { class: "badge" }, "Images 协议") : null),
+            Number(p.maxConcurrency) === 1 ? el("span", { class: "badge" }, "顺序防限流 (1并发)") : (Number(p.maxConcurrency) > 1 ? el("span", { class: "badge" }, `限流 ${p.maxConcurrency} 并发`) : null),
             p.hasKey ? el("span", { class: "badge badge-ok" }, "已存密钥") : el("span", { class: "badge badge-warn" }, "未填密钥")
           ),
           el("span", { class: "muted mono", style: { overflowWrap: "anywhere" } }, `${p.baseUrl} · 共启用 ${modelList.length} 个模型`),
@@ -1946,7 +1948,9 @@ function resolveModelKind(prov, model) {
 
 function openProviderModal(existing, onSaved) {
   const isNew = !existing;
-  const prov = existing ? cloneData(existing) : { id: "", name: "", kind: "openai", purpose: "all", baseUrl: "", enabled: true, models: [] };
+  const prov = existing ? cloneData(existing) : { id: "", name: "", kind: "openai", purpose: "all", baseUrl: "", imageProtocol: "auto", maxConcurrency: 0, enabled: true, models: [] };
+  if (!prov.imageProtocol) prov.imageProtocol = "auto";
+  prov.maxConcurrency = Number(prov.maxConcurrency) > 0 ? Number(prov.maxConcurrency) : 0;
   if (!Array.isArray(prov.models)) prov.models = [];
   // Normalize existing models so each carries explicit kind ("image" | "text")
   prov.models = prov.models.map((m) => {
@@ -1963,6 +1967,18 @@ function openProviderModal(existing, onSaved) {
   const nameIn = el("input", { class: "input", value: prov.name || "", placeholder: "例如：OpenRouter / OneAPI / 火山方舟" });
   const urlIn = el("input", { class: "input", value: prov.baseUrl || "", placeholder: "https://api.example.com/v1", autocorrect: "off", autocapitalize: "none", spellcheck: "false" });
   const keyIn = el("input", { class: "input", type: "password", autocomplete: "new-password", placeholder: prov.hasKey ? "留空则保留现有密钥" : "输入 API Key（存入系统凭据库）" });
+  const imageProtocolSel = el("select", { class: "select", name: "imageProtocol", "aria-label": "生图传输协议" },
+    el("option", { value: "auto", selected: prov.imageProtocol === "auto" }, "智能自适应（优先 /images，遇 Chat 生图模型自动切 /chat/completions）"),
+    el("option", { value: "images", selected: prov.imageProtocol === "images" }, "标准 OpenAI Images（仅 /v1/images/generations & edits）"),
+    el("option", { value: "chat", selected: prov.imageProtocol === "chat" }, "多模态 Chat 生图（强制 /v1/chat/completions，适配 OpenRouter / Gemini Image 等）")
+  );
+  const curConc = String([0, 1, 2, 4].includes(prov.maxConcurrency) ? prov.maxConcurrency : 2);
+  const concurrencySel = el("select", { class: "select", name: "maxConcurrency", "aria-label": "生图并发策略" },
+    el("option", { value: "0", selected: curConc === "0" }, "跟随全局队列（最多 5 张并发，默认）"),
+    el("option", { value: "2", selected: curConc === "2" }, "温和并发（最多 2 张同时生图，平衡速度与稳定性）"),
+    el("option", { value: "1", selected: curConc === "1" }, "稳妥顺序防限流（1 张逐页顺序生图，适合免费/严苛限流中转）"),
+    el("option", { value: "4", selected: curConc === "4" }, "高速并发（最多 4 张同时生图）")
+  );
 
   const selectedCountBadge = el("span", { class: "badge" }, `已勾选 ${prov.models.length} 个`);
   const tagSearchIn = el("input", {
@@ -2092,6 +2108,8 @@ function openProviderModal(existing, onSaved) {
     prov.name = nameIn.value.trim();
     prov.purpose = derivePurpose();
     prov.baseUrl = urlIn.value.trim();
+    prov.imageProtocol = imageProtocolSel.value || "auto";
+    prov.maxConcurrency = Number(concurrencySel.value) || 0;
     const res = await api("POST", "/api/providers", { ...prov, apiKey: keyIn.value.trim() });
     const latest = (res.providers || []).find((x) => x.name === prov.name && x.baseUrl === prov.baseUrl) || (res.providers || []).slice(-1)[0];
     if (!prov.id && latest?.id) prov.id = latest.id;
@@ -2512,6 +2530,10 @@ function openProviderModal(existing, onSaved) {
         el("div", { style: { flex: "1", minWidth: "200px" } }, urlIn),
         fetchBtn
       )
+    ),
+    el("div", { class: "split" },
+      el("div", { class: "field" }, el("label", null, "生图传输协议"), imageProtocolSel),
+      el("div", { class: "field" }, el("label", null, "生图并发策略"), concurrencySel)
     ),
     el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", marginTop: "2px" } },
       el("div", { class: "row", style: { gap: "8px" } },

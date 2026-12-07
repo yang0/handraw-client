@@ -77,6 +77,73 @@ function normalizeSlideRole(rawRole, idx = 0, total = 1) {
   return "body";
 }
 
+function maskDiagnosticText(raw) {
+  return String(raw || "")
+    .replace(/Bearer\s+[A-Za-z0-9._\-+/=]{6,}/gi, "Bearer ***")
+    .replace(/\bsk-[A-Za-z0-9_-]{6,}\b/g, "sk-***");
+}
+
+function inferFailureTroubleshootingHint(rawErr, isByok) {
+  const s = String(rawErr || "").toLowerCase();
+  if (s.includes("401") || s.includes("403") || s.includes("鉴权")) {
+    return isByok
+      ? "API Key 无效、已过期，或当前令牌分组无权调用所选生图模型。建议前往「设置 → 第三方接口」更新密钥或重新拉取模型。"
+      : "网站登录态可能已失效，建议重新登录手绘风账号后再试。";
+  }
+  if (s.includes("404") || s.includes("405") || s.includes("不存在")) {
+    return isByok
+      ? "中转站未开放 /v1/images 接口或模型 ID 不匹配。若使用 Gemini Image / OpenRouter 等多模态生图模型，可在「设置 → 第三方接口 → 编辑」将生图协议切换为「多模态 Chat 生图」。"
+      : "所选生图模型暂不可用，请切换其他网站生图模型后重试。";
+  }
+  if (s.includes("429") || s.includes("请求过多") || s.includes("额度") || s.includes("rate")) {
+    return isByok
+      ? "触发中转站并发/RPM 限流或账户余额不足。若余额充足仍报 429，建议在「设置 → 第三方接口 → 编辑」将并发策略改为「稳妥顺序防限流（1 张逐页顺序生图）」。"
+      : "当前请求较密集或免费额度已用完，可稍候重试或调整分辨率。";
+  }
+  if (s.includes("没有返回图片")) {
+    return "接口已响应但未产出图像数据（可能该模型仅输出了纯文本，或触发了上游内容安全拦截）。建议确认该模型支持出图，或略微精简提示词后重试。";
+  }
+  if (s.includes("timeout") || s.includes("超时") || s.includes("无法连接") || s.includes("请求接口失败")) {
+    return "网络连接超时或接口地址不可达，请检查本地网络代理及 Base URL 是否填写正确。";
+  }
+  return isByok
+    ? "可在「设置 → 第三方接口」点击该模型右侧「测试」定位具体接口响应，或临时切换网站官方模型出图。"
+    : "请点击「重试这张」，若持续失败可复制下方脱敏排障信息反馈。";
+}
+
+function buildStageFailureDiagnostic(item, modelRef, resolution) {
+  if (!item || item.status !== "failed" || !item.error) return null;
+  const isByok = !isSiteImageModelRef(modelRef);
+  const safeErr = maskDiagnosticText(item.error);
+  const safeModel = maskDiagnosticText(modelRef || "未指定");
+  const hint = inferFailureTroubleshootingHint(safeErr, isByok);
+  const reportText = [
+    `[手绘风生图排障诊断]`,
+    `模型通道: ${isByok ? "第三方接口 (BYOK)" : "网站官方模型"} · ${safeModel}`,
+    `规格比例: ${item.ratio || "3:4"} · ${String(resolution || "1k").toUpperCase()}`,
+    `错误信息: ${safeErr}`,
+    `排查建议: ${hint}`,
+  ].join("\n");
+
+  return el("details", { class: "sc-err-diag" },
+    el("summary", { class: "sc-err-diag-summary" }, "🔎 展开排障详情与修复建议"),
+    el("div", { class: "sc-err-diag-body" },
+      el("div", { class: "sc-err-diag-meta muted" },
+        `通道：${isByok ? "第三方自定义接口" : "网站官方接口"} · 模型：${safeModel} · 规格：${item.ratio || "3:4"} / ${String(resolution || "1k").toUpperCase()}`
+      ),
+      el("p", { class: "sc-err-diag-hint" }, `💡 ${hint}`),
+      el("pre", { class: "sc-err-diag-pre" }, safeErr),
+      el("div", { class: "row", style: { justifyContent: "flex-end" } },
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          onClick: () => copyText(reportText, "已复制脱敏排障信息（不含任何密钥）"),
+        }, "📋 复制脱敏排障信息")
+      )
+    )
+  );
+}
+
 function buildTurnSeriesContext(turn, idx, total) {
   if (!turn || total <= 1) return "";
   const topic = String(turn.userMessage || "").trim().replace(/\s+/g, " ").slice(0, 64);
@@ -1910,7 +1977,7 @@ export async function renderCreate(root, ctx, params = {}) {
       const fallbackSiteRef = String(modRes.defaultModel || "").startsWith("site:") ? modRes.defaultModel : "site:gpt-image-2.6";
       body.appendChild(el("div", { class: "sc-stage-status" },
         el("span", { class: "badge badge-err" }, item.status === "canceled" ? "已取消" : "生成失败"),
-        el("p", { class: "muted sc-stage-subject-preview" }, item.error || item.subject || "未能完成绘制"),
+        el("p", { class: "muted sc-stage-subject-preview" }, maskDiagnosticText(item.error) || item.subject || "未能完成绘制"),
         el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap", justifyContent: "center" } },
           el("button", {
             type: "button",
@@ -1937,7 +2004,8 @@ export async function renderCreate(root, ctx, params = {}) {
                 onClick: () => ctx.go("settings", { tab: "settings-models" }),
               }, "⚙ 检查接口配置")
             : null
-        )
+        ),
+        buildStageFailureDiagnostic(item, state.modelRef, state.resolution)
       ));
     } else {
       body.appendChild(el("div", { class: "sc-stage-status sc-stage-idle" },

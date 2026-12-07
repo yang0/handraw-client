@@ -13351,3 +13351,57 @@ dialog.modal.modal-wide {
   font-size: 12px;
   color: var(--accent);
 }
+
+/* ── Wave C: Masked Structured Troubleshooting Diagnostics Card (#390) ── */
+.sc-err-diag {
+  width: min(520px, 92%);
+  margin-top: 8px;
+  text-align: left;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  overflow: hidden;
+}
+.sc-err-diag-summary {
+  padding: 7px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-muted);
+  cursor: pointer;
+  user-select: none;
+}
+.sc-err-diag-summary:hover {
+  color: var(--ink);
+}
+.sc-err-diag-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 12px 10px;
+  border-top: 1px solid var(--line);
+  background: var(--paper);
+}
+.sc-err-diag-meta {
+  font-size: 11.5px;
+}
+.sc-err-diag-hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ink);
+}
+.sc-err-diag-pre {
+  margin: 0;
+  padding: 7px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--err);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 110px;
+  overflow-y: auto;
+}

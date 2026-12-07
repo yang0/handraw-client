@@ -9,16 +9,26 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	_ "image/gif"
+	"image/jpeg"
+	_ "image/png"
 	"io"
+	"math/rand/v2"
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/image/draw"
+	_ "golang.org/x/image/webp"
 
 	"github.com/yang0/handraw-client/internal/secrets"
 	"github.com/yang0/handraw-client/internal/settings"
@@ -448,47 +458,214 @@ type Image struct {
 	URL  string
 }
 
-// GenerateImage calls /images/generations, or /images/edits when refs are attached.
+// RateLimitBackoffBase controls the initial backoff delay for transient HTTP 429 retries (#390).
+// Tests may override this value for fast deterministic verification.
+var RateLimitBackoffBase = 900 * time.Millisecond
+
+func isPermanentQuota429(body []byte) bool {
+	low := strings.ToLower(string(body))
+	for _, tok := range []string{
+		"insufficient_quota",
+		"exceeded your current quota",
+		"billing_hard_limit",
+		"quota_exceeded",
+		"余额不足",
+		"配额用尽",
+		"额度已用尽",
+	} {
+		if strings.Contains(low, tok) {
+			return true
+		}
+	}
+	return false
+}
+
+func parseRetryAfterDelay(hdr string, attempt int) time.Duration {
+	base := RateLimitBackoffBase
+	if base <= 0 {
+		base = 900 * time.Millisecond
+	}
+	if s := strings.TrimSpace(hdr); s != "" {
+		if secs, err := strconv.ParseFloat(s, 64); err == nil && secs > 0 {
+			d := time.Duration(secs * float64(time.Second))
+			if d > 8*time.Second {
+				d = 8 * time.Second
+			}
+			return d
+		}
+	}
+	mult := 1.0
+	if attempt >= 1 {
+		mult = 2.2
+	}
+	jitter := 1.0 + rand.Float64()*0.25
+	d := time.Duration(float64(base) * mult * jitter)
+	if d > 8*time.Second {
+		d = 8 * time.Second
+	}
+	return d
+}
+
+// doWithRateLimitRetry executes buildReq up to 3 attempts (initial + 2 backoff retries)
+// when the upstream relay returns a transient HTTP 429 rate-limit error (#390).
+func doWithRateLimitRetry(ctx context.Context, client *http.Client, maxErrBytes int64, buildReq func() (*http.Request, error)) (*http.Response, []byte, error) {
+	const maxRetries = 2
+	for attempt := 0; ; attempt++ {
+		req, err := buildReq()
+		if err != nil {
+			return nil, nil, err
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return nil, nil, err
+		}
+		if resp.StatusCode != http.StatusTooManyRequests {
+			return resp, nil, nil
+		}
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrBytes))
+		retryHdr := resp.Header.Get("Retry-After")
+		_ = resp.Body.Close()
+		if attempt >= maxRetries || isPermanentQuota429(errBody) || ctx.Err() != nil {
+			return resp, errBody, nil
+		}
+		delay := parseRetryAfterDelay(retryHdr, attempt)
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, nil, ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
+// LooksChatImageModel reports whether a model ID is commonly served via
+// multimodal /v1/chat/completions rather than /v1/images/generations (#390).
+func LooksChatImageModel(id string) bool {
+	l := strings.ToLower(strings.TrimSpace(id))
+	if l == "" {
+		return false
+	}
+	for _, h := range []string{
+		"nano-banana",
+		"gemini-2.0-flash-exp",
+		"gemini-2.0-flash-preview-image",
+		"gemini-2.5-flash-image",
+		"gemini-3-pro-image",
+		"gpt-4o-image",
+		"gpt-4o-all",
+		"grok-2-image",
+	} {
+		if strings.Contains(l, h) {
+			return true
+		}
+	}
+	if strings.Contains(l, "gemini") && strings.Contains(l, "image") {
+		return true
+	}
+	return false
+}
+
+func shouldFallbackImagesToChat(model string, err error) bool {
+	if err == nil {
+		return false
+	}
+	var ae *APIError
+	if errors.As(err, &ae) {
+		switch ae.Status {
+		case http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusNotImplemented:
+			return true
+		case http.StatusBadRequest, http.StatusUnprocessableEntity:
+			if LooksChatImageModel(model) {
+				return true
+			}
+			low := strings.ToLower(ae.Code + " " + ae.Message)
+			for _, kw := range []string{
+				"chat/completions",
+				"not support",
+				"unsupported",
+				"unknown endpoint",
+				"invalid endpoint",
+				"route",
+				"modality",
+			} {
+				if strings.Contains(low, kw) {
+					return true
+				}
+			}
+		}
+	}
+	if LooksChatImageModel(model) && strings.Contains(err.Error(), "接口没有返回图片") {
+		return true
+	}
+	return false
+}
+
+// GenerateImage calls /images/generations (or /images/edits with refs), or
+// /chat/completions for multimodal chat-image relays depending on Provider.ImageProtocol (#390).
 func GenerateImage(ctx context.Context, p Provider, r ImageRequest) ([]Image, error) {
 	if r.N <= 0 {
 		r.N = 1
 	}
-	var req *http.Request
-	var err error
-	if len(r.Refs) > 0 || r.Mask != nil {
-		req, err = editRequest(ctx, p, r)
-	} else {
-		body := map[string]any{"model": r.Model, "prompt": r.Prompt, "n": r.N}
-		if r.Size != "" && r.Size != "auto" {
-			body["size"] = r.Size
-		}
-		if r.Quality != "" && r.Quality != "auto" {
-			body["quality"] = r.Quality
-		}
-		b, _ := json.Marshal(body)
-		req, err = http.NewRequestWithContext(ctx, "POST", endpoint(p, "/images/generations"), bytes.NewReader(b))
-		if err == nil {
-			req.Header.Set("Content-Type", "application/json")
+	proto := p.EffectiveImageProtocol()
+	if proto == "chat" {
+		return generateImageViaChat(ctx, p, r)
+	}
+	imgs, err := generateImageViaImagesEndpoint(ctx, p, r)
+	if err == nil {
+		return imgs, nil
+	}
+	if proto == "auto" && shouldFallbackImagesToChat(r.Model, err) {
+		if chatImgs, chatErr := generateImageViaChat(ctx, p, r); chatErr == nil && len(chatImgs) > 0 {
+			return chatImgs, nil
 		}
 	}
-	if err != nil {
-		return nil, err
+	return nil, err
+}
+
+func generateImageViaImagesEndpoint(ctx context.Context, p Provider, r ImageRequest) ([]Image, error) {
+	const (
+		maxGenErrorBytes = 2 << 20
+		maxGenRespBytes  = 64 << 20
+	)
+	buildReq := func() (*http.Request, error) {
+		var req *http.Request
+		var err error
+		if len(r.Refs) > 0 || r.Mask != nil {
+			req, err = editRequest(ctx, p, r)
+		} else {
+			body := map[string]any{"model": r.Model, "prompt": r.Prompt, "n": r.N}
+			if r.Size != "" && r.Size != "auto" {
+				body["size"] = r.Size
+			}
+			if r.Quality != "" && r.Quality != "auto" {
+				body["quality"] = r.Quality
+			}
+			b, _ := json.Marshal(body)
+			req, err = http.NewRequestWithContext(ctx, "POST", endpoint(p, "/images/generations"), bytes.NewReader(b))
+			if err == nil {
+				req.Header.Set("Content-Type", "application/json")
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+		if k := key(p); k != "" {
+			req.Header.Set("Authorization", "Bearer "+k)
+		}
+		return req, nil
 	}
-	if k := key(p); k != "" {
-		req.Header.Set("Authorization", "Bearer "+k)
-	}
-	resp, err := httpClient.Do(req)
+	resp, preReadErrBody, err := doWithRateLimitRetry(ctx, httpClient, maxGenErrorBytes, buildReq)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			return nil, err
 		}
 		return nil, fmt.Errorf("请求接口失败：%w", err)
 	}
+	if preReadErrBody != nil {
+		return nil, apiErr(resp.StatusCode, preReadErrBody)
+	}
 	defer resp.Body.Close()
-	const (
-		maxGenErrorBytes = 2 << 20
-		maxGenRespBytes  = 64 << 20
-	)
 	if resp.StatusCode >= 400 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxGenErrorBytes))
 		return nil, apiErr(resp.StatusCode, body)
@@ -518,24 +695,311 @@ func GenerateImage(ctx context.Context, p Provider, r ImageRequest) ([]Image, er
 			}
 			imgs = append(imgs, Image{Data: b})
 		} else if d.URL != "" {
-			rawURL := strings.TrimSpace(d.URL)
-			if strings.HasPrefix(strings.ToLower(rawURL), "data:") {
-				if idx := strings.Index(rawURL, ";base64,"); idx > 0 {
-					b, err := base64.StdEncoding.DecodeString(rawURL[idx+len(";base64,"):])
-					if err != nil {
-						return nil, fmt.Errorf("图片数据损坏：%w", err)
-					}
-					imgs = append(imgs, Image{Data: b})
-					continue
-				}
+			if im, ok, decErr := parseImageStringRef(p.BaseURL, d.URL); decErr != nil {
+				return nil, decErr
+			} else if ok {
+				imgs = append(imgs, im)
 			}
-			imgs = append(imgs, Image{URL: ResolveMediaURL(p.BaseURL, rawURL)})
 		}
 	}
 	if len(imgs) == 0 {
 		return nil, errors.New("接口没有返回图片")
 	}
 	return imgs, nil
+}
+
+func encodeRefAsDataURL(ref RefImage) string {
+	if len(ref.Data) == 0 {
+		return ""
+	}
+	mime := strings.TrimSpace(ref.Mime)
+	if mime == "" {
+		mime = mimeOf(ref.Name)
+	}
+	// Compact oversized reference attachments (>1.5MB) to <=1536px JPEG so chat-image JSON stays light.
+	if len(ref.Data) > 1536*1024 {
+		if src, _, err := image.Decode(bytes.NewReader(ref.Data)); err == nil {
+			b := src.Bounds()
+			w, h := b.Dx(), b.Dy()
+			if w > 0 && h > 0 {
+				const maxEdge = 1536
+				nw, nh := w, h
+				if w > maxEdge || h > maxEdge {
+					if w >= h {
+						nw = maxEdge
+						nh = max(1, h*maxEdge/w)
+					} else {
+						nh = maxEdge
+						nw = max(1, w*maxEdge/h)
+					}
+				}
+				dst := image.NewRGBA(image.Rect(0, 0, nw, nh))
+				draw.CatmullRom.Scale(dst, dst.Bounds(), src, b, draw.Over, nil)
+				var buf bytes.Buffer
+				if err := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: 86}); err == nil {
+					return "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(buf.Bytes())
+				}
+			}
+		}
+	}
+	return "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(ref.Data)
+}
+
+var (
+	reMarkdownImage = regexp.MustCompile(`!\[[^\]]*\]\(\s*([^)\s]+)(?:\s+"[^"]*")?\s*\)`)
+	reInlineDataURL = regexp.MustCompile(`data:image/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\r\n]+`)
+	reBareImageURL  = regexp.MustCompile(`https?://[^\s"'<>)\]]+\.(?:png|jpe?g|webp|gif)(?:\?[^\s"'<>)\]]*)?`)
+)
+
+func parseImageStringRef(baseURL, raw string) (Image, bool, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return Image{}, false, nil
+	}
+	low := strings.ToLower(s)
+	if strings.HasPrefix(low, "data:image/") {
+		if idx := strings.Index(s, ";base64,"); idx > 0 {
+			cleanB64 := strings.NewReplacer("\r", "", "\n", "", " ", "").Replace(s[idx+len(";base64,"):])
+			b, err := base64.StdEncoding.DecodeString(cleanB64)
+			if err != nil {
+				return Image{}, false, fmt.Errorf("图片数据损坏：%w", err)
+			}
+			return Image{Data: b}, true, nil
+		}
+		return Image{}, false, nil
+	}
+	if strings.HasPrefix(low, "http://") || strings.HasPrefix(low, "https://") || strings.HasPrefix(s, "/") {
+		return Image{URL: ResolveMediaURL(baseURL, s)}, true, nil
+	}
+	return Image{}, false, nil
+}
+
+func extractImagesFromChatPayload(baseURL string, rawBody []byte) ([]Image, error) {
+	var out struct {
+		Choices []struct {
+			Message struct {
+				Content any   `json:"content"`
+				Images  []any `json:"images"`
+			} `json:"message"`
+		} `json:"choices"`
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(rawBody, &out); err != nil {
+		return nil, fmt.Errorf("接口返回无法解析：%w", err)
+	}
+	if len(out.Choices) == 0 {
+		if out.Error.Message != "" {
+			return nil, fmt.Errorf("接口返回错误：%s", out.Error.Message)
+		}
+		return nil, errors.New("接口没有返回图片")
+	}
+
+	var imgs []Image
+	seenURL := map[string]bool{}
+	appendImg := func(im Image) {
+		if len(im.Data) > 0 {
+			imgs = append(imgs, im)
+			return
+		}
+		if im.URL != "" && !seenURL[im.URL] {
+			seenURL[im.URL] = true
+			imgs = append(imgs, im)
+		}
+	}
+	tryObj := func(obj map[string]any) error {
+		if b64, ok := obj["b64_json"].(string); ok && strings.TrimSpace(b64) != "" {
+			b, err := base64.StdEncoding.DecodeString(strings.TrimSpace(b64))
+			if err != nil {
+				return fmt.Errorf("图片数据损坏：%w", err)
+			}
+			appendImg(Image{Data: b})
+			return nil
+		}
+		if u, ok := obj["url"].(string); ok && strings.TrimSpace(u) != "" {
+			if im, ok, err := parseImageStringRef(baseURL, u); err != nil {
+				return err
+			} else if ok {
+				appendImg(im)
+				return nil
+			}
+		}
+		if iu, ok := obj["image_url"].(map[string]any); ok {
+			if u, _ := iu["url"].(string); strings.TrimSpace(u) != "" {
+				if im, ok, err := parseImageStringRef(baseURL, u); err != nil {
+					return err
+				} else if ok {
+					appendImg(im)
+					return nil
+				}
+			}
+		}
+		if inl, ok := obj["inline_data"].(map[string]any); ok {
+			if d, _ := inl["data"].(string); strings.TrimSpace(d) != "" {
+				b, err := base64.StdEncoding.DecodeString(strings.TrimSpace(d))
+				if err != nil {
+					return fmt.Errorf("图片数据损坏：%w", err)
+				}
+				appendImg(Image{Data: b})
+				return nil
+			}
+		}
+		if t, _ := obj["type"].(string); t == "image" {
+			if d, _ := obj["data"].(string); strings.TrimSpace(d) != "" {
+				if im, ok, err := parseImageStringRef(baseURL, d); err == nil && ok {
+					appendImg(im)
+					return nil
+				}
+				if b, err := base64.StdEncoding.DecodeString(strings.TrimSpace(d)); err == nil {
+					appendImg(Image{Data: b})
+					return nil
+				}
+			}
+		}
+		return nil
+	}
+
+	for _, ch := range out.Choices {
+		// 1. Structured choices[].message.images[] (OpenRouter / Gemini-compatible gateways)
+		for _, rawIm := range ch.Message.Images {
+			switch v := rawIm.(type) {
+			case string:
+				if im, ok, err := parseImageStringRef(baseURL, v); err != nil {
+					return nil, err
+				} else if ok {
+					appendImg(im)
+				}
+			case map[string]any:
+				if err := tryObj(v); err != nil {
+					return nil, err
+				}
+			}
+		}
+		// 2. Structured choices[].message.content[] array parts
+		if parts, ok := ch.Message.Content.([]any); ok {
+			for _, pt := range parts {
+				if m, ok := pt.(map[string]any); ok {
+					if err := tryObj(m); err != nil {
+						return nil, err
+					}
+				}
+			}
+		}
+		// 3. Markdown / inline data URL / direct image URL inside message.content text
+		txt := extractContentText(ch.Message.Content)
+		if txt == "" {
+			continue
+		}
+		for _, m := range reMarkdownImage.FindAllStringSubmatch(txt, -1) {
+			if len(m) > 1 {
+				if im, ok, err := parseImageStringRef(baseURL, m[1]); err != nil {
+					return nil, err
+				} else if ok {
+					appendImg(im)
+				}
+			}
+		}
+		if len(imgs) == 0 {
+			for _, du := range reInlineDataURL.FindAllString(txt, -1) {
+				if im, ok, err := parseImageStringRef(baseURL, du); err != nil {
+					return nil, err
+				} else if ok {
+					appendImg(im)
+				}
+			}
+		}
+		if len(imgs) == 0 {
+			for _, u := range reBareImageURL.FindAllString(txt, -1) {
+				if im, ok, err := parseImageStringRef(baseURL, u); err == nil && ok {
+					appendImg(im)
+				}
+			}
+		}
+	}
+	return imgs, nil
+}
+
+func generateImageViaChat(ctx context.Context, p Provider, r ImageRequest) ([]Image, error) {
+	const (
+		maxGenErrorBytes = 2 << 20
+		maxGenRespBytes  = 64 << 20
+	)
+	var userContent any = r.Prompt
+	if len(r.Refs) > 0 {
+		parts := make([]any, 0, 1+len(r.Refs))
+		parts = append(parts, map[string]any{"type": "text", "text": r.Prompt})
+		limit := min(6, len(r.Refs))
+		for i := 0; i < limit; i++ {
+			if du := encodeRefAsDataURL(r.Refs[i]); du != "" {
+				parts = append(parts, map[string]any{
+					"type":      "image_url",
+					"image_url": map[string]any{"url": du},
+				})
+			}
+		}
+		userContent = parts
+	}
+
+	callOnce := func(withModalities bool) ([]Image, int, error) {
+		payload := map[string]any{
+			"model": r.Model,
+			"messages": []map[string]any{
+				{"role": "user", "content": userContent},
+			},
+		}
+		if withModalities {
+			payload["modalities"] = []string{"image", "text"}
+		}
+		b, _ := json.Marshal(payload)
+		resp, preReadErrBody, err := doWithRateLimitRetry(ctx, httpClient, maxGenErrorBytes, func() (*http.Request, error) {
+			req, err := http.NewRequestWithContext(ctx, "POST", endpoint(p, "/chat/completions"), bytes.NewReader(b))
+			if err != nil {
+				return nil, err
+			}
+			req.Header.Set("Content-Type", "application/json")
+			if k := key(p); k != "" {
+				req.Header.Set("Authorization", "Bearer "+k)
+			}
+			return req, nil
+		})
+		if err != nil {
+			if errors.Is(err, context.Canceled) {
+				return nil, 0, err
+			}
+			return nil, 0, fmt.Errorf("请求接口失败：%w", err)
+		}
+		if preReadErrBody != nil {
+			return nil, resp.StatusCode, apiErr(resp.StatusCode, preReadErrBody)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode >= 400 {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, maxGenErrorBytes))
+			return nil, resp.StatusCode, apiErr(resp.StatusCode, body)
+		}
+		body, err := io.ReadAll(io.LimitReader(resp.Body, maxGenRespBytes+1))
+		if err != nil {
+			return nil, resp.StatusCode, fmt.Errorf("读取生图响应失败：%w", err)
+		}
+		if int64(len(body)) > maxGenRespBytes {
+			return nil, resp.StatusCode, errors.New("接口返回体积超过 64MB 上限")
+		}
+		imgs, err := extractImagesFromChatPayload(p.BaseURL, body)
+		return imgs, resp.StatusCode, err
+	}
+
+	imgs, _, err := callOnce(false)
+	if err != nil {
+		return nil, err
+	}
+	if len(imgs) > 0 {
+		return imgs, nil
+	}
+	// Some multimodal gateways (e.g. OpenRouter) only emit image output when modalities:["image","text"] is explicitly requested.
+	if modImgs, _, modErr := callOnce(true); modErr == nil && len(modImgs) > 0 {
+		return modImgs, nil
+	}
+	return nil, errors.New("接口没有返回图片")
 }
 
 func editRequest(ctx context.Context, p Provider, r ImageRequest) (*http.Request, error) {
@@ -767,18 +1231,23 @@ func ChatWithToolsCached(ctx context.Context, p Provider, model string, msgs []C
 		body["prompt_cache_key"] = strings.TrimSpace(cacheKey)
 	}
 	b, _ := json.Marshal(body)
-	req, err := http.NewRequestWithContext(ctx, "POST", endpoint(p, "/chat/completions"), bytes.NewReader(b))
-	if err != nil {
-		return ChatTurnResult{}, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if k := key(p); k != "" {
-		req.Header.Set("Authorization", "Bearer "+k)
-	}
 	c := &http.Client{Timeout: 3 * time.Minute}
-	resp, err := c.Do(req)
+	resp, preReadErrBody, err := doWithRateLimitRetry(ctx, c, 2<<20, func() (*http.Request, error) {
+		req, err := http.NewRequestWithContext(ctx, "POST", endpoint(p, "/chat/completions"), bytes.NewReader(b))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if k := key(p); k != "" {
+			req.Header.Set("Authorization", "Bearer "+k)
+		}
+		return req, nil
+	})
 	if err != nil {
 		return ChatTurnResult{}, fmt.Errorf("请求文字模型失败：%w", err)
+	}
+	if preReadErrBody != nil {
+		return ChatTurnResult{}, apiErr(resp.StatusCode, preReadErrBody)
 	}
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
@@ -797,8 +1266,9 @@ func ChatWithToolsCached(ctx context.Context, p Provider, model string, msgs []C
 		Choices []struct {
 			FinishReason string `json:"finish_reason"`
 			Message      struct {
-				Content   any        `json:"content"`
-				ToolCalls []ToolCall `json:"tool_calls"`
+				Content          any        `json:"content"`
+				ReasoningContent string     `json:"reasoning_content"`
+				ToolCalls        []ToolCall `json:"tool_calls"`
 			} `json:"message"`
 		} `json:"choices"`
 		Usage map[string]any `json:"usage"`
@@ -816,8 +1286,12 @@ func ChatWithToolsCached(ctx context.Context, p Provider, model string, msgs []C
 		return ChatTurnResult{}, errors.New("文字模型返回无法解析")
 	}
 	ch := out.Choices[0]
+	txt := extractContentText(ch.Message.Content)
+	if strings.TrimSpace(txt) == "" && strings.TrimSpace(ch.Message.ReasoningContent) != "" && len(ch.Message.ToolCalls) == 0 {
+		txt = strings.TrimSpace(ch.Message.ReasoningContent)
+	}
 	return ChatTurnResult{
-		Content:      extractContentText(ch.Message.Content),
+		Content:      txt,
 		ToolCalls:    ch.Message.ToolCalls,
 		FinishReason: ch.FinishReason,
 		Usage:        ExtractTokenUsage(out.Usage),
@@ -891,18 +1365,23 @@ func Chat(ctx context.Context, p Provider, model string, msgs []ChatMessage, jso
 		body["response_format"] = map[string]string{"type": "json_object"}
 	}
 	b, _ := json.Marshal(body)
-	req, err := http.NewRequestWithContext(ctx, "POST", endpoint(p, "/chat/completions"), bytes.NewReader(b))
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if k := key(p); k != "" {
-		req.Header.Set("Authorization", "Bearer "+k)
-	}
 	c := &http.Client{Timeout: 3 * time.Minute}
-	resp, err := c.Do(req)
+	resp, preReadErrBody, err := doWithRateLimitRetry(ctx, c, 2<<20, func() (*http.Request, error) {
+		req, err := http.NewRequestWithContext(ctx, "POST", endpoint(p, "/chat/completions"), bytes.NewReader(b))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if k := key(p); k != "" {
+			req.Header.Set("Authorization", "Bearer "+k)
+		}
+		return req, nil
+	})
 	if err != nil {
 		return "", fmt.Errorf("请求文字模型失败：%w", err)
+	}
+	if preReadErrBody != nil {
+		return "", apiErr(resp.StatusCode, preReadErrBody)
 	}
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
@@ -916,7 +1395,8 @@ func Chat(ctx context.Context, p Provider, model string, msgs []ChatMessage, jso
 	var out struct {
 		Choices []struct {
 			Message struct {
-				Content any `json:"content"`
+				Content          any    `json:"content"`
+				ReasoningContent string `json:"reasoning_content"`
 			} `json:"message"`
 		} `json:"choices"`
 		Error struct {
@@ -932,7 +1412,11 @@ func Chat(ctx context.Context, p Provider, model string, msgs []ChatMessage, jso
 		}
 		return "", errors.New("文字模型返回无法解析")
 	}
-	return extractContentText(out.Choices[0].Message.Content), nil
+	txt := extractContentText(out.Choices[0].Message.Content)
+	if strings.TrimSpace(txt) == "" && strings.TrimSpace(out.Choices[0].Message.ReasoningContent) != "" {
+		txt = strings.TrimSpace(out.Choices[0].Message.ReasoningContent)
+	}
+	return txt, nil
 }
 
 func extractContentText(raw any) string {

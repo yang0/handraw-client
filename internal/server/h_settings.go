@@ -351,6 +351,12 @@ func (s *Server) providerPut(w http.ResponseWriter, r *http.Request) (any, error
 	if body.Kind == "" {
 		body.Kind = "openai"
 	}
+	body.ImageProtocol = body.EffectiveImageProtocol()
+	if body.MaxConcurrency < 0 {
+		body.MaxConcurrency = 0
+	} else if body.MaxConcurrency > 8 {
+		body.MaxConcurrency = 8
+	}
 	if body.Models == nil {
 		body.Models = []settings.Model{}
 	}

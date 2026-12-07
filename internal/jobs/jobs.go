@@ -92,6 +92,8 @@ type Manager struct {
 	waiting           map[string]context.CancelFunc
 	siteInFlight      int
 	sitePending       []string
+	provInFlight      map[string]int
+	provPending       map[string][]string
 	siteCfgMu         sync.Mutex
 	siteMaxInflight   int
 	siteCfgAt         time.Time
@@ -121,6 +123,8 @@ func New(db *store.DB, sc *site.Client, emit func(Event)) *Manager {
 		workers:      DefaultWorkers,
 		running:      map[string]context.CancelFunc{},
 		waiting:      map[string]context.CancelFunc{},
+		provInFlight: map[string]int{},
+		provPending:  map[string][]string{},
 		refCache:     map[string]string{},
 		refInflight:  map[string]*refUploadCall{},
 		busyAttempts: map[string]int{},
@@ -221,6 +225,7 @@ func (m *Manager) Cancel(imageID string) error {
 	waitCancel := m.waiting[imageID]
 	delete(m.waiting, imageID)
 	m.removeSitePendingLocked(imageID)
+	m.removeProvPendingLocked(imageID)
 	delete(m.busyAttempts, imageID)
 	delete(m.busyFirstAt, imageID)
 	if !accepted {
@@ -272,6 +277,69 @@ func (m *Manager) hasSitePendingLocked(imageID string) bool {
 		}
 	}
 	return false
+}
+
+func (m *Manager) removeProvPendingLocked(imageID string) {
+	for pid, list := range m.provPending {
+		for i, id := range list {
+			if id == imageID {
+				m.provPending[pid] = append(list[:i], list[i+1:]...)
+				break
+			}
+		}
+	}
+}
+
+func (m *Manager) hasProvPendingLocked(pid, imageID string) bool {
+	for _, id := range m.provPending[pid] {
+		if id == imageID {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Manager) providerConcurrencyLimit(pid string) int {
+	if pid == "" {
+		return 0
+	}
+	allProvs := settings.Get().Providers
+	if m.PluginProviders != nil {
+		allProvs = append(allProvs, m.PluginProviders()...)
+	}
+	for _, p := range allProvs {
+		if p.ID == pid {
+			return p.EffectiveMaxConcurrency()
+		}
+	}
+	return 0
+}
+
+func (m *Manager) releaseProviderSlot(parent context.Context, pid string, slotFreed bool) {
+	var nextNow string
+	var nextDelayed string
+	m.mu.Lock()
+	if m.provInFlight[pid] > 0 {
+		m.provInFlight[pid]--
+	}
+	pending := m.provPending[pid]
+	if slotFreed {
+		if len(pending) > 0 {
+			nextNow = pending[0]
+			m.provPending[pid] = pending[1:]
+		}
+		m.notifySlotFreedLocked()
+	} else if m.provInFlight[pid] == 0 && len(pending) > 0 {
+		nextDelayed = pending[0]
+		m.provPending[pid] = pending[1:]
+	}
+	m.mu.Unlock()
+	if nextNow != "" {
+		m.enqueueAsync(nextNow)
+	}
+	if nextDelayed != "" {
+		m.scheduleBusyRetry(parent, nextDelayed, 1)
+	}
 }
 
 func (m *Manager) notifySlotFreedLocked() {
@@ -613,6 +681,26 @@ func (m *Manager) process(parent context.Context, imageID string) {
 		defer func() {
 			m.releaseSiteSlot(parent, !requeuedBusy)
 		}()
+	} else if pid, _, ok := strings.Cut(spec.ModelRef, ":"); ok && pid != "" {
+		if provLimit := m.providerConcurrencyLimit(pid); provLimit > 0 {
+			m.mu.Lock()
+			if _, dup := m.running[imageID]; dup {
+				m.mu.Unlock()
+				return
+			}
+			if m.provInFlight[pid] >= provLimit {
+				if !m.hasProvPendingLocked(pid, imageID) {
+					m.provPending[pid] = append(m.provPending[pid], imageID)
+				}
+				m.mu.Unlock()
+				return
+			}
+			m.provInFlight[pid]++
+			m.mu.Unlock()
+			defer func() {
+				m.releaseProviderSlot(parent, pid, !requeuedBusy)
+			}()
+		}
 	}
 
 	ctx, cancel := context.WithCancel(parent)

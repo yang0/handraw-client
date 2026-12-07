@@ -22,13 +22,39 @@ import (
 
 // Provider is a user-configured image and/or text/vision API. Its key lives in the keyring.
 type Provider struct {
-	ID      string  `json:"id"`
-	Name    string  `json:"name"`
-	Kind    string  `json:"kind"`    // "openai" (OpenAI compatible)
-	Purpose string  `json:"purpose"` // "all" (mixed), "image", or "text" (legacy)
-	BaseURL string  `json:"baseUrl"`
-	Models  []Model `json:"models"`
-	Enabled bool    `json:"enabled"`
+	ID             string  `json:"id"`
+	Name           string  `json:"name"`
+	Kind           string  `json:"kind"`                     // "openai" (OpenAI compatible)
+	Purpose        string  `json:"purpose"`                  // "all" (mixed), "image", or "text" (legacy)
+	BaseURL        string  `json:"baseUrl"`
+	ImageProtocol  string  `json:"imageProtocol,omitempty"`  // "auto" (default) | "images" | "chat" (#390)
+	MaxConcurrency int     `json:"maxConcurrency,omitempty"` // 0 => default 2; 1 => sequential anti-429; max 8 (#390)
+	Models         []Model `json:"models"`
+	Enabled        bool    `json:"enabled"`
+}
+
+// EffectiveImageProtocol normalizes the configured image generation transport protocol (#390).
+func (p Provider) EffectiveImageProtocol() string {
+	switch strings.ToLower(strings.TrimSpace(p.ImageProtocol)) {
+	case "images", "image":
+		return "images"
+	case "chat", "chat_completions":
+		return "chat"
+	default:
+		return "auto"
+	}
+}
+
+// EffectiveMaxConcurrency returns the explicit per-provider concurrent image job cap
+// (1..8), or 0 when following the global worker pool (#390).
+func (p Provider) EffectiveMaxConcurrency() int {
+	if p.MaxConcurrency <= 0 {
+		return 0
+	}
+	if p.MaxConcurrency > 8 {
+		return 8
+	}
+	return p.MaxConcurrency
 }
 
 // Model is one model the user picked from a provider's catalog.
