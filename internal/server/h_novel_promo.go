@@ -1605,9 +1605,10 @@ func (r *XHSBatchRunner) planNovelPromoSlides(ctx context.Context, b *XHSBatchDo
 	sys.WriteString("你是顶级小说漫画推文分镜导演。请结合「设定圣经」与「本集原著情节」，规划一套人物/道具/场景前后严格连贯的高完读率推文分镜。\n")
 	sys.WriteString(fmt.Sprintf("硬性要求：\n1. 必须严格规划 %d 页分镜。\n", count))
 	sys.WriteString("2. " + strategyGuide + "\n")
-	sys.WriteString("3. **短视频黄金节奏与画面信息密度曲线（极重要，防前 3 页拖沓划走 · 兼顾声画同步 #387）**：\n" +
-		"   - **前 3 页（第 1~3 页 · 黄金 3 秒快切留人区）**：一页只拍「**单一瞬间冲击 / 单一反常特写 / 单次利落反应**」！前 3 页优先选用单幅或双格高冲击图型（如 SC-001、SC-008、SB-006 中央大格爆发、SB-007 对角切割、SC-025、SC-005、SB-003），**严禁在前 3 页塞入 SB-002 / SB-008 四格长流程或多轮往返长对话**！前 3 页每页最多安排 `0~1` 句极短气泡对白（≤ 10 字，甚至纯动作+拟声词无气泡），确保配音在 **3 秒以内**干脆说完即切下一页，牢牢锁住观众！\n" +
-		"   - **第 4 页起至尾页（中后段稳步叙事区 · 目标约 4~5 秒/页）**：每页承载 `1~2` 个紧凑因果动作，气泡对白控制在 `0~2` 句精炼短句（单页气泡总字数尽量 ≤ 18 字）；若原著有一段多轮长对话或连续过招，请**拆到相邻两页连续推进**，绝不要把四五句台词全堆在同一张图里导致画面停滞七八秒！同时注意：凡已画进画面的对白气泡，下游必须 100% 完整配音（音画同步最高优先级），因此源头分镜切忌单页台词过载。\n")
+	sys.WriteString("3. **流畅叙事节奏与严格顺叙时间线铁律（极其重要，防闪切/防时间线错乱 · 兼顾声画同步 #387 #393）**：\n" +
+		"   - **严格顺叙与因果连贯**：第 1 页（cover）可用悬念画面定格抛出本章核心钩子；**从第 2 页到最后一页，必须严格按单一顺叙时间线（起因 → 经过 → 发展 → 转折 → 兑现/悬念）逐页推进！**严禁第 2、3 页先演后面的结果，第 4 页又倒叙跳回前面的起因造成前后逻辑错乱；每页画面动作都要自然承接上一页的结果。\n" +
+		"   - **前 3 页（第 1~3 页 · 2.5~3.5 秒流畅抓人区）**：每页聚焦「**一个清晰有信息量的剧情瞬间**」，优先选用单幅或双格清晰构图（如 SC-001、SC-008、SB-006、SB-007、SC-025、SC-005、SB-003），避免在前 3 页塞入 SB-002 / SB-008 四格长流程或多轮长对话。前 3 页每页安排 `0~1` 句精炼气泡对白（≤ 12 字），同时保证画面里包含足够看清前因后果的视觉情境，方便配音用 1 句自然流畅的话讲清来龙去脉（约 2.5~3.5 秒，绝不空洞闪切）。\n" +
+		"   - **第 4 页起至尾页（中后段稳步推进区 · 目标约 4~5.5 秒/页）**：每页承载 `1~2` 个紧凑因果动作，气泡对白控制在 `0~2` 句精炼短句（单页气泡总字数尽量 ≤ 20 字）；若原著有一段多轮长对话或连续过招，请**拆到相邻两页顺叙推进**，不要把四五句台词全堆在同一张图里。同时注意：凡已画进画面的对白气泡，下游必须 100% 完整配音（音画同步最高优先级）。\n")
 	sys.WriteString("4. **按镜精准挂载在场资产与专属造型（极其重要，决定跨画面一致性）**：每页必须从下方「设定圣经资产表」中只挑选**本页画面实际登场**的 characterIds（数组，0~3个ID）、propIds（数组，0~2个ID）与 sceneId（字符串，0~1个ID）。本页未出场的角色绝不要填入 characterIds，以免串场！封面或远景中若有已设定角色出场（如背景人物），也务必挂载其 characterId。若某登场角色拥有多套可选造型（looks）且本页剧情切换到特定造型（如潜行装/入门青衫/战损态），可额外填写 \"characterLooks\":{\"char_1\":\"look_2\"} 指定本页造型（不填则自动沿用本章默认激活造型）；场景若有状态变体可填 \"sceneVariantId\":\"var_2\"。\n")
 	sys.WriteString("5. **分镜文案净度与沉浸铁律（极重要）**：\n   - 每页 theme 直接写清画面情境、**看得见的具体动作与物证变化**（不要写摄影机位参数或画风术语，画风由底层统一注入）；\n   - " + comicTextPolicy + "\n   - 第 1 页务必落地「开场钩子」，中段扎实兑现「本集阶段结果」，尾页紧扣「结尾断章钩子」且绝不捏造与原著已明说事实相矛盾的假悬念；\n   - **严禁版式名与序号泄漏**：绝对不要在 theme 开头写「四格起承转合：」「情绪暴击卡：」「线索对比信息图：」「IP人物关系卡：」「留白收尾卡：」等卡片类型名；多格漫画严禁使用「一、」「二、」「三、」「四、」或「1. 2. 3. 4.」编号开头（改用「左上格/右上格/左下格/右下格」或自然剧情衔接），防止编号和版式名被直接印进画面文字框！\n   - **严禁单页台词重复**：同一页内同一句人物台词只写一次，不要在动作描述后又另起一句重复抄写同一句台词，避免画面出现两个一模一样的对话气泡；严禁「眼神一冷/死死攥拳/更大危机才刚开始」等空话套词。\n")
 	sys.WriteString("6. " + novelPOVPromptGuide(pov, bible, "storyboard") + "\n")
@@ -1686,6 +1687,9 @@ func (r *XHSBatchRunner) planNovelPromoSlides(ctx context.Context, b *XHSBatchDo
 		user.WriteString("\n")
 	}
 	user.WriteString("【本集推文标题】" + it.Topic + "\n")
+	if priorCtx := resolvePriorEpisodeContinuity(r.s, b, idx, bible); priorCtx != "" {
+		user.WriteString("【前章/上集剧情承接（开篇请顺势衔接，切勿突兀跳戏或重复已演过的情节）】\n" + priorCtx + "\n")
+	}
 	if it.OpeningHook != "" {
 		user.WriteString("【首屏开场钩子（第 1 页务必落地）】" + it.OpeningHook + "\n")
 	}
@@ -1723,205 +1727,223 @@ func (r *XHSBatchRunner) planNovelPromoSlides(ctx context.Context, b *XHSBatchDo
 	if err != nil {
 		return nil, "", "", err
 	}
-	raw := strings.TrimSpace(asString(chatRes["text"]))
-	var parsed struct {
-		Style       string           `json:"style"`
-		StyleReason string           `json:"styleReason"`
-		Slides      []BatchSlidePlan `json:"slides"`
-	}
-	_ = json.Unmarshal([]byte(stripJSONCandidate(raw)), &parsed)
-
-	var slides []BatchSlidePlan
-	for _, sl := range parsed.Slides {
-		theme := sanitizeNovelSlideTheme(slideUnifiedTheme(sl))
-		if theme == "" {
-			theme = strings.TrimSpace(sl.Title)
-		}
-		if theme == "" {
-			continue
-		}
-		idxNow := len(slides)
-		role := strings.TrimSpace(sl.Role)
-		if role == "" {
-			if idxNow == 0 {
-				role = "cover"
-			} else if count >= 3 && idxNow == count-1 {
-				role = "summary"
-			} else {
-				role = "body"
+	parseRawToSlides := func(rawText string) (string, string, []BatchSlidePlan) {
+		parsedStyle, parsedReason, parsedSlides := parseNovelPromoSlidesResponse(rawText)
+		var out []BatchSlidePlan
+		for _, sl := range parsedSlides {
+			theme := sanitizeNovelSlideTheme(slideUnifiedTheme(sl))
+			if theme == "" {
+				theme = strings.TrimSpace(sl.Title)
 			}
-		}
-		vk := strings.ToLower(strings.TrimSpace(sl.VisualKind))
-		if strategy == FormatStrategyHybridPromo && (vk == "world_map" || vk == "clue_infographic") {
-			vk = "comic_panel"
-		}
-		rawLayout := resolveSafeNovelLayout(sl.Layout, vk, strategy, b.VisualConfig.Layout, idxNow, count, validLayouts)
-		if vk == "" {
-			switch {
-			case idxNow == 0 || role == "cover":
-				vk = "cover"
-			case count >= 3 && idxNow == count-1:
-				vk = "cliffhanger"
-			case strings.HasPrefix(rawLayout, "IP-"):
-				vk = "world_map"
-			case strings.HasPrefix(rawLayout, "IG-"):
-				vk = "clue_infographic"
-			case strings.HasPrefix(rawLayout, "SC-") && rawLayout != "SC-025":
-				vk = "quote_card"
-			default:
-				vk = "comic_panel"
-			}
-		}
-
-		var rawCharTokens []string
-		charLooks := map[string]string{}
-		for _, tok := range sl.CharacterIDs {
-			cleanTok := strings.TrimSpace(strings.TrimPrefix(tok, "@"))
-			if parts := strings.SplitN(cleanTok, ":", 2); len(parts) == 2 {
-				rawCharTokens = append(rawCharTokens, parts[0])
-				if canonC := charLookup[strings.ToLower(strings.TrimSpace(parts[0]))]; canonC != "" && strings.TrimSpace(parts[1]) != "" {
-					charLooks[canonC] = strings.TrimSpace(parts[1])
-				}
-			} else {
-				rawCharTokens = append(rawCharTokens, cleanTok)
-			}
-		}
-		for rawCK, rawLV := range sl.CharacterLooks {
-			if canonC := charLookup[strings.ToLower(strings.TrimSpace(strings.TrimPrefix(rawCK, "@")))]; canonC != "" && strings.TrimSpace(rawLV) != "" {
-				charLooks[canonC] = strings.TrimSpace(rawLV)
-			}
-		}
-		if len(charLooks) == 0 {
-			charLooks = nil
-		}
-		cIDs := canonicalizeAssetIDs(rawCharTokens, charLookup, 3)
-		pIDs := canonicalizeAssetIDs(sl.PropIDs, propLookup, 2)
-		sID := ""
-		sVarID := strings.TrimSpace(sl.SceneVariantID)
-		rawSceneTok := strings.TrimSpace(sl.SceneID)
-		if parts := strings.SplitN(rawSceneTok, ":", 2); len(parts) == 2 {
-			rawSceneTok = parts[0]
-			if sVarID == "" {
-				sVarID = strings.TrimSpace(parts[1])
-			}
-		}
-		if oneScene := canonicalizeAssetIDs([]string{rawSceneTok}, sceneLookup, 1); len(oneScene) > 0 {
-			sID = oneScene[0]
-		}
-
-		var cleanDlgs []SlideOnScreenDialogue
-		for _, dl := range sl.OnScreenDialogues {
-			line := strings.TrimSpace(dl.Line)
-			if line == "" {
+			if theme == "" || isGenericPlaceholderSlideTheme(theme) {
 				continue
 			}
-			cid := strings.TrimSpace(dl.CharacterID)
-			if cid != "" {
-				if canon := charLookup[strings.ToLower(strings.TrimPrefix(cid, "@"))]; canon != "" {
-					cid = canon
+			idxNow := len(out)
+			role := strings.TrimSpace(sl.Role)
+			if role == "" {
+				if idxNow == 0 {
+					role = "cover"
+				} else if count >= 3 && idxNow == count-1 {
+					role = "summary"
+				} else {
+					role = "body"
 				}
 			}
-			cname := strings.TrimSpace(dl.CharacterName)
-			if cid == "" && cname != "" {
-				if canon := charLookup[strings.ToLower(cname)]; canon != "" {
-					cid = canon
+			vk := strings.ToLower(strings.TrimSpace(sl.VisualKind))
+			if strategy == FormatStrategyHybridPromo && (vk == "world_map" || vk == "clue_infographic") {
+				vk = "comic_panel"
+			}
+			rawLayout := resolveSafeNovelLayout(sl.Layout, vk, strategy, b.VisualConfig.Layout, idxNow, count, validLayouts)
+			if vk == "" {
+				switch {
+				case idxNow == 0 || role == "cover":
+					vk = "cover"
+				case count >= 3 && idxNow == count-1:
+					vk = "cliffhanger"
+				case strings.HasPrefix(rawLayout, "IP-"):
+					vk = "world_map"
+				case strings.HasPrefix(rawLayout, "IG-"):
+					vk = "clue_infographic"
+				case strings.HasPrefix(rawLayout, "SC-") && rawLayout != "SC-025":
+					vk = "quote_card"
+				default:
+					vk = "comic_panel"
 				}
 			}
-			cleanDlgs = append(cleanDlgs, SlideOnScreenDialogue{
-				CharacterID:   cid,
-				CharacterName: cname,
-				Line:          line,
+
+			var rawCharTokens []string
+			charLooks := map[string]string{}
+			for _, tok := range sl.CharacterIDs {
+				cleanTok := strings.TrimSpace(strings.TrimPrefix(tok, "@"))
+				if parts := strings.SplitN(cleanTok, ":", 2); len(parts) == 2 {
+					rawCharTokens = append(rawCharTokens, parts[0])
+					if canonC := charLookup[strings.ToLower(strings.TrimSpace(parts[0]))]; canonC != "" && strings.TrimSpace(parts[1]) != "" {
+						charLooks[canonC] = strings.TrimSpace(parts[1])
+					}
+				} else {
+					rawCharTokens = append(rawCharTokens, cleanTok)
+				}
+			}
+			for rawCK, rawLV := range sl.CharacterLooks {
+				if canonC := charLookup[strings.ToLower(strings.TrimSpace(strings.TrimPrefix(rawCK, "@")))]; canonC != "" && strings.TrimSpace(rawLV) != "" {
+					charLooks[canonC] = strings.TrimSpace(rawLV)
+				}
+			}
+			if len(charLooks) == 0 {
+				charLooks = nil
+			}
+			cIDs := canonicalizeAssetIDs(rawCharTokens, charLookup, 3)
+			pIDs := canonicalizeAssetIDs(sl.PropIDs, propLookup, 2)
+			sID := ""
+			sVarID := strings.TrimSpace(sl.SceneVariantID)
+			rawSceneTok := strings.TrimSpace(sl.SceneID)
+			if parts := strings.SplitN(rawSceneTok, ":", 2); len(parts) == 2 {
+				rawSceneTok = parts[0]
+				if sVarID == "" {
+					sVarID = strings.TrimSpace(parts[1])
+				}
+			}
+			if oneScene := canonicalizeAssetIDs([]string{rawSceneTok}, sceneLookup, 1); len(oneScene) > 0 {
+				sID = oneScene[0]
+			}
+
+			var cleanDlgs []SlideOnScreenDialogue
+			for _, dl := range sl.OnScreenDialogues {
+				line := strings.TrimSpace(dl.Line)
+				if line == "" {
+					continue
+				}
+				cid := strings.TrimSpace(dl.CharacterID)
+				if cid != "" {
+					if canon := charLookup[strings.ToLower(strings.TrimPrefix(cid, "@"))]; canon != "" {
+						cid = canon
+					}
+				}
+				cname := strings.TrimSpace(dl.CharacterName)
+				if cid == "" && cname != "" {
+					if canon := charLookup[strings.ToLower(cname)]; canon != "" {
+						cid = canon
+					}
+				}
+				cleanDlgs = append(cleanDlgs, SlideOnScreenDialogue{
+					CharacterID:   cid,
+					CharacterName: cname,
+					Line:          line,
+				})
+			}
+			var cleanSFX []string
+			for _, sfx := range sl.OnScreenSFX {
+				if t := strings.TrimSpace(sfx); t != "" {
+					cleanSFX = append(cleanSFX, t)
+				}
+			}
+			var cleanKWs []string
+			for _, kw := range sl.OnScreenKeywords {
+				if t := strings.TrimSpace(kw); t != "" {
+					cleanKWs = append(cleanKWs, t)
+				}
+			}
+
+			useRef := boolPtr(true)
+			if sl.UseRef != nil {
+				useRef = sl.UseRef
+			}
+			out = append(out, BatchSlidePlan{
+				Index:             idxNow,
+				Role:              role,
+				VisualKind:        vk,
+				Title:             firstStr(strings.TrimSpace(sl.Title), fmt.Sprintf("第 %d 幕", idxNow+1)),
+				Theme:             theme,
+				Layout:            rawLayout,
+				CharacterIDs:      cIDs,
+				CharacterLooks:    charLooks,
+				PropIDs:           pIDs,
+				SceneID:           sID,
+				SceneVariantID:    sVarID,
+				OnScreenDialogues: cleanDlgs,
+				OnScreenSFX:       cleanSFX,
+				OnScreenKeywords:  cleanKWs,
+				UseRef:            useRef,
+				RefReason:         strings.TrimSpace(sl.RefReason),
+			})
+			if len(out) >= count {
+				break
+			}
+		}
+		return parsedStyle, parsedReason, out
+	}
+
+	raw := strings.TrimSpace(asString(chatRes["text"]))
+	parsedStyle, parsedReason, slides := parseRawToSlides(raw)
+
+	minAcceptable := 1
+	if count >= 3 {
+		minAcceptable = maxInt(2, (count+1)/2)
+	}
+	// If LLM returned malformed/truncated JSON with too few valid slides, automatically retry once
+	// with a concise strict-JSON repair instruction instead of silently generating placeholder junk (#393).
+	if len(slides) < minAcceptable {
+		retryChat, retryErr := r.s.executeHostChatWithJSONFallback(ctx, hostChatRequest{
+			ModelRef:   strings.TrimSpace(b.CopyConfig.ModelRef),
+			Scene:      "canvas",
+			Capability: "text",
+			System:     sys.String() + "\n\n【格式纠偏】上一次输出未能解析出完整 JSON 数组，请严格只输出一个合法 JSON 对象 {\"style\":\"...\",\"slides\":[...]}，不要使用 Markdown 代码块，每页 theme 简洁具象（60~140字），所有引号内部请用中文「」避免破坏 JSON 转义！",
+			Messages:   []providers.ChatMessage{{Role: "user", Content: user.String()}},
+			JSONMode:   true,
+		})
+		if retryErr == nil {
+			rStyle, rReason, rSlides := parseRawToSlides(strings.TrimSpace(asString(retryChat["text"])))
+			if len(rSlides) > len(slides) {
+				parsedStyle, parsedReason, slides = rStyle, rReason, rSlides
+			}
+		}
+	}
+
+	// Never silently flood an entire episode with generic placeholder text ("围绕「...」推进第 X 幕核心冲突情节")
+	// and waste image/video generation credits (#393)!
+	if len(slides) == 0 || (count >= 3 && len(slides) < 2) {
+		return nil, "", "", fmt.Errorf("AI 分镜规划返回格式异常（仅解析出 %d/%d 页有效分镜），已自动暂停以免生成无效占位画面，请点击重试或切换文字模型", len(slides), count)
+	}
+
+	// If LLM produced almost all slides (e.g. missing only the final cliffhanger card) and we have a real
+	// cliffhanger line, append that single real cliffhanger card rather than inventing generic filler.
+	if len(slides) < count && count >= 3 && strings.TrimSpace(it.Cliffhanger) != "" {
+		last := slides[len(slides)-1]
+		if !strings.EqualFold(last.VisualKind, "cliffhanger") && !strings.EqualFold(last.Role, "summary") {
+			var defaultCharIDs []string
+			var defaultSceneID string
+			if bible != nil {
+				if len(bible.Characters) > 0 {
+					defaultCharIDs = []string{bible.Characters[0].ID}
+				}
+				if len(bible.Scenes) > 0 {
+					defaultSceneID = bible.Scenes[0].ID
+				}
+			}
+			i := len(slides)
+			slides = append(slides, BatchSlidePlan{
+				Index:        i,
+				Role:         "summary",
+				VisualKind:   "cliffhanger",
+				Title:        "断章悬念",
+				Theme:        strings.TrimSpace(it.Cliffhanger),
+				Layout:       resolveSafeNovelLayout("", "cliffhanger", strategy, b.VisualConfig.Layout, i, i+1, validLayouts),
+				CharacterIDs: defaultCharIDs,
+				SceneID:      defaultSceneID,
+				UseRef:       boolPtr(true),
 			})
 		}
-		var cleanSFX []string
-		for _, sfx := range sl.OnScreenSFX {
-			if t := strings.TrimSpace(sfx); t != "" {
-				cleanSFX = append(cleanSFX, t)
-			}
-		}
-		var cleanKWs []string
-		for _, kw := range sl.OnScreenKeywords {
-			if t := strings.TrimSpace(kw); t != "" {
-				cleanKWs = append(cleanKWs, t)
-			}
-		}
-
-		useRef := boolPtr(true)
-		if sl.UseRef != nil {
-			useRef = sl.UseRef
-		}
-		slides = append(slides, BatchSlidePlan{
-			Index:             idxNow,
-			Role:              role,
-			VisualKind:        vk,
-			Title:             firstStr(strings.TrimSpace(sl.Title), fmt.Sprintf("第 %d 幕", idxNow+1)),
-			Theme:             theme,
-			Layout:            rawLayout,
-			CharacterIDs:      cIDs,
-			CharacterLooks:    charLooks,
-			PropIDs:           pIDs,
-			SceneID:           sID,
-			SceneVariantID:    sVarID,
-			OnScreenDialogues: cleanDlgs,
-			OnScreenSFX:       cleanSFX,
-			OnScreenKeywords:  cleanKWs,
-			UseRef:            useRef,
-			RefReason:         strings.TrimSpace(sl.RefReason),
-		})
-		if len(slides) >= count {
-			break
-		}
-	}
-
-	var defaultCharIDs []string
-	var defaultSceneID string
-	if bible != nil {
-		if len(bible.Characters) > 0 {
-			defaultCharIDs = []string{bible.Characters[0].ID}
-		}
-		if len(bible.Scenes) > 0 {
-			defaultSceneID = bible.Scenes[0].ID
-		}
-	}
-	for len(slides) < count {
-		i := len(slides)
-		role := "body"
-		vk := "comic_panel"
-		title := fmt.Sprintf("第 %d 幕", i+1)
-		theme := fmt.Sprintf("围绕「%s」推进第 %d 幕核心冲突情节", it.Topic, i)
-		if i == 0 {
-			role = "cover"
-			vk = "cover"
-			title = "悬念封面"
-			theme = "小说推文悬念封面：" + it.Topic
-		} else if count >= 3 && i == count-1 {
-			role = "summary"
-			vk = "cliffhanger"
-			title = "断章悬念"
-			theme = firstStr(it.Cliffhanger, fmt.Sprintf("「%s」高潮反转悬念定格，未完待续", it.Topic))
-		}
-		slides = append(slides, BatchSlidePlan{
-			Index:        i,
-			Role:         role,
-			VisualKind:   vk,
-			Title:        title,
-			Theme:        theme,
-			Layout:       resolveSafeNovelLayout("", vk, strategy, b.VisualConfig.Layout, i, count, validLayouts),
-			CharacterIDs: defaultCharIDs,
-			SceneID:      defaultSceneID,
-			UseRef:       boolPtr(true),
-		})
 	}
 
 	resolvedStyle := fixedStyle
 	resolvedReason := styleReason
 	if resolvedStyle == "" && len(aiCands) > 0 {
-		aiPick := strings.TrimSpace(parsed.Style)
+		aiPick := strings.TrimSpace(parsedStyle)
 		for _, st := range aiCands {
 			if strings.EqualFold(st.Number, aiPick) {
 				resolvedStyle = st.Number
-				if strings.TrimSpace(parsed.StyleReason) != "" {
-					resolvedReason = strings.TrimSpace(parsed.StyleReason)
+				if strings.TrimSpace(parsedReason) != "" {
+					resolvedReason = strings.TrimSpace(parsedReason)
 				}
 				break
 			}
@@ -1934,6 +1956,262 @@ func (r *XHSBatchRunner) planNovelPromoSlides(ctx context.Context, b *XHSBatchDo
 		resolvedStyle = firstStr(b.VisualConfig.Style1, b.Persona.DefaultStyle, "FA-002")
 	}
 	return slides, resolvedStyle, resolvedReason, nil
+}
+
+func isGenericPlaceholderSlideTheme(theme string) bool {
+	t := strings.TrimSpace(theme)
+	if t == "" {
+		return true
+	}
+	return strings.HasPrefix(t, "围绕「") && strings.Contains(t, "推进第") && strings.Contains(t, "核心冲突情节")
+}
+
+func resolvePriorEpisodeContinuity(s *Server, b *XHSBatchDoc, idx int, bible *NovelBible) string {
+	if b != nil && idx > 0 && idx <= len(b.Items) {
+		prev := b.Items[idx-1]
+		var parts []string
+		if strings.TrimSpace(prev.Topic) != "" {
+			parts = append(parts, "上一集标题："+strings.TrimSpace(prev.Topic))
+		}
+		if strings.TrimSpace(prev.Payoff) != "" {
+			parts = append(parts, "上一集已演结果："+strings.TrimSpace(prev.Payoff))
+		}
+		if strings.TrimSpace(prev.Cliffhanger) != "" {
+			parts = append(parts, "上一集结尾悬念："+strings.TrimSpace(prev.Cliffhanger))
+		}
+		if len(parts) > 0 {
+			return strings.Join(parts, "\n")
+		}
+	}
+	if s == nil || bible == nil || strings.TrimSpace(bible.ProjectID) == "" {
+		return ""
+	}
+	proj, err := s.loadNovelProject(bible.ProjectID)
+	if err != nil || proj == nil || len(proj.Chapters) == 0 {
+		return ""
+	}
+	curBatchID := ""
+	curCanvasID := ""
+	if b != nil {
+		curBatchID = strings.TrimSpace(b.ID)
+		curCanvasID = strings.TrimSpace(b.CanvasID)
+	}
+	curIdx := len(proj.Chapters)
+	for i, ch := range proj.Chapters {
+		if (curBatchID != "" && ch.BatchID == curBatchID) || (curCanvasID != "" && ch.CanvasID == curCanvasID) {
+			curIdx = i
+			break
+		}
+	}
+	for i := curIdx - 1; i >= 0; i-- {
+		if hs := strings.TrimSpace(proj.Chapters[i].HandoffSummary); hs != "" {
+			return hs
+		}
+	}
+	return ""
+}
+
+// parseNovelPromoSlidesResponse parses LLM storyboard JSON defensively per slide so a minor
+// schema quirk on one optional field (e.g. characterLooks=[] or onScreenSfx="铛！") never
+// discards the entire episode's slides (#393).
+func parseNovelPromoSlidesResponse(raw string) (string, string, []BatchSlidePlan) {
+	cand := strings.TrimSpace(extractJSON(raw))
+	if cand == "" {
+		cand = strings.TrimSpace(stripJSONCandidate(raw))
+	}
+	if cand == "" {
+		return "", "", nil
+	}
+
+	var direct struct {
+		Style       string           `json:"style"`
+		StyleReason string           `json:"styleReason"`
+		Slides      []BatchSlidePlan `json:"slides"`
+	}
+	if json.Unmarshal([]byte(cand), &direct) == nil && len(direct.Slides) > 0 {
+		return direct.Style, direct.StyleReason, direct.Slides
+	}
+
+	var styleOut, reasonOut string
+	var rawSlides []json.RawMessage
+
+	var topObj map[string]json.RawMessage
+	if json.Unmarshal([]byte(cand), &topObj) == nil && len(topObj) > 0 {
+		_ = json.Unmarshal(topObj["style"], &styleOut)
+		_ = json.Unmarshal(topObj["styleReason"], &reasonOut)
+		for _, k := range []string{"slides", "pages", "storyboard"} {
+			if v, ok := topObj[k]; ok && json.Unmarshal(v, &rawSlides) == nil && len(rawSlides) > 0 {
+				break
+			}
+		}
+		if len(rawSlides) == 0 {
+			if dataRaw, ok := topObj["data"]; ok {
+				var inner map[string]json.RawMessage
+				if json.Unmarshal(dataRaw, &inner) == nil {
+					if styleOut == "" {
+						_ = json.Unmarshal(inner["style"], &styleOut)
+					}
+					if reasonOut == "" {
+						_ = json.Unmarshal(inner["styleReason"], &reasonOut)
+					}
+					for _, k := range []string{"slides", "pages", "storyboard"} {
+						if v, ok := inner[k]; ok && json.Unmarshal(v, &rawSlides) == nil && len(rawSlides) > 0 {
+							break
+						}
+					}
+				}
+			}
+		}
+	} else {
+		_ = json.Unmarshal([]byte(cand), &rawSlides)
+	}
+
+	// Recover complete slide objects even if the trailing JSON response was truncated mid-array.
+	if len(rawSlides) == 0 {
+		rawSlides = recoverSlideObjectsFromTruncatedJSON(cand)
+	}
+
+	out := make([]BatchSlidePlan, 0, len(rawSlides))
+	for _, rEl := range rawSlides {
+		var sl BatchSlidePlan
+		if json.Unmarshal(rEl, &sl) == nil && (strings.TrimSpace(sl.Theme) != "" || strings.TrimSpace(sl.Title) != "" || strings.TrimSpace(sl.Text) != "") {
+			out = append(out, sl)
+			continue
+		}
+		var m map[string]any
+		if json.Unmarshal(rEl, &m) != nil || len(m) == 0 {
+			continue
+		}
+		sl = decodeFlexibleSlideMap(m)
+		if strings.TrimSpace(sl.Theme) != "" || strings.TrimSpace(sl.Title) != "" || strings.TrimSpace(sl.Text) != "" {
+			out = append(out, sl)
+		}
+	}
+	return styleOut, reasonOut, out
+}
+
+func decodeFlexibleSlideMap(m map[string]any) BatchSlidePlan {
+	toStrSlice := func(v any) []string {
+		switch x := v.(type) {
+		case string:
+			if s := strings.TrimSpace(x); s != "" {
+				return []string{s}
+			}
+		case []any:
+			var arr []string
+			for _, it := range x {
+				if s := strings.TrimSpace(asString(it)); s != "" {
+					arr = append(arr, s)
+				}
+			}
+			return arr
+		}
+		return nil
+	}
+	sl := BatchSlidePlan{
+		Role:             strings.TrimSpace(asString(m["role"])),
+		VisualKind:       strings.TrimSpace(asString(m["visualKind"])),
+		Title:            strings.TrimSpace(asString(m["title"])),
+		Theme:            strings.TrimSpace(asString(m["theme"])),
+		Text:             strings.TrimSpace(asString(m["text"])),
+		Layout:           strings.TrimSpace(asString(m["layout"])),
+		CharacterIDs:     toStrSlice(m["characterIds"]),
+		PropIDs:          toStrSlice(m["propIds"]),
+		SceneID:          strings.TrimSpace(asString(m["sceneId"])),
+		SceneVariantID:   strings.TrimSpace(asString(m["sceneVariantId"])),
+		OnScreenSFX:      toStrSlice(m["onScreenSfx"]),
+		OnScreenKeywords: toStrSlice(m["onScreenKeywords"]),
+		RefReason:        strings.TrimSpace(asString(m["refReason"])),
+	}
+	if lm, ok := m["characterLooks"].(map[string]any); ok && len(lm) > 0 {
+		sl.CharacterLooks = make(map[string]string, len(lm))
+		for k, v := range lm {
+			if vs := strings.TrimSpace(asString(v)); vs != "" {
+				sl.CharacterLooks[strings.TrimSpace(k)] = vs
+			}
+		}
+	}
+	if bVal, ok := m["useRef"].(bool); ok {
+		sl.UseRef = boolPtr(bVal)
+	}
+	if rawDlgs, ok := m["onScreenDialogues"].([]any); ok {
+		for _, item := range rawDlgs {
+			switch dv := item.(type) {
+			case map[string]any:
+				line := strings.TrimSpace(firstStr(asString(dv["line"]), asString(dv["text"]), asString(dv["content"])))
+				if line != "" {
+					sl.OnScreenDialogues = append(sl.OnScreenDialogues, SlideOnScreenDialogue{
+						CharacterID:   strings.TrimSpace(asString(dv["characterId"])),
+						CharacterName: strings.TrimSpace(asString(dv["characterName"])),
+						Line:          line,
+					})
+				}
+			case string:
+				if line := strings.TrimSpace(dv); line != "" {
+					sl.OnScreenDialogues = append(sl.OnScreenDialogues, SlideOnScreenDialogue{Line: line})
+				}
+			}
+		}
+	}
+	return sl
+}
+
+func recoverSlideObjectsFromTruncatedJSON(s string) []json.RawMessage {
+	idx := strings.Index(s, `"slides"`)
+	if idx < 0 {
+		idx = strings.Index(s, `"pages"`)
+	}
+	if idx < 0 {
+		return nil
+	}
+	arrStart := strings.IndexByte(s[idx:], '[')
+	if arrStart < 0 {
+		return nil
+	}
+	rest := s[idx+arrStart+1:]
+	var out []json.RawMessage
+	depth := 0
+	inStr := false
+	escaped := false
+	objStart := -1
+	for i := 0; i < len(rest); i++ {
+		c := rest[i]
+		if inStr {
+			if escaped {
+				escaped = false
+			} else if c == '\\' {
+				escaped = true
+			} else if c == '"' {
+				inStr = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inStr = true
+		case '{':
+			if depth == 0 {
+				objStart = i
+			}
+			depth++
+		case '}':
+			if depth > 0 {
+				depth--
+				if depth == 0 && objStart >= 0 {
+					chunk := strings.TrimSpace(rest[objStart : i+1])
+					if json.Valid([]byte(chunk)) {
+						out = append(out, json.RawMessage(chunk))
+					}
+					objStart = -1
+				}
+			}
+		case ']':
+			if depth == 0 {
+				return out
+			}
+		}
+	}
+	return out
 }
 
 // planSingleNovelPromoSlide re-plans ONLY slideIdx within an episode while seeing
@@ -2101,6 +2379,9 @@ func (r *XHSBatchRunner) planSingleNovelPromoSlide(ctx context.Context, b *XHSBa
 		user.WriteString("\n")
 	}
 	user.WriteString("【本集推文标题】" + it.Topic + "\n")
+	if priorCtx := resolvePriorEpisodeContinuity(r.s, b, idx, bible); priorCtx != "" {
+		user.WriteString("【前章/上集剧情承接（开篇请顺势衔接，切勿突兀跳戏或重复已演过的情节）】\n" + priorCtx + "\n")
+	}
 	if it.OpeningHook != "" {
 		user.WriteString("【首屏开场钩子】" + it.OpeningHook + "\n")
 	}

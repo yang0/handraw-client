@@ -362,7 +362,7 @@ func buildSeedAudio15SoundScriptPrompt(tl *NovelVideoTimeline, bible *NovelBible
 			foley = strings.TrimRight(foley, "。，； ")
 			fastSyncSuffix := ""
 			if sIdx < 3 && (len(tl.Shots) <= 3 || sIdx < len(tl.Shots)-1) {
-				fastSyncSuffix = "，与本镜人声同步紧凑垫入不留长空拍"
+				fastSyncSuffix = "，与本镜人声自然融合、节奏明快不抢词"
 			}
 			if len(sh.OnScreenSFX) > 0 {
 				sb.WriteString("（画面同步音效与动作拟音：" + foley + fastSyncSuffix + "。）\n")
@@ -992,26 +992,25 @@ func alignTimelineToSeedAudioCharTimings(tl *NovelVideoTimeline, chars []seedAud
 			curEnd := shotSpokenEnd[si]
 			nxtStart := shotSpokenStart[si+1]
 			isFastHook := si < 3 && (len(tl.Shots) <= 3 || si < len(tl.Shots)-1)
+			minShotDur := 2000
+			holdAfterMs := 360
+			guardBeforeNextMs := 140
+			if isFastHook {
+				minShotDur = 1800
+				holdAfterMs = 260
+				guardBeforeNextMs = 110
+			}
+			desiredEnd := maxInt(curEnd+holdAfterMs, sh.StartMs+minShotDur)
 			var boundary int
-			if nxtStart > curEnd+240 {
-				// Cut promptly after Shot[si]'s last syllable settles so Shot[si+1] switches onto screen
-				// right as Shot[si+1]'s entrance Foley & voice hit (<=3s opening hook pacing + tight audio-visual sync #387)!
-				holdAfterMs := 280
-				guardBeforeNextMs := 120
-				if isFastHook {
-					holdAfterMs = 180
-					guardBeforeNextMs = 80
-				}
-				boundary = maxInt(curEnd+120, minInt(nxtStart-guardBeforeNextMs, curEnd+holdAfterMs))
+			if nxtStart > curEnd+180 {
+				// Give each slide comfortable visual readability (using available pause up to minShotDur)
+				// while still cutting right before the next shot's speech begins for strict audio-visual sync (#387, #393).
+				boundary = maxInt(curEnd+140, minInt(nxtStart-guardBeforeNextMs, desiredEnd))
 			} else {
 				boundary = (curEnd + nxtStart) / 2
 			}
-			minShotDur := 900
-			if isFastHook {
-				minShotDur = 700
-			}
-			minEnd := sh.StartMs + minShotDur
-			maxEnd := totalDurMs - (len(tl.Shots)-1-si)*700
+			minEnd := sh.StartMs + minInt(minShotDur, maxInt(1100, nxtStart-sh.StartMs-80))
+			maxEnd := totalDurMs - (len(tl.Shots)-1-si)*900
 			sh.EndMs = maxInt(minEnd, minInt(maxEnd, boundary))
 		}
 		sh.DurationMs = maxInt(500, sh.EndMs-sh.StartMs)

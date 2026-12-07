@@ -2438,40 +2438,33 @@ func TestFastOpeningThreePagesPacingWithStrictAudioVisualSync(t *testing.T) {
 	}
 	populateEstimatedDraftTimings(&shots)
 	for i := 0; i < 3; i++ {
-		if shots[i].DurationMs > 3000 {
-			t.Fatalf("expected opening fast-hook shot %d <= 3000ms, got %dms (beats=%+v)", i+1, shots[i].DurationMs, shots[i].Beats)
+		if shots[i].DurationMs < 2000 || shots[i].DurationMs > 4600 {
+			t.Fatalf("expected opening shot %d in comfortable [2000..4600ms] range (no flash-cut), got %dms (beats=%+v)", i+1, shots[i].DurationMs, shots[i].Beats)
 		}
 	}
 	for i := 3; i < len(shots); i++ {
-		if shots[i].DurationMs < 3100 || shots[i].DurationMs > 5800 {
-			t.Fatalf("expected mid/late narrative shot %d in [3100..5800ms], got %dms (beats=%+v)", i+1, shots[i].DurationMs, shots[i].Beats)
+		if shots[i].DurationMs < 3200 || shots[i].DurationMs > 6800 {
+			t.Fatalf("expected mid/late narrative shot %d in [3200..6800ms], got %dms (beats=%+v)", i+1, shots[i].DurationMs, shots[i].Beats)
 		}
 	}
 
-	// 3. Audio-Visual Sync Override (Highest Priority): verbose LLM pure narrator on P2 IS trimmed,
-	//    while a longer on-screen dialogue bubble on P2 is 100% preserved verbatim without truncation!
+	// 3. Fluent narration preservation + Audio-Visual Sync Override (#387, #393):
+	//    Natural 16-24 char narration bridges are preserved intact without mechanical 4-8 char truncation,
+	//    while on-screen dialogue bubbles remain 100% verbatim.
 	longBubble := "小子，这株百年黄精你到底是在哪座山头挖出来的？"
 	onDlgs := []SlideOnScreenDialogue{{CharacterID: "char_1", CharacterName: "韩立", Line: longBubble}}
-	verboseBeats := []NovelAudioBeat{
-		{ID: "b_n1", SpeakerRole: "narrator", Text: "清晨薄雾笼罩着青牛镇热闹的集市，药铺掌柜眯起眼睛仔细打量着眼前衣衫陈旧的少年"},
+	fluentLead := "我刚掀开药布，掌柜的眼神瞬间就变了。"
+	fluentBeats := []NovelAudioBeat{
+		{ID: "b_n1", SpeakerRole: "narrator", Text: fluentLead},
 		{ID: "b_c1", SpeakerRole: "character", CharacterID: "char_1", CharacterName: "韩立", Text: longBubble},
-		{ID: "b_n2", SpeakerRole: "narrator", Text: "空气仿佛在一瞬间凝固了，四周路人纷纷投来好奇的目光"},
+		{ID: "b_n2", SpeakerRole: "narrator", Text: "我心里一沉，不动声色往后退了半步。"},
 	}
-	trimmed := trimExcessNarratorForPacing(1, 8, verboseBeats, onDlgs)
-	foundVerbatimBubble := false
-	for _, bt := range trimmed {
-		if bt.Text == longBubble {
-			foundVerbatimBubble = true
-		}
-	}
-	if !foundVerbatimBubble {
-		t.Fatalf("expected on-screen dialogue bubble preserved 100%% verbatim for audio-visual sync, got %+v", trimmed)
-	}
-	if len(trimmed) > 2 {
-		t.Fatalf("expected redundant trailing narrator beat dropped on opening slide 2, got %+v", trimmed)
+	trimmed := trimExcessNarratorForPacing(1, 8, fluentBeats, onDlgs)
+	if len(trimmed) != 3 || trimmed[0].Text != fluentLead || trimmed[1].Text != longBubble {
+		t.Fatalf("expected fluent narrator bridge and verbatim dialogue preserved intact, got %+v", trimmed)
 	}
 
-	// 4. Seed-Audio-1.5 zero-delay opening cue & prompt cut right after speech end
+	// 4. Seed-Audio-1.5 opening cue & anti-flash-cut visual readability floor (#393)
 	tl := &NovelVideoTimeline{
 		Config: NormalizeNovelVideoConfig(NovelVideoConfig{BGMMood: "epic_tension"}),
 		Shots: []NovelVideoShot{
@@ -2488,14 +2481,73 @@ func TestFastOpeningThreePagesPacingWithStrictAudioVisualSync(t *testing.T) {
 		{Char: "栓", Start: 0.35, End: 0.55},
 		{Char: "断", Start: 0.55, End: 0.78},
 		{Char: "了", Start: 0.78, End: 1.00},
-		// 1.2s Foley gap [1.00s .. 2.20s] belonging to Shot 1's sword draw entrance!
+		// 1.2s gap [1.00s .. 2.20s] before Shot 1's speech starts: Shot 0 should hold to ~1.8s (readable, not 1.1s flash-cut)
+		// while still cutting before Shot 1 starts speaking at 2.20s!
 		{Char: "寒", Start: 2.20, End: 2.45},
 		{Char: "光", Start: 2.45, End: 2.70},
 		{Char: "逼", Start: 2.70, End: 2.95},
 		{Char: "命", Start: 2.95, End: 3.20},
 	}
 	alignTimelineToSeedAudioCharTimings(tl, charTimings, 3600)
-	if tl.Shots[0].EndMs > 1300 {
-		t.Fatalf("expected Shot 0 to cut promptly around 1180ms (not linger until 2020ms!), got %dms", tl.Shots[0].EndMs)
+	if tl.Shots[0].EndMs < 1700 || tl.Shots[0].EndMs > 2120 {
+		t.Fatalf("expected Shot 0 to hold comfortably around 1800ms before Shot 1 speaks at 2200ms (anti-flash-cut + AV sync), got %dms", tl.Shots[0].EndMs)
+	}
+}
+
+func TestResilientNovelSlideParsingAndCoherenceGuards(t *testing.T) {
+	// 1. Quirky LLM JSON types (characterLooks=[], onScreenSfx string, characterIds string) must NOT wipe out slides (#393)
+	quirkyJSON := `{
+		"style": "FA-002",
+		"slides": [
+			{
+				"role": "cover",
+				"visualKind": "cover",
+				"layout": "SC-001",
+				"title": "落叶绿瓶",
+				"theme": "深秋荒山枯叶堆里，少年揉着撞疼的脚踝扒开落叶，露出半截翠绿细颈小瓶。",
+				"characterIds": "char_1",
+				"characterLooks": [],
+				"onScreenSfx": "咚！（脚尖踢到硬物闷响）"
+			},
+			{
+				"role": "body",
+				"visualKind": "comic_panel",
+				"layout": "SB-006",
+				"title": "瓶盖封死",
+				"theme": "少年双手攥紧绿瓶使劲拧动瓶盖，指节发白却纹丝不动，嘴里低声嘀咕：「这玩意怎么沉得像铁？」",
+				"characterIds": ["char_1"],
+				"onScreenDialogues": [{"characterId": "char_1", "characterName": "韩立", "line": "这玩意怎么沉得像铁？"}]
+			}
+		]
+	}`
+	style, _, parsed := parseNovelPromoSlidesResponse(quirkyJSON)
+	if style != "FA-002" || len(parsed) != 2 {
+		t.Fatalf("expected resilient parser to recover 2 slides from quirky JSON, got style=%q len=%d", style, len(parsed))
+	}
+	if len(parsed[0].CharacterIDs) != 1 || parsed[0].CharacterIDs[0] != "char_1" {
+		t.Fatalf("expected string characterIds normalized to slice, got %+v", parsed[0].CharacterIDs)
+	}
+	if len(parsed[0].OnScreenSFX) != 1 || !strings.Contains(parsed[0].OnScreenSFX[0], "咚") {
+		t.Fatalf("expected string onScreenSfx normalized to slice, got %+v", parsed[0].OnScreenSFX)
+	}
+
+	// 2. Truncated trailing JSON still recovers all complete preceding slides
+	truncated := `{"slides":[{"title":"第1幕","theme":"清晨山道薄雾弥漫，少年背着柴捆停步回头。"},{"title":"第2幕","theme":"林间滚出一只墨绿小瓶，触手冰凉沉重。"},{"title":"第3幕","theme":"未写完`
+	_, _, recovered := parseNovelPromoSlidesResponse(truncated)
+	if len(recovered) != 2 {
+		t.Fatalf("expected 2 complete slides recovered from truncated JSON, got %d", len(recovered))
+	}
+
+	// 3. Generic placeholder slide themes must NEVER be mistaken for character dialogue bubbles (#393)
+	placeholder := BatchSlidePlan{
+		Role:  "body",
+		Theme: "围绕「师父禁我碰刀，我却在落叶里踢出一只打不开的绿瓶」推进第 1 幕核心冲突情节",
+	}
+	if !isGenericPlaceholderSlideTheme(placeholder.Theme) {
+		t.Fatalf("expected placeholder theme to be flagged")
+	}
+	dlgs, _ := extractSlideOnScreenAudioCues(placeholder, map[string]NovelCharacter{"char_1": {ID: "char_1", Name: "韩立"}}, map[string]NovelCharacter{"韩立": {ID: "char_1", Name: "韩立"}})
+	if len(dlgs) != 0 {
+		t.Fatalf("expected 0 dialogues extracted from placeholder theme, got %+v", dlgs)
 	}
 }
