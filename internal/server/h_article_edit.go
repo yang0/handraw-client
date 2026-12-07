@@ -77,10 +77,57 @@ func (s *Server) executeHostChatWithJSONFallback(ctx context.Context, req hostCh
 		retry := req
 		retry.JSONMode = false
 		if retryRes, retryErr := s.executeHostChat(ctx, retry); retryErr == nil {
-			return retryRes, nil
+			res, err = retryRes, nil
 		}
 	}
-	return res, err
+	if err != nil || !req.JSONMode || ctx.Err() != nil {
+		return res, err
+	}
+
+	// Universal JSON truncation recovery (#401): if a structured JSON response hit max_tokens
+	// (finish_reason=length) or stopped mid-object, seamlessly continue up to 2 turns with
+	// JSONMode=false so the fragment starts mid-JSON and stitches cleanly into valid JSON.
+	accText := strings.TrimSpace(asString(res["text"]))
+	fr := asString(res["finishReason"])
+	for hop := 0; hop < 2 && isTruncatedJSONText(accText, fr) && ctx.Err() == nil; hop++ {
+		contMsgs := make([]providers.ChatMessage, 0, len(req.Messages)+2)
+		contMsgs = append(contMsgs, req.Messages...)
+		contMsgs = append(contMsgs,
+			providers.ChatMessage{Role: "assistant", Content: accText},
+			providers.ChatMessage{
+				Role:    "user",
+				Content: "你的 JSON 输出在上一轮因长度被截断。请从上面最后一个字符紧接着无缝续写剩余 JSON，严禁重复已输出的内容，不要加 Markdown 代码块或任何解释，直到补全最外层闭合括号为止。",
+			},
+		)
+		contReq := req
+		contReq.Messages = contMsgs
+		contReq.JSONMode = false // Mid-JSON continuation does not start with '{'
+		if contReq.MaxTokens <= 0 {
+			contReq.MaxTokens = 8192
+		}
+		contRes, contErr := s.executeHostChat(ctx, contReq)
+		if contErr != nil {
+			break
+		}
+		chunk := asString(contRes["text"])
+		if strings.TrimSpace(chunk) == "" {
+			break
+		}
+		stitched := stitchContinuedJSON(accText, chunk)
+		if stitched == accText {
+			break
+		}
+		accText = stitched
+		fr = asString(contRes["finishReason"])
+		res["text"] = accText
+		res["content"] = accText
+		res["finishReason"] = fr
+		res["continuedTurns"] = hop + 1
+		if _, complete := extractBalancedJSON(accText); complete {
+			break
+		}
+	}
+	return res, nil
 }
 
 func (s *Server) articleEdit(w http.ResponseWriter, r *http.Request) (any, error) {
@@ -370,22 +417,11 @@ func asString(v any) string {
 }
 
 func stripJSONCandidate(raw string) string {
-	candidate := strings.TrimSpace(raw)
-	if strings.HasPrefix(candidate, "```") {
-		if idx := strings.IndexByte(candidate, '\n'); idx >= 0 {
-			candidate = candidate[idx+1:]
-		}
-		if end := strings.LastIndex(candidate, "```"); end >= 0 {
-			candidate = candidate[:end]
-		}
-		candidate = strings.TrimSpace(candidate)
+	if repaired, ok := extractAndRepairJSON(raw); ok && repaired != "" {
+		return repaired
 	}
-	if s := strings.IndexByte(candidate, '{'); s >= 0 {
-		if e := strings.LastIndexByte(candidate, '}'); e > s {
-			candidate = candidate[s : e+1]
-		}
-	}
-	return strings.TrimSpace(candidate)
+	cand, _ := extractBalancedJSON(raw)
+	return strings.TrimSpace(cand)
 }
 
 // extractSelectionContextWindow returns up to radius runes immediately before and

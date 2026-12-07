@@ -59,6 +59,7 @@ type hostChatRequest struct {
 	SkillIDs   []string                `json:"skillIds,omitempty"`
 	Messages   []providers.ChatMessage `json:"messages"`
 	JSONMode   bool                    `json:"jsonMode"`
+	MaxTokens  int                     `json:"maxTokens,omitempty"`
 	SessionKey string                  `json:"sessionKey,omitempty"`
 }
 
@@ -125,17 +126,28 @@ func (s *Server) executeHostChat(ctx context.Context, req hostChatRequest) (map[
 		return nil, err
 	}
 
+	effMaxTokens := req.MaxTokens
+	if effMaxTokens <= 0 && req.JSONMode {
+		// Give structured JSON outputs a generous output ceiling so thinking/long schemas
+		// aren't truncated at low relay defaults (e.g. 1024/2048/4096) (#401).
+		effMaxTokens = 8192
+	}
+
 	callProvider := func(tp settings.Provider, model string) (map[string]any, error) {
-		reply, err := providers.Chat(ctx, tp, model, msgs, req.JSONMode)
+		chatRes, err := providers.ChatWithOptions(ctx, tp, model, msgs, providers.ChatOptions{
+			JSONMode:  req.JSONMode,
+			MaxTokens: effMaxTokens,
+		})
 		if err != nil {
 			return nil, err
 		}
 		return map[string]any{
-			"text":     reply,
-			"content":  reply,
-			"source":   "provider",
-			"provider": tp.ID,
-			"model":    model,
+			"text":         chatRes.Text,
+			"content":      chatRes.Text,
+			"finishReason": chatRes.FinishReason,
+			"source":       "provider",
+			"provider":     tp.ID,
+			"model":        model,
 		}, nil
 	}
 
@@ -162,17 +174,19 @@ func (s *Server) executeHostChat(ctx context.Context, req hostChatRequest) (map[
 			Capability:   capStr,
 			Messages:     msgs,
 			JSONMode:     req.JSONMode,
+			MaxTokens:    effMaxTokens,
 			FeatureScope: "plugin_chat",
 		})
 		if err != nil {
 			return nil, err
 		}
 		out := map[string]any{
-			"text":       res.Content,
-			"content":    res.Content,
-			"source":     "site",
-			"service":    res.Service,
-			"capability": res.Capability,
+			"text":         res.Content,
+			"content":      res.Content,
+			"finishReason": res.FinishReason,
+			"source":       "site",
+			"service":      res.Service,
+			"capability":   res.Capability,
 		}
 		if res.Usage != nil {
 			out["usage"] = res.Usage

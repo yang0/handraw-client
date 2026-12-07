@@ -2251,18 +2251,9 @@ func decodeDataURL(s string) ([]byte, error) {
 }
 
 func extractJSON(s string) string {
-	s = strings.TrimSpace(s)
-	objIdx := strings.Index(s, "{")
-	arrIdx := strings.Index(s, "[")
-	if arrIdx >= 0 && (objIdx < 0 || arrIdx < objIdx) {
-		if end := strings.LastIndex(s, "]"); end > arrIdx {
-			return s[arrIdx : end+1]
-		}
+	if repaired, ok := extractAndRepairJSON(s); ok && repaired != "" {
+		return repaired
 	}
-	if objIdx >= 0 {
-		if end := strings.LastIndex(s, "}"); end > objIdx {
-			return s[objIdx : end+1]
-		}
-	}
-	return s
+	cand, _ := extractBalancedJSON(s)
+	return strings.TrimSpace(cand)
 }

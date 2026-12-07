@@ -1347,6 +1347,7 @@ func (s *Server) canvasNovelProjectSyncChapter(w http.ResponseWriter, r *http.Re
 
 	if strings.TrimSpace(req.Style) != "" {
 		proj.Style = strings.TrimSpace(req.Style)
+		proj.Vault.Style = proj.Style
 	}
 	if strings.TrimSpace(req.EraSpec) != "" {
 		proj.EraSpec = strings.TrimSpace(req.EraSpec)
@@ -1477,6 +1478,431 @@ func (s *Server) canvasNovelProjectSyncChapter(w http.ResponseWriter, r *http.Re
 	return map[string]any{
 		"project":      saved,
 		"chapterBible": hydrated,
+	}, nil
+}
+
+func removeAssetFromNovelBible(b *NovelBible, kind, id, name string) (removedIDs []string, removedNames []string, removed bool) {
+	if b == nil {
+		return nil, nil, false
+	}
+	wantID := strings.ToLower(strings.TrimSpace(id))
+	wantName := strings.ToLower(strings.TrimSpace(name))
+	if wantID == "" && wantName == "" {
+		return nil, nil, false
+	}
+	matches := func(itemID, itemName string) bool {
+		if wantID != "" && strings.ToLower(strings.TrimSpace(itemID)) == wantID {
+			return true
+		}
+		if wantName != "" && strings.ToLower(strings.TrimSpace(itemName)) == wantName {
+			return true
+		}
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "character", "characters":
+		kept := make([]NovelCharacter, 0, len(b.Characters))
+		for _, c := range b.Characters {
+			if matches(c.ID, c.Name) {
+				removed = true
+				if strings.TrimSpace(c.ID) != "" {
+					removedIDs = append(removedIDs, strings.TrimSpace(c.ID))
+				}
+				if strings.TrimSpace(c.Name) != "" {
+					removedNames = append(removedNames, strings.TrimSpace(c.Name))
+				}
+				continue
+			}
+			kept = append(kept, c)
+		}
+		b.Characters = kept
+		if removed && b.NarratorMode == "character" {
+			nar := strings.ToLower(strings.TrimSpace(b.NarratorCharacterID))
+			if nar != "" && (nar == wantID || nar == wantName || containsFold(removedIDs, nar) || containsFold(removedNames, nar)) {
+				b.NarratorCharacterID = ""
+				b.NarratorMode = "custom"
+			}
+		}
+	case "prop", "props":
+		kept := make([]NovelProp, 0, len(b.Props))
+		for _, p := range b.Props {
+			if matches(p.ID, p.Name) {
+				removed = true
+				if strings.TrimSpace(p.ID) != "" {
+					removedIDs = append(removedIDs, strings.TrimSpace(p.ID))
+				}
+				if strings.TrimSpace(p.Name) != "" {
+					removedNames = append(removedNames, strings.TrimSpace(p.Name))
+				}
+				continue
+			}
+			kept = append(kept, p)
+		}
+		b.Props = kept
+	case "scene", "scenes":
+		kept := make([]NovelScene, 0, len(b.Scenes))
+		for _, sc := range b.Scenes {
+			if matches(sc.ID, sc.Name) {
+				removed = true
+				if strings.TrimSpace(sc.ID) != "" {
+					removedIDs = append(removedIDs, strings.TrimSpace(sc.ID))
+				}
+				if strings.TrimSpace(sc.Name) != "" {
+					removedNames = append(removedNames, strings.TrimSpace(sc.Name))
+				}
+				continue
+			}
+			kept = append(kept, sc)
+		}
+		b.Scenes = kept
+	}
+	return removedIDs, removedNames, removed
+}
+
+func containsFold(list []string, targetLower string) bool {
+	for _, s := range list {
+		if strings.ToLower(strings.TrimSpace(s)) == targetLower {
+			return true
+		}
+	}
+	return false
+}
+
+func filterOutFold(list []string, dropSet map[string]bool) []string {
+	if len(list) == 0 || len(dropSet) == 0 {
+		return list
+	}
+	out := make([]string, 0, len(list))
+	for _, s := range list {
+		if dropSet[strings.ToLower(strings.TrimSpace(s))] {
+			continue
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+func unbindAssetRefInNovelBible(b *NovelBible, kind, id, name, lookID string) int {
+	if b == nil {
+		return 0
+	}
+	wantID := strings.ToLower(strings.TrimSpace(id))
+	wantName := strings.ToLower(strings.TrimSpace(name))
+	wantLook := strings.ToLower(strings.TrimSpace(lookID))
+	matches := func(itemID, itemName string) bool {
+		if wantID != "" && strings.ToLower(strings.TrimSpace(itemID)) == wantID {
+			return true
+		}
+		if wantName != "" && strings.ToLower(strings.TrimSpace(itemName)) == wantName {
+			return true
+		}
+		return false
+	}
+	cleared := 0
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "character", "characters":
+		for i := range b.Characters {
+			c := &b.Characters[i]
+			if !matches(c.ID, c.Name) {
+				continue
+			}
+			if len(c.Looks) > 0 {
+				for j := range c.Looks {
+					lk := &c.Looks[j]
+					if wantLook == "" || wantLook == "*" || strings.ToLower(strings.TrimSpace(lk.ID)) == wantLook || strings.ToLower(strings.TrimSpace(c.ActiveLookID)) == strings.ToLower(strings.TrimSpace(lk.ID)) {
+						if len(lk.RefSpecs) > 0 {
+							lk.RefSpecs = nil
+							cleared++
+						}
+					}
+				}
+			}
+			if len(c.RefSpecs) > 0 && (wantLook == "" || wantLook == "*" || strings.ToLower(strings.TrimSpace(c.ActiveLookID)) == wantLook) {
+				c.RefSpecs = nil
+				if cleared == 0 {
+					cleared++
+				}
+			}
+		}
+	case "prop", "props":
+		for i := range b.Props {
+			if matches(b.Props[i].ID, b.Props[i].Name) && len(b.Props[i].RefSpecs) > 0 {
+				b.Props[i].RefSpecs = nil
+				cleared++
+			}
+		}
+	case "scene", "scenes":
+		for i := range b.Scenes {
+			sc := &b.Scenes[i]
+			if !matches(sc.ID, sc.Name) {
+				continue
+			}
+			if len(sc.RefSpecs) > 0 {
+				sc.RefSpecs = nil
+				cleared++
+			}
+			for j := range sc.Variants {
+				if len(sc.Variants[j].RefSpecs) > 0 {
+					sc.Variants[j].RefSpecs = nil
+					cleared++
+				}
+			}
+		}
+	}
+	return cleared
+}
+
+func clearAllRefsInNovelBible(b *NovelBible, onlyCharIDs, onlyPropIDs, onlySceneIDs map[string]bool) int {
+	if b == nil {
+		return 0
+	}
+	cleared := 0
+	for i := range b.Characters {
+		c := &b.Characters[i]
+		if len(onlyCharIDs) > 0 && !onlyCharIDs[strings.ToLower(strings.TrimSpace(c.ID))] {
+			continue
+		}
+		if len(c.RefSpecs) > 0 {
+			c.RefSpecs = nil
+			cleared++
+		}
+		for j := range c.Looks {
+			if len(c.Looks[j].RefSpecs) > 0 {
+				c.Looks[j].RefSpecs = nil
+				cleared++
+			}
+		}
+	}
+	for i := range b.Props {
+		p := &b.Props[i]
+		if len(onlyPropIDs) > 0 && !onlyPropIDs[strings.ToLower(strings.TrimSpace(p.ID))] {
+			continue
+		}
+		if len(p.RefSpecs) > 0 {
+			p.RefSpecs = nil
+			cleared++
+		}
+	}
+	for i := range b.Scenes {
+		sc := &b.Scenes[i]
+		if len(onlySceneIDs) > 0 && !onlySceneIDs[strings.ToLower(strings.TrimSpace(sc.ID))] {
+			continue
+		}
+		if len(sc.RefSpecs) > 0 {
+			sc.RefSpecs = nil
+			cleared++
+		}
+		for j := range sc.Variants {
+			if len(sc.Variants[j].RefSpecs) > 0 {
+				sc.Variants[j].RefSpecs = nil
+				cleared++
+			}
+		}
+	}
+	return cleared
+}
+
+// canvasNovelProjectDeleteAsset permanently removes a character/prop/scene from the
+// NovelProject Vault & chapter records (or unbinds its turnaround RefSpecs) so deleted
+// assets never resurrect on subsequent sync/hydrate/analyze (#402).
+func (s *Server) canvasNovelProjectDeleteAsset(w http.ResponseWriter, r *http.Request) (any, error) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	proj, err := s.loadNovelProject(id)
+	if err != nil {
+		return nil, notFound("未找到该小说连载项目")
+	}
+	var req struct {
+		Kind          string `json:"kind"`
+		ID            string `json:"id"`
+		Name          string `json:"name"`
+		Scope         string `json:"scope"` // "project" (default) | "chapter"
+		SegmentIndex  *int   `json:"segmentIndex"`
+		UnbindRefOnly bool   `json:"unbindRefOnly"`
+		LookID        string `json:"lookId"`
+	}
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	kind := strings.ToLower(strings.TrimSpace(req.Kind))
+	if kind != "character" && kind != "characters" && kind != "prop" && kind != "props" && kind != "scene" && kind != "scenes" {
+		return nil, bad("无效的资产类型（应为 character / prop / scene）")
+	}
+	if strings.TrimSpace(req.ID) == "" && strings.TrimSpace(req.Name) == "" {
+		return nil, bad("缺少要删除的资产 ID 或名称")
+	}
+
+	if req.UnbindRefOnly {
+		cleared := unbindAssetRefInNovelBible(&proj.Vault, kind, req.ID, req.Name, req.LookID)
+		for i := range proj.Chapters {
+			if proj.Chapters[i].ChapterBible != nil {
+				cleared += unbindAssetRefInNovelBible(proj.Chapters[i].ChapterBible, kind, req.ID, req.Name, req.LookID)
+			}
+		}
+		saved, sErr := s.saveNovelProjectDoc(proj)
+		if sErr != nil {
+			return nil, sErr
+		}
+		return map[string]any{"ok": true, "cleared": cleared, "project": saved}, nil
+	}
+
+	scope := strings.ToLower(strings.TrimSpace(req.Scope))
+	if scope == "" {
+		scope = "project"
+	}
+	dropSet := map[string]bool{}
+	if v := strings.ToLower(strings.TrimSpace(req.ID)); v != "" {
+		dropSet[v] = true
+	}
+	if v := strings.ToLower(strings.TrimSpace(req.Name)); v != "" {
+		dropSet[v] = true
+	}
+
+	removed := false
+	if scope == "project" {
+		rIDs, rNames, ok := removeAssetFromNovelBible(&proj.Vault, kind, req.ID, req.Name)
+		if ok {
+			removed = true
+		}
+		for _, x := range rIDs {
+			dropSet[strings.ToLower(x)] = true
+		}
+		for _, x := range rNames {
+			dropSet[strings.ToLower(x)] = true
+		}
+	}
+
+	for i := range proj.Chapters {
+		ch := &proj.Chapters[i]
+		if scope == "chapter" && req.SegmentIndex != nil {
+			if ch.SegmentIndex == nil || *ch.SegmentIndex != *req.SegmentIndex {
+				continue
+			}
+		}
+		if ch.ChapterBible != nil {
+			if _, _, ok := removeAssetFromNovelBible(ch.ChapterBible, kind, req.ID, req.Name); ok {
+				removed = true
+			}
+		}
+		switch kind {
+		case "character", "characters":
+			ch.ActiveCharacterIDs = filterOutFold(ch.ActiveCharacterIDs, dropSet)
+			if scope == "project" {
+				ch.DecomposedCharacters = filterOutFold(ch.DecomposedCharacters, dropSet)
+			}
+			if len(ch.LookAssignments) > 0 {
+				for k := range ch.LookAssignments {
+					if dropSet[strings.ToLower(strings.TrimSpace(k))] {
+						delete(ch.LookAssignments, k)
+					}
+				}
+			}
+			if len(ch.LookDirectives) > 0 {
+				keptDirs := make([]ChapterLookDirective, 0, len(ch.LookDirectives))
+				for _, d := range ch.LookDirectives {
+					if dropSet[strings.ToLower(strings.TrimSpace(d.CharacterID))] || dropSet[strings.ToLower(strings.TrimSpace(d.CharacterName))] {
+						continue
+					}
+					keptDirs = append(keptDirs, d)
+				}
+				ch.LookDirectives = keptDirs
+			}
+		case "prop", "props":
+			ch.ActivePropIDs = filterOutFold(ch.ActivePropIDs, dropSet)
+			if scope == "project" {
+				ch.DecomposedProps = filterOutFold(ch.DecomposedProps, dropSet)
+			}
+		case "scene", "scenes":
+			ch.ActiveSceneIDs = filterOutFold(ch.ActiveSceneIDs, dropSet)
+			if scope == "project" {
+				ch.DecomposedScenes = filterOutFold(ch.DecomposedScenes, dropSet)
+			}
+		}
+	}
+
+	saved, sErr := s.saveNovelProjectDoc(proj)
+	if sErr != nil {
+		return nil, sErr
+	}
+	return map[string]any{"ok": true, "removed": removed, "project": saved}, nil
+}
+
+// canvasNovelProjectSwitchStyle unconditionally updates the project's canonical art style
+// and optionally clears old-style turnaround RefSpecs so the user can redraw cleanly in
+// the new style without old style/refs snapping back (#402).
+func (s *Server) canvasNovelProjectSwitchStyle(w http.ResponseWriter, r *http.Request) (any, error) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	proj, err := s.loadNovelProject(id)
+	if err != nil {
+		return nil, notFound("未找到该小说连载项目")
+	}
+	var req struct {
+		Style        string `json:"style"`
+		ClearRefs    bool   `json:"clearRefs"`
+		Scope        string `json:"scope"` // "all" (default) | "chapter"
+		SegmentIndex *int   `json:"segmentIndex"`
+	}
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	newStyle := strings.TrimSpace(req.Style)
+	if newStyle == "" {
+		return nil, bad("缺少目标画风编号")
+	}
+
+	proj.Style = newStyle
+	proj.Vault.Style = newStyle
+	for i := range proj.Chapters {
+		if proj.Chapters[i].ChapterBible != nil {
+			proj.Chapters[i].ChapterBible.Style = newStyle
+		}
+	}
+
+	clearedCount := 0
+	if req.ClearRefs {
+		scope := strings.ToLower(strings.TrimSpace(req.Scope))
+		if scope == "chapter" && req.SegmentIndex != nil {
+			onlyChars := map[string]bool{}
+			onlyProps := map[string]bool{}
+			onlyScenes := map[string]bool{}
+			for i := range proj.Chapters {
+				ch := &proj.Chapters[i]
+				if ch.SegmentIndex != nil && *ch.SegmentIndex == *req.SegmentIndex {
+					for _, x := range ch.ActiveCharacterIDs {
+						onlyChars[strings.ToLower(strings.TrimSpace(x))] = true
+					}
+					for _, x := range ch.ActivePropIDs {
+						onlyProps[strings.ToLower(strings.TrimSpace(x))] = true
+					}
+					for _, x := range ch.ActiveSceneIDs {
+						onlyScenes[strings.ToLower(strings.TrimSpace(x))] = true
+					}
+					if ch.ChapterBible != nil {
+						clearedCount += clearAllRefsInNovelBible(ch.ChapterBible, nil, nil, nil)
+					}
+				}
+			}
+			if len(onlyChars) > 0 || len(onlyProps) > 0 || len(onlyScenes) > 0 {
+				clearedCount += clearAllRefsInNovelBible(&proj.Vault, onlyChars, onlyProps, onlyScenes)
+			}
+		} else {
+			clearedCount += clearAllRefsInNovelBible(&proj.Vault, nil, nil, nil)
+			for i := range proj.Chapters {
+				if proj.Chapters[i].ChapterBible != nil {
+					clearedCount += clearAllRefsInNovelBible(proj.Chapters[i].ChapterBible, nil, nil, nil)
+				}
+			}
+		}
+	}
+
+	saved, sErr := s.saveNovelProjectDoc(proj)
+	if sErr != nil {
+		return nil, sErr
+	}
+	return map[string]any{
+		"ok":           true,
+		"style":        saved.Style,
+		"clearedCount": clearedCount,
+		"project":      saved,
 	}, nil
 }
 

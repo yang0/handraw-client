@@ -1358,11 +1358,33 @@ func ExtractTokenUsage(usage map[string]any) *TokenUsage {
 	}
 }
 
+// ChatOptions configures optional parameters for OpenAI-compatible /chat/completions calls (#401).
+type ChatOptions struct {
+	JSONMode  bool
+	MaxTokens int
+}
+
+// ChatResult holds the assistant text reply and completion finish reason (#401).
+type ChatResult struct {
+	Text         string
+	FinishReason string
+}
+
 // Chat calls /chat/completions and returns the text reply.
 func Chat(ctx context.Context, p Provider, model string, msgs []ChatMessage, jsonMode bool) (string, error) {
+	res, err := ChatWithOptions(ctx, p, model, msgs, ChatOptions{JSONMode: jsonMode})
+	return res.Text, err
+}
+
+// ChatWithOptions calls /chat/completions with optional JSON mode and max_tokens,
+// returning both text content and finish_reason with automatic 400/422 relay fallbacks (#401).
+func ChatWithOptions(ctx context.Context, p Provider, model string, msgs []ChatMessage, opts ChatOptions) (ChatResult, error) {
 	body := map[string]any{"model": model, "messages": msgs, "temperature": 0.7}
-	if jsonMode {
+	if opts.JSONMode {
 		body["response_format"] = map[string]string{"type": "json_object"}
+	}
+	if opts.MaxTokens > 0 {
+		body["max_tokens"] = opts.MaxTokens
 	}
 	b, _ := json.Marshal(body)
 	c := &http.Client{Timeout: 3 * time.Minute}
@@ -1378,23 +1400,36 @@ func Chat(ctx context.Context, p Provider, model string, msgs []ChatMessage, jso
 		return req, nil
 	})
 	if err != nil {
-		return "", fmt.Errorf("请求文字模型失败：%w", err)
+		return ChatResult{}, fmt.Errorf("请求文字模型失败：%w", err)
 	}
 	if preReadErrBody != nil {
-		return "", apiErr(resp.StatusCode, preReadErrBody)
+		return ChatResult{}, apiErr(resp.StatusCode, preReadErrBody)
 	}
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 	if resp.StatusCode >= 400 {
-		// Some relays reject response_format; retry once without it.
-		if jsonMode && (resp.StatusCode == 400 || resp.StatusCode == 422) {
-			return Chat(ctx, p, model, msgs, false)
+		// Some relays reject response_format or max_tokens (e.g. reasoning models expecting
+		// max_completion_tokens or lower caps); gracefully fall back instead of hard-failing (#401).
+		if (opts.JSONMode || opts.MaxTokens > 0) && (resp.StatusCode == 400 || resp.StatusCode == 422) {
+			low := strings.ToLower(string(data))
+			nextOpts := opts
+			if opts.MaxTokens > 0 && (strings.Contains(low, "max_tokens") || strings.Contains(low, "max_completion_tokens") || strings.Contains(low, "token")) {
+				nextOpts.MaxTokens = 0
+			} else if opts.JSONMode {
+				nextOpts.JSONMode = false
+			} else {
+				nextOpts.MaxTokens = 0
+			}
+			if nextOpts != opts {
+				return ChatWithOptions(ctx, p, model, msgs, nextOpts)
+			}
 		}
-		return "", apiErr(resp.StatusCode, data)
+		return ChatResult{}, apiErr(resp.StatusCode, data)
 	}
 	var out struct {
 		Choices []struct {
-			Message struct {
+			FinishReason string `json:"finish_reason"`
+			Message      struct {
 				Content          any    `json:"content"`
 				ReasoningContent string `json:"reasoning_content"`
 			} `json:"message"`
@@ -1404,19 +1439,22 @@ func Chat(ctx context.Context, p Provider, model string, msgs []ChatMessage, jso
 		} `json:"error"`
 	}
 	if err := json.Unmarshal(data, &out); err != nil {
-		return "", errors.New("文字模型返回无法解析")
+		return ChatResult{}, errors.New("文字模型返回无法解析")
 	}
 	if len(out.Choices) == 0 {
 		if out.Error.Message != "" {
-			return "", fmt.Errorf("接口返回错误：%s", out.Error.Message)
+			return ChatResult{}, fmt.Errorf("接口返回错误：%s", out.Error.Message)
 		}
-		return "", errors.New("文字模型返回无法解析")
+		return ChatResult{}, errors.New("文字模型返回无法解析")
 	}
 	txt := extractContentText(out.Choices[0].Message.Content)
 	if strings.TrimSpace(txt) == "" && strings.TrimSpace(out.Choices[0].Message.ReasoningContent) != "" {
 		txt = strings.TrimSpace(out.Choices[0].Message.ReasoningContent)
 	}
-	return txt, nil
+	return ChatResult{
+		Text:         txt,
+		FinishReason: strings.TrimSpace(out.Choices[0].FinishReason),
+	}, nil
 }
 
 func extractContentText(raw any) string {

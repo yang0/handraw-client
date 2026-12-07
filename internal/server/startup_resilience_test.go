@@ -536,3 +536,205 @@ console.log("ALL_NOVEL_NODE_RENDERERS_OK");
 		t.Fatalf("novel node renderers runtime check failed: %v\noutput:\n%s", runErr, string(out))
 	}
 }
+
+// TestNovelProjectDeleteAssetAndSwitchStyle verifies permanent asset deletion,
+// single-asset ref unbinding, and unconditional style switching + old ref clearing (#402).
+func TestNovelProjectDeleteAssetAndSwitchStyle(t *testing.T) {
+	srv, _ := setupTestServer(t, "http://127.0.0.1:0")
+	h := srv.Handler()
+
+	seg0 := 0
+	createBody := map[string]any{
+		"title":  "凡人修仙传测试",
+		"style":  "FA-002",
+		"bookId": "book_test_402",
+		"vault": map[string]any{
+			"title":               "凡人修仙传测试",
+			"style":               "FA-002",
+			"narratorMode":        "character",
+			"narratorCharacterId": "char_drop",
+			"characters": []map[string]any{
+				{
+					"id":           "char_keep",
+					"name":         "韩立",
+					"roleTag":      "主角",
+					"appearance":   "皮肤微黑少年",
+					"activeLookId": "look_1",
+					"refSpecs":     []map[string]any{{"path": "old_hanli.png", "role": "角色长相"}},
+					"looks": []map[string]any{
+						{"id": "look_1", "label": "默认常态", "appearance": "粗布短打", "refSpecs": []map[string]any{{"path": "old_hanli.png"}}},
+						{"id": "look_2", "label": "七玄门弟子", "appearance": "青袍弟子服", "refSpecs": []map[string]any{{"path": "old_hanli_2.png"}}},
+					},
+				},
+				{
+					"id":         "char_drop",
+					"name":       "路人甲",
+					"roleTag":    "配角",
+					"appearance": "灰衣老农",
+					"refSpecs":   []map[string]any{{"path": "old_drop.png"}},
+				},
+			},
+			"props": []map[string]any{
+				{"id": "prop_1", "name": "神秘绿瓶", "description": "墨绿小瓶", "refSpecs": []map[string]any{{"path": "old_bottle.png"}}},
+			},
+			"scenes": []map[string]any{
+				{
+					"id":          "scene_1",
+					"name":        "七玄门石阶",
+					"description": "青石山道",
+					"refSpecs":    []map[string]any{{"path": "old_scene.png"}},
+					"variants":    []map[string]any{{"id": "var_1", "label": "雪夜", "refSpecs": []map[string]any{{"path": "old_scene_snow.png"}}}},
+				},
+			},
+		},
+		"chapters": []map[string]any{
+			{
+				"id":                   "seg_0",
+				"seq":                  1,
+				"segmentIndex":         seg0,
+				"activeCharacterIds":   []string{"char_keep", "char_drop"},
+				"decomposedCharacters": []string{"韩立", "路人甲"},
+				"lookAssignments":      map[string]string{"char_drop": "look_1", "char_keep": "look_1"},
+				"lookDirectives":       []map[string]any{{"characterId": "char_drop", "characterName": "路人甲", "outfit": "灰衣"}},
+				"chapterBible": map[string]any{
+					"style": "FA-002",
+					"characters": []map[string]any{
+						{"id": "char_keep", "name": "韩立", "refSpecs": []map[string]any{{"path": "old_hanli.png"}}},
+						{"id": "char_drop", "name": "路人甲", "refSpecs": []map[string]any{{"path": "old_drop.png"}}},
+					},
+				},
+			},
+		},
+	}
+
+	rrCreate := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/projects", createBody)
+	if rrCreate.Code != http.StatusOK {
+		t.Fatalf("create project HTTP %d: %s", rrCreate.Code, rrCreate.Body.String())
+	}
+	var created struct {
+		Project NovelProject `json:"project"`
+	}
+	if err := json.Unmarshal(rrCreate.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	pid := created.Project.ID
+
+	// 1. Delete "char_drop" permanently from project
+	rrDel := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/projects/"+pid+"/delete-asset", map[string]any{
+		"kind":  "character",
+		"id":    "char_drop",
+		"name":  "路人甲",
+		"scope": "project",
+	})
+	if rrDel.Code != http.StatusOK {
+		t.Fatalf("delete-asset HTTP %d: %s", rrDel.Code, rrDel.Body.String())
+	}
+	var delOut struct {
+		OK      bool         `json:"ok"`
+		Removed bool         `json:"removed"`
+		Project NovelProject `json:"project"`
+	}
+	if err := json.Unmarshal(rrDel.Body.Bytes(), &delOut); err != nil {
+		t.Fatal(err)
+	}
+	if !delOut.OK || !delOut.Removed {
+		t.Fatalf("expected removed=true, got %+v", delOut)
+	}
+	if len(delOut.Project.Vault.Characters) != 1 || delOut.Project.Vault.Characters[0].Name != "韩立" {
+		t.Fatalf("deleted character must be gone from Vault, got %+v", delOut.Project.Vault.Characters)
+	}
+	if delOut.Project.Vault.NarratorCharacterID != "" || delOut.Project.Vault.NarratorMode != "custom" {
+		t.Fatalf("expected narrator binding cleared when bound character deleted, got mode=%q id=%q", delOut.Project.Vault.NarratorMode, delOut.Project.Vault.NarratorCharacterID)
+	}
+	if len(delOut.Project.Chapters) != 1 || len(delOut.Project.Chapters[0].ActiveCharacterIDs) != 1 {
+		t.Fatalf("expected chapter activeCharacterIds pruned, got %+v", delOut.Project.Chapters)
+	}
+	if len(delOut.Project.Chapters[0].LookDirectives) != 0 {
+		t.Fatalf("expected chapter lookDirectives pruned, got %+v", delOut.Project.Chapters[0].LookDirectives)
+	}
+
+	// 2. Sync chapter again without the deleted character -> must NOT resurrect!
+	rrSync := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/projects/"+pid+"/sync-chapter", map[string]any{
+		"style": "FA-002",
+		"chapter": map[string]any{
+			"id":                 "seg_0",
+			"seq":                1,
+			"segmentIndex":       seg0,
+			"activeCharacterIds": []string{"char_keep"},
+		},
+		"chapterBible": map[string]any{
+			"style": "FA-002",
+			"characters": []map[string]any{
+				{"id": "char_keep", "name": "韩立", "appearance": "皮肤微黑少年"},
+			},
+		},
+	})
+	if rrSync.Code != http.StatusOK {
+		t.Fatalf("sync-chapter HTTP %d: %s", rrSync.Code, rrSync.Body.String())
+	}
+	var syncOut struct {
+		Project NovelProject `json:"project"`
+	}
+	if err := json.Unmarshal(rrSync.Body.Bytes(), &syncOut); err != nil {
+		t.Fatal(err)
+	}
+	if len(syncOut.Project.Vault.Characters) != 1 {
+		t.Fatalf("deleted character resurrected after sync-chapter: %+v", syncOut.Project.Vault.Characters)
+	}
+
+	// 3. Switch art style to AN-008 with clearRefs=true -> must overwrite old FA-002 and wipe all old RefSpecs
+	rrSwitch := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/projects/"+pid+"/switch-style", map[string]any{
+		"style":     "AN-008",
+		"clearRefs": true,
+		"scope":     "all",
+	})
+	if rrSwitch.Code != http.StatusOK {
+		t.Fatalf("switch-style HTTP %d: %s", rrSwitch.Code, rrSwitch.Body.String())
+	}
+	var swOut struct {
+		OK           bool         `json:"ok"`
+		Style        string       `json:"style"`
+		ClearedCount int          `json:"clearedCount"`
+		Project      NovelProject `json:"project"`
+	}
+	if err := json.Unmarshal(rrSwitch.Body.Bytes(), &swOut); err != nil {
+		t.Fatal(err)
+	}
+	if !swOut.OK || swOut.Style != "AN-008" || swOut.Project.Style != "AN-008" || swOut.Project.Vault.Style != "AN-008" {
+		t.Fatalf("expected style unconditionally switched to AN-008, got %+v", swOut)
+	}
+	if swOut.ClearedCount < 4 {
+		t.Fatalf("expected old-style refSpecs cleared across chars/looks/props/scenes, got clearedCount=%d", swOut.ClearedCount)
+	}
+	if len(swOut.Project.Vault.Characters[0].RefSpecs) != 0 {
+		t.Fatalf("expected character RefSpecs cleared, got %+v", swOut.Project.Vault.Characters[0].RefSpecs)
+	}
+	for _, lk := range swOut.Project.Vault.Characters[0].Looks {
+		if len(lk.RefSpecs) != 0 {
+			t.Fatalf("expected look %q RefSpecs cleared, got %+v", lk.ID, lk.RefSpecs)
+		}
+	}
+	if len(swOut.Project.Vault.Props[0].RefSpecs) != 0 || len(swOut.Project.Vault.Scenes[0].RefSpecs) != 0 {
+		t.Fatalf("expected prop/scene RefSpecs cleared")
+	}
+	if len(swOut.Project.Chapters[0].ChapterBible.Characters[0].RefSpecs) != 0 || swOut.Project.Chapters[0].ChapterBible.Style != "AN-008" {
+		t.Fatalf("expected chapterBible style updated and RefSpecs cleared, got %+v", swOut.Project.Chapters[0].ChapterBible)
+	}
+
+	// 4. batch-apply with another new style CG-012 must overwrite AN-008 (never locked to old style)
+	rrApply := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/bible/batch-apply", map[string]any{
+		"projectId": pid,
+		"bookId":    "book_test_402",
+		"style":     "CG-012",
+	})
+	if rrApply.Code != http.StatusOK {
+		t.Fatalf("batch-apply HTTP %d: %s", rrApply.Code, rrApply.Body.String())
+	}
+	reloaded, err := srv.loadNovelProject(pid)
+	if err != nil {
+		t.Fatalf("reload project: %v", err)
+	}
+	if reloaded.Style != "CG-012" || reloaded.Vault.Style != "CG-012" {
+		t.Fatalf("expected batch-apply to honor updated style CG-012, got proj=%q vault=%q", reloaded.Style, reloaded.Vault.Style)
+	}
+}

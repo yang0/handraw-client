@@ -95,10 +95,23 @@ func TestNovelBibleBatchRollingWindowsAcrossManyChapters(t *testing.T) {
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		userMsg := ""
+		isContinuation := false
 		for _, m := range req.Messages {
 			if m.Role == "user" {
-				userMsg = m.Content
+				if strings.Contains(m.Content, "无缝续写剩余 JSON") {
+					isContinuation = true
+				} else if userMsg == "" {
+					userMsg = m.Content
+				}
 			}
+		}
+		if isContinuation {
+			// Return empty on continuation so this test specifically exercises compact fallback retry.
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{{"message": map[string]any{"content": ""}}},
+			})
+			return
 		}
 		targets := extractTargetSegIndicesFromPrompt(userMsg)
 		mu.Lock()
@@ -296,10 +309,23 @@ func TestNovelBibleBatchAdaptiveBisectionOnTimeoutAndBadJSON(t *testing.T) {
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		userMsg := ""
+		isContinuation := false
 		for _, m := range req.Messages {
 			if m.Role == "user" {
-				userMsg = m.Content
+				if strings.Contains(m.Content, "无缝续写剩余 JSON") {
+					isContinuation = true
+				} else if userMsg == "" {
+					userMsg = m.Content
+				}
 			}
+		}
+		if isContinuation {
+			// Return empty on continuation so this test specifically exercises compact fallback retry.
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{{"message": map[string]any{"content": ""}}},
+			})
+			return
 		}
 		targets := extractTargetSegIndicesFromPrompt(userMsg)
 		mu.Lock()
@@ -426,10 +452,23 @@ func TestNovelBibleBatchIncrementalCarryPlan12Chapters(t *testing.T) {
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		userMsg := ""
+		isContinuation := false
 		for _, m := range req.Messages {
 			if m.Role == "user" {
-				userMsg = m.Content
+				if strings.Contains(m.Content, "无缝续写剩余 JSON") {
+					isContinuation = true
+				} else if userMsg == "" {
+					userMsg = m.Content
+				}
 			}
+		}
+		if isContinuation {
+			// Return empty on continuation so this test specifically exercises compact fallback retry.
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{{"message": map[string]any{"content": ""}}},
+			})
+			return
 		}
 		targets := extractTargetSegIndicesFromPrompt(userMsg)
 		var schedules []map[string]any
