@@ -564,3 +564,268 @@ func TestNovelBibleBatchIncrementalCarryPlan12Chapters(t *testing.T) {
 		t.Fatalf("batch-apply for 12-chapter plan failed: %d %s", rrApply.Code, rrApply.Body.String())
 	}
 }
+
+// TestNovelBibleBatchPreventsIDHijackBaseLookDupAliasDriftAndInternalAnchorLeak reproduces the
+// exact real-world Cast Studio bug (#408):
+// - Book with 前言(seg0) + 第一章 山边小村(seg1) + 第二章 青牛镇(seg2)
+// - Window 2 LLM accidentally assigns char_2 (韩父's ID!) to brand-new character 王护法
+// - Window 1/2 LLM puts initial default outfits of brand-new characters into proposedLooks
+// - Window 2 refers to 三叔 by alias 韩胖子 in directives/endState and leaves raw new_look_4 in endState
+// - Rolling window 2 has internal anchor seg1 which must NOT leak into external plan.Anchor
+func TestNovelBibleBatchPreventsIDHijackBaseLookDupAliasDriftAndInternalAnchorLeak(t *testing.T) {
+	srv, _ := setupTestServer(t, "http://127.0.0.1:1")
+	h := srv.Handler()
+
+	modelRef := registerMockBatchTextProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/chat/completions") {
+			http.NotFound(w, r)
+			return
+		}
+		var req struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		userMsg := ""
+		for _, m := range req.Messages {
+			if m.Role == "user" && userMsg == "" {
+				userMsg = m.Content
+			}
+		}
+		targets := extractTargetSegIndicesFromPrompt(userMsg)
+		var payload map[string]any
+		if len(targets) > 0 && targets[0] == 1 {
+			// Window 1: 第一章 山边小村 -> 4 brand-new characters, each mistakenly with 1 initial proposedLook
+			payload = map[string]any{
+				"summary": "第一章 山边小村设定完成",
+				"characters": []map[string]any{
+					{
+						"id": "new_char_1", "name": "韩立", "roleTag": "男主", "scope": "core", "appearance": "粗麻交领短褐草鞋",
+						"proposedLooks": []map[string]any{{
+							"id": "new_look_1", "label": "村野粗布少年", "appearance": "粗麻交领短褐，洗得发白泛黄",
+							"triggerChapterIndex": 1, "basisKind": "semantic", "reason": "确立新角唯一日常造型",
+						}},
+					},
+					{
+						"id": "new_char_2", "name": "韩父", "roleTag": "配角", "scope": "arc", "appearance": "深灰粗麻交领短褐",
+						"proposedLooks": []map[string]any{{
+							"id": "new_look_2", "label": "山村农夫粗褐", "appearance": "深灰粗麻交领短褐，手边常握旱烟杆",
+							"triggerChapterIndex": 1, "basisKind": "semantic", "reason": "确立农夫常态",
+						}},
+					},
+					{
+						"id": "new_char_3", "name": "韩母", "roleTag": "配角", "scope": "arc", "appearance": "靛蓝粗布衣裙",
+						"proposedLooks": []map[string]any{{
+							"id": "new_look_3", "label": "山村农妇布裙", "appearance": "靛蓝粗布交领上衣，头挽低髻",
+							"triggerChapterIndex": 1, "basisKind": "semantic", "reason": "确立农妇常态",
+						}},
+					},
+					{
+						"id": "new_char_4", "name": "三叔", "aliases": []string{"韩胖子"}, "roleTag": "配角", "scope": "arc", "appearance": "暗纹缎子掌柜长衫",
+						"proposedLooks": []map[string]any{{
+							"id": "new_look_4", "label": "酒楼掌柜缎衫", "appearance": "暗纹酱红缎衫腰束玉带",
+							"triggerChapterIndex": 1, "basisKind": "semantic", "reason": "确立掌柜常态",
+						}},
+					},
+				},
+				"chapterSchedules": []map[string]any{{
+					"segmentIndex": 1,
+					"chapterTitle": "第一章 山边小村",
+					"directives": []map[string]any{
+						{"characterId": "new_char_1", "characterName": "韩立", "lookId": "new_look_1", "lookLabel": "村野粗布少年"},
+						{"characterId": "new_char_2", "characterName": "韩父", "lookId": "new_look_2", "lookLabel": "山村农夫粗褐"},
+						{"characterId": "new_char_3", "characterName": "韩母", "lookId": "new_look_3", "lookLabel": "山村农妇布裙"},
+						{"characterId": "new_char_4", "characterName": "三叔", "lookId": "new_look_4", "lookLabel": "酒楼掌柜缎衫"},
+					},
+					"endState": map[string]any{
+						"location": "村口土路",
+						"characterLooks": map[string]string{
+							"韩立": "new_look_1:村野粗布少年",
+							"韩父": "new_look_2:山村农夫粗褐",
+							"韩母": "new_look_3:山村农妇布裙",
+							"三叔": "new_look_4:酒楼掌柜缎衫",
+						},
+					},
+				}},
+			}
+		} else {
+			// Window 2: 第二章 青牛镇 -> LLM mistakenly assigns char_2 (韩父's ID!) to brand-new 王护法,
+			// and uses alias "韩胖子" for 三叔!
+			payload = map[string]any{
+				"summary": "第二章 青牛镇设定完成",
+				"characters": []map[string]any{
+					{"id": "char_1", "name": "韩立", "roleTag": "男主", "scope": "core"},
+					{"id": "char_4", "name": "韩胖子", "aliases": []string{"三叔"}, "roleTag": "配角", "scope": "arc"},
+					{
+						"id": "char_2", "name": "王护法", "roleTag": "门派护法", "scope": "arc", "appearance": "深靛青窄袖劲装黑披风",
+						"proposedLooks": []map[string]any{{
+							"id": "new_look_1", "label": "七玄门护法玄青劲装", "appearance": "深靛青窄袖劲装，外罩玄黑短披风，侧悬窄鞘长刀",
+							"triggerChapterIndex": 2, "basisKind": "semantic", "reason": "护法为门派武职，确立门派劲装定妆",
+						}},
+					},
+				},
+				"chapterSchedules": []map[string]any{{
+					"segmentIndex": 2,
+					"chapterTitle": "第二章 青牛镇",
+					"directives": []map[string]any{
+						{"characterId": "char_1", "characterName": "韩立", "lookId": "look_1", "lookLabel": "村野粗布少年"},
+						{"characterId": "char_4", "characterName": "韩胖子", "lookId": "look_1", "lookLabel": "酒楼掌柜缎衫"},
+						{"characterId": "char_2", "characterName": "王护法", "lookId": "new_look_1", "lookLabel": "七玄门护法玄青劲装"},
+					},
+					"endState": map[string]any{
+						"location": "青牛镇春香酒楼门前",
+						"characterLooks": map[string]string{
+							"韩立":  "look_1:村野粗布少年",
+							"韩胖子": "look_1:酒楼掌柜缎衫",
+							"王护法": "new_look_1:七玄门护法玄青劲装",
+						},
+					},
+				}},
+			}
+		}
+		b, _ := json.Marshal(payload)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]any{"content": string(b)}}},
+		})
+	})
+
+	novelText := "前言\n" + strings.Repeat("凡人修仙传序言，一段关于山村少年步入修仙世界的故事。", 8) + "\n\n" +
+		"第一章 山边小村\n" + strings.Repeat("韩立十岁这年，三叔来到山边小村劝说韩父韩母，带韩立前往青牛镇投奔七玄门。", 12) + "\n\n" +
+		"第二章 青牛镇\n" + strings.Repeat("连赶三天路抵达青牛镇，韩胖子带韩立拜见七玄门王护法，王护法身着玄青劲装乘马车而来。", 12) + "\n"
+
+	rrImp := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/books/import", map[string]any{
+		"title":       "凡人修仙传回归测试",
+		"fileName":    "fanren.txt",
+		"text":        novelText,
+		"windowRunes": 6000,
+	})
+	if rrImp.Code != 200 {
+		t.Fatalf("import failed: %d %s", rrImp.Code, rrImp.Body.String())
+	}
+	var impResp struct {
+		Book struct {
+			ID string `json:"id"`
+		} `json:"book"`
+	}
+	_ = json.Unmarshal(rrImp.Body.Bytes(), &impResp)
+
+	// Step 1: Scan seg 1 (第一章 山边小村) with external anchor seg 0 (前言)
+	rr1 := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/bible/batch-plan", map[string]any{
+		"bookId":             impResp.Book.ID,
+		"segmentIndices":     []int{1},
+		"anchorSegmentIndex": 0,
+		"ensureDecomposed":   false,
+		"modelRef":           modelRef,
+	})
+	if rr1.Code != 200 {
+		t.Fatalf("batch-plan seg 1 failed: %d %s", rr1.Code, rr1.Body.String())
+	}
+	var resp1 struct {
+		Plan BatchBiblePlanPayload `json:"plan"`
+	}
+	_ = json.Unmarshal(rr1.Body.Bytes(), &resp1)
+
+	// Step 2: Roll into seg 2 (第二章 青牛镇) with carryPlan from Step 1 and rolling anchor seg 1
+	rr2 := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/bible/batch-plan", map[string]any{
+		"bookId":             impResp.Book.ID,
+		"segmentIndices":     []int{2},
+		"anchorSegmentIndex": 1,
+		"carryPlan":          resp1.Plan,
+		"ensureDecomposed":   false,
+		"modelRef":           modelRef,
+	})
+	if rr2.Code != 200 {
+		t.Fatalf("batch-plan seg 2 failed: %d %s", rr2.Code, rr2.Body.String())
+	}
+	var resp2 struct {
+		Plan BatchBiblePlanPayload `json:"plan"`
+	}
+	_ = json.Unmarshal(rr2.Body.Bytes(), &resp2)
+	plan := resp2.Plan
+
+	// Assert 1: 5 distinct characters (韩立, 韩父, 韩母, 三叔, 王护法) — NO hijacking of 王护法 into 韩父!
+	if len(plan.Characters) != 5 {
+		t.Fatalf("expected 5 distinct characters (韩立/韩父/韩母/三叔/王护法), got %d: %+v", len(plan.Characters), plan.Characters)
+	}
+	byName := map[string]BatchPlanCharacter{}
+	for _, c := range plan.Characters {
+		byName[c.Name] = c
+	}
+	hanFu, okHF := byName["韩父"]
+	wangHF, okWH := byName["王护法"]
+	sanShu, okSS := byName["三叔"]
+	if !okHF || !okWH || !okSS {
+		t.Fatalf("missing expected characters in plan: %+v", byName)
+	}
+	if hanFu.ID == wangHF.ID {
+		t.Fatalf("韩父 and 王护法 must have distinct canonical IDs, both got %q", hanFu.ID)
+	}
+
+	// Assert 2: Brand-new characters' initial base outfits folded into look_1 (BaseLookLabel), NOT duplicated in ProposedLooks!
+	if len(hanFu.ProposedLooks) != 0 || hanFu.BaseLookLabel != "山村农夫粗褐" {
+		t.Fatalf("expected 韩父 initial outfit folded into BaseLookLabel with 0 duplicate proposedLooks, got %+v", hanFu)
+	}
+	if len(wangHF.ProposedLooks) != 0 || wangHF.BaseLookLabel != "七玄门护法玄青劲装" {
+		t.Fatalf("expected 王护法 initial outfit folded into BaseLookLabel with 0 duplicate proposedLooks, got %+v", wangHF)
+	}
+
+	// Assert 3: Chapter 2 directive & endState canonicalize alias "韩胖子" -> "三叔" and remap raw new_look_* -> look_1!
+	if len(plan.ChapterSchedules) != 2 {
+		t.Fatalf("expected 2 chapter schedules, got %d", len(plan.ChapterSchedules))
+	}
+	ch2 := plan.ChapterSchedules[1]
+	foundSanShu := false
+	foundWang := false
+	for _, d := range ch2.Directives {
+		if d.CharacterName == "韩胖子" {
+			t.Fatalf("expected alias 韩胖子 to be canonicalized to 三叔 in chapter 2 directives, got %+v", d)
+		}
+		if d.CharacterName == "三叔" && d.CharacterID == sanShu.ID {
+			foundSanShu = true
+		}
+		if d.CharacterName == "王护法" && d.CharacterID == wangHF.ID && d.LookID == "look_1" {
+			foundWang = true
+		}
+	}
+	if !foundSanShu || !foundWang {
+		t.Fatalf("expected canonical 三叔 and 王护法(look_1) in chapter 2 directives, got %+v", ch2.Directives)
+	}
+	if _, hasRawAlias := ch2.EndState.CharacterLooks["韩胖子"]; hasRawAlias {
+		t.Fatalf("expected endState.CharacterLooks key 韩胖子 canonicalized to 三叔, got %+v", ch2.EndState.CharacterLooks)
+	}
+	if v := ch2.EndState.CharacterLooks["王护法"]; !strings.HasPrefix(v, "look_1:") {
+		t.Fatalf("expected 王护法 endState look remapped from new_look_1 to look_1, got %q", v)
+	}
+	if v := plan.ChapterSchedules[0].EndState.CharacterLooks["三叔"]; strings.Contains(v, "new_look_") {
+		t.Fatalf("expected chapter 1 endState look remapped from new_look_4 to look_1, got %q", v)
+	}
+
+	// Assert 4: External anchor remains 前言 (seg 0), NEVER internal rolling chapter 第一章 (seg 1)!
+	if plan.Anchor == nil || plan.Anchor.SegmentIndex != 0 {
+		t.Fatalf("expected external anchor to remain segment 0 (前言), got %+v", plan.Anchor)
+	}
+
+	// Assert 5: batch-apply persists all 5 characters with descriptive look_1 labels and zero duplicate look_2!
+	rrApply := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/bible/batch-apply", plan)
+	if rrApply.Code != 200 {
+		t.Fatalf("batch-apply failed: %d %s", rrApply.Code, rrApply.Body.String())
+	}
+	var applyResp struct {
+		Project NovelProject `json:"project"`
+	}
+	_ = json.Unmarshal(rrApply.Body.Bytes(), &applyResp)
+	if len(applyResp.Project.Vault.Characters) != 5 {
+		t.Fatalf("expected 5 characters persisted in vault, got %d", len(applyResp.Project.Vault.Characters))
+	}
+	for _, vc := range applyResp.Project.Vault.Characters {
+		if len(vc.Looks) != 1 {
+			t.Fatalf("expected character %s to have exactly 1 base look (no duplicate look_2), got %+v", vc.Name, vc.Looks)
+		}
+		if vc.Name == "王护法" && vc.Looks[0].Label != "七玄门护法玄青劲装" {
+			t.Fatalf("expected 王护法 look_1 label to be 七玄门护法玄青劲装, got %+v", vc.Looks[0])
+		}
+	}
+}

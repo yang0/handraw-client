@@ -10686,7 +10686,7 @@ export function createNovelPromoController({
         });
         if (!ch.isExisting && !seenId.has("look_1")) {
           seenId.add("look_1");
-          opts.push({ id: "look_1", label: "默认常态（新角首套）" });
+          opts.push({ id: "look_1", label: `${ch.baseLookLabel || "默认常态"}（新角首套）` });
         }
         (ch.proposedLooks || []).filter((pl) => pl.approved).forEach((pl) => {
           if (!pl?.id || seenId.has(pl.id)) return;
@@ -10701,6 +10701,12 @@ export function createNovelPromoController({
     };
 
     const formatSegIdxLabel = (idx) => formatSegmentShortLabel(allSegs.find((s) => s.index === idx), idx);
+    const formatPlanChapterHeading = (idx, fallbackTitle = "") => {
+      const sg = allSegs.find((s) => s.index === idx);
+      const rawTitle = String(sg?.title || fallbackTitle || "").trim();
+      if (rawTitle) return rawTitle;
+      return formatSegIdxLabel(idx);
+    };
 
     const formatChapterSpan = (indices) => {
       const list = Array.isArray(indices) ? indices : [];
@@ -11751,24 +11757,24 @@ export function createNovelPromoController({
       if (Array.isArray(plan.continuityWarnings) && plan.continuityWarnings.length > 0) {
         const warnBox = el("div", { class: "col", style: { gap: "6px" } },
           ...plan.continuityWarnings.map((w) => el("div", { class: "pc-batch-bible-warn" },
-            el("strong", null, `⚠️ 衔接校对提醒（第 ${(w.segmentIndex ?? 0) + 1} 章${w.characterName ? ` · ${w.characterName}` : ""}）：`),
+            el("strong", null, `⚠️ 衔接校对提醒（${formatPlanChapterHeading(w.segmentIndex ?? 0, w.chapterTitle)}${w.characterName ? ` · ${w.characterName}` : ""}）：`),
             w.issue,
             w.suggestion ? el("div", { style: { marginTop: "2px", opacity: "0.9" } }, `👉 建议：${w.suggestion}`) : null
           ))
         );
         mainEl.appendChild(warnBox);
-      } else if (plan.anchor) {
+      } else if (plan.anchor && !(plan.segmentIndices || []).includes(plan.anchor.segmentIndex)) {
         mainEl.appendChild(
           el("div", { style: { padding: "7px 10px", borderRadius: "8px", background: "rgba(45, 134, 89, 0.08)", border: "1px solid rgba(45, 134, 89, 0.28)", fontSize: "12px", color: "#216643" } },
-            `✓ 已对照第 ${plan.anchor.segmentIndex + 1} 章只读锚点完成连续性校对，未发现服化/地点断层冲突。`
+            `✓ 已对照「${formatPlanChapterHeading(plan.anchor.segmentIndex, plan.anchor.chapterTitle)}」只读锚点完成连续性校对，未发现服化/地点断层冲突。`
           )
         );
       }
 
-      if (plan.anchor) {
+      if (plan.anchor && !(plan.segmentIndices || []).includes(plan.anchor.segmentIndex)) {
         const es = plan.anchor.endState;
         const anchorLine = [
-          `🔒 只读衔接锚点：第 ${plan.anchor.segmentIndex + 1} 章《${plan.anchor.chapterTitle}》`,
+          `🔒 只读衔接锚点：${formatPlanChapterHeading(plan.anchor.segmentIndex, plan.anchor.chapterTitle)}`,
           es?.location ? `地点=${es.location}` : "",
           es?.summary ? es.summary : "",
           es?.characterLooks && Object.keys(es.characterLooks).length
@@ -11824,7 +11830,7 @@ export function createNovelPromoController({
                         style: { fontSize: "10px" },
                         title: isSemantic ? "原文未明写换衣，但基于身份/场合切换从视觉导演视角推断必须换装" : "原文明确交代了换装或制服变更",
                       }, isSemantic ? "🧠 视觉语义推断" : "📖 原文明写"),
-                      el("span", { class: "badge mono", style: { fontSize: "10px" } }, `第${(pl.triggerChapterIndex ?? 0) + 1}章`)
+                      el("span", { class: "badge mono", style: { fontSize: "10px" } }, formatSegIdxLabel(pl.triggerChapterIndex ?? 0))
                     )
                   ),
                   el("div", { class: "row", style: { gap: "5px" } }, lblIn, perIn),
@@ -11847,7 +11853,7 @@ export function createNovelPromoController({
         (plan.chapterSchedules || []).forEach((cs) => {
           const chCard = el("div", { class: "pc-batch-bible-card" },
             el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "6px" } },
-              el("strong", { style: { fontSize: "12.5px" } }, `📖 第${cs.segmentIndex + 1}章 · ${cs.chapterTitle || `第${cs.segmentIndex + 1}章`}`),
+              el("strong", { style: { fontSize: "12.5px" } }, `📖 ${formatPlanChapterHeading(cs.segmentIndex, cs.chapterTitle)}`),
               el("span", { class: "badge mono", style: { fontSize: "10px" } }, `${(cs.directives || []).length}角色`)
             )
           );

@@ -197,6 +197,7 @@ type BatchPlanCharacter struct {
 	Scope         string                  `json:"scope,omitempty"`
 	BaseFeatures  string                  `json:"baseFeatures,omitempty"`
 	Appearance    string                  `json:"appearance,omitempty"`
+	BaseLookLabel string                  `json:"baseLookLabel,omitempty"` // descriptive name for new character's initial look_1 (#408)
 	IsExisting    bool                    `json:"isExisting"`
 	Approved      bool                    `json:"approved"`
 	ExistingLooks []NovelCharacterLook    `json:"existingLooks,omitempty"`
@@ -335,9 +336,30 @@ func (s *Server) ensureNovelProjectForBook(projectID, bookID, bookTitle, narrati
 	return saved
 }
 
+func formatBatchChapterHeading(segIdx int, title string) string {
+	t := strings.TrimSpace(title)
+	if t == "" {
+		return fmt.Sprintf("第 %d 章", segIdx+1)
+	}
+	low := strings.ToLower(t)
+	if strings.HasPrefix(t, "第") ||
+		strings.HasPrefix(t, "前言") ||
+		strings.HasPrefix(t, "序") ||
+		strings.HasPrefix(t, "楔子") ||
+		strings.HasPrefix(t, "引子") ||
+		strings.HasPrefix(t, "番外") ||
+		strings.HasPrefix(t, "尾声") ||
+		strings.HasPrefix(low, "chapter") ||
+		strings.HasPrefix(low, "prologue") {
+		return t
+	}
+	return fmt.Sprintf("第 %d 章·%s", segIdx+1, t)
+}
+
 func formatDecomposedChapterForBible(segIdx int, title string, ch *NovelProjectChapter, rawText string, compact bool) string {
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("\n=== 目标章节 [segmentIndex=%d] 第 %d 章：%s（已完成剧情拆解，请严格只针对以下真实出镜剧情建档） ===\n", segIdx, segIdx+1, title))
+	heading := formatBatchChapterHeading(segIdx, title)
+	sb.WriteString(fmt.Sprintf("\n=== 目标章节 [segmentIndex=%d] %s（已完成剧情拆解，请严格只针对以下真实出镜剧情建档） ===\n", segIdx, heading))
 	if ch.StoryCore != "" {
 		sb.WriteString("【核心主线】" + ch.StoryCore + "\n")
 	}
@@ -871,6 +893,76 @@ func sampleChapterForBatchBible(text string, budget int) string {
 	return string(rs[:head]) + "\n……（中段略）……\n" + string(rs[midStart:midStart+mid]) + "\n……（后段略）……\n" + string(rs[len(rs)-tail:])
 }
 
+func isTemporaryLLMID(id string) bool {
+	low := strings.ToLower(strings.TrimSpace(id))
+	return strings.HasPrefix(low, "new_") || strings.HasPrefix(low, "tmp_") || strings.HasPrefix(low, "temp_")
+}
+
+func isDescriptivePlaceholderCharacterName(name string) bool {
+	n := strings.TrimSpace(name)
+	if n == "" {
+		return true
+	}
+	for _, kw := range []string{"神秘", "未知", "陌生", "黑衣人", "蒙面", "路人", "老者", "少年", "女子", "男子", "汉子"} {
+		if strings.Contains(n, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func namesOrAliasesOverlap(aName string, aAliases []string, bName string, bAliases []string) bool {
+	setA := map[string]bool{}
+	if n := strings.ToLower(strings.TrimSpace(aName)); n != "" {
+		setA[n] = true
+	}
+	for _, al := range aAliases {
+		if s := strings.ToLower(strings.TrimSpace(al)); s != "" {
+			setA[s] = true
+		}
+	}
+	if len(setA) == 0 {
+		return false
+	}
+	if n := strings.ToLower(strings.TrimSpace(bName)); n != "" && setA[n] {
+		return true
+	}
+	for _, al := range bAliases {
+		if s := strings.ToLower(strings.TrimSpace(al)); s != "" && setA[s] {
+			return true
+		}
+	}
+	return false
+}
+
+func nextNumericEntitySeq(prefix string, ids []string) int {
+	maxN := 0
+	lowPref := strings.ToLower(prefix)
+	for _, raw := range ids {
+		low := strings.ToLower(strings.TrimSpace(raw))
+		if !strings.HasPrefix(low, lowPref) {
+			continue
+		}
+		tail := low[len(lowPref):]
+		n := 0
+		valid := len(tail) > 0
+		for i := 0; i < len(tail); i++ {
+			if tail[i] < '0' || tail[i] > '9' {
+				valid = false
+				break
+			}
+			n = n*10 + int(tail[i]-'0')
+		}
+		if valid && n > maxN {
+			maxN = n
+		}
+	}
+	return maxN + 1
+}
+
+// matchVaultCharacter matches by Name/Alias FIRST and only falls back to canonical ID matching
+// when names overlap or the existing entry is an unnamed placeholder — preventing LLM ID
+// hallucinations (e.g. assigning char_2 to a brand-new character) from hijacking another character (#408).
 func matchVaultCharacter(vault *NovelBible, id, name string, aliases []string) *NovelCharacter {
 	if vault == nil {
 		return nil
@@ -879,23 +971,17 @@ func matchVaultCharacter(vault *NovelBible, id, name string, aliases []string) *
 	cleanName := strings.TrimSpace(name)
 	for i := range vault.Characters {
 		vc := &vault.Characters[i]
-		if cleanID != "" && strings.EqualFold(vc.ID, cleanID) {
+		if namesOrAliasesOverlap(vc.Name, vc.Aliases, cleanName, aliases) {
 			return vc
 		}
 	}
-	for i := range vault.Characters {
-		vc := &vault.Characters[i]
-		if cleanName != "" && strings.EqualFold(strings.TrimSpace(vc.Name), cleanName) {
-			return vc
-		}
-		for _, al := range vc.Aliases {
-			if cleanName != "" && strings.EqualFold(strings.TrimSpace(al), cleanName) {
-				return vc
-			}
-		}
-		for _, al := range aliases {
-			if strings.EqualFold(strings.TrimSpace(vc.Name), strings.TrimSpace(al)) {
-				return vc
+	if cleanID != "" && !isTemporaryLLMID(cleanID) {
+		for i := range vault.Characters {
+			vc := &vault.Characters[i]
+			if strings.EqualFold(strings.TrimSpace(vc.ID), cleanID) {
+				if cleanName == "" || isDescriptivePlaceholderCharacterName(vc.Name) {
+					return vc
+				}
 			}
 		}
 	}
@@ -910,26 +996,15 @@ func matchVaultProp(vault *NovelBible, id, name string, aliases []string) *Novel
 	cleanName := strings.TrimSpace(name)
 	for i := range vault.Props {
 		vp := &vault.Props[i]
-		if cleanID != "" && strings.EqualFold(vp.ID, cleanID) {
+		if namesOrAliasesOverlap(vp.Name, vp.Aliases, cleanName, aliases) {
 			return vp
 		}
 	}
-	for i := range vault.Props {
-		vp := &vault.Props[i]
-		if cleanName != "" && strings.EqualFold(strings.TrimSpace(vp.Name), cleanName) {
-			return vp
-		}
-		for _, al := range vp.Aliases {
-			if cleanName != "" && strings.EqualFold(strings.TrimSpace(al), cleanName) {
-				return vp
-			}
-		}
-		for _, al := range aliases {
-			if strings.EqualFold(strings.TrimSpace(vp.Name), strings.TrimSpace(al)) {
-				return vp
-			}
-			for _, exAl := range vp.Aliases {
-				if strings.EqualFold(strings.TrimSpace(exAl), strings.TrimSpace(al)) {
+	if cleanID != "" && !isTemporaryLLMID(cleanID) {
+		for i := range vault.Props {
+			vp := &vault.Props[i]
+			if strings.EqualFold(strings.TrimSpace(vp.ID), cleanID) {
+				if cleanName == "" || isDescriptivePlaceholderPropName(vp.Name) {
 					return vp
 				}
 			}
@@ -942,11 +1017,20 @@ func matchVaultScene(vault *NovelBible, id, name string) *NovelScene {
 	if vault == nil {
 		return nil
 	}
+	cleanID := strings.TrimSpace(id)
+	cleanName := strings.TrimSpace(name)
 	for i := range vault.Scenes {
 		vs := &vault.Scenes[i]
-		if (strings.TrimSpace(id) != "" && strings.EqualFold(vs.ID, strings.TrimSpace(id))) ||
-			(strings.TrimSpace(name) != "" && strings.EqualFold(strings.TrimSpace(vs.Name), strings.TrimSpace(name))) {
+		if cleanName != "" && strings.EqualFold(strings.TrimSpace(vs.Name), cleanName) {
 			return vs
+		}
+	}
+	if cleanID != "" && !isTemporaryLLMID(cleanID) && cleanName == "" {
+		for i := range vault.Scenes {
+			vs := &vault.Scenes[i]
+			if strings.EqualFold(strings.TrimSpace(vs.ID), cleanID) {
+				return vs
+			}
 		}
 	}
 	return nil
@@ -1042,7 +1126,7 @@ func overlayPlanOntoVault(vault *NovelBible, plan *BatchBiblePlanPayload) {
 			} else if nc.Appearance != "" {
 				nc.Looks = []NovelCharacterLook{{
 					ID:         "look_1",
-					Label:      "默认常态",
+					Label:      firstStr(strings.TrimSpace(pc.BaseLookLabel), "默认常态"),
 					Appearance: nc.Appearance,
 				}}
 			}
@@ -1145,23 +1229,16 @@ func matchPlanCharacter(list []BatchPlanCharacter, id, name string, aliases []st
 	cleanID := strings.TrimSpace(id)
 	cleanName := strings.TrimSpace(name)
 	for i := range list {
-		if cleanID != "" && strings.EqualFold(strings.TrimSpace(list[i].ID), cleanID) {
+		if namesOrAliasesOverlap(list[i].Name, list[i].Aliases, cleanName, aliases) {
 			return i
 		}
 	}
-	for i := range list {
-		c := list[i]
-		if cleanName != "" && strings.EqualFold(strings.TrimSpace(c.Name), cleanName) {
-			return i
-		}
-		for _, al := range c.Aliases {
-			if cleanName != "" && strings.EqualFold(strings.TrimSpace(al), cleanName) {
-				return i
-			}
-		}
-		for _, al := range aliases {
-			if strings.EqualFold(strings.TrimSpace(c.Name), strings.TrimSpace(al)) {
-				return i
+	if cleanID != "" && !isTemporaryLLMID(cleanID) {
+		for i := range list {
+			if strings.EqualFold(strings.TrimSpace(list[i].ID), cleanID) {
+				if cleanName == "" || isDescriptivePlaceholderCharacterName(list[i].Name) {
+					return i
+				}
 			}
 		}
 	}
@@ -1169,33 +1246,24 @@ func matchPlanCharacter(list []BatchPlanCharacter, id, name string, aliases []st
 }
 
 func matchPlanProp(list []BatchPlanProp, id, mergeIntoID, name string, aliases []string) int {
-	for _, wantID := range []string{strings.TrimSpace(mergeIntoID), strings.TrimSpace(id)} {
-		if wantID == "" {
-			continue
+	cleanName := strings.TrimSpace(name)
+	for i := range list {
+		if namesOrAliasesOverlap(list[i].Name, list[i].Aliases, cleanName, aliases) {
+			return i
 		}
+	}
+	// Explicit mergeIntoID promotion takes precedence over placeholder name differences.
+	if mID := strings.TrimSpace(mergeIntoID); mID != "" && !isTemporaryLLMID(mID) {
 		for i := range list {
-			if strings.EqualFold(strings.TrimSpace(list[i].ID), wantID) || strings.EqualFold(strings.TrimSpace(list[i].MergeIntoID), wantID) {
+			if strings.EqualFold(strings.TrimSpace(list[i].ID), mID) || strings.EqualFold(strings.TrimSpace(list[i].MergeIntoID), mID) {
 				return i
 			}
 		}
 	}
-	cleanName := strings.TrimSpace(name)
-	for i := range list {
-		p := list[i]
-		if cleanName != "" && strings.EqualFold(strings.TrimSpace(p.Name), cleanName) {
-			return i
-		}
-		for _, al := range p.Aliases {
-			if cleanName != "" && strings.EqualFold(strings.TrimSpace(al), cleanName) {
-				return i
-			}
-		}
-		for _, al := range aliases {
-			if strings.EqualFold(strings.TrimSpace(p.Name), strings.TrimSpace(al)) {
-				return i
-			}
-			for _, exAl := range p.Aliases {
-				if strings.EqualFold(strings.TrimSpace(exAl), strings.TrimSpace(al)) {
+	if cleanID := strings.TrimSpace(id); cleanID != "" && !isTemporaryLLMID(cleanID) {
+		for i := range list {
+			if strings.EqualFold(strings.TrimSpace(list[i].ID), cleanID) {
+				if cleanName == "" || isDescriptivePlaceholderPropName(list[i].Name) {
 					return i
 				}
 			}
@@ -1208,9 +1276,15 @@ func matchPlanScene(list []BatchPlanScene, id, name string) int {
 	cleanID := strings.TrimSpace(id)
 	cleanName := strings.TrimSpace(name)
 	for i := range list {
-		if (cleanID != "" && strings.EqualFold(strings.TrimSpace(list[i].ID), cleanID)) ||
-			(cleanName != "" && strings.EqualFold(strings.TrimSpace(list[i].Name), cleanName)) {
+		if cleanName != "" && strings.EqualFold(strings.TrimSpace(list[i].Name), cleanName) {
 			return i
+		}
+	}
+	if cleanID != "" && !isTemporaryLLMID(cleanID) && cleanName == "" {
+		for i := range list {
+			if strings.EqualFold(strings.TrimSpace(list[i].ID), cleanID) {
+				return i
+			}
 		}
 	}
 	return -1
@@ -1244,12 +1318,6 @@ func mergeBatchBiblePlans(dst *BatchBiblePlanPayload, src *BatchBiblePlanPayload
 	if dst.Style == "" {
 		dst.Style = src.Style
 	}
-	if dst.Anchor == nil && src.Anchor != nil {
-		cp := *src.Anchor
-		cp.EndState = cloneChapterContinuityState(src.Anchor.EndState)
-		dst.Anchor = &cp
-	}
-
 	segSet := map[int]bool{}
 	for _, s := range dst.SegmentIndices {
 		segSet[s] = true
@@ -1264,8 +1332,32 @@ func mergeBatchBiblePlans(dst *BatchBiblePlanPayload, src *BatchBiblePlanPayload
 	sort.Ints(mergedSegs)
 	dst.SegmentIndices = mergedSegs
 
+	// Never let an internal rolling chapter (inside dst.SegmentIndices) masquerade as the external anchor (#408).
+	if dst.Anchor != nil && segSet[dst.Anchor.SegmentIndex] {
+		dst.Anchor = nil
+	}
+	if dst.Anchor == nil && src.Anchor != nil && !segSet[src.Anchor.SegmentIndex] {
+		cp := *src.Anchor
+		cp.EndState = cloneChapterContinuityState(src.Anchor.EndState)
+		dst.Anchor = &cp
+	}
+
 	charRemap := map[string]string{}
 	lookRemap := map[string]string{}
+
+	usedCharIDs := map[string]bool{}
+	allCharIDs := make([]string, 0, len(dst.Characters))
+	for _, dc := range dst.Characters {
+		usedCharIDs[strings.ToLower(strings.TrimSpace(dc.ID))] = true
+		allCharIDs = append(allCharIDs, dc.ID)
+	}
+	if origVault != nil {
+		for _, oc := range origVault.Characters {
+			usedCharIDs[strings.ToLower(strings.TrimSpace(oc.ID))] = true
+			allCharIDs = append(allCharIDs, oc.ID)
+		}
+	}
+	nextCharN := nextNumericEntitySeq("char_", allCharIDs)
 
 	for _, sc := range src.Characters {
 		if strings.TrimSpace(sc.Name) == "" {
@@ -1283,9 +1375,17 @@ func mergeBatchBiblePlans(dst *BatchBiblePlanPayload, src *BatchBiblePlanPayload
 			} else {
 				nc.IsExisting = false
 				nc.ExistingLooks = nil
+				if nc.ID == "" || isTemporaryLLMID(nc.ID) || usedCharIDs[strings.ToLower(strings.TrimSpace(nc.ID))] {
+					for usedCharIDs[fmt.Sprintf("char_%d", nextCharN)] {
+						nextCharN++
+					}
+					nc.ID = fmt.Sprintf("char_%d", nextCharN)
+					nextCharN++
+				}
 			}
+			usedCharIDs[strings.ToLower(strings.TrimSpace(nc.ID))] = true
 			dst.Characters = append(dst.Characters, nc)
-			if sc.ID != "" && sc.ID != nc.ID {
+			if sc.ID != "" && !strings.EqualFold(sc.ID, nc.ID) {
 				charRemap[strings.ToLower(sc.ID)] = nc.ID
 			}
 			continue
@@ -1294,6 +1394,9 @@ func mergeBatchBiblePlans(dst *BatchBiblePlanPayload, src *BatchBiblePlanPayload
 		dc := &dst.Characters[idx]
 		if sc.ID != "" && !strings.EqualFold(sc.ID, dc.ID) {
 			charRemap[strings.ToLower(sc.ID)] = dc.ID
+		}
+		if !strings.EqualFold(strings.TrimSpace(sc.Name), strings.TrimSpace(dc.Name)) {
+			dc.Aliases = cleanStringList(append(dc.Aliases, sc.Name), 8)
 		}
 		dc.Aliases = cleanStringList(append(dc.Aliases, sc.Aliases...), 8)
 		dc.Scope = strongerBatchScope(dc.Scope, sc.Scope)
@@ -1306,9 +1409,16 @@ func mergeBatchBiblePlans(dst *BatchBiblePlanPayload, src *BatchBiblePlanPayload
 		if dc.Appearance == "" {
 			dc.Appearance = sc.Appearance
 		}
+		if dc.BaseLookLabel == "" && sc.BaseLookLabel != "" {
+			dc.BaseLookLabel = sc.BaseLookLabel
+		}
 
 		existingIDs := map[string]bool{}
 		existingLabels := map[string]string{}
+		if !dc.IsExisting && strings.TrimSpace(dc.BaseLookLabel) != "" {
+			existingIDs["look_1"] = true
+			existingLabels[strings.ToLower(strings.TrimSpace(dc.BaseLookLabel))] = "look_1"
+		}
 		for _, el := range dc.ExistingLooks {
 			existingIDs[strings.ToLower(el.ID)] = true
 			existingLabels[strings.ToLower(strings.TrimSpace(el.Label))] = el.ID
@@ -1352,6 +1462,20 @@ func mergeBatchBiblePlans(dst *BatchBiblePlanPayload, src *BatchBiblePlanPayload
 		}
 	}
 
+	usedPropIDs := map[string]bool{}
+	allPropIDs := make([]string, 0, len(dst.Props))
+	for _, dp := range dst.Props {
+		usedPropIDs[strings.ToLower(strings.TrimSpace(dp.ID))] = true
+		allPropIDs = append(allPropIDs, dp.ID)
+	}
+	if origVault != nil {
+		for _, op := range origVault.Props {
+			usedPropIDs[strings.ToLower(strings.TrimSpace(op.ID))] = true
+			allPropIDs = append(allPropIDs, op.ID)
+		}
+	}
+	nextPropN := nextNumericEntitySeq("prop_", allPropIDs)
+
 	for _, sp := range src.Props {
 		if strings.TrimSpace(sp.Name) == "" {
 			continue
@@ -1367,7 +1491,15 @@ func mergeBatchBiblePlans(dst *BatchBiblePlanPayload, src *BatchBiblePlanPayload
 			} else {
 				np.IsExisting = false
 				np.HasLockedRef = false
+				if np.ID == "" || isTemporaryLLMID(np.ID) || usedPropIDs[strings.ToLower(strings.TrimSpace(np.ID))] {
+					for usedPropIDs[fmt.Sprintf("prop_%d", nextPropN)] {
+						nextPropN++
+					}
+					np.ID = fmt.Sprintf("prop_%d", nextPropN)
+					nextPropN++
+				}
 			}
+			usedPropIDs[strings.ToLower(strings.TrimSpace(np.ID))] = true
 			dst.Props = append(dst.Props, np)
 			continue
 		}
@@ -1399,6 +1531,20 @@ func mergeBatchBiblePlans(dst *BatchBiblePlanPayload, src *BatchBiblePlanPayload
 		}
 	}
 
+	usedSceneIDs := map[string]bool{}
+	allSceneIDs := make([]string, 0, len(dst.Scenes))
+	for _, ds := range dst.Scenes {
+		usedSceneIDs[strings.ToLower(strings.TrimSpace(ds.ID))] = true
+		allSceneIDs = append(allSceneIDs, ds.ID)
+	}
+	if origVault != nil {
+		for _, os := range origVault.Scenes {
+			usedSceneIDs[strings.ToLower(strings.TrimSpace(os.ID))] = true
+			allSceneIDs = append(allSceneIDs, os.ID)
+		}
+	}
+	nextSceneN := nextNumericEntitySeq("scene_", allSceneIDs)
+
 	for _, ss := range src.Scenes {
 		if strings.TrimSpace(ss.Name) == "" {
 			continue
@@ -1411,7 +1557,15 @@ func mergeBatchBiblePlans(dst *BatchBiblePlanPayload, src *BatchBiblePlanPayload
 				ns.ID = origMatch.ID
 			} else {
 				ns.IsExisting = false
+				if ns.ID == "" || isTemporaryLLMID(ns.ID) || usedSceneIDs[strings.ToLower(strings.TrimSpace(ns.ID))] {
+					for usedSceneIDs[fmt.Sprintf("scene_%d", nextSceneN)] {
+						nextSceneN++
+					}
+					ns.ID = fmt.Sprintf("scene_%d", nextSceneN)
+					nextSceneN++
+				}
 			}
+			usedSceneIDs[strings.ToLower(strings.TrimSpace(ns.ID))] = true
 			dst.Scenes = append(dst.Scenes, ns)
 			continue
 		}
@@ -1420,6 +1574,29 @@ func mergeBatchBiblePlans(dst *BatchBiblePlanPayload, src *BatchBiblePlanPayload
 		if ds.Description == "" {
 			ds.Description = ss.Description
 		}
+	}
+
+	// Build canonical character lookup (by ID, canonical name, or alias) to eliminate alias drift
+	// such as "三叔" vs "韩胖子" across chapter schedules, endState, and warnings (#408).
+	canonCharByID := map[string]BatchPlanCharacter{}
+	canonCharByName := map[string]BatchPlanCharacter{}
+	for _, dc := range dst.Characters {
+		canonCharByID[strings.ToLower(strings.TrimSpace(dc.ID))] = dc
+		canonCharByName[strings.ToLower(strings.TrimSpace(dc.Name))] = dc
+		for _, al := range dc.Aliases {
+			if k := strings.ToLower(strings.TrimSpace(al)); k != "" {
+				canonCharByName[k] = dc
+			}
+		}
+	}
+	resolveCanonChar := func(id, name string) (BatchPlanCharacter, bool) {
+		if c, ok := canonCharByName[strings.ToLower(strings.TrimSpace(name))]; ok {
+			return c, true
+		}
+		if c, ok := canonCharByID[strings.ToLower(strings.TrimSpace(id))]; ok {
+			return c, true
+		}
+		return BatchPlanCharacter{}, false
 	}
 
 	schedMap := map[int]BatchPlanChapterSchedule{}
@@ -1434,6 +1611,10 @@ func mergeBatchBiblePlans(dst *BatchBiblePlanPayload, src *BatchBiblePlanPayload
 				if mapped := charRemap[strings.ToLower(strings.TrimSpace(d.CharacterID))]; mapped != "" {
 					d.CharacterID = mapped
 				}
+				if cc, ok := resolveCanonChar(d.CharacterID, d.CharacterName); ok {
+					d.CharacterID = cc.ID
+					d.CharacterName = cc.Name
+				}
 				if mapped := lookRemap[d.CharacterID+"::"+strings.ToLower(strings.TrimSpace(d.LookID))]; mapped != "" {
 					d.LookID = mapped
 				}
@@ -1443,6 +1624,40 @@ func mergeBatchBiblePlans(dst *BatchBiblePlanPayload, src *BatchBiblePlanPayload
 				norm[i] = d
 			}
 			cp.Directives = norm
+		}
+		if len(cp.EndState.CharacterLooks) > 0 {
+			normLooks := make(map[string]string, len(cp.EndState.CharacterLooks))
+			for rawName, rawVal := range cp.EndState.CharacterLooks {
+				cKey := strings.TrimSpace(rawName)
+				cid := ""
+				if cc, ok := resolveCanonChar("", cKey); ok {
+					cKey = cc.Name
+					cid = cc.ID
+				}
+				val := strings.TrimSpace(rawVal)
+				if cid != "" && val != "" {
+					if lkID, lkLbl, hasColon := strings.Cut(val, ":"); hasColon {
+						if mapped := lookRemap[cid+"::"+strings.ToLower(strings.TrimSpace(lkID))]; mapped != "" {
+							val = mapped + ":" + strings.TrimSpace(lkLbl)
+						}
+					} else if mapped := lookRemap[cid+"::"+strings.ToLower(val)]; mapped != "" {
+						val = mapped
+					}
+				}
+				normLooks[cKey] = val
+			}
+			cp.EndState.CharacterLooks = normLooks
+		}
+		if len(cp.EndState.CharacterState) > 0 {
+			normSt := make(map[string]string, len(cp.EndState.CharacterState))
+			for rawName, rawVal := range cp.EndState.CharacterState {
+				cKey := strings.TrimSpace(rawName)
+				if cc, ok := resolveCanonChar("", cKey); ok {
+					cKey = cc.Name
+				}
+				normSt[cKey] = rawVal
+			}
+			cp.EndState.CharacterState = normSt
 		}
 		schedMap[cp.SegmentIndex] = cp
 	}
@@ -1459,6 +1674,9 @@ func mergeBatchBiblePlans(dst *BatchBiblePlanPayload, src *BatchBiblePlanPayload
 		warnSeen[fmt.Sprintf("%d|%s|%s", w.SegmentIndex, strings.ToLower(w.CharacterName), strings.TrimSpace(w.Issue))] = true
 	}
 	for _, w := range src.ContinuityWarnings {
+		if cc, ok := resolveCanonChar("", w.CharacterName); ok {
+			w.CharacterName = cc.Name
+		}
 		key := fmt.Sprintf("%d|%s|%s", w.SegmentIndex, strings.ToLower(w.CharacterName), strings.TrimSpace(w.Issue))
 		if !warnSeen[key] {
 			warnSeen[key] = true
@@ -1523,7 +1741,7 @@ func buildAnchorPromptBlock(meta NovelBookMeta, content string, proj *NovelProje
 		TailExcerpt:  lastNRunes(aRaw, 320),
 	}
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("【只读衔接锚点：第 %d 章《%s》（严禁修改此章已锁定的资产与造型，仅作衔接校对基准）】\n", anchorIdx+1, anchorInfo.ChapterTitle))
+	sb.WriteString(fmt.Sprintf("【只读衔接锚点：%s（严禁修改此章已锁定的资产与造型，仅作衔接校对基准）】\n", formatBatchChapterHeading(anchorIdx, anchorInfo.ChapterTitle)))
 
 	var endState *ChapterContinuityState
 	var handoffSummary string
@@ -1721,12 +1939,15 @@ func (s *Server) canvasNovelBibleBatchPlan(w http.ResponseWriter, r *http.Reques
    - 凡是「全书资产总库」里已存在的角色/道具/场景，**必须沿用其原 ID**，把别称收进 aliases，绝不重复建档。
    - **前文伏笔探针**：若本批章节出现指代性未命名物件/秘籍（如“墨大夫的旧书/神秘小瓶”），请核对下方「后文专名与伏笔真名探针索引」——若确认后文揭晓了真名（如第7章揭晓为《长生经》），请直接用真名做 name（如 "长生经"），把指代词放入 aliases（["墨大夫的旧书"]），填写 inscription（书册/器物表面真实题字如 "长生经"，若表面无字则留空 ""，绝不要把“墨大夫的旧书”当成题字！）及 revealedAtSegment（首次揭晓章的 0-based segmentIndex）。
    - **后文揭晓合并（mergeIntoId）**：若本批章节刚揭晓真名（如《长生经》），且它就是总库里某个旧指代道具（如 prop_1 "墨大夫的旧书"），请填 id="prop_1"、mergeIntoId="prop_1"、name="长生经"、aliases=["墨大夫的旧书"]，若旧道具图可能无真名题字或外观已解封变化则填 redrawRef=true！
-3. **视觉语义隐性换装推理 + 区分「独立造型（proposedLooks）」与「瞬时微状态（deltaNote）」（极重要！）**：
+3. **视觉语义隐性换装推理 + 区分「首套常态（appearance）」与「新增换装（proposedLooks）」与「瞬时微状态（deltaNote）」（极重要！）**：
+   - **新角色的首套默认常态服装直接写在 appearance 里（并可用 baseLookLabel 给这套首装起简短名字如「村野粗布少年」），系统会自动生成 look_1，严禁把新角唯一的首套常态装重复放进 proposedLooks！**
+   - **proposedLooks 只用于「第二套及以上的独立换装造型」**（已有老角色换新装，或新角色在本批章节中途/跨章发生明显换装后的新造型）；若新角色在本批章节里始终只穿同一套衣服，proposedLooks 必须留空 []，并在 chapterSchedules 中填 lookId: "look_1"！
    - **绝不只看原文是否明写“换了衣服”！**小说文字常常省去换衣交代，但放到漫画/动画视觉画面上，若角色身份、场合、季节或人生阶段已经切换却还穿着旧衣服，观感会极其违和。
    - **主动捕捉两类换装**：
      1) basisKind="explicit"（原文明写换装）：原文明确提到换衣、发制服、披战甲、易容伪装等；
      2) basisKind="semantic"（视觉语义隐性换装）：原文未写换衣细节，但剧情发生了**身份/阶层跃迁**（如开篇山村砍柴粗布短褐 → 拜入宗门成为弟子/杂役应穿门派青衣或整洁学徒服；流民/农家 → 入府做工/入仕）、**重大场合切换**（居家日常 → 正式拜师大典/宗门大比/赴宴/夜探潜行/长途赶路）、或**时间年龄跨度**（数年后长大/冬夏换季），从视觉导演视角必须建议新建独立造型！
    - 反之，如果只是短时局部变化（淋雨湿发、袖口沾泥、脸上擦伤），**不要**新建造型，写进对应章节 directives 的 deltaNote 即可。
+   - 道具与场景坚持「少而精」：仅保留对多格画面或剧情推进有强视觉辨识度的核心道具（每章通常 0~2 件）与核心主场景（每章通常 1~2 处），不要把普通餐具/路边草木/一笔带过的小地点拆成独立资产。
 4. **分章造型调度表（chapterSchedules）**：为每一个目标章节给出所有登场核心/重要角色的造型安排：
    - lookId / lookLabel：本章默认沿用或启用的造型（可填总库已有 look_1，或填本次 proposedLooks 里的临时 ID 如 new_look_1）；若与前章紧接且原文未提换衣，必须默认延续前章造型！
    - switchToLookId + switchTrigger：如果本章**中途发生换装**，在此标出切换目标造型与原文触发点（例如“拜入七玄门领青衣后切换”）。
@@ -1747,7 +1968,8 @@ func (s *Server) canvasNovelBibleBatchPlan(w http.ResponseWriter, r *http.Reques
       "roleTag": "男主/女主/师父/反派/配角",
       "scope": "core|arc|ephemeral",
       "baseFeatures": "跨时期恒定五官骨相与辨识印记",
-      "appearance": "默认常态静态外貌与服饰锚点",
+      "baseLookLabel": "新角首套默认常态造型的简短名称如：村野粗布少年（老角色可留空）",
+      "appearance": "默认常态静态外貌与服饰锚点（新角首套自动成为 look_1，勿重复放入 proposedLooks）",
       "proposedLooks": [
         {
           "id": "new_look_1",
@@ -1860,6 +2082,16 @@ func (s *Server) canvasNovelBibleBatchPlan(w http.ResponseWriter, r *http.Reques
 
 	if mergedPlan == nil {
 		return nil, bad("未生成有效跨章规划结果")
+	}
+	// Strictly prevent internal rolling anchors (chapters inside mergedPlan.SegmentIndices)
+	// from leaking into the external read-only anchor banner (#408).
+	if mergedPlan.Anchor != nil {
+		for _, sIdx := range mergedPlan.SegmentIndices {
+			if sIdx == mergedPlan.Anchor.SegmentIndex {
+				mergedPlan.Anchor = nil
+				break
+			}
+		}
 	}
 	if mergedPlan.Characters == nil {
 		mergedPlan.Characters = []BatchPlanCharacter{}
@@ -2004,7 +2236,7 @@ func (s *Server) scanBatchWindowOnce(
 			chaptersBuf.WriteString(formatDecomposedChapterForBible(segIdx, title, decompCh, rawTxt, budgetOverride > 0))
 		} else {
 			txt := sampleChapterForBatchBible(rawTxt, perChapterBudget)
-			chaptersBuf.WriteString(fmt.Sprintf("\n=== 目标章节 [segmentIndex=%d] 第 %d 章：%s ===\n%s\n", segIdx, segIdx+1, title, txt))
+			chaptersBuf.WriteString(fmt.Sprintf("\n=== 目标章节 [segmentIndex=%d] %s ===\n%s\n", segIdx, formatBatchChapterHeading(segIdx, title), txt))
 		}
 	}
 
@@ -2012,7 +2244,7 @@ func (s *Server) scanBatchWindowOnce(
 	userMsg.WriteString(fmt.Sprintf("【小说书名】《%s》\n", env.meta.Title))
 	var segLabels []string
 	for _, idx := range segs {
-		segLabels = append(segLabels, fmt.Sprintf("segmentIndex=%d(第%d章:%s)", idx, idx+1, chapterTitleByIdx[idx]))
+		segLabels = append(segLabels, fmt.Sprintf("segmentIndex=%d(%s)", idx, formatBatchChapterHeading(idx, chapterTitleByIdx[idx])))
 	}
 	userMsg.WriteString("【本次规划目标章节】" + strings.Join(segLabels, "，") + "\n")
 	if vault != nil {
@@ -2094,10 +2326,49 @@ func (s *Server) scanBatchWindowOnce(
 
 	charIDAlias := map[string]string{} // LLM id / name -> canonical plan character ID
 	lookIDAlias := map[string]string{} // charID::llmLookIDOrLabel -> canonical look ID
-	nextCharSeq := 1
+	var existingCharIDs []string
 	if vault != nil {
-		nextCharSeq = len(vault.Characters) + 1
+		for _, vc := range vault.Characters {
+			existingCharIDs = append(existingCharIDs, vc.ID)
+		}
 	}
+	if origVault != nil {
+		for _, oc := range origVault.Characters {
+			existingCharIDs = append(existingCharIDs, oc.ID)
+		}
+	}
+	nextCharSeq := nextNumericEntitySeq("char_", existingCharIDs)
+
+	isInitialBaseLook := func(pl BatchPlanLookProposal, charOrigID, charName string) bool {
+		// If any schedule directive for this character explicitly switches FROM look_1 -> pl.ID,
+		// it's a real second outfit change, NOT their initial base outfit!
+		for _, cs := range parsed.ChapterSchedules {
+			for _, d := range cs.Directives {
+				sameChar := (charOrigID != "" && strings.EqualFold(strings.TrimSpace(d.CharacterID), charOrigID)) ||
+					strings.EqualFold(strings.TrimSpace(d.CharacterName), charName)
+				if !sameChar {
+					continue
+				}
+				if strings.EqualFold(strings.TrimSpace(d.LookID), "look_1") && strings.TrimSpace(d.SwitchToLookID) != "" {
+					return false
+				}
+				if strings.EqualFold(strings.TrimSpace(d.LookID), "look_1") &&
+					!strings.EqualFold(strings.TrimSpace(d.LookLabel), strings.TrimSpace(pl.Label)) {
+					return false
+				}
+			}
+		}
+		meta := pl.Reason + " " + pl.TriggerQuote
+		for _, kw := range []string{"确立", "常态", "日常造型", "唯一", "首套", "初始"} {
+			if strings.Contains(meta, kw) {
+				return true
+			}
+		}
+		// Brand-new character with only 1 proposedLook and never using a different look_1 in the window:
+		// that single proposedLook IS their initial base outfit!
+		return true
+	}
+
 	for _, c := range parsed.Characters {
 		name := strings.TrimSpace(c.Name)
 		if name == "" {
@@ -2110,18 +2381,23 @@ func (s *Server) scanBatchWindowOnce(
 		matched := matchVaultCharacter(vault, origID, name, c.Aliases)
 		origMatched := matchVaultCharacter(origVault, origID, name, c.Aliases)
 		item := BatchPlanCharacter{
-			Name:         name,
-			Aliases:      cleanStringList(c.Aliases, 8),
-			RoleTag:      strings.TrimSpace(c.RoleTag),
-			Scope:        normalizeBatchAssetScope(c.Scope, "arc"),
-			BaseFeatures: strings.TrimSpace(c.BaseFeatures),
-			Appearance:   strings.TrimSpace(c.Appearance),
-			Approved:     true,
+			Name:          name,
+			Aliases:       cleanStringList(c.Aliases, 8),
+			RoleTag:       strings.TrimSpace(c.RoleTag),
+			Scope:         normalizeBatchAssetScope(c.Scope, "arc"),
+			BaseFeatures:  strings.TrimSpace(c.BaseFeatures),
+			Appearance:    strings.TrimSpace(c.Appearance),
+			BaseLookLabel: strings.TrimSpace(c.BaseLookLabel),
+			Approved:      true,
 		}
 		if matched != nil {
 			item.IsExisting = origMatched != nil
 			item.ID = matched.ID
 			item.Name = firstStr(matched.Name, name)
+			if !strings.EqualFold(strings.TrimSpace(name), strings.TrimSpace(item.Name)) {
+				item.Aliases = cleanStringList(append(item.Aliases, name), 8)
+			}
+			item.Aliases = cleanStringList(append(matched.Aliases, item.Aliases...), 8)
 			if item.RoleTag == "" {
 				item.RoleTag = matched.RoleTag
 			}
@@ -2130,6 +2406,9 @@ func (s *Server) scanBatchWindowOnce(
 			}
 			if item.Appearance == "" {
 				item.Appearance = matched.Appearance
+			}
+			if item.BaseLookLabel == "" && len(matched.Looks) > 0 {
+				item.BaseLookLabel = matched.Looks[0].Label
 			}
 			if origMatched != nil {
 				item.ExistingLooks = append([]NovelCharacterLook(nil), origMatched.Looks...)
@@ -2151,7 +2430,9 @@ func (s *Server) scanBatchWindowOnce(
 			charIDAlias[strings.ToLower(al)] = item.ID
 		}
 
-		// Filter & normalize proposedLooks (skip duplicates that already exist in matched.Looks)
+		// Filter & normalize proposedLooks (skip duplicates that already exist in matched.Looks,
+		// and fold a brand-new character's single initial base outfit into look_1 so we never
+		// emit redundant look_1 + look_2 duplicates for the same outfit!) (#408)
 		var knownLooks []NovelCharacterLook
 		if matched != nil {
 			knownLooks = matched.Looks
@@ -2160,7 +2441,27 @@ func (s *Server) scanBatchWindowOnce(
 		if nextLookNum < 2 && matched == nil {
 			nextLookNum = 2
 		}
-		for _, pl := range c.ProposedLooks {
+		rawProposals := c.ProposedLooks
+		if matched == nil && origMatched == nil && len(rawProposals) == 1 && isInitialBaseLook(rawProposals[0], origID, name) {
+			pl := rawProposals[0]
+			if lbl := strings.TrimSpace(pl.Label); lbl != "" {
+				if item.BaseLookLabel == "" {
+					item.BaseLookLabel = lbl
+				}
+				lookIDAlias[item.ID+"::"+strings.ToLower(lbl)] = "look_1"
+			}
+			if pl.ID != "" {
+				lookIDAlias[item.ID+"::"+strings.ToLower(strings.TrimSpace(pl.ID))] = "look_1"
+			}
+			if app := strings.TrimSpace(pl.Appearance); app != "" && len([]rune(app)) > len([]rune(item.Appearance)) {
+				item.Appearance = app
+			}
+			rawProposals = nil
+		}
+		if item.BaseLookLabel != "" {
+			lookIDAlias[item.ID+"::"+strings.ToLower(item.BaseLookLabel)] = "look_1"
+		}
+		for _, pl := range rawProposals {
 			lbl := strings.TrimSpace(pl.Label)
 			app := strings.TrimSpace(pl.Appearance)
 			if lbl == "" && app == "" {
@@ -2209,10 +2510,18 @@ func (s *Server) scanBatchWindowOnce(
 		plan.Characters = append(plan.Characters, item)
 	}
 
-	nextPropSeq := 1
+	var existingPropIDs []string
 	if vault != nil {
-		nextPropSeq = len(vault.Props) + 1
+		for _, vp := range vault.Props {
+			existingPropIDs = append(existingPropIDs, vp.ID)
+		}
 	}
+	if origVault != nil {
+		for _, op := range origVault.Props {
+			existingPropIDs = append(existingPropIDs, op.ID)
+		}
+	}
+	nextPropSeq := nextNumericEntitySeq("prop_", existingPropIDs)
 	for _, p := range parsed.Props {
 		name := strings.Trim(strings.TrimSpace(p.Name), "《》 ")
 		if name == "" {
@@ -2270,10 +2579,18 @@ func (s *Server) scanBatchWindowOnce(
 		plan.Props = append(plan.Props, item)
 	}
 
-	nextSceneSeq := 1
+	var existingSceneIDs []string
 	if vault != nil {
-		nextSceneSeq = len(vault.Scenes) + 1
+		for _, vs := range vault.Scenes {
+			existingSceneIDs = append(existingSceneIDs, vs.ID)
+		}
 	}
+	if origVault != nil {
+		for _, os := range origVault.Scenes {
+			existingSceneIDs = append(existingSceneIDs, os.ID)
+		}
+	}
+	nextSceneSeq := nextNumericEntitySeq("scene_", existingSceneIDs)
 	for _, sc := range parsed.Scenes {
 		name := strings.TrimSpace(sc.Name)
 		if name == "" {
@@ -2301,6 +2618,12 @@ func (s *Server) scanBatchWindowOnce(
 		plan.Scenes = append(plan.Scenes, item)
 	}
 
+	// Build canonical character lookup for schedule, endState, and warning canonicalization (#408).
+	planCharByID := map[string]BatchPlanCharacter{}
+	for _, pc := range plan.Characters {
+		planCharByID[pc.ID] = pc
+	}
+
 	// Normalize ChapterSchedules: strictly cover ONLY target segmentIndices (never anchor!)
 	schedBySeg := map[int]BatchPlanChapterSchedule{}
 	for _, cs := range parsed.ChapterSchedules {
@@ -2309,21 +2632,18 @@ func (s *Server) scanBatchWindowOnce(
 		}
 		normDirs := make([]ChapterLookDirective, 0, len(cs.Directives))
 		for _, d := range cs.Directives {
-			cid := charIDAlias[strings.ToLower(strings.TrimSpace(d.CharacterID))]
+			// Prefer name/alias resolution BEFORE raw LLM ID so hallucinated IDs cannot misbind (#408).
+			cid := charIDAlias[strings.ToLower(strings.TrimSpace(d.CharacterName))]
 			if cid == "" {
-				cid = charIDAlias[strings.ToLower(strings.TrimSpace(d.CharacterName))]
+				cid = charIDAlias[strings.ToLower(strings.TrimSpace(d.CharacterID))]
 			}
 			if cid == "" {
 				cid = strings.TrimSpace(d.CharacterID)
 			}
 			cName := strings.TrimSpace(d.CharacterName)
-			if cName == "" && cid != "" {
-				for _, pc := range plan.Characters {
-					if pc.ID == cid {
-						cName = pc.Name
-						break
-					}
-				}
+			if pc, ok := planCharByID[cid]; ok {
+				// Always canonicalize alias names (e.g. "韩胖子" -> "三叔") for visual consistency (#408).
+				cName = pc.Name
 			}
 			if cName == "" {
 				continue
@@ -2334,7 +2654,7 @@ func (s *Server) scanBatchWindowOnce(
 			} else if mapped := lookIDAlias[cid+"::"+strings.ToLower(strings.TrimSpace(d.LookLabel))]; mapped != "" {
 				lkID = mapped
 			}
-			if lkID == "" {
+			if lkID == "" || isTemporaryLLMID(lkID) {
 				lkID = "look_1"
 			}
 			swID := strings.TrimSpace(d.SwitchToLookID)
@@ -2357,6 +2677,47 @@ func (s *Server) scanBatchWindowOnce(
 		es := cloneChapterContinuityState(&cs.EndState)
 		var finalES ChapterContinuityState
 		if es != nil {
+			if len(es.CharacterLooks) > 0 {
+				cleanLooks := make(map[string]string, len(es.CharacterLooks))
+				for rawName, rawVal := range es.CharacterLooks {
+					cid := charIDAlias[strings.ToLower(strings.TrimSpace(rawName))]
+					cKey := strings.TrimSpace(rawName)
+					if pc, ok := planCharByID[cid]; ok {
+						cKey = pc.Name
+					}
+					val := strings.TrimSpace(rawVal)
+					if cid != "" && val != "" {
+						if lkID, lkLbl, hasColon := strings.Cut(val, ":"); hasColon {
+							lkID = strings.TrimSpace(lkID)
+							lkLbl = strings.TrimSpace(lkLbl)
+							if mapped := lookIDAlias[cid+"::"+strings.ToLower(lkID)]; mapped != "" {
+								lkID = mapped
+							} else if mapped := lookIDAlias[cid+"::"+strings.ToLower(lkLbl)]; mapped != "" {
+								lkID = mapped
+							} else if isTemporaryLLMID(lkID) {
+								lkID = "look_1"
+							}
+							val = lkID + ":" + lkLbl
+						} else if mapped := lookIDAlias[cid+"::"+strings.ToLower(val)]; mapped != "" {
+							val = mapped
+						}
+					}
+					cleanLooks[cKey] = val
+				}
+				es.CharacterLooks = cleanLooks
+			}
+			if len(es.CharacterState) > 0 {
+				cleanState := make(map[string]string, len(es.CharacterState))
+				for rawName, rawVal := range es.CharacterState {
+					cid := charIDAlias[strings.ToLower(strings.TrimSpace(rawName))]
+					cKey := strings.TrimSpace(rawName)
+					if pc, ok := planCharByID[cid]; ok {
+						cKey = pc.Name
+					}
+					cleanState[cKey] = rawVal
+				}
+				es.CharacterState = cleanState
+			}
 			finalES = *es
 		}
 		schedBySeg[cs.SegmentIndex] = BatchPlanChapterSchedule{
@@ -2386,11 +2747,17 @@ func (s *Server) scanBatchWindowOnce(
 		if sev != "info" {
 			sev = "warn"
 		}
+		wCharName := strings.TrimSpace(wItem.CharacterName)
+		if cid := charIDAlias[strings.ToLower(wCharName)]; cid != "" {
+			if pc, ok := planCharByID[cid]; ok {
+				wCharName = pc.Name
+			}
+		}
 		plan.ContinuityWarnings = append(plan.ContinuityWarnings, BatchPlanContinuityWarning{
 			SegmentIndex:  wItem.SegmentIndex,
 			ChapterTitle:  firstStr(chapterTitleByIdx[wItem.SegmentIndex], strings.TrimSpace(wItem.ChapterTitle)),
 			Severity:      sev,
-			CharacterName: strings.TrimSpace(wItem.CharacterName),
+			CharacterName: wCharName,
 			Issue:         strings.TrimSpace(wItem.Issue),
 			Suggestion:    strings.TrimSpace(wItem.Suggestion),
 		})
@@ -2507,12 +2874,13 @@ func (s *Server) canvasNovelBibleBatchApply(w http.ResponseWriter, r *http.Reque
 		if !c.IsExisting {
 			addedAssets++
 			if nc.Appearance != "" {
+				baseLbl := firstStr(strings.TrimSpace(c.BaseLookLabel), "默认常态")
 				nc.Looks = append(nc.Looks, NovelCharacterLook{
 					ID:         "look_1",
-					Label:      "默认常态",
+					Label:      baseLbl,
 					Appearance: nc.Appearance,
 				})
-				planLookLabelByKey[nc.Name+"::look_1"] = "默认常态"
+				planLookLabelByKey[nc.Name+"::look_1"] = baseLbl
 			}
 		}
 		for _, ex := range c.ExistingLooks {
