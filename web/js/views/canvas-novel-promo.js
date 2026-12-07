@@ -8550,9 +8550,33 @@ export function createNovelPromoController({
         const segTitle = isUnplannedCh ? (viewSegObj?.title || `第 ${viewScope + 1} 章`) : "";
         const segShortLbl = isUnplannedCh ? formatSegmentShortLabel(viewSegObj, viewScope) : "";
         const selCount = plannerAdvisor.getSelectedCount ? plannerAdvisor.getSelectedCount() : 3;
+        const curSpanCount = plannerAdvisor.getPlanSpanCount ? plannerAdvisor.getPlanSpanCount() : 3;
+        const spanOptions = [1, 2, 3, 4, 5, 8, 10];
+        const emptyCountSel = (!hasActiveFilter && effBookId) ? el("select", {
+          class: "select",
+          style: { width: "auto", minWidth: "126px", fontSize: "13px", height: "34px", padding: "4px 10px" },
+          title: "选择从当前章节起连续规划的章节数量",
+        },
+          ...spanOptions.map((n) => el("option", {
+            value: String(n),
+            selected: selCount === n && curSpanCount === n,
+          }, n === 1 ? "仅本章 (1章)" : `连续规划 ${n} 章`)),
+          (!spanOptions.includes(selCount) && selCount > 0)
+            ? el("option", { value: "custom", selected: true }, `已自选 ${selCount} 章`)
+            : null
+        ) : null;
+        if (emptyCountSel) {
+          emptyCountSel.addEventListener("change", () => {
+            const n = Number(emptyCountSel.value);
+            if (Number.isInteger(n) && n >= 1) {
+              plannerAdvisor.setPlanSpanCount(n);
+            }
+          });
+        }
+        const effectiveCnt = Math.max(1, selCount || curSpanCount || 3);
         const ctaText = isUnplannedCh
-          ? (selCount === 1 ? `✨ AI 规划${segShortLbl}设定` : `✨ AI 规划${segShortLbl}起 ${selCount} 章设定`)
-          : "✨ AI 规划设定";
+          ? (effectiveCnt === 1 ? `✨ AI 规划${segShortLbl}设定` : `✨ AI 规划${segShortLbl}起 ${effectiveCnt} 章设定`)
+          : `✨ AI 规划 ${effectiveCnt} 章设定`;
 
         mainGridEl.appendChild(el("div", { class: "xhs-studio-empty" },
           el("strong", { style: { fontSize: "15px" } },
@@ -8579,11 +8603,14 @@ export function createNovelPromoController({
                   paintMainCards();
                 },
               }, "↺ 重置筛选")
-            : (effBookId ? el("button", {
-                type: "button",
-                class: "btn btn-primary",
-                onClick: () => { void plannerAdvisor.triggerScan(); },
-              }, ctaText) : null)
+            : (effBookId ? el("div", { class: "row", style: { gap: "8px", alignItems: "center", justifyContent: "center", flexWrap: "wrap" } },
+                emptyCountSel,
+                el("button", {
+                  type: "button",
+                  class: "btn btn-primary",
+                  onClick: () => { void plannerAdvisor.triggerScan(); },
+                }, ctaText)
+              ) : null)
         ));
         return;
       }
@@ -11341,7 +11368,7 @@ export function createNovelPromoController({
         ? (sel.length === 1 ? formatSegIdxLabel(sel[0]) : `${formatSegIdxLabel(sel[0])}~${formatSegIdxLabel(sel[sel.length - 1])}`)
         : "未选";
 
-      aiInlineEl.append(
+      appendNodes(aiInlineEl,
         topSpanSel,
         scanning ? el("button", {
           type: "button",
