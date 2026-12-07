@@ -185,6 +185,14 @@
   border-color: var(--accent);
   background: var(--surface);
 }
+.make-image-picker-card.is-ai-recommended {
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--accent) 52%, var(--line));
+  background: color-mix(in srgb, var(--accent) 4%, var(--surface));
+}
+.make-image-picker-card.is-ai-recommended .make-image-picker-badge {
+  color: var(--accent);
+}
 .make-image-picker-card.has-toggle {
   padding-right: 10px;
 }

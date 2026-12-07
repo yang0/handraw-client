@@ -2383,7 +2383,11 @@ export async function renderCreate(root, ctx, params = {}) {
       });
       subjTa.value = item.subject || "";
       subjTa.addEventListener("focus", () => {
-        state.selectedItemIndex = idx;
+        if (state.selectedItemIndex !== idx) {
+          state.selectedItemIndex = idx;
+          syncLeftRecommendedPreview();
+          renderSelectedSlot();
+        }
       });
       subjTa.addEventListener("input", () => {
         item.subject = subjTa.value;
@@ -2439,6 +2443,7 @@ export async function renderCreate(root, ctx, params = {}) {
           item.layoutLocked = Boolean(nextLid);
           const found = layouts.find((l) => resourceId(l) === nextLid);
           item.layoutName = found ? resourceName(found) : "";
+          syncLeftRecommendedPreview();
           renderPlanStrip();
           renderSelectedSlot();
           session.persist();
@@ -2900,7 +2905,34 @@ export async function renderCreate(root, ctx, params = {}) {
     }
   }
 
+  function syncLeftRecommendedPreview() {
+    const turn = currentTurn();
+    if (!turn || turn.directPrompt || state.directPrompt) {
+      controls.setRecommended?.({ style1: "", style2: "", layout: "", layoutHint: "", color: "" });
+      return;
+    }
+    const common = turn.common || {};
+    const items = Array.isArray(turn.items) ? turn.items : [];
+    const activeItem = currentItem() || items[0] || null;
+    const uniqueLayouts = [];
+    for (const it of items) {
+      if (it?.layout && !uniqueLayouts.includes(it.layout)) uniqueLayouts.push(it.layout);
+    }
+    const recLayout = activeItem?.layout || uniqueLayouts[0] || "";
+    const layoutHint = uniqueLayouts.length > 1
+      ? `P${(state.selectedItemIndex || 0) + 1} 搭配（共 ${uniqueLayouts.length} 种图型）· 点击全局覆盖`
+      : "本次 AI 搭配 · 点击全局覆盖";
+    controls.setRecommended?.({
+      style1: common.style1 || "",
+      style2: common.style2 || "",
+      layout: (state.mode || common.mode) === "pure-image" ? "" : recLayout,
+      layoutHint,
+      color: isColorEnabled() ? (common.colors?.[0] || "") : "",
+    });
+  }
+
   function renderAll() {
+    syncLeftRecommendedPreview();
     renderRefs();
     renderSelectedSlot();
     renderOutput();
@@ -2913,6 +2945,7 @@ export async function renderCreate(root, ctx, params = {}) {
     if (!turn || !turn.items.length) return;
     const clamped = Math.max(0, Math.min(nextIdx, turn.items.length - 1));
     state.selectedItemIndex = clamped;
+    syncLeftRecommendedPreview();
     renderSelectedSlot();
     renderStage(true);
     renderThumbRail();
@@ -3176,15 +3209,15 @@ export async function renderCreate(root, ctx, params = {}) {
 
   function applyCommonBackToLeft(common, styleLocked) {
     if (!common) return;
-    // Keep left-panel style empty when the user didn't pick one (#295) so subsequent
-    // turns with new topics continue getting fresh content-matched recommendations
-    // instead of locking onto the first turn's pick.
+    // Keep left-panel style & color unlocked when the user didn't pick them (#295)
+    // while visually syncing the active turn's AI-recommended thumbnails onto the
+    // left property cards via controls.setRecommended().
     if (common.mode) state.mode = common.mode;
     if (common.ratio) state.ratio = common.ratio;
-    if (isColorEnabled() && !state.color && common.colors?.length) state.color = common.colors[0];
     // User-only "More Settings" fields (tone/mood/whitespace/audience/businessScene)
     // are never auto-populated by Skill planning (#204, handraw-web#588).
     syncLeftControls();
+    syncLeftRecommendedPreview();
   }
 
   async function handleComposerSubmit() {

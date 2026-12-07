@@ -704,6 +704,8 @@ export function openResourceDialog(title, items, selected, onSelect, opts = {}) 
 export function resourcePicker(label, items, value, onChange, empty = "不指定", { allowClear = true, createKind = "", kind = "", toggle = null } = {}) {
   let selected = value;
   let caption = label;
+  let recommended = "";
+  let recommendedHint = "";
   const hasToggle = Boolean(toggle && typeof toggle.onToggle === "function");
   const isEnabled = () => (!hasToggle ? true : (typeof toggle.enabled === "function" ? toggle.enabled() !== false : toggle.enabled !== false));
 
@@ -739,22 +741,32 @@ export function resourcePicker(label, items, value, onChange, empty = "不指定
     ? el("div", { class: "make-image-picker-top-actions" }, clearBtn, toggleBtn)
     : null;
 
-  const sync = (v = selected, nextLabel = caption) => {
+  const sync = (v = selected, nextLabel = caption, opts = null) => {
     selected = v;
     caption = nextLabel;
+    if (opts && typeof opts === "object") {
+      if ("recommended" in opts) recommended = String(opts.recommended || "").trim();
+      if ("recommendedHint" in opts) recommendedHint = String(opts.recommendedHint || "").trim();
+    }
     const enabled = isEnabled();
     const item = items.find((x) => resourceId(x) === selected);
     const hasItem = Boolean(item);
+    const recItem = !hasItem && recommended
+      ? (items.find((x) => resourceId(x) === recommended) || { id: recommended, name: recommended })
+      : null;
+    const isAiRec = Boolean(!hasItem && recItem && enabled);
+    const displayItem = item || recItem;
     wrap.classList.toggle("is-disabled", !enabled);
     button.disabled = !enabled;
     button.className = "make-image-picker-card"
       + (hasToggle ? " has-toggle" : "")
       + (hasItem && enabled ? " is-selected" : "")
+      + (isAiRec ? " is-ai-recommended" : "")
       + (!enabled ? " is-disabled" : "");
     button.setAttribute(
       "aria-label",
       enabled
-        ? `选择${caption}${item ? `，当前 ${resourceId(item)} ${resourceName(item)}` : ""}`
+        ? `选择${caption}${item ? `，当前 ${resourceId(item)} ${resourceName(item)}` : (isAiRec ? `，AI 推荐 ${resourceId(recItem)} ${resourceName(recItem)}` : "")}`
         : `${caption}已关闭，Skill 推荐将跳过${caption}`
     );
     clear(button);
@@ -769,8 +781,8 @@ export function resourcePicker(label, items, value, onChange, empty = "不指定
       );
     } else {
       let thumbChild;
-      if (item?.image) {
-        const thumbUrl = resourceThumbUrl(item);
+      if (displayItem?.image) {
+        const thumbUrl = resourceThumbUrl(displayItem);
         const tImg = el("img", {
           src: thumbUrl,
           alt: "",
@@ -781,14 +793,21 @@ export function resourcePicker(label, items, value, onChange, empty = "不指定
         });
         thumbChild = tImg;
       } else {
-        thumbChild = el("span", { class: "make-image-picker-placeholder", "aria-hidden": "true" }, "＋");
+        thumbChild = el("span", { class: "make-image-picker-placeholder", "aria-hidden": "true" }, isAiRec ? "✨" : "＋");
       }
+      const badgeText = item
+        ? `${caption} · ${resourceId(item)}`
+        : (isAiRec ? `✨ AI 推荐 · ${resourceId(recItem)}` : caption);
+      const nameText = displayItem ? resourceName(displayItem) : empty;
+      const hintText = item
+        ? "点击更换"
+        : (isAiRec ? (recommendedHint || "本次自动搭配 · 点击更换") : "点击选择");
       button.append(
         el("div", { class: "make-image-picker-thumb" }, thumbChild),
         el("div", { class: "make-image-picker-info" },
-          el("span", { class: "make-image-picker-badge" }, caption + (item ? ` · ${resourceId(item)}` : "")),
-          el("strong", { class: "make-image-picker-name" }, item ? resourceName(item) : empty),
-          el("span", { class: "make-image-picker-hint" }, item ? "点击更换" : "点击选择"))
+          el("span", { class: "make-image-picker-badge" }, badgeText),
+          el("strong", { class: "make-image-picker-name" }, nameText),
+          el("span", { class: "make-image-picker-hint" }, hintText))
       );
     }
     clearBtn.classList.toggle("hidden", !(allowClear && hasItem && enabled));
@@ -827,7 +846,7 @@ export function resourcePicker(label, items, value, onChange, empty = "不指定
   button.addEventListener("click", () => {
     if (!isEnabled()) return;
     const rankKind = kind || (createKind === "style" || createKind === "layout" ? createKind : "");
-    openResourceDialog(caption, items, selected, (id) => {
+    openResourceDialog(caption, items, selected || recommended, (id) => {
       sync(id);
       onChange(id);
     }, { empty: allowClear ? empty : "", createKind, kind: rankKind });
@@ -1126,6 +1145,7 @@ export function recipeControls(state, catalog, onChange = () => {}, { article = 
   );
 
   let directMode = false;
+  let recPreview = { style1: "", style2: "", layout: "", layoutHint: "", color: "" };
 
   function applyDirectVisibility() {
     topRow.classList.toggle("hidden", directMode);
@@ -1146,13 +1166,25 @@ export function recipeControls(state, catalog, onChange = () => {}, { article = 
     if (isLogoSelected()) state.mode = "pure-image";
     modes.sync(state.mode);
     fusion.sync(state.fusion ? "fusion" : "single");
-    primary.sync(state.style, state.fusion ? "角色画风" : "画风");
-    secondary.sync(state.style2);
+    primary.sync(state.style, state.fusion ? "角色画风" : "画风", {
+      recommended: recPreview.style1,
+      recommendedHint: "本次 AI 搭配 · 点击更换或锁定",
+    });
+    secondary.sync(state.style2, "场景画风", {
+      recommended: recPreview.style2,
+      recommendedHint: "本次 AI 搭配 · 点击更换",
+    });
     secondary.classList.toggle("hidden", !state.fusion);
     pickersRow.classList.toggle("has-style2", Boolean(state.fusion));
     note.classList.toggle("hidden", !state.fusion);
-    color.sync(state.color);
-    layoutPicker.sync(state.layout);
+    color.sync(state.color, "主题色", {
+      recommended: recPreview.color,
+      recommendedHint: "本次 AI 搭配 · 点击更换或锁定",
+    });
+    layoutPicker.sync(state.layout, "图型", {
+      recommended: recPreview.layout,
+      recommendedHint: recPreview.layoutHint || "本次 AI 搭配 · 点击全局覆盖",
+    });
     tone.sync(state.tone);
     ratio.sync(state.ratio || "3:4");
     moodInput.value = state.mood || "";
@@ -1168,6 +1200,32 @@ export function recipeControls(state, catalog, onChange = () => {}, { article = 
     applyDirectVisibility();
   }
 
+  function setRecommended(next = {}) {
+    recPreview = {
+      style1: String(next?.style1 || "").trim(),
+      style2: String(next?.style2 || "").trim(),
+      layout: String(next?.layout || "").trim(),
+      layoutHint: String(next?.layoutHint || "").trim(),
+      color: String(next?.color || "").trim(),
+    };
+    primary.sync(state.style, state.fusion ? "角色画风" : "画风", {
+      recommended: recPreview.style1,
+      recommendedHint: "本次 AI 搭配 · 点击更换或锁定",
+    });
+    secondary.sync(state.style2, "场景画风", {
+      recommended: recPreview.style2,
+      recommendedHint: "本次 AI 搭配 · 点击更换",
+    });
+    color.sync(state.color, "主题色", {
+      recommended: recPreview.color,
+      recommendedHint: "本次 AI 搭配 · 点击更换或锁定",
+    });
+    layoutPicker.sync(state.layout, "图型", {
+      recommended: recPreview.layout,
+      recommendedHint: recPreview.layoutHint || "本次 AI 搭配 · 点击全局覆盖",
+    });
+  }
+
   function setDirectMode(on) {
     directMode = Boolean(on);
     applyDirectVisibility();
@@ -1177,6 +1235,7 @@ export function recipeControls(state, catalog, onChange = () => {}, { article = 
   return {
     node,
     sync,
+    setRecommended,
     setDirectMode,
     resetMoreCollapse,
     validate: () => (article || ratio.validate()) && (directMode || !state.fusion || Boolean(state.style && state.style2)),
