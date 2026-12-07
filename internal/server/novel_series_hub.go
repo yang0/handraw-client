@@ -551,6 +551,21 @@ func (s *Server) upsertProjectChapterSnapshot(projectID string, ch NovelProjectC
 		if len(ch.Episodes) > 0 {
 			dst.Episodes = ch.Episodes
 		}
+		if ch.DecomposedAt != "" {
+			dst.DecomposedAt = ch.DecomposedAt
+		}
+		if ch.DecomposedTextSig != "" {
+			dst.DecomposedTextSig = ch.DecomposedTextSig
+		}
+		if len(ch.DecomposedCharacters) > 0 {
+			dst.DecomposedCharacters = cleanStringList(ch.DecomposedCharacters, 36)
+		}
+		if len(ch.DecomposedProps) > 0 {
+			dst.DecomposedProps = cleanStringList(ch.DecomposedProps, 24)
+		}
+		if len(ch.DecomposedScenes) > 0 {
+			dst.DecomposedScenes = cleanStringList(ch.DecomposedScenes, 24)
+		}
 		if ch.ChapterBible != nil {
 			dst.ChapterBible = ch.ChapterBible
 		}
@@ -790,6 +805,9 @@ func (s *Server) canvasNovelSeriesOverview(w http.ResponseWriter, r *http.Reques
 		return projectID
 	}(), bookID)
 	segAdapted := map[int]bool{}
+	segProduced := map[int]bool{}
+	segDecomposed := map[int]bool{}
+	segDecomposedEpCount := map[int]int{}
 	segHasVideo := map[int]bool{}
 	segEpCount := map[int]int{}
 	segBatchID := map[int]string{}
@@ -961,7 +979,16 @@ func (s *Server) canvasNovelSeriesOverview(w http.ResponseWriter, r *http.Reques
 				cSeg = idx
 			}
 			if cSeg >= 0 {
-				segAdapted[cSeg] = true
+				if len(ch.Episodes) > 0 {
+					segDecomposed[cSeg] = true
+					if len(ch.Episodes) > segDecomposedEpCount[cSeg] {
+						segDecomposedEpCount[cSeg] = len(ch.Episodes)
+					}
+				}
+				if isChapterAlreadyProduced(&ch) {
+					segProduced[cSeg] = true
+					segAdapted[cSeg] = true
+				}
 				if ch.BatchID != "" && segBatchID[cSeg] == "" {
 					segBatchID[cSeg] = ch.BatchID
 				}
@@ -969,9 +996,14 @@ func (s *Server) canvasNovelSeriesOverview(w http.ResponseWriter, r *http.Reques
 					segToCanvasID[cSeg] = ch.CanvasID
 				}
 			}
-			if ch.Title != "" {
+			if ch.Title != "" && isChapterAlreadyProduced(&ch) {
 				adaptedChapterLabels[strings.ToLower(strings.TrimSpace(strings.Split(ch.Title, "（")[0]))] = true
 			}
+		}
+	}
+	for segIdx, ok := range segAdapted {
+		if ok {
+			segProduced[segIdx] = true
 		}
 	}
 
@@ -1024,15 +1056,20 @@ func (s *Server) canvasNovelSeriesOverview(w http.ResponseWriter, r *http.Reques
 		totalBookSegs = len(bookMeta.Segments)
 		segItems := make([]map[string]any, 0, len(bookMeta.Segments))
 		for i, sg := range bookMeta.Segments {
+			isProd := segProduced[i] || segHasVideo[i]
+			isDecomp := segDecomposed[i] || isProd
 			segItems = append(segItems, map[string]any{
-				"index":        i,
-				"title":        sg.Title,
-				"runeCount":    sg.RuneCount,
-				"adapted":      segAdapted[i],
-				"hasVideo":     segHasVideo[i],
-				"episodeCount": segEpCount[i],
-				"batchId":      segBatchID[i],
-				"canvasId":     segToCanvasID[i],
+				"index":                  i,
+				"title":                  sg.Title,
+				"runeCount":              sg.RuneCount,
+				"decomposed":             isDecomp,
+				"decomposedEpisodeCount": segDecomposedEpCount[i],
+				"produced":               isProd,
+				"adapted":                isProd,
+				"hasVideo":               segHasVideo[i],
+				"episodeCount":           maxInt(segEpCount[i], segDecomposedEpCount[i]),
+				"batchId":                segBatchID[i],
+				"canvasId":               segToCanvasID[i],
 			})
 		}
 		bookOut = map[string]any{
@@ -1167,8 +1204,113 @@ type autopilotLaunchParams struct {
 	AutoCharacterRefs bool
 	AutoDesignVoices  bool
 	AutoRenderVideo   bool
+	ForceRemake       bool
 	VideoConfig       NovelVideoConfig
 	Queue             []int
+}
+
+type producedChapterRef struct {
+	SegmentIndex int    `json:"segmentIndex"`
+	Title        string `json:"title,omitempty"`
+	CanvasID     string `json:"canvasId,omitempty"`
+	BatchID      string `json:"batchId,omitempty"`
+}
+
+// collectProducedChaptersForBook identifies chapters that already have completed/active production
+// and resolves their historical canvasId so default runs skip duplicates and offer history loading (#398).
+func (s *Server) collectProducedChaptersForBook(proj *NovelProject, bookID string, meta NovelBookMeta) map[int]producedChapterRef {
+	out := map[int]producedChapterRef{}
+	segCanvas := map[int]string{}
+
+	if s.DB != nil {
+		if cDocs, err := s.DB.ListDocs("canvas", false); err == nil {
+			sort.Slice(cDocs, func(i, j int) bool {
+				return cDocs[i].UpdatedAt > cDocs[j].UpdatedAt
+			})
+			for _, cd := range cDocs {
+				var raw struct {
+					Nodes []struct {
+						Type              string `json:"type"`
+						BookID            string `json:"bookId"`
+						ProjectID         string `json:"projectId"`
+						BatchID           string `json:"batchId"`
+						ChapterSeq        int    `json:"chapterSeq"`
+						SliceSegmentStart *int   `json:"sliceSegmentStart"`
+					} `json:"nodes"`
+				}
+				if json.Unmarshal(cd.Data, &raw) != nil {
+					continue
+				}
+				matched := false
+				segIdx := -1
+				batchID := ""
+				for _, n := range raw.Nodes {
+					if (bookID != "" && strings.TrimSpace(n.BookID) == bookID) ||
+						(proj != nil && strings.TrimSpace(n.ProjectID) == proj.ID) {
+						matched = true
+					}
+					if n.SliceSegmentStart != nil && *n.SliceSegmentStart >= 0 {
+						segIdx = *n.SliceSegmentStart
+					} else if segIdx < 0 && n.ChapterSeq > 0 && (n.Type == "novel_book" || n.Type == "novel_source") {
+						segIdx = n.ChapterSeq - 1
+					}
+					if batchID == "" && strings.TrimSpace(n.BatchID) != "" {
+						batchID = strings.TrimSpace(n.BatchID)
+					}
+				}
+				if matched && segIdx >= 0 && segCanvas[segIdx] == "" {
+					segCanvas[segIdx] = cd.ID
+				}
+				if matched && segIdx >= 0 && batchID != "" {
+					if _, exists := out[segIdx]; !exists {
+						t := fmt.Sprintf("第 %d 章", segIdx+1)
+						if segIdx < len(meta.Segments) && strings.TrimSpace(meta.Segments[segIdx].Title) != "" {
+							t = strings.TrimSpace(meta.Segments[segIdx].Title)
+						}
+						out[segIdx] = producedChapterRef{
+							SegmentIndex: segIdx,
+							Title:        t,
+							CanvasID:     cd.ID,
+							BatchID:      batchID,
+						}
+					}
+				}
+			}
+		}
+	}
+
+	if proj != nil {
+		for _, ch := range proj.Chapters {
+			segIdx := -1
+			if ch.SegmentIndex != nil && *ch.SegmentIndex >= 0 {
+				segIdx = *ch.SegmentIndex
+			} else if ch.Seq > 0 && ch.Seq <= len(meta.Segments) {
+				segIdx = ch.Seq - 1
+			}
+			if segIdx < 0 {
+				continue
+			}
+			if !isChapterAlreadyProduced(&ch) {
+				continue
+			}
+			cid := firstStr(strings.TrimSpace(ch.CanvasID), segCanvas[segIdx])
+			title := firstStr(strings.TrimSpace(ch.Title), func() string {
+				if segIdx < len(meta.Segments) {
+					return strings.TrimSpace(meta.Segments[segIdx].Title)
+				}
+				return fmt.Sprintf("第 %d 章", segIdx+1)
+			}())
+			if cur, exists := out[segIdx]; !exists || (cur.CanvasID == "" && cid != "") {
+				out[segIdx] = producedChapterRef{
+					SegmentIndex: segIdx,
+					Title:        title,
+					CanvasID:     cid,
+					BatchID:      firstStr(strings.TrimSpace(ch.BatchID), cur.BatchID),
+				}
+			}
+		}
+	}
+	return out
 }
 
 func (s *Server) updateCanvasForChapterSnapshot(canvasID, projectID, style string, segIdx int, slice map[string]any, storyCore, pacingReason string, eps []BatchTopicItem, chapterBible *NovelBible, batchID string) {
@@ -1373,60 +1515,125 @@ func (s *Server) runPerChapterAutopilotCoordinator(ctx context.Context, sess *no
 			existingVault = &vc
 		}
 
-		segIdxPtr := segIdx
-		anRes, anErr := s.executeNovelAnalyze(ctx, novelAnalyzeParams{
-			ProjectID:        p.ProjectID,
-			Title:            meta.Title,
-			Text:             sliceText,
-			BookID:           p.BookID,
-			SegmentIndex:     &segIdxPtr,
-			ExistingBible:    existingVault,
-			IncrementalBible: true,
-			SplitMode:        "episodes",
-			EpisodeCountAuto: true,
-			ImageCountAuto:   true,
-			NarrativePOV:     p.NarrativePOV,
-			AdaptStyle:       p.AdaptStyle,
-			PreviousContext:  prevHandoff,
-			Direction:        p.Direction,
-			ModelRef:         p.AnalyzeModelRef,
-		})
-		if anErr != nil {
-			if ctx.Err() != nil {
-				return
+		// Reuse persisted chapter decomposition + Bible when available and not forced to remake (#397).
+		var chapterBible *NovelBible
+		var storyCore string
+		var pacingReason string
+		var episodes []BatchTopicItem
+		reusedPersisted := false
+		if !p.ForceRemake && projCur != nil {
+			if plannedCh := findProjectChapterBySegment(projCur, segIdx); hasValidPersistedDecomposition(plannedCh, computeChapterDecomposeSig(sliceText, p.NarrativePOV, p.AdaptStyle)) {
+				hasScopedBible := plannedCh.ChapterBible != nil && (len(plannedCh.ChapterBible.Characters) > 0 || len(plannedCh.ChapterBible.Scenes) > 0)
+				hasPlannedCast := len(plannedCh.LookDirectives) > 0 || len(plannedCh.ActiveCharacterIDs) > 0
+				if hasScopedBible || (hasPlannedCast && len(projCur.Vault.Characters) > 0) {
+					reusedPersisted = true
+					storyCore = plannedCh.StoryCore
+					pacingReason = plannedCh.PacingReason
+					for i, ep := range plannedCh.Episodes {
+						cp := ep
+						if strings.TrimSpace(cp.ID) == "" {
+							cp.ID = "tp_" + newShortID()
+						}
+						cp.Index = i
+						cp.SourceLabel = firstStr(cp.SourceLabel, shortChapterLbl)
+						cp.Enabled = true
+						cp.Status = "pending"
+						episodes = append(episodes, cp)
+					}
+					if hasScopedBible {
+						chapterBible = NormalizeNovelBible(plannedCh.ChapterBible)
+					} else {
+						chapterBible = buildScopedActiveChapterBible(&projCur.Vault, &NovelBible{
+							ProjectID:    p.ProjectID,
+							Title:        meta.Title,
+							Genre:        projCur.Genre,
+							EraSpec:      projCur.EraSpec,
+							WorldSummary: projCur.WorldSummary,
+							Style:        firstStr(p.Style, projCur.Style),
+							NarrativePOV: p.NarrativePOV,
+						})
+						if len(plannedCh.ActiveCharacterIDs) > 0 {
+							actSet := map[string]bool{}
+							for _, id := range plannedCh.ActiveCharacterIDs {
+								actSet[strings.ToLower(strings.TrimSpace(id))] = true
+							}
+							var picked []NovelCharacter
+							for _, vc := range projCur.Vault.Characters {
+								if actSet[strings.ToLower(strings.TrimSpace(vc.ID))] || actSet[strings.ToLower(strings.TrimSpace(vc.Name))] {
+									picked = append(picked, vc)
+								}
+							}
+							if len(picked) > 0 {
+								chapterBible.Characters = picked
+							}
+						}
+					}
+					applyChapterLookScheduleToBible(chapterBible, plannedCh)
+				}
 			}
-			failSession(fmt.Sprintf("%s 拆解失败：%v", shortChapterLbl, anErr))
-			return
 		}
 
-		var chapterBible *NovelBible
-		if nb, ok := anRes["bible"].(*NovelBible); ok && nb != nil {
-			chapterBible = NormalizeNovelBible(nb)
+		if !reusedPersisted {
+			segIdxPtr := segIdx
+			anRes, anErr := s.executeNovelAnalyze(ctx, novelAnalyzeParams{
+				ProjectID:        p.ProjectID,
+				Title:            meta.Title,
+				Text:             sliceText,
+				BookID:           p.BookID,
+				SegmentIndex:     &segIdxPtr,
+				ExistingBible:    existingVault,
+				IncrementalBible: true,
+				SplitMode:        "episodes",
+				EpisodeCountAuto: true,
+				ImageCountAuto:   true,
+				NarrativePOV:     p.NarrativePOV,
+				AdaptStyle:       p.AdaptStyle,
+				PreviousContext:  prevHandoff,
+				Direction:        p.Direction,
+				ModelRef:         p.AnalyzeModelRef,
+			})
+			if anErr != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				failSession(fmt.Sprintf("%s 拆解失败：%v", shortChapterLbl, anErr))
+				return
+			}
+
+			if nb, ok := anRes["bible"].(*NovelBible); ok && nb != nil {
+				chapterBible = NormalizeNovelBible(nb)
+			}
+			if chapterBible == nil {
+				chapterBible = &NovelBible{ProjectID: p.ProjectID, Title: meta.Title, Style: p.Style, NarrativePOV: p.NarrativePOV}
+			}
+			if p.Style != "" && chapterBible.Style == "" {
+				chapterBible.Style = p.Style
+			}
+			if projCur != nil {
+				if plannedCh := findProjectChapterBySegment(projCur, segIdx); plannedCh != nil {
+					applyChapterLookScheduleToBible(chapterBible, plannedCh)
+				}
+			}
+			storyCore = asString(anRes["storyCore"])
+			pacingReason = asString(anRes["pacingReason"])
+			rawEps, _ := anRes["episodes"].([]BatchTopicItem)
+			episodes = make([]BatchTopicItem, 0, len(rawEps))
+			for i, ep := range rawEps {
+				if strings.TrimSpace(ep.ID) == "" {
+					ep.ID = "tp_" + newShortID()
+				}
+				ep.Index = i
+				ep.SourceLabel = shortChapterLbl
+				ep.Enabled = true
+				ep.Status = "pending"
+				episodes = append(episodes, ep)
+			}
 		}
 		if chapterBible == nil {
 			chapterBible = &NovelBible{ProjectID: p.ProjectID, Title: meta.Title, Style: p.Style, NarrativePOV: p.NarrativePOV}
 		}
 		if p.Style != "" && chapterBible.Style == "" {
 			chapterBible.Style = p.Style
-		}
-		if projCur != nil {
-			if plannedCh := findProjectChapterBySegment(projCur, segIdx); plannedCh != nil {
-				applyChapterLookScheduleToBible(chapterBible, plannedCh)
-			}
-		}
-		storyCore := asString(anRes["storyCore"])
-		pacingReason := asString(anRes["pacingReason"])
-		rawEps, _ := anRes["episodes"].([]BatchTopicItem)
-		episodes := make([]BatchTopicItem, 0, len(rawEps))
-		for i, ep := range rawEps {
-			if strings.TrimSpace(ep.ID) == "" {
-				ep.ID = "tp_" + newShortID()
-			}
-			ep.Index = i
-			ep.SourceLabel = shortChapterLbl
-			ep.Enabled = true
-			ep.Status = "pending"
-			episodes = append(episodes, ep)
 		}
 		if len(episodes) == 0 {
 			failSession(fmt.Sprintf("%s 未能生成有效分集大纲", shortChapterLbl))
@@ -1697,6 +1904,7 @@ func (s *Server) canvasNovelAutopilotStart(w http.ResponseWriter, r *http.Reques
 		AutoCharacterRefs *bool             `json:"autoCharacterRefs"`
 		AutoDesignVoices  *bool             `json:"autoDesignVoices"`
 		AutoRenderVideo   *bool             `json:"autoRenderVideo"`
+		ForceRemake       bool              `json:"forceRemake"`
 		VideoConfig       *NovelVideoConfig `json:"videoConfig"`
 	}
 	if err := decode(r, &req); err != nil {
@@ -1783,6 +1991,39 @@ func (s *Server) canvasNovelAutopilotStart(w http.ResponseWriter, r *http.Reques
 	savedProj, sErr := s.saveNovelProjectDoc(proj)
 	if sErr == nil && savedProj != nil {
 		proj = savedProj
+	}
+
+	// Duplicate-production guard (#398): by default skip already-produced chapters and return
+	// their historical canvasId if all requested chapters are already produced (unless forceRemake=true).
+	skippedProduced := []int{}
+	existingChapters := []producedChapterRef{}
+	firstExistingCanvasID := ""
+	if !req.ForceRemake {
+		producedMap := s.collectProducedChaptersForBook(proj, bookID, meta)
+		filteredQueue := make([]int, 0, len(queue))
+		for _, segIdx := range queue {
+			if ref, already := producedMap[segIdx]; already {
+				skippedProduced = append(skippedProduced, segIdx)
+				existingChapters = append(existingChapters, ref)
+				if firstExistingCanvasID == "" && ref.CanvasID != "" {
+					firstExistingCanvasID = ref.CanvasID
+				}
+			} else {
+				filteredQueue = append(filteredQueue, segIdx)
+			}
+		}
+		if len(filteredQueue) == 0 {
+			return map[string]any{
+				"started":                 false,
+				"alreadyProduced":         true,
+				"projectId":               proj.ID,
+				"existingCanvasId":        firstExistingCanvasID,
+				"skippedProducedSegments": skippedProduced,
+				"existingChapters":        existingChapters,
+				"message":                 "所选章节均已制作过，默认为您加载历史画布（如需重新制作，请勾选「允许重新制作已完成章节」）",
+			}, nil
+		}
+		queue = filteredQueue
 	}
 
 	imgModel := strings.TrimSpace(req.ImageModelRef)
@@ -1873,16 +2114,20 @@ func (s *Server) canvasNovelAutopilotStart(w http.ResponseWriter, r *http.Reques
 		AutoCharacterRefs: autoCharRefs,
 		AutoDesignVoices:  autoVoices,
 		AutoRenderVideo:   autoRenderVid,
+		ForceRemake:       req.ForceRemake,
 		VideoConfig:       vCfg,
 		Queue:             queue,
 	}
 	go s.runPerChapterAutopilotCoordinator(runCtx, sess, params)
 
 	return map[string]any{
-		"session":       snap,
-		"projectId":     proj.ID,
-		"totalChapters": len(queue),
-		"segments":      queue,
+		"started":                 true,
+		"session":                 snap,
+		"projectId":               proj.ID,
+		"totalChapters":           len(queue),
+		"segments":                queue,
+		"skippedProducedSegments": skippedProduced,
+		"existingChapters":        existingChapters,
 	}, nil
 }
 

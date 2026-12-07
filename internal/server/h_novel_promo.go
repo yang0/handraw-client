@@ -1074,6 +1074,74 @@ func (s *Server) executeNovelAnalyze(ctx context.Context, req novelAnalyzeParams
 		pacingReason = fmt.Sprintf("AI 结合原文约 %d 字的剧情节点，推荐拆为 %d 集、平均每集 %d 张图", runeLen, len(episodes), avgImgs)
 	}
 
+	// Persist chapter decomposition snapshot to NovelProject.Chapters so subsequent Bible planning,
+	// chapter switching, and autopilot can reuse it without re-decomposing (#397).
+	if req.SegmentIndex != nil && *req.SegmentIndex >= 0 {
+		if savedProj == nil && strings.TrimSpace(req.BookID) != "" {
+			if ensured := s.ensureNovelProjectForBook(req.ProjectID, req.BookID, firstStr(req.Title, normBible.Title), pov, adaptStyle); ensured != nil {
+				if mv := mergeBibleIntoNovelVault(&ensured.Vault, normBible); mv != nil {
+					ensured.Vault = *mv
+				}
+				if sp, sErr := s.saveNovelProjectDoc(ensured); sErr == nil && sp != nil {
+					savedProj = sp
+				} else {
+					savedProj = ensured
+				}
+			}
+		}
+		if savedProj != nil {
+			segCopy := *req.SegmentIndex
+			chTitle := ""
+			if strings.TrimSpace(req.BookID) != "" {
+				if bMeta, mErr := loadNovelBookMeta(req.BookID); mErr == nil && segCopy < len(bMeta.Segments) {
+					chTitle = strings.TrimSpace(bMeta.Segments[segCopy].Title)
+				}
+			}
+			if chTitle == "" {
+				chTitle = fmt.Sprintf("第 %d 章", segCopy+1)
+			}
+			var castChars, castProps, castScenes []string
+			if normBible != nil {
+				for _, c := range normBible.Characters {
+					if strings.TrimSpace(c.Name) != "" {
+						castChars = append(castChars, strings.TrimSpace(c.Name))
+					}
+				}
+				for _, pr := range normBible.Props {
+					if strings.TrimSpace(pr.Name) != "" {
+						castProps = append(castProps, strings.TrimSpace(pr.Name))
+					}
+				}
+				for _, sc := range normBible.Scenes {
+					if strings.TrimSpace(sc.Name) != "" {
+						castScenes = append(castScenes, strings.TrimSpace(sc.Name))
+					}
+				}
+			}
+			s.upsertProjectChapterSnapshot(savedProj.ID, NovelProjectChapter{
+				Seq:                  segCopy + 1,
+				SegmentIndex:         &segCopy,
+				Title:                chTitle,
+				SliceLabel:           chTitle,
+				EpisodeCount:         len(episodes),
+				Status:               "analyzed",
+				HandoffSummary:       buildBatchPreviousContext(episodes),
+				StoryCore:            strings.TrimSpace(parsed.StoryCore),
+				PacingReason:         pacingReason,
+				Episodes:             episodes,
+				ChapterBible:         normBible,
+				DecomposedAt:         time.Now().UTC().Format(time.RFC3339),
+				DecomposedTextSig:    computeChapterDecomposeSig(rawText, pov, adaptStyle),
+				DecomposedCharacters: cleanStringList(castChars, 36),
+				DecomposedProps:      cleanStringList(castProps, 24),
+				DecomposedScenes:     cleanStringList(castScenes, 24),
+			})
+			if reloaded, rErr := s.loadNovelProject(savedProj.ID); rErr == nil && reloaded != nil {
+				savedProj = reloaded
+			}
+		}
+	}
+
 	recs := s.recommendArticleStyles(
 		ctx,
 		normBible.Title,

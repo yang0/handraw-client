@@ -1,6 +1,8 @@
 package server
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -34,10 +36,53 @@ type NovelProjectChapter struct {
 	ActiveCharacterIDs []string                `json:"activeCharacterIds,omitempty"`
 	ActivePropIDs      []string                `json:"activePropIds,omitempty"`
 	ActiveSceneIDs     []string                `json:"activeSceneIds,omitempty"`
-	LookAssignments    map[string]string       `json:"lookAssignments,omitempty"` // charID/Name -> active lookID (#373)
-	LookDirectives     []ChapterLookDirective  `json:"lookDirectives,omitempty"`  // per-chapter look switch & delta directives (#373)
-	EndState           *ChapterContinuityState `json:"endState,omitempty"`        // end-of-chapter continuity anchor snapshot (#373)
-	UpdatedAt          string                  `json:"updatedAt,omitempty"`
+	LookAssignments      map[string]string       `json:"lookAssignments,omitempty"`      // charID/Name -> active lookID (#373)
+	LookDirectives       []ChapterLookDirective  `json:"lookDirectives,omitempty"`       // per-chapter look switch & delta directives (#373)
+	EndState             *ChapterContinuityState `json:"endState,omitempty"`             // end-of-chapter continuity anchor snapshot (#373)
+	DecomposedAt         string                  `json:"decomposedAt,omitempty"`         // ISO8601 when chapter decomposition was persisted (#397)
+	DecomposedTextSig    string                  `json:"decomposedTextSig,omitempty"`    // fingerprint of source text + POV + adaptStyle (#397)
+	DecomposedCharacters []string                `json:"decomposedCharacters,omitempty"` // on-stage character names from decomposition (#397)
+	DecomposedProps      []string                `json:"decomposedProps,omitempty"`      // on-stage key props from decomposition (#397)
+	DecomposedScenes     []string                `json:"decomposedScenes,omitempty"`     // on-stage key scenes from decomposition (#397)
+	UpdatedAt            string                  `json:"updatedAt,omitempty"`
+}
+
+func computeChapterDecomposeSig(text, narrativePOV, adaptStyle string) string {
+	clean := strings.TrimSpace(strings.ReplaceAll(text, "\r\n", "\n"))
+	if clean == "" {
+		return ""
+	}
+	h := sha256.New()
+	_, _ = h.Write([]byte(NormalizeNovelPOV(narrativePOV)))
+	_, _ = h.Write([]byte("|"))
+	_, _ = h.Write([]byte(NormalizeNovelAdaptStyle(adaptStyle)))
+	_, _ = h.Write([]byte("|"))
+	_, _ = h.Write([]byte(clean))
+	return hex.EncodeToString(h.Sum(nil))[:24]
+}
+
+// hasValidPersistedDecomposition reports whether ch already has persisted episode decomposition
+// matching textSig (if provided), so Bible planning & autopilot can reuse it without re-decomposing (#397).
+func hasValidPersistedDecomposition(ch *NovelProjectChapter, textSig string) bool {
+	if ch == nil || len(ch.Episodes) == 0 {
+		return false
+	}
+	if textSig != "" && strings.TrimSpace(ch.DecomposedTextSig) != "" && strings.TrimSpace(ch.DecomposedTextSig) != textSig {
+		return false
+	}
+	return true
+}
+
+// isChapterAlreadyProduced reports whether ch has actual comic/video production work (not just draft or decomposition) (#398).
+func isChapterAlreadyProduced(ch *NovelProjectChapter) bool {
+	if ch == nil {
+		return false
+	}
+	if strings.TrimSpace(ch.BatchID) != "" || ch.DoneImages > 0 {
+		return true
+	}
+	st := strings.ToLower(strings.TrimSpace(ch.Status))
+	return st == "done" || st == "running" || st == "planned"
 }
 
 // NovelProject is the top-level serialized novel container linking all chapters,
@@ -141,10 +186,15 @@ func NormalizeNovelProject(in *NovelProject) *NovelProject {
 			ActiveCharacterIDs: cleanStringList(ch.ActiveCharacterIDs, 36),
 			ActivePropIDs:      cleanStringList(ch.ActivePropIDs, 24),
 			ActiveSceneIDs:     cleanStringList(ch.ActiveSceneIDs, 24),
-			LookAssignments:    cloneStringMap(ch.LookAssignments),
-			LookDirectives:     append([]ChapterLookDirective(nil), ch.LookDirectives...),
-			EndState:           cloneChapterContinuityState(ch.EndState),
-			UpdatedAt:          ch.UpdatedAt,
+			LookAssignments:      cloneStringMap(ch.LookAssignments),
+			LookDirectives:       append([]ChapterLookDirective(nil), ch.LookDirectives...),
+			EndState:             cloneChapterContinuityState(ch.EndState),
+			DecomposedAt:         strings.TrimSpace(ch.DecomposedAt),
+			DecomposedTextSig:    strings.TrimSpace(ch.DecomposedTextSig),
+			DecomposedCharacters: cleanStringList(ch.DecomposedCharacters, 36),
+			DecomposedProps:      cleanStringList(ch.DecomposedProps, 24),
+			DecomposedScenes:     cleanStringList(ch.DecomposedScenes, 24),
+			UpdatedAt:            ch.UpdatedAt,
 		})
 	}
 	sort.SliceStable(chapters, func(i, j int) bool {
@@ -1388,6 +1438,21 @@ func (s *Server) canvasNovelProjectSyncChapter(w http.ResponseWriter, r *http.Re
 			}
 			if ch.EndState == nil && ex.EndState != nil {
 				ch.EndState = cloneChapterContinuityState(ex.EndState)
+			}
+			if ch.DecomposedAt == "" && ex.DecomposedAt != "" {
+				ch.DecomposedAt = ex.DecomposedAt
+			}
+			if ch.DecomposedTextSig == "" && ex.DecomposedTextSig != "" {
+				ch.DecomposedTextSig = ex.DecomposedTextSig
+			}
+			if len(ch.DecomposedCharacters) == 0 && len(ex.DecomposedCharacters) > 0 {
+				ch.DecomposedCharacters = cleanStringList(ex.DecomposedCharacters, 36)
+			}
+			if len(ch.DecomposedProps) == 0 && len(ex.DecomposedProps) > 0 {
+				ch.DecomposedProps = cleanStringList(ex.DecomposedProps, 24)
+			}
+			if len(ch.DecomposedScenes) == 0 && len(ex.DecomposedScenes) > 0 {
+				ch.DecomposedScenes = cleanStringList(ex.DecomposedScenes, 24)
 			}
 			proj.Chapters[i] = ch
 			replaced = true

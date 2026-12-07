@@ -210,9 +210,10 @@ func TestNovelBibleBatchRollingWindowsAcrossManyChapters(t *testing.T) {
 	_ = json.Unmarshal(rrImp.Body.Bytes(), &impResp)
 
 	rrPlan := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/bible/batch-plan", map[string]any{
-		"bookId":         impResp.Book.ID,
-		"segmentIndices": []int{0, 1, 2, 3, 4, 5},
-		"modelRef":       modelRef,
+		"bookId":           impResp.Book.ID,
+		"segmentIndices":   []int{0, 1, 2, 3, 4, 5},
+		"ensureDecomposed": false,
+		"modelRef":         modelRef,
 	})
 	if rrPlan.Code != 200 {
 		t.Fatalf("batch-plan failed: %d %s", rrPlan.Code, rrPlan.Body.String())
@@ -379,9 +380,10 @@ func TestNovelBibleBatchAdaptiveBisectionOnTimeoutAndBadJSON(t *testing.T) {
 	_ = json.Unmarshal(rrImp.Body.Bytes(), &impResp)
 
 	rrPlan := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/bible/batch-plan", map[string]any{
-		"bookId":         impResp.Book.ID,
-		"segmentIndices": []int{0, 1},
-		"modelRef":       modelRef,
+		"bookId":           impResp.Book.ID,
+		"segmentIndices":   []int{0, 1},
+		"ensureDecomposed": false,
+		"modelRef":         modelRef,
 	})
 	if rrPlan.Code != 200 {
 		t.Fatalf("expected adaptive bisection + compact retry to recover cleanly, got %d %s", rrPlan.Code, rrPlan.Body.String())
@@ -482,6 +484,7 @@ func TestNovelBibleBatchIncrementalCarryPlan12Chapters(t *testing.T) {
 			"bookId":             impResp.Book.ID,
 			"segmentIndices":     chunk,
 			"anchorSegmentIndex": anchor,
+			"ensureDecomposed":   false,
 			"modelRef":           modelRef,
 		}
 		if carry != nil {

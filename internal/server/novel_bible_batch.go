@@ -299,6 +299,441 @@ func (s *Server) findExistingNovelProjectForBook(projectID, bookID, bookTitle st
 	return nil
 }
 
+func (s *Server) ensureNovelProjectForBook(projectID, bookID, bookTitle, narrativePOV, adaptStyle string) *NovelProject {
+	if p := s.findExistingNovelProjectForBook(projectID, bookID, bookTitle); p != nil {
+		if p.BookID == "" && strings.TrimSpace(bookID) != "" {
+			p.BookID = strings.TrimSpace(bookID)
+			if saved, err := s.saveNovelProjectDoc(p); err == nil && saved != nil {
+				return saved
+			}
+		}
+		return p
+	}
+	if s == nil || s.DB == nil {
+		return nil
+	}
+	cleanTitle := firstStr(strings.TrimSpace(bookTitle), "未命名连载小说")
+	pov := NormalizeNovelPOV(narrativePOV)
+	adapt := NormalizeNovelAdaptStyle(adaptStyle)
+	proj := &NovelProject{
+		Title:        cleanTitle,
+		BookID:       strings.TrimSpace(bookID),
+		NarrativePOV: pov,
+		AdaptStyle:   adapt,
+		Vault: NovelBible{
+			Title:        cleanTitle,
+			NarrativePOV: pov,
+		},
+	}
+	saved, err := s.saveNovelProjectDoc(proj)
+	if err != nil {
+		return proj
+	}
+	return saved
+}
+
+func formatDecomposedChapterForBible(segIdx int, title string, ch *NovelProjectChapter, rawText string, compact bool) string {
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("\n=== 目标章节 [segmentIndex=%d] 第 %d 章：%s（已完成剧情拆解，请严格只针对以下真实出镜剧情建档） ===\n", segIdx, segIdx+1, title))
+	if ch.StoryCore != "" {
+		sb.WriteString("【核心主线】" + ch.StoryCore + "\n")
+	}
+	if ch.PacingReason != "" {
+		sb.WriteString("【拆解节奏】" + ch.PacingReason + "\n")
+	}
+	if len(ch.DecomposedCharacters) > 0 || len(ch.DecomposedProps) > 0 || len(ch.DecomposedScenes) > 0 {
+		sb.WriteString("【已确认真实出镜主体（严禁收纳未出镜路人与过场闲景）】")
+		var parts []string
+		if len(ch.DecomposedCharacters) > 0 {
+			parts = append(parts, "角色："+strings.Join(ch.DecomposedCharacters, "、"))
+		}
+		if len(ch.DecomposedProps) > 0 {
+			parts = append(parts, "道具："+strings.Join(ch.DecomposedProps, "、"))
+		}
+		if len(ch.DecomposedScenes) > 0 {
+			parts = append(parts, "场景："+strings.Join(ch.DecomposedScenes, "、"))
+		}
+		sb.WriteString(strings.Join(parts, " ｜ ") + "\n")
+	}
+	sb.WriteString(fmt.Sprintf("【已拆解分集大纲（共 %d 集）】\n", len(ch.Episodes)))
+	for i, ep := range ch.Episodes {
+		sb.WriteString(fmt.Sprintf("- 第%d集《%s》（%d张）", i+1, firstStr(ep.Topic, "未命名分集"), ep.ImageCount))
+		if ep.OpeningHook != "" {
+			sb.WriteString("｜开场：" + firstNRunes(ep.OpeningHook, 90))
+		}
+		if ep.Angle != "" {
+			sb.WriteString("｜看点：" + firstNRunes(ep.Angle, 90))
+		}
+		if ep.Payoff != "" {
+			sb.WriteString("｜爽点：" + firstNRunes(ep.Payoff, 90))
+		}
+		if ep.Cliffhanger != "" {
+			sb.WriteString("｜卡点：" + firstNRunes(ep.Cliffhanger, 90))
+		}
+		sb.WriteString("\n")
+		if ep.SourceExcerpt != "" {
+			exLimit := 260
+			if compact {
+				exLimit = 140
+			}
+			sb.WriteString("  原文高光片段：" + firstNRunes(ep.SourceExcerpt, exLimit) + "\n")
+		}
+	}
+	refBudget := 1200
+	if compact {
+		refBudget = 650
+	}
+	if ref := sampleChapterForBatchBible(rawText, refBudget); ref != "" {
+		sb.WriteString("【原文外貌/服饰/器物佐证摘录（仅用于补全上述出镜主体的外观与换装依据，切勿把未入分集的路人/地点加入圣经）】\n" + ref + "\n")
+	}
+	return sb.String()
+}
+
+// decomposeNovelChapterLightweight runs a fast, focused chapter beat decomposition without
+// heavy Bible visual descriptions and persists the result into NovelProject.Chapters (#397).
+func (s *Server) decomposeNovelChapterLightweight(
+	ctx context.Context,
+	meta NovelBookMeta,
+	content string,
+	proj *NovelProject,
+	segIdx int,
+	prevHandoff string,
+	pov string,
+	adaptStyle string,
+	direction string,
+	modelRef string,
+) (*NovelProjectChapter, error) {
+	if segIdx < 0 || segIdx >= len(meta.Segments) {
+		return nil, bad("章节索引越界")
+	}
+	seg := meta.Segments[segIdx]
+	chTitle := firstStr(strings.TrimSpace(seg.Title), fmt.Sprintf("第 %d 章", segIdx+1))
+	sliced := sliceNovelBySegments(meta, content, segIdx, segIdx)
+	rawText := strings.TrimSpace(asString(sliced["text"]))
+	sliceLabel := firstStr(strings.TrimSpace(asString(sliced["label"])), chTitle)
+	startRune, _ := sliced["startRune"].(int)
+	endRune, _ := sliced["endRune"].(int)
+	runeLen := len([]rune(rawText))
+	guidance := analyzeNovelEpisodeStructure(rawText, runeLen)
+	sig := computeChapterDecomposeSig(rawText, pov, adaptStyle)
+
+	sysPrompt := `你是顶级长篇连载漫剧【小说章节拆解编剧】。
+你的任务是在「设计人物/场景圣经」之前，先对单章小说完成**高凝练分集剧情拆解**，并精确筛出**真正需要入画的出镜角色、核心道具与关键场景**，过滤掉一笔带过的背景路人、闲杂地名与纯心理注水段落。
+
+核心规则：
+1. 根据本章剧情体量与高能冲突节点，将本章拆解为合理的漫剧推文分集（通常 1~3 集，完整推进不硬塞废话）。
+2. 每集必须写清：topic（爆款分集标题）、openingHook（第一幕抓眼画面）、angle（核心爽点/戏剧看点）、sourceExcerpt（对应原文最核心的 80~200 字高光剧情摘录）、payoff（本集阶段爽点）、cliffhanger（结尾钩子）、imageCount（建议分镜张数 6~10）。
+3. 精确列出本拆解分集中**真正需要画出来**的：
+   - onStageCharacters：只列在本章分集画面里真实露脸/互动的角色规范名（不要列仅口头提及或无台词背景路人）
+   - onStageProps：只列对剧情或画面有视觉辨识度的关键道具（无则空数组）
+   - onStageScenes：只列分集画面真正发生的核心场景（合并同类微场景，通常 1~3 个，不要列路过的一句话地名）
+
+严格只输出一个 JSON 对象，不要 Markdown 代码块或任何额外解释：
+{
+  "storyCore": "一句话概括本章核心戏剧推进（35字内）",
+  "pacingReason": "简明说明为什么拆为这几集（40字内）",
+  "onStageCharacters": ["主角名", "真实出镜对手/配角名"],
+  "onStageProps": ["真正出镜的关键道具名"],
+  "onStageScenes": ["真正发生画面的核心场景名"],
+  "episodes": [
+    {
+      "topic": "分集标题",
+      "openingHook": "首屏画面钩子",
+      "angle": "核心戏剧看点",
+      "sourceExcerpt": "对应原文核心高光片段",
+      "payoff": "本集阶段爽点",
+      "cliffhanger": "结尾卡点悬念",
+      "suspense": "长线伏笔（可留空）",
+      "imageCount": 8
+    }
+  ]
+}`
+
+	runOnce := func(textBudget int, timeout time.Duration) (string, error) {
+		var u strings.Builder
+		u.WriteString(fmt.Sprintf("【小说书名】《%s》\n", meta.Title))
+		u.WriteString(fmt.Sprintf("【当前拆解章节】第 %d 章：%s（约 %d 字，建议 %d~%d 集）\n", segIdx+1, chTitle, runeLen, guidance.MinEpisodes, guidance.MaxEpisodes))
+		if pov != "" {
+			u.WriteString("【叙事视角】" + pov + "\n")
+		}
+		if adaptStyle != "" {
+			u.WriteString("【改编风格】" + adaptStyle + "\n")
+		}
+		if strings.TrimSpace(direction) != "" {
+			u.WriteString("【导演额外要求】" + strings.TrimSpace(direction) + "\n")
+		}
+		if strings.TrimSpace(prevHandoff) != "" {
+			u.WriteString("【上章剧情交接】" + firstNRunes(prevHandoff, 320) + "\n")
+		}
+		u.WriteString("\n【本章原文】\n" + sampleChapterForBatchBible(rawText, textBudget))
+
+		llmCtx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		chatRes, err := s.executeHostChatWithJSONFallback(llmCtx, hostChatRequest{
+			ModelRef:   strings.TrimSpace(modelRef),
+			Scene:      "canvas",
+			Capability: "text",
+			System:     sysPrompt,
+			Messages:   []providers.ChatMessage{{Role: "user", Content: u.String()}},
+			JSONMode:   true,
+		})
+		if err != nil {
+			if ctx.Err() == context.Canceled {
+				return "", ctx.Err()
+			}
+			if llmCtx.Err() == context.DeadlineExceeded {
+				return "", context.DeadlineExceeded
+			}
+			return "", err
+		}
+		return strings.TrimSpace(asString(chatRes["text"])), nil
+	}
+
+	type parsedDecompose struct {
+		StoryCore         string   `json:"storyCore"`
+		PacingReason      string   `json:"pacingReason"`
+		OnStageCharacters []string `json:"onStageCharacters"`
+		OnStageProps      []string `json:"onStageProps"`
+		OnStageScenes     []string `json:"onStageScenes"`
+		Episodes          []struct {
+			Topic         string `json:"topic"`
+			Title         string `json:"title"`
+			OpeningHook   string `json:"openingHook"`
+			Angle         string `json:"angle"`
+			SourceExcerpt string `json:"sourceExcerpt"`
+			Payoff        string `json:"payoff"`
+			Cliffhanger   string `json:"cliffhanger"`
+			Suspense      string `json:"suspense"`
+			ImageCount    int    `json:"imageCount"`
+		} `json:"episodes"`
+	}
+
+	var parsed parsedDecompose
+	rawReply, err := runOnce(4200, batchBibleCallTimeout)
+	if err == nil {
+		if jErr := json.Unmarshal([]byte(stripJSONCandidate(rawReply)), &parsed); jErr != nil {
+			err = fmt.Errorf("%w: %v", errBatchScanBadJSON, jErr)
+		}
+	}
+	if err != nil && isRecoverableBatchScanErr(err) && ctx.Err() != context.Canceled {
+		// Compact fallback retry for extra-long chapters or slow models (#397)
+		parsed = parsedDecompose{}
+		rawReply2, err2 := runOnce(2200, batchBibleCompactTimeout)
+		if err2 != nil {
+			return nil, err2
+		}
+		if jErr2 := json.Unmarshal([]byte(stripJSONCandidate(rawReply2)), &parsed); jErr2 != nil {
+			return nil, bad("第 " + fmt.Sprintf("%d", segIdx+1) + " 章拆解结果 JSON 解析失败，请重试")
+		}
+	} else if err != nil {
+		return nil, err
+	}
+
+	episodes := make([]BatchTopicItem, 0, len(parsed.Episodes))
+	for i, ep := range parsed.Episodes {
+		tp := firstStr(strings.TrimSpace(ep.Topic), strings.TrimSpace(ep.Title))
+		if tp == "" {
+			continue
+		}
+		ex := strings.TrimSpace(ep.SourceExcerpt)
+		if ex == "" {
+			ex = firstNRunes(rawText, 320)
+		}
+		episodes = append(episodes, BatchTopicItem{
+			ID:            "tp_" + newShortID(),
+			Index:         len(episodes),
+			Topic:         tp,
+			SourceLabel:   chTitle,
+			OpeningHook:   strings.TrimSpace(ep.OpeningHook),
+			Angle:         strings.TrimSpace(ep.Angle),
+			SourceExcerpt: ex,
+			Payoff:        strings.TrimSpace(ep.Payoff),
+			Cliffhanger:   strings.TrimSpace(ep.Cliffhanger),
+			Suspense:      strings.TrimSpace(ep.Suspense),
+			ImageCount:    clampNovelImageCount(ep.ImageCount, 8),
+			Enabled:       true,
+			Status:        "pending",
+		})
+		if i >= 11 {
+			break
+		}
+	}
+	if len(episodes) == 0 {
+		episodes = append(episodes, BatchTopicItem{
+			ID:            "tp_" + newShortID(),
+			Index:         0,
+			Topic:         chTitle,
+			SourceLabel:   chTitle,
+			SourceExcerpt: firstNRunes(rawText, 450),
+			ImageCount:    8,
+			Enabled:       true,
+			Status:        "pending",
+		})
+	}
+
+	segCopy := segIdx
+	now := time.Now().UTC().Format(time.RFC3339)
+	chSnap := NovelProjectChapter{
+		ID:                   fmt.Sprintf("seg_%d", segIdx),
+		Seq:                  segIdx + 1,
+		SegmentIndex:         &segCopy,
+		Title:                chTitle,
+		SliceLabel:           sliceLabel,
+		StartRune:            startRune,
+		EndRune:              endRune,
+		EpisodeCount:         len(episodes),
+		Status:               "analyzed",
+		HandoffSummary:       buildBatchPreviousContext(episodes),
+		StoryCore:            strings.TrimSpace(parsed.StoryCore),
+		PacingReason:         strings.TrimSpace(parsed.PacingReason),
+		Episodes:             episodes,
+		DecomposedAt:         now,
+		DecomposedTextSig:    sig,
+		DecomposedCharacters: cleanStringList(parsed.OnStageCharacters, 36),
+		DecomposedProps:      cleanStringList(parsed.OnStageProps, 24),
+		DecomposedScenes:     cleanStringList(parsed.OnStageScenes, 24),
+		UpdatedAt:            now,
+	}
+	if proj != nil && proj.ID != "" {
+		s.upsertProjectChapterSnapshot(proj.ID, chSnap)
+	}
+	return &chSnap, nil
+}
+
+// ensureChaptersDecomposed ensures every segment in segs has a persisted decomposition in proj.Chapters,
+// reusing cached decompositions whenever text hasn't changed unless forceRemake is true (#397).
+func (s *Server) ensureChaptersDecomposed(
+	ctx context.Context,
+	meta NovelBookMeta,
+	content string,
+	proj *NovelProject,
+	segs []int,
+	forceRemake bool,
+	pov string,
+	adaptStyle string,
+	direction string,
+	modelRef string,
+) (*NovelProject, []int, []int, error) {
+	if proj == nil {
+		proj = s.ensureNovelProjectForBook("", meta.ID, meta.Title, pov, adaptStyle)
+	}
+	reused := []int{}
+	newly := []int{}
+	prevHandoff := ""
+
+	// Seed handoff from chapter immediately preceding segs[0] if available.
+	if proj != nil && len(segs) > 0 && segs[0] > 0 {
+		if prevCh := findProjectChapterBySegment(proj, segs[0]-1); prevCh != nil {
+			prevHandoff = strings.TrimSpace(prevCh.HandoffSummary)
+		}
+	}
+
+	for _, segIdx := range segs {
+		if ctx.Err() != nil {
+			return proj, reused, newly, ctx.Err()
+		}
+		sliced := sliceNovelBySegments(meta, content, segIdx, segIdx)
+		rawText := strings.TrimSpace(asString(sliced["text"]))
+		sig := computeChapterDecomposeSig(rawText, pov, adaptStyle)
+		if !forceRemake && proj != nil {
+			if existing := findProjectChapterBySegment(proj, segIdx); hasValidPersistedDecomposition(existing, sig) {
+				reused = append(reused, segIdx)
+				if hs := strings.TrimSpace(existing.HandoffSummary); hs != "" {
+					prevHandoff = hs
+				}
+				continue
+			}
+		}
+		chSnap, err := s.decomposeNovelChapterLightweight(ctx, meta, content, proj, segIdx, prevHandoff, pov, adaptStyle, direction, modelRef)
+		if err != nil {
+			return proj, reused, newly, err
+		}
+		newly = append(newly, segIdx)
+		if chSnap != nil && strings.TrimSpace(chSnap.HandoffSummary) != "" {
+			prevHandoff = chSnap.HandoffSummary
+		}
+		if proj != nil && proj.ID != "" {
+			if reloaded, rErr := s.loadNovelProject(proj.ID); rErr == nil && reloaded != nil {
+				proj = reloaded
+			}
+		}
+	}
+	return proj, reused, newly, nil
+}
+
+// POST /api/canvas/novel/chapters/decompose
+// Persists lightweight per-chapter dramatic decompositions before Bible design, reusing cached results by default (#397).
+func (s *Server) canvasNovelChaptersDecompose(w http.ResponseWriter, r *http.Request) (any, error) {
+	ctx := r.Context()
+	var req struct {
+		BookID         string `json:"bookId"`
+		ProjectID      string `json:"projectId"`
+		SegmentIndices []int  `json:"segmentIndices"`
+		ForceRemake    bool   `json:"forceRemake"`
+		NarrativePOV   string `json:"narrativePov"`
+		AdaptStyle     string `json:"adaptStyle"`
+		Direction      string `json:"direction"`
+		ModelRef       string `json:"modelRef"`
+	}
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	bookID := strings.TrimSpace(req.BookID)
+	if bookID == "" {
+		return nil, bad("缺少 bookId，请先导入或选择小说书源")
+	}
+	meta, err := loadNovelBookMeta(bookID)
+	if err != nil {
+		return nil, notFound("未找到小说书源")
+	}
+	content, err := loadNovelBookContent(bookID)
+	if err != nil {
+		return nil, bad("读取小说正文失败：" + err.Error())
+	}
+	seen := map[int]bool{}
+	var segs []int
+	for _, idx := range req.SegmentIndices {
+		if idx >= 0 && idx < len(meta.Segments) && !seen[idx] {
+			seen[idx] = true
+			segs = append(segs, idx)
+		}
+	}
+	sort.Ints(segs)
+	if len(segs) == 0 {
+		return nil, bad("请至少选择 1 个有效章节进行拆解")
+	}
+	if len(segs) > 100 {
+		return nil, bad("单次最多拆解 100 章，请分批勾选")
+	}
+	pov := NormalizeNovelPOV(req.NarrativePOV)
+	adapt := NormalizeNovelAdaptStyle(req.AdaptStyle)
+	proj := s.ensureNovelProjectForBook(req.ProjectID, bookID, meta.Title, pov, adapt)
+
+	started := time.Now()
+	updatedProj, reused, newly, dErr := s.ensureChaptersDecomposed(ctx, meta, content, proj, segs, req.ForceRemake, pov, adapt, req.Direction, req.ModelRef)
+	if dErr != nil {
+		if ctx.Err() == context.Canceled {
+			return nil, bad("已取消章节拆解")
+		}
+		return nil, dErr
+	}
+	var chapters []NovelProjectChapter
+	if updatedProj != nil {
+		for _, segIdx := range segs {
+			if ch := findProjectChapterBySegment(updatedProj, segIdx); ch != nil {
+				chapters = append(chapters, *ch)
+			}
+		}
+	}
+	return map[string]any{
+		"project":                 updatedProj,
+		"chapters":                chapters,
+		"reusedSegments":          reused,
+		"newlyDecomposedSegments": newly,
+		"elapsedMs":               time.Since(started).Milliseconds(),
+	}, nil
+}
+
 func lastNRunes(s string, max int) string {
 	rs := []rune(strings.TrimSpace(s))
 	if max <= 0 || len(rs) <= max {
@@ -1056,6 +1491,11 @@ func (s *Server) canvasNovelBibleBatchPlan(w http.ResponseWriter, r *http.Reques
 		SegmentIndices     []int                  `json:"segmentIndices"`
 		AnchorSegmentIndex *int                   `json:"anchorSegmentIndex"` // nil = auto (min-1 if >0); -1 = disable anchor
 		CarryPlan          *BatchBiblePlanPayload `json:"carryPlan,omitempty"`
+		EnsureDecomposed   *bool                  `json:"ensureDecomposed,omitempty"` // default true: decompose chapters before Bible design (#397)
+		ForceDecompose     bool                   `json:"forceDecompose,omitempty"`
+		NarrativePOV       string                 `json:"narrativePov,omitempty"`
+		AdaptStyle         string                 `json:"adaptStyle,omitempty"`
+		Direction          string                 `json:"direction,omitempty"`
 		ModelRef           string                 `json:"modelRef"`
 	}
 	if err := decode(r, &req); err != nil {
@@ -1101,6 +1541,37 @@ func (s *Server) canvasNovelBibleBatchPlan(w http.ResponseWriter, r *http.Reques
 	}
 
 	proj := s.findExistingNovelProjectForBook(req.ProjectID, bookID, meta.Title)
+	ensureDecomp := true
+	if req.EnsureDecomposed != nil {
+		ensureDecomp = *req.EnsureDecomposed
+	}
+	var reusedDecompSegs []int
+	var newlyDecompSegs []int
+	if ensureDecomp {
+		pov := NormalizeNovelPOV(firstStr(req.NarrativePOV, func() string {
+			if proj != nil {
+				return proj.NarrativePOV
+			}
+			return ""
+		}()))
+		adapt := NormalizeNovelAdaptStyle(firstStr(req.AdaptStyle, func() string {
+			if proj != nil {
+				return proj.AdaptStyle
+			}
+			return ""
+		}()))
+		if proj == nil {
+			proj = s.ensureNovelProjectForBook(req.ProjectID, bookID, meta.Title, pov, adapt)
+		}
+		var dErr error
+		proj, reusedDecompSegs, newlyDecompSegs, dErr = s.ensureChaptersDecomposed(ctx, meta, content, proj, segs, req.ForceDecompose, pov, adapt, req.Direction, req.ModelRef)
+		if dErr != nil {
+			if ctx.Err() == context.Canceled {
+				return nil, bad("已取消跨章圣经扫描")
+			}
+			return nil, dErr
+		}
+	}
 	var origVault *NovelBible
 	if proj != nil {
 		s.backfillHistoricalVoicesIntoBible(bookID, meta.Title, &proj.Vault)
@@ -1127,6 +1598,7 @@ func (s *Server) canvasNovelBibleBatchPlan(w http.ResponseWriter, r *http.Reques
 你的任务是一次性通读多章小说原文，结合「全书已有资产总库」和可选的「前章只读衔接锚点」，产出**跨章联合设定圣经提案 + 角色多造型调度表 + 衔接校对告警**。
 
 核心设计原则（极其重要）：
+0. **严格基于拆解结果建档、拒绝无关路人与闲杂场景（最高优先级）**：若目标章节附带了【已拆解分集大纲】与【已确认真实出镜主体】，你**必须只为真实进入分集画面的角色、核心道具与关键场景建档及设计造型**；原文摘录仅用于核对服饰/长相/器物细节，严禁把未在分集出镜的背景路人、口头提及人物或过场一句话地名塞进圣经！
 1. **读写分离、保护前章**：若有「只读衔接锚点」，只用它校对服装/地点/伤势的连续性，绝不要改写或重排锚点章，只规划目标章节列表（segmentIndices）。
 2. **复用优先、真名晋升与后文探针（极重要，防跨章分裂与封皮错印标签）**：
    - 凡是「全书资产总库」里已存在的角色/道具/场景，**必须沿用其原 ID**，把别称收进 aliases，绝不重复建档。
@@ -1285,12 +1757,21 @@ func (s *Server) canvasNovelBibleBatchPlan(w http.ResponseWriter, r *http.Reques
 		mergedPlan.ContinuityWarnings = []BatchPlanContinuityWarning{}
 	}
 
-	return map[string]any{
+	respOut := map[string]any{
 		"plan":           *mergedPlan,
 		"model":          lastModel,
 		"elapsedMs":      time.Since(scanStart).Milliseconds(),
 		"windowsScanned": windowsScanned,
-	}, nil
+		"decomposedSummary": map[string]any{
+			"enabled":                 ensureDecomp,
+			"reusedSegments":          reusedDecompSegs,
+			"newlyDecomposedSegments": newlyDecompSegs,
+		},
+	}
+	if proj != nil {
+		respOut["project"] = proj
+	}
+	return respOut, nil
 }
 
 func (s *Server) scanBatchWindowWithBisection(
@@ -1401,8 +1882,13 @@ func (s *Server) scanBatchWindowOnce(
 		title := firstStr(strings.TrimSpace(seg.Title), fmt.Sprintf("第 %d 章", segIdx+1))
 		chapterTitleByIdx[segIdx] = title
 		sl := sliceNovelBySegments(env.meta, env.content, segIdx, segIdx)
-		txt := sampleChapterForBatchBible(asString(sl["text"]), perChapterBudget)
-		chaptersBuf.WriteString(fmt.Sprintf("\n=== 目标章节 [segmentIndex=%d] 第 %d 章：%s ===\n%s\n", segIdx, segIdx+1, title, txt))
+		rawTxt := strings.TrimSpace(asString(sl["text"]))
+		if decompCh := findProjectChapterBySegment(env.proj, segIdx); decompCh != nil && len(decompCh.Episodes) > 0 {
+			chaptersBuf.WriteString(formatDecomposedChapterForBible(segIdx, title, decompCh, rawTxt, budgetOverride > 0))
+		} else {
+			txt := sampleChapterForBatchBible(rawTxt, perChapterBudget)
+			chaptersBuf.WriteString(fmt.Sprintf("\n=== 目标章节 [segmentIndex=%d] 第 %d 章：%s ===\n%s\n", segIdx, segIdx+1, title, txt))
+		}
 	}
 
 	var userMsg strings.Builder

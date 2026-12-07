@@ -2020,6 +2020,9 @@ export function createNovelPromoController({
         return {
           segmentIndex: segIdx,
           startRune,
+          canvasId: String(hit.canvasId || ""),
+          produced: Boolean(hit.batchId || hit.doneImages > 0 || ["done", "running", "planned"].includes(String(hit.status || "").toLowerCase())),
+          decomposed: Boolean(resolvedEps.length > 0),
           storyCore: hit.storyCore || "",
           pacingReason: hit.pacingReason || "",
           episodes: resolvedEps,
@@ -2040,12 +2043,14 @@ export function createNovelPromoController({
         if (ov?.project?.id && !proj) {
           proj = await loadProjectDetail(ov.project.id, { force: true });
         }
+        const segMeta = (ov?.book?.segments || []).find((sg) => Number(sg.index) === segIdx) || null;
         const matchedEps = (ov?.episodes || []).filter((ep) =>
           (segIdx >= 0 && ep.segmentIndex === segIdx) ||
           (cleanLbl && ep.chapterLabel && (ep.chapterLabel === cleanLbl || cleanLbl.includes(ep.chapterLabel)))
         );
         if (matchedEps.length > 0) {
           const bId = matchedEps[0].batchId;
+          const histCanvasId = String(matchedEps[0].canvasId || segMeta?.canvasId || "");
           if (bId && xhsBatch?.refreshBatchDetail) {
             await xhsBatch.refreshBatchDetail(bId);
             const det = xhsBatch.getBatchDetail?.(bId);
@@ -2055,6 +2060,9 @@ export function createNovelPromoController({
             return {
               segmentIndex: segIdx,
               startRune,
+              canvasId: histCanvasId,
+              produced: true,
+              decomposed: true,
               storyCore: "",
               pacingReason: "",
               episodes: batchItems.length ? batchItems : matchedEps.map((me, i) => ({
@@ -2070,6 +2078,27 @@ export function createNovelPromoController({
               batchId: bId,
             };
           }
+          if (histCanvasId) {
+            return {
+              segmentIndex: segIdx,
+              startRune,
+              canvasId: histCanvasId,
+              produced: true,
+              decomposed: true,
+              episodes: [],
+              batchId: bId || "",
+            };
+          }
+        } else if (segMeta?.produced && segMeta?.canvasId) {
+          return {
+            segmentIndex: segIdx,
+            startRune,
+            canvasId: String(segMeta.canvasId || ""),
+            produced: true,
+            decomposed: Boolean(segMeta.decomposed),
+            episodes: [],
+            batchId: String(segMeta.batchId || ""),
+          };
         }
       } catch {
         // ignore overview fallback errors
@@ -2078,9 +2107,15 @@ export function createNovelPromoController({
     return null;
   }
 
-  // Synchronized Chapter Switch (#363): stashes outgoing chapter work, applies the new chapter slice,
-  // and updates ALL downstream nodes (Node 2 episodes, Node 3 Bible cast, Node 4 director batch, Node 5 video) together!
-  async function switchChapterSliceAndHydrateNodes(targetNode, sliceRes, { bookMeta = null, toastPrefix = "已切换至" } = {}) {
+  // Synchronized Chapter Switch (#363, #397, #398): stashes outgoing chapter work, checks whether the
+  // target chapter already has a historical canvas (auto-loading it unless forceRemake is explicitly true),
+  // and hydrates persisted decomposition + Bible + batch results cleanly!
+  async function switchChapterSliceAndHydrateNodes(targetNode, sliceRes, {
+    bookMeta = null,
+    toastPrefix = "已切换至",
+    forceRemake = false,
+    preferHistoricalCanvas = true,
+  } = {}) {
     if (!sliceRes) return;
     stashOutgoingChapterSnapshot();
 
@@ -2090,6 +2125,18 @@ export function createNovelPromoController({
     const segIdx = Number.isFinite(Number(sliceRes.segmentStart)) && Number(sliceRes.segmentStart) >= 0
       ? Number(sliceRes.segmentStart)
       : -1;
+
+    const snap = await findSavedSnapshotForSlice(bookId, pid, sliceRes);
+    // Default behavior (#398): if this chapter was already produced in another saved canvas, load that historical canvas directly unless user explicitly chose remake!
+    if (preferHistoricalCanvas && !forceRemake && snap?.canvasId && snap.canvasId !== state.docId && (snap.produced || snap.batchId) && typeof openCanvasById === "function") {
+      const opened = await openCanvasById(snap.canvasId);
+      if (opened !== false) {
+        if (toastPrefix) {
+          toast(`📂 ${sliceRes.label || `第 ${segIdx + 1} 章`}已制作过，已自动加载历史画布（如需重做可点「🔄 重新制作本章」）`);
+        }
+        return;
+      }
+    }
 
     applySliceResultToSourceNode(targetNode || bkNode || sNode, bookMeta, sliceRes);
     if (segIdx >= 0) {
@@ -2103,15 +2150,15 @@ export function createNovelPromoController({
       }
     }
 
-    const snap = await findSavedSnapshotForSlice(bookId, pid, sliceRes);
     const proj = pid ? projectsById.get(pid) : null;
 
-    if (snap && (snap.episodes?.length || snap.batchId || snap.chapterBible)) {
+    if (snap && (snap.episodes?.length || (!forceRemake && snap.batchId) || snap.chapterBible)) {
       if (sNode) {
         sNode.episodes = JSON.parse(JSON.stringify(snap.episodes || [])).map((ep, idx) => ({
           ...ep,
           index: idx,
           enabled: ep.enabled !== false,
+          ...(forceRemake ? { status: "pending" } : {}),
         }));
         sNode.aiStoryCore = String(snap.storyCore || "");
         sNode.aiPacingReason = String(snap.pacingReason || "");
@@ -2144,7 +2191,7 @@ export function createNovelPromoController({
         }
       }
       if (dNode) {
-        dNode.batchId = String(snap.batchId || "");
+        dNode.batchId = forceRemake ? "" : String(snap.batchId || "");
         state.activeBatchId = dNode.batchId;
         if (dNode.batchId && xhsBatch?.refreshBatchDetail) {
           void xhsBatch.refreshBatchDetail(dNode.batchId).then(() => renderWorkspace());
@@ -2152,7 +2199,15 @@ export function createNovelPromoController({
       }
       recordEdit(true);
       if (toastPrefix) {
-        toast(`${toastPrefix}：${sliceRes.label}（已同步恢复本章分集、设定与成片结果）`);
+        if (forceRemake) {
+          toast(`🔄 已进入「${sliceRes.label}」重新制作模式（已保留既有持久化拆解与老角色定妆）`);
+        } else if (snap.batchId || snap.produced) {
+          toast(`${toastPrefix}：${sliceRes.label}（已恢复本章历史制作成果；如需重做请点「🔄 重新制作本章」）`);
+        } else if (snap.episodes?.length) {
+          toast(`${toastPrefix}：${sliceRes.label}（已自动载入持久化拆解分集 ${snap.episodes.length} 集，无需重复拆解）`);
+        } else {
+          toast(`${toastPrefix}：${sliceRes.label}（已同步恢复本章设定）`);
+        }
       }
       return;
     }
@@ -2203,8 +2258,16 @@ export function createNovelPromoController({
     }
   }
 
-  async function activateProjectChapterEntry(ch) {
+  async function activateProjectChapterEntry(ch, { forceRemake = false } = {}) {
     if (!ch) return;
+    // Default behavior (#398): if this chapter already lives in a saved historical canvas, load that canvas directly unless user asked to remake.
+    if (!forceRemake && ch.canvasId && ch.canvasId !== state.docId && typeof openCanvasById === "function") {
+      const opened = await openCanvasById(ch.canvasId);
+      if (opened !== false) {
+        toast(`📂 已加载第 ${ch.seq} 章历史画布`);
+        return;
+      }
+    }
     const { bkNode, sNode } = getGraphNovelNodes();
     const bookId = String(bkNode?.bookId || sNode?.bookId || "").trim();
     const segIdx = Number.isFinite(Number(ch.segmentIndex)) && Number(ch.segmentIndex) >= 0
@@ -2217,7 +2280,7 @@ export function createNovelPromoController({
           segmentStart: segIdx,
           segmentEnd: segIdx,
         });
-        await switchChapterSliceAndHydrateNodes(bkNode || sNode, res, { toastPrefix: `已切换至第 ${ch.seq} 章` });
+        await switchChapterSliceAndHydrateNodes(bkNode || sNode, res, { toastPrefix: `已切换至第 ${ch.seq} 章`, forceRemake });
         return;
       } catch {
         // fall through to canvas jump if slice fails
@@ -4557,13 +4620,24 @@ export function createNovelPromoController({
           })()
         : null;
 
-      // Helper: resolve arbitrary selected chapters for visual multi-chapter queue (#369)
+      // Helper: resolve arbitrary selected chapters for visual multi-chapter queue (#369, #398)
       const getEffectiveSelectedSegments = () => {
         if (!cachedSegs || !cachedSegs.length) return [];
         const maxIdx = cachedSegs.length - 1;
         if (Array.isArray(node.selectedSegments) && node.selectedSegments.length > 0) {
           const clean = [...new Set(node.selectedSegments.map(Number).filter((x) => Number.isInteger(x) && x >= 0 && x <= maxIdx))].sort((a, b) => a - b);
           if (clean.length) return clean;
+        }
+        const projInit = getActiveProjectId() ? projectsById.get(getActiveProjectId()) : null;
+        const producedSet = new Set();
+        (projInit?.chapters || []).forEach((ch) => {
+          if (Number.isFinite(Number(ch.segmentIndex)) && (ch.batchId || ch.doneImages > 0 || ["done", "running", "planned"].includes(String(ch.status || "").toLowerCase()))) {
+            producedSet.add(Number(ch.segmentIndex));
+          }
+        });
+        const unproduced = cachedSegs.filter((sg) => !producedSet.has(sg.index)).map((sg) => sg.index);
+        if (unproduced.length) {
+          return unproduced.slice(0, 3);
         }
         const s0 = Math.max(0, Math.min(maxIdx, Number.isFinite(Number(node.multiStartSeg)) && Number(node.multiStartSeg) >= 0 ? Number(node.multiStartSeg) : curSegIdx));
         const s1 = Math.max(s0, Math.min(maxIdx, Number.isFinite(Number(node.multiEndSeg)) && Number(node.multiEndSeg) >= s0 ? Number(node.multiEndSeg) : Math.min(maxIdx, s0 + 2)));
@@ -4807,9 +4881,16 @@ export function createNovelPromoController({
 
         const projForMarks = getActiveProjectId() ? projectsById.get(getActiveProjectId()) : null;
         const adaptedSegMap = new Map();
+        const decomposedSegSet = new Set();
+        const producedSegSet = new Set();
         (projForMarks?.chapters || []).forEach((ch) => {
           if (Number.isFinite(Number(ch.segmentIndex))) {
-            adaptedSegMap.set(Number(ch.segmentIndex), ch.status || "analyzed");
+            const si = Number(ch.segmentIndex);
+            adaptedSegMap.set(si, ch.status || "analyzed");
+            if (Array.isArray(ch.episodes) && ch.episodes.length > 0) decomposedSegSet.add(si);
+            if (ch.batchId || ch.doneImages > 0 || ["done", "running", "planned"].includes(String(ch.status || "").toLowerCase())) {
+              producedSegSet.add(si);
+            }
           }
         });
 
@@ -4845,14 +4926,14 @@ export function createNovelPromoController({
         const chipGrid = el("div", { class: "pc-novel-multi-grid", role: "group", "aria-label": "点选多个章节加入自动连跑队列" },
           ...cachedSegs.map((sg) => {
             const isSel = selSet.has(sg.index);
-            const chSt = adaptedSegMap.get(sg.index) || "";
-            const isDone = chSt === "done";
+            const isDone = producedSegSet.has(sg.index);
+            const isDecomp = !isDone && decomposedSegSet.has(sg.index);
             const shortT = String(sg.title || `第${sg.index + 1}章`).replace(/^第\s*\d+\s*章\s*/, "").trim();
-            const chipLbl = `${isSel ? "☑ " : ""}${sg.index + 1}.${shortT ? shortT.slice(0, 6) : `第${sg.index + 1}章`}${isDone ? " ✓" : ""}`;
+            const chipLbl = `${isSel ? "☑ " : ""}${sg.index + 1}.${shortT ? shortT.slice(0, 6) : `第${sg.index + 1}章`}${isDone ? " ✓" : (isDecomp ? " 📝" : "")}`;
             return el("button", {
               type: "button",
               class: "pc-novel-ch-chip" + (isSel ? " is-selected" : "") + (isDone ? " is-done" : ""),
-              title: `${sg.title || `第 ${sg.index + 1} 章`}${isDone ? "（已完成，可勾选重跑）" : "（点击勾选/取消）"}`,
+              title: `${sg.title || `第 ${sg.index + 1} 章`}${isDone ? "（已制作，默认自动跳过避免重做；若需重做请勾选下方「重新制作」）" : (isDecomp ? "（已拆解分集，将直接复用拆解结果）" : "（点击勾选/取消）")}`,
               onClick: () => {
                 const next = new Set(selSet);
                 if (next.has(sg.index)) next.delete(sg.index);
@@ -4880,6 +4961,9 @@ export function createNovelPromoController({
         autoRefChk.addEventListener("change", () => { node.autoCharRefs = autoRefChk.checked; recordEdit(false); });
         const autoVoiceChk = el("input", { type: "checkbox", checked: node.autoVoices !== false });
         autoVoiceChk.addEventListener("change", () => { node.autoVoices = autoVoiceChk.checked; recordEdit(false); });
+        const forceRemakeChk = el("input", { type: "checkbox", checked: Boolean(node.forceRemake) });
+        forceRemakeChk.addEventListener("change", () => { node.forceRemake = forceRemakeChk.checked; recordEdit(false); });
+        const selectedProducedCnt = selList.filter((i) => producedSegSet.has(i)).length;
 
         activeModeControls = el("div", {
           class: "col",
@@ -4894,10 +4978,14 @@ export function createNovelPromoController({
                 type: "button",
                 class: "pc-link-btn",
                 style: { fontSize: "10.5px" },
-                title: "一键勾选尚未完成的后续章节（最多 10 章）",
+                title: "一键勾选尚未制作的后续章节（自动跳过已制作章节，避免重复制作）",
                 onClick: () => {
-                  const unadapted = cachedSegs.filter((sg) => adaptedSegMap.get(sg.index) !== "done").slice(0, 10).map((sg) => sg.index);
-                  applySelectedSegments(unadapted.length ? unadapted : cachedSegs.slice(0, 3).map((sg) => sg.index));
+                  const unproduced = cachedSegs.filter((sg) => !producedSegSet.has(sg.index)).slice(0, 10).map((sg) => sg.index);
+                  if (!unproduced.length) {
+                    toast("当前全部章节均已制作过（如需重做可手动勾选章节并开启「允许重新制作」）");
+                    return;
+                  }
+                  applySelectedSegments(unproduced);
                 },
               }, "选未做"),
               el("button", {
@@ -4935,14 +5023,18 @@ export function createNovelPromoController({
                 : null),
           el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap" } },
             el("label", { class: "pc-comic-param-chk", style: { fontSize: "11px" } }, autoRefChk, el("span", null, "缺图自动定妆（人/物/景）")),
-            el("label", { class: "pc-comic-param-chk", style: { fontSize: "11px" } }, autoVoiceChk, el("span", null, "新角自动配声"))
+            el("label", { class: "pc-comic-param-chk", style: { fontSize: "11px" } }, autoVoiceChk, el("span", null, "新角自动配声")),
+            el("label", { class: "pc-comic-param-chk", style: { fontSize: "11px" }, title: "默认自动跳过已制作过的章节（如全部已做则直接加载历史画布）；仅在明确勾选此项时才重做" }, forceRemakeChk, el("span", null, "允许重做已制作章节"))
           ),
+          selectedProducedCnt > 0 && !node.forceRemake ? el("div", { class: "muted", style: { fontSize: "10.5px", color: "var(--accent)" } },
+            `🛡️ 已选队列中有 ${selectedProducedCnt} 章已制作过：默认自动跳过（若全已做则直接加载历史画布）`
+          ) : null,
           el("div", { class: "row", style: { gap: "5px", alignItems: "center", flexWrap: "wrap" } },
             el("button", {
               type: "button",
               class: "btn btn-sm",
               disabled: selList.length === 0,
-              title: "一次通读所选多章并自动挂接上一章作只读衔接锚点，让 AI 统一提出跨章新增造型、分章造型调度表与衔接校对提醒 (#373)",
+              title: "自动先完成未拆解章节的分集拆解并保存，再仅针对出镜角色/道具/场景设计跨章圣经与造型 (#373, #397)",
               onClick: () => {
                 void openMultiChapterBiblePlanModal({
                   bookNode: node,
@@ -4962,12 +5054,13 @@ export function createNovelPromoController({
                       autoCharacterRefs: node.autoCharRefs !== false,
                       autoDesignVoices: node.autoVoices !== false,
                       autoRenderVideo: Boolean(latestTopo.vid),
+                      forceRemake: Boolean(node.forceRemake),
                       openTheater: false,
                     });
                   },
                 });
               },
-            }, selList.length ? `🎭 角色与造型规划 (${selList.length}章)` : "🎭 角色与定妆工作台"),
+            }, selList.length ? `🎭 拆解并规划圣经 (${selList.length}章)` : "🎭 角色与定妆工作台"),
             el("button", {
               type: "button",
               class: "btn btn-sm btn-primary",
@@ -4993,6 +5086,7 @@ export function createNovelPromoController({
                       autoCharacterRefs: node.autoCharRefs !== false,
                       autoDesignVoices: node.autoVoices !== false,
                       autoRenderVideo: Boolean(latestTopo.vid),
+                      forceRemake: Boolean(node.forceRemake),
                       openTheater: false,
                     });
                   },
@@ -5006,7 +5100,7 @@ export function createNovelPromoController({
               type: "button",
               class: "pc-link-btn",
               style: { fontSize: "10.5px", flexShrink: "0" },
-              title: "若已校对过这几章原文，可跳过校对台立即开始自动连跑",
+              title: "若已校对过这几章原文，可跳过校对台立即开始自动连跑（默认跳过已制作章节）",
               onClick: () => {
                 if (!topo.hasCoreChain) {
                   autoWireDownstreamPipeline({ includeVideo: true });
@@ -5020,6 +5114,7 @@ export function createNovelPromoController({
                   autoCharacterRefs: node.autoCharRefs !== false,
                   autoDesignVoices: node.autoVoices !== false,
                   autoRenderVideo: Boolean(latestTopo.vid),
+                  forceRemake: Boolean(node.forceRemake),
                   openTheater: false,
                 });
               },
@@ -5092,13 +5187,41 @@ export function createNovelPromoController({
               style: { flex: "1" },
               title: "集中查看本书已做章节数，并连续播放检阅全部 MP4 视频成片 (#361)",
               onClick: () => { void openNovelSeriesTheaterModal(); },
-            }, isApDone ? "🎬 检阅连跑成片" : "🎬 剧集检阅")
+            }, isApDone ? "🎬 检阅连跑成片" : "🎬 剧集检阅"),
+            dNode?.batchId ? el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              title: "当前章已加载历史制作成片；仅当您明确需要覆盖重做时点击此按钮开启重新制作 (#398)",
+              onClick: async () => {
+                if (!node.bookId || curSegIdx < 0) {
+                  dNode.batchId = "";
+                  state.activeBatchId = "";
+                  recordEdit(true);
+                  toast("🔄 已切换至重新制作模式，可修改分集或重新出图");
+                  return;
+                }
+                try {
+                  const res = await api("POST", `/api/canvas/novel/books/${encodeURIComponent(node.bookId)}/slice`, {
+                    mode: "segments",
+                    segmentStart: curSegIdx,
+                    segmentEnd: curSegIdx,
+                  });
+                  await switchChapterSliceAndHydrateNodes(node, res, {
+                    toastPrefix: "已切换至",
+                    forceRemake: true,
+                    preferHistoricalCanvas: false,
+                  });
+                } catch (e) {
+                  toast(e?.message || "切换重新制作模式失败");
+                }
+              },
+            }, "🔄 重新制作") : null
           ),
           el("button", {
             type: "button",
             class: "btn btn-sm",
             style: { width: "100%" },
-            title: "打开三合一「角色与定妆工作台」：顶部切换章节/全部卡片、默认 AI 规划 3 章、仅出本章定妆图，右侧常驻 AI 服化造型顾问 (#386)",
+            title: "打开三合一「角色与定妆工作台」：自动先完成未拆解章节的剧情拆解并保存，再基于真实出镜分集设计跨章圣经与造型 (#386, #397)",
             onClick: () => {
               void openMultiChapterBiblePlanModal({
                 bookNode: node,
@@ -5106,7 +5229,7 @@ export function createNovelPromoController({
                 segmentIndices: [],
               });
             },
-          }, "🎭 打开角色与定妆工作台（规划 + 顾问 + 定妆）")
+          }, "🎭 拆解 & 角色定妆工作台（先拆解再建圣经）")
         );
       }
 
@@ -9164,6 +9287,7 @@ export function createNovelPromoController({
     autoCharacterRefs = true,
     autoDesignVoices = true,
     autoRenderVideo = null,
+    forceRemake = false,
     openTheater = true,
   } = {}) {
     const { bkNode, sNode, bNode, dNode } = getGraphNovelNodes();
@@ -9201,6 +9325,7 @@ export function createNovelPromoController({
       autoCharacterRefs: Boolean(autoCharacterRefs),
       autoDesignVoices: Boolean(autoDesignVoices),
       autoRenderVideo: effAutoRenderVideo,
+      forceRemake: Boolean(forceRemake),
       videoConfig: vNode ? {
         audioEngine: vNode.audioEngine || "auto",
         presentationMode: vNode.presentationMode || "webtoon_cinema",
@@ -9216,6 +9341,35 @@ export function createNovelPromoController({
       } : undefined,
     };
     const res = await api("POST", "/api/canvas/novel/autopilot/start", payload);
+    // Default duplicate-production guard (#398): if all requested chapters are already produced,
+    // load the existing historical canvas instead of re-producing!
+    if (res?.alreadyProduced) {
+      const histCid = String(res.existingCanvasId || "").trim();
+      if (histCid && histCid !== state.docId && typeof openCanvasById === "function") {
+        await openCanvasById(histCid);
+        toast("📂 所选章节已制作过，已自动加载历史画布（如需重做请勾选「允许重做已制作章节」）");
+        return res;
+      }
+      const firstExistingSeg = Array.isArray(res.skippedProducedSegments) && res.skippedProducedSegments.length
+        ? Number(res.skippedProducedSegments[0])
+        : -1;
+      if (firstExistingSeg >= 0 && effBookId) {
+        try {
+          const sl = await api("POST", `/api/canvas/novel/books/${encodeURIComponent(effBookId)}/slice`, {
+            mode: "segments",
+            segmentStart: firstExistingSeg,
+            segmentEnd: firstExistingSeg,
+          });
+          await switchChapterSliceAndHydrateNodes(bkNode || sNode, sl, {
+            toastPrefix: "已加载历史章节",
+            forceRemake: false,
+            preferHistoricalCanvas: true,
+          });
+        } catch {}
+      }
+      toast(res.message || "所选章节已制作过，已恢复历史制作结果（如需重做请勾选「允许重做已制作章节」）");
+      return res;
+    }
     if (res?.session) {
       activeAutopilotSession = res.session;
     }
@@ -9229,7 +9383,12 @@ export function createNovelPromoController({
     if (typeof saveCanvas === "function") {
       void saveCanvas({ silent: true, auto: true });
     }
-    toast(`🤖 已在当前画布启动多章自动连跑（共 ${res?.totalChapters || 1} 章），右侧各节点将逐章实时推进！`);
+    const skippedList = Array.isArray(res?.skippedProducedSegments) ? res.skippedProducedSegments : [];
+    if (skippedList.length > 0) {
+      toast(`🤖 已自动跳过 ${skippedList.length} 个已制作章节（第 ${skippedList.map((x) => x + 1).join("、")} 章），本次仅连跑未完成的 ${res?.totalChapters || 1} 章！`);
+    } else {
+      toast(`🤖 已在当前画布启动多章自动连跑（共 ${res?.totalChapters || 1} 章），右侧各节点将逐章实时推进！`);
+    }
     if (openTheater) {
       void openNovelSeriesTheaterModal();
     }
@@ -9767,11 +9926,19 @@ export function createNovelPromoController({
 
     const computeDefault3Segments = () => {
       if (!allSegs.length) return [];
-      const base = (typeof curViewScope === "number" && curViewScope >= 0 && curViewScope < allSegs.length)
-        ? curViewScope
-        : (activeSegIdx >= 0 && activeSegIdx < allSegs.length
-            ? activeSegIdx
-            : (allSegs.find((sg) => !sg.adapted)?.index ?? 0));
+      const isProd = (sg) => Boolean(sg?.produced || sg?.adapted);
+      const unproducedSegs = allSegs.filter((sg) => !isProd(sg));
+      if (typeof curViewScope === "number" && curViewScope >= 0 && curViewScope < allSegs.length) {
+        const picked = [];
+        for (let i = curViewScope; i < allSegs.length && picked.length < 3; i++) {
+          if (!isProd(allSegs[i]) || i === curViewScope) picked.push(i);
+        }
+        if (picked.length) return picked;
+      }
+      if (unproducedSegs.length) {
+        return unproducedSegs.slice(0, 3).map((sg) => sg.index);
+      }
+      const base = (activeSegIdx >= 0 && activeSegIdx < allSegs.length ? activeSegIdx : 0);
       const arr = [];
       for (let i = base; i < Math.min(allSegs.length, base + 3); i++) arr.push(i);
       return arr;
@@ -9930,11 +10097,11 @@ export function createNovelPromoController({
           const bisectHint = scanBisectCount > 0 ? `（已自动二分降级 ${scanBisectCount} 次防超时）` : "";
           const statsHint = scanLiveStats ? ` · ${scanLiveStats}` : "";
           if (chunkElapsed < 4) {
-            stageEl.textContent = `① 正在分段扫描 ${chunkLabel}，携带前序角色库与只读衔接锚点…${statsHint}${bisectHint}`;
+            stageEl.textContent = `① 正在先完成 ${chunkLabel} 剧情拆解（已存拆解自动复用）并持久化，随后过滤出镜主体…${statsHint}${bisectHint}`;
           } else if (chunkElapsed < 20) {
-            stageEl.textContent = `② 正在抽取 ${chunkLabel} 人物/造型调度、道具真名与章末状态快照…${statsHint}${bisectHint}`;
+            stageEl.textContent = `② 正在基于 ${chunkLabel} 已拆解分集大纲，精准抽取真实出镜角色、多造型与核心场景…${statsHint}${bisectHint}`;
           } else {
-            stageEl.textContent = `③ 当前批次（${chunkLabel}）模型深度推理中（本批已等 ${chunkElapsed}s，超时会自动二分单章精简重试）…${statsHint}${bisectHint}`;
+            stageEl.textContent = `③ 当前批次（${chunkLabel}）模型推理中（本批已等 ${chunkElapsed}s，超时自动二分单章精简重试）…${statsHint}${bisectHint}`;
           }
         }
         if (fillEl) {
@@ -9961,6 +10128,8 @@ export function createNovelPromoController({
       let accumulatedPlan = null;
       let curAnchor = resolveAnchorIndex();
       let totalWindowsScanned = 0;
+      let totalNewlyDecomposed = 0;
+      let totalReusedDecomposed = 0;
       let lastModel = "";
       try {
         while (queue.length > 0) {
@@ -9974,7 +10143,7 @@ export function createNovelPromoController({
 
           const ctrl = new AbortController();
           scanAbortCtrl = ctrl;
-          // 220s per 1~2 chapter micro-batch so backend has full budget for bisection + compact retry
+          // 220s per 1~2 chapter micro-batch so backend has full budget for decompose-first + bisection + compact retry
           const chunkTimeoutId = setTimeout(() => {
             try { ctrl.abort(new Error("client_timeout")); } catch {}
           }, 220000);
@@ -9991,6 +10160,10 @@ export function createNovelPromoController({
                 segmentIndices: chunk,
                 anchorSegmentIndex: curAnchor,
                 carryPlan: accumulatedPlan || undefined,
+                ensureDecomposed: true,
+                narrativePov: sNode?.narrativePov || bNode?.narrativePov || "first_person",
+                adaptStyle: sNode?.adaptStyle || "viral_hook",
+                direction: sNode?.direction || "",
                 modelRef: scanModelRef,
               }),
               signal: ctrl.signal,
@@ -10004,6 +10177,24 @@ export function createNovelPromoController({
             if (!res?.plan) throw new Error("未返回有效跨章规划结果");
             accumulatedPlan = res.plan;
             totalWindowsScanned += Number(res?.windowsScanned || 1);
+            totalNewlyDecomposed += Array.isArray(res?.decomposedSummary?.newlyDecomposedSegments) ? res.decomposedSummary.newlyDecomposedSegments.length : 0;
+            totalReusedDecomposed += Array.isArray(res?.decomposedSummary?.reusedSegments) ? res.decomposedSummary.reusedSegments.length : 0;
+            if (res?.project?.id) {
+              projectsById.set(res.project.id, res.project);
+              if (bkNode) bkNode.projectId = res.project.id;
+              if (sNode) sNode.projectId = res.project.id;
+              if (bNode) bNode.projectId = res.project.id;
+              // Sync active chapter's persisted decomposition right onto Node 2 if empty!
+              if (sNode && activeSegIdx >= 0 && (!Array.isArray(sNode.episodes) || !sNode.episodes.length)) {
+                const actCh = (res.project.chapters || []).find((c) => Number(c.segmentIndex) === activeSegIdx);
+                if (actCh && Array.isArray(actCh.episodes) && actCh.episodes.length) {
+                  sNode.episodes = JSON.parse(JSON.stringify(actCh.episodes)).map((ep, i) => ({ ...ep, index: i, enabled: ep.enabled !== false }));
+                  sNode.aiStoryCore = actCh.storyCore || "";
+                  sNode.aiPacingReason = actCh.pacingReason || "";
+                  recordEdit(false);
+                }
+              }
+            }
             if (res?.model) lastModel = res.model;
             curAnchor = chunk[chunk.length - 1];
             completedBatches += 1;
@@ -10048,7 +10239,10 @@ export function createNovelPromoController({
           windowsScanned: totalWindowsScanned,
         };
         const totalLooks = (plan.characters || []).reduce((n, c) => n + (c.proposedLooks?.length || 0), 0);
-        toast(`✨ AI 跨章角色与造型规划完成（${sel.length} 章 · ${totalWindowsScanned} 批滚动 · 耗时 ${lastScanMeta.elapsedSec}s）：${plan.characters?.length || 0} 人物 · ${totalLooks} 套新造型建议`);
+        const decompHint = (totalNewlyDecomposed > 0 || totalReusedDecomposed > 0)
+          ? ` · 拆解(新拆${totalNewlyDecomposed}/复用${totalReusedDecomposed}章)`
+          : "";
+        toast(`✨ 先拆解后建圣经完成（${sel.length} 章${decompHint} · 耗时 ${lastScanMeta.elapsedSec}s）：${plan.characters?.length || 0} 人物 · ${totalLooks} 套新造型`);
       } catch (e) {
         if (myRunSeq !== scanRunSeq) return;
         const errMsg = e?.message || "跨章扫描失败，请重试";
@@ -10251,7 +10445,7 @@ export function createNovelPromoController({
             color: isSel ? "#fff" : "var(--ink)",
             borderColor: isSel ? "var(--accent)" : (isAnc ? "rgba(45, 134, 89, 0.5)" : "var(--line)"),
           },
-          title: `${sg.title}${isAnc ? "（当前只读衔接锚点）" : ""}`,
+          title: `${sg.title}${isAnc ? "（当前只读衔接锚点）" : ""}${sg.produced || sg.adapted ? " · ✓已制作" : (sg.decomposed ? ` · 📝已拆解(${sg.decomposedEpisodeCount || sg.episodeCount || 1}集)` : " · 未拆解")}`,
           onClick: () => {
             if (scanning) return;
             userCustomizedSegs = true;
@@ -10261,7 +10455,7 @@ export function createNovelPromoController({
             paintHeader();
             paintTopBar();
           },
-        }, `${isAnc ? "🔒" : ""}${sg.index + 1}`));
+        }, `${isAnc ? "🔒" : ""}${sg.index + 1}${sg.produced || sg.adapted ? "✓" : (sg.decomposed ? "📝" : "")}`));
       });
 
       const quickDefault3Btn = el("button", {
@@ -11118,8 +11312,8 @@ export function createNovelPromoController({
       return;
     }
 
-    // Default start = first unadapted chapter (or current node segment if unadapted)
-    const firstUnadapted = segs.find((sg) => !sg.adapted)?.index ?? 0;
+    // Default start = first unproduced chapter (#398)
+    const firstUnadapted = segs.find((sg) => !sg.produced && !sg.adapted)?.index ?? 0;
     let startIdx = firstUnadapted;
     let endIdx = Math.min(segs.length - 1, startIdx + 2); // default 3 chapters batch!
 
@@ -11127,13 +11321,13 @@ export function createNovelPromoController({
       ...segs.map((sg) => el("option", {
         value: String(sg.index),
         selected: sg.index === startIdx,
-      }, `${sg.title}${sg.hasVideo ? " ✓已出片" : (sg.adapted ? " · 已做漫剧" : "")}`))
+      }, `${sg.title}${sg.hasVideo ? " ✓已出片" : (sg.produced || sg.adapted ? " · ✓已制作" : (sg.decomposed ? " · 📝已拆解" : ""))}`))
     );
     const endSel = el("select", { class: "select", style: { flex: "1" } },
       ...segs.map((sg) => el("option", {
         value: String(sg.index),
         selected: sg.index === endIdx,
-      }, `${sg.title}${sg.hasVideo ? " ✓已出片" : (sg.adapted ? " · 已做漫剧" : "")}`))
+      }, `${sg.title}${sg.hasVideo ? " ✓已出片" : (sg.produced || sg.adapted ? " · ✓已制作" : (sg.decomposed ? " · 📝已拆解" : ""))}`))
     );
     const countBadge = el("span", { class: "badge badge-accent mono" }, "");
     const syncRangeSummary = () => {
@@ -11156,6 +11350,7 @@ export function createNovelPromoController({
 
     const charRefChk = el("input", { type: "checkbox", checked: true });
     const voiceChk = el("input", { type: "checkbox", checked: true });
+    const forceRemakeChk = el("input", { type: "checkbox", checked: false });
 
     const curStyle = resolveCanonicalNovelStyle(bNode, dNode) || overview?.project?.style || "";
     const body = el("div", { class: "col", style: { gap: "12px", minWidth: "min(560px, 92vw)" } },
@@ -11185,6 +11380,10 @@ export function createNovelPromoController({
         el("label", { class: "pc-comic-param-chk", style: { fontSize: "12.5px" } },
           voiceChk,
           el("span", null, "新登场角色由 AI 自动匹配年龄/性格声线（100% 保留你已设定的角色与旁白声线）")
+        ),
+        el("label", { class: "pc-comic-param-chk", style: { fontSize: "12.5px" } },
+          forceRemakeChk,
+          el("span", null, "允许重新制作已完成章节（默认自动跳过已制作章节；若所选全已做则直接加载历史画布）")
         )
       )
     );
@@ -11209,6 +11408,7 @@ export function createNovelPromoController({
                 style: curStyle,
                 autoCharacterRefs: charRefChk.checked,
                 autoDesignVoices: voiceChk.checked,
+                forceRemake: forceRemakeChk.checked,
                 openTheater: false,
               });
               if (typeof onStarted === "function") onStarted(res);
@@ -11235,6 +11435,7 @@ export function createNovelPromoController({
             style: curStyle,
             autoCharacterRefs: charRefChk.checked,
             autoDesignVoices: voiceChk.checked,
+            forceRemake: forceRemakeChk.checked,
             openTheater: false,
           });
           if (typeof onStarted === "function") onStarted(res);
@@ -11773,9 +11974,11 @@ export function createNovelPromoController({
                 el("strong", { style: { fontSize: "12.5px" } }, chTitle),
                 sg.hasVideo
                   ? el("span", { class: "badge badge-ok pc-novel-mini-badge" }, "✓ 已出成片")
-                  : (sg.adapted
+                  : ((sg.produced || sg.adapted)
                       ? el("span", { class: "badge badge-accent pc-novel-mini-badge" }, `🎨 已做 ${sg.episodeCount || 1} 集`)
-                      : el("span", { class: "badge pc-novel-mini-badge", style: { opacity: "0.65" } }, "○ 未制作"))
+                      : (sg.decomposed
+                          ? el("span", { class: "badge pc-novel-mini-badge" }, `📝 已拆解 ${sg.decomposedEpisodeCount || sg.episodeCount || 1} 集`)
+                          : el("span", { class: "badge pc-novel-mini-badge", style: { opacity: "0.65" } }, "○ 未制作")))
               ),
               el("span", { class: "muted mono", style: { fontSize: "11px" } }, `${sg.runeCount || 0} 字`)
             ),
@@ -11816,18 +12019,35 @@ export function createNovelPromoController({
                 },
               }, "🗑") : null,
               sg.canvasId && typeof openCanvasById === "function"
-                ? el("button", {
-                    type: "button",
-                    class: "btn btn-sm",
-                    onClick: async () => {
-                      closeTheater();
-                      await openCanvasById(sg.canvasId);
-                    },
-                  }, "画布")
+                ? el("div", { class: "row", style: { gap: "4px" } },
+                    el("button", {
+                      type: "button",
+                      class: "btn btn-sm btn-primary",
+                      title: "默认加载本章已制作的历史画布 (#398)",
+                      onClick: async () => {
+                        closeTheater();
+                        await openCanvasById(sg.canvasId);
+                      },
+                    }, "📂 历史画布"),
+                    el("button", {
+                      type: "button",
+                      class: "btn btn-sm",
+                      title: "显式要求重新制作本章（保留全书老角色定妆与配音）(#398)",
+                      onClick: () => {
+                        void startNovelMultiChapterAutopilot({
+                          bookId: data?.bookId || qBookId,
+                          segmentStart: sg.index,
+                          segmentEnd: sg.index,
+                          forceRemake: true,
+                          openTheater: false,
+                        }).then(() => fetchFreshOverview({ preserveVideoPlayback: false }));
+                      },
+                    }, "🔄 重做")
+                  )
                 : el("button", {
                     type: "button",
                     class: "btn btn-sm",
-                    title: "单独启动此章 AI 全自动出片",
+                    title: "单独启动此章 AI 全自动出片（自动复用已存拆解分集）",
                     onClick: () => {
                       void startNovelMultiChapterAutopilot({
                         bookId: data?.bookId || qBookId,
