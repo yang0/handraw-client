@@ -6,7 +6,7 @@ import {
   parseChapterSeqFromSlice,
   resolveRealBibleForBook,
 } from "./canvas-novel-promo.js";
-import { randomFreeStyleCode, resourceName } from "./studio-controls.js";
+import { openResourceDialog, randomFreeStyleCode, resourceName } from "./studio-controls.js";
 
 const ARCHITECT_PRESETS = [
   {
@@ -1355,15 +1355,63 @@ export function createCanvasArchitectController({
       ? normalizeRecommendedStyles([{ id: activeNovelStyleId, name: formatStyleDisplayLabel(activeNovelStyleId) }], catalog)
       : recs;
 
+    const catalogStyles = Array.isArray(catalog?.styles) ? catalog.styles : [];
+    const applyProposalStylePick = (pickedId) => {
+      const code = String(pickedId || "").trim();
+      if (!code) return;
+      const stObj = findStyleObjById(code);
+      const nextRec = {
+        id: code,
+        name: stObj ? resourceName(stObj) : code,
+        image: stObj?.image || "",
+        reason: "用户创建前手动指定画风",
+      };
+      const prevRecs = Array.isArray(proposal.recommendedStyles) ? proposal.recommendedStyles : [];
+      const restRecs = prevRecs.filter((r) => String(r?.id || r || "").trim().toUpperCase() !== code.toUpperCase());
+      proposal.recommendedStyles = [nextRec, ...restRecs];
+      nodes.forEach((n) => {
+        if (n.type === "batch_runner" || n.type === "generate" || n.type === "novel_director") {
+          n.style1 = code;
+          n.styleUserPicked = true;
+        } else if (n.type === "novel_bible") {
+          n.style = code;
+          n.styleUserPicked = true;
+        } else if (n.type === "parameter" && n.parameter === "style1") {
+          if (Array.isArray(n.values) && n.values.length) {
+            const first = n.values[0];
+            if (typeof first === "object" && first) n.values[0] = { ...first, style1: code };
+            else n.values[0] = code;
+          } else {
+            n.values = [code];
+          }
+        }
+      });
+      paint();
+    };
+
     const stylesRow = (!isRefactor && !showNovelPicker && displayRecs.length)
       ? el("div", { class: "pc-architect-styles-row" },
           el("span", { class: "muted", style: { fontSize: "11.5px", flexShrink: "0" } }, "🎨 预配画风："),
-          ...displayRecs.slice(0, 3).map((rc, i) => el("span", {
+          ...displayRecs.slice(0, 3).map((rc, i) => el("button", {
+            type: "button",
             class: "pc-architect-style-chip" + (i === 0 ? " is-primary" : ""),
-            title: rc.reason || "",
+            style: { cursor: "pointer" },
+            title: `${rc.reason ? rc.reason + " · " : ""}点击打开画风图鉴弹窗切换画风`,
+            onClick: () => {
+              openResourceDialog({
+                title: "选择工作流画风",
+                items: catalogStyles,
+                selected: rc.id || "",
+                allowRandom: true,
+                createKind: "style",
+                empty: "",
+                onPick: applyProposalStylePick,
+              });
+            },
           },
             rc.image ? el("img", { src: packImg(rc.image, 64), alt: "" }) : null,
-            el("span", null, `${rc.id} ${rc.name !== rc.id ? rc.name : ""}`.trim())
+            el("span", null, `${rc.id} ${rc.name !== rc.id ? rc.name : ""}`.trim()),
+            i === 0 ? el("span", { class: "muted", style: { fontSize: "10.5px", marginLeft: "2px" } }, "切换 ▾") : null
           ))
         )
       : null;
@@ -1495,48 +1543,65 @@ export function createCanvasArchitectController({
         }
       }
 
-      // Auto-inherited previous-chapter style bar + manual adjustment dropdown (#345)
+      // Auto-inherited previous-chapter style bar + unified visual style picker modal (#345, #400)
       const histStyle = String(selectedBook?.history?.style || "").trim();
-      const catalogStyles = Array.isArray(catalog?.styles) ? catalog.styles : [];
       const activeRec = displayRecs[0] || null;
-      const hasActiveInCatalog = catalogStyles.some((s) => String(s.number || "").toUpperCase() === activeNovelStyleId.toUpperCase());
-      const styleSel = el("select", {
-        class: "select select-sm",
-        style: { maxWidth: "240px", minWidth: "160px" },
-        title: "手动切换整套小说漫剧的统一画风",
+      const activeStyleObj = findStyleObjById(activeNovelStyleId);
+      const activeStyleThumb = activeStyleObj?.image || activeRec?.image || "";
+      const activeStyleLabel = activeNovelStyleId ? formatStyleDisplayLabel(activeNovelStyleId) : "点击选择画风";
+
+      const openNovelStyleModal = () => {
+        openResourceDialog({
+          title: "选择漫剧统一画风",
+          items: catalogStyles,
+          selected: activeNovelStyleId,
+          allowRandom: true,
+          createKind: "style",
+          empty: "",
+          onPick: (picked) => {
+            const nextCode = String(picked || "").trim();
+            if (!nextCode) return;
+            selectedNovelStyle = nextCode;
+            selectedNovelStyleSource = (histStyle && nextCode.toUpperCase() === histStyle.toUpperCase()) ? "inherited" : "manual";
+            paint();
+          },
+        });
+      };
+
+      const stylePickerBtn = el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        style: {
+          display: "inline-flex",
+          alignItems: "center",
+          gap: "7px",
+          padding: "4px 10px 4px 6px",
+          maxWidth: "280px",
+          background: "var(--card, #fff)",
+          borderColor: "color-mix(in srgb, var(--accent) 42%, var(--line))",
+        },
+        title: "打开全站画风图鉴弹窗，按缩略图/分类/关键词选择统一画风",
+        onClick: openNovelStyleModal,
       },
-        (!hasActiveInCatalog && activeNovelStyleId)
-          ? el("option", { value: activeNovelStyleId, selected: true }, formatStyleDisplayLabel(activeNovelStyleId))
-          : null,
-        ...catalogStyles.map((s) => {
-          const code = String(s.number || "").trim();
-          const nm = resourceName(s);
-          const lbl = nm && nm !== code ? `${code} · ${nm}` : code;
-          return el("option", {
-            value: code,
-            selected: code.toUpperCase() === activeNovelStyleId.toUpperCase(),
-          }, lbl);
-        })
+        activeStyleThumb
+          ? el("img", {
+              src: packImg(activeStyleThumb, 64),
+              alt: "",
+              style: { width: "22px", height: "22px", borderRadius: "50%", objectFit: "cover", border: "1px solid var(--line)", flexShrink: "0" },
+            })
+          : el("span", { style: { fontSize: "13px", flexShrink: "0" } }, "🎨"),
+        el("span", { style: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontWeight: "600", fontSize: "12px" } }, activeStyleLabel),
+        el("span", { class: "muted", style: { fontSize: "11px", flexShrink: "0" } }, "切换 ▾")
       );
-      styleSel.addEventListener("change", () => {
-        selectedNovelStyle = styleSel.value;
-        selectedNovelStyleSource = (histStyle && styleSel.value.toUpperCase() === histStyle.toUpperCase()) ? "inherited" : "manual";
-        paint();
-      });
 
       const styleRow = el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap", paddingTop: "2px" } },
         el("span", { class: "muted", style: { fontSize: "11.5px", fontWeight: "600", flexShrink: "0" } }, "🎨 漫剧画风："),
-        activeRec?.image ? el("img", {
-          src: packImg(activeRec.image, 64),
-          alt: "",
-          style: { width: "22px", height: "22px", borderRadius: "50%", objectFit: "cover", border: "1px solid var(--line)" },
-        }) : null,
-        styleSel,
+        stylePickerBtn,
         (selectedNovelStyleSource === "inherited" && histStyle)
-          ? el("span", { class: "badge badge-accent", style: { fontSize: "11px" } }, `✓ 已自动沿用前章画风（可手动调整）`)
+          ? el("span", { class: "badge badge-accent", style: { fontSize: "11px" } }, `✓ 已自动沿用前章画风（可点击切换）`)
           : (selectedNovelStyleSource === "manual"
               ? el("span", { class: "badge", style: { fontSize: "11px" } }, "✏️ 已手动调整")
-              : el("span", { class: "muted", style: { fontSize: "11px" } }, "默认推荐画风（可手动切换）")),
+              : el("span", { class: "muted", style: { fontSize: "11px" } }, "默认推荐画风（点击画风弹窗切换）")),
         (histStyle && activeNovelStyleId.toUpperCase() !== histStyle.toUpperCase())
           ? el("button", {
               type: "button",
