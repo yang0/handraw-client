@@ -741,21 +741,21 @@ export function openAuthPromptModal({
             el("span", { class: "auth-gate-perk-ico", "aria-hidden": "true" }, "🎁"),
             el("div", { class: "col", style: { gap: "1px" } },
               el("strong", null, "注册即享免费额度"),
-              el("span", { class: "muted" }, "每日签到领社区积分，免费体验手绘生图")
+              el("span", { class: "muted" }, "每日签到领积分，免费体验手绘生图")
             )
           ),
           el("div", { class: "auth-gate-perk" },
             el("span", { class: "auth-gate-perk-ico", "aria-hidden": "true" }, "🎨"),
-            el("div", { class: "col", style: { gap: "1px" } },
+            el("div", { class: "col", style: { gap: "2px" } },
               el("strong", null, "370+ 画风与云同步"),
-              el("span", { class: "muted" }, "多端同步自建画风、生图配方与灵感收藏")
+              el("span", { class: "muted" }, "多端同步画风、生图配方与灵感收藏")
             )
           ),
           el("div", { class: "auth-gate-perk" },
             el("span", { class: "auth-gate-perk-ico", "aria-hidden": "true" }, "🔒"),
-            el("div", { class: "col", style: { gap: "1px" } },
+            el("div", { class: "col", style: { gap: "2px" } },
               el("strong", null, "作品默认存本机"),
-              el("span", { class: "muted" }, "设备码无密授权，生成的原图留在你电脑里")
+              el("span", { class: "muted" }, "浏览器无密授权，生成原图留在本机")
             )
           )
         ),
