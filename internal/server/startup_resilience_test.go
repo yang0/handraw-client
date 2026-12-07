@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -242,5 +243,296 @@ func TestNovelAnalyzeResilientJSONParsingAndRetry(t *testing.T) {
 	}
 	if !strings.Contains(string(cssRaw), ".toast-error-msg") {
 		t.Errorf("web/css/app.css must style .toast-error-msg with selectable/scrollable text")
+	}
+}
+
+// TestNovelNodeRenderersRuntimeNoReferenceError executes all 5 novel canvas node
+// renderers in Node with a lightweight DOM stub across empty, bound-book single-chapter
+// (with active dNode.batchId), and multi-chapter states so undeclared identifier bugs
+// such as `dNode is not defined` (#399) fail CI immediately.
+func TestNovelNodeRenderersRuntimeNoReferenceError(t *testing.T) {
+	nodePath, lookErr := exec.LookPath("node")
+	if lookErr != nil {
+		t.Skip("node not installed; skipping runtime novel node render check")
+	}
+	absModPath, err := filepath.Abs(filepath.Join("..", "..", "web", "js", "views", "canvas-novel-promo.js"))
+	if err != nil {
+		t.Fatalf("resolve canvas-novel-promo.js: %v", err)
+	}
+	modURL := "file:///" + filepath.ToSlash(absModPath)
+
+	script := `
+const noop = () => {};
+class FakeNode {
+  constructor() { this.nodeType = 1; }
+}
+class FakeText extends FakeNode {
+  constructor(txt) { super(); this.nodeType = 3; this.textContent = String(txt); }
+}
+class FakeEl extends FakeNode {
+  constructor(tag) {
+    super();
+    this.tagName = String(tag || "div").toUpperCase();
+    this.children = [];
+    this.style = {};
+    this.dataset = {};
+    this.attributes = {};
+    this.className = "";
+    this.textContent = "";
+    this.innerHTML = "";
+    this.value = "";
+    this.checked = false;
+    this.hidden = false;
+    this.disabled = false;
+    this.classList = {
+      _s: new Set(),
+      add(...xs) { xs.forEach((x) => this._s.add(x)); },
+      remove(...xs) { xs.forEach((x) => this._s.delete(x)); },
+      toggle(x, f) { if (f === undefined) { this._s.has(x) ? this._s.delete(x) : this._s.add(x); } else if (f) this._s.add(x); else this._s.delete(x); },
+      contains(x) { return this._s.has(x); },
+    };
+  }
+  get firstChild() { return this.children[0] || null; }
+  get options() { return this.children; }
+  appendChild(c) { if (c != null) this.children.push(c); return c; }
+  append(...cs) { cs.forEach((c) => this.appendChild(c)); }
+  removeChild(c) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1); return c; }
+  replaceChildren(...cs) { this.children = []; this.append(...cs); }
+  remove() {}
+  setAttribute(k, v) { this.attributes[k] = String(v); if (k === "class") this.className = String(v); }
+  getAttribute(k) { return this.attributes[k] ?? null; }
+  addEventListener() {}
+  removeEventListener() {}
+  querySelector() { return null; }
+  querySelectorAll() { return []; }
+  focus() {}
+  click() {}
+  select() {}
+  getBoundingClientRect() { return { left: 0, top: 0, width: 320, height: 120 }; }
+}
+globalThis.Node = FakeNode;
+globalThis.HTMLElement = FakeEl;
+globalThis.Element = FakeEl;
+const store = new Map();
+globalThis.localStorage = {
+  getItem: (k) => (store.has(k) ? store.get(k) : null),
+  setItem: (k, v) => store.set(k, String(v)),
+  removeItem: (k) => store.delete(k),
+};
+globalThis.sessionStorage = globalThis.localStorage;
+globalThis.document = {
+  createElement: (tag) => new FakeEl(tag),
+  createTextNode: (txt) => new FakeText(txt),
+  createDocumentFragment: () => new FakeEl("fragment"),
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  body: new FakeEl("body"),
+  head: new FakeEl("head"),
+  documentElement: new FakeEl("html"),
+  addEventListener: noop,
+  removeEventListener: noop,
+};
+globalThis.window = {
+  location: { href: "http://127.0.0.1:0/", origin: "http://127.0.0.1:0", pathname: "/", search: "", hash: "#canvas" },
+  addEventListener: noop,
+  removeEventListener: noop,
+  dispatchEvent: noop,
+  matchMedia: () => ({ matches: false, addEventListener: noop, removeEventListener: noop }),
+  requestAnimationFrame: (fn) => setTimeout(fn, 0),
+  cancelAnimationFrame: noop,
+  localStorage: globalThis.localStorage,
+  sessionStorage: globalThis.sessionStorage,
+  document: globalThis.document,
+};
+globalThis.location = globalThis.window.location;
+if (!globalThis.navigator) {
+  globalThis.navigator = { clipboard: { writeText: async () => {} }, userAgent: "node-test" };
+}
+globalThis.fetch = async (url) => {
+  const u = String(url || "");
+  let body = {};
+  if (u.includes("/books/") && !u.includes("/slice")) {
+    body = {
+      book: {
+        id: "book_1",
+        title: "凡人修仙传",
+        totalRunes: 120000,
+        segmentCount: 3,
+        structureKind: "chapter",
+        segments: [
+          { index: 0, title: "第一章 山边小村", startRune: 0, endRune: 4000, runeCount: 4000 },
+          { index: 1, title: "第二章 七玄门", startRune: 4000, endRune: 8200, runeCount: 4200 },
+          { index: 2, title: "第三章 墨大夫", startRune: 8200, endRune: 12500, runeCount: 4300 },
+        ],
+      },
+    };
+  } else if (u.includes("/api/canvas/novel/books")) {
+    body = { books: [] };
+  } else if (u.includes("/api/canvas/novel/projects")) {
+    body = { projects: [] };
+  } else if (u.includes("/api/canvas/novel/series-overview")) {
+    body = { ok: true, book: { id: "book_1", segments: [] }, project: null, episodes: [] };
+  }
+  return {
+    ok: true,
+    status: 200,
+    headers: { get: () => "application/json" },
+    text: async () => JSON.stringify(body),
+    json: async () => body,
+  };
+};
+
+const mod = await import(process.env.NOVEL_PROMO_MOD_URL);
+const makeState = (runMode, withBookAndBatch) => {
+  const bookNode = {
+    id: "nb_1",
+    type: "novel_book",
+    x: 0, y: 0, w: 360,
+    novelTitle: withBookAndBatch ? "凡人修仙传" : "",
+    eraSpec: withBookAndBatch ? "架空古风山村与江湖门派" : "",
+    bookId: withBookAndBatch ? "book_1" : "",
+    bookTotalRunes: withBookAndBatch ? 120000 : 0,
+    bookSegmentCount: withBookAndBatch ? 3 : 0,
+    bookStructureKind: "chapter",
+    sliceStartRune: 0,
+    sliceEndRune: withBookAndBatch ? 4000 : 0,
+    sliceLabel: withBookAndBatch ? "第一章 山边小村（第 1 章）" : "",
+    runMode,
+    selectedSegments: runMode === "multi" ? [0, 1] : [],
+    projectId: withBookAndBatch ? "proj_1" : "",
+  };
+  const sourceNode = {
+    id: "ns_1",
+    type: "novel_source",
+    x: 420, y: 0, w: 360,
+    novelTitle: bookNode.novelTitle,
+    bookId: bookNode.bookId,
+    projectId: bookNode.projectId,
+    text: withBookAndBatch ? "韩立走在山间小路上，风雪扑面。" : "",
+    episodes: withBookAndBatch ? [{ index: 0, topic: "山村风雪", openingHook: "少年离村", imageCount: 8, enabled: true }] : [],
+  };
+  const bibleNode = {
+    id: "nbib_1",
+    type: "novel_bible",
+    x: 840, y: 0, w: 360,
+    novelTitle: bookNode.novelTitle,
+    bookId: bookNode.bookId,
+    projectId: bookNode.projectId,
+    style: "ST-001",
+    characters: withBookAndBatch ? [{ id: "char_1", name: "韩立", roleTag: "主角", appearance: "皮肤微黑少年" }] : [],
+    props: withBookAndBatch ? [{ id: "prop_1", name: "神秘绿瓶", description: "墨绿细颈小瓶" }] : [],
+    scenes: withBookAndBatch ? [{ id: "scene_1", name: "七玄门石阶", description: "青石台阶" }] : [],
+  };
+  const dirNode = {
+    id: "nd_1",
+    type: "novel_director",
+    x: 1260, y: 0, w: 360,
+    style1: "ST-001",
+    layout: "SB-002",
+    ratio: "3:4",
+    batchId: withBookAndBatch ? "xb_hist_001" : "",
+  };
+  const vidNode = {
+    id: "nv_1",
+    type: "novel_video",
+    x: 1680, y: 0, w: 360,
+    audioEngine: "auto",
+  };
+  return {
+    docId: "cv_test_1",
+    activeBatchId: dirNode.batchId,
+    modelRef: "site:default",
+    graph: {
+      nodes: [bookNode, sourceNode, bibleNode, dirNode, vidNode],
+      edges: [
+        { from: "nb_1", to: "ns_1" },
+        { from: "ns_1", to: "nbib_1" },
+        { from: "nbib_1", to: "nd_1" },
+        { from: "nd_1", to: "nv_1" },
+      ],
+    },
+  };
+};
+
+for (const [label, runMode, populated] of [
+  ["empty-single", "single", false],
+  ["bound-book-single-with-batch", "single", true],
+  ["bound-book-multi-with-batch", "multi", true],
+]) {
+  const state = makeState(runMode, populated);
+  const ctrl = mod.createNovelPromoController({
+    state,
+    data: { styles: [{ code: "ST-001", name: "国风手绘" }], layouts: [{ code: "SB-002", name: "四格漫剧" }], models: [] },
+    xhsBatch: {
+      getBatchDetail: () => ({ id: "xb_hist_001", status: "done", items: [{ id: "it_1", topic: "山村风雪", status: "done", doneImages: 8, imageCount: 8, slides: [] }] }),
+      refreshBatchDetail: async () => null,
+      renderStyleChip: () => new FakeEl("button"),
+      resolveTopicImages: () => [],
+      openReviewStudio: noop,
+      closeReviewStudio: noop,
+      openAutopilotModal: noop,
+      startOrSyncBatch: noop,
+      pauseBatch: noop,
+      resumeBatch: noop,
+      startBatch: async () => {},
+    },
+    renderWorkspace: noop,
+    recordEdit: noop,
+    saveCanvas: async () => {},
+    openCanvasById: async () => true,
+    loadTextModels: async () => ({ models: [], defaultModel: "" }),
+    getTextModelRef: () => "",
+    setTextModelRef: noop,
+  });
+  const collectText = (node) => {
+    if (!node) return "";
+    if (typeof node === "string") return node;
+    if (Array.isArray(node)) return node.map(collectText).join(" ");
+    let out = String(node.textContent || "");
+    if (Array.isArray(node.children)) {
+      for (const ch of node.children) out += " " + collectText(ch);
+    }
+    return out;
+  };
+  const [bk, ns, bib, dir, vid] = state.graph.nodes;
+  const runPass = (passTag) => {
+    for (const [name, fn] of [
+      ["renderNovelBookNodeBody", () => ctrl.renderNovelBookNodeBody(bk)],
+      ["renderNovelSourceNodeBody", () => ctrl.renderNovelSourceNodeBody(ns)],
+      ["renderNovelBibleNodeBody", () => ctrl.renderNovelBibleNodeBody(bib)],
+      ["renderNovelDirectorNodeBody", () => ctrl.renderNovelDirectorNodeBody(dir)],
+      ["renderNovelVideoNodeBody", () => ctrl.renderNovelVideoNodeBody(vid)],
+      ["getNodeExecutionState", () => state.graph.nodes.map((n) => ctrl.getNodeExecutionState(n))],
+      ["getEdgeFlowBadge", () => state.graph.edges.map((e) => ctrl.getEdgeFlowBadge(e))],
+    ]) {
+      try {
+        const out = fn();
+        if (!out) throw new Error(name + " returned empty");
+        if (label === "bound-book-single-with-batch" && passTag === "hydrated" && name === "renderNovelBookNodeBody") {
+          const renderedText = collectText(out);
+          if (!renderedText.includes("重新制作")) {
+            throw new Error("expected hydrated bound-book single-chapter node with active dNode.batchId to render '🔄 重新制作' button, got: " + renderedText.slice(0, 300));
+          }
+        }
+      } catch (e) {
+        console.error("FAILED [" + label + "/" + passTag + "] " + name + ":", e?.stack || e);
+        process.exit(1);
+      }
+    }
+  };
+  runPass("initial");
+  await new Promise((r) => setTimeout(r, 30));
+  runPass("hydrated");
+}
+console.log("ALL_NOVEL_NODE_RENDERERS_OK");
+`
+
+	cmd := exec.Command(nodePath, "--input-type=module")
+	cmd.Env = append(cmd.Environ(), "NOVEL_PROMO_MOD_URL="+modURL)
+	cmd.Stdin = strings.NewReader(script)
+	out, runErr := cmd.CombinedOutput()
+	if runErr != nil || !strings.Contains(string(out), "ALL_NOVEL_NODE_RENDERERS_OK") {
+		t.Fatalf("novel node renderers runtime check failed: %v\noutput:\n%s", runErr, string(out))
 	}
 }

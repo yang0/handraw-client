@@ -4484,7 +4484,7 @@ export function createNovelPromoController({
   function renderNovelBookNodeBody(node) {
     const wrap = el("div", { class: "col pc-xhs-node-body pc-novel-node-body", style: { gap: "8px" } });
     const isImporting = importingBookIds.has(node.id);
-    const { sNode, bNode } = getGraphNovelNodes();
+    const { sNode, bNode, dNode } = getGraphNovelNodes();
 
     // Hydrate from legacy downstream node if user just loaded an older canvas or connected nodes
     if (!node.bookId && sNode?.bookId) {
