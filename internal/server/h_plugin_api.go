@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -190,8 +191,11 @@ func (s *Server) executeHostChat(ctx context.Context, req hostChatRequest) (map[
 		}
 		return callSite()
 	default:
+		var siteErr error
 		if s.Site.LoggedIn() {
-			if res, err := callSite(); err == nil {
+			var res map[string]any
+			res, siteErr = callSite()
+			if siteErr == nil {
 				return res, nil
 			}
 		}
@@ -209,6 +213,13 @@ func (s *Server) executeHostChat(ctx context.Context, req hostChatRequest) (map[
 				Code:    "login_required",
 				Message: "请先登录手绘风账号使用官方智能文字/视觉服务，或在「设置 → 第三方接口」中添加自定义接口",
 			}
+		}
+		if siteErr != nil {
+			var ae *site.APIError
+			if errors.As(siteErr, &ae) {
+				return nil, ae
+			}
+			return nil, bad("官方智能文字/视觉服务调用失败（" + siteErr.Error() + "），请稍后重试或在「设置 → 第三方接口」中添加自定义接口")
 		}
 		return nil, bad("官方智能文字/视觉服务暂不可用，请稍后重试或在「设置 → 第三方接口」中添加自定义接口")
 	}

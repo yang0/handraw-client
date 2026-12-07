@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -880,14 +881,12 @@ func (s *Server) executeNovelAnalyze(ctx context.Context, req novelAnalyzeParams
 	}
 	if strings.TrimSpace(req.BookID) != "" {
 		if bMeta, bErr := loadNovelBookMeta(req.BookID); bErr == nil {
-			if bContent, cErr := loadNovelBookContent(req.BookID); cErr == nil {
-				probeAfter := 0
-				if req.SegmentIndex != nil && *req.SegmentIndex >= 0 {
-					probeAfter = *req.SegmentIndex
-				}
-				if probeCtx := BuildLookaheadProbeContext(bMeta, bContent, probeAfter, 25); probeCtx != "" {
-					userMsg.WriteString("\n" + probeCtx)
-				}
+			probeAfter := 0
+			if req.SegmentIndex != nil && *req.SegmentIndex >= 0 {
+				probeAfter = *req.SegmentIndex
+			}
+			if probeCtx := BuildLookaheadProbeContextCached(bMeta, probeAfter, 25); probeCtx != "" {
+				userMsg.WriteString("\n" + probeCtx)
 			}
 		}
 	}
@@ -905,25 +904,32 @@ func (s *Server) executeNovelAnalyze(ctx context.Context, req novelAnalyzeParams
 		return nil, err
 	}
 	raw := strings.TrimSpace(asString(chatRes["text"]))
-	var parsed struct {
-		StoryCore    string     `json:"storyCore"`
-		PacingReason string     `json:"pacingReason"`
-		Bible        NovelBible `json:"bible"`
-		Episodes     []struct {
-			Topic         string `json:"topic"`
-			Title         string `json:"title"`
-			Angle         string `json:"angle"`
-			OpeningHook   string `json:"openingHook"`
-			SourceExcerpt string `json:"sourceExcerpt"`
-			Payoff        string `json:"payoff"`
-			Cliffhanger   string `json:"cliffhanger"`
-			Suspense      string `json:"suspense"`
-			ImageCount    int    `json:"imageCount"`
-		} `json:"episodes"`
+	parsed, uErr := parseNovelAnalyzeResponse(raw)
+	if uErr != nil && ctx.Err() == nil {
+		// Retry once with strict JSON repair instruction when the first LLM response
+		// returned malformed/truncated JSON (#396).
+		retryRes, retryErr := s.executeHostChatWithJSONFallback(ctx, hostChatRequest{
+			ModelRef:   strings.TrimSpace(req.ModelRef),
+			Scene:      "canvas",
+			Capability: "text",
+			System:     sysPrompt + "\n\n【格式纠偏】上一次输出未能解析为合法 JSON，请严格只输出一个完整合法的 JSON 对象（包含 storyCore、pacingReason、bible、episodes），字符串内对话请用中文「」不要使用未转义双引号，revealedAtSegment 必须填整数或省略（绝不可填字符串），不要输出任何额外解释！",
+			Messages:   []providers.ChatMessage{{Role: "user", Content: userMsg.String()}},
+			JSONMode:   true,
+		})
+		if retryErr == nil {
+			retryRaw := strings.TrimSpace(asString(retryRes["text"]))
+			if retryParsed, rParseErr := parseNovelAnalyzeResponse(retryRaw); rParseErr == nil {
+				parsed = retryParsed
+				uErr = nil
+				chatRes = retryRes
+			} else {
+				raw = retryRaw
+				uErr = rParseErr
+			}
+		}
 	}
-	cand := stripJSONCandidate(raw)
-	if uErr := json.Unmarshal([]byte(cand), &parsed); uErr != nil {
-		return nil, bad("AI 解析小说设定返回格式异常，请重试（" + firstNRunes(raw, 80) + "）")
+	if uErr != nil {
+		return nil, bad("AI 解析小说设定返回格式异常，请重试（" + uErr.Error() + "｜响应片段：" + firstNRunes(raw, 80) + "）")
 	}
 
 	if strings.TrimSpace(parsed.Bible.Title) == "" {
@@ -2764,4 +2770,241 @@ func (s *Server) canvasBatchExportLongstrip(w http.ResponseWriter, r *http.Reque
 		"count": exportedEpisodes,
 		"files": writtenFiles,
 	}, nil
+}
+
+type novelAnalyzeEpisodeParsed struct {
+	Topic         string `json:"topic"`
+	Title         string `json:"title"`
+	Angle         string `json:"angle"`
+	OpeningHook   string `json:"openingHook"`
+	SourceExcerpt string `json:"sourceExcerpt"`
+	Payoff        string `json:"payoff"`
+	Cliffhanger   string `json:"cliffhanger"`
+	Suspense      string `json:"suspense"`
+	ImageCount    int    `json:"imageCount"`
+}
+
+type novelAnalyzeParsed struct {
+	StoryCore    string                      `json:"storyCore"`
+	PacingReason string                      `json:"pacingReason"`
+	Bible        NovelBible                  `json:"bible"`
+	Episodes     []novelAnalyzeEpisodeParsed `json:"episodes"`
+}
+
+// parseNovelAnalyzeResponse parses LLM output from /api/canvas/novel/analyze defensively so
+// minor LLM type drifts (e.g. revealedAtSegment="" or "12", aliases as single string,
+// imageCount as string, or trailing commentary after '}') never crash chapter analysis (#396).
+func parseNovelAnalyzeResponse(raw string) (novelAnalyzeParsed, error) {
+	cand := strings.TrimSpace(extractJSON(raw))
+	if cand == "" {
+		cand = strings.TrimSpace(stripJSONCandidate(raw))
+	}
+	if cand == "" {
+		return novelAnalyzeParsed{}, errors.New("未检测到 JSON 对象")
+	}
+
+	var direct novelAnalyzeParsed
+	if err := json.Unmarshal([]byte(cand), &direct); err == nil {
+		if len(direct.Episodes) > 0 || len(direct.Bible.Characters) > 0 || len(direct.Bible.Props) > 0 || len(direct.Bible.Scenes) > 0 || strings.TrimSpace(direct.StoryCore) != "" {
+			return direct, nil
+		}
+	}
+
+	var top map[string]any
+	if err := json.Unmarshal([]byte(cand), &top); err != nil {
+		return novelAnalyzeParsed{}, err
+	}
+	if inner, ok := top["data"].(map[string]any); ok && len(inner) > 0 {
+		top = inner
+	} else if inner, ok := top["result"].(map[string]any); ok && len(inner) > 0 {
+		top = inner
+	}
+
+	toStrSlice := func(v any) []string {
+		switch x := v.(type) {
+		case string:
+			if s := strings.TrimSpace(x); s != "" {
+				return []string{s}
+			}
+		case []any:
+			var out []string
+			for _, it := range x {
+				if s := strings.TrimSpace(asString(it)); s != "" {
+					out = append(out, s)
+				}
+			}
+			return out
+		}
+		return nil
+	}
+	toFlexibleInt := func(v any) (int, bool) {
+		switch x := v.(type) {
+		case float64:
+			return int(x), true
+		case int:
+			return x, true
+		case string:
+			s := strings.TrimSpace(x)
+			if s == "" || strings.EqualFold(s, "null") || strings.EqualFold(s, "none") {
+				return 0, false
+			}
+			if n, err := strconv.Atoi(s); err == nil {
+				return n, true
+			}
+			// Extract first integer token (e.g. "第12章" or "8张")
+			var digits strings.Builder
+			for _, r := range s {
+				if r >= '0' && r <= '9' {
+					digits.WriteRune(r)
+				} else if digits.Len() > 0 {
+					break
+				}
+			}
+			if digits.Len() > 0 {
+				if n, err := strconv.Atoi(digits.String()); err == nil {
+					return n, true
+				}
+			}
+		}
+		return 0, false
+	}
+
+	out := novelAnalyzeParsed{
+		StoryCore:    strings.TrimSpace(asString(top["storyCore"])),
+		PacingReason: strings.TrimSpace(asString(top["pacingReason"])),
+	}
+
+	if bm, ok := top["bible"].(map[string]any); ok {
+		out.Bible = NovelBible{
+			ID:           strings.TrimSpace(asString(bm["id"])),
+			Title:        strings.TrimSpace(asString(bm["title"])),
+			Genre:        strings.TrimSpace(asString(bm["genre"])),
+			EraSpec:      strings.TrimSpace(asString(bm["eraSpec"])),
+			WorldSummary: strings.TrimSpace(asString(bm["worldSummary"])),
+			Style:        strings.TrimSpace(asString(bm["style"])),
+			NarrativePOV: strings.TrimSpace(asString(bm["narrativePov"])),
+		}
+		if rawChars, ok := bm["characters"].([]any); ok {
+			for _, rc := range rawChars {
+				cm, ok := rc.(map[string]any)
+				if !ok {
+					continue
+				}
+				ch := NovelCharacter{
+					ID:           strings.TrimSpace(asString(cm["id"])),
+					Name:         strings.TrimSpace(asString(cm["name"])),
+					Aliases:      toStrSlice(cm["aliases"]),
+					RoleTag:      strings.TrimSpace(asString(cm["roleTag"])),
+					Scope:        strings.TrimSpace(asString(cm["scope"])),
+					VoiceID:      strings.TrimSpace(asString(cm["voiceId"])),
+					VoicePrompt:  strings.TrimSpace(asString(cm["voicePrompt"])),
+					AuditionLine: strings.TrimSpace(asString(cm["auditionLine"])),
+					BaseFeatures: strings.TrimSpace(asString(cm["baseFeatures"])),
+					ActiveLookID: strings.TrimSpace(asString(cm["activeLookId"])),
+					Appearance:   strings.TrimSpace(asString(cm["appearance"])),
+					Wardrobe:     strings.TrimSpace(asString(cm["wardrobe"])),
+				}
+				if rawLooks, ok := cm["looks"].([]any); ok {
+					for _, rl := range rawLooks {
+						if lm, ok := rl.(map[string]any); ok {
+							ch.Looks = append(ch.Looks, NovelCharacterLook{
+								ID:           strings.TrimSpace(asString(lm["id"])),
+								Label:        strings.TrimSpace(asString(lm["label"])),
+								PeriodTag:    strings.TrimSpace(asString(lm["periodTag"])),
+								Appearance:   strings.TrimSpace(asString(lm["appearance"])),
+								VoiceID:      strings.TrimSpace(asString(lm["voiceId"])),
+								VoicePrompt:  strings.TrimSpace(asString(lm["voicePrompt"])),
+								AuditionLine: strings.TrimSpace(asString(lm["auditionLine"])),
+							})
+						}
+					}
+				}
+				if ch.Name != "" || ch.Appearance != "" {
+					out.Bible.Characters = append(out.Bible.Characters, ch)
+				}
+			}
+		}
+		if rawProps, ok := bm["props"].([]any); ok {
+			for _, rp := range rawProps {
+				pm, ok := rp.(map[string]any)
+				if !ok {
+					continue
+				}
+				pr := NovelProp{
+					ID:          strings.TrimSpace(asString(pm["id"])),
+					Name:        strings.TrimSpace(asString(pm["name"])),
+					Aliases:     toStrSlice(pm["aliases"]),
+					Inscription: strings.TrimSpace(asString(pm["inscription"])),
+					Scope:       strings.TrimSpace(asString(pm["scope"])),
+					Description: strings.TrimSpace(asString(pm["description"])),
+				}
+				if n, ok := toFlexibleInt(pm["revealedAtSegment"]); ok && n >= 0 {
+					v := n
+					pr.RevealedAtSegment = &v
+				}
+				if pr.Name != "" || pr.Description != "" {
+					out.Bible.Props = append(out.Bible.Props, pr)
+				}
+			}
+		}
+		if rawScenes, ok := bm["scenes"].([]any); ok {
+			for _, rs := range rawScenes {
+				sm, ok := rs.(map[string]any)
+				if !ok {
+					continue
+				}
+				sc := NovelScene{
+					ID:              strings.TrimSpace(asString(sm["id"])),
+					Name:            strings.TrimSpace(asString(sm["name"])),
+					Scope:           strings.TrimSpace(asString(sm["scope"])),
+					ActiveVariantID: strings.TrimSpace(asString(sm["activeVariantId"])),
+					Description:     strings.TrimSpace(asString(sm["description"])),
+				}
+				if rawVars, ok := sm["variants"].([]any); ok {
+					for _, rv := range rawVars {
+						if vm, ok := rv.(map[string]any); ok {
+							sc.Variants = append(sc.Variants, NovelSceneVariant{
+								ID:          strings.TrimSpace(asString(vm["id"])),
+								Label:       strings.TrimSpace(asString(vm["label"])),
+								Description: strings.TrimSpace(asString(vm["description"])),
+							})
+						}
+					}
+				}
+				if sc.Name != "" || sc.Description != "" {
+					out.Bible.Scenes = append(out.Bible.Scenes, sc)
+				}
+			}
+		}
+	}
+
+	if rawEps, ok := top["episodes"].([]any); ok {
+		for _, re := range rawEps {
+			em, ok := re.(map[string]any)
+			if !ok {
+				continue
+			}
+			ep := novelAnalyzeEpisodeParsed{
+				Topic:         strings.TrimSpace(asString(em["topic"])),
+				Title:         strings.TrimSpace(asString(em["title"])),
+				Angle:         strings.TrimSpace(asString(em["angle"])),
+				OpeningHook:   strings.TrimSpace(asString(em["openingHook"])),
+				SourceExcerpt: strings.TrimSpace(asString(em["sourceExcerpt"])),
+				Payoff:        strings.TrimSpace(asString(em["payoff"])),
+				Cliffhanger:   strings.TrimSpace(asString(em["cliffhanger"])),
+				Suspense:      strings.TrimSpace(asString(em["suspense"])),
+			}
+			if n, ok := toFlexibleInt(em["imageCount"]); ok {
+				ep.ImageCount = n
+			}
+			if ep.Topic != "" || ep.Title != "" || ep.SourceExcerpt != "" {
+				out.Episodes = append(out.Episodes, ep)
+			}
+		}
+	}
+
+	if len(out.Episodes) == 0 && len(out.Bible.Characters) == 0 && len(out.Bible.Props) == 0 && len(out.Bible.Scenes) == 0 && out.StoryCore == "" {
+		return novelAnalyzeParsed{}, errors.New("JSON 缺少 bible 与 episodes 字段")
+	}
+	return out, nil
 }

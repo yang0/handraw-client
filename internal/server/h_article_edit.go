@@ -380,14 +380,12 @@ func stripJSONCandidate(raw string) string {
 		}
 		candidate = strings.TrimSpace(candidate)
 	}
-	if !strings.HasPrefix(candidate, "{") {
-		if s := strings.IndexByte(candidate, '{'); s >= 0 {
-			if e := strings.LastIndexByte(candidate, '}'); e > s {
-				candidate = candidate[s : e+1]
-			}
+	if s := strings.IndexByte(candidate, '{'); s >= 0 {
+		if e := strings.LastIndexByte(candidate, '}'); e > s {
+			candidate = candidate[s : e+1]
 		}
 	}
-	return candidate
+	return strings.TrimSpace(candidate)
 }
 
 // extractSelectionContextWindow returns up to radius runes immediately before and

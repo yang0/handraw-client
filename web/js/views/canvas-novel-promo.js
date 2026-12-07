@@ -3526,7 +3526,7 @@ export function createNovelPromoController({
       );
       return true;
     } catch (e) {
-      toast(e?.message || "AI 拆解小说失败");
+      toast(e?.message || "AI 拆解小说失败", { type: "error", title: "AI 拆解当前选段失败" });
       return false;
     } finally {
       analyzingIds.delete(node.id);

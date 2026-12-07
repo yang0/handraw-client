@@ -181,3 +181,66 @@ func TestCanvasCrossWorkflowBatchAndRunIsolation(t *testing.T) {
 		t.Errorf("canvas-xhs-batch.js handleBatchSSE must require a bound runnerNode on the active canvas graph")
 	}
 }
+
+// TestNovelAnalyzeResilientJSONParsingAndRetry verifies /api/canvas/novel/analyze
+// tolerates LLM field-type quirks (string/empty revealedAtSegment, string aliases,
+// string imageCount, trailing commentary after '}') and retries once on malformed JSON (#396).
+func TestNovelAnalyzeResilientJSONParsingAndRetry(t *testing.T) {
+	// 1. stripJSONCandidate must trim trailing commentary even when raw starts with '{'
+	withTrail := `{"storyCore":"风雪相依","episodes":[{"topic":"寒夜破庙","imageCount":8}]}` + "\n\n注：已按要求保留原著人物关系。"
+	stripped := stripJSONCandidate(withTrail)
+	if !strings.HasSuffix(stripped, "}") {
+		t.Fatalf("stripJSONCandidate failed to trim trailing text: %q", stripped)
+	}
+
+	// 2. parseNovelAnalyzeResponse handles empty/string revealedAtSegment, string aliases, string imageCount
+	quirkyRaw := `{
+		"storyCore": "大雪封山，重伤少女与失忆青衫男子被迫在残庙相依。",
+		"bible": {
+			"title": "凡人修仙传 仙界篇",
+			"genre": "古风仙侠",
+			"characters": [
+				{"id":"char_1","name":"狐女","aliases":"柳乐儿","roleTag":"女主","appearance":"鹅黄梅花罗衣"}
+			],
+			"props": [
+				{"id":"prop_1","name":"神秘绿瓶","aliases":"绿瓶","revealedAtSegment":"","description":"细颈墨绿小瓶"},
+				{"id":"prop_2","name":"长生经","aliases":"墨大夫的旧书","revealedAtSegment":"第7章","inscription":"长生经","description":"线装旧书"}
+			]
+		},
+		"episodes": [
+			{"topic":"鹅毛大雪里相依为命","openingHook":"寒风呼号，两人躲进破庙。","sourceExcerpt":"因果完整细纲","imageCount":"9张"}
+		]
+	}
+
+	以上为本段拆解结果。`
+	parsed, err := parseNovelAnalyzeResponse(quirkyRaw)
+	if err != nil {
+		t.Fatalf("expected parseNovelAnalyzeResponse to tolerate quirky LLM JSON, got err=%v", err)
+	}
+	if len(parsed.Bible.Characters) != 1 || len(parsed.Bible.Characters[0].Aliases) != 1 || parsed.Bible.Characters[0].Aliases[0] != "柳乐儿" {
+		t.Fatalf("expected string aliases coerced to slice, got %+v", parsed.Bible.Characters)
+	}
+	if len(parsed.Bible.Props) != 2 || parsed.Bible.Props[0].RevealedAtSegment != nil || parsed.Bible.Props[1].RevealedAtSegment == nil || *parsed.Bible.Props[1].RevealedAtSegment != 7 {
+		t.Fatalf("expected revealedAtSegment '' -> nil and '第7章' -> 7, got %+v", parsed.Bible.Props)
+	}
+	if len(parsed.Episodes) != 1 || parsed.Episodes[0].ImageCount != 9 {
+		t.Fatalf("expected string imageCount '9张' coerced to 9, got %+v", parsed.Episodes)
+	}
+
+	// 3. Global error toast contract in web/js/api.js & web/css/app.css (#396)
+	apiRaw, err := fs.ReadFile(web.FS, "js/api.js")
+	if err != nil {
+		t.Fatalf("read js/api.js: %v", err)
+	}
+	apiSrc := string(apiRaw)
+	if !strings.Contains(apiSrc, "isErrorToastMessage") || !strings.Contains(apiSrc, "toast-copy-btn") || !strings.Contains(apiSrc, "toast-close-btn") {
+		t.Errorf("web/js/api.js must provide unified persistent copyable error toasts")
+	}
+	cssRaw, err := fs.ReadFile(web.FS, "css/app.css")
+	if err != nil {
+		t.Fatalf("read css/app.css: %v", err)
+	}
+	if !strings.Contains(string(cssRaw), ".toast-error-msg") {
+		t.Errorf("web/css/app.css must style .toast-error-msg with selectable/scrollable text")
+	}
+}

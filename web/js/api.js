@@ -254,6 +254,8 @@ export async function api(method, path, body, opts = {}) {
       err.code = data && data.code;
       err.data = data;
       err.conflictTarget = data && data.conflictTarget;
+      err.__isApiError = true;
+      rememberRecentApiError(err.message);
       if (!cleanPath.startsWith("/api/telemetry")) {
         if (resp.status >= 500 && !EXPECTED_5XX_CODES.has(String(err.code || ""))) {
           reportClientError({
@@ -324,13 +326,140 @@ export function clear(node) {
   while (node.firstChild) node.removeChild(node.firstChild);
 }
 
+// Track recent API errors so even callers passing plain `e?.message` to `toast()`
+// automatically receive the unified persistent, copyable error toast (#396).
+const recentApiErrors = [];
+function rememberRecentApiError(text) {
+  const clean = String(text || "").trim();
+  if (!clean) return;
+  const now = Date.now();
+  recentApiErrors.push({ text: clean, at: now });
+  while (recentApiErrors.length > 24 || (recentApiErrors.length && now - recentApiErrors[0].at > 15000)) {
+    recentApiErrors.shift();
+  }
+}
+
+function matchedRecentApiError(text) {
+  const clean = String(text || "").trim();
+  if (!clean) return false;
+  const now = Date.now();
+  for (let i = recentApiErrors.length - 1; i >= 0; i--) {
+    if (now - recentApiErrors[i].at > 15000) continue;
+    if (recentApiErrors[i].text === clean || clean.includes(recentApiErrors[i].text)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const ERROR_TOAST_HINT_RE = /(失败|报错|错误|异常|无法|无效|超时|不可用|被拒绝|不存在|未找到|未配置|未开启|格式异常|解析失败|中断|崩溃|不足|无权限|denied|failed|error\b|timeout|timed out|invalid|not found|exception|http\s*[45]\d\d)/i;
+const SUCCESS_PREFIX_RE = /^(?:[✅✓✔🎉🚀📥✨]+\s*)?(?:已保存|已完成|已复制|已同步|已删除|已清空|已切换|已加载|已载入|已导出|已添加|已移除|已启用|已关闭|已取消|已结束|已重置|已创建|已更新|已写入|已提交|已启动|已暂停|拆解完成|生成完成|发布成功|签到成功)/;
+
+export function isErrorToastMessage(msg, opts = {}) {
+  const explicit = String(opts?.type || opts?.kind || opts?.level || "").trim().toLowerCase();
+  if (explicit === "error" || explicit === "err" || explicit === "danger") return true;
+  if (explicit === "success" || explicit === "info" || explicit === "ok") return false;
+  if (opts?.persistent === true) return true;
+  if (msg instanceof Error || Boolean(msg && typeof msg === "object" && msg.__isApiError)) return true;
+  const text = String(msg || "").trim();
+  if (!text) return false;
+  if (matchedRecentApiError(text)) return true;
+  if (SUCCESS_PREFIX_RE.test(text) && !/(失败|报错|错误|异常)/.test(text)) return false;
+  return ERROR_TOAST_HINT_RE.test(text);
+}
+
+export function toastError(errOrMsg, opts = {}) {
+  return toast(errOrMsg, { ...opts, type: "error" });
+}
+
 export function toast(msg, opts = {}) {
   if (!msg || isAuthCanceledError(msg)) return null;
   const reg = document.getElementById("toast-region");
   if (!reg) return null;
-  const duration = Math.max(1500, Number(opts.duration) || (opts.actionLabel ? 5500 : 3400));
-  const t = el("div", { class: "toast" + (opts.actionLabel ? " toast-with-action" : "") },
-    el("span", null, String(msg)),
+  const text = (msg instanceof Error ? (msg.message || String(msg)) : String(msg)).trim();
+  if (!text) return null;
+
+  const isErr = isErrorToastMessage(msg, opts);
+  const persistent = Boolean(opts.persistent === true || (isErr && opts.persistent !== false));
+
+  if (isErr) {
+    // Deduplicate identical open error toast so retries don't spam the corner.
+    const existing = Array.from(reg.querySelectorAll(".toast-error")).find((n) => n.dataset?.toastText === text);
+    if (existing) {
+      existing.classList.remove("is-pulse");
+      try { void existing.offsetWidth; } catch {}
+      existing.classList.add("is-pulse");
+      return existing;
+    }
+    const openErrs = Array.from(reg.querySelectorAll(".toast-error"));
+    while (openErrs.length >= 4) {
+      const oldest = openErrs.shift();
+      oldest?.remove();
+    }
+
+    const closeBtn = el("button", {
+      type: "button",
+      class: "toast-close-btn",
+      "aria-label": "关闭错误提示",
+      title: "关闭",
+      onClick: () => t.remove(),
+    }, "✕");
+
+    const copyBtn = el("button", {
+      type: "button",
+      class: "btn btn-sm toast-copy-btn",
+      title: "复制完整报错内容",
+      onClick: async () => {
+        const ok = await copyText(text).catch(() => false);
+        copyBtn.textContent = ok ? "✓ 已复制" : "复制失败";
+        setTimeout(() => {
+          if (copyBtn.isConnected) copyBtn.textContent = "📋 复制";
+        }, 1800);
+      },
+    }, "📋 复制");
+
+    const actionBtn = opts.actionLabel && typeof opts.onAction === "function"
+      ? el("button", {
+          type: "button",
+          class: "btn btn-sm btn-primary toast-action-btn",
+          onClick: async () => {
+            t.remove();
+            try { await opts.onAction(); } catch (err) {
+              if (!isAuthCanceledError(err)) toast(err, { type: "error" });
+            }
+          },
+        }, opts.actionLabel)
+      : null;
+
+    const headTitle = String(opts.title || "").trim() || "操作出错（可复制排查）";
+    const t = el("div", {
+      class: "toast toast-error" + (actionBtn ? " toast-with-action" : ""),
+      role: "alert",
+      "aria-live": "assertive",
+      dataset: { toastText: text, toastKind: "error" },
+    },
+      el("div", { class: "toast-error-head" },
+        el("span", { class: "toast-error-title" }, `⚠ ${headTitle}`),
+        el("div", { class: "toast-error-controls" }, copyBtn, closeBtn)
+      ),
+      el("div", { class: "toast-error-msg" }, text),
+      actionBtn ? el("div", { class: "toast-error-foot" }, actionBtn) : null
+    );
+    reg.appendChild(t);
+    if (!persistent && Number(opts.duration) > 0) {
+      setTimeout(() => t.remove(), Math.max(4000, Number(opts.duration)));
+    }
+    return t;
+  }
+
+  const autoDur = opts.actionLabel ? 5500 : Math.max(3600, Math.min(7200, text.length * 75));
+  const duration = Math.max(1500, Number(opts.duration) || autoDur);
+  const t = el("div", {
+    class: "toast" + (opts.actionLabel ? " toast-with-action" : ""),
+    role: "status",
+    dataset: { toastKind: "info" },
+  },
+    el("span", { class: "toast-msg-text" }, text),
     opts.actionLabel && typeof opts.onAction === "function"
       ? el("button", {
           type: "button",
@@ -338,14 +467,31 @@ export function toast(msg, opts = {}) {
           onClick: async () => {
             t.remove();
             try { await opts.onAction(); } catch (err) {
-              if (!isAuthCanceledError(err)) toast(err?.message || "操作失败");
+              if (!isAuthCanceledError(err)) toast(err, { type: "error" });
             }
           },
         }, opts.actionLabel)
       : null
   );
   reg.appendChild(t);
-  setTimeout(() => t.remove(), duration);
+  if (!persistent) {
+    let remaining = duration;
+    let startedAt = Date.now();
+    let timer = setTimeout(() => t.remove(), remaining);
+    t.addEventListener("mouseenter", () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+        remaining = Math.max(900, remaining - (Date.now() - startedAt));
+      }
+    });
+    t.addEventListener("mouseleave", () => {
+      if (!timer && t.isConnected) {
+        startedAt = Date.now();
+        timer = setTimeout(() => t.remove(), remaining);
+      }
+    });
+  }
   return t;
 }
 

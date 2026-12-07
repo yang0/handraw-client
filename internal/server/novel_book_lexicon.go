@@ -11,7 +11,7 @@ import (
 	"unicode/utf8"
 )
 
-const novelBookLexiconVersion = 1
+const novelBookLexiconVersion = 2
 
 type NovelLexiconEntry struct {
 	Term         string   `json:"term"`
@@ -35,6 +35,11 @@ var commonQuotedDialogueStopwords = map[string]bool{
 	"救命": true, "师父": true, "师兄": true, "师弟": true, "公子": true, "大人": true,
 	"前辈": true, "小子": true, "哈哈": true, "呵呵": true, "哼哼": true, "原来": true,
 	"果然": true, "难道": true, "未必": true, "正是": true, "可以": true, "不行": true,
+	"不好": true, "快看": true, "别动": true, "噗通": true, "扑通": true, "咯噔": true,
+	"滋滋": true, "砰砰": true, "砰砰砰": true, "咕咚": true, "嗡嗡": true, "嘎嘣": true,
+	"嘎吱": true, "咯吱": true, "咔嚓": true, "咔嗒": true, "噗噗": true, "啪嗒": true,
+	"哗啦": true, "轰隆": true, "轰轰": true, "叮当": true, "呼啦": true, "沙沙": true,
+	"呼呼": true, "刷刷": true, "嗒嗒": true, "嗤嗤": true, "嗖嗖": true, "咚咚": true,
 }
 
 func isPlausibleEntityTerm(term string, allowLonger bool) bool {
@@ -247,23 +252,15 @@ func EnsureNovelBookLexicon(meta NovelBookMeta, content string) NovelBookLexicon
 	return built
 }
 
-// BuildLookaheadProbeContext returns a compact, spoiler-guarded lookahead reference block
-// listing 《…》 titles and recurring named artifacts/entities first revealed in upcoming chapters
-// (afterSegIdx+1 .. afterSegIdx+lookaheadWindow) so early unnamed placeholders (like "墨大夫的旧书")
-// can unify their physical identity and aliases up front without spoiling pre-reveal dialogue (#382).
-func BuildLookaheadProbeContext(meta NovelBookMeta, content string, afterSegIdx int, lookaheadWindow int) string {
-	if len(content) == 0 || len(meta.Segments) <= 1 || afterSegIdx < 0 {
+func formatLookaheadProbeFromLexicon(lex NovelBookLexicon, totalSegs int, afterSegIdx int, lookaheadWindow int) string {
+	if len(lex.Entries) == 0 || totalSegs <= 1 || afterSegIdx < 0 {
 		return ""
 	}
 	if lookaheadWindow <= 0 {
 		lookaheadWindow = 25
 	}
-	maxSeg := minInt(len(meta.Segments)-1, afterSegIdx+lookaheadWindow)
+	maxSeg := minInt(totalSegs-1, afterSegIdx+lookaheadWindow)
 	if afterSegIdx >= maxSeg {
-		return ""
-	}
-	lex := EnsureNovelBookLexicon(meta, content)
-	if len(lex.Entries) == 0 {
 		return ""
 	}
 
@@ -282,7 +279,7 @@ func BuildLookaheadProbeContext(meta NovelBookMeta, content string, afterSegIdx 
 
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("【后文专名与伏笔真名探针索引（检索范围：第 %d~%d 章｜仅供统一物理真身与合并 aliases，严禁提前剧透到当前章台词）】\n", afterSegIdx+2, maxSeg+1))
-	sb.WriteString("用法：若当前章出现指代性未命名物件/秘籍/人物（如“某人的旧书/无名古籍/神秘绿瓶/蒙面人”），且与下方后文揭晓专名的语境吻合，请直接用后文真名建档、将当前章指代词放入 aliases、填好 inscription（如书册真名）与 revealedAtSegment（首次揭晓章的 0-based segmentIndex），一步锁准物理外观！若当前章完全无关则忽略。\n")
+	sb.WriteString("用法：若当前章出现指代性未命名物件/秘籍/人物（如“某人的旧书/无名古籍/神秘绿瓶/蒙面人”），且与下方后文揭晓专名的语境吻合，请直接用后文真名建档、将当前章指代词放入 aliases、填好 inscription（如书册真名）与 revealedAtSegment（首次揭晓章的 0-based 整数 segmentIndex），一步锁准物理外观！若当前章完全无关则忽略。\n")
 	for _, e := range upcoming {
 		label := e.Term
 		if e.Kind == "work_title" {
@@ -298,6 +295,40 @@ func BuildLookaheadProbeContext(meta NovelBookMeta, content string, afterSegIdx 
 			label, e.FirstSegment, e.FirstSegment+1, e.Count, ctxNote))
 	}
 	return sb.String()
+}
+
+// BuildLookaheadProbeContextCached reads the cached lexicon.json directly without loading
+// multi-megabyte full-book content into RAM unless the lexicon cache needs rebuilding (#396).
+func BuildLookaheadProbeContextCached(meta NovelBookMeta, afterSegIdx int, lookaheadWindow int) string {
+	if len(meta.Segments) <= 1 || afterSegIdx < 0 {
+		return ""
+	}
+	if dir := novelBookDir(meta.ID); dir != "" {
+		lexPath := filepath.Join(dir, "lexicon.json")
+		if raw, err := os.ReadFile(lexPath); err == nil {
+			var cached NovelBookLexicon
+			if json.Unmarshal(raw, &cached) == nil && cached.Version >= novelBookLexiconVersion && cached.TotalBytes > 0 {
+				return formatLookaheadProbeFromLexicon(cached, len(meta.Segments), afterSegIdx, lookaheadWindow)
+			}
+		}
+	}
+	content, err := loadNovelBookContent(meta.ID)
+	if err != nil || len(content) == 0 {
+		return ""
+	}
+	return BuildLookaheadProbeContext(meta, content, afterSegIdx, lookaheadWindow)
+}
+
+// BuildLookaheadProbeContext returns a compact, spoiler-guarded lookahead reference block
+// listing 《…》 titles and recurring named artifacts/entities first revealed in upcoming chapters
+// (afterSegIdx+1 .. afterSegIdx+lookaheadWindow) so early unnamed placeholders (like "墨大夫的旧书")
+// can unify their physical identity and aliases up front without spoiling pre-reveal dialogue (#382).
+func BuildLookaheadProbeContext(meta NovelBookMeta, content string, afterSegIdx int, lookaheadWindow int) string {
+	if len(content) == 0 || len(meta.Segments) <= 1 || afterSegIdx < 0 {
+		return ""
+	}
+	lex := EnsureNovelBookLexicon(meta, content)
+	return formatLookaheadProbeFromLexicon(lex, len(meta.Segments), afterSegIdx, lookaheadWindow)
 }
 
 func isDescriptivePlaceholderPropName(name string) bool {
