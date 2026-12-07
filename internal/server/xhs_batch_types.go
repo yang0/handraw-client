@@ -134,11 +134,14 @@ func (ch NovelCharacter) EffectiveAuditionLine() string {
 }
 
 type NovelProp struct {
-	ID          string            `json:"id"`
-	Name        string            `json:"name"`
-	Scope       string            `json:"scope,omitempty"`    // core | arc | ephemeral (#330)
-	Description string            `json:"description"`        // 锁定材质/颜色/造型纹样锚点
-	RefSpecs    []generateItemRef `json:"refSpecs,omitempty"` // 道具设定图
+	ID                string            `json:"id"`
+	Name              string            `json:"name"`
+	Aliases           []string          `json:"aliases,omitempty"`           // 别名/未揭晓前称谓（如 ["墨大夫的旧书"]，防跨章真名揭晓时重复建档 #382）
+	Inscription       string            `json:"inscription,omitempty"`       // 器物/书册表面真实题字或铭文（留空则强制无字封面，防指代标签印上画面 #382）
+	RevealedAtSegment *int              `json:"revealedAtSegment,omitempty"` // 首次揭晓真名的 0-based 章节索引（前文分镜文案防剧透 #382）
+	Scope             string            `json:"scope,omitempty"`             // core | arc | ephemeral (#330)
+	Description       string            `json:"description"`                 // 锁定材质/颜色/造型纹样锚点
+	RefSpecs          []generateItemRef `json:"refSpecs,omitempty"`          // 道具设定图
 }
 
 type NovelSceneVariant struct {
@@ -811,12 +814,20 @@ func NormalizeNovelBibleWithCaps(nb *NovelBible, maxChars, maxProps, maxScenes i
 		if id == "" {
 			id = fmt.Sprintf("prop_%d", i+1)
 		}
+		var revCopy *int
+		if pr.RevealedAtSegment != nil && *pr.RevealedAtSegment >= 0 {
+			v := *pr.RevealedAtSegment
+			revCopy = &v
+		}
 		props = append(props, NovelProp{
-			ID:          id,
-			Name:        name,
-			Scope:       NormalizeNovelAssetScope(pr.Scope, "arc"),
-			Description: desc,
-			RefSpecs:    cleanAssetRefSpecs(pr.RefSpecs, "服装道具", desc, name),
+			ID:                id,
+			Name:              name,
+			Aliases:           cleanStringList(pr.Aliases, 8),
+			Inscription:       strings.TrimSpace(pr.Inscription),
+			RevealedAtSegment: revCopy,
+			Scope:             NormalizeNovelAssetScope(pr.Scope, "arc"),
+			Description:       desc,
+			RefSpecs:          cleanAssetRefSpecs(pr.RefSpecs, "服装道具", desc, name),
 		})
 		if maxProps > 0 && len(props) >= maxProps {
 			break

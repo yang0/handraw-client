@@ -878,6 +878,19 @@ func (s *Server) executeNovelAnalyze(ctx context.Context, req novelAnalyzeParams
 			userMsg.WriteString(fmt.Sprintf("- 已有场景：%s（%s）\n", sc.Name, sc.Description))
 		}
 	}
+	if strings.TrimSpace(req.BookID) != "" {
+		if bMeta, bErr := loadNovelBookMeta(req.BookID); bErr == nil {
+			if bContent, cErr := loadNovelBookContent(req.BookID); cErr == nil {
+				probeAfter := 0
+				if req.SegmentIndex != nil && *req.SegmentIndex >= 0 {
+					probeAfter = *req.SegmentIndex
+				}
+				if probeCtx := BuildLookaheadProbeContext(bMeta, bContent, probeAfter, 25); probeCtx != "" {
+					userMsg.WriteString("\n" + probeCtx)
+				}
+			}
+		}
+	}
 	userMsg.WriteString("\n【小说原文内容】\n" + sampled)
 
 	chatRes, err := s.executeHostChatWithJSONFallback(ctx, hostChatRequest{
@@ -1103,7 +1116,8 @@ type novelAssetImageReq struct {
 	LookLabel    string `json:"lookLabel"`    // e.g. "十四岁七玄门青衫" (#331)
 	BaseRefPath  string `json:"baseRefPath"`  // primary look sheet path for face-locked derivation (#331)
 	LockBaseRef  bool   `json:"lockBaseRef"`
-	EraSpec      string `json:"eraSpec"` // concrete historical/material era anchor (#330)
+	EraSpec      string `json:"eraSpec"`     // concrete historical/material era anchor (#330)
+	Inscription  string `json:"inscription"` // optional authentic lettering on prop surface (#382)
 	Description  string `json:"description"`
 	WorldSummary string `json:"worldSummary"`
 	Style        string `json:"style"`
@@ -1162,8 +1176,7 @@ func (s *Server) executeNovelAssetImage(ctx context.Context, req novelAssetImage
 			mode = "graphic-text"
 		}
 		title = "道具定妆 · " + firstStr(name, "关键信物")
-		theme = fmt.Sprintf("小说关键道具独立美术设定图：「%s」。%s外观材质与造型细节：%s。硬性要求：干净浅色纯背景居中展示该单一道具的清晰结构与材质细节，画面中严禁出现任何人物、手部或多余杂物。",
-			firstStr(name, "关键道具"), worldHint, desc)
+		theme = buildPropAssetSheetTheme(name, worldHint, desc, req.Inscription)
 	case "scene":
 		refRole = "场景氛围"
 		layout = strings.TrimSpace(req.Layout)
@@ -1630,7 +1643,15 @@ func (r *XHSBatchRunner) planNovelPromoSlides(ctx context.Context, b *XHSBatchDo
 			user.WriteString(fmt.Sprintf("- 人物 %s：%s（%s）｜外貌：%s%s\n", ch.ID, ch.Name, firstStr(ch.RoleTag, "角色"), firstStr(activeLk.Appearance, ch.Appearance), lookHint))
 		}
 		for _, pr := range bible.Props {
-			user.WriteString(fmt.Sprintf("- 道具 %s：%s｜特征：%s\n", pr.ID, pr.Name, pr.Description))
+			aliasHint := ""
+			if len(pr.Aliases) > 0 {
+				aliasHint = "｜前文/别称：" + strings.Join(pr.Aliases, "、")
+			}
+			spoilerGuard := ""
+			if pr.RevealedAtSegment != nil && len(pr.Aliases) > 0 {
+				spoilerGuard = fmt.Sprintf("（注意：若本集剧情尚未揭晓真名「%s」，台词与卡片文字请只用别称「%s」，但画面道具锚点依然绑定 %s）", pr.Name, pr.Aliases[0], pr.ID)
+			}
+			user.WriteString(fmt.Sprintf("- 道具 %s：%s%s｜特征：%s%s\n", pr.ID, pr.Name, aliasHint, pr.Description, spoilerGuard))
 		}
 		for _, sc := range bible.Scenes {
 			varHint := ""
@@ -2033,7 +2054,15 @@ func (r *XHSBatchRunner) planSingleNovelPromoSlide(ctx context.Context, b *XHSBa
 			user.WriteString(fmt.Sprintf("- 人物 %s：%s（%s）｜外貌：%s%s\n", ch.ID, ch.Name, firstStr(ch.RoleTag, "角色"), firstStr(activeLk.Appearance, ch.Appearance), lookHint))
 		}
 		for _, pr := range bible.Props {
-			user.WriteString(fmt.Sprintf("- 道具 %s：%s｜特征：%s\n", pr.ID, pr.Name, pr.Description))
+			aliasHint := ""
+			if len(pr.Aliases) > 0 {
+				aliasHint = "｜前文/别称：" + strings.Join(pr.Aliases, "、")
+			}
+			spoilerGuard := ""
+			if pr.RevealedAtSegment != nil && len(pr.Aliases) > 0 {
+				spoilerGuard = fmt.Sprintf("（注意：若本集剧情尚未揭晓真名「%s」，台词与卡片文字请只用别称「%s」，但画面道具锚点依然绑定 %s）", pr.Name, pr.Aliases[0], pr.ID)
+			}
+			user.WriteString(fmt.Sprintf("- 道具 %s：%s%s｜特征：%s%s\n", pr.ID, pr.Name, aliasHint, pr.Description, spoilerGuard))
 		}
 		for _, sc := range bible.Scenes {
 			varHint := ""

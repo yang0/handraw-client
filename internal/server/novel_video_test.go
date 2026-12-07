@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -2151,5 +2152,155 @@ func TestCrossChapterBibleBatchPlanAndApplyWithReadOnlyAnchor(t *testing.T) {
 	applyChapterLookScheduleToBible(&activeCh5Bible, ch5)
 	if activeCh5Bible.Characters[0].ActiveLookID != "look_2" || len(activeCh5Bible.LookDirectives) != 1 || !strings.Contains(activeCh5Bible.LookDirectives[0].DeltaNote, "淋湿额发") {
 		t.Fatalf("expected downstream Chapter 5 bible to enforce look_2 & deltaNote, got activeLook=%q directives=%+v", activeCh5Bible.Characters[0].ActiveLookID, activeCh5Bible.LookDirectives)
+	}
+}
+
+func TestBookLexiconLookaheadAntiLeakPropPromptAndTrueNameMerge(t *testing.T) {
+	srv, stop := setupTestServer(t, "")
+	defer stop()
+
+	// 1. Verify anti-meta-label-leak prop prompt vs explicit Inscription
+	noLeakTheme := buildPropAssetSheetTheme("墨大夫的旧书", "", "泛黄蓝皮线装「墨大夫的旧书」古籍", "")
+	if strings.Contains(noLeakTheme, "「墨大夫的旧书」") || !strings.Contains(noLeakTheme, "无字表面铁律") {
+		t.Fatalf("expected placeholder label stripped and blank-surface rule enforced, got:\n%s", noLeakTheme)
+	}
+	inscTheme := buildPropAssetSheetTheme("长生经", "", "深蓝靛染线装古籍", "长生经")
+	if !strings.Contains(inscTheme, "表面题字规范") || !strings.Contains(inscTheme, "「长生经」") {
+		t.Fatalf("expected explicit inscription rule for 长生经, got:\n%s", inscTheme)
+	}
+
+	// 2. Import a 7-chapter novel where Chapters 1-3 say "墨大夫的旧书" and Chapter 7 reveals "《长生经》"
+	var chParts []string
+	for i := 1; i <= 6; i++ {
+		chParts = append(chParts, fmt.Sprintf("第%d章 山谷修行\n%s", i, strings.Repeat("韩立在石屋里瞥见桌角放着墨大夫的旧书，封皮磨损泛黄。", 18)))
+	}
+	chParts = append(chParts, "第7章 真名揭晓\n"+strings.Repeat("韩立拂去灰尘，看清那本泛黄旧书封皮上三个古篆正是《长生经》，记载着长春功总纲。", 18))
+	bookText := strings.Join(chParts, "\n\n") + "\n"
+
+	h := srv.Handler()
+	rrImp := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/books/import", map[string]any{
+		"title": "长生经探针测试",
+		"text":  bookText,
+	})
+	if rrImp.Code != http.StatusOK {
+		t.Fatalf("import book failed: %d %s", rrImp.Code, rrImp.Body.String())
+	}
+	var impOut struct {
+		Book NovelBookMeta `json:"book"`
+	}
+	_ = json.Unmarshal(rrImp.Body.Bytes(), &impOut)
+	bookID := impOut.Book.ID
+	meta, _ := loadNovelBookMeta(bookID)
+	content, _ := loadNovelBookContent(bookID)
+
+	// Verify 0-LLM-cost lookahead probe from Chapter 3 (afterSegIdx=2) finds 《长生经》 at segmentIndex=6 (Chapter 7)!
+	probeCtx := BuildLookaheadProbeContext(meta, content, 2, 25)
+	if !strings.Contains(probeCtx, "《长生经》") || !strings.Contains(probeCtx, "segmentIndex=6 第7章") {
+		t.Fatalf("expected lookahead probe to surface 《长生经》 at Chapter 7, got:\n%s", probeCtx)
+	}
+
+	// 3. Seed Vault with placeholder prop_1 "墨大夫的旧书" (already locked with wrong cover image), then batch-plan Chapter 7!
+	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		planJSON := `{
+			"summary": "第7章揭晓前文墨大夫的旧书真名为《长生经》，合并至prop_1并建议按真名重绘",
+			"characters": [],
+			"props": [
+				{
+					"id": "prop_1",
+					"mergeIntoId": "prop_1",
+					"name": "长生经",
+					"aliases": ["墨大夫的旧书"],
+					"inscription": "长生经",
+					"revealedAtSegment": 6,
+					"redrawRef": true,
+					"scope": "core",
+					"description": "深蓝靛染泛黄线装古籍，封皮竖排古篆题写长生经"
+				}
+			],
+			"scenes": [],
+			"chapterSchedules": [
+				{"segmentIndex": 6, "chapterTitle": "第7章 真名揭晓", "directives": [], "endState": {"location": "石屋"}}
+			],
+			"continuityWarnings": []
+		}`
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]any{"content": planJSON}}},
+		})
+	}))
+	defer mockLLM.Close()
+
+	_ = doReq(t, h, srv.Token, http.MethodPost, "/api/providers", map[string]any{
+		"id":      "mock_lex_llm",
+		"name":    "Mock Lex LLM",
+		"kind":    "openai",
+		"purpose": "text",
+		"baseUrl": mockLLM.URL + "/v1",
+		"apiKey":  "sk-mock-lex",
+		"enabled": true,
+		"models":  []map[string]any{{"id": "gpt-4o", "label": "gpt-4o"}},
+	})
+
+	seedProj := &NovelProject{
+		ID:     "nproj_lex_382",
+		Title:  "长生经探针测试",
+		BookID: bookID,
+		Vault: NovelBible{
+			Title: "长生经探针测试",
+			Props: []NovelProp{
+				{
+					ID:          "prop_1",
+					Name:        "墨大夫的旧书",
+					Scope:       "arc",
+					Description: "泛黄线装古书",
+					RefSpecs:    []generateItemRef{{Path: "locked/wrong_old_label.png"}},
+				},
+			},
+		},
+	}
+	_, _ = srv.saveNovelProjectDoc(seedProj)
+
+	rrPlan := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/bible/batch-plan", map[string]any{
+		"bookId":         bookID,
+		"projectId":      "nproj_lex_382",
+		"segmentIndices": []int{6},
+		"modelRef":       "mock_lex_llm:gpt-4o",
+	})
+	if rrPlan.Code != http.StatusOK {
+		t.Fatalf("batch-plan failed: %d %s", rrPlan.Code, rrPlan.Body.String())
+	}
+	var planResp struct {
+		Plan BatchBiblePlanPayload `json:"plan"`
+	}
+	_ = json.Unmarshal(rrPlan.Body.Bytes(), &planResp)
+	if len(planResp.Plan.Props) != 1 {
+		t.Fatalf("expected 1 merged prop, got %+v", planResp.Plan.Props)
+	}
+	mp := planResp.Plan.Props[0]
+	if mp.ID != "prop_1" || mp.Name != "长生经" || mp.ReplacedOldName != "墨大夫的旧书" || !mp.RedrawRef {
+		t.Fatalf("expected prop_1 promoted 墨大夫的旧书 -> 长生经 with RedrawRef=true, got %+v", mp)
+	}
+
+	rrApply := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/bible/batch-apply", planResp.Plan)
+	if rrApply.Code != http.StatusOK {
+		t.Fatalf("batch-apply failed: %d %s", rrApply.Code, rrApply.Body.String())
+	}
+	var applyResp struct {
+		Project NovelProject `json:"project"`
+	}
+	_ = json.Unmarshal(rrApply.Body.Bytes(), &applyResp)
+	if len(applyResp.Project.Vault.Props) != 1 {
+		t.Fatalf("expected single unified prop_1 in Vault (no duplicate prop_2), got %+v", applyResp.Project.Vault.Props)
+	}
+	vp := applyResp.Project.Vault.Props[0]
+	if vp.ID != "prop_1" || vp.Name != "长生经" || vp.Inscription != "长生经" || len(vp.RefSpecs) != 0 {
+		t.Fatalf("expected prop_1 promoted to 长生经 with old RefSpecs cleared for clean redraw, got %+v", vp)
+	}
+
+	// 4. Verify alias-aware chapter corpus scoping matches BOTH pre-reveal Chapter 1 text AND Chapter 7 text!
+	scopedCh1 := filterScopedBibleByChapterCorpus(&applyResp.Project.Vault, &applyResp.Project.Vault, "韩立看着桌上的墨大夫的旧书")
+	scopedCh7 := filterScopedBibleByChapterCorpus(&applyResp.Project.Vault, &applyResp.Project.Vault, "韩立翻开《长生经》细读")
+	if len(scopedCh1.Props) != 1 || len(scopedCh7.Props) != 1 {
+		t.Fatalf("expected unified prop_1 matched in both Chapter 1 (via alias) and Chapter 7 (via true name), got ch1=%d ch7=%d", len(scopedCh1.Props), len(scopedCh7.Props))
 	}
 }

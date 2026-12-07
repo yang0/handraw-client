@@ -187,12 +187,19 @@ type BatchPlanCharacter struct {
 }
 
 type BatchPlanProp struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	Scope       string `json:"scope,omitempty"`
-	Description string `json:"description"`
-	IsExisting  bool   `json:"isExisting"`
-	Approved    bool   `json:"approved"`
+	ID                string   `json:"id"`
+	MergeIntoID       string   `json:"mergeIntoId,omitempty"`
+	Name              string   `json:"name"`
+	ReplacedOldName   string   `json:"replacedOldName,omitempty"`
+	Aliases           []string `json:"aliases,omitempty"`
+	Inscription       string   `json:"inscription,omitempty"`
+	RevealedAtSegment *int     `json:"revealedAtSegment,omitempty"`
+	Scope             string   `json:"scope,omitempty"`
+	Description       string   `json:"description"`
+	IsExisting        bool     `json:"isExisting"`
+	HasLockedRef      bool     `json:"hasLockedRef,omitempty"`
+	RedrawRef         bool     `json:"redrawRef,omitempty"`
+	Approved          bool     `json:"approved"`
 }
 
 type BatchPlanScene struct {
@@ -329,15 +336,37 @@ func matchVaultCharacter(vault *NovelBible, id, name string, aliases []string) *
 	return nil
 }
 
-func matchVaultProp(vault *NovelBible, id, name string) *NovelProp {
+func matchVaultProp(vault *NovelBible, id, name string, aliases []string) *NovelProp {
 	if vault == nil {
 		return nil
 	}
+	cleanID := strings.TrimSpace(id)
+	cleanName := strings.TrimSpace(name)
 	for i := range vault.Props {
 		vp := &vault.Props[i]
-		if (strings.TrimSpace(id) != "" && strings.EqualFold(vp.ID, strings.TrimSpace(id))) ||
-			(strings.TrimSpace(name) != "" && strings.EqualFold(strings.TrimSpace(vp.Name), strings.TrimSpace(name))) {
+		if cleanID != "" && strings.EqualFold(vp.ID, cleanID) {
 			return vp
+		}
+	}
+	for i := range vault.Props {
+		vp := &vault.Props[i]
+		if cleanName != "" && strings.EqualFold(strings.TrimSpace(vp.Name), cleanName) {
+			return vp
+		}
+		for _, al := range vp.Aliases {
+			if cleanName != "" && strings.EqualFold(strings.TrimSpace(al), cleanName) {
+				return vp
+			}
+		}
+		for _, al := range aliases {
+			if strings.EqualFold(strings.TrimSpace(vp.Name), strings.TrimSpace(al)) {
+				return vp
+			}
+			for _, exAl := range vp.Aliases {
+				if strings.EqualFold(strings.TrimSpace(exAl), strings.TrimSpace(al)) {
+					return vp
+				}
+			}
 		}
 	}
 	return nil
@@ -512,7 +541,10 @@ func (s *Server) canvasNovelBibleBatchPlan(w http.ResponseWriter, r *http.Reques
 
 核心设计原则（极其重要）：
 1. **读写分离、保护前章**：若有「只读衔接锚点」，只用它校对服装/地点/伤势的连续性，绝不要改写或重排锚点章，只规划目标章节列表（segmentIndices）。
-2. **复用优先、合并别名**：凡是「全书资产总库」里已存在的角色/道具/场景，**必须沿用其原 ID 和原名**（把小名/绰号收进 aliases），绝不要重复建新角色。
+2. **复用优先、真名晋升与后文探针（极重要，防跨章分裂与封皮错印标签）**：
+   - 凡是「全书资产总库」里已存在的角色/道具/场景，**必须沿用其原 ID**，把别称收进 aliases，绝不重复建档。
+   - **前文伏笔探针**：若本批章节出现指代性未命名物件/秘籍（如“墨大夫的旧书/神秘小瓶”），请核对下方「后文专名与伏笔真名探针索引」——若确认后文揭晓了真名（如第7章揭晓为《长生经》），请直接用真名做 name（如 "长生经"），把指代词放入 aliases（["墨大夫的旧书"]），填写 inscription（书册/器物表面真实题字如 "长生经"，若表面无字则留空 ""，绝不要把“墨大夫的旧书”当成题字！）及 revealedAtSegment（首次揭晓章的 0-based segmentIndex）。
+   - **后文揭晓合并（mergeIntoId）**：若本批章节刚揭晓真名（如《长生经》），且它就是总库里某个旧指代道具（如 prop_1 "墨大夫的旧书"），请填 id="prop_1"、mergeIntoId="prop_1"、name="长生经"、aliases=["墨大夫的旧书"]，若旧道具图可能无真名题字或外观已解封变化则填 redrawRef=true！
 3. **严格区分「需要新建独立造型（proposedLooks）」与「瞬时微状态（deltaNote）」**：
    - 仅当角色出现**跨多幕/跨章的显著服化或成长变化**（如年龄阶段变化、入宗门换制服、夜行潜行装、重伤战袍、易容伪装）时，才在 proposedLooks 里建议新建一套造型（附带触发章节 triggerChapterIndex、原文依据 triggerQuote 与静态视觉外貌/服饰描写 appearance）。
    - 如果只是短时状态（如淋雨湿发、袖口沾泥、脸上擦伤、临时披外袍），**不要**新建造型，而是写进对应章节 directives 的 deltaNote！
@@ -551,7 +583,7 @@ func (s *Server) canvasNovelBibleBatchPlan(w http.ResponseWriter, r *http.Reques
     }
   ],
   "props": [
-    {"id": "已有填原ID，新增填new_prop_1", "name": "关键道具名", "scope": "core|arc", "description": "材质颜色造型静态锚点"}
+    {"id": "已有填原ID，新增填new_prop_1", "mergeIntoId": "若本批揭晓真名并合并总库旧指代道具填原prop_X否则留空", "name": "关键道具规范真名（切勿用指代标签印封皮）", "aliases": ["前文指代称呼如：墨大夫的旧书"], "inscription": "器物或书封表面真实题字（如长生经；无字填\"\"）", "revealedAtSegment": 6, "redrawRef": false, "scope": "core|arc", "description": "纯材质颜色造型纹样静态锚点（勿含指代标签文字）"}
   ],
   "scenes": [
     {"id": "已有填原ID，新增填new_scene_1", "name": "场景名", "scope": "core|arc", "description": "建筑陈设光影纯环境锚点"}
@@ -607,6 +639,9 @@ func (s *Server) canvasNovelBibleBatchPlan(w http.ResponseWriter, r *http.Reques
 	}
 	if anchorTextForPrompt.Len() > 0 {
 		userMsg.WriteString("\n" + anchorTextForPrompt.String())
+	}
+	if probeCtx := BuildLookaheadProbeContext(meta, content, segs[len(segs)-1], 25); probeCtx != "" {
+		userMsg.WriteString("\n" + probeCtx)
 	}
 	userMsg.WriteString("\n【本次目标章节原文】\n" + chaptersBuf.String())
 
@@ -769,23 +804,55 @@ func (s *Server) canvasNovelBibleBatchPlan(w http.ResponseWriter, r *http.Reques
 		nextPropSeq = len(vault.Props) + 1
 	}
 	for _, p := range parsed.Props {
-		name := strings.TrimSpace(p.Name)
+		name := strings.Trim(strings.TrimSpace(p.Name), "《》 ")
 		if name == "" {
 			continue
 		}
-		matched := matchVaultProp(vault, p.ID, name)
+		lookupID := firstStr(strings.TrimSpace(p.MergeIntoID), strings.TrimSpace(p.ID))
+		matched := matchVaultProp(vault, lookupID, name, p.Aliases)
+		var revCopy *int
+		if p.RevealedAtSegment != nil && *p.RevealedAtSegment >= 0 {
+			v := *p.RevealedAtSegment
+			revCopy = &v
+		}
 		item := BatchPlanProp{
-			Name:        name,
-			Scope:       normalizeBatchAssetScope(p.Scope, "arc"),
-			Description: strings.TrimSpace(p.Description),
-			Approved:    true,
+			Name:              name,
+			Aliases:           cleanStringList(p.Aliases, 8),
+			Inscription:       strings.Trim(strings.TrimSpace(p.Inscription), "《》 "),
+			RevealedAtSegment: revCopy,
+			Scope:             normalizeBatchAssetScope(p.Scope, "arc"),
+			Description:       strings.TrimSpace(p.Description),
+			RedrawRef:         p.RedrawRef,
+			Approved:          true,
 		}
 		if matched != nil {
 			item.IsExisting = true
 			item.ID = matched.ID
-			item.Name = matched.Name
+			item.HasLockedRef = len(matched.RefSpecs) > 0
+			// True-name promotion: Vault had placeholder (e.g. "墨大夫的旧书") and now revealed as "长生经" (#382)!
+			if !strings.EqualFold(strings.TrimSpace(matched.Name), name) &&
+				(strings.TrimSpace(p.MergeIntoID) != "" || (isDescriptivePlaceholderPropName(matched.Name) && !isDescriptivePlaceholderPropName(name))) {
+				item.MergeIntoID = matched.ID
+				item.ReplacedOldName = matched.Name
+				item.Name = name
+				item.Aliases = cleanStringList(append(append([]string{matched.Name}, matched.Aliases...), item.Aliases...), 8)
+				if item.HasLockedRef && !p.RedrawRef && item.Inscription != "" && matched.Inscription == "" {
+					// Default-suggest redraw when old placeholder ref lacked the newly revealed inscription!
+					item.RedrawRef = true
+				}
+			} else {
+				item.Name = matched.Name
+				item.Aliases = cleanStringList(append(matched.Aliases, item.Aliases...), 8)
+			}
 			if item.Description == "" {
 				item.Description = matched.Description
+			}
+			if item.Inscription == "" {
+				item.Inscription = matched.Inscription
+			}
+			if item.RevealedAtSegment == nil && matched.RevealedAtSegment != nil {
+				v := *matched.RevealedAtSegment
+				item.RevealedAtSegment = &v
 			}
 		} else {
 			item.ID = fmt.Sprintf("prop_%d", nextPropSeq)
@@ -1065,6 +1132,7 @@ func (s *Server) canvasNovelBibleBatchApply(w http.ResponseWriter, r *http.Reque
 		}
 		incoming.Characters = append(incoming.Characters, nc)
 	}
+	redrawPropIDs := map[string]bool{}
 	for _, p := range req.Props {
 		if !p.Approved || strings.TrimSpace(p.Name) == "" {
 			continue
@@ -1072,11 +1140,38 @@ func (s *Server) canvasNovelBibleBatchApply(w http.ResponseWriter, r *http.Reque
 		if !p.IsExisting {
 			addedAssets++
 		}
+		targetID := firstStr(strings.TrimSpace(p.MergeIntoID), strings.TrimSpace(p.ID))
+		// If promoting an existing Vault prop's placeholder name in-place, pre-update Vault entry by ID so ID & RefSpecs align!
+		if targetID != "" {
+			for vi := range proj.Vault.Props {
+				vp := &proj.Vault.Props[vi]
+				if strings.EqualFold(vp.ID, targetID) {
+					newCleanName := strings.Trim(strings.TrimSpace(p.Name), "《》 ")
+					if newCleanName != "" && !strings.EqualFold(vp.Name, newCleanName) {
+						vp.Aliases = cleanStringList(append(append([]string{vp.Name}, vp.Aliases...), p.Aliases...), 8)
+						vp.Name = newCleanName
+					}
+					if p.RedrawRef {
+						vp.RefSpecs = nil
+						redrawPropIDs[strings.ToLower(vp.ID)] = true
+					}
+					break
+				}
+			}
+		}
+		var revCopy *int
+		if p.RevealedAtSegment != nil && *p.RevealedAtSegment >= 0 {
+			v := *p.RevealedAtSegment
+			revCopy = &v
+		}
 		incoming.Props = append(incoming.Props, NovelProp{
-			ID:          strings.TrimSpace(p.ID),
-			Name:        strings.TrimSpace(p.Name),
-			Scope:       normalizeBatchAssetScope(p.Scope, "arc"),
-			Description: strings.TrimSpace(p.Description),
+			ID:                targetID,
+			Name:              strings.Trim(strings.TrimSpace(p.Name), "《》 "),
+			Aliases:           cleanStringList(p.Aliases, 8),
+			Inscription:       strings.Trim(strings.TrimSpace(p.Inscription), "《》 "),
+			RevealedAtSegment: revCopy,
+			Scope:             normalizeBatchAssetScope(p.Scope, "arc"),
+			Description:       strings.TrimSpace(p.Description),
 		})
 	}
 	for _, sc := range req.Scenes {
@@ -1096,6 +1191,13 @@ func (s *Server) canvasNovelBibleBatchApply(w http.ResponseWriter, r *http.Reque
 
 	if mv := mergeBibleIntoNovelVault(&proj.Vault, incoming); mv != nil {
 		proj.Vault = *mv
+	}
+	if len(redrawPropIDs) > 0 {
+		for vi := range proj.Vault.Props {
+			if redrawPropIDs[strings.ToLower(proj.Vault.Props[vi].ID)] {
+				proj.Vault.Props[vi].RefSpecs = nil
+			}
+		}
 	}
 
 	// Write per-chapter LookAssignments, LookDirectives, and EndState strictly for target schedules

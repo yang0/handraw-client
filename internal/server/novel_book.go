@@ -455,6 +455,7 @@ func saveNovelBook(title, fileName, rawText string) (NovelBookMeta, error) {
 	if err := os.WriteFile(metaPath, mb, 0o644); err != nil {
 		return NovelBookMeta{}, err
 	}
+	saveNovelBookLexicon(bookID, BuildNovelBookLexicon(meta, cleaned))
 	return meta, nil
 }
 
@@ -1619,6 +1620,7 @@ func (s *Server) canvasNovelBookSegmentsBatchUpdate(w http.ResponseWriter, r *ht
 	if err := os.WriteFile(filepath.Join(dir, "meta.json"), mb, 0o644); err != nil {
 		return nil, err
 	}
+	saveNovelBookLexicon(meta.ID, BuildNovelBookLexicon(meta, newContent))
 
 	// Sync any edited chapter titles to NovelProject.Chapters ledger if linked
 	if len(renamedTitles) > 0 && s.DB != nil {

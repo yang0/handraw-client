@@ -335,19 +335,60 @@ func mergeBibleIntoNovelVault(vault *NovelBible, incoming *NovelBible) *NovelBib
 		}
 	}
 
-	propByName := map[string]int{}
+	propByKey := map[string]int{}
+	registerPropKeys := func(idx int, p NovelProp) {
+		if nm := strings.ToLower(strings.TrimSpace(p.Name)); nm != "" {
+			propByKey[nm] = idx
+		}
+		for _, al := range p.Aliases {
+			if a := strings.ToLower(strings.TrimSpace(al)); a != "" {
+				propByKey[a] = idx
+			}
+		}
+	}
 	for i, pr := range merged.Props {
-		propByName[strings.ToLower(strings.TrimSpace(pr.Name))] = i
+		registerPropKeys(i, pr)
+	}
+	isPlaceholderPropName := func(s string) bool {
+		s = strings.TrimSpace(s)
+		return strings.Contains(s, "的") || strings.Contains(s, "神秘") || strings.Contains(s, "无名") || strings.Contains(s, "未知") || strings.HasPrefix(s, "旧") || strings.HasPrefix(s, "某")
 	}
 	for _, pr := range normI.Props {
 		k := strings.ToLower(strings.TrimSpace(pr.Name))
 		if k == "" {
 			continue
 		}
-		if idx, ok := propByName[k]; ok {
-			ex := &merged.Props[idx]
-			if ex.Description == "" && pr.Description != "" {
+		matchedIdx := -1
+		if idx, ok := propByKey[k]; ok {
+			matchedIdx = idx
+		} else {
+			for _, al := range pr.Aliases {
+				if idx, ok := propByKey[strings.ToLower(strings.TrimSpace(al))]; ok {
+					matchedIdx = idx
+					break
+				}
+			}
+		}
+		if matchedIdx >= 0 {
+			ex := &merged.Props[matchedIdx]
+			// True-name promotion (#382): e.g. Vault had "墨大夫的旧书" and incoming has Name="长生经", Aliases=["墨大夫的旧书"]
+			if !strings.EqualFold(ex.Name, pr.Name) && isPlaceholderPropName(ex.Name) && !isPlaceholderPropName(pr.Name) {
+				ex.Aliases = cleanStringList(append(append([]string{ex.Name}, ex.Aliases...), pr.Aliases...), 8)
+				ex.Name = pr.Name
+			} else if !strings.EqualFold(ex.Name, pr.Name) {
+				ex.Aliases = cleanStringList(append(append(ex.Aliases, pr.Name), pr.Aliases...), 8)
+			} else {
+				ex.Aliases = cleanStringList(append(ex.Aliases, pr.Aliases...), 8)
+			}
+			if pr.Description != "" && (ex.Description == "" || len([]rune(pr.Description)) > len([]rune(ex.Description))) {
 				ex.Description = pr.Description
+			}
+			if ex.Inscription == "" && pr.Inscription != "" {
+				ex.Inscription = pr.Inscription
+			}
+			if ex.RevealedAtSegment == nil && pr.RevealedAtSegment != nil {
+				v := *pr.RevealedAtSegment
+				ex.RevealedAtSegment = &v
 			}
 			if pr.Scope == "core" || (ex.Scope == "ephemeral" && pr.Scope == "arc") {
 				ex.Scope = pr.Scope
@@ -355,11 +396,12 @@ func mergeBibleIntoNovelVault(vault *NovelBible, incoming *NovelBible) *NovelBib
 			if len(pr.RefSpecs) > 0 {
 				ex.RefSpecs = pr.RefSpecs
 			}
+			registerPropKeys(matchedIdx, *ex)
 			continue
 		}
 		if len(merged.Props) < 80 {
 			pr.ID = fmt.Sprintf("prop_%d", len(merged.Props)+1)
-			propByName[k] = len(merged.Props)
+			registerPropKeys(len(merged.Props), pr)
 			merged.Props = append(merged.Props, pr)
 		}
 	}
@@ -441,8 +483,12 @@ func formatVaultRosterForAnalyze(vault *NovelBible) string {
 			ch.ID, ch.Name, firstStr(ch.RoleTag, "角色"), aliasPart, firstStr(ch.Scope, "arc"), strings.Join(lkNames, ", ")))
 	}
 	for _, pr := range vault.Props {
-		sb.WriteString(fmt.Sprintf("- 已有道具 [%s] %s（级别:%s｜%s）\n",
-			pr.ID, pr.Name, firstStr(pr.Scope, "arc"), firstNRunes(pr.Description, 28)))
+		aliasPart := ""
+		if len(pr.Aliases) > 0 {
+			aliasPart = "｜别名:" + strings.Join(pr.Aliases, "/")
+		}
+		sb.WriteString(fmt.Sprintf("- 已有道具 [%s] %s（级别:%s%s｜%s）\n",
+			pr.ID, pr.Name, firstStr(pr.Scope, "arc"), aliasPart, firstNRunes(pr.Description, 28)))
 	}
 	for _, sc := range vault.Scenes {
 		sb.WriteString(fmt.Sprintf("- 已有场景 [%s] %s（级别:%s｜%s）\n",
@@ -547,10 +593,26 @@ func buildScopedActiveChapterBible(vault *NovelBible, analyzed *NovelBible) *Nov
 
 	findVaultProp := func(inc NovelProp) (NovelProp, bool) {
 		incName := strings.TrimSpace(inc.Name)
-		// Match by Name FIRST so new Chapter N props numbered prop_1 never collide with Chapter 1's prop_1 (#358)!
+		// Match by Name / Aliases FIRST so new Chapter N props numbered prop_1 never collide with Chapter 1's prop_1 (#358, #382)!
 		if incName != "" {
 			for _, vp := range updatedVault.Props {
 				if strings.EqualFold(strings.TrimSpace(vp.Name), incName) {
+					return vp, true
+				}
+				for _, al := range vp.Aliases {
+					if strings.EqualFold(strings.TrimSpace(al), incName) {
+						return vp, true
+					}
+				}
+			}
+		}
+		for _, incAl := range inc.Aliases {
+			cleanAl := strings.TrimSpace(incAl)
+			if cleanAl == "" {
+				continue
+			}
+			for _, vp := range updatedVault.Props {
+				if strings.EqualFold(strings.TrimSpace(vp.Name), cleanAl) {
 					return vp, true
 				}
 			}
@@ -745,6 +807,11 @@ func filterScopedBibleByChapterCorpus(preVault *NovelBible, scoped *NovelBible, 
 			if nm := strings.ToLower(strings.TrimSpace(p.Name)); nm != "" {
 				prePropNames[nm] = true
 			}
+			for _, al := range p.Aliases {
+				if a := strings.ToLower(strings.TrimSpace(al)); a != "" {
+					prePropNames[a] = true
+				}
+			}
 		}
 		for _, sc := range preVault.Scenes {
 			if id := strings.ToLower(strings.TrimSpace(sc.ID)); id != "" {
@@ -784,7 +851,7 @@ func filterScopedBibleByChapterCorpus(preVault *NovelBible, scoped *NovelBible, 
 	var keptProps []NovelProp
 	for _, pr := range scoped.Props {
 		inPre := prePropIDs[strings.ToLower(strings.TrimSpace(pr.ID))] || prePropNames[strings.ToLower(strings.TrimSpace(pr.Name))]
-		if !inPre || assetAppearsInChapterCorpus("prop", pr.Name, nil, "", false, false, chapterCorpus) {
+		if !inPre || assetAppearsInChapterCorpus("prop", pr.Name, pr.Aliases, "", false, false, chapterCorpus) {
 			keptProps = append(keptProps, pr)
 		}
 	}

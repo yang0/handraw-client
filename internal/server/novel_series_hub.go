@@ -131,6 +131,7 @@ func (s *Server) ensureBibleMissingAssetsLockedParallel(
 		lookLabel    string
 		baseRefPath  string
 		lockBaseRef  bool
+		inscription  string
 		desc         string
 	}
 
@@ -211,12 +212,13 @@ func (s *Server) ensureBibleMissingAssetsLockedParallel(
 			continue
 		}
 		tasks = append(tasks, assetTask{
-			kind:     "prop",
-			idx:      idx,
-			priority: 3,
-			id:       pr.ID,
-			name:     firstStr(name, "道具"),
-			desc:     desc,
+			kind:        "prop",
+			idx:         idx,
+			priority:    3,
+			id:          pr.ID,
+			name:        firstStr(name, "道具"),
+			inscription: strings.TrimSpace(pr.Inscription),
+			desc:        desc,
 		})
 	}
 	for idx := range bible.Scenes {
@@ -311,6 +313,7 @@ func (s *Server) ensureBibleMissingAssetsLockedParallel(
 					BaseRefPath:  tk.baseRefPath,
 					LockBaseRef:  tk.lockBaseRef,
 					EraSpec:      eraVal,
+					Inscription:  tk.inscription,
 					Description:  tk.desc,
 					WorldSummary: worldVal,
 					Style:        styleVal,

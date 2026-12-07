@@ -187,9 +187,16 @@ export function normalizeNovelCharacterItem(ch, idx = 0) {
 }
 
 export function normalizeNovelPropItem(pr, idx = 0) {
+  const revRaw = pr?.revealedAtSegment;
+  const revSeg = Number.isInteger(Number(revRaw)) && revRaw !== "" && revRaw !== null && revRaw !== undefined && Number(revRaw) >= 0
+    ? Number(revRaw)
+    : undefined;
   return {
     id: String(pr?.id || `prop_${idx + 1}`),
     name: String(pr?.name || ""),
+    aliases: Array.isArray(pr?.aliases) ? pr.aliases.map((x) => String(x || "").trim()).filter(Boolean) : [],
+    inscription: String(pr?.inscription || "").trim(),
+    ...(revSeg !== undefined ? { revealedAtSegment: revSeg } : {}),
     scope: normalizeNovelAssetScope(pr?.scope, "arc"),
     description: String(pr?.description || ""),
     layout: String(pr?.layout || ""),
@@ -538,12 +545,15 @@ export function doesAssetAppearInChapterCorpus(kind, item, corpus, bibleNode = n
   // Descriptive prop/scene names (e.g. "七玄门外门石阶", "神手谷竹林石屋", "墨大夫药瓶")
   // rarely appear verbatim as one string in raw text; match 3-char anchor windows (#358).
   if (kind === "prop" || kind === "scene") {
-    for (const tok of splitChapterAssetMatchTokens(name)) {
-      const chars = Array.from(String(tok || "").trim());
-      if (chars.length >= 4) {
-        for (let i = 0; i + 3 <= chars.length; i++) {
-          const win = chars.slice(i, i + 3).join("").toLowerCase();
-          if (lowerCorpus.includes(win)) return true;
+    const candidateTerms = [name, ...(Array.isArray(item.aliases) ? item.aliases : [])];
+    for (const term of candidateTerms) {
+      for (const tok of splitChapterAssetMatchTokens(term)) {
+        const chars = Array.from(String(tok || "").trim());
+        if (chars.length >= 4) {
+          for (let i = 0; i + 3 <= chars.length; i++) {
+            const win = chars.slice(i, i + 3).join("").toLowerCase();
+            if (lowerCorpus.includes(win)) return true;
+          }
         }
       }
     }
@@ -931,6 +941,11 @@ export function buildNovelBibleFromNode(bNode, sNode = null, dNode = null) {
     props: (bNode.props || []).map((pr, idx) => ({
       id: pr.id || `prop_${idx + 1}`,
       name: String(pr.name || "").trim(),
+      aliases: Array.isArray(pr.aliases) ? pr.aliases.map((x) => String(x || "").trim()).filter(Boolean) : [],
+      inscription: String(pr.inscription || "").trim(),
+      ...(Number.isInteger(Number(pr.revealedAtSegment)) && pr.revealedAtSegment !== "" && pr.revealedAtSegment !== null && pr.revealedAtSegment !== undefined && Number(pr.revealedAtSegment) >= 0
+        ? { revealedAtSegment: Number(pr.revealedAtSegment) }
+        : {}),
       scope: normalizeNovelAssetScope(pr.scope, "arc"),
       description: String(pr.description || "").trim(),
       refSpecs: Array.isArray(pr.refSpecs) ? pr.refSpecs.filter(Boolean) : [],
@@ -6033,6 +6048,7 @@ export function createNovelPromoController({
         baseRefPath: lookMeta?.baseRefPath || "",
         lockBaseRef: Boolean(lookMeta?.lockBaseRef),
         eraSpec: bibleNode.eraSpec || "",
+        inscription: kind === "prop" ? String(item.inscription || "").trim() : "",
         description: desc,
         worldSummary: bibleNode.worldSummary || "",
         style,
@@ -6446,6 +6462,7 @@ export function createNovelPromoController({
         baseRefPath: lookMeta?.baseRefPath || "",
         lockBaseRef: Boolean(lookMeta?.lockBaseRef),
         eraSpec: bibleNode.eraSpec || "",
+        inscription: kind === "prop" ? String(item.inscription || "").trim() : "",
         description: desc,
         worldSummary: bibleNode.worldSummary || "",
         style,
@@ -7670,7 +7687,33 @@ export function createNovelPromoController({
                 })
               );
             })()
-          : null;
+          : (kind === "prop"
+              ? (() => {
+                  const inscIn = el("input", {
+                    class: "input",
+                    type: "text",
+                    value: item.inscription || "",
+                    placeholder: "表面真实题字（如：长生经；留空则强制无字表面，防封皮印出设定标签）",
+                    style: { flex: "1", fontSize: "12px", padding: "4px 8px" },
+                  });
+                  inscIn.addEventListener("change", () => {
+                    item.inscription = inscIn.value.trim();
+                    recordEdit(false);
+                  });
+                  const pAliasIn = el("input", {
+                    class: "input",
+                    type: "text",
+                    value: Array.isArray(item.aliases) ? item.aliases.join("、") : "",
+                    placeholder: "前文指代/别称（如：墨大夫的旧书）",
+                    style: { width: "176px", fontSize: "12px", padding: "4px 8px" },
+                  });
+                  pAliasIn.addEventListener("change", () => {
+                    item.aliases = pAliasIn.value.split(/[、,，/｜|]+/).map((s) => s.trim()).filter(Boolean).slice(0, 8);
+                    recordEdit(false);
+                  });
+                  return el("div", { class: "row", style: { gap: "6px", width: "100%", alignItems: "center", flexWrap: "wrap" } }, inscIn, pAliasIn);
+                })()
+              : null);
 
         const sceneVariantRow = kind === "scene"
           ? (() => {
@@ -10046,6 +10089,7 @@ export function createNovelPromoController({
       }
 
       const lookPropCount = (plan.characters || []).reduce((n, c) => n + (c.proposedLooks?.length || 0), 0);
+      const promotedProps = (plan.props || []).filter((p) => p.replacedOldName);
       const newAssetCount = (plan.characters || []).filter((c) => !c.isExisting).length
         + (plan.props || []).filter((p) => !p.isExisting).length
         + (plan.scenes || []).filter((s) => !s.isExisting).length;
@@ -10063,11 +10107,40 @@ export function createNovelPromoController({
               type: "button",
               class: "btn btn-sm" + (activeTab === "assets" ? " btn-primary" : ""),
               onClick: () => { activeTab = "assets"; paintMain(); },
-            }, `🧩 资产增量单 (+${newAssetCount} 新增 / 共 ${(plan.characters?.length || 0) + (plan.props?.length || 0) + (plan.scenes?.length || 0)} 项)`)
+            }, `🧩 资产增量单 (+${newAssetCount} 新增${promotedProps.length ? ` · 🔗${promotedProps.length} 真名合并` : ""} / 共 ${(plan.characters?.length || 0) + (plan.props?.length || 0) + (plan.scenes?.length || 0)} 项)`)
           ),
           plan.summary ? el("span", { class: "muted", style: { fontSize: "12px" } }, `💡 ${plan.summary}`) : null
         )
       );
+
+      // True-name promotion banner (e.g. 墨大夫的旧书 -> 长生经) always visible at top (#382)!
+      if (promotedProps.length > 0) {
+        const promoBox = el("div", { class: "pc-batch-bible-card", style: { borderColor: "var(--accent)", background: "rgba(196, 62, 28, 0.04)" } },
+          el("strong", { style: { fontSize: "13px", color: "var(--accent)" } }, `🔗 发现 ${promotedProps.length} 项前文伏笔真名揭晓合并（自动归并同一 ID，防道具分裂）`),
+          ...promotedProps.map((pr) => {
+            const redrawChk = el("input", { type: "checkbox", checked: Boolean(pr.redrawRef) });
+            redrawChk.addEventListener("change", () => { pr.redrawRef = redrawChk.checked; paintMain(); });
+            const inscIn = el("input", {
+              class: "input",
+              value: pr.inscription || "",
+              placeholder: "表面真实题字（如：长生经；留空=无字封面）",
+              style: { width: "220px", fontSize: "11.5px", padding: "3px 7px" },
+            });
+            inscIn.addEventListener("change", () => { pr.inscription = inscIn.value.trim(); });
+            return el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap", padding: "6px 8px", borderRadius: "7px", background: "var(--card, #fffdf9)", border: "1px solid var(--line)", fontSize: "12px" } },
+              el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
+                el("span", { class: "badge badge-accent" }, `原：${pr.replacedOldName} → 真名：${pr.name}`),
+                inscIn
+              ),
+              el("label", { class: "row", style: { gap: "5px", alignItems: "center", cursor: "pointer", fontSize: "11.5px" } },
+                redrawChk,
+                el("span", null, "🎨 清空旧道具锁图以便按真名重绘（旧封皮印错字或外观变化时勾选）")
+              )
+            );
+          })
+        );
+        mainEl.appendChild(promoBox);
+      }
 
       // Continuity warnings banner (always visible at top when present)
       if (Array.isArray(plan.continuityWarnings) && plan.continuityWarnings.length > 0) {
@@ -10252,12 +10325,26 @@ export function createNovelPromoController({
                 el("div", { class: "col", style: { gap: "2px", flex: "1", minWidth: "0" } },
                   el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
                     el("strong", { style: { fontSize: "12.5px" } }, it.name),
-                    el("span", { class: "badge " + (it.isExisting ? "badge-ok" : "badge-accent"), style: { fontSize: "10.5px" } }, it.isExisting ? "🟢 沿用总库" : "🆕 本批新增"),
+                    it.replacedOldName
+                      ? el("span", { class: "badge badge-accent", style: { fontSize: "10.5px" } }, `🔗 真名晋升（原：${it.replacedOldName}）`)
+                      : el("span", { class: "badge " + (it.isExisting ? "badge-ok" : "badge-accent"), style: { fontSize: "10.5px" } }, it.isExisting ? "🟢 沿用总库" : "🆕 本批新增"),
                     it.scope ? el("span", { class: "badge mono", style: { fontSize: "10.5px" } }, it.scope) : null,
                     it.roleTag ? el("span", { class: "muted", style: { fontSize: "11px" } }, it.roleTag) : null,
+                    kind === "prop" && it.inscription ? el("span", { class: "badge badge-ok", style: { fontSize: "10.5px" } }, `题字：${it.inscription}`) : null,
+                    kind === "prop" && Number.isInteger(it.revealedAtSegment) && it.revealedAtSegment >= 0
+                      ? el("span", { class: "badge mono", style: { fontSize: "10.5px" }, title: "前文分镜文案保持悬念不剧透真名，画面统一复用同一道具造型" }, `第${it.revealedAtSegment + 1}章揭晓`)
+                      : null,
                     Array.isArray(it.aliases) && it.aliases.length ? el("span", { class: "muted", style: { fontSize: "11px" } }, `别名：${it.aliases.join(" / ")}`) : null
                   ),
-                  el("span", { class: "muted", style: { fontSize: "11.5px", lineHeight: "1.45" } }, kind === "char" ? (it.appearance || it.baseFeatures || "") : (it.description || ""))
+                  el("span", { class: "muted", style: { fontSize: "11.5px", lineHeight: "1.45" } }, kind === "char" ? (it.appearance || it.baseFeatures || "") : (it.description || "")),
+                  kind === "prop" && (it.hasLockedRef || it.replacedOldName) ? (() => {
+                    const rChk = el("input", { type: "checkbox", checked: Boolean(it.redrawRef) });
+                    rChk.addEventListener("change", () => { it.redrawRef = rChk.checked; });
+                    return el("label", { class: "row", style: { gap: "5px", alignItems: "center", cursor: "pointer", fontSize: "11px", marginTop: "3px" } },
+                      rChk,
+                      el("span", { class: "muted" }, "🎨 清空旧道具锁图以便重绘（旧图印错字或器物形态变化时勾选）")
+                    );
+                  })() : null
                 )
               )
             );
