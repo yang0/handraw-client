@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"hash/fnv"
 	"image"
+	_ "image/gif"
 	"image/jpeg"
+	_ "image/png"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -17,6 +19,7 @@ import (
 	"strings"
 
 	"golang.org/x/image/draw"
+	_ "golang.org/x/image/webp"
 
 	"github.com/yang0/handraw-client/internal/harnesses"
 	"github.com/yang0/handraw-client/internal/prompt"
@@ -691,12 +694,22 @@ func providerModelSupportsVision(tp settings.Provider, modelID string) bool {
 }
 
 func encodePlanRefThumbnails(refPaths []string) (dataURLs []string, localPaths []string) {
-	if len(refPaths) == 0 {
+	return encodeRefThumbnails(refPaths, 4, 768, 78)
+}
+
+func encodeRefThumbnails(refPaths []string, maxCount, maxEdge, quality int) (dataURLs []string, localPaths []string) {
+	if len(refPaths) == 0 || maxCount <= 0 {
 		return nil, nil
+	}
+	if maxEdge <= 0 {
+		maxEdge = 768
+	}
+	if quality <= 0 || quality > 100 {
+		quality = 80
 	}
 	seen := map[string]bool{}
 	for _, raw := range refPaths {
-		if len(dataURLs) >= 4 {
+		if len(dataURLs) >= maxCount {
 			break
 		}
 		p := normalizeLocalRef(raw)
@@ -720,7 +733,6 @@ func encodePlanRefThumbnails(refPaths []string) (dataURLs []string, localPaths [
 		if src, _, dErr := image.Decode(bytes.NewReader(b)); dErr == nil {
 			bd := src.Bounds()
 			sw, sh := bd.Dx(), bd.Dy()
-			const maxEdge = 768
 			if sw > maxEdge || sh > maxEdge {
 				if sw >= sh {
 					sh = max(1, sh*maxEdge/sw)
@@ -733,7 +745,7 @@ func encodePlanRefThumbnails(refPaths []string) (dataURLs []string, localPaths [
 			dst := image.NewRGBA(image.Rect(0, 0, sw, sh))
 			draw.CatmullRom.Scale(dst, dst.Bounds(), src, bd, draw.Over, nil)
 			var out bytes.Buffer
-			if jpeg.Encode(&out, dst, &jpeg.Options{Quality: 78}) == nil {
+			if jpeg.Encode(&out, dst, &jpeg.Options{Quality: quality}) == nil {
 				dataURLs = append(dataURLs, "data:image/jpeg;base64,"+base64.StdEncoding.EncodeToString(out.Bytes()))
 				localPaths = append(localPaths, absPath)
 				continue

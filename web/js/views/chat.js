@@ -1805,7 +1805,11 @@ export async function renderChat(root, ctx, params = {}) {
     // to another tab (or reloading) never loses submitted content (#143).
     await persistChatSession(sess);
 
-    const apiMessages = sess.data.messages.map((m) => ({ role: m.role, content: m.content || "" }));
+    const apiMessages = sess.data.messages.map((m) => ({
+      role: m.role,
+      content: m.content || "",
+      ...(Array.isArray(m.refs) && m.refs.length ? { refs: m.refs } : {}),
+    }));
     const lastUser = [...sess.data.messages].reverse().find((m) => m.role === "user");
     const isDirect = Boolean(sess.data.directPrompt);
     const byID = new Map(skillsList.map((sk) => [sk.id, sk]));
@@ -1876,7 +1880,8 @@ export async function renderChat(root, ctx, params = {}) {
   async function sendCurrentInput(confirmed) {
     const sess = activeSession();
     if (isSessionSending(sess.id)) return;
-    const text = inputEl.value.trim();
+    const rawText = inputEl.value.trim();
+    const text = rawText || (draftRefs.length > 0 ? "请查看我发送的参考图" : "");
     if (!text) return;
     if (sess.data.messages.length === 0) {
       sess.name = text.replace(/^\/\S+\s*/, "").slice(0, 22) || "新聊天";

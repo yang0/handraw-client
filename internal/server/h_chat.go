@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/yang0/handraw-client/internal/harnesses"
 	"github.com/yang0/handraw-client/internal/prompt"
 	"github.com/yang0/handraw-client/internal/providers"
 	"github.com/yang0/handraw-client/internal/resources"
@@ -19,8 +21,9 @@ import (
 )
 
 type chatHistoryMessage struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
+	Role    string   `json:"role"`
+	Content string   `json:"content"`
+	Refs    []string `json:"refs,omitempty"`
 }
 
 type chatTurnRequest struct {
@@ -100,10 +103,17 @@ func (s *Server) chatTurn(w http.ResponseWriter, r *http.Request) (any, error) {
 			break
 		}
 	}
-	if lastUserIdx < 0 || strings.TrimSpace(req.Messages[lastUserIdx].Content) == "" {
+	if lastUserIdx < 0 {
 		return nil, bad("请输入要发送的内容")
 	}
 	lastUserText := strings.TrimSpace(req.Messages[lastUserIdx].Content)
+	if lastUserText == "" {
+		if len(req.Refs) > 0 || len(req.Messages[lastUserIdx].Refs) > 0 {
+			lastUserText = "请查看我发送的参考图"
+		} else {
+			return nil, bad("请输入要发送的内容")
+		}
+	}
 
 	allSkills, _ := s.skillsManager().List()
 	activeSkills, invokedSkillID, cleanedUserText := resolveActiveSkills(allSkills, req.SkillIDs, lastUserText)
@@ -152,25 +162,25 @@ func (s *Server) chatTurn(w http.ResponseWriter, r *http.Request) (any, error) {
 		p, _ := s.pack()
 		snap := s.communityCatalog(r.Context(), false)
 		sysPrompt := buildChatSystemPrompt(p, snap, activeSkills, invokedSkillID, req.DirectPrompt)
-		msgs := make([]providers.ChatMessage, 0, len(req.Messages)+2)
-		msgs = append(msgs, providers.ChatMessage{Role: "system", Content: sysPrompt})
-		start := 0
-		if len(req.Messages) > 20 {
-			start = len(req.Messages) - 20
-		}
-		for i := start; i < len(req.Messages); i++ {
-			m := req.Messages[i]
-			role := strings.TrimSpace(m.Role)
-			content := strings.TrimSpace(m.Content)
-			if content == "" || (role != "user" && role != "assistant") {
-				continue
+		_, textOnlyMsgs, localRefPaths, _ := buildChatTurnMessages(sysPrompt, req.Messages, lastUserIdx, cleanedUserText, defaultRatio, req.Refs, false)
+		if len(localRefPaths) > 0 {
+			hMsgs := make([]harnesses.Message, 0, len(textOnlyMsgs))
+			for _, m := range textOnlyMsgs {
+				txt, _ := m.Content.(string)
+				hMsgs = append(hMsgs, harnesses.Message{Role: m.Role, Content: txt})
 			}
-			if i == lastUserIdx && cleanedUserText != "" {
-				content = cleanedUserText
+			if hRes, hErr := harnesses.Chat(r.Context(), route.Harness, harnesses.ChatRequest{
+				Messages: hMsgs,
+				Images:   localRefPaths,
+				Model:    route.HarnessSubModel,
+			}); hErr == nil {
+				resp.Source = "harness"
+				resp.TextModel = "harness:" + route.Harness.ID
+				resp.Reply = strings.TrimSpace(hRes.Text)
+				return resp, nil
 			}
-			msgs = append(msgs, providers.ChatMessage{Role: role, Content: content})
 		}
-		res, err := s.callHarnessText(r.Context(), route, msgs, false)
+		res, err := s.callHarnessText(r.Context(), route, textOnlyMsgs, false)
 		if err != nil {
 			return nil, err
 		}
@@ -200,13 +210,14 @@ func (s *Server) chatTurn(w http.ResponseWriter, r *http.Request) (any, error) {
 		}
 	}
 
+	effectiveToolRefs := resolveEffectiveChatToolRefs(req.Messages, lastUserIdx, req.Refs)
 	execCtx := &chatExecContext{
 		srv:           s,
 		imageModelRef: imageModelRef,
 		resolution:    resolution,
 		defaultRatio:  defaultRatio,
 		directPrompt:  req.DirectPrompt,
-		refs:          req.Refs,
+		refs:          effectiveToolRefs,
 		confirmed:     req.Confirmed,
 		resp:          resp,
 	}
@@ -222,39 +233,9 @@ func (s *Server) chatTurn(w http.ResponseWriter, r *http.Request) (any, error) {
 		p, _ := s.pack()
 		snap := s.communityCatalog(r.Context(), false)
 		sysPrompt := buildChatSystemPrompt(p, snap, activeSkills, invokedSkillID, req.DirectPrompt)
-		msgs := make([]providers.ChatMessage, 0, len(req.Messages)+2)
-		msgs = append(msgs, providers.ChatMessage{Role: "system", Content: sysPrompt})
-
-		start := 0
-		if len(req.Messages) > 20 {
-			start = len(req.Messages) - 20
-		}
-		for i := start; i < len(req.Messages); i++ {
-			m := req.Messages[i]
-			role := strings.TrimSpace(m.Role)
-			content := strings.TrimSpace(m.Content)
-			if content == "" || (role != "user" && role != "assistant") {
-				continue
-			}
-			if i == lastUserIdx {
-				if cleanedUserText != "" {
-					content = cleanedUserText
-				}
-				// Append volatile per-turn hints only to the latest user message so the
-				// static system prefix and prior history remain byte-identical for prompt caching (#61).
-				var hints []string
-				if defaultRatio != "" && defaultRatio != "3:4" {
-					hints = append(hints, "默认比例 "+defaultRatio)
-				}
-				if len(req.Refs) > 0 {
-					hints = append(hints, fmt.Sprintf("附带参考图 %d 张", len(req.Refs)))
-				}
-				if len(hints) > 0 {
-					content += "\n\n[" + strings.Join(hints, "，") + "]"
-				}
-			}
-			msgs = append(msgs, providers.ChatMessage{Role: role, Content: content})
-		}
+		visionMsgs, textFallbackMsgs, _, hasVisionImages := buildChatTurnMessages(sysPrompt, req.Messages, lastUserIdx, cleanedUserText, defaultRatio, req.Refs, true)
+		msgs := visionMsgs
+		visionActive := hasVisionImages
 
 		tools := chatAgentToolDefs(req.DirectPrompt)
 		cacheKey := "handraw-chat:" + firstStr(strings.TrimSpace(req.SessionID), "default")
@@ -275,32 +256,46 @@ func (s *Server) chatTurn(w http.ResponseWriter, r *http.Request) (any, error) {
 			resp.Usage.TotalTokens += u.TotalTokens
 		}
 
-		for step := 0; step < 6; step++ {
-			var turnRes providers.ChatTurnResult
-			var turnErr error
+		callModelStep := func(curMsgs []providers.ChatMessage, useVision bool) (providers.ChatTurnResult, error) {
 			if useSiteAI {
+				capMode := "text"
+				if useVision {
+					capMode = "vision"
+				}
 				siteRes, err := s.Site.AIChat(r.Context(), site.AIChatRequest{
-					Capability:   "text",
-					Messages:     msgs,
+					Capability:   capMode,
+					Messages:     curMsgs,
 					Tools:        tools,
 					ToolChoice:   "auto",
 					FeatureScope: "client_chat",
 				})
-				turnErr = err
-				if err == nil {
-					turnRes.Content = siteRes.Content
-					turnRes.Usage = providers.ExtractTokenUsage(siteRes.Usage)
-					for _, tc := range siteRes.ToolCalls {
-						var ptc providers.ToolCall
-						ptc.ID = tc.ID
-						ptc.Type = tc.Type
-						ptc.Function.Name = tc.Function.Name
-						ptc.Function.Arguments = tc.Function.Arguments
-						turnRes.ToolCalls = append(turnRes.ToolCalls, ptc)
-					}
+				if err != nil {
+					return providers.ChatTurnResult{}, err
 				}
-			} else {
-				turnRes, turnErr = providers.ChatWithToolsCached(r.Context(), tp, textModel, msgs, tools, cacheKey)
+				var out providers.ChatTurnResult
+				out.Content = siteRes.Content
+				out.Usage = providers.ExtractTokenUsage(siteRes.Usage)
+				for _, tc := range siteRes.ToolCalls {
+					var ptc providers.ToolCall
+					ptc.ID = tc.ID
+					ptc.Type = tc.Type
+					ptc.Function.Name = tc.Function.Name
+					ptc.Function.Arguments = tc.Function.Arguments
+					out.ToolCalls = append(out.ToolCalls, ptc)
+				}
+				return out, nil
+			}
+			return providers.ChatWithToolsCached(r.Context(), tp, textModel, curMsgs, tools, cacheKey)
+		}
+
+		for step := 0; step < 6; step++ {
+			turnRes, turnErr := callModelStep(msgs, visionActive)
+			if turnErr != nil && step == 0 && visionActive && isVisionUnsupportedErr(turnErr) {
+				// Model/relay rejected multimodal image_url parts -> gracefully fall back
+				// to text-only with an honest note so the AI never hallucinates seeing the image (#394).
+				msgs = textFallbackMsgs
+				visionActive = false
+				turnRes, turnErr = callModelStep(msgs, false)
 			}
 			if turnErr != nil {
 				return nil, turnErr
@@ -358,6 +353,156 @@ func (s *Server) chatTurn(w http.ResponseWriter, r *http.Request) (any, error) {
 		s.refreshChatRuns(out)
 	}
 	return out, err
+}
+
+func resolveEffectiveChatToolRefs(messages []chatHistoryMessage, lastUserIdx int, reqRefs []string) []string {
+	if len(reqRefs) > 0 {
+		return reqRefs
+	}
+	if lastUserIdx >= 0 && lastUserIdx < len(messages) && len(messages[lastUserIdx].Refs) > 0 {
+		return messages[lastUserIdx].Refs
+	}
+	// If the user uploaded reference image(s) in a recent turn and now asks to generate based on them,
+	// inherit the most recent user message's refs so generate_images can use them seamlessly (#394).
+	for i := len(messages) - 1; i >= 0; i-- {
+		if messages[i].Role == "user" && len(messages[i].Refs) > 0 {
+			return messages[i].Refs
+		}
+	}
+	return nil
+}
+
+func isVisionUnsupportedErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	var pe *providers.APIError
+	if errors.As(err, &pe) {
+		return pe.Status == http.StatusBadRequest || pe.Status == http.StatusUnprocessableEntity
+	}
+	var se *site.APIError
+	if errors.As(err, &se) {
+		return se.Status == http.StatusBadRequest || se.Status == http.StatusUnprocessableEntity || se.Status == http.StatusForbidden
+	}
+	return false
+}
+
+// buildChatTurnMessages constructs multimodal (image_url) messages and text-only fallback
+// messages from chat history, attaching up to 4 deduplicated reference images prioritized
+// from the latest user turn backward so follow-up turns still see previously sent photos (#394).
+func buildChatTurnMessages(
+	sysPrompt string,
+	reqMessages []chatHistoryMessage,
+	lastUserIdx int,
+	cleanedUserText string,
+	defaultRatio string,
+	reqRefs []string,
+	addFallbackWarning bool,
+) (visionMsgs []providers.ChatMessage, textFallbackMsgs []providers.ChatMessage, allLocalPaths []string, hasVisionImages bool) {
+	start := 0
+	if len(reqMessages) > 20 {
+		start = len(reqMessages) - 20
+	}
+
+	// Collect per-message image dataURLs with a total cap of 4 images, newest user turn first.
+	const maxChatImages = 4
+	perMsgDataURLs := make([][]string, len(reqMessages))
+	seenGlobal := map[string]bool{}
+	totalEncoded := 0
+	for i := len(reqMessages) - 1; i >= start && totalEncoded < maxChatImages; i-- {
+		if strings.TrimSpace(reqMessages[i].Role) != "user" {
+			continue
+		}
+		var rawRefs []string
+		if i == lastUserIdx && len(reqRefs) > 0 {
+			rawRefs = append(rawRefs, reqRefs...)
+		}
+		if len(reqMessages[i].Refs) > 0 {
+			rawRefs = append(rawRefs, reqMessages[i].Refs...)
+		}
+		if len(rawRefs) == 0 {
+			continue
+		}
+		remaining := maxChatImages - totalEncoded
+		dus, lps := encodeRefThumbnails(rawRefs, remaining, 1024, 82)
+		for k, du := range dus {
+			lp := lps[k]
+			key := strings.ToLower(lp)
+			if seenGlobal[key] {
+				continue
+			}
+			seenGlobal[key] = true
+			perMsgDataURLs[i] = append(perMsgDataURLs[i], du)
+			allLocalPaths = append(allLocalPaths, lp)
+			totalEncoded++
+			if totalEncoded >= maxChatImages {
+				break
+			}
+		}
+	}
+	hasVisionImages = totalEncoded > 0
+
+	visionMsgs = make([]providers.ChatMessage, 0, len(reqMessages)+2)
+	textFallbackMsgs = make([]providers.ChatMessage, 0, len(reqMessages)+2)
+	visionMsgs = append(visionMsgs, providers.ChatMessage{Role: "system", Content: sysPrompt})
+	textFallbackMsgs = append(textFallbackMsgs, providers.ChatMessage{Role: "system", Content: sysPrompt})
+
+	for i := start; i < len(reqMessages); i++ {
+		m := reqMessages[i]
+		role := strings.TrimSpace(m.Role)
+		if role != "user" && role != "assistant" {
+			continue
+		}
+		content := strings.TrimSpace(m.Content)
+		if content == "" && len(perMsgDataURLs[i]) == 0 {
+			continue
+		}
+		if content == "" && role == "user" && len(perMsgDataURLs[i]) > 0 {
+			content = "请查看我发送的参考图"
+		}
+		if i == lastUserIdx && cleanedUserText != "" {
+			content = cleanedUserText
+		}
+
+		visionText := content
+		fallbackText := content
+		if i == lastUserIdx {
+			var vHints []string
+			var fbHints []string
+			if defaultRatio != "" && defaultRatio != "3:4" {
+				vHints = append(vHints, "默认比例 "+defaultRatio)
+				fbHints = append(fbHints, "默认比例 "+defaultRatio)
+			}
+			if hasVisionImages {
+				vHints = append(vHints, fmt.Sprintf("已附带参考图 %d 张，请结合真实图片画面内容回答", totalEncoded))
+				if addFallbackWarning {
+					fbHints = append(fbHints, fmt.Sprintf("系统提示：用户附带了 %d 张参考图，但当前所选文字模型不支持视觉识图未能收到图片像素内容；调用 generate_images 生图时仍可传递垫图，请如实告知用户无法看清图片并建议切换支持识图的模型，严禁编造画面内容", totalEncoded))
+				}
+			}
+			if len(vHints) > 0 {
+				visionText += "\n\n[" + strings.Join(vHints, "，") + "]"
+			}
+			if len(fbHints) > 0 {
+				fallbackText += "\n\n[" + strings.Join(fbHints, "，") + "]"
+			}
+		}
+
+		if role == "user" && len(perMsgDataURLs[i]) > 0 {
+			parts := make([]any, 0, 1+len(perMsgDataURLs[i]))
+			parts = append(parts, map[string]any{"type": "text", "text": visionText})
+			for _, du := range perMsgDataURLs[i] {
+				parts = append(parts, map[string]any{
+					"type":      "image_url",
+					"image_url": map[string]any{"url": du},
+				})
+			}
+			visionMsgs = append(visionMsgs, providers.ChatMessage{Role: role, Content: parts})
+		} else {
+			visionMsgs = append(visionMsgs, providers.ChatMessage{Role: role, Content: visionText})
+		}
+		textFallbackMsgs = append(textFallbackMsgs, providers.ChatMessage{Role: role, Content: fallbackText})
+	}
+	return visionMsgs, textFallbackMsgs, allLocalPaths, hasVisionImages
 }
 
 func (s *Server) refreshChatRuns(resp *chatTurnResponse) {
