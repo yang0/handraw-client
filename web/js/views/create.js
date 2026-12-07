@@ -702,7 +702,13 @@ export async function renderCreate(root, ctx, params = {}) {
     writeColorEnabledPref(isColorEnabled());
     syncSiteModelGuard();
     renderSelectedSlot();
-    if (!currentTurn()) renderOutput();
+    if (!currentTurn()) {
+      renderOutput();
+    } else {
+      renderPlanStrip();
+      renderGridView();
+      renderStage(true);
+    }
     refreshQuote();
     session.persist();
   }, { hasDefaultStyle: false, colorToggle: true });
@@ -769,6 +775,7 @@ export async function renderCreate(root, ctx, params = {}) {
         item.layout || "",
         (lid) => {
           item.layout = lid || "";
+          item.layoutLocked = Boolean(lid);
           const found = layouts.find((l) => resourceId(l) === lid);
           item.layoutName = found ? resourceName(found) : "";
           if (isLogoLayout(lid, layouts) && state.mode !== "pure-image") {
@@ -1816,13 +1823,15 @@ export async function renderCreate(root, ctx, params = {}) {
 
     const common = turn.common || {};
     const isDirectTurn = Boolean(turn.directPrompt);
-    const styleObj = !isDirectTurn ? styles.find((s) => s.number === (common.style1 || state.style)) : null;
-    const styleLabel = !isDirectTurn && common.style1
-      ? `${common.style1} ${common.style1Name || (styleObj ? resourceName(styleObj) : "")}`.trim()
+    const effStyle1 = state.style || common.style1 || "";
+    const effStyle2 = state.style ? (state.fusion ? (state.style2 || "") : "") : (common.style2 || "");
+    const styleObj = !isDirectTurn && effStyle1 ? styles.find((s) => s.number === effStyle1) : null;
+    const styleLabel = !isDirectTurn && effStyle1
+      ? `${effStyle1} ${(!state.style ? common.style1Name : "") || (styleObj ? resourceName(styleObj) : "")}`.trim()
       : "";
     const styleBadge = (() => {
       if (!styleLabel) return null;
-      const fullLabel = styleLabel + (common.style2 ? ` + ${common.style2}` : "");
+      const fullLabel = styleLabel + (effStyle2 ? ` + ${effStyle2}` : "");
       const thumbNode = styleObj?.image
         ? el("img", { src: packImg(styleObj.image, 120), alt: "", class: "sc-plan-style-thumb" })
         : null;
@@ -1841,10 +1850,57 @@ export async function renderCreate(root, ctx, params = {}) {
             session.persist();
             toast(`已锁定画风「${fullLabel}」到左侧`);
           },
-        }, thumbNode, el("span", null, `✨ 推荐：${fullLabel} · 锁定`));
+        }, thumbNode, el("span", null, `✨ 画风：${fullLabel} · 锁定`));
       }
-      return el("span", { class: "badge sc-plan-style-badge" }, thumbNode, el("span", null, fullLabel));
+      return el("span", { class: "badge sc-plan-style-badge" }, thumbNode, el("span", null, `🎨 画风：${fullLabel}`));
     })();
+
+    const effMode = state.mode || common.mode || "graphic-text";
+    const layoutBadge = (() => {
+      if (isDirectTurn) return null;
+      if (state.layout) {
+        return el("span", { class: "badge", title: "已锁定左侧全局图型，所有未单独指定的分页均使用该图型" }, `📐 图型：${formatLayoutLabel(state.layout)}`);
+      }
+      if (effMode === "pure-image") return null;
+      const uniqueIds = [];
+      for (const it of items) {
+        const lid = effectiveItemLayoutId(it);
+        if (lid && !uniqueIds.includes(lid)) uniqueIds.push(lid);
+      }
+      if (!uniqueIds.length) {
+        return el("span", { class: "badge" }, "📐 图型：自由构图");
+      }
+      const summary = uniqueIds.slice(0, 2).map((id) => formatLayoutLabel(id)).join(" / ") + (uniqueIds.length > 2 ? ` 等 ${uniqueIds.length} 种` : "");
+      return el("span", { class: "badge", title: "AI 已按每页定位搭配图型，可在下方每张分镜卡片中单独调整，或在左侧选择全局图型统一覆盖" }, `📐 图型：${summary}`);
+    })();
+
+    const colorBadge = (() => {
+      if (isDirectTurn) return null;
+      if (!isColorEnabled()) {
+        return el("span", { class: "badge" }, "🎨 主题色：已关闭");
+      }
+      const effColorId = state.color || (common.colors?.[0] || "");
+      if (!effColorId) return null;
+      const cObj = colors.find((c) => resourceId(c) === effColorId);
+      const cName = cObj ? `${effColorId} ${resourceName(cObj)}` : (common.colorNames?.[0] ? `${effColorId} ${common.colorNames[0]}` : effColorId);
+      if (!state.color) {
+        return el("button", {
+          type: "button",
+          class: "badge",
+          style: { cursor: "pointer", border: "1px dashed var(--line)" },
+          title: "当前为 AI 推荐主题色；点击锁定到左侧",
+          onClick: () => {
+            state.color = effColorId;
+            syncLeftControls();
+            renderAll();
+            session.persist();
+            toast(`已锁定主题色「${cName}」到左侧`);
+          },
+        }, `🎨 主题色：${cName} · 锁定`);
+      }
+      return el("span", { class: "badge" }, `🎨 主题色：${cName}`);
+    })();
+
     const meta = isDirectTurn
       ? el("div", { class: "sc-meta-chips" },
           el("span", { class: "badge badge-accent" }, isMulti ? `⚡ 提示词直出 · ${doneItems.length}/${total} 张` : "⚡ 提示词直出"),
@@ -1854,9 +1910,10 @@ export async function renderCreate(root, ctx, params = {}) {
       : el("div", { class: "sc-meta-chips" },
           el("span", { class: "badge badge-accent" }, isMulti ? `多图 · ${doneItems.length}/${total} 张` : "单图方案"),
           styleBadge,
-          el("span", { class: "badge" }, MODE_LABELS[common.mode || state.mode] || "图文"),
-          el("span", { class: "badge" }, common.ratio || state.ratio || "3:4"),
-          common.colors?.length ? el("span", { class: "badge" }, (common.colorNames?.length ? common.colorNames : common.colors).join(" + ")) : null,
+          layoutBadge,
+          colorBadge,
+          el("span", { class: "badge" }, MODE_LABELS[effMode] || "图文"),
+          el("span", { class: "badge" }, state.ratio || common.ratio || "3:4"),
           turn.source ? el("span", { class: "badge" }, SOURCE_LABELS[turn.source] || turn.source) : null
         );
 
@@ -2201,6 +2258,21 @@ export async function renderCreate(root, ctx, params = {}) {
     }
   }
 
+  function formatLayoutLabel(lid) {
+    const id = String(lid || "").trim();
+    if (!id) return "自由构图";
+    const found = layouts.find((l) => resourceId(l) === id);
+    if (!found) return id;
+    const nm = resourceName(found);
+    return nm && nm !== id ? `${id} ${nm}` : id;
+  }
+
+  function effectiveItemLayoutId(it) {
+    if (!it) return state.layout || "";
+    if (it.layoutLocked) return it.layout || "";
+    return state.layout || it.layout || "";
+  }
+
   function computeGridDensityHint(subject, displayCopy) {
     const copyLen = Array.from(String(displayCopy || "").trim()).length;
     const subjLen = Array.from(String(subject || "").trim()).length;
@@ -2324,6 +2396,7 @@ export async function renderCreate(root, ctx, params = {}) {
       });
 
       let copyRow = null;
+      let layoutRow = null;
       if (showDisplayCopy) {
         const copyIn = el("input", {
           type: "text",
@@ -2339,6 +2412,41 @@ export async function renderCreate(root, ctx, params = {}) {
           schedulePersist();
         });
         copyRow = copyIn;
+
+        const curEffLid = effectiveItemLayoutId(item);
+        const layoutSel = el("select", {
+          class: "select select-sm sc-grid-layout-sel",
+          "aria-label": `P${idx + 1} 本页图型`,
+          title: "选择本页排版图型（默认跟随左侧全局图型或 AI 分页推荐）",
+        });
+        const globalHint = state.layout ? `跟随全局（${formatLayoutLabel(state.layout)}）` : "自由构图（不指定图型）";
+        layoutSel.appendChild(el("option", { value: "" }, globalHint));
+        const seenLids = new Set([""]);
+        if (curEffLid && !seenLids.has(curEffLid)) {
+          seenLids.add(curEffLid);
+          layoutSel.appendChild(el("option", { value: curEffLid }, `📐 ${formatLayoutLabel(curEffLid)}`));
+        }
+        for (const l of layouts) {
+          const lid = resourceId(l);
+          if (!lid || seenLids.has(lid) || isLogoLayout(lid, layouts)) continue;
+          seenLids.add(lid);
+          layoutSel.appendChild(el("option", { value: lid }, `${lid} ${resourceName(l)}`.trim()));
+        }
+        layoutSel.value = (!item.layoutLocked && state.layout) ? "" : (item.layout || "");
+        layoutSel.addEventListener("change", () => {
+          const nextLid = layoutSel.value || "";
+          item.layout = nextLid;
+          item.layoutLocked = Boolean(nextLid);
+          const found = layouts.find((l) => resourceId(l) === nextLid);
+          item.layoutName = found ? resourceName(found) : "";
+          renderPlanStrip();
+          renderSelectedSlot();
+          session.persist();
+        });
+        layoutRow = el("div", { class: "sc-grid-layout-row" },
+          el("span", { class: "muted", style: { fontSize: "11px", flexShrink: "0" } }, "📐 图型"),
+          layoutSel
+        );
       }
 
       const card = el("article", {
@@ -2367,6 +2475,7 @@ export async function renderCreate(root, ctx, params = {}) {
         el("div", { class: "sc-grid-body" },
           subjTa,
           copyRow,
+          layoutRow,
           el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "6px", marginTop: "auto", paddingTop: "4px" } },
             densityNode,
             el("div", { class: "row", style: { gap: "6px" } },
@@ -3376,7 +3485,7 @@ export async function renderCreate(root, ctx, params = {}) {
       const baseExtra = extraInstructions(state);
       payloadItems = targetItems.map((it) => {
         const mergedMood = state.mood || "";
-        const rawItemLayout = it.layout || state.layout || "";
+        const rawItemLayout = effectiveItemLayoutId(it);
         const itemIsLogo = isLogoLayout(rawItemLayout, layouts);
         const itemMode = itemIsLogo ? "pure-image" : effectiveMode;
         const finalLayout = (itemMode === "pure-image" && !itemIsLogo) ? "" : rawItemLayout;

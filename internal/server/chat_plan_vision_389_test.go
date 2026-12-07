@@ -172,7 +172,8 @@ func TestChatPlanVisionRefsAndSlideRoles(t *testing.T) {
 		t.Fatalf("unexpected fallback roles: %+v", fbPlan.Items)
 	}
 
-	// 3. Explicit targetCount (XHS Suite mode) decomposes a plain 1-line topic without "画N张" keywords into N slides.
+	// 3. Explicit targetCount (XHS Suite mode) decomposes a plain 1-line topic without "画N张" keywords into N slides
+	// and fills style1, color (when not skipped), and role-matched per-slide layouts.
 	rrTarget := doReq(t, h, srv.Token, http.MethodPost, "/api/studio/chat-plan", map[string]any{
 		"message":     "手冲咖啡新手避坑指南",
 		"targetCount": 4,
@@ -187,5 +188,54 @@ func TestChatPlanVisionRefsAndSlideRoles(t *testing.T) {
 	}
 	if len(targetPlan.Items) < 2 || targetPlan.Kind != "multi" {
 		t.Fatalf("expected multi plan for targetCount=4, got kind=%q len=%d", targetPlan.Kind, len(targetPlan.Items))
+	}
+	if targetPlan.Common.Style1 == "" {
+		t.Fatalf("expected XHS suite plan to populate style1, got %+v", targetPlan.Common)
+	}
+	if len(targetPlan.Common.Colors) == 0 {
+		t.Fatalf("expected XHS suite plan to populate colors when color toggle is enabled, got %+v", targetPlan.Common)
+	}
+	for i, it := range targetPlan.Items {
+		if it.Layout == "" {
+			t.Fatalf("expected XHS suite slide %d to receive a recommended layout, got %+v", i+1, it)
+		}
+	}
+
+	// 4. User-locked style, layout, and color on the left panel must strictly override AI suggestions.
+	pack := srv.Pack()
+	wantColor := pack.Colors[0].ID
+	wantLayout := "SC-001"
+	for _, l := range pack.Layouts {
+		if !l.PromptHidden && !l.SiteModelOnly {
+			wantLayout = l.ID
+			break
+		}
+	}
+	rrLocked := doReq(t, h, srv.Token, http.MethodPost, "/api/studio/chat-plan", map[string]any{
+		"message":     "手冲咖啡新手避坑指南",
+		"targetCount": 4,
+		"modelRef":    "vis-prov:gpt-4o-mini",
+		"selected": map[string]any{
+			"style1": "FA-001",
+			"layout": wantLayout,
+			"colors": []string{wantColor},
+			"ratio":  "3:4",
+			"mode":   "graphic-text",
+		},
+	})
+	if rrLocked.Code != http.StatusOK {
+		t.Fatalf("locked XHS chat-plan failed: status=%d body=%s", rrLocked.Code, rrLocked.Body.String())
+	}
+	var lockedPlan chatPlanResponse
+	if err := json.Unmarshal(rrLocked.Body.Bytes(), &lockedPlan); err != nil {
+		t.Fatal(err)
+	}
+	if lockedPlan.Common.Style1 != "FA-001" || len(lockedPlan.Common.Colors) != 1 || lockedPlan.Common.Colors[0] != wantColor {
+		t.Fatalf("expected locked style FA-001 and color %s, got %+v", wantColor, lockedPlan.Common)
+	}
+	for i, it := range lockedPlan.Items {
+		if it.Layout != wantLayout {
+			t.Fatalf("expected locked layout %s on slide %d, got %q", wantLayout, i+1, it.Layout)
+		}
 	}
 }

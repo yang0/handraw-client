@@ -354,6 +354,9 @@ func (s *Server) studioChatPlan(w http.ResponseWriter, r *http.Request) (any, er
 			res.Kind = "single"
 		}
 		finalizeChatPlanWithOverrides(res, p, snap, body.Selected, body.Message)
+		if body.TargetCount >= 2 {
+			ensureXHSSuiteRecipeDefaults(res, p, body.Selected, body.Message)
+		}
 		return res, nil
 	}
 
@@ -633,7 +636,23 @@ func buildChatPlanMessages(p *resources.Pack, snap communityCatalogSnapshot, bod
 	selJSON, _ := json.Marshal(body.Selected)
 	userContent := fmt.Sprintf("用户已选参数：%s\n用户需求：%s", string(selJSON), body.Message)
 	if body.TargetCount >= 2 {
-		userContent += fmt.Sprintf("\n【指定小红书套图页数】用户开启了小红书成套图文模式，请务必将上述选题拆分为共 %d 页连贯的分镜大纲（必须设 intent=\"multi\"、kind=\"multi\"，items 数组长度严格为 %d）：第 1 页 role=\"cover\"（吸睛封面主标题），中间页 role=\"body\"（核心干货要点分卡），第 %d 页 role=\"summary\"（一图流总结或互动收藏卡），并为每页填写简短精炼的 displayCopy（≤16 字，避免画面文字过密糊字）。", body.TargetCount, body.TargetCount, body.TargetCount)
+		colorGuidance := "主题色开关已关闭，common.colors 必须保持 []。"
+		if !skipColor {
+			if len(body.Selected.Colors) > 0 {
+				colorGuidance = "用户已锁定主题色 " + strings.Join(body.Selected.Colors, "+") + "，common.colors 必须严格沿用。"
+			} else {
+				colorGuidance = "用户未锁定主题色，请务必从上方主题色目录中挑选 1 个最契合选题氛围的主题色编号填入 common.colors。"
+			}
+		}
+		layoutGuidance := "用户未锁定图型，请结合每页定位（cover 封面 / body 干货分卡 / summary 总结清单卡）从上方图型目录中为每页搭配合适的排版图型编号填入 items[].layout。"
+		if strings.TrimSpace(body.Selected.Layout) != "" {
+			layoutGuidance = "用户已锁定图型 " + strings.TrimSpace(body.Selected.Layout) + "，所有页的 items[].layout 必须统一填为该图型编号。"
+		}
+		styleGuidance := "用户未锁定画风，请从上方画风目录挑选最契合该小红书选题调性的画风编号填入 common.style1。"
+		if strings.TrimSpace(body.Selected.Style1) != "" {
+			styleGuidance = "用户已锁定画风 " + strings.TrimSpace(body.Selected.Style1) + "，common.style1 必须严格沿用。"
+		}
+		userContent += fmt.Sprintf("\n【指定小红书套图页数与视觉配方】用户开启了小红书成套图文模式，请务必将上述选题拆分为共 %d 页连贯的分镜大纲（必须设 intent=\"multi\"、kind=\"multi\"，items 数组长度严格为 %d）：第 1 页 role=\"cover\"（吸睛封面主标题），中间页 role=\"body\"（核心干货要点分卡），第 %d 页 role=\"summary\"（一图流总结或互动收藏卡），并为每页填写简短精炼的 displayCopy（≤16 字，避免画面文字过密糊字）。视觉配方要求：\n- 画风：%s\n- 图型：%s\n- 主题色：%s", body.TargetCount, body.TargetCount, body.TargetCount, styleGuidance, layoutGuidance, colorGuidance)
 	}
 	msgs = append(msgs, providers.ChatMessage{Role: "user", Content: userContent})
 	return msgs
@@ -1006,7 +1025,7 @@ func finalizeChatPlanWithOverrides(resp *chatPlanResponse, p *resources.Pack, sn
 			}
 		}
 		it.Ratio = normalizeChatRatio(it.Ratio, resp.Common.Ratio)
-		lid := firstStr(it.Layout, sel.Layout)
+		lid := firstStr(sel.Layout, it.Layout)
 		isLogo := prompt.IsLogoLayoutID(lid)
 		if !isLogo && p != nil && lid != "" {
 			if l, ok := p.Layout(lid); ok && prompt.IsLogoLayout(l) {
@@ -1406,4 +1425,116 @@ func buildLocalChatPlanWithCount(p *resources.Pack, msg string, sel chatPlanSele
 	resp.Items = items
 	finalizeChatPlan(resp, p, sel, msg)
 	return resp
+}
+
+func pickContentMatchedChatColor(p *resources.Pack, topic string) (resources.Color, bool) {
+	if p == nil || len(p.Colors) == 0 {
+		return resources.Color{}, false
+	}
+	runes := []rune(strings.TrimSpace(topic))
+	bestScore := 0
+	var top []resources.Color
+	for _, c := range p.Colors {
+		hay := strings.ToLower(strings.Join([]string{c.NameZh, c.CategoryZh, c.QuoteZh, c.PromptZh}, " "))
+		score := 0
+		for i := 0; i+1 < len(runes); i++ {
+			if runes[i] < 0x4e00 || runes[i+1] < 0x4e00 {
+				continue
+			}
+			if strings.Contains(hay, string(runes[i:i+2])) {
+				score++
+			}
+		}
+		if score > bestScore {
+			bestScore = score
+			top = []resources.Color{c}
+		} else if score == bestScore && score > 0 {
+			top = append(top, c)
+		}
+	}
+	pool := top
+	if len(pool) == 0 {
+		pool = p.Colors
+	}
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(strings.TrimSpace(topic)))
+	return pool[int(h.Sum32())%len(pool)], true
+}
+
+func pickXHSRoleLayout(p *resources.Pack, role string, idx int, topic string) (resources.Layout, bool) {
+	if p == nil || len(p.Layouts) == 0 {
+		return resources.Layout{}, false
+	}
+	var usable []resources.Layout
+	for _, l := range p.Layouts {
+		if prompt.IsLogoLayout(l) || l.PromptHidden || l.SiteModelOnly {
+			continue
+		}
+		usable = append(usable, l)
+	}
+	if len(usable) == 0 {
+		return resources.Layout{}, false
+	}
+	var roleKeywords []string
+	switch role {
+	case "cover":
+		roleKeywords = []string{"封面", "海报", "小红书", "社媒", "杂志", "主视觉", "卡片"}
+	case "summary":
+		roleKeywords = []string{"清单", "总结", "对比", "卡片", "笔记", "图鉴", "指南"}
+	default:
+		roleKeywords = []string{"信息", "卡片", "步骤", "笔记", "攻略", "手账", "图文", "分栏"}
+	}
+	bestScore := 0
+	var matched []resources.Layout
+	for _, l := range usable {
+		hay := strings.ToLower(strings.Join([]string{l.ID, l.Category, l.Name, l.Description, strings.Join(l.Keywords, " ")}, " "))
+		score := 0
+		for _, kw := range roleKeywords {
+			if strings.Contains(hay, kw) {
+				score++
+			}
+		}
+		if score > bestScore {
+			bestScore = score
+			matched = []resources.Layout{l}
+		} else if score == bestScore && score > 0 {
+			matched = append(matched, l)
+		}
+	}
+	pool := matched
+	if len(pool) == 0 {
+		pool = usable
+	}
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(fmt.Sprintf("%s|%s|%d", strings.TrimSpace(topic), role, idx)))
+	return pool[int(h.Sum32())%len(pool)], true
+}
+
+// ensureXHSSuiteRecipeDefaults guarantees that Xiaohongshu Suite plans always carry
+// concrete color (unless skipColor) and role-matched per-slide layouts (unless pure-image)
+// even when an upstream planner or local fallback omitted them (#389).
+func ensureXHSSuiteRecipeDefaults(resp *chatPlanResponse, p *resources.Pack, sel chatPlanSelected, origMsg string) {
+	if resp == nil || p == nil || len(resp.Items) <= 1 {
+		return
+	}
+	hint := firstStr(strings.TrimSpace(origMsg), resp.Items[0].Subject)
+	if !sel.skipColor() && len(resp.Common.Colors) == 0 {
+		if c, ok := pickContentMatchedChatColor(p, hint); ok {
+			resp.Common.Colors = []string{c.ID}
+			resp.Common.ColorNames = []string{firstStr(c.NameZh, c.ID)}
+		}
+	}
+	if resp.Common.Mode == "pure-image" {
+		return
+	}
+	for i := range resp.Items {
+		it := &resp.Items[i]
+		if strings.TrimSpace(it.Layout) != "" {
+			continue
+		}
+		if l, ok := pickXHSRoleLayout(p, it.Role, i, hint); ok {
+			it.Layout = l.ID
+			it.LayoutName = firstStr(l.Name, l.ID)
+		}
+	}
 }
