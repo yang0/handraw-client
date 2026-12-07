@@ -60,6 +60,7 @@ type chatPlanRequest struct {
 	Selected      chatPlanSelected `json:"selected"`
 	ModelRef      string           `json:"modelRef"`
 	RefPaths      []string         `json:"refPaths,omitempty"`
+	TargetCount   int              `json:"targetCount,omitempty"`
 	DesignRequest bool             `json:"designRequest,omitempty"`
 }
 
@@ -140,6 +141,14 @@ func (s *Server) studioChatPlan(w http.ResponseWriter, r *http.Request) (any, er
 	if body.Message == "" {
 		return nil, bad("请先输入想画的内容或修改意见")
 	}
+	if body.TargetCount == 1 || body.TargetCount < 0 {
+		body.TargetCount = 0
+	} else if body.TargetCount > 12 {
+		body.TargetCount = 12
+	}
+	if body.TargetCount >= 2 {
+		body.DesignRequest = true
+	}
 	body.Selected = normalizeChatSelected(body.Selected)
 	snap := s.communityCatalog(r.Context(), false)
 	refDataURLs, refLocalPaths := encodePlanRefThumbnails(body.RefPaths)
@@ -196,8 +205,12 @@ func (s *Server) studioChatPlan(w http.ResponseWriter, r *http.Request) (any, er
 			selectedPayload["skipColor"] = true
 			selectedPayload["colorEnabled"] = false
 		}
+		siteMsg := body.Message
+		if body.TargetCount >= 2 {
+			siteMsg = fmt.Sprintf("请将以下小红书选题拆分为 %d 张连贯图文分镜大纲（封面+干货内页+总结收藏卡，每页配简短清晰的画面大字）：%s", body.TargetCount, body.Message)
+		}
 		req := map[string]any{
-			"message":  body.Message,
+			"message":  siteMsg,
 			"history":  hist,
 			"selected": selectedPayload,
 		}
@@ -366,13 +379,17 @@ func (s *Server) studioChatPlan(w http.ResponseWriter, r *http.Request) (any, er
 			}
 		}
 		if s.Site.LoggedIn() {
-			if cnt, lines := detectMultiIntent(body.Message); cnt >= 2 && len(lines) == 0 {
+			cnt, lines := detectMultiIntent(body.Message)
+			if body.TargetCount >= 2 {
+				cnt = body.TargetCount
+			}
+			if cnt >= 2 && len(lines) == 0 {
 				if res, err := planWithSiteBatch(cnt); err == nil {
 					return applyOverrides(res, nil)
 				}
 			}
 		}
-		return applyOverrides(buildLocalChatPlan(p, body.Message, body.Selected), nil)
+		return applyOverrides(buildLocalChatPlanWithCount(p, body.Message, body.Selected, body.TargetCount), nil)
 	}
 }
 
@@ -615,6 +632,9 @@ func buildChatPlanMessages(p *resources.Pack, snap communityCatalogSnapshot, bod
 	}
 	selJSON, _ := json.Marshal(body.Selected)
 	userContent := fmt.Sprintf("用户已选参数：%s\n用户需求：%s", string(selJSON), body.Message)
+	if body.TargetCount >= 2 {
+		userContent += fmt.Sprintf("\n【指定小红书套图页数】用户开启了小红书成套图文模式，请务必将上述选题拆分为共 %d 页连贯的分镜大纲（必须设 intent=\"multi\"、kind=\"multi\"，items 数组长度严格为 %d）：第 1 页 role=\"cover\"（吸睛封面主标题），中间页 role=\"body\"（核心干货要点分卡），第 %d 页 role=\"summary\"（一图流总结或互动收藏卡），并为每页填写简短精炼的 displayCopy（≤16 字，避免画面文字过密糊字）。", body.TargetCount, body.TargetCount, body.TargetCount)
+	}
 	msgs = append(msgs, providers.ChatMessage{Role: "user", Content: userContent})
 	return msgs
 }
@@ -1317,7 +1337,14 @@ func detectMultiIntent(msg string) (int, []string) {
 }
 
 func buildLocalChatPlan(p *resources.Pack, msg string, sel chatPlanSelected) *chatPlanResponse {
+	return buildLocalChatPlanWithCount(p, msg, sel, 0)
+}
+
+func buildLocalChatPlanWithCount(p *resources.Pack, msg string, sel chatPlanSelected, targetCount int) *chatPlanResponse {
 	cnt, lines := detectMultiIntent(msg)
+	if targetCount >= 2 {
+		cnt = targetCount
+	}
 	resp := &chatPlanResponse{
 		OK:     true,
 		Source: "local",

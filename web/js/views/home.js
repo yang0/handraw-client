@@ -10,8 +10,8 @@ const HOME_SCENE_PRESETS = [
   {
     id: "xhs",
     label: "📕 小红书 3:4 套图",
-    params: { ratio: "3:4", mode: "graphic-text", directPrompt: false },
-    sample: "画 4 张手冲咖啡新手避坑指南小红书图文卡片，温暖治愈手绘风",
+    params: { xhsSuite: true, xhsPageCount: 4, ratio: "3:4", mode: "graphic-text", directPrompt: false },
+    sample: "新手在家做手冲咖啡不翻车的黄金参数与避坑指南",
   },
   {
     id: "wechat",

@@ -302,6 +302,12 @@ const DIRECT_EXAMPLE_PROMPTS = [
   { tag: "创意设计", text: "Minimalist isometric 3D diorama of a cozy rooftop greenhouse studio, soft clay materials, pastel warm daylight, clean studio background, octane render" },
 ];
 
+const XHS_SUITE_EXAMPLE_PROMPTS = [
+  { tag: "干货避坑", text: "新手在家做手冲咖啡不翻车的黄金参数与避坑指南" },
+  { tag: "装备清单", text: "打工人周末轻装露营必带的高颜值实用装备清单" },
+  { tag: "好物种草", text: "高颜值复古琥珀玻璃杯开箱测评与居家桌面搭配灵感" },
+];
+
 function uid(prefix) {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 }
@@ -440,6 +446,8 @@ export async function renderCreate(root, ctx, params = {}) {
   const session = studioSession(host, "studio", {
     directPrompt: false,
     directCount: 1,
+    xhsSuite: false,
+    xhsPageCount: 4,
     recipeId: params.recipe?.id || "",
     style: "",
     style2: "",
@@ -494,8 +502,16 @@ export async function renderCreate(root, ctx, params = {}) {
 
   // Apply incoming route handoff params (from Home, Atlas, Works, Plugins, etc.)
   if (Object.keys(params).length) {
+    if (params.xhsSuite !== undefined) {
+      state.xhsSuite = Boolean(params.xhsSuite);
+      if (state.xhsSuite) state.directPrompt = false;
+    }
+    if (params.xhsPageCount !== undefined) {
+      state.xhsPageCount = Math.max(2, Math.min(12, Number(params.xhsPageCount) || 4));
+    }
     if (params.directPrompt !== undefined) {
       state.directPrompt = Boolean(params.directPrompt);
+      if (state.directPrompt) state.xhsSuite = false;
     } else if (params.recipe || params.style || params.preset) {
       state.directPrompt = false;
     }
@@ -588,6 +604,13 @@ export async function renderCreate(root, ctx, params = {}) {
 
   // ---------- Header ----------
   const headerSubtitle = el("span", { class: "muted" }, "一个工作台同时支持单图与多图规划，左侧随时调配画风、图型与单张属性");
+  const headerXhsBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm",
+    "data-header-xhs-suite": "1",
+    title: "一键切换小红书成套图文模式：先出分页大纲编辑 → 首图锚定防跑偏 → 配齐标题正文直发草稿箱",
+    onClick: () => setStudioEngineMode(state.xhsSuite ? "skill" : "xhs"),
+  }, "📕 小红书套图");
   const rollDiceBtn = el("button", { type: "button", class: "btn btn-sm", onClick: rollDice }, "🎲 摇灵感");
   const saveRecipeBtn = el("button", { type: "button", class: "btn btn-sm", onClick: saveCurrentRecipe }, "💾 存为配方");
   root.appendChild(el("div", { class: "page-head" },
@@ -596,6 +619,7 @@ export async function renderCreate(root, ctx, params = {}) {
       headerSubtitle
     ),
     el("div", { class: "row" },
+      headerXhsBtn,
       rollDiceBtn,
       saveRecipeBtn,
       el("button", { type: "button", class: "btn btn-sm", onClick: () => ctx.go("atlas") }, "📖 逛画廊")
@@ -911,27 +935,61 @@ export async function renderCreate(root, ctx, params = {}) {
     class: "sc-engine-mode-btn",
     "data-sc-composer-engine": "skill",
     "data-studio-mode": "skill",
-    onClick: () => setStudioDirectMode(false),
-  }, "🎨 手绘 Skill");
+    onClick: () => setStudioEngineMode("skill"),
+  }, "🎨 手绘创作");
+
+  const modeXhsBtn = el("button", {
+    type: "button",
+    class: "sc-engine-mode-btn",
+    "data-sc-composer-engine": "xhs",
+    "data-studio-mode": "xhs",
+    onClick: () => setStudioEngineMode("xhs"),
+  }, "📕 小红书套图");
 
   const modeDirectBtn = el("button", {
     type: "button",
     class: "sc-engine-mode-btn",
     "data-sc-composer-engine": "direct",
     "data-studio-mode": "direct",
-    onClick: () => setStudioDirectMode(true),
+    onClick: () => setStudioEngineMode("direct"),
   }, "⚡ 图片直出");
 
   const studioModeSwitch = el("div", {
     class: "sc-engine-mode-switch is-compact",
     role: "group",
     "aria-label": "生图模式切换",
-  }, modeSkillBtn, modeDirectBtn);
+  }, modeSkillBtn, modeXhsBtn, modeDirectBtn);
 
   const directHintCard = el("div", { class: "direct-mode-callout hidden" },
     el("strong", null, "⚡ 提示词直出模式"),
     el("span", null, "跳过手绘 Skill 与 AI 规划，将你的完整提示词原样发给生图模型，适合外部采集、Midjourney / GPT 等通用提示词直接出图。")
   );
+
+  const xhsSuiteHintCard = el("div", { class: "direct-mode-callout xhs-suite-callout hidden" },
+    el("strong", null, "📕 小红书成套图文模式（大纲先行 · 首图锚定）"),
+    el("span", null, "输入一句话选题或贴入实拍参考图 → 先拆解封面/干货/总结分页大纲供你逐页微调 → 首图成片视觉锚定防跨页跑偏 → 一键配齐爆款标题·正文·标签并直发草稿箱。")
+  );
+
+  const xhsPageCountChoices = choices("套图页数", [["4", "4 页"], ["6", "6 页"], ["8", "8 页"], ["9", "9 宫格"]], String(state.xhsPageCount || 4), (v) => {
+    state.xhsPageCount = Math.max(2, Math.min(12, Number(v) || 4));
+    syncComposerState();
+    if (!currentTurn()) renderOutput();
+    refreshQuote();
+    session.persist();
+  }, { inline: true });
+
+  const xhsAnchorChk = el("input", { type: "checkbox", checked: state.coverVisualAnchor !== false });
+  xhsAnchorChk.addEventListener("change", () => {
+    state.coverVisualAnchor = xhsAnchorChk.checked;
+    writeCoverAnchorPref(state.coverVisualAnchor);
+    renderPlanStrip();
+    session.persist();
+  });
+  const xhsAnchorRow = el("label", {
+    class: "row hidden",
+    style: { cursor: "pointer", fontSize: "12.5px" },
+    title: "先渲染 P1 封面成片，再将 P1 实图作为版式与画风锚点自动驱动 P2..Pn，大幅减少多页风格漂移",
+  }, xhsAnchorChk, el("span", null, "🔗 首图成片视觉锚定（先出封面再锚定内页防跑偏）"));
 
   const directCountChoices = choices("生成张数", [["1", "1 张"], ["2", "2 张"], ["4", "4 张"]], String(state.directCount || 1), (v) => {
     state.directCount = Math.max(1, Math.min(4, Number(v) || 1));
@@ -953,10 +1011,17 @@ export async function renderCreate(root, ctx, params = {}) {
 
   const redrawRow = el("label", { class: "row", style: { cursor: "pointer", fontSize: "12.5px" } }, redrawChk, el("span", null, "照片重绘（参考原图结构重绘）"));
 
-  function setStudioDirectMode(on) {
-    const next = Boolean(on);
-    if (Boolean(state.directPrompt) === next) return;
-    state.directPrompt = next;
+  function setStudioEngineMode(nextMode) {
+    const wantDirect = nextMode === "direct";
+    const wantXhs = nextMode === "xhs";
+    if (Boolean(state.directPrompt) === wantDirect && Boolean(state.xhsSuite) === wantXhs) return;
+    state.directPrompt = wantDirect;
+    state.xhsSuite = wantXhs;
+    if (wantXhs) {
+      if (!state.ratio || state.ratio === "1:1") state.ratio = "3:4";
+      if (state.mode === "pure-image") state.mode = "graphic-text";
+      if (!state.xhsPageCount || state.xhsPageCount < 2) state.xhsPageCount = 4;
+    }
     syncLeftControls();
     syncComposerState();
     renderSelectedSlot();
@@ -965,8 +1030,15 @@ export async function renderCreate(root, ctx, params = {}) {
     session.persist();
   }
 
+  function setStudioDirectMode(on) {
+    setStudioEngineMode(on ? "direct" : "skill");
+  }
+
   const leftPane = el("section", { class: "make-image-properties", "aria-label": "画面属性" },
     directHintCard,
+    xhsSuiteHintCard,
+    xhsPageCountChoices,
+    xhsAnchorRow,
     recipeRow,
     controls.node,
     directCountChoices,
@@ -1487,12 +1559,23 @@ export async function renderCreate(root, ctx, params = {}) {
   // ---------- Rendering & Sync helpers ----------
   function syncLeftControls() {
     const isDirect = Boolean(state.directPrompt);
-    modeSkillBtn.classList.toggle("is-active", !isDirect);
+    const isXhs = !isDirect && Boolean(state.xhsSuite);
+    const isPlainSkill = !isDirect && !isXhs;
+    modeSkillBtn.classList.toggle("is-active", isPlainSkill);
+    modeXhsBtn.classList.toggle("is-active", isXhs);
     modeDirectBtn.classList.toggle("is-active", isDirect);
-    modeSkillBtn.setAttribute("aria-pressed", String(!isDirect));
+    modeSkillBtn.setAttribute("aria-pressed", String(isPlainSkill));
+    modeXhsBtn.setAttribute("aria-pressed", String(isXhs));
     modeDirectBtn.setAttribute("aria-pressed", String(isDirect));
+    headerXhsBtn.classList.toggle("btn-primary", isXhs);
+    headerXhsBtn.textContent = isXhs ? "📕 小红书套图 · 已开启" : "📕 小红书套图";
     directHintCard.classList.toggle("hidden", !isDirect);
     directCountChoices.classList.toggle("hidden", !isDirect);
+    xhsSuiteHintCard.classList.toggle("hidden", !isXhs);
+    xhsPageCountChoices.classList.toggle("hidden", !isXhs);
+    xhsAnchorRow.classList.toggle("hidden", !isXhs);
+    xhsAnchorChk.checked = state.coverVisualAnchor !== false;
+    xhsPageCountChoices.sync(String(state.xhsPageCount || 4));
     recipeRow.classList.toggle("hidden", isDirect);
     redrawRow.classList.toggle("hidden", isDirect);
     autoSharePill.refresh();
@@ -1500,7 +1583,9 @@ export async function renderCreate(root, ctx, params = {}) {
     saveRecipeBtn.classList.toggle("hidden", isDirect);
     headerSubtitle.textContent = isDirect
       ? "提示词直出模式：跳过手绘 Skill，将你的完整提示词原样发给生图模型"
-      : "一个工作台同时支持单图与多图规划，左侧随时调配画风、图型与单张属性";
+      : (isXhs
+          ? "小红书成套图文工作台：一句话拆解分页大纲 → 首图成片视觉锚定出图 → 标题·正文·标签一键直发草稿箱"
+          : "一个工作台同时支持单图与多图规划，左侧随时调配画风、图型与单张属性");
     controls.setDirectMode(isDirect);
     controls.sync();
     directCountChoices.sync(String(state.directCount || 1));
@@ -1538,6 +1623,8 @@ export async function renderCreate(root, ctx, params = {}) {
     }
 
     const isDirect = Boolean(state.directPrompt);
+    const isXhs = !isDirect && Boolean(state.xhsSuite);
+    const pageCnt = Math.max(2, Math.min(12, Number(state.xhsPageCount) || 4));
     if (state.composerMode === "image" && item) {
       subjectInput.value = item.subject || "";
       subjectInput.placeholder = isDirect
@@ -1548,6 +1635,12 @@ export async function renderCreate(root, ctx, params = {}) {
       subjectInput.value = state.draftInput || "";
       subjectInput.placeholder = "直接粘贴或输入完整生图提示词（中英文均可），将跳过手绘 Skill 原样发给生图模型…（Ctrl/⌘ + Enter 直出）";
       submitBtn.textContent = "⚡ 直接生图";
+    } else if (isXhs) {
+      subjectInput.value = state.draftInput || "";
+      subjectInput.placeholder = turn
+        ? `输入新选题或修改要求，将按 ${pageCnt} 页小红书结构重新拆解大纲…（Ctrl/⌘ + Enter）`
+        : `输入一句话小红书选题（可点左下角 + 挂载产品实拍图识图规划），将先拆解 ${pageCnt} 页可编辑分镜大纲…（Ctrl/⌘ + Enter）`;
+      submitBtn.textContent = isPlanning ? "拆解大纲中…" : `📋 生成 ${pageCnt} 页大纲`;
     } else {
       subjectInput.value = state.draftInput || "";
       subjectInput.placeholder = turn
@@ -1809,10 +1902,11 @@ export async function renderCreate(root, ctx, params = {}) {
     ].filter(Boolean);
 
     const isDirect = Boolean(state.directPrompt);
+    const isXhs = !isDirect && Boolean(state.xhsSuite);
     const skillExamples = Array.isArray(state.examplePrompts) && state.examplePrompts.length === 3
       ? state.examplePrompts
       : EXAMPLE_PROMPTS;
-    const activeExamples = isDirect ? DIRECT_EXAMPLE_PROMPTS : skillExamples;
+    const activeExamples = isDirect ? DIRECT_EXAMPLE_PROMPTS : (isXhs ? XHS_SUITE_EXAMPLE_PROMPTS : skillExamples);
     const exampleWrap = el("div", { class: "col", style: { alignItems: "center", gap: "8px", width: "100%" } },
       !isDirect && isRollingThemes
         ? el("span", { class: "badge badge-accent", "data-rolling-themes-hint": "1", role: "status" }, "✦ AI 正在随机构思 3 个新主题…")
@@ -1869,18 +1963,45 @@ export async function renderCreate(root, ctx, params = {}) {
         )
       : null;
 
+    if (isXhs) {
+      const pageCnt = Math.max(2, Math.min(12, Number(state.xhsPageCount) || 4));
+      stageBox.appendChild(el("div", { class: "sc-empty-state" },
+        visualPreviewCard || el("div", { class: "sc-empty-icon", "aria-hidden": "true" }, "📕"),
+        el("h2", { class: "sc-empty-title" }, `小红书 ${pageCnt} 页成套图文工作台`),
+        el("p", { class: "muted sc-empty-desc" },
+          "无需手写“画几张”——输入一句话选题（或左下角 + 上传产品/场景实拍图），AI 先拆解「封面 · 干货内页 · 总结收藏卡」大纲供你逐页微调，再以首图成片锚定出图并一键配齐爆款标题、正文与话题标签。"
+        ),
+        el("div", { class: "row", style: { justifyContent: "center", gap: "6px", flexWrap: "wrap" } },
+          el("span", { class: "badge badge-accent" }, `① 先拆 ${pageCnt} 页可编辑分镜大纲`),
+          el("span", { class: "badge badge-accent" }, state.coverVisualAnchor !== false ? "② 🔗 首图成片视觉锚定已开启" : "② 全套并发渲染"),
+          el("span", { class: "badge badge-accent" }, "③ 标题·正文·标签 & 草稿箱直发"),
+          el("span", { class: "badge" }, `${state.ratio} · ${state.resolution.toUpperCase()} · 预计 ${formatBatchCostLabel(pageCnt)}`)
+        ),
+        exampleWrap
+      ));
+      return;
+    }
+
     stageBox.appendChild(el("div", { class: "sc-empty-state" },
       visualPreviewCard || el("div", { class: "sc-empty-icon", "aria-hidden": "true" }, "✦"),
       el("h2", { class: "sc-empty-title" }, visualPreviewCard ? "已选定视觉配方 · 输入主题即可出图" : "让灵感从这里开始"),
       el("p", { class: "muted sc-empty-desc" },
-        "直接描述想画的画面，单张一键直出；多张（如「画 4 张…」）会先展示分镜网格与总价供你确认后再扣费。"
+        "直接描述想画的画面，单张一键直出；需要做成套小红书图文可点击下方或右上角「📕 小红书套图」先出分页大纲再首图锚定生成。"
       ),
-      !visualPreviewCard
-        ? el("div", { class: "row", style: { justifyContent: "center", gap: "6px", flexWrap: "wrap" } },
-            el("span", { class: "badge" }, "画风：AI 自动推荐（也可左侧自选）"),
-            el("span", { class: "badge" }, `${state.mode ? `${MODE_LABELS[state.mode] || state.mode} · ` : ""}${state.ratio} · ${state.resolution.toUpperCase()} · ${formatBatchCostLabel(1)}`)
-          )
-        : null,
+      el("div", { class: "row", style: { justifyContent: "center", gap: "8px", flexWrap: "wrap" } },
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          style: { borderColor: "var(--accent)", color: "var(--accent)", background: "var(--accent-soft)" },
+          onClick: () => {
+            setStudioEngineMode("xhs");
+            subjectInput.focus();
+          },
+        }, "📕 切换到小红书成套图文模式（大纲编辑 + 首图锚定 + 文案直发） →"),
+        !visualPreviewCard
+          ? el("span", { class: "badge" }, `${state.mode ? `${MODE_LABELS[state.mode] || state.mode} · ` : ""}${state.ratio} · ${state.resolution.toUpperCase()} · ${formatBatchCostLabel(1)}`)
+          : null
+      ),
       exampleWrap
     ));
   }
@@ -3101,11 +3222,13 @@ export async function renderCreate(root, ctx, params = {}) {
 
     try {
       const colorOn = isColorEnabled();
+      const wantTargetCount = state.xhsSuite ? Math.max(2, Math.min(12, Number(state.xhsPageCount) || 4)) : 0;
       const plan = await api("POST", "/api/studio/chat-plan", {
         message,
         history,
         modelRef: state.textModelRef || "",
         refPaths: Array.isArray(state.refs) ? state.refs : [],
+        ...(wantTargetCount >= 2 ? { targetCount: wantTargetCount, designRequest: true } : {}),
         selected: {
           style1: state.style || "",
           style2: state.fusion ? (state.style2 || "") : "",
@@ -3161,7 +3284,7 @@ export async function renderCreate(root, ctx, params = {}) {
       };
 
       const isMultiPlan = plannedItems.length > 1;
-      const shouldPauseForReview = isMultiPlan && !settings.autoGenerateMultiPlan;
+      const shouldPauseForReview = isMultiPlan && (Boolean(state.xhsSuite) || !settings.autoGenerateMultiPlan);
 
       state.turns = [...(state.turns || []), turn];
       state.activeTurnIndex = state.turns.length - 1;

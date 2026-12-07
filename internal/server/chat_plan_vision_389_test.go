@@ -171,4 +171,21 @@ func TestChatPlanVisionRefsAndSlideRoles(t *testing.T) {
 	if len(fbPlan.Items) != 3 || fbPlan.Items[0].Role != "cover" || fbPlan.Items[1].Role != "body" || fbPlan.Items[2].Role != "summary" {
 		t.Fatalf("unexpected fallback roles: %+v", fbPlan.Items)
 	}
+
+	// 3. Explicit targetCount (XHS Suite mode) decomposes a plain 1-line topic without "画N张" keywords into N slides.
+	rrTarget := doReq(t, h, srv.Token, http.MethodPost, "/api/studio/chat-plan", map[string]any{
+		"message":     "手冲咖啡新手避坑指南",
+		"targetCount": 4,
+		"selected":    map[string]any{"ratio": "3:4", "mode": "graphic-text"},
+	})
+	if rrTarget.Code != http.StatusOK {
+		t.Fatalf("targetCount chat-plan failed: status=%d body=%s", rrTarget.Code, rrTarget.Body.String())
+	}
+	var targetPlan chatPlanResponse
+	if err := json.Unmarshal(rrTarget.Body.Bytes(), &targetPlan); err != nil {
+		t.Fatal(err)
+	}
+	if len(targetPlan.Items) < 2 || targetPlan.Kind != "multi" {
+		t.Fatalf("expected multi plan for targetCount=4, got kind=%q len=%d", targetPlan.Kind, len(targetPlan.Items))
+	}
 }
