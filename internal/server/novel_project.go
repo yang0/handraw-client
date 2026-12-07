@@ -97,8 +97,11 @@ type NovelProject struct {
 	Style        string                `json:"style,omitempty"`
 	NarrativePOV string                `json:"narrativePov,omitempty"`
 	AdaptStyle   string                `json:"adaptStyle,omitempty"`
-	BookID       string                `json:"bookId,omitempty"`
-	Vault        NovelBible            `json:"vault"`
+	BookID            string                `json:"bookId,omitempty"`
+	DeletedCharacters []string              `json:"deletedCharacters,omitempty"`
+	DeletedProps      []string              `json:"deletedProps,omitempty"`
+	DeletedScenes     []string              `json:"deletedScenes,omitempty"`
+	Vault             NovelBible            `json:"vault"`
 	Chapters     []NovelProjectChapter `json:"chapters"`
 	CreatedAt    string                `json:"createdAt,omitempty"`
 	UpdatedAt    string                `json:"updatedAt,omitempty"`
@@ -118,6 +121,9 @@ func NormalizeNovelProject(in *NovelProject) *NovelProject {
 	cp.NarrativePOV = NormalizeNovelPOV(firstStr(cp.NarrativePOV, cp.Vault.NarrativePOV))
 	cp.AdaptStyle = NormalizeNovelAdaptStyle(cp.AdaptStyle)
 	cp.BookID = strings.TrimSpace(cp.BookID)
+	cp.DeletedCharacters = cleanStringList(cp.DeletedCharacters, 120)
+	cp.DeletedProps = cleanStringList(cp.DeletedProps, 120)
+	cp.DeletedScenes = cleanStringList(cp.DeletedScenes, 120)
 
 	normVault := NormalizeNovelVaultBible(&cp.Vault)
 	if normVault == nil {
@@ -780,7 +786,65 @@ func isProtagonistRoleTag(roleTag string) bool {
 	return strings.Contains(rt, "男主") || strings.Contains(rt, "女主") || strings.Contains(rt, "主角") || strings.Contains(rt, "第一人称") || strings.Contains(rt, "“我”") || strings.Contains(rt, "\"我\"")
 }
 
-func assetAppearsInChapterCorpus(kind, name string, aliases []string, roleTag string, isBoundNarrator, isFirstPerson bool, corpus string) bool {
+var genericSceneProp2Grams = map[string]bool{
+	"里面": true, "外面": true, "地方": true, "这里": true, "那里": true, "房间": true, "屋子": true,
+	"东西": true, "物品": true, "一个": true, "这个": true, "那个": true, "旁边": true, "中间": true,
+	"周围": true, "上面": true, "下面": true, "前面": true, "后面": true, "左右": true, "此时": true,
+	"当时": true, "一片": true, "一阵": true, "一道": true, "一把": true, "一张": true, "一只": true,
+	"一根": true, "一块": true, "一条": true, "一间": true, "一处": true, "昏黄": true, "淡淡": true,
+	"微微": true, "十分": true, "非常": true, "显得": true, "透出": true, "泛着": true, "落着": true,
+	"散着": true, "带着": true, "有着": true, "没有": true, "不是": true, "可以": true, "已经": true,
+	"正在": true, "开始": true, "突然": true, "慢慢": true, "轻轻": true, "紧紧": true, "深深": true,
+	"远远": true, "静静": true, "隐隐": true, "大约": true, "几乎": true, "还有": true, "还是": true,
+	"只是": true, "虽然": true, "但是": true, "因为": true, "所以": true, "如果": true, "或者": true,
+	"然后": true, "接着": true, "随后": true, "之后": true, "之前": true, "时候": true, "声音": true,
+	"目光": true, "脸色": true, "神色": true, "心中": true, "心里": true, "身上": true, "手里": true,
+	"手中": true, "手上": true, "眼前": true, "脚下": true, "头顶": true, "身后": true, "身前": true,
+	"四周": true, "四面": true, "两旁": true, "两侧": true, "角落": true, "墙角": true, "门口": true,
+	"路口": true, "窗外": true, "屋内": true, "室内": true, "屋外": true, "室外": true, "天色": true,
+	"光线": true, "日光": true, "阳光": true, "月光": true, "灯光": true, "空气": true, "尘土": true,
+	"微风": true, "寒风": true, "微亮": true, "昏暗": true, "明亮": true, "宽敞": true, "狭小": true,
+	"简陋": true, "破旧": true, "陈旧": true, "古朴": true, "粗糙": true, "细腻": true, "清晰": true,
+}
+
+func isCJKUnifiedRune(r rune) bool {
+	return r >= 0x4E00 && r <= 0x9FFF
+}
+
+func extractConcrete2Grams(text string) []string {
+	runes := []rune(strings.TrimSpace(text))
+	seen := map[string]bool{}
+	var out []string
+	for i := 0; i+2 <= len(runes); i++ {
+		if !isCJKUnifiedRune(runes[i]) || !isCJKUnifiedRune(runes[i+1]) {
+			continue
+		}
+		w := string(runes[i : i+2])
+		if genericSceneProp2Grams[w] || strings.HasSuffix(w, "家") || strings.HasPrefix(w, "一") || strings.HasPrefix(w, "的") || strings.HasSuffix(w, "的") || strings.HasPrefix(w, "着") || strings.HasSuffix(w, "着") || strings.HasPrefix(w, "了") || strings.HasSuffix(w, "了") {
+			continue
+		}
+		if !seen[w] {
+			seen[w] = true
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+func descriptionCorpusOverlapCount(desc, lowerCorpus string) int {
+	if strings.TrimSpace(desc) == "" || strings.TrimSpace(lowerCorpus) == "" {
+		return 0
+	}
+	hits := 0
+	for _, w := range extractConcrete2Grams(desc) {
+		if strings.Contains(lowerCorpus, strings.ToLower(w)) {
+			hits++
+		}
+	}
+	return hits
+}
+
+func assetAppearsInChapterCorpus(kind, name string, aliases []string, desc string, roleTag string, isBoundNarrator, isFirstPerson bool, corpus string) bool {
 	if strings.TrimSpace(corpus) == "" {
 		return true
 	}
@@ -801,8 +865,9 @@ func assetAppearsInChapterCorpus(kind, name string, aliases []string, roleTag st
 			return true
 		}
 	}
-	// Descriptive prop/scene names synthesized by AI (e.g. "七玄门外门石阶", "神手谷竹林石屋", "墨大夫药瓶")
-	// rarely appear verbatim in novel text; check 3-rune CJK sliding anchor windows (#358).
+	// Descriptive prop/scene names synthesized by AI (e.g. "韩家土屋卧室", "韩家前屋院子", "村口土路", "碎银包")
+	// rarely appear verbatim in novel text; check 3-rune windows, non-generic 2-rune sub-terms,
+	// and concrete environment/material overlap in description (#358, #403).
 	if kind == "prop" || kind == "scene" {
 		for _, tok := range splitChapterMatchTokens(name) {
 			runes := []rune(strings.TrimSpace(tok))
@@ -814,6 +879,14 @@ func assetAppearsInChapterCorpus(kind, name string, aliases []string, roleTag st
 					}
 				}
 			}
+			for _, w2 := range extractConcrete2Grams(tok) {
+				if strings.Contains(lowerCorpus, strings.ToLower(w2)) {
+					return true
+				}
+			}
+		}
+		if descriptionCorpusOverlapCount(desc, lowerCorpus) >= 2 {
+			return true
 		}
 	}
 	if kind == "character" && (isFirstPerson || strings.Contains(corpus, "我")) {
@@ -880,7 +953,7 @@ func filterScopedBibleByChapterCorpus(preVault *NovelBible, scoped *NovelBible, 
 	for _, ch := range scoped.Characters {
 		inPre := preCharIDs[strings.ToLower(strings.TrimSpace(ch.ID))] || preCharNames[strings.ToLower(strings.TrimSpace(ch.Name))]
 		isNarr := scoped.NarratorMode == "character" && narrID != "" && (strings.EqualFold(ch.ID, narrID) || strings.EqualFold(ch.Name, narrID))
-		if !inPre || assetAppearsInChapterCorpus("character", ch.Name, ch.Aliases, ch.RoleTag, isNarr, isFirstPerson, chapterCorpus) {
+		if !inPre || assetAppearsInChapterCorpus("character", ch.Name, ch.Aliases, "", ch.RoleTag, isNarr, isFirstPerson, chapterCorpus) {
 			keptChars = append(keptChars, ch)
 		}
 	}
@@ -898,10 +971,11 @@ func filterScopedBibleByChapterCorpus(preVault *NovelBible, scoped *NovelBible, 
 		}
 	}
 
+	lowerCorpus := strings.ToLower(chapterCorpus)
 	var keptProps []NovelProp
 	for _, pr := range scoped.Props {
 		inPre := prePropIDs[strings.ToLower(strings.TrimSpace(pr.ID))] || prePropNames[strings.ToLower(strings.TrimSpace(pr.Name))]
-		if !inPre || assetAppearsInChapterCorpus("prop", pr.Name, pr.Aliases, "", false, false, chapterCorpus) {
+		if !inPre || assetAppearsInChapterCorpus("prop", pr.Name, pr.Aliases, pr.Description, "", false, false, chapterCorpus) {
 			keptProps = append(keptProps, pr)
 		}
 	}
@@ -909,8 +983,35 @@ func filterScopedBibleByChapterCorpus(preVault *NovelBible, scoped *NovelBible, 
 	var keptScenes []NovelScene
 	for _, sc := range scoped.Scenes {
 		inPre := preSceneIDs[strings.ToLower(strings.TrimSpace(sc.ID))] || preSceneNames[strings.ToLower(strings.TrimSpace(sc.Name))]
-		if !inPre || assetAppearsInChapterCorpus("scene", sc.Name, nil, "", false, false, chapterCorpus) {
+		if !inPre || assetAppearsInChapterCorpus("scene", sc.Name, nil, sc.Description, "", false, false, chapterCorpus) {
 			keptScenes = append(keptScenes, sc)
+		}
+	}
+	// Safety fallback (#403): if the LLM explicitly returned chapter scenes that matched preVault
+	// but strict lexical rules dropped all of them, keep the top 1-2 best description-overlapping scenes.
+	if len(keptScenes) == 0 && len(scoped.Scenes) > 0 {
+		type scoredScene struct {
+			sc    NovelScene
+			score int
+			idx   int
+		}
+		scored := make([]scoredScene, 0, len(scoped.Scenes))
+		for i, sc := range scoped.Scenes {
+			scored = append(scored, scoredScene{sc: sc, score: descriptionCorpusOverlapCount(sc.Description, lowerCorpus), idx: i})
+		}
+		sort.SliceStable(scored, func(i, j int) bool {
+			if scored[i].score != scored[j].score {
+				return scored[i].score > scored[j].score
+			}
+			return scored[i].idx < scored[j].idx
+		})
+		for _, item := range scored {
+			if len(keptScenes) >= 2 {
+				break
+			}
+			if item.score > 0 || len(keptScenes) == 0 {
+				keptScenes = append(keptScenes, item.sc)
+			}
 		}
 	}
 
@@ -1511,6 +1612,11 @@ func removeAssetFromNovelBible(b *NovelBible, kind, id, name string) (removedIDs
 				if strings.TrimSpace(c.Name) != "" {
 					removedNames = append(removedNames, strings.TrimSpace(c.Name))
 				}
+				for _, al := range c.Aliases {
+					if a := strings.TrimSpace(al); a != "" {
+						removedNames = append(removedNames, a)
+					}
+				}
 				continue
 			}
 			kept = append(kept, c)
@@ -1533,6 +1639,11 @@ func removeAssetFromNovelBible(b *NovelBible, kind, id, name string) (removedIDs
 				}
 				if strings.TrimSpace(p.Name) != "" {
 					removedNames = append(removedNames, strings.TrimSpace(p.Name))
+				}
+				for _, al := range p.Aliases {
+					if a := strings.TrimSpace(al); a != "" {
+						removedNames = append(removedNames, a)
+					}
 				}
 				continue
 			}
@@ -1702,9 +1813,124 @@ func clearAllRefsInNovelBible(b *NovelBible, onlyCharIDs, onlyPropIDs, onlyScene
 	return cleared
 }
 
+func isAssetDeletedInProject(proj *NovelProject, kind, name string, aliases []string) bool {
+	if proj == nil {
+		return false
+	}
+	var list []string
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "character", "characters":
+		list = proj.DeletedCharacters
+	case "prop", "props":
+		list = proj.DeletedProps
+	case "scene", "scenes":
+		list = proj.DeletedScenes
+	}
+	if len(list) == 0 {
+		return false
+	}
+	blocked := map[string]bool{}
+	for _, x := range list {
+		if k := strings.ToLower(strings.TrimSpace(x)); k != "" {
+			blocked[k] = true
+		}
+	}
+	if k := strings.ToLower(strings.TrimSpace(name)); k != "" && blocked[k] {
+		return true
+	}
+	for _, al := range aliases {
+		if k := strings.ToLower(strings.TrimSpace(al)); k != "" && blocked[k] {
+			return true
+		}
+	}
+	return false
+}
+
+// filterBibleExcludingDeleted drops any character/prop/scene whose name or alias
+// was explicitly deleted by the user in this NovelProject so re-analyzing a chapter
+// never resurrects deleted assets (#403).
+func filterBibleExcludingDeleted(proj *NovelProject, b *NovelBible) *NovelBible {
+	if proj == nil || b == nil {
+		return b
+	}
+	if len(proj.DeletedCharacters) == 0 && len(proj.DeletedProps) == 0 && len(proj.DeletedScenes) == 0 {
+		return b
+	}
+	cp := *b
+	if len(proj.DeletedCharacters) > 0 && len(cp.Characters) > 0 {
+		kept := make([]NovelCharacter, 0, len(cp.Characters))
+		for _, c := range cp.Characters {
+			if isAssetDeletedInProject(proj, "character", c.Name, c.Aliases) {
+				continue
+			}
+			kept = append(kept, c)
+		}
+		cp.Characters = kept
+	}
+	if len(proj.DeletedProps) > 0 && len(cp.Props) > 0 {
+		kept := make([]NovelProp, 0, len(cp.Props))
+		for _, p := range cp.Props {
+			if isAssetDeletedInProject(proj, "prop", p.Name, p.Aliases) {
+				continue
+			}
+			kept = append(kept, p)
+		}
+		cp.Props = kept
+	}
+	if len(proj.DeletedScenes) > 0 && len(cp.Scenes) > 0 {
+		kept := make([]NovelScene, 0, len(cp.Scenes))
+		for _, sc := range cp.Scenes {
+			if isAssetDeletedInProject(proj, "scene", sc.Name, nil) {
+				continue
+			}
+			kept = append(kept, sc)
+		}
+		cp.Scenes = kept
+	}
+	return &cp
+}
+
+func unblockDeletedAssetNames(proj *NovelProject, b *NovelBible) {
+	if proj == nil || b == nil {
+		return
+	}
+	if len(proj.DeletedCharacters) > 0 && len(b.Characters) > 0 {
+		drop := map[string]bool{}
+		for _, c := range b.Characters {
+			if k := strings.ToLower(strings.TrimSpace(c.Name)); k != "" {
+				drop[k] = true
+			}
+			for _, al := range c.Aliases {
+				if k := strings.ToLower(strings.TrimSpace(al)); k != "" {
+					drop[k] = true
+				}
+			}
+		}
+		proj.DeletedCharacters = filterOutFold(proj.DeletedCharacters, drop)
+	}
+	if len(proj.DeletedProps) > 0 && len(b.Props) > 0 {
+		drop := map[string]bool{}
+		for _, p := range b.Props {
+			if k := strings.ToLower(strings.TrimSpace(p.Name)); k != "" {
+				drop[k] = true
+			}
+		}
+		proj.DeletedProps = filterOutFold(proj.DeletedProps, drop)
+	}
+	if len(proj.DeletedScenes) > 0 && len(b.Scenes) > 0 {
+		drop := map[string]bool{}
+		for _, sc := range b.Scenes {
+			if k := strings.ToLower(strings.TrimSpace(sc.Name)); k != "" {
+				drop[k] = true
+			}
+		}
+		proj.DeletedScenes = filterOutFold(proj.DeletedScenes, drop)
+	}
+}
+
 // canvasNovelProjectDeleteAsset permanently removes a character/prop/scene from the
 // NovelProject Vault & chapter records (or unbinds its turnaround RefSpecs) so deleted
-// assets never resurrect on subsequent sync/hydrate/analyze (#402).
+// assets never resurrect on subsequent sync/hydrate/analyze (#402, #403).
 func (s *Server) canvasNovelProjectDeleteAsset(w http.ResponseWriter, r *http.Request) (any, error) {
 	id := strings.TrimSpace(r.PathValue("id"))
 	proj, err := s.loadNovelProject(id)
@@ -1718,10 +1944,30 @@ func (s *Server) canvasNovelProjectDeleteAsset(w http.ResponseWriter, r *http.Re
 		Scope         string `json:"scope"` // "project" (default) | "chapter"
 		SegmentIndex  *int   `json:"segmentIndex"`
 		UnbindRefOnly bool   `json:"unbindRefOnly"`
+		ClearDeleted  bool   `json:"clearDeleted"`
 		LookID        string `json:"lookId"`
 	}
 	if err := decode(r, &req); err != nil {
 		return nil, err
+	}
+	if req.ClearDeleted {
+		switch strings.ToLower(strings.TrimSpace(req.Kind)) {
+		case "character", "characters":
+			proj.DeletedCharacters = nil
+		case "prop", "props":
+			proj.DeletedProps = nil
+		case "scene", "scenes":
+			proj.DeletedScenes = nil
+		default:
+			proj.DeletedCharacters = nil
+			proj.DeletedProps = nil
+			proj.DeletedScenes = nil
+		}
+		saved, sErr := s.saveNovelProjectDoc(proj)
+		if sErr != nil {
+			return nil, sErr
+		}
+		return map[string]any{"ok": true, "project": saved}, nil
 	}
 	kind := strings.ToLower(strings.TrimSpace(req.Kind))
 	if kind != "character" && kind != "characters" && kind != "prop" && kind != "props" && kind != "scene" && kind != "scenes" {
@@ -1758,6 +2004,10 @@ func (s *Server) canvasNovelProjectDeleteAsset(w http.ResponseWriter, r *http.Re
 	}
 
 	removed := false
+	var tombstoneNames []string
+	if nm := strings.TrimSpace(req.Name); nm != "" {
+		tombstoneNames = append(tombstoneNames, nm)
+	}
 	if scope == "project" {
 		rIDs, rNames, ok := removeAssetFromNovelBible(&proj.Vault, kind, req.ID, req.Name)
 		if ok {
@@ -1768,6 +2018,15 @@ func (s *Server) canvasNovelProjectDeleteAsset(w http.ResponseWriter, r *http.Re
 		}
 		for _, x := range rNames {
 			dropSet[strings.ToLower(x)] = true
+			tombstoneNames = append(tombstoneNames, x)
+		}
+		switch kind {
+		case "character", "characters":
+			proj.DeletedCharacters = cleanStringList(append(proj.DeletedCharacters, tombstoneNames...), 120)
+		case "prop", "props":
+			proj.DeletedProps = cleanStringList(append(proj.DeletedProps, tombstoneNames...), 120)
+		case "scene", "scenes":
+			proj.DeletedScenes = cleanStringList(append(proj.DeletedScenes, tombstoneNames...), 120)
 		}
 	}
 

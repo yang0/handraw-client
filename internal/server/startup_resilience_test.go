@@ -738,3 +738,138 @@ func TestNovelProjectDeleteAssetAndSwitchStyle(t *testing.T) {
 		t.Fatalf("expected batch-apply to honor updated style CG-012, got proj=%q vault=%q", reloaded.Style, reloaded.Vault.Style)
 	}
 }
+
+// TestNovelAnalyzeTombstonesCameoAndSceneRetention verifies (#403):
+// 1. Deleted assets are stored in project tombstones so re-analyzing never resurrects them (until cleared);
+// 2. Unfeatured ephemeral background cameos (e.g. sleeping sibling 韩铸) are pruned when absent from episodes;
+// 3. Chapter 1 real scenes/props (韩家土屋卧室, 韩家前屋院子, 碎银包) are retained while outer-chapter Vault
+//    assets (炼骨崖, 神手谷, 花岗岩练功石室, 神秘小绿瓶) remain strictly filtered out.
+func TestNovelAnalyzeTombstonesCameoAndSceneRetention(t *testing.T) {
+	srv, _ := setupTestServer(t, "http://127.0.0.1:0")
+	h := srv.Handler()
+
+	// 1. Delete character -> tombstone recorded -> filterBibleExcludingDeleted blocks resurrection -> clearDeleted unblocks
+	rrCreate := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/projects", map[string]any{
+		"title":  "凡人修仙传第一章回归测试",
+		"style":  "FA-002",
+		"bookId": "book_test_403",
+		"vault": map[string]any{
+			"title": "凡人修仙传第一章回归测试",
+			"characters": []map[string]any{
+				{"id": "char_1", "name": "韩立", "aliases": []string{"二愣子"}, "scope": "core"},
+				{"id": "char_2", "name": "韩父", "aliases": []string{"爹"}, "scope": "arc"},
+			},
+		},
+	})
+	if rrCreate.Code != http.StatusOK {
+		t.Fatalf("create project HTTP %d: %s", rrCreate.Code, rrCreate.Body.String())
+	}
+	var created struct {
+		Project NovelProject `json:"project"`
+	}
+	if err := json.Unmarshal(rrCreate.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	pid := created.Project.ID
+
+	rrDel := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/projects/"+pid+"/delete-asset", map[string]any{
+		"kind":  "character",
+		"id":    "char_2",
+		"name":  "韩父",
+		"scope": "project",
+	})
+	if rrDel.Code != http.StatusOK {
+		t.Fatalf("delete-asset HTTP %d: %s", rrDel.Code, rrDel.Body.String())
+	}
+	projAfterDel, err := srv.loadNovelProject(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(projAfterDel.DeletedCharacters) == 0 {
+		t.Fatalf("expected DeletedCharacters tombstone recorded, got empty")
+	}
+
+	reExtracted := &NovelBible{
+		Characters: []NovelCharacter{
+			{ID: "char_1", Name: "韩立", Scope: "core"},
+			{ID: "char_new_hf", Name: "韩父", Aliases: []string{"爹"}, Scope: "arc"},
+		},
+	}
+	filteredDel := filterBibleExcludingDeleted(projAfterDel, reExtracted)
+	if len(filteredDel.Characters) != 1 || filteredDel.Characters[0].Name != "韩立" {
+		t.Fatalf("expected deleted character 韩父 blocked on re-analysis, got %+v", filteredDel.Characters)
+	}
+
+	// Clear deleted blocklist -> 韩父 allowed again
+	rrClr := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/projects/"+pid+"/delete-asset", map[string]any{
+		"clearDeleted": true,
+	})
+	if rrClr.Code != http.StatusOK {
+		t.Fatalf("clearDeleted HTTP %d: %s", rrClr.Code, rrClr.Body.String())
+	}
+	projCleared, err := srv.loadNovelProject(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(projCleared.DeletedCharacters) != 0 {
+		t.Fatalf("expected DeletedCharacters cleared, got %+v", projCleared.DeletedCharacters)
+	}
+
+	// 2. Unfeatured ephemeral cameo (韩铸) pruned when absent from episodesCorpus
+	cameoBible := &NovelBible{
+		Characters: []NovelCharacter{
+			{ID: "char_1", Name: "韩立", Aliases: []string{"二愣子"}, Scope: "core"},
+			{ID: "char_2", Name: "三叔", Scope: "core"},
+			{ID: "char_12", Name: "韩铸", Aliases: []string{"二哥"}, Scope: "ephemeral"},
+		},
+	}
+	epCorpus := "十岁那年三叔一句每月一两银子，把韩立送出了山村。娘在前屋埋怨，三叔笑着承诺进七玄门。"
+	pruned := pruneUnfeaturedEphemeralCharacters(cameoBible, nil, epCorpus)
+	if len(pruned.Characters) != 2 {
+		t.Fatalf("expected unfeatured ephemeral character 韩铸 pruned, got %+v", pruned.Characters)
+	}
+	for _, c := range pruned.Characters {
+		if c.Name == "韩铸" {
+			t.Fatalf("韩铸 should have been pruned from chapter characters")
+		}
+	}
+
+	// 3. Chapter 1 real scenes & props retained from preVault while outer-chapter scenes/props stay blocked
+	ch1Corpus := "第一章 山边小村\n二愣子睁大着双眼，直直望着茅草和烂泥糊成的黑屋顶，身上盖着的旧棉被已呈深黄色。一堵黄泥糊成的土墙裂开细长口子。前屋传来三叔爽朗的笑声，从怀里摸出一小包碎银，说进了七玄门每月有一两银子。"
+	preVault := &NovelBible{
+		Props: []NovelProp{
+			{ID: "prop_1", Name: "碎银包", Description: "粗白布缝的小布包，露出三四块不规整的碎银"},
+			{ID: "prop_7", Name: "神秘小绿瓶", Description: "拳头大小细长颈圆瓶，金属质地，浮着墨绿叶状花纹"},
+		},
+		Scenes: []NovelScene{
+			{ID: "scene_1", Name: "韩家土屋卧室", Description: "黄泥糊墙的茅草屋，墙角土墙裂开细长口子，旧木床堆着深黄发霉的旧棉被"},
+			{ID: "scene_2", Name: "韩家前屋院子", Description: "黄泥矮院墙围着土院，前屋摆着旧木凳和矮桌"},
+			{ID: "scene_6", Name: "炼骨崖", Description: "竹林斜坡向上，三十余丈垂直风化岩壁，十几条打结麻绳垂落"},
+			{ID: "scene_7", Name: "神手谷", Description: "四面青翠山壁围成的小谷，左侧药圃成畦药香弥漫"},
+			{ID: "scene_12", Name: "花岗岩练功石室", Description: "花岗岩山壁掏空的方室，一块整青石作门，室内一方旧蒲团"},
+		},
+	}
+	scopedAll := &NovelBible{
+		Characters: []NovelCharacter{{ID: "char_1", Name: "韩立", Aliases: []string{"二愣子"}, Scope: "core"}},
+		Props:      preVault.Props,
+		Scenes:     preVault.Scenes,
+	}
+	filtered := filterScopedBibleByChapterCorpus(preVault, scopedAll, ch1Corpus)
+	gotProps := map[string]bool{}
+	for _, p := range filtered.Props {
+		gotProps[p.Name] = true
+	}
+	if !gotProps["碎银包"] || gotProps["神秘小绿瓶"] {
+		t.Fatalf("unexpected Chapter 1 props retention: %+v", filtered.Props)
+	}
+	gotScenes := map[string]bool{}
+	for _, sc := range filtered.Scenes {
+		gotScenes[sc.Name] = true
+	}
+	if !gotScenes["韩家土屋卧室"] || !gotScenes["韩家前屋院子"] {
+		t.Fatalf("expected Chapter 1 real scenes retained, got %+v", filtered.Scenes)
+	}
+	if gotScenes["炼骨崖"] || gotScenes["神手谷"] || gotScenes["花岗岩练功石室"] {
+		t.Fatalf("expected outer-chapter scenes blocked from Chapter 1, got %+v", filtered.Scenes)
+	}
+}

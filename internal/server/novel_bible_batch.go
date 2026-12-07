@@ -513,6 +513,8 @@ func (s *Server) decomposeNovelChapterLightweight(
 	if err == nil {
 		if jErr := json.Unmarshal([]byte(stripJSONCandidate(rawReply)), &parsed); jErr != nil {
 			err = fmt.Errorf("%w: %v", errBatchScanBadJSON, jErr)
+		} else if len(parsed.Episodes) == 0 {
+			err = fmt.Errorf("%w: 拆解结果缺少 episodes（可能被截断）", errBatchScanBadJSON)
 		}
 	}
 	if err != nil && isRecoverableBatchScanErr(err) && ctx.Err() != context.Canceled {
@@ -1953,7 +1955,10 @@ func (s *Server) scanBatchWindowOnce(
 		ContinuityWarnings []BatchPlanContinuityWarning `json:"continuityWarnings"`
 	}
 	if uErr := json.Unmarshal([]byte(cand), &parsed); uErr != nil {
-		return nil, chatRes["model"], fmt.Errorf("%w: AI 跨章圣经规划返回格式异常（%s）", errBatchScanBadJSON, firstNRunes(raw, 80))
+		return nil, chatRes["model"], fmt.Errorf("%w: AI 跨章圣经规划返回格式异常（%s）", errBatchScanBadJSON, formatJSONDiagnosticSnippet(raw, asString(chatRes["finishReason"])))
+	}
+	if len(parsed.Characters) == 0 && len(parsed.ChapterSchedules) == 0 && len(parsed.Props) == 0 && len(parsed.Scenes) == 0 {
+		return nil, chatRes["model"], fmt.Errorf("%w: AI 跨章圣经规划返回不完整（缺少角色与分章调度，%s）", errBatchScanBadJSON, formatJSONDiagnosticSnippet(raw, asString(chatRes["finishReason"])))
 	}
 
 	// Ground & enrich every character/prop/scene against the rolling vault while recording real origVault IsExisting
@@ -1981,6 +1986,9 @@ func (s *Server) scanBatchWindowOnce(
 	for _, c := range parsed.Characters {
 		name := strings.TrimSpace(c.Name)
 		if name == "" {
+			continue
+		}
+		if env.proj != nil && isAssetDeletedInProject(env.proj, "character", name, c.Aliases) {
 			continue
 		}
 		origID := strings.TrimSpace(c.ID)
@@ -2476,6 +2484,7 @@ func (s *Server) canvasNovelBibleBatchApply(w http.ResponseWriter, r *http.Reque
 	if mv := mergeBibleIntoNovelVault(&proj.Vault, incoming); mv != nil {
 		proj.Vault = *mv
 	}
+	unblockDeletedAssetNames(proj, incoming)
 	if len(redrawPropIDs) > 0 {
 		for vi := range proj.Vault.Props {
 			if redrawPropIDs[strings.ToLower(proj.Vault.Props[vi].ID)] {

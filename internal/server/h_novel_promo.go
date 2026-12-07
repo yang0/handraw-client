@@ -786,8 +786,9 @@ func (s *Server) executeNovelAnalyze(ctx context.Context, req novelAnalyzeParams
 动笔拆集前，先用一句话写透本段原文最有吸引力的戏剧内核：`+"`谁为了什么具体目标，在什么现实阻碍/信息差下被迫做出什么抉择，为什么读者会在意`"+`（45~90字，拒绝空泛大词）。
 
 【任务二：提取「一致性设定圣经（bible）」——只列本章实际登场资产】
-1. **只提取本段原文实际登场的人物/道具/场景（防跨章膨胀铁律）**：
-   - 提取本章核心出场人物（characters，2~6人）、本章推动剧情的关键道具（props，0~4件）、本章实际发生戏份的场景（scenes，1~4处）。
+1. **只提取本段原文实际登场且有戏份的人物/道具/场景（防跨章膨胀与防背景路人铁律）**：
+   - 提取本章在已拆解分集（` + "`episodes`" + `）中真正有台词、有动作交互或直接推动情节冲突的核心人物（characters，2~6人）、本章推动剧情的关键道具（props，0~4件）、本章实际发生戏份的场景（scenes，1~4处）。
+   - **严禁把未参与对话/动作冲突的纯背景提及人物塞进 characters**：例如仅在开头一笔带过、全程熟睡打呼噜的亲属（如旁床熟睡的兄弟）、未开口的路人村民或回忆里闪过的名字，绝对不要列入 ` + "`bible.characters`" + `！
    - 若下方提供了「全书资产总库名录」，当老角色/老道具/常驻主场景在本章再次出场（包括以小名、绰号、称谓出场）时，**必须直接复用总库中的标准 id 与 name**，并把小名/绰号填入 ` + "`aliases`" + ` 数组；**全书总库中本章完全没出场的旧场景（如前章村口/旧屋）或一次性路人，绝对不要塞进本章 bible**！
 2. **具象年代基准 + 资产常驻级别（scope） + 多时期角色造型（looks）**：
    - ` + "`eraSpec`" + `：写出具体的历史/架空朝代参照与器物服制建筑材质基准（25~50字，如「架空五代北宋乡野与江湖门派：粗麻交领短褐、夯土茅草农舍、青砖飞檐酒楼」，**严禁只写“古装/古代/现代/架空”空泛词**；若总库已有 eraSpec 则直接沿用）。
@@ -899,6 +900,7 @@ func (s *Server) executeNovelAnalyze(ctx context.Context, req novelAnalyzeParams
 		System:     sysPrompt,
 		Messages:   []providers.ChatMessage{{Role: "user", Content: userMsg.String()}},
 		JSONMode:   true,
+		MaxTokens:  8192,
 	})
 	if err != nil {
 		return nil, err
@@ -906,15 +908,16 @@ func (s *Server) executeNovelAnalyze(ctx context.Context, req novelAnalyzeParams
 	raw := strings.TrimSpace(asString(chatRes["text"]))
 	parsed, uErr := parseNovelAnalyzeResponse(raw)
 	if uErr != nil && ctx.Err() == nil {
-		// Retry once with strict JSON repair instruction when the first LLM response
-		// returned malformed/truncated JSON (#396).
+		// Retry once without response_format=json_object (some relays truncate or corrupt JSON
+		// when response_format is forced) and with strict concise JSON instructions (#396, #401).
 		retryRes, retryErr := s.executeHostChatWithJSONFallback(ctx, hostChatRequest{
 			ModelRef:   strings.TrimSpace(req.ModelRef),
 			Scene:      "canvas",
 			Capability: "text",
-			System:     sysPrompt + "\n\n【格式纠偏】上一次输出未能解析为合法 JSON，请严格只输出一个完整合法的 JSON 对象（包含 storyCore、pacingReason、bible、episodes），字符串内对话请用中文「」不要使用未转义双引号，revealedAtSegment 必须填整数或省略（绝不可填字符串），不要输出任何额外解释！",
+			System:     sysPrompt + "\n\n【格式纠偏】上一次输出未能解析为完整合法 JSON（可能被截断或存在引号/格式错误）。请直接输出一个精炼且完整的合法 JSON 对象（必须包含 bible 与 episodes，每项描述言简意赅控制在 40~80 字以内以防超长截断），字符串内对话请用中文「」不要使用未转义双引号，revealedAtSegment 必须填整数或省略，不要输出 Markdown 代码块或任何额外解释！",
 			Messages:   []providers.ChatMessage{{Role: "user", Content: userMsg.String()}},
-			JSONMode:   true,
+			JSONMode:   false,
+			MaxTokens:  8192,
 		})
 		if retryErr == nil {
 			retryRaw := strings.TrimSpace(asString(retryRes["text"]))
@@ -925,11 +928,12 @@ func (s *Server) executeNovelAnalyze(ctx context.Context, req novelAnalyzeParams
 			} else {
 				raw = retryRaw
 				uErr = rParseErr
+				chatRes = retryRes
 			}
 		}
 	}
 	if uErr != nil {
-		return nil, bad("AI 解析小说设定返回格式异常，请重试（" + uErr.Error() + "｜响应片段：" + firstNRunes(raw, 80) + "）")
+		return nil, bad("AI 解析小说设定返回格式异常，请重试（" + uErr.Error() + "｜" + formatJSONDiagnosticSnippet(raw, asString(chatRes["finishReason"])) + "）")
 	}
 
 	if strings.TrimSpace(parsed.Bible.Title) == "" {
@@ -942,6 +946,7 @@ func (s *Server) executeNovelAnalyze(ctx context.Context, req novelAnalyzeParams
 	normBible := NormalizeNovelBible(&parsed.Bible)
 
 	var chapterCorpusBuf strings.Builder
+	var episodesCorpusBuf strings.Builder
 	chapterCorpusBuf.WriteString(rawText)
 	for _, ep := range parsed.Episodes {
 		chapterCorpusBuf.WriteString("\n")
@@ -958,8 +963,36 @@ func (s *Server) executeNovelAnalyze(ctx context.Context, req novelAnalyzeParams
 		chapterCorpusBuf.WriteString(ep.Cliffhanger)
 		chapterCorpusBuf.WriteString(" ")
 		chapterCorpusBuf.WriteString(ep.Suspense)
+
+		episodesCorpusBuf.WriteString("\n")
+		episodesCorpusBuf.WriteString(ep.Topic)
+		episodesCorpusBuf.WriteString(" ")
+		episodesCorpusBuf.WriteString(ep.OpeningHook)
+		episodesCorpusBuf.WriteString(" ")
+		episodesCorpusBuf.WriteString(ep.Angle)
+		episodesCorpusBuf.WriteString(" ")
+		episodesCorpusBuf.WriteString(ep.SourceExcerpt)
+		episodesCorpusBuf.WriteString(" ")
+		episodesCorpusBuf.WriteString(ep.Payoff)
+		episodesCorpusBuf.WriteString(" ")
+		episodesCorpusBuf.WriteString(ep.Cliffhanger)
+		episodesCorpusBuf.WriteString(" ")
+		episodesCorpusBuf.WriteString(ep.Suspense)
 	}
 	chapterCorpus := chapterCorpusBuf.String()
+	episodesCorpus := episodesCorpusBuf.String()
+
+	// Drop newly extracted background-only ephemeral characters (e.g. a sleeping sibling mentioned once
+	// in narration) who never appear in any generated episode outline (#403).
+	var preVaultRef *NovelBible
+	if proj != nil {
+		preVaultRef = &proj.Vault
+	}
+	normBible = pruneUnfeaturedEphemeralCharacters(normBible, preVaultRef, episodesCorpus)
+	// Respect user-deleted asset tombstones so re-analyzing a chapter never resurrects deleted items (#403).
+	if proj != nil {
+		normBible = filterBibleExcludingDeleted(proj, normBible)
+	}
 
 	var savedProj *NovelProject
 	if proj != nil {
@@ -2867,6 +2900,64 @@ type novelAnalyzeParsed struct {
 // parseNovelAnalyzeResponse parses LLM output from /api/canvas/novel/analyze defensively so
 // minor LLM type drifts (e.g. revealedAtSegment="" or "12", aliases as single string,
 // imageCount as string, or trailing commentary after '}') never crash chapter analysis (#396).
+// pruneUnfeaturedEphemeralCharacters removes ephemeral background characters newly
+// extracted during analysis when neither their name nor aliases appear anywhere in
+// the generated episode outlines (e.g. a sleeping relative mentioned once in narration) (#403).
+func pruneUnfeaturedEphemeralCharacters(bible *NovelBible, preVault *NovelBible, episodesCorpus string) *NovelBible {
+	if bible == nil || len(bible.Characters) == 0 || strings.TrimSpace(episodesCorpus) == "" {
+		return bible
+	}
+	establishedNonEphemeral := map[string]bool{}
+	if preVault != nil {
+		for _, vc := range preVault.Characters {
+			if NormalizeNovelAssetScope(vc.Scope, "arc") == "ephemeral" {
+				continue
+			}
+			if k := strings.ToLower(strings.TrimSpace(vc.Name)); k != "" {
+				establishedNonEphemeral[k] = true
+			}
+			for _, al := range vc.Aliases {
+				if k := strings.ToLower(strings.TrimSpace(al)); k != "" {
+					establishedNonEphemeral[k] = true
+				}
+			}
+		}
+	}
+	lowerEp := strings.ToLower(episodesCorpus)
+	kept := make([]NovelCharacter, 0, len(bible.Characters))
+	for _, ch := range bible.Characters {
+		if NormalizeNovelAssetScope(ch.Scope, "arc") != "ephemeral" {
+			kept = append(kept, ch)
+			continue
+		}
+		if establishedNonEphemeral[strings.ToLower(strings.TrimSpace(ch.Name))] {
+			kept = append(kept, ch)
+			continue
+		}
+		featured := false
+		if nm := strings.ToLower(strings.TrimSpace(ch.Name)); nm != "" && strings.Contains(lowerEp, nm) {
+			featured = true
+		}
+		if !featured {
+			for _, al := range ch.Aliases {
+				if a := strings.ToLower(strings.TrimSpace(al)); a != "" && strings.Contains(lowerEp, a) {
+					featured = true
+					break
+				}
+			}
+		}
+		if featured {
+			kept = append(kept, ch)
+		}
+	}
+	if len(kept) == 0 {
+		return bible
+	}
+	cp := *bible
+	cp.Characters = kept
+	return &cp
+}
+
 func parseNovelAnalyzeResponse(raw string) (novelAnalyzeParsed, error) {
 	cand := strings.TrimSpace(extractJSON(raw))
 	if cand == "" {
@@ -2878,7 +2969,7 @@ func parseNovelAnalyzeResponse(raw string) (novelAnalyzeParsed, error) {
 
 	var direct novelAnalyzeParsed
 	if err := json.Unmarshal([]byte(cand), &direct); err == nil {
-		if len(direct.Episodes) > 0 || len(direct.Bible.Characters) > 0 || len(direct.Bible.Props) > 0 || len(direct.Bible.Scenes) > 0 || strings.TrimSpace(direct.StoryCore) != "" {
+		if len(direct.Episodes) > 0 || len(direct.Bible.Characters) > 0 || len(direct.Bible.Props) > 0 || len(direct.Bible.Scenes) > 0 {
 			return direct, nil
 		}
 	}
@@ -2891,6 +2982,12 @@ func parseNovelAnalyzeResponse(raw string) (novelAnalyzeParsed, error) {
 		top = inner
 	} else if inner, ok := top["result"].(map[string]any); ok && len(inner) > 0 {
 		top = inner
+	}
+	// Reject severely truncated stubs that only emitted storyCore without bible or episodes (#401).
+	_, hasBible := top["bible"].(map[string]any)
+	rawEpsCheck, _ := top["episodes"].([]any)
+	if !hasBible && len(rawEpsCheck) == 0 {
+		return novelAnalyzeParsed{}, errors.New("返回 JSON 缺少 bible 与 episodes（可能输出被截断）")
 	}
 
 	toStrSlice := func(v any) []string {

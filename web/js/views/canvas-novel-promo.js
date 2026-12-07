@@ -9237,12 +9237,34 @@ export function createNovelPromoController({
     const nodeVaultTotal = cachedNodeProj
       ? ((cachedNodeProj.vault?.characters?.length || 0) + (cachedNodeProj.vault?.props?.length || 0) + (cachedNodeProj.vault?.scenes?.length || 0))
       : 0;
+    const deletedBlockedCnt = cachedNodeProj
+      ? ((cachedNodeProj.deletedCharacters?.length || 0) + (cachedNodeProj.deletedProps?.length || 0) + (cachedNodeProj.deletedScenes?.length || 0))
+      : 0;
     const lookDirCount = Array.isArray(node.lookDirectives) ? node.lookDirectives.length : 0;
     const vaultHintRow = el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "6px", flexWrap: "wrap", padding: "4px 7px", borderRadius: "7px", background: "var(--paper)", border: "1px dashed var(--line)", fontSize: "11px" } },
       el("span", { class: "muted" }, nodePid
         ? `🎬 本章登场 ${chars.length + props.length + scenes.length} 项 · 🌐 全书共 ${nodeVaultTotal} 项${lookDirCount ? ` · 👗 造型调度 ${lookDirCount} 条` : ""}`
         : "🎬 当前展示本章登场设定"),
       el("div", { class: "row", style: { gap: "8px", alignItems: "center" } },
+        deletedBlockedCnt > 0 ? el("button", {
+          type: "button",
+          class: "pc-link-btn",
+          title: "已屏蔽您删除过的角色/道具/场景，防止重新拆解时复活；点击可清空屏蔽并允许 AI 重新提取 (#403)",
+          onClick: async () => {
+            if (!nodePid) return;
+            try {
+              const res = await api("POST", `/api/canvas/novel/projects/${encodeURIComponent(nodePid)}/delete-asset`, { clearDeleted: true });
+              if (res?.project?.id) {
+                projectsById.set(res.project.id, res.project);
+                activeBibleStudio?.syncProject?.(res.project);
+              }
+              renderWorkspace();
+              toast("♻️ 已清空删除屏蔽列表，重新拆解或 AI 规划时将允许再次提取这些设定");
+            } catch (e) {
+              toast(e?.message || "清空删除屏蔽失败");
+            }
+          },
+        }, `♻️ 已屏蔽(${deletedBlockedCnt})`) : null,
         el("button", {
           type: "button",
           class: "pc-link-btn",
