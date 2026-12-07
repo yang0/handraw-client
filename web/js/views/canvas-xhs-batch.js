@@ -266,6 +266,7 @@ export function normalizeXhsBatchNode(n, catalog) {
       ratio: String(n.ratio || "3:4"),
       stylePool,
       onError: n.onError === "skip" ? "skip" : "pause",
+      coverVisualAnchor: n.coverVisualAnchor !== false,
       ipRefMode: ["auto", "cover_summary", "all", "none"].includes(n.ipRefMode) ? n.ipRefMode : "",
       modelRef: String(n.modelRef || ""),
       resolution: ["1k", "2k", "4k"].includes(n.resolution) ? n.resolution : "1k",
@@ -485,6 +486,7 @@ export function createXhsBatchController({
       mood,
       mode,
       whitespace,
+      coverVisualAnchor: runnerNode?.type === "novel_director" ? false : (runnerNode.coverVisualAnchor !== false),
       ipRefMode,
       refs: cleanRefs.map((r) => r.path),
       refSpecs: cleanRefs,
@@ -2460,6 +2462,15 @@ export function createXhsBatchController({
           onClick: () => { node.resolution = rv; recordEdit(true); },
         }, rv.toUpperCase()))
       ),
+      el("button", {
+        type: "button",
+        class: "btn btn-sm" + (node.coverVisualAnchor !== false ? " pill-accent" : ""),
+        title: "先生成 P1 封面图，再将封面成片作为版式与画风视觉参考锚点注入 P2..Pn，保证整套图文排版与笔触高度统一",
+        onClick: () => {
+          node.coverVisualAnchor = !(node.coverVisualAnchor !== false);
+          recordEdit(true);
+        },
+      }, node.coverVisualAnchor !== false ? "🔗 首图锚定: 开" : "🔗 首图锚定: 关"),
       el("button", {
         type: "button",
         class: "btn btn-sm",

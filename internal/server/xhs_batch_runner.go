@@ -972,7 +972,14 @@ func (r *XHSBatchRunner) GenerateSingleSlide(ctx context.Context, batchID, topic
 		it.StyleReason = resolvedReason
 	}
 
-	item := buildSlideGenerateItem(&snap, it, slideIdx)
+	coverAnchorPath := ""
+	if slideIdx > 0 && snap.EffectiveCoverVisualAnchor() && modelSupportsRefImages(snap.VisualConfig.ModelRef) {
+		resolved := r.resolveTopicSlideImages(it)
+		if len(resolved) > 0 && resolved[0] != nil && resolved[0].Status == "done" && resolved[0].Path != "" {
+			coverAnchorPath = resolved[0].Path
+		}
+	}
+	item := buildSlideGenerateItem(&snap, it, slideIdx, coverAnchorPath)
 	topicSub := sanitizeName(firstNRunes(firstStr(it.Topic, fmt.Sprintf("笔记%02d", it.Index+1)), 22))
 	if topicSub == "" {
 		topicSub = fmt.Sprintf("笔记%02d", it.Index+1)
@@ -990,6 +997,7 @@ func (r *XHSBatchRunner) GenerateSingleSlide(ctx context.Context, batchID, topic
 		OutputRelDir:    batchOutputRelDir(&snap),
 		OutputSubDir:    fmt.Sprintf("%02d_%s", it.Index+1, topicSub),
 		SubRun:          len(it.PlanSlides) > 1 || strings.TrimSpace(it.RunID) != "",
+		SeriesOutline:   buildSlideSeriesContext(it, slideIdx),
 		Items:           []generateItem{item},
 	}
 
@@ -2572,6 +2580,27 @@ func (r *XHSBatchRunner) refreshFailedImageForRetry(b *XHSBatchDoc, it BatchTopi
 			slideSpecs = append(slideSpecs, gs)
 		}
 	}
+	if im.Idx > 0 && b.EffectiveCoverVisualAnchor() && modelSupportsRefImages(b.VisualConfig.ModelRef) && len(slideSpecs) < 6 {
+		resolved := r.resolveTopicSlideImages(it)
+		if len(resolved) > 0 && resolved[0] != nil && resolved[0].Status == "done" && resolved[0].Path != "" {
+			cleanCover := strings.TrimSpace(resolved[0].Path)
+			already := false
+			for _, sp := range slideSpecs {
+				if strings.EqualFold(filepath.Clean(firstStr(sp.Path, sp.LocalPath)), filepath.Clean(cleanCover)) {
+					already = true
+					break
+				}
+			}
+			if !already {
+				slideSpecs = append(slideSpecs, generateItemRef{
+					Path:      cleanCover,
+					LocalPath: cleanCover,
+					Label:     "P1 首图样片",
+					Role:      "首图版式与画风锚点",
+				})
+			}
+		}
+	}
 	resolvedRefs, refDir, _ := resolveItemRefsAndDirective(nil, nil, generateItem{RefSpecs: slideSpecs}, "")
 	spec.Refs = resolvedRefs
 
@@ -2641,7 +2670,40 @@ func (r *XHSBatchRunner) refreshFailedImageForRetry(b *XHSBatchDoc, it BatchTopi
 	})
 }
 
-func buildSlideGenerateItem(b *XHSBatchDoc, it BatchTopicItem, sIdx int) generateItem {
+// buildSlideSeriesContext builds a clean umbrella-topic + page-role consistency
+// directive for slide generation without leaking sibling slides' scene nouns into
+// the image model prompt (#388).
+func buildSlideSeriesContext(it BatchTopicItem, sIdx int) string {
+	total := len(it.PlanSlides)
+	if total < 2 {
+		return ""
+	}
+	topic := firstNRunes(strings.TrimSpace(it.Topic), 80)
+	if sIdx < 0 || sIdx >= total {
+		if topic != "" {
+			return fmt.Sprintf("所属套图总主题：《%s》（共 %d 页系列图文）", topic, total)
+		}
+		return fmt.Sprintf("共 %d 页系列图文", total)
+	}
+	sl := it.PlanSlides[sIdx]
+	roleDesc := "内页干货分卡（保持与首图统一的标题字重层级、边框留白与配色纸感）"
+	switch strings.TrimSpace(sl.Role) {
+	case "cover":
+		roleDesc = "首张封面主卡（醒目主标题视觉钩子，确立整套图文配色与排版基调）"
+	case "summary":
+		roleDesc = "末页总结收尾卡（延续整套图文版式与字形，适合清单归纳或收藏引导）"
+	default:
+		if sIdx == 0 {
+			roleDesc = "首张封面主卡（醒目主标题视觉钩子，确立整套图文配色与排版基调）"
+		}
+	}
+	if topic != "" {
+		return fmt.Sprintf("所属套图总主题：《%s》｜当前位置：第 %d/%d 页 · %s", topic, sIdx+1, total, roleDesc)
+	}
+	return fmt.Sprintf("当前位置：第 %d/%d 页 · %s", sIdx+1, total, roleDesc)
+}
+
+func buildSlideGenerateItem(b *XHSBatchDoc, it BatchTopicItem, sIdx int, coverAnchorPath string) generateItem {
 	sl := it.PlanSlides[sIdx]
 	ipSpecs, globalSpecs := splitBatchRefs(b)
 	hasIPRefs := len(ipSpecs) > 0
@@ -2678,6 +2740,24 @@ func buildSlideGenerateItem(b *XHSBatchDoc, it BatchTopicItem, sIdx int) generat
 				break
 			}
 			slideSpecs = append(slideSpecs, gs)
+		}
+	}
+	if sIdx > 0 && strings.TrimSpace(coverAnchorPath) != "" && len(slideSpecs) < 6 {
+		cleanCover := strings.TrimSpace(coverAnchorPath)
+		already := false
+		for _, sp := range slideSpecs {
+			if strings.EqualFold(filepath.Clean(firstStr(sp.Path, sp.LocalPath)), filepath.Clean(cleanCover)) {
+				already = true
+				break
+			}
+		}
+		if !already {
+			slideSpecs = append(slideSpecs, generateItemRef{
+				Path:      cleanCover,
+				LocalPath: cleanCover,
+				Label:     "P1 首图样片",
+				Role:      "首图版式与画风锚点",
+			})
 		}
 	}
 	var slideRefs []string
@@ -2899,15 +2979,91 @@ func (r *XHSBatchRunner) runTopicImages(ctx context.Context, b *XHSBatchDoc, idx
 		return r.inspectImageIDs(runID, trackIDs)
 	}
 
-	items := make([]generateItem, 0, len(missingSlideIdxs))
-	for _, sIdx := range missingSlideIdxs {
-		items = append(items, buildSlideGenerateItem(b, it, sIdx))
-	}
-
 	topicSub := sanitizeName(firstNRunes(firstStr(it.Topic, fmt.Sprintf("笔记%02d", it.Index+1)), 22))
 	if topicSub == "" {
 		topicSub = fmt.Sprintf("笔记%02d", it.Index+1)
 	}
+	seriesOutline := buildSlideSeriesContext(it, -1)
+	coverAnchorPath := ""
+	if len(resolved) > 0 && resolved[0] != nil && resolved[0].Status == "done" && resolved[0].Path != "" {
+		coverAnchorPath = resolved[0].Path
+	}
+
+	// Two-phase Cover-Anchored Generation (#388): when enabled and supported by the
+	// image model, generate P1 (cover) first so P2..Pn inherit its rendered layout & style.
+	needCoverPhase := b.EffectiveCoverVisualAnchor() &&
+		len(it.PlanSlides) >= 2 &&
+		modelSupportsRefImages(b.VisualConfig.ModelRef) &&
+		coverAnchorPath == "" &&
+		len(missingSlideIdxs) > 1 &&
+		missingSlideIdxs[0] == 0
+
+	if needCoverPhase {
+		coverItem := buildSlideGenerateItem(b, it, 0, "")
+		coverReq := generateRequest{
+			Mode:            "canvas",
+			Title:           firstNRunes(fmt.Sprintf("%s · P1", it.Topic), 36),
+			OriginalRequest: it.Topic,
+			ModelRef:        b.VisualConfig.ModelRef,
+			Resolution:      firstStr(b.VisualConfig.Resolution, "1k"),
+			Quality:         b.VisualConfig.Quality,
+			Confirmed:       true,
+			GroupID:         b.ID,
+			GroupTitle:      firstStr(b.Title, b.Persona.Name, "小红书批量笔记"),
+			OutputRelDir:    batchOutputRelDir(b),
+			OutputSubDir:    fmt.Sprintf("%02d_%s", it.Index+1, topicSub),
+			SubRun:          strings.TrimSpace(it.RunID) != "",
+			SeriesOutline:   buildSlideSeriesContext(it, 0),
+			Items:           []generateItem{coverItem},
+		}
+		coverRes, cErr := r.s.executeGenerate(ctx, coverReq)
+		if cErr != nil {
+			return runID, len(trackIDs), len(missingSlideIdxs), cErr.Error(), isCircuitBreakerError(cErr)
+		}
+		var coverRunID string
+		if runObj, ok := coverRes["run"].(*store.Run); ok && runObj != nil {
+			coverRunID = runObj.ID
+		}
+		if coverRunID == "" {
+			return runID, len(trackIDs), len(missingSlideIdxs), "提交首图任务未返回 runId", false
+		}
+		if runID == "" {
+			runID = coverRunID
+		}
+		coverImgs, _ := r.s.DB.Images(coverRunID)
+		if len(coverImgs) > 0 {
+			coverImgID := coverImgs[0].ID
+			_, _ = r.updateItem(b.ID, it.ID, func(_ *XHSBatchDoc, item *BatchTopicItem) {
+				if item.RunID == "" {
+					item.RunID = runID
+				}
+				if len(item.PlanSlides) > 0 {
+					item.PlanSlides[0].ImageID = coverImgID
+					item.PlanSlides[0].ImageRunID = coverRunID
+				}
+			})
+			_, cDone, cFailed, cLastErr, cTrip := r.waitForImageIDs(ctx, runID, []string{coverImgID})
+			if cFailed > 0 || cDone == 0 {
+				return runID, len(trackIDs), len(missingSlideIdxs), firstStr(cLastErr, "首图生成未完成"), cTrip
+			}
+			if freshCover, gErr := r.s.DB.GetImage(coverImgID); gErr == nil && freshCover.Path != "" {
+				coverAnchorPath = freshCover.Path
+			}
+			trackIDs = append(trackIDs, coverImgID)
+			missingSlideIdxs = missingSlideIdxs[1:]
+			hasPinnedSlides = true
+		}
+	}
+
+	items := make([]generateItem, 0, len(missingSlideIdxs))
+	for _, sIdx := range missingSlideIdxs {
+		anchor := ""
+		if b.EffectiveCoverVisualAnchor() && modelSupportsRefImages(b.VisualConfig.ModelRef) {
+			anchor = coverAnchorPath
+		}
+		items = append(items, buildSlideGenerateItem(b, it, sIdx, anchor))
+	}
+
 	req := generateRequest{
 		Mode:            "canvas",
 		Title:           firstNRunes(it.Topic, 36),
@@ -2920,7 +3076,8 @@ func (r *XHSBatchRunner) runTopicImages(ctx context.Context, b *XHSBatchDoc, idx
 		GroupTitle:      firstStr(b.Title, b.Persona.Name, "小红书批量笔记"),
 		OutputRelDir:    batchOutputRelDir(b),
 		OutputSubDir:    fmt.Sprintf("%02d_%s", it.Index+1, topicSub),
-		SubRun:          len(missingSlideIdxs) < len(it.PlanSlides) && strings.TrimSpace(it.RunID) != "",
+		SubRun:          (len(missingSlideIdxs) < len(it.PlanSlides) && strings.TrimSpace(it.RunID) != "") || hasPinnedSlides,
+		SeriesOutline:   seriesOutline,
 		// Leave top-level Refs empty so executeGenerate never leaks IP refs onto useRef=false slides.
 		Items: items,
 	}

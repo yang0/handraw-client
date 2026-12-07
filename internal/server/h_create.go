@@ -790,6 +790,8 @@ func defaultRefRoleDirective(role string) string {
 		return "必须严格参考该图的背景环境、空间光影与整体氛围基调"
 	case "垫图重绘":
 		return "必须基于该图的整体构图与核心主体进行二次创作与风格化重绘"
+	case "首图版式与画风锚点", "cover_style_anchor":
+		return "必须严格继承该首图样片的整体绘画媒介、笔触线条、配色冷暖、纸张肌理、卡片边框留白比例与标题字形排版气质，保持同一套视觉系列统一感；但本页必须独立绘制当前页专属主题与当前页文字，严禁照抄或重复首图中的具体标题文字与主体构图"
 	default:
 		return ""
 	}
@@ -950,6 +952,7 @@ type generateRequest struct {
 	Refs                  []string         `json:"refs"`
 	RefMeta               []RunRefMeta     `json:"refMeta"`
 	GalleryRefs           []GalleryRef     `json:"galleryRefs"`
+	SeriesOutline         string           `json:"seriesOutline,omitempty"`
 	Items                 []generateItem   `json:"items"`
 	Input                 prompt.Input     `json:"input"`
 	AutoShareSkip         bool             `json:"autoShareSkip"`
@@ -1038,6 +1041,11 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 	// Build prompts & per-item reference lists/directives for each item (#155).
 	_, rawModel, _ := strings.Cut(body.ModelRef, ":")
 	canRef := providerSupportsRef(body.ModelRef)
+	supportsAnyRef := isSite || canRef
+	seriesOutlineCtx := ""
+	if trimmedOutline := strings.TrimSpace(body.SeriesOutline); trimmedOutline != "" {
+		seriesOutlineCtx = "【同套系列图文一致性锚点（请保持整套版式留白、字重层级与配色肌理统一，仅聚焦绘制当前页自身主题与文字）】\n" + firstNRunes(trimmedOutline, 420)
+	}
 	var built []prompt.Result
 	var itemPrompts []string
 	var itemBuiltLocally []bool
@@ -1054,6 +1062,28 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 	refreshedLockedOnce := false
 	refreshedCatalogOnce := false
 	for _, it := range body.Items {
+		if !supportsAnyRef && len(it.RefSpecs) > 0 {
+			// Gracefully drop cover_style_anchor image refs when the selected BYOK model
+			// does not support reference images so text-only image models still succeed (#388).
+			var filteredSpecs []generateItemRef
+			var filteredPaths []string
+			droppedAnchor := false
+			for _, sp := range it.RefSpecs {
+				rRole := strings.TrimSpace(sp.Role)
+				if rRole == "首图版式与画风锚点" || rRole == "cover_style_anchor" {
+					droppedAnchor = true
+					continue
+				}
+				filteredSpecs = append(filteredSpecs, sp)
+				if p := strings.TrimSpace(firstStr(sp.Path, sp.LocalPath)); p != "" {
+					filteredPaths = append(filteredPaths, p)
+				}
+			}
+			if droppedAnchor {
+				it.RefSpecs = filteredSpecs
+				it.Refs = filteredPaths
+			}
+		}
 		iRefs, iRefDir, iMetas := resolveItemRefsAndDirective(body.Refs, body.RefMeta, it, "")
 		itemRefsList = append(itemRefsList, iRefs)
 		itemRefDirectives = append(itemRefDirectives, iRefDir)
@@ -1076,13 +1106,21 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 			itemThemes = append(itemThemes, firstStr(strings.TrimSpace(it.Theme), rawPrompt))
 			continue
 		}
+		effExtra := strings.TrimSpace(it.Extra)
+		if seriesOutlineCtx != "" && !strings.Contains(effExtra, "【同套系列图文一致性锚点") {
+			if effExtra != "" {
+				effExtra = effExtra + "\n\n" + seriesOutlineCtx
+			} else {
+				effExtra = seriesOutlineCtx
+			}
+		}
 		effTheme := synthesizeThemeFromGalleryRefs(it.Theme, galCtx)
 		in := prompt.Input{
 			Style: firstStr(it.Style, galCtx.Style), Style2: it.Style2,
 			Layout: firstStr(it.Layout, galCtx.Layout), Color: firstStr(it.Color, galCtx.Color),
 			Tone: firstStr(it.Tone, galCtx.Tone), Mood: it.Mood, Theme: effTheme, Ratio: it.Ratio,
 			Text: it.Text, Model: rawModel, Mode: it.Mode, Redraw: it.Redraw,
-			ComicNarration: it.ComicNarration, ComicBubble: it.ComicBubble, Extra: it.Extra,
+			ComicNarration: it.ComicNarration, ComicBubble: it.ComicBubble, Extra: effExtra,
 			SuppressStyleRefIsolation: isSite || len(iRefs) > 0 || !canRef,
 			SuppressGraphicTextSuffix: it.SuppressGraphicTextSuffix,
 		}
@@ -1547,6 +1585,9 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 				}
 				if itemRefDirectives[i] != "" {
 					siteTheme = strings.TrimSpace(siteTheme + "\n\n" + itemRefDirectives[i])
+				}
+				if seriesOutlineCtx != "" && !strings.Contains(siteTheme, "【同套系列图文一致性锚点") {
+					siteTheme = strings.TrimSpace(siteTheme + "\n\n" + seriesOutlineCtx)
 				}
 			}
 			siteCreationSource := body.Mode
@@ -2848,6 +2889,17 @@ func providerSupportsRef(modelRef string) bool {
 		}
 	}
 	return false
+}
+
+func modelSupportsRefImages(modelRef string) bool {
+	m := strings.TrimSpace(modelRef)
+	if m == "" {
+		m = firstStr(strings.TrimSpace(settings.Get().DefaultModel), DefaultSiteImageModelRef)
+	}
+	if strings.HasPrefix(m, "site:") {
+		return true
+	}
+	return providerSupportsRef(m)
 }
 
 func firstNRunes(s string, n int) string {
