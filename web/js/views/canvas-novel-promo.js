@@ -10736,6 +10736,7 @@ export function createNovelPromoController({
       scanCurrentChunk = queue[0] || [];
       scanBisectCount = 0;
       scanLiveStats = "";
+      let scanPhase = sel.length >= 2 ? "decompose" : "plan";
       let completedBatches = 0;
       let chunkStartedAt = Date.now();
 
@@ -10749,27 +10750,41 @@ export function createNovelPromoController({
         const metaEl = mainEl.querySelector("[data-batch-scan-meta]");
         const totalBatches = Math.max(1, scanBatchTotal);
         const chunkLabel = formatChapterSpan(scanCurrentChunk);
-        if (clockEl) clockEl.textContent = `第 ${Math.min(scanBatchIndex, totalBatches)}/${totalBatches} 批 · 已耗时 ${scanElapsedSec}s`;
+        const allLabel = formatChapterSpan(sel);
+        if (clockEl) {
+          clockEl.textContent = scanPhase === "decompose"
+            ? `阶段 1/2 并发拆解 · 已耗时 ${scanElapsedSec}s`
+            : `阶段 ${sel.length >= 2 ? "2/2" : "1/1"} 第 ${Math.min(scanBatchIndex, totalBatches)}/${totalBatches} 批 · 已耗时 ${scanElapsedSec}s`;
+        }
         if (stageEl) {
           const bisectHint = scanBisectCount > 0 ? `（已自动二分降级 ${scanBisectCount} 次防超时）` : "";
           const statsHint = scanLiveStats ? ` · ${scanLiveStats}` : "";
-          if (chunkElapsed < 4) {
-            stageEl.textContent = `① 正在先完成 ${chunkLabel} 剧情拆解（已存拆解自动复用）并持久化，随后过滤出镜主体…${statsHint}${bisectHint}`;
+          if (scanPhase === "decompose") {
+            stageEl.textContent = `① 正在 3 路并发拆解 ${allLabel}（已存拆解自动秒复用，拆完即串行滚动规划造型）…`;
+          } else if (chunkElapsed < 4) {
+            stageEl.textContent = `② 正在基于 ${chunkLabel} 已拆解分集大纲，提取真实出镜角色、多造型与核心场景…${statsHint}${bisectHint}`;
           } else if (chunkElapsed < 20) {
-            stageEl.textContent = `② 正在基于 ${chunkLabel} 已拆解分集大纲，精准抽取真实出镜角色、多造型与核心场景…${statsHint}${bisectHint}`;
+            stageEl.textContent = `② 正在滚动衔接 ${chunkLabel} 人物造型、道具与章末连续性状态…${statsHint}${bisectHint}`;
           } else {
             stageEl.textContent = `③ 当前批次（${chunkLabel}）模型推理中（本批已等 ${chunkElapsed}s，超时自动二分单章精简重试）…${statsHint}${bisectHint}`;
           }
         }
         if (fillEl) {
-          const basePct = (completedBatches / totalBatches) * 92;
-          const withinChunk = (1 - Math.exp(-chunkElapsed / 18)) * (92 / totalBatches) * 0.88;
-          const pct = Math.min(96, Math.max(8, Math.round(basePct + withinChunk)));
-          fillEl.style.width = `${pct}%`;
+          if (scanPhase === "decompose") {
+            const decompPct = Math.min(32, Math.max(8, Math.round(8 + (1 - Math.exp(-chunkElapsed / 14)) * 24)));
+            fillEl.style.width = `${decompPct}%`;
+          } else {
+            const startOffset = sel.length >= 2 ? 32 : 0;
+            const spanBudget = 94 - startOffset;
+            const basePct = startOffset + (completedBatches / totalBatches) * spanBudget;
+            const withinChunk = (1 - Math.exp(-chunkElapsed / 18)) * (spanBudget / totalBatches) * 0.88;
+            const pct = Math.min(96, Math.max(startOffset + 4, Math.round(basePct + withinChunk)));
+            fillEl.style.width = `${pct}%`;
+          }
         }
         if (metaEl) {
           const aIdxNow = resolveAnchorIndex();
-          metaEl.textContent = `模型：${scanModelRef || "默认画布文本模型"} · 初始锚点：${aIdxNow >= 0 ? `第 ${aIdxNow + 1} 章（只读）` : "无前置锚点"} · 滚动微窗口分段（每批 ${BATCH_CHUNK_SIZE} 章自动衔接，超时自动二分单章）`;
+          metaEl.textContent = `模型：${scanModelRef || "默认画布文本模型"} · 初始锚点：${aIdxNow >= 0 ? `${formatSegIdxLabel(aIdxNow)}（只读）` : "无前置锚点"} · 3 路并发拆解 + 每批 ${BATCH_CHUNK_SIZE} 章串行滚动衔接`;
         }
       };
 
@@ -10787,8 +10802,76 @@ export function createNovelPromoController({
       let totalWindowsScanned = 0;
       let totalNewlyDecomposed = 0;
       let totalReusedDecomposed = 0;
+      let preDecomposedDone = false;
       let lastModel = "";
       try {
+        // Phase 1 (#407): For multi-chapter planning (>=2 chapters), pre-decompose all uncached
+        // chapters in one bounded 3-way parallel backend call before Stage-2 rolling Bible planning.
+        if (sel.length >= 2) {
+          const dCtrl = new AbortController();
+          scanAbortCtrl = dCtrl;
+          const decompTimeoutMs = Math.max(240000, Math.ceil(sel.length / 3) * 140000);
+          const dTimeoutId = setTimeout(() => {
+            try { dCtrl.abort(new Error("client_timeout")); } catch {}
+          }, decompTimeoutMs);
+          try {
+            const dResp = await fetch("/api/canvas/novel/chapters/decompose", {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "X-Handraw-Token": getToken(),
+              },
+              body: JSON.stringify({
+                bookId: effBookId,
+                projectId: getActiveProjectId() || overview?.project?.id || "",
+                segmentIndices: sel,
+                narrativePov: sNode?.narrativePov || bNode?.narrativePov || "first_person",
+                adaptStyle: sNode?.adaptStyle || "viral_hook",
+                direction: sNode?.direction || "",
+                modelRef: scanModelRef,
+              }),
+              signal: dCtrl.signal,
+            });
+            const dTxt = await dResp.text();
+            let dRes = null;
+            try { dRes = dTxt ? JSON.parse(dTxt) : null; } catch {}
+            if (!dResp.ok) {
+              throw new Error(dRes?.error || dRes?.message || `并发章节拆解失败 (HTTP ${dResp.status})`);
+            }
+            if (destroyed || myRunSeq !== scanRunSeq) return;
+            totalNewlyDecomposed = Array.isArray(dRes?.newlyDecomposedSegments) ? dRes.newlyDecomposedSegments.length : 0;
+            totalReusedDecomposed = Array.isArray(dRes?.reusedSegments) ? dRes.reusedSegments.length : 0;
+            preDecomposedDone = true;
+            if (dRes?.project?.id) {
+              projectsById.set(dRes.project.id, dRes.project);
+              if (bkNode) bkNode.projectId = dRes.project.id;
+              if (sNode) sNode.projectId = dRes.project.id;
+              if (bNode) bNode.projectId = dRes.project.id;
+              if (sNode && activeSegIdx >= 0 && (!Array.isArray(sNode.episodes) || !sNode.episodes.length)) {
+                const actCh = (dRes.project.chapters || []).find((c) => Number(c.segmentIndex) === activeSegIdx);
+                if (actCh && Array.isArray(actCh.episodes) && actCh.episodes.length) {
+                  sNode.episodes = JSON.parse(JSON.stringify(actCh.episodes)).map((ep, i) => ({ ...ep, index: i, enabled: ep.enabled !== false }));
+                  sNode.aiStoryCore = actCh.storyCore || "";
+                  sNode.aiPacingReason = actCh.pacingReason || "";
+                  recordEdit(false);
+                }
+              }
+            }
+            scanLiveStats = `拆解就绪（新拆 ${totalNewlyDecomposed} / 复用 ${totalReusedDecomposed} 章）`;
+          } catch (dErr) {
+            if (dCtrl.signal.aborted && dCtrl.signal.reason?.message !== "client_timeout") {
+              return;
+            }
+            throw dErr;
+          } finally {
+            clearTimeout(dTimeoutId);
+            if (scanAbortCtrl === dCtrl) scanAbortCtrl = null;
+          }
+          scanPhase = "plan";
+          chunkStartedAt = Date.now();
+          updateScanProgressUI();
+        }
+
         while (queue.length > 0) {
           if (destroyed || myRunSeq !== scanRunSeq) return;
           const chunk = queue.shift();
@@ -10834,8 +10917,10 @@ export function createNovelPromoController({
             if (!res?.plan) throw new Error("未返回有效跨章规划结果");
             accumulatedPlan = res.plan;
             totalWindowsScanned += Number(res?.windowsScanned || 1);
-            totalNewlyDecomposed += Array.isArray(res?.decomposedSummary?.newlyDecomposedSegments) ? res.decomposedSummary.newlyDecomposedSegments.length : 0;
-            totalReusedDecomposed += Array.isArray(res?.decomposedSummary?.reusedSegments) ? res.decomposedSummary.reusedSegments.length : 0;
+            if (!preDecomposedDone) {
+              totalNewlyDecomposed += Array.isArray(res?.decomposedSummary?.newlyDecomposedSegments) ? res.decomposedSummary.newlyDecomposedSegments.length : 0;
+              totalReusedDecomposed += Array.isArray(res?.decomposedSummary?.reusedSegments) ? res.decomposedSummary.reusedSegments.length : 0;
+            }
             if (res?.project?.id) {
               projectsById.set(res.project.id, res.project);
               if (bkNode) bkNode.projectId = res.project.id;
@@ -10873,7 +10958,7 @@ export function createNovelPromoController({
                   updateScanProgressUI();
                   continue;
                 }
-                throw new Error(`第 ${chunk[0] + 1} 章等待超时，建议在顶部切换响应更快的文本模型后重试`);
+                throw new Error(`${formatSegIdxLabel(chunk[0])}等待超时，建议在顶部切换响应更快的文本模型后重试`);
               }
               return;
             }

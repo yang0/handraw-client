@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/yang0/handraw-client/internal/providers"
@@ -17,6 +18,8 @@ var (
 	// batchBibleWindowSize controls how many chapters are scanned in one LLM call
 	// before advancing the rolling virtual vault & continuity anchor (#395).
 	batchBibleWindowSize = 2
+	// chapterDecomposeMaxConcurrency bounds Stage-1 parallel chapter decomposition workers (#407).
+	chapterDecomposeMaxConcurrency = 3
 	// batchBibleCallTimeout bounds a single micro-window LLM call before adaptive bisection/compaction (#395).
 	batchBibleCallTimeout = 95 * time.Second
 	// batchBibleCompactTimeout bounds a compact 1-chapter fallback retry (#395).
@@ -596,14 +599,25 @@ func (s *Server) decomposeNovelChapterLightweight(
 		DecomposedScenes:     cleanStringList(parsed.OnStageScenes, 24),
 		UpdatedAt:            now,
 	}
-	if proj != nil && proj.ID != "" {
-		s.upsertProjectChapterSnapshot(proj.ID, chSnap)
-	}
 	return &chSnap, nil
+}
+
+func tailRunes(s string, max int) string {
+	s = strings.TrimSpace(s)
+	if max <= 0 || s == "" {
+		return ""
+	}
+	rs := []rune(s)
+	if len(rs) <= max {
+		return s
+	}
+	return strings.TrimSpace(string(rs[len(rs)-max:]))
 }
 
 // ensureChaptersDecomposed ensures every segment in segs has a persisted decomposition in proj.Chapters,
 // reusing cached decompositions whenever text hasn't changed unless forceRemake is true (#397).
+// Multiple uncached chapters are decomposed concurrently (bounded by chapterDecomposeMaxConcurrency)
+// and persisted deterministically on the caller goroutine to avoid SQLite write races (#407).
 func (s *Server) ensureChaptersDecomposed(
 	ctx context.Context,
 	meta NovelBookMeta,
@@ -621,15 +635,22 @@ func (s *Server) ensureChaptersDecomposed(
 	}
 	reused := []int{}
 	newly := []int{}
-	prevHandoff := ""
+	knownHandoffs := map[int]string{}
 
-	// Seed handoff from chapter immediately preceding segs[0] if available.
-	if proj != nil && len(segs) > 0 && segs[0] > 0 {
-		if prevCh := findProjectChapterBySegment(proj, segs[0]-1); prevCh != nil {
-			prevHandoff = strings.TrimSpace(prevCh.HandoffSummary)
+	if proj != nil {
+		for i := range proj.Chapters {
+			ch := &proj.Chapters[i]
+			if ch.SegmentIndex != nil && *ch.SegmentIndex >= 0 && strings.TrimSpace(ch.HandoffSummary) != "" {
+				knownHandoffs[*ch.SegmentIndex] = strings.TrimSpace(ch.HandoffSummary)
+			}
 		}
 	}
 
+	type decomposeJob struct {
+		segIdx      int
+		prevHandoff string
+	}
+	var jobs []decomposeJob
 	for _, segIdx := range segs {
 		if ctx.Err() != nil {
 			return proj, reused, newly, ctx.Err()
@@ -641,24 +662,118 @@ func (s *Server) ensureChaptersDecomposed(
 			if existing := findProjectChapterBySegment(proj, segIdx); hasValidPersistedDecomposition(existing, sig) {
 				reused = append(reused, segIdx)
 				if hs := strings.TrimSpace(existing.HandoffSummary); hs != "" {
-					prevHandoff = hs
+					knownHandoffs[segIdx] = hs
 				}
 				continue
 			}
 		}
-		chSnap, err := s.decomposeNovelChapterLightweight(ctx, meta, content, proj, segIdx, prevHandoff, pov, adaptStyle, direction, modelRef)
-		if err != nil {
-			return proj, reused, newly, err
-		}
-		newly = append(newly, segIdx)
-		if chSnap != nil && strings.TrimSpace(chSnap.HandoffSummary) != "" {
-			prevHandoff = chSnap.HandoffSummary
-		}
-		if proj != nil && proj.ID != "" {
-			if reloaded, rErr := s.loadNovelProject(proj.ID); rErr == nil && reloaded != nil {
-				proj = reloaded
+		prevHandoff := ""
+		if segIdx > 0 {
+			if hs := strings.TrimSpace(knownHandoffs[segIdx-1]); hs != "" {
+				prevHandoff = hs
+			} else if segIdx-1 < len(meta.Segments) {
+				prevSliced := sliceNovelBySegments(meta, content, segIdx-1, segIdx-1)
+				if prevTail := tailRunes(asString(prevSliced["text"]), 220); prevTail != "" {
+					prevHandoff = "（上章结尾摘录）" + prevTail
+				}
 			}
 		}
+		jobs = append(jobs, decomposeJob{segIdx: segIdx, prevHandoff: prevHandoff})
+	}
+
+	if len(jobs) == 0 {
+		return proj, reused, newly, nil
+	}
+
+	type decomposeResult struct {
+		segIdx int
+		snap   *NovelProjectChapter
+		err    error
+	}
+	results := make([]decomposeResult, len(jobs))
+
+	workers := chapterDecomposeMaxConcurrency
+	if workers < 1 {
+		workers = 1
+	}
+	if workers > len(jobs) {
+		workers = len(jobs)
+	}
+
+	if workers == 1 {
+		for i, jb := range jobs {
+			if ctx.Err() != nil {
+				results[i] = decomposeResult{segIdx: jb.segIdx, err: ctx.Err()}
+				break
+			}
+			ph := jb.prevHandoff
+			if jb.segIdx > 0 {
+				if hs := strings.TrimSpace(knownHandoffs[jb.segIdx-1]); hs != "" {
+					ph = hs
+				}
+			}
+			snap, err := s.decomposeNovelChapterLightweight(ctx, meta, content, proj, jb.segIdx, ph, pov, adaptStyle, direction, modelRef)
+			results[i] = decomposeResult{segIdx: jb.segIdx, snap: snap, err: err}
+			if err != nil {
+				break
+			}
+			if snap != nil && strings.TrimSpace(snap.HandoffSummary) != "" {
+				knownHandoffs[jb.segIdx] = strings.TrimSpace(snap.HandoffSummary)
+			}
+		}
+	} else {
+		workCtx, cancelWork := context.WithCancel(ctx)
+		defer cancelWork()
+
+		jobCh := make(chan int, len(jobs))
+		for i := range jobs {
+			jobCh <- i
+		}
+		close(jobCh)
+
+		var wg sync.WaitGroup
+		for w := 0; w < workers; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for idx := range jobCh {
+					if workCtx.Err() != nil {
+						return
+					}
+					jb := jobs[idx]
+					snap, err := s.decomposeNovelChapterLightweight(workCtx, meta, content, proj, jb.segIdx, jb.prevHandoff, pov, adaptStyle, direction, modelRef)
+					results[idx] = decomposeResult{segIdx: jb.segIdx, snap: snap, err: err}
+					if err != nil {
+						cancelWork()
+						return
+					}
+				}
+			}()
+		}
+		wg.Wait()
+	}
+
+	// Persist all completed snapshots deterministically on the caller goroutine so completed
+	// work is never lost even if a sibling chapter failed, and zero DB write races occur (#407).
+	var firstErr error
+	for _, res := range results {
+		if res.snap != nil {
+			if proj != nil && proj.ID != "" {
+				s.upsertProjectChapterSnapshot(proj.ID, *res.snap)
+			}
+			newly = append(newly, res.segIdx)
+		}
+		if res.err != nil && firstErr == nil {
+			firstErr = res.err
+		}
+	}
+	if proj != nil && proj.ID != "" && len(newly) > 0 {
+		if reloaded, rErr := s.loadNovelProject(proj.ID); rErr == nil && reloaded != nil {
+			proj = reloaded
+		}
+	}
+	if firstErr != nil {
+		return proj, reused, newly, firstErr
 	}
 	return proj, reused, newly, nil
 }

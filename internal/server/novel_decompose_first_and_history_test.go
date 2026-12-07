@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -385,5 +386,128 @@ func TestNovelAutopilotAvoidsDuplicateProductionAndReturnsHistoricalCanvas(t *te
 	})
 	if !forceResp.Started || len(forceResp.Segments) != 1 || forceResp.Segments[0] != 0 || len(forceResp.SkippedProducedSegments) != 0 {
 		t.Fatalf("expected explicit forceRemake=true to honor remake of segment 0, got %+v", forceResp)
+	}
+}
+
+// TestNovelParallelChapterDecompositionBoundedConcurrency verifies that decomposing multiple
+// uncached chapters runs concurrently (bounded to <=3 workers), persists all chapters in order
+// without data races, and hits 100% cache on a second pass (#407).
+func TestNovelParallelChapterDecompositionBoundedConcurrency(t *testing.T) {
+	srv, _ := setupTestServer(t, "http://127.0.0.1:1")
+	h := srv.Handler()
+
+	var inFlight atomic.Int32
+	var peakInFlight atomic.Int32
+	var totalCalls atomic.Int32
+
+	modelRef := registerMockBatchTextProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/chat/completions") {
+			http.NotFound(w, r)
+			return
+		}
+		cur := inFlight.Add(1)
+		totalCalls.Add(1)
+		for {
+			prev := peakInFlight.Load()
+			if cur <= prev || peakInFlight.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		time.Sleep(80 * time.Millisecond)
+		inFlight.Add(-1)
+
+		reply := `{
+			"storyCore": "少年踏入山门面临新考验",
+			"pacingReason": "单章一集紧凑推进",
+			"onStageCharacters": ["韩立", "三叔"],
+			"onStageProps": ["碎银包"],
+			"onStageScenes": ["山村土路"],
+			"episodes": [{
+				"topic": "少年踏出山村第一步",
+				"openingHook": "清晨薄雾里马车停在村口",
+				"angle": "离开故土的抉择",
+				"sourceExcerpt": "三叔笑着递来银袋，韩立背起行囊踏上山道。",
+				"payoff": "正式踏入七玄门考核之路",
+				"cliffhanger": "前方山门人影攒动",
+				"imageCount": 8
+			}]
+		}`
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]any{"content": reply}}},
+		})
+	})
+
+	var bookBuf strings.Builder
+	for i := 1; i <= 4; i++ {
+		bookBuf.WriteString(fmt.Sprintf("第%d章 山门试炼%d\n", i, i))
+		bookBuf.WriteString(strings.Repeat(fmt.Sprintf("韩立在第%d章经历试炼与抉择，三叔与同门在旁见证。", i), 25))
+		bookBuf.WriteString("\n\n")
+	}
+	rrImp := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/books/import", map[string]any{
+		"title": "并发拆解测试小说",
+		"text":  bookBuf.String(),
+	})
+	if rrImp.Code != http.StatusOK {
+		t.Fatalf("import book failed: %d %s", rrImp.Code, rrImp.Body.String())
+	}
+	var impResp struct {
+		Book NovelBookMeta `json:"book"`
+	}
+	if err := json.Unmarshal(rrImp.Body.Bytes(), &impResp); err != nil {
+		t.Fatal(err)
+	}
+	if impResp.Book.SegmentCount < 4 {
+		t.Fatalf("expected >=4 segments, got %d", impResp.Book.SegmentCount)
+	}
+
+	rrDec := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/chapters/decompose", map[string]any{
+		"bookId":         impResp.Book.ID,
+		"segmentIndices": []int{0, 1, 2, 3},
+		"modelRef":       modelRef,
+	})
+	if rrDec.Code != http.StatusOK {
+		t.Fatalf("decompose failed: %d %s", rrDec.Code, rrDec.Body.String())
+	}
+	var decResp struct {
+		NewlyDecomposedSegments []int        `json:"newlyDecomposedSegments"`
+		ReusedSegments          []int        `json:"reusedSegments"`
+		Project                 NovelProject `json:"project"`
+	}
+	if err := json.Unmarshal(rrDec.Body.Bytes(), &decResp); err != nil {
+		t.Fatal(err)
+	}
+
+	peak := peakInFlight.Load()
+	if peak < 2 || peak > int32(chapterDecomposeMaxConcurrency) {
+		t.Fatalf("expected bounded parallel peak in [2..%d], got peak=%d", chapterDecomposeMaxConcurrency, peak)
+	}
+	if len(decResp.NewlyDecomposedSegments) != 4 || len(decResp.ReusedSegments) != 0 {
+		t.Fatalf("expected 4 newly decomposed and 0 reused, got newly=%v reused=%v", decResp.NewlyDecomposedSegments, decResp.ReusedSegments)
+	}
+	if len(decResp.Project.Chapters) != 4 {
+		t.Fatalf("expected 4 persisted chapters in project, got %d", len(decResp.Project.Chapters))
+	}
+
+	// Second call must reuse 100% persisted cache with 0 additional LLM calls
+	callsBefore := totalCalls.Load()
+	rrDec2 := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/chapters/decompose", map[string]any{
+		"bookId":         impResp.Book.ID,
+		"projectId":      decResp.Project.ID,
+		"segmentIndices": []int{0, 1, 2, 3},
+		"modelRef":       modelRef,
+	})
+	if rrDec2.Code != http.StatusOK {
+		t.Fatalf("second decompose failed: %d %s", rrDec2.Code, rrDec2.Body.String())
+	}
+	var decResp2 struct {
+		NewlyDecomposedSegments []int `json:"newlyDecomposedSegments"`
+		ReusedSegments          []int `json:"reusedSegments"`
+	}
+	if err := json.Unmarshal(rrDec2.Body.Bytes(), &decResp2); err != nil {
+		t.Fatal(err)
+	}
+	if len(decResp2.ReusedSegments) != 4 || len(decResp2.NewlyDecomposedSegments) != 0 || totalCalls.Load() != callsBefore {
+		t.Fatalf("expected 100%% cache hit on second call, got reused=%v newly=%v callsDelta=%d", decResp2.ReusedSegments, decResp2.NewlyDecomposedSegments, totalCalls.Load()-callsBefore)
 	}
 }
