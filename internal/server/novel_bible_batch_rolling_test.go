@@ -829,3 +829,181 @@ func TestNovelBibleBatchPreventsIDHijackBaseLookDupAliasDriftAndInternalAnchorLe
 		}
 	}
 }
+
+// TestNovelBibleBatchPerChapterPropSceneScoping verifies (#410) that multi-chapter batch-plan +
+// batch-apply strictly scopes ActiveCharacterIDs, ActivePropIDs, and ActiveSceneIDs per chapter
+// using explicit schedule propIds/sceneIds (including AI-synthesized descriptive names not verbatim in raw text).
+func TestNovelBibleBatchPerChapterPropSceneScoping(t *testing.T) {
+	srv, _ := setupTestServer(t, "http://127.0.0.1:1")
+	h := srv.Handler()
+
+	modelRef := registerMockBatchTextProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/chat/completions") {
+			http.NotFound(w, r)
+			return
+		}
+		var req struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		userMsg := ""
+		for _, m := range req.Messages {
+			if m.Role == "user" {
+				userMsg += m.Content + "\n"
+			}
+		}
+		targets := extractTargetSegIndicesFromPrompt(userMsg)
+		payload := map[string]any{
+			"summary": "2章分章道具场景精准隔离测试",
+			"characters": []map[string]any{
+				{"id": "new_char_1", "name": "韩立", "roleTag": "男主", "scope": "core", "baseLookLabel": "村野粗布少年", "appearance": "粗布短褐"},
+				{"id": "new_char_2", "name": "韩父", "roleTag": "配角", "scope": "arc", "baseLookLabel": "山村农夫", "appearance": "灰褐短打"},
+				{"id": "new_char_3", "name": "王护法", "roleTag": "配角", "scope": "arc", "baseLookLabel": "玄青劲装", "appearance": "深青劲装"},
+			},
+			"props": []map[string]any{
+				{"id": "new_prop_1", "name": "老旱烟杆", "scope": "arc", "description": "黄铜烟锅竹制老旱烟杆"},
+				{"id": "new_prop_2", "name": "七玄门玄铁令牌", "scope": "core", "description": "刻有玄字纹样的黑铁腰牌"},
+			},
+			"scenes": []map[string]any{
+				{"id": "new_scene_1", "name": "韩家夯土农舍前屋", "scope": "arc", "description": "低矮夯土农舍与木桌"},
+				{"id": "new_scene_2", "name": "青牛镇酒楼正门", "scope": "arc", "description": "青瓦飞檐酒楼与石板街"},
+			},
+			"chapterSchedules": []map[string]any{
+				{
+					"segmentIndex": targets[0],
+					"chapterTitle": "第一章 山边小村",
+					"propIds":      []string{"new_prop_1"},
+					"sceneIds":     []string{"new_scene_1"},
+					"directives": []map[string]any{
+						{"characterId": "new_char_1", "characterName": "韩立", "lookId": "look_1", "lookLabel": "村野粗布少年"},
+						{"characterId": "new_char_2", "characterName": "韩父", "lookId": "look_1", "lookLabel": "山村农夫"},
+					},
+					"endState": map[string]any{"location": "村口土路", "summary": "告别家人上车"},
+				},
+				{
+					"segmentIndex": targets[1],
+					"chapterTitle": "第二章 青牛镇",
+					"propIds":      []string{"new_prop_2"},
+					"sceneIds":     []string{"new_scene_2"},
+					"directives": []map[string]any{
+						{"characterId": "new_char_1", "characterName": "韩立", "lookId": "look_1", "lookLabel": "村野粗布少年"},
+						{"characterId": "new_char_3", "characterName": "王护法", "lookId": "look_1", "lookLabel": "玄青劲装"},
+					},
+					"endState": map[string]any{"location": "青牛镇", "summary": "拜见王护法"},
+				},
+			},
+		}
+		replyBytes, _ := json.Marshal(payload)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]any{"content": string(replyBytes)}}},
+		})
+	})
+
+	// Deliberately keep raw text generic so AI-synthesized scene/prop names ("韩家夯土农舍前屋", "七玄门玄铁令牌")
+	// do NOT appear verbatim in raw text and MUST come from explicit per-chapter propIds/sceneIds!
+	bookText := "第一章 山边小村\n" + strings.Repeat("韩立背着柴禾回到山村家里，看见父亲默默抽烟，母亲在屋里忙活，三叔带来出门谋生的消息，众人商议许久决定次日清晨启程离村。", 6) +
+		"\n\n第二章 青牛镇\n" + strings.Repeat("韩立随车一路颠簸来到热闹的青牛镇，在镇口客栈门前见到一名身手敏捷的武师掏出随身腰牌，安排少年启程前往七玄门参加入门考核。", 6) + "\n"
+	rrImp := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/books/import", map[string]any{
+		"title":       "分章道具场景隔离测试",
+		"fileName":    "scope.txt",
+		"text":        bookText,
+		"windowRunes": 6000,
+	})
+	if rrImp.Code != 200 {
+		t.Fatalf("import failed: %d %s", rrImp.Code, rrImp.Body.String())
+	}
+	var impResp struct {
+		Book struct {
+			ID string `json:"id"`
+		} `json:"book"`
+	}
+	_ = json.Unmarshal(rrImp.Body.Bytes(), &impResp)
+
+	rrPlan := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/bible/batch-plan", map[string]any{
+		"bookId":           impResp.Book.ID,
+		"segmentIndices":   []int{0, 1},
+		"ensureDecomposed": false,
+		"modelRef":         modelRef,
+	})
+	if rrPlan.Code != 200 {
+		t.Fatalf("batch-plan failed: %d %s", rrPlan.Code, rrPlan.Body.String())
+	}
+	var planResp struct {
+		Plan BatchBiblePlanPayload `json:"plan"`
+	}
+	_ = json.Unmarshal(rrPlan.Body.Bytes(), &planResp)
+
+	if len(planResp.Plan.ChapterSchedules) != 2 {
+		t.Fatalf("expected 2 chapter schedules, got %d", len(planResp.Plan.ChapterSchedules))
+	}
+	if len(planResp.Plan.ChapterSchedules[0].PropIDs) != 1 || len(planResp.Plan.ChapterSchedules[0].SceneIDs) != 1 {
+		t.Fatalf("expected ch1 explicit propIds & sceneIds normalized, got %+v", planResp.Plan.ChapterSchedules[0])
+	}
+
+	rrApply := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/bible/batch-apply", planResp.Plan)
+	if rrApply.Code != 200 {
+		t.Fatalf("batch-apply failed: %d %s", rrApply.Code, rrApply.Body.String())
+	}
+	var applyResp struct {
+		Project NovelProject `json:"project"`
+	}
+	_ = json.Unmarshal(rrApply.Body.Bytes(), &applyResp)
+
+	ch1 := findProjectChapterBySegment(&applyResp.Project, 0)
+	ch2 := findProjectChapterBySegment(&applyResp.Project, 1)
+	if ch1 == nil || ch2 == nil {
+		t.Fatalf("expected both ch1 and ch2 persisted, got %+v", applyResp.Project.Chapters)
+	}
+	propNameByID := map[string]string{}
+	for _, p := range applyResp.Project.Vault.Props {
+		propNameByID[p.ID] = p.Name
+	}
+	sceneNameByID := map[string]string{}
+	for _, sc := range applyResp.Project.Vault.Scenes {
+		sceneNameByID[sc.ID] = sc.Name
+	}
+	charNameByID := map[string]string{}
+	for _, c := range applyResp.Project.Vault.Characters {
+		charNameByID[c.ID] = c.Name
+	}
+
+	namesOf := func(ids []string, m map[string]string) []string {
+		out := make([]string, 0, len(ids))
+		for _, id := range ids {
+			out = append(out, m[id])
+		}
+		return out
+	}
+
+	// Chapter 1 must contain ONLY ch1's characters (韩立, 韩父), prop (老旱烟杆), and scene (韩家夯土农舍前屋)
+	ch1Chars := strings.Join(namesOf(ch1.ActiveCharacterIDs, charNameByID), ",")
+	ch1Props := strings.Join(namesOf(ch1.ActivePropIDs, propNameByID), ",")
+	ch1Scenes := strings.Join(namesOf(ch1.ActiveSceneIDs, sceneNameByID), ",")
+	if !strings.Contains(ch1Chars, "韩父") || strings.Contains(ch1Chars, "王护法") {
+		t.Fatalf("ch1 characters mis-scoped: %q", ch1Chars)
+	}
+	if ch1Props != "老旱烟杆" {
+		t.Fatalf("expected ch1 active props=[老旱烟杆], got %q", ch1Props)
+	}
+	if ch1Scenes != "韩家夯土农舍前屋" {
+		t.Fatalf("expected ch1 active scenes=[韩家夯土农舍前屋], got %q", ch1Scenes)
+	}
+
+	// Chapter 2 must contain ONLY ch2's characters (韩立, 王护法), prop (七玄门玄铁令牌), and scene (青牛镇酒楼正门)
+	ch2Chars := strings.Join(namesOf(ch2.ActiveCharacterIDs, charNameByID), ",")
+	ch2Props := strings.Join(namesOf(ch2.ActivePropIDs, propNameByID), ",")
+	ch2Scenes := strings.Join(namesOf(ch2.ActiveSceneIDs, sceneNameByID), ",")
+	if !strings.Contains(ch2Chars, "王护法") || strings.Contains(ch2Chars, "韩父") {
+		t.Fatalf("ch2 characters mis-scoped: %q", ch2Chars)
+	}
+	if ch2Props != "七玄门玄铁令牌" {
+		t.Fatalf("expected ch2 active props=[七玄门玄铁令牌], got %q", ch2Props)
+	}
+	if ch2Scenes != "青牛镇酒楼正门" {
+		t.Fatalf("expected ch2 active scenes=[青牛镇酒楼正门], got %q", ch2Scenes)
+	}
+}

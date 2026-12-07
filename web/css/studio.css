@@ -11217,6 +11217,22 @@ dialog.modal-resource-editor .modal-body {
   flex-direction: column;
   gap: 9px;
 }
+.pc-cast-ai-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+.pc-cast-notice-bar {
+  border: 1px solid rgba(45, 134, 89, 0.34);
+  border-radius: 10px;
+  background: rgba(45, 134, 89, 0.06);
+  padding: 8px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
 .pc-cast-pager {
   display: flex;
   align-items: center;

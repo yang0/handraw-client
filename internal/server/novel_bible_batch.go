@@ -233,6 +233,8 @@ type BatchPlanChapterSchedule struct {
 	SegmentIndex int                    `json:"segmentIndex"`
 	ChapterTitle string                 `json:"chapterTitle"`
 	Directives   []ChapterLookDirective `json:"directives"`
+	PropIDs      []string               `json:"propIds,omitempty"`
+	SceneIDs     []string               `json:"sceneIds,omitempty"`
 	EndState     ChapterContinuityState `json:"endState"`
 }
 
@@ -1462,6 +1464,7 @@ func mergeBatchBiblePlans(dst *BatchBiblePlanPayload, src *BatchBiblePlanPayload
 		}
 	}
 
+	propRemap := map[string]string{}
 	usedPropIDs := map[string]bool{}
 	allPropIDs := make([]string, 0, len(dst.Props))
 	for _, dp := range dst.Props {
@@ -1501,9 +1504,15 @@ func mergeBatchBiblePlans(dst *BatchBiblePlanPayload, src *BatchBiblePlanPayload
 			}
 			usedPropIDs[strings.ToLower(strings.TrimSpace(np.ID))] = true
 			dst.Props = append(dst.Props, np)
+			if sp.ID != "" && !strings.EqualFold(sp.ID, np.ID) {
+				propRemap[strings.ToLower(strings.TrimSpace(sp.ID))] = np.ID
+			}
 			continue
 		}
 		dp := &dst.Props[idx]
+		if sp.ID != "" && !strings.EqualFold(sp.ID, dp.ID) {
+			propRemap[strings.ToLower(strings.TrimSpace(sp.ID))] = dp.ID
+		}
 		dp.Aliases = cleanStringList(append(dp.Aliases, sp.Aliases...), 8)
 		dp.Scope = strongerBatchScope(dp.Scope, sp.Scope)
 		if sp.MergeIntoID != "" || (isDescriptivePlaceholderPropName(dp.Name) && !isDescriptivePlaceholderPropName(sp.Name)) {
@@ -1531,6 +1540,7 @@ func mergeBatchBiblePlans(dst *BatchBiblePlanPayload, src *BatchBiblePlanPayload
 		}
 	}
 
+	sceneRemap := map[string]string{}
 	usedSceneIDs := map[string]bool{}
 	allSceneIDs := make([]string, 0, len(dst.Scenes))
 	for _, ds := range dst.Scenes {
@@ -1567,13 +1577,35 @@ func mergeBatchBiblePlans(dst *BatchBiblePlanPayload, src *BatchBiblePlanPayload
 			}
 			usedSceneIDs[strings.ToLower(strings.TrimSpace(ns.ID))] = true
 			dst.Scenes = append(dst.Scenes, ns)
+			if ss.ID != "" && !strings.EqualFold(ss.ID, ns.ID) {
+				sceneRemap[strings.ToLower(strings.TrimSpace(ss.ID))] = ns.ID
+			}
 			continue
 		}
 		ds := &dst.Scenes[idx]
+		if ss.ID != "" && !strings.EqualFold(ss.ID, ds.ID) {
+			sceneRemap[strings.ToLower(strings.TrimSpace(ss.ID))] = ds.ID
+		}
 		ds.Scope = strongerBatchScope(ds.Scope, ss.Scope)
 		if ds.Description == "" {
 			ds.Description = ss.Description
 		}
+	}
+
+	canonPropByKey := map[string]string{}
+	for _, dp := range dst.Props {
+		canonPropByKey[strings.ToLower(strings.TrimSpace(dp.ID))] = dp.ID
+		canonPropByKey[strings.ToLower(strings.TrimSpace(dp.Name))] = dp.ID
+		for _, al := range dp.Aliases {
+			if k := strings.ToLower(strings.TrimSpace(al)); k != "" {
+				canonPropByKey[k] = dp.ID
+			}
+		}
+	}
+	canonSceneByKey := map[string]string{}
+	for _, ds := range dst.Scenes {
+		canonSceneByKey[strings.ToLower(strings.TrimSpace(ds.ID))] = ds.ID
+		canonSceneByKey[strings.ToLower(strings.TrimSpace(ds.Name))] = ds.ID
 	}
 
 	// Build canonical character lookup (by ID, canonical name, or alias) to eliminate alias drift
@@ -1658,6 +1690,48 @@ func mergeBatchBiblePlans(dst *BatchBiblePlanPayload, src *BatchBiblePlanPayload
 				normSt[cKey] = rawVal
 			}
 			cp.EndState.CharacterState = normSt
+		}
+		if len(cp.PropIDs) > 0 {
+			seenP := map[string]bool{}
+			normP := make([]string, 0, len(cp.PropIDs))
+			for _, rawPID := range cp.PropIDs {
+				k := strings.ToLower(strings.TrimSpace(rawPID))
+				if k == "" {
+					continue
+				}
+				resolved := strings.TrimSpace(rawPID)
+				if mapped := propRemap[k]; mapped != "" {
+					resolved = mapped
+				} else if mapped := canonPropByKey[k]; mapped != "" {
+					resolved = mapped
+				}
+				if resolved != "" && !seenP[resolved] {
+					seenP[resolved] = true
+					normP = append(normP, resolved)
+				}
+			}
+			cp.PropIDs = normP
+		}
+		if len(cp.SceneIDs) > 0 {
+			seenS := map[string]bool{}
+			normS := make([]string, 0, len(cp.SceneIDs))
+			for _, rawSID := range cp.SceneIDs {
+				k := strings.ToLower(strings.TrimSpace(rawSID))
+				if k == "" {
+					continue
+				}
+				resolved := strings.TrimSpace(rawSID)
+				if mapped := sceneRemap[k]; mapped != "" {
+					resolved = mapped
+				} else if mapped := canonSceneByKey[k]; mapped != "" {
+					resolved = mapped
+				}
+				if resolved != "" && !seenS[resolved] {
+					seenS[resolved] = true
+					normS = append(normS, resolved)
+				}
+			}
+			cp.SceneIDs = normS
 		}
 		schedMap[cp.SegmentIndex] = cp
 	}
@@ -1994,6 +2068,8 @@ func (s *Server) canvasNovelBibleBatchPlan(w http.ResponseWriter, r *http.Reques
     {
       "segmentIndex": 0,
       "chapterTitle": "第1章标题",
+      "propIds": ["本章实际出镜的道具ID如prop_1或new_prop_1（严格只列本章出现项）"],
+      "sceneIds": ["本章实际出镜的场景ID如scene_1或new_scene_1（严格只列本章出现项）"],
       "directives": [
         {
           "characterId": "char_1",
@@ -2521,13 +2597,15 @@ func (s *Server) scanBatchWindowOnce(
 			existingPropIDs = append(existingPropIDs, op.ID)
 		}
 	}
+	propIDAlias := map[string]string{}
 	nextPropSeq := nextNumericEntitySeq("prop_", existingPropIDs)
 	for _, p := range parsed.Props {
 		name := strings.Trim(strings.TrimSpace(p.Name), "《》 ")
 		if name == "" {
 			continue
 		}
-		lookupID := firstStr(strings.TrimSpace(p.MergeIntoID), strings.TrimSpace(p.ID))
+		origPropID := strings.TrimSpace(p.ID)
+		lookupID := firstStr(strings.TrimSpace(p.MergeIntoID), origPropID)
 		matched := matchVaultProp(vault, lookupID, name, p.Aliases)
 		origMatched := matchVaultProp(origVault, lookupID, name, p.Aliases)
 		var revCopy *int
@@ -2576,9 +2654,21 @@ func (s *Server) scanBatchWindowOnce(
 			item.ID = fmt.Sprintf("prop_%d", nextPropSeq)
 			nextPropSeq++
 		}
+		if origPropID != "" {
+			propIDAlias[strings.ToLower(origPropID)] = item.ID
+		}
+		if mID := strings.TrimSpace(p.MergeIntoID); mID != "" {
+			propIDAlias[strings.ToLower(mID)] = item.ID
+		}
+		propIDAlias[strings.ToLower(name)] = item.ID
+		propIDAlias[strings.ToLower(item.Name)] = item.ID
+		for _, al := range item.Aliases {
+			propIDAlias[strings.ToLower(strings.TrimSpace(al))] = item.ID
+		}
 		plan.Props = append(plan.Props, item)
 	}
 
+	sceneIDAlias := map[string]string{}
 	var existingSceneIDs []string
 	if vault != nil {
 		for _, vs := range vault.Scenes {
@@ -2596,8 +2686,9 @@ func (s *Server) scanBatchWindowOnce(
 		if name == "" {
 			continue
 		}
-		matched := matchVaultScene(vault, sc.ID, name)
-		origMatched := matchVaultScene(origVault, sc.ID, name)
+		origSceneID := strings.TrimSpace(sc.ID)
+		matched := matchVaultScene(vault, origSceneID, name)
+		origMatched := matchVaultScene(origVault, origSceneID, name)
 		item := BatchPlanScene{
 			Name:        name,
 			Scope:       normalizeBatchAssetScope(sc.Scope, "arc"),
@@ -2615,6 +2706,11 @@ func (s *Server) scanBatchWindowOnce(
 			item.ID = fmt.Sprintf("scene_%d", nextSceneSeq)
 			nextSceneSeq++
 		}
+		if origSceneID != "" {
+			sceneIDAlias[strings.ToLower(origSceneID)] = item.ID
+		}
+		sceneIDAlias[strings.ToLower(name)] = item.ID
+		sceneIDAlias[strings.ToLower(item.Name)] = item.ID
 		plan.Scenes = append(plan.Scenes, item)
 	}
 
@@ -2720,22 +2816,79 @@ func (s *Server) scanBatchWindowOnce(
 			}
 			finalES = *es
 		}
+		normPropIDs := make([]string, 0, len(cs.PropIDs))
+		seenProp := map[string]bool{}
+		for _, rawPID := range cs.PropIDs {
+			k := strings.ToLower(strings.TrimSpace(rawPID))
+			if k == "" {
+				continue
+			}
+			cid := propIDAlias[k]
+			if cid == "" && !isTemporaryLLMID(rawPID) {
+				cid = strings.TrimSpace(rawPID)
+			}
+			if cid != "" && !seenProp[cid] {
+				seenProp[cid] = true
+				normPropIDs = append(normPropIDs, cid)
+			}
+		}
+		normSceneIDs := make([]string, 0, len(cs.SceneIDs))
+		seenScene := map[string]bool{}
+		for _, rawSID := range cs.SceneIDs {
+			k := strings.ToLower(strings.TrimSpace(rawSID))
+			if k == "" {
+				continue
+			}
+			cid := sceneIDAlias[k]
+			if cid == "" && !isTemporaryLLMID(rawSID) {
+				cid = strings.TrimSpace(rawSID)
+			}
+			if cid != "" && !seenScene[cid] {
+				seenScene[cid] = true
+				normSceneIDs = append(normSceneIDs, cid)
+			}
+		}
 		schedBySeg[cs.SegmentIndex] = BatchPlanChapterSchedule{
 			SegmentIndex: cs.SegmentIndex,
 			ChapterTitle: firstStr(chapterTitleByIdx[cs.SegmentIndex], strings.TrimSpace(cs.ChapterTitle)),
 			Directives:   normDirs,
+			PropIDs:      normPropIDs,
+			SceneIDs:     normSceneIDs,
 			EndState:     finalES,
 		}
 	}
 	for _, segIdx := range segs {
 		if cs, ok := schedBySeg[segIdx]; ok {
+			// Single-chapter fallback: if LLM omitted explicit propIds/sceneIds for a 1-chapter window,
+			// every prop/scene extracted from this chapter belongs to this chapter (#410).
+			if len(segs) == 1 {
+				if len(cs.PropIDs) == 0 && len(plan.Props) > 0 {
+					for _, pp := range plan.Props {
+						cs.PropIDs = append(cs.PropIDs, pp.ID)
+					}
+				}
+				if len(cs.SceneIDs) == 0 && len(plan.Scenes) > 0 {
+					for _, ps := range plan.Scenes {
+						cs.SceneIDs = append(cs.SceneIDs, ps.ID)
+					}
+				}
+			}
 			plan.ChapterSchedules = append(plan.ChapterSchedules, cs)
 		} else {
-			plan.ChapterSchedules = append(plan.ChapterSchedules, BatchPlanChapterSchedule{
+			cs := BatchPlanChapterSchedule{
 				SegmentIndex: segIdx,
 				ChapterTitle: chapterTitleByIdx[segIdx],
 				Directives:   []ChapterLookDirective{},
-			})
+			}
+			if len(segs) == 1 {
+				for _, pp := range plan.Props {
+					cs.PropIDs = append(cs.PropIDs, pp.ID)
+				}
+				for _, ps := range plan.Scenes {
+					cs.SceneIDs = append(cs.SceneIDs, ps.ID)
+				}
+			}
+			plan.ChapterSchedules = append(plan.ChapterSchedules, cs)
 		}
 	}
 
@@ -2853,8 +3006,10 @@ func (s *Server) canvasNovelBibleBatchApply(w http.ResponseWriter, r *http.Reque
 	}
 	addedLooks := 0
 	addedAssets := 0
-	// Track plan char/look IDs -> label so we can resolve canonical IDs after Vault merge
+	// Track plan entity IDs -> name/label so we can resolve canonical IDs after Vault merge
 	planCharNamesByID := map[string]string{}
+	planPropNamesByID := map[string]string{}
+	planSceneNamesByID := map[string]string{}
 	planLookLabelByKey := map[string]string{}
 
 	for _, c := range req.Characters {
@@ -2916,6 +3071,13 @@ func (s *Server) canvasNovelBibleBatchApply(w http.ResponseWriter, r *http.Reque
 			addedAssets++
 		}
 		targetID := firstStr(strings.TrimSpace(p.MergeIntoID), strings.TrimSpace(p.ID))
+		cleanPropName := strings.Trim(strings.TrimSpace(p.Name), "《》 ")
+		if strings.TrimSpace(p.ID) != "" {
+			planPropNamesByID[strings.TrimSpace(p.ID)] = cleanPropName
+		}
+		if targetID != "" {
+			planPropNamesByID[targetID] = cleanPropName
+		}
 		// If promoting an existing Vault prop's placeholder name in-place, pre-update Vault entry by ID so ID & RefSpecs align!
 		if targetID != "" {
 			for vi := range proj.Vault.Props {
@@ -2955,6 +3117,9 @@ func (s *Server) canvasNovelBibleBatchApply(w http.ResponseWriter, r *http.Reque
 		}
 		if !sc.IsExisting {
 			addedAssets++
+		}
+		if strings.TrimSpace(sc.ID) != "" {
+			planSceneNamesByID[strings.TrimSpace(sc.ID)] = strings.TrimSpace(sc.Name)
 		}
 		incoming.Scenes = append(incoming.Scenes, NovelScene{
 			ID:          strings.TrimSpace(sc.ID),
@@ -3061,14 +3226,52 @@ func (s *Server) canvasNovelBibleBatchApply(w http.ResponseWriter, r *http.Reque
 			})
 		}
 
-		// Index active characters, props, and scenes appearing in this chapter for instant chapter-strip filtering (#386)
+		// Resolve explicit per-chapter propIds & sceneIds from schedule first (#410)
+		for _, rawPID := range cs.PropIDs {
+			pid := strings.TrimSpace(rawPID)
+			if pid == "" {
+				continue
+			}
+			pName := firstStr(planPropNamesByID[pid], pid)
+			if vp := matchVaultProp(&proj.Vault, pid, pName, nil); vp != nil {
+				activePropIDs = appendUniqueID(activePropIDs, activePropSeen, vp.ID)
+			}
+		}
+		for _, rawSID := range cs.SceneIDs {
+			sid := strings.TrimSpace(rawSID)
+			if sid == "" {
+				continue
+			}
+			sName := firstStr(planSceneNamesByID[sid], sid)
+			if vs := matchVaultScene(&proj.Vault, sid, sName); vs != nil {
+				activeSceneIDs = appendUniqueID(activeSceneIDs, activeSceneSeen, vs.ID)
+			}
+		}
+
+		// Index active characters, props, and scenes appearing in this chapter for instant chapter-strip filtering (#386, #410)
+		existing := findProjectChapterBySegment(proj, cs.SegmentIndex)
 		segText := ""
 		if meta != nil && cs.SegmentIndex < len(meta.Segments) && rawBookContent != "" {
 			segSlice := sliceNovelBySegments(*meta, rawBookContent, cs.SegmentIndex, cs.SegmentIndex)
 			segText = strings.TrimSpace(asString(segSlice["text"]))
 		}
+		var decompParts []string
+		if existing != nil {
+			if len(existing.DecomposedCharacters) > 0 {
+				decompParts = append(decompParts, strings.Join(existing.DecomposedCharacters, " "))
+			}
+			if len(existing.DecomposedProps) > 0 {
+				decompParts = append(decompParts, strings.Join(existing.DecomposedProps, " "))
+			}
+			if len(existing.DecomposedScenes) > 0 {
+				decompParts = append(decompParts, strings.Join(existing.DecomposedScenes, " "))
+			}
+			for _, ep := range existing.Episodes {
+				decompParts = append(decompParts, ep.Topic, ep.Angle, ep.OpeningHook, ep.SourceExcerpt, ep.Payoff)
+			}
+		}
 		endCorpus := strings.TrimSpace(cs.EndState.Location + " " + cs.EndState.Summary + " " + strings.Join(cs.EndState.KeyProps, " "))
-		fullChCorpus := segText + "\n" + endCorpus
+		fullChCorpus := segText + "\n" + endCorpus + "\n" + strings.Join(decompParts, " ")
 		for _, vc := range proj.Vault.Characters {
 			if containsAnyToken(fullChCorpus, vc.Name, vc.Aliases) {
 				activeCharIDs = appendUniqueID(activeCharIDs, activeCharSeen, vc.ID)
@@ -3095,7 +3298,6 @@ func (s *Server) canvasNovelBibleBatchApply(w http.ResponseWriter, r *http.Reque
 		segIdxVal := cs.SegmentIndex
 		es := cloneChapterContinuityState(&cs.EndState)
 
-		existing := findProjectChapterBySegment(proj, cs.SegmentIndex)
 		if existing != nil {
 			existing.LookAssignments = lookAssign
 			existing.LookDirectives = resolvedDirs
