@@ -10864,78 +10864,155 @@ dialog.modal-resource-editor .modal-body {
   .pc-proofread-ch-row { transition: none; }
 }
 
-/* Cross-Chapter Bible & Multi-Look Wardrobe Scheduler (#373) */
+/* Cross-Chapter Bible & Multi-Look Wardrobe Scheduler (#373, #384) */
+.pc-batch-bible-topbar {
+  border-bottom: 1px solid var(--line);
+  background: var(--paper-2, var(--paper));
+  padding: 8px 14px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  flex-shrink: 0;
+}
+.pc-batch-bible-chips {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 4px;
+  overflow-x: auto;
+  max-width: 560px;
+  padding: 2px 0;
+  scrollbar-width: thin;
+}
 .pc-batch-bible-body {
   display: grid;
-  grid-template-columns: 290px minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) 360px;
   flex: 1;
   min-height: 0;
   overflow: hidden;
 }
-.pc-batch-bible-rail {
-  border-right: 1px solid var(--line);
-  background: var(--paper-2, var(--paper));
-  padding: 12px;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
+.pc-batch-bible-body.is-chat-collapsed {
+  grid-template-columns: minmax(0, 1fr);
 }
 .pc-batch-bible-main {
-  padding: 14px 18px;
+  padding: 12px 14px;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 10px;
   min-width: 0;
+}
+.pc-batch-bible-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 10px;
+  align-items: start;
+}
+.pc-batch-bible-grid.is-dense {
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
 }
 .pc-batch-bible-card {
   border: 1px solid var(--line);
   border-radius: 10px;
   background: var(--card, #fffdf9);
-  padding: 11px 13px;
+  padding: 10px 12px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
+  min-width: 0;
+}
+.pc-batch-bible-card.is-semantic {
+  border-color: rgba(196, 62, 28, 0.35);
 }
 .pc-batch-bible-warn {
   border: 1px solid rgba(196, 114, 16, 0.38);
   background: rgba(245, 166, 35, 0.09);
   border-radius: 8px;
-  padding: 8px 11px;
+  padding: 7px 10px;
   font-size: 12px;
-  line-height: 1.55;
+  line-height: 1.5;
   color: #7d4206;
 }
-.pc-batch-bible-dir-row {
-  display: grid;
-  grid-template-columns: 110px minmax(150px, 1fr) minmax(150px, 1fr) minmax(150px, 1.1fr);
-  gap: 8px;
-  align-items: center;
-  padding: 7px 9px;
+.pc-batch-bible-dir-compact {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 8px;
   border-radius: 8px;
   background: var(--paper);
   border: 1px solid var(--line);
-  font-size: 12px;
+  font-size: 11.5px;
 }
 .pc-batch-bible-anchor-box {
   border: 1px dashed var(--line);
   border-radius: 8px;
-  padding: 8px 10px;
+  padding: 6px 9px;
   background: var(--card, #fffdf9);
   font-size: 11.5px;
-  line-height: 1.55;
+  line-height: 1.5;
 }
-@media (max-width: 960px) {
+.pc-batch-bible-chat {
+  border-left: 1px solid var(--line);
+  background: var(--paper-2, var(--paper));
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+.pc-batch-bible-chat-head {
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.pc-batch-bible-chat-log {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.pc-batch-bible-msg {
+  padding: 8px 10px;
+  border-radius: 9px;
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.pc-batch-bible-msg.is-user {
+  align-self: flex-end;
+  max-width: 90%;
+  background: var(--accent);
+  color: #fff;
+}
+.pc-batch-bible-msg.is-ai {
+  align-self: flex-start;
+  max-width: 96%;
+  background: var(--card, #fffdf9);
+  border: 1px solid var(--line);
+  color: var(--ink);
+}
+.pc-batch-bible-chat-foot {
+  padding: 8px 10px;
+  border-top: 1px solid var(--line);
+  background: var(--card, #fffdf9);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex-shrink: 0;
+}
+@media (max-width: 980px) {
   .pc-batch-bible-body {
     grid-template-columns: 1fr;
   }
-  .pc-batch-bible-rail {
-    border-right: none;
-    border-bottom: 1px solid var(--line);
-    max-height: 36vh;
-  }
-  .pc-batch-bible-dir-row {
-    grid-template-columns: 1fr;
+  .pc-batch-bible-chat {
+    border-left: none;
+    border-top: 1px solid var(--line);
+    max-height: 42vh;
   }
 }

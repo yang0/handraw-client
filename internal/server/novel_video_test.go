@@ -2304,3 +2304,96 @@ func TestBookLexiconLookaheadAntiLeakPropPromptAndTrueNameMerge(t *testing.T) {
 		t.Fatalf("expected unified prop_1 matched in both Chapter 1 (via alias) and Chapter 7 (via true name), got ch1=%d ch7=%d", len(scopedCh1.Props), len(scopedCh7.Props))
 	}
 }
+
+func TestCrossChapterBibleBatchAdviseSemanticOutfitInference(t *testing.T) {
+	srv, stop := setupTestServer(t, "")
+	defer stop()
+
+	var capturedSys string
+	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if len(req.Messages) > 0 && req.Messages[0].Role == "system" {
+			capturedSys = req.Messages[0].Content
+		}
+		replyJSON := `{
+			"reply": "虽然原文未明写换衣细节，但韩立从第1章山村砍柴进入第3章七玄门拜师后身份已切换，画面若继续穿砍柴粗布短褂会严重违和，建议新增「七玄门青衣杂役」造型。",
+			"patch": {
+				"addOrUpdateLooks": [
+					{
+						"characterId": "char_1",
+						"characterName": "韩立",
+						"lookId": "new_look_sect",
+						"label": "七玄门青衣杂役",
+						"periodTag": "第3章入山后",
+						"appearance": "十岁微黑少年，合身青灰门派粗布短衫、腰系黑布带、布鞋整洁",
+						"triggerChapterIndex": 2,
+						"basisKind": "semantic",
+						"triggerQuote": "由山村砍柴少年转为七玄门外门弟子，视觉语义需换门派服饰",
+						"reason": "身份与场合跃迁，视觉上不能继续穿砍柴破褂"
+					}
+				],
+				"updateDirectives": [
+					{
+						"segmentIndex": 2,
+						"characterId": "char_1",
+						"characterName": "韩立",
+						"lookId": "new_look_sect",
+						"lookLabel": "七玄门青衣杂役",
+						"reason": "入山后默认穿青衣门服"
+					}
+				]
+			}
+		}`
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]any{"content": replyJSON}}},
+		})
+	}))
+	defer mockLLM.Close()
+
+	h := srv.Handler()
+	_ = doReq(t, h, srv.Token, http.MethodPost, "/api/providers", map[string]any{
+		"id":      "mock_adv_llm",
+		"name":    "Mock Advisor LLM",
+		"kind":    "openai",
+		"purpose": "text",
+		"baseUrl": mockLLM.URL + "/v1",
+		"apiKey":  "sk-mock-adv",
+		"enabled": true,
+		"models":  []map[string]any{{"id": "gpt-4o", "label": "gpt-4o"}},
+	})
+
+	rrAdv := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/bible/batch-advise", map[string]any{
+		"segmentIndices": []int{0, 1, 2},
+		"userPrompt":     "帮我排查哪些地方原文没写换衣服但画面不换会很奇怪",
+		"modelRef":       "mock_adv_llm:gpt-4o",
+		"plan": map[string]any{
+			"segmentIndices": []int{0, 1, 2},
+			"characters": []map[string]any{
+				{"id": "char_1", "name": "韩立", "existingLooks": []map[string]any{{"id": "look_1", "label": "村野砍柴粗布褂"}}},
+			},
+		},
+	})
+	if rrAdv.Code != http.StatusOK {
+		t.Fatalf("batch-advise failed: %d %s", rrAdv.Code, rrAdv.Body.String())
+	}
+	if !strings.Contains(capturedSys, "视觉语义") || !strings.Contains(capturedSys, "semantic") {
+		t.Fatalf("expected visual-semantic outfit inference guidance in advisor system prompt")
+	}
+	var advOut struct {
+		Reply string                 `json:"reply"`
+		Patch *BatchBibleAdvisePatch `json:"patch"`
+	}
+	if err := json.Unmarshal(rrAdv.Body.Bytes(), &advOut); err != nil {
+		t.Fatalf("decode advise response: %v", err)
+	}
+	if !strings.Contains(advOut.Reply, "七玄门青衣杂役") || advOut.Patch == nil || len(advOut.Patch.AddOrUpdateLooks) != 1 || advOut.Patch.AddOrUpdateLooks[0].BasisKind != "semantic" || len(advOut.Patch.UpdateDirectives) != 1 {
+		t.Fatalf("unexpected advise response: %+v", advOut)
+	}
+}

@@ -9587,6 +9587,18 @@ export function createNovelPromoController({
     let scanTickTimer = null;
     let scanElapsedSec = 0;
     let lastScanMeta = null;
+    let chatOpen = true;
+    let chatBusy = false;
+    let chatAbortCtrl = null;
+    let chatInputText = "";
+    const chatMessages = [
+      {
+        role: "assistant",
+        text: "你好！我是服化与视觉连续性顾问。\n小说原文常省略换衣细节（比如开篇在家砍柴穿粗布，进宗门后画面不换装就会违和）。你可以先点「开始 AI 跨章扫描」，也可以直接点下方快捷建议或发消息让我按视觉语义查漏补缺。",
+        patch: null,
+        applied: false,
+      },
+    ];
 
     const stopScanTimer = () => {
       if (scanTickTimer) {
@@ -9606,14 +9618,28 @@ export function createNovelPromoController({
         paintAll();
       }
     };
+    const abortActiveChat = ({ silent = false } = {}) => {
+      if (chatAbortCtrl) {
+        try { chatAbortCtrl.abort(); } catch {}
+        chatAbortCtrl = null;
+      }
+      if (chatBusy) {
+        chatBusy = false;
+        if (!silent) toast("已取消 AI 顾问回复");
+        paintChat();
+      }
+    };
 
     const headerEl = el("div", { class: "xhs-studio-head" });
-    const railEl = el("aside", { class: "pc-batch-bible-rail" });
+    const topBarEl = el("div", { class: "pc-batch-bible-topbar" });
     const mainEl = el("main", { class: "pc-batch-bible-main" });
+    const chatEl = el("aside", { class: "pc-batch-bible-chat" });
+    const bodyEl = el("div", { class: "pc-batch-bible-body" }, mainEl, chatEl);
 
-    const modal = el("div", { class: "xhs-studio-modal", style: { maxWidth: "1320px" } },
+    const modal = el("div", { class: "xhs-studio-modal", style: { maxWidth: "1420px" } },
       headerEl,
-      el("div", { class: "pc-batch-bible-body" }, railEl, mainEl)
+      topBarEl,
+      bodyEl
     );
     const overlay = el("div", { class: "xhs-studio-overlay" }, modal);
     const onKey = (ev) => {
@@ -9621,6 +9647,7 @@ export function createNovelPromoController({
     };
     const closeModalLocal = () => {
       abortActiveScan({ silent: true });
+      abortActiveChat({ silent: true });
       window.removeEventListener("keydown", onKey);
       overlay.remove();
       if (activeBatchBibleOverlay?.close === closeModalLocal) activeBatchBibleOverlay = null;
@@ -9843,6 +9870,17 @@ export function createNovelPromoController({
           anchorBadge
         ),
         el("div", { class: "xhs-studio-head-right" },
+          el("button", {
+            type: "button",
+            class: "btn btn-sm" + (chatOpen ? " btn-soft" : ""),
+            title: "展开或收起右侧「💬 AI 服化造型顾问」对话窗口 (#384)",
+            onClick: () => {
+              chatOpen = !chatOpen;
+              bodyEl.classList.toggle("is-chat-collapsed", !chatOpen);
+              chatEl.hidden = !chatOpen;
+              paintHeader();
+            },
+          }, chatOpen ? "💬 收起顾问" : "💬 AI 造型顾问"),
           scanning ? el("button", {
             type: "button",
             class: "btn btn-sm btn-danger",
@@ -9869,13 +9907,12 @@ export function createNovelPromoController({
       );
     };
 
-    const paintRail = () => {
-      clear(railEl);
+    const paintTopBar = () => {
+      clear(topBarEl);
       const sel = getSortedSelected();
       const aIdx = resolveAnchorIndex();
 
-      // 1. Target window selector
-      const chipWrap = el("div", { style: { display: "flex", flexWrap: "wrap", gap: "4px", maxHeight: "180px", overflowY: "auto", padding: "6px", borderRadius: "8px", border: "1px solid var(--line)", background: "var(--card, #fffdf9)" } });
+      const chipWrap = el("div", { class: "pc-batch-bible-chips" });
       allSegs.forEach((sg) => {
         const isSel = selectedSet.has(sg.index);
         const isAnc = sg.index === aIdx;
@@ -9885,7 +9922,8 @@ export function createNovelPromoController({
           style: {
             padding: "2px 7px",
             fontSize: "11px",
-            background: isSel ? "var(--accent)" : (isAnc ? "rgba(45, 134, 89, 0.14)" : "var(--paper)"),
+            flexShrink: "0",
+            background: isSel ? "var(--accent)" : (isAnc ? "rgba(45, 134, 89, 0.14)" : "var(--card, #fffdf9)"),
             color: isSel ? "#fff" : "var(--ink)",
             borderColor: isSel ? "var(--accent)" : (isAnc ? "rgba(45, 134, 89, 0.5)" : "var(--line)"),
           },
@@ -9896,7 +9934,7 @@ export function createNovelPromoController({
             else if (selectedSet.size < 10) selectedSet.add(sg.index);
             else toast("单次跨章窗口最多选 10 章（建议 3~5 章）");
             paintHeader();
-            paintRail();
+            paintTopBar();
             if (!plan) paintMain();
           },
         }, `${isAnc ? "🔒" : ""}${sg.index + 1}`));
@@ -9905,14 +9943,14 @@ export function createNovelPromoController({
       const quickCurOnlyBtn = activeSegIdx >= 0 ? el("button", {
         type: "button",
         class: "pc-link-btn",
-        style: { fontSize: "11px" },
+        style: { fontSize: "11px", flexShrink: "0" },
         disabled: scanning,
         title: `只选中画布当前第 ${activeSegIdx + 1} 章`,
         onClick: () => {
           selectedSet = new Set([activeSegIdx]);
           anchorMode = "auto";
           paintHeader();
-          paintRail();
+          paintTopBar();
           if (!plan) paintMain();
         },
       }, `仅第${activeSegIdx + 1}章`) : null;
@@ -9920,12 +9958,12 @@ export function createNovelPromoController({
       const quickClearBtn = el("button", {
         type: "button",
         class: "pc-link-btn",
-        style: { fontSize: "11px" },
+        style: { fontSize: "11px", flexShrink: "0" },
         disabled: scanning,
         onClick: () => {
           selectedSet = new Set();
           paintHeader();
-          paintRail();
+          paintTopBar();
           if (!plan) paintMain();
         },
       }, "清空");
@@ -9933,7 +9971,7 @@ export function createNovelPromoController({
       const quickNextBtn = el("button", {
         type: "button",
         class: "pc-link-btn",
-        style: { fontSize: "11px" },
+        style: { fontSize: "11px", flexShrink: "0" },
         disabled: scanning,
         title: "快速向后滑动 3 章（自动将上一批最后一章设为只读衔接锚点）",
         onClick: () => {
@@ -9943,24 +9981,23 @@ export function createNovelPromoController({
           for (let i = nextStart; i < Math.min(allSegs.length, nextStart + 3); i++) selectedSet.add(i);
           anchorMode = "auto";
           paintHeader();
-          paintRail();
+          paintTopBar();
           if (!plan) paintMain();
         },
-      }, "下一批 3 章 →");
+      }, "下批3章→");
 
-      // 2. Read-only continuity anchor selector
-      const anchorSel = el("select", { class: "select", disabled: scanning, style: { width: "100%", fontSize: "12px" } },
-        el("option", { value: "auto", selected: anchorMode === "auto" }, sel[0] > 0 ? `自动：第 ${sel[0]} 章（只读衔接锚点）` : "自动：无前置章（首段建库）"),
-        el("option", { value: "none", selected: anchorMode === "none" }, "不启用前置衔接锚点"),
+      const anchorSel = el("select", { class: "select select-sm", disabled: scanning, style: { width: "178px", fontSize: "11.5px", padding: "3px 6px" }, title: "只读锚点仅用于提供前章结尾服化/地点状态校对连续性，绝不修改前章定妆" },
+        el("option", { value: "auto", selected: anchorMode === "auto" }, sel[0] > 0 ? `🔒 锚点:第${sel[0]}章(自动)` : "锚点:无前置章"),
+        el("option", { value: "none", selected: anchorMode === "none" }, "关闭前置锚点"),
         ...allSegs.filter((sg) => !selectedSet.has(sg.index)).map((sg) => el("option", {
           value: String(sg.index),
           selected: anchorMode === String(sg.index),
-        }, `🔒 第 ${sg.index + 1} 章：${sg.title}`))
+        }, `🔒 第${sg.index + 1}章·${sg.title}`))
       );
       anchorSel.addEventListener("change", () => {
         anchorMode = anchorSel.value;
         paintHeader();
-        paintRail();
+        paintTopBar();
         if (!plan) paintMain();
       });
 
@@ -9972,44 +10009,324 @@ export function createNovelPromoController({
           scanModelRef = val;
         }
       );
-      batchModelPicker.el.style.width = "100%";
+      batchModelPicker.el.style.width = "168px";
+      batchModelPicker.el.style.fontSize = "11.5px";
 
-      railEl.append(
-        el("div", { class: "col", style: { gap: "6px" } },
-          el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "6px" } },
-            el("strong", { style: { fontSize: "12.5px" } }, "1. 目标规划章节（建议 3~5 章）"),
-            el("div", { class: "row", style: { gap: "8px" } }, quickCurOnlyBtn, quickClearBtn, quickNextBtn)
-          ),
+      topBarEl.append(
+        el("div", { class: "row", style: { gap: "6px", alignItems: "center", flex: "1", minWidth: "260px" } },
+          el("strong", { style: { fontSize: "11.5px", flexShrink: "0" } }, "章节:"),
           chipWrap,
-          el("span", { class: "muted", style: { fontSize: "11px", lineHeight: "1.45" } }, "示例：先点选 1~3 章扫描；下次点「下一批 3 章」自动变为 4~6 章，并以第 3 章作只读衔接锚点。")
+          quickCurOnlyBtn,
+          quickClearBtn,
+          quickNextBtn
         ),
-        el("div", { class: "col", style: { gap: "6px" } },
-          el("strong", { style: { fontSize: "12.5px" } }, "2. 只读衔接校对锚点"),
+        el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
           anchorSel,
-          el("div", { class: "pc-batch-bible-anchor-box muted" },
-            "🔒 只读保护原则：锚点章仅用于提供章末服化/地点/伤势状态供 AI 校对连续性，绝不会覆写或改动前章已锁定的定妆与分镜。"
-          )
-        ),
-        el("div", { class: "col", style: { gap: "5px" } },
-          el("strong", { style: { fontSize: "12.5px" } }, "3. 分析用文本模型"),
           batchModelPicker.el
         )
       );
+    };
 
-      if (plan?.anchor) {
-        const es = plan.anchor.endState;
-        railEl.appendChild(
-          el("div", { class: "pc-batch-bible-anchor-box col", style: { gap: "4px" } },
-            el("strong", { style: { fontSize: "12px", color: "var(--ink)" } }, `📌 锚点基准：第 ${plan.anchor.segmentIndex + 1} 章《${plan.anchor.chapterTitle}》`),
-            es?.location ? el("div", null, `地点：${es.location}${es.timeNote ? ` · ${es.timeNote}` : ""}`) : null,
-            es?.summary ? el("div", null, `章末状态：${es.summary}`) : null,
-            es?.characterLooks && Object.keys(es.characterLooks).length
-              ? el("div", null, `章末造型：${Object.entries(es.characterLooks).map(([k, v]) => `${k}=${v}`).join("；")}`)
-              : null,
-            plan.anchor.tailExcerpt ? el("div", { class: "muted", style: { fontSize: "11px", marginTop: "2px" } }, `末尾摘录：${plan.anchor.tailExcerpt}`) : null
+    const applyAdvisorPatchToPlan = (patch) => {
+      if (!patch) return 0;
+      const sel = getSortedSelected();
+      if (!plan) {
+        // Initialize a clean local plan skeleton if user chatted before scanning!
+        plan = {
+          bookId: effBookId,
+          projectId: getActiveProjectId() || overview?.project?.id || "",
+          title: overview?.book?.title || targetBookNode?.novelTitle || "",
+          style: resolveCanonicalNovelStyle(bNode, dNode) || overview?.project?.style || "",
+          segmentIndices: sel,
+          characters: (overview?.project?.vault?.characters || []).map((c) => ({
+            id: c.id,
+            name: c.name,
+            aliases: c.aliases || [],
+            roleTag: c.roleTag || "",
+            scope: c.scope || "arc",
+            baseFeatures: c.baseFeatures || "",
+            appearance: c.appearance || "",
+            isExisting: true,
+            approved: true,
+            existingLooks: JSON.parse(JSON.stringify(c.looks || [])),
+            proposedLooks: [],
+          })),
+          props: [],
+          scenes: [],
+          chapterSchedules: sel.map((idx) => {
+            const sg = allSegs.find((x) => x.index === idx);
+            return { segmentIndex: idx, chapterTitle: sg?.title || `第 ${idx + 1} 章`, directives: [], endState: {} };
+          }),
+          continuityWarnings: [],
+        };
+      }
+      let changes = 0;
+      const tempLookAlias = new Map();
+      (patch.addOrUpdateLooks || []).forEach((op) => {
+        const cName = String(op.characterName || "").trim();
+        if (!cName && !op.characterId) return;
+        let ch = (plan.characters || []).find((c) => (op.characterId && c.id === op.characterId) || (cName && c.name === cName));
+        if (!ch) {
+          ch = {
+            id: op.characterId || `char_${(plan.characters?.length || 0) + 1}`,
+            name: cName || op.characterId,
+            aliases: [],
+            roleTag: "角色",
+            scope: "core",
+            baseFeatures: "",
+            appearance: op.appearance || "",
+            isExisting: false,
+            approved: true,
+            existingLooks: [],
+            proposedLooks: [],
+          };
+          plan.characters = plan.characters || [];
+          plan.characters.push(ch);
+        }
+        ch.proposedLooks = ch.proposedLooks || [];
+        const lbl = String(op.label || "").trim() || "顾问建议造型";
+        let target = ch.proposedLooks.find((pl) => (op.lookId && pl.id === op.lookId) || pl.label === lbl);
+        if (target) {
+          if (op.appearance) target.appearance = op.appearance;
+          if (op.periodTag) target.periodTag = op.periodTag;
+          if (op.reason) target.reason = op.reason;
+          if (op.triggerQuote) target.triggerQuote = op.triggerQuote;
+          if (op.basisKind) target.basisKind = op.basisKind;
+          target.approved = true;
+        } else {
+          const nextIdx = (ch.existingLooks?.length || 0) + ch.proposedLooks.length + (ch.isExisting ? 1 : 2);
+          const newId = `look_${nextIdx}`;
+          target = {
+            id: newId,
+            label: lbl,
+            periodTag: String(op.periodTag || "").trim(),
+            appearance: String(op.appearance || ch.appearance || "").trim(),
+            triggerChapterIndex: Number.isInteger(Number(op.triggerChapterIndex)) ? Number(op.triggerChapterIndex) : (sel[0] ?? 0),
+            basisKind: op.basisKind === "explicit" ? "explicit" : "semantic",
+            triggerQuote: String(op.triggerQuote || "").trim(),
+            reason: String(op.reason || "AI 造型顾问建议").trim(),
+            approved: true,
+          };
+          ch.proposedLooks.push(target);
+        }
+        if (op.lookId) tempLookAlias.set(`${ch.id}::${op.lookId}`, target.id);
+        tempLookAlias.set(`${ch.id}::${lbl}`, target.id);
+        changes++;
+      });
+
+      (patch.updateDirectives || []).forEach((dop) => {
+        const segIdx = Number(dop.segmentIndex);
+        if (!Number.isInteger(segIdx) || segIdx < 0) return;
+        plan.chapterSchedules = plan.chapterSchedules || [];
+        let cs = plan.chapterSchedules.find((x) => Number(x.segmentIndex) === segIdx);
+        if (!cs) {
+          const sg = allSegs.find((x) => x.index === segIdx);
+          cs = { segmentIndex: segIdx, chapterTitle: sg?.title || `第 ${segIdx + 1} 章`, directives: [], endState: {} };
+          plan.chapterSchedules.push(cs);
+          plan.chapterSchedules.sort((a, b) => a.segmentIndex - b.segmentIndex);
+        }
+        const ch = (plan.characters || []).find((c) => (dop.characterId && c.id === dop.characterId) || (dop.characterName && c.name === dop.characterName));
+        const cid = ch?.id || dop.characterId || dop.characterName || "";
+        const cName = ch?.name || dop.characterName || cid;
+        const mapLook = (raw) => {
+          const s = String(raw || "").trim();
+          if (!s) return "";
+          return tempLookAlias.get(`${cid}::${s}`) || s;
+        };
+        const mappedLook = mapLook(dop.lookId) || mapLook(dop.lookLabel) || "look_1";
+        const mappedSwitch = mapLook(dop.switchToLookId);
+        cs.directives = cs.directives || [];
+        const ex = cs.directives.find((d) => d.characterId === cid || d.characterName === cName);
+        if (ex) {
+          if (mappedLook) ex.lookId = mappedLook;
+          if (dop.lookLabel) ex.lookLabel = dop.lookLabel;
+          if (dop.switchToLookId !== undefined) ex.switchToLookId = mappedSwitch;
+          if (dop.switchTrigger !== undefined) ex.switchTrigger = dop.switchTrigger;
+          if (dop.deltaNote !== undefined) ex.deltaNote = dop.deltaNote;
+          if (dop.reason) ex.reason = dop.reason;
+        } else {
+          cs.directives.push({
+            characterId: cid,
+            characterName: cName,
+            lookId: mappedLook,
+            lookLabel: String(dop.lookLabel || "").trim(),
+            switchToLookId: mappedSwitch,
+            switchTrigger: String(dop.switchTrigger || "").trim(),
+            deltaNote: String(dop.deltaNote || "").trim(),
+            reason: String(dop.reason || "").trim(),
+          });
+        }
+        changes++;
+      });
+      return changes;
+    };
+
+    const sendAdvisorMessage = async (promptText) => {
+      const ask = String(promptText || "").trim();
+      if (!ask || chatBusy) return;
+      const sel = getSortedSelected();
+      chatMessages.push({ role: "user", text: ask });
+      chatInputText = "";
+      chatBusy = true;
+      const ctrl = new AbortController();
+      chatAbortCtrl = ctrl;
+      paintChat();
+      try {
+        const hist = chatMessages
+          .slice(0, -1)
+          .filter((m) => m.role === "user" || m.role === "assistant")
+          .slice(-6)
+          .map((m) => ({ role: m.role, content: m.text }));
+        const rawResp = await fetch("/api/canvas/novel/bible/batch-advise", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Handraw-Token": getToken(),
+          },
+          body: JSON.stringify({
+            bookId: effBookId,
+            projectId: getActiveProjectId() || overview?.project?.id || "",
+            segmentIndices: sel,
+            plan,
+            history: hist,
+            userPrompt: ask,
+            modelRef: scanModelRef,
+          }),
+          signal: ctrl.signal,
+        });
+        const rawTxt = await rawResp.text();
+        let res = null;
+        try { res = rawTxt ? JSON.parse(rawTxt) : null; } catch {}
+        if (!rawResp.ok) {
+          throw new Error(res?.error || res?.message || `AI 顾问请求失败 (HTTP ${rawResp.status})`);
+        }
+        chatMessages.push({
+          role: "assistant",
+          text: String(res?.reply || "已完成分析。"),
+          patch: res?.patch || null,
+          applied: false,
+        });
+      } catch (e) {
+        if (!ctrl.signal.aborted) {
+          chatMessages.push({
+            role: "assistant",
+            text: `⚠️ ${e?.message || "请求失败，请稍后重试或切换文本模型"}`,
+            patch: null,
+            applied: false,
+          });
+        }
+      } finally {
+        if (chatAbortCtrl === ctrl) chatAbortCtrl = null;
+        chatBusy = false;
+        paintChat();
+      }
+    };
+
+    const paintChat = () => {
+      clear(chatEl);
+      const quickPrompts = [
+        ["🔍 查漏视觉隐性换装", "请通读这几章，站在动画视觉导演视角排查：哪些地方原文没明写换衣服，但角色身份、场合或环境已变（比如村里砍柴→进宗门/赴宴/夜探），画面不换装会很奇怪？请直接给出建议和补丁。"],
+        ["👗 优化主角多造型", "请帮我优化主要角色在这几章的造型区分度与静态服饰描写，并区分哪些该建独立造型、哪些只写进微状态备注。"],
+        ["📌 排查跨章穿帮", "请对照前章结尾和这几章衔接点，帮我检查有没有造型或道具穿帮隐患，并给出修正方案。"],
+      ];
+
+      const logEl = el("div", { class: "pc-batch-bible-chat-log" });
+      chatMessages.forEach((m) => {
+        const hasPatch = Boolean(m.patch && ((m.patch.addOrUpdateLooks?.length || 0) + (m.patch.updateDirectives?.length || 0) > 0));
+        const patchSummary = hasPatch
+          ? [
+              m.patch.addOrUpdateLooks?.length ? `${m.patch.addOrUpdateLooks.length} 套造型` : "",
+              m.patch.updateDirectives?.length ? `${m.patch.updateDirectives.length} 条分章调度` : "",
+            ].filter(Boolean).join(" + ")
+          : "";
+        logEl.appendChild(
+          el("div", { class: "pc-batch-bible-msg " + (m.role === "user" ? "is-user" : "is-ai") },
+            el("div", null, m.text),
+            hasPatch ? el("div", { style: { marginTop: "7px", paddingTop: "6px", borderTop: "1px dashed var(--line)" } },
+              el("button", {
+                type: "button",
+                class: "btn btn-sm " + (m.applied ? "" : "btn-primary"),
+                style: { width: "100%", fontSize: "11.5px" },
+                disabled: m.applied,
+                onClick: () => {
+                  const cnt = applyAdvisorPatchToPlan(m.patch);
+                  m.applied = true;
+                  activeTab = "looks";
+                  paintHeader();
+                  paintMain();
+                  paintChat();
+                  toast(`✅ 已将 AI 顾问建议（${cnt} 项改动）一键写入左侧卡片！`);
+                },
+              }, m.applied ? "✓ 已采纳到左侧卡片" : `✅ 一键采纳建议到左侧卡片（${patchSummary}）`)
+            ) : null
+          )
+        );
+      });
+      if (chatBusy) {
+        logEl.appendChild(
+          el("div", { class: "pc-batch-bible-msg is-ai" },
+            el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px" } },
+              el("span", { class: "muted" }, "⏳ AI 服化顾问正在结合章节语义思考建议…"),
+              el("button", {
+                type: "button",
+                class: "pc-link-btn",
+                style: { fontSize: "11px", color: "var(--accent)" },
+                onClick: () => abortActiveChat(),
+              }, "取消")
+            )
           )
         );
       }
+
+      const ta = el("textarea", {
+        class: "input",
+        rows: "2",
+        placeholder: "例如：韩立进七玄门后别再穿村里砍柴短褂，帮我设计一套外门青衣杂役造型…（Enter 发送）",
+        style: { width: "100%", resize: "none", fontSize: "12px", lineHeight: "1.45", padding: "6px 8px" },
+      });
+      ta.value = chatInputText;
+      ta.addEventListener("input", () => { chatInputText = ta.value; });
+      ta.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" && !ev.shiftKey) {
+          ev.preventDefault();
+          void sendAdvisorMessage(ta.value);
+        }
+      });
+
+      chatEl.append(
+        el("div", { class: "pc-batch-bible-chat-head" },
+          el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center" } },
+            el("strong", { style: { fontSize: "12.5px" } }, "💬 AI 服化造型顾问"),
+            el("span", { class: "muted", style: { fontSize: "10.5px" } }, "支持视觉语义换装推理")
+          ),
+          el("div", { class: "row", style: { gap: "4px", flexWrap: "wrap" } },
+            ...quickPrompts.map(([lbl, q]) => el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              disabled: chatBusy,
+              style: { fontSize: "10.5px", padding: "2px 6px" },
+              onClick: () => { void sendAdvisorMessage(q); },
+            }, lbl))
+          )
+        ),
+        logEl,
+        el("div", { class: "pc-batch-bible-chat-foot" },
+          ta,
+          el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center" } },
+            el("span", { class: "muted", style: { fontSize: "10.5px" } }, "建议可直接一键写入左侧造型卡片"),
+            chatBusy
+              ? el("button", { type: "button", class: "btn btn-sm btn-danger", onClick: () => abortActiveChat() }, "⏹ 停止")
+              : el("button", {
+                  type: "button",
+                  class: "btn btn-sm btn-primary",
+                  onClick: () => { void sendAdvisorMessage(ta.value); },
+                }, "发送")
+          )
+        )
+      );
+      requestAnimationFrame(() => {
+        logEl.scrollTop = logEl.scrollHeight;
+      });
     };
 
     const paintMain = () => {
@@ -10046,43 +10363,44 @@ export function createNovelPromoController({
       }
       if (!plan) {
         const projChapters = Array.isArray(overview?.project?.chapters) ? overview.project.chapters : [];
-        const selectedPreviewRows = sel.map((idx) => {
+        const selectedPreviewCards = sel.map((idx) => {
           const sg = allSegs.find((x) => x.index === idx);
           const chMeta = projChapters.find((c) => Number(c.segmentIndex) === idx || c.seq === idx + 1);
-          const hasDirs = Array.isArray(chMeta?.lookDirectives) && chMeta.lookDirectives.length > 0;
-          return el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", padding: "6px 9px", borderRadius: "7px", background: "var(--paper)", border: "1px solid var(--line)", fontSize: "12px" } },
-            el("span", null, el("strong", null, `第 ${idx + 1} 章`), ` · ${sg?.title || `第 ${idx + 1} 章`}`),
-            el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
-              sg?.runeCount ? el("span", { class: "muted mono", style: { fontSize: "11px" } }, formatRuneCount(sg.runeCount)) : null,
-              hasDirs ? el("span", { class: "badge badge-ok", style: { fontSize: "10.5px" } }, `✓ 已有 ${chMeta.lookDirectives.length} 条造型调度`) : null
-            )
+          const dirs = Array.isArray(chMeta?.lookDirectives) ? chMeta.lookDirectives : [];
+          return el("div", { class: "pc-batch-bible-card", style: { gap: "5px" } },
+            el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "6px" } },
+              el("strong", { style: { fontSize: "12.5px" } }, `📖 第 ${idx + 1} 章`),
+              sg?.runeCount ? el("span", { class: "muted mono", style: { fontSize: "11px" } }, formatRuneCount(sg.runeCount)) : null
+            ),
+            el("div", { style: { fontSize: "12px", fontWeight: "500" } }, sg?.title || `第 ${idx + 1} 章`),
+            dirs.length > 0
+              ? el("div", { class: "row", style: { gap: "4px", flexWrap: "wrap" } },
+                  ...dirs.slice(0, 3).map((d) => el("span", { class: "badge badge-ok", style: { fontSize: "10.5px" } }, `${d.characterName}:${d.lookLabel || d.lookId}`))
+                )
+              : el("span", { class: "muted", style: { fontSize: "11px" } }, "待 AI 扫描角色造型与视觉换装节点")
           );
         });
 
         mainEl.appendChild(
-          el("div", { class: "pc-batch-bible-card", style: { padding: "22px 20px", gap: "12px" } },
-            el("strong", { style: { fontSize: "15px" } }, "🎭 第一步：确认章节窗口与衔接锚点，然后点开始扫描"),
-            el("div", { class: "muted", style: { fontSize: "12.5px", lineHeight: "1.65" } },
-              "在左侧点选本次要联合设定圣经的章节（推荐每次 3~5 章）与前章只读锚点，确认下方待扫章节无误后点击「✨ 开始 AI 跨章扫描」：\n• AI 将通读本批章节，给出需要新建的独立造型（锁脸换装）与每章造型调度表；\n• 若设定下一批（如 4~6 章），自动把第 3 章作为只读衔接锚点校对服化连续性，绝不修改第 3 章。"
+          el("div", { class: "col", style: { gap: "10px" } },
+            el("div", { class: "pc-batch-bible-card", style: { gap: "8px" } },
+              el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" } },
+                el("div", { class: "col", style: { gap: "2px" } },
+                  el("strong", { style: { fontSize: "14px" } }, "🎭 选好上方章节窗口与只读锚点，点右侧开始扫描或直接问 AI 造型顾问"),
+                  el("span", { class: "muted", style: { fontSize: "11.5px" } }, "支持「📖 原文明写换装」+「🧠 视觉语义隐性换装（如在家砍柴→进宗门自动建议换门派服）」+ 后文真名探针")
+                ),
+                el("button", {
+                  type: "button",
+                  class: "btn btn-sm btn-primary",
+                  disabled: sel.length === 0,
+                  onClick: () => { void runBatchScan(); },
+                }, sel.length ? `✨ 开始 AI 跨章扫描 (${sel.length} 章)` : "请先选择章节")
+              ),
+              lastError ? el("div", { class: "pc-batch-bible-warn" }, `⚠️ ${lastError}`) : null
             ),
-            lastError ? el("div", { class: "pc-batch-bible-warn" }, `⚠️ ${lastError}`) : null,
             sel.length
-              ? el("div", { class: "col", style: { gap: "5px" } },
-                  el("span", { class: "muted", style: { fontSize: "11.5px", fontWeight: "600" } },
-                    `本次待扫描章节（共 ${sel.length} 章${aIdx >= 0 ? ` · 🔒 只读锚点：第 ${aIdx + 1} 章` : " · 首次建库"}）：`
-                  ),
-                  ...selectedPreviewRows
-                )
-              : el("div", { class: "pc-batch-bible-warn" }, "请在左侧点选至少 1 个目标章节。"),
-            el("div", { class: "row", style: { gap: "8px", marginTop: "4px", alignItems: "center" } },
-              el("button", {
-                type: "button",
-                class: "btn btn-primary",
-                disabled: sel.length === 0,
-                onClick: () => { void runBatchScan(); },
-              }, sel.length ? `✨ 开始 AI 跨章扫描圣经与造型 (${sel.length} 章)` : "请先在左侧选择章节"),
-              el("span", { class: "muted", style: { fontSize: "11.5px" } }, "扫描期间可实时查看耗时并随时取消")
-            )
+              ? el("div", { class: "pc-batch-bible-grid is-dense" }, ...selectedPreviewCards)
+              : el("div", { class: "pc-batch-bible-warn" }, "请在顶部工具栏点选至少 1 个目标章节。")
           )
         );
         return;
@@ -10160,85 +10478,98 @@ export function createNovelPromoController({
         );
       }
 
+      if (plan.anchor) {
+        const es = plan.anchor.endState;
+        const anchorLine = [
+          `🔒 只读衔接锚点：第 ${plan.anchor.segmentIndex + 1} 章《${plan.anchor.chapterTitle}》`,
+          es?.location ? `地点=${es.location}` : "",
+          es?.summary ? es.summary : "",
+          es?.characterLooks && Object.keys(es.characterLooks).length
+            ? `章末着装=${Object.entries(es.characterLooks).map(([k, v]) => `${k}:${v}`).join("/")}`
+            : "",
+        ].filter(Boolean).join(" ｜ ");
+        mainEl.appendChild(el("div", { class: "pc-batch-bible-anchor-box muted" }, anchorLine));
+      }
+
       if (activeTab === "looks") {
-        // Section A: AI Proposed New Looks
+        // Section A: Compact Card Grid of AI Proposed New Looks (Explicit + Visual-Semantic!)
         const charsWithProposals = (plan.characters || []).filter((c) => Array.isArray(c.proposedLooks) && c.proposedLooks.length > 0);
-        const proposalsCard = el("div", { class: "pc-batch-bible-card" },
-          el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center" } },
-            el("strong", { style: { fontSize: "13px" } }, "✨ AI 建议新建的独立造型（锁脸换装 · 取消勾选则跳过新建）"),
-            el("span", { class: "muted", style: { fontSize: "11px" } }, "仅跨幕/跨章服化或成长变化才建独立造型；临时淋湿/灰尘已归入下方微状态备注")
+        mainEl.appendChild(
+          el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px" } },
+            el("strong", { style: { fontSize: "12.5px" } }, "✨ 建议新建的独立造型卡片（支持原文明写 + 🧠 视觉语义隐性换装）"),
+            el("span", { class: "muted", style: { fontSize: "11px" } }, "不满意可直接问右侧 AI 顾问调整")
           )
         );
         if (!charsWithProposals.length) {
-          proposalsCard.appendChild(
-            el("div", { class: "muted", style: { fontSize: "12px", padding: "4px 2px" } },
-              "✓ 本窗口内角色沿用既有造型（或首套常态造型）即可，暂无需新建额外换装三视图。"
+          mainEl.appendChild(
+            el("div", { class: "pc-batch-bible-anchor-box muted" },
+              "✓ 当前方案暂未新增独立造型。如果你觉得跨场景（如砍柴→进宗门）不换装会违和，点右侧「🔍 查漏视觉隐性换装」让 AI 顾问补全！"
             )
           );
         } else {
+          const propGrid = el("div", { class: "pc-batch-bible-grid" });
           charsWithProposals.forEach((ch) => {
             ch.proposedLooks.forEach((pl) => {
+              const isSemantic = pl.basisKind === "semantic";
               const chk = el("input", { type: "checkbox", checked: pl.approved !== false });
               chk.addEventListener("change", () => {
                 pl.approved = chk.checked;
                 paintMain();
               });
-              const lblIn = el("input", { class: "input", value: pl.label || "", style: { width: "160px", fontSize: "12px", padding: "3px 7px" }, placeholder: "造型名称" });
+              const lblIn = el("input", { class: "input", value: pl.label || "", style: { flex: "1", minWidth: "0", fontSize: "12px", padding: "3px 6px" }, placeholder: "造型名称" });
               lblIn.addEventListener("change", () => { pl.label = lblIn.value.trim(); paintMain(); });
-              const perIn = el("input", { class: "input", value: pl.periodTag || "", style: { width: "150px", fontSize: "12px", padding: "3px 7px" }, placeholder: "适用阶段" });
+              const perIn = el("input", { class: "input", value: pl.periodTag || "", style: { width: "118px", fontSize: "11.5px", padding: "3px 6px" }, placeholder: "适用阶段" });
               perIn.addEventListener("change", () => { pl.periodTag = perIn.value.trim(); });
-              const appIn = el("input", { class: "input", value: pl.appearance || "", style: { flex: "1", fontSize: "12px", padding: "3px 7px" }, placeholder: "该造型的静态服饰与发型外貌描写" });
+              const appIn = el("textarea", { class: "input", rows: "2", style: { width: "100%", resize: "none", fontSize: "11.5px", padding: "4px 6px", lineHeight: "1.4" }, placeholder: "静态服饰发型描写" });
+              appIn.value = pl.appearance || "";
               appIn.addEventListener("change", () => { pl.appearance = appIn.value.trim(); });
 
-              proposalsCard.appendChild(
-                el("div", { class: "col", style: { gap: "6px", padding: "8px 10px", borderRadius: "8px", border: "1px solid var(--line)", background: pl.approved ? "var(--paper)" : "transparent", opacity: pl.approved ? "1" : "0.55" } },
-                  el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
+              propGrid.appendChild(
+                el("div", { class: "pc-batch-bible-card" + (isSemantic ? " is-semantic" : ""), style: { opacity: pl.approved ? "1" : "0.52" } },
+                  el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "6px", flexWrap: "wrap" } },
                     el("label", { class: "row", style: { gap: "5px", alignItems: "center", cursor: "pointer" } },
                       chk,
-                      el("strong", { style: { fontSize: "12.5px" } }, `👤 ${ch.name}`),
-                      el("span", { class: "badge badge-accent mono", style: { fontSize: "10.5px" } }, `触发：第 ${(pl.triggerChapterIndex ?? 0) + 1} 章`)
+                      el("strong", { style: { fontSize: "12.5px" } }, `👤 ${ch.name}`)
                     ),
-                    lblIn,
-                    perIn,
-                    pl.reason ? el("span", { class: "muted", style: { fontSize: "11px" } }, `理由：${pl.reason}`) : null
+                    el("div", { class: "row", style: { gap: "4px", alignItems: "center" } },
+                      el("span", {
+                        class: "badge " + (isSemantic ? "badge-accent" : "badge-ok"),
+                        style: { fontSize: "10px" },
+                        title: isSemantic ? "原文未明写换衣，但基于身份/场合切换从视觉导演视角推断必须换装" : "原文明确交代了换装或制服变更",
+                      }, isSemantic ? "🧠 视觉语义推断" : "📖 原文明写"),
+                      el("span", { class: "badge mono", style: { fontSize: "10px" } }, `第${(pl.triggerChapterIndex ?? 0) + 1}章`)
+                    )
                   ),
-                  el("div", { class: "row", style: { gap: "8px", alignItems: "center" } },
-                    el("span", { class: "muted", style: { fontSize: "11px", flexShrink: "0" } }, "外貌服饰："),
-                    appIn
-                  ),
-                  pl.triggerQuote ? el("span", { class: "muted", style: { fontSize: "11px" } }, `原文依据：“${pl.triggerQuote}”`) : null
+                  el("div", { class: "row", style: { gap: "5px" } }, lblIn, perIn),
+                  appIn,
+                  (pl.reason || pl.triggerQuote) ? el("div", { class: "muted", style: { fontSize: "11px", lineHeight: "1.4" } },
+                    [pl.reason ? `理由：${pl.reason}` : "", pl.triggerQuote ? `依据：${pl.triggerQuote}` : ""].filter(Boolean).join(" · ")
+                  ) : null
                 )
               );
             });
           });
+          mainEl.appendChild(propGrid);
         }
-        mainEl.appendChild(proposalsCard);
 
-        // Section B: Per-Chapter Wardrobe Schedule Matrix
-        const schedWrap = el("div", { class: "col", style: { gap: "10px" } },
-          el("strong", { style: { fontSize: "13px" } }, "📅 分章造型调度表（各章启用造型 · 中途换装触发点 · 章末延续快照）")
+        // Section B: Compact Multi-Column Card Grid for Per-Chapter Wardrobe Schedules
+        mainEl.appendChild(
+          el("strong", { style: { fontSize: "12.5px", marginTop: "2px" } }, "📅 分章造型调度卡片（每章起用造型 · 中途换装 · 临时微状态）")
         );
+        const schedGrid = el("div", { class: "pc-batch-bible-grid" });
         (plan.chapterSchedules || []).forEach((cs) => {
           const chCard = el("div", { class: "pc-batch-bible-card" },
-            el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center" } },
-              el("strong", { style: { fontSize: "13px" } }, `📖 第 ${cs.segmentIndex + 1} 章：${cs.chapterTitle || `第 ${cs.segmentIndex + 1} 章`}`),
-              el("span", { class: "muted mono", style: { fontSize: "11px" } }, `${(cs.directives || []).length} 名登场角色调度`)
+            el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "6px" } },
+              el("strong", { style: { fontSize: "12.5px" } }, `📖 第${cs.segmentIndex + 1}章 · ${cs.chapterTitle || `第${cs.segmentIndex + 1}章`}`),
+              el("span", { class: "badge mono", style: { fontSize: "10px" } }, `${(cs.directives || []).length}角色`)
             )
           );
           if (!(cs.directives || []).length) {
-            chCard.appendChild(el("span", { class: "muted", style: { fontSize: "11.5px" } }, "本章暂无额外造型切换指令（自动沿用前章默认造型）"));
+            chCard.appendChild(el("span", { class: "muted", style: { fontSize: "11.5px" } }, "沿用前章默认造型（无额外换装指令）"));
           } else {
-            chCard.appendChild(
-              el("div", { class: "pc-batch-bible-dir-row", style: { background: "transparent", border: "none", padding: "0 9px", fontSize: "11px", color: "var(--muted)" } },
-                el("span", null, "角色"),
-                el("span", null, "本章起用造型"),
-                el("span", null, "中途换装（如有）"),
-                el("span", null, "临时微状态 / 原文依据")
-              )
-            );
             cs.directives.forEach((dir) => {
               const opts = getCharacterLookOptions(dir.characterId, dir.characterName);
-              const lkSel = el("select", { class: "select", style: { width: "100%", fontSize: "11.5px", padding: "3px 6px" } },
+              const lkSel = el("select", { class: "select select-sm", style: { flex: "1", minWidth: "0", fontSize: "11.5px", padding: "2px 6px" } },
                 ...opts.map((o) => el("option", { value: o.id, selected: dir.lookId === o.id }, o.label))
               );
               if (!opts.some((o) => o.id === dir.lookId) && opts[0]) {
@@ -10251,9 +10582,9 @@ export function createNovelPromoController({
                 if (hit) dir.lookLabel = hit.label.replace(/（[^）]+）$/, "");
               });
 
-              const swSel = el("select", { class: "select", style: { width: "100%", fontSize: "11.5px", padding: "3px 6px" } },
+              const swSel = el("select", { class: "select select-sm", style: { width: "118px", fontSize: "11px", padding: "2px 5px" }, title: "若本章中途发生换装，选择切换目标造型" },
                 el("option", { value: "", selected: !dir.switchToLookID && !dir.switchToLookId }, "无中途换装"),
-                ...opts.map((o) => el("option", { value: o.id, selected: (dir.switchToLookId || "") === o.id }, `→ ${o.label}`))
+                ...opts.map((o) => el("option", { value: o.id, selected: (dir.switchToLookId || "") === o.id }, `→${o.label.replace(/（[^）]+）$/, "")}`))
               );
               swSel.addEventListener("change", () => {
                 dir.switchToLookId = swSel.value;
@@ -10262,94 +10593,96 @@ export function createNovelPromoController({
               const trigIn = el("input", {
                 class: "input",
                 value: dir.switchTrigger || "",
-                placeholder: "换装触发点（可选）",
-                style: { width: "100%", fontSize: "11px", padding: "2px 6px", marginTop: "3px" },
+                placeholder: "中途换装触发点（可选）",
+                style: { flex: "1", minWidth: "0", fontSize: "11px", padding: "2px 6px" },
               });
               trigIn.addEventListener("change", () => { dir.switchTrigger = trigIn.value.trim(); });
 
               const deltaIn = el("input", {
                 class: "input",
                 value: dir.deltaNote || "",
-                placeholder: "临时微状态（如淋雨/灰尘，无需建三视图）",
-                style: { width: "100%", fontSize: "11px", padding: "3px 6px" },
+                placeholder: "临时微状态（如淋雨/泥渍，无需建新造型）",
+                style: { width: "100%", fontSize: "11px", padding: "2px 6px" },
               });
               deltaIn.addEventListener("change", () => { dir.deltaNote = deltaIn.value.trim(); });
 
               chCard.appendChild(
-                el("div", { class: "pc-batch-bible-dir-row" },
-                  el("strong", { style: { fontSize: "12px" } }, dir.characterName || dir.characterId),
-                  lkSel,
-                  el("div", { class: "col", style: { gap: "2px" } }, swSel, trigIn),
-                  el("div", { class: "col", style: { gap: "2px" } },
-                    deltaIn,
-                    dir.reason ? el("span", { class: "muted", style: { fontSize: "10.5px" } }, `依据：${dir.reason}`) : null
-                  )
+                el("div", { class: "pc-batch-bible-dir-compact" },
+                  el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
+                    el("strong", { style: { fontSize: "12px", flexShrink: "0" } }, dir.characterName || dir.characterId),
+                    lkSel
+                  ),
+                  el("div", { class: "row", style: { gap: "5px", alignItems: "center" } }, swSel, trigIn),
+                  deltaIn,
+                  dir.reason ? el("span", { class: "muted", style: { fontSize: "10.5px" } }, `依据：${dir.reason}`) : null
                 )
               );
             });
           }
 
-          // EndState continuity summary row
           const es = cs.endState || {};
           if (es.location || es.summary || (es.characterLooks && Object.keys(es.characterLooks).length)) {
             chCard.appendChild(
-              el("div", { class: "muted", style: { fontSize: "11px", padding: "5px 8px", borderRadius: "6px", background: "var(--paper)", border: "1px dashed var(--line)" } },
-                `📌 章末快照（供下章作衔接基准）：${[
-                  es.location ? `地点=${es.location}` : "",
-                  es.timeNote ? `时间=${es.timeNote}` : "",
+              el("div", { class: "muted", style: { fontSize: "10.5px", padding: "4px 7px", borderRadius: "6px", background: "var(--paper)", border: "1px dashed var(--line)" } },
+                `📌 章末：${[
+                  es.location || "",
                   es.summary || "",
-                  es.characterLooks && Object.keys(es.characterLooks).length ? `着装=${Object.entries(es.characterLooks).map(([k, v]) => `${k}:${v}`).join("/")}` : "",
-                ].filter(Boolean).join(" ｜ ")}`
+                  es.characterLooks && Object.keys(es.characterLooks).length ? Object.entries(es.characterLooks).map(([k, v]) => `${k}:${v}`).join("/") : "",
+                ].filter(Boolean).join(" · ")}`
               )
             );
           }
-          schedWrap.appendChild(chCard);
+          schedGrid.appendChild(chCard);
         });
-        mainEl.appendChild(schedWrap);
+        mainEl.appendChild(schedGrid);
       } else {
-        // Tab 2: Assets Diff (Characters / Props / Scenes)
+        // Tab 2: Compact Card Grid for Assets Diff (Characters / Props / Scenes)
         const renderAssetGroup = (title, items, kind) => {
-          const box = el("div", { class: "pc-batch-bible-card" },
-            el("strong", { style: { fontSize: "13px" } }, `${title}（${items.length} 项）`)
+          const sec = el("div", { class: "col", style: { gap: "6px" } },
+            el("strong", { style: { fontSize: "12.5px" } }, `${title}（${items.length} 项）`)
           );
           if (!items.length) {
-            box.appendChild(el("span", { class: "muted", style: { fontSize: "12px" } }, "无相关资产变更"));
-            return box;
+            sec.appendChild(el("span", { class: "muted", style: { fontSize: "11.5px" } }, "无相关资产变更"));
+            return sec;
           }
+          const grid = el("div", { class: "pc-batch-bible-grid is-dense" });
           items.forEach((it) => {
             const chk = el("input", { type: "checkbox", checked: it.approved !== false });
             chk.addEventListener("change", () => { it.approved = chk.checked; });
-            box.appendChild(
-              el("div", { class: "row", style: { gap: "8px", alignItems: "flex-start", padding: "6px 8px", borderRadius: "7px", background: "var(--paper)", border: "1px solid var(--line)" } },
-                chk,
-                el("div", { class: "col", style: { gap: "2px", flex: "1", minWidth: "0" } },
-                  el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
-                    el("strong", { style: { fontSize: "12.5px" } }, it.name),
-                    it.replacedOldName
-                      ? el("span", { class: "badge badge-accent", style: { fontSize: "10.5px" } }, `🔗 真名晋升（原：${it.replacedOldName}）`)
-                      : el("span", { class: "badge " + (it.isExisting ? "badge-ok" : "badge-accent"), style: { fontSize: "10.5px" } }, it.isExisting ? "🟢 沿用总库" : "🆕 本批新增"),
-                    it.scope ? el("span", { class: "badge mono", style: { fontSize: "10.5px" } }, it.scope) : null,
-                    it.roleTag ? el("span", { class: "muted", style: { fontSize: "11px" } }, it.roleTag) : null,
-                    kind === "prop" && it.inscription ? el("span", { class: "badge badge-ok", style: { fontSize: "10.5px" } }, `题字：${it.inscription}`) : null,
-                    kind === "prop" && Number.isInteger(it.revealedAtSegment) && it.revealedAtSegment >= 0
-                      ? el("span", { class: "badge mono", style: { fontSize: "10.5px" }, title: "前文分镜文案保持悬念不剧透真名，画面统一复用同一道具造型" }, `第${it.revealedAtSegment + 1}章揭晓`)
-                      : null,
-                    Array.isArray(it.aliases) && it.aliases.length ? el("span", { class: "muted", style: { fontSize: "11px" } }, `别名：${it.aliases.join(" / ")}`) : null
-                  ),
-                  el("span", { class: "muted", style: { fontSize: "11.5px", lineHeight: "1.45" } }, kind === "char" ? (it.appearance || it.baseFeatures || "") : (it.description || "")),
-                  kind === "prop" && (it.hasLockedRef || it.replacedOldName) ? (() => {
-                    const rChk = el("input", { type: "checkbox", checked: Boolean(it.redrawRef) });
-                    rChk.addEventListener("change", () => { it.redrawRef = rChk.checked; });
-                    return el("label", { class: "row", style: { gap: "5px", alignItems: "center", cursor: "pointer", fontSize: "11px", marginTop: "3px" } },
-                      rChk,
-                      el("span", { class: "muted" }, "🎨 清空旧道具锁图以便重绘（旧图印错字或器物形态变化时勾选）")
-                    );
-                  })() : null
-                )
+            grid.appendChild(
+              el("div", { class: "pc-batch-bible-card", style: { gap: "5px" } },
+                el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
+                  chk,
+                  el("strong", { style: { fontSize: "12.5px" } }, it.name),
+                  it.replacedOldName
+                    ? el("span", { class: "badge badge-accent", style: { fontSize: "10px" } }, `🔗 原:${it.replacedOldName}`)
+                    : el("span", { class: "badge " + (it.isExisting ? "badge-ok" : "badge-accent"), style: { fontSize: "10px" } }, it.isExisting ? "🟢 沿用" : "🆕 新增"),
+                  it.scope ? el("span", { class: "badge mono", style: { fontSize: "10px" } }, it.scope) : null
+                ),
+                (it.roleTag || (Array.isArray(it.aliases) && it.aliases.length) || it.inscription || Number.isInteger(it.revealedAtSegment))
+                  ? el("div", { class: "row", style: { gap: "5px", flexWrap: "wrap", fontSize: "10.5px" } },
+                      it.roleTag ? el("span", { class: "muted" }, it.roleTag) : null,
+                      kind === "prop" && it.inscription ? el("span", { class: "badge badge-ok", style: { fontSize: "10px" } }, `题字:${it.inscription}`) : null,
+                      kind === "prop" && Number.isInteger(it.revealedAtSegment) && it.revealedAtSegment >= 0
+                        ? el("span", { class: "badge mono", style: { fontSize: "10px" } }, `第${it.revealedAtSegment + 1}章揭晓`)
+                        : null,
+                      Array.isArray(it.aliases) && it.aliases.length ? el("span", { class: "muted" }, `别名:${it.aliases.join("/")}`) : null
+                    )
+                  : null,
+                el("span", { class: "muted", style: { fontSize: "11.5px", lineHeight: "1.4" } }, kind === "char" ? (it.appearance || it.baseFeatures || "") : (it.description || "")),
+                kind === "prop" && (it.hasLockedRef || it.replacedOldName) ? (() => {
+                  const rChk = el("input", { type: "checkbox", checked: Boolean(it.redrawRef) });
+                  rChk.addEventListener("change", () => { it.redrawRef = rChk.checked; });
+                  return el("label", { class: "row", style: { gap: "5px", alignItems: "center", cursor: "pointer", fontSize: "11px" } },
+                    rChk,
+                    el("span", { class: "muted" }, "🎨 清空旧图按真名重绘")
+                  );
+                })() : null
               )
             );
           });
-          return box;
+          sec.appendChild(grid);
+          return sec;
         };
         mainEl.append(
           renderAssetGroup("👤 人物资产", plan.characters || [], "char"),
@@ -10361,8 +10694,9 @@ export function createNovelPromoController({
 
     const paintAll = () => {
       paintHeader();
-      paintRail();
+      paintTopBar();
       paintMain();
+      paintChat();
     };
 
     paintAll();

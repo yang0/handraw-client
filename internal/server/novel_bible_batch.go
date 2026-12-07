@@ -167,6 +167,7 @@ type BatchPlanLookProposal struct {
 	PeriodTag           string `json:"periodTag,omitempty"`
 	Appearance          string `json:"appearance"`
 	TriggerChapterIndex int    `json:"triggerChapterIndex"`
+	BasisKind           string `json:"basisKind,omitempty"` // explicit(原文明写换装) | semantic(视觉语义隐性换装 #384)
 	TriggerQuote        string `json:"triggerQuote,omitempty"`
 	Reason              string `json:"reason,omitempty"`
 	Approved            bool   `json:"approved"`
@@ -545,9 +546,12 @@ func (s *Server) canvasNovelBibleBatchPlan(w http.ResponseWriter, r *http.Reques
    - 凡是「全书资产总库」里已存在的角色/道具/场景，**必须沿用其原 ID**，把别称收进 aliases，绝不重复建档。
    - **前文伏笔探针**：若本批章节出现指代性未命名物件/秘籍（如“墨大夫的旧书/神秘小瓶”），请核对下方「后文专名与伏笔真名探针索引」——若确认后文揭晓了真名（如第7章揭晓为《长生经》），请直接用真名做 name（如 "长生经"），把指代词放入 aliases（["墨大夫的旧书"]），填写 inscription（书册/器物表面真实题字如 "长生经"，若表面无字则留空 ""，绝不要把“墨大夫的旧书”当成题字！）及 revealedAtSegment（首次揭晓章的 0-based segmentIndex）。
    - **后文揭晓合并（mergeIntoId）**：若本批章节刚揭晓真名（如《长生经》），且它就是总库里某个旧指代道具（如 prop_1 "墨大夫的旧书"），请填 id="prop_1"、mergeIntoId="prop_1"、name="长生经"、aliases=["墨大夫的旧书"]，若旧道具图可能无真名题字或外观已解封变化则填 redrawRef=true！
-3. **严格区分「需要新建独立造型（proposedLooks）」与「瞬时微状态（deltaNote）」**：
-   - 仅当角色出现**跨多幕/跨章的显著服化或成长变化**（如年龄阶段变化、入宗门换制服、夜行潜行装、重伤战袍、易容伪装）时，才在 proposedLooks 里建议新建一套造型（附带触发章节 triggerChapterIndex、原文依据 triggerQuote 与静态视觉外貌/服饰描写 appearance）。
-   - 如果只是短时状态（如淋雨湿发、袖口沾泥、脸上擦伤、临时披外袍），**不要**新建造型，而是写进对应章节 directives 的 deltaNote！
+3. **视觉语义隐性换装推理 + 区分「独立造型（proposedLooks）」与「瞬时微状态（deltaNote）」（极重要！）**：
+   - **绝不只看原文是否明写“换了衣服”！**小说文字常常省去换衣交代，但放到漫画/动画视觉画面上，若角色身份、场合、季节或人生阶段已经切换却还穿着旧衣服，观感会极其违和。
+   - **主动捕捉两类换装**：
+     1) basisKind="explicit"（原文明写换装）：原文明确提到换衣、发制服、披战甲、易容伪装等；
+     2) basisKind="semantic"（视觉语义隐性换装）：原文未写换衣细节，但剧情发生了**身份/阶层跃迁**（如开篇山村砍柴粗布短褐 → 拜入宗门成为弟子/杂役应穿门派青衣或整洁学徒服；流民/农家 → 入府做工/入仕）、**重大场合切换**（居家日常 → 正式拜师大典/宗门大比/赴宴/夜探潜行/长途赶路）、或**时间年龄跨度**（数年后长大/冬夏换季），从视觉导演视角必须建议新建独立造型！
+   - 反之，如果只是短时局部变化（淋雨湿发、袖口沾泥、脸上擦伤），**不要**新建造型，写进对应章节 directives 的 deltaNote 即可。
 4. **分章造型调度表（chapterSchedules）**：为每一个目标章节给出所有登场核心/重要角色的造型安排：
    - lookId / lookLabel：本章默认沿用或启用的造型（可填总库已有 look_1，或填本次 proposedLooks 里的临时 ID 如 new_look_1）；若与前章紧接且原文未提换衣，必须默认延续前章造型！
    - switchToLookId + switchTrigger：如果本章**中途发生换装**，在此标出切换目标造型与原文触发点（例如“拜入七玄门领青衣后切换”）。
@@ -576,8 +580,9 @@ func (s *Server) canvasNovelBibleBatchPlan(w http.ResponseWriter, r *http.Reques
           "periodTag": "适用阶段如：第2章入山后~第3章",
           "appearance": "该造型完整静态服饰发型特征描述（保留同人五官）",
           "triggerChapterIndex": 1,
-          "triggerQuote": "原文中触发换装的关键短句（20字内）",
-          "reason": "为何需要独立定妆（18字内）"
+          "basisKind": "semantic|explicit",
+          "triggerQuote": "原文依据或语义场景转折（如：拜入七玄门成为外门杂役，画面不应继续穿村里砍柴破褂）",
+          "reason": "为何需要独立定妆（20字内）"
         }
       ]
     }
@@ -785,12 +790,21 @@ func (s *Server) canvasNovelBibleBatchPlan(w http.ResponseWriter, r *http.Reques
 			if !seen[trigIdx] {
 				trigIdx = segs[0]
 			}
+			basisKind := strings.ToLower(strings.TrimSpace(pl.BasisKind))
+			if basisKind != "explicit" && basisKind != "semantic" {
+				if strings.Contains(pl.Reason+pl.TriggerQuote, "语义") || strings.Contains(pl.Reason+pl.TriggerQuote, "未写") || strings.Contains(pl.Reason+pl.TriggerQuote, "身份") || strings.Contains(pl.Reason+pl.TriggerQuote, "场合") {
+					basisKind = "semantic"
+				} else {
+					basisKind = "explicit"
+				}
+			}
 			item.ProposedLooks = append(item.ProposedLooks, BatchPlanLookProposal{
 				ID:                  newID,
 				Label:               lbl,
 				PeriodTag:           strings.TrimSpace(pl.PeriodTag),
 				Appearance:          app,
 				TriggerChapterIndex: trigIdx,
+				BasisKind:           basisKind,
 				TriggerQuote:        strings.TrimSpace(pl.TriggerQuote),
 				Reason:              strings.TrimSpace(pl.Reason),
 				Approved:            true,
@@ -1300,5 +1314,242 @@ func (s *Server) canvasNovelBibleBatchApply(w http.ResponseWriter, r *http.Reque
 		"appliedChapters": appliedChapters,
 		"addedLooks":      addedLooks,
 		"addedAssets":     addedAssets,
+	}, nil
+}
+
+// ---------- Interactive AI Wardrobe Advisor Chat Endpoint (#384) ----------
+
+type BatchBibleAdviseLookOp struct {
+	CharacterID         string `json:"characterId,omitempty"`
+	CharacterName       string `json:"characterName"`
+	LookID              string `json:"lookId,omitempty"`
+	Label               string `json:"label"`
+	PeriodTag           string `json:"periodTag,omitempty"`
+	Appearance          string `json:"appearance"`
+	TriggerChapterIndex int    `json:"triggerChapterIndex"`
+	BasisKind           string `json:"basisKind,omitempty"` // explicit | semantic
+	TriggerQuote        string `json:"triggerQuote,omitempty"`
+	Reason              string `json:"reason,omitempty"`
+}
+
+type BatchBibleAdviseDirectiveOp struct {
+	SegmentIndex   int    `json:"segmentIndex"`
+	CharacterID    string `json:"characterId,omitempty"`
+	CharacterName  string `json:"characterName"`
+	LookID         string `json:"lookId,omitempty"`
+	LookLabel      string `json:"lookLabel,omitempty"`
+	SwitchToLookID string `json:"switchToLookId,omitempty"`
+	SwitchTrigger  string `json:"switchTrigger,omitempty"`
+	DeltaNote      string `json:"deltaNote,omitempty"`
+	Reason         string `json:"reason,omitempty"`
+}
+
+type BatchBibleAdvisePatch struct {
+	AddOrUpdateLooks []BatchBibleAdviseLookOp      `json:"addOrUpdateLooks,omitempty"`
+	UpdateDirectives []BatchBibleAdviseDirectiveOp `json:"updateDirectives,omitempty"`
+}
+
+// POST /api/canvas/novel/bible/batch-advise
+// Interactive AI Wardrobe Director chat inside the Cross-Chapter Bible Studio (#384).
+// Evaluates both explicit text and visual-semantic outfit transitions (e.g. woodcutter village
+// clothes -> martial/cultivation sect uniform) and optionally returns a structured patch users
+// can apply to the Look cards in one click.
+func (s *Server) canvasNovelBibleBatchAdvise(w http.ResponseWriter, r *http.Request) (any, error) {
+	ctx := r.Context()
+	var req struct {
+		BookID         string                  `json:"bookId"`
+		ProjectID      string                  `json:"projectId"`
+		SegmentIndices []int                   `json:"segmentIndices"`
+		Plan           *BatchBiblePlanPayload  `json:"plan"`
+		History        []providers.ChatMessage `json:"history"`
+		UserPrompt     string                  `json:"userPrompt"`
+		ModelRef       string                  `json:"modelRef"`
+	}
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	userAsk := strings.TrimSpace(req.UserPrompt)
+	if userAsk == "" {
+		return nil, bad("请输入希望 AI 造型顾问解答或调整的问题")
+	}
+
+	var contextBuf strings.Builder
+	bookID := strings.TrimSpace(req.BookID)
+	var segs []int
+	if req.Plan != nil && len(req.Plan.SegmentIndices) > 0 {
+		segs = append(segs, req.Plan.SegmentIndices...)
+	} else {
+		segs = append(segs, req.SegmentIndices...)
+	}
+	sort.Ints(segs)
+
+	if bookID != "" {
+		if meta, err := loadNovelBookMeta(bookID); err == nil {
+			contextBuf.WriteString(fmt.Sprintf("【小说书名】《%s》\n", meta.Title))
+			if content, cErr := loadNovelBookContent(bookID); cErr == nil && len(segs) > 0 {
+				budget := 6000 / len(segs)
+				if budget > 1600 {
+					budget = 1600
+				}
+				if budget < 600 {
+					budget = 600
+				}
+				contextBuf.WriteString("【目标章节剧情摘录】\n")
+				for _, segIdx := range segs {
+					if segIdx < 0 || segIdx >= len(meta.Segments) {
+						continue
+					}
+					seg := meta.Segments[segIdx]
+					sl := sliceNovelBySegments(meta, content, segIdx, segIdx)
+					txt := sampleChapterForBatchBible(asString(sl["text"]), budget)
+					contextBuf.WriteString(fmt.Sprintf("- [segmentIndex=%d] 第%d章《%s》：%s\n", segIdx, segIdx+1, firstStr(seg.Title, fmt.Sprintf("第%d章", segIdx+1)), txt))
+				}
+			}
+		}
+	}
+
+	if req.Plan != nil {
+		contextBuf.WriteString("\n【当前画布的跨章造型与调度方案】\n")
+		if req.Plan.EraSpec != "" {
+			contextBuf.WriteString("- 年代与服制基准：" + req.Plan.EraSpec + "\n")
+		}
+		for _, ch := range req.Plan.Characters {
+			var lkParts []string
+			for _, ex := range ch.ExistingLooks {
+				lkParts = append(lkParts, fmt.Sprintf("%s:%s(已有)", ex.ID, ex.Label))
+			}
+			for _, pl := range ch.ProposedLooks {
+				tag := "新增"
+				if !pl.Approved {
+					tag = "未勾选"
+				}
+				lkParts = append(lkParts, fmt.Sprintf("%s:%s(%s/%s)", pl.ID, pl.Label, tag, firstStr(pl.BasisKind, "explicit")))
+			}
+			contextBuf.WriteString(fmt.Sprintf("- 人物 [%s] %s（%s）｜造型：%s\n", ch.ID, ch.Name, firstStr(ch.RoleTag, "角色"), strings.Join(lkParts, ", ")))
+		}
+		for _, cs := range req.Plan.ChapterSchedules {
+			var dParts []string
+			for _, d := range cs.Directives {
+				s := fmt.Sprintf("%s用%s(%s)", d.CharacterName, firstStr(d.LookID, "look_1"), d.LookLabel)
+				if d.SwitchToLookID != "" {
+					s += fmt.Sprintf("→中途切%s(%s)", d.SwitchToLookID, d.SwitchTrigger)
+				}
+				if d.DeltaNote != "" {
+					s += fmt.Sprintf("[微状态:%s]", d.DeltaNote)
+				}
+				dParts = append(dParts, s)
+			}
+			contextBuf.WriteString(fmt.Sprintf("- 第%d章(segmentIndex=%d)调度：%s\n", cs.SegmentIndex+1, cs.SegmentIndex, firstStr(strings.Join(dParts, "；"), "暂无")))
+		}
+	} else if proj := s.findExistingNovelProjectForBook(req.ProjectID, bookID, ""); proj != nil {
+		if roster := formatVaultRosterForAnalyze(&proj.Vault); roster != "" {
+			contextBuf.WriteString("\n" + roster)
+		}
+	}
+
+	sysPrompt := `你是顶级国漫/动画影视的「服化造型与视觉连续性总监（AI Wardrobe Advisor）」。
+你的职责是通过简洁、专业、直击痛点的中文对话，协助创作者审校和设计跨章节角色造型。
+
+核心审美与视觉语义铁律（极重要）：
+1. **看视觉语义，不只看字面**：小说原文往往不会专门交代“某人换了衣服”，但落到漫画/动画画面上，一旦发生**身份跃迁**（如开篇山村砍柴粗布短褂 → 拜入宗门杂役/弟子穿青衣门服）、**场合切换**（居家日常 → 正式大典/比武/赴宴/潜行夜探/远行）、**季节或年龄跨度**，如果不换装在视觉上就会极度违和！请主动站在观众和美术导演视角识别这类「视觉语义隐性换装（basisKind="semantic"）」。
+2. **克制精简，区分真换装与微状态**：只对跨多镜/跨章的显著变化建议建独立造型；临时淋雨、沾泥、擦伤等直接作为 deltaNote 建议，替用户省定妆图成本。
+3. **可直接输出一键采纳补丁（patch）**：如果你的建议包含具体的新增/修改造型，或调整某章角色造型调度，请同时填在 JSON 的 patch 字段里（无具体改动时 patch 留空对象即可），方便用户一键点击应用到卡片。
+
+严格只输出一个 JSON 对象，不要包含 Markdown 代码块：
+{
+  "reply": "给用户的清晰建议（分段分点，200字以内，说明为什么在视觉上需要这样安排）",
+  "patch": {
+    "addOrUpdateLooks": [
+      {
+        "characterId": "char_1",
+        "characterName": "韩立",
+        "lookId": "已有造型填原ID，新增填new_look_x或留空",
+        "label": "造型简称如：七玄门青衣杂役",
+        "periodTag": "适用阶段如：第3章入山后~第5章",
+        "appearance": "完整静态服饰发型特征描述（保留同人五官骨相）",
+        "triggerChapterIndex": 2,
+        "basisKind": "semantic|explicit",
+        "triggerQuote": "语义转折或原文依据（如：从山村砍柴进入七玄门成为杂役，视觉上应换为门派青衣）",
+        "reason": "视觉导演理由（20字内）"
+      }
+    ],
+    "updateDirectives": [
+      {
+        "segmentIndex": 2,
+        "characterId": "char_1",
+        "characterName": "韩立",
+        "lookId": "look_1",
+        "lookLabel": "村野粗布少年",
+        "switchToLookId": "new_look_x",
+        "switchTrigger": "拜入七玄门入山后切换青衣杂役服",
+        "deltaNote": "",
+        "reason": "身份从村野少年转为门派杂役"
+      }
+    ]
+  }
+}`
+
+	msgs := make([]providers.ChatMessage, 0, len(req.History)+2)
+	msgs = append(msgs, providers.ChatMessage{
+		Role:    "user",
+		Content: "以下是本次小说与当前跨章造型卡片的上下文，请作为我的专属服化造型顾问基于此回答：\n" + contextBuf.String(),
+	})
+	msgs = append(msgs, providers.ChatMessage{
+		Role:    "assistant",
+		Content: "明白，我已通读所选章节与当前造型卡片，请直接告诉我你想排查的视觉穿帮、想新增的造型，或让我主动给出视觉语义换装建议。",
+	})
+	// Keep last 8 turns of history to stay fast & focused
+	histStart := 0
+	if len(req.History) > 8 {
+		histStart = len(req.History) - 8
+	}
+	for _, m := range req.History[histStart:] {
+		role := strings.ToLower(strings.TrimSpace(m.Role))
+		if (role == "user" || role == "assistant") && strings.TrimSpace(asString(m.Content)) != "" {
+			msgs = append(msgs, providers.ChatMessage{Role: role, Content: strings.TrimSpace(asString(m.Content))})
+		}
+	}
+	msgs = append(msgs, providers.ChatMessage{Role: "user", Content: userAsk})
+
+	start := time.Now()
+	llmCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
+	chatRes, err := s.executeHostChatWithJSONFallback(llmCtx, hostChatRequest{
+		ModelRef:   strings.TrimSpace(req.ModelRef),
+		Scene:      "canvas",
+		Capability: "text",
+		System:     sysPrompt,
+		Messages:   msgs,
+		JSONMode:   true,
+	})
+	if err != nil {
+		if ctx.Err() == context.Canceled {
+			return nil, bad("已取消 AI 造型顾问请求")
+		}
+		if llmCtx.Err() == context.DeadlineExceeded {
+			return nil, bad("AI 造型顾问响应超时（超过 90 秒），请尝试切换更快的文本模型重试")
+		}
+		return nil, err
+	}
+	raw := strings.TrimSpace(asString(chatRes["text"]))
+	cand := stripJSONCandidate(raw)
+
+	var out struct {
+		Reply string                 `json:"reply"`
+		Patch *BatchBibleAdvisePatch `json:"patch"`
+	}
+	if uErr := json.Unmarshal([]byte(cand), &out); uErr != nil || strings.TrimSpace(out.Reply) == "" {
+		// Graceful plain-text fallback so advisor NEVER fails even if a model replies in prose!
+		out.Reply = firstStr(strings.TrimSpace(raw), "已完成分析，但未能解析为结构化补丁，请换个问法或再试一次。")
+		out.Patch = nil
+	}
+	if out.Patch != nil && len(out.Patch.AddOrUpdateLooks) == 0 && len(out.Patch.UpdateDirectives) == 0 {
+		out.Patch = nil
+	}
+	return map[string]any{
+		"reply":     strings.TrimSpace(out.Reply),
+		"patch":     out.Patch,
+		"model":     chatRes["model"],
+		"elapsedMs": time.Since(start).Milliseconds(),
 	}, nil
 }
