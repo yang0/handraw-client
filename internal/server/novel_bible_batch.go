@@ -1881,12 +1881,13 @@ func buildAnchorPromptBlock(meta NovelBookMeta, content string, proj *NovelProje
 }
 
 type batchScanEnv struct {
-	bookID   string
-	meta     NovelBookMeta
-	content  string
-	proj     *NovelProject
-	modelRef string
-	sysPrompt string
+	bookID     string
+	meta       NovelBookMeta
+	content    string
+	proj       *NovelProject
+	modelRef   string
+	sysPrompt  string
+	userPrompt string
 }
 
 // POST /api/canvas/novel/bible/batch-plan
@@ -1905,6 +1906,7 @@ func (s *Server) canvasNovelBibleBatchPlan(w http.ResponseWriter, r *http.Reques
 		NarrativePOV       string                 `json:"narrativePov,omitempty"`
 		AdaptStyle         string                 `json:"adaptStyle,omitempty"`
 		Direction          string                 `json:"direction,omitempty"`
+		UserPrompt         string                 `json:"userPrompt,omitempty"` // optional user planning/wardrobe instruction (#411)
 		ModelRef           string                 `json:"modelRef"`
 	}
 	if err := decode(r, &req); err != nil {
@@ -1973,7 +1975,7 @@ func (s *Server) canvasNovelBibleBatchPlan(w http.ResponseWriter, r *http.Reques
 			proj = s.ensureNovelProjectForBook(req.ProjectID, bookID, meta.Title, pov, adapt)
 		}
 		var dErr error
-		proj, reusedDecompSegs, newlyDecompSegs, dErr = s.ensureChaptersDecomposed(ctx, meta, content, proj, segs, req.ForceDecompose, pov, adapt, req.Direction, req.ModelRef)
+		proj, reusedDecompSegs, newlyDecompSegs, dErr = s.ensureChaptersDecomposed(ctx, meta, content, proj, segs, req.ForceDecompose, pov, adapt, firstStr(strings.TrimSpace(req.Direction), strings.TrimSpace(req.UserPrompt)), req.ModelRef)
 		if dErr != nil {
 			if ctx.Err() == context.Canceled {
 				return nil, bad("已取消跨章圣经扫描")
@@ -2104,12 +2106,13 @@ func (s *Server) canvasNovelBibleBatchPlan(w http.ResponseWriter, r *http.Reques
 }`
 
 	env := batchScanEnv{
-		bookID:    bookID,
-		meta:      meta,
-		content:   content,
-		proj:      proj,
-		modelRef:  strings.TrimSpace(req.ModelRef),
-		sysPrompt: sysPrompt,
+		bookID:     bookID,
+		meta:       meta,
+		content:    content,
+		proj:       proj,
+		modelRef:   strings.TrimSpace(req.ModelRef),
+		sysPrompt:  sysPrompt,
+		userPrompt: strings.TrimSpace(req.UserPrompt),
 	}
 
 	winSize := batchBibleWindowSize
@@ -2323,6 +2326,9 @@ func (s *Server) scanBatchWindowOnce(
 		segLabels = append(segLabels, fmt.Sprintf("segmentIndex=%d(%s)", idx, formatBatchChapterHeading(idx, chapterTitleByIdx[idx])))
 	}
 	userMsg.WriteString("【本次规划目标章节】" + strings.Join(segLabels, "，") + "\n")
+	if env.userPrompt != "" {
+		userMsg.WriteString("\n【用户本批规划与造型特别要求（最高优先级遵循）】\n" + firstNRunes(env.userPrompt, 1200) + "\n")
+	}
 	if vault != nil {
 		if roster := formatVaultRosterForAnalyze(vault); roster != "" {
 			userMsg.WriteString("\n" + roster)

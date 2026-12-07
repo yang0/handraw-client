@@ -11233,6 +11233,72 @@ dialog.modal-resource-editor .modal-body {
   flex-direction: column;
   gap: 6px;
 }
+.pc-cast-filter-bar[hidden],
+.pc-cast-scroll[hidden],
+.pc-cast-hero-stage[hidden],
+.pc-batch-bible-chat[hidden] {
+  display: none !important;
+}
+/* State A: Centered Hero Planner for unplanned chapters (#411) */
+.pc-cast-hero-stage {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 28px 20px 44px;
+  background: var(--paper);
+}
+.pc-cast-hero-card {
+  width: min(680px, 96%);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--card, #fffdf9);
+  box-shadow: 0 8px 28px rgba(42, 32, 22, 0.06);
+  padding: 24px 26px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.pc-cast-hero-ta {
+  width: 100%;
+  resize: vertical;
+  min-height: 82px;
+  font-size: 13px;
+  line-height: 1.55;
+  padding: 10px 12px;
+  border-radius: 10px;
+}
+.pc-cast-hero-cta {
+  padding: 8px 18px;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.pc-cast-hero-manual {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 10px;
+  border-top: 1px dashed var(--line);
+}
+.pc-cast-scope-advanced {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+}
+.pc-cast-copilot-scope {
+  padding: 7px 8px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--card, #fffdf9);
+}
 .pc-cast-pager {
   display: flex;
   align-items: center;

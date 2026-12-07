@@ -837,6 +837,7 @@ func TestNovelBibleBatchPerChapterPropSceneScoping(t *testing.T) {
 	srv, _ := setupTestServer(t, "http://127.0.0.1:1")
 	h := srv.Handler()
 
+	var seenUserMsg string
 	modelRef := registerMockBatchTextProvider(t, func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasSuffix(r.URL.Path, "/chat/completions") {
 			http.NotFound(w, r)
@@ -855,6 +856,7 @@ func TestNovelBibleBatchPerChapterPropSceneScoping(t *testing.T) {
 				userMsg += m.Content + "\n"
 			}
 		}
+		seenUserMsg = userMsg
 		targets := extractTargetSegIndicesFromPrompt(userMsg)
 		payload := map[string]any{
 			"summary": "2章分章道具场景精准隔离测试",
@@ -927,10 +929,14 @@ func TestNovelBibleBatchPerChapterPropSceneScoping(t *testing.T) {
 		"bookId":           impResp.Book.ID,
 		"segmentIndices":   []int{0, 1},
 		"ensureDecomposed": false,
+		"userPrompt":       "韩立入镇后保持粗布风格，整体偏写实朴素古风",
 		"modelRef":         modelRef,
 	})
 	if rrPlan.Code != 200 {
 		t.Fatalf("batch-plan failed: %d %s", rrPlan.Code, rrPlan.Body.String())
+	}
+	if !strings.Contains(seenUserMsg, "韩立入镇后保持粗布风格，整体偏写实朴素古风") {
+		t.Fatalf("expected userPrompt forwarded into batch-plan LLM message, got: %s", seenUserMsg)
 	}
 	var planResp struct {
 		Plan BatchBiblePlanPayload `json:"plan"`
