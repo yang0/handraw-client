@@ -1405,6 +1405,8 @@ func (s *Server) canvasNovelProjectSave(w http.ResponseWriter, r *http.Request) 
 	if err := decode(r, &in); err != nil {
 		return nil, err
 	}
+	s.novelProjMu.Lock()
+	defer s.novelProjMu.Unlock()
 	if strings.TrimSpace(in.ID) != "" {
 		if existing, err := s.loadNovelProject(in.ID); err == nil && existing != nil {
 			in.CreatedAt = existing.CreatedAt
@@ -1430,10 +1432,6 @@ func (s *Server) canvasNovelProjectSave(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) canvasNovelProjectSyncChapter(w http.ResponseWriter, r *http.Request) (any, error) {
 	id := strings.TrimSpace(r.PathValue("id"))
-	proj, err := s.loadNovelProject(id)
-	if err != nil {
-		return nil, notFound("未找到该小说连载项目")
-	}
 	var req struct {
 		Chapter      NovelProjectChapter `json:"chapter"`
 		ChapterBible *NovelBible         `json:"chapterBible"`
@@ -1444,6 +1442,12 @@ func (s *Server) canvasNovelProjectSyncChapter(w http.ResponseWriter, r *http.Re
 	}
 	if err := decode(r, &req); err != nil {
 		return nil, err
+	}
+	s.novelProjMu.Lock()
+	defer s.novelProjMu.Unlock()
+	proj, err := s.loadNovelProject(id)
+	if err != nil {
+		return nil, notFound("未找到该小说连载项目")
 	}
 
 	if strings.TrimSpace(req.Style) != "" {
@@ -1933,10 +1937,6 @@ func unblockDeletedAssetNames(proj *NovelProject, b *NovelBible) {
 // assets never resurrect on subsequent sync/hydrate/analyze (#402, #403).
 func (s *Server) canvasNovelProjectDeleteAsset(w http.ResponseWriter, r *http.Request) (any, error) {
 	id := strings.TrimSpace(r.PathValue("id"))
-	proj, err := s.loadNovelProject(id)
-	if err != nil {
-		return nil, notFound("未找到该小说连载项目")
-	}
 	var req struct {
 		Kind          string `json:"kind"`
 		ID            string `json:"id"`
@@ -1945,10 +1945,65 @@ func (s *Server) canvasNovelProjectDeleteAsset(w http.ResponseWriter, r *http.Re
 		SegmentIndex  *int   `json:"segmentIndex"`
 		UnbindRefOnly bool   `json:"unbindRefOnly"`
 		ClearDeleted  bool   `json:"clearDeleted"`
+		ClearAll      bool   `json:"clearAll"`
 		LookID        string `json:"lookId"`
 	}
 	if err := decode(r, &req); err != nil {
 		return nil, err
+	}
+	s.novelProjMu.Lock()
+	defer s.novelProjMu.Unlock()
+	proj, err := s.loadNovelProject(id)
+	if err != nil {
+		return nil, notFound("未找到该小说连载项目")
+	}
+	if req.ClearAll {
+		scope := strings.ToLower(strings.TrimSpace(req.Scope))
+		if scope == "chapter" && req.SegmentIndex != nil {
+			for i := range proj.Chapters {
+				ch := &proj.Chapters[i]
+				sameSeg := (ch.SegmentIndex != nil && *ch.SegmentIndex == *req.SegmentIndex) ||
+					(ch.SegmentIndex == nil && ch.Seq == *req.SegmentIndex+1)
+				if !sameSeg {
+					continue
+				}
+				ch.ActiveCharacterIDs = nil
+				ch.ActivePropIDs = nil
+				ch.ActiveSceneIDs = nil
+				ch.LookAssignments = nil
+				ch.LookDirectives = nil
+				if ch.ChapterBible != nil {
+					ch.ChapterBible.Characters = nil
+					ch.ChapterBible.Props = nil
+					ch.ChapterBible.Scenes = nil
+					ch.ChapterBible.LookDirectives = nil
+				}
+			}
+		} else {
+			proj.Vault.Characters = nil
+			proj.Vault.Props = nil
+			proj.Vault.Scenes = nil
+			proj.Vault.LookDirectives = nil
+			for i := range proj.Chapters {
+				ch := &proj.Chapters[i]
+				ch.ActiveCharacterIDs = nil
+				ch.ActivePropIDs = nil
+				ch.ActiveSceneIDs = nil
+				ch.LookAssignments = nil
+				ch.LookDirectives = nil
+				if ch.ChapterBible != nil {
+					ch.ChapterBible.Characters = nil
+					ch.ChapterBible.Props = nil
+					ch.ChapterBible.Scenes = nil
+					ch.ChapterBible.LookDirectives = nil
+				}
+			}
+		}
+		saved, sErr := s.saveNovelProjectDoc(proj)
+		if sErr != nil {
+			return nil, sErr
+		}
+		return map[string]any{"ok": true, "clearedAll": true, "project": saved}, nil
 	}
 	if req.ClearDeleted {
 		switch strings.ToLower(strings.TrimSpace(req.Kind)) {

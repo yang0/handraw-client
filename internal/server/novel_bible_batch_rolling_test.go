@@ -1013,3 +1013,135 @@ func TestNovelBibleBatchPerChapterPropSceneScoping(t *testing.T) {
 		t.Fatalf("expected ch2 active scenes=[青牛镇酒楼正门], got %q", ch2Scenes)
 	}
 }
+
+// TestNovelProjectDeleteAssetConcurrentAndClearAll verifies (#412) that rapid concurrent
+// delete-asset requests never lose updates and that clearAll atomically clears chapter/project assets.
+func TestNovelProjectDeleteAssetConcurrentAndClearAll(t *testing.T) {
+	srv, _ := setupTestServer(t, "http://127.0.0.1:1")
+	h := srv.Handler()
+
+	seg0 := 0
+	seg1 := 1
+	rrCreate := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/projects", NovelProject{
+		Title: "并发删卡测试",
+		Vault: NovelBible{
+			Title: "并发删卡测试",
+			Characters: []NovelCharacter{
+				{ID: "char_1", Name: "韩立"},
+				{ID: "char_2", Name: "韩父"},
+				{ID: "char_3", Name: "三叔"},
+			},
+			Props: []NovelProp{
+				{ID: "prop_1", Name: "老旱烟杆"},
+				{ID: "prop_2", Name: "碎银包"},
+				{ID: "prop_3", Name: "玄铁令牌"},
+			},
+			Scenes: []NovelScene{
+				{ID: "scene_1", Name: "韩家农舍前屋"},
+				{ID: "scene_2", Name: "山村土路"},
+				{ID: "scene_3", Name: "青牛镇酒楼"},
+			},
+		},
+		Chapters: []NovelProjectChapter{
+			{
+				ID:                 "seg_0",
+				Seq:                1,
+				SegmentIndex:       &seg0,
+				Title:              "第一章",
+				ActiveCharacterIDs: []string{"char_1", "char_2", "char_3"},
+				ActivePropIDs:      []string{"prop_1", "prop_2"},
+				ActiveSceneIDs:     []string{"scene_1", "scene_2"},
+			},
+			{
+				ID:                 "seg_1",
+				Seq:                2,
+				SegmentIndex:       &seg1,
+				Title:              "第二章",
+				ActiveCharacterIDs: []string{"char_1"},
+				ActivePropIDs:      []string{"prop_3"},
+				ActiveSceneIDs:     []string{"scene_3"},
+			},
+		},
+	})
+	if rrCreate.Code != 200 {
+		t.Fatalf("create project failed: %d %s", rrCreate.Code, rrCreate.Body.String())
+	}
+	var created struct {
+		Project NovelProject `json:"project"`
+	}
+	_ = json.Unmarshal(rrCreate.Body.Bytes(), &created)
+	pid := created.Project.ID
+
+	// Fire 7 concurrent delete-asset requests simultaneously (simulating rapid clicks on × in the node UI)
+	deletes := []map[string]any{
+		{"kind": "character", "id": "char_1", "name": "韩立", "scope": "project"},
+		{"kind": "character", "id": "char_2", "name": "韩父", "scope": "project"},
+		{"kind": "character", "id": "char_3", "name": "三叔", "scope": "project"},
+		{"kind": "prop", "id": "prop_1", "name": "老旱烟杆", "scope": "project"},
+		{"kind": "prop", "id": "prop_2", "name": "碎银包", "scope": "project"},
+		{"kind": "scene", "id": "scene_1", "name": "韩家农舍前屋", "scope": "project"},
+		{"kind": "scene", "id": "scene_2", "name": "山村土路", "scope": "project"},
+	}
+	var wg sync.WaitGroup
+	for _, body := range deletes {
+		wg.Add(1)
+		go func(payload map[string]any) {
+			defer wg.Done()
+			rr := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/projects/"+pid+"/delete-asset", payload)
+			if rr.Code != 200 {
+				t.Errorf("concurrent delete failed (%v): %d %s", payload, rr.Code, rr.Body.String())
+			}
+		}(body)
+	}
+	wg.Wait()
+
+	rrGet := doReq(t, h, srv.Token, http.MethodGet, "/api/canvas/novel/projects/"+pid, nil)
+	if rrGet.Code != 200 {
+		t.Fatalf("get project failed: %d", rrGet.Code)
+	}
+	var got struct {
+		Project NovelProject `json:"project"`
+	}
+	_ = json.Unmarshal(rrGet.Body.Bytes(), &got)
+	if len(got.Project.Vault.Characters) != 0 || len(got.Project.Vault.Props) != 1 || len(got.Project.Vault.Scenes) != 1 {
+		t.Fatalf("expected 0 chars, 1 prop (prop_3), 1 scene (scene_3) after concurrent deletes; got chars=%d props=%d scenes=%d",
+			len(got.Project.Vault.Characters), len(got.Project.Vault.Props), len(got.Project.Vault.Scenes))
+	}
+	ch0 := findProjectChapterBySegment(&got.Project, 0)
+	if ch0 == nil || len(ch0.ActiveCharacterIDs) != 0 || len(ch0.ActivePropIDs) != 0 || len(ch0.ActiveSceneIDs) != 0 {
+		t.Fatalf("expected ch0 completely empty after concurrent deletes, got %+v", ch0)
+	}
+
+	// Now verify chapter-scoped clearAll on seg 1 clears ch1 without touching vault, then project clearAll clears vault too
+	rrClrCh := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/projects/"+pid+"/delete-asset", map[string]any{
+		"clearAll":     true,
+		"scope":        "chapter",
+		"segmentIndex": 1,
+	})
+	if rrClrCh.Code != 200 {
+		t.Fatalf("clearAll chapter failed: %d %s", rrClrCh.Code, rrClrCh.Body.String())
+	}
+	var afterCh struct {
+		Project NovelProject `json:"project"`
+	}
+	_ = json.Unmarshal(rrClrCh.Body.Bytes(), &afterCh)
+	ch1 := findProjectChapterBySegment(&afterCh.Project, 1)
+	if ch1 == nil || len(ch1.ActivePropIDs) != 0 || len(ch1.ActiveSceneIDs) != 0 {
+		t.Fatalf("expected ch1 cleared, got %+v", ch1)
+	}
+
+	rrClrAll := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/projects/"+pid+"/delete-asset", map[string]any{
+		"clearAll": true,
+		"scope":    "project",
+	})
+	if rrClrAll.Code != 200 {
+		t.Fatalf("clearAll project failed: %d %s", rrClrAll.Code, rrClrAll.Body.String())
+	}
+	var afterAll struct {
+		Project NovelProject `json:"project"`
+	}
+	_ = json.Unmarshal(rrClrAll.Body.Bytes(), &afterAll)
+	if len(afterAll.Project.Vault.Props) != 0 || len(afterAll.Project.Vault.Scenes) != 0 {
+		t.Fatalf("expected entire vault cleared, got %+v", afterAll.Project.Vault)
+	}
+}

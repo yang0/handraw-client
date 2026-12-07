@@ -111,6 +111,7 @@ type Server struct {
 	remoteBreakers     map[string]*remoteHostBreaker
 	discoverRefreshMu  sync.Mutex
 	discoverRefreshing bool
+	novelProjMu        sync.Mutex
 	XHSBatch           *XHSBatchRunner
 	Publisher          *PublishBroker
 	volcTTSEndpoint      string // test override for Volcengine Seed-TTS 2.0 endpoint (#340)

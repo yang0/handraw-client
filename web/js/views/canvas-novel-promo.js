@@ -604,7 +604,7 @@ export function filterBibleListsByChapterText(chars, props, scenes, chapterText,
 // Hydrate Node 3 (novel_bible) with the chosen book's real Bible/Vault, or reset it cleanly empty
 // so hardcoded demo sample characters (沈清秋/谢危楼) NEVER leak into another novel (#346)!
 // When projectId exists and chapterText is already loaded, pre-scope to assets appearing in this chapter (#357).
-export function applyBookBibleHydration(bNode, bookTitle, hydrated, { projectId = "", eraSpec = "", narrativePov = "", overrideStyle = "", chapterText = "" } = {}) {
+export function applyBookBibleHydration(bNode, bookTitle, hydrated, { projectId = "", eraSpec = "", narrativePov = "", overrideStyle = "", chapterText = "", chapterRecord = null } = {}) {
   if (!bNode) return false;
   if (hydrated) {
     bNode.presetId = hydrated.presetId || "custom";
@@ -622,7 +622,27 @@ export function applyBookBibleHydration(bNode, bookTitle, hydrated, { projectId 
     let hChars = JSON.parse(JSON.stringify(hydrated.characters || []));
     let hProps = JSON.parse(JSON.stringify(hydrated.props || []));
     let hScenes = JSON.parse(JSON.stringify(hydrated.scenes || []));
-    if (bNode.projectId && String(chapterText || "").trim()) {
+    const hasExplicitChRec = Boolean(
+      chapterRecord && (
+        (chapterRecord.activeCharacterIds?.length || 0)
+        + (chapterRecord.lookDirectives?.length || 0)
+        + Object.keys(chapterRecord.lookAssignments || {}).length
+        + (chapterRecord.activePropIds?.length || 0)
+        + (chapterRecord.activeSceneIds?.length || 0)
+        > 0
+      )
+    );
+    if (hasExplicitChRec) {
+      // Strictly mirror Workbench's per-chapter explicit IDs so Node UI and Workbench never drift (#412)
+      const idMatches = (arr, it) => Array.isArray(arr) && arr.some((x) => (it.id && x === it.id) || (it.name && x === it.name));
+      hChars = hChars.filter((c) => (
+        idMatches(chapterRecord.activeCharacterIds, c)
+        || Boolean(chapterRecord.lookAssignments?.[c.id] || chapterRecord.lookAssignments?.[c.name])
+        || (chapterRecord.lookDirectives || []).some((d) => d.characterId === c.id || d.characterName === c.name)
+      ));
+      hProps = hProps.filter((p) => idMatches(chapterRecord.activePropIds, p));
+      hScenes = hScenes.filter((s) => idMatches(chapterRecord.activeSceneIds, s));
+    } else if (bNode.projectId && String(chapterText || "").trim()) {
       const scoped = filterBibleListsByChapterText(hChars, hProps, hScenes, chapterText, bNode);
       hChars = scoped.characters;
       hProps = scoped.props;
@@ -1245,6 +1265,12 @@ export function createNovelPromoController({
       if (((bIsEmpty && !b.userClearedBible) || bibleMismatched) && cachedProj?.vault && !isDemoSampleBibleData(cachedProj.vault)) {
         const vHasAssets = (cachedProj.vault.characters?.length || 0) + (cachedProj.vault.props?.length || 0) + (cachedProj.vault.scenes?.length || 0) > 0;
         if (vHasAssets || cachedProj.vault.worldSummary || cachedProj.vault.eraSpec) {
+          const curSegForHyd = Number.isFinite(Number(bkNode?.sliceSegmentStart)) && Number(bkNode.sliceSegmentStart) >= 0
+            ? Number(bkNode.sliceSegmentStart)
+            : (Number.isFinite(Number(s?.sliceSegmentStart)) && Number(s.sliceSegmentStart) >= 0 ? Number(s.sliceSegmentStart) : -1);
+          const matchedChForNode = (curSegForHyd >= 0 && Array.isArray(cachedProj.chapters))
+            ? cachedProj.chapters.find((c) => Number(c.segmentIndex) === curSegForHyd || (c.segmentIndex == null && Number(c.seq) === curSegForHyd + 1)) || null
+            : null;
           applyBookBibleHydration(b, bkTitleClean || cachedProj.title, {
             ...cachedProj.vault,
             projectId: cachedProj.id,
@@ -1260,6 +1286,7 @@ export function createNovelPromoController({
             narrativePov: cachedProj.narrativePov || s?.narrativePov || "",
             overrideStyle: inheritedStyle,
             chapterText: String(s?.novelText || ""),
+            chapterRecord: matchedChForNode,
           });
         }
       } else if (bibleMismatched && !bkNode.projectId) {
@@ -1613,8 +1640,86 @@ export function createNovelPromoController({
     });
   }
 
+  // Serialize delete/clear calls against NovelProject so rapid × clicks never race or lose updates (#412).
+  let projectDeleteQueue = Promise.resolve();
+  function enqueueProjectDelete(taskFn) {
+    const next = projectDeleteQueue.then(taskFn, taskFn);
+    projectDeleteQueue = next.catch(() => {});
+    return next;
+  }
+
+  function resolveCurrentCanvasSegIndex() {
+    const { bkNode, sNode } = getGraphNovelNodes();
+    if (Number.isFinite(Number(bkNode?.sliceSegmentStart)) && Number(bkNode.sliceSegmentStart) >= 0) {
+      return Number(bkNode.sliceSegmentStart);
+    }
+    if (Number.isFinite(Number(sNode?.sliceSegmentStart)) && Number(sNode.sliceSegmentStart) >= 0) {
+      return Number(sNode.sliceSegmentStart);
+    }
+    return -1;
+  }
+
+  async function clearChapterBibleAssets(bibleNode, { confirmUser = true } = {}) {
+    if (!bibleNode) return;
+    const totalNow = (bibleNode.characters?.length || 0) + (bibleNode.props?.length || 0) + (bibleNode.scenes?.length || 0);
+    if (confirmUser && totalNow > 0 && !window.confirm("确定清空当前章节全部角色、道具和场景设定？（清空后可在工作台重新 AI 规划）")) {
+      return;
+    }
+    bibleNode.characters = [];
+    bibleNode.props = [];
+    bibleNode.scenes = [];
+    bibleNode.lookDirectives = [];
+    bibleNode.userClearedBible = true;
+    const pid = String(bibleNode.projectId || getActiveProjectId() || "").trim();
+    const curSeg = resolveCurrentCanvasSegIndex();
+    if (pid) {
+      const cached = projectsById.get(pid);
+      if (cached && Array.isArray(cached.chapters)) {
+        cached.chapters.forEach((ch) => {
+          const sameSeg = curSeg >= 0
+            ? (Number(ch.segmentIndex) === curSeg || (ch.segmentIndex == null && Number(ch.seq) === curSeg + 1))
+            : true;
+          if (!sameSeg) return;
+          ch.activeCharacterIds = [];
+          ch.activePropIds = [];
+          ch.activeSceneIds = [];
+          ch.lookAssignments = {};
+          ch.lookDirectives = [];
+          if (ch.chapterBible) {
+            ch.chapterBible.characters = [];
+            ch.chapterBible.props = [];
+            ch.chapterBible.scenes = [];
+          }
+        });
+      }
+    }
+    recordEdit(true);
+    if (activeBibleStudio) activeBibleStudio.paintAll();
+    else renderWorkspace();
+
+    if (pid) {
+      await enqueueProjectDelete(async () => {
+        const res = await api("POST", `/api/canvas/novel/projects/${encodeURIComponent(pid)}/delete-asset`, {
+          clearAll: true,
+          scope: curSeg >= 0 ? "chapter" : "project",
+          segmentIndex: curSeg >= 0 ? curSeg : undefined,
+        });
+        if (res?.project?.id) {
+          projectsById.set(res.project.id, res.project);
+          activeBibleStudio?.syncProject?.(res.project);
+        }
+      }).catch((e) => {
+        toast(e?.message || "清空章节设定失败");
+      });
+    }
+    if (typeof autoSaveExecutedCanvas === "function") {
+      void autoSaveExecutedCanvas({ reason: "bible_clear_chapter", triggerAIName: false });
+    }
+    toast("🧹 已清空当前章节全部角色、道具与场景设定");
+  }
+
   // Permanent delete: removes asset from current node, local snapshots, NovelProject Vault &
-  // all chapters so deleted characters/props/scenes never resurrect (#402).
+  // all chapters so deleted characters/props/scenes never resurrect (#402, #412).
   async function deleteBibleAsset(bibleNode, kind, item, { removeFromProject = true, onDone = null } = {}) {
     if (!bibleNode || !item) return;
     const itemId = String(item.id || "").trim();
@@ -1628,11 +1733,26 @@ export function createNovelPromoController({
       if (snap?.chapterBible) pruneAssetFromBibleObj(snap.chapterBible, kind, itemId, itemName);
     }
 
-    const pid = getActiveProjectId();
+    const pid = String(bibleNode.projectId || getActiveProjectId() || "").trim();
+    const curSeg = resolveCurrentCanvasSegIndex();
+    const clearedEntireNode = !activeBibleStudio && remainingTotal === 0;
     if (removeFromProject && pid) {
       const cached = projectsById.get(pid);
       if (cached) {
         pruneAssetFromProjectCache(cached, kind, itemId, itemName, { scope: "project" });
+        if (clearedEntireNode && Array.isArray(cached.chapters)) {
+          cached.chapters.forEach((ch) => {
+            const sameSeg = curSeg >= 0
+              ? (Number(ch.segmentIndex) === curSeg || (ch.segmentIndex == null && Number(ch.seq) === curSeg + 1))
+              : true;
+            if (!sameSeg) return;
+            ch.activeCharacterIds = [];
+            ch.activePropIds = [];
+            ch.activeSceneIds = [];
+            ch.lookAssignments = {};
+            ch.lookDirectives = [];
+          });
+        }
       }
     }
 
@@ -1642,20 +1762,35 @@ export function createNovelPromoController({
     else renderWorkspace();
 
     if (removeFromProject && pid && (itemId || itemName)) {
-      try {
-        const res = await api("POST", `/api/canvas/novel/projects/${encodeURIComponent(pid)}/delete-asset`, {
-          kind,
-          id: itemId,
-          name: itemName,
-          scope: "project",
-        });
-        if (res?.project?.id) {
-          projectsById.set(res.project.id, res.project);
-          activeBibleStudio?.syncProject?.(res.project);
+      await enqueueProjectDelete(async () => {
+        try {
+          const res = await api("POST", `/api/canvas/novel/projects/${encodeURIComponent(pid)}/delete-asset`, {
+            kind,
+            id: itemId,
+            name: itemName,
+            scope: "project",
+          });
+          if (res?.project?.id) {
+            projectsById.set(res.project.id, res.project);
+            activeBibleStudio?.syncProject?.(res.project);
+          }
+          // When user deletes the very last asset in the Canvas Node UI, also clear any orphaned
+          // chapter-scoped props/scenes in the current chapter record so Workbench stays 100% empty (#412).
+          if (clearedEntireNode) {
+            const clrRes = await api("POST", `/api/canvas/novel/projects/${encodeURIComponent(pid)}/delete-asset`, {
+              clearAll: true,
+              scope: curSeg >= 0 ? "chapter" : "project",
+              segmentIndex: curSeg >= 0 ? curSeg : undefined,
+            });
+            if (clrRes?.project?.id) {
+              projectsById.set(clrRes.project.id, clrRes.project);
+              activeBibleStudio?.syncProject?.(clrRes.project);
+            }
+          }
+        } catch (e) {
+          toast(e?.message || `从本书设定库删除「${itemName || "设定项"}」失败`);
         }
-      } catch (e) {
-        toast(e?.message || `从本书设定库删除「${itemName || "设定项"}」失败`);
-      }
+      });
     }
     if (bibleNode.presetId && bibleNode.presetId !== CUSTOM_BIBLE_ID && !String(bibleNode.presetId).startsWith("preset_")) {
       void syncBibleToLibrary(bibleNode, { silent: true });
@@ -7577,6 +7712,9 @@ export function createNovelPromoController({
           result.push({ ...entry, chapterLookId, chapterDirective });
         };
 
+        if (isCanvasCur && bibleNode.userClearedBible && !((bibleNode.characters?.length || 0) + (bibleNode.props?.length || 0) + (bibleNode.scenes?.length || 0))) {
+          return [];
+        }
         const hasExplicitChapterData = Boolean(
           chRec && (
             (chRec.activeCharacterIds?.length || 0)
@@ -8112,6 +8250,8 @@ export function createNovelPromoController({
         return;
       }
       try {
+        // Wait for any just-clicked node deletes to finish persisting before fetching fresh overview (#412)
+        await projectDeleteQueue;
         const ov = await api("GET", `/api/canvas/novel/series-overview?bookId=${encodeURIComponent(effBookId)}&projectId=${encodeURIComponent(getActiveProjectId())}`);
         if (closed) return;
         bookOverview = ov;
@@ -9610,6 +9750,13 @@ export function createNovelPromoController({
         ? `🎬 本章登场 ${chars.length + props.length + scenes.length} 项 · 🌐 全书共 ${nodeVaultTotal} 项${lookDirCount ? ` · 👗 造型调度 ${lookDirCount} 条` : ""}`
         : "🎬 当前展示本章登场设定"),
       el("div", { class: "row", style: { gap: "8px", alignItems: "center" } },
+        (chars.length + props.length + scenes.length > 0) ? el("button", {
+          type: "button",
+          class: "pc-link-btn",
+          style: { color: "var(--muted)" },
+          title: "一键清空当前章节全部角色、道具与场景设定，清空后打开工作台可直接重新规划 (#412)",
+          onClick: () => { void clearChapterBibleAssets(node, { confirmUser: true }); },
+        }, "🗑 清空本章") : null,
         deletedBlockedCnt > 0 ? el("button", {
           type: "button",
           class: "pc-link-btn",
@@ -11270,6 +11417,7 @@ export function createNovelPromoController({
                 narrativePov: savedProj.narrativePov,
                 overrideStyle: savedProj.style || payload.style,
                 chapterText: String(sNode?.novelText || ""),
+                chapterRecord: matchedCh || null,
               });
               if (matchedCh?.lookAssignments) {
                 (targetBible.characters || []).forEach((ch) => {

@@ -2949,6 +2949,8 @@ func (s *Server) canvasNovelBibleBatchApply(w http.ResponseWriter, r *http.Reque
 	if bookID == "" && strings.TrimSpace(req.ProjectID) == "" {
 		return nil, bad("缺少 bookId 或 projectId")
 	}
+	s.novelProjMu.Lock()
+	defer s.novelProjMu.Unlock()
 
 	var meta *NovelBookMeta
 	if bookID != "" {
