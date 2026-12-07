@@ -292,6 +292,7 @@ export function createXhsBatchController({
   autoSaveExecutedCanvas,
   normalizeRefList,
   openRefPickerForList,
+  openCanvasById = null,
   ensureNovelBibleReady = null,
 }) {
   let personasCache = [];
@@ -312,6 +313,7 @@ export function createXhsBatchController({
   let sseRefreshTimer = null;
   let activeBannerEl = null;
   let activeBannerBatchId = "";
+  let cachedRecoverableItems = null;
   const RECOVERABLE_PAUSED_STATUSES = new Set([
     "paused",
     "paused_canary",
@@ -320,10 +322,25 @@ export function createXhsBatchController({
     "paused_recovered",
   ]);
 
-  function isBatchOnCurrentCanvas(batchId) {
+  function isBatchBoundOnCurrentCanvasNodes(batchId) {
     if (!batchId) return false;
-    if (state.activeBatchId === batchId) return true;
     return (state.graph.nodes || []).some((n) => isBatchRunnerNode(n) && n.batchId === batchId);
+  }
+
+  function isBatchOnCurrentCanvas(batchId) {
+    return isBatchBoundOnCurrentCanvasNodes(batchId);
+  }
+
+  function currentCanvasBatchFlavor() {
+    if (state.onboardingActive) return "";
+    const nodes = state.graph?.nodes || [];
+    if (nodes.some((n) => n.type === "novel_director" || n.type === "novel_book" || n.type === "novel_source" || n.type === "novel_bible")) {
+      return "novel_promo";
+    }
+    if (nodes.some((n) => n.type === "batch_runner" || n.type === "persona" || n.type === "topics")) {
+      return "xhs_batch";
+    }
+    return "";
   }
 
   function hideRecoverBannerIfMatch(batchId = "") {
@@ -2140,7 +2157,6 @@ export function createXhsBatchController({
     try {
       const targetNode = node
         || (state.graph.nodes || []).find((n) => isBatchRunnerNode(n) && n.batchId === batchId)
-        || (state.graph.nodes || []).find((n) => isBatchRunnerNode(n))
         || null;
       if (targetNode) {
         if (targetNode.type === "novel_director" && typeof ensureNovelBibleReady === "function") {
@@ -4236,10 +4252,15 @@ export function createXhsBatchController({
   async function renderBatchDrawer(drawerBody, drawerTitle) {
     const mySeq = ++drawerRenderSeq;
     drawerTitle.textContent = "📊 批量进度与笔记合集";
-    const batchId = state.activeBatchId || (state.graph.nodes || []).find((n) => isBatchRunnerNode(n) && n.batchId)?.batchId || "";
+    const boundBatchIds = (state.graph.nodes || [])
+      .filter((n) => isBatchRunnerNode(n) && n.batchId)
+      .map((n) => n.batchId);
+    const batchId = (state.activeBatchId && boundBatchIds.includes(state.activeBatchId))
+      ? state.activeBatchId
+      : (boundIdsFirst(boundBatchIds));
     if (!batchId) {
       clear(drawerBody);
-      drawerBody.appendChild(el("div", { class: "muted", style: { padding: "14px", lineHeight: "1.6" } }, "当前画布尚未启动批量任务。请先在「3. 轮询出图 + 文案工厂」节点点击「启动批跑」。"));
+      drawerBody.appendChild(el("div", { class: "muted", style: { padding: "14px", lineHeight: "1.6" } }, "当前画布尚未启动批量任务。请先在批量运行器节点点击「启动批跑」。"));
       return;
     }
 
@@ -4975,97 +4996,129 @@ export function createXhsBatchController({
     return map[batch.id] === `${batch.status || ""}:${batch.updatedAt || ""}`;
   }
 
+  function boundIdsFirst(ids) {
+    return Array.isArray(ids) && ids.length ? ids[0] : "";
+  }
+
+  function paintRecoverableBannerFromCache(bannerEl = activeBannerEl) {
+    if (!bannerEl) return;
+    const flavor = currentCanvasBatchFlavor();
+    if (!flavor || !Array.isArray(cachedRecoverableItems) || !cachedRecoverableItems.length) {
+      bannerEl.hidden = true;
+      clear(bannerEl);
+      activeBannerBatchId = "";
+      return;
+    }
+    const items = cachedRecoverableItems.filter((it) => {
+      const b = it?.batch;
+      if (!b || !RECOVERABLE_PAUSED_STATUSES.has(b.status)) return false;
+      const bFlavor = String(b.workflowKind || "").trim().toLowerCase() === "novel_promo" ? "novel_promo" : "xhs_batch";
+      if (bFlavor !== flavor) return false;
+      if (isBatchOnCurrentCanvas(b.id)) return false;
+      if (isBatchBannerDismissed(b)) return false;
+      return true;
+    });
+    if (!items.length) {
+      bannerEl.hidden = true;
+      clear(bannerEl);
+      activeBannerBatchId = "";
+      return;
+    }
+    // Prefer a batch belonging to the currently open saved canvas if one matches.
+    const top = (state.docId && items.find((it) => it?.batch?.canvasId === state.docId)) || items[0];
+    const b = top.batch;
+    const st = top.stats || {};
+    batchDetails.set(b.id, top);
+    clear(bannerEl);
+    const meta = BATCH_STATUS_META[b.status] || { label: b.status };
+    activeBannerBatchId = b.id;
+    bannerEl.hidden = false;
+    const hideBanner = () => {
+      bannerEl.hidden = true;
+      clear(bannerEl);
+      activeBannerBatchId = "";
+    };
+    const rightActs = el("div", { class: "row", style: { gap: "6px", flexShrink: "0" } });
+    appendNodes(rightActs,
+      b.status !== "running"
+        ? el("button", {
+            type: "button",
+            class: "btn btn-sm btn-primary",
+            onClick: async () => {
+              if (b.canvasId && b.canvasId !== state.docId && typeof openCanvasById === "function") {
+                await openCanvasById(b.canvasId);
+              }
+              await resumeBatch(b.id);
+              hideBanner();
+            },
+          }, "▶ 一键续跑")
+        : null,
+      el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        onClick: async () => {
+          if (b.canvasId && b.canvasId !== state.docId && typeof openCanvasById === "function") {
+            const switched = await openCanvasById(b.canvasId);
+            if (!switched) return;
+          } else {
+            const unboundRunner = (state.graph.nodes || []).find((n) => isBatchRunnerNode(n) && !n.batchId);
+            if (unboundRunner) unboundRunner.batchId = b.id;
+          }
+          state.activeBatchId = b.id;
+          state.activePanel = "batch";
+          renderDrawer();
+        },
+      }, "查看详情"),
+      b.status !== "running"
+        ? el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            title: "永久结束该暂停批次，不再提醒续跑（已完成作品不受影响）",
+            onClick: async () => {
+              try {
+                await api("POST", `/api/canvas/batch/${encodeURIComponent(b.id)}/cancel`);
+                dismissBatchBanner(b);
+                hideBanner();
+                toast("已结束该批量任务");
+                await checkRecoverableBatches(bannerEl);
+              } catch (e) {
+                toast(e?.message || "结束任务失败");
+              }
+            },
+          }, "结束任务")
+        : null,
+      el("button", {
+        type: "button",
+        class: "icon-btn",
+        "aria-label": "关闭提醒",
+        title: "关闭此提醒",
+        onClick: () => {
+          dismissBatchBanner(b);
+          hideBanner();
+        },
+      }, "×")
+    );
+    appendNodes(bannerEl,
+      el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
+        el("span", { class: "badge badge-warn" }, meta.label),
+        el("span", null, `「${b.title}」已完成 ${st.done || 0}/${st.enabled || 0} 篇（${st.doneImages || 0}/${st.totalImages || 0} 图）${b.pauseReason ? ` · ${b.pauseReason}` : ""}`)
+      ),
+      rightActs
+    );
+  }
+
   async function checkRecoverableBatches(bannerEl) {
     if (!bannerEl) return;
     activeBannerEl = bannerEl;
     try {
       const res = await api("GET", "/api/canvas/batches?recoverable=1");
-      const items = (res?.items || []).filter((it) => {
-        const b = it?.batch;
-        if (!b || !RECOVERABLE_PAUSED_STATUSES.has(b.status)) return false;
-        if (isBatchOnCurrentCanvas(b.id)) return false;
-        if (isBatchBannerDismissed(b)) return false;
-        return true;
-      });
-      if (!items.length) {
-        bannerEl.hidden = true;
-        clear(bannerEl);
-        activeBannerBatchId = "";
-        return;
-      }
-      const top = items[0];
-      const b = top.batch;
-      const st = top.stats || {};
-      batchDetails.set(b.id, top);
-      clear(bannerEl);
-      const meta = BATCH_STATUS_META[b.status] || { label: b.status };
-      activeBannerBatchId = b.id;
-      bannerEl.hidden = false;
-      const hideBanner = () => {
-        bannerEl.hidden = true;
-        clear(bannerEl);
-        activeBannerBatchId = "";
-      };
-      const rightActs = el("div", { class: "row", style: { gap: "6px", flexShrink: "0" } });
-      appendNodes(rightActs,
-        b.status !== "running"
-          ? el("button", {
-              type: "button",
-              class: "btn btn-sm btn-primary",
-              onClick: async () => {
-                await resumeBatch(b.id);
-                hideBanner();
-              },
-            }, "▶ 一键续跑")
-          : null,
-        el("button", {
-          type: "button",
-          class: "btn btn-sm",
-          onClick: () => {
-            state.activeBatchId = b.id;
-            state.activePanel = "batch";
-            renderDrawer();
-          },
-        }, "查看详情"),
-        b.status !== "running"
-          ? el("button", {
-              type: "button",
-              class: "btn btn-sm",
-              title: "永久结束该暂停批次，不再提醒续跑（已完成作品不受影响）",
-              onClick: async () => {
-                try {
-                  await api("POST", `/api/canvas/batch/${encodeURIComponent(b.id)}/cancel`);
-                  dismissBatchBanner(b);
-                  hideBanner();
-                  toast("已结束该批量任务");
-                  await checkRecoverableBatches(bannerEl);
-                } catch (e) {
-                  toast(e?.message || "结束任务失败");
-                }
-              },
-            }, "结束任务")
-          : null,
-        el("button", {
-          type: "button",
-          class: "icon-btn",
-          "aria-label": "关闭提醒",
-          title: "关闭此提醒",
-          onClick: () => {
-            dismissBatchBanner(b);
-            hideBanner();
-          },
-        }, "×")
-      );
-      appendNodes(bannerEl,
-        el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
-          el("span", { class: "badge badge-warn" }, meta.label),
-          el("span", null, `「${b.title}」已完成 ${st.done || 0}/${st.enabled || 0} 篇（${st.doneImages || 0}/${st.totalImages || 0} 图）${b.pauseReason ? ` · ${b.pauseReason}` : ""}`)
-        ),
-        rightActs
-      );
+      cachedRecoverableItems = Array.isArray(res?.items) ? res.items : [];
+      paintRecoverableBannerFromCache(bannerEl);
     } catch {
+      cachedRecoverableItems = [];
       bannerEl.hidden = true;
       clear(bannerEl);
+      activeBannerBatchId = "";
     }
   }
 
@@ -5077,11 +5130,19 @@ export function createXhsBatchController({
     const needFreshImages = nextDoneImgs > prevDoneImgs || (nextDoneImgs > 0 && !prev.images);
     batchDetails.set(data.batch.id, { ...prev, batch: data.batch, stats: data.stats });
     syncNovelGraphFromAutopilotBatch(data.batch);
-    if (activeBannerBatchId === data.batch.id && (!RECOVERABLE_PAUSED_STATUSES.has(data.batch.status) || isBatchOnCurrentCanvas(data.batch.id))) {
-      hideRecoverBannerIfMatch(data.batch.id);
+    if (Array.isArray(cachedRecoverableItems)) {
+      const idx = cachedRecoverableItems.findIndex((it) => it?.batch?.id === data.batch.id);
+      if (RECOVERABLE_PAUSED_STATUSES.has(data.batch.status)) {
+        const entry = { batch: data.batch, stats: data.stats };
+        if (idx >= 0) cachedRecoverableItems[idx] = entry;
+        else cachedRecoverableItems.unshift(entry);
+      } else if (idx >= 0) {
+        cachedRecoverableItems.splice(idx, 1);
+      }
+      paintRecoverableBannerFromCache();
     }
     const runnerNode = (state.graph.nodes || []).find((n) => isBatchRunnerNode(n) && n.batchId === data.batch.id) || null;
-    if (!runnerNode && state.activeBatchId !== data.batch.id) return;
+    if (!runnerNode) return;
 
     // Auto-open the Full-Screen Review Studio once when entering paused_plan_review (#307).
     if (data.batch.status === "paused_plan_review" && !activeReviewStudio) {
@@ -5122,6 +5183,7 @@ export function createXhsBatchController({
     openReviewStudio,
     closeReviewStudio,
     checkRecoverableBatches,
+    syncRecoverBannerVisibility: () => paintRecoverableBannerFromCache(),
     handleBatchSSE,
     startOrSyncBatch,
     openAutopilotModal,

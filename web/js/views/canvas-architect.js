@@ -272,6 +272,7 @@ export function createCanvasArchitectController({
   loadDocObj,
   hydrateLoadedCanvasRuntime,
   saveCanvas,
+  resetCanvasRuntimeScope = null,
   enterBlankManualCanvas,
   recordEdit,
   renderWorkspace,
@@ -766,9 +767,9 @@ export function createCanvasArchitectController({
         }
       }
       targetSavedDoc = null;
-    } else if (forceFreshOnOpenCanvas && state.docId) {
-      // User explicitly chose "新建另一套画布" while an old canvas was open -> save old doc first, then start fresh docId!
-      if (state.dirty && typeof saveCanvas === "function") {
+    } else if (!isRefactor) {
+      // Creating a brand-new workflow: archive dirty previous doc if any, then isolate all IDs & batch/run state (#392)!
+      if (state.dirty && state.docId && typeof saveCanvas === "function") {
         await saveCanvas({ silent: true, auto: true });
       }
       state.docId = "";
@@ -776,6 +777,9 @@ export function createCanvasArchitectController({
       state.outputDir = "";
       state.activeBatchId = "";
       state.executed = false;
+      if (typeof resetCanvasRuntimeScope === "function") {
+        resetCanvasRuntimeScope();
+      }
       forceFreshOnOpenCanvas = false;
     }
 
@@ -931,11 +935,9 @@ export function createCanvasArchitectController({
     const orderedNodes = sortNodesTopologically(targetGraph.nodes, targetGraph.edges);
     const allEdges = targetGraph.edges || [];
 
-    // Update activeBatchId if present on novel_director / batch_runner.
+    // Update activeBatchId strictly from nodes on this canvas; clear stale batchId from prior canvases (#392).
     const batchOwner = orderedNodes.find((n) => (n.type === "novel_director" || n.type === "batch_runner") && n.batchId);
-    if (batchOwner?.batchId) {
-      state.activeBatchId = batchOwner.batchId;
-    }
+    state.activeBatchId = batchOwner?.batchId || "";
 
     const nextTitle = cleanCanvasTitleCandidate(preboundTitleOverride || proposal.title || "", 26)
       || String(preboundTitleOverride || proposal.title || "").trim();
@@ -1251,6 +1253,10 @@ export function createCanvasArchitectController({
   function handlePresetClick(preset) {
     ensureArchitectState();
     showSavedDocsView = false;
+    targetSavedDoc = null;
+    if (state.graph?.nodes?.length > 0) {
+      forceFreshOnOpenCanvas = true;
+    }
     if (preset.mode === "blueprint") {
       const proposal = buildInstantPresetProposal(preset.id);
       state.architectMessages = [

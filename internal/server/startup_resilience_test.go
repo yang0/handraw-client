@@ -143,3 +143,41 @@ func TestColdStartLocalSnapshotZeroRemoteWaitWhenSiteHangs(t *testing.T) {
 		t.Fatalf("cold-start ?local=1 made %d upstream site requests; expected 0", hits)
 	}
 }
+
+// TestCanvasCrossWorkflowBatchAndRunIsolation guards against cross-canvas
+// novel_promo batch progress or foreign runs bleeding into an XHS graphic-text
+// canvas (#392).
+func TestCanvasCrossWorkflowBatchAndRunIsolation(t *testing.T) {
+	canvasRaw, err := fs.ReadFile(web.FS, "js/views/canvas.js")
+	if err != nil {
+		t.Fatalf("read js/views/canvas.js: %v", err)
+	}
+	canvasSrc := string(canvasRaw)
+	if !strings.Contains(canvasSrc, "isRunOwnedByCurrentCanvas") || !strings.Contains(canvasSrc, "resetCanvasRuntimeScope") {
+		t.Errorf("canvas.js must scope recentRuns/activeRun to the active canvas and reset runtime scope on new workflows")
+	}
+	if !strings.Contains(canvasSrc, "batchDrawerBtn.hidden = onboarding || !hasBatchRunner;") {
+		t.Errorf("canvas.js must hide batchDrawerBtn whenever the active canvas has no batch_runner or novel_director node")
+	}
+
+	archRaw, err := fs.ReadFile(web.FS, "js/views/canvas-architect.js")
+	if err != nil {
+		t.Fatalf("read js/views/canvas-architect.js: %v", err)
+	}
+	archSrc := string(archRaw)
+	if !strings.Contains(archSrc, `state.activeBatchId = batchOwner?.batchId || "";`) {
+		t.Errorf("canvas-architect.js must clear state.activeBatchId when materializing a graph without a bound batch node")
+	}
+
+	batchRaw, err := fs.ReadFile(web.FS, "js/views/canvas-xhs-batch.js")
+	if err != nil {
+		t.Fatalf("read js/views/canvas-xhs-batch.js: %v", err)
+	}
+	batchSrc := string(batchRaw)
+	if !strings.Contains(batchSrc, "currentCanvasBatchFlavor") || !strings.Contains(batchSrc, "bFlavor !== flavor") {
+		t.Errorf("canvas-xhs-batch.js must filter recoverable batch banners by active canvas workflow flavor")
+	}
+	if strings.Contains(batchSrc, `if (!runnerNode && state.activeBatchId !== data.batch.id) return;`) {
+		t.Errorf("canvas-xhs-batch.js handleBatchSSE must require a bound runnerNode on the active canvas graph")
+	}
+}

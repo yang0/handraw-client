@@ -1029,15 +1029,10 @@ export async function renderCanvas(host, ctx, params = {}) {
 
   if (sessionCanvasState && (!requestedDocId || sessionCanvasState.docId === requestedDocId)) {
     state = sessionCanvasState;
-    // Merge fresh run records fetched on re-entry while keeping any tracked runs.
+    // Merge fresh run records fetched on re-entry into lookup map while keeping recentRuns scoped to THIS canvas (#392).
     if (!(state.runsById instanceof Map)) state.runsById = new Map();
+    if (!(state.ownedRunIds instanceof Set)) state.ownedRunIds = new Set();
     initialRuns.forEach((r) => { if (r?.id) state.runsById.set(r.id, r); });
-    state.recentRuns = initialRuns;
-    if (state.activeRun?.id && state.runsById.has(state.activeRun.id)) {
-      state.activeRun = state.runsById.get(state.activeRun.id);
-    } else if (!state.activeRun) {
-      state.activeRun = initialRuns[0] || null;
-    }
     // Reset transient drag/wiring flags on view remount.
     state.connectFrom = "";
     state.assistantBusy = false;
@@ -1102,8 +1097,9 @@ export async function renderCanvas(host, ctx, params = {}) {
       selectedOrdinals: new Set(),
       activeFieldTabs: new Map(),
       graph: freshGraph,
-      activeRun: initialRuns[0] || null,
-      recentRuns: initialRuns,
+      ownedRunIds: new Set(),
+      activeRun: null,
+      recentRuns: [],
       runsById,
       undoStack: [],
       redoStack: [],
@@ -1113,9 +1109,52 @@ export async function renderCanvas(host, ctx, params = {}) {
     shouldFetchRequestedDoc = Boolean(requestedDocId);
   }
 
+  function isRunOwnedByCurrentCanvas(r) {
+    if (!r?.id) return false;
+    if (state.ownedRunIds instanceof Set && state.ownedRunIds.has(r.id)) return true;
+    if ((state.graph?.nodes || []).some((n) => n.type === "output" && n.runId === r.id)) return true;
+    const gid = String(r.groupId || "").trim();
+    if (!gid) return false;
+    if (state.docId && gid === state.docId) return true;
+    if (state.workspaceKey && gid === state.workspaceKey) return true;
+    return false;
+  }
+
+  function syncScopedCanvasRuns() {
+    if (!(state.ownedRunIds instanceof Set)) state.ownedRunIds = new Set();
+    for (const n of (state.graph?.nodes || [])) {
+      if (n?.type === "output" && n.runId) state.ownedRunIds.add(n.runId);
+    }
+    const scoped = Array.from(state.runsById.values())
+      .filter((r) => isRunOwnedByCurrentCanvas(r))
+      .sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")));
+    state.recentRuns = scoped.slice(0, 16);
+    if (state.activeRun?.id && isRunOwnedByCurrentCanvas(state.activeRun) && state.runsById.has(state.activeRun.id)) {
+      state.activeRun = state.runsById.get(state.activeRun.id);
+    } else {
+      state.activeRun = state.recentRuns[0] || null;
+    }
+  }
+
+  function resetCanvasRuntimeScope() {
+    state.workspaceKey = uid("wf");
+    state.ownedRunIds = new Set();
+    state.recentRuns = [];
+    state.activeRun = null;
+    state.activeBatchId = "";
+    state.outputNodeId = "";
+    state.selectedOrdinals = new Set();
+    if (state.activePanel === "batch" || state.activePanel === "history" || state.activePanel === "preview") {
+      state.activePanel = "";
+    }
+  }
+
+  syncScopedCanvasRuns();
+
   function upsertRun(runObj) {
     if (!runObj?.id) return;
     state.runsById.set(runObj.id, runObj);
+    if (!isRunOwnedByCurrentCanvas(runObj)) return;
     const idx = state.recentRuns.findIndex((r) => r.id === runObj.id);
     if (idx >= 0) state.recentRuns[idx] = runObj;
     else state.recentRuns.unshift(runObj);
@@ -1156,6 +1195,9 @@ export async function renderCanvas(host, ctx, params = {}) {
 
     const batchNode = (state.graph.nodes || []).find((n) => (n.type === "batch_runner" || n.type === "novel_director") && n.batchId);
     state.activeBatchId = batchNode?.batchId || "";
+    state.ownedRunIds = new Set((state.graph.nodes || []).filter((n) => n.type === "output" && n.runId).map((n) => n.runId));
+    if (!batchNode && state.activePanel === "batch") state.activePanel = "";
+    syncScopedCanvasRuns();
   }
 
   function hydrateLoadedCanvasRuntime() {
@@ -2009,10 +2051,9 @@ export async function renderCanvas(host, ctx, params = {}) {
     }
     const data = typeof tpl.data === "string" ? JSON.parse(tpl.data) : (tpl.data || tpl);
     state.docId = "";
-    state.workspaceKey = uid("wf");
+    resetCanvasRuntimeScope();
     state.outputRelDir = "";
     state.outputDir = "";
-    state.activeBatchId = "";
     state.executed = false;
     state.name = tpl.name;
     state.nameManual = false;
@@ -2036,10 +2077,9 @@ export async function renderCanvas(host, ctx, params = {}) {
     }
     const data = typeof tpl.data === "string" ? JSON.parse(tpl.data) : (tpl.data || tpl);
     state.docId = "";
-    state.workspaceKey = uid("wf");
+    resetCanvasRuntimeScope();
     state.outputRelDir = "";
     state.outputDir = "";
-    state.activeBatchId = "";
     state.executed = false;
     state.name = tpl.name;
     state.nameManual = false;
@@ -2470,6 +2510,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     autoSaveExecutedCanvas: (...args) => autoSaveExecutedCanvas(...args),
     normalizeRefList,
     openRefPickerForList,
+    openCanvasById: (...args) => openCanvasDocById(...args),
     ensureNovelBibleReady: (dirNode, opts) => novelPromo?.ensureUpstreamBibleAssetsReady?.(dirNode, opts),
   });
 
@@ -2569,6 +2610,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     loadDocObj: (...args) => loadDocObj(...args),
     hydrateLoadedCanvasRuntime: (...args) => hydrateLoadedCanvasRuntime(...args),
     saveCanvas: (...args) => saveCanvas(...args),
+    resetCanvasRuntimeScope: () => resetCanvasRuntimeScope(),
     enterBlankManualCanvas,
     recordEdit: (...args) => recordEdit(...args),
     renderWorkspace: () => renderWorkspace(),
@@ -4967,6 +5009,11 @@ export async function renderCanvas(host, ctx, params = {}) {
               toast("助手未能解析出节点图，请换个描述重试");
               return;
             }
+            state.docId = "";
+            resetCanvasRuntimeScope();
+            state.outputRelDir = "";
+            state.outputDir = "";
+            state.executed = false;
             state.graph = ensurePostNode(normalizeGraphData({ nodes, edges }, catalog, recipes));
             state.assistantRecommendedStyles = normalizeRecommendedStyles(
               res.recommendedStyles || res.raw?.recommendedStyles,
@@ -5132,8 +5179,22 @@ export async function renderCanvas(host, ctx, params = {}) {
 
     const run = state.activeRun;
     if (!run) {
-      drawerBody.appendChild(el("p", { class: "muted" }, "当前画布暂无出图记录；先运行一次批量生成即可在此查看成品。"));
+      drawerBody.append(
+        el("p", { class: "muted", style: { lineHeight: "1.6", margin: "0" } }, "当前画布尚未生成图片；点击右上角「▶ 运行生成」后即可在此实时查看本次出图进度与成品。"),
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          style: { alignSelf: "flex-start", marginTop: "8px" },
+          onClick: () => ctx.go("works"),
+        }, "去「作品」查看历史全部记录 →")
+      );
       return;
+    }
+    const runImgs = Array.isArray(run.images) ? run.images : [];
+    const doneImgCnt = runImgs.filter((im) => im.status === "done").length;
+    const activeImgCnt = runImgs.filter((im) => im.status === "queued" || im.status === "running").length;
+    if (activeImgCnt > 0) {
+      drawerTitle.textContent = `🎨 本次生图进度 (${doneImgCnt}/${runImgs.length})`;
     }
     drawerBody.append(
       el("div", { class: "row", style: { justifyContent: "space-between", flexWrap: "wrap", gap: "6px" } },
@@ -5269,8 +5330,18 @@ export async function renderCanvas(host, ctx, params = {}) {
     viewSwitchBtn.textContent = guided ? "自由连线画布" : "引导视图";
     viewSwitchBtn.disabled = onboarding || (!guided && !canGuide());
     const hasBatchRunner = state.graph.nodes.some((n) => n.type === "batch_runner" || n.type === "novel_director");
+    const boundBatchIds = state.graph.nodes
+      .filter((n) => (n.type === "batch_runner" || n.type === "novel_director") && n.batchId)
+      .map((n) => n.batchId);
+    if (!hasBatchRunner) {
+      state.activeBatchId = "";
+      if (state.activePanel === "batch") state.activePanel = "";
+    } else if (state.activeBatchId && !boundBatchIds.includes(state.activeBatchId)) {
+      state.activeBatchId = boundBatchIds[0] || "";
+    }
     const isBatchOnly = hasBatchRunner && !state.graph.nodes.some((n) => n.type === "output");
-    batchDrawerBtn.hidden = onboarding || (!hasBatchRunner && !state.activeBatchId);
+    batchDrawerBtn.hidden = onboarding || !hasBatchRunner;
+    xhsBatch?.syncRecoverBannerVisibility?.();
     previewBtn.hidden = onboarding || isBatchOnly;
     viewSwitchBtn.hidden = onboarding || isBatchOnly;
     runAllBtn.hidden = onboarding;
@@ -5324,10 +5395,9 @@ export async function renderCanvas(host, ctx, params = {}) {
     // Archive the current chapter canvas first so its episodes & outputs are safely preserved in 📂 打开 (#328).
     await saveCanvas({ silent: true });
     state.docId = "";
-    state.workspaceKey = uid("wf");
+    resetCanvasRuntimeScope();
     state.outputRelDir = "";
     state.outputDir = "";
-    state.activeBatchId = "";
     state.executed = false;
     state.name = String(name || "").trim() || "小说连载·续章";
     state.nameManual = false;
@@ -5350,10 +5420,9 @@ export async function renderCanvas(host, ctx, params = {}) {
   function newCanvas() {
     canvasArchitect.resetForNewCanvas();
     state.docId = "";
-    state.workspaceKey = uid("wf");
+    resetCanvasRuntimeScope();
     state.outputRelDir = "";
     state.outputDir = "";
-    state.activeBatchId = "";
     state.executed = false;
     state.name = "未命名画布";
     state.nameManual = false;
@@ -6129,14 +6198,12 @@ export async function renderCanvas(host, ctx, params = {}) {
         }).catch(() => {});
       }
       const runObj = { ...res.run, images: res.images || [] };
+      if (!(state.ownedRunIds instanceof Set)) state.ownedRunIds = new Set();
+      state.ownedRunIds.add(runObj.id);
       upsertRun(runObj);
       state.activeRun = runObj;
       if (targetOut) targetOut.runId = runObj.id;
-      if (state.activePanel !== "history" && !state.graph.nodes.some((n) => n.type === "copy")) {
-        state.activePanel = "history";
-      } else if (state.activePanel === "assistant") {
-        state.activePanel = "";
-      }
+      state.activePanel = "history";
       renderWorkspace();
       void autoSaveExecutedCanvas({ reason: "generate_items" });
       toast(`已提交 ${items.length} 张组合生图（${effRes.toUpperCase()}）`);
@@ -6194,10 +6261,9 @@ export async function renderCanvas(host, ctx, params = {}) {
           style: { flexShrink: "0" },
           onClick: () => {
             state.docId = "";
-            state.workspaceKey = uid("wf");
+            resetCanvasRuntimeScope();
             state.outputRelDir = "";
             state.outputDir = "";
-            state.activeBatchId = "";
             state.executed = false;
             state.name = tpl.name;
             state.nameManual = false;
