@@ -669,6 +669,33 @@ export function applyBookBibleHydration(bNode, bookTitle, hydrated, { projectId 
   return false;
 }
 
+function isNonStoryPrefaceSegment(sg) {
+  if (!sg) return false;
+  const idx = Number(sg.index);
+  const title = String(sg.title || "").trim();
+  if (!title) return false;
+  if (/^第\s*[零一二三四五六七八九十百千万两〇0-9]+\s*[章回节集幕部]/.test(title)) return false;
+  if (idx === 0 && (/制作说明|版权|声明|简介|书友|藏书|整理|下载|内容提要|作品相关|前言|自序/.test(title) || (/^片段\s*0*1\b/.test(title) && Number(sg.runeCount || 0) < 900))) {
+    return true;
+  }
+  return false;
+}
+
+// Extract real chapter short label (e.g. "第一章", "第12章", "前言") from segment title so books
+// with a preface/copyright segment 0 never display Chapter 1 as "第 2 章" (#405).
+function formatSegmentShortLabel(sg, fallbackIdx = -1) {
+  const idx = Number.isFinite(Number(sg?.index)) ? Number(sg.index) : Number(fallbackIdx);
+  const title = String(sg?.title || "").trim();
+  if (title) {
+    const chMatch = title.match(/^(第\s*[零一二三四五六七八九十百千万两〇0-9]+\s*[章回节集幕部])/);
+    if (chMatch) return chMatch[1].replace(/\s+/g, "");
+    const specialMatch = title.match(/^(序章|序言|楔子|引子|前言|番外|尾声|后记)/);
+    if (specialMatch) return specialMatch[1];
+    if (isNonStoryPrefaceSegment(sg)) return "前言";
+  }
+  return idx >= 0 ? `第${idx + 1}章` : "本章";
+}
+
 function formatRuneCount(count) {
   const n = Math.max(0, Number(count) || 0);
   if (!n) return "0 字";
@@ -7840,7 +7867,8 @@ export function createNovelPromoController({
       const curChUnlocked = getCurrentChapterUnlockedEntries();
       const isBatchRunning = batchSession.active && batchSession.nodeId === bibleNode.id;
       const anyActive = counts.inFlightCnt > 0 || counts.waitingCnt > 0 || isBatchRunning;
-      const curChLabel = activeSegIdx >= 0 ? `第${activeSegIdx + 1}章` : "本章";
+      const activeSegObj = activeSegIdx >= 0 ? allSegs.find((s) => s.index === activeSegIdx) : null;
+      const curChLabel = activeSegIdx >= 0 ? formatSegmentShortLabel(activeSegObj, activeSegIdx) : "本章";
 
       let statusBadge = null;
       if (anyActive) {
@@ -7954,6 +7982,7 @@ export function createNovelPromoController({
           );
           const cls = "pc-cast-ch-pill"
             + (isCurView ? " is-active" : (isAnc ? " is-anchor" : (isInPlan ? " is-in-plan" : "")));
+          const shortSegLbl = formatSegmentShortLabel(sg, sg.index);
           chWrap.appendChild(el("button", {
             type: "button",
             class: cls,
@@ -7965,7 +7994,7 @@ export function createNovelPromoController({
               paintAll();
             },
           },
-            isCanvasCur ? `★ 第${sg.index + 1}章` : (isAnc ? `🔒 第${sg.index + 1}章` : `第${sg.index + 1}章`),
+            isCanvasCur ? `★ ${shortSegLbl}` : (isAnc ? `🔒 ${shortSegLbl}` : shortSegLbl),
             hasPlannedData && !isCurView ? el("span", { style: { fontSize: "9px", color: "var(--ok, #1d8f5b)" } }, "●") : null
           ));
         });
@@ -8320,7 +8349,9 @@ export function createNovelPromoController({
       const filtered = getFilteredEntries();
       if (!filtered.length) {
         const isUnplannedOtherCh = typeof viewScope === "number" && viewScope >= 0 && effBookId;
-        const segTitle = isUnplannedOtherCh ? (allSegs.find((s) => s.index === viewScope)?.title || `第 ${viewScope + 1} 章`) : "";
+        const viewSegObj = isUnplannedOtherCh ? allSegs.find((s) => s.index === viewScope) : null;
+        const segTitle = isUnplannedOtherCh ? (viewSegObj?.title || `第 ${viewScope + 1} 章`) : "";
+        const segShortLbl = isUnplannedOtherCh ? formatSegmentShortLabel(viewSegObj, viewScope) : "";
         mainGridEl.appendChild(el("div", { class: "xhs-studio-empty" },
           el("strong", { style: { fontSize: "15px" } },
             isUnplannedOtherCh ? `📖 ${segTitle} 尚未规划角色与场景设定` : "当前筛选下暂无设定卡片"
@@ -8335,7 +8366,7 @@ export function createNovelPromoController({
               type: "button",
               class: "btn btn-primary",
               onClick: () => { void plannerAdvisor.triggerScan(); },
-            }, isUnplannedOtherCh ? `✨ AI 规划第 ${viewScope + 1} 章起 3 章设定` : "✨ AI 规划默认 3 章设定") : null,
+            }, isUnplannedOtherCh ? `✨ AI 规划${segShortLbl}起 3 章设定` : "✨ AI 规划默认 3 章设定") : null,
             el("button", { type: "button", class: "btn", onClick: () => addNewAssetAndFocus("character") }, "＋ 新增人物"),
             el("button", { type: "button", class: "btn", onClick: () => addNewAssetAndFocus("prop") }, "＋ 新增道具"),
             el("button", { type: "button", class: "btn", onClick: () => addNewAssetAndFocus("scene") }, "＋ 新增场景")
@@ -10515,7 +10546,13 @@ export function createNovelPromoController({
       const sel = getSortedSelected();
       if (!sel.length) return -1;
       if (anchorMode === "none") return -1;
-      if (anchorMode === "auto") return sel[0] > 0 ? sel[0] - 1 : -1;
+      if (anchorMode === "auto") {
+        if (sel[0] <= 0) return -1;
+        const prevIdx = sel[0] - 1;
+        const prevSeg = allSegs.find((s) => s.index === prevIdx);
+        if (isNonStoryPrefaceSegment(prevSeg)) return -1;
+        return prevIdx;
+      }
       const n = Number(anchorMode);
       if (Number.isInteger(n) && n >= 0 && n < allSegs.length && !selectedSet.has(n)) return n;
       return -1;
@@ -10610,11 +10647,13 @@ export function createNovelPromoController({
       return opts;
     };
 
+    const formatSegIdxLabel = (idx) => formatSegmentShortLabel(allSegs.find((s) => s.index === idx), idx);
+
     const formatChapterSpan = (indices) => {
       const list = Array.isArray(indices) ? indices : [];
       if (!list.length) return "";
-      if (list.length <= 6) return `第 ${list.map((i) => i + 1).join("、")} 章`;
-      return `第 ${list[0] + 1}~${list[list.length - 1] + 1} 章（共 ${list.length} 章）`;
+      if (list.length <= 6) return list.map((i) => formatSegIdxLabel(i)).join("、");
+      return `${formatSegIdxLabel(list[0])}~${formatSegIdxLabel(list[list.length - 1])}（共 ${list.length} 章）`;
     };
 
     const runBatchScan = async () => {
@@ -11020,7 +11059,7 @@ export function createNovelPromoController({
             paintHeader();
             paintTopBar();
           },
-        }, `${isAnc ? "🔒" : ""}${sg.index + 1}${sg.produced || sg.adapted ? "✓" : (sg.decomposed ? "📝" : "")}`));
+        }, `${isAnc ? "🔒" : ""}${formatSegmentShortLabel(sg, sg.index)}${sg.produced || sg.adapted ? "✓" : (sg.decomposed ? "📝" : "")}`));
       });
 
       const quickDefault3Btn = el("button", {
@@ -11037,12 +11076,13 @@ export function createNovelPromoController({
         },
       }, "默认3章");
 
+      const activeSegShortLbl = activeSegIdx >= 0 ? formatSegIdxLabel(activeSegIdx) : "";
       const quickCurOnlyBtn = activeSegIdx >= 0 ? el("button", {
         type: "button",
         class: "pc-link-btn",
         style: { fontSize: "11px", flexShrink: "0" },
         disabled: scanning,
-        title: `只选中画布当前第 ${activeSegIdx + 1} 章`,
+        title: `只选中画布当前${activeSegShortLbl}`,
         onClick: () => {
           userCustomizedSegs = true;
           selectedSet = new Set([activeSegIdx]);
@@ -11050,7 +11090,7 @@ export function createNovelPromoController({
           paintHeader();
           paintTopBar();
         },
-      }, `仅第${activeSegIdx + 1}章`) : null;
+      }, `仅${activeSegShortLbl}`) : null;
 
       const quickNextBtn = el("button", {
         type: "button",
