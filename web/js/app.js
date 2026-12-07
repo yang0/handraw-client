@@ -4,31 +4,33 @@ import { openAutoPublishOnboardingDialog, startAutoShareTopbarSync } from "./aut
 import { initPalette } from "./palette.js";
 import { fallbackPluginIcon } from "./plugin-icons.js";
 import { mountPluginFrame } from "./plugins-host.js";
-import { renderHome } from "./views/home.js";
-import { renderAtlas } from "./views/atlas.js";
-import { renderStudio } from "./views/studio.js";
-import { renderChat } from "./views/chat.js";
-import { renderArticle } from "./views/article.js";
-import { renderCanvas } from "./views/canvas.js";
-import { renderWorks } from "./views/works.js";
-import { renderInspirations } from "./views/inspirations.js";
-import { renderPlugins } from "./views/plugins.js";
-import { renderSettings } from "./views/settings.js";
-import { openLayoutEditorModal, openStyleEditorModal } from "./views/resource-editor.js";
-import { openExtensionSubmitModal } from "./views/plugins-channels.js";
 import { openPrivacyConsentDialog } from "./consent.js";
 
+function lazyView(loader, exportName) {
+  let cachedFn = null;
+  return async (pane, ctx, params) => {
+    if (!cachedFn) {
+      const mod = await loader();
+      cachedFn = mod?.[exportName];
+      if (typeof cachedFn !== "function") {
+        throw new Error(`视图模块 ${exportName} 未就绪`);
+      }
+    }
+    return cachedFn(pane, ctx, params);
+  };
+}
+
 const VIEWS = {
-  home: renderHome,
-  atlas: renderAtlas,
-  create: renderStudio,
-  chat: renderChat,
-  article: renderArticle,
-  canvas: renderCanvas,
-  works: renderWorks,
-  inspirations: renderInspirations,
-  plugins: renderPlugins,
-  settings: renderSettings,
+  home: lazyView(() => import("./views/home.js"), "renderHome"),
+  atlas: lazyView(() => import("./views/atlas.js"), "renderAtlas"),
+  create: lazyView(() => import("./views/studio.js"), "renderStudio"),
+  chat: lazyView(() => import("./views/chat.js"), "renderChat"),
+  article: lazyView(() => import("./views/article.js"), "renderArticle"),
+  canvas: lazyView(() => import("./views/canvas.js"), "renderCanvas"),
+  works: lazyView(() => import("./views/works.js"), "renderWorks"),
+  inspirations: lazyView(() => import("./views/inspirations.js"), "renderInspirations"),
+  plugins: lazyView(() => import("./views/plugins.js"), "renderPlugins"),
+  settings: lazyView(() => import("./views/settings.js"), "renderSettings"),
 };
 
 const CORE_NAV = [
@@ -255,15 +257,19 @@ async function start() {
         try { qcPop.hidePopover(); } catch {}
       }
       if (action === "style") {
-        openStyleEditorModal({}, () => {
-          if (currentView === "atlas") go("atlas", { tab: "styles", group: "__mine" });
-          else if (currentView === "home") go("home");
-        });
+        void import("./views/resource-editor.js").then(({ openStyleEditorModal }) => {
+          openStyleEditorModal({}, () => {
+            if (currentView === "atlas") go("atlas", { tab: "styles", group: "__mine" });
+            else if (currentView === "home") go("home");
+          });
+        }).catch((e) => toast(e?.message || "打开画风编辑器失败"));
       } else if (action === "layout") {
-        openLayoutEditorModal({}, () => {
-          if (currentView === "atlas") go("atlas", { tab: "layouts", group: "mine" });
-          else if (currentView === "home") go("home");
-        });
+        void import("./views/resource-editor.js").then(({ openLayoutEditorModal }) => {
+          openLayoutEditorModal({}, () => {
+            if (currentView === "atlas") go("atlas", { tab: "layouts", group: "mine" });
+            else if (currentView === "home") go("home");
+          });
+        }).catch((e) => toast(e?.message || "打开图型编辑器失败"));
       } else if (action === "create") {
         go("create");
       }
@@ -611,7 +617,7 @@ async function start() {
       return;
     }
 
-    const renderer = VIEWS[currentView] || renderHome;
+    const renderer = VIEWS[currentView] || VIEWS.home;
     try {
       await renderer(nextPane, ctx, currentParams);
       commitPane();
@@ -642,6 +648,7 @@ async function start() {
       queue: Boolean(a.queue || b.queue),
       update: Boolean(a.update || b.update),
       cached: Boolean(a.cached && b.cached),
+      local: Boolean(a.local && b.local),
     };
   }
 
@@ -652,6 +659,7 @@ async function start() {
       queue: opts.queue !== false,
       update: opts.update !== false,
       cached: Boolean(opts.cached),
+      local: Boolean(opts.local),
     };
     if (topbarInFlight) {
       topbarPendingOpts = mergeTopbarOpts(topbarPendingOpts, normalized);
@@ -677,12 +685,12 @@ async function start() {
     }
   }
 
-  async function doRefreshTopbar({ account = true, balance = true, queue: wantQueue = true, update: wantUpdate = true, cached = false } = {}) {
+  async function doRefreshTopbar({ account = true, balance = true, queue: wantQueue = true, update: wantUpdate = true, cached = false, local = false } = {}) {
     const mySeq = ++topbarSeq;
     const startedAt = Date.now();
-    const qSuffix = cached ? "?cached=1" : "";
-    // #255 & #276: scope each refresh to only the slices that actually changed
-    // so job/run SSE events never storm /api/auth/me or /api/economy.
+    const qSuffix = local ? "?local=1" : (cached ? "?cached=1" : "");
+    // #255 & #276 & #391: scope each refresh to only the slices that actually changed
+    // and support instant local SQLite snapshots (?local=1) on cold start.
     const [accRes, bal, queue, upd] = await Promise.all([
       account ? api("GET", `/api/account${qSuffix}`).catch(() => null) : Promise.resolve(undefined),
       balance ? api("GET", `/api/account/balance${qSuffix}`).catch(() => null) : Promise.resolve(undefined),
@@ -714,7 +722,7 @@ async function start() {
             try { ecoPop.hidePopover(); } catch {}
           }
           clear(ecoPop);
-        } else if (bal !== undefined && bal !== null) {
+        } else if (bal !== undefined && bal !== null && !(bal.localCache && !bal.economy)) {
           const eco = parseEconomy({ ...bal, loggedIn: true });
           const pillText = formatEconomyPillText(eco);
           const ecoSig = JSON.stringify([pillText, Boolean(eco.hasData), Boolean(eco.offline), eco.cashCents, eco.points, eco.freeRemaining, eco.checkin?.checkedInToday, eco.checkin?.monthCount, siteBase]);
@@ -1082,7 +1090,9 @@ async function start() {
 
   settingsNavBtn?.addEventListener("click", () => go("settings"));
   document.getElementById("btn-submit-plugin")?.addEventListener("click", () => {
-    openExtensionSubmitModal(ctx, { channel: "plugin", role: "recommend" });
+    void import("./views/plugins-channels.js")
+      .then(({ openExtensionSubmitModal }) => openExtensionSubmitModal(ctx, { channel: "plugin", role: "recommend" }))
+      .catch((e) => toast(e?.message || "打开提交窗口失败"));
   });
   document.getElementById("btn-account")?.addEventListener("click", () => {
     if (!isLoggedIn()) {
@@ -1221,10 +1231,14 @@ async function start() {
   connectEvents();
   initPalette(ctx);
   startAutoShareTopbarSync();
-  await refreshNav();
-  await refreshTopbar();
+  // #391: Paint local navigation + persisted SQLite topbar snapshot + initial view
+  // immediately without blocking on remote website login/balance timeouts.
+  const [, , pendingDL] = await Promise.all([
+    refreshNav(),
+    refreshTopbar({ local: true }),
+    api("GET", "/api/deeplink/pending").catch(() => null),
+  ]);
 
-  const pendingDL = await api("GET", "/api/deeplink/pending").catch(() => null);
   const qView = new URLSearchParams(location.search).get("view");
   const rawInitial = (location.hash && location.hash.slice(1)) || qView || "home";
   if (pendingDL?.pending && await applyDeepLinkIntent(pendingDL.pending)) {
@@ -1236,6 +1250,10 @@ async function start() {
   } else {
     await go(rawInitial);
   }
+  window.__handrawBooted = true;
+
+  // Reconcile live account & economy in the background without blocking UI interaction.
+  void refreshTopbar({ account: true, balance: true, queue: false, update: false, cached: false });
 
   if (!settRes.settings?.privacyConsentVersion) {
     await openPrivacyConsentDialog(settRes.settings || {}, {

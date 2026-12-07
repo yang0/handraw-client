@@ -117,6 +117,41 @@
 
   <div id="toast-region" class="toast-region" aria-live="polite"></div>
 
-  <script type="module" src="/js/app.js"></script>
+  <script>
+    (function () {
+      function showBootFallback(detail) {
+        if (window.__handrawBooted) return;
+        var main = document.getElementById("main");
+        if (!main || main.children.length > 0) return;
+        var card = document.createElement("div");
+        card.className = "card col";
+        card.style.margin = "24px";
+        card.style.maxWidth = "560px";
+        card.style.gap = "10px";
+        var title = document.createElement("strong");
+        title.textContent = "客户端界面初始化遇到异常";
+        var desc = document.createElement("span");
+        desc.className = "muted";
+        desc.textContent = detail || "前端入口脚本未能完成加载，请点击重新加载恢复。";
+        var btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "btn btn-sm btn-primary";
+        btn.style.alignSelf = "flex-start";
+        btn.textContent = "重新加载界面";
+        btn.onclick = function () { location.reload(); };
+        card.appendChild(title);
+        card.appendChild(desc);
+        card.appendChild(btn);
+        main.appendChild(card);
+      }
+      window.addEventListener("error", function (ev) {
+        if (window.__handrawBooted) return;
+        var msg = (ev && (ev.message || (ev.error && ev.error.message))) || "";
+        if (msg) setTimeout(function () { showBootFallback(msg); }, 120);
+      });
+      window.__handrawBootFallback = showBootFallback;
+    })();
+  </script>
+  <script type="module" src="/js/app.js" onerror="window.__handrawBootFallback && window.__handrawBootFallback('无法加载 /js/app.js')"></script>
 </body>
 </html>

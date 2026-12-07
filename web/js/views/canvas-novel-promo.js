@@ -10027,11 +10027,6 @@ export function createNovelPromoController({
         if (typeof saveCanvas === "function" && state.docId) {
           void saveCanvas({ silent: true, auto: true });
         }
-        if (launchAfter && typeof onAppliedAndRun === "function") {
-          toast(`✅ 已写入全书总库并启动连跑：${res?.appliedChapters || finalSegs.length} 章造型调度（新增 ${res?.addedLooks || 0} 套造型 · ${res?.addedAssets || 0} 项资产）`);
-          if (typeof onCloseStudio === "function") onCloseStudio();
-          onAppliedAndRun(finalSegs);
-        } else {
         if (launchAfter && typeof runCbRef === "function") {
           toast(`✅ 已写入设定并启动连跑：${res?.appliedChapters || finalSegs.length} 章造型调度（新增 ${res?.addedLooks || 0} 套造型 · ${res?.addedAssets || 0} 项资产）`);
           plan = null;

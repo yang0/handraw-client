@@ -747,7 +747,7 @@ func (s *Server) executeNovelAnalyze(ctx context.Context, req novelAnalyzeParams
 			epCount = 15
 		}
 	}
-	defImages := clampBatchImageCount(req.DefaultImageCount, 8)
+	defImages := clampNovelImageCount(req.DefaultImageCount, 8)
 	pov := NormalizeNovelPOV(req.NarrativePOV)
 	adaptStyle := NormalizeNovelAdaptStyle(req.AdaptStyle)
 	sampled := sampleNovelTextForAnalysis(rawText, splitMode, epCount)
@@ -1027,7 +1027,7 @@ func (s *Server) executeNovelAnalyze(ctx context.Context, req novelAnalyzeParams
 		if excerpt == "" && epCount == 1 {
 			excerpt = firstNRunes(rawText, 600)
 		}
-		cnt := clampBatchImageCount(ep.ImageCount, defImages)
+		cnt := clampNovelImageCount(ep.ImageCount, defImages)
 		if !imgAuto && ep.ImageCount <= 0 {
 			cnt = defImages
 		}
@@ -1062,7 +1062,7 @@ func (s *Server) executeNovelAnalyze(ctx context.Context, req novelAnalyzeParams
 			Status:        "pending",
 		})
 	}
-	avgImgs := clampBatchImageCount((imgSum+len(episodes)/2)/len(episodes), defImages)
+	avgImgs := clampNovelImageCount((imgSum+len(episodes)/2)/len(episodes), defImages)
 	pacingReason := strings.TrimSpace(parsed.PacingReason)
 	if pacingReason == "" && (epAuto || imgAuto) {
 		pacingReason = fmt.Sprintf("AI 结合原文约 %d 字的剧情节点，推荐拆为 %d 集、平均每集 %d 张图", runeLen, len(episodes), avgImgs)
@@ -1517,7 +1517,7 @@ func canonicalizeAssetIDs(raw []string, validIDs map[string]string, max int) []s
 
 func (r *XHSBatchRunner) planNovelPromoSlides(ctx context.Context, b *XHSBatchDoc, idx int) ([]BatchSlidePlan, string, string, error) {
 	it := b.Items[idx]
-	count := clampBatchImageCount(it.ImageCount, clampBatchImageCount(b.Persona.DefaultImageCount, 8))
+	count := clampNovelImageCount(it.ImageCount, clampNovelImageCount(b.Persona.DefaultImageCount, 8))
 	strategy := NormalizeFormatStrategy(b.FormatStrategy)
 	fixedStyle, styleReason, aiCands := r.resolveDeterministicStyle(ctx, b, idx)
 	validLayouts := r.validLayoutMap(ctx)

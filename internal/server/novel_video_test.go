@@ -2400,8 +2400,8 @@ func TestCrossChapterBibleBatchAdviseSemanticOutfitInference(t *testing.T) {
 
 func TestFastOpeningThreePagesPacingWithStrictAudioVisualSync(t *testing.T) {
 	// 1. Storyboard capacity & fast-hook opening layouts (#387)
-	if got := clampBatchImageCount(14, 8); got != 14 {
-		t.Fatalf("expected clampBatchImageCount(14, 8)=14, got %d", got)
+	if got := clampNovelImageCount(14, 8); got != 14 {
+		t.Fatalf("expected clampNovelImageCount(14, 8)=14, got %d", got)
 	}
 	for idx := 1; idx < 3; idx++ {
 		lay := defaultLayoutForNovelVisualKind("comic_panel", FormatStrategyHybridPromo, "", idx, 9)

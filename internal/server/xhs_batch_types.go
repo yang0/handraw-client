@@ -1500,6 +1500,22 @@ func clampBatchImageCount(n, fallback int) int {
 		n = fallback
 	}
 	if n <= 0 {
+		n = 6
+	}
+	if n < 1 {
+		return 1
+	}
+	if n > 12 {
+		return 12
+	}
+	return n
+}
+
+func clampNovelImageCount(n, fallback int) int {
+	if n <= 0 {
+		n = fallback
+	}
+	if n <= 0 {
 		n = 8
 	}
 	if n < 1 {
@@ -1601,7 +1617,11 @@ func normalizeBatchDoc(b *XHSBatchDoc) {
 	if strings.TrimSpace(b.CopyConfig.Tone) == "" {
 		b.CopyConfig.Tone = firstStr(b.Persona.Tone, "干货种草")
 	}
+	isNovel := b.WorkflowKind == WorkflowKindNovelPromo
 	defCount := clampBatchImageCount(b.Persona.DefaultImageCount, 6)
+	if isNovel {
+		defCount = clampNovelImageCount(b.Persona.DefaultImageCount, 8)
+	}
 	b.Persona.DefaultImageCount = defCount
 	for i := range b.Items {
 		it := &b.Items[i]
@@ -1619,7 +1639,11 @@ func normalizeBatchDoc(b *XHSBatchDoc) {
 		it.Suspense = strings.TrimSpace(it.Suspense)
 		it.StyleOverride = strings.TrimSpace(it.StyleOverride)
 		it.ResolvedStyle = strings.TrimSpace(it.ResolvedStyle)
-		it.ImageCount = clampBatchImageCount(it.ImageCount, defCount)
+		if isNovel {
+			it.ImageCount = clampNovelImageCount(it.ImageCount, defCount)
+		} else {
+			it.ImageCount = clampBatchImageCount(it.ImageCount, defCount)
+		}
 		for sIdx := range it.PlanSlides {
 			it.PlanSlides[sIdx].CharacterIDs = cleanStringList(it.PlanSlides[sIdx].CharacterIDs, 6)
 			it.PlanSlides[sIdx].PropIDs = cleanStringList(it.PlanSlides[sIdx].PropIDs, 4)

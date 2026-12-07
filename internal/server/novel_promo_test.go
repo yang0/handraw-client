@@ -849,7 +849,7 @@ func TestNovelAnalyzeAIRecommendedEpisodeAndImageCounts(t *testing.T) {
 		PacingReason            string           `json:"pacingReason"`
 	}
 	_ = json.Unmarshal(rr.Body.Bytes(), &out)
-	if !strings.Contains(capturedPrompt, "AI 智能推荐集数") || !strings.Contains(capturedPrompt, "AI 按每集戏份智能推荐张数") {
+	if !strings.Contains(capturedPrompt, "AI 智能推荐集数") || !strings.Contains(capturedPrompt, "智能推荐张数") {
 		t.Fatalf("expected AI recommendation prompts sent to LLM, got: %s", capturedPrompt)
 	}
 	if out.RecommendedEpisodeCount != 3 || len(out.Episodes) != 3 || out.Episodes[2].ImageCount != 9 || out.PacingReason == "" {

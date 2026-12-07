@@ -121,6 +121,47 @@ func (s *Server) invalidateBalanceCache() {
 	s.cacheMu.Unlock()
 }
 
+// peekCachedSiteMe checks only the in-memory /api/auth/me cache without making
+// any network calls (#391).
+func (s *Server) peekCachedSiteMe(maxAge time.Duration) (map[string]any, error) {
+	if s.Site == nil || !s.Site.LoggedIn() {
+		return nil, site.ErrNotLoggedIn
+	}
+	if maxAge <= 0 {
+		return nil, site.ErrNotLoggedIn
+	}
+	key := s.siteCacheScopeKey(siteMeCacheKeyPrefix)
+	s.cacheMu.Lock()
+	ent, ok := s.cache[key]
+	s.cacheMu.Unlock()
+	if ok && time.Since(ent.at) < maxAge && len(ent.data) > 0 {
+		var out map[string]any
+		if json.Unmarshal(ent.data, &out) == nil && len(out) > 0 {
+			return out, nil
+		}
+	}
+	return nil, site.ErrNotLoggedIn
+}
+
+// peekCachedSiteEconomy checks only the in-memory /api/economy cache without
+// making any network calls (#391).
+func (s *Server) peekCachedSiteEconomy(maxAge time.Duration) (json.RawMessage, error) {
+	if s.Site == nil || !s.Site.LoggedIn() {
+		return nil, site.ErrNotLoggedIn
+	}
+	if maxAge <= 0 {
+		return nil, site.ErrNotLoggedIn
+	}
+	key := s.siteCacheScopeKey(siteEconomyCacheKeyPrefix)
+	s.cacheMu.Lock()
+	ent, ok := s.cache[key]
+	s.cacheMu.Unlock()
+	if ok && time.Since(ent.at) < maxAge && len(ent.data) > 0 {
+		return append(json.RawMessage(nil), ent.data...), nil
+	}
+	return nil, site.ErrNotLoggedIn
+}
+
 // cachedSiteMe returns /api/auth/me using a short-lived in-memory cache scoped
 // to siteBase + tokenFingerprint when maxAge > 0 (#276).
 func (s *Server) cachedSiteMe(ctx context.Context, maxAge time.Duration) (map[string]any, error) {
@@ -198,6 +239,31 @@ func (s *Server) account(w http.ResponseWriter, r *http.Request) (any, error) {
 			"skillDetected":  skillFound,
 			"skillUsername":  skillUser,
 			"siteBase":       s.Site.Base(),
+		}, nil
+	}
+	if r.URL.Query().Get("local") == "1" {
+		if me, err := s.peekCachedSiteMe(siteMeSyncCacheTTL); err == nil && len(me) > 0 {
+			return map[string]any{
+				"loggedIn":      true,
+				"localCache":    true,
+				"user":          me,
+				"skillDetected": skillFound,
+				"skillUsername": skillUser,
+				"siteBase":      s.Site.Base(),
+			}, nil
+		}
+		var cached map[string]any
+		_ = s.DB.GetKV("account_user", &cached)
+		if cached == nil {
+			cached = map[string]any{}
+		}
+		return map[string]any{
+			"loggedIn":      true,
+			"localCache":    true,
+			"user":          cached,
+			"skillDetected": skillFound,
+			"skillUsername": skillUser,
+			"siteBase":      s.Site.Base(),
 		}, nil
 	}
 	meCtx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
@@ -713,6 +779,28 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) (any, error) {
 func (s *Server) balance(w http.ResponseWriter, r *http.Request) (any, error) {
 	if !s.Site.LoggedIn() {
 		return map[string]any{"loggedIn": false}, nil
+	}
+	if r.URL.Query().Get("local") == "1" {
+		if raw, err := s.peekCachedSiteEconomy(siteMeSyncCacheTTL); err == nil && hasNonEmptyJSONObject(raw) {
+			return map[string]any{
+				"loggedIn":   true,
+				"localCache": true,
+				"economy":    raw,
+			}, nil
+		}
+		var cached json.RawMessage
+		if s.DB.GetKV("balance_cache", &cached) == nil && hasNonEmptyJSONObject(cached) {
+			return map[string]any{
+				"loggedIn":   true,
+				"localCache": true,
+				"economy":    cached,
+			}, nil
+		}
+		return map[string]any{
+			"loggedIn":    true,
+			"localCache":  true,
+			"unavailable": true,
+		}, nil
 	}
 	ecoCtx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
