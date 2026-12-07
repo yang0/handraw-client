@@ -7260,6 +7260,8 @@ export function createNovelPromoController({
     let showOffStageInOnstage = false;
     let highlightedCardKey = focusKind && focusId ? `${focusKind}:${focusId}` : "";
     let savingBible = false;
+    let voiceDesignBusy = false;
+    let postApplyGuide = null; // { chapterLabel, addedAssets, addedLooks } shown right after applying a plan (#409)
     let closed = false;
 
     const overlay = el("div", {
@@ -7810,7 +7812,7 @@ export function createNovelPromoController({
           if (!getFilteredEntries().length) paintMainCards();
         }
       },
-      onApplied: ({ savedProj, finalSegs, launchAfter }) => {
+      onApplied: ({ savedProj, res, finalSegs, launchAfter, afterAction = "none" }) => {
         if (savedProj?.id) {
           projectsById.set(savedProj.id, savedProj);
           if (bookOverview) {
@@ -7823,11 +7825,116 @@ export function createNovelPromoController({
           return;
         }
         if (!closed) {
+          // Auto-focus the first newly planned chapter so newly added characters/props/scenes are immediately visible (#409)!
+          if (Array.isArray(finalSegs) && finalSegs.length > 0) {
+            const curInPlanned = typeof viewScope === "number" && finalSegs.includes(viewScope);
+            if (!curInPlanned) {
+              viewScope = Number(finalSegs[0]);
+              if (activeSegIdx < 0 || !finalSegs.includes(activeSegIdx)) {
+                activeSegIdx = Number(finalSegs[0]);
+              }
+            }
+          }
+          const focusSegObj = typeof viewScope === "number" ? allSegs.find((s) => s.index === viewScope) : null;
+          postApplyGuide = {
+            chapterLabel: typeof viewScope === "number" ? formatSegmentShortLabel(focusSegObj, viewScope) : "本章",
+            addedAssets: Number(res?.addedAssets || 0),
+            addedLooks: Number(res?.addedLooks || 0),
+          };
           allPage = 1;
+          plannerAdvisor.syncContext({ overview: bookOverview, allSegs, activeSegIdx, viewScope });
           paintAll();
+
+          if (afterAction === "images_and_voices") {
+            const targets = getCurrentChapterUnlockedEntries().length
+              ? getCurrentChapterUnlockedEntries()
+              : getFilteredEntries().filter((e) => !e.hasRef);
+            if (targets.length > 0) {
+              void triggerBatchAssetSheets(bibleNode, targets);
+            }
+            void runStudioAIDesignVoices({ forceOverwrite: false, silentNoop: true });
+          }
         }
       },
     });
+
+    const runStudioAIDesignVoices = async ({ forceOverwrite = false, silentNoop = false } = {}) => {
+      const studioChars = bibleNode.characters || [];
+      if (!studioChars.length) {
+        if (!silentNoop) toast("当前暂无角色卡片，请先采纳 AI 规划结果或手动添加角色");
+        return;
+      }
+      const studioUnvoiced = studioChars.filter((c) => !isCharacterVoiceConfigured(c));
+      if (!forceOverwrite && studioUnvoiced.length === 0) {
+        if (!silentNoop) toast("全部角色均已设定声线");
+        return;
+      }
+      if (forceOverwrite && !window.confirm("当前全部角色均已设定声线，确定要让 AI 重新覆盖设计吗？（如只想重设单个角色，请点该角色卡片上的「↻ AI 重设」）")) {
+        return;
+      }
+      if (voiceDesignBusy) return;
+      voiceDesignBusy = true;
+      paintHeader();
+      if (settingsExpanded) paintSubHeader();
+      try {
+        const sNode = (state.graph?.nodes || []).find((n) => n.type === "novel_source");
+        const vNode = (state.graph?.nodes || []).find((n) => n.type === "novel_video");
+        const res = await aiDesignNovelVoices({
+          target: "all",
+          bible: buildNovelBibleFromNode(bibleNode, sNode, null),
+          sampleText: sNode?.novelText || "",
+          currentNarratorVoiceId: bibleNode.narratorVoiceId || vNode?.narratorVoiceId || "",
+          currentNarratorVoicePrompt: bibleNode.narratorVoicePrompt || vNode?.narratorVoicePrompt || "",
+        });
+        let cnt = 0;
+        let skipped = 0;
+        (res?.characters || []).forEach((dc) => {
+          const ch = (bibleNode.characters || []).find((c) => c.id === dc.id || c.name === dc.name);
+          if (!ch) return;
+          if (!forceOverwrite && isCharacterVoiceConfigured(ch)) {
+            skipped++;
+            return;
+          }
+          if (dc.voiceId) ch.voiceId = dc.voiceId;
+          if (dc.voicePrompt) ch.voicePrompt = dc.voicePrompt;
+          if (dc.auditionLine) ch.auditionLine = dc.auditionLine;
+          cnt++;
+        });
+        const narrAlreadySet = bibleNode.narratorMode === "character"
+          || Boolean(String(bibleNode.narratorVoicePrompt || "").trim() || String(bibleNode.narratorVoiceId || "").trim());
+        if (res?.narrator && !narrAlreadySet) {
+          if (res.narrator.voiceId) bibleNode.narratorVoiceId = res.narrator.voiceId;
+          if (res.narrator.voicePrompt) bibleNode.narratorVoicePrompt = res.narrator.voicePrompt;
+          if (res.narrator.auditionLine) bibleNode.narratorAuditionLine = res.narrator.auditionLine;
+          if (vNode) {
+            vNode.narratorVoiceId = bibleNode.narratorVoiceId;
+            vNode.narratorVoicePrompt = bibleNode.narratorVoicePrompt;
+            vNode.narratorAuditionLine = bibleNode.narratorAuditionLine;
+          }
+        }
+        recordEdit(false);
+        if (typeof autoSaveExecutedCanvas === "function") {
+          void autoSaveExecutedCanvas({ reason: "voice_cast", triggerAIName: false });
+        }
+        scheduleVoiceVaultSync(bibleNode);
+        if (!closed) {
+          paintHeader();
+          if (settingsExpanded) paintSubHeader();
+          paintMainCards();
+        }
+        toast(skipped > 0
+          ? `✨ 已为 ${cnt} 名未配声角色设计声线（已保护跳过 ${skipped} 名已设角色）`
+          : `✨ 已由 AI 完成 ${cnt} 名角色专属声线设计！点每个角色「🔊 试听」即可试听`);
+      } catch (e) {
+        toast(e?.message || "AI 设计声线失败");
+      } finally {
+        voiceDesignBusy = false;
+        if (!closed) {
+          paintHeader();
+          if (settingsExpanded) paintSubHeader();
+        }
+      }
+    };
 
     const loadWorkbenchOverview = async () => {
       if (!effBookId) {
@@ -7889,6 +7996,15 @@ export function createNovelPromoController({
         statusBadge
       );
 
+      const studioCharsHead = bibleNode.characters || [];
+      const studioUnvoicedHead = studioCharsHead.filter((c) => !isCharacterVoiceConfigured(c));
+      const viewUnlockedFallback = curChUnlocked.length > 0
+        ? curChUnlocked
+        : getFilteredEntries().filter((e) => !e.hasRef);
+      const batchTargetLabel = curChUnlocked.length > 0
+        ? `🚀 补齐${curChLabel}定妆图 (${curChUnlocked.length} 张)`
+        : `🚀 补齐待锁图 (${viewUnlockedFallback.length} 张)`;
+
       const rightGroup = el("div", { class: "xhs-studio-head-right" },
         el("button", {
           type: "button",
@@ -7914,6 +8030,20 @@ export function createNovelPromoController({
           title: "保存当前角色与场景设定到跨画布复用库 (Ctrl/Cmd+S)",
           onClick: () => { void saveBibleToLibrary(); },
         }, savingBible ? "保存中…" : "💾 保存设定集") : null,
+        studioCharsHead.length > 0 ? el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          disabled: voiceDesignBusy,
+          style: studioUnvoicedHead.length > 0
+            ? { color: "var(--accent)", borderColor: "color-mix(in srgb, var(--accent) 48%, var(--line))", fontWeight: "600" }
+            : {},
+          title: studioUnvoicedHead.length > 0
+            ? `一键为 ${studioUnvoicedHead.length} 名未配声角色由 AI 自动设计专属声线与试听台词（不覆盖已设声线）(#409)`
+            : "全员已配声；点击可确认是否重设全部声线",
+          onClick: () => { void runStudioAIDesignVoices({ forceOverwrite: studioUnvoicedHead.length === 0 }); },
+        }, voiceDesignBusy
+          ? "⏳ 配声中…"
+          : (studioUnvoicedHead.length > 0 ? `🎙️ AI 补配声线 (${studioUnvoicedHead.length})` : "🎙️ 全员已配声")) : null,
         isBatchRunning
           ? el("span", { class: "badge badge-accent mono", style: { padding: "5px 10px" } },
               `进度 ${batchSession.completed}/${batchSession.total}${counts.waitingCnt > 0 ? ` · 待出 ${counts.waitingCnt}` : ""}`
@@ -7926,13 +8056,13 @@ export function createNovelPromoController({
               onClick: () => stopBatchPendingQueue(),
             }, `⏸ 停止排队 (${batchSession.pending.length})`)
           : null,
-        (!isBatchRunning && curChUnlocked.length > 0)
+        (!isBatchRunning && viewUnlockedFallback.length > 0)
           ? el("button", {
               type: "button",
               class: "btn btn-sm btn-primary",
-              title: `默认仅补齐当前章节（${curChLabel}）的 ${curChUnlocked.length} 张未锁图定妆照，不浪费额度绘制未来章节；其他章节可点卡片单独生成 (#386)`,
-              onClick: () => { void triggerBatchAssetSheets(bibleNode, curChUnlocked); },
-            }, `🚀 补齐${curChLabel}定妆图 (${curChUnlocked.length} 张)`)
+              title: `一键批量补齐 ${viewUnlockedFallback.length} 张未锁图的人物/道具/场景定妆基准图 (#386, #409)`,
+              onClick: () => { void triggerBatchAssetSheets(bibleNode, viewUnlockedFallback); },
+            }, batchTargetLabel)
           : ((!isBatchRunning && (bibleNode.characters?.length || bibleNode.props?.length || bibleNode.scenes?.length))
               ? el("button", {
                   type: "button",
@@ -8223,73 +8353,15 @@ export function createNovelPromoController({
         ? el("button", {
             type: "button",
             class: "btn btn-sm",
+            disabled: voiceDesignBusy,
             style: { color: "var(--accent)", borderColor: "color-mix(in srgb, var(--accent) 42%, var(--line))" },
             title: studioUnvoiced.length > 0
               ? `仅为尚未设定声线的 ${studioUnvoiced.length} 名角色由 AI 自动设计声线，绝不覆盖已设定的角色与旁白`
               : "全部角色均已设定声线；点击可确认是否让 AI 重新覆盖设计",
-            onClick: async () => {
-              const forceOverwrite = studioUnvoiced.length === 0;
-              if (forceOverwrite && !window.confirm("当前全部角色均已设定声线，确定要让 AI 重新覆盖设计吗？（如只想重设单个角色，请点该角色卡片上的「↻ AI 重设」）")) {
-                return;
-              }
-              const orig = aiVoicesStudioBtn.textContent;
-              aiVoicesStudioBtn.disabled = true;
-              aiVoicesStudioBtn.textContent = "⏳ AI 设计声线中…";
-              try {
-                const sNode = (state.graph?.nodes || []).find((n) => n.type === "novel_source");
-                const vNode = (state.graph?.nodes || []).find((n) => n.type === "novel_video");
-                const res = await aiDesignNovelVoices({
-                  target: "all",
-                  bible: buildNovelBibleFromNode(bibleNode, sNode, null),
-                  sampleText: sNode?.novelText || "",
-                  currentNarratorVoiceId: bibleNode.narratorVoiceId || vNode?.narratorVoiceId || "",
-                  currentNarratorVoicePrompt: bibleNode.narratorVoicePrompt || vNode?.narratorVoicePrompt || "",
-                });
-                let cnt = 0;
-                let skipped = 0;
-                (res?.characters || []).forEach((dc) => {
-                  const ch = (bibleNode.characters || []).find((c) => c.id === dc.id || c.name === dc.name);
-                  if (!ch) return;
-                  if (!forceOverwrite && isCharacterVoiceConfigured(ch)) {
-                    skipped++;
-                    return;
-                  }
-                  if (dc.voiceId) ch.voiceId = dc.voiceId;
-                  if (dc.voicePrompt) ch.voicePrompt = dc.voicePrompt;
-                  if (dc.auditionLine) ch.auditionLine = dc.auditionLine;
-                  cnt++;
-                });
-                // Never overwrite existing narrator voice either!
-                const narrAlreadySet = bibleNode.narratorMode === "character"
-                  || Boolean(String(bibleNode.narratorVoicePrompt || "").trim() || String(bibleNode.narratorVoiceId || "").trim());
-                if (res?.narrator && !narrAlreadySet) {
-                  if (res.narrator.voiceId) bibleNode.narratorVoiceId = res.narrator.voiceId;
-                  if (res.narrator.voicePrompt) bibleNode.narratorVoicePrompt = res.narrator.voicePrompt;
-                  if (res.narrator.auditionLine) bibleNode.narratorAuditionLine = res.narrator.auditionLine;
-                  if (vNode) {
-                    vNode.narratorVoiceId = bibleNode.narratorVoiceId;
-                    vNode.narratorVoicePrompt = bibleNode.narratorVoicePrompt;
-                    vNode.narratorAuditionLine = bibleNode.narratorAuditionLine;
-                  }
-                }
-                recordEdit(false);
-                if (typeof autoSaveExecutedCanvas === "function") {
-                  void autoSaveExecutedCanvas({ reason: "voice_cast", triggerAIName: false });
-                }
-                scheduleVoiceVaultSync(bibleNode);
-                paintSubHeader();
-                paintMainCards();
-                toast(skipped > 0
-                  ? `✨ 已为 ${cnt} 名未配声角色设计声线（已保护跳过 ${skipped} 名已设角色）`
-                  : `✨ 已由 AI 完成 ${cnt} 名角色专属声线设计！点每个角色「🔊 试听」即可试听`);
-              } catch (e) {
-                toast(e?.message || "AI 设计声线失败");
-              } finally {
-                aiVoicesStudioBtn.disabled = false;
-                aiVoicesStudioBtn.textContent = orig;
-              }
-            },
-          }, studioUnvoiced.length > 0 ? `🎙️ AI 补配声线 (${studioUnvoiced.length})` : "✓ 全员已配声 (↻重设)")
+            onClick: () => { void runStudioAIDesignVoices({ forceOverwrite: studioUnvoiced.length === 0 }); },
+          }, voiceDesignBusy
+            ? "⏳ AI 设计声线中…"
+            : (studioUnvoiced.length > 0 ? `🎙️ AI 补配声线 (${studioUnvoiced.length})` : "✓ 全员已配声 (↻重设)"))
         : null;
 
       const studioNarrBox = buildBibleNarratorVoiceBox(bibleNode, (rerender) => {
@@ -8349,6 +8421,18 @@ export function createNovelPromoController({
 
       const filtered = getFilteredEntries();
       if (!filtered.length) {
+        if (plannerAdvisor.hasPendingPlan && plannerAdvisor.hasPendingPlan()) {
+          mainGridEl.appendChild(el("div", {
+            class: "xhs-studio-empty",
+            style: { padding: "22px 16px" },
+          },
+            el("strong", { style: { fontSize: "14px", color: "var(--accent)" } }, "👆 上方 AI 规划方案已就绪，尚未写入资产卡片"),
+            el("p", { class: "muted", style: { margin: "6px 0 0", maxWidth: "520px", lineHeight: "1.6", fontSize: "12.5px" } },
+              "核对上方规划结果后，点击「🎨 采纳并立即出图 + 配声线」可一步写入并开始生成定妆图与角色声线；也可点「✅ 仅采纳写入设定」后再逐张微调。"
+            )
+          ));
+          return;
+        }
         const isUnplannedOtherCh = typeof viewScope === "number" && viewScope >= 0 && effBookId;
         const viewSegObj = isUnplannedOtherCh ? allSegs.find((s) => s.index === viewScope) : null;
         const segTitle = isUnplannedOtherCh ? (viewSegObj?.title || `第 ${viewScope + 1} 章`) : "";
@@ -8410,6 +8494,52 @@ export function createNovelPromoController({
       }
 
       // Pagination ONLY in "all" (全局全部) mode; single-chapter / cross-chapter renders all cards directly (#386)
+      if (postApplyGuide && filtered.length > 0 && !(plannerAdvisor.hasPendingPlan && plannerAdvisor.hasPendingPlan())) {
+        const unlockedNow = getCurrentChapterUnlockedEntries().length
+          ? getCurrentChapterUnlockedEntries()
+          : filtered.filter((e) => !e.hasRef);
+        const unvoicedNow = (bibleNode.characters || []).filter((c) => !isCharacterVoiceConfigured(c));
+        const isBatchNow = batchSession.active && batchSession.nodeId === bibleNode.id;
+        mainGridEl.appendChild(
+          el("div", {
+            class: "pc-cast-plan-drawer",
+            style: {
+              gridColumn: "1 / -1",
+              borderColor: "rgba(45, 134, 89, 0.45)",
+              background: "rgba(45, 134, 89, 0.06)",
+            },
+          },
+            el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" } },
+              el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
+                el("strong", { style: { fontSize: "13px", color: "#216643" } }, `✅ 规划已写入「${postApplyGuide.chapterLabel}」设定！`),
+                el("span", { class: "muted", style: { fontSize: "12px" } },
+                  "下一步可直接生成定妆图锁脸、为角色配声线，完成后点左上「← 返回画布」继续分镜与视频："
+                )
+              ),
+              el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
+                (!isBatchNow && unlockedNow.length > 0) ? el("button", {
+                  type: "button",
+                  class: "btn btn-sm btn-primary",
+                  onClick: () => { void triggerBatchAssetSheets(bibleNode, unlockedNow); },
+                }, `🚀 一键补齐定妆图 (${unlockedNow.length} 张)`) : null,
+                unvoicedNow.length > 0 ? el("button", {
+                  type: "button",
+                  class: "btn btn-sm",
+                  disabled: voiceDesignBusy,
+                  style: { color: "var(--accent)", borderColor: "color-mix(in srgb, var(--accent) 45%, var(--line))" },
+                  onClick: () => { void runStudioAIDesignVoices({ forceOverwrite: false }); },
+                }, voiceDesignBusy ? "⏳ 配声中…" : `🎙️ 一键 AI 补配声线 (${unvoicedNow.length})`) : null,
+                el("button", {
+                  type: "button",
+                  class: "btn btn-sm",
+                  onClick: () => { postApplyGuide = null; paintMainCards(); },
+                }, "知道了")
+              )
+            )
+          )
+        );
+      }
+
       let pageEntries = filtered;
       if (viewScope === "all" && filtered.length > ALL_PAGE_SIZE) {
         const totalPages = Math.max(1, Math.ceil(filtered.length / ALL_PAGE_SIZE));
@@ -8852,11 +8982,18 @@ export function createNovelPromoController({
     const close = () => {
       if (closed) return;
       closed = true;
+      const hadPendingPlan = Boolean(plannerAdvisor.hasPendingPlan && plannerAdvisor.hasPendingPlan());
+      if (hadPendingPlan && typeof plannerAdvisor.persistDraft === "function") {
+        plannerAdvisor.persistDraft();
+      }
       try { plannerAdvisor.destroy(); } catch {}
       document.removeEventListener("keydown", onKeyDown);
       overlay.remove();
       activeBibleStudio = null;
       if (!bibleNode.isVirtual) recordEdit(true);
+      if (hadPendingPlan) {
+        toast("📌 未采纳的 AI 规划结果已自动暂存，下次进入工作台将自动恢复");
+      }
     };
 
     activeBibleStudio = {
@@ -10522,7 +10659,41 @@ export function createNovelPromoController({
     paintAll();
   }
 
-  // Inline 3-in-1 Workbench AI 3-Chapter Planner & Always-On Wardrobe Advisor (#373, #384, #386)
+  const pendingBiblePlanDrafts = new Map();
+  function getPendingBiblePlanKey(bookId, projectId) {
+    const k = String(bookId || projectId || "").trim();
+    return k ? `handraw:pending_bible_plan:v1:${k}` : "";
+  }
+  function savePendingBiblePlanDraft(bookId, projectId, payload) {
+    const key = getPendingBiblePlanKey(bookId, projectId);
+    if (!key || !payload?.plan) return;
+    const record = { ...payload, savedAt: Date.now() };
+    pendingBiblePlanDrafts.set(key, record);
+    try { window.localStorage?.setItem(key, JSON.stringify(record)); } catch {}
+  }
+  function loadPendingBiblePlanDraft(bookId, projectId) {
+    const key = getPendingBiblePlanKey(bookId, projectId);
+    if (!key) return null;
+    if (pendingBiblePlanDrafts.has(key)) return pendingBiblePlanDrafts.get(key);
+    try {
+      const raw = window.localStorage?.getItem(key);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (parsed?.plan && Array.isArray(parsed.plan.characters)) {
+        pendingBiblePlanDrafts.set(key, parsed);
+        return parsed;
+      }
+    } catch {}
+    return null;
+  }
+  function clearPendingBiblePlanDraft(bookId, projectId) {
+    const key = getPendingBiblePlanKey(bookId, projectId);
+    if (!key) return;
+    pendingBiblePlanDrafts.delete(key);
+    try { window.localStorage?.removeItem(key); } catch {}
+  }
+
+  // Inline 3-in-1 Workbench AI 3-Chapter Planner & Always-On Wardrobe Advisor (#373, #384, #386, #409)
   function createWorkbenchPlanAndAdvisor({
     aiBarEl,
     planDrawerEl,
@@ -10611,7 +10782,16 @@ export function createNovelPromoController({
       return -1;
     };
 
-    let plan = null;
+    const restoredDraft = loadPendingBiblePlanDraft(effBookId, getActiveProjectId());
+    let plan = restoredDraft?.plan ? JSON.parse(JSON.stringify(restoredDraft.plan)) : null;
+    let restoredFromDraft = Boolean(plan);
+    if (plan && Array.isArray(restoredDraft?.selectedIndices) && restoredDraft.selectedIndices.length && !userCustomizedSegs) {
+      userCustomizedSegs = true;
+      selectedSet = new Set(restoredDraft.selectedIndices.map(Number).filter((x) => Number.isInteger(x) && x >= 0));
+    }
+    if (plan && restoredDraft?.anchorMode) {
+      anchorMode = restoredDraft.anchorMode;
+    }
     let scanning = false;
     let applying = false;
     let activeTab = "looks"; // looks | assets
@@ -10627,7 +10807,20 @@ export function createNovelPromoController({
     let scanCurrentChunk = [];
     let scanBisectCount = 0;
     let scanLiveStats = "";
-    let lastScanMeta = null;
+    let lastScanMeta = restoredDraft?.lastScanMeta || null;
+    const persistDraft = () => {
+      if (!plan) return;
+      savePendingBiblePlanDraft(effBookId, getActiveProjectId() || overview?.project?.id || "", {
+        plan,
+        selectedIndices: getSortedSelected(),
+        anchorMode,
+        lastScanMeta,
+      });
+    };
+    const clearDraft = () => {
+      restoredFromDraft = false;
+      clearPendingBiblePlanDraft(effBookId, getActiveProjectId() || overview?.project?.id || "");
+    };
     let chatBusy = false;
     let chatAbortCtrl = null;
     let chatInputText = "";
@@ -10977,6 +11170,7 @@ export function createNovelPromoController({
 
         if (destroyed || myRunSeq !== scanRunSeq) return;
         plan = accumulatedPlan;
+        restoredFromDraft = false;
         if (!plan) throw new Error("未返回有效跨章规划结果");
         if (!plan.style) {
           plan.style = resolveCanonicalNovelStyle(bNode, dNode) || overview?.project?.style || "";
@@ -10986,21 +11180,24 @@ export function createNovelPromoController({
           elapsedSec: ((Date.now() - scanStartedAt) / 1000).toFixed(1),
           windowsScanned: totalWindowsScanned,
         };
+        persistDraft();
         const totalLooks = (plan.characters || []).reduce((n, c) => n + (c.proposedLooks?.length || 0), 0);
         const decompHint = (totalNewlyDecomposed > 0 || totalReusedDecomposed > 0)
           ? ` · 拆解(新拆${totalNewlyDecomposed}/复用${totalReusedDecomposed}章)`
           : "";
-        toast(`✨ 先拆解后建圣经完成（${sel.length} 章${decompHint} · 耗时 ${lastScanMeta.elapsedSec}s）：${plan.characters?.length || 0} 人物 · ${totalLooks} 套新造型`);
+        toast(`✨ 规划完成（${sel.length} 章${decompHint} · 已自动暂存）：${plan.characters?.length || 0} 人物 · ${totalLooks} 套新造型。核对后点「🎨 采纳并立即出图 + 配声线」即可生成！`);
       } catch (e) {
         if (myRunSeq !== scanRunSeq) return;
         const errMsg = e?.message || "跨章扫描失败，请重试";
         if (accumulatedPlan && Array.isArray(accumulatedPlan.chapterSchedules) && accumulatedPlan.chapterSchedules.length > 0) {
           plan = accumulatedPlan;
+          restoredFromDraft = false;
           if (!plan.style) {
             plan.style = resolveCanonicalNovelStyle(bNode, dNode) || overview?.project?.style || "";
           }
+          persistDraft();
           lastError = "";
-          toast(`已完成前 ${accumulatedPlan.chapterSchedules.length} 章规划，后续章节中断：${errMsg}`);
+          toast(`已完成前 ${accumulatedPlan.chapterSchedules.length} 章规划（已自动暂存），后续章节中断：${errMsg}`);
         } else {
           lastError = errMsg;
           toast(lastError);
@@ -11015,10 +11212,12 @@ export function createNovelPromoController({
       }
     };
 
-    const applyBatchPlan = async ({ launchAfter = false } = {}) => {
+    const applyBatchPlan = async ({ launchAfter = false, afterAction = "none" } = {}) => {
       if (!plan) return;
       applying = true;
       paintHeader();
+      paintTopBar();
+      paintMain();
       try {
         const payload = {
           ...plan,
@@ -11031,12 +11230,12 @@ export function createNovelPromoController({
           if (targetBookNode) targetBookNode.projectId = savedProj.id;
           if (sNode) sNode.projectId = savedProj.id;
           const hydrateTargets = [bNode, bibleNode].filter((n, idx, arr) => n && arr.indexOf(n) === idx);
+          const targetSegForHydrate = (Array.isArray(plan.segmentIndices) && plan.segmentIndices.length)
+            ? Number(plan.segmentIndices[0])
+            : (Number.isFinite(Number(sNode?.sliceSegmentStart)) && Number(sNode.sliceSegmentStart) >= 0 ? Number(sNode.sliceSegmentStart) : 0);
           hydrateTargets.forEach((targetBible) => {
             targetBible.projectId = savedProj.id;
-            const curSeg = Number.isFinite(Number(sNode?.sliceSegmentStart)) && Number(sNode.sliceSegmentStart) >= 0
-              ? Number(sNode.sliceSegmentStart)
-              : (plan.segmentIndices?.[0] ?? 0);
-            const matchedCh = (savedProj.chapters || []).find((c) => Number(c.segmentIndex) === curSeg || c.seq === curSeg + 1);
+            const matchedCh = (savedProj.chapters || []).find((c) => Number(c.segmentIndex) === targetSegForHydrate || c.seq === targetSegForHydrate + 1);
             if (savedProj.vault) {
               applyBookBibleHydration(targetBible, savedProj.title, {
                 ...savedProj.vault,
@@ -11075,17 +11274,21 @@ export function createNovelPromoController({
         if (typeof saveCanvas === "function" && state.docId) {
           void saveCanvas({ silent: true, auto: true });
         }
+        clearDraft();
+        plan = null;
         if (launchAfter && typeof runCbRef === "function") {
           toast(`✅ 已写入设定并启动连跑：${res?.appliedChapters || finalSegs.length} 章造型调度（新增 ${res?.addedLooks || 0} 套造型 · ${res?.addedAssets || 0} 项资产）`);
-          plan = null;
           if (typeof onApplied === "function") {
-            onApplied({ savedProj, res, finalSegs, launchAfter: true });
+            onApplied({ savedProj, res, finalSegs, launchAfter: true, afterAction });
           }
         } else {
-          toast(`✅ 已写入设定（${res?.appliedChapters || finalSegs.length} 章 · 新增 ${res?.addedLooks || 0} 套造型 · ${res?.addedAssets || 0} 项资产），点右上角即可补齐本章定妆图！`);
-          plan = null;
+          toast(
+            afterAction === "images_and_voices"
+              ? `✅ 已写入设定（${res?.appliedChapters || finalSegs.length} 章），正在自动生成定妆图并补配角色声线…`
+              : `✅ 已写入设定（${res?.appliedChapters || finalSegs.length} 章 · 新增 ${res?.addedLooks || 0} 套造型 · ${res?.addedAssets || 0} 项资产），可直接点顶栏一键出定妆图与配声线！`
+          );
           if (typeof onApplied === "function") {
-            onApplied({ savedProj, res, finalSegs, launchAfter: false });
+            onApplied({ savedProj, res, finalSegs, launchAfter: false, afterAction });
           }
         }
       } catch (e) {
@@ -11093,6 +11296,7 @@ export function createNovelPromoController({
       } finally {
         applying = false;
         paintHeader();
+        paintTopBar();
         paintMain();
       }
     };
@@ -11181,8 +11385,16 @@ export function createNovelPromoController({
             type: "button",
             class: "btn btn-sm btn-primary",
             disabled: scanning || applying,
-            onClick: () => { void applyBatchPlan({ launchAfter: false }); },
-          }, applying ? "⏳ 写入中…" : "✅ 采纳写入设定") : null,
+            title: "一步完成：将规划结果写入角色/道具/场景卡片，并立即生成定妆图与 AI 补配声线 (#409)",
+            onClick: () => { void applyBatchPlan({ launchAfter: false, afterAction: "images_and_voices" }); },
+          }, applying ? "⏳ 写入中…" : "🎨 采纳并出图+配声") : null,
+          plan ? el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            disabled: scanning || applying,
+            title: "仅写入设定卡片，稍后再手动生成图片或配声线",
+            onClick: () => { void applyBatchPlan({ launchAfter: false, afterAction: "none" }); },
+          }, "✅ 仅采纳") : null,
           plan && typeof runCbRef === "function" ? el("button", {
             type: "button",
             class: "btn btn-sm",
@@ -11682,9 +11894,65 @@ export function createNovelPromoController({
         + (plan.props || []).filter((p) => !p.isExisting).length
         + (plan.scenes || []).filter((s) => !s.isExisting).length;
 
-      // Inline review header right above the asset cards
+      // Inline review header right above the asset cards with clear 3-step continuity bar (#409)
       mainEl.appendChild(
         el("div", { class: "pc-cast-plan-drawer" },
+          el("div", {
+            class: "row",
+            style: {
+              justifyContent: "space-between",
+              alignItems: "center",
+              flexWrap: "wrap",
+              gap: "8px",
+              padding: "6px 10px",
+              borderRadius: "8px",
+              background: "color-mix(in srgb, var(--accent) 8%, var(--paper))",
+              border: "1px solid color-mix(in srgb, var(--accent) 28%, var(--line))",
+            },
+          },
+            el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap", fontSize: "12px" } },
+              el("span", { class: "badge badge-ok" }, "① AI 规划完成 ✓"),
+              el("span", { class: "muted" }, "→"),
+              el("span", { class: "badge badge-accent" }, "② 确认采纳写入"),
+              el("span", { class: "muted" }, "→"),
+              el("span", { class: "badge" }, "③ 生成定妆图 & AI 配声线"),
+              restoredFromDraft ? el("span", { class: "muted", style: { fontSize: "11px" } }, "（📌 已自动恢复上次暂存的规划结果）") : null
+            ),
+            el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
+              el("button", {
+                type: "button",
+                class: "btn btn-sm btn-primary",
+                disabled: scanning || applying,
+                title: "推荐：一步将规划写入资产卡片，并自动启动定妆生图 + AI 角色配声线 (#409)",
+                onClick: () => { void applyBatchPlan({ launchAfter: false, afterAction: "images_and_voices" }); },
+              }, applying ? "⏳ 写入中…" : "🎨 采纳并立即出图 + 配声线"),
+              el("button", {
+                type: "button",
+                class: "btn btn-sm",
+                disabled: scanning || applying,
+                title: "先写入设定卡片，稍后再在顶栏或单卡上手动生成定妆图与配声线",
+                onClick: () => { void applyBatchPlan({ launchAfter: false, afterAction: "none" }); },
+              }, "✅ 仅采纳写入设定"),
+              typeof runCbRef === "function" ? el("button", {
+                type: "button",
+                class: "btn btn-sm",
+                disabled: scanning || applying,
+                onClick: () => { void applyBatchPlan({ launchAfter: true }); },
+              }, `🚀 采纳并连跑 (${sel.length}章)`) : null,
+              el("button", {
+                type: "button",
+                class: "btn btn-sm",
+                title: "放弃本次未采纳的规划草稿（若想稍后再看直接点左上「← 返回画布」，草稿会自动保留）",
+                onClick: () => {
+                  clearDraft();
+                  plan = null;
+                  paintHeader();
+                  paintTopBar();
+                  paintMain();
+                },
+              }, "✕ 丢弃草稿")
+            )
+          ),
           el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" } },
             el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
               el("strong", { style: { fontSize: "13.5px", color: "var(--accent)" } }, "✨ AI 规划方案待确认"),
@@ -11699,26 +11967,7 @@ export function createNovelPromoController({
                 onClick: () => { activeTab = "assets"; paintMain(); },
               }, `🧩 资产清单 (+${newAssetCount} 新增${promotedProps.length ? ` · 🔗${promotedProps.length} 真名合并` : ""})`)
             ),
-            el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
-              el("button", {
-                type: "button",
-                class: "btn btn-sm btn-primary",
-                disabled: scanning || applying,
-                onClick: () => { void applyBatchPlan({ launchAfter: false }); },
-              }, applying ? "⏳ 写入中…" : "✅ 采纳写入设定"),
-              typeof runCbRef === "function" ? el("button", {
-                type: "button",
-                class: "btn btn-sm",
-                disabled: scanning || applying,
-                onClick: () => { void applyBatchPlan({ launchAfter: true }); },
-              }, `🚀 采纳并连跑 (${sel.length}章)`) : null,
-              el("button", {
-                type: "button",
-                class: "btn btn-sm",
-                title: "暂不采纳并收起此方案",
-                onClick: () => { plan = null; paintHeader(); paintTopBar(); paintMain(); },
-              }, "✕ 收起")
-            )
+            el("span", { class: "muted", style: { fontSize: "11px" } }, "💾 退出返回画布会自动暂存本方案，不会丢失")
           ),
           plan.summary ? el("span", { class: "muted", style: { fontSize: "12px" } }, `💡 ${plan.summary}`) : null
         )
@@ -11983,6 +12232,41 @@ export function createNovelPromoController({
           renderAssetGroup("🏯 场景环境", plan.scenes || [], "scene")
         );
       }
+
+      // Bottom repeat CTA bar so after reviewing cards the user immediately sees the next step (#409)
+      mainEl.appendChild(
+        el("div", {
+          class: "row",
+          style: {
+            justifyContent: "space-between",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: "8px",
+            padding: "8px 12px",
+            borderRadius: "9px",
+            background: "var(--card, #fffdf9)",
+            border: "1px solid color-mix(in srgb, var(--accent) 32%, var(--line))",
+          },
+        },
+          el("span", { class: "muted", style: { fontSize: "12px" } },
+            "核对无误后即可采纳写入并开始生成定妆图与角色声线；退出工作台也会自动暂存草稿。"
+          ),
+          el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
+            el("button", {
+              type: "button",
+              class: "btn btn-sm btn-primary",
+              disabled: scanning || applying,
+              onClick: () => { void applyBatchPlan({ launchAfter: false, afterAction: "images_and_voices" }); },
+            }, applying ? "⏳ 写入中…" : "🎨 采纳并立即出图 + 配声线"),
+            el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              disabled: scanning || applying,
+              onClick: () => { void applyBatchPlan({ launchAfter: false, afterAction: "none" }); },
+            }, "✅ 仅采纳写入设定")
+          )
+        )
+      );
     };
 
     const paintAll = () => {
@@ -12033,7 +12317,10 @@ export function createNovelPromoController({
         }
       },
       triggerScan: () => runBatchScan(),
+      hasPendingPlan: () => Boolean(plan),
+      persistDraft,
       destroy: () => {
+        if (plan) persistDraft();
         destroyed = true;
         abortActiveScan({ silent: true });
         abortActiveChat({ silent: true });
