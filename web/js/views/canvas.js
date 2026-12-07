@@ -1644,7 +1644,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       el("div", { class: "col", style: { gap: "8px" } },
         el("div", null, `确定要删除画布「${name}」吗？`),
         el("div", { class: "muted", style: { fontSize: "12px" } },
-          "仅删除该画布配置记录，不会删除已生成到本地磁盘的作品图片或设定圣经库。"
+          "仅删除该画布配置记录，不会删除已生成到本地磁盘的作品图片或角色设定集。"
         )
       ),
       [
@@ -2031,7 +2031,7 @@ export async function renderCanvas(host, ctx, params = {}) {
   function applyNovelPromoTemplate() {
     const tpl = builtins.find((t) => t.id === "tpl_novel_promo_studio");
     if (!tpl) {
-      toast("未找到小说推文模板，可通过「＋ 添加节点」添加小说原作与设定圣经节点");
+      toast("未找到小说推文模板，可通过「＋ 添加节点」添加小说原作与角色场景设定节点");
       return;
     }
     const data = typeof tpl.data === "string" ? JSON.parse(tpl.data) : (tpl.data || tpl);
@@ -2052,13 +2052,13 @@ export async function renderCanvas(host, ctx, params = {}) {
     if (state.activePanel === "assistant") state.activePanel = "";
     recordEdit(true);
     setTimeout(fitView, 20);
-    toast("已载入「小说推文工坊」：小说导入与管理 → 本章分集拆解 → 设定圣经 → 漫剧分镜出图");
+    toast("已载入「小说推文工坊」：小说导入与管理 → 本章分集拆解 → 角色与场景设定 → 漫剧分镜出图");
   }
 
   const novelPromoQuickBtn = el("button", {
     type: "button",
     class: "btn btn-sm",
-    title: "一键载入「小说导入 → 本章分集拆解 → 设定圣经 → 漫剧导演台 → 漫剧视频合成」5 节点小说推文工坊",
+    title: "一键载入「小说导入 → 本章分集拆解 → 角色与场景设定 → 漫剧导演台 → 漫剧视频合成」5 节点小说推文工坊",
     onClick: applyNovelPromoTemplate,
   }, "📖 小说推文");
 
@@ -2190,7 +2190,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     if (n.type === "batch_runner") return n.title || "轮询出图+文";
     if (n.type === "novel_book") return n.title || "小说导入与管理";
     if (n.type === "novel_source") return n.title || "本章原文与分集";
-    if (n.type === "novel_bible") return n.title || "设定圣经";
+    if (n.type === "novel_bible") return n.title || "角色与场景设定";
     if (n.type === "novel_director") return n.title || "漫画推文导演台";
     if (n.type === "novel_video") return n.title || "漫剧视频合成";
     return n.type;
@@ -2237,7 +2237,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       }
       if (t === "novel_source") {
         return [
-          { type: "novel_bible", label: "🎭 设定圣经", hint: "提取并锁定人物/道具/场景锚点", recommended: true },
+          { type: "novel_bible", label: "🎭 角色与场景设定", hint: "提取并锁定人物/道具/场景定妆", recommended: true },
           { type: "novel_director", label: "🎬 漫画推文导演台", hint: "直接提供分集推文大纲" },
         ];
       }
@@ -2301,7 +2301,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     }
     if (t === "novel_director") {
       return [
-        { type: "novel_bible", label: "🎭 设定圣经", hint: "绑定人物/道具/场景一致性设定", recommended: true },
+        { type: "novel_bible", label: "🎭 角色与场景设定", hint: "绑定人物/道具/场景一致性设定", recommended: true },
         { type: "novel_source", label: "📖 小说原作与分集", hint: "提供推文分集大纲与原著细纲", recommended: true },
         { type: "reference", label: "🖼️ 参考图", hint: "附加全局画风或角色参考图" },
         { type: "copy", label: "📝 文案生成", hint: "自定义推文导读文案要求" },
@@ -2309,7 +2309,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     }
     if (t === "novel_video") {
       return [
-        { type: "novel_director", label: "🎬 漫画推文导演台", hint: "提供分集漫剧成图与圣经角色", recommended: true },
+        { type: "novel_director", label: "🎬 漫画推文导演台", hint: "提供分集漫剧成图与角色定妆", recommended: true },
       ];
     }
     return [];
@@ -2405,7 +2405,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     const items = [
       { label: "📚 添加小说导入与管理节点", hint: "导入 .txt/.md 全书 / 书库与连载管理", fn: () => addNodeOfType("novel_book", "", ctxWorldPos) },
       { label: "📖 添加本章原文与分集节点", hint: "拆解本章推文分集大纲", fn: () => addNodeOfType("novel_source", "", ctxWorldPos) },
-      { label: "🎭 添加设定圣经节点", hint: "人物/道具/场景一致性锁图", fn: () => addNodeOfType("novel_bible", "", ctxWorldPos) },
+      { label: "🎭 添加角色与场景设定节点", hint: "人物/道具/场景一致性定妆锁图", fn: () => addNodeOfType("novel_bible", "", ctxWorldPos) },
       { label: "🎬 添加漫画推文导演台", hint: "漫画/社媒卡/信息图混排出图", fn: () => addNodeOfType("novel_director", "", ctxWorldPos) },
       { sep: true },
       { label: "🪪 添加博主身份节点", hint: "宠物/穿搭等账号人设", fn: () => addNodeOfType("persona", "", ctxWorldPos) },
@@ -2868,17 +2868,17 @@ export async function renderCanvas(host, ctx, params = {}) {
     } else if (toNode.type === "novel_source") {
       if (fromNode.type !== "novel_book") return "本章原文与分集节点仅接收「小说导入与管理」节点";
     } else if (toNode.type === "novel_bible") {
-      if (fromNode.type !== "novel_source") return "设定圣经节点仅接收「本章原文与分集」节点";
+      if (fromNode.type !== "novel_source") return "角色与场景设定节点仅接收「本章原文与分集」节点";
     } else if (toNode.type === "novel_director") {
       if (!["novel_source", "novel_bible", "reference", "copy", "parameters"].includes(fromNode.type)) {
-        return "漫画推文导演台仅接收本章原文、设定圣经、参考图、参数或文案节点";
+        return "漫画推文导演台仅接收本章原文、角色与场景设定、参考图、参数或文案节点";
       }
     } else if (toNode.type === "novel_video") {
       if (fromNode.type !== "novel_director") return "漫剧视频合成节点仅接收「漫画推文导演台」节点";
     } else if (fromNode.type === "novel_book" || fromNode.type === "novel_source" || fromNode.type === "novel_bible" || fromNode.type === "novel_director" || fromNode.type === "novel_video") {
       if (fromNode.type === "novel_book") return "小说导入与管理节点请连接到「本章原文与分集」节点";
-      if (fromNode.type === "novel_source") return "本章原文节点只能连到「设定圣经」或「漫画推文导演台」";
-      if (fromNode.type === "novel_bible") return "设定圣经节点只能连到「漫画推文导演台」";
+      if (fromNode.type === "novel_source") return "本章原文节点只能连到「角色与场景设定」或「漫画推文导演台」";
+      if (fromNode.type === "novel_bible") return "角色与场景设定节点只能连到「漫画推文导演台」";
       if (fromNode.type === "novel_director") return "漫画推文导演台请连接到「漫剧视频合成」节点";
       return "漫剧视频合成节点已是流水线终点";
     } else if (toNode.type === "post") {
@@ -3728,7 +3728,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       : node.type === "batch_runner" ? (node.title || "轮询出图 + 文案")
       : node.type === "novel_book" ? (node.title || "小说导入与管理")
       : node.type === "novel_source" ? (node.title || "本章原文与分集")
-      : node.type === "novel_bible" ? (node.title || "设定圣经（人物·道具·场景）")
+      : node.type === "novel_bible" ? (node.title || "角色与场景设定")
       : node.type === "novel_director" ? (node.title || "漫画推文导演台")
       : node.type === "novel_video" ? (node.title || "漫剧视频合成")
       : "批量出图";
@@ -5466,7 +5466,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       node = normalizeNovelPromoNode({
         id,
         type: "novel_bible",
-        title: hasBook ? "3. 设定圣经（人物·道具·场景）" : "2. 设定圣经（人物·道具·场景）",
+        title: hasBook ? "3. 角色与场景设定" : "2. 角色与场景设定",
         projectId: String(bkSrc?.projectId || ""),
         novelTitle: String(bkSrc?.novelTitle || ""),
         eraSpec: String(bkSrc?.eraSpec || ""),

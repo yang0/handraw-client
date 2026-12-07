@@ -11089,3 +11089,165 @@ dialog.modal-resource-editor .modal-body {
 @media (prefers-reduced-motion: reduce) {
   .pc-bible-mode-tab { transition: none; }
 }
+
+/* True 3-in-1 Character & Casting Workbench (#386) */
+.pc-cast-top-strip {
+  border-bottom: 1px solid var(--line);
+  background: var(--paper-2, var(--paper));
+  padding: 8px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  flex-shrink: 0;
+}
+.pc-cast-strip-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+}
+.pc-cast-ch-chips {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  flex: 1;
+  min-width: 200px;
+  padding: 2px 0;
+  scrollbar-width: thin;
+}
+.pc-cast-ch-pill {
+  border: 1px solid var(--line);
+  background: var(--card, #fffdf9);
+  color: var(--ink);
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 3px 9px;
+  border-radius: 7px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  transition: border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease;
+}
+.pc-cast-ch-pill:hover {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+}
+.pc-cast-ch-pill.is-active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+  font-weight: 600;
+}
+.pc-cast-ch-pill.is-in-plan {
+  border-color: color-mix(in srgb, var(--accent) 50%, var(--line));
+  background: color-mix(in srgb, var(--accent) 9%, var(--card, #fffdf9));
+}
+.pc-cast-ch-pill.is-anchor {
+  border-color: rgba(45, 134, 89, 0.55);
+  background: rgba(45, 134, 89, 0.11);
+}
+.pc-cast-ai-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--card, #fffdf9);
+}
+.pc-cast-workbench-body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 348px;
+  overflow: hidden;
+  background: var(--paper);
+}
+.pc-cast-workbench-body.is-chat-collapsed {
+  grid-template-columns: minmax(0, 1fr);
+}
+.pc-cast-main-col {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.pc-cast-filter-bar {
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--paper);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+.pc-cast-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 14px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.pc-cast-plan-drawer {
+  border: 1.5px solid color-mix(in srgb, var(--accent) 42%, var(--line));
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--accent) 4%, var(--card, #fffdf9));
+  padding: 11px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.pc-cast-pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--card, #fffdf9);
+  margin-top: 4px;
+}
+.pc-cast-pager-pages {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.pc-cast-directive-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 11px;
+  background: color-mix(in srgb, var(--accent) 9%, var(--paper));
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line));
+  color: var(--ink);
+}
+@media (max-width: 1020px) {
+  .pc-cast-workbench-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .pc-cast-workbench-body .pc-batch-bible-chat {
+    border-left: none;
+    border-top: 1px solid var(--line);
+    max-height: 40vh;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pc-cast-ch-pill { transition: none; }
+}

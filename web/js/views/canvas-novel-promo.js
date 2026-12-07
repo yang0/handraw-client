@@ -35,7 +35,7 @@ export const NOVEL_PROMO_NODE_ENTRIES = [
   },
   {
     type: "novel_bible",
-    name: "🎭 设定圣经（人物·道具·场景）",
+    name: "🎭 角色与场景设定",
     group: "小说推文",
     detail: "统一锁定人物外貌、关键道具与场景空镜锚点，支持自选定妆生图模型生成 IP-002 三视图/空镜图并跨画布复用",
     in: true,
@@ -840,7 +840,7 @@ export function normalizeNovelPromoNode(n, catalog) {
     const normScenes = (Array.isArray(n.scenes) ? n.scenes : []).map((sc, idx) => normalizeNovelSceneItem(sc, idx));
     return {
       ...n,
-      title: n.title || "2. 设定圣经（人物·道具·场景）",
+      title: n.title || "2. 角色与场景设定",
       projectId: String(n.projectId || ""),
       presetId: String(n.presetId || CUSTOM_BIBLE_ID),
       novelTitle: String(n.novelTitle || ""),
@@ -2353,12 +2353,12 @@ export function createNovelPromoController({
         recordEdit(false);
         if (!silent) {
           renderWorkspace();
-          toast(`${wasSaved ? "已更新" : "已保存"}设定圣经「${res.bible.title}」（含 ${countBibleLockedRefs(bibleNode)} 张定妆图与统一画风），后续连载可直接复用`);
+          toast(`${wasSaved ? "已更新" : "已保存"}角色设定集「${res.bible.title}」（含 ${countBibleLockedRefs(bibleNode)} 张定妆图与统一画风），后续连载可直接复用`);
         }
         return res.bible;
       }
     } catch (e) {
-      if (!silent) toast(e?.message || "保存设定圣经失败");
+      if (!silent) toast(e?.message || "保存角色设定集失败");
     }
     return null;
   }
@@ -2658,7 +2658,7 @@ export function createNovelPromoController({
 
     const body = el("div", { class: "col", style: { gap: "10px", minWidth: "min(500px, 88vw)" } },
       el("div", { class: "muted", style: { fontSize: "12.5px", lineHeight: "1.6" } },
-        `当前已保留 ${sNode.episodes?.length || 0} 集大纲、${bibleCount} 项设定圣经资产（含 ${lockedRefCount} 张已锁定定妆图）。选择你的连载推进方式：`
+        `当前已保留 ${sNode.episodes?.length || 0} 集大纲、${bibleCount} 项角色与场景设定（含 ${lockedRefCount} 张已锁定定妆图）。选择你的连载推进方式：`
       ),
       prevSummary
         ? el("div", { class: "pc-novel-pacing-note", style: { fontSize: "11.5px" } }, `🔗 将自动带入前情承接：${prevSummary.slice(0, 110)}${prevSummary.length > 110 ? "…" : ""}`)
@@ -2675,7 +2675,7 @@ export function createNovelPromoController({
           el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => { void runNewCanvasContinuation(); } }, "一键开启续章 →")
         ),
         el("div", { class: "muted", style: { fontSize: "11.5px", lineHeight: "1.55" } },
-          "① 自动封存当前章画布（随时在顶部「📂 打开」回看第 1 章分段与成片）；② 自动把设定圣经（含全部定妆图与统一画风）同步入库并完整继承到新画布；③ 自动开启连载增量合并（只给新出场角色补定妆图）并带入前情承接。"
+          "① 自动封存当前章画布（随时在顶部「📂 打开」回看第 1 章分段与成片）；② 自动把角色与场景设定（含全部定妆图与统一画风）同步入库并完整继承到新画布；③ 自动开启连载增量合并（只给新出场角色补定妆图）并带入前情承接。"
         )
       ),
       el("div", {
@@ -2694,7 +2694,7 @@ export function createNovelPromoController({
         )
       )
     );
-    showModal("📖 续做下一章（保留前章 + 复用设定圣经）", body, [
+    showModal("📖 续做下一章（保留前章 + 复用角色设定）", body, [
       el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
     ]);
   }
@@ -3191,8 +3191,8 @@ export function createNovelPromoController({
                       recordEdit(true);
                       closeModal();
                       toast(hydratedBible
-                        ? `已挂载《${bk.title}》，下游设定圣经已同步为本书设定（${hydratedBible.characters?.length || 0} 人物）${inheritedStyle ? `与画风 ${inheritedStyle}` : ""}`
-                        : `已挂载《${bk.title}》并清空旧书圣经，可直接点「🎭 跨章圣经与造型」或「AI 拆解」生成本书专属圣经`);
+                        ? `已挂载《${bk.title}》，下游角色设定已同步为本书设定（${hydratedBible.characters?.length || 0} 人物）${inheritedStyle ? `与画风 ${inheritedStyle}` : ""}`
+                        : `已挂载《${bk.title}》并清空旧书设定，可直接点「🎭 角色与定妆工作台」或「AI 拆解」生成本书专属设定`);
                     } catch (e) {
                       toast(e?.message || "载入小说失败");
                     }
@@ -3372,8 +3372,8 @@ export function createNovelPromoController({
       if (bookTarget) syncBookNodeDownstream(bookTarget, sNode, bNode);
       recordEdit(true);
       toast(hydratedBible
-        ? `已导入《${newTitle}》（全书 ${formatRuneCount(res.book?.totalRunes)}），下游圣经已同步为本书设定`
-        : `已导入《${newTitle}》（全书 ${formatRuneCount(res.book?.totalRunes)}），已清空旧书圣经，可点「🎭 跨章圣经与造型」或「AI 拆解」`);
+        ? `已导入《${newTitle}》（全书 ${formatRuneCount(res.book?.totalRunes)}），下游角色设定已同步为本书设定`
+        : `已导入《${newTitle}》（全书 ${formatRuneCount(res.book?.totalRunes)}），已清空旧书设定，可点「🎭 角色与定妆工作台」或「AI 拆解」`);
       return true;
     } catch (e) {
       toast(e?.message || "导入小说文件失败");
@@ -3521,7 +3521,7 @@ export function createNovelPromoController({
       const sCnt = bNode?.scenes?.length || res?.bible?.scenes?.length || 0;
       toast(
         shouldAppend
-          ? `已追加 ${addedCount} 集（保留前章 ${existingEps.length} 集，共 ${node.episodes.length} 集）；设定圣经增量合并至 ${cCnt} 人物 / ${pCnt} 道具 / ${sCnt} 场景`
+          ? `已追加 ${addedCount} 集（保留前章 ${existingEps.length} 集，共 ${node.episodes.length} 集）；角色与场景设定增量合并至 ${cCnt} 人物 / ${pCnt} 道具 / ${sCnt} 场景`
           : `拆解完成：共 ${cCnt} 人物 / ${pCnt} 道具 / ${sCnt} 场景，生成 ${node.episodes.length} 集推文大纲`
       );
       return true;
@@ -3855,7 +3855,7 @@ export function createNovelPromoController({
         prevCtxBox,
         el("label", { class: "row muted", style: { gap: "5px", alignItems: "center", fontSize: "11.5px", cursor: "pointer" } },
           incChk,
-          el("span", null, "🔒 连载增量合并设定圣经（保留老角色外貌与全部定妆图，仅追加新出场角色/道具/场景）")
+          el("span", null, "🔒 连载增量合并角色设定（保留老角色外貌与全部定妆图，仅追加新出场角色/道具/场景）")
         ),
         el("button", {
           type: "button",
@@ -3863,7 +3863,7 @@ export function createNovelPromoController({
           style: { width: "100%", marginTop: "2px" },
           disabled: isAnalyzing,
           onClick: () => { void runNovelAnalyze(node, { modelRefOverride: modelPicker.value || "" }); },
-        }, isAnalyzing ? "✨ 正在拆解人物/道具/场景与分集…" : "✨ AI 拆解当前选段（提取设定圣经 + 分集）")
+        }, isAnalyzing ? "✨ 正在拆解人物/道具/场景与分集…" : "✨ AI 拆解当前选段（提取角色设定 + 分集）")
       );
 
       const novelTa = el("textarea", {
@@ -4066,20 +4066,20 @@ export function createNovelPromoController({
             : null,
           node.aiPacingReason
             ? el("div", { class: "pc-novel-pacing-note" }, `✨ AI 推荐说明：${node.aiPacingReason}`)
-            : (!node.aiStoryCore ? el("span", { class: "muted", style: { fontSize: "12px" } }, "每集大纲将直接送入右侧「设定圣经 + 漫画推文导演台」生成分镜，可在此逐集精修开场钩子、因果细纲、阶段兑现与断章悬念。") : null)
+            : (!node.aiStoryCore ? el("span", { class: "muted", style: { fontSize: "12px" } }, "每集大纲将直接送入右侧「角色与场景设定 + 漫画推文导演台」生成分镜，可在此逐集精修开场钩子、因果细纲、阶段兑现与断章悬念。") : null)
         ),
         el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", alignItems: "center" } },
           el("button", {
             type: "button",
             class: "btn btn-sm btn-primary",
             disabled: isAnalyzing,
-            title: "按左侧当前原文与段数/张数配置，由 AI 拆解提取设定圣经与逐集大纲",
+            title: "按左侧当前原文与段数/张数配置，由 AI 拆解提取角色场景设定与逐集大纲",
             onClick: () => { void runNovelAnalyze(node); },
           }, isAnalyzing ? "✨ 拆解中…" : (eps.length ? "✨ AI 拆解" : "✨ AI 拆解")),
           eps.length ? el("button", {
             type: "button",
             class: "btn btn-sm",
-            title: "保留当前章分段与设定圣经定妆图，继续做下一章（支持另开续章画布或同画布追加）",
+            title: "保留当前章分段与角色定妆图，继续做下一章（支持另开续章画布或同画布追加）",
             onClick: () => openContinueNextChapterModal(node),
           }, "📖 续做下一章") : null,
           eps.length ? el("button", {
@@ -4129,7 +4129,7 @@ export function createNovelPromoController({
         epScrollEl.appendChild(el("div", { class: "xhs-studio-empty" },
           el("strong", { style: { fontSize: "15px" } }, isAnalyzing ? "✨ AI 正在分析原文提取设定与分集…" : "尚未拆解推文分集"),
           el("p", { class: "muted", style: { margin: "6px 0 14px", maxWidth: "460px", lineHeight: "1.6" } },
-            "在左侧选择「✨ AI 推荐段数」与「✨ AI 推荐张数」（或手动填写），点击右上「✨ AI 拆解当前选段」，即可一次生成人物/道具/场景设定圣经与逐集爆款大纲。"
+            "在左侧选择「✨ AI 推荐段数」与「✨ AI 推荐张数」（或手动填写），点击右上「✨ AI 拆解当前选段」，即可一次生成人物/道具/场景设定与逐集爆款大纲。"
           ),
           el("button", {
             type: "button",
@@ -4650,7 +4650,7 @@ export function createNovelPromoController({
           bib = normalizeNovelPromoNode({
             id: shortId("novel_bib"),
             type: "novel_bible",
-            title: "3. 设定圣经（人物·道具·场景）",
+            title: "3. 角色与场景设定",
             x: Number(src.x || baseX + 388) + 388,
             y: baseY,
             projectId: node.projectId || "",
@@ -4869,7 +4869,7 @@ export function createNovelPromoController({
           el("span", { class: "muted" }, "→"),
           el("span", { class: "pc-novel-topo-step " + (topo.src ? "is-linked" : "is-missing") }, topo.src ? "📖拆集✓" : "○缺拆集"),
           el("span", { class: "muted" }, "→"),
-          el("span", { class: "pc-novel-topo-step " + (topo.bib ? "is-linked" : "is-missing") }, topo.bib ? "🎭圣经✓" : "○缺圣经"),
+          el("span", { class: "pc-novel-topo-step " + (topo.bib ? "is-linked" : "is-missing") }, topo.bib ? "🎭设定✓" : "○缺设定"),
           el("span", { class: "muted" }, "→"),
           el("span", { class: "pc-novel-topo-step " + (topo.dir ? "is-linked" : "is-missing") }, topo.dir ? "🎬分镜✓" : "○缺导演台"),
           el("span", { class: "muted" }, "→"),
@@ -4967,7 +4967,7 @@ export function createNovelPromoController({
                   },
                 });
               },
-            }, selList.length ? `🎭 跨章圣经与造型 (${selList.length}章)` : "🎭 跨章圣经与造型"),
+            }, selList.length ? `🎭 角色与造型规划 (${selList.length}章)` : "🎭 角色与定妆工作台"),
             el("button", {
               type: "button",
               class: "btn btn-sm btn-primary",
@@ -5098,7 +5098,7 @@ export function createNovelPromoController({
             type: "button",
             class: "btn btn-sm",
             style: { width: "100%" },
-            title: "打开统一「设定圣经工作台」（自动进入 ② 跨章造型与规划，支持多章窗口、前章只读锚点、AI 顾问对话与定妆图生成）(#373, #385)",
+            title: "打开三合一「角色与定妆工作台」：顶部切换章节/全部卡片、默认 AI 规划 3 章、仅出本章定妆图，右侧常驻 AI 服化造型顾问 (#386)",
             onClick: () => {
               void openMultiChapterBiblePlanModal({
                 bookNode: node,
@@ -5106,7 +5106,7 @@ export function createNovelPromoController({
                 segmentIndices: [],
               });
             },
-          }, "🎭 打开圣经与造型工作台（跨章规划 + 定妆）")
+          }, "🎭 打开角色与定妆工作台（规划 + 顾问 + 定妆）")
         );
       }
 
@@ -5227,7 +5227,7 @@ export function createNovelPromoController({
           type: "button",
           class: "btn btn-sm",
           style: { flex: "1" },
-          title: "封存本章画布与分段，继承全书设定圣经与前情摘要开启下一章",
+          title: "封存本章画布与分段，继承全书角色与场景设定及前情摘要开启下一章",
           onClick: () => openContinueNextChapterModal(node),
         }, "＋ 新建下一章"),
         bNode ? el("button", {
@@ -5343,7 +5343,7 @@ export function createNovelPromoController({
           hasMoreNext ? el("button", {
             type: "button",
             class: "btn btn-sm",
-            title: "顺序切入紧邻的下一段原文继续做连载推文，并自动开启设定圣经增量合并",
+            title: "顺序切入紧邻的下一段原文继续做连载推文，并自动开启角色设定增量合并",
             onClick: async () => {
               try {
                 const nextReq = buildNextSliceRequestPayload(node, node.sliceEndRune, node.sliceWindowRunes || 12000);
@@ -5484,7 +5484,7 @@ export function createNovelPromoController({
     const incLabel = el("label", {
       class: "row muted",
       style: { gap: "5px", alignItems: "center", fontSize: "11px", cursor: "pointer" },
-      title: "开启后，拆解新片段时保留设定圣经中已有角色的外貌与定妆图，仅增量补充新登场的人物/道具/场景",
+      title: "开启后，拆解新片段时保留已有角色的外貌与定妆图，仅增量补充新登场的人物/道具/场景",
     }, incCheckbox, el("span", null, "连载增量合并设定（保留老角色定妆，追加新出场设定）"));
 
     const analyzeBtn = el("button", {
@@ -5505,7 +5505,7 @@ export function createNovelPromoController({
     const nextChapterBtn = (Array.isArray(node.episodes) && node.episodes.length > 0) ? el("button", {
       type: "button",
       class: "btn btn-sm",
-      title: "封存本章分段并自动复用设定圣经（含定妆图与统一画风），继续制作下一章",
+      title: "封存本章分段并自动复用角色与场景设定（含定妆图与统一画风），继续制作下一章",
       onClick: () => openContinueNextChapterModal(node),
     }, "📖 续做下一章") : null;
 
@@ -5937,7 +5937,7 @@ export function createNovelPromoController({
     openMediaLightbox({
       items,
       index: idx,
-      title: `${bibleNode.novelTitle || "设定圣经"} · 定妆基准图`,
+      title: `${bibleNode.novelTitle || "角色与场景设定"} · 定妆基准图`,
     });
   }
 
@@ -6383,13 +6383,13 @@ export function createNovelPromoController({
     if (missing.length > 0) {
       toast(
         mode === "parallel"
-          ? `🎨 检测到上游「设定圣经」尚缺 ${missing.length} 张定妆图，已自动开启圣经与分镜规划并行运行！`
-          : `🎨 检测到上游「设定圣经」尚缺 ${missing.length} 张定妆图，先并行补齐三视图/道具/场景定妆，完成后自动继续出图…`
+          ? `🎨 检测到上游「角色与场景设定」尚缺 ${missing.length} 张定妆图，已自动开启定妆与分镜规划并行运行！`
+          : `🎨 检测到上游「角色与场景设定」尚缺 ${missing.length} 张定妆图，先并行补齐三视图/道具/场景定妆，完成后自动继续出图…`
       );
       // Kick off parallel casting (3 workers) on Node 3; lights up Node 3 immediately!
       void triggerBatchAssetSheets(bNode, missing);
     } else if (alreadyBusy && mode === "await") {
-      toast("⏳ 上游「设定圣经」正在完成定妆图，锁图完毕后将自动接力出漫剧…");
+      toast("⏳ 上游「角色与场景设定」正在完成定妆图，锁图完毕后将自动接力出漫剧…");
     }
 
     if (mode === "parallel") {
@@ -6520,28 +6520,30 @@ export function createNovelPromoController({
     focusKind = "",
     focusId = "",
     initialTab = "",
+    initialScope = "",
     bookNode = null,
     bookId = "",
     segmentIndices = [],
     onAppliedAndRun = null,
   } = {}) {
+    const { bkNode: gBkNode, sNode: gSNode, bNode: gBNode } = getGraphNovelNodes();
     if (!bibleNode) {
-      const { bkNode, sNode, bNode } = getGraphNovelNodes();
-      bibleNode = bNode || {
+      bibleNode = gBNode || {
         id: "__virtual_bible__",
         isVirtual: true,
         type: "novel_bible",
-        novelTitle: bookNode?.novelTitle || bkNode?.novelTitle || sNode?.novelTitle || "未命名小说",
+        novelTitle: bookNode?.novelTitle || gBkNode?.novelTitle || gSNode?.novelTitle || "未命名小说",
         style: resolveCanonicalNovelStyle(null, null) || "",
         characters: [],
         props: [],
         scenes: [],
-        vaultMode: "onstage",
       };
     }
-    const desiredTab = initialTab === "planner" || initialTab === "vault" || initialTab === "onstage"
-      ? initialTab
-      : (bibleNode.vaultMode === "vault" ? "vault" : "onstage");
+    const targetBookNode = bookNode || gBkNode || null;
+    const effBookId = String(bookId || targetBookNode?.bookId || gSNode?.bookId || "").trim();
+    const wantInitialAll = initialScope === "all" || initialTab === "vault" || bibleNode.vaultMode === "vault";
+    bibleNode.vaultMode = "onstage";
+
     if (xhsBatch && typeof xhsBatch.closeReviewStudio === "function") {
       xhsBatch.closeReviewStudio();
     }
@@ -6550,8 +6552,8 @@ export function createNovelPromoController({
     }
     if (activeBibleStudio) {
       if (activeBibleStudio.nodeId === bibleNode.id) {
-        if (typeof activeBibleStudio.setTab === "function") {
-          activeBibleStudio.setTab(desiredTab, { bookNode, bookId, segmentIndices, onAppliedAndRun });
+        if (typeof activeBibleStudio.applyOpenOpts === "function") {
+          activeBibleStudio.applyOpenOpts({ initialScope: wantInitialAll ? "all" : initialScope, segmentIndices, onAppliedAndRun });
         }
         if (focusKind && focusId && typeof activeBibleStudio.focusAsset === "function") {
           activeBibleStudio.focusAsset(focusKind, focusId);
@@ -6563,49 +6565,68 @@ export function createNovelPromoController({
       activeBibleStudio.close();
     }
 
-    let studioTab = desiredTab; // onstage | planner | vault
-    if (studioTab === "vault") bibleNode.vaultMode = "vault";
-    else if (studioTab === "onstage") bibleNode.vaultMode = "onstage";
-    let studioFilter = focusKind && ["character", "prop", "scene"].includes(focusKind) ? "all" : "all"; // all | character | prop | scene | unlocked | locked
+    const ALL_PAGE_SIZE = 12;
+    let bookOverview = null;
+    let allSegs = [];
+    let activeSegIdx = Number.isFinite(Number(targetBookNode?.sliceSegmentStart)) && Number(targetBookNode.sliceSegmentStart) >= 0
+      ? Number(targetBookNode.sliceSegmentStart)
+      : (Number.isFinite(Number(gSNode?.sliceSegmentStart)) && Number(gSNode.sliceSegmentStart) >= 0
+          ? Number(gSNode.sliceSegmentStart)
+          : -1);
+    let viewScope = wantInitialAll
+      ? "all"
+      : (Array.isArray(segmentIndices) && segmentIndices.length > 0
+          ? Number(segmentIndices[0])
+          : (activeSegIdx >= 0 ? activeSegIdx : "current")); // "all" | number (0-based segIdx) | "current"
+    let allPage = 1;
+    let settingsExpanded = false;
+    let chatOpen = true;
+    let studioFilter = "all"; // all | character | prop | scene | unlocked | locked
     let studioSearch = "";
     let studioLayout = "grid"; // grid | list
     let showOffStageInOnstage = false;
     let highlightedCardKey = focusKind && focusId ? `${focusKind}:${focusId}` : "";
     let savingBible = false;
     let closed = false;
-    let plannerCtrl = null;
-    let plannerInitOpts = { bookNode, bookId, segmentIndices, onAppliedAndRun };
 
     const overlay = el("div", {
       class: "xhs-studio-overlay",
       role: "dialog",
       "aria-modal": "true",
-      "aria-label": "小说设定圣经工作台",
+      "aria-label": "角色与定妆工作台",
     });
 
     const headerEl = el("header", { class: "xhs-studio-header" });
-    const railSearchIn = el("input", {
+    const chapterRowEl = el("div", { class: "pc-cast-strip-row" });
+    const aiBarHostEl = el("div", { class: "col", style: { gap: "6px" } });
+    const topStripEl = el("div", { class: "pc-cast-top-strip" }, chapterRowEl, aiBarHostEl);
+
+    const searchIn = el("input", {
       type: "search",
-      class: "input xhs-studio-search",
-      placeholder: "搜索姓名、身份或外观特征词…",
+      class: "input",
+      placeholder: "搜索姓名、身份或外观特征…",
+      style: { width: "210px", padding: "4px 9px", fontSize: "12px" },
     });
-    const railFilterBar = el("div", { class: "xhs-studio-filters", role: "tablist" });
-    const railQuickAddBar = el("div", { class: "pc-bible-quick-add-row" });
-    const railListEl = el("div", { class: "xhs-studio-rail-list" });
-    const railEl = el("aside", { class: "xhs-studio-rail" },
-      el("div", { class: "xhs-studio-rail-top" }, railSearchIn, railFilterBar, railQuickAddBar),
-      railListEl
+    const filterPillsHost = el("div", { class: "row", style: { gap: "4px", flexWrap: "wrap", alignItems: "center" } });
+    const quickAddHost = el("div", { class: "row", style: { gap: "5px", alignItems: "center", flexWrap: "wrap" } });
+    const filterBarEl = el("div", { class: "pc-cast-filter-bar" },
+      el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap", flex: "1", minWidth: "240px" } },
+        searchIn,
+        filterPillsHost
+      ),
+      quickAddHost
     );
 
-    const mainHeadEl = el("div", { class: "xhs-studio-main-head" });
+    const mainHeadEl = el("div", { class: "xhs-studio-main-head", hidden: true });
+    const planDrawerEl = el("div", { class: "col", style: { gap: "8px" }, hidden: true });
     const mainGridEl = el("div", { class: "xhs-studio-slides is-grid" });
+    const pagerEl = el("div", { class: "pc-cast-pager", hidden: true });
     const mainFootEl = el("div", { class: "xhs-studio-main-foot" });
-    const mainScrollEl = el("div", { class: "xhs-studio-main-scroll" }, mainGridEl, mainFootEl);
-    const mainEl = el("main", { class: "xhs-studio-main" }, mainHeadEl, mainScrollEl);
-
-    const shellEl = el("div", { class: "xhs-studio-body" }, railEl, mainEl);
-    const plannerHostEl = el("div", { class: "pc-bible-planner-host", hidden: studioTab !== "planner" });
-    appendNodes(overlay, headerEl, shellEl, plannerHostEl);
+    const mainScrollEl = el("div", { class: "pc-cast-scroll" }, planDrawerEl, mainGridEl, pagerEl, mainFootEl);
+    const mainColEl = el("main", { class: "pc-cast-main-col" }, filterBarEl, mainHeadEl, mainScrollEl);
+    const chatEl = el("aside", { class: "pc-batch-bible-chat" });
+    const bodyEl = el("div", { class: "pc-cast-workbench-body" }, mainColEl, chatEl);
+    appendNodes(overlay, headerEl, topStripEl, bodyEl);
 
     const hiddenUploadIn = el("input", { type: "file", accept: "image/*", hidden: true });
     let pendingUploadTarget = null;
@@ -6683,10 +6704,150 @@ export function createNovelPromoController({
       return { all, onStage, offStage, hasChapterCorpus: true };
     };
 
-    const getVisibleOnStageBase = () => {
-      const part = getChapterPartition();
-      return showOffStageInOnstage ? part.all : part.onStage;
+    const getActiveProj = () => {
+      const pid = getActiveProjectId() || bookOverview?.project?.id || "";
+      const cached = pid ? projectsById.get(pid) : null;
+      if (cached?.vault) return cached;
+      if (bookOverview?.project?.vault) return bookOverview.project;
+      return cached || bookOverview?.project || null;
     };
+
+    const getChapterRecordBySeg = (segIdx) => {
+      const proj = getActiveProj();
+      const chs = Array.isArray(proj?.chapters) ? proj.chapters : [];
+      return chs.find((c) => Number(c.segmentIndex) === segIdx || (c.segmentIndex == null && Number(c.seq) === segIdx + 1)) || null;
+    };
+
+    const ensureItemInBibleNode = (kind, item) => {
+      if (!item) return item;
+      const listKey = kind === "character" ? "characters" : (kind === "prop" ? "props" : "scenes");
+      bibleNode[listKey] = Array.isArray(bibleNode[listKey]) ? bibleNode[listKey] : [];
+      const ex = bibleNode[listKey].find((x) => (item.id && x.id === item.id) || (item.name && x.name === item.name));
+      if (ex) return ex;
+      const cloned = JSON.parse(JSON.stringify(item));
+      if (kind === "character") syncCharacterActiveLookFields(cloned);
+      bibleNode[listKey].push(cloned);
+      recordEdit(false);
+      return cloned;
+    };
+
+    // Unified full-book pool merging live bibleNode + NovelProject Vault (deduped by id/name, zero separate Vault page #386)
+    const getMergedBookPool = () => {
+      const proj = getActiveProj();
+      const chapters = Array.isArray(proj?.chapters) ? proj.chapters : [];
+      const liveEntries = collectAllBibleEntries(bibleNode);
+      const out = [];
+      const seenKeys = new Set();
+
+      const chapterNumsFor = (kind, item) => {
+        const nums = [];
+        const id = String(item?.id || "").trim();
+        const name = String(item?.name || "").trim();
+        chapters.forEach((ch) => {
+          const sIdx = Number.isInteger(Number(ch.segmentIndex)) ? Number(ch.segmentIndex) : (Number(ch.seq || 0) - 1);
+          if (sIdx < 0) return;
+          let hit = false;
+          if (kind === "character") {
+            if ((ch.activeCharacterIds || []).some((x) => x === id || x === name)) hit = true;
+            else if (ch.lookAssignments && ((id && ch.lookAssignments[id]) || (name && ch.lookAssignments[name]))) hit = true;
+            else if ((ch.lookDirectives || []).some((d) => (id && d.characterId === id) || (name && d.characterName === name))) hit = true;
+          } else if (kind === "prop") {
+            if ((ch.activePropIds || []).some((x) => x === id || x === name)) hit = true;
+          } else {
+            if ((ch.activeSceneIds || []).some((x) => x === id || x === name)) hit = true;
+          }
+          if (hit) nums.push(sIdx + 1);
+        });
+        return [...new Set(nums)].sort((a, b) => a - b);
+      };
+
+      const pushEntry = (kind, item, inCurrentNode) => {
+        if (!item) return;
+        const idKey = item.id ? `${kind}:id:${item.id}` : "";
+        const nameKey = item.name ? `${kind}:nm:${String(item.name).trim().toLowerCase()}` : "";
+        if ((idKey && seenKeys.has(idKey)) || (nameKey && seenKeys.has(nameKey))) return;
+        if (idKey) seenKeys.add(idKey);
+        if (nameKey) seenKeys.add(nameKey);
+        out.push({
+          kind,
+          item,
+          idx: out.filter((x) => x.kind === kind).length,
+          inCurrentNode,
+          chapterNums: chapterNumsFor(kind, item),
+        });
+      };
+
+      liveEntries.forEach(({ kind, item }) => pushEntry(kind, item, true));
+      if (proj?.vault) {
+        (proj.vault.characters || []).forEach((c) => pushEntry("character", c, false));
+        (proj.vault.props || []).forEach((p) => pushEntry("prop", p, false));
+        (proj.vault.scenes || []).forEach((s) => pushEntry("scene", s, false));
+      }
+      return out;
+    };
+
+    const getVisibleScopeEntries = () => {
+      if (viewScope === "all") {
+        return getMergedBookPool();
+      }
+      if (typeof viewScope === "number" && viewScope >= 0) {
+        const chRec = getChapterRecordBySeg(viewScope);
+        const pool = getMergedBookPool();
+        const isCanvasCur = activeSegIdx >= 0 && viewScope === activeSegIdx;
+        const result = [];
+        const addedKeys = new Set();
+        const addWithChapterMeta = (entry) => {
+          const k = `${entry.kind}:${entry.item.id || entry.item.name}`;
+          if (addedKeys.has(k)) return;
+          addedKeys.add(k);
+          let chapterLookId = "";
+          let chapterDirective = null;
+          if (entry.kind === "character" && chRec) {
+            chapterLookId = chRec.lookAssignments?.[entry.item.id] || chRec.lookAssignments?.[entry.item.name] || "";
+            chapterDirective = (chRec.lookDirectives || []).find((d) => d.characterId === entry.item.id || d.characterName === entry.item.name) || null;
+          }
+          result.push({ ...entry, chapterLookId, chapterDirective });
+        };
+
+        if (chRec) {
+          const idMatches = (arr, it) => Array.isArray(arr) && arr.some((x) => (it.id && x === it.id) || (it.name && x === it.name));
+          pool.forEach((entry) => {
+            if (entry.kind === "character") {
+              const hit = idMatches(chRec.activeCharacterIds, entry.item)
+                || Boolean(chRec.lookAssignments?.[entry.item.id] || chRec.lookAssignments?.[entry.item.name])
+                || (chRec.lookDirectives || []).some((d) => d.characterId === entry.item.id || d.characterName === entry.item.name);
+              if (hit) addWithChapterMeta(entry);
+            } else if (entry.kind === "prop") {
+              if (idMatches(chRec.activePropIds, entry.item)) addWithChapterMeta(entry);
+            } else {
+              if (idMatches(chRec.activeSceneIds, entry.item)) addWithChapterMeta(entry);
+            }
+          });
+        }
+        if (isCanvasCur) {
+          const part = getChapterPartition();
+          const base = showOffStageInOnstage ? part.all : part.onStage;
+          base.forEach(({ kind, item }) => {
+            const match = pool.find((p) => p.kind === kind && (p.item.id === item.id || p.item.name === item.name));
+            addWithChapterMeta(match || { kind, item, idx: result.length, inCurrentNode: true, chapterNums: activeSegIdx >= 0 ? [activeSegIdx + 1] : [] });
+          });
+        }
+        return result;
+      }
+      const part = getChapterPartition();
+      const base = showOffStageInOnstage ? part.all : part.onStage;
+      return base.map((e) => ({ ...e, inCurrentNode: true, chapterNums: activeSegIdx >= 0 ? [activeSegIdx + 1] : [] }));
+    };
+
+    // Current-chapter-only unlocked entries: default batch image generation strictly draws ONLY the current chapter (#386)
+    const getCurrentChapterUnlockedEntries = () => {
+      const part = getChapterPartition();
+      const onStage = part.onStage.length ? part.onStage : part.all;
+      const hasRef = (it) => Boolean(it?.refSpecs?.[0]?.path || it?.refSpecs?.[0]?.localPath);
+      return onStage.filter(({ kind, item }) => !hasRef(item) && (item.name || getAssetDescText(kind, item)));
+    };
+
+    const getVisibleOnStageBase = () => getVisibleScopeEntries();
 
     const archiveOffStageAssetsToVault = async () => {
       const { offStage } = getChapterPartition();
@@ -6780,9 +6941,9 @@ export function createNovelPromoController({
           await ensureBiblesLoaded();
         }
         recordEdit(false);
-        toast(`已保存当前设定圣经「${payload.title || "未命名"}」及定妆绑定`);
+        toast(`已保存角色设定集「${payload.title || "未命名"}」及定妆绑定`);
       } catch (e) {
-        toast(e?.message || "保存设定圣经失败");
+        toast(e?.message || "保存角色设定集失败");
       } finally {
         savingBible = false;
         paintHeader();
@@ -6807,6 +6968,7 @@ export function createNovelPromoController({
       if (studioFilter !== "all" && studioFilter !== kind && studioFilter !== "unlocked") {
         studioFilter = "all";
       }
+      allPage = 1;
       highlightedCardKey = `${kind}:${created.id}`;
       recordEdit(false);
       paintAll();
@@ -6949,7 +7111,7 @@ export function createNovelPromoController({
     const refreshLiveSlots = () => {
       if (closed) return;
       paintHeader();
-      paintRail();
+      paintFilterBar();
       mainGridEl.querySelectorAll("[data-bible-preview-key]").forEach((host) => {
         const [kind, itemId] = String(host.dataset.biblePreviewKey || "").split(":");
         const item = findBibleAssetItem(bibleNode, kind, itemId);
@@ -6965,53 +7127,68 @@ export function createNovelPromoController({
       });
     };
 
-    const ensurePlannerMounted = (overrideOpts = null) => {
-      if (overrideOpts && (overrideOpts.bookId || overrideOpts.bookNode || (Array.isArray(overrideOpts.segmentIndices) && overrideOpts.segmentIndices.length) || typeof overrideOpts.onAppliedAndRun === "function")) {
-        plannerInitOpts = { ...plannerInitOpts, ...overrideOpts };
-        if (plannerCtrl) {
-          plannerCtrl.destroy();
-          plannerCtrl = null;
+    const plannerAdvisor = createWorkbenchPlanAndAdvisor({
+      aiBarEl: aiBarHostEl,
+      planDrawerEl,
+      chatEl,
+      bibleNode,
+      bookNode: targetBookNode,
+      bookId: effBookId,
+      initialSegmentIndices: segmentIndices,
+      onAppliedAndRun,
+      onStateChange: () => {
+        if (!closed) {
+          paintHeader();
+          paintChapterRow();
         }
-      }
-      if (!plannerCtrl) {
-        plannerCtrl = createCrossChapterPlannerController({
-          hostEl: plannerHostEl,
-          bibleNode,
-          bookNode: plannerInitOpts.bookNode || null,
-          bookId: plannerInitOpts.bookId || "",
-          segmentIndices: plannerInitOpts.segmentIndices || [],
-          onAppliedAndRun: plannerInitOpts.onAppliedAndRun || null,
-          onHeaderChange: () => {
-            if (!closed) paintHeader();
-          },
-          onAppliedToBible: (_savedProj, _res, _finalSegs) => {
-            if (closed) return;
-            studioTab = "onstage";
-            bibleNode.vaultMode = "onstage";
-            paintAll();
-          },
-          onCloseStudio: () => close(),
-        });
-      }
-    };
+      },
+      onApplied: ({ savedProj, finalSegs, launchAfter }) => {
+        if (savedProj?.id) {
+          projectsById.set(savedProj.id, savedProj);
+          if (bookOverview) {
+            bookOverview.project = savedProj;
+          }
+        }
+        if (launchAfter && typeof onAppliedAndRun === "function") {
+          close();
+          onAppliedAndRun(finalSegs);
+          return;
+        }
+        if (!closed) {
+          allPage = 1;
+          paintAll();
+        }
+      },
+    });
 
-    const switchStudioTab = async (nextTab, overrideOpts = null) => {
-      if (nextTab === "vault") {
-        if (!getActiveProjectId()) {
-          await syncCurrentChapterToProject({ silent: false, forceCreate: true });
-        } else {
-          await syncCurrentChapterToProject({ silent: true });
-        }
-        bibleNode.vaultMode = "vault";
-        studioTab = "vault";
-      } else if (nextTab === "planner") {
-        studioTab = "planner";
-        ensurePlannerMounted(overrideOpts);
-      } else {
-        bibleNode.vaultMode = "onstage";
-        studioTab = "onstage";
+    const loadWorkbenchOverview = async () => {
+      if (!effBookId) {
+        plannerAdvisor.syncContext({ overview: null, allSegs: [], activeSegIdx, viewScope });
+        paintAll();
+        return;
       }
-      paintAll();
+      try {
+        const ov = await api("GET", `/api/canvas/novel/series-overview?bookId=${encodeURIComponent(effBookId)}&projectId=${encodeURIComponent(getActiveProjectId())}`);
+        if (closed) return;
+        bookOverview = ov;
+        allSegs = Array.isArray(ov?.book?.segments) ? ov.book.segments : [];
+        if (ov?.project?.id && ov?.project?.vault) {
+          projectsById.set(ov.project.id, ov.project);
+        }
+        if (activeSegIdx < 0 && allSegs.length) {
+          activeSegIdx = 0;
+        }
+        if (viewScope === "current" && allSegs.length) {
+          viewScope = activeSegIdx >= 0 ? activeSegIdx : 0;
+        }
+        plannerAdvisor.syncContext({ overview: bookOverview, allSegs, activeSegIdx, viewScope });
+        paintAll();
+      } catch (e) {
+        if (!closed) {
+          plannerAdvisor.syncContext({ overview: null, allSegs: [], activeSegIdx, viewScope });
+          paintAll();
+        }
+      }
     };
 
     const paintHeader = () => {
@@ -7020,232 +7197,253 @@ export function createNovelPromoController({
       const sNode = findConnectedNode(bibleNode.id, "novel_source") || curSNode;
       const bookTitle = bibleNode.novelTitle || curBkNode?.novelTitle || sNode?.novelTitle || "未命名小说";
       const counts = getCountsSummary();
-      const filtered = getFilteredEntries();
+      const curChUnlocked = getCurrentChapterUnlockedEntries();
       const isBatchRunning = batchSession.active && batchSession.nodeId === bibleNode.id;
       const anyActive = counts.inFlightCnt > 0 || counts.waitingCnt > 0 || isBatchRunning;
-      const activePid = getActiveProjectId();
-      const projObj = activePid ? projectsById.get(activePid) : null;
-      const vaultCnt = projObj
-        ? ((projObj.vault?.characters?.length || 0) + (projObj.vault?.props?.length || 0) + (projObj.vault?.scenes?.length || 0))
-        : 0;
-      const plannerSummary = plannerCtrl ? plannerCtrl.getTabSummary() : "";
-
-      const modeTabs = el("div", { class: "pc-bible-mode-tabs", role: "tablist", "aria-label": "圣经工作台模式切换" },
-        el("button", {
-          type: "button",
-          role: "tab",
-          "aria-selected": String(studioTab === "onstage"),
-          class: "pc-bible-mode-tab" + (studioTab === "onstage" ? " is-active" : ""),
-          title: "查看本章登场的人物/道具/场景，批量生成定妆图与配置角色声线",
-          onClick: () => { void switchStudioTab("onstage"); },
-        },
-          "① 本章定妆与配声",
-          counts.totalAll > 0 ? el("span", { class: "pc-bible-tab-cnt mono" }, `${counts.lockedAll}/${counts.totalAll}`) : null
-        ),
-        el("button", {
-          type: "button",
-          role: "tab",
-          "aria-selected": String(studioTab === "planner"),
-          class: "pc-bible-mode-tab" + (studioTab === "planner" ? " is-active" : ""),
-          title: "跨多章（如 1~3 章 / 4~6 章自动带前章只读衔接锚点）让 AI 规划换装、识别隐式造型并实时对话调整",
-          onClick: () => { void switchStudioTab("planner"); },
-        },
-          "② 跨章造型与规划",
-          plannerSummary ? el("span", { class: "pc-bible-tab-cnt mono" }, plannerSummary) : null
-        ),
-        el("button", {
-          type: "button",
-          role: "tab",
-          "aria-selected": String(studioTab === "vault"),
-          class: "pc-bible-mode-tab" + (studioTab === "vault" ? " is-active" : ""),
-          title: "浏览全书已沉淀的人物/道具/场景总库，支持一键召回到本章",
-          onClick: () => { void switchStudioTab("vault"); },
-        },
-          "③ 全书资产总库",
-          vaultCnt > 0 ? el("span", { class: "pc-bible-tab-cnt mono" }, String(vaultCnt)) : null
-        )
-      );
+      const curChLabel = activeSegIdx >= 0 ? `第${activeSegIdx + 1}章` : "本章";
 
       let statusBadge = null;
-      if (studioTab !== "planner") {
-        if (anyActive) {
-          const detailTxt = counts.activeNames.length
-            ? `⚡ 绘制中 (${counts.activeNames.join("、")})`
-            : `⚡ 定妆生图中 (${counts.inFlightCnt} 进行中)`;
-          statusBadge = el("span", { class: "badge badge-accent" }, detailTxt);
-        } else if (counts.totalAll > 0 && counts.lockedAll === counts.totalAll) {
-          statusBadge = el("span", { class: "badge badge-ok" }, "✓ 已全锁图");
-        } else if (counts.lockedAll > 0) {
-          statusBadge = el("span", { class: "badge badge-warn" }, `已锁 ${counts.lockedAll}/${counts.totalAll}`);
-        }
+      if (anyActive) {
+        const detailTxt = counts.activeNames.length
+          ? `⚡ 绘制中 (${counts.activeNames.join("、")})`
+          : `⚡ 定妆生图中 (${counts.inFlightCnt} 进行中)`;
+        statusBadge = el("span", { class: "badge badge-accent" }, detailTxt);
+      } else if (curChUnlocked.length === 0 && (bibleNode.characters?.length || bibleNode.props?.length || bibleNode.scenes?.length)) {
+        statusBadge = el("span", { class: "badge badge-ok" }, `✓ ${curChLabel}已全锁图`);
+      } else if (counts.totalAll > 0) {
+        statusBadge = el("span", { class: "badge badge-warn" }, `已锁 ${counts.lockedAll}/${counts.totalAll}`);
       }
 
       const leftGroup = el("div", { class: "xhs-studio-head-left" },
         el("button", { type: "button", class: "btn btn-sm", onClick: () => close() }, "← 返回画布"),
-        el("strong", { class: "xhs-studio-title" }, `🎭 《${bookTitle}》设定圣经工作台`),
-        modeTabs,
+        el("strong", { class: "xhs-studio-title" }, `🎭 《${bookTitle}》角色与定妆工作台`),
         statusBadge
       );
 
-      const rightGroup = studioTab === "planner"
-        ? el("div", { class: "xhs-studio-head-right" }, ...(plannerCtrl ? plannerCtrl.renderHeaderActions() : []))
-        : el("div", { class: "xhs-studio-head-right" },
-            counts.lockedAll > 0 ? el("button", {
+      const rightGroup = el("div", { class: "xhs-studio-head-right" },
+        el("button", {
+          type: "button",
+          class: "btn btn-sm" + (chatOpen ? " btn-soft" : ""),
+          title: "展开或收起右侧「💬 AI 服化造型顾问」对话窗",
+          onClick: () => {
+            chatOpen = !chatOpen;
+            bodyEl.classList.toggle("is-chat-collapsed", !chatOpen);
+            chatEl.hidden = !chatOpen;
+            paintHeader();
+          },
+        }, chatOpen ? "💬 收起顾问" : "💬 造型顾问"),
+        counts.lockedAll > 0 ? el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          title: "打开本地定妆图输出文件夹",
+          onClick: () => revealWorkPath({ relDir: "工作流/小说设定圣经", create: true }),
+        }, "📂 定妆图目录") : null,
+        !bibleNode.isVirtual ? el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          disabled: savingBible,
+          title: "保存当前角色与场景设定到跨画布复用库 (Ctrl/Cmd+S)",
+          onClick: () => { void saveBibleToLibrary(); },
+        }, savingBible ? "保存中…" : "💾 保存设定集") : null,
+        isBatchRunning
+          ? el("span", { class: "badge badge-accent mono", style: { padding: "5px 10px" } },
+              `进度 ${batchSession.completed}/${batchSession.total}${counts.waitingCnt > 0 ? ` · 待出 ${counts.waitingCnt}` : ""}`
+            )
+          : null,
+        (isBatchRunning && batchSession.pending.length > 0)
+          ? el("button", {
               type: "button",
               class: "btn btn-sm",
-              title: "打开小说设定圣经定妆图本地输出文件夹",
-              onClick: () => revealWorkPath({ relDir: "工作流/小说设定圣经", create: true }),
-            }, "📂 定妆图目录") : null,
-            !bibleNode.isVirtual ? el("button", {
+              onClick: () => stopBatchPendingQueue(),
+            }, `⏸ 停止排队 (${batchSession.pending.length})`)
+          : null,
+        (!isBatchRunning && curChUnlocked.length > 0)
+          ? el("button", {
               type: "button",
-              class: "btn btn-sm",
-              disabled: savingBible,
-              title: "保存当前设定圣经到跨画布复用库 (Ctrl/Cmd+S)",
-              onClick: () => { void saveBibleToLibrary(); },
-            }, savingBible ? "保存中…" : "💾 保存设定库") : null,
-            isBatchRunning
-              ? el("span", { class: "badge badge-accent mono", style: { padding: "5px 10px" } },
-                  `进度 ${batchSession.completed}/${batchSession.total}${counts.waitingCnt > 0 ? ` · 待出 ${counts.waitingCnt}` : ""}`
-                )
-              : null,
-            (isBatchRunning && batchSession.pending.length > 0)
-              ? el("button", {
-                  type: "button",
-                  class: "btn btn-sm",
-                  onClick: () => stopBatchPendingQueue(),
-                }, `⏸ 停止后续排队 (${batchSession.pending.length})`)
-              : null,
-            (!isBatchRunning && studioTab === "onstage" && counts.unlockedEntries.length > 0)
-              ? el("button", {
-                  type: "button",
-                  class: "btn btn-sm btn-primary",
-                  title: "一键为所有尚未锁定参考图的人物、道具与场景批量生成定妆图，实时观看绘制进度",
-                  onClick: () => { void triggerBatchAssetSheets(bibleNode, counts.unlockedEntries); },
-                }, `🚀 批量补齐未锁图 (${counts.unlockedEntries.length} 张)`)
-              : null,
-            (!isBatchRunning && studioTab === "onstage" && filtered.length > 0)
-              ? el("button", {
-                  type: "button",
-                  class: "btn btn-sm" + (counts.unlockedEntries.length === 0 ? " btn-primary" : ""),
-                  title: "按当前选定画风与生图模型，批量生成/重新生成右侧当前筛选列表中的全部资产图",
-                  onClick: () => { void triggerBatchAssetSheets(bibleNode, filtered); },
-                }, counts.unlockedEntries.length === 0 ? `↻ 批量重出当前列表 (${filtered.length} 张)` : `⚡ 批量出当前筛选 (${filtered.length} 张)`)
-              : null
-          );
+              class: "btn btn-sm btn-primary",
+              title: `默认仅补齐当前章节（${curChLabel}）的 ${curChUnlocked.length} 张未锁图定妆照，不浪费额度绘制未来章节；其他章节可点卡片单独生成 (#386)`,
+              onClick: () => { void triggerBatchAssetSheets(bibleNode, curChUnlocked); },
+            }, `🚀 补齐${curChLabel}定妆图 (${curChUnlocked.length} 张)`)
+          : null
+      );
 
       appendNodes(headerEl, leftGroup, rightGroup);
     };
 
-    const paintRail = () => {
+    const paintChapterRow = () => {
+      clear(chapterRowEl);
+      const fullPoolCount = getMergedBookPool().length;
+      const planSet = plannerAdvisor.getSelectedSet();
+      const anchorIdx = plannerAdvisor.getAnchorIndex();
+      const dirNode = findConnectedNode(bibleNode.id, "novel_director");
+      const curStyle = resolveCanonicalNovelStyle(bibleNode, dirNode);
+
+      const chWrap = el("div", { class: "pc-cast-ch-chips" });
+      chWrap.appendChild(el("button", {
+        type: "button",
+        class: "pc-cast-ch-pill" + (viewScope === "all" ? " is-active" : ""),
+        title: "查看全书所有章节的角色、道具与场景设定卡片（支持分页浏览）",
+        onClick: () => {
+          viewScope = "all";
+          allPage = 1;
+          plannerAdvisor.syncContext({ overview: bookOverview, allSegs, activeSegIdx, viewScope });
+          paintAll();
+        },
+      }, `🌐 全部 (${fullPoolCount})`));
+
+      if (allSegs.length) {
+        allSegs.forEach((sg) => {
+          const isCurView = viewScope === sg.index;
+          const isCanvasCur = sg.index === activeSegIdx;
+          const isInPlan = planSet.has(sg.index);
+          const isAnc = sg.index === anchorIdx;
+          const chRec = getChapterRecordBySeg(sg.index);
+          const hasPlannedData = Boolean(
+            (chRec?.activeCharacterIds?.length || 0)
+            + (chRec?.lookDirectives?.length || 0)
+            + (chRec?.activePropIds?.length || 0)
+            + (chRec?.activeSceneIds?.length || 0)
+            > 0
+          );
+          const cls = "pc-cast-ch-pill"
+            + (isCurView ? " is-active" : (isAnc ? " is-anchor" : (isInPlan ? " is-in-plan" : "")));
+          chWrap.appendChild(el("button", {
+            type: "button",
+            class: cls,
+            title: `${sg.title}${isCanvasCur ? "（画布当前章）" : ""}${isAnc ? "（AI 连续性只读锚点）" : ""}${isInPlan ? "（在默认 3 章 AI 规划窗口内）" : ""}${hasPlannedData ? " · 已有章节设定" : ""}`,
+            onClick: () => {
+              viewScope = sg.index;
+              allPage = 1;
+              plannerAdvisor.syncContext({ overview: bookOverview, allSegs, activeSegIdx, viewScope });
+              paintAll();
+            },
+          },
+            isCanvasCur ? `★ 第${sg.index + 1}章` : (isAnc ? `🔒 第${sg.index + 1}章` : `第${sg.index + 1}章`),
+            hasPlannedData && !isCurView ? el("span", { style: { fontSize: "9px", color: "var(--ok, #1d8f5b)" } }, "●") : null
+          ));
+        });
+      } else {
+        chWrap.appendChild(el("button", {
+          type: "button",
+          class: "pc-cast-ch-pill" + (viewScope !== "all" ? " is-active" : ""),
+          onClick: () => {
+            viewScope = "current";
+            paintAll();
+          },
+        }, "★ 当前画布章节"));
+      }
+
+      const styleChip = xhsBatch.renderStyleChip(curStyle || "未选画风", {
+        size: "xs",
+        reason: "全书统一画风，定妆图与分镜共用 · 点击更换",
+        modelRef: bibleNode.imageModelRef || dirNode?.modelRef || state.modelRef || "",
+        onClick: () => {
+          openResourceDialog({
+            title: "选择统一画风（定妆图与正片分镜共用）",
+            items: catalog?.styles || [],
+            selected: curStyle,
+            onPick: (picked) => {
+              if (picked) {
+                applyCanonicalNovelStyle(bibleNode, picked, { userPicked: true, dirNode });
+                recordEdit(false);
+                if (typeof autoSaveExecutedCanvas === "function") {
+                  void autoSaveExecutedCanvas({ reason: "voice_cast", triggerAIName: false });
+                }
+                scheduleVoiceVaultSync(bibleNode);
+                paintChapterRow();
+                paintSubHeader();
+              }
+            },
+          });
+        },
+      });
+
+      chapterRowEl.append(
+        el("div", { class: "row", style: { gap: "6px", alignItems: "center", flex: "1", minWidth: "240px" } },
+          el("strong", { style: { fontSize: "12px", flexShrink: "0" } }, "章节:"),
+          chWrap
+        ),
+        el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexShrink: "0" } },
+          styleChip,
+          el("button", {
+            type: "button",
+            class: "btn btn-sm" + (settingsExpanded ? " btn-soft" : ""),
+            style: { fontSize: "11.5px" },
+            title: "展开或收起画风年代、世界观、生图模型与旁白声线设置",
+            onClick: () => {
+              settingsExpanded = !settingsExpanded;
+              mainHeadEl.hidden = !settingsExpanded;
+              paintChapterRow();
+              if (settingsExpanded) paintSubHeader();
+            },
+          }, settingsExpanded ? "⚙️ 收起全局参数 ▴" : "⚙️ 年代·模型·旁白 ▾")
+        )
+      );
+    };
+
+    const paintFilterBar = () => {
       const counts = getCountsSummary();
-      clear(railFilterBar);
+      clear(filterPillsHost);
       [
         ["all", `全部 ${counts.totalAll}`],
         ["character", `👤 人物 ${counts.chars.length}`],
         ["prop", `🗡️ 道具 ${counts.props.length}`],
         ["scene", `🏯 场景 ${counts.scenes.length}`],
-        ["unlocked", `⏳ 待锁图 ${counts.totalAll - counts.lockedAll}`],
-        ["locked", `✓ 已锁图 ${counts.lockedAll}`],
+        ["unlocked", `⏳ 待锁 ${counts.totalAll - counts.lockedAll}`],
+        ["locked", `✓ 已锁 ${counts.lockedAll}`],
       ].forEach(([fid, label]) => {
-        railFilterBar.appendChild(el("button", {
+        filterPillsHost.appendChild(el("button", {
           type: "button",
           class: "pc-xhs-filter-pill" + (studioFilter === fid ? " is-active" : ""),
           onClick: () => {
             studioFilter = fid;
-            paintHeader();
-            paintRail();
+            allPage = 1;
+            paintFilterBar();
             paintMainCards();
           },
         }, label));
       });
 
-      clear(railQuickAddBar);
+      clear(quickAddHost);
       [
         ["character", "＋ 人物"],
         ["prop", "＋ 道具"],
         ["scene", "＋ 场景"],
       ].forEach(([k, lbl]) => {
-        railQuickAddBar.appendChild(el("button", {
+        quickAddHost.appendChild(el("button", {
           type: "button",
           class: "btn btn-sm",
+          style: { fontSize: "11.5px", padding: "3px 8px" },
           onClick: () => addNewAssetAndFocus(k),
         }, lbl));
       });
-
-      clear(railListEl);
-      const filtered = getFilteredEntries();
-      if (!filtered.length) {
-        railListEl.appendChild(el("div", { class: "muted", style: { padding: "20px 10px", textAlign: "center", fontSize: "12px" } }, "暂无匹配设定资产"));
-        return;
-      }
-
-      filtered.forEach(({ kind, item }) => {
-        const meta = KIND_META[kind] || KIND_META.character;
-        const cardKey = `${kind}:${item.id}`;
-        const jobKey = assetJobKey(bibleNode.id, kind, item.id);
-        const job = assetJobs.get(jobKey);
-        const refPath = item.refSpecs?.[0]?.path || item.refSpecs?.[0]?.localPath || "";
-        const active = Boolean(job && isJobActiveStatus(job.status));
-
-        let thumb;
-        if (active) {
-          thumb = el("div", { class: "xhs-studio-rail-thumb is-ph", style: { color: "var(--accent)", borderColor: "var(--accent)" } }, "⚡");
-        } else if (refPath) {
-          thumb = el("img", { class: "xhs-studio-rail-thumb", src: localImg(refPath, 140), alt: item.name || "", loading: "lazy" });
-        } else {
-          thumb = el("div", { class: "xhs-studio-rail-thumb is-ph" }, meta.icon);
-        }
-
-        let stateBadge;
-        if (active) {
-          stateBadge = job.status === "batch_waiting"
-            ? el("span", { class: "badge", style: { fontSize: "10px", padding: "0 5px" } }, "⏳ 排队中")
-            : el("span", { class: "badge badge-accent mono", style: { fontSize: "10px", padding: "0 5px" } },
-                `⚡ 绘制中 ${formatElapsedSec(job.startedAt)}`
-              );
-        } else if (job?.status === "failed") {
-          stateBadge = el("span", { class: "badge badge-err", style: { fontSize: "10px", padding: "0 5px" } }, "✕ 失败");
-        } else if (refPath) {
-          stateBadge = el("span", { class: "badge badge-ok", style: { fontSize: "10px", padding: "0 5px" } }, "✓ 已锁图");
-        } else {
-          stateBadge = el("span", { class: "badge", style: { fontSize: "10px", padding: "0 5px" } }, "文字锚点");
-        }
-
-        railListEl.appendChild(el("button", {
+      quickAddHost.appendChild(el("div", { class: "xhs-studio-layout-seg", role: "group" },
+        el("button", {
           type: "button",
-          class: "xhs-studio-rail-item" + (highlightedCardKey === cardKey ? " is-active" : ""),
+          class: "pc-xhs-gate-chip" + (studioLayout === "grid" ? " is-active" : ""),
           onClick: () => {
-            highlightedCardKey = cardKey;
-            if (bibleNode.vaultMode === "vault") {
-              bibleNode.vaultMode = "onstage";
-              paintAll();
-            } else {
-              paintRail();
-            }
-            requestAnimationFrame(() => {
-              const cardEl = mainGridEl.querySelector(`[data-bible-card-key="${cardKey}"]`);
-              if (cardEl) {
-                cardEl.classList.add("is-highlighted");
-                cardEl.scrollIntoView({ behavior: "smooth", block: "center" });
-              }
-            });
+            studioLayout = "grid";
+            paintFilterBar();
+            paintMainCards();
           },
-        },
-          thumb,
-          el("div", { class: "xhs-studio-rail-info" },
-            el("div", { class: "xhs-studio-rail-title" }, item.name || `未命名${meta.label}`),
-            el("div", { class: "xhs-studio-rail-meta" },
-              el("span", { class: "muted", style: { fontSize: "10.5px" } }, item.roleTag || meta.label),
-              stateBadge
-            )
-          )
-        ));
-      });
+        }, "⊞ 卡片"),
+        el("button", {
+          type: "button",
+          class: "pc-xhs-gate-chip" + (studioLayout === "list" ? " is-active" : ""),
+          onClick: () => {
+            studioLayout = "list";
+            paintFilterBar();
+            paintMainCards();
+          },
+        }, "☰ 宽卡")
+      ));
     };
+    const paintRail = () => paintFilterBar();
 
-    railSearchIn.addEventListener("input", () => {
-      studioSearch = railSearchIn.value;
-      paintRail();
+    searchIn.addEventListener("input", () => {
+      studioSearch = searchIn.value;
+      allPage = 1;
+      paintFilterBar();
       paintMainCards();
     });
 
@@ -7256,11 +7454,11 @@ export function createNovelPromoController({
 
       const styleChip = xhsBatch.renderStyleChip(curStyle || "未选画风", {
         size: "xs",
-        reason: "由「设定圣经」统一锁定，定妆图与下游分镜共用 · 点击更换",
+        reason: "由「角色与场景设定」统一锁定，定妆图与下游分镜共用 · 点击更换",
         modelRef: bibleNode.imageModelRef || dirNode?.modelRef || state.modelRef || "",
         onClick: () => {
           openResourceDialog({
-            title: "选择设定圣经统一画风（定妆基准图与正片分镜共用）",
+            title: "选择统一画风（定妆基准图与正片分镜共用）",
             items: catalog?.styles || [],
             selected: curStyle,
             onPick: (picked) => {
@@ -7338,77 +7536,8 @@ export function createNovelPromoController({
       if (activePid && !projectsById.has(activePid) && !inflightProjectLoads.has(activePid)) {
         void loadProjectDetail(activePid).then(() => paintAll());
       }
-      const counts = getCountsSummary();
-      const isBatchRunning = batchSession.active && batchSession.nodeId === bibleNode.id;
-      const { bkNode: guideBk, sNode: guideSrc } = getGraphNovelNodes();
-      const hasLinkedBook = Boolean(String(guideBk?.bookId || guideSrc?.bookId || "").trim());
-
-      let guideBar = null;
-      if (studioTab === "onstage") {
-        if (counts.totalAll === 0) {
-          guideBar = el("div", { class: "pc-bible-guide-bar" },
-            el("span", null, "👋 新手第 1 步：点上方「② 跨章造型与规划」让 AI 一次读 3~5 章自动生成人物、道具、场景与换装方案（也可点左侧 ＋ 手动建项）。"),
-            hasLinkedBook ? el("button", {
-              type: "button",
-              class: "btn btn-sm btn-primary",
-              onClick: () => { void switchStudioTab("planner"); },
-            }, "✨ 去跨章造型与规划 →") : null
-          );
-        } else if (counts.unlockedEntries.length > 0) {
-          guideBar = el("div", { class: "pc-bible-guide-bar" },
-            el("span", null, `🎨 下一步：先确认下方人物外貌与多套造型，再点「🚀 批量补齐未锁图 (${counts.unlockedEntries.length} 张)」锁住角色脸和衣服，后续画漫剧就不会崩。`),
-            el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
-              hasLinkedBook ? el("button", {
-                type: "button",
-                class: "btn btn-sm",
-                onClick: () => { void switchStudioTab("planner"); },
-              }, "② 调整跨章换装") : null,
-              !isBatchRunning ? el("button", {
-                type: "button",
-                class: "btn btn-sm btn-primary",
-                onClick: () => { void triggerBatchAssetSheets(bibleNode, counts.unlockedEntries); },
-              }, `🚀 立即补齐 (${counts.unlockedEntries.length} 张)`) : null
-            )
-          );
-        } else {
-          guideBar = el("div", { class: "pc-bible-guide-bar is-done" },
-            el("span", null, "✅ 本章所有设定已锁图！现在可以返回画布直接生成漫剧分镜，或切到「② 跨章造型与规划」提前规划后面章节。"),
-            el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
-              hasLinkedBook ? el("button", {
-                type: "button",
-                class: "btn btn-sm",
-                onClick: () => { void switchStudioTab("planner"); },
-              }, "② 规划后续章节") : null,
-              el("button", {
-                type: "button",
-                class: "btn btn-sm btn-primary",
-                onClick: () => close(),
-              }, "← 返回画布出漫剧")
-            )
-          );
-        }
-      }
-
-      const layoutToggle = el("div", { class: "xhs-studio-layout-seg", role: "group" },
-        el("button", {
-          type: "button",
-          class: "pc-xhs-gate-chip" + (studioLayout === "grid" ? " is-active" : ""),
-          onClick: () => {
-            studioLayout = "grid";
-            paintSubHeader();
-            paintMainCards();
-          },
-        }, "⊞ 并排同屏审"),
-        el("button", {
-          type: "button",
-          class: "pc-xhs-gate-chip" + (studioLayout === "list" ? " is-active" : ""),
-          onClick: () => {
-            studioLayout = "list";
-            paintSubHeader();
-            paintMainCards();
-          },
-        }, "☰ 宽栏精修")
-      );
+      const guideBar = null;
+      const layoutToggle = null;
 
       const studioChars = bibleNode.characters || [];
       const studioUnvoiced = studioChars.filter((c) => !isCharacterVoiceConfigured(c));
@@ -7535,143 +7664,31 @@ export function createNovelPromoController({
     const paintMainCards = () => {
       clear(mainGridEl);
       clear(mainFootEl);
-
-      // Vault Browser Mode (#330): inspect full-novel Asset Vault & 1-click recall into current chapter!
-      if (bibleNode.vaultMode === "vault") {
-        mainGridEl.className = "xhs-studio-slides is-list";
-        const pid = getActiveProjectId();
-        const proj = pid ? projectsById.get(pid) : null;
-        if (!proj) {
-          mainGridEl.appendChild(el("div", { class: "xhs-studio-empty" },
-            el("strong", { style: { fontSize: "15px" } }, "正在初始化全书资产总库…"),
-            el("button", {
-              type: "button",
-              class: "btn btn-primary",
-              onClick: async () => {
-                await syncCurrentChapterToProject({ silent: false, forceCreate: true });
-                paintAll();
-              },
-            }, "📚 立即创建连载小说总库")
-          ));
-          return;
-        }
-        const vChars = proj.vault?.characters || [];
-        const vProps = proj.vault?.props || [];
-        const vScenes = proj.vault?.scenes || [];
-        const { onStage: trueOnStage } = getChapterPartition();
-        const onStageCharIds = new Set(trueOnStage.filter((e) => e.kind === "character").map((e) => e.item.id));
-        const onStageCharNames = new Set(trueOnStage.filter((e) => e.kind === "character").map((e) => e.item.name));
-        const onStagePropNames = new Set(trueOnStage.filter((e) => e.kind === "prop").map((e) => e.item.name));
-        const onStageSceneNames = new Set(trueOnStage.filter((e) => e.kind === "scene").map((e) => e.item.name));
-
-        const scopeLabelMap = { core: "★ 常驻核心", arc: "◈ 阶段重要", ephemeral: "○ 过场归档" };
-        const vaultWrap = el("div", { class: "col", style: { gap: "14px" } },
-          el("div", { class: "pc-novel-pacing-note" },
-            `🗄️ 全书资产总库《${proj.title}》：保存全书所有章节沉淀的人物（含跨时期多套造型）、关键道具与历史场景定妆图。本章未出场的旧场景静默存放在此，不占用本章提示词与界面；需要回归时点右侧「＋ 召回至本章」即可秒级恢复！`
-          )
-        );
-
-        const renderVaultGroup = (groupTitle, kind, list, checkOnStage) => {
-          const box = el("div", { class: "col", style: { gap: "6px" } },
-            el("strong", { style: { fontSize: "13.5px" } }, `${groupTitle} (${list.length})`)
-          );
-          if (!list.length) {
-            box.appendChild(el("span", { class: "muted", style: { fontSize: "12px" } }, "暂无沉淀资产"));
-            return box;
-          }
-          list.forEach((vItem) => {
-            const isOn = checkOnStage(vItem);
-            const refP = vItem.refSpecs?.[0]?.path || vItem.looks?.[0]?.refSpecs?.[0]?.path || "";
-            const lookCount = Array.isArray(vItem.looks) ? vItem.looks.length : 0;
-            box.appendChild(el("div", { class: "pc-novel-vault-row" + (isOn ? " is-active" : "") },
-              refP
-                ? el("img", { src: localImg(refP, 120), alt: vItem.name || "", style: { width: "44px", height: "44px", borderRadius: "7px", objectFit: "cover", flexShrink: "0" } })
-                : el("span", { class: "pc-novel-asset-thumb is-empty" }, KIND_META[kind]?.icon || "📦"),
-              el("div", { class: "col", style: { gap: "2px", flex: "1", minWidth: "0" } },
-                el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
-                  el("strong", { style: { fontSize: "13px" } }, vItem.name || "未命名"),
-                  vItem.roleTag ? el("span", { class: "badge", style: { fontSize: "10.5px" } }, vItem.roleTag) : null,
-                  vItem.aliases?.length ? el("span", { class: "muted", style: { fontSize: "11px" } }, `别名：${vItem.aliases.join("/")}`) : null,
-                  el("span", { class: "pc-novel-scope-pill is-" + normalizeNovelAssetScope(vItem.scope, "arc") }, scopeLabelMap[normalizeNovelAssetScope(vItem.scope, "arc")]),
-                  lookCount > 1 ? el("span", { class: "badge badge-accent", style: { fontSize: "10.5px" } }, `🎭 ${lookCount} 套时期造型`) : null,
-                  refP ? el("span", { class: "pc-novel-ref-dot" }, "● 已锁图") : null
-                ),
-                el("span", { class: "muted", style: { fontSize: "11.5px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } },
-                  vItem.appearance || vItem.description || ""
-                )
-              ),
-              isOn
-                ? el("span", { class: "badge badge-ok", style: { flexShrink: "0" } }, "✓ 本章登场中")
-                : el("button", {
-                    type: "button",
-                    class: "btn btn-sm btn-primary",
-                    style: { flexShrink: "0" },
-                    onClick: () => {
-                      recallVaultAssetToChapter(bibleNode, kind, vItem);
-                    },
-                  }, "＋ 召回至本章")
-            ));
-          });
-          return box;
-        };
-
-        appendNodes(vaultWrap,
-          renderVaultGroup("👤 全书人物库", "character", vChars, (x) => onStageCharIds.has(x.id) || onStageCharNames.has(x.name)),
-          renderVaultGroup("🗡️ 全书关键道具库", "prop", vProps, (x) => onStagePropNames.has(x.name)),
-          renderVaultGroup("🏯 全书场景库", "scene", vScenes, (x) => onStageSceneNames.has(x.name))
-        );
-        mainGridEl.appendChild(vaultWrap);
-        return;
-      }
+      clear(pagerEl);
+      pagerEl.hidden = true;
 
       mainGridEl.className = "xhs-studio-slides " + (studioLayout === "list" ? "is-list" : "is-grid");
 
-      const chPartMain = getChapterPartition();
-      if (chPartMain.offStage.length > 0) {
-        mainGridEl.appendChild(el("div", {
-          class: "pc-novel-pacing-note row",
-          style: {
-            gridColumn: "1 / -1",
-            justifyContent: "space-between",
-            alignItems: "center",
-            flexWrap: "wrap",
-            gap: "8px",
-            marginBottom: "2px",
-          },
-        },
-          el("span", { style: { fontSize: "12px" } },
-            showOffStageInOnstage
-              ? `👁 当前临时显示本画布全部 ${chPartMain.all.length} 项定妆（其中 ${chPartMain.offStage.length} 项未在本章正文/分集中出现）`
-              : `🎬 已按本章正文与分集自动筛选出 ${chPartMain.onStage.length} 项登场资产，隐藏了 ${chPartMain.offStage.length} 项往章历史定妆（均保留在「🗄️ 全书总库」可随时召回）`
-          ),
-          el("div", { class: "row", style: { gap: "6px", flexShrink: "0", alignItems: "center" } },
-            el("button", {
-              type: "button",
-              class: "btn btn-sm",
-              onClick: () => {
-                showOffStageInOnstage = !showOffStageInOnstage;
-                paintAll();
-              },
-            }, showOffStageInOnstage ? `🎬 仅看本章登场 (${chPartMain.onStage.length})` : `👁 临时显示全部 (${chPartMain.all.length})`),
-            el("button", {
-              type: "button",
-              class: "btn btn-sm btn-primary",
-              title: "先同步至全书总库确保定妆图不丢失，再将未在本章登场的历史项移出本章画布",
-              onClick: () => { void archiveOffStageAssetsToVault(); },
-            }, `🧹 归档未登场项至总库 (${chPartMain.offStage.length})`)
-          )
-        ));
-      }
-
       const filtered = getFilteredEntries();
       if (!filtered.length) {
+        const isUnplannedOtherCh = typeof viewScope === "number" && viewScope >= 0 && effBookId;
+        const segTitle = isUnplannedOtherCh ? (allSegs.find((s) => s.index === viewScope)?.title || `第 ${viewScope + 1} 章`) : "";
         mainGridEl.appendChild(el("div", { class: "xhs-studio-empty" },
-          el("strong", { style: { fontSize: "15px" } }, "当前筛选下暂无设定资产"),
-          el("p", { class: "muted", style: { margin: "6px 0 14px", maxWidth: "460px", lineHeight: "1.6" } },
-            "可在左侧点击「＋ 人物 / ＋ 道具 / ＋ 场景」手动添加，或返回画布在「1. 小说原作与分集」点击 AI 拆解自动提取。"
+          el("strong", { style: { fontSize: "15px" } },
+            isUnplannedOtherCh ? `📖 ${segTitle} 尚未规划角色与场景设定` : "当前筛选下暂无设定卡片"
           ),
-          el("div", { class: "row", style: { gap: "8px" } },
-            el("button", { type: "button", class: "btn btn-primary", onClick: () => addNewAssetAndFocus("character") }, "＋ 新增人物"),
+          el("p", { class: "muted", style: { margin: "6px 0 14px", maxWidth: "480px", lineHeight: "1.6" } },
+            isUnplannedOtherCh
+              ? "点击下方按钮，AI 将默认从本章起连续规划 3 章的人物、多造型、道具与场景（自动挂接前一章作连续性锚点），并仅为你出当前章的定妆图。"
+              : "点击上方「✨ AI 规划设定」自动提取角色/道具/场景，或点「＋ 人物 / ＋ 道具 / ＋ 场景」手动添加。"
+          ),
+          el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap", justifyContent: "center" } },
+            effBookId ? el("button", {
+              type: "button",
+              class: "btn btn-primary",
+              onClick: () => { void plannerAdvisor.triggerScan(); },
+            }, isUnplannedOtherCh ? `✨ AI 规划第 ${viewScope + 1} 章起 3 章设定` : "✨ AI 规划默认 3 章设定") : null,
+            el("button", { type: "button", class: "btn", onClick: () => addNewAssetAndFocus("character") }, "＋ 新增人物"),
             el("button", { type: "button", class: "btn", onClick: () => addNewAssetAndFocus("prop") }, "＋ 新增道具"),
             el("button", { type: "button", class: "btn", onClick: () => addNewAssetAndFocus("scene") }, "＋ 新增场景")
           )
@@ -7679,7 +7696,64 @@ export function createNovelPromoController({
         return;
       }
 
-      filtered.forEach(({ kind, item, idx }) => {
+      // Pagination ONLY in "all" (全局全部) mode; single-chapter / cross-chapter renders all cards directly (#386)
+      let pageEntries = filtered;
+      if (viewScope === "all" && filtered.length > ALL_PAGE_SIZE) {
+        const totalPages = Math.max(1, Math.ceil(filtered.length / ALL_PAGE_SIZE));
+        if (allPage > totalPages) allPage = totalPages;
+        if (allPage < 1) allPage = 1;
+        const startIdx = (allPage - 1) * ALL_PAGE_SIZE;
+        pageEntries = filtered.slice(startIdx, startIdx + ALL_PAGE_SIZE);
+
+        pagerEl.hidden = false;
+        const pagesHost = el("div", { class: "pc-cast-pager-pages" });
+        const maxButtons = 7;
+        let pStart = Math.max(1, allPage - 3);
+        let pEnd = Math.min(totalPages, pStart + maxButtons - 1);
+        if (pEnd - pStart + 1 < maxButtons) pStart = Math.max(1, pEnd - maxButtons + 1);
+        for (let p = pStart; p <= pEnd; p++) {
+          pagesHost.appendChild(el("button", {
+            type: "button",
+            class: "btn btn-sm" + (p === allPage ? " btn-primary" : ""),
+            style: { minWidth: "30px", padding: "3px 7px" },
+            onClick: () => {
+              allPage = p;
+              paintMainCards();
+              mainScrollEl.scrollTop = 0;
+            },
+          }, String(p)));
+        }
+        pagerEl.append(
+          el("span", { class: "muted", style: { fontSize: "12px" } },
+            `全书共 ${filtered.length} 项设定 · 第 ${allPage} / ${totalPages} 页（每页 ${ALL_PAGE_SIZE} 张卡片）`
+          ),
+          el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
+            el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              disabled: allPage <= 1,
+              onClick: () => {
+                allPage = Math.max(1, allPage - 1);
+                paintMainCards();
+                mainScrollEl.scrollTop = 0;
+              },
+            }, "← 上一页"),
+            pagesHost,
+            el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              disabled: allPage >= totalPages,
+              onClick: () => {
+                allPage = Math.min(totalPages, allPage + 1);
+                paintMainCards();
+                mainScrollEl.scrollTop = 0;
+              },
+            }, "下一页 →")
+          )
+        );
+      }
+
+      pageEntries.forEach(({ kind, item, idx, inCurrentNode = true, chapterNums = [], chapterLookId = "", chapterDirective = null }) => {
         const meta = KIND_META[kind] || KIND_META.character;
         const cardKey = `${kind}:${item.id}`;
         const effLayout = String(item.layout || meta.defLayout || "").trim();
@@ -7753,7 +7827,7 @@ export function createNovelPromoController({
         const scopeSel = el("select", {
           class: "select select-sm",
           style: { width: "108px", padding: "2px 6px", fontSize: "11px" },
-          title: "设定常驻级别：过场场景/配角在进入下一章时会自动归入全书总库，防止圣经越积越多",
+          title: "设定常驻级别：过场场景/配角在后续章节中自动退居后台，需要时切到「全部」卡片即可查看",
         },
           ...NOVEL_ASSET_SCOPE_OPTIONS.map(([val, lbl]) => el("option", { value: val, selected: normalizeNovelAssetScope(item.scope, "arc") === val }, lbl.slice(0, 6)))
         );
@@ -7901,9 +7975,49 @@ export function createNovelPromoController({
         const singleGenBtn = el("button", {
           type: "button",
           "data-bible-genbtn-key": cardKey,
-          onClick: () => { void triggerSingleAssetSheet(bibleNode, kind, item); },
+          onClick: () => {
+            const liveTarget = inCurrentNode ? item : ensureItemInBibleNode(kind, item);
+            void triggerSingleAssetSheet(bibleNode, kind, liveTarget);
+          },
         });
         syncActionBtnState(singleGenBtn, kind, item);
+
+        const chapterMetaBadges = [];
+        if (viewScope === "all" && chapterNums.length) {
+          const chTxt = chapterNums.length <= 4
+            ? `第${chapterNums.join("、")}章`
+            : `第${chapterNums.slice(0, 3).join("、")}…等${chapterNums.length}章`;
+          chapterMetaBadges.push(el("span", { class: "badge mono", style: { fontSize: "10.5px" } }, chTxt));
+        }
+        if (kind === "character" && (chapterLookId || chapterDirective)) {
+          const targetLk = (item.looks || []).find((l) => l.id === chapterLookId || l.id === chapterDirective?.lookId);
+          const dirParts = [];
+          if (targetLk?.label || chapterDirective?.lookLabel) {
+            dirParts.push(`👗 本章造型：${targetLk?.label || chapterDirective.lookLabel}`);
+          }
+          if (chapterDirective?.switchToLookId) {
+            const swLk = (item.looks || []).find((l) => l.id === chapterDirective.switchToLookId);
+            dirParts.push(`→ 中途换：${swLk?.label || chapterDirective.switchToLookId}`);
+          }
+          if (chapterDirective?.deltaNote) {
+            dirParts.push(`微状态：${chapterDirective.deltaNote}`);
+          }
+          if (dirParts.length) {
+            chapterMetaBadges.push(el("span", { class: "pc-cast-directive-pill" }, dirParts.join(" · ")));
+          }
+        }
+        if (!inCurrentNode) {
+          chapterMetaBadges.push(el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            style: { padding: "1px 7px", fontSize: "10.5px" },
+            title: "将该设定加入当前画布章节，便于在当前章分镜中直接引用",
+            onClick: () => {
+              recallVaultAssetToChapter(bibleNode, kind, item);
+              paintAll();
+            },
+          }, "＋ 引入本章"));
+        }
 
         const card = el("article", {
           class: "xhs-studio-slide-card pc-bible-studio-card" + (highlightedCardKey === cardKey ? " is-highlighted" : ""),
@@ -7919,17 +8033,10 @@ export function createNovelPromoController({
             el("div", { class: "row", style: { gap: "4px", alignItems: "center" } },
               layoutBtn,
               ratioSel,
-              el("button", {
-                type: "button",
-                class: "btn btn-sm",
-                style: { padding: "2px 6px", fontSize: "11px" },
-                title: "归档至全书资产总库并移出本章（不丢失定妆图，后续章节可随时一键召回）",
-                onClick: () => { void archiveAssetOutOfChapter(bibleNode, kind, item.id); },
-              }, "📥 归档"),
-              el("button", {
+              inCurrentNode ? el("button", {
                 type: "button",
                 class: "icon-btn",
-                title: `从当前章彻底移除此${meta.label}`,
+                title: `从当前章移除此${meta.label}`,
                 onClick: () => {
                   const list = kind === "character" ? bibleNode.characters : (kind === "prop" ? bibleNode.props : bibleNode.scenes);
                   const pos = list.findIndex((x) => x.id === item.id);
@@ -7938,9 +8045,10 @@ export function createNovelPromoController({
                   recordEdit(false);
                   paintAll();
                 },
-              }, "×")
+              }, "×") : null
             )
           ),
+          chapterMetaBadges.length ? el("div", { class: "row", style: { gap: "5px", flexWrap: "wrap", alignItems: "center" } }, ...chapterMetaBadges) : null,
           lookBarEl,
           baseIdentityRow,
           sceneVariantRow,
@@ -8003,23 +8111,17 @@ export function createNovelPromoController({
     };
 
     const paintAll = () => {
-      const isPlanner = studioTab === "planner";
-      shellEl.hidden = isPlanner;
-      plannerHostEl.hidden = !isPlanner;
-      if (isPlanner) {
-        ensurePlannerMounted();
-        paintHeader();
-        return;
-      }
       paintHeader();
-      paintSubHeader();
-      paintRail();
+      paintChapterRow();
+      plannerAdvisor.paintAll();
+      paintFilterBar();
+      if (settingsExpanded) paintSubHeader();
       paintMainCards();
     };
 
     const onKeyDown = (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
-        if (studioTab === "planner" || bibleNode.isVirtual) return;
+        if (bibleNode.isVirtual) return;
         e.preventDefault();
         void saveBibleToLibrary();
         return;
@@ -8034,10 +8136,7 @@ export function createNovelPromoController({
     const close = () => {
       if (closed) return;
       closed = true;
-      if (plannerCtrl) {
-        try { plannerCtrl.destroy(); } catch {}
-        plannerCtrl = null;
-      }
+      try { plannerAdvisor.destroy(); } catch {}
       document.removeEventListener("keydown", onKeyDown);
       overlay.remove();
       activeBibleStudio = null;
@@ -8048,12 +8147,18 @@ export function createNovelPromoController({
       nodeId: bibleNode.id,
       refreshLiveSlots,
       paintAll,
-      setTab: (nextTab, opts = null) => {
-        void switchStudioTab(nextTab, opts);
+      applyOpenOpts: ({ initialScope: sc = "", segmentIndices: segs = [], onAppliedAndRun: runCb = null } = {}) => {
+        if (sc === "all") {
+          viewScope = "all";
+          allPage = 1;
+        } else if (Array.isArray(segs) && segs.length) {
+          viewScope = Number(segs[0]);
+          allPage = 1;
+          plannerAdvisor.setCustomSegments(segs, runCb);
+        }
+        plannerAdvisor.syncContext({ overview: bookOverview, allSegs, activeSegIdx, viewScope });
       },
       focusAsset: (kind, id) => {
-        studioTab = "onstage";
-        bibleNode.vaultMode = "onstage";
         highlightedCardKey = `${kind}:${id}`;
         studioFilter = "all";
         paintAll();
@@ -8068,6 +8173,7 @@ export function createNovelPromoController({
     document.body.appendChild(overlay);
     document.addEventListener("keydown", onKeyDown);
     paintAll();
+    void loadWorkbenchOverview();
     if (highlightedCardKey) {
       requestAnimationFrame(() => {
         const cardEl = mainGridEl.querySelector(`[data-bible-card-key="${highlightedCardKey}"]`);
@@ -8082,12 +8188,12 @@ export function createNovelPromoController({
   function renderNovelBibleNodeBody(node) {
     const wrap = el("div", { class: "col pc-xhs-node-body pc-novel-node-body", style: { gap: "8px" } });
 
-    const presetSel = el("select", { class: "select select-sm", style: { flex: "1", minWidth: "0" }, "aria-label": "选择或加载小说设定圣经" });
+    const presetSel = el("select", { class: "select select-sm", style: { flex: "1", minWidth: "0" }, "aria-label": "选择或加载角色设定集" });
     const fillPresets = () => {
       clear(presetSel);
       const customLbl = node.novelTitle && node.novelTitle !== "烬雪断簪录"
-        ? `📖 《${node.novelTitle}》专属设定圣经`
-        : "✨ 当前画布设定圣经";
+        ? `📖 《${node.novelTitle}》专属角色设定`
+        : "✨ 当前画布角色设定";
       presetSel.appendChild(el("option", { value: CUSTOM_BIBLE_ID }, customLbl));
       const mine = biblesCache.filter((b) => !b.builtin);
       const builtins = biblesCache.filter((b) => b.builtin);
@@ -8130,7 +8236,7 @@ export function createNovelPromoController({
           sNode.incrementalBible = true;
         }
         const refCnt = countBibleLockedRefs(node);
-        toast(`已复用设定圣经「${found.title}」（含 ${refCnt} 张定妆图${found.style ? ` · 画风 ${found.style}` : ""}），已自动开启连载增量合并`);
+        toast(`已复用角色设定集「${found.title}」（含 ${refCnt} 张定妆图${found.style ? ` · 画风 ${found.style}` : ""}），已自动开启连载增量合并`);
       }
       recordEdit(true);
     });
@@ -8140,7 +8246,7 @@ export function createNovelPromoController({
       type: "button",
       class: "btn btn-sm",
       title: curCustom
-        ? `原地更新已入库的设定圣经「${curCustom.title}」（同步最新角色、定妆图与统一画风）`
+        ? `原地更新已保存的角色设定集「${curCustom.title}」（同步最新角色、定妆图与统一画风）`
         : "保存当前人物/道具/场景设定集（含全部定妆图与统一画风），供后续续章或其他画布一键复用",
       onClick: () => { void syncBibleToLibrary(node, { silent: false }); },
     }, curCustom ? "💾 更新库" : "💾 存库");
@@ -8191,7 +8297,7 @@ export function createNovelPromoController({
       modelRef: node.imageModelRef || dirNodeForBible?.modelRef || state.modelRef || "",
       onClick: () => {
         openResourceDialog({
-          title: "选择设定圣经统一画风（定妆基准图与正片分镜共用）",
+          title: "选择统一画风（定妆基准图与正片分镜共用）",
           items: catalog?.styles || [],
           selected: canonicalStyle,
           onPick: (picked) => {
@@ -8457,19 +8563,17 @@ export function createNovelPromoController({
         el("button", {
           type: "button",
           class: "btn btn-sm btn-primary",
-          title: "打开统一「设定圣经工作台」：包含 ① 本章定妆与配声、② 跨章造型与规划（含 AI 服化顾问）、③ 全书资产总库 (#385)",
+          title: "打开三合一「角色与定妆工作台」：按章节或全部卡片查看设定、默认 AI 规划 3 章（仅出本章定妆图）、右侧常驻 AI 服化造型顾问 (#386)",
           onClick: () => {
             const { bkNode: bkForStudio, sNode: sForStudio } = getGraphNovelNodes();
             const bid = String(bkForStudio?.bookId || sForStudio?.bookId || "").trim();
-            const shouldStartPlanner = allEntries.length === 0 && Boolean(bid);
             openBibleReviewStudio(node, {
-              initialTab: shouldStartPlanner ? "planner" : "onstage",
               bookNode: bkForStudio,
               bookId: bid,
               segmentIndices: bkForStudio?.runMode === "multi" && Array.isArray(bkForStudio?.selectedSegments) ? bkForStudio.selectedSegments : [],
             });
           },
-        }, "🎭 圣经与造型工作台"),
+        }, "🎭 打开角色与定妆工作台"),
         (activeTab === "characters" && chars.length > 0) ? (() => {
           const unvoicedChars = chars.filter((c) => !isCharacterVoiceConfigured(c));
           const aiVoiceNodeBtn = el("button", {
@@ -8555,21 +8659,19 @@ export function createNovelPromoController({
     const lookDirCount = Array.isArray(node.lookDirectives) ? node.lookDirectives.length : 0;
     const vaultHintRow = el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "6px", flexWrap: "wrap", padding: "4px 7px", borderRadius: "7px", background: "var(--paper)", border: "1px dashed var(--line)", fontSize: "11px" } },
       el("span", { class: "muted" }, nodePid
-        ? `🎬 本章登场 ${chars.length + props.length + scenes.length} 项 · 🗄️ 全书总库 ${nodeVaultTotal} 项${lookDirCount ? ` · 👗 造型调度 ${lookDirCount} 条` : ""}`
-        : "🎬 当前展示本章登场设定（可升为连载总库防膨胀）"),
+        ? `🎬 本章登场 ${chars.length + props.length + scenes.length} 项 · 🌐 全书共 ${nodeVaultTotal} 项${lookDirCount ? ` · 👗 造型调度 ${lookDirCount} 条` : ""}`
+        : "🎬 当前展示本章登场设定"),
       el("div", { class: "row", style: { gap: "8px", alignItems: "center" } },
         el("button", {
           type: "button",
           class: "pc-link-btn",
           onClick: async () => {
-            if (!getActiveProjectId()) {
-              await syncCurrentChapterToProject({ silent: false, forceCreate: true });
-            } else {
+            if (getActiveProjectId()) {
               await syncCurrentChapterToProject({ silent: true });
             }
-            openBibleReviewStudio(node, { initialTab: "vault" });
+            openBibleReviewStudio(node, { initialScope: "all" });
           },
-        }, nodePid ? "🗄️ 打开全书总库" : "📚 建全书总库")
+        }, "🌐 查看全书卡片")
       )
     );
 
@@ -8594,13 +8696,13 @@ export function createNovelPromoController({
     });
 
     const bibleAdvSummary = [
-      nodePid ? `总库 ${nodeVaultTotal} 项` : "本章设定",
+      nodePid ? `全书 ${nodeVaultTotal} 项` : "本章设定",
       node.eraSpec ? "已设年代" : "",
       node.imageModelRef ? "独立生图模型" : "跟随导演台模型",
     ].filter(Boolean).join(" · ");
     const bibleAdvDrawer = buildNodeAdvancedDrawer(
       node.id,
-      "⚙️ 圣经库 · 世界观 · 模型",
+      "⚙️ 设定集 · 世界观 · 模型",
       bibleAdvSummary,
       () => { if (typeof drawEdges === "function") drawEdges(); },
       el("div", { class: "row", style: { gap: "6px", alignItems: "center" } }, presetSel, saveBibleBtn, delBibleBtn),
@@ -8632,7 +8734,7 @@ export function createNovelPromoController({
       apCastingBanner,
       liveProgressBox,
       tabBar,
-      curList.length ? cardsBox : el("div", { class: "muted", style: { fontSize: "11.5px", padding: "8px 2px" } }, "暂无条目，可点下方「🎭 圣经与造型工作台」让 AI 跨章自动规划，或由左侧小说一键拆解"),
+      curList.length ? cardsBox : el("div", { class: "muted", style: { fontSize: "11.5px", padding: "8px 2px" } }, "暂无条目，可点下方「🎭 打开角色与定妆工作台」让 AI 自动规划，或由左侧小说一键拆解"),
       footRow,
       bibleAdvDrawer
     );
@@ -8739,7 +8841,7 @@ export function createNovelPromoController({
     const inheritedStyleObj = (catalog?.styles || []).find((s) => String(resourceId(s) || "").toUpperCase() === String(inheritedStyle || "").toUpperCase());
     const inheritedStyleLabel = inheritedStyle
       ? `${inheritedStyle}${inheritedStyleObj ? " · " + resourceName(inheritedStyleObj) : ""}`
-      : "未选定（请先在「2. 设定圣经」选择画风）";
+      : "未选定（请先在「角色与场景设定」选择画风）";
     const styleInheritBar = el("div", {
       class: "row",
       style: {
@@ -8754,16 +8856,16 @@ export function createNovelPromoController({
       },
     },
       el("div", { class: "col", style: { gap: "2px", minWidth: "0", flex: "1" } },
-        el("span", { class: "muted", style: { fontSize: "11px" } }, "🔗 统一画风（继承自「2. 设定圣经」）"),
+        el("span", { class: "muted", style: { fontSize: "11px" } }, "🔗 统一画风（继承自「角色与场景设定」）"),
         el("strong", { style: { fontSize: "12.5px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }, title: inheritedStyleLabel }, inheritedStyleLabel)
       ),
       bNodeForDir ? el("button", {
         type: "button",
         class: "pc-link-btn",
         disabled: isRunning,
-        title: "打开「2. 设定圣经」全屏定妆台调整统一画风",
+        title: "打开「角色与定妆工作台」调整统一画风",
         onClick: () => openBibleReviewStudio(bNodeForDir),
-      }, "去设定圣经调整") : null
+      }, "去设定工作台调整") : null
     );
 
     const ratioSel = el("select", { class: "select select-sm", style: { flex: "1" }, disabled: isRunning },
@@ -8897,7 +8999,7 @@ export function createNovelPromoController({
         el("button", {
           type: "button",
           class: "btn btn-sm",
-          title: "封存本章分段与成片，自动复用设定圣经（含全部定妆图与统一画风）继续制作下一章",
+          title: "封存本章分段与成片，自动复用角色与场景设定（含全部定妆图与统一画风）继续制作下一章",
           onClick: () => openContinueNextChapterModal(node),
         }, "📖 续下一章")
       );
@@ -9402,7 +9504,7 @@ export function createNovelPromoController({
             type: "button",
             class: "btn btn-sm",
             disabled: saving || includedDrafts.length === 0,
-            title: "保存当前校对并进入「跨章联合圣经与造型调度台」，先审核跨章造型建议与衔接校对，再启动多章连跑 (#373)",
+            title: "保存当前校对并进入「角色与定妆工作台」，审核多章造型建议与衔接校对后再启动连跑 (#373, #386)",
             onClick: async () => {
               saving = true;
               paintHeader();
@@ -9422,7 +9524,7 @@ export function createNovelPromoController({
                 paintHeader();
               }
             },
-          }, `🎭 下一步：跨章圣经与造型 (${includedDrafts.length}章)`),
+          }, `🎭 下一步：角色与造型规划 (${includedDrafts.length}章)`),
           typeof onConfirmRun === "function" ? el("button", {
             type: "button",
             class: "btn btn-sm btn-primary",
@@ -9631,17 +9733,18 @@ export function createNovelPromoController({
     paintAll();
   }
 
-  // Embeddable Cross-Chapter Bible & AI Multi-Look Wardrobe Planner Controller (#373, #384, #385)
-  function createCrossChapterPlannerController({
-    hostEl,
+  // Inline 3-in-1 Workbench AI 3-Chapter Planner & Always-On Wardrobe Advisor (#373, #384, #386)
+  function createWorkbenchPlanAndAdvisor({
+    aiBarEl,
+    planDrawerEl,
+    chatEl,
     bibleNode = null,
     bookNode = null,
     bookId = "",
-    segmentIndices = [],
+    initialSegmentIndices = [],
     onAppliedAndRun = null,
-    onAppliedToBible = null,
-    onHeaderChange = null,
-    onCloseStudio = null,
+    onApplied = null,
+    onStateChange = null,
   } = {}) {
     const { bkNode, sNode, bNode, dNode } = getGraphNovelNodes();
     const targetBookNode = bookNode || bkNode || null;
@@ -9651,10 +9754,28 @@ export function createNovelPromoController({
     let overview = null;
     let allSegs = [];
     let activeSegIdx = -1;
-    let loadingOverview = Boolean(effBookId);
-    let loadError = "";
-    let selectedSet = new Set();
+    let curViewScope = "current";
+    let customPickerOpen = false;
+    let runCbRef = onAppliedAndRun;
+    let userCustomizedSegs = Array.isArray(initialSegmentIndices) && initialSegmentIndices.length > 0;
+    let selectedSet = new Set(
+      (Array.isArray(initialSegmentIndices) ? initialSegmentIndices : [])
+        .map((x) => Number(x))
+        .filter((x) => Number.isInteger(x) && x >= 0)
+    );
     const getSortedSelected = () => [...selectedSet].sort((a, b) => a - b);
+
+    const computeDefault3Segments = () => {
+      if (!allSegs.length) return [];
+      const base = (typeof curViewScope === "number" && curViewScope >= 0 && curViewScope < allSegs.length)
+        ? curViewScope
+        : (activeSegIdx >= 0 && activeSegIdx < allSegs.length
+            ? activeSegIdx
+            : (allSegs.find((sg) => !sg.adapted)?.index ?? 0));
+      const arr = [];
+      for (let i = base; i < Math.min(allSegs.length, base + 3); i++) arr.push(i);
+      return arr;
+    };
 
     // anchorMode: "auto" (min-1 if >0), "none", or specific index string
     let anchorMode = "auto";
@@ -9679,14 +9800,13 @@ export function createNovelPromoController({
     let scanTickTimer = null;
     let scanElapsedSec = 0;
     let lastScanMeta = null;
-    let chatOpen = true;
     let chatBusy = false;
     let chatAbortCtrl = null;
     let chatInputText = "";
     const chatMessages = [
       {
         role: "assistant",
-        text: "你好！我是服化与视觉连续性顾问。\n小说原文常省略换衣细节（比如开篇在家砍柴穿粗布，进宗门后画面不换装就会违和）。你可以先点「开始 AI 跨章扫描」，也可以直接点下方快捷建议或发消息让我按视觉语义查漏补缺。",
+        text: "你好！我是服化与造型顾问，进入工作台随时可问我。\n小说常省略换衣细节（例如在家砍柴穿粗布，进宗门后画面不换装就会违和）。你可以点左上角「✨ AI 规划设定」（默认一次读 3 章、只出本章定妆图），也可以直接发消息或点上方快捷建议！",
         patch: null,
         applied: false,
       },
@@ -9706,7 +9826,7 @@ export function createNovelPromoController({
       stopScanTimer();
       if (scanning) {
         scanning = false;
-        if (!silent) toast("已取消本次跨章扫描");
+        if (!silent) toast("已取消本次 AI 规划扫描");
         if (!destroyed) paintAll();
       }
     };
@@ -9722,12 +9842,8 @@ export function createNovelPromoController({
       }
     };
 
-    clear(hostEl);
-    const topBarEl = el("div", { class: "pc-batch-bible-topbar" });
-    const mainEl = el("main", { class: "pc-batch-bible-main" });
-    const chatEl = el("aside", { class: "pc-batch-bible-chat" });
-    const bodyEl = el("div", { class: "pc-batch-bible-body" }, mainEl, chatEl);
-    hostEl.append(topBarEl, bodyEl);
+    const topBarEl = aiBarEl;
+    const mainEl = planDrawerEl;
 
     const getCharacterLookOptions = (charId, charName) => {
       const opts = [];
@@ -9829,7 +9945,7 @@ export function createNovelPromoController({
           model: res?.model || scanModelRef || "默认文本模型",
           elapsedSec: res?.elapsedMs ? (res.elapsedMs / 1000).toFixed(1) : String(Math.max(1, Math.floor((Date.now() - scanStartedAt) / 1000))),
         };
-        toast(`✨ 跨章圣经与造型扫描完成（耗时 ${lastScanMeta.elapsedSec}s）：${plan.characters?.length || 0} 人物 · ${(plan.characters || []).reduce((n, c) => n + (c.proposedLooks?.length || 0), 0)} 套新造型建议`);
+        toast(`✨ AI 跨章角色与造型规划完成（耗时 ${lastScanMeta.elapsedSec}s）：${plan.characters?.length || 0} 人物 · ${(plan.characters || []).reduce((n, c) => n + (c.proposedLooks?.length || 0), 0)} 套新造型建议`);
       } catch (e) {
         if (ctrl.signal.aborted) {
           if (ctrl.signal.reason?.message === "client_timeout") {
@@ -9916,82 +10032,108 @@ export function createNovelPromoController({
           if (typeof onCloseStudio === "function") onCloseStudio();
           onAppliedAndRun(finalSegs);
         } else {
-          toast(`✅ 已写入全书总库（新增 ${res?.addedLooks || 0} 套造型 · ${res?.addedAssets || 0} 项资产），已切到「① 本章定妆与配声」准备批量出图！`);
-          if (typeof onAppliedToBible === "function") {
-            onAppliedToBible(savedProj, res, finalSegs);
+        if (launchAfter && typeof runCbRef === "function") {
+          toast(`✅ 已写入设定并启动连跑：${res?.appliedChapters || finalSegs.length} 章造型调度（新增 ${res?.addedLooks || 0} 套造型 · ${res?.addedAssets || 0} 项资产）`);
+          plan = null;
+          if (typeof onApplied === "function") {
+            onApplied({ savedProj, res, finalSegs, launchAfter: true });
+          }
+        } else {
+          toast(`✅ 已写入设定（${res?.appliedChapters || finalSegs.length} 章 · 新增 ${res?.addedLooks || 0} 套造型 · ${res?.addedAssets || 0} 项资产），点右上角即可补齐本章定妆图！`);
+          plan = null;
+          if (typeof onApplied === "function") {
+            onApplied({ savedProj, res, finalSegs, launchAfter: false });
           }
         }
       } catch (e) {
-        toast(e?.message || "写入跨章圣经与造型调度失败");
+        toast(e?.message || "写入角色与造型设定失败");
       } finally {
         applying = false;
         paintHeader();
+        paintMain();
       }
     };
 
     const paintHeader = () => {
-      if (!destroyed && typeof onHeaderChange === "function") {
-        onHeaderChange();
+      if (!destroyed && typeof onStateChange === "function") {
+        onStateChange();
       }
-    };
-
-    const renderHeaderActions = () => {
-      if (!effBookId || loadingOverview || loadError || !allSegs.length) return [];
-      const sel = getSortedSelected();
-      return [
-        el("button", {
-          type: "button",
-          class: "btn btn-sm" + (chatOpen ? " btn-soft" : ""),
-          title: "展开或收起右侧「💬 AI 服化造型顾问」对话窗口 (#384)",
-          onClick: () => {
-            chatOpen = !chatOpen;
-            bodyEl.classList.toggle("is-chat-collapsed", !chatOpen);
-            chatEl.hidden = !chatOpen;
-            paintHeader();
-          },
-        }, chatOpen ? "💬 收起顾问" : "💬 AI 造型顾问"),
-        scanning ? el("button", {
-          type: "button",
-          class: "btn btn-sm btn-danger",
-          onClick: () => abortActiveScan(),
-        }, "⏹ 取消扫描") : el("button", {
-          type: "button",
-          class: "btn btn-sm" + (plan ? "" : " btn-primary"),
-          disabled: applying || sel.length === 0,
-          onClick: () => { void runBatchScan(); },
-        }, plan ? "↻ 重新扫描" : `✨ 开始 AI 跨章扫描 (${sel.length} 章)`),
-        plan ? el("button", {
-          type: "button",
-          class: "btn btn-sm" + (typeof onAppliedAndRun === "function" ? "" : " btn-primary"),
-          disabled: scanning || applying,
-          title: "写入全书总库并立即切回「① 本章定妆与配声」，可直接一键补齐定妆图",
-          onClick: () => { void applyBatchPlan({ launchAfter: false }); },
-        }, applying ? "⏳ 写入中…" : "✅ 采纳写入并去定妆") : null,
-        plan && typeof onAppliedAndRun === "function" ? el("button", {
-          type: "button",
-          class: "btn btn-sm btn-primary",
-          disabled: scanning || applying,
-          onClick: () => { void applyBatchPlan({ launchAfter: true }); },
-        }, `🚀 采纳并连跑 (${sel.length} 章)`) : null,
-      ].filter(Boolean);
-    };
-
-    const getTabSummary = () => {
-      if (scanning) return `${scanElapsedSec}s`;
-      const sel = getSortedSelected();
-      if (sel.length) return `${sel.length}章`;
-      return "";
     };
 
     const paintTopBar = () => {
       clear(topBarEl);
-      if (!effBookId || loadingOverview || loadError || !allSegs.length) {
-        topBarEl.hidden = true;
+      if (!effBookId) {
+        topBarEl.append(
+          el("div", { class: "pc-cast-ai-row" },
+            el("span", { class: "muted", style: { fontSize: "12px" } }, "💡 在画布「1. 小说导入与管理」导入或选一部小说后，可启用 AI 默认 3 章自动规划角色/多造型/道具/场景。"),
+            el("span", { class: "muted", style: { fontSize: "11px" } }, "当前可直接在下方手动增改或出定妆图")
+          )
+        );
         return;
       }
-      topBarEl.hidden = false;
+      if (!allSegs.length) {
+        topBarEl.append(
+          el("div", { class: "pc-cast-ai-row" },
+            el("span", { class: "muted", style: { fontSize: "12px" } }, "⏳ 正在读取小说章节目录…")
+          )
+        );
+        return;
+      }
+
       const sel = getSortedSelected();
       const aIdx = resolveAnchorIndex();
+      const rangeLabel = sel.length
+        ? (sel.length === 1 ? `第${sel[0] + 1}章` : `第${sel[0] + 1}~${sel[sel.length - 1] + 1}章（共${sel.length}章）`)
+        : "未选章节";
+
+      const summaryRow = el("div", { class: "pc-cast-ai-row" },
+        el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
+          el("strong", { style: { fontSize: "12px" } }, "✨ AI 规划:"),
+          el("span", { class: "badge badge-accent mono", style: { fontSize: "11px" } },
+            userCustomizedSegs ? `自选 ${rangeLabel}` : `默认3章 · ${rangeLabel}`
+          ),
+          el("span", { class: "badge " + (aIdx >= 0 ? "badge-ok" : "") + " mono", style: { fontSize: "10.5px" }, title: "只读锚点仅用于比对前章服化与地点连续性，绝不覆写前章已锁图设定" },
+            aIdx >= 0 ? `🔒 锚点:第${aIdx + 1}章` : "无前置锚点"
+          ),
+          el("span", { class: "muted", style: { fontSize: "11px" } }, "规划角色/造型/道具/场景 · 仅出当前章定妆图"),
+          el("button", {
+            type: "button",
+            class: "pc-link-btn",
+            style: { fontSize: "11.5px" },
+            onClick: () => {
+              customPickerOpen = !customPickerOpen;
+              paintTopBar();
+            },
+          }, customPickerOpen ? "收起范围/模型 ▴" : "⚙ 调整范围/模型 ▾")
+        ),
+        el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexShrink: "0" } },
+          scanning ? el("button", {
+            type: "button",
+            class: "btn btn-sm btn-danger",
+            onClick: () => abortActiveScan(),
+          }, `⏹ 取消规划 (${scanElapsedSec}s)`) : el("button", {
+            type: "button",
+            class: "btn btn-sm btn-primary",
+            disabled: applying || sel.length === 0,
+            onClick: () => { void runBatchScan(); },
+          }, plan ? "↻ 重新 AI 规划" : `✨ AI 规划设定 (${sel.length}章)`),
+          plan ? el("button", {
+            type: "button",
+            class: "btn btn-sm btn-primary",
+            disabled: scanning || applying,
+            onClick: () => { void applyBatchPlan({ launchAfter: false }); },
+          }, applying ? "⏳ 写入中…" : "✅ 采纳写入设定") : null,
+          plan && typeof runCbRef === "function" ? el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            disabled: scanning || applying,
+            onClick: () => { void applyBatchPlan({ launchAfter: true }); },
+          }, `🚀 采纳并连跑 (${sel.length}章)`) : null
+        )
+      );
+      topBarEl.appendChild(summaryRow);
+
+      if (!customPickerOpen) return;
 
       const chipWrap = el("div", { class: "pc-batch-bible-chips" });
       allSegs.forEach((sg) => {
@@ -10011,15 +10153,29 @@ export function createNovelPromoController({
           title: `${sg.title}${isAnc ? "（当前只读衔接锚点）" : ""}`,
           onClick: () => {
             if (scanning) return;
+            userCustomizedSegs = true;
             if (isSel) selectedSet.delete(sg.index);
             else if (selectedSet.size < 10) selectedSet.add(sg.index);
-            else toast("单次跨章窗口最多选 10 章（建议 3~5 章）");
+            else toast("单次规划窗口最多选 10 章（建议 3~5 章）");
             paintHeader();
             paintTopBar();
-            if (!plan) paintMain();
           },
         }, `${isAnc ? "🔒" : ""}${sg.index + 1}`));
       });
+
+      const quickDefault3Btn = el("button", {
+        type: "button",
+        class: "pc-link-btn",
+        style: { fontSize: "11px", flexShrink: "0" },
+        disabled: scanning,
+        onClick: () => {
+          userCustomizedSegs = false;
+          selectedSet = new Set(computeDefault3Segments());
+          anchorMode = "auto";
+          paintHeader();
+          paintTopBar();
+        },
+      }, "默认3章");
 
       const quickCurOnlyBtn = activeSegIdx >= 0 ? el("button", {
         type: "button",
@@ -10028,26 +10184,13 @@ export function createNovelPromoController({
         disabled: scanning,
         title: `只选中画布当前第 ${activeSegIdx + 1} 章`,
         onClick: () => {
+          userCustomizedSegs = true;
           selectedSet = new Set([activeSegIdx]);
           anchorMode = "auto";
           paintHeader();
           paintTopBar();
-          if (!plan) paintMain();
         },
       }, `仅第${activeSegIdx + 1}章`) : null;
-
-      const quickClearBtn = el("button", {
-        type: "button",
-        class: "pc-link-btn",
-        style: { fontSize: "11px", flexShrink: "0" },
-        disabled: scanning,
-        onClick: () => {
-          selectedSet = new Set();
-          paintHeader();
-          paintTopBar();
-          if (!plan) paintMain();
-        },
-      }, "清空");
 
       const quickNextBtn = el("button", {
         type: "button",
@@ -10056,6 +10199,7 @@ export function createNovelPromoController({
         disabled: scanning,
         title: "快速向后滑动 3 章（自动将上一批最后一章设为只读衔接锚点）",
         onClick: () => {
+          userCustomizedSegs = true;
           const curSel = getSortedSelected();
           const nextStart = curSel.length ? Math.min(allSegs.length - 1, curSel[curSel.length - 1] + 1) : 0;
           selectedSet = new Set();
@@ -10063,11 +10207,10 @@ export function createNovelPromoController({
           anchorMode = "auto";
           paintHeader();
           paintTopBar();
-          if (!plan) paintMain();
         },
       }, "下批3章→");
 
-      const anchorSel = el("select", { class: "select select-sm", disabled: scanning, style: { width: "178px", fontSize: "11.5px", padding: "3px 6px" }, title: "只读锚点仅用于提供前章结尾服化/地点状态校对连续性，绝不修改前章定妆" },
+      const anchorSel = el("select", { class: "select select-sm", disabled: scanning, style: { width: "168px", fontSize: "11.5px", padding: "3px 6px" }, title: "只读锚点仅用于提供前章结尾服化/地点状态校对连续性，绝不修改前章定妆" },
         el("option", { value: "auto", selected: anchorMode === "auto" }, sel[0] > 0 ? `🔒 锚点:第${sel[0]}章(自动)` : "锚点:无前置章"),
         el("option", { value: "none", selected: anchorMode === "none" }, "关闭前置锚点"),
         ...allSegs.filter((sg) => !selectedSet.has(sg.index)).map((sg) => el("option", {
@@ -10079,7 +10222,6 @@ export function createNovelPromoController({
         anchorMode = anchorSel.value;
         paintHeader();
         paintTopBar();
-        if (!plan) paintMain();
       });
 
       const batchModelPicker = createTextModelPicker(
@@ -10090,20 +10232,22 @@ export function createNovelPromoController({
           scanModelRef = val;
         }
       );
-      batchModelPicker.el.style.width = "168px";
+      batchModelPicker.el.style.width = "164px";
       batchModelPicker.el.style.fontSize = "11.5px";
 
-      topBarEl.append(
-        el("div", { class: "row", style: { gap: "6px", alignItems: "center", flex: "1", minWidth: "260px" } },
-          el("strong", { style: { fontSize: "11.5px", flexShrink: "0" } }, "章节:"),
-          chipWrap,
-          quickCurOnlyBtn,
-          quickClearBtn,
-          quickNextBtn
-        ),
-        el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
-          anchorSel,
-          batchModelPicker.el
+      topBarEl.appendChild(
+        el("div", { class: "pc-cast-ai-row", style: { background: "var(--paper)" } },
+          el("div", { class: "row", style: { gap: "6px", alignItems: "center", flex: "1", minWidth: "240px" } },
+            el("span", { class: "muted", style: { fontSize: "11px", flexShrink: "0" } }, "规划章:"),
+            chipWrap,
+            quickDefault3Btn,
+            quickCurOnlyBtn,
+            quickNextBtn
+          ),
+          el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
+            anchorSel,
+            batchModelPicker.el
+          )
         )
       );
     };
@@ -10245,6 +10389,18 @@ export function createNovelPromoController({
     const sendAdvisorMessage = async (promptText) => {
       const ask = String(promptText || "").trim();
       if (!ask || chatBusy) return;
+      if (!effBookId) {
+        chatMessages.push({ role: "user", text: ask });
+        chatMessages.push({
+          role: "assistant",
+          text: "当前画布尚未关联小说书源，请先在画布「1. 小说导入与管理」导入或从书库选择一部小说，我就能通读章节正文并为你给出跨章造型与换装建议。",
+          patch: null,
+          applied: false,
+        });
+        chatInputText = "";
+        paintChat();
+        return;
+      }
       const sel = getSortedSelected();
       chatMessages.push({ role: "user", text: ask });
       chatInputText = "";
@@ -10334,9 +10490,10 @@ export function createNovelPromoController({
                   m.applied = true;
                   activeTab = "looks";
                   paintHeader();
+                  paintTopBar();
                   paintMain();
                   paintChat();
-                  toast(`✅ 已将 AI 顾问建议（${cnt} 项改动）一键写入左侧卡片！`);
+                  toast(`✅ 已将 AI 顾问建议（${cnt} 项改动）一键写入规划提案，点「✅ 采纳写入设定」生效！`);
                 },
               }, m.applied ? "✓ 已采纳到左侧卡片" : `✅ 一键采纳建议到左侧卡片（${patchSummary}）`)
             ) : null
@@ -10414,74 +10571,43 @@ export function createNovelPromoController({
       clear(mainEl);
       const sel = getSortedSelected();
       const aIdx = resolveAnchorIndex();
+      if (!scanning && !lastError && !plan) {
+        mainEl.hidden = true;
+        return;
+      }
+      mainEl.hidden = false;
       if (scanning) {
         const pct = Math.min(94, Math.round(12 + (1 - Math.exp(-scanElapsedSec / 22)) * 82));
         mainEl.appendChild(
-          el("div", { class: "pc-batch-bible-card", style: { padding: "28px 24px", gap: "12px", maxWidth: "680px", margin: "24px auto", width: "100%" } },
+          el("div", { class: "pc-cast-plan-drawer" },
             el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px" } },
-              el("strong", { style: { fontSize: "15px", color: "var(--accent)" } }, `⚡ AI 正在跨章扫描第 ${sel.map((i) => i + 1).join("、")} 章…`),
-              el("span", { class: "badge badge-accent mono", "data-batch-scan-elapsed": "1" }, `已耗时 ${scanElapsedSec}s`)
+              el("strong", { style: { fontSize: "14px", color: "var(--accent)" } }, `⚡ AI 正在跨章规划第 ${sel.map((i) => i + 1).join("、")} 章角色、多造型、道具与场景…`),
+              el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
+                el("span", { class: "badge badge-accent mono", "data-batch-scan-elapsed": "1" }, `已耗时 ${scanElapsedSec}s`),
+                el("button", { type: "button", class: "btn btn-sm btn-danger", onClick: () => abortActiveScan() }, "⏹ 取消")
+              )
             ),
-            el("div", { class: "pc-xhs-progress-track", style: { height: "8px" } },
+            el("div", { class: "pc-xhs-progress-track", style: { height: "7px" } },
               el("div", { class: "pc-xhs-progress-fill", "data-batch-scan-fill": "1", style: { width: `${pct}%`, transition: "width 0.6s ease" } })
             ),
-            el("div", { class: "muted", style: { fontSize: "12.5px", lineHeight: "1.6" }, "data-batch-scan-stage": "1" },
-              "① 正在读取所选章节正文、全书资产总库与只读衔接锚点…"
+            el("div", { class: "muted", style: { fontSize: "12px", lineHeight: "1.5" }, "data-batch-scan-stage": "1" },
+              "① 正在读取所选章节正文、既有设定与前章只读衔接锚点…"
             ),
             el("div", { class: "muted mono", style: { fontSize: "11px" } },
               `模型：${scanModelRef || "默认画布文本模型"} · 锚点：${aIdx >= 0 ? `第 ${aIdx + 1} 章（只读）` : "无前置锚点"} · 最长限时 110s`
-            ),
-            el("div", { class: "row", style: { justifyContent: "flex-end", marginTop: "4px" } },
-              el("button", {
-                type: "button",
-                class: "btn btn-sm btn-danger",
-                onClick: () => abortActiveScan(),
-              }, "⏹ 取消扫描")
             )
           )
         );
         return;
       }
       if (!plan) {
-        const projChapters = Array.isArray(overview?.project?.chapters) ? overview.project.chapters : [];
-        const selectedPreviewCards = sel.map((idx) => {
-          const sg = allSegs.find((x) => x.index === idx);
-          const chMeta = projChapters.find((c) => Number(c.segmentIndex) === idx || c.seq === idx + 1);
-          const dirs = Array.isArray(chMeta?.lookDirectives) ? chMeta.lookDirectives : [];
-          return el("div", { class: "pc-batch-bible-card", style: { gap: "5px" } },
-            el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "6px" } },
-              el("strong", { style: { fontSize: "12.5px" } }, `📖 第 ${idx + 1} 章`),
-              sg?.runeCount ? el("span", { class: "muted mono", style: { fontSize: "11px" } }, formatRuneCount(sg.runeCount)) : null
-            ),
-            el("div", { style: { fontSize: "12px", fontWeight: "500" } }, sg?.title || `第 ${idx + 1} 章`),
-            dirs.length > 0
-              ? el("div", { class: "row", style: { gap: "4px", flexWrap: "wrap" } },
-                  ...dirs.slice(0, 3).map((d) => el("span", { class: "badge badge-ok", style: { fontSize: "10.5px" } }, `${d.characterName}:${d.lookLabel || d.lookId}`))
-                )
-              : el("span", { class: "muted", style: { fontSize: "11px" } }, "待 AI 扫描角色造型与视觉换装节点")
-          );
-        });
-
         mainEl.appendChild(
-          el("div", { class: "col", style: { gap: "10px" } },
-            el("div", { class: "pc-batch-bible-card", style: { gap: "8px" } },
-              el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" } },
-                el("div", { class: "col", style: { gap: "2px" } },
-                  el("strong", { style: { fontSize: "14px" } }, "🎭 选好上方章节窗口与只读锚点，点右侧开始扫描或直接问 AI 造型顾问"),
-                  el("span", { class: "muted", style: { fontSize: "11.5px" } }, "支持「📖 原文明写换装」+「🧠 视觉语义隐性换装（如在家砍柴→进宗门自动建议换门派服）」+ 后文真名探针")
-                ),
-                el("button", {
-                  type: "button",
-                  class: "btn btn-sm btn-primary",
-                  disabled: sel.length === 0,
-                  onClick: () => { void runBatchScan(); },
-                }, sel.length ? `✨ 开始 AI 跨章扫描 (${sel.length} 章)` : "请先选择章节")
-              ),
-              lastError ? el("div", { class: "pc-batch-bible-warn" }, `⚠️ ${lastError}`) : null
-            ),
-            sel.length
-              ? el("div", { class: "pc-batch-bible-grid is-dense" }, ...selectedPreviewCards)
-              : el("div", { class: "pc-batch-bible-warn" }, "请在顶部工具栏点选至少 1 个目标章节。")
+          el("div", { class: "pc-batch-bible-warn row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px" } },
+            el("span", null, `⚠️ ${lastError}`),
+            el("div", { class: "row", style: { gap: "6px" } },
+              el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => { void runBatchScan(); } }, "↻ 重试"),
+              el("button", { type: "button", class: "btn btn-sm", onClick: () => { lastError = ""; paintMain(); } }, "关闭")
+            )
           )
         );
         return;
@@ -10493,20 +10619,43 @@ export function createNovelPromoController({
         + (plan.props || []).filter((p) => !p.isExisting).length
         + (plan.scenes || []).filter((s) => !s.isExisting).length;
 
-      // Top summary & tab switcher
+      // Inline review header right above the asset cards
       mainEl.appendChild(
-        el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" } },
-          el("div", { class: "row", style: { gap: "6px" } },
-            el("button", {
-              type: "button",
-              class: "btn btn-sm" + (activeTab === "looks" ? " btn-primary" : ""),
-              onClick: () => { activeTab = "looks"; paintMain(); },
-            }, `👗 造型建议与分章调度 (${lookPropCount} 新造型 · ${plan.chapterSchedules?.length || 0} 章)`),
-            el("button", {
-              type: "button",
-              class: "btn btn-sm" + (activeTab === "assets" ? " btn-primary" : ""),
-              onClick: () => { activeTab = "assets"; paintMain(); },
-            }, `🧩 资产增量单 (+${newAssetCount} 新增${promotedProps.length ? ` · 🔗${promotedProps.length} 真名合并` : ""} / 共 ${(plan.characters?.length || 0) + (plan.props?.length || 0) + (plan.scenes?.length || 0)} 项)`)
+        el("div", { class: "pc-cast-plan-drawer" },
+          el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" } },
+            el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
+              el("strong", { style: { fontSize: "13.5px", color: "var(--accent)" } }, "✨ AI 规划方案待确认"),
+              el("button", {
+                type: "button",
+                class: "btn btn-sm" + (activeTab === "looks" ? " btn-primary" : ""),
+                onClick: () => { activeTab = "looks"; paintMain(); },
+              }, `👗 造型与分章调度 (${lookPropCount} 新造型 · ${plan.chapterSchedules?.length || 0} 章)`),
+              el("button", {
+                type: "button",
+                class: "btn btn-sm" + (activeTab === "assets" ? " btn-primary" : ""),
+                onClick: () => { activeTab = "assets"; paintMain(); },
+              }, `🧩 资产清单 (+${newAssetCount} 新增${promotedProps.length ? ` · 🔗${promotedProps.length} 真名合并` : ""})`)
+            ),
+            el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
+              el("button", {
+                type: "button",
+                class: "btn btn-sm btn-primary",
+                disabled: scanning || applying,
+                onClick: () => { void applyBatchPlan({ launchAfter: false }); },
+              }, applying ? "⏳ 写入中…" : "✅ 采纳写入设定"),
+              typeof runCbRef === "function" ? el("button", {
+                type: "button",
+                class: "btn btn-sm",
+                disabled: scanning || applying,
+                onClick: () => { void applyBatchPlan({ launchAfter: true }); },
+              }, `🚀 采纳并连跑 (${sel.length}章)`) : null,
+              el("button", {
+                type: "button",
+                class: "btn btn-sm",
+                title: "暂不采纳并收起此方案",
+                onClick: () => { plan = null; paintHeader(); paintTopBar(); paintMain(); },
+              }, "✕ 收起")
+            )
           ),
           plan.summary ? el("span", { class: "muted", style: { fontSize: "12px" } }, `💡 ${plan.summary}`) : null
         )
@@ -10775,119 +10924,57 @@ export function createNovelPromoController({
 
     const paintAll = () => {
       if (destroyed) return;
-      paintHeader();
       paintTopBar();
-      if (!effBookId) {
-        bodyEl.classList.add("is-chat-collapsed");
-        chatEl.hidden = true;
-        clear(mainEl);
-        mainEl.append(
-          el("div", { class: "card col", style: { padding: "24px", gap: "10px", alignItems: "flex-start", maxWidth: "640px", margin: "18px auto" } },
-            el("strong", { style: { fontSize: "15px" } }, "📚 尚未关联全本小说索引"),
-            el("p", { class: "muted", style: { margin: "0", fontSize: "13px", lineHeight: "1.7" } },
-              "在画布的「1. 小说导入与管理」导入或从书库选一部小说后，即可在这里一次通读 3~5 章，让 AI 自动分析隐式换装、识别真名揭晓并生成分章造型调度表。"
-            ),
-            el("button", {
-              type: "button",
-              class: "btn btn-sm btn-primary",
-              onClick: () => { if (typeof onCloseStudio === "function") onCloseStudio(); },
-            }, "← 返回画布导入或选择小说")
-          )
-        );
-        return;
-      }
-      if (loadingOverview) {
-        bodyEl.classList.add("is-chat-collapsed");
-        chatEl.hidden = true;
-        clear(mainEl);
-        mainEl.append(
-          el("div", { class: "card col", style: { padding: "24px", gap: "8px", alignItems: "center", textAlign: "center", maxWidth: "520px", margin: "24px auto" } },
-            el("strong", { style: { fontSize: "14px" } }, "⏳ 正在读取小说章节目录与全书资产总库…"),
-            el("span", { class: "muted", style: { fontSize: "12px" } }, "马上就可以选择章节窗口并启动 AI 跨章扫描。")
-          )
-        );
-        return;
-      }
-      if (loadError || !allSegs.length) {
-        bodyEl.classList.add("is-chat-collapsed");
-        chatEl.hidden = true;
-        clear(mainEl);
-        mainEl.append(
-          el("div", { class: "card col", style: { padding: "22px", gap: "10px", alignItems: "flex-start", maxWidth: "560px", margin: "18px auto" } },
-            el("strong", { style: { fontSize: "14px", color: "var(--accent)" } }, loadError || "当前小说暂无可用章节目录"),
-            el("button", {
-              type: "button",
-              class: "btn btn-sm btn-primary",
-              onClick: () => { void loadOverview(); },
-            }, "↻ 重试加载章节目录")
-          )
-        );
-        return;
-      }
-      bodyEl.classList.toggle("is-chat-collapsed", !chatOpen);
-      chatEl.hidden = !chatOpen;
       paintMain();
       paintChat();
     };
 
-    const loadOverview = async () => {
-      if (!effBookId) {
-        loadingOverview = false;
-        paintAll();
-        return;
-      }
-      loadingOverview = true;
-      loadError = "";
-      paintAll();
-      try {
-        overview = await api("GET", `/api/canvas/novel/series-overview?bookId=${encodeURIComponent(effBookId)}&projectId=${encodeURIComponent(getActiveProjectId())}`);
-        if (destroyed) return;
-        allSegs = Array.isArray(overview?.book?.segments) ? overview.book.segments : [];
-        const activeSegRaw = Number.isFinite(Number(targetBookNode?.sliceSegmentStart)) && Number(targetBookNode?.sliceSegmentStart) >= 0
-          ? Number(targetBookNode.sliceSegmentStart)
-          : (Number.isFinite(Number(sNode?.sliceSegmentStart)) && Number(sNode?.sliceSegmentStart) >= 0
-              ? Number(sNode.sliceSegmentStart)
-              : -1);
-        activeSegIdx = activeSegRaw >= 0 && activeSegRaw < allSegs.length ? activeSegRaw : -1;
-        selectedSet = new Set(
-          (Array.isArray(segmentIndices) ? segmentIndices : [])
-            .map((x) => Number(x))
-            .filter((x) => Number.isInteger(x) && x >= 0 && x < allSegs.length)
-        );
-        if (!selectedSet.size && allSegs.length) {
-          const startAnchor = activeSegIdx >= 0
-            ? activeSegIdx
-            : (allSegs.find((sg) => !sg.adapted)?.index ?? 0);
-          for (let i = startAnchor; i < Math.min(allSegs.length, startAnchor + 3); i++) {
-            selectedSet.add(i);
+    const syncContext = ({ overview: nextOv = null, allSegs: nextSegs = [], activeSegIdx: nextActive = -1, viewScope: nextScope = "current" } = {}) => {
+      overview = nextOv;
+      allSegs = Array.isArray(nextSegs) ? nextSegs : [];
+      activeSegIdx = nextActive;
+      curViewScope = nextScope;
+      if (allSegs.length) {
+        if (!userCustomizedSegs || !selectedSet.size) {
+          selectedSet = new Set(computeDefault3Segments());
+        } else {
+          selectedSet = new Set([...selectedSet].filter((x) => x >= 0 && x < allSegs.length));
+          if (!selectedSet.size) {
+            userCustomizedSegs = false;
+            selectedSet = new Set(computeDefault3Segments());
           }
         }
-      } catch (e) {
-        if (destroyed) return;
-        loadError = e?.message || "读取小说章节目录失败";
-      } finally {
-        if (!destroyed) {
-          loadingOverview = false;
-          paintAll();
-        }
       }
+      paintAll();
     };
 
-    void loadOverview();
-
     return {
-      renderHeaderActions,
-      getTabSummary,
+      syncContext,
+      paintAll,
+      getSelectedSet: () => new Set(selectedSet),
+      getAnchorIndex: () => resolveAnchorIndex(),
+      setCustomSegments: (segs, nextRunCb = null) => {
+        if (typeof nextRunCb === "function") runCbRef = nextRunCb;
+        const clean = (Array.isArray(segs) ? segs : []).map((x) => Number(x)).filter((x) => Number.isInteger(x) && x >= 0);
+        if (clean.length) {
+          userCustomizedSegs = true;
+          selectedSet = new Set(clean);
+          paintAll();
+        }
+      },
+      triggerScan: () => runBatchScan(),
       destroy: () => {
         destroyed = true;
         abortActiveScan({ silent: true });
         abortActiveChat({ silent: true });
-        clear(hostEl);
+        clear(topBarEl);
+        clear(mainEl);
+        clear(chatEl);
       },
     };
   }
 
-  // Unified entrypoint: delegates directly to the 3-tab Bible Workbench on Tab 2 ("planner") (#385)
+  // Unified entrypoint: delegates directly to the 3-in-1 Character & Casting Workbench (#386)
   async function openMultiChapterBiblePlanModal({
     bookNode = null,
     bookId = "",
@@ -10901,7 +10988,6 @@ export function createNovelPromoController({
       return;
     }
     openBibleReviewStudio(bNode, {
-      initialTab: "planner",
       bookNode: bookNode || bkNode || null,
       bookId: effBookId,
       segmentIndices,
@@ -12078,7 +12164,7 @@ export function createNovelPromoController({
       barEl.appendChild(el("button", {
         type: "button",
         class: "pc-novel-step-pill",
-        title: "打开统一「设定圣经工作台」：一站完成跨章造型规划、AI 顾问对话、批量定妆锁图与全书总库管理 (#385)",
+        title: "打开三合一「角色与定妆工作台」：按章节/全部卡片查看设定、默认 AI 规划 3 章（仅出本章定妆图）、右侧常驻 AI 服化造型顾问 (#386)",
         onClick: () => {
           void openMultiChapterBiblePlanModal({
             bookNode: bkNode,
@@ -12086,7 +12172,7 @@ export function createNovelPromoController({
             segmentIndices: bkNode?.runMode === "multi" && Array.isArray(bkNode?.selectedSegments) ? bkNode.selectedSegments : [],
           });
         },
-      }, "🎭 圣经与造型工作台"));
+      }, "🎭 角色与定妆工作台"));
     }
   }
 

@@ -2140,11 +2140,11 @@ func TestCrossChapterBibleBatchPlanAndApplyWithReadOnlyAnchor(t *testing.T) {
 	}
 	ch4 := findProjectChapterBySegment(&applyResp.Project, 3)
 	ch5 := findProjectChapterBySegment(&applyResp.Project, 4)
-	if ch4 == nil || ch4.LookAssignments["char_1"] != "look_1" || len(ch4.LookDirectives) != 1 || ch4.LookDirectives[0].SwitchToLookID != "look_2" {
-		t.Fatalf("expected Chapter 4 start look_1 with switchToLookId=look_2, got %+v", ch4)
+	if ch4 == nil || ch4.LookAssignments["char_1"] != "look_1" || len(ch4.LookDirectives) != 1 || ch4.LookDirectives[0].SwitchToLookID != "look_2" || len(ch4.ActiveCharacterIDs) == 0 {
+		t.Fatalf("expected Chapter 4 start look_1 with switchToLookId=look_2 and activeCharacterIds, got %+v", ch4)
 	}
-	if ch5 == nil || ch5.LookAssignments["char_1"] != "look_2" || ch5.EndState == nil || ch5.EndState.Location != "神手谷药园" {
-		t.Fatalf("expected Chapter 5 look_2 + endState, got %+v", ch5)
+	if ch5 == nil || ch5.LookAssignments["char_1"] != "look_2" || ch5.EndState == nil || ch5.EndState.Location != "神手谷药园" || len(ch5.ActiveCharacterIDs) == 0 {
+		t.Fatalf("expected Chapter 5 look_2 + endState + activeCharacterIds, got %+v", ch5)
 	}
 
 	// 5. Verify downstream enforcement: applying Chapter 5 schedule activates look_2 + attaches LookDirectives

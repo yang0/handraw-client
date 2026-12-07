@@ -1056,6 +1056,7 @@ func (s *Server) canvasNovelSeriesOverview(w http.ResponseWriter, r *http.Reques
 			"characterCount": len(proj.Vault.Characters),
 			"propCount":      len(proj.Vault.Props),
 			"sceneCount":     len(proj.Vault.Scenes),
+			"vault":          proj.Vault,
 			"chapters":       proj.Chapters,
 		}
 	}
@@ -1433,7 +1434,7 @@ func (s *Server) runPerChapterAutopilotCoordinator(ctx context.Context, sess *no
 		}
 
 		// Step 2: Node 3 — Auto Parallel Casting for ALL Missing Chapter Assets (Characters/Props/Scenes) + Voice Casting (#368)
-		emitProgress("casting", fmt.Sprintf("🎭 [%d/%d] 已生成「%s」%d 集大纲，进入设定圣经补齐定妆与配声…", stepIdx+1, len(p.Queue), shortChapterLbl, len(episodes)), map[string]any{
+		emitProgress("casting", fmt.Sprintf("🎭 [%d/%d] 已生成「%s」%d 集大纲，进入角色与场景设定补齐定妆与配声…", stepIdx+1, len(p.Queue), shortChapterLbl, len(episodes)), map[string]any{
 			"storyCore":    storyCore,
 			"pacingReason": pacingReason,
 			"episodes":     episodes,

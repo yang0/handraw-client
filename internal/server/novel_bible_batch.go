@@ -1214,7 +1214,36 @@ func (s *Server) canvasNovelBibleBatchApply(w http.ResponseWriter, r *http.Reque
 		}
 	}
 
-	// Write per-chapter LookAssignments, LookDirectives, and EndState strictly for target schedules
+	// Write per-chapter LookAssignments, LookDirectives, Active*IDs, and EndState strictly for target schedules (#373, #386)
+	rawBookContent := ""
+	if strings.TrimSpace(req.BookID) != "" {
+		if rawBook, err := loadNovelBookContent(req.BookID); err == nil {
+			rawBookContent = rawBook
+		}
+	}
+	appendUniqueID := func(list []string, seen map[string]bool, id string) []string {
+		id = strings.TrimSpace(id)
+		if id == "" || seen[id] {
+			return list
+		}
+		seen[id] = true
+		return append(list, id)
+	}
+	containsAnyToken := func(corpus string, primary string, aliases []string) bool {
+		if corpus == "" {
+			return false
+		}
+		if p := strings.TrimSpace(primary); len([]rune(p)) >= 2 && strings.Contains(corpus, p) {
+			return true
+		}
+		for _, al := range aliases {
+			if a := strings.TrimSpace(al); len([]rune(a)) >= 2 && strings.Contains(corpus, a) {
+				return true
+			}
+		}
+		return false
+	}
+
 	nowISO := time.Now().UTC().Format(time.RFC3339)
 	appliedChapters := 0
 	for _, cs := range req.ChapterSchedules {
@@ -1223,12 +1252,18 @@ func (s *Server) canvasNovelBibleBatchApply(w http.ResponseWriter, r *http.Reque
 		}
 		lookAssign := map[string]string{}
 		resolvedDirs := make([]ChapterLookDirective, 0, len(cs.Directives))
+		activeCharSeen := map[string]bool{}
+		activePropSeen := map[string]bool{}
+		activeSceneSeen := map[string]bool{}
+		var activeCharIDs, activePropIDs, activeSceneIDs []string
+
 		for _, d := range cs.Directives {
 			cName := firstStr(strings.TrimSpace(d.CharacterName), planCharNamesByID[strings.TrimSpace(d.CharacterID)])
 			vc := matchVaultCharacter(&proj.Vault, d.CharacterID, cName, nil)
 			if vc == nil {
 				continue
 			}
+			activeCharIDs = appendUniqueID(activeCharIDs, activeCharSeen, vc.ID)
 			wantLookKey := strings.ToLower(strings.TrimSpace(d.LookID))
 			wantLabel := firstStr(strings.TrimSpace(d.LookLabel), planLookLabelByKey[vc.Name+"::"+wantLookKey])
 			resolvedLk := resolveLookInCharacter(vc, wantLabel)
@@ -1264,6 +1299,30 @@ func (s *Server) canvasNovelBibleBatchApply(w http.ResponseWriter, r *http.Reque
 			})
 		}
 
+		// Index active characters, props, and scenes appearing in this chapter for instant chapter-strip filtering (#386)
+		segText := ""
+		if meta != nil && cs.SegmentIndex < len(meta.Segments) && rawBookContent != "" {
+			segSlice := sliceNovelBySegments(*meta, rawBookContent, cs.SegmentIndex, cs.SegmentIndex)
+			segText = strings.TrimSpace(asString(segSlice["text"]))
+		}
+		endCorpus := strings.TrimSpace(cs.EndState.Location + " " + cs.EndState.Summary + " " + strings.Join(cs.EndState.KeyProps, " "))
+		fullChCorpus := segText + "\n" + endCorpus
+		for _, vc := range proj.Vault.Characters {
+			if containsAnyToken(fullChCorpus, vc.Name, vc.Aliases) {
+				activeCharIDs = appendUniqueID(activeCharIDs, activeCharSeen, vc.ID)
+			}
+		}
+		for _, vp := range proj.Vault.Props {
+			if containsAnyToken(fullChCorpus, vp.Name, vp.Aliases) {
+				activePropIDs = appendUniqueID(activePropIDs, activePropSeen, vp.ID)
+			}
+		}
+		for _, vs := range proj.Vault.Scenes {
+			if containsAnyToken(fullChCorpus, vs.Name, nil) {
+				activeSceneIDs = appendUniqueID(activeSceneIDs, activeSceneSeen, vs.ID)
+			}
+		}
+
 		chTitle := strings.TrimSpace(cs.ChapterTitle)
 		if chTitle == "" && meta != nil && cs.SegmentIndex < len(meta.Segments) {
 			chTitle = firstStr(strings.TrimSpace(meta.Segments[cs.SegmentIndex].Title), fmt.Sprintf("第 %d 章", cs.SegmentIndex+1))
@@ -1278,6 +1337,15 @@ func (s *Server) canvasNovelBibleBatchApply(w http.ResponseWriter, r *http.Reque
 		if existing != nil {
 			existing.LookAssignments = lookAssign
 			existing.LookDirectives = resolvedDirs
+			if len(activeCharIDs) > 0 {
+				existing.ActiveCharacterIDs = activeCharIDs
+			}
+			if len(activePropIDs) > 0 {
+				existing.ActivePropIDs = activePropIDs
+			}
+			if len(activeSceneIDs) > 0 {
+				existing.ActiveSceneIDs = activeSceneIDs
+			}
 			if es != nil {
 				existing.EndState = es
 			}
@@ -1287,16 +1355,19 @@ func (s *Server) canvasNovelBibleBatchApply(w http.ResponseWriter, r *http.Reque
 			existing.UpdatedAt = nowISO
 		} else {
 			proj.Chapters = append(proj.Chapters, NovelProjectChapter{
-				ID:              fmt.Sprintf("seg_%d", cs.SegmentIndex),
-				Seq:             cs.SegmentIndex + 1,
-				SegmentIndex:    &segIdxVal,
-				Title:           chTitle,
-				SliceLabel:      chTitle,
-				Status:          "draft",
-				LookAssignments: lookAssign,
-				LookDirectives:  resolvedDirs,
-				EndState:        es,
-				UpdatedAt:       nowISO,
+				ID:                 fmt.Sprintf("seg_%d", cs.SegmentIndex),
+				Seq:                cs.SegmentIndex + 1,
+				SegmentIndex:       &segIdxVal,
+				Title:              chTitle,
+				SliceLabel:         chTitle,
+				Status:             "draft",
+				ActiveCharacterIDs: activeCharIDs,
+				ActivePropIDs:      activePropIDs,
+				ActiveSceneIDs:     activeSceneIDs,
+				LookAssignments:    lookAssign,
+				LookDirectives:     resolvedDirs,
+				EndState:           es,
+				UpdatedAt:          nowISO,
 			})
 		}
 		appliedChapters++

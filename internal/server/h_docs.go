@@ -26,8 +26,8 @@ func builtinTemplates() []workflowTemplate {
 	return []workflowTemplate{
 		{
 			ID:   "tpl_novel_promo_studio",
-			Name: "小说推文工坊（小说导入 → 本章拆解 → 设定圣经 → 漫剧导演台 → 视频合成）",
-			Desc: "5 节点小说漫剧流水线：管理 .txt/.md 书源 → 拆解本章分集大纲 → 锁脸+锁音色设定圣经 → 沉浸漫剧分镜出图 → 火山多角色 TTS + 分格导览 9:16 视频合成",
+			Name: "小说推文工坊（小说导入 → 本章拆解 → 角色与场景设定 → 漫剧导演台 → 视频合成）",
+			Desc: "5 节点小说漫剧流水线：管理 .txt/.md 书源 → 拆解本章分集大纲 → 角色与场景定妆锁音色 → 沉浸漫剧分镜出图 → 火山多角色 TTS + 分格导览 9:16 视频合成",
 			Nodes: []any{
 				map[string]any{
 					"id": "novel_book1", "type": "novel_book", "title": "1. 小说导入与管理", "x": 28, "y": 52,
@@ -59,7 +59,7 @@ func builtinTemplates() []workflowTemplate {
 					},
 				},
 				map[string]any{
-					"id": "novel_bible1", "type": "novel_bible", "title": "3. 设定圣经（人物·道具·场景）", "x": 800, "y": 52,
+					"id": "novel_bible1", "type": "novel_bible", "title": "3. 角色与场景设定", "x": 800, "y": 52,
 					"presetId":     "preset_novel_palace",
 					"novelTitle":   "烬雪断簪录",
 					"genre":        "古风悬疑言情",

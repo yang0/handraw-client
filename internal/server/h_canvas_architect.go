@@ -180,7 +180,7 @@ func (s *Server) buildCanvasArchitectSystemPrompt(ctx context.Context, userTurnC
 "nodes": [
   {"id":"novel_book1","type":"novel_book","title":"1. 小说导入与管理","x":24,"y":52,"novelTitle":"书名","eraSpec":"具象朝代与服制建筑基准（25~45字，勿写空泛古装）"},
   {"id":"novel_src1","type":"novel_source","title":"2. 本章原文与分集","x":412,"y":52,"novelTitle":"书名","narrativePov":"first_person 或 third_person 或 dialogue","adaptStyle":"viral_hook 或 faithful_immersive","defaultImageCount":7},
-  {"id":"novel_bible1","type":"novel_bible","title":"3. 设定圣经（人物·道具·场景）","x":800,"y":52,"novelTitle":"书名","genre":"题材","eraSpec":"同上具象年代基准","worldSummary":"美术光影基调","style":"%s","narrativePov":"同上"},
+  {"id":"novel_bible1","type":"novel_bible","title":"3. 角色与场景设定","x":800,"y":52,"novelTitle":"书名","genre":"题材","eraSpec":"同上具象年代基准","worldSummary":"美术光影基调","style":"%s","narrativePov":"同上"},
   {"id":"novel_dir1","type":"novel_director","title":"4. 漫画推文导演台","x":1196,"y":52,"formatStrategy":"hybrid_promo 或 comic_storyboard 或 social_story_cards 或 infographic_decode","styleStrategy":"single","style1":"%s","layout":"SB-002","comicNarration":true,"comicBubble":true,"ratio":"3:4 或 9:16","gateMode":"plan_first","resolution":"1k","platform":"xiaohongshu","tone":"悬念沉浸"},
   {"id":"novel_video1","type":"novel_video","title":"5. 漫剧视频合成","x":1592,"y":52,"narratorVoiceId":"zh_male_dayi_saturn_bigtts","dialogueEnabled":true,"bgmMood":"auto","sfxEnabled":true,"atmosphereMode":"auto","subtitleStyle":"none"}
 ],
@@ -577,9 +577,9 @@ func describeCanvasNodeForPreview(ntype string, nm map[string]any) (string, stri
 	case "novel_bible":
 		st := strings.TrimSpace(asString(nm["style"]))
 		if st != "" {
-			return "🎭 设定圣经", fmt.Sprintf("锁定人物/道具/场景锚点 · 统一画风 %s", st)
+			return "🎭 角色与场景设定", fmt.Sprintf("锁定人物/道具/场景定妆 · 统一画风 %s", st)
 		}
-		return "🎭 设定圣经", "锁定人物三视图、关键道具与场景空镜"
+		return "🎭 角色与场景设定", "锁定人物三视图、关键道具与场景空镜"
 	case "novel_director":
 		return "🎬 漫画推文导演台", "漫剧混排分镜（默认开启旁白+气泡文字）与连做巡航"
 	case "novel_video":
@@ -718,7 +718,7 @@ func (s *Server) buildLocalCanvasArchitectFallback(ctx context.Context, userText
 				"status": "clarify",
 				"reply":  "欢迎来到新画布！你想创作什么方向的内容？告诉我想做的主题、张数或平台（例如小红书图文、小说推文漫剧、系列插画海报），我来帮你设计节点工作流。",
 				"quickOptions": []string{
-					"做小说漫画推文连载（导入小说 → 设定圣经 → 漫剧分镜）",
+					"做小说漫画推文连载（导入小说 → 角色与场景设定 → 漫剧分镜）",
 					"做小红书批量图文账号矩阵",
 					"做单篇 6 张社媒图文并配好文案",
 					"做固定角色多场景系列插画",
@@ -759,7 +759,7 @@ func (s *Server) buildLocalCanvasArchitectFallback(ctx context.Context, userText
 			"nodes": []any{
 				map[string]any{"id": "novel_book1", "type": "novel_book", "title": "1. 小说导入与管理", "x": 24, "y": 52, "novelTitle": bookTitle, "eraSpec": era},
 				map[string]any{"id": "novel_src1", "type": "novel_source", "title": "2. 本章原文与分集", "x": 412, "y": 52, "novelTitle": bookTitle, "narrativePov": pov, "adaptStyle": "viral_hook", "defaultImageCount": 7},
-				map[string]any{"id": "novel_bible1", "type": "novel_bible", "title": "3. 设定圣经（人物·道具·场景）", "x": 800, "y": 52, "novelTitle": bookTitle, "genre": genre, "eraSpec": era, "worldSummary": genre + "手绘电影感分镜基调", "narrativePov": pov},
+				map[string]any{"id": "novel_bible1", "type": "novel_bible", "title": "3. 角色与场景设定", "x": 800, "y": 52, "novelTitle": bookTitle, "genre": genre, "eraSpec": era, "worldSummary": genre + "手绘电影感分镜基调", "narrativePov": pov},
 				map[string]any{"id": "novel_dir1", "type": "novel_director", "title": "4. 漫画推文导演台", "x": 1196, "y": 52, "formatStrategy": "hybrid_promo", "styleStrategy": "single", "layout": "SB-002", "comicNarration": true, "comicBubble": true, "ratio": ratio, "gateMode": "plan_first", "resolution": "1k", "platform": "xiaohongshu", "tone": "悬念沉浸"},
 				map[string]any{"id": "novel_video1", "type": "novel_video", "title": "5. 漫剧视频合成", "x": 1592, "y": 52, "narratorVoiceId": "zh_male_dayi_saturn_bigtts", "dialogueEnabled": true, "bgmMood": "auto", "sfxEnabled": true, "atmosphereMode": "auto", "subtitleStyle": "none"},
 			},
