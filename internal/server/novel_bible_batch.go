@@ -2345,8 +2345,9 @@ func (s *Server) canvasNovelBibleBatchApply(w http.ResponseWriter, r *http.Reque
 		if proj.WorldSummary == "" && strings.TrimSpace(req.WorldSummary) != "" {
 			proj.WorldSummary = strings.TrimSpace(req.WorldSummary)
 		}
-		if proj.Style == "" && strings.TrimSpace(req.Style) != "" {
+		if strings.TrimSpace(req.Style) != "" {
 			proj.Style = strings.TrimSpace(req.Style)
+			proj.Vault.Style = proj.Style
 		}
 	}
 

@@ -965,6 +965,11 @@ func (s *Server) executeNovelAnalyze(ctx context.Context, req novelAnalyzeParams
 	if proj != nil {
 		// Merge any local Node 3 existingBible edits (e.g. newly set voices/looks) AND historical canvas/batch voices first (#355)!
 		if req.ExistingBible != nil {
+			// Respect user's explicitly switched style on Node 3 instead of snapping back to stale proj.Style (#402).
+			if userStyle := strings.TrimSpace(req.ExistingBible.Style); userStyle != "" {
+				proj.Style = userStyle
+				proj.Vault.Style = userStyle
+			}
 			if preV := mergeBibleIntoNovelVault(&proj.Vault, req.ExistingBible); preV != nil {
 				proj.Vault = *preV
 			}
