@@ -284,6 +284,14 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any, aut
 			}
 		}
 		ae.Raw = append([]byte(nil), data...)
+		if resp.StatusCode == http.StatusTooManyRequests {
+			if ae.Code == "" {
+				ae.Code = "rate_limited"
+			}
+			if ae.Message == "" {
+				ae.Message = "请求过于频繁，请稍后再试"
+			}
+		}
 		if ae.Message == "" {
 			ae.Message = fmt.Sprintf("网站返回 %d", resp.StatusCode)
 		}

@@ -102,3 +102,41 @@ func TestFetchRetriesTransient502(t *testing.T) {
 		t.Fatalf("expected Fetch to recover from transient 502 on retry, got data=%q ct=%q err=%v attempts=%d", string(data), ct, err, attempts.Load())
 	}
 }
+
+func TestDoNonJSON429UsesFriendlyRateLimitedMessage(t *testing.T) {
+	c := NewWithBase("https://handraw-style.example", "0.6.40")
+	c.HTTP = &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if strings.Contains(r.URL.Path, "json") {
+				return &http.Response{
+					StatusCode: http.StatusTooManyRequests,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(bytes.NewBufferString(`{"ok":false,"code":"sync_cooldown","error":"同步过于频繁，请 30 秒后再试"}`)),
+				}, nil
+			}
+			return &http.Response{
+				StatusCode: http.StatusTooManyRequests,
+				Header:     http.Header{"Content-Type": []string{"text/html"}},
+				Body:       io.NopCloser(bytes.NewBufferString("<html><title>429 Too Many Requests</title></html>")),
+			}, nil
+		}),
+	}
+
+	err := c.Public(context.Background(), http.MethodGet, "/api/boot?surface=studio", nil, nil)
+	var ae *APIError
+	if !errors.As(err, &ae) {
+		t.Fatalf("expected *APIError, got %T: %v", err, err)
+	}
+	if ae.Status != http.StatusTooManyRequests || ae.Code != "rate_limited" || ae.Message != "请求过于频繁，请稍后再试" {
+		t.Fatalf("unexpected non-JSON 429 APIError: %+v", ae)
+	}
+
+	err2 := c.Public(context.Background(), http.MethodGet, "/api/json-429", nil, nil)
+	var ae2 *APIError
+	if !errors.As(err2, &ae2) {
+		t.Fatalf("expected *APIError, got %T: %v", err2, err2)
+	}
+	if ae2.Code != "sync_cooldown" || ae2.Message != "同步过于频繁，请 30 秒后再试" {
+		t.Fatalf("JSON 429 message/code must be preserved, got %+v", ae2)
+	}
+}
