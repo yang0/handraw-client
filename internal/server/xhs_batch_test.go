@@ -2163,7 +2163,7 @@ func TestNovelAutopilotBookAutoSliceIncrementalBibleAndOptionalCoreRefs(t *testi
 							"scenes":[{"id":"scene_1","name":"太南谷坊市","scope":"arc","description":"青石长街云雾缭绕古木阁楼林立"}]
 						},
 						"episodes":[
-							{"topic":"自动续集3：初探太南坊市","openingHook":"青石阶前摊主亮出残图","angle":"信息差试探","sourceExcerpt":"我按捺不动声色蹲下查验残片","payoff":"低价买下残图","cliffhanger":"白衣女子突然开口叫住我","imageCount":2},
+							{"topic":"自动续集3：初探太南坊市","openingHook":"青石阶前摊主亮出残图","angle":"信息差试探","sourceExcerpt":"茶棚酒保忙着添茶，我按捺不动声色蹲下查验残片","payoff":"低价买下残图","cliffhanger":"白衣女子突然开口叫住我","imageCount":2},
 							{"topic":"自动续集4：素衣女修截胡","openingHook":"南宫婉指尖轻叩玉匣","angle":"筹码博弈","sourceExcerpt":"她出双倍灵石逼我让出残片，我反手提出以丹换物","payoff":"达成密约各取所需","cliffhanger":"坊市外骤起禁制警钟","imageCount":2}
 						]
 					}`
