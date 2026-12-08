@@ -12620,65 +12620,268 @@ html.no-popover .autoshare-popover.is-popover-open {
   }
 }
 
-/* ======================== Unified Auth Gate & Action Toasts (#375) ======================== */
+/* ======================== Unified Auth Gate & Editorial Welcome (#375, #416) ======================== */
 dialog.modal.modal-auth-gate {
-  width: min(620px, 92vw);
-  max-width: min(620px, 92vw);
-}
-.modal-auth-gate .auth-gate-inner {
-  width: 100%;
-}
-.auth-gate-perks {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-}
-@media (max-width: 620px) {
-  .auth-gate-perks {
-    grid-template-columns: 1fr;
-  }
-}
-.auth-gate-perk {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 10px 11px;
-  border-radius: 10px;
-  background: var(--surface-2);
+  width: min(860px, 94vw);
+  max-width: min(860px, 94vw);
+  padding: 0;
+  border-radius: 20px;
+  overflow: hidden;
   border: 1px solid var(--line);
-  font-size: 12px;
-  line-height: 1.45;
+  background: var(--surface);
+  box-shadow: 0 28px 72px rgba(28, 25, 23, 0.22), 0 4px 16px rgba(28, 25, 23, 0.08);
 }
-.auth-gate-perk strong {
+dialog.modal.modal-auth-gate::backdrop {
+  background: rgba(24, 20, 17, 0.46);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+.auth-gate-shell {
+  display: grid;
+  grid-template-columns: minmax(290px, 44%) minmax(0, 56%);
+  min-height: 520px;
+  width: 100%;
+  background: var(--surface);
+}
+.auth-gate-visual {
+  position: relative;
+  overflow: hidden;
+  background: #f3eadc;
+  min-height: 520px;
+}
+.auth-gate-hero-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 42%;
+  display: block;
+  transition: transform 0.9s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.modal-auth-gate:hover .auth-gate-hero-img {
+  transform: scale(1.025);
+}
+.auth-gate-brand {
+  position: absolute;
+  top: 18px;
+  left: 18px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 12px 6px 8px;
+  border-radius: 999px;
+  background: rgba(250, 247, 242, 0.88);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid rgba(28, 25, 23, 0.08);
+  color: #1c1917;
   font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  box-shadow: 0 4px 14px rgba(28, 25, 23, 0.08);
+}
+.auth-gate-brand-logo {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  display: block;
+}
+.auth-gate-visual-caption {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 2;
+  padding: 46px 20px 20px;
+  background: linear-gradient(180deg, rgba(28, 22, 17, 0) 0%, rgba(28, 22, 17, 0.56) 52%, rgba(24, 18, 14, 0.82) 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.auth-gate-visual-quote {
+  margin: 0;
+  color: #faf7f2;
+  font-size: 15.5px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  line-height: 1.45;
+  text-shadow: 0 1px 10px rgba(0, 0, 0, 0.35);
+}
+.auth-gate-visual-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.auth-gate-visual-tags span {
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(250, 247, 242, 0.18);
+  border: 1px solid rgba(250, 247, 242, 0.28);
+  color: #faf7f2;
+  font-size: 11px;
+  letter-spacing: 0.01em;
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+.auth-gate-main {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 34px 36px 24px;
+  background: var(--surface);
+  min-width: 0;
+  max-height: 88vh;
+  overflow-y: auto;
+}
+.auth-gate-close {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  color: var(--muted);
+}
+.auth-gate-close:hover {
+  background: var(--surface-2);
   color: var(--ink);
 }
-.auth-gate-perk-ico {
-  font-size: 16px;
-  line-height: 1.2;
+.auth-gate-main-body {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+.auth-gate-head {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-right: 24px;
+}
+.auth-gate-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface-2));
+  color: var(--accent);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+.auth-gate-title {
+  margin: 0;
+  font-size: 22px;
+  line-height: 1.3;
+  font-weight: 700;
+  color: var(--ink);
+  letter-spacing: -0.01em;
+}
+.auth-gate-sub {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--muted);
+}
+.auth-gate-highlights {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+}
+.auth-gate-hl {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 12.5px;
+  color: var(--ink);
+  line-height: 1.4;
+}
+.auth-gate-hl-dot {
+  font-size: 14px;
+  line-height: 1;
   flex-shrink: 0;
 }
 .auth-gate-stage {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 11px;
 }
-.auth-gate-cta-row {
+.auth-gate-cta-stack {
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
   gap: 10px;
-  align-items: center;
 }
 .auth-gate-primary-btn {
-  flex: 1 1 210px;
+  width: 100%;
   justify-content: center;
-  padding: 10px 16px;
+  gap: 8px;
+  padding: 12px 18px;
+  border-radius: 11px;
+  font-size: 14.5px;
   font-weight: 600;
+  letter-spacing: 0.01em;
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--accent) 26%, transparent);
+  transition: transform 0.16s ease, box-shadow 0.16s ease, filter 0.16s ease;
+}
+.auth-gate-primary-btn:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 9px 22px color-mix(in srgb, var(--accent) 34%, transparent);
+}
+.auth-gate-btn-arrow {
+  transition: transform 0.16s ease;
+}
+.auth-gate-primary-btn:hover .auth-gate-btn-arrow {
+  transform: translateX(3px);
 }
 .auth-gate-register-btn {
-  flex: 1 1 170px;
+  width: 100%;
   justify-content: center;
-  padding: 10px 14px;
+  padding: 10px 16px;
+  border-radius: 11px;
+  font-size: 13.5px;
+  font-weight: 500;
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+.auth-gate-register-btn:hover {
+  background: var(--surface-2);
+  border-color: color-mix(in srgb, var(--accent) 36%, var(--line));
+}
+.auth-gate-aux-links {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 2px;
+}
+.auth-gate-link {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 2px 4px;
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--muted);
+  cursor: pointer;
+  border-radius: 6px;
+  transition: color 0.15s ease, background 0.15s ease;
+}
+.auth-gate-link:hover {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+}
+.auth-gate-sep {
+  color: var(--line);
+  font-size: 12px;
+  user-select: none;
 }
 .auth-gate-reg-banner {
   display: flex;
@@ -12689,10 +12892,11 @@ dialog.modal.modal-auth-gate {
   background: color-mix(in srgb, var(--accent) 8%, var(--surface));
   border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line));
   font-size: 12.5px;
+  line-height: 1.5;
 }
 .auth-gate-err {
   padding: 9px 12px;
-  border-radius: 8px;
+  border-radius: 9px;
   background: color-mix(in srgb, var(--danger, #b83227) 10%, var(--surface));
   border: 1px solid color-mix(in srgb, var(--danger, #b83227) 30%, var(--line));
   color: var(--danger, #b83227);
@@ -12704,6 +12908,62 @@ dialog.modal.modal-auth-gate {
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.auth-gate-trust {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.auth-gate-skip-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 4px 6px;
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--muted);
+  cursor: pointer;
+  border-radius: 6px;
+  transition: color 0.15s ease, background 0.15s ease;
+}
+.auth-gate-skip-btn:hover {
+  color: var(--ink);
+  background: var(--surface-2);
+}
+@media (max-width: 760px) {
+  .auth-gate-shell {
+    grid-template-columns: 1fr;
+    min-height: 0;
+  }
+  .auth-gate-visual {
+    min-height: 188px;
+    max-height: 210px;
+  }
+  .auth-gate-visual-caption {
+    padding: 28px 16px 14px;
+  }
+  .auth-gate-main {
+    padding: 22px 22px 18px;
+  }
+  .auth-gate-title {
+    font-size: 19px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .auth-gate-hero-img,
+  .auth-gate-primary-btn,
+  .auth-gate-btn-arrow,
+  .auth-gate-link,
+  .auth-gate-skip-btn {
+    transition: none;
+  }
+  .modal-auth-gate:hover .auth-gate-hero-img,
+  .auth-gate-primary-btn:hover,
+  .auth-gate-primary-btn:hover .auth-gate-btn-arrow {
+    transform: none;
+  }
 }
 .toast-with-action {
   display: inline-flex;

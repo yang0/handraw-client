@@ -387,13 +387,15 @@ export function openAuthPromptModal({
 
     const isWelcome = mode === "welcome";
     const siteBase = String(authState.siteBase || "https://handraw-style.com").replace(/\/+$/, "");
-    const registerUrl = `${siteBase}/?auth=register`;
+    const registerUrl = `${siteBase}/?view=auth&tab=register`;
+    const forgotUrl = `${siteBase}/?view=recovery`;
 
     let settled = false;
     let pollTimer = null;
     let tickTimer = null;
     let currentSt = { status: "idle", active: false };
     let openedRegisterPage = false;
+    let openedForgotPage = false;
     let lastFocusCheck = 0;
 
     const dlg = el("dialog", {
@@ -589,7 +591,7 @@ export function openAuthPromptModal({
             el("span", { class: st.checking ? "login-spinner" : "login-live-dot", "aria-hidden": "true" }),
             liveHintEl
           ),
-          el("div", { class: "row", style: { justifyContent: "space-between", flexWrap: "wrap", gap: "8px" } },
+          el("div", { class: "row", style: { justifyContent: "space-between", flexWrap: "wrap", gap: "8px", alignItems: "center" } },
             el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
               el("button", {
                 type: "button",
@@ -601,16 +603,11 @@ export function openAuthPromptModal({
                 type: "button",
                 class: "btn btn-sm",
                 onClick: () => api("POST", "/api/open", { url: st.verificationUrl }, { skipAuthGate: true }).catch(() => {}),
-              }, "重新打开授权页 ↗") : null,
-              el("button", {
-                type: "button",
-                class: "btn btn-sm",
-                onClick: () => api("POST", "/api/open", { url: registerUrl }, { skipAuthGate: true }).catch(() => {}),
-              }, "去注册新账号 ↗")
+              }, "重新打开授权页 ↗") : null
             ),
             el("button", {
               type: "button",
-              class: "btn btn-sm",
+              class: "btn btn-sm btn-ghost",
               onClick: async () => {
                 stopTimers();
                 await api("POST", "/api/account/login/cancel", {}, { skipAuthGate: true }).catch(() => {});
@@ -618,6 +615,19 @@ export function openAuthPromptModal({
                 renderStage(currentSt);
               },
             }, "返回")
+          ),
+          el("div", { class: "auth-gate-aux-links", style: { paddingTop: "2px" } },
+            el("button", {
+              type: "button",
+              class: "auth-gate-link",
+              onClick: () => api("POST", "/api/open", { url: registerUrl }, { skipAuthGate: true }).catch(() => {}),
+            }, "还没有账号？去免费注册 ↗"),
+            el("span", { class: "auth-gate-sep", "aria-hidden": "true" }, "·"),
+            el("button", {
+              type: "button",
+              class: "auth-gate-link",
+              onClick: () => api("POST", "/api/open", { url: forgotUrl }, { skipAuthGate: true }).catch(() => {}),
+            }, "忘记密码 ↗")
           )
         );
         liveStage.appendChild(card);
@@ -625,14 +635,19 @@ export function openAuthPromptModal({
         return;
       }
 
-      // Idle or Error state: show clean primary Login + Register CTAs
+      // Idle or Error state: clean Login + Register + Forgot Password CTAs (#416)
       if (st.status === "error" && st.error) {
         liveStage.appendChild(el("div", { class: "auth-gate-err", role: "alert" }, st.error));
       }
       if (openedRegisterPage) {
         liveStage.appendChild(el("div", { class: "auth-gate-reg-banner" },
           el("strong", null, "已在浏览器打开手绘风免费注册页"),
-          el("span", { class: "muted" }, "完成邮箱注册并登录后，点击下方「一键登录并连接客户端」即可自动绑定账号。")
+          el("span", { class: "muted" }, "完成注册并登录后，点击下方「我已注册完成，一键连接客户端」即可自动绑定账号。")
+        ));
+      } else if (openedForgotPage) {
+        liveStage.appendChild(el("div", { class: "auth-gate-reg-banner" },
+          el("strong", null, "已在浏览器打开密码找回与重设页"),
+          el("span", { class: "muted" }, "通过邮箱重设密码并登录后，点击下方「一键登录手绘风账号」即可自动连接客户端。")
         ));
       }
 
@@ -641,20 +656,62 @@ export function openAuthPromptModal({
         class: "btn btn-primary auth-gate-primary-btn",
         dataset: { role: "auth-gate-login" },
         onClick: () => startDeviceFlow(),
-      }, openedRegisterPage ? "🚀 我已完成注册，一键连接客户端" : "🚀 一键登录手绘风账号");
+      },
+        el("span", null, openedRegisterPage
+          ? "我已注册完成，一键连接客户端"
+          : (openedForgotPage ? "已重设密码，一键登录手绘风" : "一键登录手绘风账号")),
+        el("span", { class: "auth-gate-btn-arrow", "aria-hidden": "true" }, "→")
+      );
 
       const registerBtn = el("button", {
         type: "button",
         class: "btn auth-gate-register-btn",
         dataset: { role: "auth-gate-register" },
         onClick: async () => {
+          openedForgotPage = false;
           openedRegisterPage = true;
           await api("POST", "/api/open", { url: registerUrl }, { skipAuthGate: true }).catch(() => {});
           renderStage({ status: "idle" });
         },
-      }, "✨ 免费注册新账号 ↗");
+      }, "免费注册新账号 ↗");
 
-      liveStage.appendChild(el("div", { class: "auth-gate-cta-row" }, primaryLoginBtn, registerBtn));
+      const forgotBtn = el("button", {
+        type: "button",
+        class: "auth-gate-link",
+        dataset: { role: "auth-gate-forgot" },
+        onClick: async () => {
+          openedRegisterPage = false;
+          openedForgotPage = true;
+          await api("POST", "/api/open", { url: forgotUrl }, { skipAuthGate: true }).catch(() => {});
+          renderStage({ status: "idle" });
+        },
+      }, "忘记密码？找回 / 重设 ↗");
+
+      const byokLink = allowByok
+        ? el("button", {
+            type: "button",
+            class: "auth-gate-link",
+            dataset: { role: "auth-gate-byok" },
+            onClick: () => {
+              cleanupAndResolve(false);
+              if (typeof onSwitchByok === "function") {
+                onSwitchByok();
+              } else {
+                authRuntimeHooks.onNavigate?.("settings", { tab: "settings-models" });
+              }
+            },
+          }, "配置第三方 API Key")
+        : null;
+
+      liveStage.appendChild(el("div", { class: "auth-gate-cta-stack" },
+        primaryLoginBtn,
+        registerBtn,
+        el("div", { class: "auth-gate-aux-links" },
+          forgotBtn,
+          byokLink ? el("span", { class: "auth-gate-sep", "aria-hidden": "true" }, "·") : null,
+          byokLink
+        )
+      ));
     };
 
     renderStage(currentSt);
@@ -682,32 +739,17 @@ export function openAuthPromptModal({
       })
       .catch(() => {});
 
+    const eyebrowText = isWelcome ? "✦ 欢迎来到手绘风" : "✦ 需要登录账号";
     const titleText = isWelcome
-      ? "欢迎使用手绘风 · 免费注册或登录账号"
-      : `登录手绘风账号以继续「${featureName || "当前操作"}」`;
+      ? "登录手绘风，开启今日创作"
+      : `登录以继续「${featureName || "当前操作"}」`;
     const subText = isWelcome
-      ? "连接账号即可领取新用户免费生图体验额度、每日签到积分，并解锁云端配方与社区画风同步。"
-      : "通过系统浏览器一键安全授权（客户端不收集密码）；授权完成后将自动继续你刚才的操作。";
-
-    const byokBtn = allowByok
-      ? el("button", {
-          type: "button",
-          class: "btn btn-ghost btn-sm",
-          dataset: { role: "auth-gate-byok" },
-          onClick: () => {
-            cleanupAndResolve(false);
-            if (typeof onSwitchByok === "function") {
-              onSwitchByok();
-            } else {
-              authRuntimeHooks.onNavigate?.("settings", { tab: "settings-models" });
-            }
-          },
-        }, "⚙ 我有 API Key，去配置第三方接口")
-      : null;
+      ? "注册即赠新人免费生图额度与每日签到积分；通过浏览器无密安全授权，作品原图默认保存在本机。"
+      : "通过系统浏览器一键安全授权（客户端不收集密码）；授权完成后自动继续你刚才的操作。";
 
     const skipBtn = el("button", {
       type: "button",
-      class: "btn btn-sm",
+      class: "auth-gate-skip-btn",
       dataset: { role: "auth-gate-cancel" },
       onClick: async () => {
         if (currentSt?.active || currentSt?.status === "pending") {
@@ -715,11 +757,11 @@ export function openAuthPromptModal({
         }
         cleanupAndResolve(false);
       },
-    }, isWelcome ? "先离线逛逛画廊，稍后登录" : "暂不登录");
+    }, isWelcome ? "暂不登录，先逛逛画廊 →" : "暂不登录");
 
     const closeIconBtn = el("button", {
       type: "button",
-      class: "icon-btn",
+      class: "icon-btn auth-gate-close",
       "aria-label": "关闭",
       onClick: () => skipBtn.click(),
     }, "✕");
@@ -729,43 +771,58 @@ export function openAuthPromptModal({
       skipBtn.click();
     });
 
-    const content = el("div", { class: "modal-inner auth-gate-inner" },
-      el("div", { class: "modal-head" },
-        el("h2", { id: "auth-gate-title", class: "modal-title" }, titleText),
-        closeIconBtn
+    const visualPane = el("aside", { class: "auth-gate-visual", "aria-hidden": "true" },
+      el("img", {
+        class: "auth-gate-hero-img",
+        src: "./img/welcome-hero.webp",
+        alt: "",
+        decoding: "async",
+      }),
+      el("div", { class: "auth-gate-brand" },
+        el("img", { class: "auth-gate-brand-logo", src: "./img/logo-sm.svg", alt: "" }),
+        el("span", null, "手绘风 · 创作工作台")
       ),
-      el("div", { class: "modal-body col", style: { gap: "14px" } },
-        el("p", { class: "muted", style: { margin: 0, lineHeight: "1.6" } }, subText),
-        el("div", { class: "auth-gate-perks" },
-          el("div", { class: "auth-gate-perk" },
-            el("span", { class: "auth-gate-perk-ico", "aria-hidden": "true" }, "🎁"),
-            el("div", { class: "col", style: { gap: "1px" } },
-              el("strong", null, "注册即享免费额度"),
-              el("span", { class: "muted" }, "每日签到领积分，免费体验手绘生图")
-            )
+      el("div", { class: "auth-gate-visual-caption" },
+        el("p", { class: "auth-gate-visual-quote" }, "落笔成画，把灵感装进手绘世界"),
+        el("div", { class: "auth-gate-visual-tags" },
+          el("span", null, "370+ 手绘画风"),
+          el("span", null, "图文 & 漫剧画布"),
+          el("span", null, "本地原图留存")
+        )
+      )
+    );
+
+    const mainPane = el("div", { class: "auth-gate-main" },
+      closeIconBtn,
+      el("div", { class: "auth-gate-main-body" },
+        el("div", { class: "auth-gate-head" },
+          el("span", { class: "auth-gate-eyebrow" }, eyebrowText),
+          el("h2", { id: "auth-gate-title", class: "auth-gate-title" }, titleText),
+          el("p", { class: "auth-gate-sub" }, subText)
+        ),
+        el("div", { class: "auth-gate-highlights" },
+          el("div", { class: "auth-gate-hl" },
+            el("span", { class: "auth-gate-hl-dot", "aria-hidden": "true" }, "🎁"),
+            el("span", null, "新人免费额度 · 每日签到领积分")
           ),
-          el("div", { class: "auth-gate-perk" },
-            el("span", { class: "auth-gate-perk-ico", "aria-hidden": "true" }, "🎨"),
-            el("div", { class: "col", style: { gap: "2px" } },
-              el("strong", null, "370+ 画风与云同步"),
-              el("span", { class: "muted" }, "多端同步画风、生图配方与灵感收藏")
-            )
+          el("div", { class: "auth-gate-hl" },
+            el("span", { class: "auth-gate-hl-dot", "aria-hidden": "true" }, "🎨"),
+            el("span", null, "画风配方与灵感多端云同步")
           ),
-          el("div", { class: "auth-gate-perk" },
-            el("span", { class: "auth-gate-perk-ico", "aria-hidden": "true" }, "🔒"),
-            el("div", { class: "col", style: { gap: "2px" } },
-              el("strong", null, "作品默认存本机"),
-              el("span", { class: "muted" }, "浏览器无密授权，生成原图留在本机")
-            )
+          el("div", { class: "auth-gate-hl" },
+            el("span", { class: "auth-gate-hl-dot", "aria-hidden": "true" }, "🔒"),
+            el("span", null, "浏览器无密授权 · 生成原图留本机")
           )
         ),
         liveStage
       ),
-      el("div", { class: "modal-foot auth-gate-foot" },
-        el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap" } }, byokBtn),
-        el("div", { class: "row", style: { gap: "8px", marginLeft: "auto" } }, skipBtn)
+      el("div", { class: "auth-gate-foot" },
+        el("span", { class: "auth-gate-trust" }, "手绘风官网安全连接"),
+        skipBtn
       )
     );
+
+    const content = el("div", { class: "auth-gate-shell" }, visualPane, mainPane);
 
     dlg.appendChild(content);
     document.body.appendChild(dlg);

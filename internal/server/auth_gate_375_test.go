@@ -2,12 +2,15 @@ package server
 
 import (
 	"encoding/json"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/yang0/handraw-client/internal/secrets"
+	"github.com/yang0/handraw-client/web"
 )
 
 func TestUnifiedAuthGateZeroLeakAndBootSnapshot(t *testing.T) {
@@ -99,5 +102,46 @@ func TestUnifiedAuthGateZeroLeakAndBootSnapshot(t *testing.T) {
 	rrAfter := doReq(t, h, srv.Token, http.MethodPost, "/api/account/checkin", map[string]any{})
 	if rrAfter.Code != http.StatusUnauthorized || siteHits.Load() != hitsAfterFirst {
 		t.Fatalf("subsequent call after token self-heal must not hit remote site (hits before=%d after=%d)", hitsAfterFirst, siteHits.Load())
+	}
+}
+
+// TestAuthWelcomeGateUIAndRoutes verifies that unauthenticated launch guides users
+// into the editorial split-card login modal with register + forgot-password routes
+// and embedded welcome hero artwork (#416).
+func TestAuthWelcomeGateUIAndRoutes(t *testing.T) {
+	heroBytes, err := fs.ReadFile(web.FS, "img/welcome-hero.webp")
+	if err != nil {
+		t.Fatalf("expected embedded web/img/welcome-hero.webp: %v", err)
+	}
+	if len(heroBytes) < 10*1024 {
+		t.Fatalf("welcome-hero.webp looks unexpectedly tiny: %d bytes", len(heroBytes))
+	}
+
+	appRaw, err := fs.ReadFile(web.FS, "js/app.js")
+	if err != nil {
+		t.Fatalf("read web/js/app.js: %v", err)
+	}
+	appSrc := string(appRaw)
+	if !strings.Contains(appSrc, "if (!isLoggedIn()) {\n    await openAuthPromptModal({") &&
+		!strings.Contains(appSrc, "if (!isLoggedIn()) {\r\n    await openAuthPromptModal({") {
+		t.Fatalf("web/js/app.js must guide unauthenticated users to openAuthPromptModal on startup")
+	}
+
+	gateRaw, err := fs.ReadFile(web.FS, "js/auth-gate.js")
+	if err != nil {
+		t.Fatalf("read web/js/auth-gate.js: %v", err)
+	}
+	gateSrc := string(gateRaw)
+	for _, want := range []string{
+		"/?view=auth&tab=register",
+		"/?view=recovery",
+		"auth-gate-forgot",
+		"auth-gate-register",
+		"auth-gate-login",
+		"./img/welcome-hero.webp",
+	} {
+		if !strings.Contains(gateSrc, want) {
+			t.Errorf("web/js/auth-gate.js missing expected auth welcome token %q", want)
+		}
 	}
 }

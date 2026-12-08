@@ -1265,7 +1265,7 @@ async function start() {
       },
     });
   }
-  if (!isLoggedIn() && !settRes.settings?.authOnboarded && !boot?.authOnboarded) {
+  if (!isLoggedIn()) {
     await openAuthPromptModal({
       mode: "welcome",
       allowByok: true,
