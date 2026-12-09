@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -174,5 +176,41 @@ func TestMCPServersCRUDImportProbeAndArticleToolLoop(t *testing.T) {
 	parsed := parseHarnessToolCalls(dsml)
 	if len(parsed) != 1 || parsed[0].Tool != "write_file" || parsed[0].Path != "tmp/mcp_probe.txt" || !strings.Contains(parsed[0].Content, `"jsonrpc":"2.0"`) {
 		t.Fatalf("unexpected DSML parse result: %+v", parsed)
+	}
+}
+
+func TestDiscoverLocalMCPServersFromCursorCodexClaude(t *testing.T) {
+	home := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(home, ".cursor"), 0o755)
+	_ = os.WriteFile(filepath.Join(home, ".cursor", "mcp.json"), []byte(`{
+		"mcpServers": {
+			"cursor-http": {"url": "http://127.0.0.1:3425/mcp"}
+		}
+	}`), 0o644)
+	_ = os.MkdirAll(filepath.Join(home, ".codex"), 0o755)
+	_ = os.WriteFile(filepath.Join(home, ".codex", "config.toml"), []byte(`
+[mcp_servers.handraw_mark]
+command = 'E:\projectHome\handraw-mark\handraw-mark.exe'
+args = ["mcp"]
+`), 0o644)
+	_ = os.WriteFile(filepath.Join(home, ".claude.json"), []byte(`{
+		"mcpServers": {
+			"claude-stdio": {"command": "npx", "args": ["-y", "demo-mcp"]}
+		}
+	}`), 0o644)
+
+	found := discoverLocalMCPServersFromHome(home, "", "")
+	got := map[string]discoveredMCPServer{}
+	for _, it := range found {
+		got[it.ID] = it
+	}
+	if _, ok := got["cursor-http"]; !ok || got["cursor-http"].Source != "cursor" || got["cursor-http"].Transport != "http" {
+		t.Fatalf("expected cursor-http discovered, got %+v", got)
+	}
+	if _, ok := got["handraw_mark"]; !ok || got["handraw_mark"].Source != "codex" || len(got["handraw_mark"].Args) != 1 || got["handraw_mark"].Args[0] != "mcp" {
+		t.Fatalf("expected codex handraw_mark discovered, got %+v", got)
+	}
+	if _, ok := got["claude-stdio"]; !ok || got["claude-stdio"].Source != "claude" {
+		t.Fatalf("expected claude-stdio discovered, got %+v", got)
 	}
 }

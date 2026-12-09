@@ -1931,6 +1931,79 @@ export async function renderSettings(root, ctx, params = {}) {
     ]);
   }
 
+  function openMCPDiscoverModal() {
+    const body = el("div", { class: "col", style: { gap: "10px" } },
+      el("div", { class: "muted", style: { fontSize: "12.5px" } }, "正在扫描本机 Cursor / Codex / Claude / handraw-mark 的 MCP 配置…")
+    );
+    showModal("扫描本机已有 MCP 服务", body, [
+      el("button", { type: "button", class: "btn", onClick: closeModal }, "关闭"),
+    ]);
+    api("GET", "/api/mcp/discover").then((res) => {
+      clear(body);
+      const found = Array.isArray(res?.items) ? res.items : [];
+      if (!found.length) {
+        body.appendChild(el("div", { class: "muted", style: { padding: "12px 0", fontSize: "13px" } },
+          "未在本机 Cursor / Codex / Claude 或 PATH 中发现现成 MCP 配置。可使用「＋ 添加 MCP」或「📋 粘贴 JSON 导入」手动添加。"
+        ));
+        return;
+      }
+      const sourceLabel = { cursor: "Cursor", codex: "Codex", claude: "Claude Code", "local-bin": "本机程序" };
+      body.appendChild(el("p", { class: "muted", style: { margin: 0, fontSize: "12.5px" } },
+        `发现 ${found.length} 个可复用 MCP 服务，点击「导入」即可接入当前手绘风客户端（不影响原软件配置）：`
+      ));
+      const list = el("div", { class: "col", style: { gap: "8px", maxHeight: "55vh", overflowY: "auto" } });
+      found.forEach((it) => {
+        const ep = it.transport === "http" ? (it.url || "") : [it.command || "", ...(it.args || [])].filter(Boolean).join(" ");
+        const impBtn = el("button", {
+          type: "button",
+          class: "btn btn-sm " + (it.alreadyConfigured ? "" : "btn-primary"),
+          disabled: Boolean(it.alreadyConfigured),
+          onClick: async () => {
+            impBtn.disabled = true;
+            impBtn.textContent = "导入中…";
+            try {
+              const r = await api("POST", "/api/mcp/servers", {
+                id: it.id,
+                name: it.name || it.id,
+                transport: it.transport,
+                command: it.command,
+                args: it.args,
+                env: it.env,
+                url: it.url,
+                headers: it.headers,
+                enabled: true,
+              });
+              mcpItems = Array.isArray(r.items) ? r.items : mcpItems;
+              renderMCPList();
+              impBtn.className = "btn btn-sm";
+              impBtn.textContent = "✓ 已导入";
+              toast(`已导入 MCP：${it.id}`);
+            } catch (err) {
+              impBtn.disabled = false;
+              impBtn.textContent = "导入";
+              toast(err?.message || "导入失败");
+            }
+          },
+        }, it.alreadyConfigured ? "✓ 已添加" : "导入");
+        list.appendChild(el("div", { class: "card col", style: { gap: "4px", padding: "10px 12px" } },
+          el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px" } },
+            el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
+              el("strong", null, it.name || it.id),
+              el("span", { class: "badge mono" }, it.id),
+              el("span", { class: "badge" }, sourceLabel[it.source] || it.source)
+            ),
+            impBtn
+          ),
+          ep ? el("div", { class: "muted mono", style: { fontSize: "11.5px", wordBreak: "break-all" } }, ep) : null
+        ));
+      });
+      body.appendChild(list);
+    }).catch((err) => {
+      clear(body);
+      body.appendChild(el("div", { class: "muted" }, `扫描失败：${err?.message || "请求异常"}`));
+    });
+  }
+
   function renderMCPList() {
     clear(mcpListWrap);
     if (!mcpItems.length) {
@@ -1949,19 +2022,24 @@ export async function renderSettings(root, ctx, params = {}) {
           probeArea.dataset.state = "ok";
           const tools = Array.isArray(pr.tools) ? pr.tools : [];
           const verTxt = [pr.serverTitle || pr.serverName, pr.serverVersion].filter(Boolean).join(" v");
-          probeArea.append(
-            el("div", { style: { color: "var(--ok)", fontWeight: "600", marginBottom: "6px" } },
-              `✓ 连接正常${verTxt ? ` · ${verTxt}` : ""} · 共 ${tools.length} 个工具${pr.elapsedMs ? `（${pr.elapsedMs}ms）` : ""}`
-            ),
-            tools.length
-              ? el("div", { class: "col", style: { gap: "4px", maxHeight: "220px", overflowY: "auto" } },
-                  ...tools.map((t) => el("div", { style: { fontSize: "12px", lineHeight: "1.45" } },
-                    el("code", { class: "mono", style: { fontWeight: "600" } }, t.name),
-                    t.description ? el("span", { class: "muted" }, ` — ${t.description}`) : null
-                  ))
-                )
-              : el("div", { class: "muted", style: { fontSize: "12px" } }, "该服务未声明任何工具。")
-          );
+          const summaryTxt = `✓ 连接正常${verTxt ? ` · ${verTxt}` : ""} · 共 ${tools.length} 个工具${pr.elapsedMs ? `（${pr.elapsedMs}ms）` : ""}`;
+          if (tools.length) {
+            const details = el("details", { class: "mcp-tools-details" },
+              el("summary", { class: "mcp-tools-summary" },
+                el("span", { style: { color: "var(--ok)", fontWeight: "600" } }, summaryTxt),
+                el("span", { class: "muted", style: { fontSize: "11.5px", marginLeft: "6px" } }, "点击展开工具清单")
+              ),
+              el("div", { class: "col mcp-tools-list" },
+                ...tools.map((t) => el("div", { class: "mcp-tool-item" },
+                  el("code", { class: "mono", style: { fontWeight: "600" } }, t.name),
+                  t.description ? el("span", { class: "muted" }, ` — ${t.description}`) : null
+                ))
+              )
+            );
+            probeArea.append(details);
+          } else {
+            probeArea.append(el("div", { style: { color: "var(--ok)", fontWeight: "600" } }, `${summaryTxt}（未声明工具）`));
+          }
         } else {
           probeArea.dataset.state = "error";
           probeArea.append(
@@ -2074,7 +2152,8 @@ export async function renderSettings(root, ctx, params = {}) {
         el("h2", { style: { margin: 0 } }, "MCP 服务"),
         el("span", { class: "muted", style: { fontSize: "12.5px" } }, "配置标准 stdio / HTTP MCP Server（如 handraw-mark mcp），文章右侧 AI 写作助手可直接调用全部已启用工具")
       ),
-      el("div", { class: "row", style: { gap: "6px" } },
+      el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
+        el("button", { type: "button", class: "btn btn-sm", onClick: openMCPDiscoverModal }, "🔍 扫描本机 MCP"),
         el("button", { type: "button", class: "btn btn-sm", onClick: openMCPImportModal }, "📋 粘贴 JSON 导入"),
         el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => openMCPFormModal(null) }, "＋ 添加 MCP")
       )

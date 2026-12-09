@@ -96,6 +96,7 @@ func (s *Server) routes() {
 	m.HandleFunc("PATCH /api/skills/{id}", s.h(s.skillPatch))
 	m.HandleFunc("DELETE /api/skills/{id}", s.h(s.skillRemove))
 	m.HandleFunc("GET /api/mcp/servers", s.h(s.mcpList))
+	m.HandleFunc("GET /api/mcp/discover", s.h(s.mcpDiscover))
 	m.HandleFunc("POST /api/mcp/servers", s.h(s.mcpUpsert))
 	m.HandleFunc("POST /api/mcp/servers/import", s.h(s.mcpImport))
 	m.HandleFunc("DELETE /api/mcp/servers/{id}", s.h(s.mcpDelete))

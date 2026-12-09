@@ -945,6 +945,10 @@ export async function renderArticle(root, ctx, params = {}) {
   let aiEditing = false;
   let aiEditElapsedSec = 0;
   let aiEditTimer = null;
+  let activeAiAbort = null;
+  let activeAiTraceId = "";
+  let liveAiSteps = [];
+  let mcpServersCache = [];
   let lastAiUndo = null; // { title, content, msgId }
   let activeDiffReview = null; // { msgId, summary, usedSkills, prevTitle, newTitle, titleAccepted, hunks, isSelection }
   let pinnedSelection = null; // { text, start, end, segIdx }
@@ -1454,6 +1458,53 @@ export async function renderArticle(root, ctx, params = {}) {
   // Workspace Harness rules & @-mention / slash-command state (#420)
   let workspaceRules = { vaultDir: "", rules: [], totalChars: 0, hasRootAgents: false, localSkills: [], dirs: [] };
   const aiRulesPillWrap = el("div", { class: "ic-cop-rules-wrap" });
+  const aiMcpPillWrap = el("div", { class: "ic-cop-rules-wrap" });
+
+  function renderMcpStatusPill() {
+    clear(aiMcpPillWrap);
+    const enabled = (mcpServersCache || []).filter((x) => x && x.enabled);
+    const totalTools = enabled.reduce((acc, x) => acc + (Number(x.toolCount) || 0), 0);
+    const tip = enabled.length
+      ? `已启用 MCP 服务（点击查看）：\n${enabled.map((x) => `• ${x.name || x.id}${x.toolCount ? ` (${x.toolCount} 工具)` : ""}`).join("\n")}`
+      : "尚未启用 MCP 服务（点击前往「设置 → MCP 服务」配置）";
+    aiMcpPillWrap.appendChild(el("button", {
+      type: "button",
+      class: "ic-cop-rules-pill" + (enabled.length ? "" : " is-muted"),
+      title: tip,
+      onClick: () => {
+        if (!enabled.length) {
+          location.hash = "#/settings";
+          toast("请在「设置 → MCP 服务」中添加或扫描导入本机 MCP");
+          return;
+        }
+        const list = el("div", { class: "col", style: { gap: "8px" } },
+          ...enabled.map((x) => el("div", { class: "card col", style: { gap: "4px", padding: "10px 12px" } },
+            el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center" } },
+              el("strong", null, `${x.name || x.id}`),
+              el("span", { class: "badge badge-ok" }, x.toolCount ? `${x.toolCount} 个工具` : "已启用")
+            ),
+            el("div", { class: "muted mono", style: { fontSize: "11.5px" } },
+              x.transport === "http" ? (x.url || "") : [x.command || "", ...(x.args || [])].join(" ")
+            )
+          ))
+        );
+        showModal("当前已启用的 MCP 服务", list, [
+          el("button", { type: "button", class: "btn", onClick: () => { closeModal(); location.hash = "#/settings"; } }, "去设置管理 MCP"),
+          el("button", { type: "button", class: "btn btn-primary", onClick: closeModal }, "关闭"),
+        ]);
+      },
+    }, enabled.length ? `🔌 ${enabled.length} MCP${totalTools ? `·${totalTools}` : ""}` : "🔌 MCP"));
+  }
+
+  async function refreshMcpStatusPill() {
+    try {
+      const r = await api("GET", "/api/mcp/servers");
+      mcpServersCache = Array.isArray(r?.items) ? r.items : [];
+    } catch {
+      mcpServersCache = [];
+    }
+    renderMcpStatusPill();
+  }
 
   function renderWorkspaceRulesBadge() {
     clear(aiRulesPillWrap);
@@ -1950,10 +2001,15 @@ export async function renderArticle(root, ctx, params = {}) {
     },
   }, "⚡ 选择 Skill");
 
+  const abortAiArticleEdit = () => {
+    if (!aiEditing || !activeAiAbort) return;
+    try { activeAiAbort.abort(); } catch {}
+  };
+
   const aiRunBtn = el("button", {
     type: "button",
     class: "btn btn-sm btn-primary",
-    onClick: () => runAiArticleEdit(),
+    onClick: () => (aiEditing ? abortAiArticleEdit() : runAiArticleEdit()),
   }, "发送");
 
   const copilotBackdrop = el("div", {
@@ -2728,10 +2784,11 @@ export async function renderArticle(root, ctx, params = {}) {
 
   const aiPaneHead = el("div", { class: "ic-cop-head" },
     el("div", { class: "ic-cop-head-top" },
-      el("div", { class: "row", style: { gap: "6px", minWidth: "0", flex: "1" } },
+      el("div", { class: "row", style: { gap: "6px", minWidth: "0", flex: "1", flexWrap: "wrap" } },
         el("span", { class: "ic-cop-spark", "aria-hidden": "true" }, "✨"),
         el("strong", { class: "ic-cop-title" }, "AI 写作助手"),
-        aiRulesPillWrap
+        aiRulesPillWrap,
+        aiMcpPillWrap
       ),
       el("div", { class: "row", style: { gap: "2px", flexShrink: "0" } },
         aiClearChatBtn,
@@ -3026,9 +3083,12 @@ export async function renderArticle(root, ctx, params = {}) {
             : (blankDoc
               ? "当前正文为空，直接描述主题即可帮你从 0 写一篇新文章…（Ctrl+Enter）"
               : "告诉 AI 如何修改这篇文章，敲 @ 引用笔记或选 Skill…（Ctrl+Enter）"))));
-    aiRunBtn.disabled = aiEditing;
+    aiRunBtn.disabled = false;
+    aiRunBtn.className = aiEditing ? "btn btn-sm" : "btn btn-sm btn-primary";
+    aiRunBtn.style.color = aiEditing ? "var(--accent)" : "";
+    aiRunBtn.style.borderColor = aiEditing ? "var(--accent)" : "";
     aiRunBtn.textContent = aiEditing
-      ? "处理中…"
+      ? "⏹ 停止"
       : (isWrite
         ? (isOutline ? "生成大纲 🧭" : "生成新稿 ✨")
         : (isAdvise
@@ -3247,6 +3307,49 @@ export async function renderArticle(root, ctx, params = {}) {
         return out;
       };
 
+      const toolIconOf = (tool) => ({
+        run_command: "💻",
+        mcp_call: "🔌",
+        read_file: "📄",
+        list_files: "📁",
+        search_files: "🔎",
+        write_file: "✏️",
+        edit_file: "✂️",
+        web_search: "🔍",
+        fetch_url: "🌐",
+        download_file: "📥",
+      }[tool] || "🛠");
+
+      const renderToolTraceDrawer = (m) => {
+        const steps = Array.isArray(m?.researchSteps) ? m.researchSteps : [];
+        if (!steps.length) return null;
+        const failCnt = steps.filter((s) => s.ok === false).length;
+        const totalMs = steps.reduce((acc, s) => acc + (Number(s.elapsedMs) || 0), 0);
+        const timeStr = totalMs >= 1000 ? `${(totalMs / 1000).toFixed(1)}s` : (totalMs > 0 ? `${totalMs}ms` : "");
+        return el("details", { class: "ic-cop-trace" },
+          el("summary", { class: "ic-cop-trace-summary" },
+            el("span", null, `${failCnt > 0 ? "⚠️" : "✓"} 执行过程 · ${steps.length} 步${timeStr ? ` · ${timeStr}` : ""}`),
+            el("span", { class: "muted", style: { fontSize: "11px" } }, "点击展开")
+          ),
+          el("div", { class: "ic-cop-trace-body" },
+            ...steps.map((st) => {
+              const msTxt = st.elapsedMs ? (st.elapsedMs >= 1000 ? `${(st.elapsedMs / 1000).toFixed(1)}s` : `${st.elapsedMs}ms`) : "";
+              return el("div", { class: "ic-cop-step-row" },
+                el("div", { class: "ic-cop-step-head" },
+                  el("span", { class: "ic-cop-step-title mono", title: `${st.tool}: ${st.target || ""}` },
+                    `${toolIconOf(st.tool)} ${st.tool}${st.target ? ` · ${st.target}` : ""}`
+                  ),
+                  el("span", { class: "ic-cop-step-meta mono" },
+                    `${st.ok ? "✓" : "✗"}${st.note ? ` ${st.note}` : ""}${msTxt ? ` (${msTxt})` : ""}`
+                  )
+                ),
+                st.preview ? el("pre", { class: "ic-cop-step-preview" }, st.preview) : null
+              );
+            })
+          )
+        );
+      };
+
       // Assistant outline card (#419)
       if (msg.kind === "outline") {
         const metaText = formatEngineMeta(msg);
@@ -3257,6 +3360,7 @@ export async function renderArticle(root, ctx, params = {}) {
             ...(msg.usedSkills || []).map((u) => el("span", { class: "badge" }, `⚡ ${u.name || u.id}`)),
             metaText ? el("span", { class: "ic-cop-engine-meta mono" }, metaText) : null
           ),
+          renderToolTraceDrawer(msg),
           renderCopilotMarkdown(msg.reply || ""),
           el("div", { class: "ic-cop-msg-actions" },
             el("button", {
@@ -3310,6 +3414,7 @@ export async function renderArticle(root, ctx, params = {}) {
             ...(msg.usedSkills || []).map((u) => el("span", { class: "badge badge-accent" }, `⚡ ${u.name || u.id}`)),
             metaText ? el("span", { class: "ic-cop-engine-meta mono" }, metaText) : null
           ),
+          renderToolTraceDrawer(msg),
           renderCopilotMarkdown(msg.reply || ""),
           el("div", { class: "ic-cop-msg-actions" },
             el("button", {
@@ -3400,6 +3505,7 @@ export async function renderArticle(root, ctx, params = {}) {
               : (msg.applied ? el("span", { class: "badge badge-ok" }, "✓ 已写入") : null),
             msg.discarded ? el("span", { class: "badge" }, "已忽略") : null
           ),
+          renderToolTraceDrawer(msg),
           el("div", { class: "ic-cop-draft-title" }, rev.title || "未命名新文章"),
           el("p", { class: "ic-cop-rev-summary" }, rev.summary || "已完成新文章初稿"),
           !msg.applied && !msg.discarded
@@ -3486,6 +3592,7 @@ export async function renderArticle(root, ctx, params = {}) {
             msg.applied ? el("span", { class: "badge badge-ok" }, "✓ 已应用") : null,
             msg.discarded ? el("span", { class: "badge" }, "已忽略") : null
           ),
+          renderToolTraceDrawer(msg),
           el("p", { class: "ic-cop-rev-summary" }, rev.summary || "已完成文章修改"),
           rev.kind === "selection" && rev.replacement
             ? el("div", { class: "ic-cop-sel-preview" }, renderInlineWordDiff(rev.selection || "", rev.replacement || ""))
@@ -3540,9 +3647,26 @@ export async function renderArticle(root, ctx, params = {}) {
       const thinkSpan = el("span", { class: "ic-cop-think-txt" },
         `正在调用 ${textModelPicker.getDisplayLabel()}…${aiEditElapsedSec > 0 ? ` (${aiEditElapsedSec}s)` : ""}`
       );
-      copilotFeed.appendChild(el("div", { class: "ic-cop-msg is-ai ic-cop-thinking" },
-        el("span", { class: "ic-cop-dot" }),
-        thinkSpan
+      const stepNodes = (liveAiSteps || []).slice(-8).map((st) => {
+        const icon = st.phase === "tool_start"
+          ? "⏳"
+          : (st.phase === "thinking" ? "💭" : (st.ok ? "✓" : "✗"));
+        const label = st.phase === "thinking"
+          ? (st.note || "推理中…")
+          : `${st.tool}${st.target ? ` · ${st.target}` : ""}${st.phase === "tool_done" && st.elapsedMs ? ` (${st.elapsedMs}ms)` : ""}`;
+        return el("div", { class: "ic-cop-step-row" },
+          el("div", { class: "ic-cop-step-head" },
+            el("span", { class: "ic-cop-step-title mono", title: label }, `${icon} ${label}`),
+            st.phase === "tool_done" && st.note ? el("span", { class: "ic-cop-step-meta mono" }, st.note) : null
+          )
+        );
+      });
+      copilotFeed.appendChild(el("div", { class: "ic-cop-msg is-ai ic-cop-thinking ic-cop-thinking-col" },
+        el("div", { class: "ic-cop-thinking-head" },
+          el("span", { class: "ic-cop-dot" }),
+          thinkSpan
+        ),
+        stepNodes.length ? el("div", { class: "ic-cop-live-steps" }, ...stepNodes) : null
       ));
     }
 
@@ -3735,6 +3859,9 @@ export async function renderArticle(root, ctx, params = {}) {
     const prevContent = state.content || "";
     const activeRef = textModelPicker.getValue();
     state.textModelRef = activeRef;
+    activeAiAbort = new AbortController();
+    activeAiTraceId = `tr_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    liveAiSteps = [];
     try {
       const payload = {
         title: prevTitle,
@@ -3752,6 +3879,7 @@ export async function renderArticle(root, ctx, params = {}) {
         textModelRef: activeRef,
         sessionKey: getAiSessionKey(),
         toolMode: state.aiToolMode || "workspace-write",
+        traceId: activeAiTraceId,
       };
       if (mode === "write" || outlineOnly) {
         payload.writeGenre = state.aiWriteGenre || "auto";
@@ -3759,7 +3887,7 @@ export async function renderArticle(root, ctx, params = {}) {
         payload.outlineOnly = outlineOnly;
         payload.useCurrentAsRef = Boolean(state.aiWriteUseRef) && !blankDoc;
       }
-      const res = await api("POST", "/api/article/edit", payload);
+      const res = await api("POST", "/api/article/edit", payload, { signal: activeAiAbort.signal });
 
       const metaFields = {
         source: res.source || "",
@@ -3775,6 +3903,9 @@ export async function renderArticle(root, ctx, params = {}) {
       };
       if (metaFields.downloadedFiles.length > 0 || res.vaultModified) {
         refreshVaultTree();
+      }
+      if ((metaFields.researchSteps || []).some((s) => s.tool === "mcp_call")) {
+        refreshMcpStatusPill();
       }
 
       if (res.mode === "outline") {
@@ -3876,15 +4007,29 @@ export async function renderArticle(root, ctx, params = {}) {
       if (state.aiChat.length > 24) state.aiChat = state.aiChat.slice(-24);
       session.persist();
     } catch (e) {
-      state.aiChat.push({
-        id: `err_${Date.now()}`,
-        role: "assistant",
-        kind: "advise",
-        reply: `⚠️ 请求失败：${e.message || "AI 改稿失败"}`,
-      });
-      toast(e.message || "AI 处理失败");
+      if (e?.name === "AbortError" || /abort/i.test(String(e?.message || ""))) {
+        state.aiChat.push({
+          id: `abort_${Date.now()}`,
+          role: "assistant",
+          kind: "advise",
+          reply: "⏹ 已手动停止本次执行。",
+          researchSteps: liveAiSteps.filter((s) => s.phase === "tool_done"),
+        });
+        toast("已停止本次执行");
+      } else {
+        state.aiChat.push({
+          id: `err_${Date.now()}`,
+          role: "assistant",
+          kind: "advise",
+          reply: `⚠️ 请求失败：${e.message || "AI 改稿失败"}`,
+        });
+        toast(e.message || "AI 处理失败");
+      }
     } finally {
       aiEditing = false;
+      activeAiAbort = null;
+      activeAiTraceId = "";
+      liveAiSteps = [];
       if (aiEditTimer) { clearInterval(aiEditTimer); aiEditTimer = null; }
       if (aiDrawer.isConnected) {
         renderStageMode();
@@ -7305,6 +7450,18 @@ export async function renderArticle(root, ctx, params = {}) {
         await refreshRun(rid);
       } catch {}
     }
+    if (msg.type === "article_ai_step" && aiEditing && activeAiTraceId && msg.data?.traceId === activeAiTraceId) {
+      const ev = msg.data || {};
+      if (ev.phase === "tool_done") {
+        // Replace matching running tool_start entry if present, otherwise append.
+        const idx = liveAiSteps.findLastIndex((s) => s.phase === "tool_start" && s.tool === ev.tool && s.target === ev.target);
+        if (idx >= 0) liveAiSteps[idx] = ev;
+        else liveAiSteps.push(ev);
+      } else {
+        liveAiSteps.push(ev);
+      }
+      if (aiDrawer.isConnected) renderCopilotPanel();
+    }
     if (msg.type === "skills") {
       try {
         const sRes = await api("GET", "/api/skills");
@@ -7318,6 +7475,7 @@ export async function renderArticle(root, ctx, params = {}) {
   if (canAutoSaveCurrent()) scheduleAutoSave();
   linksCtrl.refresh(state.activeFile || "");
   refreshWorkspaceRules();
+  refreshMcpStatusPill();
   refreshRun().catch(() => {});
   if (params.docId) await loadDraft(params.docId);
   else if (state.viewMode === "asset" && state.activeAsset) {

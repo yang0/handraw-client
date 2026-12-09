@@ -194,6 +194,9 @@ export async function api(method, path, body, opts = {}) {
       method: upperMethod,
       headers: { "X-Handraw-Token": getToken() },
     };
+    if (opts && opts.signal) {
+      fetchOpts.signal = opts.signal;
+    }
     if (body !== undefined && body !== null) {
       if (body instanceof FormData) {
         fetchOpts.body = body;
