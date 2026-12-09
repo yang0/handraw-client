@@ -1918,6 +1918,12 @@ export async function renderArticle(root, ctx, params = {}) {
       openSharedSkillPickerModal({
         title: "选择写作 / 诊断 Skill",
         selectedIds: Array.isArray(state.aiSkillIds) ? state.aiSkillIds : [],
+        extraSkills: (workspaceRules?.localSkills || []).map((ls) => ({
+          id: ls.id,
+          name: ls.name,
+          description: ls.description || "",
+          sourceName: "当前文章库",
+        })),
         onChange: (ids, freshSkills) => {
           state.aiSkillIds = ids;
           if (Array.isArray(freshSkills)) installedSkills = freshSkills;

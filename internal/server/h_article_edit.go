@@ -137,6 +137,12 @@ func (s *Server) executeHostChatWithJSONFallback(ctx context.Context, req hostCh
 	return res, nil
 }
 
+const humanWritingBaseline = `【真人直出写作铁律（默认零 AI 味，除非 AGENTS.md 或 Skill 另有指定）】
+1. 禁词清单：严禁使用「随着……的发展」「在当今……时代」「值得注意的是」「总而言之」「综上所述」「显而易见」「归根结底」「毫不夸张地说」「不得不承认」「不仅……而且……」「一方面……另一方面……」「赋能」「抓手」「闭环」「生态」「底层逻辑」「核心痛点」「降维打击」等 AI 套话与黑话。
+2. 反 PPT 列表体：不要通篇用「1. **加粗短语**：一句话解释」来水字数！优先写自然连贯的段落，句子长短交错（短句断喝 + 细节长句），只在真有步骤或并列参数时用简洁列表。
+3. 开头与结尾：第一段直接丢出具体场景、踩坑瞬间、反常识细节或真实动作，砍掉所有宏观铺垫；结尾自然停在余味、实操提示或取舍判断上，严禁「让我们一起拥抱……」「开启高效新篇章」式鸡汤升华。
+4. 说人话与克制感：允许写出真实限制、取舍代价和「我为什么这么选」，用具体数字、操作按键、生活比喻替代空洞形容词；若 AGENTS.md 或已启用的 Skill 提供了作者个人口吻，以作者真实口吻为最高优先。`
+
 func (s *Server) articleEdit(w http.ResponseWriter, r *http.Request) (any, error) {
 	var req articleEditRequest
 	if err := decode(r, &req); err != nil {
@@ -382,10 +388,12 @@ B. 正常成稿或基于历史大纲/初稿继续迭代时，请返回完整新�
 }
 
 写作要求：
-- 开头直入主题或具象场景，避免空泛的“随着时代发展”“总而言之”等 AI 套话。
 - 需要外部资料、公众号/X 文章详情或真实配图时，先调用 web_search / fetch_url / download_file 工具；严禁虚构不存在的图片路径或 URL！只有 download_file 实际下载到本地的文章库图片或参考素材中真实存在的路径才能写成 ![描述](路径)，其余建议配图位置请写成「> 📷 建议配图：…」。
 - 如果对话历史中已有确认过的大纲，请忠实按大纲结构展开并充实细节与案例。
-- 如果对话历史中已有上一版新稿且用户提出局部/风格调整，请保留其余满意部分并针对性迭代完整新稿。`, true)
+- 如果对话历史中已有上一版新稿且用户提出局部/风格调整，请保留其余满意部分并针对性迭代完整新稿。
+- 输出 JSON 前在心里默检一遍：砍掉开头宏观废话、删光禁词与机械加粗列表，确保读起来像真人随手写给朋友/读者的长文。
+
+` + humanWritingBaseline, true)
 
 		chatRes, err := s.executeHostChatWithResearchLoop(r.Context(), hostChatRequest{
 			ModelRef:   strings.TrimSpace(req.TextModelRef),
@@ -666,7 +674,7 @@ D. 如果用户明确要求另写一篇**全新文章**（例如「帮我写一�
   "summary": "1~2 句话说明新稿切入角度与结构亮点"
 }`
 	}
-	baseSysPrompt += "\n\n要求：修改当前文章时忠实保留原文核心事实、数据、专有名词与已有配图链接（如 ![...](assets/...)）；需要外部资料、公众号/X 文章详情或下载外部配图/文档时请主动调用 web_search / fetch_url / download_file，严禁虚构不存在的图片路径或 URL，未下载到的建议配图请用「> 📷 建议配图：…」文字提示。"
+	baseSysPrompt += "\n\n要求：修改当前文章时忠实保留原文核心事实、数据、专有名词与已有配图链接（如 ![...](assets/...)）；需要外部资料、公众号/X 文章详情或下载外部配图/文档时请主动调用 web_search / fetch_url / download_file，严禁虚构不存在的图片路径或 URL，未下载到的建议配图请用「> 📷 建议配图：…」文字提示。\n\n" + humanWritingBaseline
 	sysPrompt := decorateSys(baseSysPrompt, true)
 
 	var userMsg strings.Builder

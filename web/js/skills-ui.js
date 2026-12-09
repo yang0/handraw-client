@@ -806,6 +806,7 @@ export function openHarnessSkillImportModal({ onImported, onClose } = {}) {
 export async function openSharedSkillPickerModal({
   title = "选择 Skill",
   selectedIds = [],
+  extraSkills = [],
   onChange,
   onSkillsUpdated,
 } = {}) {
@@ -814,7 +815,20 @@ export async function openSharedSkillPickerModal({
 
   const reload = async () => {
     const res = await api("GET", "/api/skills").catch(() => ({ items: [] }));
-    skillsList = (res.items || []).filter((sk) => sk.enabled !== false);
+    const globalList = (res.items || []).filter((sk) => sk.enabled !== false);
+    const seen = new Set();
+    const merged = [];
+    for (const ls of (Array.isArray(extraSkills) ? extraSkills : [])) {
+      if (!ls?.id || seen.has(ls.id)) continue;
+      seen.add(ls.id);
+      merged.push({ ...ls, enabled: true, sourceName: ls.sourceName || "当前文章库" });
+    }
+    for (const gs of globalList) {
+      if (!gs?.id || seen.has(gs.id)) continue;
+      seen.add(gs.id);
+      merged.push(gs);
+    }
+    skillsList = merged;
   };
   await reload();
 

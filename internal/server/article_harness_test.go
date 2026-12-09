@@ -383,3 +383,57 @@ func TestArticleHarnessExternalResearchWeChatXAndDownload(t *testing.T) {
 		t.Fatalf("expected downloaded PNG on disk, err=%v len=%d", rErr, len(diskData))
 	}
 }
+
+func TestArticleWriteAndAutoIncludeHumanWritingBaseline(t *testing.T) {
+	var mu sync.Mutex
+	var capturedSys []string
+	mockText := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Messages []map[string]any `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		mu.Lock()
+		for _, m := range req.Messages {
+			if m["role"] == "system" {
+				s, _ := m["content"].(string)
+				capturedSys = append(capturedSys, s)
+			}
+		}
+		mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]any{"content": `{"title":"手冲的讲究","content":"# 手冲的讲究\n\n水烧到 92 度时先闷蒸三十秒。","summary":"直出"}`}}},
+		})
+	}))
+	defer mockText.Close()
+
+	srv, _ := setupTestServer(t, "")
+	h := srv.Handler()
+	_ = doReq(t, h, srv.Token, "POST", "/api/providers", map[string]any{
+		"id": "mocktone424", "name": "MockTone424", "kind": "openai", "purpose": "text",
+		"baseUrl": mockText.URL + "/v1", "apiKey": "sk-tone", "enabled": true,
+		"models": []map[string]any{{"id": "tone-writer", "label": "Tone Writer"}},
+	})
+
+	for _, mode := range []string{"write", "auto"} {
+		rr := doReq(t, h, srv.Token, "POST", "/api/article/edit", map[string]any{
+			"mode":         mode,
+			"title":        "手冲测试",
+			"content":      "# 手冲测试\n\n已有正文。",
+			"instruction":  "帮我写一篇手冲咖啡经验",
+			"textModelRef": "mocktone424:tone-writer",
+		})
+		if rr.Code != 200 {
+			t.Fatalf("mode %s failed: %d %s", mode, rr.Code, rr.Body.String())
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(capturedSys) != 2 {
+		t.Fatalf("expected 2 captured system prompts, got %d", len(capturedSys))
+	}
+	for i, s := range capturedSys {
+		if !strings.Contains(s, "真人直出写作铁律") || !strings.Contains(s, "反 PPT 列表体") {
+			t.Fatalf("prompt %d missing humanWritingBaseline: %s", i, s)
+		}
+	}
+}
