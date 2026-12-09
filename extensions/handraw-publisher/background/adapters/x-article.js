@@ -493,14 +493,16 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
     }
   }
 
-  // 4. Fill article title & paste formatted HTML body.
+  // 4. Fill article title & paste formatted HTML body (verified against Draft.js editorState, #434).
   reportProgress("running", "正在写入标题与正文内容…", 60);
   const title = String(overrides?.title || article.title || "Untitled Article").trim();
   const bodyHtml = markdownToXArticleHtml(article.markdown || article.plainText || "", inlineItems);
+  const expectedFirstMarker = inlineItems[0]?.marker || "";
 
+  await chrome.tabs.update(tab.id, { active: true }).catch(() => {});
   const textRes = await execMain(
     tab.id,
-    async (titleText, htmlPayload) => {
+    async (titleText, htmlPayload, firstMarker) => {
       const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
       const titleBox = document.querySelector(
         'textarea[placeholder="添加标题"], textarea[placeholder="Add a title"], textarea[placeholder="タイトルを追加"], textarea[name="Article Title"]'
@@ -516,38 +518,107 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
       }
       titleBox.dispatchEvent(new Event("input", { bubbles: true }));
       titleBox.dispatchEvent(new Event("change", { bubbles: true }));
-      await sleepMs(200);
+      await sleepMs(250);
 
-      const editor =
+      const findEditor = () =>
         document.querySelector('[data-testid="composer"][contenteditable="true"]') ||
         document.querySelector('.DraftEditor-editorContainer [contenteditable="true"]') ||
         [...document.querySelectorAll('[contenteditable="true"]')].at(-1);
+      const findDraftNode = (ed) => {
+        if (!ed) return null;
+        const fk = Object.keys(ed).find((k) => k.startsWith("__reactFiber$") || k.startsWith("__reactInternalInstance$"));
+        if (!fk) return null;
+        let f = ed[fk];
+        for (let d = 0; d < 100 && f; d++) {
+          const sn = f.stateNode;
+          if (sn?.props?.editorState && typeof sn.props.onChange === "function") return sn;
+          f = f.return;
+        }
+        return null;
+      };
+      const getDraftPlainText = (ed) => {
+        const dn = findDraftNode(ed);
+        if (dn?.props?.editorState) {
+          try {
+            return String(dn.props.editorState.getCurrentContent().getPlainText("\n") || "");
+          } catch {}
+        }
+        return String(ed?.innerText || "");
+      };
+      const focusEditorCaret = (ed) => {
+        if (!ed) return;
+        const firstBlk = ed.querySelector('[data-block="true"]') || ed;
+        firstBlk.click?.();
+        ed.click?.();
+        ed.focus?.();
+        try {
+          const range = document.createRange();
+          range.selectNodeContents(firstBlk);
+          range.collapse(true);
+          const sel = window.getSelection();
+          sel.removeAllRanges();
+          sel.addRange(range);
+          document.dispatchEvent(new Event("selectionchange", { bubbles: true }));
+        } catch {}
+        const dn = findDraftNode(ed);
+        if (dn?.props?.editorState) {
+          try {
+            const es = dn.props.editorState;
+            const EditorState = es.constructor;
+            dn.props.onChange(EditorState.moveFocusToEnd(es));
+          } catch {}
+        }
+      };
+
+      const editor = findEditor();
       if (!editor) return { ok: false, error: "未找到正文编辑区" };
 
-      editor.click();
-      editor.focus();
-      await sleepMs(100);
+      const plainFallback = (() => {
+        try {
+          const tmp = document.createElement("div");
+          tmp.innerHTML = htmlPayload;
+          return tmp.innerText || tmp.textContent || "";
+        } catch {
+          return "";
+        }
+      })();
+      const isHydrated = (ed) => {
+        const pt = getDraftPlainText(ed).replace(/\s+/g, "");
+        if (pt.length < 10) return false;
+        if (firstMarker && !pt.includes(firstMarker)) return false;
+        return true;
+      };
 
-      const dt = new DataTransfer();
-      dt.setData("text/html", htmlPayload);
-      editor.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: dt }));
+      let pasted = false;
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        const liveEd = findEditor() || editor;
+        focusEditorCaret(liveEd);
+        await sleepMs(180);
 
-      // Wait briefly until pasted content hydrates instead of fixed long sleep.
-      const pasteDeadline = Date.now() + 1800;
-      while (Date.now() < pasteDeadline) {
-        if ((editor.innerText || "").replace(/\s+/g, "").length >= 10) break;
-        await sleepMs(150);
+        const dt = new DataTransfer();
+        dt.setData("text/html", htmlPayload);
+        if (plainFallback) dt.setData("text/plain", plainFallback);
+        liveEd.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: dt }));
+
+        const pasteDeadline = Date.now() + 2500;
+        while (Date.now() < pasteDeadline) {
+          if (isHydrated(findEditor() || liveEd)) {
+            pasted = true;
+            break;
+          }
+          await sleepMs(150);
+        }
+        if (pasted) break;
+        await sleepMs(350);
       }
 
-      const txt = (editor.innerText || "").replace(/\s+/g, "");
-      if (txt.length < 10) {
-        editor.focus();
-        document.execCommand("insertHTML", false, htmlPayload);
-        await sleepMs(500);
+      const finalText = getDraftPlainText(findEditor() || editor);
+      if (!pasted && finalText.replace(/\s+/g, "").length < 10) {
+        return { ok: false, error: "正文未能写入 X 编辑器（请保持 X 标签页在前台后重试）" };
       }
-      return { ok: true, chars: (editor.innerText || "").length };
+      return { ok: true, chars: finalText.length };
     },
-    [title, bodyHtml]
+    [title, bodyHtml, expectedFirstMarker]
   );
 
   if (!textRes?.ok) {
