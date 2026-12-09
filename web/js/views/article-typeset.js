@@ -3,6 +3,78 @@ import { createTextModelPicker, openSharedSkillPickerModal } from "../skills-ui.
 
 const STORAGE_KEY = "handraw-article-typeset-v1";
 const CUSTOM_THEMES_KEY = "handraw-article-typeset-custom-themes-v1";
+const AI_HTML_CACHE_KEY = "handraw-article-typeset-ai-html-v1";
+const AI_HTML_CACHE_MAX_ENTRIES = 20;
+
+function readAiHtmlCacheMap() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(AI_HTML_CACHE_KEY) || "null");
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) return raw;
+  } catch {}
+  return {};
+}
+
+function writeAiHtmlCacheMap(cacheMap) {
+  const entries = Object.entries(cacheMap || {})
+    .filter(([, v]) => v && typeof v === "object" && typeof v.templateHtml === "string" && v.templateHtml.trim())
+    .sort((a, b) => (Number(b[1]?.updatedAt) || 0) - (Number(a[1]?.updatedAt) || 0))
+    .slice(0, AI_HTML_CACHE_MAX_ENTRIES);
+  while (entries.length >= 0) {
+    try {
+      localStorage.setItem(AI_HTML_CACHE_KEY, JSON.stringify(Object.fromEntries(entries)));
+      return;
+    } catch {
+      if (entries.length === 0) return;
+      entries.pop();
+    }
+  }
+}
+
+function loadPersistedAiHtmlState(articleKey) {
+  const key = String(articleKey || "").trim();
+  if (!key) return null;
+  const cacheMap = readAiHtmlCacheMap();
+  const entry = cacheMap[key];
+  if (!entry || typeof entry !== "object" || !String(entry.templateHtml || "").trim()) return null;
+  return {
+    articleKey: key,
+    templateHtml: String(entry.templateHtml),
+    imageMap: Array.isArray(entry.imageMap) ? entry.imageMap : [],
+    themeName: String(entry.themeName || "AI 定制排版"),
+    summary: String(entry.summary || ""),
+    skills: Array.isArray(entry.skills) ? entry.skills : [],
+    missingTokens: Array.isArray(entry.missingTokens) ? entry.missingTokens : [],
+    sourceSnapshot: String(entry.sourceSnapshot || ""),
+    useAiHtmlInPreview: entry.useAiHtmlInPreview !== false,
+  };
+}
+
+function savePersistedAiHtmlState(stateObj, usePreview = true) {
+  if (!stateObj || !stateObj.articleKey || !String(stateObj.templateHtml || "").trim()) return;
+  const cacheMap = readAiHtmlCacheMap();
+  cacheMap[stateObj.articleKey] = {
+    templateHtml: stateObj.templateHtml,
+    imageMap: Array.isArray(stateObj.imageMap) ? stateObj.imageMap : [],
+    themeName: stateObj.themeName || "AI 定制排版",
+    summary: stateObj.summary || "",
+    skills: Array.isArray(stateObj.skills) ? stateObj.skills : [],
+    missingTokens: Array.isArray(stateObj.missingTokens) ? stateObj.missingTokens : [],
+    sourceSnapshot: stateObj.sourceSnapshot || "",
+    useAiHtmlInPreview: Boolean(usePreview),
+    updatedAt: Date.now(),
+  };
+  writeAiHtmlCacheMap(cacheMap);
+}
+
+function deletePersistedAiHtmlState(articleKey) {
+  const key = String(articleKey || "").trim();
+  if (!key) return;
+  const cacheMap = readAiHtmlCacheMap();
+  if (key in cacheMap) {
+    delete cacheMap[key];
+    writeAiHtmlCacheMap(cacheMap);
+  }
+}
 
 export const TYPESET_THEMES = [
   {
@@ -987,7 +1059,25 @@ export function createArticleTypesetController(opts) {
     }
   }
 
-  const currentArticleKey = () => `${getActivePath?.() || ""}|${(getTitle?.() || "").slice(0, 40)}`;
+  const currentArticleKey = () => {
+    const active = String(getActivePath?.() || "").trim().replace(/\\/g, "/");
+    if (active) return active;
+    return `unsaved|${(getTitle?.() || "").slice(0, 40)}`;
+  };
+  function syncAiHtmlCacheForCurrentArticle() {
+    const key = currentArticleKey();
+    if (aiHtmlState && aiHtmlState.articleKey === key) return;
+    const restored = loadPersistedAiHtmlState(key);
+    if (restored && restored.templateHtml) {
+      aiHtmlState = restored;
+      useAiHtmlInPreview = restored.useAiHtmlInPreview !== false;
+      inlineEditMode = false;
+    } else if (aiHtmlState && aiHtmlState.articleKey !== key) {
+      aiHtmlState = null;
+      useAiHtmlInPreview = false;
+      inlineEditMode = false;
+    }
+  }
   const makeSourceSnapshot = (t, c) => `${String(t || "").trim()}\n---\n${String(c || "").replace(/\r\n/g, "\n").trim()}`;
   const isAiHtmlStale = () => {
     if (!hasValidAiHtml() || !aiHtmlState?.sourceSnapshot) return false;
@@ -1147,6 +1237,7 @@ export function createArticleTypesetController(opts) {
       };
       useAiHtmlInPreview = true;
       inlineEditMode = false;
+      savePersistedAiHtmlState(aiHtmlState, useAiHtmlInPreview);
       toast("✓ 已保留原版式结构并同步最新正文");
     } catch (e) {
       toast(e?.message || "同步正文到当前版式失败");
@@ -1380,6 +1471,7 @@ export function createArticleTypesetController(opts) {
   }
 
   function hasValidAiHtml() {
+    syncAiHtmlCacheForCurrentArticle();
     return Boolean(aiHtmlState && aiHtmlState.templateHtml && aiHtmlState.articleKey === currentArticleKey());
   }
 
@@ -1599,6 +1691,7 @@ export function createArticleTypesetController(opts) {
         };
         useAiHtmlInPreview = true;
         inlineEditMode = false;
+        savePersistedAiHtmlState(aiHtmlState, useAiHtmlInPreview);
         toast(
           aiHtmlState.missingTokens.length
             ? `✨ AI 深度排版完成（已自动补回 ${aiHtmlState.missingTokens.length} 张配图，左侧可自由换肤调色）`
@@ -2173,12 +2266,23 @@ export function createArticleTypesetController(opts) {
         el("button", {
           type: "button",
           class: "btn btn-sm",
-          onClick: () => { useAiHtmlInPreview = !showingAiHtml; inlineEditMode = false; render(container); },
+          onClick: () => {
+            useAiHtmlInPreview = !showingAiHtml;
+            inlineEditMode = false;
+            if (aiHtmlState) savePersistedAiHtmlState(aiHtmlState, useAiHtmlInPreview);
+            render(container);
+          },
         }, showingAiHtml ? "切回实时主题排版" : "切回 AI 版式"),
         el("button", {
           type: "button",
           class: "btn btn-sm",
-          onClick: () => { aiHtmlState = null; useAiHtmlInPreview = false; inlineEditMode = false; render(container); },
+          onClick: () => {
+            deletePersistedAiHtmlState(currentArticleKey());
+            aiHtmlState = null;
+            useAiHtmlInPreview = false;
+            inlineEditMode = false;
+            render(container);
+          },
         }, "清除 AI 版式")
       )
     ) : null;
@@ -2197,6 +2301,7 @@ export function createArticleTypesetController(opts) {
           onClick: () => {
             if (activeMountEl && aiHtmlState) {
               aiHtmlState.templateHtml = dehydrateEditedPreviewHtml(activeMountEl, aiHtmlState.imageMap, activeTheme, cfg);
+              savePersistedAiHtmlState(aiHtmlState, useAiHtmlInPreview);
               toast("✓ 已保存排版文字微调，复制/发布将直接使用新版文字");
             }
             inlineEditMode = false;
@@ -2223,6 +2328,7 @@ export function createArticleTypesetController(opts) {
           onClick: () => {
             if (inlineEditMode && showingAiHtml && activeMountEl && aiHtmlState) {
               aiHtmlState.templateHtml = dehydrateEditedPreviewHtml(activeMountEl, aiHtmlState.imageMap, activeTheme, cfg);
+              savePersistedAiHtmlState(aiHtmlState, useAiHtmlInPreview);
               toast("✓ 已保存排版文字微调");
             }
             inlineEditMode = !inlineEditMode;
