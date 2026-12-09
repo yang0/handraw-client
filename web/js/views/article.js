@@ -5650,6 +5650,10 @@ export async function renderArticle(root, ctx, params = {}) {
     const running = allImages.filter((im) => im.status === "running").length;
     const queued = allImages.filter((im) => im.status === "queued").length;
     const active = running + queued;
+    if (active === 0 && failed === 0) {
+      batchSummaryBox.className = "hidden";
+      return;
+    }
     const pct = Math.round((100 * (done + failed)) / Math.max(1, total));
     const statusParts = [`${done + failed} / ${total} 已处理`, `成功 ${done}`, `失败 ${failed}`];
     if (running > 0) statusParts.push(`绘制中 ${running}`);
