@@ -1063,12 +1063,10 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
     }
   }
 
-  // 5.5. Replace HANDRAW_DIVIDER_*_SLOT markers with native X Articles dividers (Insert -> 分割线 / Divider) (#434).
-  const dividerMarkers = Array.from(new Set(bodyHtml.match(/HANDRAW_DIVIDER_\d+_SLOT/g) || []));
-  if (dividerMarkers.length > 0) {
-    reportProgress("running", `正在插入原生分割线（${dividerMarkers.length} 处）…`, 90);
-    for (const marker of dividerMarkers) {
-      await execMain(
+  // Helper: convert one HANDRAW_DIVIDER_*_SLOT marker into a native X Articles divider (<div role="separator">) (#434).
+  const insertOneNativeDivider = async (marker) => {
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const res = await execMain(
         tab.id,
         async (markerText) => {
           const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -1173,13 +1171,19 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
           const initialKey = findMarkerBlockKey(draftNode, markerText);
           if (!initialKey) return { ok: true, alreadyReplaced: true };
 
+          // Close any lingering dropdown menu before focusing marker.
+          if (document.querySelector('[role="menu"]')) {
+            document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true }));
+            await sleepMs(120);
+          }
+
           selectMarkerInDom(editor, markerText, false);
           try {
             const es0 = draftNode.props.editorState;
             const EditorState = es0.constructor;
             const SelectionState = es0.getSelection().constructor;
             draftNode.props.onChange(EditorState.forceSelection(es0, SelectionState.createEmpty(initialKey)));
-            await sleepMs(80);
+            await sleepMs(100);
           } catch {}
 
           const liveBeforeDraft = findDraftNode(findEditor()) || draftNode;
@@ -1215,9 +1219,8 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
                 const liveBm = liveDraft?.props?.editorState?.getCurrentContent?.()?.getBlockMap?.();
                 const addedBlock = getAllBlockKeys(liveDraft).find((k) => {
                   if (beforeAllKeys.has(k)) return false;
-                  const b = liveBm?.get?.(k);
-                  const bt = b?.getType?.() || "";
-                  return bt === "atomic" || bt === "divider" || bt === "separator" || !(b?.getText?.() || "").trim();
+                  const bt = liveBm?.get?.(k)?.getType?.() || "";
+                  return bt === "atomic" || bt === "divider" || bt === "separator";
                 });
                 if (addedBlock) {
                   newDividerKey = addedBlock;
@@ -1231,6 +1234,10 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
             }
           }
 
+          if (!newDividerKey) {
+            return { ok: false, dividerKey: "" };
+          }
+
           draftNode = findDraftNode(findEditor()) || draftNode;
           const es = draftNode.props.editorState;
           const EditorState = es.constructor;
@@ -1239,55 +1246,40 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
           const bm = cs.getBlockMap();
           const markerKey = findMarkerBlockKey(draftNode, markerText);
           if (!markerKey) return { ok: true, dividerKey: newDividerKey };
+          if (!bm.has(newDividerKey)) return { ok: false, dividerKey: "" };
 
-          if (newDividerKey && bm.has(newDividerKey)) {
-            const markerRaw = (bm.get(markerKey).getText() || "").replace(/\u200b/g, "");
-            const leftoverText = markerRaw.split(markerText).join("").trim();
-            const ordered = [];
-            bm.forEach((_blk, key) => {
-              if (key === markerKey) {
-                ordered.push(newDividerKey);
-                if (leftoverText) ordered.push(key);
-              } else if (key !== newDividerKey) {
-                ordered.push(key);
-              }
-            });
-            let nextBm = bm.constructor();
-            for (const k of ordered) {
-              if (k === markerKey && leftoverText) {
-                const orig = bm.get(k);
-                const chars = orig.getCharacterList();
-                const baseChar = chars.size > 0 ? chars.first() : null;
-                const nextChars = baseChar
-                  ? chars.constructor(Array.from({ length: leftoverText.length }, () => baseChar))
-                  : chars.slice(0, leftoverText.length);
-                nextBm = nextBm.set(k, orig.set("text", leftoverText).set("characterList", nextChars));
-              } else {
-                nextBm = nextBm.set(k, bm.get(k));
-              }
+          const markerRaw = (bm.get(markerKey).getText() || "").replace(/\u200b/g, "");
+          const leftoverText = markerRaw.split(markerText).join("").trim();
+          const ordered = [];
+          bm.forEach((_blk, key) => {
+            if (key === markerKey) {
+              ordered.push(newDividerKey);
+              if (leftoverText) ordered.push(key);
+            } else if (key !== newDividerKey) {
+              ordered.push(key);
             }
-            const safeAnchor = findNonAtomicAnchorKey(nextBm) || ordered.at(-1);
-            const sel = SelectionState.createEmpty(safeAnchor);
-            const nextCs = cs.set("blockMap", nextBm).set("selectionBefore", sel).set("selectionAfter", sel);
-            let nextEs = EditorState.push(es, nextCs, "remove-range");
-            nextEs = EditorState.forceSelection(nextEs, sel);
-            draftNode.props.onChange(nextEs);
-            await sleepMs(200);
-          } else {
-            // Fallback: replace marker with visual dashes so raw placeholder text never leaks.
-            const orig = bm.get(markerKey);
-            const fallbackText = "———";
-            const chars = orig.getCharacterList();
-            const baseChar = chars.size > 0 ? chars.first() : null;
-            const nextChars = baseChar
-              ? chars.constructor(Array.from({ length: fallbackText.length }, () => baseChar))
-              : chars.slice(0, fallbackText.length);
-            const nextBm = bm.set(markerKey, orig.set("text", fallbackText).set("characterList", nextChars));
-            const sel = SelectionState.createEmpty(markerKey);
-            const nextCs = cs.set("blockMap", nextBm).set("selectionBefore", sel).set("selectionAfter", sel);
-            draftNode.props.onChange(EditorState.forceSelection(EditorState.push(es, nextCs, "insert-characters"), sel));
-            await sleepMs(150);
+          });
+          let nextBm = bm.constructor();
+          for (const k of ordered) {
+            if (k === markerKey && leftoverText) {
+              const orig = bm.get(k);
+              const chars = orig.getCharacterList();
+              const baseChar = chars.size > 0 ? chars.first() : null;
+              const nextChars = baseChar
+                ? chars.constructor(Array.from({ length: leftoverText.length }, () => baseChar))
+                : chars.slice(0, leftoverText.length);
+              nextBm = nextBm.set(k, orig.set("text", leftoverText).set("characterList", nextChars));
+            } else {
+              nextBm = nextBm.set(k, bm.get(k));
+            }
           }
+          const safeAnchor = findNonAtomicAnchorKey(nextBm) || ordered.at(-1);
+          const sel = SelectionState.createEmpty(safeAnchor);
+          const nextCs = cs.set("blockMap", nextBm).set("selectionBefore", sel).set("selectionAfter", sel);
+          let nextEs = EditorState.push(es, nextCs, "remove-range");
+          nextEs = EditorState.forceSelection(nextEs, sel);
+          draftNode.props.onChange(nextEs);
+          await sleepMs(220);
 
           // DOM delete fallback if marker text still appears.
           const liveEd = findEditor();
@@ -1302,10 +1294,12 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
           return { ok: true, dividerKey: newDividerKey };
         },
         [marker]
-      ).catch(() => {});
-      await sleep(180);
+      ).catch(() => ({ ok: false }));
+      if (res?.ok) return res;
+      await sleep(300);
     }
-  }
+    return { ok: false };
+  };
 
   // Final verification + automatic recovery pass if X's async upload/autosave callback
   // reverted an earlier marker deletion (e.g. HANDRAW_IMG_4_SLOT / HANDRAW_IMG_5_SLOT) (#298, #434).
@@ -1473,14 +1467,17 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
     ).catch(() => {});
   };
 
-  const runLeftoverCleanup = async (maxRounds = 3) => {
-    let leftover = await scanLeftoverMarkers();
+  const runLeftoverCleanup = async (maxRounds = 3, { includeDividers = true } = {}) => {
+    let leftover = (await scanLeftoverMarkers()).filter((m) => includeDividers || !m.startsWith("HANDRAW_DIVIDER_"));
     for (let round = 1; round <= maxRounds && leftover.length > 0; round++) {
       reportProgress("running", `正在复核清理残留占位符（${leftover.length} 处）…`, 93);
       const directStrip = [];
       for (const marker of leftover) {
         if (marker.startsWith("HANDRAW_DIVIDER_")) {
-          directStrip.push(marker);
+          const divRes = await insertOneNativeDivider(marker);
+          if (!divRes?.ok && round === maxRounds) {
+            directStrip.push(marker);
+          }
           continue;
         }
         const matched = inlineItems.find((it) => it.marker === marker);
@@ -1507,7 +1504,7 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
         await stripMarkerBlocksDirectly(directStrip);
       }
       await sleep(900);
-      leftover = await scanLeftoverMarkers();
+      leftover = (await scanLeftoverMarkers()).filter((m) => includeDividers || !m.startsWith("HANDRAW_DIVIDER_"));
       // Last resort on final round for any marker whose image is already placed: direct strip.
       if (leftover.length > 0 && round === maxRounds) {
         const alreadyPlaced = leftover.filter((m) => {
@@ -1518,17 +1515,31 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
         if (alreadyPlaced.length > 0) {
           await stripMarkerBlocksDirectly(alreadyPlaced);
           await sleep(600);
-          leftover = await scanLeftoverMarkers();
+          leftover = (await scanLeftoverMarkers()).filter((m) => includeDividers || !m.startsWith("HANDRAW_DIVIDER_"));
         }
       }
     }
     return leftover;
   };
 
+  // First let all inline image uploads & X async media callbacks settle completely,
+  // and clean any resurrected HANDRAW_IMG_*_SLOT markers BEFORE inserting native dividers (#434).
   await sleep(1500);
-  let leftover = await runLeftoverCleanup(3);
-  if (leftover.length > 0) {
-    throw new Error(`以下配图占位符未能成功替换为图片：${leftover.join(", ")}`);
+  let imgLeftover = await runLeftoverCleanup(3, { includeDividers: false });
+  if (imgLeftover.length > 0) {
+    throw new Error(`以下配图占位符未能成功替换为图片：${imgLeftover.join(", ")}`);
+  }
+
+  // 5.5. Now replace all HANDRAW_DIVIDER_*_SLOT markers with native X Articles dividers (Insert -> 分割线 / Divider).
+  const dividerMarkers = Array.from(new Set(bodyHtml.match(/HANDRAW_DIVIDER_\d+_SLOT/g) || []));
+  if (dividerMarkers.length > 0) {
+    reportProgress("running", `正在插入原生分割线（${dividerMarkers.length} 处）…`, 92);
+    for (const marker of dividerMarkers) {
+      await insertOneNativeDivider(marker);
+      await sleep(250);
+    }
+    await sleep(600);
+    await runLeftoverCleanup(2, { includeDividers: true });
   }
 
   // 6. Dismiss any stray Insert-Media dialog, blur editor & wait briefly for X Articles auto-save.
