@@ -3859,16 +3859,6 @@ export async function renderArticle(root, ctx, params = {}) {
   });
 
   const moreParamsBtn = el("button", { type: "button", class: "btn btn-sm", onClick: openMoreSettingsModal }, "⚙ 配图参数");
-  const insertImgBtn = el("button", {
-    type: "button",
-    class: "btn btn-sm",
-    title: "插入图片到正文光标处（支持作品库、图库、灵感库、本地文件，也可直接在编辑器 Ctrl+V 粘贴或拖入图片）",
-    onClick: () => {
-      closePlanMenu();
-      const pos = liveEditor.getEditorView?.()?.state.selection.main.to;
-      openInsertImagePicker(typeof pos === "number" ? pos : null, "inline", "works");
-    },
-  }, "🖼 插入图片");
 
   let planMenuOpen = false;
   const closePlanMenu = () => {
@@ -3917,7 +3907,6 @@ export async function renderArticle(root, ctx, params = {}) {
     if (planMenuOpen && !planWrap.contains(e.target)) closePlanMenu();
   };
   document.addEventListener("click", onPlanDocClick);
-  const sampleBtn = el("button", { type: "button", class: "btn btn-sm", onClick: () => runGenerate(true, false) }, "封面样张");
   const batchBtn = el("button", { type: "button", class: "btn btn-sm", onClick: () => runGenerate(false, false) }, "生成配图");
   const publishBtn = el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: openArticlePublishModal }, "🚀 发布");
   const exportBtn = el("button", { type: "button", class: "btn btn-sm", onClick: openExportModal }, "导出");
@@ -3932,9 +3921,7 @@ export async function renderArticle(root, ctx, params = {}) {
       moreParamsBtn
     ),
     el("div", { class: "ic-wechat-bottombar-right" },
-      insertImgBtn,
       planWrap,
-      sampleBtn,
       batchBtn,
       publishBtn,
       exportBtn
@@ -5595,26 +5582,15 @@ export async function renderArticle(root, ctx, params = {}) {
 
     const pendingCount = state.slots.filter((sl) => sl.selected !== false && !sl.imagePath && !isSlotGenerating(sl.id)).length;
     const generatingCount = state.slots.filter((sl) => isSlotGenerating(sl.id)).length;
-    const pendingCover = state.slots.some((sl) => sl.role === "cover" && sl.selected !== false && !sl.imagePath && !isSlotGenerating(sl.id));
     const hasDoneCover = state.slots.some((sl) => sl.role === "cover" && Boolean(sl.imagePath));
     const pendingInlineCount = state.slots.filter((sl) => sl.role !== "cover" && sl.selected !== false && !sl.imagePath && !isSlotGenerating(sl.id)).length;
     const hasPending = pendingCount > 0;
     planBtn.className = "btn btn-sm" + (!hasPending ? " btn-primary" : "");
 
-    if (pendingCover && pendingInlineCount > 0) {
-      sampleBtn.className = "btn btn-sm btn-primary";
-      sampleBtn.textContent = "🎨 先生成封面样片";
-      sampleBtn.title = "推荐先试生 1 张封面确认画风满意，再一键批量生成正文插图";
-      batchBtn.className = "btn btn-sm";
-      batchBtn.textContent = `全部直出 (${pendingCount})`;
-    } else if (hasDoneCover && pendingInlineCount > 0) {
-      sampleBtn.className = "btn btn-sm";
-      sampleBtn.textContent = "封面样张";
+    if (hasDoneCover && pendingInlineCount > 0) {
       batchBtn.className = "btn btn-sm btn-primary";
       batchBtn.textContent = `🚀 按同款生成其余 (${pendingInlineCount})`;
     } else {
-      sampleBtn.className = "btn btn-sm";
-      sampleBtn.textContent = "封面样张";
       batchBtn.className = "btn btn-sm" + (hasPending ? " btn-primary" : "");
       batchBtn.textContent = hasPending
         ? `生成待出配图 (${pendingCount})`
