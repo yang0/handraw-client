@@ -305,3 +305,106 @@ func (s *Server) callConfiguredMCPTool(ctx context.Context, serverID, toolName s
 	}
 	return mcpclient.CallTool(ctx, cfg, toolName, args)
 }
+
+func (s *Server) harnessConfigureMCP(ctx context.Context, tc harnessToolCall, toolMode string) (string, bool, error) {
+	action := strings.ToLower(strings.TrimSpace(tc.Action))
+	if action == "" {
+		if tc.ID != "" && (tc.Command != "" || tc.URL != "") {
+			action = "upsert"
+		} else {
+			action = "list"
+		}
+	}
+	switch action {
+	case "list":
+		list := settings.Get().MCPServers
+		if len(list) == 0 {
+			return "当前手绘风客户端尚未配置任何 MCP 服务。", true, nil
+		}
+		var sb strings.Builder
+		for _, item := range list {
+			state := "已启用"
+			if !item.Enabled {
+				state = "已停用"
+			}
+			ep := item.URL
+			if item.Transport != "http" {
+				ep = strings.TrimSpace(item.Command + " " + strings.Join(item.Args, " "))
+			}
+			sb.WriteString(fmt.Sprintf("- %s (%s, %s, %s): %s\n", item.ID, item.Name, item.Transport, state, ep))
+		}
+		return strings.TrimRight(sb.String(), "\n"), true, nil
+
+	case "remove", "delete":
+		if toolMode != "workspace-write" && toolMode != "full-access" {
+			return "", false, bad("当前为只读模式，请切换到「文章库可写」或「本地命令」后再修改 MCP 配置")
+		}
+		id := strings.TrimSpace(tc.ID)
+		if id == "" {
+			return "", false, bad("configure_mcp remove 需要提供 id")
+		}
+		if _, err := settings.Update(func(st *settings.Settings) error {
+			next := make([]mcpclient.ServerConfig, 0, len(st.MCPServers))
+			for _, it := range st.MCPServers {
+				if !strings.EqualFold(it.ID, id) {
+					next = append(next, it)
+				}
+			}
+			st.MCPServers = next
+			return nil
+		}); err != nil {
+			return "", false, err
+		}
+		mcpclient.InvalidateCache(id)
+		return fmt.Sprintf("已从手绘风客户端移除 MCP 服务 `%s`（立即生效，无需重启）。", id), true, nil
+
+	case "upsert", "add", "install", "save":
+		if toolMode != "workspace-write" && toolMode != "full-access" {
+			return "", false, bad("当前为只读模式，请切换到「文章库可写」或「本地命令」后再安装 MCP")
+		}
+		enabled := true
+		if tc.Enabled != nil {
+			enabled = *tc.Enabled
+		}
+		norm, err := normalizeMCPConfig(mcpclient.ServerConfig{
+			ID:        tc.ID,
+			Name:      tc.Name,
+			Transport: tc.Transport,
+			Command:   tc.Command,
+			Args:      tc.Args,
+			Env:       tc.Env,
+			URL:       tc.URL,
+			Headers:   tc.Headers,
+			Enabled:   enabled,
+		})
+		if err != nil {
+			return "", false, err
+		}
+		if _, err := settings.Update(func(st *settings.Settings) error {
+			for i := range st.MCPServers {
+				if strings.EqualFold(st.MCPServers[i].ID, norm.ID) {
+					st.MCPServers[i] = norm
+					return nil
+				}
+			}
+			st.MCPServers = append(st.MCPServers, norm)
+			return nil
+		}); err != nil {
+			return "", false, err
+		}
+		mcpclient.InvalidateCache(norm.ID)
+		pr := mcpclient.Probe(ctx, norm)
+		if !pr.OK {
+			return fmt.Sprintf("已保存 MCP `%s` 到手绘风客户端（无需重启，可在「设置 → MCP 服务」查看），但即时连通测试失败：%s", norm.ID, pr.Error), false, nil
+		}
+		names := make([]string, 0, len(pr.Tools))
+		for _, t := range pr.Tools {
+			names = append(names, t.Name)
+		}
+		return fmt.Sprintf("已成功将 MCP `%s`（%s %s）安装并启用到手绘风客户端（立即生效、无需重启，在「设置 → MCP 服务」即可查看）！连通测试通过（%dms），共发现 %d 个工具：%s",
+			norm.ID, firstStr(pr.ServerTitle, pr.ServerName, norm.Name), pr.ServerVersion, pr.ElapsedMs, len(names), strings.Join(names, "、")), true, nil
+
+	default:
+		return "", false, bad("不支持的 configure_mcp action：" + action)
+	}
+}

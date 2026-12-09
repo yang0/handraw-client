@@ -56,11 +56,18 @@ type harnessToolCall struct {
 	StartLine  int    `json:"startLine,omitempty"`
 	EndLine    int    `json:"endLine,omitempty"`
 	MaxDepth   int    `json:"maxDepth,omitempty"`
-	Command    string         `json:"command,omitempty"`
-	TimeoutSec int            `json:"timeoutSec,omitempty"`
-	Server     string         `json:"server,omitempty"`
-	Name       string         `json:"name,omitempty"`
-	Arguments  map[string]any `json:"arguments,omitempty"`
+	Command    string            `json:"command,omitempty"`
+	TimeoutSec int               `json:"timeoutSec,omitempty"`
+	Server     string            `json:"server,omitempty"`
+	Name       string            `json:"name,omitempty"`
+	Arguments  map[string]any    `json:"arguments,omitempty"`
+	Action     string            `json:"action,omitempty"`
+	ID         string            `json:"id,omitempty"`
+	Transport  string            `json:"transport,omitempty"`
+	Args       []string          `json:"args,omitempty"`
+	Env        map[string]string `json:"env,omitempty"`
+	Headers    map[string]string `json:"headers,omitempty"`
+	Enabled    *bool             `json:"enabled,omitempty"`
 }
 
 type harnessResearchTracker struct {
@@ -402,10 +409,125 @@ func (s *Server) downloadExternalFileToVault(ctx context.Context, vaultDir, rawU
 	}, nil
 }
 
+var (
+	reDSMLInvoke = regexp.MustCompile(`(?is)<[｜|]DSML[｜|]\s*invoke\s+name="([^"]+)"[^>]*>([\s\S]*?)</[｜|]DSML[｜|]\s*invoke\s*>`)
+	reDSMLParam  = regexp.MustCompile(`(?is)<[｜|]DSML[｜|]\s*parameter\s+name="([^"]+)"[^>]*>([\s\S]*?)</[｜|]DSML[｜|]\s*parameter\s*>`)
+)
+
+func parseDSMLToolCalls(raw string) []harnessToolCall {
+	matches := reDSMLInvoke.FindAllStringSubmatch(raw, maxHarnessToolsPerHop)
+	if len(matches) == 0 {
+		return nil
+	}
+	var calls []harnessToolCall
+	for _, m := range matches {
+		name := strings.TrimSpace(m[1])
+		body := m[2]
+		if name == "" {
+			continue
+		}
+		tc := harnessToolCall{Tool: name}
+		pMatches := reDSMLParam.FindAllStringSubmatch(body, -1)
+		for _, pm := range pMatches {
+			k := strings.TrimSpace(pm[1])
+			v := pm[2]
+			switch strings.ToLower(k) {
+			case "query":
+				tc.Query = strings.TrimSpace(v)
+			case "url":
+				tc.URL = strings.TrimSpace(v)
+			case "saveas":
+				tc.SaveAs = strings.TrimSpace(v)
+			case "path":
+				tc.Path = strings.TrimSpace(v)
+			case "content":
+				tc.Content = v
+			case "append":
+				tc.Append = strings.EqualFold(strings.TrimSpace(v), "true")
+			case "startline":
+				_, _ = fmt.Sscanf(strings.TrimSpace(v), "%d", &tc.StartLine)
+			case "endline":
+				_, _ = fmt.Sscanf(strings.TrimSpace(v), "%d", &tc.EndLine)
+			case "maxdepth":
+				_, _ = fmt.Sscanf(strings.TrimSpace(v), "%d", &tc.MaxDepth)
+			case "command":
+				tc.Command = strings.TrimSpace(v)
+			case "timeoutsec":
+				_, _ = fmt.Sscanf(strings.TrimSpace(v), "%d", &tc.TimeoutSec)
+			case "server":
+				tc.Server = strings.TrimSpace(v)
+			case "name":
+				tc.Name = strings.TrimSpace(v)
+			case "action":
+				tc.Action = strings.TrimSpace(v)
+			case "id":
+				tc.ID = strings.TrimSpace(v)
+			case "transport":
+				tc.Transport = strings.TrimSpace(v)
+			case "enabled":
+				b := strings.EqualFold(strings.TrimSpace(v), "true")
+				tc.Enabled = &b
+			case "args":
+				var arr []string
+				if json.Unmarshal([]byte(strings.TrimSpace(v)), &arr) == nil {
+					tc.Args = arr
+				} else if strings.TrimSpace(v) != "" {
+					tc.Args = strings.Fields(strings.TrimSpace(v))
+				}
+			case "arguments":
+				var obj map[string]any
+				if json.Unmarshal([]byte(strings.TrimSpace(v)), &obj) == nil {
+					tc.Arguments = obj
+				}
+			case "env":
+				var obj map[string]string
+				if json.Unmarshal([]byte(strings.TrimSpace(v)), &obj) == nil {
+					tc.Env = obj
+				}
+			case "headers":
+				var obj map[string]string
+				if json.Unmarshal([]byte(strings.TrimSpace(v)), &obj) == nil {
+					tc.Headers = obj
+				}
+			}
+		}
+		calls = append(calls, tc)
+	}
+	return filterValidHarnessToolCalls(calls)
+}
+
+func filterValidHarnessToolCalls(calls []harnessToolCall) []harnessToolCall {
+	valid := make([]harnessToolCall, 0, len(calls))
+	for _, c := range calls {
+		low := strings.ToLower(strings.TrimSpace(c.Tool))
+		if strings.HasPrefix(low, "mcp:") && strings.Contains(c.Tool[4:], "/") {
+			parts := strings.SplitN(c.Tool[4:], "/", 2)
+			c.Tool = "mcp_call"
+			c.Server = strings.TrimSpace(parts[0])
+			c.Name = strings.TrimSpace(parts[1])
+			valid = append(valid, c)
+			continue
+		}
+		c.Tool = low
+		switch c.Tool {
+		case "web_search", "fetch_url", "download_file",
+			"list_files", "read_file", "search_files", "write_file", "run_command", "mcp_call", "configure_mcp":
+			valid = append(valid, c)
+		}
+	}
+	return valid
+}
+
 func parseHarnessToolCalls(raw string) []harnessToolCall {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return nil
+	}
+	// Support DeepSeek native DSML XML tool-call blocks (<｜DSML｜ invoke name="...">) (#436).
+	if strings.Contains(trimmed, "DSML") && strings.Contains(strings.ToLower(trimmed), "invoke") {
+		if dsmlCalls := parseDSMLToolCalls(trimmed); len(dsmlCalls) > 0 {
+			return dsmlCalls
+		}
 	}
 	cand := stripJSONCandidate(trimmed)
 	if cand == "" {
@@ -427,6 +549,13 @@ func parseHarnessToolCalls(raw string) []harnessToolCall {
 		Server     string            `json:"server"`
 		Name       string            `json:"name"`
 		Arguments  map[string]any    `json:"arguments"`
+		Action     string            `json:"action"`
+		ID         string            `json:"id"`
+		Transport  string            `json:"transport"`
+		Args       []string          `json:"args"`
+		Env        map[string]string `json:"env"`
+		Headers    map[string]string `json:"headers"`
+		Enabled    *bool             `json:"enabled"`
 		ToolCalls  []harnessToolCall `json:"toolCalls"`
 	}
 	if json.Unmarshal([]byte(cand), &single) != nil {
@@ -450,6 +579,13 @@ func parseHarnessToolCalls(raw string) []harnessToolCall {
 			Server:     strings.TrimSpace(single.Server),
 			Name:       strings.TrimSpace(single.Name),
 			Arguments:  single.Arguments,
+			Action:     strings.TrimSpace(single.Action),
+			ID:         strings.TrimSpace(single.ID),
+			Transport:  strings.TrimSpace(single.Transport),
+			Args:       single.Args,
+			Env:        single.Env,
+			Headers:    single.Headers,
+			Enabled:    single.Enabled,
 		})
 	}
 	for _, tc := range single.ToolCalls {
@@ -473,31 +609,19 @@ func parseHarnessToolCalls(raw string) []harnessToolCall {
 			Server:     strings.TrimSpace(tc.Server),
 			Name:       strings.TrimSpace(tc.Name),
 			Arguments:  tc.Arguments,
+			Action:     strings.TrimSpace(tc.Action),
+			ID:         strings.TrimSpace(tc.ID),
+			Transport:  strings.TrimSpace(tc.Transport),
+			Args:       tc.Args,
+			Env:        tc.Env,
+			Headers:    tc.Headers,
+			Enabled:    tc.Enabled,
 		})
 		if len(calls) >= maxHarnessToolsPerHop {
 			break
 		}
 	}
-	// Filter to known tools only (including mcp:<server>/<tool> and mcp_call, #436).
-	valid := make([]harnessToolCall, 0, len(calls))
-	for _, c := range calls {
-		low := strings.ToLower(c.Tool)
-		if strings.HasPrefix(low, "mcp:") && strings.Contains(c.Tool[4:], "/") {
-			parts := strings.SplitN(c.Tool[4:], "/", 2)
-			c.Tool = "mcp_call"
-			c.Server = strings.TrimSpace(parts[0])
-			c.Name = strings.TrimSpace(parts[1])
-			valid = append(valid, c)
-			continue
-		}
-		c.Tool = low
-		switch c.Tool {
-		case "web_search", "fetch_url", "download_file",
-			"list_files", "read_file", "search_files", "write_file", "run_command", "mcp_call":
-			valid = append(valid, c)
-		}
-	}
-	return valid
+	return filterValidHarnessToolCalls(calls)
 }
 
 func (s *Server) preFetchInstructionURLs(ctx context.Context, instruction string, tracker *harnessResearchTracker) string {
@@ -772,6 +896,30 @@ func (s *Server) executeHostChatWithResearchLoop(
 					resBuf.WriteString(fmt.Sprintf("\n\n[%d] mcp:%s 返回错误：\n%s", idx+1, targetLabel, mRes.Text))
 				} else {
 					resBuf.WriteString(fmt.Sprintf("\n\n[%d] mcp:%s 执行成功：\n%s", idx+1, targetLabel, mRes.Text))
+				}
+
+			case "configure_mcp":
+				tm := ""
+				if tracker != nil {
+					tm = tracker.ToolMode
+				}
+				out, ok, cfgErr := s.harnessConfigureMCP(ctx, tc, tm)
+				if tracker != nil {
+					step := harnessResearchStep{
+						Tool:   "mcp_call",
+						Target: "configure_mcp/" + firstStr(tc.ID, tc.Action, "list"),
+						OK:     ok && cfgErr == nil,
+						Note:   firstStr(tc.Action, "upsert"),
+					}
+					if cfgErr != nil {
+						step.Note = cfgErr.Error()
+					}
+					tracker.Steps = append(tracker.Steps, step)
+				}
+				if cfgErr != nil {
+					resBuf.WriteString(fmt.Sprintf("\n\n[%d] configure_mcp 失败：%s", idx+1, cfgErr.Error()))
+				} else {
+					resBuf.WriteString(fmt.Sprintf("\n\n[%d] configure_mcp 执行结果：\n%s", idx+1, out))
 				}
 			}
 		}

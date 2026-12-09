@@ -151,4 +151,28 @@ func TestMCPServersCRUDImportProbeAndArticleToolLoop(t *testing.T) {
 	if rrDel.Code != http.StatusOK {
 		t.Fatalf("DELETE /api/mcp/servers/demo-mcp failed: %d %s", rrDel.Code, rrDel.Body.String())
 	}
+
+	// 6. Test native configure_mcp tool (upsert + auto-probe + list + remove)
+	out, ok, err := srv.harnessConfigureMCP(t.Context(), harnessToolCall{
+		Tool:      "configure_mcp",
+		Action:    "upsert",
+		ID:        "auto-mcp",
+		Name:      "Auto MCP",
+		Transport: "http",
+		URL:       mockMCP.URL,
+	}, "workspace-write")
+	if err != nil || !ok || !strings.Contains(out, "list_projects") {
+		t.Fatalf("configure_mcp upsert failed: ok=%v err=%v out=%s", ok, err, out)
+	}
+	listOut, ok, err := srv.harnessConfigureMCP(t.Context(), harnessToolCall{Tool: "configure_mcp", Action: "list"}, "read-only")
+	if err != nil || !ok || !strings.Contains(listOut, "auto-mcp") {
+		t.Fatalf("configure_mcp list failed: ok=%v err=%v out=%s", ok, err, listOut)
+	}
+
+	// 7. Test DeepSeek native DSML XML tool call parsing
+	dsml := "<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"write_file\">\n<｜DSML｜ parameter name=\"path\" string=\"true\">tmp/mcp_probe.txt</｜DSML｜ parameter>\n<｜DSML｜ parameter name=\"content\" string=\"true\">{\"jsonrpc\":\"2.0\"}\n</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls>"
+	parsed := parseHarnessToolCalls(dsml)
+	if len(parsed) != 1 || parsed[0].Tool != "write_file" || parsed[0].Path != "tmp/mcp_probe.txt" || !strings.Contains(parsed[0].Content, `"jsonrpc":"2.0"`) {
+		t.Fatalf("unexpected DSML parse result: %+v", parsed)
+	}
 }

@@ -429,7 +429,7 @@ func buildArticleHarnessToolsGuide(toolMode, vaultDir string) string {
 	if strings.TrimSpace(dataDir) != "" {
 		sb.WriteString("- 当前客户端数据目录：" + strings.TrimSpace(dataDir) + "（配置文件 settings.json，全局 Skill 目录 skills/，内置插件目录 plugins/）。\n")
 	}
-	sb.WriteString("- MCP 支持：手绘风客户端原生支持 MCP 服务管理（配置文件 settings.json 中的 `mcpServers` 字段，也可在「设置 → MCP 服务」页面可视化添加、粘贴 JSON 导入、测试连接和查看工具清单）。若用户要求给“当前客户端”配置 MCP，可告知用户在「设置 → MCP 服务」中粘贴配置（或在授权下通过客户端设置配置），切勿擅自去改 Cursor / Codex / Claude Code 的配置。\n\n")
+	sb.WriteString("- MCP 支持：手绘风客户端原生支持 MCP 服务管理（「设置 → MCP 服务」）。当用户要求将某工具的 MCP 配置进“当前客户端”时，**直接调用内置工具 `configure_mcp`**（会自动保存进内存与 settings.json 并立即做连通测试，无需重启、无需手工写临时脚本或修改 Cursor/Codex 配置）。\n\n")
 	sb.WriteString(`【可用工具（外部检索 + 本地文章库工具；单次或批量输出 JSON 即可触发）】
 当你需要查询外部资料、读取/检索本地文章库文件，或在授权范围内写入文件/运行本地命令行工具时，请只输出一个工具调用 JSON（单次或 {"toolCalls":[...]} 批量均可），系统会立即执行并把真实结果交还给你继续完成任务：
 - 搜索外部网页资料：{"tool": "web_search", "query": "搜索关键词"}
@@ -440,7 +440,8 @@ func buildArticleHarnessToolsGuide(toolMode, vaultDir string) string {
 - 在文章库内搜索关键词：{"tool": "search_files", "query": "关键词", "path": "."}`)
 	if tm == "workspace-write" || tm == "full-access" {
 		sb.WriteString(`
-- 写入或追加文章库内文件（当前已授权）：{"tool": "write_file", "path": "相对路径.md", "content": "文件内容", "append": false}`)
+- 写入或追加文章库内文件（当前已授权）：{"tool": "write_file", "path": "相对路径.md", "content": "文件内容", "append": false}
+- 安装/管理当前客户端（手绘风客户端）的 MCP 服务并自动测通（当前已授权，立即生效无需重启）：{"tool": "configure_mcp", "action": "upsert", "id": "handraw-mark", "name": "手绘图注", "transport": "stdio", "command": "可执行文件路径", "args": ["mcp"], "enabled": true}（也支持 action="list" / "remove"）`)
 	}
 	if tm == "full-access" {
 		sb.WriteString(`
