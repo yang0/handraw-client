@@ -1,0 +1,583 @@
+package server
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"html"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/yang0/handraw-client/internal/providers"
+)
+
+const (
+	maxHarnessToolHops       = 4
+	maxHarnessToolsPerHop    = 4
+	maxHarnessDownloadBytes  = 20 << 20 // 20 MiB per downloaded external file
+	maxHarnessFetchedBodyRun = 5000
+)
+
+var searchEndpointOverrideForTest string
+
+type harnessResearchStep struct {
+	Tool    string `json:"tool"` // "web_search" | "fetch_url" | "download_file"
+	Target  string `json:"target"`
+	Platform string `json:"platform,omitempty"`
+	Title   string `json:"title,omitempty"`
+	SavedAs string `json:"savedAs,omitempty"`
+	OK      bool   `json:"ok"`
+	Note    string `json:"note,omitempty"`
+}
+
+type harnessDownloadedFile struct {
+	URL         string `json:"url"`
+	Path        string `json:"path"` // vault-relative forward-slash path
+	Bytes       int    `json:"bytes"`
+	ContentType string `json:"contentType,omitempty"`
+}
+
+type harnessToolCall struct {
+	Tool   string `json:"tool"`
+	Query  string `json:"query,omitempty"`
+	URL    string `json:"url,omitempty"`
+	SaveAs string `json:"saveAs,omitempty"`
+}
+
+type harnessResearchTracker struct {
+	VaultDir        string
+	Steps           []harnessResearchStep
+	DownloadedFiles []harnessDownloadedFile
+	PreFetchedURLs  map[string]bool
+}
+
+var (
+	reInstructionURL = regexp.MustCompile(`https?://[^\s<>"'\)\]\` + "`" + `]+`)
+	reDDGLink        = regexp.MustCompile(`(?is)<a[^>]*class="[^"]*result__a[^"]*"[^>]*href="([^"]+)"[^>]*>(.*?)</a>`)
+	reDDGSnippet     = regexp.MustCompile(`(?is)<a[^>]*class="[^"]*result__snippet[^"]*"[^>]*>(.*?)</a>|<div[^>]*class="[^"]*result__snippet[^"]*"[^>]*>(.*?)</div>`)
+)
+
+func extractInstructionURLs(text string, maxCount int) []string {
+	if maxCount <= 0 {
+		maxCount = 3
+	}
+	raws := reInstructionURL.FindAllString(text, maxCount*2)
+	out := make([]string, 0, maxCount)
+	seen := map[string]bool{}
+	for _, raw := range raws {
+		clean := strings.TrimRight(strings.TrimSpace(raw), ".,;:!?，。；：！？")
+		if clean == "" || seen[clean] {
+			continue
+		}
+		u, err := url.Parse(clean)
+		if err != nil || validatePublicHTTPURL(u) != nil {
+			continue
+		}
+		seen[clean] = true
+		out = append(out, clean)
+		if len(out) >= maxCount {
+			break
+		}
+	}
+	return out
+}
+
+func (s *Server) searchExternalWeb(ctx context.Context, query string) (string, int, error) {
+	q := strings.TrimSpace(query)
+	if q == "" {
+		return "", 0, bad("搜索关键词不能为空")
+	}
+	target := "https://html.duckduckgo.com/html/?q=" + url.QueryEscape(q)
+	if strings.TrimSpace(searchEndpointOverrideForTest) != "" {
+		sep := "?"
+		if strings.Contains(searchEndpointOverrideForTest, "?") {
+			sep = "&"
+		}
+		target = searchEndpointOverrideForTest + sep + "q=" + url.QueryEscape(q)
+	}
+	u, err := url.Parse(target)
+	if err != nil {
+		return "", 0, err
+	}
+	if err := validatePublicHTTPURL(u); err != nil {
+		return "", 0, err
+	}
+	hc := newSafeExtractHTTPClient(12 * time.Second)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return "", 0, err
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36")
+	req.Header.Set("Accept", "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8")
+	req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
+	resp, err := hc.Do(req)
+	if err != nil {
+		return "", 0, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		return "", 0, fmt.Errorf("搜索服务返回 HTTP %d", resp.StatusCode)
+	}
+	rawBytes, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return "", 0, err
+	}
+	doc := string(rawBytes)
+
+	cleanHTMLText := func(s string) string {
+		s = reHTMLTags.ReplaceAllString(s, " ")
+		s = html.UnescapeString(s)
+		return strings.TrimSpace(reMultiSpaces.ReplaceAllString(s, " "))
+	}
+	unwrapDDGURL := func(rawHref string) string {
+		h := strings.TrimSpace(html.UnescapeString(rawHref))
+		if strings.HasPrefix(h, "//") {
+			h = "https:" + h
+		}
+		if pu, pErr := url.Parse(h); pErr == nil {
+			if uddg := pu.Query().Get("uddg"); uddg != "" {
+				return uddg
+			}
+		}
+		return h
+	}
+
+	links := reDDGLink.FindAllStringSubmatch(doc, 8)
+	snips := reDDGSnippet.FindAllStringSubmatch(doc, 8)
+	if len(links) == 0 {
+		return "未从公开搜索索引匹配到直接结果，可改换更具体的英文/中文关键词，或直接提供目标网页/公众号/X 链接。", 0, nil
+	}
+
+	var sb strings.Builder
+	sb.WriteString("搜索关键词：")
+	sb.WriteString(q)
+	sb.WriteString("\n")
+	count := 0
+	for i, lm := range links {
+		if i >= 6 || len(lm) < 3 {
+			break
+		}
+		linkURL := unwrapDDGURL(lm[1])
+		title := cleanHTMLText(lm[2])
+		snip := ""
+		if i < len(snips) {
+			snip = cleanHTMLText(firstStr(snips[i][1], snips[i][2]))
+		}
+		count++
+		sb.WriteString(fmt.Sprintf("\n%d. **%s**\n   链接：%s\n", count, firstStr(title, linkURL), linkURL))
+		if snip != "" {
+			sb.WriteString("   摘要：" + snip + "\n")
+		}
+	}
+	return strings.TrimSpace(sb.String()), count, nil
+}
+
+func (s *Server) fetchExternalURLContext(ctx context.Context, rawURL string) (string, *ExtractedInspiration, error) {
+	ex, err := s.extractInspirationFromURL(ctx, rawURL)
+	if err != nil {
+		return "", nil, err
+	}
+	var sb strings.Builder
+	sb.WriteString("来源平台：")
+	sb.WriteString(firstStr(ex.Platform, "web"))
+	if ex.Title != "" {
+		sb.WriteString("\n标题：" + ex.Title)
+	}
+	if ex.Author != "" {
+		sb.WriteString("\n作者：" + ex.Author)
+	}
+	sb.WriteString("\n原文链接：" + firstStr(ex.SourceURL, rawURL))
+	if ex.Warning != "" {
+		sb.WriteString("\n提示：" + ex.Warning)
+	}
+	body := strings.TrimSpace(ex.Text)
+	if r := []rune(body); len(r) > maxHarnessFetchedBodyRun {
+		body = string(r[:maxHarnessFetchedBodyRun]) + "\n…（原文已截断）"
+	}
+	if body != "" {
+		sb.WriteString("\n\n【正文内容】\n")
+		sb.WriteString(body)
+	}
+	if len(ex.Images) > 0 {
+		sb.WriteString("\n\n【页面提取到的图片链接（如需嵌入文章，请先用 download_file 下载到本地 assets/ 再引用）】")
+		limit := len(ex.Images)
+		if limit > 12 {
+			limit = 12
+		}
+		for i := 0; i < limit; i++ {
+			sb.WriteString(fmt.Sprintf("\n- %s", ex.Images[i]))
+		}
+	}
+	return strings.TrimSpace(sb.String()), ex, nil
+}
+
+func inferExternalDownloadExt(rawURL, ct string) string {
+	lowCT := strings.ToLower(strings.TrimSpace(strings.Split(ct, ";")[0]))
+	switch lowCT {
+	case "image/png":
+		return ".png"
+	case "image/jpeg", "image/jpg":
+		return ".jpg"
+	case "image/webp":
+		return ".webp"
+	case "image/gif":
+		return ".gif"
+	case "image/svg+xml":
+		return ".svg"
+	case "application/pdf":
+		return ".pdf"
+	case "text/markdown":
+		return ".md"
+	case "application/json":
+		return ".json"
+	case "text/plain":
+		return ".txt"
+	}
+	if u, err := url.Parse(rawURL); err == nil {
+		if fmtParam := strings.ToLower(strings.TrimSpace(u.Query().Get("wx_fmt"))); fmtParam != "" {
+			switch fmtParam {
+			case "jpeg", "jpg":
+				return ".jpg"
+			case "png", "webp", "gif":
+				return "." + fmtParam
+			}
+		}
+		if fParam := strings.ToLower(strings.TrimSpace(u.Query().Get("format"))); fParam != "" {
+			switch fParam {
+			case "jpg", "jpeg":
+				return ".jpg"
+			case "png", "webp":
+				return "." + fParam
+			}
+		}
+		ext := strings.ToLower(filepath.Ext(u.Path))
+		if kind, _ := classifyVaultFileKind("x" + ext); kind != "" {
+			return ext
+		}
+	}
+	if strings.HasPrefix(lowCT, "image/") {
+		return ".png"
+	}
+	return ""
+}
+
+func (s *Server) downloadExternalFileToVault(ctx context.Context, vaultDir, rawURL, saveAs string) (harnessDownloadedFile, error) {
+	if strings.TrimSpace(vaultDir) == "" {
+		return harnessDownloadedFile{}, bad("当前未配置文章库根目录，无法保存外部文件")
+	}
+	cleaned, ok := isBareURL(rawURL)
+	if !ok {
+		return harnessDownloadedFile{}, bad("下载链接无效，必须以 http:// 或 https:// 开头")
+	}
+	u, err := url.Parse(cleaned)
+	if err != nil {
+		return harnessDownloadedFile{}, bad("下载链接格式无效")
+	}
+	if err := validatePublicHTTPURL(u); err != nil {
+		return harnessDownloadedFile{}, bad(err.Error())
+	}
+
+	hc := newSafeExtractHTTPClient(25 * time.Second)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, cleaned, nil)
+	if err != nil {
+		return harnessDownloadedFile{}, err
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36")
+	hostLow := strings.ToLower(u.Hostname())
+	switch {
+	case strings.Contains(hostLow, "mmbiz.") || strings.Contains(hostLow, "weixin.qq.com"):
+		req.Header.Set("Referer", "https://mp.weixin.qq.com/")
+	case strings.Contains(hostLow, "twimg.com") || strings.Contains(hostLow, "x.com") || strings.Contains(hostLow, "twitter.com"):
+		req.Header.Set("Referer", "https://x.com/")
+	}
+
+	resp, err := hc.Do(req)
+	if err != nil {
+		return harnessDownloadedFile{}, bad("下载外部文件失败：" + err.Error())
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		return harnessDownloadedFile{}, bad(fmt.Sprintf("下载外部文件返回 HTTP %d", resp.StatusCode))
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxHarnessDownloadBytes+1))
+	if err != nil {
+		return harnessDownloadedFile{}, bad("读取下载流失败：" + err.Error())
+	}
+	if len(data) == 0 {
+		return harnessDownloadedFile{}, bad("下载的文件为空")
+	}
+	if len(data) > maxHarnessDownloadBytes {
+		return harnessDownloadedFile{}, bad("外部文件超过 20MB 限制，已中止下载")
+	}
+
+	ct := strings.TrimSpace(resp.Header.Get("Content-Type"))
+	ext := inferExternalDownloadExt(cleaned, ct)
+	if ext == "" {
+		sniff := strings.ToLower(http.DetectContentType(data))
+		ext = inferExternalDownloadExt(cleaned, sniff)
+		if ext == "" {
+			return harnessDownloadedFile{}, bad("不支持的文件类型：" + firstStr(ct, sniff, "unknown"))
+		}
+	}
+
+	targetRel := strings.TrimSpace(strings.ReplaceAll(saveAs, "\\", "/"))
+	targetRel = strings.TrimLeft(targetRel, "/")
+	if targetRel == "" {
+		base := filepath.Base(u.Path)
+		stem := strings.TrimSuffix(base, filepath.Ext(base))
+		stem = strings.Map(func(r rune) rune {
+			if strings.ContainsRune(`<>:"/\|?* `, r) {
+				return '-'
+			}
+			return r
+		}, strings.TrimSpace(stem))
+		if stem == "" || stem == "." || stem == ".." {
+			sum := sha256.Sum256([]byte(cleaned))
+			stem = "file-" + hex.EncodeToString(sum[:4])
+		}
+		if r := []rune(stem); len(r) > 36 {
+			stem = string(r[:36])
+		}
+		targetRel = "assets/downloads/" + stem + ext
+	} else if filepath.Ext(targetRel) == "" {
+		targetRel += ext
+	}
+
+	absPath, normRel, err := resolveVaultRelPathWithOpts(vaultDir, targetRel, false, true)
+	if err != nil {
+		return harnessDownloadedFile{}, err
+	}
+	// Ensure non-empty unique filename if collision exists.
+	if _, stErr := os.Stat(absPath); stErr == nil {
+		dirRel := filepath.ToSlash(filepath.Dir(filepath.FromSlash(normRel)))
+		curExt := filepath.Ext(normRel)
+		stem := strings.TrimSuffix(filepath.Base(normRel), curExt)
+		for i := 2; i <= 50; i++ {
+			candRel := fmt.Sprintf("%s-%d%s", stem, i, curExt)
+			if dirRel != "." && dirRel != "" {
+				candRel = dirRel + "/" + candRel
+			}
+			if cAbs, cNorm, cErr := resolveVaultRelPathWithOpts(vaultDir, candRel, false, true); cErr == nil {
+				if _, e2 := os.Stat(cAbs); os.IsNotExist(e2) {
+					absPath, normRel = cAbs, cNorm
+					break
+				}
+			}
+		}
+	}
+
+	if err := os.MkdirAll(filepath.Dir(absPath), 0o755); err != nil {
+		return harnessDownloadedFile{}, err
+	}
+	if err := os.WriteFile(absPath, data, 0o644); err != nil {
+		return harnessDownloadedFile{}, err
+	}
+
+	return harnessDownloadedFile{
+		URL:         cleaned,
+		Path:        normRel,
+		Bytes:       len(data),
+		ContentType: ct,
+	}, nil
+}
+
+func parseHarnessToolCalls(raw string) []harnessToolCall {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+	cand := stripJSONCandidate(trimmed)
+	if cand == "" {
+		return nil
+	}
+	var single struct {
+		Tool      string            `json:"tool"`
+		Query     string            `json:"query"`
+		URL       string            `json:"url"`
+		SaveAs    string            `json:"saveAs"`
+		ToolCalls []harnessToolCall `json:"toolCalls"`
+	}
+	if json.Unmarshal([]byte(cand), &single) != nil {
+		return nil
+	}
+	var calls []harnessToolCall
+	if single.Tool != "" {
+		calls = append(calls, harnessToolCall{
+			Tool:   strings.ToLower(strings.TrimSpace(single.Tool)),
+			Query:  strings.TrimSpace(single.Query),
+			URL:    strings.TrimSpace(single.URL),
+			SaveAs: strings.TrimSpace(single.SaveAs),
+		})
+	}
+	for _, tc := range single.ToolCalls {
+		tName := strings.ToLower(strings.TrimSpace(tc.Tool))
+		if tName == "" {
+			continue
+		}
+		calls = append(calls, harnessToolCall{
+			Tool:   tName,
+			Query:  strings.TrimSpace(tc.Query),
+			URL:    strings.TrimSpace(tc.URL),
+			SaveAs: strings.TrimSpace(tc.SaveAs),
+		})
+		if len(calls) >= maxHarnessToolsPerHop {
+			break
+		}
+	}
+	// Filter to known tools only.
+	valid := make([]harnessToolCall, 0, len(calls))
+	for _, c := range calls {
+		switch c.Tool {
+		case "web_search", "fetch_url", "download_file":
+			valid = append(valid, c)
+		}
+	}
+	return valid
+}
+
+func (s *Server) preFetchInstructionURLs(ctx context.Context, instruction string, tracker *harnessResearchTracker) string {
+	urls := extractInstructionURLs(instruction, 3)
+	if len(urls) == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	for _, u := range urls {
+		if tracker != nil && tracker.PreFetchedURLs[u] {
+			continue
+		}
+		body, ex, err := s.fetchExternalURLContext(ctx, u)
+		if tracker != nil {
+			tracker.PreFetchedURLs[u] = true
+			step := harnessResearchStep{
+				Tool:   "fetch_url",
+				Target: u,
+				OK:     err == nil,
+			}
+			if ex != nil {
+				step.Platform = ex.Platform
+				step.Title = ex.Title
+			}
+			if err != nil {
+				step.Note = err.Error()
+			}
+			tracker.Steps = append(tracker.Steps, step)
+		}
+		if err != nil {
+			sb.WriteString(fmt.Sprintf("\n\n<external_url_fetch url=%q status=\"error\">\n%s\n</external_url_fetch>", u, err.Error()))
+			continue
+		}
+		sb.WriteString(fmt.Sprintf("\n\n<external_url_fetch url=%q platform=%q>\n%s\n</external_url_fetch>", u, firstStr(ex.Platform, "web"), body))
+	}
+	return sb.String()
+}
+
+func (s *Server) executeHostChatWithResearchLoop(
+	ctx context.Context,
+	req hostChatRequest,
+	tracker *harnessResearchTracker,
+) (map[string]any, error) {
+	msgs := append([]providers.ChatMessage(nil), req.Messages...)
+	for hop := 0; hop <= maxHarnessToolHops; hop++ {
+		curReq := req
+		curReq.Messages = msgs
+		var (
+			chatRes map[string]any
+			err     error
+		)
+		if curReq.JSONMode {
+			chatRes, err = s.executeHostChatWithJSONFallback(ctx, curReq)
+		} else {
+			chatRes, err = s.executeHostChat(ctx, curReq)
+		}
+		if err != nil {
+			return nil, err
+		}
+		rawReply, _ := chatRes["text"].(string)
+		calls := parseHarnessToolCalls(rawReply)
+		if len(calls) == 0 || hop == maxHarnessToolHops {
+			return chatRes, nil
+		}
+
+		var resBuf strings.Builder
+		resBuf.WriteString("【外部工具执行结果】\n请结合以下真实返回结果继续完成任务；若仍需补充抓取或下载，可继续调用工具，否则请直接输出最终约定格式的结果。")
+		for idx, tc := range calls {
+			switch tc.Tool {
+			case "web_search":
+				out, cnt, sErr := s.searchExternalWeb(ctx, tc.Query)
+				if tracker != nil {
+					tracker.Steps = append(tracker.Steps, harnessResearchStep{
+						Tool:   "web_search",
+						Target: tc.Query,
+						OK:     sErr == nil,
+						Note:   fmt.Sprintf("%d 条结果", cnt),
+					})
+				}
+				if sErr != nil {
+					resBuf.WriteString(fmt.Sprintf("\n\n[%d] web_search(%q) 失败：%s", idx+1, tc.Query, sErr.Error()))
+				} else {
+					resBuf.WriteString(fmt.Sprintf("\n\n[%d] web_search(%q) 结果：\n%s", idx+1, tc.Query, out))
+				}
+
+			case "fetch_url":
+				out, ex, fErr := s.fetchExternalURLContext(ctx, tc.URL)
+				if tracker != nil {
+					st := harnessResearchStep{Tool: "fetch_url", Target: tc.URL, OK: fErr == nil}
+					if ex != nil {
+						st.Platform = ex.Platform
+						st.Title = ex.Title
+					}
+					if fErr != nil {
+						st.Note = fErr.Error()
+					}
+					tracker.Steps = append(tracker.Steps, st)
+				}
+				if fErr != nil {
+					resBuf.WriteString(fmt.Sprintf("\n\n[%d] fetch_url(%q) 失败：%s", idx+1, tc.URL, fErr.Error()))
+				} else {
+					resBuf.WriteString(fmt.Sprintf("\n\n[%d] fetch_url(%q) 成功：\n%s", idx+1, tc.URL, out))
+				}
+
+			case "download_file":
+				vaultDir := ""
+				if tracker != nil {
+					vaultDir = tracker.VaultDir
+				}
+				dl, dErr := s.downloadExternalFileToVault(ctx, vaultDir, tc.URL, tc.SaveAs)
+				if tracker != nil {
+					st := harnessDownloadedFile{URL: tc.URL, Path: dl.Path, Bytes: dl.Bytes, ContentType: dl.ContentType}
+					step := harnessResearchStep{
+						Tool:    "download_file",
+						Target:  tc.URL,
+						SavedAs: dl.Path,
+						OK:      dErr == nil,
+					}
+					if dErr != nil {
+						step.Note = dErr.Error()
+					} else {
+						tracker.DownloadedFiles = append(tracker.DownloadedFiles, st)
+					}
+					tracker.Steps = append(tracker.Steps, step)
+				}
+				if dErr != nil {
+					resBuf.WriteString(fmt.Sprintf("\n\n[%d] download_file(%q) 失败：%s", idx+1, tc.URL, dErr.Error()))
+				} else {
+					resBuf.WriteString(fmt.Sprintf("\n\n[%d] download_file(%q) 已保存到文章库：%s（%d 字节，可直接在正文用 ![描述](%s) 引用）", idx+1, tc.URL, dl.Path, dl.Bytes, dl.Path))
+				}
+			}
+		}
+
+		msgs = append(msgs,
+			providers.ChatMessage{Role: "assistant", Content: rawReply},
+			providers.ChatMessage{Role: "user", Content: resBuf.String()},
+		)
+	}
+	return nil, bad("外部资料检索轮次超出上限")
+}

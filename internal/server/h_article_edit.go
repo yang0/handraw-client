@@ -218,13 +218,33 @@ func (s *Server) articleEdit(w http.ResponseWriter, r *http.Request) (any, error
 	localSkillSuffix := localSkillBuf.String()
 	activeIDs := activeGlobalIDs
 
-	decorateSys := func(base string) string {
+	tracker := &harnessResearchTracker{
+		VaultDir:       vaultDir,
+		PreFetchedURLs: map[string]bool{},
+	}
+	preFetchedBlock := ""
+	if selection == "" {
+		preFetchedBlock = s.preFetchInstructionURLs(r.Context(), cleanedInstruction, tracker)
+	}
+
+	const externalToolsGuide = `【可用外部检索与下载工具（原生支持微信公众号 mp.weixin.qq.com、X/Twitter 与公开网页）】
+当你需要查找外部最新事实、读取外部链接（包括公众号文章与 X 长文/推文），或需要把网页配图/外部素材文件下载到本地文章库再引用时，严禁凭记忆猜编链接，请只输出一个工具调用 JSON（单次或批量均可），系统会立即执行并把真实结果与本地路径交还给你继续创作：
+- 搜索外部网页资料：{"tool": "web_search", "query": "搜索关键词"}
+- 抓取指定网页/公众号/X 文章正文与图片清单：{"tool": "fetch_url", "url": "https://..."}
+- 下载外部图片或文档到文章库：{"tool": "download_file", "url": "https://...", "saveAs": "assets/downloads/文件名.png"}
+- 也可一次批量调用：{"toolCalls": [{"tool": "fetch_url", "url": "..."}, {"tool": "download_file", "url": "...", "saveAs": "assets/..."}]}
+注意：下载外部图片后，请直接在文章正文中使用 download_file 返回的本地相对路径（如 ![图注](assets/downloads/xxx.png)）。`
+
+	decorateSys := func(base string, withTools bool) string {
 		out := strings.TrimSpace(base)
 		if rulesBlock != "" {
 			out += "\n\n" + rulesBlock
 		}
 		if localSkillSuffix != "" {
 			out += "\n\n请同时遵循以下当前文章库内置的 Skill 规范：" + localSkillSuffix
+		}
+		if withTools {
+			out += "\n\n" + externalToolsGuide
 		}
 		return out
 	}
@@ -239,6 +259,12 @@ func (s *Server) articleEdit(w http.ResponseWriter, r *http.Request) (any, error
 				usedCtx = append(usedCtx, map[string]any{"path": ref.Path, "kind": ref.Kind, "chars": ref.Chars})
 			}
 			m["usedContext"] = usedCtx
+		}
+		if len(tracker.Steps) > 0 {
+			m["researchSteps"] = tracker.Steps
+		}
+		if len(tracker.DownloadedFiles) > 0 {
+			m["downloadedFiles"] = tracker.DownloadedFiles
 		}
 		return m
 	}
@@ -289,6 +315,10 @@ func (s *Server) articleEdit(w http.ResponseWriter, r *http.Request) (any, error
 			userMsg.WriteString(refText)
 		}
 		appendContextRefsToUserMsg(&userMsg, contextRefs)
+		if preFetchedBlock != "" {
+			userMsg.WriteString("\n\n【已自动预抓取指令中的外部链接（含公众号/X/网页正文与图片清单）】")
+			userMsg.WriteString(preFetchedBlock)
+		}
 
 		msgs := appendArticleHistory(nil, req.History)
 		msgs = append(msgs, providers.ChatMessage{Role: "user", Content: userMsg.String()})
@@ -303,9 +333,9 @@ func (s *Server) articleEdit(w http.ResponseWriter, r *http.Request) (any, error
    - ### 核心观点与读者定位（1~2 句话说清写给谁、核心立意是什么）
    - ### 文章大纲（用 ## 标出每个主要章节，下面用简洁要点写清核心论据、场景细节或案例方向）
 3. 如果对话历史中已经有大纲且用户提出了调整意见，请直接输出修订后的完整新版大纲，并在末尾用 1 句话说明调整点。
-4. 保持干练克制，避免冗长客套话。`)
+4. 保持干练克制，避免冗长客套话。`, true)
 
-			chatRes, err := s.executeHostChat(r.Context(), hostChatRequest{
+			chatRes, err := s.executeHostChatWithResearchLoop(r.Context(), hostChatRequest{
 				ModelRef:   strings.TrimSpace(req.TextModelRef),
 				Scene:      "articleEdit",
 				Capability: "text",
@@ -316,7 +346,7 @@ func (s *Server) articleEdit(w http.ResponseWriter, r *http.Request) (any, error
 				MaxTokens:  4096,
 				SessionKey: writeSessionKey,
 				WorkDir:    vaultDir,
-			})
+			}, tracker)
 			if err != nil {
 				return nil, err
 			}
@@ -353,11 +383,11 @@ B. 正常成稿或基于历史大纲/初稿继续迭代时，请返回完整新�
 
 写作要求：
 - 开头直入主题或具象场景，避免空泛的“随着时代发展”“总而言之”等 AI 套话。
-- 严禁虚构或编造不存在的图片路径或链接（如 ![描述](xxx.png)、![描述](assets/...)、![描述](https://example.com/...)），否则页面会出现裂图！仅可原样保留参考素材或原文中真实存在的图片路径；若需建议配图或截图位置，请写成普通文字提示（如「> 📷 建议配图：…」），留待用户点击底部「规划配图」生成或手动插图。
+- 需要外部资料、公众号/X 文章详情或真实配图时，先调用 web_search / fetch_url / download_file 工具；严禁虚构不存在的图片路径或 URL！只有 download_file 实际下载到本地的文章库图片或参考素材中真实存在的路径才能写成 ![描述](路径)，其余建议配图位置请写成「> 📷 建议配图：…」。
 - 如果对话历史中已有确认过的大纲，请忠实按大纲结构展开并充实细节与案例。
-- 如果对话历史中已有上一版新稿且用户提出局部/风格调整，请保留其余满意部分并针对性迭代完整新稿。`)
+- 如果对话历史中已有上一版新稿且用户提出局部/风格调整，请保留其余满意部分并针对性迭代完整新稿。`, true)
 
-		chatRes, err := s.executeHostChatWithJSONFallback(r.Context(), hostChatRequest{
+		chatRes, err := s.executeHostChatWithResearchLoop(r.Context(), hostChatRequest{
 			ModelRef:   strings.TrimSpace(req.TextModelRef),
 			Scene:      "articleEdit",
 			Capability: "text",
@@ -368,7 +398,7 @@ B. 正常成稿或基于历史大纲/初稿继续迭代时，请返回完整新�
 			MaxTokens:  8192,
 			SessionKey: writeSessionKey,
 			WorkDir:    vaultDir,
-		})
+		}, tracker)
 		if err != nil {
 			return nil, err
 		}
@@ -476,21 +506,41 @@ B. 正常成稿或基于历史大纲/初稿继续迭代时，请返回完整新�
 				userMsg.WriteString(content)
 			}
 			appendContextRefsToUserMsg(&userMsg, contextRefs)
+			if preFetchedBlock != "" {
+				userMsg.WriteString("\n\n【已自动预抓取指令中的外部链接（含公众号/X/网页正文与图片清单）】")
+				userMsg.WriteString(preFetchedBlock)
+			}
 			msgs = appendArticleHistory(nil, req.History)
 			msgs = append(msgs, providers.ChatMessage{Role: "user", Content: userMsg.String()})
 		}
 
-		chatRes, err := s.executeHostChat(r.Context(), hostChatRequest{
-			ModelRef:   strings.TrimSpace(req.TextModelRef),
-			Scene:      "articleEdit",
-			Capability: "text",
-			System:     decorateSys(sysPrompt),
-			SkillIDs:   activeIDs,
-			Messages:   msgs,
-			JSONMode:   false,
-			SessionKey: sessionKey,
-			WorkDir:    vaultDir,
-		})
+		var chatRes map[string]any
+		var err error
+		if selection != "" {
+			chatRes, err = s.executeHostChat(r.Context(), hostChatRequest{
+				ModelRef:   strings.TrimSpace(req.TextModelRef),
+				Scene:      "articleEdit",
+				Capability: "text",
+				System:     decorateSys(sysPrompt, false),
+				SkillIDs:   activeIDs,
+				Messages:   msgs,
+				JSONMode:   false,
+				SessionKey: sessionKey,
+				WorkDir:    vaultDir,
+			})
+		} else {
+			chatRes, err = s.executeHostChatWithResearchLoop(r.Context(), hostChatRequest{
+				ModelRef:   strings.TrimSpace(req.TextModelRef),
+				Scene:      "articleEdit",
+				Capability: "text",
+				System:     decorateSys(sysPrompt, true),
+				SkillIDs:   activeIDs,
+				Messages:   msgs,
+				JSONMode:   false,
+				SessionKey: sessionKey,
+				WorkDir:    vaultDir,
+			}, tracker)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -550,7 +600,7 @@ B. 正常成稿或基于历史大纲/初稿继续迭代时，请返回完整新�
 			ModelRef:   strings.TrimSpace(req.TextModelRef),
 			Scene:      "articleEdit",
 			Capability: "text",
-			System:     decorateSys(sysPrompt),
+			System:     decorateSys(sysPrompt, false),
 			SkillIDs:   activeIDs,
 			Messages:   msgs,
 			JSONMode:   true,
@@ -616,8 +666,8 @@ D. 如果用户明确要求另写一篇**全新文章**（例如「帮我写一�
   "summary": "1~2 句话说明新稿切入角度与结构亮点"
 }`
 	}
-	baseSysPrompt += "\n\n要求：修改当前文章时忠实保留原文核心事实、数据、专有名词与已有配图链接（如 ![...](assets/...)）；新建文章或补充内容时严禁虚构不存在的图片路径或 URL，如需建议配图位置请用「> 📷 建议配图：…」文字提示。"
-	sysPrompt := decorateSys(baseSysPrompt)
+	baseSysPrompt += "\n\n要求：修改当前文章时忠实保留原文核心事实、数据、专有名词与已有配图链接（如 ![...](assets/...)）；需要外部资料、公众号/X 文章详情或下载外部配图/文档时请主动调用 web_search / fetch_url / download_file，严禁虚构不存在的图片路径或 URL，未下载到的建议配图请用「> 📷 建议配图：…」文字提示。"
+	sysPrompt := decorateSys(baseSysPrompt, true)
 
 	var userMsg strings.Builder
 	userMsg.WriteString("【用户要求】\n")
@@ -635,11 +685,15 @@ D. 如果用户明确要求另写一篇**全新文章**（例如「帮我写一�
 	userMsg.WriteString("\n\n【当前 Markdown 正文】\n")
 	userMsg.WriteString(content)
 	appendContextRefsToUserMsg(&userMsg, contextRefs)
+	if preFetchedBlock != "" {
+		userMsg.WriteString("\n\n【已自动预抓取指令中的外部链接（含公众号/X/网页正文与图片清单）】")
+		userMsg.WriteString(preFetchedBlock)
+	}
 
 	msgs := appendArticleHistory(nil, req.History)
 	msgs = append(msgs, providers.ChatMessage{Role: "user", Content: userMsg.String()})
 
-	chatRes, err := s.executeHostChatWithJSONFallback(r.Context(), hostChatRequest{
+	chatRes, err := s.executeHostChatWithResearchLoop(r.Context(), hostChatRequest{
 		ModelRef:   strings.TrimSpace(req.TextModelRef),
 		Scene:      "articleEdit",
 		Capability: "text",
@@ -650,7 +704,7 @@ D. 如果用户明确要求另写一篇**全新文章**（例如「帮我写一�
 		MaxTokens:  8192,
 		SessionKey: strings.TrimSpace(req.SessionKey),
 		WorkDir:    vaultDir,
-	})
+	}, tracker)
 	if err != nil {
 		return nil, err
 	}

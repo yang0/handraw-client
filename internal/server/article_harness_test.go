@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -249,5 +250,136 @@ func TestArticleWriteSanitizesHallucinatedImages(t *testing.T) {
 	}
 	if !strings.Contains(out, "![代码块示例](assets/example-only.png)") {
 		t.Fatalf("expected fenced code block left untouched, got:\n%s", out)
+	}
+}
+
+func TestArticleHarnessExternalResearchWeChatXAndDownload(t *testing.T) {
+	prevAllow := allowPrivateURLFetchForTest
+	allowPrivateURLFetchForTest = true
+	t.Cleanup(func() { allowPrivateURLFetchForTest = prevAllow })
+
+	// 1. Mock external web/image/search server.
+	pngBytes := []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15c4\x00\x00\x00\nIDATx\x9cc\x00\x01\x00\x00\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82")
+	var extBase string
+	mockExt := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/search"):
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write([]byte(`<html><body>
+				<a class="result__a" href="` + extBase + `/wx-article">公众号深度评测：手绘效率工具</a>
+				<a class="result__snippet">详细介绍了矢量标注与无限画布工作流。</a>
+			</body></html>`))
+		case r.URL.Path == "/wx-article":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write([]byte(`<html><head><title>公众号测试</title></head><body>
+				<h1 id="activity-name">手绘图注实战评测</h1>
+				<a id="js_name">手绘风实验室</a>
+				<div id="js_content">
+					<p>第一段：手绘图注可以把网页截图与矢量标注合二为一。</p>
+					<img data-src="` + extBase + `/media/demo.png?wx_fmt=png" />
+				</div>
+			</body></html>`))
+		case r.URL.Path == "/media/demo.png":
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(pngBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mockExt.Close()
+	extBase = mockExt.URL
+
+	prevSearch := searchEndpointOverrideForTest
+	searchEndpointOverrideForTest = extBase + "/search"
+	t.Cleanup(func() { searchEndpointOverrideForTest = prevSearch })
+
+	// 2. Verify wechatMPAdapter unit extraction directly.
+	wxURL := extBase + "/wx-article"
+	uParsed, _ := url.Parse(wxURL)
+	if !(wechatMPAdapter{}).Match(&url.URL{Host: "mp.weixin.qq.com"}) {
+		t.Fatalf("expected wechatMPAdapter to match mp.weixin.qq.com")
+	}
+	wxEx, err := (wechatMPAdapter{}).Extract(t.Context(), wxURL, uParsed)
+	if err != nil {
+		t.Fatalf("wechatMPAdapter extract failed: %v", err)
+	}
+	if wxEx.Platform != "wechat" || wxEx.Title != "手绘图注实战评测" || wxEx.Author != "手绘风实验室" ||
+		!strings.Contains(wxEx.Text, "矢量标注合二为一") || len(wxEx.Images) != 1 || !strings.Contains(wxEx.Images[0], "/media/demo.png") {
+		t.Fatalf("unexpected wechatMPAdapter output: %+v", wxEx)
+	}
+
+	// 3. End-to-end tool loop in POST /api/article/edit: web_search -> fetch_url + download_file -> final article.
+	var turn int
+	var mu sync.Mutex
+	mockText := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Messages []map[string]any `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		mu.Lock()
+		turn++
+		curTurn := turn
+		lastMsg, _ := req.Messages[len(req.Messages)-1]["content"].(string)
+		mu.Unlock()
+
+		var reply string
+		switch curTurn {
+		case 1:
+			reply = `{"tool":"web_search","query":"手绘图注 效率工具"}`
+		case 2:
+			if !strings.Contains(lastMsg, "公众号深度评测") {
+				t.Fatalf("expected web_search results in turn 2, got: %s", lastMsg)
+			}
+			reply = `{"toolCalls":[{"tool":"fetch_url","url":"` + extBase + `/wx-article"},{"tool":"download_file","url":"` + extBase + `/media/demo.png","saveAs":"assets/downloads/wx-demo.png"}]}`
+		default:
+			if !strings.Contains(lastMsg, "手绘图注实战评测") || !strings.Contains(lastMsg, "assets/downloads/wx-demo.png") {
+				t.Fatalf("expected fetch_url and download_file results in turn 3, got: %s", lastMsg)
+			}
+			reply = `{"title":"手绘图注实战指南","content":"# 手绘图注实战指南\n\n结合外部实测资料，来看看实际效果：\n\n![实测截图](assets/downloads/wx-demo.png)","summary":"已完成检索外部资料并下载配图成稿"}`
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]any{"content": reply}}},
+		})
+	}))
+	defer mockText.Close()
+
+	srv, _ := setupTestServer(t, "")
+	h := srv.Handler()
+	vaultDir := t.TempDir()
+	_ = doReq(t, h, srv.Token, "POST", "/api/article/vault/root", map[string]any{"dir": vaultDir})
+	rrProv := doReq(t, h, srv.Token, "POST", "/api/providers", map[string]any{
+		"id": "mockext423", "name": "MockExt423", "kind": "openai", "purpose": "text",
+		"baseUrl": mockText.URL + "/v1", "apiKey": "sk-ext423", "enabled": true,
+		"models": []map[string]any{{"id": "ext-writer", "label": "Ext Writer"}},
+	})
+	if rrProv.Code != 200 {
+		t.Fatalf("add provider: %d %s", rrProv.Code, rrProv.Body.String())
+	}
+
+	rr := doReq(t, h, srv.Token, "POST", "/api/article/edit", map[string]any{
+		"mode":         "write",
+		"instruction":  "帮我搜一下手绘图注的评测资料，下载配图并写一篇新文章",
+		"textModelRef": "mockext423:ext-writer",
+	})
+	if rr.Code != 200 {
+		t.Fatalf("article edit with research loop failed: %d %s", rr.Code, rr.Body.String())
+	}
+	var out struct {
+		Mode            string                  `json:"mode"`
+		Content         string                  `json:"content"`
+		ResearchSteps   []harnessResearchStep   `json:"researchSteps"`
+		DownloadedFiles []harnessDownloadedFile `json:"downloadedFiles"`
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &out)
+	if out.Mode != "write" || !strings.Contains(out.Content, "![实测截图](assets/downloads/wx-demo.png)") {
+		t.Fatalf("expected final article to preserve real downloaded image, got: %+v", out)
+	}
+	if len(out.ResearchSteps) != 3 || len(out.DownloadedFiles) != 1 || out.DownloadedFiles[0].Path != "assets/downloads/wx-demo.png" {
+		t.Fatalf("unexpected researchSteps/downloadedFiles: steps=%+v downloads=%+v", out.ResearchSteps, out.DownloadedFiles)
+	}
+	diskData, rErr := os.ReadFile(filepath.Join(vaultDir, "assets", "downloads", "wx-demo.png"))
+	if rErr != nil || len(diskData) != len(pngBytes) {
+		t.Fatalf("expected downloaded PNG on disk, err=%v len=%d", rErr, len(diskData))
 	}
 }

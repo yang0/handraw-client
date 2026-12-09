@@ -3153,6 +3153,21 @@ export async function renderArticle(root, ctx, params = {}) {
             title: `已参考上下文：${m.usedContext.map((c) => c.path).join("、")}`,
           }, `📎 ${m.usedContext.length} 篇参考`));
         }
+        if (Array.isArray(m.researchSteps) && m.researchSteps.length) {
+          const webSteps = m.researchSteps.filter((st) => st.tool === "web_search" || st.tool === "fetch_url");
+          if (webSteps.length) {
+            out.push(el("span", {
+              class: "badge",
+              title: webSteps.map((st) => `${st.tool === "web_search" ? "🔍" : "🌐"} ${st.title || st.target}${st.ok ? "" : " (失败)"}`).join("\n"),
+            }, `🌐 外部资料×${webSteps.length}`));
+          }
+        }
+        if (Array.isArray(m.downloadedFiles) && m.downloadedFiles.length) {
+          out.push(el("span", {
+            class: "badge badge-ok",
+            title: `已下载到文章库：\n${m.downloadedFiles.map((f) => `• ${f.path}`).join("\n")}`,
+          }, `📥 已下载×${m.downloadedFiles.length}`));
+        }
         return out;
       };
 
@@ -3678,7 +3693,12 @@ export async function renderArticle(root, ctx, params = {}) {
         warmSession: Boolean(res.warmSession),
         loadedRules: Array.isArray(res.loadedRules) ? res.loadedRules : [],
         usedContext: Array.isArray(res.usedContext) ? res.usedContext : [],
+        researchSteps: Array.isArray(res.researchSteps) ? res.researchSteps : [],
+        downloadedFiles: Array.isArray(res.downloadedFiles) ? res.downloadedFiles : [],
       };
+      if (metaFields.downloadedFiles.length > 0) {
+        refreshVaultTree();
+      }
 
       if (res.mode === "outline") {
         state.aiChat.push({

@@ -50,6 +50,7 @@ var (
 func defaultURLAdapters() []URLPlatformAdapter {
 	return []URLPlatformAdapter{
 		xPlatformAdapter{},
+		wechatMPAdapter{},
 		xhsPlatformAdapter{},
 		genericWebAdapter{},
 	}
@@ -493,6 +494,168 @@ func fetchViaVxTwitter(ctx context.Context, userSeg, statusID string) (*Extracte
 }
 
 // ---------- Adapter 2: Xiaohongshu (best-effort public meta + honest clipper guidance) ----------
+
+// ---------- Adapter 2b: WeChat Official Account (mp.weixin.qq.com) (#423) ----------
+
+var (
+	reWechatActivityName = regexp.MustCompile(`(?is)<h1[^>]*id=["']activity-name["'][^>]*>(.*?)</h1>`)
+	reWechatJsName       = regexp.MustCompile(`(?is)<a[^>]*id=["']js_name["'][^>]*>(.*?)</a>`)
+	reWechatJsContent    = regexp.MustCompile(`(?is)<div[^>]*id=["']js_content["'][^>]*>(.*?)</div>\s*(?:<script|<div[^>]*class=["'][^"']*rich_media_tool|</div>)`)
+	reWechatImgSrc       = regexp.MustCompile(`(?is)<img\b[^>]*?(?:data-src|src)\s*=\s*["']([^"']+)["'][^>]*>`)
+	reWechatMsgTitle     = regexp.MustCompile(`(?is)(?:var\s+msg_title\s*=|msg_title\s*:)\s*["']([^"']+)["']`)
+	reWechatMsgNickname  = regexp.MustCompile(`(?is)(?:var\s+nickname\s*=|nickname\s*:)\s*["']([^"']+)["']`)
+	reWechatMsgCover     = regexp.MustCompile(`(?is)(?:var\s+msg_cdn_url\s*=|msg_cdn_url\s*:)\s*["']([^"']+)["']`)
+)
+
+type wechatMPAdapter struct{}
+
+func (wechatMPAdapter) ID() string       { return "wechat-mp" }
+func (wechatMPAdapter) Platform() string { return "wechat" }
+
+func (wechatMPAdapter) Match(u *url.URL) bool {
+	if u == nil {
+		return false
+	}
+	h := strings.ToLower(u.Hostname())
+	return h == "mp.weixin.qq.com" || strings.HasSuffix(h, ".mp.weixin.qq.com")
+}
+
+func (wechatMPAdapter) Extract(ctx context.Context, rawURL string, u *url.URL) (*ExtractedInspiration, error) {
+	hc := newSafeExtractHTTPClient(15 * time.Second)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36")
+	req.Header.Set("Referer", "https://mp.weixin.qq.com/")
+	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+	req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9")
+
+	resp, err := hc.Do(req)
+	if err != nil {
+		return nil, bad("抓取公众号文章失败：" + err.Error())
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		return nil, bad(fmt.Sprintf("公众号页面返回 HTTP %d，请检查链接是否有效或已删稿", resp.StatusCode))
+	}
+	finalURL := rawURL
+	if resp.Request != nil && resp.Request.URL != nil {
+		finalURL = resp.Request.URL.String()
+	}
+	rawBytes, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, bad("读取公众号文章失败：" + err.Error())
+	}
+	doc := string(rawBytes)
+	meta := parseHTMLMetadata(doc, finalURL)
+
+	cleanTagText := func(s string) string {
+		s = reHTMLTags.ReplaceAllString(s, " ")
+		s = html.UnescapeString(s)
+		return strings.TrimSpace(reMultiSpaces.ReplaceAllString(s, " "))
+	}
+
+	title := ""
+	if m := reWechatActivityName.FindStringSubmatch(doc); len(m) > 1 {
+		title = cleanTagText(m[1])
+	}
+	if title == "" {
+		if m := reWechatMsgTitle.FindStringSubmatch(doc); len(m) > 1 {
+			title = strings.TrimSpace(html.UnescapeString(m[1]))
+		}
+	}
+	if title == "" {
+		title = strings.TrimSpace(meta.Title)
+	}
+
+	author := ""
+	if m := reWechatJsName.FindStringSubmatch(doc); len(m) > 1 {
+		author = cleanTagText(m[1])
+	}
+	if author == "" {
+		if m := reWechatMsgNickname.FindStringSubmatch(doc); len(m) > 1 {
+			author = strings.TrimSpace(html.UnescapeString(m[1]))
+		}
+	}
+	if author == "" {
+		author = strings.TrimSpace(meta.Author)
+	}
+
+	contentScope := doc
+	if m := reWechatJsContent.FindStringSubmatch(doc); len(m) > 1 && strings.TrimSpace(m[1]) != "" {
+		contentScope = m[1]
+	}
+
+	var paras []string
+	seenP := map[string]bool{}
+	strippedScope := reHTMLStripBlk.ReplaceAllString(contentScope, "\n")
+	for _, pm := range reHTMLPara.FindAllStringSubmatch(strippedScope, 120) {
+		txt := cleanTagText(pm[1])
+		if len([]rune(txt)) >= 6 && !seenP[txt] {
+			seenP[txt] = true
+			paras = append(paras, txt)
+		}
+	}
+	bodyText := strings.TrimSpace(strings.Join(paras, "\n\n"))
+	if bodyText == "" {
+		bodyText = strings.TrimSpace(meta.BodyText)
+	}
+	if bodyText == "" {
+		bodyText = strings.TrimSpace(meta.Description)
+	}
+
+	var imgs []string
+	normalizeWechatImg := func(raw string) string {
+		s := strings.TrimSpace(html.UnescapeString(raw))
+		if s == "" || strings.HasPrefix(s, "data:") {
+			return ""
+		}
+		if strings.HasPrefix(s, "http://mmbiz.") {
+			s = "https://" + strings.TrimPrefix(s, "http://")
+		}
+		return resolveAbsURL(finalURL, s)
+	}
+	if m := reWechatMsgCover.FindStringSubmatch(doc); len(m) > 1 {
+		if cov := normalizeWechatImg(m[1]); cov != "" {
+			imgs = appendUniqueURL(imgs, cov)
+		}
+	}
+	for _, im := range reWechatImgSrc.FindAllStringSubmatch(contentScope, 40) {
+		if len(im) > 1 {
+			if uStr := normalizeWechatImg(im[1]); uStr != "" {
+				imgs = appendUniqueURL(imgs, uStr)
+			}
+		}
+	}
+	for _, mImg := range meta.Images {
+		if uStr := normalizeWechatImg(mImg); uStr != "" {
+			imgs = appendUniqueURL(imgs, uStr)
+		}
+	}
+
+	if bodyText == "" && len(imgs) == 0 {
+		return &ExtractedInspiration{
+			Platform:    "wechat",
+			Adapter:     "wechat-mp",
+			Title:       firstNRunes(title, 40),
+			Author:      author,
+			SourceURL:   finalURL,
+			NeedClipper: true,
+			Warning:     "该公众号文章可能需要微信环境验证或为纯图片内容，未能直接提取正文。",
+		}, nil
+	}
+
+	return &ExtractedInspiration{
+		Platform:  "wechat",
+		Adapter:   "wechat-mp",
+		Title:     firstNRunes(firstStr(title, "公众号文章"), 48),
+		Author:    author,
+		Text:      bodyText,
+		Images:    imgs,
+		SourceURL: finalURL,
+	}, nil
+}
 
 type xhsPlatformAdapter struct{}
 
