@@ -509,7 +509,7 @@ B. 正常成稿或基于历史大纲/初稿继续迭代时，请返回完整新�
 1. 先判断用户问题的真实意图，再决定回答方式：
    - 通用知识问答 / 概念解释 / 事实查证 / 举例启发（例如「啥是矢量图」「SVG 和 PNG 有什么区别」「帮我举个例子」）：请直接、通俗、准确地回答问题本身，绝对不要自作主张输出整篇文章诊断报告、改稿意见或起标题！
    - 文章诊断 / 起标题 / 结构点评 / 写作建议（当用户明确要求诊断文章、指出问题、起标题或给改稿建议时）：再紧扣文章原文，指出具体位置与问题原因，给出可执行的建议或编号方案。
-2. 直接输出清晰易读的 Markdown 正文，不要包裹 JSON。`)
+2. 最终回答请直接输出清晰易读的 Markdown 正文（不要包裹 JSON）；但如果回答前需要先调用下方已授权的本地/外部工具（如 run_command、read_file、write_file、web_search 等），请先只输出对应的工具调用 JSON，系统会在本机真实执行并把结果交还给你，切勿声称“无法在用户机器上运行命令或读写文件”。`)
 
 			userMsg.WriteString("【用户问题】\n")
 			userMsg.WriteString(cleanedInstruction)
@@ -530,35 +530,18 @@ B. 正常成稿或基于历史大纲/初稿继续迭代时，请返回完整新�
 			msgs = append(msgs, providers.ChatMessage{Role: "user", Content: userMsg.String()})
 		}
 
-		var chatRes map[string]any
-		var err error
-		if selection != "" {
-			chatRes, err = s.executeHostChat(r.Context(), hostChatRequest{
-				ModelRef:   strings.TrimSpace(req.TextModelRef),
-				Scene:      "articleEdit",
-				Capability: "text",
-				System:     decorateSys(sysPrompt, false),
-				SkillIDs:   activeIDs,
-				Messages:   msgs,
-				JSONMode:   false,
-				SessionKey: sessionKey,
-				WorkDir:    vaultDir,
-				ToolMode:   toolMode,
-			})
-		} else {
-			chatRes, err = s.executeHostChatWithResearchLoop(r.Context(), hostChatRequest{
-				ModelRef:   strings.TrimSpace(req.TextModelRef),
-				Scene:      "articleEdit",
-				Capability: "text",
-				System:     decorateSys(sysPrompt, true),
-				SkillIDs:   activeIDs,
-				Messages:   msgs,
-				JSONMode:   false,
-				SessionKey: sessionKey,
-				WorkDir:    vaultDir,
-				ToolMode:   toolMode,
-			}, tracker)
-		}
+		chatRes, err := s.executeHostChatWithResearchLoop(r.Context(), hostChatRequest{
+			ModelRef:   strings.TrimSpace(req.TextModelRef),
+			Scene:      "articleEdit",
+			Capability: "text",
+			System:     decorateSys(sysPrompt, true),
+			SkillIDs:   activeIDs,
+			Messages:   msgs,
+			JSONMode:   false,
+			SessionKey: sessionKey,
+			WorkDir:    vaultDir,
+			ToolMode:   toolMode,
+		}, tracker)
 		if err != nil {
 			return nil, err
 		}
@@ -614,18 +597,18 @@ B. 正常成稿或基于历史大纲/初稿继续迭代时，请返回完整新�
 		appendContextRefsToUserMsg(&userMsg, contextRefs)
 		msgs := []providers.ChatMessage{{Role: "user", Content: userMsg.String()}}
 
-		chatRes, err := s.executeHostChatWithJSONFallback(r.Context(), hostChatRequest{
+		chatRes, err := s.executeHostChatWithResearchLoop(r.Context(), hostChatRequest{
 			ModelRef:   strings.TrimSpace(req.TextModelRef),
 			Scene:      "articleEdit",
 			Capability: "text",
-			System:     decorateSys(sysPrompt, false),
+			System:     decorateSys(sysPrompt, true),
 			SkillIDs:   activeIDs,
 			Messages:   msgs,
 			JSONMode:   true,
 			SessionKey: "",
 			WorkDir:    vaultDir,
 			ToolMode:   toolMode,
-		})
+		}, tracker)
 		if err != nil {
 			return nil, err
 		}

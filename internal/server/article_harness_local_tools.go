@@ -424,7 +424,8 @@ func buildArticleHarnessToolsGuide(toolMode string) string {
 	}
 	if tm == "full-access" {
 		sb.WriteString(`
-- 在当前文章库目录下执行本机命令/CLI（当前已授权，如 handraw-mark、python、git 等）：{"tool": "run_command", "command": "要执行的命令", "timeoutSec": 30}`)
+- 在当前文章库目录下执行本机命令/CLI（当前已授权，如 handraw-mark、python、git 等）：{"tool": "run_command", "command": "要执行的命令", "timeoutSec": 30}
+重要：你当前运行在用户的本机客户端内，上述工具会被宿主程序真实执行并把 stdout/stderr 返回给你！当用户要求运行某个本机 exe/命令或查看本地文件时，必须直接输出 {"tool": "run_command", "command": "..."} 等工具调用 JSON，严禁以“我无法在你的机器上执行命令”为由拒绝。`)
 	} else {
 		sb.WriteString("\n提示：当前权限模式为 `" + tm + "`，尚未开启本地命令执行（run_command）。如果任务必须执行本机命令行工具，请先简短告知用户可在右侧 AI 助手顶部切换到「⚡ 允许本地命令」后再试。")
 	}
