@@ -70,10 +70,16 @@ export async function renderArticle(root, ctx, params = {}) {
   let installedSkills = (skillsRes.items || []).filter((sk) => sk.enabled !== false);
 
   const hasCustomVaults = Array.isArray(vault.vaults) && vault.vaults.some((v) => v && !v.isDefault);
+  const ARTICLE_IMAGE_MODEL_KEY = "handraw_article_image_model";
+  const ARTICLE_TEXT_MODEL_KEY = "handraw_article_text_model";
   let initialWorkspaceMode = hasCustomVaults ? "vault" : "lite";
+  let savedImageModel = "";
+  let savedTextModel = "";
   try {
     const savedMode = localStorage.getItem("handraw_article_mode");
     if (savedMode === "lite" || savedMode === "vault") initialWorkspaceMode = savedMode;
+    savedImageModel = String(localStorage.getItem(ARTICLE_IMAGE_MODEL_KEY) || "").trim();
+    savedTextModel = String(localStorage.getItem(ARTICLE_TEXT_MODEL_KEY) || "").trim();
   } catch {}
 
   const session = studioSession(host, "article", {
@@ -99,8 +105,8 @@ export async function renderArticle(root, ctx, params = {}) {
     inlineRatio: "4:3",
     includeCover: true,
     resolution: "1k",
-    modelRef: modRes.defaultModel || "site:gpt-image-2.6",
-    textModelRef: modRes.sceneModels?.articleEdit || modRes.defaultTextModel || "",
+    modelRef: savedImageModel || modRes.defaultModel || "site:gpt-image-2.6",
+    textModelRef: savedTextModel || modRes.sceneModels?.articleEdit || modRes.defaultTextModel || "",
     aiSkillIds: [],
     aiDrawerOpen: false,
     rightDrawerTab: "ai", // ai | links | obsidian
@@ -1434,6 +1440,7 @@ export async function renderArticle(root, ctx, params = {}) {
   // Copilot Sidebar Controls (#136: per-harness sub-model picker)
   const textModelPicker = createTextModelPicker(modRes, state.textModelRef, "articleEdit", (nextRef) => {
     state.textModelRef = nextRef;
+    try { localStorage.setItem(ARTICLE_TEXT_MODEL_KEY, nextRef || ""); } catch {}
     session.persist();
   });
   state.textModelRef = textModelPicker.getValue();
@@ -3825,7 +3832,11 @@ export async function renderArticle(root, ctx, params = {}) {
   // 4. Fixed Bottom Bar
   const modelSel = buildGroupedModelSelect(modRes, state.modelRef);
   state.modelRef = modelSel.value;
-  modelSel.addEventListener("change", () => { state.modelRef = modelSel.value; });
+  modelSel.addEventListener("change", () => {
+    state.modelRef = modelSel.value;
+    try { localStorage.setItem(ARTICLE_IMAGE_MODEL_KEY, modelSel.value || ""); } catch {}
+    session.persist();
+  });
 
   const charCounter = el("span", { style: { fontSize: "12px", color: "var(--ink-muted)", whiteSpace: "nowrap" } });
   const styleBadgeImg = el("img", { class: "ic-wechat-style-thumb", alt: "" });
