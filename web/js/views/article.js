@@ -1610,13 +1610,13 @@ export async function renderArticle(root, ctx, params = {}) {
   const aiModeAdviseBtn = el("button", {
     type: "button",
     class: "ic-cop-mode-btn",
-    title: "自由问答、查概念、诊断结构或起标题",
+    title: "通用对话、调用本地工具 / MCP、查概念、诊断结构或起标题",
     onClick: () => {
       state.aiMode = "advise";
       renderCopilotPanel();
       session.persist();
     },
-  }, "问 AI");
+  }, "通用");
 
   const aiWriteGenreSel = el("select", {
     class: "ic-cop-mini-sel",
@@ -3211,7 +3211,7 @@ export async function renderArticle(root, ctx, params = {}) {
       : (isWrite
         ? (isOutline ? "生成大纲 🧭" : "生成新稿 ✨")
         : (isAdvise
-          ? (hasPinnedSel ? "片段提问 ↗" : "问 AI ↗")
+          ? "运行"
           : (hasPinnedSel
             ? "改选中 ✨"
             : (isAuto
