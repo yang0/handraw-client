@@ -9852,6 +9852,40 @@ details.ic-links-sec:not([open]) .ic-links-chev {
   background: color-mix(in srgb, #d97706 10%, var(--surface));
   border-bottom-color: color-mix(in srgb, #d97706 30%, var(--line));
 }
+.ic-ts-busy-banner {
+  flex: 0 0 auto;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 9px 16px 7px;
+  background: color-mix(in srgb, var(--accent) 9%, var(--surface));
+  border-bottom: 1px solid color-mix(in srgb, var(--accent) 26%, var(--line));
+}
+.ic-ts-busy-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ic-ts-busy-bar {
+  width: 100%;
+  height: 3px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--accent) 16%, var(--line));
+}
+@keyframes icTsIndeterminate {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(300%); }
+}
+.ic-ts-busy-bar-fill {
+  width: 34%;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  animation: icTsIndeterminate 1.25s ease-in-out infinite;
+}
 .ic-ts-inline-edit-bar {
   flex: 0 0 auto;
   display: flex;

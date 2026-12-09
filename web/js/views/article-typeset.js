@@ -941,12 +941,41 @@ export function createArticleTypesetController(opts) {
 
   // Ephemeral AI typesetting state scoped to current session/article
   let aiBusy = false;
+  let aiBusyLabel = "";
+  let aiBusyThemeId = "";
+  let aiBusyElapsedSec = 0;
+  let aiBusyTimer = null;
   let aiDesignTheme = null; // temporary AI-generated theme preview before saving
   let aiDesignSummary = "";
   let aiHtmlState = null; // { articleKey, templateHtml, imageMap, themeName, summary, skills, missingTokens, sourceSnapshot }
   let useAiHtmlInPreview = false;
   let inlineEditMode = false;
   let activePromptTextarea = null;
+
+  function startAiBusy(label, themeId = "") {
+    aiBusy = true;
+    aiBusyLabel = label || "AI 正在排版中…";
+    aiBusyThemeId = themeId || "";
+    aiBusyElapsedSec = 0;
+    if (aiBusyTimer) clearInterval(aiBusyTimer);
+    aiBusyTimer = setInterval(() => {
+      aiBusyElapsedSec += 1;
+      document.querySelectorAll(".ic-ts-busy-sec").forEach((elNode) => {
+        elNode.textContent = `${aiBusyElapsedSec}s`;
+      });
+    }, 1000);
+    rerenderBoth();
+  }
+
+  function stopAiBusy() {
+    aiBusy = false;
+    aiBusyLabel = "";
+    aiBusyThemeId = "";
+    if (aiBusyTimer) {
+      clearInterval(aiBusyTimer);
+      aiBusyTimer = null;
+    }
+  }
 
   const currentArticleKey = () => `${getActivePath?.() || ""}|${(getTitle?.() || "").slice(0, 40)}`;
   const makeSourceSnapshot = (t, c) => `${String(t || "").trim()}\n---\n${String(c || "").replace(/\r\n/g, "\n").trim()}`;
@@ -1063,8 +1092,7 @@ export function createArticleTypesetController(opts) {
     const curTheme = aiDesignTheme || getAllTypesetThemes().find((t) => t.id === cfg.themeId) || TYPESET_THEMES[0];
     const { markdown: tokenizedMd, imageMap } = prepareTokenizedMarkdownForAiHtml(content, slots, activeFile);
 
-    aiBusy = true;
-    rerenderBoth();
+    startAiBusy(`正在将最新正文同步到「${aiHtmlState.themeName || curTheme.name}」版式…`, curTheme.id);
     try {
       const res = await api("POST", "/api/article/typeset", {
         title,
@@ -1113,7 +1141,7 @@ export function createArticleTypesetController(opts) {
     } catch (e) {
       toast(e?.message || "同步正文到当前版式失败");
     } finally {
-      aiBusy = false;
+      stopAiBusy();
       if (container && container.isConnected) render(container);
       else rerenderBoth();
     }
@@ -1473,8 +1501,13 @@ export function createArticleTypesetController(opts) {
     recordRecentInstruction(cfg.aiInstruction);
     persist();
 
-    aiBusy = true;
-    render(container);
+    const curThemeForLabel = aiDesignTheme || getAllTypesetThemes().find((t) => t.id === cfg.themeId) || TYPESET_THEMES[0];
+    const busyLabel = mode === "html"
+      ? `正在按「${curThemeForLabel.name}」生成定制公众号 HTML 版式…`
+      : (mode === "markdown"
+        ? "AI 正在优化文章分段与层级结构…"
+        : `正在为当前文章智能设计配色与主题参数…`);
+    startAiBusy(busyLabel, mode === "html" ? curThemeForLabel.id : "");
 
     try {
       if (mode === "design") {
@@ -1608,8 +1641,9 @@ export function createArticleTypesetController(opts) {
     } catch (e) {
       toast("AI 辅助排版失败：" + (e?.message || e));
     } finally {
-      aiBusy = false;
+      stopAiBusy();
       if (container && container.isConnected) render(container);
+      else rerenderBoth();
     }
   }
 
@@ -1987,8 +2021,8 @@ export function createArticleTypesetController(opts) {
           ),
           hasLinkedAi ? el("button", {
             type: "button",
-            class: "ic-ts-theme-run",
-            title: "一键用此保存的 AI 风格排版当前文章",
+            class: "ic-ts-theme-run" + (aiBusy && aiBusyThemeId === t.id ? " is-running" : ""),
+            title: aiBusy ? "AI 正在排版中…" : "一键用此保存的 AI 风格排版当前文章",
             disabled: aiBusy,
             onClick: (e) => {
               e.stopPropagation();
@@ -2004,7 +2038,7 @@ export function createArticleTypesetController(opts) {
               persist();
               void runAiTypeset(container);
             },
-          }, "✨") : null,
+          }, aiBusy && aiBusyThemeId === t.id ? "⏳" : "✨") : null,
           t.isCustom ? el("button", {
             type: "button",
             class: "ic-ts-theme-del",
@@ -2274,7 +2308,17 @@ export function createArticleTypesetController(opts) {
       previewScroll.appendChild(renderMount);
     }
 
-    const rightStage = el("div", { class: "ic-ts-stage" }, stageTopbar, aiStatusStrip, inlineEditBanner, previewScroll);
+    const aiBusyBanner = aiBusy ? el("div", { class: "ic-ts-busy-banner", role: "status", "aria-live": "polite" },
+      el("div", { class: "ic-ts-busy-row" },
+        el("span", { class: "ic-cop-dot", "aria-hidden": "true" }),
+        el("strong", { style: { fontSize: "12.5px" } }, aiBusyLabel || "AI 正在排版中…"),
+        el("span", { class: "muted mono ic-ts-busy-sec", style: { fontSize: "11.5px" } }, `${aiBusyElapsedSec}s`),
+        el("span", { class: "muted", style: { fontSize: "11.5px" } }, "完成后将自动刷新预览")
+      ),
+      el("div", { class: "ic-ts-busy-bar" }, el("div", { class: "ic-ts-busy-bar-fill" }))
+    ) : null;
+
+    const rightStage = el("div", { class: "ic-ts-stage" }, stageTopbar, aiBusyBanner, aiStatusStrip, inlineEditBanner, previewScroll);
     container.appendChild(el("div", { class: "ic-ts-layout" }, leftPanel, rightStage));
 
     // Restore scroll offsets immediately and on next frame so parameter clicks never jump to top (#308).
