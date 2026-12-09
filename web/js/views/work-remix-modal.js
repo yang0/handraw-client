@@ -85,6 +85,7 @@ export function openShareInspirationModal(item, ctx, onDone) {
     toast("该图片使用手绘 Skill 配方生成，请前往画廊发布为「社区作品」");
     return;
   }
+  const isPublished = Boolean(item.publishedId);
   const savedDefaultInspPrice = categoryDefaultPrice(getAutoShareSnapshot().config, "inspiration");
   let priceVal = item.publishedPrice >= 1 && item.publishedPrice <= 20 ? item.publishedPrice : savedDefaultInspPrice;
 
@@ -94,6 +95,11 @@ export function openShareInspirationModal(item, ctx, onDone) {
     rows: 5,
     placeholder: "可执行的完整提示词（建议先用 AI 一键整理去掉废话）",
   }, item.prompt || item.promptZh || item.rawText || "");
+  const promptZhIn = isPublished ? el("textarea", {
+    class: "input",
+    rows: 3,
+    placeholder: "中文理解版（选填）",
+  }, item.promptZh || "") : null;
   const notesIn = el("input", {
     class: "input",
     value: item.notes || "",
@@ -147,7 +153,7 @@ export function openShareInspirationModal(item, ctx, onDone) {
 
   const pricingBox = el("div", { class: "card col", style: { gap: "8px", padding: "12px", background: "var(--accent-soft)", borderColor: "color-mix(in srgb, var(--accent) 32%, var(--line))" } },
     el("div", { class: "row", style: { justifyContent: "space-between", flexWrap: "wrap", gap: "6px" } },
-      el("strong", null, "🔒 积分解锁定价（必填 1~20 积分 · 不支持免费）"),
+      el("strong", null, isPublished ? "🔒 调整积分解锁定价（1~20 积分）" : "🔒 积分解锁定价（必填 1~20 积分 · 不支持免费）"),
       el("span", { class: "badge badge-accent" }, "作者享 80% 分成")
     ),
     presetsRow,
@@ -167,14 +173,17 @@ export function openShareInspirationModal(item, ctx, onDone) {
         ? bindLocalImgFallback(el("img", { src: previewImgSrc, alt: "", style: { width: "76px", height: "76px", objectFit: "cover", borderRadius: "8px", border: "1px solid var(--line)" } }), { compact: true })
         : bindRemoteImgRetry(el("img", { src: previewImgSrc, alt: "", style: { width: "76px", height: "76px", objectFit: "cover", borderRadius: "8px", border: "1px solid var(--line)" } }))),
       el("div", { class: "col", style: { gap: "4px", flex: "1" } },
-        el("strong", null, item.title || "准备分享灵感"),
-        el("span", { class: "muted" }, "不限图片来源（支持纯提示词创作或从 X / 网页收集整理的优质提示词），系统按内容指纹保护首位分享者的解锁收益权并防止与社区作品重复。")
+        el("strong", null, item.title || (isPublished ? "更新线上灵感" : "准备分享灵感")),
+        el("span", { class: "muted" }, isPublished
+          ? "修改后的标题、完整提示词、标签、心得与定价将同步更新到 handraw-style.com 线上灵感卡。"
+          : "不限图片来源（支持纯提示词创作或从 X / 网页收集整理的优质提示词），系统按内容指纹保护首位分享者的解锁收益权并防止与社区作品重复。")
       )
     ) : null,
     conflictArea,
     renderLocalRefDisclosure(item.refSpecs),
     el("div", { class: "field" }, el("label", null, "灵感标题"), titleIn),
     el("div", { class: "field" }, el("label", null, "完整提示词"), promptIn),
+    promptZhIn ? el("div", { class: "field" }, el("label", null, "中文理解版（选填）"), promptZhIn) : null,
     pricingBox,
     el("div", { class: "row", style: { gap: "10px" } },
       el("div", { class: "field", style: { flex: "1" } }, el("label", null, "标签"), tagsIn),
@@ -183,6 +192,7 @@ export function openShareInspirationModal(item, ctx, onDone) {
     el("div", { class: "field" }, el("label", null, "来源链接（选填，解锁后展示给已解锁用户）"), sourceUrlIn)
   );
 
+  const submitLabel = isPublished ? "☁ 保存并同步到网上" : "立即上架积分解锁";
   const submitBtn = el("button", {
     type: "button",
     class: "btn btn-primary",
@@ -203,15 +213,18 @@ export function openShareInspirationModal(item, ctx, onDone) {
         return;
       }
       submitBtn.disabled = true;
-      submitBtn.textContent = "正在压缩 WebP 并上架…";
+      submitBtn.textContent = isPublished ? "正在同步到网上…" : "正在压缩 WebP 并上架…";
       clear(conflictArea);
       try {
         let encoded = "";
-        if (item.imagePath) {
-          encoded = await toWebp(localRawImg(item.imagePath), { maxEdge: 1024, quality: 0.85 });
+        let refEncoded = {};
+        if (!isPublished) {
+          if (item.imagePath) {
+            encoded = await toWebp(localRawImg(item.imagePath), { maxEdge: 1024, quality: 0.85 });
+          }
+          refEncoded = await encodeLocalRefSpecs(item.refSpecs);
         }
-        const refEncoded = await encodeLocalRefSpecs(item.refSpecs);
-        const res = await api("POST", `/api/inspirations/${encodeURIComponent(item.id)}/publish`, {
+        const payload = {
           title: titleIn.value.trim(),
           prompt: promptTxt,
           notes: notesIn.value.trim(),
@@ -220,21 +233,33 @@ export function openShareInspirationModal(item, ctx, onDone) {
           price,
           encoded,
           refEncoded,
-        });
+        };
+        if (promptZhIn) {
+          payload.promptZh = promptZhIn.value.trim();
+        }
+        const res = await api("POST", `/api/inspirations/${encodeURIComponent(item.id)}/publish`, payload);
         ctx.refreshTopbar?.();
         onDone?.(res);
+
+        if (res?.alreadyPublished && res?.cloudSynced === false) {
+          submitBtn.disabled = false;
+          submitBtn.textContent = submitLabel;
+          toast(`已保存到本地，同步到网上失败：${res.cloudSyncError || "请检查网络或重试"}`);
+          return;
+        }
 
         const shareUrl = res.fullUrl || res.url || "";
         const cut = Math.max(1, Math.floor((price * 80) / 100));
         const receipt = el("div", { class: "col insp-receipt" },
-          el("div", { class: "insp-receipt-badge" }, `🔒 已上架积分解锁 · ${price} 积分/次`),
+          el("div", { class: "insp-receipt-badge" }, isPublished ? `☁ 已同步更新到线上 · ${price} 积分/次` : `🔒 已上架积分解锁 · ${price} 积分/次`),
           el("h3", { style: { margin: "4px 0 0" } }, titleIn.value.trim() || item.title),
-          el("p", { class: "muted", style: { margin: 0 } },
-            `效果图已公开展示，其他用户每消耗 ${price} 积分解锁一次，你将自动获得 +${cut} 积分创作者分成（80%）！`
+          el("p", { class: "muted", style: { margin: 0 } }, isPublished
+            ? "最新标题、完整提示词、标签与定价已同步到社区灵感广场！"
+            : `效果图已公开展示，其他用户每消耗 ${price} 积分解锁一次，你将自动获得 +${cut} 积分创作者分成（80%）！`
           ),
           shareUrl ? el("div", { class: "insp-receipt-link mono" }, shareUrl) : null
         );
-        showModal("分享战报", receipt, [
+        showModal(isPublished ? "同步成功" : "分享战报", receipt, [
           shareUrl ? el("button", {
             type: "button",
             class: "btn",
@@ -256,7 +281,7 @@ export function openShareInspirationModal(item, ctx, onDone) {
         ].filter(Boolean));
       } catch (e) {
         submitBtn.disabled = false;
-        submitBtn.textContent = "立即上架积分解锁";
+        submitBtn.textContent = submitLabel;
         const msg = e?.message || "发布失败";
         if (e?.conflictTarget) {
           const ct = e.conflictTarget;
@@ -274,9 +299,9 @@ export function openShareInspirationModal(item, ctx, onDone) {
         }
       }
     },
-  }, "立即上架积分解锁");
+  }, submitLabel);
 
-  showModal("分享到社区赚积分", body, [
+  showModal(isPublished ? "更新线上灵感（同步到网上）" : "分享到社区赚积分", body, [
     el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
     submitBtn,
   ]);

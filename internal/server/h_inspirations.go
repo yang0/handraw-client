@@ -1174,6 +1174,7 @@ func (s *Server) inspirationsPatch(w http.ResponseWriter, r *http.Request) (any,
 		Slots          *[]inspirationSlot `json:"slots"`
 		SuggestedStyle *string            `json:"suggestedStyle"`
 		SourceURL      *string            `json:"sourceUrl"`
+		SourceAuthor   *string            `json:"sourceAuthor"`
 		Recipe         map[string]any     `json:"recipe"`
 		Favorite       *bool              `json:"favorite"`
 		Liked          *bool              `json:"liked"`
@@ -1219,7 +1220,14 @@ func (s *Server) inspirationsPatch(w http.ResponseWriter, r *http.Request) (any,
 		d.SuggestedStyle = strings.TrimSpace(*body.SuggestedStyle)
 	}
 	if body.SourceURL != nil {
-		d.SourceURL = strings.TrimSpace(*body.SourceURL)
+		su := strings.TrimSpace(*body.SourceURL)
+		if su != "" && !strings.HasPrefix(strings.ToLower(su), "http://") && !strings.HasPrefix(strings.ToLower(su), "https://") {
+			return nil, bad("来源链接须以 http:// 或 https:// 开头")
+		}
+		d.SourceURL = su
+	}
+	if body.SourceAuthor != nil {
+		d.SourceAuthor = strings.TrimSpace(*body.SourceAuthor)
 	}
 	if body.Recipe != nil {
 		d.Recipe = body.Recipe
@@ -1236,18 +1244,27 @@ func (s *Server) inspirationsPatch(w http.ResponseWriter, r *http.Request) (any,
 	}
 	contentChanged := body.Title != nil || body.Prompt != nil || body.PromptZh != nil ||
 		body.Notes != nil || body.Tags != nil || body.Slots != nil ||
-		body.SuggestedStyle != nil || body.SourceURL != nil || body.Recipe != nil || body.Folder != nil
+		body.SuggestedStyle != nil || body.SourceURL != nil || body.SourceAuthor != nil ||
+		body.Recipe != nil || body.Folder != nil
 	s.Emit("inspirations", map[string]any{"updated": true, "id": item.ID, "socialOnly": !contentChanged})
 	resp := map[string]any{"ok": true, "item": item}
-	if contentChanged && item.PublishedID != "" && s.Site != nil && s.Site.LoggedIn() {
-		syncCtx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
-		synced, syncErr := s.syncPublishedInspirationOnline(syncCtx, item)
-		cancel()
-		if synced {
-			resp["cloudSynced"] = true
-		} else if syncErr != nil {
+	if contentChanged && item.PublishedID != "" {
+		if s.Site == nil || !s.Site.LoggedIn() {
 			resp["cloudSynced"] = false
-			resp["cloudSyncError"] = syncErr.Error()
+			resp["cloudSyncError"] = "请先登录手绘风账号后再同步到网上"
+		} else {
+			syncCtx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+			synced, syncErr := s.syncPublishedInspirationOnline(syncCtx, item)
+			cancel()
+			if synced {
+				resp["cloudSynced"] = true
+			} else if syncErr != nil {
+				resp["cloudSynced"] = false
+				resp["cloudSyncError"] = syncErr.Error()
+			} else {
+				resp["cloudSynced"] = false
+				resp["cloudSyncError"] = "提示词为空，无法同步到网上"
+			}
 		}
 	}
 	return resp, nil
@@ -1936,30 +1953,37 @@ func (s *Server) inspirationsOrganize(w http.ResponseWriter, r *http.Request) (a
 	s.Emit("inspirations", map[string]any{"updated": true, "organized": true, "id": org.ID})
 	s.MaybeScheduleInspirationAutoShare(org, false, 0)
 	resp := map[string]any{"ok": true, "item": org}
-	if org.PublishedID != "" && s.Site != nil && s.Site.LoggedIn() {
-		syncCtx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
-		synced, syncErr := s.syncPublishedInspirationOnline(syncCtx, org)
-		cancel()
-		if synced {
-			resp["cloudSynced"] = true
-		} else if syncErr != nil {
+	if org.PublishedID != "" {
+		if s.Site == nil || !s.Site.LoggedIn() {
 			resp["cloudSynced"] = false
-			resp["cloudSyncError"] = syncErr.Error()
+			resp["cloudSyncError"] = "请先登录手绘风账号后再同步到网上"
+		} else {
+			syncCtx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+			synced, syncErr := s.syncPublishedInspirationOnline(syncCtx, org)
+			cancel()
+			if synced {
+				resp["cloudSynced"] = true
+			} else if syncErr != nil {
+				resp["cloudSynced"] = false
+				resp["cloudSyncError"] = syncErr.Error()
+			}
 		}
 	}
 	return resp, nil
 }
 
 type inspirationPublishOptions struct {
-	Title      string            `json:"title"`
-	Prompt     string            `json:"prompt"`
-	Notes      string            `json:"notes"`
-	Price      int               `json:"price"`
-	Tags       []string          `json:"tags"`
-	SourceURL  string            `json:"sourceUrl"`
-	Encoded    string            `json:"encoded"`
-	RefEncoded map[string]string `json:"refEncoded"`
-	Images     []string          `json:"images"`
+	Title      string             `json:"title"`
+	Prompt     string             `json:"prompt"`
+	PromptZh   string             `json:"promptZh"`
+	Notes      string             `json:"notes"`
+	Price      int                `json:"price"`
+	Tags       []string           `json:"tags"`
+	Slots      *[]inspirationSlot `json:"slots"`
+	SourceURL  string             `json:"sourceUrl"`
+	Encoded    string             `json:"encoded"`
+	RefEncoded map[string]string  `json:"refEncoded"`
+	Images     []string           `json:"images"`
 }
 
 func (s *Server) inspirationsPublish(w http.ResponseWriter, r *http.Request) (any, error) {
@@ -1980,7 +2004,7 @@ func (s *Server) publishInspirationInternal(ctx context.Context, id string, body
 		return nil, err
 	}
 	if cur.PublishedID != "" {
-		// Sync any local edits/prompt updates to the already-published online inspiration (#223).
+		// Sync any local edits/prompt updates to the already-published online inspiration (#223, #418).
 		d := cur.inspirationData
 		if strings.TrimSpace(body.Title) != "" {
 			d.Title = strings.TrimSpace(body.Title)
@@ -1988,11 +2012,17 @@ func (s *Server) publishInspirationInternal(ctx context.Context, id string, body
 		if strings.TrimSpace(body.Prompt) != "" {
 			d.Prompt = strings.TrimSpace(body.Prompt)
 		}
+		if strings.TrimSpace(body.PromptZh) != "" {
+			d.PromptZh = strings.TrimSpace(body.PromptZh)
+		}
 		if strings.TrimSpace(body.Notes) != "" {
 			d.Notes = strings.TrimSpace(body.Notes)
 		}
-		if len(body.Tags) > 0 {
+		if body.Tags != nil {
 			d.Tags = normalizeInspirationTags(body.Tags)
+		}
+		if body.Slots != nil {
+			d.Slots = *body.Slots
 		}
 		if strings.TrimSpace(body.SourceURL) != "" {
 			d.SourceURL = strings.TrimSpace(body.SourceURL)
@@ -2150,7 +2180,7 @@ func (s *Server) publishInspirationInternal(ctx context.Context, id string, body
 }
 
 // syncPublishedInspirationOnline pushes updated prompt & metadata for an already
-// published local inspiration to handraw-style.com (#223 / handraw-web#627).
+// published local inspiration to handraw-style.com (#223 / #418 / handraw-web#627).
 func (s *Server) syncPublishedInspirationOnline(ctx context.Context, item inspirationItem) (bool, error) {
 	pubID := strings.TrimSpace(item.PublishedID)
 	if pubID == "" || s.Site == nil || !s.Site.LoggedIn() {
@@ -2160,22 +2190,27 @@ func (s *Server) syncPublishedInspirationOnline(ctx context.Context, item inspir
 	if promptTxt == "" {
 		return false, nil
 	}
+	tags := item.Tags
+	if tags == nil {
+		tags = []string{}
+	}
+	slots := item.Slots
+	if slots == nil {
+		slots = []inspirationSlot{}
+	}
 	payload := map[string]any{
 		"title":          firstStr(strings.TrimSpace(item.Title), "灵感分享"),
 		"prompt":         promptTxt,
 		"promptZh":       strings.TrimSpace(item.PromptZh),
 		"notes":          strings.TrimSpace(item.Notes),
-		"slots":          item.Slots,
-		"tags":           item.Tags,
+		"slots":          slots,
+		"tags":           tags,
 		"suggestedStyle": strings.TrimSpace(item.SuggestedStyle),
 		"sourceAuthor":   strings.TrimSpace(item.SourceAuthor),
+		"sourceUrl":      strings.TrimSpace(item.SourceURL),
 	}
 	if len(item.Recipe) > 0 {
 		payload["recipe"] = item.Recipe
-	}
-	srcURL := strings.TrimSpace(firstStr(item.SourceURL, extractFirstNetworkURL(item.RawText, item.Prompt)))
-	if srcURL != "" {
-		payload["sourceUrl"] = srcURL
 	}
 	_, err := s.Site.Send(ctx, http.MethodPost, "/api/inspirations/"+url.PathEscape(pubID)+"/update", payload)
 	if err != nil {

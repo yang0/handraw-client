@@ -3374,16 +3374,22 @@ dialog::backdrop {
 }
 .insp-card-foot {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: 6px;
-  padding: 8px 10px 10px;
+  gap: 5px;
+  padding: 8px 9px 10px;
   border-top: 1px solid var(--line);
   background: var(--surface);
 }
 .insp-card-foot .btn {
-  flex: 1;
+  flex: 1 1 0;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   justify-content: center;
+  padding-left: 6px;
+  padding-right: 6px;
 }
 .insp-social-bar {
   display: flex;
@@ -5447,6 +5453,44 @@ dialog::backdrop {
   padding: 3px 8px;
   font-size: 12px;
   height: 26px;
+}
+.insp-card-foot .btn.insp-card-edit-btn {
+  flex: 0 0 auto;
+  padding-left: 8px;
+  padding-right: 8px;
+}
+.insp-detail-notes {
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--paper);
+  border: 1px dashed var(--line);
+}
+.insp-edit-form {
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+}
+.insp-edit-textarea {
+  resize: vertical;
+  min-height: 76px;
+  line-height: 1.55;
+  font-size: 12.5px;
+}
+.insp-edit-textarea-sm {
+  min-height: 48px;
+}
+.insp-edit-slots-details {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px dashed var(--line);
+  background: var(--surface);
+}
+.insp-edit-slot-row {
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
 }
 
 /* Self-Built Asset Library (自建图库 #106) */

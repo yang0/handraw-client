@@ -1693,11 +1693,13 @@ function openBatchMoveFolderModal(ids, folderItems, onMoved) {
   ], { className: "modal-folder-manage" });
 }
 
-function openLocalInspirationDetail(item, ctx, onChanged, availableFolders = []) {
+function openLocalInspirationDetail(item, ctx, onChanged, availableFolders = [], opts = {}) {
   let cur = { ...item };
   let foldersList = Array.isArray(availableFolders) ? [...availableFolders] : [];
   if (cur.folder && !foldersList.includes(cur.folder)) foldersList.push(cur.folder);
   let showZh = false;
+  let isEditing = Boolean(opts.startEditing);
+  let focusField = opts.focusField || "prompt";
 
   const renderModal = () => {
     const slots = Array.isArray(cur.slots) ? cur.slots : [];
@@ -1713,7 +1715,7 @@ function openLocalInspirationDetail(item, ctx, onChanged, availableFolders = [])
         promptDisplay.textContent = applySlotValues(base, slots, slotValues);
       } else {
         promptDisplay.classList.add("muted");
-        promptDisplay.textContent = "暂无提示词（原帖未提供生图提示词）";
+        promptDisplay.textContent = "暂无提示词（点右上角「✎ 编辑提示词」即可补充或修改）";
       }
     };
     updatePrompt();
@@ -1728,7 +1730,12 @@ function openLocalInspirationDetail(item, ctx, onChanged, availableFolders = [])
           const r = await api("POST", `/api/inspirations/${encodeURIComponent(cur.id)}/organize`, {});
           if (r.item) {
             cur = r.item;
-            toast(r.cloudSynced ? "AI 已整理并同步更新线上灵感！" : "AI 已提炼干净提示词、中文版与可替换变量！");
+            if (cur.publishedId) {
+              if (r.cloudSynced) toast("AI 已整理并同步更新线上灵感！");
+              else toast(`AI 已整理到本地（暂未同步到网上：${r.cloudSyncError || "请先登录账号"}）`);
+            } else {
+              toast("AI 已提炼干净提示词、中文版与可替换变量！");
+            }
             onChanged?.();
             renderModal();
           }
@@ -1752,7 +1759,7 @@ function openLocalInspirationDetail(item, ctx, onChanged, availableFolders = [])
         }, showZh ? "看原版提示词" : "看中文理解版")
       : null;
 
-    const slotsEl = slots.length
+    const slotsEl = !isEditing && slots.length
       ? el("div", { class: "insp-slots-box col" },
           el("span", { class: "muted", style: { fontSize: "12px" } }, "✨ AI 提炼的同款可替换变量（改完直接点下方做同款）："),
           el("div", { class: "insp-slots-grid" },
@@ -1934,12 +1941,300 @@ function openLocalInspirationDetail(item, ctx, onChanged, availableFolders = [])
       mediaBox.appendChild(el("div", { class: "muted" }, "纯文字提示词灵感"));
     }
 
-    const body = el("div", { class: "insp-modal-layout" },
-      mediaBox,
-      el("div", { class: "insp-modal-info col" },
+    const canPublishToPlaza = !cur.runPublishedWorkId && !cur.runIsSkill;
+    let editFocusEl = null;
+    let rightCol;
+
+    if (isEditing) {
+      const titleIn = el("input", {
+        class: "input",
+        value: cur.title || "",
+        maxlength: "80",
+        placeholder: "灵感标题（例如：手绘风四格治愈漫画分镜）",
+        dataset: { role: "detail-edit-title" },
+      });
+      const promptIn = el("textarea", {
+        class: "input mono insp-edit-textarea",
+        rows: 4,
+        placeholder: "输入或粘贴完整生图提示词（英文或中文均可）",
+        dataset: { role: "detail-edit-prompt" },
+      }, cur.prompt || "");
+      const promptZhIn = el("textarea", {
+        class: "input insp-edit-textarea insp-edit-textarea-sm",
+        rows: 2,
+        placeholder: "中文理解版（选填，留空则显示原版提示词）",
+        dataset: { role: "detail-edit-prompt-zh" },
+      }, cur.promptZh || "");
+      const notesIn = el("input", {
+        class: "input",
+        value: cur.notes || "",
+        maxlength: "500",
+        placeholder: "使用心得、适配画幅或避坑提示（选填）",
+        dataset: { role: "detail-edit-notes" },
+      });
+      const sourceUrlIn = el("input", {
+        class: "input",
+        type: "url",
+        value: cur.sourceUrl || "",
+        placeholder: "原帖链接（https://...，选填）",
+        dataset: { role: "detail-edit-source-url" },
+      });
+      const sourceAuthorIn = el("input", {
+        class: "input",
+        value: cur.sourceAuthor || "",
+        maxlength: "80",
+        placeholder: "原作者 / 出处（选填）",
+        dataset: { role: "detail-edit-source-author" },
+      });
+      editFocusEl = focusField === "title" ? titleIn : promptIn;
+
+      const editSlots = slots.map((s) => ({
+        key: String(s?.key || ""),
+        label: String(s?.label || s?.key || ""),
+        defaultValue: String(s?.defaultValue || ""),
+      }));
+      const slotsListEl = el("div", { class: "col", style: { gap: "6px" } });
+      const drawEditSlots = () => {
+        clear(slotsListEl);
+        if (!editSlots.length) {
+          slotsListEl.appendChild(el("span", { class: "muted", style: { fontSize: "12px" } }, "暂无可替换变量，点击下方按钮可把提示词里的关键词抽成变量"));
+          return;
+        }
+        editSlots.forEach((sl, idx) => {
+          const lblIn = el("input", {
+            class: "input",
+            value: sl.label,
+            placeholder: "变量名（如：主体）",
+            style: { flex: "1", minWidth: "90px" },
+          });
+          lblIn.addEventListener("input", () => { sl.label = lblIn.value; });
+          const valIn = el("input", {
+            class: "input",
+            value: sl.defaultValue,
+            placeholder: "默认值（如：一只橘猫）",
+            style: { flex: "1.4", minWidth: "120px" },
+          });
+          valIn.addEventListener("input", () => { sl.defaultValue = valIn.value; });
+          slotsListEl.appendChild(el("div", { class: "row insp-edit-slot-row" },
+            lblIn,
+            valIn,
+            el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              title: "删除该变量",
+              onClick: () => {
+                editSlots.splice(idx, 1);
+                drawEditSlots();
+              },
+            }, "×")
+          ));
+        });
+      };
+      drawEditSlots();
+
+      let saving = false;
+      const cancelEditBtn = el("button", {
+        type: "button",
+        class: "btn",
+        onClick: () => {
+          if (saving) return;
+          isEditing = false;
+          renderModal();
+        },
+      }, "取消");
+      const saveLocalBtn = !cur.publishedId ? el("button", {
+        type: "button",
+        class: "btn",
+        dataset: { role: "detail-save-local-btn" },
+        onClick: () => handleSave(false),
+      }, "💾 仅保存本地") : null;
+      const savePrimaryBtn = el("button", {
+        type: "button",
+        class: "btn btn-primary",
+        dataset: { role: cur.publishedId ? "detail-save-sync-btn" : "detail-save-publish-btn" },
+        onClick: () => handleSave(true),
+      }, cur.publishedId
+        ? "💾 保存并同步到网上"
+        : (canPublishToPlaza ? "☁ 保存并同步到网上" : "💾 保存修改"));
+
+      const setEditLock = (locked) => {
+        saving = locked;
+        cancelEditBtn.disabled = locked;
+        if (saveLocalBtn) saveLocalBtn.disabled = locked;
+        savePrimaryBtn.disabled = locked;
+      };
+
+      const handleSave = async (syncOnlineAfter) => {
+        if (saving) return;
+        const nextTitle = titleIn.value.trim();
+        const nextPrompt = promptIn.value.trim();
+        const nextPromptZh = promptZhIn.value.trim();
+        const nextNotes = notesIn.value.trim();
+        const nextSourceUrl = sourceUrlIn.value.trim();
+        const nextSourceAuthor = sourceAuthorIn.value.trim();
+
+        if (!nextTitle && !nextPrompt && !nextPromptZh) {
+          toast("请至少填写标题或提示词");
+          titleIn.focus();
+          return;
+        }
+        if (cur.publishedId && !nextPrompt && !nextPromptZh) {
+          toast("已发布到社区的灵感提示词不能为空");
+          promptIn.focus();
+          return;
+        }
+        if (nextSourceUrl && !/^https?:\/\//i.test(nextSourceUrl)) {
+          toast("来源链接须以 http:// 或 https:// 开头");
+          sourceUrlIn.focus();
+          return;
+        }
+        const cleanedSlots = [];
+        editSlots.forEach((sl, idx) => {
+          const lbl = String(sl.label || "").trim();
+          const def = String(sl.defaultValue || "").trim();
+          if (!lbl && !def) return;
+          const key = String(sl.key || "").trim() || lbl || `slot_${idx + 1}`;
+          cleanedSlots.push({ key, label: lbl || key, defaultValue: def });
+        });
+
+        setEditLock(true);
+        savePrimaryBtn.textContent = cur.publishedId ? "保存并同步中…" : "正在保存…";
+        try {
+          const r = await api("PATCH", `/api/inspirations/${encodeURIComponent(cur.id)}`, {
+            title: nextTitle,
+            prompt: nextPrompt,
+            promptZh: nextPromptZh,
+            notes: nextNotes,
+            sourceUrl: nextSourceUrl,
+            sourceAuthor: nextSourceAuthor,
+            slots: cleanedSlots,
+          });
+          if (r?.item) cur = r.item;
+          onChanged?.();
+
+          if (cur.publishedId) {
+            isEditing = false;
+            if (r?.cloudSynced === true) {
+              toast("✓ 已保存修改并同步到网上！");
+            } else {
+              toast(`已保存到本地；同步到网上未完成：${r?.cloudSyncError || "请先登录手绘风账号"}`);
+            }
+            renderModal();
+            return;
+          }
+
+          if (syncOnlineAfter && canPublishToPlaza) {
+            if (!String(cur.prompt || cur.promptZh || "").trim()) {
+              isEditing = false;
+              toast("已保存到本地；同步发布到网上需要先填写提示词");
+              renderModal();
+              return;
+            }
+            if (!(cur.imagePath || cur.imageUrl)) {
+              isEditing = false;
+              toast("已保存到本地！同步发布到社区广场还需先配一张效果图");
+              renderModal();
+              return;
+            }
+            isEditing = false;
+            toast("✓ 本地修改已保存，请确认线上发布定价");
+            openShareInspirationModal(cur, ctx, (pubRes) => {
+              if (pubRes?.item) cur = pubRes.item;
+              onChanged?.();
+              renderModal();
+            });
+            return;
+          }
+
+          isEditing = false;
+          toast("✓ 已保存到本地灵感库");
+          renderModal();
+        } catch (e) {
+          setEditLock(false);
+          savePrimaryBtn.textContent = cur.publishedId
+            ? "💾 保存并同步到网上"
+            : (canPublishToPlaza ? "☁ 保存并同步到网上" : "💾 保存修改");
+          toast(e?.message || "保存失败");
+        }
+      };
+
+      rightCol = el("div", { class: "insp-modal-info col" },
+        el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px" } },
+          el("strong", { style: { fontSize: "15px" } }, "✎ 编辑灵感内容"),
+          cur.publishedId
+            ? el("span", { class: "badge badge-ok" }, "保存后将自动同步更新线上灵感")
+            : el("span", { class: "muted", style: { fontSize: "12px" } }, "可先存本地，或直接同步发布到社区广场")
+        ),
+        organizeBar,
+        el("div", { class: "insp-edit-form col" },
+          el("div", { class: "field" }, el("label", null, "灵感标题"), titleIn),
+          el("div", { class: "field" },
+            el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center" } },
+              el("label", null, "完整提示词（原版）"),
+              orgBtn
+            ),
+            promptIn
+          ),
+          el("div", { class: "field" }, el("label", null, "中文理解版（选填）"), promptZhIn),
+          el("div", { class: "field" }, el("label", null, "使用心得 / 备注（选填）"), notesIn),
+          el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap" } },
+            el("div", { class: "field", style: { flex: "1.4", minWidth: "170px" } }, el("label", null, "来源链接（选填）"), sourceUrlIn),
+            el("div", { class: "field", style: { flex: "1", minWidth: "120px" } }, el("label", null, "来源作者（选填）"), sourceAuthorIn)
+          ),
+          el("details", { class: "insp-edit-slots-details", open: editSlots.length > 0 },
+            el("summary", { style: { cursor: "pointer", fontSize: "12.5px", fontWeight: "600" } },
+              `同款可替换变量（${editSlots.length}）`
+            ),
+            el("div", { class: "col", style: { gap: "8px", marginTop: "8px" } },
+              slotsListEl,
+              el("button", {
+                type: "button",
+                class: "btn btn-sm",
+                style: { alignSelf: "flex-start" },
+                onClick: () => {
+                  editSlots.push({ key: `var_${editSlots.length + 1}`, label: "", defaultValue: "" });
+                  drawEditSlots();
+                },
+              }, "＋ 添加可替换变量")
+            )
+          )
+        )
+      );
+
+      rightCol._editFooterBtns = [cancelEditBtn, saveLocalBtn, savePrimaryBtn].filter(Boolean);
+    } else {
+      const syncOneOnlineBtn = cur.publishedId ? el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        dataset: { role: "insp-sync-online-btn" },
+        title: "将当前本地提示词、标题与标签同步覆盖到手绘风网站",
+        onClick: async () => {
+          if (syncOneOnlineBtn.disabled) return;
+          syncOneOnlineBtn.disabled = true;
+          const orig = syncOneOnlineBtn.textContent;
+          syncOneOnlineBtn.textContent = "☁ 同步中…";
+          try {
+            const r = await api("POST", "/api/inspirations/sync-published", { ids: [cur.id] });
+            if (Number(r?.synced || 0) > 0) {
+              toast("✓ 已将最新提示词同步到网上！");
+            } else {
+              const errMsg = r?.errors?.[0]?.error || "请确认已登录账号且提示词不为空";
+              toast(`同步到网上失败：${errMsg}`);
+            }
+          } catch (e) {
+            const msg = e?.message || "同步失败";
+            toast(/登录|login|401/i.test(msg) ? "请先在「设置 → 账号」登录手绘风账号后再同步" : msg);
+          } finally {
+            syncOneOnlineBtn.disabled = false;
+            syncOneOnlineBtn.textContent = orig;
+          }
+        },
+      }, "☁ 同步到网上") : null;
+
+      rightCol = el("div", { class: "insp-modal-info col" },
         el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "flex-start", gap: "8px" } },
-          el("div", { class: "col", style: { gap: "4px" } },
-            el("h3", { style: { margin: 0, fontSize: "17px" } }, cur.title || "未命名灵感"),
+          el("div", { class: "col", style: { gap: "4px", minWidth: 0, flex: "1" } },
+            el("h3", { style: { margin: 0, fontSize: "17px", wordBreak: "break-word" } }, cur.title || "未命名灵感"),
             el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
               el("span", { class: "badge" }, SOURCE_LABELS[cur.source] || cur.source || "灵感"),
               cur.aiOrganized ? el("span", { class: "badge badge-ok" }, "✨ AI 已整理") : null,
@@ -1948,13 +2243,38 @@ function openLocalInspirationDetail(item, ctx, onChanged, availableFolders = [])
               cur.sourceAuthor ? el("span", { class: "muted" }, `来源：${cur.sourceAuthor}`) : null
             )
           ),
-          cur.sourceUrl ? el("button", { type: "button", class: "btn btn-sm", onClick: () => openURL(cur.sourceUrl) }, "原帖 ↗") : null
+          el("div", { class: "row", style: { gap: "6px", flexShrink: "0" } },
+            el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              dataset: { role: "insp-edit-btn" },
+              onClick: () => {
+                isEditing = true;
+                focusField = "title";
+                renderModal();
+              },
+            }, "✎ 编辑"),
+            cur.sourceUrl ? el("button", { type: "button", class: "btn btn-sm", onClick: () => openURL(cur.sourceUrl) }, "原帖 ↗") : null
+          )
         ),
         organizeBar,
+        cur.notes ? el("div", { class: "insp-detail-notes" },
+          el("span", { class: "muted", style: { fontSize: "12px" } }, `💡 心得：${cur.notes}`)
+        ) : null,
         el("div", { class: "insp-prompt-box" },
           el("div", { class: "row", style: { justifyContent: "space-between", marginBottom: "6px", flexWrap: "wrap", gap: "6px" } },
             el("strong", { style: { fontSize: "12.5px" } }, "提示词内容"),
-            el("div", { class: "row", style: { gap: "6px" } },
+            el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
+              el("button", {
+                type: "button",
+                class: "btn btn-sm",
+                dataset: { role: "insp-edit-prompt-btn" },
+                onClick: () => {
+                  isEditing = true;
+                  focusField = "prompt";
+                  renderModal();
+                },
+              }, "✎ 编辑提示词"),
               orgBtn,
               langBtn,
               el("button", {
@@ -2002,53 +2322,68 @@ function openLocalInspirationDetail(item, ctx, onChanged, availableFolders = [])
                 });
               },
             }, "💬 带入聊天改写"),
-            el("button", {
+            syncOneOnlineBtn,
+            canPublishToPlaza ? el("button", {
               type: "button",
               class: "btn btn-accent-soft",
               style: { flex: "1" },
-              onClick: () => openShareInspirationModal(cur, ctx, () => onChanged?.()),
-            }, cur.publishedId ? "☁ 更新/再分享" : "☁ 分享到社区赚积分")
+              onClick: () => openShareInspirationModal(cur, ctx, (res) => {
+                if (res?.item) cur = res.item;
+                onChanged?.();
+                renderModal();
+              }),
+            }, cur.publishedId ? "⚙ 更新定价/详情" : "☁ 分享到社区赚积分") : null
           )
         )
-      )
-    );
+      );
+    }
+
+    const body = el("div", { class: "insp-modal-layout" }, mediaBox, rightCol);
 
     const hasAnyImg = Boolean(cur.imagePath || cur.imageUrl);
-    showModal("灵感详情", body, [
-      el("button", {
-        type: "button",
-        class: "btn btn-danger",
-        style: { marginRight: "auto" },
-        onClick: async () => {
-          try {
-            await api("DELETE", `/api/inspirations/${encodeURIComponent(cur.id)}`);
-            closeModal();
-            toast("已从灵感库删除");
-            onChanged?.();
-          } catch (e) { toast(e.message); }
-        },
-      }, "删除"),
-      hasAnyImg ? el("button", {
-        type: "button",
-        class: "btn btn-sm",
-        onClick: () => openStyleEditorModal({
-          image: cur.imagePath || "",
-          remoteImageUrl: cur.imageUrl || "",
-          prompt: String(cur.promptZh || cur.prompt || cur.rawText || "").trim(),
-        }, null, { stacked: true }),
-      }, "🎨 提取画风") : null,
-      hasAnyImg ? el("button", {
-        type: "button",
-        class: "btn btn-sm",
-        onClick: () => openLayoutEditorModal({
-          image: cur.imagePath || "",
-          remoteImageUrl: cur.imageUrl || "",
-          prompt: String(cur.promptZh || cur.prompt || cur.rawText || "").trim(),
-        }, null, { stacked: true }),
-      }, "📐 提取图型") : null,
-      cur.publishedUrl ? el("button", { type: "button", class: "btn", onClick: () => openURL(cur.publishedUrl) }, "查看社区页 ↗") : null,
-      el("button", { type: "button", class: "btn", onClick: closeModal }, "关闭"),
-    ].filter(Boolean));
+    const deleteBtn = el("button", {
+      type: "button",
+      class: "btn btn-danger",
+      style: { marginRight: "auto" },
+      onClick: async () => {
+        try {
+          await api("DELETE", `/api/inspirations/${encodeURIComponent(cur.id)}`);
+          closeModal();
+          toast("已从灵感库删除");
+          onChanged?.();
+        } catch (e) { toast(e.message); }
+      },
+    }, "删除");
+    const footerBtns = isEditing
+      ? [deleteBtn, ...(rightCol._editFooterBtns || [])]
+      : [
+          deleteBtn,
+          hasAnyImg ? el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            onClick: () => openStyleEditorModal({
+              image: cur.imagePath || "",
+              remoteImageUrl: cur.imageUrl || "",
+              prompt: String(cur.promptZh || cur.prompt || cur.rawText || "").trim(),
+            }, null, { stacked: true }),
+          }, "🎨 提取画风") : null,
+          hasAnyImg ? el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            onClick: () => openLayoutEditorModal({
+              image: cur.imagePath || "",
+              remoteImageUrl: cur.imageUrl || "",
+              prompt: String(cur.promptZh || cur.prompt || cur.rawText || "").trim(),
+            }, null, { stacked: true }),
+          }, "📐 提取图型") : null,
+          cur.publishedUrl ? el("button", { type: "button", class: "btn", onClick: () => openURL(cur.publishedUrl) }, "查看社区页 ↗") : null,
+          el("button", { type: "button", class: "btn", onClick: closeModal }, "关闭"),
+        ].filter(Boolean);
+    showModal(isEditing ? "编辑灵感" : "灵感详情", body, footerBtns);
+
+    if (isEditing && editFocusEl) {
+      requestAnimationFrame(() => editFocusEl?.focus?.());
+    }
   };
 
   renderModal();
@@ -2721,7 +3056,18 @@ async function renderVaultTab(stage, ctx, onMeta, initialRes = null) {
                   type: "button",
                   class: "btn btn-sm btn-primary",
                   onClick: () => openShareInspirationModal(item, ctx, loadVault),
-                }, item.publishedId ? "已分享" : "☁ 分享赚积分")
+                }, item.publishedId ? "已分享" : "☁ 分享赚积分"),
+            el("button", {
+              type: "button",
+              class: "btn btn-sm insp-card-edit-btn",
+              dataset: { role: "card-edit", id: item.id },
+              title: "编辑提示词与详情",
+              "aria-label": `编辑 ${item.title || "灵感"}`,
+              onClick: (e) => {
+                e.stopPropagation();
+                openLocalInspirationDetail(item, ctx, loadVault, latestRes.folders || [], { startEditing: true, focusField: "prompt" });
+              },
+            }, "✎")
           );
 
       let vaultSocialBar = null;
