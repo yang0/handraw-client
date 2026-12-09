@@ -201,7 +201,7 @@ export function markdownToXArticleHtml(markdown, inlineItems) {
       flushList();
       continue; // Title goes into dedicated Article Title box
     }
-    if (/^([-*_])\1{2,}$/.test(line)) {
+    if (/^(?:[-*_—]\s*){3,}$/.test(line)) {
       flushList();
       dividerCount += 1;
       blocks.push(`<p>HANDRAW_DIVIDER_${dividerCount}_SLOT</p>`);
@@ -1100,11 +1100,22 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
             }
             return null;
           };
-          const getAtomicKeys = (draftNode) => {
+          const getAllBlockKeys = (draftNode) => {
             if (!draftNode?.props?.editorState) return [];
             const keys = [];
-            draftNode.props.editorState.getCurrentContent().getBlockMap().forEach((blk, key) => {
-              if (blk.getType() === "atomic") keys.push(key);
+            draftNode.props.editorState.getCurrentContent().getBlockMap().forEach((_blk, key) => {
+              keys.push(key);
+            });
+            return keys;
+          };
+          const getSeparatorBlockKeys = () => {
+            const root = document.querySelector('.DraftEditor-editorContainer [data-contents="true"]') || document;
+            const keys = [];
+            root.querySelectorAll('[role="separator"], hr').forEach((sep) => {
+              const blk = sep.closest('[data-block="true"]');
+              const off = blk?.getAttribute("data-offset-key") || "";
+              const k = off.split("-")[0];
+              if (k) keys.push(k);
             });
             return keys;
           };
@@ -1171,7 +1182,9 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
             await sleepMs(80);
           } catch {}
 
-          const beforeAtomic = new Set(getAtomicKeys(findDraftNode(findEditor()) || draftNode));
+          const liveBeforeDraft = findDraftNode(findEditor()) || draftNode;
+          const beforeAllKeys = new Set(getAllBlockKeys(liveBeforeDraft));
+          const beforeSepKeys = new Set(getSeparatorBlockKeys());
           const insertBtn =
             [...document.querySelectorAll('button[aria-label="添加媒体内容"], button[aria-label="Insert media"], button[aria-label="Insert"], button[aria-label="插入"]')].find(isVis) ||
             [...document.querySelectorAll('button, [role="button"]')].find((el) => isVis(el) && /^(Insert|插入|添加媒体内容)$/i.test((el.innerText || el.getAttribute("aria-label") || "").trim()));
@@ -1190,12 +1203,24 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
             }
             if (dividerItem) {
               dividerItem.click();
-              const addDeadline = Date.now() + 2500;
+              const addDeadline = Date.now() + 3000;
               while (Date.now() < addDeadline) {
                 const liveDraft = findDraftNode(findEditor()) || draftNode;
-                const added = getAtomicKeys(liveDraft).find((k) => !beforeAtomic.has(k));
-                if (added) {
-                  newDividerKey = added;
+                const addedSep = getSeparatorBlockKeys().find((k) => !beforeSepKeys.has(k));
+                if (addedSep) {
+                  newDividerKey = addedSep;
+                  draftNode = liveDraft;
+                  break;
+                }
+                const liveBm = liveDraft?.props?.editorState?.getCurrentContent?.()?.getBlockMap?.();
+                const addedBlock = getAllBlockKeys(liveDraft).find((k) => {
+                  if (beforeAllKeys.has(k)) return false;
+                  const b = liveBm?.get?.(k);
+                  const bt = b?.getType?.() || "";
+                  return bt === "atomic" || bt === "divider" || bt === "separator" || !(b?.getText?.() || "").trim();
+                });
+                if (addedBlock) {
+                  newDividerKey = addedBlock;
                   draftNode = liveDraft;
                   break;
                 }
