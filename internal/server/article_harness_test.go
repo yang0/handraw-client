@@ -204,3 +204,50 @@ func TestArticleHarnessRulesContextAutoRouteAndInitAgents(t *testing.T) {
 		t.Fatalf("expected CLAUDE.md fallback, got %+v", claudeRules)
 	}
 }
+
+func TestArticleWriteSanitizesHallucinatedImages(t *testing.T) {
+	vaultDir := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(vaultDir, "assets"), 0o755)
+	_ = os.WriteFile(filepath.Join(vaultDir, "assets", "real-shot.png"), []byte("png"), 0o644)
+
+	ctxRefs := []workspaceContextRef{
+		{Path: "素材/参考.md", Kind: "file", Content: "真实引用图：https://cdn.example.com/real-from-ref.png"},
+	}
+	draft := strings.Join([]string{
+		"# 教程",
+		"",
+		"![手绘图注桌面悬浮球](assets/fake-ball.png)",
+		"",
+		"![[不存在的图.png]]",
+		"",
+		"![占位网络图](https://example.com/hallucinated.png)",
+		"",
+		"![真实本地图](assets/real-shot.png)",
+		"",
+		"![真实参考图](https://cdn.example.com/real-from-ref.png)",
+		"",
+		"```markdown",
+		"![代码块示例](assets/example-only.png)",
+		"```",
+	}, "\n")
+
+	out := sanitizeHallucinatedImages(draft, vaultDir, "公众号/教程.md", "", "", ctxRefs)
+	if strings.Contains(out, "fake-ball.png") || !strings.Contains(out, "> 📷 建议配图：手绘图注桌面悬浮球") {
+		t.Fatalf("expected hallucinated local image downgraded to cue, got:\n%s", out)
+	}
+	if strings.Contains(out, "![[不存在的图.png]]") || !strings.Contains(out, "> 📷 建议配图：不存在的图") {
+		t.Fatalf("expected hallucinated wikilink image downgraded to cue, got:\n%s", out)
+	}
+	if strings.Contains(out, "hallucinated.png") || !strings.Contains(out, "> 📷 建议配图：占位网络图") {
+		t.Fatalf("expected hallucinated remote URL downgraded to cue, got:\n%s", out)
+	}
+	if !strings.Contains(out, "![真实本地图](assets/real-shot.png)") {
+		t.Fatalf("expected real vault image preserved, got:\n%s", out)
+	}
+	if !strings.Contains(out, "![真实参考图](https://cdn.example.com/real-from-ref.png)") {
+		t.Fatalf("expected image URL from @context preserved, got:\n%s", out)
+	}
+	if !strings.Contains(out, "![代码块示例](assets/example-only.png)") {
+		t.Fatalf("expected fenced code block left untouched, got:\n%s", out)
+	}
+}

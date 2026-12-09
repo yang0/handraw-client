@@ -353,6 +353,7 @@ B. 正常成稿或基于历史大纲/初稿继续迭代时，请返回完整新�
 
 写作要求：
 - 开头直入主题或具象场景，避免空泛的“随着时代发展”“总而言之”等 AI 套话。
+- 严禁虚构或编造不存在的图片路径或链接（如 ![描述](xxx.png)、![描述](assets/...)、![描述](https://example.com/...)），否则页面会出现裂图！仅可原样保留参考素材或原文中真实存在的图片路径；若需建议配图或截图位置，请写成普通文字提示（如「> 📷 建议配图：…」），留待用户点击底部「规划配图」生成或手动插图。
 - 如果对话历史中已有确认过的大纲，请忠实按大纲结构展开并充实细节与案例。
 - 如果对话历史中已有上一版新稿且用户提出局部/风格调整，请保留其余满意部分并针对性迭代完整新稿。`)
 
@@ -389,9 +390,10 @@ B. 正常成稿或基于历史大纲/初稿继续迭代时，请返回完整新�
 		if strings.TrimSpace(parsed.content) == "" {
 			return nil, bad("AI 返回的新稿内容为空，请重试或换个文本模型")
 		}
+		sanitizedContent := sanitizeHallucinatedImages(parsed.content, vaultDir, req.ActiveFile, content, cleanedInstruction, contextRefs)
 		cleanTitle := strings.TrimSpace(strings.TrimLeft(parsed.title, "# \t"))
 		if cleanTitle == "" {
-			cleanTitle = extractMarkdownTitle(parsed.content, "未命名新文章.md")
+			cleanTitle = extractMarkdownTitle(sanitizedContent, "未命名新文章.md")
 		}
 		sum := strings.TrimSpace(parsed.summary)
 		if sum == "" || sum == "已完成文章修改" {
@@ -401,7 +403,7 @@ B. 正常成稿或基于历史大纲/初稿继续迭代时，请返回完整新�
 			"ok":         true,
 			"mode":       "write",
 			"title":      cleanTitle,
-			"content":    parsed.content,
+			"content":    sanitizedContent,
 			"summary":    sum,
 			"usedSkills": usedSkills,
 		}
@@ -614,7 +616,7 @@ D. 如果用户明确要求另写一篇**全新文章**（例如「帮我写一�
   "summary": "1~2 句话说明新稿切入角度与结构亮点"
 }`
 	}
-	baseSysPrompt += "\n\n要求：修改当前文章时忠实保留原文核心事实、数据、专有名词与已有配图链接（如 ![...](assets/...)），除非用户明确要求删改。"
+	baseSysPrompt += "\n\n要求：修改当前文章时忠实保留原文核心事实、数据、专有名词与已有配图链接（如 ![...](assets/...)）；新建文章或补充内容时严禁虚构不存在的图片路径或 URL，如需建议配图位置请用「> 📷 建议配图：…」文字提示。"
 	sysPrompt := decorateSys(baseSysPrompt)
 
 	var userMsg strings.Builder
@@ -664,9 +666,10 @@ D. 如果用户明确要求另写一篇**全新文章**（例如「帮我写一�
 		}), chatRes), nil
 	}
 	if mode == "auto" && strings.EqualFold(parsed.action, "create") && strings.TrimSpace(parsed.content) != "" {
+		sanitizedContent := sanitizeHallucinatedImages(parsed.content, vaultDir, req.ActiveFile, content, cleanedInstruction, contextRefs)
 		cleanTitle := strings.TrimSpace(strings.TrimLeft(parsed.title, "# \t"))
 		if cleanTitle == "" {
-			cleanTitle = extractMarkdownTitle(parsed.content, "未命名新文章.md")
+			cleanTitle = extractMarkdownTitle(sanitizedContent, "未命名新文章.md")
 		}
 		sum := strings.TrimSpace(parsed.summary)
 		if sum == "" || sum == "已完成文章修改" {
@@ -676,7 +679,7 @@ D. 如果用户明确要求另写一篇**全新文章**（例如「帮我写一�
 			"ok":         true,
 			"mode":       "write",
 			"title":      cleanTitle,
-			"content":    parsed.content,
+			"content":    sanitizedContent,
 			"summary":    sum,
 			"usedSkills": usedSkills,
 		}

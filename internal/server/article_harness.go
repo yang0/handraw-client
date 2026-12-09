@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -733,4 +734,171 @@ func sanitizeSuggestedArticlePath(raw, fallbackTitle string) string {
 		joined += ".md"
 	}
 	return joined
+}
+
+var (
+	reMDImageInline   = regexp.MustCompile(`!\[([^\]]*)\]\(([^)\r\n]+)\)`)
+	reWikiEmbedInline = regexp.MustCompile(`!\[\[([^\[\]\r\n]+)\]\]`)
+)
+
+// sanitizeHallucinatedImages downgrades AI-invented Markdown/wikilink image references whose target
+// neither exists in the active vault nor appears in the user's source/context into clean editorial
+// illustration cues (`> 📷 建议配图：...`), preventing broken attachment placeholders (#422).
+func sanitizeHallucinatedImages(md, vaultDir, activeFile, originalContent, instruction string, contextRefs []workspaceContextRef) string {
+	text := strings.ReplaceAll(md, "\r\n", "\n")
+	if !strings.Contains(text, "![") {
+		return text
+	}
+
+	knownText := originalContent + "\n" + instruction
+	refDirs := make([]string, 0, len(contextRefs)+2)
+	if activeFile != "" {
+		if d := filepath.ToSlash(filepath.Dir(filepath.FromSlash(activeFile))); d != "." && d != "" {
+			refDirs = append(refDirs, d)
+		}
+	}
+	for _, ref := range contextRefs {
+		knownText += "\n" + ref.Content
+		d := strings.TrimSuffix(ref.Path, "/")
+		if ref.Kind == "file" {
+			d = filepath.ToSlash(filepath.Dir(filepath.FromSlash(d)))
+		}
+		if d != "." && d != "" {
+			refDirs = append(refDirs, d)
+		}
+	}
+
+	vaultFileExists := func(rawRel string) bool {
+		if strings.TrimSpace(vaultDir) == "" {
+			return false
+		}
+		clean := strings.TrimSpace(strings.ReplaceAll(rawRel, "\\", "/"))
+		if clean == "" || strings.Contains(clean, ":") || strings.HasPrefix(clean, "/") {
+			return false
+		}
+		if idx := strings.IndexAny(clean, "?#"); idx >= 0 {
+			clean = clean[:idx]
+		}
+		if clean == "" {
+			return false
+		}
+		cands := []string{clean}
+		for _, d := range refDirs {
+			cands = append(cands, d+"/"+clean)
+		}
+		if !strings.Contains(clean, "/") {
+			cands = append(cands, "assets/"+clean)
+			for _, d := range refDirs {
+				cands = append(cands, d+"/assets/"+clean)
+			}
+		}
+		for _, cand := range cands {
+			if abs, _, err := resolveVaultRelPathWithOpts(vaultDir, cand, false, true); err == nil {
+				if info, stErr := os.Stat(abs); stErr == nil && !info.IsDir() {
+					return true
+				}
+			}
+		}
+		return false
+	}
+
+	isKnownOrValidTarget := func(target string) bool {
+		t := strings.TrimSpace(target)
+		if t == "" {
+			return false
+		}
+		// Strip optional markdown title: `path/to/img.png "title"`
+		if sp := strings.IndexAny(t, " \t"); sp > 0 && !strings.HasPrefix(t, "<") {
+			t = strings.TrimSpace(t[:sp])
+		}
+		t = strings.Trim(t, "<>")
+		if t == "" {
+			return false
+		}
+		if strings.Contains(knownText, t) {
+			return true
+		}
+		low := strings.ToLower(t)
+		if strings.HasPrefix(low, "http://") || strings.HasPrefix(low, "https://") || strings.HasPrefix(low, "data:") {
+			return false
+		}
+		return vaultFileExists(t)
+	}
+
+	makeCue := func(label string) string {
+		clean := strings.TrimSpace(label)
+		if clean == "" {
+			clean = "此处可补充配图或实操截图"
+		}
+		return "> 📷 建议配图：" + clean
+	}
+
+	lines := strings.Split(text, "\n")
+	inFence := false
+	fenceChar := byte(0)
+	for i, ln := range lines {
+		trimmed := strings.TrimSpace(ln)
+		if len(trimmed) >= 3 && (strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~")) {
+			ch := trimmed[0]
+			if !inFence {
+				inFence = true
+				fenceChar = ch
+			} else if ch == fenceChar {
+				inFence = false
+			}
+			continue
+		}
+		if inFence || !strings.Contains(ln, "![") {
+			continue
+		}
+		next := reWikiEmbedInline.ReplaceAllStringFunc(ln, func(tok string) string {
+			inner := tok[3 : len(tok)-2]
+			target := inner
+			alias := ""
+			if pipe := strings.Index(inner, "|"); pipe >= 0 {
+				target = strings.TrimSpace(inner[:pipe])
+				alias = strings.TrimSpace(inner[pipe+1:])
+			}
+			if hash := strings.Index(target, "#"); hash >= 0 {
+				target = strings.TrimSpace(target[:hash])
+			}
+			if isKnownOrValidTarget(target) {
+				return tok
+			}
+			label := alias
+			if label == "" || strings.Contains(label, "×") || isNumericString(label) {
+				label = strings.TrimSuffix(filepath.Base(target), filepath.Ext(target))
+			}
+			return makeCue(label)
+		})
+		next = reMDImageInline.ReplaceAllStringFunc(next, func(tok string) string {
+			m := reMDImageInline.FindStringSubmatch(tok)
+			if len(m) < 3 {
+				return tok
+			}
+			alt, href := m[1], m[2]
+			if isKnownOrValidTarget(href) {
+				return tok
+			}
+			label := strings.TrimSpace(alt)
+			if label == "" {
+				label = strings.TrimSuffix(filepath.Base(strings.TrimSpace(href)), filepath.Ext(strings.TrimSpace(href)))
+			}
+			return makeCue(label)
+		})
+		lines[i] = next
+	}
+	return strings.Join(lines, "\n")
+}
+
+func isNumericString(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
