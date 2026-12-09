@@ -784,10 +784,13 @@ export async function renderArticle(root, ctx, params = {}) {
   let draggingVaultNode = null;
   let dragAutoExpandTimer = null;
   let dragAutoExpandPath = "";
+  let pointerDragState = null;
+  let dragGhostEl = null;
+  let suppressVaultClickUntil = 0;
 
   function canDropVaultNode(src, targetDirPath) {
-    if (!src || !src.path) return false;
-    const dst = String(targetDirPath || "");
+    if (!src || !src.path || targetDirPath === null || targetDirPath === undefined) return false;
+    const dst = String(targetDirPath);
     const curParent = parentDirOf(src.path);
     if (curParent === dst) return false;
     if (src.isDir) {
@@ -803,6 +806,11 @@ export async function renderArticle(root, ctx, params = {}) {
       dragAutoExpandTimer = null;
     }
     dragAutoExpandPath = "";
+    if (dragGhostEl) {
+      dragGhostEl.remove();
+      dragGhostEl = null;
+    }
+    document.body.classList.remove("is-vault-dragging");
     rootDropZone.classList.add("hidden");
     rootDropZone.classList.remove("is-drop-target");
     treeBox.classList.remove("is-root-drop-over");
@@ -815,6 +823,7 @@ export async function renderArticle(root, ctx, params = {}) {
     treeBox.querySelectorAll(".is-drop-target").forEach((n) => n.classList.remove("is-drop-target"));
     rootDropZone.classList.remove("is-drop-target");
     treeBox.classList.remove("is-root-drop-over");
+    if (targetDirPath === null || targetDirPath === undefined) return;
     if (!targetDirPath) {
       rootDropZone.classList.add("is-drop-target");
       treeBox.classList.add("is-root-drop-over");
@@ -845,6 +854,13 @@ export async function renderArticle(root, ctx, params = {}) {
       expandedDirs.add(dirPath);
       persistExpanded();
       renderSidebar();
+      if (draggingVaultNode) {
+        const selAttr = draggingVaultNode.isDir
+          ? `.ic-vault-dir-wrap[data-dir-path="${CSS.escape(draggingVaultNode.path)}"]`
+          : `.ic-vault-file-wrap[data-file-path="${CSS.escape(draggingVaultNode.path)}"]`;
+        const freshSrc = treeBox.querySelector(selAttr);
+        if (freshSrc) freshSrc.classList.add("is-dragging");
+      }
       highlightDropDir(dirPath);
     }, 550);
   }
@@ -945,44 +961,153 @@ export async function renderArticle(root, ctx, params = {}) {
     }
   }
 
-  rootDropZone.addEventListener("dragover", (e) => {
-    if (!canDropVaultNode(draggingVaultNode, "")) return;
-    e.preventDefault();
-    e.dataTransfer.dropEffect = "move";
-    highlightDropDir("");
-  });
-  rootDropZone.addEventListener("dragleave", (e) => {
-    if (!rootDropZone.contains(e.relatedTarget)) {
-      rootDropZone.classList.remove("is-drop-target");
-    }
-  });
-  rootDropZone.addEventListener("drop", async (e) => {
-    e.preventDefault();
-    const src = draggingVaultNode;
+  // Pointer-based drag-and-drop for vault sidebar (#448): immune to <button> drag-swallowing
+  // and Wails WebView2 native DnD interception on Windows/macOS.
+  function stopVaultPointerDrag(commitDrop) {
+    const st = pointerDragState;
+    if (!st) return;
+    pointerDragState = null;
+    window.removeEventListener("pointermove", onVaultPointerMove, true);
+    window.removeEventListener("pointerup", onVaultPointerUp, true);
+    window.removeEventListener("pointercancel", onVaultPointerCancel, true);
+    window.removeEventListener("keydown", onVaultDragKeydown, true);
+    const src = st.src;
+    const wasActive = st.active;
+    const targetDir = st.targetDir;
     draggingVaultNode = null;
     clearVaultDragUI();
-    if (src) await moveVaultNodeToDir(src, "");
+    if (wasActive) {
+      suppressVaultClickUntil = Date.now() + 280;
+      if (commitDrop && targetDir !== null && canDropVaultNode(src, targetDir)) {
+        moveVaultNodeToDir(src, targetDir);
+      }
+    }
+  }
+
+  function onVaultDragKeydown(e) {
+    if (e.key === "Escape" && pointerDragState) {
+      e.preventDefault();
+      stopVaultPointerDrag(false);
+    }
+  }
+
+  function onVaultPointerMove(e) {
+    const st = pointerDragState;
+    if (!st) return;
+    if (!st.active) {
+      const dist = Math.hypot(e.clientX - st.startX, e.clientY - st.startY);
+      if (dist < 6) return;
+      st.active = true;
+      draggingVaultNode = st.src;
+      document.body.classList.add("is-vault-dragging");
+      if (st.sourceEl && st.sourceEl.isConnected) st.sourceEl.classList.add("is-dragging");
+      if (parentDirOf(st.src.path) !== "") rootDropZone.classList.remove("hidden");
+      const ico = st.src.isDir ? "📁" : vaultFileKindIcon(st.src.kind);
+      dragGhostEl = el("div", { class: "ic-vault-drag-ghost" },
+        el("span", { class: "ic-vault-drag-ghost-name" }, `${ico} ${st.src.name}`),
+        el("span", { class: "ic-vault-drag-ghost-dest" }, "")
+      );
+      document.body.appendChild(dragGhostEl);
+    }
+    e.preventDefault();
+    if (dragGhostEl) {
+      dragGhostEl.style.transform = `translate3d(${Math.round(e.clientX + 14)}px, ${Math.round(e.clientY + 12)}px, 0)`;
+    }
+    // Gentle edge auto-scroll inside treeBox while dragging.
+    const tbRect = treeBox.getBoundingClientRect();
+    if (e.clientX >= tbRect.left && e.clientX <= tbRect.right) {
+      if (e.clientY >= tbRect.top && e.clientY < tbRect.top + 32) {
+        treeBox.scrollTop = Math.max(0, treeBox.scrollTop - 10);
+      } else if (e.clientY <= tbRect.bottom && e.clientY > tbRect.bottom - 32) {
+        treeBox.scrollTop += 10;
+      }
+    }
+    const hit = document.elementFromPoint(e.clientX, e.clientY);
+    let candDir = null;
+    let directDirHover = false;
+    if (hit) {
+      if (hit.closest(".ic-vault-root-drop")) {
+        candDir = "";
+      } else {
+        const dirEl = hit.closest(".ic-vault-dir-wrap[data-dir-path]");
+        if (dirEl && treeBox.contains(dirEl)) {
+          candDir = dirEl.getAttribute("data-dir-path") || "";
+          directDirHover = true;
+        } else {
+          const fileEl = hit.closest(".ic-vault-file-wrap[data-file-path]");
+          if (fileEl && treeBox.contains(fileEl)) {
+            candDir = parentDirOf(fileEl.getAttribute("data-file-path") || "");
+          } else if (hit === treeBox || hit.closest(".ic-vault-tree-empty")) {
+            candDir = "";
+          }
+        }
+      }
+    }
+    const destSpan = dragGhostEl?.querySelector(".ic-vault-drag-ghost-dest");
+    if (candDir !== null && canDropVaultNode(st.src, candDir)) {
+      st.targetDir = candDir;
+      highlightDropDir(candDir);
+      if (directDirHover && candDir) scheduleAutoExpandDir(candDir);
+      else scheduleAutoExpandDir("");
+      if (destSpan) destSpan.textContent = ` → ${candDir || "根目录"}`;
+    } else {
+      st.targetDir = null;
+      highlightDropDir(null);
+      scheduleAutoExpandDir("");
+      if (destSpan) destSpan.textContent = "";
+    }
+  }
+
+  function onVaultPointerUp() {
+    stopVaultPointerDrag(true);
+  }
+
+  function onVaultPointerCancel() {
+    stopVaultPointerDrag(false);
+  }
+
+  treeBox.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+    if (e.target.closest(".ic-vault-file-del, .ic-vault-dir-add")) return;
+    const fileEl = e.target.closest(".ic-vault-file-wrap[data-file-path]");
+    const dirEl = fileEl ? null : e.target.closest(".ic-vault-dir-wrap[data-dir-path]");
+    if (!fileEl && !dirEl) return;
+    const src = fileEl
+      ? {
+          path: fileEl.getAttribute("data-file-path") || "",
+          kind: fileEl.getAttribute("data-file-kind") || "markdown",
+          name: (fileEl.getAttribute("data-file-path") || "").split("/").pop() || "",
+          isDir: false,
+        }
+      : {
+          path: dirEl.getAttribute("data-dir-path") || "",
+          kind: "dir",
+          name: (dirEl.getAttribute("data-dir-path") || "").split("/").pop() || "",
+          isDir: true,
+        };
+    if (!src.path) return;
+    pointerDragState = {
+      src,
+      sourceEl: fileEl || dirEl,
+      startX: e.clientX,
+      startY: e.clientY,
+      active: false,
+      targetDir: null,
+    };
+    window.addEventListener("pointermove", onVaultPointerMove, true);
+    window.addEventListener("pointerup", onVaultPointerUp, true);
+    window.addEventListener("pointercancel", onVaultPointerCancel, true);
+    window.addEventListener("keydown", onVaultDragKeydown, true);
   });
 
-  treeBox.addEventListener("dragover", (e) => {
-    if (!draggingVaultNode) return;
-    if (e.target === treeBox || e.target.closest(".ic-vault-tree-empty")) {
-      if (!canDropVaultNode(draggingVaultNode, "")) return;
+  treeBox.addEventListener("click", (e) => {
+    if (Date.now() < suppressVaultClickUntil) {
       e.preventDefault();
-      e.dataTransfer.dropEffect = "move";
-      highlightDropDir("");
+      e.stopPropagation();
+      return;
     }
-  });
-  treeBox.addEventListener("drop", async (e) => {
-    if (!draggingVaultNode) return;
-    if (e.target === treeBox || e.target.closest(".ic-vault-tree-empty")) {
-      e.preventDefault();
-      const src = draggingVaultNode;
-      draggingVaultNode = null;
-      clearVaultDragUI();
-      if (src) await moveVaultNodeToDir(src, "");
-    }
-  });
+  }, true);
+
   treeBox.addEventListener("click", (e) => {
     if (e.target === treeBox && state.selectedDir) {
       state.selectedDir = "";
@@ -6272,43 +6397,6 @@ export async function renderArticle(root, ctx, params = {}) {
         const dirWrap = el("div", {
           class: "ic-vault-dir-wrap" + (isSelected ? " is-selected" : "") + (isDotNode ? " is-hidden-dot" : ""),
           "data-dir-path": node.path,
-          draggable: true,
-        });
-        dirWrap.addEventListener("dragstart", (e) => {
-          draggingVaultNode = { path: node.path, kind: "dir", name: node.name, isDir: true };
-          e.dataTransfer.effectAllowed = "move";
-          try {
-            e.dataTransfer.setData("application/x-handraw-vault-node", JSON.stringify(draggingVaultNode));
-            e.dataTransfer.setData("text/plain", node.path);
-          } catch {}
-          dirWrap.classList.add("is-dragging");
-          if (parentDirOf(node.path) !== "") rootDropZone.classList.remove("hidden");
-        });
-        dirWrap.addEventListener("dragend", () => {
-          draggingVaultNode = null;
-          clearVaultDragUI();
-        });
-        dirWrap.addEventListener("dragover", (e) => {
-          if (!canDropVaultNode(draggingVaultNode, node.path)) return;
-          e.preventDefault();
-          e.stopPropagation();
-          e.dataTransfer.dropEffect = "move";
-          highlightDropDir(node.path);
-          scheduleAutoExpandDir(node.path);
-        });
-        dirWrap.addEventListener("dragleave", (e) => {
-          if (!dirWrap.contains(e.relatedTarget)) {
-            dirWrap.classList.remove("is-drop-target");
-          }
-        });
-        dirWrap.addEventListener("drop", async (e) => {
-          if (!canDropVaultNode(draggingVaultNode, node.path)) return;
-          e.preventDefault();
-          e.stopPropagation();
-          const src = draggingVaultNode;
-          draggingVaultNode = null;
-          clearVaultDragUI();
-          if (src) await moveVaultNodeToDir(src, node.path);
         });
         const dirBtn = el("button", {
           type: "button",
@@ -6376,7 +6464,6 @@ export async function renderArticle(root, ctx, params = {}) {
         class: "ic-vault-file-wrap" + (isActive ? " is-active" : "") + (isCanvas ? " is-canvas" : "") + (isAsset ? ` is-asset is-asset-${nodeKind}` : "") + (isDotFile ? " is-hidden-dot" : ""),
         "data-file-path": node.path,
         "data-file-kind": nodeKind,
-        draggable: true,
       },
         el("button", {
           type: "button",
@@ -6416,38 +6503,6 @@ export async function renderArticle(root, ctx, params = {}) {
           },
         }, "×") : null
       );
-      row.addEventListener("dragstart", (e) => {
-        draggingVaultNode = { path: node.path, kind: nodeKind, name: node.name, isDir: false };
-        e.dataTransfer.effectAllowed = "move";
-        try {
-          e.dataTransfer.setData("application/x-handraw-vault-node", JSON.stringify(draggingVaultNode));
-          e.dataTransfer.setData("text/plain", node.path);
-        } catch {}
-        row.classList.add("is-dragging");
-        if (parentDirOf(node.path) !== "") rootDropZone.classList.remove("hidden");
-      });
-      row.addEventListener("dragend", () => {
-        draggingVaultNode = null;
-        clearVaultDragUI();
-      });
-      row.addEventListener("dragover", (e) => {
-        const targetDir = parentDirOf(node.path);
-        if (!canDropVaultNode(draggingVaultNode, targetDir)) return;
-        e.preventDefault();
-        e.stopPropagation();
-        e.dataTransfer.dropEffect = "move";
-        highlightDropDir(targetDir);
-      });
-      row.addEventListener("drop", async (e) => {
-        const targetDir = parentDirOf(node.path);
-        if (!canDropVaultNode(draggingVaultNode, targetDir)) return;
-        e.preventDefault();
-        e.stopPropagation();
-        const src = draggingVaultNode;
-        draggingVaultNode = null;
-        clearVaultDragUI();
-        if (src) await moveVaultNodeToDir(src, targetDir);
-      });
       row.addEventListener("contextmenu", (e) => {
         openTreeContextMenu(e, { kind: nodeKind, path: node.path, name: node.name }, row);
       });
@@ -8303,6 +8358,7 @@ export async function renderArticle(root, ctx, params = {}) {
     window.removeEventListener("blur", onWindowBlurFlush);
     document.removeEventListener("visibilitychange", onVisibilityFlush);
     window.removeEventListener("beforeunload", onBeforeUnloadFlush);
+    stopVaultPointerDrag(false);
     closeVaultPopover();
     closeTreeContextMenu();
     closeArticleContextMenu();

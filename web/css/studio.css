@@ -3018,6 +3018,37 @@ dialog.modal-picker .modal-body {
   box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 55%, transparent);
   border-radius: 7px;
 }
+body.is-vault-dragging,
+body.is-vault-dragging * {
+  user-select: none !important;
+  cursor: grabbing !important;
+}
+.ic-vault-drag-ghost {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 9999;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 300px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1.5px solid var(--accent);
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+  box-shadow: 0 8px 20px rgba(28, 25, 23, 0.18);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ic-vault-drag-ghost-dest {
+  color: var(--accent);
+  font-weight: 600;
+}
 .ic-vault-dir-wrap.is-selected .ic-vault-chevron {
   color: var(--accent);
 }
