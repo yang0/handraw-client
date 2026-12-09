@@ -1212,13 +1212,19 @@ func (s *Server) articleVaultRename(w http.ResponseWriter, r *http.Request) (any
 		return nil, bad("不能将文件夹移动到自身子目录内")
 	}
 
-	// Collect markdown paths inside directory before rename so we can migrate sidecar metadata.
+	// Collect markdown and non-markdown asset paths inside directory before rename so we can
+	// migrate sidecar metadata and rewrite relative image/media paths without broken links (#448).
 	var movedMDs []string
+	var movedNonMDs []string
 	if info.IsDir() {
 		_ = filepath.WalkDir(fromAbs, func(p string, d os.DirEntry, wErr error) error {
-			if wErr == nil && !d.IsDir() && isMarkdownExt(d.Name()) {
+			if wErr == nil && !d.IsDir() {
 				if rel, rErr := filepath.Rel(fromAbs, p); rErr == nil {
-					movedMDs = append(movedMDs, rel)
+					if isMarkdownExt(d.Name()) {
+						movedMDs = append(movedMDs, rel)
+					} else {
+						movedNonMDs = append(movedNonMDs, rel)
+					}
 				}
 			}
 			return nil
@@ -1231,6 +1237,7 @@ func (s *Server) articleVaultRename(w http.ResponseWriter, r *http.Request) (any
 		return nil, bad("重命名失败：" + err.Error())
 	}
 	var renamedPairs []renamedNotePair
+	var movedAssetPairs []renamedNotePair
 	if info.IsDir() {
 		for _, subRel := range movedMDs {
 			oldFile := filepath.Join(fromAbs, subRel)
@@ -1240,20 +1247,45 @@ func (s *Server) articleVaultRename(w http.ResponseWriter, r *http.Request) (any
 			s.migrateVaultMeta(oldFile, newFile, newSubRel)
 			renamedPairs = append(renamedPairs, renamedNotePair{OldRel: oldSubRel, NewRel: newSubRel})
 		}
+		for _, subRel := range movedNonMDs {
+			newSubRel := filepath.ToSlash(filepath.Join(toRel, subRel))
+			oldSubRel := filepath.ToSlash(filepath.Join(fromRel, subRel))
+			movedAssetPairs = append(movedAssetPairs, renamedNotePair{OldRel: oldSubRel, NewRel: newSubRel})
+		}
 	} else {
 		s.migrateVaultMeta(fromAbs, toAbs, toRel)
 		if isMarkdownExt(fromRel) && isMarkdownExt(toRel) {
 			renamedPairs = append(renamedPairs, renamedNotePair{OldRel: fromRel, NewRel: toRel})
+		} else {
+			movedAssetPairs = append(movedAssetPairs, renamedNotePair{OldRel: fromRel, NewRel: toRel})
 		}
 	}
+	allMovedPairs := make([]renamedNotePair, 0, len(renamedPairs)+len(movedAssetPairs))
+	allMovedPairs = append(allMovedPairs, renamedPairs...)
+	allMovedPairs = append(allMovedPairs, movedAssetPairs...)
+
+	updatedMediaCount, updatedMediaFiles := rewriteRelativeMediaInMovedNotes(dir, renamedPairs, allMovedPairs)
+	assetRefCount, assetRefFiles := rewriteVaultMediaLinksOnAssetMove(dir, movedAssetPairs)
+	updatedMediaCount += assetRefCount
 	updatedLinkFiles := rewriteVaultLinksOnRename(dir, renamedPairs)
+
+	seenUpdated := map[string]bool{}
+	updatedFiles := make([]string, 0, len(updatedMediaFiles)+len(assetRefFiles))
+	for _, f := range append(updatedMediaFiles, assetRefFiles...) {
+		if !seenUpdated[f] {
+			seenUpdated[f] = true
+			updatedFiles = append(updatedFiles, f)
+		}
+	}
 	return map[string]any{
-		"ok":               true,
-		"from":             fromRel,
-		"to":               toRel,
-		"name":             filepath.Base(toAbs),
-		"isDir":            info.IsDir(),
-		"updatedLinkFiles": updatedLinkFiles,
+		"ok":                true,
+		"from":              fromRel,
+		"to":                toRel,
+		"name":              filepath.Base(toAbs),
+		"isDir":             info.IsDir(),
+		"updatedLinkFiles":  updatedLinkFiles,
+		"updatedMediaCount": updatedMediaCount,
+		"updatedFiles":      updatedFiles,
 	}, nil
 }
 

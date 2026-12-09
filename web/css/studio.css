@@ -2983,6 +2983,41 @@ dialog.modal-picker .modal-body {
   background: color-mix(in srgb, var(--accent-soft) 62%, var(--paper));
   box-shadow: inset 2px 0 0 var(--accent);
 }
+/* Drag-and-drop article/folder move indicators (#448) */
+.ic-vault-dir-wrap.is-dragging,
+.ic-vault-file-wrap.is-dragging {
+  opacity: 0.45;
+}
+.ic-vault-dir-wrap.is-drop-target {
+  background: color-mix(in srgb, var(--accent-soft) 90%, var(--paper));
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+.ic-vault-root-drop {
+  flex: 0 0 auto;
+  margin: 0 0 4px;
+  padding: 6px 10px;
+  border-radius: 7px;
+  border: 1.5px dashed color-mix(in srgb, var(--accent) 45%, var(--line));
+  background: color-mix(in srgb, var(--accent-soft) 35%, var(--paper));
+  color: var(--ink-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  text-align: center;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+.ic-vault-root-drop.hidden {
+  display: none;
+}
+.ic-vault-root-drop.is-drop-target {
+  border-style: solid;
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent-soft) 85%, var(--paper));
+  color: var(--accent);
+}
+.ic-vault-tree.is-root-drop-over {
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 55%, transparent);
+  border-radius: 7px;
+}
 .ic-vault-dir-wrap.is-selected .ic-vault-chevron {
   color: var(--accent);
 }
