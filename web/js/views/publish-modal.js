@@ -944,7 +944,49 @@ export async function openPublishModal(opts = {}) {
     }
   };
 
-  submitBtn.addEventListener("click", () => runPublish(null));
+  const needsArticleCoverConfirm = () => {
+    if ((opts.source || "article") !== "article") return false;
+    if (typeof opts.hasCover === "boolean") return !opts.hasCover;
+    return media.length === 0 || !media.some((m) => m.role === "cover");
+  };
+
+  const confirmMissingCoverAndPublish = (overrideTargets = null) => {
+    if (!needsArticleCoverConfirm()) {
+      void runPublish(overrideTargets);
+      return;
+    }
+    const noMediaAtAll = media.length === 0;
+    const msgText = noMediaAtAll
+      ? "当前文章还没有配封面（也暂无任何配图），发布到公众号、X 或社区时将缺少封面展示。是否确定继续发布？"
+      : "当前文章还没有专门配封面（将临时使用正文首图作为默认封面）。是否确定继续发布？";
+    let confirmDlg = null;
+    const confirmBody = el("div", { class: "col", style: { gap: "8px" } },
+      el("p", { style: { margin: 0, fontSize: "13px", lineHeight: "1.6" } }, msgText)
+    );
+    confirmDlg = showStackedModal("⚠️ 文章还没有配封面", confirmBody, [
+      el("button", {
+        type: "button",
+        class: "btn",
+        onClick: () => {
+          confirmDlg?.close?.();
+          if (typeof opts.onAddCover === "function") {
+            closeModal();
+            opts.onAddCover();
+          }
+        },
+      }, typeof opts.onAddCover === "function" ? "去配封面" : "返回修改"),
+      el("button", {
+        type: "button",
+        class: "btn btn-primary",
+        onClick: () => {
+          confirmDlg?.close?.();
+          void runPublish(overrideTargets);
+        },
+      }, "确定发布"),
+    ]);
+  };
+
+  submitBtn.addEventListener("click", () => confirmMissingCoverAndPublish(null));
 
   const plainLen = Array.from(initPlain).length;
   const plainSnippet = plainLen > 0
@@ -957,11 +999,26 @@ export async function openPublishModal(opts = {}) {
     "外部平台仅写入草稿箱，绝不自动群发",
   ].filter(Boolean);
 
+  const missingCoverNotice = needsArticleCoverConfirm()
+    ? el("div", {
+        class: "badge",
+        style: {
+          alignSelf: "flex-start",
+          marginTop: "2px",
+          background: "color-mix(in srgb, #d97706 12%, var(--surface))",
+          borderColor: "color-mix(in srgb, #d97706 35%, var(--line))",
+          color: "#9a5404",
+          fontSize: "11.5px",
+        },
+      }, media.length === 0 ? "⚠️ 文章还没有配封面" : "⚠️ 尚未设置专门封面（将使用正文首图）")
+    : null;
+
   const body = el("div", { class: "col pub-modal-body", style: { gap: "10px" } },
     el("div", { class: "pub-summary-line" },
       el("strong", null, initTitle),
       plainSnippet ? el("div", { class: "pub-summary-preview muted" }, plainSnippet) : null,
-      el("span", { class: "muted", style: { fontSize: "11.5px" } }, summaryParts.join(" · "))
+      el("span", { class: "muted", style: { fontSize: "11.5px" } }, summaryParts.join(" · ")),
+      missingCoverNotice
     ),
     statusBar,
     dupWarnLine,

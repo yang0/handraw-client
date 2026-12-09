@@ -6620,6 +6620,12 @@ export async function renderArticle(root, ctx, params = {}) {
       markdown: mdWithSlots,
       plainText: state.content || "",
       media,
+      hasCover: doneSlots.some((sl) => sl.role === "cover"),
+      onAddCover: () => {
+        state.viewMode = lastEditorViewMode || "live";
+        renderStageMode();
+        openInsertImagePicker(null, "cover", "works");
+      },
       defaultTargets: ["handraw_web", "weixin", "x_article"],
       wechatTypeset: {
         defaultThemeId: pubOpts?.themeId || tsCfg.themeId,
