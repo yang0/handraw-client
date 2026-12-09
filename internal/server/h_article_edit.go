@@ -538,6 +538,7 @@ B. 正常成稿或基于历史大纲/初稿继续迭代时，请返回完整新�
 			SkillIDs:   activeIDs,
 			Messages:   msgs,
 			JSONMode:   false,
+			MaxTokens:  8192,
 			SessionKey: sessionKey,
 			WorkDir:    vaultDir,
 			ToolMode:   toolMode,
