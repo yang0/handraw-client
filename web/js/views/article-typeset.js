@@ -30,16 +30,53 @@ function writeAiHtmlCacheMap(cacheMap) {
   }
 }
 
-function loadPersistedAiHtmlState(articleKey) {
+function refreshLocalMediaUrlToken(rawUrl) {
+  const s = String(rawUrl || "").trim();
+  if (!s || !/^\/files\/(?:local|vault-asset|remote)\?/i.test(s)) return s;
+  const tok = String(getToken() || "").trim();
+  if (!tok) return s;
+  const qIdx = s.indexOf("?");
+  if (qIdx < 0) return s;
+  try {
+    const base = s.slice(0, qIdx);
+    const params = new URLSearchParams(s.slice(qIdx + 1));
+    params.set("t", tok);
+    return `${base}?${params.toString()}`;
+  } catch {
+    return s;
+  }
+}
+
+function refreshHtmlLocalMediaTokens(html) {
+  const raw = String(html || "");
+  if (!raw || !raw.includes("/files/")) return raw;
+  return raw.replace(/\/files\/(?:local|vault-asset|remote)\?[^"'\s<>)]+/gi, (m) => refreshLocalMediaUrlToken(m));
+}
+
+function refreshImageMapPreviewSrcs(imageMap, activeFile = "") {
+  if (!Array.isArray(imageMap)) return [];
+  return imageMap.map((item) => {
+    if (!item || typeof item !== "object") return item;
+    const rawPath = String(item.rawPath || "").trim();
+    const previewSrc = rawPath
+      ? resolveImgSrc(rawPath, activeFile, false)
+      : refreshLocalMediaUrlToken(item.previewSrc || "");
+    return { ...item, previewSrc };
+  });
+}
+
+function loadPersistedAiHtmlState(articleKey, activeFile = "") {
   const key = String(articleKey || "").trim();
   if (!key) return null;
   const cacheMap = readAiHtmlCacheMap();
   const entry = cacheMap[key];
   if (!entry || typeof entry !== "object" || !String(entry.templateHtml || "").trim()) return null;
+  const effActiveFile = String(activeFile || entry.activeFile || (key.startsWith("unsaved|") ? "" : key)).trim();
   return {
     articleKey: key,
-    templateHtml: String(entry.templateHtml),
-    imageMap: Array.isArray(entry.imageMap) ? entry.imageMap : [],
+    activeFile: effActiveFile,
+    templateHtml: refreshHtmlLocalMediaTokens(String(entry.templateHtml)),
+    imageMap: refreshImageMapPreviewSrcs(entry.imageMap, effActiveFile),
     themeName: String(entry.themeName || "AI 定制排版"),
     summary: String(entry.summary || ""),
     skills: Array.isArray(entry.skills) ? entry.skills : [],
@@ -53,6 +90,7 @@ function savePersistedAiHtmlState(stateObj, usePreview = true) {
   if (!stateObj || !stateObj.articleKey || !String(stateObj.templateHtml || "").trim()) return;
   const cacheMap = readAiHtmlCacheMap();
   cacheMap[stateObj.articleKey] = {
+    activeFile: stateObj.activeFile || "",
     templateHtml: stateObj.templateHtml,
     imageMap: Array.isArray(stateObj.imageMap) ? stateObj.imageMap : [],
     themeName: stateObj.themeName || "AI 定制排版",
@@ -917,13 +955,14 @@ function applyThemeTokensToAiHtml(templateHtml, theme, cfg) {
 function hydrateAiHtmlForPreview(templateHtml, imageMap, theme, cfg) {
   const safeCfg = { ...DEFAULT_CFG, ...(cfg || {}) };
   const t = theme || TYPESET_THEMES[0];
-  let html = applyThemeTokensToAiHtml(templateHtml, t, safeCfg);
+  let html = refreshHtmlLocalMediaTokens(applyThemeTokensToAiHtml(templateHtml, t, safeCfg));
   (imageMap || []).forEach((item) => {
+    const src = refreshLocalMediaUrlToken(item.previewSrc || "");
     if (html.includes(item.token)) {
-      html = html.split(item.token).join(item.previewSrc);
-    } else if (item.previewSrc) {
+      html = html.split(item.token).join(src);
+    } else if (src) {
       // Auto-recover any image placeholder the LLM accidentally dropped so no image is ever lost.
-      html += `\n${figureHTML(item.previewSrc, item.alt || "", safeCfg, t)}`;
+      html += `\n${figureHTML(src, item.alt || "", safeCfg, t)}`;
     }
   });
   return html;
@@ -1067,7 +1106,7 @@ export function createArticleTypesetController(opts) {
   function syncAiHtmlCacheForCurrentArticle() {
     const key = currentArticleKey();
     if (aiHtmlState && aiHtmlState.articleKey === key) return;
-    const restored = loadPersistedAiHtmlState(key);
+    const restored = loadPersistedAiHtmlState(key, getActivePath?.() || "");
     if (restored && restored.templateHtml) {
       aiHtmlState = restored;
       useAiHtmlInPreview = restored.useAiHtmlInPreview !== false;
