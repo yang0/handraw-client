@@ -157,3 +157,120 @@ func TestArticleEditSelectionAdviseRunsLocalCommand(t *testing.T) {
 		t.Fatalf("expected vaultModified=true after run_command")
 	}
 }
+
+func TestEditFileDangerousCommandGuardAndNativeOpenAIToolCalls(t *testing.T) {
+	srv, _ := setupTestServer(t, "")
+	vault := t.TempDir()
+
+	// 1. edit_file surgical replacement + uniqueness check
+	if _, _, err := srv.localToolWriteFile(vault, "doc.md", "alpha\nbeta\nalpha\n", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := srv.localToolEditFile(vault, "doc.md", "alpha", "ALPHA", false); err == nil {
+		t.Fatalf("expected ambiguous edit_file to fail when replaceAll=false")
+	}
+	if _, cnt, err := srv.localToolEditFile(vault, "doc.md", "beta", "BETA", false); err != nil || cnt != 1 {
+		t.Fatalf("expected single edit_file match, got cnt=%d err=%v", cnt, err)
+	}
+	if _, cnt, err := srv.localToolEditFile(vault, "doc.md", "alpha", "ALPHA", true); err != nil || cnt != 2 {
+		t.Fatalf("expected replaceAll=true to replace 2 matches, got cnt=%d err=%v", cnt, err)
+	}
+
+	// 2. Dangerous command guard
+	for _, badCmd := range []string{"rm -rf /tmp/foo", "Remove-Item -Recurse -Force C:\\x", "git push --force", "git reset --hard HEAD~1"} {
+		if _, _, err := srv.localToolRunCommand(context.Background(), vault, badCmd, 10); err == nil {
+			t.Fatalf("expected dangerous command %q to be blocked", badCmd)
+		}
+	}
+
+	// 3. Native OpenAI tool_calls loop in POST /api/article/edit
+	var mu sync.Mutex
+	turn := 0
+	sawToolsParam := false
+	sawRoleTool := false
+	mockText := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Tools    []map[string]any `json:"tools"`
+			Messages []map[string]any `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		mu.Lock()
+		turn++
+		cur := turn
+		if len(req.Tools) > 0 {
+			sawToolsParam = true
+		}
+		for _, m := range req.Messages {
+			if m["role"] == "tool" && strings.Contains(asString(m["content"]), "BETA") {
+				sawRoleTool = true
+			}
+		}
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "application/json")
+		if cur == 1 {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{{
+					"finish_reason": "tool_calls",
+					"message": map[string]any{
+						"role":    "assistant",
+						"content": "",
+						"tool_calls": []map[string]any{{
+							"id":   "call_read_1",
+							"type": "function",
+							"function": map[string]any{
+								"name":      "read_file",
+								"arguments": `{"path":"doc.md"}`,
+							},
+						}},
+					},
+				}},
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{
+				"finish_reason": "stop",
+				"message": map[string]any{
+					"role":    "assistant",
+					"content": "读取完毕，文件内容包含 BETA。",
+				},
+			}},
+		})
+	}))
+	defer mockText.Close()
+
+	h := srv.Handler()
+	_ = doReq(t, h, srv.Token, http.MethodPost, "/api/article/vault/root", map[string]any{"dir": vault})
+	_ = doReq(t, h, srv.Token, http.MethodPost, "/api/providers", map[string]any{
+		"id": "mocknative437", "name": "MockNative437", "kind": "openai", "purpose": "text",
+		"baseUrl": mockText.URL + "/v1", "apiKey": "sk-native437", "enabled": true,
+		"models": []map[string]any{{"id": "native-model", "label": "Native Model"}},
+	})
+
+	rr := doReq(t, h, srv.Token, http.MethodPost, "/api/article/edit", map[string]any{
+		"title":        "原生工具测试",
+		"content":      "正文",
+		"instruction":  "读取 doc.md 内容",
+		"mode":         "advise",
+		"toolMode":     "workspace-write",
+		"traceId":      "trace-test-437",
+		"textModelRef": "mocknative437:native-model",
+	})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("POST /api/article/edit native tool_calls failed: %d %s", rr.Code, rr.Body.String())
+	}
+	if !sawToolsParam || !sawRoleTool {
+		t.Fatalf("expected native OpenAI tools + role=tool turn, got sawTools=%v sawRoleTool=%v", sawToolsParam, sawRoleTool)
+	}
+	var resp struct {
+		Reply         string                `json:"reply"`
+		ResearchSteps []harnessResearchStep `json:"researchSteps"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(resp.Reply, "BETA") || len(resp.ResearchSteps) != 1 || resp.ResearchSteps[0].Tool != "read_file" || !resp.ResearchSteps[0].OK {
+		t.Fatalf("unexpected native tool response: %+v", resp)
+	}
+}

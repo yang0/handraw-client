@@ -1358,15 +1358,17 @@ func ExtractTokenUsage(usage map[string]any) *TokenUsage {
 	}
 }
 
-// ChatOptions configures optional parameters for OpenAI-compatible /chat/completions calls (#401).
+// ChatOptions configures optional parameters for OpenAI-compatible /chat/completions calls (#401, #437).
 type ChatOptions struct {
 	JSONMode  bool
 	MaxTokens int
+	Tools     []ToolDef
 }
 
-// ChatResult holds the assistant text reply and completion finish reason (#401).
+// ChatResult holds the assistant text reply, optional native tool calls, and finish reason (#401, #437).
 type ChatResult struct {
 	Text         string
+	ToolCalls    []ToolCall
 	FinishReason string
 }
 
@@ -1385,6 +1387,10 @@ func ChatWithOptions(ctx context.Context, p Provider, model string, msgs []ChatM
 	}
 	if opts.MaxTokens > 0 {
 		body["max_tokens"] = opts.MaxTokens
+	}
+	if len(opts.Tools) > 0 {
+		body["tools"] = opts.Tools
+		body["tool_choice"] = "auto"
 	}
 	b, _ := json.Marshal(body)
 	c := &http.Client{Timeout: 3 * time.Minute}
@@ -1408,19 +1414,29 @@ func ChatWithOptions(ctx context.Context, p Provider, model string, msgs []ChatM
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 	if resp.StatusCode >= 400 {
-		// Some relays reject response_format or max_tokens (e.g. reasoning models expecting
-		// max_completion_tokens or lower caps); gracefully fall back instead of hard-failing (#401).
-		if (opts.JSONMode || opts.MaxTokens > 0) && (resp.StatusCode == 400 || resp.StatusCode == 422) {
+		// Some relays reject response_format, max_tokens, or tools (e.g. reasoning models expecting
+		// max_completion_tokens or relays without native function calling); gracefully degrade (#401, #437).
+		if (opts.JSONMode || opts.MaxTokens > 0 || len(opts.Tools) > 0) && (resp.StatusCode == 400 || resp.StatusCode == 422) {
 			low := strings.ToLower(string(data))
 			nextOpts := opts
-			if opts.MaxTokens > 0 && (strings.Contains(low, "max_tokens") || strings.Contains(low, "max_completion_tokens") || strings.Contains(low, "token")) {
+			changed := false
+			if len(opts.Tools) > 0 && (strings.Contains(low, "tool") || strings.Contains(low, "function")) {
+				nextOpts.Tools = nil
+				changed = true
+			} else if opts.MaxTokens > 0 && (strings.Contains(low, "max_tokens") || strings.Contains(low, "max_completion_tokens") || strings.Contains(low, "token")) {
 				nextOpts.MaxTokens = 0
+				changed = true
 			} else if opts.JSONMode {
 				nextOpts.JSONMode = false
-			} else {
+				changed = true
+			} else if len(opts.Tools) > 0 {
+				nextOpts.Tools = nil
+				changed = true
+			} else if opts.MaxTokens > 0 {
 				nextOpts.MaxTokens = 0
+				changed = true
 			}
-			if nextOpts != opts {
+			if changed {
 				return ChatWithOptions(ctx, p, model, msgs, nextOpts)
 			}
 		}
@@ -1430,8 +1446,9 @@ func ChatWithOptions(ctx context.Context, p Provider, model string, msgs []ChatM
 		Choices []struct {
 			FinishReason string `json:"finish_reason"`
 			Message      struct {
-				Content          any    `json:"content"`
-				ReasoningContent string `json:"reasoning_content"`
+				Content          any        `json:"content"`
+				ReasoningContent string     `json:"reasoning_content"`
+				ToolCalls        []ToolCall `json:"tool_calls"`
 			} `json:"message"`
 		} `json:"choices"`
 		Error struct {
@@ -1447,12 +1464,14 @@ func ChatWithOptions(ctx context.Context, p Provider, model string, msgs []ChatM
 		}
 		return ChatResult{}, errors.New("文字模型返回无法解析")
 	}
+	toolCalls := out.Choices[0].Message.ToolCalls
 	txt := extractContentText(out.Choices[0].Message.Content)
-	if strings.TrimSpace(txt) == "" && strings.TrimSpace(out.Choices[0].Message.ReasoningContent) != "" {
+	if len(toolCalls) == 0 && strings.TrimSpace(txt) == "" && strings.TrimSpace(out.Choices[0].Message.ReasoningContent) != "" {
 		txt = strings.TrimSpace(out.Choices[0].Message.ReasoningContent)
 	}
 	return ChatResult{
 		Text:         txt,
+		ToolCalls:    toolCalls,
 		FinishReason: strings.TrimSpace(out.Choices[0].FinishReason),
 	}, nil
 }

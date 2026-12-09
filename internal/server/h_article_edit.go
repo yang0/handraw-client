@@ -35,6 +35,7 @@ type articleEditRequest struct {
 	TextModelRef    string                   `json:"textModelRef"`
 	SessionKey      string                   `json:"sessionKey"`
 	ToolMode        string                   `json:"toolMode,omitempty"` // "read-only" | "workspace-write" (default) | "full-access" (#435)
+	TraceID         string                   `json:"traceId,omitempty"`  // client-generated correlation id for live SSE step stream (#437)
 }
 
 func attachChatMeta(out map[string]any, chatRes map[string]any) map[string]any {
@@ -91,6 +92,9 @@ func (s *Server) executeHostChatWithJSONFallback(ctx context.Context, req hostCh
 	}
 	if err != nil || !req.JSONMode || ctx.Err() != nil {
 		return res, err
+	}
+	if tcs, ok := res["toolCalls"].([]providers.ToolCall); ok && len(tcs) > 0 {
+		return res, nil
 	}
 
 	// Universal JSON truncation recovery (#401): if a structured JSON response hit max_tokens
@@ -234,6 +238,7 @@ func (s *Server) articleEdit(w http.ResponseWriter, r *http.Request) (any, error
 	tracker := &harnessResearchTracker{
 		VaultDir:       vaultDir,
 		ToolMode:       toolMode,
+		TraceID:        strings.TrimSpace(req.TraceID),
 		PreFetchedURLs: map[string]bool{},
 	}
 	preFetchedBlock := ""

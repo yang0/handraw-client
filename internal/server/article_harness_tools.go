@@ -29,13 +29,15 @@ const (
 var searchEndpointOverrideForTest string
 
 type harnessResearchStep struct {
-	Tool    string `json:"tool"` // "web_search" | "fetch_url" | "download_file"
-	Target  string `json:"target"`
-	Platform string `json:"platform,omitempty"`
-	Title   string `json:"title,omitempty"`
-	SavedAs string `json:"savedAs,omitempty"`
-	OK      bool   `json:"ok"`
-	Note    string `json:"note,omitempty"`
+	Tool      string `json:"tool"` // web_search | fetch_url | download_file | list_files | read_file | search_files | write_file | edit_file | run_command | mcp_call
+	Target    string `json:"target"`
+	Platform  string `json:"platform,omitempty"`
+	Title     string `json:"title,omitempty"`
+	SavedAs   string `json:"savedAs,omitempty"`
+	OK        bool   `json:"ok"`
+	Note      string `json:"note,omitempty"`
+	ElapsedMs int64  `json:"elapsedMs,omitempty"`
+	Preview   string `json:"preview,omitempty"`
 }
 
 type harnessDownloadedFile struct {
@@ -46,16 +48,19 @@ type harnessDownloadedFile struct {
 }
 
 type harnessToolCall struct {
-	Tool       string `json:"tool"`
-	Query      string `json:"query,omitempty"`
-	URL        string `json:"url,omitempty"`
-	SaveAs     string `json:"saveAs,omitempty"`
-	Path       string `json:"path,omitempty"`
-	Content    string `json:"content,omitempty"`
-	Append     bool   `json:"append,omitempty"`
-	StartLine  int    `json:"startLine,omitempty"`
-	EndLine    int    `json:"endLine,omitempty"`
-	MaxDepth   int    `json:"maxDepth,omitempty"`
+	Tool       string            `json:"tool"`
+	Query      string            `json:"query,omitempty"`
+	URL        string            `json:"url,omitempty"`
+	SaveAs     string            `json:"saveAs,omitempty"`
+	Path       string            `json:"path,omitempty"`
+	Content    string            `json:"content,omitempty"`
+	Append     bool              `json:"append,omitempty"`
+	OldText    string            `json:"oldText,omitempty"`
+	NewText    string            `json:"newText,omitempty"`
+	ReplaceAll bool              `json:"replaceAll,omitempty"`
+	StartLine  int               `json:"startLine,omitempty"`
+	EndLine    int               `json:"endLine,omitempty"`
+	MaxDepth   int               `json:"maxDepth,omitempty"`
 	Command    string            `json:"command,omitempty"`
 	TimeoutSec int               `json:"timeoutSec,omitempty"`
 	Server     string            `json:"server,omitempty"`
@@ -73,6 +78,7 @@ type harnessToolCall struct {
 type harnessResearchTracker struct {
 	VaultDir        string
 	ToolMode        string // "read-only" | "workspace-write" | "full-access" (#435)
+	TraceID         string // client-generated traceId for live SSE step stream (#437)
 	Steps           []harnessResearchStep
 	DownloadedFiles []harnessDownloadedFile
 	PreFetchedURLs  map[string]bool
@@ -444,6 +450,12 @@ func parseDSMLToolCalls(raw string) []harnessToolCall {
 				tc.Content = v
 			case "append":
 				tc.Append = strings.EqualFold(strings.TrimSpace(v), "true")
+			case "oldtext":
+				tc.OldText = v
+			case "newtext":
+				tc.NewText = v
+			case "replaceall":
+				tc.ReplaceAll = strings.EqualFold(strings.TrimSpace(v), "true")
 			case "startline":
 				_, _ = fmt.Sscanf(strings.TrimSpace(v), "%d", &tc.StartLine)
 			case "endline":
@@ -511,7 +523,7 @@ func filterValidHarnessToolCalls(calls []harnessToolCall) []harnessToolCall {
 		c.Tool = low
 		switch c.Tool {
 		case "web_search", "fetch_url", "download_file",
-			"list_files", "read_file", "search_files", "write_file", "run_command", "mcp_call", "configure_mcp":
+			"list_files", "read_file", "search_files", "write_file", "edit_file", "run_command", "mcp_call", "configure_mcp":
 			valid = append(valid, c)
 		}
 	}
@@ -541,6 +553,9 @@ func parseHarnessToolCalls(raw string) []harnessToolCall {
 		Path       string            `json:"path"`
 		Content    string            `json:"content"`
 		Append     bool              `json:"append"`
+		OldText    string            `json:"oldText"`
+		NewText    string            `json:"newText"`
+		ReplaceAll bool              `json:"replaceAll"`
 		StartLine  int               `json:"startLine"`
 		EndLine    int               `json:"endLine"`
 		MaxDepth   int               `json:"maxDepth"`
@@ -571,6 +586,9 @@ func parseHarnessToolCalls(raw string) []harnessToolCall {
 			Path:       strings.TrimSpace(single.Path),
 			Content:    single.Content,
 			Append:     single.Append,
+			OldText:    single.OldText,
+			NewText:    single.NewText,
+			ReplaceAll: single.ReplaceAll,
 			StartLine:  single.StartLine,
 			EndLine:    single.EndLine,
 			MaxDepth:   single.MaxDepth,
@@ -601,6 +619,9 @@ func parseHarnessToolCalls(raw string) []harnessToolCall {
 			Path:       strings.TrimSpace(tc.Path),
 			Content:    tc.Content,
 			Append:     tc.Append,
+			OldText:    tc.OldText,
+			NewText:    tc.NewText,
+			ReplaceAll: tc.ReplaceAll,
 			StartLine:  tc.StartLine,
 			EndLine:    tc.EndLine,
 			MaxDepth:   tc.MaxDepth,
@@ -660,15 +681,293 @@ func (s *Server) preFetchInstructionURLs(ctx context.Context, instruction string
 	return sb.String()
 }
 
+func trimStepPreview(s string) string {
+	clean := strings.TrimSpace(s)
+	if clean == "" {
+		return ""
+	}
+	runes := []rune(clean)
+	if len(runes) > 360 {
+		return string(runes[:360]) + "…"
+	}
+	return clean
+}
+
+func harnessToolTarget(tc harnessToolCall) string {
+	switch tc.Tool {
+	case "web_search", "search_files":
+		return tc.Query
+	case "fetch_url", "download_file":
+		return tc.URL
+	case "list_files":
+		return firstStr(tc.Path, ".")
+	case "read_file", "write_file", "edit_file":
+		return tc.Path
+	case "run_command":
+		return tc.Command
+	case "mcp_call":
+		return tc.Server + "/" + tc.Name
+	case "configure_mcp":
+		return "configure_mcp/" + firstStr(tc.ID, tc.Action, "list")
+	default:
+		return tc.Tool
+	}
+}
+
+func (s *Server) emitArticleAIStep(tracker *harnessResearchTracker, phase string, step harnessResearchStep, hop int) {
+	if s == nil || s.events == nil || tracker == nil || strings.TrimSpace(tracker.TraceID) == "" {
+		return
+	}
+	s.Emit("article_ai_step", map[string]any{
+		"traceId":   tracker.TraceID,
+		"phase":     phase, // "thinking" | "tool_start" | "tool_done"
+		"hop":       hop,
+		"tool":      step.Tool,
+		"target":    step.Target,
+		"ok":        step.OK,
+		"note":      step.Note,
+		"elapsedMs": step.ElapsedMs,
+		"preview":   step.Preview,
+	})
+}
+
+func (s *Server) executeSingleHarnessTool(ctx context.Context, tc harnessToolCall, tracker *harnessResearchTracker, hop int) string {
+	start := time.Now()
+	target := harnessToolTarget(tc)
+	stepTool := tc.Tool
+	if stepTool == "configure_mcp" {
+		stepTool = "mcp_call"
+	}
+	s.emitArticleAIStep(tracker, "tool_start", harnessResearchStep{
+		Tool:   stepTool,
+		Target: target,
+	}, hop)
+
+	vaultDir, tm := "", ""
+	if tracker != nil {
+		vaultDir = tracker.VaultDir
+		tm = tracker.ToolMode
+	}
+
+	step := harnessResearchStep{
+		Tool:   stepTool,
+		Target: target,
+	}
+	var resultText string
+
+	switch tc.Tool {
+	case "web_search":
+		out, cnt, sErr := s.searchExternalWeb(ctx, tc.Query)
+		step.OK = sErr == nil
+		step.Note = fmt.Sprintf("%d 条结果", cnt)
+		if sErr != nil {
+			step.Note = sErr.Error()
+			resultText = fmt.Sprintf("web_search(%q) 失败：%s", tc.Query, sErr.Error())
+		} else {
+			step.Preview = trimStepPreview(out)
+			resultText = fmt.Sprintf("web_search(%q) 结果：\n%s", tc.Query, out)
+		}
+
+	case "fetch_url":
+		out, ex, fErr := s.fetchExternalURLContext(ctx, tc.URL)
+		step.OK = fErr == nil
+		if ex != nil {
+			step.Platform = ex.Platform
+			step.Title = ex.Title
+		}
+		if fErr != nil {
+			step.Note = fErr.Error()
+			resultText = fmt.Sprintf("fetch_url(%q) 失败：%s", tc.URL, fErr.Error())
+		} else {
+			step.Preview = trimStepPreview(out)
+			resultText = fmt.Sprintf("fetch_url(%q) 成功：\n%s", tc.URL, out)
+		}
+
+	case "download_file":
+		dl, dErr := s.downloadExternalFileToVault(ctx, vaultDir, tc.URL, tc.SaveAs)
+		step.SavedAs = dl.Path
+		step.OK = dErr == nil
+		if dErr != nil {
+			step.Note = dErr.Error()
+			resultText = fmt.Sprintf("download_file(%q) 失败：%s", tc.URL, dErr.Error())
+		} else {
+			step.Note = fmt.Sprintf("%d 字节", dl.Bytes)
+			step.Preview = dl.Path
+			if tracker != nil {
+				tracker.DownloadedFiles = append(tracker.DownloadedFiles, harnessDownloadedFile{
+					URL: tc.URL, Path: dl.Path, Bytes: dl.Bytes, ContentType: dl.ContentType,
+				})
+				tracker.VaultModified = true
+			}
+			resultText = fmt.Sprintf("download_file(%q) 已保存到文章库：%s（%d 字节，可直接在正文用 ![描述](%s) 引用）", tc.URL, dl.Path, dl.Bytes, dl.Path)
+		}
+
+	case "list_files":
+		out, cnt, lErr := s.localToolListFiles(vaultDir, tc.Path, tc.MaxDepth)
+		step.OK = lErr == nil
+		step.Note = fmt.Sprintf("%d 项", cnt)
+		if lErr != nil {
+			step.Note = lErr.Error()
+			resultText = fmt.Sprintf("list_files(%q) 失败：%s", target, lErr.Error())
+		} else {
+			step.Preview = trimStepPreview(out)
+			resultText = fmt.Sprintf("list_files(%q) 结果：\n%s", target, out)
+		}
+
+	case "read_file":
+		out, lineCnt, rErr := s.localToolReadFile(vaultDir, tc.Path, tc.StartLine, tc.EndLine)
+		step.OK = rErr == nil
+		step.Note = fmt.Sprintf("%d 行", lineCnt)
+		if rErr != nil {
+			step.Note = rErr.Error()
+			resultText = fmt.Sprintf("read_file(%q) 失败：%s", tc.Path, rErr.Error())
+		} else {
+			step.Preview = trimStepPreview(out)
+			resultText = fmt.Sprintf("read_file(%q) 内容：\n%s", tc.Path, out)
+		}
+
+	case "search_files":
+		out, hitCnt, sErr := s.localToolSearchFiles(vaultDir, tc.Query, tc.Path)
+		step.OK = sErr == nil
+		step.Note = fmt.Sprintf("%d 处匹配", hitCnt)
+		if sErr != nil {
+			step.Note = sErr.Error()
+			resultText = fmt.Sprintf("search_files(%q) 失败：%s", tc.Query, sErr.Error())
+		} else {
+			step.Preview = trimStepPreview(out)
+			resultText = fmt.Sprintf("search_files(%q) 结果：\n%s", tc.Query, out)
+		}
+
+	case "write_file":
+		if tm != "workspace-write" && tm != "full-access" {
+			msg := "当前处于「只读」权限模式，无法写入文件；请告知用户在右侧 AI 助手顶部切换到「文章库可写」或「本地命令」后再试"
+			step.OK = false
+			step.Note = "权限不足（只读模式）"
+			resultText = fmt.Sprintf("write_file(%q) 被拒绝：%s", tc.Path, msg)
+		} else {
+			relSaved, nBytes, wErr := s.localToolWriteFile(vaultDir, tc.Path, tc.Content, tc.Append)
+			step.SavedAs = relSaved
+			step.OK = wErr == nil
+			step.Note = fmt.Sprintf("%d 字节", nBytes)
+			if wErr != nil {
+				step.Note = wErr.Error()
+				resultText = fmt.Sprintf("write_file(%q) 失败：%s", tc.Path, wErr.Error())
+			} else {
+				step.Preview = relSaved
+				if tracker != nil {
+					tracker.VaultModified = true
+				}
+				resultText = fmt.Sprintf("write_file(%q) 成功写入 %d 字节（相对路径：%s）", tc.Path, nBytes, relSaved)
+			}
+		}
+
+	case "edit_file":
+		if tm != "workspace-write" && tm != "full-access" {
+			msg := "当前处于「只读」权限模式，无法修改文件；请告知用户在右侧 AI 助手顶部切换到「文章库可写」或「本地命令」后再试"
+			step.OK = false
+			step.Note = "权限不足（只读模式）"
+			resultText = fmt.Sprintf("edit_file(%q) 被拒绝：%s", tc.Path, msg)
+		} else {
+			relSaved, cnt, eErr := s.localToolEditFile(vaultDir, tc.Path, tc.OldText, tc.NewText, tc.ReplaceAll)
+			step.SavedAs = relSaved
+			step.OK = eErr == nil
+			step.Note = fmt.Sprintf("替换 %d 处", cnt)
+			if eErr != nil {
+				step.Note = eErr.Error()
+				resultText = fmt.Sprintf("edit_file(%q) 失败：%s", tc.Path, eErr.Error())
+			} else {
+				step.Preview = fmt.Sprintf("%s（替换 %d 处）", relSaved, cnt)
+				if tracker != nil {
+					tracker.VaultModified = true
+				}
+				resultText = fmt.Sprintf("edit_file(%q) 成功替换 %d 处", relSaved, cnt)
+			}
+		}
+
+	case "run_command":
+		if tm != "full-access" {
+			msg := "当前未开启「本地命令」权限，无法执行 run_command；请告知用户在右侧 AI 助手顶部切换到「⚡ 本地命令」后再试"
+			step.OK = false
+			step.Note = "未开启本地命令权限"
+			resultText = fmt.Sprintf("run_command(%q) 被拒绝：%s", tc.Command, msg)
+		} else {
+			out, exitCode, cErr := s.localToolRunCommand(ctx, vaultDir, tc.Command, tc.TimeoutSec)
+			step.OK = cErr == nil
+			step.Note = fmt.Sprintf("exit %d", exitCode)
+			step.Preview = trimStepPreview(out)
+			if cErr != nil {
+				step.Note = cErr.Error()
+				resultText = fmt.Sprintf("run_command(%q) 失败（%s）：\n%s", tc.Command, cErr.Error(), out)
+			} else {
+				if tracker != nil {
+					tracker.VaultModified = true
+				}
+				resultText = fmt.Sprintf("run_command(%q) 执行成功：\n%s", tc.Command, out)
+			}
+		}
+
+	case "mcp_call":
+		mRes, mErr := s.callConfiguredMCPTool(ctx, tc.Server, tc.Name, tc.Arguments)
+		step.OK = mErr == nil && !mRes.IsError
+		step.Note = fmt.Sprintf("%dms", mRes.ElapsedMs)
+		step.Preview = trimStepPreview(mRes.Text)
+		if mErr != nil {
+			step.Note = mErr.Error()
+			resultText = fmt.Sprintf("mcp:%s 失败：%s", target, mErr.Error())
+		} else if mRes.IsError {
+			step.Note = "MCP 返回错误"
+			resultText = fmt.Sprintf("mcp:%s 返回错误：\n%s", target, mRes.Text)
+		} else {
+			resultText = fmt.Sprintf("mcp:%s 执行成功：\n%s", target, mRes.Text)
+		}
+
+	case "configure_mcp":
+		out, ok, cfgErr := s.harnessConfigureMCP(ctx, tc, tm)
+		step.OK = ok && cfgErr == nil
+		step.Note = firstStr(tc.Action, "upsert")
+		step.Preview = trimStepPreview(out)
+		if cfgErr != nil {
+			step.Note = cfgErr.Error()
+			resultText = fmt.Sprintf("configure_mcp 失败：%s", cfgErr.Error())
+		} else {
+			resultText = fmt.Sprintf("configure_mcp 执行结果：\n%s", out)
+		}
+	}
+
+	step.ElapsedMs = time.Since(start).Milliseconds()
+	if tracker != nil {
+		tracker.Steps = append(tracker.Steps, step)
+	}
+	s.emitArticleAIStep(tracker, "tool_done", step, hop)
+	return resultText
+}
+
 func (s *Server) executeHostChatWithResearchLoop(
 	ctx context.Context,
 	req hostChatRequest,
 	tracker *harnessResearchTracker,
 ) (map[string]any, error) {
 	msgs := append([]providers.ChatMessage(nil), req.Messages...)
+	tm := req.ToolMode
+	if tracker != nil && tracker.ToolMode != "" {
+		tm = tracker.ToolMode
+	}
+	toolDefs, mcpAliases := s.buildArticleHarnessToolDefs(ctx, tm)
+
 	for hop := 0; hop <= maxHarnessToolHops; hop++ {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		s.emitArticleAIStep(tracker, "thinking", harnessResearchStep{
+			Tool: "thinking",
+			Note: fmt.Sprintf("第 %d 轮推理", hop+1),
+		}, hop)
+
 		curReq := req
 		curReq.Messages = msgs
+		if len(toolDefs) > 0 && hop < maxHarnessToolHops {
+			curReq.Tools = toolDefs
+		}
 		var (
 			chatRes map[string]any
 			err     error
@@ -682,246 +981,63 @@ func (s *Server) executeHostChatWithResearchLoop(
 			return nil, err
 		}
 		rawReply, _ := chatRes["text"].(string)
+
+		// Path 1: Native OpenAI function calling (tool_calls) (#437)
+		if nativeCalls, ok := chatRes["toolCalls"].([]providers.ToolCall); ok && len(nativeCalls) > 0 && hop < maxHarnessToolHops {
+			msgs = append(msgs, providers.ChatMessage{
+				Role:      "assistant",
+				Content:   rawReply,
+				ToolCalls: nativeCalls,
+			})
+			for i, ntc := range nativeCalls {
+				if i >= maxHarnessToolsPerHop {
+					msgs = append(msgs, providers.ChatMessage{
+						Role:       "tool",
+						ToolCallID: ntc.ID,
+						Name:       ntc.Function.Name,
+						Content:    "已达到单轮工具并发上限，请在下一轮继续调用",
+					})
+					continue
+				}
+				tc, valid := convertNativeToolCall(ntc, mcpAliases)
+				if !valid {
+					msgs = append(msgs, providers.ChatMessage{
+						Role:       "tool",
+						ToolCallID: ntc.ID,
+						Name:       ntc.Function.Name,
+						Content:    fmt.Sprintf("未知工具：%s", ntc.Function.Name),
+					})
+					continue
+				}
+				resOut := s.executeSingleHarnessTool(ctx, tc, tracker, hop)
+				// Refresh MCP tool definitions immediately if configure_mcp added/changed a server!
+				if tc.Tool == "configure_mcp" {
+					toolDefs, mcpAliases = s.buildArticleHarnessToolDefs(ctx, tm)
+				}
+				msgs = append(msgs, providers.ChatMessage{
+					Role:       "tool",
+					ToolCallID: ntc.ID,
+					Name:       ntc.Function.Name,
+					Content:    resOut,
+				})
+			}
+			continue
+		}
+
+		// Path 2: Fallback text JSON / DeepSeek DSML XML tool calls
 		calls := parseHarnessToolCalls(rawReply)
 		if len(calls) == 0 || hop == maxHarnessToolHops {
 			return chatRes, nil
 		}
 
 		var resBuf strings.Builder
-		resBuf.WriteString("【外部工具执行结果】\n请结合以下真实返回结果继续完成任务；若仍需补充抓取或下载，可继续调用工具，否则请直接输出最终约定格式的结果。")
+		resBuf.WriteString("【工具执行结果】\n请结合以下真实返回结果继续完成任务；若仍需补充调用工具可继续，否则请直接输出最终约定格式的结果。")
 		for idx, tc := range calls {
-			switch tc.Tool {
-			case "web_search":
-				out, cnt, sErr := s.searchExternalWeb(ctx, tc.Query)
-				if tracker != nil {
-					tracker.Steps = append(tracker.Steps, harnessResearchStep{
-						Tool:   "web_search",
-						Target: tc.Query,
-						OK:     sErr == nil,
-						Note:   fmt.Sprintf("%d 条结果", cnt),
-					})
-				}
-				if sErr != nil {
-					resBuf.WriteString(fmt.Sprintf("\n\n[%d] web_search(%q) 失败：%s", idx+1, tc.Query, sErr.Error()))
-				} else {
-					resBuf.WriteString(fmt.Sprintf("\n\n[%d] web_search(%q) 结果：\n%s", idx+1, tc.Query, out))
-				}
-
-			case "fetch_url":
-				out, ex, fErr := s.fetchExternalURLContext(ctx, tc.URL)
-				if tracker != nil {
-					st := harnessResearchStep{Tool: "fetch_url", Target: tc.URL, OK: fErr == nil}
-					if ex != nil {
-						st.Platform = ex.Platform
-						st.Title = ex.Title
-					}
-					if fErr != nil {
-						st.Note = fErr.Error()
-					}
-					tracker.Steps = append(tracker.Steps, st)
-				}
-				if fErr != nil {
-					resBuf.WriteString(fmt.Sprintf("\n\n[%d] fetch_url(%q) 失败：%s", idx+1, tc.URL, fErr.Error()))
-				} else {
-					resBuf.WriteString(fmt.Sprintf("\n\n[%d] fetch_url(%q) 成功：\n%s", idx+1, tc.URL, out))
-				}
-
-			case "download_file":
-				vaultDir := ""
-				if tracker != nil {
-					vaultDir = tracker.VaultDir
-				}
-				dl, dErr := s.downloadExternalFileToVault(ctx, vaultDir, tc.URL, tc.SaveAs)
-				if tracker != nil {
-					st := harnessDownloadedFile{URL: tc.URL, Path: dl.Path, Bytes: dl.Bytes, ContentType: dl.ContentType}
-					step := harnessResearchStep{
-						Tool:    "download_file",
-						Target:  tc.URL,
-						SavedAs: dl.Path,
-						OK:      dErr == nil,
-					}
-					if dErr != nil {
-						step.Note = dErr.Error()
-					} else {
-						tracker.DownloadedFiles = append(tracker.DownloadedFiles, st)
-					}
-					tracker.Steps = append(tracker.Steps, step)
-				}
-				if dErr != nil {
-					resBuf.WriteString(fmt.Sprintf("\n\n[%d] download_file(%q) 失败：%s", idx+1, tc.URL, dErr.Error()))
-				} else {
-					if tracker != nil {
-						tracker.VaultModified = true
-					}
-					resBuf.WriteString(fmt.Sprintf("\n\n[%d] download_file(%q) 已保存到文章库：%s（%d 字节，可直接在正文用 ![描述](%s) 引用）", idx+1, tc.URL, dl.Path, dl.Bytes, dl.Path))
-				}
-
-			case "list_files":
-				vaultDir := ""
-				if tracker != nil {
-					vaultDir = tracker.VaultDir
-				}
-				out, cnt, lErr := s.localToolListFiles(vaultDir, tc.Path, tc.MaxDepth)
-				if tracker != nil {
-					step := harnessResearchStep{Tool: "list_files", Target: firstStr(tc.Path, "."), OK: lErr == nil, Note: fmt.Sprintf("%d 项", cnt)}
-					if lErr != nil {
-						step.Note = lErr.Error()
-					}
-					tracker.Steps = append(tracker.Steps, step)
-				}
-				if lErr != nil {
-					resBuf.WriteString(fmt.Sprintf("\n\n[%d] list_files(%q) 失败：%s", idx+1, firstStr(tc.Path, "."), lErr.Error()))
-				} else {
-					resBuf.WriteString(fmt.Sprintf("\n\n[%d] list_files(%q) 结果：\n%s", idx+1, firstStr(tc.Path, "."), out))
-				}
-
-			case "read_file":
-				vaultDir := ""
-				if tracker != nil {
-					vaultDir = tracker.VaultDir
-				}
-				out, lineCnt, rErr := s.localToolReadFile(vaultDir, tc.Path, tc.StartLine, tc.EndLine)
-				if tracker != nil {
-					step := harnessResearchStep{Tool: "read_file", Target: tc.Path, OK: rErr == nil, Note: fmt.Sprintf("%d 行", lineCnt)}
-					if rErr != nil {
-						step.Note = rErr.Error()
-					}
-					tracker.Steps = append(tracker.Steps, step)
-				}
-				if rErr != nil {
-					resBuf.WriteString(fmt.Sprintf("\n\n[%d] read_file(%q) 失败：%s", idx+1, tc.Path, rErr.Error()))
-				} else {
-					resBuf.WriteString(fmt.Sprintf("\n\n[%d] read_file(%q) 内容：\n%s", idx+1, tc.Path, out))
-				}
-
-			case "search_files":
-				vaultDir := ""
-				if tracker != nil {
-					vaultDir = tracker.VaultDir
-				}
-				out, hitCnt, sErr := s.localToolSearchFiles(vaultDir, tc.Query, tc.Path)
-				if tracker != nil {
-					step := harnessResearchStep{Tool: "search_files", Target: tc.Query, OK: sErr == nil, Note: fmt.Sprintf("%d 处匹配", hitCnt)}
-					if sErr != nil {
-						step.Note = sErr.Error()
-					}
-					tracker.Steps = append(tracker.Steps, step)
-				}
-				if sErr != nil {
-					resBuf.WriteString(fmt.Sprintf("\n\n[%d] search_files(%q) 失败：%s", idx+1, tc.Query, sErr.Error()))
-				} else {
-					resBuf.WriteString(fmt.Sprintf("\n\n[%d] search_files(%q) 结果：\n%s", idx+1, tc.Query, out))
-				}
-
-			case "write_file":
-				vaultDir, tm := "", ""
-				if tracker != nil {
-					vaultDir = tracker.VaultDir
-					tm = tracker.ToolMode
-				}
-				if tm != "workspace-write" && tm != "full-access" {
-					msg := "当前处于「只读」权限模式，无法写入文件；请告知用户在右侧 AI 助手顶部切换到「文章库可写」或「允许本地命令」后再试"
-					if tracker != nil {
-						tracker.Steps = append(tracker.Steps, harnessResearchStep{Tool: "write_file", Target: tc.Path, OK: false, Note: "权限不足（只读模式）"})
-					}
-					resBuf.WriteString(fmt.Sprintf("\n\n[%d] write_file(%q) 被拒绝：%s", idx+1, tc.Path, msg))
-					continue
-				}
-				relSaved, nBytes, wErr := s.localToolWriteFile(vaultDir, tc.Path, tc.Content, tc.Append)
-				if tracker != nil {
-					step := harnessResearchStep{Tool: "write_file", Target: tc.Path, SavedAs: relSaved, OK: wErr == nil, Note: fmt.Sprintf("%d 字节", nBytes)}
-					if wErr != nil {
-						step.Note = wErr.Error()
-					} else {
-						tracker.VaultModified = true
-					}
-					tracker.Steps = append(tracker.Steps, step)
-				}
-				if wErr != nil {
-					resBuf.WriteString(fmt.Sprintf("\n\n[%d] write_file(%q) 失败：%s", idx+1, tc.Path, wErr.Error()))
-				} else {
-					resBuf.WriteString(fmt.Sprintf("\n\n[%d] write_file(%q) 成功写入 %d 字节（相对路径：%s）", idx+1, tc.Path, nBytes, relSaved))
-				}
-
-			case "run_command":
-				vaultDir, tm := "", ""
-				if tracker != nil {
-					vaultDir = tracker.VaultDir
-					tm = tracker.ToolMode
-				}
-				if tm != "full-access" {
-					msg := "当前未开启「允许本地命令」权限，无法执行 run_command；请告知用户在右侧 AI 助手顶部切换到「⚡ 允许本地命令」后再试"
-					if tracker != nil {
-						tracker.Steps = append(tracker.Steps, harnessResearchStep{Tool: "run_command", Target: tc.Command, OK: false, Note: "未开启本地命令权限"})
-					}
-					resBuf.WriteString(fmt.Sprintf("\n\n[%d] run_command(%q) 被拒绝：%s", idx+1, tc.Command, msg))
-					continue
-				}
-				out, exitCode, cErr := s.localToolRunCommand(ctx, vaultDir, tc.Command, tc.TimeoutSec)
-				if tracker != nil {
-					step := harnessResearchStep{Tool: "run_command", Target: tc.Command, OK: cErr == nil, Note: fmt.Sprintf("exit %d", exitCode)}
-					if cErr != nil {
-						step.Note = cErr.Error()
-					} else {
-						tracker.VaultModified = true
-					}
-					tracker.Steps = append(tracker.Steps, step)
-				}
-				if cErr != nil {
-					resBuf.WriteString(fmt.Sprintf("\n\n[%d] run_command(%q) 失败（%s）：\n%s", idx+1, tc.Command, cErr.Error(), out))
-				} else {
-					resBuf.WriteString(fmt.Sprintf("\n\n[%d] run_command(%q) 执行成功：\n%s", idx+1, tc.Command, out))
-				}
-
-			case "mcp_call":
-				targetLabel := tc.Server + "/" + tc.Name
-				mRes, mErr := s.callConfiguredMCPTool(ctx, tc.Server, tc.Name, tc.Arguments)
-				if tracker != nil {
-					step := harnessResearchStep{
-						Tool:   "mcp_call",
-						Target: targetLabel,
-						OK:     mErr == nil && !mRes.IsError,
-						Note:   fmt.Sprintf("%dms", mRes.ElapsedMs),
-					}
-					if mErr != nil {
-						step.Note = mErr.Error()
-					} else if mRes.IsError {
-						step.Note = "MCP 返回错误"
-					}
-					tracker.Steps = append(tracker.Steps, step)
-				}
-				if mErr != nil {
-					resBuf.WriteString(fmt.Sprintf("\n\n[%d] mcp:%s 失败：%s", idx+1, targetLabel, mErr.Error()))
-				} else if mRes.IsError {
-					resBuf.WriteString(fmt.Sprintf("\n\n[%d] mcp:%s 返回错误：\n%s", idx+1, targetLabel, mRes.Text))
-				} else {
-					resBuf.WriteString(fmt.Sprintf("\n\n[%d] mcp:%s 执行成功：\n%s", idx+1, targetLabel, mRes.Text))
-				}
-
-			case "configure_mcp":
-				tm := ""
-				if tracker != nil {
-					tm = tracker.ToolMode
-				}
-				out, ok, cfgErr := s.harnessConfigureMCP(ctx, tc, tm)
-				if tracker != nil {
-					step := harnessResearchStep{
-						Tool:   "mcp_call",
-						Target: "configure_mcp/" + firstStr(tc.ID, tc.Action, "list"),
-						OK:     ok && cfgErr == nil,
-						Note:   firstStr(tc.Action, "upsert"),
-					}
-					if cfgErr != nil {
-						step.Note = cfgErr.Error()
-					}
-					tracker.Steps = append(tracker.Steps, step)
-				}
-				if cfgErr != nil {
-					resBuf.WriteString(fmt.Sprintf("\n\n[%d] configure_mcp 失败：%s", idx+1, cfgErr.Error()))
-				} else {
-					resBuf.WriteString(fmt.Sprintf("\n\n[%d] configure_mcp 执行结果：\n%s", idx+1, out))
-				}
+			resOut := s.executeSingleHarnessTool(ctx, tc, tracker, hop)
+			if tc.Tool == "configure_mcp" {
+				toolDefs, mcpAliases = s.buildArticleHarnessToolDefs(ctx, tm)
 			}
+			resBuf.WriteString(fmt.Sprintf("\n\n[%d] %s", idx+1, resOut))
 		}
 
 		msgs = append(msgs,
@@ -929,5 +1045,5 @@ func (s *Server) executeHostChatWithResearchLoop(
 			providers.ChatMessage{Role: "user", Content: resBuf.String()},
 		)
 	}
-	return nil, bad("外部资料检索轮次超出上限")
+	return nil, bad("工具调用轮次超出上限")
 }

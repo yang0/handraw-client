@@ -60,8 +60,9 @@ type hostChatRequest struct {
 	Messages   []providers.ChatMessage `json:"messages"`
 	JSONMode   bool                    `json:"jsonMode"`
 	MaxTokens  int                     `json:"maxTokens,omitempty"`
+	Tools      []providers.ToolDef     `json:"tools,omitempty"` // native OpenAI function tools (#437)
 	SessionKey string                  `json:"sessionKey,omitempty"`
-	WorkDir    string                  `json:"workDir,omitempty"` // optional workspace directory for CLI harnesses (#420)
+	WorkDir    string                  `json:"workDir,omitempty"`  // optional workspace directory for CLI harnesses (#420)
 	ToolMode   string                  `json:"toolMode,omitempty"` // "", "read-only", "workspace-write", "full-access" (#435)
 }
 
@@ -139,18 +140,23 @@ func (s *Server) executeHostChat(ctx context.Context, req hostChatRequest) (map[
 		chatRes, err := providers.ChatWithOptions(ctx, tp, model, msgs, providers.ChatOptions{
 			JSONMode:  req.JSONMode,
 			MaxTokens: effMaxTokens,
+			Tools:     req.Tools,
 		})
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{
+		out := map[string]any{
 			"text":         chatRes.Text,
 			"content":      chatRes.Text,
 			"finishReason": chatRes.FinishReason,
 			"source":       "provider",
 			"provider":     tp.ID,
 			"model":        model,
-		}, nil
+		}
+		if len(chatRes.ToolCalls) > 0 {
+			out["toolCalls"] = chatRes.ToolCalls
+		}
+		return out, nil
 	}
 
 	callHarness := func() (map[string]any, error) {

@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -18,6 +20,9 @@ import (
 
 	"github.com/yang0/handraw-client/internal/appdir"
 	"github.com/yang0/handraw-client/internal/harnesses"
+	"github.com/yang0/handraw-client/internal/mcpclient"
+	"github.com/yang0/handraw-client/internal/providers"
+	"github.com/yang0/handraw-client/internal/settings"
 )
 
 const (
@@ -305,6 +310,85 @@ func (s *Server) localToolWriteFile(vaultDir, rawPath, content string, appendMod
 	return relSlash, len(content), nil
 }
 
+func (s *Server) localToolEditFile(vaultDir, rawPath, oldText, newText string, replaceAll bool) (string, int, error) {
+	if strings.TrimSpace(rawPath) == "" {
+		return "", 0, bad("edit_file 需要提供 path 参数")
+	}
+	if oldText == "" {
+		return "", 0, bad("edit_file 需要提供非空的 oldText 参数")
+	}
+	absPath, relSlash, err := resolveVaultSubPath(vaultDir, rawPath)
+	if err != nil {
+		return "", 0, err
+	}
+	if relSlash == "." || strings.HasPrefix(relSlash, ".git/") || relSlash == ".git" {
+		return "", 0, bad("安全限制：禁止修改该路径")
+	}
+	info, err := os.Stat(absPath)
+	if err != nil {
+		return "", 0, fmt.Errorf("文件不存在：%s", relSlash)
+	}
+	if info.IsDir() || info.Size() > maxLocalReadFileBytes {
+		return "", 0, bad("目标不是可编辑的文本文件或体积过大")
+	}
+	b, err := os.ReadFile(absPath)
+	if err != nil {
+		return "", 0, err
+	}
+	if bytes.IndexByte(b, 0) >= 0 {
+		return "", 0, bad("二进制文件不支持 edit_file")
+	}
+	rawStr := string(b)
+	useCRLF := strings.Contains(rawStr, "\r\n")
+	normContent := strings.ReplaceAll(rawStr, "\r\n", "\n")
+	normOld := strings.ReplaceAll(oldText, "\r\n", "\n")
+	normNew := strings.ReplaceAll(newText, "\r\n", "\n")
+
+	cnt := strings.Count(normContent, normOld)
+	if cnt == 0 {
+		return "", 0, fmt.Errorf("在 %s 中未找到精确匹配的 oldText，请先用 read_file 核对原文", relSlash)
+	}
+	if cnt > 1 && !replaceAll {
+		return "", 0, fmt.Errorf("在 %s 中找到 %d 处匹配；请补充更多上下文使 oldText 唯一，或设置 replaceAll=true", relSlash, cnt)
+	}
+	var next string
+	if replaceAll {
+		next = strings.ReplaceAll(normContent, normOld, normNew)
+	} else {
+		next = strings.Replace(normContent, normOld, normNew, 1)
+		cnt = 1
+	}
+	if useCRLF {
+		next = strings.ReplaceAll(next, "\n", "\r\n")
+	}
+	if err := os.WriteFile(absPath, []byte(next), 0o644); err != nil {
+		return "", 0, err
+	}
+	return relSlash, cnt, nil
+}
+
+var dangerousCommandPatterns = []struct {
+	re     *regexp.Regexp
+	reason string
+}{
+	{regexp.MustCompile(`(?i)\brm\s+-[a-z]*r[a-z]*f|\brm\s+-[a-z]*f[a-z]*r`), "递归强制删除 (rm -rf)"},
+	{regexp.MustCompile(`(?i)\bremove-item\b[^\n]*-(recurse|r)\b`), "PowerShell 递归删除 (Remove-Item -Recurse)"},
+	{regexp.MustCompile(`(?i)\b(del|erase)\b[^\n]*/(s|q)\b|\brmdir\b[^\n]*/s\b|\brd\b[^\n]*/s\b`), "Windows 递归删除目录/文件"},
+	{regexp.MustCompile(`(?i)\b(format|diskpart|bcdedit|cipher\s+/w|mkfs\b|dd\s+if=)`), "磁盘格式化或底层系统破坏命令"},
+	{regexp.MustCompile(`(?i)\b(shutdown|restart-computer|stop-computer|reboot)\b`), "关机/重启系统命令"},
+	{regexp.MustCompile(`(?i)\breg\s+delete\b`), "删除 Windows 注册表项"},
+	{regexp.MustCompile(`(?i)\bgit\s+(reset\s+--hard|clean\s+-[a-z]*f|push\s+[^\n]*--force|\bpush\s+-f\b)`), "不可逆 Git 强推或硬重置操作"},
+}
+
+func checkDangerousCommand(cmdText string) (string, bool) {
+	for _, pat := range dangerousCommandPatterns {
+		if pat.re.MatchString(cmdText) {
+			return pat.reason, true
+		}
+	}
+	return "", false
+}
+
 type cappedBuf struct {
 	buf       bytes.Buffer
 	limit     int
@@ -342,6 +426,9 @@ func (s *Server) localToolRunCommand(ctx context.Context, vaultDir, command stri
 	cmdText := strings.TrimSpace(command)
 	if cmdText == "" {
 		return "", -1, bad("run_command 需要提供 command 参数")
+	}
+	if reason, blocked := checkDangerousCommand(cmdText); blocked {
+		return "", -1, bad("安全护栏已拦截高危命令（" + reason + "）：如需执行请由用户在本地终端手动确认操作")
 	}
 	if timeoutSec <= 0 {
 		timeoutSec = 30
@@ -441,6 +528,7 @@ func buildArticleHarnessToolsGuide(toolMode, vaultDir string) string {
 	if tm == "workspace-write" || tm == "full-access" {
 		sb.WriteString(`
 - 写入或追加文章库内文件（当前已授权）：{"tool": "write_file", "path": "相对路径.md", "content": "文件内容", "append": false}
+- 精确局部修改文章库内文件（推荐，无需整文件重写）：{"tool": "edit_file", "path": "相对路径.md", "oldText": "原精确片段", "newText": "替换后片段", "replaceAll": false}
 - 安装/管理当前客户端（手绘风客户端）的 MCP 服务并自动测通（当前已授权，立即生效无需重启）：{"tool": "configure_mcp", "action": "upsert", "id": "handraw-mark", "name": "手绘图注", "transport": "stdio", "command": "可执行文件路径", "args": ["mcp"], "enabled": true}（也支持 action="list" / "remove"）`)
 	}
 	if tm == "full-access" {
@@ -452,4 +540,173 @@ func buildArticleHarnessToolsGuide(toolMode, vaultDir string) string {
 	}
 	sb.WriteString("\n注意：下载外部图片后，请直接在文章正文中使用 download_file 返回的本地相对路径（如 ![图注](assets/downloads/xxx.png)）。")
 	return sb.String()
+}
+
+type mcpToolAlias struct {
+	ServerID string
+	ToolName string
+}
+
+var reSafeToolIdent = regexp.MustCompile(`[^a-zA-Z0-9_-]+`)
+
+func sanitizeMCPFuncName(serverID, toolName string) string {
+	s := reSafeToolIdent.ReplaceAllString(strings.TrimSpace(serverID), "_")
+	t := reSafeToolIdent.ReplaceAllString(strings.TrimSpace(toolName), "_")
+	name := "mcp__" + s + "__" + t
+	if len(name) > 64 {
+		name = name[:64]
+	}
+	return name
+}
+
+// buildArticleHarnessToolDefs constructs native OpenAI function-calling schemas
+// for all permitted built-in tools plus every tool from enabled MCP servers (#437).
+func (s *Server) buildArticleHarnessToolDefs(ctx context.Context, toolMode string) ([]providers.ToolDef, map[string]mcpToolAlias) {
+	tm := harnesses.NormalizeToolMode(toolMode)
+	if tm == "" {
+		tm = "workspace-write"
+	}
+	mkFn := func(name, desc string, props map[string]any, required ...string) providers.ToolDef {
+		params := map[string]any{
+			"type":       "object",
+			"properties": props,
+		}
+		if len(required) > 0 {
+			params["required"] = required
+		}
+		return providers.ToolDef{
+			Type: "function",
+			Function: providers.ToolFunctionDef{
+				Name:        name,
+				Description: desc,
+				Parameters:  params,
+			},
+		}
+	}
+
+	defs := []providers.ToolDef{
+		mkFn("web_search", "搜索外部公开网页资料，返回标题、摘要与链接", map[string]any{
+			"query": map[string]any{"type": "string", "description": "搜索关键词"},
+		}, "query"),
+		mkFn("fetch_url", "抓取指定网页、微信公众号或 X/Twitter 文章正文与图片清单", map[string]any{
+			"url": map[string]any{"type": "string", "description": "目标 http/https 链接"},
+		}, "url"),
+		mkFn("download_file", "下载外部图片或文件保存到当前文章库相对路径", map[string]any{
+			"url":    map[string]any{"type": "string", "description": "外部文件 URL"},
+			"saveAs": map[string]any{"type": "string", "description": "保存的相对路径，例如 assets/downloads/demo.png"},
+		}, "url"),
+		mkFn("list_files", "列出当前文章库目录内的文件和子目录", map[string]any{
+			"path":     map[string]any{"type": "string", "description": "文章库内相对目录路径，默认 ."},
+			"maxDepth": map[string]any{"type": "integer", "description": "遍历最大深度 1~5，默认 2"},
+		}),
+		mkFn("read_file", "读取当前文章库内指定文本文件的内容", map[string]any{
+			"path":      map[string]any{"type": "string", "description": "文章库内相对文件路径"},
+			"startLine": map[string]any{"type": "integer", "description": "起始行号（从 1 开始）"},
+			"endLine":   map[string]any{"type": "integer", "description": "结束行号"},
+		}, "path"),
+		mkFn("search_files", "在当前文章库内按关键词检索文本行", map[string]any{
+			"query": map[string]any{"type": "string", "description": "要搜索的关键词"},
+			"path":  map[string]any{"type": "string", "description": "限定子目录，默认 ."},
+		}, "query"),
+	}
+
+	if tm == "workspace-write" || tm == "full-access" {
+		defs = append(defs,
+			mkFn("write_file", "在当前文章库内创建、覆写或追加文本文件", map[string]any{
+				"path":    map[string]any{"type": "string", "description": "文章库内相对路径"},
+				"content": map[string]any{"type": "string", "description": "要写入的完整文本内容"},
+				"append":  map[string]any{"type": "boolean", "description": "true 为追加，默认 false 覆写"},
+			}, "path", "content"),
+			mkFn("edit_file", "对当前文章库内文本文件做精确局部替换（无需重写整文件）", map[string]any{
+				"path":       map[string]any{"type": "string", "description": "文章库内相对路径"},
+				"oldText":    map[string]any{"type": "string", "description": "文件中精确存在的原始片段"},
+				"newText":    map[string]any{"type": "string", "description": "替换后的新片段"},
+				"replaceAll": map[string]any{"type": "boolean", "description": "是否替换全部匹配项，默认 false"},
+			}, "path", "oldText", "newText"),
+			mkFn("configure_mcp", "管理当前客户端（手绘风客户端）的 MCP 服务配置（立即生效并自动连通测试，无需重启）", map[string]any{
+				"action":    map[string]any{"type": "string", "description": "操作类型：upsert | list | remove"},
+				"id":        map[string]any{"type": "string", "description": "MCP 服务唯一标识，例如 handraw-mark"},
+				"name":      map[string]any{"type": "string", "description": "显示名称，例如 手绘图注"},
+				"transport": map[string]any{"type": "string", "description": "传输方式：stdio 或 http"},
+				"command":   map[string]any{"type": "string", "description": "stdio 可执行文件路径"},
+				"args":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "stdio 启动参数数组"},
+				"url":       map[string]any{"type": "string", "description": "http MCP 服务地址"},
+				"enabled":   map[string]any{"type": "boolean", "description": "是否启用，默认 true"},
+			}, "action"),
+		)
+	}
+	if tm == "full-access" {
+		defs = append(defs, mkFn("run_command", "在当前文章库工作目录下执行本机 PowerShell/Shell 命令或 CLI（如 handraw-mark、python、git 等）", map[string]any{
+			"command":    map[string]any{"type": "string", "description": "要执行的命令行"},
+			"timeoutSec": map[string]any{"type": "integer", "description": "超时秒数（5~90，默认 30）"},
+		}, "command"))
+	}
+
+	aliases := map[string]mcpToolAlias{}
+	for _, cfg := range settings.Get().MCPServers {
+		if !cfg.Enabled {
+			continue
+		}
+		pCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		pr := mcpclient.CachedProbe(pCtx, cfg)
+		cancel()
+		if !pr.OK {
+			continue
+		}
+		for _, mt := range pr.Tools {
+			fnName := sanitizeMCPFuncName(cfg.ID, mt.Name)
+			aliases[fnName] = mcpToolAlias{ServerID: cfg.ID, ToolName: mt.Name}
+			var schemaMap map[string]any
+			if len(mt.InputSchema) > 0 {
+				_ = json.Unmarshal(mt.InputSchema, &schemaMap)
+			}
+			if schemaMap == nil {
+				schemaMap = map[string]any{"type": "object", "properties": map[string]any{}}
+			}
+			if _, hasType := schemaMap["type"]; !hasType {
+				schemaMap["type"] = "object"
+			}
+			desc := strings.TrimSpace(mt.Description)
+			if desc == "" {
+				desc = fmt.Sprintf("MCP 工具 %s/%s", cfg.ID, mt.Name)
+			} else {
+				desc = fmt.Sprintf("[MCP %s] %s", cfg.ID, desc)
+			}
+			defs = append(defs, providers.ToolDef{
+				Type: "function",
+				Function: providers.ToolFunctionDef{
+					Name:        fnName,
+					Description: desc,
+					Parameters:  schemaMap,
+				},
+			})
+		}
+	}
+	return defs, aliases
+}
+
+func convertNativeToolCall(ntc providers.ToolCall, aliases map[string]mcpToolAlias) (harnessToolCall, bool) {
+	fn := strings.TrimSpace(ntc.Function.Name)
+	rawArgs := strings.TrimSpace(ntc.Function.Arguments)
+	if rawArgs == "" {
+		rawArgs = "{}"
+	}
+	if alias, ok := aliases[fn]; ok {
+		var argObj map[string]any
+		_ = json.Unmarshal([]byte(rawArgs), &argObj)
+		return harnessToolCall{
+			Tool:      "mcp_call",
+			Server:    alias.ServerID,
+			Name:      alias.ToolName,
+			Arguments: argObj,
+		}, true
+	}
+	var tc harnessToolCall
+	_ = json.Unmarshal([]byte(rawArgs), &tc)
+	tc.Tool = fn
+	valid := filterValidHarnessToolCalls([]harnessToolCall{tc})
+	if len(valid) == 0 {
+		return harnessToolCall{}, false
+	}
+	return valid[0], true
 }
