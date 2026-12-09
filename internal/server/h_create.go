@@ -2001,7 +2001,8 @@ func buildArticlePlanMessages(title, content, planScope string) []providers.Chat
 %s
 4. 人物与主体忠实约束：所有配图槽位的人物性别、身份、服饰与场景必须严格贴合文章正文内容，切勿为了装饰而凭空加入与文章无关的女性人物或复古礼服角色。
 5. title 为简洁的 4~12 字配图小标题；recommendedStyles 推荐 2~3 个合适的免费画风编号（如 "FA-036", "FD-002", "FB-003"；非时尚/女性题材文章不要推荐女性肖像或礼服时尚类画风）。
-6. 严格只输出一个合法 JSON 对象，不要包含额外解释或代码块围栏，格式如下：
+6. layout 规则：封面槽位（role="cover"）的 layout 必须留空 ""；正文插图（role="inline"）的 layout 仅填写纯图型编号（如 "IG-001"，严禁附带冒号或中文名称）或留空 ""。
+7. 严格只输出一个合法 JSON 对象，不要包含额外解释或代码块围栏，格式如下：
 {"recommendedStyles":["FA-013"],"slots":[{"role":"cover|inline","anchor":"正文原文片段或空","title":"配图小标题","theme":"具体视觉画面描述（封面须含明确主标题与语言要求）","layout":""}]}`, scopeRule, coverRule, inlineRule))
 
 	trimmedContent := content
@@ -2037,9 +2038,22 @@ func (s *Server) articlePlan(w http.ResponseWriter, r *http.Request) (any, error
 	body.InlineRatio = firstStr(body.InlineRatio, "4:3")
 	includeCover := body.IncludeCover == nil || *body.IncludeCover
 	planScope, wantCover, wantInline := normalizeArticlePlanScope(body.PlanScope, includeCover)
-	route, err := resolveAIRouteForScene("text", "articlePlan", body.ModelRef)
-	if err != nil {
-		return nil, err
+	explicitModelRef := strings.TrimSpace(body.ModelRef)
+	if explicitModelRef == "" {
+		explicitModelRef = strings.TrimSpace(settings.Get().SceneModels["articlePlan"])
+	}
+	var route aiRoute
+	if explicitModelRef != "" {
+		var err error
+		route, err = resolveAIRouteForScene("text", "articlePlan", explicitModelRef)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		// Default article illustration planning uses the original auto flow
+		// (official site article-plan endpoint -> custom text provider -> local template)
+		// rather than inheriting a global local CLI harness (#429).
+		route = aiRoute{Mode: "auto"}
 	}
 	planMsgs := buildArticlePlanMessages(body.Title, body.Content, planScope)
 	if len(planMsgs) > 0 {

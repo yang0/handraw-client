@@ -6740,7 +6740,7 @@ export async function renderArticle(root, ctx, params = {}) {
       inlineRatio: state.inlineRatio,
       includeCover: wantCover,
       planScope: scope,
-      modelRef: modRes.sceneModels?.articlePlan || state.textModelRef || "",
+      modelRef: modRes.sceneModels?.articlePlan || "",
     };
     try {
       const res = await api("POST", "/api/article/plan", request);

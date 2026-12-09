@@ -489,6 +489,15 @@ func (p *Pack) Layout(id string) (Layout, bool) {
 	if i, ok := p.layoutIdx[n]; ok {
 		return p.Layouts[i], true
 	}
+	if idx := strings.IndexAny(n, ":：(（ \t\n\r"); idx > 0 {
+		base := strings.TrimSpace(n[:idx])
+		if a, ok := layoutAliases[base]; ok {
+			base = a
+		}
+		if i, ok := p.layoutIdx[base]; ok {
+			return p.Layouts[i], true
+		}
+	}
 	return Layout{}, false
 }
 

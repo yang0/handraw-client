@@ -183,3 +183,28 @@ func TestEnsureBuiltinSelfHealsHybridLegacyManifestWithBuiltinMarker(t *testing.
 		t.Fatalf("expected stale FA-001 purged after self-heal")
 	}
 }
+
+func TestPackLayoutStripsNameSuffixes(t *testing.T) {
+	dir := t.TempDir()
+	if err := EnsureBuiltin(dir); err != nil {
+		t.Fatalf("EnsureBuiltin failed: %v", err)
+	}
+	p, err := Load(dir)
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	for _, raw := range []string{
+		"SC-014",
+		"sc-014",
+		"SC-014:留白驱动主视觉信息卡",
+		"SC-014：留白驱动主视觉信息卡",
+		"SC-014 留白驱动主视觉信息卡",
+		"SC-014(留白驱动主视觉信息卡)",
+		"SC-014（留白驱动主视觉信息卡）",
+	} {
+		l, ok := p.Layout(raw)
+		if !ok || l.ID != "SC-014" {
+			t.Fatalf("Layout(%q) = (%q, %v), want SC-014", raw, l.ID, ok)
+		}
+	}
+}

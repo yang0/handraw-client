@@ -32,7 +32,7 @@ func seriesCards(raw json.RawMessage) []map[string]string {
 		}
 		out = append(out, map[string]string{
 			"theme": theme, "title": firstStr(planString(row, "title"), fmt.Sprintf("第 %d 张", i+1)),
-			"text": planString(row, "text"), "layout": planString(row, "layout"),
+			"text": planString(row, "text"), "layout": normalizePlanLayoutID(planString(row, "layout")),
 		})
 	}
 	return out
@@ -41,6 +41,17 @@ func seriesCards(raw json.RawMessage) []map[string]string {
 func planString(row map[string]any, key string) string {
 	v, _ := row[key].(string)
 	return strings.TrimSpace(v)
+}
+
+func normalizePlanLayoutID(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if idx := strings.IndexAny(s, ":：(（ \t\n\r"); idx > 0 {
+		s = strings.TrimSpace(s[:idx])
+	}
+	return s
 }
 
 func planningSource(raw json.RawMessage) string {
@@ -261,10 +272,14 @@ func articleSlotsWithScope(raw json.RawMessage, title, content, coverRatio, inli
 			}
 			anchor = snapAnchorToContent(anchor, content, blocks)
 		}
+		slotLayout := ""
+		if role != "cover" {
+			slotLayout = normalizePlanLayoutID(planString(row, "layout"))
+		}
 		slots = append(slots, map[string]any{
 			"role": role, "theme": theme, "anchor": anchor, "ratio": ratio,
 			"title":  firstStr(planString(row, "title"), planString(row, "purpose"), fmt.Sprintf("配图 %d", len(slots)+1)),
-			"layout": planString(row, "layout"),
+			"layout": slotLayout,
 		})
 	}
 	return slots, obj.RecommendedStyles
