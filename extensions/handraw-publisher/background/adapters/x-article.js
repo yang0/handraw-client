@@ -180,6 +180,7 @@ export function markdownToXArticleHtml(markdown, inlineItems) {
   const lines = String(markdown || "").replace(/\r\n/g, "\n").split("\n");
   const blocks = [];
   const usedMarkers = new Set();
+  let dividerCount = 0;
   let listType = ""; // ul | ol
   let listBuf = [];
 
@@ -200,9 +201,10 @@ export function markdownToXArticleHtml(markdown, inlineItems) {
       flushList();
       continue; // Title goes into dedicated Article Title box
     }
-    if (line === "---" || line === "***") {
+    if (/^([-*_])\1{2,}$/.test(line)) {
       flushList();
-      blocks.push("<p>———</p>");
+      dividerCount += 1;
+      blocks.push(`<p>HANDRAW_DIVIDER_${dividerCount}_SLOT</p>`);
       continue;
     }
     const resolveInlineItem = (rawTarget) => {
@@ -1061,38 +1063,445 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
     }
   }
 
+  // 5.5. Replace HANDRAW_DIVIDER_*_SLOT markers with native X Articles dividers (Insert -> 分割线 / Divider) (#434).
+  const dividerMarkers = Array.from(new Set(bodyHtml.match(/HANDRAW_DIVIDER_\d+_SLOT/g) || []));
+  if (dividerMarkers.length > 0) {
+    reportProgress("running", `正在插入原生分割线（${dividerMarkers.length} 处）…`, 90);
+    for (const marker of dividerMarkers) {
+      await execMain(
+        tab.id,
+        async (markerText) => {
+          const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+          const isVis = (el) => {
+            if (!el) return false;
+            const r = el.getBoundingClientRect();
+            return r.width > 6 && r.height > 6;
+          };
+          const findEditor = () => {
+            const sels =
+              "[data-contents='true'] [contenteditable='true'], [contenteditable='true'][role='textbox'], [contenteditable='true'].public-DraftEditor-content, [contenteditable='true']";
+            const all = [...document.querySelectorAll(sels)];
+            return (
+              all.find((n) => {
+                const r = n.getBoundingClientRect();
+                return r.width > 200 && r.height > 80;
+              }) || all.at(-1)
+            );
+          };
+          const findDraftNode = (editor) => {
+            if (!editor) return null;
+            const fk = Object.keys(editor).find((k) => k.startsWith("__reactFiber$") || k.startsWith("__reactInternalInstance$"));
+            if (!fk) return null;
+            let f = editor[fk];
+            for (let d = 0; d < 100 && f; d++) {
+              const sn = f.stateNode;
+              if (sn?.props?.editorState && typeof sn.props.onChange === "function") return sn;
+              f = f.return;
+            }
+            return null;
+          };
+          const getAtomicKeys = (draftNode) => {
+            if (!draftNode?.props?.editorState) return [];
+            const keys = [];
+            draftNode.props.editorState.getCurrentContent().getBlockMap().forEach((blk, key) => {
+              if (blk.getType() === "atomic") keys.push(key);
+            });
+            return keys;
+          };
+          const findMarkerBlockKey = (draftNode, text) => {
+            if (!draftNode?.props?.editorState) return null;
+            let exact = null;
+            let partial = null;
+            draftNode.props.editorState.getCurrentContent().getBlockMap().forEach((blk, key) => {
+              if (blk.getType() === "atomic") return;
+              const t = (blk.getText() || "").replace(/\u200b/g, "").trim();
+              if (t === text) exact = key;
+              else if (!partial && t.includes(text)) partial = key;
+            });
+            return exact || partial;
+          };
+          const findNonAtomicAnchorKey = (bm) => {
+            let lastNonAtomic = null;
+            bm.forEach((blk, key) => {
+              if (blk.getType() !== "atomic") lastNonAtomic = key;
+            });
+            return lastNonAtomic;
+          };
+          const selectMarkerInDom = (editor, text, selectFull = false) => {
+            const root = document.querySelector('.DraftEditor-editorContainer [data-contents="true"]') || editor;
+            if (!root) return false;
+            const blocks = [...root.querySelectorAll('[data-block="true"]')];
+            const target =
+              blocks.find((b) => (b.innerText || "").replace(/\u200b/g, "").trim() === text) ||
+              blocks.find((b) => (b.innerText || "").includes(text));
+            if (!target) return false;
+            const walker = document.createTreeWalker(target, NodeFilter.SHOW_TEXT);
+            let node;
+            while ((node = walker.nextNode())) {
+              const idx = (node.textContent || "").indexOf(text);
+              if (idx !== -1) {
+                target.scrollIntoView({ block: "center" });
+                editor.focus?.();
+                const range = document.createRange();
+                range.setStart(node, idx);
+                if (selectFull) range.setEnd(node, idx + text.length);
+                else range.collapse(true);
+                const sel = window.getSelection();
+                sel.removeAllRanges();
+                sel.addRange(range);
+                document.dispatchEvent(new Event("selectionchange", { bubbles: true }));
+                return true;
+              }
+            }
+            return false;
+          };
+
+          const editor = findEditor();
+          let draftNode = findDraftNode(editor);
+          if (!editor || !draftNode) return { ok: false };
+          const initialKey = findMarkerBlockKey(draftNode, markerText);
+          if (!initialKey) return { ok: true, alreadyReplaced: true };
+
+          selectMarkerInDom(editor, markerText, false);
+          try {
+            const es0 = draftNode.props.editorState;
+            const EditorState = es0.constructor;
+            const SelectionState = es0.getSelection().constructor;
+            draftNode.props.onChange(EditorState.forceSelection(es0, SelectionState.createEmpty(initialKey)));
+            await sleepMs(80);
+          } catch {}
+
+          const beforeAtomic = new Set(getAtomicKeys(findDraftNode(findEditor()) || draftNode));
+          const insertBtn =
+            [...document.querySelectorAll('button[aria-label="添加媒体内容"], button[aria-label="Insert media"], button[aria-label="Insert"], button[aria-label="插入"]')].find(isVis) ||
+            [...document.querySelectorAll('button, [role="button"]')].find((el) => isVis(el) && /^(Insert|插入|添加媒体内容)$/i.test((el.innerText || el.getAttribute("aria-label") || "").trim()));
+
+          let newDividerKey = "";
+          if (insertBtn) {
+            insertBtn.click();
+            const menuDeadline = Date.now() + 2500;
+            let dividerItem = null;
+            while (Date.now() < menuDeadline) {
+              dividerItem = [...document.querySelectorAll('[role="menuitem"]')].find(
+                (el) => isVis(el) && /^(分割线|分隔线|Divider|Horizontal\s*rule|区切り線)$/i.test((el.innerText || el.textContent || "").trim())
+              );
+              if (dividerItem) break;
+              await sleepMs(100);
+            }
+            if (dividerItem) {
+              dividerItem.click();
+              const addDeadline = Date.now() + 2500;
+              while (Date.now() < addDeadline) {
+                const liveDraft = findDraftNode(findEditor()) || draftNode;
+                const added = getAtomicKeys(liveDraft).find((k) => !beforeAtomic.has(k));
+                if (added) {
+                  newDividerKey = added;
+                  draftNode = liveDraft;
+                  break;
+                }
+                await sleepMs(100);
+              }
+            } else {
+              document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true }));
+            }
+          }
+
+          draftNode = findDraftNode(findEditor()) || draftNode;
+          const es = draftNode.props.editorState;
+          const EditorState = es.constructor;
+          const SelectionState = es.getSelection().constructor;
+          const cs = es.getCurrentContent();
+          const bm = cs.getBlockMap();
+          const markerKey = findMarkerBlockKey(draftNode, markerText);
+          if (!markerKey) return { ok: true, dividerKey: newDividerKey };
+
+          if (newDividerKey && bm.has(newDividerKey)) {
+            const markerRaw = (bm.get(markerKey).getText() || "").replace(/\u200b/g, "");
+            const leftoverText = markerRaw.split(markerText).join("").trim();
+            const ordered = [];
+            bm.forEach((_blk, key) => {
+              if (key === markerKey) {
+                ordered.push(newDividerKey);
+                if (leftoverText) ordered.push(key);
+              } else if (key !== newDividerKey) {
+                ordered.push(key);
+              }
+            });
+            let nextBm = bm.constructor();
+            for (const k of ordered) {
+              if (k === markerKey && leftoverText) {
+                const orig = bm.get(k);
+                const chars = orig.getCharacterList();
+                const baseChar = chars.size > 0 ? chars.first() : null;
+                const nextChars = baseChar
+                  ? chars.constructor(Array.from({ length: leftoverText.length }, () => baseChar))
+                  : chars.slice(0, leftoverText.length);
+                nextBm = nextBm.set(k, orig.set("text", leftoverText).set("characterList", nextChars));
+              } else {
+                nextBm = nextBm.set(k, bm.get(k));
+              }
+            }
+            const safeAnchor = findNonAtomicAnchorKey(nextBm) || ordered.at(-1);
+            const sel = SelectionState.createEmpty(safeAnchor);
+            const nextCs = cs.set("blockMap", nextBm).set("selectionBefore", sel).set("selectionAfter", sel);
+            let nextEs = EditorState.push(es, nextCs, "remove-range");
+            nextEs = EditorState.forceSelection(nextEs, sel);
+            draftNode.props.onChange(nextEs);
+            await sleepMs(200);
+          } else {
+            // Fallback: replace marker with visual dashes so raw placeholder text never leaks.
+            const orig = bm.get(markerKey);
+            const fallbackText = "———";
+            const chars = orig.getCharacterList();
+            const baseChar = chars.size > 0 ? chars.first() : null;
+            const nextChars = baseChar
+              ? chars.constructor(Array.from({ length: fallbackText.length }, () => baseChar))
+              : chars.slice(0, fallbackText.length);
+            const nextBm = bm.set(markerKey, orig.set("text", fallbackText).set("characterList", nextChars));
+            const sel = SelectionState.createEmpty(markerKey);
+            const nextCs = cs.set("blockMap", nextBm).set("selectionBefore", sel).set("selectionAfter", sel);
+            draftNode.props.onChange(EditorState.forceSelection(EditorState.push(es, nextCs, "insert-characters"), sel));
+            await sleepMs(150);
+          }
+
+          // DOM delete fallback if marker text still appears.
+          const liveEd = findEditor();
+          if (liveEd && (liveEd.innerText || "").includes(markerText) && selectMarkerInDom(liveEd, markerText, true)) {
+            try {
+              if (!document.execCommand("delete", false)) {
+                document.execCommand("insertText", false, "");
+              }
+            } catch {}
+            await sleepMs(200);
+          }
+          return { ok: true, dividerKey: newDividerKey };
+        },
+        [marker]
+      ).catch(() => {});
+      await sleep(180);
+    }
+  }
+
   // Final verification + automatic recovery pass if X's async upload/autosave callback
-  // reverted an earlier marker deletion (e.g. HANDRAW_IMG_1_SLOT) (#298).
+  // reverted an earlier marker deletion (e.g. HANDRAW_IMG_4_SLOT / HANDRAW_IMG_5_SLOT) (#298, #434).
   const scanLeftoverMarkers = async () => {
     const res = await execMain(tab.id, () => {
-      const txt = document.querySelector('.DraftEditor-editorContainer, [data-testid="composer"]')?.innerText || "";
-      const m = txt.match(/HANDRAW_IMG_\d+_SLOT/g);
-      return m ? Array.from(new Set(m)) : [];
+      const found = new Set();
+      const collect = (s) => {
+        const m = String(s || "").match(/HANDRAW_(?:IMG|DIVIDER)_\d+_SLOT/g);
+        if (m) m.forEach((x) => found.add(x));
+      };
+      const ed =
+        document.querySelector('.DraftEditor-editorContainer [contenteditable="true"]') ||
+        document.querySelector('[data-testid="composer"][contenteditable="true"]') ||
+        document.querySelector('.DraftEditor-editorContainer, [data-testid="composer"]');
+      if (ed) {
+        collect(ed.innerText || "");
+        const fk = Object.keys(ed).find((k) => k.startsWith("__reactFiber$") || k.startsWith("__reactInternalInstance$"));
+        if (fk) {
+          let f = ed[fk];
+          for (let d = 0; d < 100 && f; d++) {
+            const sn = f.stateNode;
+            if (sn?.props?.editorState) {
+              try {
+                sn.props.editorState.getCurrentContent().getBlockMap().forEach((blk) => {
+                  collect(blk.getText?.() || "");
+                });
+              } catch {}
+              break;
+            }
+            f = f.return;
+          }
+        }
+      }
+      return Array.from(found);
     });
     return Array.isArray(res) ? res : [];
   };
 
-  await sleep(1000);
-  let leftover = await scanLeftoverMarkers();
-  for (let round = 1; round <= 2 && leftover.length > 0; round++) {
-    reportProgress("running", `正在复核补位残留配图（${leftover.length} 张）…`, 93);
-    for (const marker of leftover) {
-      const matched = inlineItems.find((it) => it.marker === marker);
-      if (!matched) continue;
-      const recRes = await uploadAndPlaceInline(
-        matched,
-        placedMediaKeys,
-        round === 2,
-        matched.placedMediaKey || ""
-      );
-      if (recRes?.ok && recRes.mediaKey) {
-        placedMediaKeys.add(recRes.mediaKey);
-        matched.placedMediaKey = recRes.mediaKey;
+  // Directly remove any resurrected marker block whose image was already placed (or divider marker)
+  // without re-uploading a duplicate image (#434).
+  const stripMarkerBlocksDirectly = async (markers) => {
+    if (!markers || markers.length === 0) return;
+    await execMain(
+      tab.id,
+      async (markerList) => {
+        const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+        const findEditor = () => {
+          const sels =
+            "[data-contents='true'] [contenteditable='true'], [contenteditable='true'][role='textbox'], [contenteditable='true'].public-DraftEditor-content, [contenteditable='true']";
+          const all = [...document.querySelectorAll(sels)];
+          return (
+            all.find((n) => {
+              const r = n.getBoundingClientRect();
+              return r.width > 200 && r.height > 80;
+            }) || all.at(-1)
+          );
+        };
+        const findDraftNode = (editor) => {
+          if (!editor) return null;
+          const fk = Object.keys(editor).find((k) => k.startsWith("__reactFiber$") || k.startsWith("__reactInternalInstance$"));
+          if (!fk) return null;
+          let f = editor[fk];
+          for (let d = 0; d < 100 && f; d++) {
+            const sn = f.stateNode;
+            if (sn?.props?.editorState && typeof sn.props.onChange === "function") return sn;
+            f = f.return;
+          }
+          return null;
+        };
+        const selectMarkerInDom = (editor, text) => {
+          const root = document.querySelector('.DraftEditor-editorContainer [data-contents="true"]') || editor;
+          if (!root) return false;
+          const blocks = [...root.querySelectorAll('[data-block="true"]')];
+          const target =
+            blocks.find((b) => (b.innerText || "").replace(/\u200b/g, "").trim() === text) ||
+            blocks.find((b) => (b.innerText || "").includes(text));
+          if (!target) return false;
+          const walker = document.createTreeWalker(target, NodeFilter.SHOW_TEXT);
+          let node;
+          while ((node = walker.nextNode())) {
+            const idx = (node.textContent || "").indexOf(text);
+            if (idx !== -1) {
+              target.scrollIntoView({ block: "center" });
+              editor.focus?.();
+              const range = document.createRange();
+              range.setStart(node, idx);
+              range.setEnd(node, idx + text.length);
+              const sel = window.getSelection();
+              sel.removeAllRanges();
+              sel.addRange(range);
+              document.dispatchEvent(new Event("selectionchange", { bubbles: true }));
+              return true;
+            }
+          }
+          return false;
+        };
+
+        const editor = findEditor();
+        const draftNode = findDraftNode(editor);
+        if (draftNode?.props?.editorState) {
+          const es = draftNode.props.editorState;
+          const EditorState = es.constructor;
+          const SelectionState = es.getSelection().constructor;
+          const cs = es.getCurrentContent();
+          const bm = cs.getBlockMap();
+          let changed = false;
+          let nextBm = bm.constructor();
+          let lastNonAtomic = null;
+          bm.forEach((blk, key) => {
+            if (blk.getType() === "atomic") {
+              nextBm = nextBm.set(key, blk);
+              return;
+            }
+            const raw = (blk.getText() || "").replace(/\u200b/g, "");
+            let cleaned = raw;
+            for (const m of markerList) {
+              if (cleaned.includes(m)) {
+                cleaned = cleaned.split(m).join("");
+                changed = true;
+              }
+            }
+            if (cleaned !== raw) {
+              const trimmed = cleaned.trim();
+              if (!trimmed) {
+                // Drop empty marker-only block completely.
+                return;
+              }
+              const chars = blk.getCharacterList();
+              const baseChar = chars.size > 0 ? chars.first() : null;
+              const nextChars = baseChar
+                ? chars.constructor(Array.from({ length: trimmed.length }, () => baseChar))
+                : chars.slice(0, trimmed.length);
+              nextBm = nextBm.set(key, blk.set("text", trimmed).set("characterList", nextChars));
+              lastNonAtomic = key;
+            } else {
+              nextBm = nextBm.set(key, blk);
+              lastNonAtomic = key;
+            }
+          });
+          if (changed && nextBm.size > 0) {
+            const anchor = lastNonAtomic || nextBm.keySeq().last();
+            const sel = SelectionState.createEmpty(anchor);
+            const nextCs = cs.set("blockMap", nextBm).set("selectionBefore", sel).set("selectionAfter", sel);
+            draftNode.props.onChange(EditorState.forceSelection(EditorState.push(es, nextCs, "remove-range"), sel));
+            await sleepMs(350);
+          }
+        }
+
+        // DOM fallback for any marker still visible after Draft.js state update.
+        const liveEd = findEditor();
+        if (liveEd) {
+          for (const m of markerList) {
+            if ((liveEd.innerText || "").includes(m) && selectMarkerInDom(liveEd, m)) {
+              try {
+                if (!document.execCommand("delete", false)) {
+                  document.execCommand("insertText", false, "");
+                }
+              } catch {}
+              await sleepMs(250);
+            }
+          }
+        }
+      },
+      [markers]
+    ).catch(() => {});
+  };
+
+  const runLeftoverCleanup = async (maxRounds = 3) => {
+    let leftover = await scanLeftoverMarkers();
+    for (let round = 1; round <= maxRounds && leftover.length > 0; round++) {
+      reportProgress("running", `正在复核清理残留占位符（${leftover.length} 处）…`, 93);
+      const directStrip = [];
+      for (const marker of leftover) {
+        if (marker.startsWith("HANDRAW_DIVIDER_")) {
+          directStrip.push(marker);
+          continue;
+        }
+        const matched = inlineItems.find((it) => it.marker === marker);
+        if (!matched) {
+          directStrip.push(marker);
+          continue;
+        }
+        // If this image was already placed in the editor, uploadAndPlaceInline with preferredExistingKey
+        // reuses the existing media block and deletes the marker; if that still fails, strip directly.
+        const recRes = await uploadAndPlaceInline(
+          matched,
+          placedMediaKeys,
+          round >= 2,
+          matched.placedMediaKey || ""
+        );
+        if (recRes?.ok && recRes.mediaKey) {
+          placedMediaKeys.add(recRes.mediaKey);
+          matched.placedMediaKey = recRes.mediaKey;
+        } else if (matched.placedMediaKey) {
+          directStrip.push(marker);
+        }
+      }
+      if (directStrip.length > 0) {
+        await stripMarkerBlocksDirectly(directStrip);
+      }
+      await sleep(900);
+      leftover = await scanLeftoverMarkers();
+      // Last resort on final round for any marker whose image is already placed: direct strip.
+      if (leftover.length > 0 && round === maxRounds) {
+        const alreadyPlaced = leftover.filter((m) => {
+          if (m.startsWith("HANDRAW_DIVIDER_")) return true;
+          const it = inlineItems.find((x) => x.marker === m);
+          return !it || Boolean(it.placedMediaKey);
+        });
+        if (alreadyPlaced.length > 0) {
+          await stripMarkerBlocksDirectly(alreadyPlaced);
+          await sleep(600);
+          leftover = await scanLeftoverMarkers();
+        }
       }
     }
-    await sleep(800);
-    leftover = await scanLeftoverMarkers();
-  }
+    return leftover;
+  };
+
+  await sleep(1500);
+  let leftover = await runLeftoverCleanup(3);
   if (leftover.length > 0) {
     throw new Error(`以下配图占位符未能成功替换为图片：${leftover.join(", ")}`);
   }
@@ -1138,6 +1547,20 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
     ed?.blur?.();
   }).catch(() => {});
   await sleep(2200);
+
+  // Post-autosave guard: X's async media/autosave callbacks can resurrect previously deleted
+  // marker blocks right after blur; re-scan and clean once more before returning (#434).
+  const postSaveLeftover = await scanLeftoverMarkers();
+  if (postSaveLeftover.length > 0) {
+    await runLeftoverCleanup(2);
+    await execMain(tab.id, () => {
+      const ed =
+        document.querySelector('[data-testid="composer"][contenteditable="true"]') ||
+        document.querySelector('.DraftEditor-editorContainer [contenteditable="true"]');
+      ed?.blur?.();
+    }).catch(() => {});
+    await sleep(1500);
+  }
   const finalTab = await chrome.tabs.get(tab.id).catch(() => ({ url: editorReady }));
   const draftUrl = finalTab.url || editorReady || X_ARTICLES_URL;
 
