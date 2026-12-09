@@ -41,6 +41,14 @@ import {
 export async function renderArticle(root, ctx, params = {}) {
   const host = studioMount(root);
 
+  const SHOW_HIDDEN_KEY = "handraw_article_show_hidden";
+  let showHiddenFiles = true;
+  try {
+    const savedHidden = localStorage.getItem(SHOW_HIDDEN_KEY);
+    if (savedHidden === "0" || savedHidden === "false") showHiddenFiles = false;
+  } catch {}
+  const vaultTreeUrl = () => (showHiddenFiles ? "/api/article/vault/tree?hidden=1" : "/api/article/vault/tree");
+
   const [stylesRes, colorsRes, tonesRes, modRes, draftsRes, layoutsRes, vaultRes, skillsRes] = await Promise.all([
     api("GET", "/api/resources/styles").catch(() => ({ items: [] })),
     api("GET", "/api/resources/colors").catch(() => ({ items: [] })),
@@ -48,7 +56,7 @@ export async function renderArticle(root, ctx, params = {}) {
     api("GET", "/api/models").catch(() => ({ site: [], providers: [] })),
     api("GET", "/api/docs/article").catch(() => ({ items: [] })),
     api("GET", "/api/resources/layouts").catch(() => ({ items: [] })),
-    api("GET", "/api/article/vault/tree").catch(() => ({ dir: "", name: "articles", exists: false, tree: [], fileCount: 0 })),
+    api("GET", vaultTreeUrl()).catch(() => ({ dir: "", name: "articles", exists: false, tree: [], fileCount: 0 })),
     api("GET", "/api/skills").catch(() => ({ items: [] })),
   ]);
   if (!host.isConnected) return;
@@ -708,6 +716,22 @@ export async function renderArticle(root, ctx, params = {}) {
     "aria-label": "新建文件夹",
     onClick: () => openNewFolderModal(state.selectedDir || ""),
   }, makeIconSvg(ICONS.newFolder));
+  const toggleHiddenBtn = el("button", {
+    type: "button",
+    class: "ic-vault-ico-btn ic-vault-hidden-btn" + (showHiddenFiles ? " is-active" : ""),
+    title: showHiddenFiles ? "正在显示 . 开头的隐藏目录与文件（点击隐藏）" : "显示 . 开头的目录（如 .agents / .obsidian）",
+    "aria-label": "切换显示 . 开头的目录",
+    "aria-pressed": String(showHiddenFiles),
+    onClick: async () => {
+      showHiddenFiles = !showHiddenFiles;
+      try { localStorage.setItem(SHOW_HIDDEN_KEY, showHiddenFiles ? "1" : "0"); } catch {}
+      toggleHiddenBtn.classList.toggle("is-active", showHiddenFiles);
+      toggleHiddenBtn.setAttribute("aria-pressed", String(showHiddenFiles));
+      toggleHiddenBtn.title = showHiddenFiles ? "正在显示 . 开头的隐藏目录与文件（点击隐藏）" : "显示 . 开头的目录（如 .agents / .obsidian）";
+      await refreshVaultTree();
+      toast(showHiddenFiles ? "已显示 . 开头的目录" : "已隐藏 . 开头的目录");
+    },
+  }, ".*");
   const collapseAllBtn = el("button", {
     type: "button",
     class: "ic-vault-ico-btn",
@@ -814,6 +838,7 @@ export async function renderArticle(root, ctx, params = {}) {
       el("div", { class: "ic-vault-actions" },
         newNoteBtn,
         newFolderBtn,
+        toggleHiddenBtn,
         collapseAllBtn,
         el("button", { type: "button", class: "ic-vault-ico-btn", title: "刷新目录树", "aria-label": "刷新目录树", onClick: refreshVaultTree }, makeIconSvg(ICONS.refresh))
       )
@@ -4071,7 +4096,7 @@ export async function renderArticle(root, ctx, params = {}) {
 
   async function refreshVaultTree() {
     try {
-      const res = await api("GET", "/api/article/vault/tree");
+      const res = await api("GET", vaultTreeUrl());
       vault = res || vault;
       if (!Array.isArray(vault.vaults)) vault.vaults = [];
       renderSidebar();
@@ -4093,7 +4118,7 @@ export async function renderArticle(root, ctx, params = {}) {
     }
     guardDirtyBeforeSwitch(async () => {
       try {
-        const res = await api("POST", "/api/article/vault/root", { dir });
+        const res = await api("POST", "/api/article/vault/root", { dir, includeHidden: showHiddenFiles });
         treeQuery = "";
         vaultFilterIn.value = "";
         applyVaultPayload(res, { resetEditor: true });
@@ -4113,6 +4138,7 @@ export async function renderArticle(root, ctx, params = {}) {
       vaultFilterIn.value = "";
     }
     applyVaultPayload(res, { resetEditor: activate });
+    if (showHiddenFiles) await refreshVaultTree();
     toast(`已添加本地目录：${res.name || dir}`);
   }
 
@@ -5201,8 +5227,9 @@ export async function renderArticle(root, ctx, params = {}) {
       if (node.kind === "dir") {
         const isOpen = Boolean(treeQuery) || expandedDirs.has(node.path);
         const isSelected = Boolean(state.selectedDir && state.selectedDir === node.path);
+        const isDotNode = Boolean(node.hidden) || String(node.name || "").startsWith(".");
         const dirWrap = el("div", {
-          class: "ic-vault-dir-wrap" + (isSelected ? " is-selected" : ""),
+          class: "ic-vault-dir-wrap" + (isSelected ? " is-selected" : "") + (isDotNode ? " is-hidden-dot" : ""),
           "data-dir-path": node.path,
         });
         const dirBtn = el("button", {
@@ -5266,8 +5293,9 @@ export async function renderArticle(root, ctx, params = {}) {
       const displayName = (isCanvas || !isAsset)
         ? node.name.replace(/\.(md|markdown|canvas)$/i, "")
         : (extLabel ? node.name.slice(0, Math.max(1, node.name.length - extLabel.length - 1)) : node.name);
+      const isDotFile = Boolean(node.hidden) || String(node.name || "").startsWith(".");
       const row = el("div", {
-        class: "ic-vault-file-wrap" + (isActive ? " is-active" : "") + (isCanvas ? " is-canvas" : "") + (isAsset ? ` is-asset is-asset-${nodeKind}` : ""),
+        class: "ic-vault-file-wrap" + (isActive ? " is-active" : "") + (isCanvas ? " is-canvas" : "") + (isAsset ? ` is-asset is-asset-${nodeKind}` : "") + (isDotFile ? " is-hidden-dot" : ""),
         "data-file-path": node.path,
         "data-file-kind": nodeKind,
       },

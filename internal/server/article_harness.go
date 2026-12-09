@@ -345,7 +345,7 @@ func resolveArticleContextRefs(vaultDir string, rawPaths []string) []workspaceCo
 		if p == "" {
 			continue
 		}
-		absPath, normRel, err := resolveVaultRelPath(vaultDir, p, false)
+		absPath, normRel, err := resolveVaultRelPathWithOpts(vaultDir, p, false, true)
 		if err != nil {
 			continue
 		}

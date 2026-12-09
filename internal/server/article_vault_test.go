@@ -474,3 +474,71 @@ func TestArticleVaultImportImageFromSourceAndDataURL(t *testing.T) {
 		t.Fatalf("expected 400 on traversal notePath, got %d %s", rrEsc.Code, rrEsc.Body.String())
 	}
 }
+
+func TestArticleVaultDotDirectoriesVisibilityAndAccess(t *testing.T) {
+	srv, _ := setupTestServer(t, "http://127.0.0.1:1")
+	h := srv.Handler()
+
+	vault := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(vault, ".agents", "skills", "voice"), 0o755)
+	_ = os.MkdirAll(filepath.Join(vault, ".obsidian"), 0o755)
+	_ = os.MkdirAll(filepath.Join(vault, ".git"), 0o755)
+	_ = os.WriteFile(filepath.Join(vault, ".agents", "skills", "voice", "SKILL.md"), []byte("# Voice Skill\n\n保持自然。"), 0o644)
+	_ = os.WriteFile(filepath.Join(vault, ".obsidian", "app.json"), []byte(`{"strictLineBreaks":false}`), 0o644)
+	_ = os.WriteFile(filepath.Join(vault, ".git", "config"), []byte("[core]\n\tbare = false\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(vault, ".DS_Store"), []byte("junk"), 0o644)
+	_ = os.WriteFile(filepath.Join(vault, "README.md"), []byte("# Hi"), 0o644)
+
+	rrRoot := doReq(t, h, srv.Token, "POST", "/api/article/vault/root", map[string]any{"dir": vault, "includeHidden": true})
+	if rrRoot.Code != 200 {
+		t.Fatalf("set root failed: %d %s", rrRoot.Code, rrRoot.Body.String())
+	}
+	var res struct {
+		IncludeHidden bool        `json:"includeHidden"`
+		Tree          []vaultNode `json:"tree"`
+	}
+	_ = json.Unmarshal(rrRoot.Body.Bytes(), &res)
+	if !res.IncludeHidden {
+		t.Fatalf("expected includeHidden=true")
+	}
+	names := make([]string, 0, len(res.Tree))
+	for _, n := range res.Tree {
+		names = append(names, n.Name)
+		if n.Name == ".agents" || n.Name == ".obsidian" {
+			if !n.Hidden {
+				t.Fatalf("expected dot dir %s to be marked hidden=true", n.Name)
+			}
+		}
+		if n.Name == ".git" || n.Name == ".DS_Store" {
+			t.Fatalf("VCS/OS junk %s must still be excluded from tree", n.Name)
+		}
+	}
+	joined := strings.Join(names, ",")
+	if !strings.Contains(joined, ".agents") || !strings.Contains(joined, ".obsidian") {
+		t.Fatalf("expected .agents and .obsidian visible with hidden=1, got %v", names)
+	}
+
+	// GET /api/article/vault/tree without hidden=1 keeps dot dirs hidden by default.
+	rrDef := doReq(t, h, srv.Token, "GET", "/api/article/vault/tree", nil)
+	if strings.Contains(rrDef.Body.String(), ".agents") || strings.Contains(rrDef.Body.String(), ".obsidian") {
+		t.Fatalf("expected default tree without hidden=1 to hide dot dirs, got %s", rrDef.Body.String())
+	}
+	rrHid := doReq(t, h, srv.Token, "GET", "/api/article/vault/tree?hidden=1", nil)
+	if !strings.Contains(rrHid.Body.String(), ".agents") || !strings.Contains(rrHid.Body.String(), ".obsidian") {
+		t.Fatalf("expected tree?hidden=1 to show dot dirs, got %s", rrHid.Body.String())
+	}
+
+	// Preview & @context work on .obsidian/.agents, while .git remains strictly blocked.
+	rrPrev := doReq(t, h, srv.Token, "GET", "/api/article/vault/preview?path=.obsidian/app.json", nil)
+	if rrPrev.Code != 200 || !strings.Contains(rrPrev.Body.String(), "strictLineBreaks") {
+		t.Fatalf("expected preview of .obsidian/app.json to succeed, got %d %s", rrPrev.Code, rrPrev.Body.String())
+	}
+	rrGit := doReq(t, h, srv.Token, "GET", "/api/article/vault/preview?path=.git/config", nil)
+	if rrGit.Code != 400 {
+		t.Fatalf("expected .git/config preview to be rejected with 400, got %d %s", rrGit.Code, rrGit.Body.String())
+	}
+	ctxRefs := resolveArticleContextRefs(vault, []string{".agents/skills/voice/SKILL.md", ".git/config"})
+	if len(ctxRefs) != 1 || ctxRefs[0].Path != ".agents/skills/voice/SKILL.md" {
+		t.Fatalf("expected @context to resolve .agents file and reject .git, got %+v", ctxRefs)
+	}
+}

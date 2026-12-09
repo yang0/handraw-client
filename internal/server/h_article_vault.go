@@ -31,6 +31,7 @@ type vaultNode struct {
 	Path     string      `json:"path"` // vault-relative forward-slash path
 	Kind     string      `json:"kind"` // "dir" | "file" | "canvas" | "image" | "video" | "audio" | "pdf" | "text"
 	Ext      string      `json:"ext,omitempty"`
+	Hidden   bool        `json:"hidden,omitempty"` // true for .-prefixed files or folders (#421)
 	ModTime  int64       `json:"modTime,omitempty"`
 	Size     int64       `json:"size,omitempty"`
 	Children []vaultNode `json:"children,omitempty"`
@@ -181,31 +182,37 @@ func buildVaultSummaries(st settings.Settings, activeAbs string) []vaultSummary 
 }
 
 func (s *Server) vaultTreePayload(activeAbs string) map[string]any {
+	return s.vaultTreePayloadOpts(activeAbs, false)
+}
+
+func (s *Server) vaultTreePayloadOpts(activeAbs string, includeHidden bool) map[string]any {
 	st := settings.Get()
 	vaults := buildVaultSummaries(st, activeAbs)
 	exists := statIsDir(activeAbs)
 	if !exists {
 		return map[string]any{
-			"dir":       activeAbs,
-			"name":      filepath.Base(activeAbs),
-			"exists":    false,
-			"tree":      []vaultNode{},
-			"fileCount": 0,
-			"noteCount": 0,
-			"vaults":    vaults,
+			"dir":           activeAbs,
+			"name":          filepath.Base(activeAbs),
+			"exists":        false,
+			"tree":          []vaultNode{},
+			"fileCount":     0,
+			"noteCount":     0,
+			"includeHidden": includeHidden,
+			"vaults":        vaults,
 		}
 	}
-	tree, count, truncated := scanVaultTreeWithLimits(activeAbs, vaultMaxDepth, vaultMaxNotes, vaultMaxAssets)
+	tree, count, truncated := scanVaultTreeWithLimitsOpts(activeAbs, vaultMaxDepth, vaultMaxNotes, vaultMaxAssets, includeHidden)
 	noteCount := countVaultNotes(tree)
 	return map[string]any{
-		"dir":       activeAbs,
-		"name":      filepath.Base(activeAbs),
-		"exists":    true,
-		"tree":      tree,
-		"fileCount": count,
-		"noteCount": noteCount,
-		"truncated": truncated,
-		"vaults":    vaults,
+		"dir":           activeAbs,
+		"name":          filepath.Base(activeAbs),
+		"exists":        true,
+		"tree":          tree,
+		"fileCount":     count,
+		"noteCount":     noteCount,
+		"truncated":     truncated,
+		"includeHidden": includeHidden,
+		"vaults":        vaults,
 	}
 }
 
@@ -329,12 +336,30 @@ func scanVaultTree(rootAbs string) ([]vaultNode, int) {
 // scanVaultTreeWithLimits scans a local vault directory into a sorted tree.
 // Notes (.md/.markdown/.canvas) and non-note assets (images/videos/audio/pdf/text)
 // use separate budgets so heavy media folders never starve or truncate Markdown notes (#277).
+func isAlwaysSkippedDotEntry(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case ".git", ".svn", ".hg", ".ds_store", ".trash", ".spotlight-v100", ".fseventsd":
+		return true
+	default:
+		return false
+	}
+}
+
 func scanVaultTreeWithLimits(rootAbs string, maxDepth, maxNotes, maxAssets int) ([]vaultNode, int, bool) {
+	return scanVaultTreeWithLimitsOpts(rootAbs, maxDepth, maxNotes, maxAssets, false)
+}
+
+// scanVaultTreeWithLimitsOpts scans a local vault directory into a sorted tree.
+// Notes (.md/.markdown/.canvas) and non-note assets (images/videos/audio/pdf/text)
+// use separate budgets so heavy media folders never starve or truncate Markdown notes (#277).
+// When includeHidden is true, .-prefixed directories/files (except VCS/OS junk like .git/.DS_Store)
+// are included and tagged with Hidden: true (#421).
+func scanVaultTreeWithLimitsOpts(rootAbs string, maxDepth, maxNotes, maxAssets int, includeHidden bool) ([]vaultNode, int, bool) {
 	noteCount := 0
 	assetCount := 0
 	truncated := false
-	var walk func(dir, relPrefix string, depth int) []vaultNode
-	walk = func(dir, relPrefix string, depth int) []vaultNode {
+	var walk func(dir, relPrefix string, depth int, parentHidden bool) []vaultNode
+	walk = func(dir, relPrefix string, depth int, parentHidden bool) []vaultNode {
 		if depth > maxDepth || (noteCount >= maxNotes && assetCount >= maxAssets) {
 			if depth > maxDepth {
 				truncated = true
@@ -349,7 +374,11 @@ func scanVaultTreeWithLimits(rootAbs string, maxDepth, maxNotes, maxAssets int) 
 		var files []vaultNode
 		for _, e := range entries {
 			name := e.Name()
-			if name == "" || strings.HasPrefix(name, ".") {
+			if name == "" {
+				continue
+			}
+			isDot := strings.HasPrefix(name, ".")
+			if isDot && (!includeHidden || isAlwaysSkippedDotEntry(name)) {
 				continue
 			}
 			low := strings.ToLower(name)
@@ -366,7 +395,7 @@ func scanVaultTreeWithLimits(rootAbs string, maxDepth, maxNotes, maxAssets int) 
 				if relPrefix != "" {
 					subRel = relPrefix + "/" + name
 				}
-				children := walk(subDir, subRel, depth+1)
+				children := walk(subDir, subRel, depth+1, parentHidden || isDot)
 				if len(children) == 0 {
 					// Keep genuinely empty newly-created folders visible so users can select them
 					// and create notes inside, while pruning folders containing only unsupported files (#71, #140).
@@ -380,6 +409,7 @@ func scanVaultTreeWithLimits(rootAbs string, maxDepth, maxNotes, maxAssets int) 
 					Name:     name,
 					Path:     subRel,
 					Kind:     "dir",
+					Hidden:   parentHidden || isDot,
 					Children: children,
 				})
 				continue
@@ -416,6 +446,7 @@ func scanVaultTreeWithLimits(rootAbs string, maxDepth, maxNotes, maxAssets int) 
 				Path:    subRel,
 				Kind:    kind,
 				Ext:     ext,
+				Hidden:  parentHidden || isDot,
 				ModTime: modMs,
 				Size:    sz,
 			})
@@ -427,7 +458,7 @@ func scanVaultTreeWithLimits(rootAbs string, maxDepth, maxNotes, maxAssets int) 
 		out = append(out, files...)
 		return out
 	}
-	nodes := walk(rootAbs, "", 0)
+	nodes := walk(rootAbs, "", 0, false)
 	if nodes == nil {
 		nodes = []vaultNode{}
 	}
@@ -469,12 +500,15 @@ func (s *Server) articleVaultTree(w http.ResponseWriter, r *http.Request) (any, 
 	if err != nil {
 		return nil, err
 	}
-	return s.vaultTreePayload(dir), nil
+	hv := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("hidden")))
+	includeHidden := hv == "1" || hv == "true" || hv == "yes"
+	return s.vaultTreePayloadOpts(dir, includeHidden), nil
 }
 
 func (s *Server) articleVaultSetRoot(w http.ResponseWriter, r *http.Request) (any, error) {
 	var body struct {
-		Dir string `json:"dir"`
+		Dir           string `json:"dir"`
+		IncludeHidden bool   `json:"includeHidden"`
 	}
 	if err := decode(r, &body); err != nil {
 		return nil, err
@@ -497,7 +531,7 @@ func (s *Server) articleVaultSetRoot(w http.ResponseWriter, r *http.Request) (an
 	}); err != nil {
 		return nil, err
 	}
-	return s.vaultTreePayload(abs), nil
+	return s.vaultTreePayloadOpts(abs, body.IncludeHidden), nil
 }
 
 func (s *Server) articleVaultAdd(w http.ResponseWriter, r *http.Request) (any, error) {
@@ -636,7 +670,7 @@ func (s *Server) articleVaultPreviewFile(w http.ResponseWriter, r *http.Request)
 	if err != nil {
 		return nil, err
 	}
-	absPath, normRel, err := resolveVaultRelPath(dir, r.URL.Query().Get("path"), false)
+	absPath, normRel, err := resolveVaultRelPathWithOpts(dir, r.URL.Query().Get("path"), false, true)
 	if err != nil {
 		return nil, err
 	}
@@ -995,7 +1029,7 @@ func (s *Server) articleVaultDeleteFile(w http.ResponseWriter, r *http.Request) 
 	if err != nil {
 		return nil, err
 	}
-	absPath, normRel, err := resolveVaultRelPath(dir, r.URL.Query().Get("path"), false)
+	absPath, normRel, err := resolveVaultRelPathWithOpts(dir, r.URL.Query().Get("path"), false, true)
 	if err != nil {
 		return nil, err
 	}
@@ -1018,6 +1052,10 @@ func (s *Server) articleVaultDeleteFile(w http.ResponseWriter, r *http.Request) 
 
 // resolveVaultRelPath validates any relative path (file or directory) strictly inside rootDir.
 func resolveVaultRelPath(rootDir, relPath string, allowRoot bool) (absPath string, normRel string, err error) {
+	return resolveVaultRelPathWithOpts(rootDir, relPath, allowRoot, false)
+}
+
+func resolveVaultRelPathWithOpts(rootDir, relPath string, allowRoot, allowDot bool) (absPath string, normRel string, err error) {
 	rootAbs, err := filepath.Abs(rootDir)
 	if err != nil {
 		return "", "", err
@@ -1038,8 +1076,13 @@ func resolveVaultRelPath(rootDir, relPath string, allowRoot bool) (absPath strin
 		return "", "", bad("不允许访问文章库目录之外的路径")
 	}
 	for _, seg := range strings.Split(filepath.ToSlash(cleaned), "/") {
-		if seg == "" || seg == "." || seg == ".." || strings.HasPrefix(seg, ".") {
+		if seg == "" || seg == "." || seg == ".." {
 			return "", "", bad("名称无效或不能以点号开头")
+		}
+		if strings.HasPrefix(seg, ".") {
+			if !allowDot || isAlwaysSkippedDotEntry(seg) {
+				return "", "", bad("名称无效或不能以点号开头")
+			}
 		}
 		if strings.ContainsAny(seg, `<>:"|?*`) {
 			return "", "", bad("名称包含非法字符")
@@ -1128,7 +1171,7 @@ func (s *Server) articleVaultRename(w http.ResponseWriter, r *http.Request) (any
 	if err := decode(r, &body); err != nil {
 		return nil, err
 	}
-	fromAbs, fromRel, err := resolveVaultRelPath(dir, body.From, false)
+	fromAbs, fromRel, err := resolveVaultRelPathWithOpts(dir, body.From, false, true)
 	if err != nil {
 		return nil, err
 	}
@@ -1153,7 +1196,7 @@ func (s *Server) articleVaultRename(w http.ResponseWriter, r *http.Request) (any
 			}
 		}
 	}
-	toAbs, toRel, err := resolveVaultRelPath(dir, toInput, false)
+	toAbs, toRel, err := resolveVaultRelPathWithOpts(dir, toInput, false, true)
 	if err != nil {
 		return nil, err
 	}
@@ -1267,7 +1310,7 @@ func (s *Server) articleVaultDeleteDir(w http.ResponseWriter, r *http.Request) (
 	if err != nil {
 		return nil, err
 	}
-	absPath, normRel, err := resolveVaultRelPath(dir, r.URL.Query().Get("path"), false)
+	absPath, normRel, err := resolveVaultRelPathWithOpts(dir, r.URL.Query().Get("path"), false, true)
 	if err != nil {
 		return nil, err
 	}
