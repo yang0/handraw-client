@@ -1387,7 +1387,10 @@ func looksLikeStreamedToolCallPrefix(s string) bool {
 		return false
 	}
 	return strings.Contains(low, `"tool_calls"`) ||
+		strings.Contains(low, `"toolcalls"`) ||
 		strings.Contains(low, `dsml`) ||
+		strings.Contains(low, `<tool_call`) ||
+		strings.Contains(low, `<function_calls`) ||
 		strings.Contains(low, `<|tool`) ||
 		strings.Contains(low, `<｜tool`)
 }
@@ -1399,8 +1402,7 @@ func mightStartStreamedToolCall(s string) bool {
 	}
 	return strings.HasPrefix(t, "{") ||
 		strings.HasPrefix(t, "```") ||
-		strings.HasPrefix(t, "<｜") ||
-		strings.HasPrefix(t, "<|")
+		strings.HasPrefix(t, "<")
 }
 
 func parseChatCompletionJSON(data []byte) (ChatResult, error) {
@@ -1620,7 +1622,7 @@ func chatStreamWithOptions(ctx context.Context, p Provider, model string, msgs [
 									cur := pendingBuf.String()
 									if looksLikeStreamedToolCallPrefix(cur) {
 										suppressStream = true
-									} else if !mightStartStreamedToolCall(cur) || len(cur) >= 56 {
+									} else if !mightStartStreamedToolCall(cur) || len(cur) >= 84 {
 										streamFlushed = true
 										opts.OnDelta(cur)
 										pendingBuf.Reset()

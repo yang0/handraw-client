@@ -1770,23 +1770,38 @@ dialog.modal-picker .modal-body {
   border-style: dashed;
   background: color-mix(in srgb, #2e7d55 4%, var(--paper));
 }
-/* Live tool timeline & collapsible execution trace (#438) */
+/* Live tool timeline & collapsible execution trace (#438, #443) */
 .ic-cop-thinking-col {
   display: flex;
   flex-direction: column;
+  align-items: stretch;
   gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
 }
 .ic-cop-thinking-head {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+  width: 100%;
+}
+.ic-cop-think-txt {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .ic-cop-live-steps {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding-left: 14px;
+  padding-left: 12px;
   border-left: 2px solid var(--line);
+  min-width: 0;
+  max-width: 100%;
 }
 .ic-cop-trace {
   margin: 4px 0 8px;
@@ -1823,14 +1838,19 @@ dialog.modal-picker .modal-body {
   gap: 3px;
   font-size: 11.5px;
   line-height: 1.45;
+  min-width: 0;
+  max-width: 100%;
 }
 .ic-cop-step-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
+  min-width: 0;
+  max-width: 100%;
 }
 .ic-cop-step-title {
+  flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2310,6 +2330,14 @@ dialog.modal-picker .modal-body {
   align-items: center;
   gap: 8px;
   color: var(--ink-muted);
+}
+.ic-cop-thinking.ic-cop-thinking-col {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
 }
 @keyframes icCopPulse {
   0%, 100% { opacity: 0.35; transform: scale(0.9); }

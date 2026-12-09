@@ -20,11 +20,12 @@ import (
 )
 
 const (
-	maxHarnessToolHops       = 8
 	maxHarnessToolsPerHop    = 4
 	maxHarnessDownloadBytes  = 20 << 20 // 20 MiB per downloaded external file
 	maxHarnessFetchedBodyRun = 5000
 )
+
+var maxHarnessToolHops = 20
 
 var searchEndpointOverrideForTest string
 
@@ -430,11 +431,19 @@ func (s *Server) downloadExternalFileToVault(ctx context.Context, vaultDir, rawU
 }
 
 var (
-	reDSMLInvoke = regexp.MustCompile(`(?is)<[｜|]DSML[｜|]\s*invoke\s+name="([^"]+)"[^>]*>([\s\S]*?)</[｜|]DSML[｜|]\s*invoke\s*>`)
-	reDSMLParam  = regexp.MustCompile(`(?is)<[｜|]DSML[｜|]\s*parameter\s+name="([^"]+)"[^>]*>([\s\S]*?)</[｜|]DSML[｜|]\s*parameter\s*>`)
+	// Tolerant DeepSeek DSML patterns matching <｜DSML｜...>, <|DSML|...>, and < | | DSML | | ...> (#436, #443)
+	reDSMLInvoke  = regexp.MustCompile(`(?is)<\s*[｜|][｜|\s]*DSML[｜|\s]*[｜|]\s*invoke\s+name="([^"]+)"[^>]*>([\s\S]*?)<\s*/\s*[｜|][｜|\s]*DSML[｜|\s]*[｜|]\s*invoke\s*>`)
+	reDSMLParam   = regexp.MustCompile(`(?is)<\s*[｜|][｜|\s]*DSML[｜|\s]*[｜|]\s*parameter\s+name="([^"]+)"[^>]*>([\s\S]*?)<\s*/\s*[｜|][｜|\s]*DSML[｜|\s]*[｜|]\s*parameter\s*>`)
+	reDSMLBlock   = regexp.MustCompile(`(?is)<\s*[｜|][｜|\s]*DSML[｜|\s]*[｜|]\s*(?:function_)?calls\s*>[\s\S]*?(?:<\s*/\s*[｜|][｜|\s]*DSML[｜|\s]*[｜|]\s*(?:function_)?calls\s*>|$)`)
+	reDSMLTagLine = regexp.MustCompile(`(?is)<\s*/?\s*[｜|][｜|\s]*DSML[｜|\s]*[｜|][^>]*>`)
+	reToolCallXML = regexp.MustCompile(`(?is)<(?:tool_call|function_calls)\b[^>]*>([\s\S]*?)</(?:tool_call|function_calls)>`)
 )
 
 func parseDSMLToolCalls(raw string) []harnessToolCall {
+	return parseDSMLToolCallsWithAliases(raw, nil)
+}
+
+func parseDSMLToolCallsWithAliases(raw string, mcpAliases map[string]mcpToolAlias) []harnessToolCall {
 	matches := reDSMLInvoke.FindAllStringSubmatch(raw, maxHarnessToolsPerHop)
 	if len(matches) == 0 {
 		return nil
@@ -447,10 +456,12 @@ func parseDSMLToolCalls(raw string) []harnessToolCall {
 			continue
 		}
 		tc := harnessToolCall{Tool: name}
+		rawArgs := map[string]any{}
 		pMatches := reDSMLParam.FindAllStringSubmatch(body, -1)
 		for _, pm := range pMatches {
 			k := strings.TrimSpace(pm[1])
 			v := pm[2]
+			rawArgs[k] = v
 			switch strings.ToLower(k) {
 			case "query":
 				tc.Query = strings.TrimSpace(v)
@@ -517,6 +528,15 @@ func parseDSMLToolCalls(raw string) []harnessToolCall {
 				}
 			}
 		}
+		// Resolve native-style mcp__<server>__<tool> names emitted inside DSML XML (#443).
+		if alias, ok := mcpAliases[name]; ok {
+			tc.Tool = "mcp_call"
+			tc.Server = alias.ServerID
+			tc.Name = alias.ToolName
+			if len(tc.Arguments) == 0 && len(rawArgs) > 0 {
+				tc.Arguments = rawArgs
+			}
+		}
 		calls = append(calls, tc)
 	}
 	return filterValidHarnessToolCalls(calls)
@@ -545,14 +565,44 @@ func filterValidHarnessToolCalls(calls []harnessToolCall) []harnessToolCall {
 }
 
 func parseHarnessToolCalls(raw string) []harnessToolCall {
+	return parseHarnessToolCallsWithAliases(raw, nil)
+}
+
+func parseHarnessToolCallsWithAliases(raw string, mcpAliases map[string]mcpToolAlias) []harnessToolCall {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return nil
 	}
-	// Support DeepSeek native DSML XML tool-call blocks (<｜DSML｜ invoke name="...">) (#436).
-	if strings.Contains(trimmed, "DSML") && strings.Contains(strings.ToLower(trimmed), "invoke") {
-		if dsmlCalls := parseDSMLToolCalls(trimmed); len(dsmlCalls) > 0 {
+	// 1. DeepSeek native DSML XML tool-call blocks (<｜DSML｜ invoke ...> or < | | DSML | | invoke ...>) (#436, #443).
+	if strings.Contains(strings.ToUpper(trimmed), "DSML") && strings.Contains(strings.ToLower(trimmed), "invoke") {
+		if dsmlCalls := parseDSMLToolCallsWithAliases(trimmed, mcpAliases); len(dsmlCalls) > 0 {
 			return dsmlCalls
+		}
+	}
+	// 2. Qwen / Hermes / generic <tool_call>{"name": "...", "arguments": {...}}</tool_call> XML blocks (#443).
+	if tcMatches := reToolCallXML.FindAllStringSubmatch(trimmed, maxHarnessToolsPerHop); len(tcMatches) > 0 {
+		var xmlCalls []harnessToolCall
+		for _, m := range tcMatches {
+			inner := strings.TrimSpace(m[1])
+			var qtc struct {
+				Name      string         `json:"name"`
+				Tool      string         `json:"tool"`
+				Arguments map[string]any `json:"arguments"`
+			}
+			if json.Unmarshal([]byte(inner), &qtc) == nil {
+				fnName := firstStr(qtc.Name, qtc.Tool)
+				if fnName != "" {
+					argsBytes, _ := json.Marshal(qtc.Arguments)
+					if conv, ok := convertNativeToolCall(providers.ToolCall{
+						Function: providers.ToolCallFunction{Name: fnName, Arguments: string(argsBytes)},
+					}, mcpAliases); ok {
+						xmlCalls = append(xmlCalls, conv)
+					}
+				}
+			}
+		}
+		if len(xmlCalls) > 0 {
+			return filterValidHarnessToolCalls(xmlCalls)
 		}
 	}
 	cand := stripJSONCandidate(trimmed)
@@ -1036,6 +1086,98 @@ func (s *Server) executeSingleHarnessTool(ctx context.Context, tc harnessToolCal
 	return resultText
 }
 
+func hasLeakedToolProtocol(raw string) bool {
+	if strings.TrimSpace(raw) == "" {
+		return false
+	}
+	return reDSMLBlock.MatchString(raw) || reDSMLTagLine.MatchString(raw) || reToolCallXML.MatchString(raw)
+}
+
+func stripLeakedToolProtocol(raw string) string {
+	out := reDSMLBlock.ReplaceAllString(raw, "")
+	out = reDSMLTagLine.ReplaceAllString(out, "")
+	out = reToolCallXML.ReplaceAllString(out, "")
+	return strings.TrimSpace(out)
+}
+
+func (s *Server) finalizeHarnessReply(
+	ctx context.Context,
+	req hostChatRequest,
+	msgs []providers.ChatMessage,
+	chatRes map[string]any,
+	tracker *harnessResearchTracker,
+	hop int,
+	mcpAliases map[string]mcpToolAlias,
+) (map[string]any, error) {
+	rawReply, _ := chatRes["text"].(string)
+	leaked := hasLeakedToolProtocol(rawReply) || len(parseHarnessToolCallsWithAliases(rawReply, mcpAliases)) > 0
+	if !leaked {
+		return chatRes, nil
+	}
+	cleaned := stripLeakedToolProtocol(rawReply)
+	if len([]rune(cleaned)) >= 24 && len(parseHarnessToolCallsWithAliases(cleaned, mcpAliases)) == 0 {
+		chatRes["text"] = cleaned
+		chatRes["content"] = cleaned
+		return chatRes, nil
+	}
+
+	// The model emitted ONLY raw tool markup on the final hop (e.g. < | | DSML | | calls>).
+	// Perform one strict no-tools synthesis pass so raw protocol markup never reaches the user (#443).
+	if s.events != nil && tracker != nil && strings.TrimSpace(tracker.TraceID) != "" {
+		s.Emit("article_ai_delta", map[string]any{
+			"traceId": tracker.TraceID,
+			"hop":     hop + 1,
+			"reset":   true,
+		})
+	}
+	s.emitArticleAIStep(tracker, "thinking", harnessResearchStep{
+		Tool: "thinking",
+		Note: "汇总已获取资料，生成最终回复",
+	}, hop+1)
+
+	synthMsgs := append([]providers.ChatMessage(nil), msgs...)
+	synthMsgs = append(synthMsgs, providers.ChatMessage{
+		Role:    "user",
+		Content: "【系统提示】调研与工具调用阶段已结束，当前禁止再调用任何工具（严禁输出 DSML、XML、function_calls 或工具调用 JSON）。请直接基于以上已获取的全部真实资料，按约定格式输出完整的最终回答。",
+	})
+	synthReq := req
+	synthReq.Messages = synthMsgs
+	synthReq.Tools = nil
+	if !synthReq.JSONMode && s.events != nil && tracker != nil && strings.TrimSpace(tracker.TraceID) != "" {
+		curTrace := tracker.TraceID
+		synthReq.OnDelta = func(delta string) {
+			if delta == "" {
+				return
+			}
+			s.Emit("article_ai_delta", map[string]any{
+				"traceId": curTrace,
+				"hop":     hop + 1,
+				"delta":   delta,
+			})
+		}
+	}
+	var (
+		finalRes map[string]any
+		err      error
+	)
+	if synthReq.JSONMode {
+		finalRes, err = s.executeHostChatWithJSONFallback(ctx, synthReq)
+	} else {
+		finalRes, err = s.executeHostChat(ctx, synthReq)
+	}
+	if err != nil {
+		return chatRes, nil
+	}
+	finalRaw, _ := finalRes["text"].(string)
+	accumulateHopUsage(tracker, finalRes, synthReq.System, synthMsgs, finalRaw)
+	finalClean := stripLeakedToolProtocol(finalRaw)
+	if finalClean != "" {
+		finalRes["text"] = finalClean
+		finalRes["content"] = finalClean
+	}
+	return finalRes, nil
+}
+
 func (s *Server) executeHostChatWithResearchLoop(
 	ctx context.Context,
 	req hostChatRequest,
@@ -1075,6 +1217,14 @@ func (s *Server) executeHostChatWithResearchLoop(
 		curReq.Messages = msgs
 		if len(toolDefs) > 0 && hop < maxHarnessToolHops {
 			curReq.Tools = toolDefs
+		} else if hop == maxHarnessToolHops && hop > 0 {
+			// Explicitly inform the model on the final hop that tool calling is closed so
+			// it synthesizes a clean user-facing answer instead of leaking raw DSML/tool tags (#443).
+			curReq.Tools = nil
+			curReq.Messages = append(append([]providers.ChatMessage(nil), msgs...), providers.ChatMessage{
+				Role:    "user",
+				Content: "【系统提示】工具调用轮次已达上限，当前禁止继续调用任何工具（不要输出 DSML、XML 或工具调用 JSON）。请直接基于上面已经获取的全部真实信息，输出完整的最终回答。",
+			})
 		}
 		if !curReq.JSONMode && s.events != nil && tracker != nil && strings.TrimSpace(tracker.TraceID) != "" {
 			curHop := hop
@@ -1148,10 +1298,10 @@ func (s *Server) executeHostChatWithResearchLoop(
 			continue
 		}
 
-		// Path 2: Fallback text JSON / DeepSeek DSML XML tool calls
-		calls := parseHarnessToolCalls(rawReply)
+		// Path 2: Fallback text JSON / DeepSeek DSML / <tool_call> XML tool calls
+		calls := parseHarnessToolCallsWithAliases(rawReply, mcpAliases)
 		if len(calls) == 0 || hop == maxHarnessToolHops {
-			return chatRes, nil
+			return s.finalizeHarnessReply(ctx, req, msgs, chatRes, tracker, hop, mcpAliases)
 		}
 
 		var resBuf strings.Builder

@@ -290,3 +290,96 @@ func TestArticleEditStreamingAndCumulativeTokenUsage(t *testing.T) {
 		t.Fatalf("expected cumulative usage across 2 hops (720/43/763), got: %+v", res.Usage)
 	}
 }
+
+func TestArticleHarnessDSMLVariantsAndHopLimitLeakGuard(t *testing.T) {
+	// 1. Spaced double-bar DSML variant observed from DeepSeek v4.1 gateway (#443).
+	rawSpacedDSML := `< | | DSML | | calls>
+< | | DSML | | invoke name="run_command">
+< | | DSML | | parameter name="command" string="true">Get-ChildItem -Path 'E:\projectHome\handraw-client'</ | | DSML | | parameter>
+</ | | DSML | | invoke>
+</ | | DSML | | calls>`
+	calls := parseHarnessToolCalls(rawSpacedDSML)
+	if len(calls) != 1 || calls[0].Tool != "run_command" || !strings.Contains(calls[0].Command, "Get-ChildItem") {
+		t.Fatalf("expected spaced DSML to parse cleanly, got: %+v", calls)
+	}
+
+	// 2. Qwen / Hermes <tool_call> XML JSON block.
+	qwenXML := `<tool_call>{"name":"read_file","arguments":{"path":"notes/a.md"}}</tool_call>`
+	qCalls := parseHarnessToolCalls(qwenXML)
+	if len(qCalls) != 1 || qCalls[0].Tool != "read_file" || qCalls[0].Path != "notes/a.md" {
+		t.Fatalf("expected <tool_call> XML to parse cleanly, got: %+v", qCalls)
+	}
+
+	// 3. MCP alias resolution inside DSML invoke.
+	aliases := map[string]mcpToolAlias{"mcp__handraw_mark__list_windows": {ServerID: "handraw-mark", ToolName: "list_windows"}}
+	mcpDSML := `<｜DSML｜ invoke name="mcp__handraw_mark__list_windows"></｜DSML｜ invoke>`
+	mCalls := parseHarnessToolCallsWithAliases(mcpDSML, aliases)
+	if len(mCalls) != 1 || mCalls[0].Tool != "mcp_call" || mCalls[0].Server != "handraw-mark" || mCalls[0].Name != "list_windows" {
+		t.Fatalf("expected MCP alias inside DSML to resolve, got: %+v", mCalls)
+	}
+
+	// 4. Hop-limit leak guard: even if model STILL leaks raw DSML at maxHarnessToolHops,
+	// finalizeHarnessReply triggers a clean no-tools synthesis pass and never leaks DSML.
+	origMax := maxHarnessToolHops
+	maxHarnessToolHops = 1
+	defer func() { maxHarnessToolHops = origMax }()
+
+	var mu sync.Mutex
+	turn := 0
+	mockText := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		turn++
+		cur := turn
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		var reply string
+		switch cur {
+		case 1:
+			// Hop 0: executes list_files via spaced DSML.
+			reply = `< | | DSML | | calls>< | | DSML | | invoke name="list_files">< | | DSML | | parameter name="path">.</ | | DSML | | parameter></ | | DSML | | invoke></ | | DSML | | calls>`
+		case 2:
+			// Hop 1 (reaches maxHarnessToolHops=1): model stubbornly leaks DSML again.
+			reply = rawSpacedDSML
+		default:
+			// Recovery synthesis turn: returns clean outline.
+			reply = "### 备选标题\n1. 手绘风客户端文章工作台实战指南\n\n### 文章大纲\n## 一、真实界面演示"
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]any{"content": reply}}},
+		})
+	}))
+	defer mockText.Close()
+
+	srv, _ := setupTestServer(t, "")
+	h := srv.Handler()
+	vault := t.TempDir()
+	_ = os.WriteFile(filepath.Join(vault, "demo.md"), []byte("# Demo\n"), 0o644)
+	_ = doReq(t, h, srv.Token, "POST", "/api/article/vault/root", map[string]any{"dir": vault})
+	_ = doReq(t, h, srv.Token, "POST", "/api/providers", map[string]any{
+		"id": "mockdsml443", "name": "MockDSML443", "kind": "openai", "purpose": "text",
+		"baseUrl": mockText.URL + "/v1", "apiKey": "sk-dsml443", "enabled": true,
+		"models": []map[string]any{{"id": "dsml-model", "label": "DSML Model"}},
+	})
+
+	rr := doReq(t, h, srv.Token, "POST", "/api/article/edit", map[string]any{
+		"mode":         "write",
+		"outlineOnly":  true,
+		"instruction":  "帮我规划一篇手绘风文章功能介绍大纲",
+		"textModelRef": "mockdsml443:dsml-model",
+		"toolMode":     "read-only",
+	})
+	if rr.Code != 200 {
+		t.Fatalf("articleEdit outline failed: %d %s", rr.Code, rr.Body.String())
+	}
+	var out struct {
+		OK    bool   `json:"ok"`
+		Reply string `json:"reply"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if !out.OK || strings.Contains(out.Reply, "DSML") || !strings.Contains(out.Reply, "手绘风客户端文章工作台实战指南") {
+		t.Fatalf("expected clean synthesized outline without DSML leak, got: %q", out.Reply)
+	}
+}
+

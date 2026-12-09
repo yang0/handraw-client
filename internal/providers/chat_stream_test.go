@@ -123,4 +123,26 @@ func TestChatWithOptionsStreamingDeltasUsageAndFallback(t *testing.T) {
 			t.Fatalf("expected full raw text preserved for parser, got %q", res.Text)
 		}
 	})
+
+	t.Run("suppresses spaced double-bar DSML prefix from delta", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"< | | DSML | | calls>\\n< | | DSML | | invoke name=\\\"run_command\\\">\"}}]}\n\n")
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"</ | | DSML | | invoke></ | | DSML | | calls>\"}}]}\n\n")
+			fmt.Fprint(w, "data: [DONE]\n\n")
+		}))
+		defer srv.Close()
+
+		var streamed strings.Builder
+		_, err := ChatWithOptions(context.Background(), Provider{ID: "p4", BaseURL: srv.URL}, "test-model",
+			[]ChatMessage{{Role: "user", Content: "run"}},
+			ChatOptions{OnDelta: func(d string) { streamed.WriteString(d) }},
+		)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if streamed.Len() != 0 {
+			t.Fatalf("expected spaced DSML to be suppressed from OnDelta, got %q", streamed.String())
+		}
+	})
 }
