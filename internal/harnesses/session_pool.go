@@ -112,7 +112,7 @@ func (w *agyWarmWorker) close() {
 	}
 }
 
-func spawnAgyWarmWorker(st Status, model, workDir, key, sessionKey string) (*agyWarmWorker, error) {
+func spawnAgyWarmWorker(st Status, model, workDir, key, sessionKey, toolMode string) (*agyWarmWorker, error) {
 	var scratchDir string
 	if workDir == "" {
 		if d, err := os.MkdirTemp("", "handraw-harness-warm-*"); err == nil {
@@ -121,7 +121,10 @@ func spawnAgyWarmWorker(st Status, model, workDir, key, sessionKey string) (*agy
 		}
 	}
 
-	args, _ := BuildArgs("agy", model, st.ExtraArgs, "", "")
+	args, _ := BuildArgsWithOptions("agy", model, st.ExtraArgs, "", "", nil, BuildOptions{
+		ToolMode: toolMode,
+		WorkDir:  workDir,
+	})
 	cmd := exec.Command(st.ResolvedPath, args...)
 	configureCommand(cmd)
 	if workDir != "" {
@@ -189,9 +192,9 @@ func spawnAgyWarmWorker(st Status, model, workDir, key, sessionKey string) (*agy
 	}, nil
 }
 
-func getOrCreateAgyWorker(st Status, model, workDir, sessionKey string) (*agyWarmWorker, bool, error) {
+func getOrCreateAgyWorker(st Status, model, workDir, sessionKey, toolMode string) (*agyWarmWorker, bool, error) {
 	startWarmReaper()
-	key := strings.Join([]string{st.ID, st.ResolvedPath, model, strings.Join(st.ExtraArgs, "\x00"), workDir, sessionKey}, "|")
+	key := strings.Join([]string{st.ID, st.ResolvedPath, model, strings.Join(st.ExtraArgs, "\x00"), workDir, sessionKey, toolMode}, "|")
 
 	warmPoolMu.Lock()
 	if w, ok := warmPool[key]; ok && !w.dead {
@@ -220,7 +223,7 @@ func getOrCreateAgyWorker(st Status, model, workDir, sessionKey string) (*agyWar
 		evicted.close()
 	}
 
-	w, err := spawnAgyWarmWorker(st, model, workDir, key, sessionKey)
+	w, err := spawnAgyWarmWorker(st, model, workDir, key, sessionKey, toolMode)
 	if err != nil {
 		return nil, false, err
 	}
@@ -242,9 +245,9 @@ func evictWarmWorker(w *agyWarmWorker) {
 	w.close()
 }
 
-func chatViaAgyWarmSession(ctx context.Context, st Status, model, workDir, prompt, sessionKey string) (ChatResult, error) {
+func chatViaAgyWarmSession(ctx context.Context, st Status, model, workDir, prompt, sessionKey, toolMode string) (ChatResult, error) {
 	for attempt := 0; attempt < 2; attempt++ {
-		w, reused, err := getOrCreateAgyWorker(st, model, workDir, sessionKey)
+		w, reused, err := getOrCreateAgyWorker(st, model, workDir, sessionKey, toolMode)
 		if err != nil {
 			return ChatResult{}, err
 		}

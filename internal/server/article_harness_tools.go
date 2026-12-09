@@ -20,7 +20,7 @@ import (
 )
 
 const (
-	maxHarnessToolHops       = 4
+	maxHarnessToolHops       = 8
 	maxHarnessToolsPerHop    = 4
 	maxHarnessDownloadBytes  = 20 << 20 // 20 MiB per downloaded external file
 	maxHarnessFetchedBodyRun = 5000
@@ -46,17 +46,27 @@ type harnessDownloadedFile struct {
 }
 
 type harnessToolCall struct {
-	Tool   string `json:"tool"`
-	Query  string `json:"query,omitempty"`
-	URL    string `json:"url,omitempty"`
-	SaveAs string `json:"saveAs,omitempty"`
+	Tool       string `json:"tool"`
+	Query      string `json:"query,omitempty"`
+	URL        string `json:"url,omitempty"`
+	SaveAs     string `json:"saveAs,omitempty"`
+	Path       string `json:"path,omitempty"`
+	Content    string `json:"content,omitempty"`
+	Append     bool   `json:"append,omitempty"`
+	StartLine  int    `json:"startLine,omitempty"`
+	EndLine    int    `json:"endLine,omitempty"`
+	MaxDepth   int    `json:"maxDepth,omitempty"`
+	Command    string `json:"command,omitempty"`
+	TimeoutSec int    `json:"timeoutSec,omitempty"`
 }
 
 type harnessResearchTracker struct {
 	VaultDir        string
+	ToolMode        string // "read-only" | "workspace-write" | "full-access" (#435)
 	Steps           []harnessResearchStep
 	DownloadedFiles []harnessDownloadedFile
 	PreFetchedURLs  map[string]bool
+	VaultModified   bool
 }
 
 var (
@@ -399,11 +409,19 @@ func parseHarnessToolCalls(raw string) []harnessToolCall {
 		return nil
 	}
 	var single struct {
-		Tool      string            `json:"tool"`
-		Query     string            `json:"query"`
-		URL       string            `json:"url"`
-		SaveAs    string            `json:"saveAs"`
-		ToolCalls []harnessToolCall `json:"toolCalls"`
+		Tool       string            `json:"tool"`
+		Query      string            `json:"query"`
+		URL        string            `json:"url"`
+		SaveAs     string            `json:"saveAs"`
+		Path       string            `json:"path"`
+		Content    string            `json:"content"`
+		Append     bool              `json:"append"`
+		StartLine  int               `json:"startLine"`
+		EndLine    int               `json:"endLine"`
+		MaxDepth   int               `json:"maxDepth"`
+		Command    string            `json:"command"`
+		TimeoutSec int               `json:"timeoutSec"`
+		ToolCalls  []harnessToolCall `json:"toolCalls"`
 	}
 	if json.Unmarshal([]byte(cand), &single) != nil {
 		return nil
@@ -411,10 +429,18 @@ func parseHarnessToolCalls(raw string) []harnessToolCall {
 	var calls []harnessToolCall
 	if single.Tool != "" {
 		calls = append(calls, harnessToolCall{
-			Tool:   strings.ToLower(strings.TrimSpace(single.Tool)),
-			Query:  strings.TrimSpace(single.Query),
-			URL:    strings.TrimSpace(single.URL),
-			SaveAs: strings.TrimSpace(single.SaveAs),
+			Tool:       strings.ToLower(strings.TrimSpace(single.Tool)),
+			Query:      strings.TrimSpace(single.Query),
+			URL:        strings.TrimSpace(single.URL),
+			SaveAs:     strings.TrimSpace(single.SaveAs),
+			Path:       strings.TrimSpace(single.Path),
+			Content:    single.Content,
+			Append:     single.Append,
+			StartLine:  single.StartLine,
+			EndLine:    single.EndLine,
+			MaxDepth:   single.MaxDepth,
+			Command:    strings.TrimSpace(single.Command),
+			TimeoutSec: single.TimeoutSec,
 		})
 	}
 	for _, tc := range single.ToolCalls {
@@ -423,10 +449,18 @@ func parseHarnessToolCalls(raw string) []harnessToolCall {
 			continue
 		}
 		calls = append(calls, harnessToolCall{
-			Tool:   tName,
-			Query:  strings.TrimSpace(tc.Query),
-			URL:    strings.TrimSpace(tc.URL),
-			SaveAs: strings.TrimSpace(tc.SaveAs),
+			Tool:       tName,
+			Query:      strings.TrimSpace(tc.Query),
+			URL:        strings.TrimSpace(tc.URL),
+			SaveAs:     strings.TrimSpace(tc.SaveAs),
+			Path:       strings.TrimSpace(tc.Path),
+			Content:    tc.Content,
+			Append:     tc.Append,
+			StartLine:  tc.StartLine,
+			EndLine:    tc.EndLine,
+			MaxDepth:   tc.MaxDepth,
+			Command:    strings.TrimSpace(tc.Command),
+			TimeoutSec: tc.TimeoutSec,
 		})
 		if len(calls) >= maxHarnessToolsPerHop {
 			break
@@ -436,7 +470,8 @@ func parseHarnessToolCalls(raw string) []harnessToolCall {
 	valid := make([]harnessToolCall, 0, len(calls))
 	for _, c := range calls {
 		switch c.Tool {
-		case "web_search", "fetch_url", "download_file":
+		case "web_search", "fetch_url", "download_file",
+			"list_files", "read_file", "search_files", "write_file", "run_command":
 			valid = append(valid, c)
 		}
 	}
@@ -569,7 +604,127 @@ func (s *Server) executeHostChatWithResearchLoop(
 				if dErr != nil {
 					resBuf.WriteString(fmt.Sprintf("\n\n[%d] download_file(%q) 失败：%s", idx+1, tc.URL, dErr.Error()))
 				} else {
+					if tracker != nil {
+						tracker.VaultModified = true
+					}
 					resBuf.WriteString(fmt.Sprintf("\n\n[%d] download_file(%q) 已保存到文章库：%s（%d 字节，可直接在正文用 ![描述](%s) 引用）", idx+1, tc.URL, dl.Path, dl.Bytes, dl.Path))
+				}
+
+			case "list_files":
+				vaultDir := ""
+				if tracker != nil {
+					vaultDir = tracker.VaultDir
+				}
+				out, cnt, lErr := s.localToolListFiles(vaultDir, tc.Path, tc.MaxDepth)
+				if tracker != nil {
+					step := harnessResearchStep{Tool: "list_files", Target: firstStr(tc.Path, "."), OK: lErr == nil, Note: fmt.Sprintf("%d 项", cnt)}
+					if lErr != nil {
+						step.Note = lErr.Error()
+					}
+					tracker.Steps = append(tracker.Steps, step)
+				}
+				if lErr != nil {
+					resBuf.WriteString(fmt.Sprintf("\n\n[%d] list_files(%q) 失败：%s", idx+1, firstStr(tc.Path, "."), lErr.Error()))
+				} else {
+					resBuf.WriteString(fmt.Sprintf("\n\n[%d] list_files(%q) 结果：\n%s", idx+1, firstStr(tc.Path, "."), out))
+				}
+
+			case "read_file":
+				vaultDir := ""
+				if tracker != nil {
+					vaultDir = tracker.VaultDir
+				}
+				out, lineCnt, rErr := s.localToolReadFile(vaultDir, tc.Path, tc.StartLine, tc.EndLine)
+				if tracker != nil {
+					step := harnessResearchStep{Tool: "read_file", Target: tc.Path, OK: rErr == nil, Note: fmt.Sprintf("%d 行", lineCnt)}
+					if rErr != nil {
+						step.Note = rErr.Error()
+					}
+					tracker.Steps = append(tracker.Steps, step)
+				}
+				if rErr != nil {
+					resBuf.WriteString(fmt.Sprintf("\n\n[%d] read_file(%q) 失败：%s", idx+1, tc.Path, rErr.Error()))
+				} else {
+					resBuf.WriteString(fmt.Sprintf("\n\n[%d] read_file(%q) 内容：\n%s", idx+1, tc.Path, out))
+				}
+
+			case "search_files":
+				vaultDir := ""
+				if tracker != nil {
+					vaultDir = tracker.VaultDir
+				}
+				out, hitCnt, sErr := s.localToolSearchFiles(vaultDir, tc.Query, tc.Path)
+				if tracker != nil {
+					step := harnessResearchStep{Tool: "search_files", Target: tc.Query, OK: sErr == nil, Note: fmt.Sprintf("%d 处匹配", hitCnt)}
+					if sErr != nil {
+						step.Note = sErr.Error()
+					}
+					tracker.Steps = append(tracker.Steps, step)
+				}
+				if sErr != nil {
+					resBuf.WriteString(fmt.Sprintf("\n\n[%d] search_files(%q) 失败：%s", idx+1, tc.Query, sErr.Error()))
+				} else {
+					resBuf.WriteString(fmt.Sprintf("\n\n[%d] search_files(%q) 结果：\n%s", idx+1, tc.Query, out))
+				}
+
+			case "write_file":
+				vaultDir, tm := "", ""
+				if tracker != nil {
+					vaultDir = tracker.VaultDir
+					tm = tracker.ToolMode
+				}
+				if tm != "workspace-write" && tm != "full-access" {
+					msg := "当前处于「只读」权限模式，无法写入文件；请告知用户在右侧 AI 助手顶部切换到「文章库可写」或「允许本地命令」后再试"
+					if tracker != nil {
+						tracker.Steps = append(tracker.Steps, harnessResearchStep{Tool: "write_file", Target: tc.Path, OK: false, Note: "权限不足（只读模式）"})
+					}
+					resBuf.WriteString(fmt.Sprintf("\n\n[%d] write_file(%q) 被拒绝：%s", idx+1, tc.Path, msg))
+					continue
+				}
+				relSaved, nBytes, wErr := s.localToolWriteFile(vaultDir, tc.Path, tc.Content, tc.Append)
+				if tracker != nil {
+					step := harnessResearchStep{Tool: "write_file", Target: tc.Path, SavedAs: relSaved, OK: wErr == nil, Note: fmt.Sprintf("%d 字节", nBytes)}
+					if wErr != nil {
+						step.Note = wErr.Error()
+					} else {
+						tracker.VaultModified = true
+					}
+					tracker.Steps = append(tracker.Steps, step)
+				}
+				if wErr != nil {
+					resBuf.WriteString(fmt.Sprintf("\n\n[%d] write_file(%q) 失败：%s", idx+1, tc.Path, wErr.Error()))
+				} else {
+					resBuf.WriteString(fmt.Sprintf("\n\n[%d] write_file(%q) 成功写入 %d 字节（相对路径：%s）", idx+1, tc.Path, nBytes, relSaved))
+				}
+
+			case "run_command":
+				vaultDir, tm := "", ""
+				if tracker != nil {
+					vaultDir = tracker.VaultDir
+					tm = tracker.ToolMode
+				}
+				if tm != "full-access" {
+					msg := "当前未开启「允许本地命令」权限，无法执行 run_command；请告知用户在右侧 AI 助手顶部切换到「⚡ 允许本地命令」后再试"
+					if tracker != nil {
+						tracker.Steps = append(tracker.Steps, harnessResearchStep{Tool: "run_command", Target: tc.Command, OK: false, Note: "未开启本地命令权限"})
+					}
+					resBuf.WriteString(fmt.Sprintf("\n\n[%d] run_command(%q) 被拒绝：%s", idx+1, tc.Command, msg))
+					continue
+				}
+				out, exitCode, cErr := s.localToolRunCommand(ctx, vaultDir, tc.Command, tc.TimeoutSec)
+				if tracker != nil {
+					step := harnessResearchStep{Tool: "run_command", Target: tc.Command, OK: cErr == nil, Note: fmt.Sprintf("exit %d", exitCode)}
+					if cErr != nil {
+						step.Note = cErr.Error()
+					} else {
+						tracker.VaultModified = true
+					}
+					tracker.Steps = append(tracker.Steps, step)
+				}
+				if cErr != nil {
+					resBuf.WriteString(fmt.Sprintf("\n\n[%d] run_command(%q) 失败（%s）：\n%s", idx+1, tc.Command, cErr.Error(), out))
+				} else {
+					resBuf.WriteString(fmt.Sprintf("\n\n[%d] run_command(%q) 执行成功：\n%s", idx+1, tc.Command, out))
 				}
 			}
 		}

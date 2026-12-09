@@ -72,14 +72,18 @@ export async function renderArticle(root, ctx, params = {}) {
   const hasCustomVaults = Array.isArray(vault.vaults) && vault.vaults.some((v) => v && !v.isDefault);
   const ARTICLE_IMAGE_MODEL_KEY = "handraw_article_image_model";
   const ARTICLE_TEXT_MODEL_KEY = "handraw_article_text_model";
+  const ARTICLE_TOOL_MODE_KEY = "handraw_article_tool_mode";
   let initialWorkspaceMode = hasCustomVaults ? "vault" : "lite";
   let savedImageModel = "";
   let savedTextModel = "";
+  let savedToolMode = "workspace-write";
   try {
     const savedMode = localStorage.getItem("handraw_article_mode");
     if (savedMode === "lite" || savedMode === "vault") initialWorkspaceMode = savedMode;
     savedImageModel = String(localStorage.getItem(ARTICLE_IMAGE_MODEL_KEY) || "").trim();
     savedTextModel = String(localStorage.getItem(ARTICLE_TEXT_MODEL_KEY) || "").trim();
+    const tm = String(localStorage.getItem(ARTICLE_TOOL_MODE_KEY) || "").trim();
+    if (tm === "read-only" || tm === "workspace-write" || tm === "full-access") savedToolMode = tm;
   } catch {}
 
   const session = studioSession(host, "article", {
@@ -116,6 +120,7 @@ export async function renderArticle(root, ctx, params = {}) {
     aiWriteOutlineOnly: false,
     aiWriteUseRef: false,
     aiIgnoreRules: false,
+    aiToolMode: savedToolMode, // read-only | workspace-write | full-access (#435)
     aiContextPaths: [],
     aiChat: [],
     recommendedStyles: [],
@@ -2703,6 +2708,23 @@ export async function renderArticle(root, ctx, params = {}) {
     ),
     aiWriteBar
   );
+  const aiToolModeSel = el("select", {
+    class: "select",
+    "aria-label": "AI 本地工具执行权限",
+    title: "控制 AI 写作助手与本地 CLI Harness 的工具权限：\n• 只读工具：仅允许检索外部网页和读取文章库文件\n• 文章库可写：允许在文章库内读写文件（CLI 同步解锁工作区写入）\n• 允许本地命令：允许在文章库目录执行本机 CLI/脚本（CLI 同步解锁完整执行权限）",
+    style: { width: "auto", minWidth: "0", height: "26px", padding: "2px 6px", fontSize: "11.5px" },
+  },
+    el("option", { value: "read-only" }, "🔒 只读工具"),
+    el("option", { value: "workspace-write" }, "📁 文章库可写"),
+    el("option", { value: "full-access" }, "⚡ 允许本地命令")
+  );
+  aiToolModeSel.value = ["read-only", "workspace-write", "full-access"].includes(state.aiToolMode) ? state.aiToolMode : "workspace-write";
+  aiToolModeSel.addEventListener("change", () => {
+    state.aiToolMode = aiToolModeSel.value;
+    try { localStorage.setItem(ARTICLE_TOOL_MODE_KEY, state.aiToolMode); } catch {}
+    session.persist();
+  });
+
   const aiPaneComposer = el("div", { class: "ic-cop-composer-wrap" },
     aiMentionMenu,
     aiWriteCtxBar,
@@ -2715,7 +2737,8 @@ export async function renderArticle(root, ctx, params = {}) {
         el("div", { class: "row", style: { gap: "4px", flexWrap: "wrap", minWidth: "0" } },
           aiAtBtn,
           aiPickSkillBtn,
-          aiPlanFootBtn
+          aiPlanFootBtn,
+          aiToolModeSel
         ),
         el("div", { class: "row", style: { gap: "6px", flexShrink: "0" } },
           aiRunBtn
@@ -3173,6 +3196,14 @@ export async function renderArticle(root, ctx, params = {}) {
               class: "badge",
               title: webSteps.map((st) => `${st.tool === "web_search" ? "🔍" : "🌐"} ${st.title || st.target}${st.ok ? "" : " (失败)"}`).join("\n"),
             }, `🌐 外部资料×${webSteps.length}`));
+          }
+          const localSteps = m.researchSteps.filter((st) => ["list_files", "read_file", "search_files", "write_file", "run_command"].includes(st.tool));
+          if (localSteps.length) {
+            const failCnt = localSteps.filter((st) => !st.ok).length;
+            out.push(el("span", {
+              class: "badge" + (failCnt === 0 ? " badge-ok" : ""),
+              title: localSteps.map((st) => `• ${st.tool}(${st.target || ""})${st.ok ? "" : " [失败]"}${st.note ? ` — ${st.note}` : ""}`).join("\n"),
+            }, `🛠 本地工具×${localSteps.length}`));
           }
         }
         if (Array.isArray(m.downloadedFiles) && m.downloadedFiles.length) {
@@ -3688,6 +3719,7 @@ export async function renderArticle(root, ctx, params = {}) {
         skillIds,
         textModelRef: activeRef,
         sessionKey: getAiSessionKey(),
+        toolMode: state.aiToolMode || "workspace-write",
       };
       if (mode === "write" || outlineOnly) {
         payload.writeGenre = state.aiWriteGenre || "auto";
@@ -3709,7 +3741,7 @@ export async function renderArticle(root, ctx, params = {}) {
         researchSteps: Array.isArray(res.researchSteps) ? res.researchSteps : [],
         downloadedFiles: Array.isArray(res.downloadedFiles) ? res.downloadedFiles : [],
       };
-      if (metaFields.downloadedFiles.length > 0) {
+      if (metaFields.downloadedFiles.length > 0 || res.vaultModified) {
         refreshVaultTree();
       }
 

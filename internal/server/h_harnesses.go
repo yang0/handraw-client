@@ -42,6 +42,10 @@ func (s *Server) callHarnessText(ctx context.Context, route aiRoute, msgs []prov
 }
 
 func (s *Server) callHarnessTextWithWorkDir(ctx context.Context, route aiRoute, msgs []providers.ChatMessage, jsonMode bool, sessionKey, workDir string) (harnesses.ChatResult, error) {
+	return s.callHarnessTextWithOptions(ctx, route, msgs, jsonMode, sessionKey, workDir, "")
+}
+
+func (s *Server) callHarnessTextWithOptions(ctx context.Context, route aiRoute, msgs []providers.ChatMessage, jsonMode bool, sessionKey, workDir, toolMode string) (harnesses.ChatResult, error) {
 	hMsgs := make([]harnesses.Message, 0, len(msgs))
 	for _, m := range msgs {
 		hMsgs = append(hMsgs, harnesses.Message{Role: m.Role, Content: m.Content})
@@ -52,6 +56,7 @@ func (s *Server) callHarnessTextWithWorkDir(ctx context.Context, route aiRoute, 
 		Model:      route.HarnessSubModel,
 		SessionKey: strings.TrimSpace(sessionKey),
 		WorkDir:    strings.TrimSpace(workDir),
+		ToolMode:   strings.TrimSpace(toolMode),
 	})
 }
 

@@ -98,6 +98,27 @@ type ChatRequest struct {
 	Model      string // optional per-call sub-model override
 	WorkDir    string // optional per-call workdir override
 	SessionKey string // optional session key to reuse a warm persistent subprocess (e.g. agy stream-json)
+	ToolMode   string // "", "read-only" (default), "workspace-write", or "full-access" (#435)
+}
+
+// BuildOptions controls optional tool/sandbox flags when constructing harness CLI args (#435).
+type BuildOptions struct {
+	ToolMode string // "", "read-only", "workspace-write", "full-access"
+	WorkDir  string // workspace directory passed via --add-dir when tools are enabled
+}
+
+// NormalizeToolMode canonicalizes harness tool permission modes.
+func NormalizeToolMode(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "workspace-write", "workspace", "write":
+		return "workspace-write"
+	case "full-access", "full", "danger-full-access", "exec":
+		return "full-access"
+	case "read-only", "readonly", "plan":
+		return "read-only"
+	default:
+		return ""
+	}
 }
 
 // ChatResult is the normalized assistant reply from a local harness.
@@ -751,9 +772,11 @@ func Chat(ctx context.Context, st Status, req ChatRequest) (ChatResult, error) {
 	}
 	driver := NormalizeDriver(st.Driver)
 
+	toolMode := NormalizeToolMode(req.ToolMode)
+
 	// Paseo-style warm persistent subprocess pool for agy stream-json sessions (#136).
 	if driver == "agy" && strings.TrimSpace(req.SessionKey) != "" && len(validImages) == 0 {
-		return chatViaAgyWarmSession(runCtx, st, model, workDir, prompt, strings.TrimSpace(req.SessionKey))
+		return chatViaAgyWarmSession(runCtx, st, model, workDir, prompt, strings.TrimSpace(req.SessionKey), toolMode)
 	}
 
 	// For drivers that read images via path references in prompt, prepend clear file instructions.
@@ -801,7 +824,10 @@ func Chat(ctx context.Context, st Status, req ChatRequest) (ChatResult, error) {
 		codexOutFile = auxFile
 	}
 
-	args, stdinPayload := BuildArgsWithImages(driver, model, st.ExtraArgs, effectivePrompt, auxFile, validImages)
+	args, stdinPayload := BuildArgsWithOptions(driver, model, st.ExtraArgs, effectivePrompt, auxFile, validImages, BuildOptions{
+		ToolMode: toolMode,
+		WorkDir:  workDir,
+	})
 
 	start := time.Now()
 	cmd := exec.CommandContext(runCtx, st.ResolvedPath, args...)
@@ -969,11 +995,25 @@ func BuildArgs(driver, model string, extraArgs []string, prompt, auxFile string)
 // BuildArgsWithImages constructs CLI flags with optional local image attachments
 // for multimodal-capable local AI harnesses (#149).
 func BuildArgsWithImages(driver, model string, extraArgs []string, prompt, auxFile string, images []string) (args []string, stdinPayload string) {
+	return BuildArgsWithOptions(driver, model, extraArgs, prompt, auxFile, images, BuildOptions{})
+}
+
+// BuildArgsWithOptions constructs CLI flags with optional image attachments and
+// tool/sandbox permission modes (#435). Default empty ToolMode stays read-only/plan.
+func BuildArgsWithOptions(driver, model string, extraArgs []string, prompt, auxFile string, images []string, opts BuildOptions) (args []string, stdinPayload string) {
 	driver = NormalizeDriver(driver)
+	toolMode := NormalizeToolMode(opts.ToolMode)
+	allowWorkspace := toolMode == "workspace-write" || toolMode == "full-access"
+	allowFull := toolMode == "full-access"
+	workDir := strings.TrimSpace(opts.WorkDir)
 	stdinPayload = prompt
 	switch driver {
 	case "agy":
-		args = []string{"--input-format=stream-json", "--output-format=stream-json", "--mode=plan", "--disable-slash-commands"}
+		if allowWorkspace {
+			args = []string{"--input-format=stream-json", "--output-format=stream-json"}
+		} else {
+			args = []string{"--input-format=stream-json", "--output-format=stream-json", "--mode=plan", "--disable-slash-commands"}
+		}
 		if model != "" {
 			args = append(args, "--model", model)
 		}
@@ -985,32 +1025,46 @@ func BuildArgsWithImages(driver, model string, extraArgs []string, prompt, auxFi
 		})
 		stdinPayload = string(b) + "\n"
 	case "claude":
-		args = []string{"-p", "--output-format", "json", "--permission-mode", "plan", "--no-session-persistence", "--disable-slash-commands"}
-		if !containsFlag(extraArgs, "--tools") {
-			if len(images) > 0 {
-				args = append(args, "--tools", "Read")
-			} else {
-				args = append(args, "--tools", "")
-			}
-		}
-		if len(images) > 0 {
-			seenDirs := map[string]bool{}
-			for _, img := range images {
-				dir := filepath.Dir(img)
-				if dir != "" && !seenDirs[dir] {
-					seenDirs[dir] = true
-					args = append(args, "--add-dir", dir)
+		if allowFull {
+			args = []string{"-p", "--output-format", "json", "--permission-mode", "bypassPermissions", "--no-session-persistence"}
+		} else if allowWorkspace {
+			args = []string{"-p", "--output-format", "json", "--permission-mode", "acceptEdits", "--no-session-persistence"}
+		} else {
+			args = []string{"-p", "--output-format", "json", "--permission-mode", "plan", "--no-session-persistence", "--disable-slash-commands"}
+			if !containsFlag(extraArgs, "--tools") {
+				if len(images) > 0 {
+					args = append(args, "--tools", "Read")
+				} else {
+					args = append(args, "--tools", "")
 				}
 			}
+			if !containsFlag(extraArgs, "--mcp-config") && !containsFlag(extraArgs, "--strict-mcp-config") {
+				args = append(args, "--strict-mcp-config")
+			}
 		}
-		if !containsFlag(extraArgs, "--mcp-config") && !containsFlag(extraArgs, "--strict-mcp-config") {
-			args = append(args, "--strict-mcp-config")
+		seenDirs := map[string]bool{}
+		if allowWorkspace && workDir != "" {
+			seenDirs[workDir] = true
+			args = append(args, "--add-dir", workDir)
+		}
+		for _, img := range images {
+			dir := filepath.Dir(img)
+			if dir != "" && !seenDirs[dir] {
+				seenDirs[dir] = true
+				args = append(args, "--add-dir", dir)
+			}
 		}
 		if model != "" {
 			args = append(args, "--model", model)
 		}
 	case "codex":
-		args = []string{"exec", "--skip-git-repo-check", "--sandbox", "read-only", "--ephemeral", "--color", "never"}
+		sandboxMode := "read-only"
+		if allowFull {
+			sandboxMode = "danger-full-access"
+		} else if allowWorkspace {
+			sandboxMode = "workspace-write"
+		}
+		args = []string{"exec", "--skip-git-repo-check", "--sandbox", sandboxMode, "--ephemeral", "--color", "never"}
 		if model != "" {
 			args = append(args, "-m", model)
 		}
@@ -1036,7 +1090,13 @@ func BuildArgsWithImages(driver, model string, extraArgs []string, prompt, auxFi
 		}
 	case "gemini":
 		// Gemini CLI appends -p value after stdin when stdin is piped.
-		args = []string{"-p", "", "--approval-mode", "plan", "--output-format", "json"}
+		if allowFull {
+			args = []string{"-p", "", "--yolo", "--output-format", "json"}
+		} else if allowWorkspace {
+			args = []string{"-p", "", "--approval-mode", "auto_edit", "--output-format", "json"}
+		} else {
+			args = []string{"-p", "", "--approval-mode", "plan", "--output-format", "json"}
+		}
 		if model != "" {
 			args = append(args, "-m", model)
 		}
@@ -1047,7 +1107,11 @@ func BuildArgsWithImages(driver, model string, extraArgs []string, prompt, auxFi
 			args = append(args, "-m", model)
 		}
 	case "kimi":
-		args = []string{"-p", prompt, "--output-format", "text", "--plan"}
+		if allowWorkspace {
+			args = []string{"-p", prompt, "--output-format", "text"}
+		} else {
+			args = []string{"-p", prompt, "--output-format", "text", "--plan"}
+		}
 		if model != "" {
 			args = append(args, "-m", model)
 		}
@@ -1059,7 +1123,13 @@ func BuildArgsWithImages(driver, model string, extraArgs []string, prompt, auxFi
 		}
 		stdinPayload = ""
 	case "grok":
-		args = []string{"--output-format", "json", "--permission-mode", "plan"}
+		permMode := "plan"
+		if allowFull {
+			permMode = "bypassPermissions"
+		} else if allowWorkspace {
+			permMode = "acceptEdits"
+		}
+		args = []string{"--output-format", "json", "--permission-mode", permMode}
 		if model != "" {
 			args = append(args, "-m", model)
 		}
@@ -1115,13 +1185,17 @@ func BuildArgsWithImages(driver, model string, extraArgs []string, prompt, auxFi
 			args = append(args, "--model", model)
 		}
 	case "dsh":
-		// DeepSeek Harness non-interactive headless profile (#203):
+		// DeepSeek Harness non-interactive headless profile (#203, #435):
 		// `dsh --profile headless --approval-policy never [--add-dir ...] -`
 		// reads the prompt from stdin, writes the clean answer to stdout, and
 		// sends reasoning/diagnostics to stderr. Note: headless profile uses
 		// the model configured in ~/.dsh and does not accept --model.
 		args = []string{"--profile", "headless", "--approval-policy", "never"}
 		seenDir := map[string]bool{}
+		if allowWorkspace && workDir != "" {
+			seenDir[workDir] = true
+			args = append(args, "--add-dir", workDir)
+		}
 		for _, img := range images {
 			dir := filepath.Dir(img)
 			if dir != "" && !seenDir[dir] {

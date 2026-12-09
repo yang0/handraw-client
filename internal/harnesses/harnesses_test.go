@@ -266,3 +266,53 @@ func TestDSHHeadlessBuildArgsAndDiscovery(t *testing.T) {
 		t.Fatalf("expected dshDesktopCliDirs to include %q, got %v", binDir, dirs)
 	}
 }
+
+func TestBuildArgsWithOptionsToolModes(t *testing.T) {
+	vaultDir := t.TempDir()
+
+	// Default (empty) stays read-only/plan.
+	clDef, _ := BuildArgsWithOptions("claude", "", nil, "hi", "", nil, BuildOptions{WorkDir: vaultDir})
+	if !strings.Contains(strings.Join(clDef, " "), "--permission-mode plan") || !strings.Contains(strings.Join(clDef, " "), "--tools ") {
+		t.Fatalf("expected default claude read-only plan flags, got %v", clDef)
+	}
+	cxDef, _ := BuildArgsWithOptions("codex", "", nil, "hi", "", nil, BuildOptions{WorkDir: vaultDir})
+	if !strings.Contains(strings.Join(cxDef, " "), "--sandbox read-only") {
+		t.Fatalf("expected default codex read-only sandbox, got %v", cxDef)
+	}
+
+	// workspace-write unlocks workspace editing + --add-dir vaultDir.
+	clWs, _ := BuildArgsWithOptions("claude", "", nil, "hi", "", nil, BuildOptions{ToolMode: "workspace-write", WorkDir: vaultDir})
+	clWsStr := strings.Join(clWs, " ")
+	if !strings.Contains(clWsStr, "--permission-mode acceptEdits") || !strings.Contains(clWsStr, "--add-dir "+vaultDir) {
+		t.Fatalf("expected claude workspace-write flags, got %v", clWs)
+	}
+	if strings.Contains(clWsStr, "--tools ") || strings.Contains(clWsStr, "--strict-mcp-config") {
+		t.Fatalf("expected claude workspace-write to unlock tools/mcp, got %v", clWs)
+	}
+	cxWs, _ := BuildArgsWithOptions("codex", "", nil, "hi", "", nil, BuildOptions{ToolMode: "workspace-write", WorkDir: vaultDir})
+	if !strings.Contains(strings.Join(cxWs, " "), "--sandbox workspace-write") {
+		t.Fatalf("expected codex workspace-write sandbox, got %v", cxWs)
+	}
+	dshWs, _ := BuildArgsWithOptions("dsh", "", nil, "hi", "", nil, BuildOptions{ToolMode: "workspace-write", WorkDir: vaultDir})
+	if !strings.Contains(strings.Join(dshWs, " "), "--add-dir "+vaultDir) {
+		t.Fatalf("expected dsh workspace-write to include --add-dir, got %v", dshWs)
+	}
+	agyWs, _ := BuildArgsWithOptions("agy", "", nil, "hi", "", nil, BuildOptions{ToolMode: "workspace-write", WorkDir: vaultDir})
+	if strings.Contains(strings.Join(agyWs, " "), "--mode=plan") {
+		t.Fatalf("expected agy workspace-write to drop --mode=plan, got %v", agyWs)
+	}
+
+	// full-access unlocks bypass/danger-full-access/yolo.
+	clFull, _ := BuildArgsWithOptions("claude", "", nil, "hi", "", nil, BuildOptions{ToolMode: "full-access", WorkDir: vaultDir})
+	if !strings.Contains(strings.Join(clFull, " "), "--permission-mode bypassPermissions") {
+		t.Fatalf("expected claude full-access bypassPermissions, got %v", clFull)
+	}
+	cxFull, _ := BuildArgsWithOptions("codex", "", nil, "hi", "", nil, BuildOptions{ToolMode: "full-access", WorkDir: vaultDir})
+	if !strings.Contains(strings.Join(cxFull, " "), "--sandbox danger-full-access") {
+		t.Fatalf("expected codex full-access danger-full-access, got %v", cxFull)
+	}
+	gemFull, _ := BuildArgsWithOptions("gemini", "", nil, "hi", "", nil, BuildOptions{ToolMode: "full-access", WorkDir: vaultDir})
+	if !strings.Contains(strings.Join(gemFull, " "), "--yolo") {
+		t.Fatalf("expected gemini full-access --yolo, got %v", gemFull)
+	}
+}

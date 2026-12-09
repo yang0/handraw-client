@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/yang0/handraw-client/internal/harnesses"
 	"github.com/yang0/handraw-client/internal/providers"
 )
 
@@ -33,6 +34,7 @@ type articleEditRequest struct {
 	SkillIDs        []string                 `json:"skillIds"`
 	TextModelRef    string                   `json:"textModelRef"`
 	SessionKey      string                   `json:"sessionKey"`
+	ToolMode        string                   `json:"toolMode,omitempty"` // "read-only" | "workspace-write" (default) | "full-access" (#435)
 }
 
 func attachChatMeta(out map[string]any, chatRes map[string]any) map[string]any {
@@ -224,8 +226,14 @@ func (s *Server) articleEdit(w http.ResponseWriter, r *http.Request) (any, error
 	localSkillSuffix := localSkillBuf.String()
 	activeIDs := activeGlobalIDs
 
+	toolMode := harnesses.NormalizeToolMode(req.ToolMode)
+	if toolMode == "" {
+		toolMode = "workspace-write"
+	}
+
 	tracker := &harnessResearchTracker{
 		VaultDir:       vaultDir,
+		ToolMode:       toolMode,
 		PreFetchedURLs: map[string]bool{},
 	}
 	preFetchedBlock := ""
@@ -233,13 +241,7 @@ func (s *Server) articleEdit(w http.ResponseWriter, r *http.Request) (any, error
 		preFetchedBlock = s.preFetchInstructionURLs(r.Context(), cleanedInstruction, tracker)
 	}
 
-	const externalToolsGuide = `【可用外部检索与下载工具（原生支持微信公众号 mp.weixin.qq.com、X/Twitter 与公开网页）】
-当你需要查找外部最新事实、读取外部链接（包括公众号文章与 X 长文/推文），或需要把网页配图/外部素材文件下载到本地文章库再引用时，严禁凭记忆猜编链接，请只输出一个工具调用 JSON（单次或批量均可），系统会立即执行并把真实结果与本地路径交还给你继续创作：
-- 搜索外部网页资料：{"tool": "web_search", "query": "搜索关键词"}
-- 抓取指定网页/公众号/X 文章正文与图片清单：{"tool": "fetch_url", "url": "https://..."}
-- 下载外部图片或文档到文章库：{"tool": "download_file", "url": "https://...", "saveAs": "assets/downloads/文件名.png"}
-- 也可一次批量调用：{"toolCalls": [{"tool": "fetch_url", "url": "..."}, {"tool": "download_file", "url": "...", "saveAs": "assets/..."}]}
-注意：下载外部图片后，请直接在文章正文中使用 download_file 返回的本地相对路径（如 ![图注](assets/downloads/xxx.png)）。`
+	toolsGuide := buildArticleHarnessToolsGuide(toolMode)
 
 	decorateSys := func(base string, withTools bool) string {
 		out := strings.TrimSpace(base)
@@ -250,7 +252,7 @@ func (s *Server) articleEdit(w http.ResponseWriter, r *http.Request) (any, error
 			out += "\n\n请同时遵循以下当前文章库内置的 Skill 规范：" + localSkillSuffix
 		}
 		if withTools {
-			out += "\n\n" + externalToolsGuide
+			out += "\n\n" + toolsGuide
 		}
 		return out
 	}
@@ -272,6 +274,10 @@ func (s *Server) articleEdit(w http.ResponseWriter, r *http.Request) (any, error
 		if len(tracker.DownloadedFiles) > 0 {
 			m["downloadedFiles"] = tracker.DownloadedFiles
 		}
+		if tracker.VaultModified {
+			m["vaultModified"] = true
+		}
+		m["toolMode"] = toolMode
 		return m
 	}
 
@@ -352,6 +358,7 @@ func (s *Server) articleEdit(w http.ResponseWriter, r *http.Request) (any, error
 				MaxTokens:  4096,
 				SessionKey: writeSessionKey,
 				WorkDir:    vaultDir,
+				ToolMode:   toolMode,
 			}, tracker)
 			if err != nil {
 				return nil, err
@@ -406,6 +413,7 @@ B. 正常成稿或基于历史大纲/初稿继续迭代时，请返回完整新�
 			MaxTokens:  8192,
 			SessionKey: writeSessionKey,
 			WorkDir:    vaultDir,
+			ToolMode:   toolMode,
 		}, tracker)
 		if err != nil {
 			return nil, err
@@ -535,6 +543,7 @@ B. 正常成稿或基于历史大纲/初稿继续迭代时，请返回完整新�
 				JSONMode:   false,
 				SessionKey: sessionKey,
 				WorkDir:    vaultDir,
+				ToolMode:   toolMode,
 			})
 		} else {
 			chatRes, err = s.executeHostChatWithResearchLoop(r.Context(), hostChatRequest{
@@ -547,6 +556,7 @@ B. 正常成稿或基于历史大纲/初稿继续迭代时，请返回完整新�
 				JSONMode:   false,
 				SessionKey: sessionKey,
 				WorkDir:    vaultDir,
+				ToolMode:   toolMode,
 			}, tracker)
 		}
 		if err != nil {
@@ -614,6 +624,7 @@ B. 正常成稿或基于历史大纲/初稿继续迭代时，请返回完整新�
 			JSONMode:   true,
 			SessionKey: "",
 			WorkDir:    vaultDir,
+			ToolMode:   toolMode,
 		})
 		if err != nil {
 			return nil, err
@@ -712,6 +723,7 @@ D. 如果用户明确要求另写一篇**全新文章**（例如「帮我写一�
 		MaxTokens:  8192,
 		SessionKey: strings.TrimSpace(req.SessionKey),
 		WorkDir:    vaultDir,
+		ToolMode:   toolMode,
 	}, tracker)
 	if err != nil {
 		return nil, err
