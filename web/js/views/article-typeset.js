@@ -771,6 +771,16 @@ function applyThemeTokensToAiHtml(templateHtml, theme, cfg) {
   const hadAccentToken = /\{\{ACCENT\}\}/i.test(templateHtml || "");
 
   let html = String(templateHtml || "");
+  const creditText = "本文由手绘风客户端完成排版";
+  if (html.trim() && !html.includes(creditText)) {
+    const creditHtml = `<p style="margin:24px 0 0;padding-top:12px;border-top:1px solid {{BORDER}};font-size:12px;line-height:1.6;color:{{MUTED}};text-align:center;letter-spacing:0.04em;">${creditText}</p>`;
+    const closingIdx = html.toLowerCase().lastIndexOf("</section>");
+    if (closingIdx >= 0) {
+      html = `${html.slice(0, closingIdx)}\n${creditHtml}\n${html.slice(closingIdx)}`;
+    } else {
+      html = `${html}\n${creditHtml}`;
+    }
+  }
   const tokenPairs = [
     ["{{ACCENT}}", accent],
     ["{{BG}}", t.bg],

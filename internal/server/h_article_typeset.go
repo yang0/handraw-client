@@ -515,6 +515,7 @@ func (s *Server) articleTypeset(w http.ResponseWriter, r *http.Request) (any, er
 		if htmlOut == "" {
 			return nil, bad("AI 未返回有效的公众号 HTML，请重试或换一个文本模型")
 		}
+		htmlOut = appendHandrawTypesetCredit(htmlOut)
 		htmlOut = normalizeThemeTokensInHTML(htmlOut, req.CurrentTheme)
 		var missingTokens []string
 		for _, tok := range req.ImageTokens {
@@ -646,4 +647,19 @@ func (s *Server) articleTypeset(w http.ResponseWriter, r *http.Request) (any, er
 	}
 
 	return nil, bad("不支持的排版模式")
+}
+
+const handrawTypesetCreditText = "本文由手绘风客户端完成排版"
+
+func appendHandrawTypesetCredit(rawHTML string) string {
+	trimmed := strings.TrimSpace(rawHTML)
+	if trimmed == "" || strings.Contains(trimmed, handrawTypesetCreditText) {
+		return rawHTML
+	}
+	creditHTML := `<p style="margin:24px 0 0;padding-top:12px;border-top:1px solid {{BORDER}};font-size:12px;line-height:1.6;color:{{MUTED}};text-align:center;letter-spacing:0.04em;">` + handrawTypesetCreditText + `</p>`
+	lower := strings.ToLower(trimmed)
+	if idx := strings.LastIndex(lower, "</section>"); idx >= 0 {
+		return trimmed[:idx] + "\n" + creditHTML + "\n" + trimmed[idx:]
+	}
+	return trimmed + "\n" + creditHTML
 }

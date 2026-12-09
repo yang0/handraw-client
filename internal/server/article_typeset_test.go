@@ -153,6 +153,9 @@ func TestArticleTypesetHTMLSanitizesAndTracksMissingImageTokens(t *testing.T) {
 	if len(resp.MissingImageTokens) != 1 || resp.MissingImageTokens[0] != "{{IMG_1}}" {
 		t.Fatalf("expected missingImageTokens=[{{IMG_1}}], got %+v", resp.MissingImageTokens)
 	}
+	if count := strings.Count(resp.HTML, handrawTypesetCreditText); count != 1 {
+		t.Fatalf("expected 1 typeset credit line, got %d in: %s", count, resp.HTML)
+	}
 }
 
 func TestNormalizeThemeTokensInHTMLPreservesWhiteTextAndTokenizesPalette(t *testing.T) {
@@ -293,5 +296,13 @@ func TestArticleTypesetSyncHTMLMode(t *testing.T) {
 	_ = json.Unmarshal(rr.Body.Bytes(), &resp)
 	if !resp.OK || resp.Mode != "sync_html" || !strings.Contains(resp.HTML, "修改后的最新正文") || !strings.Contains(resp.HTML, "{{IMG_0}}") {
 		t.Fatalf("unexpected sync_html response: %+v", resp)
+	}
+	if count := strings.Count(resp.HTML, handrawTypesetCreditText); count != 1 {
+		t.Fatalf("expected 1 typeset credit line after sync_html, got %d in: %s", count, resp.HTML)
+	}
+	// Verify idempotency when input HTML already includes the credit line.
+	again := appendHandrawTypesetCredit(resp.HTML)
+	if count := strings.Count(again, handrawTypesetCreditText); count != 1 {
+		t.Fatalf("expected appendHandrawTypesetCredit to be idempotent, got %d", count)
 	}
 }
