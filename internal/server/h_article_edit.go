@@ -34,8 +34,9 @@ type articleEditRequest struct {
 	SkillIDs        []string                 `json:"skillIds"`
 	TextModelRef    string                   `json:"textModelRef"`
 	SessionKey      string                   `json:"sessionKey"`
-	ToolMode        string                   `json:"toolMode,omitempty"` // "read-only" | "workspace-write" (default) | "full-access" (#435)
-	TraceID         string                   `json:"traceId,omitempty"`  // client-generated correlation id for live SSE step stream (#437)
+	ToolMode        string                   `json:"toolMode,omitempty"`        // "read-only" | "workspace-write" (default) | "full-access" (#435)
+	TraceID         string                   `json:"traceId,omitempty"`         // client-generated correlation id for live SSE step stream (#437)
+	RequireApproval bool                     `json:"requireApproval,omitempty"` // prompt user before mutating tools (#440)
 }
 
 func attachChatMeta(out map[string]any, chatRes map[string]any) map[string]any {
@@ -236,10 +237,12 @@ func (s *Server) articleEdit(w http.ResponseWriter, r *http.Request) (any, error
 	}
 
 	tracker := &harnessResearchTracker{
-		VaultDir:       vaultDir,
-		ToolMode:       toolMode,
-		TraceID:        strings.TrimSpace(req.TraceID),
-		PreFetchedURLs: map[string]bool{},
+		VaultDir:        vaultDir,
+		ToolMode:        toolMode,
+		TraceID:         strings.TrimSpace(req.TraceID),
+		SessionKey:      strings.TrimSpace(req.SessionKey),
+		RequireApproval: req.RequireApproval,
+		PreFetchedURLs:  map[string]bool{},
 	}
 	preFetchedBlock := ""
 	if selection == "" {
@@ -281,6 +284,9 @@ func (s *Server) articleEdit(w http.ResponseWriter, r *http.Request) (any, error
 		}
 		if tracker.VaultModified {
 			m["vaultModified"] = true
+		}
+		if tracker.Usage.TotalTokens > 0 {
+			m["usage"] = tracker.Usage
 		}
 		m["toolMode"] = toolMode
 		return m

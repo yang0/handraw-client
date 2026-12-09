@@ -3,6 +3,7 @@
 package providers
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -1358,18 +1359,20 @@ func ExtractTokenUsage(usage map[string]any) *TokenUsage {
 	}
 }
 
-// ChatOptions configures optional parameters for OpenAI-compatible /chat/completions calls (#401, #437).
+// ChatOptions configures optional parameters for OpenAI-compatible /chat/completions calls (#401, #437, #439).
 type ChatOptions struct {
 	JSONMode  bool
 	MaxTokens int
 	Tools     []ToolDef
+	OnDelta   func(delta string)
 }
 
-// ChatResult holds the assistant text reply, optional native tool calls, and finish reason (#401, #437).
+// ChatResult holds the assistant text reply, optional native tool calls, finish reason, and token usage (#401, #437, #439).
 type ChatResult struct {
 	Text         string
 	ToolCalls    []ToolCall
 	FinishReason string
+	Usage        *TokenUsage
 }
 
 // Chat calls /chat/completions and returns the text reply.
@@ -1378,9 +1381,316 @@ func Chat(ctx context.Context, p Provider, model string, msgs []ChatMessage, jso
 	return res.Text, err
 }
 
-// ChatWithOptions calls /chat/completions with optional JSON mode and max_tokens,
-// returning both text content and finish_reason with automatic 400/422 relay fallbacks (#401).
+func looksLikeStreamedToolCallPrefix(s string) bool {
+	low := strings.ToLower(strings.TrimSpace(s))
+	if low == "" {
+		return false
+	}
+	return strings.Contains(low, `"tool_calls"`) ||
+		strings.Contains(low, `dsml`) ||
+		strings.Contains(low, `<|tool`) ||
+		strings.Contains(low, `<｜tool`)
+}
+
+func mightStartStreamedToolCall(s string) bool {
+	t := strings.TrimSpace(s)
+	if t == "" {
+		return true
+	}
+	return strings.HasPrefix(t, "{") ||
+		strings.HasPrefix(t, "```") ||
+		strings.HasPrefix(t, "<｜") ||
+		strings.HasPrefix(t, "<|")
+}
+
+func parseChatCompletionJSON(data []byte) (ChatResult, error) {
+	var out struct {
+		Choices []struct {
+			FinishReason string `json:"finish_reason"`
+			Message      struct {
+				Content          any        `json:"content"`
+				ReasoningContent string     `json:"reasoning_content"`
+				ToolCalls        []ToolCall `json:"tool_calls"`
+			} `json:"message"`
+		} `json:"choices"`
+		Usage map[string]any `json:"usage"`
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(data, &out); err != nil {
+		return ChatResult{}, errors.New("文字模型返回无法解析")
+	}
+	if len(out.Choices) == 0 {
+		if out.Error.Message != "" {
+			return ChatResult{}, fmt.Errorf("接口返回错误：%s", out.Error.Message)
+		}
+		return ChatResult{}, errors.New("文字模型返回无法解析")
+	}
+	toolCalls := out.Choices[0].Message.ToolCalls
+	txt := extractContentText(out.Choices[0].Message.Content)
+	if len(toolCalls) == 0 && strings.TrimSpace(txt) == "" && strings.TrimSpace(out.Choices[0].Message.ReasoningContent) != "" {
+		txt = strings.TrimSpace(out.Choices[0].Message.ReasoningContent)
+	}
+	return ChatResult{
+		Text:         txt,
+		ToolCalls:    toolCalls,
+		FinishReason: strings.TrimSpace(out.Choices[0].FinishReason),
+		Usage:        ExtractTokenUsage(out.Usage),
+	}, nil
+}
+
+func chatStreamWithOptions(ctx context.Context, p Provider, model string, msgs []ChatMessage, opts ChatOptions, includeUsage bool) (ChatResult, error) {
+	body := map[string]any{
+		"model":       model,
+		"messages":    msgs,
+		"temperature": 0.7,
+		"stream":      true,
+	}
+	if includeUsage {
+		body["stream_options"] = map[string]any{"include_usage": true}
+	}
+	if opts.MaxTokens > 0 {
+		body["max_tokens"] = opts.MaxTokens
+	}
+	if len(opts.Tools) > 0 {
+		body["tools"] = opts.Tools
+		body["tool_choice"] = "auto"
+	}
+	b, _ := json.Marshal(body)
+	c := &http.Client{Timeout: 4 * time.Minute}
+	resp, preReadErrBody, err := doWithRateLimitRetry(ctx, c, 2<<20, func() (*http.Request, error) {
+		req, err := http.NewRequestWithContext(ctx, "POST", endpoint(p, "/chat/completions"), bytes.NewReader(b))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "text/event-stream")
+		if k := key(p); k != "" {
+			req.Header.Set("Authorization", "Bearer "+k)
+		}
+		return req, nil
+	})
+	if err != nil {
+		return ChatResult{}, fmt.Errorf("请求文字模型失败：%w", err)
+	}
+	if preReadErrBody != nil {
+		return ChatResult{}, apiErr(resp.StatusCode, preReadErrBody)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode >= 400 {
+		data, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+		if resp.StatusCode == 400 || resp.StatusCode == 422 {
+			low := strings.ToLower(string(data))
+			if includeUsage && (strings.Contains(low, "stream_options") || strings.Contains(low, "include_usage")) {
+				return chatStreamWithOptions(ctx, p, model, msgs, opts, false)
+			}
+			if len(opts.Tools) > 0 && (strings.Contains(low, "tool") || strings.Contains(low, "function")) {
+				nextOpts := opts
+				nextOpts.Tools = nil
+				return chatStreamWithOptions(ctx, p, model, msgs, nextOpts, includeUsage)
+			}
+			if opts.MaxTokens > 0 && (strings.Contains(low, "max_tokens") || strings.Contains(low, "max_completion_tokens") || strings.Contains(low, "token")) {
+				nextOpts := opts
+				nextOpts.MaxTokens = 0
+				return chatStreamWithOptions(ctx, p, model, msgs, nextOpts, includeUsage)
+			}
+			if includeUsage {
+				return chatStreamWithOptions(ctx, p, model, msgs, opts, false)
+			}
+			// Fallback gracefully to non-streaming when relay does not support SSE streaming.
+			nonStreamOpts := opts
+			nonStreamOpts.OnDelta = nil
+			res, fbErr := ChatWithOptions(ctx, p, model, msgs, nonStreamOpts)
+			if fbErr == nil && opts.OnDelta != nil && len(res.ToolCalls) == 0 && res.Text != "" && !looksLikeStreamedToolCallPrefix(res.Text) {
+				opts.OnDelta(res.Text)
+			}
+			return res, fbErr
+		}
+		return ChatResult{}, apiErr(resp.StatusCode, data)
+	}
+
+	// Some relays ignore stream:true and return a regular application/json body.
+	ct := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type")))
+	if strings.Contains(ct, "application/json") {
+		data, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+		res, err := parseChatCompletionJSON(data)
+		if err == nil && opts.OnDelta != nil && len(res.ToolCalls) == 0 && res.Text != "" && !looksLikeStreamedToolCallPrefix(res.Text) {
+			opts.OnDelta(res.Text)
+		}
+		return res, err
+	}
+
+	var (
+		contentBuf     strings.Builder
+		reasoningBuf   strings.Builder
+		pendingBuf     strings.Builder
+		streamFlushed  bool
+		suppressStream bool
+		finishReason   string
+		usage          *TokenUsage
+	)
+	type tcBuilder struct {
+		id   string
+		typ  string
+		name string
+		args strings.Builder
+	}
+	tcByIndex := map[int]*tcBuilder{}
+	var tcOrder []int
+
+	reader := bufio.NewReaderSize(resp.Body, 64*1024)
+	for {
+		line, rErr := reader.ReadString('\n')
+		if rErr != nil && rErr != io.EOF {
+			if ctx.Err() != nil {
+				return ChatResult{}, ctx.Err()
+			}
+			return ChatResult{}, fmt.Errorf("读取流式响应失败：%w", rErr)
+		}
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "data:") {
+			payload := strings.TrimSpace(strings.TrimPrefix(trimmed, "data:"))
+			if payload == "[DONE]" {
+				break
+			}
+			if payload != "" {
+				var chunk struct {
+					Choices []struct {
+						FinishReason string `json:"finish_reason"`
+						Delta        struct {
+							Content          string `json:"content"`
+							ReasoningContent string `json:"reasoning_content"`
+							ToolCalls        []struct {
+								Index    int    `json:"index"`
+								ID       string `json:"id"`
+								Type     string `json:"type"`
+								Function struct {
+									Name      string `json:"name"`
+									Arguments string `json:"arguments"`
+								} `json:"function"`
+							} `json:"tool_calls"`
+						} `json:"delta"`
+					} `json:"choices"`
+					Usage map[string]any `json:"usage"`
+				}
+				if json.Unmarshal([]byte(payload), &chunk) == nil {
+					if u := ExtractTokenUsage(chunk.Usage); u != nil {
+						usage = u
+					}
+					if len(chunk.Choices) > 0 {
+						ch := chunk.Choices[0]
+						if fr := strings.TrimSpace(ch.FinishReason); fr != "" {
+							finishReason = fr
+						}
+						if len(ch.Delta.ToolCalls) > 0 {
+							suppressStream = true
+							for _, dtc := range ch.Delta.ToolCalls {
+								b, exists := tcByIndex[dtc.Index]
+								if !exists {
+									b = &tcBuilder{typ: "function"}
+									tcByIndex[dtc.Index] = b
+									tcOrder = append(tcOrder, dtc.Index)
+								}
+								if dtc.ID != "" {
+									b.id = dtc.ID
+								}
+								if dtc.Type != "" {
+									b.typ = dtc.Type
+								}
+								if dtc.Function.Name != "" {
+									b.name += dtc.Function.Name
+								}
+								if dtc.Function.Arguments != "" {
+									b.args.WriteString(dtc.Function.Arguments)
+								}
+							}
+						}
+						if ch.Delta.ReasoningContent != "" {
+							reasoningBuf.WriteString(ch.Delta.ReasoningContent)
+						}
+						if ch.Delta.Content != "" {
+							contentBuf.WriteString(ch.Delta.Content)
+							if opts.OnDelta != nil && !suppressStream {
+								if streamFlushed {
+									opts.OnDelta(ch.Delta.Content)
+								} else {
+									pendingBuf.WriteString(ch.Delta.Content)
+									cur := pendingBuf.String()
+									if looksLikeStreamedToolCallPrefix(cur) {
+										suppressStream = true
+									} else if !mightStartStreamedToolCall(cur) || len(cur) >= 56 {
+										streamFlushed = true
+										opts.OnDelta(cur)
+										pendingBuf.Reset()
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+		if rErr == io.EOF {
+			break
+		}
+	}
+
+	sort.Ints(tcOrder)
+	var toolCalls []ToolCall
+	for _, idx := range tcOrder {
+		b := tcByIndex[idx]
+		if b == nil || strings.TrimSpace(b.name) == "" {
+			continue
+		}
+		typ := b.typ
+		if typ == "" {
+			typ = "function"
+		}
+		id := b.id
+		if id == "" {
+			id = fmt.Sprintf("call_%d", idx)
+		}
+		toolCalls = append(toolCalls, ToolCall{
+			ID:   id,
+			Type: typ,
+			Function: ToolCallFunction{
+				Name:      b.name,
+				Arguments: b.args.String(),
+			},
+		})
+	}
+
+	txt := contentBuf.String()
+	if len(toolCalls) == 0 && strings.TrimSpace(txt) == "" && strings.TrimSpace(reasoningBuf.String()) != "" {
+		txt = strings.TrimSpace(reasoningBuf.String())
+		if opts.OnDelta != nil && !suppressStream && !streamFlushed && !looksLikeStreamedToolCallPrefix(txt) {
+			opts.OnDelta(txt)
+			streamFlushed = true
+		}
+	} else if opts.OnDelta != nil && !suppressStream && !streamFlushed && len(toolCalls) == 0 && pendingBuf.Len() > 0 {
+		rem := pendingBuf.String()
+		if !looksLikeStreamedToolCallPrefix(rem) {
+			opts.OnDelta(rem)
+		}
+	}
+
+	return ChatResult{
+		Text:         txt,
+		ToolCalls:    toolCalls,
+		FinishReason: finishReason,
+		Usage:        usage,
+	}, nil
+}
+
+// ChatWithOptions calls /chat/completions with optional JSON mode, max_tokens,
+// native function tools, and SSE streaming (when OnDelta is set and JSONMode is false),
+// returning text, tool_calls, finish_reason, and normalized usage with automatic 400/422 relay fallbacks (#401, #437, #439).
 func ChatWithOptions(ctx context.Context, p Provider, model string, msgs []ChatMessage, opts ChatOptions) (ChatResult, error) {
+	if opts.OnDelta != nil && !opts.JSONMode {
+		return chatStreamWithOptions(ctx, p, model, msgs, opts, true)
+	}
 	body := map[string]any{"model": model, "messages": msgs, "temperature": 0.7}
 	if opts.JSONMode {
 		body["response_format"] = map[string]string{"type": "json_object"}
@@ -1442,38 +1752,7 @@ func ChatWithOptions(ctx context.Context, p Provider, model string, msgs []ChatM
 		}
 		return ChatResult{}, apiErr(resp.StatusCode, data)
 	}
-	var out struct {
-		Choices []struct {
-			FinishReason string `json:"finish_reason"`
-			Message      struct {
-				Content          any        `json:"content"`
-				ReasoningContent string     `json:"reasoning_content"`
-				ToolCalls        []ToolCall `json:"tool_calls"`
-			} `json:"message"`
-		} `json:"choices"`
-		Error struct {
-			Message string `json:"message"`
-		} `json:"error"`
-	}
-	if err := json.Unmarshal(data, &out); err != nil {
-		return ChatResult{}, errors.New("文字模型返回无法解析")
-	}
-	if len(out.Choices) == 0 {
-		if out.Error.Message != "" {
-			return ChatResult{}, fmt.Errorf("接口返回错误：%s", out.Error.Message)
-		}
-		return ChatResult{}, errors.New("文字模型返回无法解析")
-	}
-	toolCalls := out.Choices[0].Message.ToolCalls
-	txt := extractContentText(out.Choices[0].Message.Content)
-	if len(toolCalls) == 0 && strings.TrimSpace(txt) == "" && strings.TrimSpace(out.Choices[0].Message.ReasoningContent) != "" {
-		txt = strings.TrimSpace(out.Choices[0].Message.ReasoningContent)
-	}
-	return ChatResult{
-		Text:         txt,
-		ToolCalls:    toolCalls,
-		FinishReason: strings.TrimSpace(out.Choices[0].FinishReason),
-	}, nil
+	return parseChatCompletionJSON(data)
 }
 
 func extractContentText(raw any) string {

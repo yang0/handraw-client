@@ -73,10 +73,12 @@ export async function renderArticle(root, ctx, params = {}) {
   const ARTICLE_IMAGE_MODEL_KEY = "handraw_article_image_model";
   const ARTICLE_TEXT_MODEL_KEY = "handraw_article_text_model";
   const ARTICLE_TOOL_MODE_KEY = "handraw_article_tool_mode";
+  const ARTICLE_REQUIRE_APPROVAL_KEY = "handraw_article_require_approval";
   let initialWorkspaceMode = hasCustomVaults ? "vault" : "lite";
   let savedImageModel = "";
   let savedTextModel = "";
   let savedToolMode = "workspace-write";
+  let savedRequireApproval = true;
   try {
     const savedMode = localStorage.getItem("handraw_article_mode");
     if (savedMode === "lite" || savedMode === "vault") initialWorkspaceMode = savedMode;
@@ -84,6 +86,8 @@ export async function renderArticle(root, ctx, params = {}) {
     savedTextModel = String(localStorage.getItem(ARTICLE_TEXT_MODEL_KEY) || "").trim();
     const tm = String(localStorage.getItem(ARTICLE_TOOL_MODE_KEY) || "").trim();
     if (tm === "read-only" || tm === "workspace-write" || tm === "full-access") savedToolMode = tm;
+    const reqAppr = localStorage.getItem(ARTICLE_REQUIRE_APPROVAL_KEY);
+    if (reqAppr === "0") savedRequireApproval = false;
   } catch {}
 
   const session = studioSession(host, "article", {
@@ -121,6 +125,7 @@ export async function renderArticle(root, ctx, params = {}) {
     aiWriteUseRef: false,
     aiIgnoreRules: false,
     aiToolMode: savedToolMode, // read-only | workspace-write | full-access (#435)
+    aiRequireApproval: savedRequireApproval, // interactive approval gate (#440)
     aiContextPaths: [],
     aiChat: [],
     recommendedStyles: [],
@@ -948,6 +953,10 @@ export async function renderArticle(root, ctx, params = {}) {
   let activeAiAbort = null;
   let activeAiTraceId = "";
   let liveAiSteps = [];
+  let liveAiStreamText = "";
+  let liveAiStreamRaf = 0;
+  let pendingAiApproval = null;
+  let aiCompacting = false;
   let mcpServersCache = [];
   let lastAiUndo = null; // { title, content, msgId }
   let activeDiffReview = null; // { msgId, summary, usedSkills, prevTitle, newTitle, titleAccepted, hunks, isSelection }
@@ -1769,6 +1778,7 @@ export async function renderArticle(root, ctx, params = {}) {
     const q = String(query || "").toLowerCase();
     const builtins = [
       { id: "init", icon: "📜", label: "/init", desc: "扫描代表作，自动生成文章库 AGENTS.md 规则", run: () => { aiInput.value = ""; resizeAiInput(); runInitAgents(""); } },
+      { id: "compact", icon: "🗜️", label: "/compact", desc: "将较早对话压缩为结构化上下文摘要，节省 Token", run: () => { aiInput.value = ""; resizeAiInput(); runAiCompactContext(); } },
       { id: "write", icon: "✍️", label: "/write", desc: "从 0 写一篇新文章（不覆盖当前文档）", run: () => { state.aiMode = "write"; state.aiWriteOutlineOnly = false; aiInput.value = ""; resizeAiInput(); renderCopilotPanel(); aiInput.focus(); } },
       { id: "outline", icon: "🧭", label: "/outline", desc: "先拟选题角度与文章结构大纲 (Plan)", run: () => { state.aiMode = "write"; state.aiWriteOutlineOnly = true; aiInput.value = ""; resizeAiInput(); renderCopilotPanel(); aiInput.focus(); } },
       { id: "polish", icon: "✨", label: "/polish", desc: "按 AGENTS.md 规则去 AI 味通篇润色", run: () => { aiInput.value = ""; resizeAiInput(); runAiArticleEdit({ instructionOverride: "请结合 AGENTS.md 规则去掉文章的 AI 味和套话，保持事实与配图链接不变。", modeOverride: "edit" }); } },
@@ -2000,6 +2010,91 @@ export async function renderArticle(root, ctx, params = {}) {
       });
     },
   }, "⚡ 选择 Skill");
+
+  const formatTokenCount = (n) => {
+    const v = Math.max(0, Math.round(Number(n) || 0));
+    if (v >= 10000) return `${(v / 1000).toFixed(0)}k`;
+    if (v >= 1000) return `${(v / 1000).toFixed(1)}k`;
+    return String(v);
+  };
+
+  const estimateClientTokens = (text) => {
+    const s = String(text || "");
+    if (!s) return 0;
+    let cjk = 0;
+    let other = 0;
+    for (let i = 0; i < s.length; i++) {
+      const code = s.charCodeAt(i);
+      if ((code >= 0x4e00 && code <= 0x9fff) || (code >= 0x3000 && code <= 0x303f) || (code >= 0xff00 && code <= 0xffef)) {
+        cjk++;
+      } else {
+        other++;
+      }
+    }
+    return Math.max(1, Math.round(cjk * 0.75 + other * 0.28));
+  };
+
+  const computeSessionContextStats = () => {
+    const chat = Array.isArray(state.aiChat) ? state.aiChat : [];
+    let historyTok = 0;
+    let lastUsage = null;
+    for (const m of chat) {
+      if (m.role === "user") historyTok += estimateClientTokens(m.text || "");
+      else if (m.kind === "advise" || m.kind === "outline" || m.kind === "compact") historyTok += estimateClientTokens(m.reply || "");
+      else if (m.revision) historyTok += estimateClientTokens(m.revision.summary || "");
+      if (m.usage && m.usage.totalTokens > 0) lastUsage = m.usage;
+    }
+    const docTok = estimateClientTokens(state.content || "");
+    return { turns: chat.length, historyTok, docTok, totalTok: historyTok + docTok, lastUsage };
+  };
+
+  const renderUnifiedDiffBlock = (diffText) => {
+    const raw = String(diffText || "").trim();
+    if (!raw) return null;
+    const lines = raw.split("\n");
+    return el("div", { class: "ic-cop-diff-box mono" },
+      ...lines.map((ln) => {
+        let cls = "ic-cop-diff-line is-ctx";
+        if (ln.startsWith("+++") || ln.startsWith("---")) cls = "ic-cop-diff-line is-meta";
+        else if (ln.startsWith("@@")) cls = "ic-cop-diff-line is-hunk";
+        else if (ln.startsWith("+")) cls = "ic-cop-diff-line is-add";
+        else if (ln.startsWith("-")) cls = "ic-cop-diff-line is-del";
+        return el("div", { class: cls }, ln || " ");
+      })
+    );
+  };
+
+  const submitAiApproval = async (decision) => {
+    if (!pendingAiApproval || pendingAiApproval.busy) return;
+    const cur = pendingAiApproval;
+    cur.busy = true;
+    renderCopilotPanel();
+    try {
+      await api("POST", "/api/article/ai-approval", {
+        approvalId: cur.approvalId,
+        decision,
+      });
+      if (pendingAiApproval?.approvalId === cur.approvalId) {
+        pendingAiApproval = null;
+      }
+      if (decision === "allow_session") toast("已批准，本次会话同类操作将免确认");
+      else if (decision === "deny") toast("已拒绝执行该操作");
+    } catch (e) {
+      toast(e.message || "提交审批失败");
+      if (pendingAiApproval?.approvalId === cur.approvalId) {
+        pendingAiApproval = null;
+      }
+    } finally {
+      if (aiDrawer.isConnected) renderCopilotPanel();
+    }
+  };
+
+  const aiCtxMeterBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm ic-cop-ctx-meter mono",
+    title: "点击压缩历史对话上下文（也可直接输入 /compact）",
+    onClick: () => runAiCompactContext(),
+  }, "🪙 ~0 tok");
 
   const abortAiArticleEdit = () => {
     if (!aiEditing || !activeAiAbort) return;
@@ -2775,10 +2870,33 @@ export async function renderArticle(root, ctx, params = {}) {
       btns.push({ val, btn });
       seg.appendChild(btn);
     });
-    syncToolBtns();
+    const apprBtn = el("button", {
+      type: "button",
+      class: "ic-cop-appr-toggle",
+      title: "开启后，AI 执行本地命令、写入/修改文件或更改 MCP 配置前会先弹出确认与 Diff 预览",
+      onClick: () => {
+        state.aiRequireApproval = state.aiRequireApproval === false;
+        try { localStorage.setItem(ARTICLE_REQUIRE_APPROVAL_KEY, state.aiRequireApproval ? "1" : "0"); } catch {}
+        syncAll();
+        session.persist();
+        toast(state.aiRequireApproval ? "已开启「🛡 执行前确认」" : "已关闭「执行前确认」（变更工具将自动执行）");
+      },
+    }, "🛡 确认");
+    const syncAll = () => {
+      syncToolBtns();
+      const on = state.aiRequireApproval !== false;
+      const ro = (state.aiToolMode || "workspace-write") === "read-only";
+      apprBtn.classList.toggle("is-active", on && !ro);
+      apprBtn.classList.toggle("is-muted", ro);
+      apprBtn.setAttribute("aria-pressed", String(on));
+      apprBtn.textContent = on ? "🛡 确认" : "⚡ 免确认";
+    };
+    btns.forEach(({ btn }) => btn.addEventListener("click", () => syncAll()));
+    syncAll();
     return el("div", { class: "ic-cop-perm-bar" },
       el("span", { class: "ic-cop-perm-label" }, "工具权限"),
-      seg
+      seg,
+      apprBtn
     );
   })();
 
@@ -2821,7 +2939,8 @@ export async function renderArticle(root, ctx, params = {}) {
           aiPickSkillBtn,
           aiPlanFootBtn
         ),
-        el("div", { class: "row", style: { gap: "6px", flexShrink: "0" } },
+        el("div", { class: "row", style: { gap: "6px", flexShrink: "0", alignItems: "center" } },
+          aiCtxMeterBtn,
           aiRunBtn
         )
       )
@@ -3104,6 +3223,15 @@ export async function renderArticle(root, ctx, params = {}) {
 
     const chat = Array.isArray(state.aiChat) ? state.aiChat : [];
     aiClearChatBtn.disabled = chat.length === 0 && !aiEditing;
+    const ctxStats = computeSessionContextStats();
+    aiCtxMeterBtn.disabled = aiEditing || aiCompacting || ctxStats.turns < 2;
+    aiCtxMeterBtn.classList.toggle("is-high", ctxStats.totalTok >= 24000);
+    aiCtxMeterBtn.textContent = aiCompacting
+      ? "🗜 压缩中…"
+      : (ctxStats.turns >= 2 ? `🗜 ~${formatTokenCount(ctxStats.totalTok)}` : `🪙 ~${formatTokenCount(ctxStats.totalTok)}`);
+    aiCtxMeterBtn.title = `当前估算上下文：正文 ~${formatTokenCount(ctxStats.docTok)} + 对话 ~${formatTokenCount(ctxStats.historyTok)} tok（${ctxStats.turns} 条）`
+      + (ctxStats.lastUsage ? `\n上轮实耗：↑${formatTokenCount(ctxStats.lastUsage.inputTokens)} ↓${formatTokenCount(ctxStats.lastUsage.outputTokens)}（共 ${formatTokenCount(ctxStats.lastUsage.totalTokens)} tok）` : "")
+      + (ctxStats.turns >= 2 ? "\n点击压缩历史对话（或输入 /compact）" : "\n多轮对话后可点击压缩历史上下文");
 
     // Pinned selection context chip + 1-click local actions (#145, #148)
     clear(copilotSelectionChip);
@@ -3237,6 +3365,20 @@ export async function renderArticle(root, ctx, params = {}) {
       return;
     }
 
+    const toolIconOf = (tool) => ({
+      run_command: "💻",
+      mcp_call: "🔌",
+      configure_mcp: "🔌",
+      read_file: "📄",
+      list_files: "📁",
+      search_files: "🔎",
+      write_file: "✏️",
+      edit_file: "✂️",
+      web_search: "🔍",
+      fetch_url: "🌐",
+      download_file: "📥",
+    }[tool] || "🛠");
+
     chat.forEach((msg) => {
       if (msg.role === "user") {
         copilotFeed.appendChild(el("div", { class: "ic-cop-msg is-user" },
@@ -3255,6 +3397,9 @@ export async function renderArticle(root, ctx, params = {}) {
         if (m.harnessName) parts.push(m.harnessName);
         if (m.model && m.model !== m.harnessName) parts.push(m.model);
         if (m.elapsedMs > 0) parts.push(`${(m.elapsedMs / 1000).toFixed(1)}s`);
+        if (m.usage?.totalTokens > 0) {
+          parts.push(`${m.usage.estimated ? "~" : ""}${formatTokenCount(m.usage.totalTokens)} tok`);
+        }
         if (m.warmSession) parts.push("热会话");
         return parts.join(" · ");
       };
@@ -3281,7 +3426,7 @@ export async function renderArticle(root, ctx, params = {}) {
               title: webSteps.map((st) => `${st.tool === "web_search" ? "🔍" : "🌐"} ${st.title || st.target}${st.ok ? "" : " (失败)"}`).join("\n"),
             }, `🌐 外部资料×${webSteps.length}`));
           }
-          const localSteps = m.researchSteps.filter((st) => ["list_files", "read_file", "search_files", "write_file", "run_command"].includes(st.tool));
+          const localSteps = m.researchSteps.filter((st) => ["list_files", "read_file", "search_files", "write_file", "edit_file", "run_command"].includes(st.tool));
           if (localSteps.length) {
             const failCnt = localSteps.filter((st) => !st.ok).length;
             out.push(el("span", {
@@ -3307,19 +3452,6 @@ export async function renderArticle(root, ctx, params = {}) {
         return out;
       };
 
-      const toolIconOf = (tool) => ({
-        run_command: "💻",
-        mcp_call: "🔌",
-        read_file: "📄",
-        list_files: "📁",
-        search_files: "🔎",
-        write_file: "✏️",
-        edit_file: "✂️",
-        web_search: "🔍",
-        fetch_url: "🌐",
-        download_file: "📥",
-      }[tool] || "🛠");
-
       const renderToolTraceDrawer = (m) => {
         const steps = Array.isArray(m?.researchSteps) ? m.researchSteps : [];
         if (!steps.length) return null;
@@ -3343,12 +3475,28 @@ export async function renderArticle(root, ctx, params = {}) {
                     `${st.ok ? "✓" : "✗"}${st.note ? ` ${st.note}` : ""}${msTxt ? ` (${msTxt})` : ""}`
                   )
                 ),
-                st.preview ? el("pre", { class: "ic-cop-step-preview" }, st.preview) : null
+                st.diff ? renderUnifiedDiffBlock(st.diff) : null,
+                !st.diff && st.preview ? el("pre", { class: "ic-cop-step-preview" }, st.preview) : null
               );
             })
           )
         );
       };
+
+      // Compacted context memory card (#441)
+      if (msg.kind === "compact") {
+        copilotFeed.appendChild(el("div", { class: "ic-cop-msg is-ai ic-cop-compact-card" },
+          el("div", { class: "ic-cop-msg-meta" },
+            el("span", { class: "badge badge-ok" }, "🧭 上下文摘要"),
+            msg.compactedTurns ? el("span", { class: "badge" }, `已压缩 ${msg.compactedTurns} 条`) : null,
+            msg.beforeTokens && msg.afterTokens
+              ? el("span", { class: "muted mono", style: { fontSize: "11px" } }, `~${formatTokenCount(msg.beforeTokens)} → ~${formatTokenCount(msg.afterTokens)} tok`)
+              : null
+          ),
+          renderCopilotMarkdown(msg.reply || "")
+        ));
+        return;
+      }
 
       // Assistant outline card (#419)
       if (msg.kind === "outline") {
@@ -3661,12 +3809,53 @@ export async function renderArticle(root, ctx, params = {}) {
           )
         );
       });
+      const approvalCard = pendingAiApproval ? (() => {
+        const ap = pendingAiApproval;
+        const toolName = `${toolIconOf(ap.tool)} ${ap.tool}`;
+        return el("div", { class: "ic-cop-approval-card" },
+          el("div", { class: "ic-cop-approval-head" },
+            el("strong", null, `🛡 待确认执行 · ${toolName}`),
+            ap.target ? el("span", { class: "mono ic-cop-approval-target", title: ap.target }, ap.target) : null
+          ),
+          ap.summary ? el("div", { class: "muted", style: { fontSize: "11.5px" } }, ap.summary) : null,
+          ap.command ? el("pre", { class: "ic-cop-step-preview" }, ap.command) : null,
+          ap.diff ? renderUnifiedDiffBlock(ap.diff) : null,
+          el("div", { class: "ic-cop-approval-actions" },
+            el("button", {
+              type: "button",
+              class: "btn btn-sm btn-primary",
+              disabled: Boolean(ap.busy),
+              onClick: () => submitAiApproval("allow_once"),
+            }, ap.busy ? "提交中…" : "✓ 允许一次"),
+            el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              disabled: Boolean(ap.busy),
+              onClick: () => submitAiApproval("allow_session"),
+            }, "✓ 本次会话免确认"),
+            el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              disabled: Boolean(ap.busy),
+              onClick: () => submitAiApproval("deny"),
+            }, "✕ 拒绝")
+          )
+        );
+      })() : null;
+      const streamBox = liveAiStreamText
+        ? el("div", { class: "ic-cop-stream-box" },
+            renderCopilotMarkdown(liveAiStreamText),
+            el("span", { class: "ic-cop-stream-cursor", "aria-hidden": "true" })
+          )
+        : null;
       copilotFeed.appendChild(el("div", { class: "ic-cop-msg is-ai ic-cop-thinking ic-cop-thinking-col" },
         el("div", { class: "ic-cop-thinking-head" },
           el("span", { class: "ic-cop-dot" }),
           thinkSpan
         ),
-        stepNodes.length ? el("div", { class: "ic-cop-live-steps" }, ...stepNodes) : null
+        stepNodes.length ? el("div", { class: "ic-cop-live-steps" }, ...stepNodes) : null,
+        approvalCard,
+        streamBox
       ));
     }
 
@@ -3782,6 +3971,57 @@ export async function renderArticle(root, ctx, params = {}) {
     }
   }
 
+  async function runAiCompactContext() {
+    if (aiEditing || aiCompacting) return;
+    const chat = Array.isArray(state.aiChat) ? state.aiChat : [];
+    if (chat.length < 2) {
+      toast("当前对话轮次较少，无需压缩");
+      return;
+    }
+    const keepTail = chat.length > 3 ? 2 : 0;
+    const older = keepTail > 0 ? chat.slice(0, -keepTail) : chat.slice();
+    const recent = keepTail > 0 ? chat.slice(-keepTail) : [];
+    const history = older.map((m) => ({
+      role: m.role === "user" ? "user" : "assistant",
+      content: m.role === "user"
+        ? (m.text || "")
+        : (m.kind === "advise" || m.kind === "outline" || m.kind === "compact"
+          ? (m.reply || "")
+          : (m.revision?.summary || "已完成改稿")),
+    })).filter((h) => h.content);
+    if (!history.length) {
+      toast("没有可压缩的对话内容");
+      return;
+    }
+    aiCompacting = true;
+    renderCopilotPanel();
+    try {
+      const res = await api("POST", "/api/article/compact", {
+        title: state.title || "",
+        history,
+        textModelRef: textModelPicker.getValue(),
+        sessionKey: getAiSessionKey(),
+      });
+      const summaryMsg = {
+        id: `cmp_${Date.now()}`,
+        role: "assistant",
+        kind: "compact",
+        reply: res.summary || "",
+        compactedTurns: res.compactedTurns || history.length,
+        beforeTokens: res.beforeTokens || 0,
+        afterTokens: res.afterTokens || 0,
+      };
+      state.aiChat = [summaryMsg, ...recent];
+      session.persist();
+      toast(`已压缩 ${summaryMsg.compactedTurns} 条历史（~${formatTokenCount(summaryMsg.beforeTokens)} → ~${formatTokenCount(summaryMsg.afterTokens)} tok）`);
+    } catch (e) {
+      toast(e.message || "压缩上下文失败");
+    } finally {
+      aiCompacting = false;
+      if (aiDrawer.isConnected) renderCopilotPanel();
+    }
+  }
+
   async function runAiArticleEdit({ instructionOverride, modeOverride, selectionOverride, outlineOverride } = {}) {
     if (aiEditing) return;
     const instruction = (typeof instructionOverride === "string" ? instructionOverride : aiInput.value).trim();
@@ -3790,7 +4030,15 @@ export async function renderArticle(root, ctx, params = {}) {
       aiInput.focus();
       return;
     }
-    // Built-in /init slash command intercept (#420)
+    // Built-in /init and /compact slash commands (#420, #441)
+    if (/^\/compact\b/i.test(instruction)) {
+      if (typeof instructionOverride !== "string") {
+        aiInput.value = "";
+        resizeAiInput();
+      }
+      await runAiCompactContext();
+      return;
+    }
     const initMatch = instruction.match(/^\/init(?:\s+([\s\S]*))?$/i);
     if (initMatch) {
       if (typeof instructionOverride !== "string") {
@@ -3821,15 +4069,17 @@ export async function renderArticle(root, ctx, params = {}) {
     const contextPaths = Array.isArray(state.aiContextPaths) ? state.aiContextPaths.filter(Boolean) : [];
 
     if (!Array.isArray(state.aiChat)) state.aiChat = [];
-    const history = state.aiChat.slice(-6).map((m) => ({
+    const history = state.aiChat.slice(-8).map((m) => ({
       role: m.role === "user" ? "user" : "assistant",
       content: m.role === "user"
         ? (m.text || "")
-        : (m.kind === "advise" || m.kind === "outline"
-          ? (m.reply || "")
-          : (m.kind === "write" && m.revision?.content
-            ? `【上一版新稿】\n标题：${m.revision.title || ""}\n\n${String(m.revision.content).slice(0, 2600)}`
-            : (m.revision?.summary || "已完成改稿"))),
+        : (m.kind === "compact"
+          ? `【较早对话摘要】\n${m.reply || ""}`
+          : (m.kind === "advise" || m.kind === "outline"
+            ? (m.reply || "")
+            : (m.kind === "write" && m.revision?.content
+              ? `【上一版新稿】\n标题：${m.revision.title || ""}\n\n${String(m.revision.content).slice(0, 2600)}`
+              : (m.revision?.summary || "已完成改稿")))),
     })).filter((h) => h.content);
 
     state.aiChat.push({
@@ -3862,6 +4112,8 @@ export async function renderArticle(root, ctx, params = {}) {
     activeAiAbort = new AbortController();
     activeAiTraceId = `tr_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     liveAiSteps = [];
+    liveAiStreamText = "";
+    pendingAiApproval = null;
     try {
       const payload = {
         title: prevTitle,
@@ -3880,6 +4132,7 @@ export async function renderArticle(root, ctx, params = {}) {
         sessionKey: getAiSessionKey(),
         toolMode: state.aiToolMode || "workspace-write",
         traceId: activeAiTraceId,
+        requireApproval: state.aiRequireApproval !== false,
       };
       if (mode === "write" || outlineOnly) {
         payload.writeGenre = state.aiWriteGenre || "auto";
@@ -3900,6 +4153,7 @@ export async function renderArticle(root, ctx, params = {}) {
         usedContext: Array.isArray(res.usedContext) ? res.usedContext : [],
         researchSteps: Array.isArray(res.researchSteps) ? res.researchSteps : [],
         downloadedFiles: Array.isArray(res.downloadedFiles) ? res.downloadedFiles : [],
+        usage: res.usage || null,
       };
       if (metaFields.downloadedFiles.length > 0 || res.vaultModified) {
         refreshVaultTree();
@@ -4030,6 +4284,9 @@ export async function renderArticle(root, ctx, params = {}) {
       activeAiAbort = null;
       activeAiTraceId = "";
       liveAiSteps = [];
+      liveAiStreamText = "";
+      pendingAiApproval = null;
+      if (liveAiStreamRaf) { cancelAnimationFrame(liveAiStreamRaf); liveAiStreamRaf = 0; }
       if (aiEditTimer) { clearInterval(aiEditTimer); aiEditTimer = null; }
       if (aiDrawer.isConnected) {
         renderStageMode();
@@ -7453,13 +7710,28 @@ export async function renderArticle(root, ctx, params = {}) {
     if (msg.type === "article_ai_step" && aiEditing && activeAiTraceId && msg.data?.traceId === activeAiTraceId) {
       const ev = msg.data || {};
       if (ev.phase === "tool_done") {
-        // Replace matching running tool_start entry if present, otherwise append.
         const idx = liveAiSteps.findLastIndex((s) => s.phase === "tool_start" && s.tool === ev.tool && s.target === ev.target);
         if (idx >= 0) liveAiSteps[idx] = ev;
         else liveAiSteps.push(ev);
+        if (pendingAiApproval && pendingAiApproval.tool === ev.tool) pendingAiApproval = null;
       } else {
         liveAiSteps.push(ev);
       }
+      if (aiDrawer.isConnected) renderCopilotPanel();
+    }
+    if (msg.type === "article_ai_delta" && aiEditing && activeAiTraceId && msg.data?.traceId === activeAiTraceId) {
+      const ev = msg.data || {};
+      if (ev.reset) liveAiStreamText = "";
+      if (ev.delta) liveAiStreamText += String(ev.delta);
+      if (!liveAiStreamRaf && aiDrawer.isConnected) {
+        liveAiStreamRaf = requestAnimationFrame(() => {
+          liveAiStreamRaf = 0;
+          if (aiDrawer.isConnected && aiEditing) renderCopilotPanel();
+        });
+      }
+    }
+    if (msg.type === "article_ai_approval" && aiEditing && activeAiTraceId && msg.data?.traceId === activeAiTraceId) {
+      pendingAiApproval = { ...(msg.data || {}), busy: false };
       if (aiDrawer.isConnected) renderCopilotPanel();
     }
     if (msg.type === "skills") {

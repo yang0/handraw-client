@@ -38,6 +38,17 @@ type harnessResearchStep struct {
 	Note      string `json:"note,omitempty"`
 	ElapsedMs int64  `json:"elapsedMs,omitempty"`
 	Preview   string `json:"preview,omitempty"`
+	Diff      string `json:"diff,omitempty"`
+}
+
+type harnessTokenUsage struct {
+	InputTokens       int  `json:"inputTokens"`
+	OutputTokens      int  `json:"outputTokens"`
+	CacheReadTokens   int  `json:"cacheReadTokens,omitempty"`
+	TotalTokens       int  `json:"totalTokens"`
+	Hops              int  `json:"hops,omitempty"`
+	Estimated         bool `json:"estimated,omitempty"`
+	PrunedToolOutputs int  `json:"prunedToolOutputs,omitempty"`
 }
 
 type harnessDownloadedFile struct {
@@ -79,10 +90,13 @@ type harnessResearchTracker struct {
 	VaultDir        string
 	ToolMode        string // "read-only" | "workspace-write" | "full-access" (#435)
 	TraceID         string // client-generated traceId for live SSE step stream (#437)
+	SessionKey      string // session identifier for per-session approval memory (#440)
+	RequireApproval bool   // prompt user before mutating tools (#440)
 	Steps           []harnessResearchStep
 	DownloadedFiles []harnessDownloadedFile
 	PreFetchedURLs  map[string]bool
 	VaultModified   bool
+	Usage           harnessTokenUsage
 }
 
 var (
@@ -728,7 +742,41 @@ func (s *Server) emitArticleAIStep(tracker *harnessResearchTracker, phase string
 		"note":      step.Note,
 		"elapsedMs": step.ElapsedMs,
 		"preview":   step.Preview,
+		"diff":      step.Diff,
 	})
+}
+
+func accumulateHopUsage(tracker *harnessResearchTracker, chatRes map[string]any, sys string, msgs []providers.ChatMessage, rawReply string) {
+	if tracker == nil {
+		return
+	}
+	tracker.Usage.Hops++
+	if rawUsage, ok := chatRes["usage"]; ok && rawUsage != nil {
+		switch u := rawUsage.(type) {
+		case *providers.TokenUsage:
+			if u != nil && (u.TotalTokens > 0 || u.InputTokens > 0 || u.OutputTokens > 0) {
+				tracker.Usage.InputTokens += u.InputTokens + u.CacheReadTokens + u.CacheWriteTokens
+				tracker.Usage.OutputTokens += u.OutputTokens
+				tracker.Usage.CacheReadTokens += u.CacheReadTokens
+				tracker.Usage.TotalTokens += u.TotalTokens
+				return
+			}
+		case map[string]any:
+			if parsed := providers.ExtractTokenUsage(u); parsed != nil {
+				tracker.Usage.InputTokens += parsed.InputTokens + parsed.CacheReadTokens + parsed.CacheWriteTokens
+				tracker.Usage.OutputTokens += parsed.OutputTokens
+				tracker.Usage.CacheReadTokens += parsed.CacheReadTokens
+				tracker.Usage.TotalTokens += parsed.TotalTokens
+				return
+			}
+		}
+	}
+	inEst := estimateMessagesTokens(sys, msgs)
+	outEst := estimateTextTokens(rawReply)
+	tracker.Usage.InputTokens += inEst
+	tracker.Usage.OutputTokens += outEst
+	tracker.Usage.TotalTokens += inEst + outEst
+	tracker.Usage.Estimated = true
 }
 
 func (s *Server) executeSingleHarnessTool(ctx context.Context, tc harnessToolCall, tracker *harnessResearchTracker, hop int) string {
@@ -845,19 +893,29 @@ func (s *Server) executeSingleHarnessTool(ctx context.Context, tc harnessToolCal
 			step.Note = "权限不足（只读模式）"
 			resultText = fmt.Sprintf("write_file(%q) 被拒绝：%s", tc.Path, msg)
 		} else {
-			relSaved, nBytes, wErr := s.localToolWriteFile(vaultDir, tc.Path, tc.Content, tc.Append)
-			step.SavedAs = relSaved
-			step.OK = wErr == nil
-			step.Note = fmt.Sprintf("%d 字节", nBytes)
-			if wErr != nil {
-				step.Note = wErr.Error()
-				resultText = fmt.Sprintf("write_file(%q) 失败：%s", tc.Path, wErr.Error())
+			diffPreview, sum := previewMutatingToolDiff(vaultDir, tc)
+			approved, denyReason := s.requestToolApproval(ctx, tracker, tc, target, diffPreview, sum)
+			if !approved {
+				step.OK = false
+				step.Note = denyReason
+				step.Diff = diffPreview
+				resultText = fmt.Sprintf("write_file(%q) 未执行：%s。请尊重用户选择，说明情况或询问下一步。", tc.Path, denyReason)
 			} else {
-				step.Preview = relSaved
-				if tracker != nil {
-					tracker.VaultModified = true
+				relSaved, nBytes, wErr := s.localToolWriteFile(vaultDir, tc.Path, tc.Content, tc.Append)
+				step.SavedAs = relSaved
+				step.OK = wErr == nil
+				step.Note = fmt.Sprintf("%d 字节", nBytes)
+				if wErr != nil {
+					step.Note = wErr.Error()
+					resultText = fmt.Sprintf("write_file(%q) 失败：%s", tc.Path, wErr.Error())
+				} else {
+					step.Preview = relSaved
+					step.Diff = diffPreview
+					if tracker != nil {
+						tracker.VaultModified = true
+					}
+					resultText = fmt.Sprintf("write_file(%q) 成功写入 %d 字节（相对路径：%s）", tc.Path, nBytes, relSaved)
 				}
-				resultText = fmt.Sprintf("write_file(%q) 成功写入 %d 字节（相对路径：%s）", tc.Path, nBytes, relSaved)
 			}
 		}
 
@@ -868,19 +926,29 @@ func (s *Server) executeSingleHarnessTool(ctx context.Context, tc harnessToolCal
 			step.Note = "权限不足（只读模式）"
 			resultText = fmt.Sprintf("edit_file(%q) 被拒绝：%s", tc.Path, msg)
 		} else {
-			relSaved, cnt, eErr := s.localToolEditFile(vaultDir, tc.Path, tc.OldText, tc.NewText, tc.ReplaceAll)
-			step.SavedAs = relSaved
-			step.OK = eErr == nil
-			step.Note = fmt.Sprintf("替换 %d 处", cnt)
-			if eErr != nil {
-				step.Note = eErr.Error()
-				resultText = fmt.Sprintf("edit_file(%q) 失败：%s", tc.Path, eErr.Error())
+			diffPreview, sum := previewMutatingToolDiff(vaultDir, tc)
+			approved, denyReason := s.requestToolApproval(ctx, tracker, tc, target, diffPreview, sum)
+			if !approved {
+				step.OK = false
+				step.Note = denyReason
+				step.Diff = diffPreview
+				resultText = fmt.Sprintf("edit_file(%q) 未执行：%s。请尊重用户选择，说明情况或询问下一步。", tc.Path, denyReason)
 			} else {
-				step.Preview = fmt.Sprintf("%s（替换 %d 处）", relSaved, cnt)
-				if tracker != nil {
-					tracker.VaultModified = true
+				relSaved, cnt, eErr := s.localToolEditFile(vaultDir, tc.Path, tc.OldText, tc.NewText, tc.ReplaceAll)
+				step.SavedAs = relSaved
+				step.OK = eErr == nil
+				step.Note = fmt.Sprintf("替换 %d 处", cnt)
+				if eErr != nil {
+					step.Note = eErr.Error()
+					resultText = fmt.Sprintf("edit_file(%q) 失败：%s", tc.Path, eErr.Error())
+				} else {
+					step.Preview = fmt.Sprintf("%s（替换 %d 处）", relSaved, cnt)
+					step.Diff = diffPreview
+					if tracker != nil {
+						tracker.VaultModified = true
+					}
+					resultText = fmt.Sprintf("edit_file(%q) 成功替换 %d 处", relSaved, cnt)
 				}
-				resultText = fmt.Sprintf("edit_file(%q) 成功替换 %d 处", relSaved, cnt)
 			}
 		}
 
@@ -890,19 +958,32 @@ func (s *Server) executeSingleHarnessTool(ctx context.Context, tc harnessToolCal
 			step.OK = false
 			step.Note = "未开启本地命令权限"
 			resultText = fmt.Sprintf("run_command(%q) 被拒绝：%s", tc.Command, msg)
+		} else if dangerReason, blocked := checkDangerousCommand(tc.Command); blocked {
+			msg := fmt.Sprintf("安全护栏拦截了高危命令（%s）；如需执行请由用户在系统终端手工确认操作", dangerReason)
+			step.OK = false
+			step.Note = "安全拦截"
+			resultText = fmt.Sprintf("run_command(%q) 失败：%s", tc.Command, msg)
 		} else {
-			out, exitCode, cErr := s.localToolRunCommand(ctx, vaultDir, tc.Command, tc.TimeoutSec)
-			step.OK = cErr == nil
-			step.Note = fmt.Sprintf("exit %d", exitCode)
-			step.Preview = trimStepPreview(out)
-			if cErr != nil {
-				step.Note = cErr.Error()
-				resultText = fmt.Sprintf("run_command(%q) 失败（%s）：\n%s", tc.Command, cErr.Error(), out)
+			_, sum := previewMutatingToolDiff(vaultDir, tc)
+			approved, denyReason := s.requestToolApproval(ctx, tracker, tc, target, "", sum)
+			if !approved {
+				step.OK = false
+				step.Note = denyReason
+				resultText = fmt.Sprintf("run_command(%q) 未执行：%s。请尊重用户选择，不要擅自绕过或重复执行该命令。", tc.Command, denyReason)
 			} else {
-				if tracker != nil {
-					tracker.VaultModified = true
+				out, exitCode, cErr := s.localToolRunCommand(ctx, vaultDir, tc.Command, tc.TimeoutSec)
+				step.OK = cErr == nil
+				step.Note = fmt.Sprintf("exit %d", exitCode)
+				step.Preview = trimStepPreview(out)
+				if cErr != nil {
+					step.Note = cErr.Error()
+					resultText = fmt.Sprintf("run_command(%q) 失败（%s）：\n%s", tc.Command, cErr.Error(), out)
+				} else {
+					if tracker != nil {
+						tracker.VaultModified = true
+					}
+					resultText = fmt.Sprintf("run_command(%q) 执行成功：\n%s", tc.Command, out)
 				}
-				resultText = fmt.Sprintf("run_command(%q) 执行成功：\n%s", tc.Command, out)
 			}
 		}
 
@@ -922,15 +1003,28 @@ func (s *Server) executeSingleHarnessTool(ctx context.Context, tc harnessToolCal
 		}
 
 	case "configure_mcp":
-		out, ok, cfgErr := s.harnessConfigureMCP(ctx, tc, tm)
-		step.OK = ok && cfgErr == nil
-		step.Note = firstStr(tc.Action, "upsert")
-		step.Preview = trimStepPreview(out)
-		if cfgErr != nil {
-			step.Note = cfgErr.Error()
-			resultText = fmt.Sprintf("configure_mcp 失败：%s", cfgErr.Error())
+		actLow := strings.ToLower(strings.TrimSpace(tc.Action))
+		needApprove := actLow != "list"
+		approved, denyReason := true, ""
+		if needApprove {
+			_, sum := previewMutatingToolDiff(vaultDir, tc)
+			approved, denyReason = s.requestToolApproval(ctx, tracker, tc, target, "", sum)
+		}
+		if !approved {
+			step.OK = false
+			step.Note = denyReason
+			resultText = fmt.Sprintf("configure_mcp 未执行：%s", denyReason)
 		} else {
-			resultText = fmt.Sprintf("configure_mcp 执行结果：\n%s", out)
+			out, ok, cfgErr := s.harnessConfigureMCP(ctx, tc, tm)
+			step.OK = ok && cfgErr == nil
+			step.Note = firstStr(tc.Action, "upsert")
+			step.Preview = trimStepPreview(out)
+			if cfgErr != nil {
+				step.Note = cfgErr.Error()
+				resultText = fmt.Sprintf("configure_mcp 失败：%s", cfgErr.Error())
+			} else {
+				resultText = fmt.Sprintf("configure_mcp 执行结果：\n%s", out)
+			}
 		}
 	}
 
@@ -954,9 +1048,23 @@ func (s *Server) executeHostChatWithResearchLoop(
 	}
 	toolDefs, mcpAliases := s.buildArticleHarnessToolDefs(ctx, tm)
 
+	streamedAny := false
 	for hop := 0; hop <= maxHarnessToolHops; hop++ {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
+		}
+		var pruned int
+		msgs, pruned = compactToolLoopMessages(msgs, defaultToolLoopRuneBudget)
+		if pruned > 0 && tracker != nil {
+			tracker.Usage.PrunedToolOutputs += pruned
+		}
+		if streamedAny && s.events != nil && tracker != nil && strings.TrimSpace(tracker.TraceID) != "" {
+			s.Emit("article_ai_delta", map[string]any{
+				"traceId": tracker.TraceID,
+				"hop":     hop,
+				"reset":   true,
+			})
+			streamedAny = false
 		}
 		s.emitArticleAIStep(tracker, "thinking", harnessResearchStep{
 			Tool: "thinking",
@@ -967,6 +1075,21 @@ func (s *Server) executeHostChatWithResearchLoop(
 		curReq.Messages = msgs
 		if len(toolDefs) > 0 && hop < maxHarnessToolHops {
 			curReq.Tools = toolDefs
+		}
+		if !curReq.JSONMode && s.events != nil && tracker != nil && strings.TrimSpace(tracker.TraceID) != "" {
+			curHop := hop
+			curTrace := tracker.TraceID
+			curReq.OnDelta = func(delta string) {
+				if delta == "" {
+					return
+				}
+				streamedAny = true
+				s.Emit("article_ai_delta", map[string]any{
+					"traceId": curTrace,
+					"hop":     curHop,
+					"delta":   delta,
+				})
+			}
 		}
 		var (
 			chatRes map[string]any
@@ -981,6 +1104,7 @@ func (s *Server) executeHostChatWithResearchLoop(
 			return nil, err
 		}
 		rawReply, _ := chatRes["text"].(string)
+		accumulateHopUsage(tracker, chatRes, curReq.System, msgs, rawReply)
 
 		// Path 1: Native OpenAI function calling (tool_calls) (#437)
 		if nativeCalls, ok := chatRes["toolCalls"].([]providers.ToolCall); ok && len(nativeCalls) > 0 && hop < maxHarnessToolHops {

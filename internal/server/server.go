@@ -114,6 +114,8 @@ type Server struct {
 	novelProjMu        sync.Mutex
 	XHSBatch           *XHSBatchRunner
 	Publisher          *PublishBroker
+	approvalMu         sync.Mutex
+	approvals          *articleApprovalBroker
 	volcTTSEndpoint      string // test override for Volcengine Seed-TTS 2.0 endpoint (#340)
 	volcArkAudioEndpoint string // test override for Volcengine Ark Seed-Audio-1.5 endpoint (#342)
 	addr               string
@@ -149,6 +151,7 @@ func New(version string) *Server {
 	}
 	s.XHSBatch = newXHSBatchRunner(s)
 	s.Publisher = newPublishBroker(s)
+	s.approvals = newArticleApprovalBroker()
 	s.lastActiveUnix.Store(time.Now().Unix())
 	return s
 }

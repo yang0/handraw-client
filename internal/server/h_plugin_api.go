@@ -64,6 +64,7 @@ type hostChatRequest struct {
 	SessionKey string                  `json:"sessionKey,omitempty"`
 	WorkDir    string                  `json:"workDir,omitempty"`  // optional workspace directory for CLI harnesses (#420)
 	ToolMode   string                  `json:"toolMode,omitempty"` // "", "read-only", "workspace-write", "full-access" (#435)
+	OnDelta    func(delta string)      `json:"-"`                  // optional streaming text callback (#439)
 }
 
 func (s *Server) buildSkillSystemSuffix(skillIDs []string) (string, []map[string]string) {
@@ -141,6 +142,7 @@ func (s *Server) executeHostChat(ctx context.Context, req hostChatRequest) (map[
 			JSONMode:  req.JSONMode,
 			MaxTokens: effMaxTokens,
 			Tools:     req.Tools,
+			OnDelta:   req.OnDelta,
 		})
 		if err != nil {
 			return nil, err
@@ -155,6 +157,9 @@ func (s *Server) executeHostChat(ctx context.Context, req hostChatRequest) (map[
 		}
 		if len(chatRes.ToolCalls) > 0 {
 			out["toolCalls"] = chatRes.ToolCalls
+		}
+		if chatRes.Usage != nil {
+			out["usage"] = chatRes.Usage
 		}
 		return out, nil
 	}

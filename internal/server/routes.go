@@ -115,6 +115,8 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/article/plan", s.h(s.articlePlan))
 	m.HandleFunc("POST /api/article/recommend-styles", s.h(s.articleRecommendStyles))
 	m.HandleFunc("POST /api/article/edit", s.h(s.articleEdit))
+	m.HandleFunc("POST /api/article/ai-approval", s.h(s.articleAIApproval))
+	m.HandleFunc("POST /api/article/compact", s.h(s.articleCompact))
 	m.HandleFunc("POST /api/article/typeset", s.h(s.articleTypeset))
 	m.HandleFunc("POST /api/article/import", s.h(s.articleImport))
 	m.HandleFunc("POST /api/article/export", s.h(s.articleExport))
