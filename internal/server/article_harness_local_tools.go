@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode/utf16"
 
+	"github.com/yang0/handraw-client/internal/appdir"
 	"github.com/yang0/handraw-client/internal/harnesses"
 )
 
@@ -413,12 +414,22 @@ func (s *Server) localToolRunCommand(ctx context.Context, vaultDir, command stri
 	return sb.String(), 0, nil
 }
 
-func buildArticleHarnessToolsGuide(toolMode string) string {
+func buildArticleHarnessToolsGuide(toolMode, vaultDir string) string {
 	tm := harnesses.NormalizeToolMode(toolMode)
 	if tm == "" {
 		tm = "workspace-write"
 	}
+	dataDir := appdir.Root()
 	var sb strings.Builder
+	sb.WriteString("【当前宿主环境（手绘风客户端 handraw-client）】\n")
+	sb.WriteString("- 你当前运行在「手绘风客户端（handraw-client）」的文章写作工作台内，**不是** Cursor、Codex 或 Claude Code。当用户提到「当前客户端」时，指的就是手绘风客户端本身，切勿擅自修改 Cursor / Codex / Claude Code 的配置（除非用户明确点名要求配置它们）。\n")
+	if strings.TrimSpace(vaultDir) != "" {
+		sb.WriteString("- 当前文章库工作目录：" + strings.TrimSpace(vaultDir) + "（支持根目录/子目录 AGENTS.md 与 .agents/skills/ 本地 Skill）。\n")
+	}
+	if strings.TrimSpace(dataDir) != "" {
+		sb.WriteString("- 当前客户端数据目录：" + strings.TrimSpace(dataDir) + "（配置文件 settings.json，全局 Skill 目录 skills/，内置插件目录 plugins/）。\n")
+	}
+	sb.WriteString("- 能力边界提示：手绘风客户端目前尚未内置独立的 MCP Server 配置项；若用户要求将某工具的 MCP 配置进“当前客户端”，请如实说明手绘风客户端暂不支持直接挂载 MCP，但可直接在「⚡ 本地命令」模式下通过 CLI 调用该工具，或将其用法沉淀为文章库 `.agents/skills/` Skill，并询问用户是否要顺便配置到本机已安装的 Codex / Claude Code / Cursor。\n\n")
 	sb.WriteString(`【可用工具（外部检索 + 本地文章库工具；单次或批量输出 JSON 即可触发）】
 当你需要查询外部资料、读取/检索本地文章库文件，或在授权范围内写入文件/运行本地命令行工具时，请只输出一个工具调用 JSON（单次或 {"toolCalls":[...]} 批量均可），系统会立即执行并把真实结果交还给你继续完成任务：
 - 搜索外部网页资料：{"tool": "web_search", "query": "搜索关键词"}
@@ -434,9 +445,9 @@ func buildArticleHarnessToolsGuide(toolMode string) string {
 	if tm == "full-access" {
 		sb.WriteString(`
 - 在当前文章库目录下执行本机命令/CLI（当前已授权，如 handraw-mark、python、git 等）：{"tool": "run_command", "command": "要执行的命令", "timeoutSec": 30}
-重要：你当前运行在「手绘风客户端（handraw-client）」的文章工作台内，上述工具会被宿主程序在本机真实执行并把 stdout/stderr 返回给你！当用户要求运行某个本机 exe/命令或查看本地文件时，必须直接输出 {"tool": "run_command", "command": "..."} 等工具调用 JSON，严禁以“我无法在你的机器上执行命令”为由拒绝。`)
+重要：上述工具会被手绘风客户端宿主程序在本机真实执行并把 stdout/stderr 返回给你！当用户要求运行某个本机 exe/命令或查看本地文件时，必须直接输出 {"tool": "run_command", "command": "..."} 等工具调用 JSON，严禁以“我无法在你的机器上执行命令”为由拒绝。`)
 	} else {
-		sb.WriteString("\n提示：当前权限模式为 `" + tm + "`，尚未开启本地命令执行（run_command）。如果任务必须执行本机命令行工具，请先简短告知用户可在右侧 AI 助手顶部切换到「⚡ 允许本地命令」后再试。")
+		sb.WriteString("\n提示：当前权限模式为 `" + tm + "`，尚未开启本地命令执行（run_command）。如果任务必须执行本机命令行工具，请先简短告知用户可在右侧 AI 助手顶部切换到「⚡ 本地命令」后再试。")
 	}
 	sb.WriteString("\n注意：下载外部图片后，请直接在文章正文中使用 download_file 返回的本地相对路径（如 ![图注](assets/downloads/xxx.png)）。")
 	return sb.String()
