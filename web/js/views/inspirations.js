@@ -1715,7 +1715,7 @@ function openLocalInspirationDetail(item, ctx, onChanged, availableFolders = [],
         promptDisplay.textContent = applySlotValues(base, slots, slotValues);
       } else {
         promptDisplay.classList.add("muted");
-        promptDisplay.textContent = "暂无提示词（点右上角「✎ 编辑提示词」即可补充或修改）";
+        promptDisplay.textContent = "暂无提示词（点右上角「✎ 编辑」即可补充或修改）";
       }
     };
     updatePrompt();
@@ -2250,7 +2250,7 @@ function openLocalInspirationDetail(item, ctx, onChanged, availableFolders = [],
               dataset: { role: "insp-edit-btn" },
               onClick: () => {
                 isEditing = true;
-                focusField = "title";
+                focusField = "prompt";
                 renderModal();
               },
             }, "✎ 编辑"),
@@ -2265,16 +2265,6 @@ function openLocalInspirationDetail(item, ctx, onChanged, availableFolders = [],
           el("div", { class: "row", style: { justifyContent: "space-between", marginBottom: "6px", flexWrap: "wrap", gap: "6px" } },
             el("strong", { style: { fontSize: "12.5px" } }, "提示词内容"),
             el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
-              el("button", {
-                type: "button",
-                class: "btn btn-sm",
-                dataset: { role: "insp-edit-prompt-btn" },
-                onClick: () => {
-                  isEditing = true;
-                  focusField = "prompt";
-                  renderModal();
-                },
-              }, "✎ 编辑提示词"),
               orgBtn,
               langBtn,
               el("button", {
@@ -3056,18 +3046,7 @@ async function renderVaultTab(stage, ctx, onMeta, initialRes = null) {
                   type: "button",
                   class: "btn btn-sm btn-primary",
                   onClick: () => openShareInspirationModal(item, ctx, loadVault),
-                }, item.publishedId ? "已分享" : "☁ 分享赚积分"),
-            el("button", {
-              type: "button",
-              class: "btn btn-sm insp-card-edit-btn",
-              dataset: { role: "card-edit", id: item.id },
-              title: "编辑提示词与详情",
-              "aria-label": `编辑 ${item.title || "灵感"}`,
-              onClick: (e) => {
-                e.stopPropagation();
-                openLocalInspirationDetail(item, ctx, loadVault, latestRes.folders || [], { startEditing: true, focusField: "prompt" });
-              },
-            }, "✎")
+                }, item.publishedId ? "已分享" : "☁ 分享赚积分")
           );
 
       let vaultSocialBar = null;
