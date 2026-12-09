@@ -153,6 +153,7 @@ func CopyImageFile(path string) error {
 	case "windows":
 		cmd := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-STA", "-Command",
 			`[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $OutputEncoding=[System.Text.Encoding]::UTF8; Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing; $img=[System.Drawing.Image]::FromFile($env:HANDRAW_CLIP_PATH); try { [System.Windows.Forms.Clipboard]::SetImage($img) } finally { $img.Dispose() }`)
+		hideDesktopSubprocessWindow(cmd)
 		cmd.Env = append(os.Environ(), "HANDRAW_CLIP_PATH="+clipPath)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
@@ -176,6 +177,7 @@ func CopyTextOS(text string) error {
 	case "windows":
 		cmd := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-STA", "-Command",
 			`Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Clipboard]::SetText($env:HANDRAW_CLIP_TEXT)`)
+		hideDesktopSubprocessWindow(cmd)
 		cmd.Env = append(os.Environ(), "HANDRAW_CLIP_TEXT="+text)
 		return cmd.Run()
 	case "darwin":
@@ -196,6 +198,7 @@ func PickDirectoryOS() (string, error) {
 	case "windows":
 		cmd := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-STA", "-Command",
 			`Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = '选择文件夹'; if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $d.SelectedPath }`)
+		hideDesktopSubprocessWindow(cmd)
 		out, err := cmd.Output()
 		if err != nil {
 			return "", fmt.Errorf("打开目录选择器失败：%w", err)

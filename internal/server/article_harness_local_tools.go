@@ -456,6 +456,7 @@ func (s *Server) localToolRunCommand(ctx context.Context, vaultDir, command stri
 	} else {
 		cmd = exec.CommandContext(runCtx, "sh", "-c", cmdText)
 	}
+	hideSubprocessWindow(cmd)
 	if strings.TrimSpace(vaultDir) != "" {
 		if info, err := os.Stat(vaultDir); err == nil && info.IsDir() {
 			cmd.Dir = vaultDir

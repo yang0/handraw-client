@@ -7,6 +7,8 @@ import (
 	"syscall"
 )
 
+const createNoWindowFlag = 0x08000000 // CREATE_NO_WINDOW
+
 func hideSubprocessWindow(cmd *exec.Cmd) {
 	if cmd == nil {
 		return
@@ -15,4 +17,5 @@ func hideSubprocessWindow(cmd *exec.Cmd) {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}
 	cmd.SysProcAttr.HideWindow = true
+	cmd.SysProcAttr.CreationFlags |= createNoWindowFlag
 }
