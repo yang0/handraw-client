@@ -13,7 +13,8 @@ import (
 type articleTypesetRequest struct {
 	Title        string         `json:"title"`
 	Content      string         `json:"content"`
-	Mode         string         `json:"mode"` // "design" (default) | "html" | "markdown"
+	Mode         string         `json:"mode"` // "design" (default) | "html" | "sync_html" | "markdown" | "extract_skill"
+	PreviousHTML string         `json:"previousHtml,omitempty"`
 	Instruction  string         `json:"instruction"`
 	SkillIDs     []string       `json:"skillIds"`
 	TextModelRef string         `json:"textModelRef"`
@@ -309,7 +310,7 @@ func (s *Server) articleTypeset(w http.ResponseWriter, r *http.Request) (any, er
 
 	mode := strings.ToLower(strings.TrimSpace(req.Mode))
 	switch mode {
-	case "design", "html", "markdown", "extract_skill":
+	case "design", "html", "sync_html", "markdown", "extract_skill":
 	default:
 		mode = "design"
 	}
@@ -411,8 +412,28 @@ func (s *Server) articleTypeset(w http.ResponseWriter, r *http.Request) (any, er
 			"usedSkills": usedSkills,
 		}, chatRes), nil
 
-	case "html":
-		sysPrompt := strings.TrimSpace(`你是微信公众号顶级视觉排版引擎。请将用户提供的 Markdown 文章，结合当前选中的主题皮肤气质、已启用的排版 Skill 规范与用户要求，直接排版为**支持动态换肤的微信公众号内联 CSS HTML 模板**。
+	case "html", "sync_html":
+		isSync := mode == "sync_html"
+		prevHTML := strings.TrimSpace(req.PreviousHTML)
+		if isSync && prevHTML == "" {
+			return nil, bad("缺少需要同步的原始版式 HTML")
+		}
+		var sysPrompt string
+		if isSync {
+			sysPrompt = strings.TrimSpace(`你是微信公众号视觉排版同步助手。用户已经对文章做了精美的 AI 排版（见【现有版式 HTML 模板】），随后只修改了 Markdown 正文中的部分文字或段落。
+
+铁律（必须严格遵守）：
+1. 100% 保留【现有版式 HTML 模板】的整体视觉结构、所有 inline style="..."、卡片组件、标题装饰、以及 {{ACCENT}}、{{BG}}、{{TEXT}}、{{MUTED}}、{{QUOTE_BG}}、{{BORDER}}、{{FONT_FAMILY}}、{{FONT_SIZE}}、{{LINE_HEIGHT}}、{{IMG_RADIUS}}、{{IMG_SHADOW}} 等动态换肤占位符！
+2. 仅根据【最新文章正文 Markdown】增量更新其中的文字、增删对应的段落/小标题/列表卡片，绝对不要重新设计或推翻原有版式风格！
+3. 【图片占位符铁律】正文中若出现 {{IMG_0}}、{{IMG_1}} 等占位符，必须原样保留在 <img src="{{IMG_N}}" ... /> 中，严禁修改、删除或替换为其他链接！
+4. 严格只输出一个 JSON 对象，字段如下：
+{
+  "themeName": "沿用原版式名称",
+  "summary": "1 句话概括同步更新了哪些文字/段落",
+  "html": "<section style=\"...\">同步后的完整公众号内联 HTML 模板</section>"
+}`)
+		} else {
+			sysPrompt = strings.TrimSpace(`你是微信公众号顶级视觉排版引擎。请将用户提供的 Markdown 文章，结合当前选中的主题皮肤气质、已启用的排版 Skill 规范与用户要求，直接排版为**支持动态换肤的微信公众号内联 CSS HTML 模板**。
 
 铁律（必须严格遵守）：
 1. 微信公众号仅支持内联 style="..."！严禁使用 <style>、<link>、<script>、<iframe>、class 外部样式表、CSS 变量 var(--*)、position:fixed。
@@ -438,8 +459,13 @@ func (s *Server) articleTypeset(w http.ResponseWriter, r *http.Request) (any, er
   "summary": "1-2 句话说明本次 AI 排版应用的版式与结构亮点",
   "html": "<section style=\"...\">完整公众号内联 HTML 模板</section>"
 }`)
+		}
 		var userMsg strings.Builder
-		if cleanedInstruction != "" {
+		if isSync {
+			userMsg.WriteString("【现有版式 HTML 模板（请保持其视觉结构与占位符，仅同步最新正文文字）】\n")
+			userMsg.WriteString(prevHTML)
+			userMsg.WriteString("\n\n")
+		} else if cleanedInstruction != "" {
 			userMsg.WriteString("【用户排版要求】\n")
 			userMsg.WriteString(cleanedInstruction)
 			userMsg.WriteString("\n\n")
@@ -465,7 +491,11 @@ func (s *Server) articleTypeset(w http.ResponseWriter, r *http.Request) (any, er
 			userMsg.WriteString(title)
 			userMsg.WriteString("\n\n")
 		}
-		userMsg.WriteString("【文章正文 Markdown（请完整保留所有文字与图片占位符）】\n")
+		if isSync {
+			userMsg.WriteString("【最新文章正文 Markdown（请将变更同步进现有版式 HTML）】\n")
+		} else {
+			userMsg.WriteString("【文章正文 Markdown（请完整保留所有文字与图片占位符）】\n")
+		}
 		userMsg.WriteString(content)
 
 		chatRes, err := s.executeHostChatWithJSONFallback(r.Context(), hostChatRequest{
@@ -476,6 +506,7 @@ func (s *Server) articleTypeset(w http.ResponseWriter, r *http.Request) (any, er
 			SkillIDs:   activeIDs,
 			Messages:   []providers.ChatMessage{{Role: "user", Content: userMsg.String()}},
 			JSONMode:   true,
+			MaxTokens:  8192,
 		})
 		if err != nil {
 			return nil, err
@@ -494,7 +525,7 @@ func (s *Server) articleTypeset(w http.ResponseWriter, r *http.Request) (any, er
 		}
 		return attachChatMeta(map[string]any{
 			"ok":                 true,
-			"mode":               "html",
+			"mode":               mode,
 			"html":               htmlOut,
 			"themeName":          themeName,
 			"summary":            summary,

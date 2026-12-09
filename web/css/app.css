@@ -9848,6 +9848,35 @@ details.ic-links-sec:not([open]) .ic-links-chev {
   background: color-mix(in srgb, var(--accent) 7%, var(--surface));
   border-bottom: 1px solid color-mix(in srgb, var(--accent) 20%, var(--line));
 }
+.ic-ts-ai-strip.is-stale {
+  background: color-mix(in srgb, #d97706 10%, var(--surface));
+  border-bottom-color: color-mix(in srgb, #d97706 30%, var(--line));
+}
+.ic-ts-inline-edit-bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 16px;
+  background: color-mix(in srgb, var(--accent) 9%, var(--paper));
+  border-bottom: 1px dashed color-mix(in srgb, var(--accent) 40%, var(--line));
+}
+.ic-ts-render-mount.is-inline-editing {
+  outline: 2px dashed color-mix(in srgb, var(--accent) 45%, var(--line));
+  outline-offset: -2px;
+  cursor: text;
+}
+.ic-ts-render-mount.is-inline-editing p:hover,
+.ic-ts-render-mount.is-inline-editing h1:hover,
+.ic-ts-render-mount.is-inline-editing h2:hover,
+.ic-ts-render-mount.is-inline-editing h3:hover,
+.ic-ts-render-mount.is-inline-editing blockquote:hover,
+.ic-ts-render-mount.is-inline-editing li:hover {
+  outline: 1px dashed color-mix(in srgb, var(--accent) 55%, var(--line));
+  border-radius: 4px;
+}
 .ic-ts-theme-del {
   flex: 0 0 auto;
   border: 0;

@@ -228,3 +228,70 @@ func TestArticleTypesetExtractSkill(t *testing.T) {
 		t.Fatalf("unexpected extract_skill resp: %+v", resp)
 	}
 }
+
+func TestArticleTypesetSyncHTMLMode(t *testing.T) {
+	srv, _ := setupTestServer(t, "http://127.0.0.1:1")
+	var lastUser string
+	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if len(req.Messages) > 0 {
+			lastUser = req.Messages[len(req.Messages)-1].Content
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{
+				"message": map[string]any{
+					"content": `{"themeName":"杂志编号版式","summary":"已保留原版式结构并同步更新第二段文字","html":"<section style=\"background:{{BG}};color:{{TEXT}};\"><p style=\"color:{{TEXT}};\">修改后的最新正文。</p><img src=\"{{IMG_0}}\" /></section>"}`,
+				},
+			}},
+		})
+	}))
+	defer llmSrv.Close()
+
+	_, _ = settings.Update(func(st *settings.Settings) error {
+		st.Providers = []settings.Provider{{
+			ID: "p_ts4", Name: "TestLLM4", Kind: "openai", Purpose: "text", BaseURL: llmSrv.URL + "/v1", Enabled: true,
+			Models: []settings.Model{{ID: "gpt-4o-mini", Label: "Test4"}},
+		}}
+		return nil
+	})
+
+	// Missing previousHtml must return 400.
+	rrBad := doReq(t, srv.Handler(), srv.Token, http.MethodPost, "/api/article/typeset", map[string]any{
+		"mode":         "sync_html",
+		"content":      "修改后的最新正文。",
+		"textModelRef": "p_ts4:gpt-4o-mini",
+	})
+	if rrBad.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when previousHtml missing, got %d", rrBad.Code)
+	}
+
+	rr := doReq(t, srv.Handler(), srv.Token, http.MethodPost, "/api/article/typeset", map[string]any{
+		"mode":         "sync_html",
+		"title":        "测试同步",
+		"content":      "修改后的最新正文。\n\n![图]({{IMG_0}})",
+		"previousHtml": `<section style="background:{{BG}};color:{{TEXT}};"><p style="color:{{TEXT}};">旧正文。</p><img src="{{IMG_0}}" /></section>`,
+		"imageTokens":  []string{"{{IMG_0}}"},
+		"textModelRef": "p_ts4:gpt-4o-mini",
+	})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("sync_html failed: %d %s", rr.Code, rr.Body.String())
+	}
+	if !strings.Contains(lastUser, "现有版式 HTML 模板") || !strings.Contains(lastUser, "修改后的最新正文") {
+		t.Fatalf("expected previousHtml and updated content in prompt, got: %s", lastUser)
+	}
+	var resp struct {
+		OK   bool   `json:"ok"`
+		Mode string `json:"mode"`
+		HTML string `json:"html"`
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &resp)
+	if !resp.OK || resp.Mode != "sync_html" || !strings.Contains(resp.HTML, "修改后的最新正文") || !strings.Contains(resp.HTML, "{{IMG_0}}") {
+		t.Fatalf("unexpected sync_html response: %+v", resp)
+	}
+}

@@ -943,11 +943,181 @@ export function createArticleTypesetController(opts) {
   let aiBusy = false;
   let aiDesignTheme = null; // temporary AI-generated theme preview before saving
   let aiDesignSummary = "";
-  let aiHtmlState = null; // { articleKey, templateHtml, imageMap, themeName, summary, skills, missingTokens }
+  let aiHtmlState = null; // { articleKey, templateHtml, imageMap, themeName, summary, skills, missingTokens, sourceSnapshot }
   let useAiHtmlInPreview = false;
+  let inlineEditMode = false;
   let activePromptTextarea = null;
 
   const currentArticleKey = () => `${getActivePath?.() || ""}|${(getTitle?.() || "").slice(0, 40)}`;
+  const makeSourceSnapshot = (t, c) => `${String(t || "").trim()}\n---\n${String(c || "").replace(/\r\n/g, "\n").trim()}`;
+  const isAiHtmlStale = () => {
+    if (!hasValidAiHtml() || !aiHtmlState?.sourceSnapshot) return false;
+    return makeSourceSnapshot(getTitle?.(), getContent?.()) !== aiHtmlState.sourceSnapshot;
+  };
+
+  function dehydrateEditedPreviewHtml(editedRoot, imageMap, theme, cfgObj) {
+    const clone = editedRoot.cloneNode(true);
+    // Restore {{IMG_N}} tokens on <img> elements
+    const imgs = Array.from(clone.querySelectorAll("img"));
+    const byUrl = new Map();
+    (imageMap || []).forEach((item) => {
+      if (item.previewSrc && item.token) byUrl.set(item.previewSrc, item.token);
+    });
+    imgs.forEach((imgEl) => {
+      const explicitTok = imgEl.getAttribute("data-ts-token");
+      const rawSrc = imgEl.getAttribute("src") || "";
+      const tok = explicitTok || byUrl.get(rawSrc) || "";
+      if (tok) imgEl.setAttribute("src", tok);
+      imgEl.removeAttribute("data-ts-token");
+    });
+    let out = clone.innerHTML.trim();
+    // Re-tokenize theme palette hex colors back to semantic {{TOKEN}} placeholders so skin switching keeps working
+    const t = theme || TYPESET_THEMES[0];
+    const safeCfg = { ...DEFAULT_CFG, ...(cfgObj || {}) };
+    const accent = safeCfg.accentOverride || t.accent;
+    const esc = (s) => String(s || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const colorPairs = [
+      [accent, "{{ACCENT}}", false],
+      [t.quoteBg, "{{QUOTE_BG}}", true],
+      [t.tableHeadBg, "{{TABLE_HEAD_BG}}", true],
+      [t.border, "{{BORDER}}", false],
+      [t.codeBg, "{{CODE_BG}}", true],
+      [t.codeText, "{{CODE_TEXT}}", false],
+      [t.muted, "{{MUTED}}", false],
+      [t.text, "{{TEXT}}", false],
+      [t.bg, "{{BG}}", true],
+    ];
+    const seen = new Set();
+    for (const [hexRaw, tok, bgOnly] of colorPairs) {
+      const hex = String(hexRaw || "").trim().toLowerCase();
+      if (!/^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/.test(hex) || seen.has(hex)) continue;
+      if ((hex === "#ffffff" || hex === "#fff") && !bgOnly) continue;
+      seen.add(hex);
+      if (bgOnly) {
+        out = out.replace(new RegExp(`(background(?:-color)?\\s*:\\s*)${esc(hex)}\\b`, "gi"), `$1${tok}`);
+      } else {
+        out = out.replace(new RegExp(`${esc(hex)}\\b`, "gi"), tok);
+      }
+    }
+    return out;
+  }
+
+  function openInlineBlockEditor(blockEl, container) {
+    const oldText = String(blockEl?.textContent || "").replace(/\s+/g, " ").trim();
+    if (!oldText) return;
+    const ta = el("textarea", {
+      class: "input",
+      rows: "5",
+      style: { width: "100%", fontSize: "13px", lineHeight: "1.65" },
+    });
+    ta.value = oldText;
+    const saveEdit = () => {
+      const nextText = ta.value.trim();
+      if (!nextText || nextText === oldText) {
+        closeModal();
+        return;
+      }
+      const md = String(getContent?.() || "").replace(/\r\n/g, "\n");
+      let nextMd = "";
+      if (md.includes(oldText)) {
+        nextMd = md.replace(oldText, nextText);
+      } else {
+        // Fuzzy line-by-line match ignoring inline Markdown markers (*, _, `)
+        const stripMd = (s) => s.replace(/^#{1,6}\s+/, "").replace(/^>\s?/, "").replace(/^[-*+]\s+/, "").replace(/^\d+\.\s+/, "").replace(/[*_`~]/g, "").replace(/\s+/g, " ").trim();
+        const lines = md.split("\n");
+        const hitIdx = lines.findIndex((ln) => stripMd(ln) === oldText);
+        if (hitIdx >= 0) {
+          const origLine = lines[hitIdx];
+          const prefixMatch = origLine.match(/^(\s*(?:#{1,6}\s+|>\s?|[-*+]\s+|\d+\.\s+)?)/);
+          const prefix = prefixMatch ? prefixMatch[1] : "";
+          lines[hitIdx] = prefix + nextText;
+          nextMd = lines.join("\n");
+        }
+      }
+      if (!nextMd) {
+        toast("未在 Markdown 原文中精确定位到该段（可能含跨段格式），请切回正文微调");
+        return;
+      }
+      onApplyMarkdown?.(nextMd);
+      closeModal();
+      render(container);
+      toast("✓ 已修改并实时更新排版预览");
+    };
+    showModal("✏️ 修改当前段落文字（同步写回正文）", el("div", { class: "col", style: { gap: "8px" } },
+      el("p", { class: "muted", style: { margin: 0, fontSize: "12px" } }, "保存后直接更新 Markdown 原文并即时刷新当前排版，无需重排。"),
+      ta
+    ), [
+      el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
+      el("button", { type: "button", class: "btn btn-primary", onClick: saveEdit }, "保存并刷新排版"),
+    ]);
+    setTimeout(() => { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }, 30);
+  }
+
+  async function runSyncAiHtml(container) {
+    if (aiBusy || !hasValidAiHtml()) return;
+    const title = getTitle?.() || "";
+    const content = getContent?.() || "";
+    const activeFile = getActivePath?.() || "";
+    const slots = getSlots?.() || [];
+    const textModelRef = cfg.textModelRef || getDefaultTextModel?.() || "";
+    const curTheme = aiDesignTheme || getAllTypesetThemes().find((t) => t.id === cfg.themeId) || TYPESET_THEMES[0];
+    const { markdown: tokenizedMd, imageMap } = prepareTokenizedMarkdownForAiHtml(content, slots, activeFile);
+
+    aiBusy = true;
+    rerenderBoth();
+    try {
+      const res = await api("POST", "/api/article/typeset", {
+        title,
+        content: tokenizedMd,
+        mode: "sync_html",
+        previousHtml: aiHtmlState.templateHtml,
+        skillIds: Array.isArray(cfg.skillIds) ? cfg.skillIds : [],
+        textModelRef,
+        currentTheme: {
+          id: curTheme.id,
+          name: curTheme.name,
+          desc: curTheme.desc || "",
+          accent: cfg.accentOverride || curTheme.accent,
+          bg: curTheme.bg,
+          text: curTheme.text,
+          muted: curTheme.muted,
+          quoteBg: curTheme.quoteBg,
+          tableHeadBg: curTheme.tableHeadBg,
+          border: curTheme.border,
+          codeBg: curTheme.codeBg,
+          codeText: curTheme.codeText,
+          headingStyle: cfg.headingStyle === "theme" ? curTheme.headingStyle : cfg.headingStyle,
+          fontFamily: curTheme.fontFamily,
+          fontSize: cfg.fontSize,
+          lineHeight: cfg.lineHeight,
+          imgRadius: cfg.imgRadius,
+          imgShadow: cfg.imgShadow,
+        },
+        imageTokens: imageMap.map((im) => im.token),
+      });
+      const htmlTpl = String(res?.html || "").trim();
+      if (!htmlTpl) throw new Error("AI 未返回同步后的有效 HTML");
+      aiHtmlState = {
+        ...aiHtmlState,
+        articleKey: currentArticleKey(),
+        templateHtml: htmlTpl,
+        imageMap,
+        themeName: res.themeName || aiHtmlState.themeName || "AI 定制排版",
+        summary: res.summary || "已将最新正文同步到当前版式",
+        missingTokens: Array.isArray(res.missingImageTokens) ? res.missingImageTokens : [],
+        sourceSnapshot: makeSourceSnapshot(title, content),
+      };
+      useAiHtmlInPreview = true;
+      inlineEditMode = false;
+      toast("✓ 已保留原版式结构并同步最新正文");
+    } catch (e) {
+      toast(e?.message || "同步正文到当前版式失败");
+    } finally {
+      aiBusy = false;
+      if (container && container.isConnected) render(container);
+      else rerenderBoth();
+    }
+  }
 
   function persist() {
     saveTypesetConfig(cfg);
@@ -1382,8 +1552,10 @@ export function createArticleTypesetController(opts) {
           summary: res.summary || "已完成 AI 公众号深度排版",
           skills: (res.usedSkills || []).map((s) => s.name || s.id).filter(Boolean),
           missingTokens: Array.isArray(res.missingImageTokens) ? res.missingImageTokens : [],
+          sourceSnapshot: makeSourceSnapshot(title, content),
         };
         useAiHtmlInPreview = true;
+        inlineEditMode = false;
         toast(
           aiHtmlState.missingTokens.length
             ? `✨ AI 深度排版完成（已自动补回 ${aiHtmlState.missingTokens.length} 张配图，左侧可自由换肤调色）`
@@ -1931,35 +2103,88 @@ export function createArticleTypesetController(opts) {
       }, lbl))
     );
 
-    const aiStatusStrip = aiHtmlReady ? el("div", { class: "ic-ts-ai-strip" },
+    const staleAiHtml = showingAiHtml && isAiHtmlStale();
+    const aiStatusStrip = aiHtmlReady ? el("div", { class: "ic-ts-ai-strip" + (staleAiHtml ? " is-stale" : "") },
       el("span", { style: { fontSize: "12px" } },
-        showingAiHtml
-          ? `✨ AI 版式「${aiHtmlState.themeName}」 × 皮肤「${activeTheme.name}」${aiHtmlState.skills?.length ? ` · ${aiHtmlState.skills.join(" + ")}` : ""}（左侧可随时换肤、调主色/字号/行距）`
-          : `✨ 已保留 AI 版式「${aiHtmlState.themeName}」（当前预览为标准主题排版）`
+        staleAiHtml
+          ? `⚡ 检测到正文已修改，当前 AI 版式「${aiHtmlState.themeName}」仍是旧文本`
+          : (showingAiHtml
+            ? `✨ AI 版式「${aiHtmlState.themeName}」 × 皮肤「${activeTheme.name}」${aiHtmlState.skills?.length ? ` · ${aiHtmlState.skills.join(" + ")}` : ""}（左侧可随时换肤、调主色/字号/行距）`
+            : `✨ 已保留 AI 版式「${aiHtmlState.themeName}」（当前预览为标准主题排版）`)
       ),
       el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
-        el("button", {
+        staleAiHtml ? el("button", {
+          type: "button",
+          class: "btn btn-sm btn-primary",
+          disabled: aiBusy,
+          title: "保留当前 AI 排版的视觉样式与卡片结构，仅把修改后的正文文字增量同步进来",
+          onClick: () => runSyncAiHtml(container),
+        }, aiBusy ? "⏳ 同步中…" : "🔄 同步正文到当前版式") : null,
+        !staleAiHtml ? el("button", {
           type: "button",
           class: "btn btn-sm btn-primary",
           title: "把这套满意的 AI 排版提炼成可复用风格与 Skill，下次写新文章一键套用",
           onClick: () => openSaveAiStyleModal(activeTheme, container),
-        }, "💾 保存此风格"),
+        }, "💾 保存此风格") : null,
         el("button", {
           type: "button",
           class: "btn btn-sm",
-          onClick: () => { useAiHtmlInPreview = !showingAiHtml; render(container); },
-        }, showingAiHtml ? "切回标准排版" : "切回 AI 版式"),
+          onClick: () => { useAiHtmlInPreview = !showingAiHtml; inlineEditMode = false; render(container); },
+        }, showingAiHtml ? "切回实时主题排版" : "切回 AI 版式"),
         el("button", {
           type: "button",
           class: "btn btn-sm",
-          onClick: () => { aiHtmlState = null; useAiHtmlInPreview = false; render(container); },
+          onClick: () => { aiHtmlState = null; useAiHtmlInPreview = false; inlineEditMode = false; render(container); },
         }, "清除 AI 版式")
+      )
+    ) : null;
+
+    let activeMountEl = null;
+    const inlineEditBanner = inlineEditMode ? el("div", { class: "ic-ts-inline-edit-bar" },
+      el("span", { style: { fontSize: "12px" } },
+        showingAiHtml
+          ? "✏️ 已开启排版内直接改字：直接点击下方文章文字即可修改（配图占位自动保护），改完点右侧「✓ 完成改字」。"
+          : "✏️ 已开启排版内直接改字：点击下方任意段落或标题即可就地微调并同步写回 Markdown 正文。"
+      ),
+      el("div", { class: "row", style: { gap: "6px", flexShrink: "0" } },
+        showingAiHtml ? el("button", {
+          type: "button",
+          class: "btn btn-sm btn-primary",
+          onClick: () => {
+            if (activeMountEl && aiHtmlState) {
+              aiHtmlState.templateHtml = dehydrateEditedPreviewHtml(activeMountEl, aiHtmlState.imageMap, activeTheme, cfg);
+              toast("✓ 已保存排版文字微调，复制/发布将直接使用新版文字");
+            }
+            inlineEditMode = false;
+            render(container);
+          },
+        }, "✓ 完成改字") : null,
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          onClick: () => { inlineEditMode = false; render(container); },
+        }, showingAiHtml ? "取消" : "退出改字")
       )
     ) : null;
 
     const stageTopbar = el("div", { class: "ic-ts-topbar" },
       deviceSwitch,
       el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
+        cfg.device !== "html" ? el("button", {
+          type: "button",
+          class: "btn btn-sm" + (inlineEditMode ? " is-active" : ""),
+          title: showingAiHtml
+            ? "直接在排版预览里修改文字错别字，无需重新排版"
+            : "点击预览中的任意段落即可就地微调并同步写回 Markdown",
+          onClick: () => {
+            if (inlineEditMode && showingAiHtml && activeMountEl && aiHtmlState) {
+              aiHtmlState.templateHtml = dehydrateEditedPreviewHtml(activeMountEl, aiHtmlState.imageMap, activeTheme, cfg);
+              toast("✓ 已保存排版文字微调");
+            }
+            inlineEditMode = !inlineEditMode;
+            render(container);
+          },
+        }, inlineEditMode ? "✓ 退出改字" : "✏️ 直接改字") : null,
         onToggleAiDrawer ? el("button", {
           type: "button",
           class: "btn btn-sm" + (isAiDrawerOpen?.() ? " is-active" : ""),
@@ -1998,6 +2223,34 @@ export function createArticleTypesetController(opts) {
     const navTitle = showingAiHtml
       ? `${aiHtmlState.themeName} · ${activeTheme.name}`
       : `${activeTheme.name} · 公众号预览`;
+    const attachMountEditBehavior = (mountEl) => {
+      activeMountEl = mountEl;
+      if (!inlineEditMode) return;
+      mountEl.classList.add("is-inline-editing");
+      if (showingAiHtml) {
+        // Tag hydrated images with their original {{IMG_N}} token before editing
+        const imgs = Array.from(mountEl.querySelectorAll("img"));
+        const byUrl = new Map();
+        (aiHtmlState?.imageMap || []).forEach((item) => {
+          if (item.previewSrc && item.token) byUrl.set(item.previewSrc, item.token);
+        });
+        imgs.forEach((imgEl) => {
+          const src = imgEl.getAttribute("src") || "";
+          const tok = byUrl.get(src);
+          if (tok) imgEl.setAttribute("data-ts-token", tok);
+          imgEl.setAttribute("contenteditable", "false");
+        });
+        mountEl.setAttribute("contenteditable", "true");
+      } else {
+        mountEl.addEventListener("click", (ev) => {
+          const blk = ev.target?.closest?.("p, h1, h2, h3, h4, blockquote, li");
+          if (!blk || !mountEl.contains(blk) || blk.querySelector("img")) return;
+          ev.preventDefault();
+          openInlineBlockEditor(blk, container);
+        });
+      }
+    };
+
     if (cfg.device === "html") {
       previewScroll.appendChild(el("div", { class: "ic-ts-html-box" },
         el("pre", { class: "mono" }, compiledHTML)
@@ -2005,6 +2258,7 @@ export function createArticleTypesetController(opts) {
     } else if (cfg.device === "mobile") {
       const renderMount = el("div", { class: "ic-ts-render-mount" });
       renderMount.innerHTML = compiledHTML;
+      attachMountEditBehavior(renderMount);
       previewScroll.appendChild(el("div", { class: "ic-ts-phone-frame" },
         el("div", { class: "ic-ts-phone-nav" },
           el("span", null, "‹"),
@@ -2016,10 +2270,11 @@ export function createArticleTypesetController(opts) {
     } else {
       const renderMount = el("div", { class: "ic-ts-render-mount ic-ts-desktop-sheet" });
       renderMount.innerHTML = compiledHTML;
+      attachMountEditBehavior(renderMount);
       previewScroll.appendChild(renderMount);
     }
 
-    const rightStage = el("div", { class: "ic-ts-stage" }, stageTopbar, aiStatusStrip, previewScroll);
+    const rightStage = el("div", { class: "ic-ts-stage" }, stageTopbar, aiStatusStrip, inlineEditBanner, previewScroll);
     container.appendChild(el("div", { class: "ic-ts-layout" }, leftPanel, rightStage));
 
     // Restore scroll offsets immediately and on next frame so parameter clicks never jump to top (#308).
