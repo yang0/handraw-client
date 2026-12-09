@@ -74,6 +74,7 @@ export async function renderArticle(root, ctx, params = {}) {
   const ARTICLE_TEXT_MODEL_KEY = "handraw_article_text_model";
   const ARTICLE_TOOL_MODE_KEY = "handraw_article_tool_mode";
   const ARTICLE_REQUIRE_APPROVAL_KEY = "handraw_article_require_approval";
+  const ARTICLE_LAST_AI_SESSION_KEY = "handraw_article_last_ai_session_id";
   let initialWorkspaceMode = hasCustomVaults ? "vault" : "lite";
   let savedImageModel = "";
   let savedTextModel = "";
@@ -127,6 +128,7 @@ export async function renderArticle(root, ctx, params = {}) {
     aiToolMode: savedToolMode, // read-only | workspace-write | full-access (#435)
     aiRequireApproval: savedRequireApproval, // interactive approval gate (#440)
     aiContextPaths: [],
+    aiChatSessionId: "",
     aiChat: [],
     recommendedStyles: [],
     recommendedStyleDetails: [],
@@ -957,6 +959,11 @@ export async function renderArticle(root, ctx, params = {}) {
   let liveAiStreamRaf = 0;
   let pendingAiApproval = null;
   let aiCompacting = false;
+  let aiHistoryOpen = false;
+  let aiHistoryItems = [];
+  let aiHistoryLoading = false;
+  let aiHistoryQuery = "";
+  let aiChatSaveTimer = null;
   let mcpServersCache = [];
   let lastAiUndo = null; // { title, content, msgId }
   let activeDiffReview = null; // { msgId, summary, usedSkills, prevTitle, newTitle, titleAccepted, hunks, isSelection }
@@ -1200,6 +1207,7 @@ export async function renderArticle(root, ctx, params = {}) {
     renderStageMode();
     renderCopilotPanel();
     session.persist();
+    saveActiveAiChatSession();
     toast(isDraft ? "已写入新文章到当前页，可继续精修或点击底部「规划配图」" : "已应用 AI 改稿到正文，将自动保存");
   }
 
@@ -1228,6 +1236,7 @@ export async function renderArticle(root, ctx, params = {}) {
       msg.applied = true;
       msg.discarded = false;
       activeDiffReview = null;
+      saveActiveAiChatSession({ immediate: true });
       const parts = String(savedPath).split("/");
       for (let i = 1; i < parts.length; i++) {
         expandedDirs.add(parts.slice(0, i).join("/"));
@@ -1462,7 +1471,160 @@ export async function renderArticle(root, ctx, params = {}) {
     session.persist();
   });
   state.textModelRef = textModelPicker.getValue();
-  const getAiSessionKey = () => `article:${state.activeFile || state.docId || "draft"}`;
+  const newAiChatSessionId = () => `acs_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+
+  const getAiSessionKey = () => `article:${state.aiChatSessionId || state.activeFile || state.docId || "draft"}`;
+
+  function formatRelativeChatTime(iso) {
+    if (!iso) return "";
+    const ts = Date.parse(iso);
+    if (!Number.isFinite(ts)) return "";
+    const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+    if (diffSec < 60) return "刚刚";
+    if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
+    const d = new Date(ts);
+    const now = new Date();
+    const hh = String(d.getHours()).padStart(2, "0");
+    const mm = String(d.getMinutes()).padStart(2, "0");
+    if (d.toDateString() === now.toDateString()) return `今天 ${hh}:${mm}`;
+    return `${String(d.getMonth() + 1).padStart(2, "0")}/${String(d.getDate()).padStart(2, "0")} ${hh}:${mm}`;
+  }
+
+  async function flushAiChatSessionSave(snapshot) {
+    const snap = snapshot || {
+      id: state.aiChatSessionId,
+      activeFile: state.activeFile || "",
+      articleTitle: state.title || "",
+      mode: state.aiMode || "auto",
+      toolMode: state.aiToolMode || "workspace-write",
+      messages: Array.isArray(state.aiChat) ? state.aiChat.slice(-60) : [],
+    };
+    if (!snap.messages || snap.messages.length === 0) return;
+    if (!snap.id) {
+      snap.id = newAiChatSessionId();
+      if (!snapshot) state.aiChatSessionId = snap.id;
+    }
+    try { localStorage.setItem(ARTICLE_LAST_AI_SESSION_KEY, snap.id); } catch {}
+    try {
+      await api("PUT", `/api/article/ai-sessions/${encodeURIComponent(snap.id)}`, {
+        activeFile: snap.activeFile,
+        articleTitle: snap.articleTitle,
+        mode: snap.mode,
+        toolMode: snap.toolMode,
+        messages: snap.messages,
+      });
+    } catch {}
+  }
+
+  function saveActiveAiChatSession({ immediate = false } = {}) {
+    if (!Array.isArray(state.aiChat) || state.aiChat.length === 0) return;
+    if (!state.aiChatSessionId) state.aiChatSessionId = newAiChatSessionId();
+    if (aiChatSaveTimer) {
+      clearTimeout(aiChatSaveTimer);
+      aiChatSaveTimer = null;
+    }
+    if (immediate) {
+      const snap = {
+        id: state.aiChatSessionId,
+        activeFile: state.activeFile || "",
+        articleTitle: state.title || "",
+        mode: state.aiMode || "auto",
+        toolMode: state.aiToolMode || "workspace-write",
+        messages: state.aiChat.slice(-60),
+      };
+      flushAiChatSessionSave(snap);
+      return;
+    }
+    aiChatSaveTimer = setTimeout(() => {
+      aiChatSaveTimer = null;
+      flushAiChatSessionSave();
+    }, 350);
+  }
+
+  async function refreshAiHistoryList() {
+    aiHistoryLoading = true;
+    renderAiHistoryPanel();
+    try {
+      const res = await api("GET", "/api/article/ai-sessions?limit=80");
+      aiHistoryItems = Array.isArray(res?.items) ? res.items : [];
+    } catch {
+      aiHistoryItems = [];
+    } finally {
+      aiHistoryLoading = false;
+      renderAiHistoryPanel();
+    }
+  }
+
+  async function loadAiChatSessionById(sessionId, { silent = false } = {}) {
+    if (!sessionId) return false;
+    try {
+      const res = await api("GET", `/api/article/ai-sessions/${encodeURIComponent(sessionId)}`);
+      const sess = res?.session;
+      if (!sess) return false;
+      state.aiChatSessionId = sess.id || sessionId;
+      state.aiChat = Array.isArray(sess.messages) ? sess.messages : [];
+      activeDiffReview = null;
+      pinnedSelection = null;
+      aiHistoryOpen = false;
+      try { localStorage.setItem(ARTICLE_LAST_AI_SESSION_KEY, state.aiChatSessionId); } catch {}
+      renderAiHistoryPanel();
+      renderStageMode();
+      renderCopilotPanel();
+      session.persist();
+      if (!silent) toast(`已恢复历史对话：${sess.title || "未命名对话"}`);
+      return true;
+    } catch (e) {
+      if (!silent) toast(e.message || "读取历史对话失败");
+      return false;
+    }
+  }
+
+  async function restoreAiChatForContext({ activeFile = "", allowGlobalFallback = false } = {}) {
+    try {
+      const res = await api("GET", "/api/article/ai-sessions?limit=50");
+      const items = Array.isArray(res?.items) ? res.items : [];
+      aiHistoryItems = items;
+      if (!items.length) return false;
+      let target = null;
+      if (activeFile) {
+        target = items.find((it) => it.activeFile === activeFile) || null;
+      }
+      if (!target && allowGlobalFallback) {
+        let lastId = "";
+        try { lastId = String(localStorage.getItem(ARTICLE_LAST_AI_SESSION_KEY) || "").trim(); } catch {}
+        if (lastId) target = items.find((it) => it.id === lastId) || null;
+        if (!target) target = items[0] || null;
+      }
+      if (!target) return false;
+      // Avoid overwriting if user already started chatting while fetch was in flight.
+      if (Array.isArray(state.aiChat) && state.aiChat.length > 0) return false;
+      return await loadAiChatSessionById(target.id, { silent: true });
+    } catch {
+      return false;
+    }
+  }
+
+  function startNewAiChatSession() {
+    if (aiEditing) {
+      toast("请先等待或停止当前 AI 执行");
+      return;
+    }
+    if (Array.isArray(state.aiChat) && state.aiChat.length > 0) {
+      saveActiveAiChatSession({ immediate: true });
+    }
+    state.aiChatSessionId = newAiChatSessionId();
+    state.aiChat = [];
+    activeDiffReview = null;
+    pinnedSelection = null;
+    aiHistoryOpen = false;
+    api("POST", "/api/harnesses/session/reset", { sessionKey: getAiSessionKey() }).catch(() => {});
+    renderAiHistoryPanel();
+    renderStageMode();
+    renderCopilotPanel();
+    session.persist();
+    toast("已新建对话（先前记录保存在「历史」中）");
+    setTimeout(() => aiInput.focus(), 40);
+  }
 
   // Workspace Harness rules & @-mention / slash-command state (#420)
   let workspaceRules = { vaultDir: "", rules: [], totalChars: 0, hasRootAgents: false, localSkills: [], dirs: [] };
@@ -1670,16 +1832,43 @@ export async function renderArticle(root, ctx, params = {}) {
   );
   const aiWriteCtxBar = el("div", { class: "ic-cop-write-ctx hidden" });
 
+  const aiNewChatBtn = el("button", {
+    type: "button",
+    class: "ic-vault-ico-btn",
+    title: "新建对话（当前聊天会自动保存在历史记录中）",
+    "aria-label": "新建对话",
+    onClick: () => startNewAiChatSession(),
+  }, "＋");
+
+  const aiHistoryBtn = el("button", {
+    type: "button",
+    class: "ic-vault-ico-btn",
+    title: "历史对话记录（退出重启自动保留）",
+    "aria-label": "历史对话记录",
+    onClick: () => {
+      aiHistoryOpen = !aiHistoryOpen;
+      renderAiHistoryPanel();
+      if (aiHistoryOpen) refreshAiHistoryList();
+    },
+  }, "🕘");
+
   const aiClearChatBtn = el("button", {
     type: "button",
     class: "ic-vault-ico-btn",
-    title: "清空本次对话记录",
+    title: "清空并删除当前这段对话",
     "aria-label": "清空对话记录",
     onClick: () => {
+      const oldId = state.aiChatSessionId;
       state.aiChat = [];
+      state.aiChatSessionId = newAiChatSessionId();
       activeDiffReview = null;
       pinnedSelection = null;
+      if (oldId) {
+        api("DELETE", `/api/article/ai-sessions/${encodeURIComponent(oldId)}`).catch(() => {});
+        aiHistoryItems = aiHistoryItems.filter((it) => it.id !== oldId);
+      }
       api("POST", "/api/harnesses/session/reset", { sessionKey: getAiSessionKey() }).catch(() => {});
+      renderAiHistoryPanel();
       renderStageMode();
       renderCopilotPanel();
       session.persist();
@@ -1693,6 +1882,135 @@ export async function renderArticle(root, ctx, params = {}) {
     "aria-label": "收起 AI 写作助手",
     onClick: () => toggleAiDrawer(false),
   }, "×");
+
+  const aiHistoryPanel = el("div", { class: "ic-cop-hist-panel hidden" });
+
+  function renderAiHistoryPanel() {
+    aiHistoryBtn.classList.toggle("is-active", aiHistoryOpen);
+    aiHistoryBtn.setAttribute("aria-pressed", String(aiHistoryOpen));
+    aiHistoryPanel.classList.toggle("hidden", !aiHistoryOpen);
+    if (!aiHistoryOpen) return;
+    clear(aiHistoryPanel);
+
+    const searchIn = el("input", {
+      type: "search",
+      class: "ic-cop-hist-search",
+      placeholder: "搜索历史对话标题、文章或内容…",
+      value: aiHistoryQuery,
+      onInput: (e) => {
+        aiHistoryQuery = String(e.target.value || "");
+        renderHistoryListOnly();
+      },
+    });
+    const listWrap = el("div", { class: "ic-cop-hist-list" });
+
+    const renderHistoryListOnly = () => {
+      clear(listWrap);
+      if (aiHistoryLoading && aiHistoryItems.length === 0) {
+        listWrap.appendChild(el("div", { class: "muted ic-cop-hist-empty" }, "正在读取历史记录…"));
+        return;
+      }
+      const q = aiHistoryQuery.trim().toLowerCase();
+      const filtered = (aiHistoryItems || []).filter((it) => {
+        if (!q) return true;
+        const hay = `${it.title || ""}\n${it.articleTitle || ""}\n${it.activeFile || ""}\n${it.preview || ""}`.toLowerCase();
+        return hay.includes(q);
+      });
+      if (!filtered.length) {
+        listWrap.appendChild(el("div", { class: "muted ic-cop-hist-empty" },
+          q ? "未找到匹配的历史对话" : "还没有历史对话，开始提问后会自动保存"
+        ));
+        return;
+      }
+
+      const curFile = state.activeFile || "";
+      const curGroup = curFile ? filtered.filter((it) => it.activeFile === curFile) : [];
+      const otherGroup = curFile ? filtered.filter((it) => it.activeFile !== curFile) : filtered;
+
+      const renderRow = (it) => {
+        const isCurrent = Boolean(state.aiChatSessionId && it.id === state.aiChatSessionId);
+        const fileShort = it.activeFile ? it.activeFile.split("/").pop() : "";
+        return el("div", {
+          class: "ic-cop-hist-item" + (isCurrent ? " is-active" : ""),
+          onClick: () => {
+            if (isCurrent) {
+              aiHistoryOpen = false;
+              renderAiHistoryPanel();
+              return;
+            }
+            if (Array.isArray(state.aiChat) && state.aiChat.length > 0) {
+              saveActiveAiChatSession({ immediate: true });
+            }
+            loadAiChatSessionById(it.id);
+          },
+        },
+          el("div", { class: "ic-cop-hist-item-top" },
+            el("strong", { class: "ic-cop-hist-title", title: it.title || "未命名对话" }, it.title || "未命名对话"),
+            el("div", { class: "row", style: { gap: "4px", flexShrink: "0", alignItems: "center" } },
+              isCurrent ? el("span", { class: "badge badge-accent", style: { fontSize: "10px", padding: "0 5px" } }, "当前") : null,
+              el("button", {
+                type: "button",
+                class: "ic-cop-hist-del",
+                title: "删除这条历史对话",
+                onClick: async (e) => {
+                  e.stopPropagation();
+                  try {
+                    await api("DELETE", `/api/article/ai-sessions/${encodeURIComponent(it.id)}`);
+                    aiHistoryItems = aiHistoryItems.filter((x) => x.id !== it.id);
+                    if (state.aiChatSessionId === it.id) {
+                      state.aiChatSessionId = newAiChatSessionId();
+                      state.aiChat = [];
+                      renderCopilotPanel();
+                      session.persist();
+                    }
+                    renderHistoryListOnly();
+                    toast("已删除该历史对话");
+                  } catch (err) {
+                    toast(err.message || "删除失败");
+                  }
+                },
+              }, "✕")
+            )
+          ),
+          el("div", { class: "ic-cop-hist-meta" },
+            el("span", null, formatRelativeChatTime(it.updatedAt)),
+            el("span", null, `${it.messageCount || 0} 条`),
+            fileShort ? el("span", { class: "ic-cop-hist-file mono", title: it.activeFile }, `📄 ${fileShort}`) : null
+          ),
+          it.preview ? el("div", { class: "ic-cop-hist-preview" }, it.preview) : null
+        );
+      };
+
+      if (curGroup.length > 0) {
+        listWrap.appendChild(el("div", { class: "ic-cop-hist-sec" }, `当前文章 (${curGroup.length})`));
+        curGroup.forEach((it) => listWrap.appendChild(renderRow(it)));
+      }
+      if (otherGroup.length > 0) {
+        listWrap.appendChild(el("div", { class: "ic-cop-hist-sec" },
+          curGroup.length > 0 ? `其他历史对话 (${otherGroup.length})` : `最近对话 (${otherGroup.length})`
+        ));
+        otherGroup.forEach((it) => listWrap.appendChild(renderRow(it)));
+      }
+    };
+
+    renderHistoryListOnly();
+    aiHistoryPanel.appendChild(
+      el("div", { class: "ic-cop-hist-head" },
+        el("strong", null, "🕘 历史对话记录"),
+        el("div", { class: "row", style: { gap: "4px" } },
+          el("button", { type: "button", class: "btn btn-sm", onClick: () => startNewAiChatSession() }, "＋ 新对话"),
+          el("button", {
+            type: "button",
+            class: "ic-vault-ico-btn",
+            title: "关闭历史列表",
+            onClick: () => { aiHistoryOpen = false; renderAiHistoryPanel(); },
+          }, "×")
+        )
+      )
+    );
+    aiHistoryPanel.appendChild(searchIn);
+    aiHistoryPanel.appendChild(listWrap);
+  }
 
   const copilotFeed = el("div", { class: "ic-cop-feed", role: "log", "aria-live": "polite" });
   const copilotSelectionChip = el("div", { class: "ic-cop-sel-chip hidden" });
@@ -2909,6 +3227,8 @@ export async function renderArticle(root, ctx, params = {}) {
         aiMcpPillWrap
       ),
       el("div", { class: "row", style: { gap: "2px", flexShrink: "0" } },
+        aiNewChatBtn,
+        aiHistoryBtn,
         aiClearChatBtn,
         aiCloseDrawerBtn
       )
@@ -2946,7 +3266,7 @@ export async function renderArticle(root, ctx, params = {}) {
       )
     )
   );
-  const aiPaneBody = el("div", { class: "ic-obs-drawer-pane" }, aiPaneHead, copilotFeed, aiPaneComposer);
+  const aiPaneBody = el("div", { class: "ic-obs-drawer-pane" }, aiPaneHead, aiHistoryPanel, copilotFeed, aiPaneComposer);
 
   const obsPaneHeader = el("div", { class: "ic-obs-pane-head" },
     el("strong", { style: { fontSize: "13px" } }, "Obsidian 插件视图"),
@@ -3770,6 +4090,7 @@ export async function renderArticle(root, ctx, params = {}) {
                     renderStageMode();
                     renderCopilotPanel();
                     session.persist();
+                    saveActiveAiChatSession();
                   },
                 }, "放弃")
               : null,
@@ -3958,6 +4279,7 @@ export async function renderArticle(root, ctx, params = {}) {
       openInlineDiffReview(aiMsg);
       toast("AGENTS.md 规则草稿已就绪，预览确认后点击「写入 AGENTS.md」");
       session.persist();
+      saveActiveAiChatSession({ immediate: true });
     } catch (e) {
       state.aiChat.push({
         id: `err_${Date.now()}`,
@@ -3965,6 +4287,7 @@ export async function renderArticle(root, ctx, params = {}) {
         kind: "advise",
         reply: `⚠️ 生成 AGENTS.md 失败：${e.message || "请求失败"}`,
       });
+      saveActiveAiChatSession({ immediate: true });
       toast(e.message || "生成 AGENTS.md 失败");
     } finally {
       aiEditing = false;
@@ -4018,6 +4341,7 @@ export async function renderArticle(root, ctx, params = {}) {
       };
       state.aiChat = [summaryMsg, ...recent];
       session.persist();
+      saveActiveAiChatSession({ immediate: true });
       toast(`已压缩 ${summaryMsg.compactedTurns} 条历史（~${formatTokenCount(summaryMsg.beforeTokens)} → ~${formatTokenCount(summaryMsg.afterTokens)} tok）`);
     } catch (e) {
       toast(e.message || "压缩上下文失败");
@@ -4094,6 +4418,8 @@ export async function renderArticle(root, ctx, params = {}) {
       selection: selText,
       skills: [...contextPaths.map((p) => `@${p.split("/").pop() || p}`), ...skillNames],
     });
+    if (!state.aiChatSessionId) state.aiChatSessionId = newAiChatSessionId();
+    saveActiveAiChatSession({ immediate: true });
     if (typeof instructionOverride !== "string") {
       aiInput.value = "";
       resizeAiInput();
@@ -4263,8 +4589,9 @@ export async function renderArticle(root, ctx, params = {}) {
         openInlineDiffReview(aiMsg);
         toast("AI 改稿完成，已在纸面高亮差异供逐段审阅");
       }
-      if (state.aiChat.length > 24) state.aiChat = state.aiChat.slice(-24);
+      if (state.aiChat.length > 60) state.aiChat = state.aiChat.slice(-60);
       session.persist();
+      saveActiveAiChatSession({ immediate: true });
     } catch (e) {
       if (e?.name === "AbortError" || /abort/i.test(String(e?.message || ""))) {
         state.aiChat.push({
@@ -4274,6 +4601,7 @@ export async function renderArticle(root, ctx, params = {}) {
           reply: "⏹ 已手动停止本次执行。",
           researchSteps: liveAiSteps.filter((s) => s.phase === "tool_done"),
         });
+        saveActiveAiChatSession({ immediate: true });
         toast("已停止本次执行");
       } else {
         state.aiChat.push({
@@ -4282,6 +4610,7 @@ export async function renderArticle(root, ctx, params = {}) {
           kind: "advise",
           reply: `⚠️ 请求失败：${e.message || "AI 改稿失败"}`,
         });
+        saveActiveAiChatSession({ immediate: true });
         toast(e.message || "AI 处理失败");
       }
     } finally {
@@ -4541,7 +4870,11 @@ export async function renderArticle(root, ctx, params = {}) {
       state.dirty = false;
       state.openTabs = [];
       state.graphFullscreen = false;
+      if (Array.isArray(state.aiChat) && state.aiChat.length > 0) {
+        saveActiveAiChatSession({ immediate: true });
+      }
       state.aiChat = [];
+      state.aiChatSessionId = "";
       state.aiContextPaths = [];
       activeDiffReview = null;
       pinnedSelection = null;
@@ -5594,7 +5927,11 @@ export async function renderArticle(root, ctx, params = {}) {
       closeArticleContextMenu();
       liveEditor.resetEditing();
       if (switchedFile) {
+        if (Array.isArray(state.aiChat) && state.aiChat.length > 0) {
+          saveActiveAiChatSession({ immediate: true });
+        }
         state.aiChat = [];
+        state.aiChatSessionId = "";
         state.aiWriteUseRef = false;
       }
       ensureOpenTab(res.path);
@@ -5640,6 +5977,9 @@ export async function renderArticle(root, ctx, params = {}) {
       linksCtrl.refresh(state.activeFile || "");
       refreshWorkspaceRules();
       session.persist();
+      if (switchedFile) {
+        restoreAiChatForContext({ activeFile: res.path, allowGlobalFallback: false });
+      }
     } catch (e) {
       toast(e.message || "打开 Markdown 文件失败");
     }
@@ -5951,7 +6291,11 @@ export async function renderArticle(root, ctx, params = {}) {
     state.slots = [];
     state.viewMode = "live";
     state.dirty = false;
+    if (Array.isArray(state.aiChat) && state.aiChat.length > 0) {
+      saveActiveAiChatSession({ immediate: true });
+    }
     state.aiChat = [];
+    state.aiChatSessionId = "";
     state.aiWriteUseRef = false;
     activeDiffReview = null;
     pinnedSelection = null;
@@ -7762,5 +8106,8 @@ export async function renderArticle(root, ctx, params = {}) {
       if (!state.activeFile) state.editorActive = false;
       renderAll();
     });
+  }
+  if (!Array.isArray(state.aiChat) || state.aiChat.length === 0) {
+    restoreAiChatForContext({ activeFile: state.activeFile || "", allowGlobalFallback: true });
   }
 }
