@@ -56,8 +56,11 @@ type harnessToolCall struct {
 	StartLine  int    `json:"startLine,omitempty"`
 	EndLine    int    `json:"endLine,omitempty"`
 	MaxDepth   int    `json:"maxDepth,omitempty"`
-	Command    string `json:"command,omitempty"`
-	TimeoutSec int    `json:"timeoutSec,omitempty"`
+	Command    string         `json:"command,omitempty"`
+	TimeoutSec int            `json:"timeoutSec,omitempty"`
+	Server     string         `json:"server,omitempty"`
+	Name       string         `json:"name,omitempty"`
+	Arguments  map[string]any `json:"arguments,omitempty"`
 }
 
 type harnessResearchTracker struct {
@@ -421,6 +424,9 @@ func parseHarnessToolCalls(raw string) []harnessToolCall {
 		MaxDepth   int               `json:"maxDepth"`
 		Command    string            `json:"command"`
 		TimeoutSec int               `json:"timeoutSec"`
+		Server     string            `json:"server"`
+		Name       string            `json:"name"`
+		Arguments  map[string]any    `json:"arguments"`
 		ToolCalls  []harnessToolCall `json:"toolCalls"`
 	}
 	if json.Unmarshal([]byte(cand), &single) != nil {
@@ -429,7 +435,7 @@ func parseHarnessToolCalls(raw string) []harnessToolCall {
 	var calls []harnessToolCall
 	if single.Tool != "" {
 		calls = append(calls, harnessToolCall{
-			Tool:       strings.ToLower(strings.TrimSpace(single.Tool)),
+			Tool:       strings.TrimSpace(single.Tool),
 			Query:      strings.TrimSpace(single.Query),
 			URL:        strings.TrimSpace(single.URL),
 			SaveAs:     strings.TrimSpace(single.SaveAs),
@@ -441,10 +447,13 @@ func parseHarnessToolCalls(raw string) []harnessToolCall {
 			MaxDepth:   single.MaxDepth,
 			Command:    strings.TrimSpace(single.Command),
 			TimeoutSec: single.TimeoutSec,
+			Server:     strings.TrimSpace(single.Server),
+			Name:       strings.TrimSpace(single.Name),
+			Arguments:  single.Arguments,
 		})
 	}
 	for _, tc := range single.ToolCalls {
-		tName := strings.ToLower(strings.TrimSpace(tc.Tool))
+		tName := strings.TrimSpace(tc.Tool)
 		if tName == "" {
 			continue
 		}
@@ -461,17 +470,30 @@ func parseHarnessToolCalls(raw string) []harnessToolCall {
 			MaxDepth:   tc.MaxDepth,
 			Command:    strings.TrimSpace(tc.Command),
 			TimeoutSec: tc.TimeoutSec,
+			Server:     strings.TrimSpace(tc.Server),
+			Name:       strings.TrimSpace(tc.Name),
+			Arguments:  tc.Arguments,
 		})
 		if len(calls) >= maxHarnessToolsPerHop {
 			break
 		}
 	}
-	// Filter to known tools only.
+	// Filter to known tools only (including mcp:<server>/<tool> and mcp_call, #436).
 	valid := make([]harnessToolCall, 0, len(calls))
 	for _, c := range calls {
+		low := strings.ToLower(c.Tool)
+		if strings.HasPrefix(low, "mcp:") && strings.Contains(c.Tool[4:], "/") {
+			parts := strings.SplitN(c.Tool[4:], "/", 2)
+			c.Tool = "mcp_call"
+			c.Server = strings.TrimSpace(parts[0])
+			c.Name = strings.TrimSpace(parts[1])
+			valid = append(valid, c)
+			continue
+		}
+		c.Tool = low
 		switch c.Tool {
 		case "web_search", "fetch_url", "download_file",
-			"list_files", "read_file", "search_files", "write_file", "run_command":
+			"list_files", "read_file", "search_files", "write_file", "run_command", "mcp_call":
 			valid = append(valid, c)
 		}
 	}
@@ -725,6 +747,31 @@ func (s *Server) executeHostChatWithResearchLoop(
 					resBuf.WriteString(fmt.Sprintf("\n\n[%d] run_command(%q) 失败（%s）：\n%s", idx+1, tc.Command, cErr.Error(), out))
 				} else {
 					resBuf.WriteString(fmt.Sprintf("\n\n[%d] run_command(%q) 执行成功：\n%s", idx+1, tc.Command, out))
+				}
+
+			case "mcp_call":
+				targetLabel := tc.Server + "/" + tc.Name
+				mRes, mErr := s.callConfiguredMCPTool(ctx, tc.Server, tc.Name, tc.Arguments)
+				if tracker != nil {
+					step := harnessResearchStep{
+						Tool:   "mcp_call",
+						Target: targetLabel,
+						OK:     mErr == nil && !mRes.IsError,
+						Note:   fmt.Sprintf("%dms", mRes.ElapsedMs),
+					}
+					if mErr != nil {
+						step.Note = mErr.Error()
+					} else if mRes.IsError {
+						step.Note = "MCP 返回错误"
+					}
+					tracker.Steps = append(tracker.Steps, step)
+				}
+				if mErr != nil {
+					resBuf.WriteString(fmt.Sprintf("\n\n[%d] mcp:%s 失败：%s", idx+1, targetLabel, mErr.Error()))
+				} else if mRes.IsError {
+					resBuf.WriteString(fmt.Sprintf("\n\n[%d] mcp:%s 返回错误：\n%s", idx+1, targetLabel, mRes.Text))
+				} else {
+					resBuf.WriteString(fmt.Sprintf("\n\n[%d] mcp:%s 执行成功：\n%s", idx+1, targetLabel, mRes.Text))
 				}
 			}
 		}

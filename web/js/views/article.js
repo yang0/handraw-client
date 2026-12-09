@@ -3229,6 +3229,14 @@ export async function renderArticle(root, ctx, params = {}) {
               title: localSteps.map((st) => `• ${st.tool}(${st.target || ""})${st.ok ? "" : " [失败]"}${st.note ? ` — ${st.note}` : ""}`).join("\n"),
             }, `🛠 本地工具×${localSteps.length}`));
           }
+          const mcpSteps = m.researchSteps.filter((st) => st.tool === "mcp_call");
+          if (mcpSteps.length) {
+            const failCnt = mcpSteps.filter((st) => !st.ok).length;
+            out.push(el("span", {
+              class: "badge" + (failCnt === 0 ? " badge-ok" : ""),
+              title: mcpSteps.map((st) => `• mcp:${st.target || ""}${st.ok ? "" : " [失败]"}${st.note ? ` — ${st.note}` : ""}`).join("\n"),
+            }, `🔌 MCP×${mcpSteps.length}`));
+          }
         }
         if (Array.isArray(m.downloadedFiles) && m.downloadedFiles.length) {
           out.push(el("span", {

@@ -429,7 +429,7 @@ func buildArticleHarnessToolsGuide(toolMode, vaultDir string) string {
 	if strings.TrimSpace(dataDir) != "" {
 		sb.WriteString("- 当前客户端数据目录：" + strings.TrimSpace(dataDir) + "（配置文件 settings.json，全局 Skill 目录 skills/，内置插件目录 plugins/）。\n")
 	}
-	sb.WriteString("- 能力边界提示：手绘风客户端目前尚未内置独立的 MCP Server 配置项；若用户要求将某工具的 MCP 配置进“当前客户端”，请如实说明手绘风客户端暂不支持直接挂载 MCP，但可直接在「⚡ 本地命令」模式下通过 CLI 调用该工具，或将其用法沉淀为文章库 `.agents/skills/` Skill，并询问用户是否要顺便配置到本机已安装的 Codex / Claude Code / Cursor。\n\n")
+	sb.WriteString("- MCP 支持：手绘风客户端原生支持 MCP 服务管理（配置文件 settings.json 中的 `mcpServers` 字段，也可在「设置 → MCP 服务」页面可视化添加、粘贴 JSON 导入、测试连接和查看工具清单）。若用户要求给“当前客户端”配置 MCP，可告知用户在「设置 → MCP 服务」中粘贴配置（或在授权下通过客户端设置配置），切勿擅自去改 Cursor / Codex / Claude Code 的配置。\n\n")
 	sb.WriteString(`【可用工具（外部检索 + 本地文章库工具；单次或批量输出 JSON 即可触发）】
 当你需要查询外部资料、读取/检索本地文章库文件，或在授权范围内写入文件/运行本地命令行工具时，请只输出一个工具调用 JSON（单次或 {"toolCalls":[...]} 批量均可），系统会立即执行并把真实结果交还给你继续完成任务：
 - 搜索外部网页资料：{"tool": "web_search", "query": "搜索关键词"}

@@ -18,6 +18,7 @@ import (
 
 	"github.com/yang0/handraw-client/internal/appdir"
 	"github.com/yang0/handraw-client/internal/harnesses"
+	"github.com/yang0/handraw-client/internal/mcpclient"
 )
 
 // Provider is a user-configured image and/or text/vision API. Its key lives in the keyring.
@@ -211,8 +212,9 @@ type Settings struct {
 	MinimizeToTray     bool                 `json:"minimizeToTray"`
 	LaunchAtLogin      bool                 `json:"launchAtLogin"`
 	Providers          []Provider           `json:"providers"`
-	Harnesses          []harnesses.Config   `json:"harnesses,omitempty"`   // local CLI AI harness overrides & custom CLIs (#119)
-	SceneModels        map[string]string    `json:"sceneModels,omitempty"` // per-scene text/planning model overrides (#119)
+	Harnesses          []harnesses.Config       `json:"harnesses,omitempty"`   // local CLI AI harness overrides & custom CLIs (#119)
+	MCPServers         []mcpclient.ServerConfig `json:"mcpServers,omitempty"`  // user-configured stdio/http MCP servers (#436)
+	SceneModels        map[string]string        `json:"sceneModels,omitempty"` // per-scene text/planning model overrides (#119)
 	Plugins               map[string]bool        `json:"plugins"`
 	PluginConfig          map[string]any         `json:"pluginConfig"`
 	PreferredMarketMirror string                 `json:"preferredMarketMirror,omitempty"` // gitee | github (#127)

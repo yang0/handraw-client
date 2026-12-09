@@ -9,6 +9,7 @@ const VALID_SETTINGS_TABS = new Set([
   "settings-account",
   "settings-models",
   "settings-harnesses",
+  "settings-mcp",
   "settings-preferences",
   "settings-updates",
 ]);
@@ -75,7 +76,7 @@ export async function renderSettings(root, ctx, params = {}) {
     promise.catch(() => fallback),
     new Promise((resolve) => setTimeout(() => resolve(fallback), ms)),
   ]);
-  const [accRes, balRes, settRes, updRes, loginRes, skillsRes, harnessRes, modRes] = await Promise.all([
+  const [accRes, balRes, settRes, updRes, loginRes, skillsRes, harnessRes, modRes, mcpRes] = await Promise.all([
     withTimeout(api("GET", "/api/account"), 8000, { loggedIn: false }),
     withTimeout(api("GET", "/api/account/balance").catch((e) => ({ loggedIn: false, error: e?.message || "" })), 8000, { loggedIn: false }),
     withTimeout(api("GET", "/api/settings"), 6000, { settings: {}, providers: [] }),
@@ -84,6 +85,7 @@ export async function renderSettings(root, ctx, params = {}) {
     withTimeout(api("GET", "/api/skills"), 6000, { items: [] }),
     withTimeout(api("GET", params?.rescanHarnesses ? "/api/harnesses?rescan=1" : "/api/harnesses"), 8000, { items: [], scenes: [], sceneModels: {} }),
     withTimeout(api("GET", "/api/models"), 6000, { textProviders: [], harnesses: [], loggedIn: false }),
+    withTimeout(api("GET", "/api/mcp/servers"), 6000, { items: [] }),
   ]);
   if (!root.isConnected || root._settingsRenderSeq !== seq || root._navSeq !== navSeqAtStart || root.dataset.view !== "settings") return;
 
@@ -1803,11 +1805,290 @@ export async function renderSettings(root, ctx, params = {}) {
   });
   root._settingsUpdateUnsub = unsubUpdate;
 
+  // ---------------- MCP Servers Management (#436) ----------------
+  let mcpItems = Array.isArray(mcpRes?.items) ? mcpRes.items : [];
+  const mcpListWrap = el("div", { class: "col", style: { gap: "10px", marginTop: "10px" } });
+
+  function openMCPFormModal(existing = null) {
+    const isEdit = Boolean(existing);
+    const idIn = el("input", { class: "input mono", value: existing?.id || "", placeholder: "例如 handraw-mark", disabled: isEdit });
+    const nameIn = el("input", { class: "input", value: existing?.name || "", placeholder: "显示名称，例如 手绘图注" });
+    const transSel = el("select", { class: "select" },
+      el("option", { value: "stdio" }, "stdio（本地命令行进程）"),
+      el("option", { value: "http" }, "http（Streamable HTTP 远程/本地接口）")
+    );
+    transSel.value = existing?.transport === "http" ? "http" : "stdio";
+    const cmdIn = el("input", { class: "input mono", value: existing?.command || "", placeholder: "例如 E:\\projectHome\\handraw-mark\\handraw-mark.exe" });
+    const argsIn = el("input", { class: "input mono", value: Array.isArray(existing?.args) ? existing.args.join(" ") : "", placeholder: "空格分隔参数，例如 mcp" });
+    const envIn = el("textarea", { class: "textarea mono", rows: "2", placeholder: '可选环境变量 JSON，例如 {"API_KEY":"xxx"}' });
+    envIn.value = existing?.env && Object.keys(existing.env).length ? JSON.stringify(existing.env, null, 2) : "";
+    const urlIn = el("input", { class: "input mono", value: existing?.url || "", placeholder: "例如 http://127.0.0.1:3425/mcp" });
+    const headersIn = el("textarea", { class: "textarea mono", rows: "2", placeholder: '可选请求头 JSON，例如 {"Authorization":"Bearer xxx"}' });
+    headersIn.value = existing?.headers && Object.keys(existing.headers).length ? JSON.stringify(existing.headers, null, 2) : "";
+    const enabledChk = el("input", { type: "checkbox", checked: existing ? existing.enabled !== false : true });
+
+    const stdioBox = el("div", { class: "col", style: { gap: "8px" } },
+      el("label", { class: "col", style: { gap: "4px" } }, el("span", { class: "muted" }, "可执行命令 (command)"), cmdIn),
+      el("label", { class: "col", style: { gap: "4px" } }, el("span", { class: "muted" }, "启动参数 (args，空格分隔)"), argsIn),
+      el("label", { class: "col", style: { gap: "4px" } }, el("span", { class: "muted" }, "环境变量 (env JSON，可选)"), envIn)
+    );
+    const httpBox = el("div", { class: "col", style: { gap: "8px" } },
+      el("label", { class: "col", style: { gap: "4px" } }, el("span", { class: "muted" }, "服务地址 (url)"), urlIn),
+      el("label", { class: "col", style: { gap: "4px" } }, el("span", { class: "muted" }, "请求头 (headers JSON，可选)"), headersIn)
+    );
+    const syncFields = () => {
+      const isHttp = transSel.value === "http";
+      stdioBox.classList.toggle("hidden", isHttp);
+      httpBox.classList.toggle("hidden", !isHttp);
+    };
+    transSel.addEventListener("change", syncFields);
+    syncFields();
+
+    const saveBtn = el("button", {
+      type: "button",
+      class: "btn btn-primary",
+      onClick: async () => {
+        const id = idIn.value.trim();
+        if (!id) { toast("请填写 MCP 标识（如 handraw-mark）"); return; }
+        let envObj = undefined;
+        let headersObj = undefined;
+        if (transSel.value === "stdio" && envIn.value.trim()) {
+          try { envObj = JSON.parse(envIn.value.trim()); } catch { toast("环境变量 JSON 格式无效"); return; }
+        }
+        if (transSel.value === "http" && headersIn.value.trim()) {
+          try { headersObj = JSON.parse(headersIn.value.trim()); } catch { toast("请求头 JSON 格式无效"); return; }
+        }
+        const args = argsIn.value.trim() ? argsIn.value.trim().split(/\s+/) : [];
+        saveBtn.disabled = true;
+        try {
+          const r = await api("POST", "/api/mcp/servers", {
+            id,
+            name: nameIn.value.trim() || id,
+            transport: transSel.value,
+            command: cmdIn.value.trim(),
+            args,
+            env: envObj,
+            url: urlIn.value.trim(),
+            headers: headersObj,
+            enabled: enabledChk.checked,
+          });
+          mcpItems = Array.isArray(r.items) ? r.items : mcpItems;
+          closeModal();
+          renderMCPList();
+          toast(isEdit ? `已更新 MCP：${id}` : `已添加 MCP：${id}`);
+        } catch (err) {
+          toast(err?.message || "保存 MCP 失败");
+        } finally {
+          saveBtn.disabled = false;
+        }
+      },
+    }, isEdit ? "保存修改" : "添加 MCP");
+
+    showModal(isEdit ? `编辑 MCP：${existing.id}` : "添加 MCP 服务", el("div", { class: "col", style: { gap: "10px" } },
+      el("label", { class: "col", style: { gap: "4px" } }, el("span", { class: "muted" }, "服务标识 (id)"), idIn),
+      el("label", { class: "col", style: { gap: "4px" } }, el("span", { class: "muted" }, "显示名称"), nameIn),
+      el("label", { class: "col", style: { gap: "4px" } }, el("span", { class: "muted" }, "传输方式"), transSel),
+      stdioBox,
+      httpBox,
+      el("label", { class: "row", style: { gap: "6px", alignItems: "center" } }, enabledChk, el("span", null, "启用此 MCP（允许文章 AI 写作助手调用）"))
+    ), [
+      el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
+      saveBtn,
+    ]);
+  }
+
+  function openMCPImportModal() {
+    const area = el("textarea", {
+      class: "textarea mono",
+      rows: "9",
+      placeholder: '{\n  "mcpServers": {\n    "handraw-mark": {\n      "command": "E:\\\\projectHome\\\\handraw-mark\\\\handraw-mark.exe",\n      "args": ["mcp"]\n    }\n  }\n}',
+    });
+    const importBtn = el("button", {
+      type: "button",
+      class: "btn btn-primary",
+      onClick: async () => {
+        if (!area.value.trim()) { toast("请粘贴 JSON 配置"); return; }
+        importBtn.disabled = true;
+        try {
+          const r = await api("POST", "/api/mcp/servers/import", { rawJson: area.value });
+          mcpItems = Array.isArray(r.items) ? r.items : mcpItems;
+          closeModal();
+          renderMCPList();
+          toast(`已导入 ${r.importedCount || 0} 个 MCP 服务`);
+        } catch (err) {
+          toast(err?.message || "导入失败");
+        } finally {
+          importBtn.disabled = false;
+        }
+      },
+    }, "一键导入");
+    showModal("粘贴 JSON 导入 MCP", el("div", { class: "col", style: { gap: "8px" } },
+      el("p", { class: "muted", style: { margin: 0, fontSize: "12.5px" } }, "兼容 Cursor / Claude Desktop 标准 mcpServers JSON 格式，同名服务会自动覆盖更新。"),
+      area
+    ), [
+      el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
+      importBtn,
+    ]);
+  }
+
+  function renderMCPList() {
+    clear(mcpListWrap);
+    if (!mcpItems.length) {
+      mcpListWrap.appendChild(el("div", { class: "muted", style: { padding: "14px 4px", fontSize: "13px" } },
+        "尚未配置 MCP 服务。点击右上角「＋ 添加 MCP」或「📋 粘贴 JSON 导入」接入 handraw-mark 等标准 MCP Server，文章右侧 AI 写作助手将自动识别并调用其工具。"
+      ));
+      return;
+    }
+    mcpItems.forEach((item) => {
+      const probeArea = el("div", { class: "provider-test-feedback" + (item.probed ? "" : " hidden") });
+      const renderProbeResult = (pr) => {
+        probeArea.classList.remove("hidden");
+        clear(probeArea);
+        if (!pr) return;
+        if (pr.ok) {
+          probeArea.dataset.state = "ok";
+          const tools = Array.isArray(pr.tools) ? pr.tools : [];
+          const verTxt = [pr.serverTitle || pr.serverName, pr.serverVersion].filter(Boolean).join(" v");
+          probeArea.append(
+            el("div", { style: { color: "var(--ok)", fontWeight: "600", marginBottom: "6px" } },
+              `✓ 连接正常${verTxt ? ` · ${verTxt}` : ""} · 共 ${tools.length} 个工具${pr.elapsedMs ? `（${pr.elapsedMs}ms）` : ""}`
+            ),
+            tools.length
+              ? el("div", { class: "col", style: { gap: "4px", maxHeight: "220px", overflowY: "auto" } },
+                  ...tools.map((t) => el("div", { style: { fontSize: "12px", lineHeight: "1.45" } },
+                    el("code", { class: "mono", style: { fontWeight: "600" } }, t.name),
+                    t.description ? el("span", { class: "muted" }, ` — ${t.description}`) : null
+                  ))
+                )
+              : el("div", { class: "muted", style: { fontSize: "12px" } }, "该服务未声明任何工具。")
+          );
+        } else {
+          probeArea.dataset.state = "error";
+          probeArea.append(
+            el("div", { style: { fontWeight: "600" } }, "连接失败"),
+            el("pre", { class: "provider-test-detail" }, pr.error || pr.lastError || "未知错误")
+          );
+        }
+      };
+      if (item.probed) {
+        renderProbeResult({
+          ok: item.ok,
+          serverName: item.serverName,
+          serverVersion: item.serverVersion,
+          tools: item.tools || [],
+          error: item.lastError || "",
+        });
+      }
+
+      const probeBtn = el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        onClick: async () => {
+          probeBtn.disabled = true;
+          const oldTxt = probeBtn.textContent;
+          probeBtn.textContent = "测试中…";
+          probeArea.classList.remove("hidden");
+          probeArea.dataset.state = "loading";
+          probeArea.replaceChildren(el("div", { class: "muted" }, `正在连接 ${item.id} 并拉取工具清单…`));
+          try {
+            const r = await api("POST", `/api/mcp/servers/${encodeURIComponent(item.id)}/probe`, {});
+            if (Array.isArray(r.items)) mcpItems = r.items;
+            renderProbeResult(r.result);
+          } catch (err) {
+            renderProbeResult({ ok: false, error: err?.message || "请求异常" });
+          } finally {
+            probeBtn.disabled = false;
+            probeBtn.textContent = oldTxt;
+          }
+        },
+      }, "🔌 测试并查看工具");
+
+      const toggleBtn = el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        onClick: async () => {
+          try {
+            const r = await api("POST", "/api/mcp/servers", { ...item, enabled: !item.enabled });
+            mcpItems = Array.isArray(r.items) ? r.items : mcpItems;
+            renderMCPList();
+            toast(!item.enabled ? `已启用 MCP：${item.id}` : `已停用 MCP：${item.id}`);
+          } catch (err) {
+            toast(err?.message || "切换状态失败");
+          }
+        },
+      }, item.enabled ? "停用" : "启用");
+
+      const editBtn = el("button", { type: "button", class: "btn btn-sm", onClick: () => openMCPFormModal(item) }, "编辑");
+      const delBtn = el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        onClick: async () => {
+          try {
+            const r = await api("DELETE", `/api/mcp/servers/${encodeURIComponent(item.id)}`);
+            mcpItems = Array.isArray(r.items) ? r.items : mcpItems.filter((x) => x.id !== item.id);
+            renderMCPList();
+            toast(`已删除 MCP：${item.id}`);
+          } catch (err) {
+            toast(err?.message || "删除失败");
+          }
+        },
+      }, "删除");
+
+      const endpointText = item.transport === "http"
+        ? (item.url || "")
+        : [item.command || "", ...(Array.isArray(item.args) ? item.args : [])].filter(Boolean).join(" ");
+
+      const statusBadge = !item.enabled
+        ? el("span", { class: "badge" }, "已停用")
+        : (item.probed
+            ? (item.ok
+                ? el("span", { class: "badge badge-ok" }, `已就绪 · ${item.toolCount || 0} 工具`)
+                : el("span", { class: "badge badge-warn" }, "连接失败"))
+            : el("span", { class: "badge badge-ok" }, "已启用"));
+
+      mcpListWrap.appendChild(el("div", { class: "card col", style: { gap: "8px", padding: "12px 14px" } },
+        el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" } },
+          el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
+            el("strong", null, item.name || item.id),
+            el("span", { class: "badge mono" }, item.id),
+            el("span", { class: "badge" }, item.transport === "http" ? "HTTP" : "stdio"),
+            statusBadge
+          ),
+          el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } }, probeBtn, toggleBtn, editBtn, delBtn)
+        ),
+        endpointText ? el("div", { class: "muted mono", style: { fontSize: "12px", wordBreak: "break-all" } }, endpointText) : null,
+        probeArea
+      ));
+    });
+  }
+  renderMCPList();
+
+  const mcpSection = el("section", {
+    id: "settings-mcp",
+    class: "card settings-section settings-tabpanel",
+    role: "tabpanel",
+    "aria-labelledby": "tab-settings-mcp",
+  },
+    el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" } },
+      el("div", { class: "col", style: { gap: "2px" } },
+        el("h2", { style: { margin: 0 } }, "MCP 服务"),
+        el("span", { class: "muted", style: { fontSize: "12.5px" } }, "配置标准 stdio / HTTP MCP Server（如 handraw-mark mcp），文章右侧 AI 写作助手可直接调用全部已启用工具")
+      ),
+      el("div", { class: "row", style: { gap: "6px" } },
+        el("button", { type: "button", class: "btn btn-sm", onClick: openMCPImportModal }, "📋 粘贴 JSON 导入"),
+        el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => openMCPFormModal(null) }, "＋ 添加 MCP")
+      )
+    ),
+    mcpListWrap
+  );
+
   // Two-column settings shell: left tab list + single active panel on the right
+  const enabledMCPCount = mcpItems.filter((x) => x.enabled).length;
   const tabDefs = [
     { id: "settings-account", label: "账户与资产", meta: accRes.loggedIn ? "已登录" : "未登录", panel: accSection },
     { id: "settings-models", label: "第三方接口", meta: providers.length ? `${providers.length} 个接口` : "未配置", panel: provSection },
     { id: "settings-harnesses", label: "本地 Harness", meta: readyHarnessCount ? `${readyHarnessCount} 个就绪` : "未检测", panel: harnessSection },
+    { id: "settings-mcp", label: "MCP 服务", meta: enabledMCPCount ? `${enabledMCPCount} 个已启用` : (mcpItems.length ? `${mcpItems.length} 个已配` : "未配置"), panel: mcpSection },
     { id: "settings-preferences", label: "通用偏好与存储", meta: "", panel: prefSection },
     { id: "settings-updates", label: "版本与资源更新", meta: hasAnyUpdate ? "有更新" : (updRes.current || ""), panel: updSection },
   ];
@@ -1818,6 +2099,7 @@ export async function renderSettings(root, ctx, params = {}) {
     accSection,
     provSection,
     harnessSection,
+    mcpSection,
     prefSection,
     updSection
   );

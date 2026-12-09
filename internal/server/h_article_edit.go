@@ -241,7 +241,7 @@ func (s *Server) articleEdit(w http.ResponseWriter, r *http.Request) (any, error
 		preFetchedBlock = s.preFetchInstructionURLs(r.Context(), cleanedInstruction, tracker)
 	}
 
-	toolsGuide := buildArticleHarnessToolsGuide(toolMode, vaultDir)
+	toolsGuide := buildArticleHarnessToolsGuide(toolMode, vaultDir) + s.buildEnabledMCPToolsPromptBlock(r.Context())
 
 	decorateSys := func(base string, withTools bool) string {
 		out := strings.TrimSpace(base)
