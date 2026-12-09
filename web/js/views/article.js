@@ -2685,6 +2685,47 @@ export async function renderArticle(root, ctx, params = {}) {
     },
   });
 
+  const aiToolModeRow = (() => {
+    const opts = [
+      ["read-only", "🔒 只读", "仅允许外部网页检索与读取文章库文件；CLI 保持只读模式"],
+      ["workspace-write", "📁 文章库可写", "允许在当前文章库内读写文件；CLI 解锁工作区写入"],
+      ["full-access", "⚡ 本地命令", "允许在文章库目录执行本机 CLI/脚本（如 handraw-mark、python、git 等）；CLI 解锁完整执行权限"],
+    ];
+    const btns = [];
+    const syncToolBtns = () => {
+      const cur = ["read-only", "workspace-write", "full-access"].includes(state.aiToolMode) ? state.aiToolMode : "workspace-write";
+      btns.forEach(({ val, btn }) => {
+        btn.classList.toggle("is-active", cur === val);
+        btn.classList.toggle("is-danger-active", cur === "full-access" && val === "full-access");
+        btn.setAttribute("aria-pressed", String(cur === val));
+      });
+    };
+    const seg = el("div", { class: "ic-cop-mode-seg ic-cop-perm-seg", role: "group", "aria-label": "AI 本地工具执行权限" });
+    opts.forEach(([val, label, tip]) => {
+      const btn = el("button", {
+        type: "button",
+        class: "ic-cop-mode-btn",
+        title: tip,
+        onClick: () => {
+          state.aiToolMode = val;
+          try { localStorage.setItem(ARTICLE_TOOL_MODE_KEY, val); } catch {}
+          syncToolBtns();
+          session.persist();
+          toast(val === "full-access"
+            ? "已切换为「⚡ 本地命令」：AI 助手与 CLI 可执行本机命令"
+            : (val === "workspace-write" ? "已切换为「📁 文章库可写」" : "已切换为「🔒 只读」"));
+        },
+      }, label);
+      btns.push({ val, btn });
+      seg.appendChild(btn);
+    });
+    syncToolBtns();
+    return el("div", { class: "ic-cop-perm-bar" },
+      el("span", { class: "ic-cop-perm-label" }, "工具权限"),
+      seg
+    );
+  })();
+
   const aiPaneHead = el("div", { class: "ic-cop-head" },
     el("div", { class: "ic-cop-head-top" },
       el("div", { class: "row", style: { gap: "6px", minWidth: "0", flex: "1" } },
@@ -2706,25 +2747,9 @@ export async function renderArticle(root, ctx, params = {}) {
       ),
       textModelPicker.el
     ),
+    aiToolModeRow,
     aiWriteBar
   );
-  const aiToolModeSel = el("select", {
-    class: "select",
-    "aria-label": "AI 本地工具执行权限",
-    title: "控制 AI 写作助手与本地 CLI Harness 的工具权限：\n• 只读工具：仅允许检索外部网页和读取文章库文件\n• 文章库可写：允许在文章库内读写文件（CLI 同步解锁工作区写入）\n• 允许本地命令：允许在文章库目录执行本机 CLI/脚本（CLI 同步解锁完整执行权限）",
-    style: { width: "auto", minWidth: "0", height: "26px", padding: "2px 6px", fontSize: "11.5px" },
-  },
-    el("option", { value: "read-only" }, "🔒 只读工具"),
-    el("option", { value: "workspace-write" }, "📁 文章库可写"),
-    el("option", { value: "full-access" }, "⚡ 允许本地命令")
-  );
-  aiToolModeSel.value = ["read-only", "workspace-write", "full-access"].includes(state.aiToolMode) ? state.aiToolMode : "workspace-write";
-  aiToolModeSel.addEventListener("change", () => {
-    state.aiToolMode = aiToolModeSel.value;
-    try { localStorage.setItem(ARTICLE_TOOL_MODE_KEY, state.aiToolMode); } catch {}
-    session.persist();
-  });
-
   const aiPaneComposer = el("div", { class: "ic-cop-composer-wrap" },
     aiMentionMenu,
     aiWriteCtxBar,
@@ -2737,8 +2762,7 @@ export async function renderArticle(root, ctx, params = {}) {
         el("div", { class: "row", style: { gap: "4px", flexWrap: "wrap", minWidth: "0" } },
           aiAtBtn,
           aiPickSkillBtn,
-          aiPlanFootBtn,
-          aiToolModeSel
+          aiPlanFootBtn
         ),
         el("div", { class: "row", style: { gap: "6px", flexShrink: "0" } },
           aiRunBtn
