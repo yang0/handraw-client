@@ -15,17 +15,21 @@ type articleEditHistoryTurn struct {
 }
 
 type articleEditRequest struct {
-	Title          string                   `json:"title"`
-	Content        string                   `json:"content"`
-	Instruction    string                   `json:"instruction"`
-	Mode           string                   `json:"mode"`           // "edit" (default) | "advise"
-	Selection      string                   `json:"selection"`      // optional selected passage for surgical local rewrite
-	SelectionStart int                      `json:"selectionStart"` // optional UTF-16/rune start offset of selection in content
-	SelectionEnd   int                      `json:"selectionEnd"`   // optional UTF-16/rune end offset of selection in content
-	History        []articleEditHistoryTurn `json:"history"`        // optional recent multi-turn context
-	SkillIDs       []string                 `json:"skillIds"`
-	TextModelRef   string                   `json:"textModelRef"`
-	SessionKey     string                   `json:"sessionKey"`
+	Title           string                   `json:"title"`
+	Content         string                   `json:"content"`
+	Instruction     string                   `json:"instruction"`
+	Mode            string                   `json:"mode"`                      // "edit" (default) | "advise" | "write"
+	WriteGenre      string                   `json:"writeGenre,omitempty"`      // auto | wechat | xhs | essay | tutorial | story
+	WriteLength     string                   `json:"writeLength,omitempty"`     // auto | short | medium | long
+	OutlineOnly     bool                     `json:"outlineOnly,omitempty"`     // true -> plan outline first (returns mode="outline")
+	UseCurrentAsRef bool                     `json:"useCurrentAsRef,omitempty"` // true -> attach current article as reference material in write mode
+	Selection       string                   `json:"selection"`                 // optional selected passage for surgical local rewrite
+	SelectionStart  int                      `json:"selectionStart"`            // optional UTF-16/rune start offset of selection in content
+	SelectionEnd    int                      `json:"selectionEnd"`              // optional UTF-16/rune end offset of selection in content
+	History         []articleEditHistoryTurn `json:"history"`                   // optional recent multi-turn context
+	SkillIDs        []string                 `json:"skillIds"`
+	TextModelRef    string                   `json:"textModelRef"`
+	SessionKey      string                   `json:"sessionKey"`
 }
 
 func attachChatMeta(out map[string]any, chatRes map[string]any) map[string]any {
@@ -63,8 +67,8 @@ func appendArticleHistory(msgs []providers.ChatMessage, history []articleEditHis
 		if txt == "" {
 			continue
 		}
-		if r := []rune(txt); len(r) > 2000 {
-			txt = string(r[:2000]) + "…"
+		if r := []rune(txt); len(r) > 3200 {
+			txt = string(r[:3200]) + "…"
 		}
 		msgs = append(msgs, providers.ChatMessage{Role: role, Content: txt})
 	}
@@ -143,8 +147,15 @@ func (s *Server) articleEdit(w http.ResponseWriter, r *http.Request) (any, error
 	title := strings.TrimSpace(req.Title)
 	selection := strings.ReplaceAll(strings.TrimSpace(req.Selection), "\r\n", "\n")
 	mode := strings.ToLower(strings.TrimSpace(req.Mode))
-	if mode != "advise" {
+	switch mode {
+	case "advise", "write":
+	default:
 		mode = "edit"
+	}
+	// Smart fallback (#419): when the current article has no body content yet and no selection is active,
+	// seamlessly treat "edit" as 0->1 article drafting so users never hit a dead-end error wall.
+	if mode == "edit" && selection == "" && isBlankArticleContent(content) {
+		mode = "write"
 	}
 
 	allSkills, _ := s.skillsManager().List()
@@ -155,6 +166,12 @@ func (s *Server) articleEdit(w http.ResponseWriter, r *http.Request) (any, error
 				cleanedInstruction = "请结合语境解释或分析这段选中内容。"
 			} else {
 				cleanedInstruction = "请按照已启用的 Skill 规范，对这篇文章给出结构化诊断与具体改进建议。"
+			}
+		} else if mode == "write" {
+			if req.OutlineOnly {
+				cleanedInstruction = "请按照已启用的 Skill 规范，结合当前主题或素材规划一份清晰的中文文章结构大纲。"
+			} else {
+				cleanedInstruction = "请按照已启用的 Skill 规范，结合当前主题或素材撰写一篇完整的中文 Markdown 文章。"
 			}
 		} else if selection != "" {
 			cleanedInstruction = "请按照已启用的 Skill 规范优化并润色选中的片段。"
@@ -168,6 +185,162 @@ func (s *Server) articleEdit(w http.ResponseWriter, r *http.Request) (any, error
 	for _, sk := range activeSkills {
 		usedSkills = append(usedSkills, map[string]string{"id": sk.ID, "name": sk.Name})
 		activeIDs = append(activeIDs, sk.ID)
+	}
+
+	// 0. 0->1 New Article Writing & Outline Planning mode (#419):
+	// Supports both outline-first brainstorming (mode="outline") and full Markdown drafting (mode="write"),
+	// with optional genre/length guidance, multi-turn iteration, active Skills, and opt-in reference to current doc.
+	if mode == "write" {
+		genreDesc := describeWriteGenre(req.WriteGenre)
+		lengthDesc := describeWriteLength(req.WriteLength)
+		writeSessionKey := strings.TrimSpace(req.SessionKey)
+		if writeSessionKey != "" {
+			writeSessionKey += ":write"
+		}
+		var userMsg strings.Builder
+		userMsg.WriteString("【创作需求】\n")
+		userMsg.WriteString(cleanedInstruction)
+		if genreDesc != "" || lengthDesc != "" {
+			userMsg.WriteString("\n\n【写作规格】")
+			if genreDesc != "" {
+				userMsg.WriteString("\n- 体裁定位：")
+				userMsg.WriteString(genreDesc)
+			}
+			if lengthDesc != "" {
+				userMsg.WriteString("\n- 目标篇幅：")
+				userMsg.WriteString(lengthDesc)
+			}
+		}
+		if title != "" && isBlankArticleContent(content) {
+			userMsg.WriteString("\n\n【草稿预拟标题（可沿用或优化）】\n")
+			userMsg.WriteString(title)
+		}
+		if req.UseCurrentAsRef && !isBlankArticleContent(content) {
+			refText := strings.TrimSpace(content)
+			if r := []rune(refText); len(r) > 10000 {
+				refText = string(r[:10000]) + "\n…（参考原文已截断）"
+			}
+			userMsg.WriteString("\n\n【参考素材（来自当前打开的文章，仅作为背景资料/衍生依据，请独立创作新文章，不要简单照抄）】")
+			if title != "" {
+				userMsg.WriteString("\n参考标题：")
+				userMsg.WriteString(title)
+			}
+			userMsg.WriteString("\n")
+			userMsg.WriteString(refText)
+		}
+
+		msgs := appendArticleHistory(nil, req.History)
+		msgs = append(msgs, providers.ChatMessage{Role: "user", Content: userMsg.String()})
+
+		if req.OutlineOnly {
+			sysPrompt := strings.TrimSpace(`你是资深中文内容策划与主编，擅长从 0 到 1 帮创作者梳理选题角度与清晰的文章大纲。
+
+规则：
+1. 紧扣用户的【创作需求】（以及已启用的 Skill 规范、写作规格、历史讨论），快速给出可直接落笔的结构化大纲。
+2. 输出清晰易读的 Markdown（不要包裹 JSON），建议包含：
+   - ### 备选标题（2~3 个不同切入角度，自然不标题党）
+   - ### 核心观点与读者定位（1~2 句话说清写给谁、核心立意是什么）
+   - ### 文章大纲（用 ## 标出每个主要章节，下面用简洁要点写清核心论据、场景细节或案例方向）
+3. 如果对话历史中已经有大纲且用户提出了调整意见，请直接输出修订后的完整新版大纲，并在末尾用 1 句话说明调整点。
+4. 保持干练克制，避免冗长客套话。`)
+
+			chatRes, err := s.executeHostChat(r.Context(), hostChatRequest{
+				ModelRef:   strings.TrimSpace(req.TextModelRef),
+				Scene:      "articleEdit",
+				Capability: "text",
+				System:     sysPrompt,
+				SkillIDs:   activeIDs,
+				Messages:   msgs,
+				JSONMode:   false,
+				MaxTokens:  4096,
+				SessionKey: writeSessionKey,
+			})
+			if err != nil {
+				return nil, err
+			}
+			reply := strings.TrimSpace(asString(chatRes["text"]))
+			if reply == "" {
+				return nil, bad("AI 返回的大纲为空，请重试或换个文本模型")
+			}
+			return attachChatMeta(map[string]any{
+				"ok":             true,
+				"mode":           "outline",
+				"reply":          reply,
+				"suggestedTitle": extractSuggestedTitleFromOutline(reply, title),
+				"usedSkills":     usedSkills,
+			}, chatRes), nil
+		}
+
+		sysPrompt := strings.TrimSpace(`你是优秀的中文原创作者与内容编辑，擅长从 0 到 1 撰写结构清晰、有真细节、像真人自然表达的完整 Markdown 文章。
+
+请根据【创作需求】（以及已启用的 Skill 规范、写作规格、历史讨论中的大纲或初稿反馈）完成创作，并严格只输出一个 JSON 对象，不要包含额外解释：
+
+A. 如果用户只是打招呼、闲聊或纯提问（并未要求成稿或改稿），请返回：
+{
+  "noEdit": true,
+  "reply": "简短自然的中文回复"
+}
+
+B. 正常成稿或基于历史大纲/初稿继续迭代时，请返回完整新稿：
+{
+  "title": "精准有吸引力的文章主标题（不要带 # 号或多余书名号）",
+  "content": "完整可直接发布的 Markdown 正文（首行用 # 主标题，合理使用 ## 小标题、自然段落、具体细节与必要列表；严禁出现“好的，以下为您撰写…”等元话术）",
+  "summary": "1~2 句话概括这篇新稿的切入角度与结构亮点（若是迭代修改则说明本轮调整点）"
+}
+
+写作要求：
+- 开头直入主题或具象场景，避免空泛的“随着时代发展”“总而言之”等 AI 套话。
+- 如果对话历史中已有确认过的大纲，请忠实按大纲结构展开并充实细节与案例。
+- 如果对话历史中已有上一版新稿且用户提出局部/风格调整，请保留其余满意部分并针对性迭代完整新稿。`)
+
+		chatRes, err := s.executeHostChatWithJSONFallback(r.Context(), hostChatRequest{
+			ModelRef:   strings.TrimSpace(req.TextModelRef),
+			Scene:      "articleEdit",
+			Capability: "text",
+			System:     sysPrompt,
+			SkillIDs:   activeIDs,
+			Messages:   msgs,
+			JSONMode:   true,
+			MaxTokens:  8192,
+			SessionKey: writeSessionKey,
+		})
+		if err != nil {
+			return nil, err
+		}
+
+		rawReply, _ := chatRes["text"].(string)
+		fallbackTitle := ""
+		if isBlankArticleContent(content) {
+			fallbackTitle = title
+		}
+		parsed := parseArticleEditSmartOutput(rawReply, fallbackTitle, "")
+		if parsed.noEdit && strings.TrimSpace(parsed.reply) != "" {
+			return attachChatMeta(map[string]any{
+				"ok":         true,
+				"mode":       "advise",
+				"reply":      strings.TrimSpace(parsed.reply),
+				"usedSkills": usedSkills,
+			}, chatRes), nil
+		}
+		if strings.TrimSpace(parsed.content) == "" {
+			return nil, bad("AI 返回的新稿内容为空，请重试或换个文本模型")
+		}
+		cleanTitle := strings.TrimSpace(strings.TrimLeft(parsed.title, "# \t"))
+		if cleanTitle == "" {
+			cleanTitle = extractMarkdownTitle(parsed.content, "未命名新文章.md")
+		}
+		sum := strings.TrimSpace(parsed.summary)
+		if sum == "" || sum == "已完成文章修改" {
+			sum = "已完成新文章初稿"
+		}
+		return attachChatMeta(map[string]any{
+			"ok":         true,
+			"mode":       "write",
+			"title":      cleanTitle,
+			"content":    parsed.content,
+			"summary":    sum,
+			"usedSkills": usedSkills,
+		}, chatRes), nil
 	}
 
 	// 1. Ask AI / Q&A & Consultation mode (#148):
@@ -414,6 +587,83 @@ C. 如果需要对全文结构大幅重写或通篇润色，请返回完整正�
 func asString(v any) string {
 	s, _ := v.(string)
 	return s
+}
+
+// isBlankArticleContent reports whether content has no real body text yet
+// (empty or only a single bare Markdown heading line such as "# 未命名文章").
+func isBlankArticleContent(content string) bool {
+	trimmed := strings.TrimSpace(strings.ReplaceAll(content, "\r\n", "\n"))
+	if trimmed == "" {
+		return true
+	}
+	lines := strings.Split(trimmed, "\n")
+	nonEmpty := make([]string, 0, len(lines))
+	for _, ln := range lines {
+		if t := strings.TrimSpace(ln); t != "" {
+			nonEmpty = append(nonEmpty, t)
+		}
+	}
+	if len(nonEmpty) == 1 && strings.HasPrefix(nonEmpty[0], "#") {
+		return true
+	}
+	return false
+}
+
+func describeWriteGenre(genre string) string {
+	switch strings.ToLower(strings.TrimSpace(genre)) {
+	case "wechat":
+		return "微信公众号深度文章（观点清晰、层层递进、节奏张弛、适合长文阅读）"
+	case "xhs":
+		return "小红书干货图文文案（开头抓人、短句分段、信息密度高、要点清晰）"
+	case "essay":
+		return "个人观点随笔（自然克制、有思考温度与生活切面，忌公文腔）"
+	case "tutorial":
+		return "实操指南与教程（步骤明确、前提与避坑清晰、可直接照做）"
+	case "story":
+		return "故事特写与叙事长文（场景感强、人物细节具体、有起承转合和余味）"
+	default:
+		return ""
+	}
+}
+
+func describeWriteLength(length string) string {
+	switch strings.ToLower(strings.TrimSpace(length)) {
+	case "short":
+		return "短篇（约 600~1000 字，精炼聚焦）"
+	case "medium":
+		return "中篇（约 1500~2200 字，论证与案例充分）"
+	case "long":
+		return "深度长文（约 2800~4000 字，层次展开扎实）"
+	default:
+		return ""
+	}
+}
+
+func extractSuggestedTitleFromOutline(md, fallback string) string {
+	for _, rawLine := range strings.Split(strings.ReplaceAll(md, "\r\n", "\n"), "\n") {
+		ln := strings.TrimSpace(rawLine)
+		if ln == "" {
+			continue
+		}
+		if strings.HasPrefix(ln, "# ") {
+			cand := strings.TrimSpace(strings.TrimPrefix(ln, "# "))
+			if cand != "" {
+				return cand
+			}
+		}
+		// Match first numbered or bulleted candidate under "备选标题" (e.g. "1. 《...》" or "- **...**")
+		if strings.HasPrefix(ln, "1.") || strings.HasPrefix(ln, "1、") {
+			cand := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(ln, "1."), "1、"))
+			cand = strings.Trim(cand, "*`「」《》“”\" ")
+			if idx := strings.IndexAny(cand, "（("); idx > 4 {
+				cand = strings.TrimSpace(cand[:idx])
+			}
+			if cand != "" && len([]rune(cand)) <= 48 {
+				return cand
+			}
+		}
+	}
+	return strings.TrimSpace(fallback)
 }
 
 func stripJSONCandidate(raw string) string {

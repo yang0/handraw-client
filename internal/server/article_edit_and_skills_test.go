@@ -427,3 +427,144 @@ func TestArticleAdviseGeneralQAAndSelectionIsolation(t *testing.T) {
 		t.Fatalf("expected general Ask AI system prompt to allow direct Q&A without forced diagnosis, got: %s", genSys)
 	}
 }
+
+func TestArticleWriteModeOutlineFullDraftAndEmptyFallback(t *testing.T) {
+	var mu sync.Mutex
+	var lastReq struct {
+		Messages       []map[string]any `json:"messages"`
+		ResponseFormat map[string]any   `json:"response_format"`
+		MaxTokens      int              `json:"max_tokens"`
+	}
+	mockText := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Messages       []map[string]any `json:"messages"`
+			ResponseFormat map[string]any   `json:"response_format"`
+			MaxTokens      int              `json:"max_tokens"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		mu.Lock()
+		lastReq = req
+		mu.Unlock()
+
+		var reply string
+		if req.ResponseFormat == nil {
+			reply = "### 备选标题\n1. 《别再焦虑被 AI 取代：普通人真正稀缺的三种判断力》\n2. 《AI 时代，为什么会提问题的人更值钱》\n\n### 核心观点与读者定位\n写给正在焦虑转型的职场人。\n\n### 文章大纲\n## 一、焦虑从何而来\n## 二、不可替代的三种能力"
+		} else {
+			reply = `{"title":"# 别再焦虑被 AI 取代：普通人真正稀缺的三种判断力","content":"# 别再焦虑被 AI 取代：普通人真正稀缺的三种判断力\n\n凌晨一点刷完新闻，很多人都在问同一个问题。\n\n## 一、焦虑从何而来\n\n工具变快，但判断依然稀缺。","summary":"按确认大纲完成 0 到 1 公众号深度初稿"}`
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]any{"content": reply}}},
+		})
+	}))
+	defer mockText.Close()
+
+	srv, _ := setupTestServer(t, "")
+	h := srv.Handler()
+	rrProv := doReq(t, h, srv.Token, "POST", "/api/providers", map[string]any{
+		"id": "mockwriter419", "name": "MockWriter419", "kind": "openai", "purpose": "text",
+		"baseUrl": mockText.URL + "/v1", "apiKey": "sk-writer419", "enabled": true,
+		"models": []map[string]any{{"id": "writer-419", "label": "Writer 419"}},
+	})
+	if rrProv.Code != 200 {
+		t.Fatalf("add provider: %d %s", rrProv.Code, rrProv.Body.String())
+	}
+
+	// 1. Outline-first mode with useCurrentAsRef=false must NOT leak current open article content.
+	rrOutline := doReq(t, h, srv.Token, "POST", "/api/article/edit", map[string]any{
+		"mode":            "write",
+		"outlineOnly":     true,
+		"writeGenre":      "wechat",
+		"writeLength":     "medium",
+		"useCurrentAsRef": false,
+		"title":           "旧文章标题",
+		"content":         "OLD_ARTICLE_SECRET_SHOULD_NOT_LEAK_WHEN_UNCHECKED",
+		"instruction":     "帮我规划一篇关于普通人不必焦虑 AI 取代的大纲",
+		"textModelRef":    "mockwriter419:writer-419",
+	})
+	if rrOutline.Code != 200 {
+		t.Fatalf("outline mode failed: %d %s", rrOutline.Code, rrOutline.Body.String())
+	}
+	mu.Lock()
+	outlineReq := lastReq
+	mu.Unlock()
+	if outlineReq.ResponseFormat != nil {
+		t.Fatalf("expected outline mode to use plain markdown (no json response_format)")
+	}
+	outlineUser, _ := outlineReq.Messages[len(outlineReq.Messages)-1]["content"].(string)
+	if strings.Contains(outlineUser, "OLD_ARTICLE_SECRET_SHOULD_NOT_LEAK_WHEN_UNCHECKED") {
+		t.Fatalf("write mode with useCurrentAsRef=false leaked current article content: %s", outlineUser)
+	}
+	if !strings.Contains(outlineUser, "微信公众号深度文章") || !strings.Contains(outlineUser, "中篇") {
+		t.Fatalf("expected genre and length hints in prompt, got: %s", outlineUser)
+	}
+	var outRes struct {
+		Mode           string `json:"mode"`
+		Reply          string `json:"reply"`
+		SuggestedTitle string `json:"suggestedTitle"`
+	}
+	_ = json.Unmarshal(rrOutline.Body.Bytes(), &outRes)
+	if outRes.Mode != "outline" || !strings.Contains(outRes.Reply, "文章大纲") || outRes.SuggestedTitle != "别再焦虑被 AI 取代：普通人真正稀缺的三种判断力" {
+		t.Fatalf("unexpected outline response: %+v", outRes)
+	}
+
+	// 2. Full 0->1 draft mode with useCurrentAsRef=true & prior outline history.
+	rrWrite := doReq(t, h, srv.Token, "POST", "/api/article/edit", map[string]any{
+		"mode":            "write",
+		"outlineOnly":     false,
+		"writeGenre":      "wechat",
+		"writeLength":     "medium",
+		"useCurrentAsRef": true,
+		"title":           "旧参考文章",
+		"content":         "REF_MATERIAL_INCLUDED_ON_OPT_IN：这是一段用户主动勾选参考的旧文章素材。",
+		"instruction":     "按上面大纲生成完整正文",
+		"history": []map[string]any{
+			{"role": "user", "content": "帮我规划大纲"},
+			{"role": "assistant", "content": outRes.Reply},
+		},
+		"textModelRef": "mockwriter419:writer-419",
+	})
+	if rrWrite.Code != 200 {
+		t.Fatalf("full write mode failed: %d %s", rrWrite.Code, rrWrite.Body.String())
+	}
+	mu.Lock()
+	writeReq := lastReq
+	mu.Unlock()
+	if writeReq.ResponseFormat == nil || writeReq.MaxTokens < 8192 {
+		t.Fatalf("expected full write mode JSONMode=true and MaxTokens>=8192, got rf=%v maxTokens=%d", writeReq.ResponseFormat, writeReq.MaxTokens)
+	}
+	writeUser, _ := writeReq.Messages[len(writeReq.Messages)-1]["content"].(string)
+	if !strings.Contains(writeUser, "REF_MATERIAL_INCLUDED_ON_OPT_IN") {
+		t.Fatalf("expected current article reference included when useCurrentAsRef=true, got: %s", writeUser)
+	}
+	var wRes struct {
+		Mode    string `json:"mode"`
+		Title   string `json:"title"`
+		Content string `json:"content"`
+		Summary string `json:"summary"`
+	}
+	_ = json.Unmarshal(rrWrite.Body.Bytes(), &wRes)
+	if wRes.Mode != "write" || wRes.Title != "别再焦虑被 AI 取代：普通人真正稀缺的三种判断力" || !strings.Contains(wRes.Content, "## 一、焦虑从何而来") {
+		t.Fatalf("unexpected full write response: %+v", wRes)
+	}
+
+	// 3. Smart fallback: mode="edit" on blank/heading-only article seamlessly drafts new article.
+	rrFallback := doReq(t, h, srv.Token, "POST", "/api/article/edit", map[string]any{
+		"mode":         "edit",
+		"title":        "春日手账",
+		"content":      "# 春日手账\n\n",
+		"instruction":  "帮我围绕这个标题写一篇完整文章",
+		"textModelRef": "mockwriter419:writer-419",
+	})
+	if rrFallback.Code != 200 {
+		t.Fatalf("blank-doc edit fallback failed: %d %s", rrFallback.Code, rrFallback.Body.String())
+	}
+	var fbRes struct {
+		Mode    string `json:"mode"`
+		Content string `json:"content"`
+	}
+	_ = json.Unmarshal(rrFallback.Body.Bytes(), &fbRes)
+	if fbRes.Mode != "write" || strings.TrimSpace(fbRes.Content) == "" {
+		t.Fatalf("expected blank-doc edit to fallback to mode=write, got %+v", fbRes)
+	}
+}

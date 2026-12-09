@@ -96,7 +96,11 @@ export async function renderArticle(root, ctx, params = {}) {
     aiSkillIds: [],
     aiDrawerOpen: false,
     rightDrawerTab: "ai", // ai | links | obsidian
-    aiMode: "edit", // edit | advise
+    aiMode: "edit", // write | edit | advise
+    aiWriteGenre: "auto", // auto | wechat | xhs | essay | tutorial | story
+    aiWriteLength: "auto", // auto | short | medium | long
+    aiWriteOutlineOnly: false,
+    aiWriteUseRef: false,
     aiChat: [],
     recommendedStyles: [],
     recommendedStyleDetails: [],
@@ -1078,19 +1082,29 @@ export async function renderArticle(root, ctx, params = {}) {
     return null;
   }
 
+  function isCurrentArticleBlank() {
+    const raw = String(state.content || "").replace(/\r\n/g, "\n").trim();
+    if (!raw) return true;
+    const nonEmpty = raw.split("\n").map((l) => l.trim()).filter(Boolean);
+    return nonEmpty.length === 1 && /^#+\s*/.test(nonEmpty[0]);
+  }
+
   function openInlineDiffReview(msg) {
     if (!msg || !msg.revision) return;
     const rev = msg.revision;
-    const hunks = computeParagraphDiff(rev.prevContent || "", rev.content || "");
+    const isDraft = rev.kind === "write";
+    const hunks = isDraft ? [] : computeParagraphDiff(rev.prevContent || "", rev.content || "");
     activeDiffReview = {
       msgId: msg.id,
-      summary: rev.summary || "已完成文章修改",
+      summary: rev.summary || (isDraft ? "已完成新文章初稿" : "已完成文章修改"),
       usedSkills: rev.usedSkills || [],
       prevTitle: rev.prevTitle || "",
       newTitle: rev.title ?? rev.prevTitle ?? "",
+      newContent: rev.content || "",
       titleAccepted: true,
       hunks,
       isSelection: rev.kind === "selection",
+      isDraft,
     };
     state.viewMode = lastEditorViewMode || "live";
     renderStageMode();
@@ -1115,11 +1129,16 @@ export async function renderArticle(root, ctx, params = {}) {
 
   function applyRevisionDirect(msg, customTitle, customContent) {
     if (!msg?.revision) return;
+    const isDraft = msg.revision.kind === "write";
     const nextTitle = customTitle !== undefined ? customTitle : msg.revision.title;
     const nextContent = customContent !== undefined ? customContent : msg.revision.content;
     lastAiUndo = { title: state.title || "", content: state.content || "", msgId: msg.id };
     state.title = nextTitle;
     state.content = nextContent;
+    if (isDraft) {
+      state.aiMode = "edit";
+      state.aiWriteUseRef = false;
+    }
     markDirty();
     msg.applied = true;
     msg.discarded = false;
@@ -1130,7 +1149,43 @@ export async function renderArticle(root, ctx, params = {}) {
     renderStageMode();
     renderCopilotPanel();
     session.persist();
-    toast("已应用 AI 改稿到正文，将自动保存");
+    toast(isDraft ? "已写入新文章到当前页，可继续精修或点击底部「规划配图」" : "已应用 AI 改稿到正文，将自动保存");
+  }
+
+  async function saveDraftAsNewArticle(msg) {
+    if (!msg?.revision) return;
+    const rev = msg.revision;
+    const draftTitle = String(rev.title || "").trim() || "未命名新文章";
+    const draftContent = String(rev.content || "").trim();
+    if (!draftContent) {
+      toast("新稿内容为空，无法保存");
+      return;
+    }
+    try {
+      if (state.dirty && !(await flushAutoSave())) return;
+      const targetPath = resolveNewAutoSavePath(draftTitle);
+      const created = await api("PUT", "/api/article/vault/file", {
+        path: targetPath,
+        title: draftTitle,
+        content: draftContent,
+      });
+      const savedPath = created?.path || targetPath;
+      msg.savedPath = savedPath;
+      msg.applied = true;
+      msg.discarded = false;
+      activeDiffReview = null;
+      const parts = String(savedPath).split("/");
+      for (let i = 1; i < parts.length; i++) {
+        expandedDirs.add(parts.slice(0, i).join("/"));
+      }
+      persistExpanded();
+      state.selectedDir = parentDirOf(savedPath);
+      await refreshVaultTree();
+      await openVaultFile(savedPath, { newTab: true });
+      toast(`已存为新文章 ${savedPath}，可继续精修或一键「规划配图」`);
+    } catch (e) {
+      toast(e.message || "保存新文章失败");
+    }
   }
 
   function renderInlineDiffReview() {
@@ -1138,12 +1193,57 @@ export async function renderArticle(root, ctx, params = {}) {
     const rev = activeDiffReview;
     if (!rev) return;
 
+    const msg = (state.aiChat || []).find((m) => m.id === rev.msgId);
+
+    // Clean full-page editorial preview for 0->1 newly written drafts (#419)
+    if (rev.isDraft) {
+      const blankNow = isCurrentArticleBlank();
+      const charCount = String(rev.newContent || "").replace(/\s+/g, "").length;
+      const banner = el("div", { class: "ic-diff-banner" },
+        el("div", { class: "ic-diff-banner-info" },
+          el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
+            el("span", { class: "badge badge-accent" }, "✨ 新文章预览"),
+            el("strong", { style: { fontSize: "13px" } }, `${rev.newTitle || "未命名新文章"} · 约 ${charCount} 字`),
+            ...(rev.usedSkills || []).map((u) => el("span", { class: "badge" }, `⚡ ${u.name || u.id}`))
+          ),
+          el("p", { class: "muted", style: { margin: 0, fontSize: "12px", lineHeight: "1.45" } }, rev.summary)
+        ),
+        el("div", { class: "row", style: { gap: "6px", flexShrink: 0, flexWrap: "wrap" } },
+          blankNow
+            ? el("button", {
+                type: "button",
+                class: "btn btn-sm btn-primary",
+                onClick: () => msg && applyRevisionDirect(msg),
+              }, "✓ 写入当前页")
+            : el("button", {
+                type: "button",
+                class: "btn btn-sm btn-primary",
+                onClick: () => msg && saveDraftAsNewArticle(msg),
+              }, "＋ 存为新文章并打开"),
+          blankNow
+            ? el("button", {
+                type: "button",
+                class: "btn btn-sm",
+                onClick: () => msg && saveDraftAsNewArticle(msg),
+              }, "＋ 另存为新文章")
+            : el("button", {
+                type: "button",
+                class: "btn btn-sm",
+                onClick: () => msg && applyRevisionDirect(msg),
+              }, "覆盖当前页"),
+          el("button", { type: "button", class: "btn btn-sm", onClick: exitInlineDiffReview }, "退出预览")
+        )
+      );
+      diffReviewBox.appendChild(banner);
+      const previewBody = el("div", { class: "ic-draft-preview-body" }, renderCopilotMarkdown(rev.newContent || ""));
+      diffReviewBox.appendChild(previewBody);
+      return;
+    }
+
     const titleChanged = (rev.prevTitle || "") !== (rev.newTitle || "");
     const changedHunks = rev.hunks.filter((h) => h.kind !== "same");
     const totalChanges = changedHunks.length + (titleChanged ? 1 : 0);
     const acceptedCount = changedHunks.filter((h) => h.accepted).length + (titleChanged && rev.titleAccepted ? 1 : 0);
-
-    const msg = (state.aiChat || []).find((m) => m.id === rev.msgId);
 
     const applySelected = () => {
       const mergedTitle = titleChanged ? (rev.titleAccepted ? rev.newTitle : rev.prevTitle) : rev.prevTitle;
@@ -1278,9 +1378,22 @@ export async function renderArticle(root, ctx, params = {}) {
   state.textModelRef = textModelPicker.getValue();
   const getAiSessionKey = () => `article:${state.activeFile || state.docId || "draft"}`;
 
+  const aiModeWriteBtn = el("button", {
+    type: "button",
+    class: "ic-cop-mode-btn",
+    title: "从 0 到 1 写一篇新文章或先拟大纲（不覆盖已有文章）",
+    onClick: () => {
+      state.aiMode = "write";
+      pinnedSelection = null;
+      renderCopilotPanel();
+      session.persist();
+      aiInput.focus();
+    },
+  }, "写新稿");
   const aiModeEditBtn = el("button", {
     type: "button",
     class: "ic-cop-mode-btn",
+    title: "修改润色当前文章或选中的局部片段",
     onClick: () => {
       state.aiMode = "edit";
       renderCopilotPanel();
@@ -1290,12 +1403,65 @@ export async function renderArticle(root, ctx, params = {}) {
   const aiModeAdviseBtn = el("button", {
     type: "button",
     class: "ic-cop-mode-btn",
+    title: "自由问答、查概念、诊断结构或起标题",
     onClick: () => {
       state.aiMode = "advise";
       renderCopilotPanel();
       session.persist();
     },
-  }, "问 AI / 建议");
+  }, "问 AI");
+
+  const aiWriteGenreSel = el("select", {
+    class: "ic-cop-mini-sel",
+    title: "目标体裁与平台风格（可选）",
+    "aria-label": "目标体裁",
+    onChange: () => {
+      state.aiWriteGenre = aiWriteGenreSel.value || "auto";
+      session.persist();
+    },
+  },
+    el("option", { value: "auto" }, "体裁：自动"),
+    el("option", { value: "wechat" }, "公众号深文"),
+    el("option", { value: "xhs" }, "小红书干货"),
+    el("option", { value: "essay" }, "观点随笔"),
+    el("option", { value: "tutorial" }, "实操教程"),
+    el("option", { value: "story" }, "故事特写")
+  );
+  aiWriteGenreSel.value = state.aiWriteGenre || "auto";
+
+  const aiWriteLengthSel = el("select", {
+    class: "ic-cop-mini-sel",
+    title: "期望篇幅（可选）",
+    "aria-label": "目标篇幅",
+    onChange: () => {
+      state.aiWriteLength = aiWriteLengthSel.value || "auto";
+      session.persist();
+    },
+  },
+    el("option", { value: "auto" }, "篇幅：自动"),
+    el("option", { value: "short" }, "短篇 ~800字"),
+    el("option", { value: "medium" }, "中篇 ~1800字"),
+    el("option", { value: "long" }, "长文 ~3000字")
+  );
+  aiWriteLengthSel.value = state.aiWriteLength || "auto";
+
+  const aiWriteOutlineBtn = el("button", {
+    type: "button",
+    class: "ic-cop-outline-toggle",
+    title: "开启后先输出备选标题与结构大纲，确认后再一键生成全文",
+    onClick: () => {
+      state.aiWriteOutlineOnly = !state.aiWriteOutlineOnly;
+      renderCopilotPanel();
+      session.persist();
+    },
+  }, "🧭 先拟大纲");
+
+  const aiWriteBar = el("div", { class: "ic-cop-write-bar hidden" },
+    aiWriteGenreSel,
+    aiWriteLengthSel,
+    aiWriteOutlineBtn
+  );
+  const aiWriteCtxBar = el("div", { class: "ic-cop-write-ctx hidden" });
 
   const aiClearChatBtn = el("button", {
     type: "button",
@@ -1567,6 +1733,20 @@ export async function renderArticle(root, ctx, params = {}) {
             to: typeof selArg?.to === "number" ? selArg.to : -1,
             segIdx: -1,
           };
+      if (mode === "write") {
+        pinnedSelection = null;
+        state.aiMode = "write";
+        state.aiDrawerOpen = true;
+        if (selObj.text) {
+          aiInput.value = `请围绕以下想法写一篇完整文章：\n${selObj.text}`;
+          resizeAiInput();
+        }
+        renderStageMode();
+        renderCopilotPanel();
+        session.persist();
+        setTimeout(() => aiInput.focus(), 40);
+        return;
+      }
       if (!selObj.text) return;
       pinSelectionToCopilot(selObj, {
         openDrawer: true,
@@ -2098,13 +2278,16 @@ export async function renderArticle(root, ctx, params = {}) {
     ),
     el("div", { class: "ic-cop-controls" },
       el("div", { class: "ic-cop-mode-seg", role: "group", "aria-label": "助手工作模式" },
+        aiModeWriteBtn,
         aiModeEditBtn,
         aiModeAdviseBtn
       ),
       textModelPicker.el
-    )
+    ),
+    aiWriteBar
   );
   const aiPaneComposer = el("div", { class: "ic-cop-composer-wrap" },
+    aiWriteCtxBar,
     copilotSelectionChip,
     aiSkillsStrip,
     el("div", { class: "ic-cop-composer" },
@@ -2194,6 +2377,9 @@ export async function renderArticle(root, ctx, params = {}) {
   function toggleAiDrawer(force) {
     const next = typeof force === "boolean" ? force : !state.aiDrawerOpen;
     state.aiDrawerOpen = next;
+    if (next && (!Array.isArray(state.aiChat) || state.aiChat.length === 0) && isCurrentArticleBlank() && state.aiMode === "edit") {
+      state.aiMode = "write";
+    }
     renderStageMode();
     renderCopilotPanel();
     session.persist();
@@ -2229,6 +2415,50 @@ export async function renderArticle(root, ctx, params = {}) {
     });
   }
 
+  const WRITE_PRESETS = [
+    {
+      tag: "直出",
+      label: "✍️ 一句话主题生成完整初稿",
+      outline: false,
+      template: "帮我写一篇关于【主题】的文章，核心观点是【一句话观点】，语气自然真诚，多用具体生活细节。",
+    },
+    {
+      tag: "大纲",
+      label: "🧭 先拟 3 个切入角度与结构大纲",
+      outline: true,
+      template: "帮我为【主题】规划切入角度、备选标题和文章结构大纲，面向【目标读者】。",
+    },
+    {
+      tag: "素材",
+      label: "🧩 把零散笔记 / 素材整理成文",
+      outline: false,
+      template: "下面是我整理的零散想法和素材，请理顺逻辑并写成一篇完整文章：\n\n",
+    },
+    {
+      tag: "观点",
+      label: "🔥 热点 / 现象深度观点拆解",
+      outline: false,
+      template: "针对【事件或行业现象】写一篇有独立视角的深度分析：先反常识破题，再用 3 个层次递进展开。",
+    },
+  ];
+
+  function applyWriteTemplate(tpl, { outline, useRef } = {}) {
+    state.aiMode = "write";
+    if (typeof outline === "boolean") state.aiWriteOutlineOnly = outline;
+    if (typeof useRef === "boolean") state.aiWriteUseRef = useRef;
+    aiInput.value = tpl;
+    resizeAiInput();
+    renderCopilotPanel();
+    session.persist();
+    aiInput.focus();
+    const m = tpl.match(/【[^】]+】/);
+    if (m && typeof m.index === "number") {
+      aiInput.setSelectionRange(m.index, m.index + m[0].length);
+    } else {
+      aiInput.setSelectionRange(tpl.length, tpl.length);
+    }
+  }
+
   const COPILOT_PRESETS = [
     { label: "去 AI 味", mode: "edit", prompt: "去掉文章里的 AI 味、机器套话和书面腔，改得更像真人自然表达，保留全部事实与配图链接。" },
     { label: "优化开头", mode: "edit", prompt: "重写文章开头两段，用更有画面感或反常识的切入点留住读者，正文其余部分保持不变。" },
@@ -2253,21 +2483,67 @@ export async function renderArticle(root, ctx, params = {}) {
 
   function renderCopilotPanel() {
     renderAiSkillsBar();
+    const isWrite = state.aiMode === "write";
     const isAdvise = state.aiMode === "advise";
-    const hasPinnedSel = Boolean(pinnedSelection?.text);
-    aiModeEditBtn.classList.toggle("is-active", !isAdvise);
+    const isOutline = Boolean(state.aiWriteOutlineOnly);
+    const blankDoc = isCurrentArticleBlank();
+    const hasPinnedSel = !isWrite && Boolean(pinnedSelection?.text);
+
+    aiModeWriteBtn.classList.toggle("is-active", isWrite);
+    aiModeEditBtn.classList.toggle("is-active", !isWrite && !isAdvise);
     aiModeAdviseBtn.classList.toggle("is-active", isAdvise);
-    aiInput.placeholder = hasPinnedSel
-      ? (isAdvise
-        ? "围绕选中片段自由提问（如「啥是矢量图」「通俗解释一下」）…（Ctrl+Enter）"
-        : "告诉 AI 如何改写这段选中片段（仅改此处）…（Ctrl+Enter）")
-      : (isAdvise
-        ? "问任何知识问题（如「啥是矢量图」），或让 AI 诊断文章、起标题…（Ctrl+Enter）"
-        : "告诉 AI 如何修改这篇文章，或先选好 Skill…（Ctrl+Enter）");
+
+    aiWriteBar.classList.toggle("hidden", !isWrite);
+    if (isWrite) {
+      aiWriteGenreSel.value = state.aiWriteGenre || "auto";
+      aiWriteLengthSel.value = state.aiWriteLength || "auto";
+      aiWriteOutlineBtn.classList.toggle("is-active", isOutline);
+      aiWriteOutlineBtn.setAttribute("aria-pressed", String(isOutline));
+    }
+
+    clear(aiWriteCtxBar);
+    if (isWrite && !blankDoc) {
+      aiWriteCtxBar.classList.remove("hidden");
+      const refChk = el("input", {
+        type: "checkbox",
+        checked: Boolean(state.aiWriteUseRef),
+        onChange: () => {
+          state.aiWriteUseRef = Boolean(refChk.checked);
+          session.persist();
+        },
+      });
+      aiWriteCtxBar.append(
+        el("span", { class: "ic-cop-write-ctx-hint" }, "新稿不覆盖当前文章"),
+        el("label", { class: "ic-cop-write-ctx-ref", title: "勾选后将当前打开的文章作为背景资料供 AI 参考衍生新篇" },
+          refChk,
+          el("span", null, "📎 参考当前文章")
+        )
+      );
+    } else {
+      aiWriteCtxBar.classList.add("hidden");
+    }
+
+    aiInput.placeholder = isWrite
+      ? (isOutline
+        ? "输入选题、目标读者或零散想法，先生成结构大纲…（Ctrl+Enter）"
+        : "描述想写的主题、观点或粘贴素材，AI 直接写出完整初稿…（Ctrl+Enter）")
+      : (hasPinnedSel
+        ? (isAdvise
+          ? "围绕选中片段自由提问（如「啥是矢量图」「通俗解释一下」）…（Ctrl+Enter）"
+          : "告诉 AI 如何改写这段选中片段（仅改此处）…（Ctrl+Enter）")
+        : (isAdvise
+          ? "问任何知识问题（如「啥是矢量图」），或让 AI 诊断文章、起标题…（Ctrl+Enter）"
+          : (blankDoc
+            ? "当前正文为空，直接描述主题即可帮你从 0 写一篇新文章…（Ctrl+Enter）"
+            : "告诉 AI 如何修改这篇文章，或先选好 Skill…（Ctrl+Enter）")));
     aiRunBtn.disabled = aiEditing;
     aiRunBtn.textContent = aiEditing
       ? "处理中…"
-      : (isAdvise ? (hasPinnedSel ? "针对片段提问 ↗" : "问 AI ↗") : (hasPinnedSel ? "改写选中片段 ✨" : "全文改稿 ✨"));
+      : (isWrite
+        ? (isOutline ? "生成大纲 🧭" : "生成新稿 ✨")
+        : (isAdvise
+          ? (hasPinnedSel ? "针对片段提问 ↗" : "问 AI ↗")
+          : (hasPinnedSel ? "改写选中片段 ✨" : (blankDoc ? "生成新稿 ✨" : "全文改稿 ✨"))));
     aiUndoTopBtn.classList.toggle("hidden", !lastAiUndo);
     aiDrawerToggleBtn.classList.toggle("is-active", Boolean(state.aiDrawerOpen));
     aiDrawerToggleBtn.setAttribute("aria-pressed", String(Boolean(state.aiDrawerOpen)));
@@ -2317,6 +2593,38 @@ export async function renderArticle(root, ctx, params = {}) {
 
     clear(copilotFeed);
     if (!chat.length && !aiEditing) {
+      if (isWrite) {
+        const starters = [...WRITE_PRESETS];
+        if (!blankDoc) {
+          starters.push({
+            tag: "衍生",
+            label: "🔄 基于当前文章写衍生 / 跨平台新篇",
+            outline: false,
+            useRef: true,
+            template: "参考当前文章的核心内容，为我另写一篇【例如：小红书干货版 / 续篇 / 面向新手的通俗版】新文章。",
+          });
+        }
+        copilotFeed.appendChild(el("div", { class: "ic-cop-empty" },
+          el("div", { class: "ic-cop-empty-title" }, "从 0 到 1 写一篇新文章"),
+          el("p", { class: "muted ic-cop-empty-desc" },
+            blankDoc
+              ? "直接说一句主题，或粘贴零散笔记；可按需选体裁、篇幅、先拟大纲或挂载写作 Skill，成稿后一键写入正文并去配图。"
+              : "放心构思新文章——成稿不会覆盖当前正在编辑的文档，满意后可一键「存为新文章并打开」。"
+          ),
+          el("div", { class: "ic-cop-presets" },
+            ...starters.map((p) => el("button", {
+              type: "button",
+              class: "ic-cop-preset-btn",
+              onClick: () => applyWriteTemplate(p.template, { outline: p.outline, useRef: p.useRef }),
+            },
+              el("span", { class: "ic-cop-preset-tag" }, p.tag),
+              el("span", null, p.label)
+            ))
+          )
+        ));
+        return;
+      }
+
       const presetsToShow = hasPinnedSel
         ? (isAdvise ? SELECTION_QA_PRESETS : SELECTION_PRESETS)
         : COPILOT_PRESETS;
@@ -2376,6 +2684,59 @@ export async function renderArticle(root, ctx, params = {}) {
         return parts.join(" · ");
       };
 
+      // Assistant outline card (#419)
+      if (msg.kind === "outline") {
+        const metaText = formatEngineMeta(msg);
+        copilotFeed.appendChild(el("div", { class: "ic-cop-msg is-ai ic-cop-outline-card" },
+          el("div", { class: "ic-cop-msg-meta" },
+            el("span", { class: "badge badge-accent" }, "🧭 结构大纲"),
+            ...(msg.usedSkills || []).map((u) => el("span", { class: "badge" }, `⚡ ${u.name || u.id}`)),
+            metaText ? el("span", { class: "ic-cop-engine-meta mono" }, metaText) : null
+          ),
+          renderCopilotMarkdown(msg.reply || ""),
+          el("div", { class: "ic-cop-msg-actions" },
+            el("button", {
+              type: "button",
+              class: "btn btn-sm btn-primary",
+              disabled: aiEditing,
+              onClick: () => {
+                state.aiMode = "write";
+                state.aiWriteOutlineOnly = false;
+                runAiArticleEdit({
+                  instructionOverride: "请严格按照上面确认的这篇文章大纲与核心立意，撰写完整、可直接发布的中文 Markdown 正文。",
+                  modeOverride: "write",
+                  outlineOverride: false,
+                });
+              },
+            }, "✨ 按此大纲生成全文"),
+            el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              onClick: async () => {
+                try {
+                  await navigator.clipboard.writeText(msg.reply || "");
+                  toast("已复制大纲内容");
+                } catch { toast("复制失败"); }
+              },
+            }, "复制"),
+            el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              onClick: () => {
+                state.aiMode = "write";
+                state.aiWriteOutlineOnly = true;
+                aiInput.value = "请调整一下这份大纲：";
+                resizeAiInput();
+                renderCopilotPanel();
+                aiInput.focus();
+                aiInput.setSelectionRange(aiInput.value.length, aiInput.value.length);
+              },
+            }, "继续微调")
+          )
+        ));
+        return;
+      }
+
       if (msg.kind === "advise") {
         const metaText = formatEngineMeta(msg);
         copilotFeed.appendChild(el("div", { class: "ic-cop-msg is-ai" },
@@ -2396,22 +2757,116 @@ export async function renderArticle(root, ctx, params = {}) {
                 } catch { toast("复制失败"); }
               },
             }, "复制"),
+            !msg.selection
+              ? el("button", {
+                  type: "button",
+                  class: "btn btn-sm",
+                  onClick: () => {
+                    state.aiMode = "write";
+                    state.aiWriteOutlineOnly = false;
+                    aiInput.value = "请结合你刚才的回复与思路，帮我写一篇完整的新文章。";
+                    resizeAiInput();
+                    renderCopilotPanel();
+                    aiInput.focus();
+                  },
+                }, "按此写新稿 →")
+              : null,
+            !blankDoc || msg.selection
+              ? el("button", {
+                  type: "button",
+                  class: "btn btn-sm",
+                  onClick: () => {
+                    state.aiMode = "edit";
+                    if (msg.selection) {
+                      if (!pinnedSelection?.text) pinnedSelection = { text: msg.selection };
+                      aiInput.value = "结合刚才的讨论，帮我优化这段选中内容。";
+                    } else {
+                      aiInput.value = "请结合你刚才的回复，帮我修改文章相关段落。";
+                    }
+                    resizeAiInput();
+                    renderCopilotPanel();
+                    aiInput.focus();
+                  },
+                }, msg.selection ? "按此改选中片段 →" : "按此改稿 →")
+              : null
+          )
+        ));
+        return;
+      }
+
+      // Assistant new article draft card (#419)
+      if (msg.revision && msg.revision.kind === "write") {
+        const rev = msg.revision;
+        const isReviewing = activeDiffReview?.msgId === msg.id;
+        const charCount = String(rev.content || "").replace(/\s+/g, "").length;
+        const canUndoThis = Boolean(lastAiUndo && lastAiUndo.msgId === msg.id);
+        const excerpt = String(rev.content || "")
+          .replace(/^#+\s+.*$/m, "")
+          .replace(/\s+/g, " ")
+          .trim()
+          .slice(0, 140);
+
+        copilotFeed.appendChild(el("div", {
+          class: "ic-cop-msg is-ai ic-cop-rev-card ic-cop-draft-card" + (isReviewing ? " is-reviewing" : "") + (msg.applied ? " is-applied" : ""),
+        },
+          el("div", { class: "ic-cop-msg-meta" },
+            el("span", { class: "badge badge-accent" }, "✨ 新文章初稿"),
+            ...(rev.usedSkills || []).map((u) => el("span", { class: "badge" }, `⚡ ${u.name || u.id}`)),
+            el("span", { class: "muted mono", style: { fontSize: "11px" } }, `约 ${charCount} 字`),
+            formatEngineMeta(msg) ? el("span", { class: "ic-cop-engine-meta mono" }, formatEngineMeta(msg)) : null,
+            msg.savedPath
+              ? el("span", { class: "badge badge-ok" }, "✓ 已存为新文")
+              : (msg.applied ? el("span", { class: "badge badge-ok" }, "✓ 已写入") : null),
+            msg.discarded ? el("span", { class: "badge" }, "已忽略") : null
+          ),
+          el("div", { class: "ic-cop-draft-title" }, rev.title || "未命名新文章"),
+          el("p", { class: "ic-cop-rev-summary" }, rev.summary || "已完成新文章初稿"),
+          excerpt ? el("div", { class: "ic-cop-draft-excerpt" }, `${excerpt}${excerpt.length >= 140 ? "…" : ""}`) : null,
+          el("div", { class: "ic-cop-msg-actions" },
+            el("button", {
+              type: "button",
+              class: "btn btn-sm" + (isReviewing ? " is-active" : ""),
+              onClick: () => (isReviewing ? exitInlineDiffReview() : openInlineDiffReview(msg)),
+            }, isReviewing ? "收起预览" : "📄 预览全文"),
+            !msg.applied && !msg.discarded
+              ? (blankDoc
+                ? el("button", {
+                    type: "button",
+                    class: "btn btn-sm btn-primary",
+                    onClick: () => applyRevisionDirect(msg),
+                  }, "✓ 写入当前页")
+                : el("button", {
+                    type: "button",
+                    class: "btn btn-sm btn-primary",
+                    onClick: () => saveDraftAsNewArticle(msg),
+                  }, "＋ 存为新文章"))
+              : null,
+            !msg.applied && !msg.discarded
+              ? (blankDoc
+                ? el("button", {
+                    type: "button",
+                    class: "btn btn-sm",
+                    onClick: () => saveDraftAsNewArticle(msg),
+                  }, "＋ 另存为新文")
+                : el("button", {
+                    type: "button",
+                    class: "btn btn-sm",
+                    onClick: () => applyRevisionDirect(msg),
+                  }, "覆盖当前页"))
+              : null,
             el("button", {
               type: "button",
               class: "btn btn-sm",
-              onClick: () => {
-                state.aiMode = "edit";
-                if (msg.selection) {
-                  if (!pinnedSelection?.text) pinnedSelection = { text: msg.selection };
-                  aiInput.value = "结合刚才的讨论，帮我优化这段选中内容。";
-                } else {
-                  aiInput.value = "请结合你刚才的回复，帮我修改文章相关段落。";
-                }
-                resizeAiInput();
-                renderCopilotPanel();
-                aiInput.focus();
+              onClick: async () => {
+                try {
+                  await navigator.clipboard.writeText(rev.content || "");
+                  toast("已复制全文 Markdown");
+                } catch { toast("复制失败"); }
               },
-            }, msg.selection ? "按此改选中片段 →" : "按此改稿 →")
+            }, "复制"),
+            canUndoThis
+              ? el("button", { type: "button", class: "btn btn-sm", onClick: undoLastAiRevision }, "↩ 撤销写入")
+              : null
           )
         ));
         return;
@@ -2535,20 +2990,24 @@ export async function renderArticle(root, ctx, params = {}) {
     return src;
   }
 
-  async function runAiArticleEdit({ instructionOverride, modeOverride, selectionOverride } = {}) {
+  async function runAiArticleEdit({ instructionOverride, modeOverride, selectionOverride, outlineOverride } = {}) {
     if (aiEditing) return;
     const instruction = (typeof instructionOverride === "string" ? instructionOverride : aiInput.value).trim();
     if (!instruction) {
-      toast("请先输入希望 AI 处理文章的要求");
+      toast("请先输入希望 AI 处理或创作的具体要求");
       aiInput.focus();
       return;
     }
-    const mode = modeOverride || state.aiMode || "edit";
-    if (mode !== "advise" && !state.content?.trim() && !state.title?.trim()) {
-      toast("当前文章正文为空，请先打开或输入文章内容");
-      return;
+    let mode = modeOverride || state.aiMode || "edit";
+    const blankDoc = isCurrentArticleBlank();
+    if (mode === "edit" && blankDoc && !selectionOverride?.text && !pinnedSelection?.text) {
+      mode = "write";
+      state.aiMode = "write";
     }
-    const selObj = selectionOverride || pinnedSelection || captureCurrentEditorSelection();
+    const outlineOnly = mode === "write"
+      ? (typeof outlineOverride === "boolean" ? outlineOverride : Boolean(state.aiWriteOutlineOnly))
+      : false;
+    const selObj = mode === "write" ? null : (selectionOverride || pinnedSelection || captureCurrentEditorSelection());
     const selText = selObj?.text || "";
     const skillIds = Array.isArray(state.aiSkillIds) ? state.aiSkillIds : [];
     const byId = new Map(installedSkills.map((sk) => [sk.id, sk]));
@@ -2557,7 +3016,13 @@ export async function renderArticle(root, ctx, params = {}) {
     if (!Array.isArray(state.aiChat)) state.aiChat = [];
     const history = state.aiChat.slice(-6).map((m) => ({
       role: m.role === "user" ? "user" : "assistant",
-      content: m.role === "user" ? (m.text || "") : (m.kind === "advise" ? (m.reply || "") : (m.revision?.summary || "已完成改稿")),
+      content: m.role === "user"
+        ? (m.text || "")
+        : (m.kind === "advise" || m.kind === "outline"
+          ? (m.reply || "")
+          : (m.kind === "write" && m.revision?.content
+            ? `【上一版新稿】\n标题：${m.revision.title || ""}\n\n${String(m.revision.content).slice(0, 2600)}`
+            : (m.revision?.summary || "已完成改稿"))),
     })).filter((h) => h.content);
 
     state.aiChat.push({
@@ -2588,7 +3053,7 @@ export async function renderArticle(root, ctx, params = {}) {
     const activeRef = textModelPicker.getValue();
     state.textModelRef = activeRef;
     try {
-      const res = await api("POST", "/api/article/edit", {
+      const payload = {
         title: prevTitle,
         content: prevContent,
         instruction,
@@ -2600,7 +3065,14 @@ export async function renderArticle(root, ctx, params = {}) {
         skillIds,
         textModelRef: activeRef,
         sessionKey: getAiSessionKey(),
-      });
+      };
+      if (mode === "write") {
+        payload.writeGenre = state.aiWriteGenre || "auto";
+        payload.writeLength = state.aiWriteLength || "auto";
+        payload.outlineOnly = outlineOnly;
+        payload.useCurrentAsRef = Boolean(state.aiWriteUseRef) && !blankDoc;
+      }
+      const res = await api("POST", "/api/article/edit", payload);
 
       const metaFields = {
         source: res.source || "",
@@ -2611,7 +3083,40 @@ export async function renderArticle(root, ctx, params = {}) {
         warmSession: Boolean(res.warmSession),
       };
 
-      if (res.mode === "advise") {
+      if (res.mode === "outline") {
+        state.aiChat.push({
+          id: `a_${Date.now()}`,
+          role: "assistant",
+          kind: "outline",
+          reply: res.reply || "",
+          suggestedTitle: res.suggestedTitle || "",
+          usedSkills: res.usedSkills || [],
+          ...metaFields,
+        });
+        toast("文章大纲已生成，可继续微调或一键生成全文");
+      } else if (res.mode === "write") {
+        const aiMsg = {
+          id: `a_${Date.now()}`,
+          role: "assistant",
+          kind: "write",
+          applied: false,
+          discarded: false,
+          savedPath: "",
+          ...metaFields,
+          revision: {
+            kind: "write",
+            title: res.title || prevTitle || "未命名新文章",
+            content: res.content || "",
+            prevTitle,
+            prevContent,
+            summary: res.summary || "已完成新文章初稿",
+            usedSkills: res.usedSkills || [],
+          },
+        };
+        state.aiChat.push(aiMsg);
+        openInlineDiffReview(aiMsg);
+        toast(blankDoc ? "新文章已写好，可在纸面预览并一键写入当前页" : "新文章已写好，可预览并一键「存为新文章」");
+      } else if (res.mode === "advise") {
         state.aiChat.push({
           id: `a_${Date.now()}`,
           role: "assistant",
@@ -3988,7 +4493,10 @@ export async function renderArticle(root, ctx, params = {}) {
       closeSelectionBubble();
       closeArticleContextMenu();
       liveEditor.resetEditing();
-      if (switchedFile) state.aiChat = [];
+      if (switchedFile) {
+        state.aiChat = [];
+        state.aiWriteUseRef = false;
+      }
       ensureOpenTab(res.path);
       Object.assign(state, {
         docId: "",
@@ -4021,6 +4529,10 @@ export async function renderArticle(root, ctx, params = {}) {
         activeRun: null,
         slotMap: [],
       });
+      if (switchedFile) {
+        if (isCurrentArticleBlank()) state.aiMode = "write";
+        else if (state.aiMode === "write") state.aiMode = "edit";
+      }
       submittingSlotIds.clear();
       planNotice.textContent = "";
       renderAll();
@@ -4325,7 +4837,7 @@ export async function renderArticle(root, ctx, params = {}) {
     }
   }
 
-  function startQuickBlankArticle() {
+  function startQuickBlankArticle({ openAiWrite = false } = {}) {
     state.docId = "";
     state.activeFile = "";
     state.activeCanvas = "";
@@ -4336,9 +4848,23 @@ export async function renderArticle(root, ctx, params = {}) {
     state.slots = [];
     state.viewMode = "live";
     state.dirty = false;
+    state.aiChat = [];
+    state.aiWriteUseRef = false;
+    activeDiffReview = null;
+    pinnedSelection = null;
+    if (openAiWrite) {
+      state.aiMode = "write";
+      state.rightDrawerTab = "ai";
+      state.aiDrawerOpen = true;
+    } else {
+      state.aiMode = "write";
+    }
     liveEditor.resetEditing();
     renderAll();
     session.persist();
+    if (openAiWrite) {
+      setTimeout(() => aiInput.focus(), 60);
+    }
   }
 
   function renderWelcome() {
@@ -4349,7 +4875,7 @@ export async function renderArticle(root, ctx, params = {}) {
         el("span", { class: "badge badge-accent" }, "⚡ 公众号图文快配模式"),
         el("h2", { style: { margin: 0, fontSize: "19px" } }, "一篇长文，5 分钟配齐同画风封面与插图"),
         el("div", { class: "ic-lite-steps" },
-          el("span", null, "① 粘贴/抓取文章"),
+          el("span", null, "① 写/粘贴文章"),
           el("span", { class: "muted" }, "→"),
           el("span", null, "② AI 规划配图位"),
           el("span", { class: "muted" }, "→"),
@@ -4358,8 +4884,9 @@ export async function renderArticle(root, ctx, params = {}) {
           el("span", null, "④ 批量出图并复制公众号排版")
         ),
         el("div", { class: "row", style: { gap: "10px", flexWrap: "wrap", justifyContent: "center", marginTop: "4px" } },
-          el("button", { type: "button", class: "btn btn-primary", onClick: startQuickBlankArticle }, "✍️ 直接粘贴 / 撰写文章"),
-          el("button", { type: "button", class: "btn", onClick: openURLImportDialog }, "🔗 抓取公众号 / 网页正文"),
+          el("button", { type: "button", class: "btn btn-primary", onClick: () => startQuickBlankArticle({ openAiWrite: true }) }, "✨ AI 写一篇新文章"),
+          el("button", { type: "button", class: "btn", onClick: () => startQuickBlankArticle() }, "✍️ 直接粘贴 / 撰写"),
+          el("button", { type: "button", class: "btn", onClick: openURLImportDialog }, "🔗 抓取网页正文"),
           el("button", { type: "button", class: "btn", onClick: () => fileIn.click() }, "📄 导入本地文档")
         ),
         el("button", {
@@ -4386,13 +4913,14 @@ export async function renderArticle(root, ctx, params = {}) {
       el("div", { class: "ic-vault-welcome-ico", "aria-hidden": "true" }, "📚"),
       el("h2", { style: { margin: 0, fontSize: "18px" } }, "本地 Markdown 文章库（专业模式）"),
       el("p", { class: "muted", style: { margin: 0, maxWidth: "460px", lineHeight: "1.6", fontSize: "13px" } },
-        "点击左侧目录树中的 .md 文件可进入编辑与配图模式，点击图片、视频、音频、PDF 或文本文件可直接只读预览。"
+        "点击左侧目录树中的 .md 文件可进入编辑与配图模式，或直接让 AI 从 0 写一篇新文章并保存到知识库。"
       ),
       el("div", { class: "ic-vault-path-pill mono", title: vault.dir || "" }, vault.dir || "未选择目录"),
       quickVaultChips,
       el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap", justifyContent: "center" } },
-        el("button", { type: "button", class: "btn btn-primary", onClick: openAddVaultDialog }, "＋ 添加本地目录（如 Obsidian 库）"),
+        el("button", { type: "button", class: "btn btn-primary", onClick: () => startQuickBlankArticle({ openAiWrite: true }) }, "✨ AI 写一篇新文章"),
         el("button", { type: "button", class: "btn", onClick: () => openNewMarkdownModal(state.selectedDir || "") }, "＋ 新建 Markdown"),
+        el("button", { type: "button", class: "btn", onClick: openAddVaultDialog }, "＋ 添加本地目录"),
         el("button", { type: "button", class: "btn", onClick: () => openBoardView("") }, "📊 选题表 / 看板"),
         el("button", { type: "button", class: "btn", onClick: () => openNewCanvasModal(state.selectedDir || "") }, "🎨 新建白板"),
         el("button", { type: "button", class: "btn", onClick: () => linksCtrl.openGraphModal("global") }, "🕸 关系图谱"),

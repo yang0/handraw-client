@@ -1643,6 +1643,9 @@ export function createArticleLiveEditor(opts) {
       const ln = cmView ? cmView.state.doc.lineAt(cmView.state.selection.main.to).text.trim() : "";
       onAskAiSelection?.(ln || "请结合上下文续写下一段内容", "edit");
     } },
+    { group: "双链与手绘风 AI", icon: "📝", label: "让 AI 写一篇新文章 / 先拟大纲", hint: "New", kw: "ai write new draft outline 写新文章 写文章 大纲 创作", run: () => {
+      onAskAiSelection?.("", "write");
+    } },
   ];
 
   function applySlashItem(item) {

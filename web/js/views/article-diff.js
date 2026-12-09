@@ -253,7 +253,7 @@ export function renderCopilotMarkdown(md) {
     const hMatch = line.match(/^(#{1,4})\s+(.+)$/);
     if (hMatch) {
       flushList();
-      wrap.appendChild(el("div", { class: "ic-cop-md-h" }, renderInlineMd(hMatch[2])));
+      wrap.appendChild(el("div", { class: `ic-cop-md-h is-h${hMatch[1].length}` }, renderInlineMd(hMatch[2])));
       continue;
     }
     if (line.startsWith(">")) {

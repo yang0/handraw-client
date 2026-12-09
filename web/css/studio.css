@@ -1596,12 +1596,13 @@ dialog.modal-picker .modal-body {
 .ic-cop-mode-btn {
   border: 0;
   border-radius: 5px;
-  padding: 3px 9px;
+  padding: 3px 8px;
   background: transparent;
   color: var(--ink-muted);
   font: inherit;
   font-size: 11.5px;
   font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
   transition: background-color 0.12s ease, color 0.12s ease;
 }
@@ -1612,6 +1613,136 @@ dialog.modal-picker .modal-body {
   background: var(--surface);
   color: var(--accent);
   box-shadow: 0 1px 2px rgba(28, 25, 23, 0.08);
+}
+
+/* Compact 0->1 writing controls bar (#419) */
+.ic-cop-write-bar {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: nowrap;
+  padding-top: 2px;
+}
+.ic-cop-mini-sel {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 26px;
+  padding: 0 6px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.ic-cop-mini-sel:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+.ic-cop-outline-toggle {
+  flex-shrink: 0;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink-muted);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background-color 0.12s ease, color 0.12s ease;
+}
+.ic-cop-outline-toggle:hover {
+  color: var(--ink);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+}
+.ic-cop-outline-toggle.is-active {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+  color: var(--accent);
+}
+.ic-cop-write-ctx {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: var(--paper);
+  border: 1px dashed var(--line);
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+.ic-cop-write-ctx-hint {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ic-cop-write-ctx-ref {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  color: var(--ink);
+  font-weight: 500;
+  cursor: pointer;
+  user-select: none;
+}
+.ic-cop-write-ctx-ref input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+.ic-cop-draft-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--ink);
+  line-height: 1.4;
+}
+.ic-cop-draft-excerpt {
+  padding: 7px 9px;
+  border-radius: 7px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--ink-muted);
+}
+.ic-cop-outline-card {
+  border-color: color-mix(in srgb, var(--accent) 28%, var(--line));
+}
+.ic-draft-preview-body {
+  padding: 18px 8px 36px;
+}
+.ic-draft-preview-body .ic-cop-md {
+  gap: 12px;
+  font-size: 15px;
+  line-height: 1.85;
+}
+.ic-draft-preview-body .ic-cop-md-h {
+  margin-top: 10px;
+  color: var(--ink);
+  font-weight: 700;
+}
+.ic-draft-preview-body .ic-cop-md-h.is-h1 {
+  font-size: 22px;
+  line-height: 1.35;
+  margin-top: 0;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+}
+.ic-draft-preview-body .ic-cop-md-h.is-h2 {
+  font-size: 17px;
+  line-height: 1.45;
+  margin-top: 16px;
+}
+.ic-draft-preview-body .ic-cop-md-h.is-h3 {
+  font-size: 15px;
+  line-height: 1.5;
+  margin-top: 12px;
 }
 .ic-cop-engine-meta {
   font-size: 10.5px;
@@ -2123,6 +2254,7 @@ dialog.modal-picker .modal-body {
     animation: none;
   }
   .ic-cop-mode-btn,
+  .ic-cop-outline-toggle,
   .ic-cop-preset-btn,
   .ic-cop-composer,
   .ic-diff-hunk,
