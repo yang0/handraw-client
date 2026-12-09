@@ -38,14 +38,15 @@
         },
         "info": {
           "0409": {
-            "Comments": "本地优先的手绘风格创作台 · handraw-style.com",
-            "CompanyName": "Handraw",
-            "FileDescription": "手绘风生图工作台",
+            "Comments": "Local-first AI illustration desktop workbench. Source: https://github.com/yang0/handraw-client",
+            "CompanyName": "Handraw Contributors",
+            "FileDescription": "手绘风 Handraw — AI Illustration & Creative Workbench",
             "FileVersion": "0.4.0",
             "InternalName": "handraw",
-            "LegalCopyright": "Copyright © Handraw",
+            "LegalCopyright": "Copyright (c) 2026 yang0 & Handraw Contributors (Apache-2.0)",
+            "LegalTrademarks": "手绘风 Handraw",
             "OriginalFilename": "handraw.exe",
-            "ProductName": "手绘风生图工作台",
+            "ProductName": "手绘风 Handraw",
             "ProductVersion": "0.4.0"
           }
         }

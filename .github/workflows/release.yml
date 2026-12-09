@@ -68,7 +68,37 @@ jobs:
           $exe = "handraw-windows-${{ matrix.arch }}.exe"
           $zip = "handraw-windows-${{ matrix.arch }}.zip"
           go build -trimpath -ldflags "-H windowsgui -X main.Version=$ver -X github.com/yang0/handraw-client/internal/updater.PublicKey=$env:PUB" -o $exe ./cmd/handraw
-      - name: Sign Windows binary (optional Authenticode)
+      - name: Upload unsigned Windows binary for SignPath
+        if: ${{ secrets.SIGNPATH_API_TOKEN != '' && (vars.SIGNPATH_ORGANIZATION_ID != '' || secrets.SIGNPATH_ORGANIZATION_ID != '') }}
+        id: upload-unsigned
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-unsigned-${{ matrix.arch }}
+          path: handraw-windows-${{ matrix.arch }}.exe
+      - name: Sign Windows binary via SignPath Foundation
+        if: ${{ secrets.SIGNPATH_API_TOKEN != '' && (vars.SIGNPATH_ORGANIZATION_ID != '' || secrets.SIGNPATH_ORGANIZATION_ID != '') }}
+        id: signpath
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID || secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'handraw-client' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG || 'release-signing' }}
+          github-artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed-win-${{ matrix.arch }}
+      - name: Apply SignPath-signed Windows binary
+        if: ${{ steps.signpath.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          $exe = "handraw-windows-${{ matrix.arch }}.exe"
+          $signed = Get-ChildItem -Path "signed-win-${{ matrix.arch }}" -Filter "*.exe" -Recurse | Select-Object -First 1
+          if (-not $signed) { throw "No signed .exe returned by SignPath" }
+          Copy-Item -Force $signed.FullName $exe
+          $sig = Get-AuthenticodeSignature $exe
+          if ($sig.Status -ne 'Valid') { throw "Unexpected Authenticode status after SignPath: $($sig.Status)" }
+      - name: Sign Windows binary (optional Authenticode fallback)
+        if: ${{ steps.signpath.outcome != 'success' }}
         shell: pwsh
         env:
           PFX_B64: ${{ secrets.WINDOWS_SIGN_PFX_BASE64 }}
