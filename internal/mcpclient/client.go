@@ -339,6 +339,7 @@ func startStdioSession(ctx context.Context, cfg ServerConfig) (*stdioSession, er
 	}
 	cmd := exec.CommandContext(ctx, bin, cfg.Args...)
 	configureCommand(cmd)
+	cmd.WaitDelay = 3 * time.Second
 	env := os.Environ()
 	for k, v := range cfg.Env {
 		if strings.TrimSpace(k) != "" {

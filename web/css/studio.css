@@ -1925,6 +1925,8 @@ dialog.modal-picker .modal-body {
   gap: 4px;
   padding-left: 12px;
   border-left: 2px solid var(--line);
+  box-sizing: border-box;
+  width: 100%;
   min-width: 0;
   max-width: 100%;
 }

@@ -457,6 +457,7 @@ func (s *Server) localToolRunCommand(ctx context.Context, vaultDir, command stri
 		cmd = exec.CommandContext(runCtx, "sh", "-c", cmdText)
 	}
 	hideSubprocessWindow(cmd)
+	configureCommandProcessTree(cmd)
 	if strings.TrimSpace(vaultDir) != "" {
 		if info, err := os.Stat(vaultDir); err == nil && info.IsDir() {
 			cmd.Dir = vaultDir
@@ -475,19 +476,31 @@ func (s *Server) localToolRunCommand(ctx context.Context, vaultDir, command stri
 
 	err := cmd.Run()
 	exitCode := 0
+	waitDelayDetached := false
 	if err != nil {
 		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
-			return fmt.Sprintf("命令执行超时（>%ds）\nstdout:\n%s\nstderr:\n%s", timeoutSec, stdout.String(), stderr.String()), -1, fmt.Errorf("命令执行超时（%ds）", timeoutSec)
+			return fmt.Sprintf("命令执行超时（>%ds，已终止子进程树）\nstdout:\n%s\nstderr:\n%s", timeoutSec, stdout.String(), stderr.String()), -1, fmt.Errorf("命令执行超时（%ds）", timeoutSec)
 		}
-		var ee *exec.ExitError
-		if errors.As(err, &ee) {
-			exitCode = ee.ExitCode()
+		if errors.Is(runCtx.Err(), context.Canceled) {
+			return "命令已取消", -1, runCtx.Err()
+		}
+		if errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 0 {
+			// Main process exited 0, only a detached background child kept stdout/stderr open (#447).
+			waitDelayDetached = true
 		} else {
-			return "", -1, err
+			var ee *exec.ExitError
+			if errors.As(err, &ee) {
+				exitCode = ee.ExitCode()
+			} else {
+				return "", -1, err
+			}
 		}
 	}
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("exitCode: %d", exitCode))
+	if waitDelayDetached {
+		sb.WriteString(" (后台常驻子进程仍持有输出管道，已自动截断等待)")
+	}
 	if out := stdout.String(); out != "" {
 		sb.WriteString("\nstdout:\n")
 		sb.WriteString(out)
@@ -517,7 +530,8 @@ func buildArticleHarnessToolsGuide(toolMode, vaultDir string) string {
 	if strings.TrimSpace(dataDir) != "" {
 		sb.WriteString("- 当前客户端数据目录：" + strings.TrimSpace(dataDir) + "（配置文件 settings.json，全局 Skill 目录 skills/，内置插件目录 plugins/）。\n")
 	}
-	sb.WriteString("- MCP 支持：手绘风客户端原生支持 MCP 服务管理（「设置 → MCP 服务」）。当用户要求将某工具的 MCP 配置进“当前客户端”时，**直接调用内置工具 `configure_mcp`**（会自动保存进内存与 settings.json 并立即做连通测试，无需重启、无需手工写临时脚本或修改 Cursor/Codex 配置）。\n\n")
+	sb.WriteString("- MCP 支持：手绘风客户端原生支持 MCP 服务管理（「设置 → MCP 服务」）。当用户要求将某工具的 MCP 配置进“当前客户端”时，**直接调用内置工具 `configure_mcp`**（会自动保存进内存与 settings.json 并立即做连通测试，无需重启、无需手工写临时脚本或修改 Cursor/Codex 配置）。\n")
+	sb.WriteString("- 工具优先原则：如果下方已启用的 MCP 服务已经直接提供了目标能力（例如 `handraw-mark` 已原生提供窗口/网页截图标注、连拍分镜、导出等工具），**必须优先直接调用对应的 MCP 工具**，不要绕路自己编写临时 Chrome/CDP/Playwright/Node 截图脚本！\n\n")
 	sb.WriteString(`【可用工具（外部检索 + 本地文章库工具；单次或批量输出 JSON 即可触发）】
 当你需要查询外部资料、读取/检索本地文章库文件，或在授权范围内写入文件/运行本地命令行工具时，请只输出一个工具调用 JSON（单次或 {"toolCalls":[...]} 批量均可），系统会立即执行并把真实结果交还给你继续完成任务：
 - 搜索外部网页资料：{"tool": "web_search", "query": "搜索关键词"}
