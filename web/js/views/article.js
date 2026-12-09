@@ -3860,6 +3860,11 @@ export async function renderArticle(root, ctx, params = {}) {
     }
 
     copilotFeed.scrollTop = copilotFeed.scrollHeight;
+    requestAnimationFrame(() => {
+      if (copilotFeed.isConnected) {
+        copilotFeed.scrollTop = copilotFeed.scrollHeight;
+      }
+    });
   }
 
   function replaceSelectionInContent(fullContent, selObj, replacement) {
