@@ -113,6 +113,8 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/article/import", s.h(s.articleImport))
 	m.HandleFunc("POST /api/article/export", s.h(s.articleExport))
 	m.HandleFunc("GET /api/article/vault/tree", s.h(s.articleVaultTree))
+	m.HandleFunc("GET /api/article/vault/rules", s.h(s.articleVaultRules))
+	m.HandleFunc("POST /api/article/vault/init-agents", s.h(s.articleVaultInitAgents))
 	m.HandleFunc("POST /api/article/vault/root", s.h(s.articleVaultSetRoot))
 	m.HandleFunc("POST /api/article/vault/vaults", s.h(s.articleVaultAdd))
 	m.HandleFunc("DELETE /api/article/vault/vaults", s.h(s.articleVaultRemove))

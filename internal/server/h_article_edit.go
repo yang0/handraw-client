@@ -17,8 +17,11 @@ type articleEditHistoryTurn struct {
 type articleEditRequest struct {
 	Title           string                   `json:"title"`
 	Content         string                   `json:"content"`
+	ActiveFile      string                   `json:"activeFile,omitempty"`      // vault-relative path of active file for scoped AGENTS.md (#420)
+	ContextPaths    []string                 `json:"contextPaths,omitempty"`    // @-referenced vault files/folders (#420)
+	IgnoreRules     bool                     `json:"ignoreRules,omitempty"`     // temporarily mute AGENTS.md rules (#420)
 	Instruction     string                   `json:"instruction"`
-	Mode            string                   `json:"mode"`                      // "edit" (default) | "advise" | "write"
+	Mode            string                   `json:"mode"`                      // "auto" | "edit" (default) | "advise" | "write"
 	WriteGenre      string                   `json:"writeGenre,omitempty"`      // auto | wechat | xhs | essay | tutorial | story
 	WriteLength     string                   `json:"writeLength,omitempty"`     // auto | short | medium | long
 	OutlineOnly     bool                     `json:"outlineOnly,omitempty"`     // true -> plan outline first (returns mode="outline")
@@ -148,17 +151,32 @@ func (s *Server) articleEdit(w http.ResponseWriter, r *http.Request) (any, error
 	selection := strings.ReplaceAll(strings.TrimSpace(req.Selection), "\r\n", "\n")
 	mode := strings.ToLower(strings.TrimSpace(req.Mode))
 	switch mode {
-	case "advise", "write":
+	case "auto", "advise", "write", "edit":
 	default:
 		mode = "edit"
 	}
-	// Smart fallback (#419): when the current article has no body content yet and no selection is active,
-	// seamlessly treat "edit" as 0->1 article drafting so users never hit a dead-end error wall.
-	if mode == "edit" && selection == "" && isBlankArticleContent(content) {
+	// Smart routing (#419, #420):
+	// - OutlineOnly always enters outline planning under "write".
+	// - Empty / heading-only doc in "edit" or "auto" (without selection) seamlessly drafts 0->1.
+	if req.OutlineOnly && selection == "" && mode != "advise" {
+		mode = "write"
+	} else if (mode == "edit" || mode == "auto") && selection == "" && isBlankArticleContent(content) {
 		mode = "write"
 	}
 
-	allSkills, _ := s.skillsManager().List()
+	// Discover active vault workspace rules (AGENTS.md / AGENTS.override.md / CLAUDE.md),
+	// project-local skills (.agents/skills/*), and @-referenced vault context (#420).
+	vaultDir, _ := s.activeArticleVaultDir()
+	ws := discoverArticleWorkspaceRules(vaultDir, req.ActiveFile)
+	loadedRules := ws.Rules
+	if req.IgnoreRules {
+		loadedRules = nil
+	}
+	rulesBlock := buildWorkspaceRulesPromptBlock(loadedRules)
+	contextRefs := resolveArticleContextRefs(vaultDir, req.ContextPaths)
+
+	globalSkills, _ := s.skillsManager().List()
+	allSkills := mergeGlobalAndLocalSkills(globalSkills, ws.LocalSkills)
 	activeSkills, _, cleanedInstruction := resolveActiveSkills(allSkills, req.SkillIDs, instruction)
 	if strings.TrimSpace(cleanedInstruction) == "" {
 		if mode == "advise" {
@@ -180,16 +198,54 @@ func (s *Server) articleEdit(w http.ResponseWriter, r *http.Request) (any, error
 		}
 	}
 
+	localSkillByID := map[string]vaultLocalSkill{}
+	for _, ls := range ws.LocalSkills {
+		localSkillByID[ls.ID] = ls
+	}
 	usedSkills := make([]map[string]string, 0, len(activeSkills))
-	activeIDs := make([]string, 0, len(activeSkills))
+	activeGlobalIDs := make([]string, 0, len(activeSkills))
+	var localSkillBuf strings.Builder
 	for _, sk := range activeSkills {
 		usedSkills = append(usedSkills, map[string]string{"id": sk.ID, "name": sk.Name})
-		activeIDs = append(activeIDs, sk.ID)
+		if ls, isLocal := localSkillByID[sk.ID]; isLocal {
+			localSkillBuf.WriteString("\n\n<skill id=\"" + ls.ID + "\" name=\"" + ls.Name + "\" scope=\"workspace\">\n")
+			localSkillBuf.WriteString(ls.Body)
+			localSkillBuf.WriteString("\n</skill>")
+		} else {
+			activeGlobalIDs = append(activeGlobalIDs, sk.ID)
+		}
+	}
+	localSkillSuffix := localSkillBuf.String()
+	activeIDs := activeGlobalIDs
+
+	decorateSys := func(base string) string {
+		out := strings.TrimSpace(base)
+		if rulesBlock != "" {
+			out += "\n\n" + rulesBlock
+		}
+		if localSkillSuffix != "" {
+			out += "\n\n请同时遵循以下当前文章库内置的 Skill 规范：" + localSkillSuffix
+		}
+		return out
 	}
 
-	// 0. 0->1 New Article Writing & Outline Planning mode (#419):
+	attachWorkspaceMeta := func(m map[string]any) map[string]any {
+		if len(loadedRules) > 0 {
+			m["loadedRules"] = loadedRules
+		}
+		if len(contextRefs) > 0 {
+			usedCtx := make([]map[string]any, 0, len(contextRefs))
+			for _, ref := range contextRefs {
+				usedCtx = append(usedCtx, map[string]any{"path": ref.Path, "kind": ref.Kind, "chars": ref.Chars})
+			}
+			m["usedContext"] = usedCtx
+		}
+		return m
+	}
+
+	// 0. 0->1 New Article Writing & Outline Planning mode (#419, #420):
 	// Supports both outline-first brainstorming (mode="outline") and full Markdown drafting (mode="write"),
-	// with optional genre/length guidance, multi-turn iteration, active Skills, and opt-in reference to current doc.
+	// with optional genre/length guidance, multi-turn iteration, active Skills, AGENTS.md rules, and @ context refs.
 	if mode == "write" {
 		genreDesc := describeWriteGenre(req.WriteGenre)
 		lengthDesc := describeWriteLength(req.WriteLength)
@@ -211,6 +267,10 @@ func (s *Server) articleEdit(w http.ResponseWriter, r *http.Request) (any, error
 				userMsg.WriteString(lengthDesc)
 			}
 		}
+		if len(ws.Dirs) > 0 {
+			userMsg.WriteString("\n\n【当前文章库目录（供建议保存路径参考）】\n")
+			userMsg.WriteString(strings.Join(ws.Dirs, "、"))
+		}
 		if title != "" && isBlankArticleContent(content) {
 			userMsg.WriteString("\n\n【草稿预拟标题（可沿用或优化）】\n")
 			userMsg.WriteString(title)
@@ -228,15 +288,16 @@ func (s *Server) articleEdit(w http.ResponseWriter, r *http.Request) (any, error
 			userMsg.WriteString("\n")
 			userMsg.WriteString(refText)
 		}
+		appendContextRefsToUserMsg(&userMsg, contextRefs)
 
 		msgs := appendArticleHistory(nil, req.History)
 		msgs = append(msgs, providers.ChatMessage{Role: "user", Content: userMsg.String()})
 
 		if req.OutlineOnly {
-			sysPrompt := strings.TrimSpace(`你是资深中文内容策划与主编，擅长从 0 到 1 帮创作者梳理选题角度与清晰的文章大纲。
+			sysPrompt := decorateSys(`你是资深中文内容策划与主编，擅长从 0 到 1 帮创作者梳理选题角度与清晰的文章大纲。
 
 规则：
-1. 紧扣用户的【创作需求】（以及已启用的 Skill 规范、写作规格、历史讨论），快速给出可直接落笔的结构化大纲。
+1. 紧扣用户的【创作需求】（以及项目目录 AGENTS.md 规则、已启用的 Skill 规范、写作规格、@参考素材与历史讨论），快速给出可直接落笔的结构化大纲。
 2. 输出清晰易读的 Markdown（不要包裹 JSON），建议包含：
    - ### 备选标题（2~3 个不同切入角度，自然不标题党）
    - ### 核心观点与读者定位（1~2 句话说清写给谁、核心立意是什么）
@@ -254,6 +315,7 @@ func (s *Server) articleEdit(w http.ResponseWriter, r *http.Request) (any, error
 				JSONMode:   false,
 				MaxTokens:  4096,
 				SessionKey: writeSessionKey,
+				WorkDir:    vaultDir,
 			})
 			if err != nil {
 				return nil, err
@@ -262,18 +324,18 @@ func (s *Server) articleEdit(w http.ResponseWriter, r *http.Request) (any, error
 			if reply == "" {
 				return nil, bad("AI 返回的大纲为空，请重试或换个文本模型")
 			}
-			return attachChatMeta(map[string]any{
+			return attachChatMeta(attachWorkspaceMeta(map[string]any{
 				"ok":             true,
 				"mode":           "outline",
 				"reply":          reply,
 				"suggestedTitle": extractSuggestedTitleFromOutline(reply, title),
 				"usedSkills":     usedSkills,
-			}, chatRes), nil
+			}), chatRes), nil
 		}
 
-		sysPrompt := strings.TrimSpace(`你是优秀的中文原创作者与内容编辑，擅长从 0 到 1 撰写结构清晰、有真细节、像真人自然表达的完整 Markdown 文章。
+		sysPrompt := decorateSys(`你是优秀的中文原创作者与内容编辑，擅长从 0 到 1 撰写结构清晰、有真细节、像真人自然表达的完整 Markdown 文章。
 
-请根据【创作需求】（以及已启用的 Skill 规范、写作规格、历史讨论中的大纲或初稿反馈）完成创作，并严格只输出一个 JSON 对象，不要包含额外解释：
+请根据【创作需求】（以及项目目录 AGENTS.md 规则、已启用的 Skill 规范、写作规格、@参考素材与历史讨论中的大纲或初稿反馈）完成创作，并严格只输出一个 JSON 对象，不要包含额外解释：
 
 A. 如果用户只是打招呼、闲聊或纯提问（并未要求成稿或改稿），请返回：
 {
@@ -284,6 +346,7 @@ A. 如果用户只是打招呼、闲聊或纯提问（并未要求成稿或改�
 B. 正常成稿或基于历史大纲/初稿继续迭代时，请返回完整新稿：
 {
   "title": "精准有吸引力的文章主标题（不要带 # 号或多余书名号）",
+  "suggestedPath": "可选：贴合文章库已有目录与 AGENTS.md 归档约定的相对路径（如 公众号/文章标题.md，无合适子目录时直接写 文章标题.md）",
   "content": "完整可直接发布的 Markdown 正文（首行用 # 主标题，合理使用 ## 小标题、自然段落、具体细节与必要列表；严禁出现“好的，以下为您撰写…”等元话术）",
   "summary": "1~2 句话概括这篇新稿的切入角度与结构亮点（若是迭代修改则说明本轮调整点）"
 }
@@ -303,6 +366,7 @@ B. 正常成稿或基于历史大纲/初稿继续迭代时，请返回完整新�
 			JSONMode:   true,
 			MaxTokens:  8192,
 			SessionKey: writeSessionKey,
+			WorkDir:    vaultDir,
 		})
 		if err != nil {
 			return nil, err
@@ -315,12 +379,12 @@ B. 正常成稿或基于历史大纲/初稿继续迭代时，请返回完整新�
 		}
 		parsed := parseArticleEditSmartOutput(rawReply, fallbackTitle, "")
 		if parsed.noEdit && strings.TrimSpace(parsed.reply) != "" {
-			return attachChatMeta(map[string]any{
+			return attachChatMeta(attachWorkspaceMeta(map[string]any{
 				"ok":         true,
 				"mode":       "advise",
 				"reply":      strings.TrimSpace(parsed.reply),
 				"usedSkills": usedSkills,
-			}, chatRes), nil
+			}), chatRes), nil
 		}
 		if strings.TrimSpace(parsed.content) == "" {
 			return nil, bad("AI 返回的新稿内容为空，请重试或换个文本模型")
@@ -333,14 +397,18 @@ B. 正常成稿或基于历史大纲/初稿继续迭代时，请返回完整新�
 		if sum == "" || sum == "已完成文章修改" {
 			sum = "已完成新文章初稿"
 		}
-		return attachChatMeta(map[string]any{
+		resp := map[string]any{
 			"ok":         true,
 			"mode":       "write",
 			"title":      cleanTitle,
 			"content":    parsed.content,
 			"summary":    sum,
 			"usedSkills": usedSkills,
-		}, chatRes), nil
+		}
+		if sp := sanitizeSuggestedArticlePath(parsed.suggestedPath, cleanTitle); sp != "" {
+			resp["suggestedPath"] = sp
+		}
+		return attachChatMeta(attachWorkspaceMeta(resp), chatRes), nil
 	}
 
 	// 1. Ask AI / Q&A & Consultation mode (#148):
@@ -382,6 +450,7 @@ B. 正常成稿或基于历史大纲/初稿继续迭代时，请返回完整新�
 					userMsg.WriteString(afterCtx)
 				}
 			}
+			appendContextRefsToUserMsg(&userMsg, contextRefs)
 			// Isolate selection Q&A from prior full-article history & warm full-article harness sessions (#148).
 			msgs = []providers.ChatMessage{{Role: "user", Content: userMsg.String()}}
 			sessionKey = ""
@@ -404,6 +473,7 @@ B. 正常成稿或基于历史大纲/初稿继续迭代时，请返回完整新�
 				userMsg.WriteString("\n\n【当前文章正文（仅当问题涉及本文或用户明确要求诊断/起标题时参考；若用户只是问通用知识或概念问题，请直接回答问题本身，不要擅自诊断文章）】\n")
 				userMsg.WriteString(content)
 			}
+			appendContextRefsToUserMsg(&userMsg, contextRefs)
 			msgs = appendArticleHistory(nil, req.History)
 			msgs = append(msgs, providers.ChatMessage{Role: "user", Content: userMsg.String()})
 		}
@@ -412,11 +482,12 @@ B. 正常成稿或基于历史大纲/初稿继续迭代时，请返回完整新�
 			ModelRef:   strings.TrimSpace(req.TextModelRef),
 			Scene:      "articleEdit",
 			Capability: "text",
-			System:     sysPrompt,
+			System:     decorateSys(sysPrompt),
 			SkillIDs:   activeIDs,
 			Messages:   msgs,
 			JSONMode:   false,
 			SessionKey: sessionKey,
+			WorkDir:    vaultDir,
 		})
 		if err != nil {
 			return nil, err
@@ -425,13 +496,13 @@ B. 正常成稿或基于历史大纲/初稿继续迭代时，请返回完整新�
 		if reply == "" {
 			return nil, bad("AI 返回的回复为空，请重试或换个文本模型")
 		}
-		return attachChatMeta(map[string]any{
+		return attachChatMeta(attachWorkspaceMeta(map[string]any{
 			"ok":         true,
 			"mode":       "advise",
 			"reply":      reply,
 			"selection":  selection,
 			"usedSkills": usedSkills,
-		}, chatRes), nil
+		}), chatRes), nil
 	}
 
 	// 2. Surgical selection rewrite mode: modify ONLY the highlighted passage (#145).
@@ -470,17 +541,19 @@ B. 正常成稿或基于历史大纲/初稿继续迭代时，请返回完整新�
 
 		// Intentionally do NOT attach full-article History or warm SessionKey so the model
 		// cannot drift back into full-article rewrite mode.
+		appendContextRefsToUserMsg(&userMsg, contextRefs)
 		msgs := []providers.ChatMessage{{Role: "user", Content: userMsg.String()}}
 
 		chatRes, err := s.executeHostChatWithJSONFallback(r.Context(), hostChatRequest{
 			ModelRef:   strings.TrimSpace(req.TextModelRef),
 			Scene:      "articleEdit",
 			Capability: "text",
-			System:     sysPrompt,
+			System:     decorateSys(sysPrompt),
 			SkillIDs:   activeIDs,
 			Messages:   msgs,
 			JSONMode:   true,
 			SessionKey: "",
+			WorkDir:    vaultDir,
 		})
 		if err != nil {
 			return nil, err
@@ -490,30 +563,31 @@ B. 正常成稿或基于历史大纲/初稿继续迭代时，请返回完整新�
 		if strings.TrimSpace(replacement) == "" {
 			return nil, bad("AI 返回的局部改写结果为空，请重试或换个文本模型")
 		}
-		return attachChatMeta(map[string]any{
+		return attachChatMeta(attachWorkspaceMeta(map[string]any{
 			"ok":          true,
 			"mode":        "selection",
 			"selection":   selection,
 			"replacement": replacement,
 			"summary":     summary,
 			"usedSkills":  usedSkills,
-		}, chatRes), nil
+		}), chatRes), nil
 	}
 
-	// 3. Smart article edit mode:
-	// - Pure greeting/question -> fast conversational {"noEdit": true, "reply": "..."}
+	// 3. Smart Harness / Article Edit mode (#420):
+	// - Pure greeting/question/diagnosis -> {"noEdit": true, "reply": "..."}
 	// - Targeted edits -> fast incremental {"patches": [{"find": "...", "replace": "..."}]}
 	// - Major rewrite -> {"title": "...", "content": "...", "summary": "..."}
-	sysPrompt := strings.TrimSpace(`你是专业中文文章编辑与润色助手。请根据【用户要求】（以及启用的 Skill 规范）处理提供的 Markdown 文章，并严格只输出一个 JSON 对象，不要包含额外解释。
+	// - In mode="auto": user asking to create a brand-new article -> {"action": "create", "suggestedPath": "...", "title": "...", "content": "...", "summary": "..."}
+	baseSysPrompt := `你是专业中文文章编辑与写作 Harness 助手。请根据【用户要求】（以及项目目录 AGENTS.md 规则、启用的 Skill 规范与 @参考上下文）处理任务，并严格只输出一个 JSON 对象，不要包含额外解释。
 
 根据用户意图选择最轻量的返回格式：
-A. 如果用户只是打招呼（如「你好」）、测试连通性或纯提问咨询，并未要求修改文章，请直接返回：
+A. 如果用户只是打招呼（如「你好」）、提问咨询、查概念、要标题灵感或只要求诊断不改稿，请直接返回：
 {
   "noEdit": true,
-  "reply": "简短自然的中文回复"
+  "reply": "清晰自然的中文 Markdown 回复"
 }
 
-B. 如果只需局部修改文章中的若干句子或段落（推荐，速度最快），请使用增量替换补丁（find 必须是原文中精确存在的连续片段）：
+B. 如果只需局部修改当前文章中的若干句子或段落（推荐，速度最快），请使用增量替换补丁（find 必须是原文中精确存在的连续片段）：
 {
   "title": "修改后的主标题（不变可省略）",
   "patches": [
@@ -522,18 +596,34 @@ B. 如果只需局部修改文章中的若干句子或段落（推荐，速度�
   "summary": "1~2 句话概括修改点"
 }
 
-C. 如果需要对全文结构大幅重写或通篇润色，请返回完整正文：
+C. 如果需要对当前文章全文结构大幅重写或通篇润色，请返回完整正文：
 {
   "title": "修改后的主标题（如无需修改则保持原标题）",
   "content": "修改后的完整 Markdown 正文",
   "summary": "1~2 句话简洁概括本次做了哪些修改"
-}
+}`
+	if mode == "auto" {
+		baseSysPrompt += `
 
-要求：忠实保留原文核心事实、数据、专有名词与已有配图链接（如 ![...](assets/...)），除非用户明确要求删改。`)
+D. 如果用户明确要求另写一篇**全新文章**（例如「帮我写一篇关于……的新文章」「参考 @某笔记 写一篇新稿」「基于当前文章另写一篇小红书版」），严禁改写当前文章，请返回：
+{
+  "action": "create",
+  "suggestedPath": "可选：贴合文章库目录与 AGENTS.md 约定的相对保存路径（如 公众号/文章标题.md）",
+  "title": "新文章主标题（不要带 # 号）",
+  "content": "完整可直接发布的 Markdown 新文章正文（首行用 # 主标题）",
+  "summary": "1~2 句话说明新稿切入角度与结构亮点"
+}`
+	}
+	baseSysPrompt += "\n\n要求：修改当前文章时忠实保留原文核心事实、数据、专有名词与已有配图链接（如 ![...](assets/...)），除非用户明确要求删改。"
+	sysPrompt := decorateSys(baseSysPrompt)
 
 	var userMsg strings.Builder
 	userMsg.WriteString("【用户要求】\n")
 	userMsg.WriteString(cleanedInstruction)
+	if mode == "auto" && len(ws.Dirs) > 0 {
+		userMsg.WriteString("\n\n【当前文章库目录（仅在新建文章时用于建议路径）】\n")
+		userMsg.WriteString(strings.Join(ws.Dirs, "、"))
+	}
 	userMsg.WriteString("\n\n【当前标题】\n")
 	if title != "" {
 		userMsg.WriteString(title)
@@ -542,6 +632,7 @@ C. 如果需要对全文结构大幅重写或通篇润色，请返回完整正�
 	}
 	userMsg.WriteString("\n\n【当前 Markdown 正文】\n")
 	userMsg.WriteString(content)
+	appendContextRefsToUserMsg(&userMsg, contextRefs)
 
 	msgs := appendArticleHistory(nil, req.History)
 	msgs = append(msgs, providers.ChatMessage{Role: "user", Content: userMsg.String()})
@@ -554,7 +645,9 @@ C. 如果需要对全文结构大幅重写或通篇润色，请返回完整正�
 		SkillIDs:   activeIDs,
 		Messages:   msgs,
 		JSONMode:   true,
+		MaxTokens:  8192,
 		SessionKey: strings.TrimSpace(req.SessionKey),
+		WorkDir:    vaultDir,
 	})
 	if err != nil {
 		return nil, err
@@ -563,25 +656,47 @@ C. 如果需要对全文结构大幅重写或通篇润色，请返回完整正�
 	rawReply, _ := chatRes["text"].(string)
 	parsed := parseArticleEditSmartOutput(rawReply, title, content)
 	if parsed.noEdit && strings.TrimSpace(parsed.reply) != "" {
-		return attachChatMeta(map[string]any{
+		return attachChatMeta(attachWorkspaceMeta(map[string]any{
 			"ok":         true,
 			"mode":       "advise",
 			"reply":      strings.TrimSpace(parsed.reply),
 			"usedSkills": usedSkills,
-		}, chatRes), nil
+		}), chatRes), nil
+	}
+	if mode == "auto" && strings.EqualFold(parsed.action, "create") && strings.TrimSpace(parsed.content) != "" {
+		cleanTitle := strings.TrimSpace(strings.TrimLeft(parsed.title, "# \t"))
+		if cleanTitle == "" {
+			cleanTitle = extractMarkdownTitle(parsed.content, "未命名新文章.md")
+		}
+		sum := strings.TrimSpace(parsed.summary)
+		if sum == "" || sum == "已完成文章修改" {
+			sum = "已完成新文章初稿"
+		}
+		resp := map[string]any{
+			"ok":         true,
+			"mode":       "write",
+			"title":      cleanTitle,
+			"content":    parsed.content,
+			"summary":    sum,
+			"usedSkills": usedSkills,
+		}
+		if sp := sanitizeSuggestedArticlePath(parsed.suggestedPath, cleanTitle); sp != "" {
+			resp["suggestedPath"] = sp
+		}
+		return attachChatMeta(attachWorkspaceMeta(resp), chatRes), nil
 	}
 	if strings.TrimSpace(parsed.content) == "" {
 		return nil, bad("AI 返回的修改结果为空，请重试或换个文本模型")
 	}
 
-	return attachChatMeta(map[string]any{
+	return attachChatMeta(attachWorkspaceMeta(map[string]any{
 		"ok":         true,
 		"mode":       "edit",
 		"title":      parsed.title,
 		"content":    parsed.content,
 		"summary":    parsed.summary,
 		"usedSkills": usedSkills,
-	}, chatRes), nil
+	}), chatRes), nil
 }
 
 func asString(v any) string {
@@ -812,11 +927,13 @@ func parseArticleSelectionOutput(raw, selection, beforeCtx, afterCtx string) (re
 }
 
 type articleEditSmartResult struct {
-	noEdit  bool
-	reply   string
-	title   string
-	content string
-	summary string
+	action        string // "" | "reply" | "edit" | "create"
+	noEdit        bool
+	reply         string
+	title         string
+	suggestedPath string
+	content       string
+	summary       string
 }
 
 type articleEditPatch struct {
@@ -831,20 +948,23 @@ func parseArticleEditSmartOutput(raw, fallbackTitle, originalContent string) art
 	}
 	candidate := stripJSONCandidate(trimmed)
 	var parsed struct {
-		NoEdit  bool               `json:"noEdit"`
-		Reply   string             `json:"reply"`
-		Title   string             `json:"title"`
-		Content string             `json:"content"`
-		Patches []articleEditPatch `json:"patches"`
-		Summary string             `json:"summary"`
+		Action        string             `json:"action"`
+		NoEdit        bool               `json:"noEdit"`
+		Reply         string             `json:"reply"`
+		Title         string             `json:"title"`
+		SuggestedPath string             `json:"suggestedPath"`
+		Content       string             `json:"content"`
+		Patches       []articleEditPatch `json:"patches"`
+		Summary       string             `json:"summary"`
 	}
 	if json.Unmarshal([]byte(candidate), &parsed) == nil {
-		if parsed.NoEdit && strings.TrimSpace(parsed.Reply) != "" {
-			return articleEditSmartResult{noEdit: true, reply: strings.TrimSpace(parsed.Reply)}
+		act := strings.ToLower(strings.TrimSpace(parsed.Action))
+		if (parsed.NoEdit || act == "reply") && strings.TrimSpace(parsed.Reply) != "" {
+			return articleEditSmartResult{action: "reply", noEdit: true, reply: strings.TrimSpace(parsed.Reply)}
 		}
 		t := firstStr(strings.TrimSpace(parsed.Title), fallbackTitle)
 		sum := firstStr(strings.TrimSpace(parsed.Summary), "已完成文章修改")
-		if len(parsed.Patches) > 0 && strings.TrimSpace(originalContent) != "" {
+		if act != "create" && len(parsed.Patches) > 0 && strings.TrimSpace(originalContent) != "" {
 			next := strings.ReplaceAll(originalContent, "\r\n", "\n")
 			applied := 0
 			for _, pt := range parsed.Patches {
@@ -859,18 +979,20 @@ func parseArticleEditSmartOutput(raw, fallbackTitle, originalContent string) art
 				}
 			}
 			if applied > 0 {
-				return articleEditSmartResult{title: t, content: next, summary: sum}
+				return articleEditSmartResult{action: "edit", title: t, content: next, summary: sum}
 			}
 		}
 		if strings.TrimSpace(parsed.Content) != "" {
 			return articleEditSmartResult{
-				title:   t,
-				content: strings.ReplaceAll(parsed.Content, "\r\n", "\n"),
-				summary: sum,
+				action:        act,
+				title:         t,
+				suggestedPath: strings.TrimSpace(parsed.SuggestedPath),
+				content:       strings.ReplaceAll(parsed.Content, "\r\n", "\n"),
+				summary:       sum,
 			}
 		}
 		if strings.TrimSpace(parsed.Reply) != "" {
-			return articleEditSmartResult{noEdit: true, reply: strings.TrimSpace(parsed.Reply)}
+			return articleEditSmartResult{action: "reply", noEdit: true, reply: strings.TrimSpace(parsed.Reply)}
 		}
 	}
 	t, c, s := parseArticleEditOutput(raw, fallbackTitle)

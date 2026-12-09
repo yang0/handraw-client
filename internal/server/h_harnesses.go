@@ -34,19 +34,24 @@ func isKnownHarnessScene(k string) bool {
 }
 
 func (s *Server) callHarnessText(ctx context.Context, route aiRoute, msgs []providers.ChatMessage, jsonMode bool, sessionKey ...string) (harnesses.ChatResult, error) {
-	hMsgs := make([]harnesses.Message, 0, len(msgs))
-	for _, m := range msgs {
-		hMsgs = append(hMsgs, harnesses.Message{Role: m.Role, Content: m.Content})
-	}
 	sk := ""
 	if len(sessionKey) > 0 {
 		sk = strings.TrimSpace(sessionKey[0])
+	}
+	return s.callHarnessTextWithWorkDir(ctx, route, msgs, jsonMode, sk, "")
+}
+
+func (s *Server) callHarnessTextWithWorkDir(ctx context.Context, route aiRoute, msgs []providers.ChatMessage, jsonMode bool, sessionKey, workDir string) (harnesses.ChatResult, error) {
+	hMsgs := make([]harnesses.Message, 0, len(msgs))
+	for _, m := range msgs {
+		hMsgs = append(hMsgs, harnesses.Message{Role: m.Role, Content: m.Content})
 	}
 	return harnesses.Chat(ctx, route.Harness, harnesses.ChatRequest{
 		Messages:   hMsgs,
 		JSONMode:   jsonMode,
 		Model:      route.HarnessSubModel,
-		SessionKey: sk,
+		SessionKey: strings.TrimSpace(sessionKey),
+		WorkDir:    strings.TrimSpace(workDir),
 	})
 }
 

@@ -61,6 +61,7 @@ type hostChatRequest struct {
 	JSONMode   bool                    `json:"jsonMode"`
 	MaxTokens  int                     `json:"maxTokens,omitempty"`
 	SessionKey string                  `json:"sessionKey,omitempty"`
+	WorkDir    string                  `json:"workDir,omitempty"` // optional workspace directory for CLI harnesses (#420)
 }
 
 func (s *Server) buildSkillSystemSuffix(skillIDs []string) (string, []map[string]string) {
@@ -152,7 +153,7 @@ func (s *Server) executeHostChat(ctx context.Context, req hostChatRequest) (map[
 	}
 
 	callHarness := func() (map[string]any, error) {
-		res, err := s.callHarnessText(ctx, route, msgs, req.JSONMode, req.SessionKey)
+		res, err := s.callHarnessTextWithWorkDir(ctx, route, msgs, req.JSONMode, req.SessionKey, req.WorkDir)
 		if err != nil {
 			return nil, err
 		}

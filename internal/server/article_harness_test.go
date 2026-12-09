@@ -1,0 +1,206 @@
+package server
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+)
+
+func TestArticleHarnessRulesContextAutoRouteAndInitAgents(t *testing.T) {
+	var mu sync.Mutex
+	var lastSys string
+	var lastUser string
+	var nextMode string // "create" | "init" | "edit"
+
+	mockText := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Messages []map[string]any `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		mu.Lock()
+		lastSys = ""
+		lastUser = ""
+		for _, m := range req.Messages {
+			role, _ := m["role"].(string)
+			content, _ := m["content"].(string)
+			if role == "system" {
+				lastSys = content
+			}
+			if role == "user" {
+				lastUser = content
+			}
+		}
+		mode := nextMode
+		mu.Unlock()
+
+		var reply string
+		switch mode {
+		case "init":
+			reply = "```markdown\n# AGENTS.md\n\n## 文风与语言习惯\n- 克制具体，避免空话。\n```"
+		case "create":
+			reply = `{"action":"create","suggestedPath":"公众号/咖啡手冲衍生篇.md","title":"咖啡手冲衍生篇","content":"# 咖啡手冲衍生篇\n\n结合访谈整理的全新文章。","summary":"基于 @素材 另起一篇新文章"}`
+		default:
+			reply = `{"title":"原文章","content":"# 原文章\n\n已按规则润色。","summary":"已润色"}`
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]any{"content": reply}}},
+		})
+	}))
+	defer mockText.Close()
+
+	srv, _ := setupTestServer(t, "")
+	h := srv.Handler()
+	rrProv := doReq(t, h, srv.Token, "POST", "/api/providers", map[string]any{
+		"id": "mockharness420", "name": "MockHarness420", "kind": "openai", "purpose": "text",
+		"baseUrl": mockText.URL + "/v1", "apiKey": "sk-h420", "enabled": true,
+		"models": []map[string]any{{"id": "h420-writer", "label": "H420 Writer"}},
+	})
+	if rrProv.Code != 200 {
+		t.Fatalf("add provider: %d %s", rrProv.Code, rrProv.Body.String())
+	}
+
+	// Build a temporary Vault with hierarchical AGENTS.md, local .agents/skills, reference notes, and outside secret.
+	parentDir := t.TempDir()
+	vaultDir := filepath.Join(parentDir, "my-articles")
+	_ = os.MkdirAll(filepath.Join(vaultDir, "公众号"), 0o755)
+	_ = os.MkdirAll(filepath.Join(vaultDir, "素材"), 0o755)
+	_ = os.MkdirAll(filepath.Join(vaultDir, ".agents", "skills", "brand-voice"), 0o755)
+
+	_ = os.WriteFile(filepath.Join(parentDir, "escape.md"), []byte("OUTSIDE_VAULT_SECRET_NEVER_READ"), 0o644)
+	_ = os.WriteFile(filepath.Join(vaultDir, "AGENTS.md"), []byte("# 全库写作总规\nROOT_RULE_MARKER：保持短句与真实细节。"), 0o644)
+	_ = os.WriteFile(filepath.Join(vaultDir, "公众号", "AGENTS.md"), []byte("# 公众号子目录规则\nSUBDIR_RULE_MARKER：开头 100 字内给出场景钩子。"), 0o644)
+	_ = os.WriteFile(filepath.Join(vaultDir, ".agents", "skills", "brand-voice", "SKILL.md"), []byte("---\nname: 品牌口吻\ndescription: 工作室专属文风\n---\nLOCAL_SKILL_MARKER：用第一人称冷静叙事。"), 0o644)
+	_ = os.WriteFile(filepath.Join(vaultDir, "素材", "访谈.md"), []byte("# 访谈记录\nAT_FILE_CONTEXT_MARKER：咖啡师强调水温 92 度最稳定。"), 0o644)
+	_ = os.WriteFile(filepath.Join(vaultDir, "公众号", "代表作1.md"), []byte("# 为什么手冲需要耐心\n\n"+strings.Repeat("这是一篇关于手冲咖啡与慢生活的真实代表作正文内容。", 8)), 0o644)
+
+	rrRoot := doReq(t, h, srv.Token, "POST", "/api/article/vault/root", map[string]any{"dir": vaultDir})
+	if rrRoot.Code != 200 {
+		t.Fatalf("set vault root failed: %d %s", rrRoot.Code, rrRoot.Body.String())
+	}
+
+	// 1. GET /api/article/vault/rules?path=公众号/草稿.md discovers root + subdir AGENTS.md & local skills.
+	rrRules := doReq(t, h, srv.Token, "GET", "/api/article/vault/rules?path=%E5%85%AC%E4%BC%97%E5%8F%B7/%E8%8D%89%E7%A8%BF.md", nil)
+	if rrRules.Code != 200 {
+		t.Fatalf("get vault rules failed: %d %s", rrRules.Code, rrRules.Body.String())
+	}
+	var rulesRes articleWorkspaceRulesResult
+	_ = json.Unmarshal(rrRules.Body.Bytes(), &rulesRes)
+	if !rulesRes.HasRootAgents || len(rulesRes.Rules) != 2 {
+		t.Fatalf("expected root + subdir AGENTS.md (2 layers), got %+v", rulesRes)
+	}
+	if rulesRes.Rules[0].Path != "AGENTS.md" || rulesRes.Rules[1].Path != "公众号/AGENTS.md" {
+		t.Fatalf("unexpected rule order: %+v", rulesRes.Rules)
+	}
+	if len(rulesRes.LocalSkills) != 1 || rulesRes.LocalSkills[0].ID != "brand-voice" {
+		t.Fatalf("expected vault-local skill brand-voice, got %+v", rulesRes.LocalSkills)
+	}
+
+	// 2. POST /api/article/edit in mode="auto" injects AGENTS.md + local skill + @context, blocks traversal, and routes action="create".
+	mu.Lock()
+	nextMode = "create"
+	mu.Unlock()
+	rrAuto := doReq(t, h, srv.Token, "POST", "/api/article/edit", map[string]any{
+		"mode":         "auto",
+		"activeFile":   "公众号/代表作1.md",
+		"title":        "为什么手冲需要耐心",
+		"content":      "# 为什么手冲需要耐心\n\n已有正文内容。",
+		"contextPaths": []string{"素材/访谈.md", "../escape.md"},
+		"skillIds":     []string{"brand-voice"},
+		"instruction":  "参考 @访谈.md 另写一篇公众号衍生新文章",
+		"textModelRef": "mockharness420:h420-writer",
+	})
+	if rrAuto.Code != 200 {
+		t.Fatalf("auto mode edit failed: %d %s", rrAuto.Code, rrAuto.Body.String())
+	}
+	mu.Lock()
+	sysSent, userSent := lastSys, lastUser
+	mu.Unlock()
+	if !strings.Contains(sysSent, "ROOT_RULE_MARKER") || !strings.Contains(sysSent, "SUBDIR_RULE_MARKER") {
+		t.Fatalf("expected both root and subdir AGENTS.md injected into system prompt, got: %s", sysSent)
+	}
+	if !strings.Contains(sysSent, "LOCAL_SKILL_MARKER") {
+		t.Fatalf("expected vault-local skill injected into system prompt, got: %s", sysSent)
+	}
+	if !strings.Contains(userSent, "AT_FILE_CONTEXT_MARKER") {
+		t.Fatalf("expected @-referenced file injected into user prompt, got: %s", userSent)
+	}
+	if strings.Contains(userSent, "OUTSIDE_VAULT_SECRET_NEVER_READ") {
+		t.Fatalf("path traversal leaked file outside vault: %s", userSent)
+	}
+	var autoRes struct {
+		Mode          string              `json:"mode"`
+		Title         string              `json:"title"`
+		SuggestedPath string              `json:"suggestedPath"`
+		LoadedRules   []workspaceRuleFile `json:"loadedRules"`
+		UsedContext   []map[string]any    `json:"usedContext"`
+	}
+	_ = json.Unmarshal(rrAuto.Body.Bytes(), &autoRes)
+	if autoRes.Mode != "write" || autoRes.SuggestedPath != "公众号/咖啡手冲衍生篇.md" || len(autoRes.LoadedRules) != 2 || len(autoRes.UsedContext) != 1 {
+		t.Fatalf("unexpected auto create response: %+v", autoRes)
+	}
+
+	// 3. ignoreRules=true cleanly mutes AGENTS.md injection.
+	mu.Lock()
+	nextMode = "edit"
+	mu.Unlock()
+	rrMuted := doReq(t, h, srv.Token, "POST", "/api/article/edit", map[string]any{
+		"mode":         "edit",
+		"activeFile":   "公众号/代表作1.md",
+		"ignoreRules":  true,
+		"title":        "原文章",
+		"content":      "# 原文章\n\n一些正文。",
+		"instruction":  "润色一下",
+		"textModelRef": "mockharness420:h420-writer",
+	})
+	if rrMuted.Code != 200 {
+		t.Fatalf("muted edit failed: %d %s", rrMuted.Code, rrMuted.Body.String())
+	}
+	mu.Lock()
+	mutedSys := lastSys
+	mu.Unlock()
+	if strings.Contains(mutedSys, "ROOT_RULE_MARKER") || strings.Contains(mutedSys, "SUBDIR_RULE_MARKER") {
+		t.Fatalf("expected ignoreRules=true to mute AGENTS.md, got: %s", mutedSys)
+	}
+
+	// 4. POST /api/article/vault/init-agents samples representative articles & returns preview without overwriting disk.
+	mu.Lock()
+	nextMode = "init"
+	mu.Unlock()
+	rrInit := doReq(t, h, srv.Token, "POST", "/api/article/vault/init-agents", map[string]any{
+		"instruction":  "偏向克制叙事风格",
+		"textModelRef": "mockharness420:h420-writer",
+	})
+	if rrInit.Code != 200 {
+		t.Fatalf("init-agents failed: %d %s", rrInit.Code, rrInit.Body.String())
+	}
+	var initRes struct {
+		Path         string   `json:"path"`
+		Content      string   `json:"content"`
+		Exists       bool     `json:"exists"`
+		SampledFiles []string `json:"sampledFiles"`
+	}
+	_ = json.Unmarshal(rrInit.Body.Bytes(), &initRes)
+	if initRes.Path != "AGENTS.md" || !initRes.Exists || len(initRes.SampledFiles) == 0 || strings.HasPrefix(initRes.Content, "```") {
+		t.Fatalf("unexpected init-agents response: %+v", initRes)
+	}
+	// Disk AGENTS.md must remain untouched until user explicitly confirms save.
+	onDisk, _ := os.ReadFile(filepath.Join(vaultDir, "AGENTS.md"))
+	if !strings.Contains(string(onDisk), "ROOT_RULE_MARKER") {
+		t.Fatalf("init-agents unexpectedly overwrote existing AGENTS.md on disk")
+	}
+
+	// 5. Fallback to CLAUDE.md when root AGENTS.md is absent.
+	claudeVault := filepath.Join(parentDir, "claude-vault")
+	_ = os.MkdirAll(claudeVault, 0o755)
+	_ = os.WriteFile(filepath.Join(claudeVault, "CLAUDE.md"), []byte("CLAUDE_FALLBACK_RULE"), 0o644)
+	claudeRules := discoverArticleWorkspaceRules(claudeVault, "")
+	if claudeRules.HasRootAgents || len(claudeRules.Rules) != 1 || claudeRules.Rules[0].Path != "CLAUDE.md" {
+		t.Fatalf("expected CLAUDE.md fallback, got %+v", claudeRules)
+	}
+}
