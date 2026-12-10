@@ -228,7 +228,6 @@ const PC_ICON_PATHS = {
   layout: '<rect x="3.2" y="4" width="5.2" height="4.8" rx="1.2"/><rect x="11.6" y="4" width="5.2" height="4.8" rx="1.2"/><rect x="11.6" y="11.2" width="5.2" height="4.8" rx="1.2"/><path d="M8.4 6.4h3.2M9.8 6.4v7.2h1.8"/>',
   help: '<circle cx="10" cy="10" r="7.2"/><path d="M8 7.8a2.1 2.1 0 0 1 4 .7c0 1.4-2 1.6-2 2.8"/><circle cx="10" cy="14" r=".7" fill="currentColor" stroke="none"/>',
   save: '<path d="M4.5 3.8h8.8l2.2 2.2v9.5a1 1 0 0 1-1 1h-10a1 1 0 0 1-1-1V4.8a1 1 0 0 1 1-1z"/><path d="M7 3.8v4h5.4v-4M6.8 16.5v-4.2h6.4v4.2"/>',
-  cloud: '<path d="M6.5 15.2h7.6a3.1 3.1 0 0 0 .5-6.1A4.3 4.3 0 0 0 6.3 8a3.2 3.2 0 0 0 .2 7.2z"/>',
   folderOpen: '<path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h3l1.4 1.6h5.6a1.5 1.5 0 0 1 1.5 1.5v1H4.8L3 14.5z"/><path d="M4.8 9.1h12.2l-1.5 5.4a1.2 1.2 0 0 1-1.2.9H3.8a.8.8 0 0 1-.8-1z"/>',
   templates: '<rect x="3.2" y="3.5" width="5.8" height="5.8" rx="1.2"/><rect x="11" y="3.5" width="5.8" height="5.8" rx="1.2"/><rect x="3.2" y="11.2" width="13.6" height="5.3" rx="1.2"/>',
 };
@@ -2078,7 +2077,7 @@ export async function renderCanvas(host, ctx, params = {}) {
   const moreBtn = el("button", {
     type: "button",
     class: "pc-ghost-btn pc-icon-only",
-    title: "更多画布操作（保存、云同步、输出目录、模板库）",
+    title: "更多画布操作（保存、AI 起名、模板库、输出目录）",
     "aria-label": "更多画布操作",
     "aria-expanded": "false",
     onClick: (e) => {
@@ -2106,11 +2105,6 @@ export async function renderCanvas(host, ctx, params = {}) {
         label: aiNamingBusy ? "AI 起名中…" : "AI 智能起名",
         disabled: aiNamingBusy,
         fn: () => { void runHeaderAINaming(); },
-      },
-      {
-        icon: "cloud",
-        label: "云端同步",
-        fn: () => { void syncCanvas(); },
       },
       { sep: true },
       {
@@ -6250,16 +6244,6 @@ export async function renderCanvas(host, ctx, params = {}) {
       void requestCanvasAIShortTitle({ targetDocId: savedId, force: false, showToast: false });
     }
     return saved;
-  }
-
-  async function syncCanvas() {
-    await saveCanvas();
-    try {
-      const res = await api("POST", "/api/canvas/sync", { id: state.docId });
-      if (res.conflicts?.length) toast("检测到云端版本冲突，请在稍后对比合并");
-      else if (res.ok) toast(`已同步画布（上传 ${res.pushed || 0} 份）`);
-      else toast(res.error || "同步未完成");
-    } catch (e) { toast(e.message); }
   }
 
   async function exportRun(format) {

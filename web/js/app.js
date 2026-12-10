@@ -208,7 +208,7 @@ async function start() {
   if (boot.token) setToken(boot.token);
 
   const settRes = await api("GET", "/api/settings").catch(() => ({ settings: {} }));
-  if (settRes.settings?.theme) setColorScheme(settRes.settings.theme);
+  setColorScheme(settRes.settings?.theme || "light");
 
   const main = document.getElementById("main");
   const sidebar = document.getElementById("sidebar");

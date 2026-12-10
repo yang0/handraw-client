@@ -3,10 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light dark">
+  <meta name="color-scheme" content="light">
   <script>
     try {
-      var s = localStorage.getItem("color-scheme");
+      var s = localStorage.getItem("color-scheme") || "light";
       if (s === "light" || s === "dark") {
         document.querySelector('meta[name="color-scheme"]').content = s;
         document.documentElement.setAttribute("data-color-scheme", s);
