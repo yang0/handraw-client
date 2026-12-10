@@ -6,7 +6,7 @@ import {
   parseChapterSeqFromSlice,
   resolveRealBibleForBook,
 } from "./canvas-novel-promo.js";
-import { openResourceDialog, randomFreeStyleCode, resourceName } from "./studio-controls.js";
+import { openResourceDialog, randomFreeStyleCode, readModelPref, resourceName, writeModelPref } from "./studio-controls.js";
 
 const ARCHITECT_PRESETS = [
   {
@@ -2102,9 +2102,12 @@ export function createCanvasArchitectController({
 
     const textPicker = createTextModelPicker(
       modRes,
-      state.assistantModelRef || modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "",
+      state.assistantModelRef || readModelPref("canvas", "text") || modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "",
       "canvas",
-      (val) => { state.assistantModelRef = val; }
+      (val) => {
+        state.assistantModelRef = val;
+        writeModelPref("canvas", "text", val);
+      }
     );
     textPicker.el.style.maxWidth = "230px";
 

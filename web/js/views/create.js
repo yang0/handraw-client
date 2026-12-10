@@ -22,11 +22,13 @@ import {
   isComicStoryboardLayout,
   isLogoLayout,
   ratioToCss,
+  readModelPref,
   resourceId,
   resourceName,
   resourcePicker,
   studioMount,
   studioSession,
+  writeModelPref,
 } from "./studio-controls.js";
 import { createStudioSidebar } from "./create-sidebar.js";
 
@@ -458,6 +460,8 @@ export async function renderCreate(root, ctx, params = {}) {
     return "官网计费";
   }
 
+  const savedImageModel = readModelPref("studio", "image");
+  const savedTextModel = readModelPref("studio", "text");
   const p = params.preset || params.recipe || {};
   const session = studioSession(host, "studio", {
     directPrompt: false,
@@ -485,8 +489,8 @@ export async function renderCreate(root, ctx, params = {}) {
     quality: "standard",
     redraw: false,
     coverVisualAnchor: readCoverAnchorPref(),
-    modelRef: modRes.defaultModel || "site:gpt-image-2.6",
-    textModelRef: modRes.sceneModels?.studioPlan || modRes.defaultTextModel || "",
+    modelRef: savedImageModel || modRes.defaultModel || "site:gpt-image-2.6",
+    textModelRef: savedTextModel || modRes.sceneModels?.studioPlan || modRes.defaultTextModel || "",
     refs: [],
     refMeta: [],
     galleryRefs: [],
@@ -1252,6 +1256,7 @@ export async function renderCreate(root, ctx, params = {}) {
 
   const textModelPicker = createTextModelPicker(modRes, state.textModelRef, "studioPlan", (nextRef) => {
     state.textModelRef = nextRef;
+    writeModelPref("studio", "text", nextRef);
     session.persist();
   }, {
     ariaLabel: "生图规划模型（网站 / 第三方接口 / 本地 AI Harness）",
@@ -1271,6 +1276,7 @@ export async function renderCreate(root, ctx, params = {}) {
   state.modelRef = modelSel.value;
   modelSel.addEventListener("change", () => {
     state.modelRef = modelSel.value;
+    writeModelPref("studio", "image", modelSel.value);
     refreshQuote();
     session.persist();
   });

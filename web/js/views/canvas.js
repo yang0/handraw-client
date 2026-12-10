@@ -28,9 +28,11 @@ import {
   openResourceDialog,
   randomFreeStyleCode,
   randomFreeStyleCodes,
+  readModelPref,
   resourceId,
   resourceName,
   studioMount,
+  writeModelPref,
 } from "./studio-controls.js";
 
 const REF_ROLES = [
@@ -1047,8 +1049,8 @@ export async function renderCanvas(host, ctx, params = {}) {
     state.copyRunningIds = new Set();
     if (!(state.selectedOrdinals instanceof Set)) state.selectedOrdinals = new Set();
     if (!(state.activeFieldTabs instanceof Map)) state.activeFieldTabs = new Map();
-    if (!state.modelRef) state.modelRef = modRes.defaultModel || "site:gpt-image-2.6";
-    if (!state.assistantModelRef) state.assistantModelRef = modRes.sceneModels?.canvas || modRes.defaultTextModel || "";
+    if (!state.modelRef) state.modelRef = readModelPref("canvas", "image") || modRes.defaultModel || "site:gpt-image-2.6";
+    if (!state.assistantModelRef) state.assistantModelRef = readModelPref("canvas", "text") || modRes.sceneModels?.canvas || modRes.defaultTextModel || "";
     // If the saved doc was deleted outside Canvas, keep the user's in-memory graph as unsaved.
     if (state.docId && !docs.some((d) => d.id === state.docId)) {
       state.docId = "";
@@ -1076,7 +1078,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       architectMessages: [],
       architectDraft: "",
       architectBusy: false,
-      modelRef: modRes.defaultModel || "site:gpt-image-2.6",
+      modelRef: readModelPref("canvas", "image") || modRes.defaultModel || "site:gpt-image-2.6",
       view: "free", // free | guided
       panX: 0,
       panY: 0,
@@ -1088,7 +1090,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       activePanel: "", // "" | "assistant" | "preview" | "history" | "batch"
       activeBatchId: "",
       assistantPrompt: "",
-      assistantModelRef: modRes.sceneModels?.canvas || modRes.defaultTextModel || "",
+      assistantModelRef: readModelPref("canvas", "text") || modRes.sceneModels?.canvas || modRes.defaultTextModel || "",
       assistantBusy: false,
       assistantRecommendedStyles: [],
       assistantRecBarDismissed: false,
@@ -4153,10 +4155,15 @@ export async function renderCanvas(host, ctx, params = {}) {
     } else if (node.type === "combine") {
       body.appendChild(buildMatchingBlock(node));
     } else if (node.type === "output") {
-      const effModel = node.modelRef || state.modelRef;
+      const effModel = node.modelRef || state.modelRef || readModelPref("canvas", "image");
       const mSel = buildGroupedModelSelect(modRes, effModel);
       mSel.style.maxWidth = "100%";
-      mSel.addEventListener("change", () => { node.modelRef = mSel.value; state.modelRef = mSel.value; recordEdit(true); });
+      mSel.addEventListener("change", () => {
+        node.modelRef = mSel.value;
+        state.modelRef = mSel.value;
+        writeModelPref("canvas", "image", mSel.value);
+        recordEdit(true);
+      });
       const repIn = el("input", { class: "input", type: "number", min: "1", max: "200", value: String(node.repeat ?? 1), style: { width: "70px" } });
       repIn.addEventListener("input", () => { node.repeat = Math.max(1, Math.min(200, Number(repIn.value) || 1)); updateStatusAndSummaries(); recordEdit(false); });
       const curRes = RESOLUTIONS.includes(node.resolution) ? node.resolution : "1k";
@@ -4290,9 +4297,14 @@ export async function renderCanvas(host, ctx, params = {}) {
 
       const textPicker = createTextModelPicker(
         modRes,
-        node.modelRef || modRes.sceneModels?.canvas || modRes.defaultTextModel || "",
+        node.modelRef || state.assistantModelRef || readModelPref("canvas", "text") || modRes.sceneModels?.canvas || modRes.defaultTextModel || "",
         "canvas",
-        (val) => { node.modelRef = val; recordEdit(false); }
+        (val) => {
+          node.modelRef = val;
+          state.assistantModelRef = val;
+          writeModelPref("canvas", "text", val);
+          recordEdit(false);
+        }
       );
       textPicker.el.style.flex = "1";
       textPicker.el.style.minWidth = "0";
@@ -4688,9 +4700,14 @@ export async function renderCanvas(host, ctx, params = {}) {
     if (!flow) return;
     const { group, refs, output } = flow;
     const exp = expandOutputNode(output);
-    const mSel = buildGroupedModelSelect(modRes, output.modelRef || state.modelRef);
+    const mSel = buildGroupedModelSelect(modRes, output.modelRef || state.modelRef || readModelPref("canvas", "image"));
     mSel.style.maxWidth = "100%";
-    mSel.addEventListener("change", () => { output.modelRef = mSel.value; state.modelRef = mSel.value; recordEdit(false); });
+    mSel.addEventListener("change", () => {
+      output.modelRef = mSel.value;
+      state.modelRef = mSel.value;
+      writeModelPref("canvas", "image", mSel.value);
+      recordEdit(false);
+    });
     const repIn = el("input", { class: "input", type: "number", min: "1", max: "200", value: String(output.repeat ?? 1), style: { width: "76px" } });
     repIn.addEventListener("input", () => { output.repeat = Math.max(1, Math.min(200, Number(repIn.value) || 1)); renderGuidedView(); });
     const curRes = RESOLUTIONS.includes(output.resolution) ? output.resolution : "1k";
@@ -4957,9 +4974,12 @@ export async function renderCanvas(host, ctx, params = {}) {
 
       const textPicker = createTextModelPicker(
         modRes,
-        state.assistantModelRef || modRes.sceneModels?.canvas || modRes.defaultTextModel || "",
+        state.assistantModelRef || readModelPref("canvas", "text") || modRes.sceneModels?.canvas || modRes.defaultTextModel || "",
         "canvas",
-        (val) => { state.assistantModelRef = val; }
+        (val) => {
+          state.assistantModelRef = val;
+          writeModelPref("canvas", "text", val);
+        }
       );
       textPicker.el.style.maxWidth = "220px";
 
@@ -6002,7 +6022,7 @@ export async function renderCanvas(host, ctx, params = {}) {
         tone: copyNode.tone || "干货种草",
         title: effectiveCopyTitle,
         requirement: copyNode.requirement || "",
-        modelRef: copyNode.modelRef || modRes.sceneModels?.canvas || modRes.defaultTextModel || "",
+        modelRef: copyNode.modelRef || state.assistantModelRef || readModelPref("canvas", "text") || modRes.sceneModels?.canvas || modRes.defaultTextModel || "",
         skillIds: Array.isArray(copyNode.skillIds) ? copyNode.skillIds : [],
         items: exp.items,
       });

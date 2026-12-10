@@ -5,7 +5,7 @@ import { preflightGeneratePermissions } from "../economy.js";
 import { openSharedSkillPickerModal } from "../skills-ui.js";
 import { extractVideoConfigFromNode } from "./canvas-novel-video.js";
 import { buildGroupedModelSelect } from "./create.js";
-import { RATIOS, isComicStoryboardLayout, openResourceDialog, randomFreeStyleCode, randomFreeStyleCodes, resourceId, resourceName } from "./studio-controls.js";
+import { RATIOS, isComicStoryboardLayout, openResourceDialog, randomFreeStyleCode, randomFreeStyleCodes, readModelPref, resourceId, resourceName, writeModelPref } from "./studio-controls.js";
 import {
   buildNovelBibleFromNode,
   normalizeNovelCharacterItem,
@@ -722,7 +722,7 @@ export function createXhsBatchController({
       narrativePov: sNode?.narrativePov || bNode?.narrativePov || "first_person",
       adaptStyle: sNode?.adaptStyle || "viral_hook",
       direction: String(sNode?.direction || "").trim(),
-      analyzeModelRef: String(sNode?.analyzeModelRef || runnerNode.copyModelRef || modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "").trim(),
+      analyzeModelRef: String(sNode?.analyzeModelRef || runnerNode.copyModelRef || state.assistantModelRef || readModelPref("canvas", "text") || modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "").trim(),
       autoCoreCharacterRefs: Boolean(overrides.autoCoreCharacterRefs ?? runnerNode.autoCoreCharacterRefs),
       assetImageModelRef: String(bNode?.imageModelRef || "").trim(),
       assetResolution: String(bNode?.resolution || runnerNode.resolution || "1k").trim(),
@@ -814,7 +814,7 @@ export function createXhsBatchController({
             platform: cNode?.platform || runnerNode.platform || "xiaohongshu",
             tone: cNode?.tone || runnerNode.tone || "悬念沉浸",
             requirement: cNode?.requirement || runnerNode.copyRequirement || "",
-            modelRef: cNode?.modelRef || runnerNode.copyModelRef || modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "",
+            modelRef: cNode?.modelRef || runnerNode.copyModelRef || state.assistantModelRef || readModelPref("canvas", "text") || modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "",
             skillIds: Array.isArray(cNode?.skillIds) && cNode.skillIds.length ? cNode.skillIds : (runnerNode.skillIds || []),
           },
           items,
@@ -865,7 +865,7 @@ export function createXhsBatchController({
           platform: cNode?.platform || runnerNode.platform || "xiaohongshu",
           tone: cNode?.tone || runnerNode.tone || persona.tone || "干货种草",
           requirement: cNode?.requirement || runnerNode.copyRequirement || "",
-          modelRef: cNode?.modelRef || runnerNode.copyModelRef || modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "",
+          modelRef: cNode?.modelRef || runnerNode.copyModelRef || state.assistantModelRef || readModelPref("canvas", "text") || modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "",
           skillIds: Array.isArray(cNode?.skillIds) && cNode.skillIds.length ? cNode.skillIds : (runnerNode.skillIds || []),
         },
         items,
@@ -1312,7 +1312,7 @@ export function createXhsBatchController({
         defaultImageCount: clampInt(node.defaultImageCount, 1, 12, 6),
         direction: node.direction || "",
         avoidTopics: append ? (node.items || []).map((it) => it.topic).filter(Boolean) : [],
-        modelRef: node.modelRef || modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "",
+        modelRef: node.modelRef || state.assistantModelRef || readModelPref("canvas", "text") || modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "",
       });
       const incoming = Array.isArray(res?.items) ? res.items : [];
       if (!incoming.length) {
@@ -2466,9 +2466,14 @@ export function createXhsBatchController({
     );
     errSel.addEventListener("change", () => { node.onError = errSel.value; recordEdit(false); });
 
-    const mSel = buildGroupedModelSelect(modRes, node.modelRef || state.modelRef || "");
+    const mSel = buildGroupedModelSelect(modRes, node.modelRef || state.modelRef || readModelPref("canvas", "image") || "");
     mSel.style.maxWidth = "100%";
-    mSel.addEventListener("change", () => { node.modelRef = mSel.value; state.modelRef = mSel.value; recordEdit(true); });
+    mSel.addEventListener("change", () => {
+      node.modelRef = mSel.value;
+      state.modelRef = mSel.value;
+      writeModelPref("canvas", "image", mSel.value);
+      recordEdit(true);
+    });
 
     const resRow = el("div", { class: "row", style: { gap: "4px", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap" } },
       el("div", { class: "row", style: { gap: "4px" } },

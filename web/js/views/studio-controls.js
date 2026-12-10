@@ -8,6 +8,35 @@ document.head.appendChild(css);
 const sessions = new Map();
 let fieldSequence = 0;
 
+const MODEL_PREF_KEYS = {
+  "studio:image": "handraw_studio_image_model",
+  "studio:text": "handraw_studio_text_model",
+  "canvas:image": "handraw_canvas_image_model",
+  "canvas:text": "handraw_canvas_text_model",
+};
+
+/** Read persisted model selection preference for studio or canvas (#457). */
+export function readModelPref(scope, kind) {
+  const key = MODEL_PREF_KEYS[`${scope}:${kind}`];
+  if (!key) return "";
+  try {
+    return String(localStorage.getItem(key) || "").trim();
+  } catch {
+    return "";
+  }
+}
+
+/** Persist user's explicit model selection preference for studio or canvas (#457). */
+export function writeModelPref(scope, kind, value) {
+  const key = MODEL_PREF_KEYS[`${scope}:${kind}`];
+  if (!key) return;
+  const clean = String(value || "").trim();
+  if (!clean) return;
+  try {
+    localStorage.setItem(key, clean);
+  } catch {}
+}
+
 export const RATIOS = [
   ["3:4", "小红书"], ["1:1", "方图"], ["4:3", "横版"],
   ["16:9", "横屏视频"], ["9:16", "竖屏短视频"], ["2.35:1", "公众号封面"],

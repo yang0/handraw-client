@@ -13,7 +13,7 @@ import {
   normalizeNovelVideoNode,
   playVoiceAudition,
 } from "./canvas-novel-video.js";
-import { isComicStoryboardLayout, openResourceDialog, randomFreeStyleCode, resourceId, resourceName } from "./studio-controls.js";
+import { isComicStoryboardLayout, openResourceDialog, randomFreeStyleCode, readModelPref, resourceId, resourceName, writeModelPref } from "./studio-controls.js";
 
 const LARGE_NOVEL_THRESHOLD_RUNES = 18000;
 
@@ -4500,10 +4500,12 @@ export function createNovelPromoController({
 
       const modelPicker = createTextModelPicker(
         modRes,
-        node.modelRef || modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "",
+        node.modelRef || state.assistantModelRef || readModelPref("canvas", "text") || modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "",
         "canvas",
         (val) => {
           node.modelRef = val;
+          state.assistantModelRef = val;
+          writeModelPref("canvas", "text", val);
           recordEdit(false);
         }
       );
@@ -6202,10 +6204,12 @@ export function createNovelPromoController({
 
     const analyzeModelPicker = createTextModelPicker(
       modRes,
-      node.modelRef || modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "",
+      node.modelRef || state.assistantModelRef || readModelPref("canvas", "text") || modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "",
       "canvas",
       (val) => {
         node.modelRef = val;
+        state.assistantModelRef = val;
+        writeModelPref("canvas", "text", val);
         recordEdit(false);
       }
     );
@@ -8580,6 +8584,7 @@ export function createNovelPromoController({
       modelSel.style.width = "220px";
       modelSel.addEventListener("change", () => {
         bibleNode.imageModelRef = modelSel.value;
+        if (modelSel.value) writeModelPref("canvas", "image", modelSel.value);
         recordEdit(false);
         paintSubHeader();
       });
@@ -9391,6 +9396,7 @@ export function createNovelPromoController({
     });
     assetImgModelSel.addEventListener("change", () => {
       node.imageModelRef = assetImgModelSel.value;
+      if (assetImgModelSel.value) writeModelPref("canvas", "image", assetImgModelSel.value);
       recordEdit(false);
     });
 
@@ -10004,20 +10010,23 @@ export function createNovelPromoController({
     // Explicit Storyboard/Copy Text Vendor+Model Picker AND Image Vendor+Model Picker (#312)
     const planTextPicker = createTextModelPicker(
       modRes,
-      node.copyModelRef || modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "",
+      node.copyModelRef || state.assistantModelRef || readModelPref("canvas", "text") || modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "",
       "canvas",
       (val) => {
         node.copyModelRef = val;
+        state.assistantModelRef = val;
+        writeModelPref("canvas", "text", val);
         recordEdit(false);
       }
     );
     planTextPicker.el.style.width = "100%";
 
-    const mSel = buildVendorImageModelSelect(modRes, node.modelRef || state.modelRef || "");
+    const mSel = buildVendorImageModelSelect(modRes, node.modelRef || state.modelRef || readModelPref("canvas", "image") || "");
     mSel.disabled = Boolean(isRunning);
     mSel.addEventListener("change", () => {
       node.modelRef = mSel.value;
       state.modelRef = mSel.value;
+      writeModelPref("canvas", "image", mSel.value);
       recordEdit(true);
     });
 
@@ -10308,8 +10317,8 @@ export function createNovelPromoController({
       narrativePov: sNode?.narrativePov || bNode?.narrativePov || "first_person",
       adaptStyle: sNode?.adaptStyle || "viral_hook",
       direction: sNode?.direction || "",
-      analyzeModelRef: sNode?.modelRef || modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "",
-      imageModelRef: dNode?.modelRef || bNode?.imageModelRef || state.modelRef || modRes?.defaultModel || "",
+      analyzeModelRef: sNode?.modelRef || state.assistantModelRef || readModelPref("canvas", "text") || modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "",
+      imageModelRef: dNode?.modelRef || bNode?.imageModelRef || state.modelRef || readModelPref("canvas", "image") || modRes?.defaultModel || "",
       resolution: dNode?.resolution || bNode?.resolution || "1k",
       autoCharacterRefs: Boolean(autoCharacterRefs),
       autoDesignVoices: Boolean(autoDesignVoices),
@@ -10971,7 +10980,7 @@ export function createNovelPromoController({
     let applying = false;
     let lastError = "";
     let lastScanNotice = null; // { chapters, summary, warnings, promotedProps, partialErr }
-    let scanModelRef = String(sNode?.modelRef || modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "").trim();
+    let scanModelRef = String(sNode?.modelRef || state.assistantModelRef || readModelPref("canvas", "text") || modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "").trim();
     let scanAbortCtrl = null;
     let scanRunSeq = 0;
     let scanStartedAt = 0;
@@ -11576,6 +11585,8 @@ export function createNovelPromoController({
         "canvas",
         (val) => {
           scanModelRef = val;
+          state.assistantModelRef = val;
+          writeModelPref("canvas", "text", val);
         },
         { className: isHero ? "pc-cast-composer-model-btn" : "pc-cast-composer-model-btn is-compact" }
       );
