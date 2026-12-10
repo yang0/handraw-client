@@ -787,6 +787,9 @@ func (s *Server) serveLocal(w http.ResponseWriter, r *http.Request, path string)
 	}
 	curSettings := settings.Get()
 	allowed := []string{curSettings.WorksDir, s.PackDir, filepath.Dir(s.DBPathHint()), appdir.Galleries()}
+	if p := strings.TrimSpace(curSettings.CanvasProjectDir); p != "" {
+		allowed = append(allowed, p)
+	}
 	allowed = append(allowed, curSettings.LegacyWorksDirs...)
 	if tk := profile.TukuDir(); tk != "" {
 		allowed = append(allowed, tk)

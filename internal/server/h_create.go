@@ -1752,33 +1752,72 @@ func shortStorageToken(raw string) string {
 	return s
 }
 
+// canvasProjectRoot returns the base directory where canvas subdirectories live (#461).
+// When the user has picked a custom CanvasProjectDir, canvas subdirectories sit directly
+// under it; otherwise they fall back to the legacy `<WorksDir>/工作流` folder.
+func canvasProjectRoot(st settings.Settings) (root string, isCustom bool) {
+	if p := strings.TrimSpace(st.CanvasProjectDir); p != "" {
+		return filepath.Clean(p), true
+	}
+	return filepath.Join(filepath.Clean(st.WorksDir), "工作流"), false
+}
+
+// stripWorkflowLead strips an optional legacy "工作流/" prefix when resolving paths
+// relative to a custom CanvasProjectDir so we never nest `<projectDir>/工作流/...`.
+func stripWorkflowLead(cleanRel string) string {
+	slash := filepath.ToSlash(cleanRel)
+	if slash == "工作流" {
+		return ""
+	}
+	if strings.HasPrefix(slash, "工作流/") {
+		return filepath.FromSlash(strings.TrimPrefix(slash, "工作流/"))
+	}
+	return cleanRel
+}
+
 // resolveRunStorage determines the output directory and whether multiple runs
-// share that directory (#263):
-//   - canvas (normal): flat single folder `WorksDir/工作流/<画布名>_<短ID>` (shared=true)
-//   - canvas (batch topic with OutputSubDir): `WorksDir/工作流/<批次名>_<短ID>/<01_主题>` (shared=false)
+// share that directory (#263, #461):
+//   - canvas (normal): `<CanvasProjectDir>/<画布名>_<短ID>` (or `WorksDir/工作流/<画布名>_<短ID>`) (shared=true)
+//   - canvas (batch topic with OutputSubDir): `<canvasRoot>/<批次名>_<短ID>/<01_主题>` (shared=false)
 //   - single / quick / edit (Studio): flat daily folder `WorksDir/生图工作台/<YYYY-MM-DD>` (shared=true)
 //   - series / article / compare: dedicated `WorksDir/<YYYY-MM-DD>/<runId>` (shared=false)
 func resolveRunStorage(body generateRequest, runID string) (dir string, relDir string, shared bool) {
-	worksRoot := settings.Get().WorksDir
+	st := settings.Get()
+	worksRoot := st.WorksDir
 	mode := strings.ToLower(strings.TrimSpace(body.Mode))
 	switch mode {
 	case "canvas":
+		projRoot, customProj := canvasProjectRoot(st)
 		baseRel, ok := sanitizeRelDirPath(body.OutputRelDir)
+		if ok && customProj {
+			baseRel = stripWorkflowLead(baseRel)
+			if baseRel == "" {
+				ok = false
+			}
+		}
 		if !ok {
 			label := sanitizeName(firstNRunes(firstStr(body.GroupTitle, body.Title, "画布工作流"), 24))
 			if label == "" {
 				label = "画布工作流"
 			}
 			tok := shortStorageToken(firstStr(body.GroupID, runID))
-			baseRel = filepath.Join("工作流", label+"_"+tok)
+			if customProj {
+				baseRel = label + "_" + tok
+			} else {
+				baseRel = filepath.Join("工作流", label+"_"+tok)
+			}
+		}
+		storageBase := worksRoot
+		if customProj {
+			storageBase = projRoot
 		}
 		if subRaw := strings.TrimSpace(body.OutputSubDir); subRaw != "" {
 			if sub := sanitizeName(firstNRunes(subRaw, 28)); sub != "" {
 				rel := filepath.Join(baseRel, sub)
-				return filepath.Join(worksRoot, rel), filepath.ToSlash(rel), false
+				return filepath.Join(storageBase, rel), filepath.ToSlash(rel), false
 			}
 		}
-		return filepath.Join(worksRoot, baseRel), filepath.ToSlash(baseRel), true
+		return filepath.Join(storageBase, baseRel), filepath.ToSlash(baseRel), true
 	case "single", "quick", "edit":
 		rel := filepath.Join("生图工作台", time.Now().Format("2006-01-02"))
 		return filepath.Join(worksRoot, rel), filepath.ToSlash(rel), true

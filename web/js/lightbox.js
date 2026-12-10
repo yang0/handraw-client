@@ -5,7 +5,7 @@ import { api, clear, closeModal, copyText, el, imgCacheKey, localImg, showModal,
  * Uses /api/works/:runId/reveal when runId is known, or /api/works/reveal-dir
  * for workflow-level / relative folders.
  */
-export async function revealWorkPath({ runId = "", path = "", relDir = "", create = false } = {}) {
+export async function revealWorkPath({ runId = "", path = "", relDir = "", scope = "", create = false } = {}) {
   try {
     if (runId) {
       const payload = path ? { path } : {};
@@ -15,6 +15,7 @@ export async function revealWorkPath({ runId = "", path = "", relDir = "", creat
     const res = await api("POST", "/api/works/reveal-dir", {
       relDir: relDir || "",
       path: path || "",
+      scope: scope || "",
       create: Boolean(create),
     });
     return res;

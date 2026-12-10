@@ -48,6 +48,7 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) (any, err
 	var body struct {
 		SiteBase                   *string `json:"siteBase"`
 		WorksDir                   *string `json:"worksDir"`
+		CanvasProjectDir           *string `json:"canvasProjectDir"`
 		Theme                      *string `json:"theme"`
 		AutoSyncResources          *bool   `json:"autoSyncResources"`
 		KeepSiteGenerationsPrivate *bool   `json:"keepSiteGenerationsPrivate"`
@@ -116,6 +117,30 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) (any, err
 			}
 			st.WorksDir = nextDir
 			st.LegacyWorksDirs = removeDirFromList(st.LegacyWorksDirs, nextDir)
+		}
+		if body.CanvasProjectDir != nil {
+			rawProj := strings.TrimSpace(*body.CanvasProjectDir)
+			if rawProj == "" {
+				if st.CanvasProjectDir != "" && scanDirUsage(st.CanvasProjectDir).HasContent {
+					st.LegacyWorksDirs = appendUniqueDir(st.LegacyWorksDirs, st.CanvasProjectDir)
+				}
+				st.CanvasProjectDir = ""
+			} else {
+				nextProj, rErr := resolveDirPath(rawProj)
+				if rErr != nil {
+					return fmt.Errorf("画布项目目录无效：%w", rErr)
+				}
+				if err := ensureDirWritable(nextProj); err != nil {
+					return fmt.Errorf("画布项目目录不可写：%w", err)
+				}
+				if st.CanvasProjectDir != "" && !sameCleanPath(st.CanvasProjectDir, nextProj) {
+					if scanDirUsage(st.CanvasProjectDir).HasContent {
+						st.LegacyWorksDirs = appendUniqueDir(st.LegacyWorksDirs, st.CanvasProjectDir)
+					}
+				}
+				st.CanvasProjectDir = nextProj
+				st.LegacyWorksDirs = removeDirFromList(st.LegacyWorksDirs, nextProj)
+			}
 		}
 		if body.Theme != nil {
 			st.Theme = *body.Theme

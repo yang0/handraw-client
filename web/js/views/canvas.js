@@ -1020,7 +1020,7 @@ export function _resetCanvasSessionForTest() {
 export async function renderCanvas(host, ctx, params = {}) {
   host = studioMount(host);
 
-  const [docsRes, tplRes, modRes, recRes, stylesRes, layoutsRes, colorsRes, tonesRes, worksRes] = await Promise.all([
+  const [docsRes, tplRes, modRes, recRes, stylesRes, layoutsRes, colorsRes, tonesRes, worksRes, settRes] = await Promise.all([
     api("GET", "/api/docs/canvas").catch(() => ({ items: [] })),
     api("GET", "/api/docs/template").catch(() => ({ items: [], builtin: [] })),
     api("GET", "/api/models").catch(() => ({ site: [], providers: [] })),
@@ -1030,8 +1030,11 @@ export async function renderCanvas(host, ctx, params = {}) {
     api("GET", "/api/resources/colors").catch(() => ({ items: [] })),
     api("GET", "/api/resources/tones").catch(() => ({ items: [] })),
     api("GET", "/api/works?mode=canvas&limit=12").catch(() => ({ items: [] })),
+    api("GET", "/api/settings").catch(() => ({ settings: {} })),
   ]);
   if (!host.isConnected) return;
+
+  let canvasProjectDir = String(settRes?.settings?.canvasProjectDir || "").trim();
 
   const catalog = {
     styles: stylesRes.items || [],
@@ -1915,12 +1918,51 @@ export async function renderCanvas(host, ctx, params = {}) {
     }
   }
 
+  let pickingProjectDir = false;
+  async function pickCanvasProjectDirectory() {
+    if (pickingProjectDir) return;
+    pickingProjectDir = true;
+    try {
+      const picked = await api("POST", "/api/host/pick-directory", {});
+      const chosen = String(picked?.path || "").trim();
+      if (!chosen) return;
+      const saved = await api("PATCH", "/api/settings", { canvasProjectDir: chosen });
+      canvasProjectDir = String(saved?.settings?.canvasProjectDir || chosen).trim();
+      if (recentWrap.classList.contains("is-open")) renderRecentMenu();
+      toast(`已设置画布项目目录：${canvasProjectDir}`);
+    } catch (err) {
+      toast(err?.message || "选择项目目录失败");
+    } finally {
+      pickingProjectDir = false;
+    }
+  }
+
   function renderRecentMenu() {
     clear(recentList);
     const legacyCnt = docs.filter((d) => isPlaceholderCanvasTitle(d.name || "")).length;
+    const openDirTip = canvasProjectDir
+      ? `打开画布项目目录：${canvasProjectDir}`
+      : "打开画布项目目录（默认作品目录/工作流）";
+    const pickDirTip = canvasProjectDir
+      ? `当前项目目录：${canvasProjectDir}（点击更换，用于存放各画布子目录）`
+      : "选择项目目录，用于存放各画布子目录";
     recentList.appendChild(el("div", { class: "pc-recent-head" },
-      el("span", { class: "muted", style: { fontSize: "11px" } }, `历史画布 (${docs.length})`),
-      el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
+      el("div", { class: "pc-recent-head-left" },
+        el("span", { class: "muted", style: { fontSize: "11px" } }, `历史画布 (${docs.length})`),
+        el("button", {
+          type: "button",
+          class: "pc-recent-open-ico",
+          role: "menuitem",
+          title: openDirTip,
+          "aria-label": "打开画布项目目录",
+          onClick: (ev) => {
+            ev.stopPropagation();
+            closeAllPopovers();
+            revealWorkPath({ scope: "canvas", create: true });
+          },
+        }, pcIcon("folderOpen", 14))
+      ),
+      el("div", { class: "pc-recent-head-right" },
         legacyCnt > 0
           ? el("button", {
               type: "button",
@@ -1938,13 +1980,12 @@ export async function renderCanvas(host, ctx, params = {}) {
           type: "button",
           class: "pc-recent-dir-btn",
           role: "menuitem",
-          title: "在文件管理器中打开当前画布的本地图片存放目录",
+          title: pickDirTip,
           onClick: (ev) => {
             ev.stopPropagation();
-            closeAllPopovers();
-            revealWorkPath(resolveCanvasOutputTarget());
+            void pickCanvasProjectDirectory();
           },
-        }, pcIcon("folderOpen", 13), el("span", null, "打开目录"))
+        }, "选择项目目录")
       )
     ));
     if (!docs.length) {
@@ -2050,7 +2091,7 @@ export async function renderCanvas(host, ctx, params = {}) {
   }
 
   function resolveCanvasOutputTarget() {
-    if (state.outputRelDir) return { relDir: state.outputRelDir, create: true };
+    if (state.outputRelDir) return { relDir: state.outputRelDir, scope: "canvas", create: true };
     if (state.outputDir) return { path: state.outputDir };
     const outRun = (state.graph?.nodes || [])
       .filter((n) => n.type === "output" && n.runId)
@@ -2058,7 +2099,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       .find((r) => r?.id);
     if (outRun?.id) return { runId: outRun.id };
     if (state.activeRun?.id) return { runId: state.activeRun.id };
-    return { relDir: "工作流", create: true };
+    return { scope: "canvas", create: true };
   }
 
   const newCanvasBtn = el("button", {

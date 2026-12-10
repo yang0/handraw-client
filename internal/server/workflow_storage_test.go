@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -242,5 +243,88 @@ func TestWorkflowUnifiedFolderStudioDailyFlatAndSafeDelete(t *testing.T) {
 	}
 	if !sameCleanPath(recHost.openedPath, r2.Dir) {
 		t.Fatalf("expected OpenPath(%q), got %q", r2.Dir, recHost.openedPath)
+	}
+}
+
+func TestCanvasProjectDirStorageAndReveal(t *testing.T) {
+	srv, _ := setupTestServer(t, "")
+	recHost := &recordingHost{}
+	srv.Host = recHost
+	h := srv.Handler()
+
+	projDir := filepath.Join(t.TempDir(), "my-canvas-projects")
+	rrPatch := doReq(t, h, srv.Token, http.MethodPatch, "/api/settings", map[string]any{
+		"canvasProjectDir": projDir,
+	})
+	if rrPatch.Code != 200 {
+		t.Fatalf("PATCH /api/settings canvasProjectDir failed: %d %s", rrPatch.Code, rrPatch.Body.String())
+	}
+	if got := settings.Get().CanvasProjectDir; !sameCleanPath(got, projDir) {
+		t.Fatalf("expected CanvasProjectDir=%q, got %q", projDir, got)
+	}
+
+	// Normal canvas subdir lives directly under CanvasProjectDir (no extra "工作流/" nesting).
+	dir1, rel1, shared1 := resolveRunStorage(generateRequest{
+		Mode:       "canvas",
+		GroupID:    "doc_proj_1",
+		GroupTitle: "春季画册",
+	}, "run_proj_1")
+	if !shared1 {
+		t.Fatalf("expected shared=true for normal canvas run")
+	}
+	if strings.HasPrefix(rel1, "工作流/") {
+		t.Fatalf("custom project dir relDir should not nest under 工作流/, got %q", rel1)
+	}
+	if filepath.Dir(dir1) != filepath.Clean(projDir) {
+		t.Fatalf("expected canvas subdir directly under %q, got %q", projDir, dir1)
+	}
+
+	// Legacy "工作流/..." relDir strips the redundant prefix when CanvasProjectDir is set.
+	dirBatch, relBatch, sharedBatch := resolveRunStorage(generateRequest{
+		Mode:         "canvas",
+		OutputRelDir: "工作流/秋冬穿搭_b99",
+		OutputSubDir: "01_大衣避坑",
+	}, "run_proj_batch")
+	wantBatch := filepath.Join(projDir, "秋冬穿搭_b99", "01_大衣避坑")
+	if !sameCleanPath(dirBatch, wantBatch) || relBatch != "秋冬穿搭_b99/01_大衣避坑" || sharedBatch {
+		t.Fatalf("unexpected batch storage under custom project dir: dir=%q rel=%q shared=%v", dirBatch, relBatch, sharedBatch)
+	}
+
+	// Reveal canvas project root via scope=canvas.
+	recHost.openedPath = ""
+	rrRev := doReq(t, h, srv.Token, http.MethodPost, "/api/works/reveal-dir", map[string]any{
+		"scope":  "canvas",
+		"create": true,
+	})
+	if rrRev.Code != 200 {
+		t.Fatalf("reveal canvas project root failed: %d %s", rrRev.Code, rrRev.Body.String())
+	}
+	if !sameCleanPath(recHost.openedPath, projDir) {
+		t.Fatalf("expected OpenPath(%q), got %q", projDir, recHost.openedPath)
+	}
+
+	// Escape outside both WorksDir and CanvasProjectDir is still rejected.
+	recHost.openedPath = ""
+	rrEsc := doReq(t, h, srv.Token, http.MethodPost, "/api/works/reveal-dir", map[string]any{
+		"scope":  "canvas",
+		"relDir": "../escape",
+	})
+	if rrEsc.Code != 400 || recHost.openedPath != "" {
+		t.Fatalf("expected 400 and no OpenPath for escape, got code=%d opened=%q", rrEsc.Code, recHost.openedPath)
+	}
+
+	// serveLocal allows serving an image generated inside CanvasProjectDir.
+	if err := os.MkdirAll(dir1, 0o755); err != nil {
+		t.Fatalf("mkdir canvas subdir: %v", err)
+	}
+	imgPath := filepath.Join(dir1, "sample.png")
+	if err := os.WriteFile(imgPath, []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}, 0o644); err != nil {
+		t.Fatalf("write sample png: %v", err)
+	}
+	reqImg := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/files/local?p="+url.QueryEscape(imgPath)+"&t="+url.QueryEscape(srv.Token), nil)
+	rrImg := httptest.NewRecorder()
+	h.ServeHTTP(rrImg, reqImg)
+	if rrImg.Code != 200 {
+		t.Fatalf("expected 200 serving image from CanvasProjectDir, got %d", rrImg.Code)
 	}
 }

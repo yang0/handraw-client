@@ -885,6 +885,18 @@ func convertImageFormat(raw []byte, format string) ([]byte, error) {
 	return out.Bytes(), err
 }
 
+func pathWithinRoot(root, clean string) (string, bool) {
+	if strings.TrimSpace(root) == "" {
+		return "", false
+	}
+	rClean := filepath.Clean(root)
+	rel, err := filepath.Rel(rClean, clean)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return "", false
+	}
+	return rel, true
+}
+
 func (s *Server) workReveal(w http.ResponseWriter, r *http.Request) (any, error) {
 	run, err := s.DB.GetRun(r.PathValue("id"))
 	if err != nil {
@@ -897,9 +909,10 @@ func (s *Server) workReveal(w http.ResponseWriter, r *http.Request) (any, error)
 	target := run.Dir
 	if p := strings.TrimSpace(body.Path); p != "" {
 		clean := filepath.Clean(p)
-		worksRoot := filepath.Clean(settings.Get().WorksDir)
-		rel, rErr := filepath.Rel(worksRoot, clean)
-		if rErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		st := settings.Get()
+		_, inWorks := pathWithinRoot(st.WorksDir, clean)
+		_, inCanvas := pathWithinRoot(st.CanvasProjectDir, clean)
+		if inWorks || inCanvas {
 			if _, stErr := os.Stat(clean); stErr == nil {
 				target = clean
 			}
@@ -908,39 +921,69 @@ func (s *Server) workReveal(w http.ResponseWriter, r *http.Request) (any, error)
 	return map[string]any{"ok": true, "path": target}, s.Host.OpenPath(target)
 }
 
-// workRevealDir opens a workflow or studio directory under WorksDir (#263).
-// Rejects any path escaping WorksDir or targeting internal dot directories.
+// workRevealDir opens a workflow, canvas project, or studio directory (#263, #461).
+// Rejects any path escaping allowed roots or targeting internal dot directories.
 func (s *Server) workRevealDir(w http.ResponseWriter, r *http.Request) (any, error) {
 	var body struct {
 		RelDir string `json:"relDir"`
 		Path   string `json:"path"`
+		Scope  string `json:"scope"`
 		Create bool   `json:"create"`
 	}
 	if err := decode(r, &body); err != nil {
 		return nil, err
 	}
-	worksRoot := filepath.Clean(settings.Get().WorksDir)
+	st := settings.Get()
+	worksRoot := filepath.Clean(st.WorksDir)
+	canvasRoot, hasCustomCanvasRoot := canvasProjectRoot(st)
+	isCanvasScope := strings.EqualFold(strings.TrimSpace(body.Scope), "canvas")
+
+	activeRoot := worksRoot
+	if isCanvasScope {
+		activeRoot = canvasRoot
+	}
+
 	var target string
 	if rel := strings.TrimSpace(body.RelDir); rel != "" {
 		cleanRel, ok := sanitizeRelDirPath(rel)
 		if !ok {
 			return nil, bad("目录路径不合法")
 		}
-		target = filepath.Join(worksRoot, cleanRel)
+		if isCanvasScope {
+			cleanRel = stripWorkflowLead(cleanRel)
+			if cleanRel == "" {
+				target = canvasRoot
+			} else {
+				target = filepath.Join(canvasRoot, cleanRel)
+			}
+		} else {
+			target = filepath.Join(worksRoot, cleanRel)
+		}
 	} else if p := strings.TrimSpace(body.Path); p != "" {
 		clean := filepath.Clean(p)
-		rel, rErr := filepath.Rel(worksRoot, clean)
-		if rErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
-			return nil, bad("只允许打开作品存储目录内的文件夹")
+		matchedRel := ""
+		matchedRoot := ""
+		if rel, ok := pathWithinRoot(worksRoot, clean); ok {
+			matchedRel = rel
+			matchedRoot = worksRoot
+		} else if hasCustomCanvasRoot {
+			if rel, ok := pathWithinRoot(canvasRoot, clean); ok {
+				matchedRel = rel
+				matchedRoot = canvasRoot
+			}
 		}
-		for _, seg := range strings.Split(filepath.ToSlash(rel), "/") {
+		if matchedRoot == "" {
+			return nil, bad("只允许打开作品存储目录或画布项目目录内的文件夹")
+		}
+		for _, seg := range strings.Split(filepath.ToSlash(matchedRel), "/") {
 			if strings.HasPrefix(seg, ".") && seg != "." {
 				return nil, bad("不允许打开内部隐藏目录")
 			}
 		}
+		activeRoot = matchedRoot
 		target = clean
 	} else {
-		target = worksRoot
+		target = activeRoot
 	}
 	if _, stErr := os.Stat(target); stErr != nil {
 		if body.Create {
@@ -948,17 +991,16 @@ func (s *Server) workRevealDir(w http.ResponseWriter, r *http.Request) (any, err
 				return nil, err
 			}
 		} else {
-			// Fall back to parent or WorksDir if the specific folder hasn't been created yet.
+			// Fall back to parent or activeRoot if the specific folder hasn't been created yet.
 			parent := filepath.Dir(target)
 			if _, pErr := os.Stat(parent); pErr == nil {
-				rel, rErr := filepath.Rel(worksRoot, parent)
-				if rErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+				if _, ok := pathWithinRoot(activeRoot, parent); ok {
 					target = parent
 				} else {
-					target = worksRoot
+					target = activeRoot
 				}
 			} else {
-				target = worksRoot
+				target = activeRoot
 			}
 		}
 	}

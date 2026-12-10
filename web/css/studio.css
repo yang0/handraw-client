@@ -4710,6 +4710,37 @@ body.is-vault-dragging * {
   border-bottom: 1px solid var(--line);
   flex-shrink: 0;
 }
+.pc-recent-head-left,
+.pc-recent-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.pc-recent-head-right {
+  flex-shrink: 0;
+}
+.pc-recent-open-ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.pc-recent-open-ico:hover,
+.pc-recent-open-ico:focus-visible {
+  background: var(--accent-soft);
+  color: var(--accent);
+  outline: none;
+}
 .pc-recent-dir-btn {
   display: inline-flex;
   align-items: center;
