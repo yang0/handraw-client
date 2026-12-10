@@ -12504,56 +12504,110 @@ dialog.modal.modal-wide {
   overflow: hidden;
 }
 
+.atlas-find-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.atlas-find-model-host {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+}
 .atlas-find-dropzone {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  min-height: 150px;
-  padding: 16px;
+  min-height: 160px;
+  padding: 18px;
   border-radius: 12px;
   border: 1.5px dashed var(--line);
   background: var(--surface-2);
   cursor: pointer;
   text-align: center;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+.atlas-find-dropzone.has-image {
+  border-style: solid;
+  padding: 12px;
+  background: var(--paper);
 }
 .atlas-find-dropzone:hover,
 .atlas-find-dropzone.is-dragover {
   border-color: var(--accent);
   background: var(--accent-soft);
 }
+.atlas-find-drop-ico {
+  font-size: 26px;
+  line-height: 1;
+}
 .atlas-find-preview {
-  max-height: 200px;
+  max-height: 220px;
   max-width: 100%;
   object-fit: contain;
   border-radius: 8px;
 }
+.atlas-find-preview-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
 .atlas-find-drop-hint {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  align-items: center;
+  gap: 5px;
   font-size: 13px;
+}
+.atlas-find-loading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  font-size: 13px;
+  color: var(--ink-muted);
+}
+.atlas-find-desc-card {
+  gap: 6px;
+  padding: 12px 14px;
+  background: var(--surface-2);
+}
+.atlas-find-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 14px;
+  border-color: rgba(184, 50, 39, 0.35);
+  background: rgba(184, 50, 39, 0.06);
+  color: var(--err, #b83227);
+  font-size: 12.5px;
 }
 .atlas-find-matches {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
   gap: 10px;
 }
 .atlas-find-match-card {
   display: flex;
-  gap: 10px;
+  gap: 11px;
   padding: 10px;
-  border-radius: 10px;
+  border-radius: 11px;
   border: 1px solid var(--line);
-  background: var(--surface-2);
+  background: var(--surface);
 }
 .atlas-find-match-card img {
-  width: 68px;
-  height: 68px;
+  width: 74px;
+  height: 74px;
   border-radius: 8px;
   object-fit: cover;
   flex-shrink: 0;
+  border: 1px solid var(--line);
 }
 
 /* ── Canvas Scoped Nodes (#379) ── */

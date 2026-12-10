@@ -1,6 +1,7 @@
 import { api, bindRemoteImgRetry, clear, closeModal, copyText, el, galleryImg, localImg, onEvent, openURL, packImg, showModal, toast, toWebp } from "../api.js";
 import { categoryDefaultPrice, createSectionAutoShareToggle, getAutoShareSnapshot } from "../autoshare.js";
 import { openLayoutEditorModal, openStyleEditorModal } from "./resource-editor.js";
+import { createTextModelPicker } from "../skills-ui.js";
 import {
   assetCategoryLabel,
   bindPageImagePaste,
@@ -9,11 +10,12 @@ import {
   fetchAssetCategories,
   fileDisplayName,
   fileToDataUrl,
+  openReferencePickerModal,
   readClipboardImagesViaApi,
   saveAssetCategory,
 } from "./ref-picker.js";
 import { masonry } from "../masonry.js";
-import { loadResourceRanking, rankResourceItems } from "./studio-controls.js";
+import { loadResourceRanking, rankResourceItems, resourceThumbUrl } from "./studio-controls.js";
 
 const BUILTIN_GALLERY_IDS = new Set(["styles", "layouts", "colors", "tones", "assets", "characters", "props", "scenes"]);
 
@@ -651,9 +653,47 @@ function openStyleCompareModal(ctx, onChanged) {
   ], { className: "modal-wide" });
 }
 
+async function prepareImageDataUrlForAnalyze(file) {
+  const raw = await fileToDataUrl(file);
+  if (!raw || !raw.startsWith("data:image/")) return "";
+  try {
+    const resized = await new Promise((resolve) => {
+      const img = new Image();
+      img.decoding = "async";
+      img.onload = () => {
+        const w = img.naturalWidth || 0;
+        const h = img.naturalHeight || 0;
+        if (!w || !h) { resolve(""); return; }
+        const maxEdge = 1280;
+        const scale = Math.min(1, maxEdge / Math.max(w, h));
+        if (scale === 1 && raw.length < 1_500_000 && /^data:image\/(jpeg|jpg|png);base64,/i.test(raw)) {
+          resolve(raw);
+          return;
+        }
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(w * scale));
+        canvas.height = Math.max(1, Math.round(h * scale));
+        const g = canvas.getContext("2d");
+        if (!g) { resolve(""); return; }
+        g.fillStyle = "#ffffff";
+        g.fillRect(0, 0, canvas.width, canvas.height);
+        g.drawImage(img, 0, 0, canvas.width, canvas.height);
+        const jpeg = canvas.toDataURL("image/jpeg", 0.88);
+        resolve(jpeg && jpeg.startsWith("data:image/") ? jpeg : "");
+      };
+      img.onerror = () => resolve("");
+      img.src = raw;
+    });
+    if (resized) return resized;
+  } catch {}
+  return raw;
+}
+
 function openFindStyleByImageModal(ctx, onRefresh) {
-  let currentDataUrl = "";
+  let currentImagePayload = ""; // data:image/... or local file path
   let analyzing = false;
+  let selectedModelRef = "";
+  let modalOpen = true;
 
   const previewImg = el("img", {
     class: "atlas-find-preview",
@@ -661,82 +701,198 @@ function openFindStyleByImageModal(ctx, onRefresh) {
     alt: "待识别参考图",
   });
   const dropHint = el("div", { class: "atlas-find-drop-hint" },
+    el("span", { class: "atlas-find-drop-ico", "aria-hidden": "true" }, "🖼"),
     el("strong", null, "点击选择图片、拖拽图片至此，或直接按 Ctrl+V 粘贴截图"),
-    el("span", { class: "muted" }, "AI 将自动剥离具体人物场景，提取纯视觉笔触/色彩肌理，并匹配画廊中最相近的画风")
+    el("span", { class: "muted" }, "AI 将剥离具体人物与场景，提取纯视觉笔触/色彩肌理，并匹配画廊中最相近的画风")
   );
-  const fileIn = el("input", { type: "file", accept: "image/*", hidden: true });
+  // Keep file input OUTSIDE dropZone so programmatic fileIn.click() never bubbles back into dropZone (#462).
+  const fileIn = el("input", {
+    type: "file",
+    accept: "image/*,.png,.jpg,.jpeg,.webp,.gif,.bmp,.avif",
+    class: "hidden",
+    tabIndex: -1,
+  });
   const resultsHost = el("div", { class: "col", style: { gap: "10px" } });
+  const modelPickerHost = el("div", { class: "atlas-find-model-host" });
+
+  const reanalyzeBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm btn-primary hidden",
+    onClick: () => runAnalyze(),
+  }, "🔄 重新识别");
+
+  const changeImgBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm hidden",
+    onClick: () => fileIn.click(),
+  }, "📂 换一张图");
+
+  const previewActions = el("div", { class: "atlas-find-preview-bar hidden" },
+    changeImgBtn,
+    reanalyzeBtn
+  );
+
+  const syncPreviewUI = () => {
+    const hasImg = Boolean(currentImagePayload);
+    previewImg.hidden = !hasImg;
+    dropHint.hidden = hasImg;
+    dropZone.classList.toggle("has-image", hasImg);
+    previewActions.classList.toggle("hidden", !hasImg);
+    changeImgBtn.classList.toggle("hidden", !hasImg);
+    reanalyzeBtn.classList.toggle("hidden", !hasImg);
+    reanalyzeBtn.disabled = analyzing || !hasImg;
+    reanalyzeBtn.textContent = analyzing ? "🔍 识别中…" : "🔄 重新识别";
+  };
 
   const handleFile = async (file) => {
     if (!file) return;
+    const isImg = String(file?.type || "").startsWith("image/") || /\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(file?.name || "");
+    if (!isImg) {
+      toast("请选择或拖入图片文件（PNG / JPG / WebP）");
+      return;
+    }
     try {
-      currentDataUrl = await toWebp(file, 1280, 0.86).catch(() => fileToDataUrl(file));
-      previewImg.src = currentDataUrl;
-      previewImg.hidden = false;
-      dropHint.hidden = true;
+      const dataUrl = await prepareImageDataUrlForAnalyze(file);
+      if (!dataUrl) {
+        toast("图片读取失败，请更换一张图片重试");
+        return;
+      }
+      currentImagePayload = dataUrl;
+      previewImg.src = dataUrl;
+      syncPreviewUI();
       await runAnalyze();
     } catch (e) {
       toast(e?.message || "读取图片失败");
     }
   };
 
+  const handleLocalPath = async (localPath) => {
+    const clean = String(localPath || "").trim();
+    if (!clean) return;
+    currentImagePayload = clean;
+    previewImg.src = localImg(clean, 640);
+    syncPreviewUI();
+    await runAnalyze();
+  };
+
   fileIn.addEventListener("change", () => {
-    if (fileIn.files?.[0]) handleFile(fileIn.files[0]);
+    const f = fileIn.files?.[0];
+    fileIn.value = "";
+    if (f) handleFile(f);
   });
 
   const dropZone = el("div", {
     class: "atlas-find-dropzone",
+    role: "button",
     tabIndex: 0,
-    onClick: () => fileIn.click(),
-    onDragover: (e) => { e.preventDefault(); dropZone.classList.add("is-dragover"); },
-    onDragleave: () => dropZone.classList.remove("is-dragover"),
+    "aria-label": "点击选择图片或拖拽图片到此处进行画风识别",
+    onClick: () => {
+      if (!analyzing) fileIn.click();
+    },
+    onKeydown: (e) => {
+      if ((e.key === "Enter" || e.key === " ") && !analyzing) {
+        e.preventDefault();
+        fileIn.click();
+      }
+    },
+    onDragenter: (e) => {
+      e.preventDefault();
+      dropZone.classList.add("is-dragover");
+    },
+    onDragover: (e) => {
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+      dropZone.classList.add("is-dragover");
+    },
+    onDragleave: (e) => {
+      if (e.relatedTarget && dropZone.contains(e.relatedTarget)) return;
+      dropZone.classList.remove("is-dragover");
+    },
     onDrop: (e) => {
       e.preventDefault();
       dropZone.classList.remove("is-dragover");
       const f = e.dataTransfer?.files?.[0];
       if (f) handleFile(f);
     },
-  }, previewImg, dropHint, fileIn);
+  }, previewImg, dropHint);
+
+  const pickLocalBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm btn-primary",
+    onClick: () => fileIn.click(),
+  }, "📂 选择图片");
 
   const pasteBtn = el("button", {
     type: "button",
     class: "btn btn-sm",
     onClick: async () => {
       try {
-        const paths = await readClipboardImagesViaApi(1);
-        if (paths?.length) {
-          currentDataUrl = paths[0];
-          previewImg.src = localImg(paths[0], 640);
-          previewImg.hidden = false;
-          dropHint.hidden = true;
-          await runAnalyze();
-        } else {
-          toast("剪贴板中未检测到图片，请先截图或复制图片");
+        const res = await readClipboardImagesViaApi();
+        if (res?.supported && res.files?.length) {
+          await handleFile(res.files[0]);
+          return;
         }
+        if (res?.supported && !res.files?.length) {
+          toast("剪贴板中未检测到图片，请先截图或复制图片");
+          return;
+        }
+        toast("请直接按 Ctrl/⌘ + V 粘贴剪贴板图片");
       } catch (e) {
-        toast(e?.message || "读取剪贴板失败");
+        toast(e?.message || "读取剪贴板失败，请尝试直接按 Ctrl+V 粘贴");
       }
     },
-  }, "📋 从剪贴板粘贴图片");
+  }, "📋 剪贴板粘贴");
+
+  const pickLibraryBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm",
+    onClick: () => {
+      openReferencePickerModal({
+        currentRefs: [],
+        maxCount: 1,
+        title: "选择 1 张图片以图找画风",
+        initialTab: "works",
+        stacked: true,
+        onConfirm: (nextRefs) => {
+          const picked = Array.isArray(nextRefs) && nextRefs[0] ? String(nextRefs[0]).trim() : "";
+          if (picked) handleLocalPath(picked);
+        },
+      });
+    },
+  }, "🖼 从作品/灵感选图");
 
   async function runAnalyze() {
-    if (!currentDataUrl || analyzing) return;
+    if (!currentImagePayload || analyzing) return;
     analyzing = true;
+    syncPreviewUI();
     clear(resultsHost);
-    resultsHost.appendChild(el("div", { class: "card muted" }, "🔍 正在分析图像笔触、色彩与媒介特征并检索画廊…"));
+    resultsHost.appendChild(el("div", { class: "card atlas-find-loading" },
+      el("span", { class: "dot-pulse", "aria-hidden": "true" }),
+      el("span", null, "正在识别图像笔触、色彩与媒介特征并检索画廊…")
+    ));
     try {
-      const res = await api("POST", "/api/mine/analyze", {
-        images: [currentDataUrl],
+      const payload = {
+        mode: "vision",
+        images: [currentImagePayload],
         kind: "style",
         purpose: "find",
-      });
+      };
+      if (selectedModelRef) payload.modelRef = selectedModelRef;
+      const res = await api("POST", "/api/mine/analyze", payload);
+      if (!modalOpen) return;
       clear(resultsHost);
       const desc = res?.description || res?.traitsZh || "";
       const matches = Array.isArray(res?.matches) ? res.matches : [];
+      const viaLabel = res?.model
+        ? res.model
+        : (res?.source === "site" ? "官网视觉服务" : (res?.source || ""));
       if (desc) {
-        resultsHost.appendChild(el("div", { class: "card col", style: { gap: "6px", padding: "12px", background: "var(--surface-2)" } },
-          el("div", { class: "row", style: { justifyContent: "space-between" } },
-            el("strong", null, `提取视觉特征${res?.name ? ` · ${res.name}` : ""}`),
+        resultsHost.appendChild(el("div", { class: "card col atlas-find-desc-card" },
+          el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
+            el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
+              el("strong", null, `提取视觉特征${res?.name ? ` · ${res.name}` : ""}`),
+              viaLabel ? el("span", { class: "badge", style: { fontSize: "10.5px" } }, viaLabel) : null
+            ),
             el("button", {
               type: "button",
               class: "btn btn-sm",
@@ -750,19 +906,35 @@ function openFindStyleByImageModal(ctx, onRefresh) {
               },
             }, "＋ 存为我的画风")
           ),
-          el("p", { class: "muted", style: { margin: 0, fontSize: "12.5px", lineHeight: "1.55" } }, desc)
+          el("p", { class: "muted", style: { margin: 0, fontSize: "12.5px", lineHeight: "1.6" } }, desc)
         ));
       }
       if (matches.length) {
         resultsHost.appendChild(el("strong", { style: { fontSize: "13px" } }, `画廊最相近画风（${matches.length} 个）：`));
         const matchGrid = el("div", { class: "atlas-find-matches" });
         matches.forEach((m) => {
+          const thumbSrc = resourceThumbUrl(m) || (m.image ? packImg(m.image, 360) : "");
+          const isProtected = Boolean(m.promptHidden || m.siteModelOnly || m.source === "community" || m.source === "exclusive");
+          const isLocked = isProtected && !m.unlocked && !m.isMine;
           matchGrid.appendChild(el("div", { class: "atlas-find-match-card" },
-            m.image ? el("img", { src: packImg(m.image, 360), alt: m.nameZh || m.number }) : null,
+            thumbSrc
+              ? el("img", {
+                  src: thumbSrc,
+                  alt: m.nameZh || m.number,
+                  style: { cursor: "pointer" },
+                  title: "点击查看画风详情",
+                  onClick: () => { closeModal(); openStyleDetail(m.number, ctx, onRefresh); },
+                })
+              : null,
             el("div", { class: "col", style: { gap: "4px", flex: "1", minWidth: 0 } },
-              el("strong", null, `${m.number} · ${m.nameZh || m.generation_name || ""}`),
-              el("span", { class: "muted", style: { fontSize: "12px" } }, (m.traits || m.description || "").slice(0, 72)),
-              el("div", { class: "row", style: { gap: "6px", marginTop: "4px" } },
+              el("div", { class: "row", style: { gap: "5px", alignItems: "center", flexWrap: "wrap" } },
+                el("strong", { style: { fontSize: "13px" } }, `${m.number} · ${m.nameZh || m.generation_name || ""}`),
+                isLocked ? el("span", { class: "badge badge-warn", style: { fontSize: "10px" } }, "🔒 需解锁") : null
+              ),
+              el("span", { class: "muted", style: { fontSize: "12px", lineHeight: "1.45" } },
+                isProtected ? "社区/专属画风（点详情可查看或解锁）" : (m.traits || m.description || "").slice(0, 76)
+              ),
+              el("div", { class: "row", style: { gap: "6px", marginTop: "auto", paddingTop: "4px", flexWrap: "wrap" } },
                 el("button", {
                   type: "button",
                   class: "btn btn-sm btn-primary",
@@ -771,51 +943,91 @@ function openFindStyleByImageModal(ctx, onRefresh) {
                 el("button", {
                   type: "button",
                   class: "btn btn-sm",
+                  onClick: () => { closeModal(); openStyleDetail(m.number, ctx, onRefresh); },
+                }, "详情"),
+                el("button", {
+                  type: "button",
+                  class: "btn btn-sm",
                   onClick: () => {
                     if (state.compareStyles.size < 4) {
                       state.compareStyles.set(m.number, m);
                       toast(`已将 ${m.number} 加入对比台`);
                       onRefresh?.();
+                    } else {
+                      toast("对比台最多同时对比 4 个画风");
                     }
                   },
-                }, "⚖ 加入对比")
+                }, "⚖ 对比")
               )
             )
           ));
         });
         resultsHost.appendChild(matchGrid);
       } else {
-        resultsHost.appendChild(el("div", { class: "muted" }, "未检索到高度重合的现成画风，可直接点击上方「＋ 存为我的画风」保存专属风格。"));
+        resultsHost.appendChild(el("div", { class: "muted", style: { fontSize: "12.5px" } }, "未检索到高度重合的现成画风，可直接点击上方「＋ 存为我的画风」保存专属风格。"));
       }
     } catch (err) {
+      if (!modalOpen) return;
       clear(resultsHost);
       if (!err?.authCanceled) {
-        resultsHost.appendChild(el("div", { class: "card muted" }, err?.message || "识别失败，请重试"));
+        resultsHost.appendChild(el("div", { class: "card atlas-find-error" },
+          el("span", null, err?.message || "识别失败，请检查所选模型是否支持识图（Vision）或稍后重试"),
+          el("button", { type: "button", class: "btn btn-sm", onClick: () => runAnalyze() }, "重试")
+        ));
       }
     } finally {
       analyzing = false;
+      syncPreviewUI();
     }
   }
 
+  api("GET", "/api/models").then((modRes) => {
+    if (!modalOpen || !modelPickerHost.isConnected) return;
+    const initRef = modRes.defaultVisionModel || modRes.sceneModels?.studioPlan || modRes.defaultTextModel || "";
+    selectedModelRef = initRef;
+    const picker = createTextModelPicker(modRes, initRef, "vision", (nextRef) => {
+      selectedModelRef = nextRef;
+    }, {
+      ariaLabel: "选择识图模型（官网 / 第三方接口 / 本地 AI Harness）",
+      className: "hm-trigger-sm",
+    });
+    clear(modelPickerHost);
+    modelPickerHost.appendChild(picker.el);
+  }).catch(() => {});
+
   const body = el("div", { class: "col", style: { gap: "12px" } },
-    el("div", { class: "row", style: { justifyContent: "space-between" } },
-      el("span", { class: "muted", style: { fontSize: "12.5px" } }, "不知道画风叫什么名字？传一张参考图即可找同款"),
-      pasteBtn
+    fileIn,
+    el("div", { class: "atlas-find-toolbar" },
+      el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", alignItems: "center" } },
+        pickLocalBtn,
+        pasteBtn,
+        pickLibraryBtn
+      ),
+      modelPickerHost
     ),
     dropZone,
+    previewActions,
     resultsHost
   );
-  body.addEventListener("paste", (e) => {
+
+  const onModalPaste = (e) => {
+    if (!modalOpen) return;
     const files = extractClipboardImageFiles(e);
-    if (files.length) {
-      e.preventDefault();
-      handleFile(files[0]);
-    }
-  });
+    if (!files.length) return;
+    e.preventDefault();
+    handleFile(files[0]);
+  };
+  document.addEventListener("paste", onModalPaste);
 
   showModal("📷 以图找画风", body, [
     el("button", { type: "button", class: "btn", onClick: closeModal }, "关闭"),
-  ]);
+  ], {
+    className: "modal-wide",
+    onClose: () => {
+      modalOpen = false;
+      document.removeEventListener("paste", onModalPaste);
+    },
+  });
 }
 
 async function openStyleDetail(id, ctx, onRefresh) {

@@ -1665,7 +1665,9 @@ func (s *Server) mineAnalyze(w http.ResponseWriter, r *http.Request) (any, error
 		}
 		if kind == "style" {
 			snap := s.communityCatalog(r.Context(), false)
-			rawMatches := p.SearchStyles(desc, 5)
+			matchQuery := strings.TrimSpace(strings.TrimSpace(out.Name) + " " + desc)
+			matchLimit := 8
+			rawMatches := p.SearchStyles(matchQuery, matchLimit)
 			matches := make([]resources.Style, 0, len(rawMatches))
 			for _, st := range rawMatches {
 				if eff, ok := resolveStyleFromSnapshot(p, snap, st.Number); ok {
@@ -1701,7 +1703,8 @@ func (s *Server) mineAnalyze(w http.ResponseWriter, r *http.Request) (any, error
 						}
 					}
 					if len(matched) == 0 {
-						for _, st := range p.SearchStyles(desc, 5) {
+						matchQuery := strings.TrimSpace(strings.TrimSpace(parsed.Name) + " " + desc)
+						for _, st := range p.SearchStyles(matchQuery, 8) {
 							if eff, ok := resolveStyleFromSnapshot(p, snap, st.Number); ok {
 								matched = append(matched, eff)
 							}
@@ -1720,7 +1723,7 @@ func (s *Server) mineAnalyze(w http.ResponseWriter, r *http.Request) (any, error
 				}
 			} else {
 				var ae *site.APIError
-				if !errors.As(err, &ae) || (ae.Status != 404 && ae.Status != 403) {
+				if !errors.As(err, &ae) || (ae.Status != 404 && ae.Status != 403 && ae.Status < 500) {
 					return nil, err
 				}
 			}
