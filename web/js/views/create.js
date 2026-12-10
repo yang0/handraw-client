@@ -22,13 +22,30 @@ import {
   isComicStoryboardLayout,
   isLogoLayout,
   ratioToCss,
-  recipeControls,
   resourceId,
   resourceName,
   resourcePicker,
   studioMount,
   studioSession,
 } from "./studio-controls.js";
+import { createStudioSidebar } from "./create-sidebar.js";
+
+const SIDEBAR_WIDTH_STORAGE_KEY = "handraw_studio_sidebar_width_v1";
+
+function readSidebarWidthPref() {
+  try {
+    const raw = Number(localStorage.getItem(SIDEBAR_WIDTH_STORAGE_KEY));
+    if (Number.isFinite(raw) && raw >= 280 && raw <= 900) return Math.round(raw);
+  } catch {}
+  return 0;
+}
+
+function writeSidebarWidthPref(px) {
+  try {
+    if (px > 0) localStorage.setItem(SIDEBAR_WIDTH_STORAGE_KEY, String(Math.round(px)));
+    else localStorage.removeItem(SIDEBAR_WIDTH_STORAGE_KEY);
+  } catch {}
+}
 
 const COLOR_ENABLED_STORAGE_KEY = "handraw_studio_color_enabled_v1";
 
@@ -603,14 +620,7 @@ export async function renderCreate(root, ctx, params = {}) {
   const turnHasRunning = (turn) => Boolean(turn?.items?.some((it) => it.status === "queued" || it.status === "running"));
 
   // ---------- Header ----------
-  const headerSubtitle = el("span", { class: "muted" }, "一个工作台同时支持单图与多图规划，左侧随时调配画风、图型与单张属性");
-  const headerXhsBtn = el("button", {
-    type: "button",
-    class: "btn btn-sm",
-    "data-header-xhs-suite": "1",
-    title: "一键切换小红书成套图文模式：先出分页大纲编辑 → 首图锚定防跑偏 → 配齐标题正文直发草稿箱",
-    onClick: () => setStudioEngineMode(state.xhsSuite ? "skill" : "xhs"),
-  }, "📕 小红书套图");
+  const headerSubtitle = el("span", { class: "muted" }, "左侧直选画风与图型、底部稳住画幅，右侧写想法即刻出图");
   const rollDiceBtn = el("button", { type: "button", class: "btn btn-sm", onClick: rollDice }, "🎲 摇灵感");
   const saveRecipeBtn = el("button", { type: "button", class: "btn btn-sm", onClick: saveCurrentRecipe }, "💾 存为配方");
   root.appendChild(el("div", { class: "page-head" },
@@ -619,7 +629,6 @@ export async function renderCreate(root, ctx, params = {}) {
       headerSubtitle
     ),
     el("div", { class: "row" },
-      headerXhsBtn,
       rollDiceBtn,
       saveRecipeBtn,
       el("button", { type: "button", class: "btn btn-sm", onClick: () => ctx.go("atlas") }, "📖 逛画廊")
@@ -698,37 +707,10 @@ export async function renderCreate(root, ctx, params = {}) {
 
   let syncSiteModelGuard = () => {};
 
-  const controls = recipeControls(state, { styles, layouts, colors, tones }, () => {
-    writeColorEnabledPref(isColorEnabled());
-    syncSiteModelGuard();
-    renderSelectedSlot();
-    if (!currentTurn()) {
-      renderOutput();
-    } else {
-      renderPlanStrip();
-      renderGridView();
-      renderStage(true);
-    }
-    refreshQuote();
-    session.persist();
-  }, { hasDefaultStyle: false, colorToggle: true });
-
-  const resChoices = choices("分辨率", [["1k", "1K"], ["2k", "2K"], ["4k", "4K"]], state.resolution, (v) => {
-    state.resolution = v;
-    refreshQuote();
-    session.persist();
-  }, { inline: true });
   const resHintSlot = el("span", {
     class: "studio-resolution-hint-slot",
     "data-resolution-hint-slot": "",
     hidden: true,
-  });
-  resChoices.querySelector(".studio-choices-items")?.appendChild(resHintSlot);
-
-  const redrawChk = el("input", { type: "checkbox", checked: Boolean(state.redraw) });
-  redrawChk.addEventListener("change", () => {
-    state.redraw = redrawChk.checked;
-    session.persist();
   });
 
   // Dynamic per-card selected slot inspector (aligned with handraw-web #sc-selected-slot)
@@ -744,12 +726,14 @@ export async function renderCreate(root, ctx, params = {}) {
     const item = currentItem();
     if (!turn || !item) {
       selectedSlotBox.classList.add("hidden");
+      controls?.syncSlotDrawer?.("");
       return;
     }
     selectedSlotBox.classList.remove("hidden");
     const isMulti = turn.items.length > 1;
     const idx = state.selectedItemIndex;
     const badgeText = isMulti ? `图 ${idx + 1}` : "当前画面";
+    controls?.syncSlotDrawer?.(`${badgeText} · 单张属性微调`);
 
     const head = el("div", { class: "sc-selected-slot-head" },
       el("div", { class: "row", style: { gap: "6px" } },
@@ -967,57 +951,6 @@ export async function renderCreate(root, ctx, params = {}) {
     "aria-label": "生图模式切换",
   }, modeSkillBtn, modeXhsBtn, modeDirectBtn);
 
-  const directHintCard = el("div", { class: "direct-mode-callout hidden" },
-    el("strong", null, "⚡ 提示词直出模式"),
-    el("span", null, "跳过手绘 Skill 与 AI 规划，将你的完整提示词原样发给生图模型，适合外部采集、Midjourney / GPT 等通用提示词直接出图。")
-  );
-
-  const xhsSuiteHintCard = el("div", { class: "direct-mode-callout xhs-suite-callout hidden" },
-    el("strong", null, "📕 小红书成套图文模式（大纲先行 · 首图锚定）"),
-    el("span", null, "输入一句话选题或贴入实拍参考图 → 先拆解封面/干货/总结分页大纲供你逐页微调 → 首图成片视觉锚定防跨页跑偏 → 一键配齐爆款标题·正文·标签并直发草稿箱。")
-  );
-
-  const xhsPageCountChoices = choices("套图页数", [["4", "4 页"], ["6", "6 页"], ["8", "8 页"], ["9", "9 宫格"]], String(state.xhsPageCount || 4), (v) => {
-    state.xhsPageCount = Math.max(2, Math.min(12, Number(v) || 4));
-    syncComposerState();
-    if (!currentTurn()) renderOutput();
-    refreshQuote();
-    session.persist();
-  }, { inline: true });
-
-  const xhsAnchorChk = el("input", { type: "checkbox", checked: state.coverVisualAnchor !== false });
-  xhsAnchorChk.addEventListener("change", () => {
-    state.coverVisualAnchor = xhsAnchorChk.checked;
-    writeCoverAnchorPref(state.coverVisualAnchor);
-    renderPlanStrip();
-    session.persist();
-  });
-  const xhsAnchorRow = el("label", {
-    class: "row hidden",
-    style: { cursor: "pointer", fontSize: "12.5px" },
-    title: "先渲染 P1 封面成片，再将 P1 实图作为版式与画风锚点自动驱动 P2..Pn，大幅减少多页风格漂移",
-  }, xhsAnchorChk, el("span", null, "🔗 首图成片视觉锚定（先出封面再锚定内页防跑偏）"));
-
-  const directCountChoices = choices("生成张数", [["1", "1 张"], ["2", "2 张"], ["4", "4 张"]], String(state.directCount || 1), (v) => {
-    state.directCount = Math.max(1, Math.min(4, Number(v) || 1));
-    refreshQuote();
-    session.persist();
-  }, { inline: true });
-
-  const recipeRow = el("div", { class: "studio-more-row" },
-    el("span", { class: "studio-row-label" }, "配方"),
-    recSel,
-    el("button", {
-      type: "button",
-      class: "btn btn-sm",
-      id: "btn-manage-recipes",
-      title: "查看、新建、编辑或导入导出配方",
-      onClick: openRecipesManager,
-    }, "管理")
-  );
-
-  const redrawRow = el("label", { class: "row", style: { cursor: "pointer", fontSize: "12.5px" } }, redrawChk, el("span", null, "照片重绘（参考原图结构重绘）"));
-
   function setStudioEngineMode(nextMode) {
     const wantDirect = nextMode === "direct";
     const wantXhs = nextMode === "xhs";
@@ -1041,25 +974,55 @@ export async function renderCreate(root, ctx, params = {}) {
     setStudioEngineMode(on ? "direct" : "skill");
   }
 
-  const leftPane = el("section", { class: "make-image-properties", "aria-label": "画面属性" },
-    directHintCard,
-    xhsSuiteHintCard,
-    xhsPageCountChoices,
-    xhsAnchorRow,
-    recipeRow,
-    controls.node,
-    directCountChoices,
-    resChoices,
-    redrawRow,
+  const controls = createStudioSidebar(state, { styles, layouts, colors, tones }, {
+    recSel,
+    getRecipes: () => recipes,
+    resHintSlot,
     selectedSlotBox,
-    el("details", { class: "studio-more-card" },
-      el("summary", { class: "studio-more-summary" },
-        recentSummaryText,
-        el("span", { class: "studio-more-chevron", "aria-hidden": "true" })
-      ),
-      el("div", { class: "studio-more-body" }, recentBox)
-    )
-  );
+    recentSummaryText,
+    recentBox,
+    onManageRecipes: openRecipesManager,
+    onColorToggle: (enabled) => {
+      writeColorEnabledPref(enabled);
+    },
+    onResolutionChange: () => {
+      refreshQuote();
+      if (!currentTurn()) renderOutput();
+      session.persist();
+    },
+    onDirectCountChange: () => {
+      refreshQuote();
+      if (!currentTurn()) renderOutput();
+      session.persist();
+    },
+    onXhsPageCountChange: () => {
+      syncComposerState();
+      if (!currentTurn()) renderOutput();
+      refreshQuote();
+      session.persist();
+    },
+    onXhsAnchorChange: (enabled) => {
+      writeCoverAnchorPref(enabled);
+      renderPlanStrip();
+      session.persist();
+    },
+    onChange: () => {
+      writeColorEnabledPref(isColorEnabled());
+      syncSiteModelGuard();
+      renderSelectedSlot();
+      if (!currentTurn()) {
+        renderOutput();
+      } else {
+        renderPlanStrip();
+        renderGridView();
+        renderStage(true);
+      }
+      refreshQuote();
+      session.persist();
+    },
+  });
+
+  const leftPane = controls.node;
 
   // ---------- Right Pane: Output Scroll + Unified Composer ----------
   const forkBanner = el("div", { class: "insp-fork-banner hidden" });
@@ -1537,10 +1500,96 @@ export async function renderCreate(root, ctx, params = {}) {
 
   const conversation = el("section", { class: "make-image-conversation", "aria-label": "画面输出与对话输入" },
     outputScroll,
+    controls.activeParamsBar,
     composer
   );
 
-  const workspace = el("div", { class: "make-image-chat-workspace" }, leftPane, conversation);
+  // Draggable vertical splitter between left gallery sidebar and right conversation stage (#456)
+  const splitResizer = el("div", {
+    class: "sc-split-resizer",
+    role: "separator",
+    tabindex: "0",
+    "aria-orientation": "vertical",
+    "aria-label": "拖动调节左右栏宽度（双击恢复默认）",
+    title: "拖动调节左右栏宽度（双击恢复默认）",
+  });
+
+  const workspace = el("div", { class: "make-image-chat-workspace has-splitter" }, leftPane, splitResizer, conversation);
+
+  const clampSidebarWidth = (rawPx) => {
+    const total = workspace.getBoundingClientRect().width || window.innerWidth || 1280;
+    const minW = 280;
+    const maxW = Math.max(360, Math.min(820, Math.floor(total - 400)));
+    return Math.max(minW, Math.min(maxW, Math.round(rawPx)));
+  };
+
+  let savedSideW = readSidebarWidthPref();
+  if (savedSideW > 0) {
+    workspace.style.setProperty("--sc-side-w", `${savedSideW}px`);
+  }
+
+  const applySidebarWidth = (px, persistWidth = false) => {
+    const clamped = clampSidebarWidth(px);
+    savedSideW = clamped;
+    workspace.style.setProperty("--sc-side-w", `${clamped}px`);
+    if (persistWidth) writeSidebarWidthPref(clamped);
+  };
+
+  const resetSidebarWidth = () => {
+    savedSideW = 0;
+    workspace.style.removeProperty("--sc-side-w");
+    writeSidebarWidthPref(0);
+    toast("已恢复默认左右分栏宽度");
+  };
+
+  let splitDrag = null;
+  splitResizer.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const leftRect = leftPane.getBoundingClientRect();
+    splitDrag = { pointerId: e.pointerId, startX: e.clientX, startW: leftRect.width };
+    workspace.classList.add("is-resizing");
+    splitResizer.classList.add("is-dragging");
+    try { splitResizer.setPointerCapture(e.pointerId); } catch {}
+  });
+  splitResizer.addEventListener("pointermove", (e) => {
+    if (!splitDrag || e.pointerId !== splitDrag.pointerId) return;
+    applySidebarWidth(splitDrag.startW + (e.clientX - splitDrag.startX), false);
+  });
+  const finishSplitDrag = (e) => {
+    if (!splitDrag || e.pointerId !== splitDrag.pointerId) return;
+    const finalW = clampSidebarWidth(splitDrag.startW + (e.clientX - splitDrag.startX));
+    splitDrag = null;
+    workspace.classList.remove("is-resizing");
+    splitResizer.classList.remove("is-dragging");
+    try { splitResizer.releasePointerCapture(e.pointerId); } catch {}
+    applySidebarWidth(finalW, true);
+  };
+  splitResizer.addEventListener("pointerup", finishSplitDrag);
+  splitResizer.addEventListener("pointercancel", finishSplitDrag);
+  splitResizer.addEventListener("dblclick", resetSidebarWidth);
+  splitResizer.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+      e.preventDefault();
+      const curW = leftPane.getBoundingClientRect().width || 380;
+      const step = e.shiftKey ? 48 : 24;
+      applySidebarWidth(curW + (e.key === "ArrowRight" ? step : -step), true);
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      resetSidebarWidth();
+    }
+  });
+  const onWindowResizeClamp = () => {
+    if (!workspace.isConnected) {
+      window.removeEventListener("resize", onWindowResizeClamp);
+      return;
+    }
+    if (savedSideW > 0) {
+      workspace.style.setProperty("--sc-side-w", `${clampSidebarWidth(savedSideW)}px`);
+    }
+  };
+  window.addEventListener("resize", onWindowResizeClamp);
+
   const slotContainer = el("div", { class: "studio-slot-container" });
   root.append(workspace, slotContainer);
 
@@ -1574,30 +1623,16 @@ export async function renderCreate(root, ctx, params = {}) {
     modeSkillBtn.setAttribute("aria-pressed", String(isPlainSkill));
     modeXhsBtn.setAttribute("aria-pressed", String(isXhs));
     modeDirectBtn.setAttribute("aria-pressed", String(isDirect));
-    headerXhsBtn.classList.toggle("btn-primary", isXhs);
-    headerXhsBtn.textContent = isXhs ? "📕 小红书套图 · 已开启" : "📕 小红书套图";
-    directHintCard.classList.toggle("hidden", !isDirect);
-    directCountChoices.classList.toggle("hidden", !isDirect);
-    xhsSuiteHintCard.classList.toggle("hidden", !isXhs);
-    xhsPageCountChoices.classList.toggle("hidden", !isXhs);
-    xhsAnchorRow.classList.toggle("hidden", !isXhs);
-    xhsAnchorChk.checked = state.coverVisualAnchor !== false;
-    xhsPageCountChoices.sync(String(state.xhsPageCount || 4));
-    recipeRow.classList.toggle("hidden", isDirect);
-    redrawRow.classList.toggle("hidden", isDirect);
     autoSharePill.refresh();
     rollDiceBtn.classList.toggle("hidden", isDirect);
     saveRecipeBtn.classList.toggle("hidden", isDirect);
     headerSubtitle.textContent = isDirect
       ? "提示词直出模式：跳过手绘 Skill，将你的完整提示词原样发给生图模型"
       : (isXhs
-          ? "小红书成套图文工作台：一句话拆解分页大纲 → 首图成片视觉锚定出图 → 标题·正文·标签一键直发草稿箱"
-          : "一个工作台同时支持单图与多图规划，左侧随时调配画风、图型与单张属性");
+          ? "小红书成套图文工作台：一句话拆解分页大纲 → 首图成片视觉锚定出图 → 一键配齐文案直发"
+          : "左侧直选画风与图型、底部稳住画幅，右侧写想法即刻出图");
     controls.setDirectMode(isDirect);
     controls.sync();
-    directCountChoices.sync(String(state.directCount || 1));
-    resChoices.sync(state.resolution);
-    redrawChk.checked = Boolean(state.redraw);
     recSel.value = state.recipeId || "";
   }
 
@@ -1942,22 +1977,6 @@ export async function renderCreate(root, ctx, params = {}) {
       return;
     }
 
-    // Build zero-cost active recipe preview chips if user selected anything on the left
-    const styleObj = state.style ? styles.find((x) => x.number === state.style) : null;
-    const style2Obj = state.fusion && state.style2 ? styles.find((x) => x.number === state.style2) : null;
-    const layoutObj = state.layout ? layouts.find((x) => x.id === state.layout) : null;
-    const currentColorId = activeColor();
-    const colorObj = currentColorId ? colors.find((x) => x.id === currentColorId) : null;
-    const toneObj = state.tone ? tones.find((x) => x.id === state.tone) : null;
-
-    const previewChips = [
-      styleObj && { img: styleObj.image ? packImg(styleObj.image) : "", label: `${styleObj.number} ${resourceName(styleObj)}` },
-      style2Obj && { img: style2Obj.image ? packImg(style2Obj.image) : "", label: `+ ${style2Obj.number}` },
-      layoutObj && { img: layoutObj.image ? packImg(layoutObj.image) : "", label: `${layoutObj.id} ${resourceName(layoutObj)}` },
-      colorObj && { img: colorObj.image ? packImg(colorObj.image) : "", label: `${colorObj.id} ${resourceName(colorObj)}` },
-      toneObj && { img: toneObj.image ? packImg(toneObj.image) : "", label: `${toneObj.id} ${resourceName(toneObj)}` },
-    ].filter(Boolean);
-
     const isDirect = Boolean(state.directPrompt);
     const isXhs = !isDirect && Boolean(state.xhsSuite);
     const skillExamples = Array.isArray(state.examplePrompts) && state.examplePrompts.length === 3
@@ -2005,33 +2024,17 @@ export async function renderCreate(root, ctx, params = {}) {
       return;
     }
 
-    const visualPreviewCard = previewChips.length
-      ? el("div", { class: "sc-recipe-visual-card" },
-          el("div", { class: "sc-recipe-visual-thumbs" },
-            ...previewChips.filter((c) => c.img).slice(0, 3).map((ch) => el("figure", { class: "sc-recipe-visual-fig" },
-              el("img", { src: ch.img, alt: ch.label }),
-              el("figcaption", null, ch.label)
-            ))
-          ),
-          el("div", { class: "sc-recipe-visual-meta" },
-            el("strong", null, "零费用配方效果预览"),
-            el("span", { class: "muted" }, `${state.mode ? `${MODE_LABELS[state.mode] || state.mode} · ` : ""}${state.ratio} · ${state.resolution.toUpperCase()} · 单张${formatBatchCostLabel(1)}`)
-          )
-        )
-      : null;
-
     if (isXhs) {
       const pageCnt = Math.max(2, Math.min(12, Number(state.xhsPageCount) || 4));
       stageBox.appendChild(el("div", { class: "sc-empty-state" },
-        visualPreviewCard || el("div", { class: "sc-empty-icon", "aria-hidden": "true" }, "📕"),
+        el("div", { class: "sc-empty-icon", "aria-hidden": "true" }, "📕"),
         el("h2", { class: "sc-empty-title" }, `小红书 ${pageCnt} 页成套图文工作台`),
         el("p", { class: "muted sc-empty-desc" },
-          "无需手写“画几张”——输入一句话选题（或左下角 + 上传产品/场景实拍图），AI 先拆解「封面 · 干货内页 · 总结收藏卡」大纲供你逐页微调，再以首图成片锚定出图并一键配齐爆款标题、正文与话题标签。"
+          "输入一句话选题（或点左下角 + 挂载产品实拍图），AI 先拆解「封面 · 干货内页 · 总结收藏卡」大纲供你逐页微调，再以首图成片锚定出图。"
         ),
         el("div", { class: "row", style: { justifyContent: "center", gap: "6px", flexWrap: "wrap" } },
-          el("span", { class: "badge badge-accent" }, `① 先拆 ${pageCnt} 页可编辑分镜大纲`),
-          el("span", { class: "badge badge-accent" }, state.coverVisualAnchor !== false ? "② 🔗 首图成片视觉锚定已开启" : "② 全套并发渲染"),
-          el("span", { class: "badge badge-accent" }, "③ 标题·正文·标签 & 草稿箱直发"),
+          el("span", { class: "badge badge-accent" }, `① ${pageCnt} 页分镜大纲`),
+          el("span", { class: "badge badge-accent" }, state.coverVisualAnchor !== false ? "② 🔗 首图视觉锚定" : "② 并发渲染"),
           el("span", { class: "badge" }, `${state.ratio} · ${state.resolution.toUpperCase()} · 预计 ${formatBatchCostLabel(pageCnt)}`)
         ),
         exampleWrap
@@ -2039,25 +2042,15 @@ export async function renderCreate(root, ctx, params = {}) {
       return;
     }
 
+    const hasPickedVisual = Boolean(state.style || state.layout || activeColor());
     stageBox.appendChild(el("div", { class: "sc-empty-state" },
-      visualPreviewCard || el("div", { class: "sc-empty-icon", "aria-hidden": "true" }, "✦"),
-      el("h2", { class: "sc-empty-title" }, visualPreviewCard ? "已选定视觉配方 · 输入主题即可出图" : "让灵感从这里开始"),
+      el("div", { class: "sc-empty-icon", "aria-hidden": "true" }, "✦"),
+      el("h2", { class: "sc-empty-title" }, hasPickedVisual ? "画风已就绪 · 写下你的想法" : "让灵感从这里开始"),
       el("p", { class: "muted sc-empty-desc" },
-        "直接描述想画的画面，单张一键直出；需要做成套小红书图文可点击下方或右上角「📕 小红书套图」先出分页大纲再首图锚定生成。"
+        "左侧直接挑选画风、图型或主题色，或在下方输入想法让 AI 自动搭配；支持单张出图与多图分镜。"
       ),
       el("div", { class: "row", style: { justifyContent: "center", gap: "8px", flexWrap: "wrap" } },
-        el("button", {
-          type: "button",
-          class: "btn btn-sm",
-          style: { borderColor: "var(--accent)", color: "var(--accent)", background: "var(--accent-soft)" },
-          onClick: () => {
-            setStudioEngineMode("xhs");
-            subjectInput.focus();
-          },
-        }, "📕 切换到小红书成套图文模式（大纲编辑 + 首图锚定 + 文案直发） →"),
-        !visualPreviewCard
-          ? el("span", { class: "badge" }, `${state.mode ? `${MODE_LABELS[state.mode] || state.mode} · ` : ""}${state.ratio} · ${state.resolution.toUpperCase()} · ${formatBatchCostLabel(1)}`)
-          : null
+        el("span", { class: "badge" }, `${state.mode ? `${MODE_LABELS[state.mode] || state.mode} · ` : ""}${state.ratio} · ${state.resolution.toUpperCase()} · ${formatBatchCostLabel(1)}`)
       ),
       exampleWrap
     ));
@@ -3693,7 +3686,7 @@ export async function renderCreate(root, ctx, params = {}) {
         resolution: state.resolution,
         onSwitchTo1k: () => {
           state.resolution = "1k";
-          resChoices.sync("1k");
+          controls.sync();
           refreshQuote();
           renderSelectedSlot();
           session.persist();
@@ -3863,7 +3856,11 @@ export async function renderCreate(root, ctx, params = {}) {
       return;
     }
     const tag = (document.activeElement?.tagName || "").toUpperCase();
-    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || document.querySelector("dialog[open]")) {
+    if (
+      tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT"
+      || document.querySelector("dialog[open]")
+      || document.activeElement?.closest?.(".sc-side-tabs, .sc-split-resizer")
+    ) {
       return;
     }
     const turn = currentTurn();

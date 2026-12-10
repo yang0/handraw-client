@@ -1,0 +1,1285 @@
+import { clear, el, toast } from "../api.js";
+import {
+  DEFAULT_MOODS,
+  RATIOS,
+  SC021_PLAYSTYLES,
+  WHITESPACE_OPTIONS,
+  choices,
+  createInlineResourceBrowser,
+  field,
+  isComicStoryboardLayout,
+  isLogoLayout,
+  resourceId,
+  resourceName,
+  resourceThumbUrl,
+  validRatio,
+} from "./studio-controls.js";
+
+const MODE_LABELS = {
+  "graphic-text": "图文",
+  "pure-image": "纯图",
+  poster: "海报",
+};
+
+const WHITESPACE_LABELS = {
+  normal: "正常",
+  moderate: "适中",
+  high: "大量",
+};
+
+const RATIO_GLYPH_SIZES = {
+  "3:4": [10, 13],
+  "1:1": [12, 12],
+  "4:3": [13, 10],
+  "16:9": [15, 9],
+  "9:16": [8, 14],
+  "2.35:1": [16, 7],
+};
+
+function moodTokens(raw) {
+  return String(raw || "")
+    .split(/[,，、\s]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+/**
+ * Redesigned Create Studio sidebar & active-parameter tray (#456):
+ * - Top 4-Tab switch: 画风 / 图型 / 主题色 / 其他参数 (with inline adaptive visual grids)
+ * - Bottom pinned specification footer: 画幅 + 分辨率 (always visible while scrolling)
+ * - Right composer top tray: live selected-parameter chips with thumbnails, one-click clear,
+ *   and click-to-jump back to the corresponding left tab.
+ */
+export function createStudioSidebar(state, catalog, opts = {}) {
+  const {
+    onChange = () => {},
+    onColorToggle = () => {},
+    onResolutionChange = () => {},
+    onDirectCountChange = () => {},
+    onXhsPageCountChange = () => {},
+    onXhsAnchorChange = () => {},
+    onManageRecipes = () => {},
+    recSel = null,
+    getRecipes = () => [],
+    resHintSlot = null,
+    selectedSlotBox = null,
+    recentSummaryText = null,
+    recentBox = null,
+  } = opts;
+
+  const styles = Array.isArray(catalog?.styles) ? catalog.styles : [];
+  const layouts = Array.isArray(catalog?.layouts) ? catalog.layouts : [];
+  const colors = Array.isArray(catalog?.colors) ? catalog.colors : [];
+  const tones = Array.isArray(catalog?.tones) ? catalog.tones : [];
+
+  state.mode = state.mode === "pure" ? "pure-image" : (state.mode || "");
+  state.fusion = state.fusion ?? Boolean(state.style2);
+  if (state.comicNarration === undefined) state.comicNarration = true;
+  if (state.comicBubble === undefined) state.comicBubble = true;
+  if (state.colorEnabled === undefined) state.colorEnabled = true;
+
+  const isLogoSelected = () => isLogoLayout(state.layout, layouts);
+  if (isLogoSelected()) state.mode = "pure-image";
+
+  const isColorEnabled = () => state.colorEnabled !== false;
+  const activeColorId = () => (isColorEnabled() ? (state.color || "") : "");
+
+  let activeTab = "style"; // style | layout | color | other
+  let fusionSlot = "primary"; // primary | secondary
+  let directMode = false;
+  let xhsMode = Boolean(state.xhsSuite && !state.directPrompt);
+  let customRatioOpen = false;
+  let recPreview = { style1: "", style2: "", layout: "", layoutHint: "", color: "" };
+
+  const notify = () => {
+    sync();
+    onChange();
+  };
+
+  // ---------- 1. Top 4-Tab Header ----------
+  const TAB_DEFS = [
+    { id: "style", label: "画风" },
+    { id: "layout", label: "图型" },
+    { id: "color", label: "主题色" },
+    { id: "other", label: "其他参数" },
+  ];
+
+  const tabBtns = new Map();
+  const tabBadges = new Map();
+  const tabBar = el("div", {
+    class: "sc-side-tabs",
+    role: "tablist",
+    "aria-label": "生图参数分类",
+  });
+
+  TAB_DEFS.forEach((def, idx) => {
+    const badge = el("span", { class: "sc-side-tab-badge hidden", "aria-hidden": "true" });
+    const btn = el("button", {
+      type: "button",
+      role: "tab",
+      id: `sc-side-tab-${def.id}`,
+      class: "sc-side-tab",
+      "aria-selected": String(def.id === activeTab),
+      "aria-controls": `sc-side-panel-${def.id}`,
+      tabindex: def.id === activeTab ? "0" : "-1",
+      onClick: () => switchTab(def.id),
+      onKeydown: (e) => {
+        if (e.key === "ArrowRight" || e.key === "ArrowLeft" || e.key === "Home" || e.key === "End") {
+          e.preventDefault();
+          let nextIdx = idx;
+          if (e.key === "ArrowRight") nextIdx = (idx + 1) % TAB_DEFS.length;
+          else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + TAB_DEFS.length) % TAB_DEFS.length;
+          else if (e.key === "Home") nextIdx = 0;
+          else if (e.key === "End") nextIdx = TAB_DEFS.length - 1;
+          const targetId = TAB_DEFS[nextIdx].id;
+          switchTab(targetId);
+          tabBtns.get(targetId)?.focus();
+        }
+      },
+    }, el("span", { class: "sc-side-tab-label" }, def.label), badge);
+    tabBtns.set(def.id, btn);
+    tabBadges.set(def.id, badge);
+    tabBar.appendChild(btn);
+  });
+
+  // ---------- 2. Tab Panels ----------
+  // 2A. Style Tab (Inline visual gallery + optional Dual-Style Fusion bar)
+  const fusionToggleBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm sc-fusion-toggle",
+    title: "开启双画风融合：分别指定角色主画风与场景画风",
+    "aria-pressed": String(Boolean(state.fusion)),
+    onClick: () => {
+      state.fusion = !state.fusion;
+      if (!state.fusion) {
+        fusionSlot = "primary";
+      } else if (state.style && !state.style2) {
+        fusionSlot = "secondary";
+      }
+      notify();
+    },
+  }, "双画风");
+
+  const slotPrimaryLabel = el("span", { class: "sc-fusion-slot-val" }, "未选");
+  const slotSecondaryLabel = el("span", { class: "sc-fusion-slot-val" }, "未选");
+
+  const slotPrimaryBtn = el("button", {
+    type: "button",
+    class: "sc-fusion-slot-btn is-active",
+    onClick: () => {
+      fusionSlot = "primary";
+      syncFusionBar();
+      styleBrowser.syncSelection();
+    },
+  }, el("small", null, "角色画风"), slotPrimaryLabel);
+
+  const slotSecondaryBtn = el("button", {
+    type: "button",
+    class: "sc-fusion-slot-btn",
+    onClick: () => {
+      fusionSlot = "secondary";
+      syncFusionBar();
+      styleBrowser.syncSelection();
+    },
+  }, el("small", null, "场景画风"), slotSecondaryLabel);
+
+  const fusionSubHeader = el("div", { class: "sc-fusion-subbar hidden" },
+    el("div", { class: "sc-fusion-slots" }, slotPrimaryBtn, slotSecondaryBtn),
+    el("span", { class: "sc-fusion-hint muted" }, "点上方槽位，再点击下方画风卡片填入")
+  );
+
+  function syncFusionBar() {
+    const on = Boolean(state.fusion);
+    fusionToggleBtn.classList.toggle("is-active", on);
+    fusionToggleBtn.setAttribute("aria-pressed", String(on));
+    fusionSubHeader.classList.toggle("hidden", !on);
+    if (!on) return;
+    slotPrimaryBtn.classList.toggle("is-active", fusionSlot === "primary");
+    slotSecondaryBtn.classList.toggle("is-active", fusionSlot === "secondary");
+    const s1 = styles.find((x) => resourceId(x) === state.style);
+    const s2 = styles.find((x) => resourceId(x) === state.style2);
+    slotPrimaryLabel.textContent = s1 ? resourceName(s1) : (state.style || "点击下方选择");
+    slotSecondaryLabel.textContent = s2 ? resourceName(s2) : (state.style2 || "点击下方选择");
+  }
+
+  const styleBrowser = createInlineResourceBrowser({
+    title: "画风",
+    kind: "style",
+    createKind: "style",
+    items: styles,
+    allowRandom: true,
+    thumbRatio: "3 / 4",
+    toolbarExtra: fusionToggleBtn,
+    subHeader: fusionSubHeader,
+    getSelection: () => ({
+      primary: state.style || "",
+      secondary: state.fusion ? (state.style2 || "") : "",
+      activeSlot: state.fusion ? fusionSlot : "primary",
+      fusion: Boolean(state.fusion),
+      recommended: recPreview.style1,
+      recommended2: state.fusion ? recPreview.style2 : "",
+    }),
+    onSelect: (id) => {
+      if (state.fusion && fusionSlot === "secondary") {
+        state.style2 = state.style2 === id ? "" : id;
+      } else {
+        const next = state.style === id ? "" : id;
+        state.style = next;
+        if (state.fusion && next && !state.style2) {
+          fusionSlot = "secondary";
+        }
+      }
+      notify();
+    },
+  });
+
+  // 2B. Layout Tab (Inline visual gallery + conditional SC-021 / SC-022 / comic strip)
+  const sc021Btns = el("div", { class: "studio-chip-row" });
+  SC021_PLAYSTYLES.forEach((play) => {
+    sc021Btns.appendChild(el("button", {
+      type: "button",
+      class: "btn btn-sm",
+      dataset: { sc021: play },
+      onClick: () => {
+        state.sc021Type = play;
+        notify();
+      },
+    }, play));
+  });
+  const sc021Wrap = el("div", { class: "studio-special-row hidden" },
+    el("span", { class: "studio-row-label" }, "SC-021 玩法"),
+    sc021Btns
+  );
+
+  const sc022NameIn = el("input", { class: "input", value: state.sc022Name || "", placeholder: "如：林小满" });
+  const sc022PinyinIn = el("input", { class: "input", value: state.sc022Pinyin || "", placeholder: "如：Lin Xiaoman" });
+  sc022NameIn.addEventListener("input", () => { state.sc022Name = sc022NameIn.value; notify(); });
+  sc022PinyinIn.addEventListener("input", () => { state.sc022Pinyin = sc022PinyinIn.value; notify(); });
+  const sc022Wrap = el("div", { class: "studio-special-row hidden" },
+    field("SC-022 姓名", sc022NameIn),
+    field("SC-022 拼音", sc022PinyinIn)
+  );
+
+  const comicNarrationChk = el("input", { type: "checkbox", checked: state.comicNarration !== false });
+  const comicBubbleChk = el("input", { type: "checkbox", checked: state.comicBubble !== false });
+  comicNarrationChk.addEventListener("change", () => { state.comicNarration = comicNarrationChk.checked; notify(); });
+  comicBubbleChk.addEventListener("change", () => { state.comicBubble = comicBubbleChk.checked; notify(); });
+  const comicWrap = el("div", { class: "studio-special-row hidden" },
+    el("span", { class: "studio-row-label" }, "漫画分镜"),
+    el("div", { class: "studio-chip-row", style: { gap: "12px", alignItems: "center" } },
+      el("label", {
+        class: "row",
+        style: { gap: "5px", alignItems: "center", fontSize: "12px", cursor: "pointer", userSelect: "none" },
+        title: "勾选后拼接关键词：【在图片上方或底部有清晰的旁白陈述】",
+      }, comicNarrationChk, el("span", null, "旁白陈述")),
+      el("label", {
+        class: "row",
+        style: { gap: "5px", alignItems: "center", fontSize: "12px", cursor: "pointer", userSelect: "none" },
+        title: "勾选后拼接关键词：【气泡文字清晰】",
+      }, comicBubbleChk, el("span", null, "气泡文字"))
+    )
+  );
+
+  const layoutSpecialBox = el("div", { class: "sc-layout-special-box hidden" }, sc021Wrap, sc022Wrap, comicWrap);
+
+  function syncSpecialLayoutFields() {
+    const is021 = state.layout === "SC-021";
+    const is022 = state.layout === "SC-022";
+    const isComic = isComicStoryboardLayout(state.layout, layouts);
+    sc021Wrap.classList.toggle("hidden", !is021);
+    sc022Wrap.classList.toggle("hidden", !is022);
+    comicWrap.classList.toggle("hidden", !isComic);
+    layoutSpecialBox.classList.toggle("hidden", !(is021 || is022 || isComic));
+    if (isComic) {
+      comicNarrationChk.checked = state.comicNarration !== false;
+      comicBubbleChk.checked = state.comicBubble !== false;
+    }
+    if (is021) {
+      if (!state.sc021Type) state.sc021Type = SC021_PLAYSTYLES[0];
+      sc021Btns.querySelectorAll("button").forEach((b) => {
+        const on = b.dataset.sc021 === state.sc021Type;
+        b.className = "btn btn-sm" + (on ? " btn-primary" : "");
+        b.setAttribute("aria-pressed", String(on));
+      });
+    }
+    sc022NameIn.value = state.sc022Name || "";
+    sc022PinyinIn.value = state.sc022Pinyin || "";
+  }
+
+  const layoutBrowser = createInlineResourceBrowser({
+    title: "图型",
+    kind: "layout",
+    createKind: "layout",
+    items: layouts,
+    allowRandom: false,
+    thumbRatio: "3 / 4",
+    subHeader: layoutSpecialBox,
+    getSelection: () => ({
+      primary: state.layout || "",
+      recommended: recPreview.layout,
+    }),
+    onSelect: (id) => {
+      const next = state.layout === id ? "" : id;
+      state.layout = next;
+      if (isLogoLayout(next, layouts) && state.mode !== "pure-image") {
+        state.mode = "pure-image";
+        toast("已选中 Logo 设计图型，已强制切换为纯图模式");
+      }
+      notify();
+    },
+  });
+
+  // 2C. Color Tab (Inline visual gallery + Enable/Disable color toggle)
+  const colorToggleBtn = el("button", {
+    type: "button",
+    class: "sc-color-switch-btn",
+    role: "switch",
+    "aria-checked": String(isColorEnabled()),
+    title: "关闭后 AI 规划将跳过主题色推荐，完全由画风自由发挥",
+    onClick: () => {
+      state.colorEnabled = !isColorEnabled();
+      onColorToggle(state.colorEnabled);
+      notify();
+    },
+  },
+    el("span", { class: "sc-color-switch-track" }, el("span", { class: "sc-color-switch-knob" })),
+    el("span", { class: "sc-color-switch-label" }, "启用")
+  );
+
+  function syncColorSwitch() {
+    const on = isColorEnabled();
+    colorToggleBtn.classList.toggle("is-on", on);
+    colorToggleBtn.setAttribute("aria-checked", String(on));
+    const lbl = colorToggleBtn.querySelector(".sc-color-switch-label");
+    if (lbl) lbl.textContent = on ? "启用" : "已关闭";
+  }
+
+  const colorBrowser = createInlineResourceBrowser({
+    title: "主题色",
+    kind: "color",
+    items: colors,
+    allowRandom: true,
+    thumbRatio: "4 / 3",
+    toolbarExtra: colorToggleBtn,
+    getSelection: () => ({
+      primary: isColorEnabled() ? (state.color || "") : "",
+      recommended: isColorEnabled() ? recPreview.color : "",
+      disabled: !isColorEnabled(),
+      disabledMessage: "已关闭主题色，AI 规划将跳过配色（点击右上角开关可重新启用）",
+    }),
+    onSelect: (id) => {
+      if (!isColorEnabled()) return;
+      state.color = state.color === id ? "" : id;
+      notify();
+    },
+  });
+
+  // 2D. Other Parameters Tab (Clean grouped sections, zero nested modals)
+  const xhsPageCountChoices = choices("套图页数", [["4", "4 页"], ["6", "6 页"], ["8", "8 页"], ["9", "9 宫格"]], String(state.xhsPageCount || 4), (v) => {
+    state.xhsPageCount = Math.max(2, Math.min(12, Number(v) || 4));
+    onXhsPageCountChange(state.xhsPageCount);
+    syncActiveParamsBar();
+    syncTabIndicators();
+  }, { inline: true });
+
+  const xhsAnchorChk = el("input", { type: "checkbox", checked: state.coverVisualAnchor !== false });
+  xhsAnchorChk.addEventListener("change", () => {
+    state.coverVisualAnchor = xhsAnchorChk.checked;
+    onXhsAnchorChange(state.coverVisualAnchor);
+    syncActiveParamsBar();
+  });
+  const xhsSection = el("div", { class: "sc-other-group sc-xhs-group hidden" },
+    el("div", { class: "sc-other-group-title" }, "📕 小红书成套图文"),
+    xhsPageCountChoices,
+    el("label", {
+      class: "row sc-other-check",
+      title: "先渲染 P1 封面成片，再将 P1 实图作为版式与画风锚点自动驱动 P2..Pn，大幅减少多页风格漂移",
+    }, xhsAnchorChk, el("span", null, "🔗 首图成片视觉锚定（先出封面再锚定内页）"))
+  );
+
+  const modeChoices = choices("创作方式", [["graphic-text", "图文"], ["pure-image", "纯图"], ["poster", "海报"]], state.mode, (v) => {
+    if (isLogoSelected() && v !== "pure-image") {
+      state.mode = "pure-image";
+      modeChoices.sync("pure-image");
+      toast("Logo 设计图型强制使用纯图模式");
+      notify();
+      return;
+    }
+    state.mode = v;
+    if (v) {
+      state.ratio = v === "poster" ? "9:16" : "3:4";
+    }
+    notify();
+  }, { inline: true, allowEmpty: true });
+
+  const recipeGroup = recSel
+    ? el("div", { class: "sc-other-group" },
+        el("div", { class: "sc-other-group-title" }, "个人配方"),
+        el("div", { class: "sc-other-inline-row" },
+          recSel,
+          el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            id: "btn-manage-recipes",
+            title: "查看、新建、编辑或导入导出配方",
+            onClick: onManageRecipes,
+          }, "管理")
+        )
+      )
+    : null;
+
+  const toneBrowser = createInlineResourceBrowser({
+    title: "影调",
+    kind: "tone",
+    items: tones,
+    compact: true,
+    showSearch: false,
+    showCategories: false,
+    thumbRatio: "4 / 3",
+    getSelection: () => ({
+      primary: state.tone || "",
+    }),
+    onSelect: (id) => {
+      state.tone = state.tone === id ? "" : id;
+      notify();
+    },
+  });
+
+  const moodInput = el("input", {
+    class: "input",
+    value: state.mood || "",
+    placeholder: "情绪词用中文逗号分隔，如：治愈，诗意",
+  });
+  const moodChipsWrap = el("div", { class: "studio-chip-row" });
+  DEFAULT_MOODS.forEach((m) => {
+    moodChipsWrap.appendChild(el("button", {
+      type: "button",
+      class: "btn btn-sm studio-chip-btn",
+      dataset: { mood: m },
+      onClick: () => {
+        const cur = moodTokens(state.mood);
+        const next = cur.includes(m) ? cur.filter((x) => x !== m) : [...cur, m];
+        state.mood = next.join("，");
+        moodInput.value = state.mood;
+        notify();
+      },
+    }, m));
+  });
+  moodInput.addEventListener("input", () => {
+    state.mood = moodInput.value;
+    notify();
+  });
+
+  function syncMoodChips() {
+    const cur = new Set(moodTokens(state.mood));
+    moodChipsWrap.querySelectorAll("button").forEach((b) => {
+      const on = cur.has(b.dataset.mood);
+      b.className = "btn btn-sm studio-chip-btn" + (on ? " btn-primary" : "");
+      b.setAttribute("aria-pressed", String(on));
+    });
+  }
+
+  const whitespaceChoices = choices("留白", WHITESPACE_OPTIONS, state.whitespace || "", (v) => {
+    state.whitespace = v;
+    notify();
+  }, { inline: true });
+
+  const audienceInput = el("input", { class: "input", value: state.audience || "", placeholder: "例如：手账爱好者、都市白领" });
+  const businessInput = el("input", { class: "input", value: state.businessScene || "", placeholder: "例如：小红书图文封面" });
+  const extraInput = el("textarea", { class: "textarea", rows: "2", value: state.extra || "", placeholder: "需要保留或避免的画面细节" });
+  for (const [inp, key] of [[audienceInput, "audience"], [businessInput, "businessScene"], [extraInput, "extra"]]) {
+    inp.addEventListener("input", () => {
+      state[key] = inp.value;
+      notify();
+    });
+  }
+
+  const redrawChk = el("input", { type: "checkbox", checked: Boolean(state.redraw) });
+  redrawChk.addEventListener("change", () => {
+    state.redraw = redrawChk.checked;
+    notify();
+  });
+
+  const recentDetails = recentBox
+    ? el("details", { class: "studio-more-card sc-recent-details" },
+        el("summary", { class: "studio-more-summary" },
+          recentSummaryText || el("span", null, "最近创作"),
+          el("span", { class: "studio-more-chevron", "aria-hidden": "true" })
+        ),
+        el("div", { class: "studio-more-body" }, recentBox)
+      )
+    : null;
+
+  const otherPanel = el("div", { class: "sc-other-panel" },
+    xhsSection,
+    el("div", { class: "sc-other-group" }, modeChoices),
+    recipeGroup,
+    el("div", { class: "sc-other-group" },
+      el("div", { class: "sc-other-group-title" }, "影调"),
+      toneBrowser.node
+    ),
+    el("div", { class: "sc-other-group" },
+      el("div", { class: "sc-other-group-title" }, "情绪氛围"),
+      moodInput,
+      moodChipsWrap
+    ),
+    el("div", { class: "sc-other-group" },
+      whitespaceChoices,
+      el("div", { class: "studio-more-row" }, el("span", { class: "studio-row-label" }, "目标受众"), audienceInput),
+      el("div", { class: "studio-more-row" }, el("span", { class: "studio-row-label" }, "业务场景"), businessInput),
+      field("补充要求", extraInput)
+    ),
+    el("div", { class: "sc-other-group" },
+      el("label", { class: "row sc-other-check" }, redrawChk, el("span", null, "照片重绘（参考原图结构重绘）"))
+    ),
+    recentDetails
+  );
+
+  // Wrap each tab panel
+  const panels = {
+    style: el("div", { id: "sc-side-panel-style", class: "sc-side-panel", role: "tabpanel", "aria-labelledby": "sc-side-tab-style" }, styleBrowser.node),
+    layout: el("div", { id: "sc-side-panel-layout", class: "sc-side-panel hidden", role: "tabpanel", "aria-labelledby": "sc-side-tab-layout" }, layoutBrowser.node),
+    color: el("div", { id: "sc-side-panel-color", class: "sc-side-panel hidden", role: "tabpanel", "aria-labelledby": "sc-side-tab-color" }, colorBrowser.node),
+    other: el("div", { id: "sc-side-panel-other", class: "sc-side-panel hidden", role: "tabpanel", "aria-labelledby": "sc-side-tab-other" }, otherPanel),
+  };
+
+  // Direct Prompt Mode pane (replaces 4-tab gallery while keeping pinned footer intact)
+  const directCountChoices = choices("生成张数", [["1", "1 张"], ["2", "2 张"], ["4", "4 张"]], String(state.directCount || 1), (v) => {
+    state.directCount = Math.max(1, Math.min(4, Number(v) || 1));
+    onDirectCountChange(state.directCount);
+    syncActiveParamsBar();
+  }, { inline: true });
+
+  const directPanel = el("div", { class: "sc-direct-panel hidden" },
+    el("div", { class: "direct-mode-callout" },
+      el("strong", null, "⚡ 提示词直出模式"),
+      el("span", null, "跳过手绘 Skill 与 AI 规划，将你的完整提示词原样发给生图模型，适合外部采集或 Midjourney / GPT 等通用提示词直接出图。")
+    ),
+    directCountChoices
+  );
+
+  const sideBody = el("div", { class: "sc-side-body" },
+    panels.style,
+    panels.layout,
+    panels.color,
+    panels.other,
+    directPanel
+  );
+
+  styleBrowser.setScrollRoot(sideBody);
+  layoutBrowser.setScrollRoot(sideBody);
+  colorBrowser.setScrollRoot(sideBody);
+  toneBrowser.setScrollRoot(sideBody);
+
+  // ---------- 3. Contextual Selected-Slot Drawer (only visible when a generated item is selected) ----------
+  const slotDrawerTitle = el("span", { class: "sc-slot-drawer-title" }, "单张属性微调");
+  const slotDrawer = selectedSlotBox
+    ? el("details", { class: "sc-slot-drawer hidden" },
+        el("summary", { class: "sc-slot-drawer-summary" },
+          slotDrawerTitle,
+          el("span", { class: "studio-more-chevron", "aria-hidden": "true" })
+        ),
+        el("div", { class: "sc-slot-drawer-body" }, selectedSlotBox)
+      )
+    : null;
+
+  // ---------- 4. Bottom Pinned Spec Footer (画幅 + 分辨率) ----------
+  const ratioPresetsWrap = el("div", { class: "sc-ratio-pills", role: "group", "aria-label": "常用画幅比例" });
+  const customRatioInput = el("input", {
+    class: "input sc-ratio-custom-input",
+    value: state.ratio || "3:4",
+    placeholder: "宽:高 如 3:4",
+    pattern: "[0-9]+(?:\\.[0-9]+)?:[0-9]+(?:\\.[0-9]+)?",
+    spellcheck: "false",
+    "aria-label": "自定义画幅比例",
+  });
+  const customRatioBox = el("div", { class: "sc-ratio-custom-row hidden" },
+    el("span", { class: "muted", style: { fontSize: "11.5px" } }, "自定义比例"),
+    customRatioInput
+  );
+
+  const customRatioToggleBtn = el("button", {
+    type: "button",
+    class: "sc-ratio-pill is-custom",
+    title: "填写自定义宽:高比例",
+    onClick: () => {
+      customRatioOpen = !customRatioOpen;
+      syncRatioBar();
+      if (customRatioOpen) customRatioInput.focus();
+    },
+  }, "自定义");
+
+  RATIOS.forEach(([val, name]) => {
+    const [gw, gh] = RATIO_GLYPH_SIZES[val] || [11, 11];
+    const glyph = el("span", {
+      class: "sc-ratio-glyph",
+      "aria-hidden": "true",
+      style: { width: `${gw}px`, height: `${gh}px` },
+    });
+    const btn = el("button", {
+      type: "button",
+      class: "sc-ratio-pill",
+      dataset: { ratio: val },
+      title: `${name} (${val})`,
+      "aria-pressed": String(val === (state.ratio || "3:4")),
+      onClick: () => {
+        state.ratio = val;
+        customRatioOpen = false;
+        customRatioInput.value = val;
+        customRatioInput.setCustomValidity("");
+        notify();
+      },
+    }, glyph, el("span", null, val));
+    ratioPresetsWrap.appendChild(btn);
+  });
+  ratioPresetsWrap.appendChild(customRatioToggleBtn);
+
+  customRatioInput.addEventListener("input", () => {
+    customRatioInput.setCustomValidity("");
+    const v = customRatioInput.value.trim();
+    if (validRatio(v)) {
+      state.ratio = v;
+      notify();
+    }
+  });
+  const validateRatio = () => {
+    const v = String(state.ratio || customRatioInput.value || "").trim();
+    const ok = validRatio(v);
+    if (!ok) {
+      customRatioOpen = true;
+      syncRatioBar();
+      customRatioInput.setCustomValidity("请填写有效的宽:高，例如 3:4 或 2.35:1");
+      customRatioInput.reportValidity();
+    } else {
+      customRatioInput.setCustomValidity("");
+    }
+    return ok;
+  };
+  customRatioInput.addEventListener("blur", () => {
+    if (customRatioOpen) validateRatio();
+  });
+
+  function syncRatioBar() {
+    const cur = state.ratio || "3:4";
+    const isPreset = RATIOS.some(([v]) => v === cur);
+    ratioPresetsWrap.querySelectorAll("button[data-ratio]").forEach((btn) => {
+      const matched = btn.dataset.ratio === cur;
+      btn.classList.toggle("is-active", matched);
+      btn.setAttribute("aria-pressed", String(matched));
+    });
+    const showCustom = customRatioOpen || !isPreset;
+    customRatioToggleBtn.classList.toggle("is-active", showCustom);
+    customRatioToggleBtn.textContent = !isPreset ? cur : "自定义";
+    customRatioBox.classList.toggle("hidden", !showCustom);
+    if (document.activeElement !== customRatioInput) {
+      customRatioInput.value = cur;
+    }
+  }
+
+  const resSegWrap = el("div", { class: "sc-res-seg", role: "group", "aria-label": "分辨率" });
+  const RES_OPTIONS = [["1k", "1K"], ["2k", "2K"], ["4k", "4K"]];
+  RES_OPTIONS.forEach(([val, lbl]) => {
+    resSegWrap.appendChild(el("button", {
+      type: "button",
+      class: "sc-res-btn",
+      dataset: { res: val },
+      "aria-pressed": String(val === (state.resolution || "1k")),
+      onClick: () => {
+        state.resolution = val;
+        syncResBar();
+        onResolutionChange(val);
+      },
+    }, lbl));
+  });
+
+  function syncResBar() {
+    const cur = state.resolution || "1k";
+    resSegWrap.querySelectorAll("button[data-res]").forEach((btn) => {
+      const on = btn.dataset.res === cur;
+      btn.classList.toggle("is-active", on);
+      btn.setAttribute("aria-pressed", String(on));
+    });
+  }
+
+  const footerNode = el("div", { class: "sc-side-footer", "aria-label": "画幅与分辨率" },
+    el("div", { class: "sc-spec-row is-ratio" },
+      el("span", { class: "sc-spec-label" }, "画幅"),
+      el("div", { class: "sc-spec-control" }, ratioPresetsWrap, customRatioBox)
+    ),
+    el("div", { class: "sc-spec-row is-res" },
+      el("span", { class: "sc-spec-label" }, "分辨率"),
+      el("div", { class: "sc-spec-res-line" }, resSegWrap, resHintSlot)
+    )
+  );
+
+  // Left pane container
+  const leftNode = el("section", { class: "make-image-properties sc-studio-sidebar", "aria-label": "画面属性" },
+    tabBar,
+    sideBody,
+    slotDrawer,
+    footerNode
+  );
+
+  // ---------- 5. Right Composer Top Tray: Active Selected Parameters ----------
+  const activeParamsBar = el("div", {
+    class: "sc-active-params-bar",
+    "aria-label": "当前已选生图参数",
+  });
+
+  function makeParamChip({ tabId, targetId = "", thumb = "", prefix = "", label = "", title = "", dashed = false, muted = false, onClick = null, onRemove = null }) {
+    const bodyBtn = el("button", {
+      type: "button",
+      class: "sc-param-chip-main",
+      title: title || `点击定位到「${TAB_DEFS.find((d) => d.id === tabId)?.label || "左侧"}」`,
+      onClick: () => {
+        if (onClick) {
+          onClick();
+        } else if (tabId) {
+          switchTab(tabId, targetId);
+        }
+      },
+    },
+      thumb ? el("img", { class: "sc-param-chip-thumb", src: thumb, alt: "", decoding: "async" }) : null,
+      prefix ? el("span", { class: "sc-param-chip-prefix" }, prefix) : null,
+      el("span", { class: "sc-param-chip-text" }, label)
+    );
+
+    const removeBtn = onRemove
+      ? el("button", {
+          type: "button",
+          class: "sc-param-chip-rm",
+          title: `移除 ${label}`,
+          "aria-label": `移除 ${label}`,
+          onClick: (e) => {
+            e.stopPropagation();
+            onRemove();
+          },
+        }, "×")
+      : null;
+
+    return el("div", {
+      class: "sc-param-chip"
+        + (dashed ? " is-ai-rec" : "")
+        + (muted ? " is-muted" : ""),
+    }, bodyBtn, removeBtn);
+  }
+
+  function clearVisualParamsOnly() {
+    state.recipeId = "";
+    state.style = "";
+    state.style2 = "";
+    state.fusion = false;
+    fusionSlot = "primary";
+    state.layout = "";
+    state.color = "";
+    state.colorEnabled = true;
+    onColorToggle(true);
+    state.tone = "";
+    state.mood = "";
+    state.whitespace = "";
+    state.audience = "";
+    state.businessScene = "";
+    state.extra = "";
+    state.mode = "";
+    state.redraw = false;
+    state.sc021Type = "";
+    state.sc022Name = "";
+    state.sc022Pinyin = "";
+    state.comicNarration = true;
+    state.comicBubble = true;
+    notify();
+    toast("已清空左侧画面参数（保留输入框文字）");
+  }
+
+  function renderActiveParamsBar() {
+    clear(activeParamsBar);
+
+    if (directMode) {
+      activeParamsBar.classList.add("is-minimal");
+      activeParamsBar.append(
+        el("span", { class: "sc-active-params-empty" },
+          `⚡ 提示词直出模式 · 画幅 ${state.ratio || "3:4"} · ${String(state.resolution || "1k").toUpperCase()} · ${state.directCount || 1} 张`
+        )
+      );
+      return;
+    }
+
+    const chips = [];
+    let manualCount = 0;
+
+    // 1. Style(s)
+    const s1Obj = state.style ? styles.find((x) => resourceId(x) === state.style) : null;
+    const s2Obj = state.fusion && state.style2 ? styles.find((x) => resourceId(x) === state.style2) : null;
+    if (state.style) {
+      manualCount += 1;
+      chips.push(makeParamChip({
+        tabId: "style",
+        targetId: state.style,
+        thumb: s1Obj ? resourceThumbUrl(s1Obj) : "",
+        prefix: state.fusion ? "角色" : "画风",
+        label: s1Obj ? resourceName(s1Obj) : state.style,
+        title: `画风：${state.style} ${s1Obj ? resourceName(s1Obj) : ""}（点击定位）`,
+        onClick: () => {
+          fusionSlot = "primary";
+          switchTab("style", state.style);
+        },
+        onRemove: () => {
+          state.style = "";
+          notify();
+        },
+      }));
+    } else if (recPreview.style1) {
+      const recObj = styles.find((x) => resourceId(x) === recPreview.style1);
+      chips.push(makeParamChip({
+        tabId: "style",
+        targetId: recPreview.style1,
+        thumb: recObj ? resourceThumbUrl(recObj) : "",
+        prefix: "✨ AI",
+        label: recObj ? resourceName(recObj) : recPreview.style1,
+        title: "本次 AI 自动搭配画风；点击锁定为手选",
+        dashed: true,
+        onClick: () => {
+          state.style = recPreview.style1;
+          notify();
+          toast(`已锁定画风：${recObj ? resourceName(recObj) : recPreview.style1}`);
+        },
+      }));
+    }
+
+    if (state.fusion && state.style2) {
+      manualCount += 1;
+      chips.push(makeParamChip({
+        tabId: "style",
+        targetId: state.style2,
+        thumb: s2Obj ? resourceThumbUrl(s2Obj) : "",
+        prefix: "场景",
+        label: s2Obj ? resourceName(s2Obj) : state.style2,
+        title: `场景画风：${state.style2} ${s2Obj ? resourceName(s2Obj) : ""}（点击定位）`,
+        onClick: () => {
+          fusionSlot = "secondary";
+          switchTab("style", state.style2);
+        },
+        onRemove: () => {
+          state.style2 = "";
+          notify();
+        },
+      }));
+    }
+
+    // 2. Layout
+    if (state.layout) {
+      manualCount += 1;
+      const lObj = layouts.find((x) => resourceId(x) === state.layout);
+      let extraSuffix = "";
+      if (state.layout === "SC-021" && state.sc021Type) extraSuffix = ` · ${state.sc021Type}`;
+      else if (state.layout === "SC-022" && state.sc022Name?.trim()) extraSuffix = ` · ${state.sc022Name.trim()}`;
+      chips.push(makeParamChip({
+        tabId: "layout",
+        targetId: state.layout,
+        thumb: lObj ? resourceThumbUrl(lObj) : "",
+        prefix: "图型",
+        label: `${lObj ? resourceName(lObj) : state.layout}${extraSuffix}`,
+        title: `图型：${state.layout} ${lObj ? resourceName(lObj) : ""}（点击定位）`,
+        onRemove: () => {
+          state.layout = "";
+          notify();
+        },
+      }));
+    } else if (recPreview.layout) {
+      const recL = layouts.find((x) => resourceId(x) === recPreview.layout);
+      chips.push(makeParamChip({
+        tabId: "layout",
+        targetId: recPreview.layout,
+        thumb: recL ? resourceThumbUrl(recL) : "",
+        prefix: "✨ 图型",
+        label: recL ? resourceName(recL) : recPreview.layout,
+        title: "本次 AI 自动搭配图型；点击全局锁定",
+        dashed: true,
+        onClick: () => {
+          state.layout = recPreview.layout;
+          notify();
+          toast(`已锁定图型：${recL ? resourceName(recL) : recPreview.layout}`);
+        },
+      }));
+    }
+
+    // 3. Color
+    if (!isColorEnabled()) {
+      manualCount += 1;
+      chips.push(makeParamChip({
+        tabId: "color",
+        prefix: "主题色",
+        label: "已关闭",
+        muted: true,
+        title: "主题色已关闭，AI 规划将跳过配色；点击 × 重新启用",
+        onRemove: () => {
+          state.colorEnabled = true;
+          onColorToggle(true);
+          notify();
+        },
+      }));
+    } else if (state.color) {
+      manualCount += 1;
+      const cObj = colors.find((x) => resourceId(x) === state.color);
+      chips.push(makeParamChip({
+        tabId: "color",
+        targetId: state.color,
+        thumb: cObj ? resourceThumbUrl(cObj) : "",
+        prefix: "主题色",
+        label: cObj ? resourceName(cObj) : state.color,
+        title: `主题色：${state.color} ${cObj ? resourceName(cObj) : ""}（点击定位）`,
+        onRemove: () => {
+          state.color = "";
+          notify();
+        },
+      }));
+    } else if (recPreview.color) {
+      const recC = colors.find((x) => resourceId(x) === recPreview.color);
+      chips.push(makeParamChip({
+        tabId: "color",
+        targetId: recPreview.color,
+        thumb: recC ? resourceThumbUrl(recC) : "",
+        prefix: "✨ 配色",
+        label: recC ? resourceName(recC) : recPreview.color,
+        title: "本次 AI 自动搭配主题色；点击锁定",
+        dashed: true,
+        onClick: () => {
+          state.color = recPreview.color;
+          notify();
+          toast(`已锁定主题色：${recC ? resourceName(recC) : recPreview.color}`);
+        },
+      }));
+    }
+
+    // 4. Other Parameters
+    if (xhsMode) {
+      chips.push(makeParamChip({
+        tabId: "other",
+        prefix: "📕 套图",
+        label: `${state.xhsPageCount || 4} 页${state.coverVisualAnchor !== false ? " · 首图锚定" : ""}`,
+        title: "点击前往「其他参数」调整小红书套图页数与锚定选项",
+      }));
+    }
+
+    if (state.mode) {
+      manualCount += 1;
+      chips.push(makeParamChip({
+        tabId: "other",
+        prefix: "方式",
+        label: MODE_LABELS[state.mode] || state.mode,
+        onRemove: () => {
+          if (isLogoSelected()) {
+            toast("Logo 图型需保持纯图模式，请先移除图型");
+            return;
+          }
+          state.mode = "";
+          notify();
+        },
+      }));
+    }
+
+    if (state.tone) {
+      manualCount += 1;
+      const tObj = tones.find((x) => resourceId(x) === state.tone);
+      chips.push(makeParamChip({
+        tabId: "other",
+        targetId: state.tone,
+        thumb: tObj ? resourceThumbUrl(tObj) : "",
+        prefix: "影调",
+        label: tObj ? resourceName(tObj) : state.tone,
+        onRemove: () => {
+          state.tone = "";
+          notify();
+        },
+      }));
+    }
+
+    if (String(state.mood || "").trim()) {
+      manualCount += 1;
+      const txt = String(state.mood).trim();
+      chips.push(makeParamChip({
+        tabId: "other",
+        prefix: "情绪",
+        label: txt.length > 12 ? `${txt.slice(0, 12)}…` : txt,
+        title: `情绪：${txt}`,
+        onRemove: () => {
+          state.mood = "";
+          notify();
+        },
+      }));
+    }
+
+    if (state.whitespace) {
+      manualCount += 1;
+      chips.push(makeParamChip({
+        tabId: "other",
+        prefix: "留白",
+        label: WHITESPACE_LABELS[state.whitespace] || state.whitespace,
+        onRemove: () => {
+          state.whitespace = "";
+          notify();
+        },
+      }));
+    }
+
+    if (String(state.audience || "").trim()) {
+      manualCount += 1;
+      const txt = String(state.audience).trim();
+      chips.push(makeParamChip({
+        tabId: "other",
+        prefix: "受众",
+        label: txt.length > 10 ? `${txt.slice(0, 10)}…` : txt,
+        title: `目标受众：${txt}`,
+        onRemove: () => {
+          state.audience = "";
+          notify();
+        },
+      }));
+    }
+
+    if (String(state.businessScene || "").trim()) {
+      manualCount += 1;
+      const txt = String(state.businessScene).trim();
+      chips.push(makeParamChip({
+        tabId: "other",
+        prefix: "场景",
+        label: txt.length > 10 ? `${txt.slice(0, 10)}…` : txt,
+        title: `业务场景：${txt}`,
+        onRemove: () => {
+          state.businessScene = "";
+          notify();
+        },
+      }));
+    }
+
+    if (String(state.extra || "").trim()) {
+      manualCount += 1;
+      const txt = String(state.extra).trim();
+      chips.push(makeParamChip({
+        tabId: "other",
+        prefix: "补充",
+        label: txt.length > 10 ? `${txt.slice(0, 10)}…` : txt,
+        title: `补充要求：${txt}`,
+        onRemove: () => {
+          state.extra = "";
+          notify();
+        },
+      }));
+    }
+
+    if (state.redraw) {
+      manualCount += 1;
+      chips.push(makeParamChip({
+        tabId: "other",
+        label: "照片重绘",
+        onRemove: () => {
+          state.redraw = false;
+          notify();
+        },
+      }));
+    }
+
+    if (state.recipeId) {
+      const rec = (getRecipes() || []).find((r) => r.id === state.recipeId);
+      if (rec) {
+        chips.push(makeParamChip({
+          tabId: "other",
+          prefix: "配方",
+          label: rec.name,
+          onRemove: () => {
+            state.recipeId = "";
+            if (recSel) recSel.value = "";
+            notify();
+          },
+        }));
+      }
+    }
+
+    if (!chips.length) {
+      activeParamsBar.classList.add("is-minimal");
+      activeParamsBar.append(
+        el("span", { class: "sc-active-params-empty" },
+          "✨ 未锁定参数 · 左侧任选画风 / 图型 / 主题色，或直接输入想法让 AI 自动搭配"
+        )
+      );
+      return;
+    }
+
+    activeParamsBar.classList.remove("is-minimal");
+    const strip = el("div", { class: "sc-active-params-list" }, ...chips);
+    activeParamsBar.appendChild(strip);
+
+    if (manualCount >= 2) {
+      activeParamsBar.appendChild(el("button", {
+        type: "button",
+        class: "sc-active-params-clear",
+        title: "一键清空已选画风、图型、主题色及其他参数（保留输入框文字）",
+        onClick: clearVisualParamsOnly,
+      }, "清空参数"));
+    }
+  }
+
+  // ---------- 6. Tab Switching & Indicators ----------
+  function switchTab(nextTab, scrollTargetId = "") {
+    if (!panels[nextTab]) return;
+    activeTab = nextTab;
+    TAB_DEFS.forEach((def) => {
+      const isAct = def.id === activeTab;
+      const btn = tabBtns.get(def.id);
+      if (btn) {
+        btn.classList.toggle("is-active", isAct);
+        btn.setAttribute("aria-selected", String(isAct));
+        btn.setAttribute("tabindex", isAct ? "0" : "-1");
+      }
+      panels[def.id].classList.toggle("hidden", directMode || !isAct);
+    });
+    if (scrollTargetId) {
+      requestAnimationFrame(() => {
+        if (nextTab === "style") styleBrowser.scrollToItem(scrollTargetId);
+        else if (nextTab === "layout") layoutBrowser.scrollToItem(scrollTargetId);
+        else if (nextTab === "color") colorBrowser.scrollToItem(scrollTargetId);
+        else if (nextTab === "other") toneBrowser.scrollToItem(scrollTargetId);
+      });
+    }
+  }
+
+  function syncTabIndicators() {
+    const styleCnt = (state.style ? 1 : 0) + (state.fusion && state.style2 ? 1 : 0);
+    const layoutCnt = state.layout ? 1 : 0;
+    const colorActive = Boolean(activeColorId()) || !isColorEnabled();
+    const otherCnt = [
+      state.mode,
+      state.tone,
+      String(state.mood || "").trim(),
+      state.whitespace,
+      String(state.audience || "").trim(),
+      String(state.businessScene || "").trim(),
+      String(state.extra || "").trim(),
+      state.redraw ? "1" : "",
+    ].filter(Boolean).length;
+
+    const setBadge = (id, count, isMuted = false) => {
+      const b = tabBadges.get(id);
+      if (!b) return;
+      if (!count) {
+        b.classList.add("hidden");
+        b.textContent = "";
+        return;
+      }
+      b.classList.remove("hidden");
+      b.classList.toggle("is-muted", isMuted);
+      b.classList.toggle("is-dot", count === 1 && id !== "other");
+      b.textContent = (count === 1 && id !== "other") ? "" : String(count);
+    };
+
+    setBadge("style", styleCnt);
+    setBadge("layout", layoutCnt);
+    setBadge("color", colorActive ? 1 : 0, !isColorEnabled());
+    setBadge("other", otherCnt);
+  }
+
+  function syncActiveParamsBar() {
+    renderActiveParamsBar();
+  }
+
+  function syncSlotDrawer(slotTitleText = "") {
+    if (!slotDrawer || !selectedSlotBox) return;
+    const hasSlot = !selectedSlotBox.classList.contains("hidden");
+    slotDrawer.classList.toggle("hidden", !hasSlot);
+    if (slotTitleText) slotDrawerTitle.textContent = slotTitleText;
+  }
+
+  // ---------- 7. Public Sync & Mode API ----------
+  function sync() {
+    if (isLogoSelected()) state.mode = "pure-image";
+    xhsMode = Boolean(state.xhsSuite && !directMode);
+
+    tabBar.classList.toggle("hidden", directMode);
+    directPanel.classList.toggle("hidden", !directMode);
+    TAB_DEFS.forEach((def) => {
+      panels[def.id].classList.toggle("hidden", directMode || def.id !== activeTab);
+    });
+
+    xhsSection.classList.toggle("hidden", !xhsMode);
+    xhsPageCountChoices.sync(String(state.xhsPageCount || 4));
+    xhsAnchorChk.checked = state.coverVisualAnchor !== false;
+
+    modeChoices.sync(state.mode || "");
+    whitespaceChoices.sync(state.whitespace || "");
+    directCountChoices.sync(String(state.directCount || 1));
+
+    if (document.activeElement !== moodInput) moodInput.value = state.mood || "";
+    if (document.activeElement !== audienceInput) audienceInput.value = state.audience || "";
+    if (document.activeElement !== businessInput) businessInput.value = state.businessScene || "";
+    if (document.activeElement !== extraInput) extraInput.value = state.extra || "";
+    redrawChk.checked = Boolean(state.redraw);
+
+    syncFusionBar();
+    syncSpecialLayoutFields();
+    syncColorSwitch();
+    syncMoodChips();
+    syncRatioBar();
+    syncResBar();
+
+    styleBrowser.syncSelection();
+    layoutBrowser.syncSelection();
+    colorBrowser.syncSelection();
+    toneBrowser.syncSelection();
+
+    syncTabIndicators();
+    renderActiveParamsBar();
+  }
+
+  function setRecommended(next = {}) {
+    recPreview = {
+      style1: String(next?.style1 || "").trim(),
+      style2: String(next?.style2 || "").trim(),
+      layout: String(next?.layout || "").trim(),
+      layoutHint: String(next?.layoutHint || "").trim(),
+      color: String(next?.color || "").trim(),
+    };
+    styleBrowser.syncSelection();
+    layoutBrowser.syncSelection();
+    colorBrowser.syncSelection();
+    renderActiveParamsBar();
+  }
+
+  function setDirectMode(on) {
+    directMode = Boolean(on);
+    sync();
+  }
+
+  function validate() {
+    if (!validateRatio()) return false;
+    if (!directMode && state.fusion && !(state.style && state.style2)) {
+      switchTab("style");
+      return false;
+    }
+    return true;
+  }
+
+  function destroy() {
+    styleBrowser.destroy();
+    layoutBrowser.destroy();
+    colorBrowser.destroy();
+    toneBrowser.destroy();
+  }
+
+  // Initial sync
+  switchTab("style");
+  sync();
+
+  return {
+    node: leftNode,
+    activeParamsBar,
+    sync,
+    setRecommended,
+    setDirectMode,
+    switchTab,
+    syncSlotDrawer,
+    syncActiveParamsBar,
+    resetMoreCollapse: () => {},
+    validate,
+    destroy,
+  };
+}

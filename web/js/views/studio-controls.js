@@ -290,7 +290,7 @@ export function resourceThumbUrl(item) {
   }
   return packImg(raw);
 }
-function resourceCategory(item) {
+export function resourceCategory(item) {
   const raw = item?.groupZh || item?.category_zh || item?.group || item?.category || "";
   return CATEGORY_LABELS[raw] || raw;
 }
@@ -370,7 +370,7 @@ export function rankResourceItems(items, ranking) {
     .map((x) => x.it);
 }
 
-function qualityChip(ranking, id) {
+export function qualityChip(ranking, id) {
   const q = ranking && ranking.quality ? ranking.quality[id] || ranking.quality[String(id).toUpperCase()] : null;
   if (!q) return null;
   const parts = [];
@@ -1241,5 +1241,430 @@ export function recipeControls(state, catalog, onChange = () => {}, { article = 
     validate: () => (article || ratio.validate()) && (directMode || !state.fusion || Boolean(state.style && state.style2)),
     layoutPicker,
     pickersRow,
+  };
+}
+
+/**
+ * Inline adaptive visual resource gallery used by the redesigned Create Studio sidebar (#456).
+ * Renders cards directly in a responsive auto-fill grid without opening a modal dialog,
+ * reusing website ranking, search, category filtering, incremental rendering, and self-creation.
+ */
+export function createInlineResourceBrowser(opts = {}) {
+  const {
+    title = "资源",
+    kind = "",
+    createKind = "",
+    items: sourceItems = [],
+    getSelection = () => ({ primary: "", secondary: "", activeSlot: "primary", recommended: "", recommended2: "", disabled: false }),
+    onSelect = () => {},
+    allowRandom = false,
+    compact = false,
+    showSearch = true,
+    showCategories = true,
+    toolbarExtra = null,
+    subHeader = null,
+    emptyText = "没有匹配的条目",
+    thumbRatio = "",
+  } = opts;
+
+  const rankKind = (kind === "style" || kind === "layout") ? kind : "";
+  let ranking = rankKind ? cachedRanking(rankKind) : null;
+  let items = rankKind ? rankResourceItems(sourceItems, ranking) : (Array.isArray(sourceItems) ? sourceItems.slice() : []);
+
+  let activeCat = "";
+  let searchTimer = null;
+  let batchObserver = null;
+  let currentVisible = items.slice();
+  let renderedCursor = 0;
+  let sentinel = null;
+  let scrollContainer = null;
+  const cardById = new Map();
+  const catCounts = new Map();
+  let searchIndex = [];
+
+  function rebuildIndex() {
+    catCounts.clear();
+    searchIndex = items.map((item) => {
+      const c = resourceCategory(item);
+      if (c) catCounts.set(c, (catCounts.get(c) || 0) + 1);
+      return `${resourceId(item)} ${resourceName(item)} ${item.traits || ""} ${item.desc_zh || ""} ${item.quote_zh || ""} ${item.prompt_zh || ""} ${c}`.toLowerCase();
+    });
+  }
+  rebuildIndex();
+
+  const searchInput = showSearch
+    ? el("input", {
+        class: "input sc-inline-search",
+        type: "search",
+        placeholder: `搜索${title}编号或名称…`,
+        "aria-label": `搜索${title}`,
+      })
+    : null;
+
+  const randomBtn = allowRandom && items.length > 1
+    ? el("button", {
+        type: "button",
+        class: "btn btn-sm sc-inline-icon-btn",
+        title: `随机选择一个${title}`,
+        "aria-label": `随机选择${title}`,
+        onClick: () => {
+          const sel = getSelection() || {};
+          if (sel.disabled) return;
+          const poolBase = currentVisible.length ? currentVisible : items;
+          if (!poolBase.length) return;
+          const activeId = sel.activeSlot === "secondary" ? sel.secondary : sel.primary;
+          const candidates = poolBase.length > 1 ? poolBase.filter((x) => resourceId(x) !== activeId) : poolBase;
+          const pool = candidates.length ? candidates : poolBase;
+          const picked = pool[Math.floor(Math.random() * pool.length)];
+          const id = resourceId(picked);
+          onSelect(id, picked);
+          toast(`🎲 已随机选择${title}：${resourceName(picked)}`);
+        },
+      }, "🎲")
+    : null;
+
+  const createBtn = (createKind === "style" || createKind === "layout")
+    ? el("button", {
+        type: "button",
+        class: "btn btn-sm sc-inline-icon-btn sc-inline-create-btn",
+        title: createKind === "layout" ? "新建自己的图型并立即选用" : "新建自己的画风并立即选用",
+        "aria-label": createKind === "layout" ? "新建图型" : "新建画风",
+        onClick: () => {
+          const openEditor = createKind === "layout" ? openLayoutEditorModal : openStyleEditorModal;
+          openEditor({}, (saved) => {
+            if (!saved) return;
+            const newId = resourceId(saved);
+            if (!newId) return;
+            const existIdx = items.findIndex((x) => resourceId(x) === newId);
+            if (existIdx >= 0) items[existIdx] = saved;
+            else items.unshift(saved);
+            if (Array.isArray(sourceItems)) {
+              const srcIdx = sourceItems.findIndex((x) => resourceId(x) === newId);
+              if (srcIdx >= 0) sourceItems[srcIdx] = saved;
+              else sourceItems.unshift(saved);
+            }
+            rebuildIndex();
+            renderCats();
+            renderGrid();
+            onSelect(newId, saved);
+          });
+        },
+      }, "＋ 自建")
+    : null;
+
+  const toolbarRow = (searchInput || toolbarExtra || randomBtn || createBtn)
+    ? el("div", { class: "sc-inline-toolbar" },
+        searchInput,
+        toolbarExtra,
+        randomBtn,
+        createBtn
+      )
+    : null;
+
+  const catBar = showCategories
+    ? el("div", { class: "sc-inline-cats", role: "group", "aria-label": `${title}分类` })
+    : null;
+
+  const grid = el("div", {
+    class: "sc-inline-grid" + (compact ? " is-compact" : "") + (kind ? ` is-kind-${kind}` : ""),
+  });
+
+  const disabledMask = el("div", { class: "sc-inline-disabled-mask hidden" });
+  const gridWrap = el("div", { class: "sc-inline-grid-wrap" }, grid, disabledMask);
+
+  const rootNode = el("div", { class: "sc-inline-browser" + (compact ? " is-compact" : "") },
+    toolbarRow,
+    subHeader,
+    catBar,
+    gridWrap
+  );
+
+  function cleanupObserver() {
+    if (batchObserver) {
+      batchObserver.disconnect();
+      batchObserver = null;
+    }
+  }
+
+  function applyCardSelectionVisual(card, id, sel) {
+    const isPrimary = Boolean(sel.primary && id === sel.primary);
+    const isSecondary = Boolean(sel.secondary && id === sel.secondary);
+    const isSelected = isPrimary || isSecondary;
+    const isAiRec = !sel.primary && Boolean(sel.recommended && id === sel.recommended)
+      || (!sel.secondary && Boolean(sel.recommended2 && id === sel.recommended2));
+    card.classList.toggle("is-selected", isSelected);
+    card.classList.toggle("is-primary", isPrimary);
+    card.classList.toggle("is-secondary", isSecondary);
+    card.classList.toggle("is-ai-rec", !isSelected && isAiRec);
+    card.setAttribute("aria-pressed", String(isSelected));
+    const badge = card.querySelector(".sc-inline-card-check");
+    if (badge) {
+      if (isPrimary && isSecondary) badge.textContent = "主+景";
+      else if (isPrimary && sel.fusion) badge.textContent = "角色";
+      else if (isSecondary && sel.fusion) badge.textContent = "场景";
+      else if (isSelected) badge.textContent = "✓";
+      else if (isAiRec) badge.textContent = "AI";
+      else badge.textContent = "";
+    }
+  }
+
+  function buildCard(item, idx, sel) {
+    const id = resourceId(item);
+    const name = resourceName(item);
+    const isProtected = Boolean(item.promptHidden || item.siteModelOnly || item.source === "community" || item.source === "exclusive");
+    const subTag = isProtected
+      ? (item.unlocked || item.isMine ? `${id} · ☁` : `${id} · 🔒${Math.max(1, Number(item.unlockCost || 1))}`)
+      : id;
+
+    let mediaNode;
+    if (item.image) {
+      const thumbUrl = resourceThumbUrl(item);
+      const wrap = el("div", {
+        class: "sc-inline-thumb-wrap",
+        style: thumbRatio ? { aspectRatio: thumbRatio } : undefined,
+        dataset: { fallback: id || "+" },
+      });
+      const img = el("img", {
+        src: thumbUrl,
+        alt: name,
+        decoding: "async",
+        loading: idx < 16 ? "eager" : "lazy",
+        ...(thumbUrl.startsWith("/files/local") ? { "data-local-fallback": "1" } : {}),
+        ...(idx < 8 ? { fetchpriority: "high" } : {}),
+      });
+      img.addEventListener("load", () => {
+        img.classList.remove("is-error");
+        img.classList.add("is-loaded");
+        wrap.classList.remove("is-error");
+      });
+      img.addEventListener("error", () => {
+        img.classList.remove("is-loaded", "is-instant");
+        img.classList.add("is-error");
+        wrap.classList.add("is-error");
+      });
+      if (img.complete && img.naturalWidth > 0) {
+        img.classList.add("is-loaded", "is-instant");
+      }
+      wrap.appendChild(img);
+      mediaNode = wrap;
+    } else {
+      mediaNode = el("div", {
+        class: "sc-inline-thumb-empty",
+        style: thumbRatio ? { aspectRatio: thumbRatio } : undefined,
+      }, id || "+");
+    }
+
+    const checkBadge = el("span", { class: "sc-inline-card-check", "aria-hidden": "true" }, "");
+    const qChip = rankKind ? qualityChip(ranking, id) : null;
+    const card = el("button", {
+      type: "button",
+      class: "sc-inline-card",
+      dataset: { resourceId: id },
+      title: `${name} (${id})${item.traits ? ` · ${item.traits}` : ""}`,
+      onClick: () => {
+        const curSel = getSelection() || {};
+        if (curSel.disabled) return;
+        onSelect(id, item);
+      },
+    },
+      el("div", { class: "sc-inline-media" }, mediaNode, checkBadge),
+      el("div", { class: "sc-inline-meta" },
+        el("strong", { class: "sc-inline-name" }, name),
+        el("span", { class: "sc-inline-code mono" }, subTag),
+        qChip
+      )
+    );
+    applyCardSelectionVisual(card, id, sel);
+    cardById.set(id, card);
+    return card;
+  }
+
+  function renderCats() {
+    if (!catBar) return;
+    clear(catBar);
+    if (catCounts.size <= 1) {
+      catBar.classList.add("hidden");
+      return;
+    }
+    catBar.classList.remove("hidden");
+    const sortedCats = Array.from(catCounts.entries()).sort(([a], [b]) => {
+      const aMine = a === "我的画风" || a === "我的图型" || a === "mine";
+      const bMine = b === "我的画风" || b === "我的图型" || b === "mine";
+      if (aMine !== bMine) return aMine ? -1 : 1;
+      return 0;
+    });
+    const entries = [["", `全部 (${items.length})`], ...sortedCats.map(([k, n]) => [k, `${k} ${n}`])];
+    entries.forEach(([k, label]) => {
+      catBar.appendChild(el("button", {
+        type: "button",
+        class: "sc-inline-cat-pill" + (activeCat === k ? " is-active" : ""),
+        "aria-pressed": String(activeCat === k),
+        onClick: () => {
+          activeCat = k;
+          renderCats();
+          renderGrid();
+        },
+      }, label));
+    });
+  }
+
+  function appendBatch(size) {
+    if (renderedCursor >= currentVisible.length) {
+      cleanupObserver();
+      sentinel?.remove();
+      sentinel = null;
+      return;
+    }
+    const sel = getSelection() || {};
+    const frag = document.createDocumentFragment();
+    const end = Math.min(currentVisible.length, renderedCursor + size);
+    for (let i = renderedCursor; i < end; i++) {
+      frag.appendChild(buildCard(currentVisible[i], i, sel));
+    }
+    renderedCursor = end;
+    if (sentinel && sentinel.parentNode === grid) {
+      grid.insertBefore(frag, sentinel);
+    } else {
+      grid.appendChild(frag);
+    }
+    if (renderedCursor >= currentVisible.length) {
+      cleanupObserver();
+      sentinel?.remove();
+      sentinel = null;
+    }
+  }
+
+  function renderGrid() {
+    cleanupObserver();
+    clear(grid);
+    cardById.clear();
+    renderedCursor = 0;
+    sentinel = null;
+
+    const q = searchInput ? searchInput.value.trim().toLowerCase() : "";
+    const visible = [];
+    for (let i = 0; i < items.length; i++) {
+      const x = items[i];
+      if (activeCat && resourceCategory(x) !== activeCat) continue;
+      if (q && !searchIndex[i].includes(q)) continue;
+      visible.push(x);
+    }
+    currentVisible = visible;
+    if (randomBtn) randomBtn.disabled = visible.length === 0;
+
+    if (!visible.length) {
+      grid.appendChild(el("p", { class: "muted sc-inline-empty" }, emptyText));
+      return;
+    }
+
+    const INITIAL_BATCH = compact ? 32 : 24;
+    const NEXT_BATCH = 24;
+    appendBatch(INITIAL_BATCH);
+
+    if (renderedCursor < visible.length) {
+      sentinel = el("div", { class: "sc-inline-sentinel", "aria-hidden": "true" });
+      grid.appendChild(sentinel);
+      if (typeof IntersectionObserver !== "undefined") {
+        const obsRoot = scrollContainer || rootNode.closest(".sc-side-body") || null;
+        batchObserver = new IntersectionObserver((entries) => {
+          if (entries.some((en) => en.isIntersecting)) {
+            appendBatch(NEXT_BATCH);
+          }
+        }, { root: obsRoot, rootMargin: "360px 0px" });
+        batchObserver.observe(sentinel);
+      } else {
+        appendBatch(visible.length - renderedCursor);
+      }
+    }
+  }
+
+  function syncSelection() {
+    const sel = getSelection() || {};
+    gridWrap.classList.toggle("is-disabled", Boolean(sel.disabled));
+    if (sel.disabled && sel.disabledMessage) {
+      disabledMask.textContent = sel.disabledMessage;
+      disabledMask.classList.remove("hidden");
+    } else {
+      disabledMask.classList.add("hidden");
+    }
+    cardById.forEach((card, id) => {
+      applyCardSelectionVisual(card, id, sel);
+    });
+  }
+
+  function scrollToItem(targetId) {
+    const id = String(targetId || "").trim();
+    if (!id) return;
+    let idx = currentVisible.findIndex((x) => resourceId(x) === id);
+    if (idx < 0) {
+      // Reset filters so the target item becomes visible before scrolling
+      if (activeCat || (searchInput && searchInput.value.trim())) {
+        activeCat = "";
+        if (searchInput) searchInput.value = "";
+        renderCats();
+        renderGrid();
+        idx = currentVisible.findIndex((x) => resourceId(x) === id);
+      }
+    }
+    if (idx < 0) return;
+    if (idx >= renderedCursor) {
+      appendBatch(idx - renderedCursor + 8);
+    }
+    const card = cardById.get(id);
+    if (card) {
+      card.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      card.classList.remove("is-flash");
+      void card.offsetWidth;
+      card.classList.add("is-flash");
+      setTimeout(() => card.classList.remove("is-flash"), 900);
+    }
+  }
+
+  if (searchInput) {
+    searchInput.addEventListener("input", () => {
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(renderGrid, 60);
+    });
+  }
+
+  renderCats();
+  renderGrid();
+
+  if (rankKind) {
+    warmResourceThumbs(items, 20);
+    loadResourceRanking(rankKind).then((fresh) => {
+      if (!fresh || !fresh.order.length || fresh === ranking || !rootNode.isConnected) return;
+      const bodyScroller = scrollContainer || rootNode.closest(".sc-side-body");
+      const userScrolled = bodyScroller ? bodyScroller.scrollTop > 40 : false;
+      ranking = fresh;
+      items = rankResourceItems(sourceItems, ranking);
+      rebuildIndex();
+      if (!userScrolled) {
+        renderCats();
+        renderGrid();
+      }
+    });
+  }
+
+  return {
+    node: rootNode,
+    syncSelection,
+    scrollToItem,
+    setScrollRoot: (elRoot) => {
+      scrollContainer = elRoot || null;
+      if (sentinel && renderedCursor < currentVisible.length) {
+        renderGrid();
+      }
+    },
+    refresh: () => {
+      items = rankKind ? rankResourceItems(sourceItems, ranking) : (Array.isArray(sourceItems) ? sourceItems.slice() : []);
+      rebuildIndex();
+      renderCats();
+      renderGrid();
+    },
+    destroy: () => {
+      cleanupObserver();
+      clearTimeout(searchTimer);
+    },
   };
 }
