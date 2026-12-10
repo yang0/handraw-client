@@ -1114,7 +1114,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       selectedEdgeId: "",
       connectFrom: "",
       dirty: false,
-      activePanel: "", // "" | "assistant" | "preview" | "history" | "batch"
+      activePanel: "", // "" | "assistant" | "preview" | "batch"
       activeBatchId: "",
       assistantPrompt: "",
       assistantModelRef: readModelPref("canvas", "text") || modRes.sceneModels?.canvas || modRes.defaultTextModel || "",
@@ -1173,7 +1173,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     state.activeBatchId = "";
     state.outputNodeId = "";
     state.selectedOrdinals = new Set();
-    if (state.activePanel === "batch" || state.activePanel === "history" || state.activePanel === "preview") {
+    if (state.activePanel === "batch" || state.activePanel === "preview") {
       state.activePanel = "";
     }
   }
@@ -2160,20 +2160,16 @@ export async function renderCanvas(host, ctx, params = {}) {
     },
   }, pcIcon("sparkles", 14), el("span", null, "AI 改流程"));
 
-  const resultsLabelEl = el("span", null, "结果");
+  const resultsLabelEl = el("span", null, "批跑进度");
   const resultsDotEl = el("span", { class: "pc-results-dot", hidden: true });
   const resultsBtn = el("button", {
     type: "button",
     class: "pc-ghost-btn",
-    title: "打开或收起右侧结果与预览面板",
+    hidden: true,
+    title: "打开或收起右侧批跑进度面板",
     "aria-expanded": "false",
     onClick: () => {
-      if (state.activePanel && state.activePanel !== "assistant") {
-        state.activePanel = "";
-      } else {
-        const hasBatchRunner = state.graph.nodes.some((n) => n.type === "batch_runner" || n.type === "novel_director");
-        state.activePanel = hasBatchRunner ? "batch" : "history";
-      }
+      state.activePanel = state.activePanel === "batch" ? "" : "batch";
       renderDrawer();
     },
   }, pcIcon("panelRight", 14), resultsLabelEl, resultsDotEl);
@@ -4529,15 +4525,15 @@ export async function renderCanvas(host, ctx, params = {}) {
           } else {
             thumbs.appendChild(el("div", {
               class: "pc-out-thumb-card",
-              title: im.status === "failed" ? (im.error || "生成失败，点击全部结果查看详情") : "",
-              onClick: im.status === "failed" ? () => { state.activeRun = nodeRun; state.activePanel = "history"; renderDrawer(); } : null,
+              title: im.status === "failed" ? (im.error || "生成失败，点击前往「作品」查看详情") : "",
+              onClick: im.status === "failed" ? () => ctx.go("works", { openRun: nodeRun.id }) : null,
               style: im.status === "failed" ? { cursor: "pointer", borderColor: "var(--err)" } : {},
             },
               el("span", {
                 class: im.status === "failed" ? "" : "muted",
                 style: { fontSize: "10.5px", textAlign: "center", padding: "4px", color: im.status === "failed" ? "var(--err)" : "" },
               },
-                im.status === "failed" ? "失败（点看原因）" : im.status === "running" ? "绘制中…" : "排队中"
+                im.status === "failed" ? "失败（去作品查看）" : im.status === "running" ? "绘制中…" : "排队中"
               )
             ));
           }
@@ -4559,8 +4555,8 @@ export async function renderCanvas(host, ctx, params = {}) {
                 class: "btn btn-sm",
                 style: { padding: "1px 6px", fontSize: "10.5px" },
                 onPointerdown: (e) => e.stopPropagation(),
-                onClick: () => { state.activeRun = nodeRun; state.activePanel = "history"; renderDrawer(); },
-              }, "全部结果 →")
+                onClick: () => ctx.go("works", { openRun: nodeRun.id }),
+              }, "去作品查看 →")
             )
           ),
           thumbs
@@ -5178,7 +5174,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     );
   }
 
-  // ==================== Right Drawer (Preview Plan, History Runs & Batch Progress) ====================
+  // ==================== Right Drawer (Preview Plan & Batch Progress) ====================
   function syncDrawerTabs() {
     clear(drawerTabsBar);
     if (!state.activePanel || state.activePanel === "assistant") {
@@ -5189,7 +5185,6 @@ export async function renderCanvas(host, ctx, params = {}) {
     const isBatchOnly = hasBatchRunner && !state.graph.nodes.some((n) => n.type === "output");
     const tabs = [];
     if (hasBatchRunner) tabs.push({ id: "batch", label: "批跑进度" });
-    tabs.push({ id: "history", label: "出图历史" });
     if (!isBatchOnly) tabs.push({ id: "preview", label: "预览清单" });
 
     drawerTabsBar.hidden = tabs.length <= 1;
@@ -5208,9 +5203,9 @@ export async function renderCanvas(host, ctx, params = {}) {
   }
 
   async function renderDrawer() {
-    const isDrawerPanel = Boolean(state.activePanel);
-    const isResultsOpen = Boolean(state.activePanel && state.activePanel !== "assistant");
-    if (!isDrawerPanel) {
+    const validPanel = state.activePanel === "batch" || state.activePanel === "preview" || state.activePanel === "assistant";
+    if (!validPanel) {
+      state.activePanel = "";
       drawerEl.hidden = true;
       workspaceArea.classList.remove("has-drawer-open");
       assistantBtn.classList.toggle("is-active", Boolean(state.onboardingActive && state.graph?.nodes?.length > 0));
@@ -5218,11 +5213,12 @@ export async function renderCanvas(host, ctx, params = {}) {
       resultsBtn.setAttribute("aria-expanded", "false");
       return;
     }
+    const isBatchOpen = state.activePanel === "batch";
     drawerEl.hidden = false;
     workspaceArea.classList.add("has-drawer-open");
     assistantBtn.classList.toggle("is-active", Boolean(state.onboardingActive && state.graph?.nodes?.length > 0) || state.activePanel === "assistant");
-    resultsBtn.classList.toggle("is-active", isResultsOpen);
-    resultsBtn.setAttribute("aria-expanded", String(isResultsOpen));
+    resultsBtn.classList.toggle("is-active", isBatchOpen);
+    resultsBtn.setAttribute("aria-expanded", String(isBatchOpen));
     syncDrawerTabs();
     clear(drawerBody);
 
@@ -5442,134 +5438,6 @@ export async function renderCanvas(host, ctx, params = {}) {
       }
       return;
     }
-
-    // History & Output Results panel with recentRuns switcher (#155)
-    drawerTitle.textContent = "出图历史与结果";
-    if (state.recentRuns.length > 1) {
-      drawerBody.appendChild(el("div", { class: "pc-run-switcher", role: "tablist", "aria-label": "历次生成批次" },
-        ...state.recentRuns.slice(0, 10).map((r, idx) => el("button", {
-          type: "button",
-          class: "pc-run-chip" + (state.activeRun?.id === r.id ? " is-active" : ""),
-          title: r.title || r.id,
-          onClick: async () => {
-            state.activeRun = r;
-            renderDrawer();
-            try {
-              const detail = await api("GET", `/api/works/${encodeURIComponent(r.id)}`);
-              if (detail?.run) {
-                upsertRun(detail.run);
-                state.activeRun = detail.run;
-                renderDrawer();
-              }
-            } catch {}
-          },
-        }, `${idx === 0 ? "最新 · " : ""}${(r.title || "画布生成").slice(0, 14)}`))
-      ));
-    }
-
-    const run = state.activeRun;
-    if (!run) {
-      drawerBody.append(
-        el("p", { class: "muted", style: { lineHeight: "1.6", margin: "0" } }, "当前画布尚未生成图片；点击右上角「▶ 运行生成」后即可在此实时查看本次出图进度与成品。"),
-        el("button", {
-          type: "button",
-          class: "btn btn-sm",
-          style: { alignSelf: "flex-start", marginTop: "8px" },
-          onClick: () => ctx.go("works"),
-        }, "去「作品」查看历史全部记录 →")
-      );
-      return;
-    }
-    const runImgs = Array.isArray(run.images) ? run.images : [];
-    const doneImgCnt = runImgs.filter((im) => im.status === "done").length;
-    const activeImgCnt = runImgs.filter((im) => im.status === "queued" || im.status === "running").length;
-    if (activeImgCnt > 0) {
-      drawerTitle.textContent = `🎨 本次生图进度 (${doneImgCnt}/${runImgs.length})`;
-    }
-    drawerBody.append(
-      el("div", { class: "row", style: { justifyContent: "space-between", flexWrap: "wrap", gap: "6px" } },
-        el("strong", null, run.title || "画布生成结果"),
-        el("div", { class: "row", style: { gap: "4px", flexWrap: "wrap" } },
-          el("button", { type: "button", class: "btn btn-sm", title: "在文件管理器中打开图片存放目录", onClick: () => revealWorkPath({ runId: run.id }) }, "📂 打开目录"),
-          el("button", { type: "button", class: "btn btn-sm", onClick: () => exportRun("xiaohongshu") }, "📕 3:4"),
-          el("button", { type: "button", class: "btn btn-sm", onClick: () => exportRun("zip") }, "📦 ZIP"),
-          el("button", { type: "button", class: "btn btn-sm", onClick: () => ctx.go("works", { openRun: run.id }) }, "☁ 发布"),
-          el("button", {
-            type: "button",
-            class: "btn btn-sm",
-            title: "删除本次出图记录（移至 .trash 回收站）",
-            onClick: () => {
-              showModal("删除出图历史", el("p", null, `确定将「${(run.title || "画布生成结果").slice(0, 36)}」移至 .trash 回收站？`), [
-                el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
-                el("button", {
-                  type: "button",
-                  class: "btn btn-primary",
-                  onClick: async () => {
-                    closeModal();
-                    try {
-                      await api("DELETE", `/api/works/${encodeURIComponent(run.id)}`);
-                      state.runsById.delete(run.id);
-                      state.recentRuns = state.recentRuns.filter((r) => r.id !== run.id);
-                      state.graph.nodes.forEach((n) => {
-                        if (n.type === "output" && n.runId === run.id) n.runId = "";
-                      });
-                      state.activeRun = state.recentRuns[0] || null;
-                      renderWorkspace();
-                      renderDrawer();
-                      toast("已删除出图记录（移至 .trash）");
-                    } catch (e) { toast(e.message || "删除失败"); }
-                  },
-                }, "确认删除"),
-              ]);
-            },
-          }, "🗑 删除")
-        )
-      )
-    );
-    if (run.dir) {
-      drawerBody.append(
-        el("div", { class: "pc-dir-bar" },
-          el("span", { class: "pc-dir-bar-path mono", title: run.dir }, `📁 ${run.dir}`),
-          el("button", {
-            type: "button",
-            class: "btn btn-sm",
-            style: { padding: "1px 6px", fontSize: "10.5px" },
-            onClick: async () => toast((await copyText(run.dir)) ? "已复制存放路径" : "复制失败"),
-          }, "复制路径")
-        )
-      );
-    }
-    const gallery = el("div", { class: "pc-gallery" });
-    (run.images || []).forEach((im, idx) => {
-      const card = el("article", null,
-        el("strong", null, `${idx + 1}. ${im.theme || "组合生成图"}`),
-        el("span", { class: "badge" }, ({ queued: "排队中", running: "绘制中…", done: "已完成", failed: "生成失败" })[im.status] || im.status)
-      );
-      if (im.status === "done" && (im.path || im.thumb)) {
-        card.appendChild(bindLocalImgFallback(el("img", {
-          src: localImg(im.thumb || im.path),
-          alt: im.theme || "",
-          title: "点击放大查看（支持缩放与左右翻页）",
-          onClick: () => openRunImageLightbox(run, im),
-        }), { fallbackSrc: im.thumb && im.path && im.thumb !== im.path ? localImg(im.path) : "" }));
-        card.appendChild(el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
-          el("button", { type: "button", class: "btn btn-sm", onClick: () => openRunImageLightbox(run, im) }, "🔍 放大"),
-          el("button", { type: "button", class: "btn btn-sm", title: "打开目录并高亮选中这张图片", onClick: () => revealWorkPath({ runId: run.id, path: im.path || "" }) }, "📂 定位"),
-          el("button", { type: "button", class: "btn btn-sm", onClick: () => api("POST", `/api/images/${encodeURIComponent(im.id)}/copy`).then(() => toast("已复制到剪贴板")) }, "📋 复制"),
-          el("button", { type: "button", class: "btn btn-sm", onClick: () => promoteImageToReferenceNode(im) }, "🔁 设为参考图节点")
-        ));
-      } else if (im.status === "failed") {
-        if (im.error) {
-          card.appendChild(el("p", {
-            class: "badge badge-err",
-            style: { margin: "0", whiteSpace: "normal", lineHeight: "1.45", fontSize: "11.5px", wordBreak: "break-word" },
-          }, im.error));
-        }
-        card.appendChild(el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => api("POST", `/api/images/${encodeURIComponent(im.id)}/retry`).then(() => toast("已重新入队")) }, "重试"));
-      }
-      gallery.appendChild(card);
-    });
-    drawerBody.appendChild(gallery);
   }
 
   function updateStatusAndSummaries() {
@@ -5614,7 +5482,6 @@ export async function renderCanvas(host, ctx, params = {}) {
     onboardingTplBtn.hidden = !onboarding;
     moreWrap.hidden = onboarding;
     assistantBtn.hidden = onboarding;
-    resultsBtn.hidden = onboarding;
     runAllBtn.hidden = onboarding;
     edgeActionsBar.hidden = onboarding || !state.selectedEdgeId;
     bottomDock.classList.toggle("hidden", onboarding);
@@ -5633,10 +5500,9 @@ export async function renderCanvas(host, ctx, params = {}) {
     }
     const isBatchOnly = hasBatchRunner && !state.graph.nodes.some((n) => n.type === "output");
     xhsBatch?.syncRecoverBannerVisibility?.();
-    resultsLabelEl.textContent = hasBatchRunner ? "进度与结果" : "结果";
+    resultsBtn.hidden = onboarding || !hasBatchRunner;
     const batchRunning = hasBatchRunner && boundBatchIds.some((bid) => xhsBatch?.getBatchDetail?.(bid)?.batch?.status === "running");
-    const runRunning = Boolean(state.activeRun && (state.activeRun.images || []).some((im) => im.status === "queued" || im.status === "running"));
-    resultsDotEl.hidden = !(batchRunning || runRunning);
+    resultsDotEl.hidden = !batchRunning;
     runAllLabelEl.textContent = isBatchOnly ? "启动批跑" : "运行生成";
 
     if (!state.materializing) {
@@ -6246,14 +6112,6 @@ export async function renderCanvas(host, ctx, params = {}) {
     return saved;
   }
 
-  async function exportRun(format) {
-    if (!state.activeRun?.id) return;
-    try {
-      const res = await api("POST", `/api/works/${encodeURIComponent(state.activeRun.id)}/export`, { format });
-      toast("已导出：" + res.path);
-    } catch (e) { toast(e.message); }
-  }
-
   async function copyTextToClipboard(text) {
     if (navigator.clipboard?.writeText) {
       try {
@@ -6491,10 +6349,9 @@ export async function renderCanvas(host, ctx, params = {}) {
       upsertRun(runObj);
       state.activeRun = runObj;
       if (targetOut) targetOut.runId = runObj.id;
-      state.activePanel = "history";
       renderWorkspace();
       void autoSaveExecutedCanvas({ reason: "generate_items" });
-      toast(`已提交 ${items.length} 张组合生图（${effRes.toUpperCase()}）`);
+      toast(`已提交 ${items.length} 张组合生图（${effRes.toUpperCase()}），完成后可在节点或「作品」查看`);
     } catch (e) {
       if (maybeHandleAssetLockedError(e, {
         styles: catalog.styles,
