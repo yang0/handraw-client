@@ -2,7 +2,6 @@ package server
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -10,7 +9,7 @@ import (
 	"time"
 )
 
-func TestSiteWindvaneFetchesEightCardsCachesAndFallbacksOffline(t *testing.T) {
+func TestSiteWindvaneOrganizesEditorialBriefingAndFallbacksOffline(t *testing.T) {
 	var hits atomic.Int32
 	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/forum/topics" {
@@ -21,25 +20,69 @@ func TestSiteWindvaneFetchesEightCardsCachesAndFallbacksOffline(t *testing.T) {
 		if r.URL.Query().Get("category") != "windvane" {
 			t.Errorf("expected category=windvane, got %q", r.URL.Query().Get("category"))
 		}
-		items := make([]map[string]any, 0, 10)
-		for i := range 10 {
-			imgs := []string{}
-			if i >= 2 {
-				imgs = []string{fmt.Sprintf("/uploads/wv_%d_a.jpg", i), fmt.Sprintf("/uploads/wv_%d_b.jpg", i)}
-			}
-			items = append(items, map[string]any{
-				"id":            fmt.Sprintf("topic_wv_%d", i),
+		if r.URL.Query().Get("limit") != "20" {
+			t.Errorf("expected limit=20, got %q", r.URL.Query().Get("limit"))
+		}
+		// Forum returns pinned digest first, followed by columns in reverse publish order (03 -> 01)
+		// plus a leftover post from yesterday that should be filtered out of today's issue.
+		items := []map[string]any{
+			{
+				"id":            "topic_digest",
 				"category":      "windvane",
 				"categoryLabel": "风向标",
-				"pinned":        i == 0,
-				"featured":      i == 0,
-				"title":         fmt.Sprintf("今日风向标帖子 %d", i+1),
+				"pinned":        true,
+				"featured":      true,
+				"title":         "今日风向标 · 2026-12-10",
 				"authorName":    "旺德福",
 				"createdAt":     "2 小时前",
-				"publishedAtMs": 1796857160000 - int64(i)*1000,
-				"images":        imgs,
-				"summary":       fmt.Sprintf("摘要内容 %d", i+1),
-			})
+				"publishedAtMs": 1796857200000,
+				"images":        []string{},
+				"summary":       "采集窗口：2026-12-09 06:46 至 2026-12-10 06:46（覆盖 26 个社群监控源，提炼 516 条高价值信息簇）本期篇数：2 篇单专题深度专栏 + 1 篇实战排障（共 3 篇） 今日风向速览 生图与智能体架构迎来双旗舰更新，社群聚焦低成本落地。",
+			},
+			{
+				"id":            "topic_03",
+				"category":      "windvane",
+				"categoryLabel": "风向标",
+				"title":         "[2026-12-10] 03-今日社群实战排障与技巧备忘录 · 2026-12-10",
+				"authorName":    "旺德福",
+				"createdAt":     "2 小时前",
+				"publishedAtMs": 1796857190000,
+				"images":        []string{},
+				"summary":       "排障摘要",
+			},
+			{
+				"id":            "topic_02",
+				"category":      "windvane",
+				"categoryLabel": "风向标",
+				"title":         "[2026-12-10] 02-Gemini 4 Neon 架构升级拆解：多模态长上下文实测",
+				"authorName":    "旺德福",
+				"createdAt":     "2 小时前",
+				"publishedAtMs": 1796857180000,
+				"images":        []string{"/uploads/wv_2_a.jpg", "/uploads/wv_2_b.jpg"},
+				"summary":       "架构拆解摘要",
+			},
+			{
+				"id":            "topic_01",
+				"category":      "windvane",
+				"categoryLabel": "风向标",
+				"title":         "[2026-12-10] 01-Nano Banana 3 正式发布与三大生图旗舰横评：定价与文字渲染实测",
+				"authorName":    "旺德福",
+				"createdAt":     "2 小时前",
+				"publishedAtMs": 1796857170000,
+				"images":        []string{"/uploads/wv_1_a.jpg"},
+				"summary":       "生图横评摘要",
+			},
+			{
+				"id":            "topic_prev_day",
+				"category":      "windvane",
+				"categoryLabel": "风向标",
+				"title":         "[2026-12-09] 12-昨日旧刊专栏不应混入今日头版",
+				"authorName":    "旺德福",
+				"createdAt":     "1 天前",
+				"publishedAtMs": 1796770000000,
+				"images":        []string{},
+				"summary":       "昨日摘要",
+			},
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "items": items})
@@ -57,17 +100,39 @@ func TestSiteWindvaneFetchesEightCardsCachesAndFallbacksOffline(t *testing.T) {
 	if err := json.Unmarshal(rr.Body.Bytes(), &feed); err != nil {
 		t.Fatal(err)
 	}
-	if len(feed.Items) != 8 {
-		t.Fatalf("expected strictly 8 windvane cards, got %d", len(feed.Items))
+	if feed.IssueDate != "2026-12-10" {
+		t.Fatalf("expected issueDate 2026-12-10, got %q", feed.IssueDate)
 	}
-	if feed.Items[0].ID != "topic_wv_0" || !feed.Items[0].Pinned || feed.Items[0].Image != "" {
-		t.Fatalf("unexpected first item: %+v", feed.Items[0])
+	if feed.IssueMeta != "26 社群 · 3 篇专栏" {
+		t.Fatalf("unexpected issueMeta: %q", feed.IssueMeta)
 	}
-	if feed.Items[2].Image != "/uploads/wv_2_a.jpg" || feed.Items[2].ImageCount != 2 {
-		t.Fatalf("unexpected image metadata on card 3: %+v", feed.Items[2])
+	if feed.Digest == nil || feed.Digest.ID != "topic_digest" || !feed.Digest.IsDigest {
+		t.Fatalf("unexpected digest: %+v", feed.Digest)
 	}
-	if feed.Items[0].Href != mock.URL+"/forum/?id=topic_wv_0&view=topic" {
-		t.Fatalf("unexpected topic href: %q", feed.Items[0].Href)
+	if feed.Digest.LeadSummary != "生图与智能体架构迎来双旗舰更新，社群聚焦低成本落地。" {
+		t.Fatalf("unexpected digest leadSummary: %q", feed.Digest.LeadSummary)
+	}
+	if len(feed.Columns) != 3 {
+		t.Fatalf("expected 3 columns from 2026-12-10 (excluding yesterday), got %d: %+v", len(feed.Columns), feed.Columns)
+	}
+	// Columns must be sorted 01 -> 02 -> 03 ascending with prefixes stripped.
+	if feed.Columns[0].ID != "topic_01" || feed.Columns[0].ColumnNo != "01" ||
+		feed.Columns[0].CleanTitle != "Nano Banana 3 正式发布与三大生图旗舰横评" ||
+		feed.Columns[0].Subtitle != "定价与文字渲染实测" {
+		t.Fatalf("unexpected column 01: %+v", feed.Columns[0])
+	}
+	if feed.Columns[1].ID != "topic_02" || feed.Columns[1].ColumnNo != "02" || feed.Columns[1].ImageCount != 2 {
+		t.Fatalf("unexpected column 02: %+v", feed.Columns[1])
+	}
+	if feed.Columns[2].ID != "topic_03" || feed.Columns[2].ColumnNo != "03" ||
+		feed.Columns[2].CleanTitle != "今日社群实战排障与技巧备忘录" {
+		t.Fatalf("unexpected column 03 (redundant trailing date should be stripped): %+v", feed.Columns[2])
+	}
+	if len(feed.Items) != 4 || feed.Items[0].ID != "topic_digest" || feed.Items[1].ID != "topic_01" {
+		t.Fatalf("unexpected backward-compatible items ordering: %+v", feed.Items)
+	}
+	if feed.Digest.Href != mock.URL+"/forum/?id=topic_digest&view=topic" {
+		t.Fatalf("unexpected topic href: %q", feed.Digest.Href)
 	}
 	if got := discoveryForumBoardLink("https://handraw-style.com", "windvane"); got != "https://forum.handraw-style.com/?category=windvane" {
 		t.Fatalf("unexpected production board href: %q", got)
@@ -79,7 +144,7 @@ func TestSiteWindvaneFetchesEightCardsCachesAndFallbacksOffline(t *testing.T) {
 		t.Fatalf("expected cached response (hits=%d), code=%d", hits.Load(), rr2.Code)
 	}
 
-	// Force offline with expired cache -> returns offline cached 8 cards cleanly.
+	// Force offline with expired cache -> returns offline cached briefing cleanly.
 	mock.Close()
 	feed.CachedAt = time.Now().Add(-2 * windvaneCacheTTL)
 	if err := srv.DB.SetKV(windvaneCacheKey, feed); err != nil {
@@ -88,7 +153,30 @@ func TestSiteWindvaneFetchesEightCardsCachesAndFallbacksOffline(t *testing.T) {
 	rrOff := doReq(t, h, srv.Token, http.MethodGet, "/api/site/windvane", nil)
 	var offFeed windvaneFeed
 	_ = json.Unmarshal(rrOff.Body.Bytes(), &offFeed)
-	if !offFeed.Offline || len(offFeed.Items) != 8 {
-		t.Fatalf("expected offline fallback with 8 cached items, got %+v", offFeed)
+	if !offFeed.Offline || offFeed.Digest == nil || len(offFeed.Columns) != 3 {
+		t.Fatalf("expected offline fallback with cached briefing, got %+v", offFeed)
+	}
+}
+
+func TestOrganizeWindvaneBriefingFallbackWithoutDigestOrPrefixes(t *testing.T) {
+	raw := []windvaneTopicCard{
+		{ID: "a", Title: "普通风向标讨论一", Summary: "<p>讨论内容 1</p>", PublishedAtMs: 200},
+		{ID: "b", Title: "普通风向标讨论二", Summary: "讨论内容 2", PublishedAtMs: 100},
+	}
+	issueDate, issueMeta, digest, cols, items := organizeWindvaneBriefing(raw)
+	if issueDate != "" {
+		t.Fatalf("expected empty issueDate, got %q", issueDate)
+	}
+	if issueMeta != "2 篇专栏" {
+		t.Fatalf("expected '2 篇专栏', got %q", issueMeta)
+	}
+	if digest != nil {
+		t.Fatalf("expected nil digest, got %+v", digest)
+	}
+	if len(cols) != 2 || cols[0].ColumnNo != "01" || cols[0].CleanTitle != "普通风向标讨论一" || cols[0].Summary != "讨论内容 1" {
+		t.Fatalf("unexpected fallback columns: %+v", cols)
+	}
+	if len(items) != 2 {
+		t.Fatalf("expected 2 items, got %d", len(items))
 	}
 }

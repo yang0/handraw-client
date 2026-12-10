@@ -233,89 +233,84 @@ function mountDiscovery(root, initialBase, ctx) {
   void load();
 }
 
-function windvaneCard(item, siteBase) {
-  let thumbWrap = null;
-  if (item.image) {
-    try {
-      const src = new URL(item.image, `${String(siteBase || "https://handraw-style.com").replace(/\/+$/, "")}/`);
-      if (src.protocol === "https:" || src.protocol === "http:") {
-        const img = bindRemoteImgRetry(el("img", {
-          class: "home-windvane-img",
-          src: remoteThumb(src.href, 480),
-          alt: "",
-          loading: "lazy",
-          decoding: "async",
-        }), { retries: 2, placeholderText: "图片加载失败 · 点击重试" });
-        thumbWrap = el("div", { class: "home-windvane-thumb" },
-          img,
-          item.imageCount > 1 ? el("span", { class: "home-windvane-img-count" }, `${item.imageCount} 图`) : null
-        );
-      }
-    } catch {}
-  }
+const WINDVANE_DEFAULT_VISIBLE = 6;
 
-  const cleanSummary = String(item.summary || "")
+function splitLeadSnippet(raw) {
+  const clean = String(raw || "")
     .replace(/<[^>]*>/g, " ")
     .replace(/\s+/g, " ")
     .trim();
+  if (!clean) return { headline: "", body: "" };
+  for (const sep of ["：", ": "]) {
+    const idx = clean.indexOf(sep);
+    if (idx >= 8 && idx <= 34) {
+      const head = clean.slice(0, idx).trim();
+      const rest = clean.slice(idx + sep.length).trim();
+      if (head && rest.length >= 16) {
+        return { headline: head, body: rest };
+      }
+    }
+  }
+  return { headline: "", body: clean };
+}
 
-  const badges = [];
-  if (item.pinned) badges.push(el("span", { class: "home-windvane-tag is-pinned" }, "置顶"));
-  else if (item.featured) badges.push(el("span", { class: "home-windvane-tag is-featured" }, "精选"));
-  else badges.push(el("span", { class: "home-windvane-tag" }, item.categoryLabel || "风向标"));
-  if (item.createdAt) badges.push(el("span", { class: "home-windvane-time" }, item.createdAt));
-
-  const stats = [];
-  if (item.likes > 0) stats.push(`♥ ${item.likes}`);
-  if (item.replyCount > 0) stats.push(`💬 ${item.replyCount}`);
-  if (item.views > 0) stats.push(`${item.views} 浏览`);
+function windvaneRow(item, idx) {
+  const num = item.columnNo || String(idx + 1).padStart(2, "0");
+  const isTop = idx < 3;
+  const mainTitle = item.cleanTitle || item.title || "未命名专栏";
+  const fullTooltip = item.subtitle ? `${mainTitle}：${item.subtitle}` : (item.title || mainTitle);
 
   return el("a", {
-    class: "card home-windvane-card" + (thumbWrap ? " has-thumb" : " is-text-only"),
+    class: "home-briefing-row",
     href: item.href,
+    title: fullTooltip,
     onClick: (event) => {
       event.preventDefault();
       openWebsite(item.href);
     },
   },
-    thumbWrap,
-    el("div", { class: "home-windvane-body" },
-      el("div", { class: "home-windvane-meta" }, ...badges),
-      el("h3", { class: "home-windvane-card-title", title: item.title }, item.title || "未命名帖子"),
-      cleanSummary ? el("p", { class: "home-windvane-summary" }, cleanSummary) : null
+    el("span", { class: "home-briefing-no" + (isTop ? " is-top" : "") }, num),
+    el("span", { class: "home-briefing-row-text" },
+      el("span", { class: "home-briefing-row-title" }, mainTitle),
+      item.subtitle ? el("span", { class: "home-briefing-row-sub" }, ` · ${item.subtitle}`) : null
     ),
-    el("div", { class: "home-windvane-foot" },
-      el("span", { class: "home-windvane-author" },
-        item.author || "手绘风社区",
-        stats.length ? ` · ${stats.join(" · ")}` : ""
-      ),
-      el("span", { class: "home-windvane-cta" }, "阅读全文 ↗")
-    )
+    item.imageCount > 0 ? el("span", { class: "home-briefing-pic" }, `${item.imageCount} 图`) : null,
+    el("span", { class: "home-briefing-arrow", "aria-hidden": "true" }, "↗")
   );
 }
 
 function mountWindvane(root, initialBase) {
   let siteBase = initialBase || "https://handraw-style.com";
   let boardHref = `${siteBase.replace(/\/+$/, "")}/forum/?category=windvane`;
-  const stage = el("div", { "aria-live": "polite" });
+  let expanded = false;
+  let currentFeed = null;
+
+  const dateBadge = el("span", { class: "home-briefing-date", hidden: true });
+  const metaText = el("span", { class: "home-briefing-meta muted", hidden: true });
+  const offlineBadge = el("span", { class: "home-briefing-offline", hidden: true }, "离线缓存");
+  const stage = el("div", { class: "home-briefing-stage", "aria-live": "polite" });
+
   const refreshBtn = el("button", {
     type: "button",
-    class: "btn btn-sm",
+    class: "btn btn-sm home-briefing-btn",
     onClick: () => void load({ swr: false, refresh: true }),
   }, "↻ 刷新");
   const moreBtn = el("button", {
     type: "button",
-    class: "btn btn-sm",
+    class: "btn btn-sm home-briefing-btn",
     onClick: () => openWebsite(boardHref),
-  }, "全部风向标 ↗");
+  }, "论坛阅读 ↗");
 
-  const section = el("section", { class: "home-windvane-section", "aria-labelledby": "home-windvane-title" },
-    el("div", { class: "home-windvane-head" },
-      el("div", { class: "home-windvane-title-wrap" },
-        el("h1", { id: "home-windvane-title", class: "home-hero-title" }, "每日风向标"),
-        el("span", { class: "home-windvane-sub muted" }, "论坛 · 风向标最新 8 篇")
+  const section = el("section", { class: "home-briefing", "aria-labelledby": "home-windvane-title" },
+    el("header", { class: "home-briefing-head" },
+      el("div", { class: "home-briefing-brand" },
+        el("span", { class: "home-briefing-dot", "aria-hidden": "true" }),
+        el("h1", { id: "home-windvane-title", class: "home-briefing-title" }, "每日风向标"),
+        dateBadge,
+        metaText,
+        offlineBadge
       ),
-      el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
+      el("div", { class: "home-briefing-actions" },
         refreshBtn,
         moreBtn
       )
@@ -333,36 +328,121 @@ function mountWindvane(root, initialBase) {
   }
 
   function renderLoadingSkeleton() {
-    const grid = el("div", { class: "home-windvane-grid" });
-    for (let i = 0; i < 8; i++) {
-      grid.appendChild(el("div", { class: "card home-windvane-card is-skeleton" },
-        el("div", { class: "home-windvane-skel-line is-short" }),
-        el("div", { class: "home-windvane-skel-line is-title" }),
-        el("div", { class: "home-windvane-skel-line" }),
-        el("div", { class: "home-windvane-skel-line" })
+    const skelRows = [];
+    for (let i = 0; i < WINDVANE_DEFAULT_VISIBLE; i++) {
+      skelRows.push(el("div", { class: "home-briefing-skel-row" },
+        el("span", { class: "home-briefing-skel-bar is-num" }),
+        el("span", { class: "home-briefing-skel-bar is-row" })
       ));
     }
-    stage.replaceChildren(grid);
+    stage.replaceChildren(el("div", { class: "home-briefing-body is-skeleton" },
+      el("div", { class: "home-briefing-lead is-skeleton" },
+        el("span", { class: "home-briefing-skel-bar is-kicker" }),
+        el("span", { class: "home-briefing-skel-bar is-lead-title" }),
+        el("span", { class: "home-briefing-skel-bar" }),
+        el("span", { class: "home-briefing-skel-bar" }),
+        el("span", { class: "home-briefing-skel-bar is-short" })
+      ),
+      el("div", { class: "home-briefing-index" }, ...skelRows)
+    ));
   }
 
-  function renderItems(feed) {
+  function renderBriefing(feed) {
+    currentFeed = feed;
     cleanupSub();
     clear(stage);
-    const items = Array.isArray(feed?.items) ? feed.items.slice(0, 8) : [];
-    if (!items.length) {
-      stage.appendChild(el("div", { class: "card row muted", style: { justifyContent: "space-between", flexWrap: "wrap", gap: "8px" } },
+
+    const hasDate = Boolean(feed?.issueDate);
+    dateBadge.hidden = !hasDate;
+    dateBadge.textContent = feed?.issueDate || "";
+
+    const hasMeta = Boolean(feed?.issueMeta);
+    metaText.hidden = !hasMeta;
+    metaText.textContent = feed?.issueMeta || "";
+
+    offlineBadge.hidden = !feed?.offline;
+
+    let digest = feed?.digest || null;
+    let columns = Array.isArray(feed?.columns) ? feed.columns.slice() : [];
+    if (!digest && !columns.length && Array.isArray(feed?.items) && feed.items.length) {
+      columns = feed.items.slice();
+    }
+
+    if (!digest && !columns.length) {
+      stage.appendChild(el("div", { class: "home-briefing-empty muted" },
         el("span", null, feed?.offline ? "暂时无法连接论坛，请检查网络或稍后重试。" : "风向标板块暂无帖子。"),
         el("button", { type: "button", class: "btn btn-sm", onClick: () => void load({ swr: false, refresh: true }) }, "重试")
       ));
       return;
     }
-    if (feed?.offline) {
-      stage.appendChild(el("p", { class: "muted", style: { margin: "0 0 8px", fontSize: "12px" } }, "当前离线，正在显示本地缓存的每日风向标。"));
+
+    // If today has no separate master digest, promote the first column as the lead feature.
+    let leadItem = digest;
+    let listItems = columns;
+    if (!leadItem && listItems.length > 0) {
+      leadItem = listItems[0];
+      listItems = listItems.slice(1);
     }
-    const grid = el("div", { class: "home-windvane-grid" },
-      ...items.map((item) => windvaneCard(item, siteBase))
+
+    const rawLeadText = leadItem.leadSummary || leadItem.summary || "";
+    const splitLead = leadItem.isDigest ? splitLeadSnippet(rawLeadText) : { headline: "", body: rawLeadText };
+    const leadTitle = leadItem.isDigest
+      ? (splitLead.headline || "今日风向速览")
+      : (leadItem.cleanTitle || leadItem.title || "今日头条");
+    const leadBody = splitLead.body || rawLeadText;
+    const leadKicker = leadItem.isDigest ? "今日总览" : `头条 ${leadItem.columnNo || "01"}`;
+    const leadCta = leadItem.isDigest ? "阅读今日总览 ↗" : "阅读全文 ↗";
+
+    const leadPane = el("a", {
+      class: "home-briefing-lead",
+      href: leadItem.href,
+      title: leadItem.title || leadTitle,
+      onClick: (event) => {
+        event.preventDefault();
+        openWebsite(leadItem.href);
+      },
+    },
+      el("div", { class: "home-briefing-lead-top" },
+        el("span", { class: "home-briefing-kicker" }, leadKicker),
+        leadItem.createdAt ? el("span", { class: "home-briefing-time" }, leadItem.createdAt) : null
+      ),
+      el("h2", { class: "home-briefing-lead-title" }, leadTitle),
+      leadBody ? el("p", { class: "home-briefing-lead-text" }, leadBody) : null,
+      el("div", { class: "home-briefing-lead-foot" },
+        el("span", { class: "home-briefing-lead-author muted" }, leadItem.author || "手绘风社区"),
+        el("span", { class: "home-briefing-lead-cta" }, leadCta)
+      )
     );
-    stage.appendChild(grid);
+
+    if (!listItems.length) {
+      stage.appendChild(el("div", { class: "home-briefing-body is-single" }, leadPane));
+      return;
+    }
+
+    const visibleItems = expanded ? listItems : listItems.slice(0, WINDVANE_DEFAULT_VISIBLE);
+    const hiddenCount = Math.max(0, listItems.length - WINDVANE_DEFAULT_VISIBLE);
+
+    const listEl = el("div", { class: "home-briefing-list" },
+      ...visibleItems.map((item, i) => windvaneRow(item, i))
+    );
+
+    let toggleBar = null;
+    if (hiddenCount > 0) {
+      toggleBar = el("div", { class: "home-briefing-more-bar" },
+        el("button", {
+          type: "button",
+          class: "home-briefing-more-btn",
+          "aria-expanded": expanded ? "true" : "false",
+          onClick: () => {
+            expanded = !expanded;
+            renderBriefing(currentFeed);
+          },
+        }, expanded ? `收起其余 ${hiddenCount} 篇 ▴` : `展开今日其余 ${hiddenCount} 篇 ▾`)
+      );
+    }
+
+    const indexPane = el("div", { class: "home-briefing-index" }, listEl, toggleBar);
+    stage.appendChild(el("div", { class: "home-briefing-body" }, leadPane, indexPane));
   }
 
   async function load({ swr = true, refresh = false } = {}) {
@@ -374,7 +454,7 @@ function mountWindvane(root, initialBase) {
       if (!stage.isConnected) return;
       siteBase = feed.siteBase || siteBase;
       if (feed.boardHref) boardHref = feed.boardHref;
-      renderItems(feed);
+      renderBriefing(feed);
       if (feed.stale) {
         unsubWindvane = onEvent((msg) => {
           if (!stage.isConnected) {
@@ -390,8 +470,8 @@ function mountWindvane(root, initialBase) {
     } catch {
       if (!stage.isConnected) return;
       clear(stage);
-      stage.appendChild(el("div", { class: "card row muted", style: { justifyContent: "space-between", flexWrap: "wrap", gap: "8px" } },
-        el("span", null, "暂时无法加载每日风向标帖子。"),
+      stage.appendChild(el("div", { class: "home-briefing-empty muted" },
+        el("span", null, "暂时无法加载每日风向标。"),
         el("button", { type: "button", class: "btn btn-sm", onClick: () => void load({ swr: false, refresh: true }) }, "重试")
       ));
     } finally {

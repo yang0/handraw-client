@@ -2,24 +2,46 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
 
 const (
-	windvaneCardLimit = 8
-	windvaneCacheKey  = "site_windvane_v1"
-	windvaneCacheTTL  = 5 * time.Minute
-	windvaneTimeout   = 10 * time.Second
+	windvaneFetchLimit = 20
+	windvaneCacheKey   = "site_windvane_v2"
+	windvaneCacheTTL   = 5 * time.Minute
+	windvaneTimeout    = 10 * time.Second
+)
+
+var (
+	reWindvaneHTML       = regexp.MustCompile(`<[^>]*>`)
+	reWindvaneSpaces     = regexp.MustCompile(`\s+`)
+	reWindvaneDate       = regexp.MustCompile(`\b(\d{4}-\d{2}-\d{2})\b`)
+	reWindvaneColTitle   = regexp.MustCompile(`^\[(\d{4}-\d{2}-\d{2})\]\s*(\d{1,2})\s*[-—–·\.]\s*(.+)$`)
+	reWindvaneSimpleNum  = regexp.MustCompile(`^(\d{1,2})\s*[-—–·\.]\s*(.+)$`)
+	reWindvaneGroupsStat = regexp.MustCompile(`覆盖\s*(\d+)\s*个?社群`)
+	reWindvaneCountStat  = regexp.MustCompile(`共\s*(\d+)\s*篇`)
+	reWindvaneWindowLead = regexp.MustCompile(`^采集窗口[：:][^）)]*[）)]\s*`)
+	reWindvaneBatchLead  = regexp.MustCompile(`^本期篇数[：:][^）)]*[）)]\s*`)
 )
 
 type windvaneTopicCard struct {
 	ID            string `json:"id"`
 	Title         string `json:"title"`
+	CleanTitle    string `json:"cleanTitle,omitempty"`
+	Subtitle      string `json:"subtitle,omitempty"`
+	ColumnNo      string `json:"columnNo,omitempty"`
+	IssueDate     string `json:"issueDate,omitempty"`
+	IsDigest      bool   `json:"isDigest,omitempty"`
 	Summary       string `json:"summary,omitempty"`
+	LeadSummary   string `json:"leadSummary,omitempty"`
 	Category      string `json:"category,omitempty"`
 	CategoryLabel string `json:"categoryLabel,omitempty"`
 	Author        string `json:"author,omitempty"`
@@ -33,6 +55,8 @@ type windvaneTopicCard struct {
 	Likes         int    `json:"likes,omitempty"`
 	ReplyCount    int    `json:"replyCount,omitempty"`
 	Href          string `json:"href"`
+
+	columnOrder int
 }
 
 type windvaneFeed struct {
@@ -41,6 +65,10 @@ type windvaneFeed struct {
 	CachedAt  time.Time           `json:"cachedAt"`
 	Offline   bool                `json:"offline,omitempty"`
 	Stale     bool                `json:"stale,omitempty"`
+	IssueDate string              `json:"issueDate,omitempty"`
+	IssueMeta string              `json:"issueMeta,omitempty"`
+	Digest    *windvaneTopicCard  `json:"digest,omitempty"`
+	Columns   []windvaneTopicCard `json:"columns"`
 	Items     []windvaneTopicCard `json:"items"`
 }
 
@@ -64,6 +92,202 @@ func discoveryForumBoardLink(base, category string) string {
 	root.Path, root.RawPath, root.Fragment = forumPath, "", ""
 	root.RawQuery = url.Values{"category": {category}}.Encode()
 	return root.String()
+}
+
+func normalizeWindvaneText(raw string) string {
+	s := reWindvaneHTML.ReplaceAllString(raw, " ")
+	s = reWindvaneSpaces.ReplaceAllString(s, " ")
+	return strings.TrimSpace(s)
+}
+
+func splitWindvaneTitleParts(title string) (cleanTitle, subtitle string) {
+	t := strings.TrimSpace(title)
+	if t == "" {
+		return "", ""
+	}
+	for _, sep := range []string{"：", ": "} {
+		if idx := strings.Index(t, sep); idx > 0 {
+			left := strings.TrimSpace(t[:idx])
+			right := strings.TrimSpace(t[idx+len(sep):])
+			if len([]rune(left)) >= 6 && len([]rune(right)) >= 4 {
+				return left, right
+			}
+		}
+	}
+	return t, ""
+}
+
+func parseWindvaneDigestSummary(raw string) (lead string, groupCount int, totalCount int) {
+	clean := normalizeWindvaneText(raw)
+	if clean == "" {
+		return "", 0, 0
+	}
+	if m := reWindvaneGroupsStat.FindStringSubmatch(clean); len(m) == 2 {
+		groupCount, _ = strconv.Atoi(m[1])
+	}
+	if m := reWindvaneCountStat.FindStringSubmatch(clean); len(m) == 2 {
+		totalCount, _ = strconv.Atoi(m[1])
+	}
+
+	body := clean
+	for _, marker := range []string{"今日风向速览", "风向速览", "今日要点", "核心速览", "今日摘要"} {
+		if idx := strings.Index(body, marker); idx >= 0 {
+			rest := strings.TrimSpace(body[idx+len(marker):])
+			rest = strings.TrimLeft(rest, "：:·—–- ")
+			if rest != "" {
+				body = rest
+				break
+			}
+		}
+	}
+	if body == clean {
+		body = reWindvaneWindowLead.ReplaceAllString(body, "")
+		body = reWindvaneBatchLead.ReplaceAllString(body, "")
+		body = strings.TrimSpace(body)
+	}
+	return body, groupCount, totalCount
+}
+
+func isWindvaneDigestTopic(title string, pinned bool) bool {
+	if pinned {
+		return true
+	}
+	t := strings.TrimSpace(title)
+	return strings.HasPrefix(t, "今日风向标") || strings.HasPrefix(t, "每日风向标")
+}
+
+func enrichWindvaneCard(card *windvaneTopicCard) {
+	title := strings.TrimSpace(card.Title)
+	card.Summary = normalizeWindvaneText(card.Summary)
+	if m := reWindvaneDate.FindStringSubmatch(title); len(m) == 2 {
+		card.IssueDate = m[1]
+	}
+
+	if isWindvaneDigestTopic(title, card.Pinned) {
+		card.IsDigest = true
+		card.CleanTitle = title
+		lead, _, _ := parseWindvaneDigestSummary(card.Summary)
+		card.LeadSummary = firstStr(lead, card.Summary)
+		return
+	}
+
+	body := title
+	if m := reWindvaneColTitle.FindStringSubmatch(title); len(m) == 4 {
+		card.IssueDate = m[1]
+		if n, err := strconv.Atoi(m[2]); err == nil && n > 0 {
+			card.columnOrder = n
+			card.ColumnNo = fmt.Sprintf("%02d", n)
+		}
+		body = strings.TrimSpace(m[3])
+	} else if m := reWindvaneSimpleNum.FindStringSubmatch(title); len(m) == 3 {
+		if n, err := strconv.Atoi(m[1]); err == nil && n > 0 {
+			card.columnOrder = n
+			card.ColumnNo = fmt.Sprintf("%02d", n)
+		}
+		body = strings.TrimSpace(m[2])
+	}
+
+	if card.IssueDate != "" {
+		for _, suffix := range []string{" · " + card.IssueDate, "·" + card.IssueDate, " - " + card.IssueDate, " " + card.IssueDate} {
+			if strings.HasSuffix(body, suffix) {
+				body = strings.TrimSpace(strings.TrimSuffix(body, suffix))
+				break
+			}
+		}
+	}
+
+	cleanTitle, subtitle := splitWindvaneTitleParts(body)
+	card.CleanTitle = firstStr(cleanTitle, title)
+	card.Subtitle = subtitle
+	card.LeadSummary = card.Summary
+}
+
+func organizeWindvaneBriefing(rawCards []windvaneTopicCard) (issueDate, issueMeta string, digest *windvaneTopicCard, columns []windvaneTopicCard, items []windvaneTopicCard) {
+	var allCols []windvaneTopicCard
+	for i := range rawCards {
+		card := rawCards[i]
+		enrichWindvaneCard(&card)
+		if digest == nil && card.IsDigest {
+			c := card
+			digest = &c
+			continue
+		}
+		allCols = append(allCols, card)
+	}
+
+	if digest != nil && digest.IssueDate != "" {
+		issueDate = digest.IssueDate
+	} else {
+		for _, c := range allCols {
+			if c.IssueDate != "" {
+				issueDate = c.IssueDate
+				break
+			}
+		}
+	}
+
+	if issueDate != "" {
+		matched := make([]windvaneTopicCard, 0, len(allCols))
+		for _, c := range allCols {
+			if c.IssueDate == issueDate {
+				matched = append(matched, c)
+			}
+		}
+		if len(matched) > 0 {
+			columns = matched
+		} else {
+			columns = allCols
+		}
+	} else {
+		columns = allCols
+	}
+
+	sort.SliceStable(columns, func(i, j int) bool {
+		a, b := columns[i], columns[j]
+		if a.columnOrder > 0 && b.columnOrder > 0 {
+			if a.columnOrder != b.columnOrder {
+				return a.columnOrder < b.columnOrder
+			}
+		} else if a.columnOrder > 0 {
+			return true
+		} else if b.columnOrder > 0 {
+			return false
+		}
+		return a.PublishedAtMs > b.PublishedAtMs
+	})
+
+	for i := range columns {
+		if columns[i].ColumnNo == "" {
+			columns[i].ColumnNo = fmt.Sprintf("%02d", i+1)
+		}
+	}
+
+	var metaParts []string
+	groupCount, totalCount := 0, 0
+	if digest != nil {
+		_, groupCount, totalCount = parseWindvaneDigestSummary(digest.Summary)
+	}
+	if groupCount > 0 {
+		metaParts = append(metaParts, fmt.Sprintf("%d 社群", groupCount))
+	}
+	colCount := len(columns)
+	if totalCount > colCount {
+		colCount = totalCount
+	}
+	if colCount > 0 {
+		metaParts = append(metaParts, fmt.Sprintf("%d 篇专栏", colCount))
+	}
+	issueMeta = strings.Join(metaParts, " · ")
+
+	items = make([]windvaneTopicCard, 0, len(columns)+1)
+	if digest != nil {
+		items = append(items, *digest)
+	}
+	items = append(items, columns...)
+	if columns == nil {
+		columns = []windvaneTopicCard{}
+	}
+	return issueDate, issueMeta, digest, columns, items
 }
 
 func (s *Server) fetchWindvaneFeed(ctx context.Context, base string) (windvaneFeed, bool) {
@@ -90,15 +314,16 @@ func (s *Server) fetchWindvaneFeed(ctx context.Context, base string) (windvaneFe
 			Summary       string   `json:"summary"`
 		} `json:"items"`
 	}
-	if err := s.Site.Public(ctx, http.MethodGet, "/api/forum/topics?category=windvane&limit=8", nil, &remote); err != nil {
+	endpoint := fmt.Sprintf("/api/forum/topics?category=windvane&limit=%d", windvaneFetchLimit)
+	if err := s.Site.Public(ctx, http.MethodGet, endpoint, nil, &remote); err != nil {
 		return windvaneFeed{}, false
 	}
 
-	limit := windvaneCardLimit
+	limit := windvaneFetchLimit
 	if len(remote.Items) < limit {
 		limit = len(remote.Items)
 	}
-	cards := make([]windvaneTopicCard, 0, limit)
+	rawCards := make([]windvaneTopicCard, 0, limit)
 	for _, it := range remote.Items[:limit] {
 		id := strings.TrimSpace(it.ID)
 		if id == "" {
@@ -116,7 +341,7 @@ func (s *Server) fetchWindvaneFeed(ctx context.Context, base string) (windvaneFe
 				img = clean
 			}
 		}
-		cards = append(cards, windvaneTopicCard{
+		rawCards = append(rawCards, windvaneTopicCard{
 			ID:            id,
 			Title:         firstStr(strings.TrimSpace(it.Title), id),
 			Summary:       strings.TrimSpace(it.Summary),
@@ -135,13 +360,19 @@ func (s *Server) fetchWindvaneFeed(ctx context.Context, base string) (windvaneFe
 			Href:          discoveryLink(base, "topic", id),
 		})
 	}
+
+	issueDate, issueMeta, digest, columns, items := organizeWindvaneBriefing(rawCards)
 	feed := windvaneFeed{
 		SiteBase:  base,
 		BoardHref: discoveryForumBoardLink(base, "windvane"),
 		CachedAt:  time.Now(),
-		Items:     cards,
+		IssueDate: issueDate,
+		IssueMeta: issueMeta,
+		Digest:    digest,
+		Columns:   columns,
+		Items:     items,
 	}
-	if len(cards) > 0 && s.DB != nil {
+	if len(items) > 0 && s.DB != nil {
 		_ = s.DB.SetKV(windvaneCacheKey, feed)
 	}
 	return feed, true
@@ -197,6 +428,7 @@ func (s *Server) siteWindvane(_ http.ResponseWriter, r *http.Request) (any, erro
 			SiteBase:  base,
 			BoardHref: discoveryForumBoardLink(base, "windvane"),
 			Offline:   true,
+			Columns:   []windvaneTopicCard{},
 			Items:     []windvaneTopicCard{},
 		}, nil
 	}
