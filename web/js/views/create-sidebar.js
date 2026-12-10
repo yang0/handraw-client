@@ -15,6 +15,12 @@ import {
   validRatio,
 } from "./studio-controls.js";
 
+const MODE_OPTIONS = [
+  ["graphic-text", "图文"],
+  ["pure-image", "纯图"],
+  ["poster", "海报"],
+];
+
 const MODE_LABELS = {
   "graphic-text": "图文",
   "pure-image": "纯图",
@@ -45,10 +51,11 @@ function moodTokens(raw) {
 
 /**
  * Redesigned Create Studio sidebar & active-parameter tray (#456):
- * - Top 4-Tab switch: 画风 / 图型 / 主题色 / 其他参数 (with inline adaptive visual grids)
- * - Bottom pinned specification footer: 画幅 + 分辨率 (always visible while scrolling)
- * - Right composer top tray: live selected-parameter chips with thumbnails, one-click clear,
- *   and click-to-jump back to the corresponding left tab.
+ * - Top 4-Tab switch: 画风 / 图型 / 主题色 / 其他参数 (with compact adaptive visual grids)
+ * - Bottom pinned specification footer:
+ *     Row 1: 画幅 (ratio pills + custom input)
+ *     Row 2: 创作模式 (图文/纯图/海报, default 图文) + 分辨率 (1K/2K/4K) on the same line
+ * - Right composer top tray: live chips for 画风 / 图型 / 主题色 / 其他参数 / 创作模式 / 画幅 / 分辨率.
  */
 export function createStudioSidebar(state, catalog, opts = {}) {
   const {
@@ -58,9 +65,9 @@ export function createStudioSidebar(state, catalog, opts = {}) {
     onDirectCountChange = () => {},
     onXhsPageCountChange = () => {},
     onXhsAnchorChange = () => {},
-    onManageRecipes = () => {},
     recSel = null,
     getRecipes = () => [],
+    canShowRedraw = () => false,
     resHintSlot = null,
     selectedSlotBox = null,
     recentSummaryText = null,
@@ -72,7 +79,7 @@ export function createStudioSidebar(state, catalog, opts = {}) {
   const colors = Array.isArray(catalog?.colors) ? catalog.colors : [];
   const tones = Array.isArray(catalog?.tones) ? catalog.tones : [];
 
-  state.mode = state.mode === "pure" ? "pure-image" : (state.mode || "");
+  state.mode = state.mode === "pure" ? "pure-image" : (state.mode || "graphic-text");
   state.fusion = state.fusion ?? Boolean(state.style2);
   if (state.comicNarration === undefined) state.comicNarration = true;
   if (state.comicBubble === undefined) state.comicBubble = true;
@@ -95,6 +102,14 @@ export function createStudioSidebar(state, catalog, opts = {}) {
     sync();
     onChange();
   };
+
+  function flashEl(node) {
+    if (!node) return;
+    node.classList.remove("is-spec-flash");
+    void node.offsetWidth;
+    node.classList.add("is-spec-flash");
+    setTimeout(() => node.classList.remove("is-spec-flash"), 700);
+  }
 
   // ---------- 1. Top 4-Tab Header ----------
   const TAB_DEFS = [
@@ -374,7 +389,7 @@ export function createStudioSidebar(state, catalog, opts = {}) {
     },
   });
 
-  // 2D. Other Parameters Tab (Clean grouped sections, zero nested modals)
+  // 2D. Other Parameters Tab (Clean grouped sections; recipes moved to header, mode moved to footer, redraw moved to composer)
   const xhsPageCountChoices = choices("套图页数", [["4", "4 页"], ["6", "6 页"], ["8", "8 页"], ["9", "9 宫格"]], String(state.xhsPageCount || 4), (v) => {
     state.xhsPageCount = Math.max(2, Math.min(12, Number(v) || 4));
     onXhsPageCountChange(state.xhsPageCount);
@@ -396,37 +411,6 @@ export function createStudioSidebar(state, catalog, opts = {}) {
       title: "先渲染 P1 封面成片，再将 P1 实图作为版式与画风锚点自动驱动 P2..Pn，大幅减少多页风格漂移",
     }, xhsAnchorChk, el("span", null, "🔗 首图成片视觉锚定（先出封面再锚定内页）"))
   );
-
-  const modeChoices = choices("创作方式", [["graphic-text", "图文"], ["pure-image", "纯图"], ["poster", "海报"]], state.mode, (v) => {
-    if (isLogoSelected() && v !== "pure-image") {
-      state.mode = "pure-image";
-      modeChoices.sync("pure-image");
-      toast("Logo 设计图型强制使用纯图模式");
-      notify();
-      return;
-    }
-    state.mode = v;
-    if (v) {
-      state.ratio = v === "poster" ? "9:16" : "3:4";
-    }
-    notify();
-  }, { inline: true, allowEmpty: true });
-
-  const recipeGroup = recSel
-    ? el("div", { class: "sc-other-group" },
-        el("div", { class: "sc-other-group-title" }, "个人配方"),
-        el("div", { class: "sc-other-inline-row" },
-          recSel,
-          el("button", {
-            type: "button",
-            class: "btn btn-sm",
-            id: "btn-manage-recipes",
-            title: "查看、新建、编辑或导入导出配方",
-            onClick: onManageRecipes,
-          }, "管理")
-        )
-      )
-    : null;
 
   const toneBrowser = createInlineResourceBrowser({
     title: "影调",
@@ -494,12 +478,6 @@ export function createStudioSidebar(state, catalog, opts = {}) {
     });
   }
 
-  const redrawChk = el("input", { type: "checkbox", checked: Boolean(state.redraw) });
-  redrawChk.addEventListener("change", () => {
-    state.redraw = redrawChk.checked;
-    notify();
-  });
-
   const recentDetails = recentBox
     ? el("details", { class: "studio-more-card sc-recent-details" },
         el("summary", { class: "studio-more-summary" },
@@ -512,8 +490,6 @@ export function createStudioSidebar(state, catalog, opts = {}) {
 
   const otherPanel = el("div", { class: "sc-other-panel" },
     xhsSection,
-    el("div", { class: "sc-other-group" }, modeChoices),
-    recipeGroup,
     el("div", { class: "sc-other-group" },
       el("div", { class: "sc-other-group-title" }, "影调"),
       toneBrowser.node
@@ -528,9 +504,6 @@ export function createStudioSidebar(state, catalog, opts = {}) {
       el("div", { class: "studio-more-row" }, el("span", { class: "studio-row-label" }, "目标受众"), audienceInput),
       el("div", { class: "studio-more-row" }, el("span", { class: "studio-row-label" }, "业务场景"), businessInput),
       field("补充要求", extraInput)
-    ),
-    el("div", { class: "sc-other-group" },
-      el("label", { class: "row sc-other-check" }, redrawChk, el("span", null, "照片重绘（参考原图结构重绘）"))
     ),
     recentDetails
   );
@@ -583,7 +556,7 @@ export function createStudioSidebar(state, catalog, opts = {}) {
       )
     : null;
 
-  // ---------- 4. Bottom Pinned Spec Footer (画幅 + 分辨率) ----------
+  // ---------- 4. Bottom Pinned Spec Footer (Row 1: 画幅, Row 2: 创作模式 + 分辨率) ----------
   const ratioPresetsWrap = el("div", { class: "sc-ratio-pills", role: "group", "aria-label": "常用画幅比例" });
   const customRatioInput = el("input", {
     class: "input sc-ratio-custom-input",
@@ -676,6 +649,40 @@ export function createStudioSidebar(state, catalog, opts = {}) {
     }
   }
 
+  // Row 2 Left: 创作模式 (图文 / 纯图 / 海报, default 图文)
+  const modeSegWrap = el("div", { class: "sc-res-seg sc-mode-seg", role: "group", "aria-label": "创作模式" });
+  MODE_OPTIONS.forEach(([val, lbl]) => {
+    modeSegWrap.appendChild(el("button", {
+      type: "button",
+      class: "sc-res-btn",
+      dataset: { mode: val },
+      "aria-pressed": String(val === (state.mode || "graphic-text")),
+      onClick: () => {
+        if (isLogoSelected() && val !== "pure-image") {
+          state.mode = "pure-image";
+          syncModeBar();
+          toast("Logo 设计图型强制使用纯图模式");
+          notify();
+          return;
+        }
+        state.mode = val;
+        if (val === "poster") state.ratio = "9:16";
+        else if (state.ratio === "9:16" && val !== "poster") state.ratio = "3:4";
+        notify();
+      },
+    }, lbl));
+  });
+
+  function syncModeBar() {
+    const cur = state.mode || "graphic-text";
+    modeSegWrap.querySelectorAll("button[data-mode]").forEach((btn) => {
+      const on = btn.dataset.mode === cur;
+      btn.classList.toggle("is-active", on);
+      btn.setAttribute("aria-pressed", String(on));
+    });
+  }
+
+  // Row 2 Right: 分辨率 (1K / 2K / 4K)
   const resSegWrap = el("div", { class: "sc-res-seg", role: "group", "aria-label": "分辨率" });
   const RES_OPTIONS = [["1k", "1K"], ["2k", "2K"], ["4k", "4K"]];
   RES_OPTIONS.forEach(([val, lbl]) => {
@@ -687,6 +694,7 @@ export function createStudioSidebar(state, catalog, opts = {}) {
       onClick: () => {
         state.resolution = val;
         syncResBar();
+        syncActiveParamsBar();
         onResolutionChange(val);
       },
     }, lbl));
@@ -701,15 +709,27 @@ export function createStudioSidebar(state, catalog, opts = {}) {
     });
   }
 
-  const footerNode = el("div", { class: "sc-side-footer", "aria-label": "画幅与分辨率" },
-    el("div", { class: "sc-spec-row is-ratio" },
-      el("span", { class: "sc-spec-label" }, "画幅"),
-      el("div", { class: "sc-spec-control" }, ratioPresetsWrap, customRatioBox)
-    ),
-    el("div", { class: "sc-spec-row is-res" },
-      el("span", { class: "sc-spec-label" }, "分辨率"),
-      el("div", { class: "sc-spec-res-line" }, resSegWrap, resHintSlot)
-    )
+  const ratioRowNode = el("div", { class: "sc-spec-row is-ratio" },
+    el("span", { class: "sc-spec-label" }, "画幅"),
+    el("div", { class: "sc-spec-control" }, ratioPresetsWrap, customRatioBox)
+  );
+  const modeGroupNode = el("div", { class: "sc-spec-inline-group is-mode" },
+    el("span", { class: "sc-spec-label" }, "模式"),
+    modeSegWrap
+  );
+  const resGroupNode = el("div", { class: "sc-spec-inline-group is-res" },
+    el("span", { class: "sc-spec-label" }, "分辨"),
+    resSegWrap
+  );
+  const modeResRowNode = el("div", { class: "sc-spec-row is-mode-res" },
+    modeGroupNode,
+    resGroupNode
+  );
+
+  const footerNode = el("div", { class: "sc-side-footer", "aria-label": "画幅、创作模式与分辨率" },
+    ratioRowNode,
+    modeResRowNode,
+    resHintSlot
   );
 
   // Left pane container
@@ -726,11 +746,11 @@ export function createStudioSidebar(state, catalog, opts = {}) {
     "aria-label": "当前已选生图参数",
   });
 
-  function makeParamChip({ tabId, targetId = "", thumb = "", prefix = "", label = "", title = "", dashed = false, muted = false, onClick = null, onRemove = null }) {
+  function makeParamChip({ tabId = "", targetId = "", thumb = "", prefix = "", label = "", title = "", dashed = false, muted = false, spec = false, onClick = null, onRemove = null }) {
     const bodyBtn = el("button", {
       type: "button",
       class: "sc-param-chip-main",
-      title: title || `点击定位到「${TAB_DEFS.find((d) => d.id === tabId)?.label || "左侧"}」`,
+      title: title || (tabId ? `点击定位到「${TAB_DEFS.find((d) => d.id === tabId)?.label || "左侧"}」` : label),
       onClick: () => {
         if (onClick) {
           onClick();
@@ -760,7 +780,8 @@ export function createStudioSidebar(state, catalog, opts = {}) {
     return el("div", {
       class: "sc-param-chip"
         + (dashed ? " is-ai-rec" : "")
-        + (muted ? " is-muted" : ""),
+        + (muted ? " is-muted" : "")
+        + (spec ? " is-spec" : ""),
     }, bodyBtn, removeBtn);
   }
 
@@ -780,32 +801,70 @@ export function createStudioSidebar(state, catalog, opts = {}) {
     state.audience = "";
     state.businessScene = "";
     state.extra = "";
-    state.mode = "";
+    state.mode = "graphic-text";
     state.redraw = false;
     state.sc021Type = "";
     state.sc022Name = "";
     state.sc022Pinyin = "";
     state.comicNarration = true;
     state.comicBubble = true;
+    if (recSel) recSel.value = "";
     notify();
-    toast("已清空左侧画面参数（保留输入框文字）");
+    toast("已清空已选画面参数（保留输入框文字）");
   }
 
   function renderActiveParamsBar() {
     clear(activeParamsBar);
+    activeParamsBar.classList.remove("is-minimal");
+
+    const curRatio = state.ratio || "3:4";
+    const ratioName = RATIOS.find(([v]) => v === curRatio)?.[1] || "自定义";
+    const curRes = String(state.resolution || "1k").toUpperCase();
+
+    const ratioChip = makeParamChip({
+      prefix: "画幅",
+      label: curRatio,
+      title: `当前画幅：${ratioName} (${curRatio})，点击定位左侧底部画幅栏`,
+      spec: true,
+      onClick: () => flashEl(ratioRowNode),
+    });
+    const resChip = makeParamChip({
+      prefix: "分辨率",
+      label: curRes,
+      title: `当前分辨率：${curRes}，点击定位左侧底部分辨率栏`,
+      spec: true,
+      onClick: () => flashEl(resGroupNode),
+    });
 
     if (directMode) {
-      activeParamsBar.classList.add("is-minimal");
-      activeParamsBar.append(
-        el("span", { class: "sc-active-params-empty" },
-          `⚡ 提示词直出模式 · 画幅 ${state.ratio || "3:4"} · ${String(state.resolution || "1k").toUpperCase()} · ${state.directCount || 1} 张`
-        )
+      const strip = el("div", { class: "sc-active-params-list" },
+        makeParamChip({
+          prefix: "⚡ 直出",
+          label: `${state.directCount || 1} 张`,
+          title: "提示词直出模式",
+          spec: true,
+        }),
+        ratioChip,
+        resChip
       );
+      activeParamsBar.appendChild(strip);
       return;
     }
 
     const chips = [];
     let manualCount = 0;
+
+    // Core always-active specs: Mode (default 图文) + Ratio + Resolution
+    const curMode = state.mode || "graphic-text";
+    chips.push(makeParamChip({
+      prefix: "模式",
+      label: MODE_LABELS[curMode] || curMode,
+      title: `创作模式：${MODE_LABELS[curMode] || curMode}（点击定位左侧底部模式栏）`,
+      spec: true,
+      onClick: () => flashEl(modeGroupNode),
+    }));
+    chips.push(ratioChip);
+    chips.push(resChip);
 
     // 1. Style(s)
     const s1Obj = state.style ? styles.find((x) => resourceId(x) === state.style) : null;
@@ -961,23 +1020,6 @@ export function createStudioSidebar(state, catalog, opts = {}) {
       }));
     }
 
-    if (state.mode) {
-      manualCount += 1;
-      chips.push(makeParamChip({
-        tabId: "other",
-        prefix: "方式",
-        label: MODE_LABELS[state.mode] || state.mode,
-        onRemove: () => {
-          if (isLogoSelected()) {
-            toast("Logo 图型需保持纯图模式，请先移除图型");
-            return;
-          }
-          state.mode = "";
-          notify();
-        },
-      }));
-    }
-
     if (state.tone) {
       manualCount += 1;
       const tObj = tones.find((x) => resourceId(x) === state.tone);
@@ -1067,11 +1109,11 @@ export function createStudioSidebar(state, catalog, opts = {}) {
       }));
     }
 
-    if (state.redraw) {
+    if (state.redraw && canShowRedraw()) {
       manualCount += 1;
       chips.push(makeParamChip({
-        tabId: "other",
-        label: "照片重绘",
+        label: "🖼 照片重绘",
+        title: "已开启照片重绘（参考原图结构重绘）",
         onRemove: () => {
           state.redraw = false;
           notify();
@@ -1083,9 +1125,9 @@ export function createStudioSidebar(state, catalog, opts = {}) {
       const rec = (getRecipes() || []).find((r) => r.id === state.recipeId);
       if (rec) {
         chips.push(makeParamChip({
-          tabId: "other",
           prefix: "配方",
           label: rec.name,
+          title: `当前套用配方：${rec.name}`,
           onRemove: () => {
             state.recipeId = "";
             if (recSel) recSel.value = "";
@@ -1095,17 +1137,6 @@ export function createStudioSidebar(state, catalog, opts = {}) {
       }
     }
 
-    if (!chips.length) {
-      activeParamsBar.classList.add("is-minimal");
-      activeParamsBar.append(
-        el("span", { class: "sc-active-params-empty" },
-          "✨ 未锁定参数 · 左侧任选画风 / 图型 / 主题色，或直接输入想法让 AI 自动搭配"
-        )
-      );
-      return;
-    }
-
-    activeParamsBar.classList.remove("is-minimal");
     const strip = el("div", { class: "sc-active-params-list" }, ...chips);
     activeParamsBar.appendChild(strip);
 
@@ -1148,14 +1179,12 @@ export function createStudioSidebar(state, catalog, opts = {}) {
     const layoutCnt = state.layout ? 1 : 0;
     const colorActive = Boolean(activeColorId()) || !isColorEnabled();
     const otherCnt = [
-      state.mode,
       state.tone,
       String(state.mood || "").trim(),
       state.whitespace,
       String(state.audience || "").trim(),
       String(state.businessScene || "").trim(),
       String(state.extra || "").trim(),
-      state.redraw ? "1" : "",
     ].filter(Boolean).length;
 
     const setBadge = (id, count, isMuted = false) => {
@@ -1191,11 +1220,13 @@ export function createStudioSidebar(state, catalog, opts = {}) {
 
   // ---------- 7. Public Sync & Mode API ----------
   function sync() {
+    if (!state.mode) state.mode = "graphic-text";
     if (isLogoSelected()) state.mode = "pure-image";
     xhsMode = Boolean(state.xhsSuite && !directMode);
 
     tabBar.classList.toggle("hidden", directMode);
     directPanel.classList.toggle("hidden", !directMode);
+    modeGroupNode.classList.toggle("hidden", directMode);
     TAB_DEFS.forEach((def) => {
       panels[def.id].classList.toggle("hidden", directMode || def.id !== activeTab);
     });
@@ -1204,7 +1235,6 @@ export function createStudioSidebar(state, catalog, opts = {}) {
     xhsPageCountChoices.sync(String(state.xhsPageCount || 4));
     xhsAnchorChk.checked = state.coverVisualAnchor !== false;
 
-    modeChoices.sync(state.mode || "");
     whitespaceChoices.sync(state.whitespace || "");
     directCountChoices.sync(String(state.directCount || 1));
 
@@ -1212,13 +1242,13 @@ export function createStudioSidebar(state, catalog, opts = {}) {
     if (document.activeElement !== audienceInput) audienceInput.value = state.audience || "";
     if (document.activeElement !== businessInput) businessInput.value = state.businessScene || "";
     if (document.activeElement !== extraInput) extraInput.value = state.extra || "";
-    redrawChk.checked = Boolean(state.redraw);
 
     syncFusionBar();
     syncSpecialLayoutFields();
     syncColorSwitch();
     syncMoodChips();
     syncRatioBar();
+    syncModeBar();
     syncResBar();
 
     styleBrowser.syncSelection();

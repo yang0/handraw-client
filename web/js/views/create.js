@@ -476,7 +476,7 @@ export async function renderCreate(root, ctx, params = {}) {
     colorEnabled: readColorEnabledPref(),
     tone: "",
     mood: "",
-    mode: "",
+    mode: "graphic-text",
     ratio: settings.defaultRatio || "3:4",
     whitespace: "",
     audience: "",
@@ -509,6 +509,9 @@ export async function renderCreate(root, ctx, params = {}) {
   const state = session.state;
   if (state.colorEnabled === undefined) {
     state.colorEnabled = readColorEnabledPref();
+  }
+  if (!state.mode) {
+    state.mode = "graphic-text";
   }
   if (state.coverVisualAnchor === undefined) {
     state.coverVisualAnchor = readCoverAnchorPref();
@@ -619,24 +622,47 @@ export async function renderCreate(root, ctx, params = {}) {
 
   const turnHasRunning = (turn) => Boolean(turn?.items?.some((it) => it.status === "queued" || it.status === "running"));
 
-  // ---------- Header ----------
-  const headerSubtitle = el("span", { class: "muted" }, "左侧直选画风与图型、底部稳住画幅，右侧写想法即刻出图");
-  const rollDiceBtn = el("button", { type: "button", class: "btn btn-sm", onClick: rollDice }, "🎲 摇灵感");
+  const canShowRedraw = () => {
+    if (state.directPrompt) return false;
+    const hasRef = (Array.isArray(state.refs) && state.refs.length > 0)
+      || (Array.isArray(state.galleryRefs) && state.galleryRefs.length > 0);
+    if (hasRef) return true;
+    return Array.isArray(state.turns) && state.turns.some((t) =>
+      Array.isArray(t?.items) && t.items.some((it) => it && it.status === "done" && Boolean(it.path))
+    );
+  };
+
+  // ---------- Recipe Picker + Header (Recipe selection, manage & save grouped at top #456) ----------
+  const recSel = el("select", { class: "select select-sm sc-head-recipe-select", "aria-label": "快速套用配方" });
+  const manageRecipesBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm",
+    id: "btn-manage-recipes",
+    title: "查看、新建、编辑或导入导出配方",
+    onClick: openRecipesManager,
+  }, "管理");
   const saveRecipeBtn = el("button", { type: "button", class: "btn btn-sm", onClick: saveCurrentRecipe }, "💾 存为配方");
+  const headerRecipeGroup = el("div", { class: "sc-head-recipe-group", role: "group", "aria-label": "个人配方" },
+    recSel,
+    manageRecipesBtn,
+    saveRecipeBtn
+  );
+
+  const headerSubtitle = el("span", { class: "muted" }, "左侧直选画风与图型、底部稳住规格，右侧写想法即刻出图");
+  const rollDiceBtn = el("button", { type: "button", class: "btn btn-sm", onClick: rollDice }, "🎲 摇灵感");
   root.appendChild(el("div", { class: "page-head" },
     el("div", { class: "row", style: { gap: "10px", flexWrap: "wrap" } },
       el("h1", { class: "page-title" }, "生图"),
       headerSubtitle
     ),
-    el("div", { class: "row" },
+    el("div", { class: "row sc-head-actions" },
+      headerRecipeGroup,
       rollDiceBtn,
-      saveRecipeBtn,
       el("button", { type: "button", class: "btn btn-sm", onClick: () => ctx.go("atlas") }, "📖 逛画廊")
     )
   ));
 
   // ---------- Left Pane: Shared Properties + Selected Item Inspector ----------
-  const recSel = el("select", { class: "select select-sm", style: { flex: "1", minWidth: "0" }, "aria-label": "快速套用配方" });
   function renderRecipeOptions() {
     clear(recSel);
     recSel.appendChild(el("option", { value: "" }, recipes.length ? `— 套用个人配方 (${recipes.length}) —` : "— 暂无个人配方 —"));
@@ -977,11 +1003,11 @@ export async function renderCreate(root, ctx, params = {}) {
   const controls = createStudioSidebar(state, { styles, layouts, colors, tones }, {
     recSel,
     getRecipes: () => recipes,
+    canShowRedraw,
     resHintSlot,
     selectedSlotBox,
     recentSummaryText,
     recentBox,
-    onManageRecipes: openRecipesManager,
     onColorToggle: (enabled) => {
       writeColorEnabledPref(enabled);
     },
@@ -1009,6 +1035,7 @@ export async function renderCreate(root, ctx, params = {}) {
     onChange: () => {
       writeColorEnabledPref(isColorEnabled());
       syncSiteModelGuard();
+      syncRedrawToggle();
       renderSelectedSlot();
       if (!currentTurn()) {
         renderOutput();
@@ -1149,6 +1176,8 @@ export async function renderCreate(root, ctx, params = {}) {
       }
     }
     syncClearBtn();
+    syncRedrawToggle();
+    controls?.syncActiveParamsBar?.();
   }
 
   const expandComposerBtn = el("button", {
@@ -1191,11 +1220,35 @@ export async function renderCreate(root, ctx, params = {}) {
     "aria-label": "输入范围",
   }, modeChatBtn, modeImageBtn);
 
+  // Contextual photo redraw toggle: appears beside 图片直出 ONLY when ref images or generated images exist (#456)
+  const redrawToggleBtn = el("button", {
+    type: "button",
+    class: "sc-redraw-toggle-btn hidden",
+    "aria-pressed": String(Boolean(state.redraw)),
+    title: "开启后参考原图或参考图结构进行重绘",
+    onClick: () => {
+      state.redraw = !state.redraw;
+      syncRedrawToggle();
+      controls.syncActiveParamsBar();
+      session.persist();
+    },
+  }, "🖼 重绘");
+
+  function syncRedrawToggle() {
+    const visible = canShowRedraw();
+    redrawToggleBtn.classList.toggle("hidden", !visible);
+    const active = visible && Boolean(state.redraw);
+    redrawToggleBtn.classList.toggle("is-active", active);
+    redrawToggleBtn.setAttribute("aria-pressed", String(active));
+  }
+
+  const composerModeRight = el("div", { class: "sc-composer-mode-right" }, studioModeSwitch, redrawToggleBtn);
+
   const composerModesBar = el("div", {
     class: "sc-composer-modes is-compact",
     role: "toolbar",
     "aria-label": "提示词与输入选项",
-  }, composerTabs, studioModeSwitch);
+  }, composerTabs, composerModeRight);
 
   const subjectInput = el("textarea", {
     class: "make-image-composer-subject",
@@ -1228,6 +1281,8 @@ export async function renderCreate(root, ctx, params = {}) {
     }
     autoResizeTextarea();
     syncClearBtn();
+    syncRedrawToggle();
+    controls?.syncActiveParamsBar?.();
   });
 
   subjectInput.addEventListener("keydown", (e) => {
@@ -1317,7 +1372,7 @@ export async function renderCreate(root, ctx, params = {}) {
       state.audience = "";
       state.businessScene = "";
       state.extra = "";
-      state.mode = "";
+      state.mode = "graphic-text";
       state.ratio = "3:4";
       state.resolution = "1k";
       state.quality = "standard";
@@ -1624,15 +1679,16 @@ export async function renderCreate(root, ctx, params = {}) {
     modeXhsBtn.setAttribute("aria-pressed", String(isXhs));
     modeDirectBtn.setAttribute("aria-pressed", String(isDirect));
     autoSharePill.refresh();
+    headerRecipeGroup.classList.toggle("hidden", isDirect);
     rollDiceBtn.classList.toggle("hidden", isDirect);
-    saveRecipeBtn.classList.toggle("hidden", isDirect);
     headerSubtitle.textContent = isDirect
       ? "提示词直出模式：跳过手绘 Skill，将你的完整提示词原样发给生图模型"
       : (isXhs
           ? "小红书成套图文工作台：一句话拆解分页大纲 → 首图成片视觉锚定出图 → 一键配齐文案直发"
-          : "左侧直选画风与图型、底部稳住画幅，右侧写想法即刻出图");
+          : "左侧直选画风与图型、底部稳住规格，右侧写想法即刻出图");
     controls.setDirectMode(isDirect);
     controls.sync();
+    syncRedrawToggle();
     recSel.value = state.recipeId || "";
   }
 
@@ -1694,6 +1750,8 @@ export async function renderCreate(root, ctx, params = {}) {
     submitBtn.disabled = isPlanning || isSubmitting;
     stopBtn.classList.toggle("hidden", !turnHasRunning(turn));
     planModelField.classList.toggle("hidden", isDirect);
+    syncRedrawToggle();
+    controls?.syncActiveParamsBar?.();
     autoResizeTextarea();
     syncClearBtn();
     refreshQuote();
@@ -3545,7 +3603,7 @@ export async function renderCreate(root, ctx, params = {}) {
           ratio: it.ratio || state.ratio || "3:4",
           text: itemMode === "pure-image" ? "" : (it.displayCopy || ""),
           mode: itemMode,
-          redraw: Boolean(state.redraw),
+          redraw: Boolean(state.redraw && canShowRedraw()),
           extra: itemExtra,
           ...(itemRefSpecs ? { refs: [coverAnchorPath], refSpecs: itemRefSpecs } : {}),
         };
