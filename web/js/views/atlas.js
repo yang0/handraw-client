@@ -2059,14 +2059,57 @@ function publishBadge(item) {
   return el("span", { class: "badge" }, item.dirty ? "待同步" : (item.remoteId ? "已同步" : "仅本地"));
 }
 
+function buildCommunityForumUrl(siteBase, code) {
+  const cleanCode = String(code || "").trim();
+  if (!cleanCode) return "";
+  const rawBase = String(siteBase || "https://handraw-style.com").trim() || "https://handraw-style.com";
+  try {
+    const u = new URL(rawBase.includes("://") ? rawBase : `https://${rawBase}`);
+    const host = (u.hostname || "").toLowerCase();
+    const portPart = u.port ? `:${u.port}` : "";
+    let forumHost = "forum.handraw-style.com";
+    for (const domain of ["handraw-style.com", "localhost"]) {
+      if ((host === domain && domain !== "localhost") || host.endsWith(`.${domain}`)) {
+        forumHost = `forum.${domain}`;
+        break;
+      }
+    }
+    return `${u.protocol}//${forumHost}${portPart}/t/${encodeURIComponent(cleanCode)}`;
+  } catch {
+    return `https://forum.handraw-style.com/t/${encodeURIComponent(cleanCode)}`;
+  }
+}
+
+async function resolveCommunityForumUrl(code) {
+  const { siteBase } = await api("GET", "/api/account?cached=1").catch(() => ({}));
+  return buildCommunityForumUrl(siteBase, code);
+}
+
 function publishButton(kindPath, item, name, reload) {
   const p = item.published;
   if (p && p.code) {
-    return el("button", { type: "button", class: "btn btn-sm", onClick: async () => {
-      const { siteBase } = await api("GET", "/api/account?cached=1").catch(() => ({}));
-      const url = (siteBase || "https://handraw-style.com").replace(/\/+$/, "") + (p.url || "");
-      toast(await copyText(url) ? "社区链接已复制" : url);
-    } }, "复制链接");
+    const previewUrl = buildCommunityForumUrl("", p.code);
+    return el("span", { class: "row", style: { gap: "4px", display: "inline-flex" } },
+      el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        title: `打开论坛详情页 (${previewUrl})`,
+        onClick: async () => {
+          const url = await resolveCommunityForumUrl(p.code);
+          if (url) openURL(url);
+        },
+      }, "↗ 社区链接"),
+      el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        title: `复制论坛详情页链接 (${previewUrl})`,
+        "aria-label": "复制社区链接",
+        onClick: async () => {
+          const url = await resolveCommunityForumUrl(p.code);
+          toast(await copyText(url) ? `论坛详情页链接已复制：${url}` : url);
+        },
+      }, "📋")
+    );
   }
   return el("button", { type: "button", class: "btn btn-sm", onClick: () => openPublishResourceDialog(kindPath, item, name, reload) }, "发布到社区");
 }
@@ -2198,8 +2241,8 @@ async function openPublishResourceDialog(kindPath, item, name, reload) {
       const r = await api("POST", `/api/mine/${kindPath}/${encodeURIComponent(item.docId)}/publish`, reqBody);
       closeModal();
       const pub = r.published || {};
-      const url = (r.siteBase || "").replace(/\/+$/, "") + (pub.url || "");
-      toast(`已发布上线（${rawVal} 积分，编号 ${pub.code || ""}），链接已复制`);
+      const url = buildCommunityForumUrl(r.siteBase, pub.code || "") || ((r.siteBase || "").replace(/\/+$/, "") + (pub.url || ""));
+      toast(`已发布上线（${rawVal} 积分，编号 ${pub.code || ""}），论坛详情页链接已复制`);
       if (url) await copyText(url);
       reload();
     } catch (e) {
