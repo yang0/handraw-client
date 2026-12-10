@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -935,6 +936,67 @@ func TestInspirationsAutoClassifyFolderOnCreateAndOrganize(t *testing.T) {
 	_ = json.Unmarshal(rr3.Body.Bytes(), &res3)
 	if res3.Item.Folder != "人物写真" {
 		t.Fatalf("expected AI classify to assign 人物写真, got %q", res3.Item.Folder)
+	}
+}
+
+func TestSiteInspirationsFeedCachesAndSilentRefreshes(t *testing.T) {
+	var upstreamCalls atomic.Int32
+	mockSite := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/inspirations/feed" {
+			http.NotFound(w, r)
+			return
+		}
+		n := upstreamCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":    true,
+			"total": 1,
+			"items": []map[string]any{
+				{"id": "insp_plaza_1", "title": "广场灵感 v" + string(rune('0'+n))},
+			},
+		})
+	}))
+	defer mockSite.Close()
+
+	srv, cancel := setupTestServer(t, mockSite.URL)
+	defer cancel()
+	h := srv.Handler()
+
+	// 1. Cold fetch hits upstream once.
+	rr1 := doReq(t, h, srv.Token, http.MethodGet, "/api/site/inspirations?limit=24&offset=0&sort=latest", nil)
+	if rr1.Code != http.StatusOK || upstreamCalls.Load() != 1 {
+		t.Fatalf("cold fetch failed: code=%d calls=%d body=%s", rr1.Code, upstreamCalls.Load(), rr1.Body.String())
+	}
+
+	// 2. Second fetch hits memory cache immediately without calling upstream.
+	rr2 := doReq(t, h, srv.Token, http.MethodGet, "/api/site/inspirations?limit=24&offset=0&sort=latest", nil)
+	if rr2.Code != http.StatusOK || upstreamCalls.Load() != 1 {
+		t.Fatalf("expected memory cache hit without upstream call: code=%d calls=%d", rr2.Code, upstreamCalls.Load())
+	}
+	if !strings.Contains(rr2.Body.String(), `"cached":true`) {
+		t.Fatalf("expected cached=true on cache hit, got: %s", rr2.Body.String())
+	}
+
+	// 3. Clear memory cache to simulate app restart; DB cache still serves immediately.
+	srv.plazaCacheMu.Lock()
+	srv.plazaCache = nil
+	srv.plazaCacheMu.Unlock()
+
+	rr3 := doReq(t, h, srv.Token, http.MethodGet, "/api/site/inspirations?limit=24&offset=0&sort=latest", nil)
+	if rr3.Code != http.StatusOK || upstreamCalls.Load() != 1 {
+		t.Fatalf("expected DB cache hit after restart: code=%d calls=%d", rr3.Code, upstreamCalls.Load())
+	}
+	if !strings.Contains(rr3.Body.String(), `"cached":true`) {
+		t.Fatalf("expected cached=true from DB cache, got: %s", rr3.Body.String())
+	}
+
+	// 4. Explicit ?refresh=1 fetches fresh upstream data (v2) and updates cache.
+	rr4 := doReq(t, h, srv.Token, http.MethodGet, "/api/site/inspirations?limit=24&offset=0&sort=latest&refresh=1", nil)
+	if rr4.Code != http.StatusOK || upstreamCalls.Load() != 2 {
+		t.Fatalf("expected refresh=1 to fetch upstream: code=%d calls=%d", rr4.Code, upstreamCalls.Load())
+	}
+	if !strings.Contains(rr4.Body.String(), "广场灵感 v2") {
+		t.Fatalf("expected updated v2 payload on refresh=1, got: %s", rr4.Body.String())
 	}
 }
 

@@ -2396,13 +2396,107 @@ func (s *Server) siteWorkUnlock(w http.ResponseWriter, r *http.Request) (any, er
 	return out, nil
 }
 
-func (s *Server) siteInspirationsFeed(w http.ResponseWriter, r *http.Request) (any, error) {
-	qs := r.URL.Query().Encode()
-	ep := "/api/inspirations/feed"
-	if qs != "" {
-		ep += "?" + qs
+const (
+	inspPlazaCacheKind      = "insp_plaza_cache"
+	inspPlazaStaleThreshold = 30 * time.Second
+)
+
+type plazaFeedCacheEntry struct {
+	Payload   map[string]any `json:"payload"`
+	SiteBase  string         `json:"siteBase"`
+	FetchedAt int64          `json:"fetchedAt"`
+}
+
+func plazaCacheDocID(loggedIn bool, vals url.Values) string {
+	clean := url.Values{}
+	for k, v := range vals {
+		if k == "refresh" {
+			continue
+		}
+		clean[k] = v
 	}
-	raw, err := s.siteGetOptionalAuth(r.Context(), ep)
+	prefix := "anon:"
+	if loggedIn {
+		prefix = "auth:"
+	}
+	sum := sha256.Sum256([]byte(prefix + clean.Encode()))
+	return "plaza_" + hex.EncodeToString(sum[:16])
+}
+
+func cloneMapPayload(src map[string]any) map[string]any {
+	if src == nil {
+		return map[string]any{}
+	}
+	raw, err := json.Marshal(src)
+	if err != nil {
+		out := make(map[string]any, len(src))
+		for k, v := range src {
+			out[k] = v
+		}
+		return out
+	}
+	var out map[string]any
+	_ = json.Unmarshal(raw, &out)
+	if out == nil {
+		return map[string]any{}
+	}
+	return out
+}
+
+func (s *Server) getPlazaCache(docID string) (plazaFeedCacheEntry, bool) {
+	s.plazaCacheMu.Lock()
+	if s.plazaCache != nil {
+		if entry, ok := s.plazaCache[docID]; ok && entry.Payload != nil {
+			s.plazaCacheMu.Unlock()
+			return entry, true
+		}
+	}
+	s.plazaCacheMu.Unlock()
+
+	if s.DB != nil {
+		if doc, err := s.DB.GetDoc(inspPlazaCacheKind, docID); err == nil && len(doc.Data) > 2 {
+			var entry plazaFeedCacheEntry
+			if json.Unmarshal(doc.Data, &entry) == nil && entry.Payload != nil {
+				s.plazaCacheMu.Lock()
+				if s.plazaCache == nil {
+					s.plazaCache = map[string]plazaFeedCacheEntry{}
+				}
+				s.plazaCache[docID] = entry
+				s.plazaCacheMu.Unlock()
+				return entry, true
+			}
+		}
+	}
+	return plazaFeedCacheEntry{}, false
+}
+
+func (s *Server) setPlazaCache(docID string, payload map[string]any, siteBase string) {
+	entry := plazaFeedCacheEntry{
+		Payload:   cloneMapPayload(payload),
+		SiteBase:  siteBase,
+		FetchedAt: time.Now().UnixMilli(),
+	}
+	s.plazaCacheMu.Lock()
+	if s.plazaCache == nil {
+		s.plazaCache = map[string]plazaFeedCacheEntry{}
+	}
+	s.plazaCache[docID] = entry
+	s.plazaCacheMu.Unlock()
+
+	if s.DB != nil {
+		if raw, err := json.Marshal(entry); err == nil {
+			_ = s.DB.PutDoc(&store.Doc{
+				Kind: inspPlazaCacheKind,
+				ID:   docID,
+				Name: docID,
+				Data: raw,
+			})
+		}
+	}
+}
+
+func (s *Server) fetchPlazaFeedFromSite(ctx context.Context, upstreamEP string) (map[string]any, error) {
+	raw, err := s.siteGetOptionalAuth(ctx, upstreamEP)
 	if err != nil {
 		return nil, err
 	}
@@ -2411,7 +2505,83 @@ func (s *Server) siteInspirationsFeed(w http.ResponseWriter, r *http.Request) (a
 	if out == nil {
 		out = map[string]any{}
 	}
-	out["siteBase"] = s.Site.Base()
+	if s.Site != nil {
+		out["siteBase"] = s.Site.Base()
+	}
+	return out, nil
+}
+
+func (s *Server) refreshPlazaCacheAsync(docID, upstreamEP, qs string) {
+	s.plazaCacheMu.Lock()
+	if s.plazaRefreshing == nil {
+		s.plazaRefreshing = map[string]bool{}
+	}
+	if s.plazaRefreshing[docID] {
+		s.plazaCacheMu.Unlock()
+		return
+	}
+	s.plazaRefreshing[docID] = true
+	s.plazaCacheMu.Unlock()
+
+	go func() {
+		defer func() {
+			s.plazaCacheMu.Lock()
+			delete(s.plazaRefreshing, docID)
+			s.plazaCacheMu.Unlock()
+		}()
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		out, err := s.fetchPlazaFeedFromSite(ctx, upstreamEP)
+		if err != nil {
+			return
+		}
+		siteBase := ""
+		if s.Site != nil {
+			siteBase = s.Site.Base()
+		}
+		s.setPlazaCache(docID, out, siteBase)
+		s.Emit("inspirations_plaza_updated", map[string]any{"query": qs})
+	}()
+}
+
+func (s *Server) siteInspirationsFeed(w http.ResponseWriter, r *http.Request) (any, error) {
+	vals := r.URL.Query()
+	forceRefresh := vals.Get("refresh") == "1"
+	vals.Del("refresh")
+	qs := vals.Encode()
+	ep := "/api/inspirations/feed"
+	if qs != "" {
+		ep += "?" + qs
+	}
+	loggedIn := s.Site != nil && s.Site.LoggedIn()
+	siteBase := ""
+	if s.Site != nil {
+		siteBase = s.Site.Base()
+	}
+	docID := plazaCacheDocID(loggedIn, vals)
+
+	if !forceRefresh {
+		if entry, ok := s.getPlazaCache(docID); ok && entry.SiteBase == siteBase {
+			out := cloneMapPayload(entry.Payload)
+			out["cached"] = true
+			if time.Since(time.UnixMilli(entry.FetchedAt)) > inspPlazaStaleThreshold {
+				s.refreshPlazaCacheAsync(docID, ep, qs)
+			}
+			return out, nil
+		}
+	}
+
+	out, err := s.fetchPlazaFeedFromSite(r.Context(), ep)
+	if err != nil {
+		if entry, ok := s.getPlazaCache(docID); ok && entry.SiteBase == siteBase {
+			staleOut := cloneMapPayload(entry.Payload)
+			staleOut["cached"] = true
+			staleOut["stale"] = true
+			return staleOut, nil
+		}
+		return nil, err
+	}
+	s.setPlazaCache(docID, out, siteBase)
 	return out, nil
 }
 

@@ -19,6 +19,83 @@ const UNGROUPED_FOLDER = "__ungrouped__";
 const FOLDER_PRESET_SUGGESTIONS = ["小红书封面", "公众号配图", "电商主图", "品牌提案", "待出图参考", "配色灵感"];
 const PAGE_SIZE_OPTIONS = [24, 48, 96];
 const PAGE_SIZE_STORAGE_KEY = "handraw_insp_page_size";
+const PLAZA_CACHE_STORAGE_KEY = "handraw-insp-plaza-cache-v1";
+const PLAZA_CACHE_MAX_ENTRIES = 12;
+const plazaMemoryCache = new Map();
+
+function readPlazaCacheMap() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(PLAZA_CACHE_STORAGE_KEY) || "null");
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) return raw;
+  } catch {}
+  return {};
+}
+
+function writePlazaCacheMap(cacheMap) {
+  const entries = Object.entries(cacheMap || {})
+    .filter(([, v]) => v && typeof v === "object" && Array.isArray(v.items))
+    .sort((a, b) => (Number(b[1]?.cachedAt) || 0) - (Number(a[1]?.cachedAt) || 0))
+    .slice(0, PLAZA_CACHE_MAX_ENTRIES);
+  while (entries.length >= 0) {
+    try {
+      localStorage.setItem(PLAZA_CACHE_STORAGE_KEY, JSON.stringify(Object.fromEntries(entries)));
+      return;
+    } catch {
+      if (entries.length === 0) return;
+      entries.pop();
+    }
+  }
+}
+
+function readPlazaCacheEntry(cacheKey) {
+  const key = String(cacheKey || "").trim();
+  if (!key) return null;
+  if (plazaMemoryCache.has(key)) return plazaMemoryCache.get(key);
+  const map = readPlazaCacheMap();
+  const entry = map[key];
+  if (!entry || !Array.isArray(entry.items)) return null;
+  plazaMemoryCache.set(key, entry);
+  return entry;
+}
+
+function writePlazaCacheEntry(cacheKey, res) {
+  const key = String(cacheKey || "").trim();
+  if (!key || !res || !Array.isArray(res.items)) return null;
+  const entry = {
+    items: res.items,
+    total: Number(res.total ?? res.items.length),
+    siteBase: res.siteBase || "https://handraw-style.com",
+    cachedAt: Date.now(),
+  };
+  plazaMemoryCache.set(key, entry);
+  const map = readPlazaCacheMap();
+  map[key] = entry;
+  writePlazaCacheMap(map);
+  return entry;
+}
+
+function plazaPayloadSignature(res) {
+  try {
+    return JSON.stringify({
+      total: Number(res?.total ?? res?.items?.length ?? 0),
+      items: (res?.items || []).map((it) => [
+        it.id,
+        it.title,
+        it.price,
+        Boolean(it.promptLocked),
+        Boolean(it.liked),
+        Number(it.likes ?? it.likeCount ?? 0),
+        Boolean(it.favorited || it.collected),
+        Number(it.favorites ?? it.favoriteCount ?? 0),
+        Number(it.unlockCount ?? 0),
+        Number(it.commentCount ?? 0),
+        it.imageUrl || "",
+      ]),
+    });
+  } catch {
+    return "";
+  }
+}
 
 function loadSavedPageSize() {
   try {
@@ -3404,17 +3481,19 @@ async function renderPlazaTab(stage, ctx) {
   stage.appendChild(el("div", { class: "row", style: { justifyContent: "space-between", flexWrap: "wrap", gap: "10px" } }, searchIn, pricePills));
   stage.appendChild(gridWrap);
 
+  let plazaLoadSeq = 0;
+
   async function loadPlaza() {
-    clear(gridWrap);
-    gridWrap.appendChild(el("p", { class: "muted" }, "正在加载社区灵感广场…"));
-    try {
-      const [scope, sort] = String(viewState.plazaFilter || "all:latest").split(":");
-      const limit = viewState.pageSize || 24;
-      const offset = Math.max(0, (viewState.plazaPage - 1) * limit);
-      const qs = new URLSearchParams({ limit: String(limit), offset: String(offset), sort: sort || "latest" });
-      if (viewState.plazaQ) qs.set("q", viewState.plazaQ);
-      if (scope && scope !== "all") qs.set("pricing", scope);
-      const res = await api("GET", `/api/site/inspirations?${qs.toString()}`);
+    const reqSeq = ++plazaLoadSeq;
+    const [scope, sort] = String(viewState.plazaFilter || "all:latest").split(":");
+    const limit = viewState.pageSize || 24;
+    const offset = Math.max(0, (viewState.plazaPage - 1) * limit);
+    const qs = new URLSearchParams({ limit: String(limit), offset: String(offset), sort: sort || "latest" });
+    if (viewState.plazaQ) qs.set("q", viewState.plazaQ);
+    if (scope && scope !== "all") qs.set("pricing", scope);
+    const cacheKey = qs.toString();
+
+    const renderPlazaPayload = (res) => {
       const siteBase = (res.siteBase || "https://handraw-style.com").replace(/\/+$/, "");
       const items = res.items || [];
       const total = Number(res.total ?? items.length);
@@ -3496,6 +3575,7 @@ async function renderPlazaTab(stage, ctx) {
             it.likes = likeCnt;
             it.likeCount = likeCnt;
             syncPlazaSocial();
+            writePlazaCacheEntry(cacheKey, res);
             if (resp?.rewarded > 0) {
               toast(`👍 已点赞「${it.title || "灵感"}」！首次点赞激励 +${resp.rewarded} 积分`);
             }
@@ -3540,6 +3620,7 @@ async function renderPlazaTab(stage, ctx) {
             it.favorites = favCnt;
             it.favoriteCount = favCnt;
             syncPlazaSocial();
+            writePlazaCacheEntry(cacheKey, res);
             toast(favorited ? `♥ 已收藏「${it.title || "灵感"}」` : "已取消收藏");
             if (String(viewState.plazaFilter || "").startsWith("favorited:") && !favorited) {
               loadPlaza();
@@ -3594,6 +3675,38 @@ async function renderPlazaTab(stage, ctx) {
         },
       });
       if (plazaPager) gridWrap.appendChild(plazaPager);
+    };
+
+    const silentRefreshPlaza = async (baselinePayload) => {
+      try {
+        const fresh = await api("GET", `/api/site/inspirations?${qs.toString()}&refresh=1`);
+        if (reqSeq !== plazaLoadSeq || !gridWrap.isConnected) return;
+        writePlazaCacheEntry(cacheKey, fresh);
+        if (plazaPayloadSignature(fresh) !== plazaPayloadSignature(baselinePayload)) {
+          renderPlazaPayload(fresh);
+        }
+      } catch {
+        // Silent background refresh never interrupts cached view.
+      }
+    };
+
+    const cached = readPlazaCacheEntry(cacheKey);
+    if (cached) {
+      renderPlazaPayload(cached);
+      silentRefreshPlaza(cached);
+      return;
+    }
+
+    clear(gridWrap);
+    gridWrap.appendChild(el("p", { class: "muted" }, "正在加载社区灵感广场…"));
+    try {
+      const res = await api("GET", `/api/site/inspirations?${qs.toString()}`);
+      if (reqSeq !== plazaLoadSeq || !gridWrap.isConnected) return;
+      writePlazaCacheEntry(cacheKey, res);
+      renderPlazaPayload(res);
+      if (res?.cached) {
+        silentRefreshPlaza(res);
+      }
     } catch (e) {
       clear(gridWrap);
       const msg = e?.message || "网络异常";
