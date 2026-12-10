@@ -4673,40 +4673,51 @@ body.is-vault-dragging * {
   left: 0;
   top: calc(100% + 6px);
   z-index: 32;
-  width: 320px;
+  width: 328px;
+  max-width: min(328px, calc(100vw - 24px));
   max-height: min(460px, 70vh);
+  box-sizing: border-box;
   overflow-y: auto;
   overflow-x: hidden;
   overscroll-behavior: contain;
   scrollbar-width: none;
   -ms-overflow-style: none;
-  padding: 6px;
+  padding: 8px;
   border: 1px solid var(--line);
   border-radius: 12px;
   background: var(--surface);
   box-shadow: var(--shadow);
-  gap: 4px;
+  gap: 6px;
 }
 .pc-recent-list::-webkit-scrollbar,
 .pc-dock-add-menu::-webkit-scrollbar,
 .pc-ctx-menu::-webkit-scrollbar {
   display: none;
 }
-.pc-open-canvases.is-open > .pc-recent-list { display: grid; }
+.pc-open-canvases.is-open > .pc-recent-list {
+  display: flex;
+  flex-direction: column;
+}
 .pc-recent-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
-  padding: 3px 4px 5px 6px;
+  gap: 8px;
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 2px 2px 7px 4px;
   border-bottom: 1px solid var(--line);
+  flex-shrink: 0;
 }
 .pc-recent-dir-btn {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   height: 24px;
-  padding: 0 7px;
+  padding: 0 8px;
+  flex-shrink: 0;
+  white-space: nowrap;
   border: 1px solid var(--line);
   border-radius: 6px;
   background: var(--paper);
@@ -4724,17 +4735,28 @@ body.is-vault-dragging * {
 }
 .pc-recent-search {
   width: 100%;
+  box-sizing: border-box;
   padding: 5px 8px;
   font-size: 12px;
-  margin-bottom: 4px;
+  flex-shrink: 0;
+}
+.pc-recent-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  width: 100%;
 }
 .pc-recent-row {
   display: flex;
   align-items: center;
   gap: 4px;
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
   border-radius: 8px;
   border: 1px solid transparent;
-  padding: 2px 3px 2px 2px;
+  padding: 2px 4px 2px 2px;
 }
 .pc-recent-row:hover {
   background: var(--surface-2);
@@ -4745,7 +4767,7 @@ body.is-vault-dragging * {
   border-color: color-mix(in srgb, var(--accent) 38%, var(--line));
 }
 .pc-recent-open {
-  flex: 1;
+  flex: 1 1 0;
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -4758,12 +4780,38 @@ body.is-vault-dragging * {
   color: var(--ink);
   cursor: pointer;
   font: inherit;
+  overflow: hidden;
+}
+.pc-recent-title-line {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  width: 100%;
+}
+.pc-recent-title-line > strong {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.pc-recent-row-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+}
+.pc-recent-row:hover .pc-recent-row-acts,
+.pc-recent-row:focus-within .pc-recent-row-acts {
+  opacity: 1;
+  pointer-events: auto;
 }
 .pc-recent-act,
 .pc-recent-del {
   flex-shrink: 0;
-  width: 26px;
-  height: 26px;
+  width: 24px;
+  height: 24px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -4772,15 +4820,15 @@ body.is-vault-dragging * {
   background: transparent;
   color: var(--ink-muted);
   cursor: pointer;
-  font-size: 13px;
+  font-size: 12.5px;
 }
 .pc-recent-act:hover {
   background: var(--accent-soft, rgba(196, 62, 47, 0.1));
   color: var(--accent);
 }
 .pc-recent-del:hover {
-  background: rgba(183, 66, 39, 0.12);
-  color: #b74227;
+  background: rgba(183, 66, 39, 0.14);
+  color: var(--err, #b8332a);
 }
 .pc-recent-list strong { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pc-recent-list small { font-size: 10.5px; color: var(--ink-muted); }
@@ -4788,6 +4836,34 @@ body.is-vault-dragging * {
   display: inline-flex;
   align-items: center;
   gap: 3px;
+  min-width: 0;
+}
+.pc-title-del-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+.pc-title-del-btn[hidden] { display: none; }
+.pc-title-wrap:hover .pc-title-del-btn,
+.pc-title-wrap:focus-within .pc-title-del-btn {
+  opacity: 1;
+  pointer-events: auto;
+}
+.pc-title-del-btn:hover {
+  background: rgba(183, 66, 39, 0.14);
+  color: var(--err, #b8332a);
 }
 
 .pc-workspace {

@@ -228,6 +228,7 @@ const PC_ICON_PATHS = {
   layout: '<rect x="3.2" y="4" width="5.2" height="4.8" rx="1.2"/><rect x="11.6" y="4" width="5.2" height="4.8" rx="1.2"/><rect x="11.6" y="11.2" width="5.2" height="4.8" rx="1.2"/><path d="M8.4 6.4h3.2M9.8 6.4v7.2h1.8"/>',
   help: '<circle cx="10" cy="10" r="7.2"/><path d="M8 7.8a2.1 2.1 0 0 1 4 .7c0 1.4-2 1.6-2 2.8"/><circle cx="10" cy="14" r=".7" fill="currentColor" stroke="none"/>',
   folderOpen: '<path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h3l1.4 1.6h5.6a1.5 1.5 0 0 1 1.5 1.5v1H4.8L3 14.5z"/><path d="M4.8 9.1h12.2l-1.5 5.4a1.2 1.2 0 0 1-1.2.9H3.8a.8.8 0 0 1-.8-1z"/>',
+  trash: '<path d="M4.5 6h11M8 6V4.4a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1V6M6.2 6l.6 9.2a1.2 1.2 0 0 0 1.2 1.1h4a1.2 1.2 0 0 0 1.2-1.1L13.8 6"/>',
 };
 
 function pcIcon(name, size = 14) {
@@ -1693,10 +1694,24 @@ export async function renderCanvas(host, ctx, params = {}) {
     recentCountBadge.hidden = !docs.length;
   }
 
+  const titleDelBtn = el("button", {
+    type: "button",
+    class: "pc-title-del-btn",
+    hidden: true,
+    title: "删除当前已保存画布",
+    "aria-label": "删除当前画布",
+    onClick: (e) => {
+      e.stopPropagation();
+      if (!state.docId) return;
+      const curDoc = docs.find((d) => d.id === state.docId) || { id: state.docId, name: state.name || state.docId };
+      confirmDeleteSavedCanvas(curDoc);
+    },
+  }, pcIcon("trash", 13));
+
   let recentSearchQuery = "";
   const recentList = el("div", { class: "pc-recent-list", role: "menu" });
   const recentWrap = el("div", { class: "pc-open-canvases" }, recentBtn, recentList);
-  const titleWrap = el("div", { class: "pc-title-wrap" }, titleIn, saveDot);
+  const titleWrap = el("div", { class: "pc-title-wrap" }, titleIn, saveDot, titleDelBtn);
 
   function formatDocTime(raw) {
     const s = String(raw || "").trim();
@@ -1912,7 +1927,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       return;
     }
 
-    const rowsHost = el("div", { class: "col", style: { gap: "2px" } });
+    const rowsHost = el("div", { class: "pc-recent-rows" });
     const paintRows = () => {
       clear(rowsHost);
       const q = recentSearchQuery.trim().toLowerCase();
@@ -1945,8 +1960,8 @@ export async function renderCanvas(host, ctx, params = {}) {
             } catch (err) { toast(err.message || "打开画布失败"); }
           },
         },
-          el("div", { class: "row", style: { gap: "5px", alignItems: "center", minWidth: "0" } },
-            el("strong", { style: { flex: "1", minWidth: "0" } }, d.name || d.id),
+          el("div", { class: "pc-recent-title-line" },
+            el("strong", null, d.name || d.id),
             isCurrent ? el("span", { class: "badge badge-accent", style: { fontSize: "9.5px", padding: "0 5px", flexShrink: "0" } }, "当前") : null
           ),
           el("small", null, formatDocTime(d.updatedAt))
@@ -1985,8 +2000,9 @@ export async function renderCanvas(host, ctx, params = {}) {
             ev.stopPropagation();
             confirmDeleteSavedCanvas(d);
           },
-        }, "🗑");
-        rowsHost.appendChild(el("div", { class: "pc-recent-row" + (isCurrent ? " is-active" : "") }, openBtn, refactorSavedBtn, renameBtn, delBtn));
+        }, pcIcon("trash", 14));
+        const rowActs = el("div", { class: "pc-recent-row-acts" }, refactorSavedBtn, renameBtn, delBtn);
+        rowsHost.appendChild(el("div", { class: "pc-recent-row" + (isCurrent ? " is-active" : "") }, openBtn, rowActs));
       });
     };
 
@@ -5323,6 +5339,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     saveDot.classList.toggle("is-saved", Boolean(!state.dirty && state.docId));
     saveDot.title = statusText;
     saveDot.setAttribute("aria-label", statusText);
+    titleDelBtn.hidden = Boolean(state.onboardingActive || !state.docId);
     undoBtn.disabled = !state.undoStack.length;
     redoBtn.disabled = !state.redoStack.length;
     state.graph.nodes.filter((n) => n.type === "output").forEach((n) => {
