@@ -1694,6 +1694,31 @@ export async function renderCanvas(host, ctx, params = {}) {
     recentCountBadge.hidden = !docs.length;
   }
 
+  let aiNamingBusy = false;
+  const titleAiNameBtn = el("button", {
+    type: "button",
+    class: "pc-title-ai-btn",
+    title: "让 AI 根据当前画布内容自动起名",
+    "aria-label": "AI 自动起名",
+    onClick: async (e) => {
+      e.stopPropagation();
+      if (aiNamingBusy) return;
+      aiNamingBusy = true;
+      titleAiNameBtn.disabled = true;
+      titleAiNameBtn.classList.add("is-busy");
+      try {
+        const res = await requestCanvasAIShortTitle({ force: true, showToast: true });
+        if (res?.title && state.docId) {
+          await saveCanvas({ silent: true, auto: true });
+        }
+      } finally {
+        aiNamingBusy = false;
+        titleAiNameBtn.disabled = false;
+        titleAiNameBtn.classList.remove("is-busy");
+      }
+    },
+  }, pcIcon("sparkles", 14));
+
   const titleDelBtn = el("button", {
     type: "button",
     class: "pc-title-del-btn",
@@ -1711,7 +1736,7 @@ export async function renderCanvas(host, ctx, params = {}) {
   let recentSearchQuery = "";
   const recentList = el("div", { class: "pc-recent-list", role: "menu" });
   const recentWrap = el("div", { class: "pc-open-canvases" }, recentBtn, recentList);
-  const titleWrap = el("div", { class: "pc-title-wrap" }, titleIn, saveDot, titleDelBtn);
+  const titleWrap = el("div", { class: "pc-title-wrap" }, titleIn, titleAiNameBtn, saveDot, titleDelBtn);
 
   function formatDocTime(raw) {
     const s = String(raw || "").trim();
@@ -5339,6 +5364,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     saveDot.classList.toggle("is-saved", Boolean(!state.dirty && state.docId));
     saveDot.title = statusText;
     saveDot.setAttribute("aria-label", statusText);
+    titleAiNameBtn.hidden = Boolean(state.onboardingActive);
     titleDelBtn.hidden = Boolean(state.onboardingActive || !state.docId);
     undoBtn.disabled = !state.undoStack.length;
     redoBtn.disabled = !state.redoStack.length;

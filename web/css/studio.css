@@ -4838,6 +4838,33 @@ body.is-vault-dragging * {
   gap: 3px;
   min-width: 0;
 }
+.pc-title-ai-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.12s ease, color 0.12s ease, opacity 0.12s ease;
+}
+.pc-title-ai-btn[hidden] { display: none; }
+.pc-title-ai-btn:hover:not(:disabled),
+.pc-title-ai-btn:focus-visible {
+  background: var(--accent-soft);
+  color: var(--accent);
+  outline: none;
+}
+.pc-title-ai-btn.is-busy {
+  color: var(--accent);
+  opacity: 0.65;
+  cursor: progress;
+}
 .pc-title-del-btn {
   display: inline-flex;
   align-items: center;
