@@ -526,6 +526,34 @@ export function createStudioSidebar(state, catalog, opts = {}) {
     directPanel
   );
 
+  const scrollTopBtn = el("button", {
+    type: "button",
+    class: "sc-side-scroll-top",
+    title: "回到顶部",
+    "aria-label": "回到左侧栏顶部",
+    onClick: () => {
+      const reduced = typeof window !== "undefined" && window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      sideBody.scrollTo({ top: 0, behavior: reduced ? "auto" : "smooth" });
+    },
+  }, "↑");
+
+  const sideBodyWrap = el("div", { class: "sc-side-body-wrap" }, sideBody, scrollTopBtn);
+
+  let scrollIdleTimer = null;
+  function syncSideScrollState() {
+    const top = sideBody.scrollTop || 0;
+    sideBodyWrap.classList.toggle("has-scroll-top", top > 6);
+    scrollTopBtn.classList.toggle("is-visible", top > 320);
+  }
+  sideBody.addEventListener("scroll", () => {
+    sideBody.classList.add("is-scrolling");
+    syncSideScrollState();
+    clearTimeout(scrollIdleTimer);
+    scrollIdleTimer = setTimeout(() => {
+      sideBody.classList.remove("is-scrolling");
+    }, 750);
+  }, { passive: true });
+
   styleBrowser.setScrollRoot(sideBody);
   layoutBrowser.setScrollRoot(sideBody);
   colorBrowser.setScrollRoot(sideBody);
@@ -722,7 +750,7 @@ export function createStudioSidebar(state, catalog, opts = {}) {
   // Left pane container
   const leftNode = el("section", { class: "make-image-properties sc-studio-sidebar", "aria-label": "画面属性" },
     tabBar,
-    sideBody,
+    sideBodyWrap,
     slotDrawer,
     footerNode
   );
@@ -1140,6 +1168,7 @@ export function createStudioSidebar(state, catalog, opts = {}) {
   // ---------- 6. Tab Switching & Indicators ----------
   function switchTab(nextTab, scrollTargetId = "") {
     if (!panels[nextTab]) return;
+    const changed = nextTab !== activeTab;
     activeTab = nextTab;
     TAB_DEFS.forEach((def) => {
       const isAct = def.id === activeTab;
@@ -1151,6 +1180,10 @@ export function createStudioSidebar(state, catalog, opts = {}) {
       }
       panels[def.id].classList.toggle("hidden", directMode || !isAct);
     });
+    if (changed && !scrollTargetId) {
+      sideBody.scrollTop = 0;
+    }
+    syncSideScrollState();
     if (scrollTargetId) {
       requestAnimationFrame(() => {
         if (nextTab === "style") styleBrowser.scrollToItem(scrollTargetId);
@@ -1276,6 +1309,7 @@ export function createStudioSidebar(state, catalog, opts = {}) {
   }
 
   function destroy() {
+    clearTimeout(scrollIdleTimer);
     styleBrowser.destroy();
     layoutBrowser.destroy();
     colorBrowser.destroy();

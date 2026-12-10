@@ -12258,9 +12258,29 @@ dialog.modal-resource-editor .modal-body {
   overflow: hidden;
   background: var(--surface);
 }
-.make-image-properties.sc-studio-sidebar > .sc-side-body {
+.make-image-properties.sc-studio-sidebar > .sc-side-body-wrap {
   flex: 1 1 auto;
   min-height: 0;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.sc-side-body-wrap::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 14px;
+  background: linear-gradient(to bottom, rgba(30, 27, 24, 0.065), transparent);
+  opacity: 0;
+  pointer-events: none;
+  z-index: 2;
+  transition: opacity 0.16s ease;
+}
+.sc-side-body-wrap.has-scroll-top::before {
+  opacity: 1;
 }
 
 /* Top 4-Tab Bar */
@@ -12345,14 +12365,146 @@ dialog.modal-resource-editor .modal-body {
   background: var(--ink-muted);
 }
 
-/* Scrollable Middle Area */
+/* Scrollable Middle Area with Refined Warm-Paper Scrollbar (#456) */
 .sc-side-body {
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-x: hidden;
   overflow-y: auto;
-  padding: 10px 12px 16px;
+  padding: 10px 8px 16px 12px;
   overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(118, 109, 98, 0.18) transparent;
+}
+.sc-side-body:hover,
+.sc-side-body.is-scrolling {
+  scrollbar-color: rgba(118, 109, 98, 0.42) transparent;
+}
+.sc-side-body::-webkit-scrollbar,
+.sc-slot-drawer-body::-webkit-scrollbar,
+.sc-active-params-list::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+.sc-slot-drawer-body::-webkit-scrollbar,
+.sc-active-params-list::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.sc-side-body::-webkit-scrollbar-button,
+.sc-slot-drawer-body::-webkit-scrollbar-button,
+.sc-active-params-list::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+.sc-side-body::-webkit-scrollbar-track,
+.sc-slot-drawer-body::-webkit-scrollbar-track,
+.sc-active-params-list::-webkit-scrollbar-track {
+  background: transparent;
+  margin: 4px 0;
+}
+.sc-side-body::-webkit-scrollbar-thumb,
+.sc-slot-drawer-body::-webkit-scrollbar-thumb,
+.sc-active-params-list::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background-color: rgba(118, 109, 98, 0.14);
+  border: 2px solid transparent;
+  background-clip: content-box;
+  min-height: 36px;
+}
+.sc-side-body:hover::-webkit-scrollbar-thumb,
+.sc-side-body.is-scrolling::-webkit-scrollbar-thumb,
+.sc-slot-drawer-body:hover::-webkit-scrollbar-thumb,
+.sc-active-params-list:hover::-webkit-scrollbar-thumb {
+  background-color: rgba(118, 109, 98, 0.38);
+}
+.sc-side-body::-webkit-scrollbar-thumb:hover,
+.sc-slot-drawer-body::-webkit-scrollbar-thumb:hover,
+.sc-active-params-list::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(118, 109, 98, 0.58);
+  border-width: 1.5px;
+}
+.sc-side-body::-webkit-scrollbar-thumb:active,
+.sc-slot-drawer-body::-webkit-scrollbar-thumb:active,
+.sc-active-params-list::-webkit-scrollbar-thumb:active {
+  background-color: var(--accent);
+  border-width: 1.5px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-color-scheme="light"]) .sc-side-body-wrap::before {
+    background: linear-gradient(to bottom, rgba(0, 0, 0, 0.28), transparent);
+  }
+  :root:not([data-color-scheme="light"]) .sc-side-body::-webkit-scrollbar-thumb,
+  :root:not([data-color-scheme="light"]) .sc-slot-drawer-body::-webkit-scrollbar-thumb,
+  :root:not([data-color-scheme="light"]) .sc-active-params-list::-webkit-scrollbar-thumb {
+    background-color: rgba(242, 237, 228, 0.14);
+  }
+  :root:not([data-color-scheme="light"]) .sc-side-body:hover::-webkit-scrollbar-thumb,
+  :root:not([data-color-scheme="light"]) .sc-side-body.is-scrolling::-webkit-scrollbar-thumb,
+  :root:not([data-color-scheme="light"]) .sc-slot-drawer-body:hover::-webkit-scrollbar-thumb,
+  :root:not([data-color-scheme="light"]) .sc-active-params-list:hover::-webkit-scrollbar-thumb {
+    background-color: rgba(242, 237, 228, 0.32);
+  }
+  :root:not([data-color-scheme="light"]) .sc-side-body::-webkit-scrollbar-thumb:hover {
+    background-color: rgba(242, 237, 228, 0.52);
+  }
+}
+:root[data-color-scheme="dark"] .sc-side-body-wrap::before {
+  background: linear-gradient(to bottom, rgba(0, 0, 0, 0.28), transparent);
+}
+:root[data-color-scheme="dark"] .sc-side-body::-webkit-scrollbar-thumb,
+:root[data-color-scheme="dark"] .sc-slot-drawer-body::-webkit-scrollbar-thumb,
+:root[data-color-scheme="dark"] .sc-active-params-list::-webkit-scrollbar-thumb {
+  background-color: rgba(242, 237, 228, 0.14);
+}
+:root[data-color-scheme="dark"] .sc-side-body:hover::-webkit-scrollbar-thumb,
+:root[data-color-scheme="dark"] .sc-side-body.is-scrolling::-webkit-scrollbar-thumb,
+:root[data-color-scheme="dark"] .sc-slot-drawer-body:hover::-webkit-scrollbar-thumb,
+:root[data-color-scheme="dark"] .sc-active-params-list:hover::-webkit-scrollbar-thumb {
+  background-color: rgba(242, 237, 228, 0.32);
+}
+:root[data-color-scheme="dark"] .sc-side-body::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(242, 237, 228, 0.52);
+}
+
+.sc-side-scroll-top {
+  position: absolute;
+  right: 12px;
+  bottom: 10px;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink-muted);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  z-index: 3;
+  box-shadow: 0 3px 10px rgba(34, 27, 20, 0.12);
+  opacity: 0;
+  transform: translateY(6px);
+  pointer-events: none;
+  transition: opacity 0.16s ease, transform 0.16s ease, color 0.14s ease, border-color 0.14s ease, background-color 0.14s ease;
+}
+.sc-side-scroll-top.is-visible {
+  opacity: 0.92;
+  transform: translateY(0);
+  pointer-events: auto;
+}
+.sc-side-scroll-top:hover {
+  opacity: 1;
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--paper);
 }
 .sc-side-panel {
   display: flex;
@@ -13223,7 +13375,9 @@ dialog.modal-resource-editor .modal-body {
   .sc-inline-thumb-wrap img,
   .sc-color-switch-track,
   .sc-color-switch-knob,
-  .sc-param-chip {
+  .sc-param-chip,
+  .sc-side-body-wrap::before,
+  .sc-side-scroll-top {
     transition: none;
   }
   .sc-inline-card.is-flash {
