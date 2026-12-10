@@ -12610,6 +12610,135 @@ dialog.modal.modal-wide {
   border: 1px solid var(--line);
 }
 
+/* ── Works → Site Collections Feed (#467) ── */
+.works-col-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.works-col-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.works-col-pill {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink-muted);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease;
+}
+.works-col-pill:hover {
+  border-color: var(--accent);
+  color: var(--ink);
+}
+.works-col-pill.is-active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+.works-col-cnt {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  opacity: 0.78;
+}
+.works-col-media {
+  position: relative;
+  cursor: pointer;
+  overflow: hidden;
+  background: var(--paper);
+}
+.works-col-thumb {
+  width: 100%;
+  height: auto;
+  display: block;
+  object-fit: cover;
+}
+.works-col-badge {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(24, 20, 18, 0.72);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+}
+.works-col-lock {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(209, 75, 40, 0.9);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+}
+.works-col-text-hero {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 14px 10px;
+  background: var(--paper);
+  border-bottom: 1px solid var(--line);
+  cursor: pointer;
+}
+.works-col-text-title {
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.45;
+  color: var(--ink);
+}
+.works-col-text-excerpt {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--ink-muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.works-col-sub {
+  font-size: 12px;
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.works-col-meta {
+  font-size: 11.5px;
+}
+.works-col-actions {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.works-col-unfav-btn {
+  margin-left: auto;
+  color: var(--ink-muted);
+}
+.works-col-more {
+  display: flex;
+  justify-content: center;
+  padding: 6px 0 4px;
+}
+
 /* ── Canvas Scoped Nodes (#379) ── */
 .canvas-node-scope-bar {
   display: flex;

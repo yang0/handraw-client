@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -893,8 +895,38 @@ func (s *Server) siteCollections(w http.ResponseWriter, r *http.Request) (any, e
 	if !s.Site.LoggedIn() {
 		return nil, site.ErrNotLoggedIn
 	}
-	raw, err := s.Site.Get(r.Context(), "/api/v1/me/collection-items")
+	bucket := strings.TrimSpace(r.URL.Query().Get("bucket"))
+	if bucket == "" {
+		bucket = "all"
+	}
+	limit := 36
+	if rawLimit := strings.TrimSpace(r.URL.Query().Get("limit")); rawLimit != "" {
+		if n, err := strconv.Atoi(rawLimit); err == nil {
+			if n < 1 {
+				n = 1
+			} else if n > 60 {
+				n = 60
+			}
+			limit = n
+		}
+	}
+	offset := 0
+	if rawOffset := strings.TrimSpace(r.URL.Query().Get("offset")); rawOffset != "" {
+		if n, err := strconv.Atoi(rawOffset); err == nil && n > 0 {
+			offset = n
+		}
+	}
+	q := fmt.Sprintf("/api/collections/feed?bucket=%s&limit=%d&offset=%d", url.QueryEscape(bucket), limit, offset)
+	raw, err := s.Site.Get(r.Context(), q)
 	if err != nil {
+		// Graceful fallback to legacy collection-items endpoint when /api/collections/feed is unavailable.
+		var ae *site.APIError
+		if errors.As(err, &ae) && (ae.Status == http.StatusNotFound || ae.Status == http.StatusMethodNotAllowed) {
+			raw2, err2 := s.Site.Get(r.Context(), "/api/v1/me/collection-items")
+			if err2 == nil {
+				return map[string]any{"data": raw2, "siteBase": s.Site.Base()}, nil
+			}
+		}
 		return nil, err
 	}
 	return map[string]any{"data": raw, "siteBase": s.Site.Base()}, nil

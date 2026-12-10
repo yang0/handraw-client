@@ -11,6 +11,7 @@ const state = {
   mode: "",
   starred: false,
   published: "",
+  collectionBucket: "all",
   imgRev: 0,
 };
 
@@ -1644,39 +1645,334 @@ async function drawSiteHistory(stage, ctx) {
   }
 }
 
-async function drawSiteCollections(stage, ctx) {
-  try {
-    const res = await api("GET", "/api/site/collections");
-    const raw = res.data || {};
-    const list = Array.isArray(raw) ? raw : (raw.items || raw.collections || []);
-    const base = res.siteBase || "https://handraw-style.com";
-    if (!list.length) {
-      stage.appendChild(el("div", { class: "card muted" }, "暂无网站收藏。"));
-      return;
+const COLLECTION_BUCKETS = [
+  ["all", "全部"],
+  ["works", "作品"],
+  ["styles", "画风"],
+  ["layouts", "图型"],
+  ["inspirations", "灵感"],
+  ["topics", "帖子"],
+];
+
+const COLLECTION_BUCKET_LABELS = {
+  works: "作品",
+  styles: "画风",
+  layouts: "图型",
+  inspirations: "灵感",
+  topics: "帖子",
+};
+
+function normalizeCollectionItem(it, base) {
+  const rawBucket = String(it?.bucket || "").trim().toLowerCase();
+  const rawKind = String(it?.kind || "").trim().toLowerCase();
+  const bucket = rawBucket
+    || (rawKind === "style" ? "styles"
+      : (rawKind === "layout" ? "layouts"
+        : (rawKind === "work" ? "works"
+          : (rawKind === "inspiration" ? "inspirations"
+            : (rawKind === "topic" ? "topics" : "")))));
+  const cleanBase = String(base || "https://handraw-style.com").replace(/\/+$/, "");
+  const code = String(it?.code || it?.ref || "").trim();
+  const rawId = String(it?.id || code || "").trim();
+  const targetId = code || rawId.replace(/^(?:official|asset):/, "");
+  const title = String(it?.title || it?.name || targetId || "收藏项目").trim();
+  const subtitle = String(it?.subtitle || it?.categoryLabel || "").trim();
+  let authorText = String(it?.authorName || "").trim();
+  if (!authorText) {
+    if (typeof it?.author === "string") authorText = it.author.trim();
+    else if (it?.author && typeof it.author === "object") {
+      authorText = String(it.author.name || it.author.username || "").trim();
     }
-    const grid = masonry();
-    list.forEach((it) => {
-      const thumb = it.coverUrl || it.imageUrl || it.image || "/img/logo.svg";
-      const src = thumb === "/img/logo.svg" ? thumb : remoteThumb(thumb, 480, base);
-      const pageURL = it.url || (it.workId ? `${base}/t/work-${it.workId}` : (it.id ? `${base}/t/${it.id}` : base));
-      const thumbImg = el("img", { class: "style-thumb", src, alt: it.title || it.name || "", loading: "lazy", decoding: "async" });
-      if (src !== "/img/logo.svg") bindRemoteImgRetry(thumbImg);
-      grid.appendChild(el("div", { class: "style-card" },
-        thumbImg,
-        el("div", { class: "style-body" },
-          el("div", { class: "style-name" }, it.title || it.name || "收藏项目"),
-          el("div", { class: "muted" }, it.author || it.kind || "")
-        ),
-        el("div", { class: "style-actions" },
-          el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => openURL(pageURL) }, "↗ 在网站打开")
-        )
+  }
+  const rawImg = String(it?.coverUrl || it?.imageUrl || it?.image || "").trim();
+  let thumbSrc = "";
+  if (rawImg) {
+    const resolved = remoteThumb(rawImg, 480, cleanBase);
+    if (resolved && resolved !== "/img/logo.svg") thumbSrc = resolved;
+  }
+  const rawHref = String(it?.href || it?.url || "").trim();
+  let pageURL = cleanBase;
+  if (rawHref) {
+    if (/^https?:\/\//i.test(rawHref)) pageURL = rawHref;
+    else pageURL = cleanBase + (rawHref.startsWith("/") ? rawHref : "/" + rawHref);
+  } else if (bucket === "works" && targetId) {
+    pageURL = `${cleanBase}/?view=work&id=${encodeURIComponent(targetId)}`;
+  } else if (bucket === "inspirations" && targetId) {
+    pageURL = `${cleanBase}/?view=inspirations&id=${encodeURIComponent(targetId)}`;
+  } else if (bucket === "topics" && targetId) {
+    pageURL = `${cleanBase}/forum/?view=topic&id=${encodeURIComponent(targetId)}`;
+  } else if ((bucket === "styles" || bucket === "layouts") && targetId) {
+    pageURL = `${cleanBase}/t/${encodeURIComponent(targetId)}`;
+  }
+  const price = Math.max(0, Number(it?.price || 0));
+  const unlocked = it?.unlocked !== false;
+  return {
+    raw: it,
+    id: targetId,
+    code,
+    bucket,
+    bucketLabel: String(it?.bucketLabel || COLLECTION_BUCKET_LABELS[bucket] || "").trim(),
+    title,
+    subtitle,
+    authorText,
+    thumbSrc,
+    width: Number(it?.width || 0),
+    height: Number(it?.height || 0),
+    pageURL,
+    price,
+    unlocked,
+    likes: Number(it?.likes || 0),
+    favorites: Number(it?.favorites || 0),
+    collectedAt: String(it?.collectedAt || "").trim(),
+  };
+}
+
+async function drawSiteCollections(stage, ctx) {
+  const PAGE_SIZE = 36;
+  const activeBucket = COLLECTION_BUCKETS.some(([k]) => k === state.collectionBucket)
+    ? state.collectionBucket
+    : "all";
+  let loadedOffset = 0;
+  let totalCount = 0;
+  let hasMore = false;
+  let loadingMore = false;
+  let base = "https://handraw-style.com";
+  let counts = null;
+
+  const filterBar = el("div", { class: "works-col-bar" });
+  const listHost = el("div", { class: "col", style: { gap: "12px" } });
+  const grid = masonry();
+  const moreWrap = el("div", { class: "works-col-more hidden" });
+
+  stage.append(filterBar, listHost);
+
+  const renderFilterBar = () => {
+    clear(filterBar);
+    const pills = el("div", { class: "works-col-pills", role: "tablist", "aria-label": "网站收藏分类" });
+    COLLECTION_BUCKETS.forEach(([k, label]) => {
+      const cnt = counts && typeof counts[k] === "number" ? counts[k] : null;
+      const isAct = activeBucket === k;
+      pills.appendChild(el("button", {
+        type: "button",
+        role: "tab",
+        "aria-selected": String(isAct),
+        class: "works-col-pill" + (isAct ? " is-active" : ""),
+        onClick: () => {
+          if (state.collectionBucket === k) return;
+          state.collectionBucket = k;
+          clear(stage);
+          drawSiteCollections(stage, ctx);
+        },
+      },
+        el("span", null, label),
+        cnt !== null ? el("span", { class: "works-col-cnt" }, String(cnt)) : null
       ));
     });
-    stage.appendChild(grid);
-  } catch (e) {
-    stage.appendChild(el("div", { class: "card row", style: { justifyContent: "space-between" } },
-      el("span", { class: "muted" }, e.code === "not_logged_in" ? "请先登录手绘风账号以查看网站收藏。" : e.message),
-      el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => ctx.go("settings") }, "前往登录")
-    ));
-  }
+    const refreshBtn = el("button", {
+      type: "button",
+      class: "btn btn-sm",
+      title: "重新同步网站收藏",
+      onClick: () => {
+        clear(stage);
+        drawSiteCollections(stage, ctx);
+      },
+    }, "🔄 刷新");
+    filterBar.append(pills, refreshBtn);
+  };
+
+  const buildCollectionCard = (rawItem) => {
+    const item = normalizeCollectionItem(rawItem, base);
+    let mediaNode = null;
+    if (item.thumbSrc) {
+      const imgAttrs = {
+        class: "style-thumb works-col-thumb",
+        src: item.thumbSrc,
+        alt: item.title,
+        loading: "lazy",
+        decoding: "async",
+      };
+      if (item.width > 0 && item.height > 0) {
+        imgAttrs.style = { aspectRatio: `${item.width} / ${item.height}` };
+      }
+      const thumbImg = el("img", imgAttrs);
+      bindRemoteImgRetry(thumbImg);
+      mediaNode = el("div", {
+        class: "works-col-media",
+        onClick: () => openURL(item.pageURL),
+      },
+        thumbImg,
+        item.bucketLabel ? el("span", { class: "works-col-badge" }, item.bucketLabel) : null,
+        item.price > 0 && !item.unlocked ? el("span", { class: "works-col-lock" }, `🔒 ${item.price} 积分`) : null
+      );
+    } else {
+      mediaNode = el("div", {
+        class: "works-col-text-hero",
+        onClick: () => openURL(item.pageURL),
+      },
+        el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "6px" } },
+          item.bucketLabel ? el("span", { class: "badge badge-accent" }, item.bucketLabel) : null,
+          item.code ? el("span", { class: "badge" }, item.code) : null
+        ),
+        el("div", { class: "works-col-text-title" }, item.title),
+        item.subtitle ? el("p", { class: "works-col-text-excerpt" }, item.subtitle) : null
+      );
+    }
+
+    const metaParts = [];
+    if (item.authorText) metaParts.push(item.authorText);
+    if (item.code && item.thumbSrc) metaParts.push(item.code);
+    if (item.likes > 0) metaParts.push(`♥ ${item.likes}`);
+    if (item.favorites > 0) metaParts.push(`★ ${item.favorites}`);
+
+    const actionBtns = [];
+    if (item.bucket === "styles" && item.id) {
+      actionBtns.push(el("button", {
+        type: "button",
+        class: "btn btn-sm btn-primary",
+        onClick: () => ctx.go("create", { style: item.id }),
+      }, "✨ 去创作"));
+    } else if (item.bucket === "layouts" && item.id) {
+      actionBtns.push(el("button", {
+        type: "button",
+        class: "btn btn-sm btn-primary",
+        onClick: () => ctx.go("create", { layout: item.id }),
+      }, "✨ 去创作"));
+    }
+    actionBtns.push(el("button", {
+      type: "button",
+      class: "btn btn-sm" + (actionBtns.length === 0 ? " btn-primary" : ""),
+      onClick: () => openURL(item.pageURL),
+    }, "↗ 网站查看"));
+
+    let cardEl = null;
+    if (item.bucket && item.id) {
+      actionBtns.push(el("button", {
+        type: "button",
+        class: "btn btn-sm works-col-unfav-btn",
+        title: "取消收藏",
+        onClick: async (e) => {
+          const btn = e.currentTarget;
+          btn.disabled = true;
+          try {
+            await api("POST", "/api/site/collections/toggle", {
+              bucket: item.bucket,
+              id: item.id,
+              title: item.title,
+              action: "unset",
+            });
+            cardEl?.remove();
+            if (counts) {
+              if (typeof counts.all === "number" && counts.all > 0) counts.all -= 1;
+              if (typeof counts[item.bucket] === "number" && counts[item.bucket] > 0) counts[item.bucket] -= 1;
+              renderFilterBar();
+            }
+            if (!grid.children.length) {
+              clear(listHost);
+              listHost.appendChild(el("div", { class: "card muted" }, "该分类下已无收藏内容。"));
+            }
+            toast(`已取消收藏「${item.title.slice(0, 20)}」`);
+          } catch (err) {
+            btn.disabled = false;
+            toast(err?.message || "取消收藏失败");
+          }
+        },
+      }, "取消收藏"));
+    }
+
+    cardEl = el("div", { class: "style-card works-col-card" },
+      mediaNode,
+      el("div", { class: "style-body" },
+        item.thumbSrc ? el("div", { class: "style-name" }, item.title) : null,
+        item.thumbSrc && item.subtitle ? el("div", { class: "muted works-col-sub" }, item.subtitle) : null,
+        metaParts.length ? el("div", { class: "muted works-col-meta" }, metaParts.join(" · ")) : null
+      ),
+      el("div", { class: "style-actions works-col-actions" }, ...actionBtns)
+    );
+    return cardEl;
+  };
+
+  const renderMoreBar = () => {
+    clear(moreWrap);
+    if (!hasMore) {
+      moreWrap.classList.add("hidden");
+      return;
+    }
+    moreWrap.classList.remove("hidden");
+    const moreBtn = el("button", {
+      type: "button",
+      class: "btn btn-sm",
+      disabled: loadingMore,
+      onClick: () => fetchPage(true),
+    }, loadingMore ? "加载中…" : `加载更多（已显示 ${loadedOffset}${totalCount > 0 ? ` / ${totalCount}` : ""}）`);
+    moreWrap.appendChild(moreBtn);
+  };
+
+  const fetchPage = async (append = false) => {
+    if (loadingMore) return;
+    loadingMore = true;
+    if (append) renderMoreBar();
+    else {
+      clear(listHost);
+      listHost.appendChild(el("div", { class: "card muted" }, "正在同步网站收藏…"));
+    }
+    try {
+      const qs = `bucket=${encodeURIComponent(activeBucket)}&limit=${PAGE_SIZE}&offset=${append ? loadedOffset : 0}`;
+      const res = await api("GET", `/api/site/collections?${qs}`);
+      const raw = res.data || {};
+      const list = Array.isArray(raw) ? raw : (raw.items || raw.collections || []);
+      base = res.siteBase || "https://handraw-style.com";
+      if (raw.counts && typeof raw.counts === "object") counts = { ...raw.counts };
+      if (typeof raw.total === "number") totalCount = raw.total;
+      hasMore = Boolean(raw.hasMore);
+      if (!append) {
+        loadedOffset = list.length;
+        renderFilterBar();
+        clear(listHost);
+        if (!list.length) {
+          const emptyMsg = activeBucket === "all"
+            ? "暂无网站收藏，去官网逛逛并收藏喜欢的作品、画风、图型或帖子吧。"
+            : `「${COLLECTION_BUCKET_LABELS[activeBucket] || activeBucket}」分类下暂无收藏。`;
+          listHost.appendChild(el("div", { class: "card row", style: { justifyContent: "space-between", flexWrap: "wrap", gap: "10px" } },
+            el("span", { class: "muted" }, emptyMsg),
+            el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => openURL(base) }, "↗ 去官网逛逛")
+          ));
+          return;
+        }
+        clear(grid);
+        list.forEach((it) => grid.appendChild(buildCollectionCard(it)));
+        listHost.append(grid, moreWrap);
+      } else {
+        loadedOffset += list.length;
+        list.forEach((it) => grid.appendChild(buildCollectionCard(it)));
+      }
+      renderMoreBar();
+    } catch (e) {
+      if (!append) {
+        clear(filterBar);
+        clear(listHost);
+        listHost.appendChild(el("div", { class: "card row", style: { justifyContent: "space-between", flexWrap: "wrap", gap: "10px" } },
+          el("span", { class: "muted" }, e.code === "not_logged_in" ? "请先登录手绘风账号以查看网站收藏。" : (e.message || "加载网站收藏失败")),
+          el("button", {
+            type: "button",
+            class: "btn btn-sm btn-primary",
+            onClick: () => {
+              if (e.code === "not_logged_in") ctx.go("settings");
+              else {
+                clear(stage);
+                drawSiteCollections(stage, ctx);
+              }
+            },
+          }, e.code === "not_logged_in" ? "前往登录" : "重试")
+        ));
+      } else {
+        toast(e?.message || "加载更多收藏失败");
+      }
+    } finally {
+      loadingMore = false;
+      renderMoreBar();
+    }
+  };
+
+  renderFilterBar();
+  await fetchPage(false);
 }
