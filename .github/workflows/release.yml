@@ -68,15 +68,25 @@ jobs:
           $exe = "handraw-windows-${{ matrix.arch }}.exe"
           $zip = "handraw-windows-${{ matrix.arch }}.zip"
           go build -trimpath -ldflags "-H windowsgui -X main.Version=$ver -X github.com/yang0/handraw-client/internal/updater.PublicKey=$env:PUB" -o $exe ./cmd/handraw
+      - name: Check SignPath config
+        id: signpath-cfg
+        shell: pwsh
+        env:
+          TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          ORG_VAR: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          ORG_SEC: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+        run: |
+          $enabled = (-not [string]::IsNullOrWhiteSpace($env:TOKEN)) -and ((-not [string]::IsNullOrWhiteSpace($env:ORG_VAR)) -or (-not [string]::IsNullOrWhiteSpace($env:ORG_SEC)))
+          "enabled=$($enabled.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
       - name: Upload unsigned Windows binary for SignPath
-        if: ${{ secrets.SIGNPATH_API_TOKEN != '' && (vars.SIGNPATH_ORGANIZATION_ID != '' || secrets.SIGNPATH_ORGANIZATION_ID != '') }}
+        if: ${{ steps.signpath-cfg.outputs.enabled == 'true' }}
         id: upload-unsigned
         uses: actions/upload-artifact@v4
         with:
           name: windows-unsigned-${{ matrix.arch }}
           path: handraw-windows-${{ matrix.arch }}.exe
       - name: Sign Windows binary via SignPath Foundation
-        if: ${{ secrets.SIGNPATH_API_TOKEN != '' && (vars.SIGNPATH_ORGANIZATION_ID != '' || secrets.SIGNPATH_ORGANIZATION_ID != '') }}
+        if: ${{ steps.signpath-cfg.outputs.enabled == 'true' }}
         id: signpath
         uses: signpath/github-action-submit-signing-request@v3
         with:
