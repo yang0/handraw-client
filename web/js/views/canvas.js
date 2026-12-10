@@ -215,10 +215,10 @@ function uid(prefix = "n") {
 
 const PC_ICON_PATHS = {
   folder: '<path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h3.1l1.5 1.6h6.4A1.5 1.5 0 0 1 17 8.1v6.4a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 14.5z"/>',
+  canvasNew: '<rect x="3.2" y="3.2" width="13.6" height="13.6" rx="3"/><path d="M10 6.8v6.4M6.8 10h6.4"/>',
   chevronDown: '<path d="m5.5 8 4.5 4.5L14.5 8"/>',
   plus: '<path d="M10 4.2v11.6M4.2 10h11.6"/>',
   minus: '<path d="M4.5 10h11"/>',
-  more: '<circle cx="5" cy="10" r="1.2" fill="currentColor" stroke="none"/><circle cx="10" cy="10" r="1.2" fill="currentColor" stroke="none"/><circle cx="15" cy="10" r="1.2" fill="currentColor" stroke="none"/>',
   sparkles: '<path d="M10 3.2 11.4 7.6 15.8 9 11.4 10.4 10 14.8 8.6 10.4 4.2 9 8.6 7.6z"/><path d="M15.5 3.2v2.4M14.3 4.4h2.4"/>',
   panelRight: '<rect x="3" y="4" width="14" height="12" rx="2"/><path d="M12.2 4v12"/>',
   play: '<path d="M7 5.2 15.2 10 7 14.8z" fill="currentColor" stroke="none"/>',
@@ -227,9 +227,7 @@ const PC_ICON_PATHS = {
   fit: '<path d="M3.8 7.2V4.8a1 1 0 0 1 1-1h2.4M16.2 7.2V4.8a1 1 0 0 0-1-1h-2.4M3.8 12.8v2.4a1 1 0 0 0 1 1h2.4M16.2 12.8v2.4a1 1 0 0 1-1 1h-2.4"/>',
   layout: '<rect x="3.2" y="4" width="5.2" height="4.8" rx="1.2"/><rect x="11.6" y="4" width="5.2" height="4.8" rx="1.2"/><rect x="11.6" y="11.2" width="5.2" height="4.8" rx="1.2"/><path d="M8.4 6.4h3.2M9.8 6.4v7.2h1.8"/>',
   help: '<circle cx="10" cy="10" r="7.2"/><path d="M8 7.8a2.1 2.1 0 0 1 4 .7c0 1.4-2 1.6-2 2.8"/><circle cx="10" cy="14" r=".7" fill="currentColor" stroke="none"/>',
-  save: '<path d="M4.5 3.8h8.8l2.2 2.2v9.5a1 1 0 0 1-1 1h-10a1 1 0 0 1-1-1V4.8a1 1 0 0 1 1-1z"/><path d="M7 3.8v4h5.4v-4M6.8 16.5v-4.2h6.4v4.2"/>',
   folderOpen: '<path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h3l1.4 1.6h5.6a1.5 1.5 0 0 1 1.5 1.5v1H4.8L3 14.5z"/><path d="M4.8 9.1h12.2l-1.5 5.4a1.2 1.2 0 0 1-1.2.9H3.8a.8.8 0 0 1-.8-1z"/>',
-  templates: '<rect x="3.2" y="3.5" width="5.8" height="5.8" rx="1.2"/><rect x="11" y="3.5" width="5.8" height="5.8" rx="1.2"/><rect x="3.2" y="11.2" width="13.6" height="5.3" rx="1.2"/>',
 };
 
 function pcIcon(name, size = 14) {
@@ -1665,9 +1663,9 @@ export async function renderCanvas(host, ctx, params = {}) {
   recentCountBadge.hidden = !docs.length;
   const recentBtn = el("button", {
     type: "button",
-    class: "pc-doc-menu-trigger",
-    title: "打开已保存画布、新建或选择模板",
-    "aria-label": "打开已保存画布菜单",
+    class: "pc-ghost-btn pc-history-btn",
+    title: "查看历史画布与打开输出目录",
+    "aria-label": "历史画布",
     "aria-expanded": "false",
     onClick: async (e) => {
       e.stopPropagation();
@@ -1688,7 +1686,7 @@ export async function renderCanvas(host, ctx, params = {}) {
         } catch {}
       }
     },
-  }, pcIcon("folder", 14), recentCountBadge, pcIcon("chevronDown", 12));
+  }, pcIcon("folder", 14), el("span", null, "历史画布"), recentCountBadge, pcIcon("chevronDown", 12));
 
   function syncRecentBtnLabel() {
     recentCountBadge.textContent = docs.length ? String(docs.length) : "";
@@ -1697,8 +1695,8 @@ export async function renderCanvas(host, ctx, params = {}) {
 
   let recentSearchQuery = "";
   const recentList = el("div", { class: "pc-recent-list", role: "menu" });
-  const docPill = el("div", { class: "pc-doc-pill" }, recentBtn, titleIn, saveDot);
-  const recentWrap = el("div", { class: "pc-open-canvases" }, docPill, recentList);
+  const recentWrap = el("div", { class: "pc-open-canvases" }, recentBtn, recentList);
+  const titleWrap = el("div", { class: "pc-title-wrap" }, titleIn, saveDot);
 
   function formatDocTime(raw) {
     const s = String(raw || "").trim();
@@ -1879,71 +1877,35 @@ export async function renderCanvas(host, ctx, params = {}) {
 
   function renderRecentMenu() {
     clear(recentList);
-    // Quick create & template shortcuts at top of the canvas switcher popover (#459)
-    const quickBar = el("div", { class: "pc-recent-quick-bar" },
-      el("button", {
-        type: "button",
-        class: "pc-recent-quick-btn is-primary",
-        role: "menuitem",
-        onClick: (ev) => {
-          ev.stopPropagation();
-          closeAllPopovers();
-          newCanvas();
-        },
-      }, pcIcon("plus", 13), el("span", null, "新建画布")),
-      el("button", {
-        type: "button",
-        class: "pc-recent-quick-btn",
-        role: "menuitem",
-        onClick: (ev) => {
-          ev.stopPropagation();
-          closeAllPopovers();
-          openTemplatesModal();
-        },
-      }, pcIcon("templates", 13), el("span", null, "模板库"))
-    );
-    const presetRow = el("div", { class: "pc-recent-preset-row" },
-      el("button", {
-        type: "button",
-        class: "pc-recent-preset-chip",
-        role: "menuitem",
-        title: "一键载入小说推文工坊 5 节点模板",
-        onClick: (ev) => {
-          ev.stopPropagation();
-          closeAllPopovers();
-          applyNovelPromoTemplate();
-        },
-      }, "小说推文工坊"),
-      el("button", {
-        type: "button",
-        class: "pc-recent-preset-chip",
-        role: "menuitem",
-        title: "一键载入小红书批量内容工厂模板",
-        onClick: (ev) => {
-          ev.stopPropagation();
-          closeAllPopovers();
-          applyXhsBatchFactoryTemplate();
-        },
-      }, "批量小红书")
-    );
-    recentList.append(quickBar, presetRow, el("div", { class: "pc-ctx-sep", role: "separator" }));
-
     const legacyCnt = docs.filter((d) => isPlaceholderCanvasTitle(d.name || "")).length;
-    recentList.appendChild(el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", padding: "3px 6px", gap: "6px" } },
-      el("span", { class: "muted", style: { fontSize: "11px" } }, `已保存画布 (${docs.length})`),
-      legacyCnt > 0
-        ? el("button", {
-            type: "button",
-            class: "pc-link-btn",
-            style: { fontSize: "10.5px" },
-            disabled: batchRenamingLegacy,
-            title: "按画布内的实际小说/选题内容，由 AI 为历史重名模板画布自动起区分度高的短名",
-            onClick: (ev) => {
-              ev.stopPropagation();
-              void renameLegacyDuplicateCanvases();
-            },
-          }, batchRenamingLegacy ? "✨ 整理中…" : `✨ AI 命名旧画布 (${legacyCnt})`)
-        : el("span", { class: "muted", style: { fontSize: "10.5px" } }, "编辑自动保存")
+    recentList.appendChild(el("div", { class: "pc-recent-head" },
+      el("span", { class: "muted", style: { fontSize: "11px" } }, `历史画布 (${docs.length})`),
+      el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
+        legacyCnt > 0
+          ? el("button", {
+              type: "button",
+              class: "pc-link-btn",
+              style: { fontSize: "10.5px" },
+              disabled: batchRenamingLegacy,
+              title: "按画布内的实际小说/选题内容，由 AI 为历史重名模板画布自动起区分度高的短名",
+              onClick: (ev) => {
+                ev.stopPropagation();
+                void renameLegacyDuplicateCanvases();
+              },
+            }, batchRenamingLegacy ? "✨ 整理中…" : `✨ AI 命名 (${legacyCnt})`)
+          : null,
+        el("button", {
+          type: "button",
+          class: "pc-recent-dir-btn",
+          role: "menuitem",
+          title: "在文件管理器中打开当前画布的本地图片存放目录",
+          onClick: (ev) => {
+            ev.stopPropagation();
+            closeAllPopovers();
+            revealWorkPath(resolveCanvasOutputTarget());
+          },
+        }, pcIcon("folderOpen", 13), el("span", null, "打开目录"))
+      )
     ));
     if (!docs.length) {
       recentList.appendChild(el("span", { class: "muted", style: { padding: "10px 8px", fontSize: "12px" } }, "暂无已保存画布（运行任意画布后将自动保存）"));
@@ -2058,93 +2020,15 @@ export async function renderCanvas(host, ctx, params = {}) {
     return { relDir: "工作流", create: true };
   }
 
-  let aiNamingBusy = false;
-  async function runHeaderAINaming() {
-    if (aiNamingBusy) return;
-    aiNamingBusy = true;
-    try {
-      const res = await requestCanvasAIShortTitle({ force: true, showToast: true });
-      if (res?.title && state.docId) {
-        await saveCanvas({ silent: true, auto: true });
-      }
-    } finally {
-      aiNamingBusy = false;
-    }
-  }
-
-  // Overflow menu ("⋯") for low-frequency document actions (#459)
-  const moreMenu = el("div", { class: "pc-more-menu", role: "menu", "aria-label": "更多画布操作" });
-  const moreBtn = el("button", {
+  const newCanvasBtn = el("button", {
     type: "button",
-    class: "pc-ghost-btn pc-icon-only",
-    title: "更多画布操作（保存、AI 起名、模板库、输出目录）",
-    "aria-label": "更多画布操作",
-    "aria-expanded": "false",
-    onClick: (e) => {
-      e.stopPropagation();
-      const open = !moreWrap.classList.contains("is-open");
-      closeAllPopovers(open ? moreWrap : null);
-      if (open) renderMoreMenu();
-      moreWrap.classList.toggle("is-open", open);
-      moreBtn.setAttribute("aria-expanded", String(open));
+    class: "pc-ghost-btn pc-new-btn",
+    title: "新建画布（进入模板与 AI 共创初始页）",
+    onClick: () => {
+      closeAllPopovers();
+      newCanvas();
     },
-  }, pcIcon("more", 15));
-  const moreWrap = el("div", { class: "pc-more-wrap" }, moreBtn, moreMenu);
-
-  function renderMoreMenu() {
-    clear(moreMenu);
-    const items = [
-      {
-        icon: "save",
-        label: "保存画布",
-        kbd: "Ctrl+S",
-        fn: () => openSaveDialog(),
-      },
-      {
-        icon: "sparkles",
-        label: aiNamingBusy ? "AI 起名中…" : "AI 智能起名",
-        disabled: aiNamingBusy,
-        fn: () => { void runHeaderAINaming(); },
-      },
-      { sep: true },
-      {
-        icon: "templates",
-        label: "工作流模板库…",
-        fn: () => openTemplatesModal(),
-      },
-      {
-        icon: "folderOpen",
-        label: "打开输出目录",
-        fn: () => revealWorkPath(resolveCanvasOutputTarget()),
-      },
-    ];
-    items.forEach((it) => {
-      if (it.sep) {
-        moreMenu.appendChild(el("div", { class: "pc-ctx-sep", role: "separator" }));
-        return;
-      }
-      moreMenu.appendChild(el("button", {
-        type: "button",
-        role: "menuitem",
-        disabled: Boolean(it.disabled),
-        onClick: (ev) => {
-          ev.stopPropagation();
-          closeAllPopovers();
-          it.fn();
-        },
-      },
-        el("span", { class: "pc-menu-item-main" }, pcIcon(it.icon, 14), el("span", null, it.label)),
-        it.kbd ? el("kbd", { class: "pc-menu-kbd" }, it.kbd) : null
-      ));
-    });
-  }
-
-  const onboardingTplBtn = el("button", {
-    type: "button",
-    class: "pc-ghost-btn",
-    hidden: true,
-    onClick: openTemplatesModal,
-  }, pcIcon("templates", 14), el("span", null, "模板库"));
+  }, pcIcon("canvasNew", 14), el("span", null, "新建"));
 
   const assistantBtn = el("button", {
     type: "button",
@@ -2238,13 +2122,14 @@ export async function renderCanvas(host, ctx, params = {}) {
   const headerBar = el("header", { class: "pc-header" },
     el("div", { class: "pc-header-left", role: "toolbar", "aria-label": "画布文档" },
       recentWrap,
-      moreWrap
+      newCanvasBtn,
+      el("span", { class: "pc-header-sep", "aria-hidden": "true" }),
+      titleWrap
     ),
     el("div", { class: "pc-header-center" },
       novelProjectSlot
     ),
     el("div", { class: "pc-header-right" },
-      onboardingTplBtn,
       assistantBtn,
       resultsBtn,
       runAllBtn
@@ -2688,10 +2573,6 @@ export async function renderCanvas(host, ctx, params = {}) {
       recentWrap.classList.remove("is-open");
       recentBtn.setAttribute("aria-expanded", "false");
     }
-    if (except !== moreWrap) {
-      moreWrap.classList.remove("is-open");
-      moreBtn.setAttribute("aria-expanded", "false");
-    }
     if (except !== dockAddWrap) {
       dockAddWrap.classList.remove("is-open");
       dockAddBtn.setAttribute("aria-expanded", "false");
@@ -3010,10 +2891,6 @@ export async function renderCanvas(host, ctx, params = {}) {
       recentWrap.classList.remove("is-open");
       recentBtn.setAttribute("aria-expanded", "false");
     }
-    if (!moreWrap.contains(e.target)) {
-      moreWrap.classList.remove("is-open");
-      moreBtn.setAttribute("aria-expanded", "false");
-    }
     if (!dockAddWrap.contains(e.target)) {
       dockAddWrap.classList.remove("is-open");
       dockAddBtn.setAttribute("aria-expanded", "false");
@@ -3040,7 +2917,6 @@ export async function renderCanvas(host, ctx, params = {}) {
     if (e.key === "Escape") {
       const anyOpen = !ctxMenuEl.hidden
         || recentWrap.classList.contains("is-open")
-        || moreWrap.classList.contains("is-open")
         || dockAddWrap.classList.contains("is-open")
         || helpWrap.classList.contains("is-open");
       if (anyOpen) {
@@ -5479,8 +5355,6 @@ export async function renderCanvas(host, ctx, params = {}) {
   function renderWorkspace() {
     const onboarding = Boolean(state.onboardingActive);
     headerBar.classList.toggle("is-onboarding", onboarding);
-    onboardingTplBtn.hidden = !onboarding;
-    moreWrap.hidden = onboarding;
     assistantBtn.hidden = onboarding;
     runAllBtn.hidden = onboarding;
     edgeActionsBar.hidden = onboarding || !state.selectedEdgeId;
