@@ -1586,6 +1586,9 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 				if itemRefDirectives[i] != "" {
 					siteTheme = strings.TrimSpace(siteTheme + "\n\n" + itemRefDirectives[i])
 				}
+				if extraStr := strings.TrimSpace(it.Extra); extraStr != "" && !strings.Contains(siteTheme, extraStr) {
+					siteTheme = strings.TrimSpace(siteTheme + "\n\n" + extraStr)
+				}
 				if seriesOutlineCtx != "" && !strings.Contains(siteTheme, "【同套系列图文一致性锚点") {
 					siteTheme = strings.TrimSpace(siteTheme + "\n\n" + seriesOutlineCtx)
 				}

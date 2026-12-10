@@ -539,13 +539,7 @@ func buildChatPlanMessages(p *resources.Pack, snap communityCatalogSnapshot, bod
 			break
 		}
 	}
-	var layoutCatalog []string
-	for i, l := range p.Layouts {
-		if i >= 24 {
-			break
-		}
-		layoutCatalog = append(layoutCatalog, fmt.Sprintf("%s(%s)", l.ID, l.Name))
-	}
+	layoutCatalog := curateChatPlanLayouts(p, body.TargetCount >= 2, body.Selected.Layout)
 	skipColor := body.Selected.skipColor()
 	var colorCatalog []string
 	if !skipColor {
@@ -647,7 +641,7 @@ func buildChatPlanMessages(p *resources.Pack, snap communityCatalogSnapshot, bod
 				colorGuidance = "用户未锁定主题色，请务必从上方主题色目录中挑选 1 个最契合选题氛围的主题色编号填入 common.colors。"
 			}
 		}
-		layoutGuidance := "用户未锁定图型，请结合每页定位（cover 封面 / body 干货分卡 / summary 总结清单卡）从上方图型目录中为每页搭配合适的排版图型编号填入 items[].layout。"
+		layoutGuidance := "用户未锁定图型，请结合每页定位从上方图型目录中为每页搭配合适的排版图型编号填入 items[].layout：第 1 页 cover（封面）适合吸睛封面型（如 SC-008/SC-023/SC-001/SC-014）；中间页 body（干货分卡）与尾页 summary（总结/收藏清单卡）只要包含多条要点或清单，必须选用支持多要点信息展示的图型（如 IG-007 粗体标题标签小图卡、IG-003 多行左文右图信息图、IG-008 多路径流程步骤图、SC-010 上下双格标题列表卡、SC-014 留白驱动主视觉信息卡、SC-020 一大一组非对称信息卡、IG-032 手绘编辑式知识信息图），严禁为多要点内容页或清单总结页分配 SC-016/SC-008/SC-001/SC-002/SC-024 等极简单句封面图型！"
 		if strings.TrimSpace(body.Selected.Layout) != "" {
 			layoutGuidance = "用户已锁定图型 " + strings.TrimSpace(body.Selected.Layout) + "，所有页的 items[].layout 必须统一填为该图型编号。"
 		}
@@ -655,7 +649,7 @@ func buildChatPlanMessages(p *resources.Pack, snap communityCatalogSnapshot, bod
 		if strings.TrimSpace(body.Selected.Style1) != "" {
 			styleGuidance = "用户已锁定画风 " + strings.TrimSpace(body.Selected.Style1) + "，common.style1 必须严格沿用。"
 		}
-		userContent += fmt.Sprintf("\n【指定小红书套图页数与视觉配方】用户开启了小红书成套图文模式，请务必将上述选题拆分为共 %d 页连贯的分镜大纲（必须设 intent=\"multi\"、kind=\"multi\"，items 数组长度严格为 %d）：第 1 页 role=\"cover\"（吸睛封面主标题），中间页 role=\"body\"（核心干货要点分卡），第 %d 页 role=\"summary\"（一图流总结或互动收藏卡），并为每页填写简短精炼的 displayCopy（≤16 字，避免画面文字过密糊字）。视觉配方要求：\n- 画风：%s\n- 图型：%s\n- 主题色：%s", body.TargetCount, body.TargetCount, body.TargetCount, styleGuidance, layoutGuidance, colorGuidance)
+		userContent += fmt.Sprintf("\n【指定小红书套图页数与视觉配方】用户开启了小红书成套图文模式，请务必将上述选题拆分为共 %d 页连贯的分镜大纲（必须设 intent=\"multi\"、kind=\"multi\"，items 数组长度严格为 %d）：第 1 页 role=\"cover\"（吸睛封面主标题），中间页 role=\"body\"（核心干货要点分卡），第 %d 页 role=\"summary\"（一图流总结或互动收藏卡）。其中每页的 displayCopy 写简短醒目的主标题大字（≤16 字），而 body / summary 页的 subject 请用 3~4 条清晰精炼的短分点（如「1. …；2. …；3. …」）写出该页要呈现在画面中的全部核心要点，方便生图模型逐条完整绘制入图不丢文案。视觉配方要求：\n- 画风：%s\n- 图型：%s\n- 主题色：%s", body.TargetCount, body.TargetCount, body.TargetCount, styleGuidance, layoutGuidance, colorGuidance)
 	}
 	msgs = append(msgs, providers.ChatMessage{Role: "user", Content: userContent})
 	return msgs
@@ -1077,6 +1071,14 @@ func finalizeChatPlanWithOverrides(resp *chatPlanResponse, p *resources.Pack, sn
 					it.LayoutName = ""
 				}
 			}
+			// Guard against assigning minimalist no-list layouts (e.g. SC-016/SC-008) to
+			// multi-point body/summary slides when the user has not locked a global layout (#460).
+			if sel.Layout == "" && len(resp.Items) > 1 && p != nil && (it.Role == "body" || it.Role == "summary") && isMinimalNoListLayout(it.Layout) && subjectHasMultiPointCopy(it.Subject) {
+				if upgraded, ok := pickMultiPointSlideLayout(p, it.Role, i); ok {
+					it.Layout = upgraded.ID
+					it.LayoutName = firstStr(upgraded.Name, upgraded.ID)
+				}
+			}
 		}
 	}
 
@@ -1092,6 +1094,174 @@ func finalizeChatPlanWithOverrides(resp *chatPlanResponse, p *resources.Pack, sn
 			resp.Reply = fmt.Sprintf("已准备好单图方案（画风 %s · %s），正在为你绘制。", resp.Common.Style1Name, resp.Common.Ratio)
 		}
 	}
+}
+
+// minimalNoListLayouts lists cover / ultra-minimal single-headline layouts whose
+// layout prompts explicitly forbid bullet lists or multi-block information cards (#460).
+var minimalNoListLayouts = map[string]bool{
+	"SC-001": true,
+	"SC-002": true,
+	"SC-006": true,
+	"SC-007": true,
+	"SC-008": true,
+	"SC-009": true,
+	"SC-016": true,
+	"SC-024": true,
+}
+
+func isMinimalNoListLayout(lid string) bool {
+	return minimalNoListLayouts[strings.ToUpper(strings.TrimSpace(lid))]
+}
+
+// subjectHasMultiPointCopy detects whether a slide subject carries multiple concrete
+// informational points or checklist items that would be lost if rendered with a
+// single-headline minimalist layout (#460).
+func subjectHasMultiPointCopy(subject string) bool {
+	s := strings.TrimSpace(subject)
+	if s == "" {
+		return false
+	}
+	runes := []rune(s)
+	// Explicit multi-line or numbered list markers.
+	if strings.Contains(s, "\n") && len(runes) >= 18 {
+		return true
+	}
+	listMarkers := 0
+	for _, tok := range []string{"1.", "2.", "3.", "1、", "2、", "①", "②", "•", "·", "；", ";"} {
+		if strings.Contains(s, tok) {
+			listMarkers++
+		}
+	}
+	if listMarkers >= 2 {
+		return true
+	}
+	if len(runes) >= 28 {
+		// Count clause separators to identify multi-point prose (e.g. "换下湿衣、披上保暖层，补充热饮，舒缓拉伸").
+		seps := strings.Count(s, "，") + strings.Count(s, ",") + strings.Count(s, "、") + strings.Count(s, "；") + strings.Count(s, ";")
+		if seps >= 2 {
+			return true
+		}
+		for _, kw := range []string{"清单", "要点", "步骤", "攻略", "方法", "注意", "建议", "技巧", "总结"} {
+			if strings.Contains(s, kw) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func pickMultiPointSlideLayout(p *resources.Pack, role string, slideIdx int) (resources.Layout, bool) {
+	if p == nil {
+		return resources.Layout{}, false
+	}
+	var candidates []string
+	if strings.EqualFold(strings.TrimSpace(role), "summary") {
+		candidates = []string{"IG-003", "SC-010", "IG-007", "SC-014", "SC-020", "IG-032"}
+	} else {
+		bodyPool := []string{"IG-007", "SC-014", "SC-020", "IG-003", "SC-010", "IG-008"}
+		start := 0
+		if slideIdx > 1 {
+			start = (slideIdx - 1) % len(bodyPool)
+		}
+		candidates = append(candidates, bodyPool[start:]...)
+		candidates = append(candidates, bodyPool[:start]...)
+	}
+	for _, code := range candidates {
+		if l, ok := p.Layout(code); ok {
+			return l, true
+		}
+	}
+	return resources.Layout{}, false
+}
+
+// curateChatPlanLayouts builds a balanced cross-category layout catalog for the
+// chat planner instead of slicing only the first 24 comic-storyboard layouts (#460).
+func curateChatPlanLayouts(p *resources.Pack, isXhsSuite bool, selectedLayout string) []string {
+	if p == nil || len(p.Layouts) == 0 {
+		return nil
+	}
+	const maxEntries = 32
+	out := make([]string, 0, maxEntries)
+	seen := map[string]bool{}
+	formatEntry := func(l resources.Layout) string {
+		tag := ""
+		if isMinimalNoListLayout(l.ID) {
+			tag = "·封面/极简单句"
+		} else if strings.HasPrefix(l.ID, "IG-") || l.ID == "SC-010" || l.ID == "SC-011" || l.ID == "SC-014" || l.ID == "SC-018" || l.ID == "SC-019" || l.ID == "SC-020" {
+			tag = "·多要点/干货清单"
+		}
+		return fmt.Sprintf("%s(%s%s)", l.ID, l.Name, tag)
+	}
+	addByID := func(id string) {
+		id = strings.ToUpper(strings.TrimSpace(id))
+		if id == "" || seen[id] || len(out) >= maxEntries {
+			return
+		}
+		if l, ok := p.Layout(id); ok {
+			seen[strings.ToUpper(l.ID)] = true
+			out = append(out, formatEntry(l))
+		}
+	}
+
+	if sel := strings.TrimSpace(selectedLayout); sel != "" {
+		addByID(sel)
+	}
+
+	if isXhsSuite {
+		// Surface the strongest Xiaohongshu covers + multi-point infographic/list cards first.
+		preferred := []string{
+			"SC-008", "SC-023", "SC-014", "SC-001",
+			"IG-007", "IG-003", "SC-010", "SC-020", "IG-008", "IG-004", "IG-005", "IG-006",
+			"SC-011", "SC-018", "SC-019", "IG-009", "IG-032", "IG-001", "IG-002", "SC-003",
+			"SC-015", "SC-017", "IG-010", "IG-011", "SC-016",
+		}
+		for _, id := range preferred {
+			addByID(id)
+		}
+	}
+
+	// Round-robin across categories (social-card and infographic first, skip logo unless explicitly selected).
+	catOrder := []string{"social-card", "infographic", "comic-storyboard", "ecommerce", "ip-character"}
+	byCat := map[string][]resources.Layout{}
+	for _, l := range p.Layouts {
+		if prompt.IsLogoLayout(l) && !strings.EqualFold(l.ID, strings.TrimSpace(selectedLayout)) {
+			continue
+		}
+		c := strings.TrimSpace(l.Category)
+		if c == "" {
+			c = "other"
+		}
+		byCat[c] = append(byCat[c], l)
+	}
+	for c := range byCat {
+		found := false
+		for _, known := range catOrder {
+			if known == c {
+				found = true
+				break
+			}
+		}
+		if !found {
+			catOrder = append(catOrder, c)
+		}
+	}
+	for round := 0; len(out) < maxEntries; round++ {
+		progressed := false
+		for _, c := range catOrder {
+			if len(out) >= maxEntries {
+				break
+			}
+			list := byCat[c]
+			if round < len(list) {
+				addByID(list[round].ID)
+				progressed = true
+			}
+		}
+		if !progressed {
+			break
+		}
+	}
+	return out
 }
 
 func defaultPackStyle(p *resources.Pack) resources.Style {

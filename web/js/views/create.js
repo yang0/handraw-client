@@ -90,6 +90,25 @@ const SLIDE_ROLE_LABELS = {
   body: "内容",
   summary: "总结",
 };
+const MINIMAL_NO_LIST_LAYOUTS = new Set(["SC-001", "SC-002", "SC-006", "SC-007", "SC-008", "SC-009", "SC-016", "SC-024"]);
+
+function slideHasMultiPointCopy(subject) {
+  const s = String(subject || "").trim();
+  if (!s) return false;
+  const len = Array.from(s).length;
+  if (s.includes("\n") && len >= 18) return true;
+  let markers = 0;
+  for (const tok of ["1.", "2.", "3.", "1、", "2、", "①", "②", "•", "·", "；", ";"]) {
+    if (s.includes(tok)) markers++;
+  }
+  if (markers >= 2) return true;
+  if (len >= 28) {
+    const seps = (s.match(/[，,、；;]/g) || []).length;
+    if (seps >= 2) return true;
+    if (/(清单|要点|步骤|攻略|方法|注意|建议|技巧|总结)/.test(s)) return true;
+  }
+  return false;
+}
 
 function normalizeSlideRole(rawRole, idx = 0, total = 1) {
   const r = String(rawRole || "").trim().toLowerCase();
@@ -166,7 +185,7 @@ function buildStageFailureDiagnostic(item, modelRef, resolution) {
   );
 }
 
-function buildTurnSeriesContext(turn, idx, total) {
+function buildTurnSeriesContext(turn, idx, total, itemMode = "graphic-text") {
   if (!turn || total <= 1) return "";
   const topic = String(turn.userMessage || "").trim().replace(/\s+/g, " ").slice(0, 64);
   const item = turn.items?.[idx];
@@ -179,6 +198,14 @@ function buildTurnSeriesContext(turn, idx, total) {
   ];
   if (topic) lines.push(`所属套图总主题：《${topic}》`);
   lines.push(`当前位置：第 ${idx + 1}/${total} 页 · ${roleDesc}（请保持与首图同一套笔触媒介、色温、纸张底色、卡片边框留白比例与字形气质，只绘制本页主题与本页文字）`);
+  if (itemMode !== "pure-image" && (role === "body" || role === "summary") && slideHasMultiPointCopy(item?.subject)) {
+    const headline = String(item?.displayCopy || "").trim();
+    if (headline) {
+      lines.push(`【本页文案完整入图要求】画面主标题大字使用「${headline}」；同时必须将本页「主题」里规划的每一条干货/清单要点提炼成清晰可读的简短中文小标题或标注全部呈现在画面中，图文一一对应，严禁只画主标题而遗漏正文要点！`);
+    } else {
+      lines.push("【本页文案完整入图要求】必须将本页「主题」里规划的每一条干货/清单要点提炼成清晰可读的简短中文小标题或标注全部呈现在画面中，图文一一对应，严禁遗漏要点！");
+    }
+  }
   return lines.join("\n");
 }
 
@@ -2478,7 +2505,7 @@ export async function renderCreate(root, ctx, params = {}) {
         }, "×")
       : null;
 
-    return el("div", {
+    const cardNode = el("div", {
       class: "sc-grid-layout-card" + (curEffLid ? " has-layout" : ""),
       role: "button",
       tabindex: "0",
@@ -2501,6 +2528,20 @@ export async function renderCreate(root, ctx, params = {}) {
         clearBtn,
         el("span", { class: "sc-grid-layout-change" }, "更换")
       )
+    );
+
+    const warnMinimalMismatch = (item.role === "body" || item.role === "summary")
+      && MINIMAL_NO_LIST_LAYOUTS.has(String(curEffLid || "").toUpperCase())
+      && slideHasMultiPointCopy(item.subject);
+    if (!warnMinimalMismatch) return cardNode;
+
+    return el("div", { class: "sc-grid-layout-wrap" },
+      cardNode,
+      el("button", {
+        type: "button",
+        class: "sc-grid-layout-warn",
+        onClick: () => pickSlideLayoutVisual(turn, item, idx, { reopenEditor }),
+      }, "⚠ 当前为极简大字图型，多条要点可能无法全部入图 · 点此换用多要点/列表图型")
     );
   }
 
@@ -3986,7 +4027,7 @@ export async function renderCreate(root, ctx, params = {}) {
         const finalLayout = (itemMode === "pure-image" && !itemIsLogo) ? "" : rawItemLayout;
         const itemIsComic = isComicStoryboardLayout(finalLayout, layouts);
         const slideIdx = Math.max(0, allTurnItems.indexOf(it));
-        const seriesCtx = isMultiTurn ? buildTurnSeriesContext(turn, slideIdx, allTurnItems.length) : "";
+        const seriesCtx = isMultiTurn ? buildTurnSeriesContext(turn, slideIdx, allTurnItems.length, itemMode) : "";
         const itemExtra = [baseExtra, seriesCtx].filter(Boolean).join("\n\n");
         const itemRefSpecs = coverAnchorPath && slideIdx > 0
           ? [{

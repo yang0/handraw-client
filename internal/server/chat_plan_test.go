@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -700,5 +701,91 @@ func TestChatPlanContentMatchedFallbackAndCrossGroupCatalog(t *testing.T) {
 	finalizeChatPlanWithOverrides(resp, pack, snap, chatPlanSelected{}, "古风水墨山河长卷")
 	if resp.Common.Style1 != "FB-011" {
 		t.Fatalf("expected locked EX-999 to be replaced by content-matched FB-011, got %q", resp.Common.Style1)
+	}
+}
+
+func TestChatPlanXhsMultiPointLayoutGuardAndCatalog(t *testing.T) {
+	pack, err := resources.Load(filepath.Join("..", "resources", "builtin"))
+	if err != nil {
+		t.Fatalf("resources.Load builtin failed: %v", err)
+	}
+
+	// 1. Cross-category curated layout catalog must expose SC-* and IG-* layouts instead of only SB-001..SB-024 (#460).
+	msgs := buildChatPlanMessages(pack, communityCatalogSnapshot{}, chatPlanRequest{
+		Message:     "冬季马拉松注意事项",
+		TargetCount: 4,
+	})
+	if len(msgs) < 2 {
+		t.Fatalf("expected system + user messages, got %d", len(msgs))
+	}
+	sys, _ := msgs[0].Content.(string)
+	for _, want := range []string{"SC-008(", "IG-007(", "IG-003(", "SC-010("} {
+		if !strings.Contains(sys, want) {
+			t.Fatalf("expected XHS chat-plan system prompt layout catalog to include %q", want)
+		}
+	}
+	userMsg, _ := msgs[len(msgs)-1].Content.(string)
+	if !strings.Contains(userMsg, "严禁为多要点内容页或清单总结页分配 SC-016") {
+		t.Fatalf("expected XHS user prompt to forbid SC-016 on multi-point slides, got:\n%s", userMsg)
+	}
+
+	// 2. finalizeChatPlanWithOverrides upgrades SC-016 on multi-point summary/body slides while keeping cover SC-008.
+	resp := &chatPlanResponse{
+		Kind:   "multi",
+		Common: chatPlanCommon{Style1: "FA-002", Mode: "graphic-text", Ratio: "3:4"},
+		Items: []chatPlanItem{
+			{
+				Index: 1, Role: "cover", Title: "封面 | 冬季马拉松注意事项",
+				Subject:     "冬季马拉松注意事项：低温跑步的赛前、赛中、赛后全流程要点提示",
+				DisplayCopy: "冬季马拉松 注意事项",
+				Layout:      "SC-008",
+			},
+			{
+				Index: 2, Role: "body", Title: "赛前准备",
+				Subject:     "赛前准备：低温环境下要充分热身唤醒肌肉，采用分层穿衣法方便途中增减，帽子手套护住头手等末端部位，赛前少量多次补水",
+				DisplayCopy: "赛前：热身到位 分层穿衣",
+				Layout:      "SC-016",
+			},
+			{
+				Index: 3, Role: "body", Title: "短句氛围页",
+				Subject:     "雪山晨光里的跑者背影",
+				DisplayCopy: "享受冬跑",
+				Layout:      "SC-008",
+			},
+			{
+				Index: 4, Role: "summary", Title: "赛后恢复与收藏清单",
+				Subject:     "赛后恢复与收藏清单：终点尽快换下湿衣、披上保暖层，及时补充热饮与碳水，做舒缓拉伸再返程；收藏这份冬季跑马要点，冷天也能安全完赛",
+				DisplayCopy: "赛后：先换干衣 再慢恢复",
+				Layout:      "SC-016",
+			},
+		},
+	}
+	finalizeChatPlanWithOverrides(resp, pack, communityCatalogSnapshot{}, chatPlanSelected{}, "冬季马拉松注意事项")
+
+	if resp.Items[0].Layout != "SC-008" {
+		t.Fatalf("cover slide should keep SC-008, got %q", resp.Items[0].Layout)
+	}
+	if isMinimalNoListLayout(resp.Items[1].Layout) || resp.Items[1].Layout == "" {
+		t.Fatalf("multi-point body slide should upgrade away from SC-016, got %q", resp.Items[1].Layout)
+	}
+	if resp.Items[2].Layout != "SC-008" {
+		t.Fatalf("short single-scene body slide should keep SC-008, got %q", resp.Items[2].Layout)
+	}
+	if isMinimalNoListLayout(resp.Items[3].Layout) || resp.Items[3].Layout == "" {
+		t.Fatalf("multi-point summary checklist slide should upgrade away from SC-016, got %q", resp.Items[3].Layout)
+	}
+
+	// 3. When user explicitly locks SC-016 globally, respect the user's explicit selection.
+	lockedResp := &chatPlanResponse{
+		Kind:   "multi",
+		Common: chatPlanCommon{Style1: "FA-002", Mode: "graphic-text", Ratio: "3:4"},
+		Items: []chatPlanItem{
+			{Index: 1, Role: "cover", Subject: "封面", Layout: "SC-008"},
+			{Index: 2, Role: "summary", Subject: "赛后恢复与收藏清单：换湿衣、披保暖层、补热饮、做拉伸，冷天安全完赛", Layout: "SC-016"},
+		},
+	}
+	finalizeChatPlanWithOverrides(lockedResp, pack, communityCatalogSnapshot{}, chatPlanSelected{Layout: "SC-016"}, "冬季马拉松")
+	if lockedResp.Items[1].Layout != "SC-016" {
+		t.Fatalf("explicitly locked layout SC-016 must be preserved, got %q", lockedResp.Items[1].Layout)
 	}
 }
