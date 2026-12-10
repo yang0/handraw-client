@@ -2,7 +2,6 @@ import { api, clear, closeModal, el, getToken, localImg, money, onEvent, packImg
 import { maybeHandleInsufficientCashError, preflightGeneratePermissions } from "../economy.js";
 import { createTextModelPicker, openSharedSkillPickerModal } from "../skills-ui.js";
 import { computeParagraphDiff, mergeAcceptedHunks, renderCopilotMarkdown, renderInlineWordDiff } from "./article-diff.js";
-import { createArticleBoardController } from "./article-board.js";
 import { closeArticleContextMenu, createArticleLinksController, openArticleContextMenu } from "./article-links.js";
 import { createArticleLiveEditor } from "./article-live.js";
 import { createArticleTypesetController } from "./article-typeset.js";
@@ -159,7 +158,7 @@ export async function renderArticle(root, ctx, params = {}) {
   }
   if (typeof state.styleAuto !== "boolean") state.styleAuto = !state.style;
   if (!Array.isArray(state.recommendedStyleDetails)) state.recommendedStyleDetails = [];
-  if (!state.viewMode || state.viewMode === "editor" || state.viewMode === "source" || state.viewMode === "edgeless") state.viewMode = "live";
+  if (!state.viewMode || state.viewMode === "editor" || state.viewMode === "source" || state.viewMode === "edgeless" || state.viewMode === "board") state.viewMode = "live";
   if (state.rightDrawerTab === "obsidian") state.rightDrawerTab = "ai";
   if (!Array.isArray(state.openTabs)) state.openTabs = [];
   if (state.activeFile && !state.openTabs.includes(state.activeFile)) state.openTabs.push(state.activeFile);
@@ -172,7 +171,6 @@ export async function renderArticle(root, ctx, params = {}) {
   state.slotMap = [];
   let lastEditorViewMode = "live";
   let graphMounted = false;
-  let boardMounted = false;
   let activeAssetPreview = null;
   let assetMountedPath = "";
   const submittingSlotIds = new Set();
@@ -621,7 +619,7 @@ export async function renderArticle(root, ctx, params = {}) {
     state.workspaceMode = target;
     try { localStorage.setItem("handraw_article_mode", target); } catch {}
     if (target === "lite") {
-      if (state.viewMode === "graph" || state.viewMode === "board") {
+      if (state.viewMode === "graph") {
         state.viewMode = "live";
       }
       if (state.rightDrawerTab === "links") {
@@ -1240,10 +1238,9 @@ export async function renderArticle(root, ctx, params = {}) {
   const scrollArea = el("div", { class: "ic-wechat-scroll-area" }, welcomeBox, paperSheet, diffReviewBox, previewStageBox);
   const openTabsBar = el("div", { class: "ic-art-tabs-bar hidden", role: "tablist", "aria-label": "已打开的文档标签页" });
   const graphStageBox = el("div", { class: "ic-ws-graph-stage hidden", "aria-label": "全工作区知识库关系图谱" });
-  const boardStageBox = el("div", { class: "ic-ws-board-stage hidden", "aria-label": "文章选题表与进度看板" });
   const typesetStageBox = el("div", { class: "ic-ws-typeset-stage hidden", "aria-label": "多主题公众号排版发布台" });
   const assetStageBox = el("div", { class: "ic-ws-asset-stage hidden", "aria-label": "多格式文件只读预览" });
-  const centerCol = el("div", { class: "ic-wechat-center-col" }, openTabsBar, scrollArea, graphStageBox, boardStageBox, typesetStageBox, assetStageBox);
+  const centerCol = el("div", { class: "ic-wechat-center-col" }, openTabsBar, scrollArea, graphStageBox, typesetStageBox, assetStageBox);
 
   // 3.5. Right Collapsible AI Writing Copilot + Inline Paper Diff Review + Selection Bubble (#70, #74)
   let aiEditing = false;
@@ -2935,42 +2932,6 @@ export async function renderArticle(root, ctx, params = {}) {
     tocHostEl: centerCol,
   });
 
-  async function openBoardView(dir = "") {
-    if (state.dirty && !(await flushAutoSave())) return;
-    state.editorActive = true;
-    state.viewMode = "board";
-    state.graphFullscreen = false;
-    boardMounted = false;
-    boardCtrl.setDir(dir || "");
-    renderStageMode();
-    session.persist();
-  }
-
-  const boardCtrl = createArticleBoardController({
-    getVaultDirs: () => collectAllDirPaths(vault.tree || []),
-    onOpenNote: (relPath, openOpts) => openVaultFile(relPath, openOpts),
-    onOpenLocalGraph: (relPath) => linksCtrl.openGraphModal("local", relPath),
-    onExitBoard: () => {
-      if (state.activeFile || state.docId || state.content) {
-        state.viewMode = lastEditorViewMode || "live";
-      } else {
-        state.viewMode = "live";
-        state.editorActive = false;
-      }
-      renderStageMode();
-      session.persist();
-    },
-    onVaultMutated: async (mutatedPath) => {
-      await refreshVaultTree();
-      if (mutatedPath && state.activeFile === mutatedPath && !state.dirty) {
-        const res = await api("GET", `/api/article/vault/file?path=${encodeURIComponent(mutatedPath)}`).catch(() => null);
-        if (res && typeof res.content === "string") {
-          state.content = res.content;
-        }
-      }
-    },
-  });
-
   const typesetCtrl = createArticleTypesetController({
     getTitle: () => state.title || "",
     getContent: () => state.content || "",
@@ -3223,25 +3184,6 @@ export async function renderArticle(root, ctx, params = {}) {
       "aria-label": "新建 Markdown 笔记",
       onClick: () => openNewMarkdownModal(state.selectedDir || ""),
     }, "＋"));
-
-    const boardTabActive = state.viewMode === "board";
-    openTabsBar.appendChild(el("button", {
-      type: "button",
-      class: "ic-art-tab ic-art-tab-board" + (boardTabActive ? " is-active" : ""),
-      role: "tab",
-      "aria-selected": String(boardTabActive),
-      title: "基于 YAML 属性的多维选题表与拖拽进度看板",
-      onClick: () => {
-        if (boardTabActive && (state.activeFile || state.docId)) {
-          state.viewMode = lastEditorViewMode || "live";
-          renderFlow();
-          renderStageMode();
-          session.persist();
-        } else {
-          openBoardView("");
-        }
-      },
-    }, "📊 选题库"));
 
     const graphTabActive = state.viewMode === "graph";
     openTabsBar.appendChild(el("button", {
@@ -5790,7 +5732,6 @@ export async function renderArticle(root, ctx, params = {}) {
       items.push(
         { label: "在此新建 Markdown", icon: ICONS.newNote, run: () => openNewMarkdownModal(relPath) },
         { label: "新建子文件夹", icon: ICONS.newFolder, run: () => openNewFolderModal(relPath) },
-        { label: "以选题表 / 看板打开此目录", icon: ICONS.open, run: () => openBoardView(relPath) },
         { sep: true },
         {
           label: isExpanded ? "折叠文件夹" : "展开文件夹",
@@ -5894,7 +5835,6 @@ export async function renderArticle(root, ctx, params = {}) {
       items.push(
         { label: "在根目录新建 Markdown", icon: ICONS.newNote, run: () => openNewMarkdownModal("") },
         { label: "在根目录新建文件夹", icon: ICONS.newFolder, run: () => openNewFolderModal("") },
-        { label: "打开全库选题表 / 看板", icon: ICONS.open, run: () => openBoardView("") },
         { sep: true },
         { label: "刷新目录树", icon: ICONS.refresh, run: () => refreshVaultTree() },
         ...(allDirs.length > 0 ? [{
@@ -6436,7 +6376,6 @@ export async function renderArticle(root, ctx, params = {}) {
         el("button", { type: "button", class: "btn btn-primary", onClick: () => startQuickBlankArticle({ openAiWrite: true }) }, "✨ AI 写一篇新文章"),
         el("button", { type: "button", class: "btn", onClick: () => openNewMarkdownModal(state.selectedDir || "") }, "＋ 新建 Markdown"),
         el("button", { type: "button", class: "btn", onClick: openAddVaultDialog }, "＋ 添加本地目录"),
-        el("button", { type: "button", class: "btn", onClick: () => openBoardView("") }, "📊 选题表 / 看板"),
         el("button", { type: "button", class: "btn", onClick: () => linksCtrl.openGraphModal("global") }, "🕸 关系图谱"),
         el("button", { type: "button", class: "btn", onClick: () => fileIn.click() }, "📄 导入文档")
       ),
@@ -7233,10 +7172,9 @@ export async function renderArticle(root, ctx, params = {}) {
   function renderStageMode() {
     const active = Boolean(state.editorActive);
     const isGraph = active && state.viewMode === "graph";
-    const isBoard = active && state.viewMode === "board";
     const isPreview = active && state.viewMode === "preview";
     const isAsset = active && state.viewMode === "asset";
-    const isSpatialStage = isGraph || isBoard || isPreview || isAsset;
+    const isSpatialStage = isGraph || isPreview || isAsset;
     const isFocusFs = isGraph && Boolean(state.graphFullscreen);
 
     const lite = isLiteMode();
@@ -7256,11 +7194,9 @@ export async function renderArticle(root, ctx, params = {}) {
 
     if (!active) {
       if (graphMounted) { linksCtrl.destroyWorkspaceGraph(); graphMounted = false; }
-      boardMounted = false;
       if (assetMountedPath) { clear(assetStageBox); assetMountedPath = ""; }
       openTabsBar.classList.add("hidden");
       graphStageBox.classList.add("hidden");
-      boardStageBox.classList.add("hidden");
       typesetStageBox.classList.add("hidden");
       assetStageBox.classList.add("hidden");
       scrollArea.classList.remove("hidden");
@@ -7296,7 +7232,6 @@ export async function renderArticle(root, ctx, params = {}) {
     toolsGroup.classList.toggle("hidden", !isEditor || isReviewing);
     scrollArea.classList.toggle("hidden", isSpatialStage);
     graphStageBox.classList.toggle("hidden", !isGraph);
-    boardStageBox.classList.toggle("hidden", !isBoard);
     typesetStageBox.classList.toggle("hidden", !isPreview);
     assetStageBox.classList.toggle("hidden", !isAsset);
     paperSheet.classList.toggle("hidden", !isEditor || isReviewing);
@@ -7329,15 +7264,6 @@ export async function renderArticle(root, ctx, params = {}) {
     } else if (graphMounted) {
       linksCtrl.destroyWorkspaceGraph();
       graphMounted = false;
-    }
-
-    if (isBoard) {
-      if (!boardMounted) {
-        boardMounted = true;
-        boardCtrl.render(boardStageBox);
-      }
-    } else {
-      boardMounted = false;
     }
 
     aiDrawer.classList.toggle("hidden", !drawerOpen);

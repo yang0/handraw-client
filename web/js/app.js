@@ -35,10 +35,10 @@ const VIEWS = {
 const CORE_NAV = [
   { id: "home", ico: "🏠", label: "首页", group: "create" },
   { id: "create", ico: "✨", label: "生图", group: "create" },
-  { id: "article", ico: "📰", label: "文章", plugin: "article", group: "create" },
   { id: "canvas", ico: "🧩", label: "画布", plugin: "canvas", group: "create" },
+  { id: "article", ico: "📰", label: "文章", plugin: "article", group: "create" },
   { id: "atlas", ico: "🎨", label: "画廊", group: "assets" },
-  { id: "works", ico: "🖼", label: "作品", group: "assets" },
+  { id: "works", ico: "/img/works-icon.png", label: "作品", group: "assets" },
   { id: "inspirations", ico: "💡", label: "灵感库", group: "assets" },
   { id: "plugins", ico: "🔌", label: "插件", group: "ext" },
 ];

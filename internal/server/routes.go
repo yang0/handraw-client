@@ -142,8 +142,6 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/article/vault/reveal", s.h(s.articleVaultReveal))
 	m.HandleFunc("GET /api/article/vault/links", s.h(s.articleVaultLinks))
 	m.HandleFunc("POST /api/article/vault/links/linkify", s.h(s.articleVaultLinkify))
-	m.HandleFunc("GET /api/article/vault/table", s.h(s.articleVaultTable))
-	m.HandleFunc("PATCH /api/article/vault/frontmatter", s.h(s.articleVaultPatchFrontmatter))
 
 	m.HandleFunc("POST /api/canvas/assistant", s.h(s.canvasAssistant))
 	m.HandleFunc("POST /api/canvas/architect", s.h(s.canvasArchitect))
