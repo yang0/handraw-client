@@ -10,7 +10,7 @@
 //	layouts/*.md                                     (optional: layout prompts when not inlined)
 //	images/individual/FA/FA-001.webp, images/layouts/…, images/colors/…, images/tones/…
 //
-// The loader also accepts the raw Skill checkout (E:\handraw-style) so the
+// The loader also accepts a raw Skill checkout (via HANDRAW_PACK_DIR) so the
 // client works in development before a pack is built.
 package resources
 

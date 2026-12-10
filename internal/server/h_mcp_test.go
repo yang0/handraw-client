@@ -190,7 +190,7 @@ func TestDiscoverLocalMCPServersFromCursorCodexClaude(t *testing.T) {
 	_ = os.MkdirAll(filepath.Join(home, ".codex"), 0o755)
 	_ = os.WriteFile(filepath.Join(home, ".codex", "config.toml"), []byte(`
 [mcp_servers.handraw_mark]
-command = 'E:\projectHome\handraw-mark\handraw-mark.exe'
+command = 'C:\Tools\handraw-mark\handraw-mark.exe'
 args = ["mcp"]
 `), 0o644)
 	_ = os.WriteFile(filepath.Join(home, ".claude.json"), []byte(`{

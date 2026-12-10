@@ -14,7 +14,7 @@ import (
 func skillRoot(t *testing.T) string {
 	root := os.Getenv("HANDRAW_SKILL_DIR")
 	if root == "" {
-		root = `E:\handraw-style`
+		t.Skip("HANDRAW_SKILL_DIR not set; skipping local skill golden test")
 	}
 	if _, err := os.Stat(filepath.Join(root, "skills", "handdraw-style-prompter", "references", "styles.json")); err != nil {
 		t.Skip("skill checkout not available")

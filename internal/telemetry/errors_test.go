@@ -22,15 +22,20 @@ func TestSanitizeErrorTextAndStack(t *testing.T) {
 
 	stack := "goroutine 1 [running]:\n" +
 		"github.com/yang0/handraw-client/internal/server.(*Server).h.func1()\n" +
-		"\tE:/projectHome/handraw-client/internal/server/server.go:350 +0x123\n" +
+		"\tD:/workspace/handraw-client/internal/server/server.go:350 +0x123\n" +
 		"net/http.HandlerFunc.ServeHTTP(...)\n" +
 		"\t/Users/bob/sdk/go/src/net/http/server.go:2220\n"
 	sanStack := SanitizeStack(stack)
-	if strings.Contains(sanStack, "bob") || strings.Contains(sanStack, "E:/projectHome/") {
+	if strings.Contains(sanStack, "bob") || strings.Contains(sanStack, "D:/workspace/") {
 		t.Fatalf("SanitizeStack leaked local path: %q", sanStack)
 	}
 	if !strings.Contains(sanStack, "handraw-client/internal/server/server.go:350") {
 		t.Fatalf("SanitizeStack lost project frame: %q", sanStack)
+	}
+
+	lanErr := SanitizeErrorText("read tcp4 192.168.1.22:59541->185.199.110.133:443: read: operation timed out")
+	if strings.Contains(lanErr, "192.168.1.22") || !strings.Contains(lanErr, "<LAN_IP>:59541") {
+		t.Fatalf("SanitizeErrorText failed to redact LAN IPv4: %q", lanErr)
 	}
 }
 
@@ -79,7 +84,7 @@ func TestReportErrorDedupRateLimitAndCrashReplay(t *testing.T) {
 
 	// Previous crash log replay reports once and removes the file.
 	crashFile := filepath.Join(t.TempDir(), "crash-last.log")
-	crashDump := "panic: runtime error: invalid memory address or nil pointer dereference\n\ngoroutine 9 [running]:\nE:/projectHome/handraw-client/internal/updater/auto.go:99\n"
+	crashDump := "panic: runtime error: invalid memory address or nil pointer dereference\n\ngoroutine 9 [running]:\nD:/workspace/handraw-client/internal/updater/auto.go:99\n"
 	if err := os.WriteFile(crashFile, []byte(crashDump), 0o600); err != nil {
 		t.Fatal(err)
 	}

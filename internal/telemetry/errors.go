@@ -110,6 +110,7 @@ var (
 	reQuerySecret  = regexp.MustCompile(`(\?[^\s"']+)`)
 	reEmail        = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
 	reCNPhone      = regexp.MustCompile(`\b1[3-9]\d{9}\b`)
+	rePrivateIPv4  = regexp.MustCompile(`\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|169\.254\.\d{1,3}\.\d{1,3})\b`)
 	reHexNum       = regexp.MustCompile(`0x[0-9a-fA-F]+`)
 	reUUID         = regexp.MustCompile(`\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b`)
 	reLongDigits   = regexp.MustCompile(`\b\d{5,}\b`)
@@ -139,6 +140,7 @@ func SanitizeErrorText(raw string) string {
 	s = reUnixUserPath.ReplaceAllString(s, `${1}<USER>`)
 	s = reEmail.ReplaceAllString(s, `<EMAIL>`)
 	s = reCNPhone.ReplaceAllString(s, `<PHONE>`)
+	s = rePrivateIPv4.ReplaceAllString(s, `<LAN_IP>`)
 	s = strings.TrimSpace(reSpaces.ReplaceAllString(s, " "))
 	return s
 }

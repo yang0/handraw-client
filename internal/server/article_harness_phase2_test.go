@@ -295,7 +295,7 @@ func TestArticleHarnessDSMLVariantsAndHopLimitLeakGuard(t *testing.T) {
 	// 1. Spaced double-bar DSML variant observed from DeepSeek v4.1 gateway (#443).
 	rawSpacedDSML := `< | | DSML | | calls>
 < | | DSML | | invoke name="run_command">
-< | | DSML | | parameter name="command" string="true">Get-ChildItem -Path 'E:\projectHome\handraw-client'</ | | DSML | | parameter>
+< | | DSML | | parameter name="command" string="true">Get-ChildItem -Path 'C:\workspace\demo-project'</ | | DSML | | parameter>
 </ | | DSML | | invoke>
 </ | | DSML | | calls>`
 	calls := parseHarnessToolCalls(rawSpacedDSML)

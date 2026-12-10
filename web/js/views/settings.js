@@ -1818,7 +1818,7 @@ export async function renderSettings(root, ctx, params = {}) {
       el("option", { value: "http" }, "http（Streamable HTTP 远程/本地接口）")
     );
     transSel.value = existing?.transport === "http" ? "http" : "stdio";
-    const cmdIn = el("input", { class: "input mono", value: existing?.command || "", placeholder: "例如 E:\\projectHome\\handraw-mark\\handraw-mark.exe" });
+    const cmdIn = el("input", { class: "input mono", value: existing?.command || "", placeholder: "例如 handraw-mark 或 C:\\Tools\\handraw-mark\\handraw-mark.exe" });
     const argsIn = el("input", { class: "input mono", value: Array.isArray(existing?.args) ? existing.args.join(" ") : "", placeholder: "空格分隔参数，例如 mcp" });
     const envIn = el("textarea", { class: "textarea mono", rows: "2", placeholder: '可选环境变量 JSON，例如 {"API_KEY":"xxx"}' });
     envIn.value = existing?.env && Object.keys(existing.env).length ? JSON.stringify(existing.env, null, 2) : "";
@@ -1901,7 +1901,7 @@ export async function renderSettings(root, ctx, params = {}) {
     const area = el("textarea", {
       class: "textarea mono",
       rows: "9",
-      placeholder: '{\n  "mcpServers": {\n    "handraw-mark": {\n      "command": "E:\\\\projectHome\\\\handraw-mark\\\\handraw-mark.exe",\n      "args": ["mcp"]\n    }\n  }\n}',
+      placeholder: '{\n  "mcpServers": {\n    "handraw-mark": {\n      "command": "handraw-mark",\n      "args": ["mcp"]\n    }\n  }\n}',
     });
     const importBtn = el("button", {
       type: "button",

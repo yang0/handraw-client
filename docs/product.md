@@ -2,7 +2,7 @@
 
 > 状态：草案，v0.4 已纳入 2026-11-17 的全部决策（见第 9 节）。日期：2026-11-17。
 > 竞品调研见 [research.md](research.md)。
-> 关联项目：Skill 仓库 `E:\handraw-style`（https://github.com/yang0/handraw-style），网站仓库 `E:\projectHome\handraw-web`（https://handraw-style.com）。
+> 关联项目：Skill 仓库（https://github.com/yang0/handraw-style），官网（https://handraw-style.com）。
 > 本文定义产品、交互和接口边界，不表示功能已经实现。
 
 ---
