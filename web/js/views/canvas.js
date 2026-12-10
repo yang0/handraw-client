@@ -1777,14 +1777,12 @@ export async function renderCanvas(host, ctx, params = {}) {
             try {
               await api("DELETE", `/api/docs/canvas/${encodeURIComponent(docItem.id)}`);
               docs = docs.filter((x) => x.id !== docItem.id);
-              if (state.docId === docItem.id) {
-                state.docId = "";
-                state.executed = false;
-                state.dirty = true;
-                updateStatusAndSummaries();
+              const deletedCurrent = state.docId === docItem.id;
+              closeModal();
+              if (deletedCurrent) {
+                newCanvas();
               }
               syncRecentBtnLabel();
-              closeModal();
               renderRecentMenu();
               toast(`已删除画布「${name}」`);
             } catch (err) {
