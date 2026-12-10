@@ -152,6 +152,10 @@ export async function renderArticle(root, ctx, params = {}) {
   if (!Array.isArray(state.recommendedStyleDetails)) state.recommendedStyleDetails = [];
   if (!state.viewMode || state.viewMode === "editor" || state.viewMode === "source" || state.viewMode === "edgeless" || state.viewMode === "board") state.viewMode = "live";
   if (state.rightDrawerTab === "obsidian") state.rightDrawerTab = "ai";
+  if (state.editorActive && state.viewMode === "preview") {
+    state.rightDrawerTab = "ai";
+    state.aiDrawerOpen = true;
+  }
   if (state.treeFocus !== "dir" && state.treeFocus !== "file") {
     state.treeFocus = (state.activeFile || state.activeAsset) ? "file" : (state.selectedDir ? "dir" : "");
   }
@@ -545,12 +549,7 @@ export async function renderArticle(root, ctx, params = {}) {
     type: "button",
     class: "ic-article-seg-btn",
     title: "公众号桌面 / 手机成品排版预览",
-    onClick: () => {
-      state.viewMode = "preview";
-      state.graphFullscreen = false;
-      renderStageMode();
-      session.persist();
-    },
+    onClick: () => enterPreviewMode(),
   }, "排版");
   const graphSwitchBtn = el("button", {
     type: "button",
@@ -7118,6 +7117,16 @@ export async function renderArticle(root, ctx, params = {}) {
     typesetCtrl.renderAiPanel(typesetAiPaneBody);
   }
 
+  /** Enter typesetting preview mode and expand the AI typesetting assistant drawer by default (#455). */
+  function enterPreviewMode() {
+    state.viewMode = "preview";
+    state.graphFullscreen = false;
+    state.rightDrawerTab = "ai";
+    state.aiDrawerOpen = true;
+    renderStageMode();
+    session.persist();
+  }
+
   function renderStageMode() {
     const active = Boolean(state.editorActive);
     const isGraph = active && state.viewMode === "graph";
@@ -7361,12 +7370,7 @@ export async function renderArticle(root, ctx, params = {}) {
           renderPreviewStage();
         }
       },
-      onOpenTypeset: () => {
-        state.viewMode = "preview";
-        renderStageMode();
-        renderPreviewStage();
-        session.persist();
-      },
+      onOpenTypeset: () => enterPreviewMode(),
     });
   }
 
