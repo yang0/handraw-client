@@ -959,7 +959,8 @@ export async function renderCreate(root, ctx, params = {}) {
     },
     onXhsAnchorChange: (enabled) => {
       writeCoverAnchorPref(enabled);
-      renderPlanStrip();
+      if (!currentTurn()) renderOutput();
+      else renderPlanStrip();
       session.persist();
     },
     onChange: () => {
@@ -1012,6 +1013,7 @@ export async function renderCreate(root, ctx, params = {}) {
   const gridBox = el("div", { class: "sc-grid-view hidden" });
   const thumbRail = el("div", { class: "sc-thumb-rail hidden", role: "group", "aria-label": "画面缩略图列表" });
   const xhsCopyDock = el("div", { class: "sc-xhs-copy-dock hidden", "aria-label": "小红书成套文案与发布工作区" });
+  const batchActionBar = el("div", { class: "sc-batch-dock hidden", role: "region", "aria-label": "批量生成与套图操作栏" });
 
   const outputScroll = el("div", { class: "make-image-output-scroll" },
     forkBanner,
@@ -1487,6 +1489,7 @@ export async function renderCreate(root, ctx, params = {}) {
 
   const conversation = el("section", { class: "make-image-conversation", "aria-label": "画面输出与对话输入" },
     outputScroll,
+    batchActionBar,
     controls.activeParamsBar,
     composer
   );
@@ -1733,93 +1736,96 @@ export async function renderCreate(root, ctx, params = {}) {
     turnBar.append(pillsWrap, newChatBtn);
   }
 
-  function renderPlanStrip() {
-    clear(planStrip);
+  function renderBatchActionBar() {
+    clear(batchActionBar);
     const turn = currentTurn();
-    if (!turn || isPlanning) {
-      planStrip.classList.add("hidden");
+    const items = turn?.items || [];
+    const total = items.length;
+    if (!turn || isPlanning || total <= 1) {
+      batchActionBar.classList.add("hidden");
       return;
     }
-    planStrip.classList.remove("hidden");
+    batchActionBar.classList.remove("hidden");
 
-    const items = turn.items || [];
-    const total = items.length;
-    const isMulti = total > 1;
     const doneItems = items.filter((it) => it.status === "done" && it.path);
     const running = turnHasRunning(turn);
     const pendingItems = items.filter((it) => it.status === "idle" || it.status === "failed" || it.status === "canceled");
+    const failedCount = items.filter((it) => it.status === "failed").length;
+    const progressPct = total > 0 ? Math.round((doneItems.length / total) * 100) : 0;
+    const allDone = doneItems.length === total && total > 0;
 
-    const actions = el("div", { class: "sc-plan-actions" });
+    const leftGroup = el("div", { class: "sc-batch-dock-left" });
 
-    if (isMulti) {
-      if (!turn.directPrompt) {
-        const anchorOn = state.coverVisualAnchor !== false;
-        actions.appendChild(el("button", {
-          type: "button",
-          class: "btn btn-sm" + (anchorOn ? " is-active" : ""),
-          "data-cover-anchor-toggle": "1",
-          "aria-pressed": String(anchorOn),
-          style: anchorOn ? { borderColor: "var(--accent)", color: "var(--accent)", background: "var(--accent-soft)" } : undefined,
-          title: "开启后先渲染 P1 封面成片，再将 P1 实图作为版式与画风锚点自动驱动 P2..Pn，大幅减少套图跨页跑偏",
-          onClick: () => {
-            state.coverVisualAnchor = !anchorOn;
-            writeCoverAnchorPref(state.coverVisualAnchor);
-            renderPlanStrip();
-            session.persist();
-            toast(state.coverVisualAnchor ? "已开启首图视觉锚定（先出封面再锚定内页）" : "已关闭首图视觉锚定（全套并发生成）");
-          },
-        }, anchorOn ? "🔗 首图锚定: 开" : "🔗 首图锚定: 关"));
-      }
-      actions.appendChild(el("div", { class: "sc-view-toggle", role: "group", "aria-label": "浏览视图" },
-        el("button", {
-          type: "button",
-          class: "sc-view-toggle-btn" + (state.viewMode !== "grid" ? " is-active" : ""),
-          onClick: () => {
-            state.viewMode = "focused";
-            lastStageRenderKey = "";
-            renderOutput();
-            session.persist();
-          },
-        }, "单张大图"),
-        el("button", {
-          type: "button",
-          class: "sc-view-toggle-btn" + (state.viewMode === "grid" ? " is-active" : ""),
-          onClick: () => {
-            state.viewMode = "grid";
-            renderOutput();
-            session.persist();
-          },
-        }, "网格总览")
+    // Compact progress indicator
+    const statusText = running
+      ? `绘制中 ${doneItems.length}/${total}`
+      : (allDone
+          ? `全部成片 ${total}/${total}`
+          : (failedCount > 0 ? `已成片 ${doneItems.length}/${total} · ${failedCount} 失败` : `已成片 ${doneItems.length}/${total}`));
+    leftGroup.appendChild(el("div", { class: "sc-batch-progress" + (allDone ? " is-done" : (running ? " is-running" : "")) },
+      running
+        ? el("span", { class: "dot-pulse", "aria-hidden": "true" })
+        : el("span", { class: "sc-batch-status-dot", "aria-hidden": "true" }, allDone ? "✓" : ""),
+      el("span", { class: "sc-batch-progress-text" }, statusText),
+      el("span", { class: "sc-batch-meter", "aria-hidden": "true" },
+        el("span", { class: "sc-batch-meter-fill", style: { width: `${progressPct}%` } })
+      )
+    ));
+
+    if (!turn.directPrompt) {
+      const anchorOn = state.coverVisualAnchor !== false;
+      leftGroup.appendChild(el("button", {
+        type: "button",
+        class: "sc-batch-pill" + (anchorOn ? " is-active" : ""),
+        "data-cover-anchor-toggle": "1",
+        "aria-pressed": String(anchorOn),
+        title: "开启后先渲染 P1 封面成片，再将 P1 实图作为版式与画风锚点自动驱动 P2..Pn，大幅减少套图跨页跑偏",
+        onClick: () => {
+          state.coverVisualAnchor = !anchorOn;
+          writeCoverAnchorPref(state.coverVisualAnchor);
+          controls.sync();
+          renderBatchActionBar();
+          session.persist();
+          toast(state.coverVisualAnchor ? "已开启首图视觉锚定（先出封面再锚定内页）" : "已关闭首图视觉锚定（全套并发生成）");
+        },
+      },
+        el("span", { class: "sc-batch-pill-dot", "aria-hidden": "true" }),
+        anchorOn ? "首图锚定 · 开" : "首图锚定 · 关"
       ));
     }
 
     if (doneItems.length >= 2) {
       const exportRunId = doneItems.find((it) => it.runId)?.runId || turn.runIds?.[turn.runIds.length - 1];
       if (exportRunId) {
-        actions.appendChild(el("button", {
-          type: "button",
-          class: "btn btn-sm",
-          onClick: () => exportTurnRun(exportRunId, "zip"),
-        }, "📦 导出 ZIP"));
-        actions.appendChild(el("button", {
-          type: "button",
-          class: "btn btn-sm",
-          onClick: () => exportTurnRun(exportRunId, "xiaohongshu"),
-        }, "📕 小红书 3:4"));
+        leftGroup.appendChild(el("div", { class: "sc-batch-export-group" },
+          el("button", {
+            type: "button",
+            class: "btn btn-sm sc-batch-util-btn",
+            title: "打包下载全部已生成图片",
+            onClick: () => exportTurnRun(exportRunId, "zip"),
+          }, "📦 导出 ZIP"),
+          el("button", {
+            type: "button",
+            class: "btn btn-sm sc-batch-util-btn",
+            title: "导出适配小红书 3:4 规格的成套图片包",
+            onClick: () => exportTurnRun(exportRunId, "xiaohongshu"),
+          }, "📕 小红书 3:4")
+        ));
       }
     }
 
+    const rightGroup = el("div", { class: "sc-batch-dock-right" });
     if (running) {
-      actions.appendChild(el("button", {
+      rightGroup.appendChild(el("button", {
         type: "button",
-        class: "btn btn-sm",
+        class: "btn btn-sm sc-batch-stop-btn",
         onClick: () => cancelTurnRunning(turn),
-      }, "停止生成"));
+      }, "⏹ 停止生成"));
     } else if (pendingItems.length > 0) {
-      if (isMulti && pendingItems.length === total && items[0]) {
-        actions.appendChild(el("button", {
+      if (pendingItems.length === total && items[0]) {
+        rightGroup.appendChild(el("button", {
           type: "button",
-          class: "btn btn-sm",
+          class: "btn btn-sm sc-batch-secondary-btn",
           title: "先只生成第 1 张作为样片确认画风效果，满意后再批量生成其余分镜",
           onClick: () => {
             state.selectedItemIndex = 0;
@@ -1831,124 +1837,178 @@ export async function renderCreate(root, ctx, params = {}) {
         }, "🧪 先试第 1 张样片"));
       }
       const costHint = formatBatchCostLabel(pendingItems.length);
-      actions.appendChild(el("button", {
+      rightGroup.appendChild(el("button", {
         type: "button",
-        class: "btn btn-sm btn-primary",
+        class: "btn btn-sm btn-primary sc-batch-primary-btn",
         onClick: () => generateTurnItems(turn, pendingItems, false),
-      }, pendingItems.length === total
-        ? `🚀 确认生成全部 ${total} 张（${costHint}）`
-        : `继续生成剩余 ${pendingItems.length} 张（${costHint}）`));
+      },
+        el("span", null, pendingItems.length === total
+          ? `🚀 批量生成全部 ${total} 张`
+          : `🚀 继续生成剩余 ${pendingItems.length} 张`),
+        el("span", { class: "sc-batch-cost" }, costHint)
+      ));
     } else if (total > 0) {
+      rightGroup.appendChild(el("button", {
+        type: "button",
+        class: "btn btn-sm sc-batch-secondary-btn",
+        onClick: () => generateTurnItems(turn, items, false),
+      }, `🔄 全部重绘`));
+      if (!turn.directPrompt) {
+        if (!turn.xhsCopy) {
+          rightGroup.appendChild(el("button", {
+            type: "button",
+            class: "btn btn-sm btn-primary sc-batch-primary-btn",
+            disabled: isGeneratingXhsCopy,
+            onClick: () => {
+              xhsCopyDock.scrollIntoView({ behavior: "smooth", block: "nearest" });
+              ensureTurnXhsCopy(turn, { force: true });
+            },
+          }, isGeneratingXhsCopy ? "✨ 正在生成文案…" : "✨ 生成小红书文案"));
+        } else {
+          rightGroup.appendChild(el("button", {
+            type: "button",
+            class: "btn btn-sm btn-primary sc-batch-primary-btn",
+            onClick: () => publishTurnToXhsDraft(turn),
+          }, "🚀 发小红书草稿箱"));
+        }
+      }
+    }
+
+    batchActionBar.append(leftGroup, rightGroup);
+  }
+
+  function renderPlanStrip() {
+    clear(planStrip);
+    const turn = currentTurn();
+    if (!turn || isPlanning) {
+      planStrip.classList.add("hidden");
+      renderBatchActionBar();
+      return;
+    }
+    planStrip.classList.remove("hidden");
+
+    const items = turn.items || [];
+    const total = items.length;
+    const isMulti = total > 1;
+    const doneItems = items.filter((it) => it.status === "done" && it.path);
+    const running = turnHasRunning(turn);
+    const isDirectTurn = Boolean(turn.directPrompt);
+    const isXhsTurn = !isDirectTurn && isMulti && Boolean(state.xhsSuite || turn.source === "xhs_suite" || turn.xhsCopy);
+
+    const actions = el("div", { class: "sc-plan-actions" });
+    if (isMulti) {
+      actions.appendChild(el("div", { class: "sc-view-toggle", role: "group", "aria-label": "浏览视图" },
+        el("button", {
+          type: "button",
+          class: "sc-view-toggle-btn" + (state.viewMode === "grid" ? " is-active" : ""),
+          onClick: () => {
+            state.viewMode = "grid";
+            renderOutput();
+            session.persist();
+          },
+        }, "⊞ 网格总览"),
+        el("button", {
+          type: "button",
+          class: "sc-view-toggle-btn" + (state.viewMode !== "grid" ? " is-active" : ""),
+          onClick: () => {
+            state.viewMode = "focused";
+            lastStageRenderKey = "";
+            renderOutput();
+            session.persist();
+          },
+        }, "▣ 单张大图")
+      ));
+    } else if (running) {
       actions.appendChild(el("button", {
         type: "button",
         class: "btn btn-sm",
-        onClick: () => generateTurnItems(turn, items, false),
-      }, isMulti ? `重新生成全部 ${total} 张` : "重新生成"));
+        onClick: () => cancelTurnRunning(turn),
+      }, "停止生成"));
     }
 
     const common = turn.common || {};
-    const isDirectTurn = Boolean(turn.directPrompt);
     const effStyle1 = state.style || common.style1 || "";
     const effStyle2 = state.style ? (state.fusion ? (state.style2 || "") : "") : (common.style2 || "");
     const styleObj = !isDirectTurn && effStyle1 ? styles.find((s) => s.number === effStyle1) : null;
     const styleLabel = !isDirectTurn && effStyle1
       ? `${effStyle1} ${(!state.style ? common.style1Name : "") || (styleObj ? resourceName(styleObj) : "")}`.trim()
       : "";
-    const styleBadge = (() => {
-      if (!styleLabel) return null;
+    // Only surface AI-recommended style lock chip in header when user hasn't locked a style in left sidebar
+    const recStyleBadge = (() => {
+      if (!styleLabel || state.style) return null;
       const fullLabel = styleLabel + (effStyle2 ? ` + ${effStyle2}` : "");
       const thumbNode = styleObj?.image
         ? el("img", { src: packImg(styleObj.image, 120), alt: "", class: "sc-plan-style-thumb" })
         : null;
-      if (!state.style) {
-        return el("button", {
-          type: "button",
-          class: "badge sc-plan-style-badge",
-          style: { cursor: "pointer", border: "1px dashed var(--line)" },
-          title: "当前为 AI 按内容自动推荐的画风；点击可锁定到左侧沿用",
-          onClick: () => {
-            state.style = common.style1;
-            state.style2 = common.style2 || "";
-            state.fusion = Boolean(state.style2);
-            syncLeftControls();
-            renderAll();
-            session.persist();
-            toast(`已锁定画风「${fullLabel}」到左侧`);
-          },
-        }, thumbNode, el("span", null, `✨ 画风：${fullLabel} · 锁定`));
-      }
-      return el("span", { class: "badge sc-plan-style-badge" }, thumbNode, el("span", null, `🎨 画风：${fullLabel}`));
+      return el("button", {
+        type: "button",
+        class: "badge sc-plan-style-badge sc-plan-rec-btn",
+        title: "当前为 AI 按内容自动推荐的画风；点击可锁定到左侧沿用",
+        onClick: () => {
+          state.style = common.style1;
+          state.style2 = common.style2 || "";
+          state.fusion = Boolean(state.style2);
+          syncLeftControls();
+          renderAll();
+          session.persist();
+          toast(`已锁定画风「${fullLabel}」到左侧`);
+        },
+      }, thumbNode, el("span", null, `✨ AI 推荐画风：${fullLabel} · 锁定`));
     })();
 
     const effMode = state.mode || common.mode || "graphic-text";
     const layoutBadge = (() => {
-      if (isDirectTurn) return null;
-      if (state.layout) {
-        return el("span", { class: "badge", title: "已锁定左侧全局图型，所有未单独指定的分页均使用该图型" }, `📐 图型：${formatLayoutLabel(state.layout)}`);
-      }
-      if (effMode === "pure-image") return null;
+      if (isDirectTurn || state.layout || effMode === "pure-image") return null;
       const uniqueIds = [];
       for (const it of items) {
         const lid = effectiveItemLayoutId(it);
         if (lid && !uniqueIds.includes(lid)) uniqueIds.push(lid);
       }
-      if (!uniqueIds.length) {
-        return el("span", { class: "badge" }, "📐 图型：自由构图");
-      }
+      if (!uniqueIds.length) return null;
       const summary = uniqueIds.slice(0, 2).map((id) => formatLayoutLabel(id)).join(" / ") + (uniqueIds.length > 2 ? ` 等 ${uniqueIds.length} 种` : "");
-      return el("span", { class: "badge", title: "AI 已按每页定位搭配图型，可在下方每张分镜卡片中单独调整，或在左侧选择全局图型统一覆盖" }, `📐 图型：${summary}`);
+      return el("span", { class: "badge", title: "AI 已按每页定位搭配图型，可在下方每张分镜卡片中单独调整，或在左侧选择全局图型统一覆盖" }, `📐 分页图型：${summary}`);
     })();
 
-    const colorBadge = (() => {
-      if (isDirectTurn) return null;
-      if (!isColorEnabled()) {
-        return el("span", { class: "badge" }, "🎨 主题色：已关闭");
-      }
-      const effColorId = state.color || (common.colors?.[0] || "");
+    const recColorBadge = (() => {
+      if (isDirectTurn || !isColorEnabled() || state.color) return null;
+      const effColorId = common.colors?.[0] || "";
       if (!effColorId) return null;
       const cObj = colors.find((c) => resourceId(c) === effColorId);
       const cName = cObj ? `${effColorId} ${resourceName(cObj)}` : (common.colorNames?.[0] ? `${effColorId} ${common.colorNames[0]}` : effColorId);
-      if (!state.color) {
-        return el("button", {
-          type: "button",
-          class: "badge",
-          style: { cursor: "pointer", border: "1px dashed var(--line)" },
-          title: "当前为 AI 推荐主题色；点击锁定到左侧",
-          onClick: () => {
-            state.color = effColorId;
-            syncLeftControls();
-            renderAll();
-            session.persist();
-            toast(`已锁定主题色「${cName}」到左侧`);
-          },
-        }, `🎨 主题色：${cName} · 锁定`);
-      }
-      return el("span", { class: "badge" }, `🎨 主题色：${cName}`);
+      return el("button", {
+        type: "button",
+        class: "badge sc-plan-rec-btn",
+        title: "当前为 AI 推荐主题色；点击锁定到左侧",
+        onClick: () => {
+          state.color = effColorId;
+          syncLeftControls();
+          renderAll();
+          session.persist();
+          toast(`已锁定主题色「${cName}」到左侧`);
+        },
+      }, `🎨 推荐色：${cName} · 锁定`);
     })();
 
-    const meta = isDirectTurn
-      ? el("div", { class: "sc-meta-chips" },
-          el("span", { class: "badge badge-accent" }, isMulti ? `⚡ 提示词直出 · ${doneItems.length}/${total} 张` : "⚡ 提示词直出"),
-          el("span", { class: "badge" }, common.ratio || state.ratio || "3:4"),
-          el("span", { class: "badge" }, "未调用手绘 Skill")
-        )
-      : el("div", { class: "sc-meta-chips" },
-          el("span", { class: "badge badge-accent" }, isMulti ? `多图 · ${doneItems.length}/${total} 张` : "单图方案"),
-          styleBadge,
-          layoutBadge,
-          colorBadge,
-          el("span", { class: "badge" }, MODE_LABELS[effMode] || "图文"),
-          el("span", { class: "badge" }, state.ratio || common.ratio || "3:4"),
-          turn.source ? el("span", { class: "badge" }, SOURCE_LABELS[turn.source] || turn.source) : null
-        );
+    const leadBadgeText = isDirectTurn
+      ? (isMulti ? `⚡ 提示词直出 · ${doneItems.length}/${total}` : "⚡ 提示词直出")
+      : (isXhsTurn
+          ? `📕 小红书套图 · ${total} 页`
+          : (isMulti ? `✦ 多图分镜 · ${total} 张` : "✦ 单图方案"));
+
+    const optionalChips = [recStyleBadge, layoutBadge, recColorBadge].filter(Boolean);
 
     planStrip.append(
       el("div", { class: "sc-plan-top" },
-        el("p", { class: "sc-plan-reply" }, turn.reply || turn.userMessage || ""),
-        actions
+        el("div", { class: "sc-plan-lead" },
+          el("span", { class: "badge badge-accent sc-plan-kind-pill" }, leadBadgeText),
+          el("p", { class: "sc-plan-reply" }, turn.reply || turn.userMessage || "")
+        ),
+        actions.childNodes.length ? actions : null
       ),
-      meta
+      optionalChips.length ? el("div", { class: "sc-meta-chips" }, ...optionalChips) : null
     );
+
+    renderBatchActionBar();
   }
 
   function renderEmptyOrThinking() {
@@ -1956,6 +2016,7 @@ export async function renderCreate(root, ctx, params = {}) {
     gridBox.classList.add("hidden");
     thumbRail.classList.add("hidden");
     xhsCopyDock.classList.add("hidden");
+    batchActionBar.classList.add("hidden");
     lastStageRenderKey = "";
 
     if (isPlanning) {
@@ -2016,16 +2077,69 @@ export async function renderCreate(root, ctx, params = {}) {
 
     if (isXhs) {
       const pageCnt = Math.max(2, Math.min(12, Number(state.xhsPageCount) || 4));
-      stageBox.appendChild(el("div", { class: "sc-empty-state" },
-        el("div", { class: "sc-empty-icon", "aria-hidden": "true" }, "📕"),
-        el("h2", { class: "sc-empty-title" }, `小红书 ${pageCnt} 页成套图文工作台`),
-        el("p", { class: "muted sc-empty-desc" },
-          "输入一句话选题（或点左下角 + 挂载产品实拍图），AI 先拆解「封面 · 干货内页 · 总结收藏卡」大纲供你逐页微调，再以首图成片锚定出图。"
+      const anchorOn = state.coverVisualAnchor !== false;
+      const pageChoices = [
+        { val: 4, label: "4 页" },
+        { val: 6, label: "6 页" },
+        { val: 8, label: "8 页" },
+        { val: 9, label: "9 宫格" },
+      ];
+      stageBox.appendChild(el("div", { class: "sc-empty-state is-xhs" },
+        el("div", { class: "sc-xhs-hero-head" },
+          el("div", { class: "sc-empty-icon is-xhs", "aria-hidden": "true" }, "📕"),
+          el("div", { class: "sc-xhs-hero-copy" },
+            el("div", { class: "sc-xhs-hero-kicker" }, "小红书成套图文工作台"),
+            el("h2", { class: "sc-empty-title" }, `一句话规划 ${pageCnt} 页爆款套图`),
+            el("p", { class: "muted sc-empty-desc" },
+              "输入选题或左下角 + 挂载参考图，AI 自动拆解「封面 · 干货内页 · 总结收藏卡」分镜大纲，逐页微调后直接在底部一键批量出图与配文案。"
+            )
+          )
         ),
-        el("div", { class: "row", style: { justifyContent: "center", gap: "6px", flexWrap: "wrap" } },
-          el("span", { class: "badge badge-accent" }, `① ${pageCnt} 页分镜大纲`),
-          el("span", { class: "badge badge-accent" }, state.coverVisualAnchor !== false ? "② 🔗 首图视觉锚定" : "② 并发渲染"),
-          el("span", { class: "badge" }, `${state.ratio} · ${state.resolution.toUpperCase()} · 预计 ${formatBatchCostLabel(pageCnt)}`)
+        el("div", { class: "sc-xhs-quick-setup", role: "group", "aria-label": "套图快捷配置" },
+          el("div", { class: "sc-xhs-setup-group" },
+            el("span", { class: "sc-xhs-setup-label" }, "套图页数"),
+            el("div", { class: "sc-xhs-page-pills" },
+              ...pageChoices.map((opt) => el("button", {
+                type: "button",
+                class: "sc-xhs-page-pill" + (pageCnt === opt.val ? " is-active" : ""),
+                "aria-pressed": String(pageCnt === opt.val),
+                onClick: () => {
+                  state.xhsPageCount = opt.val;
+                  controls.sync();
+                  renderEmptyOrThinking();
+                  syncComposerState();
+                  session.persist();
+                },
+              }, opt.label))
+            )
+          ),
+          el("span", { class: "sc-xhs-setup-sep", "aria-hidden": "true" }),
+          el("button", {
+            type: "button",
+            class: "sc-batch-pill" + (anchorOn ? " is-active" : ""),
+            "data-cover-anchor-toggle": "1",
+            "aria-pressed": String(anchorOn),
+            title: "开启后先渲染 P1 封面成片，再将 P1 实图作为视觉锚点自动驱动 P2..Pn，跨页画风更稳",
+            onClick: () => {
+              state.coverVisualAnchor = !anchorOn;
+              writeCoverAnchorPref(state.coverVisualAnchor);
+              controls.sync();
+              renderEmptyOrThinking();
+              session.persist();
+              toast(state.coverVisualAnchor ? "已开启首图视觉锚定（先出封面再锚定内页）" : "已关闭首图视觉锚定（全套并发生成）");
+            },
+          },
+            el("span", { class: "sc-batch-pill-dot", "aria-hidden": "true" }),
+            anchorOn ? "首图视觉锚定 · 开" : "首图视觉锚定 · 关"
+          ),
+          el("span", { class: "sc-xhs-setup-estimate" }, `${state.ratio} · ${state.resolution.toUpperCase()} · ${formatBatchCostLabel(pageCnt)}`)
+        ),
+        el("div", { class: "sc-xhs-flow-steps", "aria-hidden": "true" },
+          el("span", { class: "sc-xhs-flow-step" }, el("em", null, "01"), " 输入选题出大纲"),
+          el("span", { class: "sc-xhs-flow-arrow" }, "→"),
+          el("span", { class: "sc-xhs-flow-step" }, el("em", null, "02"), " 逐页微调与拖拽排序"),
+          el("span", { class: "sc-xhs-flow-arrow" }, "→"),
+          el("span", { class: "sc-xhs-flow-step" }, el("em", null, "03"), " 底部一键出图 & 发草稿箱")
         ),
         exampleWrap
       ));
@@ -2289,27 +2403,42 @@ export async function renderCreate(root, ctx, params = {}) {
       const isSelected = idx === state.selectedItemIndex;
       const waitingCoverAnchor = Boolean(turn._autoChainRest && idx > 0 && item.status === "idle");
 
-      const thumbNode = item.status === "done" && item.path
-        ? bindLocalImgFallback(el("img", {
-            src: localImg(item.thumb || item.path),
-            alt: item.title || `图 ${idx + 1}`,
-            class: "sc-grid-img",
+      const isDoneImg = item.status === "done" && Boolean(item.path);
+      const isBusy = item.status === "queued" || item.status === "running" || waitingCoverAnchor;
+      const isFailed = item.status === "failed";
+      const mediaStateClass = isDoneImg ? "is-done" : (isBusy ? "is-busy" : (isFailed ? "is-failed" : "is-idle"));
+
+      const thumbNode = isDoneImg
+        ? el("div", {
+            class: "sc-grid-img-frame",
             onClick: () => {
               state.selectedItemIndex = idx;
               state.viewMode = "focused";
               lastStageRenderKey = "";
               renderAll();
             },
-          }), { fallbackSrc: item.thumb && item.path && item.thumb !== item.path ? localImg(item.path) : "" })
-        : el("div", { class: "sc-grid-placeholder", style: { aspectRatio: ratioToCss(item.ratio || state.ratio) } },
-            (item.status === "queued" || item.status === "running" || waitingCoverAnchor) ? el("span", { class: "dot-pulse" }) : null,
-            el("span", { class: "muted", style: { fontSize: "12px" } },
-              item.status === "running" ? "正在绘制…"
-              : item.status === "queued" ? "排队中…"
-              : waitingCoverAnchor ? "等待 P1 封面锚定…"
-              : item.status === "failed" ? "生成失败"
-              : item.status === "canceled" ? "已取消"
-              : "待生成 · 可直接编辑下方分镜"
+          },
+            bindLocalImgFallback(el("img", {
+              src: localImg(item.thumb || item.path),
+              alt: item.title || `图 ${idx + 1}`,
+              class: "sc-grid-img",
+            }), { fallbackSrc: item.thumb && item.path && item.thumb !== item.path ? localImg(item.path) : "" }),
+            el("span", { class: "sc-grid-zoom-pill", "aria-hidden": "true" }, "🔍 查看大图")
+          )
+        : el("div", { class: "sc-grid-placeholder " + mediaStateClass },
+            isBusy ? el("span", { class: "dot-pulse", "aria-hidden": "true" }) : null,
+            el("div", { class: "sc-grid-placeholder-copy" },
+              el("span", { class: "sc-grid-placeholder-title" },
+                item.status === "running" ? `正在绘制 P${idx + 1}…`
+                : item.status === "queued" ? "排队等待绘制…"
+                : waitingCoverAnchor ? "等待 P1 封面成片锚定…"
+                : isFailed ? "本页绘制失败"
+                : item.status === "canceled" ? "已取消绘制"
+                : `${item.ratio || state.ratio || "3:4"} · 待生成分镜`
+              ),
+              isFailed && item.error
+                ? el("span", { class: "sc-grid-placeholder-sub" }, maskDiagnosticText(item.error).slice(0, 64))
+                : (!isBusy && !isFailed ? el("span", { class: "sc-grid-placeholder-sub" }, "下方可直接修改画面描述与大字") : null)
             )
           );
 
@@ -2387,10 +2516,9 @@ export async function renderCreate(root, ctx, params = {}) {
       if (showDisplayCopy) {
         const copyIn = el("input", {
           type: "text",
-          class: "input",
-          style: { fontSize: "12px", padding: "5px 8px" },
+          class: "sc-grid-copy-input",
           value: item.displayCopy || "",
-          placeholder: "画面大字文案（选填，建议 ≤18 字更清晰）",
+          placeholder: "画面大字文案（选填，建议 ≤18 字）",
           "aria-label": `P${idx + 1} 画面文字`,
         });
         copyIn.addEventListener("input", () => {
@@ -2398,7 +2526,10 @@ export async function renderCreate(root, ctx, params = {}) {
           refreshDensity();
           schedulePersist();
         });
-        copyRow = copyIn;
+        copyRow = el("div", { class: "sc-grid-copy-wrap" },
+          el("span", { class: "sc-grid-copy-tag", title: "画在图片里的标题或大字文案" }, "大字"),
+          copyIn
+        );
 
         const curEffLid = effectiveItemLayoutId(item);
         const layoutSel = el("select", {
@@ -2456,32 +2587,32 @@ export async function renderCreate(root, ctx, params = {}) {
               }, "×")
             : null
         ),
-        el("div", { class: "sc-grid-media" },
-          el("span", { class: "sc-grid-badge" }, `#${idx + 1}`),
+        el("div", { class: "sc-grid-media " + mediaStateClass },
           thumbNode
         ),
         el("div", { class: "sc-grid-body" },
           subjTa,
           copyRow,
           layoutRow,
-          el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "6px", marginTop: "auto", paddingTop: "4px" } },
+          el("div", { class: "sc-grid-card-foot" },
             densityNode,
-            el("div", { class: "row", style: { gap: "6px" } },
+            el("div", { class: "sc-grid-card-btns" },
               el("button", {
                 type: "button",
-                class: "btn btn-sm",
+                class: "btn btn-sm sc-grid-foot-btn",
                 onClick: () => {
                   state.selectedItemIndex = idx;
                   state.viewMode = "focused";
                   lastStageRenderKey = "";
                   renderAll();
                 },
-              }, "查看"),
+              }, "大图"),
               el("button", {
                 type: "button",
-                class: "btn btn-sm",
+                class: "btn btn-sm sc-grid-foot-btn" + (isFailed ? " is-retry" : (!isDoneImg && idx === 0 ? " is-cover-try" : "")),
+                disabled: isBusy,
                 onClick: () => generateTurnItems(turn, [item], false),
-              }, item.status === "done" ? "重绘" : "生成")
+              }, isBusy ? "绘制中" : (isDoneImg ? "重绘" : (isFailed ? "重试" : "生成")))
             )
           )
         )
@@ -2738,25 +2869,32 @@ export async function renderCreate(root, ctx, params = {}) {
     const doneCount = (turn.items || []).filter((it) => it.status === "done" && it.path).length;
 
     if (isGeneratingXhsCopy) {
-      xhsCopyDock.appendChild(el("div", { class: "sc-xhs-dock-bar" },
-        el("div", { class: "row", style: { gap: "8px", alignItems: "center" } },
+      xhsCopyDock.appendChild(el("div", { class: "sc-xhs-dock-bar is-loading" },
+        el("div", { class: "row", style: { gap: "10px", alignItems: "center" } },
           el("span", { class: "dot-pulse" }),
-          el("strong", { style: { fontSize: "13px" } }, "📕 AI 正在结合全部配图分镜撰写小红书标题、正文与标签…")
+          el("div", { class: "col", style: { gap: "2px" } },
+            el("strong", { style: { fontSize: "13.5px" } }, "AI 正在结合全部配图分镜撰写小红书文案…"),
+            el("span", { class: "muted", style: { fontSize: "12px" } }, "同步生成 4 条爆款备选标题、种草正文与高热话题标签")
+          )
         )
       ));
+      renderBatchActionBar();
       return;
     }
 
     if (!turn.xhsCopy) {
       xhsCopyDock.appendChild(el("div", { class: "sc-xhs-dock-bar" },
-        el("div", { class: "col", style: { gap: "2px" } },
-          el("strong", { style: { fontSize: "13px" } }, "📕 单篇小红书成套文案 & 草稿直发"),
-          el("span", { class: "muted", style: { fontSize: "12px" } }, `按当前 ${turn.items.length} 页分镜一键生成 4 条备选标题、种草正文与高热话题标签`)
+        el("div", { class: "sc-xhs-dock-intro" },
+          el("span", { class: "sc-xhs-step-tag" }, "STEP 3"),
+          el("div", { class: "col", style: { gap: "2px" } },
+            el("strong", { style: { fontSize: "13.5px" } }, "小红书配套文案 & 草稿直发"),
+            el("span", { class: "muted", style: { fontSize: "12px" } }, `按当前 ${turn.items.length} 页分镜一键生成 4 条备选标题、种草正文与高热话题标签`)
+          )
         ),
-        el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap" } },
+        el("div", { class: "sc-xhs-dock-actions" },
           el("button", {
             type: "button",
-            class: "btn btn-sm btn-primary",
+            class: "btn btn-sm" + (doneCount > 0 ? " btn-primary" : ""),
             "data-xhs-gen-copy": "1",
             onClick: () => ensureTurnXhsCopy(turn, { force: true }),
           }, "✨ 生成标题·正文·标签"),
@@ -2765,31 +2903,40 @@ export async function renderCreate(root, ctx, params = {}) {
                 type: "button",
                 class: "btn btn-sm",
                 onClick: () => previewTurnXhsOnPhone(turn),
-              }, "📱 手机预览笔记")
+              }, "📱 手机预览")
             : null,
           doneCount > 0
             ? el("button", {
                 type: "button",
                 class: "btn btn-sm",
                 onClick: () => publishTurnToXhsDraft(turn),
-              }, "🚀 发小红书草稿箱")
+              }, "🚀 发草稿箱")
             : null
         )
       ));
+      renderBatchActionBar();
       return;
     }
 
     const copy = turn.xhsCopy;
     const titlesWrap = el("div", { class: "sc-xhs-titles" });
+    const titleCountNode = el("span", { class: "sc-xhs-char-count" });
+    const updateTitleCount = (val) => {
+      const len = Array.from(String(val || "").trim()).length;
+      titleCountNode.textContent = `${len} / 20 字`;
+      titleCountNode.classList.toggle("is-over", len > 20);
+    };
     const activeTitleInput = el("input", {
       type: "text",
-      class: "input",
+      class: "input sc-xhs-title-editor",
       value: copy.activeTitle || copy.titles?.[0] || "",
       placeholder: "当前选用标题（建议 ≤20 字）",
       "aria-label": "当前小红书标题",
     });
+    updateTitleCount(activeTitleInput.value);
     activeTitleInput.addEventListener("input", () => {
       copy.activeTitle = activeTitleInput.value;
+      updateTitleCount(activeTitleInput.value);
       schedulePersist();
     });
 
@@ -2801,6 +2948,7 @@ export async function renderCreate(root, ctx, params = {}) {
         onClick: () => {
           copy.activeTitle = t;
           activeTitleInput.value = t;
+          updateTitleCount(t);
           copyText(t, "已选用并复制标题");
           renderXhsCopyDock();
           session.persist();
@@ -2811,6 +2959,11 @@ export async function renderCreate(root, ctx, params = {}) {
       ));
     });
 
+    const bodyCountNode = el("span", { class: "sc-xhs-char-count" });
+    const updateBodyCount = (val) => {
+      const len = Array.from(String(val || "").trim()).length;
+      bodyCountNode.textContent = `${len} 字`;
+    };
     const bodyTa = el("textarea", {
       class: "input sc-xhs-body-ta",
       rows: "5",
@@ -2818,35 +2971,46 @@ export async function renderCreate(root, ctx, params = {}) {
       "aria-label": "小红书笔记正文",
     });
     bodyTa.value = copy.content || "";
+    updateBodyCount(bodyTa.value);
     bodyTa.addEventListener("input", () => {
       copy.content = bodyTa.value;
+      updateBodyCount(bodyTa.value);
       schedulePersist();
     });
 
+    const cleanTags = (copy.tags || [])
+      .map((tag) => String(tag || "").replace(/^[#＃]+/, "").trim())
+      .filter(Boolean);
     const tagsWrap = el("div", { class: "sc-xhs-tags" });
-    (copy.tags || []).forEach((tag) => {
-      const clean = String(tag || "").replace(/^[#＃]+/, "").trim();
-      if (!clean) return;
+    cleanTags.forEach((clean) => {
       tagsWrap.appendChild(el("button", {
         type: "button",
-        class: "btn btn-sm sc-xhs-tag-pill",
+        class: "sc-xhs-tag-pill",
         title: "点击复制标签",
         onClick: () => copyText(`#${clean}`, `已复制 #${clean}`),
       }, `#${clean}`));
     });
+    if (cleanTags.length > 1) {
+      tagsWrap.appendChild(el("button", {
+        type: "button",
+        class: "sc-xhs-tag-copy-all",
+        onClick: () => copyText(cleanTags.map((t) => `#${t}`).join(" "), "已复制全部话题标签"),
+      }, "复制全部标签"));
+    }
 
     xhsCopyDock.appendChild(el("div", { class: "sc-xhs-dock-panel" },
-      el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" } },
+      el("div", { class: "sc-xhs-panel-head" },
         el("div", { class: "row", style: { gap: "8px", alignItems: "center" } },
-          el("strong", { style: { fontSize: "13.5px" } }, "📕 单篇小红书成套文案 & 草稿直发"),
+          el("span", { class: "sc-xhs-step-tag" }, "STEP 3"),
+          el("strong", { style: { fontSize: "14px" } }, "小红书配套文案 & 草稿直发"),
           el("span", { class: "badge" }, `${doneCount}/${turn.items.length} 张已成片`)
         ),
-        el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
+        el("div", { class: "sc-xhs-dock-actions" },
           el("button", {
             type: "button",
             class: "btn btn-sm",
             onClick: () => ensureTurnXhsCopy(turn, { force: true }),
-          }, "🔄 换一批文案"),
+          }, "🔄 换一批"),
           el("button", {
             type: "button",
             class: "btn btn-sm",
@@ -2858,21 +3022,41 @@ export async function renderCreate(root, ctx, params = {}) {
             disabled: doneCount === 0,
             title: doneCount === 0 ? "请先生成至少 1 张配图" : "组装为小红书笔记并打开真机预览",
             onClick: () => previewTurnXhsOnPhone(turn),
-          }, "📱 手机真机预览"),
+          }, "📱 手机预览"),
           el("button", {
             type: "button",
             class: "btn btn-sm btn-primary",
             disabled: doneCount === 0,
             title: doneCount === 0 ? "请先生成至少 1 张配图" : "一键将成套多图+标题+正文+标签推入小红书草稿箱",
             onClick: () => publishTurnToXhsDraft(turn),
-          }, "🚀 发小红书草稿箱")
+          }, "🚀 发草稿箱")
         )
       ),
-      titlesWrap,
-      activeTitleInput,
-      bodyTa,
-      tagsWrap
+      el("div", { class: "sc-xhs-field-block" },
+        el("div", { class: "sc-xhs-field-head" },
+          el("span", { class: "sc-xhs-field-label" }, "候选标题（点击选用并复制）"),
+          titleCountNode
+        ),
+        titlesWrap,
+        activeTitleInput
+      ),
+      el("div", { class: "sc-xhs-field-block" },
+        el("div", { class: "sc-xhs-field-head" },
+          el("span", { class: "sc-xhs-field-label" }, "笔记正文"),
+          bodyCountNode
+        ),
+        bodyTa
+      ),
+      cleanTags.length
+        ? el("div", { class: "sc-xhs-field-block" },
+            el("div", { class: "sc-xhs-field-head" },
+              el("span", { class: "sc-xhs-field-label" }, "话题标签")
+            ),
+            tagsWrap
+          )
+        : null
     ));
+    renderBatchActionBar();
   }
 
   function renderOutput() {

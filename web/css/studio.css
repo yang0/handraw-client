@@ -13377,10 +13377,756 @@ dialog.modal-resource-editor .modal-body {
   .sc-color-switch-knob,
   .sc-param-chip,
   .sc-side-body-wrap::before,
-  .sc-side-scroll-top {
+  .sc-side-scroll-top,
+  .sc-batch-pill,
+  .sc-batch-meter-fill,
+  .sc-xhs-page-pill,
+  .sc-grid-card,
+  .sc-grid-zoom-pill,
+  .sc-grid-drag-handle,
+  .sc-grid-del-btn,
+  .sc-xhs-tag-pill {
     transition: none;
   }
   .sc-inline-card.is-flash {
     animation: none;
+  }
+}
+
+/* ============================================================================
+ * Xiaohongshu Suite & Multi-Image UX / Visual Overhaul (#458)
+ * ============================================================================ */
+
+/* Slimmer, calmer top plan summary header */
+.sc-plan-strip {
+  gap: 7px;
+  padding: 9px 13px;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+.sc-plan-top {
+  align-items: center;
+  gap: 10px;
+}
+.sc-plan-lead {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex: 1 1 260px;
+  min-width: 0;
+}
+.sc-plan-kind-pill {
+  flex-shrink: 0;
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 3px 9px;
+  border-radius: 999px;
+}
+.sc-plan-reply {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.48;
+  color: var(--ink);
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.sc-plan-rec-btn {
+  cursor: pointer;
+  border: 1px dashed var(--line);
+  background: var(--paper);
+  transition: border-color 0.14s ease, color 0.14s ease, background-color 0.14s ease;
+}
+.sc-plan-rec-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.sc-view-toggle {
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  gap: 2px;
+}
+.sc-view-toggle-btn {
+  padding: 4px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+.sc-view-toggle-btn:hover:not(.is-active) {
+  color: var(--ink);
+}
+
+/* Bottom pinned batch generation & consistency dock */
+.sc-batch-dock {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  padding: 9px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  box-shadow: 0 3px 12px rgba(34, 24, 16, 0.05);
+}
+.sc-batch-dock-left,
+.sc-batch-dock-right {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.sc-batch-dock-right {
+  margin-left: auto;
+}
+.sc-batch-progress {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.sc-batch-progress.is-done {
+  border-color: rgba(40, 110, 73, 0.32);
+  background: rgba(40, 110, 73, 0.08);
+  color: var(--ok);
+}
+.sc-batch-progress.is-running {
+  border-color: rgba(209, 75, 40, 0.34);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.sc-batch-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ink-muted);
+  opacity: 0.45;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  line-height: 1;
+}
+.sc-batch-progress.is-done .sc-batch-status-dot {
+  width: auto;
+  height: auto;
+  background: transparent;
+  opacity: 1;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ok);
+}
+.sc-batch-progress-text {
+  white-space: nowrap;
+}
+.sc-batch-meter {
+  width: 48px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--line);
+  overflow: hidden;
+  display: inline-block;
+}
+.sc-batch-meter-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.25s ease;
+}
+.sc-batch-progress.is-done .sc-batch-meter-fill {
+  background: var(--ok);
+}
+
+.sc-batch-pill {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink-muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease;
+}
+.sc-batch-pill:hover {
+  border-color: var(--accent);
+  color: var(--ink);
+}
+.sc-batch-pill.is-active {
+  border-color: rgba(209, 75, 40, 0.42);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.sc-batch-pill-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--line);
+  flex-shrink: 0;
+}
+.sc-batch-pill.is-active .sc-batch-pill-dot {
+  background: var(--accent);
+  box-shadow: 0 0 0 2px rgba(209, 75, 40, 0.2);
+}
+
+.sc-batch-export-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.sc-batch-util-btn {
+  background: var(--paper);
+}
+.sc-batch-secondary-btn {
+  padding: 6px 12px;
+  border-radius: 9px;
+  font-weight: 600;
+  background: var(--paper);
+}
+.sc-batch-primary-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 14px;
+  border-radius: 9px;
+  font-weight: 600;
+  box-shadow: 0 2px 8px rgba(209, 75, 40, 0.24);
+}
+.sc-batch-cost {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.22);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+.sc-batch-stop-btn {
+  padding: 6px 13px;
+  border-radius: 9px;
+  font-weight: 600;
+  border-color: rgba(184, 50, 39, 0.4);
+  background: rgba(184, 50, 39, 0.08);
+  color: var(--err, #b83227);
+}
+.sc-batch-stop-btn:hover {
+  background: rgba(184, 50, 39, 0.14);
+}
+
+/* Editorial Xiaohongshu empty state */
+.sc-empty-state.is-xhs {
+  width: 100%;
+  max-width: 740px;
+  margin: auto;
+  padding: 26px 26px 24px;
+  gap: 16px;
+  border-style: solid;
+  border-color: var(--line);
+  border-radius: 16px;
+  background: var(--surface);
+  box-shadow: 0 4px 18px rgba(34, 24, 16, 0.04);
+}
+.sc-xhs-hero-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  width: 100%;
+  text-align: left;
+}
+.sc-empty-icon.is-xhs {
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
+  flex-shrink: 0;
+  font-size: 22px;
+  border: 1px solid rgba(209, 75, 40, 0.22);
+}
+.sc-xhs-hero-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.sc-xhs-hero-kicker {
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--accent);
+}
+.sc-empty-state.is-xhs .sc-empty-desc {
+  max-width: none;
+  font-size: 13px;
+}
+.sc-xhs-quick-setup {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 12px;
+  width: 100%;
+  padding: 9px 12px;
+  border-radius: 12px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+}
+.sc-xhs-setup-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.sc-xhs-setup-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+.sc-xhs-page-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px;
+  border-radius: 9px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+.sc-xhs-page-pill {
+  appearance: none;
+  border: 0;
+  border-radius: 7px;
+  padding: 4px 10px;
+  background: transparent;
+  color: var(--ink-muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+.sc-xhs-page-pill:hover:not(.is-active) {
+  color: var(--ink);
+  background: var(--surface-2);
+}
+.sc-xhs-page-pill.is-active {
+  background: var(--accent);
+  color: #fff;
+}
+.sc-xhs-setup-sep {
+  width: 1px;
+  height: 18px;
+  background: var(--line);
+}
+.sc-xhs-setup-estimate {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  white-space: nowrap;
+}
+.sc-xhs-flow-steps {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  width: 100%;
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+.sc-xhs-flow-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.sc-xhs-flow-step em {
+  font-style: normal;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--accent);
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+}
+.sc-xhs-flow-arrow {
+  opacity: 0.45;
+}
+.sc-empty-state.is-xhs .sc-example-prompts {
+  max-width: none;
+}
+
+/* Polished storyboard grid cards */
+.sc-grid-view {
+  grid-template-columns: repeat(auto-fill, minmax(248px, 1fr));
+  gap: 14px;
+}
+.sc-grid-card {
+  border-radius: 13px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  box-shadow: 0 1px 4px rgba(34, 24, 16, 0.035);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.sc-grid-card:hover {
+  border-color: rgba(209, 75, 40, 0.35);
+  box-shadow: 0 4px 14px rgba(34, 24, 16, 0.06);
+}
+.sc-grid-card.is-selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft), 0 4px 14px rgba(209, 75, 40, 0.09);
+}
+.sc-grid-card-top {
+  padding: 8px 10px;
+  gap: 6px;
+  background: var(--surface);
+}
+.sc-grid-drag-handle,
+.sc-grid-del-btn {
+  opacity: 0.42;
+  transition: opacity 0.14s ease, color 0.14s ease;
+}
+.sc-grid-card:hover .sc-grid-drag-handle,
+.sc-grid-card:focus-within .sc-grid-drag-handle,
+.sc-grid-card:hover .sc-grid-del-btn,
+.sc-grid-card:focus-within .sc-grid-del-btn {
+  opacity: 1;
+}
+.sc-grid-media {
+  position: relative;
+  background: var(--paper);
+  border-bottom: 1px solid var(--line);
+}
+.sc-grid-media.is-idle {
+  border-bottom-style: dashed;
+}
+.sc-grid-media.is-done {
+  padding: 8px;
+}
+.sc-grid-img-frame {
+  position: relative;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  overflow: hidden;
+  cursor: zoom-in;
+}
+.sc-grid-img {
+  width: 100%;
+  height: auto;
+  max-height: 286px;
+  aspect-ratio: auto;
+  object-fit: contain;
+  border-radius: 8px;
+  box-shadow: 0 2px 8px rgba(34, 24, 16, 0.08);
+  background: var(--surface);
+}
+.sc-grid-zoom-pill {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(24, 20, 18, 0.72);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s ease;
+}
+.sc-grid-img-frame:hover .sc-grid-zoom-pill {
+  opacity: 1;
+}
+.sc-grid-placeholder {
+  width: 100%;
+  max-height: none;
+  flex-direction: row;
+  justify-content: flex-start;
+  align-items: center;
+  gap: 9px;
+  padding: 10px 12px;
+  min-height: 54px;
+  text-align: left;
+  background: var(--paper);
+}
+.sc-grid-placeholder.is-busy {
+  min-height: 66px;
+  background: var(--accent-soft);
+}
+.sc-grid-placeholder.is-failed {
+  min-height: 62px;
+  background: rgba(184, 50, 39, 0.07);
+}
+.sc-grid-placeholder-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.sc-grid-placeholder-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.sc-grid-placeholder.is-busy .sc-grid-placeholder-title {
+  color: var(--accent);
+}
+.sc-grid-placeholder.is-failed .sc-grid-placeholder-title {
+  color: var(--err, #b83227);
+}
+.sc-grid-placeholder-sub {
+  font-size: 11px;
+  color: var(--ink-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sc-grid-body {
+  padding: 10px 11px 11px;
+  gap: 7px;
+}
+.sc-grid-subj-input {
+  min-height: 64px;
+  padding: 7px 9px;
+  border-radius: 9px;
+}
+.sc-grid-copy-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px 3px 5px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper);
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+.sc-grid-copy-wrap:focus-within {
+  border-color: var(--accent);
+  background: var(--surface);
+}
+.sc-grid-copy-tag {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 10.5px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+.sc-grid-copy-input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+  padding: 3px 0;
+}
+.sc-grid-copy-input:focus {
+  outline: none;
+}
+.sc-grid-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: auto;
+  padding-top: 7px;
+  border-top: 1px dashed var(--line);
+}
+.sc-grid-card-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+.sc-grid-foot-btn {
+  padding: 3px 9px;
+  font-size: 11.5px;
+  border-radius: 7px;
+}
+.sc-grid-foot-btn.is-cover-try {
+  border-color: rgba(209, 75, 40, 0.36);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+.sc-grid-foot-btn.is-retry {
+  border-color: rgba(184, 50, 39, 0.38);
+  color: var(--err, #b83227);
+  font-weight: 600;
+}
+.sc-grid-add-card {
+  min-height: 170px;
+  border-radius: 13px;
+}
+
+/* Polished Xiaohongshu Copy & Publish Dock */
+.sc-xhs-copy-dock {
+  margin-top: 6px;
+  margin-bottom: 4px;
+}
+.sc-xhs-step-tag {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  flex-shrink: 0;
+}
+.sc-xhs-dock-bar {
+  padding: 13px 16px;
+  border-radius: 13px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  background: var(--surface);
+  box-shadow: 0 2px 8px rgba(34, 24, 16, 0.03);
+}
+.sc-xhs-dock-intro {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.sc-xhs-dock-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.sc-xhs-dock-panel {
+  gap: 13px;
+  padding: 16px 18px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  border-top: 3px solid var(--accent);
+  background: var(--surface);
+  box-shadow: 0 3px 12px rgba(34, 24, 16, 0.04);
+}
+.sc-xhs-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+}
+.sc-xhs-field-block {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.sc-xhs-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.sc-xhs-field-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+.sc-xhs-char-count {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+.sc-xhs-char-count.is-over {
+  color: var(--warn);
+  font-weight: 700;
+}
+.sc-xhs-titles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 8px;
+}
+.sc-xhs-title-item {
+  padding: 8px 10px;
+  border-radius: 10px;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+.sc-xhs-title-editor {
+  font-weight: 600;
+  font-size: 13.5px;
+}
+.sc-xhs-body-ta {
+  border-radius: 10px;
+  background: var(--paper);
+}
+.sc-xhs-body-ta:focus {
+  background: var(--surface);
+}
+.sc-xhs-tag-pill {
+  appearance: none;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(209, 75, 40, 0.24);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+.sc-xhs-tag-pill:hover {
+  border-color: var(--accent);
+  background: rgba(209, 75, 40, 0.16);
+}
+.sc-xhs-tag-copy-all {
+  appearance: none;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px dashed var(--line);
+  background: var(--paper);
+  color: var(--ink-muted);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.sc-xhs-tag-copy-all:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+@media (max-width: 720px) {
+  .sc-grid-view {
+    grid-template-columns: 1fr;
+  }
+  .sc-xhs-setup-estimate {
+    margin-left: 0;
+  }
+  .sc-batch-dock-right {
+    margin-left: 0;
+    width: 100%;
+    justify-content: flex-end;
   }
 }
