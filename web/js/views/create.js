@@ -403,7 +403,7 @@ function runToTurn(run, fallbackRatio = "3:4", fallbackMode = "graphic-text") {
 export async function renderCreate(root, ctx, params = {}) {
   const host = studioMount(root);
 
-  const [stylesRes, layoutsRes, colorsRes, tonesRes, recRes, modRes, settRes, recentRes, balRes] = await Promise.all([
+  const [stylesRes, layoutsRes, colorsRes, tonesRes, recRes, modRes, settRes, balRes] = await Promise.all([
     api("GET", "/api/resources/styles").catch(() => ({ items: [] })),
     api("GET", "/api/resources/layouts").catch(() => ({ items: [] })),
     api("GET", "/api/resources/colors").catch(() => ({ items: [] })),
@@ -411,7 +411,6 @@ export async function renderCreate(root, ctx, params = {}) {
     api("GET", "/api/mine/recipes").catch(() => ({ items: [] })),
     api("GET", "/api/models").catch(() => ({ site: [], providers: [] })),
     api("GET", "/api/settings").catch(() => ({ settings: {} })),
-    api("GET", "/api/works?limit=12&hasImages=1").catch(() => ({ items: [] })),
     api("GET", "/api/account/balance?cached=1").catch(() => ({ loggedIn: false })),
   ]);
   if (!host.isConnected) return;
@@ -503,7 +502,6 @@ export async function renderCreate(root, ctx, params = {}) {
     viewMode: "focused",
     composerMode: "chat",
     composerExpanded: false,
-    recentRuns: recentRes.items || [],
   });
   root = session.root;
   const state = session.state;
@@ -518,7 +516,6 @@ export async function renderCreate(root, ctx, params = {}) {
   }
   const isColorEnabled = () => state.colorEnabled !== false;
   const activeColor = () => (isColorEnabled() ? (state.color || "") : "");
-  state.recentRuns = recentRes.items || state.recentRuns || [];
 
   // Apply incoming route handoff params (from Home, Atlas, Works, Plugins, etc.)
   if (Object.keys(params).length) {
@@ -878,75 +875,6 @@ export async function renderCreate(root, ctx, params = {}) {
     ));
   }
 
-  // Recent works strip
-  const recentBox = el("div", { class: "studio-recent-strip" });
-  const recentSummaryText = el("span", null, `最近创作 (${Math.min(8, (state.recentRuns || []).length)})`);
-  function renderRecentRuns() {
-    clear(recentBox);
-    const list = (state.recentRuns || []).slice(0, 8);
-    recentSummaryText.textContent = `最近创作 (${list.length})`;
-    if (!list.length) {
-      recentBox.appendChild(el("span", { class: "muted", style: { gridColumn: "1 / -1" } }, "暂无历史创作"));
-      return;
-    }
-    const activeTurn = currentTurn();
-    list.forEach((run) => {
-      const im = run.images?.[0];
-      const src = im?.thumb ? localImg(im.thumb) : (im?.path ? localImg(im.path) : "/img/logo.svg");
-      const fallbackSrc = im?.thumb && im?.path && im.thumb !== im.path ? localImg(im.path) : "";
-      const isActive = Boolean(activeTurn?.runIds?.includes(run.id));
-      const thumbBtn = el("button", {
-        type: "button",
-        class: "studio-recent-thumb" + (isActive ? " is-active" : ""),
-        title: run.title || run.originalRequest || "作品",
-        onClick: async () => {
-          try {
-            const detail = await api("GET", `/api/works/${encodeURIComponent(run.id)}`);
-            const turn = runToTurn(detail.run, state.ratio, state.mode);
-            state.turns = [...(state.turns || []), turn];
-            state.activeTurnIndex = state.turns.length - 1;
-            state.selectedItemIndex = 0;
-            state.viewMode = "focused";
-            state.composerMode = "chat";
-            lastStageRenderKey = "";
-            renderAll();
-            session.persist();
-          } catch (e) { toast(e.message); }
-        },
-      },
-        bindLocalImgFallback(el("img", { src, alt: run.title || "" }), { fallbackSrc, compact: true }),
-        el("span", null, run.title || "未命名")
-      );
-      const delBtn = el("button", {
-        type: "button",
-        class: "studio-recent-del",
-        title: "删除此生图历史（移入回收站）",
-        "aria-label": `删除 ${run.title || "未命名"}`,
-        onClick: (e) => {
-          e.stopPropagation();
-          showModal("删除生图历史", el("p", null, `确定将「${(run.title || run.originalRequest || "该作品").slice(0, 36)}」移至 .trash 回收站？`), [
-            el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
-            el("button", {
-              type: "button",
-              class: "btn btn-primary",
-              onClick: async () => {
-                closeModal();
-                try {
-                  await api("DELETE", `/api/works/${encodeURIComponent(run.id)}`);
-                  state.recentRuns = (state.recentRuns || []).filter((r) => r.id !== run.id);
-                  renderRecentRuns();
-                  session.persist();
-                  toast("已删除生图历史（移至 .trash）");
-                } catch (err) { toast(err.message || "删除失败"); }
-              },
-            }, "确认删除"),
-          ]);
-        },
-      }, "×");
-      recentBox.appendChild(el("div", { class: "studio-recent-item" }, thumbBtn, delBtn));
-    });
-  }
-
   const modeSkillBtn = el("button", {
     type: "button",
     class: "sc-engine-mode-btn",
@@ -1006,8 +934,6 @@ export async function renderCreate(root, ctx, params = {}) {
     canShowRedraw,
     resHintSlot,
     selectedSlotBox,
-    recentSummaryText,
-    recentBox,
     onColorToggle: (enabled) => {
       writeColorEnabledPref(enabled);
     },
@@ -2988,7 +2914,6 @@ export async function renderCreate(root, ctx, params = {}) {
     renderSelectedSlot();
     renderOutput();
     syncComposerState();
-    renderRecentRuns();
   }
 
   function selectItem(nextIdx) {
@@ -3720,7 +3645,6 @@ export async function renderCreate(root, ctx, params = {}) {
         if (im.thumb) it.thumb = im.thumb;
       });
 
-      state.recentRuns = [{ ...run, images: imgs }, ...(state.recentRuns || []).filter((r) => r.id !== run.id)].slice(0, 12);
       lastStageRenderKey = "";
       renderAll();
       if (turn._autoChainRest && targetItems.length === 1 && targetItems[0] === coverItem) {
@@ -3802,12 +3726,6 @@ export async function renderCreate(root, ctx, params = {}) {
         }
       });
 
-      // Keep recentRuns fresh
-      const rIdx = (state.recentRuns || []).findIndex((r) => r.id === run.id);
-      if (rIdx >= 0) {
-        state.recentRuns[rIdx] = run;
-      }
-
       if (touchedActiveTurn) {
         renderPlanStrip();
         renderStage(false);
@@ -3815,7 +3733,6 @@ export async function renderCreate(root, ctx, params = {}) {
         renderThumbRail();
         renderXhsCopyDock();
         syncComposerState();
-        renderRecentRuns();
         session.persist();
       }
 

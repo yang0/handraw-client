@@ -70,8 +70,6 @@ export function createStudioSidebar(state, catalog, opts = {}) {
     canShowRedraw = () => false,
     resHintSlot = null,
     selectedSlotBox = null,
-    recentSummaryText = null,
-    recentBox = null,
   } = opts;
 
   const styles = Array.isArray(catalog?.styles) ? catalog.styles : [];
@@ -374,7 +372,7 @@ export function createStudioSidebar(state, catalog, opts = {}) {
     kind: "color",
     items: colors,
     allowRandom: true,
-    thumbRatio: "4 / 3",
+    thumbRatio: "auto",
     toolbarExtra: colorToggleBtn,
     getSelection: () => ({
       primary: isColorEnabled() ? (state.color || "") : "",
@@ -478,16 +476,6 @@ export function createStudioSidebar(state, catalog, opts = {}) {
     });
   }
 
-  const recentDetails = recentBox
-    ? el("details", { class: "studio-more-card sc-recent-details" },
-        el("summary", { class: "studio-more-summary" },
-          recentSummaryText || el("span", null, "最近创作"),
-          el("span", { class: "studio-more-chevron", "aria-hidden": "true" })
-        ),
-        el("div", { class: "studio-more-body" }, recentBox)
-      )
-    : null;
-
   const otherPanel = el("div", { class: "sc-other-panel" },
     xhsSection,
     el("div", { class: "sc-other-group" },
@@ -504,8 +492,7 @@ export function createStudioSidebar(state, catalog, opts = {}) {
       el("div", { class: "studio-more-row" }, el("span", { class: "studio-row-label" }, "目标受众"), audienceInput),
       el("div", { class: "studio-more-row" }, el("span", { class: "studio-row-label" }, "业务场景"), businessInput),
       field("补充要求", extraInput)
-    ),
-    recentDetails
+    )
   );
 
   // Wrap each tab panel

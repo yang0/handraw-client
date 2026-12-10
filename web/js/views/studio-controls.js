@@ -1422,11 +1422,12 @@ export function createInlineResourceBrowser(opts = {}) {
       : id;
 
     let mediaNode;
+    const isNaturalRatio = thumbRatio === "auto";
     if (item.image) {
       const thumbUrl = resourceThumbUrl(item);
       const wrap = el("div", {
-        class: "sc-inline-thumb-wrap",
-        style: thumbRatio ? { aspectRatio: thumbRatio } : undefined,
+        class: "sc-inline-thumb-wrap" + (isNaturalRatio ? " is-natural" : ""),
+        style: (!isNaturalRatio && thumbRatio) ? { aspectRatio: thumbRatio } : undefined,
         dataset: { fallback: id || "+" },
       });
       const img = el("img", {
@@ -1441,6 +1442,7 @@ export function createInlineResourceBrowser(opts = {}) {
         img.classList.remove("is-error");
         img.classList.add("is-loaded");
         wrap.classList.remove("is-error");
+        wrap.classList.add("is-loaded");
       });
       img.addEventListener("error", () => {
         img.classList.remove("is-loaded", "is-instant");
@@ -1449,13 +1451,14 @@ export function createInlineResourceBrowser(opts = {}) {
       });
       if (img.complete && img.naturalWidth > 0) {
         img.classList.add("is-loaded", "is-instant");
+        wrap.classList.add("is-loaded");
       }
       wrap.appendChild(img);
       mediaNode = wrap;
     } else {
       mediaNode = el("div", {
         class: "sc-inline-thumb-empty",
-        style: thumbRatio ? { aspectRatio: thumbRatio } : undefined,
+        style: (!isNaturalRatio && thumbRatio) ? { aspectRatio: thumbRatio } : undefined,
       }, id || "+");
     }
 

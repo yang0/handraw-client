@@ -12634,6 +12634,14 @@ dialog.modal-resource-editor .modal-body {
   background: var(--surface-2);
   overflow: hidden;
 }
+.sc-inline-thumb-wrap.is-natural {
+  aspect-ratio: auto;
+  height: auto;
+  min-height: 52px;
+}
+.sc-inline-thumb-wrap.is-natural.is-loaded {
+  min-height: 0;
+}
 .sc-inline-thumb-wrap img {
   width: 100%;
   height: 100%;
@@ -12641,6 +12649,11 @@ dialog.modal-resource-editor .modal-body {
   display: block;
   opacity: 0;
   transition: opacity 0.18s ease;
+}
+.sc-inline-thumb-wrap.is-natural img {
+  width: 100%;
+  height: auto;
+  object-fit: contain;
 }
 .sc-inline-thumb-wrap img.is-loaded {
   opacity: 1;
