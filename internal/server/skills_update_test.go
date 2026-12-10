@@ -99,15 +99,4 @@ func TestBuiltinHandrawSkillEndpointsAndHotUpdate(t *testing.T) {
 	if !updResp.OK || !updResp.Updated || updResp.Version != "2.2.0" || !strings.Contains(updResp.Skill.Body, "免重启生效测试") {
 		t.Fatalf("unexpected update response: %+v", updResp)
 	}
-
-	// 4. Chat slash command /update-skill works immediately
-	chatRec := do(http.MethodPost, "/api/chat/turn", map[string]any{
-		"messages": []map[string]string{{"role": "user", "content": "/update-skill"}},
-	})
-	if chatRec.Code != 200 {
-		t.Fatalf("chat /update-skill status=%d body=%s", chatRec.Code, chatRec.Body.String())
-	}
-	if !strings.Contains(chatRec.Body.String(), `"skillsChanged":true`) || !strings.Contains(chatRec.Body.String(), "2.2.0") {
-		t.Fatalf("unexpected chat /update-skill body: %s", chatRec.Body.String())
-	}
 }

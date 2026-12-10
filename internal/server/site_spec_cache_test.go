@@ -4,15 +4,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/yang0/handraw-client/internal/secrets"
-	"github.com/yang0/handraw-client/internal/skills"
 )
 
-func TestSiteSpecIDResolutionAndChatPromptCaching(t *testing.T) {
+func TestSiteSpecIDResolutionForQuoteAndGenerate(t *testing.T) {
 	var lastQuoteSpecID, lastQuoteRes string
 	mockSite := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -46,42 +43,7 @@ func TestSiteSpecIDResolutionAndChatPromptCaching(t *testing.T) {
 	}))
 	defer mockSite.Close()
 
-	var capturedSystems []string
-	var capturedCacheKey string
-	mockRelay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/v1/chat/completions" {
-			var req struct {
-				PromptCacheKey string `json:"prompt_cache_key"`
-				Messages       []struct {
-					Role    string `json:"role"`
-					Content string `json:"content"`
-				} `json:"messages"`
-			}
-			_ = json.NewDecoder(r.Body).Decode(&req)
-			capturedCacheKey = req.PromptCacheKey
-			for _, m := range req.Messages {
-				if m.Role == "system" {
-					capturedSystems = append(capturedSystems, m.Content)
-					break
-				}
-			}
-			_, _ = w.Write([]byte(`{
-				"choices":[{"finish_reason":"stop","message":{"content":"缓存测试回复"}}],
-				"usage":{
-					"prompt_tokens": 1800,
-					"completion_tokens": 40,
-					"total_tokens": 1840,
-					"prompt_tokens_details": {"cached_tokens": 1500}
-				}
-			}`))
-			return
-		}
-		w.WriteHeader(404)
-	}))
-	defer mockRelay.Close()
-
 	srv, _ := setupTestServer(t, mockSite.URL)
-	srv.Skills = skills.New(filepath.Join(t.TempDir(), "skills"))
 	t.Cleanup(func() { _ = secrets.Delete(secrets.SiteToken) })
 	_ = secrets.Set(secrets.SiteToken, "hwt_test_spec")
 	h := srv.Handler()
@@ -99,7 +61,7 @@ func TestSiteSpecIDResolutionAndChatPromptCaching(t *testing.T) {
 		t.Fatalf("expected resolved specId & 1k, got specId=%q res=%q", lastQuoteSpecID, lastQuoteRes)
 	}
 
-	// 2. Generate with site:gpt-image-2.5 (empty resolution as sent by chat) -> passes verified specId!
+	// 2. Generate with site:gpt-image-2.5 (empty resolution) -> passes verified specId!
 	rrGen := doReq(t, h, srv.Token, "POST", "/api/generate", map[string]any{
 		"mode":     "single",
 		"title":    "秋天咖啡馆",
@@ -108,58 +70,5 @@ func TestSiteSpecIDResolutionAndChatPromptCaching(t *testing.T) {
 	})
 	if rrGen.Code != 200 {
 		t.Fatalf("generate with site:gpt-image-2.5 failed: %d %s", rrGen.Code, rrGen.Body.String())
-	}
-
-	// 3. Prompt cache stability: changing ratio & imageModelRef between turns keeps system prompt byte-identical!
-	doReq(t, h, srv.Token, "POST", "/api/providers", map[string]any{
-		"id":      "cacherelay",
-		"name":    "缓存中转",
-		"kind":    "openai",
-		"purpose": "text",
-		"baseUrl": mockRelay.URL + "/v1",
-		"apiKey":  "sk-cache",
-		"enabled": true,
-		"models":  []map[string]any{{"id": "gpt-4o", "name": "GPT-4o"}},
-	})
-
-	rrT1 := doReq(t, h, srv.Token, "POST", "/api/chat/turn", map[string]any{
-		"sessionId":     "sess_cache_1",
-		"messages":      []map[string]string{{"role": "user", "content": "第一轮聊聊咖啡"}},
-		"textModelRef":  "cacherelay:gpt-4o",
-		"imageModelRef": "site:gpt-image-2.5",
-		"ratio":         "3:4",
-		"skillIds":      []string{},
-	})
-	if rrT1.Code != 200 {
-		t.Fatalf("turn 1 failed: %d %s", rrT1.Code, rrT1.Body.String())
-	}
-	var res1 chatTurnResponse
-	_ = json.Unmarshal(rrT1.Body.Bytes(), &res1)
-	if res1.Usage == nil || res1.Usage.CacheReadTokens != 1500 {
-		t.Fatalf("expected cache_read_tokens=1500 in usage, got %+v", res1.Usage)
-	}
-	if capturedCacheKey != "handraw-chat:sess_cache_1" {
-		t.Fatalf("expected prompt_cache_key handraw-chat:sess_cache_1, got %q", capturedCacheKey)
-	}
-
-	rrT2 := doReq(t, h, srv.Token, "POST", "/api/chat/turn", map[string]any{
-		"sessionId":     "sess_cache_1",
-		"messages":      []map[string]string{{"role": "user", "content": "第一轮聊聊咖啡"}, {"role": "assistant", "content": "缓存测试回复"}, {"role": "user", "content": "换个横屏比例"}},
-		"textModelRef":  "cacherelay:gpt-4o",
-		"imageModelRef": "site:seedream-4.5",
-		"ratio":         "16:9",
-		"skillIds":      []string{},
-	})
-	if rrT2.Code != 200 {
-		t.Fatalf("turn 2 failed: %d %s", rrT2.Code, rrT2.Body.String())
-	}
-	if len(capturedSystems) != 2 {
-		t.Fatalf("expected 2 captured system prompts, got %d", len(capturedSystems))
-	}
-	if capturedSystems[0] != capturedSystems[1] {
-		t.Fatalf("system prompt must remain byte-identical across ratio/imageModel changes for prompt caching!")
-	}
-	if !strings.Contains(capturedSystems[0], "FA-001:") {
-		t.Fatalf("expected compact static catalog inside cached system prompt prefix")
 	}
 }

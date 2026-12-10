@@ -989,16 +989,6 @@ export async function openWorkRemixModal(workId, ctx, opts = {}) {
               });
             },
           }, "📝 拿完整提示词微调做同款") : null,
-          el("button", {
-            type: "button",
-            class: "btn",
-            onClick: () => {
-              closeModal();
-              ctx.go("chat", {
-                prompt: `帮我参考作品《${title}》${styleId ? `（画风 ${styleId}）` : ""}做一张同款：${promptTxt ? `\n原提示词：${promptTxt}` : ""}\n我想把主题改成：`,
-              });
-            },
-          }, "💬 带入聊天让 AI 改写同款"),
           el("div", { class: "row", style: { justifyContent: "space-between", marginTop: "4px" } },
             saveBtn,
             el("span", { class: "muted", style: { fontSize: "11.5px" } }, "做同款将为原作者带来 +2 积分激励")
@@ -1298,22 +1288,6 @@ export async function openInspirationRemixModal(inspId, ctx, opts = {}) {
         el("div", { class: "insp-remix-actions col" },
           remixGoBtn,
           el("div", { class: "row", style: { gap: "8px" } },
-            el("button", {
-              type: "button",
-              class: "btn",
-              style: { flex: "1" },
-              onClick: () => {
-                const finalPrompt = promptDisplay.textContent;
-                const hasSkill = Boolean(suggestedStyle || item.recipe?.styleIds?.length || item.recipe?.layoutId);
-                closeModal();
-                ctx.go("chat", {
-                  directPrompt: !hasSkill,
-                  prompt: hasSkill
-                    ? `帮我按这个灵感提示词生成同款，并微调成更适合中文读者的画面：\n${finalPrompt}`
-                    : finalPrompt,
-                });
-              },
-            }, "💬 带入聊天改写"),
             saveBtn
           )
         )

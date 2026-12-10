@@ -3,10 +3,8 @@ import { maybeHandleInsufficientCashError, preflightGeneratePermissions } from "
 import { createTextModelPicker, openSharedSkillPickerModal } from "../skills-ui.js";
 import { computeParagraphDiff, mergeAcceptedHunks, renderCopilotMarkdown, renderInlineWordDiff } from "./article-diff.js";
 import { createArticleBoardController } from "./article-board.js";
-import { createArticleEdgelessController } from "./article-edgeless.js";
 import { closeArticleContextMenu, createArticleLinksController, openArticleContextMenu } from "./article-links.js";
 import { createArticleLiveEditor } from "./article-live.js";
-import { createArticleObsidianController } from "./article-obsidian.js";
 import { createArticleTypesetController } from "./article-typeset.js";
 import { openPublishModal } from "./publish-modal.js";
 import { importTempReferenceFile, openReferencePickerModal } from "./ref-picker.js";
@@ -95,7 +93,6 @@ export async function renderArticle(root, ctx, params = {}) {
     docId: params.docId || "",
     workspaceMode: initialWorkspaceMode,
     activeFile: "",
-    activeCanvas: "",
     activeAsset: "",
     selectedDir: "",
     editorActive: Boolean(params.docId || params.draftContent),
@@ -118,7 +115,7 @@ export async function renderArticle(root, ctx, params = {}) {
     textModelRef: savedTextModel || modRes.sceneModels?.articleEdit || modRes.defaultTextModel || "",
     aiSkillIds: [],
     aiDrawerOpen: false,
-    rightDrawerTab: "ai", // ai | links | obsidian
+    rightDrawerTab: "ai", // ai | links
     aiMode: "auto", // auto | write | edit | advise
     aiWriteGenre: "auto", // auto | wechat | xhs | essay | tutorial | story
     aiWriteLength: "auto", // auto | short | medium | long
@@ -152,7 +149,6 @@ export async function renderArticle(root, ctx, params = {}) {
   if (params.draftContent) {
     state.docId = "";
     state.activeFile = "";
-    state.activeCanvas = "";
     state.activeAsset = "";
     state.editorActive = true;
     state.title = String(params.draftTitle || "AI 策划草稿").trim();
@@ -163,7 +159,8 @@ export async function renderArticle(root, ctx, params = {}) {
   }
   if (typeof state.styleAuto !== "boolean") state.styleAuto = !state.style;
   if (!Array.isArray(state.recommendedStyleDetails)) state.recommendedStyleDetails = [];
-  if (!state.viewMode || state.viewMode === "editor" || state.viewMode === "source") state.viewMode = "live";
+  if (!state.viewMode || state.viewMode === "editor" || state.viewMode === "source" || state.viewMode === "edgeless") state.viewMode = "live";
+  if (state.rightDrawerTab === "obsidian") state.rightDrawerTab = "ai";
   if (!Array.isArray(state.openTabs)) state.openTabs = [];
   if (state.activeFile && !state.openTabs.includes(state.activeFile)) state.openTabs.push(state.activeFile);
   if (!Array.isArray(state.activeRuns)) {
@@ -175,7 +172,6 @@ export async function renderArticle(root, ctx, params = {}) {
   state.slotMap = [];
   let lastEditorViewMode = "live";
   let graphMounted = false;
-  let edgelessMountedKey = "";
   let boardMounted = false;
   let activeAssetPreview = null;
   let assetMountedPath = "";
@@ -552,19 +548,6 @@ export async function renderArticle(root, ctx, params = {}) {
       session.persist();
     },
   }, "编辑");
-  const edgelessSwitchBtn = el("button", {
-    type: "button",
-    class: "ic-article-seg-btn",
-    title: "AFFiNE 风格无边白板模式（兼容 Obsidian .canvas）",
-    onClick: () => {
-      state.editorActive = true;
-      state.activeCanvas = "";
-      state.viewMode = "edgeless";
-      edgelessMountedKey = "";
-      renderStageMode();
-      session.persist();
-    },
-  }, "🎨 白板");
   const previewSwitchBtn = el("button", {
     type: "button",
     class: "ic-article-seg-btn",
@@ -625,12 +608,6 @@ export async function renderArticle(root, ctx, params = {}) {
       }
     },
   }, "✨ AI 助手");
-  const obsidianQuickBtn = el("button", {
-    type: "button",
-    class: "btn btn-sm ic-obs-top-btn",
-    title: "运行或管理 Obsidian 插件",
-    onClick: () => obsidianCtrl.openQuickActionsPopover(obsidianQuickBtn),
-  }, "🧩 插件");
   const workspaceModeBtn = el("button", {
     type: "button",
     class: "btn btn-sm ic-workspace-mode-btn",
@@ -644,10 +621,10 @@ export async function renderArticle(root, ctx, params = {}) {
     state.workspaceMode = target;
     try { localStorage.setItem("handraw_article_mode", target); } catch {}
     if (target === "lite") {
-      if (state.viewMode === "graph" || state.viewMode === "edgeless" || state.viewMode === "board") {
+      if (state.viewMode === "graph" || state.viewMode === "board") {
         state.viewMode = "live";
       }
-      if (state.rightDrawerTab === "links" || state.rightDrawerTab === "obsidian") {
+      if (state.rightDrawerTab === "links") {
         state.rightDrawerTab = "ai";
       }
     }
@@ -672,13 +649,11 @@ export async function renderArticle(root, ctx, params = {}) {
       aiUndoTopBtn,
       el("div", { class: "ic-article-segmented-switch", role: "group", "aria-label": "视图模式切换" },
         liveSwitchBtn,
-        edgelessSwitchBtn,
         previewSwitchBtn,
         graphSwitchBtn
       ),
       wideModeBtn,
       workspaceModeBtn,
-      obsidianQuickBtn,
       aiDrawerToggleBtn,
       saveBtn
     )
@@ -737,7 +712,7 @@ export async function renderArticle(root, ctx, params = {}) {
   const toggleHiddenBtn = el("button", {
     type: "button",
     class: "ic-vault-ico-btn ic-vault-hidden-btn" + (showHiddenFiles ? " is-active" : ""),
-    title: showHiddenFiles ? "正在显示 . 开头的隐藏目录与文件（点击隐藏）" : "显示 . 开头的目录（如 .agents / .obsidian）",
+    title: showHiddenFiles ? "正在显示 . 开头的隐藏目录与文件（点击隐藏）" : "显示 . 开头的隐藏目录（如 .agents / .handraw）",
     "aria-label": "切换显示 . 开头的目录",
     "aria-pressed": String(showHiddenFiles),
     onClick: async () => {
@@ -745,7 +720,7 @@ export async function renderArticle(root, ctx, params = {}) {
       try { localStorage.setItem(SHOW_HIDDEN_KEY, showHiddenFiles ? "1" : "0"); } catch {}
       toggleHiddenBtn.classList.toggle("is-active", showHiddenFiles);
       toggleHiddenBtn.setAttribute("aria-pressed", String(showHiddenFiles));
-      toggleHiddenBtn.title = showHiddenFiles ? "正在显示 . 开头的隐藏目录与文件（点击隐藏）" : "显示 . 开头的目录（如 .agents / .obsidian）";
+      toggleHiddenBtn.title = showHiddenFiles ? "正在显示 . 开头的隐藏目录与文件（点击隐藏）" : "显示 . 开头的隐藏目录（如 .agents / .handraw）";
       await refreshVaultTree();
       toast(showHiddenFiles ? "已显示 . 开头的目录" : "已隐藏 . 开头的目录");
     },
@@ -1147,19 +1122,11 @@ export async function renderArticle(root, ctx, params = {}) {
     "aria-label": "打开知识库关系图谱",
     onClick: () => { closeVaultPopover(); linksCtrl.openGraphModal("global"); },
   }, "🕸");
-  const sidebarObsidianBtn = el("button", {
-    type: "button",
-    class: "ic-vault-ico-btn",
-    title: "Obsidian 插件管理与安装",
-    "aria-label": "Obsidian 插件管理与安装",
-    onClick: () => { closeVaultPopover(); obsidianCtrl.openManagerModal("installed"); },
-  }, "🧩");
 
   const vaultFooter = el("div", { class: "ic-vault-footer" },
     vaultSwitcherBtn,
     el("div", { class: "ic-vault-footer-actions" },
       sidebarGraphBtn,
-      sidebarObsidianBtn,
       el("button", {
         type: "button",
         class: "ic-vault-ico-btn",
@@ -1273,11 +1240,10 @@ export async function renderArticle(root, ctx, params = {}) {
   const scrollArea = el("div", { class: "ic-wechat-scroll-area" }, welcomeBox, paperSheet, diffReviewBox, previewStageBox);
   const openTabsBar = el("div", { class: "ic-art-tabs-bar hidden", role: "tablist", "aria-label": "已打开的文档标签页" });
   const graphStageBox = el("div", { class: "ic-ws-graph-stage hidden", "aria-label": "全工作区知识库关系图谱" });
-  const edgelessStageBox = el("div", { class: "ic-ws-edgeless-stage hidden", "aria-label": "无边白板视图" });
   const boardStageBox = el("div", { class: "ic-ws-board-stage hidden", "aria-label": "文章选题表与进度看板" });
   const typesetStageBox = el("div", { class: "ic-ws-typeset-stage hidden", "aria-label": "多主题公众号排版发布台" });
   const assetStageBox = el("div", { class: "ic-ws-asset-stage hidden", "aria-label": "多格式文件只读预览" });
-  const centerCol = el("div", { class: "ic-wechat-center-col" }, openTabsBar, scrollArea, graphStageBox, edgelessStageBox, boardStageBox, typesetStageBox, assetStageBox);
+  const centerCol = el("div", { class: "ic-wechat-center-col" }, openTabsBar, scrollArea, graphStageBox, boardStageBox, typesetStageBox, assetStageBox);
 
   // 3.5. Right Collapsible AI Writing Copilot + Inline Paper Diff Review + Selection Bubble (#70, #74)
   let aiEditing = false;
@@ -2761,7 +2727,7 @@ export async function renderArticle(root, ctx, params = {}) {
     onClick: () => toggleAiDrawer(false),
   });
 
-  // Obsidian plugin sandbox & bidirectional links controllers (#115, #116)
+  // Bidirectional links controller (#116)
   const drawerTabAiBtn = el("button", {
     type: "button",
     class: "ic-obs-drawer-tab is-active",
@@ -2781,15 +2747,6 @@ export async function renderArticle(root, ctx, params = {}) {
       session.persist();
     },
   }, "🔗 双链");
-  const drawerTabObsBtn = el("button", {
-    type: "button",
-    class: "ic-obs-drawer-tab",
-    onClick: () => {
-      state.rightDrawerTab = "obsidian";
-      renderStageMode();
-      session.persist();
-    },
-  }, "🧩 插件");
 
   const linksCtrl = createArticleLinksController({
     getActivePath: () => state.activeFile || "",
@@ -2929,7 +2886,6 @@ export async function renderArticle(root, ctx, params = {}) {
       syncTitleHeaderVisibility();
       charCounter.textContent = `正文字数 ${state.content.length}`;
       syncTopbarBreadcrumb();
-      obsidianCtrl.syncDoc(false);
       session.persist();
     },
     getActivePath: () => state.activeFile || "",
@@ -2976,7 +2932,6 @@ export async function renderArticle(root, ctx, params = {}) {
     },
     onExtractSelectionToNote: (selText) => extractSelectionToNote(selText),
     onOpenNoteNewTab: (relPath) => openVaultFile(relPath, { newTab: true }),
-    getPluginContextMenuItems: () => obsidianCtrl?.collectContextMenu?.("editor-menu", { path: state.activeFile || "" }) || [],
     tocHostEl: centerCol,
   });
 
@@ -2989,57 +2944,6 @@ export async function renderArticle(root, ctx, params = {}) {
     boardCtrl.setDir(dir || "");
     renderStageMode();
     session.persist();
-  }
-
-  async function openVaultCanvas(canvasRelPath) {
-    if (!canvasRelPath) return;
-    if (state.dirty && !(await flushAutoSave())) return;
-    state.editorActive = true;
-    state.activeCanvas = canvasRelPath;
-    state.viewMode = "edgeless";
-    edgelessMountedKey = "";
-    renderSidebar();
-    renderStageMode();
-    session.persist();
-  }
-
-  function openNewCanvasModal(targetDir = "") {
-    const cleanDir = String(targetDir || "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
-    const nameIn = el("input", { class: "input", placeholder: "例如：专题分镜 或 情绪板（自动加 .canvas）" });
-    const submit = async () => {
-      const raw = nameIn.value.trim().replace(/\\/g, "/").replace(/^\/+/, "");
-      if (!raw) return toast("请输入白板名称");
-      const leaf = /\.canvas$/i.test(raw) ? raw : `${raw}.canvas`;
-      const rel = cleanDir ? `${cleanDir}/${leaf}` : leaf;
-      try {
-        const res = await api("PUT", "/api/article/vault/canvas", {
-          path: rel,
-          data: {
-            nodes: [
-              { id: "frame_init", type: "group", label: "01 · 灵感画框", x: 80, y: 80, width: 520, height: 340, color: "5", handraw: { slideOrder: 1, ratio: "3:4" } },
-              { id: "note_init", type: "text", text: "# 新建无边白板\n\n双击编辑便签，拖动四边圆点拉出连线，点击底部工具条添加画框、AI 配图卡或涂鸦。", x: 120, y: 140, width: 320, height: 170, color: "3" },
-            ],
-            edges: [],
-            handraw: { version: 1, strokes: [] },
-          },
-        });
-        closeModal();
-        await refreshVaultTree();
-        openVaultCanvas(res.path || rel);
-        toast(`已新建独立白板 ${res.path || rel}`);
-      } catch (e) {
-        toast(e.message || "新建白板失败");
-      }
-    };
-    nameIn.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); submit(); } });
-    showModal("新建独立白板 (.canvas)", el("div", { class: "col", style: { gap: "8px" } },
-      el("p", { class: "muted", style: { margin: 0, fontSize: "12.5px" } }, "遵循 JSON Canvas 1.0 规范，可直接与 Obsidian Canvas 互通。"),
-      nameIn
-    ), [
-      el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
-      el("button", { type: "button", class: "btn btn-primary", onClick: submit }, "创建并打开"),
-    ]);
-    nameIn.focus();
   }
 
   const boardCtrl = createArticleBoardController({
@@ -3065,62 +2969,6 @@ export async function renderArticle(root, ctx, params = {}) {
         }
       }
     },
-  });
-
-  const edgelessCtrl = createArticleEdgelessController({
-    getActiveNote: () => state.activeFile || "",
-    getActiveCanvasPath: () => state.activeCanvas || "",
-    getContent: () => state.content || "",
-    getTitle: () => state.title || "",
-    getSlots: () => state.slots || [],
-    getOutgoingLinks: () => linksCtrl.data?.outgoing || [],
-    getVaultNotes: () => linksCtrl.data?.notes || [],
-    onOpenNote: (relPath) => openVaultFile(relPath),
-    onExitEdgeless: () => {
-      state.graphFullscreen = false;
-      state.activeCanvas = "";
-      if (state.activeFile || state.docId || state.content) {
-        state.viewMode = lastEditorViewMode || "live";
-      } else {
-        state.viewMode = "live";
-        state.editorActive = false;
-      }
-      renderStageMode();
-      session.persist();
-    },
-    isFullscreen: () => Boolean(state.graphFullscreen),
-    onToggleFullscreen: () => {
-      state.graphFullscreen = !state.graphFullscreen;
-      renderStageMode();
-      session.persist();
-    },
-    onProposeSyncToMarkdown: (nextMd) => {
-      state.graphFullscreen = false;
-      openInlineDiffReview({
-        id: `board_sync_${Date.now()}`,
-        revision: {
-          kind: "edit",
-          prevTitle: state.title || "",
-          title: state.title || "",
-          prevContent: state.content || "",
-          content: nextMd,
-          summary: "从无边白板按空间顺序汇总的章节结构（请逐段勾选后点击应用）",
-          usedSkills: [],
-        },
-      });
-    },
-    onGenerateSlotImage: (slotMeta) => {
-      state.graphFullscreen = false;
-      state.viewMode = lastEditorViewMode || "live";
-      renderStageMode();
-      const existing = slotMeta?.slotId ? state.slots.find((s) => s.id === slotMeta.slotId) : null;
-      if (existing) {
-        openSlotPromptDialog(existing);
-      } else {
-        insertSlotAt(slotMeta?.theme || "", "inline");
-      }
-    },
-    onVaultMutated: () => refreshVaultTree(),
   });
 
   const typesetCtrl = createArticleTypesetController({
@@ -3222,7 +3070,7 @@ export async function renderArticle(root, ctx, params = {}) {
   function renderOpenTabsBar() {
     clear(openTabsBar);
     const tabs = Array.isArray(state.openTabs) ? state.openTabs : [];
-    const showBar = Boolean(state.editorActive) && !((state.viewMode === "graph" || state.viewMode === "edgeless") && state.graphFullscreen);
+    const showBar = Boolean(state.editorActive) && !(state.viewMode === "graph" && state.graphFullscreen);
     openTabsBar.classList.toggle("hidden", !showBar);
     if (!showBar) return;
 
@@ -3266,11 +3114,6 @@ export async function renderArticle(root, ctx, params = {}) {
           }
         },
         onContextMenu: (ev) => {
-          const tabPluginItems = obsidianCtrl.collectContextMenu("file-menu", {
-            path: relPath,
-            isFolder: false,
-            source: "tab-header",
-          });
           const commonClose = [
             { header: relPath },
             { icon: "✕", label: "关闭当前标签", onClick: () => closeOpenTab(relPath) },
@@ -3352,7 +3195,6 @@ export async function renderArticle(root, ctx, params = {}) {
           openArticleContextMenu(ev, [
             ...commonClose,
             ...extra,
-            ...(tabPluginItems.length ? [{ sep: true }, { header: "Obsidian 插件" }, ...tabPluginItems] : []),
           ]);
         },
       },
@@ -3450,40 +3292,6 @@ export async function renderArticle(root, ctx, params = {}) {
       selEnd,
     };
   }
-
-  function syncObsidianBadges() {
-    const enabledCount = (obsidianCtrl.state.plugins || []).filter((p) => p.enabled).length;
-    obsidianQuickBtn.textContent = enabledCount > 0 ? `🧩 插件 (${enabledCount})` : "🧩 插件";
-    obsidianQuickBtn.classList.toggle("is-active", enabledCount > 0);
-    const vc = obsidianCtrl.state.viewCount || 0;
-    drawerTabObsBtn.textContent = vc > 0 ? `🧩 插件视图 (${vc})` : "🧩 插件视图";
-    const showingObs = Boolean(state.editorActive) && Boolean(state.aiDrawerOpen) && state.rightDrawerTab === "obsidian";
-    obsidianCtrl.updateHostVisibility(showingObs);
-  }
-
-  const obsidianCtrl = createArticleObsidianController({
-    getDoc: computeActiveDocSnapshot,
-    setDocContent: (nextContent) => {
-      state.content = String(nextContent ?? "");
-      markDirty();
-      renderFlow();
-      syncTopbarBreadcrumb();
-      if (state.viewMode === "preview") renderPreviewStage();
-      session.persist();
-    },
-    openFile: (relPath) => {
-      if (relPath) openVaultFile(relPath);
-    },
-    getEditorView: () => liveEditor.getEditorView(),
-    setPluginExtensions: (entries) => liveEditor.setPluginExtensions(entries),
-    onStateChange: () => syncObsidianBadges(),
-    onRevealPluginPane: () => {
-      state.rightDrawerTab = "obsidian";
-      state.aiDrawerOpen = true;
-      renderStageMode();
-      session.persist();
-    },
-  });
 
   const aiToolModeRow = (() => {
     const opts = [
@@ -3599,33 +3407,17 @@ export async function renderArticle(root, ctx, params = {}) {
   );
   const aiPaneBody = el("div", { class: "ic-obs-drawer-pane" }, aiPaneHead, aiHistoryPanel, copilotFeed, aiPaneComposer);
 
-  const obsPaneHeader = el("div", { class: "ic-obs-pane-head" },
-    el("strong", { style: { fontSize: "13px" } }, "Obsidian 插件视图"),
-    el("div", { class: "row", style: { gap: "4px" } },
-      el("button", { type: "button", class: "btn btn-sm", onClick: () => obsidianCtrl.openManagerModal("installed") }, "管理"),
-      el("button", { type: "button", class: "btn btn-sm", title: "关闭右侧抽屉", onClick: () => toggleAiDrawer(false) }, "✕")
-    )
-  );
-  const obsPaneSlot = el("div", { class: "ic-obs-pane-slot" });
-  obsidianCtrl.setDockSlot(obsPaneSlot);
-  const obsPaneBody = el("div", { class: "ic-obs-drawer-pane ic-obs-pane-body hidden" },
-    obsPaneHeader,
-    obsPaneSlot
-  );
-
   const linksPaneBody = el("div", { class: "ic-obs-drawer-pane hidden" }, linksCtrl.panelEl);
   const typesetAiPaneBody = el("div", { class: "ic-obs-drawer-pane ic-ts-ai-drawer-pane hidden", "aria-label": "AI 排版助手" });
 
-  const aiDrawer = el("aside", { class: "ic-art-copilot hidden", "aria-label": "右侧工具与插件面板" },
+  const aiDrawer = el("aside", { class: "ic-art-copilot hidden", "aria-label": "右侧辅助与双链面板" },
     el("div", { class: "ic-obs-drawer-tabs", role: "tablist" },
       drawerTabAiBtn,
-      drawerTabLinksBtn,
-      drawerTabObsBtn
+      drawerTabLinksBtn
     ),
     aiPaneBody,
     typesetAiPaneBody,
-    linksPaneBody,
-    obsPaneBody
+    linksPaneBody
   );
 
   // Draggable resizer for right drawer (#120)
@@ -5072,9 +4864,8 @@ export async function renderArticle(root, ctx, params = {}) {
 
   root.appendChild(el("div", { class: "ic-wechat-editor-root" },
     topbar,
-    el("div", { class: "ic-wechat-body" }, obsidianCtrl.ribbonRailEl, sidebar, centerCol, copilotBackdrop, drawerResizer, aiDrawer),
-    bottombar,
-    obsidianCtrl.hostWrap
+    el("div", { class: "ic-wechat-body" }, sidebar, centerCol, copilotBackdrop, drawerResizer, aiDrawer),
+    bottombar
   ));
 
   const onArticleGlobalKeydown = (e) => {
@@ -5095,7 +4886,7 @@ export async function renderArticle(root, ctx, params = {}) {
       session.persist();
     } else if (e.key === "Escape" && planMenuOpen) {
       closePlanMenu();
-    } else if (e.key === "Escape" && (state.viewMode === "graph" || state.viewMode === "edgeless") && state.graphFullscreen) {
+    } else if (e.key === "Escape" && state.viewMode === "graph" && state.graphFullscreen) {
       state.graphFullscreen = false;
       renderStageMode();
       session.persist();
@@ -5193,7 +4984,6 @@ export async function renderArticle(root, ctx, params = {}) {
     loadExpandedForVault(vault.dir, vault.tree);
     if (resetEditor) {
       state.activeFile = "";
-      state.activeCanvas = "";
       state.activeAsset = "";
       state.selectedDir = "";
       state.docId = "";
@@ -5260,7 +5050,6 @@ export async function renderArticle(root, ctx, params = {}) {
       if (!Array.isArray(vault.vaults)) vault.vaults = [];
       renderSidebar();
       if (!state.editorActive) renderWelcome();
-      obsidianCtrl.syncVault();
       linksCtrl.refresh(state.activeFile || "");
       refreshWorkspaceRules();
     } catch (e) {
@@ -5281,8 +5070,6 @@ export async function renderArticle(root, ctx, params = {}) {
         treeQuery = "";
         vaultFilterIn.value = "";
         applyVaultPayload(res, { resetEditor: true });
-        obsidianCtrl.syncVault();
-        obsidianCtrl.syncDoc(true);
         toast(`已切换目录：${vault.name || vault.dir}`);
       } catch (e) {
         toast(e.message || "切换目录失败");
@@ -6002,7 +5789,6 @@ export async function renderArticle(root, ctx, params = {}) {
       const isExpanded = expandedDirs.has(relPath);
       items.push(
         { label: "在此新建 Markdown", icon: ICONS.newNote, run: () => openNewMarkdownModal(relPath) },
-        { label: "在此新建独立白板 (.canvas)", icon: ICONS.duplicate, run: () => openNewCanvasModal(relPath) },
         { label: "新建子文件夹", icon: ICONS.newFolder, run: () => openNewFolderModal(relPath) },
         { label: "以选题表 / 看板打开此目录", icon: ICONS.open, run: () => openBoardView(relPath) },
         { sep: true },
@@ -6073,31 +5859,6 @@ export async function renderArticle(root, ctx, params = {}) {
         { sep: true },
         { label: "删除文件", icon: ICONS.trash, danger: true, run: () => confirmDeleteFile(target) }
       );
-    } else if (kind === "canvas") {
-      items.push(
-        { label: "打开无边白板", icon: ICONS.open, run: () => openVaultCanvas(relPath) },
-        { label: "在文件管理器中打开", icon: ICONS.reveal, run: () => revealVaultPath(relPath) },
-        { label: "复制相对路径", icon: ICONS.copy, run: () => copyVaultRelPath(relPath) },
-        { sep: true },
-        {
-          label: "删除白板",
-          icon: ICONS.trash,
-          danger: true,
-          run: async () => {
-            try {
-              await api("DELETE", `/api/article/vault/canvas?path=${encodeURIComponent(relPath)}`);
-              if (state.activeCanvas === relPath) {
-                state.activeCanvas = "";
-                state.viewMode = lastEditorViewMode || "live";
-                if (!state.activeFile) state.editorActive = false;
-              }
-              await refreshVaultTree();
-              renderStageMode();
-              toast(`已删除白板 ${target.name || relPath}`);
-            } catch (e) { toast(e.message || "删除白板失败"); }
-          },
-        }
-      );
     } else if (isVaultAssetKind(kind)) {
       const leaf = target.name || relPath.split("/").pop() || relPath;
       const mdLink = kind === "image" ? `![${leaf.replace(/\.[^.]+$/, "")}](${relPath})` : `[${leaf}](${relPath})`;
@@ -6132,7 +5893,6 @@ export async function renderArticle(root, ctx, params = {}) {
       const anyExpanded = expandedDirs.size > 0;
       items.push(
         { label: "在根目录新建 Markdown", icon: ICONS.newNote, run: () => openNewMarkdownModal("") },
-        { label: "在根目录新建独立白板 (.canvas)", icon: ICONS.duplicate, run: () => openNewCanvasModal("") },
         { label: "在根目录新建文件夹", icon: ICONS.newFolder, run: () => openNewFolderModal("") },
         { label: "打开全库选题表 / 看板", icon: ICONS.open, run: () => openBoardView("") },
         { sep: true },
@@ -6165,16 +5925,6 @@ export async function renderArticle(root, ctx, params = {}) {
         })),
     ];
 
-    // Append Obsidian plugin "file-menu" items (#133)
-    const pluginFileItems = obsidianCtrl.collectContextMenu("file-menu", {
-      path: relPath,
-      isFolder: kind === "dir" || kind === "root",
-      source: "file-explorer-context-menu",
-    });
-    if (pluginFileItems.length > 0) {
-      menuItems.push({ sep: true }, { header: "Obsidian 插件" }, ...pluginFileItems);
-    }
-
     if (rowEl) {
       rowEl.classList.add("is-ctx-target");
       treeCtxTargetEl = rowEl;
@@ -6201,7 +5951,6 @@ export async function renderArticle(root, ctx, params = {}) {
       activeAssetPreview = res;
       assetMountedPath = "";
       state.activeAsset = res.path;
-      state.activeCanvas = "";
       state.selectedDir = parentDirOf(res.path);
       state.editorActive = true;
       state.viewMode = "asset";
@@ -6217,10 +5966,6 @@ export async function renderArticle(root, ctx, params = {}) {
   async function openVaultFile(relPath, openOpts = {}) {
     if (!relPath) return;
     const guessedKind = inferVaultFileKind(relPath);
-    if (guessedKind === "canvas") {
-      await openVaultCanvas(relPath);
-      return;
-    }
     if (isVaultAssetKind(guessedKind)) {
       await openVaultAsset(relPath, openOpts);
       return;
@@ -6269,7 +6014,6 @@ export async function renderArticle(root, ctx, params = {}) {
       Object.assign(state, {
         docId: "",
         activeFile: res.path,
-        activeCanvas: "",
         activeAsset: "",
         selectedDir: parentDirOf(res.path),
         editorActive: true,
@@ -6304,7 +6048,6 @@ export async function renderArticle(root, ctx, params = {}) {
       submittingSlotIds.clear();
       planNotice.textContent = "";
       renderAll();
-      obsidianCtrl.syncDoc(true);
       linksCtrl.refresh(state.activeFile || "");
       refreshWorkspaceRules();
       session.persist();
@@ -6448,20 +6191,17 @@ export async function renderArticle(root, ctx, params = {}) {
       }
 
       const nodeKind = node.kind || inferVaultFileKind(node.path);
-      const isCanvas = nodeKind === "canvas";
       const isAsset = isVaultAssetKind(nodeKind);
-      const isActive = isCanvas
-        ? Boolean(state.viewMode === "edgeless" && state.activeCanvas === node.path)
-        : (isAsset
-          ? Boolean(state.viewMode === "asset" && state.activeAsset === node.path)
-          : Boolean(state.viewMode !== "asset" && state.activeFile && state.activeFile === node.path));
+      const isActive = isAsset
+        ? Boolean(state.viewMode === "asset" && state.activeAsset === node.path)
+        : Boolean(state.viewMode !== "asset" && state.activeFile && state.activeFile === node.path);
       const extLabel = isAsset ? (node.ext || getFileExt(node.name) || "").toUpperCase() : "";
-      const displayName = (isCanvas || !isAsset)
-        ? node.name.replace(/\.(md|markdown|canvas)$/i, "")
+      const displayName = !isAsset
+        ? node.name.replace(/\.(md|markdown)$/i, "")
         : (extLabel ? node.name.slice(0, Math.max(1, node.name.length - extLabel.length - 1)) : node.name);
       const isDotFile = Boolean(node.hidden) || String(node.name || "").startsWith(".");
       const row = el("div", {
-        class: "ic-vault-file-wrap" + (isActive ? " is-active" : "") + (isCanvas ? " is-canvas" : "") + (isAsset ? ` is-asset is-asset-${nodeKind}` : "") + (isDotFile ? " is-hidden-dot" : ""),
+        class: "ic-vault-file-wrap" + (isActive ? " is-active" : "") + (isAsset ? ` is-asset is-asset-${nodeKind}` : "") + (isDotFile ? " is-hidden-dot" : ""),
         "data-file-path": node.path,
         "data-file-kind": nodeKind,
       },
@@ -6473,9 +6213,7 @@ export async function renderArticle(root, ctx, params = {}) {
           title: node.path,
           style: { paddingLeft: `${22 + depth * 16}px` },
           onClick: () => {
-            if (isCanvas) {
-              openVaultCanvas(node.path);
-            } else if (isAsset) {
+            if (isAsset) {
               openVaultAsset(node.path);
             } else if (state.activeFile === node.path && state.viewMode === "asset") {
               state.viewMode = lastEditorViewMode || "live";
@@ -6492,7 +6230,7 @@ export async function renderArticle(root, ctx, params = {}) {
           el("span", { class: "ic-vault-node-name" }, displayName),
           extLabel ? el("span", { class: `ic-vault-ext-badge is-${nodeKind}` }, extLabel) : null
         ),
-        !isCanvas ? el("button", {
+        el("button", {
           type: "button",
           class: "ic-vault-file-del",
           title: `删除 ${node.name}`,
@@ -6501,7 +6239,7 @@ export async function renderArticle(root, ctx, params = {}) {
             e.stopPropagation();
             confirmDeleteFile(node);
           },
-        }, "×") : null
+        }, "×")
       );
       row.addEventListener("contextmenu", (e) => {
         openTreeContextMenu(e, { kind: nodeKind, path: node.path, name: node.name }, row);
@@ -6614,7 +6352,6 @@ export async function renderArticle(root, ctx, params = {}) {
   function startQuickBlankArticle({ openAiWrite = false } = {}) {
     state.docId = "";
     state.activeFile = "";
-    state.activeCanvas = "";
     state.activeAsset = "";
     state.editorActive = true;
     state.title = "";
@@ -6671,7 +6408,7 @@ export async function renderArticle(root, ctx, params = {}) {
           type: "button",
           class: "btn-link ic-mode-switch-link",
           onClick: () => setWorkspaceMode("vault"),
-        }, "🗂 需要多文件夹目录树、双链图谱与 Obsidian 插件？切换到知识库专业模式 →")
+        }, "🗂 需要多文件夹目录树与双链关系图谱？切换到知识库专业模式 →")
       ));
       return;
     }
@@ -6700,7 +6437,6 @@ export async function renderArticle(root, ctx, params = {}) {
         el("button", { type: "button", class: "btn", onClick: () => openNewMarkdownModal(state.selectedDir || "") }, "＋ 新建 Markdown"),
         el("button", { type: "button", class: "btn", onClick: openAddVaultDialog }, "＋ 添加本地目录"),
         el("button", { type: "button", class: "btn", onClick: () => openBoardView("") }, "📊 选题表 / 看板"),
-        el("button", { type: "button", class: "btn", onClick: () => openNewCanvasModal(state.selectedDir || "") }, "🎨 新建白板"),
         el("button", { type: "button", class: "btn", onClick: () => linksCtrl.openGraphModal("global") }, "🕸 关系图谱"),
         el("button", { type: "button", class: "btn", onClick: () => fileIn.click() }, "📄 导入文档")
       ),
@@ -7497,22 +7233,17 @@ export async function renderArticle(root, ctx, params = {}) {
   function renderStageMode() {
     const active = Boolean(state.editorActive);
     const isGraph = active && state.viewMode === "graph";
-    const isEdgeless = active && state.viewMode === "edgeless";
     const isBoard = active && state.viewMode === "board";
     const isPreview = active && state.viewMode === "preview";
     const isAsset = active && state.viewMode === "asset";
-    const isSpatialStage = isGraph || isEdgeless || isBoard || isPreview || isAsset;
-    const isFocusFs = (isGraph || isEdgeless) && Boolean(state.graphFullscreen);
+    const isSpatialStage = isGraph || isBoard || isPreview || isAsset;
+    const isFocusFs = isGraph && Boolean(state.graphFullscreen);
 
     const lite = isLiteMode();
     sidebar.classList.toggle("hidden", lite || Boolean(state.sidebarCollapsed) || isFocusFs);
     sidebarToggleBtn.classList.toggle("hidden", lite);
-    obsidianCtrl.setRibbonSuppressed(lite || isFocusFs);
-    edgelessSwitchBtn.classList.toggle("hidden", lite);
     graphSwitchBtn.classList.toggle("hidden", lite);
-    obsidianQuickBtn.classList.toggle("hidden", lite);
     drawerTabLinksBtn.classList.toggle("hidden", lite);
-    drawerTabObsBtn.classList.toggle("hidden", lite);
     paperLinksBar.classList.toggle("hidden", lite);
     workspaceModeBtn.textContent = lite ? "🗂 知识库模式" : "⚡ 快配模式";
     workspaceModeBtn.classList.toggle("is-vault", !lite);
@@ -7525,12 +7256,10 @@ export async function renderArticle(root, ctx, params = {}) {
 
     if (!active) {
       if (graphMounted) { linksCtrl.destroyWorkspaceGraph(); graphMounted = false; }
-      if (edgelessMountedKey) { edgelessCtrl.destroy(); edgelessMountedKey = ""; }
       boardMounted = false;
       if (assetMountedPath) { clear(assetStageBox); assetMountedPath = ""; }
       openTabsBar.classList.add("hidden");
       graphStageBox.classList.add("hidden");
-      edgelessStageBox.classList.add("hidden");
       boardStageBox.classList.add("hidden");
       typesetStageBox.classList.add("hidden");
       assetStageBox.classList.add("hidden");
@@ -7541,7 +7270,6 @@ export async function renderArticle(root, ctx, params = {}) {
       aiDrawer.classList.add("hidden");
       drawerResizer.classList.add("hidden");
       copilotBackdrop.classList.add("hidden");
-      obsidianCtrl.updateHostVisibility(false);
       liveEditor.setTocVisible(false);
       closeSelectionBubble();
       renderWelcome();
@@ -7553,10 +7281,8 @@ export async function renderArticle(root, ctx, params = {}) {
     const isEditor = isLive;
     const isReviewing = isEditor && Boolean(activeDiffReview);
     const drawerOpen = Boolean(state.aiDrawerOpen) && !isFocusFs;
-    const showingObs = drawerOpen && state.rightDrawerTab === "obsidian";
 
     liveSwitchBtn.classList.toggle("is-active", isLive);
-    edgelessSwitchBtn.classList.toggle("is-active", isEdgeless);
     previewSwitchBtn.classList.toggle("is-active", isPreview);
     graphSwitchBtn.classList.toggle("is-active", isGraph);
     liveEditor.setTocVisible(isLive && !isReviewing);
@@ -7570,7 +7296,6 @@ export async function renderArticle(root, ctx, params = {}) {
     toolsGroup.classList.toggle("hidden", !isEditor || isReviewing);
     scrollArea.classList.toggle("hidden", isSpatialStage);
     graphStageBox.classList.toggle("hidden", !isGraph);
-    edgelessStageBox.classList.toggle("hidden", !isEdgeless);
     boardStageBox.classList.toggle("hidden", !isBoard);
     typesetStageBox.classList.toggle("hidden", !isPreview);
     assetStageBox.classList.toggle("hidden", !isAsset);
@@ -7606,20 +7331,6 @@ export async function renderArticle(root, ctx, params = {}) {
       graphMounted = false;
     }
 
-    if (isEdgeless) {
-      const nextKey = state.activeCanvas ? `c:${state.activeCanvas}` : `n:${state.activeFile}`;
-      if (edgelessMountedKey !== nextKey) {
-        edgelessMountedKey = nextKey;
-        edgelessCtrl.mount(edgelessStageBox, {
-          canvasPath: state.activeCanvas || "",
-          notePath: state.activeCanvas ? "" : (state.activeFile || ""),
-        });
-      }
-    } else if (edgelessMountedKey) {
-      edgelessCtrl.destroy();
-      edgelessMountedKey = "";
-    }
-
     if (isBoard) {
       if (!boardMounted) {
         boardMounted = true;
@@ -7636,12 +7347,9 @@ export async function renderArticle(root, ctx, params = {}) {
     drawerTabAiBtn.textContent = isPreview ? "✨ AI 排版" : "✨ AI 助手";
     drawerTabAiBtn.classList.toggle("is-active", tab === "ai");
     drawerTabLinksBtn.classList.toggle("is-active", tab === "links");
-    drawerTabObsBtn.classList.toggle("is-active", tab === "obsidian");
     aiPaneBody.classList.toggle("hidden", tab !== "ai" || isPreview);
     typesetAiPaneBody.classList.toggle("hidden", tab !== "ai" || !isPreview);
     linksPaneBody.classList.toggle("hidden", tab !== "links");
-    obsPaneBody.classList.toggle("hidden", tab !== "obsidian");
-    obsidianCtrl.updateHostVisibility(showingObs);
     renderCopilotPanel();
     if (isReviewing) renderInlineDiffReview();
     else if (isPreview) renderPreviewStage();
@@ -8366,8 +8074,6 @@ export async function renderArticle(root, ctx, params = {}) {
     clear(assetStageBox);
     assetMountedPath = "";
     liveEditor.dispose();
-    edgelessCtrl.destroy();
-    obsidianCtrl.dispose();
     linksCtrl.dispose();
     unsub();
   }

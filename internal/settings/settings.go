@@ -113,7 +113,7 @@ func (p Provider) TextModels() []Model {
 }
 
 // MarketSource is one subscribed Format 1 extension market index.json URL
-// shared across plugins, skills, Obsidian writing plugins, and galleries (#180).
+// shared across plugins, skills, and galleries (#180).
 type MarketSource struct {
 	ID       string            `json:"id"`
 	Name     string            `json:"name"`
@@ -126,9 +126,8 @@ type MarketSource struct {
 // Type aliases preserve backward compatibility for existing callers across packages.
 type (
 	PluginMarketSource   = MarketSource
-	SkillMarketSource    = MarketSource
-	ObsidianMarketSource = MarketSource
-	GalleryMarketSource  = MarketSource
+	SkillMarketSource   = MarketSource
+	GalleryMarketSource = MarketSource
 )
 
 func officialMarket(id, name, githubRepo, giteeRepo string) []MarketSource {
@@ -180,11 +179,6 @@ func DefaultSkillMarkets() []SkillMarketSource {
 	return officialMarket("handraw-skills-official", "手绘风官方 Skills 市场", "yang0/handraw-skills", "yang02010/handraw-skills")
 }
 
-// DefaultObsidianMarkets returns the built-in official Obsidian writing plugins market sources.
-func DefaultObsidianMarkets() []ObsidianMarketSource {
-	return officialMarket("handraw-obsidian-official", "手绘风官方写作插件市场", "yang0/handraw-obsidian-plugins", "yang02010/handraw-obsidian-plugins")
-}
-
 // DefaultGalleryMarkets returns the built-in official extension gallery market sources.
 func DefaultGalleryMarkets() []GalleryMarketSource {
 	return officialMarket("handraw-galleries-official", "手绘风官方图库市场", "yang0/handraw-galleries", "yang02010/handraw-galleries")
@@ -221,7 +215,6 @@ type Settings struct {
 	PluginMarkets         []PluginMarketSource   `json:"pluginMarkets,omitempty"`
 	GalleryMarkets        []GalleryMarketSource  `json:"galleryMarkets,omitempty"`
 	SkillMarkets          []SkillMarketSource    `json:"skillMarkets,omitempty"`
-	ObsidianMarkets       []ObsidianMarketSource `json:"obsidianMarkets,omitempty"`
 	LastRecipeID          string                 `json:"lastRecipeId"`
 	Onboarded          bool                 `json:"onboarded"`
 	// KeepSiteGenerationsPrivate stops website-model images from being
@@ -378,7 +371,6 @@ func Defaults() Settings {
 		PluginMarkets:         DefaultPluginMarkets(),
 		GalleryMarkets:        DefaultGalleryMarkets(),
 		SkillMarkets:          DefaultSkillMarkets(),
-		ObsidianMarkets:       DefaultObsidianMarkets(),
 		AutoShare:             DefaultAutoShare(),
 	}
 }
@@ -560,7 +552,6 @@ func clone(s Settings) Settings {
 	out.PluginMarkets = backfillOfficialMarkets(out.PluginMarkets, DefaultPluginMarkets())
 	out.GalleryMarkets = backfillOfficialMarkets(out.GalleryMarkets, DefaultGalleryMarkets())
 	out.SkillMarkets = backfillOfficialMarkets(out.SkillMarkets, DefaultSkillMarkets())
-	out.ObsidianMarkets = backfillOfficialMarkets(out.ObsidianMarkets, DefaultObsidianMarkets())
 	out.AutoShare = NormalizeAutoShare(out.AutoShare)
 	return out
 }
@@ -595,7 +586,6 @@ func load() Settings {
 	s.PluginMarkets = backfillOfficialMarkets(s.PluginMarkets, DefaultPluginMarkets())
 	s.GalleryMarkets = backfillOfficialMarkets(s.GalleryMarkets, DefaultGalleryMarkets())
 	s.SkillMarkets = backfillOfficialMarkets(s.SkillMarkets, DefaultSkillMarkets())
-	s.ObsidianMarkets = backfillOfficialMarkets(s.ObsidianMarkets, DefaultObsidianMarkets())
 	s.AutoShare = NormalizeAutoShare(s.AutoShare)
 	dirty := false
 	if !testing.Testing() {

@@ -19,7 +19,6 @@ type harnessSceneSpec struct {
 var harnessScenes = []harnessSceneSpec{
 	{Key: "articleEdit", Label: "文章撰稿与改稿", Description: "「文章配图」右侧 AI 写作助手写稿、润色、局部改写与诊断"},
 	{Key: "articlePlan", Label: "文章配图规划", Description: "读取正文并自动规划封面与正文插图位、提示词"},
-	{Key: "chat", Label: "聊天工作台", Description: "「聊天」页面的对话与创意规划引擎"},
 	{Key: "studioPlan", Label: "生图与系列规划", Description: "生图工作台多图规划、主题扩写与系列图分镜拆解"},
 	{Key: "canvas", Label: "画布助手", Description: "自由画布中按一句话自动搭建节点工作流"},
 }

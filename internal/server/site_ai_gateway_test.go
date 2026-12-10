@@ -52,12 +52,15 @@ func TestHostChatAndDesktopChatUseUnifiedSiteAIGateway(t *testing.T) {
 		t.Fatalf("hostModelsChat failed: %d %s", rrHost.Code, rrHost.Body.String())
 	}
 
-	// 2. Desktop chat turn (/api/chat/turn) uses official /api/ai/chat first.
-	rrChat := doReq(t, h, srv.Token, "POST", "/api/chat/turn", map[string]any{
-		"messages": []map[string]any{{"role": "user", "content": "帮我构思一张雨夜咖啡馆插画"}},
+	// 2. Desktop article edit (/api/article/edit) uses official /api/ai/chat first.
+	rrArt := doReq(t, h, srv.Token, "POST", "/api/article/edit", map[string]any{
+		"title":       "雨夜咖啡馆",
+		"content":     "雨滴落在玻璃窗上，温暖的灯光映出画架。",
+		"instruction": "帮我润色这段描写",
+		"mode":        "edit",
 	})
-	if rrChat.Code != 200 || !strings.Contains(rrChat.Body.String(), `"source":"site"`) || !strings.Contains(rrChat.Body.String(), `"textModel":"site:text"`) {
-		t.Fatalf("chatTurn failed: %d %s", rrChat.Code, rrChat.Body.String())
+	if rrArt.Code != 200 || !strings.Contains(rrArt.Body.String(), `"source":"site"`) {
+		t.Fatalf("articleEdit failed: %d %s", rrArt.Code, rrArt.Body.String())
 	}
 
 	if aiCalls.Load() < 2 {

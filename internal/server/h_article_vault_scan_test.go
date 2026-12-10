@@ -38,7 +38,7 @@ func TestScanVaultTree_HeavyMediaDoesNotStarveMarkdownNotes(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Later alphabetical folder with direct + nested Markdown notes and a canvas.
+	// Later alphabetical folder with direct + nested Markdown notes.
 	nowDir := filepath.Join(root, "now")
 	nowSub := filepath.Join(nowDir, "2026-10-18", "02_tools")
 	if err := os.MkdirAll(nowSub, 0o755); err != nil {
@@ -56,28 +56,21 @@ func TestScanVaultTree_HeavyMediaDoesNotStarveMarkdownNotes(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(nowDir, "board.canvas"), []byte("{}"), 0o644); err != nil {
-		t.Fatal(err)
-	}
 
 	// Simulate asset cap hit (maxAssets=10 < 40 images), while maxNotes=100 is generous.
 	tree, totalCount, truncated := scanVaultTreeWithLimits(root, 12, 100, 10)
 	if !truncated {
 		t.Fatalf("expected truncated=true when assets exceed maxAssets")
 	}
-	// 5 notes (4 md + 1 canvas) + 10 capped images = 15 total entries.
-	if totalCount != 15 {
-		t.Fatalf("expected totalCount=15 (5 notes + 10 assets), got %d", totalCount)
+	// 4 md notes + 10 capped images = 14 total entries.
+	if totalCount != 14 {
+		t.Fatalf("expected totalCount=14 (4 notes + 10 assets), got %d", totalCount)
 	}
 	mdPaths := collectVaultPaths(tree, "file")
 	for _, rel := range expectedNotes {
 		if !mdPaths[rel] {
 			t.Fatalf("missing markdown note %q after asset cap saturation; got %v", rel, mdPaths)
 		}
-	}
-	canvasPaths := collectVaultPaths(tree, "canvas")
-	if !canvasPaths["now/board.canvas"] {
-		t.Fatalf("missing canvas file now/board.canvas; got %v", canvasPaths)
 	}
 	if !dirHasMarkdown(root) {
 		t.Fatalf("expected dirHasMarkdown(root)=true")

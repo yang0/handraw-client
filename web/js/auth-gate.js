@@ -306,7 +306,6 @@ export function evaluateRequestAuth(method, cleanPath, body, opts = {}) {
   // 4. Model-conditional AI text / vision routes
   const aiSceneByPath = {
     "/api/studio/chat-plan": { scene: "studioPlan", label: "AI 画面规划", hasLocalFallback: true },
-    "/api/chat/turn": { scene: "chat", label: "AI 助手对话", hasLocalFallback: false },
     "/api/article/plan": { scene: "articlePlan", label: "AI 文章配图规划", hasLocalFallback: true },
     "/api/article/edit": { scene: "articleEdit", label: "AI 改稿与写作建议", hasLocalFallback: false },
     "/api/series/plan": { scene: "studioPlan", label: "系列分镜规划", hasLocalFallback: true },

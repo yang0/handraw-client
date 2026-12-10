@@ -2297,22 +2297,6 @@ function openLocalInspirationDetail(item, ctx, onChanged, availableFolders = [],
             },
           }, "✨ 一键带入生图工作台做同款"),
           el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap" } },
-            el("button", {
-              type: "button",
-              class: "btn",
-              style: { flex: "1" },
-              onClick: () => {
-                const finalPrompt = promptDisplay.textContent;
-                const hasSkill = Boolean(cur.suggestedStyle || cur.recipe?.styleIds?.length || cur.recipe?.layoutId);
-                closeModal();
-                ctx.go("chat", {
-                  directPrompt: !hasSkill,
-                  prompt: hasSkill
-                    ? `请参考这份灵感提示词帮我画一张同款：\n${finalPrompt}`
-                    : finalPrompt,
-                });
-              },
-            }, "💬 带入聊天改写"),
             syncOneOnlineBtn,
             canPublishToPlaza ? el("button", {
               type: "button",

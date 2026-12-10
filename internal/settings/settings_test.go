@@ -18,7 +18,7 @@ func TestSettingsPersistenceAndUnifiedMarkets(t *testing.T) {
 	if st.PreferredMarketMirror != "gitee" {
 		t.Fatalf("expected default mirror gitee, got %q", st.PreferredMarketMirror)
 	}
-	if len(st.PluginMarkets) != 1 || len(st.SkillMarkets) != 1 || len(st.GalleryMarkets) != 1 || len(st.ObsidianMarkets) != 1 {
+	if len(st.PluginMarkets) != 1 || len(st.SkillMarkets) != 1 || len(st.GalleryMarkets) != 1 {
 		t.Fatalf("expected all 4 official markets initialized")
 	}
 

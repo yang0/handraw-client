@@ -1303,14 +1303,6 @@ async function drawAssets(stage, ctx) {
         : null,
       el("button", {
         type: "button",
-        class: "btn",
-        onClick: () => {
-          closeModal();
-          ctx.go("chat", { refs: [asset.image] });
-        },
-      }, "去会话"),
-      el("button", {
-        type: "button",
         class: "btn btn-primary",
         onClick: () => {
           closeModal();
@@ -1435,11 +1427,6 @@ async function drawAssets(stage, ctx) {
           class: "btn btn-sm btn-primary",
           onClick: () => ctx.go("create", { refs: [a.image] }),
         }, "去生图"),
-        el("button", {
-          type: "button",
-          class: "btn btn-sm",
-          onClick: () => ctx.go("chat", { refs: [a.image] }),
-        }, "去会话"),
         isLocal
           ? el("button", {
               type: "button",

@@ -21,7 +21,6 @@ export function getFileExt(pathOrName) {
 export function inferVaultFileKind(pathOrName) {
   const ext = getFileExt(pathOrName);
   if (!ext || ext === "md" || ext === "markdown") return "file";
-  if (ext === "canvas") return "canvas";
   if (IMAGE_EXTS.has(ext)) return "image";
   if (VIDEO_EXTS.has(ext)) return "video";
   if (AUDIO_EXTS.has(ext)) return "audio";
@@ -40,7 +39,6 @@ export function isVaultAssetPath(relPath) {
 
 export function vaultFileKindIcon(kind) {
   switch (kind) {
-    case "canvas": return "🎨";
     case "image": return "🖼";
     case "video": return "🎬";
     case "audio": return "🎵";
@@ -52,7 +50,6 @@ export function vaultFileKindIcon(kind) {
 
 export function vaultFileKindLabel(kind) {
   switch (kind) {
-    case "canvas": return "白板";
     case "image": return "图片";
     case "video": return "视频";
     case "audio": return "音频";

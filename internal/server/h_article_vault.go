@@ -20,7 +20,7 @@ import (
 
 const (
 	vaultMaxDepth        = 12
-	vaultMaxNotes        = 20000 // .md / .markdown / .canvas notes
+	vaultMaxNotes        = 20000 // .md / .markdown notes
 	vaultMaxAssets       = 20000 // non-note assets (images, videos, audio, pdf, text)
 	vaultMaxBytes        = 8 << 20   // 8 MiB per markdown file
 	vaultPreviewMaxBytes = 512 << 10 // 512 KiB max inline read-only text preview
@@ -29,7 +29,7 @@ const (
 type vaultNode struct {
 	Name     string      `json:"name"`
 	Path     string      `json:"path"` // vault-relative forward-slash path
-	Kind     string      `json:"kind"` // "dir" | "file" | "canvas" | "image" | "video" | "audio" | "pdf" | "text"
+	Kind     string      `json:"kind"` // "dir" | "file" | "image" | "video" | "audio" | "pdf" | "text"
 	Ext      string      `json:"ext,omitempty"`
 	Hidden   bool        `json:"hidden,omitempty"` // true for .-prefixed files or folders (#421)
 	ModTime  int64       `json:"modTime,omitempty"`
@@ -221,10 +221,6 @@ func isMarkdownExt(name string) bool {
 	return ext == ".md" || ext == ".markdown"
 }
 
-func isCanvasExt(name string) bool {
-	return strings.ToLower(filepath.Ext(name)) == ".canvas"
-}
-
 // classifyVaultFileKind classifies supported vault files for sidebar display & preview (#140).
 func classifyVaultFileKind(name string) (kind string, ext string) {
 	rawExt := strings.ToLower(filepath.Ext(name))
@@ -235,8 +231,6 @@ func classifyVaultFileKind(name string) (kind string, ext string) {
 	switch rawExt {
 	case ".md", ".markdown":
 		return "file", ext
-	case ".canvas":
-		return "canvas", ext
 	case ".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg", ".bmp", ".avif", ".ico":
 		return "image", ext
 	case ".mp4", ".webm", ".mov", ".m4v", ".ogv", ".mkv":
@@ -297,6 +291,50 @@ func resolveVaultMarkdownPath(rootDir, relPath string, allowCreate bool) (absPat
 	return target, filepath.ToSlash(relCheck), nil
 }
 
+func resolveVaultAnyFilePath(rootDir, relPath string) (absPath string, normRel string, err error) {
+	rootAbs, err := filepath.Abs(rootDir)
+	if err != nil {
+		return "", "", err
+	}
+	raw := strings.TrimSpace(strings.ReplaceAll(relPath, "\\", "/"))
+	raw = strings.TrimLeft(raw, "/")
+	if raw == "" || raw == "." {
+		return "", "", bad("请指定文章库内的文件相对路径")
+	}
+	if strings.Contains(raw, ":") {
+		return "", "", bad("路径必须是文章库内的相对路径")
+	}
+	cleaned := filepath.Clean(filepath.FromSlash(raw))
+	if cleaned == "." || cleaned == ".." || filepath.IsAbs(cleaned) || strings.HasPrefix(cleaned, ".."+string(os.PathSeparator)) {
+		return "", "", bad("不允许访问文章库目录之外的路径")
+	}
+	for _, seg := range strings.Split(filepath.ToSlash(cleaned), "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return "", "", bad("非法路径段")
+		}
+		if strings.EqualFold(seg, ".git") {
+			return "", "", bad("不允许访问 .git 目录")
+		}
+	}
+	target := filepath.Join(rootAbs, cleaned)
+	relCheck, err := filepath.Rel(rootAbs, target)
+	if err != nil || relCheck == "." || relCheck == ".." || strings.HasPrefix(relCheck, ".."+string(os.PathSeparator)) {
+		return "", "", bad("不允许访问文章库目录之外的路径")
+	}
+	if realRoot, rErr := filepath.EvalSymlinks(rootAbs); rErr == nil {
+		checkPath := target
+		if _, stErr := os.Stat(checkPath); stErr != nil {
+			checkPath = filepath.Dir(target)
+		}
+		if realCheck, cErr := filepath.EvalSymlinks(checkPath); cErr == nil {
+			if relReal, err := filepath.Rel(realRoot, realCheck); err != nil || strings.HasPrefix(relReal, "..") {
+				return "", "", bad("不允许访问文章库目录之外的符号链接")
+			}
+		}
+	}
+	return target, filepath.ToSlash(relCheck), nil
+}
+
 func vaultMetaKey(absPath string) string {
 	sum := sha256.Sum256([]byte(strings.ToLower(filepath.Clean(absPath))))
 	return "vm_" + hex.EncodeToString(sum[:12])
@@ -334,7 +372,7 @@ func scanVaultTree(rootAbs string) ([]vaultNode, int) {
 }
 
 // scanVaultTreeWithLimits scans a local vault directory into a sorted tree.
-// Notes (.md/.markdown/.canvas) and non-note assets (images/videos/audio/pdf/text)
+// Notes (.md/.markdown) and non-note assets (images/videos/audio/pdf/text)
 // use separate budgets so heavy media folders never starve or truncate Markdown notes (#277).
 func isAlwaysSkippedDotEntry(name string) bool {
 	switch strings.ToLower(strings.TrimSpace(name)) {
@@ -350,7 +388,7 @@ func scanVaultTreeWithLimits(rootAbs string, maxDepth, maxNotes, maxAssets int) 
 }
 
 // scanVaultTreeWithLimitsOpts scans a local vault directory into a sorted tree.
-// Notes (.md/.markdown/.canvas) and non-note assets (images/videos/audio/pdf/text)
+// Notes (.md/.markdown) and non-note assets (images/videos/audio/pdf/text)
 // use separate budgets so heavy media folders never starve or truncate Markdown notes (#277).
 // When includeHidden is true, .-prefixed directories/files (except VCS/OS junk like .git/.DS_Store)
 // are included and tagged with Hidden: true (#421).
@@ -418,7 +456,7 @@ func scanVaultTreeWithLimitsOpts(rootAbs string, maxDepth, maxNotes, maxAssets i
 			if kind == "" {
 				continue
 			}
-			isNote := kind == "file" || kind == "canvas"
+			isNote := kind == "file"
 			if isNote {
 				if noteCount >= maxNotes {
 					truncated = true

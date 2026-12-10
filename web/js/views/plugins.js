@@ -5,14 +5,13 @@ import {
   openExtensionSubmitModal,
   pricingBadge,
   renderGalleriesMarketTab,
-  renderObsidianMarketTab,
   renderSkillsHubTab,
 } from "./plugins-channels.js";
 
-const VALID_TABS = new Set(["plugins", "galleries", "skills", "obsidian"]);
+const VALID_TABS = new Set(["plugins", "galleries", "skills"]);
 
 const state = {
-  tab: "plugins", // plugins | galleries | skills | obsidian
+  tab: "plugins", // plugins | galleries | skills
   pluginSubMode: "market", // market | installed | builtin (scoped inside plugins tab)
   mirror: "gitee", // gitee | github
   mirrorLoaded: false,
@@ -120,10 +119,9 @@ export async function renderPlugins(root, ctx, params = {}) {
   }
   if (!VALID_TABS.has(state.tab)) state.tab = "plugins";
 
-  const [plugRes, skillsRes, obsRes, setRes] = await Promise.all([
+  const [plugRes, skillsRes, setRes] = await Promise.all([
     api("GET", "/api/plugins").catch(() => ({ builtin: [], community: [], dshStatus: {} })),
     api("GET", "/api/skills").catch(() => ({ items: [] })),
-    api("GET", "/api/article/obsidian/plugins").catch(() => ({ plugins: [] })),
     state.mirrorLoaded ? Promise.resolve(null) : api("GET", "/api/settings").catch(() => null),
   ]);
   if (!root.isConnected) return;
@@ -142,7 +140,6 @@ export async function renderPlugins(root, ctx, params = {}) {
   const builtins = plugRes.builtin || [];
   const community = plugRes.community || [];
   const skillsList = skillsRes.items || [];
-  const obsidianPlugins = obsRes.plugins || [];
   const dshStatus = plugRes.dshStatus || {};
   const dshRuntimeMap = new Map((dshStatus.plugins || []).map((p) => [p.id, p]));
   const permsMap = plugRes.knownPermissions || {};
@@ -178,7 +175,6 @@ export async function renderPlugins(root, ctx, params = {}) {
     ["plugins", "工作台插件", outdatedCount],
     ["galleries", "图库插件", 0],
     ["skills", "Skills", 0],
-    ["obsidian", "写作插件", 0],
   ];
 
   const tabBar = el("div", { class: "tabs", role: "tablist", "aria-label": "插件栏目" });
@@ -201,7 +197,7 @@ export async function renderPlugins(root, ctx, params = {}) {
     class: "btn btn-sm",
     title: "推荐好用的插件或提交自己开发的作品收录进官方市场",
     onClick: () => {
-      const chMap = { plugins: "plugin", galleries: "gallery", skills: "skill", obsidian: "obsidian" };
+      const chMap = { plugins: "plugin", galleries: "gallery", skills: "skill" };
       openExtensionSubmitModal(ctx, { channel: chMap[state.tab] || "plugin", role: "recommend" });
     },
   }, "🧩 推荐 / 提交插件");
@@ -347,8 +343,6 @@ export async function renderPlugins(root, ctx, params = {}) {
     renderGalleriesMarketTab(stage, ctx, hubHelpers);
   } else if (state.tab === "skills") {
     renderSkillsHubTab(stage, root, ctx, skillsList, hubHelpers);
-  } else if (state.tab === "obsidian") {
-    renderObsidianMarketTab(stage, ctx, obsidianPlugins, hubHelpers);
   }
 }
 

@@ -101,7 +101,6 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/mcp/servers/import", s.h(s.mcpImport))
 	m.HandleFunc("DELETE /api/mcp/servers/{id}", s.h(s.mcpDelete))
 	m.HandleFunc("POST /api/mcp/servers/{id}/probe", s.h(s.mcpProbe))
-	m.HandleFunc("POST /api/chat/turn", s.h(s.chatTurn))
 
 	// create
 	m.HandleFunc("POST /api/prompt", s.h(s.buildPrompt))
@@ -145,32 +144,6 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/article/vault/links/linkify", s.h(s.articleVaultLinkify))
 	m.HandleFunc("GET /api/article/vault/table", s.h(s.articleVaultTable))
 	m.HandleFunc("PATCH /api/article/vault/frontmatter", s.h(s.articleVaultPatchFrontmatter))
-	m.HandleFunc("GET /api/article/vault/canvas", s.h(s.articleVaultReadCanvas))
-	m.HandleFunc("PUT /api/article/vault/canvas", s.h(s.articleVaultWriteCanvas))
-	m.HandleFunc("DELETE /api/article/vault/canvas", s.h(s.articleVaultDeleteCanvas))
-
-	// article Obsidian plugin compatibility runtime & installer (#115, #127)
-	m.HandleFunc("GET /api/article/obsidian/plugins", s.h(s.articleObsidianPlugins))
-	m.HandleFunc("GET /api/article/obsidian/discover", s.h(s.articleObsidianDiscover))
-	m.HandleFunc("GET /api/article/obsidian/market", s.h(s.articleObsidianMarket))
-	m.HandleFunc("POST /api/article/obsidian/market/sources", s.h(s.articleObsidianMarketAddSource))
-	m.HandleFunc("DELETE /api/article/obsidian/market/sources/{id}", s.h(s.articleObsidianMarketRemoveSource))
-	m.HandleFunc("POST /api/article/obsidian/install", s.h(s.articleObsidianInstall))
-	m.HandleFunc("POST /api/article/obsidian/import-batch", s.h(s.articleObsidianImportBatch))
-	m.HandleFunc("PATCH /api/article/obsidian/plugins/{id}", s.h(s.articleObsidianPatch))
-	m.HandleFunc("DELETE /api/article/obsidian/plugins/{id}", s.h(s.articleObsidianDelete))
-	m.HandleFunc("GET /api/article/obsidian/plugins/{id}/bundle", s.h(s.articleObsidianBundle))
-	m.HandleFunc("GET /api/article/obsidian/plugins/{id}/data", s.h(s.articleObsidianReadData))
-	m.HandleFunc("PUT /api/article/obsidian/plugins/{id}/data", s.h(s.articleObsidianWriteData))
-	m.HandleFunc("GET /api/article/obsidian/secrets", s.h(s.articleObsidianSecretGet))
-	m.HandleFunc("PUT /api/article/obsidian/secrets", s.h(s.articleObsidianSecretSet))
-	m.HandleFunc("GET /api/article/obsidian/vault/list", s.h(s.articleObsidianVaultList))
-	m.HandleFunc("GET /api/article/obsidian/vault/raw", s.h(s.articleObsidianVaultRawRead))
-	m.HandleFunc("PUT /api/article/obsidian/vault/raw", s.h(s.articleObsidianVaultRawWrite))
-	m.HandleFunc("DELETE /api/article/obsidian/vault/raw", s.h(s.articleObsidianVaultRawDelete))
-	m.HandleFunc("POST /api/article/obsidian/request", s.h(s.articleObsidianRequestProxy))
-	m.HandleFunc("POST /api/article/obsidian/desktop/fs", s.h(s.articleObsidianDesktopFS))
-	m.HandleFunc("POST /api/article/obsidian/desktop/spawn", s.h(s.articleObsidianDesktopSpawn))
 
 	m.HandleFunc("POST /api/canvas/assistant", s.h(s.canvasAssistant))
 	m.HandleFunc("POST /api/canvas/architect", s.h(s.canvasArchitect))
@@ -414,15 +387,6 @@ func (s *Server) ui(w http.ResponseWriter, r *http.Request) {
 	if p == "index.html" || p == "quick.html" || p == "dsh-host.html" {
 		// The page needs the API token; a cookie scoped to this origin carries it.
 		http.SetCookie(w, &http.Cookie{Name: "hw", Value: s.Token, Path: "/", HttpOnly: false, SameSite: http.SameSiteStrictMode})
-		w.Header().Set("Cache-Control", "no-store")
-	} else if p == "obsidian-host.html" {
-		// Obsidian plugin host. It runs same-origin with the workbench (CodeMirror
-		// sharing needs it), so plugins CAN read the token cookie; that is why
-		// enabling a plugin requires explicit full-access consent (#171).
-		w.Header().Set("Cache-Control", "no-store")
-	} else if p == "js/obsidian-shim.js" {
-		// Opaque-origin sandbox iframe loads this ES module via CORS.
-		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Cache-Control", "no-store")
 	} else if strings.HasSuffix(p, ".js") || strings.HasSuffix(p, ".css") || strings.HasSuffix(p, ".html") {
 		// Embedded UI assets have zero ModTime in embed.FS; prevent WebView2

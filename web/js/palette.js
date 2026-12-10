@@ -69,7 +69,6 @@ export function initPalette(ctx) {
     { label: "打开生图工作台", hint: "生图", run: () => ctx.go("create") },
     { label: "管理生图配方", hint: "生图", run: () => ctx.go("create", { openRecipes: true }) },
     { label: "打开灵感库", hint: "灵感", run: () => ctx.go("inspirations") },
-    { label: "打开 AI 聊天工作台", hint: "聊天", run: () => ctx.go("chat") },
     { label: "打开文章到图文", hint: "创作", run: () => ctx.go("article") },
     { label: "打开自由画布", hint: "创作", run: () => ctx.go("canvas") },
     { label: "浏览风格画廊", hint: "画廊", run: () => ctx.go("atlas") },
@@ -120,20 +119,6 @@ export function initPalette(ctx) {
     const ql = q.toLowerCase();
     for (const a of baseActions()) {
       if (!ql || a.label.toLowerCase().includes(ql) || a.hint.toLowerCase().includes(ql)) rows.push(a);
-    }
-
-    const obsRt = window.__handrawObsidianRuntime;
-    if (obsRt && typeof obsRt.getCommands === "function") {
-      for (const c of obsRt.getCommands() || []) {
-        const label = `${c.pluginName}: ${c.name}`;
-        if (!ql || label.toLowerCase().includes(ql) || (c.fullId || "").toLowerCase().includes(ql) || "obsidian".includes(ql)) {
-          rows.push({
-            label,
-            hint: "Obsidian 插件",
-            run: () => obsRt.execCommand(c.fullId),
-          });
-        }
-      }
     }
 
     if (cachedStyles) {

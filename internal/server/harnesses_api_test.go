@@ -28,8 +28,6 @@ func TestHelperServerHarness(t *testing.T) {
 		} else {
 			fmt.Printf(`{"response":"WRITER-REPLY: %s"}`, strings.ReplaceAll(inTxt, `"`, `'`))
 		}
-	case "chatter":
-		fmt.Println(`{"type":"result","is_error":false,"result":"CHATTER-REPLY: 已由聊天专用 Harness 回复"}`)
 	default:
 		fmt.Fprintln(os.Stderr, "unknown role")
 		os.Exit(2)
@@ -72,17 +70,6 @@ func TestHarnessesAPIPerSceneRoutingAndCleanup(t *testing.T) {
 	if rrPut1.Code != 200 {
 		t.Fatalf("PUT mock-writer failed: %d %s", rrPut1.Code, rrPut1.Body.String())
 	}
-	rrPut2 := doReq(t, h, srv.Token, "PUT", "/api/harnesses/mock-chatter", map[string]any{
-		"name":       "模拟聊天 Harness",
-		"driver":     "custom",
-		"enabled":    true,
-		"command":    exe,
-		"extraArgs":  []string{"-test.run=TestHelperServerHarness"},
-		"timeoutSec": 30,
-	})
-	if rrPut2.Code != 200 {
-		t.Fatalf("PUT mock-chatter failed: %d %s", rrPut2.Code, rrPut2.Body.String())
-	}
 
 	// 3. Test connectivity via POST /api/harnesses/{id}/test.
 	t.Setenv("HANDRAW_SRV_HARNESS_ROLE", "writer")
@@ -91,11 +78,10 @@ func TestHarnessesAPIPerSceneRoutingAndCleanup(t *testing.T) {
 		t.Fatalf("POST harness test failed: %d %s", rrTest.Code, rrTest.Body.String())
 	}
 
-	// 4. Assign different harnesses to different scenes via PATCH /api/settings.
+	// 4. Assign harness to articleEdit scene via PATCH /api/settings.
 	rrPatch := doReq(t, h, srv.Token, "PATCH", "/api/settings", map[string]any{
 		"sceneModels": map[string]string{
 			"articleEdit": "harness:mock-writer",
-			"chat":        "harness:mock-chatter",
 		},
 	})
 	if rrPatch.Code != 200 {
@@ -132,19 +118,7 @@ func TestHarnessesAPIPerSceneRoutingAndCleanup(t *testing.T) {
 		t.Fatalf("unexpected articleEdit harness output: %+v", artOut)
 	}
 
-	// 7. Chat turn automatically routes to sceneModels.chat ("harness:mock-chatter").
-	t.Setenv("HANDRAW_SRV_HARNESS_ROLE", "chatter")
-	rrChat := doReq(t, h, srv.Token, "POST", "/api/chat/turn", map[string]any{
-		"messages": []map[string]any{{"role": "user", "content": "帮我想三个手绘海报选题"}},
-	})
-	if rrChat.Code != 200 {
-		t.Fatalf("POST /api/chat/turn via harness failed: %d %s", rrChat.Code, rrChat.Body.String())
-	}
-	if !strings.Contains(rrChat.Body.String(), `"source":"harness"`) || !strings.Contains(rrChat.Body.String(), "CHATTER-REPLY") {
-		t.Fatalf("unexpected chatTurn harness output: %s", rrChat.Body.String())
-	}
-
-	// 8. Explicit override on /api/prompt/expand routes directly to requested harness.
+	// 7. Explicit override on /api/prompt/expand routes directly to requested harness.
 	t.Setenv("HANDRAW_SRV_HARNESS_ROLE", "writer")
 	rrExp := doReq(t, h, srv.Token, "POST", "/api/prompt/expand", map[string]any{
 		"theme":    "雨夜小书店",
@@ -154,7 +128,7 @@ func TestHarnessesAPIPerSceneRoutingAndCleanup(t *testing.T) {
 		t.Fatalf("POST /api/prompt/expand via harness failed: %d %s", rrExp.Code, rrExp.Body.String())
 	}
 
-	// 9. DELETE custom harness removes it and clears stale sceneModels reference.
+	// 8. DELETE custom harness removes it and clears stale sceneModels reference.
 	rrDel := doReq(t, h, srv.Token, "DELETE", "/api/harnesses/mock-writer", nil)
 	if rrDel.Code != 200 {
 		t.Fatalf("DELETE mock-writer failed: %d %s", rrDel.Code, rrDel.Body.String())

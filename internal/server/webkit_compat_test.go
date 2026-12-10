@@ -38,7 +38,7 @@ func TestWebAssetsCompatibleWithMacOS12WebKit15(t *testing.T) {
 		if path != "js/api.js" && reBareStructuredClone.MatchString(src) {
 			t.Errorf("%s calls structuredClone() directly (unavailable on Safari < 15.4); use cloneData() from api.js", path)
 		}
-		if path != "js/api.js" && path != "js/obsidian-shim.js" && reBareRandomUUID.MatchString(src) {
+		if path != "js/api.js" && reBareRandomUUID.MatchString(src) {
 			t.Errorf("%s calls crypto.randomUUID() directly (unavailable on Safari < 15.4); use randomId() from api.js", path)
 		}
 		if reBareDialogProto.MatchString(src) && !strings.Contains(src, `typeof HTMLDialogElement !== "undefined"`) {

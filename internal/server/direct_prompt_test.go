@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/yang0/handraw-client/internal/secrets"
-	"github.com/yang0/handraw-client/internal/skills"
 	"github.com/yang0/handraw-client/internal/store"
 )
 
@@ -129,47 +128,5 @@ func TestWorkDetailSkillRunIsNotDirectPrompt(t *testing.T) {
 	_ = json.Unmarshal(rrGet.Body.Bytes(), &detail)
 	if detail.IsDirectPrompt {
 		t.Fatalf("expected Skill run to have isDirectPrompt=false")
-	}
-}
-
-func TestChatTurnDirectPromptExcludesHandrawSkillAndBypassesPlan(t *testing.T) {
-	srv, cancel := setupTestServer(t, "http://127.0.0.1:1")
-	defer cancel()
-	_ = secrets.Delete(secrets.SiteToken)
-	h := srv.Handler()
-
-	rawPrompt := "Isometric 3D clay bakery miniature, soft warm daylight, octane render"
-	rrChat := doReq(t, h, srv.Token, http.MethodPost, "/api/chat/turn", map[string]any{
-		"sessionId":     "sess_dp_87",
-		"messages":      []map[string]string{{"role": "user", "content": rawPrompt}},
-		"imageModelRef": "p1:flux-pro",
-		"skillIds":      []string{skills.BuiltinHandrawSkillID},
-		"directPrompt":  true,
-		"ratio":         "1:1",
-	})
-	if rrChat.Code != http.StatusOK {
-		t.Fatalf("POST /api/chat/turn failed: %d %s", rrChat.Code, rrChat.Body.String())
-	}
-	var resp struct {
-		Reply      string              `json:"reply"`
-		UsedSkills []map[string]string `json:"usedSkills"`
-		Runs       []store.Run         `json:"runs"`
-	}
-	if err := json.Unmarshal(rrChat.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("unmarshal chat resp: %v", err)
-	}
-	for _, sk := range resp.UsedSkills {
-		if sk["id"] == skills.BuiltinHandrawSkillID {
-			t.Fatalf("expected builtin handraw-skill excluded in directPrompt mode, got %v", resp.UsedSkills)
-		}
-	}
-	if len(resp.Runs) != 1 {
-		t.Fatalf("expected 1 direct-prompt run submitted, got %d (reply=%q)", len(resp.Runs), resp.Reply)
-	}
-	if !runHasExplicitDirectMeta(resp.Runs[0]) {
-		t.Fatalf("expected chat directPrompt run to carry meta.directPrompt=true, got %s", string(resp.Runs[0].Meta))
-	}
-	if len(resp.Runs[0].Images) == 0 || resp.Runs[0].Images[0].Prompt != rawPrompt {
-		t.Fatalf("expected verbatim prompt %q in chat run image, got %+v", rawPrompt, resp.Runs[0].Images)
 	}
 }
