@@ -5072,7 +5072,8 @@ body.is-vault-dragging * {
   gap: 3px;
   min-width: 0;
 }
-.pc-title-ai-btn {
+.pc-title-ai-btn,
+.pc-title-save-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -5087,14 +5088,21 @@ body.is-vault-dragging * {
   flex-shrink: 0;
   transition: background 0.12s ease, color 0.12s ease, opacity 0.12s ease;
 }
-.pc-title-ai-btn[hidden] { display: none; }
+.pc-title-ai-btn[hidden],
+.pc-title-save-btn[hidden] { display: none; }
+.pc-title-save-btn.is-dirty {
+  color: var(--accent);
+}
 .pc-title-ai-btn:hover:not(:disabled),
-.pc-title-ai-btn:focus-visible {
+.pc-title-ai-btn:focus-visible,
+.pc-title-save-btn:hover:not(:disabled),
+.pc-title-save-btn:focus-visible {
   background: var(--accent-soft);
   color: var(--accent);
   outline: none;
 }
-.pc-title-ai-btn.is-busy {
+.pc-title-ai-btn.is-busy,
+.pc-title-save-btn.is-busy {
   color: var(--accent);
   opacity: 0.65;
   cursor: progress;

@@ -231,6 +231,7 @@ const PC_ICON_PATHS = {
   trash: '<path d="M4.5 6h11M8 6V4.4a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1V6M6.2 6l.6 9.2a1.2 1.2 0 0 0 1.2 1.1h4a1.2 1.2 0 0 0 1.2-1.1L13.8 6"/>',
   check: '<path d="m4.5 10.2 3.5 3.6 7.5-7.6"/>',
   close: '<path d="m5.5 5.5 9 9M14.5 5.5l-9 9"/>',
+  save: '<path d="M4.5 3.5h8.6l3.4 3.4v8.6a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1v-11a1 1 0 0 1 1-1z"/><path d="M6.8 3.5v4.2h5.8V3.5"/><path d="M6.5 16.5v-5h7v5"/>',
 };
 
 function pcIcon(name, size = 14) {
@@ -1779,6 +1780,33 @@ export async function renderCanvas(host, ctx, params = {}) {
     },
   }, pcIcon("sparkles", 14));
 
+  let titleSavingBusy = false;
+  const titleSaveBtn = el("button", {
+    type: "button",
+    class: "pc-title-save-btn",
+    title: "保存当前画布（Ctrl+S）",
+    "aria-label": "保存画布",
+    onClick: async (e) => {
+      e.stopPropagation();
+      if (titleSavingBusy) return;
+      titleSavingBusy = true;
+      titleSaveBtn.disabled = true;
+      titleSaveBtn.classList.add("is-busy");
+      try {
+        const trimmed = titleIn.value.trim();
+        if (trimmed && trimmed !== state.name) {
+          state.name = trimmed;
+          state.nameManual = !isPlaceholderCanvasTitle(trimmed);
+        }
+        await saveCanvas({ silent: false });
+      } finally {
+        titleSavingBusy = false;
+        titleSaveBtn.disabled = false;
+        titleSaveBtn.classList.remove("is-busy");
+      }
+    },
+  }, pcIcon("save", 14));
+
   const titleDelBtn = el("button", {
     type: "button",
     class: "pc-title-del-btn",
@@ -1796,7 +1824,7 @@ export async function renderCanvas(host, ctx, params = {}) {
   let recentSearchQuery = "";
   const recentList = el("div", { class: "pc-recent-list", role: "menu" });
   const recentWrap = el("div", { class: "pc-open-canvases" }, recentBtn, recentList);
-  const titleWrap = el("div", { class: "pc-title-wrap" }, titleIn, titleAiNameBtn, saveDot, titleDelBtn);
+  const titleWrap = el("div", { class: "pc-title-wrap" }, titleIn, titleAiNameBtn, titleSaveBtn, saveDot, titleDelBtn);
 
   function formatDocTime(raw) {
     const s = String(raw || "").trim();
@@ -5621,6 +5649,9 @@ export async function renderCanvas(host, ctx, params = {}) {
     saveDot.title = statusText;
     saveDot.setAttribute("aria-label", statusText);
     titleAiNameBtn.hidden = Boolean(state.onboardingActive);
+    titleSaveBtn.hidden = Boolean(state.onboardingActive);
+    titleSaveBtn.classList.toggle("is-dirty", Boolean(state.dirty || !state.docId));
+    titleSaveBtn.title = state.dirty ? "保存画布（有未保存改动 · Ctrl+S）" : "保存当前画布（Ctrl+S）";
     titleDelBtn.hidden = Boolean(state.onboardingActive || !state.docId);
     undoBtn.disabled = !state.undoStack.length;
     redoBtn.disabled = !state.redoStack.length;
