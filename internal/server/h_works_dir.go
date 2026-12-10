@@ -155,6 +155,14 @@ func (s *Server) switchWorksDir(w http.ResponseWriter, r *http.Request) (any, er
 	updated, err := settings.Update(func(st *settings.Settings) error {
 		st.WorksDir = newAbs
 		if body.Migrate {
+			if nextProj, changed := store.RewritePath(st.CanvasProjectDir, oldAbs, newAbs); changed {
+				st.CanvasProjectDir = nextProj
+			}
+			for i, p := range st.CanvasProjectDirs {
+				if nextP, changed := store.RewritePath(p, oldAbs, newAbs); changed {
+					st.CanvasProjectDirs[i] = nextP
+				}
+			}
 			if nextVault, changed := store.RewritePath(st.ArticleVaultDir, oldAbs, newAbs); changed {
 				st.ArticleVaultDir = nextVault
 			}

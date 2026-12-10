@@ -111,6 +111,9 @@ type Server struct {
 	discoverRefreshing bool
 	windvaneRefreshMu  sync.Mutex
 	windvaneRefreshing bool
+	plazaCacheMu       sync.Mutex
+	plazaCache         map[string]plazaFeedCacheEntry
+	plazaRefreshing    map[string]bool
 	novelProjMu        sync.Mutex
 	XHSBatch           *XHSBatchRunner
 	Publisher          *PublishBroker
@@ -790,6 +793,7 @@ func (s *Server) serveLocal(w http.ResponseWriter, r *http.Request, path string)
 	if p := strings.TrimSpace(curSettings.CanvasProjectDir); p != "" {
 		allowed = append(allowed, p)
 	}
+	allowed = append(allowed, curSettings.CanvasProjectDirs...)
 	allowed = append(allowed, curSettings.LegacyWorksDirs...)
 	if tk := profile.TukuDir(); tk != "" {
 		allowed = append(allowed, tk)

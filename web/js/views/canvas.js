@@ -229,6 +229,8 @@ const PC_ICON_PATHS = {
   help: '<circle cx="10" cy="10" r="7.2"/><path d="M8 7.8a2.1 2.1 0 0 1 4 .7c0 1.4-2 1.6-2 2.8"/><circle cx="10" cy="14" r=".7" fill="currentColor" stroke="none"/>',
   folderOpen: '<path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h3l1.4 1.6h5.6a1.5 1.5 0 0 1 1.5 1.5v1H4.8L3 14.5z"/><path d="M4.8 9.1h12.2l-1.5 5.4a1.2 1.2 0 0 1-1.2.9H3.8a.8.8 0 0 1-.8-1z"/>',
   trash: '<path d="M4.5 6h11M8 6V4.4a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1V6M6.2 6l.6 9.2a1.2 1.2 0 0 0 1.2 1.1h4a1.2 1.2 0 0 0 1.2-1.1L13.8 6"/>',
+  check: '<path d="m4.5 10.2 3.5 3.6 7.5-7.6"/>',
+  close: '<path d="m5.5 5.5 9 9M14.5 5.5l-9 9"/>',
 };
 
 function pcIcon(name, size = 14) {
@@ -1020,7 +1022,7 @@ export function _resetCanvasSessionForTest() {
 export async function renderCanvas(host, ctx, params = {}) {
   host = studioMount(host);
 
-  const [docsRes, tplRes, modRes, recRes, stylesRes, layoutsRes, colorsRes, tonesRes, worksRes, settRes] = await Promise.all([
+  const [docsRes, tplRes, modRes, recRes, stylesRes, layoutsRes, colorsRes, tonesRes, worksRes, projRes] = await Promise.all([
     api("GET", "/api/docs/canvas").catch(() => ({ items: [] })),
     api("GET", "/api/docs/template").catch(() => ({ items: [], builtin: [] })),
     api("GET", "/api/models").catch(() => ({ site: [], providers: [] })),
@@ -1030,11 +1032,26 @@ export async function renderCanvas(host, ctx, params = {}) {
     api("GET", "/api/resources/colors").catch(() => ({ items: [] })),
     api("GET", "/api/resources/tones").catch(() => ({ items: [] })),
     api("GET", "/api/works?mode=canvas&limit=12").catch(() => ({ items: [] })),
-    api("GET", "/api/settings").catch(() => ({ settings: {} })),
+    api("GET", "/api/canvas/projects").catch(() => null),
   ]);
   if (!host.isConnected) return;
 
-  let canvasProjectDir = String(settRes?.settings?.canvasProjectDir || "").trim();
+  const projectState = {
+    active: projRes?.active || {
+      dir: String(docsRes?.projectDir || "").trim(),
+      name: "默认项目",
+      active: true,
+      exists: true,
+      isDefault: true,
+      canvasCount: (docsRes.items || []).length,
+    },
+    defaultDir: String(projRes?.defaultDir || "").trim(),
+    items: Array.isArray(projRes?.items) ? projRes.items : [],
+    switcherOpen: false,
+  };
+  if (projRes?.fallbackFrom) {
+    toast("原项目目录已不存在，已自动切换回默认项目");
+  }
 
   const catalog = {
     styles: stylesRes.items || [],
@@ -1095,6 +1112,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     state = {
       docId: requestedDocId,
       workspaceKey: uid("wf"),
+      projectDir: projectState.active && !projectState.active.isDefault ? String(projectState.active.dir || "").trim() : "",
       outputRelDir: "",
       outputDir: "",
       name: "未命名画布",
@@ -1206,6 +1224,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     if (d.aiNamed && doc.id && state.aiNamedDocIds instanceof Set) {
       state.aiNamedDocIds.add(doc.id);
     }
+    state.projectDir = typeof d.projectDir === "string" ? d.projectDir.trim() : "";
     state.outputRelDir = typeof d.outputRelDir === "string" ? d.outputRelDir.trim() : "";
     state.outputDir = "";
     state.graph = normalizeGraphData(d, catalog, recipes);
@@ -1663,13 +1682,40 @@ export async function renderCanvas(host, ctx, params = {}) {
     "aria-label": "新画布",
   });
 
+  function activeProjectName() {
+    const act = projectState.active;
+    if (!act || act.isDefault) return "默认项目";
+    return String(act.name || "").trim() || "默认项目";
+  }
+
+  function activeProjectDirPath() {
+    return String(projectState.active?.dir || "").trim();
+  }
+
+  function applyProjectsPayload(payload) {
+    if (!payload || typeof payload !== "object") return;
+    if (payload.active) projectState.active = payload.active;
+    if (typeof payload.defaultDir === "string") projectState.defaultDir = payload.defaultDir;
+    if (Array.isArray(payload.items)) projectState.items = payload.items;
+  }
+
+  function shortenPathHint(rawPath) {
+    const s = String(rawPath || "").trim();
+    if (!s) return "";
+    const norm = s.replace(/\\/g, "/");
+    const parts = norm.split("/").filter(Boolean);
+    if (parts.length <= 2) return s;
+    return `…/${parts.slice(-2).join("/")}`;
+  }
+
+  const recentLabel = el("span", { class: "pc-history-label" }, activeProjectName());
   const recentCountBadge = el("span", { class: "pc-doc-count" }, docs.length ? String(docs.length) : "");
   recentCountBadge.hidden = !docs.length;
   const recentBtn = el("button", {
     type: "button",
     class: "pc-ghost-btn pc-history-btn",
-    title: "查看历史画布与打开输出目录",
-    "aria-label": "历史画布",
+    title: activeProjectDirPath() ? `当前项目：${activeProjectDirPath()}` : "切换项目与画布",
+    "aria-label": "切换项目与画布",
     "aria-expanded": "false",
     onClick: async (e) => {
       e.stopPropagation();
@@ -1677,24 +1723,35 @@ export async function renderCanvas(host, ctx, params = {}) {
       closeAllPopovers(open ? recentWrap : null);
       recentWrap.classList.toggle("is-open", open);
       recentBtn.setAttribute("aria-expanded", String(open));
-      if (open) {
-        renderRecentMenu();
-        // Refresh saved list quietly so newly auto-saved or renamed canvases stay current.
-        try {
-          const fresh = await api("GET", "/api/docs/canvas");
-          if (Array.isArray(fresh?.items)) {
-            docs = fresh.items;
-            syncRecentBtnLabel();
-            if (recentWrap.classList.contains("is-open")) renderRecentMenu();
-          }
-        } catch {}
+      if (!open) {
+        projectState.switcherOpen = false;
+        return;
       }
+      renderRecentMenu();
+      // Refresh project & scoped canvas list quietly so newly auto-saved or external canvases stay current.
+      try {
+        const [freshProj, freshDocs] = await Promise.all([
+          api("GET", "/api/canvas/projects").catch(() => null),
+          api("GET", "/api/docs/canvas").catch(() => null),
+        ]);
+        if (freshProj) applyProjectsPayload(freshProj);
+        if (Array.isArray(freshDocs?.items)) docs = freshDocs.items;
+        syncRecentBtnLabel();
+        if (recentWrap.classList.contains("is-open")) renderRecentMenu();
+      } catch {}
     },
-  }, pcIcon("folder", 14), el("span", null, "历史画布"), recentCountBadge, pcIcon("chevronDown", 12));
+  }, pcIcon("folder", 14), recentLabel, recentCountBadge, pcIcon("chevronDown", 12));
 
   function syncRecentBtnLabel() {
+    const name = activeProjectName();
+    recentLabel.textContent = name;
+    const dir = activeProjectDirPath();
+    recentBtn.title = dir ? `当前项目：${name}\n${dir}` : `当前项目：${name}`;
     recentCountBadge.textContent = docs.length ? String(docs.length) : "";
     recentCountBadge.hidden = !docs.length;
+    if (projectState.active) projectState.active.canvasCount = docs.length;
+    const activeItem = projectState.items.find((p) => p.active);
+    if (activeItem) activeItem.canvasCount = docs.length;
   }
 
   let aiNamingBusy = false;
@@ -1916,18 +1973,64 @@ export async function renderCanvas(host, ctx, params = {}) {
     }
   }
 
+  let switchingProject = false;
+  async function switchCanvasProject(targetDir, { silentToast = false } = {}) {
+    if (switchingProject) return false;
+    switchingProject = true;
+    try {
+      // Auto-save dirty work to the previous project before switching so nothing is lost or misplaced (#465).
+      const hasContentToSave = Boolean(state.docId) || (!state.onboardingActive && (state.graph?.nodes?.length || 0) > 0);
+      if (state.dirty && hasContentToSave) {
+        await saveCanvas({ silent: true, auto: true });
+      }
+      const res = await api("POST", "/api/canvas/projects/select", { dir: String(targetDir || "").trim() });
+      if (res?.projects) applyProjectsPayload(res.projects);
+      docs = Array.isArray(res?.items) ? res.items : [];
+      recentSearchQuery = "";
+      projectState.switcherOpen = false;
+      syncRecentBtnLabel();
+
+      if (docs.length > 0) {
+        const firstDoc = docs[0];
+        try {
+          const got = await api("GET", `/api/docs/canvas/${encodeURIComponent(firstDoc.id)}`);
+          if (got?.doc) {
+            loadDocObj(got.doc);
+            renderWorkspace();
+            hydrateLoadedCanvasRuntime();
+            setTimeout(fitView, 20);
+          } else {
+            newCanvas();
+          }
+        } catch {
+          newCanvas();
+        }
+      } else {
+        newCanvas();
+      }
+
+      if (recentWrap.classList.contains("is-open")) renderRecentMenu();
+      if (!silentToast) {
+        toast(`已切换项目：${activeProjectName()}`);
+      }
+      return true;
+    } catch (err) {
+      toast(err?.message || "切换项目目录失败");
+      return false;
+    } finally {
+      switchingProject = false;
+    }
+  }
+
   let pickingProjectDir = false;
   async function pickCanvasProjectDirectory() {
-    if (pickingProjectDir) return;
+    if (pickingProjectDir || switchingProject) return;
     pickingProjectDir = true;
     try {
       const picked = await api("POST", "/api/host/pick-directory", {});
       const chosen = String(picked?.path || "").trim();
       if (!chosen) return;
-      const saved = await api("PATCH", "/api/settings", { canvasProjectDir: chosen });
-      canvasProjectDir = String(saved?.settings?.canvasProjectDir || chosen).trim();
-      if (recentWrap.classList.contains("is-open")) renderRecentMenu();
-      toast(`已设置画布项目目录：${canvasProjectDir}`);
+      await switchCanvasProject(chosen);
     } catch (err) {
       toast(err?.message || "选择项目目录失败");
     } finally {
@@ -1935,24 +2038,142 @@ export async function renderCanvas(host, ctx, params = {}) {
     }
   }
 
+  async function removeRecentCanvasProject(projItem) {
+    if (!projItem?.dir || projItem.isDefault || switchingProject) return;
+    const wasActive = Boolean(projItem.active);
+    try {
+      const res = await api("DELETE", `/api/canvas/projects?dir=${encodeURIComponent(projItem.dir)}`);
+      if (res?.projects) applyProjectsPayload(res.projects);
+      if (Array.isArray(res?.items)) docs = res.items;
+      syncRecentBtnLabel();
+      if (wasActive) {
+        projectState.switcherOpen = false;
+        if (docs.length > 0) {
+          const got = await api("GET", `/api/docs/canvas/${encodeURIComponent(docs[0].id)}`).catch(() => null);
+          if (got?.doc) {
+            loadDocObj(got.doc);
+            renderWorkspace();
+            hydrateLoadedCanvasRuntime();
+            setTimeout(fitView, 20);
+          } else {
+            newCanvas();
+          }
+        } else {
+          newCanvas();
+        }
+      }
+      if (recentWrap.classList.contains("is-open")) renderRecentMenu();
+      toast(`已从列表移出「${projItem.name || projItem.dir}」（本地文件已保留）`);
+    } catch (err) {
+      toast(err?.message || "移出项目目录失败");
+    }
+  }
+
   function renderRecentMenu() {
     clear(recentList);
     const legacyCnt = docs.filter((d) => isPlaceholderCanvasTitle(d.name || "")).length;
-    const openDirTip = canvasProjectDir
-      ? `打开画布项目目录：${canvasProjectDir}`
-      : "打开画布项目目录（默认作品目录/工作流）";
-    const pickDirTip = canvasProjectDir
-      ? `当前项目目录：${canvasProjectDir}（点击更换，用于存放各画布子目录）`
-      : "选择项目目录，用于存放各画布子目录";
+    const curProjName = activeProjectName();
+    const curProjDir = activeProjectDirPath();
+    const openDirTip = curProjDir
+      ? `打开项目目录：${curProjDir}`
+      : "打开当前画布项目目录";
+    const pickDirTip = curProjDir
+      ? `当前项目目录：${curProjDir}（点击选择其他目录作为画布项目）`
+      : "选择项目目录，用于存放并管理该项目的画布子目录";
+
+    // Top project bar: inline project switcher + pick new project directory button (#465).
+    const projToggleBtn = el("button", {
+      type: "button",
+      class: "pc-recent-proj-toggle" + (projectState.switcherOpen ? " is-open" : ""),
+      title: curProjDir ? `${curProjName}\n${curProjDir}\n点击展开或切换最近项目` : `${curProjName}（点击切换最近项目）`,
+      "aria-expanded": String(Boolean(projectState.switcherOpen)),
+      onClick: (ev) => {
+        ev.stopPropagation();
+        projectState.switcherOpen = !projectState.switcherOpen;
+        renderRecentMenu();
+      },
+    },
+      pcIcon("folder", 14),
+      el("span", { class: "pc-recent-proj-name" }, curProjName),
+      pcIcon("chevronDown", 12)
+    );
+
+    const pickDirBtn = el("button", {
+      type: "button",
+      class: "pc-recent-dir-btn",
+      role: "menuitem",
+      title: pickDirTip,
+      onClick: (ev) => {
+        ev.stopPropagation();
+        void pickCanvasProjectDirectory();
+      },
+    }, "选择项目目录");
+
+    recentList.appendChild(el("div", { class: "pc-recent-proj-bar" }, projToggleBtn, pickDirBtn));
+
+    // Inline collapsible recent projects list (no nested floating popovers).
+    if (projectState.switcherOpen) {
+      const projItems = projectState.items.length
+        ? projectState.items
+        : [projectState.active].filter(Boolean);
+      const projListEl = el("div", { class: "pc-recent-proj-list", role: "group", "aria-label": "最近项目目录" });
+      projItems.forEach((p) => {
+        const isAct = Boolean(p.active);
+        const isMissing = !p.isDefault && !p.exists;
+        const subHint = isMissing ? "路径已失效" : shortenPathHint(p.dir);
+        const itemBtn = el("button", {
+          type: "button",
+          class: "pc-recent-proj-item" + (isAct ? " is-active" : "") + (isMissing ? " is-missing" : ""),
+          disabled: isMissing && !isAct,
+          title: p.dir || p.name,
+          onClick: (ev) => {
+            ev.stopPropagation();
+            if (isAct) {
+              projectState.switcherOpen = false;
+              renderRecentMenu();
+              return;
+            }
+            void switchCanvasProject(p.isDefault ? "" : p.dir);
+          },
+        },
+          el("span", { class: "pc-recent-proj-check" }, isAct ? pcIcon("check", 12) : ""),
+          el("span", { class: "pc-recent-proj-meta" },
+            el("span", { class: "pc-recent-proj-title-row" },
+              el("span", { class: "pc-recent-proj-item-name" }, p.name || p.dir),
+              typeof p.canvasCount === "number" && !isMissing
+                ? el("span", { class: "pc-recent-proj-cnt" }, String(p.canvasCount))
+                : null
+            ),
+            subHint ? el("span", { class: "pc-recent-proj-path" + (isMissing ? " is-missing" : "") }, subHint) : null
+          )
+        );
+        const rmBtn = !p.isDefault
+          ? el("button", {
+              type: "button",
+              class: "pc-recent-proj-del",
+              title: `从最近项目移出「${p.name || p.dir}」（不删除本地文件）`,
+              "aria-label": `移出项目 ${p.name || p.dir}`,
+              onClick: (ev) => {
+                ev.stopPropagation();
+                void removeRecentCanvasProject(p);
+              },
+            }, pcIcon("close", 12))
+          : null;
+        projListEl.appendChild(el("div", { class: "pc-recent-proj-row" + (isAct ? " is-active" : "") }, itemBtn, rmBtn));
+      });
+      recentList.appendChild(projListEl);
+    }
+
+    // Scoped canvas header: count immediately followed by icon-only folder reveal (#461, #465).
     recentList.appendChild(el("div", { class: "pc-recent-head" },
       el("div", { class: "pc-recent-head-left" },
-        el("span", { class: "muted", style: { fontSize: "11px" } }, `历史画布 (${docs.length})`),
+        el("span", { class: "muted", style: { fontSize: "11px" } }, `项目画布 (${docs.length})`),
         el("button", {
           type: "button",
           class: "pc-recent-open-ico",
           role: "menuitem",
           title: openDirTip,
-          "aria-label": "打开画布项目目录",
+          "aria-label": "打开当前项目文件夹",
           onClick: (ev) => {
             ev.stopPropagation();
             closeAllPopovers();
@@ -1960,9 +2181,9 @@ export async function renderCanvas(host, ctx, params = {}) {
           },
         }, pcIcon("folderOpen", 14))
       ),
-      el("div", { class: "pc-recent-head-right" },
-        legacyCnt > 0
-          ? el("button", {
+      legacyCnt > 0
+        ? el("div", { class: "pc-recent-head-right" },
+            el("button", {
               type: "button",
               class: "pc-link-btn",
               style: { fontSize: "10.5px" },
@@ -1973,21 +2194,14 @@ export async function renderCanvas(host, ctx, params = {}) {
                 void renameLegacyDuplicateCanvases();
               },
             }, batchRenamingLegacy ? "✨ 整理中…" : `✨ AI 命名 (${legacyCnt})`)
-          : null,
-        el("button", {
-          type: "button",
-          class: "pc-recent-dir-btn",
-          role: "menuitem",
-          title: pickDirTip,
-          onClick: (ev) => {
-            ev.stopPropagation();
-            void pickCanvasProjectDirectory();
-          },
-        }, "选择项目目录")
-      )
+          )
+        : null
     ));
     if (!docs.length) {
-      recentList.appendChild(el("span", { class: "muted", style: { padding: "10px 8px", fontSize: "12px" } }, "暂无已保存画布（运行任意画布后将自动保存）"));
+      recentList.appendChild(el("div", { class: "pc-recent-empty" },
+        el("span", { class: "pc-recent-empty-title" }, "当前项目暂无画布"),
+        el("span", { class: "muted", style: { fontSize: "11px" } }, "点击顶栏「新建」即可在此项目下创建画布")
+      ));
       return;
     }
 
@@ -2154,6 +2368,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     const data = typeof tpl.data === "string" ? JSON.parse(tpl.data) : (tpl.data || tpl);
     state.docId = "";
     resetCanvasRuntimeScope();
+    state.projectDir = projectState.active && !projectState.active.isDefault ? String(projectState.active.dir || "").trim() : "";
     state.outputRelDir = "";
     state.outputDir = "";
     state.executed = false;
@@ -2180,6 +2395,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     const data = typeof tpl.data === "string" ? JSON.parse(tpl.data) : (tpl.data || tpl);
     state.docId = "";
     resetCanvasRuntimeScope();
+    state.projectDir = projectState.active && !projectState.active.isDefault ? String(projectState.active.dir || "").trim() : "";
     state.outputRelDir = "";
     state.outputDir = "";
     state.executed = false;
@@ -2652,6 +2868,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     if (except !== recentWrap) {
       recentWrap.classList.remove("is-open");
       recentBtn.setAttribute("aria-expanded", "false");
+      projectState.switcherOpen = false;
     }
     if (except !== dockAddWrap) {
       dockAddWrap.classList.remove("is-open");
@@ -5491,6 +5708,16 @@ export async function renderCanvas(host, ctx, params = {}) {
     try {
       const r = await api("GET", `/api/docs/canvas/${encodeURIComponent(cleanId)}`);
       if (r?.doc) {
+        const parsedData = typeof r.doc.data === "string" ? JSON.parse(r.doc.data) : (r.doc.data || {});
+        const docProjDir = String(parsedData?.projectDir || "").trim();
+        const curIsDef = Boolean(projectState.active?.isDefault);
+        const curProj = curIsDef ? "" : activeProjectDirPath();
+        if (docProjDir.toLowerCase() !== curProj.toLowerCase()) {
+          const sel = await api("POST", "/api/canvas/projects/select", { dir: docProjDir }).catch(() => null);
+          if (sel?.projects) applyProjectsPayload(sel.projects);
+          if (Array.isArray(sel?.items)) docs = sel.items;
+          syncRecentBtnLabel();
+        }
         loadDocObj(r.doc);
         renderWorkspace();
         hydrateLoadedCanvasRuntime();
@@ -5509,6 +5736,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     await saveCanvas({ silent: true });
     state.docId = "";
     resetCanvasRuntimeScope();
+    state.projectDir = projectState.active && !projectState.active.isDefault ? String(projectState.active.dir || "").trim() : "";
     state.outputRelDir = "";
     state.outputDir = "";
     state.executed = false;
@@ -5538,6 +5766,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     canvasArchitect.resetForNewCanvas();
     state.docId = "";
     resetCanvasRuntimeScope();
+    state.projectDir = projectState.active && !projectState.active.isDefault ? String(projectState.active.dir || "").trim() : "";
     state.outputRelDir = "";
     state.outputDir = "";
     state.executed = false;
@@ -5920,6 +6149,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       scale: state.scale,
       executed: Boolean(state.executed),
       aiNamed: Boolean(state.docId && state.aiNamedDocIds instanceof Set && state.aiNamedDocIds.has(state.docId)),
+      ...(state.projectDir ? { projectDir: state.projectDir } : {}),
       ...(state.outputRelDir ? { outputRelDir: state.outputRelDir } : {}),
       ...(state.assistantRecommendedStyles?.length ? { recommendedStyles: state.assistantRecommendedStyles } : {}),
     };
@@ -5983,9 +6213,17 @@ export async function renderCanvas(host, ctx, params = {}) {
           data: buildCanvasDocDataPayload(),
         });
         state.docId = res.doc.id;
+        try {
+          const savedData = typeof res.doc.data === "string" ? JSON.parse(res.doc.data) : (res.doc.data || {});
+          if (typeof savedData.outputRelDir === "string" && savedData.outputRelDir.trim()) {
+            state.outputRelDir = savedData.outputRelDir.trim();
+          }
+          state.projectDir = typeof savedData.projectDir === "string" ? savedData.projectDir.trim() : "";
+        } catch {}
         state.dirty = false;
         state.lastSnapshot = JSON.stringify({ name: state.name, graph: state.graph });
         docs = (await api("GET", "/api/docs/canvas").catch(() => ({ items: docs }))).items || [];
+        if (projectState.active) projectState.active.canvasCount = docs.length;
         syncRecentBtnLabel();
         updateStatusAndSummaries();
         if (!silent) toast("画布已保存到本地");

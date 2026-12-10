@@ -309,6 +309,19 @@ func builtinTemplates() []workflowTemplate {
 
 func (s *Server) docList(w http.ResponseWriter, r *http.Request) (any, error) {
 	kind := r.PathValue("kind")
+	if kind == "canvas" && !strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("scope")), "all") {
+		activeDir, isDefault, _, fallbackFrom := s.resolveActiveCanvasProject()
+		docs, err := s.listScopedCanvasDocs(activeDir, isDefault)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"items":        docs,
+			"projectDir":   activeDir,
+			"isDefault":    isDefault,
+			"fallbackFrom": fallbackFrom,
+		}, nil
+	}
 	docs, err := s.DB.ListDocs(kind, false)
 	if err != nil {
 		return nil, err
@@ -349,23 +362,40 @@ func (s *Server) docPut(w http.ResponseWriter, r *http.Request) (any, error) {
 		return nil, err
 	}
 	doc := store.Doc{Kind: kind, ID: id, Name: body.Name, Data: body.Data, Dirty: true}
+	var oldDocPtr *store.Doc
 	if old, err := s.DB.GetDoc(kind, id); err == nil {
 		doc.CreatedAt = old.CreatedAt
 		doc.RemoteID = old.RemoteID
 		doc.RemoteRev = old.RemoteRev
+		oldCopy := old
+		oldDocPtr = &oldCopy
+	}
+	var canvasProjDir, canvasOutRel string
+	if kind == "canvas" {
+		canvasProjDir, _, canvasOutRel = s.prepareCanvasDocForSave(&doc, oldDocPtr)
 	}
 	if err := s.DB.PutDoc(&doc); err != nil {
 		return nil, err
+	}
+	if kind == "canvas" && canvasProjDir != "" && canvasOutRel != "" {
+		_ = writeCanvasDiskManifest(canvasProjDir, doc, canvasOutRel)
 	}
 	return map[string]any{"doc": doc}, nil
 }
 
 func (s *Server) docDelete(w http.ResponseWriter, r *http.Request) (any, error) {
 	kind, id := r.PathValue("kind"), r.PathValue("id")
-	if doc, err := s.DB.GetDoc(kind, id); err == nil && doc.RemoteID != "" {
-		doc.Deleted = true
-		doc.Dirty = true
-		_ = s.DB.PutDoc(&doc)
+	if doc, err := s.DB.GetDoc(kind, id); err == nil {
+		if kind == "canvas" {
+			s.removeCanvasDiskManifest(doc)
+		}
+		if doc.RemoteID != "" {
+			doc.Deleted = true
+			doc.Dirty = true
+			_ = s.DB.PutDoc(&doc)
+		} else {
+			_ = s.DB.DeleteDocHard(kind, id)
+		}
 	} else {
 		_ = s.DB.DeleteDocHard(kind, id)
 	}

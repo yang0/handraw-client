@@ -215,6 +215,9 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/images/import", s.h(s.uploadImage))
 
 	// docs: articles, canvases (+ sync)
+	m.HandleFunc("GET /api/canvas/projects", s.h(s.canvasProjectsGet))
+	m.HandleFunc("POST /api/canvas/projects/select", s.h(s.canvasProjectsSelect))
+	m.HandleFunc("DELETE /api/canvas/projects", s.h(s.canvasProjectsRemove))
 	m.HandleFunc("GET /api/docs/{kind}", s.h(s.docList))
 	m.HandleFunc("GET /api/docs/{kind}/{id}", s.h(s.docGet))
 	m.HandleFunc("PUT /api/docs/{kind}/{id}", s.h(s.docPut))

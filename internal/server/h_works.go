@@ -912,6 +912,22 @@ func (s *Server) workReveal(w http.ResponseWriter, r *http.Request) (any, error)
 		st := settings.Get()
 		_, inWorks := pathWithinRoot(st.WorksDir, clean)
 		_, inCanvas := pathWithinRoot(st.CanvasProjectDir, clean)
+		if !inCanvas {
+			for _, pd := range st.CanvasProjectDirs {
+				if _, ok := pathWithinRoot(pd, clean); ok {
+					inCanvas = true
+					break
+				}
+			}
+		}
+		if !inWorks && !inCanvas {
+			for _, ld := range st.LegacyWorksDirs {
+				if _, ok := pathWithinRoot(ld, clean); ok {
+					inWorks = true
+					break
+				}
+			}
+		}
 		if inWorks || inCanvas {
 			if _, stErr := os.Stat(clean); stErr == nil {
 				target = clean

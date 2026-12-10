@@ -189,6 +189,7 @@ type Settings struct {
 	WorksDir           string               `json:"worksDir"`
 	LegacyWorksDirs    []string             `json:"legacyWorksDirs,omitempty"`
 	CanvasProjectDir   string               `json:"canvasProjectDir,omitempty"`
+	CanvasProjectDirs  []string             `json:"canvasProjectDirs,omitempty"`
 	ArticleVaultDir    string               `json:"articleVaultDir,omitempty"`
 	ArticleVaultDirs   []string             `json:"articleVaultDirs,omitempty"`
 	Theme              string               `json:"theme"` // light | dark | system
@@ -699,6 +700,22 @@ func healPollutedSettings(s *Settings, probeLoopback func(addr string) bool) boo
 	defWorks := appdir.DefaultWorks()
 	if !strings.EqualFold(filepath.Clean(s.WorksDir), filepath.Clean(defWorks)) && isDeletedTempTestPath(s.WorksDir) {
 		s.WorksDir = defWorks
+		dirty = true
+	}
+
+	if len(s.CanvasProjectDirs) > 0 {
+		kept := make([]string, 0, len(s.CanvasProjectDirs))
+		for _, pd := range s.CanvasProjectDirs {
+			if isDeletedTempTestPath(pd) {
+				dirty = true
+				continue
+			}
+			kept = append(kept, pd)
+		}
+		s.CanvasProjectDirs = kept
+	}
+	if isDeletedTempTestPath(s.CanvasProjectDir) {
+		s.CanvasProjectDir = ""
 		dirty = true
 	}
 
