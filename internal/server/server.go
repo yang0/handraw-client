@@ -111,6 +111,8 @@ type Server struct {
 	remoteBreakers     map[string]*remoteHostBreaker
 	discoverRefreshMu  sync.Mutex
 	discoverRefreshing bool
+	windvaneRefreshMu  sync.Mutex
+	windvaneRefreshing bool
 	novelProjMu        sync.Mutex
 	XHSBatch           *XHSBatchRunner
 	Publisher          *PublishBroker

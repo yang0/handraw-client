@@ -13854,3 +13854,189 @@ dialog.modal.modal-wide {
   max-height: 110px;
   overflow-y: auto;
 }
+
+/* Home Daily Windvane 8-Card Section (#449) */
+.home-windvane-section {
+  margin-bottom: 22px;
+}
+.home-windvane-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  margin-bottom: 12px;
+}
+.home-windvane-title-wrap {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+}
+.home-windvane-sub {
+  font-size: 12px;
+}
+.home-windvane-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  align-items: stretch;
+}
+.home-windvane-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 0;
+  overflow: hidden;
+  text-decoration: none;
+  color: var(--ink);
+  border-radius: 13px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  box-shadow: var(--home-composer-shadow);
+  transition: border-color 0.15s ease, box-shadow 0.16s ease, transform 0.15s ease;
+}
+.home-windvane-card:hover {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+  box-shadow: 0 6px 18px rgba(34, 27, 20, 0.08);
+  transform: translateY(-1px);
+}
+@media (prefers-reduced-motion: reduce) {
+  .home-windvane-card { transition: none; }
+  .home-windvane-card:hover { transform: none; }
+}
+.home-windvane-thumb {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--line);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.home-windvane-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.home-windvane-img-count {
+  position: absolute;
+  right: 7px;
+  bottom: 7px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #fff;
+  background: rgba(24, 20, 16, 0.7);
+}
+.home-windvane-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 13px 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.home-windvane-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.home-windvane-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--ink-muted);
+  background: var(--paper);
+  border: 1px solid var(--line);
+}
+.home-windvane-tag.is-pinned {
+  color: #fff;
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.home-windvane-tag.is-featured {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 35%, var(--line));
+}
+.home-windvane-time {
+  font-size: 11px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+.home-windvane-card-title {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 700;
+  line-height: 1.4;
+  color: var(--ink);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.home-windvane-summary {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--ink-muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.home-windvane-card.is-text-only .home-windvane-summary {
+  -webkit-line-clamp: 5;
+}
+.home-windvane-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 13px 11px;
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  border-top: 1px solid color-mix(in srgb, var(--line) 55%, transparent);
+}
+.home-windvane-author {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.home-windvane-cta {
+  flex-shrink: 0;
+  font-weight: 600;
+  color: var(--accent);
+}
+.home-windvane-card.is-skeleton {
+  padding: 13px;
+  gap: 8px;
+  min-height: 170px;
+  justify-content: flex-start;
+  pointer-events: none;
+}
+.home-windvane-skel-line {
+  height: 11px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--ink) 8%, var(--paper));
+}
+.home-windvane-skel-line.is-short { width: 34%; height: 14px; }
+.home-windvane-skel-line.is-title { width: 88%; height: 16px; }
+@media (max-width: 1120px) {
+  .home-windvane-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 640px) {
+  .home-windvane-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

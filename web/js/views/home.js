@@ -2,48 +2,8 @@ import { api, bindRemoteImgRetry, clear, el, isLoggedIn, localImg, onEvent, open
 import { mountSlotPanels } from "../plugins-host.js";
 import { createCardSizeSwitcher, masonry } from "../masonry.js";
 import { openInspirationRemixModal, openWorkRemixModal } from "./work-remix-modal.js";
-import { openLayoutEditorModal, openStyleEditorModal } from "./resource-editor.js";
 
 const discoveryLabels = { work: "作品", inspiration: "灵感", style: "画风", layout: "图型", topic: "论坛" };
-
-const HOME_SCENE_PRESETS = [
-  {
-    id: "xhs",
-    label: "📕 小红书 3:4 套图",
-    params: { xhsSuite: true, xhsPageCount: 4, ratio: "3:4", mode: "graphic-text", directPrompt: false },
-    sample: "新手在家做手冲咖啡不翻车的黄金参数与避坑指南",
-  },
-  {
-    id: "wechat",
-    label: "📰 公众号 2.35:1 封面",
-    params: { ratio: "2.35:1", mode: "graphic-text", directPrompt: false },
-    sample: "深夜亮着暖灯的街角独立书店，橘猫趴在木质窗台打盹，公众号横版手绘封面",
-  },
-  {
-    id: "infographic",
-    label: "📊 知识信息图",
-    params: { ratio: "3:4", layout: "IG-001", mode: "graphic-text", directPrompt: false },
-    sample: "番茄工作法四步高效专注流程图，结构清晰的手绘知识信息卡片",
-  },
-  {
-    id: "comic",
-    label: "🎬 四格治愈漫画",
-    params: { ratio: "1:1", layout: "SB-001", mode: "graphic-text", directPrompt: false },
-    sample: "周末宅家和橘猫一起做早餐的四格治愈日常漫画",
-  },
-  {
-    id: "poster",
-    label: "🏷 品牌竖版海报",
-    params: { ratio: "9:16", mode: "poster", directPrompt: false },
-    sample: "春日手作器皿市集招贴海报，暖纸水彩墨线插画质感",
-  },
-  {
-    id: "direct",
-    label: "⚡ 提示词直出",
-    params: { ratio: "3:4", directPrompt: true },
-    sample: "Sunlit cozy artist desk by a rain-streaked window, warm desk lamp, watercolor sketchbooks, cinematic film grain",
-  },
-];
 
 function openWebsite(url) {
   void openURL(url).catch((error) => toast(error.message));
@@ -273,162 +233,189 @@ function mountDiscovery(root, initialBase, ctx) {
   void load();
 }
 
+function windvaneCard(item, siteBase) {
+  let thumbWrap = null;
+  if (item.image) {
+    try {
+      const src = new URL(item.image, `${String(siteBase || "https://handraw-style.com").replace(/\/+$/, "")}/`);
+      if (src.protocol === "https:" || src.protocol === "http:") {
+        const img = bindRemoteImgRetry(el("img", {
+          class: "home-windvane-img",
+          src: remoteThumb(src.href, 480),
+          alt: "",
+          loading: "lazy",
+          decoding: "async",
+        }), { retries: 2, placeholderText: "图片加载失败 · 点击重试" });
+        thumbWrap = el("div", { class: "home-windvane-thumb" },
+          img,
+          item.imageCount > 1 ? el("span", { class: "home-windvane-img-count" }, `${item.imageCount} 图`) : null
+        );
+      }
+    } catch {}
+  }
+
+  const cleanSummary = String(item.summary || "")
+    .replace(/<[^>]*>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  const badges = [];
+  if (item.pinned) badges.push(el("span", { class: "home-windvane-tag is-pinned" }, "置顶"));
+  else if (item.featured) badges.push(el("span", { class: "home-windvane-tag is-featured" }, "精选"));
+  else badges.push(el("span", { class: "home-windvane-tag" }, item.categoryLabel || "风向标"));
+  if (item.createdAt) badges.push(el("span", { class: "home-windvane-time" }, item.createdAt));
+
+  const stats = [];
+  if (item.likes > 0) stats.push(`♥ ${item.likes}`);
+  if (item.replyCount > 0) stats.push(`💬 ${item.replyCount}`);
+  if (item.views > 0) stats.push(`${item.views} 浏览`);
+
+  return el("a", {
+    class: "card home-windvane-card" + (thumbWrap ? " has-thumb" : " is-text-only"),
+    href: item.href,
+    onClick: (event) => {
+      event.preventDefault();
+      openWebsite(item.href);
+    },
+  },
+    thumbWrap,
+    el("div", { class: "home-windvane-body" },
+      el("div", { class: "home-windvane-meta" }, ...badges),
+      el("h3", { class: "home-windvane-card-title", title: item.title }, item.title || "未命名帖子"),
+      cleanSummary ? el("p", { class: "home-windvane-summary" }, cleanSummary) : null
+    ),
+    el("div", { class: "home-windvane-foot" },
+      el("span", { class: "home-windvane-author" },
+        item.author || "手绘风社区",
+        stats.length ? ` · ${stats.join(" · ")}` : ""
+      ),
+      el("span", { class: "home-windvane-cta" }, "阅读全文 ↗")
+    )
+  );
+}
+
+function mountWindvane(root, initialBase) {
+  let siteBase = initialBase || "https://handraw-style.com";
+  let boardHref = `${siteBase.replace(/\/+$/, "")}/forum/?category=windvane`;
+  const stage = el("div", { "aria-live": "polite" });
+  const refreshBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm",
+    onClick: () => void load({ swr: false, refresh: true }),
+  }, "↻ 刷新");
+  const moreBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm",
+    onClick: () => openWebsite(boardHref),
+  }, "全部风向标 ↗");
+
+  const section = el("section", { class: "home-windvane-section", "aria-labelledby": "home-windvane-title" },
+    el("div", { class: "home-windvane-head" },
+      el("div", { class: "home-windvane-title-wrap" },
+        el("h1", { id: "home-windvane-title", class: "home-hero-title" }, "每日风向标"),
+        el("span", { class: "home-windvane-sub muted" }, "论坛 · 风向标最新 8 篇")
+      ),
+      el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
+        refreshBtn,
+        moreBtn
+      )
+    ),
+    stage
+  );
+  root.appendChild(section);
+
+  let unsubWindvane = null;
+  function cleanupSub() {
+    if (unsubWindvane) {
+      unsubWindvane();
+      unsubWindvane = null;
+    }
+  }
+
+  function renderLoadingSkeleton() {
+    const grid = el("div", { class: "home-windvane-grid" });
+    for (let i = 0; i < 8; i++) {
+      grid.appendChild(el("div", { class: "card home-windvane-card is-skeleton" },
+        el("div", { class: "home-windvane-skel-line is-short" }),
+        el("div", { class: "home-windvane-skel-line is-title" }),
+        el("div", { class: "home-windvane-skel-line" }),
+        el("div", { class: "home-windvane-skel-line" })
+      ));
+    }
+    stage.replaceChildren(grid);
+  }
+
+  function renderItems(feed) {
+    cleanupSub();
+    clear(stage);
+    const items = Array.isArray(feed?.items) ? feed.items.slice(0, 8) : [];
+    if (!items.length) {
+      stage.appendChild(el("div", { class: "card row muted", style: { justifyContent: "space-between", flexWrap: "wrap", gap: "8px" } },
+        el("span", null, feed?.offline ? "暂时无法连接论坛，请检查网络或稍后重试。" : "风向标板块暂无帖子。"),
+        el("button", { type: "button", class: "btn btn-sm", onClick: () => void load({ swr: false, refresh: true }) }, "重试")
+      ));
+      return;
+    }
+    if (feed?.offline) {
+      stage.appendChild(el("p", { class: "muted", style: { margin: "0 0 8px", fontSize: "12px" } }, "当前离线，正在显示本地缓存的每日风向标。"));
+    }
+    const grid = el("div", { class: "home-windvane-grid" },
+      ...items.map((item) => windvaneCard(item, siteBase))
+    );
+    stage.appendChild(grid);
+  }
+
+  async function load({ swr = true, refresh = false } = {}) {
+    if (!stage.childElementCount) renderLoadingSkeleton();
+    refreshBtn.disabled = true;
+    try {
+      const q = refresh ? "?refresh=1" : (swr ? "?swr=1" : "");
+      const feed = await api("GET", `/api/site/windvane${q}`);
+      if (!stage.isConnected) return;
+      siteBase = feed.siteBase || siteBase;
+      if (feed.boardHref) boardHref = feed.boardHref;
+      renderItems(feed);
+      if (feed.stale) {
+        unsubWindvane = onEvent((msg) => {
+          if (!stage.isConnected) {
+            cleanupSub();
+            return;
+          }
+          if (msg?.type === "windvane_updated" && (window.scrollY || 0) < 220) {
+            cleanupSub();
+            void load({ swr: false });
+          }
+        });
+      }
+    } catch {
+      if (!stage.isConnected) return;
+      clear(stage);
+      stage.appendChild(el("div", { class: "card row muted", style: { justifyContent: "space-between", flexWrap: "wrap", gap: "8px" } },
+        el("span", null, "暂时无法加载每日风向标帖子。"),
+        el("button", { type: "button", class: "btn btn-sm", onClick: () => void load({ swr: false, refresh: true }) }, "重试")
+      ));
+    } finally {
+      if (refreshBtn.isConnected) refreshBtn.disabled = false;
+    }
+  }
+
+  void load();
+}
+
 export async function renderHome(container, ctx) {
   const root = el("div");
   container.replaceChildren(root);
-  const [sumRes, worksRes, settRes] = await Promise.all([
-    api("GET", "/api/resources/summary").catch(() => ({ counts: {} })),
+  const [worksRes, settRes] = await Promise.all([
     api("GET", "/api/works?limit=6&hasImages=1").catch(() => ({ items: [] })),
     api("GET", "/api/settings").catch(() => ({ settings: {} })),
   ]);
-
-  let activeScenePreset = null;
-  const defaultPlaceholder = "描述想画的画面、氛围或分镜，例如：雨夜街角亮着暖灯的小书店，一只橘猫在橱窗里打盹…";
-  const themeInput = el("textarea", {
-    id: "home-theme-input",
-    class: "home-composer-input",
-    rows: "2",
-    placeholder: defaultPlaceholder,
-  });
-
-  const composerField = el("div", { class: "home-composer-field", dataset: { replicatedValue: "" } }, themeInput);
-  const charCount = el("span", { class: "home-composer-count", "aria-live": "polite" });
-  const clearBtn = el("button", {
-    type: "button",
-    class: "home-composer-clear",
-    onClick: () => {
-      themeInput.value = "";
-      syncComposerState();
-      themeInput.focus();
-    },
-  }, "清空");
-
-  const composerForm = el("form", { class: "home-composer", novalidate: true });
-  const supportsFieldSizing = typeof CSS !== "undefined"
-    && typeof CSS.supports === "function"
-    && CSS.supports("field-sizing", "content");
-
-  const syncComposerState = () => {
-    const raw = themeInput.value;
-    const trimmed = raw.trim();
-    const len = Array.from(trimmed).length;
-    composerForm.classList.toggle("has-content", len > 0);
-    charCount.textContent = len > 0 ? `${len} 字` : "";
-    if (!supportsFieldSizing) {
-      composerField.dataset.replicatedValue = raw;
-    }
-  };
-
-  themeInput.addEventListener("input", syncComposerState);
-
-  themeInput.addEventListener("keydown", (event) => {
-    if (event.key === "Enter" && !event.shiftKey && !event.altKey) {
-      event.preventDefault();
-      if (event.isComposing || event.keyCode === 229) {
-        return;
-      }
-      composerForm.requestSubmit();
-    }
-  });
-
-  composerForm.addEventListener("submit", (event) => {
-    event.preventDefault();
-    const theme = themeInput.value.trim() || activeScenePreset?.sample || "";
-    const extraParams = activeScenePreset ? { ...activeScenePreset.params } : {};
-    ctx.go("create", theme ? { ...extraParams, theme } : extraParams);
-  });
-
-  composerForm.append(
-    el("label", { for: "home-theme-input", class: "sr-only" }, "画面主题描述"),
-    composerField,
-    el("div", { class: "home-composer-bar" },
-      el("div", { class: "home-composer-meta" },
-        el("span", { class: "home-composer-hint" },
-          el("kbd", null, "Enter"),
-          "带入工作台",
-          el("span", { class: "home-composer-sep", "aria-hidden": "true" }, "·"),
-          el("kbd", null, "Shift + Enter"),
-          "换行"
-        ),
-        el("span", { class: "home-composer-status" }, charCount, clearBtn)
-      ),
-      el("div", { class: "home-composer-actions" },
-        el("button", {
-          type: "button",
-          class: "btn home-composer-atlas",
-          onClick: () => ctx.go("atlas"),
-        }, "先翻风格画廊"),
-        el("button", {
-          type: "submit",
-          class: "btn btn-primary home-composer-submit",
-        }, "带入生图工作台", el("span", { class: "home-composer-submit-arrow", "aria-hidden": "true" }, "→"))
-      )
-    )
-  );
-  syncComposerState();
 
   const sizeSwitcher = createCardSizeSwitcher({
     storageKey: "handraw_home_size",
     host: root,
   });
 
-  const sceneStrip = el("div", { class: "home-scene-strip", role: "group", "aria-label": "常用创作场景配方" });
-  const sceneFillBtn = el("button", {
-    type: "button",
-    class: "btn btn-sm home-scene-fill-btn hidden",
-    onClick: () => {
-      if (!activeScenePreset) return;
-      themeInput.value = activeScenePreset.sample;
-      syncComposerState();
-      themeInput.focus();
-    },
-  }, "填入示例主题");
-
-  const renderSceneStrip = () => {
-    clear(sceneStrip);
-    HOME_SCENE_PRESETS.forEach((sc) => {
-      const isSelected = activeScenePreset?.id === sc.id;
-      sceneStrip.appendChild(el("button", {
-        type: "button",
-        class: "home-scene-pill" + (isSelected ? " is-active" : ""),
-        "aria-pressed": String(isSelected),
-        title: `示例：${sc.sample}`,
-        onClick: () => {
-          activeScenePreset = isSelected ? null : sc;
-          themeInput.placeholder = activeScenePreset ? `示例：${activeScenePreset.sample}` : defaultPlaceholder;
-          sceneFillBtn.classList.toggle("hidden", !activeScenePreset);
-          renderSceneStrip();
-          themeInput.focus();
-        },
-      }, sc.label));
-    });
-    sceneStrip.appendChild(sceneFillBtn);
-  };
-  renderSceneStrip();
-
-  const hero = el("section", { class: "home-hero", "aria-labelledby": "home-hero-title" },
-    el("div", { class: "home-hero-head" },
-      el("h1", { id: "home-hero-title", class: "home-hero-title" }, "今天想画什么？"),
-      el("div", { class: "home-hero-meta" },
-        el("span", { class: "home-hero-stats" }, `本地画风 ${sumRes.counts?.styles || 0} · 图型 ${sumRes.counts?.layouts || 0} · 主题色 ${sumRes.counts?.colors || 0} · 影调 ${sumRes.counts?.tones || 0}`),
-        el("div", { class: "home-hero-quick-btns" },
-          el("button", {
-            type: "button",
-            class: "btn btn-sm home-quick-create-btn",
-            onClick: () => openStyleEditorModal({}, () => renderHome(container, ctx)),
-          }, "＋ 新建画风"),
-          el("button", {
-            type: "button",
-            class: "btn btn-sm home-quick-create-btn",
-            onClick: () => openLayoutEditorModal({}, () => renderHome(container, ctx)),
-          }, "＋ 新建图型")
-        )
-      )
-    ),
-    composerForm,
-    sceneStrip
-  );
-  root.appendChild(hero);
+  mountWindvane(root, settRes.settings?.siteBase);
 
   // Recent works (only completed works with real images, #80)
   const recentWorks = (worksRes.items || []).filter((run) => (run.images || []).some((i) => i.status === "done" && i.path));
@@ -463,18 +450,11 @@ export async function renderHome(container, ctx) {
         el("button", {
           type: "button",
           class: "home-onboard-step",
-          onClick: () => {
-            activeScenePreset = HOME_SCENE_PRESETS[0];
-            themeInput.value = activeScenePreset.sample;
-            sceneFillBtn.classList.remove("hidden");
-            renderSceneStrip();
-            syncComposerState();
-            themeInput.focus();
-          },
+          onClick: () => ctx.go("create", { ratio: "3:4", theme: "新手在家做手冲咖啡不翻车的黄金参数与避坑指南" }),
         },
           el("span", { class: "home-onboard-num" }, "2"),
           el("div", { class: "col", style: { gap: "1px", textAlign: "left" } },
-            el("strong", null, "一键试填创作主题"),
+            el("strong", null, "打开生图工作台试填主题"),
             el("span", { class: "muted" }, "支持单图或一次规划小红书多张卡片")
           )
         ),
@@ -486,8 +466,7 @@ export async function renderHome(container, ctx) {
               const ok = await openAuthPromptModal({ mode: "welcome", allowByok: true });
               if (!ok) return;
             }
-            const sampleTheme = themeInput.value.trim() || HOME_SCENE_PRESETS[1].sample;
-            ctx.go("create", { ratio: "2.35:1", theme: sampleTheme });
+            ctx.go("create", { ratio: "2.35:1", theme: "深夜亮着暖灯的街角独立书店，橘猫趴在木质窗台打盹，公众号横版手绘封面" });
           },
         },
           el("span", { class: "home-onboard-num" }, "3"),
@@ -513,7 +492,7 @@ export async function renderHome(container, ctx) {
     )
   );
   if (recentWorks.length === 0) {
-    secRecent.appendChild(el("div", { class: "card muted" }, "还没有本地生图记录。在上方输入主题，或点击「风格画廊」挑选一种画风开始第一张创作吧。"));
+    secRecent.appendChild(el("div", { class: "card muted" }, "还没有本地生图记录。点击「生图工作台」或「风格画廊」挑选一种画风开始第一张创作吧。"));
   } else {
     const grid = masonry();
     recentWorks.forEach((run) => {
