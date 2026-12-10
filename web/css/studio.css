@@ -3811,15 +3811,8 @@ body.is-vault-dragging * {
 .cm-lp-backlinks:empty {
   display: none;
 }
-.ic-wechat-paper.is-wide {
-  max-width: none;
-  padding-inline: 28px;
-}
 .ic-wechat-scroll-area .ic-pv-article-sheet {
   max-width: 960px;
-}
-.ic-wechat-scroll-area .is-wide .ic-pv-article-sheet:not(.is-mobile) {
-  max-width: none;
 }
 .ic-wechat-title-box {
   position: relative;
