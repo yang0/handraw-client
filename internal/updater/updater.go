@@ -18,6 +18,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -955,6 +956,9 @@ func applyMac(exe, staged string) (string, error) {
 	if inner == "" {
 		return "", errors.New("更新包中没有 .app")
 	}
+	targetExe := filepath.Join(app, "Contents", "MacOS", filepath.Base(exe))
+	innerExe := filepath.Join(inner, "Contents", "MacOS", filepath.Base(exe))
+	_ = os.Chmod(innerExe, 0o755)
 	old := app + ".old"
 	_ = os.RemoveAll(old)
 	if err := os.Rename(app, old); err != nil {
@@ -966,7 +970,11 @@ func applyMac(exe, staged string) (string, error) {
 	}
 	_ = os.RemoveAll(tmp)
 	_ = os.RemoveAll(old)
-	return filepath.Join(app, "Contents", "MacOS", filepath.Base(exe)), nil
+	// Clear quarantine xattr on macOS so Gatekeeper does not re-prompt after in-app self-update (#472).
+	if runtime.GOOS == "darwin" {
+		_ = exec.Command("xattr", "-dr", "com.apple.quarantine", app).Run()
+	}
+	return targetExe, nil
 }
 
 func unzipBundle(zipPath, dst string) error {

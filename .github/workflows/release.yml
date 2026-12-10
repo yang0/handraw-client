@@ -184,24 +184,89 @@ jobs:
         with: { ref: "${{ env.TAG }}" }
       - uses: actions/setup-go@v5
         with: { go-version-file: go.mod }
-      - name: Build app bundle
+      - name: Build, sign and package app bundle
         env:
           GOOS: darwin
           GOARCH: ${{ matrix.arch }}
           CGO_ENABLED: "1"
-          CGO_CFLAGS: ${{ matrix.arch == 'amd64' && '-arch x86_64' || '' }}
-          CGO_LDFLAGS: ${{ matrix.arch == 'amd64' && '-arch x86_64' || '' }}
+          CGO_CFLAGS: ${{ matrix.arch == 'amd64' && '-arch x86_64 -mmacosx-version-min=11.0' || '-mmacosx-version-min=11.0' }}
+          CGO_LDFLAGS: ${{ matrix.arch == 'amd64' && '-arch x86_64 -mmacosx-version-min=11.0' || '-mmacosx-version-min=11.0' }}
           PUB: ${{ vars.HANDRAW_RELEASE_PUBKEY }}
+          APPLE_SIGN_CERT_P12_BASE64: ${{ secrets.APPLE_SIGN_CERT_P12_BASE64 }}
+          APPLE_SIGN_CERT_PASSWORD: ${{ secrets.APPLE_SIGN_CERT_PASSWORD }}
+          APPLE_SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
+          APPLE_NOTARY_APPLE_ID: ${{ secrets.APPLE_NOTARY_APPLE_ID }}
+          APPLE_NOTARY_PASSWORD: ${{ secrets.APPLE_NOTARY_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
+          set -euo pipefail
           ver="${TAG#v}"
           app="dist/手绘风.app"
           mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
           go build -trimpath -ldflags "-s -w -X main.Version=$TAG -X github.com/yang0/handraw-client/internal/updater.PublicKey=$PUB" -o "$app/Contents/MacOS/handraw" ./cmd/handraw
+          chmod +x "$app/Contents/MacOS/handraw"
           cp packaging/macos/handraw.icns "$app/Contents/Resources/handraw.icns"
           sed "s/__VERSION__/$ver/g" packaging/macos/Info.plist > "$app/Contents/Info.plist"
-          # Slim auto-updater bundle (no gallery-thumbs.zip so app updates never re-download images, #322).
+
+          keychain_path="${RUNNER_TEMP}/handraw-signing.keychain-db"
+          cert_path="${RUNNER_TEMP}/handraw-cert.p12"
+          use_dev_id="false"
+          cleanup_signing() {
+            rm -f "$cert_path"
+            if [ -f "$keychain_path" ]; then
+              security delete-keychain "$keychain_path" >/dev/null 2>&1 || true
+            fi
+          }
+          trap cleanup_signing EXIT
+
+          if [ -n "${APPLE_SIGN_CERT_P12_BASE64:-}" ] && [ -n "${APPLE_SIGN_CERT_PASSWORD:-}" ] && [ -n "${APPLE_SIGN_IDENTITY:-}" ]; then
+            echo "Configuring Apple Developer ID signing keychain..."
+            printf '%s' "$APPLE_SIGN_CERT_P12_BASE64" | base64 --decode > "$cert_path"
+            kc_pass="$(openssl rand -hex 24)"
+            security create-keychain -p "$kc_pass" "$keychain_path"
+            security set-keychain-settings -lut 21600 "$keychain_path"
+            security unlock-keychain -p "$kc_pass" "$keychain_path"
+            security import "$cert_path" -P "$APPLE_SIGN_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$keychain_path"
+            security list-keychain -d user -s "$keychain_path"
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kc_pass" "$keychain_path" >/dev/null
+            use_dev_id="true"
+          fi
+
+          sign_bundle() {
+            local target="$1"
+            local do_notarize="$2"
+            xattr -cr "$target" >/dev/null 2>&1 || true
+            if [ "$use_dev_id" = "true" ]; then
+              codesign --force --deep --options runtime --timestamp \
+                --entitlements packaging/macos/entitlements.plist \
+                --sign "$APPLE_SIGN_IDENTITY" "$target"
+              codesign --verify --deep --strict --verbose=2 "$target"
+              if [ "$do_notarize" = "true" ] && [ -n "${APPLE_NOTARY_APPLE_ID:-}" ] && [ -n "${APPLE_NOTARY_PASSWORD:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ]; then
+                local notary_zip="${RUNNER_TEMP}/notary-submit.zip"
+                rm -f "$notary_zip"
+                (cd "$(dirname "$target")" && ditto -c -k --keepParent "$(basename "$target")" "$notary_zip")
+                xcrun notarytool submit "$notary_zip" \
+                  --apple-id "$APPLE_NOTARY_APPLE_ID" \
+                  --password "$APPLE_NOTARY_PASSWORD" \
+                  --team-id "$APPLE_TEAM_ID" \
+                  --wait
+                rm -f "$notary_zip"
+                xcrun stapler staple "$target"
+                spctl --assess --type execute --verbose=2 "$target"
+              fi
+            else
+              # Ad-hoc seal the entire .app bundle (including Info.plist and Resources)
+              # so Apple Silicon AMFI/Gatekeeper never treats the bundle as damaged (#472).
+              codesign --force --deep --sign - "$target"
+              codesign --verify --deep --strict --verbose=2 "$target"
+            fi
+          }
+
+          # 1. Slim auto-updater bundle (no gallery-thumbs.zip so app updates never re-download images, #322).
+          sign_bundle "$app" "true"
           (cd dist && ditto -c -k --keepParent "手绘风.app" "../handraw-darwin-${{ matrix.arch }}-update.zip")
-          # Bundle pre-built gallery-thumbs.zip into the full new-user archive.
+
+          # 2. Bundle pre-built gallery-thumbs.zip into the full new-user archive and re-seal the signature (#472).
           python3 - "$app/Contents/Resources/gallery-thumbs.zip" <<'PY' || rm -f "$app/Contents/Resources/gallery-thumbs.zip"
           import hashlib, json, sys, urllib.request
           dst = sys.argv[1]
@@ -211,11 +276,14 @@ jobs:
               data = urllib.request.urlopen(url, timeout=90).read()
               got = hashlib.sha256(data).hexdigest().lower()
               if got != want:
-                  raise RuntimeError(f"sha256 mismatch: {got} != {want}")
+                  raise RuntimeError(f"sha256 mismatch: got {got} != {want}")
               with open(dst, "wb") as f:
                   f.write(data)
               print(f"Bundled gallery-thumbs.zip ({meta.get('version')}, {meta.get('count')} images)")
           PY
+          if [ -f "$app/Contents/Resources/gallery-thumbs.zip" ]; then
+            sign_bundle "$app" "true"
+          fi
           (cd dist && ditto -c -k --keepParent "手绘风.app" "../handraw-darwin-${{ matrix.arch }}.zip")
       - uses: actions/upload-artifact@v4
         with:

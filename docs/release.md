@@ -56,5 +56,5 @@ macOS 验证完成后，手动运行 Release，`tag` 填同一个版本、`platf
 
 ## 已知限制
 
-- macOS 包没有 Apple 开发者签名和公证，用户第一次打开需要在「系统设置 → 隐私与安全性」里允许，或右键「打开」。上架前需要 Apple 开发者账号。
-- Windows 包没有代码签名证书，SmartScreen 可能提示“未知发布者”。
+- macOS 包默认执行整包 ad-hoc 签名并通过 `codesign --verify --deep --strict` 校验，但在未配置 Apple Developer ID 证书与公证前，macOS 15+ / 26 对浏览器下载的包仍会触发 Gatekeeper 拦截：请在「系统设置 → 隐私与安全性」点击「仍要打开」，或在终端执行 `xattr -dr com.apple.quarantine /Applications/手绘风.app`。配置官方零弹窗公证见 [docs/macos-signing.md](macos-signing.md)。
+- Windows 包未配置代码签名证书时，SmartScreen 可能提示“未知发布者”，配置见 [docs/windows-signing.md](windows-signing.md)。
