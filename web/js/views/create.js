@@ -21,13 +21,16 @@ import {
   field,
   isComicStoryboardLayout,
   isLogoLayout,
+  openResourceDialog,
   ratioToCss,
   readModelPref,
   resourceId,
   resourceName,
   resourcePicker,
+  resourceThumbUrl,
   studioMount,
   studioSession,
+  warmResourceThumbs,
   writeModelPref,
 } from "./studio-controls.js";
 import { createStudioSidebar } from "./create-sidebar.js";
@@ -419,6 +422,7 @@ export async function renderCreate(root, ctx, params = {}) {
 
   const styles = stylesRes.items || [];
   const layouts = layoutsRes.items || [];
+  warmResourceThumbs(layouts, 36);
   const colors = colorsRes.items || [];
   const tones = tonesRes.items || [];
   let recipes = recRes.items || [];
@@ -1965,8 +1969,24 @@ export async function renderCreate(root, ctx, params = {}) {
         if (lid && !uniqueIds.includes(lid)) uniqueIds.push(lid);
       }
       if (!uniqueIds.length) return null;
-      const summary = uniqueIds.slice(0, 2).map((id) => formatLayoutLabel(id)).join(" / ") + (uniqueIds.length > 2 ? ` 等 ${uniqueIds.length} 种` : "");
-      return el("span", { class: "badge", title: "AI 已按每页定位搭配图型，可在下方每张分镜卡片中单独调整，或在左侧选择全局图型统一覆盖" }, `📐 分页图型：${summary}`);
+      const thumbs = uniqueIds.slice(0, 3).map((id) => {
+        const lObj = findLayoutObj(id);
+        const src = lObj ? resourceThumbUrl(lObj) : "";
+        return src
+          ? el("img", { src, alt: resourceName(lObj), title: formatLayoutLabel(id), class: "sc-plan-style-thumb" })
+          : null;
+      }).filter(Boolean);
+      const summary = uniqueIds.slice(0, 2).map((id) => {
+        const lObj = findLayoutObj(id);
+        return lObj ? resourceName(lObj) : id;
+      }).join(" / ") + (uniqueIds.length > 2 ? ` 等 ${uniqueIds.length} 种` : "");
+      return el("span", {
+        class: "badge sc-plan-style-badge",
+        title: "AI 已按每页定位搭配图型，可在下方每张分镜卡片中点击图型缩略图更换，或在左侧选择全局图型统一覆盖",
+      },
+        thumbs.length ? el("span", { class: "sc-plan-thumb-stack" }, ...thumbs) : null,
+        el("span", null, `分页图型：${summary}`)
+      );
     })();
 
     const recColorBadge = (() => {
@@ -2355,13 +2375,314 @@ export async function renderCreate(root, ctx, params = {}) {
     }
   }
 
+  function findLayoutObj(lid) {
+    const id = String(lid || "").trim();
+    if (!id) return null;
+    return layouts.find((l) => resourceId(l) === id) || null;
+  }
+
   function formatLayoutLabel(lid) {
     const id = String(lid || "").trim();
     if (!id) return "自由构图";
-    const found = layouts.find((l) => resourceId(l) === id);
+    const found = findLayoutObj(id);
     if (!found) return id;
     const nm = resourceName(found);
     return nm && nm !== id ? `${id} ${nm}` : id;
+  }
+
+  function autoSizeGridTextarea(ta, minH = 104, maxH = 240) {
+    if (!ta) return;
+    ta.style.height = "auto";
+    const next = Math.max(minH, Math.min(maxH, ta.scrollHeight + 2));
+    ta.style.height = `${next}px`;
+  }
+
+  function pickSlideLayoutVisual(turn, item, idx, { reopenEditor = false } = {}) {
+    const availableLayouts = layouts.filter((l) => {
+      const lid = resourceId(l);
+      return Boolean(lid) && !isLogoLayout(lid, layouts);
+    });
+    const curEffLid = effectiveItemLayoutId(item);
+    const emptyLabel = state.layout
+      ? `跟随左侧全局图型（${resourceName(findLayoutObj(state.layout) || { id: state.layout })}）`
+      : "自由构图（不指定图型）";
+    openResourceDialog(
+      `选择 P${idx + 1} 本页图型`,
+      availableLayouts,
+      curEffLid,
+      (nextLid) => {
+        const lid = String(nextLid || "").trim();
+        item.layout = lid;
+        item.layoutLocked = Boolean(lid);
+        const found = findLayoutObj(lid);
+        item.layoutName = found ? resourceName(found) : "";
+        syncLeftRecommendedPreview();
+        renderPlanStrip();
+        renderGridView();
+        renderSelectedSlot();
+        session.persist();
+        if (reopenEditor) {
+          setTimeout(() => openSlideEditorModal(turn, idx), 0);
+        }
+      },
+      {
+        kind: "layout",
+        createKind: "layout",
+        empty: emptyLabel,
+        allowRandom: true,
+      }
+    );
+  }
+
+  function createSlideLayoutCard(turn, item, idx, { reopenEditor = false, onReset = null } = {}) {
+    const curEffLid = effectiveItemLayoutId(item);
+    const lObj = findLayoutObj(curEffLid);
+    const thumbSrc = lObj ? resourceThumbUrl(lObj) : "";
+    const layoutTitle = lObj ? resourceName(lObj) : (curEffLid || "自由构图");
+    const isFollowingGlobal = !item.layoutLocked && Boolean(state.layout);
+    const statusSub = curEffLid
+      ? (item.layoutLocked
+          ? `本页已锁定 · ${curEffLid}`
+          : (isFollowingGlobal ? `跟随全局 · ${curEffLid}` : `AI 搭配 · ${curEffLid}`))
+      : "自由排版 · 点击挑选图型";
+
+    const thumbBox = el("div", { class: "sc-grid-layout-thumb-box" + (thumbSrc ? "" : " is-empty") },
+      thumbSrc
+        ? el("img", {
+            src: thumbSrc,
+            alt: layoutTitle,
+            class: "sc-grid-layout-thumb",
+            loading: "lazy",
+          })
+        : el("span", { class: "sc-grid-layout-thumb-empty", "aria-hidden": "true" }, "📐")
+    );
+
+    const clearBtn = (item.layoutLocked && item.layout)
+      ? el("button", {
+          type: "button",
+          class: "sc-grid-layout-clear",
+          title: state.layout ? "取消锁定，恢复跟随左侧全局图型" : "清除本页指定图型，改为自由构图",
+          "aria-label": `清除 P${idx + 1} 指定图型`,
+          onClick: (e) => {
+            e.stopPropagation();
+            item.layout = "";
+            item.layoutLocked = false;
+            item.layoutName = "";
+            syncLeftRecommendedPreview();
+            renderPlanStrip();
+            renderGridView();
+            renderSelectedSlot();
+            session.persist();
+            if (typeof onReset === "function") onReset();
+          },
+        }, "×")
+      : null;
+
+    return el("div", {
+      class: "sc-grid-layout-card" + (curEffLid ? " has-layout" : ""),
+      role: "button",
+      tabindex: "0",
+      "aria-label": `P${idx + 1} 本页图型：${layoutTitle}，点击通过缩略图画廊更换`,
+      title: curEffLid ? `当前图型：${formatLayoutLabel(curEffLid)}（点击打开图型画廊更换）` : "点击打开图型画廊为本页挑选排版图型",
+      onClick: () => pickSlideLayoutVisual(turn, item, idx, { reopenEditor }),
+      onKeydown: (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          pickSlideLayoutVisual(turn, item, idx, { reopenEditor });
+        }
+      },
+    },
+      thumbBox,
+      el("div", { class: "sc-grid-layout-meta" },
+        el("span", { class: "sc-grid-layout-name" }, layoutTitle),
+        el("span", { class: "sc-grid-layout-sub" }, statusSub)
+      ),
+      el("div", { class: "sc-grid-layout-ops" },
+        clearBtn,
+        el("span", { class: "sc-grid-layout-change" }, "更换")
+      )
+    );
+  }
+
+  function openSlideEditorModal(turn, idx) {
+    if (!turn || !Array.isArray(turn.items) || idx < 0 || idx >= turn.items.length) return;
+    const total = turn.items.length;
+    const item = turn.items[idx];
+    item.role = normalizeSlideRole(item.role, idx, total);
+    const isDirectTurn = Boolean(turn.directPrompt || state.directPrompt);
+    const showDisplayCopy = !isDirectTurn && (turn.common?.mode || state.mode) !== "pure-image";
+
+    state.selectedItemIndex = idx;
+    syncLeftRecommendedPreview();
+    renderSelectedSlot();
+
+    const titleIn = el("input", {
+      type: "text",
+      class: "input sc-se-title-input",
+      value: item.title || `第 ${idx + 1} 张`,
+      placeholder: `P${idx + 1} 分镜标题`,
+    });
+    titleIn.addEventListener("input", () => {
+      item.title = titleIn.value;
+      schedulePersist();
+    });
+
+    const densityInfo = computeGridDensityHint(item.subject, item.displayCopy);
+    const subjCountEl = el("span", { class: "sc-se-hint" + (densityInfo.dense ? " is-dense" : "") }, densityInfo.text);
+    const refreshModalCounts = () => {
+      const next = computeGridDensityHint(item.subject, item.displayCopy);
+      subjCountEl.textContent = next.text;
+      subjCountEl.classList.toggle("is-dense", next.dense);
+    };
+
+    const subjTa = el("textarea", {
+      class: "input sc-se-subj-ta",
+      rows: "8",
+      placeholder: "详细描述本页画面主体、干货要点、构图层次与视觉细节…",
+    });
+    subjTa.value = item.subject || "";
+    subjTa.addEventListener("input", () => {
+      item.subject = subjTa.value;
+      item.subjectEdited = true;
+      if (state.composerMode === "image" && state.selectedItemIndex === idx) {
+        subjectInput.value = item.subject;
+      }
+      refreshModalCounts();
+      schedulePersist();
+    });
+
+    let copySection = null;
+    let layoutSection = null;
+    if (showDisplayCopy) {
+      const copyLenNode = el("span", { class: "sc-se-hint" });
+      const syncCopyLen = (v) => {
+        const len = Array.from(String(v || "").trim()).length;
+        copyLenNode.textContent = `${len} / 18 字（建议精简）`;
+        copyLenNode.classList.toggle("is-dense", len > 22);
+      };
+      const copyIn = el("input", {
+        type: "text",
+        class: "input sc-se-copy-input",
+        value: item.displayCopy || "",
+        placeholder: "画在图片里的大字标题或核心金句（选填）",
+      });
+      syncCopyLen(copyIn.value);
+      copyIn.addEventListener("input", () => {
+        item.displayCopy = copyIn.value;
+        syncCopyLen(copyIn.value);
+        refreshModalCounts();
+        schedulePersist();
+      });
+      copySection = el("div", { class: "sc-se-field" },
+        el("div", { class: "sc-se-field-head" },
+          el("label", { class: "sc-se-label" }, "画面大字文案"),
+          copyLenNode
+        ),
+        copyIn
+      );
+
+      const layoutHost = el("div", { class: "sc-se-layout-host" });
+      const mountLayoutCard = () => {
+        clear(layoutHost);
+        layoutHost.appendChild(createSlideLayoutCard(turn, item, idx, {
+          reopenEditor: true,
+          onReset: mountLayoutCard,
+        }));
+      };
+      mountLayoutCard();
+      layoutSection = el("div", { class: "sc-se-field" },
+        el("div", { class: "sc-se-field-head" },
+          el("span", { class: "sc-se-label" }, "本页排版图型"),
+          el("span", { class: "muted", style: { fontSize: "11.5px" } }, "点击缩略图打开画廊挑选")
+        ),
+        layoutHost
+      );
+    }
+
+    const rolePills = el("div", { class: "sc-se-roles", role: "group", "aria-label": "本页定位" });
+    const renderRolePills = () => {
+      clear(rolePills);
+      SLIDE_ROLE_ORDER.forEach((rk) => {
+        rolePills.appendChild(el("button", {
+          type: "button",
+          class: `sc-grid-role-pill is-${rk}` + (item.role === rk ? " is-picked" : " is-dim"),
+          onClick: () => {
+            item.role = rk;
+            renderRolePills();
+            session.persist();
+          },
+        }, SLIDE_ROLE_LABELS[rk] || rk));
+      });
+    };
+    renderRolePills();
+
+    const body = el("div", { class: "sc-se-body" },
+      el("div", { class: "sc-se-topbar" },
+        el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
+          el("span", { class: "badge badge-accent" }, `P${idx + 1} / ${total}`),
+          rolePills
+        ),
+        el("div", { class: "row", style: { gap: "6px" } },
+          el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            disabled: idx <= 0,
+            onClick: () => openSlideEditorModal(turn, idx - 1),
+          }, "‹ 上一页"),
+          el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            disabled: idx >= total - 1,
+            onClick: () => openSlideEditorModal(turn, idx + 1),
+          }, "下一页 ›")
+        )
+      ),
+      el("div", { class: "sc-se-field" },
+        el("div", { class: "sc-se-field-head" },
+          el("label", { class: "sc-se-label" }, "分镜小标题")
+        ),
+        titleIn
+      ),
+      el("div", { class: "sc-se-field" },
+        el("div", { class: "sc-se-field-head" },
+          el("label", { class: "sc-se-label" }, "画面描述与干货要点"),
+          subjCountEl
+        ),
+        subjTa
+      ),
+      copySection,
+      layoutSection
+    );
+
+    const isDone = item.status === "done" && Boolean(item.path);
+    showModal(
+      `编辑分镜 · P${idx + 1}`,
+      body,
+      [
+        el("button", {
+          type: "button",
+          class: "btn",
+          onClick: () => closeModal(),
+        }, "完成"),
+        el("button", {
+          type: "button",
+          class: "btn btn-primary",
+          onClick: () => {
+            closeModal();
+            generateTurnItems(turn, [item], false);
+          },
+        }, isDone ? `🔄 重新生成 P${idx + 1}` : `✨ 生成 P${idx + 1}`),
+      ],
+      {
+        className: "modal-wide sc-slide-editor-modal",
+        onClose: () => {
+          renderGridView();
+          renderStage(true);
+          renderPlanStrip();
+        },
+      }
+    );
+    setTimeout(() => subjTa.focus(), 20);
   }
 
   function effectiveItemLayoutId(it) {
@@ -2489,7 +2810,7 @@ export async function renderCreate(root, ctx, params = {}) {
 
       const subjTa = el("textarea", {
         class: "sc-grid-subj-input",
-        rows: "3",
+        rows: "5",
         placeholder: "输入本页画面主体、干货要点与排版描述…",
         "aria-label": `P${idx + 1} 画面描述`,
       });
@@ -2507,9 +2828,11 @@ export async function renderCreate(root, ctx, params = {}) {
         if (state.composerMode === "image" && state.selectedItemIndex === idx) {
           subjectInput.value = item.subject;
         }
+        autoSizeGridTextarea(subjTa);
         refreshDensity();
         schedulePersist();
       });
+      requestAnimationFrame(() => autoSizeGridTextarea(subjTa));
 
       let copyRow = null;
       let layoutRow = null;
@@ -2527,45 +2850,11 @@ export async function renderCreate(root, ctx, params = {}) {
           schedulePersist();
         });
         copyRow = el("div", { class: "sc-grid-copy-wrap" },
-          el("span", { class: "sc-grid-copy-tag", title: "画在图片里的标题或大字文案" }, "大字"),
+          el("span", { class: "sc-grid-copy-tag", title: "画在图片里的标题或大字文案" }, "画面大字"),
           copyIn
         );
 
-        const curEffLid = effectiveItemLayoutId(item);
-        const layoutSel = el("select", {
-          class: "select select-sm sc-grid-layout-sel",
-          "aria-label": `P${idx + 1} 本页图型`,
-          title: "选择本页排版图型（默认跟随左侧全局图型或 AI 分页推荐）",
-        });
-        const globalHint = state.layout ? `跟随全局（${formatLayoutLabel(state.layout)}）` : "自由构图（不指定图型）";
-        layoutSel.appendChild(el("option", { value: "" }, globalHint));
-        const seenLids = new Set([""]);
-        if (curEffLid && !seenLids.has(curEffLid)) {
-          seenLids.add(curEffLid);
-          layoutSel.appendChild(el("option", { value: curEffLid }, `📐 ${formatLayoutLabel(curEffLid)}`));
-        }
-        for (const l of layouts) {
-          const lid = resourceId(l);
-          if (!lid || seenLids.has(lid) || isLogoLayout(lid, layouts)) continue;
-          seenLids.add(lid);
-          layoutSel.appendChild(el("option", { value: lid }, `${lid} ${resourceName(l)}`.trim()));
-        }
-        layoutSel.value = (!item.layoutLocked && state.layout) ? "" : (item.layout || "");
-        layoutSel.addEventListener("change", () => {
-          const nextLid = layoutSel.value || "";
-          item.layout = nextLid;
-          item.layoutLocked = Boolean(nextLid);
-          const found = layouts.find((l) => resourceId(l) === nextLid);
-          item.layoutName = found ? resourceName(found) : "";
-          syncLeftRecommendedPreview();
-          renderPlanStrip();
-          renderSelectedSlot();
-          session.persist();
-        });
-        layoutRow = el("div", { class: "sc-grid-layout-row" },
-          el("span", { class: "muted", style: { fontSize: "11px", flexShrink: "0" } }, "📐 图型"),
-          layoutSel
-        );
+        layoutRow = createSlideLayoutCard(turn, item, idx);
       }
 
       const card = el("article", {
@@ -2577,6 +2866,13 @@ export async function renderCreate(root, ctx, params = {}) {
           el("span", { class: "sc-grid-pnum" }, `P${idx + 1}`),
           roleBtn,
           titleIn,
+          el("button", {
+            type: "button",
+            class: "sc-grid-expand-btn",
+            title: `放大编辑 P${idx + 1} 完整文案与图型`,
+            "aria-label": `放大编辑 P${idx + 1}`,
+            onClick: () => openSlideEditorModal(turn, idx),
+          }, "⤢"),
           total > 2
             ? el("button", {
                 type: "button",

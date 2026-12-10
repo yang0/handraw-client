@@ -13384,7 +13384,10 @@ dialog.modal-resource-editor .modal-body {
   .sc-grid-card,
   .sc-grid-zoom-pill,
   .sc-grid-drag-handle,
+  .sc-grid-expand-btn,
   .sc-grid-del-btn,
+  .sc-grid-layout-card,
+  .sc-grid-layout-thumb,
   .sc-xhs-tag-pill {
     transition: none;
   }
@@ -13775,9 +13778,22 @@ dialog.modal-resource-editor .modal-body {
 }
 
 /* Polished storyboard grid cards */
+.sc-plan-thumb-stack {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-right: 2px;
+}
+.sc-plan-thumb-stack .sc-plan-style-thumb {
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  object-fit: cover;
+  border: 1px solid var(--line);
+}
 .sc-grid-view {
-  grid-template-columns: repeat(auto-fill, minmax(248px, 1fr));
-  gap: 14px;
+  grid-template-columns: repeat(auto-fill, minmax(308px, 1fr));
+  gap: 16px;
 }
 .sc-grid-card {
   border-radius: 13px;
@@ -13795,9 +13811,32 @@ dialog.modal-resource-editor .modal-body {
   box-shadow: 0 0 0 2px var(--accent-soft), 0 4px 14px rgba(209, 75, 40, 0.09);
 }
 .sc-grid-card-top {
-  padding: 8px 10px;
+  padding: 9px 11px;
   gap: 6px;
   background: var(--surface);
+}
+.sc-grid-expand-btn {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-muted);
+  border-radius: 6px;
+  width: 24px;
+  height: 24px;
+  display: inline-grid;
+  place-items: center;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+  opacity: 0.62;
+  transition: opacity 0.14s ease, color 0.14s ease, background-color 0.14s ease, border-color 0.14s ease;
+}
+.sc-grid-expand-btn:hover {
+  opacity: 1;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: rgba(209, 75, 40, 0.25);
 }
 .sc-grid-drag-handle,
 .sc-grid-del-btn {
@@ -13806,6 +13845,8 @@ dialog.modal-resource-editor .modal-body {
 }
 .sc-grid-card:hover .sc-grid-drag-handle,
 .sc-grid-card:focus-within .sc-grid-drag-handle,
+.sc-grid-card:hover .sc-grid-expand-btn,
+.sc-grid-card:focus-within .sc-grid-expand-btn,
 .sc-grid-card:hover .sc-grid-del-btn,
 .sc-grid-card:focus-within .sc-grid-del-btn {
   opacity: 1;
@@ -13903,21 +13944,24 @@ dialog.modal-resource-editor .modal-body {
   white-space: nowrap;
 }
 .sc-grid-body {
-  padding: 10px 11px 11px;
-  gap: 7px;
+  padding: 11px 12px 12px;
+  gap: 9px;
 }
 .sc-grid-subj-input {
-  min-height: 64px;
-  padding: 7px 9px;
+  min-height: 104px;
+  max-height: 280px;
+  padding: 9px 11px;
   border-radius: 9px;
+  font-size: 13px;
+  line-height: 1.58;
 }
 .sc-grid-copy-wrap {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 3px 8px 3px 5px;
+  gap: 7px;
+  padding: 4px 10px 4px 6px;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: 9px;
   background: var(--paper);
   transition: border-color 0.14s ease, background-color 0.14s ease;
 }
@@ -13926,11 +13970,11 @@ dialog.modal-resource-editor .modal-body {
   background: var(--surface);
 }
 .sc-grid-copy-tag {
-  padding: 1px 6px;
-  border-radius: 5px;
+  padding: 2px 7px;
+  border-radius: 6px;
   background: var(--accent-soft);
   color: var(--accent);
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 700;
   flex-shrink: 0;
 }
@@ -13941,11 +13985,193 @@ dialog.modal-resource-editor .modal-body {
   background: transparent;
   color: var(--ink);
   font: inherit;
-  font-size: 12px;
-  padding: 3px 0;
+  font-size: 12.5px;
+  padding: 4px 0;
 }
 .sc-grid-copy-input:focus {
   outline: none;
+}
+
+/* Visual thumbnail layout picker card inside each storyboard slide */
+.sc-grid-layout-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 9px 6px 6px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper);
+  cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease, box-shadow 0.14s ease;
+}
+.sc-grid-layout-card:hover,
+.sc-grid-layout-card:focus-visible {
+  border-color: var(--accent);
+  background: var(--surface);
+  box-shadow: 0 2px 8px rgba(209, 75, 40, 0.08);
+  outline: none;
+}
+.sc-grid-layout-thumb-box {
+  width: 52px;
+  height: 62px;
+  border-radius: 7px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.sc-grid-layout-thumb-box.is-empty {
+  border-style: dashed;
+  background: var(--surface-2);
+}
+.sc-grid-layout-thumb {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  transition: transform 0.16s ease;
+}
+.sc-grid-layout-card:hover .sc-grid-layout-thumb {
+  transform: scale(1.04);
+}
+.sc-grid-layout-thumb-empty {
+  font-size: 18px;
+  opacity: 0.55;
+}
+.sc-grid-layout-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+.sc-grid-layout-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sc-grid-layout-sub {
+  font-size: 11px;
+  color: var(--ink-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sc-grid-layout-ops {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.sc-grid-layout-change {
+  padding: 3px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+.sc-grid-layout-card:hover .sc-grid-layout-change {
+  border-color: rgba(209, 75, 40, 0.35);
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.sc-grid-layout-clear {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--ink-muted);
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  display: inline-grid;
+  place-items: center;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+.sc-grid-layout-clear:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+/* Expanded Slide Editor Modal */
+.sc-se-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.sc-se-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+}
+.sc-se-roles {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.sc-se-roles .sc-grid-role-pill.is-dim {
+  opacity: 0.48;
+}
+.sc-se-roles .sc-grid-role-pill.is-dim:hover {
+  opacity: 0.85;
+}
+.sc-se-roles .sc-grid-role-pill.is-picked {
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.sc-se-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.sc-se-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.sc-se-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.sc-se-hint {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+.sc-se-hint.is-dense {
+  color: var(--warn);
+  font-weight: 600;
+}
+.sc-se-title-input {
+  font-size: 14px;
+  font-weight: 600;
+}
+.sc-se-subj-ta {
+  min-height: 196px;
+  font-size: 13.5px;
+  line-height: 1.65;
+  padding: 10px 12px;
+  resize: vertical;
+}
+.sc-se-copy-input {
+  font-size: 13.5px;
+}
+.sc-se-layout-host .sc-grid-layout-thumb-box {
+  width: 64px;
+  height: 76px;
 }
 .sc-grid-card-foot {
   display: flex;
