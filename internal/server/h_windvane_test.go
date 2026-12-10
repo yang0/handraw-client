@@ -37,7 +37,7 @@ func TestSiteWindvaneOrganizesEditorialBriefingAndFallbacksOffline(t *testing.T)
 				"createdAt":     "2 小时前",
 				"publishedAtMs": 1796857200000,
 				"images":        []string{},
-				"summary":       "采集窗口：2026-12-09 06:46 至 2026-12-10 06:46（覆盖 26 个社群监控源，提炼 516 条高价值信息簇）本期篇数：2 篇单专题深度专栏 + 1 篇实战排障（共 3 篇） 今日风向速览 生图与智能体架构迎来双旗舰更新，社群聚焦低成本落地。",
+				"summary":       "采集窗口 ：2026-12-09 06:46 至 2026-12-10 06:46（覆盖 26 个社群监控源，提炼 516 条高价值信息簇、31 篇微信公众号深读、16 个开源仓库）本期篇数：2 篇单专题深度专栏 + 1 篇实战排障（共 3 篇） 今日风向速览 生图与智能体架构迎来双旗舰更新 ：社群聚焦低成本落地。",
 			},
 			{
 				"id":            "topic_03",
@@ -109,8 +109,11 @@ func TestSiteWindvaneOrganizesEditorialBriefingAndFallbacksOffline(t *testing.T)
 	if feed.Digest == nil || feed.Digest.ID != "topic_digest" || !feed.Digest.IsDigest {
 		t.Fatalf("unexpected digest: %+v", feed.Digest)
 	}
-	if feed.Digest.LeadSummary != "生图与智能体架构迎来双旗舰更新，社群聚焦低成本落地。" {
+	if feed.Digest.LeadSummary != "生图与智能体架构迎来双旗舰更新：社群聚焦低成本落地。" {
 		t.Fatalf("unexpected digest leadSummary: %q", feed.Digest.LeadSummary)
+	}
+	if len(feed.IssueStats) != 3 || feed.IssueStats[0] != "516 信息簇" || feed.IssueStats[1] != "31 篇深读" || feed.IssueStats[2] != "16 开源仓库" {
+		t.Fatalf("unexpected issueStats: %+v", feed.IssueStats)
 	}
 	if len(feed.Columns) != 3 {
 		t.Fatalf("expected 3 columns from 2026-12-10 (excluding yesterday), got %d: %+v", len(feed.Columns), feed.Columns)
@@ -163,7 +166,10 @@ func TestOrganizeWindvaneBriefingFallbackWithoutDigestOrPrefixes(t *testing.T) {
 		{ID: "a", Title: "普通风向标讨论一", Summary: "<p>讨论内容 1</p>", PublishedAtMs: 200},
 		{ID: "b", Title: "普通风向标讨论二", Summary: "讨论内容 2", PublishedAtMs: 100},
 	}
-	issueDate, issueMeta, digest, cols, items := organizeWindvaneBriefing(raw)
+	issueDate, issueMeta, issueStats, digest, cols, items := organizeWindvaneBriefing(raw)
+	if len(issueStats) != 0 {
+		t.Fatalf("expected empty issueStats, got %+v", issueStats)
+	}
 	if issueDate != "" {
 		t.Fatalf("expected empty issueDate, got %q", issueDate)
 	}

@@ -320,14 +320,27 @@ function mountWindvane(root, initialBase) {
   root.appendChild(section);
 
   let unsubWindvane = null;
+  let layoutObserver = null;
+  let layoutRaf = 0;
   function cleanupSub() {
     if (unsubWindvane) {
       unsubWindvane();
       unsubWindvane = null;
     }
   }
+  function cleanupLayoutObserver() {
+    if (layoutRaf) {
+      cancelAnimationFrame(layoutRaf);
+      layoutRaf = 0;
+    }
+    if (layoutObserver) {
+      layoutObserver.disconnect();
+      layoutObserver = null;
+    }
+  }
 
   function renderLoadingSkeleton() {
+    cleanupLayoutObserver();
     const skelRows = [];
     for (let i = 0; i < WINDVANE_DEFAULT_VISIBLE; i++) {
       skelRows.push(el("div", { class: "home-briefing-skel-row" },
@@ -350,6 +363,7 @@ function mountWindvane(root, initialBase) {
   function renderBriefing(feed) {
     currentFeed = feed;
     cleanupSub();
+    cleanupLayoutObserver();
     clear(stage);
 
     const hasDate = Boolean(feed?.issueDate);
@@ -393,26 +407,62 @@ function mountWindvane(root, initialBase) {
     const leadKicker = leadItem.isDigest ? "今日总览" : `头条 ${leadItem.columnNo || "01"}`;
     const leadCta = leadItem.isDigest ? "阅读今日总览 ↗" : "阅读全文 ↗";
 
-    const leadPane = el("a", {
-      class: "home-briefing-lead",
+    const openLead = (event) => {
+      event.preventDefault();
+      openWebsite(leadItem.href);
+    };
+
+    const leadMain = el("a", {
+      class: "home-briefing-lead-main",
       href: leadItem.href,
       title: leadItem.title || leadTitle,
-      onClick: (event) => {
-        event.preventDefault();
-        openWebsite(leadItem.href);
-      },
+      onClick: openLead,
     },
       el("div", { class: "home-briefing-lead-top" },
         el("span", { class: "home-briefing-kicker" }, leadKicker),
         leadItem.createdAt ? el("span", { class: "home-briefing-time" }, leadItem.createdAt) : null
       ),
       el("h2", { class: "home-briefing-lead-title" }, leadTitle),
-      leadBody ? el("p", { class: "home-briefing-lead-text" }, leadBody) : null,
-      el("div", { class: "home-briefing-lead-foot" },
-        el("span", { class: "home-briefing-lead-author muted" }, leadItem.author || "手绘风社区"),
-        el("span", { class: "home-briefing-lead-cta" }, leadCta)
-      )
+      leadBody ? el("p", { class: "home-briefing-lead-text" }, leadBody) : null
     );
+
+    // Build adaptive highlight excerpts from today's columns so the left column
+    // dynamically scales text density to match the right column height & viewport width.
+    const highlightCandidates = listItems
+      .filter((col) => (col.summary || col.subtitle || "").trim().length > 0)
+      .slice(0, 12);
+    const hlItems = highlightCandidates.map((col, idx) => {
+      const desc = (col.summary || col.subtitle || "").trim();
+      const colTitle = col.cleanTitle || col.title || "";
+      return el("a", {
+        class: "home-briefing-hl-item",
+        href: col.href,
+        title: col.title || colTitle,
+        onClick: (event) => {
+          event.preventDefault();
+          openWebsite(col.href);
+        },
+      },
+        el("div", { class: "home-briefing-hl-head" },
+          el("span", { class: "home-briefing-hl-no" }, col.columnNo || String(idx + 1).padStart(2, "0")),
+          el("span", { class: "home-briefing-hl-title" }, colTitle)
+        ),
+        desc ? el("p", { class: "home-briefing-hl-desc" }, desc) : null
+      );
+    });
+    const hlLabel = el("div", { class: "home-briefing-hl-label" }, "本期要点摘录");
+    const hlWrap = hlItems.length
+      ? el("div", { class: "home-briefing-highlights", hidden: true }, hlLabel, ...hlItems)
+      : null;
+
+    const statsParts = Array.isArray(feed?.issueStats) ? feed.issueStats.filter(Boolean).slice(0, 3) : [];
+    const authorMeta = [leadItem.author || "手绘风社区", ...statsParts].join(" · ");
+    const leadFoot = el("div", { class: "home-briefing-lead-foot" },
+      el("span", { class: "home-briefing-lead-author muted", title: authorMeta }, authorMeta),
+      el("a", { class: "home-briefing-lead-cta", href: leadItem.href, onClick: openLead }, leadCta)
+    );
+
+    const leadPane = el("div", { class: "home-briefing-lead" }, leadMain, hlWrap, leadFoot);
 
     if (!listItems.length) {
       stage.appendChild(el("div", { class: "home-briefing-body is-single" }, leadPane));
@@ -442,7 +492,85 @@ function mountWindvane(root, initialBase) {
     }
 
     const indexPane = el("div", { class: "home-briefing-index" }, listEl, toggleBar);
-    stage.appendChild(el("div", { class: "home-briefing-body" }, leadPane, indexPane));
+    const bodyEl = el("div", { class: "home-briefing-body" }, leadPane, indexPane);
+    stage.appendChild(bodyEl);
+
+    if (hlWrap && hlItems.length) {
+      const fitHighlights = () => {
+        layoutRaf = 0;
+        if (!bodyEl.isConnected) {
+          cleanupLayoutObserver();
+          return;
+        }
+        const cols = getComputedStyle(bodyEl).gridTemplateColumns.trim().split(/\s+/).filter(Boolean);
+        const isSplit = cols.length >= 2;
+        hlWrap.classList.remove("is-roomy");
+
+        if (!isSplit) {
+          // Stacked single-column layout: keep compact (no extra highlights needed when list is right below).
+          hlWrap.hidden = true;
+          return;
+        }
+
+        // True natural height of the right column (independent of left pane so ResizeObserver never loops).
+        const rightNaturalH = listEl.offsetHeight + (toggleBar ? toggleBar.offsetHeight : 0);
+        const leadStyle = getComputedStyle(leadPane);
+        const padV = (parseFloat(leadStyle.paddingTop) || 0) + (parseFloat(leadStyle.paddingBottom) || 0);
+        const fixedH = leadMain.offsetHeight + leadFoot.offsetHeight + padV + 22;
+        const availH = rightNaturalH - fixedH;
+
+        if (availH < 64) {
+          hlWrap.hidden = true;
+          return;
+        }
+
+        hlWrap.hidden = false;
+        hlItems.forEach((node) => { node.hidden = false; });
+
+        const labelH = hlLabel.offsetHeight + 8;
+        let usedH = labelH;
+        let shown = 0;
+        for (let i = 0; i < hlItems.length; i++) {
+          const itemH = hlItems[i].offsetHeight + (shown > 0 ? 8 : 0);
+          if (usedH + itemH <= availH + 4) {
+            usedH += itemH;
+            shown++;
+          } else {
+            for (let j = i; j < hlItems.length; j++) {
+              hlItems[j].hidden = true;
+            }
+            break;
+          }
+        }
+        if (shown === 0) {
+          hlWrap.hidden = true;
+          return;
+        }
+        // If only 1–2 highlights fit and significant vertical slack remains, relax clamp from 2 to 3 lines.
+        if (availH - usedH >= 36) {
+          hlWrap.classList.add("is-roomy");
+          let roomyUsed = labelH;
+          for (let i = 0; i < shown; i++) {
+            roomyUsed += hlItems[i].offsetHeight + (i > 0 ? 8 : 0);
+          }
+          if (roomyUsed > availH + 6) {
+            hlWrap.classList.remove("is-roomy");
+          }
+        }
+      };
+
+      const scheduleFit = () => {
+        if (layoutRaf) return;
+        layoutRaf = requestAnimationFrame(fitHighlights);
+      };
+      scheduleFit();
+
+      if (typeof ResizeObserver !== "undefined") {
+        layoutObserver = new ResizeObserver(scheduleFit);
+        layoutObserver.observe(bodyEl);
+        layoutObserver.observe(listEl);
+      }
+    }
   }
 
   async function load({ swr = true, refresh = false } = {}) {

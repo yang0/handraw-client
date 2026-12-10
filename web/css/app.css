@@ -13943,19 +13943,24 @@ dialog.modal.modal-wide {
 .home-briefing-lead {
   display: flex;
   flex-direction: column;
-  gap: 9px;
-  padding: 16px 18px 14px;
-  text-decoration: none;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 15px 18px 13px;
   color: var(--ink);
   background: linear-gradient(180deg, color-mix(in srgb, var(--paper) 42%, var(--surface)) 0%, var(--surface) 100%);
   border-right: 1px solid var(--line);
-  transition: background 0.16s ease;
+  min-width: 0;
 }
 .home-briefing-body.is-single .home-briefing-lead {
   border-right: none;
 }
-.home-briefing-lead:hover {
-  background: linear-gradient(180deg, color-mix(in srgb, var(--accent-soft) 45%, var(--paper)) 0%, var(--surface) 100%);
+.home-briefing-lead-main {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  text-decoration: none;
+  color: var(--ink);
+  min-width: 0;
 }
 .home-briefing-lead-top {
   display: flex;
@@ -13984,7 +13989,7 @@ dialog.modal.modal-wide {
   font-family: var(--font-serif);
   font-size: 16.5px;
   font-weight: 700;
-  line-height: 1.42;
+  line-height: 1.4;
   color: var(--ink);
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -13992,19 +13997,93 @@ dialog.modal.modal-wide {
   overflow: hidden;
   transition: color 0.15s ease;
 }
-.home-briefing-lead:hover .home-briefing-lead-title {
+.home-briefing-lead-main:hover .home-briefing-lead-title {
   color: var(--accent);
 }
 .home-briefing-lead-text {
   margin: 0;
   font-size: 12.8px;
-  line-height: 1.65;
+  line-height: 1.62;
   color: var(--ink-muted);
   display: -webkit-box;
   -webkit-line-clamp: 4;
   -webkit-box-orient: vertical;
   overflow: hidden;
+}
+.home-briefing-highlights {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px dashed color-mix(in srgb, var(--line) 75%, transparent);
   flex: 1 1 auto;
+  min-width: 0;
+}
+.home-briefing-highlights[hidden] {
+  display: none;
+}
+.home-briefing-hl-label {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--ink-muted);
+}
+.home-briefing-hl-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  margin: 0 -8px;
+  border-radius: 9px;
+  text-decoration: none;
+  color: var(--ink);
+  transition: background 0.14s ease;
+}
+.home-briefing-hl-item[hidden] {
+  display: none;
+}
+.home-briefing-hl-item:hover {
+  background: color-mix(in srgb, var(--surface-2) 72%, transparent);
+}
+.home-briefing-hl-head {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+.home-briefing-hl-no {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--accent);
+}
+.home-briefing-hl-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.38;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: color 0.14s ease;
+}
+.home-briefing-hl-item:hover .home-briefing-hl-title {
+  color: var(--accent);
+}
+.home-briefing-hl-desc {
+  margin: 0;
+  padding-left: 20px;
+  font-size: 12px;
+  line-height: 1.52;
+  color: var(--ink-muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.home-briefing-highlights.is-roomy .home-briefing-hl-desc {
+  -webkit-line-clamp: 3;
 }
 .home-briefing-lead-foot {
   display: flex;
@@ -14012,7 +14091,7 @@ dialog.modal.modal-wide {
   justify-content: space-between;
   gap: 10px;
   padding-top: 8px;
-  margin-top: 2px;
+  margin-top: auto;
   border-top: 1px dashed color-mix(in srgb, var(--line) 80%, transparent);
   font-size: 12px;
 }
@@ -14026,6 +14105,10 @@ dialog.modal.modal-wide {
   flex-shrink: 0;
   font-weight: 700;
   color: var(--accent);
+  text-decoration: none;
+}
+.home-briefing-lead-cta:hover {
+  text-decoration: underline;
 }
 .home-briefing-index {
   display: flex;
@@ -14179,6 +14262,8 @@ dialog.modal.modal-wide {
 @media (prefers-reduced-motion: reduce) {
   .home-briefing-lead,
   .home-briefing-lead-title,
+  .home-briefing-hl-item,
+  .home-briefing-hl-title,
   .home-briefing-row,
   .home-briefing-row-title,
   .home-briefing-arrow,
