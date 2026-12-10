@@ -2240,6 +2240,7 @@ function openLocalInspirationDetail(item, ctx, onChanged, availableFolders = [],
               cur.aiOrganized ? el("span", { class: "badge badge-ok" }, "✨ AI 已整理") : null,
               cur.suggestedStyle ? el("span", { class: "badge badge-accent" }, `推荐画风 ${cur.suggestedStyle}`) : null,
               cur.publishedId ? el("span", { class: "badge badge-ok" }, cur.publishedPrice > 0 ? `已分享 · ${cur.publishedPrice} 积分解锁` : "已公开分享") : null,
+              cur.promptInvalid ? el("span", { class: "badge badge-warn", title: cur.promptInvalidReason || "该条提示词无效，请修改后再分享" }, "⚠ 无效提示词") : null,
               cur.sourceAuthor ? el("span", { class: "muted" }, `来源：${cur.sourceAuthor}`) : null
             )
           ),
@@ -3174,9 +3175,11 @@ async function renderVaultTab(stage, ctx, onMeta, initialRes = null) {
                   ? el("span", { class: "badge insp-card-folder-badge", title: `分组：${item.folder}` }, item.folder)
                   : el("span", { class: "badge" }, SOURCE_LABELS[item.source] || item.source || "灵感")
               ),
-              item.publishedId
-                ? el("span", { class: "badge badge-ok" }, item.publishedPrice > 0 ? `🔒 ${item.publishedPrice} 积分` : "已分享")
-                : (item.aiOrganized ? el("span", { class: "badge badge-accent" }, "✨ 已整理") : null)
+              item.promptInvalid
+                ? el("span", { class: "badge badge-warn", title: item.promptInvalidReason || "该条提示词无效，暂不可发布到社区" }, "⚠ 无效提示词")
+                : (item.publishedId
+                    ? el("span", { class: "badge badge-ok" }, item.publishedPrice > 0 ? `🔒 ${item.publishedPrice} 积分` : "已分享")
+                    : (item.aiOrganized ? el("span", { class: "badge badge-accent" }, "✨ 已整理") : null))
             ),
             el("div", { class: "style-name", title: item.title }, item.title || "未命名灵感"),
             imgSrc && excerpt ? el("p", { class: "style-traits insp-excerpt" }, excerpt) : null,

@@ -1654,6 +1654,10 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 					sb["promptFromSkill"] = true
 				}
 			}
+			// Article illustrations stay private on cloud by default (#797).
+			if strings.EqualFold(strings.TrimSpace(body.Mode), "article") {
+				sb["visibility"] = "private"
+			}
 			if siteSpecID != "" {
 				sb["specId"] = siteSpecID
 			}

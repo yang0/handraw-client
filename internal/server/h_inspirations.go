@@ -65,13 +65,15 @@ type inspirationData struct {
 }
 
 type inspirationItem struct {
-	ID                 string `json:"id"`
-	Name               string `json:"name"`
-	UpdatedAt          string `json:"updatedAt"`
-	Category           string `json:"category,omitempty"`
-	RunPublishedWorkID string `json:"runPublishedWorkId,omitempty"`
-	RunPublishedURL    string `json:"runPublishedUrl,omitempty"`
-	RunIsSkill         bool   `json:"runIsSkill,omitempty"`
+	ID                  string `json:"id"`
+	Name                string `json:"name"`
+	UpdatedAt           string `json:"updatedAt"`
+	Category            string `json:"category,omitempty"`
+	RunPublishedWorkID  string `json:"runPublishedWorkId,omitempty"`
+	RunPublishedURL     string `json:"runPublishedUrl,omitempty"`
+	RunIsSkill          bool   `json:"runIsSkill,omitempty"`
+	PromptInvalid       bool   `json:"promptInvalid,omitempty"`
+	PromptInvalidReason string `json:"promptInvalidReason,omitempty"`
 	inspirationData
 }
 
@@ -360,12 +362,14 @@ func (s *Server) readInspiration(id string) (inspirationItem, error) {
 	if data.Title == "" {
 		data.Title = d.Name
 	}
-	return inspirationItem{
+	it := inspirationItem{
 		ID:              d.ID,
 		Name:            d.Name,
 		UpdatedAt:       d.UpdatedAt,
 		inspirationData: data,
-	}, nil
+	}
+	annotateInspirationPromptValidity(&it)
+	return it, nil
 }
 
 func (s *Server) saveInspiration(id string, data inspirationData) (inspirationItem, error) {
@@ -606,6 +610,7 @@ func (s *Server) inspirationsList(w http.ResponseWriter, r *http.Request) (any, 
 			Category:        cat,
 			inspirationData: data,
 		}
+		annotateInspirationPromptValidity(&it)
 		if data.RunID != "" {
 			if linkedRun, rErr := s.DB.GetRun(data.RunID); rErr == nil {
 				it.RunPublishedWorkID = linkedRun.PublishedWorkID
@@ -2078,6 +2083,9 @@ func (s *Server) publishInspirationInternal(ctx context.Context, id string, body
 	promptTxt := firstStr(strings.TrimSpace(body.Prompt), cur.Prompt, cur.PromptZh, cur.RawText)
 	if promptTxt == "" {
 		return nil, bad("分享灵感卡需要包含提示词")
+	}
+	if ok, reason := validatePublishableInspirationPrompt(promptTxt); !ok {
+		return nil, bad("无效提示词（" + reason + "），请修正提示词后再分享到社区灵感库")
 	}
 	tags := cur.Tags
 	if len(body.Tags) > 0 {

@@ -452,6 +452,10 @@ func (s *Server) publishWorkInternal(ctx context.Context, id string, body workPu
 	if isDirectPromptRun(run, s.resolveRunRecipe(run, nil)) {
 		return nil, bad("该图片为提示词直出（未调用手绘 Skill，无画风配方），请发布至社区「灵感库」")
 	}
+	publishPromptBase, promptOK, promptReason := runPublishableWorkPrompt(run)
+	if !promptOK {
+		return nil, bad("该作品缺少可公开提示词（" + promptReason + "），请补充提示词后再发布")
+	}
 	body.Title = strings.TrimSpace(body.Title)
 	body.Notes = strings.TrimSpace(body.Notes)
 	if len([]rune(body.Title)) > 60 {
@@ -518,7 +522,7 @@ func (s *Server) publishWorkInternal(ctx context.Context, id string, body workPu
 		"originClient":    "skill",
 		"visibility":      "public",
 		"status":          "success",
-		"originalRequest": buildPublishRequestText(run, "", ""),
+		"originalRequest": buildPublishRequestText(run, publishPromptBase, ""),
 		"images":          imagesPayload,
 		"title":           string(title),
 		"price":           body.Price,
@@ -698,12 +702,16 @@ func (s *Server) publishRecipe(run store.Run) map[string]any {
 	return out
 }
 
-// buildPublishRequestText follows AGENTS.md sharing rules: keep original request,
+// buildPublishRequestText follows AGENTS.md sharing rules: keep valid original prompt,
 // append only official 【画风：... 】【图型：... 】 tags (never leaking MY-* custom defs).
-func buildPublishRequestText(run store.Run, title, notes string) string {
-	base := strings.TrimSpace(firstStr(run.OriginalRequest, run.Title, title, "手绘风创作"))
+func buildPublishRequestText(run store.Run, promptOverride, notes string) string {
+	base := strings.TrimSpace(firstStr(promptOverride, run.OriginalRequest, run.Title))
 	if notes = strings.TrimSpace(notes); notes != "" {
-		base += "\n" + notes
+		if base != "" {
+			base += "\n" + notes
+		} else {
+			base = notes
+		}
 	}
 	var rec struct {
 		StyleIDs []string `json:"styleIds"`

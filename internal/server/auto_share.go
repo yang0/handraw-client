@@ -824,7 +824,18 @@ func duplicateAutoShareSkipReason(err error) (string, bool) {
 		return "", false
 	}
 	var ae *site.APIError
-	if !errors.As(err, &ae) || ae.Status != 409 {
+	if !errors.As(err, &ae) {
+		return "", false
+	}
+	if ae.Status == 400 {
+		switch strings.TrimSpace(ae.Code) {
+		case "work_prompt_required", "work_prompt_masked":
+			return "缺少可公开提示词，已自动跳过", true
+		case "invalid_prompt":
+			return "无效提示词，已自动跳过", true
+		}
+	}
+	if ae.Status != 409 {
 		return "", false
 	}
 	switch strings.TrimSpace(ae.Code) {
@@ -1060,6 +1071,12 @@ func (s *Server) collectHistoricalEligible(kind string) []AutoShareItem {
 			if runHasUploadedRefs(run) {
 				continue
 			}
+			if strings.EqualFold(strings.TrimSpace(run.Mode), "article") {
+				continue
+			}
+			if _, ok, _ := runPublishableWorkPrompt(run); !ok {
+				continue
+			}
 			var firstDone *store.Image
 			for j := range run.Images {
 				if run.Images[j].Status == "done" && fileExistsNonEmpty(run.Images[j].Path) {
@@ -1111,7 +1128,7 @@ func (s *Server) collectHistoricalEligible(kind string) []AutoShareItem {
 						}
 					}
 				}
-				hasPrompt := strings.TrimSpace(firstStr(it.Prompt, it.PromptZh, it.RawText)) != ""
+				hasPrompt, _ := validatePublishableInspirationPrompt(firstStr(it.Prompt, it.PromptZh, it.RawText))
 				hasImage := fileExistsNonEmpty(it.ImagePath) || strings.HasPrefix(strings.TrimSpace(it.ImageURL), "http")
 				if !hasPrompt || !hasImage {
 					continue
@@ -1155,7 +1172,7 @@ func (s *Server) collectHistoricalEligible(kind string) []AutoShareItem {
 					if firstDone == nil {
 						continue
 					}
-					if strings.TrimSpace(firstStr(firstDone.Prompt, run.PromptZh, run.PromptEn, run.OriginalRequest)) == "" {
+					if ok, _ := validatePublishableInspirationPrompt(firstStr(firstDone.Prompt, run.PromptZh, run.PromptEn, run.OriginalRequest)); !ok {
 						continue
 					}
 					normalizeRunDisplayTitle(&run)
@@ -1338,13 +1355,24 @@ func (s *Server) MaybeScheduleRunAutoShare(runID string) {
 		s.recordAutoShareSkipped(item, reason)
 		return
 	}
+	if strings.EqualFold(strings.TrimSpace(run.Mode), "article") {
+		s.recordAutoShareSkipped(item, "文章配图默认不自动公开")
+		return
+	}
 	if s.Site == nil || !s.Site.LoggedIn() {
 		s.recordAutoShareSkipped(item, "未登录手绘风账号")
 		return
 	}
-	if isDirect && strings.TrimSpace(firstStr(firstDone.Prompt, run.PromptZh, run.PromptEn, run.OriginalRequest)) == "" {
-		s.recordAutoShareSkipped(item, "缺少提示词，无法发布到灵感库")
-		return
+	if isDirect {
+		if ok, reason := validatePublishableInspirationPrompt(firstStr(firstDone.Prompt, run.PromptZh, run.PromptEn, run.OriginalRequest)); !ok {
+			s.recordAutoShareSkipped(item, "无效提示词："+reason)
+			return
+		}
+	} else {
+		if _, ok, reason := runPublishableWorkPrompt(run); !ok {
+			s.recordAutoShareSkipped(item, "缺少可公开提示词："+reason)
+			return
+		}
 	}
 
 	s.enqueueAutoShareWithDelay(item, 0, true)
@@ -1399,10 +1427,14 @@ func (s *Server) MaybeScheduleInspirationAutoShare(insp inspirationItem, skipOve
 		s.recordAutoShareSkipped(item, "未登录手绘风账号")
 		return
 	}
-	hasPrompt := strings.TrimSpace(firstStr(insp.Prompt, insp.PromptZh, insp.RawText)) != ""
+	hasPrompt, promptReason := validatePublishableInspirationPrompt(firstStr(insp.Prompt, insp.PromptZh, insp.RawText))
 	hasImage := strings.TrimSpace(firstStr(insp.ImagePath, insp.ImageURL)) != ""
-	if !hasPrompt || !hasImage {
-		s.recordAutoShareSkipped(item, "缺少图片或提示词，补充后可手动发布")
+	if !hasImage {
+		s.recordAutoShareSkipped(item, "缺少图片，补充后可手动发布")
+		return
+	}
+	if !hasPrompt {
+		s.recordAutoShareSkipped(item, "无效提示词："+promptReason)
 		return
 	}
 
