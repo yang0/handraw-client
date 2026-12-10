@@ -287,16 +287,51 @@ func (s *Server) queuePluginSizeProbes(targets []sizeProbeTarget) {
 	}()
 }
 
+const pluginMarketIndexFreshTTL = 10 * time.Minute
+
 func (s *Server) fetchMarketCachedMirror(ctx context.Context, src settings.PluginMarketSource, preferredMirror string, force bool) (plugins.MarketIndex, string, string, error) {
 	cands := pluginMarketCandidateURLs(src, preferredMirror)
 	if len(cands) == 0 {
 		return plugins.MarketIndex{}, "", "", fmt.Errorf("未配置有效的市场地址")
 	}
+	// First check if any candidate already has a SQLite/L1 SWR cache entry so
+	// switching to the Plugin Market renders instantaneously and refreshes in background (#469).
+	if !force {
+		for _, c := range cands {
+			swrKey := "swr_plugin_market_idx_v1:" + swrShortHash(c.url)
+			if _, has := s.getSWRCacheEntry(swrKey, "", ""); has {
+				candURL := c.url
+				res, err := s.serveSQLiteSWR(ctx, swrOptions{
+					Key:            swrKey,
+					FreshTTL:       pluginMarketIndexFreshTTL,
+					ForceRefresh:   false,
+					AllowSWR:       true,
+					EventName:      "plugin_market_updated",
+					EventPayload:   map[string]any{"sourceId": src.ID},
+					RefreshTimeout: 15 * time.Second,
+					Fetch: func(fctx context.Context) (json.RawMessage, error) {
+						idx, ferr := plugins.FetchMarketIndex(fctx, candURL)
+						if ferr != nil {
+							return nil, ferr
+						}
+						return json.Marshal(idx)
+					},
+				})
+				if err == nil && len(res.Payload) > 0 {
+					var idx plugins.MarketIndex
+					if json.Unmarshal(res.Payload, &idx) == nil && idx.Format == 1 {
+						return idx, c.mirror, c.url, nil
+					}
+				}
+			}
+		}
+	}
 	var lastErr error
 	for _, c := range cands {
 		key := "market:" + c.url
+		swrKey := "swr_plugin_market_idx_v1:" + swrShortHash(c.url)
 		if !force {
-			if b, ok := s.getMarketCache(key, 5*time.Minute); ok {
+			if b, ok := s.getMarketCache(key, pluginMarketIndexFreshTTL); ok {
 				var idx plugins.MarketIndex
 				if err := json.Unmarshal(b, &idx); err == nil && idx.Format == 1 {
 					return idx, c.mirror, c.url, nil
@@ -310,6 +345,7 @@ func (s *Server) fetchMarketCachedMirror(ctx context.Context, src settings.Plugi
 		}
 		if b, err := json.Marshal(idx); err == nil {
 			s.setMarketCache(key, b)
+			s.setSWRCacheEntry(swrKey, "", "", b)
 		}
 		return idx, c.mirror, c.url, nil
 	}

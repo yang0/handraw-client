@@ -111,6 +111,9 @@ func (s *Server) invalidateAccountCache() {
 		}
 	}
 	s.cacheMu.Unlock()
+	s.invalidateSWRCachePrefix("swr_site_history_v1:")
+	s.invalidateSWRCachePrefix("swr_site_collections_v1:")
+	s.invalidateSWRCachePrefix("swr_creator_earnings_v1:")
 }
 
 func (s *Server) invalidateBalanceCache() {
@@ -566,6 +569,7 @@ func (s *Server) tryExchangeDevice(ctx context.Context, deviceCode string) (bool
 			s.ScanEnabledAutoShareCategories()
 		}()
 	}
+	go s.PrewarmLoggedInContent(context.Background())
 	return true, 0
 }
 
@@ -891,6 +895,46 @@ func hasNonEmptyJSONObject(raw json.RawMessage) bool {
 	return json.Unmarshal(raw, &obj) == nil && len(obj) > 0
 }
 
+const (
+	siteCollectionsFreshTTL = 3 * time.Minute
+	siteHistoryFreshTTL     = 3 * time.Minute
+)
+
+func (s *Server) siteCollectionsSWROptions(bucket string, limit int, force bool) swrOptions {
+	base := ""
+	tokenFP := ""
+	if s.Site != nil {
+		base = s.Site.Base()
+		tokenFP = s.Site.TokenFingerprint()
+	}
+	return swrOptions{
+		Key:            fmt.Sprintf("swr_site_collections_v1:%s:%s:%d", tokenFP, bucket, limit),
+		SiteBase:       base,
+		TokenFP:        tokenFP,
+		FreshTTL:       siteCollectionsFreshTTL,
+		ForceRefresh:   force,
+		AllowSWR:       true,
+		EventName:      "site_collections_updated",
+		EventPayload:   map[string]any{"bucket": bucket},
+		RefreshTimeout: 15 * time.Second,
+		Fetch: func(ctx context.Context) (json.RawMessage, error) {
+			q := fmt.Sprintf("/api/collections/feed?bucket=%s&limit=%d&offset=0", url.QueryEscape(bucket), limit)
+			raw, err := s.Site.Get(ctx, q)
+			if err != nil {
+				var ae *site.APIError
+				if errors.As(err, &ae) && (ae.Status == http.StatusNotFound || ae.Status == http.StatusMethodNotAllowed) {
+					raw2, err2 := s.Site.Get(ctx, "/api/v1/me/collection-items")
+					if err2 == nil {
+						return raw2, nil
+					}
+				}
+				return nil, err
+			}
+			return raw, nil
+		},
+	}
+}
+
 func (s *Server) siteCollections(w http.ResponseWriter, r *http.Request) (any, error) {
 	if !s.Site.LoggedIn() {
 		return nil, site.ErrNotLoggedIn
@@ -916,6 +960,24 @@ func (s *Server) siteCollections(w http.ResponseWriter, r *http.Request) (any, e
 			offset = n
 		}
 	}
+	if offset == 0 {
+		force := r.URL.Query().Get("refresh") == "1" || strings.EqualFold(r.URL.Query().Get("refresh"), "true")
+		res, err := s.serveSQLiteSWR(r.Context(), s.siteCollectionsSWROptions(bucket, limit, force))
+		if err != nil {
+			return nil, err
+		}
+		out := map[string]any{"data": res.Payload, "siteBase": s.Site.Base()}
+		if res.Cached {
+			out["cached"] = true
+		}
+		if res.Stale {
+			out["stale"] = true
+		}
+		if res.Offline {
+			out["offline"] = true
+		}
+		return out, nil
+	}
 	q := fmt.Sprintf("/api/collections/feed?bucket=%s&limit=%d&offset=%d", url.QueryEscape(bucket), limit, offset)
 	raw, err := s.Site.Get(r.Context(), q)
 	if err != nil {
@@ -932,15 +994,60 @@ func (s *Server) siteCollections(w http.ResponseWriter, r *http.Request) (any, e
 	return map[string]any{"data": raw, "siteBase": s.Site.Base()}, nil
 }
 
+func (s *Server) siteHistorySWROptions(force bool) swrOptions {
+	base := ""
+	tokenFP := ""
+	if s.Site != nil {
+		base = s.Site.Base()
+		tokenFP = s.Site.TokenFingerprint()
+	}
+	return swrOptions{
+		Key:            "swr_site_history_v1:" + tokenFP,
+		SiteBase:       base,
+		TokenFP:        tokenFP,
+		FreshTTL:       siteHistoryFreshTTL,
+		ForceRefresh:   force,
+		AllowSWR:       true,
+		EventName:      "site_history_updated",
+		RefreshTimeout: 15 * time.Second,
+		Fetch: func(ctx context.Context) (json.RawMessage, error) {
+			raw, err := s.Site.Get(ctx, "/api/v1/me/generations?limit=24")
+			if err != nil {
+				raw2, err2 := s.Site.Get(ctx, "/api/studio/history?limit=40")
+				if err2 != nil {
+					return nil, err
+				}
+				return raw2, nil
+			}
+			return raw, nil
+		},
+	}
+}
+
 func (s *Server) siteHistory(w http.ResponseWriter, r *http.Request) (any, error) {
 	if !s.Site.LoggedIn() {
 		return nil, site.ErrNotLoggedIn
 	}
-	cursor := r.URL.Query().Get("cursor")
-	q := "/api/v1/me/generations?limit=24"
-	if cursor != "" {
-		q += "&cursor=" + url.QueryEscape(cursor)
+	cursor := strings.TrimSpace(r.URL.Query().Get("cursor"))
+	if cursor == "" {
+		force := r.URL.Query().Get("refresh") == "1" || strings.EqualFold(r.URL.Query().Get("refresh"), "true")
+		res, err := s.serveSQLiteSWR(r.Context(), s.siteHistorySWROptions(force))
+		if err != nil {
+			return nil, err
+		}
+		out := map[string]any{"data": res.Payload, "siteBase": s.Site.Base()}
+		if res.Cached {
+			out["cached"] = true
+		}
+		if res.Stale {
+			out["stale"] = true
+		}
+		if res.Offline {
+			out["offline"] = true
+		}
+		return out, nil
 	}
+	q := "/api/v1/me/generations?limit=24&cursor=" + url.QueryEscape(cursor)
 	raw, err := s.Site.Get(r.Context(), q)
 	if err != nil {
 		// Fallback to legacy studio history when V3 generations endpoint is unavailable.
@@ -973,6 +1080,7 @@ func (s *Server) siteHistoryDelete(w http.ResponseWriter, r *http.Request) (any,
 		}
 		return nil, err
 	}
+	s.invalidateSWRCachePrefix("swr_site_history_v1:")
 	return map[string]any{"ok": true, "id": id, "data": raw}, nil
 }
 
@@ -992,6 +1100,7 @@ func (s *Server) siteHistoryClear(w http.ResponseWriter, r *http.Request) (any, 
 		}
 		return nil, err
 	}
+	s.invalidateSWRCachePrefix("swr_site_history_v1:")
 	return map[string]any{"ok": true, "data": raw}, nil
 }
 

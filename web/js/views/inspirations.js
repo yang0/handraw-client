@@ -1,4 +1,4 @@
-import { api, clear, closeModal, copyText, el, localImg, onEvent, openURL, remoteThumb, showModal, toast } from "../api.js";
+import { api, bindIntentPrefetch, canSoftRefreshView, clear, closeModal, copyText, el, getCachedApi, isLoggedIn, localImg, onEvent, openURL, prefetchApi, remoteThumb, showModal, toast } from "../api.js";
 import { createAutoShareMicroPill, createSectionAutoShareToggle } from "../autoshare.js";
 import { createCardSizeSwitcher, masonry } from "../masonry.js";
 import { openBatchShareInspirationsModal, openInspirationRemixModal, openShareInspirationModal } from "./work-remix-modal.js";
@@ -485,7 +485,7 @@ export async function renderInspirations(root, ctx, params = {}) {
   const drawTabs = () => {
     clear(tabBar);
     tabsDef.forEach(([id, label]) => {
-      tabBar.appendChild(el("button", {
+      const btn = el("button", {
         type: "button",
         class: "tab" + (viewState.tab === id ? " active" : ""),
         dataset: { tab: id },
@@ -499,7 +499,17 @@ export async function renderInspirations(root, ctx, params = {}) {
           drawTabs();
           drawBody();
         },
-      }, label));
+      }, label);
+      bindIntentPrefetch(btn, () => {
+        if (id === "vault") {
+          void prefetchApi("/api/inspirations");
+        } else if (id === "plaza") {
+          void prefetchApi(`/api/site/inspirations?sort=latest&limit=${viewState.pageSize || 24}&offset=0`);
+        } else if (id === "earnings" && isLoggedIn()) {
+          void prefetchApi("/api/site/creator-earnings");
+        }
+      });
+      tabBar.appendChild(btn);
     });
   };
   drawTabs();
@@ -3734,10 +3744,26 @@ async function renderPlazaTab(stage, ctx) {
   await loadPlaza();
 }
 
-async function renderEarningsTab(stage, ctx, goVault) {
-  stage.appendChild(el("p", { class: "muted" }, "正在同步你的创作与积分收益…"));
+async function renderEarningsTab(stage, ctx, goVault, { listenSWR = true, silent = false } = {}) {
+  if (!silent && !getCachedApi("/api/site/creator-earnings")) {
+    stage.appendChild(el("p", { class: "muted" }, "正在同步你的创作与积分收益…"));
+  }
   try {
     const data = await api("GET", "/api/site/creator-earnings");
+    if (!stage.isConnected) return;
+    if (listenSWR) {
+      let unsub = null;
+      unsub = onEvent((msg) => {
+        if (!stage.isConnected) {
+          unsub?.();
+          return;
+        }
+        if (msg?.type === "creator_earnings_updated" && viewState.tab === "earnings" && canSoftRefreshView()) {
+          unsub?.();
+          void renderEarningsTab(stage, ctx, goVault, { listenSWR: false, silent: true });
+        }
+      });
+    }
     clear(stage);
 
     const publishedWorks = Number(data.publishedWorks ?? 0) || 0;

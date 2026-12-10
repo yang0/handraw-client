@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -495,9 +496,66 @@ func clampTimeout(sec int) int {
 	return sec
 }
 
+const discoverCacheTTL = 60 * time.Second
+
+var discoverSnapCache struct {
+	mu      sync.Mutex
+	key     string
+	at      time.Time
+	items   []Status
+}
+
+// InvalidateDiscoverCache clears the in-memory Discover snapshot cache so the
+// next Discover call immediately reflects updated binaries or config (#469).
+func InvalidateDiscoverCache() {
+	discoverSnapCache.mu.Lock()
+	discoverSnapCache.key = ""
+	discoverSnapCache.at = time.Time{}
+	discoverSnapCache.items = nil
+	discoverSnapCache.mu.Unlock()
+}
+
+func cloneHarnessStatuses(src []Status) []Status {
+	if src == nil {
+		return nil
+	}
+	out := make([]Status, len(src))
+	copy(out, src)
+	for i := range out {
+		if len(out[i].Candidates) > 0 {
+			out[i].Candidates = append([]string(nil), out[i].Candidates...)
+		}
+		if len(out[i].ExtraArgs) > 0 {
+			out[i].ExtraArgs = append([]string(nil), out[i].ExtraArgs...)
+		}
+		if len(out[i].Models) > 0 {
+			out[i].Models = append([]ModelOption(nil), out[i].Models...)
+		}
+	}
+	return out
+}
+
+func discoverCacheKey(configs []Config) string {
+	b, _ := json.Marshal(configs)
+	iso := "0"
+	if isIsolated() {
+		iso = "1"
+	}
+	return iso + "|" + os.Getenv("PATH") + "|" + string(b)
+}
+
 // Discover combines built-in specs with user overrides and custom harnesses,
 // probing local executables and config directories without invoking CLIs.
 func Discover(configs []Config) []Status {
+	snapKey := discoverCacheKey(configs)
+	discoverSnapCache.mu.Lock()
+	if discoverSnapCache.key == snapKey && !discoverSnapCache.at.IsZero() && time.Since(discoverSnapCache.at) < discoverCacheTTL && discoverSnapCache.items != nil {
+		cached := cloneHarnessStatuses(discoverSnapCache.items)
+		discoverSnapCache.mu.Unlock()
+		return cached
+	}
+	discoverSnapCache.mu.Unlock()
+
 	cfgByID := map[string]Config{}
 	cfgOrder := []string{}
 	for _, c := range configs {
@@ -640,6 +698,12 @@ func Discover(configs []Config) []Status {
 	sort.SliceStable(out, func(i, j int) bool {
 		return harnessSortRank(out[i]) < harnessSortRank(out[j])
 	})
+
+	discoverSnapCache.mu.Lock()
+	discoverSnapCache.key = snapKey
+	discoverSnapCache.at = time.Now()
+	discoverSnapCache.items = cloneHarnessStatuses(out)
+	discoverSnapCache.mu.Unlock()
 	return out
 }
 

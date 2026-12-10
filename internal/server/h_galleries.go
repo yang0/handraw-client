@@ -410,21 +410,44 @@ func galleryMarketSourcesFromSettings() []galleries.MarketSource {
 	return out
 }
 
+const galleryMarketFreshTTL = 10 * time.Minute
+
+func (s *Server) galleryMarketSWROptions(mirror string, force bool) swrOptions {
+	sources := galleryMarketSourcesFromSettings()
+	sigBytes, _ := json.Marshal(sources)
+	return swrOptions{
+		Key:            "swr_gallery_market_v1:" + swrShortHash(mirror, string(sigBytes)),
+		FreshTTL:       galleryMarketFreshTTL,
+		ForceRefresh:   force,
+		AllowSWR:       true,
+		EventName:      "gallery_market_updated",
+		RefreshTimeout: 15 * time.Second,
+		Fetch: func(ctx context.Context) (json.RawMessage, error) {
+			fctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			defer cancel()
+			res := galleries.ListMarketPacks(fctx, appdir.Galleries(), galleryMarketSourcesFromSettings(), mirror, force)
+			payload := map[string]any{
+				"ok":            true,
+				"defaultMirror": mirror,
+				"sources":       res.Sources,
+				"categories":    res.Categories,
+				"packs":         res.Packs,
+			}
+			return json.Marshal(payload)
+		},
+	}
+}
+
 // galleryMarketList returns the merged extension gallery plugin market catalog
 // (official Gitee/GitHub dual-mirror handraw-galleries + custom subscribed sources + locally installed packs) (#122, #123).
 func (s *Server) galleryMarketList(w http.ResponseWriter, r *http.Request) (any, error) {
 	refresh := r.URL.Query().Get("refresh") == "1" || strings.EqualFold(r.URL.Query().Get("refresh"), "true")
 	mirror := firstStr(strings.TrimSpace(r.URL.Query().Get("mirror")), settings.Get().PreferredMarketMirror, galleries.RuiCMirrorGitee)
-	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
-	defer cancel()
-	res := galleries.ListMarketPacks(ctx, appdir.Galleries(), galleryMarketSourcesFromSettings(), mirror, refresh)
-	return map[string]any{
-		"ok":            true,
-		"defaultMirror": mirror,
-		"sources":       res.Sources,
-		"categories":    res.Categories,
-		"packs":         res.Packs,
-	}, nil
+	res, err := s.serveSQLiteSWR(r.Context(), s.galleryMarketSWROptions(mirror, refresh))
+	if err != nil {
+		return nil, err
+	}
+	return json.RawMessage(res.Payload), nil
 }
 
 // galleryMarketAddSource validates and subscribes a custom Format 1 gallery market index.json URL.
@@ -467,6 +490,7 @@ func (s *Server) galleryMarketAddSource(w http.ResponseWriter, r *http.Request) 
 		return nil, bad(err.Error())
 	}
 	res := galleries.ListMarketPacks(ctx, appdir.Galleries(), galleryMarketSourcesFromSettings(), galleries.RuiCMirrorGitee, false)
+	s.invalidateSWRCachePrefix("swr_gallery_market_v1:")
 	return map[string]any{
 		"ok":            true,
 		"id":            srcID,
@@ -505,6 +529,7 @@ func (s *Server) galleryMarketRemoveSource(w http.ResponseWriter, r *http.Reques
 	if err != nil {
 		return nil, bad(err.Error())
 	}
+	s.invalidateSWRCachePrefix("swr_gallery_market_v1:")
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
 	res := galleries.ListMarketPacks(ctx, appdir.Galleries(), galleryMarketSourcesFromSettings(), galleries.RuiCMirrorGitee, false)
@@ -589,6 +614,7 @@ func (s *Server) galleryPacksInstall(w http.ResponseWriter, r *http.Request) (an
 		installed = append(installed, st)
 	}
 	s.Galleries.InvalidateFileCache()
+	s.invalidateSWRCachePrefix("swr_gallery_market_v1:")
 	s.Emit("galleries", map[string]any{"updated": true})
 
 	if len(installed) == 0 && len(errs) > 0 {
@@ -617,6 +643,7 @@ func (s *Server) galleryPackUninstall(w http.ResponseWriter, r *http.Request) (a
 		return nil, bad(err.Error())
 	}
 	s.Galleries.InvalidateFileCache()
+	s.invalidateSWRCachePrefix("swr_gallery_market_v1:")
 	s.Emit("galleries", map[string]any{"updated": true})
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()

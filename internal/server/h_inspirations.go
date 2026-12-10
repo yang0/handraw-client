@@ -2687,6 +2687,7 @@ func (s *Server) siteCollectionsToggle(w http.ResponseWriter, r *http.Request) (
 	if err != nil {
 		return nil, err
 	}
+	s.invalidateSWRCachePrefix("swr_site_collections_v1:")
 	return json.RawMessage(raw), nil
 }
 
@@ -2762,13 +2763,38 @@ func extractFirstNetworkURL(texts ...string) string {
 	return ""
 }
 
+const creatorEarningsFreshTTL = 3 * time.Minute
+
+func (s *Server) siteCreatorEarningsSWROptions(force bool) swrOptions {
+	base := ""
+	tokenFP := ""
+	if s.Site != nil {
+		base = s.Site.Base()
+		tokenFP = s.Site.TokenFingerprint()
+	}
+	return swrOptions{
+		Key:            "swr_creator_earnings_v1:" + tokenFP,
+		SiteBase:       base,
+		TokenFP:        tokenFP,
+		FreshTTL:       creatorEarningsFreshTTL,
+		ForceRefresh:   force,
+		AllowSWR:       true,
+		EventName:      "creator_earnings_updated",
+		RefreshTimeout: 15 * time.Second,
+		Fetch: func(ctx context.Context) (json.RawMessage, error) {
+			return s.Site.Send(ctx, http.MethodGet, "/api/me/creator-earnings", nil)
+		},
+	}
+}
+
 func (s *Server) siteCreatorEarnings(w http.ResponseWriter, r *http.Request) (any, error) {
 	if s.Site == nil || !s.Site.LoggedIn() {
 		return nil, site.ErrNotLoggedIn
 	}
-	raw, err := s.Site.Send(r.Context(), http.MethodGet, "/api/me/creator-earnings", nil)
+	force := r.URL.Query().Get("refresh") == "1" || strings.EqualFold(r.URL.Query().Get("refresh"), "true")
+	res, err := s.serveSQLiteSWR(r.Context(), s.siteCreatorEarningsSWROptions(force))
 	if err != nil {
 		return nil, err
 	}
-	return json.RawMessage(raw), nil
+	return json.RawMessage(res.Payload), nil
 }

@@ -196,6 +196,7 @@ func (s *Server) harnessPut(w http.ResponseWriter, r *http.Request) (any, error)
 	if err != nil {
 		return nil, err
 	}
+	harnesses.InvalidateDiscoverCache()
 	stOne, _ := harnesses.Find(updated.Harnesses, id)
 	return map[string]any{
 		"ok":      true,
@@ -240,6 +241,7 @@ func (s *Server) harnessDelete(w http.ResponseWriter, r *http.Request) (any, err
 	if err != nil {
 		return nil, err
 	}
+	harnesses.InvalidateDiscoverCache()
 	return map[string]any{
 		"ok":          true,
 		"reset":       isBuiltin,

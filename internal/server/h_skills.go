@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -84,6 +85,7 @@ func (s *Server) skillInstall(w http.ResponseWriter, r *http.Request) (any, erro
 	if err != nil {
 		return nil, bad(err.Error())
 	}
+	s.invalidateSWRCachePrefix("swr_skill_market_v1:")
 	s.Emit("skills", map[string]any{"updated": true, "id": sk.ID})
 	return map[string]any{"skill": sk}, nil
 }
@@ -120,6 +122,7 @@ func (s *Server) skillPatch(w http.ResponseWriter, r *http.Request) (any, error)
 			return nil, notFound(err.Error())
 		}
 	}
+	s.invalidateSWRCachePrefix("swr_skill_market_v1:")
 	s.Emit("skills", map[string]any{"updated": true, "id": sk.ID})
 	return map[string]any{"skill": sk}, nil
 }
@@ -129,6 +132,7 @@ func (s *Server) skillRemove(w http.ResponseWriter, r *http.Request) (any, error
 	if err := s.skillsManager().Remove(id); err != nil {
 		return nil, bad(err.Error())
 	}
+	s.invalidateSWRCachePrefix("swr_skill_market_v1:")
 	s.Emit("skills", map[string]any{"updated": true, "removed": id})
 	return okv, nil
 }
@@ -154,6 +158,7 @@ func (s *Server) skillUpdate(w http.ResponseWriter, r *http.Request) (any, error
 	if err != nil {
 		return nil, bad(err.Error())
 	}
+	s.invalidateSWRCachePrefix("swr_skill_market_v1:")
 	s.Emit("skills", map[string]any{
 		"updated": true,
 		"changed": changed,
@@ -212,6 +217,7 @@ func (s *Server) skillImportLocal(w http.ResponseWriter, r *http.Request) (any, 
 		imported = append(imported, sk)
 	}
 	if len(imported) > 0 {
+		s.invalidateSWRCachePrefix("swr_skill_market_v1:")
 		s.Emit("skills", map[string]any{"updated": true, "importedCount": len(imported)})
 	}
 	all, _ := mgr.List()
@@ -242,20 +248,43 @@ func skillMarketSourcesFromSettings() []skills.MarketSource {
 	return out
 }
 
+const skillMarketFreshTTL = 10 * time.Minute
+
+func (s *Server) skillMarketSWROptions(mirror string, force bool) swrOptions {
+	sources := skillMarketSourcesFromSettings()
+	sigBytes, _ := json.Marshal(sources)
+	return swrOptions{
+		Key:            "swr_skill_market_v1:" + swrShortHash(mirror, string(sigBytes)),
+		FreshTTL:       skillMarketFreshTTL,
+		ForceRefresh:   force,
+		AllowSWR:       true,
+		EventName:      "skill_market_updated",
+		RefreshTimeout: 15 * time.Second,
+		Fetch: func(ctx context.Context) (json.RawMessage, error) {
+			fctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			defer cancel()
+			res := s.skillsManager().ListMarketSkills(fctx, skillMarketSourcesFromSettings(), mirror, force)
+			payload := map[string]any{
+				"ok":            true,
+				"defaultMirror": res.DefaultMirror,
+				"sources":       res.Sources,
+				"categories":    res.Categories,
+				"skills":        res.Skills,
+			}
+			return json.Marshal(payload)
+		},
+	}
+}
+
 func (s *Server) skillMarketList(w http.ResponseWriter, r *http.Request) (any, error) {
 	refresh := r.URL.Query().Get("refresh") == "1" || strings.EqualFold(r.URL.Query().Get("refresh"), "true")
 	st := settings.Get()
 	mirror := firstStr(strings.TrimSpace(r.URL.Query().Get("mirror")), st.PreferredMarketMirror, skills.SkillMirrorGitee)
-	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
-	defer cancel()
-	res := s.skillsManager().ListMarketSkills(ctx, skillMarketSourcesFromSettings(), mirror, refresh)
-	return map[string]any{
-		"ok":            true,
-		"defaultMirror": res.DefaultMirror,
-		"sources":       res.Sources,
-		"categories":    res.Categories,
-		"skills":        res.Skills,
-	}, nil
+	res, err := s.serveSQLiteSWR(r.Context(), s.skillMarketSWROptions(mirror, refresh))
+	if err != nil {
+		return nil, err
+	}
+	return json.RawMessage(res.Payload), nil
 }
 
 func (s *Server) skillMarketAddSource(w http.ResponseWriter, r *http.Request) (any, error) {
@@ -296,6 +325,7 @@ func (s *Server) skillMarketAddSource(w http.ResponseWriter, r *http.Request) (a
 	if err != nil {
 		return nil, bad(err.Error())
 	}
+	s.invalidateSWRCachePrefix("swr_skill_market_v1:")
 	mirror := firstStr(settings.Get().PreferredMarketMirror, skills.SkillMirrorGitee)
 	res := s.skillsManager().ListMarketSkills(ctx, skillMarketSourcesFromSettings(), mirror, false)
 	return map[string]any{
@@ -335,6 +365,7 @@ func (s *Server) skillMarketRemoveSource(w http.ResponseWriter, r *http.Request)
 	if err != nil {
 		return nil, bad(err.Error())
 	}
+	s.invalidateSWRCachePrefix("swr_skill_market_v1:")
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
 	mirror := firstStr(settings.Get().PreferredMarketMirror, skills.SkillMirrorGitee)
@@ -379,6 +410,7 @@ func (s *Server) skillMarketInstall(w http.ResponseWriter, r *http.Request) (any
 	if err != nil {
 		return nil, bad(err.Error())
 	}
+	s.invalidateSWRCachePrefix("swr_skill_market_v1:")
 	s.Emit("skills", map[string]any{"updated": true, "id": sk.ID})
 	refreshed := mgr.ListMarketSkills(ctx, skillMarketSourcesFromSettings(), mirror, false)
 	return map[string]any{

@@ -1,4 +1,4 @@
-import { api, bindRemoteImgRetry, clear, closeModal, copyText, el, galleryImg, localImg, onEvent, openURL, packImg, showModal, toast, toWebp } from "../api.js";
+import { api, bindIntentPrefetch, bindRemoteImgRetry, clear, closeModal, copyText, el, galleryImg, localImg, onEvent, openURL, packImg, prefetchApi, showModal, toast, toWebp } from "../api.js";
 import { categoryDefaultPrice, createSectionAutoShareToggle, getAutoShareSnapshot } from "../autoshare.js";
 import { openLayoutEditorModal, openStyleEditorModal } from "./resource-editor.js";
 import { createTextModelPicker } from "../skills-ui.js";
@@ -116,13 +116,29 @@ export async function renderAtlas(root, ctx, params = {}) {
 
   const tabBar = el("div", { class: "tabs atlas-tabs" });
   tabs.forEach(([k, label]) => {
-    tabBar.appendChild(el("button", {
+    const btn = el("button", {
       type: "button",
       class: "tab" + (state.tab === k ? " active" : ""),
       dataset: { tab: k },
       "aria-pressed": String(state.tab === k),
       onClick: () => { state.tab = k; renderAtlas(root, ctx); },
-    }, label));
+    }, label);
+    bindIntentPrefetch(btn, () => {
+      if (k === "styles") {
+        void prefetchApi(`/api/resources/styles?q=${encodeURIComponent(state.q)}&group=${encodeURIComponent(state.group)}`);
+        void prefetchApi("/api/mine/styles");
+      } else if (k === "layouts") {
+        void prefetchApi("/api/resources/layouts");
+        void prefetchApi("/api/mine/layouts");
+      } else if (k === "colors") {
+        void prefetchApi("/api/resources/colors");
+      } else if (k === "tones") {
+        void prefetchApi("/api/resources/tones");
+      } else if (extraById.has(k)) {
+        void prefetchApi(`/api/galleries/${encodeURIComponent(k)}/items`);
+      }
+    });
+    tabBar.appendChild(btn);
   });
 
   const searchInput = el("input", {

@@ -96,6 +96,9 @@ type Server struct {
 	pendingDL *DeepLinkIntent
 	cacheMu         sync.Mutex
 	cache           map[string]cached
+	swrMu           sync.Mutex
+	swrMem          map[string]swrCacheEntry
+	swrRefreshing   map[string]bool
 	pluginInstallMu sync.Mutex
 	pluginInstalls  map[string]*pluginInstallTask
 	sizeProbeMu     sync.Mutex
@@ -141,6 +144,8 @@ func New(version string) *Server {
 		events:         newHub(),
 		login:          &loginState{},
 		cache:          map[string]cached{},
+		swrMem:         map[string]swrCacheEntry{},
+		swrRefreshing:  map[string]bool{},
 		pluginInstalls: map[string]*pluginInstallTask{},
 		sizeProbing:    map[string]bool{},
 		packImg:        newPackImageFetcher(defaultPackImgConcurrency),
@@ -299,6 +304,7 @@ func (s *Server) Listen(ctx context.Context, port int) (string, error) {
 		go func() { _ = s.SyncDSH(ctx) }()
 	}
 	s.StartGalleryPrewarm(ctx)
+	s.StartContentPrewarm(ctx)
 	// Extension galleries are installed on demand by the user from the Gallery
 	// Market (https://github.com/yang0/handraw-galleries) rather than auto-installed
 	// on startup (#122).

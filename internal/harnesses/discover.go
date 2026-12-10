@@ -75,6 +75,7 @@ func Rescan() {
 	lookCache.checked = time.Time{}
 	lookCache.gen++
 	lookCache.Unlock()
+	InvalidateDiscoverCache()
 	resetLoginPathCache()
 }
 

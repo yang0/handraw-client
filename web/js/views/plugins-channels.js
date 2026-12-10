@@ -1,4 +1,4 @@
-import { api, clear, closeModal, el, openURL, showModal, toast } from "../api.js";
+import { api, canSoftRefreshView, clear, closeModal, el, getCachedApi, onEvent, openURL, showModal, toast } from "../api.js";
 import { formatSkillSourceLabel, openHarnessSkillImportModal } from "../skills-ui.js";
 
 export function mirrorTag(m) {
@@ -839,17 +839,30 @@ export function renderGalleriesMarketTab(stage, ctx, helpers) {
 
   stage.append(topHost, gridHost);
 
-  const load = async (refresh = false) => {
-    data = null;
-    paint();
+  const load = async (refresh = false, { silent = false } = {}) => {
+    const m = getMirror();
+    const url = `/api/galleries/market?mirror=${encodeURIComponent(m)}${refresh ? "&refresh=1" : ""}`;
+    if (!silent && (refresh || !getCachedApi(url))) {
+      data = null;
+      paint();
+    }
     try {
-      const m = getMirror();
-      data = await api("GET", `/api/galleries/market?mirror=${encodeURIComponent(m)}${refresh ? "&refresh=1" : ""}`);
+      data = await api("GET", url);
     } catch (e) {
-      data = { sources: [], categories: [], packs: [], error: e.message };
+      if (!silent) data = { sources: [], categories: [], packs: [], error: e.message };
     }
     if (stage.isConnected) paint();
   };
+  let unsubGalMarketSWR = null;
+  unsubGalMarketSWR = onEvent((msg) => {
+    if (!stage.isConnected) {
+      unsubGalMarketSWR?.();
+      return;
+    }
+    if (msg?.type === "gallery_market_updated" && canSoftRefreshView()) {
+      void load(false, { silent: true });
+    }
+  });
 
   const paint = () => {
     clear(topHost);
@@ -1115,22 +1128,35 @@ export function renderSkillsHubTab(stage, root, ctx, initialInstalledSkills, hel
 
   stage.append(topHost, bodyHost);
 
-  const loadMarket = async (refresh = false) => {
-    marketData = null;
-    paint();
+  const loadMarket = async (refresh = false, { silent = false } = {}) => {
+    const m = getMirror();
+    const url = `/api/skills/market?mirror=${encodeURIComponent(m)}${refresh ? "&refresh=1" : ""}`;
+    if (!silent && (refresh || !getCachedApi(url))) {
+      marketData = null;
+      paint();
+    }
     try {
-      const m = getMirror();
       const [mkt, inst] = await Promise.all([
-        api("GET", `/api/skills/market?mirror=${encodeURIComponent(m)}${refresh ? "&refresh=1" : ""}`),
+        api("GET", url),
         api("GET", "/api/skills").catch(() => ({ items: installedSkills })),
       ]);
       marketData = mkt;
       if (Array.isArray(inst?.items)) installedSkills = inst.items;
     } catch (e) {
-      marketData = { sources: [], categories: [], skills: [], error: e.message };
+      if (!silent) marketData = { sources: [], categories: [], skills: [], error: e.message };
     }
     if (stage.isConnected) paint();
   };
+  let unsubSkillMarketSWR = null;
+  unsubSkillMarketSWR = onEvent((msg) => {
+    if (!stage.isConnected) {
+      unsubSkillMarketSWR?.();
+      return;
+    }
+    if (msg?.type === "skill_market_updated" && canSoftRefreshView()) {
+      void loadMarket(false, { silent: true });
+    }
+  });
 
   const openAddSkillSourceModal = () => {
     const urlIn = el("input", { class: "input", type: "url", placeholder: "https://.../index.json（Format 1 Skill 市场）" });

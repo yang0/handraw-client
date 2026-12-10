@@ -1,4 +1,4 @@
-import { api, bindLocalImgFallback, bindRemoteImgRetry, clear, closeModal, copyText, el, localImg, localRawImg, onEvent, openURL, remoteThumb, showModal, toast, toWebp } from "../api.js";
+import { api, bindIntentPrefetch, bindLocalImgFallback, bindRemoteImgRetry, canSoftRefreshView, clear, closeModal, copyText, el, getCachedApi, localImg, localRawImg, onEvent, openURL, prefetchApi, remoteThumb, showModal, toast, toWebp } from "../api.js";
 import { isLoggedIn } from "../auth-gate.js";
 import { categoryDefaultPrice, createAutoShareTargetRibbon, createSectionAutoShareToggle, getAutoShareSnapshot } from "../autoshare.js";
 import { createCardSizeSwitcher, masonry } from "../masonry.js";
@@ -36,11 +36,21 @@ export async function renderWorks(root, ctx, params = {}) {
     ["history", "网站生图历史"],
     ["collections", "网站收藏"],
   ].forEach(([k, label]) => {
-    tabBar.appendChild(el("button", {
+    const btn = el("button", {
       type: "button",
       class: "tab" + (state.tab === k ? " active" : ""),
       onClick: () => { state.tab = k; renderWorks(root, ctx); },
-    }, label));
+    }, label);
+    bindIntentPrefetch(btn, () => {
+      if (k === "local") {
+        void prefetchApi("/api/works?q=&mode=&starred=&published=&hasImages=1&limit=60");
+      } else if (k === "history" && isLoggedIn()) {
+        void prefetchApi("/api/site/history");
+      } else if (k === "collections" && isLoggedIn()) {
+        void prefetchApi("/api/site/collections?bucket=all&limit=36&offset=0");
+      }
+    });
+    tabBar.appendChild(btn);
   });
 
   const sizeSwitcher = createCardSizeSwitcher({
@@ -1529,9 +1539,24 @@ async function openRunDetail(runId, ctx, onChanged) {
   });
 }
 
-async function drawSiteHistory(stage, ctx) {
+async function drawSiteHistory(stage, ctx, { listenSWR = true } = {}) {
   try {
     const res = await api("GET", "/api/site/history");
+    if (!stage.isConnected) return;
+    if (listenSWR && res?.stale) {
+      let unsub = null;
+      unsub = onEvent((msg) => {
+        if (!stage.isConnected) {
+          unsub?.();
+          return;
+        }
+        if (msg?.type === "site_history_updated" && state.tab === "history" && canSoftRefreshView()) {
+          unsub?.();
+          clear(stage);
+          void drawSiteHistory(stage, ctx, { listenSWR: false });
+        }
+      });
+    }
     const raw = res.data || {};
     const rawList = Array.isArray(raw) ? raw : (raw.items || raw.generations || raw.runs || []);
     const list = rawList.filter((it) => {
@@ -1907,17 +1932,34 @@ async function drawSiteCollections(stage, ctx) {
     moreWrap.appendChild(moreBtn);
   };
 
-  const fetchPage = async (append = false) => {
+  let unsubCollections = null;
+  const fetchPage = async (append = false, { silent = false } = {}) => {
     if (loadingMore) return;
     loadingMore = true;
+    const qs = `bucket=${encodeURIComponent(activeBucket)}&limit=${PAGE_SIZE}&offset=${append ? loadedOffset : 0}`;
+    const url = `/api/site/collections?${qs}`;
     if (append) renderMoreBar();
-    else {
+    else if (!silent && !getCachedApi(url)) {
       clear(listHost);
       listHost.appendChild(el("div", { class: "card muted" }, "正在同步网站收藏…"));
     }
     try {
-      const qs = `bucket=${encodeURIComponent(activeBucket)}&limit=${PAGE_SIZE}&offset=${append ? loadedOffset : 0}`;
-      const res = await api("GET", `/api/site/collections?${qs}`);
+      const res = await api("GET", url);
+      if (!stage.isConnected) return;
+      if (!append && res?.stale && !unsubCollections) {
+        unsubCollections = onEvent((msg) => {
+          if (!stage.isConnected) {
+            unsubCollections?.();
+            unsubCollections = null;
+            return;
+          }
+          if (msg?.type === "site_collections_updated" && state.tab === "collections" && loadedOffset <= PAGE_SIZE && canSoftRefreshView()) {
+            unsubCollections?.();
+            unsubCollections = null;
+            void fetchPage(false, { silent: true });
+          }
+        });
+      }
       const raw = res.data || {};
       const list = Array.isArray(raw) ? raw : (raw.items || raw.collections || []);
       base = res.siteBase || "https://handraw-style.com";

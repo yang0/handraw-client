@@ -310,33 +310,71 @@ func (s *Server) expandTheme(w http.ResponseWriter, r *http.Request) (any, error
 
 var siteModelsFetchTimeout = 4 * time.Second
 
-func (s *Server) fetchSiteModelsCached(ctx context.Context) json.RawMessage {
-	cacheKey := "site_models:" + s.Site.Base()
-	if raw, ok := s.getMarketCache(cacheKey, 5*time.Minute); ok && len(raw) > 0 {
-		return raw
+const siteModelsFreshTTL = 5 * time.Minute
+
+func (s *Server) siteModelsSWROptions(force bool) swrOptions {
+	base := ""
+	if s.Site != nil {
+		base = s.Site.Base()
 	}
-	pubCtx, cancel := context.WithTimeout(ctx, siteModelsFetchTimeout)
-	defer cancel()
-	if raw, err := s.Site.PublicModels(pubCtx); err == nil && len(raw) > 0 {
-		s.setMarketCache(cacheKey, raw)
-		if s.DB != nil {
-			_ = s.DB.SetKV("site_models_cache", raw)
+	return swrOptions{
+		Key:            "swr_site_models_v1:" + swrShortHash(base),
+		SiteBase:       base,
+		FreshTTL:       siteModelsFreshTTL,
+		ForceRefresh:   force,
+		AllowSWR:       true,
+		EventName:      "site_models_updated",
+		RefreshTimeout: siteModelsFetchTimeout,
+		Fetch: func(ctx context.Context) (json.RawMessage, error) {
+			if s.Site == nil {
+				return nil, fmt.Errorf("site client unavailable")
+			}
+			pubCtx, cancel := context.WithTimeout(ctx, siteModelsFetchTimeout)
+			defer cancel()
+			raw, err := s.Site.PublicModels(pubCtx)
+			if err != nil {
+				return nil, err
+			}
+			if len(raw) == 0 {
+				return nil, fmt.Errorf("empty site models response")
+			}
+			if s.DB != nil {
+				_ = s.DB.SetKV("site_models_cache", raw)
+			}
+			return raw, nil
+		},
+	}
+}
+
+func (s *Server) fetchSiteModelsCached(ctx context.Context) json.RawMessage {
+	opt := s.siteModelsSWROptions(false)
+	// Migrate legacy site_models_cache into the unified SWR cache on first boot
+	// so upgraded clients never stall on startup even before the first refresh (#469).
+	if _, ok := s.getSWRCacheEntry(opt.Key, opt.SiteBase, ""); !ok && s.DB != nil {
+		var legacy json.RawMessage
+		if s.DB.GetKV("site_models_cache", &legacy) == nil && len(legacy) > 0 {
+			s.swrMu.Lock()
+			if s.swrMem == nil {
+				s.swrMem = map[string]swrCacheEntry{}
+			}
+			s.swrMem[opt.Key] = swrCacheEntry{
+				SiteBase:    opt.SiteBase,
+				FetchedAtMs: time.Now().Add(-siteModelsFreshTTL - time.Second).UnixMilli(),
+				DataHash:    swrPayloadHash(legacy),
+				Payload:     cloneRawJSON(legacy),
+			}
+			s.swrMu.Unlock()
 		}
-		return raw
+	}
+	res, err := s.serveSQLiteSWR(ctx, opt)
+	if err == nil && len(res.Payload) > 0 {
+		return res.Payload
 	}
 	var cachedData json.RawMessage
 	if s.DB != nil && s.DB.GetKV("site_models_cache", &cachedData) == nil && len(cachedData) > 0 {
-		// Cache offline fallback briefly so rapid tab switches don't re-stall.
-		s.cacheMu.Lock()
-		s.cache[cacheKey] = cached{at: time.Now().Add(-4*time.Minute - 30*time.Second), data: cachedData}
-		s.cacheMu.Unlock()
 		return cachedData
 	}
-	empty := json.RawMessage("[]")
-	s.cacheMu.Lock()
-	s.cache[cacheKey] = cached{at: time.Now().Add(-4*time.Minute - 30*time.Second), data: empty}
-	s.cacheMu.Unlock()
-	return empty
+	return json.RawMessage("[]")
 }
 
 const DefaultSiteImageModelRef = "site:gpt-image-2.6"

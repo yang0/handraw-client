@@ -638,6 +638,31 @@ func (d *DB) GetKV(key string, out any) error {
 	return json.Unmarshal([]byte(s), out)
 }
 
+func (d *DB) DeleteKV(key string) error {
+	if d == nil {
+		return nil
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	_, err := d.sql.Exec(`DELETE FROM kv WHERE key = ?`, key)
+	return err
+}
+
+func (d *DB) DeleteKVPrefix(prefix string) error {
+	if d == nil || prefix == "" {
+		return nil
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	_, err := d.sql.Exec(`DELETE FROM kv WHERE key LIKE ? ESCAPE '\'`, escapeSQLLike(prefix)+"%")
+	return err
+}
+
+func escapeSQLLike(s string) string {
+	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return r.Replace(s)
+}
+
 // Stats summarizes the local library for the home page.
 func (d *DB) Stats() map[string]int {
 	out := map[string]int{}

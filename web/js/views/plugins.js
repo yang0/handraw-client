@@ -1,4 +1,4 @@
-import { api, clear, closeModal, el, onEvent, openURL, showModal, toast } from "../api.js";
+import { api, bindIntentPrefetch, canSoftRefreshView, clear, closeModal, el, getCachedApi, onEvent, openURL, prefetchApi, showModal, toast } from "../api.js";
 import { fallbackPluginIcon } from "../plugin-icons.js";
 import {
   mirrorTag,
@@ -179,7 +179,7 @@ export async function renderPlugins(root, ctx, params = {}) {
 
   const tabBar = el("div", { class: "tabs", role: "tablist", "aria-label": "插件栏目" });
   tabs.forEach(([k, label, dotCount]) => {
-    tabBar.appendChild(el("button", {
+    const btn = el("button", {
       type: "button",
       role: "tab",
       class: "tab" + (state.tab === k ? " active" : ""),
@@ -189,7 +189,19 @@ export async function renderPlugins(root, ctx, params = {}) {
     },
       el("span", null, label),
       dotCount > 0 ? el("span", { class: "pm-tab-dot", title: `${dotCount} 个插件可更新` }, String(dotCount)) : null
-    ));
+    );
+    bindIntentPrefetch(btn, () => {
+      const m = encodeURIComponent(state.mirror);
+      if (k === "plugins") {
+        void prefetchApi(`/api/plugins/market?mirror=${m}`);
+      } else if (k === "galleries") {
+        void prefetchApi(`/api/galleries/market?mirror=${m}`);
+      } else if (k === "skills") {
+        void prefetchApi(`/api/skills/market?mirror=${m}`);
+        void prefetchApi("/api/skills");
+      }
+    });
+    tabBar.appendChild(btn);
   });
 
   const submitExtBtn = el("button", {
@@ -1037,17 +1049,32 @@ function renderMarketTab(stage, root, ctx, buildDshDiscover, subToggle) {
     if (list.length) paint();
   }).catch(() => {});
 
-  const loadMarket = async (refresh = false) => {
-    marketData = null;
-    paint();
+  const loadMarket = async (refresh = false, { silent = false } = {}) => {
+    const url = `/api/plugins/market?mirror=${encodeURIComponent(state.mirror)}${refresh ? "&refresh=1" : ""}`;
+    if (!silent && (refresh || !getCachedApi(url))) {
+      marketData = null;
+      paint();
+    }
     try {
-      marketData = await api("GET", `/api/plugins/market?mirror=${encodeURIComponent(state.mirror)}${refresh ? "&refresh=1" : ""}`);
+      marketData = await api("GET", url);
       if (stage.isConnected) paint();
     } catch (e) {
-      marketData = { sources: [], categories: {}, labels: {}, plugins: [], errors: [{ sourceId: "market", name: "插件市场", error: e.message }] };
-      if (stage.isConnected) paint();
+      if (!silent) {
+        marketData = { sources: [], categories: {}, labels: {}, plugins: [], errors: [{ sourceId: "market", name: "插件市场", error: e.message }] };
+        if (stage.isConnected) paint();
+      }
     }
   };
+  let unsubMarketSWR = null;
+  unsubMarketSWR = onEvent((msg) => {
+    if (!stage.isConnected) {
+      unsubMarketSWR?.();
+      return;
+    }
+    if (msg?.type === "plugin_market_updated" && state.tab === "plugins" && canSoftRefreshView()) {
+      void loadMarket(false, { silent: true });
+    }
+  });
 
   const dshDiscover = buildDshDiscover({
     idPrefix: "market",

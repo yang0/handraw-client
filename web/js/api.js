@@ -52,27 +52,164 @@ function mediaTokenQuery() {
   return "&t=" + encodeURIComponent(tok);
 }
 
-const CACHEABLE_GET_PREFIXES = [
-  "/api/resources/summary",
-  "/api/resources/styles",
-  "/api/resources/layouts",
-  "/api/resources/colors",
-  "/api/resources/tones",
-  "/api/galleries",
-  "/api/models",
-  "/api/plugins",
-  "/api/settings",
-  "/api/mine/recipes",
-  "/api/mine/styles",
-  "/api/mine/layouts",
+// Per-endpoint GET cache & stale-while-revalidate (SWR) policy (#469).
+// exact=true matches only the bare path (ignoring query string); exact=false matches prefix.
+const CACHEABLE_GET_RULES = [
+  { path: "/api/resources/summary", exact: true, freshMs: 60000, staleMs: 600000 },
+  { path: "/api/resources/styles", exact: true, freshMs: 60000, staleMs: 600000 },
+  { path: "/api/resources/layouts", exact: true, freshMs: 60000, staleMs: 600000 },
+  { path: "/api/resources/colors", exact: true, freshMs: 60000, staleMs: 600000 },
+  { path: "/api/resources/tones", exact: true, freshMs: 60000, staleMs: 600000 },
+  { path: "/api/galleries", exact: true, freshMs: 45000, staleMs: 600000 },
+  { path: "/api/galleries/market", exact: true, freshMs: 120000, staleMs: 600000 },
+  { path: "/api/models", exact: true, freshMs: 60000, staleMs: 600000 },
+  { path: "/api/harnesses", exact: true, freshMs: 45000, staleMs: 300000 },
+  { path: "/api/plugins", exact: true, freshMs: 45000, staleMs: 600000 },
+  { path: "/api/plugins/market", exact: true, freshMs: 120000, staleMs: 600000 },
+  { path: "/api/skills", exact: true, freshMs: 45000, staleMs: 600000 },
+  { path: "/api/skills/market", exact: true, freshMs: 120000, staleMs: 600000 },
+  { path: "/api/settings", exact: true, freshMs: 30000, staleMs: 300000 },
+  { path: "/api/mine/recipes", exact: true, freshMs: 30000, staleMs: 300000 },
+  { path: "/api/mine/styles", exact: true, freshMs: 30000, staleMs: 300000 },
+  { path: "/api/mine/layouts", exact: true, freshMs: 30000, staleMs: 300000 },
+  { path: "/api/works", exact: true, freshMs: 20000, staleMs: 180000 },
+  { path: "/api/inspirations", exact: true, freshMs: 20000, staleMs: 180000 },
+  { path: "/api/docs/canvas", exact: true, freshMs: 20000, staleMs: 180000 },
+  { path: "/api/docs/article", exact: true, freshMs: 20000, staleMs: 180000 },
+  { path: "/api/docs/template", exact: true, freshMs: 30000, staleMs: 300000 },
+  { path: "/api/account/balance", exact: true, freshMs: 20000, staleMs: 180000 },
+  { path: "/api/site/discover", exact: true, freshMs: 60000, staleMs: 600000 },
+  { path: "/api/site/windvane", exact: true, freshMs: 60000, staleMs: 600000 },
+  { path: "/api/site/inspirations", exact: true, freshMs: 30000, staleMs: 300000 },
+  { path: "/api/site/history", exact: true, freshMs: 45000, staleMs: 300000 },
+  { path: "/api/site/collections", exact: true, freshMs: 45000, staleMs: 300000 },
+  { path: "/api/site/creator-earnings", exact: true, freshMs: 45000, staleMs: 300000 },
 ];
-const API_GET_CACHE_TTL_MS = 45000;
+const GALLERY_ITEMS_CACHE_RULE = { freshMs: 60000, staleMs: 600000 };
+const API_GET_CACHE_MAX_ENTRIES = 180;
 const apiGetCache = new Map();
 const apiGetInFlight = new Map();
 
-function isCacheableGetPath(path) {
+function matchCacheableGetRule(path) {
   const clean = String(path || "").split("?")[0];
-  return CACHEABLE_GET_PREFIXES.includes(clean);
+  for (const rule of CACHEABLE_GET_RULES) {
+    if (rule.exact ? clean === rule.path : clean.startsWith(rule.path)) {
+      return rule;
+    }
+  }
+  if (/^\/api\/galleries\/[^/]+\/items$/.test(clean)) {
+    return GALLERY_ITEMS_CACHE_RULE;
+  }
+  return null;
+}
+
+function hasRefreshQueryParam(path) {
+  const idx = String(path || "").indexOf("?");
+  if (idx < 0) return false;
+  try {
+    const sp = new URLSearchParams(String(path).slice(idx + 1));
+    const v = sp.get("refresh");
+    return v === "1" || v === "true";
+  } catch {
+    return /[?&]refresh=(?:1|true)(?:&|$)/i.test(String(path));
+  }
+}
+
+function stripRefreshQueryParam(path) {
+  const str = String(path || "");
+  const idx = str.indexOf("?");
+  if (idx < 0) return str;
+  try {
+    const base = str.slice(0, idx);
+    const sp = new URLSearchParams(str.slice(idx + 1));
+    sp.delete("refresh");
+    const qs = sp.toString();
+    return qs ? `${base}?${qs}` : base;
+  } catch {
+    return str;
+  }
+}
+
+function putApiGetCache(key, data) {
+  if (!key) return;
+  if (apiGetCache.has(key)) {
+    apiGetCache.delete(key);
+  }
+  apiGetCache.set(key, { at: Date.now(), data });
+  while (apiGetCache.size > API_GET_CACHE_MAX_ENTRIES) {
+    const oldestKey = apiGetCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    apiGetCache.delete(oldestKey);
+  }
+}
+
+// Read-only, telemetry, or desktop-action POSTs that must NEVER wipe GET caches (#469).
+export function isNonMutatingPostPath(cleanPath) {
+  const p = String(cleanPath || "");
+  if (
+    p.startsWith("/api/telemetry/") ||
+    p === "/api/quote" ||
+    p.startsWith("/api/quote/") ||
+    p.startsWith("/api/prompt/") ||
+    p.startsWith("/api/window/") ||
+    p === "/api/quick/hide" ||
+    p.startsWith("/api/deeplink/") ||
+    p === "/api/open-url"
+  ) {
+    return true;
+  }
+  if (/^\/api\/images\/[^/]+\/(?:copy|reveal|open)$/.test(p)) return true;
+  if (/^\/api\/works\/[^/]+\/(?:reveal|export|open)$/.test(p)) return true;
+  if (/^\/api\/files\/[^/]+\/(?:reveal|open)$/.test(p)) return true;
+  if (/^\/api\/harnesses\/[^/]+\/(?:test|reset-session)$/.test(p)) return true;
+  return false;
+}
+
+// Domain-targeted cache invalidation for mutating requests (#469).
+// Returns null to signal full invalidation only for unknown mutation paths.
+export function getInvalidationPrefixesForMutation(cleanPath) {
+  const p = String(cleanPath || "");
+  if (p.startsWith("/api/works") || p.startsWith("/api/generate") || p.startsWith("/api/images")) {
+    return ["/api/works", "/api/account/balance", "/api/site/history"];
+  }
+  if (p.startsWith("/api/inspirations") || p.startsWith("/api/site/inspirations")) {
+    return ["/api/inspirations", "/api/site/inspirations", "/api/site/collections", "/api/site/creator-earnings"];
+  }
+  if (p.startsWith("/api/site/collections") || p.startsWith("/api/site/interactions")) {
+    return ["/api/site/collections", "/api/site/inspirations"];
+  }
+  if (p.startsWith("/api/site/history")) {
+    return ["/api/site/history", "/api/works"];
+  }
+  if (p.startsWith("/api/docs/canvas")) return ["/api/docs/canvas"];
+  if (p.startsWith("/api/docs/article")) return ["/api/docs/article"];
+  if (p.startsWith("/api/docs/template")) return ["/api/docs/template"];
+  if (p.startsWith("/api/docs/")) return ["/api/docs/"];
+  if (p.startsWith("/api/mine/") || p.startsWith("/api/resources/") || p.startsWith("/api/sync/")) {
+    return ["/api/resources/", "/api/mine/", "/api/galleries", "/api/site/discover"];
+  }
+  if (p.startsWith("/api/plugins")) {
+    return ["/api/plugins", "/api/plugins/market", "/api/models"];
+  }
+  if (p.startsWith("/api/galleries")) {
+    return ["/api/galleries", "/api/galleries/market", "/api/resources/"];
+  }
+  if (p.startsWith("/api/skills")) {
+    return ["/api/skills", "/api/skills/market"];
+  }
+  if (p.startsWith("/api/harnesses")) {
+    return ["/api/harnesses", "/api/models", "/api/settings"];
+  }
+  if (p.startsWith("/api/settings") || p.startsWith("/api/providers")) {
+    return ["/api/settings", "/api/models", "/api/harnesses", "/api/resources/"];
+  }
+  if (p.startsWith("/api/account")) {
+    return ["/api/account/", "/api/models", "/api/site/", "/api/mine/", "/api/resources/"];
+  }
+  if (p.startsWith("/api/novel/") || p.startsWith("/api/xhs/") || p.startsWith("/api/publish/")) {
+    return ["/api/docs/", "/api/works"];
+  }
+  return null;
 }
 
 export function invalidateApiCache(prefixes = null) {
@@ -85,6 +222,68 @@ export function invalidateApiCache(prefixes = null) {
       apiGetCache.delete(key);
     }
   }
+}
+
+export function getCachedApi(path) {
+  const hit = apiGetCache.get(path);
+  return hit ? cloneData(hit.data) : null;
+}
+
+// Silently warms the frontend GET cache for predicted next views/tabs (#469).
+// Never opens auth prompts, never throws to callers, and deduplicates in-flight fetches.
+export function prefetchApi(path, opts = {}) {
+  const target = String(path || "");
+  if (!target) return Promise.resolve(null);
+  const rule = matchCacheableGetRule(target);
+  if (rule) {
+    const hit = apiGetCache.get(target);
+    if (hit && Date.now() - hit.at < rule.freshMs) {
+      return Promise.resolve(cloneData(hit.data));
+    }
+  }
+  return api("GET", target, undefined, {
+    ...opts,
+    skipAuthGate: true,
+    silentAuth: true,
+    isPrefetch: true,
+  }).catch(() => null);
+}
+
+// Attaches hover (debounced), focus, and immediate pointerdown prefetching to a
+// navigation button or sub-tab (#469).
+export function bindIntentPrefetch(node, trigger, delayMs = 80) {
+  if (!node || typeof trigger !== "function") return node;
+  let timer = null;
+  const fire = () => {
+    clearTimeout(timer);
+    timer = null;
+    try { trigger(); } catch {}
+  };
+  node.addEventListener("pointerenter", () => {
+    clearTimeout(timer);
+    timer = setTimeout(fire, delayMs);
+  });
+  node.addEventListener("pointerleave", () => {
+    clearTimeout(timer);
+    timer = null;
+  });
+  node.addEventListener("focus", fire);
+  node.addEventListener("pointerdown", fire, { passive: true });
+  return node;
+}
+
+// Returns true when an in-place SWR background refresh will not disrupt the user:
+// near the top of the scroll container, no open modal dialog, and not actively typing (#469).
+export function canSoftRefreshView() {
+  if (typeof document === "undefined") return false;
+  if (document.querySelector("dialog[open], .modal-backdrop")) return false;
+  const active = document.activeElement;
+  if (active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA" || active.isContentEditable)) {
+    return false;
+  }
+  const main = document.getElementById("main");
+  const scrollTop = Math.max(Number(window.scrollY || 0), Number(main?.scrollTop || 0));
+  return scrollTop < 220;
 }
 
 let feErrorSentCount = 0;
@@ -175,19 +374,12 @@ export async function api(method, path, body, opts = {}) {
   }
 
   const isMutation = upperMethod !== "GET" && upperMethod !== "HEAD";
-  if (isMutation) {
-    invalidateApiCache();
+  if (isMutation && !isNonMutatingPostPath(cleanPath)) {
+    invalidateApiCache(getInvalidationPrefixesForMutation(cleanPath));
   }
-  const canCache = upperMethod === "GET" && isCacheableGetPath(path);
-  if (canCache) {
-    const hit = apiGetCache.get(path);
-    if (hit && Date.now() - hit.at < API_GET_CACHE_TTL_MS) {
-      return cloneData(hit.data);
-    }
-    if (apiGetInFlight.has(path)) {
-      return cloneData(await apiGetInFlight.get(path));
-    }
-  }
+  const cacheRule = upperMethod === "GET" ? matchCacheableGetRule(path) : null;
+  const forceRefresh = hasRefreshQueryParam(path) || !!opts?.noCache;
+  const canCache = !!cacheRule;
 
   const runFetch = async (allowAuthRetry = true) => {
     const fetchOpts = {
@@ -209,7 +401,7 @@ export async function api(method, path, body, opts = {}) {
     try {
       resp = await fetch(path, fetchOpts);
     } catch (netErr) {
-      if (!isPageUnloading && netErr?.name !== "AbortError" && !cleanPath.startsWith("/api/telemetry")) {
+      if (!opts?.isPrefetch && !isPageUnloading && netErr?.name !== "AbortError" && !cleanPath.startsWith("/api/telemetry")) {
         // Delay briefly so window quit / restart / OS sleep bursts do not emit
         // spurious loopback "Failed to fetch" error floods (#202).
         const msg = netErr?.message || "Network request failed";
@@ -241,6 +433,7 @@ export async function api(method, path, body, opts = {}) {
         allowAuthRetry &&
         !opts?.skipAuthGate &&
         !opts?.silentAuth &&
+        !opts?.isPrefetch &&
         !cleanPath.startsWith("/api/account")
       ) {
         setAuthState({ loggedIn: false });
@@ -260,39 +453,69 @@ export async function api(method, path, body, opts = {}) {
       err.data = data;
       err.conflictTarget = data && data.conflictTarget;
       err.__isApiError = true;
-      rememberRecentApiError(err.message);
-      if (!cleanPath.startsWith("/api/telemetry")) {
-        if (resp.status >= 500 && !EXPECTED_5XX_CODES.has(String(err.code || ""))) {
-          reportClientError({
-            category: "api_5xx",
-            severity: "error",
-            route: `${upperMethod} ${cleanPath}`,
-            status: resp.status,
-            message: err.message,
-          });
-        } else if (
-          (resp.status === 403 || (resp.status === 404 && upperMethod !== "GET")) &&
-          !EXPECTED_4XX_CODES.has(String(err.code || ""))
-        ) {
-          reportClientError({
-            category: "api_protocol_4xx",
-            severity: "warn",
-            route: `${upperMethod} ${cleanPath}`,
-            status: resp.status,
-            message: err.message,
-          });
+      if (!opts?.isPrefetch) {
+        rememberRecentApiError(err.message);
+        if (!cleanPath.startsWith("/api/telemetry")) {
+          if (resp.status >= 500 && !EXPECTED_5XX_CODES.has(String(err.code || ""))) {
+            reportClientError({
+              category: "api_5xx",
+              severity: "error",
+              route: `${upperMethod} ${cleanPath}`,
+              status: resp.status,
+              message: err.message,
+            });
+          } else if (
+            (resp.status === 403 || (resp.status === 404 && upperMethod !== "GET")) &&
+            !EXPECTED_4XX_CODES.has(String(err.code || ""))
+          ) {
+            reportClientError({
+              category: "api_protocol_4xx",
+              severity: "warn",
+              route: `${upperMethod} ${cleanPath}`,
+              status: resp.status,
+              message: err.message,
+            });
+          }
         }
       }
       throw err;
     }
     ingestAuthPayload(cleanPath, data);
     if (canCache) {
-      apiGetCache.set(path, { at: Date.now(), data });
+      if (forceRefresh) {
+        putApiGetCache(stripRefreshQueryParam(path), data);
+      } else {
+        putApiGetCache(path, data);
+      }
     }
     return data;
   };
 
-  if (!canCache) {
+  if (canCache && !forceRefresh) {
+    const hit = apiGetCache.get(path);
+    if (hit) {
+      const age = Date.now() - hit.at;
+      if (age < cacheRule.freshMs) {
+        return cloneData(hit.data);
+      }
+      if (age < cacheRule.staleMs && !opts?.isPrefetch) {
+        if (!apiGetInFlight.has(path)) {
+          const bg = runFetch(false)
+            .catch(() => null)
+            .finally(() => {
+              if (apiGetInFlight.get(path) === bg) apiGetInFlight.delete(path);
+            });
+          apiGetInFlight.set(path, bg);
+        }
+        return cloneData(hit.data);
+      }
+    }
+    if (apiGetInFlight.has(path)) {
+      return cloneData(await apiGetInFlight.get(path));
+    }
+  }
+
+  if (!canCache || forceRefresh) {
     return runFetch();
   }
   const p = runFetch();

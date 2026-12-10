@@ -1,4 +1,4 @@
-import { api, clear, closeModal, configureAuthGateHooks, connectEvents, el, getToken, installDialogLightDismiss, invalidateApiCache, isAuthCanceledError, isLoggedIn, money, onEvent, openAuthPromptModal, openURL, remoteThumb, reportClientError, setColorScheme, setToken, showModal, toast } from "./api.js";
+import { api, bindIntentPrefetch, clear, closeModal, configureAuthGateHooks, connectEvents, el, getCachedApi, getToken, installDialogLightDismiss, invalidateApiCache, isAuthCanceledError, isLoggedIn, money, onEvent, openAuthPromptModal, openURL, prefetchApi, remoteThumb, reportClientError, setColorScheme, setToken, showModal, toast } from "./api.js";
 import { economySyncHint, formatEconomyPillText, formatYuanMicros, parseEconomy } from "./economy.js";
 import { openAutoPublishOnboardingDialog, startAutoShareTopbarSync } from "./autoshare.js";
 import { initPalette } from "./palette.js";
@@ -8,16 +8,32 @@ import { openPrivacyConsentDialog } from "./consent.js";
 
 function lazyView(loader, exportName) {
   let cachedFn = null;
-  return async (pane, ctx, params) => {
-    if (!cachedFn) {
-      const mod = await loader();
-      cachedFn = mod?.[exportName];
-      if (typeof cachedFn !== "function") {
-        throw new Error(`视图模块 ${exportName} 未就绪`);
-      }
+  let loadPromise = null;
+  const ensure = () => {
+    if (cachedFn) return Promise.resolve(cachedFn);
+    if (!loadPromise) {
+      loadPromise = loader()
+        .then((mod) => {
+          const fn = mod?.[exportName];
+          if (typeof fn !== "function") {
+            throw new Error(`视图模块 ${exportName} 未就绪`);
+          }
+          cachedFn = fn;
+          return fn;
+        })
+        .catch((err) => {
+          loadPromise = null;
+          throw err;
+        });
     }
-    return cachedFn(pane, ctx, params);
+    return loadPromise;
   };
+  const runner = async (pane, ctx, params) => {
+    const fn = await ensure();
+    return fn(pane, ctx, params);
+  };
+  runner.preload = () => ensure().catch(() => null);
+  return runner;
 }
 
 const VIEWS = {
@@ -31,6 +47,159 @@ const VIEWS = {
   plugins: lazyView(() => import("./views/plugins.js"), "renderPlugins"),
   settings: lazyView(() => import("./views/settings.js"), "renderSettings"),
 };
+
+// Predictive view prefetching (#469): preloads JS module + exact primary GETs.
+const NAV_TRANSITIONS_KEY = "handraw_nav_transitions_v1";
+const DEFAULT_NEXT_VIEWS = {
+  home: ["create", "atlas"],
+  create: ["works", "atlas"],
+  atlas: ["create", "works"],
+  works: ["create", "inspirations"],
+  inspirations: ["create", "works"],
+  canvas: ["works", "create"],
+  article: ["works", "create"],
+  plugins: ["atlas", "settings"],
+  settings: ["home", "create"],
+};
+const prefetchedViewAt = new Map();
+const VIEW_PREFETCH_COOLDOWN_MS = 12000;
+let idlePredictTimer = null;
+let idlePredictHandle = null;
+
+function readNavTransitions() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(NAV_TRANSITIONS_KEY) || "null");
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) return raw;
+  } catch {}
+  return {};
+}
+
+function recordNavTransition(fromView, toView) {
+  if (!fromView || !toView || fromView === toView) return;
+  if (!VIEWS[fromView] || !VIEWS[toView]) return;
+  try {
+    const map = readNavTransitions();
+    const row = (map[fromView] && typeof map[fromView] === "object") ? { ...map[fromView] } : {};
+    row[toView] = (Number(row[toView]) || 0) + 1;
+    const total = Object.values(row).reduce((sum, n) => sum + (Number(n) || 0), 0);
+    if (total > 200) {
+      for (const k of Object.keys(row)) {
+        row[k] = Math.max(1, Math.floor((Number(row[k]) || 0) / 2));
+      }
+    }
+    map[fromView] = row;
+    localStorage.setItem(NAV_TRANSITIONS_KEY, JSON.stringify(map));
+  } catch {}
+}
+
+function predictNextViews(fromView, maxCount = 2) {
+  const out = [];
+  const pushUnique = (v) => {
+    if (!v || v === fromView || !VIEWS[v] || out.includes(v)) return;
+    out.push(v);
+  };
+  const map = readNavTransitions();
+  const row = map[fromView];
+  if (row && typeof row === "object") {
+    Object.entries(row)
+      .sort((a, b) => (Number(b[1]) || 0) - (Number(a[1]) || 0))
+      .forEach(([v]) => {
+        if (out.length < maxCount) pushUnique(v);
+      });
+  }
+  const fallbacks = DEFAULT_NEXT_VIEWS[fromView] || ["create", "atlas"];
+  for (const v of fallbacks) {
+    if (out.length >= maxCount) break;
+    pushUnique(v);
+  }
+  return out;
+}
+
+function getViewPrefetchURLs(viewId) {
+  const mirror = getCachedApi("/api/settings")?.settings?.preferredMarketMirror === "github" ? "github" : "gitee";
+  const specs = {
+    home: {
+      public: ["/api/works?limit=6&hasImages=1", "/api/settings", "/api/site/discover?swr=1", "/api/site/windvane?swr=1"],
+    },
+    create: {
+      public: ["/api/models", "/api/resources/summary", "/api/resources/styles", "/api/resources/layouts", "/api/resources/colors", "/api/resources/tones", "/api/mine/recipes", "/api/settings"],
+    },
+    canvas: {
+      public: ["/api/docs/canvas", "/api/docs/template", "/api/models", "/api/mine/recipes", "/api/resources/styles", "/api/resources/layouts", "/api/resources/colors", "/api/resources/tones", "/api/works?mode=canvas&limit=12"],
+    },
+    article: {
+      public: ["/api/docs/article", "/api/models", "/api/skills", "/api/resources/styles", "/api/resources/layouts", "/api/resources/colors", "/api/resources/tones"],
+    },
+    atlas: {
+      public: ["/api/resources/summary", "/api/galleries", "/api/resources/styles?q=&group=", "/api/mine/styles"],
+    },
+    works: {
+      public: ["/api/works?q=&mode=&starred=&published=&hasImages=1&limit=60"],
+      auth: ["/api/site/history", "/api/site/collections?bucket=all&limit=36&offset=0"],
+    },
+    inspirations: {
+      public: ["/api/inspirations", "/api/site/inspirations?sort=latest&limit=24&offset=0"],
+      auth: ["/api/site/creator-earnings"],
+    },
+    plugins: {
+      public: ["/api/plugins", "/api/skills", "/api/settings", `/api/plugins/market?mirror=${mirror}`],
+    },
+    settings: {
+      public: ["/api/settings", "/api/models", "/api/harnesses", "/api/skills"],
+      auth: ["/api/account/balance"],
+    },
+  };
+  const spec = specs[viewId];
+  if (!spec) return [];
+  const urls = [...(spec.public || [])];
+  if (isLoggedIn() && spec.auth?.length) {
+    urls.push(...spec.auth);
+  }
+  return urls;
+}
+
+function prefetchView(viewId, { force = false } = {}) {
+  const id = String(viewId || "");
+  const viewFn = VIEWS[id];
+  if (!viewFn) return;
+  if (typeof viewFn.preload === "function") {
+    void viewFn.preload();
+  }
+  const now = Date.now();
+  if (!force && now - (prefetchedViewAt.get(id) || 0) < VIEW_PREFETCH_COOLDOWN_MS) {
+    return;
+  }
+  prefetchedViewAt.set(id, now);
+  for (const url of getViewPrefetchURLs(id)) {
+    void prefetchApi(url);
+  }
+}
+
+function schedulePredictedNextPrefetch(settledView) {
+  clearTimeout(idlePredictTimer);
+  idlePredictTimer = null;
+  if (idlePredictHandle !== null && typeof cancelIdleCallback === "function") {
+    try { cancelIdleCallback(idlePredictHandle); } catch {}
+    idlePredictHandle = null;
+  }
+  if (!VIEWS[settledView]) return;
+  idlePredictTimer = setTimeout(() => {
+    idlePredictTimer = null;
+    const run = () => {
+      idlePredictHandle = null;
+      if (document.visibilityState === "hidden") return;
+      const targets = predictNextViews(settledView, 2);
+      for (const nextId of targets) {
+        prefetchView(nextId);
+      }
+    };
+    if (typeof requestIdleCallback === "function") {
+      idlePredictHandle = requestIdleCallback(run, { timeout: 2500 });
+    } else {
+      run();
+    }
+  }, 1200);
+}
 
 const CORE_NAV = [
   { id: "home", ico: "🏠", label: "首页", group: "create" },
@@ -321,6 +490,7 @@ async function start() {
     boot,
     get token() { return getToken(); },
     go,
+    prefetchView,
     refreshNav,
     refreshTopbar,
     setViewLifecycle(node, { beforeLeave, onUnmount } = {}) {
@@ -344,7 +514,7 @@ async function start() {
       const icoNode = isImg
         ? el("span", { class: "nav-ico" }, el("img", { src: ico, alt: "", class: "nav-ico-img" }))
         : el("span", { class: "nav-ico" }, ico);
-      return el("button", {
+      const btn = el("button", {
         type: "button",
         class: "nav-item" + (currentView === id ? " active" : ""),
         dataset: { view: id },
@@ -355,6 +525,10 @@ async function start() {
         el("span", { class: "nav-label" }, label),
         dotCount > 0 ? el("span", { class: "nav-update-dot", "aria-label": `${dotCount} 个插件可更新` }) : null
       );
+      if (VIEWS[id]) {
+        bindIntentPrefetch(btn, () => prefetchView(id));
+      }
+      return btn;
     };
 
     for (const grp of NAV_GROUPS) {
@@ -466,8 +640,12 @@ async function start() {
       view = "plugins";
       params = {};
     }
+    const prevView = currentView;
     currentView = view && view !== "community" ? view : "home";
     currentParams = params || {};
+    if (window.__handrawBooted && prevView && prevView !== currentView) {
+      recordNavTransition(prevView, currentView);
+    }
     if (location.hash !== "#" + currentView) {
       history.replaceState(null, "", "#" + currentView);
     }
@@ -539,6 +717,7 @@ async function start() {
       } else {
         main.style.removeProperty("--asset-sticky-head-h");
       }
+      schedulePredictedNextPrefetch(viewKind);
       return true;
     };
 
@@ -1088,6 +1267,7 @@ async function start() {
   }
 
   settingsNavBtn?.addEventListener("click", () => go("settings"));
+  bindIntentPrefetch(settingsNavBtn, () => prefetchView("settings"));
   document.getElementById("btn-submit-plugin")?.addEventListener("click", () => {
     void import("./views/plugins-channels.js")
       .then(({ openExtensionSubmitModal }) => openExtensionSubmitModal(ctx, { channel: "plugin", role: "recommend" }))
@@ -1194,30 +1374,67 @@ async function start() {
       refreshTopbar({ account: false, balance: false, queue: true, update: false });
     } else if (msg.type === "run") {
       const doneLike = ["done", "partial", "failed", "canceled"].includes(msg.data?.status);
+      if (doneLike) {
+        invalidateApiCache(["/api/works", "/api/account/balance", "/api/site/history"]);
+      }
       refreshTopbar({ account: false, balance: doneLike && Boolean(lastKnownAcc?.loggedIn), queue: true, update: false, cached: false });
     } else if (msg.type === "update") {
       refreshTopbar({ account: false, balance: false, queue: false, update: true });
     }
     if (msg.type === "plugins") {
-      invalidateApiCache(["/api/plugins"]);
+      invalidateApiCache(["/api/plugins", "/api/plugins/market"]);
       refreshNav();
     }
+    if (msg.type === "skills") {
+      invalidateApiCache(["/api/skills", "/api/skills/market"]);
+    }
     if (msg.type === "resources_changed" || msg.type === "pack" || msg.type === "resource_published") {
-      invalidateApiCache(["/api/resources/", "/api/mine/"]);
+      invalidateApiCache(["/api/resources/", "/api/mine/", "/api/site/discover"]);
     }
     if (msg.type === "recipes") {
       invalidateApiCache(["/api/mine/recipes"]);
     }
     if (msg.type === "account" || msg.type === "balance") {
-      invalidateApiCache(["/api/resources/", "/api/models", "/api/mine/"]);
+      invalidateApiCache(["/api/resources/", "/api/models", "/api/mine/", "/api/account/balance", "/api/site/"]);
     }
     if (msg.type === "galleries") {
-      invalidateApiCache(["/api/galleries"]);
+      invalidateApiCache(["/api/galleries", "/api/galleries/market"]);
       if (currentView === "atlas") go("atlas", currentParams);
     }
     if (msg.type === "settings") {
-      invalidateApiCache(["/api/settings", "/api/models"]);
+      invalidateApiCache(["/api/settings", "/api/models", "/api/harnesses"]);
       if (msg.data?.theme) setColorScheme(msg.data.theme);
+    }
+    if (msg.type === "site_models_updated") {
+      invalidateApiCache(["/api/models"]);
+      void prefetchApi("/api/models");
+    }
+    if (msg.type === "discover_updated") {
+      invalidateApiCache(["/api/site/discover"]);
+    }
+    if (msg.type === "windvane_updated") {
+      invalidateApiCache(["/api/site/windvane"]);
+    }
+    if (msg.type === "inspirations_plaza_updated") {
+      invalidateApiCache(["/api/site/inspirations"]);
+    }
+    if (msg.type === "site_history_updated") {
+      invalidateApiCache(["/api/site/history"]);
+    }
+    if (msg.type === "site_collections_updated") {
+      invalidateApiCache(["/api/site/collections"]);
+    }
+    if (msg.type === "creator_earnings_updated") {
+      invalidateApiCache(["/api/site/creator-earnings"]);
+    }
+    if (msg.type === "plugin_market_updated") {
+      invalidateApiCache(["/api/plugins/market"]);
+    }
+    if (msg.type === "gallery_market_updated") {
+      invalidateApiCache(["/api/galleries/market"]);
+    }
+    if (msg.type === "skill_market_updated") {
+      invalidateApiCache(["/api/skills/market"]);
     }
   });
 
