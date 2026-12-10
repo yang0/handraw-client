@@ -157,8 +157,8 @@ func TestCanvasCrossWorkflowBatchAndRunIsolation(t *testing.T) {
 	if !strings.Contains(canvasSrc, "isRunOwnedByCurrentCanvas") || !strings.Contains(canvasSrc, "resetCanvasRuntimeScope") {
 		t.Errorf("canvas.js must scope recentRuns/activeRun to the active canvas and reset runtime scope on new workflows")
 	}
-	if !strings.Contains(canvasSrc, "batchDrawerBtn.hidden = onboarding || !hasBatchRunner;") {
-		t.Errorf("canvas.js must hide batchDrawerBtn whenever the active canvas has no batch_runner or novel_director node")
+	if !strings.Contains(canvasSrc, `if (hasBatchRunner) tabs.push({ id: "batch", label: "批跑进度" });`) || !strings.Contains(canvasSrc, `if (state.activePanel === "batch") state.activePanel = "";`) {
+		t.Errorf("canvas.js must hide batch progress tab and clear activePanel=batch whenever the active canvas has no batch_runner or novel_director node")
 	}
 
 	archRaw, err := fs.ReadFile(web.FS, "js/views/canvas-architect.js")

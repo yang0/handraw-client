@@ -213,6 +213,34 @@ function uid(prefix = "n") {
   return prefix + "_" + Math.random().toString(36).slice(2, 8);
 }
 
+const PC_ICON_PATHS = {
+  folder: '<path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h3.1l1.5 1.6h6.4A1.5 1.5 0 0 1 17 8.1v6.4a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 14.5z"/>',
+  chevronDown: '<path d="m5.5 8 4.5 4.5L14.5 8"/>',
+  plus: '<path d="M10 4.2v11.6M4.2 10h11.6"/>',
+  minus: '<path d="M4.5 10h11"/>',
+  more: '<circle cx="5" cy="10" r="1.2" fill="currentColor" stroke="none"/><circle cx="10" cy="10" r="1.2" fill="currentColor" stroke="none"/><circle cx="15" cy="10" r="1.2" fill="currentColor" stroke="none"/>',
+  sparkles: '<path d="M10 3.2 11.4 7.6 15.8 9 11.4 10.4 10 14.8 8.6 10.4 4.2 9 8.6 7.6z"/><path d="M15.5 3.2v2.4M14.3 4.4h2.4"/>',
+  panelRight: '<rect x="3" y="4" width="14" height="12" rx="2"/><path d="M12.2 4v12"/>',
+  play: '<path d="M7 5.2 15.2 10 7 14.8z" fill="currentColor" stroke="none"/>',
+  undo: '<path d="M6.5 6.8H12a3.8 3.8 0 0 1 0 7.6H8.2"/><path d="m8.8 4.3-2.6 2.5 2.6 2.5"/>',
+  redo: '<path d="M13.5 6.8H8a3.8 3.8 0 0 0 0 7.6h3.8"/><path d="m11.2 4.3 2.6 2.5-2.6 2.5"/>',
+  fit: '<path d="M3.8 7.2V4.8a1 1 0 0 1 1-1h2.4M16.2 7.2V4.8a1 1 0 0 0-1-1h-2.4M3.8 12.8v2.4a1 1 0 0 0 1 1h2.4M16.2 12.8v2.4a1 1 0 0 1-1 1h-2.4"/>',
+  layout: '<rect x="3.2" y="4" width="5.2" height="4.8" rx="1.2"/><rect x="11.6" y="4" width="5.2" height="4.8" rx="1.2"/><rect x="11.6" y="11.2" width="5.2" height="4.8" rx="1.2"/><path d="M8.4 6.4h3.2M9.8 6.4v7.2h1.8"/>',
+  help: '<circle cx="10" cy="10" r="7.2"/><path d="M8 7.8a2.1 2.1 0 0 1 4 .7c0 1.4-2 1.6-2 2.8"/><circle cx="10" cy="14" r=".7" fill="currentColor" stroke="none"/>',
+  save: '<path d="M4.5 3.8h8.8l2.2 2.2v9.5a1 1 0 0 1-1 1h-10a1 1 0 0 1-1-1V4.8a1 1 0 0 1 1-1z"/><path d="M7 3.8v4h5.4v-4M6.8 16.5v-4.2h6.4v4.2"/>',
+  cloud: '<path d="M6.5 15.2h7.6a3.1 3.1 0 0 0 .5-6.1A4.3 4.3 0 0 0 6.3 8a3.2 3.2 0 0 0 .2 7.2z"/>',
+  folderOpen: '<path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h3l1.4 1.6h5.6a1.5 1.5 0 0 1 1.5 1.5v1H4.8L3 14.5z"/><path d="M4.8 9.1h12.2l-1.5 5.4a1.2 1.2 0 0 1-1.2.9H3.8a.8.8 0 0 1-.8-1z"/>',
+  templates: '<rect x="3.2" y="3.5" width="5.8" height="5.8" rx="1.2"/><rect x="11" y="3.5" width="5.8" height="5.8" rx="1.2"/><rect x="3.2" y="11.2" width="13.6" height="5.3" rx="1.2"/>',
+};
+
+function pcIcon(name, size = 14) {
+  const wrap = document.createElement("span");
+  wrap.className = "pc-ico";
+  wrap.setAttribute("aria-hidden", "true");
+  wrap.innerHTML = `<svg viewBox="0 0 20 20" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">${PC_ICON_PATHS[name] || ""}</svg>`;
+  return wrap;
+}
+
 function normalizeRefItem(raw, fallbackRole = "", fallbackNote = "") {
   if (!raw) return null;
   if (typeof raw === "string") {
@@ -1185,8 +1213,11 @@ export async function renderCanvas(host, ctx, params = {}) {
     if (typeof d.panX === "number") state.panX = d.panX;
     if (typeof d.panY === "number") state.panY = d.panY;
     if (typeof d.scale === "number") state.scale = d.scale;
-    if (d.view === "guided" && canGuide()) state.view = "guided";
-    else state.view = "free";
+    state.view = "free";
+    if (autoSaveTimer) {
+      clearTimeout(autoSaveTimer);
+      autoSaveTimer = null;
+    }
     state.selectedId = "";
     state.selectedEdgeId = "";
     state.connectFrom = "";
@@ -1234,6 +1265,21 @@ export async function renderCanvas(host, ctx, params = {}) {
     }
   }
 
+  let autoSaveTimer = null;
+  function scheduleAutoSave() {
+    if (autoSaveTimer) {
+      clearTimeout(autoSaveTimer);
+      autoSaveTimer = null;
+    }
+    if (!state.docId || !state.dirty || state.onboardingActive) return;
+    autoSaveTimer = setTimeout(() => {
+      autoSaveTimer = null;
+      if (root.isConnected && state.docId && state.dirty && !state.onboardingActive) {
+        void saveCanvas({ silent: true, auto: true });
+      }
+    }, 1600);
+  }
+
   function recordEdit(reRender = false) {
     const snap = JSON.stringify({ name: state.name, graph: state.graph });
     if (snap !== state.lastSnapshot) {
@@ -1244,6 +1290,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       state.dirty = true;
     }
     updateStatusAndSummaries();
+    scheduleAutoSave();
     if (reRender) renderWorkspace();
   }
 
@@ -1582,7 +1629,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     return { text: String(val || ""), img: "" };
   }
 
-  // ==================== Header & Toolbar ====================
+  // ==================== Header & Toolbar (#459) ====================
   const titleIn = el("input", {
     type: "text",
     class: "pc-title-input",
@@ -1608,40 +1655,26 @@ export async function renderCanvas(host, ctx, params = {}) {
     }
   });
 
-  let aiNamingBusy = false;
-  const aiNameBtn = el("button", {
-    type: "button",
-    class: "btn btn-sm",
-    style: { padding: "4px 7px" },
-    title: "让 AI 根据当前画布内容自动起一个简洁缩略名",
-    onClick: async () => {
-      if (aiNamingBusy) return;
-      aiNamingBusy = true;
-      aiNameBtn.disabled = true;
-      aiNameBtn.textContent = "…";
-      try {
-        const res = await requestCanvasAIShortTitle({ force: true, showToast: true });
-        if (res?.title && state.docId) {
-          await saveCanvas({ silent: true, auto: true });
-        }
-      } finally {
-        aiNamingBusy = false;
-        aiNameBtn.disabled = false;
-        aiNameBtn.textContent = "✨";
-      }
-    },
-  }, "✨");
-  const titleWrap = el("div", { class: "pc-title-wrap" }, titleIn, aiNameBtn);
+  const saveDot = el("span", {
+    class: "pc-save-dot",
+    role: "status",
+    title: "新画布",
+    "aria-label": "新画布",
+  });
 
+  const recentCountBadge = el("span", { class: "pc-doc-count" }, docs.length ? String(docs.length) : "");
+  recentCountBadge.hidden = !docs.length;
   const recentBtn = el("button", {
     type: "button",
-    class: "btn btn-sm",
+    class: "pc-doc-menu-trigger",
+    title: "打开已保存画布、新建或选择模板",
+    "aria-label": "打开已保存画布菜单",
     "aria-expanded": "false",
     onClick: async (e) => {
       e.stopPropagation();
-      const wrap = recentBtn.closest(".pc-open-canvases");
-      const open = !wrap.classList.contains("is-open");
-      wrap.classList.toggle("is-open", open);
+      const open = !recentWrap.classList.contains("is-open");
+      closeAllPopovers(open ? recentWrap : null);
+      recentWrap.classList.toggle("is-open", open);
       recentBtn.setAttribute("aria-expanded", String(open));
       if (open) {
         renderRecentMenu();
@@ -1651,20 +1684,22 @@ export async function renderCanvas(host, ctx, params = {}) {
           if (Array.isArray(fresh?.items)) {
             docs = fresh.items;
             syncRecentBtnLabel();
-            if (wrap.classList.contains("is-open")) renderRecentMenu();
+            if (recentWrap.classList.contains("is-open")) renderRecentMenu();
           }
         } catch {}
       }
     },
-  }, docs.length ? `📂 打开 (${docs.length}) ⌄` : "📂 打开 ⌄");
+  }, pcIcon("folder", 14), recentCountBadge, pcIcon("chevronDown", 12));
 
   function syncRecentBtnLabel() {
-    recentBtn.textContent = docs.length ? `📂 打开 (${docs.length}) ⌄` : "📂 打开 ⌄";
+    recentCountBadge.textContent = docs.length ? String(docs.length) : "";
+    recentCountBadge.hidden = !docs.length;
   }
 
   let recentSearchQuery = "";
   const recentList = el("div", { class: "pc-recent-list", role: "menu" });
-  const recentWrap = el("div", { class: "pc-open-canvases" }, recentBtn, recentList);
+  const docPill = el("div", { class: "pc-doc-pill" }, recentBtn, titleIn, saveDot);
+  const recentWrap = el("div", { class: "pc-open-canvases" }, docPill, recentList);
 
   function formatDocTime(raw) {
     const s = String(raw || "").trim();
@@ -1845,6 +1880,55 @@ export async function renderCanvas(host, ctx, params = {}) {
 
   function renderRecentMenu() {
     clear(recentList);
+    // Quick create & template shortcuts at top of the canvas switcher popover (#459)
+    const quickBar = el("div", { class: "pc-recent-quick-bar" },
+      el("button", {
+        type: "button",
+        class: "pc-recent-quick-btn is-primary",
+        role: "menuitem",
+        onClick: (ev) => {
+          ev.stopPropagation();
+          closeAllPopovers();
+          newCanvas();
+        },
+      }, pcIcon("plus", 13), el("span", null, "新建画布")),
+      el("button", {
+        type: "button",
+        class: "pc-recent-quick-btn",
+        role: "menuitem",
+        onClick: (ev) => {
+          ev.stopPropagation();
+          closeAllPopovers();
+          openTemplatesModal();
+        },
+      }, pcIcon("templates", 13), el("span", null, "模板库"))
+    );
+    const presetRow = el("div", { class: "pc-recent-preset-row" },
+      el("button", {
+        type: "button",
+        class: "pc-recent-preset-chip",
+        role: "menuitem",
+        title: "一键载入小说推文工坊 5 节点模板",
+        onClick: (ev) => {
+          ev.stopPropagation();
+          closeAllPopovers();
+          applyNovelPromoTemplate();
+        },
+      }, "小说推文工坊"),
+      el("button", {
+        type: "button",
+        class: "pc-recent-preset-chip",
+        role: "menuitem",
+        title: "一键载入小红书批量内容工厂模板",
+        onClick: (ev) => {
+          ev.stopPropagation();
+          closeAllPopovers();
+          applyXhsBatchFactoryTemplate();
+        },
+      }, "批量小红书")
+    );
+    recentList.append(quickBar, presetRow, el("div", { class: "pc-ctx-sep", role: "separator" }));
+
     const legacyCnt = docs.filter((d) => isPlaceholderCanvasTitle(d.name || "")).length;
     recentList.appendChild(el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", padding: "3px 6px", gap: "6px" } },
       el("span", { class: "muted", style: { fontSize: "11px" } }, `已保存画布 (${docs.length})`),
@@ -1860,7 +1944,7 @@ export async function renderCanvas(host, ctx, params = {}) {
               void renameLegacyDuplicateCanvases();
             },
           }, batchRenamingLegacy ? "✨ 整理中…" : `✨ AI 命名旧画布 (${legacyCnt})`)
-        : el("span", { class: "muted", style: { fontSize: "10.5px" } }, "执行自动保存")
+        : el("span", { class: "muted", style: { fontSize: "10.5px" } }, "编辑自动保存")
     ));
     if (!docs.length) {
       recentList.appendChild(el("span", { class: "muted", style: { padding: "10px 8px", fontSize: "12px" } }, "暂无已保存画布（运行任意画布后将自动保存）"));
@@ -1963,35 +2047,6 @@ export async function renderCanvas(host, ctx, params = {}) {
     recentList.appendChild(rowsHost);
   }
 
-  const statusSpan = el("span", { dataset: { pcStatus: "1" }, role: "status" }, "已就绪");
-  const viewSwitchBtn = el("button", {
-    type: "button",
-    class: "btn btn-sm",
-    onClick: () => {
-      if (state.view === "free" && !canGuide()) {
-        toast("当前使用多节点自定义连线，切回「出图参数→批量出图」主流程可使用引导视图");
-        return;
-      }
-      state.view = state.view === "guided" ? "free" : "guided";
-      renderWorkspace();
-    },
-  }, "引导视图");
-  const quickAddRefBtn = el("button", {
-    type: "button",
-    class: "btn btn-sm",
-    title: "添加参考图节点（也支持直接 Ctrl+V 粘贴或拖入图片）",
-    onClick: () => addNodeOfType("reference"),
-  }, "＋ 参考图");
-  const addNodeBtn = el("button", { type: "button", class: "btn btn-sm", onClick: openAddNodeDialog }, "＋ 添加节点");
-  const batchDrawerBtn = el("button", {
-    type: "button",
-    class: "btn btn-sm",
-    hidden: true,
-    onClick: () => {
-      state.activePanel = state.activePanel === "batch" ? "" : "batch";
-      renderDrawer();
-    },
-  }, "📊 批跑进度");
   function resolveCanvasOutputTarget() {
     if (state.outputRelDir) return { relDir: state.outputRelDir, create: true };
     if (state.outputDir) return { path: state.outputDir };
@@ -2004,31 +2059,102 @@ export async function renderCanvas(host, ctx, params = {}) {
     return { relDir: "工作流", create: true };
   }
 
-  const openDirBtn = el("button", {
+  let aiNamingBusy = false;
+  async function runHeaderAINaming() {
+    if (aiNamingBusy) return;
+    aiNamingBusy = true;
+    try {
+      const res = await requestCanvasAIShortTitle({ force: true, showToast: true });
+      if (res?.title && state.docId) {
+        await saveCanvas({ silent: true, auto: true });
+      }
+    } finally {
+      aiNamingBusy = false;
+    }
+  }
+
+  // Overflow menu ("⋯") for low-frequency document actions (#459)
+  const moreMenu = el("div", { class: "pc-more-menu", role: "menu", "aria-label": "更多画布操作" });
+  const moreBtn = el("button", {
     type: "button",
-    class: "btn btn-sm",
-    title: "打开当前工作流的本地图片存放目录",
-    onClick: () => revealWorkPath(resolveCanvasOutputTarget()),
-  }, "📂 输出目录");
-  const historyBtn = el("button", {
-    type: "button",
-    class: "btn btn-sm",
-    onClick: () => {
-      state.activePanel = state.activePanel === "history" ? "" : "history";
-      renderDrawer();
+    class: "pc-ghost-btn pc-icon-only",
+    title: "更多画布操作（保存、云同步、输出目录、模板库）",
+    "aria-label": "更多画布操作",
+    "aria-expanded": "false",
+    onClick: (e) => {
+      e.stopPropagation();
+      const open = !moreWrap.classList.contains("is-open");
+      closeAllPopovers(open ? moreWrap : null);
+      if (open) renderMoreMenu();
+      moreWrap.classList.toggle("is-open", open);
+      moreBtn.setAttribute("aria-expanded", String(open));
     },
-  }, "出图历史");
-  const previewBtn = el("button", {
+  }, pcIcon("more", 15));
+  const moreWrap = el("div", { class: "pc-more-wrap" }, moreBtn, moreMenu);
+
+  function renderMoreMenu() {
+    clear(moreMenu);
+    const items = [
+      {
+        icon: "save",
+        label: "保存画布",
+        kbd: "Ctrl+S",
+        fn: () => openSaveDialog(),
+      },
+      {
+        icon: "sparkles",
+        label: aiNamingBusy ? "AI 起名中…" : "AI 智能起名",
+        disabled: aiNamingBusy,
+        fn: () => { void runHeaderAINaming(); },
+      },
+      {
+        icon: "cloud",
+        label: "云端同步",
+        fn: () => { void syncCanvas(); },
+      },
+      { sep: true },
+      {
+        icon: "templates",
+        label: "工作流模板库…",
+        fn: () => openTemplatesModal(),
+      },
+      {
+        icon: "folderOpen",
+        label: "打开输出目录",
+        fn: () => revealWorkPath(resolveCanvasOutputTarget()),
+      },
+    ];
+    items.forEach((it) => {
+      if (it.sep) {
+        moreMenu.appendChild(el("div", { class: "pc-ctx-sep", role: "separator" }));
+        return;
+      }
+      moreMenu.appendChild(el("button", {
+        type: "button",
+        role: "menuitem",
+        disabled: Boolean(it.disabled),
+        onClick: (ev) => {
+          ev.stopPropagation();
+          closeAllPopovers();
+          it.fn();
+        },
+      },
+        el("span", { class: "pc-menu-item-main" }, pcIcon(it.icon, 14), el("span", null, it.label)),
+        it.kbd ? el("kbd", { class: "pc-menu-kbd" }, it.kbd) : null
+      ));
+    });
+  }
+
+  const onboardingTplBtn = el("button", {
     type: "button",
-    class: "btn btn-sm",
-    onClick: () => {
-      state.activePanel = state.activePanel === "preview" ? "" : "preview";
-      renderDrawer();
-    },
-  }, "预览清单");
+    class: "pc-ghost-btn",
+    hidden: true,
+    onClick: openTemplatesModal,
+  }, pcIcon("templates", 14), el("span", null, "模板库"));
+
   const assistantBtn = el("button", {
     type: "button",
-    class: "btn btn-sm",
+    class: "pc-ghost-btn pc-ai-btn",
     title: "唤起 AI 工作流共创与无损整改向导（支持为当前画布补接节点、修改连线与参数）",
     onClick: () => {
       if (state.onboardingActive && state.graph?.nodes?.length > 0) {
@@ -2038,17 +2164,37 @@ export async function renderCanvas(host, ctx, params = {}) {
       }
       canvasArchitect.openOnboardingDialog({ fresh: false });
     },
-  }, "✨ AI 改流程");
+  }, pcIcon("sparkles", 14), el("span", null, "AI 改流程"));
+
+  const resultsLabelEl = el("span", null, "结果");
+  const resultsDotEl = el("span", { class: "pc-results-dot", hidden: true });
+  const resultsBtn = el("button", {
+    type: "button",
+    class: "pc-ghost-btn",
+    title: "打开或收起右侧结果与预览面板",
+    "aria-expanded": "false",
+    onClick: () => {
+      if (state.activePanel && state.activePanel !== "assistant") {
+        state.activePanel = "";
+      } else {
+        const hasBatchRunner = state.graph.nodes.some((n) => n.type === "batch_runner" || n.type === "novel_director");
+        state.activePanel = hasBatchRunner ? "batch" : "history";
+      }
+      renderDrawer();
+    },
+  }, pcIcon("panelRight", 14), resultsLabelEl, resultsDotEl);
+
+  const runAllLabelEl = el("span", null, "运行生成");
   const runAllBtn = el("button", {
     type: "button",
-    class: "btn btn-sm btn-primary",
+    class: "btn btn-sm btn-primary pc-run-btn",
     onClick: () => runAllOutputs(),
-  }, "▶ 运行生成");
+  }, pcIcon("play", 13), runAllLabelEl);
 
   function applyXhsBatchFactoryTemplate() {
     const tpl = builtins.find((t) => t.id === "tpl_xhs_batch_factory") || builtins[0];
     if (!tpl) {
-      toast("未找到小红书批量工厂模板，请通过「＋ 添加节点」添加博主身份与选题节点");
+      toast("未找到小红书批量工厂模板，请通过底部「添加节点」添加博主身份与选题节点");
       return;
     }
     const data = typeof tpl.data === "string" ? JSON.parse(tpl.data) : (tpl.data || tpl);
@@ -2074,7 +2220,7 @@ export async function renderCanvas(host, ctx, params = {}) {
   function applyNovelPromoTemplate() {
     const tpl = builtins.find((t) => t.id === "tpl_novel_promo_studio");
     if (!tpl) {
-      toast("未找到小说推文模板，可通过「＋ 添加节点」添加小说原作与角色场景设定节点");
+      toast("未找到小说推文模板，可通过底部「添加节点」添加小说原作与角色场景设定节点");
       return;
     }
     const data = typeof tpl.data === "string" ? JSON.parse(tpl.data) : (tpl.data || tpl);
@@ -2097,94 +2243,201 @@ export async function renderCanvas(host, ctx, params = {}) {
     toast("已载入「小说推文工坊」：小说导入与管理 → 本章分集拆解 → 角色与场景设定 → 漫剧分镜出图");
   }
 
-  const novelPromoQuickBtn = el("button", {
-    type: "button",
-    class: "btn btn-sm",
-    title: "一键载入「小说导入 → 本章分集拆解 → 角色与场景设定 → 漫剧导演台 → 漫剧视频合成」5 节点小说推文工坊",
-    onClick: applyNovelPromoTemplate,
-  }, "📖 小说推文");
-
-  const xhsBatchQuickBtn = el("button", {
-    type: "button",
-    class: "btn btn-sm",
-    title: "一键载入「博主身份 → AI 批量选题(.txt) → 轮询出图+文」小红书批量工厂",
-    onClick: applyXhsBatchFactoryTemplate,
-  }, "📕 批量小红书");
-
   const novelProjectSlot = el("div", { class: "pc-novel-proj-slot", hidden: true });
 
   const headerBar = el("header", { class: "pc-header" },
-    el("div", { class: "pc-document-actions", role: "toolbar", "aria-label": "画布文档" },
-      titleWrap,
-      novelProjectSlot,
-      el("button", { type: "button", class: "btn btn-sm", onClick: newCanvas }, "＋ 新建"),
-      el("button", { type: "button", class: "btn btn-sm", onClick: openSaveDialog }, "💾 保存"),
+    el("div", { class: "pc-header-left", role: "toolbar", "aria-label": "画布文档" },
       recentWrap,
-      el("button", { type: "button", class: "btn btn-sm", onClick: openTemplatesModal }, "📐 模板库"),
-      novelPromoQuickBtn,
-      xhsBatchQuickBtn,
-      assistantBtn,
-      el("button", { type: "button", class: "btn btn-sm", onClick: syncCanvas }, "☁ 同步")
+      moreWrap
     ),
-    el("div", { class: "pc-toolbar" },
-      statusSpan,
-      viewSwitchBtn,
-      quickAddRefBtn,
-      addNodeBtn,
-      batchDrawerBtn,
-      openDirBtn,
-      historyBtn,
-      previewBtn,
+    el("div", { class: "pc-header-center" },
+      novelProjectSlot
+    ),
+    el("div", { class: "pc-header-right" },
+      onboardingTplBtn,
+      assistantBtn,
+      resultsBtn,
       runAllBtn
     )
   );
 
-  // ==================== Floating Controls, Context Menu & Drop Overlay ====================
-  const undoBtn = el("button", { type: "button", class: "pc-floating-btn", title: "撤销 (Ctrl+Z)", "aria-label": "撤销", onClick: undo }, "↶");
-  const redoBtn = el("button", { type: "button", class: "pc-floating-btn", title: "重做 (Ctrl+Y)", "aria-label": "重做", onClick: redo }, "↷");
+  // ==================== Bottom Floating Dock, Zoom Pill & Help FAB (#459) ====================
+  const dockAddMenu = el("div", { class: "pc-dock-add-menu", role: "menu", "aria-label": "快速添加节点" });
+  const dockAddBtn = el("button", {
+    type: "button",
+    class: "pc-dock-btn pc-dock-add-btn",
+    title: "添加画布节点（也支持右键空白、从圆点拖线或直接 Ctrl+V 粘贴参考图）",
+    "aria-expanded": "false",
+    onClick: (e) => {
+      e.stopPropagation();
+      const open = !dockAddWrap.classList.contains("is-open");
+      closeAllPopovers(open ? dockAddWrap : null);
+      if (open) renderDockAddMenu();
+      dockAddWrap.classList.toggle("is-open", open);
+      dockAddBtn.setAttribute("aria-expanded", String(open));
+    },
+  }, pcIcon("plus", 14), el("span", null, "添加节点"));
+  const dockAddWrap = el("div", { class: "pc-dock-add-wrap" }, dockAddBtn, dockAddMenu);
+
+  function quickNodeEntriesForCurrentFlavor() {
+    const flavor = inferActiveCanvasFlavor();
+    if (flavor === "novel") {
+      return [
+        { type: "novel_book", label: "📚 小说导入与管理", hint: "导入全书 / 管理书库与章节" },
+        { type: "novel_source", label: "📖 本章原文与分集", hint: "拆解本章推文分集大纲" },
+        { type: "novel_bible", label: "🎭 角色与场景设定", hint: "人物/道具/场景定妆锁脸" },
+        { type: "novel_director", label: "🎬 漫画推文导演台", hint: "分镜脚本与整集出图" },
+        { type: "novel_video", label: "🎞️ 漫剧视频合成", hint: "多角色配音与 9:16 动态漫" },
+        { type: "reference", label: "🖼️ 参考图", hint: "挂载统一角色或风格参考图" },
+      ];
+    }
+    if (flavor === "xhs") {
+      return [
+        { type: "persona", label: "🪪 博主身份", hint: "设定账号人设、受众与口吻" },
+        { type: "topics", label: "📋 批量选题", hint: "AI 出题或导入 .txt 选题清单" },
+        { type: "batch_runner", label: "🔁 轮询出图 + 文案", hint: "小红书批量生产与断点续跑" },
+        { type: "reference", label: "🖼️ 参考图", hint: "挂载统一角色或构图参考图" },
+        { type: "copy", label: "📝 文案生成", hint: "同步配置标题、正文与标签" },
+      ];
+    }
+    return [
+      { type: "parameters", label: "🎛️ 出图参数卡", hint: "编辑主题、画风、图型与比例" },
+      { type: "reference", label: "🖼️ 参考图", hint: "多图挂载（也支持 Ctrl+V 粘贴）" },
+      { type: "output", label: "🚀 批量出图", hint: "设置模型、分辨率与每组张数" },
+      { type: "copy", label: "📝 文案生成", hint: "同步生成小红书/公众号/抖音配文" },
+      { type: "post", label: "📕 笔记节点", hint: "汇聚图与文案，手机预览导出" },
+      { type: "combine", label: "🔀 参数组合", hint: "汇聚多条上游参数与参考图" },
+    ];
+  }
+
+  function renderDockAddMenu() {
+    clear(dockAddMenu);
+    const entries = quickNodeEntriesForCurrentFlavor();
+    dockAddMenu.appendChild(el("div", { class: "pc-ctx-head" }, "快速添加常用节点"));
+    entries.forEach((it) => {
+      dockAddMenu.appendChild(el("button", {
+        type: "button",
+        role: "menuitem",
+        onClick: (ev) => {
+          ev.stopPropagation();
+          closeAllPopovers();
+          addNodeOfType(it.type);
+        },
+      },
+        el("span", null, it.label),
+        it.hint ? el("small", { class: "muted", style: { fontSize: "10.5px" } }, it.hint) : null
+      ));
+    });
+    dockAddMenu.appendChild(el("div", { class: "pc-ctx-sep", role: "separator" }));
+    dockAddMenu.appendChild(el("button", {
+      type: "button",
+      role: "menuitem",
+      class: "pc-dock-browse-all",
+      onClick: (ev) => {
+        ev.stopPropagation();
+        closeAllPopovers();
+        openAddNodeDialog();
+      },
+    }, el("span", null, "浏览全部 21 种节点…"), el("small", { class: "muted", style: { fontSize: "10.5px" } }, "搜索")));
+  }
+
+  const undoBtn = el("button", {
+    type: "button",
+    class: "pc-dock-btn",
+    title: "撤销 (Ctrl+Z)",
+    "aria-label": "撤销",
+    onClick: undo,
+  }, pcIcon("undo", 15));
+  const redoBtn = el("button", {
+    type: "button",
+    class: "pc-dock-btn",
+    title: "重做 (Ctrl+Y)",
+    "aria-label": "重做",
+    onClick: redo,
+  }, pcIcon("redo", 15));
+  const autoLayoutBtn = el("button", {
+    type: "button",
+    class: "pc-dock-btn",
+    title: "按连线层级自动整理节点位置",
+    "aria-label": "自动整理节点",
+    onClick: autoLayoutNodes,
+  }, pcIcon("layout", 15));
+
+  const bottomDock = el("div", { class: "pc-bottom-dock", role: "toolbar", "aria-label": "画布编辑工具" },
+    dockAddWrap,
+    el("span", { class: "pc-dock-sep", "aria-hidden": "true" }),
+    undoBtn,
+    redoBtn,
+    el("span", { class: "pc-dock-sep", "aria-hidden": "true" }),
+    autoLayoutBtn
+  );
+
   const zoomOutBtn = el("button", {
     type: "button",
-    class: "pc-floating-btn",
+    class: "pc-zoom-btn",
     title: "缩小画布",
     "aria-label": "缩小画布",
     onClick: () => { state.scale = Math.max(0.45, +(state.scale * 0.88).toFixed(2)); applyTransform(); },
-  }, "−");
+  }, pcIcon("minus", 13));
   const zoomResetBtn = el("button", {
     type: "button",
-    class: "pc-floating-btn",
+    class: "pc-zoom-btn pc-zoom-pct",
     title: "重置为 100%",
     onClick: () => { state.panX = 0; state.panY = 0; state.scale = 1; applyTransform(); },
   }, "100%");
   const zoomInBtn = el("button", {
     type: "button",
-    class: "pc-floating-btn",
+    class: "pc-zoom-btn",
     title: "放大画布",
     "aria-label": "放大画布",
     onClick: () => { state.scale = Math.min(1.8, +(state.scale * 1.14).toFixed(2)); applyTransform(); },
-  }, "＋");
+  }, pcIcon("plus", 13));
   const fitViewBtn = el("button", {
     type: "button",
-    class: "pc-floating-btn",
+    class: "pc-zoom-btn",
     title: "适配全画布视野",
+    "aria-label": "适配全画布视野",
     onClick: fitView,
-  }, "⊡ 适配");
-  const autoLayoutBtn = el("button", {
-    type: "button",
-    class: "pc-floating-btn",
-    title: "按连线层级自动整理节点位置",
-    onClick: autoLayoutNodes,
-  }, "⊞ 整理");
-  const floatingControls = el("div", { class: "pc-floating-history" },
-    undoBtn, redoBtn, zoomOutBtn, zoomResetBtn, zoomInBtn, fitViewBtn, autoLayoutBtn
+  }, pcIcon("fit", 14));
+
+  const zoomPill = el("div", { class: "pc-zoom-pill", role: "group", "aria-label": "画布缩放" },
+    zoomOutBtn,
+    zoomResetBtn,
+    zoomInBtn,
+    el("span", { class: "pc-dock-sep", "aria-hidden": "true" }),
+    fitViewBtn
   );
+
+  const helpPopover = el("div", { class: "pc-help-popover", role: "dialog", "aria-label": "画布快捷操作说明" },
+    el("div", { class: "pc-help-title" }, "画布操作与快捷键"),
+    el("ul", { class: "pc-help-list" },
+      el("li", null, el("strong", null, "拖线新建 / 连线"), el("span", null, "从节点圆点拖到空白处松手可快速新建并接入，拖到目标圆点直接连线")),
+      el("li", null, el("strong", null, "右键空白处"), el("span", null, "就地添加当前流程常用节点或整理排布")),
+      el("li", null, el("strong", null, "Ctrl+V / 拖入图片"), el("span", null, "直接创建参考图节点")),
+      el("li", null, el("strong", null, "Ctrl+S / Ctrl+Z / Ctrl+Y"), el("span", null, "保存画布、撤销、重做")),
+      el("li", null, el("strong", null, "滚轮 / 拖拽空白"), el("span", null, "平移画布（按住 Ctrl 滚轮缩放）"))
+    )
+  );
+  const helpBtn = el("button", {
+    type: "button",
+    class: "pc-help-btn",
+    title: "画布操作与快捷键说明",
+    "aria-label": "画布操作与快捷键说明",
+    "aria-expanded": "false",
+    onClick: (e) => {
+      e.stopPropagation();
+      const open = !helpWrap.classList.contains("is-open");
+      closeAllPopovers(open ? helpWrap : null);
+      helpWrap.classList.toggle("is-open", open);
+      helpBtn.setAttribute("aria-expanded", String(open));
+    },
+  }, pcIcon("help", 15));
+  const helpWrap = el("div", { class: "pc-help-wrap" }, helpBtn, helpPopover);
 
   const edgeActionsBar = el("div", { class: "pc-edge-actions", hidden: true },
     el("span", null, "已选中连线"),
     el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: deleteSelectedEdge }, "删除连线"),
     el("button", { type: "button", class: "btn btn-sm", onClick: () => { state.selectedEdgeId = ""; drawEdges(); } }, "取消")
-  );
-  const wireHint = el("p", { class: "pc-wire-hint", "aria-live": "polite" },
-    "从节点圆点拖线到空白处松手可快速新建并接入节点 · 拖到已有圆点直接连线 · 右键空白添节点 · Ctrl+V 粘贴参考图"
   );
 
   const dropOverlay = el("div", { class: "pc-drop-overlay hidden", "aria-hidden": "true" },
@@ -2440,41 +2693,59 @@ export async function renderCanvas(host, ctx, params = {}) {
     positionCtxMenu(clientX, clientY);
   }
 
+  function closeAllPopovers(except = null) {
+    if (except !== recentWrap) {
+      recentWrap.classList.remove("is-open");
+      recentBtn.setAttribute("aria-expanded", "false");
+    }
+    if (except !== moreWrap) {
+      moreWrap.classList.remove("is-open");
+      moreBtn.setAttribute("aria-expanded", "false");
+    }
+    if (except !== dockAddWrap) {
+      dockAddWrap.classList.remove("is-open");
+      dockAddBtn.setAttribute("aria-expanded", "false");
+    }
+    if (except !== helpWrap) {
+      helpWrap.classList.remove("is-open");
+      helpBtn.setAttribute("aria-expanded", "false");
+    }
+    if (except !== ctxMenuEl && !ctxMenuEl.hidden) {
+      closeCtxMenu();
+    }
+  }
+
   function openCtxMenu(clientX, clientY, worldX, worldY) {
+    closeAllPopovers(ctxMenuEl);
     pendingWirePreview = null;
     ctxWorldPos = { x: Math.max(16, Math.round(worldX)), y: Math.max(16, Math.round(worldY)) };
     clear(ctxMenuEl);
-    const items = [
-      { label: "📚 添加小说导入与管理节点", hint: "导入 .txt/.md 全书 / 书库与连载管理", fn: () => addNodeOfType("novel_book", "", ctxWorldPos) },
-      { label: "📖 添加本章原文与分集节点", hint: "拆解本章推文分集大纲", fn: () => addNodeOfType("novel_source", "", ctxWorldPos) },
-      { label: "🎭 添加角色与场景设定节点", hint: "人物/道具/场景一致性定妆锁图", fn: () => addNodeOfType("novel_bible", "", ctxWorldPos) },
-      { label: "🎬 添加漫画推文导演台", hint: "漫画/社媒卡/信息图混排出图", fn: () => addNodeOfType("novel_director", "", ctxWorldPos) },
-      { sep: true },
-      { label: "🪪 添加博主身份节点", hint: "宠物/穿搭等账号人设", fn: () => addNodeOfType("persona", "", ctxWorldPos) },
-      { label: "📋 添加批量选题节点", hint: "AI 出题 / .txt 导入保存", fn: () => addNodeOfType("topics", "", ctxWorldPos) },
-      { label: "🔁 添加轮询出图+文节点", hint: "小红书批量生产与续跑", fn: () => addNodeOfType("batch_runner", "", ctxWorldPos) },
-      { sep: true },
-      { label: "🖼️ 添加参考图节点", hint: "支持多图与作用说明", fn: () => addNodeOfType("reference", "", ctxWorldPos) },
-      { label: "🎛️ 添加出图参数卡", hint: "主题/画风/图型/比例", fn: () => addNodeOfType("parameters", "", ctxWorldPos) },
-      { label: "🚀 添加批量出图节点", hint: "模型/分辨率/预览", fn: () => addNodeOfType("output", "", ctxWorldPos) },
-      { label: "📝 添加文案生成节点", hint: "小红书/公众号/抖音配文", fn: () => addNodeOfType("copy", "", ctxWorldPos) },
-      { label: "📕 添加笔记节点", hint: "图 + 文案 → 可预览笔记", fn: () => addNodeOfType("post", "", ctxWorldPos) },
-      { label: "🔀 添加参数组合节点", hint: "汇聚多条连线", fn: () => addNodeOfType("combine", "", ctxWorldPos) },
-      { sep: true },
-      { label: "⊞ 自动整理节点排布", fn: () => autoLayoutNodes() },
-      { label: "⊡ 适配全画布视野", fn: () => fitView() },
-    ];
-    items.forEach((it) => {
-      if (it.sep) {
-        ctxMenuEl.appendChild(el("div", { class: "pc-ctx-sep", role: "separator" }));
-        return;
-      }
+    const entries = quickNodeEntriesForCurrentFlavor();
+    ctxMenuEl.appendChild(el("div", { class: "pc-ctx-head" }, "在此处添加节点"));
+    entries.forEach((it) => {
       ctxMenuEl.appendChild(el("button", {
         type: "button",
         role: "menuitem",
-        onClick: () => { closeCtxMenu(); it.fn(); },
+        onClick: () => { closeCtxMenu(); addNodeOfType(it.type, "", ctxWorldPos); },
       }, el("span", null, it.label), it.hint ? el("small", { class: "muted", style: { fontSize: "10.5px" } }, it.hint) : null));
     });
+    ctxMenuEl.appendChild(el("div", { class: "pc-ctx-sep", role: "separator" }));
+    ctxMenuEl.appendChild(el("button", {
+      type: "button",
+      role: "menuitem",
+      onClick: () => { closeCtxMenu(); openAddNodeDialog(); },
+    }, el("span", null, "浏览全部 21 种节点…"), el("small", { class: "muted", style: { fontSize: "10.5px" } }, "搜索")));
+    ctxMenuEl.appendChild(el("div", { class: "pc-ctx-sep", role: "separator" }));
+    ctxMenuEl.appendChild(el("button", {
+      type: "button",
+      role: "menuitem",
+      onClick: () => { closeCtxMenu(); autoLayoutNodes(); },
+    }, el("span", null, "自动整理节点排布")));
+    ctxMenuEl.appendChild(el("button", {
+      type: "button",
+      role: "menuitem",
+      onClick: () => { closeCtxMenu(); fitView(); },
+    }, el("span", null, "适配全画布视野")));
     positionCtxMenu(clientX, clientY);
   }
 
@@ -2485,16 +2756,27 @@ export async function renderCanvas(host, ctx, params = {}) {
   const nodesLayer = el("div");
   const world = el("div", { class: "pc-world" }, edgeSvg, nodesLayer);
   const scrollBoard = el("div", { class: "pc-scroll", tabindex: "0", "aria-label": "参数节点画布" }, world);
-  const guidedContainer = el("div", { class: "pc-guided-body hidden" });
 
-  // Right Drawer
-  const drawerTitle = el("h2", null, "预览清单");
+  // Right Drawer with integrated tabs & output-dir shortcut (#459)
+  const drawerTitle = el("h2", null, "出图结果");
+  const drawerTabsBar = el("div", { class: "pc-drawer-tabs", role: "tablist", "aria-label": "结果面板视图" });
   const drawerBody = el("div", { class: "pc-drawer-body" });
+  const drawerDirBtn = el("button", {
+    type: "button",
+    class: "icon-btn",
+    title: "打开当前工作流的本地图片存放目录",
+    "aria-label": "打开输出目录",
+    onClick: () => revealWorkPath(resolveCanvasOutputTarget()),
+  }, pcIcon("folderOpen", 14));
   const drawerEl = el("aside", { class: "pc-drawer", hidden: true },
     el("div", { class: "pc-drawer-header" },
       drawerTitle,
-      el("button", { type: "button", class: "icon-btn", "aria-label": "收起面板", onClick: () => { state.activePanel = ""; renderDrawer(); } }, "✕")
+      el("div", { class: "pc-drawer-head-acts" },
+        drawerDirBtn,
+        el("button", { type: "button", class: "icon-btn", "aria-label": "收起面板", onClick: () => { state.activePanel = ""; renderDrawer(); } }, "✕")
+      )
     ),
+    drawerTabsBar,
     drawerBody
   );
 
@@ -2562,11 +2844,11 @@ export async function renderCanvas(host, ctx, params = {}) {
 
   const workspaceArea = el("div", { class: "pc-workspace" },
     novelStepperBar,
-    floatingControls,
     edgeActionsBar,
     scrollBoard,
-    guidedContainer,
-    wireHint,
+    zoomPill,
+    bottomDock,
+    helpWrap,
     dropOverlay,
     drawerEl,
     ctxMenuEl
@@ -2738,6 +3020,18 @@ export async function renderCanvas(host, ctx, params = {}) {
       recentWrap.classList.remove("is-open");
       recentBtn.setAttribute("aria-expanded", "false");
     }
+    if (!moreWrap.contains(e.target)) {
+      moreWrap.classList.remove("is-open");
+      moreBtn.setAttribute("aria-expanded", "false");
+    }
+    if (!dockAddWrap.contains(e.target)) {
+      dockAddWrap.classList.remove("is-open");
+      dockAddBtn.setAttribute("aria-expanded", "false");
+    }
+    if (!helpWrap.contains(e.target)) {
+      helpWrap.classList.remove("is-open");
+      helpBtn.setAttribute("aria-expanded", "false");
+    }
     if (!ctxMenuEl.hidden && !ctxMenuEl.contains(e.target)) {
       if (Date.now() - ctxMenuOpenedAt < 120) return;
       closeCtxMenu();
@@ -2746,10 +3040,24 @@ export async function renderCanvas(host, ctx, params = {}) {
   document.addEventListener("click", onDocClick);
 
   root.addEventListener("keydown", (e) => {
-    if (!ctxMenuEl.hidden && e.key === "Escape") {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
       e.preventDefault();
-      closeCtxMenu();
+      if (state.onboardingActive) return;
+      if (state.docId) void saveCanvas();
+      else openSaveDialog();
       return;
+    }
+    if (e.key === "Escape") {
+      const anyOpen = !ctxMenuEl.hidden
+        || recentWrap.classList.contains("is-open")
+        || moreWrap.classList.contains("is-open")
+        || dockAddWrap.classList.contains("is-open")
+        || helpWrap.classList.contains("is-open");
+      if (anyOpen) {
+        e.preventDefault();
+        closeAllPopovers();
+        return;
+      }
     }
     if (["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName)) return;
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && !e.shiftKey) { e.preventDefault(); undo(); }
@@ -4693,69 +5001,6 @@ export async function renderCanvas(host, ctx, params = {}) {
   }
 
 
-  // ==================== Guided View ====================
-  function renderGuidedView() {
-    clear(guidedContainer);
-    const flow = simpleFlow();
-    if (!flow) return;
-    const { group, refs, output } = flow;
-    const exp = expandOutputNode(output);
-    const mSel = buildGroupedModelSelect(modRes, output.modelRef || state.modelRef || readModelPref("canvas", "image"));
-    mSel.style.maxWidth = "100%";
-    mSel.addEventListener("change", () => {
-      output.modelRef = mSel.value;
-      state.modelRef = mSel.value;
-      writeModelPref("canvas", "image", mSel.value);
-      recordEdit(false);
-    });
-    const repIn = el("input", { class: "input", type: "number", min: "1", max: "200", value: String(output.repeat ?? 1), style: { width: "76px" } });
-    repIn.addEventListener("input", () => { output.repeat = Math.max(1, Math.min(200, Number(repIn.value) || 1)); renderGuidedView(); });
-    const curRes = RESOLUTIONS.includes(output.resolution) ? output.resolution : "1k";
-    const resPills = el("div", { class: "pc-res-pills" },
-      ...RESOLUTIONS.map((rv) => el("button", {
-        type: "button",
-        class: "btn btn-sm" + (curRes === rv ? " btn-primary" : ""),
-        onClick: () => { output.resolution = rv; recordEdit(true); },
-      }, rv.toUpperCase()))
-    );
-
-    const leftMain = el("main", { class: "col", style: { gap: "12px" } },
-      el("div", { class: "pc-step-title" },
-        el("span", null, "1"),
-        el("div", null, el("h2", null, "准备参数与参考图"), el("p", null, "填写主题、画风、图型，也可添加参考图并说明每张图的作用。"))
-      ),
-      ...refs.map((rn) => renderNodeCard(rn, true)),
-      renderNodeCard(group, true)
-    );
-
-    const sidebarRight = el("aside", { class: "pc-guide-sidebar" },
-      el("div", null,
-        el("div", { class: "pc-step-title" }, el("span", null, "2"), el("div", null, el("h2", null, "这批怎么画"))),
-        buildMatchingBlock(group, true),
-        el("div", { class: "col", style: { gap: "8px", marginTop: "10px" } },
-          el("div", { class: "row", style: { gap: "8px" } }, el("span", { class: "muted" }, "生图模型"), mSel),
-          el("div", { class: "row", style: { gap: "8px" } }, el("span", { class: "muted" }, "分辨率"), resPills),
-          el("div", { class: "row", style: { gap: "8px" } }, el("span", { class: "muted" }, "每组张数"), repIn)
-        )
-      ),
-      el("div", { style: { borderTop: "1px solid var(--line)", paddingTop: "14px" } },
-        el("div", { class: "pc-step-title" }, el("span", null, "3"), el("div", null, el("h2", null, "预览与出图"), el("p", null, "先核对参考图、生成内容与张数，再开始。"))),
-        exp.error
-          ? el("p", { class: "badge badge-warn" }, exp.error)
-          : el("div", { class: "col", style: { gap: "4px" } },
-              el("div", { class: "pc-total" }, el("strong", null, String(exp.count)), el("span", null, `张图片 · ${curRes.toUpperCase()}`)),
-              exp.formula ? el("p", { class: "muted", style: { margin: "0", fontSize: "12px" } }, exp.formula) : null
-            ),
-        el("div", { class: "col", style: { gap: "8px", marginTop: "10px" } },
-          el("button", { type: "button", class: "btn btn-primary", onClick: () => runOutputNode(output, false) }, "▶ 运行生成"),
-          el("button", { type: "button", class: "btn", onClick: () => { state.outputNodeId = output.id; state.activePanel = "preview"; renderDrawer(); } }, "预览清单 & 核对费用")
-        )
-      )
-    );
-
-    guidedContainer.append(leftMain, sidebarRight);
-  }
-
   function findStyleTargetNode(preferredNode = null) {
     if (preferredNode && (preferredNode.type === "parameters" || (preferredNode.type === "parameter" && preferredNode.parameter === "style1"))) {
       return preferredNode;
@@ -4939,21 +5184,52 @@ export async function renderCanvas(host, ctx, params = {}) {
     );
   }
 
-  // ==================== Right Drawer (AI Assistant, Preview Plan & History Runs) ====================
+  // ==================== Right Drawer (Preview Plan, History Runs & Batch Progress) ====================
+  function syncDrawerTabs() {
+    clear(drawerTabsBar);
+    if (!state.activePanel || state.activePanel === "assistant") {
+      drawerTabsBar.hidden = true;
+      return;
+    }
+    const hasBatchRunner = state.graph.nodes.some((n) => n.type === "batch_runner" || n.type === "novel_director");
+    const isBatchOnly = hasBatchRunner && !state.graph.nodes.some((n) => n.type === "output");
+    const tabs = [];
+    if (hasBatchRunner) tabs.push({ id: "batch", label: "批跑进度" });
+    tabs.push({ id: "history", label: "出图历史" });
+    if (!isBatchOnly) tabs.push({ id: "preview", label: "预览清单" });
+
+    drawerTabsBar.hidden = tabs.length <= 1;
+    tabs.forEach((t) => {
+      drawerTabsBar.appendChild(el("button", {
+        type: "button",
+        role: "tab",
+        class: "pc-drawer-tab" + (state.activePanel === t.id ? " is-active" : ""),
+        "aria-selected": String(state.activePanel === t.id),
+        onClick: () => {
+          state.activePanel = t.id;
+          renderDrawer();
+        },
+      }, t.label));
+    });
+  }
+
   async function renderDrawer() {
-    if (!state.activePanel) {
+    const isDrawerPanel = Boolean(state.activePanel);
+    const isResultsOpen = Boolean(state.activePanel && state.activePanel !== "assistant");
+    if (!isDrawerPanel) {
       drawerEl.hidden = true;
-      assistantBtn.classList.remove("btn-primary");
-      batchDrawerBtn.classList.remove("btn-primary");
-      historyBtn.classList.remove("btn-primary");
-      previewBtn.classList.remove("btn-primary");
+      workspaceArea.classList.remove("has-drawer-open");
+      assistantBtn.classList.toggle("is-active", Boolean(state.onboardingActive && state.graph?.nodes?.length > 0));
+      resultsBtn.classList.remove("is-active");
+      resultsBtn.setAttribute("aria-expanded", "false");
       return;
     }
     drawerEl.hidden = false;
-    assistantBtn.classList.toggle("btn-primary", Boolean(state.onboardingActive && state.graph?.nodes?.length > 0) || state.activePanel === "assistant");
-    batchDrawerBtn.classList.toggle("btn-primary", state.activePanel === "batch");
-    historyBtn.classList.toggle("btn-primary", state.activePanel === "history");
-    previewBtn.classList.toggle("btn-primary", state.activePanel === "preview");
+    workspaceArea.classList.add("has-drawer-open");
+    assistantBtn.classList.toggle("is-active", Boolean(state.onboardingActive && state.graph?.nodes?.length > 0) || state.activePanel === "assistant");
+    resultsBtn.classList.toggle("is-active", isResultsOpen);
+    resultsBtn.setAttribute("aria-expanded", String(isResultsOpen));
+    syncDrawerTabs();
     clear(drawerBody);
 
     if (state.activePanel === "batch") {
@@ -5304,7 +5580,11 @@ export async function renderCanvas(host, ctx, params = {}) {
 
   function updateStatusAndSummaries() {
     if (document.activeElement !== titleIn) titleIn.value = state.name || "参数组合画布";
-    statusSpan.textContent = state.dirty ? "有未保存改动" : (state.docId ? "已保存" : "新画布");
+    const statusText = state.dirty ? "有未保存改动（Ctrl+S 保存）" : (state.docId ? "已保存" : "新画布");
+    saveDot.classList.toggle("is-dirty", Boolean(state.dirty));
+    saveDot.classList.toggle("is-saved", Boolean(!state.dirty && state.docId));
+    saveDot.title = statusText;
+    saveDot.setAttribute("aria-label", statusText);
     undoBtn.disabled = !state.undoStack.length;
     redoBtn.disabled = !state.redoStack.length;
     state.graph.nodes.filter((n) => n.type === "output").forEach((n) => {
@@ -5336,19 +5616,17 @@ export async function renderCanvas(host, ctx, params = {}) {
 
   function renderWorkspace() {
     const onboarding = Boolean(state.onboardingActive);
-    const guided = !onboarding && state.view === "guided" && canGuide();
-    scrollBoard.classList.toggle("hidden", guided);
-    guidedContainer.classList.toggle("hidden", !guided);
-    edgeActionsBar.hidden = onboarding || guided || !state.selectedEdgeId;
-    floatingControls.classList.toggle("hidden", onboarding);
-    wireHint.classList.toggle("hidden", onboarding || guided);
-    zoomOutBtn.classList.toggle("hidden", guided);
-    zoomResetBtn.classList.toggle("hidden", guided);
-    zoomInBtn.classList.toggle("hidden", guided);
-    fitViewBtn.classList.toggle("hidden", guided);
-    autoLayoutBtn.classList.toggle("hidden", guided);
-    viewSwitchBtn.textContent = guided ? "自由连线画布" : "引导视图";
-    viewSwitchBtn.disabled = onboarding || (!guided && !canGuide());
+    headerBar.classList.toggle("is-onboarding", onboarding);
+    onboardingTplBtn.hidden = !onboarding;
+    moreWrap.hidden = onboarding;
+    assistantBtn.hidden = onboarding;
+    resultsBtn.hidden = onboarding;
+    runAllBtn.hidden = onboarding;
+    edgeActionsBar.hidden = onboarding || !state.selectedEdgeId;
+    bottomDock.classList.toggle("hidden", onboarding);
+    zoomPill.classList.toggle("hidden", onboarding);
+    helpWrap.classList.toggle("hidden", onboarding);
+
     const hasBatchRunner = state.graph.nodes.some((n) => n.type === "batch_runner" || n.type === "novel_director");
     const boundBatchIds = state.graph.nodes
       .filter((n) => (n.type === "batch_runner" || n.type === "novel_director") && n.batchId)
@@ -5360,16 +5638,14 @@ export async function renderCanvas(host, ctx, params = {}) {
       state.activeBatchId = boundBatchIds[0] || "";
     }
     const isBatchOnly = hasBatchRunner && !state.graph.nodes.some((n) => n.type === "output");
-    batchDrawerBtn.hidden = onboarding || !hasBatchRunner;
     xhsBatch?.syncRecoverBannerVisibility?.();
-    previewBtn.hidden = onboarding || isBatchOnly;
-    viewSwitchBtn.hidden = onboarding || isBatchOnly;
-    runAllBtn.hidden = onboarding;
-    runAllBtn.textContent = isBatchOnly ? "▶ 启动批跑" : "▶ 运行生成";
+    resultsLabelEl.textContent = hasBatchRunner ? "进度与结果" : "结果";
+    const batchRunning = hasBatchRunner && boundBatchIds.some((bid) => xhsBatch?.getBatchDetail?.(bid)?.batch?.status === "running");
+    const runRunning = Boolean(state.activeRun && (state.activeRun.images || []).some((im) => im.status === "queued" || im.status === "running"));
+    resultsDotEl.hidden = !(batchRunning || runRunning);
+    runAllLabelEl.textContent = isBatchOnly ? "启动批跑" : "运行生成";
 
-    if (guided) {
-      renderGuidedView();
-    } else if (!state.materializing) {
+    if (!state.materializing) {
       applyTransform();
       clear(nodesLayer);
       state.graph.nodes.forEach((node) => nodesLayer.appendChild(renderNodeCard(node, false)));
@@ -5379,9 +5655,10 @@ export async function renderCanvas(host, ctx, params = {}) {
     canvasArchitect.paint();
     if (novelPromo && typeof novelPromo.syncHeaderProjectSlot === "function") {
       novelPromo.syncHeaderProjectSlot(novelProjectSlot);
+      if (onboarding) novelProjectSlot.hidden = true;
     }
     if (novelPromo && typeof novelPromo.syncPipelineStepperBar === "function") {
-      novelPromo.syncPipelineStepperBar(novelStepperBar, { hidden: onboarding || guided || Boolean(state.materializing) });
+      novelPromo.syncPipelineStepperBar(novelStepperBar, { hidden: onboarding || Boolean(state.materializing) });
     }
     updateStatusAndSummaries();
     renderDrawer();
@@ -5438,6 +5715,10 @@ export async function renderCanvas(host, ctx, params = {}) {
   }
 
   function newCanvas() {
+    if (autoSaveTimer) {
+      clearTimeout(autoSaveTimer);
+      autoSaveTimer = null;
+    }
     canvasArchitect.resetForNewCanvas();
     state.docId = "";
     resetCanvasRuntimeScope();
@@ -5892,7 +6173,10 @@ export async function renderCanvas(host, ctx, params = {}) {
         syncRecentBtnLabel();
         updateStatusAndSummaries();
         if (!silent) toast("画布已保存到本地");
-        else if (auto && statusSpan) statusSpan.textContent = "已自动保存";
+        else if (auto && saveDot) {
+          saveDot.title = "已自动保存";
+          saveDot.setAttribute("aria-label", "已自动保存");
+        }
         return res.doc;
       } catch (e) {
         if (!silent) toast(e.message);
@@ -6309,6 +6593,10 @@ export async function renderCanvas(host, ctx, params = {}) {
   // ==================== SSE Live Updates (Multi-Run & Embedded Output Cards) ====================
   const unsub = onEvent(async (msg) => {
     if (!root.isConnected) {
+      if (autoSaveTimer) {
+        clearTimeout(autoSaveTimer);
+        autoSaveTimer = null;
+      }
       document.removeEventListener("click", onDocClick);
       unbindPaste();
       canvasArchitect.clearAnimTimers();

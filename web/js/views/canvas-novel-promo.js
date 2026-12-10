@@ -2402,14 +2402,13 @@ export function createNovelPromoController({
         class: "pc-novel-proj-pill is-unbound",
         title: "将当前画布升级为「连载小说项目」：串联多章节画布、沉淀全书资产总库、支持角色跨时期多套造型",
         onClick: () => { void openNovelProjectModal(); },
-      }, "📚 设为连载小说"));
+      }, "设为连载小说"));
       slotEl.appendChild(el("button", {
         type: "button",
-        class: "btn btn-sm",
-        style: { padding: "3px 8px", fontSize: "11.5px", color: "var(--accent)", borderColor: "color-mix(in srgb, var(--accent) 38%, var(--line))" },
+        class: "pc-ghost-btn pc-novel-theater-btn",
         title: "查看本书已做章节进度、集中检阅多段视频，或启动多章 AI 全托管出片",
         onClick: () => { void openNovelSeriesTheaterModal(); },
-      }, "🎬 剧集与成片检阅"));
+      }, "剧集检阅"));
       return;
     }
     const cached = projectsById.get(pid);
@@ -2425,50 +2424,19 @@ export function createNovelPromoController({
     const bookTitle = cached?.title || bkNode?.novelTitle || sNode?.novelTitle || bNode?.novelTitle || "连载小说";
     const chapters = Array.isArray(cached?.chapters) ? cached.chapters : [];
     const totalCh = Math.max(seq, chapters.length || 1, Number(bkNode?.bookSegmentCount || sNode?.bookSegmentCount || 1));
-    const curChIdx = chapters.findIndex((c) => (Number.isFinite(Number(c.segmentIndex)) && Number(c.segmentIndex) === curSegNow) || c.seq === seq);
-    const prevCanvasCh = curChIdx > 0 ? chapters[curChIdx - 1] : null;
-    const nextCanvasCh = (curChIdx >= 0 && curChIdx + 1 < chapters.length) ? chapters[curChIdx + 1] : null;
 
-    if (prevCanvasCh) {
-      slotEl.appendChild(el("button", {
-        type: "button",
-        class: "btn btn-sm",
-        style: { padding: "3px 7px", fontSize: "11.5px" },
-        title: `返回已登记上一章：第 ${prevCanvasCh.seq} 章（${prevCanvasCh.title || ""}）`,
-        onClick: () => { void activateProjectChapterEntry(prevCanvasCh); },
-      }, "◀ 上一章"));
-    }
     slotEl.appendChild(el("button", {
       type: "button",
       class: "pc-novel-proj-pill",
-      title: "打开小说连载台：一键切换第 1..N 章、查看全书资产总库",
+      title: "打开小说连载台：一键切换第 1..N 章、续做新章、查看全书资产总库",
       onClick: () => { void openNovelProjectModal(); },
-    }, `📚 《${bookTitle}》 · 第 ${seq}/${totalCh} 章 ▾`));
-    if (nextCanvasCh) {
-      slotEl.appendChild(el("button", {
-        type: "button",
-        class: "btn btn-sm",
-        style: { padding: "3px 7px", fontSize: "11.5px" },
-        title: `前往已登记下一章：第 ${nextCanvasCh.seq} 章（${nextCanvasCh.title || ""}）`,
-        onClick: () => { void activateProjectChapterEntry(nextCanvasCh); },
-      }, "下一章 ▶"));
-    }
+    }, `《${bookTitle}》· 第 ${seq}/${totalCh} 章 ▾`));
     slotEl.appendChild(el("button", {
       type: "button",
-      class: "btn btn-sm",
-      style: { padding: "3px 8px", fontSize: "11.5px", color: "var(--accent)", borderColor: "color-mix(in srgb, var(--accent) 38%, var(--line))" },
+      class: "pc-ghost-btn pc-novel-theater-btn",
       title: "查看本书已做多少章、连续播放检阅全部 MP4 视频成片，或开启多章 AI 全自动托管",
       onClick: () => { void openNovelSeriesTheaterModal(); },
-    }, "🎬 剧集与成片检阅"));
-    if (bkNode || sNode) {
-      slotEl.appendChild(el("button", {
-        type: "button",
-        class: "btn btn-sm",
-        style: { padding: "3px 8px", fontSize: "11.5px" },
-        title: "封存当前章并开启下一章画布（自动共享全书资产总库与前情承接）",
-        onClick: () => openContinueNextChapterModal(bkNode || sNode),
-      }, "＋ 续做新章"));
-    }
+    }, "剧集检阅"));
   }
 
   function findConnectedNode(fromId, targetType) {
