@@ -94,6 +94,7 @@ export async function renderArticle(root, ctx, params = {}) {
     activeFile: "",
     activeAsset: "",
     selectedDir: "",
+    treeFocus: "", // "" | "dir" | "file" — ensures only one node is visually highlighted (#453)
     editorActive: Boolean(params.docId || params.draftContent),
     dirty: false,
     title: "",
@@ -149,6 +150,7 @@ export async function renderArticle(root, ctx, params = {}) {
     state.docId = "";
     state.activeFile = "";
     state.activeAsset = "";
+    state.treeFocus = "";
     state.editorActive = true;
     state.title = String(params.draftTitle || "AI 策划草稿").trim();
     state.content = String(params.draftContent || "");
@@ -160,6 +162,9 @@ export async function renderArticle(root, ctx, params = {}) {
   if (!Array.isArray(state.recommendedStyleDetails)) state.recommendedStyleDetails = [];
   if (!state.viewMode || state.viewMode === "editor" || state.viewMode === "source" || state.viewMode === "edgeless" || state.viewMode === "board") state.viewMode = "live";
   if (state.rightDrawerTab === "obsidian") state.rightDrawerTab = "ai";
+  if (state.treeFocus !== "dir" && state.treeFocus !== "file") {
+    state.treeFocus = (state.activeFile || state.activeAsset) ? "file" : (state.selectedDir ? "dir" : "");
+  }
   if (!Array.isArray(state.openTabs)) state.openTabs = [];
   if (state.activeFile && !state.openTabs.includes(state.activeFile)) state.openTabs.push(state.activeFile);
   if (!Array.isArray(state.activeRuns)) {
@@ -1082,8 +1087,9 @@ export async function renderArticle(root, ctx, params = {}) {
   }, true);
 
   treeBox.addEventListener("click", (e) => {
-    if (e.target === treeBox && state.selectedDir) {
+    if (e.target === treeBox && (state.selectedDir || state.treeFocus === "dir")) {
       state.selectedDir = "";
+      state.treeFocus = "";
       renderSidebar();
       session.persist();
     }
@@ -2991,6 +2997,7 @@ export async function renderArticle(root, ctx, params = {}) {
         if (nextTab) {
           if (nextTab === state.activeFile) {
             state.viewMode = lastEditorViewMode || "live";
+            state.treeFocus = "file";
             renderAll();
             session.persist();
           } else {
@@ -2998,6 +3005,7 @@ export async function renderArticle(root, ctx, params = {}) {
           }
         } else {
           state.viewMode = lastEditorViewMode || "live";
+          state.treeFocus = state.activeFile ? "file" : "";
           if (!state.activeFile) state.editorActive = false;
           renderAll();
           session.persist();
@@ -3008,6 +3016,7 @@ export async function renderArticle(root, ctx, params = {}) {
           await openVaultFile(nextTab);
         } else {
           state.activeFile = "";
+          state.treeFocus = "";
           state.dirty = false;
           if (state.viewMode !== "graph") state.editorActive = false;
           renderAll();
@@ -3058,6 +3067,7 @@ export async function renderArticle(root, ctx, params = {}) {
           if (state.activeFile === relPath && (state.viewMode === "graph" || state.viewMode === "asset")) {
             state.viewMode = lastEditorViewMode || "live";
             state.graphFullscreen = false;
+            state.treeFocus = "file";
             renderFlow();
             renderStageMode();
             renderSidebar();
@@ -3066,6 +3076,10 @@ export async function renderArticle(root, ctx, params = {}) {
           }
           if (state.activeFile !== relPath) {
             openVaultFile(relPath);
+          } else if (state.treeFocus !== "file") {
+            state.treeFocus = "file";
+            renderSidebar();
+            session.persist();
           }
         },
         onMouseDown: (ev) => {
@@ -4928,6 +4942,7 @@ export async function renderArticle(root, ctx, params = {}) {
       state.activeFile = "";
       state.activeAsset = "";
       state.selectedDir = "";
+      state.treeFocus = "";
       state.docId = "";
       state.editorActive = false;
       state.dirty = false;
@@ -5433,6 +5448,7 @@ export async function renderArticle(root, ctx, params = {}) {
         }
         persistExpanded();
         state.selectedDir = created.path || fullRel;
+        state.treeFocus = "dir";
         await refreshVaultTree();
         session.persist();
         toast(`已新建文件夹 ${state.selectedDir}`);
@@ -5700,6 +5716,9 @@ export async function renderArticle(root, ctx, params = {}) {
             }
             if (state.selectedDir === node.path || String(state.selectedDir || "").startsWith(prefix)) {
               state.selectedDir = parentDirOf(node.path);
+              if (state.treeFocus === "dir") {
+                state.treeFocus = state.selectedDir ? "dir" : "";
+              }
             }
             Array.from(expandedDirs).forEach((p) => {
               if (p === node.path || p.startsWith(prefix)) expandedDirs.delete(p);
@@ -5892,6 +5911,7 @@ export async function renderArticle(root, ctx, params = {}) {
       assetMountedPath = "";
       state.activeAsset = res.path;
       state.selectedDir = parentDirOf(res.path);
+      state.treeFocus = "file";
       state.editorActive = true;
       state.viewMode = "asset";
       state.graphFullscreen = false;
@@ -5917,6 +5937,7 @@ export async function renderArticle(root, ctx, params = {}) {
       // Clicking the currently active dirty note in the tree should not discard local edits.
       state.viewMode = lastEditorViewMode || "live";
       state.graphFullscreen = false;
+      state.treeFocus = "file";
       renderStageMode();
       renderSidebar();
       session.persist();
@@ -5956,6 +5977,7 @@ export async function renderArticle(root, ctx, params = {}) {
         activeFile: res.path,
         activeAsset: "",
         selectedDir: parentDirOf(res.path),
+        treeFocus: "file",
         editorActive: true,
         dirty: false,
         title: meta.title || res.title || "",
@@ -6012,6 +6034,8 @@ export async function renderArticle(root, ctx, params = {}) {
       Object.assign(state, data, {
         docId: r.doc.id,
         activeFile: "",
+        activeAsset: "",
+        treeFocus: "file",
         editorActive: true,
         dirty: false,
         viewMode: lastEditorViewMode || "live",
@@ -6075,7 +6099,7 @@ export async function renderArticle(root, ctx, params = {}) {
     (nodes || []).forEach((node) => {
       if (node.kind === "dir") {
         const isOpen = Boolean(treeQuery) || expandedDirs.has(node.path);
-        const isSelected = Boolean(state.selectedDir && state.selectedDir === node.path);
+        const isSelected = state.treeFocus === "dir" && Boolean(state.selectedDir && state.selectedDir === node.path);
         const isDotNode = Boolean(node.hidden) || String(node.name || "").startsWith(".");
         const dirWrap = el("div", {
           class: "ic-vault-dir-wrap" + (isSelected ? " is-selected" : "") + (isDotNode ? " is-hidden-dot" : ""),
@@ -6090,6 +6114,7 @@ export async function renderArticle(root, ctx, params = {}) {
           style: { paddingLeft: `${6 + depth * 16}px` },
           onClick: () => {
             state.selectedDir = node.path;
+            state.treeFocus = "dir";
             if (expandedDirs.has(node.path)) expandedDirs.delete(node.path);
             else expandedDirs.add(node.path);
             persistExpanded();
@@ -6108,6 +6133,7 @@ export async function renderArticle(root, ctx, params = {}) {
           onClick: (e) => {
             e.stopPropagation();
             state.selectedDir = node.path;
+            state.treeFocus = "dir";
             renderSidebar();
             session.persist();
             openNewMarkdownModal(node.path);
@@ -6116,6 +6142,7 @@ export async function renderArticle(root, ctx, params = {}) {
         dirWrap.append(dirBtn, quickAddBtn);
         dirWrap.addEventListener("contextmenu", (e) => {
           state.selectedDir = node.path;
+          state.treeFocus = "dir";
           session.persist();
           renderSidebar();
           const freshWrap = Array.from(treeBox.querySelectorAll(".ic-vault-dir-wrap")).find(
@@ -6132,9 +6159,10 @@ export async function renderArticle(root, ctx, params = {}) {
 
       const nodeKind = node.kind || inferVaultFileKind(node.path);
       const isAsset = isVaultAssetKind(nodeKind);
-      const isActive = isAsset
+      const isFileMatch = isAsset
         ? Boolean(state.viewMode === "asset" && state.activeAsset === node.path)
         : Boolean(state.viewMode !== "asset" && state.activeFile && state.activeFile === node.path);
+      const isActive = state.treeFocus === "file" && isFileMatch;
       const extLabel = isAsset ? (node.ext || getFileExt(node.name) || "").toUpperCase() : "";
       const displayName = !isAsset
         ? node.name.replace(/\.(md|markdown)$/i, "")
@@ -6157,6 +6185,7 @@ export async function renderArticle(root, ctx, params = {}) {
               openVaultAsset(node.path);
             } else if (state.activeFile === node.path && state.viewMode === "asset") {
               state.viewMode = lastEditorViewMode || "live";
+              state.treeFocus = "file";
               renderFlow();
               renderStageMode();
               renderSidebar();
@@ -6213,7 +6242,7 @@ export async function renderArticle(root, ctx, params = {}) {
     newFolderBtn.title = `在${activeTargetLabel}新建文件夹`;
 
     clear(selectedDirBar);
-    if (state.selectedDir) {
+    if (state.treeFocus === "dir" && state.selectedDir) {
       selectedDirBar.classList.remove("hidden");
       selectedDirBar.append(
         el("span", { class: "ic-vault-selected-dir-ico", "aria-hidden": "true" }, makeIconSvg(ICONS.reveal, 13)),
@@ -6228,6 +6257,7 @@ export async function renderArticle(root, ctx, params = {}) {
           "aria-label": "取消选中文件夹，切回根目录",
           onClick: () => {
             state.selectedDir = "";
+            state.treeFocus = "";
             renderSidebar();
             session.persist();
           },
@@ -6270,7 +6300,7 @@ export async function renderArticle(root, ctx, params = {}) {
       legacyDraftsWrap.classList.remove("hidden");
       const listEl = el("div", { class: "ic-vault-legacy-list" });
       drafts.forEach((d) => {
-        const active = !state.activeFile && state.docId === d.id;
+        const active = state.treeFocus === "file" && !state.activeFile && state.docId === d.id;
         listEl.appendChild(el("button", {
           type: "button",
           class: "ic-vault-row ic-vault-file" + (active ? " is-active" : ""),
@@ -6293,6 +6323,7 @@ export async function renderArticle(root, ctx, params = {}) {
     state.docId = "";
     state.activeFile = "";
     state.activeAsset = "";
+    state.treeFocus = "";
     state.editorActive = true;
     state.title = "";
     state.content = "";
