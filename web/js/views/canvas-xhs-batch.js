@@ -490,7 +490,7 @@ export function createXhsBatchController({
     const fallbackStyle = runnerNode._fallbackStyle || (runnerNode._fallbackStyle = randomFreeStyleCode(catalog?.styles));
     // Runner's own style1/layout/ratio is the single source of truth; upstream parameters act only as optional extras.
     return {
-      modelRef: runnerNode.modelRef || state.modelRef || "",
+      modelRef: state.modelRef || runnerNode.modelRef || "",
       resolution: runnerNode.resolution || "1k",
       style1: String(runnerNode.style1 || "").trim() || upStyle1 || personaNode?.defaultStyle || runnerNode.stylePool?.[0] || fallbackStyle,
       style2: upStyle2,
@@ -722,7 +722,7 @@ export function createXhsBatchController({
       narrativePov: sNode?.narrativePov || bNode?.narrativePov || "first_person",
       adaptStyle: sNode?.adaptStyle || "viral_hook",
       direction: String(sNode?.direction || "").trim(),
-      analyzeModelRef: String(sNode?.analyzeModelRef || runnerNode.copyModelRef || state.assistantModelRef || readModelPref("canvas", "text") || modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "").trim(),
+      analyzeModelRef: String(state.assistantModelRef || sNode?.analyzeModelRef || runnerNode.copyModelRef || readModelPref("canvas", "text") || modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "").trim(),
       autoCoreCharacterRefs: Boolean(overrides.autoCoreCharacterRefs ?? runnerNode.autoCoreCharacterRefs),
       assetImageModelRef: String(bNode?.imageModelRef || "").trim(),
       assetResolution: String(bNode?.resolution || runnerNode.resolution || "1k").trim(),
@@ -814,7 +814,7 @@ export function createXhsBatchController({
             platform: cNode?.platform || runnerNode.platform || "xiaohongshu",
             tone: cNode?.tone || runnerNode.tone || "悬念沉浸",
             requirement: cNode?.requirement || runnerNode.copyRequirement || "",
-            modelRef: cNode?.modelRef || runnerNode.copyModelRef || state.assistantModelRef || readModelPref("canvas", "text") || modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "",
+            modelRef: state.assistantModelRef || cNode?.modelRef || runnerNode.copyModelRef || readModelPref("canvas", "text") || modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "",
             skillIds: Array.isArray(cNode?.skillIds) && cNode.skillIds.length ? cNode.skillIds : (runnerNode.skillIds || []),
           },
           items,
@@ -865,7 +865,7 @@ export function createXhsBatchController({
           platform: cNode?.platform || runnerNode.platform || "xiaohongshu",
           tone: cNode?.tone || runnerNode.tone || persona.tone || "干货种草",
           requirement: cNode?.requirement || runnerNode.copyRequirement || "",
-          modelRef: cNode?.modelRef || runnerNode.copyModelRef || state.assistantModelRef || readModelPref("canvas", "text") || modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "",
+          modelRef: state.assistantModelRef || cNode?.modelRef || runnerNode.copyModelRef || readModelPref("canvas", "text") || modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "",
           skillIds: Array.isArray(cNode?.skillIds) && cNode.skillIds.length ? cNode.skillIds : (runnerNode.skillIds || []),
         },
         items,
@@ -1312,7 +1312,7 @@ export function createXhsBatchController({
         defaultImageCount: clampInt(node.defaultImageCount, 1, 12, 6),
         direction: node.direction || "",
         avoidTopics: append ? (node.items || []).map((it) => it.topic).filter(Boolean) : [],
-        modelRef: node.modelRef || state.assistantModelRef || readModelPref("canvas", "text") || modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "",
+        modelRef: state.assistantModelRef || node.modelRef || readModelPref("canvas", "text") || modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "",
       });
       const incoming = Array.isArray(res?.items) ? res.items : [];
       if (!incoming.length) {
@@ -2466,15 +2466,6 @@ export function createXhsBatchController({
     );
     errSel.addEventListener("change", () => { node.onError = errSel.value; recordEdit(false); });
 
-    const mSel = buildGroupedModelSelect(modRes, node.modelRef || state.modelRef || readModelPref("canvas", "image") || "");
-    mSel.style.maxWidth = "100%";
-    mSel.addEventListener("change", () => {
-      node.modelRef = mSel.value;
-      state.modelRef = mSel.value;
-      writeModelPref("canvas", "image", mSel.value);
-      recordEdit(true);
-    });
-
     const resRow = el("div", { class: "row", style: { gap: "4px", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap" } },
       el("div", { class: "row", style: { gap: "4px" } },
         ...["1k", "2k", "4k"].map((rv) => el("button", {
@@ -2636,7 +2627,6 @@ export function createXhsBatchController({
         gatePanel
       ),
       el("div", { class: "row", style: { gap: "6px", alignItems: "center" } }, errSel),
-      el("label", { class: "pc-xhs-field" }, el("span", null, "生图模型与清晰度"), mSel),
       resRow,
       progressEl,
       actions

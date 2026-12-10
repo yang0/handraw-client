@@ -232,6 +232,7 @@ const PC_ICON_PATHS = {
   check: '<path d="m4.5 10.2 3.5 3.6 7.5-7.6"/>',
   close: '<path d="m5.5 5.5 9 9M14.5 5.5l-9 9"/>',
   save: '<path d="M4.5 3.5h8.6l3.4 3.4v8.6a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1v-11a1 1 0 0 1 1-1z"/><path d="M6.8 3.5v4.2h5.8V3.5"/><path d="M6.5 16.5v-5h7v5"/>',
+  image: '<rect x="3.2" y="4" width="13.6" height="12" rx="2"/><circle cx="7.4" cy="8.2" r="1.2"/><path d="m4.5 14.5 3.6-3.6 2.6 2.5 2.1-2.1 2.7 3.2"/>',
 };
 
 function pcIcon(name, size = 14) {
@@ -1251,7 +1252,18 @@ export async function renderCanvas(host, ctx, params = {}) {
     state.activeBatchId = batchNode?.batchId || "";
     state.ownedRunIds = new Set((state.graph.nodes || []).filter((n) => n.type === "output" && n.runId).map((n) => n.runId));
     if (!batchNode && state.activePanel === "batch") state.activePanel = "";
+    const loadedImgModel = (state.graph.nodes || [])
+      .map((n) => (n.type === "output" || n.type === "batch_runner" || n.type === "novel_director") ? String(n.modelRef || "").trim() : "")
+      .find(Boolean);
+    const loadedTextModel = (state.graph.nodes || [])
+      .map((n) => (n.type === "novel_source" || n.type === "copy" || n.type === "topics")
+        ? String(n.modelRef || "").trim()
+        : ((n.type === "novel_director" || n.type === "batch_runner") ? String(n.copyModelRef || "").trim() : ""))
+      .find(Boolean);
+    if (loadedImgModel) state.modelRef = loadedImgModel;
+    if (loadedTextModel) state.assistantModelRef = loadedTextModel;
     syncScopedCanvasRuns();
+    if (typeof syncBottomDockModels === "function") syncBottomDockModels();
   }
 
   function hydrateLoadedCanvasRuntime() {
@@ -2383,7 +2395,7 @@ export async function renderCanvas(host, ctx, params = {}) {
   const runAllLabelEl = el("span", null, "运行生成");
   const runAllBtn = el("button", {
     type: "button",
-    class: "btn btn-sm btn-primary pc-run-btn",
+    class: "btn btn-sm btn-primary pc-run-btn pc-dock-run-btn",
     onClick: () => runAllOutputs(),
   }, pcIcon("play", 13), runAllLabelEl);
 
@@ -2455,8 +2467,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     ),
     el("div", { class: "pc-header-right" },
       assistantBtn,
-      resultsBtn,
-      runAllBtn
+      resultsBtn
     )
   );
 
@@ -2562,13 +2573,85 @@ export async function renderCanvas(host, ctx, params = {}) {
     onClick: autoLayoutNodes,
   }, pcIcon("layout", 15));
 
-  const bottomDock = el("div", { class: "pc-bottom-dock", role: "toolbar", "aria-label": "画布编辑工具" },
+  function applyCanvasTextModel(val) {
+    const clean = String(val || "").trim();
+    state.assistantModelRef = clean;
+    writeModelPref("canvas", "text", clean);
+    (state.graph?.nodes || []).forEach((n) => {
+      if (n.type === "copy" || n.type === "topics" || n.type === "novel_source") {
+        n.modelRef = clean;
+      } else if (n.type === "batch_runner" || n.type === "novel_director") {
+        n.copyModelRef = clean;
+      }
+    });
+    recordEdit(false);
+  }
+
+  function applyCanvasImageModel(val) {
+    const clean = String(val || "").trim();
+    state.modelRef = clean;
+    writeModelPref("canvas", "image", clean);
+    (state.graph?.nodes || []).forEach((n) => {
+      if (n.type === "output" || n.type === "batch_runner" || n.type === "novel_director") {
+        n.modelRef = clean;
+      } else if (n.type === "novel_bible") {
+        n.imageModelRef = "";
+      }
+    });
+    recordEdit(true);
+  }
+
+  const initDockTextModel = state.assistantModelRef || readModelPref("canvas", "text") || modRes.sceneModels?.canvas || modRes.defaultTextModel || "";
+  const dockTextPicker = createTextModelPicker(
+    modRes,
+    initDockTextModel,
+    "canvas",
+    (val) => applyCanvasTextModel(val),
+    { className: "pc-dock-text-trigger", ariaLabel: "选择多模态/文字模型" }
+  );
+  const dockTextModelWrap = el("div", {
+    class: "pc-dock-model-pill pc-dock-text-pill",
+    title: "多模态 / 文字模型（用于拆解、分镜、文案与助手）",
+  },
+    el("span", { class: "pc-dock-model-tag" }, "多模态"),
+    dockTextPicker.el
+  );
+
+  const initDockImgModel = state.modelRef || readModelPref("canvas", "image") || modRes.defaultModel || "";
+  const dockImgSelect = buildGroupedModelSelect(modRes, initDockImgModel);
+  dockImgSelect.className = "pc-dock-img-select";
+  dockImgSelect.setAttribute("aria-label", "选择生图模型");
+  dockImgSelect.addEventListener("change", () => applyCanvasImageModel(dockImgSelect.value));
+  const dockImgModelWrap = el("label", {
+    class: "pc-dock-model-pill pc-dock-img-pill",
+    title: "生图模型（用于画布所有出图与角色定妆）",
+  },
+    pcIcon("image", 13),
+    dockImgSelect
+  );
+
+  function syncBottomDockModels() {
+    const curText = state.assistantModelRef || readModelPref("canvas", "text") || modRes.sceneModels?.canvas || modRes.defaultTextModel || "";
+    if (curText && typeof dockTextPicker.setValue === "function") {
+      dockTextPicker.setValue(curText);
+    }
+    const curImg = state.modelRef || readModelPref("canvas", "image") || modRes.defaultModel || "";
+    if (curImg && dockImgSelect.value !== curImg) {
+      const hasOpt = Array.from(dockImgSelect.options || []).some((o) => o.value === curImg);
+      if (hasOpt) dockImgSelect.value = curImg;
+    }
+  }
+
+  const bottomDock = el("div", { class: "pc-bottom-dock", role: "toolbar", "aria-label": "画布工具与模型" },
     dockAddWrap,
     el("span", { class: "pc-dock-sep", "aria-hidden": "true" }),
     undoBtn,
     redoBtn,
+    autoLayoutBtn,
     el("span", { class: "pc-dock-sep", "aria-hidden": "true" }),
-    autoLayoutBtn
+    el("div", { class: "pc-dock-models" }, dockTextModelWrap, dockImgModelWrap),
+    el("span", { class: "pc-dock-sep", "aria-hidden": "true" }),
+    runAllBtn
   );
 
   const zoomOutBtn = el("button", {
@@ -4654,15 +4737,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     } else if (node.type === "combine") {
       body.appendChild(buildMatchingBlock(node));
     } else if (node.type === "output") {
-      const effModel = node.modelRef || state.modelRef || readModelPref("canvas", "image");
-      const mSel = buildGroupedModelSelect(modRes, effModel);
-      mSel.style.maxWidth = "100%";
-      mSel.addEventListener("change", () => {
-        node.modelRef = mSel.value;
-        state.modelRef = mSel.value;
-        writeModelPref("canvas", "image", mSel.value);
-        recordEdit(true);
-      });
+      const effModel = state.modelRef || node.modelRef || readModelPref("canvas", "image");
       const repIn = el("input", { class: "input", type: "number", min: "1", max: "200", value: String(node.repeat ?? 1), style: { width: "70px" } });
       repIn.addEventListener("input", () => { node.repeat = Math.max(1, Math.min(200, Number(repIn.value) || 1)); updateStatusAndSummaries(); recordEdit(false); });
       const curRes = RESOLUTIONS.includes(node.resolution) ? node.resolution : "1k";
@@ -4679,11 +4754,10 @@ export async function renderCanvas(host, ctx, params = {}) {
         ? el("div", {
             class: "badge badge-warn",
             style: { whiteSpace: "normal", lineHeight: "1.45", fontSize: "11px" },
-          }, "⚠ 当前自有模型未标记支持参考图，若该接口不支持 /images/edits 多图上传，参考图可能不生效（可改用官网模型或在设置确认）")
+          }, "⚠ 当前底部生图模型未标记支持参考图，若该接口不支持 /images/edits 多图上传，参考图可能不生效（可在底部切换官网模型或在设置确认）")
         : null;
 
       body.append(...[
-        el("div", { class: "row", style: { gap: "6px" } }, el("span", { class: "muted", style: { flexShrink: "0" } }, "模型"), mSel),
         el("div", { class: "row", style: { gap: "10px", justifyContent: "space-between", flexWrap: "wrap" } },
           el("div", { class: "row", style: { gap: "6px" } }, el("span", { class: "muted" }, "分辨率"), resPills),
           el("div", { class: "row", style: { gap: "5px" } }, el("span", { class: "muted" }, "张数"), repIn)
@@ -4794,20 +4868,6 @@ export async function renderCanvas(host, ctx, params = {}) {
         }, tn))
       );
 
-      const textPicker = createTextModelPicker(
-        modRes,
-        node.modelRef || state.assistantModelRef || readModelPref("canvas", "text") || modRes.sceneModels?.canvas || modRes.defaultTextModel || "",
-        "canvas",
-        (val) => {
-          node.modelRef = val;
-          state.assistantModelRef = val;
-          writeModelPref("canvas", "text", val);
-          recordEdit(false);
-        }
-      );
-      textPicker.el.style.flex = "1";
-      textPicker.el.style.minWidth = "0";
-
       const skillCount = Array.isArray(node.skillIds) ? node.skillIds.length : 0;
       const skillBtn = el("button", {
         type: "button",
@@ -4838,19 +4898,19 @@ export async function renderCanvas(host, ctx, params = {}) {
       body.append(
         platPills,
         tonePills,
-        el("div", { class: "row", style: { gap: "6px", alignItems: "center" } }, textPicker.el, skillBtn),
         reqIn,
         el("div", {
           class: "badge" + (copyExp.error ? " badge-warn" : " badge-accent"),
           dataset: { copySummary: node.id },
         }, copyExp.error || `已接入 ${copyExp.count} 页分镜主题 · 将同步生成标题、正文与标签`),
-        el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
+        el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", alignItems: "center" } },
           el("button", {
             type: "button",
             class: "btn btn-sm btn-primary",
             disabled: isBusy,
             onClick: () => runCopyNode(node),
-          }, isBusy ? "⏳ 正在撰写文案…" : (node.result ? "↻ 重新生成文案" : "✨ 生成文案"))
+          }, isBusy ? "⏳ 正在撰写文案…" : (node.result ? "↻ 重新生成文案" : "✨ 生成文案")),
+          skillBtn
         )
       );
 
@@ -5581,7 +5641,7 @@ export async function renderCanvas(host, ctx, params = {}) {
         drawerBody.appendChild(el("p", { class: "badge badge-warn" }, exp.error || "暂无待生成组合"));
         return;
       }
-      const effModel = out?.modelRef || state.modelRef;
+      const effModel = state.modelRef || out?.modelRef;
       const effRes = RESOLUTIONS.includes(out?.resolution) ? out.resolution : "1k";
       if (!state.selectedOrdinals.size || state.selectedOrdinals.size > exp.items.length) {
         state.selectedOrdinals = new Set(exp.items.map((_, i) => i));
@@ -6373,7 +6433,7 @@ export async function renderCanvas(host, ctx, params = {}) {
         tone: copyNode.tone || "干货种草",
         title: effectiveCopyTitle,
         requirement: copyNode.requirement || "",
-        modelRef: copyNode.modelRef || state.assistantModelRef || readModelPref("canvas", "text") || modRes.sceneModels?.canvas || modRes.defaultTextModel || "",
+        modelRef: state.assistantModelRef || copyNode.modelRef || readModelPref("canvas", "text") || modRes.sceneModels?.canvas || modRes.defaultTextModel || "",
         skillIds: Array.isArray(copyNode.skillIds) ? copyNode.skillIds : [],
         items: exp.items,
       });
@@ -6472,7 +6532,7 @@ export async function renderCanvas(host, ctx, params = {}) {
   async function runItems(items, confirmed, outNode = null, batchConfirmed = false) {
     if (!items.length) return;
     const targetOut = outNode || primaryOutputNode();
-    const effModel = targetOut?.modelRef || state.modelRef;
+    const effModel = state.modelRef || targetOut?.modelRef;
     const effRes = RESOLUTIONS.includes(targetOut?.resolution) ? targetOut.resolution : "1k";
     if (!confirmed && !batchConfirmed) {
       const uniqueItems = dedupeCanvasGenerateItems(items);

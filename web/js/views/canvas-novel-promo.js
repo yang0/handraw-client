@@ -6234,19 +6234,6 @@ export function createNovelPromoController({
       if (textPreviewTa.scrollHeight > textPreviewTa.clientHeight + 2) e.stopPropagation();
     }, { passive: true });
 
-    const analyzeModelPicker = createTextModelPicker(
-      modRes,
-      node.modelRef || state.assistantModelRef || readModelPref("canvas", "text") || modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "",
-      "canvas",
-      (val) => {
-        node.modelRef = val;
-        state.assistantModelRef = val;
-        writeModelPref("canvas", "text", val);
-        recordEdit(false);
-      }
-    );
-    analyzeModelPicker.el.style.width = "100%";
-
     // Split count: AI Recommended vs Custom N vs Single (#318)
     const splitVal = getSplitSelectValue(node);
     const splitSel = el("select", { class: "select select-sm", style: { flex: "1" } },
@@ -6336,7 +6323,7 @@ export function createNovelPromoController({
       class: "btn btn-sm btn-primary",
       style: { flex: "1" },
       disabled: isAnalyzing,
-      onClick: () => { void runNovelAnalyze(node, { modelRefOverride: analyzeModelPicker.value || "" }); },
+      onClick: () => { void runNovelAnalyze(node, { modelRefOverride: state.assistantModelRef || node.modelRef || "" }); },
     }, isAnalyzing ? "✨ 正在拆解…" : "✨ AI 拆解设定与分集");
 
     const expandStudioBtn = el("button", {
@@ -6438,10 +6425,6 @@ export function createNovelPromoController({
       ),
       povSel,
       adaptStyleSel,
-      el("div", { class: "pc-xhs-field" },
-        el("span", null, "🤖 拆解文字模型（选厂商 / 渠道）"),
-        analyzeModelPicker.el
-      ),
       incLabel
     );
 
@@ -6861,7 +6844,7 @@ export function createNovelPromoController({
   function resolveEffectiveAssetVisual(bibleNode, kind, item) {
     const dirNode = findConnectedNode(bibleNode.id, "novel_director");
     const meta = KIND_META[kind] || KIND_META.character;
-    const modelRef = bibleNode.imageModelRef || dirNode?.modelRef || state.modelRef || modRes?.defaultModel || "site:gpt-image-2.6";
+    const modelRef = state.modelRef || bibleNode.imageModelRef || dirNode?.modelRef || modRes?.defaultModel || "site:gpt-image-2.6";
     const style = resolveCanonicalNovelStyle(bibleNode, dirNode);
     const resolution = bibleNode.resolution || dirNode?.resolution || "1k";
     const layout = String(item?.layout || meta.defLayout || "").trim();
@@ -9407,7 +9390,7 @@ export function createNovelPromoController({
     const bibleStyleChip = xhsBatch.renderStyleChip(canonicalStyle || "未选画风", {
       size: "md",
       reason: "定妆基准图与下游正片分镜共用统一画风 · 点击更换",
-      modelRef: node.imageModelRef || dirNodeForBible?.modelRef || state.modelRef || "",
+      modelRef: state.modelRef || node.imageModelRef || dirNodeForBible?.modelRef || "",
       onClick: () => {
         openResourceDialog({
           title: "选择统一画风（定妆基准图与正片分镜共用）",
@@ -9420,16 +9403,6 @@ export function createNovelPromoController({
           },
         });
       },
-    });
-
-    const assetImgModelSel = buildVendorImageModelSelect(modRes, node.imageModelRef || "", {
-      allowFollow: true,
-      followLabel: "🔗 跟随右侧导演台生图模型（默认）",
-    });
-    assetImgModelSel.addEventListener("change", () => {
-      node.imageModelRef = assetImgModelSel.value;
-      if (assetImgModelSel.value) writeModelPref("canvas", "image", assetImgModelSel.value);
-      recordEdit(false);
     });
 
     const chars = node.characters || [];
@@ -9848,21 +9821,16 @@ export function createNovelPromoController({
     const bibleAdvSummary = [
       nodePid ? `全书 ${nodeVaultTotal} 项` : "本章设定",
       node.eraSpec ? "已设年代" : "",
-      node.imageModelRef ? "独立生图模型" : "跟随导演台模型",
     ].filter(Boolean).join(" · ");
     const bibleAdvDrawer = buildNodeAdvancedDrawer(
       node.id,
-      "⚙️ 设定集 · 世界观 · 模型",
+      "⚙️ 设定集与世界观",
       bibleAdvSummary,
       () => { if (typeof drawEdges === "function") drawEdges(); },
       el("div", { class: "row", style: { gap: "6px", alignItems: "center" } }, presetSel, saveBibleBtn, delBibleBtn),
       vaultHintRow,
       eraNodeIn,
-      worldIn,
-      el("label", { class: "pc-xhs-field" },
-        el("span", null, "🎨 定妆生图模型（选厂商 / 模型）"),
-        assetImgModelSel
-      )
+      worldIn
     );
 
     const isApCasting = Boolean(
@@ -10039,29 +10007,6 @@ export function createNovelPromoController({
       recordEdit(false);
     });
 
-    // Explicit Storyboard/Copy Text Vendor+Model Picker AND Image Vendor+Model Picker (#312)
-    const planTextPicker = createTextModelPicker(
-      modRes,
-      node.copyModelRef || state.assistantModelRef || readModelPref("canvas", "text") || modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "",
-      "canvas",
-      (val) => {
-        node.copyModelRef = val;
-        state.assistantModelRef = val;
-        writeModelPref("canvas", "text", val);
-        recordEdit(false);
-      }
-    );
-    planTextPicker.el.style.width = "100%";
-
-    const mSel = buildVendorImageModelSelect(modRes, node.modelRef || state.modelRef || readModelPref("canvas", "image") || "");
-    mSel.disabled = Boolean(isRunning);
-    mSel.addEventListener("change", () => {
-      node.modelRef = mSel.value;
-      state.modelRef = mSel.value;
-      writeModelPref("canvas", "image", mSel.value);
-      recordEdit(true);
-    });
-
     const gateSel = el("select", { class: "select select-sm", disabled: isRunning },
       ...NOVEL_GATE_OPTIONS.map(([v, l]) => el("option", { value: v, selected: (node.gateMode || "plan_first") === v }, l))
     );
@@ -10176,14 +10121,6 @@ export function createNovelPromoController({
         resSel
       ),
       el("label", { class: "pc-xhs-field" }, el("span", null, "导演审核节奏"), gateSel),
-      el("div", { class: "pc-xhs-field" },
-        el("span", null, "🧠 分镜与文案模型（选文字厂商 / 渠道）"),
-        planTextPicker.el
-      ),
-      el("label", { class: "pc-xhs-field" },
-        el("span", null, "🎨 推文生图模型（选生图厂商 / 模型）"),
-        mSel
-      ),
       el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
         autopilotBtn,
         node.batchId ? el("button", {
@@ -10349,8 +10286,8 @@ export function createNovelPromoController({
       narrativePov: sNode?.narrativePov || bNode?.narrativePov || "first_person",
       adaptStyle: sNode?.adaptStyle || "viral_hook",
       direction: sNode?.direction || "",
-      analyzeModelRef: sNode?.modelRef || state.assistantModelRef || readModelPref("canvas", "text") || modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "",
-      imageModelRef: dNode?.modelRef || bNode?.imageModelRef || state.modelRef || readModelPref("canvas", "image") || modRes?.defaultModel || "",
+      analyzeModelRef: state.assistantModelRef || sNode?.modelRef || readModelPref("canvas", "text") || modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "",
+      imageModelRef: state.modelRef || dNode?.modelRef || bNode?.imageModelRef || readModelPref("canvas", "image") || modRes?.defaultModel || "",
       resolution: dNode?.resolution || bNode?.resolution || "1k",
       autoCharacterRefs: Boolean(autoCharacterRefs),
       autoDesignVoices: Boolean(autoDesignVoices),
