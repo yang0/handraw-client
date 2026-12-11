@@ -259,7 +259,7 @@ export async function renderAtlas(root, ctx, params = {}) {
   async function drawContent() {
     clear(stage);
     try {
-      if (state.tab === "styles") await drawStyles(stage, summary.groups || [], ctx);
+      if (state.tab === "styles") await drawStyles(stage, summary.groups || [], ctx, summary.counts?.styles || 0);
       else if (state.tab === "layouts") await drawLayouts(stage, ctx);
       else if (state.tab === "colors") await drawColors(stage, ctx);
       else if (state.tab === "tones") await drawTones(stage, ctx);
@@ -282,7 +282,7 @@ export async function renderAtlas(root, ctx, params = {}) {
   if (params.openStyle) openStyleDetail(params.openStyle, ctx, () => renderAtlas(root, ctx));
 }
 
-async function drawStyles(stage, groups, ctx) {
+async function drawStyles(stage, groups, ctx, totalStylesCount = 0) {
   const mineOnly = state.group === MINE;
   const [res, mineRes, styleRanking] = await Promise.all([
     mineOnly ? Promise.resolve({ items: [] })
@@ -312,8 +312,15 @@ async function drawStyles(stage, groups, ctx) {
     "aria-pressed": String(state.group === key),
     onClick: () => { state.group = key; drawStylesWrap(); },
   }, el("span", null, label), el("span", { class: "muted" }, String(count)));
+  const fallbackAllCount = Math.max(
+    0,
+    groups.filter((g) => g.code !== "MY" && g.code !== "EXCLUSIVE").reduce((total, g) => total + g.count, 0)
+      + mineAll.length
+      - minePublishedCodes.size
+  );
+  const allStylesCount = Number(totalStylesCount) > 0 ? Number(totalStylesCount) : fallbackAllCount;
   const groupNav = el("div", { class: "atlas-groups" },
-    groupBtn("", "全部流派", groups.filter((g) => g.code !== "MY" && g.code !== "EXCLUSIVE").reduce((total, g) => total + g.count, 0) + mineAll.length),
+    groupBtn("", "全部流派", allStylesCount),
     groupBtn(MINE, "我的画风", mineAll.length, " group-mine")
   );
   groups.filter((g) => g.code !== "MY").forEach((g) => {
@@ -322,7 +329,7 @@ async function drawStyles(stage, groups, ctx) {
 
   function drawStylesWrap() {
     clear(stage);
-    drawStyles(stage, groups, ctx);
+    drawStyles(stage, groups, ctx, totalStylesCount);
   }
 
   const grid = masonry();

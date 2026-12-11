@@ -54,7 +54,9 @@ type Style struct {
 	// PersonalResourceID links an owner's community item to the personal
 	// resource it was published from (owner-only, #170).
 	PersonalResourceID string `json:"personalResourceId,omitempty"`
-	SiteModelOnly      bool   `json:"siteModelOnly,omitempty"`
+	// CommunityCode links an owner's local copy to its published community code (#476).
+	CommunityCode string `json:"communityCode,omitempty"`
+	SiteModelOnly bool   `json:"siteModelOnly,omitempty"`
 }
 
 type Layout struct {
@@ -81,7 +83,9 @@ type Layout struct {
 	// PersonalResourceID links an owner's community item to the personal
 	// resource it was published from (owner-only, #170).
 	PersonalResourceID string `json:"personalResourceId,omitempty"`
-	SiteModelOnly      bool   `json:"siteModelOnly,omitempty"`
+	// CommunityCode links an owner's local copy to its published community code (#476).
+	CommunityCode string `json:"communityCode,omitempty"`
+	SiteModelOnly bool   `json:"siteModelOnly,omitempty"`
 }
 
 type Color struct {

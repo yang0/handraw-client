@@ -449,11 +449,20 @@ export function openResourceDialog(title, items, selected, onSelect, opts = {}) 
   let activeCat = "";
   let currentVisible = items.slice();
   const catCounts = new Map();
-  const searchIndex = items.map((item) => {
-    const c = resourceCategory(item);
-    if (c) catCounts.set(c, (catCounts.get(c) || 0) + 1);
-    return `${resourceId(item)} ${resourceName(item)} ${item.traits || ""} ${item.prompt_zh || ""} ${c}`.toLowerCase();
+  const itemCatList = items.map((item) => {
+    const primary = resourceCategory(item);
+    const cats = primary ? [primary] : [];
+    if (item?.communityCode && primary !== CATEGORY_LABELS.community) {
+      cats.push(CATEGORY_LABELS.community);
+    }
+    for (const c of cats) {
+      catCounts.set(c, (catCounts.get(c) || 0) + 1);
+    }
+    return cats;
   });
+  const searchIndex = items.map((item, idx) =>
+    `${resourceId(item)} ${item.communityCode || ""} ${resourceName(item)} ${item.traits || ""} ${item.prompt_zh || ""} ${itemCatList[idx].join(" ")}`.toLowerCase()
+  );
 
   let closeCurrent = closeModal;
   let batchObserver = null;
@@ -557,7 +566,7 @@ export function openResourceDialog(title, items, selected, onSelect, opts = {}) 
     const visible = [];
     for (let i = 0; i < items.length; i++) {
       const x = items[i];
-      if (activeCat && resourceCategory(x) !== activeCat) continue;
+      if (activeCat && !itemCatList[i].includes(activeCat)) continue;
       if (q && !searchIndex[i].includes(q)) continue;
       visible.push(x);
     }
@@ -1582,7 +1591,7 @@ export function createInlineResourceBrowser(opts = {}) {
     const visible = [];
     for (let i = 0; i < items.length; i++) {
       const x = items[i];
-      if (activeCat && resourceCategory(x) !== activeCat) continue;
+      if (activeCat && !itemCatList[i].includes(activeCat)) continue;
       if (q && !searchIndex[i].includes(q)) continue;
       visible.push(x);
     }

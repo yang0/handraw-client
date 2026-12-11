@@ -82,6 +82,60 @@ func TestOwnPublishedResourcesAreNotDuplicated(t *testing.T) {
 		if st.Number == "CS-001" && (st.Traits != "" || !st.PromptHidden) {
 			t.Fatalf("other user's community style must stay hidden: %+v", st)
 		}
+		if st.Number == "MY-S-001" && st.CommunityCode != "USR-S100" {
+			t.Fatalf("expected MY-S-001 communityCode=USR-S100, got %q", st.CommunityCode)
+		}
+		if st.Number == "MY-S-002" && st.CommunityCode != "USR-S200" {
+			t.Fatalf("expected MY-S-002 communityCode=USR-S200, got %q", st.CommunityCode)
+		}
+	}
+
+	// #476: summary USR count includes all community styles (including user's own published ones),
+	// while counts.styles does NOT double-count local copies.
+	var summary struct {
+		Groups []resources.Group `json:"groups"`
+		Counts map[string]int    `json:"counts"`
+	}
+	rr = doReq(t, h, srv.Token, http.MethodGet, "/api/resources/summary", nil)
+	if err := json.Unmarshal(rr.Body.Bytes(), &summary); err != nil {
+		t.Fatalf("summary: %v %s", err, rr.Body.String())
+	}
+	usrCount := -1
+	for _, g := range summary.Groups {
+		if strings.EqualFold(g.Code, "USR") {
+			usrCount = g.Count
+		}
+	}
+	if usrCount != 3 {
+		t.Fatalf("expected USR community group count=3 (2 own + 1 other), got %d (groups=%+v)", usrCount, summary.Groups)
+	}
+	if summary.Counts["styles"] != len(styles.Items) {
+		t.Fatalf("expected deduplicated summary counts.styles=%d, got %d", len(styles.Items), summary.Counts["styles"])
+	}
+
+	// #476: explicitly browsing group=USR returns all 3 community styles, with full owner access on own items.
+	var usrStyles struct {
+		Items []resources.Style `json:"items"`
+	}
+	rr = doReq(t, h, srv.Token, http.MethodGet, "/api/resources/styles?group=USR", nil)
+	if err := json.Unmarshal(rr.Body.Bytes(), &usrStyles); err != nil {
+		t.Fatalf("usr styles: %v %s", err, rr.Body.String())
+	}
+	usrByCode := map[string]resources.Style{}
+	for _, st := range usrStyles.Items {
+		usrByCode[strings.ToUpper(st.Number)] = st
+	}
+	if len(usrByCode) != 3 {
+		t.Fatalf("expected 3 styles in group=USR, got %d: %+v", len(usrByCode), usrStyles.Items)
+	}
+	for _, code := range []string{"USR-S100", "USR-S200"} {
+		st, ok := usrByCode[code]
+		if !ok || !st.IsMine || !st.Unlocked || st.PromptHidden || st.SiteModelOnly || st.Traits == "" {
+			t.Fatalf("own community style %s in group=USR must be unlocked with local traits: %+v", code, st)
+		}
+	}
+	if cs := usrByCode["CS-001"]; cs.Traits != "" || !cs.PromptHidden {
+		t.Fatalf("other user's community style in group=USR must stay hidden: %+v", cs)
 	}
 
 	var layouts struct {
@@ -94,9 +148,23 @@ func TestOwnPublishedResourcesAreNotDuplicated(t *testing.T) {
 	lc := map[string]int{}
 	for _, l := range layouts.Items {
 		lc[strings.ToUpper(l.ID)]++
+		if l.ID == "MY-L-001" && l.CommunityCode != "USR-L100" {
+			t.Fatalf("expected MY-L-001 communityCode=USR-L100, got %q", l.CommunityCode)
+		}
 	}
 	if lc["USR-L100"] != 0 || lc["MY-L-001"] != 1 {
 		t.Fatalf("own community layout must be listed once as local copy: %v", lc)
+	}
+
+	var commLayouts struct {
+		Items []resources.Layout `json:"items"`
+	}
+	rr = doReq(t, h, srv.Token, http.MethodGet, "/api/resources/layouts?category=community", nil)
+	if err := json.Unmarshal(rr.Body.Bytes(), &commLayouts); err != nil {
+		t.Fatalf("community layouts: %v %s", err, rr.Body.String())
+	}
+	if len(commLayouts.Items) != 1 || commLayouts.Items[0].ID != "USR-L100" || commLayouts.Items[0].PromptHidden || commLayouts.Items[0].PromptZh == "" {
+		t.Fatalf("expected USR-L100 unlocked with local prompt in category=community, got %+v", commLayouts.Items)
 	}
 
 	// Opening an own community code shows the owner's prompts.

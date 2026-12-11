@@ -190,13 +190,17 @@ func (s *Server) resSummary(w http.ResponseWriter, r *http.Request) (any, error)
 		if code == "" || seenRemote[code] {
 			continue
 		}
+		isOwnLocal := false
 		if local, ok := own.lookup("style", st.Number); ok {
 			if _, has := p.Style(local); has {
-				continue
+				isOwnLocal = true
 			}
 		}
 		seenRemote[code] = true
 		if st.Source == "exclusive" {
+			if isOwnLocal {
+				continue
+			}
 			exclusiveCount++
 			if !packStyleCodes[code] {
 				extraRemoteStyles++
@@ -206,6 +210,9 @@ func (s *Server) resSummary(w http.ResponseWriter, r *http.Request) (any, error)
 				}
 			}
 		} else if st.Source == "official" {
+			if isOwnLocal {
+				continue
+			}
 			if !packStyleCodes[code] {
 				extraRemoteStyles++
 				gc := strings.ToUpper(strings.TrimSpace(st.GroupCode))
@@ -214,8 +221,10 @@ func (s *Server) resSummary(w http.ResponseWriter, r *http.Request) (any, error)
 				}
 			}
 		} else {
+			// Count all community styles in USR (including the user's own published ones, #476),
+			// while avoiding double-counting local copies in the deduplicated total counts.styles.
 			communityCount++
-			if !packStyleCodes[code] {
+			if !isOwnLocal && !packStyleCodes[code] {
 				extraRemoteStyles++
 			}
 		}
@@ -315,11 +324,26 @@ func (s *Server) resStyles(w http.ResponseWriter, r *http.Request) (any, error) 
 			overridden[code] = true
 		}
 	}
+	includeOwnInCommunity := strings.EqualFold(group, "USR")
 	for _, st := range snap.Styles {
-		// The user's own published style is listed once, as the local copy (#170).
+		// In general / unfiltered views, the user's own published style is listed once as the
+		// local copy (#170). When explicitly browsing the community group (group=USR), include
+		// it with full owner access so the USR count and list match the website (#476).
 		if local, ok := own.lookup("style", st.Number); ok {
-			if _, has := p.Style(local); has {
-				continue
+			if localSt, has := p.Style(local); has {
+				if !includeOwnInCommunity {
+					continue
+				}
+				st.IsMine = true
+				st.Unlocked = true
+				st.PromptHidden = false
+				st.SiteModelOnly = false
+				if st.Traits == "" {
+					st.Traits = localSt.Traits
+				}
+				if st.TraitsEn == "" {
+					st.TraitsEn = localSt.TraitsEn
+				}
 			}
 		}
 		if group != "" {
@@ -361,6 +385,11 @@ func (s *Server) resStyles(w http.ResponseWriter, r *http.Request) (any, error) 
 		}
 		if !match(q, st.Number, st.GenerationName, st.Reference, st.Traits, st.Group, st.NameZh) {
 			continue
+		}
+		if st.Source == "mine" {
+			if commCode, ok := own.communityCodeFor("style", st.Number); ok {
+				st.CommunityCode = commCode
+			}
 		}
 		out = append(out, st)
 	}
@@ -486,11 +515,25 @@ func (s *Server) resLayouts(w http.ResponseWriter, r *http.Request) (any, error)
 			overridden[code] = true
 		}
 	}
+	includeOwnInCommunity := strings.EqualFold(cat, "community")
 	for _, l := range snap.Layouts {
-		// The user's own published layout is listed once, as the local copy (#170).
+		// The user's own published layout is listed once, as the local copy (#170),
+		// except when explicitly filtering category=community (#476).
 		if local, ok := own.lookup("layout", l.ID); ok {
-			if _, has := p.Layout(local); has {
-				continue
+			if localL, has := p.Layout(local); has {
+				if !includeOwnInCommunity {
+					continue
+				}
+				l.IsMine = true
+				l.Unlocked = true
+				l.PromptHidden = false
+				l.SiteModelOnly = false
+				if l.PromptZh == "" {
+					l.PromptZh = localL.PromptZh
+				}
+				if l.PromptEn == "" {
+					l.PromptEn = localL.PromptEn
+				}
 			}
 		}
 		if cat != "" && l.Category != cat {
@@ -513,6 +556,11 @@ func (s *Server) resLayouts(w http.ResponseWriter, r *http.Request) (any, error)
 		}
 		if !match(q, append([]string{l.ID, l.Name, l.NameEn, l.PromptZh}, l.Keywords...)...) {
 			continue
+		}
+		if l.Source == "mine" {
+			if commCode, ok := own.communityCodeFor("layout", l.ID); ok {
+				l.CommunityCode = commCode
+			}
 		}
 		out = append(out, l)
 	}

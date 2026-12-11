@@ -28,6 +28,23 @@ func (a ownAliases) lookup(kind, code string) (string, bool) {
 	return v, ok && v != ""
 }
 
+func (a ownAliases) communityCodeFor(kind, localCode string) (string, bool) {
+	m := a.styles
+	if kind == "layout" {
+		m = a.layouts
+	}
+	target := strings.ToUpper(strings.TrimSpace(localCode))
+	if target == "" {
+		return "", false
+	}
+	for commCode, loc := range m {
+		if strings.EqualFold(strings.TrimSpace(loc), target) {
+			return commCode, true
+		}
+	}
+	return "", false
+}
+
 type ownLocalRes struct {
 	docID, remoteID, code, name string
 }
