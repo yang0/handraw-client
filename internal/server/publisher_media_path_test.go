@@ -206,6 +206,8 @@ func TestRunDirectHandrawPublishWechatModeAnd403Fallback(t *testing.T) {
 	srv.runDirectHandrawPublish("job-wx-1", req, specs)
 	if r1 := readResult("job-wx-1"); r1.Status != "done" {
 		t.Fatalf("expected wechat publish done, got %+v", r1)
+	} else if !strings.Contains(r1.PostURL, "/forum/?view=topic&id=topic_test_479") {
+		t.Fatalf("expected canonical forum topic url, got %q", r1.PostURL)
 	}
 	mu.Lock()
 	p1 := receivedPayloads[0]

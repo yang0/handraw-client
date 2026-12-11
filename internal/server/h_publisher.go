@@ -1307,13 +1307,24 @@ func (s *Server) runDirectHandrawPublish(jobID string, req publishJobRequest, me
 	}
 	postURL := strings.TrimSpace(topicRes.URL)
 	if postURL == "" && tid != "" && tid != "<nil>" {
-		base := strings.TrimRight(strings.TrimSpace(settings.Get().SiteBase), "/")
-		if base == "" {
-			base = "https://handraw-style.com"
-		}
-		postURL = base + "/topic/" + tid
+		postURL = buildHandrawTopicURL(settings.Get().SiteBase, tid)
 	}
 	update("done", "已发布到手绘风社区", 100, postURL, "")
+}
+
+func buildHandrawTopicURL(siteBase, tid string) string {
+	base := strings.TrimRight(strings.TrimSpace(siteBase), "/")
+	if base == "" {
+		base = "https://handraw-style.com"
+	}
+	if u, err := url.Parse(base); err == nil {
+		host := strings.ToLower(u.Hostname())
+		if host == "handraw-style.com" || host == "www.handraw-style.com" {
+			u.Host = "forum.handraw-style.com"
+			base = strings.TrimRight(u.String(), "/")
+		}
+	}
+	return base + "/forum/?view=topic&id=" + url.QueryEscape(tid)
 }
 
 var (

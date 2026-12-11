@@ -255,7 +255,7 @@ func TestPublisherDirectHandrawWebAPI(t *testing.T) {
 			if !strings.Contains(bodyStr, `class="hw-intext-media"`) {
 				t.Fatalf("expected native hw-intext-media figure in topic body, got %q", bodyStr)
 			}
-			if !strings.Contains(rrGet.Body.String(), "/topic/top_888") {
+			if !strings.Contains(rrGet.Body.String(), "/forum/?view=topic\\u0026id=top_888") && !strings.Contains(rrGet.Body.String(), "/forum/?view=topic&id=top_888") {
 				t.Fatalf("expected live topic URL in job result, got %s", rrGet.Body.String())
 			}
 			return
