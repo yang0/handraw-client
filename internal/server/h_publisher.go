@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"mime"
@@ -26,6 +27,7 @@ import (
 	"github.com/yang0/handraw-client/extensions"
 	"github.com/yang0/handraw-client/internal/appdir"
 	"github.com/yang0/handraw-client/internal/settings"
+	"github.com/yang0/handraw-client/internal/site"
 )
 
 // PublishBroker manages the loopback WebSocket connection to the second Chrome/Edge
@@ -1190,6 +1192,7 @@ func (s *Server) runDirectHandrawPublish(jobID string, req publishJobRequest, me
 	// 1. Upload local media to handraw-style.com (/api/studio/uploads, category="forum").
 	uploadedURLs := make([]string, len(mediaSpecs))
 	placeholderToURL := map[string]string{}
+	coverURL := ""
 	for i, m := range mediaSpecs {
 		update("running", fmt.Sprintf("正在上传图片 %d/%d…", i+1, len(mediaSpecs)), 10+int(float64(i)/float64(max(1, len(mediaSpecs)))*60), "", "")
 		raw, err := os.ReadFile(m.AbsPath)
@@ -1216,6 +1219,9 @@ func (s *Server) runDirectHandrawPublish(jobID string, req publishJobRequest, me
 			return
 		}
 		uploadedURLs[i] = hosted
+		if coverURL == "" && strings.EqualFold(strings.TrimSpace(m.Role), "cover") {
+			coverURL = hosted
+		}
 		if m.Placeholder != "" {
 			placeholderToURL[m.Placeholder] = hosted
 		}
@@ -1223,8 +1229,6 @@ func (s *Server) runDirectHandrawPublish(jobID string, req publishJobRequest, me
 
 	update("running", "正在提交帖子到手绘风社区…", 80, "", "")
 
-	// 2. Build clean HTML body with uploaded image URLs.
-	bodyHTML := buildHandrawForumHTML(req.Markdown, req.PlainText, uploadedURLs, placeholderToURL)
 	cat := "showcase"
 	price := 0
 	if ov := req.Overrides["handraw_web"]; ov != nil {
@@ -1235,14 +1239,23 @@ func (s *Server) runDirectHandrawPublish(jobID string, req publishJobRequest, me
 			price = int(p)
 		}
 	}
-	payload := map[string]any{
-		"title":    firstStr(strings.TrimSpace(req.Title), "手绘风图文分享"),
-		"category": cat,
-		"body":     bodyHTML,
-		"images":   uploadedURLs,
-	}
-	if price > 0 {
-		payload["price"] = price
+	title := firstStr(strings.TrimSpace(req.Title), "手绘风图文分享")
+
+	buildStandardPayload := func() map[string]any {
+		bodyHTML := buildHandrawForumHTML(req.Markdown, req.PlainText, coverURL, uploadedURLs, placeholderToURL)
+		p := map[string]any{
+			"title":    title,
+			"category": cat,
+			"body":     bodyHTML,
+			"images":   uploadedURLs,
+		}
+		if coverURL != "" {
+			p["coverImage"] = coverURL
+		}
+		if price > 0 {
+			p["price"] = price
+		}
+		return p
 	}
 
 	var topicRes struct {
@@ -1250,8 +1263,42 @@ func (s *Server) runDirectHandrawPublish(jobID string, req publishJobRequest, me
 		ID      any    `json:"id"`
 		URL     string `json:"url"`
 	}
-	if err := s.Site.Do(ctx, http.MethodPost, "/api/forum/topics", payload, &topicRes); err != nil {
-		update("error", "", 0, "", "发布到手绘风社区失败："+err.Error())
+
+	// 2. Prefer WeChat-styled HTML when available (supported natively by handraw-style.com, #479),
+	// falling back seamlessly to standard editorial HTML if the account receives 403 wechat_html_forbidden.
+	wechatRaw := strings.TrimSpace(req.WechatHTML)
+	var postErr error
+	if wechatRaw != "" {
+		wechatBody := buildHandrawWechatHTML(wechatRaw, coverURL, placeholderToURL)
+		wxPayload := map[string]any{
+			"title":        title,
+			"category":     cat,
+			"richHtmlMode": "wechat",
+			"body":         wechatBody,
+			"summary":      wechatBody,
+			"images":       uploadedURLs,
+		}
+		if coverURL != "" {
+			wxPayload["coverImage"] = coverURL
+			wxPayload["images"] = []string{coverURL}
+		}
+		if ex := strings.TrimSpace(req.Summary); ex != "" {
+			wxPayload["listExcerpt"] = ex
+		}
+		if price > 0 {
+			wxPayload["price"] = price
+			wxPayload["lockedBody"] = wechatBody
+		}
+		postErr = s.Site.Do(ctx, http.MethodPost, "/api/forum/topics", wxPayload, &topicRes)
+		var apiErr *site.APIError
+		if postErr != nil && errors.As(postErr, &apiErr) && apiErr.Status == http.StatusForbidden {
+			postErr = s.Site.Do(ctx, http.MethodPost, "/api/forum/topics", buildStandardPayload(), &topicRes)
+		}
+	} else {
+		postErr = s.Site.Do(ctx, http.MethodPost, "/api/forum/topics", buildStandardPayload(), &topicRes)
+	}
+	if postErr != nil {
+		update("error", "", 0, "", "发布到手绘风社区失败："+postErr.Error())
 		return
 	}
 	tid := strings.TrimSpace(fmt.Sprintf("%v", topicRes.TopicID))
@@ -1269,7 +1316,45 @@ func (s *Server) runDirectHandrawPublish(jobID string, req publishJobRequest, me
 	update("done", "已发布到手绘风社区", 100, postURL, "")
 }
 
-var mdImgRe = regexp.MustCompile(`!\[([^\]]*)\]\(([^)]+)\)`)
+var (
+	mdImgRe        = regexp.MustCompile(`!\[([^\]]*)\]\(([^)]+)\)`)
+	mdOrderedRe    = regexp.MustCompile(`^\d+\.\s+(.+)$`)
+	mdInlineCodeRe = regexp.MustCompile("`([^`]+)`")
+	mdBoldRe       = regexp.MustCompile(`\*\*([^*]+)\*\*`)
+	pubMdLinkRe    = regexp.MustCompile(`\[([^\]]+)\]\((https?://[^)\s]+)\)`)
+)
+
+func replacePlaceholdersWithURLs(src string, placeholderToURL map[string]string) string {
+	if len(placeholderToURL) == 0 || src == "" {
+		return src
+	}
+	keys := make([]string, 0, len(placeholderToURL))
+	for k := range placeholderToURL {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool { return len(keys[i]) > len(keys[j]) })
+	for _, k := range keys {
+		src = strings.ReplaceAll(src, k, placeholderToURL[k])
+	}
+	return src
+}
+
+func renderWechatCoverFigure(imgSrc string) string {
+	escSrc := html.EscapeString(imgSrc)
+	return fmt.Sprintf(
+		`<figure style="margin:0 0 18px;text-align:center;"><img src="%s" alt="封面" style="max-width:100%%;height:auto;border-radius:10px;display:block;margin:0 auto;"/></figure>`+"\n",
+		escSrc,
+	)
+}
+
+func buildHandrawWechatHTML(wechatHTML, coverURL string, placeholderToURL map[string]string) string {
+	out := replacePlaceholdersWithURLs(strings.TrimSpace(wechatHTML), placeholderToURL)
+	if coverURL != "" && !strings.Contains(out, coverURL) {
+		// Place dedicated cover at the top of the forum article instead of the bottom (#479).
+		out = renderWechatCoverFigure(coverURL) + out
+	}
+	return out
+}
 
 func renderHandrawMediaFigure(imgSrc, alt string) string {
 	escSrc := html.EscapeString(imgSrc)
@@ -1284,61 +1369,98 @@ func renderHandrawMediaFigure(imgSrc, alt string) string {
 	)
 }
 
-func buildHandrawForumHTML(markdown, plainText string, uploadedURLs []string, placeholderToURL map[string]string) string {
+func renderInlineMarkdownHTML(line string) string {
+	escaped := html.EscapeString(line)
+	escaped = mdInlineCodeRe.ReplaceAllString(escaped, "<code>$1</code>")
+	escaped = mdBoldRe.ReplaceAllString(escaped, "<strong>$1</strong>")
+	escaped = pubMdLinkRe.ReplaceAllString(escaped, `<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>`)
+	return escaped
+}
+
+func buildHandrawForumHTML(markdown, plainText, coverURL string, uploadedURLs []string, placeholderToURL map[string]string) string {
 	src := strings.TrimSpace(markdown)
 	if src == "" {
 		src = strings.TrimSpace(plainText)
 	}
-	// Replace any local://N placeholders or matching filenames with uploaded CDN URLs.
-	keys := make([]string, 0, len(placeholderToURL))
-	for k := range placeholderToURL {
-		keys = append(keys, k)
-	}
-	sort.Slice(keys, func(i, j int) bool { return len(keys[i]) > len(keys[j]) })
-	for _, k := range keys {
-		src = strings.ReplaceAll(src, k, placeholderToURL[k])
-	}
+	src = replacePlaceholdersWithURLs(src, placeholderToURL)
 
-	var b strings.Builder
+	var body strings.Builder
 	usedURL := map[string]bool{}
 	lines := strings.Split(strings.ReplaceAll(src, "\r\n", "\n"), "\n")
+	listTag := ""
+	closeList := func() {
+		if listTag != "" {
+			body.WriteString("</" + listTag + ">\n")
+			listTag = ""
+		}
+	}
 	for _, rawLine := range lines {
 		line := strings.TrimSpace(rawLine)
 		if line == "" {
+			closeList()
 			continue
 		}
+		if strings.HasPrefix(line, "- ") || strings.HasPrefix(line, "* ") {
+			if listTag != "ul" {
+				closeList()
+				listTag = "ul"
+				body.WriteString("<ul>\n")
+			}
+			body.WriteString("<li>" + renderInlineMarkdownHTML(strings.TrimSpace(line[2:])) + "</li>\n")
+			continue
+		}
+		if om := mdOrderedRe.FindStringSubmatch(line); len(om) == 2 {
+			if listTag != "ol" {
+				closeList()
+				listTag = "ol"
+				body.WriteString("<ol>\n")
+			}
+			body.WriteString("<li>" + renderInlineMarkdownHTML(strings.TrimSpace(om[1])) + "</li>\n")
+			continue
+		}
+		closeList()
 		switch {
 		case strings.HasPrefix(line, "### "):
-			b.WriteString("<h3>" + html.EscapeString(strings.TrimSpace(line[4:])) + "</h3>\n")
+			body.WriteString("<h3>" + renderInlineMarkdownHTML(strings.TrimSpace(line[4:])) + "</h3>\n")
 		case strings.HasPrefix(line, "## "):
-			b.WriteString("<h2>" + html.EscapeString(strings.TrimSpace(line[3:])) + "</h2>\n")
+			body.WriteString("<h2>" + renderInlineMarkdownHTML(strings.TrimSpace(line[3:])) + "</h2>\n")
 		case strings.HasPrefix(line, "# "):
 			// Skip duplicate H1 (topic title already carries H1).
 			continue
 		case strings.HasPrefix(line, "> "):
-			b.WriteString("<blockquote><p>" + html.EscapeString(strings.TrimSpace(line[2:])) + "</p></blockquote>\n")
+			body.WriteString("<blockquote><p>" + renderInlineMarkdownHTML(strings.TrimSpace(line[2:])) + "</p></blockquote>\n")
 		case line == "---" || line == "***":
-			b.WriteString("<hr/>\n")
+			body.WriteString("<hr/>\n")
 		case mdImgRe.MatchString(line):
 			m := mdImgRe.FindStringSubmatch(line)
 			alt, imgSrc := m[1], strings.TrimSpace(m[2])
 			if strings.HasPrefix(imgSrc, "http://") || strings.HasPrefix(imgSrc, "https://") || strings.HasPrefix(imgSrc, "/") {
 				usedURL[imgSrc] = true
-				b.WriteString(renderHandrawMediaFigure(imgSrc, alt))
+				body.WriteString(renderHandrawMediaFigure(imgSrc, alt))
 			}
 		default:
-			b.WriteString("<p>" + html.EscapeString(line) + "</p>\n")
+			body.WriteString("<p>" + renderInlineMarkdownHTML(line) + "</p>\n")
 		}
 	}
-	// Append any uploaded images that weren't embedded inline (e.g. Note / Canvas slide series)
+	closeList()
+
+	var out strings.Builder
+	// Place dedicated unembedded cover image at the TOP of the post (#479), never at the bottom.
+	if coverURL != "" && !usedURL[coverURL] {
+		usedURL[coverURL] = true
+		out.WriteString(renderHandrawMediaFigure(coverURL, "封面"))
+	}
+	out.WriteString(body.String())
+
+	// Append remaining non-cover uploaded images that weren't embedded inline (e.g. Note / Canvas slide series)
 	// using native .hw-intext-media figures so Handraw Web renders them cleanly without escaping (#285).
 	for _, u := range uploadedURLs {
 		if u != "" && !usedURL[u] {
-			b.WriteString(renderHandrawMediaFigure(u, ""))
+			out.WriteString(renderHandrawMediaFigure(u, ""))
 		}
 	}
-	if b.Len() == 0 {
+	if out.Len() == 0 {
 		return "<p>手绘风图文分享</p>"
 	}
-	return b.String()
+	return out.String()
 }
