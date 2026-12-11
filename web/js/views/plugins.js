@@ -175,7 +175,7 @@ export async function renderPlugins(root, ctx, params = {}) {
   const tabs = [
     ["plugins", "工作台插件", outdatedCount],
     ["galleries", "图库插件", 0],
-    ["prompt-packs", "提示词库", 0],
+    ["prompt-packs", "提示词扩展库", 0],
     ["skills", "Skills", 0],
   ];
 

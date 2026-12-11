@@ -480,9 +480,9 @@ export async function renderInspirations(root, ctx, params = {}) {
   const tabBar = el("div", { class: "tabs" });
   const tabsDef = [
     ["vault", "我的灵感库"],
-    ["packs", "提示词库"],
     ["plaza", "社区灵感广场"],
     ["earnings", "收益"],
+    ["packs", "提示词扩展库"],
   ];
 
   // Fetch installed prompt packs count lightly so the tab badge stays accurate.
@@ -3069,7 +3069,7 @@ async function renderVaultTab(stage, ctx, onMeta, initialRes = null) {
             type: "button",
             class: "btn",
             onClick: () => ctx.go("inspirations", { tab: "packs" }),
-          }, "📚 探索开源提示词库 →"),
+          }, "📚 探索提示词扩展库 →"),
           el("button", {
             type: "button",
             class: "btn",
