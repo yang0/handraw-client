@@ -599,7 +599,12 @@ export async function openPublishModal(opts = {}) {
       ));
     }
 
-    if (selected.has("weixin") && (opts.source === "article" || typeof opts.buildWechatHtml === "function")) {
+    const wantRichLayout = selected.has("weixin") || selected.has("handraw_web");
+    if (wantRichLayout && (opts.source === "article" || typeof opts.buildWechatHtml === "function")) {
+      const bothRich = selected.has("weixin") && selected.has("handraw_web");
+      const layoutCardTitle = bothRich
+        ? "🎨 公众号 & 手绘风论坛排版样式"
+        : (selected.has("weixin") ? "💬 微信公众号排版设置" : "🎨 手绘风论坛排版样式（兼容公众号 HTML）");
       const curSpec = resolveWeixinLayoutSpec();
       const curThemeObj = wxThemes.find((t) => t.id === curSpec.themeId) || null;
       const swatchDot = el("span", {
@@ -633,7 +638,7 @@ export async function openPublishModal(opts = {}) {
       const layoutSel = el("select", {
         class: "input",
         style: { minWidth: "210px", flex: "1 1 210px" },
-        "aria-label": "选择微信公众号主题皮肤",
+        "aria-label": "选择文章排版主题皮肤",
         onChange: (e) => {
           weixinLayoutChoice = e.target.value;
           saveWeixinLayout(weixinLayoutChoice);
@@ -657,10 +662,10 @@ export async function openPublishModal(opts = {}) {
         layoutSel.appendChild(el("option", {
           value: "__raw__",
           selected: curSpec.mode === "raw",
-        }, "微信原生简洁模式（无额外装饰）"));
+        }, selected.has("weixin") ? "原生简洁模式（无额外装饰）" : "简洁原生排版（不使用额外样式皮肤）"));
       }
 
-      const authorIn = el("input", {
+      const authorIn = selected.has("weixin") ? el("input", {
         class: "input",
         type: "text",
         placeholder: "作者（选填）",
@@ -670,7 +675,7 @@ export async function openPublishModal(opts = {}) {
           weixinAuthor = e.target.value;
           saveWeixinAuthor(weixinAuthor);
         },
-      });
+      }) : null;
 
       const previewHost = el("div", { class: "pub-wx-preview" + (weixinPreviewOpen ? "" : " hidden") });
       if (weixinPreviewOpen && typeof opts.buildWechatPreviewHtml === "function") {
@@ -682,7 +687,7 @@ export async function openPublishModal(opts = {}) {
 
       blocks.push(el("div", { class: "pub-tune-card" },
         el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
-          el("div", { class: "pub-tune-title", style: { margin: "0" } }, "💬 微信公众号排版设置"),
+          el("div", { class: "pub-tune-title", style: { margin: "0" } }, layoutCardTitle),
           el("div", { class: "row", style: { gap: "6px" } },
             typeof opts.buildWechatPreviewHtml === "function" ? el("button", {
               type: "button",
@@ -710,7 +715,7 @@ export async function openPublishModal(opts = {}) {
             weixinUseAiHtml ? "叠加皮肤" : "排版主题",
             layoutSel
           ),
-          el("label", { class: "row", style: { gap: "6px", fontSize: "12px", alignItems: "center" } }, "作者", authorIn)
+          authorIn ? el("label", { class: "row", style: { gap: "6px", fontSize: "12px", alignItems: "center" } }, "作者", authorIn) : null
         ),
         previewHost
       ));
