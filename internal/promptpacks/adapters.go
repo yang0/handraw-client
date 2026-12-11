@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 var githubRepoURLRe = regexp.MustCompile(`^https?://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)(?:/(?:tree|blob)/([^/]+))?/?$`)
@@ -82,6 +83,44 @@ func ConvertFromGitHubRepo(ctx context.Context, repoURL, idHint, mirror string) 
 		styleRaw, _ := fetchRaw("data/style-library.json")
 		if reg, cErr := ConvertAwesomeGPTImage2(casesRaw, styleRaw, owner, repo, branch, idHint); cErr == nil {
 			return reg, nil
+		}
+	}
+
+	// 2b. Check for shuixian-prompts sharded format (shuixian-unified/data/meta.json + prompts.part*.json).
+	if metaRaw, err := fetchRaw("shuixian-unified/data/meta.json"); err == nil {
+		imgBase := "https://r2.qqsrc.com"
+		if baseJS, bErr := fetchRaw("shuixian-unified/js/base.js"); bErr == nil {
+			if m := shuixianImgBaseRe.FindSubmatch(baseJS); len(m) >= 2 {
+				if extracted := strings.TrimRight(strings.TrimSpace(string(m[1])), "/"); isHTTPURL(extracted) {
+					imgBase = extracted
+				}
+			}
+		}
+		// Fetch prompts.part1..part6 concurrently (most repos have 1~3 parts; missing parts return 404).
+		const maxShards = 6
+		shards := make([][]byte, maxShards)
+		var wg sync.WaitGroup
+		for idx := 0; idx < maxShards; idx++ {
+			wg.Add(1)
+			go func(partIdx int) {
+				defer wg.Done()
+				rel := fmt.Sprintf("shuixian-unified/data/prompts.part%d.json", partIdx+1)
+				if b, fErr := fetchRaw(rel); fErr == nil && len(b) > 2 {
+					shards[partIdx] = b
+				}
+			}(idx)
+		}
+		wg.Wait()
+		var nonEmpty [][]byte
+		for _, s := range shards {
+			if len(s) > 0 {
+				nonEmpty = append(nonEmpty, s)
+			}
+		}
+		if len(nonEmpty) > 0 {
+			if reg, cErr := ConvertShuixianPrompts(metaRaw, nonEmpty, imgBase, owner, repo, idHint); cErr == nil {
+				return reg, nil
+			}
 		}
 	}
 
@@ -545,4 +584,165 @@ func trimUTF8BOM(b []byte) []byte {
 		return b[3:]
 	}
 	return b
+}
+
+var shuixianImgBaseRe = regexp.MustCompile(`IMG_BASE\s*=\s*["'](https?://[^"']+)["']`)
+
+type shuixianMetaDoc struct {
+	Total  int `json:"total"`
+	Majors []struct {
+		Name  string `json:"name"`
+		Count int    `json:"count"`
+		Subs  []struct {
+			Name  string `json:"name"`
+			Count int    `json:"count"`
+		} `json:"subs"`
+	} `json:"majors"`
+}
+
+type shuixianPromptRow struct {
+	ID       any      `json:"id"`
+	Title    string   `json:"title"`
+	Category string   `json:"category"`
+	Image    string   `json:"image"`
+	Thumb    string   `json:"thumb"`
+	Themes   []string `json:"themes"`
+	Styles   []string `json:"styles"`
+	Prompt   string   `json:"prompt"`
+	W        int      `json:"w"`
+	H        int      `json:"h"`
+}
+
+func isShuixianAdultCategory(name string) bool {
+	s := strings.TrimSpace(name)
+	if s == "" {
+		return false
+	}
+	for _, kw := range []string{"大凶", "媚眼诱惑", "不漏诱惑", "NSFW", "18+", "成人"} {
+		if strings.Contains(s, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+// ConvertShuixianPrompts normalizes shuixian-prompts sharded JSON files into a
+// local-only Handraw Prompt Pack Format 1 manifest while filtering adult-only
+// categories and preserving upstream non-commercial attribution (#481).
+func ConvertShuixianPrompts(metaRaw []byte, promptShards [][]byte, imgBase, owner, repo, idHint string) (Registration, error) {
+	var meta shuixianMetaDoc
+	_ = json.Unmarshal(trimUTF8BOM(metaRaw), &meta)
+
+	subToMajor := map[string]string{}
+	blockedSubs := map[string]bool{}
+	var categories []Category
+	seenCat := map[string]bool{}
+	for _, maj := range meta.Majors {
+		mName := strings.TrimSpace(maj.Name)
+		if mName == "" {
+			continue
+		}
+		isAdult := isShuixianAdultCategory(mName)
+		for _, sub := range maj.Subs {
+			sName := strings.TrimSpace(sub.Name)
+			if sName == "" {
+				continue
+			}
+			if isAdult || isShuixianAdultCategory(sName) {
+				blockedSubs[sName] = true
+			} else {
+				subToMajor[sName] = mName
+			}
+		}
+		if !isAdult {
+			cid := slugifyCategory(mName)
+			if !seenCat[cid] {
+				seenCat[cid] = true
+				categories = append(categories, Category{ID: cid, Name: mName})
+			}
+		}
+	}
+
+	var items []Item
+	seenID := map[string]bool{}
+	for _, shard := range promptShards {
+		var rows []shuixianPromptRow
+		if err := json.Unmarshal(trimUTF8BOM(shard), &rows); err != nil {
+			continue
+		}
+		for _, row := range rows {
+			idStr := formatAnyID(row.ID)
+			if idStr == "" || seenID[idStr] {
+				continue
+			}
+			subCat := strings.TrimSpace(row.Category)
+			if blockedSubs[subCat] || isShuixianAdultCategory(subCat) {
+				continue
+			}
+			prompt := strings.TrimSpace(row.Prompt)
+			if prompt == "" {
+				continue
+			}
+			seenID[idStr] = true
+			majorName := firstNonEmpty(subToMajor[subCat], subCat, "其他/未归类")
+			catID := slugifyCategory(majorName)
+			tags := mergeUniqueStrings(
+				[]string{subCat},
+				row.Themes,
+				row.Styles,
+			)
+			imgRel := strings.TrimLeft(strings.TrimSpace(row.Image), "/")
+			thumbRel := strings.TrimLeft(strings.TrimSpace(row.Thumb), "/")
+			if thumbRel == imgRel {
+				thumbRel = ""
+			}
+			items = append(items, Item{
+				ID:       "sx-" + idStr,
+				Title:    firstNonEmpty(strings.TrimSpace(row.Title), "提示词 #"+idStr),
+				Category: catID,
+				Tags:     tags,
+				Prompt:   prompt,
+				Image:    imgRel,
+				Thumb:    thumbRel,
+				Width:    row.W,
+				Height:   row.H,
+			})
+		}
+	}
+
+	if len(items) == 0 {
+		return Registration{}, errors.New("未在 shuixian-prompts 分片中解析到有效提示词")
+	}
+
+	packID := sanitizePackID(firstNonEmpty(idHint, repo, "shuixian-prompts"))
+	repoURL := fmt.Sprintf("https://github.com/%s/%s", owner, repo)
+	name := repo
+	author := owner
+	if strings.EqualFold(repo, "shuixian-prompts") {
+		name = "水仙的 AI 提示词库"
+		author = "水仙 (BaYue-SYJ)"
+	}
+
+	reg := Registration{
+		Format:      1,
+		Kind:        "prompt-pack",
+		ID:          packID,
+		Version:     fmt.Sprintf("1.0.%d", len(items)),
+		Name:        name,
+		NameEn:      repo,
+		Description: fmt.Sprintf("基于「%s」（%s）个人本地导入的中文 AI 绘画提示词库（共 %d 条，已自动过滤成人向分类；非商用署名协议，仅限个人学习使用）。", name, repoURL, len(items)),
+		Badge:       fmt.Sprintf("%d 条中文提示词", len(items)),
+		Author:      author,
+		License:     "Attribution Required (Non-Commercial)",
+		Homepage:    repoURL,
+		UpstreamURL: repoURL,
+		LocalOnly:   true,
+		ModelTags:   []string{"中文提示词", "Midjourney", "Flux", "即梦", "可灵", "GPT Image"},
+		Categories:  categories,
+		Items:       items,
+	}
+	if isHTTPURL(imgBase) {
+		reg.ImageBaseURL = strings.TrimRight(imgBase, "/") + "/"
+	}
+	return reg, nil
 }

@@ -25,6 +25,7 @@ var (
 	bracketSlotRe   = regexp.MustCompile(`\[([A-Z][A-Z0-9_ -]{1,28})\]`)
 	braceSlotRe     = regexp.MustCompile(`\{\{([^{}\n]{1,32})\}\}`)
 	angleZhSlotRe   = regexp.MustCompile(`<([\p{Han}A-Za-z0-9_ -]{1,24})>`)
+	argumentSlotRe  = regexp.MustCompile(`\{argument\s+name="([^"]{1,40})"\s+default="([^"]*)"\}`)
 )
 
 const (
@@ -236,6 +237,22 @@ func ExtractSlots(prompt string) []Slot {
 			Token:        token,
 		})
 	}
+	for _, m := range argumentSlotRe.FindAllStringSubmatch(prompt, -1) {
+		if len(m) >= 3 && len(out) < 12 {
+			key := strings.TrimSpace(m[1])
+			norm := strings.ToUpper(key)
+			if key == "" || seen[norm] {
+				continue
+			}
+			seen[norm] = true
+			out = append(out, Slot{
+				Key:          key,
+				Label:        humanizeSlotLabel(key),
+				DefaultValue: strings.TrimSpace(m[2]),
+				Token:        m[0],
+			})
+		}
+	}
 	for _, m := range bracketSlotRe.FindAllStringSubmatch(prompt, -1) {
 		if len(m) >= 2 && len(out) < 12 {
 			add(m[1], m[0])
@@ -264,6 +281,11 @@ var slotLabelDict = map[string]string{
 	"HUMAN":       "人物主体",
 	"SUBJECT":     "画面主体",
 	"CHARACTER":   "角色设定",
+	"ACTION":      "动作姿态",
+	"POSE":        "姿势动作",
+	"EXPRESSION":  "神态表情",
+	"LIGHTING":    "光影氛围",
+	"CAMERA":      "镜头景别",
 	"PERSON":      "人物",
 	"CLOTHING":    "服饰穿搭",
 	"OUTFIT":      "穿搭服饰",

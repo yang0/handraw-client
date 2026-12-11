@@ -128,10 +128,13 @@ function applySlotsToPrompt(basePrompt, slots, values) {
   if (!Array.isArray(slots) || !slots.length) return out;
   for (const s of slots) {
     const token = s?.token || s?.defaultValue || "";
+    const defVal = String(s?.defaultValue || "").trim();
     const curVal = String(values[s.key] ?? "").trim();
-    if (!token || !curVal || curVal === token) continue;
+    if (!token) continue;
+    const replacement = curVal || (defVal && defVal !== token ? defVal : "");
+    if (!replacement || replacement === token) continue;
     if (out.includes(token)) {
-      out = out.split(token).join(curVal);
+      out = out.split(token).join(replacement);
     }
   }
   return out;
@@ -168,12 +171,14 @@ function renderHighlightedPrompt(container, basePrompt, slots, values) {
       container.appendChild(document.createTextNode(part));
       return;
     }
+    const defVal = String(s.defaultValue || "").trim();
     const custom = String(values[s.key] ?? "").trim();
-    const isFilled = Boolean(custom && custom !== part);
+    const isFilled = Boolean(custom && custom !== part && custom !== defVal);
+    const display = isFilled ? custom : (defVal && defVal !== part ? defVal : part);
     container.appendChild(el("mark", {
       class: "pp-slot-mark" + (isFilled ? " is-filled" : ""),
       title: `${s.label || s.key}`,
-    }, isFilled ? custom : part));
+    }, display));
   });
 }
 
@@ -343,7 +348,9 @@ export async function openPromptPackDetailModal(packId, itemId, ctx, { onFavorit
       const inp = el("input", {
         type: "text",
         class: "input pp-slot-input",
-        placeholder: `替换 ${s.token || s.defaultValue || s.key}`,
+        placeholder: (s.defaultValue && s.defaultValue !== s.token)
+          ? `默认：${s.defaultValue}`
+          : `替换 ${s.token || s.defaultValue || s.key}`,
         value: slotValues[s.key] || "",
       });
       inp.addEventListener("input", () => {

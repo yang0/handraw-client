@@ -267,3 +267,50 @@ func TestInstallFromURLAndUninstall(t *testing.T) {
 		t.Fatalf("expected 0 packs after uninstall")
 	}
 }
+
+func TestExtractArgumentSlotsAndConvertShuixianPrompts(t *testing.T) {
+	p := `风格：一张 {argument name="character" default="Albedo"} 的海报，动作：{argument name="action" default="回眸微笑"}`
+	slots := ExtractSlots(p)
+	if len(slots) != 2 {
+		t.Fatalf("expected 2 argument slots, got %d: %+v", len(slots), slots)
+	}
+	if slots[0].Key != "character" || slots[0].Label != "角色设定" || slots[0].DefaultValue != "Albedo" {
+		t.Fatalf("unexpected slot[0]: %+v", slots[0])
+	}
+	if slots[1].Key != "action" || slots[1].Label != "动作姿态" || slots[1].DefaultValue != "回眸微笑" {
+		t.Fatalf("unexpected slot[1]: %+v", slots[1])
+	}
+
+	metaJSON := []byte(`{
+		"total": 3,
+		"majors": [
+			{"name": "海报广告", "count": 1, "subs": [{"name": "城市海报", "count": 1}]},
+			{"name": "（大凶）", "count": 1, "subs": [{"name": "媚眼诱惑", "count": 1}]},
+			{"name": "插画艺术", "count": 1, "subs": [{"name": "手绘标注", "count": 1}]}
+		]
+	}`)
+	shard1 := []byte(`[
+		{"id": 1001, "title": "新加坡城市字体海报", "category": "城市海报", "image": "images/originals/1001.jpg", "thumb": "images/originals/1001.jpg", "themes": ["海报"], "styles": ["复古"], "prompt": "一张 {argument name=\"city\" default=\"新加坡\"} 城市海报", "w": 900, "h": 1200},
+		{"id": 1002, "title": "成人向测试条目", "category": "媚眼诱惑", "image": "images/originals/1002.jpg", "prompt": "adult prompt should be filtered", "w": 675, "h": 1200}
+	]`)
+	shard2 := []byte(`[
+		{"id": 1003, "title": "剪纸拼贴插画", "category": "手绘标注", "image": "images/originals/1003.jpg", "prompt": "手工剪纸风格插画", "w": 1024, "h": 1024}
+	]`)
+
+	reg, err := ConvertShuixianPrompts(metaJSON, [][]byte{shard1, shard2}, "https://r2.qqsrc.com", "BaYue-SYJ", "shuixian-prompts", "")
+	if err != nil {
+		t.Fatalf("ConvertShuixianPrompts failed: %v", err)
+	}
+	if reg.ID != "shuixian-prompts" || !reg.LocalOnly {
+		t.Fatalf("unexpected id/localOnly: %+v", reg)
+	}
+	if len(reg.Items) != 2 {
+		t.Fatalf("expected adult item filtered out (2 items left), got %d", len(reg.Items))
+	}
+	if reg.Items[0].Width != 900 || reg.Items[0].Height != 1200 || reg.ImageBaseURL != "https://r2.qqsrc.com/" {
+		t.Fatalf("expected dimensions & image base preserved: item=%+v base=%s", reg.Items[0], reg.ImageBaseURL)
+	}
+	if reg.Homepage != "https://github.com/BaYue-SYJ/shuixian-prompts" {
+		t.Fatalf("expected upstream homepage preserved, got %s", reg.Homepage)
+	}
+}

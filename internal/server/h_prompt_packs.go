@@ -214,7 +214,7 @@ func (s *Server) promptPacksInstall(w http.ResponseWriter, r *http.Request) (any
 	if mirror == "" {
 		mirror = settings.Get().PreferredMarketMirror
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
 	defer cancel()
 
 	packsDir := s.promptPacksDir()
