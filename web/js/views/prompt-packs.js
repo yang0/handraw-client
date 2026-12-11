@@ -499,9 +499,9 @@ export async function openPromptPackDetailModal(packId, itemId, ctx, { onFavorit
 
 export async function openPromptPackMarketModal(ctx, { onChanged, onSelectPack } = {}) {
   const host = el("div", { class: "col", style: { gap: "12px" } },
-    el("p", { class: "muted", style: { margin: 0 } }, "正在加载提示词库市场…")
+    el("p", { class: "muted", style: { margin: 0 } }, "正在加载扩展库…")
   );
-  showModal("扩展提示词库市场（按需选装 · 仅本机）", host, [
+  showModal("提示词扩展市场", host, [
     el("button", { type: "button", class: "btn", onClick: closeModal }, "关闭"),
   ], { className: "modal-wide" });
 
@@ -587,79 +587,72 @@ export async function openPromptPackMarketModal(ctx, { onChanged, onSelectPack }
           type: "button",
           class: "btn btn-sm" + (panelMode === "manual" ? " btn-primary" : ""),
           onClick: () => { panelMode = panelMode === "manual" ? "" : "manual"; paint(); },
-        }, "＋ GitHub / 链接直装"),
+        }, "＋ 链接直装"),
         el("button", {
           type: "button",
           class: "btn btn-sm" + (panelMode === "add-source" ? " btn-primary" : ""),
           onClick: () => { panelMode = panelMode === "add-source" ? "" : "add-source"; paint(); },
-        }, "＋ 订阅市场源"),
+        }, "＋ 添加源"),
         el("button", { type: "button", class: "btn btn-sm", onClick: () => load(true) }, "↻ 刷新")
       )
-    ));
-
-    host.appendChild(el("div", { class: "muted", style: { fontSize: "11.5px" } },
-      "🔒 全部扩展提示词库仅按需下载轻量清单与浏览过的缩略图缓存在本机，不会混入个人灵感库，也不会上传至网站。"
     ));
 
     if (panelMode === "manual") {
       const urlIn = el("input", {
         class: "input",
         type: "text",
-        placeholder: "粘贴 GitHub 仓库（如 https://github.com/freestylefly/awesome-gpt-image-2）、JSON/ZIP 链接或本地目录",
-        style: { flex: "1", minWidth: "260px" },
+        placeholder: "粘贴 GitHub 仓库、JSON / ZIP 链接或本地目录",
+        style: { flex: "1", minWidth: "240px" },
       });
       const idIn = el("input", {
         class: "input",
         type: "text",
-        placeholder: "自定义标识 ID（选填）",
-        style: { maxWidth: "170px" },
+        placeholder: "标识 ID（选填）",
+        style: { maxWidth: "140px" },
       });
-      host.appendChild(el("div", { class: "card col", style: { gap: "8px", borderColor: "var(--accent)" } },
-        el("strong", { style: { fontSize: "12.5px" } }, "直连导入提示词库（支持 GitHub 仓库自动适配 / Format 1 JSON / ZIP / 本地目录）"),
-        el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap" } },
-          urlIn,
-          idIn,
-          el("button", {
-            type: "button",
-            class: "btn btn-sm",
-            onClick: async () => {
-              try {
-                const r = await api("POST", "/api/fs/pick-dir", { title: "选择本地提示词库文件夹" });
-                if (r?.path) urlIn.value = r.path;
-              } catch (e) { toast(e?.message || "打开目录失败"); }
-            },
-          }, "选目录"),
-          el("button", {
-            type: "button",
-            class: "btn btn-sm btn-primary",
-            disabled: Boolean(busyId),
-            onClick: async () => {
-              const u = urlIn.value.trim();
-              if (!u) return toast("请输入 GitHub 仓库链接、JSON/ZIP 地址或本地路径");
-              busyId = "__manual__";
-              paint();
-              try {
-                const res = await api("POST", "/api/prompt-packs/market/install", { url: u, id: idIn.value.trim(), mirror });
-                invalidateApiCache(["/api/prompt-packs", "/api/prompt-packs/market"]);
-                const added = res?.installed;
-                data = { ...data, packs: res?.packs || data.packs, sources: res?.sources || data.sources };
-                panelMode = "";
-                toast(`✓ 已安装提示词库「${added?.name || added?.id || "新库"}」（${added?.itemCount || 0} 条）`);
-                onChanged?.();
-                if (added?.id && onSelectPack) {
-                  closeModal();
-                  onSelectPack(added.id);
-                  return;
-                }
-              } catch (e) {
-                toast(e?.message || "安装失败");
-              } finally {
-                busyId = "";
-                if (host.isConnected) paint();
+      host.appendChild(el("div", { class: "card row", style: { gap: "8px", flexWrap: "wrap", borderColor: "var(--accent)" } },
+        urlIn,
+        idIn,
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          onClick: async () => {
+            try {
+              const r = await api("POST", "/api/fs/pick-dir", { title: "选择本地提示词库文件夹" });
+              if (r?.path) urlIn.value = r.path;
+            } catch (e) { toast(e?.message || "打开目录失败"); }
+          },
+        }, "选目录"),
+        el("button", {
+          type: "button",
+          class: "btn btn-sm btn-primary",
+          disabled: Boolean(busyId),
+          onClick: async () => {
+            const u = urlIn.value.trim();
+            if (!u) return toast("请输入仓库链接、JSON/ZIP 地址或本地路径");
+            busyId = "__manual__";
+            paint();
+            try {
+              const res = await api("POST", "/api/prompt-packs/market/install", { url: u, id: idIn.value.trim(), mirror });
+              invalidateApiCache(["/api/prompt-packs", "/api/prompt-packs/market"]);
+              const added = res?.installed;
+              data = { ...data, packs: res?.packs || data.packs, sources: res?.sources || data.sources };
+              panelMode = "";
+              toast(`已安装「${added?.name || added?.id || "新库"}」（${added?.itemCount || 0} 条）`);
+              onChanged?.();
+              if (added?.id && onSelectPack) {
+                closeModal();
+                onSelectPack(added.id);
+                return;
               }
-            },
-          }, busyId === "__manual__" ? "解析安装中…" : "立即安装")
-        )
+            } catch (e) {
+              toast(e?.message || "安装失败");
+            } finally {
+              busyId = "";
+              if (host.isConnected) paint();
+            }
+          },
+        }, busyId === "__manual__" ? "安装中…" : "安装")
       ));
     }
 
@@ -886,46 +879,163 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
     },
   });
 
-  async function quickInstallFeatured(btnEl) {
-    if (btnEl.disabled) return;
-    btnEl.disabled = true;
-    const orig = btnEl.textContent;
-    btnEl.textContent = "正在安装 GPT Image 2 提示词库…";
-    try {
-      const res = await api("POST", "/api/prompt-packs/market/install", { id: "awesome-gpt-image-2" });
-      invalidateApiCache(["/api/prompt-packs", "/api/prompt-packs/market"]);
-      const added = res?.installed;
-      toast(`✓ 安装完成！已载入 ${added?.itemCount || 568} 条提示词与模板`);
-      packState.packId = added?.id || "awesome-gpt-image-2";
-      packState.page = 1;
-      await loadAll();
-    } catch (e) {
-      btnEl.disabled = false;
-      btnEl.textContent = orig;
-      toast(e?.message || "安装失败，可点右侧打开市场切换镜像重试");
-    }
-  }
-
-  function renderEmptyNoPacks() {
+  async function renderEmptyNoPacks(forceRefresh = false) {
     clear(topShell);
     clear(contentWrap);
-    const installHeroBtn = el("button", {
-      type: "button",
-      class: "btn btn-primary",
-      onClick: () => quickInstallFeatured(installHeroBtn),
-    }, "✨ 一键安装 GPT Image 2 提示词库（546 例 + 22 模板）");
 
-    contentWrap.appendChild(el("div", { class: "card pp-empty-hero col" },
-      el("div", { class: "pp-empty-badge" }, "扩展提示词库 · 按需选装 · 仅本机缓存"),
-      el("h2", { style: { margin: "0", fontSize: "19px", fontWeight: "700" } }, "把全网高质量开源提示词库装进你的灵感库"),
-      el("p", { class: "muted", style: { margin: "0", maxWidth: "560px", lineHeight: "1.65" } },
-        "像扩展图库一样，按需一键安装开源提示词库或直接粘贴 GitHub 仓库链接。安装仅拉取轻量清单（1~2 秒），图片随刷随缓存，支持中英文跨库秒搜、变量槽位实时替换和一键带入生图工作台。"
-      ),
-      el("div", { class: "row", style: { gap: "10px", flexWrap: "wrap", justifyContent: "center", marginTop: "6px" } },
-        installHeroBtn,
-        el("button", { type: "button", class: "btn", onClick: openMarket }, "🧩 浏览提示词库市场 / 粘贴 GitHub 链接")
-      )
-    ));
+    let busyId = "";
+    let showDirect = false;
+    let marketData = null;
+
+    const paintEmptyMarket = () => {
+      if (!stage.isConnected) return;
+      clear(topShell);
+      clear(contentWrap);
+
+      const bar = el("div", { class: "pp-toolbar-row1" },
+        el("div", { class: "row", style: { gap: "8px", alignItems: "baseline", flexWrap: "wrap" } },
+          el("strong", { style: { fontSize: "14px" } }, "可安装的提示词扩展库"),
+          el("span", { class: "muted", style: { fontSize: "12px" } }, "按需安装 · 仅存本机")
+        ),
+        el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
+          el("button", {
+            type: "button",
+            class: "btn btn-sm" + (showDirect ? " btn-primary" : ""),
+            onClick: () => { showDirect = !showDirect; paintEmptyMarket(); },
+          }, "＋ 链接直装"),
+          el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            disabled: Boolean(busyId),
+            onClick: () => renderEmptyNoPacks(true),
+          }, "↻ 刷新")
+        )
+      );
+      topShell.appendChild(bar);
+
+      if (showDirect) {
+        const urlIn = el("input", {
+          type: "text",
+          class: "input",
+          placeholder: "粘贴 GitHub 仓库、JSON / ZIP 链接或本地目录",
+          style: { flex: "1", minWidth: "240px" },
+        });
+        topShell.appendChild(el("div", { class: "card row", style: { gap: "8px", flexWrap: "wrap", borderColor: "var(--accent)", padding: "10px 12px" } },
+          urlIn,
+          el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            onClick: async () => {
+              try {
+                const r = await api("POST", "/api/fs/pick-dir", { title: "选择本地提示词库文件夹" });
+                if (r?.path) urlIn.value = r.path;
+              } catch (e) { toast(e?.message || "打开目录失败"); }
+            },
+          }, "选目录"),
+          el("button", {
+            type: "button",
+            class: "btn btn-sm btn-primary",
+            disabled: Boolean(busyId),
+            onClick: async () => {
+              const u = urlIn.value.trim();
+              if (!u) return toast("请输入仓库链接或本地路径");
+              busyId = "__direct__";
+              paintEmptyMarket();
+              try {
+                const res = await api("POST", "/api/prompt-packs/market/install", { url: u });
+                invalidateApiCache(["/api/prompt-packs", "/api/prompt-packs/market"]);
+                const added = res?.installed;
+                toast(`已安装「${added?.name || added?.id || "新库"}」（${added?.itemCount || 0} 条）`);
+                packState.packId = added?.id || "all";
+                packState.page = 1;
+                await loadAll();
+              } catch (e) {
+                busyId = "";
+                toast(e?.message || "安装失败");
+                if (stage.isConnected) paintEmptyMarket();
+              }
+            },
+          }, busyId === "__direct__" ? "安装中…" : "安装")
+        ));
+      }
+
+      if (!marketData) {
+        contentWrap.appendChild(el("p", { class: "muted", style: { padding: "12px 2px" } }, "正在加载扩展库列表…"));
+        return;
+      }
+
+      const packs = marketData.packs || [];
+      if (!packs.length) {
+        contentWrap.appendChild(el("div", { class: "card row", style: { justifyContent: "space-between", padding: "18px 16px" } },
+          el("span", { class: "muted" }, "暂未获取到扩展库列表，可直接粘贴 GitHub 仓库或本地目录安装。"),
+          el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => { showDirect = true; paintEmptyMarket(); } }, "＋ 链接直装")
+        ));
+        return;
+      }
+
+      const grid = el("div", { class: "pm-grid" });
+      packs.forEach((p) => {
+        const isBusy = busyId === p.id;
+        grid.appendChild(el("article", { class: "pm-card" },
+          el("div", { class: "pm-card-top" },
+            el("div", { class: "pm-logo", style: { fontSize: "18px" } }, "📚"),
+            el("div", { class: "pm-card-who" },
+              el("div", { class: "pm-card-name" }, el("strong", null, p.name)),
+              el("div", { class: "row", style: { gap: "5px", flexWrap: "wrap" } },
+                p.badge ? el("span", { class: "pm-chip soft" }, p.badge) : null,
+                p.license ? el("span", { class: "pm-chip soft" }, p.license) : null
+              )
+            ),
+            el("button", {
+              type: "button",
+              class: "pm-act " + (isBusy ? "busy" : "get"),
+              disabled: Boolean(busyId),
+              onClick: async () => {
+                busyId = p.id;
+                paintEmptyMarket();
+                try {
+                  const res = await api("POST", "/api/prompt-packs/market/install", { id: p.id });
+                  invalidateApiCache(["/api/prompt-packs", "/api/prompt-packs/market"]);
+                  const added = res?.installed;
+                  toast(`已安装「${p.name}」（${added?.itemCount || 0} 条）`);
+                  packState.packId = added?.id || p.id;
+                  packState.page = 1;
+                  await loadAll();
+                } catch (e) {
+                  busyId = "";
+                  toast(e?.message || "安装失败");
+                  if (stage.isConnected) paintEmptyMarket();
+                }
+              },
+            }, isBusy ? "安装中…" : "安装")
+          ),
+          el("p", { class: "pm-card-desc" }, p.description || "开源提示词扩展库"),
+          el("div", { class: "pm-card-foot" },
+            el("span", { class: "muted", style: { fontSize: "11.5px" } },
+              [p.author ? `作者 ${p.author}` : "", p.modelTags?.slice(0, 2).join(" / ") || ""].filter(Boolean).join(" · ")
+            ),
+            p.homepage
+              ? el("a", {
+                  href: p.homepage,
+                  class: "muted",
+                  style: { fontSize: "11.5px" },
+                  onClick: (e) => { e.preventDefault(); openURL(p.homepage); },
+                }, "仓库 ↗")
+              : null
+          )
+        ));
+      });
+      contentWrap.appendChild(grid);
+    };
+
+    paintEmptyMarket();
+    try {
+      const qs = forceRefresh ? "?refresh=1" : "";
+      marketData = await api("GET", `/api/prompt-packs/market${qs}`);
+    } catch {
+      marketData = { packs: [] };
+    }
+    if (stage.isConnected) paintEmptyMarket();
   }
 
   const searchIn = el("input", {
@@ -997,7 +1107,7 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
           type: "button",
           class: "btn btn-sm pp-market-btn",
           onClick: openMarket,
-        }, "＋ 扩展市场")
+        }, "＋ 扩展库")
       )
     );
 
@@ -1239,7 +1349,7 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
 
   async function loadItems() {
     if (!packsMeta.length) {
-      renderEmptyNoPacks();
+      await renderEmptyNoPacks(false);
       return;
     }
     const seq = ++querySeq;
@@ -1339,7 +1449,7 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
       packsMeta = [];
     }
     if (!packsMeta.length) {
-      renderEmptyNoPacks();
+      await renderEmptyNoPacks(false);
       return;
     }
     await loadItems();
