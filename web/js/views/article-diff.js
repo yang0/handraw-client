@@ -229,8 +229,11 @@ function renderInlineMd(text) {
 
 /**
  * Safely render Markdown feedback in the Copilot sidebar without innerHTML.
+ * Optional opts.resolveImageSrc(rawTarget) enables rendering real vault/remote
+ * images inside the full-page draft preview (#477).
  */
-export function renderCopilotMarkdown(md) {
+export function renderCopilotMarkdown(md, opts = {}) {
+  const resolveImageSrc = typeof opts?.resolveImageSrc === "function" ? opts.resolveImageSrc : null;
   const wrap = el("div", { class: "ic-cop-md" });
   const lines = String(md || "").replace(/\r\n/g, "\n").split("\n");
   let listEl = null;
@@ -249,6 +252,47 @@ export function renderCopilotMarkdown(md) {
     if (!line) {
       flushList();
       continue;
+    }
+    if (resolveImageSrc) {
+      let imgAlt = "";
+      let imgTarget = "";
+      const mdImg = line.match(/^!\[([^\]]*)\]\(([^)\r\n]+)\)$/);
+      const wikiImg = !mdImg ? line.match(/^!\[\[([^\[\]\r\n]+)\]\]$/) : null;
+      if (mdImg) {
+        imgAlt = (mdImg[1] || "").trim();
+        let rawHref = (mdImg[2] || "").trim();
+        if (rawHref.startsWith("<")) {
+          const end = rawHref.indexOf(">");
+          if (end > 1) rawHref = rawHref.slice(1, end);
+        } else {
+          const sp = rawHref.search(/\s/);
+          if (sp > 0) rawHref = rawHref.slice(0, sp);
+        }
+        imgTarget = rawHref.trim();
+      } else if (wikiImg) {
+        const inner = wikiImg[1] || "";
+        const pipeIdx = inner.indexOf("|");
+        const rawT = (pipeIdx >= 0 ? inner.slice(0, pipeIdx) : inner).trim();
+        imgAlt = (pipeIdx >= 0 ? inner.slice(pipeIdx + 1) : "").trim();
+        imgTarget = rawT.split("#")[0].trim();
+      }
+      if (imgTarget) {
+        const src = resolveImageSrc(imgTarget);
+        if (src) {
+          flushList();
+          wrap.appendChild(el("figure", { class: "ic-cop-md-figure", style: { margin: "10px 0", textAlign: "center" } },
+            el("img", {
+              src,
+              alt: imgAlt || imgTarget,
+              loading: "lazy",
+              "data-local-fallback": "1",
+              style: { maxWidth: "100%", maxHeight: "420px", borderRadius: "8px", border: "1px solid var(--line)", objectFit: "contain" },
+            }),
+            imgAlt ? el("figcaption", { class: "muted", style: { fontSize: "12px", marginTop: "4px" } }, imgAlt) : null
+          ));
+          continue;
+        }
+      }
     }
     const hMatch = line.match(/^(#{1,4})\s+(.+)$/);
     if (hMatch) {

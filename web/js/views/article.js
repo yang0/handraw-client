@@ -1436,11 +1436,91 @@ export async function renderArticle(root, ctx, params = {}) {
     renderCopilotPanel();
   }
 
+  function computeRelativeVaultPath(fromDir, targetVaultRel) {
+    const tParts = String(targetVaultRel || "").replace(/\\/g, "/").replace(/^\/+/, "").split("/").filter(Boolean);
+    if (!tParts.length) return "";
+    const fParts = String(fromDir || "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "").split("/").filter(Boolean);
+    let common = 0;
+    while (common < fParts.length && common < tParts.length - 1 && fParts[common] === tParts[common]) {
+      common++;
+    }
+    const ups = new Array(fParts.length - common).fill("..");
+    return [...ups, ...tParts.slice(common)].join("/");
+  }
+
+  function rebaseDraftImagesForTarget(md, destFile, resolvedImages) {
+    const text = String(md || "");
+    if (!text || !resolvedImages || typeof resolvedImages !== "object") return text;
+    if (!Object.keys(resolvedImages).length) return text;
+    const destDir = parentDirOf(String(destFile || "").replace(/\\/g, "/").replace(/^\/+/, ""));
+    const lines = text.split("\n");
+    let inFence = false;
+    let fenceChar = "";
+    for (let i = 0; i < lines.length; i++) {
+      const trimmed = lines[i].trim();
+      if (trimmed.length >= 3 && (trimmed.startsWith("```") || trimmed.startsWith("~~~"))) {
+        const ch = trimmed[0];
+        if (!inFence) {
+          inFence = true;
+          fenceChar = ch;
+        } else if (ch === fenceChar) {
+          inFence = false;
+        }
+        continue;
+      }
+      if (inFence || !lines[i].includes("![")) continue;
+      lines[i] = lines[i]
+        .replace(/!\[\[([^\[\]\r\n]+)\]\]/g, (tok, inner) => {
+          const pipeIdx = inner.indexOf("|");
+          const rawTarget = (pipeIdx >= 0 ? inner.slice(0, pipeIdx) : inner).trim();
+          const alias = pipeIdx >= 0 ? inner.slice(pipeIdx + 1) : "";
+          const hashIdx = rawTarget.indexOf("#");
+          const bare = (hashIdx >= 0 ? rawTarget.slice(0, hashIdx) : rawTarget).trim();
+          const suffix = hashIdx >= 0 ? rawTarget.slice(hashIdx) : "";
+          const normRel = resolvedImages[bare];
+          if (!normRel) return tok;
+          const nextTarget = computeRelativeVaultPath(destDir, normRel);
+          if (!nextTarget || nextTarget === bare) return tok;
+          return alias ? `![[${nextTarget}${suffix}|${alias}]]` : `![[${nextTarget}${suffix}]]`;
+        })
+        .replace(/!\[([^\]]*)\]\(([^)\r\n]+)\)/g, (tok, alt, rawHref) => {
+          const trimmedHref = String(rawHref || "").trim();
+          let bare = trimmedHref;
+          let titleSuffix = "";
+          let wrapped = false;
+          if (bare.startsWith("<")) {
+            const end = bare.indexOf(">");
+            if (end > 1) {
+              wrapped = true;
+              titleSuffix = bare.slice(end + 1);
+              bare = bare.slice(1, end);
+            }
+          } else {
+            const sp = bare.search(/\s/);
+            if (sp > 0) {
+              titleSuffix = bare.slice(sp);
+              bare = bare.slice(0, sp);
+            }
+          }
+          const normRel = resolvedImages[bare];
+          if (!normRel) return tok;
+          const nextTarget = computeRelativeVaultPath(destDir, normRel);
+          if (!nextTarget || nextTarget === bare) return tok;
+          const formatted = (wrapped || /\s/.test(nextTarget)) ? `<${nextTarget}>` : nextTarget;
+          return `![${alt}](${formatted}${titleSuffix})`;
+        });
+    }
+    return lines.join("\n");
+  }
+
   function applyRevisionDirect(msg, customTitle, customContent) {
     if (!msg?.revision) return;
     const isDraft = msg.revision.kind === "write";
     const nextTitle = customTitle !== undefined ? customTitle : msg.revision.title;
-    const nextContent = customContent !== undefined ? customContent : msg.revision.content;
+    let nextContent = customContent !== undefined ? customContent : msg.revision.content;
+    if (isDraft && msg.revision.resolvedImages && state.activeFile) {
+      nextContent = rebaseDraftImagesForTarget(nextContent, state.activeFile, msg.revision.resolvedImages);
+    }
     lastAiUndo = { title: state.title || "", content: state.content || "", msgId: msg.id };
     state.title = nextTitle;
     state.content = nextContent;
@@ -1476,10 +1556,13 @@ export async function renderArticle(root, ctx, params = {}) {
       const rawCustom = String(customPathOverride ?? rev.targetPath ?? "").trim().replace(/\\/g, "/").replace(/^\/+/, "");
       let targetPath = rawCustom || resolveNewAutoSavePath(draftTitle);
       if (!/\.(md|markdown)$/i.test(targetPath)) targetPath += ".md";
+      const rebasedContent = rev.resolvedImages
+        ? rebaseDraftImagesForTarget(draftContent, targetPath, rev.resolvedImages)
+        : draftContent;
       const created = await api("PUT", "/api/article/vault/file", {
         path: targetPath,
         title: draftTitle,
-        content: draftContent,
+        content: rebasedContent,
       });
       const savedPath = created?.path || targetPath;
       rev.targetPath = savedPath;
@@ -1580,7 +1663,18 @@ export async function renderArticle(root, ctx, params = {}) {
         )
       );
       diffReviewBox.appendChild(banner);
-      const previewBody = el("div", { class: "ic-draft-preview-body" }, renderCopilotMarkdown(rev.newContent || ""));
+      const previewSourceNote = msg?.revision?.targetPath || msg?.revision?.suggestedPath || state.activeFile || "";
+      const previewResolvedMap = msg?.revision?.resolvedImages || null;
+      const resolveDraftPreviewImg = (rawTarget) => {
+        const t = String(rawTarget || "").trim();
+        if (!t) return "";
+        if (/^https?:\/\/|^data:|^\//i.test(t)) return t;
+        const normRel = previewResolvedMap?.[t];
+        const q = new URLSearchParams({ path: normRel || t, t: getToken() });
+        if (!normRel && previewSourceNote) q.set("from", previewSourceNote);
+        return `/files/vault-asset?${q.toString()}`;
+      };
+      const previewBody = el("div", { class: "ic-draft-preview-body" }, renderCopilotMarkdown(rev.newContent || "", { resolveImageSrc: resolveDraftPreviewImg }));
       diffReviewBox.appendChild(previewBody);
       return;
     }
@@ -4550,6 +4644,7 @@ export async function renderArticle(root, ctx, params = {}) {
             suggestedPath,
             targetPath: suggestedPath || resolveNewAutoSavePath(draftTitle),
             content: res.content || "",
+            resolvedImages: res.resolvedImages || null,
             prevTitle,
             prevContent,
             summary: res.summary || "已完成新文章初稿",

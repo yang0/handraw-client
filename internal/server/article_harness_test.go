@@ -253,6 +253,73 @@ func TestArticleWriteSanitizesHallucinatedImages(t *testing.T) {
 	}
 }
 
+func TestArticleWritePreservesSuggestedPathURLEncodedAndVaultAbsImages(t *testing.T) {
+	vaultDir := t.TempDir()
+	draftDir := filepath.Join(vaultDir, "x-articles", "2026-12", "10-xhs-tuwen")
+	assetsDir := filepath.Join(draftDir, "assets")
+	if err := os.MkdirAll(assetsDir, 0o755); err != nil {
+		t.Fatalf("mkdir assets: %v", err)
+	}
+	_ = os.WriteFile(filepath.Join(assetsDir, "01.png"), []byte("png1"), 0o644)
+	_ = os.WriteFile(filepath.Join(assetsDir, "02_小红书.png"), []byte("png2"), 0o644)
+	absImg3 := filepath.Join(assetsDir, "03.png")
+	_ = os.WriteFile(absImg3, []byte("png3"), 0o644)
+
+	extraDir := filepath.Join(vaultDir, "downloads")
+	_ = os.MkdirAll(extraDir, 0o755)
+	_ = os.WriteFile(filepath.Join(extraDir, "04.png"), []byte("png4"), 0o644)
+
+	draft := strings.Join([]string{
+		"# 小红书图文教程",
+		"",
+		"![步骤一](assets/01.png)",
+		"",
+		"![步骤二](assets/02_%E5%B0%8F%E7%BA%A2%E4%B9%A6.png)",
+		"",
+		"![步骤三](" + absImg3 + ")",
+		"",
+		"![步骤四](04.png)",
+		"",
+		"![幻觉图](assets/not-found.png)",
+	}, "\n")
+
+	out, resolved := sanitizeHallucinatedImagesWithMeta(
+		draft,
+		vaultDir,
+		"x-articles/小红书.md",
+		"x-articles/2026-12/10-xhs-tuwen/article.md",
+		"",
+		"写一篇教程",
+		nil,
+		[]string{"downloads/04.png"},
+	)
+
+	if !strings.Contains(out, "![步骤一](assets/01.png)") {
+		t.Fatalf("expected suggestedPath asset 01.png preserved, got:\n%s", out)
+	}
+	if !strings.Contains(out, "![步骤二](assets/02_%E5%B0%8F%E7%BA%A2%E4%B9%A6.png)") {
+		t.Fatalf("expected URL-encoded Chinese asset preserved, got:\n%s", out)
+	}
+	if !strings.Contains(out, "![步骤三](assets/03.png)") {
+		t.Fatalf("expected vault-internal absolute path normalized to assets/03.png, got:\n%s", out)
+	}
+	if !strings.Contains(out, "![步骤四](04.png)") {
+		t.Fatalf("expected tool-saved extraFile asset preserved, got:\n%s", out)
+	}
+	if strings.Contains(out, "not-found.png") || !strings.Contains(out, "> 📷 建议配图：幻觉图") {
+		t.Fatalf("expected missing image still downgraded to cue, got:\n%s", out)
+	}
+	if got := resolved["assets/01.png"]; got != "x-articles/2026-12/10-xhs-tuwen/assets/01.png" {
+		t.Fatalf("expected resolvedImages[assets/01.png]=x-articles/2026-12/10-xhs-tuwen/assets/01.png, got %q (all=%v)", got, resolved)
+	}
+	if got := resolved["assets/03.png"]; got != "x-articles/2026-12/10-xhs-tuwen/assets/03.png" {
+		t.Fatalf("expected resolvedImages[assets/03.png] populated, got %q", got)
+	}
+	if got := resolved["04.png"]; got != "downloads/04.png" {
+		t.Fatalf("expected resolvedImages[04.png]=downloads/04.png, got %q", got)
+	}
+}
+
 func TestArticleHarnessExternalResearchWeChatXAndDownload(t *testing.T) {
 	prevAllow := allowPrivateURLFetchForTest
 	allowPrivateURLFetchForTest = true

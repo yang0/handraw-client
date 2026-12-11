@@ -406,7 +406,7 @@ B. 正常成稿或基于历史大纲/初稿继续迭代时，请返回完整新�
 }
 
 写作要求：
-- 需要外部资料、公众号/X 文章详情或真实配图时，先调用 web_search / fetch_url / download_file 工具；严禁虚构不存在的图片路径或 URL！只有 download_file 实际下载到本地的文章库图片或参考素材中真实存在的路径才能写成 ![描述](路径)，其余建议配图位置请写成「> 📷 建议配图：…」。
+- 需要外部资料、公众号/X 文章详情或真实配图时，先调用 web_search / fetch_url / download_file 或已启用的 MCP/本地工具；严禁虚构不存在的图片路径或 URL！凡是通过 download_file、MCP（如手绘图注导出截图）或本地工具实际保存到文章库内的真实图片，以及参考素材中真实存在的路径，都应直接写成 ![描述](相对路径) 嵌入正文；仅对尚未准备的配图位置写成「> 📷 建议配图：…」。
 - 如果对话历史中已有确认过的大纲，请忠实按大纲结构展开并充实细节与案例。
 - 如果对话历史中已有上一版新稿且用户提出局部/风格调整，请保留其余满意部分并针对性迭代完整新稿。
 - 输出 JSON 前在心里默检一遍：砍掉开头宏观废话、删光禁词与机械加粗列表，确保读起来像真人随手写给朋友/读者的长文。
@@ -447,10 +447,17 @@ B. 正常成稿或基于历史大纲/初稿继续迭代时，请返回完整新�
 		if strings.TrimSpace(parsed.content) == "" {
 			return nil, bad("AI 返回的新稿内容为空，请重试或换个文本模型")
 		}
-		sanitizedContent := sanitizeHallucinatedImages(parsed.content, vaultDir, req.ActiveFile, content, cleanedInstruction, contextRefs)
 		cleanTitle := strings.TrimSpace(strings.TrimLeft(parsed.title, "# \t"))
+		suggestedPath := sanitizeSuggestedArticlePath(parsed.suggestedPath, firstStr(cleanTitle, "未命名新文章"))
+		extraFiles := collectTrackerSavedFiles(tracker)
+		sanitizedContent, resolvedImages := sanitizeHallucinatedImagesWithMeta(
+			parsed.content, vaultDir, req.ActiveFile, suggestedPath, content, cleanedInstruction, contextRefs, extraFiles,
+		)
 		if cleanTitle == "" {
 			cleanTitle = extractMarkdownTitle(sanitizedContent, "未命名新文章.md")
+			if suggestedPath == "" {
+				suggestedPath = sanitizeSuggestedArticlePath(parsed.suggestedPath, cleanTitle)
+			}
 		}
 		sum := strings.TrimSpace(parsed.summary)
 		if sum == "" || sum == "已完成文章修改" {
@@ -464,8 +471,11 @@ B. 正常成稿或基于历史大纲/初稿继续迭代时，请返回完整新�
 			"summary":    sum,
 			"usedSkills": usedSkills,
 		}
-		if sp := sanitizeSuggestedArticlePath(parsed.suggestedPath, cleanTitle); sp != "" {
-			resp["suggestedPath"] = sp
+		if suggestedPath != "" {
+			resp["suggestedPath"] = suggestedPath
+		}
+		if len(resolvedImages) > 0 {
+			resp["resolvedImages"] = resolvedImages
 		}
 		return attachChatMeta(attachWorkspaceMeta(resp), chatRes), nil
 	}
@@ -680,7 +690,7 @@ D. 如果用户明确要求另写一篇**全新文章**（例如「帮我写一�
   "summary": "1~2 句话说明新稿切入角度与结构亮点"
 }`
 	}
-	baseSysPrompt += "\n\n要求：修改当前文章时忠实保留原文核心事实、数据、专有名词与已有配图链接（如 ![...](assets/...)）；需要外部资料、公众号/X 文章详情或下载外部配图/文档时请主动调用 web_search / fetch_url / download_file，严禁虚构不存在的图片路径或 URL，未下载到的建议配图请用「> 📷 建议配图：…」文字提示。\n\n" + humanWritingBaseline
+	baseSysPrompt += "\n\n要求：修改当前文章时忠实保留原文核心事实、数据、专有名词与已有配图链接（如 ![...](assets/...)）；需要外部资料、公众号/X 文章详情或真实配图时请主动调用 web_search / fetch_url / download_file 或已启用的 MCP/本地工具。凡实际保存到文章库内的真实图片（含 download_file / MCP 导出截图 / 本地工具复制入库）都应直接写成 ![描述](相对路径) 嵌入正文；严禁虚构不存在的图片路径或 URL，仅对未准备好的建议配图用「> 📷 建议配图：…」文字提示。\n\n" + humanWritingBaseline
 	sysPrompt := decorateSys(baseSysPrompt, true)
 
 	var userMsg strings.Builder
@@ -735,10 +745,17 @@ D. 如果用户明确要求另写一篇**全新文章**（例如「帮我写一�
 		}), chatRes), nil
 	}
 	if mode == "auto" && strings.EqualFold(parsed.action, "create") && strings.TrimSpace(parsed.content) != "" {
-		sanitizedContent := sanitizeHallucinatedImages(parsed.content, vaultDir, req.ActiveFile, content, cleanedInstruction, contextRefs)
 		cleanTitle := strings.TrimSpace(strings.TrimLeft(parsed.title, "# \t"))
+		suggestedPath := sanitizeSuggestedArticlePath(parsed.suggestedPath, firstStr(cleanTitle, "未命名新文章"))
+		extraFiles := collectTrackerSavedFiles(tracker)
+		sanitizedContent, resolvedImages := sanitizeHallucinatedImagesWithMeta(
+			parsed.content, vaultDir, req.ActiveFile, suggestedPath, content, cleanedInstruction, contextRefs, extraFiles,
+		)
 		if cleanTitle == "" {
 			cleanTitle = extractMarkdownTitle(sanitizedContent, "未命名新文章.md")
+			if suggestedPath == "" {
+				suggestedPath = sanitizeSuggestedArticlePath(parsed.suggestedPath, cleanTitle)
+			}
 		}
 		sum := strings.TrimSpace(parsed.summary)
 		if sum == "" || sum == "已完成文章修改" {
@@ -752,8 +769,11 @@ D. 如果用户明确要求另写一篇**全新文章**（例如「帮我写一�
 			"summary":    sum,
 			"usedSkills": usedSkills,
 		}
-		if sp := sanitizeSuggestedArticlePath(parsed.suggestedPath, cleanTitle); sp != "" {
-			resp["suggestedPath"] = sp
+		if suggestedPath != "" {
+			resp["suggestedPath"] = suggestedPath
+		}
+		if len(resolvedImages) > 0 {
+			resp["resolvedImages"] = resolvedImages
 		}
 		return attachChatMeta(attachWorkspaceMeta(resp), chatRes), nil
 	}

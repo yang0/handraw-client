@@ -2,7 +2,9 @@ package server
 
 import (
 	"net/http"
+	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -746,84 +748,217 @@ var (
 // neither exists in the active vault nor appears in the user's source/context into clean editorial
 // illustration cues (`> 📷 建议配图：...`), preventing broken attachment placeholders (#422).
 func sanitizeHallucinatedImages(md, vaultDir, activeFile, originalContent, instruction string, contextRefs []workspaceContextRef) string {
+	out, _ := sanitizeHallucinatedImagesWithMeta(md, vaultDir, activeFile, "", originalContent, instruction, contextRefs, nil)
+	return out
+}
+
+func relSlashBetweenDirs(fromDir, targetVaultRel string) string {
+	t := strings.TrimLeft(path.Clean("/"+strings.ReplaceAll(targetVaultRel, "\\", "/")), "/")
+	f := strings.Trim(strings.ReplaceAll(fromDir, "\\", "/"), "/")
+	if f == "" || f == "." {
+		return t
+	}
+	fParts := strings.Split(f, "/")
+	tParts := strings.Split(t, "/")
+	common := 0
+	for common < len(fParts) && common < len(tParts)-1 && fParts[common] == tParts[common] {
+		common++
+	}
+	up := len(fParts) - common
+	out := make([]string, 0, up+len(tParts)-common)
+	for i := 0; i < up; i++ {
+		out = append(out, "..")
+	}
+	out = append(out, tParts[common:]...)
+	return strings.Join(out, "/")
+}
+
+// sanitizeHallucinatedImagesWithMeta validates image links against the real vault filesystem
+// (including suggestedPath and tool-produced directories), normalizes vault-internal absolute
+// paths, and returns a map of link target -> canonical vault-relative path so the frontend can
+// rebase relative image links cleanly regardless of where the user saves the draft (#477).
+func sanitizeHallucinatedImagesWithMeta(
+	md, vaultDir, activeFile, suggestedPath, originalContent, instruction string,
+	contextRefs []workspaceContextRef,
+	extraFiles []string,
+) (string, map[string]string) {
 	text := strings.ReplaceAll(md, "\r\n", "\n")
 	if !strings.Contains(text, "![") {
-		return text
+		return text, nil
 	}
 
 	knownText := originalContent + "\n" + instruction
-	refDirs := make([]string, 0, len(contextRefs)+2)
-	if activeFile != "" {
-		if d := filepath.ToSlash(filepath.Dir(filepath.FromSlash(activeFile))); d != "." && d != "" {
+	refDirs := make([]string, 0, len(contextRefs)+len(extraFiles)+4)
+	seenDir := map[string]bool{}
+	addRefDir := func(raw string) {
+		d := strings.Trim(strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/"), "/")
+		if d == "" || d == "." {
+			return
+		}
+		if !seenDir[d] {
+			seenDir[d] = true
 			refDirs = append(refDirs, d)
 		}
+	}
+	dirOfFile := func(f string) string {
+		clean := strings.Trim(strings.ReplaceAll(strings.TrimSpace(f), "\\", "/"), "/")
+		if clean == "" {
+			return ""
+		}
+		d := path.Dir(clean)
+		if d == "." || d == "/" {
+			return ""
+		}
+		return d
+	}
+
+	// Highest priority: suggestedPath directory (new drafts often save assets next to suggestedPath)
+	preferredBaseDir := ""
+	if d := dirOfFile(suggestedPath); d != "" {
+		preferredBaseDir = d
+		addRefDir(d)
+	}
+	if d := dirOfFile(activeFile); d != "" {
+		if preferredBaseDir == "" {
+			preferredBaseDir = d
+		}
+		addRefDir(d)
+	}
+	for _, ef := range extraFiles {
+		addRefDir(dirOfFile(ef))
 	}
 	for _, ref := range contextRefs {
 		knownText += "\n" + ref.Content
 		d := strings.TrimSuffix(ref.Path, "/")
 		if ref.Kind == "file" {
-			d = filepath.ToSlash(filepath.Dir(filepath.FromSlash(d)))
+			d = dirOfFile(d)
 		}
-		if d != "." && d != "" {
-			refDirs = append(refDirs, d)
+		addRefDir(d)
+	}
+
+	vaultAbs := ""
+	if strings.TrimSpace(vaultDir) != "" {
+		if a, err := filepath.Abs(vaultDir); err == nil {
+			vaultAbs = a
 		}
 	}
 
-	vaultFileExists := func(rawRel string) bool {
-		if strings.TrimSpace(vaultDir) == "" {
-			return false
+	// resolveVaultFile checks whether rawRel points to a real file inside vaultDir
+	// and returns its canonical vault-relative slash path plus whether rawRel was an
+	// absolute / file:// path that should be rewritten to a portable relative link.
+	resolveVaultFile := func(rawRel string) (normRel string, wasAbs bool, ok bool) {
+		if vaultAbs == "" {
+			return "", false, false
 		}
 		clean := strings.TrimSpace(strings.ReplaceAll(rawRel, "\\", "/"))
-		if clean == "" || strings.Contains(clean, ":") || strings.HasPrefix(clean, "/") {
-			return false
+		if clean == "" {
+			return "", false, false
 		}
 		if idx := strings.IndexAny(clean, "?#"); idx >= 0 {
 			clean = clean[:idx]
 		}
 		if clean == "" {
-			return false
+			return "", false, false
 		}
-		cands := []string{clean}
-		for _, d := range refDirs {
-			cands = append(cands, d+"/"+clean)
+
+		// Try both raw and URL-decoded variants (handles %E5... Chinese names and %20 spaces).
+		variants := []string{clean}
+		if dec, err := url.PathUnescape(clean); err == nil && dec != "" && dec != clean {
+			variants = append(variants, dec)
 		}
-		if !strings.Contains(clean, "/") {
-			cands = append(cands, "assets/"+clean)
-			for _, d := range refDirs {
-				cands = append(cands, d+"/assets/"+clean)
+
+		for _, v := range variants {
+			candAbs := v
+			if strings.HasPrefix(strings.ToLower(candAbs), "file://") {
+				candAbs = strings.TrimPrefix(candAbs, "file://")
+				candAbs = strings.TrimPrefix(candAbs, "FILE://")
+				// Windows file:///C:/... -> C:/...
+				if len(candAbs) >= 3 && candAbs[0] == '/' && candAbs[2] == ':' {
+					candAbs = candAbs[1:]
+				}
 			}
-		}
-		for _, cand := range cands {
-			if abs, _, err := resolveVaultRelPathWithOpts(vaultDir, cand, false, true); err == nil {
-				if info, stErr := os.Stat(abs); stErr == nil && !info.IsDir() {
-					return true
+			native := filepath.FromSlash(candAbs)
+			if filepath.IsAbs(native) {
+				if absPath, aErr := filepath.Abs(native); aErr == nil {
+					if rel, rErr := filepath.Rel(vaultAbs, absPath); rErr == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+						if info, stErr := os.Stat(absPath); stErr == nil && !info.IsDir() {
+							return filepath.ToSlash(rel), true, true
+						}
+					}
+				}
+				continue
+			}
+			if strings.Contains(v, ":") || strings.HasPrefix(v, "/") {
+				continue
+			}
+			relClean := strings.TrimPrefix(v, "./")
+			if relClean == "" {
+				continue
+			}
+			cands := make([]string, 0, len(refDirs)*3+3)
+			// Prefer refDirs (starting with suggestedPath dir) before vault root so
+			// `./assets/01.png` resolves to the newly drafted article's own assets first.
+			for _, d := range refDirs {
+				cands = append(cands, d+"/"+relClean)
+			}
+			cands = append(cands, relClean)
+			if !strings.Contains(relClean, "/") {
+				for _, d := range refDirs {
+					cands = append(cands, d+"/assets/"+relClean, d+"/images/"+relClean)
+				}
+				cands = append(cands, "assets/"+relClean, "images/"+relClean)
+			}
+			for _, cand := range cands {
+				if abs, norm, err := resolveVaultRelPathWithOpts(vaultDir, cand, false, true); err == nil {
+					if info, stErr := os.Stat(abs); stErr == nil && !info.IsDir() {
+						return norm, false, true
+					}
 				}
 			}
 		}
-		return false
+		return "", false, false
 	}
 
-	isKnownOrValidTarget := func(target string) bool {
-		t := strings.TrimSpace(target)
+	resolvedImages := map[string]string{}
+
+	validateAndNormalizeTarget := func(rawTarget string) (finalTarget string, valid bool) {
+		t := strings.TrimSpace(rawTarget)
 		if t == "" {
-			return false
+			return "", false
 		}
-		// Strip optional markdown title: `path/to/img.png "title"`
+		titleSuffix := ""
 		if sp := strings.IndexAny(t, " \t"); sp > 0 && !strings.HasPrefix(t, "<") {
+			titleSuffix = t[sp:]
 			t = strings.TrimSpace(t[:sp])
 		}
-		t = strings.Trim(t, "<>")
-		if t == "" {
-			return false
+		wrappedAngle := strings.HasPrefix(t, "<") && strings.HasSuffix(t, ">")
+		bare := strings.Trim(t, "<>")
+		if bare == "" {
+			return "", false
 		}
-		if strings.Contains(knownText, t) {
-			return true
-		}
-		low := strings.ToLower(t)
+		low := strings.ToLower(bare)
 		if strings.HasPrefix(low, "http://") || strings.HasPrefix(low, "https://") || strings.HasPrefix(low, "data:") {
-			return false
+			if strings.Contains(knownText, bare) {
+				return rawTarget, true
+			}
+			return "", false
 		}
-		return vaultFileExists(t)
+		if normRel, wasAbs, ok := resolveVaultFile(bare); ok {
+			if wasAbs {
+				rewritten := relSlashBetweenDirs(preferredBaseDir, normRel)
+				resolvedImages[rewritten] = normRel
+				if wrappedAngle || strings.ContainsAny(rewritten, " \t") {
+					return "<" + rewritten + ">" + titleSuffix, true
+				}
+				return rewritten + titleSuffix, true
+			}
+			resolvedImages[bare] = normRel
+			return rawTarget, true
+		}
+		if strings.Contains(knownText, bare) {
+			return rawTarget, true
+		}
+		return "", false
 	}
 
 	makeCue := func(label string) string {
@@ -863,7 +998,13 @@ func sanitizeHallucinatedImages(md, vaultDir, activeFile, originalContent, instr
 			if hash := strings.Index(target, "#"); hash >= 0 {
 				target = strings.TrimSpace(target[:hash])
 			}
-			if isKnownOrValidTarget(target) {
+			if rewritten, ok := validateAndNormalizeTarget(target); ok {
+				if rewritten != target {
+					if alias != "" {
+						return "![[" + rewritten + "|" + alias + "]]"
+					}
+					return "![[" + rewritten + "]]"
+				}
 				return tok
 			}
 			label := alias
@@ -878,7 +1019,10 @@ func sanitizeHallucinatedImages(md, vaultDir, activeFile, originalContent, instr
 				return tok
 			}
 			alt, href := m[1], m[2]
-			if isKnownOrValidTarget(href) {
+			if rewritten, ok := validateAndNormalizeTarget(href); ok {
+				if rewritten != href {
+					return "![" + alt + "](" + rewritten + ")"
+				}
 				return tok
 			}
 			label := strings.TrimSpace(alt)
@@ -889,7 +1033,35 @@ func sanitizeHallucinatedImages(md, vaultDir, activeFile, originalContent, instr
 		})
 		lines[i] = next
 	}
-	return strings.Join(lines, "\n")
+	if len(resolvedImages) == 0 {
+		return strings.Join(lines, "\n"), nil
+	}
+	return strings.Join(lines, "\n"), resolvedImages
+}
+
+func collectTrackerSavedFiles(tracker *harnessResearchTracker) []string {
+	if tracker == nil {
+		return nil
+	}
+	out := make([]string, 0, len(tracker.DownloadedFiles)+len(tracker.Steps))
+	seen := map[string]bool{}
+	add := func(p string) {
+		clean := strings.TrimSpace(strings.ReplaceAll(p, "\\", "/"))
+		if clean == "" || seen[clean] {
+			return
+		}
+		seen[clean] = true
+		out = append(out, clean)
+	}
+	for _, dl := range tracker.DownloadedFiles {
+		add(dl.Path)
+	}
+	for _, st := range tracker.Steps {
+		if st.SavedAs != "" {
+			add(st.SavedAs)
+		}
+	}
+	return out
 }
 
 func isNumericString(s string) bool {
