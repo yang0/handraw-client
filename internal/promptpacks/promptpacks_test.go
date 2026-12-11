@@ -314,3 +314,42 @@ func TestExtractArgumentSlotsAndConvertShuixianPrompts(t *testing.T) {
 		t.Fatalf("expected upstream homepage preserved, got %s", reg.Homepage)
 	}
 }
+
+func TestQueryItemsDeterministicRandomPagination(t *testing.T) {
+	packsDir := t.TempDir()
+	items := make([]Item, 0, 20)
+	for i := 1; i <= 20; i++ {
+		items = append(items, Item{
+			ID:     "item-" + string(rune('a'+i-1)),
+			Title:  "Prompt " + string(rune('A'+i-1)),
+			Prompt: "test prompt",
+		})
+	}
+	raw, _ := json.Marshal(Registration{
+		Format: 1,
+		Kind:   "prompt-pack",
+		ID:     "rand-pack",
+		Name:   "Rand Pack",
+		Items:  items,
+	})
+	if err := os.WriteFile(filepath.Join(packsDir, "rand-pack.json"), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	r := New()
+	p1 := r.QueryItems(packsDir, Query{PackID: "rand-pack", Sort: "random", Seed: 4242, Limit: 10, Offset: 0})
+	p2 := r.QueryItems(packsDir, Query{PackID: "rand-pack", Sort: "random", Seed: 4242, Limit: 10, Offset: 10})
+	if len(p1.Items) != 10 || len(p2.Items) != 10 {
+		t.Fatalf("expected 10+10 items, got %d+%d", len(p1.Items), len(p2.Items))
+	}
+	seen := map[string]bool{}
+	for _, it := range append(p1.Items, p2.Items...) {
+		if seen[it.ID] {
+			t.Fatalf("duplicate item %s across paginated random pages with same seed", it.ID)
+		}
+		seen[it.ID] = true
+	}
+	if len(seen) != 20 {
+		t.Fatalf("expected all 20 unique items covered, got %d", len(seen))
+	}
+}

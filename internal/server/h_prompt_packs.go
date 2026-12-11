@@ -303,6 +303,7 @@ func (s *Server) promptPacksQueryItems(w http.ResponseWriter, r *http.Request) (
 		offset = 0
 	}
 	onlyFav := qs.Get("favorited") == "1" || strings.EqualFold(qs.Get("favorited"), "true")
+	seed, _ := strconv.ParseInt(strings.TrimSpace(qs.Get("seed")), 10, 64)
 	favs := s.loadPromptPackFavorites()
 
 	res := s.PromptPacks.QueryItems(s.promptPacksDir(), promptpacks.Query{
@@ -311,6 +312,8 @@ func (s *Server) promptPacksQueryItems(w http.ResponseWriter, r *http.Request) (
 		Category:      strings.TrimSpace(qs.Get("category")),
 		Tag:           strings.TrimSpace(qs.Get("tag")),
 		Q:             strings.TrimSpace(qs.Get("q")),
+		Sort:          strings.TrimSpace(qs.Get("sort")),
+		Seed:          seed,
 		OnlyFavorited: onlyFav,
 		Favorites:     favs,
 		Limit:         limit,

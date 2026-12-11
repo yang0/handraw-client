@@ -2,28 +2,18 @@ import { api, clear, closeModal, copyText, el, invalidateApiCache, openURL, show
 import { masonry } from "../masonry.js";
 import { openLayoutEditorModal, openStyleEditorModal } from "./resource-editor.js";
 
-const PAGE_SIZE_OPTIONS = [24, 48, 96];
-const PAGE_SIZE_STORAGE_KEY = "handraw_pp_page_size";
-
-function loadPageSize() {
-  try {
-    const n = Number(localStorage.getItem(PAGE_SIZE_STORAGE_KEY) || 0);
-    if (PAGE_SIZE_OPTIONS.includes(n)) return n;
-  } catch {}
-  return 24;
-}
-
-function savePageSize(n) {
-  try {
-    localStorage.setItem(PAGE_SIZE_STORAGE_KEY, String(n));
-  } catch {}
-}
+const BATCH_SIZE = 36;
+const WINDOW_MAX_ITEMS = 360;
 
 function formatBytes(n) {
   const b = Number(n || 0);
   if (!Number.isFinite(b) || b <= 0) return "0 KB";
   if (b < 1024 * 1024) return `${Math.max(1, Math.round(b / 1024))} KB`;
   return `${(b / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function getScrollHost() {
+  return document.getElementById("main") || document.scrollingElement || document.documentElement;
 }
 
 function scrollStageTop() {
@@ -37,79 +27,8 @@ function scrollStageTop() {
   }
 }
 
-function computePageNumbers(current, totalPages) {
-  if (totalPages <= 7) return Array.from({ length: totalPages }, (_, i) => i + 1);
-  const pages = [1];
-  const left = Math.max(2, current - 1);
-  const right = Math.min(totalPages - 1, current + 1);
-  if (left > 2) pages.push("…");
-  for (let p = left; p <= right; p++) pages.push(p);
-  if (right < totalPages - 1) pages.push("…");
-  pages.push(totalPages);
-  return pages;
-}
-
-function buildPaginationBar({ page, pageSize, total, onPageChange, onPageSizeChange }) {
-  const totalCount = Math.max(0, Number(total || 0));
-  if (totalCount === 0) return null;
-  const size = PAGE_SIZE_OPTIONS.includes(Number(pageSize)) ? Number(pageSize) : 24;
-  const totalPages = Math.max(1, Math.ceil(totalCount / size));
-  const cur = Math.min(Math.max(1, Number(page || 1)), totalPages);
-
-  const goPage = (next) => {
-    const target = Math.min(Math.max(1, Number(next || 1)), totalPages);
-    if (target === cur) return;
-    onPageChange(target);
-    scrollStageTop();
-  };
-
-  const navBtns = [];
-  navBtns.push(el("button", {
-    type: "button",
-    class: "insp-pager-btn insp-pager-nav-btn",
-    disabled: cur <= 1,
-    onClick: () => goPage(cur - 1),
-  }, "‹ 上一页"));
-
-  computePageNumbers(cur, totalPages).forEach((p) => {
-    if (p === "…") {
-      navBtns.push(el("span", { class: "insp-pager-ellipsis", "aria-hidden": "true" }, "…"));
-      return;
-    }
-    const isCur = p === cur;
-    navBtns.push(el("button", {
-      type: "button",
-      class: "insp-pager-btn" + (isCur ? " is-active" : ""),
-      "aria-current": isCur ? "page" : undefined,
-      onClick: () => goPage(p),
-    }, String(p)));
-  });
-
-  navBtns.push(el("button", {
-    type: "button",
-    class: "insp-pager-btn insp-pager-nav-btn",
-    disabled: cur >= totalPages,
-    onClick: () => goPage(cur + 1),
-  }, "下一页 ›"));
-
-  const sizeSel = el("select", {
-    class: "select insp-pager-size",
-    "aria-label": "每页显示条数",
-    onChange: () => {
-      const nextSize = Number(sizeSel.value);
-      if (PAGE_SIZE_OPTIONS.includes(nextSize) && nextSize !== size) {
-        savePageSize(nextSize);
-        onPageSizeChange(nextSize);
-        scrollStageTop();
-      }
-    },
-  }, ...PAGE_SIZE_OPTIONS.map((n) => el("option", { value: String(n), selected: n === size }, `${n} 条/页`)));
-
-  return el("nav", { class: "card insp-pager", "aria-label": "提示词库分页" },
-    el("div", { class: "insp-pager-summary" }, `共 ${totalCount} 条 · 第 ${cur} / ${totalPages} 页`),
-    totalPages > 1 ? el("div", { class: "insp-pager-pages" }, ...navBtns) : null,
-    el("div", { class: "insp-pager-controls" }, sizeSel)
-  );
+function nextRandomSeed() {
+  return (Date.now() % 1000000000) + Math.floor(Math.random() * 9973) + 1;
 }
 
 const packState = {
@@ -117,9 +36,10 @@ const packState = {
   type: "", // "" | "case" | "template"
   category: "",
   q: "",
+  sort: "", // "" | "random"
+  seed: nextRandomSeed(),
   onlyFavorited: false,
-  page: 1,
-  pageSize: loadPageSize(),
+  windowStart: 0, // segment start offset (0, 360, 720...) to keep DOM <= 360 cards
   showAllCats: false,
 };
 
@@ -856,7 +776,7 @@ export async function openPromptPackMarketModal(ctx, { onChanged, onSelectPack }
 export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPacksMeta } = {}) {
   if (initialPack) {
     packState.packId = initialPack;
-    packState.page = 1;
+    packState.windowStart = 0;
     packState.category = "";
   }
 
@@ -869,12 +789,121 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
   let favCount = 0;
   let querySeq = 0;
 
+  // Infinite scroll & memory-guard observers
+  let sentinelObserver = null;
+  let imgRecycleObserver = null;
+  let feedGridEl = null;
+  let feedFooterEl = null;
+  let feedSentinelEl = null;
+  let feedTotal = 0;
+  let feedLoadedInWindow = 0;
+  let feedLoadingMore = false;
+  let feedLastError = "";
+
+  // Floating progress & back-to-top pill
+  const floatProgEl = el("span", { class: "pp-float-prog" }, "");
+  const floatShuffleBtn = el("button", {
+    type: "button",
+    class: "pp-float-btn",
+    title: "随机换一批提示词",
+    "aria-label": "随机换一批",
+    onClick: () => {
+      packState.sort = "random";
+      packState.seed = nextRandomSeed();
+      packState.windowStart = 0;
+      scrollStageTop();
+      resetAndLoadItems();
+    },
+  }, "🎲");
+  const floatTopBtn = el("button", {
+    type: "button",
+    class: "pp-float-btn is-top",
+    title: "回到顶部",
+    "aria-label": "回到顶部",
+    onClick: scrollStageTop,
+  }, "↑");
+  const floatDock = el("div", { class: "pp-float-dock", "aria-hidden": "true" },
+    floatProgEl,
+    floatShuffleBtn,
+    floatTopBtn
+  );
+  stage.appendChild(floatDock);
+
+  const syncFloatDock = () => {
+    const main = document.getElementById("main");
+    const scrollTop = main ? main.scrollTop : window.scrollY;
+    const scrolled = scrollTop > 420;
+    const show = scrolled && packsMeta.length > 0 && feedTotal > 0;
+    floatDock.classList.toggle("is-visible", show);
+    floatDock.setAttribute("aria-hidden", String(!show));
+    if (show) {
+      const seenTo = Math.min(feedTotal, packState.windowStart + feedLoadedInWindow);
+      floatProgEl.textContent = `${seenTo} / ${feedTotal}`;
+    }
+    if (topShell.isConnected && packsMeta.length > 0) {
+      const mainTop = main ? main.getBoundingClientRect().top : 0;
+      const isStuck = scrollTop > 16 && topShell.getBoundingClientRect().top <= mainTop + 4;
+      topShell.classList.toggle("is-stuck", isStuck);
+    } else {
+      topShell.classList.remove("is-stuck");
+    }
+  };
+
+  let scrollRaf = 0;
+  const scrollTarget = document.getElementById("main") || window;
+  const onMainScroll = () => {
+    if (!stage.isConnected) {
+      scrollTarget.removeEventListener("scroll", onMainScroll);
+      disconnectObservers();
+      return;
+    }
+    if (!scrollRaf) {
+      scrollRaf = requestAnimationFrame(() => {
+        scrollRaf = 0;
+        syncFloatDock();
+      });
+    }
+  };
+  scrollTarget.addEventListener("scroll", onMainScroll, { passive: true });
+
+  function disconnectObservers() {
+    sentinelObserver?.disconnect();
+    sentinelObserver = null;
+    imgRecycleObserver?.disconnect();
+    imgRecycleObserver = null;
+  }
+
+  function ensureImgRecycleObserver() {
+    if (imgRecycleObserver || typeof IntersectionObserver === "undefined") return imgRecycleObserver;
+    const scrollRoot = document.getElementById("main") || null;
+    imgRecycleObserver = new IntersectionObserver((entries) => {
+      if (!stage.isConnected) {
+        disconnectObservers();
+        return;
+      }
+      for (const entry of entries) {
+        const img = entry.target;
+        const url = img.dataset.src || "";
+        if (!url) continue;
+        if (entry.isIntersecting) {
+          if (img.getAttribute("src") !== url) {
+            img.src = url;
+          }
+        } else if (img.dataset.sized === "1" && img.getAttribute("src")) {
+          // Release offscreen decoded bitmap to keep WebView2 RAM flat even across 4,000+ items.
+          img.removeAttribute("src");
+        }
+      }
+    }, { root: scrollRoot, rootMargin: "1400px 0px 1400px 0px" });
+    return imgRecycleObserver;
+  }
+
   const openMarket = () => openPromptPackMarketModal(ctx, {
     onChanged: () => loadAll(),
     onSelectPack: (pid) => {
       packState.packId = pid || "all";
       packState.category = "";
-      packState.page = 1;
+      packState.windowStart = 0;
       loadAll();
     },
   });
@@ -947,7 +976,7 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
                 const added = res?.installed;
                 toast(`已安装「${added?.name || added?.id || "新库"}」（${added?.itemCount || 0} 条）`);
                 packState.packId = added?.id || "all";
-                packState.page = 1;
+                packState.windowStart = 0;
                 await loadAll();
               } catch (e) {
                 busyId = "";
@@ -999,7 +1028,7 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
                   const added = res?.installed;
                   toast(`已安装「${p.name}」（${added?.itemCount || 0} 条）`);
                   packState.packId = added?.id || p.id;
-                  packState.page = 1;
+                  packState.windowStart = 0;
                   await loadAll();
                 } catch (e) {
                   busyId = "";
@@ -1050,8 +1079,8 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
     clearTimeout(searchDebounce);
     searchDebounce = setTimeout(() => {
       packState.q = searchIn.value.trim();
-      packState.page = 1;
-      loadItems();
+      packState.windowStart = 0;
+      resetAndLoadItems();
     }, 130);
   });
 
@@ -1077,8 +1106,8 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
           if (packState.packId === "all") return;
           packState.packId = "all";
           packState.category = "";
-          packState.page = 1;
-          loadItems();
+          packState.windowStart = 0;
+          resetAndLoadItems();
         },
       }, "全部已装", el("span", { class: "pp-pill-cnt" }, String(totalItemsAll))));
     }
@@ -1093,8 +1122,8 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
         onClick: () => {
           packState.packId = p.id;
           packState.category = "";
-          packState.page = 1;
-          loadItems();
+          packState.windowStart = 0;
+          resetAndLoadItems();
         },
       }, p.name, el("span", { class: "pp-pill-cnt" }, String(p.count || 0))));
     });
@@ -1111,7 +1140,7 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
       )
     );
 
-    // Row 2: Type / Favorite / Category lightweight paper pills
+    // Row 2: Type / Favorite / Random / Category lightweight paper pills
     const filterPills = el("div", { class: "pp-filter-pills" });
     const addFilter = (label, active, onClick, extraCls = "") => {
       filterPills.appendChild(el("button", {
@@ -1121,25 +1150,32 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
       }, label));
     };
 
-    const isAll = !packState.onlyFavorited && !packState.type && !packState.category;
+    const isAll = !packState.onlyFavorited && !packState.type && !packState.category && packState.sort !== "random";
     addFilter("全部", isAll, () => {
       packState.onlyFavorited = false;
       packState.type = "";
       packState.category = "";
-      packState.page = 1;
-      loadItems();
+      packState.sort = "";
+      packState.windowStart = 0;
+      resetAndLoadItems();
     });
+    addFilter(packState.sort === "random" ? "🎲 换一批" : "🎲 随机逛逛", packState.sort === "random", () => {
+      packState.sort = "random";
+      packState.seed = nextRandomSeed();
+      packState.windowStart = 0;
+      resetAndLoadItems();
+    }, "is-rand");
     addFilter(favCount > 0 ? `♥ 收藏 ${favCount}` : "♥ 收藏", packState.onlyFavorited, () => {
       packState.onlyFavorited = !packState.onlyFavorited;
-      packState.page = 1;
-      loadItems();
+      packState.windowStart = 0;
+      resetAndLoadItems();
     }, "is-fav");
     if (templateTotal > 0) {
       addFilter(`✦ 模板 ${templateTotal}`, packState.type === "template", () => {
         packState.type = packState.type === "template" ? "" : "template";
         packState.category = "";
-        packState.page = 1;
-        loadItems();
+        packState.windowStart = 0;
+        resetAndLoadItems();
       }, "is-tpl");
     }
 
@@ -1149,8 +1185,8 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
       cats.slice(0, maxVisible).forEach((c) => {
         addFilter(`${c.name} ${c.count}`, packState.category === c.id, () => {
           packState.category = packState.category === c.id ? "" : c.id;
-          packState.page = 1;
-          loadItems();
+          packState.windowStart = 0;
+          resetAndLoadItems();
         });
       });
       if (cats.length > 8) {
@@ -1204,7 +1240,7 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
           favCount = Math.max(0, favCount + (fav === prev ? 0 : (fav ? 1 : -1)));
           favBtn.textContent = fav ? "♥" : "♡";
           favBtn.classList.toggle("is-active", fav);
-          if (packState.onlyFavorited && !fav) loadItems();
+          if (packState.onlyFavorited && !fav) resetAndLoadItems();
         } catch (err) {
           fav = prev;
           favBtn.textContent = fav ? "♥" : "♡";
@@ -1242,26 +1278,34 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
       }
     };
 
-    const aspectStyle = (item.width > 0 && item.height > 0)
+    const hasKnownRatio = Boolean(item.width > 0 && item.height > 0);
+    const aspectStyle = hasKnownRatio
       ? { aspectRatio: `${item.width} / ${item.height}` }
       : { aspectRatio: "4 / 5" };
 
+    let imgEl = null;
+    if (item.thumbUrl) {
+      imgEl = el("img", {
+        src: item.thumbUrl,
+        alt: item.title || "",
+        class: "pp-card-img",
+        loading: "lazy",
+        decoding: "async",
+        dataset: { src: item.thumbUrl, sized: hasKnownRatio ? "1" : "0" },
+        onLoad: (ev) => {
+          const img = ev.currentTarget;
+          if (!hasKnownRatio && img.naturalWidth > 0 && img.naturalHeight > 0) {
+            media.style.aspectRatio = `${img.naturalWidth} / ${img.naturalHeight}`;
+          }
+          img.dataset.sized = "1";
+        },
+      });
+      const recObs = ensureImgRecycleObserver();
+      if (recObs) recObs.observe(imgEl);
+    }
+
     const media = el("div", { class: "pp-card-media", style: aspectStyle },
-      item.thumbUrl
-        ? el("img", {
-            src: item.thumbUrl,
-            alt: item.title || "",
-            class: "pp-card-img",
-            loading: "lazy",
-            decoding: "async",
-            onLoad: (ev) => {
-              const img = ev.currentTarget;
-              if (!item.width && img.naturalWidth > 0 && img.naturalHeight > 0) {
-                media.style.aspectRatio = `${img.naturalWidth} / ${img.naturalHeight}`;
-              }
-            },
-          })
-        : el("div", { class: "pp-card-text-cover" }, item.promptPreview || item.title),
+      imgEl || el("div", { class: "pp-card-text-cover" }, item.promptPreview || item.title),
       showPackTag ? el("span", { class: "pp-card-pack-tag" }, item.packName || item.packId) : null,
       favBtn,
       el("div", { class: "pp-card-hover-bar" },
@@ -1271,7 +1315,7 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
           onClick: (e) => {
             e.stopPropagation();
             if (item.slotCount > 0) {
-              openPromptPackDetailModal(item.packId, item.id, ctx, { onFavoriteChanged: () => loadItems() });
+              openPromptPackDetailModal(item.packId, item.id, ctx, { onFavoriteChanged: () => { if (packState.onlyFavorited) resetAndLoadItems(); } });
             } else {
               fetchAndUsePrompt("remix");
             }
@@ -1297,7 +1341,7 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
     return el("article", {
       class: "style-card pp-card",
       onClick: () => openPromptPackDetailModal(item.packId, item.id, ctx, {
-        onFavoriteChanged: () => loadItems(),
+        onFavoriteChanged: () => { if (packState.onlyFavorited) resetAndLoadItems(); },
       }),
     },
       media,
@@ -1313,7 +1357,7 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
     return el("article", {
       class: "card pp-tpl-card",
       onClick: () => openPromptPackDetailModal(item.packId, item.id, ctx, {
-        onFavoriteChanged: () => loadItems(),
+        onFavoriteChanged: () => { if (packState.onlyFavorited) resetAndLoadItems(); },
       }),
     },
       item.thumbUrl
@@ -1339,7 +1383,9 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
             class: "btn btn-sm btn-primary",
             onClick: (e) => {
               e.stopPropagation();
-              openPromptPackDetailModal(item.packId, item.id, ctx, { onFavoriteChanged: () => loadItems() });
+              openPromptPackDetailModal(item.packId, item.id, ctx, {
+                onFavoriteChanged: () => { if (packState.onlyFavorited) resetAndLoadItems(); },
+              });
             },
           }, "查看 / 套用 →")
         )
@@ -1347,14 +1393,7 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
     );
   }
 
-  async function loadItems() {
-    if (!packsMeta.length) {
-      await renderEmptyNoPacks(false);
-      return;
-    }
-    const seq = ++querySeq;
-    const limit = packState.pageSize || 24;
-    const offset = Math.max(0, (packState.page - 1) * limit);
+  function buildQueryParams(offset, limit) {
     const qs = new URLSearchParams({
       pack: packState.packId || "all",
       limit: String(limit),
@@ -1363,7 +1402,175 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
     if (packState.type) qs.set("type", packState.type);
     if (packState.category) qs.set("category", packState.category);
     if (packState.q) qs.set("q", packState.q);
+    if (packState.sort === "random") {
+      qs.set("sort", "random");
+      qs.set("seed", String(packState.seed || 1));
+    }
     if (packState.onlyFavorited) qs.set("favorited", "1");
+    return qs;
+  }
+
+  function renderFeedFooter() {
+    if (!feedFooterEl) return;
+    clear(feedFooterEl);
+
+    const absoluteEnd = Math.min(feedTotal, packState.windowStart + feedLoadedInWindow);
+    const hasMoreGlobal = absoluteEnd < feedTotal;
+    const hitWindowCap = feedLoadedInWindow >= WINDOW_MAX_ITEMS && hasMoreGlobal;
+
+    if (feedLoadingMore) {
+      feedFooterEl.appendChild(el("div", { class: "pp-feed-status" },
+        el("span", { class: "pp-feed-dots", "aria-hidden": "true" }, el("i"), el("i"), el("i")),
+        el("span", null, "正在加载更多灵感…")
+      ));
+      return;
+    }
+
+    if (feedLastError) {
+      feedFooterEl.appendChild(el("div", { class: "pp-feed-status" },
+        el("span", { class: "muted" }, `加载失败：${feedLastError}`),
+        el("button", { type: "button", class: "btn btn-sm", onClick: () => loadNextBatch() }, "重试")
+      ));
+      return;
+    }
+
+    if (hitWindowCap) {
+      const nextFrom = absoluteEnd + 1;
+      const nextTo = Math.min(feedTotal, absoluteEnd + WINDOW_MAX_ITEMS);
+      feedFooterEl.appendChild(el("div", { class: "pp-feed-segment-bar" },
+        packState.windowStart > 0
+          ? el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              onClick: () => {
+                packState.windowStart = Math.max(0, packState.windowStart - WINDOW_MAX_ITEMS);
+                scrollStageTop();
+                resetAndLoadItems();
+              },
+            }, `← 上一段`)
+          : null,
+        el("span", { class: "muted", style: { fontSize: "12px" } }, `为保持流畅低内存，本段已展示 ${feedLoadedInWindow} 条`),
+        el("button", {
+          type: "button",
+          class: "btn btn-sm btn-primary",
+          onClick: () => {
+            packState.windowStart = absoluteEnd;
+            scrollStageTop();
+            resetAndLoadItems();
+          },
+        }, `继续下一段（第 ${nextFrom}–${nextTo} 条）→`)
+      ));
+      return;
+    }
+
+    if (hasMoreGlobal) {
+      feedFooterEl.appendChild(el("div", { class: "pp-feed-status" },
+        el("span", { class: "muted" }, `已加载 ${absoluteEnd} / ${feedTotal} 条`),
+        el("button", {
+          type: "button",
+          class: "btn-link",
+          style: { fontSize: "12px" },
+          onClick: () => loadNextBatch(),
+        }, "加载更多")
+      ));
+      return;
+    }
+
+    feedFooterEl.appendChild(el("div", { class: "pp-feed-end" },
+      packState.windowStart > 0
+        ? el("button", {
+            type: "button",
+            class: "btn-link",
+            style: { fontSize: "12px", marginRight: "10px" },
+            onClick: () => {
+              packState.windowStart = 0;
+              scrollStageTop();
+              resetAndLoadItems();
+            },
+          }, "回到开头")
+        : null,
+      el("span", null, `— 已浏览全部 ${feedTotal} 条 —`)
+    ));
+  }
+
+  async function loadNextBatch() {
+    if (feedLoadingMore || !feedGridEl || !stage.isConnected) return;
+    const absoluteEnd = packState.windowStart + feedLoadedInWindow;
+    if (absoluteEnd >= feedTotal || feedLoadedInWindow >= WINDOW_MAX_ITEMS) {
+      renderFeedFooter();
+      return;
+    }
+
+    const seq = querySeq;
+    feedLoadingMore = true;
+    feedLastError = "";
+    renderFeedFooter();
+
+    const remainingInWindow = WINDOW_MAX_ITEMS - feedLoadedInWindow;
+    const limit = Math.min(BATCH_SIZE, remainingInWindow);
+    const qs = buildQueryParams(absoluteEnd, limit);
+
+    try {
+      const res = await api("GET", `/api/prompt-packs/items?${qs.toString()}`);
+      if (seq !== querySeq || !stage.isConnected) return;
+      const items = res?.items || [];
+      feedTotal = Number(res?.total ?? feedTotal);
+      const showPackTag = packState.packId === "all" && packsMeta.length > 1;
+      const nodes = packState.type === "template"
+        ? items.map((it) => renderTemplateCard(it))
+        : items.map((it) => renderCaseCard(it, showPackTag));
+      if (nodes.length > 0) {
+        feedGridEl.append(...nodes);
+        feedLoadedInWindow += nodes.length;
+      } else {
+        feedTotal = packState.windowStart + feedLoadedInWindow;
+      }
+    } catch (e) {
+      if (seq !== querySeq || !stage.isConnected) return;
+      feedLastError = e?.message || "网络异常";
+    } finally {
+      if (seq === querySeq && stage.isConnected) {
+        feedLoadingMore = false;
+        renderFeedFooter();
+        syncFloatDock();
+      }
+    }
+  }
+
+  function bindSentinelObserver() {
+    sentinelObserver?.disconnect();
+    sentinelObserver = null;
+    if (!feedSentinelEl || typeof IntersectionObserver === "undefined") return;
+    const scrollRoot = document.getElementById("main") || null;
+    sentinelObserver = new IntersectionObserver((entries) => {
+      if (!stage.isConnected) {
+        disconnectObservers();
+        return;
+      }
+      if (entries.some((e) => e.isIntersecting)) {
+        void loadNextBatch();
+      }
+    }, { root: scrollRoot, rootMargin: "0px 0px 720px 0px" });
+    sentinelObserver.observe(feedSentinelEl);
+  }
+
+  async function resetAndLoadItems() {
+    if (!packsMeta.length) {
+      disconnectObservers();
+      syncFloatDock();
+      await renderEmptyNoPacks(false);
+      return;
+    }
+    const seq = ++querySeq;
+    disconnectObservers();
+    feedGridEl = null;
+    feedFooterEl = null;
+    feedSentinelEl = null;
+    feedLoadedInWindow = 0;
+    feedLoadingMore = false;
+    feedLastError = "";
+
+    const qs = buildQueryParams(packState.windowStart, BATCH_SIZE);
 
     let res;
     try {
@@ -1373,7 +1580,7 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
       clear(contentWrap);
       contentWrap.appendChild(el("div", { class: "card row muted" },
         `加载提示词列表失败：${e?.message || e}`,
-        el("button", { type: "button", class: "btn btn-sm", onClick: loadItems }, "重试")
+        el("button", { type: "button", class: "btn btn-sm", onClick: resetAndLoadItems }, "重试")
       ));
       return;
     }
@@ -1384,16 +1591,18 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
     const cats = res?.categories || [];
     const caseTotal = Number(res?.caseTotal || 0);
     const templateTotal = Number(res?.templateTotal || 0);
+    feedTotal = total;
+
+    if (!items.length && packState.windowStart > 0 && total > 0) {
+      packState.windowStart = 0;
+      return resetAndLoadItems();
+    }
 
     renderToolbar(cats, caseTotal, templateTotal);
     clear(contentWrap);
 
-    if (!items.length && packState.page > 1 && total > 0) {
-      packState.page = Math.max(1, Math.ceil(total / limit));
-      return loadItems();
-    }
-
     if (!items.length) {
+      syncFloatDock();
       contentWrap.appendChild(el("div", { class: "card col insp-empty" },
         el("h3", { style: { margin: 0 } }, packState.onlyFavorited ? "还没有收藏的扩展提示词" : "没有找到匹配的提示词"),
         el("p", { class: "muted", style: { margin: "4px 0 8px" } },
@@ -1408,33 +1617,57 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
             packState.q = "";
             packState.category = "";
             packState.type = "";
+            packState.sort = "";
             packState.onlyFavorited = false;
-            packState.page = 1;
+            packState.windowStart = 0;
             searchIn.value = "";
-            loadItems();
+            resetAndLoadItems();
           },
         }, "重置全部筛选")
       ));
       return;
     }
 
-    const showPackTag = packState.packId === "all" && packsMeta.length > 1;
-    if (packState.type === "template") {
-      const tplGrid = el("div", { class: "pp-tpl-grid" }, ...items.map((it) => renderTemplateCard(it)));
-      contentWrap.appendChild(tplGrid);
-    } else {
-      const cards = items.map((it) => renderCaseCard(it, showPackTag));
-      contentWrap.appendChild(masonry({ class: "insp-grid pp-grid" }, cards));
+    if (packState.windowStart > 0) {
+      const segFrom = packState.windowStart + 1;
+      const segTo = Math.min(total, packState.windowStart + WINDOW_MAX_ITEMS);
+      contentWrap.appendChild(el("div", { class: "pp-segment-banner" },
+        el("span", { class: "muted" }, `当前浏览：第 ${segFrom}–${segTo} 条（共 ${total} 条）`),
+        el("div", { class: "row", style: { gap: "8px" } },
+          el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            onClick: () => {
+              packState.windowStart = Math.max(0, packState.windowStart - WINDOW_MAX_ITEMS);
+              resetAndLoadItems();
+            },
+          }, "← 返回上一段"),
+          el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            onClick: () => {
+              packState.windowStart = 0;
+              resetAndLoadItems();
+            },
+          }, "回到开头")
+        )
+      ));
     }
 
-    const pager = buildPaginationBar({
-      page: packState.page,
-      pageSize: limit,
-      total,
-      onPageChange: (next) => { packState.page = next; loadItems(); },
-      onPageSizeChange: (nextSize) => { packState.pageSize = nextSize; packState.page = 1; loadItems(); },
-    });
-    if (pager) contentWrap.appendChild(pager);
+    const showPackTag = packState.packId === "all" && packsMeta.length > 1;
+    if (packState.type === "template") {
+      feedGridEl = el("div", { class: "pp-tpl-grid" }, ...items.map((it) => renderTemplateCard(it)));
+    } else {
+      feedGridEl = masonry({ class: "insp-grid pp-grid" }, items.map((it) => renderCaseCard(it, showPackTag)));
+    }
+    feedLoadedInWindow = items.length;
+    feedSentinelEl = el("div", { class: "pp-feed-sentinel", "aria-hidden": "true" });
+    feedFooterEl = el("div", { class: "pp-feed-footer" });
+
+    contentWrap.append(feedGridEl, feedSentinelEl, feedFooterEl);
+    renderFeedFooter();
+    bindSentinelObserver();
+    syncFloatDock();
   }
 
   async function loadAll() {
@@ -1452,7 +1685,7 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
       await renderEmptyNoPacks(false);
       return;
     }
-    await loadItems();
+    await resetAndLoadItems();
   }
 
   await loadAll();

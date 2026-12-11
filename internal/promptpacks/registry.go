@@ -9,6 +9,7 @@ package promptpacks
 import (
 	"encoding/json"
 	"fmt"
+	"math/rand"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -153,6 +154,8 @@ type Query struct {
 	Category      string
 	Tag           string
 	Q             string
+	Sort          string // "" | "random"
+	Seed          int64
 	OnlyFavorited bool
 	Favorites     map[string]bool // key: "<packId>:<itemId>"
 	Limit         int
@@ -715,6 +718,17 @@ func (r *Registry) QueryItems(packsDir string, q Query) QueryResult {
 		}
 		return cats[i].Name < cats[j].Name
 	})
+
+	if strings.EqualFold(strings.TrimSpace(q.Sort), "random") && len(matched) > 1 {
+		seed := q.Seed
+		if seed == 0 {
+			seed = 1
+		}
+		rng := rand.New(rand.NewSource(seed))
+		rng.Shuffle(len(matched), func(i, j int) {
+			matched[i], matched[j] = matched[j], matched[i]
+		})
+	}
 
 	total := len(matched)
 	offset := q.Offset

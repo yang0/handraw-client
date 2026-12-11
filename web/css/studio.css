@@ -16139,7 +16139,21 @@ dialog.modal-resource-editor .modal-body {
 }
 
 .pp-toolbar-shell {
+  position: sticky;
+  top: 0;
+  z-index: 25;
   gap: 8px;
+  margin: -4px -16px 0;
+  padding: 8px 16px 10px;
+  background: color-mix(in srgb, var(--paper) 92%, transparent);
+  backdrop-filter: blur(10px);
+  border-bottom: 1px solid transparent;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, background-color 0.16s ease;
+}
+.pp-toolbar-shell.is-stuck {
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  border-bottom-color: color-mix(in srgb, var(--line) 85%, transparent);
+  box-shadow: 0 6px 18px rgba(28, 25, 23, 0.06);
 }
 .pp-toolbar-row1 {
   display: flex;
@@ -16711,4 +16725,127 @@ dialog.modal-resource-editor .modal-body {
     transition: none !important;
     transform: none !important;
   }
+}
+
+
+/* Infinite Scroll Feed Footer & Floating Progress Dock (#483) */
+.pp-feed-sentinel {
+  width: 100%;
+  height: 1px;
+  pointer-events: none;
+}
+.pp-feed-footer {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  padding: 14px 8px 28px;
+}
+.pp-feed-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12.5px;
+  color: var(--ink-muted);
+}
+.pp-feed-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.pp-feed-dots i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+  opacity: 0.35;
+  animation: ppDotPulse 1s infinite ease-in-out;
+}
+.pp-feed-dots i:nth-child(2) { animation-delay: 0.16s; }
+.pp-feed-dots i:nth-child(3) { animation-delay: 0.32s; }
+@keyframes ppDotPulse {
+  0%, 80%, 100% { opacity: 0.28; transform: scale(0.85); }
+  40% { opacity: 1; transform: scale(1.15); }
+}
+.pp-feed-end {
+  display: inline-flex;
+  align-items: center;
+  font-size: 12px;
+  color: var(--ink-muted);
+  opacity: 0.78;
+}
+.pp-feed-segment-bar,
+.pp-segment-banner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+.pp-segment-banner {
+  justify-content: space-between;
+  font-size: 12.5px;
+}
+.pp-float-dock {
+  position: fixed;
+  right: 24px;
+  bottom: 22px;
+  z-index: 40;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 7px 5px 12px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  border: 1px solid color-mix(in srgb, var(--line) 90%, transparent);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 8px 24px rgba(28, 25, 23, 0.12);
+  opacity: 0;
+  transform: translateY(10px);
+  pointer-events: none;
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+.pp-float-dock.is-visible {
+  opacity: 1;
+  transform: translateY(0);
+  pointer-events: auto;
+}
+.pp-float-prog {
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-muted);
+  padding-right: 2px;
+  white-space: nowrap;
+}
+.pp-float-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background-color 0.12s ease, color 0.12s ease;
+}
+.pp-float-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.pp-float-btn.is-top:hover {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+@media (prefers-reduced-motion: reduce) {
+  .pp-feed-dots i { animation: none; opacity: 0.7; }
+  .pp-float-dock { transition: none; transform: none; }
 }
