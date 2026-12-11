@@ -1,0 +1,854 @@
+// Package promptpacks provides an extensible, local-only Prompt Pack Registry
+// and Market for Handraw (#480). It lets users install open-source and
+// community prompt libraries (such as awesome-gpt-image-2) in seconds without
+// downloading hundreds of megabytes of images upfront, with fast in-memory
+// search, server-side pagination, automatic variable slot detection, and
+// resilient multi-mirror thumbnail caching.
+package promptpacks
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+)
+
+var (
+	validPackIDRe   = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,60}$`)
+	bracketSlotRe   = regexp.MustCompile(`\[([A-Z][A-Z0-9_ -]{1,28})\]`)
+	braceSlotRe     = regexp.MustCompile(`\{\{([^{}\n]{1,32})\}\}`)
+	angleZhSlotRe   = regexp.MustCompile(`<([\p{Han}A-Za-z0-9_ -]{1,24})>`)
+)
+
+const (
+	ItemTypeCase     = "case"
+	ItemTypeTemplate = "template"
+)
+
+// Category summarizes one category inside a prompt pack.
+type Category struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	NameEn      string `json:"nameEn,omitempty"`
+	Description string `json:"description,omitempty"`
+	Count       int    `json:"count"`
+}
+
+// Slot describes one replaceable placeholder variable inside a prompt.
+type Slot struct {
+	Key          string `json:"key"`
+	Label        string `json:"label"`
+	DefaultValue string `json:"defaultValue"`
+	Token        string `json:"token,omitempty"` // exact placeholder token, e.g. "[HUMAN]" or "{{subject}}"
+}
+
+// TemplateMeta holds structured guidance for methodology / template items.
+type TemplateMeta struct {
+	Description string   `json:"description,omitempty"`
+	UseWhen     string   `json:"useWhen,omitempty"`
+	Guidance    []string `json:"guidance,omitempty"`
+	Pitfalls    []string `json:"pitfalls,omitempty"`
+	Anchor      string   `json:"anchor,omitempty"`
+}
+
+// PackMeta describes an installed prompt pack returned to the UI.
+type PackMeta struct {
+	ID             string     `json:"id"`
+	Version        string     `json:"version,omitempty"`
+	Name           string     `json:"name"`
+	NameEn         string     `json:"nameEn,omitempty"`
+	Description    string     `json:"description,omitempty"`
+	Badge          string     `json:"badge,omitempty"`
+	Author         string     `json:"author,omitempty"`
+	License        string     `json:"license,omitempty"`
+	Homepage       string     `json:"homepage,omitempty"`
+	UpstreamURL    string     `json:"upstreamUrl,omitempty"`
+	Mirror         string     `json:"mirror,omitempty"`
+	LocalOnly      bool       `json:"localOnly"`
+	ModelTags      []string   `json:"modelTags,omitempty"`
+	Count          int        `json:"count"`
+	CaseCount      int        `json:"caseCount"`
+	TemplateCount  int        `json:"templateCount"`
+	Categories     []Category `json:"categories,omitempty"`
+	CachedFiles    int        `json:"cachedFiles"`
+	CachedBytes    int64      `json:"cachedBytes"`
+	InstalledAt    string     `json:"installedAt,omitempty"`
+}
+
+// Item is one prompt case or structured template inside a prompt pack.
+type Item struct {
+	ID            string         `json:"id"`
+	PackID        string         `json:"packId,omitempty"`
+	PackName      string         `json:"packName,omitempty"`
+	Type          string         `json:"type,omitempty"` // case | template
+	Title         string         `json:"title"`
+	TitleEn       string         `json:"titleEn,omitempty"`
+	Category      string         `json:"category,omitempty"`
+	CategoryName  string         `json:"categoryName,omitempty"`
+	Tags          []string       `json:"tags,omitempty"`
+	Styles        []string       `json:"styles,omitempty"`
+	Scenes        []string       `json:"scenes,omitempty"`
+	Prompt        string         `json:"prompt,omitempty"`
+	PromptZh      string         `json:"promptZh,omitempty"`
+	PromptPreview string         `json:"promptPreview,omitempty"`
+	Slots         []Slot         `json:"slots,omitempty"`
+	SlotCount     int            `json:"slotCount,omitempty"`
+	Image         string         `json:"image,omitempty"`
+	Thumb         string         `json:"thumb,omitempty"`
+	RemoteImage   string         `json:"remoteImage,omitempty"`
+	RemoteThumb   string         `json:"remoteThumb,omitempty"`
+	ImageURL      string         `json:"imageUrl,omitempty"`
+	ThumbURL      string         `json:"thumbUrl,omitempty"`
+	Width         int            `json:"width,omitempty"`
+	Height        int            `json:"height,omitempty"`
+	Author        string         `json:"author,omitempty"`
+	SourceURL     string         `json:"sourceUrl,omitempty"`
+	GithubURL     string         `json:"githubUrl,omitempty"`
+	Featured      bool           `json:"featured,omitempty"`
+	Favorited     bool           `json:"favorited,omitempty"`
+	ModelHint     string         `json:"modelHint,omitempty"`
+	Meta          *TemplateMeta  `json:"meta,omitempty"`
+	ImagePath     string         `json:"-"`
+	ThumbPath     string         `json:"-"`
+	searchHay     string         `json:"-"`
+}
+
+// Registration is the Handraw Prompt Pack Format 1 manifest file (<id>.json).
+type Registration struct {
+	Format       int               `json:"format,omitempty"`
+	Kind         string            `json:"kind,omitempty"` // "prompt-pack"
+	ID           string            `json:"id"`
+	Version      string            `json:"version,omitempty"`
+	Name         string            `json:"name"`
+	NameEn       string            `json:"nameEn,omitempty"`
+	Description  string            `json:"description,omitempty"`
+	Badge        string            `json:"badge,omitempty"`
+	Author       string            `json:"author,omitempty"`
+	License      string            `json:"license,omitempty"`
+	Homepage     string            `json:"homepage,omitempty"`
+	UpstreamURL  string            `json:"upstreamUrl,omitempty"`
+	Mirror       string            `json:"mirror,omitempty"`
+	LocalOnly    bool              `json:"localOnly,omitempty"`
+	ModelTags    []string          `json:"modelTags,omitempty"`
+	ImageBaseURL string            `json:"imageBaseUrl,omitempty"`
+	ImageMirrors map[string]string `json:"imageMirrors,omitempty"`
+	ThumbMirrors map[string]string `json:"thumbMirrors,omitempty"`
+	ThumbsZipURL string            `json:"thumbsZipUrl,omitempty"`
+	Categories   []Category        `json:"categories,omitempty"`
+	Items        []Item            `json:"items"`
+}
+
+// Query filters and paginates prompt pack items.
+type Query struct {
+	PackID        string
+	Type          string // "" | "case" | "template"
+	Category      string
+	Tag           string
+	Q             string
+	OnlyFavorited bool
+	Favorites     map[string]bool // key: "<packId>:<itemId>"
+	Limit         int
+	Offset        int
+}
+
+type packEntry struct {
+	meta         PackMeta
+	imageBaseURL string
+	imageMirrors map[string]string
+	thumbMirrors map[string]string
+	packDir      string
+	items        []Item
+	byID         map[string]int
+}
+
+type cachedFileEntry struct {
+	modTime time.Time
+	size    int64
+	entry   packEntry
+}
+
+// Registry indexes installed prompt pack JSON manifests with mtime/size caching.
+type Registry struct {
+	mu        sync.RWMutex
+	fileCache map[string]cachedFileEntry
+	OnChange  func()
+}
+
+func New() *Registry {
+	return &Registry{
+		fileCache: map[string]cachedFileEntry{},
+	}
+}
+
+func ValidPackID(id string) bool {
+	return validPackIDRe.MatchString(strings.ToLower(strings.TrimSpace(id)))
+}
+
+// FavoriteKey builds a stable composite bookmark key for a prompt pack item.
+func FavoriteKey(packID, itemID string) string {
+	return strings.ToLower(strings.TrimSpace(packID)) + ":" + strings.TrimSpace(itemID)
+}
+
+// ItemImageURL builds the local API URL for a prompt pack item's image or thumb.
+func ItemImageURL(packID, itemID string, thumb bool) string {
+	base := "/api/prompt-packs/" + url.PathEscape(packID) + "/items/" + url.PathEscape(itemID) + "/image"
+	if thumb {
+		return base + "?size=thumb"
+	}
+	return base
+}
+
+// ExtractSlots automatically detects placeholder variables such as [HUMAN],
+// {{subject}}, or <主题> from a prompt string.
+func ExtractSlots(prompt string) []Slot {
+	prompt = strings.TrimSpace(prompt)
+	if prompt == "" {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []Slot
+	add := func(rawKey, token string) {
+		key := strings.TrimSpace(rawKey)
+		if key == "" {
+			return
+		}
+		norm := strings.ToUpper(key)
+		if seen[norm] {
+			return
+		}
+		// Skip common non-placeholder tokens like [1], [OK], [JSON], [PNG], [JPG], [RGB].
+		switch norm {
+		case "OK", "JSON", "PNG", "JPG", "JPEG", "WEBP", "SVG", "RGB", "CMYK", "HD", "4K", "8K", "HDR", "NOTE", "TIP", "WARNING":
+			return
+		}
+		seen[norm] = true
+		out = append(out, Slot{
+			Key:          key,
+			Label:        humanizeSlotLabel(key),
+			DefaultValue: token,
+			Token:        token,
+		})
+	}
+	for _, m := range bracketSlotRe.FindAllStringSubmatch(prompt, -1) {
+		if len(m) >= 2 && len(out) < 12 {
+			add(m[1], m[0])
+		}
+	}
+	for _, m := range braceSlotRe.FindAllStringSubmatch(prompt, -1) {
+		if len(m) >= 2 && len(out) < 12 {
+			add(m[1], m[0])
+		}
+	}
+	for _, m := range angleZhSlotRe.FindAllStringSubmatch(prompt, -1) {
+		if len(m) >= 2 && len(out) < 12 {
+			// Skip HTML-like tags such as <br>, <div>, <span>, <img>, <svg>, <p>, <a>.
+			low := strings.ToLower(strings.TrimSpace(m[1]))
+			switch low {
+			case "br", "div", "span", "img", "svg", "p", "a", "b", "i", "ul", "ol", "li", "h1", "h2", "h3", "code", "pre", "table", "tr", "td":
+				continue
+			}
+			add(m[1], m[0])
+		}
+	}
+	return out
+}
+
+var slotLabelDict = map[string]string{
+	"HUMAN":       "人物主体",
+	"SUBJECT":     "画面主体",
+	"CHARACTER":   "角色设定",
+	"PERSON":      "人物",
+	"CLOTHING":    "服饰穿搭",
+	"OUTFIT":      "穿搭服饰",
+	"ANIMAL":      "动物/伙伴",
+	"SCENERY":     "场景背景",
+	"BACKGROUND":  "背景环境",
+	"SCENE":       "场景",
+	"COLORS":      "配色方案",
+	"COLOR":       "色彩",
+	"PALETTE":     "色板",
+	"TITLE":       "主标题",
+	"SUBTITLE":    "副标题",
+	"TEXT":        "画面文字",
+	"BRAND":       "品牌名",
+	"PRODUCT":     "产品主体",
+	"CITY":        "城市",
+	"LOCATION":    "地点",
+	"STYLE":       "视觉风格",
+	"MOOD":        "氛围情绪",
+	"TIME":        "时间/时段",
+	"WEATHER":     "天气",
+	"TOPIC":       "主题内容",
+	"LANGUAGE":    "文字语言",
+	"ASPECT":      "画幅比例",
+	"OBJECT":      "核心物件",
+	"FOOD":        "食物",
+	"DISH":        "菜品",
+	"SEASON":      "季节",
+	"ERA":         "时代",
+}
+
+func humanizeSlotLabel(key string) string {
+	norm := strings.ToUpper(strings.TrimSpace(key))
+	if zh, ok := slotLabelDict[norm]; ok {
+		return zh
+	}
+	clean := strings.ReplaceAll(strings.ReplaceAll(strings.TrimSpace(key), "_", " "), "-", " ")
+	if clean == "" {
+		return key
+	}
+	return clean
+}
+
+// Invalidate clears the in-memory file cache (e.g. after install/uninstall).
+func (r *Registry) Invalidate() {
+	r.mu.Lock()
+	r.fileCache = map[string]cachedFileEntry{}
+	cb := r.OnChange
+	r.mu.Unlock()
+	if cb != nil {
+		cb()
+	}
+}
+
+func (r *Registry) loadDir(packsDir string) []packEntry {
+	packsDir = strings.TrimSpace(packsDir)
+	if packsDir == "" {
+		return nil
+	}
+	des, err := os.ReadDir(packsDir)
+	if err != nil {
+		return nil
+	}
+	installMetas := loadInstallMetaMap(packsDir)
+	var out []packEntry
+	livePaths := map[string]bool{}
+	for _, de := range des {
+		if de.IsDir() {
+			continue
+		}
+		name := de.Name()
+		if strings.HasPrefix(name, ".") || !strings.HasSuffix(strings.ToLower(name), ".json") {
+			continue
+		}
+		full := filepath.Join(packsDir, name)
+		fi, err := de.Info()
+		if err != nil || fi.Size() <= 0 || fi.Size() > maxPackJSONBytes {
+			continue
+		}
+		livePaths[full] = true
+
+		r.mu.RLock()
+		cached, ok := r.fileCache[full]
+		r.mu.RUnlock()
+		if ok && cached.modTime.Equal(fi.ModTime()) && cached.size == fi.Size() {
+			ent := cached.entry
+			ent.meta.CachedFiles, ent.meta.CachedBytes = PackCacheStats(packsDir, ent.meta.ID)
+			if im, ok := installMetas[ent.meta.ID]; ok && ent.meta.InstalledAt == "" {
+				ent.meta.InstalledAt = im.InstalledAt
+			}
+			out = append(out, ent)
+			continue
+		}
+
+		raw, err := os.ReadFile(full)
+		if err != nil {
+			continue
+		}
+		var reg Registration
+		if err := json.Unmarshal(raw, &reg); err != nil {
+			continue
+		}
+		id := strings.ToLower(strings.TrimSpace(firstNonEmpty(reg.ID, strings.TrimSuffix(name, filepath.Ext(name)))))
+		if !ValidPackID(id) {
+			continue
+		}
+		ent := buildPackEntry(id, reg, packsDir, installMetas[id])
+		r.mu.Lock()
+		r.fileCache[full] = cachedFileEntry{
+			modTime: fi.ModTime(),
+			size:    fi.Size(),
+			entry:   ent,
+		}
+		r.mu.Unlock()
+		out = append(out, ent)
+	}
+	// Prune removed files from cache.
+	r.mu.Lock()
+	for k := range r.fileCache {
+		if !livePaths[k] {
+			delete(r.fileCache, k)
+		}
+	}
+	r.mu.Unlock()
+
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].meta.InstalledAt != out[j].meta.InstalledAt {
+			return out[i].meta.InstalledAt > out[j].meta.InstalledAt
+		}
+		return out[i].meta.ID < out[j].meta.ID
+	})
+	return out
+}
+
+func buildPackEntry(id string, reg Registration, packsDir string, im installedPackMeta) packEntry {
+	catLabels := map[string]Category{}
+	for _, c := range reg.Categories {
+		cid := strings.TrimSpace(c.ID)
+		if cid == "" {
+			continue
+		}
+		catLabels[strings.ToLower(cid)] = c
+	}
+
+	packName := firstNonEmpty(strings.TrimSpace(reg.Name), strings.TrimSpace(reg.NameEn), id)
+	items := make([]Item, 0, len(reg.Items))
+	byID := make(map[string]int, len(reg.Items))
+	catCounts := map[string]int{}
+	catMeta := map[string]Category{}
+	caseCount := 0
+	tplCount := 0
+
+	for idx, rawIt := range reg.Items {
+		it := rawIt
+		it.ID = strings.TrimSpace(it.ID)
+		if it.ID == "" {
+			it.ID = fmt.Sprintf("item-%d", idx+1)
+		}
+		if _, dup := byID[it.ID]; dup {
+			continue
+		}
+		it.PackID = id
+		it.PackName = packName
+		it.Type = strings.ToLower(strings.TrimSpace(it.Type))
+		if it.Type != ItemTypeTemplate {
+			it.Type = ItemTypeCase
+			caseCount++
+		} else {
+			tplCount++
+		}
+		it.Title = firstNonEmpty(strings.TrimSpace(it.Title), strings.TrimSpace(it.TitleEn), it.ID)
+		it.Category = strings.TrimSpace(it.Category)
+		if it.Category != "" {
+			if cDef, ok := catLabels[strings.ToLower(it.Category)]; ok {
+				it.Category = cDef.ID
+				it.CategoryName = firstNonEmpty(strings.TrimSpace(it.CategoryName), cDef.Name, cDef.NameEn, cDef.ID)
+				catMeta[cDef.ID] = cDef
+			} else {
+				it.CategoryName = firstNonEmpty(strings.TrimSpace(it.CategoryName), it.Category)
+				if _, ok := catMeta[it.Category]; !ok {
+					catMeta[it.Category] = Category{ID: it.Category, Name: it.CategoryName}
+				}
+			}
+			catCounts[it.Category]++
+		}
+		if len(it.Slots) == 0 && it.Prompt != "" {
+			it.Slots = ExtractSlots(it.Prompt)
+		}
+		it.SlotCount = len(it.Slots)
+		if strings.TrimSpace(it.PromptPreview) == "" {
+			srcText := firstNonEmpty(strings.TrimSpace(it.PromptZh), strings.TrimSpace(it.Prompt))
+			if srcText == "" && it.Meta != nil {
+				srcText = firstNonEmpty(it.Meta.Description, it.Meta.UseWhen)
+			}
+			it.PromptPreview = truncateRunes(collapseSpaces(srcText), 140)
+		}
+		// Resolve local/remote image URLs.
+		hasImg := strings.TrimSpace(it.Image) != "" || strings.TrimSpace(it.Thumb) != "" ||
+			strings.TrimSpace(it.RemoteImage) != "" || strings.TrimSpace(it.RemoteThumb) != ""
+		if hasImg {
+			if strings.TrimSpace(it.Image) != "" && !isHTTPURL(it.Image) {
+				cand := filepath.Join(packsDir, filepath.FromSlash(strings.TrimPrefix(it.Image, "/")))
+				if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+					it.ImagePath = cand
+				}
+			}
+			if strings.TrimSpace(it.Thumb) != "" && !isHTTPURL(it.Thumb) {
+				cand := filepath.Join(packsDir, filepath.FromSlash(strings.TrimPrefix(it.Thumb, "/")))
+				if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+					it.ThumbPath = cand
+				}
+			}
+			it.ImageURL = ItemImageURL(id, it.ID, false)
+			it.ThumbURL = ItemImageURL(id, it.ID, true)
+		}
+		it.searchHay = buildSearchHaystack(it)
+		byID[it.ID] = len(items)
+		items = append(items, it)
+	}
+
+	// Build ordered categories list preserving declared order first.
+	cats := make([]Category, 0, len(catCounts))
+	seenCat := map[string]bool{}
+	for _, c := range reg.Categories {
+		if cnt := catCounts[c.ID]; cnt > 0 && !seenCat[c.ID] {
+			seenCat[c.ID] = true
+			c.Count = cnt
+			cats = append(cats, c)
+		}
+	}
+	var extraCats []Category
+	for cid, cnt := range catCounts {
+		if seenCat[cid] {
+			continue
+		}
+		c := catMeta[cid]
+		c.ID = cid
+		c.Name = firstNonEmpty(c.Name, cid)
+		c.Count = cnt
+		extraCats = append(extraCats, c)
+	}
+	sort.Slice(extraCats, func(i, j int) bool {
+		if extraCats[i].Count != extraCats[j].Count {
+			return extraCats[i].Count > extraCats[j].Count
+		}
+		return extraCats[i].Name < extraCats[j].Name
+	})
+	cats = append(cats, extraCats...)
+
+	cachedFiles, cachedBytes := PackCacheStats(packsDir, id)
+	meta := PackMeta{
+		ID:            id,
+		Version:       firstNonEmpty(strings.TrimSpace(reg.Version), im.Version, "1.0.0"),
+		Name:          packName,
+		NameEn:        strings.TrimSpace(reg.NameEn),
+		Description:   strings.TrimSpace(reg.Description),
+		Badge:         firstNonEmpty(strings.TrimSpace(reg.Badge), formatDefaultBadge(caseCount, tplCount)),
+		Author:        strings.TrimSpace(reg.Author),
+		License:       strings.TrimSpace(reg.License),
+		Homepage:      strings.TrimSpace(reg.Homepage),
+		UpstreamURL:   firstNonEmpty(strings.TrimSpace(reg.UpstreamURL), strings.TrimSpace(reg.Homepage)),
+		Mirror:        firstNonEmpty(strings.TrimSpace(reg.Mirror), im.Mirror),
+		LocalOnly:     true,
+		ModelTags:     reg.ModelTags,
+		Count:         len(items),
+		CaseCount:     caseCount,
+		TemplateCount: tplCount,
+		Categories:    cats,
+		CachedFiles:   cachedFiles,
+		CachedBytes:   cachedBytes,
+		InstalledAt:   im.InstalledAt,
+	}
+
+	return packEntry{
+		meta:         meta,
+		imageBaseURL: strings.TrimSpace(reg.ImageBaseURL),
+		imageMirrors: cloneStringMap(reg.ImageMirrors),
+		thumbMirrors: cloneStringMap(reg.ThumbMirrors),
+		packDir:      packsDir,
+		items:        items,
+		byID:         byID,
+	}
+}
+
+func formatDefaultBadge(cases, templates int) string {
+	if cases > 0 && templates > 0 {
+		return fmt.Sprintf("%d 案例 · %d 模板", cases, templates)
+	}
+	if cases > 0 {
+		return fmt.Sprintf("%d 条提示词", cases)
+	}
+	if templates > 0 {
+		return fmt.Sprintf("%d 套模板", templates)
+	}
+	return "提示词库"
+}
+
+func buildSearchHaystack(it Item) string {
+	var b strings.Builder
+	write := func(s string) {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return
+		}
+		b.WriteString(strings.ToLower(s))
+		b.WriteByte(' ')
+	}
+	write(it.Title)
+	write(it.TitleEn)
+	write(it.Category)
+	write(it.CategoryName)
+	write(it.Author)
+	write(it.PackName)
+	for _, t := range it.Tags {
+		write(t)
+	}
+	for _, st := range it.Styles {
+		write(st)
+	}
+	for _, sc := range it.Scenes {
+		write(sc)
+	}
+	write(it.PromptZh)
+	write(it.Prompt)
+	if it.Meta != nil {
+		write(it.Meta.Description)
+		write(it.Meta.UseWhen)
+		for _, g := range it.Meta.Guidance {
+			write(g)
+		}
+	}
+	return b.String()
+}
+
+// ListPacks returns metadata for all installed prompt packs.
+func (r *Registry) ListPacks(packsDir string) []PackMeta {
+	entries := r.loadDir(packsDir)
+	out := make([]PackMeta, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, e.meta)
+	}
+	return out
+}
+
+// QueryResult is the paginated server-side query response for prompt pack items.
+type QueryResult struct {
+	Items         []Item     `json:"items"`
+	Total         int        `json:"total"`
+	CaseTotal     int        `json:"caseTotal"`
+	TemplateTotal int        `json:"templateTotal"`
+	Categories    []Category `json:"categories"`
+}
+
+// QueryItems searches and paginates across one pack or all installed packs.
+// Returned list items omit full multi-KB prompts to keep page responses tiny
+// and fast; clients fetch full prompts on demand via GetItem.
+func (r *Registry) QueryItems(packsDir string, q Query) QueryResult {
+	entries := r.loadDir(packsDir)
+	packFilter := strings.ToLower(strings.TrimSpace(q.PackID))
+	typeFilter := strings.ToLower(strings.TrimSpace(q.Type))
+	catFilter := strings.ToLower(strings.TrimSpace(q.Category))
+	tagFilter := strings.ToLower(strings.TrimSpace(q.Tag))
+	tokens := strings.Fields(strings.ToLower(strings.TrimSpace(q.Q)))
+
+	catAgg := map[string]Category{}
+	catOrder := []string{}
+	var matched []Item
+	caseTotal := 0
+	tplTotal := 0
+
+	for _, e := range entries {
+		if packFilter != "" && packFilter != "all" && !strings.EqualFold(e.meta.ID, packFilter) {
+			continue
+		}
+		for _, it := range e.items {
+			fav := q.Favorites != nil && q.Favorites[FavoriteKey(it.PackID, it.ID)]
+			if q.OnlyFavorited && !fav {
+				continue
+			}
+			if len(tokens) > 0 && !matchesAllTokens(it.searchHay, tokens) {
+				continue
+			}
+			if tagFilter != "" && !itemHasTag(it, tagFilter) {
+				continue
+			}
+			// Aggregate category counts before applying type/category filters so
+			// filter chips reflect available categories cleanly.
+			if it.Type == ItemTypeTemplate {
+				tplTotal++
+			} else {
+				caseTotal++
+			}
+			if typeFilter != "" && it.Type != typeFilter {
+				continue
+			}
+			if it.Category != "" {
+				ck := strings.ToLower(it.Category)
+				c, ok := catAgg[ck]
+				if !ok {
+					c = Category{ID: it.Category, Name: firstNonEmpty(it.CategoryName, it.Category)}
+					catOrder = append(catOrder, ck)
+				}
+				c.Count++
+				catAgg[ck] = c
+			}
+			if catFilter != "" && !strings.EqualFold(it.Category, catFilter) && !strings.EqualFold(it.CategoryName, catFilter) {
+				continue
+			}
+			slim := it
+			slim.Favorited = fav
+			// Keep prompt for instant hover copy if reasonably short, otherwise
+			// truncate to keep list payload lean while keeping full text in GetItem.
+			if len(slim.Prompt) > 4096 {
+				slim.Prompt = ""
+			}
+			matched = append(matched, slim)
+		}
+	}
+
+	cats := make([]Category, 0, len(catOrder))
+	for _, ck := range catOrder {
+		cats = append(cats, catAgg[ck])
+	}
+	sort.Slice(cats, func(i, j int) bool {
+		if cats[i].Count != cats[j].Count {
+			return cats[i].Count > cats[j].Count
+		}
+		return cats[i].Name < cats[j].Name
+	})
+
+	total := len(matched)
+	offset := q.Offset
+	if offset < 0 {
+		offset = 0
+	}
+	limit := q.Limit
+	if limit <= 0 {
+		limit = 24
+	}
+	if limit > 120 {
+		limit = 120
+	}
+	if offset >= total {
+		return QueryResult{
+			Items:         []Item{},
+			Total:         total,
+			CaseTotal:     caseTotal,
+			TemplateTotal: tplTotal,
+			Categories:    cats,
+		}
+	}
+	end := offset + limit
+	if end > total {
+		end = total
+	}
+	return QueryResult{
+		Items:         matched[offset:end],
+		Total:         total,
+		CaseTotal:     caseTotal,
+		TemplateTotal: tplTotal,
+		Categories:    cats,
+	}
+}
+
+// GetItem returns the full item (including complete prompt and slots) and its pack metadata.
+func (r *Registry) GetItem(packsDir, packID, itemID string) (Item, PackMeta, bool) {
+	entries := r.loadDir(packsDir)
+	for _, e := range entries {
+		if !strings.EqualFold(e.meta.ID, strings.TrimSpace(packID)) {
+			continue
+		}
+		if idx, ok := e.byID[strings.TrimSpace(itemID)]; ok {
+			return e.items[idx], e.meta, true
+		}
+		for _, it := range e.items {
+			if strings.EqualFold(it.ID, strings.TrimSpace(itemID)) {
+				return it, e.meta, true
+			}
+		}
+		return Item{}, PackMeta{}, false
+	}
+	return Item{}, PackMeta{}, false
+}
+
+// ResolveImageTarget resolves local paths and ordered remote candidate URLs for an item image.
+func (r *Registry) ResolveImageTarget(packsDir, packID, itemID string, wantThumb bool, preferredMirror string) (ImageTarget, bool) {
+	entries := r.loadDir(packsDir)
+	for _, e := range entries {
+		if !strings.EqualFold(e.meta.ID, strings.TrimSpace(packID)) {
+			continue
+		}
+		idx, ok := e.byID[strings.TrimSpace(itemID)]
+		if !ok {
+			return ImageTarget{}, false
+		}
+		it := e.items[idx]
+		target := ImageTarget{
+			PackID:    e.meta.ID,
+			ItemID:    it.ID,
+			PacksDir:  packsDir,
+			WantThumb: wantThumb,
+		}
+		if wantThumb && it.ThumbPath != "" {
+			target.LocalPath = it.ThumbPath
+			return target, true
+		}
+		if !wantThumb && it.ImagePath != "" {
+			target.LocalPath = it.ImagePath
+			return target, true
+		}
+		if it.ImagePath != "" && wantThumb {
+			// Local full image can be thumbnailed locally without network.
+			target.LocalSourcePath = it.ImagePath
+			return target, true
+		}
+		target.URLs = buildCandidateImageURLs(e, it, wantThumb, preferredMirror)
+		if len(target.URLs) == 0 {
+			return ImageTarget{}, false
+		}
+		return target, true
+	}
+	return ImageTarget{}, false
+}
+
+func matchesAllTokens(hay string, tokens []string) bool {
+	for _, tok := range tokens {
+		if !strings.Contains(hay, tok) {
+			return false
+		}
+	}
+	return true
+}
+
+func itemHasTag(it Item, tag string) bool {
+	for _, t := range it.Tags {
+		if strings.EqualFold(strings.TrimSpace(t), tag) {
+			return true
+		}
+	}
+	for _, t := range it.Styles {
+		if strings.EqualFold(strings.TrimSpace(t), tag) {
+			return true
+		}
+	}
+	for _, t := range it.Scenes {
+		if strings.EqualFold(strings.TrimSpace(t), tag) {
+			return true
+		}
+	}
+	return false
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func collapseSpaces(s string) string {
+	return strings.Join(strings.Fields(strings.TrimSpace(s)), " ")
+}
+
+func truncateRunes(s string, max int) string {
+	if max <= 0 || utf8.RuneCountInString(s) <= max {
+		return s
+	}
+	runes := []rune(s)
+	return strings.TrimSpace(string(runes[:max])) + "…"
+}
+
+func isHTTPURL(raw string) bool {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	return strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://")
+}
+
+func cloneStringMap(m map[string]string) map[string]string {
+	if len(m) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
+}

@@ -125,9 +125,10 @@ type MarketSource struct {
 
 // Type aliases preserve backward compatibility for existing callers across packages.
 type (
-	PluginMarketSource   = MarketSource
-	SkillMarketSource   = MarketSource
-	GalleryMarketSource = MarketSource
+	PluginMarketSource     = MarketSource
+	SkillMarketSource      = MarketSource
+	GalleryMarketSource    = MarketSource
+	PromptPackMarketSource = MarketSource
 )
 
 func officialMarket(id, name, githubRepo, giteeRepo string) []MarketSource {
@@ -184,6 +185,11 @@ func DefaultGalleryMarkets() []GalleryMarketSource {
 	return officialMarket("handraw-galleries-official", "手绘风官方图库市场", "yang0/handraw-galleries", "yang02010/handraw-galleries")
 }
 
+// DefaultPromptPackMarkets returns the built-in official extension prompt pack market sources (#480).
+func DefaultPromptPackMarkets() []PromptPackMarketSource {
+	return officialMarket("handraw-prompt-packs-official", "手绘风官方提示词库市场", "yang0/handraw-prompt-packs", "yang02010/handraw-prompt-packs")
+}
+
 type Settings struct {
 	SiteBase           string               `json:"siteBase"`
 	WorksDir           string               `json:"worksDir"`
@@ -214,9 +220,10 @@ type Settings struct {
 	Plugins               map[string]bool        `json:"plugins"`
 	PluginConfig          map[string]any         `json:"pluginConfig"`
 	PreferredMarketMirror string                 `json:"preferredMarketMirror,omitempty"` // gitee | github (#127)
-	PluginMarkets         []PluginMarketSource   `json:"pluginMarkets,omitempty"`
-	GalleryMarkets        []GalleryMarketSource  `json:"galleryMarkets,omitempty"`
-	SkillMarkets          []SkillMarketSource    `json:"skillMarkets,omitempty"`
+	PluginMarkets         []PluginMarketSource     `json:"pluginMarkets,omitempty"`
+	GalleryMarkets        []GalleryMarketSource    `json:"galleryMarkets,omitempty"`
+	PromptPackMarkets     []PromptPackMarketSource `json:"promptPackMarkets,omitempty"`
+	SkillMarkets          []SkillMarketSource      `json:"skillMarkets,omitempty"`
 	LastRecipeID          string                 `json:"lastRecipeId"`
 	Onboarded          bool                 `json:"onboarded"`
 	// KeepSiteGenerationsPrivate stops website-model images from being
@@ -372,6 +379,7 @@ func Defaults() Settings {
 		PreferredMarketMirror: "gitee",
 		PluginMarkets:         DefaultPluginMarkets(),
 		GalleryMarkets:        DefaultGalleryMarkets(),
+		PromptPackMarkets:     DefaultPromptPackMarkets(),
 		SkillMarkets:          DefaultSkillMarkets(),
 		AutoShare:             DefaultAutoShare(),
 	}
@@ -553,6 +561,7 @@ func clone(s Settings) Settings {
 	out.AutoCheckUpdate = out.AutoUpdateMode != "off"
 	out.PluginMarkets = backfillOfficialMarkets(out.PluginMarkets, DefaultPluginMarkets())
 	out.GalleryMarkets = backfillOfficialMarkets(out.GalleryMarkets, DefaultGalleryMarkets())
+	out.PromptPackMarkets = backfillOfficialMarkets(out.PromptPackMarkets, DefaultPromptPackMarkets())
 	out.SkillMarkets = backfillOfficialMarkets(out.SkillMarkets, DefaultSkillMarkets())
 	out.AutoShare = NormalizeAutoShare(out.AutoShare)
 	return out
@@ -587,6 +596,7 @@ func load() Settings {
 	s.AutoCheckUpdate = s.AutoUpdateMode != "off"
 	s.PluginMarkets = backfillOfficialMarkets(s.PluginMarkets, DefaultPluginMarkets())
 	s.GalleryMarkets = backfillOfficialMarkets(s.GalleryMarkets, DefaultGalleryMarkets())
+	s.PromptPackMarkets = backfillOfficialMarkets(s.PromptPackMarkets, DefaultPromptPackMarkets())
 	s.SkillMarkets = backfillOfficialMarkets(s.SkillMarkets, DefaultSkillMarkets())
 	s.AutoShare = NormalizeAutoShare(s.AutoShare)
 	dirty := false

@@ -62,6 +62,8 @@ const CACHEABLE_GET_RULES = [
   { path: "/api/resources/tones", exact: true, freshMs: 60000, staleMs: 600000 },
   { path: "/api/galleries", exact: true, freshMs: 45000, staleMs: 600000 },
   { path: "/api/galleries/market", exact: true, freshMs: 120000, staleMs: 600000 },
+  { path: "/api/prompt-packs", exact: true, freshMs: 45000, staleMs: 600000 },
+  { path: "/api/prompt-packs/market", exact: true, freshMs: 120000, staleMs: 600000 },
   { path: "/api/models", exact: true, freshMs: 60000, staleMs: 600000 },
   { path: "/api/harnesses", exact: true, freshMs: 45000, staleMs: 300000 },
   { path: "/api/plugins", exact: true, freshMs: 45000, staleMs: 600000 },
@@ -193,6 +195,9 @@ export function getInvalidationPrefixesForMutation(cleanPath) {
   }
   if (p.startsWith("/api/galleries")) {
     return ["/api/galleries", "/api/galleries/market", "/api/resources/"];
+  }
+  if (p.startsWith("/api/prompt-packs")) {
+    return ["/api/prompt-packs", "/api/prompt-packs/market"];
   }
   if (p.startsWith("/api/skills")) {
     return ["/api/skills", "/api/skills/market"];

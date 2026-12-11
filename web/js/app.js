@@ -1401,6 +1401,9 @@ async function start() {
       invalidateApiCache(["/api/galleries", "/api/galleries/market"]);
       if (currentView === "atlas") go("atlas", currentParams);
     }
+    if (msg.type === "prompt_packs") {
+      invalidateApiCache(["/api/prompt-packs", "/api/prompt-packs/market"]);
+    }
     if (msg.type === "settings") {
       invalidateApiCache(["/api/settings", "/api/models", "/api/harnesses"]);
       if (msg.data?.theme) setColorScheme(msg.data.theme);

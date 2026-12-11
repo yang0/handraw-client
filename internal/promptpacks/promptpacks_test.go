@@ -1,0 +1,269 @@
+package promptpacks
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync/atomic"
+	"testing"
+)
+
+func makeTestJPEG(t *testing.T, w, h int) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			img.Set(x, y, color.RGBA{R: 210, G: 90, B: 60, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 85}); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestExtractSlots(t *testing.T) {
+	prompt := "Raw sketchy portrait of [HUMAN] wearing [CLOTHING], with {{mood}} lighting and <城市背景> plus [JSON] and [HUMAN]."
+	slots := ExtractSlots(prompt)
+	if len(slots) != 4 {
+		t.Fatalf("expected 4 unique slots, got %d: %+v", len(slots), slots)
+	}
+	if slots[0].Key != "HUMAN" || slots[0].Label != "人物主体" || slots[0].Token != "[HUMAN]" {
+		t.Fatalf("unexpected slot[0]: %+v", slots[0])
+	}
+	if slots[1].Key != "CLOTHING" || slots[1].Label != "服饰穿搭" {
+		t.Fatalf("unexpected slot[1]: %+v", slots[1])
+	}
+	if slots[2].Key != "mood" || slots[2].Token != "{{mood}}" {
+		t.Fatalf("unexpected slot[2]: %+v", slots[2])
+	}
+	if slots[3].Key != "城市背景" || slots[3].Token != "<城市背景>" {
+		t.Fatalf("unexpected slot[3]: %+v", slots[3])
+	}
+}
+
+func TestConvertAwesomeGPTImage2AndQuery(t *testing.T) {
+	casesJSON := []byte(`{
+		"repository": "https://github.com/freestylefly/awesome-gpt-image-2",
+		"totalCases": 2,
+		"cases": [
+			{
+				"id": 539,
+				"title": "粗粝手绘搭档肖像海报",
+				"image": "/images/case539.jpg",
+				"sourceLabel": "@kingofdairyque",
+				"sourceUrl": "https://x.com/kingofdairyque/status/1",
+				"prompt": "Raw sketchy poster of [HUMAN] wearing [CLOTHING] in [COLORS].",
+				"category": "Posters & Typography",
+				"styles": ["Poster", "3D"],
+				"scenes": ["Fashion"]
+			},
+			{
+				"id": 550,
+				"title": "动漫动作短片分镜板",
+				"image": "/images/case550.jpg",
+				"sourceLabel": "@Strength04_X",
+				"prompt": "Create a single vertical anime storyboard board.",
+				"category": "Scenes & Storytelling",
+				"styles": ["Realistic"],
+				"scenes": ["Story"]
+			}
+		]
+	}`)
+	styleLibJSON := []byte(`{
+		"version": 1,
+		"categories": [
+			{ "id": "cat-posters", "value": "Posters & Typography", "title": { "en": "Posters & Typography", "zh": "海报与排版" } },
+			{ "id": "cat-scenes", "value": "Scenes & Storytelling", "title": { "en": "Scenes & Storytelling", "zh": "场景与故事" } }
+		],
+		"templates": [
+			{
+				"id": "ui-screenshot-system",
+				"anchor": "tpl-ui",
+				"cover": "/images/case17.jpg",
+				"title": { "en": "UI Screenshot System", "zh": "UI 截图系统" },
+				"description": { "zh": "生成高保真 App 界面。" },
+				"category": "Posters & Typography",
+				"tags": ["UI", "Dashboard"],
+				"useWhen": { "zh": "用于产品界面展示" },
+				"guidance": { "zh": ["锁定画幅比例", "明确层级结构"] },
+				"pitfalls": { "zh": ["避免模糊文字"] }
+			}
+		]
+	}`)
+
+	reg, err := ConvertAwesomeGPTImage2(casesJSON, styleLibJSON, "freestylefly", "awesome-gpt-image-2", "main", "")
+	if err != nil {
+		t.Fatalf("ConvertAwesomeGPTImage2 failed: %v", err)
+	}
+	if reg.ID != "awesome-gpt-image-2" {
+		t.Fatalf("unexpected pack id: %s", reg.ID)
+	}
+	if len(reg.Items) != 3 {
+		t.Fatalf("expected 2 cases + 1 template = 3 items, got %d", len(reg.Items))
+	}
+
+	packsDir := t.TempDir()
+	raw, _ := json.Marshal(reg)
+	if err := os.WriteFile(filepath.Join(packsDir, reg.ID+".json"), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	r := New()
+	packs := r.ListPacks(packsDir)
+	if len(packs) != 1 || packs[0].CaseCount != 2 || packs[0].TemplateCount != 1 {
+		t.Fatalf("unexpected packs summary: %+v", packs)
+	}
+
+	// Search query by Chinese title
+	qRes := r.QueryItems(packsDir, Query{PackID: "all", Q: "手绘"})
+	if qRes.Total != 1 || qRes.Items[0].ID != "case-539" || qRes.Items[0].SlotCount != 3 {
+		t.Fatalf("unexpected search result: %+v", qRes)
+	}
+
+	// Filter templates only
+	tRes := r.QueryItems(packsDir, Query{PackID: "awesome-gpt-image-2", Type: ItemTypeTemplate})
+	if tRes.Total != 1 || tRes.Items[0].ID != "tpl-ui-screenshot-system" || tRes.Items[0].Meta == nil {
+		t.Fatalf("unexpected template filter result: %+v", tRes)
+	}
+
+	// Filter favorites only
+	favs := map[string]bool{FavoriteKey("awesome-gpt-image-2", "case-550"): true}
+	fRes := r.QueryItems(packsDir, Query{PackID: "all", OnlyFavorited: true, Favorites: favs})
+	if fRes.Total != 1 || fRes.Items[0].ID != "case-550" || !fRes.Items[0].Favorited {
+		t.Fatalf("unexpected favorite filter result: %+v", fRes)
+	}
+}
+
+func TestImageCacheRejectsHTMLAndFallsBackWithThumb(t *testing.T) {
+	ResetImageBreakers()
+	defer ResetImageBreakers()
+
+	jpegBytes := makeTestJPEG(t, 960, 720)
+	var htmlHits atomic.Int32
+	var goodHits atomic.Int32
+
+	badSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		htmlHits.Add(1)
+		// Simulate Gitee returning a login HTML page instead of an image.
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("<!DOCTYPE html><html><body>Login required</body></html>"))
+	}))
+	defer badSrv.Close()
+
+	goodSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		goodHits.Add(1)
+		w.Header().Set("Content-Type", "image/jpeg")
+		_, _ = w.Write(jpegBytes)
+	}))
+	defer goodSrv.Close()
+
+	packsDir := t.TempDir()
+	target := ImageTarget{
+		PackID:    "test-pack",
+		ItemID:    "case-1",
+		PacksDir:  packsDir,
+		WantThumb: true,
+		URLs:      []string{badSrv.URL + "/case1.jpg", goodSrv.URL + "/case1.jpg"},
+	}
+
+	p1, err := EnsureCachedImage(context.Background(), target)
+	if err != nil {
+		t.Fatalf("EnsureCachedImage failed: %v", err)
+	}
+	if htmlHits.Load() != 1 || goodHits.Load() != 1 {
+		t.Fatalf("expected fallback from badSrv to goodSrv, got bad=%d good=%d", htmlHits.Load(), goodHits.Load())
+	}
+
+	// Verify downscaled thumbnail dimensions (<= 480px wide)
+	f, err := os.Open(p1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, err := image.DecodeConfig(f)
+	_ = f.Close()
+	if err != nil {
+		t.Fatalf("cached thumb is not valid image: %v", err)
+	}
+	if cfg.Width != 480 || cfg.Height != 360 {
+		t.Fatalf("expected 480x360 thumb, got %dx%d", cfg.Width, cfg.Height)
+	}
+
+	// Second call must hit disk cache with zero network requests
+	p2, err := EnsureCachedImage(context.Background(), target)
+	if err != nil || p2 != p1 || goodHits.Load() != 1 {
+		t.Fatalf("expected disk cache hit, p1=%s p2=%s goodHits=%d err=%v", p1, p2, goodHits.Load(), err)
+	}
+
+	// Next different item must skip badSrv due to host cooldown!
+	target2 := ImageTarget{
+		PackID:    "test-pack",
+		ItemID:    "case-2",
+		PacksDir:  packsDir,
+		WantThumb: true,
+		URLs:      []string{badSrv.URL + "/case2.jpg", goodSrv.URL + "/case2.jpg"},
+	}
+	if _, err := EnsureCachedImage(context.Background(), target2); err != nil {
+		t.Fatalf("EnsureCachedImage item 2 failed: %v", err)
+	}
+	if htmlHits.Load() != 1 {
+		t.Fatalf("expected cooled-down bad host to be skipped, got htmlHits=%d", htmlHits.Load())
+	}
+
+	// ClearPackCache removes cached files
+	removed, freed, err := ClearPackCache(packsDir, "test-pack")
+	if err != nil || removed < 2 || freed <= 0 {
+		t.Fatalf("unexpected ClearPackCache result: removed=%d freed=%d err=%v", removed, freed, err)
+	}
+	if cnt, _ := PackCacheStats(packsDir, "test-pack"); cnt != 0 {
+		t.Fatalf("expected 0 cached files after clear, got %d", cnt)
+	}
+}
+
+func TestInstallFromURLAndUninstall(t *testing.T) {
+	packJSON := []byte(`{
+		"format": 1,
+		"kind": "prompt-pack",
+		"id": "demo-prompts",
+		"version": "1.0.0",
+		"name": "Demo Prompt Pack",
+		"items": [
+			{
+				"id": "p1",
+				"title": "Watercolor Cat",
+				"category": "illustration",
+				"categoryName": "插画绘本",
+				"prompt": "Warm watercolor illustration of [ANIMAL] reading a book"
+			}
+		]
+	}`)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(packJSON)
+	}))
+	defer srv.Close()
+
+	packsDir := t.TempDir()
+	st, err := InstallFromURL(context.Background(), packsDir, srv.URL+"/demo-prompts.json", "", "gitee")
+	if err != nil {
+		t.Fatalf("InstallFromURL failed: %v", err)
+	}
+	if st.ID != "demo-prompts" || !st.Installed || st.ItemCount != 1 {
+		t.Fatalf("unexpected install status: %+v", st)
+	}
+	if err := UninstallPack(packsDir, "demo-prompts", true); err != nil {
+		t.Fatalf("UninstallPack failed: %v", err)
+	}
+	if len(New().ListPacks(packsDir)) != 0 {
+		t.Fatalf("expected 0 packs after uninstall")
+	}
+}

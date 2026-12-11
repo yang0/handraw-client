@@ -3,6 +3,7 @@ import { createAutoShareMicroPill, createSectionAutoShareToggle } from "../autos
 import { createCardSizeSwitcher, masonry } from "../masonry.js";
 import { openBatchShareInspirationsModal, openInspirationRemixModal, openShareInspirationModal } from "./work-remix-modal.js";
 import { openLayoutEditorModal, openStyleEditorModal } from "./resource-editor.js";
+import { openPromptPackMarketModal, renderPromptPacksTab } from "./prompt-packs.js";
 
 const SOURCE_LABELS = {
   x: "X 采集",
@@ -241,8 +242,9 @@ function buildPaginationBar({ page, pageSize, total, onPageChange, onPageSizeCha
 }
 
 const viewState = {
-  tab: "vault", // vault | plaza | earnings
+  tab: "vault", // vault | packs | plaza | earnings
   userPickedTab: false,
+  packsCount: 0,
   q: "",
   folder: "", // "" = all | "__ungrouped__" | custom folder name
   tags: [], // multi-select tag intersection filter
@@ -447,7 +449,7 @@ export async function renderInspirations(root, ctx, params = {}) {
   let latestVaultMeta = { clipToken: "", clipEndpoint: "", clipExtensionDir: "", clipExtensionExists: false, siteBase: "", folders: [] };
   let prefetchedVaultRes = null;
 
-  if (params.tab && ["vault", "plaza", "earnings"].includes(params.tab)) {
+  if (params.tab && ["vault", "packs", "plaza", "earnings"].includes(params.tab)) {
     viewState.tab = params.tab;
     viewState.userPickedTab = true;
   } else if (!viewState.userPickedTab) {
@@ -478,9 +480,22 @@ export async function renderInspirations(root, ctx, params = {}) {
   const tabBar = el("div", { class: "tabs" });
   const tabsDef = [
     ["vault", "我的灵感库"],
+    ["packs", "提示词库"],
     ["plaza", "社区灵感广场"],
-    ["earnings", "分享与积分收益"],
+    ["earnings", "收益"],
   ];
+
+  // Fetch installed prompt packs count lightly so the tab badge stays accurate.
+  api("GET", "/api/prompt-packs")
+    .then((r) => {
+      if (!root.isConnected) return;
+      const cnt = Array.isArray(r?.packs) ? r.packs.length : 0;
+      if (cnt !== viewState.packsCount) {
+        viewState.packsCount = cnt;
+        drawTabs();
+      }
+    })
+    .catch(() => {});
 
   const drawTabs = () => {
     clear(tabBar);
@@ -497,12 +512,20 @@ export async function renderInspirations(root, ctx, params = {}) {
           viewState.userPickedTab = true;
           viewState.tab = id;
           drawTabs();
+          syncHeaderActions();
           drawBody();
         },
-      }, label);
+      },
+        label,
+        id === "packs" && viewState.packsCount > 0
+          ? el("span", { class: "pp-tab-cnt" }, String(viewState.packsCount))
+          : null
+      );
       bindIntentPrefetch(btn, () => {
         if (id === "vault") {
           void prefetchApi("/api/inspirations");
+        } else if (id === "packs") {
+          void prefetchApi("/api/prompt-packs");
         } else if (id === "plaza") {
           void prefetchApi(`/api/site/inspirations?sort=latest&limit=${viewState.pageSize || 24}&offset=0`);
         } else if (id === "earnings" && isLoggedIn()) {
@@ -554,31 +577,67 @@ export async function renderInspirations(root, ctx, params = {}) {
     },
   }, "☁ 同步已发布");
 
-  const headerActions = el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap", alignItems: "center" } },
-    inspAutoToggle.el,
-    syncPublishedBtn,
-    el("button", {
-      type: "button",
-      class: "btn btn-sm",
-      onClick: () => openClipperSetupModal(latestVaultMeta),
-    }, "🧩 Chrome 灵感捕手"),
-    el("button", {
-      type: "button",
-      class: "btn btn-sm btn-primary",
-      onClick: () => openCreateInspirationModal(ctx, () => {
-        viewState.userPickedTab = true;
-        if (viewState.tab !== "vault") {
-          viewState.tab = "vault";
-          drawTabs();
-        }
-        drawBody();
-      }, {
-        ...latestVaultMeta,
-        defaultFolder: (viewState.folder && viewState.folder !== UNGROUPED_FOLDER) ? viewState.folder : "",
-      }),
-    }, "＋ 收集新灵感"),
-    sizeSwitcher.el
-  );
+  const clipperBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm",
+    onClick: () => openClipperSetupModal(latestVaultMeta),
+  }, "🧩 Chrome 灵感捕手");
+
+  const collectNewBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm btn-primary",
+    onClick: () => openCreateInspirationModal(ctx, () => {
+      viewState.userPickedTab = true;
+      if (viewState.tab !== "vault") {
+        viewState.tab = "vault";
+        drawTabs();
+        syncHeaderActions();
+      }
+      drawBody();
+    }, {
+      ...latestVaultMeta,
+      defaultFolder: (viewState.folder && viewState.folder !== UNGROUPED_FOLDER) ? viewState.folder : "",
+    }),
+  }, "＋ 收集新灵感");
+
+  const promptPackMarketHeadBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm",
+    title: "浏览、安装或管理开源与社区扩展提示词库",
+    onClick: () => {
+      if (packsHandle?.openMarket) {
+        packsHandle.openMarket();
+      } else {
+        openPromptPackMarketModal(ctx, {
+          onChanged: () => {
+            viewState.userPickedTab = true;
+            viewState.tab = "packs";
+            drawTabs();
+            syncHeaderActions();
+            drawBody();
+          },
+          onSelectPack: (pid) => ctx.go("inspirations", { tab: "packs", pack: pid }),
+        });
+      }
+    },
+  }, "🧩 扩展提示词库");
+
+  const headerActions = el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap", alignItems: "center" } });
+  const syncHeaderActions = () => {
+    clear(headerActions);
+    if (viewState.tab === "packs") {
+      headerActions.append(sizeSwitcher.el);
+      return;
+    }
+    headerActions.append(
+      inspAutoToggle.el,
+      syncPublishedBtn,
+      clipperBtn,
+      collectNewBtn,
+      sizeSwitcher.el
+    );
+  };
+  syncHeaderActions();
 
   root.appendChild(el("div", { class: "page-head" },
     el("div", { class: "row", style: { gap: "12px", flexWrap: "wrap" } },
@@ -588,7 +647,7 @@ export async function renderInspirations(root, ctx, params = {}) {
     headerActions
   ));
   root.appendChild(el("div", { class: "asset-role-hint" },
-    el("span", null, "💡 跨平台采集外部参考图、沉淀提示词与社区配方拆解 · 查找本机每次生图原片历史？"),
+    el("span", null, "💡 跨平台采集参考图、安装开源提示词库与社区配方拆解 · 查找本机每次生图原片历史？"),
     el("button", {
       type: "button",
       class: "btn-link asset-role-jump",
@@ -600,14 +659,26 @@ export async function renderInspirations(root, ctx, params = {}) {
   root.appendChild(stage);
 
   let vaultHandle = null;
+  let packsHandle = null;
 
   async function drawBody() {
     clear(stage);
     vaultHandle = null;
+    packsHandle = null;
     if (viewState.tab === "vault") {
       const initialRes = prefetchedVaultRes;
       prefetchedVaultRes = null;
       vaultHandle = await renderVaultTab(stage, ctx, (meta) => { latestVaultMeta = meta; }, initialRes);
+    } else if (viewState.tab === "packs") {
+      packsHandle = await renderPromptPacksTab(stage, ctx, {
+        initialPack: params.pack || "",
+        onPacksMeta: ({ count }) => {
+          if (count !== viewState.packsCount) {
+            viewState.packsCount = count;
+            drawTabs();
+          }
+        },
+      });
     } else if (viewState.tab === "plaza") {
       await renderPlazaTab(stage, ctx);
     } else {
@@ -615,6 +686,7 @@ export async function renderInspirations(root, ctx, params = {}) {
         viewState.userPickedTab = true;
         viewState.tab = "vault";
         drawTabs();
+        syncHeaderActions();
         drawBody();
       });
     }
@@ -2993,6 +3065,11 @@ async function renderVaultTab(stage, ctx, onMeta, initialRes = null) {
               folders: latestRes.folders || [],
             }),
           }, "＋ 粘贴第一条灵感 / 推文"),
+          el("button", {
+            type: "button",
+            class: "btn",
+            onClick: () => ctx.go("inspirations", { tab: "packs" }),
+          }, "📚 探索开源提示词库 →"),
           el("button", {
             type: "button",
             class: "btn",

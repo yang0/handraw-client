@@ -5,10 +5,11 @@ import {
   openExtensionSubmitModal,
   pricingBadge,
   renderGalleriesMarketTab,
+  renderPromptPacksMarketTab,
   renderSkillsHubTab,
 } from "./plugins-channels.js";
 
-const VALID_TABS = new Set(["plugins", "galleries", "skills"]);
+const VALID_TABS = new Set(["plugins", "galleries", "prompt-packs", "skills"]);
 
 const state = {
   tab: "plugins", // plugins | galleries | skills
@@ -174,6 +175,7 @@ export async function renderPlugins(root, ctx, params = {}) {
   const tabs = [
     ["plugins", "工作台插件", outdatedCount],
     ["galleries", "图库插件", 0],
+    ["prompt-packs", "提示词库", 0],
     ["skills", "Skills", 0],
   ];
 
@@ -196,6 +198,8 @@ export async function renderPlugins(root, ctx, params = {}) {
         void prefetchApi(`/api/plugins/market?mirror=${m}`);
       } else if (k === "galleries") {
         void prefetchApi(`/api/galleries/market?mirror=${m}`);
+      } else if (k === "prompt-packs") {
+        void prefetchApi(`/api/prompt-packs/market?mirror=${m}`);
       } else if (k === "skills") {
         void prefetchApi(`/api/skills/market?mirror=${m}`);
         void prefetchApi("/api/skills");
@@ -209,7 +213,7 @@ export async function renderPlugins(root, ctx, params = {}) {
     class: "btn btn-sm",
     title: "推荐好用的插件或提交自己开发的作品收录进官方市场",
     onClick: () => {
-      const chMap = { plugins: "plugin", galleries: "gallery", skills: "skill" };
+      const chMap = { plugins: "plugin", galleries: "gallery", "prompt-packs": "prompt-pack", skills: "skill" };
       openExtensionSubmitModal(ctx, { channel: chMap[state.tab] || "plugin", role: "recommend" });
     },
   }, "🧩 推荐 / 提交插件");
@@ -353,6 +357,8 @@ export async function renderPlugins(root, ctx, params = {}) {
     });
   } else if (state.tab === "galleries") {
     renderGalleriesMarketTab(stage, ctx, hubHelpers);
+  } else if (state.tab === "prompt-packs") {
+    renderPromptPacksMarketTab(stage, ctx, hubHelpers);
   } else if (state.tab === "skills") {
     renderSkillsHubTab(stage, root, ctx, skillsList, hubHelpers);
   }

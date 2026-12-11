@@ -33,6 +33,7 @@ import (
 	"github.com/yang0/handraw-client/internal/plugins"
 	"github.com/yang0/handraw-client/internal/profile"
 	"github.com/yang0/handraw-client/internal/prompt"
+	"github.com/yang0/handraw-client/internal/promptpacks"
 	"github.com/yang0/handraw-client/internal/providers"
 	"github.com/yang0/handraw-client/internal/resources"
 	"github.com/yang0/handraw-client/internal/secrets"
@@ -80,9 +81,10 @@ type Server struct {
 	Updater   *updater.Updater
 	Telemetry *telemetry.Client
 	Plugins   *plugins.Runtime
-	Skills    *skills.Manager
-	Galleries *galleries.Registry
-	DSH       *dshbridge.Manager
+	Skills      *skills.Manager
+	Galleries   *galleries.Registry
+	PromptPacks *promptpacks.Registry
+	DSH         *dshbridge.Manager
 	Host      Host
 	Web      fs.FS // embedded UI
 	PackDir  string
@@ -138,9 +140,10 @@ func New(version string) *Server {
 	s := &Server{
 		Version:   version,
 		Token:     hex.EncodeToString(b),
-		Skills:    skills.New(appdir.Skills()),
-		Galleries: galleries.New(),
-		DSH:       dshbridge.New(filepath.Join(appdir.Cache(), "dsh-bridge")),
+		Skills:      skills.New(appdir.Skills()),
+		Galleries:   galleries.New(),
+		PromptPacks: promptpacks.New(),
+		DSH:         dshbridge.New(filepath.Join(appdir.Cache(), "dsh-bridge")),
 		events:         newHub(),
 		login:          &loginState{},
 		cache:          map[string]cached{},
@@ -155,6 +158,9 @@ func New(version string) *Server {
 	_ = s.Skills.EnsureBuiltin()
 	s.Galleries.OnChange = func() {
 		s.Emit("galleries", map[string]any{"updated": true})
+	}
+	s.PromptPacks.OnChange = func() {
+		s.Emit("prompt_packs", map[string]any{"updated": true})
 	}
 	s.XHSBatch = newXHSBatchRunner(s)
 	s.Publisher = newPublishBroker(s)

@@ -1,0 +1,148 @@
+package server
+
+import (
+	"bytes"
+	"encoding/json"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/yang0/handraw-client/internal/appdir"
+	"github.com/yang0/handraw-client/internal/promptpacks"
+	"github.com/yang0/handraw-client/internal/settings"
+	"github.com/yang0/handraw-client/internal/store"
+)
+
+func TestPromptPacksHTTPWorkflow(t *testing.T) {
+	tmp := t.TempDir()
+	appdir.SetRoot(tmp)
+	defer appdir.SetRoot("")
+	settings.Reset()
+	promptpacks.ResetImageBreakers()
+
+	var imgBuf bytes.Buffer
+	im := image.NewRGBA(image.Rect(0, 0, 640, 800))
+	for y := 0; y < 800; y++ {
+		for x := 0; x < 640; x++ {
+			im.Set(x, y, color.RGBA{R: 180, G: 120, B: 90, A: 255})
+		}
+	}
+	_ = jpeg.Encode(&imgBuf, im, &jpeg.Options{Quality: 80})
+
+	var remote *httptest.Server
+	remote = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/pack.json":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"format": 1,
+				"kind": "prompt-pack",
+				"id": "sample-pack",
+				"version": "1.0.0",
+				"name": "示例提示词库",
+				"author": "tester",
+				"imageBaseUrl": "` + remote.URL + `",
+				"items": [
+					{
+						"id": "c1",
+						"type": "case",
+						"title": "暖纸水彩海报",
+						"category": "poster",
+						"categoryName": "海报排版",
+						"tags": ["海报", "水彩"],
+						"prompt": "Hand-drawn poster featuring [SUBJECT] in [COLORS] palette.",
+						"image": "img/c1.jpg"
+					}
+				]
+			}`))
+		case "/img/c1.jpg":
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write(imgBuf.Bytes())
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer remote.Close()
+
+	db, err := store.Open(appdir.DBPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	s := New("test")
+	s.DB = db
+	mux := s.Handler()
+
+	doReq := func(method, target string, payload any) *httptest.ResponseRecorder {
+		var body bytes.Buffer
+		if payload != nil {
+			_ = json.NewEncoder(&body).Encode(payload)
+		}
+		req := httptest.NewRequest(method, target, &body)
+		req.Host = "127.0.0.1"
+		req.Header.Set("X-Handraw-Token", s.Token)
+		if payload != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rr := httptest.NewRecorder()
+		mux.ServeHTTP(rr, req)
+		return rr
+	}
+
+	// 1. Install pack from URL
+	rr := doReq(http.MethodPost, "/api/prompt-packs/market/install", map[string]any{
+		"url": remote.URL + "/pack.json",
+	})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("install failed: %d %s", rr.Code, rr.Body.String())
+	}
+
+	// 2. Query paginated items
+	rr = doReq(http.MethodGet, "/api/prompt-packs/items?pack=sample-pack&q=水彩", nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("query items failed: %d %s", rr.Code, rr.Body.String())
+	}
+	var qResp promptpacks.QueryResult
+	if err := json.Unmarshal(rr.Body.Bytes(), &qResp); err != nil || qResp.Total != 1 {
+		t.Fatalf("unexpected query resp: %s", rr.Body.String())
+	}
+	if qResp.Items[0].SlotCount != 2 {
+		t.Fatalf("expected 2 auto slots, got %d", qResp.Items[0].SlotCount)
+	}
+
+	// 3. Toggle favorite
+	rr = doReq(http.MethodPost, "/api/prompt-packs/sample-pack/items/c1/favorite", map[string]any{})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("favorite failed: %d %s", rr.Code, rr.Body.String())
+	}
+
+	// 4. Fetch thumbnail image (caches locally)
+	rr = doReq(http.MethodGet, "/api/prompt-packs/sample-pack/items/c1/image?size=thumb", nil)
+	if rr.Code != http.StatusOK || rr.Body.Len() == 0 {
+		t.Fatalf("thumb image failed: %d len=%d", rr.Code, rr.Body.Len())
+	}
+
+	// 5. Save to personal inspiration vault
+	rr = doReq(http.MethodPost, "/api/prompt-packs/sample-pack/items/c1/save-to-vault", map[string]any{"folder": "海报排版"})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("save-to-vault failed: %d %s", rr.Code, rr.Body.String())
+	}
+	docs, err := db.ListDocs("inspiration", false)
+	if err != nil || len(docs) != 1 {
+		t.Fatalf("expected 1 saved inspiration doc, got %d err=%v", len(docs), err)
+	}
+
+	// 6. Clear cache & uninstall
+	rr = doReq(http.MethodPost, "/api/prompt-packs/sample-pack/cache/clear", map[string]any{})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("clear cache failed: %d %s", rr.Code, rr.Body.String())
+	}
+	rr = doReq(http.MethodPost, "/api/prompt-packs/market/sample-pack/uninstall", map[string]any{"purgeCache": true})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("uninstall failed: %d %s", rr.Code, rr.Body.String())
+	}
+}
