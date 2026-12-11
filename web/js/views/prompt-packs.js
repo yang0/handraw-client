@@ -842,7 +842,10 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
     }
     if (topShell.isConnected && packsMeta.length > 0) {
       const mainTop = main ? main.getBoundingClientRect().top : 0;
-      const isStuck = scrollTop > 16 && topShell.getBoundingClientRect().top <= mainTop + 4;
+      const pane = stage.closest(".view-pane");
+      const headEl = pane ? pane.querySelector(":scope > .page-head") : null;
+      const headH = headEl ? headEl.getBoundingClientRect().height : 58;
+      const isStuck = scrollTop > 16 && topShell.getBoundingClientRect().top <= mainTop + headH + 4;
       topShell.classList.toggle("is-stuck", isStuck);
     } else {
       topShell.classList.remove("is-stuck");

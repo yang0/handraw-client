@@ -16140,18 +16140,18 @@ dialog.modal-resource-editor .modal-body {
 
 .pp-toolbar-shell {
   position: sticky;
-  top: 0;
-  z-index: 25;
+  top: var(--asset-sticky-head-h, 58px);
+  z-index: 28;
   gap: 8px;
   margin: -4px -16px 0;
   padding: 8px 16px 10px;
-  background: color-mix(in srgb, var(--paper) 92%, transparent);
+  background: color-mix(in srgb, var(--paper) 94%, transparent);
   backdrop-filter: blur(10px);
   border-bottom: 1px solid transparent;
   transition: border-color 0.16s ease, box-shadow 0.16s ease, background-color 0.16s ease;
 }
 .pp-toolbar-shell.is-stuck {
-  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  background: color-mix(in srgb, var(--surface) 94%, transparent);
   border-bottom-color: color-mix(in srgb, var(--line) 85%, transparent);
   box-shadow: 0 6px 18px rgba(28, 25, 23, 0.06);
 }
