@@ -2622,6 +2622,15 @@ export async function renderCanvas(host, ctx, params = {}) {
   dockImgSelect.className = "pc-dock-img-select";
   dockImgSelect.setAttribute("aria-label", "选择生图模型");
   dockImgSelect.addEventListener("change", () => applyCanvasImageModel(dockImgSelect.value));
+  const hasImgOption = (v) => Boolean(v) && Array.from(dockImgSelect.options || []).some((o) => o.value === v);
+  function normalizeCanvasImageModel(rawRef) {
+    const ref = String(rawRef || "").trim();
+    if (hasImgOption(ref)) return ref;
+    const hasSiteOpts = Array.from(dockImgSelect.options || []).some((o) => String(o.value || "").startsWith("site:"));
+    if (ref && (!ref.startsWith("site:") || !hasSiteOpts)) return ref;
+    return String(dockImgSelect.value || modRes.defaultModel || "site:gpt-image-2.6").trim();
+  }
+  state.modelRef = normalizeCanvasImageModel(state.modelRef || initDockImgModel);
   const dockImgModelWrap = el("label", {
     class: "pc-dock-model-pill pc-dock-img-pill",
     title: "生图模型（用于画布所有出图与角色定妆）",
@@ -2636,9 +2645,12 @@ export async function renderCanvas(host, ctx, params = {}) {
       dockTextPicker.setValue(curText);
     }
     const curImg = state.modelRef || readModelPref("canvas", "image") || modRes.defaultModel || "";
-    if (curImg && dockImgSelect.value !== curImg) {
-      const hasOpt = Array.from(dockImgSelect.options || []).some((o) => o.value === curImg);
-      if (hasOpt) dockImgSelect.value = curImg;
+    const effImg = normalizeCanvasImageModel(curImg);
+    if (effImg && hasImgOption(effImg) && dockImgSelect.value !== effImg) {
+      dockImgSelect.value = effImg;
+    }
+    if (effImg && state.modelRef !== effImg) {
+      state.modelRef = effImg;
     }
   }
 
@@ -5641,7 +5653,7 @@ export async function renderCanvas(host, ctx, params = {}) {
         drawerBody.appendChild(el("p", { class: "badge badge-warn" }, exp.error || "暂无待生成组合"));
         return;
       }
-      const effModel = state.modelRef || out?.modelRef;
+      const effModel = normalizeCanvasImageModel(state.modelRef || out?.modelRef);
       const effRes = RESOLUTIONS.includes(out?.resolution) ? out.resolution : "1k";
       if (!state.selectedOrdinals.size || state.selectedOrdinals.size > exp.items.length) {
         state.selectedOrdinals = new Set(exp.items.map((_, i) => i));

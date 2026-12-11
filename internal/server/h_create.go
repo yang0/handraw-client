@@ -338,6 +338,9 @@ func (s *Server) siteModelsSWROptions(force bool) swrOptions {
 			if len(raw) == 0 {
 				return nil, fmt.Errorf("empty site models response")
 			}
+			if s.Site != nil {
+				s.setMarketCache("site_models:"+base, raw)
+			}
 			if s.DB != nil {
 				_ = s.DB.SetKV("site_models_cache", raw)
 			}
@@ -385,7 +388,17 @@ const defaultSiteFreeConcurrency = 5
 
 func resolveDefaultImageModel(configured string, siteModels []map[string]any) string {
 	if s := strings.TrimSpace(configured); s != "" {
-		return s
+		if !strings.HasPrefix(s, "site:") || len(siteModels) == 0 {
+			return s
+		}
+		want := strings.TrimPrefix(s, "site:")
+		for _, m := range siteModels {
+			id, _ := m["model"].(string)
+			altID, _ := m["id"].(string)
+			if strings.EqualFold(strings.TrimSpace(id), want) || strings.EqualFold(strings.TrimSpace(altID), want) {
+				return s
+			}
+		}
 	}
 	for _, m := range siteModels {
 		id, _ := m["model"].(string)
@@ -711,6 +724,26 @@ func (s *Server) resolveSiteSpec(ctx context.Context, modelOrID, wantRes, wantQu
 	return "", effRes, effQual
 }
 
+func isSpecUnavailableErr(err error) bool {
+	var ae *site.APIError
+	return errors.As(err, &ae) && ae.Status == http.StatusConflict && ae.Code == "spec_unavailable"
+}
+
+func (s *Server) resolveSiteSpecFresh(ctx context.Context, modelOrID, wantRes, wantQual string) (specID, effRes, effQual string) {
+	effRes = firstStr(strings.TrimSpace(wantRes), "1k")
+	effQual = firstStr(strings.TrimSpace(wantQual), "standard")
+	if s.Site == nil {
+		return "", effRes, effQual
+	}
+	res, err := s.serveSQLiteSWR(ctx, s.siteModelsSWROptions(true))
+	if err == nil && len(res.Payload) > 0 {
+		if sp, ok := matchSiteSpec(parseSiteSpecs(res.Payload), modelOrID, wantRes, wantQual); ok {
+			return sp.ID, firstStr(sp.Resolution, effRes), firstStr(sp.Quality, effQual)
+		}
+	}
+	return "", effRes, effQual
+}
+
 func (s *Server) quote(w http.ResponseWriter, r *http.Request) (any, error) {
 	var body struct {
 		ModelRef   string `json:"modelRef"`
@@ -740,6 +773,15 @@ func (s *Server) quote(w http.ResponseWriter, r *http.Request) (any, error) {
 			qItem["specId"] = specID
 		}
 		raw, err := s.Site.Quote(r.Context(), []map[string]any{qItem})
+		if isSpecUnavailableErr(err) {
+			freshSpecID, freshRes, freshQual := s.resolveSiteSpecFresh(r.Context(), modelID, body.Resolution, body.Quality)
+			if freshSpecID != "" && (freshSpecID != specID || freshRes != effRes || freshQual != effQual) {
+				qItem["specId"] = freshSpecID
+				qItem["resolution"] = freshRes
+				qItem["quality"] = freshQual
+				raw, err = s.Site.Quote(r.Context(), []map[string]any{qItem})
+			}
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -1348,21 +1390,33 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 	effQuality := firstStr(body.Quality, "standard")
 	if isSite {
 		siteSpecID, effResolution, effQuality = s.resolveSiteSpec(ctx, rawModel, body.Resolution, body.Quality)
-		qItems := make([]map[string]any, 0, len(body.Items))
-		for i := range body.Items {
-			qi := map[string]any{
-				"model":      rawModel,
-				"resolution": effResolution,
-				"quality":    effQuality,
-				"ratio":      itemRatios[i],
-				"count":      1,
+		buildSiteQuoteItems := func(specID, res, qual string) []map[string]any {
+			qItems := make([]map[string]any, 0, len(body.Items))
+			for i := range body.Items {
+				qi := map[string]any{
+					"model":      rawModel,
+					"resolution": res,
+					"quality":    qual,
+					"ratio":      itemRatios[i],
+					"count":      1,
+				}
+				if specID != "" {
+					qi["specId"] = specID
+				}
+				qItems = append(qItems, qi)
 			}
-			if siteSpecID != "" {
-				qi["specId"] = siteSpecID
-			}
-			qItems = append(qItems, qi)
+			return qItems
 		}
+		qItems := buildSiteQuoteItems(siteSpecID, effResolution, effQuality)
 		rawQ, err := s.Site.Quote(ctx, qItems)
+		if isSpecUnavailableErr(err) {
+			freshSpecID, freshRes, freshQual := s.resolveSiteSpecFresh(ctx, rawModel, body.Resolution, body.Quality)
+			if freshSpecID != "" && (freshSpecID != siteSpecID || freshRes != effResolution || freshQual != effQuality) {
+				siteSpecID, effResolution, effQuality = freshSpecID, freshRes, freshQual
+				qItems = buildSiteQuoteItems(siteSpecID, effResolution, effQuality)
+				rawQ, err = s.Site.Quote(ctx, qItems)
+			}
+		}
 		if err != nil {
 			return nil, err
 		}
