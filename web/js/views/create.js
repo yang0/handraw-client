@@ -729,7 +729,7 @@ export async function renderCreate(root, ctx, params = {}) {
     state.mode = r.mode || state.mode;
     recSel.value = state.recipeId;
     syncLeftControls();
-    renderSelectedSlot();
+    controls.syncActiveParamsBar();
     renderOutput();
     refreshQuote();
     session.persist();
@@ -771,143 +771,48 @@ export async function renderCreate(root, ctx, params = {}) {
     hidden: true,
   });
 
-  // Dynamic per-card selected slot inspector (aligned with handraw-web #sc-selected-slot)
-  const selectedSlotBox = el("section", {
-    id: "sc-selected-slot",
-    class: "sc-selected-slot hidden",
-    "aria-label": "当前选中图单张属性",
-  });
+  function effectiveItemLayoutId(it) {
+    if (!it) return state.layout || "";
+    if (it.layoutLocked) return it.layout || "";
+    return state.layout || it.layout || "";
+  }
 
-  function renderSelectedSlot() {
-    clear(selectedSlotBox);
+  function effectiveItemRatio(it) {
+    if (!it) return state.ratio || "3:4";
+    if (it.ratioLocked && it.ratio) return it.ratio;
+    return state.ratio || it.ratio || "3:4";
+  }
+
+  function getActiveSlotContext() {
     const turn = currentTurn();
     const item = currentItem();
-    if (!turn || !item) {
-      selectedSlotBox.classList.add("hidden");
-      controls?.syncSlotDrawer?.("");
-      return;
-    }
-    selectedSlotBox.classList.remove("hidden");
-    const isMulti = turn.items.length > 1;
-    const idx = state.selectedItemIndex;
-    const badgeText = isMulti ? `图 ${idx + 1}` : "当前画面";
-    controls?.syncSlotDrawer?.(`${badgeText} · 单张属性微调`);
-
-    const head = el("div", { class: "sc-selected-slot-head" },
-      el("div", { class: "row", style: { gap: "6px" } },
-        el("span", { class: "badge badge-accent" }, badgeText),
-        el("strong", { style: { fontSize: "12.5px" } }, "单张属性")
-      ),
-      isMulti
-        ? el("button", {
-            type: "button",
-            class: "btn btn-sm",
-            style: { color: "var(--err, #b83227)" },
-            onClick: () => deleteItemAt(idx),
-          }, "删除")
-        : null
-    );
-    selectedSlotBox.appendChild(head);
-
-    const isDirectSlot = Boolean(turn.directPrompt || state.directPrompt);
-    if (!isDirectSlot && (state.mode !== "pure-image" || isLogoLayout(state.layout, layouts) || isLogoLayout(item.layout, layouts))) {
-      const itemLayoutPicker = resourcePicker(
-        "本图图型",
-        layouts,
-        item.layout || "",
-        (lid) => {
-          item.layout = lid || "";
-          item.layoutLocked = Boolean(lid);
-          const found = layouts.find((l) => resourceId(l) === lid);
-          item.layoutName = found ? resourceName(found) : "";
-          if (isLogoLayout(lid, layouts) && state.mode !== "pure-image") {
-            state.mode = "pure-image";
-            controls.sync();
-            toast("已选中 Logo 设计图型，已强制切换为纯图模式");
-          }
-          renderSelectedSlot();
-          renderPlanStrip();
-          renderStage(true);
-          session.persist();
-        },
-        "跟随全局",
-        { allowClear: true, kind: "layout" }
-      );
-      selectedSlotBox.appendChild(itemLayoutPicker);
-    }
-
-    const slotEffLayout = item.layout || state.layout || "";
-    if (!isDirectSlot && state.mode !== "pure-image" && isComicStoryboardLayout(slotEffLayout, layouts)) {
-      const narrChk = el("input", {
-        type: "checkbox",
-        checked: item.comicNarration !== undefined ? Boolean(item.comicNarration) : (state.comicNarration !== false),
-      });
-      const bubChk = el("input", {
-        type: "checkbox",
-        checked: item.comicBubble !== undefined ? Boolean(item.comicBubble) : (state.comicBubble !== false),
-      });
-      narrChk.addEventListener("change", () => {
-        item.comicNarration = narrChk.checked;
-        session.persist();
-      });
-      bubChk.addEventListener("change", () => {
-        item.comicBubble = bubChk.checked;
-        session.persist();
-      });
-      selectedSlotBox.appendChild(el("div", { class: "studio-more-row" },
-        el("span", { class: "studio-row-label" }, "漫画分镜"),
-        el("div", { class: "row", style: { gap: "12px", alignItems: "center", flexWrap: "wrap" } },
-          el("label", {
-            class: "row",
-            style: { gap: "5px", alignItems: "center", fontSize: "12px", cursor: "pointer", userSelect: "none" },
-            title: "勾选后拼接关键词：【在图片上方或底部有清晰的旁白陈述】",
-          }, narrChk, el("span", null, "旁白")),
-          el("label", {
-            class: "row",
-            style: { gap: "5px", alignItems: "center", fontSize: "12px", cursor: "pointer", userSelect: "none" },
-            title: "勾选后拼接关键词：【气泡文字清晰】",
-          }, bubChk, el("span", null, "气泡文字"))
-        )
-      ));
-    }
-
-    const ratioSel = el("select", { class: "select select-sm", style: { flex: "1" }, "aria-label": "单张比例" });
-    const curRatio = item.ratio || state.ratio || "3:4";
-    const ratioValues = new Set(RATIOS.map(([v]) => v));
-    RATIOS.forEach(([v, lbl]) => {
-      ratioSel.appendChild(el("option", { value: v }, `${lbl} (${v})`));
-    });
-    if (!ratioValues.has(curRatio)) {
-      ratioSel.appendChild(el("option", { value: curRatio }, `自定义 (${curRatio})`));
-    }
-    ratioSel.value = curRatio;
-    ratioSel.addEventListener("change", () => {
-      item.ratio = ratioSel.value;
-      renderStage(true);
-      session.persist();
-    });
-    selectedSlotBox.appendChild(el("div", { class: "studio-more-row" },
-      el("span", { class: "studio-row-label" }, "单张比例"),
-      ratioSel
-    ));
-
-    if (!isDirectSlot && state.mode !== "pure-image") {
-      const copyIn = el("input", {
-        class: "input",
-        type: "text",
-        value: item.displayCopy || "",
-        placeholder: "本图画面内文字（可留空）",
-      });
-      copyIn.addEventListener("input", () => {
-        item.displayCopy = copyIn.value;
-        session.persist();
-      });
-      selectedSlotBox.appendChild(field("本图文字（可选）", copyIn));
-    }
-
-    selectedSlotBox.appendChild(el("div", { class: "sc-selected-slot-hint muted" },
-      "本图提示词与参考图 · 在右侧底部输入框修改"
-    ));
+    if (!turn || !item) return null;
+    const total = Array.isArray(turn.items) ? turn.items.length : 0;
+    const isMulti = total > 1;
+    const idx = Math.max(0, Math.min(state.selectedItemIndex || 0, Math.max(0, total - 1)));
+    const effLayout = effectiveItemLayoutId(item);
+    const effRatio = effectiveItemRatio(item);
+    const isDirect = Boolean(turn.directPrompt || state.directPrompt);
+    const isComic = !isDirect && isComicStoryboardLayout(effLayout, layouts);
+    return {
+      turn,
+      item,
+      itemId: item.id || `${turn.id || "t"}:${idx}`,
+      index: idx,
+      total,
+      isMulti,
+      badgeText: isMulti ? `图 ${idx + 1}` : "当前图",
+      viewMode: state.viewMode || "focused",
+      isDirect,
+      effectiveLayout: effLayout,
+      layoutLocked: Boolean(item.layoutLocked && item.layout),
+      effectiveRatio: effRatio,
+      ratioLocked: Boolean(item.ratioLocked && item.ratio),
+      isComic,
+      comicNarration: item.comicNarration !== undefined ? Boolean(item.comicNarration) : (state.comicNarration !== false),
+      comicBubble: item.comicBubble !== undefined ? Boolean(item.comicBubble) : (state.comicBubble !== false),
+      displayCopy: item.displayCopy || "",
+    };
   }
 
   const modeSkillBtn = el("button", {
@@ -953,7 +858,6 @@ export async function renderCreate(root, ctx, params = {}) {
     }
     syncLeftControls();
     syncComposerState();
-    renderSelectedSlot();
     if (!currentTurn()) renderOutput();
     refreshQuote();
     session.persist();
@@ -968,7 +872,65 @@ export async function renderCreate(root, ctx, params = {}) {
     getRecipes: () => recipes,
     canShowRedraw,
     resHintSlot,
-    selectedSlotBox,
+    getActiveSlotContext,
+    onPickSlotLayout: () => {
+      const turn = currentTurn();
+      const item = currentItem();
+      if (!turn || !item) return;
+      pickSlideLayoutVisual(turn, item, state.selectedItemIndex || 0, {
+        allowLogo: !turn.xhsSuite,
+      });
+    },
+    onClearSlotLayout: () => {
+      const item = currentItem();
+      if (!item) return;
+      item.layout = "";
+      item.layoutLocked = false;
+      item.layoutName = "";
+      syncLeftRecommendedPreview();
+      controls.syncActiveParamsBar();
+      renderPlanStrip();
+      renderGridView();
+      renderStage(true);
+      session.persist();
+    },
+    onSetSlotRatio: (ratio, locked) => {
+      const item = currentItem();
+      if (!item) return;
+      if (locked && ratio) {
+        item.ratio = ratio;
+        item.ratioLocked = true;
+      } else {
+        item.ratioLocked = false;
+        item.ratio = state.ratio || "3:4";
+      }
+      controls.syncActiveParamsBar();
+      renderStage(true);
+      renderGridView();
+      session.persist();
+    },
+    onSetSlotDisplayCopy: (text) => {
+      const item = currentItem();
+      if (!item) return;
+      item.displayCopy = String(text || "");
+      controls.syncActiveParamsBar();
+      renderStage(true);
+      renderGridView();
+      schedulePersist();
+    },
+    onToggleSlotComic: (field) => {
+      const item = currentItem();
+      if (!item) return;
+      if (field === "narration") {
+        const cur = item.comicNarration !== undefined ? Boolean(item.comicNarration) : (state.comicNarration !== false);
+        item.comicNarration = !cur;
+      } else if (field === "bubble") {
+        const cur = item.comicBubble !== undefined ? Boolean(item.comicBubble) : (state.comicBubble !== false);
+        item.comicBubble = !cur;
+      }
+      controls.syncActiveParamsBar();
+      session.persist();
+    },
     onColorToggle: (enabled) => {
       writeColorEnabledPref(enabled);
     },
@@ -998,7 +960,6 @@ export async function renderCreate(root, ctx, params = {}) {
       writeColorEnabledPref(isColorEnabled());
       syncSiteModelGuard();
       syncRedrawToggle();
-      renderSelectedSlot();
       if (!currentTurn()) {
         renderOutput();
       } else {
@@ -1935,6 +1896,7 @@ export async function renderCreate(root, ctx, params = {}) {
           onClick: () => {
             state.viewMode = "grid";
             renderOutput();
+            controls.syncActiveParamsBar();
             session.persist();
           },
         }, "⊞ 网格总览"),
@@ -1945,6 +1907,7 @@ export async function renderCreate(root, ctx, params = {}) {
             state.viewMode = "focused";
             lastStageRenderKey = "";
             renderOutput();
+            controls.syncActiveParamsBar();
             session.persist();
           },
         }, "▣ 单张大图")
@@ -2222,6 +2185,8 @@ export async function renderCreate(root, ctx, params = {}) {
     stageBox.classList.remove("hidden");
 
     const idx = state.selectedItemIndex;
+    const stageEffLayout = effectiveItemLayoutId(item);
+    const stageEffRatio = effectiveItemRatio(item);
     const renderKey = [
       turn.id,
       item.id,
@@ -2231,8 +2196,9 @@ export async function renderCreate(root, ctx, params = {}) {
       item.path,
       item.error,
       item.title,
-      item.layout,
-      item.ratio,
+      stageEffLayout,
+      stageEffRatio,
+      item.displayCopy || "",
     ].join("|");
     if (!force && renderKey === lastStageRenderKey) {
       return;
@@ -2247,8 +2213,8 @@ export async function renderCreate(root, ctx, params = {}) {
     const stage = el("div", { class: "sc-preview-stage" });
     stage.appendChild(el("div", { class: "sc-stage-caption" },
       el("span", null, captionText),
-      item.layout ? el("span", { class: "sc-stage-layout-tag" }, item.layout) : null,
-      el("span", { class: "sc-stage-ratio-tag" }, item.ratio || state.ratio || "3:4")
+      stageEffLayout ? el("span", { class: "sc-stage-layout-tag" }, stageEffLayout) : null,
+      el("span", { class: "sc-stage-ratio-tag" }, stageEffRatio)
     ));
 
     if (isMulti) {
@@ -2424,17 +2390,18 @@ export async function renderCreate(root, ctx, params = {}) {
     ta.style.height = `${next}px`;
   }
 
-  function pickSlideLayoutVisual(turn, item, idx, { reopenEditor = false } = {}) {
+  function pickSlideLayoutVisual(turn, item, idx, { reopenEditor = false, allowLogo = false } = {}) {
     const availableLayouts = layouts.filter((l) => {
       const lid = resourceId(l);
-      return Boolean(lid) && !isLogoLayout(lid, layouts);
+      return Boolean(lid) && (allowLogo || !isLogoLayout(lid, layouts));
     });
     const curEffLid = effectiveItemLayoutId(item);
     const emptyLabel = state.layout
       ? `跟随左侧全局图型（${resourceName(findLayoutObj(state.layout) || { id: state.layout })}）`
       : "自由构图（不指定图型）";
+    const titlePrefix = (turn?.items?.length || 0) > 1 ? `P${idx + 1} 本页` : "当前画面";
     openResourceDialog(
-      `选择 P${idx + 1} 本页图型`,
+      `选择${titlePrefix}图型`,
       availableLayouts,
       curEffLid,
       (nextLid) => {
@@ -2443,10 +2410,16 @@ export async function renderCreate(root, ctx, params = {}) {
         item.layoutLocked = Boolean(lid);
         const found = findLayoutObj(lid);
         item.layoutName = found ? resourceName(found) : "";
+        if (isLogoLayout(lid, layouts) && state.mode !== "pure-image") {
+          state.mode = "pure-image";
+          controls.sync();
+          toast("已选中 Logo 设计图型，已强制切换为纯图模式");
+        }
         syncLeftRecommendedPreview();
+        controls.syncActiveParamsBar();
         renderPlanStrip();
         renderGridView();
-        renderSelectedSlot();
+        renderStage(true);
         session.persist();
         if (reopenEditor) {
           setTimeout(() => openSlideEditorModal(turn, idx), 0);
@@ -2496,9 +2469,10 @@ export async function renderCreate(root, ctx, params = {}) {
             item.layoutLocked = false;
             item.layoutName = "";
             syncLeftRecommendedPreview();
+            controls.syncActiveParamsBar();
             renderPlanStrip();
             renderGridView();
-            renderSelectedSlot();
+            renderStage(true);
             session.persist();
             if (typeof onReset === "function") onReset();
           },
@@ -2555,7 +2529,7 @@ export async function renderCreate(root, ctx, params = {}) {
 
     state.selectedItemIndex = idx;
     syncLeftRecommendedPreview();
-    renderSelectedSlot();
+    controls.syncActiveParamsBar();
 
     const titleIn = el("input", {
       type: "text",
@@ -2612,6 +2586,7 @@ export async function renderCreate(root, ctx, params = {}) {
         item.displayCopy = copyIn.value;
         syncCopyLen(copyIn.value);
         refreshModalCounts();
+        controls.syncActiveParamsBar();
         schedulePersist();
       });
       copySection = el("div", { class: "sc-se-field" },
@@ -2726,12 +2701,6 @@ export async function renderCreate(root, ctx, params = {}) {
     setTimeout(() => subjTa.focus(), 20);
   }
 
-  function effectiveItemLayoutId(it) {
-    if (!it) return state.layout || "";
-    if (it.layoutLocked) return it.layout || "";
-    return state.layout || it.layout || "";
-  }
-
   function computeGridDensityHint(subject, displayCopy) {
     const copyLen = Array.from(String(displayCopy || "").trim()).length;
     const subjLen = Array.from(String(subject || "").trim()).length;
@@ -2796,7 +2765,7 @@ export async function renderCreate(root, ctx, params = {}) {
                 : waitingCoverAnchor ? "等待 P1 封面成片锚定…"
                 : isFailed ? "本页绘制失败"
                 : item.status === "canceled" ? "已取消绘制"
-                : `${item.ratio || state.ratio || "3:4"} · 待生成分镜`
+                : `${effectiveItemRatio(item)} · 待生成分镜`
               ),
               isFailed && item.error
                 ? el("span", { class: "sc-grid-placeholder-sub" }, maskDiagnosticText(item.error).slice(0, 64))
@@ -2860,7 +2829,7 @@ export async function renderCreate(root, ctx, params = {}) {
         if (state.selectedItemIndex !== idx) {
           state.selectedItemIndex = idx;
           syncLeftRecommendedPreview();
-          renderSelectedSlot();
+          controls.syncActiveParamsBar();
         }
       });
       subjTa.addEventListener("input", () => {
@@ -2888,6 +2857,7 @@ export async function renderCreate(root, ctx, params = {}) {
         copyIn.addEventListener("input", () => {
           item.displayCopy = copyIn.value;
           refreshDensity();
+          if (state.selectedItemIndex === idx) controls.syncActiveParamsBar();
           schedulePersist();
         });
         copyRow = el("div", { class: "sc-grid-copy-wrap" },
@@ -3041,7 +3011,7 @@ export async function renderCreate(root, ctx, params = {}) {
         pic = el("span", { class: "muted" }, `#${idx + 1}`);
       }
       const statusMark = item.status === "done" ? " ✓" : (item.status === "failed" ? " !" : "");
-      thumbRail.appendChild(el("button", {
+      const thumbBtn = el("button", {
         type: "button",
         class: "sc-thumb-item" + (isSelected ? " is-selected" : ""),
         "aria-pressed": String(isSelected),
@@ -3050,7 +3020,24 @@ export async function renderCreate(root, ctx, params = {}) {
       },
         el("div", { class: "sc-thumb-pic" }, pic),
         el("span", { class: "sc-thumb-label" }, `#${idx + 1}${statusMark}`)
-      ));
+      );
+      if (turn.items.length > 1) {
+        thumbRail.appendChild(el("div", { class: "sc-thumb-slot" + (isSelected ? " is-selected" : "") },
+          thumbBtn,
+          el("button", {
+            type: "button",
+            class: "sc-thumb-del",
+            title: `删除图 ${idx + 1}`,
+            "aria-label": `删除图 ${idx + 1}`,
+            onClick: (e) => {
+              e.stopPropagation();
+              deleteItemAt(idx);
+            },
+          }, "×")
+        ));
+      } else {
+        thumbRail.appendChild(thumbBtn);
+      }
     });
 
     if (turn.items.length < 12) {
@@ -3438,7 +3425,6 @@ export async function renderCreate(root, ctx, params = {}) {
   function renderAll() {
     syncLeftRecommendedPreview();
     renderRefs();
-    renderSelectedSlot();
     renderOutput();
     syncComposerState();
   }
@@ -3449,7 +3435,6 @@ export async function renderCreate(root, ctx, params = {}) {
     const clamped = Math.max(0, Math.min(nextIdx, turn.items.length - 1));
     state.selectedItemIndex = clamped;
     syncLeftRecommendedPreview();
-    renderSelectedSlot();
     renderStage(true);
     renderThumbRail();
     renderGridView();
@@ -3618,7 +3603,7 @@ export async function renderCreate(root, ctx, params = {}) {
       }
       state.tone = rnd.tone?.id || "";
       syncLeftControls();
-      renderSelectedSlot();
+      controls.syncActiveParamsBar();
       if (!currentTurn()) renderOutput();
       session.persist();
 
@@ -4006,7 +3991,7 @@ export async function renderCreate(root, ctx, params = {}) {
         return {
           theme: rawP,
           prompt: rawP,
-          ratio: it.ratio || state.ratio || "3:4",
+          ratio: effectiveItemRatio(it),
           mode: "pure-image",
         };
       });
@@ -4052,7 +4037,7 @@ export async function renderCreate(root, ctx, params = {}) {
           color: effectiveColor,
           tone: effectiveTone,
           mood: mergedMood,
-          ratio: it.ratio || state.ratio || "3:4",
+          ratio: effectiveItemRatio(it),
           text: itemMode === "pure-image" ? "" : (it.displayCopy || ""),
           mode: itemMode,
           redraw: Boolean(state.redraw && canShowRedraw()),
@@ -4197,7 +4182,6 @@ export async function renderCreate(root, ctx, params = {}) {
           state.resolution = "1k";
           controls.sync();
           refreshQuote();
-          renderSelectedSlot();
           session.persist();
           generateTurnItems(turn, targetItems, false);
         },

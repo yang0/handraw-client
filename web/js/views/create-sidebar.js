@@ -50,12 +50,12 @@ function moodTokens(raw) {
 }
 
 /**
- * Redesigned Create Studio sidebar & active-parameter tray (#456):
- * - Top 4-Tab switch: 画风 / 图型 / 主题色 / 其他参数 (with compact adaptive visual grids)
- * - Bottom pinned specification footer:
- *     Row 1: 画幅 (ratio pills + custom input)
- *     Row 2: 创作模式 (图文/纯图/海报, default 图文) + 分辨率 (1K/2K/4K) on the same line
- * - Right composer top tray: live chips for 画风 / 图型 / 主题色 / 其他参数 / 创作模式 / 画幅 / 分辨率.
+ * Redesigned Create Studio sidebar & image-linked active-parameter tray (#456, #474):
+ * - Left pane: purely global 4-Tab visual gallery (画风 / 图型 / 主题色 / 其他参数)
+ *   + bottom pinned default specs (画幅 / 创作模式 / 分辨率)
+ * - Right composer top tray: single source of truth for active parameters, automatically
+ *   linked to the selected image (per-image ratio / layout / displayCopy / comic toggles)
+ *   plus global style / color / other params.
  */
 export function createStudioSidebar(state, catalog, opts = {}) {
   const {
@@ -69,7 +69,12 @@ export function createStudioSidebar(state, catalog, opts = {}) {
     getRecipes = () => [],
     canShowRedraw = () => false,
     resHintSlot = null,
-    selectedSlotBox = null,
+    getActiveSlotContext = () => null,
+    onPickSlotLayout = null,
+    onClearSlotLayout = null,
+    onSetSlotRatio = null,
+    onSetSlotDisplayCopy = null,
+    onToggleSlotComic = null,
   } = opts;
 
   const styles = Array.isArray(catalog?.styles) ? catalog.styles : [];
@@ -559,19 +564,7 @@ export function createStudioSidebar(state, catalog, opts = {}) {
   colorBrowser.setScrollRoot(sideBody);
   toneBrowser.setScrollRoot(sideBody);
 
-  // ---------- 3. Contextual Selected-Slot Drawer (only visible when a generated item is selected) ----------
-  const slotDrawerTitle = el("span", { class: "sc-slot-drawer-title" }, "单张属性微调");
-  const slotDrawer = selectedSlotBox
-    ? el("details", { class: "sc-slot-drawer hidden" },
-        el("summary", { class: "sc-slot-drawer-summary" },
-          slotDrawerTitle,
-          el("span", { class: "studio-more-chevron", "aria-hidden": "true" })
-        ),
-        el("div", { class: "sc-slot-drawer-body" }, selectedSlotBox)
-      )
-    : null;
-
-  // ---------- 4. Bottom Pinned Spec Footer (Row 1: 画幅, Row 2: 创作模式 + 分辨率) ----------
+  // ---------- 3. Bottom Pinned Spec Footer (Row 1: 画幅, Row 2: 创作模式 + 分辨率) ----------
   const ratioPresetsWrap = el("div", { class: "sc-ratio-pills", role: "group", "aria-label": "常用画幅比例" });
   const customRatioInput = el("input", {
     class: "input sc-ratio-custom-input",
@@ -747,28 +740,236 @@ export function createStudioSidebar(state, catalog, opts = {}) {
     resHintSlot
   );
 
-  // Left pane container
+  // Left pane container (pure global gallery + default specs; per-image overrides live in right bar #474)
   const leftNode = el("section", { class: "make-image-properties sc-studio-sidebar", "aria-label": "画面属性" },
     tabBar,
     sideBodyWrap,
-    slotDrawer,
     footerNode
   );
 
-  // ---------- 5. Right Composer Top Tray: Active Selected Parameters ----------
+  // ---------- 4. Right Composer Top Tray: Active & Image-Linked Parameters ----------
   const activeParamsBar = el("div", {
     class: "sc-active-params-bar",
     "aria-label": "当前已选生图参数",
   });
 
-  function makeParamChip({ tabId = "", targetId = "", thumb = "", prefix = "", label = "", title = "", dashed = false, muted = false, spec = false, onClick = null, onRemove = null }) {
+  // Floating single-instance popover for inline per-image edits (ratio / displayCopy) (#474)
+  let activePopover = null; // { node, kind, itemId, cleanup }
+
+  function closeParamPopover() {
+    if (!activePopover) return;
+    try { activePopover.cleanup?.(); } catch {}
+    try { activePopover.node?.remove?.(); } catch {}
+    activePopover = null;
+  }
+
+  function positionParamPopover(popNode, anchorEl) {
+    if (!popNode || !anchorEl || typeof window === "undefined") return;
+    const rect = anchorEl.getBoundingClientRect();
+    const vw = window.innerWidth || 1280;
+    const vh = window.innerHeight || 800;
+    const popRect = popNode.getBoundingClientRect();
+    const w = popRect.width || 280;
+    const h = popRect.height || 160;
+    let left = Math.round(rect.left);
+    if (left + w > vw - 12) left = Math.max(12, vw - w - 12);
+    if (left < 12) left = 12;
+    let top = Math.round(rect.top - h - 8);
+    if (top < 12) {
+      top = Math.min(vh - h - 12, Math.round(rect.bottom + 8));
+    }
+    popNode.style.left = `${left}px`;
+    popNode.style.top = `${Math.max(12, top)}px`;
+  }
+
+  function openParamPopover(anchorEl, kind, itemId, buildBody) {
+    if (activePopover && activePopover.kind === kind && activePopover.itemId === itemId) {
+      closeParamPopover();
+      return;
+    }
+    closeParamPopover();
+    if (!anchorEl || typeof document === "undefined") return;
+
+    const popNode = el("div", {
+      class: "sc-param-popover",
+      role: "dialog",
+      dataset: { popoverKind: kind },
+    });
+    buildBody(popNode);
+    document.body.appendChild(popNode);
+    positionParamPopover(popNode, anchorEl);
+
+    const onDocPointerDown = (ev) => {
+      if (popNode.contains(ev.target) || anchorEl.contains(ev.target)) return;
+      closeParamPopover();
+    };
+    const onKeyDown = (ev) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        closeParamPopover();
+      }
+    };
+    const onResize = () => closeParamPopover();
+
+    const rafId = requestAnimationFrame(() => {
+      document.addEventListener("pointerdown", onDocPointerDown, true);
+      document.addEventListener("keydown", onKeyDown, true);
+      window.addEventListener("resize", onResize);
+    });
+
+    activePopover = {
+      node: popNode,
+      kind,
+      itemId,
+      cleanup: () => {
+        cancelAnimationFrame(rafId);
+        document.removeEventListener("pointerdown", onDocPointerDown, true);
+        document.removeEventListener("keydown", onKeyDown, true);
+        window.removeEventListener("resize", onResize);
+      },
+    };
+  }
+
+  function openRatioPopover(anchorEl, slotCtx) {
+    if (!slotCtx || typeof onSetSlotRatio !== "function") return;
+    openParamPopover(anchorEl, "ratio", slotCtx.itemId || "", (popNode) => {
+      const globalRatio = state.ratio || "3:4";
+      const curRatio = slotCtx.effectiveRatio || globalRatio;
+      const head = el("div", { class: "sc-param-pop-head" },
+        el("strong", null, `${slotCtx.badgeText || "当前图"} · 画幅比例`),
+        slotCtx.ratioLocked
+          ? el("button", {
+              type: "button",
+              class: "sc-param-pop-reset",
+              onClick: () => {
+                onSetSlotRatio("", false);
+                closeParamPopover();
+              },
+            }, `跟随全局 (${globalRatio})`)
+          : el("span", { class: "muted", style: { fontSize: "11px" } }, "当前跟随全局")
+      );
+
+      const grid = el("div", { class: "sc-param-pop-ratio-grid", role: "group", "aria-label": "单张画幅选择" });
+      RATIOS.forEach(([val, name]) => {
+        const [gw, gh] = RATIO_GLYPH_SIZES[val] || [11, 11];
+        const isAct = curRatio === val;
+        grid.appendChild(el("button", {
+          type: "button",
+          class: "sc-ratio-pill" + (isAct ? " is-active" : ""),
+          title: `${name} (${val})`,
+          "aria-pressed": String(isAct),
+          onClick: () => {
+            onSetSlotRatio(val, true);
+            closeParamPopover();
+          },
+        },
+          el("span", { class: "sc-ratio-glyph", "aria-hidden": "true", style: { width: `${gw}px`, height: `${gh}px` } }),
+          el("span", null, val)
+        ));
+      });
+
+      const customIn = el("input", {
+        type: "text",
+        class: "input sc-param-pop-input",
+        value: RATIOS.some(([v]) => v === curRatio) ? "" : curRatio,
+        placeholder: "自定义宽:高，如 4:5",
+        spellcheck: "false",
+        "aria-label": "自定义单张画幅",
+      });
+      const applyCustom = () => {
+        const v = customIn.value.trim();
+        if (!validRatio(v)) {
+          customIn.setCustomValidity("请填写 宽:高 格式（如 3:4 或 2.35:1）");
+          customIn.reportValidity?.();
+          return;
+        }
+        customIn.setCustomValidity("");
+        onSetSlotRatio(v, true);
+        closeParamPopover();
+      };
+      customIn.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          applyCustom();
+        }
+      });
+
+      const customRow = el("div", { class: "sc-param-pop-custom" },
+        customIn,
+        el("button", { type: "button", class: "btn btn-sm", onClick: applyCustom }, "应用")
+      );
+
+      popNode.append(head, grid, customRow);
+    });
+  }
+
+  function openDisplayCopyPopover(anchorEl, slotCtx) {
+    if (!slotCtx || typeof onSetSlotDisplayCopy !== "function") return;
+    openParamPopover(anchorEl, "displayCopy", slotCtx.itemId || "", (popNode) => {
+      const countEl = el("span", { class: "muted", style: { fontSize: "11px" } });
+      const syncCount = (val) => {
+        const len = Array.from(String(val || "").trim()).length;
+        countEl.textContent = `${len} / 18 字`;
+        countEl.classList.toggle("sc-param-pop-dense", len > 22);
+      };
+
+      const copyIn = el("input", {
+        type: "text",
+        class: "input sc-param-pop-input",
+        value: slotCtx.displayCopy || "",
+        placeholder: "画在图片里的大字标题或核心金句（选填）",
+        "aria-label": `${slotCtx.badgeText || "当前图"}画面文字`,
+      });
+      syncCount(copyIn.value);
+      copyIn.addEventListener("input", () => {
+        syncCount(copyIn.value);
+        onSetSlotDisplayCopy(copyIn.value);
+      });
+      copyIn.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          closeParamPopover();
+        }
+      });
+
+      const head = el("div", { class: "sc-param-pop-head" },
+        el("strong", null, `${slotCtx.badgeText || "当前图"} · 画面文字`),
+        countEl
+      );
+      const foot = el("div", { class: "sc-param-pop-foot" },
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          onClick: () => {
+            copyIn.value = "";
+            syncCount("");
+            onSetSlotDisplayCopy("");
+            closeParamPopover();
+          },
+        }, "清空"),
+        el("button", {
+          type: "button",
+          class: "btn btn-sm btn-primary",
+          onClick: closeParamPopover,
+        }, "完成")
+      );
+
+      popNode.append(head, copyIn, foot);
+      requestAnimationFrame(() => {
+        copyIn.focus();
+        copyIn.select?.();
+      });
+    });
+  }
+
+  function makeParamChip({ tabId = "", targetId = "", thumb = "", prefix = "", label = "", title = "", dashed = false, muted = false, spec = false, slotOverride = false, addAction = false, toggleOn = false, onClick = null, onRemove = null }) {
     const bodyBtn = el("button", {
       type: "button",
       class: "sc-param-chip-main",
       title: title || (tabId ? `点击定位到「${TAB_DEFS.find((d) => d.id === tabId)?.label || "左侧"}」` : label),
-      onClick: () => {
+      onClick: (ev) => {
         if (onClick) {
-          onClick();
+          onClick(ev);
         } else if (tabId) {
           switchTab(tabId, targetId);
         }
@@ -796,7 +997,10 @@ export function createStudioSidebar(state, catalog, opts = {}) {
       class: "sc-param-chip"
         + (dashed ? " is-ai-rec" : "")
         + (muted ? " is-muted" : "")
-        + (spec ? " is-spec" : ""),
+        + (spec ? " is-spec" : "")
+        + (slotOverride ? " is-slot-override" : "")
+        + (addAction ? " is-add-action" : "")
+        + (toggleOn ? " is-toggle-on" : ""),
     }, bodyBtn, removeBtn);
   }
 
@@ -829,20 +1033,46 @@ export function createStudioSidebar(state, catalog, opts = {}) {
   }
 
   function renderActiveParamsBar() {
+    const slotCtx = typeof getActiveSlotContext === "function" ? getActiveSlotContext() : null;
+    if (activePopover && activePopover.itemId !== (slotCtx?.itemId || "")) {
+      closeParamPopover();
+    }
     clear(activeParamsBar);
     activeParamsBar.classList.remove("is-minimal");
+    activeParamsBar.classList.toggle("is-slot-linked", Boolean(slotCtx));
 
-    const curRatio = state.ratio || "3:4";
-    const ratioName = RATIOS.find(([v]) => v === curRatio)?.[1] || "自定义";
+    const globalRatio = state.ratio || "3:4";
+    const effRatio = slotCtx?.effectiveRatio || globalRatio;
+    const ratioName = RATIOS.find(([v]) => v === effRatio)?.[1] || "自定义";
     const curRes = String(state.resolution || "1k").toUpperCase();
 
-    const ratioChip = makeParamChip({
-      prefix: "画幅",
-      label: curRatio,
-      title: `当前画幅：${ratioName} (${curRatio})，点击定位左侧底部画幅栏`,
-      spec: true,
-      onClick: () => flashEl(ratioRowNode),
-    });
+    const scopeBadge = slotCtx
+      ? el("span", {
+          class: "sc-param-scope-badge",
+          title: `${slotCtx.badgeText} · 右侧属性栏与当前选中画面实时联动，点击画幅/图型/文字可直接微调本图`,
+        }, slotCtx.badgeText)
+      : null;
+
+    const ratioChip = slotCtx && typeof onSetSlotRatio === "function"
+      ? makeParamChip({
+          prefix: slotCtx.ratioLocked ? "本图画幅" : "画幅",
+          label: effRatio,
+          title: slotCtx.ratioLocked
+            ? `${slotCtx.badgeText}已独立锁定画幅：${ratioName} (${effRatio})；点击更改，点 × 恢复跟随全局`
+            : `当前画幅：${ratioName} (${effRatio})（跟随全局）；点击可为${slotCtx.badgeText}单独设置画幅`,
+          spec: !slotCtx.ratioLocked,
+          slotOverride: Boolean(slotCtx.ratioLocked),
+          onClick: (ev) => openRatioPopover(ev.currentTarget, slotCtx),
+          onRemove: slotCtx.ratioLocked ? () => onSetSlotRatio("", false) : null,
+        })
+      : makeParamChip({
+          prefix: "画幅",
+          label: globalRatio,
+          title: `当前画幅：${ratioName} (${globalRatio})，点击定位左侧底部画幅栏`,
+          spec: true,
+          onClick: () => flashEl(ratioRowNode),
+        });
+
     const resChip = makeParamChip({
       prefix: "分辨率",
       label: curRes,
@@ -852,24 +1082,27 @@ export function createStudioSidebar(state, catalog, opts = {}) {
     });
 
     if (directMode) {
-      const strip = el("div", { class: "sc-active-params-list" },
+      const directChips = [
+        scopeBadge,
         makeParamChip({
           prefix: "⚡ 直出",
-          label: `${state.directCount || 1} 张`,
+          label: slotCtx ? "提示词直出" : `${state.directCount || 1} 张`,
           title: "提示词直出模式",
           spec: true,
         }),
         ratioChip,
-        resChip
-      );
+        resChip,
+      ].filter(Boolean);
+      const strip = el("div", { class: "sc-active-params-list" }, ...directChips);
       activeParamsBar.appendChild(strip);
       return;
     }
 
     const chips = [];
+    if (scopeBadge) chips.push(scopeBadge);
     let manualCount = 0;
 
-    // Core always-active specs: Mode (default 图文) + Ratio + Resolution
+    // Core always-active specs: Mode (default 图文) + Ratio (image-linked) + Resolution
     const curMode = state.mode || "graphic-text";
     chips.push(makeParamChip({
       prefix: "模式",
@@ -940,8 +1173,57 @@ export function createStudioSidebar(state, catalog, opts = {}) {
       }));
     }
 
-    // 2. Layout
-    if (state.layout) {
+    // 2. Layout (image-linked when a slot is active; global otherwise)
+    const allowSlotLayout = !slotCtx || state.mode !== "pure-image" || isLogoLayout(state.layout, layouts) || isLogoLayout(slotCtx.effectiveLayout, layouts);
+    if (slotCtx && allowSlotLayout && typeof onPickSlotLayout === "function") {
+      const slotLid = slotCtx.effectiveLayout || "";
+      const slotLObj = slotLid ? layouts.find((x) => resourceId(x) === slotLid) : null;
+      let extraSuffix = "";
+      if (slotLid === "SC-021" && state.sc021Type) extraSuffix = ` · ${state.sc021Type}`;
+      else if (slotLid === "SC-022" && state.sc022Name?.trim()) extraSuffix = ` · ${state.sc022Name.trim()}`;
+
+      if (slotCtx.layoutLocked && slotLid) {
+        chips.push(makeParamChip({
+          thumb: slotLObj ? resourceThumbUrl(slotLObj) : "",
+          prefix: "本图图型",
+          label: `${slotLObj ? resourceName(slotLObj) : slotLid}${extraSuffix}`,
+          title: `${slotCtx.badgeText}已单独指定图型：${slotLid} ${slotLObj ? resourceName(slotLObj) : ""}（点击弹窗更换，点 × 恢复跟随全局）`,
+          slotOverride: true,
+          onClick: () => onPickSlotLayout(),
+          onRemove: typeof onClearSlotLayout === "function" ? () => onClearSlotLayout() : null,
+        }));
+      } else if (state.layout) {
+        manualCount += 1;
+        const lObj = layouts.find((x) => resourceId(x) === state.layout);
+        chips.push(makeParamChip({
+          thumb: lObj ? resourceThumbUrl(lObj) : "",
+          prefix: "图型",
+          label: `${lObj ? resourceName(lObj) : state.layout}${extraSuffix}`,
+          title: `当前跟随全局图型：${state.layout} ${lObj ? resourceName(lObj) : ""}；点击可为${slotCtx.badgeText}单独换图型，点 × 清空全局图型`,
+          onClick: () => onPickSlotLayout(),
+          onRemove: () => {
+            state.layout = "";
+            notify();
+          },
+        }));
+      } else if (slotLid) {
+        chips.push(makeParamChip({
+          thumb: slotLObj ? resourceThumbUrl(slotLObj) : "",
+          prefix: "✨ 图型",
+          label: `${slotLObj ? resourceName(slotLObj) : slotLid}${extraSuffix}`,
+          title: `${slotCtx.badgeText} AI 搭配图型；点击可打开图型画廊为本图更换`,
+          dashed: true,
+          onClick: () => onPickSlotLayout(),
+        }));
+      } else {
+        chips.push(makeParamChip({
+          label: "+ 本图图型",
+          title: `为${slotCtx.badgeText}单独挑选排版图型`,
+          addAction: true,
+          onClick: () => onPickSlotLayout(),
+        }));
+      }
+    } else if (state.layout) {
       manualCount += 1;
       const lObj = layouts.find((x) => resourceId(x) === state.layout);
       let extraSuffix = "";
@@ -975,6 +1257,46 @@ export function createStudioSidebar(state, catalog, opts = {}) {
           toast(`已锁定图型：${recL ? resourceName(recL) : recPreview.layout}`);
         },
       }));
+    }
+
+    // 2B. Per-image Comic Storyboard toggles (when active image uses comic layout)
+    if (slotCtx && slotCtx.isComic && state.mode !== "pure-image" && typeof onToggleSlotComic === "function") {
+      chips.push(makeParamChip({
+        label: slotCtx.comicNarration ? "✓ 旁白" : "旁白",
+        title: `${slotCtx.badgeText}漫画分镜旁白陈述（点击切换）`,
+        toggleOn: Boolean(slotCtx.comicNarration),
+        muted: !slotCtx.comicNarration,
+        onClick: () => onToggleSlotComic("narration"),
+      }));
+      chips.push(makeParamChip({
+        label: slotCtx.comicBubble ? "✓ 气泡" : "气泡",
+        title: `${slotCtx.badgeText}漫画分镜气泡文字（点击切换）`,
+        toggleOn: Boolean(slotCtx.comicBubble),
+        muted: !slotCtx.comicBubble,
+        onClick: () => onToggleSlotComic("bubble"),
+      }));
+    }
+
+    // 2C. Per-image Display Copy (headline text inside image)
+    if (slotCtx && state.mode !== "pure-image" && typeof onSetSlotDisplayCopy === "function") {
+      const copyTxt = String(slotCtx.displayCopy || "").trim();
+      if (copyTxt) {
+        chips.push(makeParamChip({
+          prefix: "文字",
+          label: copyTxt.length > 14 ? `${copyTxt.slice(0, 14)}…` : copyTxt,
+          title: `${slotCtx.badgeText}画面文字：${copyTxt}（点击修改，点 × 清空）`,
+          slotOverride: true,
+          onClick: (ev) => openDisplayCopyPopover(ev.currentTarget, slotCtx),
+          onRemove: () => onSetSlotDisplayCopy(""),
+        }));
+      } else if (slotCtx.viewMode !== "grid") {
+        chips.push(makeParamChip({
+          label: "+ 画面文字",
+          title: `为${slotCtx.badgeText}添加画在图内的大字标题或金句（可选）`,
+          addAction: true,
+          onClick: (ev) => openDisplayCopyPopover(ev.currentTarget, slotCtx),
+        }));
+      }
     }
 
     // 3. Color
@@ -1231,13 +1553,6 @@ export function createStudioSidebar(state, catalog, opts = {}) {
     renderActiveParamsBar();
   }
 
-  function syncSlotDrawer(slotTitleText = "") {
-    if (!slotDrawer || !selectedSlotBox) return;
-    const hasSlot = !selectedSlotBox.classList.contains("hidden");
-    slotDrawer.classList.toggle("hidden", !hasSlot);
-    if (slotTitleText) slotDrawerTitle.textContent = slotTitleText;
-  }
-
   // ---------- 7. Public Sync & Mode API ----------
   function sync() {
     if (!state.mode) state.mode = "graphic-text";
@@ -1309,6 +1624,7 @@ export function createStudioSidebar(state, catalog, opts = {}) {
   }
 
   function destroy() {
+    closeParamPopover();
     clearTimeout(scrollIdleTimer);
     styleBrowser.destroy();
     layoutBrowser.destroy();
@@ -1327,7 +1643,6 @@ export function createStudioSidebar(state, catalog, opts = {}) {
     setRecommended,
     setDirectMode,
     switchTab,
-    syncSlotDrawer,
     syncActiveParamsBar,
     resetMoreCollapse: () => {},
     validate,
