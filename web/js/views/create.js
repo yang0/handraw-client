@@ -628,6 +628,16 @@ export async function renderCreate(root, ctx, params = {}) {
   let gridPersistTimer = null;
   let dragSlideIdx = -1;
   let isGeneratingXhsCopy = false;
+  let lastImageViewMode = state.viewMode === "grid" ? "grid" : "focused";
+  let xhsCopyRenderRev = 0;
+  let mountedXhsCopyKey = "";
+  let mountedXhsCopyMediaKey = "";
+  let mountedXhsCopyMediaSlot = null;
+  let mountedXhsCopyHeadBadge = null;
+  let mountedXhsCopyPreviewBtn = null;
+  let mountedXhsCopyPublishBtn = null;
+
+  const canUseCopyView = (turn) => Boolean(turn && !turn.directPrompt && (turn.items || []).length > 1);
 
   function schedulePersist() {
     if (gridPersistTimer) clearTimeout(gridPersistTimer);
@@ -1629,6 +1639,34 @@ export async function renderCreate(root, ctx, params = {}) {
     autoResizeTextarea();
   }
 
+  function syncComposerVisibility() {
+    const turn = currentTurn();
+    const hideForCopy = !isPlanning && canUseCopyView(turn) && state.viewMode === "copy";
+    composer.classList.toggle("hidden", hideForCopy);
+    outputScroll.classList.toggle("is-copy-view", hideForCopy);
+  }
+
+  function setViewMode(nextMode, { scrollTop = false } = {}) {
+    const turn = currentTurn();
+    let resolved = nextMode;
+    if (resolved === "copy" && !canUseCopyView(turn)) {
+      resolved = (turn?.items?.length || 0) > 1 ? "grid" : "focused";
+    }
+    if (resolved === "grid" || resolved === "focused") {
+      lastImageViewMode = resolved;
+    }
+    state.viewMode = resolved;
+    if (resolved === "focused") {
+      lastStageRenderKey = "";
+    }
+    renderOutput();
+    controls.syncActiveParamsBar();
+    if (scrollTop) {
+      outputScroll.scrollTop = 0;
+    }
+    session.persist();
+  }
+
   function syncComposerState() {
     const turn = currentTurn();
     const item = currentItem();
@@ -1814,6 +1852,13 @@ export async function renderCreate(root, ctx, params = {}) {
         onClick: () => cancelTurnRunning(turn),
       }, "⏹ 停止生成"));
     } else if (pendingItems.length > 0) {
+      if (state.viewMode === "copy") {
+        rightGroup.appendChild(el("button", {
+          type: "button",
+          class: "btn btn-sm sc-batch-secondary-btn",
+          onClick: () => setViewMode(lastImageViewMode || "grid", { scrollTop: true }),
+        }, "🖼 返回看图"));
+      }
       if (pendingItems.length === total && items[0]) {
         rightGroup.appendChild(el("button", {
           type: "button",
@@ -1821,9 +1866,7 @@ export async function renderCreate(root, ctx, params = {}) {
           title: "先只生成第 1 张作为样片确认画风效果，满意后再批量生成其余分镜",
           onClick: () => {
             state.selectedItemIndex = 0;
-            state.viewMode = "focused";
-            lastStageRenderKey = "";
-            renderOutput();
+            setViewMode("focused");
             generateTurnItems(turn, [items[0]], false);
           },
         }, "🧪 先试第 1 张样片"));
@@ -1852,11 +1895,23 @@ export async function renderCreate(root, ctx, params = {}) {
             class: "btn btn-sm btn-primary sc-batch-primary-btn",
             disabled: isGeneratingXhsCopy,
             onClick: () => {
-              xhsCopyDock.scrollIntoView({ behavior: "smooth", block: "nearest" });
-              ensureTurnXhsCopy(turn, { force: true });
+              ensureTurnXhsCopy(turn, { force: true, openCopyView: true });
             },
           }, isGeneratingXhsCopy ? "✨ 正在生成文案…" : "✨ 生成小红书文案"));
         } else {
+          if (state.viewMode === "copy") {
+            rightGroup.appendChild(el("button", {
+              type: "button",
+              class: "btn btn-sm sc-batch-secondary-btn",
+              onClick: () => setViewMode(lastImageViewMode || "grid", { scrollTop: true }),
+            }, "🖼 返回看图"));
+          } else {
+            rightGroup.appendChild(el("button", {
+              type: "button",
+              class: "btn btn-sm sc-batch-secondary-btn",
+              onClick: () => setViewMode("copy", { scrollTop: true }),
+            }, "✎ 编辑文案"));
+          }
           rightGroup.appendChild(el("button", {
             type: "button",
             class: "btn btn-sm btn-primary sc-batch-primary-btn",
@@ -1889,29 +1944,34 @@ export async function renderCreate(root, ctx, params = {}) {
 
     const actions = el("div", { class: "sc-plan-actions" });
     if (isMulti) {
-      actions.appendChild(el("div", { class: "sc-view-toggle", role: "group", "aria-label": "浏览视图" },
+      const toggleButtons = [
         el("button", {
           type: "button",
           class: "sc-view-toggle-btn" + (state.viewMode === "grid" ? " is-active" : ""),
-          onClick: () => {
-            state.viewMode = "grid";
-            renderOutput();
-            controls.syncActiveParamsBar();
-            session.persist();
-          },
+          onClick: () => setViewMode("grid"),
         }, "⊞ 网格总览"),
         el("button", {
           type: "button",
-          class: "sc-view-toggle-btn" + (state.viewMode !== "grid" ? " is-active" : ""),
-          onClick: () => {
-            state.viewMode = "focused";
-            lastStageRenderKey = "";
-            renderOutput();
-            controls.syncActiveParamsBar();
-            session.persist();
-          },
-        }, "▣ 单张大图")
-      ));
+          class: "sc-view-toggle-btn" + (state.viewMode === "focused" ? " is-active" : ""),
+          onClick: () => setViewMode("focused"),
+        }, "▣ 单张大图"),
+      ];
+      if (!isDirectTurn) {
+        const hasCopy = Boolean(turn.xhsCopy);
+        toggleButtons.push(el("button", {
+          type: "button",
+          class: "sc-view-toggle-btn" + (state.viewMode === "copy" ? " is-active" : "") + (hasCopy ? " has-copy" : ""),
+          "data-view-mode": "copy",
+          title: hasCopy ? "查看并编辑已生成的小红书配套文案" : "生成并编辑小红书配套标题、正文与话题标签",
+          onClick: () => setViewMode("copy", { scrollTop: true }),
+        },
+          "✎ 配套文案",
+          isGeneratingXhsCopy
+            ? el("span", { class: "sc-view-toggle-dot is-busy", "aria-hidden": "true" })
+            : (hasCopy ? el("span", { class: "sc-view-toggle-dot is-ready", "aria-hidden": "true" }) : null)
+        ));
+      }
+      actions.appendChild(el("div", { class: "sc-view-toggle", role: "group", "aria-label": "浏览视图" }, ...toggleButtons));
     } else if (running) {
       actions.appendChild(el("button", {
         type: "button",
@@ -2026,6 +2086,8 @@ export async function renderCreate(root, ctx, params = {}) {
     gridBox.classList.add("hidden");
     thumbRail.classList.add("hidden");
     xhsCopyDock.classList.add("hidden");
+    clear(xhsCopyDock);
+    resetMountedXhsCopyRefs();
     batchActionBar.classList.add("hidden");
     lastStageRenderKey = "";
 
@@ -2178,7 +2240,7 @@ export async function renderCreate(root, ctx, params = {}) {
       return;
     }
     const isMulti = turn.items.length > 1;
-    if (isMulti && state.viewMode === "grid") {
+    if (isMulti && (state.viewMode === "grid" || state.viewMode === "copy")) {
       stageBox.classList.add("hidden");
       return;
     }
@@ -2989,7 +3051,7 @@ export async function renderCreate(root, ctx, params = {}) {
   function renderThumbRail() {
     clear(thumbRail);
     const turn = currentTurn();
-    if (!turn || isPlanning) {
+    if (!turn || isPlanning || (turn.items.length > 1 && state.viewMode === "copy")) {
       thumbRail.classList.add("hidden");
       return;
     }
@@ -3078,8 +3140,19 @@ export async function renderCreate(root, ctx, params = {}) {
       economyState.loggedIn = true;
     }
 
+    const shouldOpenCopyView = opts.openCopyView !== false && turn === currentTurn() && canUseCopyView(turn);
     isGeneratingXhsCopy = true;
-    renderXhsCopyDock();
+    if (shouldOpenCopyView) {
+      if (state.viewMode === "grid" || state.viewMode === "focused") {
+        lastImageViewMode = state.viewMode;
+      }
+      state.viewMode = "copy";
+      renderOutput();
+      outputScroll.scrollTop = 0;
+    } else {
+      renderPlanStrip();
+      renderXhsCopyDock();
+    }
     try {
       const slides = (turn.items || []).map((it, idx) => ({
         theme: `${SLIDE_ROLE_LABELS[normalizeSlideRole(it.role, idx, turn.items.length)] || "内容"}｜${it.title ? `${it.title}：` : ""}${it.subject || ""}`.trim(),
@@ -3107,6 +3180,7 @@ export async function renderCreate(root, ctx, params = {}) {
         content: String(res?.content || res?.body || "").trim(),
         tags,
       };
+      xhsCopyRenderRev += 1;
       session.persist();
       toast("已生成小红书备选标题、正文与话题标签");
       return turn.xhsCopy;
@@ -3115,7 +3189,15 @@ export async function renderCreate(root, ctx, params = {}) {
       return null;
     } finally {
       isGeneratingXhsCopy = false;
-      renderXhsCopyDock();
+      if (turn === currentTurn() && canUseCopyView(turn) && turn.xhsCopy && opts.openCopyView !== false) {
+        state.viewMode = "copy";
+        renderOutput();
+        outputScroll.scrollTop = 0;
+        session.persist();
+      } else {
+        renderPlanStrip();
+        renderXhsCopyDock();
+      }
     }
   }
 
@@ -3181,25 +3263,139 @@ export async function renderCreate(root, ctx, params = {}) {
     });
   }
 
+  function buildXhsMediaAside(turn) {
+    const items = turn.items || [];
+    const doneCount = items.filter((it) => it.status === "done" && it.path).length;
+    const grid = el("div", { class: "sc-xhs-media-grid" });
+
+    items.forEach((it, idx) => {
+      const isDone = it.status === "done" && Boolean(it.path);
+      const isBusy = it.status === "queued" || it.status === "running";
+      const pageLabel = idx === 0 ? "P1 封面" : `P${idx + 1}`;
+
+      let mediaNode;
+      if (isDone) {
+        const img = el("img", {
+          src: localImg(it.thumb || it.path),
+          alt: it.title || pageLabel,
+          loading: "lazy",
+          decoding: "async",
+          class: "sc-xhs-media-img",
+        });
+        mediaNode = bindLocalImgFallback(img, {
+          fallbackSrc: it.thumb && it.path && it.thumb !== it.path ? localImg(it.path) : "",
+          compact: true,
+        });
+      } else if (isBusy) {
+        mediaNode = el("div", { class: "sc-xhs-media-placeholder" },
+          el("span", { class: "dot-pulse", "aria-hidden": "true" }),
+          el("span", null, "生成中")
+        );
+      } else {
+        mediaNode = el("div", { class: "sc-xhs-media-placeholder" },
+          el("span", null, it.status === "failed" ? "生成失败" : "待生成")
+        );
+      }
+
+      const card = el("div", {
+        class: "sc-xhs-media-card" + (isDone ? " is-done" : ""),
+        title: isDone ? `${pageLabel} · 点击放大预览` : `${pageLabel} · 点击前往编辑`,
+        onClick: () => {
+          if (isDone) {
+            openLightbox(it);
+          } else {
+            state.selectedItemIndex = idx;
+            setViewMode("focused", { scrollTop: true });
+          }
+        },
+      },
+        mediaNode,
+        el("span", { class: "sc-xhs-media-badge" }, pageLabel),
+        el("button", {
+          type: "button",
+          class: "sc-xhs-media-refine",
+          title: `切换到 ${pageLabel} 单图精修`,
+          onClick: (e) => {
+            e.stopPropagation();
+            state.selectedItemIndex = idx;
+            setViewMode("focused", { scrollTop: true });
+          },
+        }, "精修")
+      );
+      grid.appendChild(card);
+    });
+
+    return el("aside", { class: "sc-xhs-media-aside", "aria-label": "套图参考预览" },
+      el("div", { class: "sc-xhs-media-head" },
+        el("strong", null, "套图预览"),
+        el("span", { class: "muted sc-xhs-media-count" }, `${doneCount}/${items.length} 张`)
+      ),
+      grid
+    );
+  }
+
+  function resetMountedXhsCopyRefs() {
+    mountedXhsCopyKey = "";
+    mountedXhsCopyMediaKey = "";
+    mountedXhsCopyMediaSlot = null;
+    mountedXhsCopyHeadBadge = null;
+    mountedXhsCopyPreviewBtn = null;
+    mountedXhsCopyPublishBtn = null;
+  }
+
   function renderXhsCopyDock() {
-    clear(xhsCopyDock);
     const turn = currentTurn();
-    if (!turn || isPlanning || (turn.items || []).length <= 1) {
-      xhsCopyDock.classList.add("hidden");
+    if (!turn || isPlanning || !canUseCopyView(turn) || state.viewMode !== "copy") {
+      if (!xhsCopyDock.classList.contains("hidden")) {
+        xhsCopyDock.classList.add("hidden");
+      }
       return;
     }
     xhsCopyDock.classList.remove("hidden");
 
-    const doneCount = (turn.items || []).filter((it) => it.status === "done" && it.path).length;
+    const items = turn.items || [];
+    const doneCount = items.filter((it) => it.status === "done" && it.path).length;
+    const modeTag = isGeneratingXhsCopy ? "loading" : (turn.xhsCopy ? "ready" : "empty");
+    const structuralKey = `${turn.id}|${modeTag}|${turn.xhsCopy ? xhsCopyRenderRev : 0}`;
+    const mediaKey = items.map((it) => `${it.id}:${it.status}:${it.thumb || it.path || ""}`).join("|");
+
+    // Performance & IME preservation: when the same copy workspace is already mounted,
+    // update only the lightweight image strip and status counters without touching active inputs.
+    if (structuralKey === mountedXhsCopyKey && xhsCopyDock.firstChild) {
+      if (mountedXhsCopyHeadBadge) {
+        mountedXhsCopyHeadBadge.textContent = `${doneCount}/${items.length} 张已成片`;
+      }
+      if (mountedXhsCopyPreviewBtn) {
+        mountedXhsCopyPreviewBtn.disabled = doneCount === 0;
+        mountedXhsCopyPreviewBtn.title = doneCount === 0 ? "请先生成至少 1 张配图" : "组装为小红书笔记并打开真机预览";
+      }
+      if (mountedXhsCopyPublishBtn) {
+        mountedXhsCopyPublishBtn.disabled = doneCount === 0;
+        mountedXhsCopyPublishBtn.title = doneCount === 0 ? "请先生成至少 1 张配图" : "一键将成套多图+标题+正文+标签推入小红书草稿箱";
+      }
+      if (mountedXhsCopyMediaSlot && mediaKey !== mountedXhsCopyMediaKey) {
+        mountedXhsCopyMediaKey = mediaKey;
+        clear(mountedXhsCopyMediaSlot);
+        mountedXhsCopyMediaSlot.appendChild(buildXhsMediaAside(turn));
+      }
+      renderBatchActionBar();
+      return;
+    }
+
+    clear(xhsCopyDock);
+    resetMountedXhsCopyRefs();
+    mountedXhsCopyKey = structuralKey;
+    mountedXhsCopyMediaKey = mediaKey;
 
     if (isGeneratingXhsCopy) {
-      xhsCopyDock.appendChild(el("div", { class: "sc-xhs-dock-bar is-loading" },
-        el("div", { class: "row", style: { gap: "10px", alignItems: "center" } },
-          el("span", { class: "dot-pulse" }),
-          el("div", { class: "col", style: { gap: "2px" } },
-            el("strong", { style: { fontSize: "13.5px" } }, "AI 正在结合全部配图分镜撰写小红书文案…"),
-            el("span", { class: "muted", style: { fontSize: "12px" } }, "同步生成 4 条爆款备选标题、种草正文与高热话题标签")
-          )
+      const mediaSlot = el("div", { class: "sc-xhs-media-slot" }, buildXhsMediaAside(turn));
+      mountedXhsCopyMediaSlot = mediaSlot;
+      xhsCopyDock.appendChild(el("div", { class: "sc-xhs-studio-layout" },
+        mediaSlot,
+        el("div", { class: "sc-xhs-state-card is-loading" },
+          el("span", { class: "dot-pulse", "aria-hidden": "true" }),
+          el("strong", { class: "sc-xhs-state-title" }, "AI 正在结合全部配图分镜撰写小红书文案…"),
+          el("p", { class: "muted sc-xhs-state-desc" }, `正在基于当前 ${items.length} 页分镜同步生成 4 条爆款备选标题、种草正文与高热话题标签`)
         )
       ));
       renderBatchActionBar();
@@ -3207,35 +3403,40 @@ export async function renderCreate(root, ctx, params = {}) {
     }
 
     if (!turn.xhsCopy) {
-      xhsCopyDock.appendChild(el("div", { class: "sc-xhs-dock-bar" },
-        el("div", { class: "sc-xhs-dock-intro" },
-          el("span", { class: "sc-xhs-step-tag" }, "STEP 3"),
-          el("div", { class: "col", style: { gap: "2px" } },
-            el("strong", { style: { fontSize: "13.5px" } }, "小红书配套文案 & 草稿直发"),
-            el("span", { class: "muted", style: { fontSize: "12px" } }, `按当前 ${turn.items.length} 页分镜一键生成 4 条备选标题、种草正文与高热话题标签`)
+      const mediaSlot = el("div", { class: "sc-xhs-media-slot" }, buildXhsMediaAside(turn));
+      mountedXhsCopyMediaSlot = mediaSlot;
+      const previewBtn = el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        disabled: doneCount === 0,
+        title: doneCount === 0 ? "请先生成至少 1 张配图" : "自动生成文案并打开手机真机预览",
+        onClick: () => previewTurnXhsOnPhone(turn),
+      }, "📱 手机预览");
+      const publishBtn = el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        disabled: doneCount === 0,
+        title: doneCount === 0 ? "请先生成至少 1 张配图" : "自动生成文案并推入小红书草稿箱",
+        onClick: () => publishTurnToXhsDraft(turn),
+      }, "🚀 发草稿箱");
+      mountedXhsCopyPreviewBtn = previewBtn;
+      mountedXhsCopyPublishBtn = publishBtn;
+      xhsCopyDock.appendChild(el("div", { class: "sc-xhs-studio-layout" },
+        mediaSlot,
+        el("div", { class: "sc-xhs-state-card" },
+          el("span", { class: "sc-xhs-step-tag" }, "STEP 3 · 配套文案"),
+          el("strong", { class: "sc-xhs-state-title" }, "一键生成小红书标题、正文与话题标签"),
+          el("p", { class: "muted sc-xhs-state-desc" }, `将自动结合这 ${items.length} 页分镜内容，撰写 4 条备选标题、种草正文与高热话题，生成后即可在此宽屏精修。`),
+          el("div", { class: "sc-xhs-dock-actions", style: { justifyContent: "center" } },
+            el("button", {
+              type: "button",
+              class: "btn btn-primary",
+              "data-xhs-gen-copy": "1",
+              onClick: () => ensureTurnXhsCopy(turn, { force: true, openCopyView: true }),
+            }, "✨ 生成标题·正文·标签"),
+            previewBtn,
+            publishBtn
           )
-        ),
-        el("div", { class: "sc-xhs-dock-actions" },
-          el("button", {
-            type: "button",
-            class: "btn btn-sm" + (doneCount > 0 ? " btn-primary" : ""),
-            "data-xhs-gen-copy": "1",
-            onClick: () => ensureTurnXhsCopy(turn, { force: true }),
-          }, "✨ 生成标题·正文·标签"),
-          doneCount > 0
-            ? el("button", {
-                type: "button",
-                class: "btn btn-sm",
-                onClick: () => previewTurnXhsOnPhone(turn),
-              }, "📱 手机预览")
-            : null,
-          doneCount > 0
-            ? el("button", {
-                type: "button",
-                class: "btn btn-sm",
-                onClick: () => publishTurnToXhsDraft(turn),
-              }, "🚀 发草稿箱")
-            : null
         )
       ));
       renderBatchActionBar();
@@ -3243,13 +3444,15 @@ export async function renderCreate(root, ctx, params = {}) {
     }
 
     const copy = turn.xhsCopy;
-    const titlesWrap = el("div", { class: "sc-xhs-titles" });
+    if (!Array.isArray(copy.tags)) copy.tags = [];
+
     const titleCountNode = el("span", { class: "sc-xhs-char-count" });
     const updateTitleCount = (val) => {
       const len = Array.from(String(val || "").trim()).length;
       titleCountNode.textContent = `${len} / 20 字`;
       titleCountNode.classList.toggle("is-over", len > 20);
     };
+
     const activeTitleInput = el("input", {
       type: "text",
       class: "input sc-xhs-title-editor",
@@ -3258,29 +3461,46 @@ export async function renderCreate(root, ctx, params = {}) {
       "aria-label": "当前小红书标题",
     });
     updateTitleCount(activeTitleInput.value);
+
+    const titlesWrap = el("div", { class: "sc-xhs-titles" });
+    const titleButtons = [];
+    const syncActiveTitleHighlight = (val) => {
+      const trimmed = String(val || "").trim();
+      for (const entry of titleButtons) {
+        const isAct = entry.text === trimmed;
+        entry.btn.classList.toggle("is-active", isAct);
+        entry.btn.setAttribute("aria-pressed", String(isAct));
+      }
+    };
+
     activeTitleInput.addEventListener("input", () => {
       copy.activeTitle = activeTitleInput.value;
       updateTitleCount(activeTitleInput.value);
+      syncActiveTitleHighlight(activeTitleInput.value);
       schedulePersist();
     });
 
     (copy.titles || []).forEach((t, i) => {
       const isAct = t === (copy.activeTitle || copy.titles?.[0]);
-      titlesWrap.appendChild(el("button", {
+      const btn = el("button", {
         type: "button",
         class: "sc-xhs-title-item" + (isAct ? " is-active" : ""),
+        "aria-pressed": String(isAct),
+        title: t,
         onClick: () => {
           copy.activeTitle = t;
           activeTitleInput.value = t;
           updateTitleCount(t);
+          syncActiveTitleHighlight(t);
           copyText(t, "已选用并复制标题");
-          renderXhsCopyDock();
-          session.persist();
+          schedulePersist();
         },
       },
         el("span", { class: "badge" + (i === 0 ? " badge-accent" : "") }, i === 0 ? "推荐" : `备选 ${i + 1}`),
         el("span", { class: "sc-xhs-title-text" }, t)
-      ));
+      );
+      titleButtons.push({ text: t, btn });
+      titlesWrap.appendChild(btn);
     });
 
     const bodyCountNode = el("span", { class: "sc-xhs-char-count" });
@@ -3290,103 +3510,208 @@ export async function renderCreate(root, ctx, params = {}) {
     };
     const bodyTa = el("textarea", {
       class: "input sc-xhs-body-ta",
-      rows: "5",
+      rows: "10",
       placeholder: "小红书笔记正文…",
       "aria-label": "小红书笔记正文",
     });
     bodyTa.value = copy.content || "";
     updateBodyCount(bodyTa.value);
+
+    // Coalesce textarea auto-height measurement to 1 rAF per frame; respect manual user drag-resize.
+    let bodyResizeRaf = 0;
+    let bodyUserResized = false;
+    let lastAutoBodyHeight = 0;
+    const syncBodyHeight = () => {
+      bodyResizeRaf = 0;
+      if (!bodyTa.isConnected || bodyUserResized) return;
+      if (lastAutoBodyHeight && bodyTa.style.height && Math.abs(bodyTa.offsetHeight - lastAutoBodyHeight) > 8) {
+        bodyUserResized = true;
+        return;
+      }
+      bodyTa.style.height = "auto";
+      const nextHeight = Math.min(520, Math.max(240, bodyTa.scrollHeight + 4));
+      bodyTa.style.height = `${nextHeight}px`;
+      lastAutoBodyHeight = nextHeight;
+    };
+    const scheduleBodyResize = () => {
+      if (bodyResizeRaf) return;
+      bodyResizeRaf = requestAnimationFrame(syncBodyHeight);
+    };
+
     bodyTa.addEventListener("input", () => {
       copy.content = bodyTa.value;
       updateBodyCount(bodyTa.value);
+      scheduleBodyResize();
       schedulePersist();
     });
+    scheduleBodyResize();
 
-    const cleanTags = (copy.tags || [])
-      .map((tag) => String(tag || "").replace(/^[#＃]+/, "").trim())
-      .filter(Boolean);
+    const tagsCountLabel = el("span", { class: "sc-xhs-field-label" }, "话题标签");
+    const copyAllTagsBtn = el("button", {
+      type: "button",
+      class: "sc-xhs-inline-action",
+      onClick: () => {
+        const list = (copy.tags || []).map((t) => String(t || "").replace(/^[#＃]+/, "").trim()).filter(Boolean);
+        if (!list.length) return;
+        copyText(list.map((t) => `#${t}`).join(" "), "已复制全部话题标签");
+      },
+    }, "复制全部标签");
     const tagsWrap = el("div", { class: "sc-xhs-tags" });
-    cleanTags.forEach((clean) => {
-      tagsWrap.appendChild(el("button", {
-        type: "button",
-        class: "sc-xhs-tag-pill",
-        title: "点击复制标签",
-        onClick: () => copyText(`#${clean}`, `已复制 #${clean}`),
-      }, `#${clean}`));
-    });
-    if (cleanTags.length > 1) {
-      tagsWrap.appendChild(el("button", {
-        type: "button",
-        class: "sc-xhs-tag-copy-all",
-        onClick: () => copyText(cleanTags.map((t) => `#${t}`).join(" "), "已复制全部话题标签"),
-      }, "复制全部标签"));
-    }
 
-    xhsCopyDock.appendChild(el("div", { class: "sc-xhs-dock-panel" },
+    const renderTagsList = () => {
+      clear(tagsWrap);
+      const cleanTags = (copy.tags || [])
+        .map((tag) => String(tag || "").replace(/^[#＃]+/, "").trim())
+        .filter(Boolean);
+      copy.tags = cleanTags;
+      tagsCountLabel.textContent = cleanTags.length ? `话题标签（${cleanTags.length}）` : "话题标签";
+      copyAllTagsBtn.classList.toggle("hidden", cleanTags.length === 0);
+
+      cleanTags.forEach((clean, tagIdx) => {
+        tagsWrap.appendChild(el("span", { class: "sc-xhs-tag-chip" },
+          el("button", {
+            type: "button",
+            class: "sc-xhs-tag-text",
+            title: "点击复制标签",
+            onClick: () => copyText(`#${clean}`, `已复制 #${clean}`),
+          }, `#${clean}`),
+          el("button", {
+            type: "button",
+            class: "sc-xhs-tag-remove",
+            title: `移除 #${clean}`,
+            "aria-label": `移除标签 ${clean}`,
+            onClick: () => {
+              copy.tags.splice(tagIdx, 1);
+              renderTagsList();
+              schedulePersist();
+            },
+          }, "×")
+        ));
+      });
+
+      const addInput = el("input", {
+        type: "text",
+        class: "sc-xhs-tag-add-input",
+        placeholder: "+ 添加标签，回车确认",
+        "aria-label": "添加小红书话题标签",
+      });
+      const commitNewTag = () => {
+        const raw = addInput.value.trim();
+        if (!raw) return;
+        const parts = raw.split(/[\s,，#＃]+/).map((s) => s.trim()).filter(Boolean);
+        let added = false;
+        for (const p of parts) {
+          if (!copy.tags.includes(p)) {
+            copy.tags.push(p);
+            added = true;
+          }
+        }
+        addInput.value = "";
+        if (added) {
+          renderTagsList();
+          schedulePersist();
+          tagsWrap.querySelector(".sc-xhs-tag-add-input")?.focus();
+        }
+      };
+      addInput.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && !e.isComposing) {
+          e.preventDefault();
+          commitNewTag();
+        }
+      });
+      addInput.addEventListener("blur", commitNewTag);
+      tagsWrap.appendChild(addInput);
+    };
+    renderTagsList();
+
+    const headBadge = el("span", { class: "badge" }, `${doneCount}/${items.length} 张已成片`);
+    const previewBtn = el("button", {
+      type: "button",
+      class: "btn btn-sm",
+      disabled: doneCount === 0,
+      title: doneCount === 0 ? "请先生成至少 1 张配图" : "组装为小红书笔记并打开真机预览",
+      onClick: () => previewTurnXhsOnPhone(turn),
+    }, "📱 手机预览");
+    const publishBtn = el("button", {
+      type: "button",
+      class: "btn btn-sm btn-primary",
+      disabled: doneCount === 0,
+      title: doneCount === 0 ? "请先生成至少 1 张配图" : "一键将成套多图+标题+正文+标签推入小红书草稿箱",
+      onClick: () => publishTurnToXhsDraft(turn),
+    }, "🚀 发草稿箱");
+    const mediaSlot = el("div", { class: "sc-xhs-media-slot" }, buildXhsMediaAside(turn));
+
+    mountedXhsCopyMediaSlot = mediaSlot;
+    mountedXhsCopyHeadBadge = headBadge;
+    mountedXhsCopyPreviewBtn = previewBtn;
+    mountedXhsCopyPublishBtn = publishBtn;
+
+    const editorPanel = el("div", { class: "sc-xhs-dock-panel sc-xhs-editor-card" },
       el("div", { class: "sc-xhs-panel-head" },
-        el("div", { class: "row", style: { gap: "8px", alignItems: "center" } },
+        el("div", { class: "row", style: { gap: "8px", alignItems: "center", minWidth: 0 } },
           el("span", { class: "sc-xhs-step-tag" }, "STEP 3"),
-          el("strong", { style: { fontSize: "14px" } }, "小红书配套文案 & 草稿直发"),
-          el("span", { class: "badge" }, `${doneCount}/${turn.items.length} 张已成片`)
+          el("strong", { style: { fontSize: "14.5px" } }, "小红书配套文案"),
+          headBadge
         ),
         el("div", { class: "sc-xhs-dock-actions" },
           el("button", {
             type: "button",
             class: "btn btn-sm",
-            onClick: () => ensureTurnXhsCopy(turn, { force: true }),
+            onClick: () => ensureTurnXhsCopy(turn, { force: true, openCopyView: true }),
           }, "🔄 换一批"),
           el("button", {
             type: "button",
             class: "btn btn-sm",
             onClick: () => copyText(formatFullXhsCopyText(copy), "已复制完整标题+正文+标签"),
           }, "📋 复制全文"),
-          el("button", {
-            type: "button",
-            class: "btn btn-sm",
-            disabled: doneCount === 0,
-            title: doneCount === 0 ? "请先生成至少 1 张配图" : "组装为小红书笔记并打开真机预览",
-            onClick: () => previewTurnXhsOnPhone(turn),
-          }, "📱 手机预览"),
-          el("button", {
-            type: "button",
-            class: "btn btn-sm btn-primary",
-            disabled: doneCount === 0,
-            title: doneCount === 0 ? "请先生成至少 1 张配图" : "一键将成套多图+标题+正文+标签推入小红书草稿箱",
-            onClick: () => publishTurnToXhsDraft(turn),
-          }, "🚀 发草稿箱")
+          previewBtn,
+          publishBtn
         )
       ),
       el("div", { class: "sc-xhs-field-block" },
         el("div", { class: "sc-xhs-field-head" },
-          el("span", { class: "sc-xhs-field-label" }, "候选标题（点击选用并复制）"),
+          el("span", { class: "sc-xhs-field-label" }, "笔记标题（可直接修改，或点下方备选一键替换）"),
           titleCountNode
         ),
-        titlesWrap,
-        activeTitleInput
+        activeTitleInput,
+        titlesWrap
       ),
-      el("div", { class: "sc-xhs-field-block" },
+      el("div", { class: "sc-xhs-field-block sc-xhs-body-block" },
         el("div", { class: "sc-xhs-field-head" },
           el("span", { class: "sc-xhs-field-label" }, "笔记正文"),
-          bodyCountNode
+          el("div", { class: "sc-xhs-field-tools" },
+            bodyCountNode,
+            el("button", {
+              type: "button",
+              class: "sc-xhs-inline-action",
+              onClick: () => copyText(String(copy.content || "").trim(), "已复制笔记正文"),
+            }, "复制正文")
+          )
         ),
         bodyTa
       ),
-      cleanTags.length
-        ? el("div", { class: "sc-xhs-field-block" },
-            el("div", { class: "sc-xhs-field-head" },
-              el("span", { class: "sc-xhs-field-label" }, "话题标签")
-            ),
-            tagsWrap
-          )
-        : null
-    ));
+      el("div", { class: "sc-xhs-field-block" },
+        el("div", { class: "sc-xhs-field-head" },
+          tagsCountLabel,
+          copyAllTagsBtn
+        ),
+        tagsWrap
+      )
+    );
+
+    xhsCopyDock.appendChild(el("div", { class: "sc-xhs-studio-layout" }, mediaSlot, editorPanel));
     renderBatchActionBar();
   }
 
   function renderOutput() {
+    const activeTurn = currentTurn();
+    if (state.viewMode === "copy" && !canUseCopyView(activeTurn)) {
+      state.viewMode = (activeTurn?.items?.length || 0) > 1 ? "grid" : "focused";
+    }
+    syncComposerVisibility();
     renderTurnBar();
     renderPlanStrip();
-    if (isPlanning || !currentTurn()) {
+    if (isPlanning || !activeTurn) {
       renderEmptyOrThinking();
     } else {
       renderStage(false);
@@ -4350,7 +4675,7 @@ export async function renderCreate(root, ctx, params = {}) {
       return;
     }
     const turn = currentTurn();
-    if (!turn || turn.items.length <= 1 || state.viewMode === "grid") return;
+    if (!turn || turn.items.length <= 1 || state.viewMode === "grid" || state.viewMode === "copy") return;
     if (e.key === "ArrowLeft") {
       e.preventDefault();
       selectItem(state.selectedItemIndex - 1);
