@@ -819,19 +819,14 @@ func setVaultAssetHeaders(w http.ResponseWriter, absPath string) {
 	}
 }
 
-// fileVaultAsset serves local attachments (e.g. images, videos, audio, PDFs)
-// strictly inside the active article vault.
-func (s *Server) fileVaultAsset(w http.ResponseWriter, r *http.Request) {
-	rootAbs, err := s.activeArticleVaultDir()
-	if err != nil {
-		http.NotFound(w, r)
-		return
-	}
-	rawPath := strings.TrimSpace(r.URL.Query().Get("path"))
-	fromNote := strings.TrimSpace(r.URL.Query().Get("from"))
-	if rawPath == "" {
-		http.NotFound(w, r)
-		return
+// resolveVaultAssetAbsPath resolves a vault attachment reference (relative to
+// fromNote, direct vault-relative, or Obsidian shortest-path) strictly inside
+// rootAbs. Shared by /files/vault-asset preview and article publisher (#478).
+func resolveVaultAssetAbsPath(rootAbs, rawPath, fromNote string) (string, os.FileInfo, bool) {
+	rawPath = strings.TrimSpace(rawPath)
+	fromNote = strings.TrimSpace(fromNote)
+	if rootAbs == "" || rawPath == "" {
+		return "", nil, false
 	}
 
 	normCand := func(p string) string {
@@ -871,8 +866,7 @@ func (s *Server) fileVaultAsset(w http.ResponseWriter, r *http.Request) {
 	for _, c := range fastCandidates {
 		if abs, _, rErr := resolveVaultAnyFilePath(rootAbs, c); rErr == nil {
 			if st, sErr := os.Stat(abs); sErr == nil && !st.IsDir() {
-				serveVaultOrPreview(w, r, abs, st)
-				return
+				return abs, st, true
 			}
 		}
 	}
@@ -889,11 +883,31 @@ func (s *Server) fileVaultAsset(w http.ResponseWriter, r *http.Request) {
 	}
 	abs, _, rErr := resolveVaultAnyFilePath(rootAbs, resolved)
 	if rErr != nil {
-		http.NotFound(w, r)
-		return
+		return "", nil, false
 	}
 	st, sErr := os.Stat(abs)
 	if sErr != nil || st.IsDir() {
+		return "", nil, false
+	}
+	return abs, st, true
+}
+
+// fileVaultAsset serves local attachments (e.g. images, videos, audio, PDFs)
+// strictly inside the active article vault.
+func (s *Server) fileVaultAsset(w http.ResponseWriter, r *http.Request) {
+	rootAbs, err := s.activeArticleVaultDir()
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	rawPath := strings.TrimSpace(r.URL.Query().Get("path"))
+	fromNote := strings.TrimSpace(r.URL.Query().Get("from"))
+	if rawPath == "" {
+		http.NotFound(w, r)
+		return
+	}
+	abs, st, ok := resolveVaultAssetAbsPath(rootAbs, rawPath, fromNote)
+	if !ok {
 		http.NotFound(w, r)
 		return
 	}

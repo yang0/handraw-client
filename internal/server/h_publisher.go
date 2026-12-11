@@ -864,27 +864,46 @@ func (s *Server) resolvePublishMediaPath(raw string) (string, error) {
 	if p == "" {
 		return "", bad("图片路径为空")
 	}
-	// Accept local URL forms used by the desktop UI: /files/img?path=... or /files/vault-asset?path=...
+	// Accept local URL forms used by the desktop UI: /files/img?path=... or /files/vault-asset?path=...&from=...
 	if strings.HasPrefix(p, "/files/") {
 		if u, err := url.Parse(p); err == nil {
 			qp := strings.TrimSpace(u.Query().Get("path"))
+			fromNote := strings.TrimSpace(u.Query().Get("from"))
 			if strings.HasPrefix(u.Path, "/files/vault-asset") && qp != "" {
 				if vDir, vErr := s.activeArticleVaultDir(); vErr == nil {
-					if abs, _, rErr := resolveVaultRelPath(vDir, qp, false); rErr == nil {
+					if abs, _, ok := resolveVaultAssetAbsPath(vDir, qp, fromNote); ok {
 						p = abs
+					} else {
+						p = qp
 					}
+				} else {
+					p = qp
 				}
 			} else if qp != "" {
 				p = qp
 			}
 		}
 	}
-	// Resolve relative path against active article vault or WorksDir.
+	// Resolve relative path against active article vault (matching preview /files/vault-asset rules, #478)
+	// or WorksDir.
 	if !filepath.IsAbs(p) {
 		if vDir, err := s.activeArticleVaultDir(); err == nil {
-			cand := filepath.Join(vDir, filepath.FromSlash(p))
-			if st, sErr := os.Stat(cand); sErr == nil && !st.IsDir() {
-				p = cand
+			if abs, _, ok := resolveVaultAssetAbsPath(vDir, p, ""); ok {
+				p = abs
+			} else {
+				// Fallback for callers that prepended a note subdirectory (e.g. "x-articles/assets/...")
+				// onto a vault-root relative path ("assets/...").
+				slash := strings.TrimPrefix(strings.ReplaceAll(p, "\\", "/"), "./")
+				for idx := strings.IndexByte(slash, '/'); idx >= 0; idx = strings.IndexByte(slash, '/') {
+					slash = slash[idx+1:]
+					if slash == "" {
+						break
+					}
+					if abs2, _, ok2 := resolveVaultAssetAbsPath(vDir, slash, ""); ok2 {
+						p = abs2
+						break
+					}
+				}
 			}
 		}
 	}

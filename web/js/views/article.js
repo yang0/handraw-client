@@ -7400,19 +7400,32 @@ export async function renderArticle(root, ctx, params = {}) {
         mdWithSlots = mdWithSlots.slice(0, insertAt) + `\n\n![${sl.title || "配图"}](${placeholder})\n` + mdWithSlots.slice(insertAt);
       }
     });
-    // Also detect already-embedded local markdown images (![alt](path)) so inline & written-back MD files publish cleanly (#282).
-    const activeDir = parentDirOf(state.activeFile || "");
-    mdWithSlots = mdWithSlots.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (full, alt, rawTarget) => {
-      const target = String(rawTarget || "").trim();
-      if (!target || target.startsWith("local://") || /^https?:\/\//i.test(target) || target.startsWith("data:")) {
-        return full;
+    // Also detect already-embedded local markdown images (![alt](path)) and Obsidian image embeds (![[img.png]])
+    // using the same /files/vault-asset?path=...&from=... resolution as preview (#282, #478).
+    const activeFileRel = String(state.activeFile || "").trim();
+    const registerLocalMediaTarget = (rawTarget) => {
+      let cleanPath = String(rawTarget || "").trim().replace(/^<|>$/g, "");
+      if (!cleanPath || cleanPath.startsWith("local://") || /^https?:\/\//i.test(cleanPath) || cleanPath.startsWith("data:")) {
+        return null;
       }
-      let cleanPath = target.replace(/^<|>$/g, "");
+      let filename = "";
       if (!cleanPath.startsWith("/files/") && !/^[a-zA-Z]:[\\/]/.test(cleanPath) && !cleanPath.startsWith("/")) {
         let decoded = cleanPath;
         try { decoded = decodeURIComponent(cleanPath); } catch {}
-        const normRel = decoded.replace(/^\.\//, "");
-        cleanPath = activeDir && !normRel.startsWith(activeDir + "/") ? `${activeDir}/${normRel}` : normRel;
+        const noFrag = decoded.split(/[|#?]/)[0].trim();
+        filename = noFrag.split(/[\\/]/).pop() || "";
+        const q = new URLSearchParams({ path: decoded });
+        if (activeFileRel) q.set("from", activeFileRel);
+        cleanPath = `/files/vault-asset?${q.toString()}`;
+      } else {
+        let baseSrc = cleanPath;
+        if (cleanPath.startsWith("/files/")) {
+          try {
+            const u = new URL(cleanPath, window.location.origin);
+            baseSrc = u.searchParams.get("path") || cleanPath;
+          } catch {}
+        }
+        filename = String(baseSrc).split(/[|#?]/)[0].split(/[\\/]/).pop() || "";
       }
       let idx = media.findIndex((m) => m.path === cleanPath);
       if (idx < 0) {
@@ -7420,10 +7433,23 @@ export async function renderArticle(root, ctx, params = {}) {
         media.push({
           path: cleanPath,
           role: idx === 0 ? "cover" : "inline",
-          filename: cleanPath.split(/[\\/]/).pop() || `img_${idx}.png`,
+          filename: filename || `img_${idx}.png`,
           placeholder: `local://${idx}`,
         });
       }
+      return idx;
+    };
+    mdWithSlots = mdWithSlots.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (full, alt, rawTarget) => {
+      const idx = registerLocalMediaTarget(rawTarget);
+      return idx === null ? full : `![${alt}](local://${idx})`;
+    });
+    mdWithSlots = mdWithSlots.replace(/!\[\[([^\]]+)\]\]/g, (full, inner) => {
+      const raw = String(inner || "").trim();
+      const targetPart = raw.split("|")[0].split("#")[0].trim();
+      if (!/\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(targetPart)) return full;
+      const idx = registerLocalMediaTarget(targetPart);
+      if (idx === null) return full;
+      const alt = targetPart.split(/[\\/]/).pop() || "配图";
       return `![${alt}](local://${idx})`;
     });
 
