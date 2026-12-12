@@ -407,7 +407,7 @@ class CodeHeaderWidget extends WidgetType {
 }
 
 class EmbedWidget extends WidgetType {
-  constructor(rawLine, sourcePath, linksCtrl, lineFrom = -1, lineTo = -1, imageActions = null) {
+  constructor(rawLine, sourcePath, linksCtrl, lineFrom = -1, lineTo = -1, imageActions = null, isSelected = false) {
     super();
     this.rawLine = rawLine;
     this.sourcePath = sourcePath;
@@ -415,34 +415,65 @@ class EmbedWidget extends WidgetType {
     this.lineFrom = lineFrom;
     this.lineTo = lineTo;
     this.imageActions = imageActions;
+    this.isSelected = Boolean(isSelected);
   }
   eq(other) {
     return other.rawLine === this.rawLine &&
       other.sourcePath === this.sourcePath &&
       other.lineFrom === this.lineFrom &&
-      other.lineTo === this.lineTo;
+      other.lineTo === this.lineTo &&
+      other.isSelected === this.isSelected;
   }
   toDOM(view) {
-    const box = el("div", { class: "cm-lp-embed-widget" });
+    const box = el("div", { class: "cm-lp-embed-widget" + (this.isSelected ? " is-selected" : "") });
     this.linksCtrl.renderPreviewBlock(box, this.rawLine.trim(), this.sourcePath);
     const imgEl = box.querySelector("img.ic-link-embed-img");
     if (imgEl && this.imageActions && this.lineFrom >= 0 && this.lineTo >= this.lineFrom) {
       box.classList.add("is-image-embed");
       const trimmed = this.rawLine.trim();
       const isMdImg = /^!\[[^\]]*\]\([^)]+\)$/.test(trimmed);
-      imgEl.style.cursor = "zoom-in";
-      imgEl.title = "点击查看大图";
+      imgEl.style.cursor = "pointer";
+      imgEl.title = "单击选中（按 Enter 在下方打字），双击查看大图";
+      imgEl.addEventListener("mousedown", (ev) => {
+        if (ev.button !== 0) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+      });
       imgEl.addEventListener("click", (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
+        this.imageActions.onSelect?.(this.lineFrom, this.lineTo, imgEl.currentSrc || imgEl.src, imgEl.alt || "图片预览");
+      });
+      imgEl.addEventListener("dblclick", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
         this.imageActions.onLightbox?.(imgEl.currentSrc || imgEl.src, imgEl.alt || "图片预览");
+      });
+      // Clicking blank space to the right or bottom of the image places cursor right below it (#484).
+      box.addEventListener("mousedown", (ev) => {
+        if (ev.button !== 0) return;
+        if (ev.target.closest("button, a, .cm-lp-img-toolbar, .cm-lp-img-stage, .cm-lp-img-insert-strip")) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.imageActions.onInsertAfter?.(this.lineFrom, this.lineTo);
       });
       const caption = (imgEl.alt || "").trim();
       const bar = el("div", { class: "cm-lp-img-toolbar", role: "toolbar", "aria-label": "图片操作" },
         el("button", {
           type: "button",
+          class: "cm-lp-img-btn is-accent",
+          title: "在图片下方插入文字段落",
+          onMouseDown: (ev) => { ev.preventDefault(); ev.stopPropagation(); },
+          onClick: (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            this.imageActions.onInsertAfter?.(this.lineFrom, this.lineTo);
+          },
+        }, "↵ 下方插字"),
+        el("button", {
+          type: "button",
           class: "cm-lp-img-btn",
-          title: "查看大图",
+          title: "查看大图（也可双击图片）",
           onMouseDown: (ev) => { ev.preventDefault(); ev.stopPropagation(); },
           onClick: (ev) => {
             ev.preventDefault();
@@ -487,6 +518,44 @@ class EmbedWidget extends WidgetType {
       const wrap = imgEl.parentElement || box;
       wrap.classList.add("cm-lp-img-stage");
       wrap.appendChild(bar);
+
+      // Subtle top insertion strip when image is at the very start of the document (#484).
+      if (this.lineFrom === 0) {
+        const beforeStrip = el("div", {
+          class: "cm-lp-img-insert-strip is-before",
+          role: "button",
+          tabindex: "-1",
+          title: "在图片上方插入文字段落",
+          onMouseDown: (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            this.imageActions.onInsertBefore?.(this.lineFrom, this.lineTo);
+          },
+        },
+          el("span", { class: "cm-lp-img-insert-line", "aria-hidden": "true" }),
+          el("span", { class: "cm-lp-img-insert-pill" }, "＋ 在上方插入文字"),
+          el("span", { class: "cm-lp-img-insert-line", "aria-hidden": "true" })
+        );
+        box.insertBefore(beforeStrip, box.firstChild);
+      }
+
+      // Subtle bottom insertion strip so users can effortlessly type below or between adjacent images (#484).
+      const afterStrip = el("div", {
+        class: "cm-lp-img-insert-strip is-after",
+        role: "button",
+        tabindex: "-1",
+        title: "在图片下方插入文字段落",
+        onMouseDown: (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          this.imageActions.onInsertAfter?.(this.lineFrom, this.lineTo);
+        },
+      },
+        el("span", { class: "cm-lp-img-insert-line", "aria-hidden": "true" }),
+        el("span", { class: "cm-lp-img-insert-pill" }, "＋ 在此处插入文字"),
+        el("span", { class: "cm-lp-img-insert-line", "aria-hidden": "true" })
+      );
+      box.appendChild(afterStrip);
     }
     observeBlockWidgetResize(box, view);
     return box;
@@ -696,12 +765,12 @@ function buildLiveDecorations(state, env) {
         // Hide raw markdown path (![](images/...)) completely in Live Preview (#298);
         // cursoring onto the line or switching to Source mode reveals the markdown syntax.
         addOp(line.from, line.to, Decoration.replace({
-          widget: new EmbedWidget(text, sourcePath, linksCtrl, line.from, line.to, imageActions || null),
+          widget: new EmbedWidget(text, sourcePath, linksCtrl, line.from, line.to, imageActions || null, false),
           block: true,
         }), 50);
       } else {
         addOp(line.to, line.to, Decoration.widget({
-          widget: new EmbedWidget(text, sourcePath, linksCtrl, line.from, line.to, imageActions || null),
+          widget: new EmbedWidget(text, sourcePath, linksCtrl, line.from, line.to, imageActions || null, true),
           block: true,
           side: 1,
         }), 50);
@@ -1104,10 +1173,90 @@ export function createArticleLiveEditor(opts) {
     return true;
   }
 
+  function selectImageLine(fromPos, toPos) {
+    if (!cmView) return;
+    const doc = cmView.state.doc;
+    const clamped = Math.max(0, Math.min(typeof toPos === "number" ? toPos : fromPos, doc.length));
+    const line = doc.lineAt(clamped);
+    cmView.dispatch({
+      selection: { anchor: line.to },
+      scrollIntoView: true,
+    });
+    cmView.focus();
+  }
+
+  function insertParagraphAroundImage(fromPos, toPos, position = "after") {
+    if (!cmView) return;
+    const doc = cmView.state.doc;
+    const clamped = Math.max(0, Math.min(typeof fromPos === "number" ? fromPos : 0, doc.length));
+    const line = doc.lineAt(clamped);
+
+    if (position === "before") {
+      const prevLine = line.number > 1 ? doc.line(line.number - 1) : null;
+      if (prevLine && prevLine.text.trim() === "") {
+        cmView.dispatch({ selection: { anchor: prevLine.from }, scrollIntoView: true });
+        cmView.focus();
+        return;
+      }
+      cmView.dispatch({
+        changes: { from: line.from, to: line.from, insert: "\n" },
+        selection: { anchor: line.from },
+        scrollIntoView: true,
+      });
+      cmView.focus();
+      return;
+    }
+
+    // position === "after"
+    const nextLine = line.number < doc.lines ? doc.line(line.number + 1) : null;
+    if (nextLine && nextLine.text.trim() === "") {
+      // Reuse existing blank line right below the image so we don't pile up empty lines.
+      cmView.dispatch({
+        selection: { anchor: nextLine.from },
+        scrollIntoView: true,
+      });
+      cmView.focus();
+      return;
+    }
+    // Insert a fresh editable line cleanly between adjacent images or after the last image.
+    const insert = "\n";
+    const anchor = line.to + 1;
+    cmView.dispatch({
+      changes: { from: line.to, to: line.to, insert },
+      selection: { anchor },
+      scrollIntoView: true,
+    });
+    cmView.focus();
+  }
+
+  let lastImgClick = { lineFrom: -1, at: 0 };
+  let lastLightboxAt = 0;
+
+  function openImageLightbox(src, alt) {
+    const now = Date.now();
+    if (now - lastLightboxAt < 250) return;
+    lastLightboxAt = now;
+    onLightboxImage?.(src, alt);
+  }
+
+  function handleImageSelect(fromPos, toPos, src, alt) {
+    const now = Date.now();
+    if (lastImgClick.lineFrom === fromPos && now - lastImgClick.at <= 380) {
+      lastImgClick = { lineFrom: -1, at: 0 };
+      if (src) openImageLightbox(src, alt);
+      return;
+    }
+    lastImgClick = { lineFrom: fromPos, at: now };
+    selectImageLine(fromPos, toPos);
+  }
+
   const liveEnv = {
     ...opts,
     imageActions: {
-      onLightbox: (src, alt) => onLightboxImage?.(src, alt),
+      onSelect: (fromPos, toPos, src, alt) => handleImageSelect(fromPos, toPos, src, alt),
+      onInsertBefore: (fromPos, toPos) => insertParagraphAroundImage(fromPos, toPos, "before"),
+      onInsertAfter: (fromPos, toPos) => insertParagraphAroundImage(fromPos, toPos, "after"),
+      onLightbox: (src, alt) => openImageLightbox(src, alt),
       onReplace: (fromPos, toPos, rawLine) => onReplaceInlineImage?.(fromPos, toPos, rawLine),
       onEditCaption: (fromPos, toPos, rawLine) => onEditInlineImageCaption?.(fromPos, toPos, rawLine),
       onDelete: (fromPos, toPos) => deleteLineRange(fromPos, toPos),
