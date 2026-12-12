@@ -171,9 +171,9 @@ export function openHmarkImportModal({ initialPath = "", notePath = "", defaultM
 
   const captionChk = el("input", { type: "checkbox", checked: includeCaptions });
   captionChk.addEventListener("change", () => { includeCaptions = captionChk.checked; });
-  const captionLabel = el("label", { class: "ic-hmark-caption-chk" },
+  const captionLabel = el("label", { class: "ic-hmark-caption-chk", title: "在导入图片下方同时写入画面中的标注气泡/便签文字，方便自己核对或直接让 AI 整理成文" },
     captionChk,
-    el("span", null, "附带图题文字说明")
+    el("span", null, "附带标注文字（方便 AI 整理）")
   );
 
   const cancelBtn = el("button", { type: "button", class: "btn", onClick: closeModal }, "取消");
@@ -314,16 +314,52 @@ export function openHmarkImportModal({ initialPath = "", notePath = "", defaultM
     clear(notesStrip);
     const notes = Array.isArray(summary?.notes) ? summary.notes.filter((n) => (n.title || n.text || "").trim()) : [];
     const tables = Array.isArray(summary?.tables) ? summary.tables : [];
-    if (!notes.length && !tables.length) {
+    const totalCallouts = orderedItems.reduce((acc, it) => acc + (Array.isArray(it.calloutTexts) ? it.calloutTexts.length : 0), 0);
+    if (!notes.length && !tables.length && totalCallouts === 0) {
       notesStrip.classList.add("hidden");
       return;
     }
     notesStrip.classList.remove("hidden");
     const bits = [];
-    if (notes.length) bits.push(`📝 ${notes.length} 张便签贴纸`);
+    if (totalCallouts > 0) bits.push(`💬 ${totalCallouts} 条图内标注文字`);
+    if (notes.length) bits.push(`📝 ${notes.length} 张便签`);
     if (tables.length) bits.push(`⊞ ${tables.length} 张表格`);
+
+    const buildExtractedTextDump = () => {
+      const lines = [`# ${summary?.name || "手绘图注"}（提取标注汇总）`];
+      orderedItems.forEach((it, idx) => {
+        const cs = Array.isArray(it.calloutTexts) ? it.calloutTexts : [];
+        if (!cs.length) return;
+        lines.push(`\n## ${String(idx + 1).padStart(2, "0")}. ${it.title || "画板"}`);
+        cs.forEach((c) => lines.push(`- ${c}`));
+      });
+      if (notes.length) {
+        lines.push("\n## 画布便签");
+        notes.forEach((n) => {
+          const t = String(n.title || "").trim();
+          const b = String(n.text || "").trim().replace(/\s+/g, " ");
+          lines.push(t ? `- **${t}**：${b}` : `- ${b}`);
+        });
+      }
+      return lines.join("\n");
+    };
+
     notesStrip.append(
-      el("span", { class: "ic-hmark-notes-chip" }, `项目附加信息：${bits.join(" · ")}（在 AI 助手粘贴此项目路径可直接结合写出正文）`)
+      el("span", { class: "ic-hmark-notes-chip" }, `已识别文字：${bits.join(" · ")}`),
+      el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        title: "将该项目所有画板标注文案与便签复制为 Markdown 清单，方便直接丢给 AI 整理",
+        onClick: async () => {
+          const dump = buildExtractedTextDump();
+          try {
+            await navigator.clipboard?.writeText?.(dump);
+            toast("已复制全部标注与便签文字");
+          } catch {
+            toast("当前容器不支持直接写入剪贴板，可勾选下方「附带标注文字」直接导入正文");
+          }
+        },
+      }, "📋 复制全部标注文字")
     );
   }
 
@@ -450,6 +486,7 @@ export function openHmarkImportModal({ initialPath = "", notePath = "", defaultM
           : null
       );
 
+      const calloutList = Array.isArray(it.calloutTexts) ? it.calloutTexts : [];
       const meta = el("div", { class: "ic-hmark-card-meta" },
         el("div", { class: "ic-hmark-card-top" },
           el("span", { class: "ic-hmark-card-title", title: it.title }, it.title || `画板 ${idx + 1}`),
@@ -458,7 +495,10 @@ export function openHmarkImportModal({ initialPath = "", notePath = "", defaultM
         el("div", { class: "ic-hmark-card-sub" },
           el("span", { class: "ic-hmark-kind-pill" + (it.hasEdits || it.isGif ? " is-mark" : "") }, badgeText),
           it.sectionTitle ? el("span", { class: "ic-hmark-sec-pill" }, it.sectionTitle) : null
-        )
+        ),
+        calloutList.length
+          ? el("div", { class: "ic-hmark-card-callouts", title: calloutList.join("\n") }, calloutList.join(" · "))
+          : null
       );
 
       card.append(thumb, meta);
@@ -487,6 +527,11 @@ export function openHmarkImportModal({ initialPath = "", notePath = "", defaultM
       orderedItems = Array.isArray(quick?.items) ? [...quick.items] : [];
       selectedIds.clear();
       orderedItems.forEach((it) => selectedIds.add(it.id));
+      const hasExtractedCallouts = orderedItems.some((it) => Array.isArray(it.calloutTexts) && it.calloutTexts.length > 0);
+      if (hasExtractedCallouts) {
+        includeCaptions = true;
+        captionChk.checked = true;
+      }
       pathInput.value = quick.dir || clean;
       loading = false;
 

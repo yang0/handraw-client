@@ -157,8 +157,8 @@ class FrontmatterWidget extends WidgetType {
   destroy(dom) {
     unobserveBlockWidgetResize(dom);
   }
-  ignoreEvent() {
-    return true;
+  ignoreEvent(ev) {
+    return ev?.type !== "contextmenu";
   }
 }
 
@@ -340,8 +340,8 @@ class CheckboxWidget extends WidgetType {
     });
     return cb;
   }
-  ignoreEvent() {
-    return true;
+  ignoreEvent(ev) {
+    return ev?.type !== "contextmenu";
   }
 }
 
@@ -401,8 +401,8 @@ class CodeHeaderWidget extends WidgetType {
       }, "复制")
     );
   }
-  ignoreEvent() {
-    return true;
+  ignoreEvent(ev) {
+    return ev?.type !== "contextmenu";
   }
 }
 
@@ -588,8 +588,8 @@ class SlotCardWidget extends WidgetType {
   destroy(dom) {
     unobserveBlockWidgetResize(dom);
   }
-  ignoreEvent() {
-    return true;
+  ignoreEvent(ev) {
+    return ev?.type !== "contextmenu";
   }
 }
 
@@ -1123,6 +1123,8 @@ export function createArticleLiveEditor(opts) {
   let cmView = null;
   let cmMountBox = null;
   let cmHostResizeObs = null;
+  let cmContainerEl = null;
+  let cmContainerCtxHandler = null;
   let coverSlotBox = null;
   let orphanSlotsBox = null;
   let backlinksBox = null;
@@ -2272,7 +2274,31 @@ export function createArticleLiveEditor(opts) {
         suppressDocChange = true;
         cmView.setState(createCMState(rawContent));
         suppressDocChange = false;
-        lastDocVersionPath = curPath;
+        // Capture-phase contextmenu listener across the entire editor host (including padding, empty lines, and widgets)
+    // so WebView2/browser never flashes its native context menu before ours opens (#502).
+    if (cmContainerEl && cmContainerCtxHandler) {
+      cmContainerEl.removeEventListener("contextmenu", cmContainerCtxHandler, true);
+      cmContainerEl = null;
+      cmContainerCtxHandler = null;
+    }
+    cmContainerEl = container;
+    cmContainerCtxHandler = (ev) => {
+      if (!cmView || !container.isConnected) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      closeSelectionBar();
+      closeSlashMenu();
+      if (cmView.state.selection.main.empty) {
+        const hitPos = cmView.posAtCoords({ x: ev.clientX, y: ev.clientY });
+        if (typeof hitPos === "number" && hitPos >= 0) {
+          try { cmView.dispatch({ selection: { anchor: hitPos } }); } catch {}
+        }
+      }
+      openEditorContextMenu(ev);
+    };
+    cmContainerEl.addEventListener("contextmenu", cmContainerCtxHandler, true);
+
+    lastDocVersionPath = curPath;
       } else {
         cmView.dispatch({ effects: refreshLiveEffect.of(null) });
       }
@@ -2299,6 +2325,30 @@ export function createArticleLiveEditor(opts) {
     tocRailEl = el("div", { class: "ic-live-toc-rail hidden" });
     container.append(coverSlotBox, cmMountBox, orphanSlotsBox, backlinksBox);
     (tocHostEl || container).appendChild(tocRailEl);
+
+    // Capture-phase contextmenu listener across the entire editor host (including padding, empty lines, and widgets)
+    // so WebView2/browser never flashes its native context menu before ours opens (#502).
+    if (cmContainerEl && cmContainerCtxHandler) {
+      cmContainerEl.removeEventListener("contextmenu", cmContainerCtxHandler, true);
+      cmContainerEl = null;
+      cmContainerCtxHandler = null;
+    }
+    cmContainerEl = container;
+    cmContainerCtxHandler = (ev) => {
+      if (!cmView || !container.isConnected) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      closeSelectionBar();
+      closeSlashMenu();
+      if (cmView.state.selection.main.empty) {
+        const hitPos = cmView.posAtCoords({ x: ev.clientX, y: ev.clientY });
+        if (typeof hitPos === "number" && hitPos >= 0) {
+          try { cmView.dispatch({ selection: { anchor: hitPos } }); } catch {}
+        }
+      }
+      openEditorContextMenu(ev);
+    };
+    cmContainerEl.addEventListener("contextmenu", cmContainerCtxHandler, true);
 
     lastDocVersionPath = curPath;
     cmView = new EditorView({
@@ -2369,9 +2419,21 @@ export function createArticleLiveEditor(opts) {
     return cmView;
   }
 
+  function openContextMenuAt(ev) {
+    if (!cmView) return;
+    closeSelectionBar();
+    closeSlashMenu();
+    openEditorContextMenu(ev);
+  }
+
   function dispose() {
     closeSlashMenu();
     closeSelectionBar();
+    if (cmContainerEl && cmContainerCtxHandler) {
+      cmContainerEl.removeEventListener("contextmenu", cmContainerCtxHandler, true);
+      cmContainerEl = null;
+      cmContainerCtxHandler = null;
+    }
     if (tocTimer) { clearTimeout(tocTimer); tocTimer = null; }
     if (cmHostResizeObs) { cmHostResizeObs.disconnect(); cmHostResizeObs = null; }
     if (tocRailEl) { tocRailEl.remove(); tocRailEl = null; }
@@ -2387,6 +2449,7 @@ export function createArticleLiveEditor(opts) {
     insertBlockAtCursor,
     insertBlockAfterAnchor,
     replaceLineRange,
+    openContextMenuAt,
     resetEditing,
     getActiveTextarea,
     getSelectionRange,

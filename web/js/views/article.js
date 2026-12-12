@@ -2617,12 +2617,22 @@ export async function renderArticle(root, ctx, params = {}) {
       clear(aiHmarkBanner);
       aiHmarkBanner.classList.remove("hidden");
       aiHmarkBanner.append(
-        el("span", { class: "ic-hmark-ai-hint-txt" }, `📌 已识别手绘图注「${info.name}」（${(info.items || []).length} 张）· 发送后 AI 将自动读取标注与便签`),
+        el("span", { class: "ic-hmark-ai-hint-txt" }, `📌 已识别手绘图注「${info.name}」（${(info.items || []).length} 张）· AI 将自动读取标注与便签`),
         el("button", {
           type: "button",
           class: "btn btn-sm",
           onClick: () => openHmarkImporter({ initialPath: info.dir }),
-        }, "先挑图导入")
+        }, "挑图导入"),
+        el("button", {
+          type: "button",
+          class: "btn btn-sm btn-primary",
+          onClick: () => {
+            const p = info.dir;
+            aiInput.value = `请先用 import_hmark_images 把 ${p} 的图片导入当前文章，再结合各画板的标注文案与便签，帮我整理写出一篇结构清晰、图文并茂的完整教程。`;
+            resizeAiInput();
+            runAiArticleEdit({ modeOverride: state.aiMode === "write" ? "write" : "edit" });
+          },
+        }, "✨ 一键整理成文")
       );
     }, 180);
   }
@@ -4922,6 +4932,17 @@ export async function renderArticle(root, ctx, params = {}) {
     bottombar
   ));
 
+  // Intercept right-click cleanly on paperSheet & empty scrollArea outside flowBox when in live edit mode
+  // so browser default context menu never flashes on empty margins/padding (#502).
+  scrollArea.addEventListener("contextmenu", (ev) => {
+    if (!state.editorActive || (state.viewMode !== "live" && state.viewMode)) return;
+    if (ev.defaultPrevented) return;
+    if (ev.target?.closest?.("input, textarea, select, button, a, .ic-hmark-paste-bar, .ic-paper-links-bar, .ic-ctx-menu")) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    liveEditor.openContextMenuAt?.(ev);
+  });
+
   const onArticleGlobalKeydown = (e) => {
     if (!root.isConnected) {
       document.removeEventListener("keydown", onArticleGlobalKeydown);
@@ -6719,11 +6740,30 @@ export async function renderArticle(root, ctx, params = {}) {
       const blocks = items.map((im) => {
         const md = String(im.markdown || "").trim();
         if (!md) return "";
-        if (includeCaptions && im.title) {
-          return `${md}\n\n*${String(im.title).trim()}*`;
+        const callouts = Array.isArray(im.calloutTexts) ? im.calloutTexts.filter(Boolean) : [];
+        if (includeCaptions) {
+          if (callouts.length > 0) {
+            const lines = callouts.map((c) => `> - ${c}`).join("\n");
+            return `${md}\n\n> **标注文字**（${String(im.title || "").trim() || `图${im.index || ""}`}）：\n${lines}`;
+          }
+          if (im.title) {
+            return `${md}\n\n*${String(im.title).trim()}*`;
+          }
         }
         return md;
       }).filter(Boolean);
+
+      const notes = Array.isArray(res?.notes)
+        ? res.notes.filter((n) => (String(n?.title || "").trim() || String(n?.text || "").trim()))
+        : [];
+      if (includeCaptions && notes.length > 0) {
+        const noteLines = notes.map((n) => {
+          const t = String(n.title || "").trim();
+          const b = String(n.text || "").trim().replace(/\r?\n+/g, " ");
+          return t ? `> - **${t}**：${b}` : `> - ${b}`;
+        }).join("\n");
+        blocks.push(`> **画布便签汇总**：\n${noteLines}`);
+      }
 
       if (blocks.length) {
         const payload = blocks.join("\n\n");
@@ -6783,6 +6823,8 @@ export async function renderArticle(root, ctx, params = {}) {
     clear(hmarkPasteBanner);
     hmarkPasteBanner.classList.remove("hidden");
 
+    const hasExtractedText = info.items.some((x) => Array.isArray(x.calloutTexts) && x.calloutTexts.length > 0)
+      || (Array.isArray(info.notes) && info.notes.some((n) => (n?.title || n?.text || "").trim()));
     const quickBtn = el("button", {
       type: "button",
       class: "btn btn-sm btn-primary",
@@ -6797,16 +6839,16 @@ export async function renderArticle(root, ctx, params = {}) {
           });
           await applyHmarkImportedResult(res, {
             insertMode: "insert",
-            includeCaptions: false,
+            includeCaptions: hasExtractedText,
             replaceRange,
           });
         } catch (err) {
           quickBtn.disabled = false;
-          quickBtn.textContent = "导入全部成品图";
+          quickBtn.textContent = hasExtractedText ? `一键导入图与标注 (${info.items.length})` : `一键导入全部 ${info.items.length} 张`;
           toast(err?.message || "导入失败");
         }
       },
-    }, `一键导入全部 ${info.items.length} 张`);
+    }, hasExtractedText ? `一键导入图与标注 (${info.items.length})` : `一键导入全部 ${info.items.length} 张`);
 
     hmarkPasteBanner.append(
       el("span", { class: "ic-hmark-paste-msg" },

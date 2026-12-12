@@ -381,9 +381,14 @@ func hmarkItemHasVisualEdits(it hmarkItem) bool {
 }
 
 func hmarkExtractCalloutTexts(it hmarkItem) []string {
+	type entry struct {
+		step int
+		ord  int
+		txt  string
+	}
 	seen := map[string]bool{}
-	var out []string
-	for _, ann := range it.Doc.Annotations {
+	var items []entry
+	for i, ann := range it.Doc.Annotations {
 		txt := strings.TrimSpace(firstStr(ann.Text, string(ann.Label), ann.Title))
 		if txt == "" {
 			continue
@@ -400,7 +405,22 @@ func hmarkExtractCalloutTexts(it hmarkItem) []string {
 			continue
 		}
 		seen[txt] = true
-		out = append(out, txt)
+		items = append(items, entry{step: stepNo, ord: i, txt: txt})
+	}
+	sort.SliceStable(items, func(a, b int) bool {
+		aHas := items[a].step > 0
+		bHas := items[b].step > 0
+		if aHas != bHas {
+			return aHas
+		}
+		if aHas && items[a].step != items[b].step {
+			return items[a].step < items[b].step
+		}
+		return items[a].ord < items[b].ord
+	})
+	out := make([]string, 0, len(items))
+	for _, e := range items {
+		out = append(out, e.txt)
 	}
 	return out
 }
@@ -996,6 +1016,7 @@ func (s *Server) importHmarkProjectItems(ctx context.Context, projectPath, noteP
 		"count":         len(imported),
 		"fallbackCount": fallbackCount,
 		"warning":       summary.Warning,
+		"notes":         summary.Notes,
 		"items":         imported,
 	}, nil
 }

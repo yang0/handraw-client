@@ -8112,13 +8112,16 @@ details.ic-links-sec:not([open]) .ic-links-chev {
   font-family: inherit;
   font-size: 15.5px;
   line-height: 1.84;
+  min-height: 460px;
 }
 .cm-lp-host .cm-scroller {
   font-family: inherit;
   overflow: visible;
+  min-height: 460px;
 }
 .cm-lp-host .cm-content {
   padding: 4px 0 96px;
+  min-height: 460px;
   caret-color: var(--wiki-link, #5b4fb3);
 }
 .cm-lp-host .cm-line {
@@ -13950,6 +13953,18 @@ dialog.modal.modal-wide {
   background: var(--accent-soft);
   color: var(--accent-text);
   font-weight: 500;
+}
+.ic-hmark-card-callouts {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--ink-muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+  padding-top: 2px;
+  border-top: 1px dashed var(--line);
 }
 .ic-hmark-footer {
   display: flex;
