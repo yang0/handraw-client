@@ -1763,8 +1763,8 @@ export async function renderCreate(root, ctx, params = {}) {
     } else if (isXhs) {
       subjectInput.value = state.draftInput || "";
       subjectInput.placeholder = turn
-        ? `输入新选题或修改要求，将按 ${pageCnt} 页小红书结构重新拆解大纲…（Ctrl/⌘ + Enter）`
-        : `输入一句话小红书选题（可点左下角 + 挂载产品实拍图识图规划），将先拆解 ${pageCnt} 页可编辑分镜大纲…（Ctrl/⌘ + Enter）`;
+        ? `输入新选题或修改要求（点输入框上方「📕 套图」或左侧「其他参数」可自选 2–18 张），将按 ${pageCnt} 张拆解大纲…（Ctrl/⌘ + Enter）`
+        : `输入一句话小红书选题（上方或左侧「其他参数」可自由选填 2–18 张，左下角 + 可挂载参考图），将先拆解 ${pageCnt} 张可编辑大纲…（Ctrl/⌘ + Enter）`;
       submitBtn.textContent = isPlanning ? "拆解大纲中…" : `📋 生成 ${pageCnt} 页大纲`;
     } else {
       subjectInput.value = state.draftInput || "";

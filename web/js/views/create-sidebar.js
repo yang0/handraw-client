@@ -1358,8 +1358,8 @@ export function createStudioSidebar(state, catalog, opts = {}) {
       chips.push(makeParamChip({
         tabId: "other",
         prefix: "📕 套图",
-        label: `${state.xhsPageCount || 4} 页${state.coverVisualAnchor !== false ? " · 首图锚定" : ""}`,
-        title: "点击前往「其他参数」调整小红书套图页数与锚定选项",
+        label: `${state.xhsPageCount || 4} 张（可改 2–18）${state.coverVisualAnchor !== false ? " · 首图锚定" : ""}`,
+        title: "点击前往「其他参数」自定义 2–18 张套图数量与首图锚定选项",
       }));
     }
 
