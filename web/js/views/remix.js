@@ -6,8 +6,16 @@ let draft;
 function newDraft(note = {}) {
   const images = [...new Set(note.refs || [])];
   return { ...note, images, selected: new Set(images.slice(0,12)), strength:note.strength || 65,
-    count:Math.min(12,images.length || 1), characters:"auto", request:"", plan:null };
+    count:Math.min(12,images.length || 1), characters:"auto", request:"", plan:null,
+    prevPlan:null, refineText:"", refineStatus:"", refineError:false, refineModelRef:"" };
 }
+const REFINE_PRESETS = [
+  { label:"✍ 文案更口语真诚", prompt:"保持分镜画面和视觉设定不变，把新标题与改写正文改得更口语真诚、有生活温度，去掉说教感和 AI 腔" },
+  { label:"✨ 标题更抓人", prompt:"只优化新标题与正文开头两句，增强好奇心或反差感，保留正文核心观点和全部分镜" },
+  { label:"🎨 画面更简洁留白", prompt:"保留各页核心主体与叙事，精简全套视觉设定与每页画面描述，增加呼吸感和留白，文案不变" },
+  { label:"💬 减少图中文字", prompt:"保留每页画面构图，精简或清空内页「画面文字」，仅保留封面简洁标题文字" },
+];
+const clonePlan = (p) => (p ? JSON.parse(JSON.stringify(p)) : null);
 const button = (label,fn,primary=false) => el("button",{type:"button",class:primary?"btn btn-primary":"btn",onClick:fn},label);
 const field = (label,control) => el("label",{class:"rm-field"},el("span",null,label),control);
 function edit(obj,key,label,rows=1,changed=()=>{}) {
@@ -39,9 +47,13 @@ export async function renderRemix(root,ctx,params={}) {
   const picker=createTextModelPicker(models,d.modelRef||models.defaultVisionModel||"site:auto","vision",
     ref=>{d.modelRef=ref;invalidate();},{ariaLabel:"识图模型",className:"hm-trigger-sm"});
   d.modelRef=picker.value;
+  const refinePicker=createTextModelPicker(models,d.refineModelRef||models.defaultTextModel||"site:auto","text",
+    ref=>{d.refineModelRef=ref;},{ariaLabel:"精修文本模型",className:"hm-trigger-sm"});
+  d.refineModelRef=refinePicker.value;
+  let isRefining=false;
   function invalidate(){
     d.revision=(d.revision||0)+1;
-    if(d.plan){ d.plan=null; renderPlan(); }
+    if(d.plan){ d.plan=null; d.prevPlan=null; d.refineStatus=""; d.refineError=false; renderPlan(); }
     status.textContent="";
   }
   function renderPlan(){
@@ -55,7 +67,88 @@ export async function renderRemix(root,ctx,params={}) {
       return;
     }
     const cast=plan.characters ||= [];
-    right.append(el("h2",null,"出图方案 · "+plan.pages.length+" 页"),
+    plan.tagLine ??= (plan.tags||[]).join(" ");
+    const undoBtn = d.prevPlan ? el("button",{type:"button",class:"btn btn-sm rm-undo-btn",disabled:isRefining,
+      title:"回退到上一次 AI 精修前的方案与文案",onClick:()=>{
+        d.plan=clonePlan(d.prevPlan);
+        d.prevPlan=null;
+        d.refineStatus="已恢复到上次精修前的方案";
+        d.refineError=false;
+        renderPlan();
+      }},"↩ 撤销上次精修") : null;
+
+    const refineInput=el("textarea",{class:"input rm-refine-input",rows:2,disabled:isRefining,
+      "aria-label":"AI 修改建议",
+      placeholder:"说说你想怎么改？如：标题更有悬念、第 2 页换成咖啡桌俯拍、正文去掉说教感…（Ctrl+Enter 提交）",
+      onInput:e=>{d.refineText=e.target.value;}});
+    refineInput.value=d.refineText||"";
+    const refineBtn=el("button",{type:"button",class:"btn btn-primary rm-refine-submit",disabled:isRefining,
+      onClick:()=>refinePlan()},"✨ AI 精修方案");
+    refineInput.addEventListener("keydown",e=>{
+      if((e.ctrlKey||e.metaKey)&&e.key==="Enter"){e.preventDefault();refinePlan();}
+    });
+    async function refinePlan(){
+      const instruction=(refineInput.value||"").trim();
+      if(!instruction){refineInput.focus();return toast("请先输入或点选一条修改建议");}
+      if(isRefining||!d.plan)return;
+      isRefining=true;
+      d.refineText=instruction;
+      d.refineStatus="";
+      d.refineError=false;
+      const rev=d.revision;
+      const snapshot={
+        summary:d.plan.summary||"",style:d.plan.style||"",characters:[...(d.plan.characters||[])],
+        pages:(d.plan.pages||[]).map(p=>({title:p.title||"",subject:p.subject||"",copy:p.copy||"",cast:[...(p.cast||[])]})),
+        title:d.plan.title||"",content:d.plan.content||"",
+        tags:String(d.plan.tagLine ?? (d.plan.tags||[]).join(" ")).split(/[\s,，#＃]+/).filter(Boolean),
+      };
+      refineBtn.textContent="✨ 精修中…";
+      refineBtn.disabled=true;
+      refineInput.disabled=true;
+      try{
+        const next=await api("POST","/api/remix/refine",{
+          plan:snapshot,instruction,characters:d.characters||"auto",
+          modelRef:d.refineModelRef==="site:auto"?"site:text":d.refineModelRef,
+        });
+        if(rev!==d.revision||draft!==d)return;
+        d.prevPlan=clonePlan(snapshot);
+        d.plan=next;
+        d.refineText="";
+        d.refineError=false;
+        d.refineStatus=next.summary ? `✓ ${next.summary}` : "✓ 已按建议完成精修";
+        renderPlan();
+        toast("✓ 已按你的建议完成 AI 精修");
+      }catch(e){
+        if(rev!==d.revision||draft!==d)return;
+        d.refineError=true;
+        d.refineStatus=e?.message||"精修失败，请更换模型或稍后重试";
+        renderPlan();
+      }finally{
+        isRefining=false;
+      }
+    }
+
+    const refineBox=el("section",{class:"rm-refine"+(isRefining?" is-busy":""),"aria-label":"AI 辅助修改方案与文案"},
+      el("div",{class:"rm-refine-head"},
+        el("div",{class:"rm-refine-title-group"},
+          el("strong",null,"✨ AI 辅助精修"),
+          el("span",{class:"muted"},"输入建议，智能修正分镜、画风或正文")),
+        refinePicker.el),
+      el("div",{class:"rm-refine-chips"},
+        ...REFINE_PRESETS.map(p=>el("button",{type:"button",class:"rm-refine-chip",disabled:isRefining,
+          onClick:()=>{
+            const cur=(refineInput.value||"").trim();
+            refineInput.value=cur?(cur.includes(p.prompt)?cur:`${cur}；${p.prompt}`):p.prompt;
+            d.refineText=refineInput.value;
+            refineInput.focus();
+          }},p.label))),
+      el("div",{class:"rm-refine-row"},refineInput,refineBtn),
+      d.refineStatus?el("div",{class:"rm-refine-note"+(d.refineError?" is-error":""),role:"status"},d.refineStatus):null
+    );
+
+    right.append(
+      el("div",{class:"rm-head-bar"},el("h2",null,"出图方案 · "+plan.pages.length+" 页"),undoBtn),
+      refineBox,
       ...(plan.warnings||[]).map(text=>el("p",{class:"rm-summary",role:"alert",style:{color:"var(--accent)"}},text)),
       ...(plan.summary?[el("p",{class:"rm-summary"},plan.summary)]:[]),
       edit(plan,"style","全套视觉设定",3));
@@ -106,6 +199,9 @@ export async function renderRemix(root,ctx,params={}) {
         request:d.request,strength:d.strength,count:d.count,characters:d.characters,modelRef:d.modelRef==="site:auto"?"site:vision":d.modelRef});
       if(revision!==d.revision||draft!==d)return;
       d.plan=plan;
+      d.prevPlan=null;
+      d.refineStatus="";
+      d.refineError=false;
       renderPlan();
       status.textContent=plan.warnings?.length ? "已保留可用分镜，请查看方案中的提示。" : "已完成 "+plan.pages.length+" 页方案，请检查并调整。";
       if (right.isConnected) right.scrollIntoView({block:"start"});

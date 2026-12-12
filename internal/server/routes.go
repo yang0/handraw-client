@@ -264,6 +264,7 @@ func (s *Server) routes() {
 	m.HandleFunc("DELETE /api/inspirations/{id}", s.h(s.inspirationsDelete))
 	m.HandleFunc("GET /api/inspirations/clip/ping", s.h(s.inspirationsClipPing))
 	m.HandleFunc("POST /api/remix/plan", s.h(s.planRemix))
+	m.HandleFunc("POST /api/remix/refine", s.h(s.refineRemix))
 	m.HandleFunc("POST /api/remix/take", s.h(s.takeRemix))
 	m.HandleFunc("POST /api/inspirations/clip/remix", s.h(s.clipRemix))
 	m.HandleFunc("POST /api/inspirations/clip", s.h(s.inspirationsClip))

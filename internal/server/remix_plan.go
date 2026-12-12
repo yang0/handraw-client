@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -15,6 +16,12 @@ type remixRequest struct {
 	Paths                                      []string
 	Title, Text, Request, Characters, ModelRef string
 	Count, Strength                            int
+}
+type remixRefineRequest struct {
+	Plan        visualRemixPlan `json:"plan"`
+	Instruction string          `json:"instruction"`
+	Characters  string          `json:"characters"`
+	ModelRef    string          `json:"modelRef"`
 }
 type remixPage struct {
 	Title   string `json:"title"`
@@ -115,48 +122,9 @@ func (s *Server) planRemix(w http.ResponseWriter, r *http.Request) (any, error) 
 style 仅描述全套统一的画风、配色、光线和字体排版，不写人物特征。characters 每项是一个角色的唯一名称、年龄感、脸型、发型发色、身形、服饰配色、标志物，角色之间不可混用。cast 仅列该页出现的固定角色序号（从1开始）。subject 描述具体主体、动作、场景、构图和留白，以角色名指代固定角色，不重复或改动固定外貌。copy 仅为本页图上应出现的文字，无字则留空。
 仅输出 JSON：{"summary":"逐图内容概括","style":"统一视觉","characters":[],"pages":[{"title":"页名","subject":"可执行画面描述","copy":"","cast":[]}],"title":"新笔记标题","content":"改写后的完整正文","tags":["话题"]}
 输入：%s`, len(urls), b.Count, b.Strength, rule, input)
-	route, err := resolveAIRoute("vision", b.ModelRef)
+	raw, finish, err := s.runRemixLLM(r.Context(), "vision", b.ModelRef, prompt, urls, paths, min(12000, 3200+650*b.Count), "vision_extract")
 	if err != nil {
 		return nil, err
-	}
-	parts := []any{map[string]any{"type": "text", "text": prompt}}
-	for _, u := range urls {
-		parts = append(parts, map[string]any{"type": "image_url", "image_url": map[string]string{"url": u}})
-	}
-	msgs := []providers.ChatMessage{{Role: "user", Content: parts}}
-	var raw, finish string
-	maxTokens := min(12000, 3200+650*b.Count)
-	if route.Mode == "auto" && !s.Site.LoggedIn() {
-		p, m, ok := findTextProviderFor("vision")
-		if !ok || !providerModelSupportsVision(p, m) {
-			return nil, bad("请登录或选择支持识图的模型")
-		}
-		route.Mode = "provider"
-		route.Provider = p
-		route.Model = m
-	}
-	switch route.Mode {
-	case "provider":
-		res, e := providers.ChatWithOptions(r.Context(), route.Provider, route.Model, msgs, providers.ChatOptions{JSONMode: true, MaxTokens: maxTokens})
-		if e != nil {
-			return nil, e
-		}
-		raw, finish = res.Text, res.FinishReason
-	case "harness":
-		res, e := harnesses.Chat(r.Context(), route.Harness, harnesses.ChatRequest{Messages: []harnesses.Message{{Role: "user", Content: prompt}}, Images: paths, JSONMode: true, Model: route.HarnessSubModel})
-		if e != nil {
-			return nil, e
-		}
-		raw = res.Text
-	default:
-		if !s.Site.LoggedIn() {
-			return nil, site.ErrNotLoggedIn
-		}
-		res, e := s.Site.AIChat(r.Context(), site.AIChatRequest{Capability: "vision", Messages: msgs, JSONMode: true, MaxTokens: maxTokens, FeatureScope: "vision_extract"})
-		if e != nil {
-			return nil, e
-		}
-		raw, finish = firstStr(res.Content, res.Text), res.FinishReason
 	}
 	plan, parseErr := parseRemixPlan(raw, b)
 	if finish == "length" || finish == "max_tokens" {
@@ -166,4 +134,123 @@ style 仅描述全套统一的画风、配色、光线和字体排版，不写�
 		plan.Warnings = append(plan.Warnings, "回复达到长度上限，请检查最后一页和文案是否完整。")
 	}
 	return plan, parseErr
+}
+
+// runRemixLLM routes a remix planning or refinement prompt through the configured
+// third-party provider, local agent harness, or signed-in handraw-style.com gateway.
+func (s *Server) runRemixLLM(ctx context.Context, capability, modelRef, prompt string, imageURLs, imagePaths []string, maxTokens int, featureScope string) (string, string, error) {
+	route, err := resolveAIRoute(capability, modelRef)
+	if err != nil {
+		return "", "", err
+	}
+	var msgs []providers.ChatMessage
+	if len(imageURLs) > 0 {
+		parts := []any{map[string]any{"type": "text", "text": prompt}}
+		for _, u := range imageURLs {
+			parts = append(parts, map[string]any{"type": "image_url", "image_url": map[string]string{"url": u}})
+		}
+		msgs = []providers.ChatMessage{{Role: "user", Content: parts}}
+	} else {
+		msgs = []providers.ChatMessage{{Role: "user", Content: prompt}}
+	}
+	if route.Mode == "auto" && (s.Site == nil || !s.Site.LoggedIn()) {
+		p, m, ok := findTextProviderFor(capability)
+		if !ok || (capability == "vision" && !providerModelSupportsVision(p, m)) {
+			if capability == "vision" {
+				return "", "", bad("请登录或选择支持识图的模型")
+			}
+			return "", "", bad("请登录或先在设置里配置可用的文本模型")
+		}
+		route.Mode = "provider"
+		route.Provider = p
+		route.Model = m
+	}
+	switch route.Mode {
+	case "provider":
+		res, e := providers.ChatWithOptions(ctx, route.Provider, route.Model, msgs, providers.ChatOptions{JSONMode: true, MaxTokens: maxTokens})
+		if e != nil {
+			return "", "", e
+		}
+		return res.Text, res.FinishReason, nil
+	case "harness":
+		res, e := harnesses.Chat(ctx, route.Harness, harnesses.ChatRequest{Messages: []harnesses.Message{{Role: "user", Content: prompt}}, Images: imagePaths, JSONMode: true, Model: route.HarnessSubModel})
+		if e != nil {
+			return "", "", e
+		}
+		return res.Text, "", nil
+	default:
+		if s.Site == nil || !s.Site.LoggedIn() {
+			return "", "", site.ErrNotLoggedIn
+		}
+		res, e := s.Site.AIChat(ctx, site.AIChatRequest{Capability: capability, Messages: msgs, JSONMode: true, MaxTokens: maxTokens, FeatureScope: featureScope})
+		if e != nil {
+			return "", "", e
+		}
+		return firstStr(res.Content, res.Text), res.FinishReason, nil
+	}
+}
+
+func (s *Server) refineRemix(w http.ResponseWriter, r *http.Request) (any, error) {
+	var b remixRefineRequest
+	if err := decode(r, &b); err != nil {
+		return nil, err
+	}
+	instruction := strings.TrimSpace(b.Instruction)
+	if instruction == "" {
+		return nil, bad("请输入希望 AI 修改的建议或方向")
+	}
+	if len(b.Plan.Pages) < 1 || len(b.Plan.Pages) > 12 {
+		return nil, bad("当前出图方案页数无效，请先生成方案后再修改")
+	}
+	charMode := strings.TrimSpace(b.Characters)
+	if charMode == "" {
+		charMode = "auto"
+	}
+	if charMode != "auto" && charMode != "fixed" && charMode != "off" {
+		return nil, bad("角色一致性模式无效")
+	}
+	cleanPlan := visualRemixPlan{
+		Summary:    strings.TrimSpace(b.Plan.Summary),
+		Style:      b.Plan.Style,
+		Characters: b.Plan.Characters,
+		Pages:      b.Plan.Pages,
+		Title:      b.Plan.Title,
+		Content:    b.Plan.Content,
+		Tags:       b.Plan.Tags,
+	}
+	planJSON, _ := json.Marshal(cleanPlan)
+	prompt := fmt.Sprintf(`你是图文笔记视觉与文案精修编辑。用户已经有了完整的多页出图方案与笔记文案（见下方 JSON），现在希望你根据「用户修改建议」进行针对性精修。
+
+铁律：
+1. 精准响应用户修改建议：只改用户明确指出或直接关联的部分；用户未要求改动的设计设定、角色外貌、分镜画面或段落应尽量忠实保留。
+2. 除非用户明确要求增加或删减页数，否则严格保持原有 %d 页结构与每页定位；每页 subject 控制在 120 字以内，禁止出现「如原图」「同上」「保持原样」等指代空话（即使某个字段没修改，也必须完整输出其具体内容）。
+3. style 仅描述统一画风、配色、光线与版式；characters 保留固定角色外观列表（若不固定角色则为空数组）；cast 为每页出现的角色编号数组（从1开始）；copy 为本页图内文字（不需要文字则留空 ""）。
+4. summary 用 1 句话总结本次重点修改了哪些地方。
+5. 严格只输出一个完整 JSON 对象，结构与字段类型必须与输入完全一致：
+{"summary":"本次修改要点","style":"统一视觉设定","characters":[],"pages":[{"title":"页名","subject":"可执行画面描述","copy":"","cast":[]}],"title":"新笔记标题","content":"完整正文","tags":["话题"]}
+
+当前完整方案与文案 JSON：
+%s
+
+用户修改建议：
+%s`, len(b.Plan.Pages), string(planJSON), firstNRunes(instruction, 1500))
+
+	raw, finish, err := s.runRemixLLM(r.Context(), "text", b.ModelRef, prompt, nil, nil, min(12000, 3200+650*len(b.Plan.Pages)), "")
+	if err != nil {
+		return nil, err
+	}
+	plan, parseErr := parseRemixPlan(raw, remixRequest{Count: len(b.Plan.Pages), Characters: charMode})
+	if parseErr != nil {
+		if finish == "length" || finish == "max_tokens" {
+			return nil, bad("模型回复达到长度上限，请简化修改要求或先手动缩减部分内容")
+		}
+		return nil, parseErr
+	}
+	if strings.TrimSpace(plan.Summary) == "" {
+		plan.Summary = "已按您的建议完成 AI 精修"
+	}
+	if finish == "length" || finish == "max_tokens" {
+		plan.Warnings = append(plan.Warnings, "回复达到长度上限，请检查最后一页和文案是否完整。")
+	}
+	return plan, nil
 }

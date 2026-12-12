@@ -104,3 +104,70 @@ func TestRemixRecoverableReplies(t *testing.T) {
 		}
 	}
 }
+
+func TestRemixRefineRequiresInstructionAndUpdatesPlan(t *testing.T) {
+	srv, _ := setupTestServer(t, "")
+	h := srv.Handler()
+	var seenPrompt string
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := ioReadAll(r.Body)
+		seenPrompt = string(raw)
+		refined := `{"summary":"已按要求将标题与正文改为更真诚口语的表达","style":"暖白手绘手账风，朱红点缀","characters":[],"pages":[{"title":"封面","subject":"暖白纸面上一杯刚冲好的手冲咖啡与手写笔记，留白充足","copy":"早安手记","cast":[]},{"title":"第二页","subject":"阳光洒在木质桌面上的极简静物构图","copy":"","cast":[]}],"title":"今天只做三件小事，却心情很好","content":"早上泡了杯咖啡，决定把节奏慢下来。","tags":["生活手记","咖啡时间"]}`
+		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]string{"role": "assistant", "content": refined}}}})
+	}))
+	defer mock.Close()
+
+	rrProv := doReq(t, h, srv.Token, "POST", "/api/providers", map[string]any{
+		"id": "text-refine", "name": "text", "kind": "openai", "purpose": "text",
+		"baseUrl": mock.URL + "/v1", "apiKey": "mock", "enabled": true,
+		"models": []any{map[string]any{"id": "gpt-4o-mini", "kind": "text"}},
+	})
+	if rrProv.Code != 200 {
+		t.Fatal(rrProv.Body.String())
+	}
+
+	basePlan := map[string]any{
+		"style": "暖白手绘手账风，朱红点缀",
+		"pages": []any{
+			map[string]any{"title": "封面", "subject": "桌上咖啡和笔记本", "copy": "今日计划"},
+			map[string]any{"title": "第二页", "subject": "阳光洒在木质桌面上的极简静物构图", "copy": ""},
+		},
+		"title":   "高效日程规划法",
+		"content": "首先你要列出清单，其次要严格执行。",
+		"tags":    []string{"效率"},
+	}
+
+	// Empty instruction must be rejected cleanly with 400.
+	if rrBad := doReq(t, h, srv.Token, "POST", "/api/remix/refine", map[string]any{
+		"plan": basePlan, "instruction": "   ", "modelRef": "text-refine:gpt-4o-mini",
+	}); rrBad.Code != 400 {
+		t.Fatalf("expected 400 for empty instruction, got %d %s", rrBad.Code, rrBad.Body.String())
+	}
+
+	// Valid refinement sends current plan + instruction and returns updated plan.
+	rrOK := doReq(t, h, srv.Token, "POST", "/api/remix/refine", map[string]any{
+		"plan":        basePlan,
+		"instruction": "把标题和正文改得更口语真诚，去掉说教味",
+		"characters":  "auto",
+		"modelRef":    "text-refine:gpt-4o-mini",
+	})
+	if rrOK.Code != 200 {
+		t.Fatalf("refine failed: %d %s", rrOK.Code, rrOK.Body.String())
+	}
+	if !bytes.Contains([]byte(seenPrompt), []byte("把标题和正文改得更口语真诚")) || !bytes.Contains([]byte(seenPrompt), []byte("高效日程规划法")) {
+		t.Fatalf("expected current plan & instruction in prompt, got: %s", seenPrompt)
+	}
+	var got visualRemixPlan
+	if err := json.Unmarshal(rrOK.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Title != "今天只做三件小事，却心情很好" || len(got.Pages) != 2 || got.Pages[0].Copy != "早安手记" {
+		t.Fatalf("unexpected refined plan: %+v", got)
+	}
+}
+
+func ioReadAll(r interface{ Read([]byte) (int, error) }) ([]byte, error) {
+	var buf bytes.Buffer
+	_, err := buf.ReadFrom(r)
+	return buf.Bytes(), err
+}
