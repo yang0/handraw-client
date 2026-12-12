@@ -21,47 +21,15 @@ const FOLDER_PRESET_SUGGESTIONS = ["小红书封面", "公众号配图", "电商
 const PAGE_SIZE_OPTIONS = [24, 48, 96];
 const PAGE_SIZE_STORAGE_KEY = "handraw_insp_page_size";
 const INSP_BATCH_SIZE = 24;
-const INSP_WINDOW_MAX_ITEMS = 120;
 
-function scrollInspStageTop() {
-  const sc = document.getElementById("main");
-  if (sc) sc.scrollTop = 0;
-}
-
-function buildWindowSegmentBanner({ windowStart, windowMax = INSP_WINDOW_MAX_ITEMS, total, onJump }) {
-  if (!windowStart || windowStart <= 0) return null;
-  const segFrom = windowStart + 1;
-  const segTo = Math.min(total, windowStart + windowMax);
-  return el("div", { class: "pp-segment-banner" },
-    el("span", { class: "muted" }, `当前浏览：第 ${segFrom}–${segTo} 条（共 ${total} 条）`),
-    el("div", { class: "row", style: { gap: "8px" } },
-      el("button", {
-        type: "button",
-        class: "btn btn-sm",
-        onClick: () => onJump(Math.max(0, windowStart - windowMax)),
-      }, "← 返回上一段"),
-      el("button", {
-        type: "button",
-        class: "btn btn-sm",
-        onClick: () => onJump(0),
-      }, "回到开头")
-    )
-  );
-}
-
-function buildWindowFeedFooter({
-  windowStart,
-  loadedInWindow,
+function buildInfiniteFeedFooter({
+  loadedCount,
   total,
   loadingMore,
   lastError,
-  windowMax = INSP_WINDOW_MAX_ITEMS,
   onLoadMore,
-  onJumpWindow,
 }) {
-  const absoluteEnd = Math.min(total, windowStart + loadedInWindow);
-  const hasMoreGlobal = absoluteEnd < total;
-  const hitWindowCap = loadedInWindow >= windowMax && hasMoreGlobal;
+  const hasMoreGlobal = loadedCount < total;
 
   if (loadingMore) {
     return el("div", { class: "pp-feed-status" },
@@ -77,29 +45,9 @@ function buildWindowFeedFooter({
     );
   }
 
-  if (hitWindowCap) {
-    const nextFrom = absoluteEnd + 1;
-    const nextTo = Math.min(total, absoluteEnd + windowMax);
-    return el("div", { class: "pp-feed-segment-bar" },
-      windowStart > 0
-        ? el("button", {
-            type: "button",
-            class: "btn btn-sm",
-            onClick: () => onJumpWindow(Math.max(0, windowStart - windowMax)),
-          }, "← 上一段")
-        : null,
-      el("span", { class: "muted", style: { fontSize: "12px" } }, `为保持流畅低内存，本段已展示 ${loadedInWindow} 条`),
-      el("button", {
-        type: "button",
-        class: "btn btn-sm btn-primary",
-        onClick: () => onJumpWindow(absoluteEnd),
-      }, `继续下一段（第 ${nextFrom}–${nextTo} 条）→`)
-    );
-  }
-
   if (hasMoreGlobal) {
     return el("div", { class: "pp-feed-status" },
-      el("span", { class: "muted" }, `已加载 ${absoluteEnd} / ${total} 条`),
+      el("span", { class: "muted" }, `已加载 ${loadedCount} / ${total} 条`),
       el("button", {
         type: "button",
         class: "btn-link",
@@ -110,14 +58,6 @@ function buildWindowFeedFooter({
   }
 
   return el("div", { class: "pp-feed-end" },
-    windowStart > 0
-      ? el("button", {
-          type: "button",
-          class: "btn-link",
-          style: { fontSize: "12px", marginRight: "10px" },
-          onClick: () => onJumpWindow(0),
-        }, "回到开头")
-      : null,
     el("span", null, `— 已浏览全部 ${total} 条 —`)
   );
 }
@@ -3113,11 +3053,8 @@ async function renderVaultTab(stage, ctx, onMeta, initialRes = null) {
     vaultObserver?.disconnect();
     vaultObserver = null;
     currentItems = Array.isArray(items) ? items : [];
-    if (viewState.vaultWindowStart >= currentItems.length && currentItems.length > 0) {
-      viewState.vaultWindowStart = Math.max(0, Math.floor((currentItems.length - 1) / INSP_WINDOW_MAX_ITEMS) * INSP_WINDOW_MAX_ITEMS);
-    }
-    if (viewState.vaultWindowStart < 0) viewState.vaultWindowStart = 0;
-    const firstBatch = currentItems.slice(viewState.vaultWindowStart, viewState.vaultWindowStart + INSP_BATCH_SIZE);
+    viewState.vaultWindowStart = 0;
+    const firstBatch = currentItems.slice(0, INSP_BATCH_SIZE);
     currentPageItems = [...firstBatch];
     vaultLoadedInWindow = firstBatch.length;
     cardRefs.clear();
@@ -3473,35 +3410,25 @@ async function renderVaultTab(stage, ctx, onMeta, initialRes = null) {
       return cardEl;
     };
 
-    const jumpVaultWindow = (nextStart) => {
-      viewState.vaultWindowStart = Math.max(0, nextStart);
-      scrollInspStageTop();
-      renderVaultGrid(currentItems);
-    };
-
     const renderVaultFooter = () => {
       if (!vaultFooterEl) return;
       clear(vaultFooterEl);
-      vaultFooterEl.appendChild(buildWindowFeedFooter({
-        windowStart: viewState.vaultWindowStart,
-        loadedInWindow: vaultLoadedInWindow,
+      vaultFooterEl.appendChild(buildInfiniteFeedFooter({
+        loadedCount: vaultLoadedInWindow,
         total: currentItems.length,
         loadingMore: false,
         lastError: "",
         onLoadMore: loadNextVaultBatch,
-        onJumpWindow: jumpVaultWindow,
       }));
     };
 
     const loadNextVaultBatch = () => {
       if (!vaultGridEl || !gridWrap.isConnected) return;
-      const absoluteEnd = viewState.vaultWindowStart + vaultLoadedInWindow;
-      if (absoluteEnd >= currentItems.length || vaultLoadedInWindow >= INSP_WINDOW_MAX_ITEMS) {
+      if (vaultLoadedInWindow >= currentItems.length) {
         renderVaultFooter();
         return;
       }
-      const nextCount = Math.min(INSP_BATCH_SIZE, INSP_WINDOW_MAX_ITEMS - vaultLoadedInWindow);
-      const nextItems = currentItems.slice(absoluteEnd, absoluteEnd + nextCount);
+      const nextItems = currentItems.slice(vaultLoadedInWindow, vaultLoadedInWindow + INSP_BATCH_SIZE);
       if (!nextItems.length) {
         renderVaultFooter();
         return;
@@ -3512,13 +3439,6 @@ async function renderVaultTab(stage, ctx, onMeta, initialRes = null) {
       renderVaultFooter();
       syncBatchUI();
     };
-
-    const segBanner = buildWindowSegmentBanner({
-      windowStart: viewState.vaultWindowStart,
-      total: currentItems.length,
-      onJump: jumpVaultWindow,
-    });
-    if (segBanner) gridWrap.appendChild(segBanner);
 
     vaultGridEl = masonry({ class: "insp-grid" + (inBatch ? " is-batch-mode" : "") }, firstBatch.map(buildVaultCardEl));
     vaultSentinelEl = el("div", { class: "pp-feed-sentinel", "aria-hidden": "true" });
@@ -3755,7 +3675,7 @@ async function renderPlazaTab(stage, ctx) {
 
     const [scope, sort] = String(viewState.plazaFilter || "all:latest").split(":");
     const limit = INSP_BATCH_SIZE;
-    const offset = Math.max(0, Number(viewState.plazaWindowStart) || 0);
+    const offset = 0;
     const qs = new URLSearchParams({ limit: String(limit), offset: String(offset), sort: sort || "latest" });
     if (viewState.plazaQ) qs.set("q", viewState.plazaQ);
     if (scope && scope !== "all") qs.set("pricing", scope);
@@ -3906,31 +3826,22 @@ async function renderPlazaTab(stage, ctx) {
         );
     };
 
-    const jumpPlazaWindow = (nextStart) => {
-      viewState.plazaWindowStart = Math.max(0, nextStart);
-      scrollInspStageTop();
-      loadPlaza();
-    };
-
     const renderPlazaFooter = () => {
       if (!plazaFooterEl) return;
       clear(plazaFooterEl);
-      plazaFooterEl.appendChild(buildWindowFeedFooter({
-        windowStart: viewState.plazaWindowStart,
-        loadedInWindow: plazaLoadedInWindow,
+      plazaFooterEl.appendChild(buildInfiniteFeedFooter({
+        loadedCount: plazaLoadedInWindow,
         total: plazaTotal,
         loadingMore: plazaLoadingMore,
         lastError: plazaLastError,
         onLoadMore: loadNextPlazaBatch,
-        onJumpWindow: jumpPlazaWindow,
       }));
     };
 
     let activePlazaPayload = null;
     const loadNextPlazaBatch = async () => {
       if (plazaLoadingMore || !plazaGridEl || !gridWrap.isConnected) return;
-      const absoluteEnd = viewState.plazaWindowStart + plazaLoadedInWindow;
-      if (absoluteEnd >= plazaTotal || plazaLoadedInWindow >= INSP_WINDOW_MAX_ITEMS) {
+      if (plazaLoadedInWindow >= plazaTotal) {
         renderPlazaFooter();
         return;
       }
@@ -3938,8 +3849,7 @@ async function renderPlazaTab(stage, ctx) {
       plazaLastError = "";
       renderPlazaFooter();
 
-      const nextLimit = Math.min(INSP_BATCH_SIZE, INSP_WINDOW_MAX_ITEMS - plazaLoadedInWindow);
-      const nextQs = new URLSearchParams({ limit: String(nextLimit), offset: String(absoluteEnd), sort: sort || "latest" });
+      const nextQs = new URLSearchParams({ limit: String(INSP_BATCH_SIZE), offset: String(plazaLoadedInWindow), sort: sort || "latest" });
       if (viewState.plazaQ) nextQs.set("q", viewState.plazaQ);
       if (scope && scope !== "all") nextQs.set("pricing", scope);
 
@@ -3953,7 +3863,7 @@ async function renderPlazaTab(stage, ctx) {
           plazaGridEl.append(...nextItems.map((it) => buildPlazaCardEl(it, nextSiteBase, () => activePlazaPayload)));
           plazaLoadedInWindow += nextItems.length;
         } else {
-          plazaTotal = viewState.plazaWindowStart + plazaLoadedInWindow;
+          plazaTotal = plazaLoadedInWindow;
         }
       } catch (e) {
         if (reqSeq !== plazaLoadSeq || !gridWrap.isConnected) return;
@@ -3975,10 +3885,6 @@ async function renderPlazaTab(stage, ctx) {
       plazaObserver = null;
       clear(gridWrap);
 
-      if (!items.length && viewState.plazaWindowStart > 0 && plazaTotal > 0) {
-        viewState.plazaWindowStart = 0;
-        return loadPlaza();
-      }
       if (!items.length) {
         gridWrap.appendChild(el("div", { class: "card col insp-empty" },
           el("h3", { style: { margin: 0 } }, "广场正在等待第一批灵感分享者！"),
@@ -3991,13 +3897,6 @@ async function renderPlazaTab(stage, ctx) {
         ));
         return;
       }
-
-      const segBanner = buildWindowSegmentBanner({
-        windowStart: viewState.plazaWindowStart,
-        total: plazaTotal,
-        onJump: jumpPlazaWindow,
-      });
-      if (segBanner) gridWrap.appendChild(segBanner);
 
       plazaGridEl = masonry({ class: "insp-grid" }, items.map((it) => buildPlazaCardEl(it, siteBase, () => activePlazaPayload)));
       plazaLoadedInWindow = items.length;
