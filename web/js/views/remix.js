@@ -55,7 +55,9 @@ export async function renderRemix(root,ctx,params={}) {
       return;
     }
     const cast=plan.characters ||= [];
-    right.append(el("h2",null,"出图方案"),el("p",{class:"rm-summary"},plan.summary),
+    right.append(el("h2",null,"出图方案 · "+plan.pages.length+" 页"),
+      ...(plan.warnings||[]).map(text=>el("p",{class:"rm-summary",role:"alert",style:{color:"var(--accent)"}},text)),
+      ...(plan.summary?[el("p",{class:"rm-summary"},plan.summary)]:[]),
       edit(plan,"style","全套视觉设定",3));
     function renderCast(){
       const box=el("section",{class:"rm-cast"});
@@ -105,7 +107,7 @@ export async function renderRemix(root,ctx,params={}) {
       if(revision!==d.revision||draft!==d)return;
       d.plan=plan;
       renderPlan();
-      status.textContent="已完成 "+plan.pages.length+" 页方案，请检查并调整。";
+      status.textContent=plan.warnings?.length ? "已保留可用分镜，请查看方案中的提示。" : "已完成 "+plan.pages.length+" 页方案，请检查并调整。";
       if (right.isConnected) right.scrollIntoView({block:"start"});
     }catch(e){status.textContent=e.message||"识图失败，请更换模型重试";}finally{left.disabled=false;}
   }
@@ -161,7 +163,7 @@ export async function renderRemix(root,ctx,params={}) {
     el("div",{class:"rm-options"},choice(d,"characters","角色一致性",[["auto","自动判断"],["fixed","固定角色"],["off","不固定"]],invalidate),pageCount),
     el("div",{class:"rm-line"},"相似度",slider,amount),el("div",{class:"rm-line"},"识图模型",picker.el),
     el("small",{class:"muted"},"读图时会将所选图片与笔记内容发给所选模型。此步骤不会生成图片。"),analyze,status);
-  page.append(el("div",{class:"rm-line"},el("h1",null,"灵感复刻"),button("清空并重新开始",()=>ctx.go("remix",{note:{}}))),
+  page.append(el("div",{class:"rm-line"},button("← 返回生图",()=>ctx.go("create")),el("h1",null,"灵感复刻"),button("清空并重新开始",()=>ctx.go("remix",{note:{}}))),
     el("div",{class:"rm-columns"},left,right));
   renderImages();renderPlan();
 }

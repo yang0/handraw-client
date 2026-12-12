@@ -722,6 +722,7 @@ export async function renderCreate(root, ctx, params = {}) {
     ),
     el("div", { class: "row sc-head-actions" },
       headerRecipeGroup,
+      el("button", { type:"button", class:"btn btn-sm btn-accent-soft", onClick:()=>ctx.go("create",{prepareRemix:true}) }, "✦ 灵感复刻"),
       rollDiceBtn,
       el("button", { type: "button", class: "btn btn-sm", onClick: () => ctx.go("atlas") }, "📖 逛画廊")
     )

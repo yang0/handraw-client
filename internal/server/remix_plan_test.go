@@ -81,3 +81,26 @@ func TestTextOnlyRemixRejectsAttachedImages(t *testing.T) {
 		}
 	}
 }
+
+func TestRemixRecoverableReplies(t *testing.T) {
+	req := remixRequest{Count: 2, Characters: "auto"}
+	plan, err := parseRemixPlan(`{"result":{"summary":["one","two"],"style":{"color":"blue"},"characters":[{"name":"Mia","hair":"black"}],"items":[{"prompt":"walking","cast":["Mia"]},{"description":"cafe","cast":["1"]}],"title":"day","body":"A story","tags":"#walk #city"}}`, req)
+	if err != nil || len(plan.Warnings) != 0 || len(plan.Pages) != 2 || plan.Pages[0].Cast[0] != 1 || plan.Pages[1].Cast[0] != 1 || len(plan.Tags) != 2 || plan.Content != "A story" {
+		t.Fatalf("%+v %v", plan, err)
+	}
+	for _, raw := range []string{
+		`{"style":"blue","pages":[{"subject":"sky"}]}`,
+		`{"style":"blue","pages":[{"subject":"sky"},{"subject":"cut`,
+		`{"style":"blue","pages":[{"subject":"sky"}],"content":"cut`,
+	} {
+		draft, err := parseRemixPlan(raw, req)
+		if err != nil || len(draft.Warnings) < 2 || len(draft.Pages) != 1 || draft.Pages[0].Subject != "sky" || draft.Content != "" {
+			t.Fatalf("%+v %v", draft, err)
+		}
+	}
+	for _, raw := range []string{"", "not JSON", `{"pages":[]}`, `{"pages":[{"title":"no subject"}]}`} {
+		if _, err := parseRemixPlan(raw, req); err == nil {
+			t.Fatal("unusable reply accepted")
+		}
+	}
+}
