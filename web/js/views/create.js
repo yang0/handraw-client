@@ -1480,6 +1480,8 @@ export async function renderCreate(root, ctx, params = {}) {
     clear(remixBar);
     autoSharePill.el.classList.toggle("hidden", Boolean(state.remix || currentTurn()?.privateRemix));
     const active = state.remix && !state.directPrompt && state.composerMode !== "image";
+    const showPicker = active && state.remix.images?.length && !state.remix.collapsed;
+    refsStrip.style.display = showPicker && state.refs.every(p=>state.remix.images.includes(p)) && !state.galleryRefs?.length ? "none" : "";
     remixBar.style.display = pendingLink || active || (state.refs.length && !state.directPrompt && state.composerMode !== "image") ? "flex" : "none";
     if (pendingLink) {
       remixBar.append(el("span", null, "打开笔记后，点击页面上的「灵感复刻」"),
@@ -1500,13 +1502,54 @@ export async function renderCreate(root, ctx, params = {}) {
             style:{resize:"vertical",minHeight:"60px",maxHeight:"160px"},
             onInput:e=>{ source.text=e.target.value; }},source.text||""));
       }
-      if (source.blocked || !state.refs.length) fields.append(el("span",{class:"muted"},
-        "部分配图无法直接读取，可粘贴截图或拖入图片。也可只按文案创作。"));
+      const originals = source.images || [];
+      const missing = source.total > originals.length;
+      if (originals.length) {
+        fields.append(el("span",{class:"muted"},
+          "已导入 "+originals.length+(missing ? " / "+source.total : "")+" 张 · 已选 "+state.refs.length+" / "+MAX_REF_IMAGES+" 张参考图 · 规划时使用前 4 张"));
+      }
+      if (originals.length && !source.collapsed) {
+        const strip = el("div",{style:{display:"flex",gap:"6px",overflowX:"auto",minWidth:"0",padding:"2px"}});
+        originals.forEach((path,i)=>{
+          const selected = state.refs.includes(path);
+          strip.append(el("button",{type:"button","aria-pressed":String(selected),
+            "aria-label":"原图 "+(i+1), title:selected?"取消选择":"选作参考图",
+            style:{flex:"0 0 54px",padding:"2px",borderRadius:"7px",background:"var(--surface)",
+              border:selected?"2px solid var(--accent)":"1px solid var(--line)",cursor:"pointer"},
+            onClick:()=>{
+              if (selected) state.refs=state.refs.filter(p=>p!==path);
+              else if (state.refs.length>=MAX_REF_IMAGES) return toast("请先取消一张，再选择其他配图");
+              else state.refs.push(path);
+              const offset=strip.scrollLeft;
+              renderRefs();
+              remixBar.querySelector("[data-remix-strip]").scrollLeft=offset;
+              session.persist();
+            }},el("img",{src:localImg(path,160),loading:"lazy",alt:"",style:{display:"block",width:"48px",height:"54px",objectFit:"contain"}}),
+            (selected?"✓ ":"")+(i+1)));
+        });
+        strip.dataset.remixStrip="1";
+        fields.style.gridTemplateColumns="minmax(0,1fr)";
+        fields.append(strip);
+      }
+      const hint = source.truncated ? "已达到本次导入容量，请手动补图。" :
+        source.blocked ? "部分图片被浏览器限制读取，请粘贴截图或拖入补图。" :
+        missing ? "请在原笔记手动翻看剩余配图，再点「灵感复刻」。" :
+        !originals.length && !state.refs.length ? "未读取到配图，请粘贴截图或拖入补图。" : "";
+      if (hint) fields.append(el("span",{class:"muted"},hint));
       remixBar.append(el("strong", null, "灵感复刻"), range, value,
         el("button",{type:"button",class:"btn",onClick:()=>setStudioEngineMode(state.xhsSuite?"skill":"xhs")},
           state.xhsSuite?"改为单图":"改为套图"),
-        el("button",{type:"button",class:"btn",onClick:()=>{state.remix=null;syncRemix();}}, "退出复刻"),
-        fields,
+        el("button",{type:"button",class:"btn",onClick:()=>{state.remix=null;renderRefs();}}, "退出复刻"),
+        el("button",{type:"button",class:"btn",onClick:()=>{source.collapsed=!source.collapsed;syncRemix();}},
+          source.collapsed?"展开原笔记":"收起原笔记"));
+      if (state.xhsSuite) {
+        const pages=el("select",{"aria-label":"复刻页数",class:"input",style:{width:"84px"},
+          onChange:e=>{state.xhsPageCount=Number(e.target.value);syncComposerState();refreshQuote();}},
+          ...Array.from({length:11},(_,i)=>el("option",{value:i+2},(i+2)+" 页")));
+        pages.value=String(state.xhsPageCount);
+        remixBar.append(pages);
+      }
+      if (!source.collapsed) remixBar.append(fields,
         el("span",{class:"muted"},"将生成配图并改写标题、正文和话题 · 提交后发送至所选模型，不自动分享"));
     } else if (state.refs.length) {
       remixBar.append(el("button",{type:"button",class:"btn",onClick:()=>{
@@ -4334,6 +4377,7 @@ export async function renderCreate(root, ctx, params = {}) {
         xhsPostId: "",
       };
 
+      if (remix) remix.collapsed = true;
       const isMultiPlan = plannedItems.length > 1;
       const shouldPauseForReview = isMultiPlan && (Boolean(remix) || Boolean(state.xhsSuite) || !settings.autoGenerateMultiPlan);
 

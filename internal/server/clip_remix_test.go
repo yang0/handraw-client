@@ -33,7 +33,7 @@ func TestClipRemix(t *testing.T) {
 	if send("wrong", []string{src}).Code != 403 {
 		t.Fatal("missing auth")
 	}
-	for _, imgs := range [][]string{{src, "https://example.org/img"}, {src, src, src, src, src, src, src}} {
+	for _, imgs := range [][]string{{src, "https://example.org/img"}, make([]string, 37)} {
 		if rr := send(token, imgs); rr.Code != 400 {
 			t.Fatalf("bad input: %d %s", rr.Code, rr.Body.String())
 		}
@@ -71,6 +71,20 @@ func TestClipRemix(t *testing.T) {
 	}
 	if !bytes.Contains(take(), []byte(`"note":null`)) {
 		t.Fatal("duplicate handoff")
+	}
+	var many []string
+	for i := 0; i < 10; i++ {
+		buf.Reset()
+		if err := jpeg.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 30+i, 16)), nil); err != nil {
+			t.Fatal(err)
+		}
+		many = append(many, "data:image/jpeg;base64,"+base64.StdEncoding.EncodeToString(buf.Bytes()))
+	}
+	if rr := send(token, many); rr.Code != 200 {
+		t.Fatal(rr.Body.String())
+	}
+	if json.Unmarshal(take(), &result) != nil || len(result.Note.Refs) != 10 {
+		t.Fatal("lost carousel images")
 	}
 	if send(token, nil).Code != 200 {
 		t.Fatal("text-only fallback")

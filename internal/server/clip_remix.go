@@ -30,10 +30,11 @@ func (s *Server) takeRemix(w http.ResponseWriter, r *http.Request) (any, error) 
 // Local-only import. Never fetch a URL, organize with AI or enqueue auto-share.
 func (s *Server) clipRemix(w http.ResponseWriter, r *http.Request) (any, error) {
 	var b struct {
-		Images                      []string
-		Title, Text, Theme          string
-		Strength                    int
-		Suite, CollectOnly, Blocked bool
+		Images             []string
+		Title, Text, Theme string
+		Strength           int
+		Blocked, Truncated bool
+		Total              int
 	}
 	if err := decode(r, &b); err != nil {
 		return nil, err
@@ -41,8 +42,8 @@ func (s *Server) clipRemix(w http.ResponseWriter, r *http.Request) (any, error) 
 	if b.Strength == 0 {
 		b.Strength = 65
 	}
-	if len(b.Images) > 6 || (len(b.Images) == 0 && strings.TrimSpace(b.Title+b.Text) == "") || b.Strength < 20 || b.Strength > 95 {
-		return nil, bad("需要笔记内容或配图，最多 6 张，相似度 20–95")
+	if len(b.Images) > 36 || (len(b.Images) == 0 && strings.TrimSpace(b.Title+b.Text) == "") || b.Strength < 20 || b.Strength > 95 {
+		return nil, bad("需要笔记内容或配图，最多 36 张，相似度 20–95")
 	}
 	dir := filepath.Join(appdir.Cache(), "note-remix")
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -97,7 +98,7 @@ func (s *Server) clipRemix(w http.ResponseWriter, r *http.Request) (any, error) 
 	text := firstNRunes(b.Text, 3000)
 	committed = true
 	s.remix.Lock()
-	s.remix.note = map[string]any{"refs": paths, "strength": b.Strength, "title": title, "text": text, "blocked": b.Blocked}
+	s.remix.note = map[string]any{"refs": paths, "strength": b.Strength, "title": title, "text": text, "blocked": b.Blocked, "total": max(b.Total, len(paths)), "truncated": b.Truncated}
 	s.remix.Unlock()
 	s.Host.ShowMain()
 	s.Emit("xhs_remix", map[string]bool{"ready": true})

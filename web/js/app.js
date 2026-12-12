@@ -1352,10 +1352,10 @@ async function start() {
   async function takeRemix() {
     const result = await api("POST", "/api/remix/take", {}).catch(() => null);
     if (!result?.note) return;
-    const { refs, strength, text, title, blocked } = result.note;
+    const { refs, strength, text, title, blocked, total, truncated } = result.note;
     const images = refs || [];
-    await go("create", { refs:images, theme:"围绕原主题重新创作", directPrompt:false,
-      remix:{strength,text,title,blocked}, xhsSuite:images.length>1, xhsPageCount:images.length });
+    await go("create", { refs:images.slice(0,6), theme:"围绕原主题重新创作", directPrompt:false,
+      remix:{strength,text,title,blocked,total,truncated,images}, xhsSuite:images.length>1, xhsPageCount:images.length });
   }
   onEvent((msg) => {
     if (msg.type === "xhs_remix" && window.__handrawBooted) {
