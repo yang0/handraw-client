@@ -38,13 +38,39 @@ type hmarkWorkspaceConfig struct {
 	RecentProjects  []hmarkProjectRef `json:"recentProjects"`
 }
 
+type hmarkFlexibleText string
+
+func (t *hmarkFlexibleText) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		*t = ""
+		return nil
+	}
+	var s string
+	if json.Unmarshal(data, &s) == nil {
+		*t = hmarkFlexibleText(s)
+		return nil
+	}
+	var obj struct {
+		Text  string `json:"text"`
+		Label string `json:"label"`
+		Title string `json:"title"`
+	}
+	if err := json.Unmarshal(data, &obj); err != nil {
+		return err
+	}
+	*t = hmarkFlexibleText(firstStr(obj.Text, obj.Label, obj.Title))
+	return nil
+}
+
 type hmarkAnnotation struct {
-	ID    string `json:"id"`
-	Type  string `json:"type"`
-	Text  string `json:"text"`
-	Label string `json:"label"`
-	Title string `json:"title"`
-	Step  int    `json:"step"`
+	ID     string            `json:"id"`
+	Type   string            `json:"type"`
+	Text   string            `json:"text"`
+	Label  hmarkFlexibleText `json:"label"`
+	Title  string            `json:"title"`
+	Step   int               `json:"step"`
+	Number int               `json:"number"`
 }
 
 type hmarkDoc struct {
@@ -88,6 +114,13 @@ type hmarkTableColumn struct {
 type hmarkTableCell struct {
 	Text string `json:"text"`
 	URL  string `json:"url"`
+	Tag  *struct {
+		Label string `json:"label"`
+	} `json:"tag"`
+	Links []struct {
+		Title string `json:"title"`
+		URL   string `json:"url"`
+	} `json:"links"`
 }
 
 type hmarkTable struct {
@@ -351,13 +384,17 @@ func hmarkExtractCalloutTexts(it hmarkItem) []string {
 	seen := map[string]bool{}
 	var out []string
 	for _, ann := range it.Doc.Annotations {
-		txt := strings.TrimSpace(firstStr(ann.Text, ann.Label, ann.Title))
+		txt := strings.TrimSpace(firstStr(ann.Text, string(ann.Label), ann.Title))
 		if txt == "" {
 			continue
 		}
 		txt = strings.Join(strings.Fields(txt), " ")
-		if ann.Step > 0 {
-			txt = fmt.Sprintf("[步骤%d] %s", ann.Step, txt)
+		stepNo := ann.Step
+		if stepNo <= 0 {
+			stepNo = ann.Number
+		}
+		if stepNo > 0 {
+			txt = fmt.Sprintf("[步骤%d] %s", stepNo, txt)
 		}
 		if seen[txt] {
 			continue
@@ -693,9 +730,19 @@ func (s *Server) articleVaultHmarkRecent(w http.ResponseWriter, r *http.Request)
 	if list == nil {
 		list = []hmarkProjectRef{}
 	}
+	clipboardDir := ""
+	clipboardName := ""
+	if clipTxt := strings.TrimSpace(readOSClipboardTextQuick()); clipTxt != "" && !strings.Contains(clipTxt, "\n") {
+		if m, dir, _, err := loadHmarkManifest(clipTxt); err == nil {
+			clipboardDir = dir
+			clipboardName = firstStr(strings.TrimSpace(m.Name), filepath.Base(dir))
+		}
+	}
 	return map[string]any{
 		"ok":              true,
 		"activeProjectId": activeID,
+		"clipboardDir":    clipboardDir,
+		"clipboardName":   clipboardName,
 		"hasMarkExe":      findHmarkBinary() != "",
 		"projects":        list,
 	}, nil

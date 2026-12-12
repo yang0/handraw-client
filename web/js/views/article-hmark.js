@@ -1,4 +1,13 @@
-import { api, clear, closeModal, el, showModal, showStackedModal, toast } from "../api.js";
+import { api, clear, closeModal, el, getToken, showModal, showStackedModal, toast } from "../api.js";
+
+function withAuthToken(rawUrl) {
+  const url = String(rawUrl || "").trim();
+  if (!url || url.startsWith("data:") || url.startsWith("blob:")) return url;
+  if (/[?&]t=/.test(url)) return url;
+  const tok = getToken();
+  if (!tok) return url;
+  return url + (url.includes("?") ? "&" : "?") + "t=" + encodeURIComponent(tok);
+}
 
 const RE_LIKELY_PATH = /^(?:["']?(?:[a-zA-Z]:[\\/]|\/(?:Users|home|tmp|var|mnt|Volumes|opt)\/)|file:\/\/\/)/;
 
@@ -23,7 +32,7 @@ export async function inspectHmarkProjectQuick(rawPath) {
 
 function openHmarkPreviewLightbox(item, variant) {
   const src = variant === "raw" ? (item.rawPreviewUrl || item.previewUrl) : item.previewUrl;
-  const bust = `${src}${src.includes("?") ? "&" : "?"}_t=${Date.now()}`;
+  const bust = withAuthToken(`${src}${src.includes("?") ? "&" : "?"}_t=${Date.now()}`);
   const callouts = Array.isArray(item.calloutTexts) ? item.calloutTexts : [];
   const body = el("div", { class: "col", style: { gap: "10px" } },
     el("div", { class: "ic-hmark-zoom-frame" },
@@ -54,6 +63,7 @@ export function openHmarkImportModal({ initialPath = "", notePath = "", defaultM
   let insertMode = defaultMode === "vault" ? "vault" : "insert";
   let includeCaptions = false;
   let loading = false;
+  let loadError = "";
   let backgroundRendering = false;
   let importing = false;
   let dragItemId = "";
@@ -97,13 +107,21 @@ export function openHmarkImportModal({ initialPath = "", notePath = "", defaultM
     class: "btn btn-sm",
     title: "从剪贴板读取项目地址",
     onClick: async () => {
+      let txt = "";
       try {
-        const txt = await navigator.clipboard?.readText?.();
-        if (!txt || !txt.trim()) return toast("剪贴板里没有文本路径");
-        pathInput.value = txt.trim();
-        await loadProject(txt.trim(), true);
-      } catch {
-        toast("请直接在输入框内按 Ctrl+V 粘贴路径");
+        txt = String((await navigator.clipboard?.readText?.()) || "").trim();
+      } catch {}
+      if (!txt) {
+        try {
+          const r = await api("GET", "/api/article/vault/hmark-recent");
+          txt = String(r?.clipboardDir || "").trim();
+        } catch {}
+      }
+      if (txt) {
+        pathInput.value = txt;
+        await loadProject(txt, true);
+      } else {
+        toast("未检测到剪贴板里的手绘图注地址，请按 Ctrl+V 粘贴");
         pathInput.focus();
       }
     },
@@ -115,12 +133,23 @@ export function openHmarkImportModal({ initialPath = "", notePath = "", defaultM
       void loadProject(pathInput.value, true);
     }
   });
+  let pathInputTimer = 0;
   pathInput.addEventListener("paste", () => {
     setTimeout(() => {
       if (looksLikeLocalProjectPath(pathInput.value)) {
         void loadProject(pathInput.value, true);
       }
-    }, 10);
+    }, 15);
+  });
+  pathInput.addEventListener("input", () => {
+    clearTimeout(pathInputTimer);
+    if (!looksLikeLocalProjectPath(pathInput.value)) return;
+    pathInputTimer = setTimeout(() => {
+      const cur = pathInput.value.trim();
+      if (cur && (!summary?.dir || summary.dir.toLowerCase() !== cur.toLowerCase())) {
+        void loadProject(cur, true);
+      }
+    }, 260);
   });
 
   const recentBar = el("div", { class: "ic-hmark-recent-bar hidden" });
@@ -311,6 +340,10 @@ export function openHmarkImportModal({ initialPath = "", notePath = "", defaultM
       gridHost.appendChild(el("div", { class: "ic-hmark-empty" }, "正在读取手绘图注项目…"));
       return;
     }
+    if (loadError) {
+      gridHost.appendChild(el("div", { class: "ic-hmark-empty", style: { color: "var(--err)" } }, `读取失败：${loadError}`));
+      return;
+    }
     if (!summary) {
       gridHost.appendChild(el("div", { class: "ic-hmark-empty" },
         "请在上方粘贴「手绘图注（handraw-mark）」项目地址，或点击最近项目一键载入。"
@@ -325,7 +358,9 @@ export function openHmarkImportModal({ initialPath = "", notePath = "", defaultM
     const grid = el("div", { class: "ic-hmark-grid" });
     orderedItems.forEach((it, idx) => {
       const checked = selectedIds.has(it.id);
-      const src = variant === "raw" ? (it.rawPreviewUrl || it.previewUrl) : it.previewUrl;
+      const rawUrl = variant === "raw" ? (it.rawPreviewUrl || it.previewUrl) : it.previewUrl;
+      const src = withAuthToken(rawUrl);
+      const fallbackRawSrc = withAuthToken(it.rawPreviewUrl || "");
       const card = el("div", {
         class: "ic-hmark-card" + (checked ? " is-selected" : ""),
         draggable: "true",
@@ -374,8 +409,15 @@ export function openHmarkImportModal({ initialPath = "", notePath = "", defaultM
         ? "GIF"
         : (it.annotationCount > 0 ? `标注×${it.annotationCount}` : (it.hasEdits ? "已修饰" : "原图"));
 
+      const imgEl = el("img", { src, alt: it.title || "" });
+      imgEl.addEventListener("error", () => {
+        if (variant === "rendered" && fallbackRawSrc && imgEl.dataset.fallbackTried !== "1") {
+          imgEl.dataset.fallbackTried = "1";
+          imgEl.src = fallbackRawSrc;
+        }
+      });
       const thumb = el("div", { class: "ic-hmark-thumb" },
-        el("img", { src, alt: it.title || "", loading: "lazy" }),
+        imgEl,
         el("span", { class: "ic-hmark-check" }, checked ? "✓" : ""),
         el("span", { class: "ic-hmark-num" }, String(idx + 1).padStart(2, "0")),
         el("button", {
@@ -430,6 +472,7 @@ export function openHmarkImportModal({ initialPath = "", notePath = "", defaultM
     if (!clean) return;
     const myGen = ++renderGen;
     loading = true;
+    loadError = "";
     backgroundRendering = false;
     renderToolbar();
     renderGrid();
@@ -486,11 +529,15 @@ export function openHmarkImportModal({ initialPath = "", notePath = "", defaultM
     } catch (err) {
       if (myGen !== renderGen) return;
       loading = false;
+      loadError = err?.message || "读取手绘图注项目失败";
       backgroundRendering = false;
+      summary = null;
+      orderedItems = [];
+      selectedIds.clear();
       renderToolbar();
       renderGrid();
       syncFooter();
-      toast(err?.message || "读取手绘图注项目失败");
+      toast(loadError);
     }
   }
 
@@ -539,13 +586,20 @@ export function openHmarkImportModal({ initialPath = "", notePath = "", defaultM
   renderGrid();
   syncFooter();
 
-  // Fetch recent handraw-mark projects immediately and auto-load either initialPath or active project.
+  // Fetch recent handraw-mark projects + check OS clipboard for a copied project path.
   api("GET", "/api/article/vault/hmark-recent").then((res) => {
     recentProjects = Array.isArray(res?.projects) ? res.projects : [];
     activeRecentId = String(res?.activeProjectId || "");
     renderRecentBar();
-    if (String(initialPath || "").trim()) {
-      void loadProject(initialPath, true);
+    const explicit = String(initialPath || "").trim();
+    const clipDir = String(res?.clipboardDir || "").trim();
+    if (explicit) {
+      pathInput.value = explicit;
+      void loadProject(explicit, true);
+    } else if (clipDir) {
+      pathInput.value = clipDir;
+      void loadProject(clipDir, true);
+      toast(`已自动读取剪贴板中的项目「${res.clipboardName || "手绘图注"}」`);
     } else if (recentProjects.length > 0 && !pathInput.value.trim()) {
       pathInput.value = recentProjects[0].dir;
       void loadProject(recentProjects[0].dir, true);

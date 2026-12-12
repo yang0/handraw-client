@@ -99,7 +99,15 @@ func setupTempHmarkProject(t *testing.T) (projDir, cfgDir string) {
 				"doc": map[string]any{
 					"canvas": map[string]any{"width": 24, "height": 24, "frame": "paper"},
 					"annotations": []any{
-						map[string]any{"id": "a1", "type": "callout", "text": "点这里输入密码", "step": 1},
+						map[string]any{
+							"id":     "a1",
+							"type":   "note",
+							"number": 1,
+							"label": map[string]any{
+								"text":       "点这里输入密码",
+								"fontFamily": "marker",
+							},
+						},
 					},
 				},
 			},

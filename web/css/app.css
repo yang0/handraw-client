@@ -13828,6 +13828,8 @@ dialog.modal.modal-wide {
 }
 .ic-hmark-thumb {
   position: relative;
+  width: 100%;
+  flex-shrink: 0;
   aspect-ratio: 16 / 10;
   background: var(--paper);
   overflow: hidden;
