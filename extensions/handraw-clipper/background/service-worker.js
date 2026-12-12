@@ -628,7 +628,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   if (info.menuItemId !== MENU_ID) return;
   const pageUrl = info.pageUrl || tab?.url || "";
   if (/^https:\/\/([\w-]+\.)*xiaohongshu\.com\//i.test(pageUrl)) {
-    await showPageToast(tab.id, "请点击工具栏的灵感捕手，仅导入已显示的笔记配图。");
+    await showPageToast(tab.id, "请点击笔记页上的「灵感复刻」。");
     return;
   }
   const pageTitle = tab?.title || "";
@@ -668,6 +668,27 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   (async () => {
     try {
+      if (msg?.type === "xhsRemix") {
+        if (!sender.tab || sender.frameId !== 0 || !/^https:\/\/([\w-]+\.)*xiaohongshu\.com\//i.test(sender.url)) {
+          sendResponse({error:"请在小红书笔记页使用"});
+          return;
+        }
+        const cfg = await loadConfig();
+        const base = new URL(cfg.clientUrl);
+        if (base.protocol !== "http:" || !["127.0.0.1","localhost"].includes(base.hostname) || !cfg.clipToken) {
+          sendResponse({error:"请先配对本机手绘风"});
+          return;
+        }
+        const res = await fetch(base.origin+"/api/inspirations/clip/remix", {
+          method:"POST", redirect:"error", credentials:"omit", signal:AbortSignal.timeout(15000),
+          headers:{"Content-Type":"application/json","X-Handraw-Clip-Token":cfg.clipToken},
+          body:JSON.stringify(msg.note)
+        }).catch(()=>null);
+        if (!res) sendResponse({offline:true});
+        else if (!res.ok) sendResponse({error:res.status===403?"请重新配对灵感捕手":"请检查客户端版本或笔记内容"});
+        else sendResponse({ok:true});
+        return;
+      }
       if (msg?.type === "clip") {
         const res = await deliverClip(msg.payload || {}, msg.showToast ? sender?.tab?.id : null);
         sendResponse(res);
@@ -703,8 +724,4 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     }
   })();
   return true;
-});
-
-chrome.tabs.onRemoved.addListener(tabId => {
-  chrome.storage.session?.remove("xhs-preview-" + tabId).catch(() => {});
 });

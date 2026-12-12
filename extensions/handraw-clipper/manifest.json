@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "手绘风灵感捕手",
-  "version": "1.0.16",
-  "description": "一键将 X (Twitter)、ChatGPT（支持批量解析提示词与图片组勾选录入）与任意网页中的图片和提示词收进手绘风客户端灵感库。",
+  "version": "1.0.17",
+  "description": "在小红书笔记页点击灵感复刻，发送至本机手绘风改写图文。支持 X、ChatGPT 和其他网页的灵感剪藏。",
   "icons": {
     "16": "icons/icon-16.png",
     "48": "icons/icon-48.png",
@@ -39,6 +39,11 @@
     "type": "module"
   },
   "content_scripts": [
+    {
+      "matches": ["https://*.xiaohongshu.com/*"],
+      "js": ["content/xhs-remix.js"],
+      "run_at": "document_idle"
+    },
     {
       "matches": [
         "https://x.com/*",

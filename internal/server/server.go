@@ -93,6 +93,7 @@ type Server struct {
 
 	mux      *http.ServeMux
 	events   *hub
+	remix    pendingRemix
 	login    *loginState
 	dlMu     sync.Mutex
 	pendingDL *DeepLinkIntent

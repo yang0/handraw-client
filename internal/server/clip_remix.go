@@ -4,32 +4,64 @@ import (
 	"bytes"
 	"image/jpeg"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
+	"time"
 
+	"github.com/yang0/handraw-client/internal/appdir"
 	"github.com/yang0/handraw-client/internal/jobs"
 )
+
+type pendingRemix struct {
+	sync.Mutex
+	note map[string]any
+}
+
+func (s *Server) takeRemix(w http.ResponseWriter, r *http.Request) (any, error) {
+	s.remix.Lock()
+	defer s.remix.Unlock()
+	note := s.remix.note
+	s.remix.note = nil
+	return map[string]any{"note": note}, nil
+}
 
 // Local-only import. Never fetch a URL, organize with AI or enqueue auto-share.
 func (s *Server) clipRemix(w http.ResponseWriter, r *http.Request) (any, error) {
 	var b struct {
-		Images             []string
-		Title, Text, Theme string
-		Strength           int
-		Suite, CollectOnly bool
+		Images                      []string
+		Title, Text, Theme          string
+		Strength                    int
+		Suite, CollectOnly, Blocked bool
 	}
 	if err := decode(r, &b); err != nil {
 		return nil, err
 	}
-	if len(b.Images) < 1 || len(b.Images) > 6 || b.Strength < 20 || b.Strength > 95 {
-		return nil, bad("请选 1–6 张图片，相似度 20–95")
+	if b.Strength == 0 {
+		b.Strength = 65
 	}
-	id := jobs.NewID("insp")
+	if len(b.Images) > 6 || (len(b.Images) == 0 && strings.TrimSpace(b.Title+b.Text) == "") || b.Strength < 20 || b.Strength > 95 {
+		return nil, bad("需要笔记内容或配图，最多 6 张，相似度 20–95")
+	}
+	dir := filepath.Join(appdir.Cache(), "note-remix")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return nil, err
+	}
+	entries, _ := os.ReadDir(dir)
+	for _, entry := range entries {
+		if entry.Type().IsRegular() && strings.HasPrefix(entry.Name(), "ref") && strings.HasSuffix(entry.Name(), ".jpg") {
+			if info, err := entry.Info(); err == nil && time.Since(info.ModTime()) > 7*24*time.Hour {
+				_ = os.Remove(filepath.Join(dir, entry.Name()))
+			}
+		}
+	}
 	var paths []string
 	committed := false
 	defer func() {
 		if !committed {
 			for _, p := range paths {
-				cleanupInspirationLocalImage(p)
+				_ = os.Remove(p)
 			}
 		}
 	}()
@@ -53,23 +85,21 @@ func (s *Server) clipRemix(w http.ResponseWriter, r *http.Request) (any, error) 
 		if _, err = jpeg.Decode(bytes.NewReader(raw)); err != nil {
 			return nil, bad("参考图不完整")
 		}
-		p, _, err := saveInspirationImageBytes(jobs.NewID("ref"), raw)
+		p := filepath.Join(dir, jobs.NewID("ref")+".jpg")
+		err = os.WriteFile(p, raw, 0600)
 		if err != nil {
+			_ = os.Remove(p)
 			return nil, err
 		}
 		paths = append(paths, p)
 	}
 	title := firstNRunes(firstStr(strings.TrimSpace(b.Title), "小红书笔记"), 100)
 	text := firstNRunes(b.Text, 3000)
-	_, err := s.saveInspiration(id, inspirationData{Title: title, ImagePath: paths[0], RemixImages: paths, RawText: text, Prompt: firstStr(text, title), Source: "xiaohongshu"})
-	if err != nil {
-		return nil, err
-	}
 	committed = true
-	s.Emit("inspirations", map[string]any{"updated": true, "id": id})
-	if !b.CollectOnly {
-		s.Emit("xhs_remix", map[string]any{"refs": paths, "strength": b.Strength, "theme": firstNRunes(b.Theme, 800), "title": title, "text": text, "suite": b.Suite && len(paths) > 1})
-		s.Host.ShowMain()
-	}
-	return map[string]any{"id": id, "count": len(paths)}, nil
+	s.remix.Lock()
+	s.remix.note = map[string]any{"refs": paths, "strength": b.Strength, "title": title, "text": text, "blocked": b.Blocked}
+	s.remix.Unlock()
+	s.Host.ShowMain()
+	s.Emit("xhs_remix", map[string]bool{"ready": true})
+	return map[string]any{"count": len(paths)}, nil
 }

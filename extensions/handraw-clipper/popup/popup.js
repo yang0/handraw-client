@@ -76,6 +76,10 @@ async function init() {
       chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []),
     ]);
     const activeTab = tabs?.[0] || null;
+    if (/^https:\/\/([\w-]+\.)*xiaohongshu\.com\//i.test(activeTab?.url)) {
+      btnClipNow.disabled = true;
+      btnClipNow.textContent = "请在笔记页点击「灵感复刻」";
+    }
     if (isChatGPTUrl(activeTab?.url)) {
       btnClipNow.textContent = "📌 批量抓取 ChatGPT";
     }
@@ -135,7 +139,7 @@ btnClipNow.addEventListener("click", async () => {
     }
 
     if (/^https:\/\/([\w-]+\.)*xiaohongshu\.com\//i.test(tab.url)) {
-      setMsg("请使用上方笔记复刻面板选择本地配图");
+      setMsg("请在笔记页面点击「灵感复刻」");
       return;
     }
 

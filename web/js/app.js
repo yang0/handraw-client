@@ -1349,11 +1349,17 @@ async function start() {
     return false;
   }
 
+  async function takeRemix() {
+    const result = await api("POST", "/api/remix/take", {}).catch(() => null);
+    if (!result?.note) return;
+    const { refs, strength, text, title, blocked } = result.note;
+    const images = refs || [];
+    await go("create", { refs:images, theme:"围绕原主题重新创作", directPrompt:false,
+      remix:{strength,text,title,blocked}, xhsSuite:images.length>1, xhsPageCount:images.length });
+  }
   onEvent((msg) => {
-    if (msg.type === "xhs_remix" && msg.data?.refs?.length) {
-      const { refs, theme, strength, text, title, suite } = msg.data;
-      void go("create", { refs, theme: theme || "围绕原主题重新创作", directPrompt: false,
-        remix: { strength, text, title }, xhsSuite: suite, xhsPageCount: refs.length });
+    if (msg.type === "xhs_remix" && window.__handrawBooted) {
+      void takeRemix();
       return;
     }
     if (msg.type === "deeplink" && msg.data) {
@@ -1476,6 +1482,7 @@ async function start() {
     await go(rawInitial);
   }
   window.__handrawBooted = true;
+  await takeRemix();
 
   // Reconcile live account & economy in the background without blocking UI interaction.
   void refreshTopbar({ account: true, balance: true, queue: false, update: false, cached: false });

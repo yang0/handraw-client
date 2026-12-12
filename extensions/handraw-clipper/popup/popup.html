@@ -19,20 +19,6 @@
   </header>
 
   <main class="body">
-    <section class="card" id="remix" hidden>
-      <strong>小红书 · 笔记复刻</strong>
-      <p id="note-name"></p>
-      <div id="note-images"></div>
-      <p id="note-info" role="status"></p>
-      <label>参考强度　<output id="strength-value">65%</output>
-        <input type="range" min="20" max="95" step="5" value="65" id="strength">
-      </label>
-      <label class="field"><input id="rewrite" maxlength="800" placeholder="修改要求（选填），如换成冬日热饮"></label>
-      <label><input type="checkbox" id="suite" checked> 多图生成套图</label>
-      <p>仅存本机灵感库，生成前可在客户端调整。请使用有权使用的素材。</p>
-      <button class="btn" id="collect">仅收藏</button>
-      <button class="btn" id="send-remix">去复刻 →</button>
-    </section>
     <section class="card">
       <label class="field">
         <span>本机客户端地址（从客户端「灵感库 → Chrome 灵感捕手」复制）</span>
@@ -78,6 +64,5 @@
   </main>
 
   <script src="popup.js" type="module"></script>
-  <script src="remix.js" type="module"></script>
 </body>
 </html>
