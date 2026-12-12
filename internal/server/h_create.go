@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yang0/handraw-client/internal/appdir"
 	"github.com/yang0/handraw-client/internal/harnesses"
 	"github.com/yang0/handraw-client/internal/jobs"
 	"github.com/yang0/handraw-client/internal/prompt"
@@ -1495,12 +1496,13 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 
 	runID := jobs.NewID("run")
 	dir, outputRelDir, sharedDir := resolveRunStorage(body, runID)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := checkOutputDir(dir); err != nil {
 		// Auto-heal unwritable WorksDir on Windows (e.g. ACL/Defender lock on D:\handraw-client\works, #499).
 		if !body.SubRun && strings.TrimSpace(body.OutputRelDir) == "" {
-			if _, healErr := settings.EnsureWritableWorksDir(); healErr == nil {
+			rel, _ := filepath.Rel(settings.Get().WorksDir, dir)
+			if _, healErr := settings.EnsureOutputDir(rel); healErr == nil {
 				dir, outputRelDir, sharedDir = resolveRunStorage(body, runID)
-				err = os.MkdirAll(dir, 0o755)
+				err = checkOutputDir(dir)
 			}
 		}
 		if err != nil {
@@ -1808,6 +1810,13 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 		resp["outputRelDir"] = outputRelDir
 	}
 	return resp, nil
+}
+
+func checkOutputDir(dir string) error {
+	if err := appdir.CheckDir(dir); err != nil {
+		return fmt.Errorf("作品目录无法写入，请在设置中检查存储：%w", err)
+	}
+	return nil
 }
 
 // sanitizeRelDirPath validates a relative output directory under WorksDir,

@@ -93,6 +93,42 @@ export async function renderSettings(root, ctx, params = {}) {
   clear(root);
 
   const settings = settRes.settings || {};
+  const storageInfo = el("div", { class: "settings-row-meta", style: { overflowWrap: "anywhere" } });
+  const storageActions = el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } });
+  const storageRow = el("div", { class: "settings-row", style: { flexWrap: "wrap" } }, storageInfo, storageActions);
+  let checkingStorage = false;
+  async function refreshStorage(action = "inspect") {
+    if (checkingStorage) return;
+    checkingStorage = true;
+    try {
+      const { report, enabled, pending } = await api("POST", "/api/settings/storage/" + action, {});
+      clear(storageInfo);
+      clear(storageActions);
+      storageInfo.append(
+        el("strong", { class: "settings-row-label" }, report.Failed ? "存储管理 · 有位置无法写入" : "存储管理 · 自检正常"),
+        el("span", { class: "muted" }, settRes.dataDir || "")
+      );
+      const details = el("details", {}, el("summary", { style: { cursor: "pointer" } }, "查看检查结果"));
+      details.open = report.Failed;
+      for (const item of report.Checks) {
+        details.append(el("div", { class: "muted" }, item.Label + " · " + item.Status + "  " + item.Path));
+      }
+      storageInfo.append(details);
+      if (enabled) storageInfo.append(el("span", { class: "muted" }, pending
+        ? "待迁移至 " + pending + " 下的新文件夹。请从托盘完全退出，再启动并确认。"
+        : "选择私人文件夹，下次启动时确认复制数据库、设置、图库和目录内作品。保留原数据，外部作品目录不变。"));
+      const button = (name, onClick) => storageActions.append(el("button", { type: "button", class: "btn btn-sm", onClick }, name));
+      button("重新检查", () => refreshStorage());
+      button("复制脱敏诊断", async () => toast(await copyText(report.Text) ? "诊断已复制，不含完整路径和账号信息" : "复制失败"));
+      if (enabled) button(pending ? "取消迁移" : "迁移数据目录", () => refreshStorage(pending ? "cancel" : "choose"));
+    } catch (err) {
+      if (!storageInfo.childNodes.length) storageInfo.append(el("span", {}, "无法获取存储状态"), el("button", { type: "button", class: "btn btn-sm", onClick: () => refreshStorage() }, "重试"));
+      toast(err.message);
+    } finally {
+      checkingStorage = false;
+    }
+  }
+  void refreshStorage();
   const providers = settRes.providers || [];
   const siteBase = (accRes.siteBase || settings.siteBase || "https://handraw-style.com").replace(/\/+$/, "");
   const eco = parseEconomy(accRes.loggedIn ? { ...balRes, loggedIn: true } : { loggedIn: false });
@@ -1263,6 +1299,7 @@ export async function renderSettings(root, ctx, params = {}) {
         ),
         themeSel
       ),
+      storageRow,
       el("div", { class: "settings-row" },
         el("div", { class: "settings-row-meta" },
           el("label", { for: "pref-works-dir", class: "settings-row-label" }, "本地作品保存目录"),

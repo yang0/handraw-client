@@ -120,26 +120,11 @@ func Open(path string) (*DB, error) {
 	}
 	db := &DB{sql: d}
 	// Fail fast at startup if the SQLite file or journal directory is read-only (#499).
-	if err := db.verifyWritable(); err != nil {
+	if err := db.ProbeWrite(); err != nil {
 		_ = d.Close()
-		return nil, fmt.Errorf("database %s is read-only: %w", path, err)
+		return nil, fmt.Errorf("database %s write check failed: %w", path, err)
 	}
 	return db, nil
-}
-
-func (d *DB) verifyWritable() error {
-	tx, err := d.sql.Begin()
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.Exec(`INSERT OR REPLACE INTO kv(key, value) VALUES('__write_probe__', '1')`); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(`DELETE FROM kv WHERE key = '__write_probe__'`); err != nil {
-		return err
-	}
-	return tx.Commit()
 }
 
 func (d *DB) Close() error { return d.sql.Close() }
@@ -794,16 +779,8 @@ func (d *DB) RewritePathPrefix(oldRoot, newRoot string) (PathRewriteStats, error
 				rows.Close()
 				return stats, err
 			}
-			var decoded any
-			if err := json.Unmarshal([]byte(data), &decoded); err != nil {
-				continue
-			}
-			nextVal, changed := rewriteJSONPaths(decoded, oldClean, newClean)
-			if !changed {
-				continue
-			}
-			encoded, err := json.Marshal(nextVal)
-			if err != nil {
+			encoded, err := RewriteRootJSON([]byte(data), oldClean, newClean)
+			if err != nil || string(encoded) == data {
 				continue
 			}
 			docUpdates = append(docUpdates, docUpd{kind: kind, id: id, data: string(encoded)})

@@ -214,7 +214,7 @@ func skipUnlessWindowsPaths(t *testing.T) {
 	}
 }
 
-func TestSelectWindowsRootSkipsUnwritablePinnedAndMigratesSeedFiles(t *testing.T) {
+func TestSelectWindowsRootPreservesUnwritablePinnedForRecovery(t *testing.T) {
 	skipUnlessWindowsPaths(t)
 	tmp := t.TempDir()
 	lockedDir := filepath.Join(tmp, "locked")
@@ -244,20 +244,11 @@ func TestSelectWindowsRootSkipsUnwritablePinnedAndMigratesSeedFiles(t *testing.T
 		writePointer: func(_, v string) {
 			savedPtr = v
 		},
-		migrateSeed: MigrateSeedFiles,
 	})
-	if !strings.EqualFold(filepath.Clean(got), filepath.Clean(appdataDir)) {
-		t.Fatalf("expected fallback to writable appdataDir %q, got %q", appdataDir, got)
+	if got != lockedDir || savedPtr != "" {
+		t.Fatalf("unexpected redirection: %q %q", got, savedPtr)
 	}
-	if !strings.EqualFold(filepath.Clean(savedPtr), filepath.Clean(appdataDir)) {
-		t.Fatalf("expected pointer updated to %q, got %q", appdataDir, savedPtr)
-	}
-	b, err := os.ReadFile(filepath.Join(appdataDir, "db.sqlite"))
-	if err != nil || string(b) != "seed-db" {
-		t.Fatalf("expected seed db.sqlite migrated, got %q err=%v", string(b), err)
-	}
-	sb, err := os.ReadFile(filepath.Join(appdataDir, "settings.json"))
-	if err != nil || !strings.Contains(string(sb), "handraw-style.com") {
-		t.Fatalf("expected seed settings.json migrated, got %q err=%v", string(sb), err)
+	if _, err := os.Stat(appdataDir); !os.IsNotExist(err) {
+		t.Fatal("unexpected partial migration")
 	}
 }

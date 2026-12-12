@@ -21,6 +21,7 @@ import (
 	"github.com/yang0/handraw-client/internal/server"
 	"github.com/yang0/handraw-client/internal/settings"
 	"github.com/yang0/handraw-client/internal/site"
+	"github.com/yang0/handraw-client/internal/storagehealth"
 	"github.com/yang0/handraw-client/internal/store"
 	"github.com/yang0/handraw-client/internal/telemetry"
 	"github.com/yang0/handraw-client/internal/updater"
@@ -42,12 +43,6 @@ func main() {
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-
-	srv, closeBackend, err := bootBackend(ctx)
-	if err != nil {
-		log.Fatalf("手绘风初始化失败：%v", err)
-	}
-	defer closeBackend()
 
 	mode := "gui"
 	deepLink := ""
@@ -74,6 +69,12 @@ func main() {
 		}
 		rest = append(rest, arg)
 	}
+
+	srv, closeBackend, err := bootBackend(ctx, mode == "gui")
+	if err != nil {
+		log.Fatalf("手绘风初始化失败：%v", err)
+	}
+	defer closeBackend()
 
 	if mode == "web" {
 		fs := flag.NewFlagSet("web", flag.ExitOnError)
@@ -130,27 +131,14 @@ func main() {
 	}
 }
 
-func bootBackend(ctx context.Context) (*server.Server, func(), error) {
-	curRoot := appdir.Root()
-	db, err := store.Open(appdir.DBPath())
+func bootBackend(ctx context.Context, gui bool) (*server.Server, func(), error) {
+	db, release, err := openStorage(gui)
 	if err != nil {
-		// If the primary data dir is read-only (e.g. ACL/Defender lock on Windows),
-		// fall back cleanly to a writable per-user dir and preserve readable seed data (#499).
-		if fb := appdir.FallbackWritableRoot(); fb != "" && !strings.EqualFold(filepath.Clean(fb), filepath.Clean(curRoot)) {
-			log.Printf("数据目录 %s 不可写 (%v)，正在切换至可写目录 %s", curRoot, err, fb)
-			appdir.MigrateSeedFiles(curRoot, fb)
-			appdir.SetRoot(fb)
-			appdir.PinPointer(fb)
-			if db2, err2 := store.Open(appdir.DBPath()); err2 == nil {
-				db = db2
-				err = nil
-			}
-		}
-		if err != nil {
-			return nil, nil, err
-		}
+		return nil, nil, err
 	}
-
+	if report := storagehealth.Inspect(appdir.Root(), settings.Get().WorksDir, Version, db); report.Failed {
+		log.Print(report.Text)
+	}
 	userPackDir := appdir.Resources()
 	bundledDir := findBundledPack(userPackDir)
 	if bundledDir != "" {
@@ -305,6 +293,7 @@ func bootBackend(ctx context.Context) (*server.Server, func(), error) {
 			srv.DSH.Stop()
 		}
 		_ = db.Close()
+		release()
 	}, nil
 }
 

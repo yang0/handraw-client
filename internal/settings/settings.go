@@ -800,9 +800,15 @@ func healUnwritableWorksDir(s *Settings, probe func(string) bool) bool {
 
 // EnsureWritableWorksDir verifies WorksDir is writable and transparently moves
 // it to a writable fallback location if permissions were revoked (#499).
-func EnsureWritableWorksDir() (string, error) {
+func EnsureWritableWorksDir() (string, error) { return EnsureOutputDir(".") }
+
+// EnsureOutputDir checks the actual output subdirectory under every candidate.
+func EnsureOutputDir(rel string) (string, error) {
+	if !filepath.IsLocal(rel) {
+		return "", errors.New("作品子目录无效")
+	}
 	updated, err := Update(func(s *Settings) error {
-		healUnwritableWorksDir(s, appdir.ProbeDirWritable)
+		healUnwritableWorksDir(s, func(root string) bool { return appdir.ProbeDirWritable(filepath.Join(root, rel)) })
 		return nil
 	})
 	return updated.WorksDir, err

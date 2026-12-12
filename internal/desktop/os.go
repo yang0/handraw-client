@@ -197,7 +197,7 @@ func PickDirectoryOS() (string, error) {
 	switch runtime.GOOS {
 	case "windows":
 		cmd := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-STA", "-Command",
-			`Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = '选择文件夹'; if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $d.SelectedPath }`)
+			`[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = '选择文件夹'; if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $d.SelectedPath }`)
 		hideDesktopSubprocessWindow(cmd)
 		out, err := cmd.Output()
 		if err != nil {

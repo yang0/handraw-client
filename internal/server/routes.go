@@ -348,6 +348,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/auto-share/{id}/retry", s.h(s.autoShareRetry))
 	m.HandleFunc("DELETE /api/auto-share/history", s.h(s.autoShareClearHistory))
 	m.HandleFunc("DELETE /api/auto-share/{id}", s.h(s.autoShareDeleteItem))
+	m.HandleFunc("POST /api/settings/storage/{action}", s.h(s.storageAction))
 	m.HandleFunc("GET /api/settings", s.h(s.getSettings))
 	m.HandleFunc("PATCH /api/settings", s.h(s.patchSettings))
 	m.HandleFunc("POST /api/settings/works-dir/inspect", s.h(s.inspectWorksDir))

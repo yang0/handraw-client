@@ -2,7 +2,6 @@
 package appdir
 
 import (
-	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -81,6 +80,8 @@ func SetRoot(dir string) {
 	}
 }
 
+func ControlDir() string { return windowsAppDataDir() }
+
 func windowsAppDataDir() string {
 	if v := strings.TrimSpace(os.Getenv("APPDATA")); v != "" {
 		return filepath.Join(v, AppName)
@@ -123,7 +124,6 @@ func defaultRoot() string {
 			probeWritable: probeDirWritable,
 			readPointer:   readPointerFile,
 			writePointer:  writePointerFile,
-			migrateSeed:   MigrateSeedFiles,
 		})
 	case "darwin":
 		if home, err := os.UserHomeDir(); err == nil {
@@ -145,7 +145,6 @@ type windowsRootConfig struct {
 	probeWritable func(dir string) bool
 	readPointer   func(path string) string
 	writePointer  func(path, dir string)
-	migrateSeed   func(srcDir, dstDir string)
 }
 
 func normalizeDriveRoot(raw string) string {
@@ -177,21 +176,30 @@ func hasExistingData(dir string) bool {
 
 // ProbeDirWritable verifies dir can be created and a temp file can be created
 // and deleted inside it. It also returns false if creating fails (e.g. Access is denied).
-func ProbeDirWritable(dir string) bool {
+func ProbeDirWritable(dir string) bool { return CheckDir(dir) == nil }
+
+// CheckDir tests the ability to create, write and remove a temporary file.
+func CheckDir(dir string) error {
 	if strings.TrimSpace(dir) == "" {
-		return false
+		return os.ErrInvalid
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return false
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return err
 	}
 	f, err := os.CreateTemp(dir, ".handraw-probe-*")
 	if err != nil {
-		return false
+		return err
 	}
-	name := f.Name()
-	_ = f.Close()
-	_ = os.Remove(name)
-	return true
+	_, w := f.WriteString("ok")
+	c := f.Close()
+	r := os.Remove(f.Name())
+	if w != nil {
+		return w
+	}
+	if c != nil {
+		return c
+	}
+	return r
 }
 
 func probeFileWritableIfExists(path string) bool {
@@ -227,52 +235,6 @@ func probeDirWritable(dir string) bool {
 	return true
 }
 
-// MigrateSeedFiles copies readable core state files (SQLite DB and settings.json)
-// from an unwritable legacy directory into a writable fallback directory without
-// overwriting files that already exist in dstDir (#499).
-func MigrateSeedFiles(srcDir, dstDir string) {
-	srcClean := filepath.Clean(strings.TrimSpace(srcDir))
-	dstClean := filepath.Clean(strings.TrimSpace(dstDir))
-	if srcClean == "" || dstClean == "" || strings.EqualFold(srcClean, dstClean) {
-		return
-	}
-	if err := os.MkdirAll(dstClean, 0o755); err != nil {
-		return
-	}
-	for _, name := range []string{"db.sqlite", "db.sqlite-wal", "db.sqlite-shm", "settings.json"} {
-		dstPath := filepath.Join(dstClean, name)
-		if _, err := os.Stat(dstPath); err == nil {
-			continue
-		}
-		srcPath := filepath.Join(srcClean, name)
-		in, err := os.Open(srcPath)
-		if err != nil {
-			continue
-		}
-		out, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o644)
-		if err != nil {
-			_ = in.Close()
-			continue
-		}
-		_, copyErr := io.Copy(out, in)
-		_ = in.Close()
-		_ = out.Close()
-		if copyErr != nil {
-			_ = os.Remove(dstPath)
-		}
-	}
-}
-
-// PinPointer updates %APPDATA%\handraw-client\data-dir.txt to point to dir.
-func PinPointer(dir string) {
-	if runtime.GOOS != "windows" {
-		return
-	}
-	if appdata := windowsAppDataDir(); appdata != "" {
-		writePointerFile(filepath.Join(appdata, pointerFileName), dir)
-	}
-}
-
 func readPointerFile(path string) string {
 	if path == "" {
 		return ""
@@ -289,7 +251,12 @@ func writePointerFile(path, dir string) {
 		return
 	}
 	_ = os.MkdirAll(filepath.Dir(path), 0o755)
-	_ = os.WriteFile(path, []byte(dir+"\n"), 0o644)
+	// Initial discovery must never replace a pointer that was temporarily unreadable.
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err == nil {
+		_, _ = f.WriteString(dir + "\n")
+		_ = f.Close()
+	}
 }
 
 func selectWindowsRoot(cfg windowsRootConfig) string {
@@ -305,18 +272,10 @@ func selectWindowsRoot(cfg windowsRootConfig) string {
 	isWritable := func(dir string) bool {
 		return cfg.probeWritable == nil || cfg.probeWritable(dir)
 	}
-	unwritableSeed := ""
-
-	// 1. Honor pinned data-dir.txt only while the pinned directory (and its DB/settings)
-	// remain genuinely writable; never stick to an ACL-locked directory (#125, #499).
+	// Keep the user's data available for explicit recovery even if writing fails.
 	if pointerPath != "" && cfg.readPointer != nil {
-		if pinned := strings.TrimSpace(cfg.readPointer(pointerPath)); pinned != "" {
-			if isWritable(pinned) {
-				return pinned
-			}
-			if cfg.hasData != nil && cfg.hasData(pinned) {
-				unwritableSeed = pinned
-			}
+		if pinned := strings.TrimSpace(cfg.readPointer(pointerPath)); filepath.IsAbs(pinned) {
+			return pinned
 		}
 	}
 
@@ -336,18 +295,13 @@ func selectWindowsRoot(cfg windowsRootConfig) string {
 	})
 
 	finishChoice := func(chosen string, pin bool) string {
-		if unwritableSeed != "" && !strings.EqualFold(filepath.Clean(unwritableSeed), filepath.Clean(chosen)) && cfg.migrateSeed != nil {
-			cfg.migrateSeed(unwritableSeed, chosen)
-		}
 		if pin && pointerPath != "" && cfg.writePointer != nil && !strings.EqualFold(filepath.Clean(chosen), filepath.Clean(cfg.appdataDir)) {
-			cfg.writePointer(pointerPath, chosen)
-		} else if !pin && unwritableSeed != "" && pointerPath != "" && cfg.writePointer != nil {
 			cfg.writePointer(pointerPath, chosen)
 		}
 		return chosen
 	}
 
-	// 3. Recover existing writable <Drive>:\handraw-client data if pointer file was cleared/reinstalled.
+	// 3. Recover existing <Drive>:\handraw-client data if pointer file was cleared/reinstalled.
 	if cfg.hasData != nil {
 		for _, d := range sorted {
 			if isSameDrive(d.Root, sysDrive) {
@@ -355,17 +309,11 @@ func selectWindowsRoot(cfg windowsRootConfig) string {
 			}
 			cand := filepath.Join(normalizeDriveRoot(d.Root), AppName)
 			if cfg.hasData(cand) {
-				if isWritable(cand) {
-					return finishChoice(cand, true)
-				}
-				if unwritableSeed == "" {
-					unwritableSeed = cand
-				}
+				return finishChoice(cand, true)
 			}
 		}
 	}
-
-	// 4. Fresh install (or fallback from unwritable seed): pick the writable fixed drive with the largest free space.
+	// 4. Fresh install: pick the writable fixed drive with the largest free space.
 	for _, d := range sorted {
 		rootNorm := normalizeDriveRoot(d.Root)
 		if rootNorm == "" {
