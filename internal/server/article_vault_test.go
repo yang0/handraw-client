@@ -452,6 +452,10 @@ func TestArticleVaultImportImageFromSourceAndDataURL(t *testing.T) {
 	}
 
 	// 2. Import from dataUrl (clipboard paste / drag-drop).
+	before, err := srv.DB.ListDocs("asset", true)
+	if err != nil {
+		t.Fatal(err)
+	}
 	dataURL := "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
 	rrData := doReq(t, h, srv.Token, "POST", "/api/article/vault/import-image", map[string]any{
 		"notePath": "now/My Demo.md",
@@ -463,6 +467,11 @@ func TestArticleVaultImportImageFromSourceAndDataURL(t *testing.T) {
 	}
 	if !strings.Contains(rrData.Body.String(), `"relPath":"assets/My-Demo/paste-`) {
 		t.Fatalf("unexpected dataUrl response: %s", rrData.Body.String())
+	}
+
+	after, err := srv.DB.ListDocs("asset", true)
+	if err != nil || len(after) != len(before) {
+		t.Fatalf("article paste changed gallery: %d -> %d, err=%v", len(before), len(after), err)
 	}
 
 	// 3. Reject path traversal notePath.

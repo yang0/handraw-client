@@ -2144,6 +2144,8 @@ export function createArticleLiveEditor(opts) {
             }
             if (!imgFiles.length) return false;
             ev.preventDefault();
+            // The editor owns this paste. Document-level gallery handlers must not import it again.
+            ev.stopPropagation();
             const pos = view.state.selection.main.to;
             onPasteOrDropImages(imgFiles, pos, "粘贴");
             return true;

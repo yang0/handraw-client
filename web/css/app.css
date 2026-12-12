@@ -5478,6 +5478,24 @@ dialog::backdrop {
 }
 
 /* Self-Built Asset Library (自建图库 #106) */
+dialog.modal-gallery-delete { max-width: min(420px, 92vw); }
+.gallery-delete-summary {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  overflow-wrap: anywhere;
+}
+.gallery-delete-summary img {
+  width: 72px;
+  height: 72px;
+  flex: none;
+  object-fit: cover;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.gallery-delete-summary p { margin: 6px 0 0; line-height: 1.6; }
+.modal-gallery-delete .btn-danger { background: var(--err); color: white; }
+.modal-gallery-delete .btn-danger:hover { filter: brightness(.92); }
 .asset-lib-sidebar {
   display: flex;
   flex-direction: column;

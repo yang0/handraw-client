@@ -4,6 +4,31 @@ const BUILTIN_EXT_IGNORE = new Set(["styles", "layouts", "colors", "tones", "ass
 
 export const MAX_REF_IMAGES = 6;
 
+export function confirmGalleryDelete({ asset, category, count = 0, selected = false }) {
+  const title = asset ? "删除参考图" : "删除分类";
+  const name = asset ? asset.name || asset.id : category.label;
+  const description = asset
+    ? (selected ? "将从自建图库和本次已选列表中移除这张图片。" : "将从自建图库中删除这张图片。") + "同步时也会删除云端副本。"
+    : count ? `分类中的 ${count} 张图片将移至「其他」，图片会保留。` : "将从自建图库中移除此空分类。";
+  return new Promise(resolve => {
+    let confirmed = false;
+    const cancel = el("button", { type: "button", class: "btn", onClick: () => dialog._closeSelf() }, "取消");
+    const dialog = showStackedModal(title,
+      el("div", { class: "gallery-delete-summary" },
+        asset?.image ? el("img", { src: localImg(asset.thumb || asset.image), alt: "" }) : null,
+        el("div", null, el("strong", null, name), el("p", { class: "muted" }, description))
+      ),
+      [cancel, el("button", { type: "button", class: "btn btn-danger", onClick: () => {
+        confirmed = true;
+        dialog._closeSelf();
+      } }, "确认删除")],
+      { className: "modal-gallery-delete", onClose: () => resolve(confirmed) }
+    );
+    dialog.setAttribute("aria-label", title);
+    cancel.focus();
+  });
+}
+
 export const BUILTIN_ASSET_CATEGORIES = [
   { key: "character", label: "角色", builtin: true },
   { key: "prop", label: "道具", builtin: true },
@@ -882,7 +907,7 @@ export function openReferencePickerModal({
   }
 
   async function deleteReference(it, button) {
-    if (deleting.has(it.id) || !window.confirm(`从自建图库删除「${it.name || it.id}」？同时会从本次已选参考图中移除。`)) return;
+    if (deleting.has(it.id) || !await confirmGalleryDelete({ asset: it, selected: selectedRefs.includes(it.image) })) return;
     deleting.add(it.id);
     button.disabled = confirmBtn.disabled = true;
     try {
@@ -1795,7 +1820,7 @@ export function openReferencePickerModal({
   });
 
   const onDialogPaste = async (e) => {
-    if (!dlg?.open) return;
+    if (e.defaultPrevented || !dlg?.open || !dlg.contains(e.target)) return;
     const files = extractClipboardImageFiles(e);
     if (!files.length) return;
     e.preventDefault();

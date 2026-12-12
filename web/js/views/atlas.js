@@ -5,6 +5,7 @@ import { createTextModelPicker } from "../skills-ui.js";
 import {
   assetCategoryLabel,
   bindPageImagePaste,
+  confirmGalleryDelete,
   deleteAssetCategory,
   extractClipboardImageFiles,
   fetchAssetCategories,
@@ -1416,10 +1417,7 @@ async function drawAssets(stage, ctx) {
           "aria-label": `删除分类 ${cat.label}`,
           onClick: async (e) => {
             e.stopPropagation();
-            const msg = count > 0
-              ? `删除自定义分类「${cat.label}」？该分类下的 ${count} 张参考图将自动归入「其他」，不会删除图片。`
-              : `删除自定义分类「${cat.label}」？`;
-            if (!window.confirm(msg)) return;
+            if (!await confirmGalleryDelete({ category: cat, count })) return;
             try {
               await deleteAssetCategory(key);
               if (state.groups.assets === key) state.groups.assets = "";
@@ -1526,7 +1524,7 @@ async function drawAssets(stage, ctx) {
             class: "btn",
             style: { color: "var(--err, #b83227)" },
             onClick: async () => {
-              if (!window.confirm(`删除参考图「${asset.name}」？`)) return;
+              if (!await confirmGalleryDelete({ asset })) return;
               try {
                 await api("DELETE", `/api/mine/assets/${encodeURIComponent(asset.id)}`);
                 closeModal();
@@ -1683,7 +1681,7 @@ async function drawAssets(stage, ctx) {
               title: `删除 ${a.name}`,
               "aria-label": `删除 ${a.name}`,
               onClick: async () => {
-                if (!window.confirm(`删除参考图「${a.name}」？`)) return;
+                if (!await confirmGalleryDelete({ asset: a })) return;
                 try {
                   await api("DELETE", `/api/mine/assets/${encodeURIComponent(a.id)}`);
                   toast("已删除参考图");
@@ -1982,6 +1980,7 @@ function openAssetDialog({ initial = null, categories = [], defaultKind = "chara
   );
 
   const onModalPaste = (e) => {
+    if (e.defaultPrevented || !body.closest("dialog[open]")?.contains(e.target)) return;
     const files = extractClipboardImageFiles(e);
     if (!files.length) return;
     e.preventDefault();
