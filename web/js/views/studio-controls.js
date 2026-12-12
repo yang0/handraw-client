@@ -338,6 +338,10 @@ function itemCategories(item) {
   return cats;
 }
 
+export function resourceDisplayCode(item) {
+  return String(item?.communityCode || item?.published?.code || resourceId(item) || "").trim();
+}
+
 const _warmedStudioThumbs = new Set();
 
 export function warmResourceThumbs(items, limit = 24) {
@@ -546,10 +550,11 @@ export function openResourceDialog(title, items, selected, onSelect, opts = {}) 
     } else {
       mediaNode = el("div", { class: "studio-resource-option-empty" }, id || "+");
     }
+    const displayId = resourceDisplayCode(item);
     const isProtected = Boolean(item.promptHidden || item.siteModelOnly || item.source === "community" || item.source === "exclusive");
     const subTag = isProtected
-      ? (item.unlocked || item.isMine ? `${id} · ☁ 网站模型` : `${id} · 🔒 ${Math.max(1, Number(item.unlockCost || 1))}分`)
-      : id;
+      ? (item.unlocked || item.isMine ? `${displayId} · ☁ 网站模型` : `${displayId} · 🔒 ${Math.max(1, Number(item.unlockCost || 1))}分`)
+      : displayId;
     return el("button", {
       type: "button",
       class: "studio-resource-option",
@@ -847,7 +852,7 @@ export function resourcePicker(label, items, value, onChange, empty = "不指定
         thumbChild = el("span", { class: "make-image-picker-placeholder", "aria-hidden": "true" }, isAiRec ? "✨" : "＋");
       }
       const badgeText = item
-        ? `${caption} · ${resourceId(item)}`
+        ? `${caption} · ${resourceDisplayCode(item)}`
         : (isAiRec ? `✨ AI 推荐 · ${resourceId(recItem)}` : caption);
       const nameText = displayItem ? resourceName(displayItem) : empty;
       const hintText = item
@@ -1467,11 +1472,12 @@ export function createInlineResourceBrowser(opts = {}) {
 
   function buildCard(item, idx, sel) {
     const id = resourceId(item);
+    const displayId = resourceDisplayCode(item);
     const name = resourceName(item);
     const isProtected = Boolean(item.promptHidden || item.siteModelOnly || item.source === "community" || item.source === "exclusive");
     const subTag = isProtected
-      ? (item.unlocked || item.isMine ? `${id} · ☁` : `${id} · 🔒${Math.max(1, Number(item.unlockCost || 1))}`)
-      : id;
+      ? (item.unlocked || item.isMine ? `${displayId} · ☁` : `${displayId} · 🔒${Math.max(1, Number(item.unlockCost || 1))}`)
+      : displayId;
 
     let mediaNode;
     const isNaturalRatio = thumbRatio === "auto";

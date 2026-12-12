@@ -2036,7 +2036,7 @@ function mineStyleCard(s, ctx, reload) {
     el("img", { class: "style-thumb", src: s.image ? localImg(s.image) : "/img/logo.svg", alt: name, loading: "lazy", onClick: edit }),
     el("div", { class: "style-body", onClick: edit },
       el("div", { class: "row", style: { justifyContent: "space-between" } },
-        el("span", { class: "style-code" }, s.number),
+        el("span", { class: "style-code", title: s.published?.code ? `社区编号 ${s.published.code}（本地 ${s.number}）` : s.number }, s.published?.code || s.number),
         el("span", { class: "row", style: { gap: "4px" } }, el("span", { class: "badge badge-accent" }, "我的"), publishBadge(s))
       ),
       el("div", { class: "style-name" }, name),
@@ -2059,7 +2059,7 @@ function mineLayoutCard(l, ctx, reload) {
       : el("div", { class: "style-thumb style-thumb-empty", onClick: edit, title: "点击添加图型封面与排版约束" }, "📐"),
     el("div", { class: "style-body", onClick: edit },
       el("div", { class: "row", style: { justifyContent: "space-between" } },
-        el("span", { class: "style-code" }, l.id),
+        el("span", { class: "style-code", title: l.published?.code ? `社区编号 ${l.published.code}（本地 ${l.id}）` : l.id }, l.published?.code || l.id),
         el("span", { class: "row", style: { gap: "4px" } }, el("span", { class: "badge badge-accent" }, "我的"), publishBadge(l))
       ),
       el("div", { class: "style-name" }, l.name),
