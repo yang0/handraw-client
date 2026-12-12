@@ -1,0 +1,83 @@
+package server
+
+import (
+	"bytes"
+	"encoding/json"
+	"image"
+	"image/jpeg"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+const demoRemix = `{"style":"ink","characters":["Jia, blue hair"],"pages":[{"title":"Cover","subject":"Jia","cast":[1]},{"subject":"lake","cast":[]}],"title":"trip","content":"story"}`
+
+func TestRemixCharacterPolicy(t *testing.T) {
+	for _, mode := range []string{"auto", "fixed", "off"} {
+		plan, err := parseRemixPlan(demoRemix, remixRequest{Count: 2, Characters: mode})
+		if err != nil || len(plan.Pages[1].Cast) != 0 || (len(plan.Pages[0].Cast) == 1) != (mode != "off") || (len(plan.Characters) == 1) != (mode != "off") {
+			t.Fatalf("%s: %+v %v", mode, plan, err)
+		}
+	}
+	noCast := `{"style":"ink","title":"lakes","content":"lake","pages":[{"subject":"water"}]}`
+	for _, mode := range []string{"auto", "off", "fixed"} {
+		_, err := parseRemixPlan(noCast, remixRequest{Count: 1, Characters: mode})
+		if (err != nil) != (mode == "fixed") {
+			t.Fatal(mode, err)
+		}
+	}
+}
+func TestRemixVisionHandoff(t *testing.T) {
+	srv, _ := setupTestServer(t, "")
+	h := srv.Handler()
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data := new(bytes.Buffer)
+		data.ReadFrom(r.Body)
+		if bytes.Count(data.Bytes(), []byte("data:image/jpeg;base64,")) != 2 {
+			t.Error("expected both images")
+		}
+		json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]string{"role": "assistant", "content": demoRemix}}}})
+	}))
+	defer mock.Close()
+	rr := doReq(t, h, srv.Token, "POST", "/api/providers", map[string]any{"id": "vision-remix", "name": "vision", "kind": "openai", "purpose": "text", "baseUrl": mock.URL + "/v1", "apiKey": "mock", "enabled": true, "models": []any{map[string]any{"id": "gpt-4o-mini", "kind": "text", "canVision": true}}})
+	if rr.Code != 200 {
+		t.Fatal(rr.Body.String())
+	}
+	var paths []string
+	for _, name := range []string{"a.jpg", "b.jpg"} {
+		path := filepath.Join(t.TempDir(), name)
+		var b bytes.Buffer
+		if err := jpeg.Encode(&b, image.NewRGBA(image.Rect(0, 0, 24, 32)), nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, b.Bytes(), 0600); err != nil {
+			t.Fatal(err)
+		}
+		paths = append(paths, path)
+	}
+	data := map[string]any{"paths": paths, "count": 2, "characters": "auto", "strength": 65, "modelRef": "vision-remix:gpt-4o-mini"}
+	res := doReq(t, h, srv.Token, "POST", "/api/remix/plan", data)
+	if res.Code != 200 || !bytes.Contains(res.Body.Bytes(), []byte("blue hair")) {
+		t.Fatal(res.Code, res.Body.String())
+	}
+	data["paths"] = []string{paths[0], "missing.jpg"}
+	if doReq(t, h, srv.Token, "POST", "/api/remix/plan", data).Code != 400 {
+		t.Fatal("missing image must fail")
+	}
+}
+
+func TestTextOnlyRemixRejectsAttachedImages(t *testing.T) {
+	s, _ := setupTestServer(t, "")
+	for _, b := range []generateRequest{
+		{Refs: []string{"original.jpg"}},
+		{Items: []generateItem{{Refs: []string{"cover.jpg"}}}},
+		{AnnotatedGuideDataURL: "data:image/png;base64,test"},
+	} {
+		b.TextOnlyRemix = true
+		if rr := doReq(t, s.Handler(), s.Token, "POST", "/api/generate", b); rr.Code != 400 || !bytes.Contains(rr.Body.Bytes(), []byte("复刻")) {
+			t.Fatalf("%d %s", rr.Code, rr.Body.String())
+		}
+	}
+}

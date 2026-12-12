@@ -2498,9 +2498,7 @@ function openLocalInspirationDetail(item, ctx, onChanged, availableFolders = [],
           cur.imagePath ? el("button", { type: "button", class: "btn btn-accent-soft", onClick: () => {
             const refs = cur.remixImages?.length ? cur.remixImages : [cur.imagePath];
             closeModal();
-            ctx.go("create", { refs, directPrompt: false, xhsSuite: refs.length > 1,
-              xhsPageCount: refs.length, theme: "围绕原主题重新创作",
-              remix: { strength: 65, title: cur.title, text: cur.rawText || cur.prompt || "" } });
+            ctx.go("remix", { note:{ refs, title:cur.title, text:cur.rawText || cur.prompt || "" } });
           } }, "以此复刻") : null,
           el("button", {
             type: "button",

@@ -1,0 +1,29 @@
+.rm-page {overflow:auto; min-height:0; padding:20px clamp(14px,2.6vw,42px) 40px; color:var(--ink); font-size:14px; flex:1}
+.rm-page h1,.rm-page h2,.rm-page p {margin:0}
+.rm-page h1 {font-size:23px;margin-right:auto}
+.rm-page h2 {font-size:17px}
+.rm-line {display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.rm-line input {flex:1;min-width:90px}
+.rm-line .input {width:auto}
+.rm-columns {display:grid;grid-template-columns:minmax(330px,0.9fr) minmax(380px,1.1fr);gap:18px;align-items:start;margin-top:16px}
+.rm-panel,.rm-field,.rm-slide,.rm-cast {display:grid;min-width:0;grid-template-columns:minmax(0,1fr);gap:12px}
+.rm-panel {padding:18px;border:1px solid var(--line);background:var(--surface);border-radius:16px;margin:0}
+.rm-field {font-size:13px;font-weight:600;gap:5px}
+.rm-field .input {font-size:14px;line-height:1.55;width:100%;min-width:0;font-weight:400}
+.rm-page textarea.input {height:auto;resize:vertical;line-height:1.6}
+.rm-options {display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.rm-images {display:grid;grid-template-columns:repeat(auto-fill,minmax(82px,1fr));gap:8px;max-height:280px;overflow:auto}
+.rm-images:empty,.rm-status:empty {display:none}
+.rm-thumb {position:relative}
+.rm-thumb>button:first-child {position:relative;width:100%;padding:2px;background:none;border:2px solid transparent;border-radius:10px;cursor:pointer;display:block}
+.rm-thumb>button[aria-pressed=true] {border-color:var(--accent)}
+.rm-thumb img {width:100%;aspect-ratio:3/4;object-fit:contain;border-radius:7px;display:block}
+.rm-thumb span,.rm-thumb .btn {position:absolute;left:4px;top:4px;background:#352b24dc;color:white;border-radius:6px;padding:3px 5px;font-size:11px}
+.rm-thumb .btn {top:auto;left:auto;right:4px;bottom:4px}
+.rm-empty {min-height:260px;display:grid;align-content:center;gap:12px;line-height:1.8;padding:26px;background:var(--paper);border-radius:12px}
+.rm-empty strong {font-size:18px}
+.rm-summary,.rm-cast,.rm-slide {padding:14px;background:var(--paper);border-radius:12px;line-height:1.65;white-space:pre-line}
+.rm-page input {accent-color:var(--accent)}
+.rm-status {color:var(--muted);overflow-wrap:anywhere}
+.rm-result {scroll-margin:16px}
+@media(max-width:920px){.rm-columns{grid-template-columns:minmax(0,1fr)}}

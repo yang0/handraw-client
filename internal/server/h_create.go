@@ -1024,6 +1024,7 @@ type generateRequest struct {
 	ForkOf                string           `json:"forkOf"`
 	Recipe                json.RawMessage  `json:"recipe"`
 	DirectPrompt          bool             `json:"directPrompt"`
+	TextOnlyRemix         bool             `json:"textOnlyRemix,omitempty"`
 	PromptCustomized      bool             `json:"promptCustomized"`
 	CustomPrompt          string           `json:"customPrompt"`
 	Annotations           []map[string]any `json:"annotations"`
@@ -1048,6 +1049,16 @@ func (s *Server) generate(w http.ResponseWriter, r *http.Request) (any, error) {
 }
 
 func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map[string]any, error) {
+	if body.TextOnlyRemix {
+		if len(body.Refs)+len(body.RefMeta)+len(body.GalleryRefs) > 0 || body.MaskDataURL != "" || body.AnnotatedGuideDataURL != "" {
+			return nil, bad("复刻方案只能使用文字，不能附带参考图")
+		}
+		for _, it := range body.Items {
+			if len(it.Refs)+len(it.RefSpecs) > 0 {
+				return nil, bad("复刻分页不能附带图片或首图锚点")
+			}
+		}
+	}
 	if body.Mode == "" {
 		body.Mode = "single"
 	}
@@ -1636,7 +1647,7 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 			refs = append(refs, guidePath)
 		}
 		finalItemPrompt := itemPrompts[i]
-		if !body.DirectPrompt && !isSite && canRef && built[i].UseReference && built[i].ReferenceImage != "" && len(refs) < 6 {
+		if !body.TextOnlyRemix && !body.DirectPrompt && !isSite && canRef && built[i].UseReference && built[i].ReferenceImage != "" && len(refs) < 6 {
 			if resolved := jobs.ResolveRef(built[i].ReferenceImage); resolved != "" {
 				hadSubjectRefs := len(refs) > 0
 				refs = append(refs, resolved)

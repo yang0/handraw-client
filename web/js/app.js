@@ -39,6 +39,7 @@ function lazyView(loader, exportName) {
 const VIEWS = {
   home: lazyView(() => import("./views/home.js"), "renderHome"),
   atlas: lazyView(() => import("./views/atlas.js"), "renderAtlas"),
+  remix: lazyView(() => import("./views/remix.js"), "renderRemix"),
   create: lazyView(() => import("./views/studio.js"), "renderStudio"),
   article: lazyView(() => import("./views/article.js"), "renderArticle"),
   canvas: lazyView(() => import("./views/canvas.js"), "renderCanvas"),
@@ -204,6 +205,7 @@ function schedulePredictedNextPrefetch(settledView) {
 const CORE_NAV = [
   { id: "home", ico: "🏠", label: "首页", group: "create" },
   { id: "create", ico: "✨", label: "生图", group: "create" },
+  { id: "remix", ico: "✦", label: "灵感复刻", group: "create" },
   { id: "canvas", ico: "🧩", label: "画布", plugin: "canvas", group: "create" },
   { id: "article", ico: "📰", label: "文章", plugin: "article", group: "create" },
   { id: "atlas", ico: "🎨", label: "画廊", group: "assets" },
@@ -1352,10 +1354,7 @@ async function start() {
   async function takeRemix() {
     const result = await api("POST", "/api/remix/take", {}).catch(() => null);
     if (!result?.note) return;
-    const { refs, strength, text, title, blocked, total, truncated } = result.note;
-    const images = refs || [];
-    await go("create", { refs:images.slice(0,6), theme:"围绕原主题重新创作", directPrompt:false,
-      remix:{strength,text,title,blocked,total,truncated,images}, xhsSuite:images.length>1, xhsPageCount:images.length });
+    await go("remix", { note:result.note });
   }
   onEvent((msg) => {
     if (msg.type === "xhs_remix" && window.__handrawBooted) {

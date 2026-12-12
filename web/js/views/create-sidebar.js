@@ -1348,7 +1348,7 @@ export function createStudioSidebar(state, catalog, opts = {}) {
     }
 
     // 4. Other Parameters
-    if (xhsMode) {
+    if (xhsMode && !state.turns?.[state.activeTurnIndex]?.privateRemix) {
       chips.push(makeParamChip({
         tabId: "other",
         prefix: "📕 套图",
@@ -1566,7 +1566,7 @@ export function createStudioSidebar(state, catalog, opts = {}) {
       panels[def.id].classList.toggle("hidden", directMode || def.id !== activeTab);
     });
 
-    xhsSection.classList.toggle("hidden", !xhsMode);
+    xhsSection.classList.toggle("hidden", !xhsMode || Boolean(state.turns?.[state.activeTurnIndex]?.privateRemix));
     xhsPageCountChoices.sync(String(state.xhsPageCount || 4));
     xhsAnchorChk.checked = state.coverVisualAnchor !== false;
 

@@ -154,7 +154,8 @@ export function createTextModelPicker(modRes, currentVal, scene = "", onChange =
     const p = parseRef(ref);
     if (p.kind === "empty") return { ico: "↻", text: emptyLabel, title: emptyLabel };
     if (p.kind === "site") {
-      const lbl = siteAvailable ? "官网智能文字服务" : "官网智能文字服务（需登录）";
+      const serviceName = scene === "vision" ? "官网识图服务" : "官网智能文字服务";
+      const lbl = siteAvailable ? serviceName : serviceName + "（需登录）";
       return { ico: "✨", text: lbl, title: lbl };
     }
     if (p.kind === "harness") {
@@ -432,7 +433,7 @@ export function createTextModelPicker(modRes, currentVal, scene = "", onChange =
         onClick: () => commitValue("site:auto"),
       },
         el("span", { class: "hm-eng-ico" }, "✨"),
-        el("span", { class: "hm-eng-name" }, siteAvailable ? "官网智能文字服务" : "官网文字服务（需登录）"),
+        el("span", { class: "hm-eng-name" }, formatTriggerInfo("site:auto").text),
         isSiteSel ? el("span", { class: "hm-check" }, "✓") : null
       ));
 
