@@ -604,6 +604,9 @@ func load() Settings {
 		if healPollutedSettings(&s, isLoopbackAddrListening) {
 			dirty = true
 		}
+		if healUnwritableWorksDir(&s, appdir.ProbeDirWritable) {
+			dirty = true
+		}
 	}
 	if s.DefaultModelMigratedVersion != CurrentDefaultModelMigration {
 		curDef := strings.TrimSpace(s.DefaultModel)
@@ -749,6 +752,60 @@ func healPollutedSettings(s *Settings, probeLoopback func(addr string) bool) boo
 		dirty = true
 	}
 	return dirty
+}
+
+func appendUniqueDirSetting(list []string, dir string) []string {
+	dir = filepath.Clean(strings.TrimSpace(dir))
+	if dir == "" {
+		return list
+	}
+	for _, existing := range list {
+		if strings.EqualFold(filepath.Clean(strings.TrimSpace(existing)), dir) {
+			return list
+		}
+	}
+	return append(list, dir)
+}
+
+func healUnwritableWorksDir(s *Settings, probe func(string) bool) bool {
+	if s == nil || probe == nil {
+		return false
+	}
+	cur := strings.TrimSpace(s.WorksDir)
+	if cur != "" && probe(cur) {
+		return false
+	}
+	var candidates []string
+	if def := appdir.DefaultWorks(); def != "" {
+		candidates = append(candidates, def)
+	}
+	candidates = append(candidates, appdir.WorksFallbackCandidates()...)
+	for _, cand := range candidates {
+		cand = strings.TrimSpace(cand)
+		if cand == "" || (cur != "" && strings.EqualFold(filepath.Clean(cand), filepath.Clean(cur))) {
+			continue
+		}
+		if probe(cand) {
+			if cur != "" {
+				if st, err := os.Stat(cur); err == nil && st.IsDir() {
+					s.LegacyWorksDirs = appendUniqueDirSetting(s.LegacyWorksDirs, cur)
+				}
+			}
+			s.WorksDir = cand
+			return true
+		}
+	}
+	return false
+}
+
+// EnsureWritableWorksDir verifies WorksDir is writable and transparently moves
+// it to a writable fallback location if permissions were revoked (#499).
+func EnsureWritableWorksDir() (string, error) {
+	updated, err := Update(func(s *Settings) error {
+		healUnwritableWorksDir(s, appdir.ProbeDirWritable)
+		return nil
+	})
+	return updated.WorksDir, err
 }
 
 func save(s Settings) error {

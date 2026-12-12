@@ -1496,7 +1496,16 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 	runID := jobs.NewID("run")
 	dir, outputRelDir, sharedDir := resolveRunStorage(body, runID)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return nil, err
+		// Auto-heal unwritable WorksDir on Windows (e.g. ACL/Defender lock on D:\handraw-client\works, #499).
+		if !body.SubRun && strings.TrimSpace(body.OutputRelDir) == "" {
+			if _, healErr := settings.EnsureWritableWorksDir(); healErr == nil {
+				dir, outputRelDir, sharedDir = resolveRunStorage(body, runID)
+				err = os.MkdirAll(dir, 0o755)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
 	auxDir := dir
 	if sharedDir || body.SubRun {

@@ -99,3 +99,23 @@ func TestStoreOpenEscapesSpecialPathCharsInDSN(t *testing.T) {
 		t.Fatalf("SetKV failed on special path DB: %v", err)
 	}
 }
+
+func TestStoreOpenFailsFastOnReadOnlyDatabase(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "ro.sqlite")
+	db, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("initial Open failed: %v", err)
+	}
+	_ = db.SetKV("hello", "world")
+	_ = db.Close()
+
+	if err := os.Chmod(dbPath, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dbPath, 0o644) })
+
+	if db2, err := Open(dbPath); err == nil {
+		_ = db2.Close()
+		t.Fatalf("expected Open on read-only DB %q to fail fast", dbPath)
+	}
+}

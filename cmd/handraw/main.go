@@ -131,9 +131,24 @@ func main() {
 }
 
 func bootBackend(ctx context.Context) (*server.Server, func(), error) {
+	curRoot := appdir.Root()
 	db, err := store.Open(appdir.DBPath())
 	if err != nil {
-		return nil, nil, err
+		// If the primary data dir is read-only (e.g. ACL/Defender lock on Windows),
+		// fall back cleanly to a writable per-user dir and preserve readable seed data (#499).
+		if fb := appdir.FallbackWritableRoot(); fb != "" && !strings.EqualFold(filepath.Clean(fb), filepath.Clean(curRoot)) {
+			log.Printf("数据目录 %s 不可写 (%v)，正在切换至可写目录 %s", curRoot, err, fb)
+			appdir.MigrateSeedFiles(curRoot, fb)
+			appdir.SetRoot(fb)
+			appdir.PinPointer(fb)
+			if db2, err2 := store.Open(appdir.DBPath()); err2 == nil {
+				db = db2
+				err = nil
+			}
+		}
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 
 	userPackDir := appdir.Resources()

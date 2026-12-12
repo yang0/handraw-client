@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/yang0/handraw-client/internal/appdir"
@@ -209,5 +210,31 @@ func TestHealPollutedSettingsRepairsDeadLoopbackAndDeletedTempPaths(t *testing.T
 	customHTTPS.WorksDir = filepath.FromSlash("/data/user-custom-works-dir")
 	if healPollutedSettings(&customHTTPS, func(string) bool { return false }) {
 		t.Fatal("expected custom HTTPS domain and non-temp user folder to remain untouched")
+	}
+}
+
+func TestHealUnwritableWorksDirFallsBackAndPreservesLegacy(t *testing.T) {
+	tmp := t.TempDir()
+	appdir.SetRoot(tmp)
+	t.Cleanup(func() { appdir.SetRoot("") })
+
+	lockedWorks := filepath.Join(tmp, "locked-works")
+	if err := os.MkdirAll(lockedWorks, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s := Defaults()
+	s.WorksDir = lockedWorks
+
+	changed := healUnwritableWorksDir(&s, func(dir string) bool {
+		return !strings.EqualFold(filepath.Clean(dir), filepath.Clean(lockedWorks))
+	})
+	if !changed {
+		t.Fatal("expected healUnwritableWorksDir to relocate unwritable WorksDir")
+	}
+	if strings.EqualFold(filepath.Clean(s.WorksDir), filepath.Clean(lockedWorks)) {
+		t.Fatalf("WorksDir must not remain on unwritable path %q", lockedWorks)
+	}
+	if len(s.LegacyWorksDirs) != 1 || !strings.EqualFold(filepath.Clean(s.LegacyWorksDirs[0]), filepath.Clean(lockedWorks)) {
+		t.Fatalf("expected old WorksDir recorded in LegacyWorksDirs, got %+v", s.LegacyWorksDirs)
 	}
 }

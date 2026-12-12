@@ -1,6 +1,7 @@
 package appdir
 
 import (
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -210,5 +211,53 @@ func skipUnlessWindowsPaths(t *testing.T) {
 	t.Helper()
 	if runtime.GOOS != "windows" {
 		t.Skip("Windows drive-letter paths are only meaningful on Windows")
+	}
+}
+
+func TestSelectWindowsRootSkipsUnwritablePinnedAndMigratesSeedFiles(t *testing.T) {
+	skipUnlessWindowsPaths(t)
+	tmp := t.TempDir()
+	lockedDir := filepath.Join(tmp, "locked")
+	appdataDir := filepath.Join(tmp, "appdata", AppName)
+	if err := os.MkdirAll(lockedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(lockedDir, "db.sqlite"), []byte("seed-db"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(lockedDir, "settings.json"), []byte(`{"siteBase":"https://handraw-style.com"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var savedPtr string
+	got := selectWindowsRoot(windowsRootConfig{
+		appdataDir:  appdataDir,
+		systemDrive: `C:\`,
+		drives:      []driveInfo{{Root: `C:\`, FreeBytes: 100 << 30, TotalBytes: 256 << 30}},
+		hasData: func(dir string) bool {
+			return strings.EqualFold(filepath.Clean(dir), filepath.Clean(lockedDir))
+		},
+		probeWritable: func(dir string) bool {
+			return !strings.EqualFold(filepath.Clean(dir), filepath.Clean(lockedDir))
+		},
+		readPointer: func(string) string { return lockedDir },
+		writePointer: func(_, v string) {
+			savedPtr = v
+		},
+		migrateSeed: MigrateSeedFiles,
+	})
+	if !strings.EqualFold(filepath.Clean(got), filepath.Clean(appdataDir)) {
+		t.Fatalf("expected fallback to writable appdataDir %q, got %q", appdataDir, got)
+	}
+	if !strings.EqualFold(filepath.Clean(savedPtr), filepath.Clean(appdataDir)) {
+		t.Fatalf("expected pointer updated to %q, got %q", appdataDir, savedPtr)
+	}
+	b, err := os.ReadFile(filepath.Join(appdataDir, "db.sqlite"))
+	if err != nil || string(b) != "seed-db" {
+		t.Fatalf("expected seed db.sqlite migrated, got %q err=%v", string(b), err)
+	}
+	sb, err := os.ReadFile(filepath.Join(appdataDir, "settings.json"))
+	if err != nil || !strings.Contains(string(sb), "handraw-style.com") {
+		t.Fatalf("expected seed settings.json migrated, got %q err=%v", string(sb), err)
 	}
 }
