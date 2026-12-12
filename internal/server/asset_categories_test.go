@@ -156,6 +156,18 @@ func TestCustomAssetCategoriesCRUDAndMigration(t *testing.T) {
 	if !found {
 		t.Fatalf("migrated asset missing from /api/mine/assets")
 	}
+	if rr := doJSON("DELETE", "/api/mine/assets/"+assetRes.Asset.ID, nil); rr.Code != http.StatusOK {
+		t.Fatalf("delete asset: %d %s", rr.Code, rr.Body.String())
+	}
+	after := doJSON("GET", "/api/mine/assets", nil)
+	if after.Code != http.StatusOK || json.Unmarshal(after.Body.Bytes(), &assetsList) != nil {
+		t.Fatalf("reload after deletion: %s", after.Body.String())
+	}
+	for _, it := range assetsList.Items {
+		if it["id"] == assetRes.Asset.ID {
+			t.Fatal("deleted reference still present in gallery")
+		}
+	}
 }
 
 func TestGalleryCategoriesAndAssetsBidirectionalSync(t *testing.T) {

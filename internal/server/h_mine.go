@@ -795,15 +795,19 @@ func (s *Server) mineDelete(w http.ResponseWriter, r *http.Request) (any, error)
 	}
 	needSync := false
 	if doc, err := s.DB.GetDoc(kind, id); err == nil {
-		s.RemoveAutoShareByTarget(id)
 		if doc.RemoteID != "" {
 			doc.Deleted = true
 			doc.Dirty = true
-			_ = s.DB.PutDoc(&doc)
+			if err := s.DB.PutDoc(&doc); err != nil {
+				return nil, err
+			}
 			needSync = true
-		} else {
-			_ = s.DB.DeleteDocHard(kind, id)
+		} else if err := s.DB.DeleteDocHard(kind, id); err != nil {
+			return nil, err
 		}
+		s.RemoveAutoShareByTarget(id)
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return nil, err
 	}
 	if kind == "style" || kind == "layout" {
 		_ = profile.DeleteLibrary(id)

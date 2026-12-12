@@ -7699,6 +7699,7 @@ dialog.modal-ref-picker-studio {
   display: none;
 }
 .rp-thumb-wrap.is-error::after {
+  pointer-events: none;
   content: attr(data-fallback);
   position: absolute;
   inset: 0;
@@ -7764,6 +7765,34 @@ dialog.modal-ref-picker-studio {
 }
 .rp-card-quick-btn:hover {
   background: var(--accent);
+}
+.rp-thumb-wrap.can-delete .rp-check-badge {
+  left: 5px;
+  right: auto;
+}
+.rp-card-quick-btn.rp-delete {
+  top: 5px;
+  bottom: auto;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  pointer-events: none;
+}
+.rp-card:hover .rp-delete,
+.rp-card:focus-within .rp-delete {
+  pointer-events: auto;
+}
+.rp-delete:is(:hover, :focus-visible) {
+  background: var(--err, #b83227);
+}
+@media (hover: none) {
+  .rp-card .rp-delete {
+    opacity: 1;
+    transform: none;
+    pointer-events: auto;
+  }
 }
 .rp-card-quick-btn.is-picked {
   background: var(--accent);

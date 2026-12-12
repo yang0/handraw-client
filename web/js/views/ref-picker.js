@@ -204,6 +204,7 @@ export function openReferencePickerModal({
   const extInstallingSet = new Set();
   const extKeyToPath = new Map();
   const itemByPath = new Map();
+  const deleting = new Set();
 
   let loading = true;
   let activeTab = initialTab || "mine"; // "mine" | "works" | "inspirations" | "official" | "ext:<kind>" | "upload"
@@ -307,6 +308,7 @@ export function openReferencePickerModal({
   }
 
   function triggerConfirm() {
+    if (deleting.size) return;
     if (requireSelection && selectedRefs.length === 0) {
       toast("请先点击选择图片，或点击「📁 本地图片」导入");
       return;
@@ -879,6 +881,31 @@ export function openReferencePickerModal({
     toolbarEl.append(searchInput, toolbarExtras, quickUploadBtn, quickPasteBtn);
   }
 
+  async function deleteReference(it, button) {
+    if (deleting.has(it.id) || !window.confirm(`从自建图库删除「${it.name || it.id}」？同时会从本次已选参考图中移除。`)) return;
+    deleting.add(it.id);
+    button.disabled = confirmBtn.disabled = true;
+    try {
+      await api("DELETE", `/api/mine/assets/${encodeURIComponent(it.id)}`);
+    } catch (err) {
+      button.disabled = false;
+      toast(err?.message || "删除失败");
+      return;
+    } finally {
+      deleting.delete(it.id);
+      confirmBtn.disabled = deleting.size > 0 || (requireSelection && !selectedRefs.length);
+    }
+    mineItems = mineItems.filter(a => a.id !== it.id);
+    selectedRefs = selectedRefs.filter(path => path !== it.image);
+    if (inspected?.item === it) inspected = null;
+    if (itemByPath.get(it.image) === it) itemByPath.delete(it.image);
+    indexItems();
+    if (dlg.open) {
+      renderAll();
+      toast("已从自建图库删除");
+    }
+  }
+
   // ---------- Center Grid (自建图库 / 官方图库) ----------
 
   function renderGrid() {
@@ -976,6 +1003,22 @@ export function openReferencePickerModal({
         },
       }, "预览");
       wrap.append(img, checkBadge, previewBtn);
+      if (activeTab === "mine" && it.id && it.source !== "skill" && it.source !== "official") {
+        wrap.classList.add("can-delete");
+        const remove = el("button", {
+          type: "button",
+          class: "rp-card-quick-btn rp-delete",
+          title: "从自建图库删除",
+          "aria-label": `从自建图库删除 ${it.name || it.id}`,
+          onClick: (e) => {
+            e.stopPropagation();
+            void deleteReference(it, remove);
+          },
+          onDblclick: (e) => e.stopPropagation(),
+        });
+        remove.innerHTML = '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></svg>';
+        wrap.append(remove);
+      }
 
       const metaSub = activeTab === "works"
         ? (it.subLabel || "作品")
@@ -1004,6 +1047,7 @@ export function openReferencePickerModal({
           }
         },
         onKeydown: (e) => {
+          if (e.target !== e.currentTarget) return;
           if (e.key === "Enter" || e.key === " ") {
             e.preventDefault();
             void selectGridItem(it);
@@ -1440,7 +1484,7 @@ export function openReferencePickerModal({
 
   function syncSelectionUI() {
     confirmBtn.textContent = formatConfirmText();
-    confirmBtn.disabled = Boolean(requireSelection && selectedRefs.length === 0);
+    confirmBtn.disabled = deleting.size > 0 || (requireSelection && !selectedRefs.length);
     clearBtn.disabled = selectedRefs.length === 0;
     renderSelectedDock();
     renderInspector();
@@ -1708,7 +1752,7 @@ export function openReferencePickerModal({
     renderInspector();
     renderSelectedDock();
     confirmBtn.textContent = formatConfirmText();
-    confirmBtn.disabled = Boolean(requireSelection && selectedRefs.length === 0);
+    confirmBtn.disabled = deleting.size > 0 || (requireSelection && !selectedRefs.length);
     clearBtn.disabled = selectedRefs.length === 0;
   }
 
