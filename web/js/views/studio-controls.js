@@ -342,6 +342,13 @@ export function resourceDisplayCode(item) {
   return String(item?.communityCode || item?.published?.code || resourceId(item) || "").trim();
 }
 
+function resourceCardLabel(item) {
+  const code = resourceDisplayCode(item);
+  const privateItem = item?.source === "mine" && !item.communityCode &&
+    !item.published?.code && item.published?.status !== "approved";
+  return privateItem ? `${code} · 🔒 私密` : code;
+}
+
 const _warmedStudioThumbs = new Set();
 
 export function warmResourceThumbs(items, limit = 24) {
@@ -550,7 +557,7 @@ export function openResourceDialog(title, items, selected, onSelect, opts = {}) 
     } else {
       mediaNode = el("div", { class: "studio-resource-option-empty" }, id || "+");
     }
-    const displayId = resourceDisplayCode(item);
+    const displayId = resourceCardLabel(item);
     const isProtected = Boolean(item.promptHidden || item.siteModelOnly || item.source === "community" || item.source === "exclusive");
     const subTag = isProtected
       ? (item.unlocked || item.isMine ? `${displayId} · ☁ 网站模型` : `${displayId} · 🔒 ${Math.max(1, Number(item.unlockCost || 1))}分`)
@@ -852,7 +859,7 @@ export function resourcePicker(label, items, value, onChange, empty = "不指定
         thumbChild = el("span", { class: "make-image-picker-placeholder", "aria-hidden": "true" }, isAiRec ? "✨" : "＋");
       }
       const badgeText = item
-        ? `${caption} · ${resourceDisplayCode(item)}`
+        ? `${caption} · ${resourceCardLabel(item)}`
         : (isAiRec ? `✨ AI 推荐 · ${resourceId(recItem)}` : caption);
       const nameText = displayItem ? resourceName(displayItem) : empty;
       const hintText = item
@@ -1472,7 +1479,7 @@ export function createInlineResourceBrowser(opts = {}) {
 
   function buildCard(item, idx, sel) {
     const id = resourceId(item);
-    const displayId = resourceDisplayCode(item);
+    const displayId = resourceCardLabel(item);
     const name = resourceName(item);
     const isProtected = Boolean(item.promptHidden || item.siteModelOnly || item.source === "community" || item.source === "exclusive");
     const subTag = isProtected

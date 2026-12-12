@@ -2079,7 +2079,8 @@ function publishBadge(item) {
   if (p && p.status === "approved") return el("span", { class: "badge badge-ok" }, "已公开");
   if (p && p.status === "pending") return el("span", { class: "badge badge-warn" }, "评审中");
   if (p && p.status === "changes_requested") return el("span", { class: "badge badge-warn" }, "需修改");
-  return el("span", { class: "badge" }, item.dirty ? "待同步" : (item.remoteId ? "已同步" : "仅本地"));
+  const sync = item.dirty ? "待同步" : (item.remoteId ? "已云同步" : "仅本地");
+  return el("span", { class: "badge", title: `未公开到社区 · ${sync}` }, "🔒 私密");
 }
 
 function buildCommunityForumUrl(siteBase, code) {
