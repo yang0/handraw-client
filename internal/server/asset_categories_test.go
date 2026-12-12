@@ -12,7 +12,42 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/yang0/handraw-client/internal/secrets"
+	"github.com/yang0/handraw-client/internal/store"
 )
+
+func TestGalleryBatchDelete(t *testing.T) {
+	srv, cancel := setupTestServer(t, "")
+	defer cancel()
+	h := srv.Handler()
+	for _, doc := range []store.Doc{
+		{Kind: "asset", ID: "local"},
+		{Kind: "asset", ID: "cloud", RemoteID: "remote", RemoteRev: 3},
+		{Kind: "asset", ID: "locked", Data: json.RawMessage(`{"source":"skill"}`)},
+		{Kind: "asset", ID: "other"},
+	} {
+		if err := srv.DB.PutDoc(&doc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rr := doReq(t, h, srv.Token, "POST", "/api/mine/assets/batch-delete", map[string]any{
+		"ids": []string{"local", "cloud", "local", "locked", "missing"},
+	})
+	var result struct{ Deleted []string }
+	if rr.Code != http.StatusOK || json.Unmarshal(rr.Body.Bytes(), &result) != nil || strings.Join(result.Deleted, ",") != "local,cloud" {
+		t.Fatalf("unexpected batch result: %d %s", rr.Code, rr.Body.String())
+	}
+	if _, err := srv.DB.GetDoc("asset", "local"); err != store.ErrNotFound {
+		t.Fatalf("local asset still present: %v", err)
+	}
+	if doc, err := srv.DB.GetDoc("asset", "cloud"); err != nil || !doc.Dirty || !doc.Deleted || doc.RemoteRev != 3 {
+		t.Fatalf("expected pending synced deletion: %+v %v", doc, err)
+	}
+	for _, id := range []string{"locked", "other"} {
+		if doc, err := srv.DB.GetDoc("asset", id); err != nil || doc.Deleted {
+			t.Fatalf("unexpected deletion: %s", id)
+		}
+	}
+}
 
 func TestCustomAssetCategoriesCRUDAndMigration(t *testing.T) {
 	srv, cancel := setupTestServer(t, "")

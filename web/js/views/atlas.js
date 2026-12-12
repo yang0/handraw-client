@@ -6,6 +6,7 @@ import {
   assetCategoryLabel,
   bindPageImagePaste,
   confirmGalleryDelete,
+  createGalleryBatch,
   deleteAssetCategory,
   extractClipboardImageFiles,
   fetchAssetCategories,
@@ -1297,7 +1298,7 @@ async function drawAssets(stage, ctx) {
   for (const [id, a] of mineById.entries()) {
     if (!map.has(id)) map.set(id, a);
   }
-  const items = Array.from(map.values());
+  let items = Array.from(map.values());
 
   const reload = () => {
     clear(stage);
@@ -1320,6 +1321,11 @@ async function drawAssets(stage, ctx) {
   const mainArea = el("section", { class: "asset-lib-main", "aria-label": "自建图库列表" });
   const toolbarHost = el("div", { class: "asset-lib-toolbar" });
   const grid = el("div", { class: `asset-lib-grid is-size-${gridSize}` });
+  const batch = createGalleryBatch(grid, () => renderMain(), removed => {
+    const ids = new Set(removed.map(a => a.id));
+    items = items.filter(a => !ids.has(a.id));
+    renderSidebar();
+  });
   mainArea.append(toolbarHost, grid);
 
   const wrap = el("div", { class: "atlas-wrap asset-lib-wrap" }, sidebar, mainArea);
@@ -1598,6 +1604,7 @@ async function drawAssets(stage, ctx) {
     clear(grid);
     grid.className = `asset-lib-grid is-size-${gridSize}`;
 
+    if (batch.render(toolbarHost, visible)) return;
     if (!visible.length) {
       grid.appendChild(el("div", { class: "asset-lib-empty" },
         el("div", { class: "asset-lib-empty-ico", "aria-hidden": "true" }, "🖼️"),

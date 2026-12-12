@@ -4,10 +4,12 @@ const BUILTIN_EXT_IGNORE = new Set(["styles", "layouts", "colors", "tones", "ass
 
 export const MAX_REF_IMAGES = 6;
 
-export function confirmGalleryDelete({ asset, category, count = 0, selected = false }) {
-  const title = asset ? "删除参考图" : "删除分类";
-  const name = asset ? asset.name || asset.id : category.label;
-  const description = asset
+export function confirmGalleryDelete({ asset, category, batch, count = 0, selected = false }) {
+  const title = batch ? "批量删除参考图" : asset ? "删除参考图" : "删除分类";
+  const name = batch ? `确定删除这 ${batch.length} 张参考图？` : asset ? asset.name || asset.id : category.label;
+  const description = batch
+    ? batch.slice(0, 3).map(a => a.name || a.id).join("、") + (batch.length > 3 ? " 等" : "") + "。同步时也会删除云端副本。"
+    : asset
     ? (selected ? "将从自建图库和本次已选列表中移除这张图片。" : "将从自建图库中删除这张图片。") + "同步时也会删除云端副本。"
     : count ? `分类中的 ${count} 张图片将移至「其他」，图片会保留。` : "将从自建图库中移除此空分类。";
   return new Promise(resolve => {
@@ -27,6 +29,87 @@ export function confirmGalleryDelete({ asset, category, count = 0, selected = fa
     dialog.setAttribute("aria-label", title);
     cancel.focus();
   });
+}
+
+// Keep destructive selection independent from the references being picked.
+export function createGalleryBatch(grid, redraw, removeDeleted) {
+  let active = false;
+  let busy = false;
+  const picked = new Set();
+  function reset() {
+    active = false;
+    picked.clear();
+  }
+  function render(host, visible) {
+    const available = visible.filter(a => a.id && a.source !== "skill" && a.source !== "official");
+    const ids = new Set(available.map(a => a.id));
+    for (const id of picked) if (!ids.has(id)) picked.delete(id);
+    const button = (label, action, danger = false) => el("button", {
+      type: "button", class: "btn btn-sm" + (danger ? " btn-danger" : ""), onClick: action,
+    }, label);
+    if (!active) {
+      if (available.length) host.append(button("批量删除", () => { active = true; redraw(); }));
+      return false;
+    }
+    clear(host);
+    const cards = new Map();
+    const all = button("全选当前结果", () => {
+      if (picked.size === available.length) picked.clear();
+      else for (const id of ids) picked.add(id);
+      update();
+    });
+    const cancel = button("取消", () => { reset(); redraw(); });
+    const submit = button("", async () => {
+      const batch = available.filter(a => picked.has(a.id));
+      if (busy || !batch.length || !await confirmGalleryDelete({ batch })) return;
+      busy = true;
+      update();
+      try {
+        const res = await api("POST", "/api/mine/assets/batch-delete", { ids: batch.map(a => a.id) });
+        const deleted = new Set(res.deleted);
+        const removed = batch.filter(a => deleted.has(a.id));
+        for (const a of removed) picked.delete(a.id);
+        removeDeleted(removed);
+        const failed = batch.length - removed.length;
+        if (!failed) reset();
+        toast(failed ? `已删除 ${removed.length} 张，${failed} 张未删除，请重试` : `已删除 ${removed.length} 张参考图`);
+      } catch (err) {
+        toast(err?.message || "批量删除失败，请重试");
+      } finally {
+        busy = false;
+        redraw();
+      }
+    }, true);
+    host.append(el("div", { class: "gallery-batch-bar" },
+      el("strong", null, `可删除 ${available.length} 张`), all, cancel, submit));
+    for (const a of available) {
+      const card = el("button", {
+        type: "button", class: "gallery-batch-card", title: a.name || a.id,
+        onClick: () => {
+          if (picked.has(a.id)) picked.delete(a.id);
+          else picked.add(a.id);
+          update();
+        },
+      }, el("img", { src: localImg(a.thumb || a.image), loading: "lazy", alt: "" }),
+      el("span", null, a.name || a.id));
+      cards.set(a.id, card);
+      grid.append(card);
+    }
+    function update() {
+      for (const [id, card] of cards) {
+        card.disabled = busy;
+        card.setAttribute("aria-pressed", String(picked.has(id)));
+      }
+      all.textContent = picked.size && picked.size === available.length ? "取消全选" : "全选当前结果";
+      all.disabled = busy || !available.length;
+      cancel.disabled = busy;
+      submit.disabled = busy || !picked.size;
+      submit.textContent = busy ? "正在删除…" : `删除所选（${picked.size}）`;
+    }
+    update();
+    return true;
+  }
+  return { render, reset, get managing() { return active || busy; } };
 }
 
 export const BUILTIN_ASSET_CATEGORIES = [
@@ -281,6 +364,7 @@ export function openReferencePickerModal({
   const statusStrip = el("div", { class: "rp-status-strip muted", role: "status" }, "正在加载图库…");
 
   const grid = el("div", { class: "rp-grid" });
+  const batch = createGalleryBatch(grid, renderAll, removeReferences);
   const uploadHost = el("div", { class: "rp-upload-host hidden" });
   const centerPane = el("section", { class: "rp-center", "aria-label": "参考图画布" },
     toolbarEl,
@@ -333,7 +417,7 @@ export function openReferencePickerModal({
   }
 
   function triggerConfirm() {
-    if (deleting.size) return;
+    if (deleting.size || batch.managing) return;
     if (requireSelection && selectedRefs.length === 0) {
       toast("请先点击选择图片，或点击「📁 本地图片」导入");
       return;
@@ -640,6 +724,7 @@ export function openReferencePickerModal({
 
   function switchTab(nextTab) {
     if (activeTab === nextTab) return;
+    batch.reset();
     activeTab = nextTab;
     activeCategory = "ALL";
     extSeries = "";
@@ -918,17 +1003,25 @@ export function openReferencePickerModal({
       return;
     } finally {
       deleting.delete(it.id);
-      confirmBtn.disabled = deleting.size > 0 || (requireSelection && !selectedRefs.length);
+      confirmBtn.disabled = batch.managing || deleting.size > 0 || (requireSelection && !selectedRefs.length);
     }
-    mineItems = mineItems.filter(a => a.id !== it.id);
-    selectedRefs = selectedRefs.filter(path => path !== it.image);
-    if (inspected?.item === it) inspected = null;
-    if (itemByPath.get(it.image) === it) itemByPath.delete(it.image);
-    indexItems();
+    removeReferences([it]);
     if (dlg.open) {
       renderAll();
       toast("已从自建图库删除");
     }
+  }
+
+  function removeReferences(removed) {
+    const ids = new Set(removed.map(a => a.id));
+    const paths = new Set(removed.map(a => a.image));
+    mineItems = mineItems.filter(a => !ids.has(a.id));
+    selectedRefs = selectedRefs.filter(path => !paths.has(path));
+    if (removed.includes(inspected?.item)) inspected = null;
+    for (const it of removed) {
+      if (itemByPath.get(it.image) === it) itemByPath.delete(it.image);
+    }
+    indexItems();
   }
 
   // ---------- Center Grid (自建图库 / 官方图库) ----------
@@ -957,6 +1050,7 @@ export function openReferencePickerModal({
       ? `共 ${visible.length} 项 · 单击选中、双击直接插入，也可点右上「📁 本地图片」或按 Ctrl/⌘ + V 粘贴`
       : `共 ${visible.length} 项 · 单击图片直接选用/取消，也可拖入文件或按 Ctrl/⌘ + V 粘贴`;
 
+    if (activeTab === "mine" && batch.render(statusStrip, visible)) return;
     if (!pool.length && activeTab === "mine") {
       grid.appendChild(el("div", { class: "ref-picker-empty" },
         el("strong", null, "自建图库还没有参考图"),
@@ -1509,7 +1603,7 @@ export function openReferencePickerModal({
 
   function syncSelectionUI() {
     confirmBtn.textContent = formatConfirmText();
-    confirmBtn.disabled = deleting.size > 0 || (requireSelection && !selectedRefs.length);
+    confirmBtn.disabled = batch.managing || deleting.size > 0 || (requireSelection && !selectedRefs.length);
     clearBtn.disabled = selectedRefs.length === 0;
     renderSelectedDock();
     renderInspector();
@@ -1777,7 +1871,7 @@ export function openReferencePickerModal({
     renderInspector();
     renderSelectedDock();
     confirmBtn.textContent = formatConfirmText();
-    confirmBtn.disabled = deleting.size > 0 || (requireSelection && !selectedRefs.length);
+    confirmBtn.disabled = batch.managing || deleting.size > 0 || (requireSelection && !selectedRefs.length);
     clearBtn.disabled = selectedRefs.length === 0;
   }
 

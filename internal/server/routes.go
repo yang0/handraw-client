@@ -74,6 +74,7 @@ func (s *Server) routes() {
 	m.HandleFunc("DELETE /api/mine/asset-categories/{key}", s.h(s.mineAssetCategoryDelete))
 	m.HandleFunc("GET /api/mine/{kind}", s.h(s.mineList))
 	m.HandleFunc("POST /api/mine/{kind}", s.h(s.minePut))
+	m.HandleFunc("POST /api/mine/assets/batch-delete", s.h(s.mineAssetsBatchDelete))
 	m.HandleFunc("DELETE /api/mine/{kind}/{id}", s.h(s.mineDelete))
 	m.HandleFunc("POST /api/mine/sync", s.h(s.mineSync))
 	m.HandleFunc("POST /api/mine/recipes/sync", s.h(s.mineRecipesSync))

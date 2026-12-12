@@ -5496,6 +5496,56 @@ dialog.modal-gallery-delete { max-width: min(420px, 92vw); }
 .gallery-delete-summary p { margin: 6px 0 0; line-height: 1.6; }
 .modal-gallery-delete .btn-danger { background: var(--err); color: white; }
 .modal-gallery-delete .btn-danger:hover { filter: brightness(.92); }
+.gallery-batch-bar, .rp-status-strip:has(> button) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+.gallery-batch-bar { width: 100%; font-size: 13px; color: var(--ink); }
+.gallery-batch-bar strong { margin-right: auto; }
+.gallery-batch-card {
+  position: relative;
+  min-width: 0;
+  overflow: hidden;
+  border-radius: 12px;
+  border: 2px solid var(--line);
+  background: var(--paper);
+  padding: 0;
+  font: inherit;
+  color: var(--ink);
+  cursor: pointer;
+}
+.gallery-batch-card img { display: block; width: 100%; aspect-ratio: 1; object-fit: contain; }
+.gallery-batch-card span {
+  display: block;
+  padding: 8px;
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.gallery-batch-card::after {
+  content: "";
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  box-shadow: 0 1px 4px #0003;
+}
+.gallery-batch-card:hover, .gallery-batch-card[aria-pressed=true] { border-color: var(--err); }
+.gallery-batch-card[aria-pressed=true]::after {
+  content: "✓";
+  color: white;
+  background: var(--err);
+  border-color: var(--err);
+  font: bold 15px/20px sans-serif;
+}
 .asset-lib-sidebar {
   display: flex;
   flex-direction: column;

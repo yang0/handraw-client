@@ -793,20 +793,8 @@ func (s *Server) mineDelete(w http.ResponseWriter, r *http.Request) (any, error)
 		}
 		return okv, nil
 	}
-	needSync := false
-	if doc, err := s.DB.GetDoc(kind, id); err == nil {
-		if doc.RemoteID != "" {
-			doc.Deleted = true
-			doc.Dirty = true
-			if err := s.DB.PutDoc(&doc); err != nil {
-				return nil, err
-			}
-			needSync = true
-		} else if err := s.DB.DeleteDocHard(kind, id); err != nil {
-			return nil, err
-		}
-		s.RemoveAutoShareByTarget(id)
-	} else if !errors.Is(err, store.ErrNotFound) {
+	needSync, err := s.deleteMineDoc(kind, id)
+	if err != nil {
 		return nil, err
 	}
 	if kind == "style" || kind == "layout" {
@@ -814,10 +802,68 @@ func (s *Server) mineDelete(w http.ResponseWriter, r *http.Request) (any, error)
 		if needSync && settings.Get().AutoSyncResources && s.Site.LoggedIn() {
 			go func() { _, _ = s.syncResourcesInternal(context.Background()) }()
 		}
-	} else if kind == "asset" && needSync && settings.Get().AutoSyncResources && s.Site.LoggedIn() {
-		go func() { _, _ = s.syncGalleryAssetsInternal(context.Background()) }()
+	} else if kind == "asset" {
+		s.syncDeletedAssets(needSync)
 	}
 	return okv, nil
+}
+
+func (s *Server) deleteMineDoc(kind, id string) (bool, error) {
+	needSync := false
+	if doc, err := s.DB.GetDoc(kind, id); err == nil {
+		if kind == "asset" {
+			var asset struct{ Source string }
+			if json.Unmarshal(doc.Data, &asset) != nil || asset.Source == "skill" || asset.Source == "official" {
+				return false, bad("无法删除此参考图")
+			}
+		}
+		if doc.RemoteID != "" {
+			doc.Deleted = true
+			doc.Dirty = true
+			if err := s.DB.PutDoc(&doc); err != nil {
+				return false, err
+			}
+			needSync = true
+		} else if err := s.DB.DeleteDocHard(kind, id); err != nil {
+			return false, err
+		}
+		s.RemoveAutoShareByTarget(id)
+	} else if kind == "asset" || !errors.Is(err, store.ErrNotFound) {
+		return false, err
+	}
+	return needSync, nil
+}
+
+func (s *Server) syncDeletedAssets(needSync bool) {
+	if needSync && settings.Get().AutoSyncResources && s.Site.LoggedIn() {
+		go func() { _, _ = s.syncGalleryAssetsInternal(context.Background()) }()
+	}
+}
+
+func (s *Server) mineAssetsBatchDelete(w http.ResponseWriter, r *http.Request) (any, error) {
+	var body struct{ IDs []string }
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	if len(body.IDs) == 0 {
+		return nil, bad("请选择要删除的参考图")
+	}
+	seen := make(map[string]bool)
+	deleted := []string{}
+	needSync := false
+	for _, id := range body.IDs {
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		syncAsset, err := s.deleteMineDoc("asset", id)
+		if err == nil {
+			deleted = append(deleted, id)
+			needSync = needSync || syncAsset
+		}
+	}
+	s.syncDeletedAssets(needSync)
+	return map[string]any{"deleted": deleted}, nil
 }
 
 func (s *Server) mineSync(w http.ResponseWriter, r *http.Request) (any, error) {
