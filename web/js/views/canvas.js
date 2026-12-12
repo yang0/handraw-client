@@ -6106,16 +6106,18 @@ export async function renderCanvas(host, ctx, params = {}) {
         : NODE_MENU_ENTRIES.filter((it) => !visibleGroups.includes(it.group)).length;
 
       scopeBar.append(
-        el("span", { class: "muted", style: { fontSize: "12px" } }, q ? "🔍 搜索全部 21 种画布节点" : `${flavorMeta.badge} · 已默认精简显示常用关联节点`),
-        !q ? el("button", {
+        el("span", { class: "muted", style: { fontSize: "12px" } }, q ? "🔍 搜索全部 21 种画布节点" : `${flavorMeta.badge} · 已默认精简显示常用关联节点`)
+      );
+      if (!q) {
+        scopeBar.append(el("button", {
           type: "button",
           class: "btn btn-sm",
           onClick: () => {
             showAllNodes = !showAllNodes;
             paint();
           },
-        }, showAllNodes ? "收起不相关高级节点" : `展开全部节点 (+${hiddenCount})`) : null
-      );
+        }, showAllNodes ? "收起不相关高级节点" : `展开全部节点 (+${hiddenCount})`));
+      }
 
       visibleGroups.forEach((grp) => {
         const items = NODE_MENU_ENTRIES.filter((it) => it.group === grp && `${it.name} ${it.detail} ${it.parameter || ""}`.toLowerCase().includes(q));

@@ -2140,9 +2140,11 @@ export async function renderCreate(root, ctx, params = {}) {
           el("p", { class: "sc-plan-reply" }, turn.reply || turn.userMessage || "")
         ),
         actions.childNodes.length ? actions : null
-      ),
-      optionalChips.length ? el("div", { class: "sc-meta-chips" }, ...optionalChips) : null
+      )
     );
+    if (optionalChips.length) {
+      planStrip.append(el("div", { class: "sc-meta-chips" }, ...optionalChips));
+    }
 
     renderBatchActionBar();
   }

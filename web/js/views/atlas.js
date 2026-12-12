@@ -2677,7 +2677,7 @@ export async function openExternalPacksModal(onChanged, onOpenPack) {
 
       const actions = el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", flexShrink: "0" } });
       if (p.installed) {
-        actions.append(
+        actions.append(...[
           el("button", {
             type: "button",
             class: "btn btn-sm btn-primary",
@@ -2729,8 +2729,8 @@ export async function openExternalPacksModal(onChanged, onOpenPack) {
                 renderModalBody();
               }
             },
-          }, "卸载")
-        );
+          }, "卸载"),
+        ].filter(Boolean));
       } else {
         actions.append(
           el("button", {
