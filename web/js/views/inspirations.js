@@ -20,6 +20,123 @@ const UNGROUPED_FOLDER = "__ungrouped__";
 const FOLDER_PRESET_SUGGESTIONS = ["小红书封面", "公众号配图", "电商主图", "品牌提案", "待出图参考", "配色灵感"];
 const PAGE_SIZE_OPTIONS = [24, 48, 96];
 const PAGE_SIZE_STORAGE_KEY = "handraw_insp_page_size";
+const INSP_BATCH_SIZE = 24;
+const INSP_WINDOW_MAX_ITEMS = 120;
+
+function scrollInspStageTop() {
+  const sc = document.getElementById("main");
+  if (sc) sc.scrollTop = 0;
+}
+
+function buildWindowSegmentBanner({ windowStart, windowMax = INSP_WINDOW_MAX_ITEMS, total, onJump }) {
+  if (!windowStart || windowStart <= 0) return null;
+  const segFrom = windowStart + 1;
+  const segTo = Math.min(total, windowStart + windowMax);
+  return el("div", { class: "pp-segment-banner" },
+    el("span", { class: "muted" }, `当前浏览：第 ${segFrom}–${segTo} 条（共 ${total} 条）`),
+    el("div", { class: "row", style: { gap: "8px" } },
+      el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        onClick: () => onJump(Math.max(0, windowStart - windowMax)),
+      }, "← 返回上一段"),
+      el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        onClick: () => onJump(0),
+      }, "回到开头")
+    )
+  );
+}
+
+function buildWindowFeedFooter({
+  windowStart,
+  loadedInWindow,
+  total,
+  loadingMore,
+  lastError,
+  windowMax = INSP_WINDOW_MAX_ITEMS,
+  onLoadMore,
+  onJumpWindow,
+}) {
+  const absoluteEnd = Math.min(total, windowStart + loadedInWindow);
+  const hasMoreGlobal = absoluteEnd < total;
+  const hitWindowCap = loadedInWindow >= windowMax && hasMoreGlobal;
+
+  if (loadingMore) {
+    return el("div", { class: "pp-feed-status" },
+      el("span", { class: "pp-feed-dots", "aria-hidden": "true" }, el("i"), el("i"), el("i")),
+      el("span", null, "正在加载更多灵感…")
+    );
+  }
+
+  if (lastError) {
+    return el("div", { class: "pp-feed-status" },
+      el("span", { class: "muted" }, `加载失败：${lastError}`),
+      el("button", { type: "button", class: "btn btn-sm", onClick: onLoadMore }, "重试")
+    );
+  }
+
+  if (hitWindowCap) {
+    const nextFrom = absoluteEnd + 1;
+    const nextTo = Math.min(total, absoluteEnd + windowMax);
+    return el("div", { class: "pp-feed-segment-bar" },
+      windowStart > 0
+        ? el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            onClick: () => onJumpWindow(Math.max(0, windowStart - windowMax)),
+          }, "← 上一段")
+        : null,
+      el("span", { class: "muted", style: { fontSize: "12px" } }, `为保持流畅低内存，本段已展示 ${loadedInWindow} 条`),
+      el("button", {
+        type: "button",
+        class: "btn btn-sm btn-primary",
+        onClick: () => onJumpWindow(absoluteEnd),
+      }, `继续下一段（第 ${nextFrom}–${nextTo} 条）→`)
+    );
+  }
+
+  if (hasMoreGlobal) {
+    return el("div", { class: "pp-feed-status" },
+      el("span", { class: "muted" }, `已加载 ${absoluteEnd} / ${total} 条`),
+      el("button", {
+        type: "button",
+        class: "btn-link",
+        style: { fontSize: "12px" },
+        onClick: onLoadMore,
+      }, "加载更多")
+    );
+  }
+
+  return el("div", { class: "pp-feed-end" },
+    windowStart > 0
+      ? el("button", {
+          type: "button",
+          class: "btn-link",
+          style: { fontSize: "12px", marginRight: "10px" },
+          onClick: () => onJumpWindow(0),
+        }, "回到开头")
+      : null,
+    el("span", null, `— 已浏览全部 ${total} 条 —`)
+  );
+}
+
+function bindFeedSentinelObserver(sentinelEl, rootEl, onIntersect) {
+  if (!sentinelEl || typeof IntersectionObserver === "undefined") return null;
+  const scrollRoot = document.getElementById("main") || null;
+  const obs = new IntersectionObserver((entries) => {
+    if (!rootEl?.isConnected) {
+      obs.disconnect();
+      return;
+    }
+    if (entries.some((e) => e.isIntersecting)) {
+      void onIntersect();
+    }
+  }, { root: scrollRoot, rootMargin: "0px 0px 720px 0px" });
+  obs.observe(sentinelEl);
+  return obs;
+}
 const PLAZA_CACHE_STORAGE_KEY = "handraw-insp-plaza-cache-v1";
 const PLAZA_CACHE_MAX_ENTRIES = 12;
 const plazaMemoryCache = new Map();
@@ -249,10 +366,10 @@ const viewState = {
   folder: "", // "" = all | "__ungrouped__" | custom folder name
   tags: [], // multi-select tag intersection filter
   onlyFavorited: false,
-  vaultPage: 1,
+  vaultWindowStart: 0,
   plazaFilter: "all:latest", // all:latest | all:popular | unlocked:latest | favorited:latest | mine:latest
   plazaQ: "",
-  plazaPage: 1,
+  plazaWindowStart: 0,
   pageSize: loadSavedPageSize(),
   batchMode: false,
   selectedIds: new Set(),
@@ -527,7 +644,7 @@ export async function renderInspirations(root, ctx, params = {}) {
         } else if (id === "packs") {
           void prefetchApi("/api/prompt-packs");
         } else if (id === "plaza") {
-          void prefetchApi(`/api/site/inspirations?sort=latest&limit=${viewState.pageSize || 24}&offset=0`);
+          void prefetchApi(`/api/site/inspirations?limit=${INSP_BATCH_SIZE}&offset=0&sort=latest`);
         } else if (id === "earnings" && isLoggedIn()) {
           void prefetchApi("/api/site/creator-earnings");
         }
@@ -2594,7 +2711,7 @@ async function renderVaultTab(stage, ctx, onMeta, initialRes = null) {
 
   const hasSelectedTag = (tag) => viewState.tags.some((t) => t.toLowerCase() === String(tag).toLowerCase());
   const toggleSelectedTag = (tag) => {
-    viewState.vaultPage = 1;
+    viewState.vaultWindowStart = 0;
     if (hasSelectedTag(tag)) {
       viewState.tags = viewState.tags.filter((t) => t.toLowerCase() !== String(tag).toLowerCase());
     } else {
@@ -2732,7 +2849,7 @@ async function renderVaultTab(stage, ctx, onMeta, initialRes = null) {
     clearTimeout(debounce);
     debounce = setTimeout(() => {
       viewState.q = searchIn.value.trim();
-      viewState.vaultPage = 1;
+      viewState.vaultWindowStart = 0;
       loadVault();
     }, 180);
   });
@@ -2745,7 +2862,7 @@ async function renderVaultTab(stage, ctx, onMeta, initialRes = null) {
     dataset: { role: "vault-fav-filter" },
     onClick: () => {
       viewState.onlyFavorited = !viewState.onlyFavorited;
-      viewState.vaultPage = 1;
+      viewState.vaultWindowStart = 0;
       syncFavFilterUI();
       loadVault();
     },
@@ -2986,13 +3103,23 @@ async function renderVaultTab(stage, ctx, onMeta, initialRes = null) {
     ));
   };
 
+  let vaultObserver = null;
+  let vaultGridEl = null;
+  let vaultFooterEl = null;
+  let vaultSentinelEl = null;
+  let vaultLoadedInWindow = 0;
+
   function renderVaultGrid(items) {
+    vaultObserver?.disconnect();
+    vaultObserver = null;
     currentItems = Array.isArray(items) ? items : [];
-    const totalPages = Math.max(1, Math.ceil(currentItems.length / viewState.pageSize));
-    if (viewState.vaultPage > totalPages) viewState.vaultPage = totalPages;
-    if (viewState.vaultPage < 1) viewState.vaultPage = 1;
-    const startIdx = (viewState.vaultPage - 1) * viewState.pageSize;
-    currentPageItems = currentItems.slice(startIdx, startIdx + viewState.pageSize);
+    if (viewState.vaultWindowStart >= currentItems.length && currentItems.length > 0) {
+      viewState.vaultWindowStart = Math.max(0, Math.floor((currentItems.length - 1) / INSP_WINDOW_MAX_ITEMS) * INSP_WINDOW_MAX_ITEMS);
+    }
+    if (viewState.vaultWindowStart < 0) viewState.vaultWindowStart = 0;
+    const firstBatch = currentItems.slice(viewState.vaultWindowStart, viewState.vaultWindowStart + INSP_BATCH_SIZE);
+    currentPageItems = [...firstBatch];
+    vaultLoadedInWindow = firstBatch.length;
     cardRefs.clear();
     clear(gridWrap);
 
@@ -3091,7 +3218,7 @@ async function renderVaultTab(stage, ctx, onMeta, initialRes = null) {
     }
 
     const inBatch = viewState.batchMode;
-    const cards = currentPageItems.map((item) => {
+    const buildVaultCardEl = (item) => {
       const imgSrc = item.imagePath ? localImg(item.imagePath, 480) : (item.imageUrl ? remoteThumb(item.imageUrl, 480) : "");
       const excerpt = (item.promptZh || item.prompt || "").replace(/\s+/g, " ").trim().slice(0, 88) || "暂无提示词";
       const elig = getShareEligibility(item);
@@ -3344,24 +3471,61 @@ async function renderVaultTab(stage, ctx, onMeta, initialRes = null) {
 
       cardRefs.set(item.id, { card: cardEl, checkBtn, footHint, item, elig });
       return cardEl;
-    });
+    };
 
-    gridWrap.appendChild(masonry({ class: "insp-grid" + (inBatch ? " is-batch-mode" : "") }, cards));
-    const pager = buildPaginationBar({
-      page: viewState.vaultPage,
-      pageSize: viewState.pageSize,
+    const jumpVaultWindow = (nextStart) => {
+      viewState.vaultWindowStart = Math.max(0, nextStart);
+      scrollInspStageTop();
+      renderVaultGrid(currentItems);
+    };
+
+    const renderVaultFooter = () => {
+      if (!vaultFooterEl) return;
+      clear(vaultFooterEl);
+      vaultFooterEl.appendChild(buildWindowFeedFooter({
+        windowStart: viewState.vaultWindowStart,
+        loadedInWindow: vaultLoadedInWindow,
+        total: currentItems.length,
+        loadingMore: false,
+        lastError: "",
+        onLoadMore: loadNextVaultBatch,
+        onJumpWindow: jumpVaultWindow,
+      }));
+    };
+
+    const loadNextVaultBatch = () => {
+      if (!vaultGridEl || !gridWrap.isConnected) return;
+      const absoluteEnd = viewState.vaultWindowStart + vaultLoadedInWindow;
+      if (absoluteEnd >= currentItems.length || vaultLoadedInWindow >= INSP_WINDOW_MAX_ITEMS) {
+        renderVaultFooter();
+        return;
+      }
+      const nextCount = Math.min(INSP_BATCH_SIZE, INSP_WINDOW_MAX_ITEMS - vaultLoadedInWindow);
+      const nextItems = currentItems.slice(absoluteEnd, absoluteEnd + nextCount);
+      if (!nextItems.length) {
+        renderVaultFooter();
+        return;
+      }
+      vaultGridEl.append(...nextItems.map(buildVaultCardEl));
+      currentPageItems.push(...nextItems);
+      vaultLoadedInWindow += nextItems.length;
+      renderVaultFooter();
+      syncBatchUI();
+    };
+
+    const segBanner = buildWindowSegmentBanner({
+      windowStart: viewState.vaultWindowStart,
       total: currentItems.length,
-      onPageChange: (nextPage) => {
-        viewState.vaultPage = nextPage;
-        renderVaultGrid(currentItems);
-      },
-      onPageSizeChange: (nextSize) => {
-        viewState.pageSize = nextSize;
-        viewState.vaultPage = 1;
-        renderVaultGrid(currentItems);
-      },
+      onJump: jumpVaultWindow,
     });
-    if (pager) gridWrap.appendChild(pager);
+    if (segBanner) gridWrap.appendChild(segBanner);
+
+    vaultGridEl = masonry({ class: "insp-grid" + (inBatch ? " is-batch-mode" : "") }, firstBatch.map(buildVaultCardEl));
+    vaultSentinelEl = el("div", { class: "pp-feed-sentinel", "aria-hidden": "true" });
+    vaultFooterEl = el("div", { class: "pp-feed-footer" });
+    gridWrap.append(vaultGridEl, vaultSentinelEl, vaultFooterEl);
+    renderVaultFooter();
+    vaultObserver = bindFeedSentinelObserver(vaultSentinelEl, gridWrap, loadNextVaultBatch);
     syncBatchUI();
   }
 
@@ -3435,7 +3599,7 @@ async function renderVaultTab(stage, ctx, onMeta, initialRes = null) {
           class: "insp-cat-pill" + (active ? " is-active" : "") + (extraClass ? " " + extraClass : ""),
           onClick: () => {
             viewState.folder = folderKey;
-            viewState.vaultPage = 1;
+            viewState.vaultWindowStart = 0;
             loadVault();
           },
         },
@@ -3535,7 +3699,7 @@ async function renderPlazaTab(stage, ctx) {
         class: "pill-btn" + (viewState.plazaFilter === val ? " pill-accent" : ""),
         onClick: () => {
           viewState.plazaFilter = val;
-          viewState.plazaPage = 1;
+          viewState.plazaWindowStart = 0;
           drawPricePills();
           loadPlaza();
         },
@@ -3549,7 +3713,7 @@ async function renderPlazaTab(stage, ctx) {
     clearTimeout(debounce);
     debounce = setTimeout(() => {
       viewState.plazaQ = searchIn.value.trim();
-      viewState.plazaPage = 1;
+      viewState.plazaWindowStart = 0;
       loadPlaza();
     }, 200);
   });
@@ -3569,40 +3733,35 @@ async function renderPlazaTab(stage, ctx) {
   stage.appendChild(gridWrap);
 
   let plazaLoadSeq = 0;
+  let plazaObserver = null;
+  let plazaGridEl = null;
+  let plazaFooterEl = null;
+  let plazaSentinelEl = null;
+  let plazaLoadedInWindow = 0;
+  let plazaTotal = 0;
+  let plazaLoadingMore = false;
+  let plazaLastError = "";
 
   async function loadPlaza() {
     const reqSeq = ++plazaLoadSeq;
+    plazaObserver?.disconnect();
+    plazaObserver = null;
+    plazaGridEl = null;
+    plazaFooterEl = null;
+    plazaSentinelEl = null;
+    plazaLoadedInWindow = 0;
+    plazaLoadingMore = false;
+    plazaLastError = "";
+
     const [scope, sort] = String(viewState.plazaFilter || "all:latest").split(":");
-    const limit = viewState.pageSize || 24;
-    const offset = Math.max(0, (viewState.plazaPage - 1) * limit);
+    const limit = INSP_BATCH_SIZE;
+    const offset = Math.max(0, Number(viewState.plazaWindowStart) || 0);
     const qs = new URLSearchParams({ limit: String(limit), offset: String(offset), sort: sort || "latest" });
     if (viewState.plazaQ) qs.set("q", viewState.plazaQ);
     if (scope && scope !== "all") qs.set("pricing", scope);
     const cacheKey = qs.toString();
 
-    const renderPlazaPayload = (res) => {
-      const siteBase = (res.siteBase || "https://handraw-style.com").replace(/\/+$/, "");
-      const items = res.items || [];
-      const total = Number(res.total ?? items.length);
-      clear(gridWrap);
-      if (!items.length && viewState.plazaPage > 1 && total > 0) {
-        viewState.plazaPage = Math.max(1, Math.ceil(total / limit));
-        return loadPlaza();
-      }
-      if (!items.length) {
-        gridWrap.appendChild(el("div", { class: "card col insp-empty" },
-          el("h3", { style: { margin: 0 } }, "广场正在等待第一批灵感分享者！"),
-          el("p", { class: "muted", style: { margin: "4px 0 8px" } }, "成为首批分享者：在「我的灵感库」分享 1 张好图和提示词，设置 1~20 积分解锁即可赚取 80% 创作者分成。"),
-          el("button", {
-            type: "button",
-            class: "btn btn-primary",
-            onClick: () => ctx.go("inspirations", { tab: "vault" }),
-          }, "去分享第一条灵感 →")
-        ));
-        return;
-      }
-
-      const cards = items.map((it) => {
+    const buildPlazaCardEl = (it, siteBase, onCacheMutated) => {
         const rawImg = it.imageUrl || "";
         const imgUrl = rawImg ? (/^https?:\/\//i.test(rawImg) ? rawImg : `${siteBase}/${rawImg.replace(/^\/+/, "")}`) : "";
         const price = Number(it.price || 0);
@@ -3662,7 +3821,7 @@ async function renderPlazaTab(stage, ctx) {
             it.likes = likeCnt;
             it.likeCount = likeCnt;
             syncPlazaSocial();
-            writePlazaCacheEntry(cacheKey, res);
+            writePlazaCacheEntry(cacheKey, onCacheMutated?.());
             if (resp?.rewarded > 0) {
               toast(`👍 已点赞「${it.title || "灵感"}」！首次点赞激励 +${resp.rewarded} 积分`);
             }
@@ -3707,7 +3866,7 @@ async function renderPlazaTab(stage, ctx) {
             it.favorites = favCnt;
             it.favoriteCount = favCnt;
             syncPlazaSocial();
-            writePlazaCacheEntry(cacheKey, res);
+            writePlazaCacheEntry(cacheKey, onCacheMutated?.());
             toast(favorited ? `♥ 已收藏「${it.title || "灵感"}」` : "已取消收藏");
             if (String(viewState.plazaFilter || "").startsWith("favorited:") && !favorited) {
               loadPlaza();
@@ -3745,23 +3904,108 @@ async function renderPlazaTab(stage, ctx) {
             el("div", { class: "insp-social-actions" }, likeBtn, favBtn)
           )
         );
+    };
+
+    const jumpPlazaWindow = (nextStart) => {
+      viewState.plazaWindowStart = Math.max(0, nextStart);
+      scrollInspStageTop();
+      loadPlaza();
+    };
+
+    const renderPlazaFooter = () => {
+      if (!plazaFooterEl) return;
+      clear(plazaFooterEl);
+      plazaFooterEl.appendChild(buildWindowFeedFooter({
+        windowStart: viewState.plazaWindowStart,
+        loadedInWindow: plazaLoadedInWindow,
+        total: plazaTotal,
+        loadingMore: plazaLoadingMore,
+        lastError: plazaLastError,
+        onLoadMore: loadNextPlazaBatch,
+        onJumpWindow: jumpPlazaWindow,
+      }));
+    };
+
+    let activePlazaPayload = null;
+    const loadNextPlazaBatch = async () => {
+      if (plazaLoadingMore || !plazaGridEl || !gridWrap.isConnected) return;
+      const absoluteEnd = viewState.plazaWindowStart + plazaLoadedInWindow;
+      if (absoluteEnd >= plazaTotal || plazaLoadedInWindow >= INSP_WINDOW_MAX_ITEMS) {
+        renderPlazaFooter();
+        return;
+      }
+      plazaLoadingMore = true;
+      plazaLastError = "";
+      renderPlazaFooter();
+
+      const nextLimit = Math.min(INSP_BATCH_SIZE, INSP_WINDOW_MAX_ITEMS - plazaLoadedInWindow);
+      const nextQs = new URLSearchParams({ limit: String(nextLimit), offset: String(absoluteEnd), sort: sort || "latest" });
+      if (viewState.plazaQ) nextQs.set("q", viewState.plazaQ);
+      if (scope && scope !== "all") nextQs.set("pricing", scope);
+
+      try {
+        const nextRes = await api("GET", `/api/site/inspirations?${nextQs.toString()}`);
+        if (reqSeq !== plazaLoadSeq || !gridWrap.isConnected || !plazaGridEl) return;
+        const nextItems = nextRes?.items || [];
+        const nextSiteBase = (nextRes?.siteBase || activePlazaPayload?.siteBase || "https://handraw-style.com").replace(/\/+$/, "");
+        plazaTotal = Number(nextRes?.total ?? plazaTotal);
+        if (nextItems.length > 0) {
+          plazaGridEl.append(...nextItems.map((it) => buildPlazaCardEl(it, nextSiteBase, () => activePlazaPayload)));
+          plazaLoadedInWindow += nextItems.length;
+        } else {
+          plazaTotal = viewState.plazaWindowStart + plazaLoadedInWindow;
+        }
+      } catch (e) {
+        if (reqSeq !== plazaLoadSeq || !gridWrap.isConnected) return;
+        plazaLastError = e?.message || "网络异常";
+      } finally {
+        if (reqSeq === plazaLoadSeq && gridWrap.isConnected) {
+          plazaLoadingMore = false;
+          renderPlazaFooter();
+        }
+      }
+    };
+
+    const renderPlazaPayload = (res) => {
+      activePlazaPayload = res;
+      const siteBase = (res.siteBase || "https://handraw-style.com").replace(/\/+$/, "");
+      const items = res.items || [];
+      plazaTotal = Number(res.total ?? items.length);
+      plazaObserver?.disconnect();
+      plazaObserver = null;
+      clear(gridWrap);
+
+      if (!items.length && viewState.plazaWindowStart > 0 && plazaTotal > 0) {
+        viewState.plazaWindowStart = 0;
+        return loadPlaza();
+      }
+      if (!items.length) {
+        gridWrap.appendChild(el("div", { class: "card col insp-empty" },
+          el("h3", { style: { margin: 0 } }, "广场正在等待第一批灵感分享者！"),
+          el("p", { class: "muted", style: { margin: "4px 0 8px" } }, "成为首批分享者：在「我的灵感库」分享 1 张好图和提示词，设置 1~20 积分解锁即可赚取 80% 创作者分成。"),
+          el("button", {
+            type: "button",
+            class: "btn btn-primary",
+            onClick: () => ctx.go("inspirations", { tab: "vault" }),
+          }, "去分享第一条灵感 →")
+        ));
+        return;
+      }
+
+      const segBanner = buildWindowSegmentBanner({
+        windowStart: viewState.plazaWindowStart,
+        total: plazaTotal,
+        onJump: jumpPlazaWindow,
       });
-      gridWrap.appendChild(masonry({ class: "insp-grid" }, cards));
-      const plazaPager = buildPaginationBar({
-        page: viewState.plazaPage,
-        pageSize: limit,
-        total,
-        onPageChange: (nextPage) => {
-          viewState.plazaPage = nextPage;
-          loadPlaza();
-        },
-        onPageSizeChange: (nextSize) => {
-          viewState.pageSize = nextSize;
-          viewState.plazaPage = 1;
-          loadPlaza();
-        },
-      });
-      if (plazaPager) gridWrap.appendChild(plazaPager);
+      if (segBanner) gridWrap.appendChild(segBanner);
+
+      plazaGridEl = masonry({ class: "insp-grid" }, items.map((it) => buildPlazaCardEl(it, siteBase, () => activePlazaPayload)));
+      plazaLoadedInWindow = items.length;
+      plazaSentinelEl = el("div", { class: "pp-feed-sentinel", "aria-hidden": "true" });
+      plazaFooterEl = el("div", { class: "pp-feed-footer" });
+      gridWrap.append(plazaGridEl, plazaSentinelEl, plazaFooterEl);
+      renderPlazaFooter();
+      plazaObserver = bindFeedSentinelObserver(plazaSentinelEl, gridWrap, loadNextPlazaBatch);
     };
 
     const silentRefreshPlaza = async (baselinePayload) => {
@@ -3769,7 +4013,7 @@ async function renderPlazaTab(stage, ctx) {
         const fresh = await api("GET", `/api/site/inspirations?${qs.toString()}&refresh=1`);
         if (reqSeq !== plazaLoadSeq || !gridWrap.isConnected) return;
         writePlazaCacheEntry(cacheKey, fresh);
-        if (plazaPayloadSignature(fresh) !== plazaPayloadSignature(baselinePayload)) {
+        if (plazaLoadedInWindow <= INSP_BATCH_SIZE && plazaPayloadSignature(fresh) !== plazaPayloadSignature(baselinePayload)) {
           renderPlazaPayload(fresh);
         }
       } catch {

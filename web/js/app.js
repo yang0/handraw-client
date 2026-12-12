@@ -138,7 +138,7 @@ function getViewPrefetchURLs(viewId) {
       auth: ["/api/site/history", "/api/site/collections?bucket=all&limit=36&offset=0"],
     },
     inspirations: {
-      public: ["/api/inspirations", "/api/site/inspirations?sort=latest&limit=24&offset=0"],
+      public: ["/api/inspirations", "/api/site/inspirations?limit=24&offset=0&sort=latest"],
       auth: ["/api/site/creator-earnings"],
     },
     plugins: {
