@@ -171,3 +171,90 @@ func ioReadAll(r interface{ Read([]byte) (int, error) }) ([]byte, error) {
 	_, err := buf.ReadFrom(r)
 	return buf.Bytes(), err
 }
+
+func TestRemixPlanUpTo20AndAutoBatchesOnImageLimit(t *testing.T) {
+	srv, _ := setupTestServer(t, "")
+	h := srv.Handler()
+	var batchImageCounts []int
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := ioReadAll(r.Body)
+		imgCount := bytes.Count(raw, []byte("data:image/jpeg;base64,"))
+		batchImageCounts = append(batchImageCounts, imgCount)
+		// Simulate an upstream vision gateway enforcing at most 8 images per request.
+		if imgCount > 8 {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"error": map[string]any{"message": "单次请求最多附带 8 张图片", "code": "too_many_images"},
+			})
+			return
+		}
+		if imgCount > 0 {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []any{map[string]any{"message": map[string]string{
+					"role":    "assistant",
+					"content": "图1：手绘暖纸封面；图2：分步手账要点",
+				}}},
+			})
+			return
+		}
+		// Final text-only synthesis request returns the full 10-page plan.
+		pages := make([]map[string]any, 10)
+		for i := range pages {
+			pages[i] = map[string]any{"title": "第" + string(rune('A'+i)) + "页", "subject": "分批识图汇总画面", "copy": "", "cast": []int{}}
+		}
+		out, _ := json.Marshal(map[string]any{
+			"summary":    "已完成 10 张图分批识别",
+			"style":      "暖纸手绘风",
+			"characters": []string{},
+			"pages":      pages,
+			"title":      "十图复刻标题",
+			"content":    "完整复刻正文",
+			"tags":       []string{"手绘", "笔记"},
+		})
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []any{map[string]any{"message": map[string]string{"role": "assistant", "content": string(out)}}},
+		})
+	}))
+	defer mock.Close()
+
+	rrProv := doReq(t, h, srv.Token, "POST", "/api/providers", map[string]any{
+		"id": "vision-cap8", "name": "vision", "kind": "openai", "purpose": "text",
+		"baseUrl": mock.URL + "/v1", "apiKey": "mock", "enabled": true,
+		"models": []any{map[string]any{"id": "gpt-4o-mini", "kind": "text", "canVision": true}},
+	})
+	if rrProv.Code != 200 {
+		t.Fatal(rrProv.Body.String())
+	}
+
+	tmp := t.TempDir()
+	var imgBytes bytes.Buffer
+	if err := jpeg.Encode(&imgBytes, image.NewRGBA(image.Rect(0, 0, 24, 32)), nil); err != nil {
+		t.Fatal(err)
+	}
+	var paths []string
+	for i := 0; i < 10; i++ {
+		p := filepath.Join(tmp, string(rune('a'+i))+".jpg")
+		if err := os.WriteFile(p, imgBytes.Bytes(), 0600); err != nil {
+			t.Fatal(err)
+		}
+		paths = append(paths, p)
+	}
+
+	rr := doReq(t, h, srv.Token, "POST", "/api/remix/plan", map[string]any{
+		"paths": paths, "count": 10, "characters": "auto", "strength": 65, "modelRef": "vision-cap8:gpt-4o-mini",
+	})
+	if rr.Code != 200 {
+		t.Fatalf("expected seamless batch fallback 200, got %d %s", rr.Code, rr.Body.String())
+	}
+	// Calls expected: [10 (400), 8 (200), 2 (200), 0 (synthesis 200)]
+	if len(batchImageCounts) != 4 || batchImageCounts[0] != 10 || batchImageCounts[1] != 8 || batchImageCounts[2] != 2 || batchImageCounts[3] != 0 {
+		t.Fatalf("unexpected batch call pattern: %v", batchImageCounts)
+	}
+	var got visualRemixPlan
+	if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Pages) != 10 || got.Title != "十图复刻标题" {
+		t.Fatalf("unexpected plan: %+v", got)
+	}
+}

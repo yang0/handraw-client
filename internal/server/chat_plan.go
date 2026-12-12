@@ -175,6 +175,12 @@ func (s *Server) studioChatPlan(w http.ResponseWriter, r *http.Request) (any, er
 				if resp, pErr := parseAndNormalizeChatPlan(raw, p, body.Selected, "site"); pErr == nil {
 					return resp, nil
 				}
+			} else if limit, ok := parseVisionImageLimitError(vErr); ok && len(refDataURLs) > 1 {
+				if digests, dErr := s.digestVisionImagesInBatches(r.Context(), "site:vision", refDataURLs, refLocalPaths, limit, "studio_plan"); dErr == nil && len(digests) > 0 {
+					body.Message = body.Message + "\n\n【参考图分批识图摘要】\n" + strings.Join(digests, "\n\n")
+					refDataURLs = nil
+					refLocalPaths = nil
+				}
 			}
 		}
 		hist := make([]map[string]string, 0, len(body.History))
@@ -283,6 +289,12 @@ func (s *Server) studioChatPlan(w http.ResponseWriter, r *http.Request) (any, er
 				vRaw := json.RawMessage(extractJSON(vReply))
 				if vResp, pErr := parseAndNormalizeChatPlan(vRaw, p, body.Selected, "provider"); pErr == nil {
 					return vResp, nil
+				}
+			} else if limit, ok := parseVisionImageLimitError(vErr); ok && len(refDataURLs) > 1 {
+				if digests, dErr := s.digestVisionImagesInBatches(r.Context(), body.ModelRef, refDataURLs, refLocalPaths, limit, "studio_plan"); dErr == nil && len(digests) > 0 {
+					body.Message = body.Message + "\n\n【参考图分批识图摘要】\n" + strings.Join(digests, "\n\n")
+					refDataURLs = nil
+					refLocalPaths = nil
 				}
 			}
 		}
@@ -688,7 +700,7 @@ func providerModelSupportsVision(tp settings.Provider, modelID string) bool {
 }
 
 func encodePlanRefThumbnails(refPaths []string) (dataURLs []string, localPaths []string) {
-	return encodeRefThumbnails(refPaths, 4, 768, 78)
+	return encodeRefThumbnails(refPaths, maxRemixImages, 768, 78)
 }
 
 func encodeRefThumbnails(refPaths []string, maxCount, maxEdge, quality int) (dataURLs []string, localPaths []string) {

@@ -5,8 +5,8 @@ import { bindPageImagePaste, importTempReferenceFile } from "./ref-picker.js";
 let draft;
 function newDraft(note = {}) {
   const images = [...new Set(note.refs || [])];
-  return { ...note, images, selected: new Set(images.slice(0,12)), strength:note.strength || 65,
-    count:Math.min(12,images.length || 1), characters:"auto", request:"", plan:null,
+  return { ...note, images, selected: new Set(images.slice(0,20)), strength:note.strength || 65,
+    count:Math.min(20,images.length || 1), characters:"auto", request:"", plan:null,
     prevPlan:null, refineText:"", refineStatus:"", refineError:false, refineModelRef:"" };
 }
 const REFINE_PRESETS = [
@@ -215,8 +215,8 @@ export async function renderRemix(root,ctx,params={}) {
       const thumb=el("button",{type:"button","aria-pressed":String(selected),"aria-label":"选择原图 "+(i+1),
         onClick:()=>{
           if(selected)d.selected.delete(path);
-          else if(d.selected.size<12)d.selected.add(path);
-          else return toast("一次最多分析 12 张原图");
+          else if(d.selected.size<20)d.selected.add(path);
+          else return toast("一次最多分析 20 张原图");
           const scroll=grid.scrollTop;invalidate();renderImages();grid.scrollTop=scroll;
         }},el("img",{src:localImg(path,240),loading:"lazy",alt:"原图 "+(i+1)}),
         el("span",null,(selected?"✓ ":"")+(i+1)));
@@ -232,7 +232,7 @@ export async function renderRemix(root,ctx,params={}) {
       try{
         const path=await importTempReferenceFile(f);
         if(!d.images.includes(path))d.images.push(path);
-        if(d.selected.size<12)d.selected.add(path);
+        if(d.selected.size<20)d.selected.add(path);
       }catch(e){toast(e.message);}
     }
     if(empty){d.count=Math.max(1,d.selected.size);pageCount.querySelector("select").value=String(d.count);}
@@ -243,13 +243,13 @@ export async function renderRemix(root,ctx,params={}) {
   root._onUnmount=unbind;
   page.ondragover=e=>e.preventDefault();
   page.ondrop=e=>{e.preventDefault();add([...e.dataTransfer.files]);};
-  const pageCount=choice(d,"count","生成页数",Array.from({length:12},(_,i)=>[i+1,(i+1)+" 页"]),invalidate);
+  const pageCount=choice(d,"count","生成页数",Array.from({length:20},(_,i)=>[i+1,(i+1)+" 页"]),invalidate);
   const amount=el("strong",null,d.strength+"%");
   const slider=el("input",{type:"range","aria-label":"相似度",min:20,max:95,step:5,value:d.strength,
     onInput:e=>{d.strength=Number(e.target.value);amount.textContent=d.strength+"%";invalidate();}});
   const link=el("input",{class:"input",placeholder:"粘贴小红书分享链接","aria-label":"小红书链接"});
   left.append(el("div",{class:"rm-line"},el("h2",null,"原始素材"),counter,input,button("＋ 添加图片",()=>input.click())),
-    grid,el("small",{class:"muted"},d.blocked||d.total>d.images.length||d.truncated?"图片不全时可手动翻看笔记后重新导入，或在此粘贴截图。":"点击选择，最多分析 12 张。也可以直接粘贴或拖入图片。"),
+    grid,el("small",{class:"muted"},d.blocked||d.total>d.images.length||d.truncated?"图片不全时可手动翻看笔记后重新导入，或在此粘贴截图。":"点击选择，最多分析 20 张（如接口单次受限将自动分批读取）。也可以直接粘贴或拖入图片。"),
     el("div",{class:"rm-line"},link,button("打开笔记 ↗",()=>{
       const url=link.value.match(/https:\/\/(?:[\w-]+\.)*(?:xiaohongshu\.com|xhslink\.(?:com|cn))\/[^\s，。！）<>"'【】]+/i)?.[0];
       if(!url)return toast("请粘贴小红书笔记链接");

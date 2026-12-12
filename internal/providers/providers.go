@@ -1728,8 +1728,12 @@ func ChatWithOptions(ctx context.Context, p Provider, model string, msgs []ChatM
 	if resp.StatusCode >= 400 {
 		// Some relays reject response_format, max_tokens, or tools (e.g. reasoning models expecting
 		// max_completion_tokens or relays without native function calling); gracefully degrade (#401, #437).
-		if (opts.JSONMode || opts.MaxTokens > 0 || len(opts.Tools) > 0) && (resp.StatusCode == 400 || resp.StatusCode == 422) {
-			low := strings.ToLower(string(data))
+		// Do not retry parameter fallbacks when the upstream error is an image-count limit (#501).
+		low := strings.ToLower(string(data))
+		isImageLimitErr := strings.Contains(low, "too_many_images") ||
+			strings.Contains(low, "too many images") ||
+			strings.Contains(low, "张图片")
+		if !isImageLimitErr && (opts.JSONMode || opts.MaxTokens > 0 || len(opts.Tools) > 0) && (resp.StatusCode == 400 || resp.StatusCode == 422) {
 			nextOpts := opts
 			changed := false
 			if len(opts.Tools) > 0 && (strings.Contains(low, "tool") || strings.Contains(low, "function")) {
