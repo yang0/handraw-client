@@ -1350,6 +1350,12 @@ async function start() {
   }
 
   onEvent((msg) => {
+    if (msg.type === "xhs_remix" && msg.data?.refs?.length) {
+      const { refs, theme, strength, text, title, suite } = msg.data;
+      void go("create", { refs, theme: theme || "围绕原主题重新创作", directPrompt: false,
+        remix: { strength, text, title }, xhsSuite: suite, xhsPageCount: refs.length });
+      return;
+    }
     if (msg.type === "deeplink" && msg.data) {
       api("GET", "/api/deeplink/pending").catch(() => {});
       void applyDeepLinkIntent(msg.data);

@@ -37,6 +37,7 @@ type inspirationSlot struct {
 }
 
 type inspirationData struct {
+	RemixImages    []string          `json:"remixImages,omitempty"`
 	Title          string            `json:"title"`
 	ImagePath      string            `json:"imagePath,omitempty"`
 	ImageURL       string            `json:"imageUrl,omitempty"`
@@ -1299,6 +1300,9 @@ func (s *Server) inspirationsDelete(w http.ResponseWriter, r *http.Request) (any
 	id := strings.TrimSpace(r.PathValue("id"))
 	if cur, err := s.readInspiration(id); err == nil {
 		cleanupInspirationLocalImage(cur.ImagePath)
+		for _, path := range cur.RemixImages {
+			cleanupInspirationLocalImage(path)
+		}
 	}
 	if err := s.DB.DeleteDocHard("inspiration", id); err != nil {
 		return nil, err
@@ -1328,6 +1332,9 @@ func (s *Server) inspirationsBatchDelete(w http.ResponseWriter, r *http.Request)
 		seen[id] = true
 		if cur, err := s.readInspiration(id); err == nil {
 			cleanupInspirationLocalImage(cur.ImagePath)
+			for _, path := range cur.RemixImages {
+				cleanupInspirationLocalImage(path)
+			}
 		}
 		if err := s.DB.DeleteDocHard("inspiration", id); err == nil {
 			deleted++

@@ -627,6 +627,10 @@ chrome.runtime.onInstalled.addListener(() => {
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   if (info.menuItemId !== MENU_ID) return;
   const pageUrl = info.pageUrl || tab?.url || "";
+  if (/^https:\/\/([\w-]+\.)*xiaohongshu\.com\//i.test(pageUrl)) {
+    await showPageToast(tab.id, "请点击工具栏的灵感捕手，仅导入已显示的笔记配图。");
+    return;
+  }
   const pageTitle = tab?.title || "";
   const imageUrl = info.mediaType === "image" ? (info.srcUrl || "") : "";
   const rawText = (info.selectionText || "").trim();
@@ -699,4 +703,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     }
   })();
   return true;
+});
+
+chrome.tabs.onRemoved.addListener(tabId => {
+  chrome.storage.session?.remove("xhs-preview-" + tabId).catch(() => {});
 });

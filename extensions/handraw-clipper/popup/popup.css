@@ -224,3 +224,13 @@ h1 {
 .recent-tag.local { color: var(--ok); }
 .recent-tag.cloud { color: var(--warn); }
 .recent-tag.failed { color: var(--err); }
+
+#remix[hidden] { display:none }
+#remix p {font-size:12px; color:var(--muted); margin:6px 0; overflow-wrap:anywhere}
+#note-images {display:flex; overflow:auto; gap:6px; padding:3px}
+#note-images button {padding:0; border:2px solid transparent; border-radius:7px; opacity:.42; background:none; cursor:pointer}
+#note-images button[aria-pressed=true] {border-color:var(--accent);opacity:1}
+#note-images img {width:62px;height:78px;object-fit:contain;display:block}
+#strength {display:block;width:100%;accent-color:var(--accent)}
+#send-remix {background:var(--accent);color:white}
+#remix .btn {width:auto}

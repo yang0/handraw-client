@@ -517,7 +517,7 @@ func (s *Server) authorized(r *http.Request) bool {
 }
 
 func isClipBridgePath(p string) bool {
-	return p == "/api/inspirations/clip" || p == "/api/inspirations/clip/ping"
+	return p == "/api/inspirations/clip/remix" || p == "/api/inspirations/clip" || p == "/api/inspirations/clip/ping"
 }
 
 func (s *Server) authorizedClip(r *http.Request) bool {

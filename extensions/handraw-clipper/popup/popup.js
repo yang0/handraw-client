@@ -134,6 +134,11 @@ btnClipNow.addEventListener("click", async () => {
       return;
     }
 
+    if (/^https:\/\/([\w-]+\.)*xiaohongshu\.com\//i.test(tab.url)) {
+      setMsg("请使用上方笔记复刻面板选择本地配图");
+      return;
+    }
+
     // On ChatGPT tabs, open the in-page batch Prompt + Image Group picker (#221).
     if (isChatGPTUrl(tab.url)) {
       let opened = false;
