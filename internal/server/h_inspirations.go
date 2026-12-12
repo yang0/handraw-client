@@ -1149,7 +1149,7 @@ func (s *Server) inspirationsCreate(w http.ResponseWriter, r *http.Request) (any
 		if org, oErr := s.organizeInspirationItem(r.Context(), item); oErr == nil {
 			item = org
 		} else if strings.TrimSpace(item.Folder) == "" {
-			item = s.autoAssignInspirationFolder(r.Context(), item)
+			item = s.autoAssignInspirationFolderWithAI(r.Context(), item, !shouldSkipInspirationClassifyFallback(oErr))
 		}
 	} else if strings.TrimSpace(item.Folder) == "" {
 		item = s.autoAssignInspirationFolder(r.Context(), item)
@@ -1562,7 +1562,7 @@ func (s *Server) inspirationsClip(w http.ResponseWriter, r *http.Request) (any, 
 				finalItem = org
 				s.Emit("inspirations", map[string]any{"updated": true, "organized": true, "id": org.ID})
 			} else if strings.TrimSpace(it.Folder) == "" {
-				if assigned := s.autoAssignInspirationFolder(cctx, it); assigned.Folder != it.Folder {
+				if assigned := s.autoAssignInspirationFolderWithAI(cctx, it, !shouldSkipInspirationClassifyFallback(err)); assigned.Folder != it.Folder {
 					finalItem = assigned
 					s.Emit("inspirations", map[string]any{"updated": true, "id": assigned.ID})
 				}
@@ -1861,7 +1861,31 @@ func (s *Server) fallbackInspirationFolder(data inspirationData, existingFolders
 	return ""
 }
 
+// shouldSkipInspirationClassifyFallback avoids firing a redundant second
+// /api/ai/chat classify call right after organizeInspirationItem already failed
+// with an account, quota, rate-limit, or context error (#486).
+func shouldSkipInspirationClassifyFallback(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, site.ErrNotLoggedIn) {
+		return true
+	}
+	var ae *site.APIError
+	if errors.As(err, &ae) {
+		switch ae.Status {
+		case http.StatusUnauthorized, http.StatusPaymentRequired, http.StatusForbidden, http.StatusTooManyRequests:
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) autoAssignInspirationFolder(ctx context.Context, item inspirationItem) inspirationItem {
+	return s.autoAssignInspirationFolderWithAI(ctx, item, true)
+}
+
+func (s *Server) autoAssignInspirationFolderWithAI(ctx context.Context, item inspirationItem, allowAI bool) inspirationItem {
 	if strings.TrimSpace(item.Folder) != "" {
 		return item
 	}
@@ -1876,6 +1900,9 @@ func (s *Server) autoAssignInspirationFolder(ctx context.Context, item inspirati
 		if updated, err := s.saveInspiration(item.ID, d); err == nil {
 			return updated
 		}
+		return item
+	}
+	if !allowAI {
 		return item
 	}
 	hasSite := s.Site != nil && s.Site.LoggedIn()

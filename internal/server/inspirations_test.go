@@ -1000,3 +1000,112 @@ func TestSiteInspirationsFeedCachesAndSilentRefreshes(t *testing.T) {
 	}
 }
 
+func TestInspirationsSkipRedundantClassifyOnSite402AndRetryOnParseErr(t *testing.T) {
+	var mode atomic.Value
+	mode.Store("402")
+	var aiCalls atomic.Int32
+	var classifyCalls atomic.Int32
+
+	mockSite := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/ai/chat" {
+			http.NotFound(w, r)
+			return
+		}
+		aiCalls.Add(1)
+		var req struct {
+			FeatureScope string `json:"featureScope"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.FeatureScope == "client_inspiration_classify" {
+			classifyCalls.Add(1)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if mode.Load().(string) == "402" {
+			w.WriteHeader(http.StatusPaymentRequired)
+			_, _ = w.Write([]byte(`{"error":"文字/视觉模型按 Token 计费，请先验证邮箱领取体验金","code":"payment_required"}`))
+			return
+		}
+		if req.FeatureScope == "client_inspiration_classify" {
+			_, _ = w.Write([]byte(`{"content":"{\"folder\":\"人物写真\"}"}`))
+			return
+		}
+		// Return non-JSON so organize fails with a parse error (not 401/402/403/429).
+		_, _ = w.Write([]byte(`{"content":"not-valid-json"}`))
+	}))
+	defer mockSite.Close()
+
+	srv, cancel := setupTestServer(t, mockSite.URL)
+	defer cancel()
+	h := srv.Handler()
+	_ = secrets.Set(secrets.SiteToken, "hwt_skip_402_test")
+	t.Cleanup(func() { _ = secrets.Delete(secrets.SiteToken) })
+
+	// 1. Create with autoOrganize=true when /api/ai/chat returns 402 and no keyword matches:
+	// must only hit /api/ai/chat once (never fire a second classify call).
+	rr1 := doReq(t, h, srv.Token, http.MethodPost, "/api/inspirations", map[string]any{
+		"title":        "夏日胶片街拍",
+		"prompt":       "candid summer street snap on 35mm film",
+		"autoOrganize": true,
+	})
+	if rr1.Code != http.StatusOK {
+		t.Fatalf("create on 402 should still succeed locally: %d %s", rr1.Code, rr1.Body.String())
+	}
+	if aiCalls.Load() != 1 || classifyCalls.Load() != 0 {
+		t.Fatalf("expected 1 ai/chat call and 0 classify calls on 402, got aiCalls=%d classifyCalls=%d", aiCalls.Load(), classifyCalls.Load())
+	}
+
+	// 2. Clip with autoOrganize=true when /api/ai/chat returns 402 and a keyword matches:
+	// background goroutine hits /api/ai/chat once, skips classify AI, and still assigns keyword folder.
+	aiCalls.Store(0)
+	classifyCalls.Store(0)
+	clipRec := doReq(t, h, srv.Token, http.MethodPost, "/api/inspirations/clip", map[string]any{
+		"title":        "城市音乐节视觉",
+		"prompt":       "editorial poster layout with bold typography",
+		"autoOrganize": true,
+	})
+	if clipRec.Code != http.StatusOK {
+		t.Fatalf("clip failed: %d %s", clipRec.Code, clipRec.Body.String())
+	}
+	var clipResp struct {
+		Item inspirationItem `json:"item"`
+	}
+	_ = json.Unmarshal(clipRec.Body.Bytes(), &clipResp)
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if aiCalls.Load() >= 1 {
+			if got, gErr := srv.readInspiration(clipResp.Item.ID); gErr == nil && got.Folder == "海报排版" {
+				break
+			}
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	time.Sleep(150 * time.Millisecond)
+	if aiCalls.Load() != 1 || classifyCalls.Load() != 0 {
+		t.Fatalf("clip on 402 expected 1 ai/chat call and 0 classify calls, got aiCalls=%d classifyCalls=%d", aiCalls.Load(), classifyCalls.Load())
+	}
+	gotClip, err := srv.readInspiration(clipResp.Item.ID)
+	if err != nil || gotClip.Folder != "海报排版" {
+		t.Fatalf("expected keyword fallback folder 海报排版 on clip, got %q (err=%v)", gotClip.Folder, err)
+	}
+
+	// 3. When organize fails with a parse error (not 401/402/403/429), classify fallback still runs.
+	mode.Store("parse_err")
+	aiCalls.Store(0)
+	classifyCalls.Store(0)
+	rr3 := doReq(t, h, srv.Token, http.MethodPost, "/api/inspirations", map[string]any{
+		"title":        "夏日胶片街拍",
+		"prompt":       "candid summer street snap on 35mm film",
+		"autoOrganize": true,
+	})
+	if rr3.Code != http.StatusOK {
+		t.Fatalf("create on parse_err failed: %d %s", rr3.Code, rr3.Body.String())
+	}
+	var res3 struct {
+		Item inspirationItem `json:"item"`
+	}
+	_ = json.Unmarshal(rr3.Body.Bytes(), &res3)
+	if aiCalls.Load() != 2 || classifyCalls.Load() != 1 || res3.Item.Folder != "人物写真" {
+		t.Fatalf("expected organize + classify fallback on parse_err, got aiCalls=%d classifyCalls=%d folder=%q", aiCalls.Load(), classifyCalls.Load(), res3.Item.Folder)
+	}
+}
+
