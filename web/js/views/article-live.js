@@ -1108,7 +1108,9 @@ export function createArticleLiveEditor(opts) {
     insertSlotAt,
     insertImageAt,
     insertLocalImageAt,
+    importHmarkAt,
     onPasteOrDropImages,
+    onPastePathCandidate,
     onLightboxImage,
     onReplaceInlineImage,
     onEditInlineImageCaption,
@@ -1603,6 +1605,7 @@ export function createArticleLiveEditor(opts) {
           { icon: "📎", label: "嵌入笔记 / 图片 (![[…]])", onClick: () => linksCtrl.triggerInsertWikilinkCM(cmView, true) },
           { icon: "🖼", label: "插入图片（图库 / 本地）", onClick: () => insertImageAt?.(to, "inline") },
           { icon: "📁", label: "选择本地图片", onClick: () => insertLocalImageAt?.(to, "inline") },
+          { icon: "📌", label: "导入手绘图注的图片", onClick: () => importHmarkAt?.(to) },
           { icon: "🎨", label: "AI 配图位", onClick: () => insertSlotAt(activeLine.text.trim()) },
         ],
       },
@@ -1740,6 +1743,10 @@ export function createArticleLiveEditor(opts) {
     { group: "双链与手绘风 AI", icon: "📁", label: "选择本地图片", hint: "本地", kw: "local file upload img 本地 图片 上传 插图", run: () => {
       const pos = cmView ? cmView.state.selection.main.to : null;
       insertLocalImageAt?.(pos, "inline");
+    } },
+    { group: "双链与手绘风 AI", icon: "📌", label: "导入手绘图注的图片", hint: "图注", kw: "hmark mark handraw-mark 手绘图注 截图 导入 图片 批量", run: () => {
+      const pos = cmView ? cmView.state.selection.main.to : null;
+      importHmarkAt?.(pos);
     } },
     { group: "双链与手绘风 AI", icon: "🎨", label: "插入 AI 配图位", hint: "Slot", kw: "illust image ai 配图 插图 画图", run: () => {
       const ln = cmView ? cmView.state.doc.lineAt(cmView.state.selection.main.to).text.trim() : "";
@@ -2142,7 +2149,23 @@ export function createArticleLiveEditor(opts) {
                 }
               }
             }
-            if (!imgFiles.length) return false;
+            if (!imgFiles.length) {
+              if (typeof onPastePathCandidate === "function") {
+                const plain = String(dt.getData("text/plain") || "");
+                const trimmed = plain.trim();
+                if (trimmed.length > 2 && !trimmed.includes("\n")) {
+                  requestAnimationFrame(() => {
+                    if (!cmView) return;
+                    const endPos = cmView.state.selection.main.to;
+                    const startPos = endPos - plain.length;
+                    if (startPos >= 0 && cmView.state.doc.sliceString(startPos, endPos) === plain) {
+                      onPastePathCandidate(trimmed, startPos, endPos, plain);
+                    }
+                  });
+                }
+              }
+              return false;
+            }
             ev.preventDefault();
             // The editor owns this paste. Document-level gallery handlers must not import it again.
             ev.stopPropagation();
@@ -2161,7 +2184,23 @@ export function createArticleLiveEditor(opts) {
             if (typeof onPasteOrDropImages !== "function") return false;
             const rawFiles = Array.from(ev.dataTransfer?.files || []);
             const imgFiles = rawFiles.filter((f) => String(f.type || "").startsWith("image/") || /\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(f.name || ""));
-            if (!imgFiles.length) return false;
+            if (!imgFiles.length) {
+              if (typeof onPastePathCandidate === "function") {
+                const plain = String(dt.getData("text/plain") || "");
+                const trimmed = plain.trim();
+                if (trimmed.length > 2 && !trimmed.includes("\n")) {
+                  requestAnimationFrame(() => {
+                    if (!cmView) return;
+                    const endPos = cmView.state.selection.main.to;
+                    const startPos = endPos - plain.length;
+                    if (startPos >= 0 && cmView.state.doc.sliceString(startPos, endPos) === plain) {
+                      onPastePathCandidate(trimmed, startPos, endPos, plain);
+                    }
+                  });
+                }
+              }
+              return false;
+            }
             ev.preventDefault();
             const coordsPos = view.posAtCoords({ x: ev.clientX, y: ev.clientY });
             const pos = typeof coordsPos === "number" ? coordsPos : view.state.selection.main.to;

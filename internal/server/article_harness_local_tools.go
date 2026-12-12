@@ -539,11 +539,13 @@ func buildArticleHarnessToolsGuide(toolMode, vaultDir string) string {
 - 下载外部图片或文档到文章库：{"tool": "download_file", "url": "https://...", "saveAs": "assets/downloads/文件名.png"}
 - 列出当前文章库目录文件：{"tool": "list_files", "path": ".", "maxDepth": 2}
 - 读取文章库内指定文本文件：{"tool": "read_file", "path": "相对路径.md", "startLine": 1, "endLine": 200}
-- 在文章库内搜索关键词：{"tool": "search_files", "query": "关键词", "path": "."}`)
+- 在文章库内搜索关键词：{"tool": "search_files", "query": "关键词", "path": "."}
+- 读取手绘图注（handraw-mark）项目画板清单、标注气泡文案、便签贴纸与表格摘要（不传 projectPath 则自动读取本机最近项目）：{"tool": "read_hmark_project", "projectPath": "可选项目目录"}`)
 	if tm == "workspace-write" || tm == "full-access" {
 		sb.WriteString(`
 - 写入或追加文章库内文件（当前已授权）：{"tool": "write_file", "path": "相对路径.md", "content": "文件内容", "append": false}
 - 精确局部修改文章库内文件（推荐，无需整文件重写）：{"tool": "edit_file", "path": "相对路径.md", "oldText": "原精确片段", "newText": "替换后片段", "replaceAll": false}
+- 导入手绘图注项目图片到当前文章 ./assets/ 并获取相对路径 Markdown（当前已授权）：{"tool": "import_hmark_images", "projectPath": "可选项目目录", "itemIds": ["可选指定画板id"], "variant": "rendered"}
 - 安装/管理当前客户端（手绘风客户端）的 MCP 服务并自动测通（当前已授权，立即生效无需重启）：{"tool": "configure_mcp", "action": "upsert", "id": "handraw-mark", "name": "手绘图注", "transport": "stdio", "command": "可执行文件路径", "args": ["mcp"], "enabled": true}（也支持 action="list" / "remove"）`)
 	}
 	if tm == "full-access" {
@@ -623,10 +625,18 @@ func (s *Server) buildArticleHarnessToolDefs(ctx context.Context, toolMode strin
 			"query": map[string]any{"type": "string", "description": "要搜索的关键词"},
 			"path":  map[string]any{"type": "string", "description": "限定子目录，默认 ."},
 		}, "query"),
+		mkFn("read_hmark_project", "读取手绘图注（handraw-mark）项目的画板清单、气泡标注文案、便签贴纸和表格内容", map[string]any{
+			"projectPath": map[string]any{"type": "string", "description": "handraw-mark 项目文件夹路径或 project.hmark.json 路径；留空时自动读取本机最近项目"},
+		}),
 	}
 
 	if tm == "workspace-write" || tm == "full-access" {
 		defs = append(defs,
+			mkFn("import_hmark_images", "将手绘图注（handraw-mark）项目的最新标注成品图导入当前文章 ./assets/ 目录并返回可嵌入正文的 Markdown 图片语法", map[string]any{
+				"projectPath": map[string]any{"type": "string", "description": "handraw-mark 项目目录路径；留空则读取本机最近项目"},
+				"itemIds":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选，仅导入指定的画板 item id 列表；留空导入全部"},
+				"variant":     map[string]any{"type": "string", "description": "rendered（默认，含箭头与标注成品图）或 raw（原始底图）"},
+			}),
 			mkFn("write_file", "在当前文章库内创建、覆写或追加文本文件", map[string]any{
 				"path":    map[string]any{"type": "string", "description": "文章库内相对路径"},
 				"content": map[string]any{"type": "string", "description": "要写入的完整文本内容"},

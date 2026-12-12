@@ -4,6 +4,7 @@ import { createTextModelPicker, openSharedSkillPickerModal } from "../skills-ui.
 import { computeParagraphDiff, mergeAcceptedHunks, renderCopilotMarkdown, renderInlineWordDiff } from "./article-diff.js";
 import { closeArticleContextMenu, createArticleLinksController, openArticleContextMenu } from "./article-links.js";
 import { createArticleLiveEditor } from "./article-live.js";
+import { inspectHmarkProjectQuick, looksLikeLocalProjectPath, openHmarkImportModal } from "./article-hmark.js";
 import { createArticleTypesetController } from "./article-typeset.js";
 import { openPublishModal } from "./publish-modal.js";
 import { importTempReferenceFile, openReferencePickerModal } from "./ref-picker.js";
@@ -1180,8 +1181,10 @@ export async function renderArticle(root, ctx, params = {}) {
   const flowBox = el("div", { id: "art-editor-flow" });
 
   const paperLinksBar = el("div", { class: "ic-paper-links-bar" });
+  const hmarkPasteBanner = el("div", { class: "ic-hmark-paste-bar hidden", role: "status" });
   const paperSheet = el("article", { class: "ic-wechat-paper" },
     paperLinksBar,
+    hmarkPasteBanner,
     titleBox,
     titleDivider,
     recStylesBar,
@@ -2445,6 +2448,7 @@ export async function renderArticle(root, ctx, params = {}) {
       { id: "outline", icon: "🧭", label: "/outline", desc: "先拟选题角度与文章结构大纲 (Plan)", run: () => { state.aiMode = "write"; state.aiWriteOutlineOnly = true; aiInput.value = ""; resizeAiInput(); renderCopilotPanel(); aiInput.focus(); } },
       { id: "polish", icon: "✨", label: "/polish", desc: "按 AGENTS.md 规则去 AI 味通篇润色", run: () => { aiInput.value = ""; resizeAiInput(); runAiArticleEdit({ instructionOverride: "请结合 AGENTS.md 规则去掉文章的 AI 味和套话，保持事实与配图链接不变。", modeOverride: "edit" }); } },
       { id: "title", icon: "🏷️", label: "/title", desc: "生成 5 个不同切入角度的备选标题", run: () => { aiInput.value = ""; resizeAiInput(); runAiArticleEdit({ instructionOverride: "结合文章核心亮点，给出 5 个不同切入角度的备选标题并各附一句话说明。", modeOverride: "advise" }); } },
+      { id: "hmark", icon: "📌", label: "/hmark", desc: "导入手绘图注（handraw-mark）的图片或读取画板标注写教程", run: () => { aiInput.value = ""; resizeAiInput(); openHmarkImporter(); } },
       { id: "diagnose", icon: "🔍", label: "/diagnose", desc: "主编视角诊断结构、逻辑与读者流失点", run: () => { aiInput.value = ""; resizeAiInput(); runAiArticleEdit({ instructionOverride: "像资深主编一样逐段诊断这篇文章哪里容易流失读者、哪里论证偏虚，给出修改方向（先诊断不重写）。", modeOverride: "advise" }); } },
     ];
     const localSkills = Array.isArray(workspaceRules?.localSkills) ? workspaceRules.localSkills : [];
@@ -2586,9 +2590,47 @@ export async function renderArticle(root, ctx, params = {}) {
     closeCopilotMenu();
   }
 
+  const aiHmarkBanner = el("div", { class: "ic-hmark-ai-hint hidden" });
+  let aiHmarkCheckTimer = 0;
+  let aiHmarkLastQuery = "";
+  function refreshAiHmarkHint() {
+    clearTimeout(aiHmarkCheckTimer);
+    const val = String(aiInput.value || "");
+    const m = val.match(/(?:"([^"]+)"|'([^']+)'|(?:[a-zA-Z]:\\[^\s"'<>|\r\n]+|\/(?:Users|home|tmp|var|mnt|Volumes|opt)[^\s"'<>|\r\n]+))/);
+    const cand = m ? (m[1] || m[2] || m[0] || "").trim() : "";
+    if (!cand || !looksLikeLocalProjectPath(cand)) {
+      aiHmarkLastQuery = "";
+      aiHmarkBanner.classList.add("hidden");
+      clear(aiHmarkBanner);
+      return;
+    }
+    if (cand === aiHmarkLastQuery) return;
+    aiHmarkCheckTimer = setTimeout(async () => {
+      const info = await inspectHmarkProjectQuick(cand);
+      if (!info || !root.isConnected) {
+        if (aiHmarkLastQuery === cand) aiHmarkLastQuery = "";
+        aiHmarkBanner.classList.add("hidden");
+        clear(aiHmarkBanner);
+        return;
+      }
+      aiHmarkLastQuery = cand;
+      clear(aiHmarkBanner);
+      aiHmarkBanner.classList.remove("hidden");
+      aiHmarkBanner.append(
+        el("span", { class: "ic-hmark-ai-hint-txt" }, `📌 已识别手绘图注「${info.name}」（${(info.items || []).length} 张）· 发送后 AI 将自动读取标注与便签`),
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          onClick: () => openHmarkImporter({ initialPath: info.dir }),
+        }, "先挑图导入")
+      );
+    }, 180);
+  }
+
   aiInput.addEventListener("input", () => {
     resizeAiInput();
     syncCopilotInputTriggers();
+    refreshAiHmarkHint();
   });
   aiInput.addEventListener("blur", () => {
     setTimeout(closeCopilotMenu, 120);
@@ -2941,7 +2983,9 @@ export async function renderArticle(root, ctx, params = {}) {
     insertSlotAt: (anchor, role) => insertSlotAt(anchor, role),
     insertImageAt: (cursorPos, role) => openInsertImagePicker(cursorPos, role || "inline", "works"),
     insertLocalImageAt: (cursorPos, role) => openInsertLocalImagePicker(cursorPos, role || "inline"),
+    importHmarkAt: (cursorPos) => openHmarkImporter({ cursorPos }),
     onPasteOrDropImages: (files, cursorPos, sourceLabel) => handleEditorImageFiles(files, cursorPos, sourceLabel),
+    onPastePathCandidate: (trimmedPath, fromPos, toPos, rawText) => checkHmarkPasteCandidate(trimmedPath, fromPos, toPos, rawText),
     onLightboxImage: (src, alt) => openLightbox(src, alt),
     onReplaceInlineImage: (fromPos, toPos, rawLine) => replaceInlineImageLine(fromPos, toPos, rawLine),
     onEditInlineImageCaption: (fromPos, toPos, rawLine) => editInlineImageCaption(fromPos, toPos, rawLine),
@@ -3386,6 +3430,7 @@ export async function renderArticle(root, ctx, params = {}) {
   );
   const aiPaneComposer = el("div", { class: "ic-cop-composer-wrap" },
     aiMentionMenu,
+    aiHmarkBanner,
     aiWriteCtxBar,
     copilotSelectionChip,
     aiContextStrip,
@@ -3820,6 +3865,8 @@ export async function renderArticle(root, ctx, params = {}) {
       web_search: "🔍",
       fetch_url: "🌐",
       download_file: "📥",
+      read_hmark_project: "📌",
+      import_hmark_images: "🖼",
     }[tool] || "🛠");
 
     chat.forEach((msg) => {
@@ -3869,7 +3916,7 @@ export async function renderArticle(root, ctx, params = {}) {
               title: webSteps.map((st) => `${st.tool === "web_search" ? "🔍" : "🌐"} ${st.title || st.target}${st.ok ? "" : " (失败)"}`).join("\n"),
             }, `🌐 外部资料×${webSteps.length}`));
           }
-          const localSteps = m.researchSteps.filter((st) => ["list_files", "read_file", "search_files", "write_file", "edit_file", "run_command"].includes(st.tool));
+          const localSteps = m.researchSteps.filter((st) => ["list_files", "read_file", "search_files", "write_file", "edit_file", "run_command", "read_hmark_project", "import_hmark_images"].includes(st.tool));
           if (localSteps.length) {
             const failCnt = localSteps.filter((st) => !st.ok).length;
             out.push(el("span", {
@@ -4856,6 +4903,12 @@ export async function renderArticle(root, ctx, params = {}) {
       moreParamsBtn
     ),
     el("div", { class: "ic-wechat-bottombar-right" },
+      el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        title: "批量导入手绘图注（handraw-mark）项目的最新标注图片",
+        onClick: () => openHmarkImporter(),
+      }, "📌 图注导图"),
       planWrap,
       batchBtn,
       publishBtn,
@@ -6650,6 +6703,133 @@ export async function renderArticle(root, ctx, params = {}) {
     toast(failed > 0
       ? `已插入 ${mdLines.length} 张图片（${failed} 张失败）`
       : `已插入 ${mdLines.length} 张图片到正文（Ctrl+Z 可撤销）`);
+  }
+
+  function dismissHmarkPasteBanner() {
+    hmarkPasteBanner.classList.add("hidden");
+    clear(hmarkPasteBanner);
+  }
+
+  async function applyHmarkImportedResult(res, { insertMode = "insert", includeCaptions = false, replaceRange = null, cursorPos = null } = {}) {
+    const items = Array.isArray(res?.items) ? res.items : [];
+    if (!items.length) return;
+    dismissHmarkPasteBanner();
+
+    if (insertMode !== "vault") {
+      const blocks = items.map((im) => {
+        const md = String(im.markdown || "").trim();
+        if (!md) return "";
+        if (includeCaptions && im.title) {
+          return `${md}\n\n*${String(im.title).trim()}*`;
+        }
+        return md;
+      }).filter(Boolean);
+
+      if (blocks.length) {
+        const payload = blocks.join("\n\n");
+        let replaced = false;
+        const view = liveEditor.getEditorView?.();
+        if (replaceRange && view && typeof replaceRange.from === "number" && typeof replaceRange.to === "number") {
+          const curSlice = view.state.doc.sliceString(replaceRange.from, replaceRange.to);
+          if (curSlice === replaceRange.rawText) {
+            replaced = liveEditor.replaceLineRange(replaceRange.from, replaceRange.to, payload);
+          }
+        }
+        if (!replaced) {
+          const pos = typeof cursorPos === "number"
+            ? cursorPos
+            : (view?.state.selection.main.to ?? null);
+          liveEditor.insertBlockAtCursor(payload, pos, true);
+        }
+        renderPreviewStage();
+        syncBottomBar();
+        session.persist();
+      }
+    }
+
+    if (state.activeFile) {
+      refreshVaultTree().catch(() => {});
+    }
+    const baseMsg = insertMode === "vault"
+      ? `已将「${res.projectName || "手绘图注"}」${items.length} 张图片收录到本文素材库`
+      : `已从「${res.projectName || "手绘图注"}」导入 ${items.length} 张图片到正文（Ctrl+Z 可撤销）`;
+    toast(res?.warning ? `${baseMsg}（部分图片已回退导出/原图）` : baseMsg);
+  }
+
+  function openHmarkImporter({ initialPath = "", cursorPos = null, replaceRange = null } = {}) {
+    if (state.viewMode === "preview" || state.viewMode === "graph") {
+      state.viewMode = lastEditorViewMode || "live";
+      renderStageMode();
+    }
+    openHmarkImportModal({
+      initialPath,
+      notePath: state.activeFile || "",
+      defaultMode: "insert",
+      onImported: (res) => applyHmarkImportedResult(res, {
+        insertMode: res.insertMode,
+        includeCaptions: res.includeCaptions,
+        replaceRange,
+        cursorPos,
+      }),
+    });
+  }
+
+  async function checkHmarkPasteCandidate(trimmedPath, fromPos, toPos, rawText) {
+    if (!looksLikeLocalProjectPath(trimmedPath)) return;
+    const info = await inspectHmarkProjectQuick(trimmedPath);
+    if (!info || !root.isConnected || !Array.isArray(info.items)) return;
+
+    const replaceRange = { from: fromPos, to: toPos, rawText };
+    clear(hmarkPasteBanner);
+    hmarkPasteBanner.classList.remove("hidden");
+
+    const quickBtn = el("button", {
+      type: "button",
+      class: "btn btn-sm btn-primary",
+      onClick: async () => {
+        quickBtn.disabled = true;
+        quickBtn.textContent = "正在导入…";
+        try {
+          const res = await api("POST", "/api/article/vault/import-hmark", {
+            projectPath: info.dir,
+            notePath: state.activeFile || "",
+            variant: "rendered",
+          });
+          await applyHmarkImportedResult(res, {
+            insertMode: "insert",
+            includeCaptions: false,
+            replaceRange,
+          });
+        } catch (err) {
+          quickBtn.disabled = false;
+          quickBtn.textContent = "导入全部成品图";
+          toast(err?.message || "导入失败");
+        }
+      },
+    }, `一键导入全部 ${info.items.length} 张`);
+
+    hmarkPasteBanner.append(
+      el("span", { class: "ic-hmark-paste-msg" },
+        `📌 检测到手绘图注项目「${info.name}」（${info.items.length} 张图）`
+      ),
+      el("div", { class: "ic-hmark-paste-acts" },
+        quickBtn,
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          onClick: () => {
+            dismissHmarkPasteBanner();
+            openHmarkImporter({ initialPath: info.dir, replaceRange });
+          },
+        }, "预览挑选…"),
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          title: "保持刚刚粘贴的路径文本不变",
+          onClick: dismissHmarkPasteBanner,
+        }, "保留文本 ×")
+      )
+    );
   }
 
   async function handleEditorImageFiles(files, cursorPos = null, sourceLabel = "粘贴") {

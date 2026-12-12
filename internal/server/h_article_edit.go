@@ -238,6 +238,7 @@ func (s *Server) articleEdit(w http.ResponseWriter, r *http.Request) (any, error
 
 	tracker := &harnessResearchTracker{
 		VaultDir:        vaultDir,
+		ActiveFile:      strings.TrimSpace(req.ActiveFile),
 		ToolMode:        toolMode,
 		TraceID:         strings.TrimSpace(req.TraceID),
 		SessionKey:      strings.TrimSpace(req.SessionKey),
@@ -247,6 +248,9 @@ func (s *Server) articleEdit(w http.ResponseWriter, r *http.Request) (any, error
 	preFetchedBlock := ""
 	if selection == "" {
 		preFetchedBlock = s.preFetchInstructionURLs(r.Context(), cleanedInstruction, tracker)
+	}
+	if hmBlock := s.preFetchInstructionHmarkProjects(r.Context(), cleanedInstruction, tracker); hmBlock != "" {
+		preFetchedBlock += hmBlock
 	}
 
 	toolsGuide := buildArticleHarnessToolsGuide(toolMode, vaultDir) + s.buildEnabledMCPToolsPromptBlock(r.Context())

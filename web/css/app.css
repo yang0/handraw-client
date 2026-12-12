@@ -13617,3 +13617,387 @@ dialog.modal.modal-wide {
     transform: none;
   }
 }
+
+/* --- Handraw Mark Project Import (#502) --- */
+.ic-hmark-paste-bar,
+.ic-hmark-ai-hint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  margin-bottom: 10px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent-soft) 55%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line));
+  font-size: 12.5px;
+  color: var(--ink);
+}
+.ic-hmark-ai-hint {
+  margin: 0 0 6px;
+  padding: 6px 10px;
+  font-size: 12px;
+}
+.ic-hmark-paste-msg,
+.ic-hmark-ai-hint-txt {
+  font-weight: 500;
+  min-width: 0;
+  flex: 1 1 200px;
+}
+.ic-hmark-paste-acts {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.modal-hmark-import {
+  width: min(880px, 94vw);
+  max-width: 94vw;
+}
+.modal-hmark-zoom {
+  width: min(820px, 92vw);
+  max-width: 92vw;
+}
+.ic-hmark-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 70vh;
+}
+.ic-hmark-path-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ic-hmark-path-row .input {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+.ic-hmark-recent-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ic-hmark-recent-lbl {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+.ic-hmark-recent-pill {
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  color: var(--ink);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  cursor: pointer;
+  transition: background-color 0.14s, border-color 0.14s, color 0.14s;
+}
+.ic-hmark-recent-pill:hover {
+  border-color: var(--accent);
+}
+.ic-hmark-recent-pill.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent-text-strong);
+  font-weight: 600;
+}
+.ic-hmark-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 0 2px;
+  border-top: 1px solid var(--line);
+}
+.ic-hmark-toolbar-left,
+.ic-hmark-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ic-hmark-proj-title {
+  font-size: 13.5px;
+  color: var(--ink);
+}
+.ic-hmark-rendering-pill {
+  font-size: 11.5px;
+  color: var(--accent-text);
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+}
+.ic-hmark-seg {
+  display: inline-flex;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 2px;
+  gap: 2px;
+}
+.ic-hmark-seg-btn {
+  border: none;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 11.5px;
+  padding: 4px 9px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.ic-hmark-seg-btn.is-active {
+  background: var(--surface);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(30, 27, 24, 0.08);
+}
+.ic-hmark-warning {
+  padding: 7px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 10%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--warn) 25%, var(--line));
+}
+.ic-hmark-notes-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.ic-hmark-notes-chip {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  padding: 3px 9px;
+  border-radius: 7px;
+  background: var(--paper);
+  border: 1px dashed var(--line);
+}
+.ic-hmark-grid-wrap {
+  overflow-y: auto;
+  min-height: 220px;
+  max-height: 46vh;
+  padding: 2px;
+}
+.ic-hmark-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 180px;
+  padding: 20px;
+  text-align: center;
+  color: var(--ink-muted);
+  background: var(--paper);
+  border: 1px dashed var(--line);
+  border-radius: 10px;
+  font-size: 12.5px;
+}
+.ic-hmark-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+  gap: 10px;
+}
+.ic-hmark-card {
+  display: flex;
+  flex-direction: column;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1.5px solid var(--line);
+  overflow: hidden;
+  cursor: pointer;
+  transition: border-color 0.14s, transform 0.14s, box-shadow 0.14s;
+}
+.ic-hmark-card:hover {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+  box-shadow: 0 4px 12px rgba(30, 27, 24, 0.07);
+}
+.ic-hmark-card.is-selected {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent-soft) 24%, var(--surface));
+}
+.ic-hmark-card.is-dragging {
+  opacity: 0.45;
+}
+.ic-hmark-card.is-dragover {
+  outline: 2px dashed var(--accent);
+  outline-offset: 2px;
+}
+.ic-hmark-thumb {
+  position: relative;
+  aspect-ratio: 16 / 10;
+  background: var(--paper);
+  overflow: hidden;
+  border-bottom: 1px solid var(--line);
+}
+.ic-hmark-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.ic-hmark-check {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  border: 1.5px solid rgba(255, 255, 255, 0.9);
+  background: rgba(30, 27, 24, 0.38);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.ic-hmark-card.is-selected .ic-hmark-check {
+  background: var(--accent);
+  border-color: var(--surface);
+}
+.ic-hmark-num {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: rgba(30, 27, 24, 0.72);
+  color: #FFFDF9;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+.ic-hmark-zoom-btn {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.45);
+  background: rgba(30, 27, 24, 0.65);
+  color: #fff;
+  font-size: 11px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.14s;
+}
+.ic-hmark-card:hover .ic-hmark-zoom-btn,
+.ic-hmark-zoom-btn:focus-visible {
+  opacity: 1;
+}
+.ic-hmark-card-meta {
+  padding: 7px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ic-hmark-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+.ic-hmark-card-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ic-hmark-order-btns {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity 0.14s;
+}
+.ic-hmark-card:hover .ic-hmark-order-btns,
+.ic-hmark-card:focus-within .ic-hmark-order-btns {
+  opacity: 1;
+}
+.ic-hmark-ord-btn {
+  padding: 0 4px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--ink);
+  font-size: 10.5px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+.ic-hmark-card-sub {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.ic-hmark-kind-pill,
+.ic-hmark-sec-pill {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--ink-muted);
+}
+.ic-hmark-kind-pill.is-mark {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-weight: 500;
+}
+.ic-hmark-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  width: 100%;
+}
+.ic-hmark-footer-left,
+.ic-hmark-footer-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ic-hmark-caption-chk {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--ink-muted);
+  cursor: pointer;
+}
+.ic-hmark-zoom-frame {
+  max-height: 62vh;
+  overflow: auto;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  display: flex;
+  justify-content: center;
+  padding: 8px;
+}
+.ic-hmark-zoom-frame img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 6px;
+}
+.ic-hmark-zoom-callouts {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ic-hmark-recent-pill,
+  .ic-hmark-card,
+  .ic-hmark-zoom-btn,
+  .ic-hmark-order-btns {
+    transition: none;
+  }
+}

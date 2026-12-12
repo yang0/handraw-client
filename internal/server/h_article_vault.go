@@ -1015,6 +1015,13 @@ func (s *Server) articleVaultImportImage(w http.ResponseWriter, r *http.Request)
 		return nil, bad("请提供图片来源路径或图片数据")
 	}
 
+	return saveImageBytesToNoteAssets(rootAbs, noteAbs, raw, srcBaseName, body.Alt)
+}
+
+// saveImageBytesToNoteAssets persists raw image bytes under the active note's
+// Obsidian-compatible ./assets/<note-slug>/ directory using content-addressed naming (#282, #502).
+func saveImageBytesToNoteAssets(rootAbs, noteAbs string, raw []byte, srcBaseName, altText string) (map[string]any, error) {
+	noteDir := filepath.Dir(noteAbs)
 	ext := strings.ToLower(sniffImageExt(raw))
 	if ext == "" {
 		ext = strings.ToLower(filepath.Ext(srcBaseName))
@@ -1051,7 +1058,7 @@ func (s *Server) articleVaultImportImage(w http.ResponseWriter, r *http.Request)
 
 	relPath := assetRelDir + "/" + fname
 	vaultRel, _ := filepath.Rel(rootAbs, dstAbs)
-	alt := cleanMarkdownAlt(body.Alt, cleanMarkdownAlt(stemRaw, "插图"))
+	alt := cleanMarkdownAlt(altText, cleanMarkdownAlt(stemRaw, "插图"))
 	return map[string]any{
 		"ok":        true,
 		"relPath":   relPath,

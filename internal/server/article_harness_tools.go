@@ -80,15 +80,19 @@ type harnessToolCall struct {
 	Arguments  map[string]any    `json:"arguments,omitempty"`
 	Action     string            `json:"action,omitempty"`
 	ID         string            `json:"id,omitempty"`
-	Transport  string            `json:"transport,omitempty"`
-	Args       []string          `json:"args,omitempty"`
-	Env        map[string]string `json:"env,omitempty"`
-	Headers    map[string]string `json:"headers,omitempty"`
-	Enabled    *bool             `json:"enabled,omitempty"`
+	Transport   string            `json:"transport,omitempty"`
+	Args        []string          `json:"args,omitempty"`
+	Env         map[string]string `json:"env,omitempty"`
+	Headers     map[string]string `json:"headers,omitempty"`
+	Enabled     *bool             `json:"enabled,omitempty"`
+	ProjectPath string            `json:"projectPath,omitempty"`
+	ItemIDs     []string          `json:"itemIds,omitempty"`
+	Variant     string            `json:"variant,omitempty"`
 }
 
 type harnessResearchTracker struct {
 	VaultDir        string
+	ActiveFile      string
 	ToolMode        string // "read-only" | "workspace-write" | "full-access" (#435)
 	TraceID         string // client-generated traceId for live SSE step stream (#437)
 	SessionKey      string // session identifier for per-session approval memory (#440)
@@ -557,7 +561,8 @@ func filterValidHarnessToolCalls(calls []harnessToolCall) []harnessToolCall {
 		c.Tool = low
 		switch c.Tool {
 		case "web_search", "fetch_url", "download_file",
-			"list_files", "read_file", "search_files", "write_file", "edit_file", "run_command", "mcp_call", "configure_mcp":
+			"list_files", "read_file", "search_files", "write_file", "edit_file", "run_command", "mcp_call", "configure_mcp",
+			"read_hmark_project", "import_hmark_images":
 			valid = append(valid, c)
 		}
 	}
@@ -773,6 +778,8 @@ func harnessToolTarget(tc harnessToolCall) string {
 		return tc.Server + "/" + tc.Name
 	case "configure_mcp":
 		return "configure_mcp/" + firstStr(tc.ID, tc.Action, "list")
+	case "read_hmark_project", "import_hmark_images":
+		return firstStr(tc.ProjectPath, "active-hmark-project")
 	default:
 		return tc.Tool
 	}
@@ -934,6 +941,38 @@ func (s *Server) executeSingleHarnessTool(ctx context.Context, tc harnessToolCal
 		} else {
 			step.Preview = trimStepPreview(out)
 			resultText = fmt.Sprintf("search_files(%q) 结果：\n%s", tc.Query, out)
+		}
+
+	case "read_hmark_project":
+		out, resolvedDir, cnt, hErr := s.harnessToolReadHmarkProject(ctx, tc.ProjectPath)
+		step.Target = firstStr(resolvedDir, target)
+		step.OK = hErr == nil
+		if hErr != nil {
+			step.Note = hErr.Error()
+			resultText = fmt.Sprintf("read_hmark_project 失败：%s", hErr.Error())
+		} else {
+			step.Note = fmt.Sprintf("%d 张画板", cnt)
+			step.Preview = trimStepPreview(out)
+			resultText = fmt.Sprintf("read_hmark_project 结果：\n%s", out)
+		}
+
+	case "import_hmark_images":
+		if tm != "workspace-write" && tm != "full-access" {
+			msg := "当前处于「只读」权限模式，无法将图片写入文章素材目录；请告知用户在右侧 AI 助手顶部切换到「文章库可写」或「本地命令」后再试"
+			step.OK = false
+			step.Note = "权限不足（只读模式）"
+			resultText = "import_hmark_images 被拒绝：" + msg
+		} else {
+			out, cnt, iErr := s.harnessToolImportHmarkImages(ctx, tracker, tc.ProjectPath, tc.ItemIDs, tc.Variant)
+			step.OK = iErr == nil
+			if iErr != nil {
+				step.Note = iErr.Error()
+				resultText = fmt.Sprintf("import_hmark_images 失败：%s", iErr.Error())
+			} else {
+				step.Note = fmt.Sprintf("导入 %d 张图", cnt)
+				step.Preview = trimStepPreview(out)
+				resultText = out
+			}
 		}
 
 	case "write_file":
