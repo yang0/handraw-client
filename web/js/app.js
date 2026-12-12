@@ -1,5 +1,5 @@
 import { api, bindIntentPrefetch, clear, closeModal, configureAuthGateHooks, connectEvents, el, getCachedApi, getToken, installDialogLightDismiss, invalidateApiCache, isAuthCanceledError, isLoggedIn, money, onEvent, openAuthPromptModal, openURL, prefetchApi, remoteThumb, reportClientError, setColorScheme, setToken, showModal, toast } from "./api.js";
-import { economySyncHint, formatEconomyPillText, formatYuanMicros, parseEconomy } from "./economy.js";
+import { openWallet, economySyncHint, formatEconomyPillText, formatYuanMicros, parseEconomy } from "./economy.js";
 import { openAutoPublishOnboardingDialog, startAutoShareTopbarSync } from "./autoshare.js";
 import { initPalette } from "./palette.js";
 import { fallbackPluginIcon } from "./plugin-icons.js";
@@ -1172,8 +1172,8 @@ async function start() {
       el("button", {
         type: "button",
         class: "btn btn-sm",
-        onClick: () => openURL(`${siteBase.replace(/\/+$/, "")}/?view=wallet`),
-      }, "充值钱包 ↗"),
+        onClick: () => openWallet(`${siteBase.replace(/\/+$/, "")}/?view=wallet`),
+      }, "充值钱包"),
       el("button", {
         type: "button",
         class: "btn btn-sm btn-primary",

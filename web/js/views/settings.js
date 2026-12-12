@@ -1,5 +1,5 @@
 import { api, clear, cloneData, closeModal, copyText, el, money, onEvent, openURL, setColorScheme, showModal, toast } from "../api.js";
-import { economySyncHint, formatQuotaSummary, formatYuanMicros, parseEconomy } from "../economy.js";
+import { openWallet, economySyncHint, formatQuotaSummary, formatYuanMicros, parseEconomy } from "../economy.js";
 import { openPrivacyConsentDialog } from "../consent.js";
 import { createTextModelPicker } from "../skills-ui.js";
 import { openClipperSetupModal } from "./inspirations.js";
@@ -453,7 +453,7 @@ export async function renderSettings(root, ctx, params = {}) {
             toast("已刷新账户与资产状态");
           },
         }, "刷新额度"),
-        el("button", { type: "button", class: "btn btn-sm", onClick: () => openURL(`${siteBase}/?view=wallet`) }, "充值钱包 ↗"),
+        el("button", { type: "button", class: "btn btn-sm", onClick: () => openWallet(`${siteBase}/?view=wallet`) }, "充值钱包"),
         el("button", { type: "button", class: "btn btn-sm", onClick: () => openURL(`${siteBase}/?view=profile`) }, "账号控制台 ↗"),
         el("button", {
           type: "button",

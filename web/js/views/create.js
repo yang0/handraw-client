@@ -8,6 +8,7 @@ import {
   openBatchUnlockModal,
   parseEconomy,
   preflightGeneratePermissions,
+  openWallet,
 } from "../economy.js";
 import { openRecipeEditor, openRecipeManagerModal } from "./recipes.js";
 import { openPublishModal } from "./publish-modal.js";
@@ -3953,7 +3954,8 @@ export async function renderCreate(root, ctx, params = {}) {
         onClick: (e) => {
           e.preventDefault();
           needsBalanceRefreshOnFocus = true;
-          openURL(hint.actionUrl);
+          if (hint.kind === "verify") openURL(hint.actionUrl);
+          else openWallet(hint.actionUrl);
         },
       }, hint.actionText);
       span.appendChild(link);
@@ -4676,7 +4678,7 @@ export async function renderCreate(root, ctx, params = {}) {
       unsub();
       return;
     }
-    if (msg.type === "account") {
+    if (msg.type === "account" || msg.type === "balance") {
       void refreshEconomyBalance();
       return;
     }

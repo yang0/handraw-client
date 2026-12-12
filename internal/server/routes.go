@@ -316,6 +316,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/account/login/cancel", s.h(s.loginCancel))
 	m.HandleFunc("POST /api/account/logout", s.h(s.logout))
 	m.HandleFunc("GET /api/account/balance", s.h(s.balance))
+	m.HandleFunc("POST /api/account/wallet", s.h(s.accountWallet))
 	m.HandleFunc("POST /api/account/checkin", s.h(s.accountCheckin))
 	m.HandleFunc("GET /api/account/level", s.h(s.accountLevel))
 	m.HandleFunc("GET /api/site/collections", s.h(s.siteCollections))

@@ -289,10 +289,9 @@ export function maybeHandleInsufficientCashError(err, { resolution = "", onSwitc
       type: "button",
       class: canSwitch1k ? "btn" : "btn btn-primary",
       onClick: () => {
-        closeModal();
-        openURL(`${siteBase}/?view=wallet`);
+        openWallet(`${siteBase}/?view=wallet`);
       },
-    }, "前往充值 ↗"),
+    }, "前往充值"),
   ];
   if (canSwitch1k) {
     actions.push(el("button", {
@@ -570,10 +569,9 @@ export function openBatchUnlockModal({
     type: "button",
     class: "btn hidden",
     onClick: () => {
-      closeModal();
-      openURL(`${cleanSiteBase}/?view=wallet`);
+      openWallet(`${cleanSiteBase}/?view=wallet`, "points");
     },
-  }, "前往获取积分 ↗");
+  }, "充值积分");
 
   const confirmText = list.length > 1
     ? `🔓 确认支付 ${totalCost} 积分一键解锁 (${list.length}项) 并${actionLabel}`
@@ -657,4 +655,96 @@ export function maybeHandleAssetLockedError(err, { styles = [], layouts = [], ac
     actionLabel,
     onUnlocked,
   });
+}
+
+// A scoped device token can request a QR code, never a browser login.
+export async function openWallet(walletUrl, initialPurpose = "cash") {
+  const request = (action, fields = {}) => api("POST", "/api/account/wallet", { action, ...fields });
+  const body = el("div", { style: { display: "grid", gap: "14px" } });
+  const note = el("div", { role: "status", class: "muted" }, "正在确认充值账号…");
+  const submit = el("button", { type: "button", class: "btn btn-primary", disabled: true }, "生成支付码");
+  const fallback = el("button", { type: "button", class: "btn", onClick: () => openURL(walletUrl) }, "网页钱包 ↗");
+  let stopped = false;
+  let timer;
+  body.append(note);
+  showModal("充值钱包", body, [fallback, submit], { onClose() {
+    stopped = true;
+    clearTimeout(timer);
+  } });
+  try {
+    const { username, userId, methods } = await request("options");
+    if (stopped) return;
+    const account = el("strong", {}, "充值账号  @" + username);
+    const purpose = el("select", { class: "select" },
+      el("option", { value: "cash" }, "现金余额"),
+      el("option", { value: "points" }, "积分（1 元 = 10 积分）"));
+    purpose.value = initialPurpose;
+    const amount = el("input", { class: "input", type: "number", min: 1, max: 10000, step: 1, placeholder: "1–10000 的整数" });
+    const method = el("select", { class: "select" },
+      methods.map(m => el("option", { value: m.id }, m.label)));
+    const field = (label, input) => el("label", { style: { display: "grid", gap: "6px" } }, label, input);
+    note.textContent = "请核对账号和用途，扫码支付后自动刷新余额。";
+    body.replaceChildren(account, field("充值用途", purpose), field("金额（元）", amount), field("支付方式", method), note);
+    submit.disabled = false;
+    amount.focus();
+    submit.onclick = async () => {
+      const yuan = amount.valueAsNumber;
+      if (!Number.isInteger(yuan) || yuan < 1 || yuan > 10000) {
+        note.textContent = "请输入 1 至 10000 的整数金额。";
+        amount.focus();
+        return;
+      }
+      const controls = [submit, amount, purpose, method];
+      controls.forEach(c => c.disabled = true);
+      note.textContent = "正在生成支付码…";
+      try {
+        const order = await request("create", { userId, purpose: purpose.value, amountYuan: yuan, paymentMethod: method.value });
+        if (stopped) return;
+        if (order.amountCents !== yuan * 100 || !order.qrImageUrl?.startsWith("data:image/png;base64,")) {
+          throw new Error("请在网页钱包核对订单。");
+        }
+        const summary = el("div", {}, purpose.selectedOptions[0].text + " · ¥" + yuan + " · " + method.selectedOptions[0].text + "扫码");
+        body.replaceChildren(account, summary, el("img", { src: order.qrImageUrl, alt: "支付二维码",
+          style: { width: "240px", maxWidth: "100%", margin: "auto", imageRendering: "pixelated" } }), note);
+        note.textContent = "等待支付，到账后自动刷新。";
+        submit.textContent = "查询支付结果";
+        const until = Date.now() + 300000;
+        async function poll() {
+          clearTimeout(timer);
+          submit.disabled = true;
+          try {
+            const result = await request("status", { orderId: order.orderId });
+            if (stopped) return;
+            if (result.status === "paid") {
+              body.replaceChildren(account, el("strong", {}, "已到账 · ¥" + yuan));
+              submit.textContent = "完成";
+              submit.onclick = closeModal;
+              submit.disabled = false;
+              return;
+            }
+            if (result.status !== "pending") {
+              body.replaceChildren(account, "订单状态已变化，请在网页钱包核对。");
+              return;
+            }
+            note.textContent = "暂未确认到账，请勿重复支付。";
+          } catch {
+            note.textContent = "暂时无法查询，请稍后重试，勿重复支付。";
+          }
+          if (stopped) return;
+          submit.disabled = false;
+          if (Date.now() < until) timer = setTimeout(poll, 4000);
+          else body.replaceChildren(account, "已停止自动查询，请手动查询支付结果。");
+        }
+        submit.onclick = poll;
+        submit.disabled = false;
+        timer = setTimeout(poll, 4000);
+      } catch (err) {
+        note.textContent = err.message || "生成失败，请在网页钱包核对订单。";
+        controls.forEach(c => c.disabled = false);
+      }
+    };
+  } catch (err) {
+    note.textContent = (err.message || "客户端充值暂不可用") + "，可前往网页钱包。";
+    submit.hidden = true;
+  }
 }

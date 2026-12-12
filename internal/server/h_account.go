@@ -860,6 +860,32 @@ func (s *Server) balance(w http.ResponseWriter, r *http.Request) (any, error) {
 // checkinMu keeps a double click from sending two check-in requests (#250).
 var checkinMu sync.Mutex
 
+// accountWallet keeps the device token in Go and leaves billing decisions to the site.
+func (s *Server) accountWallet(w http.ResponseWriter, r *http.Request) (any, error) {
+	if s.Site == nil || !s.Site.LoggedIn() {
+		return nil, site.ErrNotLoggedIn
+	}
+	var body map[string]any
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	defer cancel()
+	raw, err := s.Site.Send(ctx, http.MethodPost, "/api/wallet/desktop", body)
+	if err != nil {
+		return nil, err
+	}
+	var result map[string]any
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return nil, err
+	}
+	if body["action"] == "status" && result["status"] == "paid" {
+		s.invalidateBalanceCache()
+		s.Emit("balance", map[string]any{"refresh": true})
+	}
+	return result, nil
+}
+
 // accountCheckin forwards the daily check-in to the website. The website
 // decides the reward and enforces once-a-day, the monthly cap and the
 // per-network limits (handraw-web#664); the client never retries on its own.
