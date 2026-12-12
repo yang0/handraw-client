@@ -329,6 +329,15 @@ export function resourceCategory(item) {
   return CATEGORY_LABELS[raw] || raw;
 }
 
+function itemCategories(item) {
+  const primary = resourceCategory(item);
+  const cats = primary ? [primary] : [];
+  if (item?.communityCode && primary !== CATEGORY_LABELS.community) {
+    cats.push(CATEGORY_LABELS.community);
+  }
+  return cats;
+}
+
 const _warmedStudioThumbs = new Set();
 
 export function warmResourceThumbs(items, limit = 24) {
@@ -450,11 +459,7 @@ export function openResourceDialog(title, items, selected, onSelect, opts = {}) 
   let currentVisible = items.slice();
   const catCounts = new Map();
   const itemCatList = items.map((item) => {
-    const primary = resourceCategory(item);
-    const cats = primary ? [primary] : [];
-    if (item?.communityCode && primary !== CATEGORY_LABELS.community) {
-      cats.push(CATEGORY_LABELS.community);
-    }
+    const cats = itemCategories(item);
     for (const c of cats) {
       catCounts.set(c, (catCounts.get(c) || 0) + 1);
     }
@@ -738,7 +743,10 @@ export function openResourceDialog(title, items, selected, onSelect, opts = {}) 
       ranking = fresh;
       const reordered = rankResourceItems(items, ranking);
       items.splice(0, items.length, ...reordered);
-      searchIndex.splice(0, searchIndex.length, ...items.map((item) => `${resourceId(item)} ${resourceName(item)} ${item.traits || ""} ${item.prompt_zh || ""} ${resourceCategory(item)}`.toLowerCase()));
+      itemCatList.splice(0, itemCatList.length, ...items.map((item) => itemCategories(item)));
+      searchIndex.splice(0, searchIndex.length, ...items.map((item, idx) =>
+        `${resourceId(item)} ${item.communityCode || ""} ${resourceName(item)} ${item.traits || ""} ${item.prompt_zh || ""} ${itemCatList[idx].join(" ")}`.toLowerCase()
+      ));
       if (!userScrolled) renderGrid();
     });
   }
@@ -1323,15 +1331,21 @@ export function createInlineResourceBrowser(opts = {}) {
   let scrollContainer = null;
   const cardById = new Map();
   const catCounts = new Map();
+  let itemCatList = [];
   let searchIndex = [];
 
   function rebuildIndex() {
     catCounts.clear();
-    searchIndex = items.map((item) => {
-      const c = resourceCategory(item);
-      if (c) catCounts.set(c, (catCounts.get(c) || 0) + 1);
-      return `${resourceId(item)} ${resourceName(item)} ${item.traits || ""} ${item.desc_zh || ""} ${item.quote_zh || ""} ${item.prompt_zh || ""} ${c}`.toLowerCase();
+    itemCatList = items.map((item) => {
+      const cats = itemCategories(item);
+      for (const c of cats) {
+        catCounts.set(c, (catCounts.get(c) || 0) + 1);
+      }
+      return cats;
     });
+    searchIndex = items.map((item, idx) =>
+      `${resourceId(item)} ${item.communityCode || ""} ${resourceName(item)} ${item.traits || ""} ${item.desc_zh || ""} ${item.quote_zh || ""} ${item.prompt_zh || ""} ${itemCatList[idx].join(" ")}`.toLowerCase()
+    );
   }
   rebuildIndex();
 
