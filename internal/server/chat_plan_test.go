@@ -789,3 +789,22 @@ func TestChatPlanXhsMultiPointLayoutGuardAndCatalog(t *testing.T) {
 		t.Fatalf("explicitly locked layout SC-016 must be preserved, got %q", lockedResp.Items[1].Layout)
 	}
 }
+
+func TestChatPlanSupportsCustomTargetCountUpTo18(t *testing.T) {
+	pack, err := resources.Load(filepath.Join("..", "resources", "builtin"))
+	if err != nil {
+		t.Fatalf("resources.Load builtin failed: %v", err)
+	}
+	msgs := buildChatPlanMessages(pack, communityCatalogSnapshot{}, chatPlanRequest{
+		Message:     "春季轻断食一周食谱",
+		TargetCount: 15,
+	})
+	userMsg, _ := msgs[len(msgs)-1].Content.(string)
+	if !strings.Contains(userMsg, "拆分为共 15 页连贯的分镜大纲") || !strings.Contains(userMsg, "items 数组长度严格为 15") {
+		t.Fatalf("expected custom TargetCount=15 in prompt, got:\n%s", userMsg)
+	}
+	local := buildLocalChatPlanWithCount(pack, "春季轻断食", chatPlanSelected{}, 15)
+	if len(local.Items) != 15 {
+		t.Fatalf("expected local fallback to produce 15 items, got %d", len(local.Items))
+	}
+}

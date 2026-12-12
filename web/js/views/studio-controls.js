@@ -1741,3 +1741,113 @@ export function createInlineResourceBrowser(opts = {}) {
     },
   };
 }
+
+export const XHS_PAGE_MIN = 2;
+export const XHS_PAGE_MAX = 18;
+const XHS_PAGE_PRESETS = [
+  { val: 4, label: "4 页" },
+  { val: 6, label: "6 页" },
+  { val: 8, label: "8 页" },
+  { val: 9, label: "9 宫格" },
+];
+
+export function clampXhsPageCount(raw, fallback = 4) {
+  const n = Math.round(Number(raw));
+  if (!Number.isFinite(n) || n <= 0) return fallback;
+  return Math.max(XHS_PAGE_MIN, Math.min(XHS_PAGE_MAX, n));
+}
+
+/**
+ * Shared preset pills + inline custom stepper (2..18 pages) for Xiaohongshu card suites (#500).
+ */
+export function createXhsPageCountControl({ value = 4, compact = false, onChange = () => {} } = {}) {
+  let current = clampXhsPageCount(value);
+  const wrap = el("div", { class: "sc-xhs-page-pills" + (compact ? " is-compact" : "") });
+  const presetBtns = new Map();
+
+  const numInput = el("input", {
+    type: "number",
+    class: "sc-xhs-page-num-input",
+    min: String(XHS_PAGE_MIN),
+    max: String(XHS_PAGE_MAX),
+    step: "1",
+    value: String(current),
+    "aria-label": `自定义套图张数（${XHS_PAGE_MIN} 到 ${XHS_PAGE_MAX} 张）`,
+    title: `直接输入自定义张数（${XHS_PAGE_MIN}–${XHS_PAGE_MAX}）`,
+  });
+  const decBtn = el("button", {
+    type: "button",
+    class: "sc-xhs-page-step",
+    "aria-label": "减少 1 张",
+    title: "减少 1 张",
+  }, "−");
+  const incBtn = el("button", {
+    type: "button",
+    class: "sc-xhs-page-step",
+    "aria-label": "增加 1 张",
+    title: "增加 1 张",
+  }, "+");
+  const customWrap = el("div", { class: "sc-xhs-page-custom" },
+    decBtn,
+    numInput,
+    incBtn,
+    el("span", { class: "sc-xhs-page-unit" }, "张")
+  );
+
+  function sync(nextVal, { preserveInputText = false } = {}) {
+    current = clampXhsPageCount(nextVal, current);
+    const isPreset = XHS_PAGE_PRESETS.some((p) => p.val === current);
+    presetBtns.forEach((btn, val) => {
+      const active = val === current;
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-pressed", String(active));
+    });
+    customWrap.classList.toggle("is-active", !isPreset);
+    if (!preserveInputText || document.activeElement !== numInput) {
+      numInput.value = String(current);
+    }
+    decBtn.disabled = current <= XHS_PAGE_MIN;
+    incBtn.disabled = current >= XHS_PAGE_MAX;
+  }
+
+  function commit(nextVal, { forceRenderInput = true } = {}) {
+    const clamped = clampXhsPageCount(nextVal, current);
+    const changed = clamped !== current;
+    sync(clamped, { preserveInputText: !forceRenderInput });
+    if (changed) onChange(clamped);
+  }
+
+  XHS_PAGE_PRESETS.forEach((opt) => {
+    const btn = el("button", {
+      type: "button",
+      class: "sc-xhs-page-pill",
+      onClick: () => commit(opt.val),
+    }, opt.label);
+    presetBtns.set(opt.val, btn);
+    wrap.appendChild(btn);
+  });
+
+  decBtn.addEventListener("click", () => commit(current - 1));
+  incBtn.addEventListener("click", () => commit(current + 1));
+  numInput.addEventListener("input", () => {
+    const raw = numInput.value.trim();
+    if (!raw) return;
+    const n = Number(raw);
+    if (Number.isFinite(n) && n >= XHS_PAGE_MIN && n <= XHS_PAGE_MAX) {
+      commit(n, { forceRenderInput: false });
+    }
+  });
+  numInput.addEventListener("change", () => commit(numInput.value));
+  numInput.addEventListener("blur", () => commit(numInput.value));
+  numInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      commit(numInput.value);
+      numInput.blur();
+    }
+  });
+
+  wrap.appendChild(customWrap);
+  sync(current);
+  return { el: wrap, sync: (v) => sync(v) };
+}

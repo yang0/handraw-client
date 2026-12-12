@@ -5,7 +5,9 @@ import {
   SC021_PLAYSTYLES,
   WHITESPACE_OPTIONS,
   choices,
+  clampXhsPageCount,
   createInlineResourceBrowser,
+  createXhsPageCountControl,
   field,
   isComicStoryboardLayout,
   isLogoLayout,
@@ -393,12 +395,16 @@ export function createStudioSidebar(state, catalog, opts = {}) {
   });
 
   // 2D. Other Parameters Tab (Clean grouped sections; recipes moved to header, mode moved to footer, redraw moved to composer)
-  const xhsPageCountChoices = choices("套图页数", [["4", "4 页"], ["6", "6 页"], ["8", "8 页"], ["9", "9 宫格"]], String(state.xhsPageCount || 4), (v) => {
-    state.xhsPageCount = Math.max(2, Math.min(12, Number(v) || 4));
-    onXhsPageCountChange(state.xhsPageCount);
-    syncActiveParamsBar();
-    syncTabIndicators();
-  }, { inline: true });
+  const xhsPageCountCtrl = createXhsPageCountControl({
+    value: state.xhsPageCount || 4,
+    compact: true,
+    onChange: (nextCount) => {
+      state.xhsPageCount = clampXhsPageCount(nextCount);
+      onXhsPageCountChange(state.xhsPageCount);
+      syncActiveParamsBar();
+      syncTabIndicators();
+    },
+  });
 
   const xhsAnchorChk = el("input", { type: "checkbox", checked: state.coverVisualAnchor !== false });
   xhsAnchorChk.addEventListener("change", () => {
@@ -408,7 +414,7 @@ export function createStudioSidebar(state, catalog, opts = {}) {
   });
   const xhsSection = el("div", { class: "sc-other-group sc-xhs-group hidden" },
     el("div", { class: "sc-other-group-title" }, "📕 小红书成套图文"),
-    xhsPageCountChoices,
+    field("套图张数（支持 2–18 张）", xhsPageCountCtrl.el),
     el("label", {
       class: "row sc-other-check",
       title: "先渲染 P1 封面成片，再将 P1 实图作为版式与画风锚点自动驱动 P2..Pn，大幅减少多页风格漂移",
@@ -1567,7 +1573,7 @@ export function createStudioSidebar(state, catalog, opts = {}) {
     });
 
     xhsSection.classList.toggle("hidden", !xhsMode || Boolean(state.turns?.[state.activeTurnIndex]?.privateRemix));
-    xhsPageCountChoices.sync(String(state.xhsPageCount || 4));
+    xhsPageCountCtrl.sync(state.xhsPageCount || 4);
     xhsAnchorChk.checked = state.coverVisualAnchor !== false;
 
     whitespaceChoices.sync(state.whitespace || "");

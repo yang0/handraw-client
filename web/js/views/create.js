@@ -17,6 +17,8 @@ import { bindPageImagePaste, importTempReferenceFile, MAX_REF_IMAGES, openRefere
 import {
   RATIOS,
   choices,
+  clampXhsPageCount,
+  createXhsPageCountControl,
   extraInstructions,
   field,
   isComicStoryboardLayout,
@@ -564,7 +566,7 @@ export async function renderCreate(root, ctx, params = {}) {
       if (state.xhsSuite) state.directPrompt = false;
     }
     if (params.xhsPageCount !== undefined) {
-      state.xhsPageCount = Math.max(2, Math.min(12, Number(params.xhsPageCount) || 4));
+      state.xhsPageCount = clampXhsPageCount(params.xhsPageCount);
     }
     if (params.directPrompt !== undefined) {
       state.directPrompt = Boolean(params.directPrompt);
@@ -1747,7 +1749,7 @@ export async function renderCreate(root, ctx, params = {}) {
 
     const isDirect = Boolean(state.directPrompt);
     const isXhs = !isDirect && Boolean(state.xhsSuite);
-    const pageCnt = Math.max(2, Math.min(12, Number(state.xhsPageCount) || 4));
+    const pageCnt = clampXhsPageCount(state.xhsPageCount);
     if (state.composerMode === "image" && item) {
       subjectInput.value = item.subject || "";
       subjectInput.placeholder = isDirect
@@ -2216,20 +2218,27 @@ export async function renderCreate(root, ctx, params = {}) {
     }
 
     if (isXhs) {
-      const pageCnt = Math.max(2, Math.min(12, Number(state.xhsPageCount) || 4));
+      const pageCnt = clampXhsPageCount(state.xhsPageCount);
       const anchorOn = state.coverVisualAnchor !== false;
-      const pageChoices = [
-        { val: 4, label: "4 页" },
-        { val: 6, label: "6 页" },
-        { val: 8, label: "8 页" },
-        { val: 9, label: "9 宫格" },
-      ];
+      const heroTitleEl = el("h2", { class: "sc-empty-title" }, `一句话规划 ${pageCnt} 页爆款套图`);
+      const estimatePillEl = el("span", { class: "sc-xhs-setup-estimate" }, `${state.ratio} · ${state.resolution.toUpperCase()} · ${formatBatchCostLabel(pageCnt)}`);
+      const xhsHeroPageCtrl = createXhsPageCountControl({
+        value: pageCnt,
+        onChange: (nextVal) => {
+          state.xhsPageCount = clampXhsPageCount(nextVal);
+          heroTitleEl.textContent = `一句话规划 ${state.xhsPageCount} 页爆款套图`;
+          estimatePillEl.textContent = `${state.ratio} · ${state.resolution.toUpperCase()} · ${formatBatchCostLabel(state.xhsPageCount)}`;
+          controls.sync();
+          syncComposerState();
+          session.persist();
+        },
+      });
       stageBox.appendChild(el("div", { class: "sc-empty-state is-xhs" },
         el("div", { class: "sc-xhs-hero-head" },
           el("div", { class: "sc-empty-icon is-xhs", "aria-hidden": "true" }, "📕"),
           el("div", { class: "sc-xhs-hero-copy" },
             el("div", { class: "sc-xhs-hero-kicker" }, "小红书成套图文工作台"),
-            el("h2", { class: "sc-empty-title" }, `一句话规划 ${pageCnt} 页爆款套图`),
+            heroTitleEl,
             el("p", { class: "muted sc-empty-desc" },
               "输入选题或左下角 + 挂载参考图，AI 自动拆解「封面 · 干货内页 · 总结收藏卡」分镜大纲，逐页微调后直接在底部一键批量出图与配文案。"
             )
@@ -2237,21 +2246,8 @@ export async function renderCreate(root, ctx, params = {}) {
         ),
         el("div", { class: "sc-xhs-quick-setup", role: "group", "aria-label": "套图快捷配置" },
           el("div", { class: "sc-xhs-setup-group" },
-            el("span", { class: "sc-xhs-setup-label" }, "套图页数"),
-            el("div", { class: "sc-xhs-page-pills" },
-              ...pageChoices.map((opt) => el("button", {
-                type: "button",
-                class: "sc-xhs-page-pill" + (pageCnt === opt.val ? " is-active" : ""),
-                "aria-pressed": String(pageCnt === opt.val),
-                onClick: () => {
-                  state.xhsPageCount = opt.val;
-                  controls.sync();
-                  renderEmptyOrThinking();
-                  syncComposerState();
-                  session.persist();
-                },
-              }, opt.label))
-            )
+            el("span", { class: "sc-xhs-setup-label" }, "套图张数"),
+            xhsHeroPageCtrl.el
           ),
           el("span", { class: "sc-xhs-setup-sep", "aria-hidden": "true" }),
           el("button", {
@@ -2272,7 +2268,7 @@ export async function renderCreate(root, ctx, params = {}) {
             el("span", { class: "sc-batch-pill-dot", "aria-hidden": "true" }),
             anchorOn ? "首图视觉锚定 · 开" : "首图视觉锚定 · 关"
           ),
-          el("span", { class: "sc-xhs-setup-estimate" }, `${state.ratio} · ${state.resolution.toUpperCase()} · ${formatBatchCostLabel(pageCnt)}`)
+          estimatePillEl
         ),
         el("div", { class: "sc-xhs-flow-steps", "aria-hidden": "true" },
           el("span", { class: "sc-xhs-flow-step" }, el("em", null, "01"), " 输入选题出大纲"),
@@ -4251,7 +4247,7 @@ export async function renderCreate(root, ctx, params = {}) {
 
     try {
       const colorOn = isColorEnabled();
-      const wantTargetCount = state.xhsSuite ? Math.max(2, Math.min(12, Number(state.xhsPageCount) || 4)) : 0;
+      const wantTargetCount = state.xhsSuite ? clampXhsPageCount(state.xhsPageCount) : 0;
       const plan = await api("POST", "/api/studio/chat-plan", {
         message,
         history,

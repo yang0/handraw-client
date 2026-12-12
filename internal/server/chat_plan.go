@@ -146,8 +146,8 @@ func (s *Server) studioChatPlan(w http.ResponseWriter, r *http.Request) (any, er
 	}
 	if body.TargetCount == 1 || body.TargetCount < 0 {
 		body.TargetCount = 0
-	} else if body.TargetCount > 12 {
-		body.TargetCount = 12
+	} else if body.TargetCount > 18 {
+		body.TargetCount = 18
 	}
 	if body.TargetCount >= 2 {
 		body.DesignRequest = true
@@ -252,7 +252,7 @@ func (s *Server) studioChatPlan(w http.ResponseWriter, r *http.Request) (any, er
 		}
 		items := make([]chatPlanItem, 0, len(cards))
 		for i, c := range cards {
-			if i >= 12 {
+			if i >= 18 {
 				break
 			}
 			items = append(items, chatPlanItem{
@@ -573,7 +573,7 @@ func buildChatPlanMessages(p *resources.Pack, snap communityCatalogSnapshot, bod
    - 若有历史对话（多轮模式）：基于上下文语义判断用户最新消息是在修改上一轮方案（intent="edit"）还是发出全新的独立主题/画面输入（intent="preserve_input"）。
 3. 多图拆分与数量规划（完全由你自主判断，不要硬塞成 1 张）：
    - 只要用户表达了想输出多张图，或粘贴了一篇包含多个要点/段落/案例的笔记、文章、文案并要求分段出图、做配图、拆成多张图或做系列套图，必须设 intent="multi"、kind="multi"。
-   - 输出几张（2~12 张）、每张的主题与内容如何拆分，完全由你根据原文逻辑与信息密度自主合理决定（例如封面/痛点引入 + 各核心要点 + 案例或互动收尾；每张的 items[i].subject 应忠实保留该段原文的核心观点、具体数字与金句，严禁把多段长笔记硬压成 1 张图，也严禁编造原文不存在的事实）。
+   - 输出几张（2~18 张）、每张的主题与内容如何拆分，完全由你根据原文逻辑与信息密度自主合理决定（例如封面/痛点引入 + 各核心要点 + 案例或互动收尾；每张的 items[i].subject 应忠实保留该段原文的核心观点、具体数字与金句，严禁把多段长笔记硬压成 1 张图，也严禁编造原文不存在的事实）。
    - 若只是单幅主题或单幅场景描述且无需拆图，设 kind="single"，items 只包含 1 项。
 4. 写主题（items[].subject）时绝对不要把画风考虑进去！无论用户锁定或推荐了什么画风（哪怕画风名称带有题材联想，如山海奇兽、赛博朋克、古风等），主题内容都必须 100%% 忠于用户输入，绝不允许为了迎合画风而改写、替换或偏移主题的题材、角色、时代背景或措辞；也不要在 items[].subject 里写入任何画风名称、风格特征或参数标签。若用户在 selected 中已经指定了 style1/style2/mode/ratio/colors/layout，必须尊重用户已选项；未指定时必须结合主题题材、受众与氛围从下方跨分组画风目录中挑选最契合的编号，严禁偷懒固定选列表第 1 个或 FA-002。无明确结构化版式需求时 items[].layout 优先留空 ""。
 5. 影调（tones）、情绪（moods）、留白（whitespace）、目标受众（audience）、业务场景（businessScene）属于左侧「更多设置」的用户自选项，Skill 严禁代填；若用户已填写则作为参考，未填写时不要输出或编造这些字段。%s%s
@@ -851,7 +851,7 @@ func parseAndNormalizeChatPlan(raw json.RawMessage, p *resources.Pack, sel chatP
 		},
 	}
 	for i, it := range parsed.Items {
-		if i >= 12 {
+		if i >= 18 {
 			break
 		}
 		subj := firstStr(strings.TrimSpace(it.Subject), strings.TrimSpace(it.Theme), strings.TrimSpace(it.Prompt))
@@ -993,8 +993,8 @@ func finalizeChatPlanWithOverrides(resp *chatPlanResponse, p *resources.Pack, sn
 	resp.Common.BusinessScene = sel.BusinessScene
 
 	// Items normalization.
-	if len(resp.Items) > 12 {
-		resp.Items = resp.Items[:12]
+	if len(resp.Items) > 18 {
+		resp.Items = resp.Items[:18]
 	}
 	for i := range resp.Items {
 		it := &resp.Items[i]
@@ -1496,8 +1496,8 @@ func detectMultiIntent(msg string) (int, []string) {
 	// Only treat multi-line input as a multi-image list when every line has an
 	// explicit list prefix (1./2./-/第1张); plain multi-line prose stays a single verbatim theme (#234).
 	if allPrefixed && len(cleanLines) >= 2 {
-		if len(cleanLines) > 12 {
-			cleanLines = cleanLines[:12]
+		if len(cleanLines) > 18 {
+			cleanLines = cleanLines[:18]
 		}
 		return len(cleanLines), cleanLines
 	}
@@ -1505,8 +1505,8 @@ func detectMultiIntent(msg string) (int, []string) {
 	if m := reCoverPlus.FindStringSubmatch(msg); len(m) > 1 {
 		if n := parseZhOrInt(m[1]); n >= 1 {
 			total := n + 1
-			if total > 12 {
-				total = 12
+			if total > 18 {
+				total = 18
 			}
 			return total, nil
 		}
@@ -1523,8 +1523,8 @@ func detectMultiIntent(msg string) (int, []string) {
 	if m := reExplicitCount.FindStringSubmatch(msg); len(m) > 1 {
 		n := parseZhOrInt(m[1])
 		if n >= 2 {
-			if n > 12 {
-				n = 12
+			if n > 18 {
+				n = 18
 			}
 			return n, nil
 		}
