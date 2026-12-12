@@ -274,4 +274,11 @@ func TestArticleHmarkInspectPreviewImportAndHarness(t *testing.T) {
 	if !strings.Contains(impOut, "![登录引导页](assets/demo/") || !tracker.VaultModified {
 		t.Fatalf("expected harness import_hmark_images markdown, got %s", impOut)
 	}
+
+	// 6. CLI pretty-printed multi-object JSON with noisy leading/trailing Chromium stderr logs
+	noisyOut := "[INFO] launching headless renderer\n{\n  \"ok\": true,\n  \"count\": 2,\n  \"files\": [\n    {\"itemId\": \"item-1\", \"output\": \"a.png\"},\n    {\"itemId\": \"item-2\", \"output\": \"b.png\"}\n  ]\n}\n[INFO] done\n"
+	cliParsed, pErr := parseHmarkCLIExportJSON(noisyOut)
+	if pErr != nil || !cliParsed.OK || len(cliParsed.Files) != 2 || cliParsed.Files[1].ItemID != "item-2" {
+		t.Fatalf("expected parseHmarkCLIExportJSON to parse top-level object cleanly, got %+v err=%v", cliParsed, pErr)
+	}
 }

@@ -493,6 +493,62 @@ func findAnyExportedPNGFallback(projDir string, idx int, it hmarkItem) string {
 	return ""
 }
 
+type hmarkCLIExportFile struct {
+	ItemID string `json:"itemId"`
+	Output string `json:"output"`
+}
+
+type hmarkCLIExportResult struct {
+	OK    bool                 `json:"ok"`
+	Count int                  `json:"count"`
+	Files []hmarkCLIExportFile `json:"files"`
+}
+
+// parseHmarkCLIExportJSON extracts the top-level JSON result printed by
+// `handraw-mark project export`, tolerating leading or trailing log lines.
+func parseHmarkCLIExportJSON(raw string) (hmarkCLIExportResult, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return hmarkCLIExportResult{}, fmt.Errorf("handraw-mark 导出输出为空")
+	}
+	var parsed hmarkCLIExportResult
+	if json.Unmarshal([]byte(trimmed), &parsed) == nil && (parsed.OK || parsed.Files != nil) {
+		return parsed, nil
+	}
+	var lastErr error
+	scan := func(lineStartOnly bool) (hmarkCLIExportResult, bool) {
+		for pos := 0; pos < len(trimmed); {
+			rel := strings.IndexByte(trimmed[pos:], '{')
+			if rel < 0 {
+				break
+			}
+			start := pos + rel
+			pos = start + 1
+			if lineStartOnly && start > 0 && trimmed[start-1] != '\n' && trimmed[start-1] != '\r' {
+				continue
+			}
+			var cand hmarkCLIExportResult
+			dec := json.NewDecoder(strings.NewReader(trimmed[start:]))
+			if err := dec.Decode(&cand); err == nil && (cand.OK || cand.Files != nil) {
+				return cand, true
+			} else if err != nil {
+				lastErr = err
+			}
+		}
+		return hmarkCLIExportResult{}, false
+	}
+	if res, ok := scan(true); ok {
+		return res, nil
+	}
+	if res, ok := scan(false); ok {
+		return res, nil
+	}
+	if lastErr != nil {
+		return hmarkCLIExportResult{}, lastErr
+	}
+	return hmarkCLIExportResult{}, fmt.Errorf("未找到有效的 JSON 导出结果")
+}
+
 func renderHmarkItemsBatchToCache(ctx context.Context, hmarkExe, projDir string, items []hmarkItem) (map[string]string, error) {
 	if hmarkExe == "" || len(items) == 0 {
 		return nil, fmt.Errorf("未找到 handraw-mark 可执行文件")
@@ -530,19 +586,8 @@ func renderHmarkItemsBatchToCache(ctx context.Context, hmarkExe, projDir string,
 		return nil, fmt.Errorf("handraw-mark 渲染失败：%v (%s)", err, trimStepPreview(string(outBytes)))
 	}
 
-	// Parse JSON output lines (pick last JSON object in stdout in case logs precede it).
-	rawOut := strings.TrimSpace(string(outBytes))
-	if idx := strings.LastIndex(rawOut, "{"); idx >= 0 {
-		rawOut = rawOut[idx:]
-	}
-	var parsed struct {
-		OK    bool `json:"ok"`
-		Files []struct {
-			ItemID string `json:"itemId"`
-			Output string `json:"output"`
-		} `json:"files"`
-	}
-	if jErr := json.Unmarshal([]byte(rawOut), &parsed); jErr != nil {
+	parsed, jErr := parseHmarkCLIExportJSON(string(outBytes))
+	if jErr != nil {
 		return nil, fmt.Errorf("解析 handraw-mark 导出输出失败：%w", jErr)
 	}
 	res := map[string]string{}
