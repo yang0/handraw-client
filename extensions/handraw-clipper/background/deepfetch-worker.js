@@ -34,7 +34,13 @@ function extractXhsPostDeepInPage() {
   const bodyText = (document.body?.innerText || "").slice(0, 4000);
   const hrefNow = String(location.href || "");
   if (
-    /\/website-login\/captcha|\/404(?:\?|$)/.test(hrefNow) ||
+    /\/404(?:\?|$)/.test(hrefNow) ||
+    /当前笔记暂时无法浏览|页面不见了|你访问的页面不见了/.test(bodyText)
+  ) {
+    return { status: "missing_token", error: "小红书笔记链接缺少或已过期访问令牌（页面 404），正在尝试从博主主页刷新有效链接" };
+  }
+  if (
+    /\/website-login\/captcha/.test(hrefNow) ||
     /安全验证|滑块验证|请通过安全验证|安全限制|300011|账号异常/.test(bodyText)
   ) {
     return { status: "needs_login", error: "小红书笔记页触发安全验证，请先在 Chrome 正常打开小红书过一次验证" };
@@ -496,14 +502,88 @@ async function postDeepFetchProgress(origin, clipToken, task, progress, stage, m
   return false;
 }
 
+// Executed in page MAIN world on a Xiaohongshu creator profile page to locate the fresh
+// xsec_token URL for a specific noteId (used when an older stored post URL lacks xsec_token).
+function resolveXhsNoteUrlFromProfileInPage(noteId) {
+  const targetId = String(noteId || "").trim();
+  if (!targetId) return "";
+  try {
+    const st = window.__INITIAL_STATE__;
+    const notesBuckets = st?.user?.notes?._rawValue || st?.user?.notes || [];
+    const flat = [];
+    if (Array.isArray(notesBuckets)) {
+      for (const b of notesBuckets) {
+        if (Array.isArray(b)) flat.push(...b);
+        else if (b && typeof b === "object") flat.push(b);
+      }
+    }
+    for (const item of flat) {
+      const id = String(item?.id || item?.noteId || item?.noteCard?.noteId || "").trim();
+      const tok = String(item?.xsecToken || item?.xsec_token || item?.noteCard?.xsecToken || "").trim();
+      if (id === targetId && tok) {
+        return `https://www.xiaohongshu.com/explore/${encodeURIComponent(id)}?xsec_token=${encodeURIComponent(tok)}&xsec_source=pc_user`;
+      }
+    }
+  } catch {}
+  try {
+    for (const a of document.querySelectorAll(`a[href*="${targetId}"]`)) {
+      const href = a.href || "";
+      if (href.includes("xsec_token=")) {
+        return href;
+      }
+    }
+  } catch {}
+  return "";
+}
+
+async function resolveFreshXhsNoteUrl(tabId, noteId, accountProfileUrl, reportProgress) {
+  if (!noteId || !accountProfileUrl) return "";
+  if (await reportProgress(28, "opening", "笔记缺少访问令牌，正在从博主主页刷新有效链接…")) {
+    return "__CANCELED__";
+  }
+  await chrome.tabs.update(tabId, { url: accountProfileUrl });
+  const ok = await waitForTabComplete(tabId, 20000);
+  if (!ok) return "";
+  await sleep(2400);
+  const res = await chrome.scripting.executeScript({
+    target: { tabId },
+    world: "MAIN",
+    func: resolveXhsNoteUrlFromProfileInPage,
+    args: [noteId],
+  }).catch(() => null);
+  return String(res?.[0]?.result || "").trim();
+}
+
 async function runSingleDeepFetchTask(task, reportProgress) {
   let tabId = null;
   try {
-    if (await reportProgress(25, "opening", "正在后台打开原帖页面…")) {
+    let targetUrl = String(task.sourceUrl || "").trim();
+    const xhsMatch = task.platform === "xiaohongshu"
+      ? targetUrl.match(/\/(?:explore|discovery\/item|notes)\/([A-Za-z0-9]{16,32})/)
+      : null;
+    const xhsNoteId = xhsMatch ? xhsMatch[1] : "";
+    const needsPreResolveXhs = task.platform === "xiaohongshu" && xhsNoteId && !targetUrl.includes("xsec_token=") && Boolean(task.accountProfileUrl);
+
+    if (await reportProgress(22, "opening", needsPreResolveXhs ? "正在准备小红书有效访问链接…" : "正在后台打开原帖页面…")) {
       return { status: "canceled" };
     }
-    const tab = await chrome.tabs.create({ url: task.sourceUrl, active: false });
+    const initialUrl = needsPreResolveXhs ? task.accountProfileUrl : targetUrl;
+    const tab = await chrome.tabs.create({ url: initialUrl, active: false });
     tabId = tab.id;
+    let resolvedViaProfile = false;
+
+    if (needsPreResolveXhs) {
+      const fresh = await resolveFreshXhsNoteUrl(tabId, xhsNoteId, task.accountProfileUrl, reportProgress);
+      if (fresh === "__CANCELED__") return { status: "canceled" };
+      if (fresh) {
+        targetUrl = fresh;
+        resolvedViaProfile = true;
+        await chrome.tabs.update(tabId, { url: targetUrl });
+      } else {
+        await chrome.tabs.update(tabId, { url: targetUrl });
+      }
+    }
+
     const loaded = await waitForTabComplete(tabId, 20000);
     if (!loaded) return { status: "error", error: "单条深抓后台标签页提前关闭" };
     if (await reportProgress(48, "rendering", "页面已加载，等待动态正文与评论渲染…")) {
@@ -522,20 +602,46 @@ async function runSingleDeepFetchTask(task, reportProgress) {
       func = extractDouyinPostDeepInPage;
     } else if (task.platform === "x_article") {
       func = extractXPostDeepInPage;
-      args = [task.sourceUrl];
+      args = [targetUrl];
     }
 
-    const results = await chrome.scripting.executeScript({
-      target: { tabId },
-      world: "MAIN",
-      func,
-      args,
-    });
-    const out = results?.[0]?.result;
+    const runExtract = async () => {
+      const results = await chrome.scripting.executeScript({
+        target: { tabId },
+        world: "MAIN",
+        func,
+        args,
+      });
+      return results?.[0]?.result;
+    };
+
+    let out = await runExtract();
+    // If Xiaohongshu returned 404 (expired/missing xsec_token) and we haven't tried profile refresh yet, retry once.
+    if (out?.status === "missing_token" && task.platform === "xiaohongshu" && xhsNoteId && task.accountProfileUrl && !resolvedViaProfile) {
+      const fresh = await resolveFreshXhsNoteUrl(tabId, xhsNoteId, task.accountProfileUrl, reportProgress);
+      if (fresh === "__CANCELED__") return { status: "canceled" };
+      if (fresh) {
+        targetUrl = fresh;
+        await chrome.tabs.update(tabId, { url: targetUrl });
+        const loaded2 = await waitForTabComplete(tabId, 20000);
+        if (loaded2) {
+          await reportProgress(68, "extracting", "已刷新有效令牌，正在重新提取小红书正文与全图…");
+          await sleep(2600);
+          out = await runExtract();
+        }
+      }
+    }
     if (!out || typeof out !== "object") {
       return { status: "error", error: "单条爆款深抓返回空结果" };
     }
+    if (out.status === "missing_token") {
+      return {
+        status: "error",
+        error: "该小红书笔记在博主主页近期列表中未找到有效访问令牌（xsec_token 已失效或笔记已设为私密），请点击「原帖 ↗」或在博主主页查看",
+      };
+    }
     if ((out.status || "ok") === "ok") {
+      out.sourceUrl = targetUrl;
       await reportProgress(92, "saving", "提取完成，正在回传并写入本地…");
     }
     return out;
@@ -605,6 +711,7 @@ export async function pollDeepFetchOnce(loadConfig) {
         jobId: task.jobId,
         postId: task.postId,
         workerVersion: WORKER_VERSION,
+        sourceUrl: res.sourceUrl || "",
         status: res.status || "ok",
         error: res.error || "",
         message: res.message || "",
@@ -631,8 +738,10 @@ export async function pollDeepFetchOnce(loadConfig) {
 export function initDeepFetchWorker(loadConfig) {
   const ensureAlarm = () => {
     try {
-      chrome.alarms.create(DEEPFETCH_ALARM_NAME, { periodInMinutes: 1 });
-    } catch {}
+      chrome.alarms.create(DEEPFETCH_ALARM_NAME, { periodInMinutes: 0.5 });
+    } catch {
+      try { chrome.alarms.create(DEEPFETCH_ALARM_NAME, { periodInMinutes: 1 }); } catch {}
+    }
   };
   ensureAlarm();
   chrome.runtime.onInstalled.addListener(() => {
@@ -648,9 +757,9 @@ export function initDeepFetchWorker(loadConfig) {
       void pollDeepFetchOnce(loadConfig);
     }
   });
-  // Lightweight fast poll while service worker is active so user-clicked deep-fetch feels snappy!
+  // Fast poll while service worker is awake so user-clicked deep-fetch feels snappy!
   setInterval(() => {
     if (!deepFetchBusy) void pollDeepFetchOnce(loadConfig);
-  }, 8000);
+  }, 3500);
   void pollDeepFetchOnce(loadConfig);
 }

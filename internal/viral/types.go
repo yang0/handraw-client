@@ -191,8 +191,19 @@ var trackingQueryKeys = map[string]bool{
 	"chksm": true, "scene": true, "poc_token": true,
 }
 
-// CanonicalizeURL strips known tracking query params and fragments.
+// CanonicalizeURL strips known tracking query params and fragments for stable deduplication.
 func CanonicalizeURL(raw string) string {
+	return cleanURLParams(raw, false)
+}
+
+// PreserveAccessURL strips tracking params while preserving platform access tokens
+// required to actually open the URL in a browser (e.g. Xiaohongshu xsec_token/xsec_source) (#519).
+func PreserveAccessURL(platform, raw string) string {
+	keepXsec := NormalizePlatform(platform) == PlatformXiaohongshu
+	return cleanURLParams(raw, keepXsec)
+}
+
+func cleanURLParams(raw string, keepXsec bool) string {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return ""
@@ -207,6 +218,9 @@ func CanonicalizeURL(raw string) string {
 	q := u.Query()
 	for k := range q {
 		low := strings.ToLower(k)
+		if keepXsec && (low == "xsec_token" || low == "xsec_source") {
+			continue
+		}
 		if trackingQueryKeys[low] || strings.HasPrefix(low, "utm_") {
 			q.Del(k)
 		}

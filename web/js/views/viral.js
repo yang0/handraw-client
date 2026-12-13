@@ -598,6 +598,13 @@ export async function renderViral(root, ctx) {
               el("span", { class: "vr-deep-msg" }, job.error || job.message || "正在提取正文、全图与热评…")
             ),
             el("div", { class: "vr-deep-rail-acts" },
+              isErr && targetPost
+                ? el("button", {
+                    type: "button",
+                    class: "btn btn-sm",
+                    onClick: () => triggerPostDeepFetch(targetPost, true),
+                  }, "重试")
+                : null,
               !isLive && !isErr && targetPost
                 ? el("button", {
                     type: "button",
@@ -1538,23 +1545,27 @@ export async function renderViral(root, ctx) {
         el("div", { class: "vr-metrics-row" }, ...renderMetricChips(post.metrics))
       );
 
-      // Sleek inline prompt banner when this post only has lightweight radar summary so far (or is actively re-fetching).
-      if (!post.fullFetchedAt || liveDeep) {
+      // Sleek inline prompt banner when this post only has lightweight radar summary so far (or is actively re-fetching / failed).
+      const latestPostJob = state.deepFetchJobs.find((j) => j.postId === post.id);
+      const errDeep = !liveDeep && latestPostJob && latestPostJob.status === "error" ? latestPostJob : null;
+      if (!post.fullFetchedAt || liveDeep || errDeep) {
         const livePct = liveDeep ? deepFetchPercent(liveDeep) : 0;
         wrap.append(
-          el("div", { class: "vr-deep-cta" },
+          el("div", { class: "vr-deep-cta" + (errDeep ? " is-warn" : "") },
             el("div", { class: "vr-deep-cta-top" },
               el("div", { class: "vr-deep-cta-copy" },
                 liveDeep
                   ? el("span", { class: "vr-deep-dot is-live" })
-                  : null,
+                  : (errDeep ? el("span", { class: "vr-deep-dot is-err" }) : null),
                 liveDeep
                   ? el("span", { class: "vr-deep-pct" }, `${livePct}%`)
                   : null,
-                el("span", null,
+                el("span", { style: errDeep ? { color: "var(--accent)" } : null },
                   liveDeep
                     ? (liveDeep.message || "独立深抓线正在提取完整正文、全套配图与热门评论…")
-                    : "当前为雷达轻量摘要 · 想要完整正文、全套高清图与热评？"
+                    : (errDeep
+                        ? `上次深抓未完成：${errDeep.error || errDeep.message || "请重试"}`
+                        : "当前为雷达轻量摘要 · 想要完整正文、全套高清图与热评？")
                 )
               ),
               liveDeep

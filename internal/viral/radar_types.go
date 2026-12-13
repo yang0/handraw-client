@@ -577,11 +577,12 @@ type DeepFetchWorkerProgress struct {
 
 // DeepFetchWorkerTask is leased strictly on the isolated single-post deep-fetch lane (never blocks radar).
 type DeepFetchWorkerTask struct {
-	JobID     string `json:"jobId"`
-	PostID    string `json:"postId"`
-	Platform  string `json:"platform"`
-	SourceURL string `json:"sourceUrl"`
-	Title     string `json:"title,omitempty"`
+	JobID             string `json:"jobId"`
+	PostID            string `json:"postId"`
+	Platform          string `json:"platform"`
+	SourceURL         string `json:"sourceUrl"`
+	AccountProfileURL string `json:"accountProfileUrl,omitempty"`
+	Title             string `json:"title,omitempty"`
 }
 
 // DeepFetchWorkerReport delivers complete content of one post back from Chrome or Go direct deep-fetch.
@@ -592,6 +593,7 @@ type DeepFetchWorkerReport struct {
 	Error         string         `json:"error,omitempty"`
 	Message       string         `json:"message,omitempty"`
 	WorkerVersion string         `json:"workerVersion,omitempty"`
+	SourceURL     string         `json:"sourceUrl,omitempty"`
 	Title         string         `json:"title,omitempty"`
 	Summary       string         `json:"summary,omitempty"`
 	FullText      string         `json:"fullText,omitempty"`

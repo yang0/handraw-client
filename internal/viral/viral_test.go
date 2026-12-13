@@ -1,6 +1,7 @@
 package viral
 
 import (
+	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -932,5 +933,46 @@ func TestDeepFetchLiveProgressStagesAndCancel(t *testing.T) {
 	}
 	if len(events) < 3 {
 		t.Fatalf("expected started/running/progress/canceled events, got %v", events)
+	}
+
+	// Verify PreserveAccessURL retains XHS xsec_token/xsec_source while stripping tracking params.
+	rawXhs := "https://www.xiaohongshu.com/explore/6ad7515e000000002a005e26?xsec_token=AB123_tok&xsec_source=pc_user&utm_source=copy&xhsshare=CopyLink"
+	preserved := PreserveAccessURL(PlatformXiaohongshu, rawXhs)
+	if !strings.Contains(preserved, "xsec_token=AB123_tok") || !strings.Contains(preserved, "xsec_source=pc_user") || strings.Contains(preserved, "utm_source") || strings.Contains(preserved, "xhsshare") {
+		t.Fatalf("unexpected PreserveAccessURL result: %q", preserved)
+	}
+	if ck := CanonicalKeyFor(PlatformXiaohongshu, preserved, ""); ck != "xhs:6ad7515e000000002a005e26" {
+		t.Fatalf("expected stable canonical key, got %q", ck)
+	}
+
+	// Verify RecoverStaleDeepFetchJobs fails a >45s queued extension job with actionable feedback instead of sticking at 8%.
+	staleJob := &DeepFetchJob{
+		ID:        "df_stale_q",
+		PostID:    post.ID,
+		AccountID: post.AccountID,
+		Platform:  PlatformXiaohongshu,
+		Engine:    RadarEngineExtension,
+		Title:     post.Title,
+		SourceURL: post.SourceURL,
+		Status:    DeepFetchStatusQueued,
+		Progress:  8,
+		Stage:     "queued",
+		CreatedAt: time.Now().UTC().Add(-60 * time.Second).Format(time.RFC3339),
+	}
+	if err := svc.saveDeepFetchJob(staleJob); err != nil {
+		t.Fatal(err)
+	}
+	// Override UpdatedAt directly in DB to simulate 60s elapsed without pickup.
+	staleJob.UpdatedAt = time.Now().UTC().Add(-60 * time.Second).Format(time.RFC3339)
+	rawBytes, _ := json.Marshal(staleJob)
+	_ = db.PutDoc(&store.Doc{Kind: docKindRadarDeepFetchJob, ID: staleJob.ID, Name: staleJob.Title, Data: rawBytes, CreatedAt: staleJob.CreatedAt, UpdatedAt: staleJob.UpdatedAt})
+
+	svc.RecoverStaleDeepFetchJobs(false)
+	gotStale, err := svc.GetDeepFetchJob(staleJob.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotStale.Status != DeepFetchStatusError || !strings.Contains(gotStale.Error, "超时") {
+		t.Fatalf("expected stale queued job to fail with timeout feedback, got %+v", gotStale)
 	}
 }

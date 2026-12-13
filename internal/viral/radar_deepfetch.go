@@ -18,7 +18,10 @@ import (
 	"github.com/yang0/handraw-client/internal/store"
 )
 
-const deepFetchLeaseTTL = 3 * time.Minute
+const (
+	deepFetchLeaseTTL       = 90 * time.Second
+	deepFetchQueueTimeout   = 45 * time.Second
+)
 
 // DeepFetchEngineForPlatform decides whether single-post full-content deep fetch
 // runs directly in Go or on the Chrome extension's isolated deep-fetch worker (#518).
@@ -139,6 +142,17 @@ func (s *RadarService) StartDeepFetch(postID string, force bool) (*DeepFetchJob,
 
 	engine := DeepFetchEngineForPlatform(post.Platform)
 	nowStr := time.Now().UTC().Format(time.RFC3339)
+	queueMsg := "已加入独立深抓队列，准备开始…"
+	if engine == RadarEngineExtension {
+		s.deepFetchMu.Lock()
+		dfOnline := !s.deepFetchWorkerLastSeen.IsZero() && time.Since(s.deepFetchWorkerLastSeen) <= 2*time.Minute
+		s.deepFetchMu.Unlock()
+		if dfOnline {
+			queueMsg = "已派发至 Chrome 独立深抓队列，等待接单…"
+		} else {
+			queueMsg = "等待 Chrome 灵感捕手扩展接单（请确认 Chrome 已打开且扩展已刷新至 v1.3.3）"
+		}
+	}
 	job := &DeepFetchJob{
 		ID:        "df_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12],
 		PostID:    post.ID,
@@ -150,7 +164,7 @@ func (s *RadarService) StartDeepFetch(postID string, force bool) (*DeepFetchJob,
 		Status:    DeepFetchStatusQueued,
 		Progress:  8,
 		Stage:     "queued",
-		Message:   "已加入独立深抓队列，准备开始…",
+		Message:   queueMsg,
 		CreatedAt: nowStr,
 		UpdatedAt: nowStr,
 	}
@@ -292,12 +306,88 @@ func (s *RadarService) NextDeepFetchWorkerTask(workerVersion string, skipPlatfor
 		"job":    chosen,
 	})
 
+	accProfileURL := ""
+	if chosen.AccountID != "" {
+		if acc, err := s.GetAccount(chosen.AccountID); err == nil && acc != nil {
+			accProfileURL = strings.TrimSpace(acc.ProfileURL)
+		}
+	}
+
 	return &DeepFetchWorkerTask{
-		JobID:     chosen.ID,
-		PostID:    chosen.PostID,
-		Platform:  chosen.Platform,
-		SourceURL: chosen.SourceURL,
-		Title:     chosen.Title,
+		JobID:             chosen.ID,
+		PostID:            chosen.PostID,
+		Platform:          chosen.Platform,
+		SourceURL:         chosen.SourceURL,
+		AccountProfileURL: accProfileURL,
+		Title:             chosen.Title,
+	}
+}
+
+// RecoverStaleDeepFetchJobs fails queued/running deep-fetch jobs that timed out without worker pickup
+// or progress so the UI always receives explicit, actionable feedback instead of hanging at 8% (#519).
+func (s *RadarService) RecoverStaleDeepFetchJobs(forceRunning bool) {
+	now := time.Now().UTC()
+	nowStr := now.Format(time.RFC3339)
+
+	s.deepFetchMu.Lock()
+	activeDirect := make(map[string]bool, len(s.deepFetchCancels))
+	for id := range s.deepFetchCancels {
+		activeDirect[id] = true
+	}
+	for id, exp := range s.deepFetchLeases {
+		if now.After(exp) {
+			delete(s.deepFetchLeases, id)
+		}
+	}
+	activeLeases := make(map[string]bool, len(s.deepFetchLeases))
+	for id := range s.deepFetchLeases {
+		activeLeases[id] = true
+	}
+	s.deepFetchMu.Unlock()
+
+	for _, job := range s.ListDeepFetchJobs() {
+		if job.Status != DeepFetchStatusQueued && job.Status != DeepFetchStatusRunning {
+			continue
+		}
+		if job.Engine == RadarEngineDirect && activeDirect[job.ID] {
+			continue
+		}
+		refTime := parseAnyRFC3339(firstNonEmptyStr(job.UpdatedAt, job.StartedAt, job.CreatedAt))
+		if refTime.IsZero() {
+			continue
+		}
+		age := now.Sub(refTime)
+
+		errMsg := ""
+		if job.Status == DeepFetchStatusQueued && job.Engine == RadarEngineExtension && age >= deepFetchQueueTimeout {
+			errMsg = "等待 Chrome 扩展接单超时（45秒无响应）：请确认 Chrome 已打开、且「手绘风灵感捕手」扩展已刷新至 v1.3.3 并完成配对"
+		} else if job.Status == DeepFetchStatusRunning && !activeLeases[job.ID] && (forceRunning || age >= deepFetchLeaseTTL) {
+			errMsg = "深抓执行超时（超过 90 秒无进展）：可能页面卡死、扩展被休眠或触发平台限制，请重试或在浏览器打开原帖"
+		}
+		if errMsg == "" {
+			continue
+		}
+
+		s.deepFetchMu.Lock()
+		delete(s.deepFetchLeases, job.ID)
+		nextQ := s.deepFetchQueue[:0]
+		for _, qid := range s.deepFetchQueue {
+			if qid != job.ID {
+				nextQ = append(nextQ, qid)
+			}
+		}
+		s.deepFetchQueue = nextQ
+		s.deepFetchMu.Unlock()
+
+		job.Status = DeepFetchStatusError
+		job.Error = errMsg
+		job.Message = errMsg
+		job.FinishedAt = nowStr
+		_ = s.saveDeepFetchJob(&job)
+		s.emit("viral_deepfetch", map[string]any{
+			"action": "error",
+			"job":    &job,
+		})
 	}
 }
 
@@ -398,6 +488,11 @@ func (s *RadarService) ReportDeepFetchWorkerResult(rep DeepFetchWorkerReport) (*
 		return nil, err
 	}
 
+	if su := strings.TrimSpace(rep.SourceURL); su != "" {
+		if preserved := PreserveAccessURL(post.Platform, su); preserved != "" {
+			post.SourceURL = preserved
+		}
+	}
 	if t := strings.TrimSpace(rep.Title); t != "" && (post.Title == "" || strings.HasPrefix(post.Title, "未命名") || strings.Contains(post.Title, "作品 ")) {
 		post.Title = trimRuneLen(t, 180)
 	}

@@ -118,8 +118,23 @@ func (s *RadarService) emit(event string, payload any) {
 
 // Start runs the lightweight silent polling loop until ctx is canceled.
 func (s *RadarService) Start(ctx context.Context) {
-	// Recover any account left stuck in "syncing" from a previous app crash/restart.
+	// Recover any account left stuck in "syncing" and any orphaned deep-fetch jobs from a previous restart.
 	s.recoverStaleSyncing(true)
+	s.RecoverStaleDeepFetchJobs(true)
+
+	// Fast 15s watchdog for deep-fetch queue/running timeouts so users get prompt feedback (#519).
+	go func() {
+		t := time.NewTicker(15 * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				s.RecoverStaleDeepFetchJobs(false)
+			}
+		}
+	}()
 
 	go func() {
 		// Initial delayed tick so startup stays instantaneous.
@@ -1321,7 +1336,7 @@ func (s *RadarService) IngestWorkerReport(rep RadarWorkerReport) (int, error) {
 	dirtyIDs := map[string]bool{}
 	for _, wp := range rep.Posts {
 		title := strings.TrimSpace(wp.Title)
-		srcURL := CanonicalizeURL(wp.SourceURL)
+		srcURL := PreserveAccessURL(acc.Platform, wp.SourceURL)
 		if title == "" && srcURL == "" {
 			continue
 		}
