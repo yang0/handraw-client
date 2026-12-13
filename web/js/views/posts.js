@@ -472,6 +472,7 @@ export async function openPostEditor(root, ctx, postId, onBack) {
       el("button", {
         type: "button",
         class: "btn btn-primary",
+        title: "一键同步到小红书、微信公众号贴图（小绿书）、X 推文或手绘风社区",
         onClick: async () => {
           post.title = titleIn.value;
           post.body = bodyTa.value;
@@ -484,6 +485,7 @@ export async function openPostEditor(root, ctx, postId, onBack) {
           }
           openPublishModal({
             source: "post",
+            draftKey: post.id ? `post:${post.id}` : "",
             title: post.title || "未命名笔记",
             plainText: post.body || "",
             markdown: post.body || "",
@@ -494,10 +496,10 @@ export async function openPostEditor(root, ctx, postId, onBack) {
               filename: String(im.path || "").split(/[\\/]/).pop() || `slide_${i + 1}.png`,
               placeholder: `local://${i}`,
             })),
-            defaultTargets: ["xiaohongshu"],
+            defaultTargets: post.platform === "wechat" ? ["weixin"] : ["xiaohongshu"],
           });
         },
-      }, "🚀 同步到小红书草稿箱"),
+      }, "🚀 发布到平台"),
       el("button", {
         type: "button",
         class: "btn",

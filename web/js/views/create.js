@@ -1978,8 +1978,9 @@ export async function renderCreate(root, ctx, params = {}) {
           rightGroup.appendChild(el("button", {
             type: "button",
             class: "btn btn-sm btn-primary sc-batch-primary-btn",
+            title: "一键同步到小红书、微信公众号贴图（小绿书）、X 推文或手绘风社区",
             onClick: () => publishTurnToXhsDraft(turn),
-          }, "🚀 发小红书草稿箱"));
+          }, "🚀 发布到平台"));
         }
       }
     }
@@ -3315,20 +3316,25 @@ export async function renderCreate(root, ctx, params = {}) {
   async function publishTurnToXhsDraft(turn) {
     const doneItems = (turn?.items || []).filter((it) => it.status === "done" && it.path);
     if (!doneItems.length) {
-      toast("请先生成至少 1 张配图后再发小红书草稿箱");
+      toast("请先生成至少 1 张配图后再发布到平台草稿箱");
       return;
     }
     const copy = await ensureTurnXhsCopy(turn);
     if (!copy) return;
     await openPublishModal({
       source: "canvas_xhs",
+      draftKey: turn?.id ? `create_xhs:${turn.id}` : "",
       defaultTargets: ["xiaohongshu"],
       title: copy.activeTitle || copy.titles?.[0] || turn.userMessage || "小红书图文笔记",
       plainText: copy.content || "",
+      markdown: copy.content || "",
       tags: copy.tags || [],
       media: doneItems.map((it, i) => ({
         path: it.path,
         thumb: it.thumb || it.path,
+        role: i === 0 ? "cover" : "slide",
+        filename: String(it.path || "").split(/[\\/]/).pop() || `slide_${i + 1}.png`,
+        placeholder: `local://${i}`,
         name: it.title || `P${i + 1}`,
       })),
     });
@@ -3442,7 +3448,7 @@ export async function renderCreate(root, ctx, params = {}) {
       }
       if (mountedXhsCopyPublishBtn) {
         mountedXhsCopyPublishBtn.disabled = doneCount === 0;
-        mountedXhsCopyPublishBtn.title = doneCount === 0 ? "请先生成至少 1 张配图" : "一键将成套多图+标题+正文+标签推入小红书草稿箱";
+        mountedXhsCopyPublishBtn.title = doneCount === 0 ? "请先生成至少 1 张配图" : "一键将成套多图+标题+正文+标签推入小红书、微信公众号贴图（小绿书）或 X 草稿箱";
       }
       if (mountedXhsCopyMediaSlot && mediaKey !== mountedXhsCopyMediaKey) {
         mountedXhsCopyMediaKey = mediaKey;
@@ -3487,7 +3493,7 @@ export async function renderCreate(root, ctx, params = {}) {
         type: "button",
         class: "btn btn-sm",
         disabled: doneCount === 0,
-        title: doneCount === 0 ? "请先生成至少 1 张配图" : "自动生成文案并推入小红书草稿箱",
+        title: doneCount === 0 ? "请先生成至少 1 张配图" : "自动生成文案并同步到小红书、微信公众号贴图（小绿书）或 X 草稿箱",
         onClick: () => publishTurnToXhsDraft(turn),
       }, "🚀 发草稿箱");
       mountedXhsCopyPreviewBtn = previewBtn;
@@ -3707,7 +3713,7 @@ export async function renderCreate(root, ctx, params = {}) {
       type: "button",
       class: "btn btn-sm btn-primary",
       disabled: doneCount === 0,
-      title: doneCount === 0 ? "请先生成至少 1 张配图" : "一键将成套多图+标题+正文+标签推入小红书草稿箱",
+      title: doneCount === 0 ? "请先生成至少 1 张配图" : "一键将成套多图+标题+正文+标签推入小红书、微信公众号贴图（小绿书）或 X 草稿箱",
       onClick: () => publishTurnToXhsDraft(turn),
     }, "🚀 发草稿箱");
     const mediaSlot = el("div", { class: "sc-xhs-media-slot" }, buildXhsMediaAside(turn));

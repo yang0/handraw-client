@@ -1068,14 +1068,18 @@ export async function openPublishModal(opts = {}) {
         }, "未登录 · 去登录 ↗");
       }
 
+      const isNotePublish = opts.source === "post" || opts.source === "canvas_xhs";
+      const displayName = (isNotePublish && def.id === "weixin") ? "微信公众号（贴图/小绿书）" : def.name;
+      const displayBadge = (isNotePublish && def.id === "weixin") ? "小绿书贴图草稿" : def.badge;
+
       const card = el("label", {
         class: "pub-plat-card" + (isChecked ? " is-selected" : "") + (disabled ? " is-dim" : ""),
       },
         chk,
         el("div", { class: "pub-plat-body" },
           el("div", { class: "pub-plat-top" },
-            el("span", { class: "pub-plat-name" }, `${def.icon} ${def.name}`),
-            el("span", { class: "pub-plat-badge" }, def.badge)
+            el("span", { class: "pub-plat-name" }, `${def.icon} ${displayName}`),
+            el("span", { class: "pub-plat-badge" }, displayBadge)
           ),
           el("div", { class: "pub-plat-sub" }, authEl)
         )
@@ -1200,6 +1204,13 @@ export async function openPublishModal(opts = {}) {
       const cleanTags = initTags.map((t) => String(t).replace(/^[#＃]+/, "").trim()).filter(Boolean);
       const xhsTitle = defaultXhsTitle(initTitle);
       const xhsBody = Array.from(curPlain).slice(0, 960).join("");
+      // For WeChat newspic (小绿书贴图), append missing #tags cleanly at the end within the 1000-char cap (#508).
+      const missingWxTags = cleanTags
+        .map((t) => `#${t}`)
+        .filter((tag) => !curPlain.includes(tag));
+      const wxNewspicBody = Array.from(
+        [curPlain.trim(), missingWxTags.join(" ")].filter(Boolean).join("\n\n")
+      ).slice(0, 1000).join("");
       const xPostText = [initTitle, Array.from(curPlain).slice(0, 200).join("")].filter(Boolean).join("\n\n");
       const savedWxDraft = getSavedWeixinDraft();
       const useExistingDraftId = (weixinUpdateExisting && savedWxDraft?.draftId) ? savedWxDraft.draftId : "";
@@ -1229,6 +1240,7 @@ export async function openPublishModal(opts = {}) {
             author: weixinAuthor.trim(),
             layout: weixinLayoutChoice,
             articleType: weixinArticleType,
+            content: weixinArticleType === "newspic" ? wxNewspicBody : "",
             appMsgId: useExistingDraftId,
             needOpenComment: weixinAdv.needOpenComment,
             onlyFansCanComment: weixinAdv.onlyFansCanComment,
@@ -1535,7 +1547,7 @@ export async function openPublishModal(opts = {}) {
   const modalTitle = opts.source === "article"
     ? "🚀 发布文章（公众号 · X · 手绘风）"
     : (opts.source === "post" || opts.source === "canvas_xhs"
-        ? "🚀 发布笔记（小红书草稿箱 · X · 手绘风）"
+        ? "🚀 发布笔记（小红书 · 公众号贴图 · X · 手绘风）"
         : "🚀 发布与多平台草稿同步");
   showModal(modalTitle, body, [
     el("button", { type: "button", class: "btn", onClick: () => { cleanup(); closeModal(); } }, "关闭"),

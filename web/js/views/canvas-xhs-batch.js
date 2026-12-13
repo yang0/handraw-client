@@ -4153,6 +4153,7 @@ export function createXhsBatchController({
               const pTags = Array.isArray(postObj?.tags) ? postObj.tags : (Array.isArray(cur.copyResult?.tags) ? cur.copyResult.tags : []);
               openPublishModal({
                 source: "canvas_xhs",
+                draftKey: `canvas_xhs:${batchId}:${cur.id}`,
                 title: copyTitle || cur.topic,
                 plainText: copyBody,
                 markdown: copyBody,
@@ -4658,7 +4659,7 @@ export function createXhsBatchController({
         doneImgs.length > 0 ? el("button", {
           type: "button",
           class: "btn btn-sm btn-primary",
-          title: "推送本篇套图与文案到小红书/X草稿箱或手绘风社区",
+          title: "推送本篇套图与文案到小红书、微信公众号贴图（小绿书）、X 草稿箱或手绘风社区",
           onClick: () => {
             const media = doneImgs.map((im, i) => ({
               path: im.path,
@@ -4671,6 +4672,7 @@ export function createXhsBatchController({
             const pTags = Array.isArray(postObj?.tags) ? postObj.tags : (Array.isArray(selectedItem.copyTags) ? selectedItem.copyTags : []);
             openPublishModal({
               source: "canvas_xhs",
+              draftKey: `canvas_xhs:${batchId}:${selectedItem.id}`,
               title: pTitle,
               plainText: pBody,
               markdown: pBody,
