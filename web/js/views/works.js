@@ -612,7 +612,12 @@ async function openRunDetail(runId, ctx, onChanged) {
   const canvasWrap = el("div", { class: "wd-canvas-wrap" },
     heroImg,
     emptyHero,
-    brokenCard,
+    brokenCard
+  );
+  // Keep prev/next arrows in a non-scrolling positioned wrapper so zooming and
+  // scrolling inside .wd-canvas-wrap never drags the arrows across the image (#510).
+  const canvasFrame = el("div", { class: "wd-canvas-frame" },
+    canvasWrap,
     prevBtn,
     nextBtn
   );
@@ -633,6 +638,11 @@ async function openRunDetail(runId, ctx, onChanged) {
   const setZoom = (next) => {
     zoomed = Boolean(next);
     canvasWrap.classList.toggle("is-zoomed", zoomed);
+    canvasFrame.classList.toggle("is-zoomed", zoomed);
+    if (!zoomed) {
+      canvasWrap.scrollTop = 0;
+      canvasWrap.scrollLeft = 0;
+    }
     zoomBtn.textContent = zoomed ? "↺ 还原适应" : "🔍 放大查看";
   };
   heroImg.addEventListener("click", () => setZoom(!zoomed));
@@ -798,7 +808,7 @@ async function openRunDetail(runId, ctx, onChanged) {
 
   const stageCol = el("div", { class: "wd-stage" },
     stageTop,
-    canvasWrap,
+    canvasFrame,
     filmstripEl,
     exportBanner,
     stageDock
