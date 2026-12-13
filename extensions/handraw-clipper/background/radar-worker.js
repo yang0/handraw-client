@@ -3,12 +3,15 @@
 // serial 1-account-at-a-time with human-like pacing) for Douyin & Xiaohongshu profiles.
 
 const RADAR_ALARM_NAME = "handraw-radar-poll";
-const WORKER_VERSION = "1.1.0";
+const WORKER_VERSION = "1.1.1";
 const DOUYIN_COOLDOWN_MS = 28000;
 const X_COOLDOWN_MS = 35000;
 const XHS_MIN_COOLDOWN_MS = 65000;
 const XHS_MAX_COOLDOWN_MS = 135000;
 const XHS_MAX_PER_HOUR = 6;
+const X_OPS_CACHE_KEY = "handraw_x_gql_ops_v1";
+const X_OPS_TTL_MS = 6 * 3600 * 1000;
+const X_PLACEHOLDER_URL = "https://raw.githubusercontent.com/fa0311/twitter-openapi/refs/heads/main/src/config/placeholder.json";
 
 let radarBusy = false;
 let lastDouyinAt = 0;
@@ -323,10 +326,160 @@ function extractXiaohongshuProfileInPage(maxItems) {
   };
 }
 
+// Fetch & cache rotating X GraphQL queryIds from fa0311/twitter-openapi (opencli strategy).
+// Runs in the Extension Service Worker so x.com's page CSP cannot block raw.githubusercontent.com.
+async function fetchTwitterOpenApiOps() {
+  const now = Date.now();
+  try {
+    const stored = await chrome.storage.local.get(X_OPS_CACHE_KEY);
+    const cached = stored?.[X_OPS_CACHE_KEY];
+    if (cached && cached.fetchedAt && now - cached.fetchedAt < X_OPS_TTL_MS && cached.ops) {
+      return cached.ops;
+    }
+  } catch {}
+
+  const normalizeEntry = (entry) => {
+    if (!entry || typeof entry.queryId !== "string" || !/^[A-Za-z0-9_-]+$/.test(entry.queryId)) return null;
+    const toBoolMap = (val) => {
+      if (Array.isArray(val)) {
+        return Object.fromEntries(val.filter((k) => typeof k === "string" && k).map((k) => [k, true]));
+      }
+      if (val && typeof val === "object") {
+        return Object.fromEntries(Object.entries(val).filter(([k, v]) => typeof k === "string" && k && typeof v === "boolean"));
+      }
+      return {};
+    };
+    return {
+      queryId: entry.queryId,
+      features: toBoolMap(entry.features ?? entry.featureSwitches),
+      fieldToggles: toBoolMap(entry.fieldToggles),
+    };
+  };
+
+  try {
+    const resp = await fetch(X_PLACEHOLDER_URL, {
+      method: "GET",
+      credentials: "omit",
+      signal: AbortSignal.timeout(4500),
+    });
+    if (resp && resp.ok) {
+      const data = await resp.json().catch(() => null);
+      if (data && typeof data === "object") {
+        const ops = {};
+        const ubsn = normalizeEntry(data.UserByScreenName);
+        const ut = normalizeEntry(data.UserTweets);
+        if (ubsn) ops.UserByScreenName = ubsn;
+        if (ut) ops.UserTweets = ut;
+        if (ops.UserByScreenName || ops.UserTweets) {
+          await chrome.storage.local.set({ [X_OPS_CACHE_KEY]: { fetchedAt: now, ops } }).catch(() => {});
+          return ops;
+        }
+      }
+    }
+  } catch {}
+  return null;
+}
+
+async function saveTwitterOpsCache(discoveredOps) {
+  if (!discoveredOps || (!discoveredOps.UserByScreenName && !discoveredOps.UserTweets)) return;
+  try {
+    const stored = await chrome.storage.local.get(X_OPS_CACHE_KEY);
+    const prev = stored?.[X_OPS_CACHE_KEY]?.ops || {};
+    const merged = { ...prev, ...discoveredOps };
+    await chrome.storage.local.set({ [X_OPS_CACHE_KEY]: { fetchedAt: Date.now(), ops: merged } });
+  } catch {}
+}
+
 // Executed in page MAIN world to read X (Twitter) creator profile & recent original tweets/articles.
-// Uses incremental collection across 2 smooth scrolls so X's virtualized timeline never drops top tweets.
-async function extractXProfileInPage(maxItems) {
+// Architecture modeled after jackwener/opencli:
+//   Tier 1: Same-origin GraphQL API (UserByScreenName + UserTweets) using real Chrome session cookies + ct0,
+//           with rotating queryId resolution (twitter-openapi placeholder -> baked 2026 defaults -> live bundle scan)
+//           and 2026 user.core / user.avatar / X Articles / note_tweet schema support.
+//   Tier 2: Resilient DOM polling wait (up to 14s) + incremental scroll harvest fallback if GraphQL is unavailable.
+async function extractXProfileInPage(maxItems, handleHint, remoteOps) {
   const sleepIn = (ms) => new Promise((r) => setTimeout(r, ms));
+  const BEARER = "AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA";
+
+  const DEFAULT_UBSN = {
+    queryId: "IGgvgiOx4QZndDHuD3x9TQ",
+    features: {
+      hidden_profile_subscriptions_enabled: true,
+      profile_label_improvements_pcf_label_in_post_enabled: true,
+      responsive_web_profile_redirect_enabled: true,
+      rweb_tipjar_consumption_enabled: true,
+      responsive_web_graphql_exclude_directive_enabled: true,
+      verified_phone_label_enabled: false,
+      subscriptions_verification_info_is_identity_verified_enabled: true,
+      subscriptions_verification_info_verified_since_enabled: true,
+      highlights_tweets_tab_ui_enabled: true,
+      responsive_web_twitter_article_notes_tab_enabled: true,
+      subscriptions_feature_can_gift_premium: true,
+      creator_subscriptions_tweet_preview_api_enabled: true,
+      responsive_web_graphql_skip_user_profile_image_extensions_enabled: false,
+      responsive_web_graphql_timeline_navigation_enabled: true,
+    },
+    fieldToggles: {
+      withPayments: true,
+      withAuxiliaryUserLabels: true,
+    },
+  };
+
+  const DEFAULT_UT = {
+    queryId: "lrMzG9qPQHpqJdP3AbM-bQ",
+    features: {
+      rweb_video_screen_enabled: true,
+      rweb_cashtags_enabled: true,
+      payments_enabled: false,
+      profile_label_improvements_pcf_label_in_post_enabled: true,
+      responsive_web_profile_redirect_enabled: true,
+      rweb_tipjar_consumption_enabled: true,
+      verified_phone_label_enabled: false,
+      creator_subscriptions_tweet_preview_api_enabled: true,
+      responsive_web_graphql_timeline_navigation_enabled: true,
+      responsive_web_graphql_skip_user_profile_image_extensions_enabled: false,
+      premium_content_api_read_enabled: false,
+      communities_web_enable_tweet_community_results_fetch: true,
+      c9s_tweet_anatomy_moderator_badge_enabled: true,
+      responsive_web_grok_analyze_button_fetch_trends_enabled: false,
+      responsive_web_grok_analyze_post_followups_enabled: true,
+      rweb_cashtags_composer_attachment_enabled: true,
+      responsive_web_jetfuel_frame: true,
+      responsive_web_grok_share_attachment_enabled: true,
+      responsive_web_grok_annotations_enabled: true,
+      articles_preview_enabled: true,
+      responsive_web_edit_tweet_api_enabled: true,
+      graphql_is_translatable_rweb_tweet_is_translatable_enabled: true,
+      view_counts_everywhere_api_enabled: true,
+      longform_notetweets_consumption_enabled: true,
+      responsive_web_twitter_article_tweet_consumption_enabled: true,
+      tweet_awards_web_tipping_enabled: false,
+      content_disclosure_indicator_enabled: true,
+      content_disclosure_ai_generated_indicator_enabled: true,
+      responsive_web_grok_show_grok_translated_post: false,
+      responsive_web_grok_analysis_button_from_backend: true,
+      post_ctas_fetch_enabled: false,
+      freedom_of_speech_not_reach_fetch_enabled: true,
+      standardized_nudges_misinfo: true,
+      tweet_with_visibility_results_prefer_gql_limited_actions_policy_enabled: true,
+      longform_notetweets_rich_text_read_enabled: true,
+      longform_notetweets_inline_media_enabled: true,
+      responsive_web_grok_image_annotation_enabled: true,
+      responsive_web_grok_imagine_annotation_enabled: true,
+      responsive_web_grok_community_note_auto_translation_is_enabled: false,
+      responsive_web_enhance_cards_enabled: false,
+    },
+    fieldToggles: {
+      withPayments: true,
+      withAuxiliaryUserLabels: true,
+      withArticleRichContentState: true,
+      withArticlePlainText: true,
+      withArticleSummaryText: true,
+      withArticleVoiceOver: true,
+      withGrokAnalyze: true,
+      withDisallowedReplyControls: true,
+    },
+  };
+
   const parseCount = (raw) => {
     const s = String(raw || "").replace(/,/g, "").trim();
     if (!s) return 0;
@@ -343,47 +496,511 @@ async function extractXProfileInPage(maxItems) {
     return Math.round(n);
   };
 
+  const getCookie = (name) => {
+    const m = String(document.cookie || "").match(new RegExp(`(?:^|;\\s*)${name}=([^;]+)`));
+    return m ? decodeURIComponent(m[1]) : "";
+  };
+
+  const mergeOp = (cand, fallback) => {
+    const qid = cand && typeof cand.queryId === "string" && /^[A-Za-z0-9_-]+$/.test(cand.queryId)
+      ? cand.queryId
+      : fallback.queryId;
+    const hasFeat = cand?.features && typeof cand.features === "object" && Object.keys(cand.features).length > 0;
+    const hasToggles = cand?.fieldToggles && typeof cand.fieldToggles === "object" && Object.keys(cand.fieldToggles).length > 0;
+    return {
+      queryId: qid,
+      features: hasFeat ? { ...fallback.features, ...cand.features } : fallback.features,
+      fieldToggles: hasToggles ? { ...fallback.fieldToggles, ...cand.fieldToggles } : fallback.fieldToggles,
+    };
+  };
+
+  const dedupeOps = (list) => {
+    const seenQ = new Set();
+    const out = [];
+    for (const op of list) {
+      if (!op || !op.queryId || seenQ.has(op.queryId)) continue;
+      seenQ.add(op.queryId);
+      out.push(op);
+    }
+    return out;
+  };
+
+  const parseOpFromBundle = (text, opName) => {
+    if (!text || !opName) return null;
+    const esc = opName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const reA = new RegExp(`queryId:"([A-Za-z0-9_-]+)"[^}]{0,400}operationName:"${esc}"`);
+    const reB = new RegExp(`operationName:"${esc}"[^}]{0,400}queryId:"([A-Za-z0-9_-]+)"`);
+    let qid = null;
+    let idx = -1;
+    const mA = text.match(reA);
+    if (mA && typeof mA.index === "number") {
+      qid = mA[1];
+      idx = mA.index;
+    } else {
+      const mB = text.match(reB);
+      if (mB && typeof mB.index === "number") {
+        qid = mB[1];
+        idx = mB.index;
+      }
+    }
+    if (!qid) return null;
+    const win = text.slice(Math.max(0, idx - 500), Math.min(text.length, idx + 1600));
+    const quotedKeys = (src) => (src ? Array.from(src.matchAll(/"([^"]+)"/g)).map((m) => m[1]) : []);
+    const toFlags = (keys) => Object.fromEntries(keys.filter(Boolean).map((k) => [k, true]));
+    return {
+      queryId: qid,
+      features: toFlags(quotedKeys(win.match(/featureSwitches:\[([^\]]*)\]/)?.[1])),
+      fieldToggles: toFlags(quotedKeys(win.match(/fieldToggles:\[([^\]]*)\]/)?.[1])),
+    };
+  };
+
+  let bundleScanPromise = null;
+  const scanLiveBundlesOnce = () => {
+    if (bundleScanPromise) return bundleScanPromise;
+    bundleScanPromise = (async () => {
+      const found = { UserByScreenName: null, UserTweets: null };
+      try {
+        const rawUrls = Array.from(document.scripts)
+          .map((s) => s.src)
+          .filter(Boolean)
+          .concat(
+            performance.getEntriesByType("resource")
+              .map((r) => r.name)
+              .filter((u) => typeof u === "string" && u.includes("client-web") && u.endsWith(".js")),
+          );
+        const unique = Array.from(new Set(rawUrls)).filter((u) => /twimg\.com|x\.com|twitter\.com/i.test(u));
+        // Prioritize main / api bundles first, then tail chunks (where lazy operation maps live).
+        const priority = unique.filter((u) => /\/(?:main|api|bundle\.Profile)\./i.test(u));
+        const others = unique.filter((u) => !priority.includes(u));
+        const candidates = Array.from(new Set([...priority, ...others.slice(0, 10), ...others.slice(-14)])).slice(0, 26);
+
+        for (const scriptUrl of candidates) {
+          if (found.UserByScreenName && found.UserTweets) break;
+          try {
+            const ctrl = new AbortController();
+            const timer = setTimeout(() => ctrl.abort(), 3000);
+            const resp = await fetch(scriptUrl, { signal: ctrl.signal });
+            clearTimeout(timer);
+            if (!resp.ok) continue;
+            const text = await resp.text();
+            if (!found.UserByScreenName) {
+              const op = parseOpFromBundle(text, "UserByScreenName");
+              if (op) found.UserByScreenName = op;
+            }
+            if (!found.UserTweets) {
+              const op = parseOpFromBundle(text, "UserTweets");
+              if (op) found.UserTweets = op;
+            }
+          } catch {}
+        }
+      } catch {}
+      return found;
+    })();
+    return bundleScanPromise;
+  };
+
+  const buildGqlUrl = (opName, op, variables) => {
+    const params = [
+      `variables=${encodeURIComponent(JSON.stringify(variables))}`,
+      `features=${encodeURIComponent(JSON.stringify(op.features || {}))}`,
+    ];
+    if (op.fieldToggles && Object.keys(op.fieldToggles).length > 0) {
+      params.push(`fieldToggles=${encodeURIComponent(JSON.stringify(op.fieldToggles))}`);
+    }
+    return `/i/api/graphql/${op.queryId}/${opName}?${params.join("&")}`;
+  };
+
+  const gqlCall = async (opName, initialCandidates, fallbackDef, variables, headers, discoveredOut) => {
+    let lastStatus = 0;
+    let tried = new Set();
+
+    const tryList = async (list) => {
+      for (const rawOp of list) {
+        const op = mergeOp(rawOp, fallbackDef);
+        if (tried.has(op.queryId)) continue;
+        tried.add(op.queryId);
+        try {
+          const ctrl = new AbortController();
+          const timer = setTimeout(() => ctrl.abort(), 10000);
+          const resp = await fetch(buildGqlUrl(opName, op, variables), {
+            headers,
+            credentials: "include",
+            signal: ctrl.signal,
+          });
+          clearTimeout(timer);
+          lastStatus = resp.status;
+          if (resp.ok) {
+            const json = await resp.json().catch(() => null);
+            if (json && typeof json === "object") {
+              return { ok: true, data: json, op };
+            }
+          }
+          if (resp.status === 401 || resp.status === 403 || resp.status === 429) {
+            return { ok: false, status: resp.status };
+          }
+        } catch {
+          lastStatus = -1;
+        }
+      }
+      return null;
+    };
+
+    const first = await tryList(initialCandidates);
+    if (first) return first;
+
+    // On 400/404/422 (stale queryId), scan live X JS bundles on-demand and retry once.
+    const liveOps = await scanLiveBundlesOnce();
+    if (liveOps?.[opName]) {
+      const freshOp = mergeOp(liveOps[opName], fallbackDef);
+      const second = await tryList([freshOp]);
+      if (second?.ok) {
+        discoveredOut[opName] = freshOp;
+        return second;
+      }
+      if (second) return second;
+    }
+    return { ok: false, status: lastStatus };
+  };
+
+  const cleanTweetText = (rawText, urlsEntity) => {
+    let txt = String(rawText || "");
+    if (Array.isArray(urlsEntity)) {
+      for (const u of urlsEntity) {
+        if (u?.url && u?.display_url) {
+          txt = txt.split(u.url).join(u.display_url);
+        }
+      }
+    }
+    // Strip trailing bare t.co links (attached photos/videos/quoted links).
+    txt = txt.replace(/\s*https?:\/\/t\.co\/[A-Za-z0-9]+\s*$/g, "").trim();
+    return txt;
+  };
+
+  const extractCardFromTweet = (tw) => {
+    const legacy = tw?.card?.legacy;
+    if (!legacy || !Array.isArray(legacy.binding_values)) return null;
+    const map = new Map();
+    for (const b of legacy.binding_values) {
+      if (b && typeof b.key === "string") map.set(b.key, b.value);
+    }
+    const str = (k) => {
+      const v = map.get(k)?.string_value;
+      return typeof v === "string" && v.trim() ? v.trim() : "";
+    };
+    const imgObj = (k) => {
+      const iv = map.get(k)?.image_value;
+      return iv?.url ? { url: iv.url, width: Number(iv.width) || 0, height: Number(iv.height) || 0 } : null;
+    };
+    const img =
+      imgObj("thumbnail_image_large") ||
+      imgObj("photo_image_full_size_large") ||
+      imgObj("summary_photo_image_large") ||
+      imgObj("thumbnail_image_original") ||
+      imgObj("thumbnail_image");
+    const title = str("title");
+    const desc = str("description");
+    if (!title && !desc && !img) return null;
+    return { title, desc, img };
+  };
+
+  const parseIsoDate = (raw) => {
+    if (!raw) return "";
+    const d = new Date(raw);
+    return Number.isNaN(d.getTime()) ? "" : d.toISOString();
+  };
+
   const hrefNow = String(location.href || "");
-  const bodyText = (document.body?.innerText || "").slice(0, 4000);
   if (/\/i\/flow\/login|\/account\/access/.test(hrefNow)) {
     return { status: "needs_login", error: "请先在 Chrome 中登录 X (x.com)，再重新巡检" };
   }
 
-  // Creator metadata (exclude logged-in user's sidebar account switcher!)
-  let name = "";
-  let handle = "";
-  const userNameBlock = document.querySelector('[data-testid="UserName"]');
-  if (userNameBlock) {
-    const lines = (userNameBlock.innerText || "").split("\n").map((s) => s.trim()).filter(Boolean);
-    if (lines[0] && !lines[0].startsWith("@")) name = lines[0];
-    const atLine = lines.find((l) => l.startsWith("@"));
-    if (atLine) handle = atLine.slice(1);
-  }
-  if (!handle) {
-    const m = location.pathname.match(/^\/([A-Za-z0-9_]{1,30})/);
-    if (m) handle = m[1];
+  let targetHandle = String(handleHint || "").replace(/^@+/, "").trim();
+  if (!targetHandle) {
+    const m = location.pathname.match(/^\/([A-Za-z0-9_]{1,30})(?:\/|$)/);
+    if (m) targetHandle = m[1];
   }
 
-  let avatarUrl = "";
+  // Wait briefly for ct0 cookie if page just committed.
+  let ct0 = getCookie("ct0");
+  if (!ct0) {
+    await sleepIn(1200);
+    ct0 = getCookie("ct0");
+  }
+
+  let profile = { name: "", handle: targetHandle, avatarUrl: "", bio: "", followers: 0, platformUserId: targetHandle.toLowerCase() };
+  let gqlDiag = "";
+  let gqlHardAuth = false;
+  let gqlRateLimited = false;
+  const discoveredOps = {};
+
+  // ── Tier 1: Same-Origin GraphQL API (opencli strategy) ─────────────────────
+  if (ct0 && targetHandle) {
+    const headers = {
+      Authorization: `Bearer ${decodeURIComponent(BEARER)}`,
+      "X-Csrf-Token": ct0,
+      "X-Twitter-Auth-Type": "OAuth2Session",
+      "X-Twitter-Active-User": "yes",
+    };
+
+    const ubsnCandidates = dedupeOps([remoteOps?.UserByScreenName, DEFAULT_UBSN]);
+    const ubsnRes = await gqlCall(
+      "UserByScreenName",
+      ubsnCandidates,
+      DEFAULT_UBSN,
+      { screen_name: targetHandle, withSafetyModeUserFields: true },
+      headers,
+      discoveredOps,
+    );
+
+    if (ubsnRes.ok) {
+      const userResult = ubsnRes.data?.data?.user?.result;
+      if (userResult?.__typename === "UserUnavailable") {
+        return { status: "error", error: `X 账号 @${targetHandle} 不存在或已被冻结`, profile };
+      }
+      const userId = String(userResult?.rest_id || "").trim();
+      const core = userResult?.core || {};
+      const legacy = userResult?.legacy || {};
+      const screenName = String(core.screen_name || legacy.screen_name || targetHandle).trim();
+      const displayName = String(core.name || legacy.name || "").trim();
+      const rawAvatar = String(userResult?.avatar?.image_url || legacy.profile_image_url_https || "").trim();
+      const avatarUrl = rawAvatar ? rawAvatar.replace(/_normal(\.[A-Za-z0-9]+)?(\?.*)?$/, "_400x400$1$2") : "";
+      const bio = String(userResult?.profile_bio?.description || legacy.description || "").trim();
+      const followers = Number(
+        userResult?.relationship_counts?.followers ??
+        legacy.followers_count ??
+        legacy.normal_followers_count ??
+        0,
+      ) || 0;
+      const isProtected = Boolean(userResult?.privacy?.protected || legacy.protected);
+
+      profile = {
+        name: displayName || `@${screenName}`,
+        handle: screenName,
+        avatarUrl,
+        bio,
+        followers,
+        platformUserId: screenName.toLowerCase(),
+      };
+
+      if (userId) {
+        const utCandidates = dedupeOps([remoteOps?.UserTweets, DEFAULT_UT]);
+        const fetchCount = Math.min(40, Math.max(20, maxItems + 14));
+        const utRes = await gqlCall(
+          "UserTweets",
+          utCandidates,
+          DEFAULT_UT,
+          {
+            userId,
+            count: fetchCount,
+            includePromotedContent: false,
+            withQuickPromoteEligibilityTweetFields: true,
+            withVoice: true,
+          },
+          headers,
+          discoveredOps,
+        );
+
+        if (utRes.ok) {
+          const tlRoot = utRes.data?.data?.user?.result || {};
+          const instructionSets = [
+            tlRoot.timeline_v2?.timeline?.instructions,
+            tlRoot.timeline?.timeline?.instructions,
+          ].filter(Array.isArray);
+
+          const seen = new Set();
+          const posts = [];
+          const handleLow = screenName.toLowerCase();
+
+          const visit = (node) => {
+            if (!node || typeof node !== "object" || posts.length >= maxItems) return;
+            if (typeof node.entryId === "string" && node.entryId.startsWith("promoted-")) return;
+            if (node.tweet_results?.result) {
+              const rawRes = node.tweet_results.result;
+              const tw = rawRes.__typename === "TweetWithVisibilityResults" && rawRes.tweet
+                ? rawRes.tweet
+                : (rawRes.tweet || rawRes);
+              const tLegacy = tw?.legacy || {};
+              const tid = String(tw?.rest_id || "").trim();
+              if (tid && !seen.has(tid)) {
+                seen.add(tid);
+                const fullRaw = String(tLegacy.full_text || "");
+                const isRT = Boolean(tLegacy.retweeted_status_result || fullRaw.startsWith("RT @"));
+                const replyTo = String(tLegacy.in_reply_to_screen_name || "").toLowerCase();
+                const isOtherReply = Boolean(replyTo && replyTo !== handleLow);
+
+                if (!isRT && !isOtherReply) {
+                  const authorObj = tw?.core?.user_results?.result;
+                  const twHandle = String(authorObj?.core?.screen_name || authorObj?.legacy?.screen_name || screenName).trim();
+
+                  // 1. X Article (long-form)
+                  const artRes = tw?.article?.article_results?.result;
+                  const artTitle = String(artRes?.title || "").trim();
+                  const artPreview = String(artRes?.preview_text || "").trim();
+                  const artMedia = artRes?.cover_media?.media_info;
+
+                  // 2. Note Tweet (long tweet) or standard tweet text
+                  const noteText = String(tw?.note_tweet?.note_tweet_results?.result?.text || "").trim();
+                  const baseText = cleanTweetText(noteText || fullRaw, tLegacy?.entities?.urls);
+
+                  // 3. Link Card fallback
+                  const card = extractCardFromTweet(tw);
+
+                  const combinedText = artTitle
+                    ? (artPreview ? `${artTitle}\n${artPreview}` : (baseText ? `${artTitle}\n${baseText}` : artTitle))
+                    : (baseText || (card ? [card.title, card.desc].filter(Boolean).join("\n") : ""));
+
+                  const firstLine = (artTitle || baseText.split("\n").find((l) => l.trim()) || card?.title || `X 推文 ${tid.slice(-6)}`).trim();
+                  const summary = combinedText && combinedText !== firstLine ? combinedText.slice(0, 320) : "";
+
+                  // 4. Media / Cover extraction
+                  let coverUrl = "";
+                  let coverWidth = 0;
+                  let coverHeight = 0;
+                  let imageCount = 0;
+                  let isVideo = false;
+
+                  if (artMedia?.original_img_url) {
+                    coverUrl = String(artMedia.original_img_url);
+                    coverWidth = Number(artMedia.original_img_width) || 0;
+                    coverHeight = Number(artMedia.original_img_height) || 0;
+                    imageCount = 1;
+                  } else {
+                    const mediaList = tLegacy?.extended_entities?.media || tLegacy?.entities?.media || [];
+                    if (Array.isArray(mediaList) && mediaList.length > 0) {
+                      imageCount = mediaList.length;
+                      const firstM = mediaList[0];
+                      coverUrl = String(firstM?.media_url_https || "").trim();
+                      coverWidth = Number(firstM?.original_info?.width) || 0;
+                      coverHeight = Number(firstM?.original_info?.height) || 0;
+                      isVideo = firstM?.type === "video" || firstM?.type === "animated_gif";
+                    } else if (card?.img?.url) {
+                      coverUrl = card.img.url;
+                      coverWidth = card.img.width;
+                      coverHeight = card.img.height;
+                      imageCount = 1;
+                    }
+                  }
+
+                  posts.push({
+                    itemId: tid,
+                    title: firstLine.slice(0, 180),
+                    summary,
+                    sourceUrl: `https://x.com/${twHandle}/status/${tid}`,
+                    coverUrl,
+                    coverWidth,
+                    coverHeight,
+                    contentType: isVideo ? "video" : "article",
+                    publishedAt: parseIsoDate(tLegacy.created_at),
+                    metrics: {
+                      views: Number(tw?.views?.count) || 0,
+                      likes: Number(tLegacy.favorite_count) || 0,
+                      collects: Number(tLegacy.bookmark_count) || 0,
+                      comments: Number(tLegacy.reply_count) || 0,
+                      shares: Number(tLegacy.retweet_count) || 0,
+                      imageCount,
+                      metricSource: "clipper",
+                    },
+                  });
+                }
+              }
+            }
+            if (Array.isArray(node)) {
+              for (const item of node) visit(item);
+              return;
+            }
+            for (const child of Object.values(node)) {
+              if (child && typeof child === "object") visit(child);
+            }
+          };
+
+          visit(instructionSets.flat());
+
+          if (posts.length > 0) {
+            const ret = { status: "ok", profile, posts };
+            if (Object.keys(discoveredOps).length > 0) ret._discoveredOps = discoveredOps;
+            return ret;
+          }
+          if (isProtected) {
+            return { status: "error", error: `X 账号 @${screenName} 已设为私密保护，无法读取公开推文`, profile };
+          }
+          gqlDiag = "UserTweets 返回 0 条原创推文";
+        } else {
+          if (utRes.status === 401 || utRes.status === 403) gqlHardAuth = true;
+          if (utRes.status === 429) gqlRateLimited = true;
+          gqlDiag = `UserTweets HTTP ${utRes.status}`;
+        }
+      } else {
+        gqlDiag = `UserByScreenName 未返回有效用户 @${targetHandle}`;
+      }
+    } else {
+      if (ubsnRes.status === 401 || ubsnRes.status === 403) gqlHardAuth = true;
+      if (ubsnRes.status === 429) gqlRateLimited = true;
+      gqlDiag = `UserByScreenName HTTP ${ubsnRes.status}`;
+    }
+  } else if (!ct0) {
+    gqlDiag = "未检测到 X 登录 Cookie (ct0)";
+  }
+
+  if (gqlRateLimited) {
+    return { status: "error", error: "X 接口触发临时限流 (HTTP 429)，请 15 分钟后再重试", profile };
+  }
+
+  // ── Tier 2: Resilient DOM Polling + Incremental Scroll Fallback ────────────
+  let domReady = false;
+  for (let waitStep = 0; waitStep < 20; waitStep++) {
+    const hrefCur = String(location.href || "");
+    if (/\/i\/flow\/login|\/account\/access/.test(hrefCur)) {
+      return { status: "needs_login", error: "请先在 Chrome 中登录 X (x.com)，再重新巡检", profile };
+    }
+    if (document.querySelector('article[data-testid="tweet"]')) {
+      domReady = true;
+      break;
+    }
+    const bt = (document.body?.innerText || "").slice(0, 2500);
+    if (/This account doesn.?t exist|Account suspended|此账号不存在|账号已冻结/i.test(bt)) {
+      return { status: "error", error: `X 账号 @${targetHandle || "未知"} 不存在或已被冻结`, profile };
+    }
+    if (/These posts are protected|这些帖子受保护/i.test(bt)) {
+      return { status: "error", error: `X 账号 @${targetHandle || "未知"} 已设为私密保护`, profile };
+    }
+    await sleepIn(700);
+  }
+
+  // Backfill profile metadata from DOM if Tier 1 didn't already populate it.
   const primaryCol = document.querySelector('[data-testid="primaryColumn"]') || document;
-  const avaImg = Array.from(primaryCol.querySelectorAll('a[href$="/photo"] img, [data-testid^="UserAvatar-Container"] img'))
-    .find((im) => im.src && /profile_images/i.test(im.src) && !im.closest('[data-testid="SideNav_AccountSwitcher_Button"]') && (im.getBoundingClientRect().width || 0) >= 60);
-  if (avaImg?.src) {
-    avatarUrl = avaImg.src.replace(/_normal(\.[a-z]+)$/i, "_400x400$1");
+  if (!profile.name || profile.name.startsWith("@")) {
+    const userNameBlock = primaryCol.querySelector('[data-testid="UserName"]');
+    if (userNameBlock) {
+      const lines = (userNameBlock.innerText || "").split("\n").map((s) => s.trim()).filter(Boolean);
+      if (lines[0] && !lines[0].startsWith("@")) profile.name = lines[0];
+      const atLine = lines.find((l) => l.startsWith("@"));
+      if (atLine) {
+        profile.handle = atLine.slice(1);
+        profile.platformUserId = profile.handle.toLowerCase();
+      }
+    }
+  }
+  if (!profile.avatarUrl) {
+    const avaImg = Array.from(primaryCol.querySelectorAll('a[href$="/photo"] img, [data-testid^="UserAvatar-Container"] img'))
+      .find((im) => im.src && /profile_images/i.test(im.src) && !im.closest('[data-testid="SideNav_AccountSwitcher_Button"]') && (im.getBoundingClientRect().width || 0) >= 60);
+    if (avaImg?.src) {
+      profile.avatarUrl = avaImg.src.replace(/_normal(\.[a-z]+)$/i, "_400x400$1");
+    }
+  }
+  if (!profile.bio) {
+    profile.bio = (primaryCol.querySelector('[data-testid="UserDescription"]')?.innerText || "").trim();
+  }
+  if (!profile.followers) {
+    const folLink = primaryCol.querySelector('a[href$="/verified_followers"], a[href$="/followers"]');
+    if (folLink?.innerText) profile.followers = parseCount(folLink.innerText);
   }
 
-  const bio = (primaryCol.querySelector('[data-testid="UserDescription"]')?.innerText || "").trim();
-  let followers = 0;
-  const folLink = primaryCol.querySelector('a[href$="/verified_followers"], a[href$="/followers"]');
-  if (folLink?.innerText) followers = parseCount(folLink.innerText);
-
-  const seen = new Set();
-  const posts = [];
-
+  const seenDom = new Set();
+  const domPosts = [];
   const harvestVisible = () => {
     const articles = Array.from((document.querySelector('[data-testid="primaryColumn"]') || document).querySelectorAll('article[data-testid="tweet"]'));
     for (const art of articles) {
-      if (posts.length >= maxItems) break;
+      if (domPosts.length >= maxItems) break;
       const socialCtx = (art.querySelector('[data-testid="socialContext"]')?.innerText || "").trim();
       if (/reposted|retweeted|转推|转帖/i.test(socialCtx)) continue;
 
@@ -393,8 +1010,8 @@ async function extractXProfileInPage(maxItems) {
       const m = href.match(/\/([A-Za-z0-9_]+)\/status\/(\d{10,25})/);
       if (!m) continue;
       const itemId = m[2];
-      if (seen.has(itemId)) continue;
-      seen.add(itemId);
+      if (seenDom.has(itemId)) continue;
+      seenDom.add(itemId);
 
       const articleTitle = (art.querySelector('[data-testid="twitter-article-title"]')?.innerText || "").trim();
       const tweetText = (art.querySelector('[data-testid="tweetText"]')?.innerText || "").trim();
@@ -433,14 +1050,7 @@ async function extractXProfileInPage(maxItems) {
         return parseCount(node.innerText || "");
       };
 
-      const replies = metricOf('[data-testid="reply"]');
-      const shares = metricOf('[data-testid="retweet"]');
-      const likes = metricOf('[data-testid="like"]');
-      const bookmarks = metricOf('[data-testid="bookmark"]');
-      const views = metricOf('a[href*="/analytics"]');
-      const hasVideo = Boolean(art.querySelector('[data-testid="videoPlayer"]'));
-
-      posts.push({
+      domPosts.push({
         itemId,
         title: titleLine.slice(0, 180),
         summary,
@@ -448,42 +1058,52 @@ async function extractXProfileInPage(maxItems) {
         coverUrl,
         coverWidth,
         coverHeight,
-        contentType: hasVideo ? "video" : "article",
+        contentType: art.querySelector('[data-testid="videoPlayer"]') ? "video" : "article",
         publishedAt: timeEl?.getAttribute("datetime") || "",
         metrics: {
-          views,
-          likes,
-          collects: bookmarks,
-          comments: replies,
-          shares,
+          views: metricOf('a[href*="/analytics"]'),
+          likes: metricOf('[data-testid="like"]'),
+          collects: metricOf('[data-testid="bookmark"]'),
+          comments: metricOf('[data-testid="reply"]'),
+          shares: metricOf('[data-testid="retweet"]'),
           metricSource: "clipper",
         },
       });
     }
   };
 
-  harvestVisible();
-  for (let step = 0; step < 2 && posts.length < maxItems; step++) {
-    try { window.scrollBy({ top: 920, behavior: "smooth" }); } catch {}
-    await sleepIn(1400);
+  if (domReady) {
     harvestVisible();
+    for (let step = 0; step < 2 && domPosts.length < maxItems; step++) {
+      try { window.scrollBy({ top: 960, behavior: "smooth" }); } catch {}
+      await sleepIn(1400);
+      harvestVisible();
+    }
   }
 
-  if (!posts.length) {
-    if (/Something went wrong|Rate limit|Try again|出错了|稍后再试|Sign in to X|登录 X/.test(bodyText)) {
-      return { status: "needs_login", error: "X 页面加载受限或需要登录，请在 Chrome 打开 x.com 确认登录态后重试" };
-    }
+  if (domPosts.length > 0) {
     return {
-      status: "error",
-      error: "未读取到该 X 账号的公开推文（请确认 Chrome 已登录 X 且代理连通）",
-      profile: { name, handle, avatarUrl, bio, followers },
+      status: "ok",
+      profile: {
+        ...profile,
+        name: profile.name || (profile.handle ? `@${profile.handle}` : ""),
+      },
+      posts: domPosts,
     };
   }
 
+  const bodyText = (document.body?.innerText || "").slice(0, 3000);
+  if (!ct0 || gqlHardAuth || /Sign in to X|登录 X|Log in to X/.test(bodyText)) {
+    return {
+      status: "needs_login",
+      error: `Chrome 中未检测到有效的 X 登录态（${gqlDiag || "需要登录"}），请先在 Chrome 打开 x.com 登录后重试`,
+      profile,
+    };
+  }
   return {
-    status: "ok",
-    profile: { name: name || (handle ? `@${handle}` : ""), handle, avatarUrl, bio, followers, platformUserId: handle.toLowerCase() },
-    posts,
+    status: "error",
+    error: `未读取到 @${profile.handle || targetHandle} 的公开推文（${gqlDiag || "页面超时未渲染"}，请确认代理连通且账号有原创推文）`,
+    profile,
   };
 }
 
@@ -533,11 +1153,13 @@ async function runSingleRadarTask(cfg, task) {
 
     const tab = await chrome.tabs.create({ url: targetUrl, active: false });
     tabId = tab.id;
-    const loaded = await waitForTabComplete(tabId, 20000);
+    const isX = task.platform === "x_article";
+    const remoteXOpsPromise = isX ? fetchTwitterOpenApiOps() : Promise.resolve(null);
+    const loaded = await waitForTabComplete(tabId, isX ? 16000 : 20000);
     if (!loaded) {
       return { status: "error", error: "后台巡检标签页提前关闭" };
     }
-    await sleep(3000 + Math.floor(Math.random() * 1400));
+    await sleep(isX ? (1200 + Math.floor(Math.random() * 500)) : (3000 + Math.floor(Math.random() * 1400)));
 
     let resolvedProfile = null;
     if (isSinglePostUrl) {
@@ -560,7 +1182,7 @@ async function runSingleRadarTask(cfg, task) {
       await sleep(3200 + Math.floor(Math.random() * 1400));
     }
 
-    // Polite human-like dwell & smooth scrolling (extra gentle for Xiaohongshu & X).
+    // Polite human-like dwell & smooth scrolling (extra gentle for Xiaohongshu; X runs GraphQL first).
     if (task.platform === "xiaohongshu") {
       await sleep(1600 + Math.floor(Math.random() * 1800));
       await chrome.scripting.executeScript({
@@ -573,10 +1195,7 @@ async function runSingleRadarTask(cfg, task) {
         func: () => { try { window.scrollBy({ top: 360, behavior: "smooth" }); } catch {} },
       }).catch(() => {});
       await sleep(1300 + Math.floor(Math.random() * 800));
-    } else if (task.platform === "x_article") {
-      // extractXProfileInPage performs its own incremental scroll-and-harvest so top tweets stay captured.
-      await sleep(1400 + Math.floor(Math.random() * 800));
-    } else {
+    } else if (!isX) {
       await chrome.scripting.executeScript({
         target: { tabId },
         func: () => { try { window.scrollBy(0, 680); } catch {} },
@@ -587,16 +1206,27 @@ async function runSingleRadarTask(cfg, task) {
     const maxItems = Number(task.maxItems) > 0 ? Number(task.maxItems) : 16;
     const extractor = task.platform === "xiaohongshu"
       ? extractXiaohongshuProfileInPage
-      : (task.platform === "x_article" ? extractXProfileInPage : extractDouyinProfileInPage);
+      : (isX ? extractXProfileInPage : extractDouyinProfileInPage);
+    let execArgs = [maxItems];
+    if (isX) {
+      const remoteOps = await remoteXOpsPromise;
+      const mHandle = String(targetUrl || "").match(/(?:x\.com|twitter\.com)\/([A-Za-z0-9_]{1,30})/i);
+      const handleHint = task.platformUserId || (mHandle ? mHandle[1] : "");
+      execArgs = [maxItems, handleHint, remoteOps];
+    }
     const results = await chrome.scripting.executeScript({
       target: { tabId },
       world: "MAIN",
       func: extractor,
-      args: [maxItems],
+      args: execArgs,
     });
     const out = results?.[0]?.result;
     if (!out || typeof out !== "object") {
       return { status: "error", error: "页面数据提取返回空结果" };
+    }
+    if (isX && out._discoveredOps) {
+      await saveTwitterOpsCache(out._discoveredOps);
+      delete out._discoveredOps;
     }
     if (resolvedProfile) {
       out.profile = {
@@ -620,7 +1250,7 @@ export async function pollRadarOnce(loadConfig, { force = false } = {}) {
   if (radarBusy) return { ok: true, busy: true };
   const now = Date.now();
   xhsRunTimestamps = xhsRunTimestamps.filter((ts) => now - ts < 3600 * 1000);
-  if (!force && now - lastDouyinAt < DOUYIN_COOLDOWN_MS && now < nextXhsAllowedAt) {
+  if (!force && now - lastDouyinAt < DOUYIN_COOLDOWN_MS && now < nextXhsAllowedAt && now - lastXAt < X_COOLDOWN_MS) {
     return { ok: true, cooldown: true };
   }
   const cfg = await loadConfig();

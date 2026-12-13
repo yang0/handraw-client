@@ -447,7 +447,7 @@ func (s *RadarService) AddAccountsFromText(ctx context.Context, rawText, group s
 		}
 	}
 	if len(urls) == 0 {
-		return nil, nil, fmt.Errorf("请粘贴至少一个抖音、小红书、B站或 YouTube 博主主页链接")
+		return nil, nil, fmt.Errorf("请粘贴至少一个抖音、小红书、B站、YouTube 或 X 博主主页链接")
 	}
 
 	group = strings.TrimSpace(group)
@@ -941,8 +941,9 @@ func (s *RadarService) IngestWorkerReport(rep RadarWorkerReport) (int, error) {
 				rec.XhsChecks = append(rec.XhsChecks, now.Unix())
 				rec.XhsNextAllowedUnix = now.Add(time.Duration(90+rand.Intn(91)) * time.Second).Unix()
 			}
-			if status == RadarStatusNeedsLogin {
-				// Persisted platform-level circuit breaker: pause this platform for 4 hours.
+			if status == RadarStatusNeedsLogin && acc.Platform == PlatformXiaohongshu {
+				// Persisted platform-level circuit breaker for Xiaohongshu: pause for 4 hours.
+				// Douyin and X already stop auto-polling on per-account needs_login status while staying manually retryable.
 				rec.PausedUntil[acc.Platform] = now.Add(4 * time.Hour).Unix()
 				rec.PauseReason[acc.Platform] = firstNonEmptyStr(acc.LastError, "触发平台登录或验证码保护，已自动暂停 4 小时")
 			}
