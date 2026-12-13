@@ -665,11 +665,105 @@ export async function renderCreate(root, ctx, params = {}) {
 
   const canUseCopyView = (turn) => Boolean(turn && !turn.directPrompt && (turn.privateRemix || (turn.items || []).length > 1));
 
+  const xhsPostSyncTimers = new Map();
+  const xhsPostSyncInFlight = new Map();
+  const xhsPostSyncLastSig = new Map();
+
+  function buildTurnXhsPostPayload(turn, overwriteText = true) {
+    if (!turn || !canUseCopyView(turn)) return null;
+    const doneItems = (turn.items || []).filter((it) => it.status === "done" && it.imageId && it.runId);
+    const copy = turn.xhsCopy || null;
+    if (!doneItems.length && !copy) return null;
+    const fallbackTitle = Array.from(
+      String(turn.items?.[0]?.title || turn.userMessage || "小红书图文笔记").trim()
+    ).slice(0, 20).join("");
+    const copyPayload = copy
+      ? {
+          titles: (Array.isArray(copy.titles) && copy.titles.length ? copy.titles : [copy.activeTitle || fallbackTitle]).filter(Boolean),
+          activeTitle: String(copy.activeTitle || copy.titles?.[0] || fallbackTitle).trim(),
+          content: String(copy.content || ""),
+          tags: Array.isArray(copy.tags) ? copy.tags : [],
+        }
+      : {
+          titles: [fallbackTitle],
+          activeTitle: fallbackTitle,
+          content: "",
+          tags: [],
+        };
+    return {
+      postId: turn.xhsPostId || "",
+      canvasId: "studio",
+      nodeId: turn.id,
+      platform: "xiaohongshu",
+      images: doneItems.map((it) => ({ runId: it.runId, imageId: it.imageId })),
+      copy: copyPayload,
+      overwriteText: Boolean(overwriteText),
+    };
+  }
+
+  async function syncTurnXhsPostToWorks(turn, opts = {}) {
+    const payload = buildTurnXhsPostPayload(turn, opts.overwriteText !== false);
+    if (!payload) return null;
+    const sig = JSON.stringify({
+      images: payload.images,
+      copy: payload.copy,
+      overwriteText: payload.overwriteText,
+    });
+    if (!opts.force && turn.xhsPostId && xhsPostSyncLastSig.get(turn.id) === sig) {
+      return { id: turn.xhsPostId };
+    }
+    const existing = xhsPostSyncInFlight.get(turn.id);
+    if (existing) {
+      await existing.catch(() => {});
+    }
+    const task = (async () => {
+      try {
+        const res = await api("POST", "/api/posts/assemble", {
+          ...payload,
+          postId: turn.xhsPostId || payload.postId || "",
+        });
+        if (res?.post?.id) {
+          turn.xhsPostId = res.post.id;
+          xhsPostSyncLastSig.set(turn.id, sig);
+          session.persist();
+        }
+        return res?.post || null;
+      } catch (e) {
+        if (!opts.silent) {
+          toast(e.message || "组装小红书笔记失败");
+        }
+        return null;
+      } finally {
+        if (xhsPostSyncInFlight.get(turn.id) === task) {
+          xhsPostSyncInFlight.delete(turn.id);
+        }
+      }
+    })();
+    xhsPostSyncInFlight.set(turn.id, task);
+    return task;
+  }
+
+  function scheduleSyncTurnXhsPost(turn, opts = {}) {
+    if (!turn || !canUseCopyView(turn)) return;
+    const prev = xhsPostSyncTimers.get(turn.id);
+    if (prev) clearTimeout(prev);
+    const delay = typeof opts.delay === "number" ? opts.delay : 600;
+    const timer = setTimeout(() => {
+      xhsPostSyncTimers.delete(turn.id);
+      void syncTurnXhsPostToWorks(turn, { silent: true, overwriteText: opts.overwriteText !== false });
+    }, delay);
+    xhsPostSyncTimers.set(turn.id, timer);
+  }
+
   function schedulePersist() {
     if (gridPersistTimer) clearTimeout(gridPersistTimer);
     gridPersistTimer = setTimeout(() => {
       gridPersistTimer = null;
       session.persist();
+      const active = currentTurn();
+      if (active && canUseCopyView(active) && active.xhsCopy) {
+        scheduleSyncTurnXhsPost(active, { delay: 500, overwriteText: true });
+      }
     }, 300);
   }
 
@@ -3254,7 +3348,8 @@ export async function renderCreate(root, ctx, params = {}) {
       };
       xhsCopyRenderRev += 1;
       session.persist();
-      toast("已生成小红书备选标题、正文与话题标签");
+      const syncedPost = await syncTurnXhsPostToWorks(turn, { silent: true, overwriteText: true, force: true });
+      toast(syncedPost?.id ? "已生成小红书文案并同步到「作品 → 笔记」" : "已生成小红书备选标题、正文与话题标签");
       return turn.xhsCopy;
     } catch (e) {
       toast(e.message || "生成小红书文案失败");
@@ -3281,30 +3376,7 @@ export async function renderCreate(root, ctx, params = {}) {
     }
     const copy = await ensureTurnXhsCopy(turn);
     if (!copy) return null;
-    try {
-      const res = await api("POST", "/api/posts/assemble", {
-        postId: turn.xhsPostId || "",
-        canvasId: "studio",
-        nodeId: turn.id,
-        platform: "xiaohongshu",
-        images: doneItems.map((it) => ({ runId: it.runId, imageId: it.imageId })),
-        copy: {
-          titles: copy.titles || [copy.activeTitle].filter(Boolean),
-          activeTitle: copy.activeTitle || copy.titles?.[0] || "",
-          content: copy.content || "",
-          tags: copy.tags || [],
-        },
-        overwriteText: true,
-      });
-      if (res?.post?.id) {
-        turn.xhsPostId = res.post.id;
-        session.persist();
-      }
-      return res?.post || null;
-    } catch (e) {
-      toast(e.message || "组装小红书笔记失败");
-      return null;
-    }
+    return syncTurnXhsPostToWorks(turn, { silent: false, overwriteText: true, force: true });
   }
 
   async function previewTurnXhsOnPhone(turn) {
@@ -3321,9 +3393,10 @@ export async function renderCreate(root, ctx, params = {}) {
     }
     const copy = await ensureTurnXhsCopy(turn);
     if (!copy) return;
+    await syncTurnXhsPostToWorks(turn, { silent: true, overwriteText: true });
     await openPublishModal({
       source: "canvas_xhs",
-      draftKey: turn?.id ? `create_xhs:${turn.id}` : "",
+      draftKey: turn?.xhsPostId ? `post:${turn.xhsPostId}` : (turn?.id ? `create_xhs:${turn.id}` : ""),
       defaultTargets: ["xiaohongshu"],
       title: copy.activeTitle || copy.titles?.[0] || turn.userMessage || "小红书图文笔记",
       plainText: copy.content || "",
@@ -4636,8 +4709,13 @@ export async function renderCreate(root, ctx, params = {}) {
             changed = true;
           }
         });
-        if (changed && activeTurn && turn.id === activeTurn.id) {
-          touchedActiveTurn = true;
+        if (changed) {
+          if (canUseCopyView(turn) && (turn.items || []).some((it) => it.status === "done" && it.imageId && it.runId)) {
+            scheduleSyncTurnXhsPost(turn, { delay: 450, overwriteText: Boolean(turn.xhsCopy) });
+          }
+          if (activeTurn && turn.id === activeTurn.id) {
+            touchedActiveTurn = true;
+          }
         }
       });
 
@@ -4776,6 +4854,14 @@ export async function renderCreate(root, ctx, params = {}) {
   if (cur && turnHasRunning(cur)) {
     for (const rid of cur.runIds || []) {
       syncRunFromServer(rid);
+    }
+  }
+  // Auto-backfill any already-finished Studio XHS note turns into "作品 → 笔记" (#511).
+  for (const t of state.turns || []) {
+    if (!t || t.xhsPostId || !canUseCopyView(t)) continue;
+    const hasDone = (t.items || []).some((it) => it.status === "done" && it.imageId && it.runId);
+    if (hasDone || t.xhsCopy) {
+      scheduleSyncTurnXhsPost(t, { delay: 300, overwriteText: Boolean(t.xhsCopy) });
     }
   }
   if (params.openRecipes) {
