@@ -975,4 +975,11 @@ func TestDeepFetchLiveProgressStagesAndCancel(t *testing.T) {
 	if gotStale.Status != DeepFetchStatusError || !strings.Contains(gotStale.Error, "超时") {
 		t.Fatalf("expected stale queued job to fail with timeout feedback, got %+v", gotStale)
 	}
+
+	// Verify mediaAssetDedupKey collapses Xiaohongshu signed CDN variants of the same image.
+	u1 := "https://sns-webpic-qc.xhscdn.com/202612132247/a022455d9d448485b87c3083af672dc7/spectrum/1040g34o327gs8q1l6a105ngvoma0988bdp1iii0!nc_n_webp_mw_1"
+	u2 := "https://sns-webpic-qc.xhscdn.com/202612132248/35760cc06d95342c0bc6e546ae2eb15f/spectrum/1040g34o327gs8q1l6a105ngvoma0988bdp1iii0!nd_dft_wlteh_webp_3"
+	if mediaAssetDedupKey(u1) != mediaAssetDedupKey(u2) {
+		t.Fatalf("expected same XHS CDN asset dedup key, got %q vs %q", mediaAssetDedupKey(u1), mediaAssetDedupKey(u2))
+	}
 }

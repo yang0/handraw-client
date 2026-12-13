@@ -95,6 +95,33 @@ function presetForPlatform(plat, mode) {
 }
 
 // Extracts deduplicated headline, body, fullText, and all media URLs for clean card & local reader rendering.
+function mediaAssetDedupKey(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  try {
+    const u = new URL(s);
+    const host = u.hostname.toLowerCase();
+    let path = u.pathname || "";
+    if (host.includes("xhscdn.com")) {
+      // Xiaohongshu signed CDN URLs change timestamp/hash prefix (/202612132248/<32hex>/) and !nd_... style suffix.
+      path = path.replace(/^\/\d{8,14}\/[0-9a-f]{16,64}\//i, "/").replace(/![^/]+$/, "");
+      return `xhscdn:${path}`;
+    }
+    if (host.includes("pbs.twimg.com")) {
+      return `twimg:${path}`;
+    }
+    if (host.includes("hdslb.com")) {
+      return `bili:${path.replace(/@[^/]+$/, "")}`;
+    }
+    if (host.includes("mmbiz.qpic.cn")) {
+      return `wxpic:${path}`;
+    }
+    return `${host}${path}`;
+  } catch {
+    return s;
+  }
+}
+
 function extractPostReadingContent(post) {
   const rawTitle = String(post?.title || "").trim();
   const rawSummary = String(post?.summary || "").trim();
@@ -133,8 +160,10 @@ function extractPostReadingContent(post) {
   const seen = new Set();
   const addU = (u) => {
     const s = String(u || "").trim();
-    if (!s || seen.has(s)) return;
-    seen.add(s);
+    if (!s) return;
+    const key = mediaAssetDedupKey(s);
+    if (seen.has(key)) return;
+    seen.add(key);
     mediaUrls.push(s);
   };
   if (Array.isArray(post?.mediaUrls)) {
@@ -1723,14 +1752,18 @@ export async function renderViral(root, ctx) {
       }
 
       if (mediaUrls.length) {
+        const isVideoCoverOnly = post.contentType === "video" && mediaUrls.length === 1;
+        if (isVideoCoverOnly) {
+          wrap.append(el("div", { class: "muted", style: { fontSize: "12px" } }, "🎬 视频封面（点击右上角「原帖 ↗」播放完整视频）"));
+        }
         wrap.append(
           el("div", { class: "vr-reader-gallery" + (mediaUrls.length === 1 ? " is-single" : "") },
             ...mediaUrls.map((u, idx) =>
               el("img", {
                 src: viralCoverImg(u),
-                alt: `配图 ${idx + 1}`,
+                alt: isVideoCoverOnly ? "视频封面" : `配图 ${idx + 1}`,
                 title: "点击查看大图",
-                onClick: () => showModal(`配图 ${idx + 1} / ${mediaUrls.length}`, el("img", {
+                onClick: () => showModal(isVideoCoverOnly ? "视频封面" : `配图 ${idx + 1} / ${mediaUrls.length}`, el("img", {
                   src: viralCoverImg(u),
                   style: { maxWidth: "100%", maxHeight: "78vh", objectFit: "contain", borderRadius: "8px" },
                 }), [

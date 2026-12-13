@@ -512,16 +512,20 @@ func (s *RadarService) ReportDeepFetchWorkerResult(rep DeepFetchWorkerReport) (*
 		post.CoverURL = cov
 	}
 
-	// Merge all gallery media URLs (up to 24 high-res images).
+	// Merge all gallery media URLs (up to 24 high-res images), deduplicating CDN signed/resize variants.
 	if len(rep.MediaURLs) > 0 {
 		seenImg := map[string]bool{}
 		mergedMedia := make([]string, 0, len(rep.MediaURLs)+len(post.MediaURLs))
 		addImg := func(raw string) {
 			u := normalizeHTTPURL(raw)
-			if u == "" || seenImg[u] || len(mergedMedia) >= 24 {
+			if u == "" || len(mergedMedia) >= 24 {
 				return
 			}
-			seenImg[u] = true
+			key := mediaAssetDedupKey(u)
+			if seenImg[key] {
+				return
+			}
+			seenImg[key] = true
 			mergedMedia = append(mergedMedia, u)
 		}
 		for _, u := range rep.MediaURLs {
@@ -532,7 +536,8 @@ func (s *RadarService) ReportDeepFetchWorkerResult(rep DeepFetchWorkerReport) (*
 		}
 		if len(mergedMedia) > 0 {
 			post.MediaURLs = mergedMedia
-			if post.CoverURL == "" {
+			// Keep CoverURL aligned with fresh deep-fetched lead image if empty or same CDN asset.
+			if post.CoverURL == "" || mediaAssetDedupKey(post.CoverURL) == mediaAssetDedupKey(mergedMedia[0]) {
 				post.CoverURL = mergedMedia[0]
 			}
 			if post.Metrics.ImageCount < len(mergedMedia) {
@@ -709,7 +714,37 @@ var (
 	dfBodyRe        = regexp.MustCompile(`(?is)<body[^>]*>(.*?)</body>`)
 	dfMultiNLRe     = regexp.MustCompile(`\n{3,}`)
 	dfYTWatchIDRe   = regexp.MustCompile(`(?:[?&]v=|youtu\.be/|/shorts/)([A-Za-z0-9_-]{11})`)
+	dfXhsSignPrefRe = regexp.MustCompile(`(?i)^/\d{8,14}/[0-9a-f]{16,64}/`)
+	dfBangStyleRe   = regexp.MustCompile(`![^/]+$`)
+	dfAtStyleRe     = regexp.MustCompile(`@[^/]+$`)
 )
+
+func mediaAssetDedupKey(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Host == "" {
+		return s
+	}
+	host := strings.ToLower(u.Hostname())
+	p := u.Path
+	switch {
+	case strings.Contains(host, "xhscdn.com"):
+		p = dfXhsSignPrefRe.ReplaceAllString(p, "/")
+		p = dfBangStyleRe.ReplaceAllString(p, "")
+		return "xhscdn:" + p
+	case strings.Contains(host, "pbs.twimg.com"):
+		return "twimg:" + p
+	case strings.Contains(host, "hdslb.com"):
+		return "bili:" + dfAtStyleRe.ReplaceAllString(p, "")
+	case strings.Contains(host, "mmbiz.qpic.cn"):
+		return "wxpic:" + p
+	default:
+		return host + p
+	}
+}
 
 func htmlFragmentToCleanText(frag string) string {
 	s := dfScriptStyleRe.ReplaceAllString(frag, "")
