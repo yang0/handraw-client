@@ -289,7 +289,10 @@ func TestDefaultPresetsSeedingAndOfflineInstall(t *testing.T) {
 	if err != nil || !ok || m.ID != "weibo-hot" {
 		t.Fatalf("InstallBuiltinPreset failed: ok=%v err=%v", ok, err)
 	}
-	if len(BuiltinOfficialCatalog()) != 12 {
-		t.Fatalf("expected 12 real official sources in catalog, got %d", len(BuiltinOfficialCatalog()))
+	if m2, ok2, err2 := reg.InstallBuiltinPreset(dir, "hellogithub-hot"); err2 != nil || !ok2 || m2.ID != "hellogithub-hot" {
+		t.Fatalf("InstallBuiltinPreset(hellogithub-hot) failed: ok=%v err=%v", ok2, err2)
+	}
+	if len(BuiltinOfficialCatalog()) != 21 {
+		t.Fatalf("expected 21 real official sources in catalog, got %d", len(BuiltinOfficialCatalog()))
 	}
 }

@@ -24,7 +24,7 @@ func DefaultOfficialMarket() MarketSource {
 	}
 }
 
-// BuiltinPresetManifests returns 12 live-verified, real, keyless first-party
+// BuiltinPresetManifests returns 21 live-verified, real, keyless first-party
 // preset sources mirrored from yang0/handraw-viral-sources.
 func BuiltinPresetManifests() map[string]SourceManifest {
 	return map[string]SourceManifest{
@@ -220,7 +220,7 @@ func BuiltinPresetManifests() map[string]SourceManifest {
 			Schema:       SchemaSource,
 			ID:           "cn-tech-rss",
 			Name:         "中文科技与商业 RSS",
-			Description:  "聚合 36氪、少数派、IT之家、爱范儿与阮一峰博客，一手中文科技与效率选题",
+			Description:  "聚合量子位、少数派、IT之家、爱范儿与阮一峰博客，一手中文科技与效率选题",
 			Author:       "handraw",
 			License:      "MIT",
 			Homepage:     OfficialMarketRepoURL,
@@ -232,7 +232,7 @@ func BuiltinPresetManifests() map[string]SourceManifest {
 				"direct": true,
 				"limit": 60,
 				"feeds": [
-					{"name": "36氪", "url": "https://36kr.com/feed", "category": "商业创投", "tags": ["36氪"]},
+					{"name": "量子位", "url": "https://www.qbitai.com/feed", "category": "AI 前沿", "tags": ["量子位"]},
 					{"name": "少数派", "url": "https://sspai.com/feed", "category": "效率工具", "tags": ["少数派"]},
 					{"name": "IT之家", "url": "https://www.ithome.com/rss/", "category": "科技快讯", "tags": ["IT之家"]},
 					{"name": "爱范儿", "url": "https://www.ifanr.com/feed", "category": "数码商业", "tags": ["爱范儿"]},
@@ -371,10 +371,262 @@ func BuiltinPresetManifests() map[string]SourceManifest {
 				]
 			}`),
 		},
+		"huxiu-hot": {
+			Schema:       SchemaSource,
+			ID:           "huxiu-hot",
+			Name:         "虎嗅热榜",
+			Description:  "商业、科技与消费深度热文榜，含封面、作者、摘要与收藏评论数（经 uapis 热榜聚合）",
+			Author:       "handraw",
+			License:      "MIT",
+			Homepage:     OfficialMarketRepoURL,
+			Driver:       DriverHTTPJSON,
+			Mode:         ModeFeed,
+			Enabled:      true,
+			CacheMinutes: 20,
+			Config: json.RawMessage(`{
+				"url": "https://uapis.cn/api/v1/misc/hotboard?type=huxiu",
+				"method": "GET",
+				"direct": true,
+				"itemsPath": "list",
+				"defaults": {"platform": "web", "contentType": "article", "category": "商业深度", "tags": ["虎嗅热榜"]},
+				"mapping": {
+					"id": "extra.id",
+					"title": "title",
+					"summary": "extra.summary",
+					"sourceUrl": "url",
+					"coverUrl": "extra.cover",
+					"authorName": "extra.author",
+					"metrics.rank": "index",
+					"metrics.collects": "extra.favorite_num",
+					"metrics.comments": "extra.comment_num"
+				}
+			}`),
+		},
+		"toutiao-hot": {
+			Schema:       SchemaSource,
+			ID:           "toutiao-hot",
+			Name:         "今日头条热榜",
+			Description:  "全网大众实时焦点与社会民生热点榜，含实时热度值（经 uapis 热榜聚合）",
+			Author:       "handraw",
+			License:      "MIT",
+			Homepage:     OfficialMarketRepoURL,
+			Driver:       DriverHTTPJSON,
+			Mode:         ModeFeed,
+			Enabled:      true,
+			CacheMinutes: 15,
+			Config: json.RawMessage(`{
+				"url": "https://uapis.cn/api/v1/misc/hotboard?type=toutiao",
+				"method": "GET",
+				"direct": true,
+				"itemsPath": "list",
+				"defaults": {"platform": "web", "contentType": "topic", "category": "今日头条", "tags": ["今日头条"]},
+				"mapping": {
+					"id": "url",
+					"title": "title",
+					"sourceUrl": "url",
+					"metrics.rank": "index",
+					"metrics.heat": "extra.info.0"
+				}
+			}`),
+		},
+		"thepaper-hot": {
+			Schema:       SchemaSource,
+			ID:           "thepaper-hot",
+			Name:         "澎湃新闻热榜",
+			Description:  "时政、财经与社会深度热点新闻榜（经 uapis 热榜聚合）",
+			Author:       "handraw",
+			License:      "MIT",
+			Homepage:     OfficialMarketRepoURL,
+			Driver:       DriverHTTPJSON,
+			Mode:         ModeFeed,
+			Enabled:      true,
+			CacheMinutes: 20,
+			Config: json.RawMessage(`{
+				"url": "https://uapis.cn/api/v1/misc/hotboard?type=thepaper",
+				"method": "GET",
+				"direct": true,
+				"itemsPath": "list",
+				"defaults": {"platform": "web", "contentType": "article", "category": "深度新闻", "tags": ["澎湃新闻"]},
+				"mapping": {
+					"id": "extra.cont_id",
+					"title": "title",
+					"sourceUrl": "url",
+					"coverUrl": "extra.pic",
+					"metrics.rank": "index"
+				}
+			}`),
+		},
+		"36kr-hot": {
+			Schema:       SchemaSource,
+			ID:           "36kr-hot",
+			Name:         "36氪热门快讯",
+			Description:  "实时创投、商业与 AI 行业热门快讯榜（经 uapis 热榜聚合）",
+			Author:       "handraw",
+			License:      "MIT",
+			Homepage:     OfficialMarketRepoURL,
+			Driver:       DriverHTTPJSON,
+			Mode:         ModeFeed,
+			Enabled:      true,
+			CacheMinutes: 20,
+			Config: json.RawMessage(`{
+				"url": "https://uapis.cn/api/v1/misc/hotboard?type=36kr",
+				"method": "GET",
+				"direct": true,
+				"itemsPath": "list",
+				"defaults": {"platform": "web", "contentType": "article", "category": "商业快讯", "tags": ["36氪"]},
+				"mapping": {
+					"id": "url",
+					"title": "title",
+					"sourceUrl": "url",
+					"metrics.rank": "index"
+				}
+			}`),
+		},
+		"v2ex-hot": {
+			Schema:       SchemaSource,
+			ID:           "v2ex-hot",
+			Name:         "V2EX 热门讨论",
+			Description:  "中文开发者与极客社区实时热议话题榜（经 uapis 热榜聚合）",
+			Author:       "handraw",
+			License:      "MIT",
+			Homepage:     OfficialMarketRepoURL,
+			Driver:       DriverHTTPJSON,
+			Mode:         ModeFeed,
+			Enabled:      true,
+			CacheMinutes: 20,
+			Config: json.RawMessage(`{
+				"url": "https://uapis.cn/api/v1/misc/hotboard?type=v2ex",
+				"method": "GET",
+				"direct": true,
+				"itemsPath": "list",
+				"defaults": {"platform": "web", "contentType": "topic", "category": "开发者社区", "tags": ["V2EX"]},
+				"mapping": {
+					"id": "extra.id",
+					"title": "title",
+					"sourceUrl": "url",
+					"authorName": "extra.author",
+					"metrics.rank": "index"
+				}
+			}`),
+		},
+		"hellogithub-hot": {
+			Schema:       SchemaSource,
+			ID:           "hellogithub-hot",
+			Name:         "HelloGitHub 中文开源榜",
+			Description:  "纯中文精选开源项目热榜，自带中文简介与星标热度，免翻译直看宝藏工具（经 uapis 热榜聚合）",
+			Author:       "handraw",
+			License:      "MIT",
+			Homepage:     OfficialMarketRepoURL,
+			Driver:       DriverHTTPJSON,
+			Mode:         ModeFeed,
+			Enabled:      true,
+			CacheMinutes: 30,
+			Config: json.RawMessage(`{
+				"url": "https://uapis.cn/api/v1/misc/hotboard?type=hellogithub",
+				"method": "GET",
+				"direct": true,
+				"itemsPath": "list",
+				"defaults": {"platform": "web", "contentType": "article", "category": "中文开源", "tags": ["HelloGitHub", "开源"]},
+				"mapping": {
+					"id": "extra.full_name",
+					"title": "{{title}}（{{extra.full_name}}）",
+					"summary": "extra.summary",
+					"sourceUrl": "url",
+					"authorName": "extra.author",
+					"metrics.rank": "index",
+					"metrics.heat": "hot_value"
+				}
+			}`),
+		},
+		"weread-hot": {
+			Schema:       SchemaSource,
+			ID:           "weread-hot",
+			Name:         "微信读书飙升榜",
+			Description:  "微信读书热门飙升好书榜，含书封、作者与在读人数，适合书单与知识干货选题（经 uapis 热榜聚合）",
+			Author:       "handraw",
+			License:      "MIT",
+			Homepage:     OfficialMarketRepoURL,
+			Driver:       DriverHTTPJSON,
+			Mode:         ModeFeed,
+			Enabled:      true,
+			CacheMinutes: 30,
+			Config: json.RawMessage(`{
+				"url": "https://uapis.cn/api/v1/misc/hotboard?type=weread",
+				"method": "GET",
+				"direct": true,
+				"itemsPath": "list",
+				"defaults": {"platform": "web", "contentType": "topic", "category": "读书书单", "tags": ["微信读书"]},
+				"mapping": {
+					"id": "title",
+					"title": "title",
+					"summary": "{{hot_value}}",
+					"sourceUrl": "https://weread.qq.com/web/search/books?keyword={{url:title}}",
+					"coverUrl": "extra.cover",
+					"authorName": "extra.author",
+					"metrics.rank": "index",
+					"metrics.views": "extra.reading_count"
+				}
+			}`),
+		},
+		"douban-movie-hot": {
+			Schema:       SchemaSource,
+			ID:           "douban-movie-hot",
+			Name:         "豆瓣电影热榜",
+			Description:  "热门口碑影视与院线新片榜，含电影海报、豆瓣评分与演职员简介（经 uapis 热榜聚合）",
+			Author:       "handraw",
+			License:      "MIT",
+			Homepage:     OfficialMarketRepoURL,
+			Driver:       DriverHTTPJSON,
+			Mode:         ModeFeed,
+			Enabled:      true,
+			CacheMinutes: 30,
+			Config: json.RawMessage(`{
+				"url": "https://uapis.cn/api/v1/misc/hotboard?type=douban-movie",
+				"method": "GET",
+				"direct": true,
+				"itemsPath": "list",
+				"defaults": {"platform": "web", "contentType": "topic", "category": "影视口碑", "tags": ["豆瓣电影"]},
+				"mapping": {
+					"id": "url",
+					"title": "{{title}}（豆瓣 {{hot_value}}）",
+					"summary": "extra.info",
+					"sourceUrl": "url",
+					"coverUrl": "extra.poster",
+					"metrics.rank": "index"
+				}
+			}`),
+		},
+		"hupu-hot": {
+			Schema:       SchemaSource,
+			ID:           "hupu-hot",
+			Name:         "虎扑步行街热榜",
+			Description:  "体育、数码与生活高热度话题讨论榜，含实时热度值（经 uapis 热榜聚合）",
+			Author:       "handraw",
+			License:      "MIT",
+			Homepage:     OfficialMarketRepoURL,
+			Driver:       DriverHTTPJSON,
+			Mode:         ModeFeed,
+			Enabled:      true,
+			CacheMinutes: 20,
+			Config: json.RawMessage(`{
+				"url": "https://uapis.cn/api/v1/misc/hotboard?type=hupu",
+				"method": "GET",
+				"direct": true,
+				"itemsPath": "list",
+				"defaults": {"platform": "web", "contentType": "topic", "category": "社区热议", "tags": ["虎扑"]},
+				"mapping": {
+					"id": "title",
+					"title": "title",
+					"sourceUrl": "url",
+					"metrics.rank": "index",
+					"metrics.heat": "hot_value"
+				}
+			}`),
+		},
 	}
 }
 
-// BuiltinOfficialCatalog returns MarketEntry metadata for all 12 verified real sources
+// BuiltinOfficialCatalog returns MarketEntry metadata for all 21 verified real sources
 // as an instant offline fallback when GitHub Raw is unreachable.
 func BuiltinOfficialCatalog() []MarketEntry {
 	order := []string{
@@ -383,7 +635,16 @@ func BuiltinOfficialCatalog() []MarketEntry {
 		"zhihu-hot",
 		"weibo-hot",
 		"baidu-hot",
+		"toutiao-hot",
 		"juejin-hot",
+		"huxiu-hot",
+		"36kr-hot",
+		"thepaper-hot",
+		"v2ex-hot",
+		"hellogithub-hot",
+		"weread-hot",
+		"douban-movie-hot",
+		"hupu-hot",
 		"cn-tech-rss",
 		"hn-search",
 		"github-trending",
