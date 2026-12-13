@@ -285,11 +285,13 @@ export async function renderViral(root, ctx) {
   }
 
   let liveRefreshTimer = null;
+  let activeDrawerRefresh = null;
   const unsubRadar = onEvent("viral_radar", () => {
     if (!root.isConnected) return;
     clearTimeout(liveRefreshTimer);
     liveRefreshTimer = setTimeout(async () => {
       await loadRadarOverview();
+      activeDrawerRefresh?.();
       if (state.tab === "radar") {
         await resetAndLoadRadarPosts();
       } else {
@@ -1114,6 +1116,7 @@ export async function renderViral(root, ctx) {
     const platBar = el("div", { class: "row", style: { gap: "5px", flexWrap: "wrap" } });
 
     const closeDrawer = () => {
+      activeDrawerRefresh = null;
       window.removeEventListener("keydown", onEsc);
       backdrop.remove();
     };
@@ -1290,6 +1293,11 @@ export async function renderViral(root, ctx) {
 
     paintFilters();
     paintList();
+    activeDrawerRefresh = () => {
+      if (!backdrop.isConnected) { activeDrawerRefresh = null; return; }
+      paintFilters();
+      paintList();
+    };
 
     panel.append(
       el("div", { class: "vr-drawer-head row", style: { justifyContent: "space-between", alignItems: "center" } },

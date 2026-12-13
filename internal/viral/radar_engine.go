@@ -623,6 +623,16 @@ func (s *RadarService) NextWorkerTask(workerVersion string, skipPlatforms ...str
 			break
 		}
 	}
+	// 1.5 Also pick any account persisted in "queued" state (survives client restarts).
+	if chosen == nil {
+		for _, a := range accounts {
+			if a.Engine == RadarEngineExtension && a.Status == RadarStatusQueued && !skip[a.Platform] {
+				copyA := a
+				chosen = &copyA
+				break
+			}
+		}
+	}
 	// 2. Otherwise pick oldest due enabled extension account when auto polling is on
 	//    (respecting platform-level captcha circuit breaker & worker cooldown skips).
 	if chosen == nil && cfg.AutoEnabled && cfg.IntervalMinutes > 0 {
@@ -702,8 +712,8 @@ func (s *RadarService) IngestWorkerReport(rep RadarWorkerReport) (int, error) {
 	cfg := s.GetSettings()
 
 	if rep.Profile != nil {
-		if strings.TrimSpace(rep.Profile.Name) != "" {
-			acc.Name = strings.TrimSpace(rep.Profile.Name)
+		if n := strings.TrimSpace(rep.Profile.Name); n != "" && n != "抖音" && n != "小红书" && !strings.Contains(n, "记录美好生活") {
+			acc.Name = n
 		}
 		if strings.TrimSpace(rep.Profile.Handle) != "" {
 			acc.Handle = strings.TrimSpace(rep.Profile.Handle)
@@ -725,9 +735,47 @@ func (s *RadarService) IngestWorkerReport(rep RadarWorkerReport) (int, error) {
 		}
 	}
 
+	// If a temporary single-video account resolved to a PlatformUserID that is already
+	// tracked by another account, merge into the canonical account and drop the duplicate.
+	if acc.PlatformUserID != "" {
+		for _, other := range s.ListAccounts() {
+			if other.ID != acc.ID && other.Platform == acc.Platform && strings.EqualFold(other.PlatformUserID, acc.PlatformUserID) {
+				oldTempID := acc.ID
+				if acc.Name != "" && !strings.Contains(acc.Name, "解析中") && (other.Name == "" || strings.Contains(other.Name, "解析中")) {
+					other.Name = acc.Name
+				}
+				if acc.AvatarURL != "" && other.AvatarURL == "" {
+					other.AvatarURL = acc.AvatarURL
+				}
+				if acc.Followers > other.Followers {
+					other.Followers = acc.Followers
+				}
+				if acc.ProfileURL != "" {
+					other.ProfileURL = acc.ProfileURL
+				}
+				acc = &other
+				_ = s.db.DeleteDocHard(docKindRadarAccount, oldTempID)
+				break
+			}
+		}
+	}
+
 	status := strings.ToLower(strings.TrimSpace(rep.Status))
 	if status == "" {
 		status = RadarStatusOK
+	}
+	if status == RadarStatusOK && strings.Contains(acc.Name, "解析中") {
+		if acc.PlatformUserID != "" {
+			prefix := "对标号 "
+			if acc.Platform == PlatformDouyin {
+				prefix = "抖音号 "
+			} else if acc.Platform == PlatformXiaohongshu {
+				prefix = "小红书号 "
+			}
+			acc.Name = prefix + shortTail(acc.PlatformUserID, 8)
+		} else {
+			acc.Name = strings.ReplaceAll(acc.Name, "（解析中…", "（")
+		}
 	}
 	acc.LastCheckedAt = nowStr
 	acc.NextCheckAt = computeNextCheck(acc, cfg, now)

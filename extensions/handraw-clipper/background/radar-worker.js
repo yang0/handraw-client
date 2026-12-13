@@ -83,11 +83,21 @@ function extractDouyinProfileInPage(maxItems) {
     }
   }
 
-  // Creator header metadata
-  const nameEl = document.querySelector("h1") || document.querySelector('[data-e2e="user-info"] span');
-  let name = (nameEl?.textContent || "").trim();
-  if (!name) {
-    name = (document.title || "").replace(/的主页.*|-\s*抖音.*$/g, "").trim();
+  // Creator header metadata (skip generic site titles)
+  const isBadName = (s) => !s || /^(抖音|登录|立即登录|抖音-记录美好生活|记录美好生活)$/.test(s);
+  let name = "";
+  for (const sel of ['[data-e2e="user-info"] h1', 'h1', '[data-e2e="user-info"] span']) {
+    const txt = (document.querySelector(sel)?.textContent || "").trim();
+    if (!isBadName(txt)) { name = txt; break; }
+  }
+  if (isBadName(name)) {
+    const t = (document.title || "").replace(/的主页.*|-\s*抖音.*$/g, "").trim();
+    if (!isBadName(t)) name = t;
+  }
+  if (isBadName(name)) {
+    const metaDesc = document.querySelector('meta[name="description"]')?.content || "";
+    const mm = metaDesc.match(/^([^，,。！？\s]{1,32})的主页/);
+    if (mm && !isBadName(mm[1])) name = mm[1];
   }
   let avatarUrl = "";
   const avatarImg = document.querySelector('[data-e2e="user-avatar"] img, header img[src*="aweme-avatar"], img[src*="douyinpic.com"][src*="avatar"]');
@@ -282,7 +292,10 @@ function extractAuthorProfileUrlInPage(platform) {
       || Array.from(document.querySelectorAll('a[href*="/user/"]')).find((el) => /\/user\/[A-Za-z0-9_-]{12,}/.test(el.href || ""));
     if (a?.href) {
       const m = a.href.match(/\/user\/([A-Za-z0-9_-]{10,128})/);
-      if (m) return { profileUrl: `https://www.douyin.com/user/${m[1]}`, platformUserId: m[1] };
+      if (m) {
+        const hintName = (a.textContent || "").replace(/^@/, "").trim();
+        return { profileUrl: `https://www.douyin.com/user/${m[1]}`, platformUserId: m[1], name: hintName };
+      }
     }
     const html = document.documentElement?.innerHTML || "";
     const m = html.match(/\/user\/(MS4wLjAB[A-Za-z0-9_-]{10,120})/);
@@ -367,6 +380,7 @@ async function runSingleRadarTask(cfg, task) {
     if (resolvedProfile) {
       out.profile = {
         ...(out.profile || {}),
+        name: out.profile?.name || resolvedProfile.name || "",
         profileUrl: resolvedProfile.profileUrl,
         platformUserId: resolvedProfile.platformUserId || out.profile?.platformUserId || "",
       };
@@ -462,6 +476,9 @@ export async function pollRadarOnce(loadConfig, { force = false } = {}) {
       nextXhsAllowedAt = finNow + XHS_MIN_COOLDOWN_MS + Math.floor(Math.random() * (XHS_MAX_COOLDOWN_MS - XHS_MIN_COOLDOWN_MS));
     } else {
       lastDouyinAt = finNow;
+      if ((extracted.status || "ok") === "ok") {
+        setTimeout(() => void pollRadarOnce(loadConfig, { force: false }), DOUYIN_COOLDOWN_MS + 1500);
+      }
     }
     return { ok: true, ran: task.accountId, status: extracted.status || "ok", count: (extracted.posts || []).length };
   } finally {
