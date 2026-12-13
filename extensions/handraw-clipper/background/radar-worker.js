@@ -99,9 +99,33 @@ function extractDouyinProfileInPage(maxItems) {
     const mm = metaDesc.match(/^([^，,。！？\s]{1,32})的主页/);
     if (mm && !isBadName(mm[1])) name = mm[1];
   }
+  // Creator profile avatar: strictly exclude logged-in user's top navbar (<header>/<nav>)
+  // and small (<64px) avatars; locate the large profile avatar near <h1> / user-detail.
   let avatarUrl = "";
-  const avatarImg = document.querySelector('[data-e2e="user-avatar"] img, header img[src*="aweme-avatar"], img[src*="douyinpic.com"][src*="avatar"]');
-  if (avatarImg?.src) avatarUrl = avatarImg.src;
+  const isNavAvatar = (img) => Boolean(img.closest('header, nav, [data-e2e="douyin-header"], [id*="header"], [class*="header-right"]'));
+  const isLargeSquareAvatar = (img) => {
+    if (!img || !img.src || isNavAvatar(img)) return false;
+    const r = img.getBoundingClientRect();
+    const w = r.width || img.naturalWidth || 0;
+    const h = r.height || img.naturalHeight || 0;
+    if (w < 64 || h < 64) return false;
+    const ratio = w / h;
+    return ratio >= 0.75 && ratio <= 1.35;
+  };
+  const h1Node = document.querySelector('[data-e2e="user-info"] h1') || document.querySelector("h1");
+  let scope = h1Node?.parentElement;
+  for (let depth = 0; depth < 5 && scope && !avatarUrl; depth++, scope = scope.parentElement) {
+    if (scope === document.body || scope.tagName === "HEADER") break;
+    const imgs = Array.from(scope.querySelectorAll("img")).filter(isLargeSquareAvatar);
+    const best = imgs.find((im) => /avatar|aweme-avatar|face/i.test(im.src)) || imgs[0];
+    if (best?.src) avatarUrl = best.src;
+  }
+  if (!avatarUrl) {
+    const cands = Array.from(document.querySelectorAll('img[src*="aweme-avatar"], img[src*="douyinpic.com"][src*="avatar"]'))
+      .filter(isLargeSquareAvatar)
+      .sort((a, b) => (b.getBoundingClientRect().width || 0) - (a.getBoundingClientRect().width || 0));
+    if (cands[0]?.src) avatarUrl = cands[0].src;
+  }
 
   let followers = 0;
   const fanEl = document.querySelector('[data-e2e="user-info-fans"] [data-e2e="user-info-fans-value"], [data-e2e="user-info-fans"]');
@@ -242,7 +266,9 @@ function extractXiaohongshuProfileInPage(maxItems) {
     name = (document.querySelector(".user-name")?.textContent || document.title.replace(/\s*-\s*小红书.*$/, "")).trim();
   }
   if (!avatarUrl) {
-    avatarUrl = document.querySelector(".avatar-wrapper img, .user-image img")?.src || "";
+    const xhsAva = Array.from(document.querySelectorAll("#userPageContainer .avatar-wrapper img, .user-info .avatar-wrapper img, .user-info .user-image img"))
+      .find((im) => im.src && !im.closest("header, nav, .side-bar") && (im.getBoundingClientRect().width || im.naturalWidth || 0) >= 64);
+    if (xhsAva?.src) avatarUrl = xhsAva.src;
   }
   if (!posts.length) {
     const cards = Array.from(document.querySelectorAll("section.note-item"));
