@@ -8,19 +8,19 @@ const (
 	RadarEngineExtension = "extension"
 )
 
-// Fetch modes for benchmark radar vs on-demand full backfill (#518).
+// Fetch modes for benchmark radar vs on-demand single-post deep fetch (#518).
 const (
 	FetchModeIncremental = "incremental"
 	FetchModeFull        = "full"
 )
 
-// Backfill job lifecycle states (strictly isolated from radar scheduling).
+// DeepFetch job lifecycle states (strictly isolated from radar scheduling).
 const (
-	BackfillStatusQueued   = "queued"
-	BackfillStatusRunning  = "running"
-	BackfillStatusDone     = "done"
-	BackfillStatusError    = "error"
-	BackfillStatusCanceled = "canceled"
+	DeepFetchStatusQueued   = "queued"
+	DeepFetchStatusRunning  = "running"
+	DeepFetchStatusDone     = "done"
+	DeepFetchStatusError    = "error"
+	DeepFetchStatusCanceled = "canceled"
 )
 
 // RadarAccountStatus represents the latest check state of a tracked benchmark creator.
@@ -97,38 +97,47 @@ type RadarAccount struct {
 	PostCount          int    `json:"postCount,omitempty"`
 	UnreadCount        int    `json:"unreadCount,omitempty"`
 	BaselineEngagement int64  `json:"baselineEngagement,omitempty"` // median engagement across recent posts
-	FullBackfillAt     string `json:"fullBackfillAt,omitempty"`     // last completed on-demand full backfill time
-	BackfillCap        int    `json:"backfillCap,omitempty"`        // expanded retention cap after full backfill
 	CreatedAt          string `json:"createdAt"`
 	UpdatedAt          string `json:"updatedAt"`
 }
 
+// RadarComment stores a top/hot comment captured during single-post deep full-content fetch (#518).
+type RadarComment struct {
+	Author  string `json:"author,omitempty"`
+	Content string `json:"content"`
+	Likes   int64  `json:"likes,omitempty"`
+	Time    string `json:"time,omitempty"`
+}
+
 // RadarPost is one newly discovered piece of content from a tracked benchmark creator.
 type RadarPost struct {
-	ID              string   `json:"id"`           // deterministic canonical id (e.g. dy:74..., xhs:67..., bili:BV..., yt:dQw...)
-	CanonicalKey    string   `json:"canonicalKey"` // matches ViralItem.CanonicalKey for dedup when saving to vault
-	AccountID       string   `json:"accountId"`
-	Platform        string   `json:"platform"`
-	AuthorName      string   `json:"authorName"`
-	AuthorHandle    string   `json:"authorHandle,omitempty"`
-	AuthorAvatar    string   `json:"authorAvatar,omitempty"`
-	Group           string   `json:"group,omitempty"`
-	ContentType     string   `json:"contentType"` // video | note | article | gallery
-	Title           string   `json:"title"`
-	Summary         string   `json:"summary,omitempty"`
-	FullText        string   `json:"fullText,omitempty"`  // complete untruncated post/article body for local reading
-	SourceURL       string   `json:"sourceUrl"`
-	CoverURL        string   `json:"coverUrl,omitempty"`
-	MediaURLs       []string `json:"mediaUrls,omitempty"` // all attached images (e.g. X multi-image posts)
-	CoverWidth      int      `json:"coverWidth,omitempty"`
-	CoverHeight     int      `json:"coverHeight,omitempty"`
-	PublishedAt     string   `json:"publishedAt,omitempty"`
-	FetchedAt       string   `json:"fetchedAt"`
-	Metrics         Metrics  `json:"metrics"`
-	EngagementScore int64    `json:"engagementScore,omitempty"`
-	OutlierRatio    float64  `json:"outlierRatio,omitempty"` // >= 2.0 highlights breakout hits vs creator's median
-	IsRead          bool     `json:"isRead"`
-	SavedViralID    string   `json:"savedViralId,omitempty"`
+	ID              string         `json:"id"`           // deterministic canonical id (e.g. dy:74..., xhs:67..., bili:BV..., yt:dQw...)
+	CanonicalKey    string         `json:"canonicalKey"` // matches ViralItem.CanonicalKey for dedup when saving to vault
+	AccountID       string         `json:"accountId"`
+	Platform        string         `json:"platform"`
+	AuthorName      string         `json:"authorName"`
+	AuthorHandle    string         `json:"authorHandle,omitempty"`
+	AuthorAvatar    string         `json:"authorAvatar,omitempty"`
+	Group           string         `json:"group,omitempty"`
+	ContentType     string         `json:"contentType"` // video | note | article | gallery
+	Title           string         `json:"title"`
+	Summary         string         `json:"summary,omitempty"`
+	FullText        string         `json:"fullText,omitempty"`  // complete untruncated post/article body for local reading
+	SourceURL       string         `json:"sourceUrl"`
+	CoverURL        string         `json:"coverUrl,omitempty"`
+	MediaURLs       []string       `json:"mediaUrls,omitempty"` // all attached images (e.g. XHS/X/WeChat full gallery)
+	Tags            []string       `json:"tags,omitempty"`      // hashtags / topics captured by deep fetch
+	TopComments     []RadarComment `json:"topComments,omitempty"`
+	CoverWidth      int            `json:"coverWidth,omitempty"`
+	CoverHeight     int            `json:"coverHeight,omitempty"`
+	PublishedAt     string         `json:"publishedAt,omitempty"`
+	FetchedAt       string         `json:"fetchedAt"`
+	FullFetchedAt   string         `json:"fullFetchedAt,omitempty"` // set when single-post deep fetch completed
+	Metrics         Metrics        `json:"metrics"`
+	EngagementScore int64          `json:"engagementScore,omitempty"`
+	OutlierRatio    float64        `json:"outlierRatio,omitempty"` // >= 2.0 highlights breakout hits vs creator's median
+	IsRead          bool           `json:"isRead"`
+	SavedViralID    string         `json:"savedViralId,omitempty"`
 }
 
 // RadarPlatformPolicy defines per-platform polling cadence and anti-risk guardrails.
@@ -536,59 +545,50 @@ type RadarWorkerReport struct {
 	Posts           []RadarWorkerPost   `json:"posts,omitempty"`
 }
 
-// BackfillJob tracks one on-demand full historical archive job on its own isolated lane (#518).
-type BackfillJob struct {
-	ID           string `json:"id"`
-	AccountID    string `json:"accountId"`
-	AccountName  string `json:"accountName"`
-	Platform     string `json:"platform"`
-	Engine       string `json:"engine"` // direct | extension
-	Status       string `json:"status"` // queued | running | done | error | canceled
-	TargetItems  int    `json:"targetItems"`
-	FetchedCount int    `json:"fetchedCount"`
-	AddedCount   int    `json:"addedCount"`
-	Message      string `json:"message,omitempty"`
-	Error        string `json:"error,omitempty"`
-	StartedAt    string `json:"startedAt,omitempty"`
-	FinishedAt   string `json:"finishedAt,omitempty"`
-	CreatedAt    string `json:"createdAt"`
-	UpdatedAt    string `json:"updatedAt"`
+// DeepFetchJob tracks one on-demand single-post full-content fetch job on its own isolated lane (#518).
+type DeepFetchJob struct {
+	ID         string `json:"id"`
+	PostID     string `json:"postId"`
+	AccountID  string `json:"accountId"`
+	Platform   string `json:"platform"`
+	Engine     string `json:"engine"` // direct | extension
+	Title      string `json:"title"`
+	SourceURL  string `json:"sourceUrl"`
+	Status     string `json:"status"` // queued | running | done | error | canceled
+	Message    string `json:"message,omitempty"`
+	Error      string `json:"error,omitempty"`
+	StartedAt  string `json:"startedAt,omitempty"`
+	FinishedAt string `json:"finishedAt,omitempty"`
+	CreatedAt  string `json:"createdAt"`
+	UpdatedAt  string `json:"updatedAt"`
 }
 
-// BackfillWorkerTask is leased strictly on the isolated full-backfill lane (never blocks radar).
-type BackfillWorkerTask struct {
-	JobID          string   `json:"jobId"`
-	AccountID      string   `json:"accountId"`
-	Platform       string   `json:"platform"`
-	ProfileURL     string   `json:"profileUrl"`
-	PlatformUserID string   `json:"platformUserId,omitempty"`
-	Name           string   `json:"name,omitempty"`
-	TargetItems    int      `json:"targetItems"`
-	KnownItemIDs   []string `json:"knownItemIds,omitempty"`
-	KnownURLs      []string `json:"knownUrls,omitempty"`
+// DeepFetchWorkerTask is leased strictly on the isolated single-post deep-fetch lane (never blocks radar).
+type DeepFetchWorkerTask struct {
+	JobID     string `json:"jobId"`
+	PostID    string `json:"postId"`
+	Platform  string `json:"platform"`
+	SourceURL string `json:"sourceUrl"`
+	Title     string `json:"title,omitempty"`
 }
 
-// BackfillWorkerProgress streams incremental batch updates during a long full-backfill run.
-type BackfillWorkerProgress struct {
-	JobID         string              `json:"jobId"`
-	FetchedCount  int                 `json:"fetchedCount"`
-	Message       string              `json:"message,omitempty"`
-	WorkerVersion string              `json:"workerVersion,omitempty"`
-	Profile       *RadarWorkerProfile `json:"profile,omitempty"`
-	Posts         []RadarWorkerPost   `json:"posts,omitempty"`
-}
-
-// BackfillWorkerReport finalizes an extension full-backfill job.
-type BackfillWorkerReport struct {
-	JobID         string              `json:"jobId"`
-	AccountID     string              `json:"accountId"`
-	Status        string              `json:"status"` // ok | needs_login | error | canceled
-	Error         string              `json:"error,omitempty"`
-	Message       string              `json:"message,omitempty"`
-	FetchedCount  int                 `json:"fetchedCount,omitempty"`
-	WorkerVersion string              `json:"workerVersion,omitempty"`
-	Profile       *RadarWorkerProfile `json:"profile,omitempty"`
-	Posts         []RadarWorkerPost   `json:"posts,omitempty"`
+// DeepFetchWorkerReport delivers complete content of one post back from Chrome or Go direct deep-fetch.
+type DeepFetchWorkerReport struct {
+	JobID         string         `json:"jobId"`
+	PostID        string         `json:"postId"`
+	Status        string         `json:"status"` // ok | needs_login | error | canceled
+	Error         string         `json:"error,omitempty"`
+	Message       string         `json:"message,omitempty"`
+	WorkerVersion string         `json:"workerVersion,omitempty"`
+	Title         string         `json:"title,omitempty"`
+	Summary       string         `json:"summary,omitempty"`
+	FullText      string         `json:"fullText,omitempty"`
+	CoverURL      string         `json:"coverUrl,omitempty"`
+	MediaURLs     []string       `json:"mediaUrls,omitempty"`
+	Tags          []string       `json:"tags,omitempty"`
+	PublishedAt   string         `json:"publishedAt,omitempty"`
+	Metrics       *Metrics       `json:"metrics,omitempty"`
+	TopComments   []RadarComment `json:"topComments,omitempty"`
 }
 
 // RadarPruneReport summarizes a history & cache cleanup pass.

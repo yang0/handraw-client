@@ -1,0 +1,936 @@
+package viral
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"html"
+	"io"
+	"net/http"
+	"net/url"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/yang0/handraw-client/internal/store"
+)
+
+const deepFetchLeaseTTL = 3 * time.Minute
+
+// DeepFetchEngineForPlatform decides whether single-post full-content deep fetch
+// runs directly in Go or on the Chrome extension's isolated deep-fetch worker (#518).
+func DeepFetchEngineForPlatform(platform string) string {
+	switch NormalizePlatform(platform) {
+	case PlatformWechatArticle, PlatformBilibili, PlatformYouTube, PlatformRSS, PlatformWeb:
+		return RadarEngineDirect
+	default:
+		// Xiaohongshu, Douyin, X, WeChat Channels need logged-in browser context for full text/images/comments.
+		return RadarEngineExtension
+	}
+}
+
+func (s *RadarService) saveDeepFetchJob(job *DeepFetchJob) error {
+	if s.db == nil || job == nil {
+		return nil
+	}
+	job.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	raw, err := json.Marshal(job)
+	if err != nil {
+		return err
+	}
+	return s.db.PutDoc(&store.Doc{
+		Kind:      docKindRadarDeepFetchJob,
+		ID:        job.ID,
+		Name:      job.Title,
+		Data:      raw,
+		CreatedAt: firstNonEmptyStr(job.CreatedAt, job.UpdatedAt),
+		UpdatedAt: job.UpdatedAt,
+	})
+}
+
+// GetDeepFetchJob loads one DeepFetchJob by ID.
+func (s *RadarService) GetDeepFetchJob(id string) (*DeepFetchJob, error) {
+	if s.db == nil {
+		return nil, fmt.Errorf("数据库未初始化")
+	}
+	doc, err := s.db.GetDoc(docKindRadarDeepFetchJob, strings.TrimSpace(id))
+	if err != nil {
+		return nil, fmt.Errorf("未找到全量深抓任务")
+	}
+	var job DeepFetchJob
+	if err := json.Unmarshal(doc.Data, &job); err != nil {
+		return nil, err
+	}
+	return &job, nil
+}
+
+// ListDeepFetchJobs returns recent single-post deep-fetch jobs sorted newest-first (capped to 30).
+func (s *RadarService) ListDeepFetchJobs() []DeepFetchJob {
+	if s.db == nil {
+		return []DeepFetchJob{}
+	}
+	docs, err := s.db.ListDocs(docKindRadarDeepFetchJob, false)
+	if err != nil {
+		return []DeepFetchJob{}
+	}
+	out := make([]DeepFetchJob, 0, len(docs))
+	for _, d := range docs {
+		var j DeepFetchJob
+		if json.Unmarshal(d.Data, &j) == nil && j.ID != "" {
+			out = append(out, j)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].CreatedAt > out[j].CreatedAt
+	})
+	if len(out) > 30 {
+		for _, old := range out[30:] {
+			if old.Status != DeepFetchStatusQueued && old.Status != DeepFetchStatusRunning {
+				_ = s.db.DeleteDocHard(docKindRadarDeepFetchJob, old.ID)
+			}
+		}
+		out = out[:30]
+	}
+	return out
+}
+
+// StartDeepFetch enqueues an on-demand single-post full-content fetch job on the isolated lane.
+// Completely independent from radar scheduling, queues, and leases (#518).
+func (s *RadarService) StartDeepFetch(postID string, force bool) (*DeepFetchJob, *RadarPost, error) {
+	post, err := s.GetPost(strings.TrimSpace(postID))
+	if err != nil {
+		return nil, nil, err
+	}
+	if strings.TrimSpace(post.SourceURL) == "" {
+		return nil, nil, fmt.Errorf("该条动态缺少原文链接，无法深抓")
+	}
+
+	// Already deep-fetched and user did not ask to force-refresh -> avoid redundant scraping.
+	if !force && post.FullFetchedAt != "" && (strings.TrimSpace(post.FullText) != "" || len(post.MediaURLs) > 1 || len(post.TopComments) > 0) {
+		nowStr := time.Now().UTC().Format(time.RFC3339)
+		return &DeepFetchJob{
+			ID:         "df_cached_" + post.ID,
+			PostID:     post.ID,
+			AccountID:  post.AccountID,
+			Platform:   post.Platform,
+			Engine:     DeepFetchEngineForPlatform(post.Platform),
+			Title:      post.Title,
+			SourceURL:  post.SourceURL,
+			Status:     DeepFetchStatusDone,
+			Message:    "该条爆款已完成全量深抓，直接展示本地缓存（不重复抓取）",
+			FinishedAt: post.FullFetchedAt,
+			CreatedAt:  nowStr,
+			UpdatedAt:  nowStr,
+		}, post, nil
+	}
+
+	// Return existing active job idempotently if already queued/running.
+	for _, existing := range s.ListDeepFetchJobs() {
+		if existing.PostID == post.ID && (existing.Status == DeepFetchStatusQueued || existing.Status == DeepFetchStatusRunning) {
+			copyJob := existing
+			return &copyJob, post, nil
+		}
+	}
+
+	engine := DeepFetchEngineForPlatform(post.Platform)
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+	job := &DeepFetchJob{
+		ID:        "df_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12],
+		PostID:    post.ID,
+		AccountID: post.AccountID,
+		Platform:  post.Platform,
+		Engine:    engine,
+		Title:     firstNonEmptyStr(post.Title, "未命名爆款"),
+		SourceURL: post.SourceURL,
+		Status:    DeepFetchStatusQueued,
+		Message:   "已加入独立全量深抓线（不影响日常增量雷达速度）",
+		CreatedAt: nowStr,
+		UpdatedAt: nowStr,
+	}
+	if err := s.saveDeepFetchJob(job); err != nil {
+		return nil, nil, err
+	}
+
+	if engine == RadarEngineDirect {
+		go s.runDirectDeepFetchJob(job.ID)
+	} else {
+		s.deepFetchMu.Lock()
+		s.deepFetchQueue = append(s.deepFetchQueue, job.ID)
+		s.deepFetchMu.Unlock()
+	}
+
+	s.emit("viral_deepfetch", map[string]any{
+		"action": "started",
+		"job":    job,
+	})
+	return job, post, nil
+}
+
+// CancelDeepFetchJob cancels a queued or running single-post deep-fetch job.
+func (s *RadarService) CancelDeepFetchJob(jobID string) (*DeepFetchJob, error) {
+	job, err := s.GetDeepFetchJob(jobID)
+	if err != nil {
+		return nil, err
+	}
+	if job.Status == DeepFetchStatusDone || job.Status == DeepFetchStatusError || job.Status == DeepFetchStatusCanceled {
+		return job, nil
+	}
+
+	s.deepFetchMu.Lock()
+	if cancel, ok := s.deepFetchCancels[job.ID]; ok {
+		cancel()
+		delete(s.deepFetchCancels, job.ID)
+	}
+	delete(s.deepFetchLeases, job.ID)
+	nextQ := s.deepFetchQueue[:0]
+	for _, qid := range s.deepFetchQueue {
+		if qid != job.ID {
+			nextQ = append(nextQ, qid)
+		}
+	}
+	s.deepFetchQueue = nextQ
+	s.deepFetchMu.Unlock()
+
+	job.Status = DeepFetchStatusCanceled
+	job.Message = "已取消单条全量深抓"
+	job.FinishedAt = time.Now().UTC().Format(time.RFC3339)
+	_ = s.saveDeepFetchJob(job)
+
+	s.emit("viral_deepfetch", map[string]any{
+		"action": "canceled",
+		"job":    job,
+	})
+	return job, nil
+}
+
+// NextDeepFetchWorkerTask leases at most ONE single-post deep-fetch job strictly on the isolated lane.
+// Never inspects, touches, or blocks the radar lane's leases/queues (#518).
+func (s *RadarService) NextDeepFetchWorkerTask(workerVersion string, skipPlatforms ...string) *DeepFetchWorkerTask {
+	skip := map[string]bool{}
+	for _, sp := range skipPlatforms {
+		for _, tok := range strings.Split(sp, ",") {
+			if t := strings.TrimSpace(tok); t != "" {
+				skip[NormalizePlatform(t)] = true
+			}
+		}
+	}
+	now := time.Now().UTC()
+
+	s.deepFetchMu.Lock()
+	s.deepFetchWorkerLastSeen = now
+	for id, exp := range s.deepFetchLeases {
+		if now.After(exp) {
+			delete(s.deepFetchLeases, id)
+		}
+	}
+	if len(s.deepFetchLeases) > 0 {
+		s.deepFetchMu.Unlock()
+		return nil
+	}
+	qCopy := append([]string(nil), s.deepFetchQueue...)
+	s.deepFetchMu.Unlock()
+
+	jobs := s.ListDeepFetchJobs()
+	byID := map[string]DeepFetchJob{}
+	for _, j := range jobs {
+		byID[j.ID] = j
+	}
+
+	var chosen *DeepFetchJob
+	for _, jid := range qCopy {
+		if j, ok := byID[jid]; ok && j.Engine == RadarEngineExtension && j.Status == DeepFetchStatusQueued && !skip[j.Platform] {
+			copyJ := j
+			chosen = &copyJ
+			break
+		}
+	}
+	if chosen == nil {
+		for i := len(jobs) - 1; i >= 0; i-- {
+			j := jobs[i]
+			if j.Engine == RadarEngineExtension && j.Status == DeepFetchStatusQueued && !skip[j.Platform] {
+				copyJ := j
+				chosen = &copyJ
+				break
+			}
+		}
+	}
+	if chosen == nil {
+		return nil
+	}
+
+	s.deepFetchMu.Lock()
+	if len(s.deepFetchLeases) > 0 {
+		s.deepFetchMu.Unlock()
+		return nil
+	}
+	s.deepFetchLeases[chosen.ID] = now.Add(deepFetchLeaseTTL)
+	nextQ := s.deepFetchQueue[:0]
+	for _, qid := range s.deepFetchQueue {
+		if qid != chosen.ID {
+			nextQ = append(nextQ, qid)
+		}
+	}
+	s.deepFetchQueue = nextQ
+	s.deepFetchMu.Unlock()
+
+	chosen.Status = DeepFetchStatusRunning
+	chosen.StartedAt = now.Format(time.RFC3339)
+	chosen.Message = "Chrome 独立深抓线正在读取完整正文、全图与热评…"
+	_ = s.saveDeepFetchJob(chosen)
+
+	s.emit("viral_deepfetch", map[string]any{
+		"action": "running",
+		"job":    chosen,
+	})
+
+	return &DeepFetchWorkerTask{
+		JobID:     chosen.ID,
+		PostID:    chosen.PostID,
+		Platform:  chosen.Platform,
+		SourceURL: chosen.SourceURL,
+		Title:     chosen.Title,
+	}
+}
+
+// ReportDeepFetchWorkerResult persists the single post's full body, gallery images, tags,
+// and hot comments, completely isolated from radar account scheduling/cooldowns (#518).
+func (s *RadarService) ReportDeepFetchWorkerResult(rep DeepFetchWorkerReport) (*RadarPost, error) {
+	s.deepFetchMu.Lock()
+	delete(s.deepFetchLeases, rep.JobID)
+	s.deepFetchWorkerLastSeen = time.Now().UTC()
+	s.deepFetchMu.Unlock()
+
+	job, err := s.GetDeepFetchJob(rep.JobID)
+	if err != nil {
+		return nil, err
+	}
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+
+	if job.Status == DeepFetchStatusCanceled || strings.EqualFold(rep.Status, DeepFetchStatusCanceled) {
+		job.Status = DeepFetchStatusCanceled
+		job.FinishedAt = nowStr
+		_ = s.saveDeepFetchJob(job)
+		s.emit("viral_deepfetch", map[string]any{"action": "canceled", "job": job})
+		return nil, nil
+	}
+
+	status := strings.ToLower(strings.TrimSpace(rep.Status))
+	if status == "" {
+		status = RadarStatusOK
+	}
+	if status == RadarStatusNeedsLogin || status == RadarStatusError {
+		job.Status = DeepFetchStatusError
+		job.Error = trimRuneLen(strings.TrimSpace(rep.Error), 240)
+		job.Message = firstNonEmptyStr(strings.TrimSpace(rep.Message), job.Error, "单条全量深抓失败")
+		job.FinishedAt = nowStr
+		_ = s.saveDeepFetchJob(job)
+		s.emit("viral_deepfetch", map[string]any{"action": "error", "job": job})
+		return nil, nil
+	}
+
+	post, err := s.GetPost(job.PostID)
+	if err != nil {
+		job.Status = DeepFetchStatusError
+		job.Error = "对应动态已不存在"
+		job.FinishedAt = nowStr
+		_ = s.saveDeepFetchJob(job)
+		return nil, err
+	}
+
+	if t := strings.TrimSpace(rep.Title); t != "" && (post.Title == "" || strings.HasPrefix(post.Title, "未命名") || strings.Contains(post.Title, "作品 ")) {
+		post.Title = trimRuneLen(t, 180)
+	}
+	if ft := strings.TrimSpace(rep.FullText); ft != "" {
+		post.FullText = trimRuneLen(ft, 32000)
+		if post.Summary == "" {
+			post.Summary = trimRuneLen(ft, 360)
+		}
+	}
+	if sum := strings.TrimSpace(rep.Summary); sum != "" && post.Summary == "" {
+		post.Summary = trimRuneLen(sum, 360)
+	}
+	if pub := strings.TrimSpace(rep.PublishedAt); pub != "" && post.PublishedAt == "" {
+		post.PublishedAt = pub
+	}
+	if cov := normalizeHTTPURL(rep.CoverURL); cov != "" && post.CoverURL == "" {
+		post.CoverURL = cov
+	}
+
+	// Merge all gallery media URLs (up to 24 high-res images).
+	if len(rep.MediaURLs) > 0 {
+		seenImg := map[string]bool{}
+		mergedMedia := make([]string, 0, len(rep.MediaURLs)+len(post.MediaURLs))
+		addImg := func(raw string) {
+			u := normalizeHTTPURL(raw)
+			if u == "" || seenImg[u] || len(mergedMedia) >= 24 {
+				return
+			}
+			seenImg[u] = true
+			mergedMedia = append(mergedMedia, u)
+		}
+		for _, u := range rep.MediaURLs {
+			addImg(u)
+		}
+		for _, u := range post.MediaURLs {
+			addImg(u)
+		}
+		if len(mergedMedia) > 0 {
+			post.MediaURLs = mergedMedia
+			if post.CoverURL == "" {
+				post.CoverURL = mergedMedia[0]
+			}
+			if post.Metrics.ImageCount < len(mergedMedia) {
+				post.Metrics.ImageCount = len(mergedMedia)
+			}
+		}
+	}
+
+	// Merge tags (deduped, max 20).
+	if len(rep.Tags) > 0 {
+		seenTag := map[string]bool{}
+		tags := make([]string, 0, len(rep.Tags))
+		for _, tg := range rep.Tags {
+			c := strings.TrimSpace(strings.TrimLeft(tg, "#"))
+			if c == "" || seenTag[strings.ToLower(c)] || len(tags) >= 20 {
+				continue
+			}
+			seenTag[strings.ToLower(c)] = true
+			tags = append(tags, trimRuneLen(c, 32))
+		}
+		if len(tags) > 0 {
+			post.Tags = tags
+		}
+	}
+
+	// Merge top comments (deduped, max 20).
+	if len(rep.TopComments) > 0 {
+		seenC := map[string]bool{}
+		comments := make([]RadarComment, 0, len(rep.TopComments))
+		for _, cm := range rep.TopComments {
+			body := trimRuneLen(strings.TrimSpace(cm.Content), 500)
+			if body == "" || seenC[body] || len(comments) >= 20 {
+				continue
+			}
+			seenC[body] = true
+			comments = append(comments, RadarComment{
+				Author:  trimRuneLen(strings.TrimSpace(cm.Author), 40),
+				Content: body,
+				Likes:   cm.Likes,
+				Time:    strings.TrimSpace(cm.Time),
+			})
+		}
+		if len(comments) > 0 {
+			post.TopComments = comments
+		}
+	}
+
+	if rep.Metrics != nil {
+		post.Metrics = mergeRadarMetrics(post.Metrics, *rep.Metrics)
+	}
+	post.FullFetchedAt = nowStr
+	if err := s.savePost(post); err != nil {
+		return nil, err
+	}
+
+	parts := []string{}
+	if n := len([]rune(post.FullText)); n > 0 {
+		parts = append(parts, fmt.Sprintf("正文 %d 字", n))
+	}
+	if len(post.MediaURLs) > 0 {
+		parts = append(parts, fmt.Sprintf("%d 张配图", len(post.MediaURLs)))
+	}
+	if len(post.TopComments) > 0 {
+		parts = append(parts, fmt.Sprintf("%d 条热评", len(post.TopComments)))
+	}
+	summaryMsg := "已完成全量深抓"
+	if len(parts) > 0 {
+		summaryMsg = "已抓取：" + strings.Join(parts, " · ")
+	}
+
+	job.Status = DeepFetchStatusDone
+	job.Error = ""
+	job.Message = firstNonEmptyStr(strings.TrimSpace(rep.Message), summaryMsg)
+	job.FinishedAt = nowStr
+	_ = s.saveDeepFetchJob(job)
+
+	s.emit("viral_deepfetch", map[string]any{
+		"action": "done",
+		"job":    job,
+		"post":   post,
+	})
+	return post, nil
+}
+
+func (s *RadarService) runDirectDeepFetchJob(jobID string) {
+	job, err := s.GetDeepFetchJob(jobID)
+	if err != nil {
+		return
+	}
+	post, err := s.GetPost(job.PostID)
+	if err != nil {
+		job.Status = DeepFetchStatusError
+		job.Error = "对应动态已不存在"
+		job.FinishedAt = time.Now().UTC().Format(time.RFC3339)
+		_ = s.saveDeepFetchJob(job)
+		s.emit("viral_deepfetch", map[string]any{"action": "error", "job": job})
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	s.deepFetchMu.Lock()
+	s.deepFetchCancels[job.ID] = cancel
+	s.deepFetchMu.Unlock()
+	defer func() {
+		cancel()
+		s.deepFetchMu.Lock()
+		delete(s.deepFetchCancels, job.ID)
+		s.deepFetchMu.Unlock()
+	}()
+
+	job.Status = DeepFetchStatusRunning
+	job.StartedAt = time.Now().UTC().Format(time.RFC3339)
+	job.Message = "独立直连深抓线正在解析完整正文、配图与热评…"
+	_ = s.saveDeepFetchJob(job)
+	s.emit("viral_deepfetch", map[string]any{"action": "running", "job": job})
+
+	rep := DeepFetchWorkerReport{
+		JobID:  job.ID,
+		PostID: post.ID,
+	}
+	var fetchErr error
+	switch post.Platform {
+	case PlatformWechatArticle:
+		fetchErr = fetchWechatPostDeepDirect(ctx, s.directHTTP, post.SourceURL, &rep)
+	case PlatformBilibili:
+		fetchErr = fetchBilibiliPostDeepDirect(ctx, s.directHTTP, post, &rep)
+	case PlatformYouTube:
+		fetchErr = fetchYouTubePostDeepDirect(ctx, s.httpClient, post, &rep)
+	default:
+		fetchErr = fetchWebArticleDeepDirect(ctx, s.httpClient, s.directHTTP, post.SourceURL, &rep)
+	}
+
+	if ctx.Err() == context.Canceled {
+		rep.Status = DeepFetchStatusCanceled
+	} else if fetchErr != nil {
+		rep.Status = RadarStatusError
+		rep.Error = fetchErr.Error()
+	} else {
+		rep.Status = RadarStatusOK
+	}
+	_, _ = s.ReportDeepFetchWorkerResult(rep)
+}
+
+// ==================== GO DIRECT SINGLE-POST DEEP FETCHERS ====================
+
+var (
+	dfScriptStyleRe = regexp.MustCompile(`(?is)<(?:script|style|noscript|svg)[^>]*>.*?</(?:script|style|noscript|svg)>`)
+	dfBlockTagRe    = regexp.MustCompile(`(?i)</?(?:p|div|section|br|li|h[1-6]|blockquote|tr|article)[^>]*>`)
+	dfAnyTagRe      = regexp.MustCompile(`(?s)<[^>]+>`)
+	dfImgSrcRe      = regexp.MustCompile(`(?i)<img[^>]+(?:data-src|src)=["'](https?://[^"']+|//[^"']+)["']`)
+	dfWxContentRe   = regexp.MustCompile(`(?is)<div[^>]+id=["']js_content["'][^>]*>(.*?)</div>\s*<script`)
+	dfWxTitleRe     = regexp.MustCompile(`(?is)<h1[^>]+id=["']activity-name["'][^>]*>(.*?)</h1>`)
+	dfOGTitleRe     = regexp.MustCompile(`(?i)<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']`)
+	dfOGImageRe     = regexp.MustCompile(`(?i)<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']`)
+	dfArticleRe     = regexp.MustCompile(`(?is)<(?:article|main)[^>]*>(.*?)</(?:article|main)>`)
+	dfBodyRe        = regexp.MustCompile(`(?is)<body[^>]*>(.*?)</body>`)
+	dfMultiNLRe     = regexp.MustCompile(`\n{3,}`)
+	dfYTWatchIDRe   = regexp.MustCompile(`(?:[?&]v=|youtu\.be/|/shorts/)([A-Za-z0-9_-]{11})`)
+)
+
+func htmlFragmentToCleanText(frag string) string {
+	s := dfScriptStyleRe.ReplaceAllString(frag, "")
+	s = dfBlockTagRe.ReplaceAllString(s, "\n")
+	s = dfAnyTagRe.ReplaceAllString(s, "")
+	s = html.UnescapeString(s)
+	lines := strings.Split(s, "\n")
+	clean := make([]string, 0, len(lines))
+	for _, ln := range lines {
+		t := strings.TrimSpace(strings.ReplaceAll(ln, "\u00a0", " "))
+		if t != "" {
+			clean = append(clean, t)
+		}
+	}
+	return dfMultiNLRe.ReplaceAllString(strings.Join(clean, "\n\n"), "\n\n")
+}
+
+func extractImagesFromHTML(frag string, maxCount int) []string {
+	matches := dfImgSrcRe.FindAllStringSubmatch(frag, -1)
+	seen := map[string]bool{}
+	out := make([]string, 0, maxCount)
+	for _, m := range matches {
+		if len(m) < 2 {
+			continue
+		}
+		u := normalizeHTTPURL(html.UnescapeString(m[1]))
+		low := strings.ToLower(u)
+		if u == "" || seen[u] || strings.Contains(low, "emoji") || strings.Contains(low, "spacer.gif") || strings.Contains(low, "1x1") {
+			continue
+		}
+		seen[u] = true
+		out = append(out, u)
+		if len(out) >= maxCount {
+			break
+		}
+	}
+	return out
+}
+
+func fetchWechatPostDeepDirect(ctx context.Context, hc *http.Client, targetURL string, out *DeepFetchWorkerReport) error {
+	if hc == nil {
+		hc = &http.Client{Timeout: 20 * time.Second}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", radarBrowserUA)
+	req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9")
+	resp, err := hc.Do(req)
+	if err != nil {
+		return fmt.Errorf("访问公众号文章失败：%w", err)
+	}
+	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 6<<20))
+	resp.Body.Close()
+	if readErr != nil {
+		return readErr
+	}
+	if resp.StatusCode >= 400 {
+		return fmt.Errorf("公众号文章返回 HTTP %d", resp.StatusCode)
+	}
+	page := string(raw)
+	if strings.Contains(page, "环境异常") && strings.Contains(page, "去验证") {
+		return fmt.Errorf("微信文章页触发临时环境验证，请稍后重试或在浏览器打开")
+	}
+
+	if m := dfWxTitleRe.FindStringSubmatch(page); len(m) == 2 {
+		out.Title = strings.TrimSpace(htmlFragmentToCleanText(m[1]))
+	} else if m := dfOGTitleRe.FindStringSubmatch(page); len(m) == 2 {
+		out.Title = strings.TrimSpace(html.UnescapeString(m[1]))
+	}
+	if m := dfOGImageRe.FindStringSubmatch(page); len(m) == 2 {
+		out.CoverURL = normalizeHTTPURL(html.UnescapeString(m[1]))
+	}
+
+	contentHTML := ""
+	if idx := strings.Index(page, `id="js_content"`); idx >= 0 {
+		sub := page[idx:]
+		if end := strings.Index(sub, `<script`); end > 0 {
+			contentHTML = sub[:end]
+		} else {
+			contentHTML = sub
+		}
+	} else if m := dfWxContentRe.FindStringSubmatch(page); len(m) == 2 {
+		contentHTML = m[1]
+	} else if m := dfBodyRe.FindStringSubmatch(page); len(m) == 2 {
+		contentHTML = m[1]
+	}
+
+	out.FullText = htmlFragmentToCleanText(contentHTML)
+	out.MediaURLs = extractImagesFromHTML(contentHTML, 24)
+	if out.FullText == "" && len(out.MediaURLs) == 0 {
+		return fmt.Errorf("未能从公众号文章页提取正文或插图")
+	}
+	return nil
+}
+
+func fetchBilibiliPostDeepDirect(ctx context.Context, hc *http.Client, post *RadarPost, out *DeepFetchWorkerReport) error {
+	if hc == nil {
+		hc = &http.Client{Timeout: 20 * time.Second}
+	}
+	bvid := ""
+	if m := biliBVIDRe.FindStringSubmatch(post.SourceURL); len(m) == 2 {
+		bvid = m[1]
+	} else if idx := strings.LastIndex(post.CanonicalKey, ":"); idx >= 0 {
+		cand := post.CanonicalKey[idx+1:]
+		if strings.HasPrefix(cand, "BV") {
+			bvid = cand
+		}
+	}
+	if bvid == "" {
+		return fmt.Errorf("无法识别 B 站视频 BV 号")
+	}
+
+	raw, err := biliGetJSON(ctx, hc, "https://api.bilibili.com/x/web-interface/view?bvid="+url.QueryEscape(bvid), "https://www.bilibili.com/video/"+bvid)
+	if err != nil {
+		return fmt.Errorf("读取 B 站视频详情失败：%w", err)
+	}
+	var viewResp struct {
+		Code int `json:"code"`
+		Data struct {
+			AID      int64  `json:"aid"`
+			Title    string `json:"title"`
+			Pic      string `json:"pic"`
+			Desc     string `json:"desc"`
+			Dynamic  string `json:"dynamic"`
+			PubDate  int64  `json:"pubdate"`
+			Duration int    `json:"duration"`
+			Stat     struct {
+				View     int64 `json:"view"`
+				Like     int64 `json:"like"`
+				Favorite int64 `json:"favorite"`
+				Reply    int64 `json:"reply"`
+				Share    int64 `json:"share"`
+			} `json:"stat"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(raw, &viewResp) != nil || viewResp.Code != 0 {
+		return fmt.Errorf("B 站视频详情接口返回异常")
+	}
+	d := viewResp.Data
+	out.Title = strings.TrimSpace(d.Title)
+	out.CoverURL = normalizeHTTPURL(d.Pic)
+	if out.CoverURL != "" {
+		out.MediaURLs = []string{out.CoverURL}
+	}
+	if d.PubDate > 0 {
+		out.PublishedAt = time.Unix(d.PubDate, 0).UTC().Format(time.RFC3339)
+	}
+	parts := []string{}
+	if s := strings.TrimSpace(d.Desc); s != "" && s != "-" {
+		parts = append(parts, s)
+	}
+	if dyn := strings.TrimSpace(d.Dynamic); dyn != "" && dyn != strings.TrimSpace(d.Desc) {
+		parts = append(parts, dyn)
+	}
+	out.FullText = strings.Join(parts, "\n\n")
+	out.Metrics = &Metrics{
+		Views:        d.Stat.View,
+		Likes:        d.Stat.Like,
+		Collects:     d.Stat.Favorite,
+		Comments:     d.Stat.Reply,
+		Shares:       d.Stat.Share,
+		DurationSec:  d.Duration,
+		MetricSource: "api",
+	}
+
+	// Tags
+	if tagRaw, tErr := biliGetJSON(ctx, hc, "https://api.bilibili.com/x/tag/archive/tags?bvid="+url.QueryEscape(bvid), "https://www.bilibili.com/video/"+bvid); tErr == nil {
+		var tagResp struct {
+			Code int `json:"code"`
+			Data []struct {
+				TagName string `json:"tag_name"`
+			} `json:"data"`
+		}
+		if json.Unmarshal(tagRaw, &tagResp) == nil && tagResp.Code == 0 {
+			for _, tg := range tagResp.Data {
+				if name := strings.TrimSpace(tg.TagName); name != "" {
+					out.Tags = append(out.Tags, name)
+				}
+			}
+		}
+	}
+
+	// Top hot comments (up to 15)
+	if d.AID > 0 {
+		repURL := fmt.Sprintf("https://api.bilibili.com/x/v2/reply/main?type=1&oid=%d&mode=3&ps=15", d.AID)
+		if cRaw, cErr := biliGetJSON(ctx, hc, repURL, "https://www.bilibili.com/video/"+bvid); cErr == nil {
+			var cResp struct {
+				Code int `json:"code"`
+				Data struct {
+					Replies []struct {
+						Like   int64 `json:"like"`
+						CTime  int64 `json:"ctime"`
+						Member struct {
+							Uname string `json:"uname"`
+						} `json:"member"`
+						Content struct {
+							Message string `json:"message"`
+						} `json:"content"`
+					} `json:"replies"`
+				} `json:"data"`
+			}
+			if json.Unmarshal(cRaw, &cResp) == nil && cResp.Code == 0 {
+				for _, r := range cResp.Data.Replies {
+					msg := strings.TrimSpace(r.Content.Message)
+					if msg == "" {
+						continue
+					}
+					ts := ""
+					if r.CTime > 0 {
+						ts = time.Unix(r.CTime, 0).UTC().Format(time.RFC3339)
+					}
+					out.TopComments = append(out.TopComments, RadarComment{
+						Author:  strings.TrimSpace(r.Member.Uname),
+						Content: msg,
+						Likes:   r.Like,
+						Time:    ts,
+					})
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func fetchYouTubePostDeepDirect(ctx context.Context, hc *http.Client, post *RadarPost, out *DeepFetchWorkerReport) error {
+	if hc == nil {
+		hc = &http.Client{Timeout: 22 * time.Second}
+	}
+	vid := ""
+	if m := dfYTWatchIDRe.FindStringSubmatch(post.SourceURL); len(m) == 2 {
+		vid = m[1]
+	}
+	watchURL := post.SourceURL
+	if vid != "" {
+		watchURL = "https://www.youtube.com/watch?v=" + vid
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, watchURL, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", radarBrowserUA)
+	req.Header.Set("Accept-Language", "en-US,en;q=0.9,zh-CN;q=0.8")
+	resp, err := hc.Do(req)
+	if err != nil {
+		return fmt.Errorf("访问 YouTube 视频页失败：%w", err)
+	}
+	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 5<<20))
+	resp.Body.Close()
+	if readErr != nil {
+		return readErr
+	}
+	if resp.StatusCode >= 400 {
+		return fmt.Errorf("YouTube 视频页返回 HTTP %d", resp.StatusCode)
+	}
+	page := string(raw)
+
+	// Extract ytInitialPlayerResponse JSON object cleanly by brace balancing.
+	marker := "ytInitialPlayerResponse = "
+	idx := strings.Index(page, marker)
+	if idx < 0 {
+		return fmt.Errorf("未能从 YouTube 页面提取视频详情元数据")
+	}
+	start := idx + len(marker)
+	jsonBlob := extractBalancedJSONObject(page[start:])
+	if jsonBlob == "" {
+		return fmt.Errorf("解析 YouTube 视频详情 JSON 失败")
+	}
+
+	var pr struct {
+		VideoDetails struct {
+			Title            string   `json:"title"`
+			ShortDescription string   `json:"shortDescription"`
+			LengthSeconds    string   `json:"lengthSeconds"`
+			ViewCount        string   `json:"viewCount"`
+			Keywords         []string `json:"keywords"`
+			Thumbnail        struct {
+				Thumbnails []struct {
+					URL string `json:"url"`
+				} `json:"thumbnails"`
+			} `json:"thumbnail"`
+		} `json:"videoDetails"`
+		Microformat struct {
+			PlayerMicroformatRenderer struct {
+				PublishDate string `json:"publishDate"`
+			} `json:"playerMicroformatRenderer"`
+		} `json:"microformat"`
+	}
+	if err := json.Unmarshal([]byte(jsonBlob), &pr); err != nil {
+		return fmt.Errorf("解码 YouTube 视频详情失败：%w", err)
+	}
+	out.Title = strings.TrimSpace(pr.VideoDetails.Title)
+	out.FullText = strings.TrimSpace(pr.VideoDetails.ShortDescription)
+	out.Tags = pr.VideoDetails.Keywords
+	if thumbs := pr.VideoDetails.Thumbnail.Thumbnails; len(thumbs) > 0 {
+		best := normalizeHTTPURL(thumbs[len(thumbs)-1].URL)
+		out.CoverURL = best
+		out.MediaURLs = []string{best}
+	}
+	views, _ := strconv.ParseInt(strings.TrimSpace(pr.VideoDetails.ViewCount), 10, 64)
+	dur, _ := strconv.Atoi(strings.TrimSpace(pr.VideoDetails.LengthSeconds))
+	out.Metrics = &Metrics{
+		Views:        views,
+		DurationSec:  dur,
+		MetricSource: "api",
+	}
+	if pub := strings.TrimSpace(pr.Microformat.PlayerMicroformatRenderer.PublishDate); pub != "" {
+		out.PublishedAt = pub
+	}
+	return nil
+}
+
+func fetchWebArticleDeepDirect(ctx context.Context, proxyHC, directHC *http.Client, targetURL string, out *DeepFetchWorkerReport) error {
+	hc := proxyHC
+	if hc == nil {
+		hc = directHC
+	}
+	if hc == nil {
+		hc = &http.Client{Timeout: 20 * time.Second}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", radarBrowserUA)
+	resp, err := hc.Do(req)
+	if err != nil {
+		return fmt.Errorf("访问原文页失败：%w", err)
+	}
+	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	resp.Body.Close()
+	if readErr != nil {
+		return readErr
+	}
+	if resp.StatusCode >= 400 {
+		return fmt.Errorf("原文页返回 HTTP %d", resp.StatusCode)
+	}
+	page := string(raw)
+	if m := dfOGTitleRe.FindStringSubmatch(page); len(m) == 2 {
+		out.Title = strings.TrimSpace(html.UnescapeString(m[1]))
+	}
+	if m := dfOGImageRe.FindStringSubmatch(page); len(m) == 2 {
+		out.CoverURL = normalizeHTTPURL(html.UnescapeString(m[1]))
+	}
+	frag := page
+	if m := dfArticleRe.FindStringSubmatch(page); len(m) == 2 {
+		frag = m[1]
+	} else if m := dfBodyRe.FindStringSubmatch(page); len(m) == 2 {
+		frag = m[1]
+	}
+	out.FullText = htmlFragmentToCleanText(frag)
+	out.MediaURLs = extractImagesFromHTML(frag, 16)
+	if out.FullText == "" && len(out.MediaURLs) == 0 {
+		return fmt.Errorf("未能从原文页提取有效正文")
+	}
+	return nil
+}
+
+func extractBalancedJSONObject(s string) string {
+	start := strings.IndexByte(s, '{')
+	if start < 0 {
+		return ""
+	}
+	depth := 0
+	inStr := false
+	esc := false
+	for i := start; i < len(s); i++ {
+		ch := s[i]
+		if inStr {
+			if esc {
+				esc = false
+				continue
+			}
+			if ch == '\\' {
+				esc = true
+			} else if ch == '"' {
+				inStr = false
+			}
+			continue
+		}
+		switch ch {
+		case '"':
+			inStr = true
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return s[start : i+1]
+			}
+		}
+	}
+	return ""
+}

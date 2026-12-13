@@ -7574,55 +7574,168 @@ dialog.modal-asset-detail {
   color: var(--ink-muted);
 }
 .vr-backfill-strip {
-  gap: 8px;
+  gap: 6px;
   margin-bottom: 12px;
 }
-.vr-backfill-bar {
+.vr-deep-rail {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--line));
+  background: color-mix(in srgb, var(--accent) 3.5%, var(--surface));
+  min-height: 38px;
+}
+.vr-deep-rail.is-done {
+  border-color: color-mix(in srgb, #286e49 28%, var(--line));
+  background: color-mix(in srgb, #286e49 4%, var(--surface));
+}
+.vr-deep-rail.is-warn {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  background: color-mix(in srgb, var(--accent) 7%, var(--surface));
+}
+.vr-deep-rail-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+}
+.vr-deep-rail-acts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.vr-deep-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #286e49;
+  flex-shrink: 0;
+}
+.vr-deep-dot.is-live {
+  background: var(--accent);
+  animation: vrDeepPulse 1.4s ease-in-out infinite;
+}
+.vr-deep-dot.is-err {
+  background: var(--accent);
+}
+@keyframes vrDeepPulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.4; transform: scale(0.82); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .vr-deep-dot.is-live { animation: none; }
+}
+.vr-deep-label {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink);
+  flex-shrink: 0;
+}
+.vr-deep-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.vr-deep-msg {
+  font-size: 12px;
+  color: var(--ink-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.vr-deep-dismiss {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 16px;
+  line-height: 1;
+  padding: 2px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.vr-deep-dismiss:hover {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+}
+.vr-deep-cta {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
-  padding: 10px 14px;
-  border-radius: 12px;
-  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--line));
-  background: color-mix(in srgb, var(--accent) 4%, var(--surface));
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--line));
+  background: color-mix(in srgb, var(--accent) 3.5%, var(--paper));
 }
-.vr-backfill-bar.is-warn {
-  border-color: color-mix(in srgb, var(--accent) 48%, var(--line));
-  background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+.vr-deep-cta-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--ink-muted);
 }
-.vr-lane-pill {
+.vr-full-pill {
+  padding: 2px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  background: rgba(40, 110, 73, 0.88);
+  color: #fff;
+}
+.vr-full-tag {
   display: inline-flex;
   align-items: center;
   padding: 2px 8px;
   border-radius: 999px;
   font-size: 11px;
-  font-weight: 700;
-  color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 12%, var(--paper));
-  border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
-}
-.vr-backfill-progress {
-  width: 100%;
-  max-width: 420px;
-  height: 5px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--ink) 10%, transparent);
-  overflow: hidden;
-  margin-top: 2px;
-}
-.vr-backfill-progress-fill {
-  height: 100%;
-  border-radius: 999px;
-  background: var(--accent);
-  transition: width 0.25s ease;
-}
-.vr-drawer-act.is-backfill-live {
-  color: var(--accent);
-  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
-  background: color-mix(in srgb, var(--accent) 8%, var(--paper));
   font-weight: 600;
+  color: #236140;
+  background: rgba(40, 110, 73, 0.1);
+  border: 1px solid rgba(40, 110, 73, 0.24);
+}
+.vr-comments-box {
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+}
+.vr-comments-scroll {
+  gap: 0;
+  max-height: 300px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+.vr-comment-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 0;
+  border-top: 1px dashed var(--line);
+}
+.vr-comment-row:first-of-type {
+  padding-top: 2px;
+  border-top: none;
+}
+.vr-comment-text {
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: var(--ink);
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 @media (prefers-reduced-motion: reduce) {
   .vr-drawer-row,

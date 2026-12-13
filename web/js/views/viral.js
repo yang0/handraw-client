@@ -279,8 +279,8 @@ export async function renderViral(root, ctx) {
     tab: ctx.params?.tab === "vault" ? "vault" : "radar", // radar | vault
     // Radar state
     accounts: [],
-    backfillJobs: [],
-    dismissedBackfillIds: new Set(),
+    deepFetchJobs: [],
+    dismissedDeepFetchIds: new Set(),
     settings: {
       autoEnabled: true,
       intervalMinutes: 120,
@@ -418,7 +418,8 @@ export async function renderViral(root, ctx) {
 
   let liveRefreshTimer = null;
   let activeDrawerRefresh = null;
-  let backfillStripHost = null;
+  let activeModalDeepFetchHook = null;
+  let deepFetchStripHost = null;
   const unsubRadar = onEvent("viral_radar", () => {
     if (!root.isConnected) return;
     clearTimeout(liveRefreshTimer);
@@ -432,24 +433,28 @@ export async function renderViral(root, ctx) {
       }
     }, 350);
   });
-  const unsubBackfill = onEvent("viral_backfill", (ev) => {
+  const unsubDeepFetch = onEvent("viral_deepfetch", (ev) => {
     if (!root.isConnected) return;
     const job = ev?.job;
     if (job && job.id) {
-      const idx = state.backfillJobs.findIndex((j) => j.id === job.id);
-      if (idx >= 0) state.backfillJobs[idx] = job;
-      else state.backfillJobs.unshift(job);
-      state.dismissedBackfillIds.delete(job.id);
+      const idx = state.deepFetchJobs.findIndex((j) => j.id === job.id);
+      if (idx >= 0) state.deepFetchJobs[idx] = job;
+      else state.deepFetchJobs.unshift(job);
+      state.dismissedDeepFetchIds.delete(job.id);
     }
-    renderBackfillStrip();
-    activeDrawerRefresh?.();
-    if (ev?.action === "done" || ev?.action === "canceled") {
-      clearTimeout(liveRefreshTimer);
-      liveRefreshTimer = setTimeout(async () => {
-        await loadRadarOverview();
-        activeDrawerRefresh?.();
-        if (state.tab === "radar") await resetAndLoadRadarPosts();
-      }, 300);
+    const updatedPost = ev?.post;
+    if (updatedPost && updatedPost.id) {
+      const pIdx = state.radarPosts.findIndex((p) => p.id === updatedPost.id);
+      if (pIdx >= 0) {
+        Object.assign(state.radarPosts[pIdx], updatedPost);
+      }
+    }
+    renderDeepFetchStrip();
+    activeModalDeepFetchHook?.(ev);
+    if (ev?.action === "done" && updatedPost) {
+      toast(`✓ 单条全量深抓完成：${job?.message || updatedPost.title}`);
+    } else if (ev?.action === "error" && job?.error) {
+      toast(`单条深抓未完成：${job.error}`);
     }
   });
   const unsubViral = onEvent("viral", () => {
@@ -461,10 +466,11 @@ export async function renderViral(root, ctx) {
   });
   ctx.onCleanup?.(() => {
     clearTimeout(liveRefreshTimer);
+    activeModalDeepFetchHook = null;
     document.querySelector(".vr-drawer-backdrop")?.remove();
     disconnectObservers();
     unsubRadar?.();
-    unsubBackfill?.();
+    unsubDeepFetch?.();
     unsubViral?.();
   });
 
@@ -472,74 +478,101 @@ export async function renderViral(root, ctx) {
     const res = await api("GET", "/api/viral/radar/overview").catch(() => null);
     if (!res) return;
     state.accounts = res.accounts || [];
-    if (Array.isArray(res.backfillJobs)) state.backfillJobs = res.backfillJobs;
+    if (Array.isArray(res.deepFetchJobs)) state.deepFetchJobs = res.deepFetchJobs;
     if (res.settings) state.settings = res.settings;
     if (res.stats) state.stats = res.stats;
     if (state.radarAccountId && !state.accounts.some((a) => a.id === state.radarAccountId)) {
       state.radarAccountId = "";
     }
     updateHeader();
-    renderBackfillStrip();
+    renderDeepFetchStrip();
   }
 
-  function activeBackfillForAccount(accountId) {
-    return state.backfillJobs.find(
-      (j) => j.accountId === accountId && (j.status === "queued" || j.status === "running")
+  function activeDeepFetchForPost(postId) {
+    return state.deepFetchJobs.find(
+      (j) => j.postId === postId && (j.status === "queued" || j.status === "running")
     ) || null;
   }
 
-  function renderBackfillStrip() {
-    if (!backfillStripHost || !backfillStripHost.isConnected) return;
-    clear(backfillStripHost);
+  async function triggerPostDeepFetch(post, force = false) {
+    if (!post?.id) return null;
+    try {
+      const res = await api("POST", `/api/viral/radar/posts/${encodeURIComponent(post.id)}/deep-fetch`, { force });
+      if (res?.post) {
+        Object.assign(post, res.post);
+      }
+      const job = res?.job;
+      if (job && job.id) {
+        const idx = state.deepFetchJobs.findIndex((j) => j.id === job.id);
+        if (idx >= 0) state.deepFetchJobs[idx] = job;
+        else state.deepFetchJobs.unshift(job);
+        state.dismissedDeepFetchIds.delete(job.id);
+        renderDeepFetchStrip();
+      }
+      if (job?.status === "done") {
+        toast(job.message || "该条爆款已具备完整内容");
+      } else {
+        toast(
+          job?.engine === "direct"
+            ? "已进入独立深抓线，不占雷达通道"
+            : (res?.workerOnline
+                ? "已派发至 Chrome 独立深抓线，不占雷达通道"
+                : "已入独立深抓队列，请确认 Chrome 已启用「灵感捕手 v1.3.1」")
+        );
+      }
+      return res;
+    } catch (err) {
+      toast(err?.message || "启动单条深抓失败");
+      return null;
+    }
+  }
+
+  function renderDeepFetchStrip() {
+    if (!deepFetchStripHost || !deepFetchStripHost.isConnected) return;
+    clear(deepFetchStripHost);
     const nowMs = Date.now();
-    const visibleJobs = state.backfillJobs.filter((j) => {
-      if (state.dismissedBackfillIds.has(j.id)) return false;
+    const visibleJobs = state.deepFetchJobs.filter((j) => {
+      if (state.dismissedDeepFetchIds.has(j.id)) return false;
       if (j.status === "queued" || j.status === "running") return true;
       const fin = Date.parse(j.finishedAt || j.updatedAt || "");
-      return Number.isFinite(fin) && nowMs - fin < 180000;
+      return Number.isFinite(fin) && nowMs - fin < 120000;
     });
     if (!visibleJobs.length) {
-      backfillStripHost.style.display = "none";
+      deepFetchStripHost.style.display = "none";
       return;
     }
-    backfillStripHost.style.display = "";
-    for (const job of visibleJobs.slice(0, 3)) {
+    deepFetchStripHost.style.display = "";
+    for (const job of visibleJobs.slice(0, 2)) {
       const pInfo = platformInfo(job.platform);
       const isLive = job.status === "queued" || job.status === "running";
       const isErr = job.status === "error";
-      const pct = job.targetItems > 0 ? Math.min(100, Math.round((Number(job.fetchedCount || 0) / job.targetItems) * 100)) : 0;
-      backfillStripHost.append(
-        el("div", { class: "vr-backfill-bar" + (isErr ? " is-warn" : "") },
-          el("div", { class: "col", style: { gap: "4px", minWidth: 0, flex: "1" } },
-            el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
-              el("span", { class: "vr-lane-pill" }, isLive ? "📦 独立全量线运行中" : (isErr ? "📦 全量线异常" : "📦 全量归档完成")),
-              el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static" } }, pInfo.short),
-              el("strong", { style: { fontSize: "13px" } }, job.accountName || job.accountId),
-              el("span", { class: "muted", style: { fontSize: "12px" } },
-                `已扫描 ${job.fetchedCount || 0} / ${job.targetItems || 80} · 新增 ${job.addedCount || 0} 条`
-              )
-            ),
-            el("span", { class: "muted", style: { fontSize: "12px", color: isErr ? "var(--accent)" : "" } },
-              job.error || job.message || "独立全量抓取轨道运行中，不影响日常增量雷达速度"
-            ),
-            isLive
-              ? el("div", { class: "vr-backfill-progress" },
-                  el("div", {
-                    class: "vr-backfill-progress-fill" + (job.status === "queued" ? " is-indeterminate" : ""),
-                    style: { width: job.status === "queued" ? "28%" : `${Math.max(8, pct)}%` },
-                  })
-                )
-              : null
+      const targetPost = state.radarPosts.find((p) => p.id === job.postId);
+      deepFetchStripHost.append(
+        el("div", { class: "vr-deep-rail" + (isErr ? " is-warn" : "") + (!isLive && !isErr ? " is-done" : "") },
+          el("div", { class: "vr-deep-rail-main" },
+            el("span", { class: "vr-deep-dot" + (isLive ? " is-live" : "") + (isErr ? " is-err" : "") }),
+            el("span", { class: "vr-deep-label" }, isLive ? "独立深抓" : (isErr ? "深抓失败" : "已抓全量")),
+            el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static" } }, pInfo.short),
+            el("span", { class: "vr-deep-title" }, job.title || job.postId),
+            el("span", { class: "vr-deep-msg" }, job.error || job.message || "正在提取正文、全图与热评…")
           ),
-          el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
+          el("div", { class: "vr-deep-rail-acts" },
+            !isLive && !isErr && targetPost
+              ? el("button", {
+                  type: "button",
+                  class: "btn btn-sm btn-primary",
+                  onClick: () => openRadarPostModal(targetPost, null),
+                }, "查看全文")
+              : null,
             isLive
               ? el("button", {
                   type: "button",
-                  class: "btn btn-sm",
+                  class: "btn-link",
+                  style: { fontSize: "12px" },
                   onClick: async () => {
                     try {
-                      await api("DELETE", `/api/viral/backfill/jobs/${encodeURIComponent(job.id)}`);
-                      toast("已取消全量抓取任务（已入库的历史内容保留）");
+                      await api("DELETE", `/api/viral/deepfetch/jobs/${encodeURIComponent(job.id)}`);
+                      toast("已取消深抓");
                     } catch (err) {
                       toast(err?.message || "取消失败");
                     }
@@ -547,104 +580,17 @@ export async function renderViral(root, ctx) {
                 }, "取消")
               : el("button", {
                   type: "button",
-                  class: "btn btn-sm",
+                  class: "vr-deep-dismiss",
+                  title: "收起提示",
                   onClick: () => {
-                    state.dismissedBackfillIds.add(job.id);
-                    renderBackfillStrip();
+                    state.dismissedDeepFetchIds.add(job.id);
+                    renderDeepFetchStrip();
                   },
-                }, "收起")
+                }, "×")
           )
         )
       );
     }
-  }
-
-  function openStartBackfillModal(acc) {
-    if (!acc) return;
-    const active = activeBackfillForAccount(acc.id);
-    if (active) {
-      toast(`「${acc.name}」已在独立全量线抓取中（已扫描 ${active.fetchedCount || 0}/${active.targetItems} 条）`);
-      return;
-    }
-    const pInfo = platformInfo(acc.platform);
-    let selectedTarget = 80;
-    const depthOpts = [
-      { n: 60, label: "近 60 条", hint: "轻快归档" },
-      { n: 100, label: "近 100 条（推荐）", hint: "均衡深度" },
-      { n: 200, label: "近 200 条", hint: "深度历史归档" },
-    ];
-    const chipsWrap = el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap" } });
-    const paintChips = () => {
-      clear(chipsWrap);
-      for (const opt of depthOpts) {
-        const act = selectedTarget === opt.n;
-        chipsWrap.append(
-          el("button", {
-            type: "button",
-            class: "pp-filter-chip" + (act ? " is-active" : ""),
-            style: { padding: "6px 12px" },
-            onClick: () => { selectedTarget = opt.n; paintChips(); },
-          }, `${opt.label} · ${opt.hint}`)
-        );
-      }
-    };
-    paintChips();
-
-    const startBtn = el("button", {
-      type: "button",
-      class: "btn btn-primary",
-      onClick: async () => {
-        startBtn.disabled = true;
-        startBtn.textContent = "加入独立全量线…";
-        try {
-          const res = await api("POST", `/api/viral/radar/accounts/${encodeURIComponent(acc.id)}/backfill`, {
-            targetItems: selectedTarget,
-          });
-          if (res?.job) {
-            state.backfillJobs = [res.job, ...state.backfillJobs.filter((j) => j.id !== res.job.id)];
-            state.dismissedBackfillIds.delete(res.job.id);
-          }
-          closeModal();
-          renderBackfillStrip();
-          activeDrawerRefresh?.();
-          toast(
-            acc.engine === "direct"
-              ? `✓ 已在独立直连全量线启动「${acc.name}」的历史抓取（目标 ${selectedTarget} 条），不影响日常雷达速度`
-              : (res?.workerOnline
-                  ? `✓ 已派发至 Chrome 独立全量线（目标 ${selectedTarget} 条），日常增量雷达不受影响`
-                  : `✓ 已加入独立全量队列，请确保 Chrome 已更新并启用「手绘风灵感捕手 v1.3」`)
-          );
-        } catch (err) {
-          toast(err?.message || "启动全量抓取失败");
-          startBtn.disabled = false;
-          startBtn.textContent = "开始独立全量抓取";
-        }
-      },
-    }, "开始独立全量抓取");
-
-    showModal(`全量抓取历史作品 · ${acc.name || acc.platformUserID}`, el("div", { class: "col", style: { gap: "12px" } },
-      el("div", { class: "vr-info-banner" },
-        el("strong", null, "双轨隔离说明："),
-        el("span", null, "日常雷达只做高速增量更新（遇到已抓作品立即停止）；全量历史抓取运行在完全独立的调度队列与标签页里，绝不阻塞雷达速度。归档完成的历史作品会自动豁免 30 天滚动清理。")
-      ),
-      el("div", { class: "row", style: { gap: "8px", alignItems: "center", fontSize: "13px" } },
-        el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static" } }, pInfo.short),
-        el("strong", null, acc.name || acc.platformUserID),
-        el("span", { class: "muted" }, `当前已收录 ${acc.postCount || 0} 条`)
-      ),
-      el("div", { class: "col", style: { gap: "6px" } },
-        el("label", { style: { fontSize: "12.5px", fontWeight: "600" } }, "选择历史抓取深度"),
-        chipsWrap
-      ),
-      acc.platform === "xiaohongshu" || acc.platform === "wechat_article"
-        ? el("p", { class: "muted", style: { fontSize: "12px", margin: 0, lineHeight: "1.6" } },
-            "提示：小红书与微信公众号后台风控较严，全量线会自动采用慢节奏翻页并在遇到验证码/200013 时立即停手并保留已抓取内容。"
-          )
-        : null
-    ), [
-      el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
-      startBtn,
-    ], { className: "modal-works-dir-migrate" });
   }
 
   async function loadVault() {
@@ -993,10 +939,10 @@ export async function renderViral(root, ctx) {
     );
     bodyEl.appendChild(topShell);
 
-    // Independent Full-Backfill Lane Progress Strip (updates live without re-rendering masonry)
-    backfillStripHost = el("div", { class: "vr-backfill-strip col" });
-    bodyEl.appendChild(backfillStripHost);
-    renderBackfillStrip();
+    // Independent Single-Post Deep-Fetch Strip (updates live without re-rendering masonry)
+    deepFetchStripHost = el("div", { class: "vr-backfill-strip col" });
+    bodyEl.appendChild(deepFetchStripHost);
+    renderDeepFetchStrip();
 
     // Multi-platform anti-risk circuit-breaker banners (shown only for platforms currently paused)
     const pGuards = state.stats?.platformGuards || {};
@@ -1057,7 +1003,6 @@ export async function renderViral(root, ctx) {
       if (selAcc) {
         const pInfo = platformInfo(selAcc.platform);
         const hasWarn = selAcc.status === "needs_login" || selAcc.status === "error";
-        const activeBf = activeBackfillForAccount(selAcc.id);
         bodyEl.appendChild(
           el("div", { class: "vr-active-creator-bar" + (hasWarn ? " is-warn" : "") },
             el("div", { class: "row", style: { gap: "10px", alignItems: "center", minWidth: 0, flexWrap: "wrap" } },
@@ -1069,7 +1014,6 @@ export async function renderViral(root, ctx) {
                   el("strong", { style: { fontSize: "13.5px" } }, selAcc.name || selAcc.platformUserID),
                   el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static" } }, pInfo.short),
                   selAcc.group ? el("span", { class: "vr-metric-chip" }, selAcc.group) : null,
-                  selAcc.fullBackfillAt ? el("span", { class: "vr-metric-chip", title: `上次全量归档：${fmtDateShort(selAcc.fullBackfillAt)}` }, "📦 已全量归档") : null,
                   selAcc.followers > 0 ? el("span", { class: "muted", style: { fontSize: "12px" } }, `${fmtCount(selAcc.followers)} 粉`) : null,
                   el("span", { class: "muted", style: { fontSize: "12px" } }, `· ${selAcc.postCount || 0} 条 · ${accountStatusText(selAcc)}`)
                 ),
@@ -1085,12 +1029,6 @@ export async function renderViral(root, ctx) {
                 title: "日常雷达增量更新（仅抓取最新未收录作品）",
                 onClick: () => triggerRadarSync(selAcc.id, selAcc.platform),
               }, "增量巡检"),
-              el("button", {
-                type: "button",
-                class: "btn btn-sm" + (activeBf ? " btn-primary" : ""),
-                title: "走独立全量历史抓取通道，不阻塞日常雷达",
-                onClick: () => openStartBackfillModal(selAcc),
-              }, activeBf ? `📦 抓取中 ${activeBf.fetchedCount || 0}/${activeBf.targetItems}` : "📦 全量抓取"),
               el("button", {
                 type: "button",
                 class: "btn btn-sm",
@@ -1260,9 +1198,26 @@ export async function renderViral(root, ctx) {
       },
     }, post.savedViralId ? "★ 已收" : "☆ 收藏");
 
+    const isDeepLiveX = Boolean(activeDeepFetchForPost(post.id));
     const foot = el("div", { class: "vr-x-foot" },
       el("div", { class: "vr-x-stats" }, ...statItems),
       el("div", { class: "vr-x-acts" },
+        el("button", {
+          type: "button",
+          class: "vr-x-act-btn" + (post.fullFetchedAt ? " is-saved" : ""),
+          title: post.fullFetchedAt ? "已抓取完整正文、全图与热评，点击阅读" : "独立轨道抓取完整长文、Thread 续帖、全图与热评",
+          onClick: async (e) => {
+            e.stopPropagation();
+            if (post.fullFetchedAt) {
+              openRadarPostModal(post, card);
+              return;
+            }
+            const b = e.currentTarget;
+            b.textContent = "深抓中…";
+            b.disabled = true;
+            await triggerPostDeepFetch(post, false);
+          },
+        }, isDeepLiveX ? "深抓中…" : (post.fullFetchedAt ? "已全量" : "抓全文")),
         el("button", {
           type: "button",
           class: "vr-x-act-btn",
@@ -1368,6 +1323,7 @@ export async function renderViral(root, ctx) {
       imgEl || el("div", { class: "vr-text-cover" + (isTextOnlyX ? " is-x-quote" : "") }, post.summary ? `${post.title}\n${post.summary}` : (post.title || "未命名作品")),
       el("div", { class: "vr-wf-badges-tl" },
         el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static" } }, pInfo.short),
+        post.fullFetchedAt ? el("span", { class: "vr-full-pill", title: "已完成单条全量深抓（正文+全图+热评）" }, "全量") : null,
         !post.isRead ? el("span", { class: "vr-new-pill" }, "NEW") : null
       ),
       isOutlier
@@ -1378,15 +1334,32 @@ export async function renderViral(root, ctx) {
         : (post.metrics?.durationSec > 0 ? el("span", { class: "vr-dur-pill" }, fmtDuration(post.metrics.durationSec)) : null),
       el("div", { class: "pp-card-hover-bar" },
         saveBtn,
+        el("button", {
+          type: "button",
+          class: "pp-hover-btn",
+          title: post.fullFetchedAt ? "已抓取全部内容，点击阅读" : "独立轨道深抓正文、全套图与热门评论",
+          onClick: async (e) => {
+            e.stopPropagation();
+            if (post.fullFetchedAt) {
+              openRadarPostModal(post, card);
+              return;
+            }
+            const b = e.currentTarget;
+            b.textContent = "深抓中…";
+            b.disabled = true;
+            await triggerPostDeepFetch(post, false);
+          },
+        }, activeDeepFetchForPost(post.id) ? "深抓中…" : (post.fullFetchedAt ? "已全量" : "抓全文")),
         post.sourceUrl
           ? el("button", {
               type: "button",
               class: "pp-hover-btn",
+              title: "在浏览器打开原帖",
               onClick: (e) => {
                 e.stopPropagation();
                 openURL(post.sourceUrl);
               },
-            }, "原帖 ↗")
+            }, "↗")
           : null
       )
     );
@@ -1443,7 +1416,6 @@ export async function renderViral(root, ctx) {
 
     const models = await ensureModels();
     const pInfo = platformInfo(post.platform);
-    const { headline, bodyText, fullText, mediaUrls } = extractPostReadingContent(post);
     let translatedTitle = "";
     let translatedBody = "";
     let showZh = false;
@@ -1452,9 +1424,26 @@ export async function renderViral(root, ctx) {
 
     function renderModalContent() {
       clear(wrap);
+      const { headline, bodyText, fullText, mediaUrls } = extractPostReadingContent(post);
       const dispTitle = (showZh && translatedTitle) ? translatedTitle : (headline || post.title || "未命名作品");
       const dispBody = (showZh && translatedBody) ? translatedBody : (fullText || bodyText || post.summary || "");
       const isForeign = needsChineseTranslate(`${post.title || ""} ${fullText || post.summary || ""}`);
+      const liveDeep = activeDeepFetchForPost(post.id);
+
+      const deepBtn = el("button", {
+        type: "button",
+        class: "btn btn-sm" + (!post.fullFetchedAt && !liveDeep ? " btn-primary" : ""),
+        disabled: Boolean(liveDeep),
+        title: "独立轨道深抓完整正文、全套配图、标签与热门评论，不影响日常雷达速度",
+        onClick: async () => {
+          deepBtn.disabled = true;
+          deepBtn.textContent = "深抓中…";
+          await triggerPostDeepFetch(post, Boolean(post.fullFetchedAt));
+          renderModalContent();
+        },
+      }, liveDeep
+        ? "深抓中…"
+        : (post.fullFetchedAt ? "刷新全量" : "抓取全文"));
 
       wrap.append(
         el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" } },
@@ -1465,27 +1454,66 @@ export async function renderViral(root, ctx) {
             el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static" } }, pInfo.label),
             el("span", { class: "vr-metric-chip" }, post.authorHandle ? `${post.authorName} (@${post.authorHandle.replace(/^@/, "")})` : `@${post.authorName || "对标博主"}`),
             post.group ? el("span", { class: "vr-metric-chip" }, post.group) : null,
+            post.fullFetchedAt ? el("span", { class: "vr-full-tag", title: `已完成单条全量深抓：${fmtDateShort(post.fullFetchedAt)}` }, "已抓全量") : null,
             Number(post.outlierRatio || 0) >= 2.0
-              ? el("span", { class: "vr-outlier-pill", style: { position: "static" } }, `🔥 超常发挥 ${post.outlierRatio}×`)
+              ? el("span", { class: "vr-outlier-pill", style: { position: "static" } }, `🔥 ${post.outlierRatio}×`)
               : null,
             el("span", { class: "muted", style: { fontSize: "12px" } }, fmtDateShort(post.publishedAt || post.fetchedAt))
           ),
-          el("div", { class: "row", style: { gap: "6px" } },
+          el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
+            post.fullFetchedAt ? deepBtn : null,
             dispBody
               ? el("button", {
                   type: "button",
                   class: "btn btn-sm",
-                  onClick: async () => toast(await copyText(dispBody) ? "✓ 已复制完整正文" : "复制失败"),
-                }, "📋 复制全文")
+                  onClick: async () => toast(await copyText(dispBody) ? "✓ 已复制正文" : "复制失败"),
+                }, "复制正文")
               : null,
             post.sourceUrl
-              ? el("button", { type: "button", class: "btn btn-sm", onClick: () => openURL(post.sourceUrl) }, "查看原帖 ↗")
+              ? el("button", { type: "button", class: "btn btn-sm", onClick: () => openURL(post.sourceUrl) }, "原帖 ↗")
               : null
           )
         ),
         el("h3", { style: { margin: "0", fontSize: "16.5px", lineHeight: "1.45" } }, dispTitle),
         el("div", { class: "vr-metrics-row" }, ...renderMetricChips(post.metrics))
       );
+
+      // Sleek inline prompt banner when this post only has lightweight radar summary so far.
+      if (!post.fullFetchedAt) {
+        wrap.append(
+          el("div", { class: "vr-deep-cta" },
+            el("div", { class: "vr-deep-cta-copy" },
+              liveDeep
+                ? el("span", { class: "vr-deep-dot is-live" })
+                : null,
+              el("span", null,
+                liveDeep
+                  ? (liveDeep.message || "独立深抓线正在提取完整正文、全套配图与热门评论…")
+                  : "当前为雷达轻量摘要 · 想要完整正文、全套高清图与热评？"
+              )
+            ),
+            liveDeep
+              ? el("button", {
+                  type: "button",
+                  class: "btn-link",
+                  style: { fontSize: "12px", flexShrink: 0 },
+                  onClick: async () => {
+                    await api("DELETE", `/api/viral/deepfetch/jobs/${encodeURIComponent(liveDeep.id)}`).catch(() => {});
+                    renderModalContent();
+                  },
+                }, "取消")
+              : deepBtn
+          )
+        );
+      }
+
+      if (Array.isArray(post.tags) && post.tags.length > 0) {
+        wrap.append(
+          el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
+            ...post.tags.map((t) => el("span", { class: "vr-metric-chip" }, `#${t}`))
+          )
+        );
+      }
 
       if (isForeign) {
         const transPicker = createTextModelPicker(
@@ -1563,6 +1591,35 @@ export async function renderViral(root, ctx) {
         );
       }
 
+      if (Array.isArray(post.topComments) && post.topComments.length > 0) {
+        const copyCommentsText = () =>
+          post.topComments.map((c, idx) => `${idx + 1}. ${c.author || "网友"}：${c.content}`).join("\n");
+        wrap.append(
+          el("div", { class: "vr-comments-box col" },
+            el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px" } },
+              el("strong", { style: { fontSize: "13px" } }, `热门评论精选 (${post.topComments.length})`),
+              el("button", {
+                type: "button",
+                class: "btn-link",
+                style: { fontSize: "12px" },
+                onClick: async () => toast(await copyText(copyCommentsText()) ? "✓ 已复制热评" : "复制失败"),
+              }, "复制热评")
+            ),
+            el("div", { class: "vr-comments-scroll col" },
+              ...post.topComments.map((cm) =>
+                el("div", { class: "vr-comment-row" },
+                  el("div", { class: "row", style: { justifyContent: "space-between", gap: "8px", fontSize: "11.5px" } },
+                    el("strong", { style: { color: "var(--ink)" } }, cm.author || "网友"),
+                    cm.likes > 0 ? el("span", { class: "muted" }, `♥ ${fmtCount(cm.likes)}`) : null
+                  ),
+                  el("div", { class: "vr-comment-text" }, cm.content)
+                )
+              )
+            )
+          )
+        );
+      }
+
       const saveBtn = el("button", {
         type: "button",
         class: "btn btn-primary",
@@ -1575,10 +1632,10 @@ export async function renderViral(root, ctx) {
               summary: (showZh && translatedBody) ? translatedBody.slice(0, 360) : (bodyText || post.summary || ""),
               rawText: (showZh && translatedBody)
                 ? `${translatedBody}\n\n---\n原文：\n${fullText || post.title}`.trim()
-                : (fullText || post.summary || ""),
+                : "",
             });
             post.savedViralId = res?.item?.id || "saved";
-            toast("✓ 已连同完整正文收入「我的爆款库」，不受雷达自动清理影响");
+            toast("✓ 已连同完整正文、全图与热评收入「我的爆款库」");
             await loadVault();
             closeModal();
           } catch (err) {
@@ -1597,9 +1654,20 @@ export async function renderViral(root, ctx) {
       );
     }
 
+    activeModalDeepFetchHook = (ev) => {
+      if (!wrap.isConnected) {
+        activeModalDeepFetchHook = null;
+        return;
+      }
+      if (ev?.job?.postId === post.id || ev?.post?.id === post.id) {
+        if (ev?.post) Object.assign(post, ev.post);
+        renderModalContent();
+      }
+    };
+
     renderModalContent();
     showModal(post.platform === "x_article" ? "X 图文阅读" : "对标动态详情", wrap, [
-      el("button", { type: "button", class: "btn", onClick: closeModal }, "关闭"),
+      el("button", { type: "button", class: "btn", onClick: () => { activeModalDeepFetchHook = null; closeModal(); } }, "关闭"),
     ], { className: "modal-viral-detail" });
   }
 
@@ -1839,20 +1907,6 @@ export async function renderViral(root, ctx) {
                   paintList();
                 },
               }, "↻"),
-              (() => {
-                const bf = activeBackfillForAccount(acc.id);
-                return el("button", {
-                  type: "button",
-                  class: "vr-drawer-act" + (bf ? " is-backfill-live" : ""),
-                  title: bf
-                    ? `独立全量线抓取中（已扫描 ${bf.fetchedCount || 0}/${bf.targetItems} 条）`
-                    : (acc.fullBackfillAt ? `上次全量归档：${fmtDateShort(acc.fullBackfillAt)}，点击可再次全量抓取` : "走独立全量线深度抓取该博主历史内容（不影响日常雷达速度）"),
-                  onClick: () => {
-                    closeDrawer();
-                    openStartBackfillModal(acc);
-                  },
-                }, bf ? `抓 ${bf.fetchedCount || 0}/${bf.targetItems}` : (acc.fullBackfillAt ? "✓全量" : "全量"));
-              })(),
               el("button", {
                 type: "button",
                 class: "vr-drawer-act",

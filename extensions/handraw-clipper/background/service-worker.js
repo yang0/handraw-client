@@ -1,5 +1,5 @@
 import { initRadarWorker, pollRadarOnce } from "./radar-worker.js";
-import { initBackfillWorker, pollBackfillOnce } from "./backfill-worker.js";
+import { initDeepFetchWorker, pollDeepFetchOnce } from "./deepfetch-worker.js";
 
 const MENU_ID = "handraw-clip-inspiration";
 const DEFAULT_CONFIG = {
@@ -745,8 +745,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse(res);
         return;
       }
-      if (msg?.type === "backfillPollNow") {
-        const res = await pollBackfillOnce(loadConfig);
+      if (msg?.type === "deepFetchPollNow") {
+        const res = await pollDeepFetchOnce(loadConfig);
         sendResponse(res);
         return;
       }
@@ -778,4 +778,4 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 });
 
 initRadarWorker(loadConfig);
-initBackfillWorker(loadConfig);
+initDeepFetchWorker(loadConfig);

@@ -19,11 +19,11 @@ import (
 )
 
 const (
-	docKindRadarAccount     = "viral_radar_account"
-	docKindRadarPost        = "viral_radar_post"
-	docKindRadarBackfillJob = "viral_radar_backfill_job"
-	kvKeyRadarSettings      = "viral_radar_settings"
-	kvKeyRadarGuard         = "viral_radar_guard"
+	docKindRadarAccount      = "viral_radar_account"
+	docKindRadarPost         = "viral_radar_post"
+	docKindRadarDeepFetchJob = "viral_radar_deepfetch_job"
+	kvKeyRadarSettings       = "viral_radar_settings"
+	kvKeyRadarGuard          = "viral_radar_guard"
 )
 
 type radarGuardRecord struct {
@@ -81,13 +81,13 @@ type RadarService struct {
 	workerVersion    string
 	lastPruneAt      time.Time
 
-	// Isolated Full Backfill Lane (#518): separate mutex, queue, leases, and cancel handles
-	// so heavy historical archives never block or slow down incremental radar polling.
-	backfillMu             sync.Mutex
-	backfillQueue          []string                      // extension backfill job IDs waiting for backfill worker
-	backfillLeases         map[string]time.Time          // jobID -> lease expiry on backfill lane
-	backfillCancels        map[string]context.CancelFunc // jobID -> cancel func for direct backfill goroutines
-	backfillWorkerLastSeen time.Time
+	// Isolated Single-Post Deep-Fetch Lane (#518): separate mutex, queue, leases, and cancel handles
+	// so fetching full body/images/comments for one interesting post never blocks or slows radar polling.
+	deepFetchMu             sync.Mutex
+	deepFetchQueue          []string                      // extension deep-fetch job IDs waiting for deepfetch worker
+	deepFetchLeases         map[string]time.Time          // jobID -> lease expiry on deep-fetch lane
+	deepFetchCancels        map[string]context.CancelFunc // jobID -> cancel func for direct deep-fetch goroutines
+	deepFetchWorkerLastSeen time.Time
 }
 
 // NewRadarService constructs a Benchmark Account Radar service backed by store.DB.
@@ -98,15 +98,15 @@ func NewRadarService(
 	onChange func(event string, payload any),
 ) *RadarService {
 	return &RadarService{
-		db:              db,
-		httpClient:      httpClient,
-		directHTTP:      directHTTP,
-		coverCacheDir:   coverCacheDir,
-		onChange:        onChange,
-		leases:          map[string]time.Time{},
-		directBusy:      map[string]bool{},
-		backfillLeases:  map[string]time.Time{},
-		backfillCancels: map[string]context.CancelFunc{},
+		db:               db,
+		httpClient:       httpClient,
+		directHTTP:       directHTTP,
+		coverCacheDir:    coverCacheDir,
+		onChange:         onChange,
+		leases:           map[string]time.Time{},
+		directBusy:       map[string]bool{},
+		deepFetchLeases:  map[string]time.Time{},
+		deepFetchCancels: map[string]context.CancelFunc{},
 	}
 }
 
@@ -1362,28 +1362,31 @@ func (s *RadarService) IngestWorkerReport(rep RadarWorkerReport) (int, error) {
 		}
 		fullText := firstNonEmptyStr(trimRuneLen(strings.TrimSpace(wp.FullText), 16000), prev.FullText)
 		post := RadarPost{
-			ID:           postID,
-			CanonicalKey: ck,
-			AccountID:    acc.ID,
-			Platform:     acc.Platform,
-			AuthorName:   acc.Name,
-			AuthorHandle: acc.Handle,
-			AuthorAvatar: acc.AvatarURL,
-			Group:        acc.Group,
-			ContentType:  InferContentType(acc.Platform, wp.ContentType),
-			Title:        firstNonEmptyStr(title, prev.Title, "未命名作品"),
-			Summary:      firstNonEmptyStr(strings.TrimSpace(wp.Summary), prev.Summary),
-			FullText:     fullText,
-			SourceURL:    firstNonEmptyStr(srcURL, prev.SourceURL),
-			CoverURL:     coverURL,
-			MediaURLs:    mediaURLs,
-			CoverWidth:   wp.CoverWidth,
-			CoverHeight:  wp.CoverHeight,
-			PublishedAt:  pubAt,
-			FetchedAt:    nowStr,
-			Metrics:      mergeRadarMetrics(prev.Metrics, wp.Metrics),
-			IsRead:       prev.IsRead,
-			SavedViralID: prev.SavedViralID,
+			ID:            postID,
+			CanonicalKey:  ck,
+			AccountID:     acc.ID,
+			Platform:      acc.Platform,
+			AuthorName:    acc.Name,
+			AuthorHandle:  acc.Handle,
+			AuthorAvatar:  acc.AvatarURL,
+			Group:         acc.Group,
+			ContentType:   InferContentType(acc.Platform, wp.ContentType),
+			Title:         firstNonEmptyStr(title, prev.Title, "未命名作品"),
+			Summary:       firstNonEmptyStr(strings.TrimSpace(wp.Summary), prev.Summary),
+			FullText:      fullText,
+			SourceURL:     firstNonEmptyStr(srcURL, prev.SourceURL),
+			CoverURL:      coverURL,
+			MediaURLs:     mediaURLs,
+			Tags:          prev.Tags,
+			TopComments:   prev.TopComments,
+			CoverWidth:    wp.CoverWidth,
+			CoverHeight:   wp.CoverHeight,
+			PublishedAt:   pubAt,
+			FetchedAt:     nowStr,
+			FullFetchedAt: prev.FullFetchedAt,
+			Metrics:       mergeRadarMetrics(prev.Metrics, wp.Metrics),
+			IsRead:        prev.IsRead,
+			SavedViralID:  prev.SavedViralID,
 		}
 		if post.CoverWidth <= 0 && prev.CoverWidth > 0 {
 			post.CoverWidth = prev.CoverWidth
@@ -1758,9 +1761,6 @@ func (s *RadarService) PruneHistory() (RadarPruneReport, error) {
 		})
 		acc := accByID[accID]
 		capLimit := cfg.MaxPostsPerAccount
-		if acc.BackfillCap > capLimit {
-			capLimit = acc.BackfillCap
-		}
 		// Always preserve at least the latest minFloor posts per creator regardless of publish date
 		// so slow-updating creators and curated WeChat collections (e.g. annual speeches / 10万+精选)
 		// are never wiped to 0 immediately after being fetched.
@@ -1774,9 +1774,9 @@ func (s *RadarService) PruneHistory() (RadarPruneReport, error) {
 
 		kept := make([]RadarPost, 0, len(list))
 		for idx, p := range list {
-			// Keep accounts with explicit full backfill and the latest minFloor items per creator;
+			// Keep posts that the user explicitly deep-fetched (#518) and the latest minFloor items per creator;
 			// expire older items beyond RetentionDays first so report counts stay accurate.
-			if acc.FullBackfillAt == "" && idx >= minFloor {
+			if p.FullFetchedAt == "" && idx >= minFloor {
 				ts := parseAnyRFC3339(firstNonEmptyStr(p.PublishedAt, p.FetchedAt))
 				if !ts.IsZero() && ts.Before(cutoff) {
 					if s.db.DeleteDocHard(docKindRadarPost, p.ID) == nil {
@@ -1785,7 +1785,7 @@ func (s *RadarService) PruneHistory() (RadarPruneReport, error) {
 					continue
 				}
 			}
-			if len(kept) >= capLimit {
+			if len(kept) >= capLimit && p.FullFetchedAt == "" {
 				if s.db.DeleteDocHard(docKindRadarPost, p.ID) == nil {
 					report.RemovedOverflowPosts++
 				}

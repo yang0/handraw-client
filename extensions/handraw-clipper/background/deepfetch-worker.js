@@ -1,0 +1,615 @@
+// Isolated Single-Post Deep Full-Content Fetch Worker for Handraw Clipper (#518).
+// Runs strictly on its OWN scheduling lane (/api/viral/deepfetch/worker/*),
+// its own alarm, its own busy flag, and its own tab — NEVER blocking or slowing
+// down the fast incremental radar worker (radar-worker.js).
+
+import {
+  WORKER_VERSION,
+  getActiveRadarPlatform,
+  normalizeBase,
+  sleep,
+  waitForTabComplete,
+} from "./radar-worker.js";
+
+const DEEPFETCH_ALARM_NAME = "handraw-deepfetch-poll";
+let deepFetchBusy = false;
+
+// Executed in page MAIN world on a single Xiaohongshu note page to capture full body,
+// ALL high-res gallery images, hashtags, exact metrics, and top comments.
+function extractXhsPostDeepInPage() {
+  const parseCount = (raw) => {
+    const s = String(raw || "").replace(/[,+\s]/g, "").trim();
+    if (!s) return 0;
+    const m = s.match(/([0-9]+(?:\.[0-9]+)?)\s*(亿|万|w|k)?/i);
+    if (!m) return 0;
+    let n = parseFloat(m[1]);
+    if (!Number.isFinite(n)) return 0;
+    const u = (m[2] || "").toLowerCase();
+    if (u === "亿") n *= 1e8;
+    else if (u === "万" || u === "w") n *= 1e4;
+    else if (u === "k") n *= 1e3;
+    return Math.round(n);
+  };
+
+  const bodyText = (document.body?.innerText || "").slice(0, 4000);
+  const hrefNow = String(location.href || "");
+  if (
+    /\/website-login\/captcha|\/404(?:\?|$)/.test(hrefNow) ||
+    /安全验证|滑块验证|请通过安全验证|安全限制|300011|账号异常/.test(bodyText)
+  ) {
+    return { status: "needs_login", error: "小红书笔记页触发安全验证，请先在 Chrome 正常打开小红书过一次验证" };
+  }
+
+  let title = "";
+  let fullText = "";
+  let publishedAt = "";
+  const mediaUrls = [];
+  const seenImg = new Set();
+  const pushImg = (u) => {
+    const s = String(u || "").trim().replace(/^http:\/\//i, "https://");
+    if (!s || seenImg.has(s) || mediaUrls.length >= 24) return;
+    seenImg.add(s);
+    mediaUrls.push(s);
+  };
+  const tags = [];
+  const seenTag = new Set();
+  const pushTag = (t) => {
+    const s = String(t || "").replace(/^#+/, "").trim();
+    if (!s || seenTag.has(s.toLowerCase()) || tags.length >= 20) return;
+    seenTag.add(s.toLowerCase());
+    tags.push(s);
+  };
+  const topComments = [];
+  const seenC = new Set();
+  let likes = 0, collects = 0, comments = 0, shares = 0;
+
+  // 1. Prefer structured window.__INITIAL_STATE__.note.noteDetailMap
+  try {
+    const st = window.__INITIAL_STATE__;
+    const detailMap = st?.note?.noteDetailMap?._rawValue || st?.note?.noteDetailMap || {};
+    const entries = Object.values(detailMap).filter((v) => v && v.note);
+    const chosen = entries[0];
+    if (chosen?.note) {
+      const n = chosen.note;
+      title = String(n.title || "").trim();
+      fullText = String(n.desc || "").trim();
+      const ts = Number(n.time || n.lastUpdateTime || 0);
+      if (ts > 0) {
+        const ms = ts > 1e12 ? ts : ts * 1000;
+        const d = new Date(ms);
+        if (!Number.isNaN(d.getTime())) publishedAt = d.toISOString();
+      }
+      const imgs = Array.isArray(n.imageList) ? n.imageList : [];
+      for (const im of imgs) {
+        pushImg(im?.urlDefault || im?.urlPre || im?.url || im?.infoList?.[0]?.url);
+      }
+      const tList = Array.isArray(n.tagList) ? n.tagList : [];
+      for (const tg of tList) pushTag(tg?.name || tg);
+
+      const inter = n.interactInfo || {};
+      likes = parseCount(inter.likedCount);
+      collects = parseCount(inter.collectedCount);
+      comments = parseCount(inter.commentCount);
+      shares = parseCount(inter.shareCount);
+    }
+    const cList = chosen?.comments?.list || [];
+    for (const c of cList) {
+      const content = String(c?.content || "").trim();
+      if (!content || seenC.has(content)) continue;
+      seenC.add(content);
+      topComments.push({
+        author: String(c?.userInfo?.nickname || "").trim(),
+        content: content.slice(0, 480),
+        likes: parseCount(c?.likeCount || 0),
+        time: c?.createTime ? new Date(Number(c.createTime)).toISOString() : "",
+      });
+      if (topComments.length >= 15) break;
+    }
+  } catch {}
+
+  // 2. DOM fallback & enrichment (captures live loaded images & comments)
+  if (!title) {
+    title = (document.querySelector("#detail-title, .note-content .title")?.textContent || "").trim();
+  }
+  if (!fullText) {
+    fullText = (document.querySelector("#detail-desc, .note-content .desc")?.innerText || "").trim();
+  }
+  for (const a of document.querySelectorAll('#detail-desc a.tag, a[href*="/search_result?keyword="]')) {
+    pushTag(a.textContent);
+  }
+  if (!mediaUrls.length) {
+    for (const im of document.querySelectorAll(".swiper-slide:not(.swiper-slide-duplicate) img, .note-slider-img img, .media-container img")) {
+      const u = im.currentSrc || im.src || "";
+      if (u && !/avatar|icon/i.test(u)) pushImg(u);
+    }
+  }
+  if (!likes) likes = parseCount(document.querySelector(".interact-container .like-wrapper .count")?.textContent);
+  if (!collects) collects = parseCount(document.querySelector(".interact-container .collect-wrapper .count")?.textContent);
+  if (!comments) comments = parseCount(document.querySelector(".interact-container .chat-wrapper .count")?.textContent);
+
+  if (topComments.length < 6) {
+    for (const item of document.querySelectorAll(".comment-item, .parent-comment")) {
+      const content = (item.querySelector(".content, .note-text")?.innerText || "").trim();
+      if (!content || seenC.has(content)) continue;
+      seenC.add(content);
+      const author = (item.querySelector(".author-wrapper .name, .name")?.textContent || "").trim();
+      const cLikes = parseCount(item.querySelector(".like .count, .like-wrapper .count")?.textContent || "0");
+      topComments.push({ author, content: content.slice(0, 480), likes: cLikes });
+      if (topComments.length >= 15) break;
+    }
+  }
+
+  if (!fullText && !title && !mediaUrls.length) {
+    const needLogin = /登录后查看|扫码登录|立即登录/.test(bodyText);
+    return {
+      status: needLogin ? "needs_login" : "error",
+      error: needLogin ? "请先在 Chrome 登录小红书网页版后再执行单条深抓" : "未在小红书笔记页读取到完整正文或图片",
+    };
+  }
+  return {
+    status: "ok",
+    title,
+    fullText: (title && fullText && !fullText.startsWith(title) ? `${title}\n\n${fullText}` : (fullText || title)).slice(0, 32000),
+    coverUrl: mediaUrls[0] || "",
+    mediaUrls,
+    tags,
+    publishedAt,
+    topComments,
+    metrics: { likes, collects, comments, shares, imageCount: mediaUrls.length, metricSource: "clipper" },
+  };
+}
+
+// Executed in page MAIN world on a single Douyin video/note page to capture full caption,
+// hashtags, slide gallery images (if note), exact metrics, and hot comments.
+async function extractDouyinPostDeepInPage() {
+  const sleepIn = (ms) => new Promise((r) => setTimeout(r, ms));
+  const parseCount = (raw) => {
+    const s = String(raw || "").replace(/[,+\s]/g, "").trim();
+    if (!s) return 0;
+    const m = s.match(/([0-9]+(?:\.[0-9]+)?)\s*(亿|万|w|k)?/i);
+    if (!m) return 0;
+    let n = parseFloat(m[1]);
+    if (!Number.isFinite(n)) return 0;
+    const u = (m[2] || "").toLowerCase();
+    if (u === "亿") n *= 1e8;
+    else if (u === "万" || u === "w") n *= 1e4;
+    else if (u === "k") n *= 1e3;
+    return Math.round(n);
+  };
+
+  const bodyText = (document.body?.innerText || "").slice(0, 3500);
+  if (/安全验证|拖动滑块|完成验证/.test(bodyText) || document.querySelector('[class*="captcha"], iframe[src*="verify"]')) {
+    return { status: "needs_login", error: "抖音作品页触发安全验证，请先在 Chrome 过一次验证" };
+  }
+
+  // Gently scroll to trigger comment list hydration.
+  try { window.scrollBy({ top: 520, behavior: "smooth" }); } catch {}
+  await sleepIn(1400);
+
+  let title = "";
+  for (const sel of ['[data-e2e="detail-video-info"] h1', '[data-e2e="video-desc"]', 'h1']) {
+    const txt = (document.querySelector(sel)?.innerText || "").trim();
+    if (txt && txt.length >= 2 && !/^(抖音|登录)$/.test(txt)) {
+      title = txt;
+      break;
+    }
+  }
+  const tags = [];
+  const seenTag = new Set();
+  for (const m of title.matchAll(/#([^\s#]{1,30})/g)) {
+    const t = m[1].trim();
+    if (t && !seenTag.has(t.toLowerCase())) {
+      seenTag.add(t.toLowerCase());
+      tags.push(t);
+    }
+  }
+
+  const mediaUrls = [];
+  const seenImg = new Set();
+  for (const im of document.querySelectorAll('.focusPanel img, [data-e2e="note-image"] img, .swiper-slide img')) {
+    const u = im.currentSrc || im.src || "";
+    if (!u || seenImg.has(u) || /avatar|aweme-avatar|icon|emoji/i.test(u)) continue;
+    if ((im.naturalWidth || 0) > 0 && im.naturalWidth < 200) continue;
+    seenImg.add(u);
+    mediaUrls.push(u);
+    if (mediaUrls.length >= 20) break;
+  }
+
+  const likes = parseCount(document.querySelector('[data-e2e="detail-video-info"] [data-e2e="video-player-digg"], [data-e2e="digg-count"]')?.textContent);
+  const comments = parseCount(document.querySelector('[data-e2e="video-player-comment"], [data-e2e="comment-count"]')?.textContent);
+  const collects = parseCount(document.querySelector('[data-e2e="video-player-collect"], [data-e2e="collect-count"]')?.textContent);
+  const shares = parseCount(document.querySelector('[data-e2e="video-player-share"], [data-e2e="share-count"]')?.textContent);
+
+  const topComments = [];
+  const seenC = new Set();
+  for (const item of document.querySelectorAll('[data-e2e="comment-item"]')) {
+    const lines = (item.innerText || "").split("\n").map((s) => s.trim()).filter(Boolean);
+    if (lines.length < 2) continue;
+    const author = lines[0];
+    const content = lines.slice(1).find((l) => l.length >= 2 && !/^(作者|赞|回复|展开|\d+小时前|\d+天前|\d+分钟前|IP属地)/.test(l)) || "";
+    if (!content || seenC.has(content)) continue;
+    seenC.add(content);
+    const cLikes = parseCount(item.querySelector('[data-e2e="comment-item-like-count"]')?.textContent || "0");
+    topComments.push({ author: author.slice(0, 40), content: content.slice(0, 480), likes: cLikes });
+    if (topComments.length >= 15) break;
+  }
+
+  if (!title && !mediaUrls.length && !topComments.length) {
+    return { status: "error", error: "未在抖音作品页读取到完整文案或评论（请确认 Chrome 已登录抖音）" };
+  }
+  return {
+    status: "ok",
+    title: title.slice(0, 180),
+    fullText: title.slice(0, 32000),
+    coverUrl: mediaUrls[0] || "",
+    mediaUrls,
+    tags,
+    topComments,
+    metrics: { likes, comments, collects, shares, imageCount: mediaUrls.length, metricSource: "clipper" },
+  };
+}
+
+// Executed in page MAIN world on a single X status page to capture untruncated long-form text /
+// X Article body, author self-thread continuation, ALL large images, exact metrics, and top replies.
+async function extractXPostDeepInPage(targetUrl) {
+  const sleepIn = (ms) => new Promise((r) => setTimeout(r, ms));
+  const parseCount = (raw) => {
+    const s = String(raw || "").replace(/,/g, "").trim();
+    if (!s) return 0;
+    const m = s.match(/([0-9]+(?:\.[0-9]+)?)\s*(亿|万|w|k|m|b)?/i);
+    if (!m) return 0;
+    let n = parseFloat(m[1]);
+    if (!Number.isFinite(n)) return 0;
+    const u = (m[2] || "").toLowerCase();
+    if (u === "亿") n *= 1e8;
+    else if (u === "万" || u === "w") n *= 1e4;
+    else if (u === "k") n *= 1e3;
+    else if (u === "m") n *= 1e6;
+    else if (u === "b") n *= 1e9;
+    return Math.round(n);
+  };
+
+  if (/\/i\/flow\/login|\/account\/access/.test(String(location.href || ""))) {
+    return { status: "needs_login", error: "请先在 Chrome 登录 X (x.com)，再执行单条深抓" };
+  }
+
+  let ready = false;
+  for (let i = 0; i < 18; i++) {
+    if (document.querySelector('article[data-testid="tweet"]')) {
+      ready = true;
+      break;
+    }
+    await sleepIn(650);
+  }
+  if (!ready) {
+    return { status: "error", error: "X 推文详情页超时未渲染（请确认代理连通与登录态）" };
+  }
+
+  const statusId = String(targetUrl || location.href).match(/\/status\/(\d+)/)?.[1] || "";
+  const expandShowMore = (root) => {
+    let clicked = false;
+    const showMoreRe = /^(显示更多|Show more|もっと見る|Mostrar más)$/i;
+    for (const el of root.querySelectorAll('[data-testid="tweet-text-show-more-link"], button, [role="button"]')) {
+      const txt = (el.textContent || "").trim();
+      if (el.getAttribute("data-testid") === "tweet-text-show-more-link" || (txt.length < 24 && showMoreRe.test(txt))) {
+        if (!(el.tagName === "A" && el.getAttribute("href"))) {
+          try { el.click(); clicked = true; } catch {}
+        }
+      }
+    }
+    return clicked;
+  };
+
+  // Scroll gently twice to load thread continuations & top replies.
+  expandShowMore(document);
+  await sleepIn(700);
+  try { window.scrollBy({ top: 820, behavior: "smooth" }); } catch {}
+  await sleepIn(1200);
+  expandShowMore(document);
+  try { window.scrollBy({ top: 820, behavior: "smooth" }); } catch {}
+  await sleepIn(1100);
+
+  const articles = Array.from(document.querySelectorAll('article[data-testid="tweet"]'));
+  if (!articles.length) return { status: "error", error: "未找到推文正文元素" };
+
+  let mainIdx = 0;
+  if (statusId) {
+    const idx = articles.findIndex((a) => Boolean(a.querySelector(`a[href*="/status/${statusId}"]`)));
+    if (idx >= 0) mainIdx = idx;
+  }
+  const mainArt = articles[mainIdx];
+
+  const getHandle = (art) => {
+    const box = art.querySelector('[data-testid="User-Name"]');
+    const m = (box?.innerText || "").match(/@([A-Za-z0-9_]{1,30})/);
+    return m ? m[1] : "";
+  };
+  const getAuthorName = (art) => {
+    const box = art.querySelector('[data-testid="User-Name"]');
+    return (box?.innerText || "").split("\n").map((s) => s.trim()).filter(Boolean)[0] || "";
+  };
+  const mainHandle = getHandle(mainArt).toLowerCase();
+
+  // Check if this post is a full X Article!
+  const articleView = document.querySelector('[data-testid="twitterArticleReadView"], [data-testid="longformRichTextComponent"]');
+  const articleTitle = (document.querySelector('[data-testid="twitter-article-title"]')?.innerText || "").trim();
+  const mainTweetText = Array.from(mainArt.querySelectorAll('[data-testid="tweetText"]'))
+    .map((n) => (n.innerText || "").trim())
+    .filter(Boolean)
+    .join("\n\n");
+
+  const threadBlocks = [];
+  if (articleTitle) threadBlocks.push(articleTitle);
+  if (articleView) {
+    const body = (articleView.innerText || "").trim();
+    if (body && body !== articleTitle) threadBlocks.push(body);
+  } else if (mainTweetText) {
+    threadBlocks.push(mainTweetText);
+  }
+
+  const mediaUrls = [];
+  const seenImg = new Set();
+  const collectImgsFrom = (root) => {
+    for (const im of root.querySelectorAll('img[src*="pbs.twimg.com/media"], img[src*="pbs.twimg.com/ext_tw_video_thumb"], img[src*="pbs.twimg.com/card_img"]')) {
+      let u = im.currentSrc || im.src || "";
+      if (!u) continue;
+      try {
+        const parsed = new URL(u);
+        if (parsed.hostname.includes("pbs.twimg.com") && parsed.pathname.includes("/media/")) {
+          parsed.searchParams.set("name", "large");
+          u = parsed.toString();
+        }
+      } catch {}
+      if (!seenImg.has(u) && mediaUrls.length < 24) {
+        seenImg.add(u);
+        mediaUrls.push(u);
+      }
+    }
+  };
+  collectImgsFrom(articleView || mainArt);
+
+  const topComments = [];
+  const seenC = new Set();
+  const discoverRe = /^(Discover more|发现更多|More posts|相关帖子|更多帖子)$/i;
+
+  for (let i = mainIdx + 1; i < articles.length && i <= mainIdx + 20; i++) {
+    const cand = articles[i];
+    const prevCell = cand.closest('[data-testid="cellInnerDiv"]')?.previousElementSibling;
+    if (prevCell && discoverRe.test((prevCell.innerText || "").trim())) break;
+
+    const h = getHandle(cand).toLowerCase();
+    const txt = Array.from(cand.querySelectorAll('[data-testid="tweetText"]'))
+      .map((n) => (n.innerText || "").trim())
+      .filter(Boolean)
+      .join("\n");
+    if (!txt) continue;
+
+    // Author self-thread continuation -> append to main fullText + collect its images!
+    if (mainHandle && h === mainHandle && topComments.length === 0) {
+      if (!threadBlocks.includes(txt)) {
+        threadBlocks.push(txt);
+        collectImgsFrom(cand);
+      }
+      continue;
+    }
+
+    if (!seenC.has(txt) && topComments.length < 12) {
+      seenC.add(txt);
+      const cLikes = parseCount(cand.querySelector('[data-testid="like"]')?.getAttribute("aria-label") || cand.querySelector('[data-testid="like"]')?.innerText || "0");
+      topComments.push({
+        author: getAuthorName(cand) || (h ? `@${h}` : ""),
+        content: txt.slice(0, 480),
+        likes: cLikes,
+        time: cand.querySelector("time")?.getAttribute("datetime") || "",
+      });
+    }
+  }
+
+  const metricOf = (sel) => {
+    const node = mainArt.querySelector(sel);
+    if (!node) return 0;
+    const aria = node.getAttribute("aria-label") || "";
+    if (aria) {
+      const v = parseCount(aria);
+      if (v > 0) return v;
+    }
+    return parseCount(node.innerText || "");
+  };
+  let views = metricOf('a[href*="/analytics"]');
+  if (!views) {
+    const viewSpan = Array.from(mainArt.querySelectorAll("span")).find((s) => /Views|次查看/i.test(s.textContent || ""));
+    if (viewSpan?.parentElement) views = parseCount(viewSpan.parentElement.innerText);
+  }
+
+  const fullText = threadBlocks.join("\n\n").trim();
+  const tags = Array.from(fullText.matchAll(/#([^\s#]{1,30})/g)).map((m) => m[1]).slice(0, 16);
+
+  return {
+    status: "ok",
+    title: (articleTitle || fullText.split("\n")[0] || "").slice(0, 180),
+    fullText: fullText.slice(0, 32000),
+    coverUrl: mediaUrls[0] || "",
+    mediaUrls,
+    tags,
+    publishedAt: mainArt.querySelector("time")?.getAttribute("datetime") || "",
+    topComments,
+    metrics: {
+      views,
+      likes: metricOf('[data-testid="like"]'),
+      collects: metricOf('[data-testid="bookmark"]'),
+      comments: metricOf('[data-testid="reply"]'),
+      shares: metricOf('[data-testid="retweet"]'),
+      imageCount: mediaUrls.length,
+      metricSource: "clipper",
+    },
+  };
+}
+
+function extractGenericPostDeepInPage() {
+  const title = (document.querySelector('meta[property="og:title"]')?.content || document.title || "").trim();
+  const root = document.querySelector("article, main") || document.body;
+  const fullText = (root?.innerText || "").trim().slice(0, 24000);
+  const mediaUrls = [];
+  const seen = new Set();
+  for (const im of (root || document).querySelectorAll("img")) {
+    const u = im.currentSrc || im.src || "";
+    if (!u || seen.has(u) || (im.naturalWidth > 0 && im.naturalWidth < 180)) continue;
+    seen.add(u);
+    mediaUrls.push(u);
+    if (mediaUrls.length >= 16) break;
+  }
+  return {
+    status: fullText || mediaUrls.length ? "ok" : "error",
+    error: fullText || mediaUrls.length ? "" : "未能从页面读取完整内容",
+    title,
+    fullText,
+    coverUrl: mediaUrls[0] || "",
+    mediaUrls,
+  };
+}
+
+async function runSingleDeepFetchTask(task) {
+  let tabId = null;
+  try {
+    const tab = await chrome.tabs.create({ url: task.sourceUrl, active: false });
+    tabId = tab.id;
+    const loaded = await waitForTabComplete(tabId, 20000);
+    if (!loaded) return { status: "error", error: "单条深抓后台标签页提前关闭" };
+    await sleep(task.platform === "x_article" ? 1400 : 2800);
+
+    let func = extractGenericPostDeepInPage;
+    let args = [];
+    if (task.platform === "xiaohongshu") {
+      func = extractXhsPostDeepInPage;
+    } else if (task.platform === "douyin") {
+      func = extractDouyinPostDeepInPage;
+    } else if (task.platform === "x_article") {
+      func = extractXPostDeepInPage;
+      args = [task.sourceUrl];
+    }
+
+    const results = await chrome.scripting.executeScript({
+      target: { tabId },
+      world: "MAIN",
+      func,
+      args,
+    });
+    const out = results?.[0]?.result;
+    if (!out || typeof out !== "object") {
+      return { status: "error", error: "单条爆款深抓返回空结果" };
+    }
+    return out;
+  } catch (err) {
+    return { status: "error", error: err?.message || String(err) };
+  } finally {
+    if (tabId !== null) {
+      await chrome.tabs.remove(tabId).catch(() => {});
+    }
+  }
+}
+
+export async function pollDeepFetchOnce(loadConfig) {
+  if (deepFetchBusy) return { ok: true, busy: true };
+  const cfg = await loadConfig();
+  const base = normalizeBase(cfg?.clientUrl);
+  if (!base || !cfg?.clipToken) return { ok: false, error: "unpaired" };
+
+  let parsedBase;
+  try {
+    parsedBase = new URL(base);
+    if (parsedBase.protocol !== "http:" || !["127.0.0.1", "localhost"].includes(parsedBase.hostname)) {
+      return { ok: false, error: "non-local" };
+    }
+  } catch {
+    return { ok: false, error: "bad-url" };
+  }
+
+  deepFetchBusy = true;
+  try {
+    // Only avoid opening a duplicate tab to Xiaohongshu if radar lane is touching XHS at this exact second.
+    const activeRadarPlat = getActiveRadarPlatform();
+    const qs = new URLSearchParams({ v: WORKER_VERSION });
+    if (activeRadarPlat === "xiaohongshu") {
+      qs.set("skip", "xiaohongshu");
+    }
+
+    const nextResp = await fetch(`${parsedBase.origin}/api/viral/deepfetch/worker/next?${qs.toString()}`, {
+      method: "GET",
+      credentials: "omit",
+      signal: AbortSignal.timeout(8000),
+      headers: {
+        "X-Handraw-Clip-Token": cfg.clipToken,
+        "X-Handraw-Worker-Version": WORKER_VERSION,
+      },
+    }).catch(() => null);
+    if (!nextResp || !nextResp.ok) return { ok: false, offline: true };
+
+    const nextData = await nextResp.json().catch(() => ({}));
+    const task = nextData?.task || null;
+    if (!task || !task.jobId || !task.postId || !task.sourceUrl) {
+      return { ok: true, idle: true };
+    }
+
+    const res = await runSingleDeepFetchTask(task);
+    await fetch(`${parsedBase.origin}/api/viral/deepfetch/worker/report`, {
+      method: "POST",
+      credentials: "omit",
+      signal: AbortSignal.timeout(15000),
+      headers: {
+        "Content-Type": "application/json",
+        "X-Handraw-Clip-Token": cfg.clipToken,
+        "X-Handraw-Worker-Version": WORKER_VERSION,
+      },
+      body: JSON.stringify({
+        jobId: task.jobId,
+        postId: task.postId,
+        workerVersion: WORKER_VERSION,
+        status: res.status || "ok",
+        error: res.error || "",
+        message: res.message || "",
+        title: res.title || "",
+        summary: res.summary || "",
+        fullText: res.fullText || "",
+        coverUrl: res.coverUrl || "",
+        mediaUrls: Array.isArray(res.mediaUrls) ? res.mediaUrls : [],
+        tags: Array.isArray(res.tags) ? res.tags : [],
+        publishedAt: res.publishedAt || "",
+        metrics: res.metrics || null,
+        topComments: Array.isArray(res.topComments) ? res.topComments : [],
+      }),
+    }).catch(() => {});
+
+    // Immediately pick up next queued single-post deep-fetch task after a polite 3s gap.
+    setTimeout(() => void pollDeepFetchOnce(loadConfig), 3000);
+    return { ok: true, jobId: task.jobId, status: res.status || "ok" };
+  } finally {
+    deepFetchBusy = false;
+  }
+}
+
+export function initDeepFetchWorker(loadConfig) {
+  const ensureAlarm = () => {
+    try {
+      chrome.alarms.create(DEEPFETCH_ALARM_NAME, { periodInMinutes: 1 });
+    } catch {}
+  };
+  ensureAlarm();
+  chrome.runtime.onInstalled.addListener(() => {
+    ensureAlarm();
+    void pollDeepFetchOnce(loadConfig);
+  });
+  chrome.runtime.onStartup.addListener(() => {
+    ensureAlarm();
+    void pollDeepFetchOnce(loadConfig);
+  });
+  chrome.alarms.onAlarm.addListener((alarm) => {
+    if (alarm?.name === DEEPFETCH_ALARM_NAME) {
+      void pollDeepFetchOnce(loadConfig);
+    }
+  });
+  // Lightweight fast poll while service worker is active so user-clicked deep-fetch feels snappy!
+  setInterval(() => {
+    if (!deepFetchBusy) void pollDeepFetchOnce(loadConfig);
+  }, 8000);
+  void pollDeepFetchOnce(loadConfig);
+}

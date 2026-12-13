@@ -516,6 +516,7 @@ type viralUpsertReq struct {
 	CoverURL        string          `json:"coverUrl"`
 	CoverDataURL    string          `json:"coverDataUrl"`
 	Images          []string        `json:"images"`          // data:image/... strings
+	RemoteImageURLs []string        `json:"remoteImageUrls"` // remote image URLs downloaded into vault (#518)
 	LocalImagePaths []string        `json:"localImagePaths"` // paths under appdir (e.g. from remix.js)
 	EvidenceDataURL string          `json:"evidenceDataUrl"`
 	PublishedAt     string          `json:"publishedAt"`
@@ -575,6 +576,14 @@ func (s *Server) upsertViralFromRequest(ctx context.Context, req viralUpsertReq,
 			break
 		}
 		if saved, err := persistViralDataURL(dataURL, "img"); err == nil && saved != "" {
+			imgPaths = append(imgPaths, saved)
+		}
+	}
+	for _, remoteU := range req.RemoteImageURLs {
+		if len(imgPaths) >= 12 || len(imgPaths) >= maxViralImages {
+			break
+		}
+		if saved := downloadCoverToViral(ctx, remoteU); saved != "" {
 			imgPaths = append(imgPaths, saved)
 		}
 	}

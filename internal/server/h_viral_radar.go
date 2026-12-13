@@ -41,10 +41,10 @@ func (s *Server) viralRadarOverview(_ http.ResponseWriter, _ *http.Request) (any
 		accounts = []viral.RadarAccount{}
 	}
 	return map[string]any{
-		"accounts":     accounts,
-		"settings":     r.GetSettings(),
-		"stats":        r.Stats(),
-		"backfillJobs": r.ListBackfillJobs(),
+		"accounts":      accounts,
+		"settings":      r.GetSettings(),
+		"stats":         r.Stats(),
+		"deepFetchJobs": r.ListDeepFetchJobs(),
 	}, nil
 }
 
@@ -206,13 +206,43 @@ func (s *Server) viralRadarSavePostToVault(_ http.ResponseWriter, req *http.Requ
 		if rawText == "" {
 			rawText = post.Summary
 		}
+		if len(post.TopComments) > 0 {
+			var cb strings.Builder
+			if rawText != "" {
+				cb.WriteString(rawText)
+				cb.WriteString("\n\n---\n【热门评论精选】\n")
+			}
+			for i, cm := range post.TopComments {
+				if i >= 10 {
+					break
+				}
+				author := strings.TrimSpace(cm.Author)
+				if author == "" {
+					author = "网友"
+				}
+				cb.WriteString("- " + author + "：" + strings.TrimSpace(cm.Content) + "\n")
+			}
+			rawText = strings.TrimSpace(cb.String())
+		}
 	}
 	tags := []string{}
+	seenTag := map[string]bool{}
+	addTag := func(t string) {
+		t = strings.TrimSpace(t)
+		if t == "" || seenTag[strings.ToLower(t)] {
+			return
+		}
+		seenTag[strings.ToLower(t)] = true
+		tags = append(tags, t)
+	}
 	if post.Group != "" {
-		tags = append(tags, post.Group)
+		addTag(post.Group)
 	}
 	if post.OutlierRatio >= 2.0 {
-		tags = append(tags, "超常爆款")
+		addTag("超常爆款")
+	}
+	for _, tg := range post.Tags {
+		addTag(tg)
 	}
 	item, merged, err := s.upsertViralFromRequest(req.Context(), viralUpsertReq{
 		Platform:     post.Platform,
@@ -224,8 +254,9 @@ func (s *Server) viralRadarSavePostToVault(_ http.ResponseWriter, req *http.Requ
 		SourceURL:    post.SourceURL,
 		AuthorName:   post.AuthorName,
 		AuthorHandle: post.AuthorHandle,
-		CoverURL:     post.CoverURL,
-		PublishedAt:  post.PublishedAt,
+		CoverURL:        post.CoverURL,
+		RemoteImageURLs: post.MediaURLs,
+		PublishedAt:     post.PublishedAt,
 		Category:     post.Group,
 		Tags:         tags,
 		IngestMode:   "radar",
@@ -339,55 +370,56 @@ func (s *Server) viralRadarWorkerReport(_ http.ResponseWriter, req *http.Request
 	return map[string]any{"ok": true, "added": added}, nil
 }
 
-// ==================== ISOLATED FULL BACKFILL LANE (#518) ====================
+// ==================== ISOLATED SINGLE-POST DEEP-FETCH LANE (#518) ====================
 
-func (s *Server) viralBackfillListJobs(_ http.ResponseWriter, _ *http.Request) (any, error) {
+func (s *Server) viralDeepFetchListJobs(_ http.ResponseWriter, _ *http.Request) (any, error) {
 	r := s.viralRadar()
 	if r == nil {
-		return map[string]any{"ok": true, "jobs": []viral.BackfillJob{}}, nil
+		return map[string]any{"ok": true, "jobs": []viral.DeepFetchJob{}}, nil
 	}
 	return map[string]any{
 		"ok":   true,
-		"jobs": r.ListBackfillJobs(),
+		"jobs": r.ListDeepFetchJobs(),
 	}, nil
 }
 
-func (s *Server) viralBackfillStart(_ http.ResponseWriter, req *http.Request) (any, error) {
+func (s *Server) viralDeepFetchStart(_ http.ResponseWriter, req *http.Request) (any, error) {
 	r := s.viralRadar()
 	if r == nil {
 		return nil, bad("对标雷达服务尚未初始化")
 	}
-	id := strings.TrimSpace(req.PathValue("id"))
+	postID := strings.TrimSpace(req.PathValue("id"))
 	var body struct {
-		TargetItems int `json:"targetItems"`
+		Force bool `json:"force"`
 	}
 	_ = decode(req, &body)
-	job, err := r.StartBackfill(id, body.TargetItems)
+	job, post, err := r.StartDeepFetch(postID, body.Force)
 	if err != nil {
 		return nil, bad(err.Error())
 	}
-	s.trackViralFeature("viral_backfill_start", map[string]any{"platform": job.Platform, "target": job.TargetItems})
+	s.trackViralFeature("viral_deepfetch_start", map[string]any{"platform": job.Platform, "engine": job.Engine})
 	return map[string]any{
 		"ok":           true,
 		"job":          job,
+		"post":         post,
 		"workerOnline": r.Stats().WorkerOnline,
 	}, nil
 }
 
-func (s *Server) viralBackfillCancel(_ http.ResponseWriter, req *http.Request) (any, error) {
+func (s *Server) viralDeepFetchCancel(_ http.ResponseWriter, req *http.Request) (any, error) {
 	r := s.viralRadar()
 	if r == nil {
 		return nil, bad("对标雷达服务尚未初始化")
 	}
 	id := strings.TrimSpace(req.PathValue("id"))
-	job, err := r.CancelBackfillJob(id)
+	job, err := r.CancelDeepFetchJob(id)
 	if err != nil {
 		return nil, notFound(err.Error())
 	}
 	return map[string]any{"ok": true, "job": job}, nil
 }
 
-func (s *Server) viralBackfillWorkerNext(_ http.ResponseWriter, req *http.Request) (any, error) {
+func (s *Server) viralDeepFetchWorkerNext(_ http.ResponseWriter, req *http.Request) (any, error) {
 	r := s.viralRadar()
 	if r == nil {
 		return map[string]any{"ok": true, "task": nil}, nil
@@ -396,41 +428,19 @@ func (s *Server) viralBackfillWorkerNext(_ http.ResponseWriter, req *http.Reques
 	if ver == "" {
 		ver = strings.TrimSpace(req.URL.Query().Get("v"))
 	}
-	task := r.NextBackfillWorkerTask(ver, strings.TrimSpace(req.URL.Query().Get("skip")))
+	task := r.NextDeepFetchWorkerTask(ver, strings.TrimSpace(req.URL.Query().Get("skip")))
 	return map[string]any{
 		"ok":   true,
 		"task": task,
 	}, nil
 }
 
-func (s *Server) viralBackfillWorkerProgress(_ http.ResponseWriter, req *http.Request) (any, error) {
+func (s *Server) viralDeepFetchWorkerReport(_ http.ResponseWriter, req *http.Request) (any, error) {
 	r := s.viralRadar()
 	if r == nil {
 		return nil, bad("对标雷达服务尚未初始化")
 	}
-	var prog viral.BackfillWorkerProgress
-	if err := decode(req, &prog); err != nil {
-		return nil, err
-	}
-	if strings.TrimSpace(prog.JobID) == "" {
-		return nil, bad("缺少 jobId")
-	}
-	if prog.WorkerVersion == "" {
-		prog.WorkerVersion = strings.TrimSpace(req.Header.Get("X-Handraw-Worker-Version"))
-	}
-	canceled, err := r.ReportBackfillProgress(prog)
-	if err != nil {
-		return nil, bad(err.Error())
-	}
-	return map[string]any{"ok": true, "canceled": canceled}, nil
-}
-
-func (s *Server) viralBackfillWorkerReport(_ http.ResponseWriter, req *http.Request) (any, error) {
-	r := s.viralRadar()
-	if r == nil {
-		return nil, bad("对标雷达服务尚未初始化")
-	}
-	var rep viral.BackfillWorkerReport
+	var rep viral.DeepFetchWorkerReport
 	if err := decode(req, &rep); err != nil {
 		return nil, err
 	}
@@ -440,9 +450,9 @@ func (s *Server) viralBackfillWorkerReport(_ http.ResponseWriter, req *http.Requ
 	if rep.WorkerVersion == "" {
 		rep.WorkerVersion = strings.TrimSpace(req.Header.Get("X-Handraw-Worker-Version"))
 	}
-	added, err := r.ReportBackfillWorkerResult(rep)
+	post, err := r.ReportDeepFetchWorkerResult(rep)
 	if err != nil {
 		return nil, bad(err.Error())
 	}
-	return map[string]any{"ok": true, "added": added}, nil
+	return map[string]any{"ok": true, "post": post}, nil
 }
