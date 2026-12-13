@@ -529,7 +529,10 @@ func isClipBridgePath(p string) bool {
 		p == "/api/inspirations/clip/ping" ||
 		p == "/api/viral/clip" ||
 		p == "/api/viral/radar/worker/next" ||
-		p == "/api/viral/radar/worker/report"
+		p == "/api/viral/radar/worker/report" ||
+		p == "/api/viral/backfill/worker/next" ||
+		p == "/api/viral/backfill/worker/progress" ||
+		p == "/api/viral/backfill/worker/report"
 }
 
 func (s *Server) authorizedClip(r *http.Request) bool {

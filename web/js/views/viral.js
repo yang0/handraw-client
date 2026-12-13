@@ -279,6 +279,8 @@ export async function renderViral(root, ctx) {
     tab: ctx.params?.tab === "vault" ? "vault" : "radar", // radar | vault
     // Radar state
     accounts: [],
+    backfillJobs: [],
+    dismissedBackfillIds: new Set(),
     settings: {
       autoEnabled: true,
       intervalMinutes: 120,
@@ -416,6 +418,7 @@ export async function renderViral(root, ctx) {
 
   let liveRefreshTimer = null;
   let activeDrawerRefresh = null;
+  let backfillStripHost = null;
   const unsubRadar = onEvent("viral_radar", () => {
     if (!root.isConnected) return;
     clearTimeout(liveRefreshTimer);
@@ -429,6 +432,26 @@ export async function renderViral(root, ctx) {
       }
     }, 350);
   });
+  const unsubBackfill = onEvent("viral_backfill", (ev) => {
+    if (!root.isConnected) return;
+    const job = ev?.job;
+    if (job && job.id) {
+      const idx = state.backfillJobs.findIndex((j) => j.id === job.id);
+      if (idx >= 0) state.backfillJobs[idx] = job;
+      else state.backfillJobs.unshift(job);
+      state.dismissedBackfillIds.delete(job.id);
+    }
+    renderBackfillStrip();
+    activeDrawerRefresh?.();
+    if (ev?.action === "done" || ev?.action === "canceled") {
+      clearTimeout(liveRefreshTimer);
+      liveRefreshTimer = setTimeout(async () => {
+        await loadRadarOverview();
+        activeDrawerRefresh?.();
+        if (state.tab === "radar") await resetAndLoadRadarPosts();
+      }, 300);
+    }
+  });
   const unsubViral = onEvent("viral", () => {
     if (!root.isConnected) return;
     void loadVault().then(() => {
@@ -441,6 +464,7 @@ export async function renderViral(root, ctx) {
     document.querySelector(".vr-drawer-backdrop")?.remove();
     disconnectObservers();
     unsubRadar?.();
+    unsubBackfill?.();
     unsubViral?.();
   });
 
@@ -448,12 +472,179 @@ export async function renderViral(root, ctx) {
     const res = await api("GET", "/api/viral/radar/overview").catch(() => null);
     if (!res) return;
     state.accounts = res.accounts || [];
+    if (Array.isArray(res.backfillJobs)) state.backfillJobs = res.backfillJobs;
     if (res.settings) state.settings = res.settings;
     if (res.stats) state.stats = res.stats;
     if (state.radarAccountId && !state.accounts.some((a) => a.id === state.radarAccountId)) {
       state.radarAccountId = "";
     }
     updateHeader();
+    renderBackfillStrip();
+  }
+
+  function activeBackfillForAccount(accountId) {
+    return state.backfillJobs.find(
+      (j) => j.accountId === accountId && (j.status === "queued" || j.status === "running")
+    ) || null;
+  }
+
+  function renderBackfillStrip() {
+    if (!backfillStripHost || !backfillStripHost.isConnected) return;
+    clear(backfillStripHost);
+    const nowMs = Date.now();
+    const visibleJobs = state.backfillJobs.filter((j) => {
+      if (state.dismissedBackfillIds.has(j.id)) return false;
+      if (j.status === "queued" || j.status === "running") return true;
+      const fin = Date.parse(j.finishedAt || j.updatedAt || "");
+      return Number.isFinite(fin) && nowMs - fin < 180000;
+    });
+    if (!visibleJobs.length) {
+      backfillStripHost.style.display = "none";
+      return;
+    }
+    backfillStripHost.style.display = "";
+    for (const job of visibleJobs.slice(0, 3)) {
+      const pInfo = platformInfo(job.platform);
+      const isLive = job.status === "queued" || job.status === "running";
+      const isErr = job.status === "error";
+      const pct = job.targetItems > 0 ? Math.min(100, Math.round((Number(job.fetchedCount || 0) / job.targetItems) * 100)) : 0;
+      backfillStripHost.append(
+        el("div", { class: "vr-backfill-bar" + (isErr ? " is-warn" : "") },
+          el("div", { class: "col", style: { gap: "4px", minWidth: 0, flex: "1" } },
+            el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
+              el("span", { class: "vr-lane-pill" }, isLive ? "📦 独立全量线运行中" : (isErr ? "📦 全量线异常" : "📦 全量归档完成")),
+              el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static" } }, pInfo.short),
+              el("strong", { style: { fontSize: "13px" } }, job.accountName || job.accountId),
+              el("span", { class: "muted", style: { fontSize: "12px" } },
+                `已扫描 ${job.fetchedCount || 0} / ${job.targetItems || 80} · 新增 ${job.addedCount || 0} 条`
+              )
+            ),
+            el("span", { class: "muted", style: { fontSize: "12px", color: isErr ? "var(--accent)" : "" } },
+              job.error || job.message || "独立全量抓取轨道运行中，不影响日常增量雷达速度"
+            ),
+            isLive
+              ? el("div", { class: "vr-backfill-progress" },
+                  el("div", {
+                    class: "vr-backfill-progress-fill" + (job.status === "queued" ? " is-indeterminate" : ""),
+                    style: { width: job.status === "queued" ? "28%" : `${Math.max(8, pct)}%` },
+                  })
+                )
+              : null
+          ),
+          el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
+            isLive
+              ? el("button", {
+                  type: "button",
+                  class: "btn btn-sm",
+                  onClick: async () => {
+                    try {
+                      await api("DELETE", `/api/viral/backfill/jobs/${encodeURIComponent(job.id)}`);
+                      toast("已取消全量抓取任务（已入库的历史内容保留）");
+                    } catch (err) {
+                      toast(err?.message || "取消失败");
+                    }
+                  },
+                }, "取消")
+              : el("button", {
+                  type: "button",
+                  class: "btn btn-sm",
+                  onClick: () => {
+                    state.dismissedBackfillIds.add(job.id);
+                    renderBackfillStrip();
+                  },
+                }, "收起")
+          )
+        )
+      );
+    }
+  }
+
+  function openStartBackfillModal(acc) {
+    if (!acc) return;
+    const active = activeBackfillForAccount(acc.id);
+    if (active) {
+      toast(`「${acc.name}」已在独立全量线抓取中（已扫描 ${active.fetchedCount || 0}/${active.targetItems} 条）`);
+      return;
+    }
+    const pInfo = platformInfo(acc.platform);
+    let selectedTarget = 80;
+    const depthOpts = [
+      { n: 60, label: "近 60 条", hint: "轻快归档" },
+      { n: 100, label: "近 100 条（推荐）", hint: "均衡深度" },
+      { n: 200, label: "近 200 条", hint: "深度历史归档" },
+    ];
+    const chipsWrap = el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap" } });
+    const paintChips = () => {
+      clear(chipsWrap);
+      for (const opt of depthOpts) {
+        const act = selectedTarget === opt.n;
+        chipsWrap.append(
+          el("button", {
+            type: "button",
+            class: "pp-filter-chip" + (act ? " is-active" : ""),
+            style: { padding: "6px 12px" },
+            onClick: () => { selectedTarget = opt.n; paintChips(); },
+          }, `${opt.label} · ${opt.hint}`)
+        );
+      }
+    };
+    paintChips();
+
+    const startBtn = el("button", {
+      type: "button",
+      class: "btn btn-primary",
+      onClick: async () => {
+        startBtn.disabled = true;
+        startBtn.textContent = "加入独立全量线…";
+        try {
+          const res = await api("POST", `/api/viral/radar/accounts/${encodeURIComponent(acc.id)}/backfill`, {
+            targetItems: selectedTarget,
+          });
+          if (res?.job) {
+            state.backfillJobs = [res.job, ...state.backfillJobs.filter((j) => j.id !== res.job.id)];
+            state.dismissedBackfillIds.delete(res.job.id);
+          }
+          closeModal();
+          renderBackfillStrip();
+          activeDrawerRefresh?.();
+          toast(
+            acc.engine === "direct"
+              ? `✓ 已在独立直连全量线启动「${acc.name}」的历史抓取（目标 ${selectedTarget} 条），不影响日常雷达速度`
+              : (res?.workerOnline
+                  ? `✓ 已派发至 Chrome 独立全量线（目标 ${selectedTarget} 条），日常增量雷达不受影响`
+                  : `✓ 已加入独立全量队列，请确保 Chrome 已更新并启用「手绘风灵感捕手 v1.3」`)
+          );
+        } catch (err) {
+          toast(err?.message || "启动全量抓取失败");
+          startBtn.disabled = false;
+          startBtn.textContent = "开始独立全量抓取";
+        }
+      },
+    }, "开始独立全量抓取");
+
+    showModal(`全量抓取历史作品 · ${acc.name || acc.platformUserID}`, el("div", { class: "col", style: { gap: "12px" } },
+      el("div", { class: "vr-info-banner" },
+        el("strong", null, "双轨隔离说明："),
+        el("span", null, "日常雷达只做高速增量更新（遇到已抓作品立即停止）；全量历史抓取运行在完全独立的调度队列与标签页里，绝不阻塞雷达速度。归档完成的历史作品会自动豁免 30 天滚动清理。")
+      ),
+      el("div", { class: "row", style: { gap: "8px", alignItems: "center", fontSize: "13px" } },
+        el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static" } }, pInfo.short),
+        el("strong", null, acc.name || acc.platformUserID),
+        el("span", { class: "muted" }, `当前已收录 ${acc.postCount || 0} 条`)
+      ),
+      el("div", { class: "col", style: { gap: "6px" } },
+        el("label", { style: { fontSize: "12.5px", fontWeight: "600" } }, "选择历史抓取深度"),
+        chipsWrap
+      ),
+      acc.platform === "xiaohongshu" || acc.platform === "wechat_article"
+        ? el("p", { class: "muted", style: { fontSize: "12px", margin: 0, lineHeight: "1.6" } },
+            "提示：小红书与微信公众号后台风控较严，全量线会自动采用慢节奏翻页并在遇到验证码/200013 时立即停手并保留已抓取内容。"
+          )
+        : null
+    ), [
+      el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
+      startBtn,
+    ], { className: "modal-works-dir-migrate" });
   }
 
   async function loadVault() {
@@ -799,6 +990,11 @@ export async function renderViral(root, ctx) {
     );
     bodyEl.appendChild(topShell);
 
+    // Independent Full-Backfill Lane Progress Strip (updates live without re-rendering masonry)
+    backfillStripHost = el("div", { class: "vr-backfill-strip col" });
+    bodyEl.appendChild(backfillStripHost);
+    renderBackfillStrip();
+
     // Multi-platform anti-risk circuit-breaker banners (shown only for platforms currently paused)
     const pGuards = state.stats?.platformGuards || {};
     const pausedGuards = GUARD_PLATFORM_META
@@ -858,6 +1054,7 @@ export async function renderViral(root, ctx) {
       if (selAcc) {
         const pInfo = platformInfo(selAcc.platform);
         const hasWarn = selAcc.status === "needs_login" || selAcc.status === "error";
+        const activeBf = activeBackfillForAccount(selAcc.id);
         bodyEl.appendChild(
           el("div", { class: "vr-active-creator-bar" + (hasWarn ? " is-warn" : "") },
             el("div", { class: "row", style: { gap: "10px", alignItems: "center", minWidth: 0, flexWrap: "wrap" } },
@@ -869,6 +1066,7 @@ export async function renderViral(root, ctx) {
                   el("strong", { style: { fontSize: "13.5px" } }, selAcc.name || selAcc.platformUserID),
                   el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static" } }, pInfo.short),
                   selAcc.group ? el("span", { class: "vr-metric-chip" }, selAcc.group) : null,
+                  selAcc.fullBackfillAt ? el("span", { class: "vr-metric-chip", title: `上次全量归档：${fmtDateShort(selAcc.fullBackfillAt)}` }, "📦 已全量归档") : null,
                   selAcc.followers > 0 ? el("span", { class: "muted", style: { fontSize: "12px" } }, `${fmtCount(selAcc.followers)} 粉`) : null,
                   el("span", { class: "muted", style: { fontSize: "12px" } }, `· ${selAcc.postCount || 0} 条 · ${accountStatusText(selAcc)}`)
                 ),
@@ -878,7 +1076,18 @@ export async function renderViral(root, ctx) {
             el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
               el("button", { type: "button", class: "btn btn-sm", onClick: () => openCreatorsDrawer("all") }, "切换对标号"),
               el("button", { type: "button", class: "btn btn-sm", onClick: () => openURL(selAcc.profileUrl) }, "主页 ↗"),
-              el("button", { type: "button", class: "btn btn-sm", onClick: () => triggerRadarSync(selAcc.id, selAcc.platform) }, "重新巡检"),
+              el("button", {
+                type: "button",
+                class: "btn btn-sm",
+                title: "日常雷达增量更新（仅抓取最新未收录作品）",
+                onClick: () => triggerRadarSync(selAcc.id, selAcc.platform),
+              }, "增量巡检"),
+              el("button", {
+                type: "button",
+                class: "btn btn-sm" + (activeBf ? " btn-primary" : ""),
+                title: "走独立全量历史抓取通道，不阻塞日常雷达",
+                onClick: () => openStartBackfillModal(selAcc),
+              }, activeBf ? `📦 抓取中 ${activeBf.fetchedCount || 0}/${activeBf.targetItems}` : "📦 全量抓取"),
               el("button", {
                 type: "button",
                 class: "btn btn-sm",
@@ -1621,9 +1830,23 @@ export async function renderViral(root, ctx) {
               el("button", {
                 type: "button",
                 class: "vr-drawer-act",
-                title: "立即巡检该账号",
+                title: "立即增量巡检该账号（仅拉取新增内容）",
                 onClick: () => triggerRadarSync(acc.id, acc.platform),
               }, "↻"),
+              (() => {
+                const bf = activeBackfillForAccount(acc.id);
+                return el("button", {
+                  type: "button",
+                  class: "vr-drawer-act" + (bf ? " is-backfill-live" : ""),
+                  title: bf
+                    ? `独立全量线抓取中（已扫描 ${bf.fetchedCount || 0}/${bf.targetItems} 条）`
+                    : (acc.fullBackfillAt ? `上次全量归档：${fmtDateShort(acc.fullBackfillAt)}，点击可再次全量抓取` : "走独立全量线深度抓取该博主历史内容（不影响日常雷达速度）"),
+                  onClick: () => {
+                    closeDrawer();
+                    openStartBackfillModal(acc);
+                  },
+                }, bf ? `抓 ${bf.fetchedCount || 0}/${bf.targetItems}` : (acc.fullBackfillAt ? "✓全量" : "全量"));
+              })(),
               el("button", {
                 type: "button",
                 class: "vr-drawer-act",

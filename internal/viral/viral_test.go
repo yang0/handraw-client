@@ -653,3 +653,157 @@ func TestExtractWechatAlbumsFromHTML(t *testing.T) {
 		t.Fatalf("parseWechatAlbumList failed: biz=%q ids=%v", gotBiz, gotIDs)
 	}
 }
+
+func TestIncrementalWatermarkAndIsolatedBackfillLane(t *testing.T) {
+	db, err := store.Open(filepath.Join(t.TempDir(), "dual_lane.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer db.Close()
+
+	svc := NewRadarService(db, nil, nil, nil, nil)
+	added, _, err := svc.AddAccountsFromText(t.Context(), "https://x.com/karpathy\nhttps://www.douyin.com/user/MS4wLjABAAAA_dual_lane_test_01", "AI")
+	if err != nil || len(added) != 2 {
+		t.Fatalf("AddAccountsFromText failed: err=%v added=%d", err, len(added))
+	}
+	var xAcc, dyAcc RadarAccount
+	for _, a := range added {
+		if a.Platform == PlatformXArticle {
+			xAcc = a
+		} else if a.Platform == PlatformDouyin {
+			dyAcc = a
+		}
+	}
+
+	// 1. First radar lease for X has no watermark yet (initial window = 16).
+	svc.TriggerSync(t.Context(), xAcc.ID, "")
+	t1 := svc.NextWorkerTask("1.3.0", PlatformDouyin)
+	if t1 == nil || t1.AccountID != xAcc.ID || t1.Mode != FetchModeIncremental {
+		t.Fatalf("expected initial incremental radar task for X, got %+v", t1)
+	}
+	if len(t1.KnownItemIDs) != 0 || t1.MaxItems != 16 {
+		t.Fatalf("expected empty watermark and MaxItems=16 on first sync, got ids=%v max=%d", t1.KnownItemIDs, t1.MaxItems)
+	}
+
+	// Report initial tweet on radar lane.
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+	nAdded, err := svc.IngestWorkerReport(RadarWorkerReport{
+		AccountID:     xAcc.ID,
+		Status:        RadarStatusOK,
+		Mode:          FetchModeIncremental,
+		WorkerVersion: "1.3.0",
+		Posts: []RadarWorkerPost{
+			{
+				ItemID:      "1900000000000000001",
+				Title:       "Latest post",
+				SourceURL:   "https://x.com/karpathy/status/1900000000000000001",
+				PublishedAt: nowISO,
+				Metrics:     Metrics{Likes: 500, Views: 10000},
+			},
+		},
+	})
+	if err != nil || nAdded != 1 {
+		t.Fatalf("initial ingest failed: added=%d err=%v", nAdded, err)
+	}
+
+	// 2. Subsequent radar lease carries knownItemIds watermark and smaller incremental window (12).
+	svc.TriggerSync(t.Context(), xAcc.ID, "")
+	t2 := svc.NextWorkerTask("1.3.0", PlatformDouyin)
+	if t2 == nil || t2.AccountID != xAcc.ID {
+		t.Fatalf("expected second incremental radar task, got %+v", t2)
+	}
+	if t2.MaxItems != 12 || len(t2.KnownItemIDs) == 0 {
+		t.Fatalf("expected MaxItems=12 and non-empty watermark, got max=%d ids=%v", t2.MaxItems, t2.KnownItemIDs)
+	}
+	foundID := false
+	for _, id := range t2.KnownItemIDs {
+		if id == "1900000000000000001" {
+			foundID = true
+			break
+		}
+	}
+	if !foundID {
+		t.Fatalf("expected 1900000000000000001 in KnownItemIDs, got %v", t2.KnownItemIDs)
+	}
+
+	// Reporting Unchanged=true with 0 posts must succeed cleanly as ok.
+	nUnch, err := svc.IngestWorkerReport(RadarWorkerReport{
+		AccountID:       xAcc.ID,
+		Status:          RadarStatusOK,
+		Mode:            FetchModeIncremental,
+		Unchanged:       true,
+		SkippedExisting: 1,
+	})
+	if err != nil || nUnch != 0 {
+		t.Fatalf("unchanged report failed: added=%d err=%v", nUnch, err)
+	}
+
+	// 3. Start Full Backfill for X on the ISOLATED backfill lane.
+	job, err := svc.StartBackfill(xAcc.ID, 100)
+	if err != nil || job == nil || job.Status != BackfillStatusQueued {
+		t.Fatalf("StartBackfill failed: job=%+v err=%v", job, err)
+	}
+	bfTask := svc.NextBackfillWorkerTask("1.3.0")
+	if bfTask == nil || bfTask.JobID != job.ID || bfTask.TargetItems != 100 {
+		t.Fatalf("expected backfill task on isolated lane, got %+v", bfTask)
+	}
+
+	// 4. CRITICAL INVARIANT: While X backfill is actively RUNNING on the backfill lane,
+	//    the Radar Lane must remain 100% unblocked and immediately lease Douyin!
+	svc.TriggerSync(t.Context(), dyAcc.ID, "")
+	dyRadarTask := svc.NextWorkerTask("1.3.0")
+	if dyRadarTask == nil || dyRadarTask.AccountID != dyAcc.ID {
+		t.Fatalf("backfill lane blocked radar lane! expected Douyin radar task, got %+v", dyRadarTask)
+	}
+
+	// 5. Stream an old 180-day historical post via backfill progress and finalize.
+	oldISO := time.Now().UTC().AddDate(0, 0, -180).Format(time.RFC3339)
+	canceled, err := svc.ReportBackfillProgress(BackfillWorkerProgress{
+		JobID:        job.ID,
+		FetchedCount: 1,
+		Message:      "page 1",
+		Posts: []RadarWorkerPost{
+			{
+				ItemID:      "1800000000000000099",
+				Title:       "180-day archive post",
+				SourceURL:   "https://x.com/karpathy/status/1800000000000000099",
+				PublishedAt: oldISO,
+				Metrics:     Metrics{Likes: 1200},
+			},
+		},
+	})
+	if err != nil || canceled {
+		t.Fatalf("ReportBackfillProgress failed: canceled=%v err=%v", canceled, err)
+	}
+	_, err = svc.ReportBackfillWorkerResult(BackfillWorkerReport{
+		JobID:        job.ID,
+		AccountID:    xAcc.ID,
+		Status:       RadarStatusOK,
+		FetchedCount: 2,
+	})
+	if err != nil {
+		t.Fatalf("ReportBackfillWorkerResult failed: %v", err)
+	}
+
+	// 6. PruneHistory MUST preserve the 180-day historical post for full-backfilled accounts!
+	if _, err := svc.PruneHistory(); err != nil {
+		t.Fatalf("PruneHistory failed: %v", err)
+	}
+	res := svc.ListPosts(RadarListQuery{AccountID: xAcc.ID, Limit: 50})
+	if res.Total != 2 {
+		t.Fatalf("expected both recent and 180-day backfilled post preserved after PruneHistory, got total=%d", res.Total)
+	}
+
+	// 7. Verify CancelBackfillJob signals canceled=true to worker progress check.
+	job2, err := svc.StartBackfill(dyAcc.ID, 60)
+	if err != nil {
+		t.Fatalf("StartBackfill dy failed: %v", err)
+	}
+	if _, err := svc.CancelBackfillJob(job2.ID); err != nil {
+		t.Fatalf("CancelBackfillJob failed: %v", err)
+	}
+	isCanceled, _ := svc.ReportBackfillProgress(BackfillWorkerProgress{JobID: job2.ID, FetchedCount: 5})
+	if !isCanceled {
+		t.Fatalf("expected canceled=true after CancelBackfillJob")
+	}
+}

@@ -1,4 +1,5 @@
 import { initRadarWorker, pollRadarOnce } from "./radar-worker.js";
+import { initBackfillWorker, pollBackfillOnce } from "./backfill-worker.js";
 
 const MENU_ID = "handraw-clip-inspiration";
 const DEFAULT_CONFIG = {
@@ -744,6 +745,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse(res);
         return;
       }
+      if (msg?.type === "backfillPollNow") {
+        const res = await pollBackfillOnce(loadConfig);
+        sendResponse(res);
+        return;
+      }
       if (msg?.type === "ping") {
         const cfg = msg.config ? await saveConfig(msg.config) : await loadConfig();
         const local = await pingLocalClient(cfg);
@@ -772,3 +778,4 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 });
 
 initRadarWorker(loadConfig);
+initBackfillWorker(loadConfig);

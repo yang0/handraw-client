@@ -7573,6 +7573,57 @@ dialog.modal-asset-detail {
   line-height: 1.6;
   color: var(--ink-muted);
 }
+.vr-backfill-strip {
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.vr-backfill-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--line));
+  background: color-mix(in srgb, var(--accent) 4%, var(--surface));
+}
+.vr-backfill-bar.is-warn {
+  border-color: color-mix(in srgb, var(--accent) 48%, var(--line));
+  background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+}
+.vr-lane-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--paper));
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
+}
+.vr-backfill-progress {
+  width: 100%;
+  max-width: 420px;
+  height: 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ink) 10%, transparent);
+  overflow: hidden;
+  margin-top: 2px;
+}
+.vr-backfill-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.25s ease;
+}
+.vr-drawer-act.is-backfill-live {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  background: color-mix(in srgb, var(--accent) 8%, var(--paper));
+  font-weight: 600;
+}
 @media (prefers-reduced-motion: reduce) {
   .vr-drawer-row,
   .vr-wf-card {

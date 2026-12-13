@@ -41,9 +41,10 @@ func (s *Server) viralRadarOverview(_ http.ResponseWriter, _ *http.Request) (any
 		accounts = []viral.RadarAccount{}
 	}
 	return map[string]any{
-		"accounts": accounts,
-		"settings": r.GetSettings(),
-		"stats":    r.Stats(),
+		"accounts":     accounts,
+		"settings":     r.GetSettings(),
+		"stats":        r.Stats(),
+		"backfillJobs": r.ListBackfillJobs(),
 	}, nil
 }
 
@@ -332,6 +333,114 @@ func (s *Server) viralRadarWorkerReport(_ http.ResponseWriter, req *http.Request
 		rep.WorkerVersion = strings.TrimSpace(req.Header.Get("X-Handraw-Worker-Version"))
 	}
 	added, err := r.IngestWorkerReport(rep)
+	if err != nil {
+		return nil, bad(err.Error())
+	}
+	return map[string]any{"ok": true, "added": added}, nil
+}
+
+// ==================== ISOLATED FULL BACKFILL LANE (#518) ====================
+
+func (s *Server) viralBackfillListJobs(_ http.ResponseWriter, _ *http.Request) (any, error) {
+	r := s.viralRadar()
+	if r == nil {
+		return map[string]any{"ok": true, "jobs": []viral.BackfillJob{}}, nil
+	}
+	return map[string]any{
+		"ok":   true,
+		"jobs": r.ListBackfillJobs(),
+	}, nil
+}
+
+func (s *Server) viralBackfillStart(_ http.ResponseWriter, req *http.Request) (any, error) {
+	r := s.viralRadar()
+	if r == nil {
+		return nil, bad("对标雷达服务尚未初始化")
+	}
+	id := strings.TrimSpace(req.PathValue("id"))
+	var body struct {
+		TargetItems int `json:"targetItems"`
+	}
+	_ = decode(req, &body)
+	job, err := r.StartBackfill(id, body.TargetItems)
+	if err != nil {
+		return nil, bad(err.Error())
+	}
+	s.trackViralFeature("viral_backfill_start", map[string]any{"platform": job.Platform, "target": job.TargetItems})
+	return map[string]any{
+		"ok":           true,
+		"job":          job,
+		"workerOnline": r.Stats().WorkerOnline,
+	}, nil
+}
+
+func (s *Server) viralBackfillCancel(_ http.ResponseWriter, req *http.Request) (any, error) {
+	r := s.viralRadar()
+	if r == nil {
+		return nil, bad("对标雷达服务尚未初始化")
+	}
+	id := strings.TrimSpace(req.PathValue("id"))
+	job, err := r.CancelBackfillJob(id)
+	if err != nil {
+		return nil, notFound(err.Error())
+	}
+	return map[string]any{"ok": true, "job": job}, nil
+}
+
+func (s *Server) viralBackfillWorkerNext(_ http.ResponseWriter, req *http.Request) (any, error) {
+	r := s.viralRadar()
+	if r == nil {
+		return map[string]any{"ok": true, "task": nil}, nil
+	}
+	ver := strings.TrimSpace(req.Header.Get("X-Handraw-Worker-Version"))
+	if ver == "" {
+		ver = strings.TrimSpace(req.URL.Query().Get("v"))
+	}
+	task := r.NextBackfillWorkerTask(ver, strings.TrimSpace(req.URL.Query().Get("skip")))
+	return map[string]any{
+		"ok":   true,
+		"task": task,
+	}, nil
+}
+
+func (s *Server) viralBackfillWorkerProgress(_ http.ResponseWriter, req *http.Request) (any, error) {
+	r := s.viralRadar()
+	if r == nil {
+		return nil, bad("对标雷达服务尚未初始化")
+	}
+	var prog viral.BackfillWorkerProgress
+	if err := decode(req, &prog); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(prog.JobID) == "" {
+		return nil, bad("缺少 jobId")
+	}
+	if prog.WorkerVersion == "" {
+		prog.WorkerVersion = strings.TrimSpace(req.Header.Get("X-Handraw-Worker-Version"))
+	}
+	canceled, err := r.ReportBackfillProgress(prog)
+	if err != nil {
+		return nil, bad(err.Error())
+	}
+	return map[string]any{"ok": true, "canceled": canceled}, nil
+}
+
+func (s *Server) viralBackfillWorkerReport(_ http.ResponseWriter, req *http.Request) (any, error) {
+	r := s.viralRadar()
+	if r == nil {
+		return nil, bad("对标雷达服务尚未初始化")
+	}
+	var rep viral.BackfillWorkerReport
+	if err := decode(req, &rep); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(rep.JobID) == "" {
+		return nil, bad("缺少 jobId")
+	}
+	if rep.WorkerVersion == "" {
+		rep.WorkerVersion = strings.TrimSpace(req.Header.Get("X-Handraw-Worker-Version"))
+	}
+	added, err := r.ReportBackfillWorkerResult(rep)
 	if err != nil {
 		return nil, bad(err.Error())
 	}

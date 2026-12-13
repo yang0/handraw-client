@@ -19,10 +19,11 @@ import (
 )
 
 const (
-	docKindRadarAccount = "viral_radar_account"
-	docKindRadarPost    = "viral_radar_post"
-	kvKeyRadarSettings  = "viral_radar_settings"
-	kvKeyRadarGuard     = "viral_radar_guard"
+	docKindRadarAccount     = "viral_radar_account"
+	docKindRadarPost        = "viral_radar_post"
+	docKindRadarBackfillJob = "viral_radar_backfill_job"
+	kvKeyRadarSettings      = "viral_radar_settings"
+	kvKeyRadarGuard         = "viral_radar_guard"
 )
 
 type radarGuardRecord struct {
@@ -72,13 +73,21 @@ type RadarService struct {
 	onChange      func(event string, payload any)
 
 	mu               sync.Mutex
-	leases           map[string]time.Time // accountID -> lease expiry for Chrome extension worker
-	priorityQueue    []string             // accountIDs explicitly requested for immediate extension sync
+	leases           map[string]time.Time // accountID -> lease expiry for Chrome extension radar worker
+	priorityQueue    []string             // accountIDs explicitly requested for immediate extension radar sync
 	manualOverrideID string               // single account explicitly retried by user (bypasses cooldown once)
-	directBusy       map[string]bool      // accountID currently syncing directly in Go
+	directBusy       map[string]bool      // accountID currently syncing directly in Go (radar lane)
 	workerLastSeen   time.Time
 	workerVersion    string
 	lastPruneAt      time.Time
+
+	// Isolated Full Backfill Lane (#518): separate mutex, queue, leases, and cancel handles
+	// so heavy historical archives never block or slow down incremental radar polling.
+	backfillMu             sync.Mutex
+	backfillQueue          []string                      // extension backfill job IDs waiting for backfill worker
+	backfillLeases         map[string]time.Time          // jobID -> lease expiry on backfill lane
+	backfillCancels        map[string]context.CancelFunc // jobID -> cancel func for direct backfill goroutines
+	backfillWorkerLastSeen time.Time
 }
 
 // NewRadarService constructs a Benchmark Account Radar service backed by store.DB.
@@ -89,13 +98,15 @@ func NewRadarService(
 	onChange func(event string, payload any),
 ) *RadarService {
 	return &RadarService{
-		db:            db,
-		httpClient:    httpClient,
-		directHTTP:    directHTTP,
-		coverCacheDir: coverCacheDir,
-		onChange:      onChange,
-		leases:        map[string]time.Time{},
-		directBusy:    map[string]bool{},
+		db:              db,
+		httpClient:      httpClient,
+		directHTTP:      directHTTP,
+		coverCacheDir:   coverCacheDir,
+		onChange:        onChange,
+		leases:          map[string]time.Time{},
+		directBusy:      map[string]bool{},
+		backfillLeases:  map[string]time.Time{},
+		backfillCancels: map[string]context.CancelFunc{},
 	}
 }
 
@@ -869,6 +880,7 @@ func (s *RadarService) SyncAccountDirect(ctx context.Context, accountID string) 
 
 	report := RadarWorkerReport{
 		AccountID: acc.ID,
+		Mode:      FetchModeIncremental,
 		Profile:   &res.Profile,
 		Posts:     res.Posts,
 	}
@@ -876,6 +888,38 @@ func (s *RadarService) SyncAccountDirect(ctx context.Context, accountID string) 
 		report.Status = RadarStatusError
 		report.Error = err.Error()
 	} else {
+		// Incremental filtering on the direct radar lane (#518): avoid repeatedly
+		// rewriting already-ingested items while still accepting fresh posts.
+		knownIDs, knownURLs := s.recentAccountKnownWatermark(acc.ID, 60)
+		if len(knownIDs) > 0 || len(knownURLs) > 0 {
+			knownIDSet := make(map[string]bool, len(knownIDs))
+			for _, id := range knownIDs {
+				knownIDSet[strings.ToLower(id)] = true
+			}
+			knownURLSet := make(map[string]bool, len(knownURLs))
+			for _, u := range knownURLs {
+				knownURLSet[strings.ToLower(u)] = true
+			}
+			fresh := make([]RadarWorkerPost, 0, len(res.Posts))
+			skipped := 0
+			for _, wp := range res.Posts {
+				srcURL := CanonicalizeURL(wp.SourceURL)
+				ck := CanonicalKeyFor(acc.Platform, srcURL, wp.ItemID)
+				rawID := strings.TrimSpace(wp.ItemID)
+				if (rawID != "" && knownIDSet[strings.ToLower(rawID)]) ||
+					(ck != "" && knownIDSet[strings.ToLower(ck)]) ||
+					(srcURL != "" && knownURLSet[strings.ToLower(srcURL)]) {
+					skipped++
+					continue
+				}
+				fresh = append(fresh, wp)
+			}
+			report.Posts = fresh
+			report.SkippedExisting = skipped
+			if len(fresh) == 0 && skipped > 0 {
+				report.Unchanged = true
+			}
+		}
 		report.Status = RadarStatusOK
 	}
 	added, rErr := s.IngestWorkerReport(report)
@@ -883,6 +927,53 @@ func (s *RadarService) SyncAccountDirect(ctx context.Context, accountID string) 
 		return 0, err
 	}
 	return added, rErr
+}
+
+// recentAccountKnownWatermark returns recent already-ingested item IDs and canonical URLs
+// for an account so incremental radar syncs stop immediately upon reaching known content.
+func (s *RadarService) recentAccountKnownWatermark(accountID string, limit int) (itemIDs []string, urls []string) {
+	if limit <= 0 {
+		limit = 20
+	}
+	var accPosts []RadarPost
+	for _, p := range s.loadAllPosts() {
+		if p.AccountID == accountID {
+			accPosts = append(accPosts, p)
+		}
+	}
+	if len(accPosts) == 0 {
+		return nil, nil
+	}
+	sort.Slice(accPosts, func(i, j int) bool {
+		ti := firstNonEmptyStr(accPosts[i].PublishedAt, accPosts[i].FetchedAt)
+		tj := firstNonEmptyStr(accPosts[j].PublishedAt, accPosts[j].FetchedAt)
+		return ti > tj
+	})
+	if len(accPosts) > limit {
+		accPosts = accPosts[:limit]
+	}
+	seenID := map[string]bool{}
+	seenURL := map[string]bool{}
+	for _, p := range accPosts {
+		if ck := strings.TrimSpace(p.CanonicalKey); ck != "" {
+			if !seenID[ck] {
+				seenID[ck] = true
+				itemIDs = append(itemIDs, ck)
+			}
+			if idx := strings.LastIndex(ck, ":"); idx >= 0 && idx+1 < len(ck) {
+				rawID := strings.TrimSpace(ck[idx+1:])
+				if rawID != "" && !seenID[rawID] {
+					seenID[rawID] = true
+					itemIDs = append(itemIDs, rawID)
+				}
+			}
+		}
+		if u := CanonicalizeURL(p.SourceURL); u != "" && !seenURL[u] {
+			seenURL[u] = true
+			urls = append(urls, u)
+		}
+	}
+	return itemIDs, urls
 }
 
 // NextWorkerTask leases at most ONE due extension-engine account (Douyin / Xiaohongshu)
@@ -994,13 +1085,23 @@ func (s *RadarService) NextWorkerTask(workerVersion string, skipPlatforms ...str
 	_ = s.saveAccount(chosen)
 	s.emit("viral_radar", map[string]any{"action": "syncing", "accountId": chosen.ID})
 
+	knownIDs, knownURLs := s.recentAccountKnownWatermark(chosen.ID, 24)
+	maxItems := 16
+	if len(knownIDs) > 0 || len(knownURLs) > 0 {
+		// Fast incremental check: only pull lightweight top slice and stop at known watermark.
+		maxItems = 12
+	}
+
 	return &RadarWorkerTask{
 		AccountID:      chosen.ID,
 		Platform:       chosen.Platform,
 		ProfileURL:     chosen.ProfileURL,
 		PlatformUserID: chosen.PlatformUserID,
 		Name:           chosen.Name,
-		MaxItems:       16,
+		MaxItems:       maxItems,
+		Mode:           FetchModeIncremental,
+		KnownItemIDs:   knownIDs,
+		KnownURLs:      knownURLs,
 	}
 }
 
@@ -1132,6 +1233,20 @@ func (s *RadarService) IngestWorkerReport(rep RadarWorkerReport) (int, error) {
 		s.mu.Unlock()
 	}
 
+	// Fast no-op path for incremental checks that matched existing watermark with 0 new posts (#518).
+	if rep.Unchanged && len(rep.Posts) == 0 {
+		acc.Status = RadarStatusOK
+		acc.LastError = ""
+		_ = s.saveAccount(acc)
+		s.emit("viral_radar", map[string]any{
+			"action":    "synced",
+			"accountId": acc.ID,
+			"added":     0,
+			"unchanged": true,
+		})
+		return 0, nil
+	}
+
 	// Upsert discovered posts while preserving existing IsRead & SavedViralID state.
 	existingByID := map[string]RadarPost{}
 	for _, p := range s.loadAllPosts() {
@@ -1141,6 +1256,7 @@ func (s *RadarService) IngestWorkerReport(rep RadarWorkerReport) (int, error) {
 	}
 
 	added := 0
+	dirtyIDs := map[string]bool{}
 	for _, wp := range rep.Posts {
 		title := strings.TrimSpace(wp.Title)
 		srcURL := CanonicalizeURL(wp.SourceURL)
@@ -1212,6 +1328,7 @@ func (s *RadarService) IngestWorkerReport(rep RadarWorkerReport) (int, error) {
 			post.CoverHeight = prev.CoverHeight
 		}
 		existingByID[postID] = post
+		dirtyIDs[postID] = true
 		if !existed {
 			added++
 		}
@@ -1219,7 +1336,9 @@ func (s *RadarService) IngestWorkerReport(rep RadarWorkerReport) (int, error) {
 
 	// Recompute creator median baseline & outlier ratios across all retained posts of this creator.
 	accPosts := make([]RadarPost, 0, len(existingByID))
-	for _, p := range existingByID {
+	prevOutliers := make(map[string]float64, len(existingByID))
+	for id, p := range existingByID {
+		prevOutliers[id] = p.OutlierRatio
 		accPosts = append(accPosts, p)
 	}
 	baseline := ComputeOutlierRatios(accPosts)
@@ -1227,11 +1346,16 @@ func (s *RadarService) IngestWorkerReport(rep RadarWorkerReport) (int, error) {
 	acc.Status = RadarStatusOK
 	acc.LastError = ""
 	for i := range accPosts {
-		accPosts[i].AuthorName = acc.Name
-		accPosts[i].AuthorHandle = acc.Handle
-		accPosts[i].AuthorAvatar = acc.AvatarURL
-		accPosts[i].Group = acc.Group
-		_ = s.savePost(&accPosts[i])
+		p := &accPosts[i]
+		metaChanged := p.AuthorName != acc.Name || p.AuthorHandle != acc.Handle || p.AuthorAvatar != acc.AvatarURL || p.Group != acc.Group
+		outlierChanged := p.OutlierRatio != prevOutliers[p.ID]
+		if dirtyIDs[p.ID] || metaChanged || outlierChanged {
+			p.AuthorName = acc.Name
+			p.AuthorHandle = acc.Handle
+			p.AuthorAvatar = acc.AvatarURL
+			p.Group = acc.Group
+			_ = s.savePost(p)
+		}
 	}
 	_ = s.saveAccount(acc)
 
@@ -1553,33 +1677,45 @@ func (s *RadarService) PruneHistory() (RadarPruneReport, error) {
 	}
 
 	posts := s.loadAllPosts()
+	accByID := map[string]RadarAccount{}
+	for _, a := range s.ListAccounts() {
+		accByID[a.ID] = a
+	}
 	now := time.Now().UTC()
 	cutoff := now.Add(-time.Duration(cfg.RetentionDays) * 24 * time.Hour)
 
 	byAccount := map[string][]RadarPost{}
 	for _, p := range posts {
-		ts := parseAnyRFC3339(firstNonEmptyStr(p.PublishedAt, p.FetchedAt))
-		if !ts.IsZero() && ts.Before(cutoff) {
-			if s.db.DeleteDocHard(docKindRadarPost, p.ID) == nil {
-				report.RemovedExpiredPosts++
+		acc := accByID[p.AccountID]
+		// Accounts that the user explicitly full-backfilled keep historical posts beyond RetentionDays (#518).
+		if acc.FullBackfillAt == "" {
+			ts := parseAnyRFC3339(firstNonEmptyStr(p.PublishedAt, p.FetchedAt))
+			if !ts.IsZero() && ts.Before(cutoff) {
+				if s.db.DeleteDocHard(docKindRadarPost, p.ID) == nil {
+					report.RemovedExpiredPosts++
+				}
+				continue
 			}
-			continue
 		}
 		byAccount[p.AccountID] = append(byAccount[p.AccountID], p)
 	}
 
 	remaining := 0
-	for _, list := range byAccount {
+	for accID, list := range byAccount {
 		sort.Slice(list, func(i, j int) bool {
 			return firstNonEmptyStr(list[i].PublishedAt, list[i].FetchedAt) > firstNonEmptyStr(list[j].PublishedAt, list[j].FetchedAt)
 		})
-		if len(list) > cfg.MaxPostsPerAccount {
-			for _, extra := range list[cfg.MaxPostsPerAccount:] {
+		capLimit := cfg.MaxPostsPerAccount
+		if acc, ok := accByID[accID]; ok && acc.BackfillCap > capLimit {
+			capLimit = acc.BackfillCap
+		}
+		if len(list) > capLimit {
+			for _, extra := range list[capLimit:] {
 				if s.db.DeleteDocHard(docKindRadarPost, extra.ID) == nil {
 					report.RemovedOverflowPosts++
 				}
 			}
-			remaining += cfg.MaxPostsPerAccount
+			remaining += capLimit
 		} else {
 			remaining += len(list)
 		}

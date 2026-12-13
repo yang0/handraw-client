@@ -306,6 +306,13 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/viral/radar/prune", s.h(s.viralRadarPrune))
 	m.HandleFunc("GET /api/viral/radar/worker/next", s.h(s.viralRadarWorkerNext))
 	m.HandleFunc("POST /api/viral/radar/worker/report", s.h(s.viralRadarWorkerReport))
+	// Isolated on-demand full backfill lane (#518)
+	m.HandleFunc("GET /api/viral/backfill/jobs", s.h(s.viralBackfillListJobs))
+	m.HandleFunc("POST /api/viral/radar/accounts/{id}/backfill", s.h(s.viralBackfillStart))
+	m.HandleFunc("DELETE /api/viral/backfill/jobs/{id}", s.h(s.viralBackfillCancel))
+	m.HandleFunc("GET /api/viral/backfill/worker/next", s.h(s.viralBackfillWorkerNext))
+	m.HandleFunc("POST /api/viral/backfill/worker/progress", s.h(s.viralBackfillWorkerProgress))
+	m.HandleFunc("POST /api/viral/backfill/worker/report", s.h(s.viralBackfillWorkerReport))
 
 	// extensible prompt packs (local-only open-source & community prompt libraries) (#480)
 	m.HandleFunc("GET /api/prompt-packs", s.h(s.promptPacksList))

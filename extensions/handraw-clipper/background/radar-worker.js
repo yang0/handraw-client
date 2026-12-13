@@ -3,7 +3,7 @@
 // serial 1-account-at-a-time with human-like pacing) for Douyin & Xiaohongshu profiles.
 
 const RADAR_ALARM_NAME = "handraw-radar-poll";
-const WORKER_VERSION = "1.2.2";
+export const WORKER_VERSION = "1.3.0";
 const DOUYIN_COOLDOWN_MS = 15000;
 const X_COOLDOWN_MS = 15000;
 const XHS_MIN_COOLDOWN_MS = 45000;
@@ -17,6 +17,7 @@ const X_OPS_TTL_MS = 6 * 3600 * 1000;
 const X_PLACEHOLDER_URL = "https://raw.githubusercontent.com/fa0311/twitter-openapi/refs/heads/main/src/config/placeholder.json";
 
 let radarBusy = false;
+let activeRadarPlatform = "";
 let lastDouyinAt = 0;
 let lastXAt = 0;
 let nextXhsAllowedAt = 0;
@@ -24,15 +25,19 @@ let xhsRunTimestamps = [];
 let nextWxAllowedAt = 0;
 let wxRunTimestamps = [];
 
-function sleep(ms) {
+export function getActiveRadarPlatform() {
+  return radarBusy ? activeRadarPlatform : "";
+}
+
+export function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function normalizeBase(url) {
+export function normalizeBase(url) {
   return String(url || "").trim().replace(/\/api\/inspirations\/clip\/?$/i, "").replace(/\/+$/, "");
 }
 
-function waitForTabComplete(tabId, timeoutMs = 20000) {
+export function waitForTabComplete(tabId, timeoutMs = 20000) {
   return new Promise((resolve) => {
     let done = false;
     const finish = (ok) => {
@@ -62,8 +67,8 @@ function waitForTabComplete(tabId, timeoutMs = 20000) {
   });
 }
 
-// Executed in page MAIN world to read Douyin profile header & recent works.
-function extractDouyinProfileInPage(maxItems) {
+// Executed in page MAIN world to read Douyin profile header & recent works (incremental-aware #518).
+function extractDouyinProfileInPage(maxItems, knownItemIds = []) {
   const parseCount = (raw) => {
     const s = String(raw || "").replace(/[,+\s]/g, "").trim();
     if (!s) return 0;
@@ -141,8 +146,11 @@ function extractDouyinProfileInPage(maxItems) {
   const fanEl = document.querySelector('[data-e2e="user-info-fans"] [data-e2e="user-info-fans-value"], [data-e2e="user-info-fans"]');
   if (fanEl?.textContent) followers = parseCount(fanEl.textContent);
 
+  const knownSet = new Set((Array.isArray(knownItemIds) ? knownItemIds : []).map((x) => String(x || "").trim().toLowerCase()).filter(Boolean));
   const seen = new Set();
   const posts = [];
+  let skippedExisting = 0;
+  let hitKnown = false;
   for (const a of links) {
     const href = a.href || "";
     const m = href.match(/\/(video|note)\/(\d{10,25})/);
@@ -152,6 +160,16 @@ function extractDouyinProfileInPage(maxItems) {
     seen.add(itemId);
 
     const card = a.closest("li") || a;
+    const cardText = String(card.innerText || "");
+    const isPinned = /置顶/.test(cardText.slice(0, 40));
+    if (knownSet.has(itemId.toLowerCase())) {
+      skippedExisting++;
+      hitKnown = true;
+      // Stop immediately once reaching a non-pinned already-ingested work.
+      if (!isPinned) break;
+      continue;
+    }
+
     const img = card.querySelector("img");
     const coverUrl = img?.currentSrc || img?.src || "";
     const coverWidth = img?.naturalWidth || 0;
@@ -161,7 +179,7 @@ function extractDouyinProfileInPage(maxItems) {
     const titleNode = card.querySelector("p") || a.querySelector("p");
     let title = (titleNode?.textContent || img?.alt || "").trim();
     if (!title) {
-      title = (card.innerText || "").split("\n").map((x) => x.trim()).filter((x) => x && !/^[0-9.,万wW亿]+$/.test(x) && !/置顶/.test(x))[0] || "";
+      title = cardText.split("\n").map((x) => x.trim()).filter((x) => x && !/^[0-9.,万wW亿]+$/.test(x) && !/置顶/.test(x))[0] || "";
     }
     if (!title) title = `抖音作品 ${itemId.slice(-6)}`;
 
@@ -189,6 +207,16 @@ function extractDouyinProfileInPage(maxItems) {
     if (posts.length >= maxItems) break;
   }
 
+  if (!posts.length && skippedExisting > 0) {
+    return {
+      status: "ok",
+      unchanged: true,
+      skippedExisting,
+      hitKnown,
+      profile: { name, avatarUrl, followers },
+      posts: [],
+    };
+  }
   if (!posts.length) {
     return {
       status: hasCaptcha ? "needs_login" : "error",
@@ -198,13 +226,15 @@ function extractDouyinProfileInPage(maxItems) {
   }
   return {
     status: "ok",
+    skippedExisting,
+    hitKnown,
     profile: { name, avatarUrl, followers },
     posts,
   };
 }
 
-// Executed in page MAIN world to read Xiaohongshu profile & notes via __INITIAL_STATE__ + DOM fallback.
-function extractXiaohongshuProfileInPage(maxItems) {
+// Executed in page MAIN world to read Xiaohongshu profile & notes via __INITIAL_STATE__ + DOM fallback (incremental-aware #518).
+function extractXiaohongshuProfileInPage(maxItems, knownItemIds = []) {
   const parseCount = (raw) => {
     const s = String(raw || "").replace(/[,+\s]/g, "").trim();
     if (!s) return 0;
@@ -255,6 +285,9 @@ function extractXiaohongshuProfileInPage(maxItems) {
         followers = parseCount(it.count);
       }
     }
+    const knownSet = new Set((Array.isArray(knownItemIds) ? knownItemIds : []).map((x) => String(x || "").trim().toLowerCase()).filter(Boolean));
+    let skippedExisting = 0;
+    let hitKnown = false;
     const rawNotes = st?.user?.notes?._rawValue || st?.user?.notes?.value || st?.user?.notes;
     const flatNotes = Array.isArray(rawNotes) ? rawNotes.flat(2) : [];
     for (const entry of flatNotes) {
@@ -262,6 +295,13 @@ function extractXiaohongshuProfileInPage(maxItems) {
       const nid = String(entry?.id || card?.noteId || card?.id || "").trim();
       if (!nid || seen.has(nid)) continue;
       seen.add(nid);
+      const isSticky = Boolean(card?.interactInfo?.sticky || entry?.sticky);
+      if (knownSet.has(nid.toLowerCase())) {
+        skippedExisting++;
+        hitKnown = true;
+        if (!isSticky) break;
+        continue;
+      }
       const cover = card?.cover || {};
       const coverUrl = String(cover.urlDefault || cover.urlPre || cover.url || "").trim();
       const title = String(card?.displayTitle || card?.title || "").trim() || `小红书笔记 ${nid.slice(-6)}`;
@@ -279,7 +319,13 @@ function extractXiaohongshuProfileInPage(maxItems) {
       });
       if (posts.length >= maxItems) break;
     }
+    window.__handrawXhsSkip = skippedExisting;
+    window.__handrawXhsHitKnown = hitKnown;
   } catch {}
+
+  let skippedExisting = Number(window.__handrawXhsSkip || 0);
+  let hitKnown = Boolean(window.__handrawXhsHitKnown);
+  try { delete window.__handrawXhsSkip; delete window.__handrawXhsHitKnown; } catch {}
 
   // 2. DOM fallback if __INITIAL_STATE__ was stripped or empty
   if (!name) {
@@ -290,7 +336,8 @@ function extractXiaohongshuProfileInPage(maxItems) {
       .find((im) => im.src && !im.closest("header, nav, .side-bar") && (im.getBoundingClientRect().width || im.naturalWidth || 0) >= 64);
     if (xhsAva?.src) avatarUrl = xhsAva.src;
   }
-  if (!posts.length) {
+  if (!posts.length && skippedExisting === 0) {
+    const knownSetDom = new Set((Array.isArray(knownItemIds) ? knownItemIds : []).map((x) => String(x || "").trim().toLowerCase()).filter(Boolean));
     const cards = Array.from(document.querySelectorAll("section.note-item"));
     for (const c of cards) {
       const a = c.querySelector('a.cover, a[href*="/explore/"], a[href*="/user/profile/"]');
@@ -299,6 +346,12 @@ function extractXiaohongshuProfileInPage(maxItems) {
       const nid = m ? m[1] : "";
       if (!nid || seen.has(nid)) continue;
       seen.add(nid);
+      if (knownSetDom.has(nid.toLowerCase())) {
+        skippedExisting++;
+        hitKnown = true;
+        if (!/置顶/.test((c.innerText || "").slice(0, 30))) break;
+        continue;
+      }
       const img = c.querySelector("img");
       const title = (c.querySelector(".title span, .title, a.title")?.textContent || img?.alt || "").trim() || `小红书笔记 ${nid.slice(-6)}`;
       const likes = parseCount(c.querySelector(".like-wrapper .count, .count")?.textContent || "0");
@@ -316,6 +369,16 @@ function extractXiaohongshuProfileInPage(maxItems) {
     }
   }
 
+  if (!posts.length && skippedExisting > 0) {
+    return {
+      status: "ok",
+      unchanged: true,
+      skippedExisting,
+      hitKnown,
+      profile: { name, avatarUrl, bio, followers },
+      posts: [],
+    };
+  }
   if (!posts.length) {
     const needLogin = hasCaptcha || /登录后查看|扫码登录|立即登录/.test(bodyText) || Boolean(document.querySelector(".login-container, .login-modal"));
     return {
@@ -326,6 +389,8 @@ function extractXiaohongshuProfileInPage(maxItems) {
   }
   return {
     status: "ok",
+    skippedExisting,
+    hitKnown,
     profile: { name, avatarUrl, bio, followers },
     posts,
   };
@@ -333,7 +398,7 @@ function extractXiaohongshuProfileInPage(maxItems) {
 
 // Fetch & cache rotating X GraphQL queryIds from fa0311/twitter-openapi (opencli strategy).
 // Runs in the Extension Service Worker so x.com's page CSP cannot block raw.githubusercontent.com.
-async function fetchTwitterOpenApiOps() {
+export async function fetchTwitterOpenApiOps() {
   const now = Date.now();
   try {
     const stored = await chrome.storage.local.get(X_OPS_CACHE_KEY);
@@ -385,7 +450,7 @@ async function fetchTwitterOpenApiOps() {
   return null;
 }
 
-async function saveTwitterOpsCache(discoveredOps) {
+export async function saveTwitterOpsCache(discoveredOps) {
   if (!discoveredOps || (!discoveredOps.UserByScreenName && !discoveredOps.UserTweets)) return;
   try {
     const stored = await chrome.storage.local.get(X_OPS_CACHE_KEY);
@@ -401,7 +466,7 @@ async function saveTwitterOpsCache(discoveredOps) {
 //           with rotating queryId resolution (twitter-openapi placeholder -> baked 2026 defaults -> live bundle scan)
 //           and 2026 user.core / user.avatar / X Articles / note_tweet schema support.
 //   Tier 2: Resilient DOM polling wait (up to 14s) + incremental scroll harvest fallback if GraphQL is unavailable.
-async function extractXProfileInPage(maxItems, handleHint, remoteOps) {
+async function extractXProfileInPage(maxItems, handleHint, remoteOps, knownItemIds = []) {
   const sleepIn = (ms) => new Promise((r) => setTimeout(r, ms));
   const BEARER = "AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA";
 
@@ -788,8 +853,10 @@ async function extractXProfileInPage(maxItems, handleHint, remoteOps) {
       };
 
       if (userId) {
+        const knownSet = new Set((Array.isArray(knownItemIds) ? knownItemIds : []).map((x) => String(x || "").trim().toLowerCase()).filter(Boolean));
+        const isIncremental = knownSet.size > 0;
         const utCandidates = dedupeOps([remoteOps?.UserTweets, DEFAULT_UT]);
-        const fetchCount = Math.min(40, Math.max(20, maxItems + 14));
+        const fetchCount = isIncremental ? Math.min(20, Math.max(12, maxItems + 6)) : Math.min(40, Math.max(20, maxItems + 14));
         const utRes = await gqlCall(
           "UserTweets",
           utCandidates,
@@ -815,10 +882,13 @@ async function extractXProfileInPage(maxItems, handleHint, remoteOps) {
           const seen = new Set();
           const posts = [];
           const handleLow = screenName.toLowerCase();
+          let skippedExisting = 0;
+          let hitKnownStop = false;
 
-          const visit = (node) => {
-            if (!node || typeof node !== "object" || posts.length >= maxItems) return;
+          const visit = (node, inPinned = false) => {
+            if (!node || typeof node !== "object" || posts.length >= maxItems || hitKnownStop) return;
             if (typeof node.entryId === "string" && node.entryId.startsWith("promoted-")) return;
+            const nextPinned = inPinned || node.type === "TimelinePinEntry" || (typeof node.entryId === "string" && node.entryId.startsWith("pin-"));
             if (node.tweet_results?.result) {
               const rawRes = node.tweet_results.result;
               const tw = rawRes.__typename === "TweetWithVisibilityResults" && rawRes.tweet
@@ -828,6 +898,13 @@ async function extractXProfileInPage(maxItems, handleHint, remoteOps) {
               const tid = String(tw?.rest_id || "").trim();
               if (tid && !seen.has(tid)) {
                 seen.add(tid);
+                if (knownSet.has(tid.toLowerCase())) {
+                  skippedExisting++;
+                  if (!nextPinned) {
+                    hitKnownStop = true;
+                  }
+                  return;
+                }
                 const fullRaw = String(tLegacy.full_text || "");
                 const isRT = Boolean(tLegacy.retweeted_status_result || fullRaw.startsWith("RT @"));
                 const replyTo = String(tLegacy.in_reply_to_screen_name || "").toLowerCase();
@@ -969,18 +1046,29 @@ async function extractXProfileInPage(maxItems, handleHint, remoteOps) {
               }
             }
             if (Array.isArray(node)) {
-              for (const item of node) visit(item);
+              for (const item of node) {
+                visit(item, nextPinned);
+                if (hitKnownStop || posts.length >= maxItems) break;
+              }
               return;
             }
             for (const child of Object.values(node)) {
-              if (child && typeof child === "object") visit(child);
+              if (child && typeof child === "object") {
+                visit(child, nextPinned);
+                if (hitKnownStop || posts.length >= maxItems) break;
+              }
             }
           };
 
-          visit(instructionSets.flat());
+          visit(instructionSets.flat(), false);
 
           if (posts.length > 0) {
-            const ret = { status: "ok", profile, posts };
+            const ret = { status: "ok", skippedExisting, profile, posts };
+            if (Object.keys(discoveredOps).length > 0) ret._discoveredOps = discoveredOps;
+            return ret;
+          }
+          if (skippedExisting > 0) {
+            const ret = { status: "ok", unchanged: true, skippedExisting, profile, posts: [] };
             if (Object.keys(discoveredOps).length > 0) ret._discoveredOps = discoveredOps;
             return ret;
           }
@@ -1152,23 +1240,57 @@ async function extractXProfileInPage(maxItems, handleHint, remoteOps) {
     }
   };
 
+  const knownDomSet = new Set((Array.isArray(knownItemIds) ? knownItemIds : []).map((x) => String(x || "").trim().toLowerCase()).filter(Boolean));
+  let domSkippedExisting = 0;
+  let domHitKnown = false;
   if (domReady) {
-    harvestVisible();
-    for (let step = 0; step < 2 && domPosts.length < maxItems; step++) {
+    const harvestVisibleIncremental = () => {
+      const beforeLen = domPosts.length;
+      harvestVisible();
+      if (knownDomSet.size > 0 && domPosts.length > beforeLen) {
+        const filtered = [];
+        for (let i = 0; i < domPosts.length; i++) {
+          const p = domPosts[i];
+          if (knownDomSet.has(String(p.itemId || "").toLowerCase())) {
+            domSkippedExisting++;
+            domHitKnown = true;
+            continue;
+          }
+          filtered.push(p);
+        }
+        domPosts.length = 0;
+        domPosts.push(...filtered);
+      }
+    };
+    harvestVisibleIncremental();
+    for (let step = 0; step < 2 && domPosts.length < maxItems && !domHitKnown; step++) {
       try { window.scrollBy({ top: 960, behavior: "smooth" }); } catch {}
       await sleepIn(1400);
-      harvestVisible();
+      harvestVisibleIncremental();
     }
   }
 
   if (domPosts.length > 0) {
     return {
       status: "ok",
+      skippedExisting: domSkippedExisting,
       profile: {
         ...profile,
         name: profile.name || (profile.handle ? `@${profile.handle}` : ""),
       },
       posts: domPosts,
+    };
+  }
+  if (domSkippedExisting > 0) {
+    return {
+      status: "ok",
+      unchanged: true,
+      skippedExisting: domSkippedExisting,
+      profile: {
+        ...profile,
+        name: profile.name || (profile.handle ? `@${profile.handle}` : ""),
+      },
+      posts: [],
     };
   }
 
@@ -1225,7 +1347,7 @@ function extractAuthorProfileUrlInPage(platform) {
 
 // Executed in page MAIN world on a logged-in mp.weixin.qq.com tab to fetch an Official Account's
 // latest published articles using the official editor searchbiz + appmsg endpoints (zero third-party APIs).
-async function fetchWechatMpAccountInPage(token, queryName, knownFakeId, maxItems) {
+async function fetchWechatMpAccountInPage(token, queryName, knownFakeId, maxItems, knownItemIds = [], knownUrls = []) {
   const sleepIn = (ms) => new Promise((r) => setTimeout(r, ms));
   const cleanStr = (v) => String(v || "").trim();
   const normUrl = (u) => {
@@ -1353,8 +1475,11 @@ async function fetchWechatMpAccountInPage(token, queryName, knownFakeId, maxItem
     }
   }
 
+  const knownIdSet = new Set((Array.isArray(knownItemIds) ? knownItemIds : []).map((x) => String(x || "").trim().toLowerCase()).filter(Boolean));
+  const knownUrlSet = new Set((Array.isArray(knownUrls) ? knownUrls : []).map((x) => String(x || "").trim().toLowerCase()).filter(Boolean));
   const posts = [];
   const seen = new Set();
+  let skippedExisting = 0;
   for (const it of rawList) {
     const link = normUrl(it.link);
     const title = cleanStr(it.title);
@@ -1362,6 +1487,10 @@ async function fetchWechatMpAccountInPage(token, queryName, knownFakeId, maxItem
     const key = itemId || link || title;
     if (!key || seen.has(key)) continue;
     seen.add(key);
+    if ((itemId && knownIdSet.has(itemId.toLowerCase())) || (link && knownUrlSet.has(link.toLowerCase()))) {
+      skippedExisting++;
+      break;
+    }
     const ts = Number(it.update_time || it.create_time || 0);
     const pubAt = ts > 0 ? new Date(ts * 1000).toISOString() : "";
     posts.push({
@@ -1381,6 +1510,8 @@ async function fetchWechatMpAccountInPage(token, queryName, knownFakeId, maxItem
 
   return {
     status: "ok",
+    unchanged: posts.length === 0 && skippedExisting > 0,
+    skippedExisting,
     profile: buildProfile(),
     posts,
   };
@@ -1471,11 +1602,13 @@ async function runWechatMpRadarTask(task) {
     }
 
     const maxItems = Number(task.maxItems) > 0 ? Number(task.maxItems) : 10;
+    const knownItemIds = Array.isArray(task.knownItemIds) ? task.knownItemIds : [];
+    const knownUrls = Array.isArray(task.knownUrls) ? task.knownUrls : [];
     const execRes = await chrome.scripting.executeScript({
       target: { tabId: targetTabId },
       world: "MAIN",
       func: fetchWechatMpAccountInPage,
-      args: [mpToken, queryName, knownFakeId, maxItems],
+      args: [mpToken, queryName, knownFakeId, maxItems, knownItemIds, knownUrls],
     });
     const out = execRes?.[0]?.result;
     if (!out || typeof out !== "object") {
@@ -1536,45 +1669,67 @@ async function runSingleRadarTask(cfg, task) {
       await sleep(3200 + Math.floor(Math.random() * 1400));
     }
 
-    // Polite human-like dwell & smooth scrolling (extra gentle for Xiaohongshu; X runs GraphQL first).
-    if (task.platform === "xiaohongshu") {
-      await sleep(1600 + Math.floor(Math.random() * 1800));
-      await chrome.scripting.executeScript({
-        target: { tabId },
-        func: () => { try { window.scrollBy({ top: 320, behavior: "smooth" }); } catch {} },
-      }).catch(() => {});
-      await sleep(1100 + Math.floor(Math.random() * 700));
-      await chrome.scripting.executeScript({
-        target: { tabId },
-        func: () => { try { window.scrollBy({ top: 360, behavior: "smooth" }); } catch {} },
-      }).catch(() => {});
-      await sleep(1300 + Math.floor(Math.random() * 800));
-    } else if (!isX) {
-      await chrome.scripting.executeScript({
-        target: { tabId },
-        func: () => { try { window.scrollBy(0, 680); } catch {} },
-      }).catch(() => {});
-      await sleep(1600);
-    }
-
     const maxItems = Number(task.maxItems) > 0 ? Number(task.maxItems) : 16;
+    const knownItemIds = Array.isArray(task.knownItemIds) ? task.knownItemIds : [];
+    const hasWatermark = knownItemIds.length > 0;
     const extractor = task.platform === "xiaohongshu"
       ? extractXiaohongshuProfileInPage
       : (isX ? extractXProfileInPage : extractDouyinProfileInPage);
-    let execArgs = [maxItems];
-    if (isX) {
-      const remoteOps = await remoteXOpsPromise;
-      const mHandle = String(targetUrl || "").match(/(?:x\.com|twitter\.com)\/([A-Za-z0-9_]{1,30})/i);
-      const handleHint = task.platformUserId || (mHandle ? mHandle[1] : "");
-      execArgs = [maxItems, handleHint, remoteOps];
+
+    // Incremental fast-path (#518): on Douyin & Xiaohongshu with a known watermark,
+    // check top screen FIRST before scrolling — if we already hit known content, skip all scrolling!
+    let preOut = null;
+    if (hasWatermark && !isX) {
+      const preRes = await chrome.scripting.executeScript({
+        target: { tabId },
+        world: "MAIN",
+        func: extractor,
+        args: [maxItems, knownItemIds],
+      }).catch(() => null);
+      const cand = preRes?.[0]?.result;
+      if (cand && cand.status === "ok" && (cand.unchanged || cand.hitKnown || (cand.posts || []).length >= maxItems)) {
+        preOut = cand;
+      }
     }
-    const results = await chrome.scripting.executeScript({
-      target: { tabId },
-      world: "MAIN",
-      func: extractor,
-      args: execArgs,
-    });
-    const out = results?.[0]?.result;
+
+    let out = preOut;
+    if (!out) {
+      // Polite human-like dwell & smooth scrolling (extra gentle for Xiaohongshu; X runs GraphQL first).
+      if (task.platform === "xiaohongshu") {
+        await sleep(1600 + Math.floor(Math.random() * 1800));
+        await chrome.scripting.executeScript({
+          target: { tabId },
+          func: () => { try { window.scrollBy({ top: 320, behavior: "smooth" }); } catch {} },
+        }).catch(() => {});
+        await sleep(1100 + Math.floor(Math.random() * 700));
+        await chrome.scripting.executeScript({
+          target: { tabId },
+          func: () => { try { window.scrollBy({ top: 360, behavior: "smooth" }); } catch {} },
+        }).catch(() => {});
+        await sleep(1300 + Math.floor(Math.random() * 800));
+      } else if (!isX) {
+        await chrome.scripting.executeScript({
+          target: { tabId },
+          func: () => { try { window.scrollBy(0, 680); } catch {} },
+        }).catch(() => {});
+        await sleep(1600);
+      }
+
+      let execArgs = [maxItems, knownItemIds];
+      if (isX) {
+        const remoteOps = await remoteXOpsPromise;
+        const mHandle = String(targetUrl || "").match(/(?:x\.com|twitter\.com)\/([A-Za-z0-9_]{1,30})/i);
+        const handleHint = task.platformUserId || (mHandle ? mHandle[1] : "");
+        execArgs = [maxItems, handleHint, remoteOps, knownItemIds];
+      }
+      const results = await chrome.scripting.executeScript({
+        target: { tabId },
+        world: "MAIN",
+        func: extractor,
+        args: execArgs,
+      });
+      out = results?.[0]?.result;
+    }
     if (!out || typeof out !== "object") {
       return { status: "error", error: "页面数据提取返回空结果" };
     }
@@ -1660,6 +1815,7 @@ export async function pollRadarOnce(loadConfig, { force = false } = {}) {
       return { ok: true, idle: true };
     }
 
+    activeRadarPlatform = task.platform || "";
     const extracted = await runSingleRadarTask(cfg, task);
     await fetch(`${parsedBase.origin}/api/viral/radar/worker/report`, {
       method: "POST",
@@ -1673,8 +1829,11 @@ export async function pollRadarOnce(loadConfig, { force = false } = {}) {
       body: JSON.stringify({
         accountId: task.accountId,
         workerVersion: WORKER_VERSION,
+        mode: "incremental",
         status: extracted.status || "ok",
         error: extracted.error || "",
+        unchanged: Boolean(extracted.unchanged),
+        skippedExisting: Number(extracted.skippedExisting || 0),
         profile: extracted.profile || null,
         posts: Array.isArray(extracted.posts) ? extracted.posts : [],
       }),
@@ -1700,6 +1859,7 @@ export async function pollRadarOnce(loadConfig, { force = false } = {}) {
     }
     return { ok: true, ran: task.accountId, status: extracted.status || "ok", count: (extracted.posts || []).length };
   } finally {
+    activeRadarPlatform = "";
     radarBusy = false;
   }
 }
