@@ -218,9 +218,27 @@ async function extractDouyinPostDeepInPage() {
     return Math.round(n);
   };
 
+  const isVisibleEl = (el) => {
+    if (!el) return false;
+    try {
+      const st = window.getComputedStyle(el);
+      if (!st || st.display === "none" || st.visibility === "hidden" || Number(st.opacity || 1) <= 0.05) return false;
+      const r = el.getBoundingClientRect();
+      return r.width >= 80 && r.height >= 80;
+    } catch {
+      return false;
+    }
+  };
+  const hasVisibleCaptcha = () => {
+    for (const el of document.querySelectorAll('[class*="captcha"], [id*="captcha"], iframe[src*="verify"], iframe[src*="captcha"]')) {
+      if (isVisibleEl(el)) return true;
+    }
+    return false;
+  };
   const bodyText = (document.body?.innerText || "").slice(0, 3500);
-  if (/安全验证|拖动滑块|完成验证/.test(bodyText) || document.querySelector('[class*="captcha"], iframe[src*="verify"]')) {
-    return { status: "needs_login", error: "抖音作品页触发安全验证，请先在 Chrome 过一次验证" };
+  const hasRealContent = Boolean(document.querySelector('[data-e2e="detail-video-info"], [data-e2e="video-desc"], video'));
+  if (hasVisibleCaptcha() || (/安全验证|拖动滑块|完成拼图|请完成下列验证/.test(bodyText) && !hasRealContent)) {
+    return { status: "needs_login", error: "抖音作品页触发安全验证，请在 Chrome 完成验证后点「重试」" };
   }
 
   // Gently scroll to trigger comment list hydration.
@@ -601,6 +619,8 @@ async function resolveFreshXhsNoteUrl(tabId, noteId, accountProfileUrl, reportPr
 
 async function runSingleDeepFetchTask(task, reportProgress) {
   let tabId = null;
+  let tabWindowId = null;
+  let keepTabOpen = false;
   try {
     let targetUrl = String(task.sourceUrl || "").trim();
     const xhsMatch = task.platform === "xiaohongshu"
@@ -615,6 +635,7 @@ async function runSingleDeepFetchTask(task, reportProgress) {
     const initialUrl = needsPreResolveXhs ? task.accountProfileUrl : targetUrl;
     const tab = await chrome.tabs.create({ url: initialUrl, active: false });
     tabId = tab.id;
+    tabWindowId = tab.windowId ?? null;
     let resolvedViaProfile = false;
 
     if (needsPreResolveXhs) {
@@ -685,6 +706,17 @@ async function runSingleDeepFetchTask(task, reportProgress) {
         error: "该小红书笔记在博主主页近期列表中未找到有效访问令牌（xsec_token 已失效或笔记已设为私密），请点击「原帖 ↗」或在博主主页查看",
       };
     }
+    if (out.status === "needs_login" && tabId !== null) {
+      // Keep the real verification/login tab open and active so the user can actually see & complete it in Chrome.
+      keepTabOpen = true;
+      await chrome.tabs.update(tabId, { active: true }).catch(() => {});
+      if (tabWindowId !== null) {
+        await chrome.windows.update(tabWindowId, { focused: true }).catch(() => {});
+      }
+      if (out.error && !out.error.includes("已为你保留")) {
+        out.error = `${out.error}（已为你保留并切出验证页，完成后点「重试」即可）`;
+      }
+    }
     if ((out.status || "ok") === "ok") {
       out.sourceUrl = targetUrl;
       await reportProgress(92, "saving", "提取完成，正在回传并写入本地…");
@@ -693,7 +725,7 @@ async function runSingleDeepFetchTask(task, reportProgress) {
   } catch (err) {
     return { status: "error", error: err?.message || String(err) };
   } finally {
-    if (tabId !== null) {
+    if (tabId !== null && !keepTabOpen) {
       await chrome.tabs.remove(tabId).catch(() => {});
     }
   }

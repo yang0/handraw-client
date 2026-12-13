@@ -3,7 +3,7 @@
 // serial 1-account-at-a-time with human-like pacing) for Douyin & Xiaohongshu profiles.
 
 const RADAR_ALARM_NAME = "handraw-radar-poll";
-export const WORKER_VERSION = "1.3.5";
+export const WORKER_VERSION = "1.3.6";
 const DOUYIN_COOLDOWN_MS = 15000;
 const X_COOLDOWN_MS = 15000;
 const XHS_MIN_COOLDOWN_MS = 45000;
@@ -83,9 +83,20 @@ function extractDouyinProfileInPage(maxItems, knownItemIds = []) {
     return Math.round(n);
   };
 
+  const hasVisibleCaptcha = () => {
+    for (const el of document.querySelectorAll('[class*="captcha"], [id*="captcha"], iframe[src*="verify"], iframe[src*="captcha"]')) {
+      try {
+        const st = window.getComputedStyle(el);
+        const r = el.getBoundingClientRect();
+        if (st && st.display !== "none" && st.visibility !== "hidden" && Number(st.opacity || 1) > 0.05 && r.width >= 80 && r.height >= 80) {
+          return true;
+        }
+      } catch {}
+    }
+    return false;
+  };
   const bodyText = (document.body?.innerText || "").slice(0, 4000);
-  const hasCaptcha = /安全验证|拖动滑块|完成验证|请完成下列验证/.test(bodyText)
-    || Boolean(document.querySelector('[class*="captcha"], [id*="captcha"], iframe[src*="verify"]'));
+  const hasCaptcha = /安全验证|拖动滑块|完成拼图|请完成下列验证/.test(bodyText) || hasVisibleCaptcha();
 
   const links = Array.from(document.querySelectorAll('a[href*="/video/"], a[href*="/note/"]'));
   if (!links.length) {
@@ -249,12 +260,24 @@ function extractXiaohongshuProfileInPage(maxItems, knownItemIds = []) {
     return Math.round(n);
   };
 
+  const hasVisibleXhsCaptcha = () => {
+    for (const el of document.querySelectorAll(".captcha-container, [class*='captcha'], iframe[src*='captcha']")) {
+      try {
+        const st = window.getComputedStyle(el);
+        const r = el.getBoundingClientRect();
+        if (st && st.display !== "none" && st.visibility !== "hidden" && Number(st.opacity || 1) > 0.05 && r.width >= 80 && r.height >= 80) {
+          return true;
+        }
+      } catch {}
+    }
+    return false;
+  };
   const bodyText = (document.body?.innerText || "").slice(0, 4000);
   const hrefNow = String(location.href || "");
   const hasCaptcha =
     /\/website-login\/captcha|\/404(?:\?|$)/.test(hrefNow) ||
     /安全验证|滑块验证|请通过安全验证|安全限制|访问过于频繁|操作过于频繁|请稍后再试|300011|账号异常/.test(bodyText) ||
-    Boolean(document.querySelector(".captcha-container, [class*='captcha'], iframe[src*='captcha']"));
+    hasVisibleXhsCaptcha();
   if (hasCaptcha) {
     return {
       status: "needs_login",
