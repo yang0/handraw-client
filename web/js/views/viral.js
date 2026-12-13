@@ -536,6 +536,8 @@ export async function renderViral(root, ctx) {
             if (state.radarPlatform === p.id) return;
             state.radarPlatform = p.id;
             state.radarAccountId = "";
+            const mainEl = document.getElementById("main");
+            if (mainEl) mainEl.scrollTop = 0;
             void resetAndLoadRadarPosts();
           },
         }, p.label, cnt > 0 ? el("span", { class: "pp-pill-cnt" }, String(cnt)) : null);
@@ -817,12 +819,17 @@ export async function renderViral(root, ctx) {
         dataset: { src: coverURL, sized: hasRatio ? "1" : "0" },
         onLoad: (ev) => {
           const img = ev.currentTarget;
+          let ratioChanged = false;
           if (!hasRatio && img.naturalWidth > 0 && img.naturalHeight > 0) {
-            const clampedH = Math.min(img.naturalHeight, img.naturalWidth * 1.9);
-            media.style.aspectRatio = `${img.naturalWidth} / ${clampedH}`;
+            const clampedH = Math.min(img.naturalHeight, Math.round(img.naturalWidth * 1.9));
+            const nextRatio = `${img.naturalWidth} / ${clampedH}`;
+            if (media.style.aspectRatio !== nextRatio) {
+              media.style.aspectRatio = nextRatio;
+              ratioChanged = true;
+            }
           }
           img.dataset.sized = "1";
-          currentMasonryGrid?.relayout?.();
+          if (ratioChanged) currentMasonryGrid?.relayout?.();
         },
         onError: (ev) => {
           ev.currentTarget.style.display = "none";

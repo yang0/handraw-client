@@ -124,6 +124,11 @@ export function masonry(attrs = {}, ...children) {
   let frame = 0;
   let connected = false;
   let lastWidth = -1;
+  let prevWidth = -1;
+  let lastWidthChangeAt = 0;
+  let lockedWidth = 0;
+  let lockedUntil = 0;
+  let lastHeight = -1;
   let lastSizeKey = "";
   let stopped = false;
   const sizes = new WeakMap();
@@ -135,7 +140,7 @@ export function masonry(attrs = {}, ...children) {
   const cardObserver = new ResizeObserver((entries) => {
     for (const entry of entries) {
       const previous = sizes.get(entry.target);
-      const next = `${entry.contentRect.width}:${entry.contentRect.height}`;
+      const next = `${Math.round(entry.contentRect.width)}:${Math.round(entry.contentRect.height)}`;
       if (previous !== next) {
         sizes.set(entry.target, next);
         schedule();
@@ -144,11 +149,37 @@ export function masonry(attrs = {}, ...children) {
   });
   const gridObserver = new ResizeObserver(() => {
     if (connected && !grid.isConnected) { dispose(); return; }
-    const width = grid.clientWidth;
+    const width = Math.round(grid.clientWidth);
     const sizeKey = normalizeCardSize(grid.dataset.cardSize || grid.closest("[data-card-size]")?.dataset.cardSize);
-    if (width !== lastWidth || sizeKey !== lastSizeKey) {
+    if (sizeKey !== lastSizeKey) {
+      lockedWidth = 0;
+      lockedUntil = 0;
       lastWidth = width;
+      prevWidth = -1;
       lastSizeKey = sizeKey;
+      schedule();
+      return;
+    }
+    if (width !== lastWidth && width > 0) {
+      const now = performance.now();
+      // Break scrollbar-induced width ping-pong (A -> B -> A within 450ms):
+      // lock layout width to the narrower bound briefly so the grid never shakes.
+      if (prevWidth === width && Math.abs(width - lastWidth) <= 32 && now - lastWidthChangeAt < 450) {
+        lockedWidth = Math.min(width, lastWidth);
+        lockedUntil = now + 800;
+        lastWidth = width;
+        lastWidthChangeAt = now;
+        schedule();
+        return;
+      }
+      if (now < lockedUntil && Math.abs(width - lockedWidth) <= 32) {
+        lastWidth = width;
+        return;
+      }
+      lockedWidth = 0;
+      prevWidth = lastWidth;
+      lastWidth = width;
+      lastWidthChangeAt = now;
       schedule();
     }
   });
@@ -171,8 +202,12 @@ export function masonry(attrs = {}, ...children) {
       return;
     }
     connected = true;
-    const width = grid.clientWidth;
-    if (!width) return;
+    const rawWidth = Math.round(grid.clientWidth);
+    if (!rawWidth) return;
+    const now = performance.now();
+    const width = (lockedWidth > 0 && now < lockedUntil && Math.abs(rawWidth - lockedWidth) <= 32)
+      ? lockedWidth
+      : rawWidth;
     const sizeKey = normalizeCardSize(grid.dataset.cardSize || grid.closest("[data-card-size]")?.dataset.cardSize);
     lastSizeKey = sizeKey;
     const preset = CARD_SIZE_PRESETS[sizeKey];
@@ -188,20 +223,24 @@ export function masonry(attrs = {}, ...children) {
     }
     const emptyMessage = cards.length === 1 && cards[0].classList.contains("muted");
     const columns = emptyMessage ? 1 : Math.max(1, Math.min(preset.maxCols, Math.floor((width + gap) / (preset.minWidth + gap))));
-    const cardWidth = (width - gap * (columns - 1)) / columns;
+    const cardWidth = Math.floor(((width - gap * (columns - 1)) / columns) * 100) / 100;
     grid.classList.add("masonry-ready");
     // Batch width writes before measuring heights; images choose their natural
     // aspect ratio, and long captions are measured at their actual card width.
     for (const card of cards) card.style.width = `${cardWidth}px`;
-    const heights = cards.map((card) => card.getBoundingClientRect().height);
+    const heights = cards.map((card) => Math.ceil(card.getBoundingClientRect().height));
     const bottoms = Array(columns).fill(0);
     cards.forEach((card, index) => {
       const column = bottoms.indexOf(Math.min(...bottoms));
-      card.style.left = `${column * (cardWidth + gap)}px`;
-      card.style.top = `${bottoms[column]}px`;
+      card.style.left = `${Math.round(column * (cardWidth + gap))}px`;
+      card.style.top = `${Math.round(bottoms[column])}px`;
       bottoms[column] += heights[index] + gap;
     });
-    grid.style.height = `${Math.max(0, ...bottoms) - (cards.length ? gap : 0)}px`;
+    const nextHeight = Math.ceil(Math.max(0, ...bottoms) - (cards.length ? gap : 0));
+    if (nextHeight !== lastHeight) {
+      lastHeight = nextHeight;
+      grid.style.height = `${nextHeight}px`;
+    }
     grid.dataset.columns = String(columns);
   }
 

@@ -318,6 +318,7 @@ body.is-resizing-sidebar iframe {
   min-height: 0;
   overflow-x: hidden;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   padding: 0;
   display: flex;
   flex-direction: column;
@@ -570,7 +571,8 @@ body.is-resizing-sidebar iframe {
   object-fit: contain;
   flex-shrink: 0;
 }
-.masonry-grid .style-card:hover { transform: none; }
+.masonry-grid .style-card:hover,
+.masonry-grid .vr-card:hover { transform: none; }
 
 /* Card Size Switcher (Skill-gallery style 1x/2x/3x/4x) */
 .size-switcher {
