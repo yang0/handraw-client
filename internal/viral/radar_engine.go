@@ -588,6 +588,59 @@ func (s *RadarService) AddAccountsFromText(ctx context.Context, rawText, group s
 			continue
 		}
 
+		// Auto-heal: if user already had an extension-engine WeChat Official Account entry
+		// (e.g. blocked by mp.weixin.qq.com 200013) with the same __biz or nickname,
+		// upgrade it in-place to zero-login direct appmsgalbum monitoring.
+		if parsed.Platform == PlatformWechatArticle && parsed.Engine == RadarEngineDirect && strings.HasPrefix(parsed.PlatformUserID, "album:") {
+			biz, _ := parseWechatAlbumList(parsed.ProfileURL, parsed.PlatformUserID)
+			var upgrade *RadarAccount
+			if biz != "" {
+				if prev, ok := byKey[PlatformWechatArticle+":"+strings.ToLower(biz)]; ok && prev.Engine == RadarEngineExtension {
+					cp := prev
+					upgrade = &cp
+				}
+			}
+			if upgrade == nil && parsed.HintName != "" {
+				wantName := strings.ToLower(strings.TrimSpace(parsed.HintName))
+				for _, e := range existing {
+					if e.Platform == PlatformWechatArticle && e.Engine == RadarEngineExtension && strings.ToLower(strings.TrimSpace(e.Name)) == wantName {
+						cp := e
+						upgrade = &cp
+						break
+					}
+				}
+			}
+			if upgrade != nil {
+				upgrade.Engine = RadarEngineDirect
+				upgrade.ProfileURL = parsed.ProfileURL
+				upgrade.PlatformUserID = parsed.PlatformUserID
+				if parsed.HintName != "" {
+					upgrade.Name = parsed.HintName
+				}
+				if group != "" {
+					upgrade.Group = group
+				}
+				upgrade.Enabled = true
+				upgrade.Status = RadarStatusQueued
+				upgrade.LastError = ""
+				upgrade.NextCheckAt = now
+				upgrade.UpdatedAt = now
+				if err := s.saveAccount(upgrade); err == nil {
+					if dupKey1 != "" {
+						byKey[dupKey1] = *upgrade
+					}
+					byKey[dupKey2] = *upgrade
+					added = append(added, *upgrade)
+					go func(id string) {
+						runCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+						defer cancel()
+						_, _ = s.SyncAccountDirect(runCtx, id)
+					}(upgrade.ID)
+					continue
+				}
+			}
+		}
+
 		acc := RadarAccount{
 			ID:             "ra_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12],
 			Platform:       parsed.Platform,

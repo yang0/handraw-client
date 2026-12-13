@@ -1,6 +1,7 @@
 package viral
 
 import (
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -595,5 +596,60 @@ func TestLiveWechatSmoke(t *testing.T) {
 	}())
 	if len(albumRes.Posts) == 0 {
 		t.Fatalf("expected at least 1 article from live WeChat album")
+	}
+
+	// Live test: pasting a WeChat article URL with embedded albums auto-upgrades to direct multi-album fetch.
+	parsed, err := ParseProfileURL("https://mp.weixin.qq.com/s/qYkbuaAtu_JeoQa21cyV8w")
+	if err != nil {
+		t.Fatalf("ParseProfileURL article failed: %v", err)
+	}
+	resolved, err := ResolveShortProfileURL(t.Context(), &http.Client{Timeout: 25 * time.Second}, parsed)
+	if err != nil {
+		t.Fatalf("ResolveShortProfileURL article failed: %v", err)
+	}
+	t.Logf("Live article resolved: engine=%s userID=%s name=%q profileURL=%s",
+		resolved.Engine, resolved.PlatformUserID, resolved.HintName, resolved.ProfileURL)
+	if resolved.Engine != RadarEngineDirect || !strings.HasPrefix(resolved.PlatformUserID, "album:MjM5NjAxOTU4MA==:") {
+		t.Fatalf("expected auto-upgrade to direct multi-album, got %+v", resolved)
+	}
+	luojiRes, err := FetchWechatAlbumDirect(t.Context(), nil, &RadarAccount{
+		ID:             "ra_live_luoji",
+		Platform:       PlatformWechatArticle,
+		Engine:         RadarEngineDirect,
+		ProfileURL:     resolved.ProfileURL,
+		PlatformUserID: resolved.PlatformUserID,
+	})
+	if err != nil {
+		t.Fatalf("live FetchWechatAlbumDirect for 罗辑思维 failed: %v", err)
+	}
+	t.Logf("Live 罗辑思维 multi-album: name=%q posts=%d first=%q", luojiRes.Profile.Name, len(luojiRes.Posts), func() string {
+		if len(luojiRes.Posts) > 0 {
+			return luojiRes.Posts[0].Title
+		}
+		return ""
+	}())
+	if len(luojiRes.Posts) < 10 {
+		t.Fatalf("expected >= 10 merged articles across 罗辑思维 albums, got %d", len(luojiRes.Posts))
+	}
+}
+
+func TestExtractWechatAlbumsFromHTML(t *testing.T) {
+	doc := `
+		var biz = "MjM5NjAxOTU4MA==";
+		tag_link: 'https://mp.weixin.qq.com/mp/appmsgalbum?__biz=MjM5NjAxOTU4MA==\x26amp;action=getalbum\x26amp;album_id=3751920137209839616#wechat_redirect',
+		tag_link: 'https://mp.weixin.qq.com/mp/appmsgalbum?__biz=MjM5NjAxOTU4MA==&amp;action=getalbum&amp;album_id=3883552899498213378#wechat_redirect',
+		tag_link: 'https://mp.weixin.qq.com/mp/appmsgalbum?__biz=OTk5OTk5OTk5OQ==&amp;action=getalbum&amp;album_id=1111111111111111111#wechat_redirect',
+	`
+	biz, albums := extractWechatAlbumsFromHTML(doc, "MjM5NjAxOTU4MA==")
+	if biz != "MjM5NjAxOTU4MA==" {
+		t.Fatalf("unexpected biz: %q", biz)
+	}
+	if len(albums) != 2 || albums[0] != "3751920137209839616" || albums[1] != "3883552899498213378" {
+		t.Fatalf("expected 2 same-biz albums, got %v", albums)
+	}
+
+	gotBiz, gotIDs := parseWechatAlbumList("", "album:MjM5NjAxOTU4MA==:3751920137209839616,3883552899498213378")
+	if gotBiz != "MjM5NjAxOTU4MA==" || len(gotIDs) != 2 {
+		t.Fatalf("parseWechatAlbumList failed: biz=%q ids=%v", gotBiz, gotIDs)
 	}
 }

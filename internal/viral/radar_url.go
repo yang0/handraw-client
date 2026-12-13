@@ -34,10 +34,11 @@ var (
 	xHandleRe       = regexp.MustCompile(`^/([A-Za-z0-9_]{1,30})(?:/|$)`)
 	wxNamePrefixRe  = regexp.MustCompile(`(?i)^(?:微信公众号|公众号|微信|wx|mp)\s*[:：]\s*(.+)$`)
 	rssPrefixRe     = regexp.MustCompile(`(?i)^(?:rss|atom|feed)\s*[:：]\s*(https?://\S+)$`)
-	wxHTMLBizRe     = regexp.MustCompile(`(?is)(?:var\s+biz\s*=\s*|__biz=)["']?([A-Za-z0-9+/=%_-]{10,48})["']?`)
-	wxHTMLNickRe    = regexp.MustCompile(`(?is)(?:var\s+nickname\s*=\s*(?:htmlDecode\()?|nickname\s*:\s*)["']([^"'\n]{1,80})["']`)
-	wxHTMLJsNameRe  = regexp.MustCompile(`(?is)<a[^>]*id=["']js_name["'][^>]*>(.*?)</a>`)
-	wxHTMLTagStrip  = regexp.MustCompile(`<[^>]+>`)
+	wxHTMLBizRe       = regexp.MustCompile(`(?is)(?:var\s+biz\s*=\s*|__biz=)["']?([A-Za-z0-9+/=%_-]{10,48})["']?`)
+	wxHTMLNickRe      = regexp.MustCompile(`(?is)(?:var\s+nickname\s*=\s*(?:htmlDecode\()?|nickname\s*:\s*)["']([^"'\n]{1,80})["']`)
+	wxHTMLJsNameRe    = regexp.MustCompile(`(?is)<a[^>]*id=["']js_name["'][^>]*>(.*?)</a>`)
+	wxHTMLAlbumLinkRe = regexp.MustCompile(`(?is)mp\.weixin\.qq\.com/mp/appmsgalbum\?[^"'\s<>#]+`)
+	wxHTMLTagStrip    = regexp.MustCompile(`<[^>]+>`)
 )
 
 var xReservedPaths = map[string]bool{
@@ -614,7 +615,7 @@ func resolveWechatArticleAuthor(ctx context.Context, hc *http.Client, orig Parse
 	if resp.StatusCode >= 400 {
 		return ParsedProfile{}, false
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
 		return ParsedProfile{}, false
 	}
@@ -640,12 +641,27 @@ func resolveWechatArticleAuthor(ctx context.Context, hc *http.Client, orig Parse
 			nick = strings.TrimSpace(html.UnescapeString(m[1]))
 		}
 	}
+	albumBiz, albumIDs := extractWechatAlbumsFromHTML(doc, biz)
+	if biz == "" && albumBiz != "" {
+		biz = albumBiz
+	}
 	if biz == "" && nick == "" {
 		return ParsedProfile{}, false
 	}
 	out := orig
 	out.NeedsResolve = false
 	out.PendingAuthor = false
+	if biz != "" && len(albumIDs) > 0 {
+		out.Engine = RadarEngineDirect
+		out.PlatformUserID = "album:" + biz + ":" + strings.Join(albumIDs, ",")
+		out.ProfileURL = fmt.Sprintf(
+			"https://mp.weixin.qq.com/mp/appmsgalbum?__biz=%s&action=getalbum&album_id=%s",
+			url.QueryEscape(biz),
+			url.QueryEscape(albumIDs[0]),
+		)
+		out.HintName = firstNonEmptyStr(nick, "公众号合集 "+shortTail(albumIDs[0], 6))
+		return out, true
+	}
 	if biz != "" {
 		out.PlatformUserID = biz
 		out.ProfileURL = "https://mp.weixin.qq.com/mp/profile_ext?action=home&__biz=" + url.QueryEscape(biz)
@@ -655,6 +671,52 @@ func resolveWechatArticleAuthor(ctx context.Context, hc *http.Client, orig Parse
 	}
 	out.HintName = firstNonEmptyStr(nick, "公众号 "+shortTail(biz, 8))
 	return out, true
+}
+
+// extractWechatAlbumsFromHTML extracts public WeChat Official Account collection IDs
+// embedded in an article HTML page, restricting results to albums owned by the same __biz.
+func extractWechatAlbumsFromHTML(doc, wantBiz string) (resolvedBiz string, albumIDs []string) {
+	wantBiz = strings.TrimSpace(wantBiz)
+	resolvedBiz = wantBiz
+	seen := map[string]bool{}
+	for _, rawLink := range wxHTMLAlbumLinkRe.FindAllString(doc, -1) {
+		norm := strings.ReplaceAll(rawLink, `\x26amp;`, "&")
+		norm = strings.ReplaceAll(norm, `\x26`, "&")
+		norm = strings.ReplaceAll(norm, `\u0026`, "&")
+		norm = html.UnescapeString(norm)
+		u, err := url.Parse("https://" + norm)
+		if err != nil {
+			continue
+		}
+		q := u.Query()
+		b := strings.TrimSpace(q.Get("__biz"))
+		aid := strings.TrimSpace(q.Get("album_id"))
+		if b == "" || len(aid) < 8 {
+			continue
+		}
+		validDigits := true
+		for i := 0; i < len(aid); i++ {
+			if aid[i] < '0' || aid[i] > '9' {
+				validDigits = false
+				break
+			}
+		}
+		if !validDigits {
+			continue
+		}
+		if resolvedBiz == "" {
+			resolvedBiz = b
+		}
+		if b != resolvedBiz || seen[aid] {
+			continue
+		}
+		seen[aid] = true
+		albumIDs = append(albumIDs, aid)
+		if len(albumIDs) >= 4 {
+			break
+		}
+	}
+	return resolvedBiz, albumIDs
 }
 
 func shortTail(s string, n int) string {

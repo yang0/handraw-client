@@ -42,7 +42,7 @@ const VAULT_PLATFORM_FILTERS = [
 
 const GUARD_PLATFORM_META = [
   { id: "xiaohongshu", label: "小红书", risk: "high", openUrl: "https://www.xiaohongshu.com/explore", hint: "建议保持低频巡检与随机长冷却，触发验证自动熔断保护账号" },
-  { id: "wechat_article", label: "公众号", risk: "high", openUrl: "https://mp.weixin.qq.com/", hint: "复用 Chrome 个人订阅号后台，建议控制每小时查询数避免触发 200013 频控" },
+  { id: "wechat_article", label: "公众号", risk: "high", openUrl: "https://mp.weixin.qq.com/", hint: "推荐贴带合集的公众号文章/合集链接（免登直连）；微信后台跨号列表已受 200013 封控" },
   { id: "douyin", label: "抖音", risk: "medium", openUrl: "https://www.douyin.com/", hint: "通过 Chrome 扩展静默巡检，建议保留夜间静默模拟真人作息" },
   { id: "x_article", label: "X", risk: "medium", openUrl: "https://x.com/home", hint: "优先走同源 GraphQL 拉取全文与多图，遇到 429 自动进入熔断冷却" },
   { id: "wechat_channels", label: "视频号", risk: "medium", openUrl: "https://channels.weixin.qq.com/", hint: "客户端免登直连官方公开预览接口，建议保持适度冷却" },
@@ -1397,7 +1397,7 @@ export async function renderViral(root, ctx) {
     const urlsIn = el("textarea", {
       class: "input",
       rows: 7,
-      placeholder: "粘贴 1 个或多个对标号（每行一个，支持直接贴 App 分享文案）：\n公众号:少数派 或任意公众号文章/合集链接 (mp.weixin.qq.com/s/... 或 appmsgalbum)\nhttps://weixin.qq.com/sph/... 或视频号主页预览链接 (channels.weixin.qq.com/.../profile?eid=...)\nhttps://www.douyin.com/user/MS4wLjABAAAA... 或 https://v.douyin.com/...\nhttps://www.xiaohongshu.com/user/profile/5f... 或 https://xhslink.com/...\nhttps://x.com/karpathy / https://space.bilibili.com/946974 / https://www.youtube.com/@OpenAI\n任意 RSS / Atom 订阅链接（兼容自建 WeWe-RSS）",
+      placeholder: "粘贴 1 个或多个对标号（每行一个，支持直接贴 App 分享文案）：\n公众号带合集的文章链接或合集链接（免登录直连，如 mp.weixin.qq.com/s/... 或 appmsgalbum）\nhttps://weixin.qq.com/sph/... 或视频号主页预览链接 (channels.weixin.qq.com/.../profile?eid=...)\nhttps://www.douyin.com/user/MS4wLjABAAAA... 或 https://v.douyin.com/...\nhttps://www.xiaohongshu.com/user/profile/5f... 或 https://xhslink.com/...\nhttps://x.com/karpathy / https://space.bilibili.com/946974 / https://www.youtube.com/@OpenAI\n任意 RSS / Atom 订阅链接（兼容自建 RSS 源）",
     });
     const groupIn = el("input", { class: "input", placeholder: "可选：赛道分组（如 AI 工具、手绘视觉、独立开发）" });
     const statusLine = el("div", { class: "muted", style: { fontSize: "12.5px", lineHeight: "1.6" } });
@@ -1447,7 +1447,7 @@ export async function renderViral(root, ctx) {
     showModal("添加对标号（支持批量粘贴）", el("div", { class: "col", style: { gap: "10px" } },
       el("div", { class: "vr-info-banner" },
         el("strong", null, "零费用双引擎静默拉取："),
-        el("span", null, "B站 / YouTube / 公众号合集 / 视频号预览与分享链 / RSS 由客户端免登直连；公众号全量（输入「公众号:名称」或文章链接）、抖音 / 小红书 / X 通过你已登录的 Chrome「手绘风灵感捕手 v1.2」扩展按慢节奏后台巡检（公众号只需在 Chrome 扫一次自己的免费个人订阅号后台 mp.weixin.qq.com 即可）。")
+        el("span", null, "B站 / YouTube / 公众号带合集文章与合集链接 / 视频号预览与分享链 / RSS 全部由客户端免登录直连（无需第三方付费接口）；抖音 / 小红书 / X 通过已登录的 Chrome「手绘风灵感捕手」扩展按独立平台护栏慢节奏巡检。注：微信公众号后台跨号拉取全量列表已受微信 200013 封控，推荐直接粘贴该号任意带合集的文章链接或合集链接。")
       ),
       urlsIn,
       el("div", { class: "col", style: { gap: "6px" } },

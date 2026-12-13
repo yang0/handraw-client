@@ -33,57 +33,158 @@ var (
 
 // ---------- 1. WeChat Official Account Public Collection (appmsgalbum) ----------
 
-// FetchWechatAlbumDirect fetches a public WeChat Official Account collection
+// FetchWechatAlbumDirect fetches one or more public WeChat Official Account collections
 // (mp.weixin.qq.com/mp/appmsgalbum) without requiring login or third-party APIs.
 func FetchWechatAlbumDirect(ctx context.Context, directHC *http.Client, acc *RadarAccount) (DirectFetchResult, error) {
 	if directHC == nil {
 		directHC = &http.Client{Timeout: 20 * time.Second}
 	}
-	biz, albumID := parseWechatAlbumParams(acc.ProfileURL, acc.PlatformUserID)
-	if biz == "" || albumID == "" {
+	biz, albumIDs := parseWechatAlbumList(acc.ProfileURL, acc.PlatformUserID)
+	if biz == "" || len(albumIDs) == 0 {
 		return DirectFetchResult{}, fmt.Errorf("公众号合集缺少 __biz 或 album_id 参数")
 	}
-	apiURL := fmt.Sprintf(
-		"https://mp.weixin.qq.com/mp/appmsgalbum?__biz=%s&action=getalbum&album_id=%s&count=20&f=json",
-		url.QueryEscape(biz),
-		url.QueryEscape(albumID),
-	)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
-	if err != nil {
-		return DirectFetchResult{}, err
-	}
-	req.Header.Set("User-Agent", radarBrowserUA)
-	req.Header.Set("Referer", "https://mp.weixin.qq.com/")
-	req.Header.Set("Accept", "application/json, text/plain, */*")
-	req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9")
 
-	resp, err := directHC.Do(req)
-	if err != nil {
-		return DirectFetchResult{}, fmt.Errorf("访问公众号合集失败：%w", err)
+	merged := DirectFetchResult{
+		Profile: RadarWorkerProfile{
+			PlatformUserID: "album:" + biz + ":" + strings.Join(albumIDs, ","),
+		},
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 400 {
-		return DirectFetchResult{}, fmt.Errorf("公众号合集返回 HTTP %d", resp.StatusCode)
+	seen := map[string]bool{}
+	var firstErr error
+	var okCount int
+	var primaryNick string
+	var primaryAlbumTitle string
+
+	for idx, albumID := range albumIDs {
+		if idx > 0 {
+			select {
+			case <-ctx.Done():
+				return DirectFetchResult{}, ctx.Err()
+			case <-time.After(220 * time.Millisecond):
+			}
+		}
+		apiURL := fmt.Sprintf(
+			"https://mp.weixin.qq.com/mp/appmsgalbum?__biz=%s&action=getalbum&album_id=%s&count=20&f=json",
+			url.QueryEscape(biz),
+			url.QueryEscape(albumID),
+		)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		req.Header.Set("User-Agent", radarBrowserUA)
+		req.Header.Set("Referer", "https://mp.weixin.qq.com/")
+		req.Header.Set("Accept", "application/json, text/plain, */*")
+		req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9")
+
+		resp, err := directHC.Do(req)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = fmt.Errorf("访问公众号合集失败：%w", err)
+			}
+			continue
+		}
+		if resp.StatusCode >= 400 {
+			resp.Body.Close()
+			if firstErr == nil {
+				firstErr = fmt.Errorf("公众号合集返回 HTTP %d", resp.StatusCode)
+			}
+			continue
+		}
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+		resp.Body.Close()
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		part, err := ParseWechatAlbumJSON(raw, biz, albumID)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		okCount++
+		if merged.Profile.AvatarURL == "" && part.Profile.AvatarURL != "" {
+			merged.Profile.AvatarURL = part.Profile.AvatarURL
+		}
+		if primaryNick == "" && part.Profile.Name != "" {
+			if cut := strings.Index(part.Profile.Name, " · "); cut > 0 {
+				primaryNick = strings.TrimSpace(part.Profile.Name[:cut])
+				primaryAlbumTitle = strings.TrimSpace(part.Profile.Name[cut+len(" · "):])
+			} else {
+				primaryNick = strings.TrimSpace(part.Profile.Name)
+			}
+		}
+		for _, p := range part.Posts {
+			dedup := firstNonEmptyStr(p.ItemID, p.SourceURL, p.Title)
+			if dedup == "" || seen[dedup] {
+				continue
+			}
+			seen[dedup] = true
+			merged.Posts = append(merged.Posts, p)
+		}
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if err != nil {
-		return DirectFetchResult{}, err
+
+	if okCount == 0 {
+		if firstErr != nil {
+			return DirectFetchResult{}, firstErr
+		}
+		return DirectFetchResult{}, fmt.Errorf("未读取到该公众号合集的公开文章列表，请检查合集链接是否有效")
 	}
-	return ParseWechatAlbumJSON(raw, biz, albumID)
+
+	if len(albumIDs) == 1 {
+		if primaryNick != "" && primaryAlbumTitle != "" {
+			merged.Profile.Name = primaryNick + " · " + primaryAlbumTitle
+		} else {
+			merged.Profile.Name = firstNonEmptyStr(primaryNick, primaryAlbumTitle, "公众号合集 "+shortTail(albumIDs[0], 6))
+		}
+	} else {
+		merged.Profile.Name = firstNonEmptyStr(primaryNick, "公众号合集 "+shortTail(albumIDs[0], 6))
+	}
+
+	sort.Slice(merged.Posts, func(i, j int) bool {
+		return merged.Posts[i].PublishedAt > merged.Posts[j].PublishedAt
+	})
+	if len(merged.Posts) > 24 {
+		merged.Posts = merged.Posts[:24]
+	}
+	return merged, nil
 }
 
-func parseWechatAlbumParams(profileURL, platformUserID string) (biz, albumID string) {
+func parseWechatAlbumList(profileURL, platformUserID string) (biz string, albumIDs []string) {
+	seen := map[string]bool{}
+	addID := func(id string) {
+		id = strings.TrimSpace(id)
+		if id == "" || seen[id] || len(albumIDs) >= 4 {
+			return
+		}
+		seen[id] = true
+		albumIDs = append(albumIDs, id)
+	}
 	if strings.HasPrefix(platformUserID, "album:") {
 		parts := strings.SplitN(strings.TrimPrefix(platformUserID, "album:"), ":", 2)
 		if len(parts) == 2 && parts[0] != "" && parts[1] != "" {
-			return parts[0], parts[1]
+			biz = strings.TrimSpace(parts[0])
+			for _, id := range strings.Split(parts[1], ",") {
+				addID(id)
+			}
+			if biz != "" && len(albumIDs) > 0 {
+				return biz, albumIDs
+			}
 		}
 	}
 	if u, err := url.Parse(strings.TrimSpace(profileURL)); err == nil {
 		q := u.Query()
-		return strings.TrimSpace(q.Get("__biz")), strings.TrimSpace(q.Get("album_id"))
+		biz = strings.TrimSpace(q.Get("__biz"))
+		addID(q.Get("album_id"))
 	}
-	return "", ""
+	return biz, albumIDs
 }
 
 type wxAlbumArticle struct {

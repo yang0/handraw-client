@@ -1267,12 +1267,12 @@ async function fetchWechatMpAccountInPage(token, queryName, knownFakeId, maxItem
     }
     if (code === 200013) {
       const tip = stage === "searchbiz"
-        ? "建议改贴该公众号任意一篇文章链接（可跳过搜索直接拿 __biz），或等待冷却后再试"
-        : "属于微信后台临时频控（非登录失效，无需重复扫码），已保留公众号标识，冷却后重试即可";
+        ? "建议直接粘贴该公众号任意一篇带合集的文章链接或合集链接（免登录直连，不走后台接口）"
+        : "微信官方已收紧公众平台跨号拉取文章列表（与登录态无关，非扫码问题）。免登录替代：直接粘贴该公众号任意一篇带合集的文章链接（客户端自动提取合集直连）、合集链接，或 RSS 订阅源";
       return {
         status: "error",
         profile: buildProfile(),
-        error: `公众号后台 ${stage} 触发频率限制（200013：${cleanStr(errmsg) || "freq control"}），${tip}`,
+        error: `公众号后台 ${stage} 被微信风控拦截（200013：${cleanStr(errmsg) || "freq control"}）：${tip}`,
       };
     }
     return {
