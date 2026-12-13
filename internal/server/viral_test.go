@@ -219,4 +219,13 @@ func TestViralSourcesHTTPAndPushAPI(t *testing.T) {
 	if pushRunRR.Code != 200 || !strings.Contains(pushRunRR.Body.String(), "外部推送视频号爆款") {
 		t.Fatalf("run push source failed: %d %s", pushRunRR.Code, pushRunRR.Body.String())
 	}
+
+	// Cover proxy SSRF guard must reject loopback / private URLs.
+	badCover := doReq(t, h, s.Token, "GET", "/api/viral/cover?u=http://127.0.0.1:18520/secret.jpg", nil)
+	if badCover.Code == 200 {
+		t.Fatalf("expected loopback cover proxy request to be rejected, got 200")
+	}
+	if ref, direct := refererForViralCover("i1.hdslb.com"); ref != "https://www.bilibili.com/" || !direct {
+		t.Fatalf("expected Bilibili CDN referer and direct mode, got ref=%q direct=%v", ref, direct)
+	}
 }

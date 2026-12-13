@@ -770,6 +770,16 @@ export function localImg(p, width = MAX_DISPLAY_IMAGE_WIDTH, version = "") {
   return "/files/local?p=" + encodeURIComponent(p) + "&w=" + encodeURIComponent(w) + vq + mediaTokenQuery();
 }
 
+export function viralCoverImg(url) {
+  const s = String(url || "").trim();
+  if (!s) return "";
+  if (s.startsWith("data:") || s.startsWith("/")) return s;
+  if (s.startsWith("http://") || s.startsWith("https://")) {
+    return "/api/viral/cover?u=" + encodeURIComponent(s) + mediaTokenQuery();
+  }
+  return s;
+}
+
 export function galleryImg(url, width = 480) {
   if (!url) return "/img/logo.svg";
   const w = clampDisplayImageWidth(width, 480);

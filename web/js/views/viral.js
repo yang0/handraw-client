@@ -1,4 +1,4 @@
-import { api, clear, closeModal, copyText, el, localImg, onEvent, openURL, showModal, toast } from "../api.js";
+import { api, clear, closeModal, copyText, el, localImg, onEvent, openURL, showModal, toast, viralCoverImg } from "../api.js";
 import { createTextModelPicker } from "../skills-ui.js";
 
 const PLATFORM_META = {
@@ -430,7 +430,7 @@ export async function renderViral(root, ctx, params = {}) {
 
   function buildVaultCard(it) {
     const pInfo = platformInfo(it.platform);
-    const imgSrc = it.coverPath ? localImg(it.coverPath, 520) : (it.coverUrl || "");
+    const imgSrc = it.coverPath ? localImg(it.coverPath, 520) : (it.coverUrl ? viralCoverImg(it.coverUrl) : "");
     const countBadge = it.contentType === "video" && it.metrics?.durationSec
       ? fmtDuration(it.metrics.durationSec)
       : ((it.imagePaths?.length || it.metrics?.imageCount || 0) > 1
@@ -521,7 +521,7 @@ export async function renderViral(root, ctx, params = {}) {
       } else if (it.coverUrl) {
         wrap.append(
           el("div", { class: "vr-detail-gallery" },
-            el("img", { src: it.coverUrl, alt: it.title || "" })
+            el("img", { src: viralCoverImg(it.coverUrl), alt: it.title || "" })
           )
         );
       }
@@ -1023,7 +1023,13 @@ export async function renderViral(root, ctx, params = {}) {
       list.append(
         el("div", { class: "card vr-feed-item" },
           fi.coverUrl
-            ? el("img", { class: "vr-feed-thumb", src: fi.coverUrl, alt: "", loading: "lazy" })
+            ? el("img", {
+                class: "vr-feed-thumb",
+                src: viralCoverImg(fi.coverUrl),
+                alt: "",
+                loading: "lazy",
+                onError: (ev) => { ev.currentTarget.style.display = "none"; },
+              })
             : el("div", { class: "vr-feed-rank" }, String(fi.metrics?.rank || (idx + 1))),
           el("div", { class: "vr-feed-main col", style: { gap: "5px", flex: "1", minWidth: 0 } },
             el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },

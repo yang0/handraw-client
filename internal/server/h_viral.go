@@ -3,7 +3,9 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"image"
@@ -11,7 +13,9 @@ import (
 	_ "image/jpeg"
 	_ "image/png"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -268,28 +272,118 @@ func isSubPathOf(parent, target string) bool {
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-func downloadCoverToViral(ctx context.Context, rawURL string) string {
-	u := strings.TrimSpace(rawURL)
-	if !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
-		return ""
+func refererForViralCover(host string) (referer string, preferDirect bool) {
+	h := strings.ToLower(strings.TrimSpace(host))
+	switch {
+	case h == "hdslb.com" || strings.HasSuffix(h, ".hdslb.com") || h == "bilibili.com" || strings.HasSuffix(h, ".bilibili.com"):
+		return "https://www.bilibili.com/", true
+	case h == "zhimg.com" || strings.HasSuffix(h, ".zhimg.com") || h == "zhihu.com" || strings.HasSuffix(h, ".zhihu.com"):
+		return "https://www.zhihu.com/", true
+	case h == "qpic.cn" || strings.HasSuffix(h, ".qpic.cn") || strings.HasSuffix(h, ".weixin.qq.com"):
+		return "https://mp.weixin.qq.com/", true
+	case strings.HasSuffix(h, ".douyinpic.com") || strings.HasSuffix(h, ".byteimg.com") || strings.HasSuffix(h, ".snssdk.com") || strings.HasSuffix(h, ".bytedance.com"):
+		return "https://www.douyin.com/", true
+	case h == "xhscdn.com" || strings.HasSuffix(h, ".xhscdn.com") || strings.HasSuffix(h, ".xiaohongshu.com"):
+		return "https://www.xiaohongshu.com/", true
+	case strings.HasSuffix(h, ".juejin.cn") || strings.HasSuffix(h, ".byteimg.com"):
+		return "https://juejin.cn/", true
+	case h == "twimg.com" || strings.HasSuffix(h, ".twimg.com"):
+		return "https://x.com/", false
+	case h == "ytimg.com" || strings.HasSuffix(h, ".ytimg.com"):
+		return "https://www.youtube.com/", false
+	default:
+		return "", false
 	}
+}
+
+func isPrivateOrLocalIP(ip net.IP) bool {
+	if ip == nil {
+		return true
+	}
+	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified()
+}
+
+func isSafePublicCoverURL(raw string) (*url.URL, bool) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return nil, false
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host == "" || host == "localhost" || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
+		return nil, false
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if isPrivateOrLocalIP(ip) {
+			return nil, false
+		}
+		return u, true
+	}
+	if ips, err := net.LookupIP(host); err == nil {
+		for _, ip := range ips {
+			if isPrivateOrLocalIP(ip) {
+				return nil, false
+			}
+		}
+	}
+	return u, true
+}
+
+func fetchViralCoverBytes(ctx context.Context, rawURL string) ([]byte, string, error) {
+	u, ok := isSafePublicCoverURL(rawURL)
+	if !ok {
+		return nil, "", bad("不允许代理该封面地址")
+	}
+	// Upgrade known HTTP-only return URLs (such as Bilibili http://i1.hdslb.com) to HTTPS.
+	host := strings.ToLower(u.Hostname())
+	if u.Scheme == "http" && (strings.HasSuffix(host, ".hdslb.com") || strings.HasSuffix(host, ".zhimg.com") || strings.HasSuffix(host, ".qpic.cn")) {
+		u.Scheme = "https"
+	}
+	referer, preferDirect := refererForViralCover(host)
 	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	hc := netutil.NewClient(10 * time.Second)
-	req, err := http.NewRequestWithContext(cctx, http.MethodGet, u, nil)
+
+	var hc *http.Client
+	if preferDirect {
+		tr := netutil.NewTransport()
+		tr.Proxy = nil
+		hc = &http.Client{Timeout: 10 * time.Second, Transport: tr}
+	} else {
+		hc = netutil.NewClient(10 * time.Second)
+	}
+	req, err := http.NewRequestWithContext(cctx, http.MethodGet, u.String(), nil)
 	if err != nil {
-		return ""
+		return nil, "", err
 	}
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36")
+	req.Header.Set("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+	if referer != "" {
+		req.Header.Set("Referer", referer)
+	}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return ""
+		return nil, "", err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return ""
+		return nil, "", fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxViralImageBytes))
+	if err != nil || len(raw) == 0 {
+		return nil, "", fmt.Errorf("读取封面失败")
+	}
+	ct := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type")))
+	if !strings.HasPrefix(ct, "image/") {
+		detected := http.DetectContentType(raw)
+		if !strings.HasPrefix(detected, "image/") {
+			return nil, "", bad("远程地址返回的不是有效图片")
+		}
+		ct = detected
+	}
+	return raw, ct, nil
+}
+
+func downloadCoverToViral(ctx context.Context, rawURL string) string {
+	raw, _, err := fetchViralCoverBytes(ctx, rawURL)
 	if err != nil {
 		return ""
 	}
@@ -298,6 +392,45 @@ func downloadCoverToViral(ctx context.Context, rawURL string) string {
 		return ""
 	}
 	return p
+}
+
+// viralCoverProxy serves remote social-platform cover thumbnails with proper
+// anti-hotlink Referer headers and local disk caching under cache/viral-covers.
+func (s *Server) viralCoverProxy(w http.ResponseWriter, r *http.Request) {
+	rawURL := strings.TrimSpace(r.URL.Query().Get("u"))
+	if rawURL == "" {
+		http.Error(w, "missing u", http.StatusBadRequest)
+		return
+	}
+	sum := sha256.Sum256([]byte(rawURL))
+	key := hex.EncodeToString(sum[:16])
+	cacheDir := filepath.Join(appdir.Cache(), "viral-covers")
+	cacheFile := filepath.Join(cacheDir, key+".img")
+	metaFile := filepath.Join(cacheDir, key+".ct")
+
+	if data, err := os.ReadFile(cacheFile); err == nil && len(data) > 0 {
+		ct := "image/jpeg"
+		if b, e := os.ReadFile(metaFile); e == nil && strings.HasPrefix(strings.TrimSpace(string(b)), "image/") {
+			ct = strings.TrimSpace(string(b))
+		}
+		w.Header().Set("Content-Type", ct)
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+		_, _ = w.Write(data)
+		return
+	}
+
+	raw, ct, err := fetchViralCoverBytes(r.Context(), rawURL)
+	if err != nil {
+		http.Error(w, "cover unavailable", http.StatusBadGateway)
+		return
+	}
+	if os.MkdirAll(cacheDir, 0o755) == nil {
+		_ = os.WriteFile(cacheFile, raw, 0o600)
+		_ = os.WriteFile(metaFile, []byte(ct), 0o600)
+	}
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	_, _ = w.Write(raw)
 }
 
 // ---------- Vault CRUD & Clip Endpoints ----------

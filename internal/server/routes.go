@@ -281,6 +281,7 @@ func (s *Server) routes() {
 
 	// local viral hits vault, screenshot OCR import, AI breakdown & universal source extensions (#507)
 	m.HandleFunc("GET /api/viral", s.h(s.viralList))
+	m.HandleFunc("GET /api/viral/cover", s.observeMedia("GET /api/viral/cover", s.viralCoverProxy))
 	m.HandleFunc("POST /api/viral", s.h(s.viralCreate))
 	m.HandleFunc("POST /api/viral/clip", s.h(s.viralClip))
 	m.HandleFunc("POST /api/viral/sources/{sourceId}/push", s.h(s.viralPush))
