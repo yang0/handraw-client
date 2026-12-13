@@ -134,9 +134,11 @@ var (
 	tsImgInlineRe   = regexp.MustCompile(`!\[([^\[\]\r\n]*)\]\(([^)\s]+)\)`)
 	tsImgTokenRe    = regexp.MustCompile(`\{\{IMG_\d+\}\}`)
 	tsImgExtRe      = regexp.MustCompile(`(?i)\.(?:png|jpe?g|webp|gif|svg|bmp|avif|ico)(?:[?#].*)?$`)
-	tsStyleAttrRe   = regexp.MustCompile(`(?i)\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')`)
-	tsTextSlotRe    = regexp.MustCompile(`(?i)\{\{(?:TEXT|TITLE|CONTENT)\}\}`)
-	tsNumSlotRe     = regexp.MustCompile(`(?i)\{\{(?:NUM|INDEX|NO)\}\}`)
+	tsStyleAttrRe    = regexp.MustCompile(`(?i)\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')`)
+	tsSingleStyleRe  = regexp.MustCompile(`(?i)\bstyle\s*=\s*'([^']*)'`)
+	tsTagOrSlotRe    = regexp.MustCompile(`<[^>]*>|(?i)\{\{(?:BODY|TEXT|TITLE|CONTENT)\}\}`)
+	tsBodyOnlySlotRe = regexp.MustCompile(`(?i)\{\{(?:BODY|TITLE|CONTENT)\}\}`)
+	tsNumSlotRe      = regexp.MustCompile(`(?i)\{\{(?:NO|NUM|INDEX)\}\}`)
 )
 
 func splitTypesetTableRow(ln string) []string {
@@ -462,12 +464,33 @@ func sanitizeInlineStyleAttr(raw, fallback string) string {
 	return s
 }
 
+// fillTemplateSlots injects textVal and numVal ONLY into text-node content
+// placeholders outside HTML tag attributes, so theme tokens like color:{{TEXT}};
+// inside style="..." are NEVER corrupted by body content (#514).
 func fillTemplateSlots(tpl, textVal, numVal string) string {
 	out := tpl
 	if numVal != "" {
 		out = tsNumSlotRe.ReplaceAllStringFunc(out, func(string) string { return numVal })
 	}
-	return tsTextSlotRe.ReplaceAllStringFunc(out, func(string) string { return textVal })
+	return tsTagOrSlotRe.ReplaceAllStringFunc(out, func(tok string) string {
+		if strings.HasPrefix(tok, "<") {
+			return tok
+		}
+		return textVal
+	})
+}
+
+// hasContentSlotOutsideTag reports whether tpl contains a content placeholder
+// in HTML text-node position (outside `<...>` tag attributes).
+func hasContentSlotOutsideTag(tpl string) bool {
+	found := false
+	for _, tok := range tsTagOrSlotRe.FindAllString(tpl, -1) {
+		if !strings.HasPrefix(tok, "<") {
+			found = true
+			break
+		}
+	}
+	return found
 }
 
 func renderTypesetInlineHTML(rawText, strongStyle string) string {
@@ -562,16 +585,16 @@ func compileTypesetBlueprintHTML(title string, blocks []typesetBlock, bp article
 	strongStyle := sanitizeInlineStyleAttr(bp.StrongStyle, "font-weight:700;color:{{TEXT}};")
 
 	h2Tpl := sanitizeWechatTypesetHTML(bp.H2Template)
-	if !tsTextSlotRe.MatchString(h2Tpl) {
-		h2Tpl = `<h2 style="margin:24px 0 12px;font-size:17.5px;font-weight:700;line-height:1.4;color:{{TEXT}};padding-left:11px;border-left:4px solid {{ACCENT}};">{{TEXT}}</h2>`
+	if !hasContentSlotOutsideTag(h2Tpl) {
+		h2Tpl = `<h2 style="margin:24px 0 12px;font-size:17.5px;font-weight:700;line-height:1.4;color:{{TEXT}};padding-left:11px;border-left:4px solid {{ACCENT}};">{{BODY}}</h2>`
 	}
 	h3Tpl := sanitizeWechatTypesetHTML(bp.H3Template)
-	if !tsTextSlotRe.MatchString(h3Tpl) {
-		h3Tpl = `<h3 style="margin:18px 0 8px;font-size:16px;font-weight:700;line-height:1.45;color:{{ACCENT}};">{{TEXT}}</h3>`
+	if !hasContentSlotOutsideTag(h3Tpl) {
+		h3Tpl = `<h3 style="margin:18px 0 8px;font-size:16px;font-weight:700;line-height:1.45;color:{{ACCENT}};">{{BODY}}</h3>`
 	}
 	quoteTpl := sanitizeWechatTypesetHTML(bp.QuoteTemplate)
-	if !tsTextSlotRe.MatchString(quoteTpl) {
-		quoteTpl = `<blockquote style="margin:16px 0;padding:12px 16px;border-left:4px solid {{ACCENT}};background:{{QUOTE_BG}};border-radius:0 8px 8px 0;color:{{TEXT}};">{{TEXT}}</blockquote>`
+	if !hasContentSlotOutsideTag(quoteTpl) {
+		quoteTpl = `<blockquote style="margin:16px 0;padding:12px 16px;border-left:4px solid {{ACCENT}};background:{{QUOTE_BG}};border-radius:0 8px 8px 0;color:{{TEXT}};">{{BODY}}</blockquote>`
 	}
 	listItemTpl := sanitizeWechatTypesetHTML(bp.ListItemTemplate)
 	dividerHTML := sanitizeWechatTypesetHTML(bp.DividerHTML)
@@ -579,11 +602,11 @@ func compileTypesetBlueprintHTML(title string, blocks []typesetBlock, bp article
 		dividerHTML = `<hr style="border:0;border-top:1px solid {{BORDER}};margin:22px 0;" />`
 	}
 	leadCardHTML := sanitizeWechatTypesetHTML(bp.LeadCardHTML)
-	if tsTextSlotRe.MatchString(leadCardHTML) {
+	if hasContentSlotOutsideTag(leadCardHTML) || tsBodyOnlySlotRe.MatchString(leadCardHTML) {
 		leadCardHTML = ""
 	}
 	endingCardHTML := sanitizeWechatTypesetHTML(bp.EndingCardHTML)
-	if tsTextSlotRe.MatchString(endingCardHTML) {
+	if hasContentSlotOutsideTag(endingCardHTML) || tsBodyOnlySlotRe.MatchString(endingCardHTML) {
 		endingCardHTML = ""
 	}
 
@@ -652,7 +675,9 @@ func compileTypesetBlueprintHTML(title string, blocks []typesetBlock, bp article
 		switch b.Kind {
 		case tbHeading:
 			inner := renderTypesetInlineHTML(b.Text, strongStyle)
-			if b.Level <= 2 {
+			if b.Level == 1 {
+				out = append(out, fmt.Sprintf(`<h1 style="margin:24px 0 14px;font-size:21px;font-weight:700;line-height:1.4;color:{{TEXT}};padding-bottom:8px;border-bottom:1.5px solid {{BORDER}};">%s</h1>`, inner))
+			} else if b.Level == 2 {
 				h2Count++
 				if bp.InsertDividerBeforeH2 && h2Count > 1 {
 					out = append(out, dividerHTML)
@@ -730,7 +755,7 @@ func compileTypesetBlueprintHTML(title string, blocks []typesetBlock, bp article
 			out = append(out, fillTemplateSlots(quoteTpl, strings.Join(qParts, ""), ""))
 
 		case tbList:
-			useCardList := (stepListSet[b.ID] || len(b.Items) <= 6) && tsTextSlotRe.MatchString(listItemTpl)
+			useCardList := (stepListSet[b.ID] || len(b.Items) <= 6) && hasContentSlotOutsideTag(listItemTpl)
 			if useCardList {
 				var itemsHTML strings.Builder
 				itemsHTML.WriteString(`<section style="margin:14px 0;">`)

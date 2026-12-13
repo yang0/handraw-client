@@ -133,7 +133,8 @@ func normalizeTypesetThemeSpec(in articleTypesetThemeSpec) articleTypesetThemeSp
 }
 
 // sanitizeWechatTypesetHTML removes active script/style/iframe tags and inline
-// JS event handlers while preserving inline CSS formatting safe for WeChat MP (#308).
+// JS event handlers while normalizing single-quoted style='...' attributes to
+// double-quoted style="..." so {{FONT_FAMILY}} single quotes never break HTML (#308, #514).
 func sanitizeWechatTypesetHTML(raw string) string {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -144,6 +145,14 @@ func sanitizeWechatTypesetHTML(raw string) string {
 	s = iframeTagBlockRe.ReplaceAllString(s, "")
 	s = inlineEventAttrRe.ReplaceAllString(s, "")
 	s = javascriptProtoRe.ReplaceAllString(s, "")
+	s = tsSingleStyleRe.ReplaceAllStringFunc(s, func(m string) string {
+		sub := tsSingleStyleRe.FindStringSubmatch(m)
+		if len(sub) != 2 {
+			return m
+		}
+		inner := strings.ReplaceAll(sub[1], `"`, `'`)
+		return `style="` + inner + `"`
+	})
 	return strings.TrimSpace(s)
 }
 
@@ -494,16 +503,15 @@ func (s *Server) articleTypeset(w http.ResponseWriter, r *http.Request) (any, er
 1. 所有模板必须只使用微信兼容的内联 style="..."，严禁 <style>、<link>、<script>、<iframe>、class 外部样式、var(--*)。
 2. 所有色彩和排版参数**必须使用以下动态换肤占位符**（深色按钮或胶囊里的反白文字固定用 #ffffff）：
    - {{ACCENT}} 强调主色、{{BG}} 页面底色、{{TEXT}} 正文色、{{MUTED}} 弱化/图注色、{{QUOTE_BG}} 引用/卡片浅底色、{{TABLE_HEAD_BG}} 表头底色、{{BORDER}} 边框线色、{{CODE_BG}} / {{CODE_TEXT}}、{{FONT_FAMILY}}、{{FONT_SIZE}}、{{LINE_HEIGHT}}、{{IMG_RADIUS}}、{{IMG_SHADOW}}
-3. 根据文章题材、当前皮肤气质、用户要求与已挂载排版 Skill，精心设计每个核心 HTML 组件：
-   - h2Template：必须包含 {{TEXT}}，可用 {{NUM}}（自动填入 01、02… 如编号徽章、居中礼花线、胶囊条、杂志大数字栏）
-   - h3Template：必须包含 {{TEXT}}
-   - quoteTemplate：必须包含 {{TEXT}}（用于引用块与你标亮的金句卡片）
-   - listItemTemplate：必须包含 {{TEXT}}，可用 {{NUM}}（用于列表/要点步骤卡片，如每行浅底色小卡片配圆点/序号）
+3. 根据文章题材、当前皮肤气质、用户要求与已挂载排版 Skill，精心设计每个核心 HTML 组件（注意正文槽位统一用 {{BODY}}、编号槽位用 {{NO}}，**严禁把 {{BODY}} 用作文字颜色**，文字颜色固定用 {{TEXT}}）：
+   - h2Template：必须包含 {{BODY}}，可用 {{NO}}（自动填入 01、02… 如编号徽章、居中礼花线、胶囊条、杂志大数字栏）
+   - h3Template：必须包含 {{BODY}}
+   - quoteTemplate：必须包含 {{BODY}}（用于引用块与你标亮的金句卡片）
+   - listItemTemplate：必须包含 {{BODY}}，可用 {{NO}}（用于列表/要点步骤卡片，如每行浅底色小卡片配圆点/序号）
+   - dividerHtml：雅致的纯内联装饰分割线（使用 style="..." 双引号属性）
+   - leadCardHtml 与 endingCardHtml：默认留空 ""！不要重复抄写文首正文；仅当用户要求或 Skill 明确需要「导读卡片/文末卡片」时才生成简短卡片 HTML（绝对不要放 {{BODY}}）
    - pStyle 与 strongStyle：只填纯 CSS 属性字符串（不要包 <p> 或 <strong> 标签）
-   - dividerHtml：雅致的纯内联装饰分割线
-   - leadCardHtml（可选）：直接写好 1 枚导读摘要小卡片完整 HTML（不需要时留空 ""，绝对不要写 {{CONTENT}}）
-   - endingCardHtml（可选）：直接写好文末收束卡片完整 HTML（不需要时留空 ""，绝对不要写 {{CONTENT}}）
-   - highlightBlocks：纯字符串数组，例如 ["B4","B9"]（不要传对象），挑 1~3 个值得当成金句高亮的段落 ID
+   - highlightBlocks：纯字符串数组，例如 ["B4","B9"]（不要传对象），挑 1~2 个金句段落 ID
    - stepListBlocks：纯字符串数组，例如 ["B6"]（不要传对象），挑适合渲染为编号步骤卡片的 list 区块 ID
 4. 严格只输出一个紧凑 JSON 对象（不要额外解释）：
 {
@@ -513,12 +521,12 @@ func (s *Server) articleTypeset(w http.ResponseWriter, r *http.Request) (any, er
     "sectionStyle": "font-family:{{FONT_FAMILY}};font-size:{{FONT_SIZE}};line-height:{{LINE_HEIGHT}};color:{{TEXT}};background:{{BG}};padding:22px 20px 28px;letter-spacing:0.02em;word-break:break-word;box-sizing:border-box;",
     "leadCardHtml": "",
     "endingCardHtml": "",
-    "h2Template": "<section style=\"margin:28px 0 14px;display:flex;align-items:center;gap:10px;\"><span style=\"display:inline-block;background:{{ACCENT}};color:#ffffff;font-size:12px;font-weight:700;padding:2px 8px;border-radius:4px;\">{{NUM}}</span><h2 style=\"margin:0;font-size:17.5px;font-weight:700;line-height:1.4;color:{{TEXT}};\">{{TEXT}}</h2></section>",
-    "h3Template": "<h3 style=\"margin:20px 0 8px;font-size:15.5px;font-weight:700;line-height:1.45;color:{{ACCENT}};\">{{TEXT}}</h3>",
+    "h2Template": "<section style=\"margin:28px 0 14px;display:flex;align-items:center;gap:10px;\"><span style=\"display:inline-block;background:{{ACCENT}};color:#ffffff;font-size:12px;font-weight:700;padding:2px 8px;border-radius:4px;\">{{NO}}</span><h2 style=\"margin:0;font-size:17.5px;font-weight:700;line-height:1.4;color:{{TEXT}};\">{{BODY}}</h2></section>",
+    "h3Template": "<h3 style=\"margin:20px 0 8px;font-size:15.5px;font-weight:700;line-height:1.45;color:{{ACCENT}};\">{{BODY}}</h3>",
     "pStyle": "margin:13px 0;color:{{TEXT}};line-height:{{LINE_HEIGHT}};letter-spacing:0.02em;",
     "strongStyle": "font-weight:700;color:{{ACCENT}};",
-    "quoteTemplate": "<section style=\"margin:16px 0;padding:13px 16px;border-left:4px solid {{ACCENT}};background:{{QUOTE_BG}};border-radius:0 8px 8px 0;color:{{TEXT}};\">{{TEXT}}</section>",
-    "listItemTemplate": "<section style=\"margin:8px 0;padding:9px 12px;background:{{QUOTE_BG}};border-radius:6px;display:flex;align-items:flex-start;gap:8px;\"><span style=\"color:{{ACCENT}};font-weight:700;flex-shrink:0;\">{{NUM}}</span><span style=\"color:{{TEXT}};line-height:1.65;\">{{TEXT}}</span></section>",
+    "quoteTemplate": "<section style=\"margin:16px 0;padding:13px 16px;border-left:4px solid {{ACCENT}};background:{{QUOTE_BG}};border-radius:0 8px 8px 0;color:{{TEXT}};\">{{BODY}}</section>",
+    "listItemTemplate": "<section style=\"margin:8px 0;padding:9px 12px;background:{{QUOTE_BG}};border-radius:6px;display:flex;align-items:flex-start;gap:8px;\"><span style=\"color:{{ACCENT}};font-weight:700;flex-shrink:0;\">{{NO}}</span><span style=\"color:{{TEXT}};line-height:1.65;\">{{BODY}}</span></section>",
     "dividerHtml": "<section style=\"margin:24px 0;text-align:center;color:{{ACCENT}};font-size:13px;letter-spacing:8px;opacity:0.5;\">✦ · ✦</section>",
     "insertDividerBeforeH2": true,
     "highlightBlocks": [],

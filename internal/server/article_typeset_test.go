@@ -535,3 +535,22 @@ func TestParseTypesetBlueprintHandlesModelSchemaQuirks(t *testing.T) {
 		t.Fatalf("expected rendered blocks preserved:\n%s", out)
 	}
 }
+
+func TestBlueprintPreservesThemeTextTokenAndNormalizesSingleQuotedStyle(t *testing.T) {
+	bp := articleTypesetBlueprint{
+		H2Template:    `<section style='color:{{TEXT}};font-family:{{FONT_FAMILY}};'><span style="background:{{ACCENT}};">{{NUM}}</span><h2>{{TEXT}}</h2></section>`,
+		QuoteTemplate: `<blockquote style="color:{{TEXT}};border-left:3px solid {{ACCENT}};">{{TEXT}}</blockquote>`,
+		HighlightBlocks: blueprintBlockRefs{"B1"},
+	}
+	blocks := parseTypesetMarkdownBlocks("## 第二章 排版\n\n这里是一段重要**加粗**内容。")
+	out := compileTypesetBlueprintHTML("", blocks, bp)
+	if !strings.Contains(out, `style="color:{{TEXT}};font-family:{{FONT_FAMILY}};"`) {
+		t.Fatalf("expected style='...' normalized to double quotes and color:{{TEXT}} preserved, got:\n%s", out)
+	}
+	if strings.Contains(out, `color:<p`) || strings.Contains(out, `color:第二章`) {
+		t.Fatalf("theme {{TEXT}} attribute token was wrongly replaced by body content:\n%s", out)
+	}
+	if !strings.Contains(out, `<h2>第二章 排版</h2>`) || !strings.Contains(out, `<blockquote style="color:{{TEXT}};`) {
+		t.Fatalf("expected content slots rendered cleanly:\n%s", out)
+	}
+}
