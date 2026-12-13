@@ -11,15 +11,16 @@ import (
 )
 
 type articleTypesetRequest struct {
-	Title        string         `json:"title"`
-	Content      string         `json:"content"`
-	Mode         string         `json:"mode"` // "design" (default) | "html" | "sync_html" | "markdown" | "extract_skill"
-	PreviousHTML string         `json:"previousHtml,omitempty"`
-	Instruction  string         `json:"instruction"`
-	SkillIDs     []string       `json:"skillIds"`
-	TextModelRef string         `json:"textModelRef"`
-	CurrentTheme map[string]any `json:"currentTheme"`
-	ImageTokens  []string       `json:"imageTokens"`
+	Title        string                   `json:"title"`
+	Content      string                   `json:"content"`
+	Mode         string                   `json:"mode"` // "design" (default) | "html" | "sync_html" | "markdown" | "extract_skill"
+	PreviousHTML string                   `json:"previousHtml,omitempty"`
+	Blueprint    *articleTypesetBlueprint `json:"blueprint,omitempty"`
+	Instruction  string                   `json:"instruction"`
+	SkillIDs     []string                 `json:"skillIds"`
+	TextModelRef string                   `json:"textModelRef"`
+	CurrentTheme map[string]any           `json:"currentTheme"`
+	ImageTokens  []string                 `json:"imageTokens"`
 }
 
 type articleTypesetThemeSpec struct {
@@ -415,11 +416,42 @@ func (s *Server) articleTypeset(w http.ResponseWriter, r *http.Request) (any, er
 	case "html", "sync_html":
 		isSync := mode == "sync_html"
 		prevHTML := strings.TrimSpace(req.PreviousHTML)
-		if isSync && prevHTML == "" {
+		if isSync && prevHTML == "" && req.Blueprint == nil {
 			return nil, bad("缺少需要同步的原始版式 HTML")
 		}
+		blocks := parseTypesetMarkdownBlocks(content)
+
+		// Fast local recompile when syncing modified Markdown against a saved AI blueprint (0 LLM calls, <2ms, #514).
+		if isSync && req.Blueprint != nil && cleanedInstruction == "" {
+			htmlOut := compileTypesetBlueprintHTML(title, blocks, *req.Blueprint)
+			htmlOut = appendHandrawTypesetCredit(htmlOut)
+			htmlOut = normalizeThemeTokensInHTML(htmlOut, req.CurrentTheme)
+			var missingTokens []string
+			for _, tok := range req.ImageTokens {
+				tok = strings.TrimSpace(tok)
+				if tok != "" && !strings.Contains(htmlOut, tok) {
+					missingTokens = append(missingTokens, tok)
+				}
+			}
+			return map[string]any{
+				"ok":                 true,
+				"mode":               "sync_html",
+				"html":               htmlOut,
+				"blueprint":          req.Blueprint,
+				"themeName":          firstStr(asString(req.CurrentTheme["name"]), "AI 定制版式"),
+				"summary":            "已沿用原 AI 版式组件秒级同步最新正文与配图",
+				"missingImageTokens": missingTokens,
+				"usedSkills":         usedSkills,
+				"source":             "blueprint_local",
+			}, nil
+		}
+
 		var sysPrompt string
+		var userMsg strings.Builder
+		maxOutTokens := 6144
+
 		if isSync {
+			maxOutTokens = 8192
 			sysPrompt = strings.TrimSpace(`你是微信公众号视觉排版同步助手。用户已经对文章做了精美的 AI 排版（见【现有版式 HTML 模板】），随后只修改了 Markdown 正文中的部分文字或段落。
 
 铁律（必须严格遵守）：
@@ -432,71 +464,92 @@ func (s *Server) articleTypeset(w http.ResponseWriter, r *http.Request) (any, er
   "summary": "1 句话概括同步更新了哪些文字/段落",
   "html": "<section style=\"...\">同步后的完整公众号内联 HTML 模板</section>"
 }`)
-		} else {
-			sysPrompt = strings.TrimSpace(`你是微信公众号顶级视觉排版引擎。请将用户提供的 Markdown 文章，结合当前选中的主题皮肤气质、已启用的排版 Skill 规范与用户要求，直接排版为**支持动态换肤的微信公众号内联 CSS HTML 模板**。
-
-铁律（必须严格遵守）：
-1. 微信公众号仅支持内联 style="..."！严禁使用 <style>、<link>、<script>、<iframe>、class 外部样式表、CSS 变量 var(--*)、position:fixed。
-2. 【动态主题皮肤占位符（核心要求）】为了让用户排版完成后还能自由一键切换 10+ 套主题皮肤、调主色、调字号行距与配图圆角，请**优先使用以下语义占位符**代替写死的色值与字号：
-   - {{ACCENT}}：主题强调主色（标题竖条/胶囊底色/编号徽章/引用左边框/高亮标签/强调文字）
-   - {{BG}}：文章底色（根 <section> 的 background）
-   - {{TEXT}}：正文主文字色
-   - {{MUTED}}：辅助说明/图注/弱化文字色
-   - {{QUOTE_BG}}：引用块/金句卡片/要点卡片柔和底色
-   - {{TABLE_HEAD_BG}}：表格表头或次级卡片底色
-   - {{BORDER}}：分割线/卡片细边框/表格边框色
-   - {{CODE_BG}} 与 {{CODE_TEXT}}：代码块背景与文字色
-   - {{FONT_FAMILY}}、{{FONT_SIZE}}、{{LINE_HEIGHT}}：根容器正文字体、字号（含单位如 15px）、行高
-   - {{IMG_RADIUS}}、{{IMG_SHADOW}}：配图圆角（含单位如 8px）与阴影
-   （注意：深色按钮或胶囊里的反白文字请写死 #ffffff，不要用 {{BG}}。）
-3. 根容器必须用 <section style="font-family:{{FONT_FAMILY}};font-size:{{FONT_SIZE}};line-height:{{LINE_HEIGHT}};color:{{TEXT}};background:{{BG}};padding:22px 20px 28px;letter-spacing:0.02em;word-break:break-word;box-sizing:border-box;"> 包裹；请重点发挥 AI 排版的**版式结构优势**——如结合当前主题的标题装饰风格（左竖条/胶囊/居中线/底线/序号徽章）、金句卡片、核心结论摘要卡、步骤清单卡片、表格斑马纹、精致分割线、透气留白，兼顾手机端 375~414px 宽度阅读美感。
-4. 严禁删减、省略、改写或总结正文内容！文章每一段文字都必须完整保留。
-5. 【图片占位符铁律】正文中若出现 {{IMG_0}}、{{IMG_1}} 等占位符，必须原样保留在 <img src="{{IMG_N}}" style="display:block;max-width:100%;height:auto;margin:0 auto;border-radius:{{IMG_RADIUS}};box-shadow:{{IMG_SHADOW}};" /> 中，绝对禁止修改、删除、合并或替换成其他链接！
-6. 不要在正文开头重复输出文章标题（公众号会自动显示独立标题栏）。
-7. 严格只输出一个 JSON 对象，字段如下：
-{
-  "themeName": "简短排版版式名（如 杂志专栏版式 / 编号卡片长文）",
-  "summary": "1-2 句话说明本次 AI 排版应用的版式与结构亮点",
-  "html": "<section style=\"...\">完整公众号内联 HTML 模板</section>"
-}`)
-		}
-		var userMsg strings.Builder
-		if isSync {
 			userMsg.WriteString("【现有版式 HTML 模板（请保持其视觉结构与占位符，仅同步最新正文文字）】\n")
 			userMsg.WriteString(prevHTML)
 			userMsg.WriteString("\n\n")
-		} else if cleanedInstruction != "" {
-			userMsg.WriteString("【用户排版要求】\n")
-			userMsg.WriteString(cleanedInstruction)
-			userMsg.WriteString("\n\n")
-		} else if len(activeSkills) > 0 {
-			userMsg.WriteString("【排版要求】\n请严格按照已启用的排版 Skill 规范，结合当前主题皮肤风格，输出支持动态换肤的微信公众号内联 CSS HTML 模板。\n\n")
-		} else {
-			userMsg.WriteString("【排版要求】\n请按照一线头部公众号编辑审美，结合当前主题皮肤风格与文章题材，输出层次分明、手机端易读且支持动态换肤的公众号内联 CSS HTML 模板。\n\n")
-		}
-		if len(req.CurrentTheme) > 0 {
-			if rawCur, err := json.Marshal(req.CurrentTheme); err == nil {
-				userMsg.WriteString("【当前选中的主题皮肤与排版参数（请匹配其标题装饰气质，并用 {{ACCENT}} 等占位符承接配色）】\n")
-				userMsg.WriteString(string(rawCur))
+			if len(req.CurrentTheme) > 0 {
+				if rawCur, err := json.Marshal(req.CurrentTheme); err == nil {
+					userMsg.WriteString("【当前选中的主题皮肤与排版参数】\n")
+					userMsg.WriteString(string(rawCur))
+					userMsg.WriteString("\n\n")
+				}
+			}
+			if len(req.ImageTokens) > 0 {
+				userMsg.WriteString("【必须原样保留的图片占位符清单】\n")
+				userMsg.WriteString(strings.Join(req.ImageTokens, ", "))
 				userMsg.WriteString("\n\n")
 			}
-		}
-		if len(req.ImageTokens) > 0 {
-			userMsg.WriteString("【必须原样保留的图片占位符清单】\n")
-			userMsg.WriteString(strings.Join(req.ImageTokens, ", "))
-			userMsg.WriteString("\n\n")
-		}
-		if title != "" {
-			userMsg.WriteString("【文章标题（仅用于把握风格，不要在正文开头重复输出 H1）】\n")
-			userMsg.WriteString(title)
-			userMsg.WriteString("\n\n")
-		}
-		if isSync {
+			if title != "" {
+				userMsg.WriteString("【文章标题】\n" + title + "\n\n")
+			}
 			userMsg.WriteString("【最新文章正文 Markdown（请将变更同步进现有版式 HTML）】\n")
+			userMsg.WriteString(content)
 		} else {
-			userMsg.WriteString("【文章正文 Markdown（请完整保留所有文字与图片占位符）】\n")
+			// High-speed Blueprint compilation mode (#514): ask LLM ONLY for the
+			// bespoke HTML design system & structural assignments (~500-900 tokens)
+			// while Go deterministically renders 100% of prose, tables, code, and {{IMG_N}}.
+			sysPrompt = strings.TrimSpace(`你是微信公众号顶级视觉排版架构师。为了秒级完成长文排版并 100% 零遗漏保留正文与配图，你**不需要重复抄写正文**——只需输出一份精炼的「微信公众号排版蓝图 JSON」，客户端引擎会立即用你的组件模板零损耗渲染全文。
+
+铁律（必须严格遵守）：
+1. 所有模板必须只使用微信兼容的内联 style="..."，严禁 <style>、<link>、<script>、<iframe>、class 外部样式、var(--*)。
+2. 所有色彩和排版参数**必须使用以下动态换肤占位符**（深色按钮或胶囊里的反白文字固定用 #ffffff）：
+   - {{ACCENT}} 强调主色、{{BG}} 页面底色、{{TEXT}} 正文色、{{MUTED}} 弱化/图注色、{{QUOTE_BG}} 引用/卡片浅底色、{{TABLE_HEAD_BG}} 表头底色、{{BORDER}} 边框线色、{{CODE_BG}} / {{CODE_TEXT}}、{{FONT_FAMILY}}、{{FONT_SIZE}}、{{LINE_HEIGHT}}、{{IMG_RADIUS}}、{{IMG_SHADOW}}
+3. 根据文章题材、当前皮肤气质、用户要求与已挂载排版 Skill，精心设计每个核心 HTML 组件：
+   - h2Template：必须包含 {{TEXT}}，可用 {{NUM}}（自动填入 01、02… 如编号徽章、居中礼花线、胶囊条、杂志大数字栏）
+   - h3Template：必须包含 {{TEXT}}
+   - quoteTemplate：必须包含 {{TEXT}}（用于引用块与你标亮的金句卡片）
+   - listItemTemplate：必须包含 {{TEXT}}，可用 {{NUM}}（用于列表/要点步骤卡片，如每行浅底色小卡片配圆点/序号）
+   - pStyle 与 strongStyle：只填纯 CSS 属性字符串（不要包 <p> 或 <strong> 标签）
+   - dividerHtml：雅致的纯内联装饰分割线
+   - leadCardHtml（可选）：直接写好 1 枚导读摘要小卡片完整 HTML（不需要时留空 ""，绝对不要写 {{CONTENT}}）
+   - endingCardHtml（可选）：直接写好文末收束卡片完整 HTML（不需要时留空 ""，绝对不要写 {{CONTENT}}）
+   - highlightBlocks：纯字符串数组，例如 ["B4","B9"]（不要传对象），挑 1~3 个值得当成金句高亮的段落 ID
+   - stepListBlocks：纯字符串数组，例如 ["B6"]（不要传对象），挑适合渲染为编号步骤卡片的 list 区块 ID
+4. 严格只输出一个紧凑 JSON 对象（不要额外解释）：
+{
+  "themeName": "简短版式名（如 编号专栏杂志风）",
+  "summary": "1 句话说明本次版式亮点",
+  "blueprint": {
+    "sectionStyle": "font-family:{{FONT_FAMILY}};font-size:{{FONT_SIZE}};line-height:{{LINE_HEIGHT}};color:{{TEXT}};background:{{BG}};padding:22px 20px 28px;letter-spacing:0.02em;word-break:break-word;box-sizing:border-box;",
+    "leadCardHtml": "",
+    "endingCardHtml": "",
+    "h2Template": "<section style=\"margin:28px 0 14px;display:flex;align-items:center;gap:10px;\"><span style=\"display:inline-block;background:{{ACCENT}};color:#ffffff;font-size:12px;font-weight:700;padding:2px 8px;border-radius:4px;\">{{NUM}}</span><h2 style=\"margin:0;font-size:17.5px;font-weight:700;line-height:1.4;color:{{TEXT}};\">{{TEXT}}</h2></section>",
+    "h3Template": "<h3 style=\"margin:20px 0 8px;font-size:15.5px;font-weight:700;line-height:1.45;color:{{ACCENT}};\">{{TEXT}}</h3>",
+    "pStyle": "margin:13px 0;color:{{TEXT}};line-height:{{LINE_HEIGHT}};letter-spacing:0.02em;",
+    "strongStyle": "font-weight:700;color:{{ACCENT}};",
+    "quoteTemplate": "<section style=\"margin:16px 0;padding:13px 16px;border-left:4px solid {{ACCENT}};background:{{QUOTE_BG}};border-radius:0 8px 8px 0;color:{{TEXT}};\">{{TEXT}}</section>",
+    "listItemTemplate": "<section style=\"margin:8px 0;padding:9px 12px;background:{{QUOTE_BG}};border-radius:6px;display:flex;align-items:flex-start;gap:8px;\"><span style=\"color:{{ACCENT}};font-weight:700;flex-shrink:0;\">{{NUM}}</span><span style=\"color:{{TEXT}};line-height:1.65;\">{{TEXT}}</span></section>",
+    "dividerHtml": "<section style=\"margin:24px 0;text-align:center;color:{{ACCENT}};font-size:13px;letter-spacing:8px;opacity:0.5;\">✦ · ✦</section>",
+    "insertDividerBeforeH2": true,
+    "highlightBlocks": [],
+    "stepListBlocks": []
+  }
+}`)
+			if cleanedInstruction != "" {
+				userMsg.WriteString("【用户排版要求】\n" + cleanedInstruction + "\n\n")
+			} else if len(activeSkills) > 0 {
+				userMsg.WriteString("【排版要求】\n请严格按照已启用的排版 Skill 规范，结合当前主题皮肤风格输出排版蓝图。\n\n")
+			} else {
+				userMsg.WriteString("【排版要求】\n请按一线头部公众号杂志编辑审美，结合文章题材与当前皮肤，输出层次分明、手机端透气好读的排版蓝图。\n\n")
+			}
+			if len(req.CurrentTheme) > 0 {
+				if rawCur, err := json.Marshal(req.CurrentTheme); err == nil {
+					userMsg.WriteString("【当前选中的主题皮肤与排版参数】\n")
+					userMsg.WriteString(string(rawCur))
+					userMsg.WriteString("\n\n")
+				}
+			}
+			if title != "" {
+				userMsg.WriteString("【文章标题】\n" + title + "\n\n")
+			}
+			skeleton := buildTypesetBlueprintSkeleton(blocks)
+			userMsg.WriteString("【文章结构大纲与区块编号（供决定标题样式、highlightBlocks 与 stepListBlocks）】\n")
+			userMsg.WriteString(skeleton)
+			userMsg.WriteString("\n\n")
+			leadSample := truncateRunes(content, 700)
+			userMsg.WriteString("【文首节选（供提炼导读风格）】\n")
+			userMsg.WriteString(leadSample)
 		}
-		userMsg.WriteString(content)
 
 		chatRes, err := s.executeHostChatWithJSONFallback(r.Context(), hostChatRequest{
 			ModelRef:   strings.TrimSpace(req.TextModelRef),
@@ -506,12 +559,26 @@ func (s *Server) articleTypeset(w http.ResponseWriter, r *http.Request) (any, er
 			SkillIDs:   activeIDs,
 			Messages:   []providers.ChatMessage{{Role: "user", Content: userMsg.String()}},
 			JSONMode:   true,
-			MaxTokens:  8192,
+			MaxTokens:  maxOutTokens,
 		})
 		if err != nil {
 			return nil, err
 		}
-		htmlOut, themeName, summary := parseTypesetHTMLOutput(asString(chatRes["text"]))
+
+		rawOut := asString(chatRes["text"])
+		var htmlOut, themeName, summary string
+		var usedBlueprint *articleTypesetBlueprint
+		if !isSync {
+			if bp, bpTheme, bpSummary, ok := parseTypesetBlueprintOutput(rawOut); ok {
+				usedBlueprint = bp
+				themeName = bpTheme
+				summary = bpSummary
+				htmlOut = compileTypesetBlueprintHTML(title, blocks, *bp)
+			}
+		}
+		if htmlOut == "" {
+			htmlOut, themeName, summary = parseTypesetHTMLOutput(rawOut)
+		}
 		if htmlOut == "" {
 			return nil, bad("AI 未返回有效的公众号 HTML，请重试或换一个文本模型")
 		}
@@ -524,7 +591,7 @@ func (s *Server) articleTypeset(w http.ResponseWriter, r *http.Request) (any, er
 				missingTokens = append(missingTokens, tok)
 			}
 		}
-		return attachChatMeta(map[string]any{
+		out := map[string]any{
 			"ok":                 true,
 			"mode":               mode,
 			"html":               htmlOut,
@@ -532,7 +599,11 @@ func (s *Server) articleTypeset(w http.ResponseWriter, r *http.Request) (any, er
 			"summary":            summary,
 			"missingImageTokens": missingTokens,
 			"usedSkills":         usedSkills,
-		}, chatRes), nil
+		}
+		if usedBlueprint != nil {
+			out["blueprint"] = usedBlueprint
+		}
+		return attachChatMeta(out, chatRes), nil
 
 	case "markdown":
 		sysPrompt := strings.TrimSpace(`你是资深公众号排版编辑。请结合已启用的排版 Skill 规范与用户要求，仅优化文章的 Markdown 排版结构与阅读节奏，使其非常适合微信手机端扫读。

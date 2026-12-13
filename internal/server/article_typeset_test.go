@@ -1,13 +1,17 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/yang0/handraw-client/internal/providers"
 	"github.com/yang0/handraw-client/internal/settings"
+	"github.com/yang0/handraw-client/internal/site"
 )
 
 func TestArticleTypesetDesignAndSkillInjection(t *testing.T) {
@@ -304,5 +308,230 @@ func TestArticleTypesetSyncHTMLMode(t *testing.T) {
 	again := appendHandrawTypesetCredit(resp.HTML)
 	if count := strings.Count(again, handrawTypesetCreditText); count != 1 {
 		t.Fatalf("expected appendHandrawTypesetCredit to be idempotent, got %d", count)
+	}
+}
+
+func TestArticleTypesetBlueprintCompilationAndInstantSync(t *testing.T) {
+	srv, _ := setupTestServer(t, "http://127.0.0.1:1")
+	llmCalls := 0
+	var capturedUser string
+
+	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		llmCalls++
+		var req struct {
+			MaxTokens int `json:"max_tokens"`
+			Messages  []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if len(req.Messages) > 0 {
+			capturedUser = req.Messages[len(req.Messages)-1].Content
+		}
+		if req.MaxTokens > 6144 {
+			t.Fatalf("expected compact blueprint max_tokens <= 6144, got %d", req.MaxTokens)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{
+				"message": map[string]any{
+					"content": `{
+  "themeName": "蓝图专栏版",
+  "summary": "紧凑蓝图渲染全篇，零文字丢失",
+  "blueprint": {
+    "sectionStyle": "font-family:{{FONT_FAMILY}};font-size:{{FONT_SIZE}};line-height:{{LINE_HEIGHT}};color:{{TEXT}};background:{{BG}};padding:22px 20px;",
+    "leadCardHtml": "<section style=\"margin:12px 0;padding:12px;background:{{QUOTE_BG}};border-left:4px solid {{ACCENT}};\">核心导读卡<script>bad()</script></section>",
+    "h2Template": "<section style=\"margin:24px 0 12px;\"><span style=\"background:#c84b31;color:#ffffff;padding:2px 8px;\">{{NUM}}</span><h2>{{TEXT}}</h2></section>",
+    "h3Template": "<h3 style=\"color:{{ACCENT}};\">{{TEXT}}</h3>",
+    "pStyle": "margin:12px 0;color:{{TEXT}};",
+    "strongStyle": "font-weight:700;color:{{ACCENT}};",
+    "quoteTemplate": "<blockquote style=\"border-left:4px solid {{ACCENT}};background:{{QUOTE_BG}};\">{{TEXT}}</blockquote>",
+    "listItemTemplate": "<section style=\"margin:6px 0;\"><span>{{NUM}}</span> <span>{{TEXT}}</span></section>",
+    "dividerHtml": "<section style=\"text-align:center;\">✦</section>",
+    "insertDividerBeforeH2": true,
+    "highlightBlocks": ["B2"],
+    "stepListBlocks": ["B4"]
+  }
+}`,
+				},
+			}},
+		})
+	}))
+	defer llmSrv.Close()
+
+	_, _ = settings.Update(func(st *settings.Settings) error {
+		st.Providers = []settings.Provider{{
+			ID: "p_bp", Name: "BlueprintLLM", Kind: "openai", Purpose: "text", BaseURL: llmSrv.URL + "/v1", Enabled: true,
+			Models: []settings.Model{{ID: "gpt-4o-mini", Label: "BP"}},
+		}}
+		return nil
+	})
+
+	md := strings.Join([]string{
+		"# 我的文章标题",
+		"",
+		"开篇导语段落，包含**重点加粗**与 [外链](https://example.com)。",
+		"",
+		"## 第一部分",
+		"",
+		"这是一段会被标亮成金句卡片的正文。",
+		"",
+		"![封面图]({{IMG_0}})",
+		"",
+		"- 步骤一：检查配置",
+		"- 步骤二：运行验证",
+		"",
+		"| 列A | 列B |",
+		"| --- | --- |",
+		"| 值1 | 值2 |",
+		"",
+		"```go",
+		"fmt.Println(\"ok\")",
+		"```",
+	}, "\n")
+
+	rr := doReq(t, srv.Handler(), srv.Token, http.MethodPost, "/api/article/typeset", map[string]any{
+		"mode":         "html",
+		"title":        "我的文章标题",
+		"content":      md,
+		"textModelRef": "p_bp:gpt-4o-mini",
+		"currentTheme": map[string]any{
+			"accent":  "#c84b31",
+			"bg":      "#fffdf9",
+			"text":    "#2c2825",
+			"quoteBg": "#f9f4ec",
+			"border":  "#e6ddd0",
+		},
+		"imageTokens": []string{"{{IMG_0}}"},
+	})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("blueprint html failed: %d %s", rr.Code, rr.Body.String())
+	}
+	if !strings.Contains(capturedUser, "文章结构大纲与区块编号") {
+		t.Fatalf("expected compact block skeleton in prompt, got: %s", capturedUser)
+	}
+	if llmCalls != 1 {
+		t.Fatalf("expected 1 LLM call for blueprint html, got %d", llmCalls)
+	}
+
+	var resp struct {
+		OK                 bool                    `json:"ok"`
+		HTML               string                  `json:"html"`
+		ThemeName          string                  `json:"themeName"`
+		Blueprint          *articleTypesetBlueprint `json:"blueprint"`
+		MissingImageTokens []string                `json:"missingImageTokens"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode resp: %v", err)
+	}
+	if !resp.OK || resp.Blueprint == nil || resp.ThemeName != "蓝图专栏版" {
+		t.Fatalf("unexpected blueprint resp: %+v", resp)
+	}
+	if len(resp.MissingImageTokens) != 0 {
+		t.Fatalf("expected zero missing image tokens, got %+v", resp.MissingImageTokens)
+	}
+	if strings.Contains(strings.ToLower(resp.HTML), "<script") {
+		t.Fatalf("expected script tag stripped from blueprint leadCardHtml")
+	}
+	for _, want := range []string{
+		"核心导读卡",
+		"01",
+		"第一部分",
+		"重点加粗",
+		"https://example.com",
+		"{{ACCENT}}",
+		"{{IMG_0}}",
+		"步骤一：检查配置",
+		"值1",
+		`fmt.Println(&#34;ok&#34;)`,
+		handrawTypesetCreditText,
+	} {
+		if !strings.Contains(resp.HTML, want) {
+			t.Fatalf("expected %q in compiled blueprint html:\n%s", want, resp.HTML)
+		}
+	}
+
+	// Incremental sync_html with saved blueprint must run locally with 0 LLM calls.
+	updatedMD := strings.ReplaceAll(md, "这是一段会被标亮成金句卡片的正文。", "修改后的最新金句内容。")
+	rrSync := doReq(t, srv.Handler(), srv.Token, http.MethodPost, "/api/article/typeset", map[string]any{
+		"mode":         "sync_html",
+		"title":        "我的文章标题",
+		"content":      updatedMD,
+		"previousHtml": resp.HTML,
+		"blueprint":    resp.Blueprint,
+		"imageTokens":  []string{"{{IMG_0}}"},
+		"textModelRef": "p_bp:gpt-4o-mini",
+	})
+	if rrSync.Code != http.StatusOK {
+		t.Fatalf("blueprint sync_html failed: %d %s", rrSync.Code, rrSync.Body.String())
+	}
+	if llmCalls != 1 {
+		t.Fatalf("expected 0 extra LLM calls on blueprint sync_html, got %d total", llmCalls)
+	}
+	var syncResp struct {
+		OK     bool   `json:"ok"`
+		HTML   string `json:"html"`
+		Source string `json:"source"`
+	}
+	_ = json.Unmarshal(rrSync.Body.Bytes(), &syncResp)
+	if !syncResp.OK || syncResp.Source != "blueprint_local" || !strings.Contains(syncResp.HTML, "修改后的最新金句内容。") {
+		t.Fatalf("unexpected blueprint sync_html resp: %+v", syncResp)
+	}
+}
+
+func TestShouldRetryWithoutJSONModeSkipsTimeoutsAndRateLimits(t *testing.T) {
+	if shouldRetryWithoutJSONMode(context.DeadlineExceeded) {
+		t.Fatal("must not retry on context.DeadlineExceeded")
+	}
+	if shouldRetryWithoutJSONMode(&site.NetworkError{Timeout: true, Err: errors.New("i/o timeout")}) {
+		t.Fatal("must not retry on site timeout NetworkError")
+	}
+	if shouldRetryWithoutJSONMode(&providers.APIError{Status: http.StatusTooManyRequests, Text: "rate limited"}) {
+		t.Fatal("must not retry on 429 rate limited")
+	}
+	if shouldRetryWithoutJSONMode(&site.APIError{Status: http.StatusUnauthorized, Code: "login_required", Message: "auth"}) {
+		t.Fatal("must not retry on 401 auth error")
+	}
+	if !shouldRetryWithoutJSONMode(&providers.APIError{Status: http.StatusBadRequest, Text: "response_format unsupported"}) {
+		t.Fatal("should allow fallback retry on 400 response_format error")
+	}
+}
+
+func TestParseTypesetBlueprintHandlesModelSchemaQuirks(t *testing.T) {
+	raw := `{
+  "themeName": "实测兼容版",
+  "summary": "兼容 {{CONTENT}} 模板与对象型数组",
+  "blueprint": {
+    "sectionStyle": "background:{{BG}};color:{{TEXT}};",
+    "leadCardHtml": "<section>{{CONTENT}}</section>",
+    "endingCardHtml": "<section>{{TITLE}}</section>",
+    "h2Template": "<h2>{{CONTENT}}</h2>",
+    "h3Template": "<h3>{{title}}</h3>",
+    "pStyle": "<p style=\"margin:10px 0;color:{{TEXT}};\">{{content}}</p>",
+    "strongStyle": "<strong style=\"color:{{ACCENT}};\">{{content}}</strong>",
+    "quoteTemplate": "<blockquote>{{CONTENT}}</blockquote>",
+    "listItemTemplate": "<div><span>{{NUM}}</span>{{CONTENT}}</div>",
+    "highlightBlocks": [{"name":"高亮卡","html":"<section/>"}],
+    "stepListBlocks": [{"id":"B2"}]
+  }
+}`
+	bp, name, _, ok := parseTypesetBlueprintOutput(raw)
+	if !ok || bp == nil || name != "实测兼容版" {
+		t.Fatalf("expected blueprint parse success despite quirks, got ok=%v bp=%+v", ok, bp)
+	}
+	if len(bp.StepListBlocks) != 1 || bp.StepListBlocks[0] != "B2" {
+		t.Fatalf("expected stepListBlocks [B2], got %+v", bp.StepListBlocks)
+	}
+	blocks := parseTypesetMarkdownBlocks("## 小节\n\n普通**重点**段落。\n\n- 项一")
+	out := compileTypesetBlueprintHTML("", blocks, *bp)
+	if strings.Contains(out, "{{CONTENT}}") || strings.Contains(out, "{{TITLE}}") {
+		t.Fatalf("expected no unfilled template slots in output:\n%s", out)
+	}
+	if strings.Contains(out, "<p style=\"<p") {
+		t.Fatalf("expected pStyle inner CSS extracted cleanly:\n%s", out)
+	}
+	if !strings.Contains(out, "<h2>小节</h2>") || !strings.Contains(out, "重点") || !strings.Contains(out, "项一") {
+		t.Fatalf("expected rendered blocks preserved:\n%s", out)
 	}
 }

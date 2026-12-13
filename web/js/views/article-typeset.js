@@ -81,6 +81,7 @@ function loadPersistedAiHtmlState(articleKey, activeFile = "") {
     summary: String(entry.summary || ""),
     skills: Array.isArray(entry.skills) ? entry.skills : [],
     missingTokens: Array.isArray(entry.missingTokens) ? entry.missingTokens : [],
+    blueprint: entry.blueprint && typeof entry.blueprint === "object" ? entry.blueprint : null,
     sourceSnapshot: String(entry.sourceSnapshot || ""),
     useAiHtmlInPreview: entry.useAiHtmlInPreview !== false,
   };
@@ -97,6 +98,7 @@ function savePersistedAiHtmlState(stateObj, usePreview = true) {
     summary: stateObj.summary || "",
     skills: Array.isArray(stateObj.skills) ? stateObj.skills : [],
     missingTokens: Array.isArray(stateObj.missingTokens) ? stateObj.missingTokens : [],
+    blueprint: stateObj.blueprint && typeof stateObj.blueprint === "object" ? stateObj.blueprint : null,
     sourceSnapshot: stateObj.sourceSnapshot || "",
     useAiHtmlInPreview: Boolean(usePreview),
     updatedAt: Date.now(),
@@ -1238,6 +1240,7 @@ export function createArticleTypesetController(opts) {
         content: tokenizedMd,
         mode: "sync_html",
         previousHtml: aiHtmlState.templateHtml,
+        blueprint: aiHtmlState.blueprint || undefined,
         skillIds: Array.isArray(cfg.skillIds) ? cfg.skillIds : [],
         textModelRef,
         currentTheme: {
@@ -1272,6 +1275,7 @@ export function createArticleTypesetController(opts) {
         themeName: res.themeName || aiHtmlState.themeName || "AI 定制排版",
         summary: res.summary || "已将最新正文同步到当前版式",
         missingTokens: Array.isArray(res.missingImageTokens) ? res.missingImageTokens : [],
+        blueprint: res.blueprint && typeof res.blueprint === "object" ? res.blueprint : aiHtmlState.blueprint || null,
         sourceSnapshot: makeSourceSnapshot(title, content),
       };
       useAiHtmlInPreview = true;
@@ -1644,7 +1648,7 @@ export function createArticleTypesetController(opts) {
 
     const curThemeForLabel = aiDesignTheme || getAllTypesetThemes().find((t) => t.id === cfg.themeId) || TYPESET_THEMES[0];
     const busyLabel = mode === "html"
-      ? `正在按「${curThemeForLabel.name}」生成定制公众号 HTML 版式…`
+      ? `正在按「${curThemeForLabel.name}」设计版式蓝图并渲染 HTML…`
       : (mode === "markdown"
         ? "AI 正在优化文章分段与层级结构…"
         : `正在为当前文章智能设计配色与主题参数…`);
@@ -1726,6 +1730,7 @@ export function createArticleTypesetController(opts) {
           summary: res.summary || "已完成 AI 公众号深度排版",
           skills: (res.usedSkills || []).map((s) => s.name || s.id).filter(Boolean),
           missingTokens: Array.isArray(res.missingImageTokens) ? res.missingImageTokens : [],
+          blueprint: res.blueprint && typeof res.blueprint === "object" ? res.blueprint : null,
           sourceSnapshot: makeSourceSnapshot(title, content),
         };
         useAiHtmlInPreview = true;
@@ -2340,6 +2345,7 @@ export function createArticleTypesetController(opts) {
           onClick: () => {
             if (activeMountEl && aiHtmlState) {
               aiHtmlState.templateHtml = dehydrateEditedPreviewHtml(activeMountEl, aiHtmlState.imageMap, activeTheme, cfg);
+              aiHtmlState.blueprint = null;
               savePersistedAiHtmlState(aiHtmlState, useAiHtmlInPreview);
               toast("✓ 已保存排版文字微调，复制/发布将直接使用新版文字");
             }
@@ -2367,6 +2373,7 @@ export function createArticleTypesetController(opts) {
           onClick: () => {
             if (inlineEditMode && showingAiHtml && activeMountEl && aiHtmlState) {
               aiHtmlState.templateHtml = dehydrateEditedPreviewHtml(activeMountEl, aiHtmlState.imageMap, activeTheme, cfg);
+              aiHtmlState.blueprint = null;
               savePersistedAiHtmlState(aiHtmlState, useAiHtmlInPreview);
               toast("✓ 已保存排版文字微调");
             }

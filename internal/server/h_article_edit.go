@@ -3,11 +3,13 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 
 	"github.com/yang0/handraw-client/internal/harnesses"
 	"github.com/yang0/handraw-client/internal/providers"
+	"github.com/yang0/handraw-client/internal/site"
 )
 
 type articleEditHistoryTurn struct {
@@ -82,9 +84,45 @@ func appendArticleHistory(msgs []providers.ChatMessage, history []articleEditHis
 	return msgs
 }
 
+func shouldRetryWithoutJSONMode(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	var sne *site.NetworkError
+	if errors.As(err, &sne) {
+		return false
+	}
+	var he *harnesses.CLIError
+	if errors.As(err, &he) {
+		return false
+	}
+	var se *site.APIError
+	if errors.As(err, &se) {
+		// Only 400/422 can stem from response_format/json_object incompatibility;
+		// auth/rate-limit/server timeouts must fail fast instead of doubling wait time (#514).
+		return se.Status == http.StatusBadRequest || se.Status == http.StatusUnprocessableEntity
+	}
+	var pe *providers.APIError
+	if errors.As(err, &pe) {
+		return pe.Status == http.StatusBadRequest || pe.Status == http.StatusUnprocessableEntity
+	}
+	low := strings.ToLower(err.Error())
+	if strings.Contains(low, "timeout") ||
+		strings.Contains(low, "timed out") ||
+		strings.Contains(low, "deadline exceeded") ||
+		strings.Contains(low, "context canceled") ||
+		strings.Contains(low, "请求文字模型失败") {
+		return false
+	}
+	return true
+}
+
 func (s *Server) executeHostChatWithJSONFallback(ctx context.Context, req hostChatRequest) (map[string]any, error) {
 	res, err := s.executeHostChat(ctx, req)
-	if err != nil && req.JSONMode && ctx.Err() == nil {
+	if err != nil && req.JSONMode && ctx.Err() == nil && shouldRetryWithoutJSONMode(err) {
 		retry := req
 		retry.JSONMode = false
 		if retryRes, retryErr := s.executeHostChat(ctx, retry); retryErr == nil {
