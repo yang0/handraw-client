@@ -266,7 +266,7 @@ func refererForViralCover(host string) (referer string, preferDirect bool) {
 		return "https://mp.weixin.qq.com/", true
 	case h == "finder.video.qq.com" || strings.HasSuffix(h, ".finder.video.qq.com") || h == "qlogo.cn" || strings.HasSuffix(h, ".qlogo.cn"):
 		return "https://channels.weixin.qq.com/", true
-	case strings.HasSuffix(h, ".douyinpic.com") || strings.HasSuffix(h, ".douyinvod.com") || strings.HasSuffix(h, ".bytevcloud.com") || strings.HasSuffix(h, ".byteimg.com") || strings.HasSuffix(h, ".snssdk.com") || strings.HasSuffix(h, ".bytedance.com"):
+	case strings.HasSuffix(h, ".douyinpic.com") || strings.HasSuffix(h, ".douyinvod.com") || strings.HasSuffix(h, ".bytevcloud.com") || strings.HasSuffix(h, ".zjcdn.com") || strings.HasSuffix(h, ".byteimg.com") || strings.HasSuffix(h, ".snssdk.com") || strings.HasSuffix(h, ".bytedance.com"):
 		return "https://www.douyin.com/", true
 	case h == "xhscdn.com" || strings.HasSuffix(h, ".xhscdn.com") || strings.HasSuffix(h, ".xiaohongshu.com"):
 		return "https://www.xiaohongshu.com/", true
@@ -748,9 +748,14 @@ func (s *Server) upsertViralFromRequest(ctx context.Context, req viralUpsertReq,
 		}
 		if strings.TrimSpace(req.VideoURL) != "" {
 			item.VideoURL = strings.TrimSpace(req.VideoURL)
+			item.ContentType = viral.ContentVideo
 		}
 		if strings.TrimSpace(req.VideoPath) != "" {
 			item.VideoPath = strings.TrimSpace(req.VideoPath)
+			item.ContentType = viral.ContentVideo
+		}
+		if contentType == viral.ContentVideo && item.ContentType != viral.ContentVideo {
+			item.ContentType = viral.ContentVideo
 		}
 		if strings.TrimSpace(cleanURL) != "" {
 			item.SourceURL = cleanURL

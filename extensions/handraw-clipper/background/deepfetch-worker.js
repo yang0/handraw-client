@@ -93,21 +93,63 @@ function extractXhsPostDeepInPage() {
         if (!Number.isNaN(d.getTime())) publishedAt = d.toISOString();
       }
       // Capture playable MP4 stream for Xiaohongshu video notes (#521).
+      // Prefer H.264 streams & originVideoKey (direct un-expiring MP4 on sns-video-bd.xhscdn.com)
+      // because Windows WebView2 plays H.264 natively without needing HEVC codecs.
       try {
-        const stream = n.video?.media?.stream || {};
-        const list = []
-          .concat(Array.isArray(stream.h264) ? stream.h264 : [])
-          .concat(Array.isArray(stream.h265) ? stream.h265 : [])
-          .concat(Array.isArray(stream.av1) ? stream.av1 : []);
-        for (const sItem of list) {
-          const u = pickHttpVideo(sItem?.masterUrl) || pickHttpVideo(sItem?.backupUrls?.[0]);
-          if (u) {
-            videoUrl = u;
-            contentType = "video";
-            break;
+        const unwrap = (v) => (v && typeof v === "object" && "_rawValue" in v ? v._rawValue : (v && typeof v === "object" && "value" in v && Object.keys(v).length <= 3 ? v.value : v));
+        const vidObj = unwrap(n.video) || {};
+        const mediaObj = unwrap(vidObj.media) || {};
+        const stream = unwrap(mediaObj.stream) || {};
+        const pickFromCodecList = (arr) => {
+          const list = unwrap(arr);
+          if (!Array.isArray(list)) return "";
+          for (const sItem of list) {
+            const it = unwrap(sItem) || {};
+            const u = pickHttpVideo(it.masterUrl) || pickHttpVideo(it.url) || pickHttpVideo(Array.isArray(it.backupUrls) ? it.backupUrls[0] : "");
+            if (u) return u;
+          }
+          return "";
+        };
+        // 1. Prefer H.264 stream first
+        videoUrl = pickFromCodecList(stream.h264);
+        // 2. Fallback to consumer.originVideoKey (direct MP4 without short-lived signature!)
+        if (!videoUrl) {
+          const consumer = unwrap(vidObj.consumer) || {};
+          const oKey = String(consumer.originVideoKey || vidObj.originVideoKey || "").trim().replace(/^\/+/, "");
+          if (oKey) {
+            videoUrl = oKey.startsWith("http") ? pickHttpVideo(oKey) : `https://sns-video-bd.xhscdn.com/${oKey}`;
           }
         }
-        const dur = Number(n.video?.media?.video?.duration || n.video?.capa?.duration || 0);
+        // 3. Fallback to other codec streams (av1 / h265 / any stream array)
+        if (!videoUrl && stream && typeof stream === "object") {
+          for (const key of ["av1", "h265", "h266", ...Object.keys(stream)]) {
+            const u = pickFromCodecList(stream[key]);
+            if (u) { videoUrl = u; break; }
+          }
+        }
+        // 4. Deep recursive scan inside n.video for any sns-video xhscdn URL
+        if (!videoUrl) {
+          const stack = [vidObj];
+          const visited = new Set();
+          while (stack.length && !videoUrl) {
+            const cur = unwrap(stack.pop());
+            if (!cur || typeof cur !== "object" || visited.has(cur)) continue;
+            visited.add(cur);
+            for (const val of Object.values(cur)) {
+              if (typeof val === "string") {
+                const cand = pickHttpVideo(val);
+                if (cand && /sns-video|xhscdn\.com\/.*(?:\.mp4|spectrum\/)/i.test(cand) && !/\.(?:jpg|jpeg|png|webp|gif)(?:\?|$)/i.test(cand) && !/!n[cd]_/i.test(cand)) {
+                  videoUrl = cand;
+                  break;
+                }
+              } else if (val && typeof val === "object") {
+                stack.push(val);
+              }
+            }
+          }
+        }
+        if (videoUrl) contentType = "video";
+        const dur = Number(unwrap(mediaObj.video)?.duration || unwrap(vidObj.capa)?.duration || 0);
         if (dur > 0) durationSec = dur > 36000 ? Math.round(dur / 1000) : Math.round(dur);
       } catch {}
       const imgs = Array.isArray(n.imageList) ? n.imageList : [];
@@ -170,6 +212,21 @@ function extractXhsPostDeepInPage() {
     }
   }
 
+  if (!videoUrl) {
+    // 5. Inspect browser resource timing entries (captures actual MP4 stream loaded by XHS MSE/video player!)
+    try {
+      const perfEntries = performance.getEntriesByType("resource") || [];
+      for (const e of perfEntries) {
+        const u = pickHttpVideo(e?.name);
+        if (!u) continue;
+        if (/sns-video-[^/]+\.xhscdn\.com/i.test(u) && !/\.(?:jpg|jpeg|png|webp|gif|vtt|css|js)(?:\?|$)/i.test(u)) {
+          videoUrl = u;
+          contentType = "video";
+          if (/\.mp4/i.test(u)) break;
+        }
+      }
+    } catch {}
+  }
   if (!videoUrl) {
     const vEl = document.querySelector("video source[src], video");
     const vCand = pickHttpVideo(vEl?.currentSrc || vEl?.getAttribute?.("src") || vEl?.src);
@@ -300,6 +357,19 @@ async function extractDouyinPostDeepInPage() {
       videoUrl = u.replace(/^http:\/\//i, "https://");
       break;
     }
+  }
+  if (!videoUrl) {
+    try {
+      const perfEntries = performance.getEntriesByType("resource") || [];
+      for (const e of perfEntries) {
+        const u = String(e?.name || "").trim().replace(/^http:\/\//i, "https://");
+        if (!u.startsWith("https://")) continue;
+        if (/(?:douyinvod\.com|bytevcloud\.com|zjcdn\.com\/.*\/video\/)/i.test(u) && !/\.(?:jpg|jpeg|png|webp|gif|js|css|json)(?:\?|$)/i.test(u)) {
+          videoUrl = u;
+          if (/mime_type=video_mp4|\.mp4/i.test(u)) break;
+        }
+      }
+    } catch {}
   }
 
   if (!title && !mediaUrls.length && !topComments.length && !videoUrl) {

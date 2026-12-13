@@ -707,6 +707,113 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           sendResponse({ ok: false, error: "请先配对本机手绘风客户端" });
           return;
         }
+        const payload = { ...(msg.payload || {}) };
+        // Enrich Xiaohongshu / Douyin live tab clips from MAIN world (__INITIAL_STATE__ + Performance resource entries)
+        // so playing a video in Chrome and clicking "收入爆款库" captures the playable MP4 videoUrl too (#521).
+        if (!payload.videoUrl && (payload.platform === "xiaohongshu" || payload.platform === "douyin") && sender.tab.id) {
+          try {
+            const vidRes = await chrome.scripting.executeScript({
+              target: { tabId: sender.tab.id },
+              world: "MAIN",
+              func: (plat) => {
+                const pickHttp = (raw) => {
+                  const s = String(raw || "").trim().replace(/^http:\/\//i, "https://");
+                  return (s.startsWith("https://") && !s.startsWith("blob:")) ? s : "";
+                };
+                const unwrap = (v) => (v && typeof v === "object" && "_rawValue" in v ? v._rawValue : (v && typeof v === "object" && "value" in v && Object.keys(v).length <= 3 ? v.value : v));
+                let videoUrl = "";
+                let isVideo = false;
+                let durationSec = 0;
+                if (plat === "xiaohongshu") {
+                  try {
+                    const st = window.__INITIAL_STATE__;
+                    const detailMap = unwrap(st?.note?.noteDetailMap) || {};
+                    const entries = Object.values(detailMap).filter((v) => v && v.note);
+                    const urlIdMatch = String(location.pathname || "").match(/\/(?:explore|discovery\/item|notes)\/([A-Za-z0-9]{16,32})/);
+                    const curId = urlIdMatch ? urlIdMatch[1] : "";
+                    const chosen = (curId && entries.find((e) => e?.note?.noteId === curId)) || entries[entries.length - 1] || entries[0];
+                    const n = chosen?.note;
+                    if (n) {
+                      if (n.type === "video") isVideo = true;
+                      const vidObj = unwrap(n.video) || {};
+                      const mediaObj = unwrap(vidObj.media) || {};
+                      const stream = unwrap(mediaObj.stream) || {};
+                      const pickList = (arr) => {
+                        const list = unwrap(arr);
+                        if (!Array.isArray(list)) return "";
+                        for (const sItem of list) {
+                          const it = unwrap(sItem) || {};
+                          const u = pickHttp(it.masterUrl) || pickHttp(it.url) || pickHttp(Array.isArray(it.backupUrls) ? it.backupUrls[0] : "");
+                          if (u) return u;
+                        }
+                        return "";
+                      };
+                      videoUrl = pickList(stream.h264);
+                      if (!videoUrl) {
+                        const consumer = unwrap(vidObj.consumer) || {};
+                        const oKey = String(consumer.originVideoKey || vidObj.originVideoKey || "").trim().replace(/^\/+/, "");
+                        if (oKey) videoUrl = oKey.startsWith("http") ? pickHttp(oKey) : `https://sns-video-bd.xhscdn.com/${oKey}`;
+                      }
+                      if (!videoUrl && stream && typeof stream === "object") {
+                        for (const k of ["av1", "h265", "h266", ...Object.keys(stream)]) {
+                          const u = pickList(stream[k]);
+                          if (u) { videoUrl = u; break; }
+                        }
+                      }
+                      const dur = Number(unwrap(mediaObj.video)?.duration || unwrap(vidObj.capa)?.duration || 0);
+                      if (dur > 0) durationSec = dur > 36000 ? Math.round(dur / 1000) : Math.round(dur);
+                    }
+                  } catch {}
+                  if (!videoUrl) {
+                    try {
+                      const entries = performance.getEntriesByType("resource") || [];
+                      for (let i = entries.length - 1; i >= 0; i--) {
+                        const u = pickHttp(entries[i]?.name);
+                        if (u && /sns-video-[^/]+\.xhscdn\.com/i.test(u) && !/\.(?:jpg|jpeg|png|webp|gif|vtt|css|js)(?:\?|$)/i.test(u)) {
+                          videoUrl = u;
+                          isVideo = true;
+                          if (/\.mp4/i.test(u)) break;
+                        }
+                      }
+                    } catch {}
+                  }
+                } else if (plat === "douyin") {
+                  isVideo = true;
+                  for (const vEl of document.querySelectorAll("video source[src], video[src]")) {
+                    const u = pickHttp(vEl.getAttribute("src") || vEl.currentSrc);
+                    if (u) { videoUrl = u; break; }
+                  }
+                  if (!videoUrl) {
+                    try {
+                      const entries = performance.getEntriesByType("resource") || [];
+                      for (let i = entries.length - 1; i >= 0; i--) {
+                        const u = pickHttp(entries[i]?.name);
+                        if (u && /(?:douyinvod\.com|bytevcloud\.com|zjcdn\.com\/.*\/video\/)/i.test(u) && !/\.(?:jpg|jpeg|png|webp|gif|js|css|json)(?:\?|$)/i.test(u)) {
+                          videoUrl = u;
+                          if (/mime_type=video_mp4|\.mp4/i.test(u)) break;
+                        }
+                      }
+                    } catch {}
+                  }
+                }
+                if (!videoUrl) {
+                  const v = document.querySelector("video source[src], video");
+                  const u = pickHttp(v?.currentSrc || v?.getAttribute?.("src") || v?.src);
+                  if (u) { videoUrl = u; isVideo = true; }
+                }
+                if (document.querySelector("#noteContainer video, .note-detail-mask video, .media-container video")) {
+                  isVideo = true;
+                }
+                return { videoUrl, isVideo, durationSec };
+              },
+              args: [payload.platform],
+            }).catch(() => null);
+            const got = vidRes?.[0]?.result;
+            if (got?.videoUrl) payload.videoUrl = got.videoUrl;
+            if (got?.isVideo) payload.contentType = "video";
+            if (got?.durationSec > 0 && !payload.durationSec) payload.durationSec = got.durationSec;
+          } catch {}
+        }
         const res = await fetch(base.origin + "/api/viral/clip", {
           method: "POST",
           redirect: "error",
@@ -716,7 +823,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             "Content-Type": "application/json",
             "X-Handraw-Clip-Token": cfg.clipToken,
           },
-          body: JSON.stringify(msg.payload || {}),
+          body: JSON.stringify(payload),
         }).catch(() => null);
         if (!res) {
           sendResponse({ ok: false, offline: true, error: "未检测到运行中的手绘风客户端" });

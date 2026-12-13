@@ -633,6 +633,9 @@ func (s *RadarService) ReportDeepFetchWorkerResult(rep DeepFetchWorkerReport) (*
 	if len(post.MediaURLs) > 0 {
 		parts = append(parts, fmt.Sprintf("%d 张配图", len(post.MediaURLs)))
 	}
+	if post.VideoURL != "" {
+		parts = append(parts, "🎬 可播视频")
+	}
 	if len(post.TopComments) > 0 {
 		parts = append(parts, fmt.Sprintf("%d 条热评", len(post.TopComments)))
 	}

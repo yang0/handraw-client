@@ -180,11 +180,12 @@ saveBtn.onclick = async e => {
     if (activeNote() !== root) return;
     const note = readLoadedNote(root);
     if (!note) return;
+    const hasVideo = Boolean(root.querySelector("video"));
     const res = await chrome.runtime.sendMessage({
       type: "viralClip",
       payload: {
         platform: "xiaohongshu",
-        contentType: "note",
+        contentType: hasVideo ? "video" : "note",
         title: note.title,
         summary: note.text.slice(0, 240),
         rawText: note.text,
