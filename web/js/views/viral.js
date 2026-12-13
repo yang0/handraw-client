@@ -450,6 +450,7 @@ export async function renderViral(root, ctx) {
       }
     }
     renderDeepFetchStrip();
+    syncDeepFetchButtons();
     activeModalDeepFetchHook?.(ev);
     if (ev?.action === "done" && updatedPost) {
       toast(`✓ 单条全量深抓完成：${job?.message || updatedPost.title}`);
@@ -527,6 +528,43 @@ export async function renderViral(root, ctx) {
     }
   }
 
+  function deepFetchPercent(job) {
+    if (!job) return 0;
+    if (job.status === "done") return 100;
+    const p = Number(job.progress || 0);
+    if (Number.isFinite(p) && p > 0) return Math.min(99, Math.max(5, Math.round(p)));
+    return job.status === "running" ? 25 : 8;
+  }
+
+  function deepFetchBtnText(post, liveJob) {
+    if (liveJob) {
+      if (liveJob.status === "queued") return `排队 ${deepFetchPercent(liveJob)}%`;
+      return `深抓 ${deepFetchPercent(liveJob)}%`;
+    }
+    return post?.fullFetchedAt ? "已全量" : "抓全文";
+  }
+
+  function syncDeepFetchButtons() {
+    if (!bodyEl || !bodyEl.isConnected) return;
+    const btns = bodyEl.querySelectorAll("button[data-deep-btn-post]");
+    for (const b of btns) {
+      const pid = b.getAttribute("data-deep-btn-post");
+      if (!pid) continue;
+      const post = state.radarPosts.find((p) => p.id === pid);
+      const live = activeDeepFetchForPost(pid);
+      b.textContent = deepFetchBtnText(post, live);
+      b.disabled = Boolean(live);
+      if (b.classList.contains("vr-x-act-btn")) {
+        b.classList.toggle("is-saved", Boolean(post?.fullFetchedAt && !live));
+      }
+      if (live) {
+        b.title = live.message || "独立深抓中…";
+      } else if (post?.fullFetchedAt) {
+        b.title = "已抓取全部内容，点击阅读";
+      }
+    }
+  }
+
   function renderDeepFetchStrip() {
     if (!deepFetchStripHost || !deepFetchStripHost.isConnected) return;
     clear(deepFetchStripHost);
@@ -546,48 +584,57 @@ export async function renderViral(root, ctx) {
       const pInfo = platformInfo(job.platform);
       const isLive = job.status === "queued" || job.status === "running";
       const isErr = job.status === "error";
+      const pct = deepFetchPercent(job);
       const targetPost = state.radarPosts.find((p) => p.id === job.postId);
       deepFetchStripHost.append(
         el("div", { class: "vr-deep-rail" + (isErr ? " is-warn" : "") + (!isLive && !isErr ? " is-done" : "") },
-          el("div", { class: "vr-deep-rail-main" },
-            el("span", { class: "vr-deep-dot" + (isLive ? " is-live" : "") + (isErr ? " is-err" : "") }),
-            el("span", { class: "vr-deep-label" }, isLive ? "独立深抓" : (isErr ? "深抓失败" : "已抓全量")),
-            el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static" } }, pInfo.short),
-            el("span", { class: "vr-deep-title" }, job.title || job.postId),
-            el("span", { class: "vr-deep-msg" }, job.error || job.message || "正在提取正文、全图与热评…")
+          el("div", { class: "vr-deep-rail-top" },
+            el("div", { class: "vr-deep-rail-main" },
+              el("span", { class: "vr-deep-dot" + (isLive ? " is-live" : "") + (isErr ? " is-err" : "") }),
+              el("span", { class: "vr-deep-label" }, isLive ? "独立深抓" : (isErr ? "深抓失败" : "已抓全量")),
+              isLive ? el("span", { class: "vr-deep-pct" }, `${pct}%`) : null,
+              el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static" } }, pInfo.short),
+              el("span", { class: "vr-deep-title" }, job.title || job.postId),
+              el("span", { class: "vr-deep-msg" }, job.error || job.message || "正在提取正文、全图与热评…")
+            ),
+            el("div", { class: "vr-deep-rail-acts" },
+              !isLive && !isErr && targetPost
+                ? el("button", {
+                    type: "button",
+                    class: "btn btn-sm btn-primary",
+                    onClick: () => openRadarPostModal(targetPost, null),
+                  }, "查看全文")
+                : null,
+              isLive
+                ? el("button", {
+                    type: "button",
+                    class: "btn-link",
+                    style: { fontSize: "12px" },
+                    onClick: async () => {
+                      try {
+                        await api("DELETE", `/api/viral/deepfetch/jobs/${encodeURIComponent(job.id)}`);
+                        toast("已取消深抓");
+                      } catch (err) {
+                        toast(err?.message || "取消失败");
+                      }
+                    },
+                  }, "取消")
+                : el("button", {
+                    type: "button",
+                    class: "vr-deep-dismiss",
+                    title: "收起提示",
+                    onClick: () => {
+                      state.dismissedDeepFetchIds.add(job.id);
+                      renderDeepFetchStrip();
+                    },
+                  }, "×")
+            )
           ),
-          el("div", { class: "vr-deep-rail-acts" },
-            !isLive && !isErr && targetPost
-              ? el("button", {
-                  type: "button",
-                  class: "btn btn-sm btn-primary",
-                  onClick: () => openRadarPostModal(targetPost, null),
-                }, "查看全文")
-              : null,
-            isLive
-              ? el("button", {
-                  type: "button",
-                  class: "btn-link",
-                  style: { fontSize: "12px" },
-                  onClick: async () => {
-                    try {
-                      await api("DELETE", `/api/viral/deepfetch/jobs/${encodeURIComponent(job.id)}`);
-                      toast("已取消深抓");
-                    } catch (err) {
-                      toast(err?.message || "取消失败");
-                    }
-                  },
-                }, "取消")
-              : el("button", {
-                  type: "button",
-                  class: "vr-deep-dismiss",
-                  title: "收起提示",
-                  onClick: () => {
-                    state.dismissedDeepFetchIds.add(job.id);
-                    renderDeepFetchStrip();
-                  },
-                }, "×")
-          )
+          isLive
+            ? el("div", { class: "vr-deep-progress-track", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(pct) },
+                el("div", { class: "vr-deep-progress-fill", style: { width: `${pct}%` } })
+              )
+            : null
         )
       );
     }
@@ -1198,7 +1245,7 @@ export async function renderViral(root, ctx) {
       },
     }, post.savedViralId ? "★ 已收" : "☆ 收藏");
 
-    const isDeepLiveX = Boolean(activeDeepFetchForPost(post.id));
+    const liveDeepX = activeDeepFetchForPost(post.id);
     const foot = el("div", { class: "vr-x-foot" },
       statItems.length ? el("div", { class: "vr-x-stats" }, ...statItems) : null,
       el("div", { class: "vr-x-acts" },
@@ -1206,6 +1253,8 @@ export async function renderViral(root, ctx) {
           el("button", {
             type: "button",
             class: "vr-x-act-btn" + (post.fullFetchedAt ? " is-saved" : ""),
+            "data-deep-btn-post": post.id,
+            disabled: Boolean(liveDeepX),
             title: post.fullFetchedAt ? "已抓取完整正文、全图与热评，点击阅读" : "独立轨道抓取完整长文、Thread 续帖、全图与热评",
             onClick: async (e) => {
               e.stopPropagation();
@@ -1214,11 +1263,12 @@ export async function renderViral(root, ctx) {
                 return;
               }
               const b = e.currentTarget;
-              b.textContent = "深抓中…";
+              b.textContent = "深抓 8%";
               b.disabled = true;
               await triggerPostDeepFetch(post, false);
+              syncDeepFetchButtons();
             },
-          }, isDeepLiveX ? "深抓中…" : (post.fullFetchedAt ? "已全量" : "抓全文")),
+          }, deepFetchBtnText(post, liveDeepX)),
           el("button", {
             type: "button",
             class: "vr-x-act-btn",
@@ -1338,22 +1388,28 @@ export async function renderViral(root, ctx) {
         : (post.metrics?.durationSec > 0 ? el("span", { class: "vr-dur-pill" }, fmtDuration(post.metrics.durationSec)) : null),
       el("div", { class: "pp-card-hover-bar" },
         saveBtn,
-        el("button", {
-          type: "button",
-          class: "pp-hover-btn",
-          title: post.fullFetchedAt ? "已抓取全部内容，点击阅读" : "独立轨道深抓正文、全套图与热门评论",
-          onClick: async (e) => {
-            e.stopPropagation();
-            if (post.fullFetchedAt) {
-              openRadarPostModal(post, card);
-              return;
-            }
-            const b = e.currentTarget;
-            b.textContent = "深抓中…";
-            b.disabled = true;
-            await triggerPostDeepFetch(post, false);
-          },
-        }, activeDeepFetchForPost(post.id) ? "深抓中…" : (post.fullFetchedAt ? "已全量" : "抓全文")),
+        (() => {
+          const liveDeepCard = activeDeepFetchForPost(post.id);
+          return el("button", {
+            type: "button",
+            class: "pp-hover-btn",
+            "data-deep-btn-post": post.id,
+            disabled: Boolean(liveDeepCard),
+            title: post.fullFetchedAt ? "已抓取全部内容，点击阅读" : "独立轨道深抓正文、全套图与热门评论",
+            onClick: async (e) => {
+              e.stopPropagation();
+              if (post.fullFetchedAt) {
+                openRadarPostModal(post, card);
+                return;
+              }
+              const b = e.currentTarget;
+              b.textContent = "深抓 8%";
+              b.disabled = true;
+              await triggerPostDeepFetch(post, false);
+              syncDeepFetchButtons();
+            },
+          }, deepFetchBtnText(post, liveDeepCard));
+        })(),
         post.sourceUrl
           ? el("button", {
               type: "button",
@@ -1441,12 +1497,12 @@ export async function renderViral(root, ctx) {
         title: "独立轨道深抓完整正文、全套配图、标签与热门评论，不影响日常雷达速度",
         onClick: async () => {
           deepBtn.disabled = true;
-          deepBtn.textContent = "深抓中…";
+          deepBtn.textContent = "深抓 8%";
           await triggerPostDeepFetch(post, Boolean(post.fullFetchedAt));
           renderModalContent();
         },
       }, liveDeep
-        ? "深抓中…"
+        ? `深抓 ${deepFetchPercent(liveDeep)}%`
         : (post.fullFetchedAt ? "刷新全量" : "抓取全文"));
 
       wrap.append(
@@ -1482,31 +1538,42 @@ export async function renderViral(root, ctx) {
         el("div", { class: "vr-metrics-row" }, ...renderMetricChips(post.metrics))
       );
 
-      // Sleek inline prompt banner when this post only has lightweight radar summary so far.
-      if (!post.fullFetchedAt) {
+      // Sleek inline prompt banner when this post only has lightweight radar summary so far (or is actively re-fetching).
+      if (!post.fullFetchedAt || liveDeep) {
+        const livePct = liveDeep ? deepFetchPercent(liveDeep) : 0;
         wrap.append(
           el("div", { class: "vr-deep-cta" },
-            el("div", { class: "vr-deep-cta-copy" },
-              liveDeep
-                ? el("span", { class: "vr-deep-dot is-live" })
-                : null,
-              el("span", null,
+            el("div", { class: "vr-deep-cta-top" },
+              el("div", { class: "vr-deep-cta-copy" },
                 liveDeep
-                  ? (liveDeep.message || "独立深抓线正在提取完整正文、全套配图与热门评论…")
-                  : "当前为雷达轻量摘要 · 想要完整正文、全套高清图与热评？"
-              )
+                  ? el("span", { class: "vr-deep-dot is-live" })
+                  : null,
+                liveDeep
+                  ? el("span", { class: "vr-deep-pct" }, `${livePct}%`)
+                  : null,
+                el("span", null,
+                  liveDeep
+                    ? (liveDeep.message || "独立深抓线正在提取完整正文、全套配图与热门评论…")
+                    : "当前为雷达轻量摘要 · 想要完整正文、全套高清图与热评？"
+                )
+              ),
+              liveDeep
+                ? el("button", {
+                    type: "button",
+                    class: "btn-link",
+                    style: { fontSize: "12px", flexShrink: 0 },
+                    onClick: async () => {
+                      await api("DELETE", `/api/viral/deepfetch/jobs/${encodeURIComponent(liveDeep.id)}`).catch(() => {});
+                      renderModalContent();
+                    },
+                  }, "取消")
+                : deepBtn
             ),
             liveDeep
-              ? el("button", {
-                  type: "button",
-                  class: "btn-link",
-                  style: { fontSize: "12px", flexShrink: 0 },
-                  onClick: async () => {
-                    await api("DELETE", `/api/viral/deepfetch/jobs/${encodeURIComponent(liveDeep.id)}`).catch(() => {});
-                    renderModalContent();
-                  },
-                }, "取消")
-              : deepBtn
+              ? el("div", { class: "vr-deep-progress-track", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(livePct) },
+                  el("div", { class: "vr-deep-progress-fill", style: { width: `${livePct}%` } })
+                )
+              : null
           )
         );
       }

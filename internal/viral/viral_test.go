@@ -854,3 +854,83 @@ func TestPrunePreservesWechatAlbumAndRecoversStaleSyncing(t *testing.T) {
 		t.Fatalf("expected PruneHistory to preserve 24 historical WeChat album posts, got %d", listed.Total)
 	}
 }
+
+func TestDeepFetchLiveProgressStagesAndCancel(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "df_prog.db")
+	db, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	var events []string
+	svc := NewRadarService(db, nil, nil, nil, func(event string, payload any) {
+		if event == "viral_deepfetch" {
+			if m, ok := payload.(map[string]any); ok {
+				if act, _ := m["action"].(string); act != "" {
+					events = append(events, act)
+				}
+			}
+		}
+	})
+
+	post := &RadarPost{
+		ID:           "rp_xhs_prog1",
+		CanonicalKey: "xhs:prog1",
+		AccountID:    "ra_xhs_p",
+		Platform:     PlatformXiaohongshu,
+		Title:        "进度测试笔记",
+		SourceURL:    "https://www.xiaohongshu.com/explore/66ab1234567890abcdef9999",
+		FetchedAt:    time.Now().UTC().Format(time.RFC3339),
+	}
+	if err := svc.savePost(post); err != nil {
+		t.Fatal(err)
+	}
+
+	job, _, err := svc.StartDeepFetch(post.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if job.Progress != 8 || job.Stage != "queued" {
+		t.Fatalf("expected initial queued progress 8, got %+v", job)
+	}
+
+	task := svc.NextDeepFetchWorkerTask("1.3.2")
+	if task == nil || task.JobID != job.ID {
+		t.Fatalf("expected leased deepfetch task, got %+v", task)
+	}
+
+	canceled, err := svc.ReportDeepFetchProgress(DeepFetchWorkerProgress{
+		JobID:    job.ID,
+		PostID:   post.ID,
+		Progress: 48,
+		Stage:    "rendering",
+		Message:  "页面已加载，等待动态正文与评论渲染…",
+	})
+	if err != nil || canceled {
+		t.Fatalf("ReportDeepFetchProgress failed: canceled=%v err=%v", canceled, err)
+	}
+	got, err := svc.GetDeepFetchJob(job.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Progress != 48 || got.Stage != "rendering" || got.Status != DeepFetchStatusRunning {
+		t.Fatalf("unexpected progress state: %+v", got)
+	}
+
+	// Cancel and verify worker gets canceled=true on next progress tick.
+	if _, err := svc.CancelDeepFetchJob(job.ID); err != nil {
+		t.Fatal(err)
+	}
+	canceled2, err := svc.ReportDeepFetchProgress(DeepFetchWorkerProgress{
+		JobID:    job.ID,
+		Progress: 72,
+		Stage:    "extracting",
+	})
+	if err != nil || !canceled2 {
+		t.Fatalf("expected canceled=true after cancel, got canceled=%v err=%v", canceled2, err)
+	}
+	if len(events) < 3 {
+		t.Fatalf("expected started/running/progress/canceled events, got %v", events)
+	}
+}

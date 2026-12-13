@@ -311,6 +311,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/viral/radar/posts/{id}/deep-fetch", s.h(s.viralDeepFetchStart))
 	m.HandleFunc("DELETE /api/viral/deepfetch/jobs/{id}", s.h(s.viralDeepFetchCancel))
 	m.HandleFunc("GET /api/viral/deepfetch/worker/next", s.h(s.viralDeepFetchWorkerNext))
+	m.HandleFunc("POST /api/viral/deepfetch/worker/progress", s.h(s.viralDeepFetchWorkerProgress))
 	m.HandleFunc("POST /api/viral/deepfetch/worker/report", s.h(s.viralDeepFetchWorkerReport))
 
 	// extensible prompt packs (local-only open-source & community prompt libraries) (#480)

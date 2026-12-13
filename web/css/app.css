@@ -7597,14 +7597,20 @@ dialog.modal-asset-detail {
 }
 .vr-deep-rail {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
+  flex-direction: column;
+  gap: 6px;
   padding: 7px 12px;
   border-radius: 10px;
   border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--line));
   background: color-mix(in srgb, var(--accent) 3.5%, var(--surface));
   min-height: 38px;
+}
+.vr-deep-rail-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
 }
 .vr-deep-rail.is-done {
   border-color: color-mix(in srgb, #286e49 28%, var(--line));
@@ -7648,12 +7654,36 @@ dialog.modal-asset-detail {
 }
 @media (prefers-reduced-motion: reduce) {
   .vr-deep-dot.is-live { animation: none; }
+  .vr-deep-progress-fill { transition: none; }
 }
 .vr-deep-label {
   font-size: 11.5px;
   font-weight: 700;
   color: var(--ink);
   flex-shrink: 0;
+}
+.vr-deep-pct {
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+  flex-shrink: 0;
+}
+.vr-deep-progress-track {
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
+  overflow: hidden;
+}
+.vr-deep-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 260ms ease;
 }
 .vr-deep-title {
   font-size: 12.5px;
@@ -7688,14 +7718,19 @@ dialog.modal-asset-detail {
 }
 .vr-deep-cta {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
+  flex-direction: column;
+  gap: 8px;
   padding: 9px 12px;
   border-radius: 10px;
   border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--line));
   background: color-mix(in srgb, var(--accent) 3.5%, var(--paper));
+}
+.vr-deep-cta-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
 }
 .vr-deep-cta-copy {
   display: inline-flex;

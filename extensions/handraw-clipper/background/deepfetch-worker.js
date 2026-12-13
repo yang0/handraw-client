@@ -468,15 +468,52 @@ function extractGenericPostDeepInPage() {
   };
 }
 
-async function runSingleDeepFetchTask(task) {
+async function postDeepFetchProgress(origin, clipToken, task, progress, stage, message) {
+  try {
+    const resp = await fetch(`${origin}/api/viral/deepfetch/worker/progress`, {
+      method: "POST",
+      credentials: "omit",
+      signal: AbortSignal.timeout(4000),
+      headers: {
+        "Content-Type": "application/json",
+        "X-Handraw-Clip-Token": clipToken,
+        "X-Handraw-Worker-Version": WORKER_VERSION,
+      },
+      body: JSON.stringify({
+        jobId: task.jobId,
+        postId: task.postId,
+        progress,
+        stage,
+        message,
+        workerVersion: WORKER_VERSION,
+      }),
+    });
+    if (resp && resp.ok) {
+      const data = await resp.json().catch(() => ({}));
+      return Boolean(data?.canceled);
+    }
+  } catch {}
+  return false;
+}
+
+async function runSingleDeepFetchTask(task, reportProgress) {
   let tabId = null;
   try {
+    if (await reportProgress(25, "opening", "正在后台打开原帖页面…")) {
+      return { status: "canceled" };
+    }
     const tab = await chrome.tabs.create({ url: task.sourceUrl, active: false });
     tabId = tab.id;
     const loaded = await waitForTabComplete(tabId, 20000);
     if (!loaded) return { status: "error", error: "单条深抓后台标签页提前关闭" };
+    if (await reportProgress(48, "rendering", "页面已加载，等待动态正文与评论渲染…")) {
+      return { status: "canceled" };
+    }
     await sleep(task.platform === "x_article" ? 1400 : 2800);
 
+    if (await reportProgress(72, "extracting", "正在提取完整正文、高清全图与热门评论…")) {
+      return { status: "canceled" };
+    }
     let func = extractGenericPostDeepInPage;
     let args = [];
     if (task.platform === "xiaohongshu") {
@@ -497,6 +534,9 @@ async function runSingleDeepFetchTask(task) {
     const out = results?.[0]?.result;
     if (!out || typeof out !== "object") {
       return { status: "error", error: "单条爆款深抓返回空结果" };
+    }
+    if ((out.status || "ok") === "ok") {
+      await reportProgress(92, "saving", "提取完成，正在回传并写入本地…");
     }
     return out;
   } catch (err) {
@@ -550,7 +590,8 @@ export async function pollDeepFetchOnce(loadConfig) {
       return { ok: true, idle: true };
     }
 
-    const res = await runSingleDeepFetchTask(task);
+    const reportProgress = (pct, stage, msg) => postDeepFetchProgress(parsedBase.origin, cfg.clipToken, task, pct, stage, msg);
+    const res = await runSingleDeepFetchTask(task, reportProgress);
     await fetch(`${parsedBase.origin}/api/viral/deepfetch/worker/report`, {
       method: "POST",
       credentials: "omit",

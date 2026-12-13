@@ -435,6 +435,28 @@ func (s *Server) viralDeepFetchWorkerNext(_ http.ResponseWriter, req *http.Reque
 	}, nil
 }
 
+func (s *Server) viralDeepFetchWorkerProgress(_ http.ResponseWriter, req *http.Request) (any, error) {
+	r := s.viralRadar()
+	if r == nil {
+		return nil, bad("对标雷达服务尚未初始化")
+	}
+	var prog viral.DeepFetchWorkerProgress
+	if err := decode(req, &prog); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(prog.JobID) == "" {
+		return nil, bad("缺少 jobId")
+	}
+	if prog.WorkerVersion == "" {
+		prog.WorkerVersion = strings.TrimSpace(req.Header.Get("X-Handraw-Worker-Version"))
+	}
+	canceled, err := r.ReportDeepFetchProgress(prog)
+	if err != nil {
+		return nil, bad(err.Error())
+	}
+	return map[string]any{"ok": true, "canceled": canceled}, nil
+}
+
 func (s *Server) viralDeepFetchWorkerReport(_ http.ResponseWriter, req *http.Request) (any, error) {
 	r := s.viralRadar()
 	if r == nil {

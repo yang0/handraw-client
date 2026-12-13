@@ -120,6 +120,8 @@ func (s *RadarService) StartDeepFetch(postID string, force bool) (*DeepFetchJob,
 			Title:      post.Title,
 			SourceURL:  post.SourceURL,
 			Status:     DeepFetchStatusDone,
+			Progress:   100,
+			Stage:      "done",
 			Message:    "该条爆款已完成全量深抓，直接展示本地缓存（不重复抓取）",
 			FinishedAt: post.FullFetchedAt,
 			CreatedAt:  nowStr,
@@ -146,7 +148,9 @@ func (s *RadarService) StartDeepFetch(postID string, force bool) (*DeepFetchJob,
 		Title:     firstNonEmptyStr(post.Title, "未命名爆款"),
 		SourceURL: post.SourceURL,
 		Status:    DeepFetchStatusQueued,
-		Message:   "已加入独立全量深抓线（不影响日常增量雷达速度）",
+		Progress:  8,
+		Stage:     "queued",
+		Message:   "已加入独立深抓队列，准备开始…",
 		CreatedAt: nowStr,
 		UpdatedAt: nowStr,
 	}
@@ -277,8 +281,10 @@ func (s *RadarService) NextDeepFetchWorkerTask(workerVersion string, skipPlatfor
 	s.deepFetchMu.Unlock()
 
 	chosen.Status = DeepFetchStatusRunning
+	chosen.Progress = 18
+	chosen.Stage = "opening"
 	chosen.StartedAt = now.Format(time.RFC3339)
-	chosen.Message = "Chrome 独立深抓线正在读取完整正文、全图与热评…"
+	chosen.Message = "Chrome 已接单，正在后台打开原帖页面…"
 	_ = s.saveDeepFetchJob(chosen)
 
 	s.emit("viral_deepfetch", map[string]any{
@@ -293,6 +299,58 @@ func (s *RadarService) NextDeepFetchWorkerTask(workerVersion string, skipPlatfor
 		SourceURL: chosen.SourceURL,
 		Title:     chosen.Title,
 	}
+}
+
+// ReportDeepFetchProgress updates intermediate stage & percentage progress for an active deep-fetch job (#519).
+// Returns canceled=true if the user already canceled the job so the worker can stop cleanly.
+func (s *RadarService) ReportDeepFetchProgress(prog DeepFetchWorkerProgress) (bool, error) {
+	job, err := s.GetDeepFetchJob(prog.JobID)
+	if err != nil {
+		return false, err
+	}
+	if job.Status == DeepFetchStatusCanceled {
+		return true, nil
+	}
+	if job.Status == DeepFetchStatusDone || job.Status == DeepFetchStatusError {
+		return false, nil
+	}
+
+	now := time.Now().UTC()
+	s.deepFetchMu.Lock()
+	if job.Engine == RadarEngineExtension {
+		s.deepFetchLeases[job.ID] = now.Add(deepFetchLeaseTTL)
+		s.deepFetchWorkerLastSeen = now
+	}
+	s.deepFetchMu.Unlock()
+
+	pct := prog.Progress
+	if pct < 0 {
+		pct = 0
+	}
+	if pct > 99 {
+		pct = 99
+	}
+	if pct > job.Progress {
+		job.Progress = pct
+	}
+	if st := strings.TrimSpace(prog.Stage); st != "" {
+		job.Stage = st
+	}
+	if msg := strings.TrimSpace(prog.Message); msg != "" {
+		job.Message = trimRuneLen(msg, 160)
+	}
+	if job.Status == DeepFetchStatusQueued {
+		job.Status = DeepFetchStatusRunning
+		if job.StartedAt == "" {
+			job.StartedAt = now.Format(time.RFC3339)
+		}
+	}
+	_ = s.saveDeepFetchJob(job)
+	s.emit("viral_deepfetch", map[string]any{
+		"action": "progress",
+		"job":    job,
+	})
+	return false, nil
 }
 
 // ReportDeepFetchWorkerResult persists the single post's full body, gallery images, tags,
@@ -451,6 +509,8 @@ func (s *RadarService) ReportDeepFetchWorkerResult(rep DeepFetchWorkerReport) (*
 	}
 
 	job.Status = DeepFetchStatusDone
+	job.Progress = 100
+	job.Stage = "done"
 	job.Error = ""
 	job.Message = firstNonEmptyStr(strings.TrimSpace(rep.Message), summaryMsg)
 	job.FinishedAt = nowStr
@@ -491,10 +551,25 @@ func (s *RadarService) runDirectDeepFetchJob(jobID string) {
 	}()
 
 	job.Status = DeepFetchStatusRunning
+	job.Progress = 15
+	job.Stage = "fetching"
 	job.StartedAt = time.Now().UTC().Format(time.RFC3339)
-	job.Message = "独立直连深抓线正在解析完整正文、配图与热评…"
+	job.Message = "正在连接目标页面…"
 	_ = s.saveDeepFetchJob(job)
 	s.emit("viral_deepfetch", map[string]any{"action": "running", "job": job})
+
+	onProgress := func(pct int, stage, msg string) {
+		if ctx.Err() != nil {
+			return
+		}
+		_, _ = s.ReportDeepFetchProgress(DeepFetchWorkerProgress{
+			JobID:    job.ID,
+			PostID:   post.ID,
+			Progress: pct,
+			Stage:    stage,
+			Message:  msg,
+		})
+	}
 
 	rep := DeepFetchWorkerReport{
 		JobID:  job.ID,
@@ -503,13 +578,13 @@ func (s *RadarService) runDirectDeepFetchJob(jobID string) {
 	var fetchErr error
 	switch post.Platform {
 	case PlatformWechatArticle:
-		fetchErr = fetchWechatPostDeepDirect(ctx, s.directHTTP, post.SourceURL, &rep)
+		fetchErr = fetchWechatPostDeepDirect(ctx, s.directHTTP, post.SourceURL, &rep, onProgress)
 	case PlatformBilibili:
-		fetchErr = fetchBilibiliPostDeepDirect(ctx, s.directHTTP, post, &rep)
+		fetchErr = fetchBilibiliPostDeepDirect(ctx, s.directHTTP, post, &rep, onProgress)
 	case PlatformYouTube:
-		fetchErr = fetchYouTubePostDeepDirect(ctx, s.httpClient, post, &rep)
+		fetchErr = fetchYouTubePostDeepDirect(ctx, s.httpClient, post, &rep, onProgress)
 	default:
-		fetchErr = fetchWebArticleDeepDirect(ctx, s.httpClient, s.directHTTP, post.SourceURL, &rep)
+		fetchErr = fetchWebArticleDeepDirect(ctx, s.httpClient, s.directHTTP, post.SourceURL, &rep, onProgress)
 	}
 
 	if ctx.Err() == context.Canceled {
@@ -518,6 +593,7 @@ func (s *RadarService) runDirectDeepFetchJob(jobID string) {
 		rep.Status = RadarStatusError
 		rep.Error = fetchErr.Error()
 	} else {
+		onProgress(92, "saving", "解析完成，正在写入本地爆款雷达库…")
 		rep.Status = RadarStatusOK
 	}
 	_, _ = s.ReportDeepFetchWorkerResult(rep)
@@ -578,9 +654,12 @@ func extractImagesFromHTML(frag string, maxCount int) []string {
 	return out
 }
 
-func fetchWechatPostDeepDirect(ctx context.Context, hc *http.Client, targetURL string, out *DeepFetchWorkerReport) error {
+func fetchWechatPostDeepDirect(ctx context.Context, hc *http.Client, targetURL string, out *DeepFetchWorkerReport, onProgress func(int, string, string)) error {
 	if hc == nil {
 		hc = &http.Client{Timeout: 20 * time.Second}
+	}
+	if onProgress != nil {
+		onProgress(22, "fetching", "正在请求公众号文章页面…")
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 	if err != nil {
@@ -592,13 +671,16 @@ func fetchWechatPostDeepDirect(ctx context.Context, hc *http.Client, targetURL s
 	if err != nil {
 		return fmt.Errorf("访问公众号文章失败：%w", err)
 	}
-	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 6<<20))
+	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	resp.Body.Close()
 	if readErr != nil {
 		return readErr
 	}
 	if resp.StatusCode >= 400 {
 		return fmt.Errorf("公众号文章返回 HTTP %d", resp.StatusCode)
+	}
+	if onProgress != nil {
+		onProgress(54, "extracting", fmt.Sprintf("页面已下载（%.1f KB），正在提取正文与高清插图…", float64(len(raw))/1024.0))
 	}
 	page := string(raw)
 	if strings.Contains(page, "环境异常") && strings.Contains(page, "去验证") {
@@ -633,12 +715,18 @@ func fetchWechatPostDeepDirect(ctx context.Context, hc *http.Client, targetURL s
 	if out.FullText == "" && len(out.MediaURLs) == 0 {
 		return fmt.Errorf("未能从公众号文章页提取正文或插图")
 	}
+	if onProgress != nil {
+		onProgress(82, "extracting", fmt.Sprintf("已提取正文 %d 字 · %d 张插图…", len([]rune(out.FullText)), len(out.MediaURLs)))
+	}
 	return nil
 }
 
-func fetchBilibiliPostDeepDirect(ctx context.Context, hc *http.Client, post *RadarPost, out *DeepFetchWorkerReport) error {
+func fetchBilibiliPostDeepDirect(ctx context.Context, hc *http.Client, post *RadarPost, out *DeepFetchWorkerReport, onProgress func(int, string, string)) error {
 	if hc == nil {
 		hc = &http.Client{Timeout: 20 * time.Second}
+	}
+	if onProgress != nil {
+		onProgress(22, "fetching", "正在请求 B 站视频详情与互动数据…")
 	}
 	bvid := ""
 	if m := biliBVIDRe.FindStringSubmatch(post.SourceURL); len(m) == 2 {
@@ -707,6 +795,9 @@ func fetchBilibiliPostDeepDirect(ctx context.Context, hc *http.Client, post *Rad
 	}
 
 	// Tags
+	if onProgress != nil {
+		onProgress(52, "extracting", "已获取视频简介与数据，正在拉取话题标签…")
+	}
 	if tagRaw, tErr := biliGetJSON(ctx, hc, "https://api.bilibili.com/x/tag/archive/tags?bvid="+url.QueryEscape(bvid), "https://www.bilibili.com/video/"+bvid); tErr == nil {
 		var tagResp struct {
 			Code int `json:"code"`
@@ -725,6 +816,9 @@ func fetchBilibiliPostDeepDirect(ctx context.Context, hc *http.Client, post *Rad
 
 	// Top hot comments (up to 15)
 	if d.AID > 0 {
+		if onProgress != nil {
+			onProgress(74, "comments", "正在拉取 B 站高赞热门评论…")
+		}
 		repURL := fmt.Sprintf("https://api.bilibili.com/x/v2/reply/main?type=1&oid=%d&mode=3&ps=15", d.AID)
 		if cRaw, cErr := biliGetJSON(ctx, hc, repURL, "https://www.bilibili.com/video/"+bvid); cErr == nil {
 			var cResp struct {
@@ -765,9 +859,12 @@ func fetchBilibiliPostDeepDirect(ctx context.Context, hc *http.Client, post *Rad
 	return nil
 }
 
-func fetchYouTubePostDeepDirect(ctx context.Context, hc *http.Client, post *RadarPost, out *DeepFetchWorkerReport) error {
+func fetchYouTubePostDeepDirect(ctx context.Context, hc *http.Client, post *RadarPost, out *DeepFetchWorkerReport, onProgress func(int, string, string)) error {
 	if hc == nil {
 		hc = &http.Client{Timeout: 22 * time.Second}
+	}
+	if onProgress != nil {
+		onProgress(24, "fetching", "正在请求 YouTube 视频页面…")
 	}
 	vid := ""
 	if m := dfYTWatchIDRe.FindStringSubmatch(post.SourceURL); len(m) == 2 {
@@ -794,6 +891,9 @@ func fetchYouTubePostDeepDirect(ctx context.Context, hc *http.Client, post *Rada
 	}
 	if resp.StatusCode >= 400 {
 		return fmt.Errorf("YouTube 视频页返回 HTTP %d", resp.StatusCode)
+	}
+	if onProgress != nil {
+		onProgress(62, "extracting", "页面已加载，正在解析完整简介、标签与统计数据…")
 	}
 	page := string(raw)
 
@@ -852,13 +952,16 @@ func fetchYouTubePostDeepDirect(ctx context.Context, hc *http.Client, post *Rada
 	return nil
 }
 
-func fetchWebArticleDeepDirect(ctx context.Context, proxyHC, directHC *http.Client, targetURL string, out *DeepFetchWorkerReport) error {
+func fetchWebArticleDeepDirect(ctx context.Context, proxyHC, directHC *http.Client, targetURL string, out *DeepFetchWorkerReport, onProgress func(int, string, string)) error {
 	hc := proxyHC
 	if hc == nil {
 		hc = directHC
 	}
 	if hc == nil {
 		hc = &http.Client{Timeout: 20 * time.Second}
+	}
+	if onProgress != nil {
+		onProgress(24, "fetching", "正在请求原文页面…")
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 	if err != nil {
@@ -876,6 +979,9 @@ func fetchWebArticleDeepDirect(ctx context.Context, proxyHC, directHC *http.Clie
 	}
 	if resp.StatusCode >= 400 {
 		return fmt.Errorf("原文页返回 HTTP %d", resp.StatusCode)
+	}
+	if onProgress != nil {
+		onProgress(62, "extracting", "页面已下载，正在提取正文与配图…")
 	}
 	page := string(raw)
 	if m := dfOGTitleRe.FindStringSubmatch(page); len(m) == 2 {

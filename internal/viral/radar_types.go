@@ -555,12 +555,24 @@ type DeepFetchJob struct {
 	Title      string `json:"title"`
 	SourceURL  string `json:"sourceUrl"`
 	Status     string `json:"status"` // queued | running | done | error | canceled
+	Progress   int    `json:"progress,omitempty"` // 0-100 live stage progress (#519)
+	Stage      string `json:"stage,omitempty"`    // queued | opening | fetching | rendering | extracting | comments | saving | done
 	Message    string `json:"message,omitempty"`
 	Error      string `json:"error,omitempty"`
 	StartedAt  string `json:"startedAt,omitempty"`
 	FinishedAt string `json:"finishedAt,omitempty"`
 	CreatedAt  string `json:"createdAt"`
 	UpdatedAt  string `json:"updatedAt"`
+}
+
+// DeepFetchWorkerProgress reports intermediate stage progress while a single-post deep fetch runs (#519).
+type DeepFetchWorkerProgress struct {
+	JobID         string `json:"jobId"`
+	PostID        string `json:"postId,omitempty"`
+	Progress      int    `json:"progress"`
+	Stage         string `json:"stage,omitempty"`
+	Message       string `json:"message,omitempty"`
+	WorkerVersion string `json:"workerVersion,omitempty"`
 }
 
 // DeepFetchWorkerTask is leased strictly on the isolated single-post deep-fetch lane (never blocks radar).
