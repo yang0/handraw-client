@@ -983,3 +983,87 @@ func TestDeepFetchLiveProgressStagesAndCancel(t *testing.T) {
 		t.Fatalf("expected same XHS CDN asset dedup key, got %q vs %q", mediaAssetDedupKey(u1), mediaAssetDedupKey(u2))
 	}
 }
+
+func TestDeepFetchAutoSavesToVaultHook(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "df_autosave.db")
+	db, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	svc := NewRadarService(db, nil, nil, nil, nil)
+	hookCalls := 0
+	svc.SetOnDeepFetchDone(func(p *RadarPost) string {
+		hookCalls++
+		return "vir_auto_" + p.ID
+	})
+
+	post := &RadarPost{
+		ID:           "rp_auto_1",
+		CanonicalKey: "xhs:auto_1",
+		AccountID:    "ra_auto",
+		Platform:     PlatformXiaohongshu,
+		Title:        "测试自动入库笔记",
+		SourceURL:    "https://www.xiaohongshu.com/explore/66ab1234567890abcdef1111",
+		FetchedAt:    time.Now().UTC().Format(time.RFC3339),
+	}
+	if err := svc.savePost(post); err != nil {
+		t.Fatal(err)
+	}
+
+	job, _, err := svc.StartDeepFetch(post.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if task := svc.NextDeepFetchWorkerTask("1.3.2"); task == nil || task.JobID != job.ID {
+		t.Fatalf("expected leased task, got %+v", task)
+	}
+
+	updated, err := svc.ReportDeepFetchWorkerResult(DeepFetchWorkerReport{
+		JobID:     job.ID,
+		PostID:    post.ID,
+		Status:    RadarStatusOK,
+		FullText:  "抓取到的完整正文内容",
+		MediaURLs: []string{"https://example.com/1.jpg", "https://example.com/2.jpg"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hookCalls != 1 {
+		t.Fatalf("expected onDeepFetchDone called once, got %d", hookCalls)
+	}
+	if updated.SavedViralID != "vir_auto_rp_auto_1" || !updated.IsRead {
+		t.Fatalf("expected SavedViralID and IsRead populated, got savedViralId=%q isRead=%v", updated.SavedViralID, updated.IsRead)
+	}
+	doneJob, err := svc.GetDeepFetchJob(job.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(doneJob.Message, "已自动收入「我的爆款库」") {
+		t.Fatalf("expected job message to mention auto-save, got %q", doneJob.Message)
+	}
+
+	// Cached fast-path: if a previously deep-fetched post has empty SavedViralID, StartDeepFetch fills it automatically.
+	legacyPost := &RadarPost{
+		ID:            "rp_legacy_full",
+		CanonicalKey:  "xhs:legacy_full",
+		AccountID:     "ra_auto",
+		Platform:      PlatformXiaohongshu,
+		Title:         "历史已深抓但未入库",
+		SourceURL:     "https://www.xiaohongshu.com/explore/66ab1234567890abcdef2222",
+		FullText:      "历史完整正文",
+		FullFetchedAt: time.Now().UTC().Format(time.RFC3339),
+		FetchedAt:     time.Now().UTC().Format(time.RFC3339),
+	}
+	if err := svc.savePost(legacyPost); err != nil {
+		t.Fatal(err)
+	}
+	cachedJob, cachedPost, err := svc.StartDeepFetch(legacyPost.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hookCalls != 2 || cachedPost.SavedViralID != "vir_auto_rp_legacy_full" || cachedJob.Status != DeepFetchStatusDone {
+		t.Fatalf("expected cached fast-path to auto-save, calls=%d savedId=%q status=%q", hookCalls, cachedPost.SavedViralID, cachedJob.Status)
+	}
+}

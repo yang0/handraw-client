@@ -1,4 +1,4 @@
-import { api, clear, closeModal, copyText, el, localImg, onEvent, openURL, showModal, toast, viralCoverImg, viralVideoSrc } from "../api.js";
+import { api, clear, closeModal, copyText, el, localImg, onEvent, openURL, showModal, showStackedModal, toast, viralCoverImg, viralVideoSrc } from "../api.js";
 import { createCardSizeSwitcher, masonry } from "../masonry.js";
 import { createTextModelPicker } from "../skills-ui.js";
 
@@ -607,6 +607,26 @@ export async function renderViral(root, ctx) {
         b.title = "已抓取全部内容，点击阅读";
       }
     }
+    const saveBtns = bodyEl.querySelectorAll("button[data-save-btn-post]");
+    for (const sb of saveBtns) {
+      const pid = sb.getAttribute("data-save-btn-post");
+      if (!pid) continue;
+      const post = state.radarPosts.find((p) => p.id === pid);
+      if (!post?.savedViralId) continue;
+      if (sb.classList.contains("vr-x-act-btn")) {
+        sb.classList.add("is-saved");
+        sb.textContent = "★ 已收";
+        sb.title = "已自动收入「我的爆款库」";
+      } else {
+        sb.textContent = "✓ 已进爆款库";
+        sb.title = "已自动收入「我的爆款库」";
+      }
+      const cardNode = sb.closest(".vr-wf-card");
+      if (cardNode && post.isRead) {
+        cardNode.classList.remove("is-unread");
+        cardNode.querySelector(".vr-new-pill")?.remove();
+      }
+    }
   }
 
   async function cancelDeepFetchJob(jobId) {
@@ -887,6 +907,55 @@ export async function renderViral(root, ctx) {
       renderVideoFallback();
     }
 
+    function openGalleryLightbox(startIdx) {
+      if (!slides.length) return;
+      let lbIdx = Math.max(0, Math.min(slides.length - 1, startIdx));
+      const lbImg = el("img", { class: "vr-lb-img", alt: "" });
+      const lbCounter = slides.length > 1 ? el("span", { class: "vr-xhs-counter" }) : null;
+      const lbPrev = slides.length > 1
+        ? el("button", {
+            type: "button",
+            class: "vr-xhs-nav is-prev",
+            "aria-label": "上一张",
+            onClick: (e) => { e.stopPropagation(); setLbSlide(lbIdx - 1); },
+          }, "‹")
+        : null;
+      const lbNext = slides.length > 1
+        ? el("button", {
+            type: "button",
+            class: "vr-xhs-nav is-next",
+            "aria-label": "下一张",
+            onClick: (e) => { e.stopPropagation(); setLbSlide(lbIdx + 1); },
+          }, "›")
+        : null;
+      const stage = el("div", { class: "vr-lb-stage" }, lbImg, lbCounter, lbPrev, lbNext);
+
+      function setLbSlide(nextIdx) {
+        if (nextIdx < 0 || nextIdx >= slides.length) return;
+        lbIdx = nextIdx;
+        const s = slides[lbIdx];
+        lbImg.src = s.fullSrc || s.src;
+        lbImg.alt = `原图 ${lbIdx + 1}`;
+        if (lbCounter) lbCounter.textContent = `${lbIdx + 1} / ${slides.length}`;
+        if (lbPrev) lbPrev.hidden = lbIdx === 0;
+        if (lbNext) lbNext.hidden = lbIdx === slides.length - 1;
+        inner._stepSlide?.(lbIdx - curIdx);
+      }
+
+      const onLbKey = (e) => {
+        if (!stage.isConnected || slides.length <= 1) return;
+        if (e.key === "ArrowLeft") { e.preventDefault(); e.stopPropagation(); setLbSlide(lbIdx - 1); }
+        else if (e.key === "ArrowRight") { e.preventDefault(); e.stopPropagation(); setLbSlide(lbIdx + 1); }
+      };
+      window.addEventListener("keydown", onLbKey, true);
+      setLbSlide(lbIdx);
+      showStackedModal(slides.length > 1 ? `图片预览（${lbIdx + 1}/${slides.length}）` : "图片预览", stage, [], {
+        className: "modal-viral-lightbox",
+        hideFooter: true,
+        onClose: () => window.removeEventListener("keydown", onLbKey, true),
+      });
+    }
+
     function renderGalleryPane() {
       clear(inner);
       if (!hasGallery) {
@@ -898,6 +967,11 @@ export async function renderViral(root, ctx) {
       const mainImg = el("img", {
         class: "vr-xhs-img",
         alt: `配图 ${curIdx + 1}`,
+        title: "点击查看大图",
+        onClick: (e) => {
+          e.stopPropagation();
+          openGalleryLightbox(curIdx);
+        },
       });
       frame.append(mainImg);
 
@@ -1575,6 +1649,7 @@ export async function renderViral(root, ctx) {
     const quickSaveBtn = el("button", {
       type: "button",
       class: "vr-x-act-btn" + (post.savedViralId ? " is-saved" : ""),
+      "data-save-btn-post": post.id,
       title: post.savedViralId ? "已收入爆款库" : "收入我的爆款库",
       onClick: async (e) => {
         e.stopPropagation();
@@ -1714,6 +1789,7 @@ export async function renderViral(root, ctx) {
     const saveBtn = el("button", {
       type: "button",
       class: "pp-hover-btn is-primary",
+      "data-save-btn-post": post.id,
       onClick: async (e) => {
         e.stopPropagation();
         if (saveBtn.disabled) return;
@@ -1858,7 +1934,7 @@ export async function renderViral(root, ctx) {
     let translatedBody = "";
     let showZh = false;
 
-    const wrap = el("div", { class: "col", style: { gap: "14px" } });
+    const shell = el("div", { class: "vr-studio-shell" });
     let modalStageCleanups = [];
     const runModalCleanups = () => {
       for (const fn of modalStageCleanups) {
@@ -1869,75 +1945,122 @@ export async function renderViral(root, ctx) {
 
     function renderModalContent() {
       runModalCleanups();
-      clear(wrap);
+      clear(shell);
       const { headline, bodyText, fullText, mediaUrls } = extractPostReadingContent(post);
       const dispTitle = (showZh && translatedTitle) ? translatedTitle : (headline || post.title || "未命名作品");
-      const dispBody = (showZh && translatedBody) ? translatedBody : (fullText || bodyText || post.summary || "");
+      const dispBody = (showZh && translatedBody) ? translatedBody : (bodyText || fullText || post.summary || "");
+      const copyBody = (showZh && translatedBody) ? translatedBody : (fullText || bodyText || post.summary || post.title || "");
       const isForeign = needsChineseTranslate(`${post.title || ""} ${fullText || post.summary || ""}`);
       const liveDeep = activeDeepFetchForPost(post.id);
+      const latestPostJob = state.deepFetchJobs.find((j) => j.postId === post.id);
+      const errDeep = !liveDeep && latestPostJob && latestPostJob.status === "error" ? latestPostJob : null;
+
+      const radarSlides = mediaUrls.map((u) => ({
+        src: viralCoverImg(u),
+        thumbSrc: viralCoverImg(u),
+        fullSrc: viralCoverImg(u),
+      }));
+      const radarHasVideo = post.contentType === "video" || Boolean(post.videoUrl) || Boolean(resolveEmbedVideo(post.platform, post.sourceUrl));
+      const hasMedia = radarSlides.length > 0 || radarHasVideo;
+
+      // Sync dialog width class if deep-fetch newly discovered images/video.
+      const dlgEl = document.getElementById("app-dialog");
+      if (dlgEl && dlgEl.classList.contains("modal-viral-studio")) {
+        dlgEl.classList.toggle("is-text-only-modal", !hasMedia);
+      }
+
+      const leftPane = hasMedia
+        ? el("div", { class: "vr-studio-media" },
+            createMediaStage({
+              slides: radarSlides,
+              posterSrc: post.coverUrl ? viralCoverImg(post.coverUrl) : (radarSlides[0]?.src || ""),
+              videoSrc: post.videoUrl ? viralVideoSrc(post.videoUrl) : "",
+              sourceUrl: post.sourceUrl || "",
+              platform: post.platform,
+              contentType: post.contentType,
+              durationSec: post.metrics?.durationSec || 0,
+              onRequestVideoFetch: (!post.videoUrl && !resolveEmbedVideo(post.platform, post.sourceUrl))
+                ? () => { void triggerPostDeepFetch(post, true); renderModalContent(); }
+                : null,
+              onRegisterCleanup: (fn) => modalStageCleanups.push(fn),
+            })
+          )
+        : null;
 
       const deepBtn = el("button", {
         type: "button",
         class: "btn btn-sm" + (!post.fullFetchedAt && !liveDeep ? " btn-primary" : ""),
         disabled: Boolean(liveDeep),
-        title: "独立轨道深抓完整正文、全套配图、标签与热门评论，不影响日常雷达速度",
+        title: "独立轨道深抓完整正文、全套配图、标签与热门评论，完成后自动收入「我的爆款库」",
         onClick: async () => {
           deepBtn.disabled = true;
           deepBtn.textContent = "深抓 8%";
           await triggerPostDeepFetch(post, Boolean(post.fullFetchedAt));
+          syncDeepFetchButtons();
           renderModalContent();
         },
       }, liveDeep
         ? `深抓 ${deepFetchPercent(liveDeep)}%`
-        : (post.fullFetchedAt ? "刷新全量" : "抓取全文"));
+        : (post.fullFetchedAt ? "刷新全量" : (errDeep ? "重试深抓" : "抓取全文")));
 
-      wrap.append(
-        el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" } },
-          el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
-            post.authorAvatar
-              ? el("img", { class: "vr-mini-ava", style: { width: "24px", height: "24px" }, src: viralCoverImg(post.authorAvatar), alt: "" })
-              : null,
-            el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static" } }, pInfo.label),
-            el("span", { class: "vr-metric-chip" }, post.authorHandle ? `${post.authorName} (@${post.authorHandle.replace(/^@/, "")})` : `@${post.authorName || "对标博主"}`),
-            post.group ? el("span", { class: "vr-metric-chip" }, post.group) : null,
-            post.fullFetchedAt ? el("span", { class: "vr-full-tag", title: `已完成单条全量深抓：${fmtDateShort(post.fullFetchedAt)}` }, "已抓全量") : null,
-            Number(post.outlierRatio || 0) >= 2.0
-              ? el("span", { class: "vr-outlier-pill", style: { position: "static" } }, `🔥 ${post.outlierRatio}×`)
-              : null,
-            el("span", { class: "muted", style: { fontSize: "12px" } }, fmtDateShort(post.publishedAt || post.fetchedAt))
-          ),
-          el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
-            post.fullFetchedAt ? deepBtn : null,
-            dispBody
-              ? el("button", {
-                  type: "button",
-                  class: "btn btn-sm",
-                  onClick: async () => toast(await copyText(dispBody) ? "✓ 已复制正文" : "复制失败"),
-                }, "复制正文")
-              : null,
-            post.sourceUrl
-              ? el("button", {
-                  type: "button",
-                  class: "btn btn-sm",
-                  title: post.sourceUrl,
-                  onClick: async () => toast(await copyText(post.sourceUrl) ? "✓ 已复制原帖链接" : "复制失败"),
-                }, "复制链接")
-              : null,
-            post.sourceUrl
-              ? el("button", { type: "button", class: "btn btn-sm", title: post.sourceUrl, onClick: () => openURL(post.sourceUrl) }, "原帖 ↗")
+      // ---------- Right Top Sticky Author Bar (XHS-style) ----------
+      const authorLabel = post.authorName || "对标博主";
+      const handleLabel = post.authorHandle ? `@${post.authorHandle.replace(/^@/, "")}` : "";
+      const topBar = el("div", { class: "vr-studio-head vr-radar-head" },
+        el("div", { class: "vr-radar-author-row" },
+          post.authorAvatar
+            ? el("img", {
+                class: "vr-radar-head-ava",
+                src: viralCoverImg(post.authorAvatar),
+                alt: "",
+                onError: (ev) => { ev.currentTarget.style.display = "none"; },
+              })
+            : null,
+          el("div", { class: "vr-radar-author-meta" },
+            el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
+              el("strong", { class: "vr-radar-author-name" }, authorLabel),
+              el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static" } }, pInfo.short),
+              post.fullFetchedAt ? el("span", { class: "vr-full-tag", title: `已完成单条全量深抓：${fmtDateShort(post.fullFetchedAt)}` }, "已全量") : null,
+              post.savedViralId ? el("span", { class: "vr-saved-pill", title: "已保存在「我的爆款库」" }, "✓ 已入爆款库") : null,
+              Number(post.outlierRatio || 0) >= 2.0
+                ? el("span", { class: "vr-outlier-pill", style: { position: "static" } }, `🔥 ${post.outlierRatio}×`)
+                : null
+            ),
+            handleLabel && handleLabel !== `@${authorLabel}`
+              ? el("span", { class: "muted", style: { fontSize: "11.5px" } }, handleLabel)
               : null
           )
         ),
-        el("h3", { style: { margin: "0", fontSize: "16.5px", lineHeight: "1.45" } }, dispTitle),
-        el("div", { class: "vr-metrics-row" }, ...renderMetricChips(post.metrics))
+        el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexShrink: 0 } },
+          post.sourceUrl
+            ? el("button", {
+                type: "button",
+                class: "btn btn-sm",
+                title: post.sourceUrl,
+                onClick: () => openURL(post.sourceUrl),
+              }, "原帖 ↗")
+            : null,
+          el("button", {
+            type: "button",
+            class: "vr-studio-icon-btn",
+            "aria-label": "关闭",
+            title: "关闭 (Esc)",
+            onClick: () => {
+              activeModalDeepFetchHook = null;
+              closeModal();
+            },
+          }, "✕")
+        )
       );
 
-      // Sleek inline prompt banner when this post only has lightweight radar summary so far (or is actively re-fetching / failed).
-      const latestPostJob = state.deepFetchJobs.find((j) => j.postId === post.id);
-      const errDeep = !liveDeep && latestPostJob && latestPostJob.status === "error" ? latestPostJob : null;
+      // ---------- Right Independently Scrollable Reader Column ----------
+      const rightScroll = el("div", { class: "vr-studio-scroll vr-radar-scroll" });
+
+      rightScroll.append(el("h3", { class: "vr-studio-title" }, dispTitle));
+
       if (!post.fullFetchedAt || liveDeep || errDeep) {
         const livePct = liveDeep ? deepFetchPercent(liveDeep) : 0;
-        wrap.append(
+        rightScroll.append(
           el("div", { class: "vr-deep-cta" + (errDeep ? " is-warn" : "") },
             el("div", { class: "vr-deep-cta-top" },
               el("div", { class: "vr-deep-cta-copy" },
@@ -1949,10 +2072,10 @@ export async function renderViral(root, ctx) {
                   : null,
                 el("span", { style: errDeep ? { color: "var(--accent)" } : null },
                   liveDeep
-                    ? (liveDeep.message || "独立深抓线正在提取完整正文、全套配图与热门评论…")
+                    ? (liveDeep.message || "独立深抓线正在提取完整正文、全套配图与热评，完成后自动收入爆款库…")
                     : (errDeep
                         ? `上次深抓未完成：${errDeep.error || errDeep.message || "请重试"}`
-                        : "当前为雷达轻量摘要 · 想要完整正文、全套高清图与热评？")
+                        : "当前为雷达轻量摘要 · 抓全文后将自动收入「我的爆款库」")
                 )
               ),
               liveDeep
@@ -1972,14 +2095,6 @@ export async function renderViral(root, ctx) {
                   el("div", { class: "vr-deep-progress-fill", style: { width: `${livePct}%` } })
                 )
               : null
-          )
-        );
-      }
-
-      if (Array.isArray(post.tags) && post.tags.length > 0) {
-        wrap.append(
-          el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
-            ...post.tags.map((t) => el("span", { class: "vr-metric-chip" }, `#${t}`))
           )
         );
       }
@@ -2017,7 +2132,7 @@ export async function renderViral(root, ctx) {
               const got = res?.translations?.one;
               if (got) {
                 translatedTitle = got.titleZh || headline || post.title;
-                translatedBody = got.summaryZh ? `${translatedTitle}\n\n${got.summaryZh}` : (fullText || post.summary);
+                translatedBody = got.summaryZh || (fullText || post.summary);
                 showZh = true;
                 renderModalContent();
               }
@@ -2028,49 +2143,42 @@ export async function renderViral(root, ctx) {
             }
           },
         }, showZh ? "查看原文" : "一键译中文");
-        wrap.append(
-          el("div", { class: "row vr-translate-bar", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
-            el("span", { class: "muted", style: { fontSize: "12px" } }, "外文动态可一键译成中文（收录时一并保存译文与原文）"),
+        rightScroll.append(
+          el("div", { class: "row vr-translate-bar vr-radar-trans-bar", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
+            el("span", { class: "muted", style: { fontSize: "12px" } }, "外文动态可一键译中文"),
             el("div", { class: "row", style: { gap: "6px", alignItems: "center" } }, transPicker.el, trBtn)
           )
         );
       }
 
-      if (dispBody) {
-        wrap.append(el("div", { class: "vr-reader-body" }, dispBody));
+      if (dispBody && dispBody !== dispTitle) {
+        rightScroll.append(el("div", { class: "vr-radar-body-text" }, dispBody));
       }
 
-      const radarSlides = mediaUrls.map((u) => ({
-        src: viralCoverImg(u),
-        thumbSrc: viralCoverImg(u),
-        fullSrc: viralCoverImg(u),
-      }));
-      const radarHasVideo = post.contentType === "video" || Boolean(post.videoUrl) || Boolean(resolveEmbedVideo(post.platform, post.sourceUrl));
-      if (radarSlides.length || radarHasVideo) {
-        wrap.append(
-          createMediaStage({
-            slides: radarSlides,
-            posterSrc: post.coverUrl ? viralCoverImg(post.coverUrl) : (radarSlides[0]?.src || ""),
-            videoSrc: post.videoUrl ? viralVideoSrc(post.videoUrl) : "",
-            sourceUrl: post.sourceUrl || "",
-            platform: post.platform,
-            contentType: post.contentType,
-            durationSec: post.metrics?.durationSec || 0,
-            onRequestVideoFetch: (!post.videoUrl && !resolveEmbedVideo(post.platform, post.sourceUrl))
-              ? () => { void triggerPostDeepFetch(post, true); renderModalContent(); }
-              : null,
-            onRegisterCleanup: (fn) => modalStageCleanups.push(fn),
-          })
+      if (Array.isArray(post.tags) && post.tags.length > 0) {
+        rightScroll.append(
+          el("div", { class: "row", style: { gap: "5px", flexWrap: "wrap" } },
+            ...post.tags.map((t) => el("span", { class: "vr-radar-tag" }, `#${t}`))
+          )
         );
+      }
+
+      const metaParts = [];
+      const dt = fmtDateShort(post.publishedAt || post.fetchedAt);
+      if (dt) metaParts.push(`发布于 ${dt}`);
+      if (post.group) metaParts.push(`赛道 · ${post.group}`);
+      if (radarSlides.length > 1) metaParts.push(`共 ${radarSlides.length} 张配图`);
+      if (metaParts.length) {
+        rightScroll.append(el("div", { class: "vr-radar-meta-line muted" }, metaParts.join(" · ")));
       }
 
       if (Array.isArray(post.topComments) && post.topComments.length > 0) {
         const copyCommentsText = () =>
           post.topComments.map((c, idx) => `${idx + 1}. ${c.author || "网友"}：${c.content}`).join("\n");
-        wrap.append(
-          el("div", { class: "vr-comments-box col" },
-            el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px" } },
-              el("strong", { style: { fontSize: "13px" } }, `热门评论精选 (${post.topComments.length})`),
+        rightScroll.append(
+          el("section", { class: "vr-radar-comments" },
+            el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", marginBottom: "8px" } },
+              el("strong", { style: { fontSize: "13px", color: "var(--ink)" } }, `热门评论 (${post.topComments.length})`),
               el("button", {
                 type: "button",
                 class: "btn-link",
@@ -2078,12 +2186,12 @@ export async function renderViral(root, ctx) {
                 onClick: async () => toast(await copyText(copyCommentsText()) ? "✓ 已复制热评" : "复制失败"),
               }, "复制热评")
             ),
-            el("div", { class: "vr-comments-scroll col" },
+            el("div", { class: "vr-radar-comments-list" },
               ...post.topComments.map((cm) =>
-                el("div", { class: "vr-comment-row" },
-                  el("div", { class: "row", style: { justifyContent: "space-between", gap: "8px", fontSize: "11.5px" } },
-                    el("strong", { style: { color: "var(--ink)" } }, cm.author || "网友"),
-                    cm.likes > 0 ? el("span", { class: "muted" }, `♥ ${fmtCount(cm.likes)}`) : null
+                el("div", { class: "vr-radar-comment-item" },
+                  el("div", { class: "row", style: { justifyContent: "space-between", gap: "8px", fontSize: "12px" } },
+                    el("strong", { style: { color: "var(--ink-muted)", fontWeight: 600 } }, cm.author || "网友"),
+                    cm.likes > 0 ? el("span", { class: "muted", style: { fontSize: "11.5px" } }, `♥ ${fmtCount(cm.likes)}`) : null
                   ),
                   el("div", { class: "vr-comment-text" }, cm.content)
                 )
@@ -2093,42 +2201,98 @@ export async function renderViral(root, ctx) {
         );
       }
 
-      const saveBtn = el("button", {
-        type: "button",
-        class: "btn btn-primary",
-        onClick: async () => {
-          saveBtn.disabled = true;
-          saveBtn.textContent = "收藏中…";
-          try {
-            const res = await api("POST", `/api/viral/radar/posts/${encodeURIComponent(post.id)}/save`, {
-              title: dispTitle,
-              summary: (showZh && translatedBody) ? translatedBody.slice(0, 360) : (bodyText || post.summary || ""),
-              rawText: (showZh && translatedBody)
-                ? `${translatedBody}\n\n---\n原文：\n${fullText || post.title}`.trim()
-                : "",
-            });
-            post.savedViralId = res?.item?.id || "saved";
-            toast("✓ 已连同完整正文、全图与热评收入「我的爆款库」");
-            await loadVault();
-            closeModal();
-          } catch (err) {
-            toast(err?.message || "收藏失败");
-            saveBtn.disabled = false;
-            saveBtn.textContent = "★ 收入我的爆款库";
-          }
-        },
-      }, post.savedViralId ? "✓ 已在爆款库中（更新数据）" : "★ 收入我的爆款库");
+      // ---------- Sticky Bottom Metrics & Action Dock ----------
+      const hasTranslatedToSave = Boolean(showZh && translatedBody);
+      const primaryActionBtn = (post.savedViralId && !hasTranslatedToSave)
+        ? el("button", {
+            type: "button",
+            class: "btn btn-primary btn-sm",
+            title: "打开「我的爆款库」进行 AI 拆解或灵感复刻",
+            onClick: async () => {
+              let found = state.vaultItems.find((v) => v.id === post.savedViralId);
+              if (!found) {
+                await loadVault();
+                found = state.vaultItems.find((v) => v.id === post.savedViralId);
+              }
+              activeModalDeepFetchHook = null;
+              closeModal();
+              if (found) {
+                void openVaultDetailModal(found);
+              } else {
+                state.tab = "vault";
+                updateHeader();
+                renderBody();
+              }
+            },
+          }, "去爆款库拆解 →")
+        : el("button", {
+            type: "button",
+            class: "btn btn-primary btn-sm",
+            onClick: async () => {
+              primaryActionBtn.disabled = true;
+              primaryActionBtn.textContent = "保存中…";
+              try {
+                const res = await api("POST", `/api/viral/radar/posts/${encodeURIComponent(post.id)}/save`, {
+                  title: dispTitle,
+                  summary: hasTranslatedToSave ? translatedBody.slice(0, 360) : (bodyText || post.summary || ""),
+                  rawText: hasTranslatedToSave
+                    ? `${translatedTitle}\n\n${translatedBody}\n\n---\n原文：\n${fullText || post.title}`.trim()
+                    : "",
+                });
+                post.savedViralId = res?.item?.id || "saved";
+                toast(hasTranslatedToSave ? "✓ 已连同中文译文更新到「我的爆款库」" : "✓ 已连同完整正文、全图与热评收入「我的爆款库」");
+                syncDeepFetchButtons();
+                await loadVault();
+                renderModalContent();
+              } catch (err) {
+                toast(err?.message || "收藏失败");
+                primaryActionBtn.disabled = false;
+                primaryActionBtn.textContent = hasTranslatedToSave ? "★ 保存译文到爆款库" : "★ 收入爆款库";
+              }
+            },
+          }, hasTranslatedToSave ? "★ 保存译文到爆款库" : "★ 收入爆款库");
 
-      wrap.append(
-        el("div", { class: "row", style: { justifyContent: "flex-end", gap: "8px", flexWrap: "wrap", paddingTop: "6px", borderTop: "1px solid var(--line)" } },
-          post.sourceUrl ? el("button", { type: "button", class: "btn", onClick: () => openURL(post.sourceUrl) }, "打开原帖 ↗") : null,
-          saveBtn
+      const metricsChips = renderMetricChips(post.metrics);
+      const footBar = el("div", { class: "vr-studio-foot vr-radar-foot" },
+        metricsChips.length
+          ? el("div", { class: "vr-metrics-row vr-radar-foot-metrics" }, ...metricsChips)
+          : el("span", { class: "muted", style: { fontSize: "12px" } }, dt || ""),
+        el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap", justifyContent: "flex-end" } },
+          copyBody
+            ? el("button", {
+                type: "button",
+                class: "btn btn-sm",
+                onClick: async () => toast(await copyText(copyBody) ? "✓ 已复制正文" : "复制失败"),
+              }, "复制正文")
+            : null,
+          post.sourceUrl
+            ? el("button", {
+                type: "button",
+                class: "btn btn-sm",
+                title: post.sourceUrl,
+                onClick: async () => toast(await copyText(post.sourceUrl) ? "✓ 已复制原帖链接" : "复制失败"),
+              }, "复制链接")
+            : null,
+          post.fullFetchedAt ? deepBtn : null,
+          primaryActionBtn
         )
       );
+
+      const rightPane = el("div", { class: "vr-studio-side" },
+        topBar,
+        rightScroll,
+        footBar
+      );
+
+      const grid = el("div", { class: "vr-studio-grid" + (leftPane ? "" : " is-text-only") },
+        leftPane,
+        rightPane
+      );
+      shell.append(grid);
     }
 
     activeModalDeepFetchHook = (ev) => {
-      if (!wrap.isConnected) {
+      if (!shell.isConnected) {
         activeModalDeepFetchHook = null;
         return;
       }
@@ -2138,11 +2302,18 @@ export async function renderViral(root, ctx) {
       }
     };
 
+    const initialReading = extractPostReadingContent(post);
+    const initialHasMedia = initialReading.mediaUrls.length > 0
+      || post.contentType === "video"
+      || Boolean(post.videoUrl)
+      || Boolean(resolveEmbedVideo(post.platform, post.sourceUrl));
+
     renderModalContent();
-    showModal(post.platform === "x_article" ? "X 图文阅读" : "对标动态详情", wrap, [
-      el("button", { type: "button", class: "btn", onClick: () => { activeModalDeepFetchHook = null; closeModal(); } }, "关闭"),
-    ], {
-      className: "modal-viral-detail",
+    showModal(post.platform === "x_article" ? "X 图文阅读" : "对标动态详情", shell, [], {
+      className: "modal-viral-studio" + (initialHasMedia ? "" : " is-text-only-modal"),
+      hideHeader: true,
+      hideFooter: true,
+      flush: true,
       onClose: () => {
         activeModalDeepFetchHook = null;
         runModalCleanups();

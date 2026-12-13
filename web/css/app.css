@@ -7851,6 +7851,12 @@ dialog.modal.modal-viral-studio {
   border-radius: 16px;
   overflow: hidden;
 }
+dialog.modal.modal-viral-studio.is-text-only-modal {
+  width: min(860px, calc(100vw - 40px));
+  max-width: min(860px, calc(100vw - 40px));
+  height: min(86vh, 840px);
+  max-height: min(86vh, 840px);
+}
 dialog.modal.modal-viral-studio .modal-inner {
   height: 100%;
   max-height: 100%;
@@ -7873,7 +7879,7 @@ dialog.modal.modal-viral-studio .modal-body {
 }
 .vr-studio-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.35fr) minmax(400px, 0.65fr);
+  grid-template-columns: minmax(0, 1.32fr) minmax(420px, 0.68fr);
   height: 100%;
   min-height: 0;
 }
@@ -8096,6 +8102,7 @@ dialog.modal.modal-viral-studio .modal-body {
   height: auto;
   object-fit: contain;
   display: block;
+  cursor: zoom-in;
 }
 .vr-xhs-counter {
   position: absolute;
@@ -8329,6 +8336,113 @@ dialog.modal.modal-viral-lightbox .modal-inner {
   max-height: 80vh;
   object-fit: contain;
   display: block;
+}
+
+/* Radar XHS-style Split Detail Extensions (#518) */
+.vr-radar-head {
+  padding: 14px 18px;
+}
+.vr-radar-author-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+.vr-radar-head-ava {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 1px solid var(--line);
+  flex-shrink: 0;
+}
+.vr-radar-author-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.vr-radar-author-name {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 220px;
+}
+.vr-saved-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #1f6b45;
+  background: rgba(40, 110, 73, 0.1);
+  border: 1px solid rgba(40, 110, 73, 0.24);
+  white-space: nowrap;
+}
+.vr-radar-scroll {
+  padding: 16px 20px 22px;
+  gap: 14px;
+}
+.vr-radar-body-text {
+  font-size: 14px;
+  line-height: 1.82;
+  color: var(--ink);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.vr-radar-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  color: color-mix(in srgb, var(--accent) 82%, var(--ink));
+  background: color-mix(in srgb, var(--accent) 6%, var(--paper));
+  border: 1px solid color-mix(in srgb, var(--accent) 16%, var(--line));
+}
+.vr-radar-meta-line {
+  font-size: 12px;
+  line-height: 1.5;
+}
+.vr-radar-trans-bar {
+  margin-top: 0;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+}
+.vr-radar-comments {
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.vr-radar-comments-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.vr-radar-comment-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+}
+.vr-radar-foot {
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 18px;
+}
+.vr-radar-foot-metrics {
+  flex: 1;
+  min-width: 0;
 }
 
 @media (max-width: 860px) {

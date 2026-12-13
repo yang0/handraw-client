@@ -88,6 +88,7 @@ type RadarService struct {
 	deepFetchLeases         map[string]time.Time          // jobID -> lease expiry on deep-fetch lane
 	deepFetchCancels        map[string]context.CancelFunc // jobID -> cancel func for direct deep-fetch goroutines
 	deepFetchWorkerLastSeen time.Time
+	onDeepFetchDone         func(post *RadarPost) string // optional hook to auto-archive deep-fetched post into Viral Vault (#518)
 }
 
 // NewRadarService constructs a Benchmark Account Radar service backed by store.DB.
@@ -114,6 +115,14 @@ func (s *RadarService) emit(event string, payload any) {
 	if s.onChange != nil {
 		s.onChange(event, payload)
 	}
+}
+
+// SetOnDeepFetchDone registers a hook called when single-post deep fetch completes
+// so the post is automatically saved into "我的爆款库" (returning the saved viral item ID).
+func (s *RadarService) SetOnDeepFetchDone(fn func(post *RadarPost) string) {
+	s.deepFetchMu.Lock()
+	s.onDeepFetchDone = fn
+	s.deepFetchMu.Unlock()
 }
 
 // Start runs the lightweight silent polling loop until ctx is canceled.

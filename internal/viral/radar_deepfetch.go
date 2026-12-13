@@ -111,8 +111,21 @@ func (s *RadarService) StartDeepFetch(postID string, force bool) (*DeepFetchJob,
 		return nil, nil, fmt.Errorf("该条动态缺少原文链接，无法深抓")
 	}
 
-	// Already deep-fetched and user did not ask to force-refresh -> avoid redundant scraping.
+	// Already deep-fetched and user did not ask to force-refresh -> avoid redundant scraping,
+	// while still ensuring it is archived into "我的爆款库" if not saved yet.
 	if !force && post.FullFetchedAt != "" && (strings.TrimSpace(post.FullText) != "" || len(post.MediaURLs) > 1 || len(post.TopComments) > 0) {
+		if post.SavedViralID == "" {
+			s.deepFetchMu.Lock()
+			hook := s.onDeepFetchDone
+			s.deepFetchMu.Unlock()
+			if hook != nil {
+				if vid := strings.TrimSpace(hook(post)); vid != "" {
+					post.SavedViralID = vid
+					post.IsRead = true
+					_ = s.savePost(post)
+				}
+			}
+		}
 		nowStr := time.Now().UTC().Format(time.RFC3339)
 		return &DeepFetchJob{
 			ID:         "df_cached_" + post.ID,
@@ -125,7 +138,7 @@ func (s *RadarService) StartDeepFetch(postID string, force bool) (*DeepFetchJob,
 			Status:     DeepFetchStatusDone,
 			Progress:   100,
 			Stage:      "done",
-			Message:    "该条爆款已完成全量深抓，直接展示本地缓存（不重复抓取）",
+			Message:    "该条爆款已完成全量深抓并收入「我的爆款库」",
 			FinishedAt: post.FullFetchedAt,
 			CreatedAt:  nowStr,
 			UpdatedAt:  nowStr,
@@ -599,6 +612,20 @@ func (s *RadarService) ReportDeepFetchWorkerResult(rep DeepFetchWorkerReport) (*
 		return nil, err
 	}
 
+	// Automatically archive every deep-fetched post into "我的爆款库" (Viral Vault) (#518).
+	autoSavedToVault := false
+	s.deepFetchMu.Lock()
+	doneHook := s.onDeepFetchDone
+	s.deepFetchMu.Unlock()
+	if doneHook != nil {
+		if vid := strings.TrimSpace(doneHook(post)); vid != "" {
+			post.SavedViralID = vid
+			post.IsRead = true
+			_ = s.savePost(post)
+			autoSavedToVault = true
+		}
+	}
+
 	parts := []string{}
 	if n := len([]rune(post.FullText)); n > 0 {
 		parts = append(parts, fmt.Sprintf("正文 %d 字", n))
@@ -612,6 +639,9 @@ func (s *RadarService) ReportDeepFetchWorkerResult(rep DeepFetchWorkerReport) (*
 	summaryMsg := "已完成全量深抓"
 	if len(parts) > 0 {
 		summaryMsg = "已抓取：" + strings.Join(parts, " · ")
+	}
+	if autoSavedToVault {
+		summaryMsg += " · 已自动收入「我的爆款库」"
 	}
 
 	job.Status = DeepFetchStatusDone

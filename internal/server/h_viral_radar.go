@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"net/http"
 	"path/filepath"
 	"strconv"
@@ -27,6 +28,15 @@ func (s *Server) viralRadar() *viral.RadarService {
 			func() string { return filepath.Join(appdir.Cache(), "viral-covers") },
 			func(event string, payload any) { s.Emit(event, payload) },
 		)
+		s.ViralRadar.SetOnDeepFetchDone(func(post *viral.RadarPost) string {
+			ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+			defer cancel()
+			item, _, err := s.saveRadarPostToVault(ctx, post, "", "", "")
+			if err != nil {
+				return ""
+			}
+			return item.ID
+		})
 	}
 	return s.ViralRadar
 }
@@ -175,32 +185,16 @@ func (s *Server) viralRadarMarkRead(_ http.ResponseWriter, req *http.Request) (a
 	return map[string]any{"ok": true, "changed": changed}, nil
 }
 
-func (s *Server) viralRadarSavePostToVault(_ http.ResponseWriter, req *http.Request) (any, error) {
-	r := s.viralRadar()
-	if r == nil {
-		return nil, bad("对标雷达服务尚未初始化")
-	}
-	postID := strings.TrimSpace(req.PathValue("id"))
-	post, err := r.GetPost(postID)
-	if err != nil {
-		return nil, notFound(err.Error())
-	}
-	var body struct {
-		Title   string `json:"title"`
-		Summary string `json:"summary"`
-		RawText string `json:"rawText"`
-	}
-	_ = decode(req, &body)
-
-	title := strings.TrimSpace(body.Title)
+func (s *Server) saveRadarPostToVault(ctx context.Context, post *viral.RadarPost, titleOvr, summaryOvr, rawTextOvr string) (viral.Item, bool, error) {
+	title := strings.TrimSpace(titleOvr)
 	if title == "" {
 		title = post.Title
 	}
-	summary := strings.TrimSpace(body.Summary)
+	summary := strings.TrimSpace(summaryOvr)
 	if summary == "" {
 		summary = post.Summary
 	}
-	rawText := strings.TrimSpace(body.RawText)
+	rawText := strings.TrimSpace(rawTextOvr)
 	if rawText == "" {
 		rawText = strings.TrimSpace(post.FullText)
 		if rawText == "" {
@@ -244,25 +238,45 @@ func (s *Server) viralRadarSavePostToVault(_ http.ResponseWriter, req *http.Requ
 	for _, tg := range post.Tags {
 		addTag(tg)
 	}
-	item, merged, err := s.upsertViralFromRequest(req.Context(), viralUpsertReq{
-		Platform:     post.Platform,
-		ContentType:  post.ContentType,
-		CanonicalKey: post.CanonicalKey,
-		Title:        title,
-		Summary:      summary,
-		RawText:      rawText,
-		SourceURL:    post.SourceURL,
-		AuthorName:   post.AuthorName,
+	return s.upsertViralFromRequest(ctx, viralUpsertReq{
+		Platform:        post.Platform,
+		ContentType:     post.ContentType,
+		CanonicalKey:    post.CanonicalKey,
+		Title:           title,
+		Summary:         summary,
+		RawText:         rawText,
+		SourceURL:       post.SourceURL,
+		AuthorName:      post.AuthorName,
 		AuthorHandle:    post.AuthorHandle,
 		CoverURL:        post.CoverURL,
 		VideoURL:        post.VideoURL,
 		RemoteImageURLs: post.MediaURLs,
 		PublishedAt:     post.PublishedAt,
-		Category:     post.Group,
-		Tags:         tags,
-		IngestMode:   "radar",
-		Metrics:      &post.Metrics,
+		Category:        post.Group,
+		Tags:            tags,
+		IngestMode:      "radar",
+		Metrics:         &post.Metrics,
 	}, "radar")
+}
+
+func (s *Server) viralRadarSavePostToVault(_ http.ResponseWriter, req *http.Request) (any, error) {
+	r := s.viralRadar()
+	if r == nil {
+		return nil, bad("对标雷达服务尚未初始化")
+	}
+	postID := strings.TrimSpace(req.PathValue("id"))
+	post, err := r.GetPost(postID)
+	if err != nil {
+		return nil, notFound(err.Error())
+	}
+	var body struct {
+		Title   string `json:"title"`
+		Summary string `json:"summary"`
+		RawText string `json:"rawText"`
+	}
+	_ = decode(req, &body)
+
+	item, merged, err := s.saveRadarPostToVault(req.Context(), post, body.Title, body.Summary, body.RawText)
 	if err != nil {
 		return nil, err
 	}
