@@ -3,6 +3,7 @@
 // own paper/ink look — no third-party logos or brand colors.
 import { api, clear, closeModal, copyText, el, localImg, showModal, toast } from "../api.js";
 import { openPublishModal } from "./publish-modal.js";
+import { openMediaLightbox } from "../lightbox.js";
 import { masonry } from "../masonry.js";
 
 const PLATFORMS = [
@@ -282,8 +283,28 @@ export async function openPostEditor(root, ctx, postId, onBack) {
     let dots = null;
     let paintDots = () => {};
     if (imgs.length) {
+      const openNoteLightbox = (startIdx) => {
+        openMediaLightbox({
+          items: imgs.map((im, idx) => ({
+            path: im.path,
+            thumb: im.thumb || im.path,
+            title: `${post.title || "笔记配图"} · 第 ${idx + 1} 张`,
+            imageId: im.id || im.imageId || "",
+            runId: im.runId || "",
+          })),
+          index: startIdx,
+          title: post.title || "笔记配图",
+        });
+      };
       const track = el("div", { class: "pp-track", style: { transform: `translateX(-${view.slide * 100}%)` } },
-        ...imgs.map((im, i) => el("img", { src: fullSrc(im), alt: `第 ${i + 1} 张`, loading: i < 2 ? "eager" : "lazy" })));
+        ...imgs.map((im, i) => el("img", {
+          src: fullSrc(im),
+          alt: `第 ${i + 1} 张`,
+          title: "点击全屏查看原图",
+          style: { cursor: "zoom-in" },
+          loading: i < 2 ? "eager" : "lazy",
+          onClick: () => openNoteLightbox(i),
+        })));
       stageEl.appendChild(track);
       if (imgs.length > 1) {
         const go = (d) => { view.slide = (view.slide + d + imgs.length) % imgs.length; track.style.transform = `translateX(-${view.slide * 100}%)`; paintDots(); counter.textContent = `${view.slide + 1}/${imgs.length}`; };

@@ -1,4 +1,4 @@
-import { api, clear, closeModal, copyText, el, imgCacheKey, localImg, showModal, toast } from "./api.js";
+import { api, clear, copyText, el, imgCacheKey, localImg, localRawImg, showStackedModal, toast } from "./api.js";
 
 /**
  * Open a directory or highlight a specific image file inside WorksDir (#263).
@@ -26,19 +26,22 @@ export async function revealWorkPath({ runId = "", path = "", relDir = "", scope
 }
 
 /**
- * Shared zoomable, keyboard-navigable media lightbox (#263).
+ * Shared full-viewport, zoomable, keyboard-navigable cinema media lightbox (#263, #512).
+ * Opens as a stacked modal so calling it from inside another modal (e.g. Works detail)
+ * preserves the underlying modal and returns cleanly on close.
  *
  * @param {object} opts
- * @param {Array<{path?:string, thumb?:string, title?:string, width?:number, height?:number, imageId?:string, runId?:string, raw?:any}>} opts.items
+ * @param {Array<{path?:string, thumb?:string, title?:string, width?:number, height?:number, imageId?:string, runId?:string, version?:string|number, raw?:any}>} opts.items
  * @param {number} [opts.index=0]
  * @param {string} [opts.title="大图预览"]
  * @param {Array<Node>|((item:any, close:Function)=>Array<Node>)} [opts.extraActions]
+ * @param {(index:number, item:any)=>void} [opts.onIndexChange]
  */
-export function openMediaLightbox({ items = [], index = 0, title = "大图预览", extraActions = null } = {}) {
+export function openMediaLightbox({ items = [], index = 0, title = "大图预览", extraActions = null, onIndexChange = null } = {}) {
   const list = (Array.isArray(items) ? items : []).filter((it) => it && (it.path || it.thumb));
   if (!list.length) {
     toast("暂无可预览的图片");
-    return;
+    return null;
   }
 
   let curIdx = Math.max(0, Math.min(list.length - 1, Number(index) || 0));
@@ -47,22 +50,26 @@ export function openMediaLightbox({ items = [], index = 0, title = "大图预览
   let ty = 0;
   let dragging = null;
   let movedSinceDown = false;
+  let closeSelf = () => {};
 
   const counterEl = el("span", { class: "lb-counter" });
   const titleEl = el("strong", { class: "lb-title" });
-  const zoomLabelEl = el("span", { class: "lb-zoom-label" }, "适应");
   const dimsEl = el("span", { class: "lb-dims" });
-  const pathBtn = el("button", {
+  const zoomLabelEl = el("span", { class: "lb-zoom-label" }, "适应");
+  const oneToOneBtn = el("button", {
     type: "button",
-    class: "lb-path-btn mono",
-    title: "点击复制完整文件路径",
-    onClick: async () => {
-      const cur = list[curIdx];
-      if (!cur?.path) return;
-      toast((await copyText(cur.path)) ? "已复制图片完整路径" : "复制失败");
-    },
-  });
+    class: "lb-dock-btn",
+    title: "切换 1:1 原始像素 / 适应窗口 (快捷键 1)",
+    onClick: () => toggleOneToOne(),
+  }, "1:1 原图");
+  const fitBtn = el("button", {
+    type: "button",
+    class: "lb-dock-btn",
+    title: "还原适应整图 (快捷键 0)",
+    onClick: () => resetView(),
+  }, "↺ 适应");
   const actionsWrap = el("div", { class: "lb-actions" });
+  const filmstripEl = el("div", { class: "lb-filmstrip", hidden: list.length <= 1 });
 
   const imgEl = el("img", {
     class: "lb-img",
@@ -77,37 +84,65 @@ export function openMediaLightbox({ items = [], index = 0, title = "大图预览
     class: "lb-nav lb-nav-prev",
     "aria-label": "上一张",
     title: "上一张 (←)",
-    onClick: () => go(-1),
+    onClick: (e) => { e.stopPropagation(); go(-1); },
   }, "‹");
   const nextBtn = el("button", {
     type: "button",
     class: "lb-nav lb-nav-next",
     "aria-label": "下一张",
     title: "下一张 (→)",
-    onClick: () => go(1),
+    onClick: (e) => { e.stopPropagation(); go(1); },
   }, "›");
   if (list.length > 1) {
     stageEl.append(prevBtn, nextBtn);
   }
 
+  function computeOneToOneScale() {
+    const natW = imgEl.naturalWidth || 0;
+    const natH = imgEl.naturalHeight || 0;
+    const baseW = imgEl.clientWidth || 0;
+    const baseH = imgEl.clientHeight || 0;
+    if (natW > 0 && natH > 0 && baseW > 0 && baseH > 0) {
+      const ratio = Math.max(natW / baseW, natH / baseH);
+      if (ratio > 1.12) return Math.min(5, Math.round(ratio * 100) / 100);
+    }
+    return 2;
+  }
+
   function applyTransform() {
-    if (scale <= 1) {
+    if (scale <= 1.005) {
       scale = 1;
       tx = 0;
       ty = 0;
     }
-    imgEl.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(${scale})`;
+    imgEl.style.transform = `translate3d(${Math.round(tx)}px, ${Math.round(ty)}px, 0) scale(${scale})`;
     stageEl.classList.toggle("is-zoomed", scale > 1);
     zoomLabelEl.textContent = scale <= 1 ? "适应" : `${Math.round(scale * 100)}%`;
+    fitBtn.disabled = scale <= 1;
+    oneToOneBtn.classList.toggle("is-active", scale > 1);
   }
 
-  function setScale(nextScale) {
-    const clamped = Math.max(1, Math.min(4, Math.round(nextScale * 100) / 100));
-    scale = clamped;
-    if (scale <= 1) {
+  function setScale(nextScale, pivotClientX = null, pivotClientY = null) {
+    const prevScale = scale;
+    const clamped = Math.max(1, Math.min(5, Math.round(nextScale * 100) / 100));
+    if (clamped <= 1.005) {
+      scale = 1;
       tx = 0;
       ty = 0;
+      applyTransform();
+      return;
     }
+    if (typeof pivotClientX === "number" && typeof pivotClientY === "number" && prevScale > 0) {
+      const rect = stageEl.getBoundingClientRect();
+      const cx = rect.left + rect.width / 2;
+      const cy = rect.top + rect.height / 2;
+      const px = pivotClientX - cx;
+      const py = pivotClientY - cy;
+      const ratio = clamped / prevScale;
+      tx = px - (px - tx) * ratio;
+      ty = py - (py - ty) * ratio;
+    }
+    scale = clamped;
     applyTransform();
   }
 
@@ -118,12 +153,29 @@ export function openMediaLightbox({ items = [], index = 0, title = "大图预览
     applyTransform();
   }
 
+  function toggleOneToOne(pivotX = null, pivotY = null) {
+    if (scale > 1.05) {
+      resetView();
+    } else {
+      setScale(computeOneToOneScale(), pivotX, pivotY);
+    }
+  }
+
   imgEl.addEventListener("load", () => {
     const cur = list[curIdx];
-    const w = cur?.width || imgEl.naturalWidth || 0;
-    const h = cur?.height || imgEl.naturalHeight || 0;
+    const w = imgEl.naturalWidth || cur?.width || 0;
+    const h = imgEl.naturalHeight || cur?.height || 0;
     dimsEl.textContent = w && h ? `${w} × ${h}` : "";
     dimsEl.hidden = !(w && h);
+  });
+
+  imgEl.addEventListener("error", () => {
+    const cur = list[curIdx];
+    if (!cur || imgEl.dataset.fallbackTried === "1") return;
+    imgEl.dataset.fallbackTried = "1";
+    const ver = cur.version || imgCacheKey(cur.raw) || cur.imageId || "";
+    const fb = localImg(cur.path || cur.thumb, 1920, ver);
+    if (fb && imgEl.src !== fb) imgEl.src = fb;
   });
 
   imgEl.addEventListener("pointerdown", (e) => {
@@ -160,30 +212,66 @@ export function openMediaLightbox({ items = [], index = 0, title = "大图预览
       movedSinceDown = false;
       return;
     }
-    if (scale <= 1) {
-      setScale(2);
-    } else {
-      resetView();
-    }
+    toggleOneToOne(e.clientX, e.clientY);
+  });
+
+  // Clicking empty dark cinema backdrop closes the lightbox cleanly (#512).
+  stageEl.addEventListener("click", (e) => {
+    if (e.target === stageEl) closeSelf();
   });
 
   stageEl.addEventListener("wheel", (e) => {
     e.preventDefault();
-    const factor = e.deltaY < 0 ? 1.18 : 0.85;
-    setScale(scale * factor);
+    const factor = e.deltaY < 0 ? 1.2 : 0.83;
+    setScale(scale * factor, e.clientX, e.clientY);
   }, { passive: false });
+
+  function renderFilmstrip() {
+    if (list.length <= 1) {
+      filmstripEl.hidden = true;
+      return;
+    }
+    filmstripEl.hidden = false;
+    clear(filmstripEl);
+    list.forEach((it, idx) => {
+      const ver = it.version || imgCacheKey(it.raw) || it.imageId || "";
+      const btn = el("button", {
+        type: "button",
+        class: "lb-thumb" + (idx === curIdx ? " is-active" : ""),
+        title: it.title || `第 ${idx + 1} 张`,
+        "aria-label": `切换到第 ${idx + 1} 张`,
+        onClick: (e) => {
+          e.stopPropagation();
+          if (idx === curIdx) return;
+          curIdx = idx;
+          renderCurrent();
+          onIndexChange?.(curIdx, list[curIdx]);
+        },
+      },
+        el("img", { src: localImg(it.thumb || it.path, 160, ver), alt: `#${idx + 1}`, loading: "lazy" })
+      );
+      filmstripEl.appendChild(btn);
+      if (idx === curIdx) {
+        requestAnimationFrame(() => {
+          try { btn.scrollIntoView({ behavior: "auto", inline: "center", block: "nearest" }); } catch {}
+        });
+      }
+    });
+  }
 
   function renderCurrent() {
     const cur = list[curIdx];
     resetView();
-    counterEl.textContent = list.length > 1 ? `${curIdx + 1} / ${list.length}` : "1 / 1";
+    counterEl.textContent = `${curIdx + 1} / ${list.length}`;
     counterEl.hidden = list.length <= 1;
     const curTitle = cur.title || title || "大图预览";
     titleEl.textContent = curTitle;
     titleEl.title = curTitle;
 
     const ver = cur.version || imgCacheKey(cur.raw) || cur.imageId || "";
-    imgEl.src = localImg(cur.path || cur.thumb, undefined, ver);
+    imgEl.dataset.fallbackTried = "0";
+    // Load true lossless original resolution so full-screen inspection is razor sharp (#512).
+    imgEl.src = localRawImg(cur.path || cur.thumb, ver);
     imgEl.alt = curTitle;
 
     const w = cur.width || 0;
@@ -191,32 +279,17 @@ export function openMediaLightbox({ items = [], index = 0, title = "大图预览
     dimsEl.textContent = w && h ? `${w} × ${h}` : "";
     dimsEl.hidden = !(w && h);
 
-    if (cur.path) {
-      pathBtn.textContent = cur.path;
-      pathBtn.hidden = false;
-    } else {
-      pathBtn.textContent = "";
-      pathBtn.hidden = true;
-    }
-
     if (list.length > 1) {
       prevBtn.disabled = curIdx <= 0;
       nextBtn.disabled = curIdx >= list.length - 1;
     }
 
     clear(actionsWrap);
-    if (cur.runId || cur.path) {
-      actionsWrap.appendChild(el("button", {
-        type: "button",
-        class: "btn btn-sm",
-        title: "在系统文件管理器中打开并高亮选中该图片",
-        onClick: () => revealWorkPath({ runId: cur.runId || "", path: cur.path || "" }),
-      }, "📂 在目录中打开"));
-    }
     if (cur.imageId) {
       actionsWrap.appendChild(el("button", {
         type: "button",
-        class: "btn btn-sm",
+        class: "lb-dock-btn",
+        title: "复制高清原图到系统剪贴板",
         onClick: async () => {
           try {
             await api("POST", `/api/images/${encodeURIComponent(cur.imageId)}/copy`);
@@ -227,12 +300,32 @@ export function openMediaLightbox({ items = [], index = 0, title = "大图预览
         },
       }, "📋 复制图片"));
     }
+    if (cur.runId || cur.path) {
+      actionsWrap.appendChild(el("button", {
+        type: "button",
+        class: "lb-dock-btn",
+        title: "在系统文件管理器中打开并高亮选中该原图",
+        onClick: () => revealWorkPath({ runId: cur.runId || "", path: cur.path || "" }),
+      }, "📂 打开目录"));
+    }
+    if (cur.path) {
+      actionsWrap.appendChild(el("button", {
+        type: "button",
+        class: "lb-dock-btn",
+        title: `点击复制路径：${cur.path}`,
+        onClick: async () => {
+          toast((await copyText(cur.path)) ? "已复制图片完整路径" : "复制失败");
+        },
+      }, "📄 复制路径"));
+    }
     if (typeof extraActions === "function") {
-      const extras = extraActions(cur, closeModal) || [];
+      const extras = extraActions(cur, () => closeSelf()) || [];
       extras.filter(Boolean).forEach((node) => actionsWrap.appendChild(node));
     } else if (Array.isArray(extraActions)) {
       extraActions.filter(Boolean).forEach((node) => actionsWrap.appendChild(node));
     }
+
+    renderFilmstrip();
   }
 
   function go(delta) {
@@ -240,14 +333,17 @@ export function openMediaLightbox({ items = [], index = 0, title = "大图预览
     if (next < 0 || next >= list.length) return;
     curIdx = next;
     renderCurrent();
+    onIndexChange?.(curIdx, list[curIdx]);
   }
 
   const onKeyDown = (e) => {
     if (e.key === "ArrowLeft" && list.length > 1) {
       e.preventDefault();
+      e.stopPropagation();
       go(-1);
     } else if (e.key === "ArrowRight" && list.length > 1) {
       e.preventDefault();
+      e.stopPropagation();
       go(1);
     } else if (e.key === "+" || e.key === "=") {
       e.preventDefault();
@@ -258,38 +354,51 @@ export function openMediaLightbox({ items = [], index = 0, title = "大图预览
     } else if (e.key === "0") {
       e.preventDefault();
       resetView();
+    } else if (e.key === "1") {
+      e.preventDefault();
+      toggleOneToOne();
     }
   };
-  window.addEventListener("keydown", onKeyDown);
+  window.addEventListener("keydown", onKeyDown, true);
 
   const root = el("div", { class: "lb-shell" },
-    el("header", { class: "lb-head" },
-      el("div", { class: "lb-head-left" }, counterEl, titleEl),
-      el("div", { class: "lb-head-right" },
-        el("div", { class: "lb-zoom-group", role: "group", "aria-label": "缩放控制" },
-          el("button", { type: "button", class: "btn btn-sm", title: "缩小 (-)", onClick: () => setScale(scale * 0.8) }, "－"),
-          zoomLabelEl,
-          el("button", { type: "button", class: "btn btn-sm", title: "放大 (+)", onClick: () => setScale(scale * 1.25) }, "＋"),
-          el("button", { type: "button", class: "btn btn-sm", title: "切换 1:1 / 适应窗口 (0)", onClick: () => (scale <= 1 ? setScale(2) : resetView()) }, "🔍 缩放")
-        ),
-        el("button", { type: "button", class: "icon-btn modal-close", "aria-label": "关闭大图预览", onClick: closeModal }, "✕")
-      )
-    ),
     stageEl,
-    el("footer", { class: "lb-foot" },
-      el("div", { class: "lb-meta" }, dimsEl, pathBtn),
-      actionsWrap
+    el("header", { class: "lb-head" },
+      el("div", { class: "lb-head-left" }, counterEl, titleEl, dimsEl),
+      el("button", {
+        type: "button",
+        class: "lb-close-btn",
+        "aria-label": "关闭全屏看图",
+        title: "关闭 (Esc)",
+        onClick: () => closeSelf(),
+      }, "✕")
+    ),
+    el("div", { class: "lb-bottom-wrap" },
+      filmstripEl,
+      el("div", { class: "lb-dock", role: "toolbar", "aria-label": "看图控制" },
+        el("div", { class: "lb-zoom-group", role: "group", "aria-label": "缩放控制" },
+          el("button", { type: "button", class: "lb-dock-btn is-icon", title: "缩小 (-)", onClick: () => setScale(scale * 0.8) }, "－"),
+          zoomLabelEl,
+          el("button", { type: "button", class: "lb-dock-btn is-icon", title: "放大 (+)", onClick: () => setScale(scale * 1.25) }, "＋"),
+          oneToOneBtn,
+          fitBtn
+        ),
+        el("span", { class: "lb-dock-sep", "aria-hidden": "true" }),
+        actionsWrap
+      )
     )
   );
 
-  renderCurrent();
-  showModal(title || "大图预览", root, [], {
+  const dlg = showStackedModal(title || "大图预览", root, [], {
     className: "modal-lightbox",
     flush: true,
     hideHeader: true,
     hideFooter: true,
     onClose: () => {
-      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keydown", onKeyDown, true);
     },
   });
+  closeSelf = dlg?._closeSelf || (() => dlg?.close?.());
+  renderCurrent();
+  return dlg;
 }

@@ -1,4 +1,5 @@
 import { api, bindIntentPrefetch, bindLocalImgFallback, bindRemoteImgRetry, canSoftRefreshView, clear, closeModal, copyText, el, getCachedApi, localImg, localRawImg, onEvent, openURL, prefetchApi, remoteThumb, showModal, toast, toWebp } from "../api.js";
+import { openMediaLightbox } from "../lightbox.js";
 import { isLoggedIn } from "../auth-gate.js";
 import { categoryDefaultPrice, createAutoShareTargetRibbon, createSectionAutoShareToggle, getAutoShareSnapshot } from "../autoshare.js";
 import { createCardSizeSwitcher, masonry } from "../masonry.js";
@@ -562,7 +563,6 @@ async function openRunDetail(runId, ctx, onChanged) {
 
   // Shared modal state
   let activeIdx = 0;
-  let zoomed = false;
   let activeTab = "details"; // "details" | "publish"
   const publishMode = isDirectPrompt ? "inspiration" : "work"; // Strictly mutually exclusive (#118)
   const autoShareCfg = getAutoShareSnapshot().config;
@@ -578,7 +578,12 @@ async function openRunDetail(runId, ctx, onChanged) {
 
   // ---------- LEFT STAGE: Museum-paper hero viewer + filmstrip + action dock ----------
   const stageMetaEl = el("span", { class: "wd-meta-pill" }, "");
-  const zoomBtn = el("button", { type: "button", class: "wd-meta-pill", style: { cursor: "pointer" } }, "🔍 放大查看");
+  const zoomBtn = el("button", {
+    type: "button",
+    class: "wd-meta-pill",
+    style: { cursor: "pointer" },
+    title: "独立全屏查看高清无损原图（支持滚轮缩放、拖拽和键盘切换）",
+  }, "⛶ 全屏原图");
   const versionStrip = el("div", { class: "row", style: { gap: "4px", flexWrap: "wrap" } });
   if (doneVersions.length > 1) {
     doneVersions.forEach((v, idx) => {
@@ -596,7 +601,13 @@ async function openRunDetail(runId, ctx, onChanged) {
     zoomBtn
   );
 
-  const heroImg = el("img", { class: "wd-hero-img", alt: run.title || "作品预览", hidden: !doneImages.length, "data-local-fallback": "1" });
+  const heroImg = el("img", {
+    class: "wd-hero-img",
+    alt: run.title || "作品预览",
+    title: "点击全屏查看无损原图",
+    hidden: !doneImages.length,
+    "data-local-fallback": "1",
+  });
   const emptyHero = el("div", { class: "muted", hidden: Boolean(doneImages.length) }, "暂无已完成图片");
   const brokenRefetchBtn = el("button", { type: "button", class: "btn btn-sm btn-primary", "data-refetch-action": "current" }, "🔄 重新拉取当前图片");
   const brokenCard = el("div", { class: "wd-broken-card", hidden: true },
@@ -635,18 +646,30 @@ async function openRunDetail(runId, ctx, onChanged) {
     zoomBtn.hidden = true;
   });
 
-  const setZoom = (next) => {
-    zoomed = Boolean(next);
-    canvasWrap.classList.toggle("is-zoomed", zoomed);
-    canvasFrame.classList.toggle("is-zoomed", zoomed);
-    if (!zoomed) {
-      canvasWrap.scrollTop = 0;
-      canvasWrap.scrollLeft = 0;
-    }
-    zoomBtn.textContent = zoomed ? "↺ 还原适应" : "🔍 放大查看";
+  const openFullLightbox = () => {
+    if (!doneImages.length) return;
+    openMediaLightbox({
+      items: doneImages.map((im, i) => ({
+        path: im.path,
+        thumb: im.thumb || im.path,
+        title: doneImages.length > 1 ? `${run.title || "作品原图"} · 第 ${i + 1} 张` : (run.title || "作品原图"),
+        width: im.width || 0,
+        height: im.height || 0,
+        imageId: im.id || "",
+        runId: run.id || "",
+        version: state.imgRev || "",
+      })),
+      index: activeIdx,
+      title: run.title || "作品原图",
+      onIndexChange: (nextIdx) => {
+        if (typeof nextIdx === "number" && nextIdx !== activeIdx) {
+          selectImage(nextIdx);
+        }
+      },
+    });
   };
-  heroImg.addEventListener("click", () => setZoom(!zoomed));
-  zoomBtn.addEventListener("click", () => setZoom(!zoomed));
+  heroImg.addEventListener("click", openFullLightbox);
+  zoomBtn.addEventListener("click", openFullLightbox);
 
   const filmstripEl = el("div", { class: "wd-filmstrip" });
   const copyImgBtn = el("button", { type: "button", class: "btn btn-sm" }, "📋 复制图片");
@@ -1166,10 +1189,9 @@ async function openRunDetail(runId, ctx, onChanged) {
     brokenCard.hidden = true;
     emptyHero.hidden = true;
     heroImg.hidden = false;
-    heroImg.src = versionedLocalImg(im.path, state.imgRev, 960);
+    heroImg.src = versionedLocalImg(im.path, state.imgRev, 1440);
     heroImg.alt = `${run.title || "作品"} #${activeIdx + 1}`;
-    setZoom(false);
-    stageMetaEl.textContent = doneImages.length > 1 ? `第 ${activeIdx + 1} / ${doneImages.length} 张 · 压缩预览` : "压缩预览";
+    stageMetaEl.textContent = doneImages.length > 1 ? `第 ${activeIdx + 1} / ${doneImages.length} 张 · 点击全屏原图` : "点击全屏原图";
     renderFilmstrip();
     syncPostSkillCard();
     if (!inspPromptDirty && im.prompt) {
