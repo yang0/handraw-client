@@ -67,7 +67,13 @@ function extractXhsPostDeepInPage() {
   };
   const topComments = [];
   const seenC = new Set();
-  let likes = 0, collects = 0, comments = 0, shares = 0;
+  let likes = 0, collects = 0, comments = 0, shares = 0, durationSec = 0;
+  let videoUrl = "";
+  let contentType = "";
+  const pickHttpVideo = (cand) => {
+    const s = String(cand || "").trim().replace(/^http:\/\//i, "https://");
+    return (s.startsWith("https://") && !s.startsWith("blob:")) ? s : "";
+  };
 
   // 1. Prefer structured window.__INITIAL_STATE__.note.noteDetailMap
   try {
@@ -79,12 +85,31 @@ function extractXhsPostDeepInPage() {
       const n = chosen.note;
       title = String(n.title || "").trim();
       fullText = String(n.desc || "").trim();
+      if (n.type === "video") contentType = "video";
       const ts = Number(n.time || n.lastUpdateTime || 0);
       if (ts > 0) {
         const ms = ts > 1e12 ? ts : ts * 1000;
         const d = new Date(ms);
         if (!Number.isNaN(d.getTime())) publishedAt = d.toISOString();
       }
+      // Capture playable MP4 stream for Xiaohongshu video notes (#521).
+      try {
+        const stream = n.video?.media?.stream || {};
+        const list = []
+          .concat(Array.isArray(stream.h264) ? stream.h264 : [])
+          .concat(Array.isArray(stream.h265) ? stream.h265 : [])
+          .concat(Array.isArray(stream.av1) ? stream.av1 : []);
+        for (const sItem of list) {
+          const u = pickHttpVideo(sItem?.masterUrl) || pickHttpVideo(sItem?.backupUrls?.[0]);
+          if (u) {
+            videoUrl = u;
+            contentType = "video";
+            break;
+          }
+        }
+        const dur = Number(n.video?.media?.video?.duration || n.video?.capa?.duration || 0);
+        if (dur > 0) durationSec = dur > 36000 ? Math.round(dur / 1000) : Math.round(dur);
+      } catch {}
       const imgs = Array.isArray(n.imageList) ? n.imageList : [];
       for (const im of imgs) {
         pushImg(im?.urlDefault || im?.urlPre || im?.url || im?.infoList?.[0]?.url);
@@ -145,7 +170,15 @@ function extractXhsPostDeepInPage() {
     }
   }
 
-  if (!fullText && !title && !mediaUrls.length) {
+  if (!videoUrl) {
+    const vEl = document.querySelector("video source[src], video");
+    const vCand = pickHttpVideo(vEl?.currentSrc || vEl?.getAttribute?.("src") || vEl?.src);
+    if (vCand) {
+      videoUrl = vCand;
+      contentType = "video";
+    }
+  }
+  if (!fullText && !title && !mediaUrls.length && !videoUrl) {
     const needLogin = /登录后查看|扫码登录|立即登录/.test(bodyText);
     return {
       status: needLogin ? "needs_login" : "error",
@@ -154,6 +187,8 @@ function extractXhsPostDeepInPage() {
   }
   return {
     status: "ok",
+    contentType: contentType || (videoUrl ? "video" : "note"),
+    videoUrl,
     title,
     fullText: (title && fullText && !fullText.startsWith(title) ? `${title}\n\n${fullText}` : (fullText || title)).slice(0, 32000),
     coverUrl: mediaUrls[0] || "",
@@ -161,7 +196,7 @@ function extractXhsPostDeepInPage() {
     tags,
     publishedAt,
     topComments,
-    metrics: { likes, collects, comments, shares, imageCount: mediaUrls.length, metricSource: "clipper" },
+    metrics: { likes, collects, comments, shares, durationSec, imageCount: mediaUrls.length, metricSource: "clipper" },
   };
 }
 
@@ -240,11 +275,22 @@ async function extractDouyinPostDeepInPage() {
     if (topComments.length >= 15) break;
   }
 
-  if (!title && !mediaUrls.length && !topComments.length) {
+  let videoUrl = "";
+  for (const vEl of document.querySelectorAll("video source[src], video[src]")) {
+    const u = String(vEl.getAttribute("src") || vEl.currentSrc || "").trim();
+    if (u.startsWith("http://") || u.startsWith("https://")) {
+      videoUrl = u.replace(/^http:\/\//i, "https://");
+      break;
+    }
+  }
+
+  if (!title && !mediaUrls.length && !topComments.length && !videoUrl) {
     return { status: "error", error: "未在抖音作品页读取到完整文案或评论（请确认 Chrome 已登录抖音）" };
   }
   return {
     status: "ok",
+    contentType: videoUrl ? "video" : (mediaUrls.length > 1 ? "note" : "video"),
+    videoUrl,
     title: title.slice(0, 180),
     fullText: title.slice(0, 32000),
     coverUrl: mediaUrls[0] || "",
@@ -718,6 +764,8 @@ export async function pollDeepFetchOnce(loadConfig) {
         summary: res.summary || "",
         fullText: res.fullText || "",
         coverUrl: res.coverUrl || "",
+        videoUrl: res.videoUrl || "",
+        contentType: res.contentType || "",
         mediaUrls: Array.isArray(res.mediaUrls) ? res.mediaUrls : [],
         tags: Array.isArray(res.tags) ? res.tags : [],
         publishedAt: res.publishedAt || "",

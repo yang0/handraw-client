@@ -86,6 +86,8 @@ type Item struct {
 	AuthorHandle  string         `json:"authorHandle,omitempty"`
 	CoverPath     string         `json:"coverPath,omitempty"`
 	CoverURL      string         `json:"coverUrl,omitempty"`
+	VideoURL      string         `json:"videoUrl,omitempty"`
+	VideoPath     string         `json:"videoPath,omitempty"`
 	ImagePaths    []string       `json:"imagePaths,omitempty"`
 	EvidencePath  string         `json:"evidencePath,omitempty"`
 	PublishedAt   string         `json:"publishedAt,omitempty"`

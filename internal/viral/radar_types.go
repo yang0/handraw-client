@@ -125,6 +125,7 @@ type RadarPost struct {
 	FullText        string         `json:"fullText,omitempty"`  // complete untruncated post/article body for local reading
 	SourceURL       string         `json:"sourceUrl"`
 	CoverURL        string         `json:"coverUrl,omitempty"`
+	VideoURL        string         `json:"videoUrl,omitempty"`  // direct playable MP4/stream URL captured by deep fetch (#521)
 	MediaURLs       []string       `json:"mediaUrls,omitempty"` // all attached images (e.g. XHS/X/WeChat full gallery)
 	Tags            []string       `json:"tags,omitempty"`      // hashtags / topics captured by deep fetch
 	TopComments     []RadarComment `json:"topComments,omitempty"`
@@ -524,6 +525,7 @@ type RadarWorkerPost struct {
 	FullText    string   `json:"fullText,omitempty"`
 	SourceURL   string   `json:"sourceUrl"`
 	CoverURL    string   `json:"coverUrl,omitempty"`
+	VideoURL    string   `json:"videoUrl,omitempty"`
 	MediaURLs   []string `json:"mediaUrls,omitempty"`
 	CoverWidth  int      `json:"coverWidth,omitempty"`
 	CoverHeight int      `json:"coverHeight,omitempty"`
@@ -598,6 +600,8 @@ type DeepFetchWorkerReport struct {
 	Summary       string         `json:"summary,omitempty"`
 	FullText      string         `json:"fullText,omitempty"`
 	CoverURL      string         `json:"coverUrl,omitempty"`
+	VideoURL      string         `json:"videoUrl,omitempty"`
+	ContentType   string         `json:"contentType,omitempty"`
 	MediaURLs     []string       `json:"mediaUrls,omitempty"`
 	Tags          []string       `json:"tags,omitempty"`
 	PublishedAt   string         `json:"publishedAt,omitempty"`

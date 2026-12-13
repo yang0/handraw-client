@@ -1,4 +1,4 @@
-import { api, clear, closeModal, copyText, el, localImg, onEvent, openURL, showModal, toast, viralCoverImg } from "../api.js";
+import { api, clear, closeModal, copyText, el, localImg, onEvent, openURL, showModal, showStackedModal, toast, viralCoverImg, viralVideoSrc } from "../api.js";
 import { createCardSizeSwitcher, masonry } from "../masonry.js";
 import { createTextModelPicker } from "../skills-ui.js";
 
@@ -343,6 +343,7 @@ export async function renderViral(root, ctx) {
     vaultTotal: 0,
     vaultPlatformCounts: {},
     vaultPlatform: "all",
+    vaultSort: "latest", // latest | likes | heat
     vaultFavoriteOnly: false,
     vaultQ: "",
     // Shared
@@ -719,12 +720,348 @@ export async function renderViral(root, ctx) {
     const qs = new URLSearchParams();
     if (state.vaultPlatform && state.vaultPlatform !== "all") qs.set("platform", state.vaultPlatform);
     if (state.vaultFavoriteOnly) qs.set("favorite", "1");
+    if (state.vaultSort && state.vaultSort !== "latest") qs.set("sort", state.vaultSort);
     if (state.vaultQ.trim()) qs.set("q", state.vaultQ.trim());
     const res = await api("GET", `/api/viral?${qs.toString()}`).catch(() => ({ items: [], total: 0, platformCounts: {} }));
     state.vaultItems = res.items || [];
     state.vaultTotal = res.total || 0;
     state.vaultPlatformCounts = res.platformCounts || {};
     updateHeader();
+  }
+
+  // ==================== REUSABLE XHS-STYLE CAROUSEL & VIDEO STAGE (#521) ====================
+
+  function resolveEmbedVideo(platform, sourceUrl) {
+    const raw = String(sourceUrl || "").trim();
+    if (!raw) return null;
+    const p = String(platform || "").toLowerCase();
+    const bvMatch = raw.match(/\/video\/(BV[0-9A-Za-z]{8,14})/i);
+    if (p === "bilibili" || bvMatch) {
+      const bvid = bvMatch ? bvMatch[1] : "";
+      if (bvid) {
+        return {
+          kind: "iframe",
+          label: "B站高清播放器",
+          src: `https://player.bilibili.com/player.html?bvid=${encodeURIComponent(bvid)}&high_quality=1&autoplay=1&danmaku=0`,
+        };
+      }
+    }
+    const ytMatch = raw.match(/(?:[?&]v=|youtu\.be\/|\/shorts\/|\/embed\/)([A-Za-z0-9_-]{11})/);
+    if (p === "youtube" || ytMatch) {
+      const vid = ytMatch ? ytMatch[1] : "";
+      if (vid) {
+        return {
+          kind: "iframe",
+          label: "YouTube 播放器",
+          src: `https://www.youtube.com/embed/${encodeURIComponent(vid)}?autoplay=1&rel=0`,
+        };
+      }
+    }
+    return null;
+  }
+
+  function openGalleryLightbox(slides, startIdx = 0) {
+    if (!slides.length) return;
+    let idx = Math.max(0, Math.min(slides.length - 1, startIdx));
+    const stage = el("div", { class: "vr-lb-stage" });
+    const imgEl = el("img", { class: "vr-lb-img", alt: "" });
+    const counterEl = el("span", { class: "vr-xhs-counter" });
+    const prevBtn = el("button", {
+      type: "button",
+      class: "vr-xhs-nav is-prev",
+      "aria-label": "上一张",
+      onClick: () => go(idx - 1),
+    }, "‹");
+    const nextBtn = el("button", {
+      type: "button",
+      class: "vr-xhs-nav is-next",
+      "aria-label": "下一张",
+      onClick: () => go(idx + 1),
+    }, "›");
+
+    function go(nextIdx) {
+      if (nextIdx < 0 || nextIdx >= slides.length) return;
+      idx = nextIdx;
+      const cur = slides[idx];
+      imgEl.src = cur.fullSrc || cur.src;
+      imgEl.alt = `配图 ${idx + 1}`;
+      counterEl.textContent = `${idx + 1} / ${slides.length}`;
+      prevBtn.hidden = idx === 0;
+      nextBtn.hidden = idx === slides.length - 1;
+    }
+
+    stage.append(imgEl);
+    if (slides.length > 1) {
+      stage.append(counterEl, prevBtn, nextBtn);
+    }
+    const onKey = (e) => {
+      if (e.key === "ArrowLeft") { e.preventDefault(); go(idx - 1); }
+      else if (e.key === "ArrowRight") { e.preventDefault(); go(idx + 1); }
+    };
+    window.addEventListener("keydown", onKey);
+    go(idx);
+
+    const dlg = showStackedModal(
+      slides.length > 1 ? `图片预览（${slides.length} 张 · 支持 ←/→ 翻页）` : "高清预览",
+      stage,
+      [el("button", { type: "button", class: "btn", onClick: () => dlg?._closeSelf?.() }, "关闭")],
+      {
+        className: "modal-viral-lightbox",
+        onClose: () => window.removeEventListener("keydown", onKey),
+      }
+    );
+  }
+
+  function createMediaStage({
+    slides = [],
+    posterSrc = "",
+    videoSrc = "",
+    sourceUrl = "",
+    platform = "",
+    contentType = "",
+    durationSec = 0,
+    onRequestVideoFetch = null,
+    onRegisterCleanup = null,
+  }) {
+    const embedInfo = resolveEmbedVideo(platform, sourceUrl);
+    const isVideoPost = contentType === "video" || Boolean(videoSrc) || Boolean(embedInfo);
+    const hasGallery = slides.length > 0;
+    let mode = isVideoPost ? "video" : "gallery";
+    let curIdx = 0;
+
+    const host = el("div", { class: "vr-media-stage" });
+
+    // Optional clean mode switch pill when a video item also has multiple reference images.
+    const modeTabs = (isVideoPost && slides.length > 1)
+      ? el("div", { class: "vr-stage-mode-switch" },
+          el("button", {
+            type: "button",
+            class: "vr-stage-mode-btn is-active",
+            onClick: () => { mode = "video"; paint(); },
+          }, "▶ 视频"),
+          el("button", {
+            type: "button",
+            class: "vr-stage-mode-btn",
+            onClick: () => { mode = "gallery"; paint(); },
+          }, `图集 (${slides.length})`)
+        )
+      : null;
+
+    const inner = el("div", { class: "vr-stage-inner" });
+    if (modeTabs) host.append(modeTabs);
+    host.append(inner);
+
+    function syncModeButtons() {
+      if (!modeTabs) return;
+      const btns = modeTabs.querySelectorAll("button");
+      btns[0]?.classList.toggle("is-active", mode === "video");
+      btns[1]?.classList.toggle("is-active", mode === "gallery");
+    }
+
+    function renderVideoFallback(reasonText = "") {
+      clear(inner);
+      const posterUrl = posterSrc || slides[0]?.src || "";
+      const box = el("div", { class: "vr-video-poster-box" });
+      if (posterUrl) {
+        box.append(el("img", { class: "vr-video-poster-img", src: posterUrl, alt: "视频封面" }));
+      }
+      const playActs = el("div", { class: "vr-video-overlay" },
+        el("button", {
+          type: "button",
+          class: "vr-video-play-circle",
+          title: embedInfo ? `播放${embedInfo.label}` : (onRequestVideoFetch ? "深抓视频直链" : "去原帖播放"),
+          onClick: () => {
+            if (embedInfo) {
+              renderIframePlayer(embedInfo);
+            } else if (onRequestVideoFetch) {
+              onRequestVideoFetch();
+            } else if (sourceUrl) {
+              openURL(sourceUrl);
+            }
+          },
+        }, "▶"),
+        el("div", { class: "vr-video-overlay-caption" },
+          reasonText
+            || (embedInfo
+              ? `点击播放${embedInfo.label}${durationSec > 0 ? ` · ${fmtDuration(durationSec)}` : ""}`
+              : (onRequestVideoFetch
+                ? "暂未缓存视频流 · 点击尝试深抓直链"
+                : "点击前往原帖播放完整视频"))
+        ),
+        el("div", { class: "row", style: { gap: "8px", justifyContent: "center", flexWrap: "wrap" } },
+          onRequestVideoFetch && !embedInfo
+            ? el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => onRequestVideoFetch() }, "获取视频直链")
+            : null,
+          sourceUrl
+            ? el("button", { type: "button", class: "btn btn-sm", onClick: () => openURL(sourceUrl) }, "原帖播放 ↗")
+            : null
+        )
+      );
+      box.append(playActs);
+      inner.append(box);
+    }
+
+    function renderIframePlayer(embed) {
+      clear(inner);
+      const iframe = el("iframe", {
+        class: "vr-stage-iframe",
+        src: embed.src,
+        allow: "autoplay; fullscreen; picture-in-picture; encrypted-media",
+        allowfullscreen: "true",
+        referrerpolicy: "no-referrer",
+        frameborder: "0",
+      });
+      inner.append(el("div", { class: "vr-stage-frame is-video" }, iframe));
+    }
+
+    function renderVideoPane() {
+      clear(inner);
+      if (videoSrc) {
+        const posterUrl = posterSrc || slides[0]?.src || "";
+        const videoEl = el("video", {
+          class: "vr-stage-video",
+          src: videoSrc,
+          poster: posterUrl || undefined,
+          controls: true,
+          playsinline: true,
+          preload: "metadata",
+        });
+        videoEl.addEventListener("error", () => {
+          if (embedInfo) {
+            renderVideoFallback("直链已过期，可点击内嵌播放器观看");
+          } else {
+            renderVideoFallback("平台视频直链已过期或受防盗链限制，请刷新深抓或去原帖观看");
+          }
+        }, { once: true });
+        inner.append(el("div", { class: "vr-stage-frame is-video" }, videoEl));
+        return;
+      }
+      renderVideoFallback();
+    }
+
+    function renderGalleryPane() {
+      clear(inner);
+      if (!hasGallery) {
+        inner.append(el("div", { class: "vr-stage-empty muted" }, "暂无配图"));
+        return;
+      }
+
+      const frame = el("div", { class: "vr-xhs-stage" });
+      const mainImg = el("img", {
+        class: "vr-xhs-img",
+        alt: `配图 ${curIdx + 1}`,
+        title: "点击查看大图",
+        onClick: () => openGalleryLightbox(slides, curIdx),
+      });
+      frame.append(mainImg);
+
+      let counterPill = null;
+      let prevBtn = null;
+      let nextBtn = null;
+      let dotsRow = null;
+      let thumbsRow = null;
+
+      if (slides.length > 1) {
+        counterPill = el("span", { class: "vr-xhs-counter" });
+        prevBtn = el("button", {
+          type: "button",
+          class: "vr-xhs-nav is-prev",
+          "aria-label": "上一张",
+          onClick: (e) => { e.stopPropagation(); setSlide(curIdx - 1); },
+        }, "‹");
+        nextBtn = el("button", {
+          type: "button",
+          class: "vr-xhs-nav is-next",
+          "aria-label": "下一张",
+          onClick: (e) => { e.stopPropagation(); setSlide(curIdx + 1); },
+        }, "›");
+        dotsRow = el("div", { class: "vr-xhs-dots" },
+          ...slides.map((_, i) => el("button", {
+            type: "button",
+            class: "vr-xhs-dot",
+            "aria-label": `第 ${i + 1} 张`,
+            onClick: (e) => { e.stopPropagation(); setSlide(i); },
+          }))
+        );
+        frame.append(counterPill, prevBtn, nextBtn, dotsRow);
+
+        thumbsRow = el("div", { class: "vr-xhs-thumbs" },
+          ...slides.map((s, i) => el("button", {
+            type: "button",
+            class: "vr-xhs-thumb",
+            title: `第 ${i + 1} 张`,
+            onClick: () => setSlide(i),
+          }, el("img", { src: s.thumbSrc || s.src, alt: "", loading: "lazy" })))
+        );
+      }
+
+      // Support smooth wheel horizontal / trackpad swipe on the stage.
+      let wheelLock = 0;
+      frame.addEventListener("wheel", (e) => {
+        if (slides.length <= 1) return;
+        const absX = Math.abs(e.deltaX);
+        const absY = Math.abs(e.deltaY);
+        if (absX > 24 && absX > absY) {
+          e.preventDefault();
+          const now = Date.now();
+          if (now - wheelLock < 260) return;
+          wheelLock = now;
+          setSlide(curIdx + (e.deltaX > 0 ? 1 : -1));
+        }
+      }, { passive: false });
+
+      inner.append(frame);
+      if (thumbsRow) inner.append(thumbsRow);
+
+      function setSlide(nextIdx) {
+        if (nextIdx < 0 || nextIdx >= slides.length) return;
+        curIdx = nextIdx;
+        const cur = slides[curIdx];
+        mainImg.src = cur.src;
+        mainImg.alt = `配图 ${curIdx + 1}`;
+        if (counterPill) counterPill.textContent = `${curIdx + 1} / ${slides.length}`;
+        if (prevBtn) prevBtn.hidden = curIdx === 0;
+        if (nextBtn) nextBtn.hidden = curIdx === slides.length - 1;
+        if (dotsRow) {
+          Array.from(dotsRow.children).forEach((d, i) => d.classList.toggle("is-active", i === curIdx));
+        }
+        if (thumbsRow) {
+          const items = Array.from(thumbsRow.children);
+          items.forEach((t, i) => t.classList.toggle("is-active", i === curIdx));
+          items[curIdx]?.scrollIntoView?.({ behavior: "smooth", block: "nearest", inline: "center" });
+        }
+      }
+      setSlide(curIdx);
+
+      // Expose slide stepper for keyboard arrows.
+      inner._stepSlide = (delta) => setSlide(curIdx + delta);
+    }
+
+    function paint() {
+      syncModeButtons();
+      if (mode === "video") renderVideoPane();
+      else renderGalleryPane();
+    }
+
+    const onKeyDown = (e) => {
+      if (!host.isConnected || mode !== "gallery" || slides.length <= 1) return;
+      const tag = (document.activeElement?.tagName || "").toLowerCase();
+      if (tag === "input" || tag === "textarea" || tag === "select" || document.activeElement?.isContentEditable) return;
+      // Ignore if a stacked lightbox dialog is open above us.
+      if (document.querySelector("dialog.modal-viral-lightbox[open]")) return;
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        inner._stepSlide?.(-1);
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        inner._stepSlide?.(1);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    onRegisterCleanup?.(() => window.removeEventListener("keydown", onKeyDown));
+
+    paint();
+    return host;
   }
 
   function buildRadarPostsQuery(offset) {
@@ -1578,8 +1915,16 @@ export async function renderViral(root, ctx) {
     let showZh = false;
 
     const wrap = el("div", { class: "col", style: { gap: "14px" } });
+    let modalStageCleanups = [];
+    const runModalCleanups = () => {
+      for (const fn of modalStageCleanups) {
+        try { fn(); } catch {}
+      }
+      modalStageCleanups = [];
+    };
 
     function renderModalContent() {
+      runModalCleanups();
       clear(wrap);
       const { headline, bodyText, fullText, mediaUrls } = extractPostReadingContent(post);
       const dispTitle = (showZh && translatedTitle) ? translatedTitle : (headline || post.title || "未命名作品");
@@ -1751,27 +2096,27 @@ export async function renderViral(root, ctx) {
         wrap.append(el("div", { class: "vr-reader-body" }, dispBody));
       }
 
-      if (mediaUrls.length) {
-        const isVideoCoverOnly = post.contentType === "video" && mediaUrls.length === 1;
-        if (isVideoCoverOnly) {
-          wrap.append(el("div", { class: "muted", style: { fontSize: "12px" } }, "🎬 视频封面（点击右上角「原帖 ↗」播放完整视频）"));
-        }
+      const radarSlides = mediaUrls.map((u) => ({
+        src: viralCoverImg(u),
+        thumbSrc: viralCoverImg(u),
+        fullSrc: viralCoverImg(u),
+      }));
+      const radarHasVideo = post.contentType === "video" || Boolean(post.videoUrl) || Boolean(resolveEmbedVideo(post.platform, post.sourceUrl));
+      if (radarSlides.length || radarHasVideo) {
         wrap.append(
-          el("div", { class: "vr-reader-gallery" + (mediaUrls.length === 1 ? " is-single" : "") },
-            ...mediaUrls.map((u, idx) =>
-              el("img", {
-                src: viralCoverImg(u),
-                alt: isVideoCoverOnly ? "视频封面" : `配图 ${idx + 1}`,
-                title: "点击查看大图",
-                onClick: () => showModal(isVideoCoverOnly ? "视频封面" : `配图 ${idx + 1} / ${mediaUrls.length}`, el("img", {
-                  src: viralCoverImg(u),
-                  style: { maxWidth: "100%", maxHeight: "78vh", objectFit: "contain", borderRadius: "8px" },
-                }), [
-                  el("button", { type: "button", class: "btn", onClick: closeModal }, "关闭"),
-                ], { stacked: true }),
-              })
-            )
-          )
+          createMediaStage({
+            slides: radarSlides,
+            posterSrc: post.coverUrl ? viralCoverImg(post.coverUrl) : (radarSlides[0]?.src || ""),
+            videoSrc: post.videoUrl ? viralVideoSrc(post.videoUrl) : "",
+            sourceUrl: post.sourceUrl || "",
+            platform: post.platform,
+            contentType: post.contentType,
+            durationSec: post.metrics?.durationSec || 0,
+            onRequestVideoFetch: (!post.videoUrl && !resolveEmbedVideo(post.platform, post.sourceUrl))
+              ? () => { void triggerPostDeepFetch(post, true); renderModalContent(); }
+              : null,
+            onRegisterCleanup: (fn) => modalStageCleanups.push(fn),
+          })
         );
       }
 
@@ -1852,7 +2197,13 @@ export async function renderViral(root, ctx) {
     renderModalContent();
     showModal(post.platform === "x_article" ? "X 图文阅读" : "对标动态详情", wrap, [
       el("button", { type: "button", class: "btn", onClick: () => { activeModalDeepFetchHook = null; closeModal(); } }, "关闭"),
-    ], { className: "modal-viral-detail" });
+    ], {
+      className: "modal-viral-detail",
+      onClose: () => {
+        activeModalDeepFetchHook = null;
+        runModalCleanups();
+      },
+    });
   }
 
   // ==================== ADD & MANAGE BENCHMARK ACCOUNTS MODALS ====================
@@ -2538,47 +2889,71 @@ export async function renderViral(root, ctx) {
     ], { className: "modal-radar-settings" });
   }
 
-  // ==================== TAB 2: 我的爆款库 (Masonry Waterfall) ====================
+  // ==================== TAB 2: 我的爆款库 (Masonry Waterfall + XHS Studio) ====================
 
   function renderVaultTab() {
-    const platBar = el("div", { class: "vr-plat-bar row", style: { gap: "6px", flexWrap: "wrap", alignItems: "center", marginBottom: "14px" } },
-      ...VAULT_PLATFORM_FILTERS.map((pf) => {
-        const cnt = pf.id === "all" ? state.vaultTotal : (state.vaultPlatformCounts[pf.id] || 0);
-        return el("button", {
+    const visiblePlats = VAULT_PLATFORM_FILTERS.filter((pf) => {
+      if (pf.id === "all" || state.vaultPlatform === pf.id) return true;
+      return (state.vaultPlatformCounts[pf.id] || 0) > 0;
+    });
+
+    const sortSel = el("select", {
+      class: "input vr-vault-sort",
+      "aria-label": "爆款库排序",
+      onChange: async (e) => {
+        state.vaultSort = e.target.value;
+        await loadVault();
+        renderBody();
+      },
+    },
+      el("option", { value: "latest", selected: state.vaultSort === "latest" }, "最新收录"),
+      el("option", { value: "likes", selected: state.vaultSort === "likes" }, "最多点赞"),
+      el("option", { value: "heat", selected: state.vaultSort === "heat" }, "综合热度")
+    );
+
+    const toolbar = el("div", { class: "vr-vault-toolbar" },
+      el("div", { class: "vr-vault-filters" },
+        ...visiblePlats.map((pf) => {
+          const cnt = pf.id === "all" ? state.vaultTotal : (state.vaultPlatformCounts[pf.id] || 0);
+          return el("button", {
+            type: "button",
+            class: "chip" + (state.vaultPlatform === pf.id ? " active" : ""),
+            onClick: async () => {
+              state.vaultPlatform = pf.id;
+              await loadVault();
+              renderBody();
+            },
+          }, pf.label, cnt > 0 ? el("span", { class: "muted", style: { marginLeft: "4px", fontSize: "11px" } }, String(cnt)) : null);
+        }),
+        el("button", {
           type: "button",
-          class: "chip" + (state.vaultPlatform === pf.id ? " active" : ""),
+          class: "chip" + (state.vaultFavoriteOnly ? " active" : ""),
           onClick: async () => {
-            state.vaultPlatform = pf.id;
+            state.vaultFavoriteOnly = !state.vaultFavoriteOnly;
             await loadVault();
             renderBody();
           },
-        }, pf.label, cnt > 0 ? el("span", { class: "muted", style: { marginLeft: "4px", fontSize: "11px" } }, String(cnt)) : null);
-      }),
-      el("button", {
-        type: "button",
-        class: "chip" + (state.vaultFavoriteOnly ? " active" : ""),
-        onClick: async () => {
-          state.vaultFavoriteOnly = !state.vaultFavoriteOnly;
-          await loadVault();
-          renderBody();
-        },
-      }, "★ 仅标星"),
-      el("input", {
-        type: "search",
-        class: "input vr-search-in",
-        placeholder: "搜索标题、博主、钩子或笔记…",
-        value: state.vaultQ,
-        onInput: (e) => {
-          state.vaultQ = e.target.value;
-          clearTimeout(state._vTimer);
-          state._vTimer = setTimeout(async () => {
-            await loadVault();
-            renderBody();
-          }, 220);
-        },
-      })
+        }, "★ 仅标星")
+      ),
+      el("div", { class: "vr-vault-tools" },
+        sortSel,
+        el("input", {
+          type: "search",
+          class: "input vr-search-in",
+          placeholder: "搜索标题、博主、钩子或笔记…",
+          value: state.vaultQ,
+          onInput: (e) => {
+            state.vaultQ = e.target.value;
+            clearTimeout(state._vTimer);
+            state._vTimer = setTimeout(async () => {
+              await loadVault();
+              renderBody();
+            }, 220);
+          },
+        })
+      )
     );
-    bodyEl.append(platBar);
+    bodyEl.append(toolbar);
 
     if (!state.vaultItems.length) {
       bodyEl.append(
@@ -2606,6 +2981,8 @@ export async function renderViral(root, ctx) {
   function renderVaultCard(it) {
     const pInfo = platformInfo(it.platform);
     const imgSrc = it.coverPath ? localImg(it.coverPath, 520) : (it.coverUrl ? viralCoverImg(it.coverUrl) : "");
+    const isVideo = it.contentType === "video" || Boolean(it.videoPath) || Boolean(it.videoUrl);
+    const imgCount = Array.isArray(it.imagePaths) ? it.imagePaths.length : 0;
 
     let imgEl = null;
     if (imgSrc) {
@@ -2630,22 +3007,6 @@ export async function renderViral(root, ctx) {
       ensureImgRecycleObserver()?.observe(imgEl);
     }
 
-    const mediaEl = el("div", {
-      class: "vr-wf-media",
-      style: { aspectRatio: defaultAspectRatio(it.platform, it.contentType) },
-    },
-      imgEl || el("div", { class: "vr-text-cover" }, it.title || "未命名爆款"),
-      el("div", { class: "vr-wf-badges-tl" },
-        el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static" } }, pInfo.short)
-      ),
-      it.metrics?.durationSec > 0
-        ? el("span", { class: "vr-dur-pill" }, fmtDuration(it.metrics.durationSec))
-        : (it.imagePaths?.length > 1 ? el("span", { class: "vr-dur-pill" }, `${it.imagePaths.length} 图`) : null),
-      it.analysis?.hookFormula || it.analysis?.whyItWorked
-        ? el("span", { class: "vr-analyzed-badge" }, "已拆解")
-        : null
-    );
-
     const favStar = el("button", {
       type: "button",
       class: "vr-star-btn" + (it.favorite ? " is-fav" : ""),
@@ -2662,6 +3023,46 @@ export async function renderViral(root, ctx) {
       },
     }, it.favorite ? "★" : "☆");
 
+    const mediaEl = el("div", {
+      class: "vr-wf-media",
+      style: { aspectRatio: defaultAspectRatio(it.platform, it.contentType) },
+    },
+      imgEl || el("div", { class: "vr-text-cover" }, it.title || "未命名爆款"),
+      el("div", { class: "vr-wf-badges-tl" },
+        el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static" } }, pInfo.short),
+        it.analysis?.hookFormula || it.analysis?.whyItWorked
+          ? el("span", { class: "vr-analyzed-pill" }, "已拆解")
+          : null
+      ),
+      isVideo
+        ? el("span", { class: "vr-dur-pill" }, it.metrics?.durationSec > 0 ? `▶ ${fmtDuration(it.metrics.durationSec)}` : "▶ 视频")
+        : (imgCount > 1 ? el("span", { class: "vr-dur-pill" }, `🖼 ${imgCount} 图`) : null),
+      el("div", { class: "pp-card-hover-bar" },
+        it.sourceUrl
+          ? el("button", {
+              type: "button",
+              class: "pp-hover-btn",
+              title: `复制原帖链接：${it.sourceUrl}`,
+              onClick: async (e) => {
+                e.stopPropagation();
+                toast(await copyText(it.sourceUrl) ? "✓ 已复制原帖链接" : "复制失败");
+              },
+            }, "🔗")
+          : null,
+        it.sourceUrl
+          ? el("button", {
+              type: "button",
+              class: "pp-hover-btn",
+              title: "在浏览器打开原帖",
+              onClick: (e) => {
+                e.stopPropagation();
+                openURL(it.sourceUrl);
+              },
+            }, "↗")
+          : null
+      )
+    );
+
     const metrics = renderMetricChips(it.metrics);
     return el("article", {
       class: "vr-card vr-wf-card",
@@ -2673,7 +3074,6 @@ export async function renderViral(root, ctx) {
           el("h3", { class: "vr-card-title" }, it.title || "未命名爆款"),
           favStar
         ),
-        it.summary ? el("p", { class: "vr-card-desc muted" }, it.summary) : null,
         el("div", { class: "vr-card-meta" },
           it.authorName ? el("span", { class: "vr-author" }, `@${it.authorName}`) : el("span", null, ""),
           el("span", { class: "muted", style: { fontSize: "11px" } }, fmtDateShort(it.capturedAt))
@@ -2686,215 +3086,297 @@ export async function renderViral(root, ctx) {
   async function openVaultDetailModal(initialItem) {
     let it = initialItem;
     const models = await ensureModels();
-    const wrap = el("div", { class: "vr-detail col", style: { gap: "14px" } });
+    let activeRightTab = (it.notes && !(it.analysis?.hookFormula || it.analysis?.whyItWorked)) ? "notes" : "analysis";
+    let showMetricsEdit = false;
+    let stageCleanups = [];
+    const runStageCleanups = () => {
+      for (const fn of stageCleanups) {
+        try { fn(); } catch {}
+      }
+      stageCleanups = [];
+    };
+
+    const shell = el("div", { class: "vr-studio-shell" });
 
     function renderDetail() {
-      clear(wrap);
+      runStageCleanups();
+      clear(shell);
       const pInfo = platformInfo(it.platform);
-      const gallery = (it.imagePaths && it.imagePaths.length)
+      const galleryPaths = (it.imagePaths && it.imagePaths.length)
         ? it.imagePaths
         : (it.coverPath ? [it.coverPath] : []);
 
-      if (gallery.length) {
-        wrap.append(
-          el("div", { class: "vr-detail-gallery" },
-            ...gallery.map((p, idx) =>
-              el("img", {
-                src: localImg(p, 480),
-                alt: `配图 ${idx + 1}`,
-                title: "点击查看大图",
-                onClick: () => showModal(`配图 ${idx + 1}`, el("img", { src: localImg(p), style: { maxWidth: "100%", maxHeight: "76vh", objectFit: "contain" } }), [
-                  el("button", { type: "button", class: "btn", onClick: closeModal }, "关闭"),
-                ], { stacked: true }),
-              })
-            )
-          )
-        );
-      } else if (it.coverUrl) {
-        wrap.append(
-          el("div", { class: "vr-detail-gallery" },
-            el("img", { src: viralCoverImg(it.coverUrl), alt: it.title || "" })
-          )
-        );
+      const slides = [];
+      const seenSlide = new Set();
+      for (const p of galleryPaths) {
+        const key = mediaAssetDedupKey(p);
+        if (seenSlide.has(key)) continue;
+        seenSlide.add(key);
+        slides.push({
+          src: localImg(p, 1080),
+          thumbSrc: localImg(p, 200),
+          fullSrc: localImg(p, 2400),
+        });
+      }
+      if (!slides.length && it.coverUrl) {
+        const u = viralCoverImg(it.coverUrl);
+        slides.push({ src: u, thumbSrc: u, fullSrc: u });
       }
 
-      wrap.append(
-        el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between" } },
-          el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", alignItems: "center" } },
-            el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static" } }, pInfo.label),
-            it.authorName ? el("span", { class: "vr-metric-chip" }, `@${it.authorName}`) : null,
-            el("span", { class: "muted", style: { fontSize: "12px" } }, `快照于 ${fmtDateShort(it.capturedAt)}`)
-          ),
-          el("div", { class: "row", style: { gap: "6px" } },
-            it.sourceUrl
-              ? el("button", {
-                  type: "button",
-                  class: "btn btn-sm",
-                  title: it.sourceUrl,
-                  onClick: async () => toast(await copyText(it.sourceUrl) ? "✓ 已复制原帖链接" : "复制失败"),
-                }, "复制链接")
-              : null,
-            it.sourceUrl
-              ? el("button", { type: "button", class: "btn btn-sm", title: it.sourceUrl, onClick: () => openURL(it.sourceUrl) }, "查看原帖 ↗")
-              : null,
-            el("button", {
-              type: "button",
-              class: "btn btn-sm",
-              style: { color: "var(--danger, #b91c1c)" },
-              onClick: async () => {
-                if (!confirm("确定从本地爆款库删除这条记录吗？")) return;
-                await api("DELETE", `/api/viral/${encodeURIComponent(it.id)}`);
-                closeModal();
-                toast("已删除");
-                await loadVault();
-                renderBody();
-              },
-            }, "删除")
+      const rawVideo = it.videoPath || it.videoUrl || "";
+      const videoSrc = rawVideo ? viralVideoSrc(rawVideo) : "";
+      const hasMedia = slides.length > 0 || Boolean(videoSrc) || it.contentType === "video" || Boolean(resolveEmbedVideo(it.platform, it.sourceUrl));
+
+      const leftPane = hasMedia
+        ? el("div", { class: "vr-studio-media" },
+            createMediaStage({
+              slides,
+              posterSrc: slides[0]?.src || (it.coverUrl ? viralCoverImg(it.coverUrl) : ""),
+              videoSrc,
+              sourceUrl: it.sourceUrl || "",
+              platform: it.platform,
+              contentType: it.contentType,
+              durationSec: it.metrics?.durationSec || 0,
+              onRegisterCleanup: (fn) => stageCleanups.push(fn),
+            })
           )
+        : null;
+
+      // ---------- Right Editorial & Breakdown Workspace ----------
+      const starBtn = el("button", {
+        type: "button",
+        class: "vr-studio-icon-btn" + (it.favorite ? " is-fav" : ""),
+        title: it.favorite ? "取消标星" : "标星收藏",
+        onClick: async () => {
+          const next = !it.favorite;
+          try {
+            const res = await api("PATCH", `/api/viral/${encodeURIComponent(it.id)}`, { favorite: next });
+            it = res.item;
+            toast(next ? "★ 已标星" : "已取消标星");
+            await loadVault();
+            renderBody();
+            renderDetail();
+          } catch (err) { toast(err.message); }
+        },
+      }, it.favorite ? "★" : "☆");
+
+      const topBar = el("div", { class: "vr-studio-head" },
+        el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap", minWidth: 0 } },
+          el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static" } }, pInfo.short),
+          it.authorName ? el("strong", { style: { fontSize: "13px", color: "var(--ink)" } }, `@${it.authorName}`) : null,
+          el("span", { class: "muted", style: { fontSize: "11.5px" } }, fmtDateShort(it.capturedAt))
+        ),
+        el("div", { class: "row", style: { gap: "4px", alignItems: "center", flexShrink: 0 } },
+          starBtn,
+          it.sourceUrl
+            ? el("button", {
+                type: "button",
+                class: "btn btn-sm",
+                title: it.sourceUrl,
+                onClick: async () => toast(await copyText(it.sourceUrl) ? "✓ 已复制链接" : "复制失败"),
+              }, "复制链接")
+            : null,
+          it.sourceUrl
+            ? el("button", { type: "button", class: "btn btn-sm", title: it.sourceUrl, onClick: () => openURL(it.sourceUrl) }, "原帖 ↗")
+            : null,
+          el("button", {
+            type: "button",
+            class: "vr-studio-icon-btn is-danger",
+            title: "从爆款库删除",
+            onClick: async () => {
+              if (!confirm("确定从本地爆款库删除这条记录吗？")) return;
+              await api("DELETE", `/api/viral/${encodeURIComponent(it.id)}`);
+              closeModal();
+              toast("已删除");
+              await loadVault();
+              renderBody();
+            },
+          }, "🗑")
         )
       );
 
+      const descText = (it.rawText || it.summary || "").trim();
+      const bodySection = descText
+        ? el("div", { class: "vr-studio-body-box" },
+            el("div", { class: "vr-studio-body-text" }, descText),
+            el("div", { class: "row", style: { justifyContent: "flex-end", marginTop: "6px" } },
+              el("button", {
+                type: "button",
+                class: "btn-link",
+                style: { fontSize: "11.5px" },
+                onClick: async () => toast(await copyText(descText) ? "✓ 已复制全文" : "复制失败"),
+              }, "复制全文")
+            )
+          )
+        : null;
+
+      const tagsRow = Array.isArray(it.tags) && it.tags.length > 0
+        ? el("div", { class: "row", style: { gap: "5px", flexWrap: "wrap" } },
+            ...it.tags.map((t) => el("span", { class: "vr-metric-chip" }, `#${t}`))
+          )
+        : null;
+
+      // Clean metrics display + collapsible editor (no input clutter by default).
       const m = it.metrics || {};
-      const mkNum = (label, key) => {
-        const inp = el("input", { class: "input vr-num-in", type: "number", min: "0", value: String(m[key] || 0) });
-        return { el: el("label", { class: "vr-num-field" }, el("span", { class: "muted" }, label), inp), inp, key };
-      };
-      const numFields = [
-        mkNum("浏览/阅读", "views"),
-        mkNum("点赞", "likes"),
-        mkNum("收藏/在看", "collects"),
-        mkNum("评论", "comments"),
-        mkNum("转发", "shares"),
-      ];
-      wrap.append(
-        el("div", { class: "vr-metrics-editor" },
+      const metricChips = renderMetricChips(m);
+      const metricsStrip = el("div", { class: "vr-studio-metrics-bar" },
+        el("div", { class: "vr-metrics-row", style: { flex: "1" } },
+          ...(metricChips.length ? metricChips : [el("span", { class: "muted", style: { fontSize: "12px" } }, "暂无互动数据")])
+        ),
+        el("button", {
+          type: "button",
+          class: "btn-link",
+          style: { fontSize: "12px", flexShrink: 0 },
+          onClick: () => { showMetricsEdit = !showMetricsEdit; renderDetail(); },
+        }, showMetricsEdit ? "收起" : "✎ 编辑数据")
+      );
+
+      let metricsEditor = null;
+      if (showMetricsEdit) {
+        const mkNum = (label, key) => {
+          const inp = el("input", { class: "input vr-num-in", type: "number", min: "0", value: String(m[key] || 0) });
+          return { el: el("label", { class: "vr-num-field" }, el("span", { class: "muted" }, label), inp), inp, key };
+        };
+        const numFields = [
+          mkNum("浏览/阅读", "views"),
+          mkNum("点赞", "likes"),
+          mkNum("收藏/在看", "collects"),
+          mkNum("评论", "comments"),
+          mkNum("转发", "shares"),
+        ];
+        metricsEditor = el("div", { class: "vr-metrics-editor" },
           ...numFields.map((f) => f.el),
           el("button", {
             type: "button",
-            class: "btn btn-sm",
+            class: "btn btn-sm btn-primary",
             onClick: async () => {
               const nextMetrics = { ...m };
               for (const f of numFields) nextMetrics[f.key] = Math.max(0, Number(f.inp.value || 0));
               try {
                 const res = await api("PATCH", `/api/viral/${encodeURIComponent(it.id)}`, { metrics: nextMetrics });
                 it = res.item;
-                toast("互动数据已更新");
+                showMetricsEdit = false;
+                toast("✓ 互动数据已保存");
                 await loadVault();
                 renderBody();
+                renderDetail();
               } catch (err) { toast(err.message); }
             },
-          }, "保存数据")
-        )
-      );
-
-      const descText = it.rawText || it.summary || "";
-      if (descText) {
-        wrap.append(
-          el("div", { class: "vr-box" },
-            el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", marginBottom: "6px" } },
-              el("strong", { style: { fontSize: "13px" } }, "简介 / 正文记录"),
-              el("button", { type: "button", class: "btn-link", style: { fontSize: "12px" }, onClick: async () => toast(await copyText(descText) ? "已复制" : "复制失败") }, "复制文本")
-            ),
-            el("p", { class: "vr-pre-text" }, descText)
-          )
+          }, "保存")
         );
       }
 
-      const notesIn = el("textarea", {
-        class: "input",
-        rows: 2,
-        placeholder: "记录你的拆解心得、可借鉴角度或后续选题想法…",
-        value: it.notes || "",
-      });
-      wrap.append(
-        el("div", { class: "col", style: { gap: "6px" } },
-          el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center" } },
-            el("strong", { style: { fontSize: "13px" } }, "个人拆解笔记"),
+      // Workspace Tabs: AI Breakdown | Personal Notes
+      const hasAnalysis = Boolean(it.analysis && (it.analysis.hookFormula || it.analysis.whyItWorked));
+      const hasNotes = Boolean((it.notes || "").trim());
+      const wsTabs = el("div", { class: "vr-studio-tabs" },
+        el("button", {
+          type: "button",
+          class: "vr-studio-tab" + (activeRightTab === "analysis" ? " is-active" : ""),
+          onClick: () => { activeRightTab = "analysis"; renderDetail(); },
+        }, "✨ AI 爆款拆解", hasAnalysis ? el("span", { class: "vr-studio-tab-dot" }) : null),
+        el("button", {
+          type: "button",
+          class: "vr-studio-tab" + (activeRightTab === "notes" ? " is-active" : ""),
+          onClick: () => { activeRightTab = "notes"; renderDetail(); },
+        }, "📝 个人笔记", hasNotes ? el("span", { class: "vr-studio-tab-dot" }) : null)
+      );
+
+      let wsPanel = null;
+      if (activeRightTab === "analysis") {
+        const picker = createTextModelPicker(models, models?.defaultTextModel || "site:auto", "text", () => {}, {
+          ariaLabel: "拆解模型",
+          className: "hm-trigger-sm",
+        });
+        const analyzeBtn = el("button", {
+          type: "button",
+          class: "btn btn-primary btn-sm",
+          onClick: async () => {
+            analyzeBtn.disabled = true;
+            analyzeBtn.textContent = "拆解中…";
+            try {
+              const res = await api("POST", `/api/viral/${encodeURIComponent(it.id)}/analyze`, { modelRef: picker.value });
+              it = res.item;
+              toast("✓ 爆款结构拆解完成");
+              await loadVault();
+              renderBody();
+              renderDetail();
+            } catch (err) {
+              toast(err?.message || "拆解失败");
+              analyzeBtn.disabled = false;
+              analyzeBtn.textContent = hasAnalysis ? "↻ 重新拆解" : "✨ 开始拆解";
+            }
+          },
+        }, hasAnalysis ? "↻ 重新拆解" : "✨ 开始拆解");
+
+        wsPanel = el("div", { class: "vr-studio-panel col", style: { gap: "10px" } },
+          el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
+            el("span", { class: "muted", style: { fontSize: "12px" } }, "提取钩子、结构骨架与可复用标题"),
+            el("div", { class: "row", style: { gap: "6px", alignItems: "center" } }, picker.el, analyzeBtn)
+          )
+        );
+
+        if (hasAnalysis) {
+          const a = it.analysis;
+          if (a.hookFormula) wsPanel.append(el("div", { class: "vr-ana-row" }, el("strong", null, "钩子公式："), el("span", null, a.hookFormula)));
+          if (a.whyItWorked) wsPanel.append(el("div", { class: "vr-ana-row" }, el("strong", null, "爆款归因："), el("span", null, a.whyItWorked)));
+          if (a.structure?.length) {
+            wsPanel.append(
+              el("div", { class: "vr-ana-row col", style: { gap: "3px" } },
+                el("strong", null, "内容骨架："),
+                el("ol", { style: { margin: "2px 0 0 18px", padding: 0, lineHeight: "1.65" } }, ...a.structure.map((s) => el("li", null, s)))
+              )
+            );
+          }
+          if (a.titleTemplates?.length) {
+            wsPanel.append(
+              el("div", { class: "vr-ana-row col", style: { gap: "4px" } },
+                el("strong", null, "可复用标题（点击复制）："),
+                el("div", { class: "col", style: { gap: "4px" } },
+                  ...a.titleTemplates.map((tpl) =>
+                    el("button", {
+                      type: "button",
+                      class: "vr-tpl-btn",
+                      onClick: async () => toast(await copyText(tpl) ? "✓ 标题模板已复制" : "复制失败"),
+                    }, tpl)
+                  )
+                )
+              )
+            );
+          }
+          if (a.visualStyleNotes) wsPanel.append(el("div", { class: "vr-ana-row" }, el("strong", null, "视觉特点："), el("span", null, a.visualStyleNotes)));
+        } else {
+          wsPanel.append(el("p", { class: "muted", style: { margin: "4px 0 0", fontSize: "12.5px", lineHeight: "1.6" } }, "点击「✨ 开始拆解」，一键提炼这条爆款的开头钩子、骨架和 3 个可直接仿写的标题模板。"));
+        }
+      } else {
+        const notesIn = el("textarea", {
+          class: "input",
+          rows: 5,
+          placeholder: "记录你的拆解心得、可借鉴角度或后续选题灵感…",
+          value: it.notes || "",
+        });
+        wsPanel = el("div", { class: "vr-studio-panel col", style: { gap: "8px" } },
+          notesIn,
+          el("div", { class: "row", style: { justifyContent: "flex-end" } },
             el("button", {
               type: "button",
-              class: "btn btn-sm",
+              class: "btn btn-sm btn-primary",
               onClick: async () => {
                 try {
                   const res = await api("PATCH", `/api/viral/${encodeURIComponent(it.id)}`, { notes: notesIn.value });
                   it = res.item;
-                  toast("笔记已保存");
+                  toast("✓ 笔记已保存");
                   await loadVault();
                   renderBody();
+                  renderDetail();
                 } catch (err) { toast(err.message); }
               },
             }, "保存笔记")
-          ),
-          notesIn
-        )
-      );
-
-      const picker = createTextModelPicker(models, models?.defaultTextModel || "site:auto", "text", () => {}, {
-        ariaLabel: "拆解模型",
-        className: "hm-trigger-sm",
-      });
-      const analyzeBtn = el("button", {
-        type: "button",
-        class: "btn btn-primary btn-sm",
-        onClick: async () => {
-          analyzeBtn.disabled = true;
-          analyzeBtn.textContent = "AI 拆解中…";
-          try {
-            const res = await api("POST", `/api/viral/${encodeURIComponent(it.id)}/analyze`, { modelRef: picker.value });
-            it = res.item;
-            toast("✓ 爆款结构拆解完成");
-            await loadVault();
-            renderBody();
-            renderDetail();
-          } catch (err) {
-            toast(err?.message || "拆解失败");
-            analyzeBtn.disabled = false;
-            analyzeBtn.textContent = "✨ AI 爆款拆解";
-          }
-        },
-      }, it.analysis?.hookFormula ? "↻ 重新拆解" : "✨ AI 爆款拆解");
-
-      const anaBox = el("div", { class: "vr-box col", style: { gap: "8px" } },
-        el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" } },
-          el("strong", { style: { fontSize: "13.5px" } }, "AI 爆款拆解（钩子 · 骨架 · 可复用标题）"),
-          el("div", { class: "row", style: { gap: "6px", alignItems: "center" } }, picker.el, analyzeBtn)
-        )
-      );
-
-      if (it.analysis && (it.analysis.hookFormula || it.analysis.whyItWorked)) {
-        const a = it.analysis;
-        if (a.hookFormula) anaBox.append(el("div", { class: "vr-ana-row" }, el("strong", null, "钩子公式："), el("span", null, a.hookFormula)));
-        if (a.whyItWorked) anaBox.append(el("div", { class: "vr-ana-row" }, el("strong", null, "爆款归因："), el("span", null, a.whyItWorked)));
-        if (a.structure?.length) {
-          anaBox.append(
-            el("div", { class: "vr-ana-row col", style: { gap: "3px" } },
-              el("strong", null, "内容骨架："),
-              el("ol", { style: { margin: "2px 0 0 18px", padding: 0, lineHeight: "1.65" } }, ...a.structure.map((s) => el("li", null, s)))
-            )
-          );
-        }
-        if (a.titleTemplates?.length) {
-          anaBox.append(
-            el("div", { class: "vr-ana-row col", style: { gap: "4px" } },
-              el("strong", null, "可复用标题模板（点击复制）："),
-              el("div", { class: "col", style: { gap: "4px" } },
-                ...a.titleTemplates.map((tpl) =>
-                  el("button", {
-                    type: "button",
-                    class: "vr-tpl-btn",
-                    onClick: async () => toast(await copyText(tpl) ? "标题模板已复制" : "复制失败"),
-                  }, tpl)
-                )
-              )
-            )
-          );
-        }
-        if (a.visualStyleNotes) anaBox.append(el("div", { class: "vr-ana-row" }, el("strong", null, "视觉/封面特点："), el("span", null, a.visualStyleNotes)));
-      } else {
-        anaBox.append(el("p", { class: "muted", style: { margin: 0, fontSize: "12.5px" } }, "点击「AI 爆款拆解」提取可复用的开头钩子、骨架、视觉要点与 3 个仿写标题模板。"));
+          )
+        );
       }
-      wrap.append(anaBox);
 
-      const convertBar = el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap", justifyContent: "flex-end", paddingTop: "6px", borderTop: "1px solid var(--line)" } },
+      const convertBar = el("div", { class: "vr-studio-foot" },
         el("button", {
           type: "button",
           class: "btn btn-sm",
@@ -2904,7 +3386,7 @@ export async function renderViral(root, ctx) {
             void api("POST", "/api/viral/track-convert", { target: "article", platform: it.platform }).catch(() => {});
             closeModal();
             ctx.go("article");
-            toast("已复制拆解骨架并跳转到「文章」工作台，粘贴即可让 AI 仿写新主题");
+            toast("已复制拆解骨架并跳转到「文章」工作台");
           },
         }, "转文章大纲"),
         el("button", {
@@ -2915,8 +3397,8 @@ export async function renderViral(root, ctx) {
             closeModal();
             ctx.go("create", { theme: it.title || it.summary || "" });
           },
-        }, "去生图做同款封面"),
-        gallery.length
+        }, "同款封面"),
+        galleryPaths.length
           ? el("button", {
               type: "button",
               class: "btn btn-primary btn-sm",
@@ -2930,13 +3412,37 @@ export async function renderViral(root, ctx) {
             }, "✦ 去灵感复刻")
           : null
       );
-      wrap.append(convertBar);
+
+      const rightScroll = el("div", { class: "vr-studio-scroll" },
+        el("h3", { class: "vr-studio-title" }, it.title || "未命名爆款"),
+        metricsStrip,
+        metricsEditor,
+        bodySection,
+        tagsRow,
+        wsTabs,
+        wsPanel
+      );
+
+      const rightPane = el("div", { class: "vr-studio-side" },
+        topBar,
+        rightScroll,
+        convertBar
+      );
+
+      const grid = el("div", { class: "vr-studio-grid" + (leftPane ? "" : " is-text-only") },
+        leftPane,
+        rightPane
+      );
+      shell.append(grid);
     }
 
     renderDetail();
-    showModal(it.title || "爆款详情", wrap, [
-      el("button", { type: "button", class: "btn", onClick: closeModal }, "关闭"),
-    ], { className: "modal-viral-detail" });
+    showModal(it.title || "爆款详情", shell, [], {
+      className: "modal-viral-studio",
+      hideFooter: true,
+      flush: true,
+      onClose: () => runStageCleanups(),
+    });
   }
 
   function buildArticleBrief(it) {

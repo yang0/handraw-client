@@ -1396,6 +1396,7 @@ func (s *RadarService) IngestWorkerReport(rep RadarWorkerReport) (int, error) {
 			FullText:      fullText,
 			SourceURL:     firstNonEmptyStr(srcURL, prev.SourceURL),
 			CoverURL:      coverURL,
+			VideoURL:      firstNonEmptyStr(normalizeHTTPURL(wp.VideoURL), prev.VideoURL),
 			MediaURLs:     mediaURLs,
 			Tags:          prev.Tags,
 			TopComments:   prev.TopComments,

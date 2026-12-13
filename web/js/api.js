@@ -780,6 +780,16 @@ export function viralCoverImg(url) {
   return s;
 }
 
+export function viralVideoSrc(urlOrPath) {
+  const s = String(urlOrPath || "").trim();
+  if (!s) return "";
+  if (s.startsWith("/files/") || s.startsWith("/api/")) return s;
+  if (s.startsWith("http://") || s.startsWith("https://")) {
+    return "/api/viral/video?u=" + encodeURIComponent(s) + mediaTokenQuery();
+  }
+  return "/files/local?p=" + encodeURIComponent(s) + mediaTokenQuery();
+}
+
 export function galleryImg(url, width = 480) {
   if (!url) return "/img/logo.svg";
   const w = clampDisplayImageWidth(width, 480);

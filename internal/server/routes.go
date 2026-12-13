@@ -282,6 +282,7 @@ func (s *Server) routes() {
 	// local viral hits vault, screenshot OCR import, AI breakdown & benchmark account radar (#507, #513)
 	m.HandleFunc("GET /api/viral", s.h(s.viralList))
 	m.HandleFunc("GET /api/viral/cover", s.observeMedia("GET /api/viral/cover", s.viralCoverProxy))
+	m.HandleFunc("GET /api/viral/video", s.observeMedia("GET /api/viral/video", s.viralVideoProxy))
 	m.HandleFunc("POST /api/viral", s.h(s.viralCreate))
 	m.HandleFunc("POST /api/viral/clip", s.h(s.viralClip))
 	m.HandleFunc("POST /api/viral/resolve-url", s.h(s.viralResolveURL))

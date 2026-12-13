@@ -511,6 +511,12 @@ func (s *RadarService) ReportDeepFetchWorkerResult(rep DeepFetchWorkerReport) (*
 	if cov := normalizeHTTPURL(rep.CoverURL); cov != "" && post.CoverURL == "" {
 		post.CoverURL = cov
 	}
+	if vu := normalizeHTTPURL(rep.VideoURL); vu != "" {
+		post.VideoURL = vu
+	}
+	if ct := strings.TrimSpace(rep.ContentType); ct != "" {
+		post.ContentType = InferContentType(post.Platform, ct)
+	}
 
 	// Merge all gallery media URLs (up to 24 high-res images), deduplicating CDN signed/resize variants.
 	if len(rep.MediaURLs) > 0 {

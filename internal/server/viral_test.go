@@ -412,3 +412,43 @@ func TestViralWechatRadarAndCoverReferer(t *testing.T) {
 		t.Fatalf("expected overview to return customized per-platform policy and guards, got %d %s", ovRR.Code, ovRR.Body.String())
 	}
 }
+
+func TestViralVideoProxyAndVaultVideoPersistence(t *testing.T) {
+	s, cancel := setupTestServer(t, "")
+	defer cancel()
+	h := s.Handler()
+
+	// 1. SSRF guard must reject loopback / private IPs on /api/viral/video.
+	badVid := doReq(t, h, s.Token, "GET", "/api/viral/video?u=http://127.0.0.1:18520/secret.mp4", nil)
+	if badVid.Code != 403 {
+		t.Fatalf("expected loopback video proxy request to be rejected with 403, got %d", badVid.Code)
+	}
+	badPriv := doReq(t, h, s.Token, "GET", "/api/viral/video?u=http://192.168.1.10/a.mp4", nil)
+	if badPriv.Code != 403 {
+		t.Fatalf("expected private IP video proxy request to be rejected with 403, got %d", badPriv.Code)
+	}
+
+	// 2. Video CDN Referer routing for Xiaohongshu / Douyin / Bilibili / X.
+	if ref, direct := refererForViralCover("sns-video-bd.xhscdn.com"); ref != "https://www.xiaohongshu.com/" || !direct {
+		t.Fatalf("expected XHS video CDN referer, got ref=%q direct=%v", ref, direct)
+	}
+	if ref, direct := refererForViralCover("v3-web.douyinvod.com"); ref != "https://www.douyin.com/" || !direct {
+		t.Fatalf("expected Douyin VOD referer, got ref=%q direct=%v", ref, direct)
+	}
+
+	// 3. Vault create preserves videoUrl and Xiaohongshu xsec_token.
+	rr := doReq(t, h, s.Token, "POST", "/api/viral", map[string]any{
+		"platform":    "xiaohongshu",
+		"contentType": "video",
+		"title":       "AI 建筑草图转概念视频",
+		"sourceUrl":   "https://www.xiaohongshu.com/explore/6af6fbba000000002a029a3f?xsec_token=TOK123&xsec_source=pc_user",
+		"videoUrl":    "https://sns-video-bd.xhscdn.com/stream/demo.mp4",
+	})
+	if rr.Code != 200 {
+		t.Fatalf("create video vault item failed: %d %s", rr.Code, rr.Body.String())
+	}
+	body := rr.Body.String()
+	if !strings.Contains(body, `"videoUrl":"https://sns-video-bd.xhscdn.com/stream/demo.mp4"`) || !strings.Contains(body, "xsec_token=TOK123") {
+		t.Fatalf("expected videoUrl and xsec_token preserved in vault item, got %s", body)
+	}
+}

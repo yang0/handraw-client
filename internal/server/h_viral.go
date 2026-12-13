@@ -123,7 +123,7 @@ func (s *Server) saveViralItem(it viral.Item) (viral.Item, error) {
 	it.Schema = viral.SchemaItem
 	it.Title = strings.TrimSpace(it.Title)
 	it.Summary = strings.TrimSpace(it.Summary)
-	it.SourceURL = viral.CanonicalizeURL(it.SourceURL)
+	it.SourceURL = viral.PreserveAccessURL(it.Platform, it.SourceURL)
 	if it.Platform == "" || it.Platform == viral.PlatformOther {
 		if it.SourceURL != "" {
 			it.Platform = viral.InferPlatformFromURL(it.SourceURL)
@@ -266,10 +266,12 @@ func refererForViralCover(host string) (referer string, preferDirect bool) {
 		return "https://mp.weixin.qq.com/", true
 	case h == "finder.video.qq.com" || strings.HasSuffix(h, ".finder.video.qq.com") || h == "qlogo.cn" || strings.HasSuffix(h, ".qlogo.cn"):
 		return "https://channels.weixin.qq.com/", true
-	case strings.HasSuffix(h, ".douyinpic.com") || strings.HasSuffix(h, ".byteimg.com") || strings.HasSuffix(h, ".snssdk.com") || strings.HasSuffix(h, ".bytedance.com"):
+	case strings.HasSuffix(h, ".douyinpic.com") || strings.HasSuffix(h, ".douyinvod.com") || strings.HasSuffix(h, ".bytevcloud.com") || strings.HasSuffix(h, ".byteimg.com") || strings.HasSuffix(h, ".snssdk.com") || strings.HasSuffix(h, ".bytedance.com"):
 		return "https://www.douyin.com/", true
 	case h == "xhscdn.com" || strings.HasSuffix(h, ".xhscdn.com") || strings.HasSuffix(h, ".xiaohongshu.com"):
 		return "https://www.xiaohongshu.com/", true
+	case strings.HasSuffix(h, ".bilivideo.com") || strings.HasSuffix(h, ".bilivideo.cn"):
+		return "https://www.bilibili.com/", true
 	case strings.HasSuffix(h, ".juejin.cn") || strings.HasSuffix(h, ".byteimg.com"):
 		return "https://juejin.cn/", true
 	case h == "doubanio.com" || strings.HasSuffix(h, ".doubanio.com"):
@@ -424,6 +426,79 @@ func (s *Server) viralCoverProxy(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(raw)
 }
 
+// viralVideoProxy streams remote social-platform MP4/video URLs with anti-hotlink Referer
+// headers and full HTTP Range passthrough so HTML5 <video controls> can play and seek cleanly (#521).
+func (s *Server) viralVideoProxy(w http.ResponseWriter, r *http.Request) {
+	rawURL := strings.TrimSpace(r.URL.Query().Get("u"))
+	if rawURL == "" {
+		http.Error(w, "missing u", http.StatusBadRequest)
+		return
+	}
+	u, ok := isSafePublicCoverURL(rawURL)
+	if !ok {
+		http.Error(w, "forbidden video url", http.StatusForbidden)
+		return
+	}
+	host := strings.ToLower(u.Hostname())
+	referer, preferDirect := refererForViralCover(host)
+	var hc *http.Client
+	if preferDirect {
+		tr := netutil.NewTransport()
+		tr.Proxy = nil
+		hc = &http.Client{Timeout: 0, Transport: tr}
+	} else {
+		hc = netutil.NewClient(0)
+	}
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, u.String(), nil)
+	if err != nil {
+		http.Error(w, "bad video url", http.StatusBadRequest)
+		return
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36")
+	req.Header.Set("Accept", "*/*")
+	if referer != "" {
+		req.Header.Set("Referer", referer)
+	}
+	if rng := strings.TrimSpace(r.Header.Get("Range")); rng != "" {
+		req.Header.Set("Range", rng)
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		http.Error(w, "video unavailable", http.StatusBadGateway)
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		http.Error(w, fmt.Sprintf("video upstream HTTP %d", resp.StatusCode), http.StatusBadGateway)
+		return
+	}
+	ct := strings.TrimSpace(resp.Header.Get("Content-Type"))
+	lowCT := strings.ToLower(ct)
+	if ct == "" || (!strings.HasPrefix(lowCT, "video/") && !strings.HasPrefix(lowCT, "application/octet-stream") && !strings.HasPrefix(lowCT, "binary/")) {
+		// Reject HTML error/login pages masquerading as 200 OK.
+		if strings.Contains(lowCT, "text/html") || strings.Contains(lowCT, "application/json") {
+			http.Error(w, "invalid video content-type", http.StatusBadGateway)
+			return
+		}
+		ct = "video/mp4"
+	}
+	w.Header().Set("Content-Type", ct)
+	if ar := resp.Header.Get("Accept-Ranges"); ar != "" {
+		w.Header().Set("Accept-Ranges", ar)
+	} else {
+		w.Header().Set("Accept-Ranges", "bytes")
+	}
+	if cr := resp.Header.Get("Content-Range"); cr != "" {
+		w.Header().Set("Content-Range", cr)
+	}
+	if cl := resp.Header.Get("Content-Length"); cl != "" {
+		w.Header().Set("Content-Length", cl)
+	}
+	w.Header().Set("Cache-Control", "private, max-age=1800")
+	w.WriteHeader(resp.StatusCode)
+	_, _ = io.Copy(w, resp.Body)
+}
+
 // ---------- Vault CRUD & Clip Endpoints ----------
 
 func (s *Server) viralList(_ http.ResponseWriter, r *http.Request) (any, error) {
@@ -514,6 +589,8 @@ type viralUpsertReq struct {
 	AuthorName      string          `json:"authorName"`
 	AuthorHandle    string          `json:"authorHandle"`
 	CoverURL        string          `json:"coverUrl"`
+	VideoURL        string          `json:"videoUrl"`
+	VideoPath       string          `json:"videoPath"`
 	CoverDataURL    string          `json:"coverDataUrl"`
 	Images          []string        `json:"images"`          // data:image/... strings
 	RemoteImageURLs []string        `json:"remoteImageUrls"` // remote image URLs downloaded into vault (#518)
@@ -545,7 +622,7 @@ func (s *Server) upsertViralFromRequest(ctx context.Context, req viralUpsertReq,
 		platform = viral.InferPlatformFromURL(req.SourceURL)
 	}
 	contentType := viral.InferContentType(platform, req.ContentType)
-	cleanURL := viral.CanonicalizeURL(req.SourceURL)
+	cleanURL := viral.PreserveAccessURL(platform, req.SourceURL)
 	ck := strings.TrimSpace(req.CanonicalKey)
 	if ck == "" && cleanURL != "" {
 		ck = viral.CanonicalKeyFor(platform, cleanURL, "")
@@ -669,6 +746,15 @@ func (s *Server) upsertViralFromRequest(ctx context.Context, req viralUpsertReq,
 		if strings.TrimSpace(req.CoverURL) != "" {
 			item.CoverURL = strings.TrimSpace(req.CoverURL)
 		}
+		if strings.TrimSpace(req.VideoURL) != "" {
+			item.VideoURL = strings.TrimSpace(req.VideoURL)
+		}
+		if strings.TrimSpace(req.VideoPath) != "" {
+			item.VideoPath = strings.TrimSpace(req.VideoPath)
+		}
+		if strings.TrimSpace(cleanURL) != "" {
+			item.SourceURL = cleanURL
+		}
 		if len(imgPaths) > 0 {
 			item.ImagePaths = imgPaths
 		}
@@ -727,6 +813,8 @@ func (s *Server) upsertViralFromRequest(ctx context.Context, req viralUpsertReq,
 			AuthorHandle: strings.TrimSpace(req.AuthorHandle),
 			CoverPath:    coverPath,
 			CoverURL:     strings.TrimSpace(req.CoverURL),
+			VideoURL:     strings.TrimSpace(req.VideoURL),
+			VideoPath:    strings.TrimSpace(req.VideoPath),
 			ImagePaths:   imgPaths,
 			EvidencePath: evidencePath,
 			PublishedAt:  strings.TrimSpace(req.PublishedAt),
@@ -821,7 +909,7 @@ func (s *Server) viralPatch(_ http.ResponseWriter, r *http.Request) (any, error)
 		it.RawText = strings.TrimSpace(*req.RawText)
 	}
 	if req.SourceURL != nil {
-		it.SourceURL = viral.CanonicalizeURL(*req.SourceURL)
+		it.SourceURL = viral.PreserveAccessURL(it.Platform, *req.SourceURL)
 	}
 	if req.AuthorName != nil {
 		it.AuthorName = strings.TrimSpace(*req.AuthorName)
