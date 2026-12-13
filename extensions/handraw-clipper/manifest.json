@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "手绘风灵感捕手",
-  "version": "1.0.18",
-  "description": "在小红书笔记页点击灵感复刻，发送至本机手绘风改写图文。支持 X、ChatGPT 和其他网页的灵感剪藏。",
+  "version": "1.1.0",
+  "description": "在小红书、X、YouTube、抖音、公众号一键收藏爆款与灵感，支持小红书灵感复刻与 ChatGPT 剪藏。",
   "icons": {
     "16": "icons/icon-16.png",
     "48": "icons/icon-48.png",
@@ -67,6 +67,17 @@
       ],
       "css": [
         "content/chatgpt-clipper.css"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://www.youtube.com/*",
+        "https://www.douyin.com/*",
+        "https://mp.weixin.qq.com/*"
+      ],
+      "js": [
+        "content/viral-clipper.js"
       ],
       "run_at": "document_idle"
     }

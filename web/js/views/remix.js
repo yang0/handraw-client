@@ -2,12 +2,28 @@ import { api, el, clear, localImg, toast, showModal, openURL } from "../api.js";
 import { createTextModelPicker } from "../skills-ui.js";
 import { bindPageImagePaste, importTempReferenceFile } from "./ref-picker.js";
 
+const REMIX_AUTO_SAVE_VIRAL_KEY = "handraw_remix_auto_save_viral";
+function getAutoSaveViralPref() {
+  try { return localStorage.getItem(REMIX_AUTO_SAVE_VIRAL_KEY) === "1"; } catch { return false; }
+}
+function setAutoSaveViralPref(v) {
+  try { localStorage.setItem(REMIX_AUTO_SAVE_VIRAL_KEY, v ? "1" : "0"); } catch {}
+}
+function fmtRemixMetric(n) {
+  const v = Number(n || 0);
+  if (!v) return "";
+  if (v >= 10000) return (v / 10000).toFixed(1).replace(/\.0$/, "") + "万";
+  if (v >= 1000) return (v / 1000).toFixed(1).replace(/\.0$/, "") + "k";
+  return String(v);
+}
+
 let draft;
 function newDraft(note = {}) {
   const images = [...new Set(note.refs || [])];
   return { ...note, images, selected: new Set(images.slice(0,20)), strength:note.strength || 65,
     count:Math.min(20,images.length || 1), characters:"auto", request:"", plan:null,
-    prevPlan:null, refineText:"", refineStatus:"", refineError:false, refineModelRef:"" };
+    prevPlan:null, refineText:"", refineStatus:"", refineError:false, refineModelRef:"",
+    savedViralId: note.viralId || "" };
 }
 const REFINE_PRESETS = [
   { label:"✍ 文案更口语真诚", prompt:"保持分镜画面和视觉设定不变，把新标题与改写正文改得更口语真诚、有生活温度，去掉说教感和 AI 腔" },
@@ -178,15 +194,76 @@ export async function renderRemix(root,ctx,params={}) {
     });
     plan.tagLine ??= (plan.tags||[]).join(" ");
     right.append(el("h2",null,"笔记文案"),edit(plan,"title","新标题"),edit(plan,"content","改写正文",6),
-      edit(plan,"tagLine","话题 · 空格分隔"),button("确认方案，进入生图工作台 →",()=>{
+      edit(plan,"tagLine","话题 · 空格分隔"),button("确认方案，进入生图工作台 →",async ()=>{
         if(!plan.style.trim()||plan.pages.some(p=>!p.subject.trim())||!plan.title.trim()||!plan.content.trim())return toast("请补全画面、视觉设定和笔记文案");
         if(d.characters==="fixed"&&!cast.length)return toast("请添加固定角色，或切换为不固定");
         if(cast.some((v,i)=>!v.trim()||!plan.pages.some(p=>p.cast.includes(i+1))))return toast("请补全角色特征，并至少勾选一个出镜页");
+        if (getAutoSaveViralPref()) {
+          await saveCurrentToViral({ silent: true });
+        }
         const pages=plan.pages.map(p=>({title:p.title,subject:p.subject,copy:p.copy,
           characterGuide:p.cast.map(n=>"角色 "+n+"："+cast[n-1]).join("\n")}));
         ctx.go("create",{preparedRemix:{pages,style:plan.style,title:plan.title,content:plan.content,
           tags:plan.tagLine.split(/[\s,，#＃]+/).filter(Boolean)}});
       },true));
+  }
+  let savingViral = false;
+  let saveViralBtn = null;
+  async function saveCurrentToViral({ silent = false } = {}) {
+    if (savingViral) return false;
+    if (!d.images.length && !String(d.title || "").trim() && !String(d.text || "").trim()) {
+      if (!silent) toast("请先导入图片或填写笔记内容再收藏");
+      return false;
+    }
+    savingViral = true;
+    if (saveViralBtn) {
+      saveViralBtn.disabled = true;
+      saveViralBtn.textContent = "收藏中…";
+    }
+    try {
+      const m = d.metrics && typeof d.metrics === "object" ? d.metrics : {};
+      const payload = {
+        platform: "xiaohongshu",
+        contentType: "note",
+        title: String(d.title || "").trim() || "小红书笔记",
+        summary: String(d.text || "").trim().slice(0, 220),
+        rawText: String(d.text || "").trim(),
+        sourceUrl: String(d.sourceUrl || "").trim(),
+        authorName: String(d.authorName || "").trim(),
+        authorHandle: String(d.authorHandle || "").trim(),
+        localImagePaths: d.images.slice(0, 24),
+        ingestMode: "remix",
+        metrics: {
+          views: Number(m.views || 0),
+          likes: Number(m.likes || 0),
+          collects: Number(m.collects || 0),
+          comments: Number(m.comments || 0),
+          shares: Number(m.shares || 0),
+          imageCount: Math.max(Number(m.imageCount || 0), d.images.length),
+          metricSource: m.metricSource || "clipper",
+        },
+      };
+      if (d.plan) {
+        payload.analysis = {
+          whyItWorked: d.plan.summary || "",
+          visualStyleNotes: d.plan.style || "",
+          remixPages: (d.plan.pages || []).map((p, idx) => `第 ${idx + 1} 页 ${p.title || ""}：${p.subject || ""}`.trim()),
+          titleTemplates: d.plan.title ? [d.plan.title] : [],
+        };
+      }
+      const res = await api("POST", "/api/viral", payload);
+      d.savedViralId = res?.item?.id || d.savedViralId || "saved";
+      if (saveViralBtn) saveViralBtn.textContent = d.plan ? "✓ 已更新到爆款库" : "✓ 已收藏到爆款库";
+      if (!silent) toast(d.plan ? "✓ 已连同原图、社媒数据与读图方案收藏到爆款库" : "✓ 已将原图、描述与社媒数据收藏到爆款库");
+      return true;
+    } catch (e) {
+      if (saveViralBtn) saveViralBtn.textContent = "🔥 收藏到爆款库";
+      if (!silent) toast(e?.message || "收藏失败");
+      return false;
+    } finally {
+      savingViral = false;
+      if (saveViralBtn) saveViralBtn.disabled = false;
+    }
   }
   async function run(){
     const paths=d.images.filter(p=>d.selected.has(p));
@@ -203,6 +280,9 @@ export async function renderRemix(root,ctx,params={}) {
       d.refineStatus="";
       d.refineError=false;
       renderPlan();
+      if (getAutoSaveViralPref()) {
+        void saveCurrentToViral({ silent: true });
+      }
       status.textContent=plan.warnings?.length ? "已保留可用分镜，请查看方案中的提示。" : "已完成 "+plan.pages.length+" 页方案，请检查并调整。";
       if (right.isConnected) right.scrollIntoView({block:"start"});
     }catch(e){status.textContent=e.message||"识图失败，请更换模型重试";}finally{left.disabled=false;}
@@ -259,7 +339,52 @@ export async function renderRemix(root,ctx,params={}) {
     el("div",{class:"rm-options"},choice(d,"characters","角色一致性",[["auto","自动判断"],["fixed","固定角色"],["off","不固定"]],invalidate),pageCount),
     el("div",{class:"rm-line"},"相似度",slider,amount),el("div",{class:"rm-line"},"识图模型",picker.el),
     el("small",{class:"muted"},"读图时会将所选图片与笔记内容发给所选模型。此步骤不会生成图片。"),analyze,status);
-  page.append(el("div",{class:"rm-line"},button("← 返回生图",()=>ctx.go("create")),el("h1",null,"灵感复刻"),button("清空并重新开始",()=>ctx.go("remix",{note:{}}))),
-    el("div",{class:"rm-columns"},left,right));
+  saveViralBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm",
+    title: "将当前原图、标题/正文描述、社媒互动数据及读图拆解持久保存到本地「爆款」库",
+    onClick: () => saveCurrentToViral(),
+  }, d.savedViralId ? "✓ 已收藏到爆款库" : "🔥 收藏到爆款库");
+
+  const autoSaveViralChk = el("input", {
+    type: "checkbox",
+    checked: getAutoSaveViralPref(),
+    onChange: (e) => {
+      setAutoSaveViralPref(Boolean(e.target.checked));
+      toast(e.target.checked ? "已开启：复刻读图或确认时自动顺便收藏到爆款库" : "已关闭复刻自动收藏");
+    },
+  });
+
+  const mInfo = d.metrics && typeof d.metrics === "object" ? d.metrics : {};
+  const metricBadges = [];
+  if (d.authorName) metricBadges.push(el("span", { class: "vr-metric-chip" }, `@${d.authorName}`));
+  if (mInfo.likes) metricBadges.push(el("span", { class: "vr-metric-chip" }, `♥ ${fmtRemixMetric(mInfo.likes)}`));
+  if (mInfo.collects) metricBadges.push(el("span", { class: "vr-metric-chip" }, `★ ${fmtRemixMetric(mInfo.collects)}`));
+  if (mInfo.comments) metricBadges.push(el("span", { class: "vr-metric-chip" }, `💬 ${fmtRemixMetric(mInfo.comments)}`));
+  if (d.sourceUrl) {
+    metricBadges.push(el("button", { type: "button", class: "btn-link", style: { fontSize: "12px" }, onClick: () => openURL(d.sourceUrl) }, "原笔记 ↗"));
+  }
+  const socialBar = metricBadges.length
+    ? el("div", { class: "row rm-viral-meta-bar", style: { gap: "6px", flexWrap: "wrap", alignItems: "center" } },
+        el("span", { class: "muted", style: { fontSize: "12px" } }, "已带入社媒数据："),
+        ...metricBadges)
+    : null;
+
+  page.append(
+    el("div", { class: "rm-line", style: { justifyContent: "space-between", flexWrap: "wrap", gap: "8px" } },
+      el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
+        button("← 返回生图", () => ctx.go("create")),
+        el("h1", null, "灵感复刻"),
+        button("清空并重新开始", () => ctx.go("remix", { note: {} }))
+      ),
+      el("div", { class: "row", style: { gap: "10px", alignItems: "center", flexWrap: "wrap" } },
+        el("label", { class: "row muted", style: { gap: "5px", fontSize: "12.5px", cursor: "pointer" } }, autoSaveViralChk, "复刻时顺便收藏"),
+        saveViralBtn,
+        el("button", { type: "button", class: "btn btn-sm", onClick: () => ctx.go("viral") }, "查看爆款库 →")
+      )
+    ),
+    socialBar,
+    el("div", { class: "rm-columns" }, left, right)
+  );
   renderImages();renderPlan();
 }

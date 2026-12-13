@@ -12,6 +12,7 @@ import (
 
 	"github.com/yang0/handraw-client/internal/appdir"
 	"github.com/yang0/handraw-client/internal/jobs"
+	"github.com/yang0/handraw-client/internal/viral"
 )
 
 type pendingRemix struct {
@@ -32,6 +33,15 @@ func (s *Server) clipRemix(w http.ResponseWriter, r *http.Request) (any, error) 
 	var b struct {
 		Images             []string
 		Title, Text, Theme string
+		SourceURL          string `json:"sourceUrl"`
+		AuthorName         string `json:"authorName"`
+		AuthorHandle       string `json:"authorHandle"`
+		NoteID             string `json:"noteId"`
+		Likes              any    `json:"likes"`
+		Collects           any    `json:"collects"`
+		Comments           any    `json:"comments"`
+		Shares             any    `json:"shares"`
+		Views              any    `json:"views"`
 		Strength           int
 		Blocked, Truncated bool
 		Total              int
@@ -96,9 +106,31 @@ func (s *Server) clipRemix(w http.ResponseWriter, r *http.Request) (any, error) 
 	}
 	title := firstNRunes(firstStr(strings.TrimSpace(b.Title), "小红书笔记"), 100)
 	text := firstNRunes(b.Text, 3000)
+	metrics := viral.Metrics{
+		Likes:        parseAnyMetricCount(b.Likes),
+		Collects:     parseAnyMetricCount(b.Collects),
+		Comments:     parseAnyMetricCount(b.Comments),
+		Shares:       parseAnyMetricCount(b.Shares),
+		Views:        parseAnyMetricCount(b.Views),
+		ImageCount:   max(b.Total, len(paths)),
+		MetricSource: "clipper",
+	}
 	committed = true
 	s.remix.Lock()
-	s.remix.note = map[string]any{"refs": paths, "strength": b.Strength, "title": title, "text": text, "blocked": b.Blocked, "total": max(b.Total, len(paths)), "truncated": b.Truncated}
+	s.remix.note = map[string]any{
+		"refs":         paths,
+		"strength":     b.Strength,
+		"title":        title,
+		"text":         text,
+		"sourceUrl":    viral.CanonicalizeURL(b.SourceURL),
+		"authorName":   strings.TrimSpace(b.AuthorName),
+		"authorHandle": strings.TrimSpace(b.AuthorHandle),
+		"noteId":       strings.TrimSpace(b.NoteID),
+		"metrics":      metrics,
+		"blocked":      b.Blocked,
+		"total":        max(b.Total, len(paths)),
+		"truncated":    b.Truncated,
+	}
 	s.remix.Unlock()
 	s.Host.ShowMain()
 	s.Emit("xhs_remix", map[string]bool{"ready": true})

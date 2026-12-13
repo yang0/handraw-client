@@ -44,6 +44,7 @@ const VIEWS = {
   canvas: lazyView(() => import("./views/canvas.js"), "renderCanvas"),
   works: lazyView(() => import("./views/works.js"), "renderWorks"),
   inspirations: lazyView(() => import("./views/inspirations.js"), "renderInspirations"),
+  viral: lazyView(() => import("./views/viral.js"), "renderViral"),
   plugins: lazyView(() => import("./views/plugins.js"), "renderPlugins"),
   settings: lazyView(() => import("./views/settings.js"), "renderSettings"),
 };
@@ -55,7 +56,8 @@ const DEFAULT_NEXT_VIEWS = {
   create: ["works", "atlas"],
   atlas: ["create", "works"],
   works: ["create", "inspirations"],
-  inspirations: ["create", "works"],
+  inspirations: ["create", "viral"],
+  viral: ["article", "create"],
   canvas: ["works", "create"],
   article: ["works", "create"],
   plugins: ["atlas", "settings"],
@@ -141,6 +143,9 @@ function getViewPrefetchURLs(viewId) {
       public: ["/api/inspirations", "/api/site/inspirations?limit=24&offset=0&sort=latest"],
       auth: ["/api/site/creator-earnings"],
     },
+    viral: {
+      public: ["/api/viral", "/api/viral/sources"],
+    },
     plugins: {
       public: ["/api/plugins", "/api/skills", "/api/settings", `/api/plugins/market?mirror=${mirror}`],
     },
@@ -209,6 +214,7 @@ const CORE_NAV = [
   { id: "atlas", ico: "🎨", label: "画廊", group: "assets" },
   { id: "works", ico: "/img/works-icon.png", label: "作品", group: "assets" },
   { id: "inspirations", ico: "💡", label: "灵感库", group: "assets" },
+  { id: "viral", ico: "🔥", label: "爆款", group: "assets" },
   { id: "plugins", ico: "🔌", label: "插件", group: "ext" },
 ];
 
@@ -596,8 +602,8 @@ async function start() {
     });
   }
 
-  const PADDED_VIEWS = new Set(["home", "atlas", "works", "inspirations", "plugins", "settings"]);
-  const ASSET_STICKY_VIEWS = new Set(["atlas", "works", "inspirations"]);
+  const PADDED_VIEWS = new Set(["home", "atlas", "works", "inspirations", "viral", "plugins", "settings"]);
+  const ASSET_STICKY_VIEWS = new Set(["atlas", "works", "inspirations", "viral"]);
   let navSeq = 0;
   let navLoadingTimer = null;
   let stickyResizeObs = null;

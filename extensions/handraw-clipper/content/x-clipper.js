@@ -636,6 +636,65 @@
     });
 
     actionBar.appendChild(btn);
+
+    const viralBtn = document.createElement("button");
+    viralBtn.type = "button";
+    viralBtn.className = "handraw-x-clip-btn";
+    viralBtn.title = "将当前 X 推文或长文（含封面图、摘要与浏览/赞/转/评/书签数据）收藏到手绘风本地「爆款」库";
+    viralBtn.textContent = "🔥 收爆款";
+    viralBtn.addEventListener("click", async (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (viralBtn.disabled) return;
+      viralBtn.disabled = true;
+      viralBtn.textContent = "收藏中…";
+      try {
+        const expandRes = await tryExpandTweetInline(article);
+        const payload = await extractTweetPayload(article, { truncated: expandRes.stillTruncated });
+        const readBtnMetric = (testId) => {
+          const n = article.querySelector(`[data-testid="${testId}"]`);
+          const aria = n?.getAttribute("aria-label") || "";
+          const m = aria.match(/([0-9][0-9.,]*\s*[KMBkmb万亿]?)/);
+          return m?.[1] || n?.innerText?.trim() || "";
+        };
+        const viewsLink = article.querySelector('a[href$="/analytics"]');
+        const viewsText = viewsLink?.getAttribute("aria-label")?.match(/([0-9][0-9.,]*\s*[KMBkmb万亿]?)/)?.[1]
+          || viewsLink?.innerText?.trim() || "";
+        const res = await chrome.runtime.sendMessage({
+          type: "viralClip",
+          payload: {
+            platform: "x_article",
+            contentType: "article",
+            title: payload.title || (payload.rawText || "").split("\n")[0].slice(0, 80) || "X 爆款内容",
+            summary: (payload.rawText || "").slice(0, 260),
+            rawText: payload.rawText || "",
+            sourceUrl: payload.sourceUrl || location.href,
+            authorName: payload.sourceAuthor || "",
+            coverUrl: payload.imageUrl || "",
+            views: viewsText,
+            likes: readBtnMetric("like") || readBtnMetric("unlike"),
+            shares: readBtnMetric("retweet") || readBtnMetric("unretweet"),
+            comments: readBtnMetric("reply"),
+            collects: readBtnMetric("bookmark") || readBtnMetric("removeBookmark"),
+            ingestMode: "clipper",
+          },
+        });
+        if (res?.ok) {
+          viralBtn.classList.add("is-saved");
+          viralBtn.textContent = "✓ 已收爆款";
+          showInlineToast("✓ 已收藏到本机手绘风「爆款」库");
+        } else {
+          viralBtn.disabled = false;
+          viralBtn.textContent = "🔥 收爆款";
+          showInlineToast(`收藏爆款失败：${res?.error || "请先打开并配对本机客户端"}`, true);
+        }
+      } catch (err) {
+        viralBtn.disabled = false;
+        viralBtn.textContent = "🔥 收爆款";
+        showInlineToast(`收藏爆款失败：${err?.message || "扩展通信异常"}`, true);
+      }
+    });
+    actionBar.appendChild(viralBtn);
   }
 
   let pendingFrame = 0;

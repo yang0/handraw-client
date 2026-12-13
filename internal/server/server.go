@@ -43,6 +43,7 @@ import (
 	"github.com/yang0/handraw-client/internal/store"
 	"github.com/yang0/handraw-client/internal/telemetry"
 	"github.com/yang0/handraw-client/internal/updater"
+	"github.com/yang0/handraw-client/internal/viral"
 )
 
 // Host is what the native shell provides (windows, clipboard, browser).
@@ -82,9 +83,10 @@ type Server struct {
 	Telemetry *telemetry.Client
 	Plugins   *plugins.Runtime
 	Skills      *skills.Manager
-	Galleries   *galleries.Registry
-	PromptPacks *promptpacks.Registry
-	DSH         *dshbridge.Manager
+	Galleries    *galleries.Registry
+	PromptPacks  *promptpacks.Registry
+	ViralSources *viral.Registry
+	DSH          *dshbridge.Manager
 	Host      Host
 	Web      fs.FS // embedded UI
 	PackDir  string
@@ -142,9 +144,10 @@ func New(version string) *Server {
 		Version:   version,
 		Token:     hex.EncodeToString(b),
 		Skills:      skills.New(appdir.Skills()),
-		Galleries:   galleries.New(),
-		PromptPacks: promptpacks.New(),
-		DSH:         dshbridge.New(filepath.Join(appdir.Cache(), "dsh-bridge")),
+		Galleries:    galleries.New(),
+		PromptPacks:  promptpacks.New(),
+		ViralSources: viral.NewRegistry(),
+		DSH:          dshbridge.New(filepath.Join(appdir.Cache(), "dsh-bridge")),
 		events:         newHub(),
 		login:          &loginState{},
 		cache:          map[string]cached{},
@@ -518,7 +521,11 @@ func (s *Server) authorized(r *http.Request) bool {
 }
 
 func isClipBridgePath(p string) bool {
-	return p == "/api/inspirations/clip/remix" || p == "/api/inspirations/clip" || p == "/api/inspirations/clip/ping"
+	return p == "/api/inspirations/clip/remix" ||
+		p == "/api/inspirations/clip" ||
+		p == "/api/inspirations/clip/ping" ||
+		p == "/api/viral/clip" ||
+		(strings.HasPrefix(p, "/api/viral/sources/") && strings.HasSuffix(p, "/push"))
 }
 
 func (s *Server) authorizedClip(r *http.Request) bool {

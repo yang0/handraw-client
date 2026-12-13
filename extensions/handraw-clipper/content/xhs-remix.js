@@ -46,24 +46,59 @@ function remember(root) {
   }
   return note;
 }
+function readMetricText(root, selectors) {
+  for (const sel of selectors) {
+    const el = root.querySelector(sel);
+    const txt = el?.innerText?.trim() || "";
+    if (txt && /[0-9]/.test(txt)) return txt;
+  }
+  return "";
+}
 function readLoadedNote(root) {
   const note = remember(root);
   const images = [...new Set([...note.bySrc.values()].sort((a,b)=>a.order-b.order).map(i=>i.data))];
-  return {title:note.title || document.title,
-    text:root.querySelector("#detail-desc,.desc")?.innerText?.slice(0,3000) || "",
-    images,total:Math.max(note.total,images.length),blocked:note.failed.size>0,truncated:!!note.truncated};
+  const authorName = root.querySelector(".author-wrapper .username, .author .name, .user-name, .nickname")?.innerText?.trim() || "";
+  const likes = readMetricText(root, [".like-wrapper .count", ".engage-bar .like-wrapper span.count", "[class*='like'] .count"]);
+  const collects = readMetricText(root, [".collect-wrapper .count", ".engage-bar .collect-wrapper span.count", "[class*='collect'] .count"]);
+  const comments = readMetricText(root, [".chat-wrapper .count", ".engage-bar .chat-wrapper span.count", "[class*='comment'] .count"]);
+  const noteId = root.dataset.noteId || (location.pathname.match(/\/(?:explore|discovery\/item)\/([A-Za-z0-9]+)/)?.[1] || "");
+  return {
+    title: note.title || document.title,
+    text: root.querySelector("#detail-desc,.desc")?.innerText?.slice(0,3000) || "",
+    sourceUrl: location.href,
+    noteId,
+    authorName,
+    likes,
+    collects,
+    comments,
+    images,
+    total: Math.max(note.total, images.length),
+    blocked: note.failed.size > 0,
+    truncated: !!note.truncated,
+  };
 }
 
 const host = document.createElement("div");
 host.style.cssText = "position:fixed;right:24px;bottom:96px;z-index:2147483646";
 const shadow = host.attachShadow({mode:"closed"});
+const bar = document.createElement("div");
+bar.style.cssText = "display:inline-flex;align-items:center;border-radius:24px;overflow:hidden;border:1px solid #ffffff60;box-shadow:0 4px 18px #43200d35;background:#a73521";
 const button = document.createElement("button");
-button.title = "将标题、正文和已加载图片发送到本机。图片不全时请先手动翻看，再点击复刻。";
+button.title = "将标题、正文、社媒数据和已加载图片发送到本机进行灵感复刻。";
 button.type = "button";
-button.style.cssText = "cursor:pointer;background:#a73521;color:#fffaf2;border:1px solid #ffffff60;border-radius:24px;padding:11px 18px;font:600 14px system-ui;box-shadow:0 4px 18px #43200d35";
+button.style.cssText = "cursor:pointer;background:transparent;color:#fffaf2;border:none;padding:11px 16px;font:600 14px system-ui";
 const label = "✦ 灵感复刻";
 button.textContent = label;
-shadow.append(button);
+const divider = document.createElement("span");
+divider.style.cssText = "width:1px;height:20px;background:#ffffff45";
+const saveBtn = document.createElement("button");
+saveBtn.title = "静默将当前笔记图片、标题描述和赞/藏/评社媒数据收藏到本机手绘风「爆款」库，不打断浏览";
+saveBtn.type = "button";
+saveBtn.style.cssText = "cursor:pointer;background:#8c2817;color:#fffaf2;border:none;padding:11px 14px;font:600 13.5px system-ui";
+const saveLabel = "🔥 收藏";
+saveBtn.textContent = saveLabel;
+bar.append(button, divider, saveBtn);
+shadow.append(bar);
 function activeNote() {
   return [...document.querySelectorAll("#noteContainer, .note-container, .note-detail-mask")]
     .find(n=>n.getClientRects().length && n.querySelector("#detail-title,#detail-desc,.swiper-slide img,.note-slider-img"));
@@ -88,6 +123,23 @@ window.addEventListener("pagehide",()=>{current=null;});
 window.addEventListener("pageshow",schedule);
 sync();
 
+async function waitLoadedImages(root) {
+  const pending = [...root.querySelectorAll(".swiper-slide img, .media-container img, img.note-slider-img")]
+    .filter(img=>img.currentSrc && !img.complete);
+  if (pending.length) {
+    const controller = new AbortController();
+    await Promise.race([
+      Promise.all(pending.map(img=>new Promise(done=>{
+        const opts={once:true,signal:controller.signal};
+        img.addEventListener("load",done,opts);
+        img.addEventListener("error",done,opts);
+      }))),
+      new Promise(done=>setTimeout(done,1200)),
+    ]);
+    controller.abort();
+  }
+}
+
 button.onclick = async e => {
   if (!e.isTrusted || button.disabled) return;
   const root = activeNote();
@@ -95,21 +147,7 @@ button.onclick = async e => {
   button.disabled = true;
   button.textContent = "正在打开手绘风…";
   try {
-    // Allow requests already in flight to finish without triggering lazy loads.
-    const pending = [...root.querySelectorAll(".swiper-slide img, .media-container img, img.note-slider-img")]
-      .filter(img=>img.currentSrc && !img.complete);
-    if (pending.length) {
-      const controller = new AbortController();
-      await Promise.race([
-        Promise.all(pending.map(img=>new Promise(done=>{
-          const opts={once:true,signal:controller.signal};
-          img.addEventListener("load",done,opts);
-          img.addEventListener("error",done,opts);
-        }))),
-        new Promise(done=>setTimeout(done,1200)),
-      ]);
-      controller.abort();
-    }
+    await waitLoadedImages(root);
     if (activeNote() !== root) return;
     const note = readLoadedNote(root);
     if (!note) return;
@@ -128,6 +166,43 @@ button.onclick = async e => {
     button.textContent = "请刷新笔记页面后重试";
   } finally {
     setTimeout(()=>{button.textContent=label;button.disabled=false;sync();},1800);
+  }
+};
+
+saveBtn.onclick = async e => {
+  if (!e.isTrusted || saveBtn.disabled) return;
+  const root = activeNote();
+  if (!root) return;
+  saveBtn.disabled = true;
+  saveBtn.textContent = "收藏中…";
+  try {
+    await waitLoadedImages(root);
+    if (activeNote() !== root) return;
+    const note = readLoadedNote(root);
+    if (!note) return;
+    const res = await chrome.runtime.sendMessage({
+      type: "viralClip",
+      payload: {
+        platform: "xiaohongshu",
+        contentType: "note",
+        title: note.title,
+        summary: note.text.slice(0, 240),
+        rawText: note.text,
+        sourceUrl: note.sourceUrl,
+        authorName: note.authorName,
+        likes: note.likes,
+        collects: note.collects,
+        comments: note.comments,
+        imageCount: note.total,
+        images: note.images.slice(0, 24),
+        ingestMode: "clipper",
+      },
+    });
+    saveBtn.textContent = res?.ok ? (res.merged ? "✓ 已更新" : "✓ 已收藏") : (res?.offline ? "客户端未开" : (res?.error || "收藏失败"));
+  } catch {
+    saveBtn.textContent = "收藏失败";
+  } finally {
+    setTimeout(()=>{saveBtn.textContent=saveLabel;saveBtn.disabled=false;}, 2200);
   }
 };
 })();

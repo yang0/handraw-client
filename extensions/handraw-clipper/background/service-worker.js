@@ -689,6 +689,40 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         else sendResponse({ok:true});
         return;
       }
+      if (msg?.type === "viralClip") {
+        if (!sender.tab || sender.frameId !== 0) {
+          sendResponse({ ok: false, error: "仅支持在网页主窗口收藏爆款" });
+          return;
+        }
+        const cfg = await loadConfig();
+        const base = new URL(cfg.clientUrl);
+        if (base.protocol !== "http:" || !["127.0.0.1", "localhost"].includes(base.hostname) || !cfg.clipToken) {
+          sendResponse({ ok: false, error: "请先配对本机手绘风客户端" });
+          return;
+        }
+        const res = await fetch(base.origin + "/api/viral/clip", {
+          method: "POST",
+          redirect: "error",
+          credentials: "omit",
+          signal: AbortSignal.timeout(20000),
+          headers: {
+            "Content-Type": "application/json",
+            "X-Handraw-Clip-Token": cfg.clipToken,
+          },
+          body: JSON.stringify(msg.payload || {}),
+        }).catch(() => null);
+        if (!res) {
+          sendResponse({ ok: false, offline: true, error: "未检测到运行中的手绘风客户端" });
+          return;
+        }
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          sendResponse({ ok: false, error: data?.error || (res.status === 403 ? "配对 Token 无效，请重新配对灵感捕手" : `HTTP ${res.status}`) });
+          return;
+        }
+        sendResponse({ ok: true, merged: Boolean(data.merged), item: data.item || null });
+        return;
+      }
       if (msg?.type === "clip") {
         const res = await deliverClip(msg.payload || {}, msg.showToast ? sender?.tab?.id : null);
         sendResponse(res);
