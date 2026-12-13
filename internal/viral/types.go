@@ -1,6 +1,6 @@
 // Package viral provides the local-first Viral Hits vault data model,
-// cross-platform URL canonicalization, and the extensible Viral Source
-// Protocol v1 runtime (rss, http-json, pack, command, push).
+// cross-platform URL canonicalization, and the multi-platform Benchmark
+// Account Radar (对标号跟踪雷达) runtime.
 package viral
 
 import (
@@ -14,9 +14,7 @@ import (
 )
 
 const (
-	SchemaItem   = "handraw.viral.item.v1"
-	SchemaFeed   = "handraw.viral.feed.v1"
-	SchemaSource = "handraw.viral.source.v1"
+	SchemaItem = "handraw.viral.item.v1"
 )
 
 // Canonical platform identifiers.
@@ -27,6 +25,7 @@ const (
 	PlatformXArticle       = "x_article"
 	PlatformDouyin         = "douyin"
 	PlatformWechatChannels = "wechat_channels"
+	PlatformBilibili       = "bilibili"
 	PlatformYouTube        = "youtube"
 	PlatformRSS            = "rss"
 	PlatformWeb            = "web"
@@ -104,40 +103,6 @@ type Item struct {
 	Extra         map[string]any `json:"extra,omitempty"`
 }
 
-// FeedItem is the normalized item returned by any Viral Source driver.
-type FeedItem struct {
-	ID           string         `json:"id,omitempty"`
-	CanonicalKey string         `json:"canonicalKey,omitempty"`
-	Platform     string         `json:"platform,omitempty"`
-	ContentType  string         `json:"contentType,omitempty"`
-	Title        string         `json:"title"`
-	Summary      string         `json:"summary,omitempty"`
-	SourceURL    string         `json:"sourceUrl,omitempty"`
-	AuthorName   string         `json:"authorName,omitempty"`
-	AuthorHandle string         `json:"authorHandle,omitempty"`
-	CoverURL     string         `json:"coverUrl,omitempty"`
-	ImageURLs    []string       `json:"imageUrls,omitempty"`
-	PublishedAt  string         `json:"publishedAt,omitempty"`
-	CapturedAt   string         `json:"capturedAt,omitempty"`
-	Category     string         `json:"category,omitempty"`
-	Tags         []string       `json:"tags,omitempty"`
-	Metrics      Metrics        `json:"metrics"`
-	Extra        map[string]any `json:"extra,omitempty"`
-}
-
-// FeedResult is the unified response of fetching or searching a viral source.
-// Brief supports rich Markdown synthesis reports (e.g. 30-day deep research tools).
-type FeedResult struct {
-	Schema    string     `json:"schema,omitempty"`
-	SourceID  string     `json:"sourceId,omitempty"`
-	Brief     string     `json:"brief,omitempty"`
-	Items     []FeedItem `json:"items"`
-	Total     int        `json:"total"`
-	FetchedAt string     `json:"fetchedAt,omitempty"`
-	Cached    bool       `json:"cached,omitempty"`
-	Warning   string     `json:"warning,omitempty"`
-}
-
 // NormalizePlatform maps aliases to a canonical platform key.
 func NormalizePlatform(raw string) string {
 	s := strings.ToLower(strings.TrimSpace(raw))
@@ -154,6 +119,8 @@ func NormalizePlatform(raw string) string {
 		return PlatformDouyin
 	case "channels", "finder", "sph", "wechat_channels", "视频号", "微信视频号":
 		return PlatformWechatChannels
+	case "bili", "bilibili", "b站", "哔哩哔哩":
+		return PlatformBilibili
 	case "yt", "youtube", "油管":
 		return PlatformYouTube
 	case "rss", "atom", "feed":
@@ -185,6 +152,8 @@ func InferPlatformFromURL(rawURL string) string {
 		return PlatformDouyin
 	case host == "channels.weixin.qq.com":
 		return PlatformWechatChannels
+	case host == "bilibili.com" || strings.HasSuffix(host, ".bilibili.com") || host == "b23.tv":
+		return PlatformBilibili
 	case host == "youtube.com" || strings.HasSuffix(host, ".youtube.com") || host == "youtu.be":
 		return PlatformYouTube
 	default:
@@ -206,7 +175,7 @@ func InferContentType(platform, current string) string {
 		return ContentGallery
 	case PlatformWechatArticle, PlatformXArticle, PlatformRSS, PlatformWeb:
 		return ContentArticle
-	case PlatformDouyin, PlatformWechatChannels, PlatformYouTube:
+	case PlatformDouyin, PlatformWechatChannels, PlatformBilibili, PlatformYouTube:
 		return ContentVideo
 	default:
 		return ContentNote
@@ -250,6 +219,7 @@ var (
 	xhsNoteIDRe = regexp.MustCompile(`/(?:explore|discovery/item|notes)/([A-Za-z0-9]{16,32})`)
 	xStatusIDRe = regexp.MustCompile(`/(?:status|articles)/(\d{10,25})`)
 	dyVideoIDRe = regexp.MustCompile(`/(?:video|note)/(\d{10,25})`)
+	biliBVIDRe  = regexp.MustCompile(`/video/(BV[0-9A-Za-z]{8,14})`)
 	ytShortIDRe = regexp.MustCompile(`/(?:shorts|embed|live)/([A-Za-z0-9_-]{8,16})`)
 	wxSlugRe    = regexp.MustCompile(`/s/([A-Za-z0-9_-]{12,64})`)
 )
@@ -289,6 +259,10 @@ func CanonicalKeyFor(platform, rawURL, fallbackID string) string {
 				}
 				if mid := strings.TrimSpace(u.Query().Get("modal_id")); mid != "" {
 					return "dy:" + mid
+				}
+			case p == PlatformBilibili || strings.Contains(host, "bilibili.com"):
+				if m := biliBVIDRe.FindStringSubmatch(u.Path); len(m) == 2 {
+					return "bili:" + m[1]
 				}
 			case p == PlatformWechatArticle || p == PlatformWechatGallery || host == "mp.weixin.qq.com":
 				if m := wxSlugRe.FindStringSubmatch(u.Path); len(m) == 2 {

@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "手绘风灵感捕手",
-  "version": "1.0.19",
-  "description": "支持微信公众号文章、知乎、即刻、小红书、X、ChatGPT 及全网网页的无损灵感剪藏与复刻。",
+  "version": "1.1.0",
+  "description": "支持小红书、抖音、B站、微信公众号、知乎、X 及全网网页的无损剪藏、复刻与对标号静默雷达巡检。",
   "icons": {
     "16": "icons/icon-16.png",
     "48": "icons/icon-48.png",
@@ -21,12 +21,18 @@
     "contextMenus",
     "storage",
     "activeTab",
-    "scripting"
+    "scripting",
+    "alarms",
+    "tabs"
   ],
   "host_permissions": [
     "http://127.0.0.1/*",
     "http://localhost/*",
     "https://handraw-style.com/*",
+    "https://*.douyin.com/*",
+    "https://*.douyinpic.com/*",
+    "https://*.xiaohongshu.com/*",
+    "https://*.xhscdn.com/*",
     "https://x.com/*",
     "https://twitter.com/*",
     "https://pbs.twimg.com/*",

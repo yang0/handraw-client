@@ -6817,6 +6817,209 @@ dialog.modal-asset-detail {
   padding: 8px 10px 2px;
   border-top: 1px dashed var(--line);
 }
+/* ── Benchmark Account Radar Waterfall (#513) ── */
+.vr-unread-cnt {
+  background: var(--accent) !important;
+  color: #fff !important;
+}
+.vr-worker-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  white-space: nowrap;
+}
+.vr-worker-pill.is-online {
+  color: #1f6b45;
+  background: rgba(40, 110, 73, 0.1);
+  border-color: rgba(40, 110, 73, 0.25);
+}
+.vr-worker-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ink-soft);
+}
+.vr-worker-pill.is-online .vr-worker-dot {
+  background: #286e49;
+}
+.vr-creator-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 2px 2px 10px;
+  margin-bottom: 10px;
+  scrollbar-width: thin;
+}
+.vr-creator-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12.5px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease, transform 0.14s ease;
+}
+.vr-creator-chip:hover {
+  border-color: var(--accent);
+}
+.vr-creator-chip.is-active {
+  background: var(--ink);
+  color: var(--paper);
+  border-color: var(--ink);
+}
+.vr-creator-chip.is-warn {
+  border-color: rgba(184, 51, 42, 0.45);
+}
+.vr-creator-chip.vr-creator-manage {
+  background: transparent;
+  border-style: dashed;
+  color: var(--ink-muted);
+}
+.vr-creator-ava {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  object-fit: cover;
+  flex-shrink: 0;
+  border: 1px solid var(--line);
+}
+.vr-mini-ava {
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+.vr-creator-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.vr-creator-dot.is-bili { background: #fb7299; }
+.vr-creator-dot.is-yt { background: #cc2929; }
+.vr-creator-dot.is-xhs { background: #ff2442; }
+.vr-creator-dot.is-dy { background: #1e1b18; }
+.vr-creator-name {
+  max-width: 132px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.vr-creator-unread {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+}
+.vr-creator-warn-ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: #b8332a;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+}
+.vr-plat-badge.is-bili {
+  background: rgba(251, 114, 153, 0.92);
+  color: #fff;
+}
+.vr-masonry-grid {
+  width: 100%;
+}
+.vr-wf-card {
+  border-radius: 12px;
+  overflow: hidden;
+  transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
+}
+.vr-wf-card.is-unread {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+}
+.vr-wf-media {
+  position: relative;
+  width: 100%;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+.vr-wf-img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
+}
+.vr-wf-media:hover .pp-card-hover-bar {
+  opacity: 1;
+  transform: translateY(0);
+}
+.vr-wf-badges-tl {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  z-index: 2;
+}
+.vr-new-pill {
+  padding: 2px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  background: var(--accent);
+  color: #fff;
+  box-shadow: 0 2px 6px rgba(184, 51, 42, 0.35);
+}
+.vr-outlier-pill {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 2;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  background: linear-gradient(135deg, #c93b2b, #e0612a);
+  color: #fff;
+  box-shadow: 0 2px 8px rgba(184, 51, 42, 0.32);
+}
+.vr-waterfall-sentinel {
+  text-align: center;
+  padding: 20px 12px 32px;
+  font-size: 12.5px;
+}
+.vr-info-banner {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--ink-muted);
+}
+@media (prefers-reduced-motion: reduce) {
+  .vr-creator-chip,
+  .vr-wf-card {
+    transition: none;
+  }
+}
 .vr-brief-pre {
   margin: 0;
   font-family: inherit;

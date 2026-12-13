@@ -1,0 +1,1273 @@
+package viral
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"math"
+	"math/rand"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/yang0/handraw-client/internal/store"
+)
+
+const (
+	docKindRadarAccount = "viral_radar_account"
+	docKindRadarPost    = "viral_radar_post"
+	kvKeyRadarSettings  = "viral_radar_settings"
+)
+
+// RadarListQuery filters paginated waterfall queries for radar posts.
+type RadarListQuery struct {
+	Platform     string
+	AccountID    string
+	Group        string
+	Query        string
+	TimeRange    string // "" | "24h" | "7d" | "30d"
+	OnlyUnread   bool
+	OnlyOutliers bool
+	Offset       int
+	Limit        int
+}
+
+// RadarListResult returns one page of waterfall posts plus facet counts.
+type RadarListResult struct {
+	Posts          []RadarPost    `json:"posts"`
+	Total          int            `json:"total"`
+	Offset         int            `json:"offset"`
+	Limit          int            `json:"limit"`
+	HasMore        bool           `json:"hasMore"`
+	PlatformCounts map[string]int `json:"platformCounts"`
+	GroupCounts    map[string]int `json:"groupCounts"`
+	UnreadTotal    int            `json:"unreadTotal"`
+	OutlierTotal   int            `json:"outlierTotal"`
+}
+
+// RadarService manages benchmark creator tracking, silent scheduling,
+// extension worker leasing, outlier baseline math, and history/cache retention.
+type RadarService struct {
+	db            *store.DB
+	httpClient    *http.Client
+	directHTTP    *http.Client
+	coverCacheDir func() string
+	onChange      func(event string, payload any)
+
+	mu                sync.Mutex
+	leases            map[string]time.Time // accountID -> lease expiry for Chrome extension worker
+	priorityQueue     []string             // accountIDs explicitly requested for immediate extension sync
+	directBusy        map[string]bool      // accountID currently syncing directly in Go
+	workerLastSeen    time.Time
+	workerVersion     string
+	lastPruneAt       time.Time
+}
+
+// NewRadarService constructs a Benchmark Account Radar service backed by store.DB.
+func NewRadarService(
+	db *store.DB,
+	httpClient, directHTTP *http.Client,
+	coverCacheDir func() string,
+	onChange func(event string, payload any),
+) *RadarService {
+	return &RadarService{
+		db:            db,
+		httpClient:    httpClient,
+		directHTTP:    directHTTP,
+		coverCacheDir: coverCacheDir,
+		onChange:      onChange,
+		leases:        map[string]time.Time{},
+		directBusy:    map[string]bool{},
+	}
+}
+
+func (s *RadarService) emit(event string, payload any) {
+	if s.onChange != nil {
+		s.onChange(event, payload)
+	}
+}
+
+// Start runs the lightweight silent polling loop until ctx is canceled.
+func (s *RadarService) Start(ctx context.Context) {
+	go func() {
+		// Initial delayed tick so startup stays instantaneous.
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(15 * time.Second):
+		}
+		s.schedulerTick(ctx)
+
+		ticker := time.NewTicker(60 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				s.schedulerTick(ctx)
+			}
+		}
+	}()
+}
+
+func (s *RadarService) schedulerTick(ctx context.Context) {
+	cfg := s.GetSettings()
+	now := time.Now().UTC()
+
+	// Periodically run rolling history + cover cache LRU cleanup (every 30 minutes).
+	s.mu.Lock()
+	needPrune := s.lastPruneAt.IsZero() || now.Sub(s.lastPruneAt) >= 30*time.Minute
+	if needPrune {
+		s.lastPruneAt = now
+	}
+	s.mu.Unlock()
+	if needPrune {
+		_, _ = s.PruneHistory()
+	}
+
+	if !cfg.AutoEnabled || cfg.IntervalMinutes <= 0 {
+		return
+	}
+
+	// Pick at most ONE due direct-engine account per minute tick to stay polite & silent.
+	accounts := s.ListAccounts()
+	for _, acc := range accounts {
+		if !acc.Enabled || acc.Engine != RadarEngineDirect {
+			continue
+		}
+		if !isAccountDue(&acc, cfg, now) {
+			continue
+		}
+		go func(id string) {
+			runCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
+			defer cancel()
+			_, _ = s.SyncAccountDirect(runCtx, id)
+		}(acc.ID)
+		break
+	}
+}
+
+func isAccountDue(acc *RadarAccount, cfg RadarSettings, now time.Time) bool {
+	if !acc.Enabled {
+		return false
+	}
+	// Never auto-hammer accounts that explicitly need user login/captcha intervention.
+	if acc.Status == RadarStatusNeedsLogin {
+		return false
+	}
+	ivMin := acc.IntervalMinutes
+	if ivMin <= 0 {
+		ivMin = cfg.IntervalMinutes
+	}
+	if ivMin <= 0 {
+		return false
+	}
+	if acc.NextCheckAt != "" {
+		if t, err := time.Parse(time.RFC3339, acc.NextCheckAt); err == nil {
+			return !now.Before(t)
+		}
+	}
+	if acc.LastCheckedAt == "" {
+		return true
+	}
+	last, err := time.Parse(time.RFC3339, acc.LastCheckedAt)
+	if err != nil {
+		return true
+	}
+	return now.Sub(last) >= time.Duration(ivMin)*time.Minute
+}
+
+func computeNextCheck(acc *RadarAccount, cfg RadarSettings, now time.Time) string {
+	ivMin := acc.IntervalMinutes
+	if ivMin <= 0 {
+		ivMin = cfg.IntervalMinutes
+	}
+	if ivMin <= 0 {
+		return ""
+	}
+	// Add +-15% jitter so checks never land on robotic round-clock boundaries.
+	baseSec := float64(ivMin * 60)
+	jitter := 0.85 + rand.Float64()*0.30
+	return now.Add(time.Duration(baseSec*jitter) * time.Second).UTC().Format(time.RFC3339)
+}
+
+// GetSettings loads RadarSettings from SQLite kv with safe defaults.
+func (s *RadarService) GetSettings() RadarSettings {
+	cfg := DefaultRadarSettings()
+	if s.db == nil {
+		return cfg
+	}
+	var saved RadarSettings
+	if err := s.db.GetKV(kvKeyRadarSettings, &saved); err == nil {
+		// Detect whether AutoEnabled was explicitly persisted by checking non-zero fields.
+		if saved.RetentionDays > 0 || saved.MaxPostsPerAccount > 0 || saved.CoverCacheMaxMB > 0 || saved.IntervalMinutes > 0 {
+			cfg = saved
+		}
+	}
+	return cfg.Normalize()
+}
+
+// SaveSettings persists updated RadarSettings and returns the normalized copy.
+func (s *RadarService) SaveSettings(next RadarSettings) (RadarSettings, error) {
+	cfg := next.Normalize()
+	if s.db != nil {
+		if err := s.db.SetKV(kvKeyRadarSettings, cfg); err != nil {
+			return cfg, err
+		}
+	}
+	s.emit("viral_radar", map[string]any{"action": "settings"})
+	return cfg, nil
+}
+
+// ListAccounts returns all tracked benchmark creators sorted by newest created first,
+// enriched with live post counts and unread counts.
+func (s *RadarService) ListAccounts() []RadarAccount {
+	if s.db == nil {
+		return nil
+	}
+	docs, err := s.db.ListDocs(docKindRadarAccount, false)
+	if err != nil {
+		return nil
+	}
+	posts := s.loadAllPosts()
+	postCounts := map[string]int{}
+	unreadCounts := map[string]int{}
+	for _, p := range posts {
+		postCounts[p.AccountID]++
+		if !p.IsRead {
+			unreadCounts[p.AccountID]++
+		}
+	}
+
+	out := make([]RadarAccount, 0, len(docs))
+	for _, d := range docs {
+		var a RadarAccount
+		if json.Unmarshal(d.Data, &a) != nil || a.ID == "" {
+			continue
+		}
+		a.PostCount = postCounts[a.ID]
+		a.UnreadCount = unreadCounts[a.ID]
+		out = append(out, a)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Platform != out[j].Platform {
+			return out[i].Platform < out[j].Platform
+		}
+		return out[i].CreatedAt > out[j].CreatedAt
+	})
+	return out
+}
+
+// GetAccount loads one RadarAccount by ID.
+func (s *RadarService) GetAccount(id string) (*RadarAccount, error) {
+	if s.db == nil {
+		return nil, fmt.Errorf("数据库未初始化")
+	}
+	doc, err := s.db.GetDoc(docKindRadarAccount, id)
+	if err != nil {
+		return nil, fmt.Errorf("未找到对标号")
+	}
+	var a RadarAccount
+	if err := json.Unmarshal(doc.Data, &a); err != nil {
+		return nil, err
+	}
+	return &a, nil
+}
+
+func (s *RadarService) saveAccount(a *RadarAccount) error {
+	raw, err := json.Marshal(a)
+	if err != nil {
+		return err
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	if a.CreatedAt == "" {
+		a.CreatedAt = now
+	}
+	a.UpdatedAt = now
+	return s.db.PutDoc(&store.Doc{
+		Kind:      docKindRadarAccount,
+		ID:        a.ID,
+		Name:      a.Name,
+		Data:      raw,
+		CreatedAt: a.CreatedAt,
+		UpdatedAt: a.UpdatedAt,
+	})
+}
+
+// AddAccountsFromText parses one or multiple profile URLs (newline/space/share-blob),
+// resolves short links, deduplicates existing tracked creators, and immediately triggers
+// initial sync (direct in Go, or queued for Chrome extension worker).
+func (s *RadarService) AddAccountsFromText(ctx context.Context, rawText, group string) ([]RadarAccount, []string, error) {
+	urls := ExtractProfileURLs(rawText)
+	if len(urls) == 0 {
+		// Also tolerate bare domain input without scheme on a single line.
+		trimmed := strings.TrimSpace(rawText)
+		if trimmed != "" && !strings.ContainsAny(trimmed, " \t\n\r") {
+			urls = []string{trimmed}
+		}
+	}
+	if len(urls) == 0 {
+		return nil, nil, fmt.Errorf("请粘贴至少一个抖音、小红书、B站或 YouTube 博主主页链接")
+	}
+
+	group = strings.TrimSpace(group)
+	existing := s.ListAccounts()
+	byKey := map[string]RadarAccount{}
+	for _, e := range existing {
+		if e.PlatformUserID != "" {
+			byKey[e.Platform+":"+strings.ToLower(e.PlatformUserID)] = e
+		}
+		byKey[e.Platform+":"+strings.ToLower(e.ProfileURL)] = e
+	}
+
+	var added []RadarAccount
+	var warnings []string
+	now := time.Now().UTC().Format(time.RFC3339)
+
+	for _, rawU := range urls {
+		parsed, err := ParseProfileURL(rawU)
+		if err != nil {
+			warnings = append(warnings, fmt.Sprintf("%s：%v", trimRuneLen(rawU, 42), err))
+			continue
+		}
+		if parsed.NeedsResolve {
+			hc := s.directHTTP
+			if parsed.Platform == PlatformYouTube {
+				hc = s.httpClient
+			}
+			resolved, rErr := ResolveShortProfileURL(ctx, hc, parsed)
+			if rErr != nil {
+				warnings = append(warnings, fmt.Sprintf("%s：%v", trimRuneLen(rawU, 42), rErr))
+				continue
+			}
+			parsed = resolved
+		}
+
+		// Deduplicate against already tracked creators.
+		dupKey1 := ""
+		if parsed.PlatformUserID != "" {
+			dupKey1 = parsed.Platform + ":" + strings.ToLower(parsed.PlatformUserID)
+		}
+		dupKey2 := parsed.Platform + ":" + strings.ToLower(parsed.ProfileURL)
+		if prev, ok := byKey[dupKey1]; dupKey1 != "" && ok {
+			warnings = append(warnings, fmt.Sprintf("已在雷达中：%s", firstNonEmptyStr(prev.Name, prev.ProfileURL)))
+			continue
+		}
+		if prev, ok := byKey[dupKey2]; ok {
+			warnings = append(warnings, fmt.Sprintf("已在雷达中：%s", firstNonEmptyStr(prev.Name, prev.ProfileURL)))
+			continue
+		}
+
+		acc := RadarAccount{
+			ID:             "ra_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12],
+			Platform:       parsed.Platform,
+			Engine:         parsed.Engine,
+			ProfileURL:     parsed.ProfileURL,
+			PlatformUserID: parsed.PlatformUserID,
+			Name:           firstNonEmptyStr(parsed.HintName, parsed.ProfileURL),
+			Group:          group,
+			Enabled:        true,
+			Status:         RadarStatusQueued,
+			NextCheckAt:    now,
+			CreatedAt:      now,
+			UpdatedAt:      now,
+		}
+		if err := s.saveAccount(&acc); err != nil {
+			warnings = append(warnings, fmt.Sprintf("%s：保存失败 %v", parsed.ProfileURL, err))
+			continue
+		}
+		if dupKey1 != "" {
+			byKey[dupKey1] = acc
+		}
+		byKey[dupKey2] = acc
+		added = append(added, acc)
+
+		// Kick off immediate sync asynchronously.
+		if acc.Engine == RadarEngineDirect {
+			go func(id string) {
+				runCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				defer cancel()
+				_, _ = s.SyncAccountDirect(runCtx, id)
+			}(acc.ID)
+		} else {
+			s.QueueExtensionSync(acc.ID)
+		}
+	}
+
+	if len(added) > 0 {
+		s.emit("viral_radar", map[string]any{"action": "accounts_added", "count": len(added)})
+	}
+	return added, warnings, nil
+}
+
+// PatchAccount updates mutable fields (name, group, enabled, intervalMinutes).
+func (s *RadarService) PatchAccount(id string, name, group *string, enabled *bool, intervalMinutes *int) (*RadarAccount, error) {
+	acc, err := s.GetAccount(id)
+	if err != nil {
+		return nil, err
+	}
+	groupChanged := false
+	if name != nil && strings.TrimSpace(*name) != "" {
+		acc.Name = strings.TrimSpace(*name)
+	}
+	if group != nil {
+		g := strings.TrimSpace(*group)
+		if g != acc.Group {
+			acc.Group = g
+			groupChanged = true
+		}
+	}
+	if enabled != nil {
+		acc.Enabled = *enabled
+	}
+	if intervalMinutes != nil {
+		iv := *intervalMinutes
+		if iv < 0 {
+			iv = 0
+		}
+		acc.IntervalMinutes = iv
+	}
+	if err := s.saveAccount(acc); err != nil {
+		return nil, err
+	}
+	if groupChanged {
+		for _, p := range s.loadAllPosts() {
+			if p.AccountID == acc.ID {
+				p.Group = acc.Group
+				_ = s.savePost(&p)
+			}
+		}
+	}
+	s.emit("viral_radar", map[string]any{"action": "account_updated", "accountId": acc.ID})
+	return acc, nil
+}
+
+// DeleteAccount removes a tracked creator and optionally all its cached radar posts
+// (already collected Viral Vault items remain untouched).
+func (s *RadarService) DeleteAccount(id string) error {
+	if s.db == nil {
+		return nil
+	}
+	for _, p := range s.loadAllPosts() {
+		if p.AccountID == id {
+			_ = s.db.DeleteDocHard(docKindRadarPost, p.ID)
+		}
+	}
+	if err := s.db.DeleteDocHard(docKindRadarAccount, id); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	delete(s.leases, id)
+	s.mu.Unlock()
+	s.emit("viral_radar", map[string]any{"action": "account_deleted", "accountId": id})
+	return nil
+}
+
+// QueueExtensionSync schedules an extension-engine account for immediate pickup by Chrome.
+func (s *RadarService) QueueExtensionSync(accountID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.leases, accountID)
+	for _, existing := range s.priorityQueue {
+		if existing == accountID {
+			return
+		}
+	}
+	s.priorityQueue = append(s.priorityQueue, accountID)
+}
+
+// TriggerSync triggers an immediate check for one account, one platform, or all enabled accounts.
+func (s *RadarService) TriggerSync(ctx context.Context, accountID, platform string) (directStarted int, extQueued int) {
+	accounts := s.ListAccounts()
+	pNorm := ""
+	if strings.TrimSpace(platform) != "" && platform != "all" {
+		pNorm = NormalizePlatform(platform)
+	}
+	for _, acc := range accounts {
+		if accountID != "" && acc.ID != accountID {
+			continue
+		}
+		if accountID == "" && !acc.Enabled {
+			continue
+		}
+		if pNorm != "" && acc.Platform != pNorm {
+			continue
+		}
+		if acc.Engine == RadarEngineDirect {
+			directStarted++
+			go func(id string) {
+				runCtx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+				defer cancel()
+				_, _ = s.SyncAccountDirect(runCtx, id)
+			}(acc.ID)
+		} else {
+			extQueued++
+			acc.Status = RadarStatusQueued
+			acc.LastError = ""
+			_ = s.saveAccount(&acc)
+			s.QueueExtensionSync(acc.ID)
+		}
+	}
+	s.emit("viral_radar", map[string]any{"action": "sync_triggered", "directStarted": directStarted, "extQueued": extQueued})
+	return directStarted, extQueued
+}
+
+// SyncAccountDirect executes a direct Go fetch (YouTube or Bilibili) and ingests new posts.
+func (s *RadarService) SyncAccountDirect(ctx context.Context, accountID string) (int, error) {
+	s.mu.Lock()
+	if s.directBusy[accountID] {
+		s.mu.Unlock()
+		return 0, nil
+	}
+	s.directBusy[accountID] = true
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.directBusy, accountID)
+		s.mu.Unlock()
+	}()
+
+	acc, err := s.GetAccount(accountID)
+	if err != nil {
+		return 0, err
+	}
+	acc.Status = RadarStatusSyncing
+	acc.LastError = ""
+	_ = s.saveAccount(acc)
+	s.emit("viral_radar", map[string]any{"action": "syncing", "accountId": acc.ID})
+
+	var res DirectFetchResult
+	switch acc.Platform {
+	case PlatformYouTube:
+		res, err = FetchYouTubeDirect(ctx, s.httpClient, acc)
+	case PlatformBilibili:
+		res, err = FetchBilibiliDirect(ctx, s.directHTTP, acc)
+	default:
+		err = fmt.Errorf("平台 %s 需通过 Chrome 灵感捕手扩展巡检", acc.Platform)
+	}
+
+	report := RadarWorkerReport{
+		AccountID: acc.ID,
+		Profile:   &res.Profile,
+		Posts:     res.Posts,
+	}
+	if err != nil {
+		report.Status = RadarStatusError
+		report.Error = err.Error()
+	} else {
+		report.Status = RadarStatusOK
+	}
+	added, rErr := s.IngestWorkerReport(report)
+	if err != nil {
+		return 0, err
+	}
+	return added, rErr
+}
+
+// NextWorkerTask leases at most ONE due extension-engine account (Douyin / Xiaohongshu)
+// to the connected Chrome extension silent worker. Also records worker heartbeat.
+func (s *RadarService) NextWorkerTask(workerVersion string) *RadarWorkerTask {
+	now := time.Now().UTC()
+	cfg := s.GetSettings()
+
+	s.mu.Lock()
+	s.workerLastSeen = now
+	if strings.TrimSpace(workerVersion) != "" {
+		s.workerVersion = strings.TrimSpace(workerVersion)
+	}
+	// Clean expired leases.
+	for id, exp := range s.leases {
+		if now.After(exp) {
+			delete(s.leases, id)
+		}
+	}
+	// Only allow 1 active extension lease at a time (human-like serial politeness).
+	if len(s.leases) > 0 {
+		s.mu.Unlock()
+		return nil
+	}
+	prioCopy := append([]string(nil), s.priorityQueue...)
+	s.mu.Unlock()
+
+	accounts := s.ListAccounts()
+	byID := map[string]RadarAccount{}
+	for _, a := range accounts {
+		byID[a.ID] = a
+	}
+
+	var chosen *RadarAccount
+	// 1. Honor explicit priority queue first ("立即巡检" / newly added account).
+	for _, pid := range prioCopy {
+		if a, ok := byID[pid]; ok && a.Engine == RadarEngineExtension {
+			copyA := a
+			chosen = &copyA
+			break
+		}
+	}
+	// 2. Otherwise pick oldest due enabled extension account when auto polling is on.
+	if chosen == nil && cfg.AutoEnabled && cfg.IntervalMinutes > 0 {
+		var due []RadarAccount
+		for _, a := range accounts {
+			if a.Engine == RadarEngineExtension && isAccountDue(&a, cfg, now) {
+				due = append(due, a)
+			}
+		}
+		sort.Slice(due, func(i, j int) bool {
+			return due[i].LastCheckedAt < due[j].LastCheckedAt
+		})
+		if len(due) > 0 {
+			chosen = &due[0]
+		}
+	}
+	if chosen == nil {
+		return nil
+	}
+
+	s.mu.Lock()
+	s.leases[chosen.ID] = now.Add(3 * time.Minute)
+	// Remove from priorityQueue if present.
+	nextPrio := s.priorityQueue[:0]
+	for _, pid := range s.priorityQueue {
+		if pid != chosen.ID {
+			nextPrio = append(nextPrio, pid)
+		}
+	}
+	s.priorityQueue = nextPrio
+	s.mu.Unlock()
+
+	chosen.Status = RadarStatusSyncing
+	chosen.LastError = ""
+	_ = s.saveAccount(chosen)
+	s.emit("viral_radar", map[string]any{"action": "syncing", "accountId": chosen.ID})
+
+	return &RadarWorkerTask{
+		AccountID:      chosen.ID,
+		Platform:       chosen.Platform,
+		ProfileURL:     chosen.ProfileURL,
+		PlatformUserID: chosen.PlatformUserID,
+		Name:           chosen.Name,
+		MaxItems:       16,
+	}
+}
+
+// IngestWorkerReport merges profile metadata and newly discovered posts from either
+// direct fetchers or the Chrome extension worker, computes outlier ratios, and prunes history.
+func (s *RadarService) IngestWorkerReport(rep RadarWorkerReport) (int, error) {
+	now := time.Now().UTC()
+	nowStr := now.Format(time.RFC3339)
+
+	s.mu.Lock()
+	delete(s.leases, rep.AccountID)
+	if rep.WorkerVersion != "" {
+		s.workerLastSeen = now
+		s.workerVersion = strings.TrimSpace(rep.WorkerVersion)
+	}
+	s.mu.Unlock()
+
+	acc, err := s.GetAccount(rep.AccountID)
+	if err != nil {
+		return 0, err
+	}
+	cfg := s.GetSettings()
+
+	if rep.Profile != nil {
+		if strings.TrimSpace(rep.Profile.Name) != "" {
+			acc.Name = strings.TrimSpace(rep.Profile.Name)
+		}
+		if strings.TrimSpace(rep.Profile.Handle) != "" {
+			acc.Handle = strings.TrimSpace(rep.Profile.Handle)
+		}
+		if strings.TrimSpace(rep.Profile.AvatarURL) != "" {
+			acc.AvatarURL = normalizeHTTPURL(rep.Profile.AvatarURL)
+		}
+		if strings.TrimSpace(rep.Profile.Bio) != "" {
+			acc.Bio = trimRuneLen(strings.TrimSpace(rep.Profile.Bio), 180)
+		}
+		if rep.Profile.Followers > 0 {
+			acc.Followers = rep.Profile.Followers
+		}
+		if strings.TrimSpace(rep.Profile.PlatformUserID) != "" && acc.PlatformUserID == "" {
+			acc.PlatformUserID = strings.TrimSpace(rep.Profile.PlatformUserID)
+		}
+	}
+
+	status := strings.ToLower(strings.TrimSpace(rep.Status))
+	if status == "" {
+		status = RadarStatusOK
+	}
+	acc.LastCheckedAt = nowStr
+	acc.NextCheckAt = computeNextCheck(acc, cfg, now)
+
+	if status == RadarStatusNeedsLogin || status == RadarStatusError {
+		acc.Status = status
+		acc.LastError = trimRuneLen(strings.TrimSpace(rep.Error), 240)
+		_ = s.saveAccount(acc)
+		s.emit("viral_radar", map[string]any{"action": "sync_error", "accountId": acc.ID, "status": status})
+		return 0, nil
+	}
+
+	// Upsert discovered posts while preserving existing IsRead & SavedViralID state.
+	existingByID := map[string]RadarPost{}
+	for _, p := range s.loadAllPosts() {
+		if p.AccountID == acc.ID {
+			existingByID[p.ID] = p
+		}
+	}
+
+	added := 0
+	for _, wp := range rep.Posts {
+		title := strings.TrimSpace(wp.Title)
+		srcURL := CanonicalizeURL(wp.SourceURL)
+		if title == "" && srcURL == "" {
+			continue
+		}
+		ck := CanonicalKeyFor(acc.Platform, srcURL, wp.ItemID)
+		if ck == "" {
+			continue
+		}
+		postID := "rp_" + strings.ReplaceAll(ck, ":", "_")
+		prev, existed := existingByID[postID]
+
+		pubAt := strings.TrimSpace(wp.PublishedAt)
+		if pubAt == "" {
+			if existed && prev.PublishedAt != "" {
+				pubAt = prev.PublishedAt
+			} else {
+				pubAt = nowStr
+			}
+		}
+		post := RadarPost{
+			ID:           postID,
+			CanonicalKey: ck,
+			AccountID:    acc.ID,
+			Platform:     acc.Platform,
+			AuthorName:   acc.Name,
+			AuthorAvatar: acc.AvatarURL,
+			Group:        acc.Group,
+			ContentType:  InferContentType(acc.Platform, wp.ContentType),
+			Title:        firstNonEmptyStr(title, prev.Title, "未命名作品"),
+			Summary:      firstNonEmptyStr(strings.TrimSpace(wp.Summary), prev.Summary),
+			SourceURL:    firstNonEmptyStr(srcURL, prev.SourceURL),
+			CoverURL:     firstNonEmptyStr(normalizeHTTPURL(wp.CoverURL), prev.CoverURL),
+			CoverWidth:   wp.CoverWidth,
+			CoverHeight:  wp.CoverHeight,
+			PublishedAt:  pubAt,
+			FetchedAt:    nowStr,
+			Metrics:      mergeRadarMetrics(prev.Metrics, wp.Metrics),
+			IsRead:       prev.IsRead,
+			SavedViralID: prev.SavedViralID,
+		}
+		if post.CoverWidth <= 0 && prev.CoverWidth > 0 {
+			post.CoverWidth = prev.CoverWidth
+			post.CoverHeight = prev.CoverHeight
+		}
+		existingByID[postID] = post
+		if !existed {
+			added++
+		}
+	}
+
+	// Recompute creator median baseline & outlier ratios across all retained posts of this creator.
+	accPosts := make([]RadarPost, 0, len(existingByID))
+	for _, p := range existingByID {
+		accPosts = append(accPosts, p)
+	}
+	baseline := ComputeOutlierRatios(accPosts)
+	acc.BaselineEngagement = baseline
+	acc.Status = RadarStatusOK
+	acc.LastError = ""
+	for i := range accPosts {
+		accPosts[i].AuthorName = acc.Name
+		accPosts[i].AuthorAvatar = acc.AvatarURL
+		accPosts[i].Group = acc.Group
+		_ = s.savePost(&accPosts[i])
+	}
+	_ = s.saveAccount(acc)
+
+	// Automatically enforce rolling retention window & per-account cap.
+	_, _ = s.PruneHistory()
+
+	s.emit("viral_radar", map[string]any{
+		"action":    "synced",
+		"accountId": acc.ID,
+		"added":     added,
+		"total":     len(accPosts),
+	})
+	return added, nil
+}
+
+func mergeRadarMetrics(prev, next Metrics) Metrics {
+	out := prev
+	if next.Views > 0 {
+		out.Views = next.Views
+	}
+	if next.Likes > 0 {
+		out.Likes = next.Likes
+	}
+	if next.Collects > 0 {
+		out.Collects = next.Collects
+	}
+	if next.Comments > 0 {
+		out.Comments = next.Comments
+	}
+	if next.Shares > 0 {
+		out.Shares = next.Shares
+	}
+	if next.DurationSec > 0 {
+		out.DurationSec = next.DurationSec
+	}
+	if next.ImageCount > 0 {
+		out.ImageCount = next.ImageCount
+	}
+	if next.MetricSource != "" {
+		out.MetricSource = next.MetricSource
+	}
+	return out
+}
+
+// ComputeOutlierRatios calculates a creator's median engagement baseline across their
+// recent posts (up to 20) and annotates each post with EngagementScore and OutlierRatio.
+// Returns the creator's median baseline score.
+func ComputeOutlierRatios(posts []RadarPost) int64 {
+	if len(posts) == 0 {
+		return 0
+	}
+	// Prefer weighted interaction score (likes + collects*2 + comments*3 + shares*2);
+	// fall back to views when a platform primarily exposes views (e.g. YouTube Atom RSS).
+	useViews := true
+	for _, p := range posts {
+		if p.Metrics.Likes > 0 || p.Metrics.Collects > 0 || p.Metrics.Comments > 0 {
+			useViews = false
+			break
+		}
+	}
+	scores := make([]int64, 0, len(posts))
+	for i := range posts {
+		m := posts[i].Metrics
+		var sc int64
+		if useViews {
+			sc = m.Views
+		} else {
+			sc = m.Likes + m.Collects*2 + m.Comments*3 + m.Shares*2
+			if sc == 0 && m.Views > 0 {
+				sc = m.Views / 30
+			}
+		}
+		posts[i].EngagementScore = sc
+		if sc > 0 {
+			scores = append(scores, sc)
+		}
+	}
+	if len(scores) < 3 {
+		for i := range posts {
+			posts[i].OutlierRatio = 0
+		}
+		return 0
+	}
+	sort.Slice(scores, func(i, j int) bool { return scores[i] < scores[j] })
+	mid := len(scores) / 2
+	var median int64
+	if len(scores)%2 == 1 {
+		median = scores[mid]
+	} else {
+		median = (scores[mid-1] + scores[mid]) / 2
+	}
+	if median <= 0 {
+		return 0
+	}
+	for i := range posts {
+		if posts[i].EngagementScore > 0 {
+			r := float64(posts[i].EngagementScore) / float64(median)
+			posts[i].OutlierRatio = math.Round(r*10) / 10
+		} else {
+			posts[i].OutlierRatio = 0
+		}
+	}
+	return median
+}
+
+func (s *RadarService) loadAllPosts() []RadarPost {
+	if s.db == nil {
+		return nil
+	}
+	docs, err := s.db.ListDocs(docKindRadarPost, false)
+	if err != nil {
+		return nil
+	}
+	out := make([]RadarPost, 0, len(docs))
+	for _, d := range docs {
+		var p RadarPost
+		if json.Unmarshal(d.Data, &p) == nil && p.ID != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func (s *RadarService) savePost(p *RadarPost) error {
+	raw, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	ts := firstNonEmptyStr(p.PublishedAt, p.FetchedAt, time.Now().UTC().Format(time.RFC3339))
+	return s.db.PutDoc(&store.Doc{
+		Kind:      docKindRadarPost,
+		ID:        p.ID,
+		Name:      p.Title,
+		Data:      raw,
+		CreatedAt: ts,
+		UpdatedAt: p.FetchedAt,
+	})
+}
+
+// GetPost loads one RadarPost by ID.
+func (s *RadarService) GetPost(id string) (*RadarPost, error) {
+	if s.db == nil {
+		return nil, fmt.Errorf("数据库未初始化")
+	}
+	doc, err := s.db.GetDoc(docKindRadarPost, id)
+	if err != nil {
+		return nil, fmt.Errorf("未找到该动态")
+	}
+	var p RadarPost
+	if err := json.Unmarshal(doc.Data, &p); err != nil {
+		return nil, err
+	}
+	return &p, nil
+}
+
+// MarkRead marks a single radar post, a single account's posts, a platform's posts, or all posts as read.
+func (s *RadarService) MarkRead(postID, accountID, platform string) int {
+	posts := s.loadAllPosts()
+	pNorm := ""
+	if strings.TrimSpace(platform) != "" && platform != "all" {
+		pNorm = NormalizePlatform(platform)
+	}
+	changed := 0
+	for i := range posts {
+		p := &posts[i]
+		if p.IsRead {
+			continue
+		}
+		if postID != "" && p.ID != postID {
+			continue
+		}
+		if accountID != "" && p.AccountID != accountID {
+			continue
+		}
+		if pNorm != "" && p.Platform != pNorm {
+			continue
+		}
+		p.IsRead = true
+		if s.savePost(p) == nil {
+			changed++
+		}
+	}
+	if changed > 0 {
+		s.emit("viral_radar", map[string]any{"action": "read", "count": changed})
+	}
+	return changed
+}
+
+// MarkSavedViral links a radar post to a newly collected Viral Vault item ID.
+func (s *RadarService) MarkSavedViral(postID, viralID string) {
+	p, err := s.GetPost(postID)
+	if err != nil {
+		return
+	}
+	p.SavedViralID = viralID
+	p.IsRead = true
+	_ = s.savePost(p)
+}
+
+// ListPosts filters and paginates radar posts for the infinite-scroll masonry waterfall.
+func (s *RadarService) ListPosts(q RadarListQuery) RadarListResult {
+	all := s.loadAllPosts()
+	sort.Slice(all, func(i, j int) bool {
+		ti := firstNonEmptyStr(all[i].PublishedAt, all[i].FetchedAt)
+		tj := firstNonEmptyStr(all[j].PublishedAt, all[j].FetchedAt)
+		if ti != tj {
+			return ti > tj
+		}
+		return all[i].ID > all[j].ID
+	})
+
+	platCounts := map[string]int{}
+	groupCounts := map[string]int{}
+	unreadTotal := 0
+	outlierTotal := 0
+	for _, p := range all {
+		platCounts[p.Platform]++
+		if p.Group != "" {
+			groupCounts[p.Group]++
+		}
+		if !p.IsRead {
+			unreadTotal++
+		}
+		if p.OutlierRatio >= 2.0 {
+			outlierTotal++
+		}
+	}
+
+	var cutoff time.Time
+	now := time.Now().UTC()
+	switch strings.ToLower(strings.TrimSpace(q.TimeRange)) {
+	case "24h":
+		cutoff = now.Add(-24 * time.Hour)
+	case "7d":
+		cutoff = now.Add(-7 * 24 * time.Hour)
+	case "30d":
+		cutoff = now.Add(-30 * 24 * time.Hour)
+	}
+	pFilter := ""
+	if strings.TrimSpace(q.Platform) != "" && q.Platform != "all" {
+		pFilter = NormalizePlatform(q.Platform)
+	}
+	kw := strings.ToLower(strings.TrimSpace(q.Query))
+
+	filtered := make([]RadarPost, 0, len(all))
+	for _, p := range all {
+		if pFilter != "" && p.Platform != pFilter {
+			continue
+		}
+		if q.AccountID != "" && p.AccountID != q.AccountID {
+			continue
+		}
+		if q.Group != "" && p.Group != q.Group {
+			continue
+		}
+		if q.OnlyUnread && p.IsRead {
+			continue
+		}
+		if q.OnlyOutliers && p.OutlierRatio < 2.0 {
+			continue
+		}
+		if !cutoff.IsZero() {
+			ts := parseAnyRFC3339(firstNonEmptyStr(p.PublishedAt, p.FetchedAt))
+			if !ts.IsZero() && ts.Before(cutoff) {
+				continue
+			}
+		}
+		if kw != "" {
+			hay := strings.ToLower(p.Title + " " + p.Summary + " " + p.AuthorName + " " + p.Group)
+			if !strings.Contains(hay, kw) {
+				continue
+			}
+		}
+		filtered = append(filtered, p)
+	}
+
+	total := len(filtered)
+	limit := q.Limit
+	if limit <= 0 || limit > 120 {
+		limit = 36
+	}
+	offset := q.Offset
+	if offset < 0 {
+		offset = 0
+	}
+	var page []RadarPost
+	if offset < total {
+		end := offset + limit
+		if end > total {
+			end = total
+		}
+		page = filtered[offset:end]
+	} else {
+		page = []RadarPost{}
+	}
+
+	return RadarListResult{
+		Posts:          page,
+		Total:          total,
+		Offset:         offset,
+		Limit:          limit,
+		HasMore:        offset+len(page) < total,
+		PlatformCounts: platCounts,
+		GroupCounts:    groupCounts,
+		UnreadTotal:    unreadTotal,
+		OutlierTotal:   outlierTotal,
+	}
+}
+
+// PruneHistory enforces the 3-layer history & disk cache governance policy:
+//  1. Drop radar posts older than RetentionDays (collected Vault items are independent & never touched).
+//  2. Cap each account to its latest MaxPostsPerAccount posts.
+//  3. Enforce LRU disk budget (CoverCacheMaxMB & RetentionDays) on cache/viral-covers/.
+func (s *RadarService) PruneHistory() (RadarPruneReport, error) {
+	cfg := s.GetSettings()
+	report := RadarPruneReport{}
+	if s.db == nil {
+		return report, nil
+	}
+
+	posts := s.loadAllPosts()
+	now := time.Now().UTC()
+	cutoff := now.Add(-time.Duration(cfg.RetentionDays) * 24 * time.Hour)
+
+	byAccount := map[string][]RadarPost{}
+	for _, p := range posts {
+		ts := parseAnyRFC3339(firstNonEmptyStr(p.PublishedAt, p.FetchedAt))
+		if !ts.IsZero() && ts.Before(cutoff) {
+			if s.db.DeleteDocHard(docKindRadarPost, p.ID) == nil {
+				report.RemovedExpiredPosts++
+			}
+			continue
+		}
+		byAccount[p.AccountID] = append(byAccount[p.AccountID], p)
+	}
+
+	remaining := 0
+	for _, list := range byAccount {
+		sort.Slice(list, func(i, j int) bool {
+			return firstNonEmptyStr(list[i].PublishedAt, list[i].FetchedAt) > firstNonEmptyStr(list[j].PublishedAt, list[j].FetchedAt)
+		})
+		if len(list) > cfg.MaxPostsPerAccount {
+			for _, extra := range list[cfg.MaxPostsPerAccount:] {
+				if s.db.DeleteDocHard(docKindRadarPost, extra.ID) == nil {
+					report.RemovedOverflowPosts++
+				}
+			}
+			remaining += cfg.MaxPostsPerAccount
+		} else {
+			remaining += len(list)
+		}
+	}
+	report.RemainingPosts = remaining
+
+	if s.coverCacheDir != nil {
+		dir := s.coverCacheDir()
+		if dir != "" {
+			rmFiles, freed, remBytes := PruneCoverCacheDir(dir, int64(cfg.CoverCacheMaxMB)<<20, time.Duration(cfg.RetentionDays)*24*time.Hour)
+			report.RemovedCacheFiles = rmFiles
+			report.FreedCacheBytes = freed
+			report.RemainingCacheBytes = remBytes
+		}
+	}
+
+	if report.RemovedExpiredPosts > 0 || report.RemovedOverflowPosts > 0 || report.RemovedCacheFiles > 0 {
+		s.emit("viral_radar", map[string]any{"action": "pruned", "report": report})
+	}
+	return report, nil
+}
+
+// Stats returns live counts, cover cache footprint, and Chrome extension worker status.
+func (s *RadarService) Stats() RadarStorageStats {
+	all := s.loadAllPosts()
+	accounts := s.ListAccounts()
+	st := RadarStorageStats{
+		TotalPosts:   len(all),
+		AccountCount: len(accounts),
+	}
+	for _, p := range all {
+		if !p.IsRead {
+			st.UnreadPosts++
+		}
+		if p.OutlierRatio >= 2.0 {
+			st.OutlierPosts++
+		}
+	}
+	if s.coverCacheDir != nil {
+		st.CacheFiles, st.CacheBytes = MeasureCacheDir(s.coverCacheDir())
+	}
+	s.mu.Lock()
+	if !s.workerLastSeen.IsZero() {
+		st.WorkerLastSeen = s.workerLastSeen.UTC().Format(time.RFC3339)
+		st.WorkerVersion = s.workerVersion
+		st.WorkerOnline = time.Since(s.workerLastSeen) <= 3*time.Minute
+	}
+	s.mu.Unlock()
+	return st
+}
+
+// MeasureCacheDir counts files and total bytes in a flat cache directory.
+func MeasureCacheDir(dir string) (int, int64) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0, 0
+	}
+	count := 0
+	var total int64
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		if info, err := e.Info(); err == nil {
+			count++
+			total += info.Size()
+		}
+	}
+	return count, total
+}
+
+// PruneCoverCacheDir removes files older than maxAge and evicts oldest-modified files
+// whenever total size exceeds maxBytes (bringing usage down to 85% of budget).
+func PruneCoverCacheDir(dir string, maxBytes int64, maxAge time.Duration) (removed int, freedBytes int64, remainingBytes int64) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0, 0, 0
+	}
+	type fileMeta struct {
+		path    string
+		size    int64
+		modTime time.Time
+	}
+	now := time.Now()
+	var kept []fileMeta
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		full := filepath.Join(dir, e.Name())
+		if maxAge > 0 && now.Sub(info.ModTime()) > maxAge {
+			if os.Remove(full) == nil {
+				removed++
+				freedBytes += info.Size()
+				continue
+			}
+		}
+		kept = append(kept, fileMeta{path: full, size: info.Size(), modTime: info.ModTime()})
+		remainingBytes += info.Size()
+	}
+	if maxBytes > 0 && remainingBytes > maxBytes {
+		target := (maxBytes * 85) / 100
+		sort.Slice(kept, func(i, j int) bool {
+			return kept[i].modTime.Before(kept[j].modTime)
+		})
+		for _, f := range kept {
+			if remainingBytes <= target {
+				break
+			}
+			if os.Remove(f.path) == nil {
+				removed++
+				freedBytes += f.size
+				remainingBytes -= f.size
+			}
+		}
+	}
+	return removed, freedBytes, remainingBytes
+}
+
+func parseAnyRFC3339(raw string) time.Time {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return time.Time{}
+	}
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return t
+	}
+	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return t
+	}
+	return time.Time{}
+}

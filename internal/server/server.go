@@ -85,7 +85,8 @@ type Server struct {
 	Skills      *skills.Manager
 	Galleries    *galleries.Registry
 	PromptPacks  *promptpacks.Registry
-	ViralSources *viral.Registry
+	viralRadarMu sync.Mutex
+	ViralRadar   *viral.RadarService
 	DSH          *dshbridge.Manager
 	Host      Host
 	Web      fs.FS // embedded UI
@@ -146,7 +147,6 @@ func New(version string) *Server {
 		Skills:      skills.New(appdir.Skills()),
 		Galleries:    galleries.New(),
 		PromptPacks:  promptpacks.New(),
-		ViralSources: viral.NewRegistry(),
 		DSH:          dshbridge.New(filepath.Join(appdir.Cache(), "dsh-bridge")),
 		events:         newHub(),
 		login:          &loginState{},
@@ -294,6 +294,9 @@ func (s *Server) Listen(ctx context.Context, port int) (string, error) {
 	}
 	if s.DSH != nil {
 		s.DSH.SetHostEndpoint(s.addr, s.Token)
+	}
+	if r := s.viralRadar(); r != nil {
+		r.Start(ctx)
 	}
 	srv := &http.Server{Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
@@ -525,7 +528,8 @@ func isClipBridgePath(p string) bool {
 		p == "/api/inspirations/clip" ||
 		p == "/api/inspirations/clip/ping" ||
 		p == "/api/viral/clip" ||
-		(strings.HasPrefix(p, "/api/viral/sources/") && strings.HasSuffix(p, "/push"))
+		p == "/api/viral/radar/worker/next" ||
+		p == "/api/viral/radar/worker/report"
 }
 
 func (s *Server) authorizedClip(r *http.Request) bool {

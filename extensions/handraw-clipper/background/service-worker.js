@@ -1,3 +1,5 @@
+import { initRadarWorker, pollRadarOnce } from "./radar-worker.js";
+
 const MENU_ID = "handraw-clip-inspiration";
 const DEFAULT_CONFIG = {
   clientUrl: "http://127.0.0.1:18520",
@@ -737,6 +739,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse({ ok: Boolean(dataUrl), dataUrl });
         return;
       }
+      if (msg?.type === "radarPollNow") {
+        const res = await pollRadarOnce(loadConfig, { force: true });
+        sendResponse(res);
+        return;
+      }
       if (msg?.type === "ping") {
         const cfg = msg.config ? await saveConfig(msg.config) : await loadConfig();
         const local = await pingLocalClient(cfg);
@@ -763,3 +770,5 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   })();
   return true;
 });
+
+initRadarWorker(loadConfig);

@@ -1,0 +1,401 @@
+// Silent Benchmark Account Radar Worker for Handraw Clipper (#513).
+// Runs politely inside the user's real logged-in Chrome browser (zero reverse-engineering,
+// serial 1-account-at-a-time with human-like pacing) for Douyin & Xiaohongshu profiles.
+
+const RADAR_ALARM_NAME = "handraw-radar-poll";
+const WORKER_VERSION = "1.1.0";
+const MIN_COOLDOWN_MS = 22000;
+
+let radarBusy = false;
+let lastTaskFinishedAt = 0;
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function normalizeBase(url) {
+  return String(url || "").trim().replace(/\/api\/inspirations\/clip\/?$/i, "").replace(/\/+$/, "");
+}
+
+function waitForTabComplete(tabId, timeoutMs = 20000) {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (ok) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      chrome.tabs.onUpdated.removeListener(onUpdated);
+      chrome.tabs.onRemoved.removeListener(onRemoved);
+      resolve(ok);
+    };
+    const onUpdated = (id, info) => {
+      if (id === tabId && info.status === "complete") finish(true);
+    };
+    const onRemoved = (id) => {
+      if (id === tabId) finish(false);
+    };
+    const timer = setTimeout(() => finish(true), timeoutMs);
+    chrome.tabs.onUpdated.addListener(onUpdated);
+    chrome.tabs.onRemoved.addListener(onRemoved);
+    chrome.tabs.get(tabId, (tab) => {
+      if (chrome.runtime.lastError) {
+        finish(false);
+      } else if (tab && tab.status === "complete") {
+        finish(true);
+      }
+    });
+  });
+}
+
+// Executed in page MAIN world to read Douyin profile header & recent works.
+function extractDouyinProfileInPage(maxItems) {
+  const parseCount = (raw) => {
+    const s = String(raw || "").replace(/[,+\s]/g, "").trim();
+    if (!s) return 0;
+    const m = s.match(/([0-9]+(?:\.[0-9]+)?)\s*(亿|万|w|k)?/i);
+    if (!m) return 0;
+    let n = parseFloat(m[1]);
+    if (!Number.isFinite(n)) return 0;
+    const u = (m[2] || "").toLowerCase();
+    if (u === "亿") n *= 1e8;
+    else if (u === "万" || u === "w") n *= 1e4;
+    else if (u === "k") n *= 1e3;
+    return Math.round(n);
+  };
+
+  const bodyText = (document.body?.innerText || "").slice(0, 4000);
+  const hasCaptcha = /安全验证|拖动滑块|完成验证|请完成下列验证/.test(bodyText)
+    || Boolean(document.querySelector('[class*="captcha"], [id*="captcha"], iframe[src*="verify"]'));
+
+  const links = Array.from(document.querySelectorAll('a[href*="/video/"], a[href*="/note/"]'));
+  if (!links.length) {
+    if (hasCaptcha) {
+      return { status: "needs_login", error: "抖音触发了安全验证，请在 Chrome 打开抖音主页过一次验证" };
+    }
+    const needLogin = /登录后即可查看|扫码登录|登录抖音/.test(bodyText);
+    if (needLogin) {
+      return { status: "needs_login", error: "请先在 Chrome 中登录抖音网页版，再刷新对标雷达" };
+    }
+  }
+
+  // Creator header metadata
+  const nameEl = document.querySelector("h1") || document.querySelector('[data-e2e="user-info"] span');
+  let name = (nameEl?.textContent || "").trim();
+  if (!name) {
+    name = (document.title || "").replace(/的主页.*|-\s*抖音.*$/g, "").trim();
+  }
+  let avatarUrl = "";
+  const avatarImg = document.querySelector('[data-e2e="user-avatar"] img, header img[src*="aweme-avatar"], img[src*="douyinpic.com"][src*="avatar"]');
+  if (avatarImg?.src) avatarUrl = avatarImg.src;
+
+  let followers = 0;
+  const fanEl = document.querySelector('[data-e2e="user-info-fans"] [data-e2e="user-info-fans-value"], [data-e2e="user-info-fans"]');
+  if (fanEl?.textContent) followers = parseCount(fanEl.textContent);
+
+  const seen = new Set();
+  const posts = [];
+  for (const a of links) {
+    const href = a.href || "";
+    const m = href.match(/\/(video|note)\/(\d{10,25})/);
+    if (!m) continue;
+    const itemId = m[2];
+    if (seen.has(itemId)) continue;
+    seen.add(itemId);
+
+    const card = a.closest("li") || a;
+    const img = card.querySelector("img");
+    const coverUrl = img?.currentSrc || img?.src || "";
+    const coverWidth = img?.naturalWidth || 0;
+    const coverHeight = img?.naturalHeight || 0;
+
+    // Extract title from dedicated caption node, img alt, or link text
+    const titleNode = card.querySelector("p") || a.querySelector("p");
+    let title = (titleNode?.textContent || img?.alt || "").trim();
+    if (!title) {
+      title = (card.innerText || "").split("\n").map((x) => x.trim()).filter((x) => x && !/^[0-9.,万wW亿]+$/.test(x) && !/置顶/.test(x))[0] || "";
+    }
+    if (!title) title = `抖音作品 ${itemId.slice(-6)}`;
+
+    // Find like count (typically a short numeric/万 token inside the card)
+    let likes = 0;
+    const spans = Array.from(card.querySelectorAll("span"));
+    for (const sp of spans) {
+      const t = (sp.textContent || "").trim();
+      if (/^[0-9]+(?:\.[0-9]+)?[万wW亿kK]?$/.test(t)) {
+        const v = parseCount(t);
+        if (v > likes) likes = v;
+      }
+    }
+
+    posts.push({
+      itemId,
+      title: title.slice(0, 160),
+      sourceUrl: `https://www.douyin.com/${m[1]}/${itemId}`,
+      coverUrl,
+      coverWidth,
+      coverHeight,
+      contentType: m[1] === "note" ? "note" : "video",
+      metrics: { likes, metricSource: "clipper" },
+    });
+    if (posts.length >= maxItems) break;
+  }
+
+  if (!posts.length) {
+    return {
+      status: hasCaptcha ? "needs_login" : "error",
+      error: hasCaptcha ? "抖音触发了安全验证，请在 Chrome 打开主页验证后重试" : "未在抖音主页读取到公开作品列表（可能需要登录抖音网页版）",
+      profile: { name, avatarUrl, followers },
+    };
+  }
+  return {
+    status: "ok",
+    profile: { name, avatarUrl, followers },
+    posts,
+  };
+}
+
+// Executed in page MAIN world to read Xiaohongshu profile & notes via __INITIAL_STATE__ + DOM fallback.
+function extractXiaohongshuProfileInPage(maxItems) {
+  const parseCount = (raw) => {
+    const s = String(raw || "").replace(/[,+\s]/g, "").trim();
+    if (!s) return 0;
+    const m = s.match(/([0-9]+(?:\.[0-9]+)?)\s*(亿|万|w|k)?/i);
+    if (!m) return 0;
+    let n = parseFloat(m[1]);
+    if (!Number.isFinite(n)) return 0;
+    const u = (m[2] || "").toLowerCase();
+    if (u === "亿") n *= 1e8;
+    else if (u === "万" || u === "w") n *= 1e4;
+    else if (u === "k") n *= 1e3;
+    return Math.round(n);
+  };
+
+  const bodyText = (document.body?.innerText || "").slice(0, 4000);
+  const hasCaptcha = /安全验证|滑块验证|请通过安全验证/.test(bodyText);
+
+  let name = "";
+  let avatarUrl = "";
+  let bio = "";
+  let followers = 0;
+  const posts = [];
+  const seen = new Set();
+
+  // 1. Prefer structured window.__INITIAL_STATE__ (richest metadata + exact aspect ratio)
+  try {
+    const st = window.__INITIAL_STATE__;
+    const uPage = st?.user?.userPageData?._rawValue || st?.user?.userPageData?.value || st?.user?.userPageData;
+    const basic = uPage?.basicInfo;
+    if (basic) {
+      name = String(basic.nickname || "").trim();
+      avatarUrl = String(basic.imageb || basic.images || "").trim();
+      bio = String(basic.desc || "").trim();
+    }
+    const interactions = Array.isArray(uPage?.interactions) ? uPage.interactions : [];
+    for (const it of interactions) {
+      if (it?.type === "fans" || /粉丝/.test(String(it?.name || ""))) {
+        followers = parseCount(it.count);
+      }
+    }
+    const rawNotes = st?.user?.notes?._rawValue || st?.user?.notes?.value || st?.user?.notes;
+    const flatNotes = Array.isArray(rawNotes) ? rawNotes.flat(2) : [];
+    for (const entry of flatNotes) {
+      const card = entry?.noteCard || entry;
+      const nid = String(entry?.id || card?.noteId || card?.id || "").trim();
+      if (!nid || seen.has(nid)) continue;
+      seen.add(nid);
+      const cover = card?.cover || {};
+      const coverUrl = String(cover.urlDefault || cover.urlPre || cover.url || "").trim();
+      const title = String(card?.displayTitle || card?.title || "").trim() || `小红书笔记 ${nid.slice(-6)}`;
+      const likes = parseCount(card?.interactInfo?.likedCount || 0);
+      const xsec = entry?.xsecToken ? `?xsec_token=${encodeURIComponent(entry.xsecToken)}&xsec_source=pc_user` : "";
+      posts.push({
+        itemId: nid,
+        title: title.slice(0, 160),
+        sourceUrl: `https://www.xiaohongshu.com/explore/${nid}${xsec}`,
+        coverUrl,
+        coverWidth: Number(cover.width || 0),
+        coverHeight: Number(cover.height || 0),
+        contentType: card?.type === "video" ? "video" : "note",
+        metrics: { likes, metricSource: "clipper" },
+      });
+      if (posts.length >= maxItems) break;
+    }
+  } catch {}
+
+  // 2. DOM fallback if __INITIAL_STATE__ was stripped or empty
+  if (!name) {
+    name = (document.querySelector(".user-name")?.textContent || document.title.replace(/\s*-\s*小红书.*$/, "")).trim();
+  }
+  if (!avatarUrl) {
+    avatarUrl = document.querySelector(".avatar-wrapper img, .user-image img")?.src || "";
+  }
+  if (!posts.length) {
+    const cards = Array.from(document.querySelectorAll("section.note-item"));
+    for (const c of cards) {
+      const a = c.querySelector('a.cover, a[href*="/explore/"], a[href*="/user/profile/"]');
+      const href = a?.href || "";
+      const m = href.match(/\/(?:explore|profile\/[^/]+)\/([A-Za-z0-9]{16,32})/);
+      const nid = m ? m[1] : "";
+      if (!nid || seen.has(nid)) continue;
+      seen.add(nid);
+      const img = c.querySelector("img");
+      const title = (c.querySelector(".title span, .title, a.title")?.textContent || img?.alt || "").trim() || `小红书笔记 ${nid.slice(-6)}`;
+      const likes = parseCount(c.querySelector(".like-wrapper .count, .count")?.textContent || "0");
+      posts.push({
+        itemId: nid,
+        title: title.slice(0, 160),
+        sourceUrl: `https://www.xiaohongshu.com/explore/${nid}`,
+        coverUrl: img?.currentSrc || img?.src || "",
+        coverWidth: img?.naturalWidth || 0,
+        coverHeight: img?.naturalHeight || 0,
+        contentType: c.querySelector(".play-icon") ? "video" : "note",
+        metrics: { likes, metricSource: "clipper" },
+      });
+      if (posts.length >= maxItems) break;
+    }
+  }
+
+  if (!posts.length) {
+    const needLogin = hasCaptcha || /登录后查看|扫码登录|立即登录/.test(bodyText) || Boolean(document.querySelector(".login-container, .login-modal"));
+    return {
+      status: needLogin ? "needs_login" : "error",
+      error: needLogin ? "请先在 Chrome 中登录小红书网页版（或过一次验证），再刷新对标雷达" : "未在小红书主页读取到公开笔记",
+      profile: { name, avatarUrl, bio, followers },
+    };
+  }
+  return {
+    status: "ok",
+    profile: { name, avatarUrl, bio, followers },
+    posts,
+  };
+}
+
+async function runSingleRadarTask(cfg, task) {
+  let tabId = null;
+  try {
+    const tab = await chrome.tabs.create({ url: task.profileUrl, active: false });
+    tabId = tab.id;
+    const loaded = await waitForTabComplete(tabId, 20000);
+    if (!loaded) {
+      return { status: "error", error: "后台巡检标签页提前关闭" };
+    }
+    // Polite human-like settle + slight scroll so lazy-loaded cards render.
+    await sleep(3200 + Math.floor(Math.random() * 1400));
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      func: () => { try { window.scrollBy(0, 680); } catch {} },
+    }).catch(() => {});
+    await sleep(1600);
+
+    const maxItems = Number(task.maxItems) > 0 ? Number(task.maxItems) : 16;
+    const extractor = task.platform === "xiaohongshu" ? extractXiaohongshuProfileInPage : extractDouyinProfileInPage;
+    const results = await chrome.scripting.executeScript({
+      target: { tabId },
+      world: "MAIN",
+      func: extractor,
+      args: [maxItems],
+    });
+    const out = results?.[0]?.result;
+    if (!out || typeof out !== "object") {
+      return { status: "error", error: "页面数据提取返回空结果" };
+    }
+    return out;
+  } catch (err) {
+    return { status: "error", error: err?.message || String(err) };
+  } finally {
+    if (tabId !== null) {
+      await chrome.tabs.remove(tabId).catch(() => {});
+    }
+  }
+}
+
+export async function pollRadarOnce(loadConfig, { force = false } = {}) {
+  if (radarBusy) return { ok: true, busy: true };
+  if (!force && Date.now() - lastTaskFinishedAt < MIN_COOLDOWN_MS) {
+    return { ok: true, cooldown: true };
+  }
+  const cfg = await loadConfig();
+  const base = normalizeBase(cfg?.clientUrl);
+  if (!base || !cfg?.clipToken) {
+    return { ok: false, error: "unpaired" };
+  }
+  let parsedBase;
+  try {
+    parsedBase = new URL(base);
+    if (parsedBase.protocol !== "http:" || !["127.0.0.1", "localhost"].includes(parsedBase.hostname)) {
+      return { ok: false, error: "non-local" };
+    }
+  } catch {
+    return { ok: false, error: "bad-url" };
+  }
+
+  radarBusy = true;
+  try {
+    const nextResp = await fetch(`${parsedBase.origin}/api/viral/radar/worker/next?v=${encodeURIComponent(WORKER_VERSION)}`, {
+      method: "GET",
+      credentials: "omit",
+      signal: AbortSignal.timeout(8000),
+      headers: {
+        "X-Handraw-Clip-Token": cfg.clipToken,
+        "X-Handraw-Worker-Version": WORKER_VERSION,
+      },
+    }).catch(() => null);
+    if (!nextResp || !nextResp.ok) {
+      return { ok: false, offline: true };
+    }
+    const nextData = await nextResp.json().catch(() => ({}));
+    const task = nextData?.task || null;
+    if (!task || !task.accountId || !task.profileUrl) {
+      return { ok: true, idle: true };
+    }
+
+    const extracted = await runSingleRadarTask(cfg, task);
+    await fetch(`${parsedBase.origin}/api/viral/radar/worker/report`, {
+      method: "POST",
+      credentials: "omit",
+      signal: AbortSignal.timeout(15000),
+      headers: {
+        "Content-Type": "application/json",
+        "X-Handraw-Clip-Token": cfg.clipToken,
+        "X-Handraw-Worker-Version": WORKER_VERSION,
+      },
+      body: JSON.stringify({
+        accountId: task.accountId,
+        workerVersion: WORKER_VERSION,
+        status: extracted.status || "ok",
+        error: extracted.error || "",
+        profile: extracted.profile || null,
+        posts: Array.isArray(extracted.posts) ? extracted.posts : [],
+      }),
+    }).catch(() => {});
+
+    lastTaskFinishedAt = Date.now();
+    return { ok: true, ran: task.accountId, status: extracted.status || "ok", count: (extracted.posts || []).length };
+  } finally {
+    radarBusy = false;
+  }
+}
+
+export function initRadarWorker(loadConfig) {
+  const ensureAlarm = () => {
+    try {
+      chrome.alarms.create(RADAR_ALARM_NAME, { periodInMinutes: 1 });
+    } catch {}
+  };
+  ensureAlarm();
+  chrome.runtime.onInstalled.addListener(() => {
+    ensureAlarm();
+    void pollRadarOnce(loadConfig, { force: true });
+  });
+  chrome.runtime.onStartup.addListener(() => {
+    ensureAlarm();
+    void pollRadarOnce(loadConfig, { force: true });
+  });
+  chrome.alarms.onAlarm.addListener((alarm) => {
+    if (alarm?.name === RADAR_ALARM_NAME) {
+      void pollRadarOnce(loadConfig, { force: false });
+    }
+  });
+  // Immediate initial heartbeat on service worker wake-up.
+  void pollRadarOnce(loadConfig, { force: false });
+}

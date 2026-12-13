@@ -7,7 +7,6 @@ import (
 	"image"
 	"image/color"
 	"image/jpeg"
-	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -173,54 +172,95 @@ func TestViralVaultClipDedupAndRemixLinkage(t *testing.T) {
 	}
 }
 
-func TestViralSourcesHTTPAndPushAPI(t *testing.T) {
+func TestViralRadarAPIWorkerAndVaultPersistence(t *testing.T) {
 	s, cancel := setupTestServer(t, "")
 	defer cancel()
 	h := s.Handler()
 	clipTok := settings.EnsureClipToken()
 
-	rssSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`<?xml version="1.0"?><rss version="2.0"><channel><title>T</title><item><title>AI 选题洞察</title><link>https://example.com/a1</link><description>摘要内容</description></item></channel></rss>`))
-	}))
-	defer rssSrv.Close()
-
-	// Create an RSS source via API.
-	saveRR := doReq(t, h, s.Token, "POST", "/api/viral/sources", map[string]any{
-		"id":      "demo-rss",
-		"name":    "演示 RSS",
-		"driver":  "rss",
-		"mode":    "feed",
-		"enabled": true,
-		"config":  map[string]any{"feeds": []map[string]any{{"name": "Demo", "url": rssSrv.URL}}},
+	// 1. Add a Douyin benchmark creator via batch text endpoint.
+	addRR := doReq(t, h, s.Token, "POST", "/api/viral/radar/accounts", map[string]any{
+		"text":  "推荐对标 https://www.douyin.com/user/MS4wLjABAAAA9876543210abcdef",
+		"group": "AI工具",
 	})
-	if saveRR.Code != 200 {
-		t.Fatalf("save rss source failed: %d %s", saveRR.Code, saveRR.Body.String())
+	if addRR.Code != 200 {
+		t.Fatalf("add radar account failed: %d %s", addRR.Code, addRR.Body.String())
 	}
-	runRR := doReq(t, h, s.Token, "POST", "/api/viral/sources/demo-rss/test", map[string]any{})
-	if runRR.Code != 200 || !strings.Contains(runRR.Body.String(), "AI 选题洞察") {
-		t.Fatalf("test rss source failed: %d %s", runRR.Code, runRR.Body.String())
+	var addResp struct {
+		OK    bool `json:"ok"`
+		Added []struct {
+			ID       string `json:"id"`
+			Platform string `json:"platform"`
+			Engine   string `json:"engine"`
+		} `json:"added"`
+	}
+	if err := json.Unmarshal(addRR.Body.Bytes(), &addResp); err != nil || len(addResp.Added) != 1 || addResp.Added[0].Platform != "douyin" {
+		t.Fatalf("unexpected add response: %s", addRR.Body.String())
+	}
+	accID := addResp.Added[0].ID
+
+	// 2. Chrome extension silent worker polls /api/viral/radar/worker/next using X-Handraw-Clip-Token.
+	nextReq := httptest.NewRequest("GET", "http://127.0.0.1/api/viral/radar/worker/next?v=1.1.0", nil)
+	nextReq.Header.Set("X-Handraw-Clip-Token", clipTok)
+	nextRR := httptest.NewRecorder()
+	h.ServeHTTP(nextRR, nextReq)
+	if nextRR.Code != 200 || !strings.Contains(nextRR.Body.String(), accID) {
+		t.Fatalf("worker/next failed: %d %s", nextRR.Code, nextRR.Body.String())
 	}
 
-	// Push an item via X-Handraw-Clip-Token to /api/viral/push/{sourceId}.
-	pushBody, _ := json.Marshal(map[string]any{
-		"items": []map[string]any{
-			{"title": "外部推送视频号爆款", "platform": "wechat_channels", "metrics": map[string]any{"likes": 8800}},
+	// 3. Extension worker reports 4 posts (1 breakout 4x outlier).
+	repBody, _ := json.Marshal(map[string]any{
+		"accountId":     accID,
+		"status":        "ok",
+		"workerVersion": "1.1.0",
+		"profile":       map[string]any{"name": "测试抖音博主", "followers": 120000},
+		"posts": []map[string]any{
+			{"itemId": "7400000000000000001", "title": "常规作品1", "sourceUrl": "https://www.douyin.com/video/7400000000000000001", "metrics": map[string]any{"likes": 1000}},
+			{"itemId": "7400000000000000002", "title": "常规作品2", "sourceUrl": "https://www.douyin.com/video/7400000000000000002", "metrics": map[string]any{"likes": 1100}},
+			{"itemId": "7400000000000000003", "title": "常规作品3", "sourceUrl": "https://www.douyin.com/video/7400000000000000003", "metrics": map[string]any{"likes": 1200}},
+			{"itemId": "7400000000000000004", "title": "超级黑马爆款", "sourceUrl": "https://www.douyin.com/video/7400000000000000004", "metrics": map[string]any{"likes": 5200}},
 		},
 	})
-	pReq := httptest.NewRequest("POST", "http://127.0.0.1/api/viral/sources/my-webhook/push", bytes.NewReader(pushBody))
-	pReq.Header.Set("Content-Type", "application/json")
-	pReq.Header.Set("X-Handraw-Clip-Token", clipTok)
-	pRR := httptest.NewRecorder()
-	h.ServeHTTP(pRR, pReq)
-	if pRR.Code != 200 {
-		t.Fatalf("push endpoint failed: %d %s", pRR.Code, pRR.Body.String())
-	}
-	pushRunRR := doReq(t, h, s.Token, "POST", "/api/viral/sources/my-webhook/run", map[string]any{})
-	if pushRunRR.Code != 200 || !strings.Contains(pushRunRR.Body.String(), "外部推送视频号爆款") {
-		t.Fatalf("run push source failed: %d %s", pushRunRR.Code, pushRunRR.Body.String())
+	repReq := httptest.NewRequest("POST", "http://127.0.0.1/api/viral/radar/worker/report", bytes.NewReader(repBody))
+	repReq.Header.Set("Content-Type", "application/json")
+	repReq.Header.Set("X-Handraw-Clip-Token", clipTok)
+	repRR := httptest.NewRecorder()
+	h.ServeHTTP(repRR, repReq)
+	if repRR.Code != 200 {
+		t.Fatalf("worker/report failed: %d %s", repRR.Code, repRR.Body.String())
 	}
 
-	// Cover proxy SSRF guard must reject loopback / private URLs.
+	// 4. Query onlyOutliers waterfall endpoint -> should isolate the breakout hit.
+	outRR := doReq(t, h, s.Token, "GET", "/api/viral/radar/posts?onlyOutliers=1&limit=10", nil)
+	if outRR.Code != 200 || !strings.Contains(outRR.Body.String(), "超级黑马爆款") {
+		t.Fatalf("expected breakout hit in onlyOutliers feed, got %d %s", outRR.Code, outRR.Body.String())
+	}
+	var outResp struct {
+		Posts []struct {
+			ID           string  `json:"id"`
+			OutlierRatio float64 `json:"outlierRatio"`
+		} `json:"posts"`
+	}
+	_ = json.Unmarshal(outRR.Body.Bytes(), &outResp)
+	if len(outResp.Posts) != 1 || outResp.Posts[0].OutlierRatio < 2.0 {
+		t.Fatalf("expected 1 outlier post with ratio>=2, got %+v", outResp.Posts)
+	}
+
+	// 5. Save that breakout post permanently to Vault, then delete the radar account -> Vault item must survive!
+	saveRR := doReq(t, h, s.Token, "POST", "/api/viral/radar/posts/"+outResp.Posts[0].ID+"/save", map[string]any{})
+	if saveRR.Code != 200 {
+		t.Fatalf("save radar post to vault failed: %d %s", saveRR.Code, saveRR.Body.String())
+	}
+	delRR := doReq(t, h, s.Token, "DELETE", "/api/viral/radar/accounts/"+accID, nil)
+	if delRR.Code != 200 {
+		t.Fatalf("delete radar account failed: %d %s", delRR.Code, delRR.Body.String())
+	}
+	vaultRR := doReq(t, h, s.Token, "GET", "/api/viral", nil)
+	if vaultRR.Code != 200 || !strings.Contains(vaultRR.Body.String(), "超级黑马爆款") {
+		t.Fatalf("expected saved viral vault item to survive radar account removal, got %s", vaultRR.Body.String())
+	}
+
+	// 6. Cover proxy SSRF guard + referer rules.
 	badCover := doReq(t, h, s.Token, "GET", "/api/viral/cover?u=http://127.0.0.1:18520/secret.jpg", nil)
 	if badCover.Code == 200 {
 		t.Fatalf("expected loopback cover proxy request to be rejected, got 200")
