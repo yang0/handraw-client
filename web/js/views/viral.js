@@ -86,6 +86,97 @@ function renderMetricChips(m = {}) {
   return chips;
 }
 
+const SEARCH_PRESET_CHIPS = {
+  "hn-search": ["AI Agent", "Claude", "Cursor", "MCP", "Local-first", "Open Source"],
+  default: ["AI Agent", "副业变现", "效率工具", "提示词"],
+};
+
+const RSS_EXAMPLES = [
+  {
+    label: "海外 AI 官博",
+    name: "海外 AI 官博精选",
+    category: "AI官方",
+    direct: false,
+    urls: "https://huggingface.co/blog/feed.xml\nhttps://simonwillison.net/atom/everything/\nhttps://github.blog/ai-and-ml/feed/",
+  },
+  {
+    label: "独立开发者/技术周刊",
+    name: "独立开发者与架构观察",
+    category: "开发者",
+    direct: false,
+    urls: "https://simonwillison.net/atom/everything/\nhttps://www.latent.space/feed",
+  },
+];
+
+const HTTPJSON_EXAMPLES = [
+  {
+    label: "掘金热门文章",
+    name: "掘金热门文章",
+    cfg: {
+      url: "https://api.juejin.cn/content_api/v1/content/article_rank?category_id=1&type=hot",
+      method: "GET",
+      direct: true,
+      itemsPath: "data",
+      defaults: { platform: "web", contentType: "article", category: "技术文章", tags: ["掘金热门"] },
+      mapping: {
+        id: "content.content_id",
+        title: "content.title",
+        summary: "content.brief",
+        sourceUrl: "https://juejin.cn/post/{{content.content_id}}",
+        authorName: "author.name",
+        "metrics.views": "content_counter.view",
+        "metrics.likes": "content_counter.like",
+        "metrics.collects": "content_counter.collect",
+      },
+    },
+  },
+  {
+    label: "B站热门视频",
+    name: "B站热门视频",
+    cfg: {
+      url: "https://api.bilibili.com/x/web-interface/popular?ps=20&pn=1",
+      method: "GET",
+      headers: { Referer: "https://www.bilibili.com/" },
+      direct: true,
+      itemsPath: "data.list",
+      defaults: { platform: "web", contentType: "video", tags: ["B站热门"] },
+      mapping: {
+        id: "bvid",
+        title: "title",
+        summary: "desc",
+        sourceUrl: "https://www.bilibili.com/video/{{bvid}}",
+        coverUrl: "pic",
+        authorName: "owner.name",
+        category: "tname",
+        "metrics.views": "stat.view",
+        "metrics.likes": "stat.like",
+        "metrics.collects": "stat.favorite",
+        "metrics.durationSec": "duration",
+      },
+    },
+  },
+  {
+    label: "知乎热榜",
+    name: "知乎热榜",
+    cfg: {
+      url: "https://api.zhihu.com/topstory/hot-lists/total?limit=25",
+      method: "GET",
+      direct: true,
+      itemsPath: "data",
+      defaults: { platform: "web", contentType: "topic", category: "知乎热榜" },
+      mapping: {
+        id: "target.id",
+        title: "target.title",
+        summary: "target.excerpt",
+        sourceUrl: "https://www.zhihu.com/question/{{target.id}}",
+        coverUrl: "children.0.thumbnail",
+        "metrics.heat": "detail_text",
+        "metrics.comments": "target.answer_count",
+      },
+    },
+  },
+];
+
 export async function renderViral(root, ctx, params = {}) {
   clear(root);
 
@@ -100,6 +191,7 @@ export async function renderViral(root, ctx, params = {}) {
     total: 0,
     sources: [],
     sourcesDir: "",
+    marketsData: null,
     activeSourceId: "",
     feedResult: null,
     feedLoading: false,
@@ -109,20 +201,41 @@ export async function renderViral(root, ctx, params = {}) {
     models: null,
   };
 
-  const tabVaultBtn = el("button", { type: "button", class: "seg-btn", onClick: () => switchTab("vault") }, "📂 我的爆款库");
-  const tabDiscoverBtn = el("button", { type: "button", class: "seg-btn", onClick: () => switchTab("discover") }, "📡 信源发现");
-  const tabExtBtn = el("button", { type: "button", class: "seg-btn", onClick: () => switchTab("extensions") }, "🧩 扩展信源");
-  const vaultCountBadge = el("span", { class: "vr-tab-count" }, "0");
-  tabVaultBtn.appendChild(vaultCountBadge);
+  const tabBar = el("div", { class: "tabs" });
+  const tabsDef = [
+    ["vault", "我的爆款库"],
+    ["discover", "信源发现"],
+    ["extensions", "扩展信源"],
+  ];
 
-  const header = el("div", { class: "asset-sticky-head vr-head" },
-    el("div", { class: "row", style: { gap: "12px", alignItems: "center", flexWrap: "wrap" } },
-      el("h1", { class: "page-title", style: { margin: 0 } }, "爆款"),
-      el("div", { class: "seg-group" }, tabVaultBtn, tabDiscoverBtn, tabExtBtn)
-    ),
-    el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap" } },
-      el("button", { type: "button", class: "btn btn-sm", onClick: () => openScreenshotImportModal() }, "📸 截图导入"),
-      el("button", { type: "button", class: "btn btn-primary btn-sm", onClick: () => openManualAddModal() }, "+ 手动收录")
+  function updateTabButtons() {
+    clear(tabBar);
+    for (const [id, label] of tabsDef) {
+      const cnt = id === "vault" ? state.total : (id === "extensions" ? state.sources.length : 0);
+      tabBar.appendChild(
+        el("button", {
+          type: "button",
+          class: "tab" + (state.tab === id ? " active" : ""),
+          dataset: { tab: id },
+          onClick: () => switchTab(id),
+        },
+          label,
+          cnt > 0 ? el("span", { class: "pp-tab-cnt" }, String(cnt)) : null
+        )
+      );
+    }
+  }
+
+  const header = el("div", { class: "asset-sticky-head" },
+    el("div", { class: "page-head vr-head" },
+      el("div", { class: "row", style: { gap: "14px", alignItems: "center", flexWrap: "wrap" } },
+        el("h1", { class: "page-title" }, "爆款"),
+        tabBar
+      ),
+      el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap", alignItems: "center" } },
+        el("button", { type: "button", class: "btn btn-sm", onClick: () => openScreenshotImportModal() }, "截图导入"),
+        el("button", { type: "button", class: "btn btn-primary btn-sm", onClick: () => openManualAddModal() }, "+ 收录爆款")
+      )
     )
   );
 
@@ -148,13 +261,6 @@ export async function renderViral(root, ctx, params = {}) {
     unsubProg?.();
   };
 
-  function updateTabButtons() {
-    tabVaultBtn.classList.toggle("active", state.tab === "vault");
-    tabDiscoverBtn.classList.toggle("active", state.tab === "discover");
-    tabExtBtn.classList.toggle("active", state.tab === "extensions");
-    vaultCountBadge.textContent = String(state.total || 0);
-  }
-
   function switchTab(next) {
     state.tab = next;
     updateTabButtons();
@@ -163,10 +269,19 @@ export async function renderViral(root, ctx, params = {}) {
       const enabled = state.sources.filter((s) => s.enabled);
       if (enabled.length && !state.activeSourceId) {
         state.activeSourceId = enabled[0].id;
-        if (enabled[0].mode !== "search") void runActiveSource(false);
-        else renderBody();
+        void runActiveSource(false);
+      } else if (enabled.length && !state.feedResult && !state.feedLoading) {
+        void runActiveSource(false);
       }
+    } else if (next === "extensions" && !state.marketsData) {
+      void loadMarkets();
     }
+  }
+
+  async function loadMarkets() {
+    const res = await api("GET", "/api/viral/markets").catch(() => ({ markets: [], installed: {} }));
+    state.marketsData = res;
+    if (state.tab === "extensions") renderBody();
   }
 
   async function loadVault() {
@@ -897,7 +1012,8 @@ export async function renderViral(root, ctx, params = {}) {
               state.activeSourceId = s.id;
               state.feedResult = null;
               state.feedError = "";
-              if (s.mode !== "search") void runActiveSource(false);
+              const hasDefaultSearch = s.mode === "search" && (s.inputs || []).some((f) => f.default);
+              if (s.mode !== "search" || hasDefaultSearch) void runActiveSource(false);
               else renderBody();
             },
           }, s.name, el("span", { class: "vr-pill-cnt" }, DRIVER_LABELS[s.driver] || s.driver))
@@ -967,9 +1083,29 @@ export async function renderViral(root, ctx, params = {}) {
       class: "btn btn-primary btn-sm",
       disabled: state.feedLoading,
       onClick: () => runActiveSource(true),
-    }, state.feedLoading ? "运行中…" : (activeSrc.mode === "search" ? "🔍 开始检索" : "↻ 立即拉取"));
+    }, state.feedLoading ? "拉取中…" : (activeSrc.mode === "search" ? "开始检索" : "刷新"));
     controlsRow.append(runBtn);
     queryBar.prepend(controlsRow);
+
+    if (activeSrc.mode === "search") {
+      const chips = SEARCH_PRESET_CHIPS[activeSrc.id] || SEARCH_PRESET_CHIPS.default;
+      const qField = (activeSrc.inputs || []).find((f) => f.type === "text") || { key: "query" };
+      queryBar.append(
+        el("div", { class: "row vr-sample-chips", style: { gap: "6px", flexWrap: "wrap", alignItems: "center" } },
+          el("span", { class: "muted", style: { fontSize: "12px" } }, "试试搜："),
+          ...chips.map((kw) =>
+            el("button", {
+              type: "button",
+              class: "vr-sample-chip",
+              onClick: () => {
+                state.searchInputs[`${activeSrc.id}:${qField.key}`] = kw;
+                void runActiveSource(true);
+              },
+            }, kw)
+          )
+        )
+      );
+    }
 
     if (state.feedLoading) {
       queryBar.append(el("div", { class: "muted", dataset: { role: "vr-feed-progress" }, style: { fontSize: "12.5px" } }, state.feedProgress || "正在执行…"));
@@ -1104,7 +1240,8 @@ export async function renderViral(root, ctx, params = {}) {
           const dataUrl = await readFileAsDataURL(f);
           const res = await api("POST", "/api/viral/sources/import-zip", { zipBase64: dataUrl });
           toast(`✓ 已导入扩展信源：${res?.source?.name || ""}`);
-          await loadSources();
+          await Promise.all([loadSources(), loadMarkets()]);
+          updateTabButtons();
           renderBody();
         } catch (err) { toast(err?.message || "导入 ZIP 失败"); }
       },
@@ -1112,22 +1249,11 @@ export async function renderViral(root, ctx, params = {}) {
 
     bodyEl.append(
       zipIn,
-      el("div", { class: "card col", style: { gap: "10px", marginBottom: "14px" } },
-        el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" } },
-          el("div", { class: "col", style: { gap: "2px" } },
-            el("strong", null, "通用信源扩展架构（Viral Source Protocol v1）"),
-            el("span", { class: "muted", style: { fontSize: "12.5px" } },
-              "支持 5 种标准驱动：RSS / HTTP-JSON 声明式映射 / 静态数据包 / 本地脚本（支持 30 天深挖与研报）/ 外部推送口。详见仓库 docs/viral-source-dev.md。"
-            )
-          ),
-          state.sourcesDir
-            ? el("button", { type: "button", class: "btn btn-sm", onClick: () => api("POST", "/api/open", { path: state.sourcesDir }).catch((e) => toast(e.message)) }, "打开扩展目录")
-            : null
-        ),
-        el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap" } },
-          el("button", { type: "button", class: "btn btn-primary btn-sm", onClick: () => openCreateRSSModal() }, "+ 新建 RSS 订阅"),
-          el("button", { type: "button", class: "btn btn-sm", onClick: () => openCreateHTTPJSONModal() }, "+ 新建 HTTP-JSON 映射"),
-          el("button", { type: "button", class: "btn btn-sm", onClick: () => openCreatePushModal() }, "+ 新建外部推送口"),
+      el("div", { class: "vr-ext-toolbar row", style: { justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px", marginBottom: "14px" } },
+        el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
+          el("button", { type: "button", class: "btn btn-primary btn-sm", onClick: () => openCreateRSSModal() }, "+ RSS 订阅"),
+          el("button", { type: "button", class: "btn btn-sm", onClick: () => openCreateHTTPJSONModal() }, "+ JSON 接口映射"),
+          el("button", { type: "button", class: "btn btn-sm", onClick: () => openCreatePushModal() }, "+ 外部推送口"),
           el("button", {
             type: "button",
             class: "btn btn-sm",
@@ -1136,115 +1262,177 @@ export async function renderViral(root, ctx, params = {}) {
                 const res = await api("POST", "/api/viral/sources/import-dir", {});
                 if (res?.canceled) return;
                 toast(`✓ 已导入扩展：${res?.source?.name || ""}`);
-                await loadSources();
+                await Promise.all([loadSources(), loadMarkets()]);
+                updateTabButtons();
                 renderBody();
               } catch (err) { toast(err?.message || "导入失败"); }
             },
-          }, "📁 导入本地扩展目录"),
-          el("button", { type: "button", class: "btn btn-sm", onClick: () => zipIn.click() }, "📦 导入 ZIP 扩展"),
-          el("button", { type: "button", class: "btn btn-sm", onClick: () => openMarketsModal() }, "🌐 订阅扩展市场索引")
+          }, "导入目录"),
+          el("button", { type: "button", class: "btn btn-sm", onClick: () => zipIn.click() }, "导入 ZIP")
+        ),
+        el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
+          el("button", { type: "button", class: "btn btn-sm", onClick: () => openMarketsModal() }, "管理市场源"),
+          state.sourcesDir
+            ? el("button", { type: "button", class: "btn btn-sm", onClick: () => api("POST", "/api/open", { path: state.sourcesDir }).catch((e) => toast(e.message)) }, "打开本地目录")
+            : null
         )
       )
     );
 
+    // Section 1: Installed sources
+    bodyEl.append(el("div", { class: "vr-section-head" },
+      el("strong", null, `已安装信源（${state.sources.length}）`),
+      el("span", { class: "muted", style: { fontSize: "12px" } }, "启用的信源会自动出现在「信源发现」中")
+    ));
+
     if (!state.sources.length) {
-      bodyEl.append(el("div", { class: "muted", style: { padding: "24px", textAlign: "center" } }, "暂未安装任何信源扩展，点击上方按钮即可新建或导入。"));
-      return;
-    }
+      bodyEl.append(el("div", { class: "vr-box muted", style: { marginBottom: "18px", fontSize: "12.5px" } }, "暂未安装信源，可从下方「官方推荐信源库」一键安装。"));
+    } else {
+      const list = el("div", { class: "col", style: { gap: "8px", marginBottom: "20px" } });
+      for (const s of state.sources) {
+        const toggleChk = el("input", {
+          type: "checkbox",
+          checked: Boolean(s.enabled),
+          onChange: async (e) => {
+            try {
+              await api("PATCH", `/api/viral/sources/${encodeURIComponent(s.id)}`, { enabled: e.target.checked });
+              s.enabled = e.target.checked;
+              toast(s.enabled ? `已启用「${s.name}」` : `已停用「${s.name}」`);
+            } catch (err) {
+              e.target.checked = !e.target.checked;
+              toast(err.message);
+            }
+          },
+        });
 
-    const list = el("div", { class: "col", style: { gap: "10px" } });
-    for (const s of state.sources) {
-      const toggleChk = el("input", {
-        type: "checkbox",
-        checked: Boolean(s.enabled),
-        onChange: async (e) => {
-          try {
-            await api("PATCH", `/api/viral/sources/${encodeURIComponent(s.id)}`, { enabled: e.target.checked });
-            s.enabled = e.target.checked;
-            toast(s.enabled ? `已启用「${s.name}」` : `已停用「${s.name}」`);
-          } catch (err) {
-            e.target.checked = !e.target.checked;
-            toast(err.message);
-          }
-        },
-      });
-
-      const badges = [
-        el("span", { class: "badge" }, DRIVER_LABELS[s.driver] || s.driver),
-        el("span", { class: "badge" }, s.mode === "search" ? "实时搜索" : (s.mode === "catalog" ? "静态库" : (s.mode === "push" ? "推送接入" : "信息流"))),
-      ];
-      if (s.driver === "command") {
-        badges.push(el("span", { class: "storage-status-pill " + (s.trusted ? "is-ok" : "is-pending") }, s.trusted ? "✓ 已授权" : "⚠ 待授权执行"));
-        if (!s.envReady && s.envMessage) {
-          badges.push(el("span", { class: "storage-status-pill is-error" }, s.envMessage));
+        const badges = [
+          el("span", { class: "vr-metric-chip" }, DRIVER_LABELS[s.driver] || s.driver),
+        ];
+        if (s.mode === "search") badges.push(el("span", { class: "vr-metric-chip" }, "实时搜索"));
+        if (s.driver === "command") {
+          badges.push(el("span", { class: "storage-status-pill " + (s.trusted ? "is-ok" : "is-pending") }, s.trusted ? "已授权" : "待授权"));
+          if (!s.envReady && s.envMessage) badges.push(el("span", { class: "storage-status-pill is-error" }, s.envMessage));
         }
-      }
 
-      const actions = el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", alignItems: "center" } });
-      if (s.driver === "command" && s.needsTrust) {
-        actions.append(
-          el("button", {
-            type: "button",
-            class: "btn btn-primary btn-sm",
-            onClick: () => openTrustCommandModal(s),
-          }, "核对并授权启用")
-        );
-      }
-      actions.append(
-        el("button", {
-          type: "button",
-          class: "btn btn-sm",
-          onClick: () => testSourcePreview(s),
-        }, "⚡ 测试信源")
-      );
-      if (s.settings?.length) {
-        actions.append(
-          el("button", { type: "button", class: "btn btn-sm", onClick: () => openSourceSecretsModal(s) }, "⚙ 配置与密钥")
-        );
-      }
-      if (s.driver === "push") {
+        const actions = el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", alignItems: "center" } });
+        if (s.driver === "command" && s.needsTrust) {
+          actions.append(el("button", { type: "button", class: "btn btn-primary btn-sm", onClick: () => openTrustCommandModal(s) }, "核对授权"));
+        }
         actions.append(
           el("button", {
             type: "button",
             class: "btn btn-sm",
+            onClick: () => {
+              state.activeSourceId = s.id;
+              state.feedResult = null;
+              switchTab("discover");
+            },
+          }, "浏览"),
+          el("button", { type: "button", class: "btn btn-sm", onClick: () => testSourcePreview(s) }, "试抓")
+        );
+        if (s.settings?.length) {
+          actions.append(el("button", { type: "button", class: "btn btn-sm", onClick: () => openSourceSecretsModal(s) }, "密钥配置"));
+        }
+        if (s.driver === "push") {
+          actions.append(el("button", {
+            type: "button",
+            class: "btn btn-sm",
             onClick: async () => {
               const ep = `${location.origin}/api/viral/sources/${s.id}/push`;
-              toast(await copyText(ep) ? `已复制推送接口：${ep}` : "复制失败");
+              toast(await copyText(ep) ? `已复制推送地址：${ep}` : "复制失败");
             },
-          }, "复制推送地址")
+          }, "复制地址"));
+        }
+        actions.append(
+          el("button", {
+            type: "button",
+            class: "btn-link",
+            style: { fontSize: "12px", color: "var(--ink-muted)", marginLeft: "4px" },
+            onClick: async () => {
+              if (!confirm(`确定卸载信源扩展「${s.name}」吗？`)) return;
+              await api("DELETE", `/api/viral/sources/${encodeURIComponent(s.id)}`);
+              toast("已卸载");
+              await Promise.all([loadSources(), loadMarkets()]);
+              updateTabButtons();
+              renderBody();
+            },
+          }, "卸载")
+        );
+
+        list.append(
+          el("div", { class: "card vr-ext-card" },
+            el("div", { class: "col", style: { gap: "4px", flex: "1", minWidth: 0 } },
+              el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
+                el("label", { class: "row", style: { gap: "7px", cursor: "pointer" } }, toggleChk, el("strong", { style: { fontSize: "13.5px" } }, s.name)),
+                ...badges
+              ),
+              s.description ? el("span", { class: "muted", style: { fontSize: "12.5px" } }, s.description) : null,
+              s.commandPreview ? el("code", { class: "mono storage-path-readout" }, s.commandPreview) : null,
+              s.driver === "push" ? el("code", { class: "mono storage-path-readout" }, `POST ${location.origin}/api/viral/sources/${s.id}/push`) : null
+            ),
+            actions
+          )
         );
       }
-      actions.append(
-        el("button", {
-          type: "button",
-          class: "btn btn-sm",
-          style: { color: "var(--danger, #b91c1c)" },
-          onClick: async () => {
-            if (!confirm(`确定删除信源扩展「${s.name}」吗？`)) return;
-            await api("DELETE", `/api/viral/sources/${encodeURIComponent(s.id)}`);
-            toast("已删除扩展");
-            await loadSources();
-            renderBody();
-          },
-        }, "删除")
-      );
-
-      list.append(
-        el("div", { class: "card vr-ext-card" },
-          el("div", { class: "col", style: { gap: "5px", flex: "1", minWidth: 0 } },
-            el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
-              el("label", { class: "row", style: { gap: "6px", cursor: "pointer" } }, toggleChk, el("strong", null, s.name)),
-              ...badges
-            ),
-            s.description ? el("span", { class: "muted", style: { fontSize: "12.5px" } }, s.description) : null,
-            s.commandPreview ? el("code", { class: "mono storage-path-readout" }, s.commandPreview) : null,
-            s.driver === "push" ? el("code", { class: "mono storage-path-readout" }, `POST ${location.origin}/api/viral/sources/${s.id}/push  (Header: X-Handraw-Clip-Token)`) : null
-          ),
-          actions
-        )
-      );
+      bodyEl.append(list);
     }
-    bodyEl.append(list);
+
+    // Section 2: Inline Official & Subscribed Markets Catalog
+    bodyEl.append(el("div", { class: "vr-section-head" },
+      el("strong", null, "官方与已订阅信源目录"),
+      state.marketsData?.repoUrl
+        ? el("button", { type: "button", class: "btn-link", style: { fontSize: "12px" }, onClick: () => openURL(state.marketsData.repoUrl) }, "查看官方仓库 handraw-viral-sources ↗")
+        : null
+    ));
+
+    if (!state.marketsData) {
+      bodyEl.append(el("div", { class: "muted", style: { padding: "14px 4px", fontSize: "12.5px" } }, "正在加载官方信源目录…"));
+      void loadMarkets();
+      return;
+    }
+
+    const marketGrid = el("div", { class: "vr-market-grid" });
+    for (const m of state.marketsData.markets || []) {
+      for (const entry of m.entries || []) {
+        const isInst = Boolean(state.marketsData.installed?.[entry.id]);
+        const installBtn = el("button", {
+          type: "button",
+          class: isInst ? "btn btn-sm" : "btn btn-primary btn-sm",
+          onClick: async () => {
+            installBtn.disabled = true;
+            installBtn.textContent = "安装中…";
+            try {
+              await api("POST", "/api/viral/markets/install", entry);
+              toast(`✓ 已安装「${entry.name}」`);
+              await Promise.all([loadSources(), loadMarkets()]);
+              updateTabButtons();
+              renderBody();
+            } catch (err) {
+              toast(err?.message || "安装失败");
+              installBtn.disabled = false;
+              installBtn.textContent = isInst ? "更新" : "安装";
+            }
+          },
+        }, isInst ? "已安装 · 更新" : "一键安装");
+
+        marketGrid.append(
+          el("div", { class: "card vr-market-card" },
+            el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "flex-start", gap: "8px" } },
+              el("div", { class: "col", style: { gap: "3px" } },
+                el("strong", { style: { fontSize: "13.5px" } }, entry.name),
+                el("div", { class: "row", style: { gap: "5px", flexWrap: "wrap" } },
+                  el("span", { class: "vr-metric-chip" }, DRIVER_LABELS[entry.driver] || entry.driver),
+                  entry.mode === "search" ? el("span", { class: "vr-metric-chip" }, "关键词检索") : null
+                )
+              ),
+              installBtn
+            ),
+            entry.description ? el("p", { class: "muted", style: { margin: "4px 0 0", fontSize: "12px", lineHeight: "1.55" } }, entry.description) : null
+          )
+        );
+      }
+    }
+    bodyEl.append(marketGrid);
   }
 
   function openTrustCommandModal(s) {
@@ -1364,11 +1552,28 @@ export async function renderViral(root, ctx, params = {}) {
 
   function openCreateRSSModal() {
     const nameIn = el("input", { class: "input", placeholder: "信源名称，如：海外 AI 官博 / 行业热点站" });
-    const urlsIn = el("textarea", { class: "input", rows: 5, placeholder: "每行一个 RSS / Atom / JSON Feed 地址，例如：\nhttps://openai.com/news/rss.xml\nhttps://simonwillison.net/atom/everything/" });
+    const urlsIn = el("textarea", { class: "input", rows: 5, placeholder: "每行一个 RSS / Atom / JSON Feed 地址" });
     const catIn = el("input", { class: "input", placeholder: "默认分类标签（可选，如：AI工具）" });
     const directChk = el("input", { type: "checkbox" });
 
+    const presetRow = el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", alignItems: "center" } },
+      el("span", { class: "muted", style: { fontSize: "12px" } }, "一键填入示例："),
+      ...RSS_EXAMPLES.map((ex) =>
+        el("button", {
+          type: "button",
+          class: "vr-sample-chip",
+          onClick: () => {
+            nameIn.value = ex.name;
+            urlsIn.value = ex.urls;
+            catIn.value = ex.category;
+            directChk.checked = ex.direct;
+          },
+        }, ex.label)
+      )
+    );
+
     showModal("新建 RSS / Atom 订阅信源", el("div", { class: "col", style: { gap: "10px" } },
+      presetRow,
       nameIn,
       urlsIn,
       catIn,
@@ -1396,6 +1601,7 @@ export async function renderViral(root, ctx, params = {}) {
             closeModal();
             toast("✓ 已创建 RSS 信源");
             await loadSources();
+            updateTabButtons();
             renderBody();
           } catch (err) { toast(err?.message || "创建失败"); }
         },
@@ -1404,26 +1610,27 @@ export async function renderViral(root, ctx, params = {}) {
   }
 
   function openCreateHTTPJSONModal() {
-    const nameIn = el("input", { class: "input", placeholder: "信源名称，如：自定义行业热榜" });
+    const nameIn = el("input", { class: "input", placeholder: "信源名称，如：掘金热门文章" });
     const cfgIn = el("textarea", { class: "input mono", rows: 12, style: { fontSize: "12px" } });
-    cfgIn.value = JSON.stringify({
-      url: "https://example.com/api/hot",
-      method: "GET",
-      direct: true,
-      itemsPath: "data.list",
-      defaults: { platform: "web", contentType: "topic", category: "热榜" },
-      mapping: {
-        id: "id",
-        title: "title",
-        summary: "desc",
-        sourceUrl: "url",
-        coverUrl: "cover",
-        authorName: "author.name",
-        "metrics.heat": "hot_value",
-      },
-    }, null, 2);
+    nameIn.value = HTTPJSON_EXAMPLES[0].name;
+    cfgIn.value = JSON.stringify(HTTPJSON_EXAMPLES[0].cfg, null, 2);
+
+    const presetRow = el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", alignItems: "center" } },
+      el("span", { class: "muted", style: { fontSize: "12px" } }, "一键填入可运行示例："),
+      ...HTTPJSON_EXAMPLES.map((ex) =>
+        el("button", {
+          type: "button",
+          class: "vr-sample-chip",
+          onClick: () => {
+            nameIn.value = ex.name;
+            cfgIn.value = JSON.stringify(ex.cfg, null, 2);
+          },
+        }, ex.label)
+      )
+    );
 
     showModal("新建 HTTP-JSON 声明式映射信源（免写代码）", el("div", { class: "col", style: { gap: "10px" } },
+      presetRow,
       nameIn,
       el("span", { class: "muted", style: { fontSize: "12px" } }, "填写接口地址与字段映射规则（支持点路径与 {{字段}} 模板）："),
       cfgIn
@@ -1448,6 +1655,7 @@ export async function renderViral(root, ctx, params = {}) {
             closeModal();
             toast("✓ 已创建 HTTP-JSON 信源");
             await loadSources();
+            updateTabButtons();
             renderBody();
           } catch (err) { toast(err?.message || "创建失败"); }
         },
@@ -1524,15 +1732,18 @@ export async function renderViral(root, ctx, params = {}) {
         const block = el("div", { class: "vr-box col", style: { gap: "8px" } },
           el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center" } },
             el("strong", null, m.title || m.source.name),
-            el("button", {
-              type: "button",
-              class: "btn-link",
-              style: { fontSize: "12px", color: "var(--danger, #b91c1c)" },
-              onClick: async () => {
-                await api("DELETE", `/api/viral/markets/${encodeURIComponent(m.source.id)}`);
-                await refreshMarkets();
-              },
-            }, "移除订阅")
+            m.official
+              ? el("span", { class: "vr-metric-chip" }, "官方内置")
+              : el("button", {
+                  type: "button",
+                  class: "btn-link",
+                  style: { fontSize: "12px", color: "var(--danger, #b91c1c)" },
+                  onClick: async () => {
+                    await api("DELETE", `/api/viral/markets/${encodeURIComponent(m.source.id)}`);
+                    await refreshMarkets();
+                    await loadMarkets();
+                  },
+                }, "移除订阅")
           ),
           m.error ? el("div", { class: "works-dir-warn" }, m.error) : null
         );

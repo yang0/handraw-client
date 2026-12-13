@@ -267,3 +267,30 @@ func TestCommandDriverTrustGateAndExecution(t *testing.T) {
 		t.Fatalf("expected stderr progress event, got %+v", gotProgress)
 	}
 }
+
+func TestDefaultPresetsSeedingAndOfflineInstall(t *testing.T) {
+	dir := t.TempDir()
+	reg := NewRegistry()
+	reg.EnsureDefaultSources(dir)
+	list := reg.List(dir, nil)
+	if len(list) != 4 {
+		t.Fatalf("expected 4 default starter sources seeded, got %d", len(list))
+	}
+	// Deleting one starter must NOT be re-seeded on subsequent EnsureDefaultSources calls.
+	if err := reg.Delete(dir, "zhihu-hot"); err != nil {
+		t.Fatal(err)
+	}
+	reg.EnsureDefaultSources(dir)
+	if len(reg.List(dir, nil)) != 3 {
+		t.Fatalf("deleted starter should not be re-seeded")
+	}
+	// Offline install of viral-hooks-pack should work immediately with embedded items.
+	m, ok, err := reg.InstallBuiltinPreset(dir, "viral-hooks-pack")
+	if err != nil || !ok || m.ID != "viral-hooks-pack" {
+		t.Fatalf("InstallBuiltinPreset failed: ok=%v err=%v", ok, err)
+	}
+	res, err := reg.Run(context.Background(), dir, "viral-hooks-pack", RunOptions{})
+	if err != nil || len(res.Items) != 12 {
+		t.Fatalf("expected 12 built-in viral hook items, got len=%d err=%v", len(res.Items), err)
+	}
+}

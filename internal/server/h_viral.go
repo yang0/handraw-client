@@ -1066,6 +1066,7 @@ func unmarshalLooseJSON(raw string, dst any) error {
 
 func (s *Server) viralSourcesList(_ http.ResponseWriter, _ *http.Request) (any, error) {
 	reg := s.viralRegistry()
+	reg.EnsureDefaultSources(s.viralSourcesDir())
 	list := reg.List(s.viralSourcesDir(), func(sourceID, key string) bool {
 		return secrets.Has(viralSecretKey(sourceID, key))
 	})
@@ -1397,28 +1398,46 @@ func (s *Server) saveViralMarkets(list []viral.MarketSource) error {
 }
 
 func (s *Server) viralMarketsList(_ http.ResponseWriter, r *http.Request) (any, error) {
-	markets := s.loadViralMarkets()
-	if markets == nil {
-		markets = []viral.MarketSource{}
+	reg := s.viralRegistry()
+	reg.EnsureDefaultSources(s.viralSourcesDir())
+	userMarkets := s.loadViralMarkets()
+	markets := make([]viral.MarketSource, 0, len(userMarkets)+1)
+	hasOfficial := false
+	for _, um := range userMarkets {
+		if um.ID == viral.OfficialMarketID || strings.EqualFold(um.URL, viral.OfficialMarketGitHubURL) {
+			hasOfficial = true
+		}
+		markets = append(markets, um)
 	}
+	if !hasOfficial {
+		markets = append([]viral.MarketSource{viral.DefaultOfficialMarket()}, markets...)
+	}
+
 	installed := map[string]bool{}
-	for _, st := range s.viralRegistry().List(s.viralSourcesDir(), nil) {
+	for _, st := range reg.List(s.viralSourcesDir(), nil) {
 		installed[st.ID] = true
 	}
 	type marketResp struct {
-		Source  viral.MarketSource  `json:"source"`
-		Title   string              `json:"title,omitempty"`
-		Entries []viral.MarketEntry `json:"entries"`
-		Error   string              `json:"error,omitempty"`
+		Source   viral.MarketSource  `json:"source"`
+		Title    string              `json:"title,omitempty"`
+		Official bool                `json:"official,omitempty"`
+		Entries  []viral.MarketEntry `json:"entries"`
+		Error    string              `json:"error,omitempty"`
 	}
 	results := make([]marketResp, 0, len(markets))
-	hc := netutil.NewClient(12 * time.Second)
+	hc := netutil.NewClient(8 * time.Second)
 	for _, ms := range markets {
-		mr := marketResp{Source: ms, Entries: []viral.MarketEntry{}}
+		isOfficial := ms.ID == viral.OfficialMarketID || strings.EqualFold(ms.URL, viral.OfficialMarketGitHubURL)
+		mr := marketResp{Source: ms, Official: isOfficial, Entries: []viral.MarketEntry{}}
 		if ms.Enabled {
 			idx, err := viral.FetchMarketIndex(r.Context(), hc, ms)
 			if err != nil {
-				mr.Error = err.Error()
+				if isOfficial {
+					mr.Title = "手绘风官方爆款信源库（内置镜像）"
+					mr.Entries = viral.BuiltinOfficialCatalog()
+				} else {
+					mr.Error = err.Error()
+				}
 			} else {
 				mr.Title = firstStr(idx.Title.Label(), ms.Name)
 				mr.Entries = idx.Sources
@@ -1429,6 +1448,7 @@ func (s *Server) viralMarketsList(_ http.ResponseWriter, r *http.Request) (any, 
 	return map[string]any{
 		"markets":   results,
 		"installed": installed,
+		"repoUrl":   viral.OfficialMarketRepoURL,
 	}, nil
 }
 
@@ -1485,12 +1505,23 @@ func (s *Server) viralMarketsInstall(_ http.ResponseWriter, r *http.Request) (an
 	if err := decode(r, &entry); err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(entry.Source.URL) == "" {
-		return nil, bad("缺少扩展安装地址")
-	}
 	reg := s.viralRegistry()
-	m, err := reg.InstallFromMarket(r.Context(), netutil.NewClient(30*time.Second), s.viralSourcesDir(), entry)
-	if err != nil {
+	var (
+		m   *viral.SourceManifest
+		err error
+	)
+	if strings.TrimSpace(entry.Source.URL) != "" {
+		m, err = reg.InstallFromMarket(r.Context(), netutil.NewClient(15*time.Second), s.viralSourcesDir(), entry)
+	}
+	if err != nil || m == nil {
+		if bm, ok, bErr := reg.InstallBuiltinPreset(s.viralSourcesDir(), entry.ID); ok && bErr == nil {
+			m, err = bm, nil
+		}
+	}
+	if err != nil || m == nil {
+		if err == nil {
+			err = bad("缺少扩展安装地址")
+		}
 		return nil, bad(err.Error())
 	}
 	s.trackViralFeature("viral_source_used", map[string]any{"driver": m.Driver, "action": "install"})
