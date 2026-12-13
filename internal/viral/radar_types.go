@@ -23,7 +23,7 @@ func RadarPlatformEngine(platform string) string {
 	switch NormalizePlatform(platform) {
 	case PlatformYouTube, PlatformBilibili:
 		return RadarEngineDirect
-	case PlatformDouyin, PlatformXiaohongshu:
+	case PlatformDouyin, PlatformXiaohongshu, PlatformXArticle:
 		return RadarEngineExtension
 	default:
 		return ""

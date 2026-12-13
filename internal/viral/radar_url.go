@@ -30,7 +30,14 @@ var (
 	xhsProfileUIDRe = regexp.MustCompile(`/user/profile/([A-Za-z0-9]{16,40})`)
 	ytChannelIDRe   = regexp.MustCompile(`/channel/(UC[A-Za-z0-9_-]{16,40})`)
 	ytHandleRe      = regexp.MustCompile(`^/(@[A-Za-z0-9._-]{2,64})`)
+	xHandleRe       = regexp.MustCompile(`^/([A-Za-z0-9_]{1,30})(?:/|$)`)
 )
+
+var xReservedPaths = map[string]bool{
+	"home": true, "explore": true, "notifications": true, "messages": true,
+	"i": true, "search": true, "settings": true, "compose": true,
+	"intent": true, "login": true, "signup": true, "tos": true, "privacy": true,
+}
 
 // ExtractProfileURLs pulls one or more URLs from pasted text (supports share text blobs
 // copied from Douyin/Xiaohongshu apps as well as newline-separated profile links).
@@ -228,9 +235,27 @@ func ParseProfileURL(rawURL string) (ParsedProfile, error) {
 			}, nil
 		}
 		return ParsedProfile{}, fmt.Errorf("请粘贴小红书博主主页链接或笔记分享链接（如 xiaohongshu.com/user/profile/... 或 xhslink.com/...）")
+
+	case host == "x.com" || strings.HasSuffix(host, ".x.com") || host == "twitter.com" || strings.HasSuffix(host, ".twitter.com"):
+		m := xHandleRe.FindStringSubmatch(path)
+		if len(m) != 2 {
+			return ParsedProfile{}, fmt.Errorf("请粘贴 X (Twitter) 博主主页或推文链接（如 https://x.com/karpathy）")
+		}
+		handle := strings.TrimSpace(m[1])
+		low := strings.ToLower(handle)
+		if xReservedPaths[low] {
+			return ParsedProfile{}, fmt.Errorf("请粘贴具体 X 博主主页链接（如 https://x.com/karpathy），而非系统页面")
+		}
+		return ParsedProfile{
+			Platform:       PlatformXArticle,
+			Engine:         RadarEngineExtension,
+			ProfileURL:     "https://x.com/" + handle,
+			PlatformUserID: low,
+			HintName:       "@" + handle,
+		}, nil
 	}
 
-	return ParsedProfile{}, fmt.Errorf("暂不支持该链接平台（当前支持：抖音、小红书、B站、YouTube 主页或作品分享链接）")
+	return ParsedProfile{}, fmt.Errorf("暂不支持该链接平台（当前支持：抖音、小红书、B站、YouTube、X 主页或作品链接）")
 }
 
 // ResolveShortProfileURL follows redirects for short share links (v.douyin.com / xhslink.com / b23.tv)

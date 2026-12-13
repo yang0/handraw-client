@@ -7035,6 +7035,27 @@ dialog.modal-asset-detail {
 .vr-creator-dot.is-yt { background: #cc2929; }
 .vr-creator-dot.is-xhs { background: #ff2442; }
 .vr-creator-dot.is-dy { background: #1e1b18; }
+.vr-creator-dot.is-x { background: #14171a; }
+.vr-wf-media.is-text-quote {
+  min-height: 118px;
+  max-height: 220px;
+  background: linear-gradient(155deg, var(--surface) 0%, var(--surface-2) 100%);
+  border-bottom: 1px solid var(--line);
+}
+.vr-text-cover.is-x-quote {
+  padding: 36px 14px 16px;
+  font-size: 13px;
+  line-height: 1.6;
+  text-align: left;
+  align-items: flex-start;
+  justify-content: flex-start;
+  color: var(--ink);
+  white-space: pre-line;
+  display: -webkit-box;
+  -webkit-line-clamp: 6;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
 .vr-creator-name {
   max-width: 132px;
   overflow: hidden;

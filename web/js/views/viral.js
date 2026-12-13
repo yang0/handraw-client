@@ -20,6 +20,7 @@ const RADAR_PLATFORMS = [
   { id: "all", label: "全部平台" },
   { id: "douyin", label: "抖音" },
   { id: "xiaohongshu", label: "小红书" },
+  { id: "x_article", label: "X" },
   { id: "bilibili", label: "B站" },
   { id: "youtube", label: "YouTube" },
 ];
@@ -489,8 +490,8 @@ export async function renderViral(root, ctx) {
       if (e > 0) {
         parts.push(
           res?.workerOnline
-            ? `${e} 个抖音/小红书号已派发给 Chrome 灵感捕手静默巡检`
-            : `${e} 个抖音/小红书号已入队，请打开已安装「手绘风灵感捕手 v1.1」的 Chrome`
+            ? `${e} 个扩展巡检号（抖音/小红书/X）已派发给 Chrome 灵感捕手静默巡检`
+            : `${e} 个扩展巡检号（抖音/小红书/X）已入队，请打开已安装「手绘风灵感捕手 v1.1」的 Chrome`
         );
       }
       toast(parts.join("；"));
@@ -579,8 +580,8 @@ export async function renderViral(root, ctx) {
     const workerPill = el("span", {
       class: "vr-worker-pill" + (state.stats.workerOnline ? " is-online" : ""),
       title: state.stats.workerOnline
-        ? `Chrome 灵感捕手扩展已在线（v${state.stats.workerVersion || "1.1"}），抖音与小红书对标号会自动后台静默巡检`
-        : "B站与 YouTube 由客户端后台直连；若需追踪抖音/小红书对标号，请在 Chrome 加载或更新「手绘风灵感捕手」扩展",
+        ? `Chrome 灵感捕手扩展已在线（v${state.stats.workerVersion || "1.1"}），抖音、小红书与 X 对标号会自动后台静默巡检`
+        : "B站与 YouTube 由客户端后台直连；若需追踪抖音/小红书/X 对标号，请在 Chrome 加载或更新「手绘风灵感捕手」扩展",
     },
       el("span", { class: "vr-worker-dot" }),
       state.stats.workerOnline ? "捕手在线" : (hasExtAccounts ? "等待捕手" : "直连就绪")
@@ -852,8 +853,12 @@ export async function renderViral(root, ctx) {
     }, post.savedViralId ? "✓ 已进爆款库" : "★ 收进爆款库");
 
     const isOutlier = Number(post.outlierRatio || 0) >= 2.0;
-    const media = el("div", { class: "vr-wf-media", style: aspectStyle },
-      imgEl || el("div", { class: "vr-text-cover" }, post.title || "未命名作品"),
+    const isTextOnlyX = !imgEl && post.platform === "x_article";
+    const media = el("div", {
+      class: "vr-wf-media" + (isTextOnlyX ? " is-text-quote" : ""),
+      style: isTextOnlyX ? {} : aspectStyle,
+    },
+      imgEl || el("div", { class: "vr-text-cover" + (isTextOnlyX ? " is-x-quote" : "") }, post.summary ? `${post.title}\n${post.summary}` : (post.title || "未命名作品")),
       el("div", { class: "vr-wf-badges-tl" },
         el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static" } }, pInfo.short),
         !post.isRead ? el("span", { class: "vr-new-pill" }, "NEW") : null
@@ -886,7 +891,7 @@ export async function renderViral(root, ctx) {
     },
       media,
       el("div", { class: "vr-card-body" },
-        el("h3", { class: "vr-card-title" }, post.title || "未命名作品"),
+        isTextOnlyX ? null : el("h3", { class: "vr-card-title" }, post.title || "未命名作品"),
         el("div", { class: "vr-card-meta" },
           el("button", {
             type: "button",
@@ -1078,7 +1083,7 @@ export async function renderViral(root, ctx) {
     const urlsIn = el("textarea", {
       class: "input",
       rows: 6,
-      placeholder: "粘贴 1 个或多个博主主页链接，或任意作品/笔记分享链接（每行一个，支持直接贴 App 分享文案）：\nhttps://www.douyin.com/user/MS4wLjABAAAA... 或 https://v.douyin.com/...\nhttps://www.xiaohongshu.com/user/profile/5f... 或 https://xhslink.com/...\nhttps://space.bilibili.com/946974 或 B站视频链接\nhttps://www.youtube.com/@OpenAI 或 YouTube 视频链接",
+      placeholder: "粘贴 1 个或多个博主主页链接，或任意作品/推文分享链接（每行一个，支持直接贴 App 分享文案）：\nhttps://www.douyin.com/user/MS4wLjABAAAA... 或 https://v.douyin.com/...\nhttps://www.xiaohongshu.com/user/profile/5f... 或 https://xhslink.com/...\nhttps://x.com/karpathy 或任意 X 推文链接\nhttps://space.bilibili.com/946974 或 B站视频链接\nhttps://www.youtube.com/@OpenAI 或 YouTube 视频链接",
     });
     const groupIn = el("input", { class: "input", placeholder: "可选：赛道分组（如 AI 工具、手绘视觉、独立开发）" });
     const statusLine = el("div", { class: "muted", style: { fontSize: "12.5px", lineHeight: "1.6" } });
@@ -1128,7 +1133,7 @@ export async function renderViral(root, ctx) {
     showModal("添加对标号（支持批量粘贴）", el("div", { class: "col", style: { gap: "10px" } },
       el("div", { class: "vr-info-banner" },
         el("strong", null, "双引擎静默拉取机制："),
-        el("span", null, "B站 / YouTube 由客户端后台免登直连；抖音 / 小红书通过你已登录的 Chrome「手绘风灵感捕手 v1.1」扩展按慢节奏后台巡检（零逆向、低风控）。")
+        el("span", null, "B站 / YouTube 由客户端后台免登直连；抖音 / 小红书 / X 通过你已登录的 Chrome「手绘风灵感捕手 v1.1」扩展按慢节奏后台巡检（自动跳过纯转推、零逆向、低风控）。")
       ),
       urlsIn,
       el("div", { class: "col", style: { gap: "6px" } },

@@ -5,12 +5,14 @@
 const RADAR_ALARM_NAME = "handraw-radar-poll";
 const WORKER_VERSION = "1.1.0";
 const DOUYIN_COOLDOWN_MS = 28000;
+const X_COOLDOWN_MS = 35000;
 const XHS_MIN_COOLDOWN_MS = 65000;
 const XHS_MAX_COOLDOWN_MS = 135000;
 const XHS_MAX_PER_HOUR = 6;
 
 let radarBusy = false;
 let lastDouyinAt = 0;
+let lastXAt = 0;
 let nextXhsAllowedAt = 0;
 let xhsRunTimestamps = [];
 
@@ -321,6 +323,170 @@ function extractXiaohongshuProfileInPage(maxItems) {
   };
 }
 
+// Executed in page MAIN world to read X (Twitter) creator profile & recent original tweets/articles.
+// Uses incremental collection across 2 smooth scrolls so X's virtualized timeline never drops top tweets.
+async function extractXProfileInPage(maxItems) {
+  const sleepIn = (ms) => new Promise((r) => setTimeout(r, ms));
+  const parseCount = (raw) => {
+    const s = String(raw || "").replace(/,/g, "").trim();
+    if (!s) return 0;
+    const m = s.match(/([0-9]+(?:\.[0-9]+)?)\s*(亿|万|w|k|m|b)?/i);
+    if (!m) return 0;
+    let n = parseFloat(m[1]);
+    if (!Number.isFinite(n)) return 0;
+    const u = (m[2] || "").toLowerCase();
+    if (u === "亿") n *= 1e8;
+    else if (u === "万" || u === "w") n *= 1e4;
+    else if (u === "k") n *= 1e3;
+    else if (u === "m") n *= 1e6;
+    else if (u === "b") n *= 1e9;
+    return Math.round(n);
+  };
+
+  const hrefNow = String(location.href || "");
+  const bodyText = (document.body?.innerText || "").slice(0, 4000);
+  if (/\/i\/flow\/login|\/account\/access/.test(hrefNow)) {
+    return { status: "needs_login", error: "请先在 Chrome 中登录 X (x.com)，再重新巡检" };
+  }
+
+  // Creator metadata (exclude logged-in user's sidebar account switcher!)
+  let name = "";
+  let handle = "";
+  const userNameBlock = document.querySelector('[data-testid="UserName"]');
+  if (userNameBlock) {
+    const lines = (userNameBlock.innerText || "").split("\n").map((s) => s.trim()).filter(Boolean);
+    if (lines[0] && !lines[0].startsWith("@")) name = lines[0];
+    const atLine = lines.find((l) => l.startsWith("@"));
+    if (atLine) handle = atLine.slice(1);
+  }
+  if (!handle) {
+    const m = location.pathname.match(/^\/([A-Za-z0-9_]{1,30})/);
+    if (m) handle = m[1];
+  }
+
+  let avatarUrl = "";
+  const primaryCol = document.querySelector('[data-testid="primaryColumn"]') || document;
+  const avaImg = Array.from(primaryCol.querySelectorAll('a[href$="/photo"] img, [data-testid^="UserAvatar-Container"] img'))
+    .find((im) => im.src && /profile_images/i.test(im.src) && !im.closest('[data-testid="SideNav_AccountSwitcher_Button"]') && (im.getBoundingClientRect().width || 0) >= 60);
+  if (avaImg?.src) {
+    avatarUrl = avaImg.src.replace(/_normal(\.[a-z]+)$/i, "_400x400$1");
+  }
+
+  const bio = (primaryCol.querySelector('[data-testid="UserDescription"]')?.innerText || "").trim();
+  let followers = 0;
+  const folLink = primaryCol.querySelector('a[href$="/verified_followers"], a[href$="/followers"]');
+  if (folLink?.innerText) followers = parseCount(folLink.innerText);
+
+  const seen = new Set();
+  const posts = [];
+
+  const harvestVisible = () => {
+    const articles = Array.from((document.querySelector('[data-testid="primaryColumn"]') || document).querySelectorAll('article[data-testid="tweet"]'));
+    for (const art of articles) {
+      if (posts.length >= maxItems) break;
+      const socialCtx = (art.querySelector('[data-testid="socialContext"]')?.innerText || "").trim();
+      if (/reposted|retweeted|转推|转帖/i.test(socialCtx)) continue;
+
+      const timeEl = art.querySelector("time");
+      const statusLink = timeEl?.closest('a[href*="/status/"]') || art.querySelector('a[href*="/status/"]');
+      const href = statusLink?.href || "";
+      const m = href.match(/\/([A-Za-z0-9_]+)\/status\/(\d{10,25})/);
+      if (!m) continue;
+      const itemId = m[2];
+      if (seen.has(itemId)) continue;
+      seen.add(itemId);
+
+      const articleTitle = (art.querySelector('[data-testid="twitter-article-title"]')?.innerText || "").trim();
+      const tweetText = (art.querySelector('[data-testid="tweetText"]')?.innerText || "").trim();
+      const cardText = (art.querySelector('[data-testid="card.wrapper"]')?.innerText || "").trim();
+      const fullText = articleTitle
+        ? (tweetText ? `${articleTitle}\n${tweetText}` : articleTitle)
+        : (tweetText || cardText);
+      const titleLine = (articleTitle || tweetText.split("\n")[0] || cardText.split("\n")[0] || `X 推文 ${itemId.slice(-6)}`).trim();
+      const summary = fullText && fullText !== titleLine ? fullText.slice(0, 320) : "";
+
+      let coverUrl = "";
+      let coverWidth = 0;
+      let coverHeight = 0;
+      const photoImg = art.querySelector('[data-testid="tweetPhoto"] img, [data-testid="card.layoutLarge.media"] img, [data-testid="card.layoutSmall.media"] img');
+      if (photoImg?.src && !/emoji|profile_images/i.test(photoImg.src)) {
+        coverUrl = photoImg.currentSrc || photoImg.src;
+        coverWidth = photoImg.naturalWidth || 0;
+        coverHeight = photoImg.naturalHeight || 0;
+      } else {
+        const vid = art.querySelector('[data-testid="videoPlayer"] video[poster]');
+        if (vid?.poster) {
+          coverUrl = vid.poster;
+          coverWidth = 16;
+          coverHeight = 9;
+        }
+      }
+
+      const metricOf = (sel) => {
+        const node = art.querySelector(sel);
+        if (!node) return 0;
+        const aria = node.getAttribute("aria-label") || "";
+        if (aria) {
+          const v = parseCount(aria);
+          if (v > 0) return v;
+        }
+        return parseCount(node.innerText || "");
+      };
+
+      const replies = metricOf('[data-testid="reply"]');
+      const shares = metricOf('[data-testid="retweet"]');
+      const likes = metricOf('[data-testid="like"]');
+      const bookmarks = metricOf('[data-testid="bookmark"]');
+      const views = metricOf('a[href*="/analytics"]');
+      const hasVideo = Boolean(art.querySelector('[data-testid="videoPlayer"]'));
+
+      posts.push({
+        itemId,
+        title: titleLine.slice(0, 180),
+        summary,
+        sourceUrl: `https://x.com/${m[1]}/status/${itemId}`,
+        coverUrl,
+        coverWidth,
+        coverHeight,
+        contentType: hasVideo ? "video" : "article",
+        publishedAt: timeEl?.getAttribute("datetime") || "",
+        metrics: {
+          views,
+          likes,
+          collects: bookmarks,
+          comments: replies,
+          shares,
+          metricSource: "clipper",
+        },
+      });
+    }
+  };
+
+  harvestVisible();
+  for (let step = 0; step < 2 && posts.length < maxItems; step++) {
+    try { window.scrollBy({ top: 920, behavior: "smooth" }); } catch {}
+    await sleepIn(1400);
+    harvestVisible();
+  }
+
+  if (!posts.length) {
+    if (/Something went wrong|Rate limit|Try again|出错了|稍后再试|Sign in to X|登录 X/.test(bodyText)) {
+      return { status: "needs_login", error: "X 页面加载受限或需要登录，请在 Chrome 打开 x.com 确认登录态后重试" };
+    }
+    return {
+      status: "error",
+      error: "未读取到该 X 账号的公开推文（请确认 Chrome 已登录 X 且代理连通）",
+      profile: { name, handle, avatarUrl, bio, followers },
+    };
+  }
+
+  return {
+    status: "ok",
+    profile: { name: name || (handle ? `@${handle}` : ""), handle, avatarUrl, bio, followers, platformUserId: handle.toLowerCase() },
+    posts,
+  };
+}
+
 // Resolve a single Douyin video/note page or Xiaohongshu note page into the author's profile URL.
 function extractAuthorProfileUrlInPage(platform) {
   if (platform === "douyin") {
@@ -394,7 +560,7 @@ async function runSingleRadarTask(cfg, task) {
       await sleep(3200 + Math.floor(Math.random() * 1400));
     }
 
-    // Polite human-like dwell & smooth scrolling (extra gentle for Xiaohongshu).
+    // Polite human-like dwell & smooth scrolling (extra gentle for Xiaohongshu & X).
     if (task.platform === "xiaohongshu") {
       await sleep(1600 + Math.floor(Math.random() * 1800));
       await chrome.scripting.executeScript({
@@ -407,6 +573,9 @@ async function runSingleRadarTask(cfg, task) {
         func: () => { try { window.scrollBy({ top: 360, behavior: "smooth" }); } catch {} },
       }).catch(() => {});
       await sleep(1300 + Math.floor(Math.random() * 800));
+    } else if (task.platform === "x_article") {
+      // extractXProfileInPage performs its own incremental scroll-and-harvest so top tweets stay captured.
+      await sleep(1400 + Math.floor(Math.random() * 800));
     } else {
       await chrome.scripting.executeScript({
         target: { tabId },
@@ -416,7 +585,9 @@ async function runSingleRadarTask(cfg, task) {
     }
 
     const maxItems = Number(task.maxItems) > 0 ? Number(task.maxItems) : 16;
-    const extractor = task.platform === "xiaohongshu" ? extractXiaohongshuProfileInPage : extractDouyinProfileInPage;
+    const extractor = task.platform === "xiaohongshu"
+      ? extractXiaohongshuProfileInPage
+      : (task.platform === "x_article" ? extractXProfileInPage : extractDouyinProfileInPage);
     const results = await chrome.scripting.executeScript({
       target: { tabId },
       world: "MAIN",
@@ -473,10 +644,12 @@ export async function pollRadarOnce(loadConfig, { force = false } = {}) {
     const nowCheck = Date.now();
     const xhsCooling = !force && (nowCheck < nextXhsAllowedAt || xhsRunTimestamps.length >= XHS_MAX_PER_HOUR);
     const dyCooling = !force && (nowCheck - lastDouyinAt < DOUYIN_COOLDOWN_MS);
+    const xCooling = !force && (nowCheck - lastXAt < X_COOLDOWN_MS);
     const skipList = [];
     if (xhsCooling) skipList.push("xiaohongshu");
     if (dyCooling) skipList.push("douyin");
-    if (skipList.length >= 2) {
+    if (xCooling) skipList.push("x_article");
+    if (skipList.length >= 3) {
       return { ok: true, cooldown: true };
     }
     const qs = new URLSearchParams({ v: WORKER_VERSION });
@@ -524,6 +697,11 @@ export async function pollRadarOnce(loadConfig, { force = false } = {}) {
     if (task.platform === "xiaohongshu") {
       xhsRunTimestamps.push(finNow);
       nextXhsAllowedAt = finNow + XHS_MIN_COOLDOWN_MS + Math.floor(Math.random() * (XHS_MAX_COOLDOWN_MS - XHS_MIN_COOLDOWN_MS));
+    } else if (task.platform === "x_article") {
+      lastXAt = finNow;
+      if ((extracted.status || "ok") === "ok") {
+        setTimeout(() => void pollRadarOnce(loadConfig, { force: false }), X_COOLDOWN_MS + 1500);
+      }
     } else {
       lastDouyinAt = finNow;
       if ((extracted.status || "ok") === "ok") {

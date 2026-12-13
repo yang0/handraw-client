@@ -73,6 +73,18 @@ func TestParseProfileURLAndBatchExtraction(t *testing.T) {
 	if err != nil || p5.Platform != PlatformDouyin || !p5.NeedsResolve {
 		t.Fatalf("bad v.douyin.com parse: %+v err=%v", p5, err)
 	}
+	// X (Twitter) profile and single-tweet links must resolve to canonical https://x.com/<handle>.
+	px1, err := ParseProfileURL("https://x.com/karpathy")
+	if err != nil || px1.Platform != PlatformXArticle || px1.Engine != RadarEngineExtension || px1.PlatformUserID != "karpathy" || px1.ProfileURL != "https://x.com/karpathy" {
+		t.Fatalf("bad x profile parse: %+v err=%v", px1, err)
+	}
+	px2, err := ParseProfileURL("https://twitter.com/OpenAI/status/1900000000000000000?s=20")
+	if err != nil || px2.Platform != PlatformXArticle || px2.PlatformUserID != "openai" || px2.ProfileURL != "https://x.com/OpenAI" {
+		t.Fatalf("bad x status parse: %+v err=%v", px2, err)
+	}
+	if _, err := ParseProfileURL("https://x.com/home"); err == nil {
+		t.Fatalf("expected reserved x.com/home path to be rejected")
+	}
 }
 
 func TestComputeOutlierRatiosAndHistoryRetention(t *testing.T) {

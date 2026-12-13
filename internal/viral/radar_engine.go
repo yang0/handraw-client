@@ -863,7 +863,7 @@ func (s *RadarService) IngestWorkerReport(rep RadarWorkerReport) (int, error) {
 	cfg := s.GetSettings()
 
 	if rep.Profile != nil {
-		if n := strings.TrimSpace(rep.Profile.Name); n != "" && n != "抖音" && n != "小红书" && !strings.Contains(n, "记录美好生活") {
+		if n := strings.TrimSpace(rep.Profile.Name); n != "" && n != "抖音" && n != "小红书" && n != "X" && n != "Twitter" && !strings.Contains(n, "记录美好生活") && !strings.HasPrefix(n, "Log in") {
 			acc.Name = n
 		}
 		if strings.TrimSpace(rep.Profile.Handle) != "" {
