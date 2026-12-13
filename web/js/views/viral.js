@@ -306,6 +306,7 @@ export async function renderViral(root, ctx) {
   });
   ctx.onCleanup?.(() => {
     clearTimeout(liveRefreshTimer);
+    document.querySelector(".vr-drawer-backdrop")?.remove();
     disconnectObservers();
     unsubRadar?.();
     unsubViral?.();
@@ -538,6 +539,31 @@ export async function renderViral(root, ctx) {
     });
 
     const hasExtAccounts = state.accounts.some((a) => a.engine === "extension");
+    const visibleAccounts = state.radarPlatform === "all"
+      ? state.accounts
+      : state.accounts.filter((a) => a.platform === state.radarPlatform);
+    const problemAccounts = visibleAccounts.filter((a) => a.status === "needs_login" || a.status === "error");
+
+    const creatorsTrigger = el("button", {
+      type: "button",
+      class: "btn btn-sm vr-creators-btn" + (state.radarAccountId ? " is-filtered" : ""),
+      title: "打开对标号列表（支持搜索、按博主筛选、分组与管理）",
+      onClick: () => openCreatorsDrawer("all"),
+    },
+      state.radarAccountId
+        ? `对标号：${(state.accounts.find((a) => a.id === state.radarAccountId)?.name || "已筛选").slice(0, 10)} ▾`
+        : `对标号 (${visibleAccounts.length}) ▾`
+    );
+
+    const problemPill = problemAccounts.length
+      ? el("button", {
+          type: "button",
+          class: "vr-warn-pill",
+          title: `有 ${problemAccounts.length} 个对标号需要检查或重新登录，点击查看`,
+          onClick: () => openCreatorsDrawer("problem"),
+        }, `⚠ ${problemAccounts.length} 个需处理`)
+      : null;
+
     const workerPill = el("span", {
       class: "vr-worker-pill" + (state.stats.workerOnline ? " is-online" : ""),
       title: state.stats.workerOnline
@@ -545,7 +571,7 @@ export async function renderViral(root, ctx) {
         : "B站与 YouTube 由客户端后台直连；若需追踪抖音/小红书对标号，请在 Chrome 加载或更新「手绘风灵感捕手」扩展",
     },
       el("span", { class: "vr-worker-dot" }),
-      state.stats.workerOnline ? "捕手巡检在线" : (hasExtAccounts ? "等待 Chrome 捕手" : "直连就绪")
+      state.stats.workerOnline ? "捕手在线" : (hasExtAccounts ? "等待捕手" : "直连就绪")
     );
 
     const filterRow = el("div", { class: "pp-filter-pills" });
@@ -585,11 +611,18 @@ export async function renderViral(root, ctx) {
     const groups = Object.entries(state.radarGroupCounts).sort((a, b) => b[1] - a[1]);
     if (groups.length) {
       filterRow.appendChild(el("span", { class: "pp-filter-sep", "aria-hidden": "true" }));
-      for (const [g, cnt] of groups.slice(0, 8)) {
+      const maxG = state.showAllGroups ? groups.length : 6;
+      for (const [g, cnt] of groups.slice(0, maxG)) {
         addChip(`${g} ${cnt}`, state.radarGroup === g, () => {
           state.radarGroup = state.radarGroup === g ? "" : g;
           void resetAndLoadRadarPosts();
         });
+      }
+      if (groups.length > 6) {
+        addChip(state.showAllGroups ? "收起 ▴" : `更多分组 (${groups.length - 6}) ▾`, false, () => {
+          state.showAllGroups = !state.showAllGroups;
+          renderBody();
+        }, "is-more");
       }
     }
 
@@ -618,10 +651,12 @@ export async function renderViral(root, ctx) {
       }, `保留 ${state.settings.retentionDays} 天 · 缓存 ${fmtBytes(state.stats.cacheBytes)}`)
     );
 
-    const topShell = el("div", { class: "pp-toolbar-shell col", style: { marginBottom: "12px" } },
+    const topShell = el("div", { class: "pp-toolbar-shell col", style: { marginBottom: "14px" } },
       el("div", { class: "pp-toolbar-row1" },
         platPills,
         el("div", { class: "pp-toolbar-right" },
+          problemPill,
+          state.accounts.length ? creatorsTrigger : null,
           workerPill,
           searchIn
         )
@@ -648,68 +683,41 @@ export async function renderViral(root, ctx) {
       return;
     }
 
-    // Tracked creators horizontal strip (filtered by current platform)
-    const visibleAccounts = state.radarPlatform === "all"
-      ? state.accounts
-      : state.accounts.filter((a) => a.platform === state.radarPlatform);
-
-    if (visibleAccounts.length) {
-      const strip = el("div", { class: "vr-creator-strip" },
-        el("button", {
-          type: "button",
-          class: "vr-creator-chip" + (!state.radarAccountId ? " is-active" : ""),
-          onClick: () => {
-            if (!state.radarAccountId) return;
-            state.radarAccountId = "";
-            void resetAndLoadRadarPosts();
-          },
-        }, `全部对标号 (${visibleAccounts.length})`),
-        ...visibleAccounts.map((acc) => {
-          const isAct = state.radarAccountId === acc.id;
-          const pInfo = platformInfo(acc.platform);
-          const stCls = acc.status === "needs_login" || acc.status === "error" ? " is-warn" : (acc.status === "syncing" ? " is-syncing" : "");
-          return el("button", {
-            type: "button",
-            class: "vr-creator-chip" + (isAct ? " is-active" : "") + stCls,
-            title: `${acc.name}（${pInfo.label}）· ${accountStatusText(acc)}${acc.lastError ? `\n${acc.lastError}` : ""}`,
-            onClick: () => {
-              state.radarAccountId = isAct ? "" : acc.id;
-              void resetAndLoadRadarPosts();
-            },
-          },
-            acc.avatarUrl
-              ? el("img", {
-                  class: "vr-creator-ava",
-                  src: viralCoverImg(acc.avatarUrl),
-                  alt: "",
-                  loading: "lazy",
-                  onError: (ev) => { ev.currentTarget.style.display = "none"; },
-                })
-              : el("span", { class: `vr-creator-dot is-${pInfo.tone}` }),
-            el("span", { class: "vr-creator-name" }, acc.name || acc.platformUserID),
-            acc.unreadCount > 0 ? el("span", { class: "vr-creator-unread" }, String(acc.unreadCount)) : null,
-            (acc.status === "needs_login" || acc.status === "error") ? el("span", { class: "vr-creator-warn-ico" }, "!") : null
-          );
-        }),
-        el("button", {
-          type: "button",
-          class: "vr-creator-chip vr-creator-manage",
-          onClick: () => openManageAccountsModal(),
-        }, `管理对标号 (${state.accounts.length})`)
-      );
-      bodyEl.appendChild(strip);
-    }
-
-    // If a single creator is selected and has a login/error warning, show a gentle banner
+    // Focused single-creator context bar (only shown when user drills into one creator)
     if (state.radarAccountId) {
       const selAcc = state.accounts.find((a) => a.id === state.radarAccountId);
-      if (selAcc && (selAcc.status === "needs_login" || selAcc.status === "error")) {
+      if (selAcc) {
+        const pInfo = platformInfo(selAcc.platform);
+        const hasWarn = selAcc.status === "needs_login" || selAcc.status === "error";
         bodyEl.appendChild(
-          el("div", { class: "works-dir-warn row", style: { justifyContent: "space-between", alignItems: "center", gap: "10px", marginBottom: "12px" } },
-            el("span", null, `⚠ ${selAcc.name}：${selAcc.lastError || "上次巡检未成功"}`),
-            el("div", { class: "row", style: { gap: "6px" } },
-              el("button", { type: "button", class: "btn btn-sm", onClick: () => openURL(selAcc.profileURL || selAcc.profileUrl) }, "去浏览器打开主页 ↗"),
-              el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => triggerRadarSync(selAcc.id, selAcc.platform) }, "重新巡检")
+          el("div", { class: "vr-active-creator-bar" + (hasWarn ? " is-warn" : "") },
+            el("div", { class: "row", style: { gap: "10px", alignItems: "center", minWidth: 0, flexWrap: "wrap" } },
+              selAcc.avatarUrl
+                ? el("img", { class: "vr-creator-ava", style: { width: "28px", height: "28px" }, src: viralCoverImg(selAcc.avatarUrl), alt: "" })
+                : el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static" } }, pInfo.short),
+              el("div", { class: "col", style: { gap: "2px", minWidth: 0 } },
+                el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
+                  el("strong", { style: { fontSize: "13.5px" } }, selAcc.name || selAcc.platformUserID),
+                  el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static" } }, pInfo.short),
+                  selAcc.group ? el("span", { class: "vr-metric-chip" }, selAcc.group) : null,
+                  selAcc.followers > 0 ? el("span", { class: "muted", style: { fontSize: "12px" } }, `${fmtCount(selAcc.followers)} 粉`) : null,
+                  el("span", { class: "muted", style: { fontSize: "12px" } }, `· ${selAcc.postCount || 0} 条 · ${accountStatusText(selAcc)}`)
+                ),
+                hasWarn ? el("span", { style: { fontSize: "12px", color: "var(--accent)" } }, `⚠ ${selAcc.lastError || "上次巡检未成功，可点击右侧去浏览器查看或重新巡检"}`) : null
+              )
+            ),
+            el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
+              el("button", { type: "button", class: "btn btn-sm", onClick: () => openCreatorsDrawer("all") }, "切换对标号"),
+              el("button", { type: "button", class: "btn btn-sm", onClick: () => openURL(selAcc.profileUrl) }, "主页 ↗"),
+              el("button", { type: "button", class: "btn btn-sm", onClick: () => triggerRadarSync(selAcc.id, selAcc.platform) }, "重新巡检"),
+              el("button", {
+                type: "button",
+                class: "btn btn-sm",
+                onClick: () => {
+                  state.radarAccountId = "";
+                  void resetAndLoadRadarPosts();
+                },
+              }, "查看全部 ×")
             )
           )
         );
@@ -838,7 +846,17 @@ export async function renderViral(root, ctx) {
       el("div", { class: "vr-card-body" },
         el("h3", { class: "vr-card-title" }, post.title || "未命名作品"),
         el("div", { class: "vr-card-meta" },
-          el("div", { class: "row", style: { gap: "5px", alignItems: "center", minWidth: 0 } },
+          el("button", {
+            type: "button",
+            class: "vr-author-btn",
+            title: `只看「${post.authorName || "该博主"}」的作品`,
+            onClick: (e) => {
+              e.stopPropagation();
+              if (!post.accountId) return;
+              state.radarAccountId = state.radarAccountId === post.accountId ? "" : post.accountId;
+              void resetAndLoadRadarPosts();
+            },
+          },
             post.authorAvatar
               ? el("img", {
                   class: "vr-mini-ava",
@@ -1082,88 +1100,234 @@ export async function renderViral(root, ctx) {
     ], { className: "modal-works-dir-migrate" });
   }
 
-  function openManageAccountsModal() {
-    const host = el("div", { class: "col", style: { gap: "10px" } });
+  function openCreatorsDrawer(initialFilter = "all") {
+    document.querySelector(".vr-drawer-backdrop")?.remove();
 
-    function paint() {
-      clear(host);
-      if (!state.accounts.length) {
-        host.append(el("p", { class: "muted", style: { textAlign: "center", padding: "20px" } }, "还没有添加任何对标号。"));
+    let dPlat = state.radarPlatform || "all";
+    let dFilter = initialFilter; // all | unread | problem
+    let dQuery = "";
+
+    const backdrop = el("div", { class: "vr-drawer-backdrop" });
+    const panel = el("aside", { class: "vr-drawer-panel col", role: "dialog", "aria-label": "对标号目录与管理" });
+    const listWrap = el("div", { class: "vr-drawer-list col" });
+    const filterBar = el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } });
+    const platBar = el("div", { class: "row", style: { gap: "5px", flexWrap: "wrap" } });
+
+    const closeDrawer = () => {
+      window.removeEventListener("keydown", onEsc);
+      backdrop.remove();
+    };
+    const onEsc = (e) => {
+      if (e.key === "Escape") closeDrawer();
+    };
+    window.addEventListener("keydown", onEsc);
+    backdrop.addEventListener("click", (e) => {
+      if (e.target === backdrop) closeDrawer();
+    });
+
+    const searchIn = el("input", {
+      type: "search",
+      class: "input",
+      placeholder: "搜索博主昵称、ID 或赛道分组…",
+      onInput: (e) => {
+        dQuery = e.target.value.trim().toLowerCase();
+        paintList();
+      },
+    });
+
+    function paintFilters() {
+      clear(platBar);
+      for (const p of RADAR_PLATFORMS) {
+        const cnt = p.id === "all"
+          ? state.accounts.length
+          : state.accounts.filter((a) => a.platform === p.id).length;
+        if (p.id !== "all" && cnt === 0) continue;
+        platBar.append(
+          el("button", {
+            type: "button",
+            class: "pp-filter-chip" + (dPlat === p.id ? " is-active" : ""),
+            onClick: () => { dPlat = p.id; paintFilters(); paintList(); },
+          }, `${p.label} ${cnt}`)
+        );
+      }
+
+      clear(filterBar);
+      const base = dPlat === "all" ? state.accounts : state.accounts.filter((a) => a.platform === dPlat);
+      const unreadCnt = base.filter((a) => (a.unreadCount || 0) > 0).length;
+      const probCnt = base.filter((a) => a.status === "needs_login" || a.status === "error").length;
+      const mkF = (id, lbl) => el("button", {
+        type: "button",
+        class: "vr-drawer-tab" + (dFilter === id ? " is-active" : ""),
+        onClick: () => { dFilter = id; paintFilters(); paintList(); },
+      }, lbl);
+      filterBar.append(
+        mkF("all", `全部 (${base.length})`),
+        mkF("unread", `有未读 (${unreadCnt})`),
+        probCnt > 0 ? mkF("problem", `⚠ 需处理 (${probCnt})`) : null
+      );
+    }
+
+    function paintList() {
+      clear(listWrap);
+      let rows = dPlat === "all" ? state.accounts : state.accounts.filter((a) => a.platform === dPlat);
+      if (dFilter === "unread") rows = rows.filter((a) => (a.unreadCount || 0) > 0);
+      if (dFilter === "problem") rows = rows.filter((a) => a.status === "needs_login" || a.status === "error");
+      if (dQuery) {
+        rows = rows.filter((a) => `${a.name || ""} ${a.group || ""} ${a.platformUserID || ""}`.toLowerCase().includes(dQuery));
+      }
+
+      if (!rows.length) {
+        listWrap.append(el("p", { class: "muted", style: { textAlign: "center", padding: "32px 12px", fontSize: "13px" } }, "没有符合条件的对标号"));
         return;
       }
-      host.append(
-        ...state.accounts.map((acc) => {
-          const pInfo = platformInfo(acc.platform);
-          const groupIn = el("input", {
-            class: "input",
-            style: { width: "110px", padding: "4px 8px", fontSize: "12px" },
-            placeholder: "赛道分组",
-            value: acc.group || "",
-            onChange: async () => {
-              try {
-                await api("PATCH", `/api/viral/radar/accounts/${encodeURIComponent(acc.id)}`, { group: groupIn.value.trim() });
-                toast("分组已更新");
-                await loadRadarOverview();
-                await resetAndLoadRadarPosts();
-              } catch (err) { toast(err?.message || "更新失败"); }
+
+      for (const acc of rows) {
+        const pInfo = platformInfo(acc.platform);
+        const isSelected = state.radarAccountId === acc.id;
+        const hasWarn = acc.status === "needs_login" || acc.status === "error";
+
+        const groupBtn = el("button", {
+          type: "button",
+          class: "vr-drawer-act",
+          title: "设置赛道分组",
+          onClick: async (e) => {
+            e.stopPropagation();
+            const nextG = prompt(`为「${acc.name}」设置赛道分组（留空清除）：`, acc.group || "");
+            if (nextG === null) return;
+            try {
+              await api("PATCH", `/api/viral/radar/accounts/${encodeURIComponent(acc.id)}`, { group: nextG.trim() });
+              toast("分组已更新");
+              await loadRadarOverview();
+              await resetAndLoadRadarPosts();
+              paintFilters();
+              paintList();
+            } catch (err) { toast(err?.message || "更新失败"); }
+          },
+        }, acc.group ? `#${acc.group}` : "+分组");
+
+        listWrap.append(
+          el("div", {
+            class: "vr-drawer-row" + (isSelected ? " is-selected" : "") + (hasWarn ? " is-warn" : "") + (!acc.enabled ? " is-paused" : ""),
+            onClick: () => {
+              state.radarPlatform = dPlat;
+              state.radarAccountId = isSelected ? "" : acc.id;
+              closeDrawer();
+              void resetAndLoadRadarPosts();
             },
-          });
-          const enChk = el("input", {
-            type: "checkbox",
-            checked: acc.enabled,
-            title: "参与自动静默定时巡检",
-            onChange: async () => {
-              await api("PATCH", `/api/viral/radar/accounts/${encodeURIComponent(acc.id)}`, { enabled: enChk.checked });
-              acc.enabled = enChk.checked;
-              toast(enChk.checked ? "已开启自动巡检" : "已暂停自动巡检");
-            },
-          });
-          return el("div", { class: "card vr-ext-card" },
-            el("div", { class: "row", style: { gap: "10px", alignItems: "center", flex: "1", minWidth: "220px" } },
-              enChk,
+          },
+            el("div", { class: "row", style: { gap: "10px", alignItems: "center", minWidth: 0, flex: "1" } },
               acc.avatarUrl
-                ? el("img", { class: "vr-creator-ava", style: { width: "32px", height: "32px" }, src: viralCoverImg(acc.avatarUrl), alt: "" })
+                ? el("img", {
+                    class: "vr-creator-ava",
+                    style: { width: "34px", height: "34px" },
+                    src: viralCoverImg(acc.avatarUrl),
+                    alt: "",
+                    loading: "lazy",
+                    onError: (ev) => { ev.currentTarget.style.display = "none"; },
+                  })
                 : el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static" } }, pInfo.short),
-              el("div", { class: "col", style: { gap: "3px", minWidth: 0 } },
-                el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
-                  el("strong", { style: { fontSize: "13.5px" } }, acc.name || acc.platformUserID),
-                  el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static" } }, pInfo.short),
-                  el("span", { class: "vr-metric-chip" }, `${acc.postCount || 0} 条`),
-                  acc.followers > 0 ? el("span", { class: "muted", style: { fontSize: "11.5px" } }, `${fmtCount(acc.followers)} 粉`) : null
+              el("div", { class: "col", style: { gap: "3px", minWidth: 0, flex: "1" } },
+                el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
+                  el("strong", { class: "vr-drawer-name" }, acc.name || acc.platformUserID),
+                  acc.unreadCount > 0 ? el("span", { class: "vr-creator-unread" }, String(acc.unreadCount)) : null
                 ),
-                el("span", { class: "muted", style: { fontSize: "11.5px" } },
-                  `${acc.engine === "direct" ? "直连引擎" : "Chrome 捕手"} · ${accountStatusText(acc)}${acc.lastError ? ` · ${acc.lastError}` : ""}`
-                )
+                el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap", fontSize: "11.5px" } },
+                  el("span", { class: "muted" }, pInfo.short),
+                  el("span", { class: "muted" }, `${acc.postCount || 0} 条`),
+                  acc.followers > 0 ? el("span", { class: "muted" }, `${fmtCount(acc.followers)} 粉`) : null,
+                  el("span", { style: { color: hasWarn ? "var(--accent)" : "var(--ink-muted)" } }, accountStatusText(acc))
+                ),
+                hasWarn && acc.lastError
+                  ? el("div", { style: { fontSize: "11px", color: "var(--accent)", lineHeight: "1.4" } }, acc.lastError)
+                  : null
               )
             ),
-            el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
-              groupIn,
-              el("button", { type: "button", class: "btn btn-sm", onClick: () => openURL(acc.profileUrl) }, "主页 ↗"),
-              el("button", { type: "button", class: "btn btn-sm", onClick: () => triggerRadarSync(acc.id, acc.platform) }, "巡检"),
+            el("div", { class: "vr-drawer-acts row", onClick: (e) => e.stopPropagation() },
+              groupBtn,
               el("button", {
                 type: "button",
-                class: "btn btn-sm",
-                style: { color: "var(--danger, #b91c1c)" },
+                class: "vr-drawer-act",
+                title: acc.enabled ? "暂停自动定时巡检" : "恢复自动定时巡检",
+                onClick: async () => {
+                  const nextEn = !acc.enabled;
+                  await api("PATCH", `/api/viral/radar/accounts/${encodeURIComponent(acc.id)}`, { enabled: nextEn });
+                  acc.enabled = nextEn;
+                  toast(nextEn ? "已恢复自动巡检" : "已暂停自动巡检");
+                  paintList();
+                },
+              }, acc.enabled ? "暂停" : "恢复"),
+              el("button", {
+                type: "button",
+                class: "vr-drawer-act",
+                title: "立即巡检该账号",
+                onClick: () => triggerRadarSync(acc.id, acc.platform),
+              }, "↻"),
+              el("button", {
+                type: "button",
+                class: "vr-drawer-act",
+                title: "在浏览器打开博主主页",
+                onClick: () => openURL(acc.profileUrl),
+              }, "↗"),
+              el("button", {
+                type: "button",
+                class: "vr-drawer-act is-danger",
+                title: "移除对标号",
                 onClick: async () => {
                   if (!confirm(`确定移除对标号「${acc.name}」及其雷达缓存动态吗？（已收入「我的爆款库」的内容不受影响）`)) return;
                   await api("DELETE", `/api/viral/radar/accounts/${encodeURIComponent(acc.id)}`);
                   toast("已移除");
                   await loadRadarOverview();
                   await resetAndLoadRadarPosts();
-                  paint();
+                  paintFilters();
+                  paintList();
                 },
-              }, "移除")
+              }, "×")
             )
-          );
-        })
-      );
+          )
+        );
+      }
     }
 
-    paint();
-    showModal("管理已跟踪的对标号", host, [
-      el("button", { type: "button", class: "btn btn-primary", onClick: () => { closeModal(); openAddAccountsModal(); } }, "＋ 添加对标号"),
-      el("button", { type: "button", class: "btn", onClick: closeModal }, "关闭"),
-    ], { className: "modal-wide" });
+    paintFilters();
+    paintList();
+
+    panel.append(
+      el("div", { class: "vr-drawer-head row", style: { justifyContent: "space-between", alignItems: "center" } },
+        el("div", { class: "col", style: { gap: "2px" } },
+          el("strong", { style: { fontSize: "15px" } }, `已跟踪对标号（${state.accounts.length}）`),
+          el("span", { class: "muted", style: { fontSize: "11.5px" } }, "点击任意博主即筛选其瀑布流作品")
+        ),
+        el("button", { type: "button", class: "btn btn-sm", onClick: closeDrawer }, "✕")
+      ),
+      el("div", { class: "vr-drawer-controls col", style: { gap: "8px" } },
+        searchIn,
+        platBar,
+        filterBar
+      ),
+      listWrap,
+      el("div", { class: "vr-drawer-foot row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px" } },
+        state.radarAccountId
+          ? el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              onClick: () => {
+                state.radarAccountId = "";
+                closeDrawer();
+                void resetAndLoadRadarPosts();
+              },
+            }, "查看全部博主")
+          : el("span", { class: "muted", style: { fontSize: "11.5px" } }, "支持同时跟踪上百个对标号"),
+        el("button", {
+          type: "button",
+          class: "btn btn-primary btn-sm",
+          onClick: () => { closeDrawer(); openAddAccountsModal(); },
+        }, "＋ 批量添加对标号")
+      )
+    );
+
+    backdrop.appendChild(panel);
+    document.body.appendChild(backdrop);
+    setTimeout(() => searchIn.focus(), 40);
   }
 
   // ==================== RADAR SETTINGS & HISTORY GOVERNANCE MODAL ====================
