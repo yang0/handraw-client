@@ -1200,45 +1200,49 @@ export async function renderViral(root, ctx) {
 
     const isDeepLiveX = Boolean(activeDeepFetchForPost(post.id));
     const foot = el("div", { class: "vr-x-foot" },
-      el("div", { class: "vr-x-stats" }, ...statItems),
+      statItems.length ? el("div", { class: "vr-x-stats" }, ...statItems) : null,
       el("div", { class: "vr-x-acts" },
-        el("button", {
-          type: "button",
-          class: "vr-x-act-btn" + (post.fullFetchedAt ? " is-saved" : ""),
-          title: post.fullFetchedAt ? "已抓取完整正文、全图与热评，点击阅读" : "独立轨道抓取完整长文、Thread 续帖、全图与热评",
-          onClick: async (e) => {
-            e.stopPropagation();
-            if (post.fullFetchedAt) {
-              openRadarPostModal(post, card);
-              return;
-            }
-            const b = e.currentTarget;
-            b.textContent = "深抓中…";
-            b.disabled = true;
-            await triggerPostDeepFetch(post, false);
-          },
-        }, isDeepLiveX ? "深抓中…" : (post.fullFetchedAt ? "已全量" : "抓全文")),
-        el("button", {
-          type: "button",
-          class: "vr-x-act-btn",
-          title: "复制全文",
-          onClick: async (e) => {
-            e.stopPropagation();
-            toast(await copyText(fullText || post.title) ? "✓ 已复制完整文案" : "复制失败");
-          },
-        }, "复制"),
-        quickSaveBtn,
-        post.sourceUrl
-          ? el("button", {
-              type: "button",
-              class: "vr-x-act-btn",
-              title: "在浏览器打开原帖",
-              onClick: (e) => {
-                e.stopPropagation();
-                openURL(post.sourceUrl);
-              },
-            }, "↗")
-          : null
+        el("div", { class: "vr-x-acts-group" },
+          el("button", {
+            type: "button",
+            class: "vr-x-act-btn" + (post.fullFetchedAt ? " is-saved" : ""),
+            title: post.fullFetchedAt ? "已抓取完整正文、全图与热评，点击阅读" : "独立轨道抓取完整长文、Thread 续帖、全图与热评",
+            onClick: async (e) => {
+              e.stopPropagation();
+              if (post.fullFetchedAt) {
+                openRadarPostModal(post, card);
+                return;
+              }
+              const b = e.currentTarget;
+              b.textContent = "深抓中…";
+              b.disabled = true;
+              await triggerPostDeepFetch(post, false);
+            },
+          }, isDeepLiveX ? "深抓中…" : (post.fullFetchedAt ? "已全量" : "抓全文")),
+          el("button", {
+            type: "button",
+            class: "vr-x-act-btn",
+            title: "复制全文",
+            onClick: async (e) => {
+              e.stopPropagation();
+              toast(await copyText(fullText || post.title) ? "✓ 已复制完整文案" : "复制失败");
+            },
+          }, "复制")
+        ),
+        el("div", { class: "vr-x-acts-group" },
+          quickSaveBtn,
+          post.sourceUrl
+            ? el("button", {
+                type: "button",
+                class: "vr-x-act-btn",
+                title: "在浏览器打开原帖",
+                onClick: (e) => {
+                  e.stopPropagation();
+                  openURL(post.sourceUrl);
+                },
+              }, "↗")
+            : null
+        )
       )
     );
 
