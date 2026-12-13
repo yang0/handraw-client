@@ -40,6 +40,122 @@ const VAULT_PLATFORM_FILTERS = [
   { id: "wechat_channels", label: "视频号" },
 ];
 
+const GUARD_PLATFORM_META = [
+  { id: "xiaohongshu", label: "小红书", risk: "high", openUrl: "https://www.xiaohongshu.com/explore", hint: "建议保持低频巡检与随机长冷却，触发验证自动熔断保护账号" },
+  { id: "wechat_article", label: "公众号", risk: "high", openUrl: "https://mp.weixin.qq.com/", hint: "复用 Chrome 个人订阅号后台，建议控制每小时查询数避免触发 200013 频控" },
+  { id: "douyin", label: "抖音", risk: "medium", openUrl: "https://www.douyin.com/", hint: "通过 Chrome 扩展静默巡检，建议保留夜间静默模拟真人作息" },
+  { id: "x_article", label: "X", risk: "medium", openUrl: "https://x.com/home", hint: "优先走同源 GraphQL 拉取全文与多图，遇到 429 自动进入熔断冷却" },
+  { id: "wechat_channels", label: "视频号", risk: "medium", openUrl: "https://channels.weixin.qq.com/", hint: "客户端免登直连官方公开预览接口，建议保持适度冷却" },
+  { id: "bilibili", label: "B站", risk: "low", openUrl: "https://www.bilibili.com/", hint: "客户端免登直连公开接口，低风险，可保持较高巡检频率" },
+  { id: "youtube", label: "YouTube", risk: "low", openUrl: "https://www.youtube.com/", hint: "官方 Atom RSS 直连，极低风险" },
+  { id: "rss", label: "RSS", risk: "low", openUrl: "", hint: "标准 RSS/Atom 订阅源直连，极低风险" },
+];
+
+const GUARD_RISK_LABEL = { high: "高风控", medium: "中风控", low: "低风控" };
+
+function defaultPlatformPolicies() {
+  return {
+    xiaohongshu: { enabled: true, intervalMinutes: 360, maxPerHour: 4, maxPerDay: 24, minCooldownSec: 90, maxCooldownSec: 180, quietHours: true, circuitBreakMin: 240 },
+    wechat_article: { enabled: true, intervalMinutes: 240, maxPerHour: 6, maxPerDay: 36, minCooldownSec: 65, maxCooldownSec: 120, quietHours: true, circuitBreakMin: 240 },
+    douyin: { enabled: true, intervalMinutes: 180, maxPerHour: 8, maxPerDay: 48, minCooldownSec: 30, maxCooldownSec: 65, quietHours: true, circuitBreakMin: 180 },
+    x_article: { enabled: true, intervalMinutes: 180, maxPerHour: 8, maxPerDay: 48, minCooldownSec: 35, maxCooldownSec: 75, quietHours: true, circuitBreakMin: 180 },
+    wechat_channels: { enabled: true, intervalMinutes: 180, maxPerHour: 12, maxPerDay: 80, minCooldownSec: 15, maxCooldownSec: 35, quietHours: false, circuitBreakMin: 120 },
+    bilibili: { enabled: true, intervalMinutes: 120, maxPerHour: 20, maxPerDay: 120, minCooldownSec: 10, maxCooldownSec: 25, quietHours: false, circuitBreakMin: 60 },
+    youtube: { enabled: true, intervalMinutes: 120, maxPerHour: 30, maxPerDay: 240, minCooldownSec: 5, maxCooldownSec: 15, quietHours: false, circuitBreakMin: 60 },
+    rss: { enabled: true, intervalMinutes: 120, maxPerHour: 30, maxPerDay: 240, minCooldownSec: 5, maxCooldownSec: 15, quietHours: false, circuitBreakMin: 60 },
+  };
+}
+
+function presetForPlatform(plat, mode) {
+  const base = defaultPlatformPolicies()[plat] || defaultPlatformPolicies().bilibili;
+  if (mode === "balanced") return { ...base };
+  if (mode === "safe") {
+    return {
+      ...base,
+      intervalMinutes: Math.min(1440, Math.round(base.intervalMinutes * 1.5)),
+      maxPerHour: Math.max(2, Math.floor(base.maxPerHour * 0.6)),
+      maxPerDay: Math.max(8, Math.floor(base.maxPerDay * 0.6)),
+      minCooldownSec: Math.min(300, Math.round(base.minCooldownSec * 1.5)),
+      maxCooldownSec: Math.min(480, Math.round(base.maxCooldownSec * 1.5)),
+      quietHours: true,
+      circuitBreakMin: Math.min(480, Math.round(base.circuitBreakMin * 1.5)),
+    };
+  }
+  const minIv = plat === "xiaohongshu" ? 120 : (plat === "wechat_article" ? 60 : 30);
+  const minCool = plat === "xiaohongshu" ? 45 : (plat === "wechat_article" ? 30 : (plat === "douyin" || plat === "x_article" ? 15 : 5));
+  return {
+    ...base,
+    intervalMinutes: Math.max(minIv, Math.round(base.intervalMinutes * 0.5)),
+    maxPerHour: Math.min(plat === "xiaohongshu" ? 8 : (plat === "wechat_article" ? 12 : 40), Math.round(base.maxPerHour * 1.5)),
+    maxPerDay: Math.min(plat === "xiaohongshu" ? 60 : (plat === "wechat_article" ? 80 : 360), Math.round(base.maxPerDay * 1.5)),
+    minCooldownSec: Math.max(minCool, Math.round(base.minCooldownSec * 0.65)),
+    maxCooldownSec: Math.max(minCool + 10, Math.round(base.maxCooldownSec * 0.65)),
+    quietHours: plat === "xiaohongshu" || plat === "wechat_article",
+  };
+}
+
+// Extracts deduplicated headline, body, fullText, and all media URLs for clean card & local reader rendering.
+function extractPostReadingContent(post) {
+  const rawTitle = String(post?.title || "").trim();
+  const rawSummary = String(post?.summary || "").trim();
+  const rawFull = String(post?.fullText || "").trim();
+
+  // Deduplicate legacy cached posts where summary started with title.
+  let cleanSummary = rawSummary;
+  if (rawTitle && cleanSummary && cleanSummary.startsWith(rawTitle)) {
+    cleanSummary = cleanSummary.slice(rawTitle.length).replace(/^[\s\n:：-]+/, "").trim();
+  }
+
+  let fullText = rawFull;
+  if (!fullText) {
+    if (rawTitle && cleanSummary) fullText = `${rawTitle}\n\n${cleanSummary}`;
+    else fullText = rawTitle || cleanSummary;
+  }
+
+  let headline = rawTitle;
+  let bodyText = cleanSummary;
+  if (rawFull) {
+    const lines = rawFull.split("\n");
+    const firstNonEmptyIdx = lines.findIndex((l) => l.trim() !== "");
+    if (firstNonEmptyIdx >= 0) {
+      const firstL = lines[firstNonEmptyIdx].trim();
+      const rest = lines.slice(firstNonEmptyIdx + 1).join("\n").trim();
+      if (!headline) headline = firstL;
+      if (firstL === headline || headline.startsWith(firstL) || firstL.startsWith(headline)) {
+        bodyText = rest;
+      } else {
+        bodyText = rawFull;
+      }
+    }
+  }
+
+  const mediaUrls = [];
+  const seen = new Set();
+  const addU = (u) => {
+    const s = String(u || "").trim();
+    if (!s || seen.has(s)) return;
+    seen.add(s);
+    mediaUrls.push(s);
+  };
+  if (Array.isArray(post?.mediaUrls)) {
+    for (const u of post.mediaUrls) addU(u);
+  }
+  if (post?.coverUrl) addU(post.coverUrl);
+
+  return { headline, bodyText, fullText, mediaUrls };
+}
+
+function fmtTimeClock(iso) {
+  if (!iso) return "";
+  try {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "";
+    return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  } catch {
+    return "";
+  }
+}
+
 const RADAR_BATCH_SIZE = 36;
 const VIRAL_TRANS_MODEL_KEY = "handraw_viral_translate_model";
 
@@ -683,31 +799,36 @@ export async function renderViral(root, ctx) {
     );
     bodyEl.appendChild(topShell);
 
-    // Calm Xiaohongshu anti-risk circuit-breaker banner (only shown if tripped)
-    const xhsGuard = state.stats?.xhsGuard;
-    if (xhsGuard?.pausedUntil && (state.radarPlatform === "all" || state.radarPlatform === "xiaohongshu")) {
+    // Multi-platform anti-risk circuit-breaker banners (shown only for platforms currently paused)
+    const pGuards = state.stats?.platformGuards || {};
+    const pausedGuards = GUARD_PLATFORM_META
+      .map((meta) => ({ meta, g: pGuards[meta.id] }))
+      .filter(({ meta, g }) => g?.pausedUntil && (state.radarPlatform === "all" || state.radarPlatform === meta.id));
+    for (const { meta, g } of pausedGuards) {
       bodyEl.appendChild(
         el("div", { class: "vr-active-creator-bar is-warn" },
           el("div", { class: "col", style: { gap: "2px", minWidth: 0 } },
             el("strong", { style: { fontSize: "13px", color: "var(--accent)" } },
-              `🛡️ 小红书防风控熔断保护中（自动暂停至 ${fmtDateShort(xhsGuard.pausedUntil)}）`
+              `🛡️ ${meta.label}防风控熔断保护中（自动暂停至 ${fmtDateShort(g.pausedUntil)}）`
             ),
             el("span", { class: "muted", style: { fontSize: "12px" } },
-              xhsGuard.pauseReason || "检测到小红书登录态或验证码提示，已自动停止小红书后台巡检以保护账号安全。"
+              g.pauseReason || `检测到 ${meta.label} 登录态、验证码或频率限制，已自动停止后台巡检以保护账号安全。`
             )
           ),
           el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
-            el("button", { type: "button", class: "btn btn-sm", onClick: () => openURL("https://www.xiaohongshu.com/explore") }, "去 Chrome 打开小红书 ↗"),
+            meta.openUrl
+              ? el("button", { type: "button", class: "btn btn-sm", onClick: () => openURL(meta.openUrl) }, `打开 ${meta.label} ↗`)
+              : null,
             el("button", {
               type: "button",
               class: "btn btn-sm btn-primary",
               onClick: async () => {
-                await api("POST", "/api/viral/radar/guard/resume", { platform: "xiaohongshu" });
-                toast("已解除小红书熔断保护");
+                await api("POST", "/api/viral/radar/guard/resume", { platform: meta.id });
+                toast(`已解除 ${meta.label} 熔断保护`);
                 await loadRadarOverview();
                 renderBody();
               },
-            }, "已完成验证，恢复巡检")
+            }, "恢复巡检")
           )
         )
       );
@@ -800,7 +921,171 @@ export async function renderViral(root, ctx) {
     updateSentinelText();
   }
 
+  function renderXRadarCard(post) {
+    const { headline, bodyText, fullText, mediaUrls } = extractPostReadingContent(post);
+    const isOutlier = Number(post.outlierRatio || 0) >= 2.0;
+    const handleText = post.authorHandle
+      ? `@${post.authorHandle.replace(/^@/, "")}`
+      : "";
+    const timeText = fmtRelativeTime(post.publishedAt || post.fetchedAt);
+    const subLine = [handleText, timeText].filter(Boolean).join(" · ");
+
+    const authorInitial = (post.authorName || "X").trim().slice(0, 1).toUpperCase();
+    const avaEl = post.authorAvatar
+      ? el("img", {
+          class: "vr-x-ava",
+          src: viralCoverImg(post.authorAvatar),
+          alt: "",
+          loading: "lazy",
+          onError: (ev) => {
+            ev.currentTarget.replaceWith(el("span", { class: "vr-x-ava-fallback" }, authorInitial));
+          },
+        })
+      : el("span", { class: "vr-x-ava-fallback" }, authorInitial);
+
+    const head = el("div", { class: "vr-x-head" },
+      el("button", {
+        type: "button",
+        class: "vr-x-author",
+        title: `只看「${post.authorName || "该博主"}」的动态`,
+        onClick: (e) => {
+          e.stopPropagation();
+          if (!post.accountId) return;
+          state.radarAccountId = state.radarAccountId === post.accountId ? "" : post.accountId;
+          void resetAndLoadRadarPosts();
+        },
+      },
+        avaEl,
+        el("div", { class: "vr-x-author-meta" },
+          el("span", { class: "vr-x-name" }, post.authorName || "X 博主"),
+          subLine ? el("span", { class: "vr-x-sub" }, subLine) : null
+        )
+      ),
+      el("div", { class: "vr-x-head-right" },
+        !post.isRead ? el("span", { class: "vr-new-pill" }, "NEW") : null,
+        isOutlier
+          ? el("span", { class: "vr-outlier-pill", style: { position: "static" }, title: `互动达到博主常态中位数 ${post.outlierRatio} 倍` }, `🔥 ${post.outlierRatio}×`)
+          : null,
+        el("span", { class: "vr-x-logo", "aria-label": "X" }, "𝕏")
+      )
+    );
+
+    const hasMedia = mediaUrls.length > 0;
+    const isLong = fullText.length > 210 || fullText.split("\n").length > 6;
+    const bodyElCard = el("div", { class: "vr-x-body" },
+      headline ? el("h3", { class: "vr-x-title" }, headline) : null,
+      bodyText ? el("p", { class: "vr-x-text" + (hasMedia ? " has-media" : "") }, bodyText) : null,
+      isLong ? el("span", { class: "vr-x-more-hint" }, "点击本地读全文 →") : null
+    );
+
+    let mediaGrid = null;
+    if (hasMedia) {
+      const shown = mediaUrls.slice(0, 4);
+      const gridCls = `vr-x-media-grid is-${shown.length}`;
+      mediaGrid = el("div", { class: gridCls },
+        ...shown.map((u, idx) => {
+          const proxied = viralCoverImg(u);
+          const im = el("img", {
+            src: proxied,
+            alt: "",
+            loading: "lazy",
+            decoding: "async",
+            dataset: { src: proxied, sized: "0" },
+            onLoad: (ev) => {
+              ev.currentTarget.dataset.sized = "1";
+              currentMasonryGrid?.relayout?.();
+            },
+            onError: (ev) => {
+              ev.currentTarget.closest(".vr-x-media-tile")?.remove();
+              currentMasonryGrid?.relayout?.();
+            },
+          });
+          ensureImgRecycleObserver()?.observe(im);
+          return el("div", { class: "vr-x-media-tile" },
+            im,
+            idx === 3 && mediaUrls.length > 4
+              ? el("div", { class: "vr-x-media-more" }, `+${mediaUrls.length - 4}`)
+              : null
+          );
+        })
+      );
+    }
+
+    const m = post.metrics || {};
+    const statItems = [];
+    if (m.comments > 0) statItems.push(el("span", { title: "回复" }, `💬 ${fmtCount(m.comments)}`));
+    if (m.shares > 0) statItems.push(el("span", { title: "转发" }, `↗ ${fmtCount(m.shares)}`));
+    if (m.likes > 0) statItems.push(el("span", { title: "点赞" }, `♥ ${fmtCount(m.likes)}`));
+    if (m.collects > 0) statItems.push(el("span", { title: "书签" }, `★ ${fmtCount(m.collects)}`));
+    if (m.views > 0) statItems.push(el("span", { title: "浏览" }, `▶ ${fmtCount(m.views)}`));
+
+    const quickSaveBtn = el("button", {
+      type: "button",
+      class: "vr-x-act-btn" + (post.savedViralId ? " is-saved" : ""),
+      title: post.savedViralId ? "已收入爆款库" : "收入我的爆款库",
+      onClick: async (e) => {
+        e.stopPropagation();
+        if (quickSaveBtn.disabled) return;
+        quickSaveBtn.disabled = true;
+        try {
+          const res = await api("POST", `/api/viral/radar/posts/${encodeURIComponent(post.id)}/save`, {
+            title: headline || post.title,
+            summary: bodyText || post.summary,
+            rawText: fullText,
+          });
+          post.savedViralId = res?.item?.id || "saved";
+          post.isRead = true;
+          card.classList.remove("is-unread");
+          card.querySelector(".vr-new-pill")?.remove();
+          quickSaveBtn.classList.add("is-saved");
+          quickSaveBtn.textContent = "★ 已收";
+          toast("✓ 已连同完整图文收入「我的爆款库」");
+          await loadVault();
+        } catch (err) {
+          toast(err?.message || "收藏失败");
+          quickSaveBtn.disabled = false;
+        }
+      },
+    }, post.savedViralId ? "★ 已收" : "☆ 收藏");
+
+    const foot = el("div", { class: "vr-x-foot" },
+      el("div", { class: "vr-x-stats" }, ...statItems),
+      el("div", { class: "vr-x-acts" },
+        el("button", {
+          type: "button",
+          class: "vr-x-act-btn",
+          title: "复制全文",
+          onClick: async (e) => {
+            e.stopPropagation();
+            toast(await copyText(fullText || post.title) ? "✓ 已复制完整文案" : "复制失败");
+          },
+        }, "复制"),
+        quickSaveBtn,
+        post.sourceUrl
+          ? el("button", {
+              type: "button",
+              class: "vr-x-act-btn",
+              title: "在浏览器打开原帖",
+              onClick: (e) => {
+                e.stopPropagation();
+                openURL(post.sourceUrl);
+              },
+            }, "↗")
+          : null
+      )
+    );
+
+    const card = el("article", {
+      class: "vr-card vr-wf-card vr-x-card" + (!post.isRead ? " is-unread" : ""),
+      onClick: () => openRadarPostModal(post, card),
+    }, head, bodyElCard, mediaGrid, foot);
+    return card;
+  }
+
   function renderRadarCard(post) {
+    if (post.platform === "x_article") {
+      return renderXRadarCard(post);
+    }
     const pInfo = platformInfo(post.platform);
     const hasRatio = Boolean(post.coverWidth > 0 && post.coverHeight > 0);
     const aspectStyle = hasRatio
@@ -946,42 +1231,47 @@ export async function renderViral(root, ctx) {
 
     const models = await ensureModels();
     const pInfo = platformInfo(post.platform);
+    const { headline, bodyText, fullText, mediaUrls } = extractPostReadingContent(post);
     let translatedTitle = "";
-    let translatedSummary = "";
+    let translatedBody = "";
     let showZh = false;
 
     const wrap = el("div", { class: "col", style: { gap: "14px" } });
 
     function renderModalContent() {
       clear(wrap);
-      const dispTitle = (showZh && translatedTitle) ? translatedTitle : post.title;
-      const dispSummary = (showZh && translatedSummary) ? translatedSummary : (post.summary || "");
-      const isForeign = needsChineseTranslate(`${post.title || ""} ${post.summary || ""}`);
-
-      if (post.coverUrl) {
-        wrap.append(
-          el("div", { class: "vr-detail-gallery" },
-            el("img", { src: viralCoverImg(post.coverUrl), alt: dispTitle || "", style: { maxHeight: "300px", maxWidth: "100%", borderRadius: "10px", objectFit: "contain" } })
-          )
-        );
-      }
+      const dispTitle = (showZh && translatedTitle) ? translatedTitle : (headline || post.title || "未命名作品");
+      const dispBody = (showZh && translatedBody) ? translatedBody : (fullText || bodyText || post.summary || "");
+      const isForeign = needsChineseTranslate(`${post.title || ""} ${fullText || post.summary || ""}`);
 
       wrap.append(
         el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" } },
           el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
+            post.authorAvatar
+              ? el("img", { class: "vr-mini-ava", style: { width: "24px", height: "24px" }, src: viralCoverImg(post.authorAvatar), alt: "" })
+              : null,
             el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static" } }, pInfo.label),
-            el("span", { class: "vr-metric-chip" }, `@${post.authorName || "对标博主"}`),
+            el("span", { class: "vr-metric-chip" }, post.authorHandle ? `${post.authorName} (@${post.authorHandle.replace(/^@/, "")})` : `@${post.authorName || "对标博主"}`),
             post.group ? el("span", { class: "vr-metric-chip" }, post.group) : null,
             Number(post.outlierRatio || 0) >= 2.0
               ? el("span", { class: "vr-outlier-pill", style: { position: "static" } }, `🔥 超常发挥 ${post.outlierRatio}×`)
               : null,
             el("span", { class: "muted", style: { fontSize: "12px" } }, fmtDateShort(post.publishedAt || post.fetchedAt))
           ),
-          post.sourceUrl
-            ? el("button", { type: "button", class: "btn btn-sm", onClick: () => openURL(post.sourceUrl) }, "查看原帖 ↗")
-            : null
+          el("div", { class: "row", style: { gap: "6px" } },
+            dispBody
+              ? el("button", {
+                  type: "button",
+                  class: "btn btn-sm",
+                  onClick: async () => toast(await copyText(dispBody) ? "✓ 已复制完整正文" : "复制失败"),
+                }, "📋 复制全文")
+              : null,
+            post.sourceUrl
+              ? el("button", { type: "button", class: "btn btn-sm", onClick: () => openURL(post.sourceUrl) }, "查看原帖 ↗")
+              : null
+          )
         ),
-        el("h3", { style: { margin: "0", fontSize: "16px", lineHeight: "1.45" } }, dispTitle),
+        el("h3", { style: { margin: "0", fontSize: "16.5px", lineHeight: "1.45" } }, dispTitle),
         el("div", { class: "vr-metrics-row" }, ...renderMetricChips(post.metrics))
       );
 
@@ -1002,7 +1292,7 @@ export async function renderViral(root, ctx) {
               renderModalContent();
               return;
             }
-            if (translatedTitle) {
+            if (translatedTitle || translatedBody) {
               showZh = true;
               renderModalContent();
               return;
@@ -1013,12 +1303,12 @@ export async function renderViral(root, ctx) {
               const ref = state.translateModelRef || models?.defaultTextModel || "site:auto";
               const res = await api("POST", "/api/viral/translate", {
                 modelRef: ref === "site:auto" ? "site:text" : ref,
-                items: [{ key: "one", title: post.title || "", summary: (post.summary || "").slice(0, 320) }],
+                items: [{ key: "one", title: headline || post.title || "", summary: (bodyText || fullText || post.summary || "").slice(0, 1200) }],
               });
               const got = res?.translations?.one;
               if (got) {
-                translatedTitle = got.titleZh || post.title;
-                translatedSummary = got.summaryZh || post.summary;
+                translatedTitle = got.titleZh || headline || post.title;
+                translatedBody = got.summaryZh ? `${translatedTitle}\n\n${got.summaryZh}` : (fullText || post.summary);
                 showZh = true;
                 renderModalContent();
               }
@@ -1037,14 +1327,26 @@ export async function renderViral(root, ctx) {
         );
       }
 
-      if (dispSummary) {
+      if (dispBody) {
+        wrap.append(el("div", { class: "vr-reader-body" }, dispBody));
+      }
+
+      if (mediaUrls.length) {
         wrap.append(
-          el("div", { class: "vr-box" },
-            el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", marginBottom: "6px" } },
-              el("strong", { style: { fontSize: "13px" } }, "内容简介"),
-              el("button", { type: "button", class: "btn-link", style: { fontSize: "12px" }, onClick: async () => toast(await copyText(dispSummary) ? "已复制" : "复制失败") }, "复制")
-            ),
-            el("p", { class: "vr-pre-text" }, dispSummary)
+          el("div", { class: "vr-reader-gallery" + (mediaUrls.length === 1 ? " is-single" : "") },
+            ...mediaUrls.map((u, idx) =>
+              el("img", {
+                src: viralCoverImg(u),
+                alt: `配图 ${idx + 1}`,
+                title: "点击查看大图",
+                onClick: () => showModal(`配图 ${idx + 1} / ${mediaUrls.length}`, el("img", {
+                  src: viralCoverImg(u),
+                  style: { maxWidth: "100%", maxHeight: "78vh", objectFit: "contain", borderRadius: "8px" },
+                }), [
+                  el("button", { type: "button", class: "btn", onClick: closeModal }, "关闭"),
+                ], { stacked: true }),
+              })
+            )
           )
         );
       }
@@ -1058,11 +1360,13 @@ export async function renderViral(root, ctx) {
           try {
             const res = await api("POST", `/api/viral/radar/posts/${encodeURIComponent(post.id)}/save`, {
               title: dispTitle,
-              summary: dispSummary,
-              rawText: (showZh && translatedTitle) ? `${post.title}\n\n${post.summary || ""}`.trim() : (post.summary || ""),
+              summary: (showZh && translatedBody) ? translatedBody.slice(0, 360) : (bodyText || post.summary || ""),
+              rawText: (showZh && translatedBody)
+                ? `${translatedBody}\n\n---\n原文：\n${fullText || post.title}`.trim()
+                : (fullText || post.summary || ""),
             });
             post.savedViralId = res?.item?.id || "saved";
-            toast("✓ 已永久收入「我的爆款库」，后续不受雷达自动清理影响");
+            toast("✓ 已连同完整正文收入「我的爆款库」，不受雷达自动清理影响");
             await loadVault();
             closeModal();
           } catch (err) {
@@ -1082,7 +1386,7 @@ export async function renderViral(root, ctx) {
     }
 
     renderModalContent();
-    showModal("对标动态详情", wrap, [
+    showModal(post.platform === "x_article" ? "X 图文阅读" : "对标动态详情", wrap, [
       el("button", { type: "button", class: "btn", onClick: closeModal }, "关闭"),
     ], { className: "modal-viral-detail" });
   }
@@ -1397,115 +1701,336 @@ export async function renderViral(root, ctx) {
 
   function openRadarSettingsModal() {
     const s = { ...state.settings };
-    const xg = state.stats?.xhsGuard || {};
-    const autoChk = el("input", { type: "checkbox", checked: s.autoEnabled });
-    const quietChk = el("input", { type: "checkbox", checked: s.quietHoursEnabled !== false });
-    const ivSel = el("select", { class: "input" },
-      ...[
-        [60, "每 1 小时（叠加随机抖动）"],
-        [120, "每 2 小时（推荐）"],
-        [240, "每 4 小时"],
-        [360, "每 6 小时"],
-        [720, "每 12 小时"],
-        [0, "仅手动巡检"],
-      ].map(([v, lbl]) => el("option", { value: String(v), selected: s.intervalMinutes === v }, lbl))
-    );
-    const xhsIvSel = el("select", { class: "input" },
-      ...[
-        [240, "每 4 小时"],
-        [360, "每 6 小时（推荐 · 护号）"],
-        [720, "每 12 小时（超低频）"],
-        [0, "小红书仅手动巡检"],
-      ].map(([v, lbl]) => el("option", { value: String(v), selected: (s.xhsIntervalMinutes ?? 360) === v }, lbl))
-    );
-    const xhsHourSel = el("select", { class: "input" },
-      ...[
-        [2, "每小时最多 2 个号（超稳）"],
-        [4, "每小时最多 4 个号（推荐）"],
-        [6, "每小时最多 6 个号"],
-      ].map(([v, lbl]) => el("option", { value: String(v), selected: (s.xhsMaxPerHour || 4) === v }, lbl))
-    );
-    const xhsDaySel = el("select", { class: "input" },
-      ...[
-        [12, "每天最多 12 次"],
-        [24, "每天最多 24 次（推荐）"],
-        [40, "每天最多 40 次"],
-      ].map(([v, lbl]) => el("option", { value: String(v), selected: (s.xhsMaxPerDay || 24) === v }, lbl))
-    );
-    const retSel = el("select", { class: "input" },
-      ...[
-        [14, "保留最近 14 天"],
-        [30, "保留最近 30 天（推荐）"],
-        [60, "保留最近 60 天"],
-        [90, "保留最近 90 天"],
-      ].map(([v, lbl]) => el("option", { value: String(v), selected: s.retentionDays === v }, lbl))
-    );
-    const capSel = el("select", { class: "input" },
-      ...[
-        [30, "单个对标号最多保留 30 条"],
-        [60, "单个对标号最多保留 60 条（推荐）"],
-        [100, "单个对标号最多保留 100 条"],
-        [150, "单个对标号最多保留 150 条"],
-      ].map(([v, lbl]) => el("option", { value: String(v), selected: s.maxPostsPerAccount === v }, lbl))
-    );
-    const cacheSel = el("select", { class: "input" },
-      ...[
-        [100, "封面缓存上限 100 MB（超出按最旧自动淘汰）"],
-        [250, "封面缓存上限 250 MB（推荐）"],
-        [500, "封面缓存上限 500 MB"],
-      ].map(([v, lbl]) => el("option", { value: String(v), selected: s.coverCacheMaxMB === v }, lbl))
-    );
+    const defPols = defaultPlatformPolicies();
+    const draft = {
+      autoEnabled: s.autoEnabled !== false,
+      retentionDays: s.retentionDays || 30,
+      maxPostsPerAccount: s.maxPostsPerAccount || 60,
+      coverCacheMaxMB: s.coverCacheMaxMB || 250,
+      platforms: {},
+    };
+    for (const meta of GUARD_PLATFORM_META) {
+      draft.platforms[meta.id] = { ...defPols[meta.id], ...(s.platforms?.[meta.id] || {}) };
+    }
 
-    const xhsGuardLine = el("div", { class: "vr-info-banner col", style: { gap: "4px" } },
-      el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
-        el("strong", null,
-          `🛡️ 小红书护栏状态：本小时 ${xg.hourUsed || 0}/${xg.hourLimit || s.xhsMaxPerHour || 4} · 今日 ${xg.dayUsed || 0}/${xg.dayLimit || s.xhsMaxPerDay || 24}`
-          + (xg.pausedUntil ? ` · 熔断至 ${fmtDateShort(xg.pausedUntil)}` : (xg.inQuietHours ? " · 夜间休眠中" : " · 正常"))
-        ),
-        xg.pausedUntil
-          ? el("button", {
+    let activeTab = "guards"; // guards | storage
+    let selectedPlat = (state.radarPlatform && state.radarPlatform !== "all" && draft.platforms[state.radarPlatform])
+      ? state.radarPlatform
+      : "xiaohongshu";
+
+    const modalBody = el("div", { class: "col", style: { gap: "12px" } });
+
+    function guardDotClass(platId) {
+      const pol = draft.platforms[platId];
+      const g = state.stats?.platformGuards?.[platId];
+      if (!pol?.enabled) return "is-off";
+      if (g?.pausedUntil) return "is-paused";
+      if (g?.nextAllowedAt || g?.inQuietHours) return "is-cool";
+      return "";
+    }
+
+    function renderSettingsBody() {
+      clear(modalBody);
+
+      const segTabs = el("div", { class: "vr-seg-tabs", role: "tablist" },
+        el("button", {
+          type: "button",
+          class: "vr-seg-tab" + (activeTab === "guards" ? " is-active" : ""),
+          onClick: () => { activeTab = "guards"; renderSettingsBody(); },
+        }, "🛡 平台风控护栏"),
+        el("button", {
+          type: "button",
+          class: "vr-seg-tab" + (activeTab === "storage" ? " is-active" : ""),
+          onClick: () => { activeTab = "storage"; renderSettingsBody(); },
+        }, "💾 存储与保留")
+      );
+
+      const autoToggle = el("label", { class: "row", style: { gap: "6px", alignItems: "center", fontSize: "12.5px", cursor: "pointer" } },
+        el("input", {
+          type: "checkbox",
+          checked: draft.autoEnabled,
+          onChange: (e) => { draft.autoEnabled = e.target.checked; },
+        }),
+        el("span", null, "开启静默定时巡检")
+      );
+
+      modalBody.append(
+        el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "10px", flexWrap: "wrap" } },
+          segTabs,
+          autoToggle
+        )
+      );
+
+      if (activeTab === "guards") {
+        const platStrip = el("div", { class: "vr-guard-plat-strip" },
+          ...GUARD_PLATFORM_META.map((meta) => {
+            const g = state.stats?.platformGuards?.[meta.id];
+            const pol = draft.platforms[meta.id];
+            const quotaTag = g ? `${g.hourUsed || 0}/${pol.maxPerHour}` : "";
+            return el("button", {
               type: "button",
-              class: "btn btn-sm",
-              onClick: async () => {
-                await api("POST", "/api/viral/radar/guard/resume", { platform: "xiaohongshu" });
-                toast("已解除小红书熔断保护");
-                closeModal();
-                await loadRadarOverview();
-                if (state.tab === "radar") renderBody();
-              },
-            }, "解除熔断")
-          : null
-      ),
-      el("span", null, "小红书号之间强制随机冷却 90～180 秒（持久化保存，重启客户端或 Chrome 休眠均不失效）；触发验证即自动熔断 4 小时。")
-    );
+              class: "vr-guard-plat-pill" + (selectedPlat === meta.id ? " is-active" : ""),
+              onClick: () => { selectedPlat = meta.id; renderSettingsBody(); },
+            },
+              el("span", { class: "vr-guard-dot " + guardDotClass(meta.id) }),
+              el("span", null, meta.label),
+              quotaTag ? el("span", { class: "muted", style: { fontSize: "10.5px" } }, quotaTag) : null
+            );
+          })
+        );
+        modalBody.append(platStrip);
 
-    const statsLine = el("div", { class: "vr-info-banner col", style: { gap: "4px" } },
-      el("strong", null, `当前占用：${state.stats.totalPosts || 0} 条雷达动态 · ${state.stats.cacheFiles || 0} 张封面缓存（${fmtBytes(state.stats.cacheBytes)}）`),
-      el("span", null, "已点击「★ 收入我的爆款库」的内容独立永久保存，绝不会随雷达历史窗口被清理。")
-    );
+        const meta = GUARD_PLATFORM_META.find((m) => m.id === selectedPlat) || GUARD_PLATFORM_META[0];
+        const pol = draft.platforms[meta.id];
+        const g = state.stats?.platformGuards?.[meta.id] || {};
+        const pInfo = platformInfo(meta.id);
 
-    const pruneBtn = el("button", {
-      type: "button",
-      class: "btn btn-sm",
-      onClick: async () => {
-        pruneBtn.disabled = true;
-        pruneBtn.textContent = "清理中…";
-        try {
-          const res = await api("POST", "/api/viral/radar/prune", {});
-          const rep = res?.report || {};
-          const rmPosts = (rep.removedExpiredPosts || 0) + (rep.removedOverflowPosts || 0);
-          toast(`清理完成：移除 ${rmPosts} 条过期/超额动态，释放缓存 ${fmtBytes(rep.freedCacheBytes)}`);
-          await loadRadarOverview();
-          await resetAndLoadRadarPosts();
-          statsLine.firstChild.textContent = `当前占用：${state.stats.totalPosts || 0} 条雷达动态 · ${state.stats.cacheFiles || 0} 张封面缓存（${fmtBytes(state.stats.cacheBytes)}）`;
-        } catch (err) {
-          toast(err?.message || "清理失败");
-        } finally {
-          pruneBtn.disabled = false;
-          pruneBtn.textContent = "立即清理过期历史与缓存";
+        const minIv = meta.id === "xiaohongshu" ? 120 : (meta.id === "wechat_article" ? 60 : 30);
+        const ivOptions = [
+          [0, "仅手动巡检"],
+          [30, "每 30 分钟"],
+          [60, "每 1 小时"],
+          [120, "每 2 小时"],
+          [180, "每 3 小时"],
+          [240, "每 4 小时"],
+          [360, "每 6 小时"],
+          [720, "每 12 小时"],
+          [1440, "每 24 小时"],
+        ].filter(([v]) => v === 0 || v >= minIv);
+        if (!ivOptions.some(([v]) => v === pol.intervalMinutes)) {
+          ivOptions.push([pol.intervalMinutes, `每 ${pol.intervalMinutes} 分钟`]);
+          ivOptions.sort((a, b) => a[0] - b[0]);
         }
-      },
-    }, "立即清理过期历史与缓存");
+
+        const ivSel = el("select", {
+          class: "input",
+          onChange: (e) => { pol.intervalMinutes = Number(e.target.value); },
+        }, ...ivOptions.map(([v, lbl]) => el("option", { value: String(v), selected: pol.intervalMinutes === v }, lbl)));
+
+        const mkNumIn = (val, minV, maxV, onSet) => el("input", {
+          type: "number",
+          class: "input",
+          min: String(minV),
+          max: String(maxV),
+          value: String(val),
+          onChange: (e) => {
+            const n = Math.max(minV, Math.min(maxV, Number(e.target.value) || minV));
+            e.target.value = String(n);
+            onSet(n);
+          },
+        });
+
+        const maxHourCap = meta.id === "xiaohongshu" ? 8 : (meta.id === "wechat_article" ? 12 : (meta.id === "douyin" || meta.id === "x_article" ? 20 : 60));
+        const maxDayCap = meta.id === "xiaohongshu" ? 60 : (meta.id === "wechat_article" ? 80 : (meta.id === "douyin" || meta.id === "x_article" ? 120 : 500));
+        const minCoolFloor = meta.id === "xiaohongshu" ? 45 : (meta.id === "wechat_article" ? 30 : (meta.id === "douyin" || meta.id === "x_article" ? 15 : 5));
+
+        const breakOpts = [
+          [30, "30 分钟"],
+          [60, "1 小时"],
+          [120, "2 小时"],
+          [180, "3 小时"],
+          [240, "4 小时"],
+          [480, "8 小时"],
+        ];
+        if (!breakOpts.some(([v]) => v === pol.circuitBreakMin)) {
+          breakOpts.push([pol.circuitBreakMin, `${pol.circuitBreakMin} 分钟`]);
+          breakOpts.sort((a, b) => a[0] - b[0]);
+        }
+        const breakSel = el("select", {
+          class: "input",
+          onChange: (e) => { pol.circuitBreakMin = Number(e.target.value); },
+        }, ...breakOpts.map(([v, lbl]) => el("option", { value: String(v), selected: pol.circuitBreakMin === v }, lbl)));
+
+        const stateLabel = !pol.enabled
+          ? "已关闭自动巡检"
+          : (g.pausedUntil
+            ? `已熔断至 ${fmtDateShort(g.pausedUntil)}`
+            : (g.inQuietHours
+              ? "夜间休眠中 (01:00–07:30)"
+              : (g.nextAllowedAt ? `冷却至 ${fmtTimeClock(g.nextAllowedAt)}` : "正常运行")));
+
+        const statusBar = el("div", { class: "vr-guard-status-bar" + (g.pausedUntil ? " is-paused" : "") },
+          el("span", null,
+            `本小时 ${g.hourUsed || 0}/${pol.maxPerHour} · 今日 ${g.dayUsed || 0}/${pol.maxPerDay} · `,
+            el("strong", { style: { color: g.pausedUntil ? "var(--accent)" : "var(--ink)" } }, stateLabel)
+          ),
+          g.pausedUntil
+            ? el("button", {
+                type: "button",
+                class: "btn btn-sm btn-primary",
+                onClick: async () => {
+                  await api("POST", "/api/viral/radar/guard/resume", { platform: meta.id });
+                  toast(`已解除 ${meta.label} 熔断保护`);
+                  await loadRadarOverview();
+                  renderSettingsBody();
+                  if (state.tab === "radar") renderBody();
+                },
+              }, "解除熔断")
+            : null
+        );
+
+        const card = el("div", { class: "vr-guard-card" },
+          el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
+            el("div", { class: "row", style: { gap: "8px", alignItems: "center" } },
+              el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static" } }, meta.label),
+              el("span", { class: `vr-risk-badge is-${meta.risk}` }, GUARD_RISK_LABEL[meta.risk] || "中风控"),
+              el("label", { class: "row", style: { gap: "5px", alignItems: "center", fontSize: "12px", cursor: "pointer", marginLeft: "4px" } },
+                el("input", {
+                  type: "checkbox",
+                  checked: pol.enabled,
+                  onChange: (e) => { pol.enabled = e.target.checked; renderSettingsBody(); },
+                }),
+                el("span", null, pol.enabled ? "已启用" : "已停用")
+              )
+            ),
+            el("div", { class: "vr-preset-bar" },
+              el("span", { class: "muted", style: { fontSize: "11px", marginRight: "2px" } }, "快捷预设"),
+              ...[["safe", "保守"], ["balanced", "均衡"], ["fast", "积极"]].map(([mode, lbl]) =>
+                el("button", {
+                  type: "button",
+                  class: "vr-preset-btn",
+                  onClick: () => {
+                    draft.platforms[meta.id] = presetForPlatform(meta.id, mode);
+                    renderSettingsBody();
+                  },
+                }, lbl)
+              )
+            )
+          ),
+          statusBar,
+          el("div", { class: "vr-guard-grid" },
+            el("label", { class: "vr-guard-field" },
+              el("span", { class: "muted" }, "单号巡检间隔"),
+              ivSel
+            ),
+            el("label", { class: "vr-guard-field" },
+              el("span", { class: "muted" }, `每小时上限 (≤${maxHourCap})`),
+              mkNumIn(pol.maxPerHour, 1, maxHourCap, (n) => { pol.maxPerHour = n; if (pol.maxPerDay < n) pol.maxPerDay = n; })
+            ),
+            el("label", { class: "vr-guard-field" },
+              el("span", { class: "muted" }, `每日总上限 (≤${maxDayCap})`),
+              mkNumIn(pol.maxPerDay, 1, maxDayCap, (n) => { pol.maxPerDay = n; })
+            ),
+            el("label", { class: "vr-guard-field" },
+              el("span", { class: "muted" }, `最小随机冷却 (≥${minCoolFloor}秒)`),
+              mkNumIn(pol.minCooldownSec, minCoolFloor, 600, (n) => { pol.minCooldownSec = n; if (pol.maxCooldownSec < n) pol.maxCooldownSec = n; })
+            ),
+            el("label", { class: "vr-guard-field" },
+              el("span", { class: "muted" }, "最大随机冷却 (秒)"),
+              mkNumIn(pol.maxCooldownSec, minCoolFloor, 900, (n) => { pol.maxCooldownSec = Math.max(pol.minCooldownSec, n); })
+            ),
+            el("label", { class: "vr-guard-field" },
+              el("span", { class: "muted" }, "异常/验证熔断时长"),
+              breakSel
+            )
+          ),
+          el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
+            el("label", { class: "row", style: { gap: "6px", alignItems: "center", fontSize: "12.5px", cursor: "pointer" } },
+              el("input", {
+                type: "checkbox",
+                checked: Boolean(pol.quietHours),
+                onChange: (e) => { pol.quietHours = e.target.checked; },
+              }),
+              el("span", null, "夜间静默休眠（01:00 – 07:30 自动暂停该平台后台巡检）")
+            ),
+            el("button", {
+              type: "button",
+              class: "btn-link",
+              style: { fontSize: "11.5px" },
+              onClick: () => {
+                draft.platforms = defaultPlatformPolicies();
+                toast("已恢复全部平台默认安全策略（点击保存生效）");
+                renderSettingsBody();
+              },
+            }, "恢复全部默认")
+          ),
+          el("span", { class: "muted", style: { fontSize: "11.5px", lineHeight: "1.5" } }, `💡 ${meta.hint}。全部配额与冷却均持久化在本地数据库，重启客户端或浏览器不失效。`)
+        );
+        modalBody.append(card);
+      } else {
+        const retSel = el("select", {
+          class: "input",
+          onChange: (e) => { draft.retentionDays = Number(e.target.value); },
+        },
+          ...[
+            [14, "保留最近 14 天"],
+            [30, "保留最近 30 天（推荐）"],
+            [60, "保留最近 60 天"],
+            [90, "保留最近 90 天"],
+          ].map(([v, lbl]) => el("option", { value: String(v), selected: draft.retentionDays === v }, lbl))
+        );
+        const capSel = el("select", {
+          class: "input",
+          onChange: (e) => { draft.maxPostsPerAccount = Number(e.target.value); },
+        },
+          ...[
+            [30, "单个对标号最多保留 30 条"],
+            [60, "单个对标号最多保留 60 条（推荐）"],
+            [100, "单个对标号最多保留 100 条"],
+            [150, "单个对标号最多保留 150 条"],
+          ].map(([v, lbl]) => el("option", { value: String(v), selected: draft.maxPostsPerAccount === v }, lbl))
+        );
+        const cacheSel = el("select", {
+          class: "input",
+          onChange: (e) => { draft.coverCacheMaxMB = Number(e.target.value); },
+        },
+          ...[
+            [100, "封面缓存上限 100 MB"],
+            [250, "封面缓存上限 250 MB（推荐）"],
+            [500, "封面缓存上限 500 MB"],
+          ].map(([v, lbl]) => el("option", { value: String(v), selected: draft.coverCacheMaxMB === v }, lbl))
+        );
+
+        const statsLine = el("div", { class: "vr-info-banner col", style: { gap: "4px" } },
+          el("strong", null, `当前占用：${state.stats.totalPosts || 0} 条雷达动态 · ${state.stats.cacheFiles || 0} 张封面缓存（${fmtBytes(state.stats.cacheBytes)}）`),
+          el("span", null, "已收入「我的爆款库」的内容独立永久保存，绝不会随雷达历史窗口被清理。")
+        );
+
+        const pruneBtn = el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          onClick: async () => {
+            pruneBtn.disabled = true;
+            pruneBtn.textContent = "清理中…";
+            try {
+              const res = await api("POST", "/api/viral/radar/prune", {});
+              const rep = res?.report || {};
+              const rmPosts = (rep.removedExpiredPosts || 0) + (rep.removedOverflowPosts || 0);
+              toast(`清理完成：移除 ${rmPosts} 条过期/超额动态，释放缓存 ${fmtBytes(rep.freedCacheBytes)}`);
+              await loadRadarOverview();
+              await resetAndLoadRadarPosts();
+              renderSettingsBody();
+            } catch (err) {
+              toast(err?.message || "清理失败");
+              pruneBtn.disabled = false;
+              pruneBtn.textContent = "立即清理过期历史与缓存";
+            }
+          },
+        }, "立即清理过期历史与缓存");
+
+        modalBody.append(
+          statsLine,
+          el("div", { class: "vr-manual-metrics" },
+            el("label", { class: "col", style: { gap: "4px", fontSize: "12.5px" } },
+              el("span", { class: "muted" }, "历史动态滚动保留期"),
+              retSel
+            ),
+            el("label", { class: "col", style: { gap: "4px", fontSize: "12.5px" } },
+              el("span", { class: "muted" }, "单博主条数上限"),
+              capSel
+            )
+          ),
+          el("label", { class: "col", style: { gap: "4px", fontSize: "12.5px" } },
+            el("span", { class: "muted" }, "封面磁盘缓存预算（LRU 自动淘汰）"),
+            cacheSel
+          ),
+          el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", paddingTop: "4px" } },
+            el("span", { class: "muted", style: { fontSize: "12px" } }, "客户端每 30 分钟及每次巡检后自动清理"),
+            pruneBtn
+          )
+        );
+      }
+    }
 
     const saveBtn = el("button", {
       type: "button",
@@ -1513,18 +2038,20 @@ export async function renderViral(root, ctx) {
       onClick: async () => {
         saveBtn.disabled = true;
         try {
+          const xp = draft.platforms.xiaohongshu || defPols.xiaohongshu;
           await api("PUT", "/api/viral/radar/settings", {
-            autoEnabled: autoChk.checked,
-            intervalMinutes: Number(ivSel.value),
-            xhsIntervalMinutes: Number(xhsIvSel.value),
-            xhsMaxPerHour: Number(xhsHourSel.value),
-            xhsMaxPerDay: Number(xhsDaySel.value),
-            quietHoursEnabled: quietChk.checked,
-            retentionDays: Number(retSel.value),
-            maxPostsPerAccount: Number(capSel.value),
-            coverCacheMaxMB: Number(cacheSel.value),
+            autoEnabled: draft.autoEnabled,
+            intervalMinutes: draft.platforms.bilibili?.intervalMinutes ?? 120,
+            xhsIntervalMinutes: xp.intervalMinutes,
+            xhsMaxPerHour: xp.maxPerHour,
+            xhsMaxPerDay: xp.maxPerDay,
+            quietHoursEnabled: xp.quietHours,
+            platforms: draft.platforms,
+            retentionDays: draft.retentionDays,
+            maxPostsPerAccount: draft.maxPostsPerAccount,
+            coverCacheMaxMB: draft.coverCacheMaxMB,
           });
-          toast("雷达与防风控设置已保存");
+          toast("✓ 全平台风控护栏与存储设置已保存");
           closeModal();
           await loadRadarOverview();
           if (state.tab === "radar") renderBody();
@@ -1533,63 +2060,13 @@ export async function renderViral(root, ctx) {
           saveBtn.disabled = false;
         }
       },
-    }, "保存设置");
+    }, "保存全部设置");
 
-    showModal("对标雷达设置 · 防风控护栏与历史治理", el("div", { class: "col", style: { gap: "12px" } },
-      xhsGuardLine,
-      el("div", { class: "col", style: { gap: "8px" } },
-        el("label", { class: "row", style: { gap: "8px", alignItems: "center", fontSize: "13px" } },
-          autoChk,
-          el("span", null, "开启客户端静默定时巡检（串行单号 + 随机抖动）")
-        ),
-        el("label", { class: "row", style: { gap: "8px", alignItems: "center", fontSize: "13px" } },
-          quietChk,
-          el("span", null, "开启夜间休眠（01:00 – 07:30 自动暂停小红书与抖音巡检，模拟真人作息）")
-        )
-      ),
-      el("div", { class: "vr-manual-metrics" },
-        el("label", { class: "col", style: { gap: "4px", fontSize: "12.5px" } },
-          el("span", { class: "muted" }, "通用巡检间隔（B站 / YouTube / 抖音）"),
-          ivSel
-        ),
-        el("label", { class: "col", style: { gap: "4px", fontSize: "12.5px" } },
-          el("span", { class: "muted" }, "小红书专属巡检间隔（低频护号）"),
-          xhsIvSel
-        )
-      ),
-      el("div", { class: "vr-manual-metrics" },
-        el("label", { class: "col", style: { gap: "4px", fontSize: "12.5px" } },
-          el("span", { class: "muted" }, "小红书每小时巡检上限"),
-          xhsHourSel
-        ),
-        el("label", { class: "col", style: { gap: "4px", fontSize: "12.5px" } },
-          el("span", { class: "muted" }, "小红书每日总巡检上限"),
-          xhsDaySel
-        )
-      ),
-      statsLine,
-      el("div", { class: "vr-manual-metrics" },
-        el("label", { class: "col", style: { gap: "4px", fontSize: "12.5px" } },
-          el("span", { class: "muted" }, "历史动态自动滚动保留期"),
-          retSel
-        ),
-        el("label", { class: "col", style: { gap: "4px", fontSize: "12.5px" } },
-          el("span", { class: "muted" }, "单博主条数上限（防高频号灌爆）"),
-          capSel
-        )
-      ),
-      el("label", { class: "col", style: { gap: "4px", fontSize: "12.5px" } },
-        el("span", { class: "muted" }, "封面磁盘缓存预算（LRU 自动淘汰）"),
-        cacheSel
-      ),
-      el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", paddingTop: "4px" } },
-        el("span", { class: "muted", style: { fontSize: "12px" } }, "客户端每 30 分钟及每次巡检后也会自动执行清理"),
-        pruneBtn
-      )
-    ), [
+    renderSettingsBody();
+    showModal("对标雷达设置", modalBody, [
       el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
       saveBtn,
-    ], { className: "modal-works-dir-migrate" });
+    ], { className: "modal-radar-settings" });
   }
 
   // ==================== TAB 2: 我的爆款库 (Masonry Waterfall) ====================

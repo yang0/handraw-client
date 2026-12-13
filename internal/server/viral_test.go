@@ -384,4 +384,31 @@ func TestViralWechatRadarAndCoverReferer(t *testing.T) {
 	if postsRR.Code != 200 || !strings.Contains(postsRR.Body.String(), "公众号爆款结构拆解") {
 		t.Fatalf("expected wechat radar post returned, got %d %s", postsRR.Code, postsRR.Body.String())
 	}
+
+	// Verify per-platform guardrail settings PUT + overview platformGuards readout.
+	putRR := doReq(t, h, s.Token, "PUT", "/api/viral/radar/settings", map[string]any{
+		"autoEnabled":        true,
+		"retentionDays":      30,
+		"maxPostsPerAccount": 60,
+		"coverCacheMaxMB":    250,
+		"platforms": map[string]any{
+			"x_article": map[string]any{
+				"enabled":         true,
+				"intervalMinutes": 240,
+				"maxPerHour":      5,
+				"maxPerDay":       30,
+				"minCooldownSec":  40,
+				"maxCooldownSec":  80,
+				"quietHours":      true,
+				"circuitBreakMin": 120,
+			},
+		},
+	})
+	if putRR.Code != 200 || !strings.Contains(putRR.Body.String(), `"platformGuards"`) {
+		t.Fatalf("expected per-platform settings saved with platformGuards, got %d %s", putRR.Code, putRR.Body.String())
+	}
+	ovRR := doReq(t, h, s.Token, "GET", "/api/viral/radar/overview", nil)
+	if ovRR.Code != 200 || !strings.Contains(ovRR.Body.String(), `"wechat_channels"`) || !strings.Contains(ovRR.Body.String(), `"maxPerHour":5`) {
+		t.Fatalf("expected overview to return customized per-platform policy and guards, got %d %s", ovRR.Code, ovRR.Body.String())
+	}
 }

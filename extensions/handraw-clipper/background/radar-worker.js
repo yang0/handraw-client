@@ -3,15 +3,15 @@
 // serial 1-account-at-a-time with human-like pacing) for Douyin & Xiaohongshu profiles.
 
 const RADAR_ALARM_NAME = "handraw-radar-poll";
-const WORKER_VERSION = "1.2.0";
-const DOUYIN_COOLDOWN_MS = 28000;
-const X_COOLDOWN_MS = 35000;
-const XHS_MIN_COOLDOWN_MS = 65000;
-const XHS_MAX_COOLDOWN_MS = 135000;
-const XHS_MAX_PER_HOUR = 6;
-const WX_MIN_COOLDOWN_MS = 65000;
-const WX_MAX_COOLDOWN_MS = 115000;
-const WX_MAX_PER_HOUR = 8;
+const WORKER_VERSION = "1.2.1";
+const DOUYIN_COOLDOWN_MS = 15000;
+const X_COOLDOWN_MS = 15000;
+const XHS_MIN_COOLDOWN_MS = 45000;
+const XHS_MAX_COOLDOWN_MS = 55000;
+const XHS_MAX_PER_HOUR = 8;
+const WX_MIN_COOLDOWN_MS = 30000;
+const WX_MAX_COOLDOWN_MS = 40000;
+const WX_MAX_PER_HOUR = 12;
 const X_OPS_CACHE_KEY = "handraw_x_gql_ops_v1";
 const X_OPS_TTL_MS = 6 * 3600 * 1000;
 const X_PLACEHOLDER_URL = "https://raw.githubusercontent.com/fa0311/twitter-openapi/refs/heads/main/src/config/placeholder.json";
@@ -837,61 +837,120 @@ async function extractXProfileInPage(maxItems, handleHint, remoteOps) {
                   const authorObj = tw?.core?.user_results?.result;
                   const twHandle = String(authorObj?.core?.screen_name || authorObj?.legacy?.screen_name || screenName).trim();
 
-                  // 1. X Article (long-form)
+                  // 1. X Article (long-form, including full Draft.js content_state blocks when present)
                   const artRes = tw?.article?.article_results?.result;
                   const artTitle = String(artRes?.title || "").trim();
                   const artPreview = String(artRes?.preview_text || "").trim();
+                  let artBody = String(artRes?.plain_text || "").trim();
+                  if (!artBody && Array.isArray(artRes?.content_state?.blocks)) {
+                    artBody = artRes.content_state.blocks
+                      .map((b) => String(b?.text || "").trim())
+                      .filter(Boolean)
+                      .join("\n\n");
+                  }
                   const artMedia = artRes?.cover_media?.media_info;
 
                   // 2. Note Tweet (long tweet) or standard tweet text
-                  const noteText = String(tw?.note_tweet?.note_tweet_results?.result?.text || "").trim();
-                  const baseText = cleanTweetText(noteText || fullRaw, tLegacy?.entities?.urls);
+                  const noteObj = tw?.note_tweet?.note_tweet_results?.result;
+                  const noteText = String(noteObj?.text || "").trim();
+                  const baseText = cleanTweetText(noteText || fullRaw, noteObj?.entity_set?.urls || tLegacy?.entities?.urls);
 
-                  // 3. Link Card fallback
+                  // 3. Link Card & Quoted Tweet fallback
                   const card = extractCardFromTweet(tw);
+                  const quotedRaw = tw?.quoted_status_result?.result;
+                  const quotedTw = quotedRaw?.__typename === "TweetWithVisibilityResults" && quotedRaw.tweet
+                    ? quotedRaw.tweet
+                    : (quotedRaw?.tweet || quotedRaw);
+                  const quotedText = cleanTweetText(
+                    String(quotedTw?.note_tweet?.note_tweet_results?.result?.text || quotedTw?.legacy?.full_text || "").trim(),
+                    quotedTw?.legacy?.entities?.urls,
+                  );
 
-                  const combinedText = artTitle
-                    ? (artPreview ? `${artTitle}\n${artPreview}` : (baseText ? `${artTitle}\n${baseText}` : artTitle))
+                  const bodyAfterTitle = artTitle
+                    ? (artBody || artPreview || baseText)
                     : (baseText || (card ? [card.title, card.desc].filter(Boolean).join("\n") : ""));
 
-                  const firstLine = (artTitle || baseText.split("\n").find((l) => l.trim()) || card?.title || `X 推文 ${tid.slice(-6)}`).trim();
-                  const summary = combinedText && combinedText !== firstLine ? combinedText.slice(0, 320) : "";
+                  let fullText = "";
+                  if (artTitle) {
+                    fullText = bodyAfterTitle && bodyAfterTitle !== artTitle
+                      ? `${artTitle}\n\n${bodyAfterTitle}`
+                      : artTitle;
+                  } else {
+                    fullText = bodyAfterTitle;
+                  }
+                  if (quotedText && !fullText.includes(quotedText.slice(0, 40))) {
+                    const qUser = quotedTw?.core?.user_results?.result?.core?.screen_name || quotedTw?.core?.user_results?.result?.legacy?.screen_name || "";
+                    fullText = `${fullText}\n\n> ${qUser ? `@${qUser}: ` : ""}${quotedText}`.trim();
+                  }
 
-                  // 4. Media / Cover extraction
-                  let coverUrl = "";
+                  const nonEmptyLines = fullText.split("\n").map((l) => l.trim()).filter(Boolean);
+                  const firstLine = (artTitle || nonEmptyLines[0] || card?.title || `X 推文 ${tid.slice(-6)}`).trim();
+                  // Avoid duplicating title inside summary!
+                  let remainder = "";
+                  if (artTitle) {
+                    remainder = bodyAfterTitle && bodyAfterTitle !== artTitle ? bodyAfterTitle : "";
+                  } else if (nonEmptyLines.length > 1) {
+                    remainder = nonEmptyLines.slice(1).join("\n");
+                  }
+                  const summary = remainder.slice(0, 360);
+
+                  // 4. Multi-Media & Cover extraction (collect ALL attached images up to 9)
+                  const mediaUrls = [];
+                  const seenImg = new Set();
                   let coverWidth = 0;
                   let coverHeight = 0;
-                  let imageCount = 0;
                   let isVideo = false;
+                  const pushImg = (u, w = 0, h = 0) => {
+                    const clean = String(u || "").trim();
+                    if (!clean || seenImg.has(clean) || mediaUrls.length >= 9) return;
+                    seenImg.add(clean);
+                    if (mediaUrls.length === 0 && w > 0 && h > 0) {
+                      coverWidth = w;
+                      coverHeight = h;
+                    }
+                    mediaUrls.push(clean);
+                  };
 
                   if (artMedia?.original_img_url) {
-                    coverUrl = String(artMedia.original_img_url);
-                    coverWidth = Number(artMedia.original_img_width) || 0;
-                    coverHeight = Number(artMedia.original_img_height) || 0;
-                    imageCount = 1;
-                  } else {
-                    const mediaList = tLegacy?.extended_entities?.media || tLegacy?.entities?.media || [];
-                    if (Array.isArray(mediaList) && mediaList.length > 0) {
-                      imageCount = mediaList.length;
-                      const firstM = mediaList[0];
-                      coverUrl = String(firstM?.media_url_https || "").trim();
-                      coverWidth = Number(firstM?.original_info?.width) || 0;
-                      coverHeight = Number(firstM?.original_info?.height) || 0;
-                      isVideo = firstM?.type === "video" || firstM?.type === "animated_gif";
-                    } else if (card?.img?.url) {
-                      coverUrl = card.img.url;
-                      coverWidth = card.img.width;
-                      coverHeight = card.img.height;
-                      imageCount = 1;
+                    pushImg(artMedia.original_img_url, Number(artMedia.original_img_width) || 0, Number(artMedia.original_img_height) || 0);
+                  }
+                  if (Array.isArray(artRes?.media_entities)) {
+                    for (const me of artRes.media_entities) {
+                      const mi = me?.media_info || me;
+                      if (mi?.original_img_url) {
+                        pushImg(mi.original_img_url, Number(mi.original_img_width) || 0, Number(mi.original_img_height) || 0);
+                      }
                     }
                   }
+                  const mediaList = tLegacy?.extended_entities?.media || tLegacy?.entities?.media || [];
+                  if (Array.isArray(mediaList) && mediaList.length > 0) {
+                    for (const mItem of mediaList) {
+                      if (mItem?.type === "video" || mItem?.type === "animated_gif") isVideo = true;
+                      pushImg(mItem?.media_url_https, Number(mItem?.original_info?.width) || 0, Number(mItem?.original_info?.height) || 0);
+                    }
+                  }
+                  if (mediaUrls.length === 0 && card?.img?.url) {
+                    pushImg(card.img.url, Number(card.img.width) || 0, Number(card.img.height) || 0);
+                  }
+                  if (mediaUrls.length === 0 && quotedTw?.legacy) {
+                    const qMedia = quotedTw.legacy?.extended_entities?.media || quotedTw.legacy?.entities?.media || [];
+                    if (Array.isArray(qMedia)) {
+                      for (const qm of qMedia) {
+                        pushImg(qm?.media_url_https, Number(qm?.original_info?.width) || 0, Number(qm?.original_info?.height) || 0);
+                      }
+                    }
+                  }
+                  const coverUrl = mediaUrls[0] || "";
+                  const imageCount = mediaUrls.length;
 
                   posts.push({
                     itemId: tid,
                     title: firstLine.slice(0, 180),
                     summary,
+                    fullText: fullText.slice(0, 16000),
                     sourceUrl: `https://x.com/${twHandle}/status/${tid}`,
                     coverUrl,
+                    mediaUrls,
                     coverWidth,
                     coverHeight,
                     contentType: isVideo ? "video" : "article",
@@ -1022,27 +1081,40 @@ async function extractXProfileInPage(maxItems, handleHint, remoteOps) {
       const tweetText = (art.querySelector('[data-testid="tweetText"]')?.innerText || "").trim();
       const cardText = (art.querySelector('[data-testid="card.wrapper"]')?.innerText || "").trim();
       const fullText = articleTitle
-        ? (tweetText ? `${articleTitle}\n${tweetText}` : articleTitle)
+        ? (tweetText ? `${articleTitle}\n\n${tweetText}` : articleTitle)
         : (tweetText || cardText);
-      const titleLine = (articleTitle || tweetText.split("\n")[0] || cardText.split("\n")[0] || `X 推文 ${itemId.slice(-6)}`).trim();
-      const summary = fullText && fullText !== titleLine ? fullText.slice(0, 320) : "";
+      const nonEmptyLines = fullText.split("\n").map((l) => l.trim()).filter(Boolean);
+      const titleLine = (articleTitle || nonEmptyLines[0] || cardText.split("\n")[0] || `X 推文 ${itemId.slice(-6)}`).trim();
+      const remainder = articleTitle
+        ? (tweetText && tweetText !== articleTitle ? tweetText : "")
+        : (nonEmptyLines.length > 1 ? nonEmptyLines.slice(1).join("\n") : "");
+      const summary = remainder.slice(0, 360);
 
-      let coverUrl = "";
+      const mediaUrls = [];
+      const seenImg = new Set();
       let coverWidth = 0;
       let coverHeight = 0;
-      const photoImg = art.querySelector('[data-testid="tweetPhoto"] img, [data-testid="card.layoutLarge.media"] img, [data-testid="card.layoutSmall.media"] img');
-      if (photoImg?.src && !/emoji|profile_images/i.test(photoImg.src)) {
-        coverUrl = photoImg.currentSrc || photoImg.src;
-        coverWidth = photoImg.naturalWidth || 0;
-        coverHeight = photoImg.naturalHeight || 0;
-      } else {
+      const photoImgs = Array.from(art.querySelectorAll('[data-testid="tweetPhoto"] img, [data-testid="card.layoutLarge.media"] img, [data-testid="card.layoutSmall.media"] img'));
+      for (const im of photoImgs) {
+        const src = String(im?.currentSrc || im?.src || "").trim();
+        if (!src || /emoji|profile_images/i.test(src) || seenImg.has(src)) continue;
+        seenImg.add(src);
+        if (mediaUrls.length === 0) {
+          coverWidth = im.naturalWidth || 0;
+          coverHeight = im.naturalHeight || 0;
+        }
+        mediaUrls.push(src);
+        if (mediaUrls.length >= 9) break;
+      }
+      if (mediaUrls.length === 0) {
         const vid = art.querySelector('[data-testid="videoPlayer"] video[poster]');
         if (vid?.poster) {
-          coverUrl = vid.poster;
+          mediaUrls.push(vid.poster);
           coverWidth = 16;
           coverHeight = 9;
         }
       }
+      const coverUrl = mediaUrls[0] || "";
 
       const metricOf = (sel) => {
         const node = art.querySelector(sel);
@@ -1059,8 +1131,10 @@ async function extractXProfileInPage(maxItems, handleHint, remoteOps) {
         itemId,
         title: titleLine.slice(0, 180),
         summary,
+        fullText: fullText.slice(0, 16000),
         sourceUrl: `https://x.com/${m[1]}/status/${itemId}`,
         coverUrl,
+        mediaUrls,
         coverWidth,
         coverHeight,
         contentType: art.querySelector('[data-testid="videoPlayer"]') ? "video" : "article",
@@ -1071,6 +1145,7 @@ async function extractXProfileInPage(maxItems, handleHint, remoteOps) {
           collects: metricOf('[data-testid="bookmark"]'),
           comments: metricOf('[data-testid="reply"]'),
           shares: metricOf('[data-testid="retweet"]'),
+          imageCount: mediaUrls.length,
           metricSource: "clipper",
         },
       });

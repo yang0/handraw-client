@@ -201,7 +201,10 @@ func (s *Server) viralRadarSavePostToVault(_ http.ResponseWriter, req *http.Requ
 	}
 	rawText := strings.TrimSpace(body.RawText)
 	if rawText == "" {
-		rawText = post.Summary
+		rawText = strings.TrimSpace(post.FullText)
+		if rawText == "" {
+			rawText = post.Summary
+		}
 	}
 	tags := []string{}
 	if post.Group != "" {
@@ -219,6 +222,7 @@ func (s *Server) viralRadarSavePostToVault(_ http.ResponseWriter, req *http.Requ
 		RawText:      rawText,
 		SourceURL:    post.SourceURL,
 		AuthorName:   post.AuthorName,
+		AuthorHandle: post.AuthorHandle,
 		CoverURL:     post.CoverURL,
 		PublishedAt:  post.PublishedAt,
 		Category:     post.Group,

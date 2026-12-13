@@ -3,6 +3,7 @@ package viral
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -463,6 +464,101 @@ func TestWechatMpGuardAndChannelsAuthorMerge(t *testing.T) {
 	}
 	if len(chAccs) != 1 || chAccs[0].Name != "园区景点" || chAccs[0].PostCount != 2 || chAccs[0].NextCheckAt != "" {
 		t.Fatalf("expected 1 merged archive-only channels account with 2 posts and empty NextCheckAt, got %+v", chAccs)
+	}
+}
+
+func TestPerPlatformGuardrailsAndXFullTextMedia(t *testing.T) {
+	tmp := t.TempDir()
+	db, err := store.Open(filepath.Join(tmp, "all_guards.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	svc := NewRadarService(db, nil, nil, nil, nil)
+	pols := DefaultPlatformPolicies()
+	// Customize X with strict 1/hour limit and short circuit break for testing.
+	pols[PlatformXArticle] = RadarPlatformPolicy{
+		Enabled:         true,
+		IntervalMinutes: 180,
+		MaxPerHour:      1,
+		MaxPerDay:       10,
+		MinCooldownSec:  20,
+		MaxCooldownSec:  25,
+		QuietHours:      false,
+		CircuitBreakMin: 90,
+	}
+	savedCfg, err := svc.SaveSettings(RadarSettings{
+		AutoEnabled:        true,
+		Platforms:          pols,
+		RetentionDays:      30,
+		MaxPostsPerAccount: 60,
+		CoverCacheMaxMB:    250,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(savedCfg.Platforms) != len(AllRadarPlatforms) {
+		t.Fatalf("expected %d platform policies, got %d", len(AllRadarPlatforms), len(savedCfg.Platforms))
+	}
+
+	x1 := &RadarAccount{ID: "ra_x1", Platform: PlatformXArticle, Engine: RadarEngineExtension, ProfileURL: "https://x.com/voxcat", PlatformUserID: "voxcat", Name: "VoxCat", Handle: "voxcat", Enabled: true, Status: RadarStatusQueued}
+	x2 := &RadarAccount{ID: "ra_x2", Platform: PlatformXArticle, Engine: RadarEngineExtension, ProfileURL: "https://x.com/karpathy", PlatformUserID: "karpathy", Name: "Karpathy", Handle: "karpathy", Enabled: true, Status: RadarStatusQueued}
+	_ = svc.saveAccount(x1)
+	_ = svc.saveAccount(x2)
+
+	t1 := svc.NextWorkerTask("1.2.1")
+	if t1 == nil || t1.Platform != PlatformXArticle {
+		t.Fatalf("expected X task leased, got %+v", t1)
+	}
+	// Report full X tweet with fullText + 3 mediaUrls.
+	if _, err := svc.IngestWorkerReport(RadarWorkerReport{
+		AccountID: t1.AccountID,
+		Status:    RadarStatusOK,
+		Profile:   &RadarWorkerProfile{Name: "VoxCat", Handle: "voxcat"},
+		Posts: []RadarWorkerPost{{
+			ItemID:    "1900000000000000123",
+			Title:     "通用提示词 | 棱面 Faceted Silhouette",
+			Summary:   "风格基调：现代主义雕塑 × 几何表现主义",
+			FullText:  "通用提示词 | 棱面 Faceted Silhouette\n\n风格基调：现代主义雕塑 × 几何表现主义\n\n完整提示词段落用于本地直接阅读。",
+			SourceURL: "https://x.com/voxcat/status/1900000000000000123",
+			CoverURL:  "https://pbs.twimg.com/media/img1.jpg",
+			MediaURLs: []string{"https://pbs.twimg.com/media/img1.jpg", "https://pbs.twimg.com/media/img2.jpg", "https://pbs.twimg.com/media/img3.jpg"},
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify FullText, MediaURLs, and AuthorHandle persisted.
+	list := svc.ListPosts(RadarListQuery{Platform: PlatformXArticle, Limit: 10})
+	if len(list.Posts) != 1 || !strings.Contains(list.Posts[0].FullText, "完整提示词段落用于本地直接阅读") || len(list.Posts[0].MediaURLs) != 3 || list.Posts[0].AuthorHandle != "voxcat" {
+		t.Fatalf("expected fullText + 3 mediaUrls + authorHandle persisted, got %+v", list.Posts)
+	}
+
+	// 2nd X account must now be blocked by X's per-platform hourly limit (1/1) & cooldown!
+	if t2 := svc.NextWorkerTask("1.2.1"); t2 != nil {
+		t.Fatalf("expected X per-platform guardrail to block 2nd account, got %+v", t2)
+	}
+	st := svc.Stats()
+	if len(st.PlatformGuards) != len(AllRadarPlatforms) {
+		t.Fatalf("expected %d platformGuards in stats, got %d", len(AllRadarPlatforms), len(st.PlatformGuards))
+	}
+	xg := st.PlatformGuards[PlatformXArticle]
+	if xg == nil || xg.HourUsed != 1 || xg.HourLimit != 1 || xg.NextAllowedAt == "" {
+		t.Fatalf("unexpected X guard stats: %+v", xg)
+	}
+
+	// Simulate 429 error -> trips X circuit breaker; ResumePlatformGuard clears it.
+	if _, err := svc.IngestWorkerReport(RadarWorkerReport{AccountID: x2.ID, Status: RadarStatusError, Error: "X 接口触发临时限流 (HTTP 429)"}); err != nil {
+		t.Fatal(err)
+	}
+	st2 := svc.Stats()
+	if st2.PlatformGuards[PlatformXArticle].PausedUntil == "" {
+		t.Fatalf("expected HTTP 429 to trip X circuit breaker, got %+v", st2.PlatformGuards[PlatformXArticle])
+	}
+	svc.ResumePlatformGuard(PlatformXArticle)
+	if svc.Stats().PlatformGuards[PlatformXArticle].PausedUntil != "" {
+		t.Fatalf("expected ResumePlatformGuard to clear X circuit breaker")
 	}
 }
 

@@ -18,6 +18,30 @@ const (
 	RadarStatusError      = "error"
 )
 
+// AllRadarPlatforms enumerates all benchmark radar platforms in UI display order.
+var AllRadarPlatforms = []string{
+	PlatformXiaohongshu,
+	PlatformWechatArticle,
+	PlatformDouyin,
+	PlatformXArticle,
+	PlatformWechatChannels,
+	PlatformBilibili,
+	PlatformYouTube,
+	PlatformRSS,
+}
+
+// RadarPlatformRiskLevel returns the baseline anti-risk tier ("high" | "medium" | "low") for a platform.
+func RadarPlatformRiskLevel(platform string) string {
+	switch NormalizePlatform(platform) {
+	case PlatformXiaohongshu, PlatformWechatArticle:
+		return "high"
+	case PlatformDouyin, PlatformXArticle, PlatformWechatChannels:
+		return "medium"
+	default:
+		return "low"
+	}
+}
+
 // RadarPlatformEngine returns the default fetch engine for a radar platform.
 // Note: some platforms (e.g. wechat_article appmsgalbum vs MP backend) set Engine per account.
 func RadarPlatformEngine(platform string) string {
@@ -64,43 +88,234 @@ type RadarAccount struct {
 
 // RadarPost is one newly discovered piece of content from a tracked benchmark creator.
 type RadarPost struct {
-	ID              string  `json:"id"`           // deterministic canonical id (e.g. dy:74..., xhs:67..., bili:BV..., yt:dQw...)
-	CanonicalKey    string  `json:"canonicalKey"` // matches ViralItem.CanonicalKey for dedup when saving to vault
-	AccountID       string  `json:"accountId"`
-	Platform        string  `json:"platform"`
-	AuthorName      string  `json:"authorName"`
-	AuthorAvatar    string  `json:"authorAvatar,omitempty"`
-	Group           string  `json:"group,omitempty"`
-	ContentType     string  `json:"contentType"` // video | note | article
-	Title           string  `json:"title"`
-	Summary         string  `json:"summary,omitempty"`
-	SourceURL       string  `json:"sourceUrl"`
-	CoverURL        string  `json:"coverUrl,omitempty"`
-	CoverWidth      int     `json:"coverWidth,omitempty"`
-	CoverHeight     int     `json:"coverHeight,omitempty"`
-	PublishedAt     string  `json:"publishedAt,omitempty"`
-	FetchedAt       string  `json:"fetchedAt"`
-	Metrics         Metrics `json:"metrics"`
-	EngagementScore int64   `json:"engagementScore,omitempty"`
-	OutlierRatio    float64 `json:"outlierRatio,omitempty"` // >= 2.0 highlights breakout hits vs creator's median
-	IsRead          bool    `json:"isRead"`
-	SavedViralID    string  `json:"savedViralId,omitempty"`
+	ID              string   `json:"id"`           // deterministic canonical id (e.g. dy:74..., xhs:67..., bili:BV..., yt:dQw...)
+	CanonicalKey    string   `json:"canonicalKey"` // matches ViralItem.CanonicalKey for dedup when saving to vault
+	AccountID       string   `json:"accountId"`
+	Platform        string   `json:"platform"`
+	AuthorName      string   `json:"authorName"`
+	AuthorHandle    string   `json:"authorHandle,omitempty"`
+	AuthorAvatar    string   `json:"authorAvatar,omitempty"`
+	Group           string   `json:"group,omitempty"`
+	ContentType     string   `json:"contentType"` // video | note | article | gallery
+	Title           string   `json:"title"`
+	Summary         string   `json:"summary,omitempty"`
+	FullText        string   `json:"fullText,omitempty"`  // complete untruncated post/article body for local reading
+	SourceURL       string   `json:"sourceUrl"`
+	CoverURL        string   `json:"coverUrl,omitempty"`
+	MediaURLs       []string `json:"mediaUrls,omitempty"` // all attached images (e.g. X multi-image posts)
+	CoverWidth      int      `json:"coverWidth,omitempty"`
+	CoverHeight     int      `json:"coverHeight,omitempty"`
+	PublishedAt     string   `json:"publishedAt,omitempty"`
+	FetchedAt       string   `json:"fetchedAt"`
+	Metrics         Metrics  `json:"metrics"`
+	EngagementScore int64    `json:"engagementScore,omitempty"`
+	OutlierRatio    float64  `json:"outlierRatio,omitempty"` // >= 2.0 highlights breakout hits vs creator's median
+	IsRead          bool     `json:"isRead"`
+	SavedViralID    string   `json:"savedViralId,omitempty"`
 }
 
-// RadarSettings controls silent polling cadence, XHS anti-risk guardrails, and history retention.
+// RadarPlatformPolicy defines per-platform polling cadence and anti-risk guardrails.
+type RadarPlatformPolicy struct {
+	Enabled         bool `json:"enabled"`         // enable/pause auto-polling for this platform
+	IntervalMinutes int  `json:"intervalMinutes"` // per-account interval in minutes; 0 = manual only
+	MaxPerHour      int  `json:"maxPerHour"`      // max profile checks per rolling hour
+	MaxPerDay       int  `json:"maxPerDay"`       // max profile checks per rolling 24h
+	MinCooldownSec  int  `json:"minCooldownSec"`  // min randomized spacing between checks (seconds)
+	MaxCooldownSec  int  `json:"maxCooldownSec"`  // max randomized spacing between checks (seconds)
+	QuietHours      bool `json:"quietHours"`      // pause auto-polling 01:00–07:30 local time
+	CircuitBreakMin int  `json:"circuitBreakMin"` // auto-pause minutes on captcha/login/rate-limit
+}
+
+// DefaultPlatformPolicies returns tuned, safe anti-risk defaults for every radar platform.
+func DefaultPlatformPolicies() map[string]RadarPlatformPolicy {
+	return map[string]RadarPlatformPolicy{
+		PlatformXiaohongshu: {
+			Enabled:         true,
+			IntervalMinutes: 360,
+			MaxPerHour:      4,
+			MaxPerDay:       24,
+			MinCooldownSec:  90,
+			MaxCooldownSec:  180,
+			QuietHours:      true,
+			CircuitBreakMin: 240,
+		},
+		PlatformWechatArticle: {
+			Enabled:         true,
+			IntervalMinutes: 240,
+			MaxPerHour:      6,
+			MaxPerDay:       36,
+			MinCooldownSec:  65,
+			MaxCooldownSec:  120,
+			QuietHours:      true,
+			CircuitBreakMin: 240,
+		},
+		PlatformDouyin: {
+			Enabled:         true,
+			IntervalMinutes: 180,
+			MaxPerHour:      8,
+			MaxPerDay:       48,
+			MinCooldownSec:  30,
+			MaxCooldownSec:  65,
+			QuietHours:      true,
+			CircuitBreakMin: 180,
+		},
+		PlatformXArticle: {
+			Enabled:         true,
+			IntervalMinutes: 180,
+			MaxPerHour:      8,
+			MaxPerDay:       48,
+			MinCooldownSec:  35,
+			MaxCooldownSec:  75,
+			QuietHours:      true,
+			CircuitBreakMin: 180,
+		},
+		PlatformWechatChannels: {
+			Enabled:         true,
+			IntervalMinutes: 180,
+			MaxPerHour:      12,
+			MaxPerDay:       80,
+			MinCooldownSec:  15,
+			MaxCooldownSec:  35,
+			QuietHours:      false,
+			CircuitBreakMin: 120,
+		},
+		PlatformBilibili: {
+			Enabled:         true,
+			IntervalMinutes: 120,
+			MaxPerHour:      20,
+			MaxPerDay:       120,
+			MinCooldownSec:  10,
+			MaxCooldownSec:  25,
+			QuietHours:      false,
+			CircuitBreakMin: 60,
+		},
+		PlatformYouTube: {
+			Enabled:         true,
+			IntervalMinutes: 120,
+			MaxPerHour:      30,
+			MaxPerDay:       240,
+			MinCooldownSec:  5,
+			MaxCooldownSec:  15,
+			QuietHours:      false,
+			CircuitBreakMin: 60,
+		},
+		PlatformRSS: {
+			Enabled:         true,
+			IntervalMinutes: 120,
+			MaxPerHour:      30,
+			MaxPerDay:       240,
+			MinCooldownSec:  5,
+			MaxCooldownSec:  15,
+			QuietHours:      false,
+			CircuitBreakMin: 60,
+		},
+	}
+}
+
+// NormalizePlatformPolicy clamps a single platform's policy into safe bounds.
+func NormalizePlatformPolicy(platform string, p RadarPlatformPolicy) RadarPlatformPolicy {
+	defMap := DefaultPlatformPolicies()
+	plat := NormalizePlatform(platform)
+	def, ok := defMap[plat]
+	if !ok {
+		def = defMap[PlatformBilibili]
+	}
+	out := p
+
+	// Interval bounds: 0 (manual) or clamped [minIv, 2880]
+	minIv := 30
+	if plat == PlatformXiaohongshu {
+		minIv = 120
+	} else if plat == PlatformWechatArticle {
+		minIv = 60
+	}
+	if out.IntervalMinutes < 0 {
+		out.IntervalMinutes = 0
+	}
+	if out.IntervalMinutes > 0 && out.IntervalMinutes < minIv {
+		out.IntervalMinutes = minIv
+	}
+	if out.IntervalMinutes > 2880 {
+		out.IntervalMinutes = 2880
+	}
+
+	maxHourCap := 60
+	maxDayCap := 500
+	minCoolFloor := 5
+	switch plat {
+	case PlatformXiaohongshu:
+		maxHourCap = 8
+		maxDayCap = 60
+		minCoolFloor = 45
+	case PlatformWechatArticle:
+		maxHourCap = 12
+		maxDayCap = 80
+		minCoolFloor = 30
+	case PlatformDouyin, PlatformXArticle:
+		maxHourCap = 20
+		maxDayCap = 120
+		minCoolFloor = 15
+	}
+
+	if out.MaxPerHour <= 0 {
+		out.MaxPerHour = def.MaxPerHour
+	}
+	if out.MaxPerHour > maxHourCap {
+		out.MaxPerHour = maxHourCap
+	}
+	if out.MaxPerDay <= 0 {
+		out.MaxPerDay = def.MaxPerDay
+	}
+	if out.MaxPerDay < out.MaxPerHour {
+		out.MaxPerDay = out.MaxPerHour
+	}
+	if out.MaxPerDay > maxDayCap {
+		out.MaxPerDay = maxDayCap
+	}
+
+	if out.MinCooldownSec <= 0 {
+		out.MinCooldownSec = def.MinCooldownSec
+	}
+	if out.MinCooldownSec < minCoolFloor {
+		out.MinCooldownSec = minCoolFloor
+	}
+	if out.MinCooldownSec > 600 {
+		out.MinCooldownSec = 600
+	}
+	if out.MaxCooldownSec < out.MinCooldownSec {
+		out.MaxCooldownSec = out.MinCooldownSec
+	}
+	if out.MaxCooldownSec > 900 {
+		out.MaxCooldownSec = 900
+	}
+
+	if out.CircuitBreakMin <= 0 {
+		out.CircuitBreakMin = def.CircuitBreakMin
+	}
+	if out.CircuitBreakMin < 15 {
+		out.CircuitBreakMin = 15
+	}
+	if out.CircuitBreakMin > 1440 {
+		out.CircuitBreakMin = 1440
+	}
+	return out
+}
+
+// RadarSettings controls silent polling cadence, per-platform anti-risk guardrails, and history retention.
 type RadarSettings struct {
-	AutoEnabled        bool `json:"autoEnabled"`
-	IntervalMinutes    int  `json:"intervalMinutes"`    // general cadence (B站/YouTube/抖音); 0 = manual; default 120 (2h)
-	XhsIntervalMinutes int  `json:"xhsIntervalMinutes"` // dedicated slower cadence for Xiaohongshu; 0 = manual; default 360 (6h)
-	XhsMaxPerHour      int  `json:"xhsMaxPerHour"`      // max XHS profile checks per rolling hour; default 4
-	XhsMaxPerDay       int  `json:"xhsMaxPerDay"`       // max XHS profile checks per rolling 24h; default 24
-	QuietHoursEnabled  bool `json:"quietHoursEnabled"`  // pause XHS/Douyin auto-polling 01:00-07:30 local time; default true
-	RetentionDays      int  `json:"retentionDays"`      // auto-prune radar posts older than N days; default 30
-	MaxPostsPerAccount int  `json:"maxPostsPerAccount"` // cap retained posts per creator; default 60
-	CoverCacheMaxMB    int  `json:"coverCacheMaxMB"`    // disk budget for cache/viral-covers; default 250
+	AutoEnabled        bool                           `json:"autoEnabled"`
+	IntervalMinutes    int                            `json:"intervalMinutes"`    // legacy fallback general cadence; default 120 (2h)
+	XhsIntervalMinutes int                            `json:"xhsIntervalMinutes"` // legacy mirror of platforms.xiaohongshu.intervalMinutes
+	XhsMaxPerHour      int                            `json:"xhsMaxPerHour"`      // legacy mirror of platforms.xiaohongshu.maxPerHour
+	XhsMaxPerDay       int                            `json:"xhsMaxPerDay"`       // legacy mirror of platforms.xiaohongshu.maxPerDay
+	QuietHoursEnabled  bool                           `json:"quietHoursEnabled"`  // legacy global quiet hours toggle
+	Platforms          map[string]RadarPlatformPolicy `json:"platforms,omitempty"`
+	RetentionDays      int                            `json:"retentionDays"`      // auto-prune radar posts older than N days; default 30
+	MaxPostsPerAccount int                            `json:"maxPostsPerAccount"` // cap retained posts per creator; default 60
+	CoverCacheMaxMB    int                            `json:"coverCacheMaxMB"`    // disk budget for cache/viral-covers; default 250
 }
 
-// DefaultRadarSettings returns balanced defaults for silent polling, XHS safety, and history governance.
+// DefaultRadarSettings returns balanced defaults for silent polling, per-platform safety, and history governance.
 func DefaultRadarSettings() RadarSettings {
 	return RadarSettings{
 		AutoEnabled:        true,
@@ -109,13 +324,29 @@ func DefaultRadarSettings() RadarSettings {
 		XhsMaxPerHour:      4,
 		XhsMaxPerDay:       24,
 		QuietHoursEnabled:  true,
+		Platforms:          DefaultPlatformPolicies(),
 		RetentionDays:      30,
 		MaxPostsPerAccount: 60,
 		CoverCacheMaxMB:    250,
 	}
 }
 
-// Normalize clamps RadarSettings into safe bounds.
+// PolicyFor returns the normalized policy for a given radar platform.
+func (s RadarSettings) PolicyFor(platform string) RadarPlatformPolicy {
+	plat := NormalizePlatform(platform)
+	if s.Platforms != nil {
+		if p, ok := s.Platforms[plat]; ok {
+			return NormalizePlatformPolicy(plat, p)
+		}
+	}
+	defMap := DefaultPlatformPolicies()
+	if def, ok := defMap[plat]; ok {
+		return def
+	}
+	return defMap[PlatformBilibili]
+}
+
+// Normalize clamps RadarSettings and every per-platform policy into safe bounds.
 func (s RadarSettings) Normalize() RadarSettings {
 	out := s
 	if out.IntervalMinutes < 0 {
@@ -151,6 +382,41 @@ func (s RadarSettings) Normalize() RadarSettings {
 	if out.XhsMaxPerDay > 60 {
 		out.XhsMaxPerDay = 60
 	}
+
+	defs := DefaultPlatformPolicies()
+	normPlats := make(map[string]RadarPlatformPolicy, len(defs))
+	hadExplicitXhs := false
+	for _, plat := range AllRadarPlatforms {
+		if out.Platforms != nil {
+			if p, ok := out.Platforms[plat]; ok {
+				if plat == PlatformXiaohongshu {
+					hadExplicitXhs = true
+				}
+				normPlats[plat] = NormalizePlatformPolicy(plat, p)
+				continue
+			}
+		}
+		def := defs[plat]
+		// Backfill legacy settings seamlessly when upgrading from pre-per-platform configs.
+		if plat == PlatformXiaohongshu {
+			def.IntervalMinutes = out.XhsIntervalMinutes
+			def.MaxPerHour = out.XhsMaxPerHour
+			def.MaxPerDay = out.XhsMaxPerDay
+			def.QuietHours = out.QuietHoursEnabled
+		} else if plat == PlatformDouyin || plat == PlatformXArticle || plat == PlatformWechatArticle {
+			def.QuietHours = out.QuietHoursEnabled
+		}
+		normPlats[plat] = NormalizePlatformPolicy(plat, def)
+	}
+	// Keep legacy XHS fields mirrored with platforms.xiaohongshu for backward compatibility.
+	if hadExplicitXhs {
+		xp := normPlats[PlatformXiaohongshu]
+		out.XhsIntervalMinutes = xp.IntervalMinutes
+		out.XhsMaxPerHour = xp.MaxPerHour
+		out.XhsMaxPerDay = xp.MaxPerDay
+	}
+	out.Platforms = normPlats
+
 	if out.RetentionDays < 7 {
 		out.RetentionDays = 7
 	}
@@ -172,8 +438,23 @@ func (s RadarSettings) Normalize() RadarSettings {
 	return out
 }
 
-// RadarXhsGuardStatus surfaces live Xiaohongshu anti-risk pacing, quotas, and circuit-breaker state.
+// RadarXhsGuardStatus surfaces live Xiaohongshu anti-risk pacing, quotas, and circuit-breaker state (legacy mirror).
 type RadarXhsGuardStatus struct {
+	HourUsed      int    `json:"hourUsed"`
+	HourLimit     int    `json:"hourLimit"`
+	DayUsed       int    `json:"dayUsed"`
+	DayLimit      int    `json:"dayLimit"`
+	NextAllowedAt string `json:"nextAllowedAt,omitempty"`
+	PausedUntil   string `json:"pausedUntil,omitempty"`
+	PauseReason   string `json:"pauseReason,omitempty"`
+	InQuietHours  bool   `json:"inQuietHours"`
+}
+
+// RadarPlatformGuardStatus surfaces live per-platform pacing, quotas, and circuit-breaker state.
+type RadarPlatformGuardStatus struct {
+	Platform      string `json:"platform"`
+	Enabled       bool   `json:"enabled"`
+	RiskLevel     string `json:"riskLevel"`
 	HourUsed      int    `json:"hourUsed"`
 	HourLimit     int    `json:"hourLimit"`
 	DayUsed       int    `json:"dayUsed"`
@@ -207,16 +488,18 @@ type RadarWorkerProfile struct {
 
 // RadarWorkerPost is one item reported back by the Chrome extension worker.
 type RadarWorkerPost struct {
-	ItemID      string  `json:"itemId,omitempty"`
-	Title       string  `json:"title"`
-	Summary     string  `json:"summary,omitempty"`
-	SourceURL   string  `json:"sourceUrl"`
-	CoverURL    string  `json:"coverUrl,omitempty"`
-	CoverWidth  int     `json:"coverWidth,omitempty"`
-	CoverHeight int     `json:"coverHeight,omitempty"`
-	ContentType string  `json:"contentType,omitempty"`
-	PublishedAt string  `json:"publishedAt,omitempty"`
-	Metrics     Metrics `json:"metrics"`
+	ItemID      string   `json:"itemId,omitempty"`
+	Title       string   `json:"title"`
+	Summary     string   `json:"summary,omitempty"`
+	FullText    string   `json:"fullText,omitempty"`
+	SourceURL   string   `json:"sourceUrl"`
+	CoverURL    string   `json:"coverUrl,omitempty"`
+	MediaURLs   []string `json:"mediaUrls,omitempty"`
+	CoverWidth  int      `json:"coverWidth,omitempty"`
+	CoverHeight int      `json:"coverHeight,omitempty"`
+	ContentType string   `json:"contentType,omitempty"`
+	PublishedAt string   `json:"publishedAt,omitempty"`
+	Metrics     Metrics  `json:"metrics"`
 }
 
 // RadarWorkerReport is posted by the Chrome extension after checking one account.
@@ -239,16 +522,17 @@ type RadarPruneReport struct {
 	RemainingCacheBytes  int64 `json:"remainingCacheBytes"`
 }
 
-// RadarStorageStats surfaces live retention metrics and anti-risk guard status in the UI.
+// RadarStorageStats surfaces live retention metrics and per-platform anti-risk guard status in the UI.
 type RadarStorageStats struct {
-	TotalPosts     int                  `json:"totalPosts"`
-	UnreadPosts    int                  `json:"unreadPosts"`
-	OutlierPosts   int                  `json:"outlierPosts"`
-	AccountCount   int                  `json:"accountCount"`
-	CacheFiles     int                  `json:"cacheFiles"`
-	CacheBytes     int64                `json:"cacheBytes"`
-	WorkerOnline   bool                 `json:"workerOnline"`
-	WorkerLastSeen string               `json:"workerLastSeen,omitempty"`
-	WorkerVersion  string               `json:"workerVersion,omitempty"`
-	XhsGuard       *RadarXhsGuardStatus `json:"xhsGuard,omitempty"`
+	TotalPosts     int                                  `json:"totalPosts"`
+	UnreadPosts    int                                  `json:"unreadPosts"`
+	OutlierPosts   int                                  `json:"outlierPosts"`
+	AccountCount   int                                  `json:"accountCount"`
+	CacheFiles     int                                  `json:"cacheFiles"`
+	CacheBytes     int64                                `json:"cacheBytes"`
+	WorkerOnline   bool                                 `json:"workerOnline"`
+	WorkerLastSeen string                               `json:"workerLastSeen,omitempty"`
+	WorkerVersion  string                               `json:"workerVersion,omitempty"`
+	XhsGuard       *RadarXhsGuardStatus                 `json:"xhsGuard,omitempty"`
+	PlatformGuards map[string]*RadarPlatformGuardStatus `json:"platformGuards,omitempty"`
 }
