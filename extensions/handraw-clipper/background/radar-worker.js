@@ -3,7 +3,7 @@
 // serial 1-account-at-a-time with human-like pacing) for Douyin & Xiaohongshu profiles.
 
 const RADAR_ALARM_NAME = "handraw-radar-poll";
-export const WORKER_VERSION = "1.3.3";
+export const WORKER_VERSION = "1.3.4";
 const DOUYIN_COOLDOWN_MS = 15000;
 const X_COOLDOWN_MS = 15000;
 const XHS_MIN_COOLDOWN_MS = 45000;
@@ -306,7 +306,16 @@ function extractXiaohongshuProfileInPage(maxItems, knownItemIds = []) {
       const coverUrl = String(cover.urlDefault || cover.urlPre || cover.url || "").trim();
       const title = String(card?.displayTitle || card?.title || "").trim() || `小红书笔记 ${nid.slice(-6)}`;
       const likes = parseCount(card?.interactInfo?.likedCount || 0);
-      const xsec = entry?.xsecToken ? `?xsec_token=${encodeURIComponent(entry.xsecToken)}&xsec_source=pc_user` : "";
+      let tok = String(entry?.xsecToken || card?.xsecToken || entry?.xsec_token || card?.xsec_token || "").trim();
+      if (!tok) {
+        try {
+          const domA = document.querySelector(`a[href*="${nid}"]`);
+          if (domA?.href) {
+            tok = new URL(domA.href).searchParams.get("xsec_token") || "";
+          }
+        } catch {}
+      }
+      const xsec = tok ? `?xsec_token=${encodeURIComponent(tok)}&xsec_source=pc_user` : "";
       posts.push({
         itemId: nid,
         title: title.slice(0, 160),
@@ -355,10 +364,15 @@ function extractXiaohongshuProfileInPage(maxItems, knownItemIds = []) {
       const img = c.querySelector("img");
       const title = (c.querySelector(".title span, .title, a.title")?.textContent || img?.alt || "").trim() || `小红书笔记 ${nid.slice(-6)}`;
       const likes = parseCount(c.querySelector(".like-wrapper .count, .count")?.textContent || "0");
+      let domTok = "";
+      try {
+        if (href) domTok = new URL(href).searchParams.get("xsec_token") || "";
+      } catch {}
+      const domXsec = domTok ? `?xsec_token=${encodeURIComponent(domTok)}&xsec_source=pc_user` : "";
       posts.push({
         itemId: nid,
         title: title.slice(0, 160),
-        sourceUrl: `https://www.xiaohongshu.com/explore/${nid}`,
+        sourceUrl: `https://www.xiaohongshu.com/explore/${nid}${domXsec}`,
         coverUrl: img?.currentSrc || img?.src || "",
         coverWidth: img?.naturalWidth || 0,
         coverHeight: img?.naturalHeight || 0,

@@ -1292,6 +1292,17 @@ export async function renderViral(root, ctx) {
             ? el("button", {
                 type: "button",
                 class: "vr-x-act-btn",
+                title: `复制原帖链接：${post.sourceUrl}`,
+                onClick: async (e) => {
+                  e.stopPropagation();
+                  toast(await copyText(post.sourceUrl) ? "✓ 已复制原帖链接" : "复制失败");
+                },
+              }, "🔗")
+            : null,
+          post.sourceUrl
+            ? el("button", {
+                type: "button",
+                class: "vr-x-act-btn",
                 title: "在浏览器打开原帖",
                 onClick: (e) => {
                   e.stopPropagation();
@@ -1421,6 +1432,17 @@ export async function renderViral(root, ctx) {
           ? el("button", {
               type: "button",
               class: "pp-hover-btn",
+              title: `复制原帖链接：${post.sourceUrl}`,
+              onClick: async (e) => {
+                e.stopPropagation();
+                toast(await copyText(post.sourceUrl) ? "✓ 已复制原帖链接" : "复制失败");
+              },
+            }, "🔗")
+          : null,
+        post.sourceUrl
+          ? el("button", {
+              type: "button",
+              class: "pp-hover-btn",
               title: "在浏览器打开原帖",
               onClick: (e) => {
                 e.stopPropagation();
@@ -1537,7 +1559,15 @@ export async function renderViral(root, ctx) {
                 }, "复制正文")
               : null,
             post.sourceUrl
-              ? el("button", { type: "button", class: "btn btn-sm", onClick: () => openURL(post.sourceUrl) }, "原帖 ↗")
+              ? el("button", {
+                  type: "button",
+                  class: "btn btn-sm",
+                  title: post.sourceUrl,
+                  onClick: async () => toast(await copyText(post.sourceUrl) ? "✓ 已复制原帖链接" : "复制失败"),
+                }, "复制链接")
+              : null,
+            post.sourceUrl
+              ? el("button", { type: "button", class: "btn btn-sm", title: post.sourceUrl, onClick: () => openURL(post.sourceUrl) }, "原帖 ↗")
               : null
           )
         ),
@@ -2625,7 +2655,15 @@ export async function renderViral(root, ctx) {
           ),
           el("div", { class: "row", style: { gap: "6px" } },
             it.sourceUrl
-              ? el("button", { type: "button", class: "btn btn-sm", onClick: () => openURL(it.sourceUrl) }, "查看原帖 ↗")
+              ? el("button", {
+                  type: "button",
+                  class: "btn btn-sm",
+                  title: it.sourceUrl,
+                  onClick: async () => toast(await copyText(it.sourceUrl) ? "✓ 已复制原帖链接" : "复制失败"),
+                }, "复制链接")
+              : null,
+            it.sourceUrl
+              ? el("button", { type: "button", class: "btn btn-sm", title: it.sourceUrl, onClick: () => openURL(it.sourceUrl) }, "查看原帖 ↗")
               : null,
             el("button", {
               type: "button",

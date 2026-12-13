@@ -509,17 +509,12 @@ function resolveXhsNoteUrlFromProfileInPage(noteId) {
   if (!targetId) return "";
   try {
     const st = window.__INITIAL_STATE__;
-    const notesBuckets = st?.user?.notes?._rawValue || st?.user?.notes || [];
-    const flat = [];
-    if (Array.isArray(notesBuckets)) {
-      for (const b of notesBuckets) {
-        if (Array.isArray(b)) flat.push(...b);
-        else if (b && typeof b === "object") flat.push(b);
-      }
-    }
+    const notesBuckets = st?.user?.notes?._rawValue || st?.user?.notes?.value || st?.user?.notes || [];
+    const flat = Array.isArray(notesBuckets) ? notesBuckets.flat(2) : [];
     for (const item of flat) {
-      const id = String(item?.id || item?.noteId || item?.noteCard?.noteId || "").trim();
-      const tok = String(item?.xsecToken || item?.xsec_token || item?.noteCard?.xsecToken || "").trim();
+      const card = item?.noteCard || item;
+      const id = String(item?.id || item?.noteId || card?.noteId || card?.id || "").trim();
+      const tok = String(item?.xsecToken || item?.xsec_token || card?.xsecToken || card?.xsec_token || "").trim();
       if (id === targetId && tok) {
         return `https://www.xiaohongshu.com/explore/${encodeURIComponent(id)}?xsec_token=${encodeURIComponent(tok)}&xsec_source=pc_user`;
       }
@@ -529,6 +524,10 @@ function resolveXhsNoteUrlFromProfileInPage(noteId) {
     for (const a of document.querySelectorAll(`a[href*="${targetId}"]`)) {
       const href = a.href || "";
       if (href.includes("xsec_token=")) {
+        const tok = new URL(href).searchParams.get("xsec_token") || "";
+        if (tok) {
+          return `https://www.xiaohongshu.com/explore/${encodeURIComponent(targetId)}?xsec_token=${encodeURIComponent(tok)}&xsec_source=pc_user`;
+        }
         return href;
       }
     }

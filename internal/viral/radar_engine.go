@@ -1018,6 +1018,11 @@ func (s *RadarService) recentAccountKnownWatermark(accountID string, limit int) 
 	seenID := map[string]bool{}
 	seenURL := map[string]bool{}
 	for _, p := range accPosts {
+		// If an older Xiaohongshu post lacks xsec_token (opens as 404), exclude it from
+		// the known watermark so the next sync automatically backfills its valid xsec_token URL.
+		if p.Platform == PlatformXiaohongshu && !strings.Contains(p.SourceURL, "xsec_token=") {
+			continue
+		}
 		if ck := strings.TrimSpace(p.CanonicalKey); ck != "" {
 			if !seenID[ck] {
 				seenID[ck] = true
