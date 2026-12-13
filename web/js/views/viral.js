@@ -1619,7 +1619,15 @@ export async function renderViral(root, ctx) {
             decoding: "async",
             dataset: { src: proxied, sized: "0" },
             onLoad: (ev) => {
-              ev.currentTarget.dataset.sized = "1";
+              const elImg = ev.currentTarget;
+              elImg.dataset.sized = "1";
+              if (elImg.naturalWidth > 0 && elImg.naturalHeight > 0) {
+                const tile = elImg.closest(".vr-x-media-tile");
+                if (tile) {
+                  // Lock natural aspect ratio so offscreen bitmap recycling never collapses card height (#522).
+                  tile.style.aspectRatio = `${elImg.naturalWidth} / ${elImg.naturalHeight}`;
+                }
+              }
               currentMasonryGrid?.relayout?.();
             },
             onError: (ev) => {

@@ -7211,43 +7211,37 @@ dialog.modal.modal-viral-detail .modal-body {
 .vr-x-media-grid.is-1 {
   grid-template-columns: 1fr;
 }
-.vr-x-media-grid.is-2 {
-  grid-template-columns: 1fr 1fr;
-}
+.vr-x-media-grid.is-2,
 .vr-x-media-grid.is-3,
 .vr-x-media-grid.is-4 {
   grid-template-columns: 1fr 1fr;
+  align-items: start;
 }
 .vr-x-media-tile {
   position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   overflow: hidden;
   background: var(--surface-2);
 }
-.vr-x-media-grid.is-1 .vr-x-media-tile {
-  max-height: 320px;
-}
-.vr-x-media-grid.is-1 .vr-x-media-tile img {
-  height: auto;
-  max-height: 320px;
-  object-position: top center;
-}
-.vr-x-media-grid.is-2 .vr-x-media-tile {
-  aspect-ratio: 4 / 3;
-}
-.vr-x-media-grid.is-3 .vr-x-media-tile:first-child {
-  grid-row: span 2;
-  min-height: 170px;
-}
-.vr-x-media-grid.is-3 .vr-x-media-tile:not(:first-child),
-.vr-x-media-grid.is-4 .vr-x-media-tile {
-  aspect-ratio: 4 / 3;
-}
 .vr-x-media-tile img {
   width: 100%;
-  height: 100%;
-  object-fit: cover;
-  object-position: center 22%;
+  height: auto;
+  object-fit: contain;
   display: block;
+}
+.vr-x-media-grid.is-1 .vr-x-media-tile,
+.vr-x-media-grid.is-1 .vr-x-media-tile img {
+  max-height: 640px;
+}
+.vr-x-media-grid.is-2 .vr-x-media-tile,
+.vr-x-media-grid.is-2 .vr-x-media-tile img,
+.vr-x-media-grid.is-3 .vr-x-media-tile,
+.vr-x-media-grid.is-3 .vr-x-media-tile img,
+.vr-x-media-grid.is-4 .vr-x-media-tile,
+.vr-x-media-grid.is-4 .vr-x-media-tile img {
+  max-height: 360px;
 }
 .vr-x-media-more {
   position: absolute;
