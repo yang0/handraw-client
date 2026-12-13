@@ -1804,9 +1804,11 @@ export async function renderViral(root, ctx) {
       }, lbl);
       filterBar.append(
         mkF("all", `全部 (${base.length})`),
-        mkF("unread", `有未读 (${unreadCnt})`),
-        probCnt > 0 ? mkF("problem", `⚠ 需处理 (${probCnt})`) : null
+        mkF("unread", `有未读 (${unreadCnt})`)
       );
+      if (probCnt > 0) {
+        filterBar.append(mkF("problem", `⚠ 需处理 (${probCnt})`));
+      }
     }
 
     function paintList() {
