@@ -168,3 +168,71 @@ func TestComputeOutlierRatiosAndHistoryRetention(t *testing.T) {
 		t.Fatalf("expected LRU eviction of 1 file (2048B), got rm=%d freed=%d rem=%d", rm, freed, rem)
 	}
 }
+
+func TestXhsPersistedAntiRiskGuardrails(t *testing.T) {
+	tmp := t.TempDir()
+	db, err := store.Open(filepath.Join(tmp, "xhs_guard.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	svc := NewRadarService(db, nil, nil, nil, nil)
+	_, err = svc.SaveSettings(RadarSettings{
+		AutoEnabled:        true,
+		IntervalMinutes:    120,
+		XhsIntervalMinutes: 360,
+		XhsMaxPerHour:      2,
+		XhsMaxPerDay:       10,
+		QuietHoursEnabled:  false,
+		RetentionDays:      30,
+		MaxPostsPerAccount: 60,
+		CoverCacheMaxMB:    250,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	a1 := &RadarAccount{ID: "ra_xhs1", Platform: PlatformXiaohongshu, Engine: RadarEngineExtension, ProfileURL: "https://www.xiaohongshu.com/user/profile/1111111111111111", Name: "XHS1", Enabled: true, Status: RadarStatusQueued}
+	a2 := &RadarAccount{ID: "ra_xhs2", Platform: PlatformXiaohongshu, Engine: RadarEngineExtension, ProfileURL: "https://www.xiaohongshu.com/user/profile/2222222222222222", Name: "XHS2", Enabled: true, Status: RadarStatusQueued}
+	_ = svc.saveAccount(a1)
+	_ = svc.saveAccount(a2)
+
+	// 1. One XHS account is leased.
+	t1 := svc.NextWorkerTask("1.1.0")
+	if t1 == nil || (t1.AccountID != a1.ID && t1.AccountID != a2.ID) {
+		t.Fatalf("expected an XHS account leased, got %+v", t1)
+	}
+	otherID := a2.ID
+	if t1.AccountID == a2.ID {
+		otherID = a1.ID
+	}
+	// Report success -> sets persisted 90~180s cooldown + increments rolling counters.
+	if _, err := svc.IngestWorkerReport(RadarWorkerReport{AccountID: t1.AccountID, Status: RadarStatusOK}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Simulate client restart (fresh RadarService on same SQLite DB): 2nd XHS account MUST still be blocked by persisted cooldown!
+	svc2 := NewRadarService(db, nil, nil, nil, nil)
+	if t2 := svc2.NextWorkerTask("1.1.0"); t2 != nil {
+		t.Fatalf("expected persisted XHS cooldown to block 2nd account after restart, got %+v", t2)
+	}
+	st := svc2.Stats()
+	if st.XhsGuard == nil || st.XhsGuard.HourUsed != 1 || st.XhsGuard.DayUsed != 1 || st.XhsGuard.NextAllowedAt == "" {
+		t.Fatalf("unexpected XhsGuard stats: %+v", st.XhsGuard)
+	}
+
+	// 3. Report needs_login -> trips persisted 4h circuit breaker; ResumePlatformGuard clears it.
+	if _, err := svc2.IngestWorkerReport(RadarWorkerReport{AccountID: otherID, Status: RadarStatusNeedsLogin, Error: "滑块验证"}); err != nil {
+		t.Fatal(err)
+	}
+	st2 := svc2.Stats()
+	if st2.XhsGuard == nil || st2.XhsGuard.PausedUntil == "" {
+		t.Fatalf("expected 4h XHS circuit breaker tripped, got %+v", st2.XhsGuard)
+	}
+	svc2.ResumePlatformGuard(PlatformXiaohongshu)
+	st3 := svc2.Stats()
+	if st3.XhsGuard == nil || st3.XhsGuard.PausedUntil != "" {
+		t.Fatalf("expected circuit breaker cleared after ResumePlatformGuard, got %+v", st3.XhsGuard)
+	}
+}

@@ -210,7 +210,17 @@ function extractXiaohongshuProfileInPage(maxItems) {
   };
 
   const bodyText = (document.body?.innerText || "").slice(0, 4000);
-  const hasCaptcha = /安全验证|滑块验证|请通过安全验证/.test(bodyText);
+  const hrefNow = String(location.href || "");
+  const hasCaptcha =
+    /\/website-login\/captcha|\/404(?:\?|$)/.test(hrefNow) ||
+    /安全验证|滑块验证|请通过安全验证|安全限制|访问过于频繁|操作过于频繁|请稍后再试|300011|账号异常/.test(bodyText) ||
+    Boolean(document.querySelector(".captcha-container, [class*='captcha'], iframe[src*='captcha']"));
+  if (hasCaptcha) {
+    return {
+      status: "needs_login",
+      error: "小红书触发安全验证或频率限制，已自动熔断暂停小红书巡检 4 小时（请去 Chrome 正常浏览过验证后再恢复）",
+    };
+  }
 
   let name = "";
   let avatarUrl = "";
@@ -384,12 +394,26 @@ async function runSingleRadarTask(cfg, task) {
       await sleep(3200 + Math.floor(Math.random() * 1400));
     }
 
-    // Polite human-like slight scroll so lazy-loaded cards render.
-    await chrome.scripting.executeScript({
-      target: { tabId },
-      func: () => { try { window.scrollBy(0, 680); } catch {} },
-    }).catch(() => {});
-    await sleep(1600);
+    // Polite human-like dwell & smooth scrolling (extra gentle for Xiaohongshu).
+    if (task.platform === "xiaohongshu") {
+      await sleep(1600 + Math.floor(Math.random() * 1800));
+      await chrome.scripting.executeScript({
+        target: { tabId },
+        func: () => { try { window.scrollBy({ top: 320, behavior: "smooth" }); } catch {} },
+      }).catch(() => {});
+      await sleep(1100 + Math.floor(Math.random() * 700));
+      await chrome.scripting.executeScript({
+        target: { tabId },
+        func: () => { try { window.scrollBy({ top: 360, behavior: "smooth" }); } catch {} },
+      }).catch(() => {});
+      await sleep(1300 + Math.floor(Math.random() * 800));
+    } else {
+      await chrome.scripting.executeScript({
+        target: { tabId },
+        func: () => { try { window.scrollBy(0, 680); } catch {} },
+      }).catch(() => {});
+      await sleep(1600);
+    }
 
     const maxItems = Number(task.maxItems) > 0 ? Number(task.maxItems) : 16;
     const extractor = task.platform === "xiaohongshu" ? extractXiaohongshuProfileInPage : extractDouyinProfileInPage;

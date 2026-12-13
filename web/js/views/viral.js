@@ -159,8 +159,18 @@ export async function renderViral(root, ctx) {
     tab: ctx.params?.tab === "vault" ? "vault" : "radar", // radar | vault
     // Radar state
     accounts: [],
-    settings: { autoEnabled: true, intervalMinutes: 120, retentionDays: 30, maxPostsPerAccount: 60, coverCacheMaxMB: 250 },
-    stats: { totalPosts: 0, unreadPosts: 0, outlierPosts: 0, accountCount: 0, cacheFiles: 0, cacheBytes: 0, workerOnline: false },
+    settings: {
+      autoEnabled: true,
+      intervalMinutes: 120,
+      xhsIntervalMinutes: 360,
+      xhsMaxPerHour: 4,
+      xhsMaxPerDay: 24,
+      quietHoursEnabled: true,
+      retentionDays: 30,
+      maxPostsPerAccount: 60,
+      coverCacheMaxMB: 250,
+    },
+    stats: { totalPosts: 0, unreadPosts: 0, outlierPosts: 0, accountCount: 0, cacheFiles: 0, cacheBytes: 0, workerOnline: false, xhsGuard: null },
     radarPlatform: "all",
     radarAccountId: "",
     radarGroup: "",
@@ -666,6 +676,36 @@ export async function renderViral(root, ctx) {
       el("div", { class: "pp-toolbar-row2" }, filterRow, row2Right)
     );
     bodyEl.appendChild(topShell);
+
+    // Calm Xiaohongshu anti-risk circuit-breaker banner (only shown if tripped)
+    const xhsGuard = state.stats?.xhsGuard;
+    if (xhsGuard?.pausedUntil && (state.radarPlatform === "all" || state.radarPlatform === "xiaohongshu")) {
+      bodyEl.appendChild(
+        el("div", { class: "vr-active-creator-bar is-warn" },
+          el("div", { class: "col", style: { gap: "2px", minWidth: 0 } },
+            el("strong", { style: { fontSize: "13px", color: "var(--accent)" } },
+              `🛡️ 小红书防风控熔断保护中（自动暂停至 ${fmtDateShort(xhsGuard.pausedUntil)}）`
+            ),
+            el("span", { class: "muted", style: { fontSize: "12px" } },
+              xhsGuard.pauseReason || "检测到小红书登录态或验证码提示，已自动停止小红书后台巡检以保护账号安全。"
+            )
+          ),
+          el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
+            el("button", { type: "button", class: "btn btn-sm", onClick: () => openURL("https://www.xiaohongshu.com/explore") }, "去 Chrome 打开小红书 ↗"),
+            el("button", {
+              type: "button",
+              class: "btn btn-sm btn-primary",
+              onClick: async () => {
+                await api("POST", "/api/viral/radar/guard/resume", { platform: "xiaohongshu" });
+                toast("已解除小红书熔断保护");
+                await loadRadarOverview();
+                renderBody();
+              },
+            }, "已完成验证，恢复巡检")
+          )
+        )
+      );
+    }
 
     // Empty onboarding state when user hasn't added any benchmark creator yet
     if (!state.accounts.length) {
@@ -1342,16 +1382,40 @@ export async function renderViral(root, ctx) {
 
   function openRadarSettingsModal() {
     const s = { ...state.settings };
+    const xg = state.stats?.xhsGuard || {};
     const autoChk = el("input", { type: "checkbox", checked: s.autoEnabled });
+    const quietChk = el("input", { type: "checkbox", checked: s.quietHoursEnabled !== false });
     const ivSel = el("select", { class: "input" },
       ...[
-        [60, "每 1 小时（叠加随机抖动防风控）"],
+        [60, "每 1 小时（叠加随机抖动）"],
         [120, "每 2 小时（推荐）"],
         [240, "每 4 小时"],
         [360, "每 6 小时"],
         [720, "每 12 小时"],
         [0, "仅手动巡检"],
       ].map(([v, lbl]) => el("option", { value: String(v), selected: s.intervalMinutes === v }, lbl))
+    );
+    const xhsIvSel = el("select", { class: "input" },
+      ...[
+        [240, "每 4 小时"],
+        [360, "每 6 小时（推荐 · 护号）"],
+        [720, "每 12 小时（超低频）"],
+        [0, "小红书仅手动巡检"],
+      ].map(([v, lbl]) => el("option", { value: String(v), selected: (s.xhsIntervalMinutes ?? 360) === v }, lbl))
+    );
+    const xhsHourSel = el("select", { class: "input" },
+      ...[
+        [2, "每小时最多 2 个号（超稳）"],
+        [4, "每小时最多 4 个号（推荐）"],
+        [6, "每小时最多 6 个号"],
+      ].map(([v, lbl]) => el("option", { value: String(v), selected: (s.xhsMaxPerHour || 4) === v }, lbl))
+    );
+    const xhsDaySel = el("select", { class: "input" },
+      ...[
+        [12, "每天最多 12 次"],
+        [24, "每天最多 24 次（推荐）"],
+        [40, "每天最多 40 次"],
+      ].map(([v, lbl]) => el("option", { value: String(v), selected: (s.xhsMaxPerDay || 24) === v }, lbl))
     );
     const retSel = el("select", { class: "input" },
       ...[
@@ -1375,6 +1439,29 @@ export async function renderViral(root, ctx) {
         [250, "封面缓存上限 250 MB（推荐）"],
         [500, "封面缓存上限 500 MB"],
       ].map(([v, lbl]) => el("option", { value: String(v), selected: s.coverCacheMaxMB === v }, lbl))
+    );
+
+    const xhsGuardLine = el("div", { class: "vr-info-banner col", style: { gap: "4px" } },
+      el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
+        el("strong", null,
+          `🛡️ 小红书护栏状态：本小时 ${xg.hourUsed || 0}/${xg.hourLimit || s.xhsMaxPerHour || 4} · 今日 ${xg.dayUsed || 0}/${xg.dayLimit || s.xhsMaxPerDay || 24}`
+          + (xg.pausedUntil ? ` · 熔断至 ${fmtDateShort(xg.pausedUntil)}` : (xg.inQuietHours ? " · 夜间休眠中" : " · 正常"))
+        ),
+        xg.pausedUntil
+          ? el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              onClick: async () => {
+                await api("POST", "/api/viral/radar/guard/resume", { platform: "xiaohongshu" });
+                toast("已解除小红书熔断保护");
+                closeModal();
+                await loadRadarOverview();
+                if (state.tab === "radar") renderBody();
+              },
+            }, "解除熔断")
+          : null
+      ),
+      el("span", null, "小红书号之间强制随机冷却 90～180 秒（持久化保存，重启客户端或 Chrome 休眠均不失效）；触发验证即自动熔断 4 小时。")
     );
 
     const statsLine = el("div", { class: "vr-info-banner col", style: { gap: "4px" } },
@@ -1414,11 +1501,15 @@ export async function renderViral(root, ctx) {
           await api("PUT", "/api/viral/radar/settings", {
             autoEnabled: autoChk.checked,
             intervalMinutes: Number(ivSel.value),
+            xhsIntervalMinutes: Number(xhsIvSel.value),
+            xhsMaxPerHour: Number(xhsHourSel.value),
+            xhsMaxPerDay: Number(xhsDaySel.value),
+            quietHoursEnabled: quietChk.checked,
             retentionDays: Number(retSel.value),
             maxPostsPerAccount: Number(capSel.value),
             coverCacheMaxMB: Number(cacheSel.value),
           });
-          toast("雷达与历史治理设置已保存");
+          toast("雷达与防风控设置已保存");
           closeModal();
           await loadRadarOverview();
           if (state.tab === "radar") renderBody();
@@ -1429,16 +1520,39 @@ export async function renderViral(root, ctx) {
       },
     }, "保存设置");
 
-    showModal("对标雷达设置与历史防膨胀治理", el("div", { class: "col", style: { gap: "12px" } },
+    showModal("对标雷达设置 · 防风控护栏与历史治理", el("div", { class: "col", style: { gap: "12px" } },
+      xhsGuardLine,
+      el("div", { class: "col", style: { gap: "8px" } },
+        el("label", { class: "row", style: { gap: "8px", alignItems: "center", fontSize: "13px" } },
+          autoChk,
+          el("span", null, "开启客户端静默定时巡检（串行单号 + 随机抖动）")
+        ),
+        el("label", { class: "row", style: { gap: "8px", alignItems: "center", fontSize: "13px" } },
+          quietChk,
+          el("span", null, "开启夜间休眠（01:00 – 07:30 自动暂停小红书与抖音巡检，模拟真人作息）")
+        )
+      ),
+      el("div", { class: "vr-manual-metrics" },
+        el("label", { class: "col", style: { gap: "4px", fontSize: "12.5px" } },
+          el("span", { class: "muted" }, "通用巡检间隔（B站 / YouTube / 抖音）"),
+          ivSel
+        ),
+        el("label", { class: "col", style: { gap: "4px", fontSize: "12.5px" } },
+          el("span", { class: "muted" }, "小红书专属巡检间隔（低频护号）"),
+          xhsIvSel
+        )
+      ),
+      el("div", { class: "vr-manual-metrics" },
+        el("label", { class: "col", style: { gap: "4px", fontSize: "12.5px" } },
+          el("span", { class: "muted" }, "小红书每小时巡检上限"),
+          xhsHourSel
+        ),
+        el("label", { class: "col", style: { gap: "4px", fontSize: "12.5px" } },
+          el("span", { class: "muted" }, "小红书每日总巡检上限"),
+          xhsDaySel
+        )
+      ),
       statsLine,
-      el("label", { class: "row", style: { gap: "8px", alignItems: "center", fontSize: "13px" } },
-        autoChk,
-        el("span", null, "开启客户端静默定时巡检（每次仅巡检 1 个号，叠加随机抖动防风控）")
-      ),
-      el("label", { class: "col", style: { gap: "4px", fontSize: "12.5px" } },
-        el("span", { class: "muted" }, "静默巡检间隔"),
-        ivSel
-      ),
       el("div", { class: "vr-manual-metrics" },
         el("label", { class: "col", style: { gap: "4px", fontSize: "12.5px" } },
           el("span", { class: "muted" }, "历史动态自动滚动保留期"),

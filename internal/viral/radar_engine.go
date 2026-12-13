@@ -22,7 +22,15 @@ const (
 	docKindRadarAccount = "viral_radar_account"
 	docKindRadarPost    = "viral_radar_post"
 	kvKeyRadarSettings  = "viral_radar_settings"
+	kvKeyRadarGuard     = "viral_radar_guard"
 )
+
+type radarGuardRecord struct {
+	XhsChecks          []int64           `json:"xhsChecks,omitempty"`
+	XhsNextAllowedUnix int64             `json:"xhsNextAllowedUnix,omitempty"`
+	PausedUntil        map[string]int64  `json:"pausedUntil,omitempty"`
+	PauseReason        map[string]string `json:"pauseReason,omitempty"`
+}
 
 // RadarListQuery filters paginated waterfall queries for radar posts.
 type RadarListQuery struct {
@@ -59,14 +67,14 @@ type RadarService struct {
 	coverCacheDir func() string
 	onChange      func(event string, payload any)
 
-	mu                sync.Mutex
-	leases            map[string]time.Time // accountID -> lease expiry for Chrome extension worker
-	priorityQueue     []string             // accountIDs explicitly requested for immediate extension sync
-	directBusy        map[string]bool      // accountID currently syncing directly in Go
-	platformPaused    map[string]time.Time // platform -> circuit-breaker pause expiry (e.g. XHS/Douyin captcha)
-	workerLastSeen    time.Time
-	workerVersion     string
-	lastPruneAt       time.Time
+	mu               sync.Mutex
+	leases           map[string]time.Time // accountID -> lease expiry for Chrome extension worker
+	priorityQueue    []string             // accountIDs explicitly requested for immediate extension sync
+	manualOverrideID string               // single account explicitly retried by user (bypasses cooldown once)
+	directBusy       map[string]bool      // accountID currently syncing directly in Go
+	workerLastSeen   time.Time
+	workerVersion    string
+	lastPruneAt      time.Time
 }
 
 // NewRadarService constructs a Benchmark Account Radar service backed by store.DB.
@@ -82,9 +90,8 @@ func NewRadarService(
 		directHTTP:    directHTTP,
 		coverCacheDir: coverCacheDir,
 		onChange:      onChange,
-		leases:         map[string]time.Time{},
-		directBusy:     map[string]bool{},
-		platformPaused: map[string]time.Time{},
+		leases:        map[string]time.Time{},
+		directBusy:    map[string]bool{},
 	}
 }
 
@@ -155,6 +162,131 @@ func (s *RadarService) schedulerTick(ctx context.Context) {
 	}
 }
 
+func effectiveIntervalMinutes(acc *RadarAccount, cfg RadarSettings) int {
+	if acc.IntervalMinutes > 0 {
+		return acc.IntervalMinutes
+	}
+	if acc.Platform == PlatformXiaohongshu {
+		return cfg.XhsIntervalMinutes
+	}
+	return cfg.IntervalMinutes
+}
+
+func isInQuietHours(nowLocal time.Time) bool {
+	mins := nowLocal.Hour()*60 + nowLocal.Minute()
+	return mins >= 60 && mins < 7*60+30 // 01:00 ~ 07:30 local time
+}
+
+func (s *RadarService) loadGuard() radarGuardRecord {
+	rec := radarGuardRecord{
+		PausedUntil: map[string]int64{},
+		PauseReason: map[string]string{},
+	}
+	if s.db != nil {
+		var saved radarGuardRecord
+		if err := s.db.GetKV(kvKeyRadarGuard, &saved); err == nil {
+			rec = saved
+			if rec.PausedUntil == nil {
+				rec.PausedUntil = map[string]int64{}
+			}
+			if rec.PauseReason == nil {
+				rec.PauseReason = map[string]string{}
+			}
+		}
+	}
+	nowUnix := time.Now().UTC().Unix()
+	cut24h := nowUnix - 24*3600
+	kept := rec.XhsChecks[:0]
+	for _, ts := range rec.XhsChecks {
+		if ts >= cut24h {
+			kept = append(kept, ts)
+		}
+	}
+	rec.XhsChecks = kept
+	for p, exp := range rec.PausedUntil {
+		if exp <= nowUnix {
+			delete(rec.PausedUntil, p)
+			delete(rec.PauseReason, p)
+		}
+	}
+	return rec
+}
+
+func (s *RadarService) saveGuard(rec radarGuardRecord) {
+	if s.db != nil {
+		_ = s.db.SetKV(kvKeyRadarGuard, rec)
+	}
+}
+
+func (s *RadarService) xhsGuardAllows(rec radarGuardRecord, cfg RadarSettings, now time.Time, allowQuietHours bool) bool {
+	nowUnix := now.Unix()
+	if exp := rec.PausedUntil[PlatformXiaohongshu]; exp > nowUnix {
+		return false
+	}
+	if rec.XhsNextAllowedUnix > nowUnix {
+		return false
+	}
+	if !allowQuietHours && cfg.QuietHoursEnabled && isInQuietHours(now.Local()) {
+		return false
+	}
+	cut1h := nowUnix - 3600
+	hourUsed := 0
+	for _, ts := range rec.XhsChecks {
+		if ts >= cut1h {
+			hourUsed++
+		}
+	}
+	if hourUsed >= cfg.XhsMaxPerHour || len(rec.XhsChecks) >= cfg.XhsMaxPerDay {
+		return false
+	}
+	return true
+}
+
+func (s *RadarService) xhsGuardStatus(cfg RadarSettings, now time.Time) *RadarXhsGuardStatus {
+	rec := s.loadGuard()
+	nowUnix := now.Unix()
+	cut1h := nowUnix - 3600
+	hourUsed := 0
+	for _, ts := range rec.XhsChecks {
+		if ts >= cut1h {
+			hourUsed++
+		}
+	}
+	st := &RadarXhsGuardStatus{
+		HourUsed:     hourUsed,
+		HourLimit:    cfg.XhsMaxPerHour,
+		DayUsed:      len(rec.XhsChecks),
+		DayLimit:     cfg.XhsMaxPerDay,
+		InQuietHours: cfg.QuietHoursEnabled && isInQuietHours(now.Local()),
+	}
+	if rec.XhsNextAllowedUnix > nowUnix {
+		st.NextAllowedAt = time.Unix(rec.XhsNextAllowedUnix, 0).UTC().Format(time.RFC3339)
+	}
+	if exp := rec.PausedUntil[PlatformXiaohongshu]; exp > nowUnix {
+		st.PausedUntil = time.Unix(exp, 0).UTC().Format(time.RFC3339)
+		st.PauseReason = rec.PauseReason[PlatformXiaohongshu]
+	}
+	return st
+}
+
+// ResumePlatformGuard clears a persisted platform circuit breaker after user completes verification.
+func (s *RadarService) ResumePlatformGuard(platform string) {
+	p := NormalizePlatform(platform)
+	if p == "" || p == PlatformOther {
+		p = PlatformXiaohongshu
+	}
+	s.mu.Lock()
+	rec := s.loadGuard()
+	delete(rec.PausedUntil, p)
+	delete(rec.PauseReason, p)
+	if p == PlatformXiaohongshu {
+		rec.XhsNextAllowedUnix = 0
+	}
+	s.saveGuard(rec)
+	s.mu.Unlock()
+	s.emit("viral_radar", map[string]any{"action": "guard_resumed", "platform": p})
+}
+
 func isAccountDue(acc *RadarAccount, cfg RadarSettings, now time.Time) bool {
 	if !acc.Enabled {
 		return false
@@ -163,10 +295,7 @@ func isAccountDue(acc *RadarAccount, cfg RadarSettings, now time.Time) bool {
 	if acc.Status == RadarStatusNeedsLogin {
 		return false
 	}
-	ivMin := acc.IntervalMinutes
-	if ivMin <= 0 {
-		ivMin = cfg.IntervalMinutes
-	}
+	ivMin := effectiveIntervalMinutes(acc, cfg)
 	if ivMin <= 0 {
 		return false
 	}
@@ -186,10 +315,7 @@ func isAccountDue(acc *RadarAccount, cfg RadarSettings, now time.Time) bool {
 }
 
 func computeNextCheck(acc *RadarAccount, cfg RadarSettings, now time.Time) string {
-	ivMin := acc.IntervalMinutes
-	if ivMin <= 0 {
-		ivMin = cfg.IntervalMinutes
-	}
+	ivMin := effectiveIntervalMinutes(acc, cfg)
 	if ivMin <= 0 {
 		return ""
 	}
@@ -207,8 +333,14 @@ func (s *RadarService) GetSettings() RadarSettings {
 	}
 	var saved RadarSettings
 	if err := s.db.GetKV(kvKeyRadarSettings, &saved); err == nil {
-		// Detect whether AutoEnabled was explicitly persisted by checking non-zero fields.
+		// Detect whether settings were persisted; backfill new XHS defaults for older DBs.
 		if saved.RetentionDays > 0 || saved.MaxPostsPerAccount > 0 || saved.CoverCacheMaxMB > 0 || saved.IntervalMinutes > 0 {
+			if saved.XhsIntervalMinutes == 0 && saved.XhsMaxPerHour == 0 && saved.XhsMaxPerDay == 0 {
+				saved.XhsIntervalMinutes = cfg.XhsIntervalMinutes
+				saved.XhsMaxPerHour = cfg.XhsMaxPerHour
+				saved.XhsMaxPerDay = cfg.XhsMaxPerDay
+				saved.QuietHoursEnabled = cfg.QuietHoursEnabled
+			}
 			cfg = saved
 		}
 	}
@@ -513,9 +645,16 @@ func (s *RadarService) TriggerSync(ctx context.Context, accountID, platform stri
 			acc.Status = RadarStatusQueued
 			acc.LastError = ""
 			_ = s.saveAccount(&acc)
-			s.mu.Lock()
-			delete(s.platformPaused, acc.Platform)
-			s.mu.Unlock()
+			if accountID != "" {
+				// Explicit single-account manual retry: clear platform pause and allow immediate check once.
+				s.mu.Lock()
+				s.manualOverrideID = acc.ID
+				rec := s.loadGuard()
+				delete(rec.PausedUntil, acc.Platform)
+				delete(rec.PauseReason, acc.Platform)
+				s.saveGuard(rec)
+				s.mu.Unlock()
+			}
 			s.QueueExtensionSync(acc.ID)
 		}
 	}
@@ -606,6 +745,8 @@ func (s *RadarService) NextWorkerTask(workerVersion string, skipPlatforms ...str
 		return nil
 	}
 	prioCopy := append([]string(nil), s.priorityQueue...)
+	manualID := s.manualOverrideID
+	rec := s.loadGuard()
 	s.mu.Unlock()
 
 	accounts := s.ListAccounts()
@@ -614,10 +755,29 @@ func (s *RadarService) NextWorkerTask(workerVersion string, skipPlatforms ...str
 		byID[a.ID] = a
 	}
 
+	canRunExt := func(a RadarAccount, isManualBatch bool) bool {
+		if a.Engine != RadarEngineExtension || skip[a.Platform] {
+			return false
+		}
+		if manualID != "" && a.ID == manualID {
+			return true
+		}
+		if a.Platform == PlatformXiaohongshu {
+			return s.xhsGuardAllows(rec, cfg, now, isManualBatch)
+		}
+		if exp := rec.PausedUntil[a.Platform]; exp > now.Unix() {
+			return false
+		}
+		if !isManualBatch && cfg.QuietHoursEnabled && isInQuietHours(now.Local()) {
+			return false
+		}
+		return true
+	}
+
 	var chosen *RadarAccount
-	// 1. Honor explicit priority queue first ("立即巡检" / newly added account).
+	// 1. Honor explicit priority queue first (still respecting XHS pacing & quotas except single-account manual retry).
 	for _, pid := range prioCopy {
-		if a, ok := byID[pid]; ok && a.Engine == RadarEngineExtension && !skip[a.Platform] {
+		if a, ok := byID[pid]; ok && canRunExt(a, true) {
 			copyA := a
 			chosen = &copyA
 			break
@@ -626,30 +786,18 @@ func (s *RadarService) NextWorkerTask(workerVersion string, skipPlatforms ...str
 	// 1.5 Also pick any account persisted in "queued" state (survives client restarts).
 	if chosen == nil {
 		for _, a := range accounts {
-			if a.Engine == RadarEngineExtension && a.Status == RadarStatusQueued && !skip[a.Platform] {
+			if a.Status == RadarStatusQueued && canRunExt(a, true) {
 				copyA := a
 				chosen = &copyA
 				break
 			}
 		}
 	}
-	// 2. Otherwise pick oldest due enabled extension account when auto polling is on
-	//    (respecting platform-level captcha circuit breaker & worker cooldown skips).
-	if chosen == nil && cfg.AutoEnabled && cfg.IntervalMinutes > 0 {
-		s.mu.Lock()
-		pausedCopy := map[string]time.Time{}
-		for p, exp := range s.platformPaused {
-			if now.Before(exp) {
-				pausedCopy[p] = exp
-			} else {
-				delete(s.platformPaused, p)
-			}
-		}
-		s.mu.Unlock()
-
+	// 2. Otherwise pick oldest due enabled extension account when auto polling is on.
+	if chosen == nil && cfg.AutoEnabled {
 		var due []RadarAccount
 		for _, a := range accounts {
-			if a.Engine == RadarEngineExtension && !skip[a.Platform] && pausedCopy[a.Platform].IsZero() && isAccountDue(&a, cfg, now) {
+			if canRunExt(a, false) && isAccountDue(&a, cfg, now) {
 				due = append(due, a)
 			}
 		}
@@ -666,6 +814,9 @@ func (s *RadarService) NextWorkerTask(workerVersion string, skipPlatforms ...str
 
 	s.mu.Lock()
 	s.leases[chosen.ID] = now.Add(3 * time.Minute)
+	if s.manualOverrideID == chosen.ID {
+		s.manualOverrideID = ""
+	}
 	// Remove from priorityQueue if present.
 	nextPrio := s.priorityQueue[:0]
 	for _, pid := range s.priorityQueue {
@@ -783,11 +934,19 @@ func (s *RadarService) IngestWorkerReport(rep RadarWorkerReport) (int, error) {
 	if status == RadarStatusNeedsLogin || status == RadarStatusError {
 		acc.Status = status
 		acc.LastError = trimRuneLen(strings.TrimSpace(rep.Error), 240)
-		if status == RadarStatusNeedsLogin && acc.Engine == RadarEngineExtension {
-			// Platform-level circuit breaker: pause all automatic polling for this platform
-			// for 4 hours so we never hammer captcha / risk-control walls.
+		if acc.Engine == RadarEngineExtension {
 			s.mu.Lock()
-			s.platformPaused[acc.Platform] = now.Add(4 * time.Hour)
+			rec := s.loadGuard()
+			if acc.Platform == PlatformXiaohongshu {
+				rec.XhsChecks = append(rec.XhsChecks, now.Unix())
+				rec.XhsNextAllowedUnix = now.Add(time.Duration(90+rand.Intn(91)) * time.Second).Unix()
+			}
+			if status == RadarStatusNeedsLogin {
+				// Persisted platform-level circuit breaker: pause this platform for 4 hours.
+				rec.PausedUntil[acc.Platform] = now.Add(4 * time.Hour).Unix()
+				rec.PauseReason[acc.Platform] = firstNonEmptyStr(acc.LastError, "触发平台登录或验证码保护，已自动暂停 4 小时")
+			}
+			s.saveGuard(rec)
 			s.mu.Unlock()
 		}
 		_ = s.saveAccount(acc)
@@ -796,7 +955,15 @@ func (s *RadarService) IngestWorkerReport(rep RadarWorkerReport) (int, error) {
 	}
 	if acc.Engine == RadarEngineExtension {
 		s.mu.Lock()
-		delete(s.platformPaused, acc.Platform)
+		rec := s.loadGuard()
+		delete(rec.PausedUntil, acc.Platform)
+		delete(rec.PauseReason, acc.Platform)
+		if acc.Platform == PlatformXiaohongshu {
+			// Record completed XHS check and enforce 90~180s randomized cooldown before next XHS profile.
+			rec.XhsChecks = append(rec.XhsChecks, now.Unix())
+			rec.XhsNextAllowedUnix = now.Add(time.Duration(90+rand.Intn(91)) * time.Second).Unix()
+		}
+		s.saveGuard(rec)
 		s.mu.Unlock()
 	}
 
@@ -1270,6 +1437,7 @@ func (s *RadarService) Stats() RadarStorageStats {
 		st.WorkerVersion = s.workerVersion
 		st.WorkerOnline = time.Since(s.workerLastSeen) <= 3*time.Minute
 	}
+	st.XhsGuard = s.xhsGuardStatus(s.GetSettings(), time.Now().UTC())
 	s.mu.Unlock()
 	return st
 }

@@ -86,20 +86,28 @@ type RadarPost struct {
 	SavedViralID    string  `json:"savedViralId,omitempty"`
 }
 
-// RadarSettings controls silent polling cadence and automatic history/cache retention.
+// RadarSettings controls silent polling cadence, XHS anti-risk guardrails, and history retention.
 type RadarSettings struct {
 	AutoEnabled        bool `json:"autoEnabled"`
-	IntervalMinutes    int  `json:"intervalMinutes"`    // 0 = manual only; default 120 (2h)
+	IntervalMinutes    int  `json:"intervalMinutes"`    // general cadence (B站/YouTube/抖音); 0 = manual; default 120 (2h)
+	XhsIntervalMinutes int  `json:"xhsIntervalMinutes"` // dedicated slower cadence for Xiaohongshu; 0 = manual; default 360 (6h)
+	XhsMaxPerHour      int  `json:"xhsMaxPerHour"`      // max XHS profile checks per rolling hour; default 4
+	XhsMaxPerDay       int  `json:"xhsMaxPerDay"`       // max XHS profile checks per rolling 24h; default 24
+	QuietHoursEnabled  bool `json:"quietHoursEnabled"`  // pause XHS/Douyin auto-polling 01:00-07:30 local time; default true
 	RetentionDays      int  `json:"retentionDays"`      // auto-prune radar posts older than N days; default 30
 	MaxPostsPerAccount int  `json:"maxPostsPerAccount"` // cap retained posts per creator; default 60
 	CoverCacheMaxMB    int  `json:"coverCacheMaxMB"`    // disk budget for cache/viral-covers; default 250
 }
 
-// DefaultRadarSettings returns balanced defaults for silent polling and history governance.
+// DefaultRadarSettings returns balanced defaults for silent polling, XHS safety, and history governance.
 func DefaultRadarSettings() RadarSettings {
 	return RadarSettings{
 		AutoEnabled:        true,
 		IntervalMinutes:    120,
+		XhsIntervalMinutes: 360,
+		XhsMaxPerHour:      4,
+		XhsMaxPerDay:       24,
+		QuietHoursEnabled:  true,
 		RetentionDays:      30,
 		MaxPostsPerAccount: 60,
 		CoverCacheMaxMB:    250,
@@ -117,6 +125,30 @@ func (s RadarSettings) Normalize() RadarSettings {
 	}
 	if out.IntervalMinutes > 1440 {
 		out.IntervalMinutes = 1440
+	}
+	if out.XhsIntervalMinutes < 0 {
+		out.XhsIntervalMinutes = 0
+	}
+	if out.XhsIntervalMinutes > 0 && out.XhsIntervalMinutes < 120 {
+		out.XhsIntervalMinutes = 120
+	}
+	if out.XhsIntervalMinutes > 2880 {
+		out.XhsIntervalMinutes = 2880
+	}
+	if out.XhsMaxPerHour <= 0 {
+		out.XhsMaxPerHour = 4
+	}
+	if out.XhsMaxPerHour > 8 {
+		out.XhsMaxPerHour = 8
+	}
+	if out.XhsMaxPerDay <= 0 {
+		out.XhsMaxPerDay = 24
+	}
+	if out.XhsMaxPerDay < 4 {
+		out.XhsMaxPerDay = 4
+	}
+	if out.XhsMaxPerDay > 60 {
+		out.XhsMaxPerDay = 60
 	}
 	if out.RetentionDays < 7 {
 		out.RetentionDays = 7
@@ -137,6 +169,18 @@ func (s RadarSettings) Normalize() RadarSettings {
 		out.CoverCacheMaxMB = 2048
 	}
 	return out
+}
+
+// RadarXhsGuardStatus surfaces live Xiaohongshu anti-risk pacing, quotas, and circuit-breaker state.
+type RadarXhsGuardStatus struct {
+	HourUsed      int    `json:"hourUsed"`
+	HourLimit     int    `json:"hourLimit"`
+	DayUsed       int    `json:"dayUsed"`
+	DayLimit      int    `json:"dayLimit"`
+	NextAllowedAt string `json:"nextAllowedAt,omitempty"`
+	PausedUntil   string `json:"pausedUntil,omitempty"`
+	PauseReason   string `json:"pauseReason,omitempty"`
+	InQuietHours  bool   `json:"inQuietHours"`
 }
 
 // RadarWorkerTask is leased to the Chrome extension silent worker (one account at a time).
@@ -194,15 +238,16 @@ type RadarPruneReport struct {
 	RemainingCacheBytes  int64 `json:"remainingCacheBytes"`
 }
 
-// RadarStorageStats surfaces live retention metrics in the UI.
+// RadarStorageStats surfaces live retention metrics and anti-risk guard status in the UI.
 type RadarStorageStats struct {
-	TotalPosts     int   `json:"totalPosts"`
-	UnreadPosts    int   `json:"unreadPosts"`
-	OutlierPosts   int   `json:"outlierPosts"`
-	AccountCount   int   `json:"accountCount"`
-	CacheFiles     int   `json:"cacheFiles"`
-	CacheBytes     int64 `json:"cacheBytes"`
-	WorkerOnline   bool  `json:"workerOnline"`
-	WorkerLastSeen string `json:"workerLastSeen,omitempty"`
-	WorkerVersion  string `json:"workerVersion,omitempty"`
+	TotalPosts     int                  `json:"totalPosts"`
+	UnreadPosts    int                  `json:"unreadPosts"`
+	OutlierPosts   int                  `json:"outlierPosts"`
+	AccountCount   int                  `json:"accountCount"`
+	CacheFiles     int                  `json:"cacheFiles"`
+	CacheBytes     int64                `json:"cacheBytes"`
+	WorkerOnline   bool                 `json:"workerOnline"`
+	WorkerLastSeen string               `json:"workerLastSeen,omitempty"`
+	WorkerVersion  string               `json:"workerVersion,omitempty"`
+	XhsGuard       *RadarXhsGuardStatus `json:"xhsGuard,omitempty"`
 }

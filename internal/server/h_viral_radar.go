@@ -264,6 +264,22 @@ func (s *Server) viralRadarSaveSettings(_ http.ResponseWriter, req *http.Request
 	}, nil
 }
 
+func (s *Server) viralRadarResumeGuard(_ http.ResponseWriter, req *http.Request) (any, error) {
+	r := s.viralRadar()
+	if r == nil {
+		return nil, bad("对标雷达服务尚未初始化")
+	}
+	var body struct {
+		Platform string `json:"platform"`
+	}
+	_ = decode(req, &body)
+	r.ResumePlatformGuard(body.Platform)
+	return map[string]any{
+		"ok":    true,
+		"stats": r.Stats(),
+	}, nil
+}
+
 func (s *Server) viralRadarPrune(_ http.ResponseWriter, _ *http.Request) (any, error) {
 	r := s.viralRadar()
 	if r == nil {

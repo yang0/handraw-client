@@ -301,6 +301,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/viral/radar/posts/{id}/save", s.h(s.viralRadarSavePostToVault))
 	m.HandleFunc("GET /api/viral/radar/settings", s.h(s.viralRadarGetSettings))
 	m.HandleFunc("PUT /api/viral/radar/settings", s.h(s.viralRadarSaveSettings))
+	m.HandleFunc("POST /api/viral/radar/guard/resume", s.h(s.viralRadarResumeGuard))
 	m.HandleFunc("POST /api/viral/radar/prune", s.h(s.viralRadarPrune))
 	m.HandleFunc("GET /api/viral/radar/worker/next", s.h(s.viralRadarWorkerNext))
 	m.HandleFunc("POST /api/viral/radar/worker/report", s.h(s.viralRadarWorkerReport))
