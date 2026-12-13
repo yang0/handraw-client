@@ -116,6 +116,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/article/plan", s.h(s.articlePlan))
 	m.HandleFunc("POST /api/article/recommend-styles", s.h(s.articleRecommendStyles))
 	m.HandleFunc("POST /api/article/edit", s.h(s.articleEdit))
+	m.HandleFunc("POST /api/article/humanize", s.h(s.articleHumanize))
 	m.HandleFunc("POST /api/article/ai-approval", s.h(s.articleAIApproval))
 	m.HandleFunc("POST /api/article/compact", s.h(s.articleCompact))
 	m.HandleFunc("GET /api/article/ai-sessions", s.h(s.articleAISessionsList))
@@ -321,6 +322,12 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/settings/clip-token/rotate", s.h(s.clipTokenRotate))
 	m.HandleFunc("POST /api/settings/clipper/prepare", s.h(s.clipperPrepare))
 
+	// radar trends & custom RSS subscriptions (#509)
+	m.HandleFunc("GET /api/inspirations/radar/trends", s.h(s.radarTrends))
+	m.HandleFunc("GET /api/inspirations/radar/rss", s.h(s.radarRSSList))
+	m.HandleFunc("POST /api/inspirations/radar/rss", s.h(s.radarRSSAdd))
+	m.HandleFunc("DELETE /api/inspirations/radar/rss/{id}", s.h(s.radarRSSDelete))
+
 	// multi-platform browser publisher extension ("手绘风多平台发布助手") + direct site API (#279)
 	m.HandleFunc("POST /api/settings/publisher/prepare", s.h(s.publisherPrepare))
 	m.HandleFunc("POST /api/settings/publish-token/rotate", s.h(s.publishTokenRotate))
@@ -328,6 +335,7 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/publisher/status", s.h(s.publisherStatus))
 	m.HandleFunc("GET /api/publisher/handraw-boards", s.h(s.publisherHandrawBoards))
 	m.HandleFunc("POST /api/publisher/check-auth", s.h(s.publisherCheckAuth))
+	m.HandleFunc("POST /api/publisher/preflight", s.h(s.publisherPreflight))
 	m.HandleFunc("POST /api/publisher/jobs", s.h(s.publisherCreateJob))
 	m.HandleFunc("GET /api/publisher/jobs/{id}", s.h(s.publisherGetJob))
 	m.HandleFunc("GET /api/publisher/jobs/{id}/media/{idx}", s.publisherJobMedia)

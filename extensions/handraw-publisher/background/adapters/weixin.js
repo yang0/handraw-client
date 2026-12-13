@@ -91,9 +91,23 @@ export async function checkWeixinAuth() {
   }
 }
 
+async function readImageDimensions(blob) {
+  if (!blob || typeof createImageBitmap !== "function") return { width: 0, height: 0 };
+  let bmp = null;
+  try {
+    bmp = await createImageBitmap(blob);
+    return { width: Number(bmp.width) || 0, height: Number(bmp.height) || 0 };
+  } catch {
+    return { width: 0, height: 0 };
+  } finally {
+    try { bmp?.close?.(); } catch {}
+  }
+}
+
 async function uploadBlobToWeixin(meta, blob, filename) {
   const ts = Date.now();
   const safeName = filename || `${ts}.png`;
+  const dims = await readImageDimensions(blob);
   const formData = new FormData();
   formData.append("type", blob.type || "image/png");
   formData.append("id", String(ts));
@@ -117,13 +131,15 @@ async function uploadBlobToWeixin(meta, blob, filename) {
     const fbResp = await fetchWithTimeout(fbUrl, { method: "POST", credentials: "include", body: fbForm }, 45000);
     const fbRes = await fbResp.json().catch(() => ({}));
     if (fbRes?.url) {
-      return { url: fbRes.url, fileId: "" };
+      return { url: fbRes.url, fileId: "", width: dims.width, height: dims.height };
     }
     throw new Error(res?.base_resp?.err_msg || "上传图片到公众号素材库失败");
   }
   return {
     url: String(res.cdn_url),
     fileId: res.content ? String(res.content) : "",
+    width: dims.width,
+    height: dims.height,
   };
 }
 
@@ -242,6 +258,112 @@ function stripExternalLinks(html) {
   });
 }
 
+export function buildWeixinNewspicText(article, overrides = {}) {
+  const raw = String(overrides?.content || article?.plainText || article?.markdown || "").trim();
+  const cleaned = raw
+    .replace(/!\[[^\]]*\]\([^)]+\)/g, "")
+    .replace(/^#{1,6}\s+/gm, "")
+    .replace(/```[\s\S]*?```/g, "")
+    .replace(/\r\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  return Array.from(cleaned).slice(0, 1000).join("");
+}
+
+export function buildWeixinDraftFormParams(meta, {
+  title,
+  digest,
+  contentHtml,
+  coverUrl,
+  coverFileId,
+  articleType = "news",
+  imageList = [],
+  plainText = "",
+  overrides = {},
+  appMsgId = "",
+}) {
+  const isNewspic = articleType === "newspic";
+  const safeTitle = Array.from(String(title || "未命名文章").trim()).slice(0, 64).join("");
+  const safeDigest = Array.from(String(digest || "").trim()).slice(0, 120).join("");
+  const needOpenComment = overrides?.needOpenComment === false ? "0" : "1";
+  const onlyFansCanComment = overrides?.onlyFansCanComment ? "1" : "0";
+  const sourceUrl = String(overrides?.sourceUrl || "").trim();
+  const showCoverPic = overrides?.showCoverPic ? "1" : "0";
+
+  let sharePageType = "0";
+  let shareImageInfo = '{"list":[]}';
+  let finalContent = contentHtml;
+
+  if (isNewspic) {
+    sharePageType = "8";
+    const picEntries = (imageList || []).slice(0, 20).map((img) => ({
+      file_id: Number(img.fileId) || 0,
+      cdn_url: String(img.url || ""),
+      width: Number(img.width) || 0,
+      height: Number(img.height) || 0,
+      disable_live: 0,
+    })).filter((item) => item.cdn_url);
+    shareImageInfo = JSON.stringify({ list: picEntries });
+    const lines = String(plainText || "")
+      .replace(/\r\n/g, "\n")
+      .split("\n")
+      .map((l) => l.trim());
+    finalContent = lines.length
+      ? lines.map((l) => (l ? `<p>${escapeHtml(l)}</p>` : "<p><br/></p>")).join("")
+      : "";
+  }
+
+  return new URLSearchParams({
+    token: meta.token,
+    lang: "zh_CN",
+    f: "json",
+    ajax: "1",
+    random: String(Math.random()),
+    AppMsgId: String(appMsgId || ""),
+    count: "1",
+    data_seq: "0",
+    operate_from: "Chrome",
+    isnew: "0",
+    title0: safeTitle,
+    author0: String(overrides?.author || ""),
+    writerid0: "0",
+    fileid0: coverFileId || "",
+    digest0: safeDigest,
+    auto_gen_digest0: safeDigest ? "0" : "1",
+    content0: finalContent,
+    sourceurl0: sourceUrl,
+    need_open_comment0: needOpenComment,
+    only_fans_can_comment0: onlyFansCanComment,
+    cdn_url0: coverUrl || "",
+    cdn_235_1_url0: coverUrl || "",
+    cdn_1_1_url0: coverUrl || "",
+    cdn_url_back0: coverUrl || "",
+    crop_list0: "",
+    show_cover_pic0: showCoverPic,
+    copyright_type0: "0",
+    fee0: "0",
+    share_page_type0: sharePageType,
+    share_imageinfo0: shareImageInfo,
+    ...(isNewspic ? { multi_picture_cover0: "0" } : {}),
+    dot0: "{}",
+    categories_list0: "[]",
+  });
+}
+
+async function submitWeixinAppmsg(meta, subAction, formData) {
+  const resp = await fetchWithTimeout(
+    `https://mp.weixin.qq.com/cgi-bin/operate_appmsg?t=ajax-response&sub=${encodeURIComponent(subAction)}&type=77&token=${encodeURIComponent(meta.token)}&lang=zh_CN`,
+    {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: formData,
+    },
+    30000
+  );
+  return resp.json();
+}
+
 export async function publishWeixinDraft(jobId, article, overrides, reportProgress) {
   return withHeaderRules(HEADER_RULES, async () => {
     reportProgress("running", "正在检查微信公众号登录态…", 5);
@@ -250,9 +372,16 @@ export async function publishWeixinDraft(jobId, article, overrides, reportProgre
       throw new Error("未登录微信公众号，请先在浏览器打开 mp.weixin.qq.com 扫码登录");
     }
     const meta = cachedMeta;
+    const articleType = String(overrides?.articleType || "news").trim().toLowerCase() === "newspic" ? "newspic" : "news";
 
-    const mediaList = Array.isArray(article.media) ? article.media : [];
+    const rawMediaList = Array.isArray(article.media) ? article.media : [];
+    const mediaList = articleType === "newspic" ? rawMediaList.slice(0, 20) : rawMediaList;
+    if (articleType === "newspic" && mediaList.length === 0) {
+      throw new Error("公众号小绿书（贴图模式）至少需要 1 张图片");
+    }
+
     const uploaded = new Map();
+    const uploadedOrdered = [];
     let coverUrl = "";
     let coverFileId = "";
 
@@ -263,6 +392,7 @@ export async function publishWeixinDraft(jobId, article, overrides, reportProgre
       const { blob, filename } = await fetchJobMedia(jobId, m.idx, m.filename, m.mime);
       const res = await uploadBlobToWeixin(meta, blob, filename);
       uploaded.set(m.idx, res);
+      uploadedOrdered.push(res);
       if (m.idx === article.coverMediaIdx || (!coverUrl && m.role === "cover")) {
         coverUrl = res.url;
         coverFileId = res.fileId;
@@ -274,77 +404,89 @@ export async function publishWeixinDraft(jobId, article, overrides, reportProgre
       coverFileId = first.fileId;
     }
 
-    let contentHtml = String(article.wechatHtml || "").trim();
-    if (!contentHtml) {
-      contentHtml = fallbackMarkdownToWechatHtml(article.markdown || article.plainText || "");
+    let contentHtml = "";
+    let newspicText = "";
+    if (articleType === "newspic") {
+      newspicText = buildWeixinNewspicText(article, overrides);
+    } else {
+      contentHtml = String(article.wechatHtml || "").trim();
+      if (!contentHtml) {
+        contentHtml = fallbackMarkdownToWechatHtml(article.markdown || article.plainText || "");
+      }
+      // Replace local://N placeholders or matching filenames with uploaded mmbiz URLs atomically (#298).
+      contentHtml = replaceWeixinMediaPlaceholders(contentHtml, mediaList, uploaded);
+      contentHtml = stripExternalLinks(contentHtml).replace(/>\s+</g, "><");
     }
 
-    // Replace local://N placeholders or matching filenames with uploaded mmbiz URLs atomically (#298).
-    contentHtml = replaceWeixinMediaPlaceholders(contentHtml, mediaList, uploaded);
+    const title = String(overrides?.title || article.title || "未命名文章").trim();
+    const digest = String(overrides?.summary || article.summary || "").trim();
+    const requestedDraftId = String(overrides?.appMsgId || "").trim();
+    const accountKey = String(meta.userName || meta.nickName || "").trim();
 
-    contentHtml = stripExternalLinks(contentHtml).replace(/>\s+</g, "><");
+    let res = null;
+    let updatedExisting = false;
+    let fallbackCreated = false;
 
-    reportProgress("running", "正在写入微信公众号草稿箱…", 85);
-    const title = String(overrides?.title || article.title || "未命名文章").trim().slice(0, 64);
-    const digest = String(overrides?.summary || article.summary || "").trim().slice(0, 120);
+    if (requestedDraftId) {
+      reportProgress("running", "正在更新已有微信公众号草稿…", 85);
+      const updateForm = buildWeixinDraftFormParams(meta, {
+        title,
+        digest,
+        contentHtml,
+        coverUrl,
+        coverFileId,
+        articleType,
+        imageList: uploadedOrdered,
+        plainText: newspicText,
+        overrides,
+        appMsgId: requestedDraftId,
+      });
+      const updRes = await submitWeixinAppmsg(meta, "update", updateForm);
+      if (updRes?.appMsgId || updRes?.base_resp?.ret === 0) {
+        res = { ...updRes, appMsgId: updRes?.appMsgId || requestedDraftId };
+        updatedExisting = true;
+      } else {
+        // Remote draft may have been manually deleted on mp.weixin.qq.com; fall back cleanly to create (#508).
+        fallbackCreated = true;
+      }
+    }
 
-    const formData = new URLSearchParams({
-      token: meta.token,
-      lang: "zh_CN",
-      f: "json",
-      ajax: "1",
-      random: String(Math.random()),
-      AppMsgId: "",
-      count: "1",
-      data_seq: "0",
-      operate_from: "Chrome",
-      isnew: "0",
-      title0: title,
-      author0: String(overrides?.author || ""),
-      writerid0: "0",
-      fileid0: coverFileId || "",
-      digest0: digest,
-      auto_gen_digest0: digest ? "0" : "1",
-      content0: contentHtml,
-      sourceurl0: "",
-      need_open_comment0: "1",
-      only_fans_can_comment0: "0",
-      cdn_url0: coverUrl || "",
-      cdn_235_1_url0: coverUrl || "",
-      cdn_1_1_url0: coverUrl || "",
-      cdn_url_back0: coverUrl || "",
-      crop_list0: "",
-      show_cover_pic0: "0",
-      copyright_type0: "0",
-      fee0: "0",
-      share_page_type0: "0",
-      share_imageinfo0: '{"list":[]}',
-      dot0: "{}",
-      categories_list0: "[]",
-    });
+    if (!res) {
+      reportProgress("running", articleType === "newspic" ? "正在写入微信公众号小绿书草稿箱…" : "正在写入微信公众号草稿箱…", 88);
+      const createForm = buildWeixinDraftFormParams(meta, {
+        title,
+        digest,
+        contentHtml,
+        coverUrl,
+        coverFileId,
+        articleType,
+        imageList: uploadedOrdered,
+        plainText: newspicText,
+        overrides,
+        appMsgId: "",
+      });
+      res = await submitWeixinAppmsg(meta, "create", createForm);
+    }
 
-    const resp = await fetchWithTimeout(
-      `https://mp.weixin.qq.com/cgi-bin/operate_appmsg?t=ajax-response&sub=create&type=77&token=${encodeURIComponent(meta.token)}&lang=zh_CN`,
-      {
-        method: "POST",
-        credentials: "include",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: formData,
-      },
-      30000
-    );
-    const res = await resp.json();
     if (!res?.appMsgId) {
       const code = res?.base_resp?.ret ?? res?.ret ?? "";
       const errMsg = res?.base_resp?.err_msg || (code === 200003 ? "公众号登录已失效，请重新扫码登录" : `公众号草稿保存失败 (${code || "unknown"})`);
       throw new Error(errMsg);
     }
 
-    const draftUrl = `https://mp.weixin.qq.com/cgi-bin/appmsg?t=media/appmsg_edit&action=edit&type=77&appmsgid=${encodeURIComponent(String(res.appMsgId))}&token=${encodeURIComponent(meta.token)}&lang=zh_CN`;
+    const savedId = String(res.appMsgId);
+    const draftUrl = `https://mp.weixin.qq.com/cgi-bin/appmsg?t=media/appmsg_edit&action=edit&type=77&appmsgid=${encodeURIComponent(savedId)}&token=${encodeURIComponent(meta.token)}&lang=zh_CN`;
+    const modeLabel = articleType === "newspic" ? "小绿书贴图" : "图文";
+    const msg = updatedExisting
+      ? `已更新微信公众号${modeLabel}原草稿`
+      : (fallbackCreated ? `原草稿已不存在，已新建微信公众号${modeLabel}草稿` : `已保存到微信公众号${modeLabel}草稿箱`);
     return {
       draftUrl,
+      draftId: savedId,
+      accountKey,
+      updatedExisting,
       draftOnly: true,
-      message: "已保存到微信公众号草稿箱",
+      message: msg,
     };
   });
 }

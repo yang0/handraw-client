@@ -228,13 +228,17 @@ async function fetchImageAsDataUrl(imageUrl, extraHeaders = null) {
   const url = String(imageUrl || "").trim();
   if (!/^https?:\/\//i.test(url)) return "";
   const isChatGPTOrigin = /^https:\/\/(?:chatgpt\.com|chat\.openai\.com)\//i.test(url);
-  const needsAuthCookies = isChatGPTOrigin || /^https:\/\/[^/]*\.oaiusercontent\.com\//i.test(url);
+  const needsAuthCookies =
+    isChatGPTOrigin ||
+    /^https:\/\/[^/]*\.oaiusercontent\.com\//i.test(url) ||
+    /^https:\/\/(?:mp\.weixin\.qq\.com|mmbiz\.qpic\.cn)\//i.test(url);
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 12000);
   try {
     const fetchOpts = {
       method: "GET",
       credentials: needsAuthCookies ? "include" : "omit",
+      referrerPolicy: /^https:\/\/(?:mmbiz\.qpic\.cn|[^/]*\.zhimg\.com)\//i.test(url) ? "no-referrer" : "strict-origin-when-cross-origin",
       cache: "force-cache",
       signal: ctrl.signal,
     };

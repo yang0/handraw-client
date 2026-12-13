@@ -77,6 +77,9 @@ async function handlePublishJob(msg) {
         progress: 100,
         message: res.message || "已保存到草稿箱",
         draftUrl: res.draftUrl || "",
+        draftId: res.draftId || "",
+        accountKey: res.accountKey || "",
+        updatedExisting: Boolean(res.updatedExisting),
         draftOnly: true,
       });
       await recordHistory({

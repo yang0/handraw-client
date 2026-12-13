@@ -7679,6 +7679,8 @@ export async function renderArticle(root, ctx, params = {}) {
     const aiHtmlMeta = typesetCtrl.getAiHtmlMeta();
     await openPublishModal({
       source: "article",
+      activeFile: state.activeFile || "",
+      draftKey: state.activeFile || "",
       title: state.title || "未命名文章",
       markdown: mdWithSlots,
       plainText: state.content || "",
@@ -7689,14 +7691,20 @@ export async function renderArticle(root, ctx, params = {}) {
         renderStageMode();
         openInsertImagePicker(null, "cover", "works");
       },
+      onApplyHumanized: (nextMd) => {
+        if (typeof nextMd !== "string" || !nextMd.trim()) return;
+        state.content = nextMd;
+        liveEditor?.setValue?.(nextMd);
+        if (typeof scheduleAutoSave === "function") scheduleAutoSave();
+      },
       defaultTargets: ["handraw_web", "weixin", "x_article"],
       wechatTypeset: {
         defaultThemeId: pubOpts?.themeId || tsCfg.themeId,
         preferAiHtml: Boolean(pubOpts?.preferAiHtml),
         aiHtmlMeta,
       },
-      buildWechatHtml: ({ mode, themeId } = {}) => typesetCtrl.buildPublishHtml({
-        markdown: mdWithSlots,
+      buildWechatHtml: ({ mode, themeId, markdownOverride } = {}) => typesetCtrl.buildPublishHtml({
+        markdown: markdownOverride || mdWithSlots,
         title: state.title || "未命名文章",
         activeFile: state.activeFile || "",
         media,

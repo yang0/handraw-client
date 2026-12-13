@@ -82,6 +82,10 @@ async function init() {
     }
     if (isChatGPTUrl(activeTab?.url)) {
       btnClipNow.textContent = "📌 批量抓取 ChatGPT";
+    } else if (/^https:\/\/mp\.weixin\.qq\.com\/s/i.test(activeTab?.url || "")) {
+      btnClipNow.textContent = "📌 无损采集公众号文章";
+    } else if (/^https:\/\/(?:www\.|zhuanlan\.)?zhihu\.com\//i.test(activeTab?.url || "")) {
+      btnClipNow.textContent = "📌 采集知乎正文";
     }
     if (st?.config) {
       inClientUrl.value = st.config.clientUrl || "";
@@ -173,12 +177,44 @@ btnClipNow.addEventListener("click", async () => {
         func: () => {
           const sel = window.getSelection()?.toString()?.trim() || "";
           const ogImg = document.querySelector('meta[property="og:image"]')?.content || "";
-          const firstLargeImg = Array.from(document.images)
-            .find((im) => im.naturalWidth >= 240 && im.naturalHeight >= 240 && /^https?:/i.test(im.src))?.src || "";
+          const ogTitle = document.querySelector('meta[property="og:title"]')?.content || "";
+          // Readability-style main content cleanup (strips nav/aside/comments/ads) (#509).
+          const mainRoot =
+            document.querySelector("#js_content") ||
+            document.querySelector(".Post-RichTextContainer .RichText") ||
+            document.querySelector(".AnswerItem .RichText") ||
+            document.querySelector("article") ||
+            document.querySelector("main") ||
+            document.querySelector('[role="main"]') ||
+            document.querySelector(".markdown-body, .article-content, .post-content") ||
+            document.body;
+          let cleanBody = sel;
+          if (!cleanBody && mainRoot) {
+            const clone = mainRoot.cloneNode(true);
+            clone.querySelectorAll("script,style,noscript,nav,aside,header,footer,iframe,form,.comment,.comments,.Comments-container,.sidebar,.recommend,.Recommendations-Main,.advertisement,.ad").forEach((n) => n.remove());
+            const lines = (clone.innerText || "")
+              .replace(/\u00a0/g, " ")
+              .split(/\r?\n/)
+              .map((l) => l.replace(/[ \t]+/g, " ").trim())
+              .filter(Boolean);
+            const dedup = [];
+            for (const l of lines) {
+              if (dedup[dedup.length - 1] !== l) dedup.push(l);
+            }
+            cleanBody = dedup.join("\n\n").slice(0, 12000);
+          }
+          const metaDesc = document.querySelector('meta[name="description"]')?.content || "";
+          const firstLargeImg = Array.from((mainRoot || document).querySelectorAll("img"))
+            .map((im) => ({
+              src: im.getAttribute("data-src") || im.getAttribute("data-original") || im.currentSrc || im.src || "",
+              w: im.naturalWidth || im.clientWidth || 0,
+              h: im.naturalHeight || im.clientHeight || 0,
+            }))
+            .find((im) => im.w >= 200 && im.h >= 160 && /^https?:/i.test(im.src))?.src || "";
           return {
-            title: document.title || "",
-            rawText: sel || document.querySelector('meta[name="description"]')?.content || "",
-            imageUrl: ogImg || firstLargeImg,
+            title: (ogTitle || document.title || "").trim(),
+            rawText: cleanBody || metaDesc,
+            imageUrl: firstLargeImg || ogImg,
             sourceUrl: location.href,
           };
         },

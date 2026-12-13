@@ -4,11 +4,17 @@ import { createCardSizeSwitcher, masonry } from "../masonry.js";
 import { openBatchShareInspirationsModal, openInspirationRemixModal, openShareInspirationModal } from "./work-remix-modal.js";
 import { openLayoutEditorModal, openStyleEditorModal } from "./resource-editor.js";
 import { openPromptPackMarketModal, renderPromptPacksTab } from "./prompt-packs.js";
+import { renderRadarTab } from "./inspiration-radar.js";
 
 const SOURCE_LABELS = {
   x: "X 采集",
   chatgpt: "ChatGPT 抓取",
   xiaohongshu: "小红书",
+  weixin: "公众号",
+  zhihu: "知乎",
+  jike: "即刻",
+  rss: "RSS 订阅",
+  radar: "热点雷达",
   chrome: "浏览器剪藏",
   web: "网页采集",
   local: "我的生图",
@@ -540,6 +546,7 @@ export async function renderInspirations(root, ctx, params = {}) {
     ["plaza", "社区灵感广场"],
     ["earnings", "收益"],
     ["packs", "提示词扩展库"],
+    ["radar", "热点与订阅"],
   ];
 
   // Fetch installed prompt packs count lightly so the tab badge stays accurate.
@@ -682,7 +689,7 @@ export async function renderInspirations(root, ctx, params = {}) {
   const headerActions = el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap", alignItems: "center" } });
   const syncHeaderActions = () => {
     clear(headerActions);
-    if (viewState.tab === "packs") {
+    if (viewState.tab === "packs" || viewState.tab === "radar") {
       headerActions.append(sizeSwitcher.el);
       return;
     }
@@ -736,6 +743,8 @@ export async function renderInspirations(root, ctx, params = {}) {
           }
         },
       });
+    } else if (viewState.tab === "radar") {
+      await renderRadarTab(stage, ctx);
     } else if (viewState.tab === "plaza") {
       await renderPlazaTab(stage, ctx);
     } else {
@@ -2495,11 +2504,42 @@ function openLocalInspirationDetail(item, ctx, onChanged, availableFolders = [],
         ),
         slotsEl,
         el("div", { class: "insp-remix-actions col" },
-          cur.imagePath ? el("button", { type: "button", class: "btn btn-accent-soft", onClick: () => {
-            const refs = cur.remixImages?.length ? cur.remixImages : [cur.imagePath];
-            closeModal();
-            ctx.go("remix", { note:{ refs, title:cur.title, text:cur.rawText || cur.prompt || "" } });
-          } }, "以此复刻") : null,
+          el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap" } },
+            el("button", {
+              type: "button",
+              class: "btn btn-accent-soft",
+              style: { flex: "1 1 140px" },
+              title: "将此灵感作为参考素材带入文章编辑器仿写长文",
+              onClick: () => {
+                const bodyText = String(cur.rawText || cur.prompt || "").trim();
+                const refLines = [
+                  cur.sourceUrl ? `> 参考来源：[查看原帖](${cur.sourceUrl})${cur.sourceAuthor ? ` · ${cur.sourceAuthor}` : ""}` : (cur.sourceAuthor ? `> 参考来源：${cur.sourceAuthor}` : ""),
+                  "",
+                  "## 参考原素材",
+                  bodyText || "（暂无文本内容）",
+                  "",
+                  "## 我的原创改写",
+                  "（可点击右上角「AI 助手」基于上方参考素材仿写为公众号风格长文）",
+                ].filter((l, idx) => !(idx === 0 && !l)).join("\n");
+                closeModal();
+                ctx.go("article", {
+                  draftTitle: cur.title ? `${cur.title}（仿写草稿）` : "灵感仿写草稿",
+                  draftContent: refLines,
+                });
+              },
+            }, "✍️ 仿写为公众号文章"),
+            el("button", {
+              type: "button",
+              class: "btn btn-accent-soft",
+              style: { flex: "1 1 140px" },
+              title: "将此灵感拆解为小红书多图套图二创",
+              onClick: () => {
+                const refs = cur.remixImages?.length ? cur.remixImages : (cur.imagePath ? [cur.imagePath] : []);
+                closeModal();
+                ctx.go("remix", { note: { refs, title: cur.title || "", text: cur.rawText || cur.prompt || "" } });
+              },
+            }, cur.imagePath ? "📕 拆解为小红书套图" : "📕 转为小红书套图")
+          ),
           el("button", {
             type: "button",
             class: "btn btn-primary",

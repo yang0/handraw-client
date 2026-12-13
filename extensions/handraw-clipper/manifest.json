@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "手绘风灵感捕手",
-  "version": "1.1.0",
-  "description": "在小红书、X、YouTube、抖音、公众号一键收藏爆款与灵感，支持小红书灵感复刻与 ChatGPT 剪藏。",
+  "version": "1.0.19",
+  "description": "支持微信公众号文章、知乎、即刻、小红书、X、ChatGPT 及全网网页的无损灵感剪藏与复刻。",
   "icons": {
     "16": "icons/icon-16.png",
     "48": "icons/icon-48.png",
@@ -32,7 +32,13 @@
     "https://pbs.twimg.com/*",
     "https://chatgpt.com/*",
     "https://chat.openai.com/*",
-    "https://*.oaiusercontent.com/*"
+    "https://*.oaiusercontent.com/*",
+    "https://mp.weixin.qq.com/*",
+    "https://mmbiz.qpic.cn/*",
+    "https://*.zhihu.com/*",
+    "https://*.zhimg.com/*",
+    "https://web.okjike.com/*",
+    "https://cdnv2.ruguoapp.com/*"
   ],
   "background": {
     "service_worker": "background/service-worker.js",
@@ -72,12 +78,22 @@
     },
     {
       "matches": [
-        "https://www.youtube.com/*",
-        "https://www.douyin.com/*",
-        "https://mp.weixin.qq.com/*"
+        "https://mp.weixin.qq.com/s*",
+        "https://mp.weixin.qq.com/mp/appmsg/show*"
       ],
       "js": [
-        "content/viral-clipper.js"
+        "content/weixin-clipper.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://www.zhihu.com/*",
+        "https://zhuanlan.zhihu.com/*",
+        "https://web.okjike.com/*"
+      ],
+      "js": [
+        "content/zhihu-jike-clipper.js"
       ],
       "run_at": "document_idle"
     }

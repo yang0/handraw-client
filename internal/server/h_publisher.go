@@ -76,15 +76,18 @@ type PublishMediaSpec struct {
 }
 
 type PublishTargetResult struct {
-	Platform  string `json:"platform"`
-	Status    string `json:"status"` // pending | running | done | error
-	Message   string `json:"message,omitempty"`
-	Progress  int    `json:"progress,omitempty"` // 0..100
-	DraftURL  string `json:"draftUrl,omitempty"`
-	PostURL   string `json:"postUrl,omitempty"`
-	DraftOnly bool   `json:"draftOnly,omitempty"`
-	Error     string `json:"error,omitempty"`
-	UpdatedAt string `json:"updatedAt,omitempty"`
+	Platform        string `json:"platform"`
+	Status          string `json:"status"` // pending | running | done | error
+	Message         string `json:"message,omitempty"`
+	Progress        int    `json:"progress,omitempty"` // 0..100
+	DraftURL        string `json:"draftUrl,omitempty"`
+	DraftID         string `json:"draftId,omitempty"`
+	AccountKey      string `json:"accountKey,omitempty"`
+	UpdatedExisting bool   `json:"updatedExisting,omitempty"`
+	PostURL         string `json:"postUrl,omitempty"`
+	DraftOnly       bool   `json:"draftOnly,omitempty"`
+	Error           string `json:"error,omitempty"`
+	UpdatedAt       string `json:"updatedAt,omitempty"`
 }
 
 type PublishJobState struct {
@@ -757,14 +760,19 @@ func (s *Server) publisherWS(w http.ResponseWriter, r *http.Request) {
 			b.ackedJobs[jobID] = true
 			b.mu.Unlock()
 			res := &PublishTargetResult{
-				Platform:  platform,
-				Status:    firstStr(strField(msg, "status"), "running"),
-				Message:   strField(msg, "message"),
-				DraftURL:  strField(msg, "draftUrl"),
-				PostURL:   strField(msg, "postUrl"),
-				Error:     strField(msg, "error"),
-				DraftOnly: true,
-				UpdatedAt: time.Now().UTC().Format(time.RFC3339),
+				Platform:   platform,
+				Status:     firstStr(strField(msg, "status"), "running"),
+				Message:    strField(msg, "message"),
+				DraftURL:   strField(msg, "draftUrl"),
+				DraftID:    strField(msg, "draftId"),
+				AccountKey: strField(msg, "accountKey"),
+				PostURL:    strField(msg, "postUrl"),
+				Error:      strField(msg, "error"),
+				DraftOnly:  true,
+				UpdatedAt:  time.Now().UTC().Format(time.RFC3339),
+			}
+			if u, ok := msg["updatedExisting"].(bool); ok {
+				res.UpdatedExisting = u
 			}
 			if p, ok := msg["progress"].(float64); ok {
 				res.Progress = int(p)
@@ -1474,4 +1482,160 @@ func buildHandrawForumHTML(markdown, plainText, coverURL string, uploadedURLs []
 		return "<p>手绘风图文分享</p>"
 	}
 	return out.String()
+}
+
+type publishPreflightCheck struct {
+	Level    string `json:"level"`              // error | warn | ok
+	Platform string `json:"platform,omitempty"` // weixin | xiaohongshu | x_post | x_article | handraw_web | common
+	Code     string `json:"code"`
+	Message  string `json:"message"`
+}
+
+var preflightExtLinkRe = regexp.MustCompile(`https?://[^\s)"'<>]+`)
+
+func (s *Server) publisherPreflight(w http.ResponseWriter, r *http.Request) (any, error) {
+	var req publishJobRequest
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	checks := make([]publishPreflightCheck, 0, 12)
+	addCheck := func(level, platform, code, msg string) {
+		checks = append(checks, publishPreflightCheck{
+			Level:    level,
+			Platform: platform,
+			Code:     code,
+			Message:  msg,
+		})
+	}
+
+	title := strings.TrimSpace(req.Title)
+	summary := strings.TrimSpace(req.Summary)
+	bodyPlain := strings.TrimSpace(firstStr(req.PlainText, req.Markdown))
+	targets := map[string]bool{}
+	for _, t := range req.Targets {
+		t = strings.TrimSpace(strings.ToLower(t))
+		if t != "" {
+			targets[t] = true
+		}
+	}
+
+	if title == "" {
+		addCheck("error", "common", "title_empty", "标题不能为空，请先填写标题")
+	}
+
+	// Verify local media files exist & inspect file sizes against platform limits (#508).
+	validMediaCount := 0
+	hasCover := false
+	oversizedWeixin := 0
+	missingFiles := make([]string, 0)
+	for _, m := range req.Media {
+		if strings.TrimSpace(m.Path) == "" {
+			continue
+		}
+		abs, err := s.resolvePublishMediaPath(m.Path)
+		if err != nil {
+			missingFiles = append(missingFiles, firstStr(strings.TrimSpace(m.Filename), filepath.Base(m.Path)))
+			continue
+		}
+		validMediaCount++
+		if strings.EqualFold(strings.TrimSpace(m.Role), "cover") {
+			hasCover = true
+		}
+		if st, sErr := os.Stat(abs); sErr == nil && st.Size() > 10<<20 {
+			oversizedWeixin++
+		}
+	}
+	if len(missingFiles) > 0 {
+		shown := missingFiles
+		if len(shown) > 3 {
+			shown = shown[:3]
+		}
+		addCheck("error", "common", "media_missing", fmt.Sprintf("检测到 %d 张本地图片不存在或不可读：%s", len(missingFiles), strings.Join(shown, "、")))
+	}
+
+	if targets["weixin"] {
+		wxOv := req.Overrides["weixin"]
+		wxMode := strings.ToLower(strings.TrimSpace(asString(wxOv["articleType"])))
+		if wxMode == "" {
+			wxMode = "news"
+		}
+		wxTitle := strings.TrimSpace(firstStr(asString(wxOv["title"]), title))
+		wxDigest := strings.TrimSpace(firstStr(asString(wxOv["summary"]), summary))
+		if len([]rune(wxTitle)) > 64 {
+			addCheck("warn", "weixin", "wx_title_long", fmt.Sprintf("公众号标题当前 %d 字，超过 64 字上限，写入草稿时将被截断", len([]rune(wxTitle))))
+		}
+		if len([]rune(wxDigest)) > 120 {
+			addCheck("warn", "weixin", "wx_digest_long", fmt.Sprintf("公众号摘要当前 %d 字，超过 120 字上限，写入草稿时将被截断", len([]rune(wxDigest))))
+		}
+		if oversizedWeixin > 0 {
+			addCheck("warn", "weixin", "wx_img_large", fmt.Sprintf("有 %d 张图片超过 10MB，微信公众号素材库可能会拒绝上传，建议先压缩", oversizedWeixin))
+		}
+		if wxMode == "newspic" {
+			if validMediaCount == 0 {
+				addCheck("error", "weixin", "wx_newspic_no_img", "公众号小绿书（贴图模式）至少需要 1 张图片")
+			} else if validMediaCount > 20 {
+				addCheck("warn", "weixin", "wx_newspic_img_limit", fmt.Sprintf("公众号小绿书最多支持 20 张图片，当前 %d 张，将自动取前 20 张", validMediaCount))
+			}
+			plainClean := strings.TrimSpace(regexp.MustCompile(`!\[[^\]]*\]\([^)]+\)`).ReplaceAllString(bodyPlain, ""))
+			if len([]rune(plainClean)) > 1000 {
+				addCheck("warn", "weixin", "wx_newspic_text_long", fmt.Sprintf("小绿书文案当前 %d 字，超过 1000 字上限，提交时将自动截断", len([]rune(plainClean))))
+			}
+		} else {
+			if validMediaCount == 0 && !hasCover {
+				addCheck("warn", "weixin", "wx_no_cover", "未检测到封面或正文配图，微信公众号草稿建议配置封面图以提升点击率")
+			}
+			// Check non-WeChat external links that WeChat strips automatically.
+			extLinks := preflightExtLinkRe.FindAllString(req.Markdown, -1)
+			nonWx := 0
+			for _, u := range extLinks {
+				low := strings.ToLower(u)
+				if !strings.Contains(low, "mp.weixin.qq.com") && !strings.Contains(low, "weixin.qq.com") && !strings.Contains(low, "mmbiz.qpic.cn") {
+					nonWx++
+				}
+			}
+			if nonWx > 0 {
+				addCheck("warn", "weixin", "wx_ext_links", fmt.Sprintf("正文含 %d 处外部链接，微信公众号会自动去除非微信域名超链接（可改用「原文链接」填写）", nonWx))
+			}
+		}
+	}
+
+	if targets["xiaohongshu"] {
+		xhsOv := req.Overrides["xiaohongshu"]
+		xhsTitle := strings.TrimSpace(firstStr(asString(xhsOv["title"]), title))
+		xhsBody := strings.TrimSpace(firstStr(asString(xhsOv["content"]), bodyPlain))
+		if validMediaCount == 0 {
+			addCheck("error", "xiaohongshu", "xhs_no_img", "小红书图文草稿至少需要 1 张图片")
+		}
+		if len([]rune(xhsTitle)) > 20 {
+			addCheck("warn", "xiaohongshu", "xhs_title_long", fmt.Sprintf("小红书标题当前 %d 字，建议不超过 20 字", len([]rune(xhsTitle))))
+		}
+		if len([]rune(xhsBody)) > 1000 {
+			addCheck("warn", "xiaohongshu", "xhs_body_long", fmt.Sprintf("小红书正文当前 %d 字，超过 1000 字上限", len([]rune(xhsBody))))
+		}
+	}
+
+	if targets["x_post"] {
+		if validMediaCount > 4 {
+			addCheck("warn", "x_post", "x_post_img_limit", fmt.Sprintf("X 推文最多附带 4 张图，当前 %d 张，将自动取前 4 张", validMediaCount))
+		}
+	}
+
+	errCount := 0
+	warnCount := 0
+	for _, c := range checks {
+		switch c.Level {
+		case "error":
+			errCount++
+		case "warn":
+			warnCount++
+		}
+	}
+	return map[string]any{
+		"ok":              true,
+		"canSubmit":       errCount == 0,
+		"errorCount":      errCount,
+		"warnCount":       warnCount,
+		"validMediaCount": validMediaCount,
+		"checks":          checks,
+	}, nil
 }

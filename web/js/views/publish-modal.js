@@ -58,6 +58,54 @@ const DEFAULT_HANDRAW_BOARDS = [
 const PUBLISH_BOARD_STORAGE_KEY = "handraw_publish_board_v1";
 const PUBLISH_WX_AUTHOR_STORAGE_KEY = "handraw_publish_weixin_author_v1";
 const PUBLISH_WX_LAYOUT_STORAGE_KEY = "handraw_publish_weixin_layout_v1";
+const PUBLISH_WX_ADV_STORAGE_KEY = "handraw_publish_weixin_adv_v1";
+const PUBLISH_WX_DRAFT_MAP_KEY = "handraw_publish_weixin_draft_map_v1";
+
+function loadSavedWeixinAdv() {
+  try {
+    const raw = JSON.parse(window.localStorage?.getItem(PUBLISH_WX_ADV_STORAGE_KEY) || "null");
+    if (raw && typeof raw === "object") {
+      return {
+        needOpenComment: raw.needOpenComment !== false,
+        onlyFansCanComment: Boolean(raw.onlyFansCanComment),
+        showCoverPic: Boolean(raw.showCoverPic),
+        sourceUrl: String(raw.sourceUrl || ""),
+      };
+    }
+  } catch {}
+  return { needOpenComment: true, onlyFansCanComment: false, showCoverPic: false, sourceUrl: "" };
+}
+function saveWeixinAdv(val) {
+  try { window.localStorage?.setItem(PUBLISH_WX_ADV_STORAGE_KEY, JSON.stringify(val || {})); } catch {}
+}
+function loadSavedWeixinDraft(scopeKey, accountKey) {
+  if (!scopeKey) return null;
+  try {
+    const map = JSON.parse(window.localStorage?.getItem(PUBLISH_WX_DRAFT_MAP_KEY) || "null");
+    if (!map || typeof map !== "object") return null;
+    const key = `${scopeKey}::${accountKey || "default"}`;
+    const hit = map[key] || (accountKey ? null : map[`${scopeKey}::default`]);
+    return hit && hit.draftId ? hit : null;
+  } catch {
+    return null;
+  }
+}
+function saveWeixinDraftRecord(scopeKey, accountKey, rec) {
+  if (!scopeKey || !rec?.draftId) return;
+  try {
+    const map = JSON.parse(window.localStorage?.getItem(PUBLISH_WX_DRAFT_MAP_KEY) || "null") || {};
+    const key = `${scopeKey}::${accountKey || "default"}`;
+    map[key] = {
+      draftId: String(rec.draftId),
+      articleType: String(rec.articleType || "news"),
+      updatedAt: new Date().toISOString(),
+    };
+    const entries = Object.entries(map)
+      .sort((a, b) => String(b[1]?.updatedAt || "").localeCompare(String(a[1]?.updatedAt || "")))
+      .slice(0, 80);
+    window.localStorage?.setItem(PUBLISH_WX_DRAFT_MAP_KEY, JSON.stringify(Object.fromEntries(entries)));
+  } catch {}
+}
 
 function loadSavedWeixinAuthor() {
   try { return String(window.localStorage?.getItem(PUBLISH_WX_AUTHOR_STORAGE_KEY) || "").trim(); } catch { return ""; }
@@ -385,13 +433,19 @@ export async function openPublishModal(opts = {}) {
   const initWechatHtml = String(opts.wechatHtml || "");
   const initPlain = defaultPlainBody(initMarkdown, opts.plainText);
   const initTags = Array.isArray(opts.tags) ? opts.tags.filter(Boolean) : [];
+  const draftScopeKey = String(opts.draftKey || opts.activeFile || `${opts.source || "article"}:${initTitle}`).trim();
+
+  // Live editable content for optional pre-publish humanization (#508).
+  let curMarkdown = initMarkdown;
+  let curPlain = initPlain;
+  let humanizedMeta = null; // { intensity, model }
 
   const visibleDefs = Array.isArray(opts.allowedTargets) && opts.allowedTargets.length
     ? PLATFORM_DEFS.filter((d) => opts.allowedTargets.includes(d.id))
     : (opts.source === "article"
         ? PLATFORM_DEFS.filter((d) => ["handraw_web", "weixin", "x_article", "x_post"].includes(d.id))
         : (opts.source === "post" || opts.source === "canvas_xhs"
-            ? PLATFORM_DEFS.filter((d) => ["xiaohongshu", "x_post", "handraw_web"].includes(d.id))
+            ? PLATFORM_DEFS.filter((d) => ["xiaohongshu", "weixin", "x_post", "handraw_web"].includes(d.id))
             : PLATFORM_DEFS));
   const visibleIds = new Set(visibleDefs.map((d) => d.id));
 
@@ -424,7 +478,14 @@ export async function openPublishModal(opts = {}) {
   const wxThemes = getAllTypesetThemes();
   const wxAiMeta = wxTypeset?.aiHtmlMeta || null;
   let weixinAuthor = loadSavedWeixinAuthor();
+  let weixinAdv = loadSavedWeixinAdv();
+  let weixinArticleType = (opts.source === "post" || opts.source === "canvas_xhs") ? "newspic" : "news";
+  let weixinUpdateExisting = true;
   let weixinPreviewOpen = false;
+  let preflightChecks = [];
+  let preflightCanSubmit = true;
+  let preflightTimer = null;
+  let preflightSeq = 0;
   let weixinUseAiHtml = Boolean(wxAiMeta && (wxTypeset?.preferAiHtml || wxAiMeta.activeInStage));
   let weixinLayoutChoice = (() => {
     if (wxTypeset?.defaultThemeId && wxThemes.some((t) => t.id === wxTypeset.defaultThemeId)) {
@@ -459,8 +520,125 @@ export async function openPublishModal(opts = {}) {
   const guideHost = el("div", { class: "pub-guide-host hidden" });
   const platformGrid = el("div", { class: "pub-plat-grid" });
   const tuningBox = el("div", { class: "pub-tuning-box" });
+  const preflightBox = el("div", { class: "pub-preflight-box hidden" });
   const progressBox = el("div", { class: "pub-progress-box hidden" });
   const submitBtn = el("button", { type: "button", class: "btn btn-primary" }, "🚀 开始发布 / 存草稿");
+
+  const currentWeixinAccountKey = () => String(statusData?.platforms?.weixin?.username || "").trim();
+  const getSavedWeixinDraft = () => loadSavedWeixinDraft(draftScopeKey, currentWeixinAccountKey());
+
+  const computeLocalPreflight = () => {
+    const list = [];
+    const targets = Array.from(selected);
+    if (!initTitle.trim()) {
+      list.push({ level: "error", platform: "common", code: "title_empty", message: "标题不能为空" });
+    }
+    if (targets.includes("weixin")) {
+      const tLen = Array.from(initTitle).length;
+      const sLen = Array.from(initSummary).length;
+      if (tLen > 64) list.push({ level: "warn", platform: "weixin", code: "wx_title_long", message: `公众号标题 ${tLen} 字，超 64 字将被截断` });
+      if (sLen > 120) list.push({ level: "warn", platform: "weixin", code: "wx_digest_long", message: `公众号摘要 ${sLen} 字，超 120 字将被截断` });
+      if (weixinArticleType === "newspic") {
+        if (media.length === 0) {
+          list.push({ level: "error", platform: "weixin", code: "wx_newspic_no_img", message: "公众号小绿书（贴图模式）至少需要 1 张图片" });
+        } else if (media.length > 20) {
+          list.push({ level: "warn", platform: "weixin", code: "wx_newspic_limit", message: `小绿书最多 20 张图，当前 ${media.length} 张（将取前 20 张）` });
+        }
+        const pLen = Array.from(curPlain).length;
+        if (pLen > 1000) list.push({ level: "warn", platform: "weixin", code: "wx_newspic_text_long", message: `小绿书正文 ${pLen} 字，超 1000 字将自动截断` });
+      } else {
+        if (media.length === 0) {
+          list.push({ level: "warn", platform: "weixin", code: "wx_no_cover", message: "公众号图文暂无封面/配图，建议先配封面" });
+        }
+        const links = (curMarkdown.match(/https?:\/\/[^\s)"'<>]+/g) || []).filter(
+          (u) => !/mp\.weixin\.qq\.com|weixin\.qq\.com|mmbiz\.qpic\.cn/i.test(u)
+        );
+        if (links.length > 0) {
+          list.push({ level: "warn", platform: "weixin", code: "wx_ext_links", message: `正文含 ${links.length} 处外链，微信会自动去掉超链接（可用「原文链接」填写）` });
+        }
+      }
+    }
+    if (targets.includes("xiaohongshu")) {
+      if (media.length === 0) list.push({ level: "error", platform: "xiaohongshu", code: "xhs_no_img", message: "小红书图文至少需要 1 张图片" });
+      const tLen = Array.from(initTitle).length;
+      if (tLen > 20) list.push({ level: "warn", platform: "xiaohongshu", code: "xhs_title_long", message: `小红书标题 ${tLen} 字，建议 ≤20 字（提交时自动适配）` });
+    }
+    if (targets.includes("x_post") && media.length > 4) {
+      list.push({ level: "warn", platform: "x_post", code: "x_post_limit", message: `X 推文最多 4 张图，当前 ${media.length} 张（将取前 4 张）` });
+    }
+    return list;
+  };
+
+  const renderPreflight = () => {
+    clear(preflightBox);
+    if (selected.size === 0) {
+      preflightBox.classList.add("hidden");
+      preflightCanSubmit = true;
+      syncSubmitBtn();
+      return;
+    }
+    preflightBox.classList.remove("hidden");
+    const errs = preflightChecks.filter((c) => c.level === "error");
+    const warns = preflightChecks.filter((c) => c.level === "warn");
+    preflightCanSubmit = errs.length === 0;
+    if (errs.length === 0 && warns.length === 0) {
+      preflightBox.className = "pub-preflight-box is-ok";
+      preflightBox.appendChild(el("div", { class: "pub-pf-ok" }, "✅ 发布前体检通过：字数、配图与平台规则均就绪"));
+    } else {
+      preflightBox.className = "pub-preflight-box " + (errs.length > 0 ? "is-err" : "is-warn");
+      preflightBox.appendChild(
+        el("div", { class: "pub-pf-head" },
+          errs.length > 0
+            ? `⛔ 发布前体检发现 ${errs.length} 项阻断问题${warns.length ? ` · ${warns.length} 项提醒` : ""}`
+            : `⚠️ 发布前体检提醒（${warns.length} 项，不阻断发布）`
+        )
+      );
+      const ul = el("div", { class: "pub-pf-list" });
+      for (const c of [...errs, ...warns]) {
+        ul.appendChild(el("div", { class: `pub-pf-item is-${c.level}` },
+          el("span", { "aria-hidden": "true" }, c.level === "error" ? "⛔" : "⚠️"),
+          el("span", null, c.message)
+        ));
+      }
+      preflightBox.appendChild(ul);
+    }
+    syncSubmitBtn();
+  };
+
+  const schedulePreflight = () => {
+    preflightChecks = computeLocalPreflight();
+    renderPreflight();
+    if (preflightTimer) clearTimeout(preflightTimer);
+    if (selected.size === 0) return;
+    const seq = ++preflightSeq;
+    preflightTimer = setTimeout(async () => {
+      try {
+        const res = await api("POST", "/api/publisher/preflight", {
+          source: opts.source || "article",
+          title: initTitle,
+          summary: initSummary,
+          markdown: curMarkdown,
+          plainText: curPlain,
+          targets: Array.from(selected),
+          media: media.map((m, idx) => ({
+            path: m.path,
+            role: m.role || (idx === 0 ? "cover" : "inline"),
+            filename: m.filename || "",
+          })),
+          overrides: {
+            weixin: { articleType: weixinArticleType, author: weixinAuthor.trim() },
+          },
+        });
+        if (!body.isConnected || seq !== preflightSeq) return;
+        if (Array.isArray(res?.checks)) {
+          preflightChecks = res.checks;
+          renderPreflight();
+        }
+      } catch {
+        // Keep instant local preflight checks if backend call is unavailable.
+      }
+    }, 180);
+  };
 
   const inlineGuide = createPublisherGuidePanel({
     getInfo: () => statusData,
@@ -600,11 +778,11 @@ export async function openPublishModal(opts = {}) {
     }
 
     const wantRichLayout = selected.has("weixin") || selected.has("handraw_web");
-    if (wantRichLayout && (opts.source === "article" || typeof opts.buildWechatHtml === "function")) {
-      const bothRich = selected.has("weixin") && selected.has("handraw_web");
+    if (wantRichLayout && (selected.has("weixin") || opts.source === "article" || typeof opts.buildWechatHtml === "function")) {
+      const bothRich = selected.has("weixin") && selected.has("handraw_web") && weixinArticleType !== "newspic";
       const layoutCardTitle = bothRich
-        ? "🎨 公众号 & 手绘风论坛排版样式"
-        : (selected.has("weixin") ? "💬 微信公众号排版设置" : "🎨 手绘风论坛排版样式（兼容公众号 HTML）");
+        ? "🎨 公众号 & 手绘风论坛设置"
+        : (selected.has("weixin") ? "💬 微信公众号草稿设置" : "🎨 手绘风论坛排版样式（兼容公众号 HTML）");
       const curSpec = resolveWeixinLayoutSpec();
       const curThemeObj = wxThemes.find((t) => t.id === curSpec.themeId) || null;
       const swatchDot = el("span", {
@@ -613,7 +791,32 @@ export async function openPublishModal(opts = {}) {
           background: curSpec.mode === "raw" ? "#07c160" : (curThemeObj?.accent || "#c84b31"),
         },
       });
-      const aiModeRow = wxAiMeta ? el("div", { class: "ic-ts-seg", style: { marginTop: "6px" } },
+      const showNewsLayout = !selected.has("weixin") || weixinArticleType === "news";
+
+      const wxModeSeg = selected.has("weixin") ? el("div", { class: "ic-ts-seg", style: { marginTop: "4px" } },
+        el("button", {
+          type: "button",
+          class: "ic-ts-seg-btn" + (weixinArticleType === "news" ? " is-active" : ""),
+          onClick: () => {
+            weixinArticleType = "news";
+            renderTuning();
+            schedulePreflight();
+          },
+        }, "📄 图文文章"),
+        el("button", {
+          type: "button",
+          class: "ic-ts-seg-btn" + (weixinArticleType === "newspic" ? " is-active" : ""),
+          title: "多图卡片流（类似小红书，最多 20 张图 + 1000 字内短文案）",
+          onClick: () => {
+            weixinArticleType = "newspic";
+            weixinPreviewOpen = false;
+            renderTuning();
+            schedulePreflight();
+          },
+        }, `🖼 小绿书贴图 (${Math.min(20, media.length)}/20图)`)
+      ) : null;
+
+      const aiModeRow = (showNewsLayout && wxAiMeta) ? el("div", { class: "ic-ts-seg", style: { marginTop: "6px" } },
         el("button", {
           type: "button",
           class: "ic-ts-seg-btn" + (weixinUseAiHtml ? " is-active" : ""),
@@ -677,8 +880,76 @@ export async function openPublishModal(opts = {}) {
         },
       }) : null;
 
+      const savedDraft = selected.has("weixin") ? getSavedWeixinDraft() : null;
+      const sameDraftRow = savedDraft ? el("label", { class: "row pub-wx-draft-reuse", style: { gap: "6px", fontSize: "12px", marginTop: "4px" } },
+        el("input", {
+          type: "checkbox",
+          checked: weixinUpdateExisting,
+          onChange: (e) => { weixinUpdateExisting = Boolean(e.target.checked); },
+        }),
+        el("span", null, `更新上次公众号草稿（#${String(savedDraft.draftId).slice(-6)}），取消勾选则新建草稿`)
+      ) : null;
+
+      const wxAdvDetails = selected.has("weixin") ? el("details", { class: "pub-wx-adv" },
+        el("summary", null, "更多公众号草稿设置（留言 / 原文链接 / 封面显示）"),
+        el("div", { class: "pub-wx-adv-body" },
+          el("div", { class: "row", style: { gap: "14px", flexWrap: "wrap", alignItems: "center" } },
+            el("label", { class: "row", style: { gap: "5px", fontSize: "12px" } },
+              el("input", {
+                type: "checkbox",
+                checked: weixinAdv.needOpenComment,
+                onChange: (e) => {
+                  weixinAdv.needOpenComment = Boolean(e.target.checked);
+                  if (!weixinAdv.needOpenComment) weixinAdv.onlyFansCanComment = false;
+                  saveWeixinAdv(weixinAdv);
+                  renderTuning();
+                },
+              }),
+              "开启留言"
+            ),
+            el("label", { class: "row", style: { gap: "5px", fontSize: "12px" } },
+              el("input", {
+                type: "checkbox",
+                checked: weixinAdv.onlyFansCanComment,
+                disabled: !weixinAdv.needOpenComment,
+                onChange: (e) => {
+                  weixinAdv.onlyFansCanComment = Boolean(e.target.checked);
+                  saveWeixinAdv(weixinAdv);
+                },
+              }),
+              "仅关注后可留言"
+            ),
+            weixinArticleType === "news" ? el("label", { class: "row", style: { gap: "5px", fontSize: "12px" } },
+              el("input", {
+                type: "checkbox",
+                checked: weixinAdv.showCoverPic,
+                onChange: (e) => {
+                  weixinAdv.showCoverPic = Boolean(e.target.checked);
+                  saveWeixinAdv(weixinAdv);
+                },
+              }),
+              "正文顶部显示封面"
+            ) : null
+          ),
+          weixinArticleType === "news" ? el("label", { class: "row", style: { gap: "6px", fontSize: "12px", alignItems: "center" } },
+            "原文链接",
+            el("input", {
+              class: "input",
+              type: "url",
+              placeholder: "https://...（选填，点击「阅读原文」跳转）",
+              value: weixinAdv.sourceUrl || "",
+              style: { flex: "1 1 220px" },
+              onInput: (e) => {
+                weixinAdv.sourceUrl = e.target.value;
+                saveWeixinAdv(weixinAdv);
+              },
+            })
+          ) : null
+        )
+      ) : null;
+
       const previewHost = el("div", { class: "pub-wx-preview" + (weixinPreviewOpen ? "" : " hidden") });
-      if (weixinPreviewOpen && typeof opts.buildWechatPreviewHtml === "function") {
+      if (showNewsLayout && weixinPreviewOpen && typeof opts.buildWechatPreviewHtml === "function") {
         const previewHtml = opts.buildWechatPreviewHtml(curSpec);
         const mount = el("div", { class: "pub-wx-preview-sheet" });
         mount.innerHTML = previewHtml || "<p style='padding:16px;color:#888;'>暂无正文可预览</p>";
@@ -688,7 +959,7 @@ export async function openPublishModal(opts = {}) {
       blocks.push(el("div", { class: "pub-tune-card" },
         el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
           el("div", { class: "pub-tune-title", style: { margin: "0" } }, layoutCardTitle),
-          el("div", { class: "row", style: { gap: "6px" } },
+          showNewsLayout ? el("div", { class: "row", style: { gap: "6px" } },
             typeof opts.buildWechatPreviewHtml === "function" ? el("button", {
               type: "button",
               class: "btn btn-sm",
@@ -706,17 +977,29 @@ export async function openPublishModal(opts = {}) {
                 opts.onOpenTypeset();
               },
             }, "🎨 排版台 / AI 排版") : null
-          )
+          ) : null
         ),
+        wxModeSeg,
+        weixinArticleType === "newspic" && selected.has("weixin")
+          ? el("div", { class: "muted", style: { fontSize: "12px", lineHeight: "1.5" } },
+              `将上传前 ${Math.min(20, media.length)} 张图 + ${Math.min(1000, Array.from(curPlain).length)} 字短文案到公众号小绿书草稿箱（与小红书套图天然通用）。`
+            )
+          : null,
         aiModeRow,
-        el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap", alignItems: "center", marginTop: "6px" } },
-          el("label", { class: "row", style: { gap: "6px", fontSize: "12px", flex: "1 1 240px", alignItems: "center" } },
-            swatchDot,
-            weixinUseAiHtml ? "叠加皮肤" : "排版主题",
-            layoutSel
-          ),
-          authorIn ? el("label", { class: "row", style: { gap: "6px", fontSize: "12px", alignItems: "center" } }, "作者", authorIn) : null
-        ),
+        showNewsLayout && (opts.source === "article" || typeof opts.buildWechatHtml === "function")
+          ? el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap", alignItems: "center", marginTop: "6px" } },
+              el("label", { class: "row", style: { gap: "6px", fontSize: "12px", flex: "1 1 240px", alignItems: "center" } },
+                swatchDot,
+                weixinUseAiHtml ? "叠加皮肤" : "排版主题",
+                layoutSel
+              ),
+              authorIn ? el("label", { class: "row", style: { gap: "6px", fontSize: "12px", alignItems: "center" } }, "作者", authorIn) : null
+            )
+          : (authorIn ? el("div", { class: "row", style: { gap: "8px", alignItems: "center", marginTop: "4px" } },
+              el("label", { class: "row", style: { gap: "6px", fontSize: "12px", alignItems: "center" } }, "作者", authorIn)
+            ) : null),
+        sameDraftRow,
+        wxAdvDetails,
         previewHost
       ));
     }
@@ -751,6 +1034,7 @@ export async function openPublishModal(opts = {}) {
           savePublishTargets(opts.source, selected);
           renderPlatforms();
           renderTuning();
+          schedulePreflight();
           syncSubmitBtn();
         },
       });
@@ -803,10 +1087,12 @@ export async function openPublishModal(opts = {}) {
 
   const syncSubmitBtn = () => {
     const targets = Array.from(selected);
-    submitBtn.disabled = running || targets.length === 0;
+    submitBtn.disabled = running || targets.length === 0 || !preflightCanSubmit;
     submitBtn.textContent = running
       ? "⏳ 正在同步…"
-      : (targets.length ? `🚀 同步到 ${targets.length} 个平台` : "请至少勾选 1 个平台");
+      : (!preflightCanSubmit
+          ? "⛔ 请先解决体检阻断项"
+          : (targets.length ? `🚀 同步到 ${targets.length} 个平台` : "请至少勾选 1 个平台"));
   };
 
   const renderProgress = () => {
@@ -856,10 +1142,19 @@ export async function openPublishModal(opts = {}) {
   const applyJobState = (nextJob) => {
     if (!nextJob) return;
     activeJob = nextJob;
+    // Persist returned WeChat draftId so subsequent publishes can update the same draft (#508).
+    const wxRes = nextJob?.results?.weixin;
+    if (wxRes?.status === "done" && wxRes?.draftId) {
+      saveWeixinDraftRecord(draftScopeKey, wxRes.accountKey || currentWeixinAccountKey(), {
+        draftId: wxRes.draftId,
+        articleType: weixinArticleType,
+      });
+    }
     renderProgress();
     if (activeJob.status !== "running") {
       running = false;
       stopJobPoll();
+      renderTuning();
       syncSubmitBtn();
     }
   };
@@ -904,18 +1199,22 @@ export async function openPublishModal(opts = {}) {
     try {
       const cleanTags = initTags.map((t) => String(t).replace(/^[#＃]+/, "").trim()).filter(Boolean);
       const xhsTitle = defaultXhsTitle(initTitle);
-      const xhsBody = Array.from(initPlain).slice(0, 960).join("");
-      const xPostText = [initTitle, Array.from(initPlain).slice(0, 200).join("")].filter(Boolean).join("\n\n");
-      const finalWechatHtml = typeof opts.buildWechatHtml === "function"
-        ? String(opts.buildWechatHtml(resolveWeixinLayoutSpec()) || "")
-        : initWechatHtml;
+      const xhsBody = Array.from(curPlain).slice(0, 960).join("");
+      const xPostText = [initTitle, Array.from(curPlain).slice(0, 200).join("")].filter(Boolean).join("\n\n");
+      const savedWxDraft = getSavedWeixinDraft();
+      const useExistingDraftId = (weixinUpdateExisting && savedWxDraft?.draftId) ? savedWxDraft.draftId : "";
+      const finalWechatHtml = weixinArticleType === "newspic"
+        ? ""
+        : (typeof opts.buildWechatHtml === "function"
+            ? String(opts.buildWechatHtml({ ...resolveWeixinLayoutSpec(), markdownOverride: humanizedMeta ? curMarkdown : "" }) || "")
+            : initWechatHtml);
       const res = await api("POST", "/api/publisher/jobs", {
         source: opts.source || "article",
         title: initTitle,
         summary: initSummary,
-        markdown: initMarkdown,
+        markdown: curMarkdown,
         wechatHtml: finalWechatHtml,
-        plainText: initPlain,
+        plainText: curPlain,
         tags: cleanTags,
         targets,
         media: media.map((m, idx) => ({
@@ -929,6 +1228,12 @@ export async function openPublishModal(opts = {}) {
           weixin: {
             author: weixinAuthor.trim(),
             layout: weixinLayoutChoice,
+            articleType: weixinArticleType,
+            appMsgId: useExistingDraftId,
+            needOpenComment: weixinAdv.needOpenComment,
+            onlyFansCanComment: weixinAdv.onlyFansCanComment,
+            showCoverPic: weixinAdv.showCoverPic,
+            sourceUrl: String(weixinAdv.sourceUrl || "").trim(),
           },
           xiaohongshu: { title: xhsTitle, content: xhsBody, tags: cleanTags },
           x_post: { text: xPostText },
@@ -993,48 +1298,196 @@ export async function openPublishModal(opts = {}) {
 
   submitBtn.addEventListener("click", () => confirmMissingCoverAndPublish(null));
 
-  const plainLen = Array.from(initPlain).length;
-  const plainSnippet = plainLen > 0
-    ? (plainLen > 72 ? `${Array.from(initPlain).slice(0, 72).join("")}…` : initPlain)
-    : "";
-  const summaryParts = [
-    plainLen > 0 ? `已带入正文 ${plainLen} 字` : "无正文",
-    initTags.length > 0 ? `${initTags.length} 个话题` : "",
-    `${media.length} 张配图`,
-    "外部平台仅写入草稿箱，绝不自动群发",
-  ].filter(Boolean);
+  const summaryLineBox = el("div", { class: "pub-summary-line" });
 
-  const missingCoverNotice = needsArticleCoverConfirm()
-    ? el("div", {
-        class: "badge",
-        style: {
-          alignSelf: "flex-start",
-          marginTop: "2px",
-          background: "color-mix(in srgb, #d97706 12%, var(--surface))",
-          borderColor: "color-mix(in srgb, #d97706 35%, var(--line))",
-          color: "#9a5404",
-          fontSize: "11.5px",
-        },
-      }, media.length === 0 ? "⚠️ 文章还没有配封面" : "⚠️ 尚未设置专门封面（将使用正文首图）")
-    : null;
+  const openHumanizeDialog = () => {
+    const srcText = curMarkdown || curPlain;
+    if (!srcText.trim()) return toast("当前没有可润色的正文内容");
+    let intensity = "medium";
+    let runningH = false;
+    let resultText = "";
+    let resultWarn = "";
+    let dlg = null;
 
-  const body = el("div", { class: "col pub-modal-body", style: { gap: "10px" } },
-    el("div", { class: "pub-summary-line" },
-      el("strong", null, initTitle),
+    const statusLine = el("div", { class: "muted", style: { fontSize: "12px" } }, "保留所有图片、代码块与事实数据，只清理生硬 AI 腔调。");
+    const previewTa = el("textarea", {
+      class: "input",
+      rows: "11",
+      placeholder: "点击「开始去 AI 味」后，这里会显示润色后的正文，可直接微调再应用。",
+      style: { width: "100%", fontFamily: "inherit", fontSize: "13px", lineHeight: "1.65", resize: "vertical" },
+      onInput: (e) => { resultText = e.target.value; },
+    });
+    const writeBackChk = typeof opts.onApplyHumanized === "function" ? el("input", { type: "checkbox", checked: false }) : null;
+
+    const intensityBtns = [
+      { id: "gentle", label: "温和（微调）" },
+      { id: "medium", label: "标准（推荐）" },
+      { id: "deep", label: "深度（口语自然）" },
+    ];
+    const seg = el("div", { class: "ic-ts-seg" });
+    const renderSeg = () => {
+      clear(seg);
+      for (const item of intensityBtns) {
+        seg.appendChild(el("button", {
+          type: "button",
+          class: "ic-ts-seg-btn" + (intensity === item.id ? " is-active" : ""),
+          disabled: runningH,
+          onClick: () => { intensity = item.id; renderSeg(); },
+        }, item.label));
+      }
+    };
+    renderSeg();
+
+    const applyBtn = el("button", {
+      type: "button",
+      class: "btn btn-primary",
+      disabled: true,
+      onClick: () => {
+        const next = String(previewTa.value || resultText || "").trim();
+        if (!next) return;
+        if (initMarkdown) {
+          curMarkdown = next;
+          curPlain = defaultPlainBody(next, "");
+        } else {
+          curPlain = next;
+        }
+        humanizedMeta = { intensity };
+        if (writeBackChk?.checked && typeof opts.onApplyHumanized === "function") {
+          opts.onApplyHumanized(next);
+        }
+        renderSummaryLine();
+        renderTuning();
+        schedulePreflight();
+        toast(writeBackChk?.checked ? "已应用去 AI 味润色并同步回正文" : "已应用去 AI 味润色（仅本次发布生效）");
+        dlg?.close?.();
+      },
+    }, "应用到本次发布");
+
+    const runBtn = el("button", {
+      type: "button",
+      class: "btn btn-sm btn-primary",
+      onClick: async () => {
+        if (runningH) return;
+        runningH = true;
+        runBtn.disabled = true;
+        runBtn.textContent = "⏳ 正在润色…";
+        statusLine.textContent = "正在调用文本模型去除 AI 痕迹（自动保护图片与代码块）…";
+        renderSeg();
+        try {
+          const res = await api("POST", "/api/article/humanize", {
+            title: initTitle,
+            content: srcText,
+            intensity,
+          });
+          resultText = String(res?.text || "").trim();
+          resultWarn = String(res?.warning || "").trim();
+          previewTa.value = resultText;
+          applyBtn.disabled = !resultText;
+          statusLine.textContent = resultWarn
+            ? `⚠️ ${resultWarn}`
+            : `✅ 润色完成（${res?.model || "AI"}，已保护 ${res?.protectedCount || 0} 处图片/代码块）`;
+        } catch (e) {
+          statusLine.textContent = `❌ ${e?.message || "润色失败，请检查模型配置"}`;
+        } finally {
+          runningH = false;
+          runBtn.disabled = false;
+          runBtn.textContent = "✨ 重新润色";
+          renderSeg();
+        }
+      },
+    }, "✨ 开始去 AI 味");
+
+    const hBody = el("div", { class: "col", style: { gap: "10px", maxWidth: "600px" } },
+      el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" } },
+        seg,
+        runBtn
+      ),
+      statusLine,
+      previewTa,
+      writeBackChk ? el("label", { class: "row", style: { gap: "6px", fontSize: "12px" } }, writeBackChk, "同时写回当前文章编辑器") : null
+    );
+    dlg = showStackedModal("✨ 发布前去 AI 味轻量润色", hBody, [
+      el("button", { type: "button", class: "btn", onClick: () => dlg?.close?.() }, "取消"),
+      applyBtn,
+    ]);
+  };
+
+  const renderSummaryLine = () => {
+    clear(summaryLineBox);
+    const plainLen = Array.from(curPlain).length;
+    const plainSnippet = plainLen > 0
+      ? (plainLen > 72 ? `${Array.from(curPlain).slice(0, 72).join("")}…` : curPlain)
+      : "";
+    const summaryParts = [
+      plainLen > 0 ? `已带入正文 ${plainLen} 字` : "无正文",
+      initTags.length > 0 ? `${initTags.length} 个话题` : "",
+      `${media.length} 张配图`,
+      "外部平台仅写入草稿箱，绝不自动群发",
+    ].filter(Boolean);
+    const missingCoverNotice = needsArticleCoverConfirm()
+      ? el("div", {
+          class: "badge",
+          style: {
+            alignSelf: "flex-start",
+            marginTop: "2px",
+            background: "color-mix(in srgb, #d97706 12%, var(--surface))",
+            borderColor: "color-mix(in srgb, #d97706 35%, var(--line))",
+            color: "#9a5404",
+            fontSize: "11.5px",
+          },
+        }, media.length === 0 ? "⚠️ 文章还没有配封面" : "⚠️ 尚未设置专门封面（将使用正文首图）")
+      : null;
+
+    summaryLineBox.append(
+      el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
+        el("strong", null, initTitle),
+        plainLen > 0 ? el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
+          humanizedMeta ? el("span", { class: "pub-plat-badge" }, "✨ 已去 AI 味") : null,
+          humanizedMeta ? el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            onClick: () => {
+              curMarkdown = initMarkdown;
+              curPlain = initPlain;
+              humanizedMeta = null;
+              renderSummaryLine();
+              renderTuning();
+              schedulePreflight();
+              toast("已恢复原文");
+            },
+          }, "恢复原文") : null,
+          el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            title: "发布前用 AI 清理生硬套话，严格保留图片与事实",
+            onClick: openHumanizeDialog,
+          }, humanizedMeta ? "重新润色" : "✨ 去 AI 味")
+        ) : null
+      ),
       plainSnippet ? el("div", { class: "pub-summary-preview muted" }, plainSnippet) : null,
       el("span", { class: "muted", style: { fontSize: "11.5px" } }, summaryParts.join(" · ")),
       missingCoverNotice
-    ),
+    );
+  };
+  renderSummaryLine();
+
+  const body = el("div", { class: "col pub-modal-body", style: { gap: "10px" } },
+    summaryLineBox,
     statusBar,
     dupWarnLine,
     guideHost,
     platformGrid,
     tuningBox,
+    preflightBox,
     progressBox
   );
 
   const cleanup = () => {
     stopJobPoll();
+    if (preflightTimer) {
+      clearTimeout(preflightTimer);
+      preflightTimer = null;
+    }
     if (typeof unsubEvents === "function") {
       unsubEvents();
       unsubEvents = null;
@@ -1095,6 +1548,7 @@ export async function openPublishModal(opts = {}) {
   renderGuideHost();
   renderPlatforms();
   renderTuning();
+  schedulePreflight();
 
   // Fetch live Handraw forum boards asynchronously (#297).
   api("GET", "/api/publisher/handraw-boards").then((res) => {
