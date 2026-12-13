@@ -792,11 +792,14 @@ export async function renderViral(root, ctx) {
       const d = Number(res?.directStarted || 0);
       const e = Number(res?.extQueued || 0);
       if (d === 0 && e === 0) {
-        toast("当前筛选下还没有已启用的对标号");
+        const hasEnabled = state.accounts.some((a) => a.enabled && (platform === "all" || a.platform === platform));
+        toast(hasEnabled
+          ? "该平台当前处于风控冷却或配额保护期（点击单个账号的 ↻ 可强制单次重试）"
+          : "当前筛选下还没有已启用的对标号");
         return;
       }
       const parts = [];
-      if (d > 0) parts.push(`${d} 个直连号（B站/YouTube）已在后台拉取`);
+      if (d > 0) parts.push(`${d} 个直连号（B站/YouTube/公众号合集/视频号/RSS）已在后台拉取`);
       if (e > 0) {
         parts.push(
           res?.workerOnline
@@ -1831,7 +1834,10 @@ export async function renderViral(root, ctx) {
                 type: "button",
                 class: "vr-drawer-act",
                 title: "立即增量巡检该账号（仅拉取新增内容）",
-                onClick: () => triggerRadarSync(acc.id, acc.platform),
+                onClick: async () => {
+                  await triggerRadarSync(acc.id, acc.platform);
+                  paintList();
+                },
               }, "↻"),
               (() => {
                 const bf = activeBackfillForAccount(acc.id);

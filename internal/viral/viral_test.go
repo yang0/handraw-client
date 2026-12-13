@@ -807,3 +807,61 @@ func TestIncrementalWatermarkAndIsolatedBackfillLane(t *testing.T) {
 		t.Fatalf("expected canceled=true after CancelBackfillJob")
 	}
 }
+
+func TestPrunePreservesWechatAlbumAndRecoversStaleSyncing(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "prune_wx.db")
+	db, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	svc := NewRadarService(db, nil, nil, nil, nil)
+	wxAcc := &RadarAccount{
+		ID:             "ra_wx_album",
+		Platform:       PlatformWechatArticle,
+		Engine:         RadarEngineDirect,
+		ProfileURL:     "https://mp.weixin.qq.com/mp/appmsgalbum?__biz=MjM5NjAxOTU4MA==&action=getalbum&album_id=3751920137209839616",
+		PlatformUserID: "album:MjM5NjAxOTU4MA==:3751920137209839616,3883552899498213378",
+		Name:           "罗辑思维",
+		Enabled:        true,
+		Status:         RadarStatusSyncing,
+		UpdatedAt:      time.Now().UTC().Add(-10 * time.Minute).Format(time.RFC3339),
+	}
+	if err := svc.saveAccount(wxAcc); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Stale syncing account with no active lease/directBusy must recover automatically.
+	svc.recoverStaleSyncing(false)
+	gotAcc, err := svc.GetAccount(wxAcc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotAcc.Status != RadarStatusQueued {
+		t.Fatalf("expected stale unchecked syncing account to recover to queued, got %q", gotAcc.Status)
+	}
+
+	// 2. Ingest 24 historical (>180 days old) WeChat album posts -> PruneHistory MUST preserve all 24.
+	var posts []RadarWorkerPost
+	base := time.Now().UTC().Add(-200 * 24 * time.Hour)
+	for i := 0; i < 24; i++ {
+		posts = append(posts, RadarWorkerPost{
+			ItemID:      "MjM5NjAxOTU4MA==_" + time.Duration(i).String(),
+			Title:       "罗辑思维精选文章",
+			SourceURL:   "https://mp.weixin.qq.com/s?__biz=MjM5NjAxOTU4MA==&mid=100" + string(rune('a'+i)) + "&idx=1",
+			PublishedAt: base.Add(time.Duration(i) * 24 * time.Hour).Format(time.RFC3339),
+		})
+	}
+	if _, err := svc.IngestWorkerReport(RadarWorkerReport{
+		AccountID: wxAcc.ID,
+		Status:    RadarStatusOK,
+		Posts:     posts,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	listed := svc.ListPosts(RadarListQuery{AccountID: wxAcc.ID, Limit: 50})
+	if listed.Total != 24 {
+		t.Fatalf("expected PruneHistory to preserve 24 historical WeChat album posts, got %d", listed.Total)
+	}
+}

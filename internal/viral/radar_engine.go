@@ -118,6 +118,9 @@ func (s *RadarService) emit(event string, payload any) {
 
 // Start runs the lightweight silent polling loop until ctx is canceled.
 func (s *RadarService) Start(ctx context.Context) {
+	// Recover any account left stuck in "syncing" from a previous app crash/restart.
+	s.recoverStaleSyncing(true)
+
 	go func() {
 		// Initial delayed tick so startup stays instantaneous.
 		select {
@@ -140,7 +143,52 @@ func (s *RadarService) Start(ctx context.Context) {
 	}()
 }
 
+// recoverStaleSyncing resets accounts stuck in "syncing" that have no active direct goroutine
+// or valid extension lease (e.g. after app restart, tab close, or worker crash).
+func (s *RadarService) recoverStaleSyncing(forceAll bool) {
+	now := time.Now().UTC()
+	s.mu.Lock()
+	busy := make(map[string]bool, len(s.directBusy)+len(s.leases))
+	for id := range s.directBusy {
+		busy[id] = true
+	}
+	for id, exp := range s.leases {
+		if now.Before(exp) {
+			busy[id] = true
+		} else {
+			delete(s.leases, id)
+		}
+	}
+	s.mu.Unlock()
+
+	changed := false
+	for _, acc := range s.ListAccounts() {
+		if acc.Status != RadarStatusSyncing || busy[acc.ID] {
+			continue
+		}
+		if !forceAll {
+			upd := parseAnyRFC3339(acc.UpdatedAt)
+			if !upd.IsZero() && now.Sub(upd) < 3*time.Minute {
+				continue
+			}
+		}
+		if acc.LastCheckedAt != "" {
+			acc.Status = RadarStatusOK
+		} else {
+			acc.Status = RadarStatusQueued
+		}
+		acc.UpdatedAt = now.Format(time.RFC3339)
+		if s.saveAccount(&acc) == nil {
+			changed = true
+		}
+	}
+	if changed {
+		s.emit("viral_radar", map[string]any{"action": "recovered_stale"})
+	}
+}
+
 func (s *RadarService) schedulerTick(ctx context.Context) {
+	s.recoverStaleSyncing(false)
 	cfg := s.GetSettings()
 	now := time.Now().UTC()
 
@@ -995,10 +1043,12 @@ func (s *RadarService) NextWorkerTask(workerVersion string, skipPlatforms ...str
 	if strings.TrimSpace(workerVersion) != "" {
 		s.workerVersion = strings.TrimSpace(workerVersion)
 	}
-	// Clean expired leases.
+	// Clean expired leases and recover any account stuck in "syncing" after lease timeout.
+	var expiredIDs []string
 	for id, exp := range s.leases {
 		if now.After(exp) {
 			delete(s.leases, id)
+			expiredIDs = append(expiredIDs, id)
 		}
 	}
 	// Only allow 1 active extension lease at a time (human-like serial politeness).
@@ -1010,6 +1060,18 @@ func (s *RadarService) NextWorkerTask(workerVersion string, skipPlatforms ...str
 	manualID := s.manualOverrideID
 	rec := s.loadGuard()
 	s.mu.Unlock()
+
+	for _, eid := range expiredIDs {
+		if acc, err := s.GetAccount(eid); err == nil && acc.Status == RadarStatusSyncing {
+			if acc.LastCheckedAt != "" {
+				acc.Status = RadarStatusOK
+			} else {
+				acc.Status = RadarStatusQueued
+			}
+			acc.UpdatedAt = now.Format(time.RFC3339)
+			_ = s.saveAccount(acc)
+		}
+	}
 
 	accounts := s.ListAccounts()
 	byID := map[string]RadarAccount{}
@@ -1686,17 +1748,6 @@ func (s *RadarService) PruneHistory() (RadarPruneReport, error) {
 
 	byAccount := map[string][]RadarPost{}
 	for _, p := range posts {
-		acc := accByID[p.AccountID]
-		// Accounts that the user explicitly full-backfilled keep historical posts beyond RetentionDays (#518).
-		if acc.FullBackfillAt == "" {
-			ts := parseAnyRFC3339(firstNonEmptyStr(p.PublishedAt, p.FetchedAt))
-			if !ts.IsZero() && ts.Before(cutoff) {
-				if s.db.DeleteDocHard(docKindRadarPost, p.ID) == nil {
-					report.RemovedExpiredPosts++
-				}
-				continue
-			}
-		}
 		byAccount[p.AccountID] = append(byAccount[p.AccountID], p)
 	}
 
@@ -1705,20 +1756,44 @@ func (s *RadarService) PruneHistory() (RadarPruneReport, error) {
 		sort.Slice(list, func(i, j int) bool {
 			return firstNonEmptyStr(list[i].PublishedAt, list[i].FetchedAt) > firstNonEmptyStr(list[j].PublishedAt, list[j].FetchedAt)
 		})
+		acc := accByID[accID]
 		capLimit := cfg.MaxPostsPerAccount
-		if acc, ok := accByID[accID]; ok && acc.BackfillCap > capLimit {
+		if acc.BackfillCap > capLimit {
 			capLimit = acc.BackfillCap
 		}
-		if len(list) > capLimit {
-			for _, extra := range list[capLimit:] {
-				if s.db.DeleteDocHard(docKindRadarPost, extra.ID) == nil {
-					report.RemovedOverflowPosts++
+		// Always preserve at least the latest minFloor posts per creator regardless of publish date
+		// so slow-updating creators and curated WeChat collections (e.g. annual speeches / 10万+精选)
+		// are never wiped to 0 immediately after being fetched.
+		minFloor := 12
+		if acc.Platform == PlatformWechatArticle && strings.HasPrefix(acc.PlatformUserID, "album:") {
+			minFloor = 24
+		}
+		if minFloor > capLimit {
+			minFloor = capLimit
+		}
+
+		kept := make([]RadarPost, 0, len(list))
+		for idx, p := range list {
+			// Keep accounts with explicit full backfill and the latest minFloor items per creator;
+			// expire older items beyond RetentionDays first so report counts stay accurate.
+			if acc.FullBackfillAt == "" && idx >= minFloor {
+				ts := parseAnyRFC3339(firstNonEmptyStr(p.PublishedAt, p.FetchedAt))
+				if !ts.IsZero() && ts.Before(cutoff) {
+					if s.db.DeleteDocHard(docKindRadarPost, p.ID) == nil {
+						report.RemovedExpiredPosts++
+					}
+					continue
 				}
 			}
-			remaining += capLimit
-		} else {
-			remaining += len(list)
+			if len(kept) >= capLimit {
+				if s.db.DeleteDocHard(docKindRadarPost, p.ID) == nil {
+					report.RemovedOverflowPosts++
+				}
+				continue
+			}
+			kept = append(kept, p)
 		}
+		remaining += len(kept)
 	}
 	report.RemainingPosts = remaining
 
