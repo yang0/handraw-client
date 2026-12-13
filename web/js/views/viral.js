@@ -420,63 +420,73 @@ export async function renderViral(root, ctx) {
   let activeDrawerRefresh = null;
   let activeModalDeepFetchHook = null;
   let deepFetchStripHost = null;
-  const unsubRadar = onEvent("viral_radar", () => {
+  const unsubEvents = onEvent((msg) => {
     if (!root.isConnected) return;
-    clearTimeout(liveRefreshTimer);
-    liveRefreshTimer = setTimeout(async () => {
-      await loadRadarOverview();
-      activeDrawerRefresh?.();
-      if (state.tab === "radar") {
-        await resetAndLoadRadarPosts();
-      } else {
+    const kind = msg?.type;
+    const ev = msg?.data || {};
+    if (kind === "viral_radar") {
+      clearTimeout(liveRefreshTimer);
+      liveRefreshTimer = setTimeout(async () => {
+        await loadRadarOverview();
+        activeDrawerRefresh?.();
+        if (state.tab === "radar") {
+          await resetAndLoadRadarPosts();
+        } else {
+          updateHeader();
+        }
+      }, 350);
+      return;
+    }
+    if (kind === "viral_deepfetch") {
+      const job = ev?.job;
+      if (job && job.id) {
+        const idx = state.deepFetchJobs.findIndex((j) => j.id === job.id);
+        if (idx >= 0) state.deepFetchJobs[idx] = job;
+        else state.deepFetchJobs.unshift(job);
+        if (job.status === "canceled" || ev?.action === "canceled") {
+          state.dismissedDeepFetchIds.add(job.id);
+        } else {
+          state.dismissedDeepFetchIds.delete(job.id);
+        }
+      }
+      const updatedPost = ev?.post;
+      if (updatedPost && updatedPost.id) {
+        const pIdx = state.radarPosts.findIndex((p) => p.id === updatedPost.id);
+        if (pIdx >= 0) {
+          Object.assign(state.radarPosts[pIdx], updatedPost);
+        }
+      }
+      renderDeepFetchStrip();
+      syncDeepFetchButtons();
+      activeModalDeepFetchHook?.(ev);
+      if (ev?.action === "done" && updatedPost) {
+        toast(`✓ 单条全量深抓完成：${job?.message || updatedPost.title}`);
+      } else if (ev?.action === "error" && job?.error) {
+        toast(`单条深抓未完成：${job.error}`);
+      }
+      return;
+    }
+    if (kind === "viral") {
+      void loadVault().then(() => {
         updateHeader();
-      }
-    }, 350);
-  });
-  const unsubDeepFetch = onEvent("viral_deepfetch", (ev) => {
-    if (!root.isConnected) return;
-    const job = ev?.job;
-    if (job && job.id) {
-      const idx = state.deepFetchJobs.findIndex((j) => j.id === job.id);
-      if (idx >= 0) state.deepFetchJobs[idx] = job;
-      else state.deepFetchJobs.unshift(job);
-      if (job.status === "canceled" || ev?.action === "canceled") {
-        state.dismissedDeepFetchIds.add(job.id);
-      } else {
-        state.dismissedDeepFetchIds.delete(job.id);
-      }
+        if (state.tab === "vault") renderBody();
+      });
+      return;
     }
-    const updatedPost = ev?.post;
-    if (updatedPost && updatedPost.id) {
-      const pIdx = state.radarPosts.findIndex((p) => p.id === updatedPost.id);
-      if (pIdx >= 0) {
-        Object.assign(state.radarPosts[pIdx], updatedPost);
-      }
+    if (kind === "sse_reconnected") {
+      void loadRadarOverview().then(() => {
+        renderDeepFetchStrip();
+        syncDeepFetchButtons();
+        activeDrawerRefresh?.();
+      });
     }
-    renderDeepFetchStrip();
-    syncDeepFetchButtons();
-    activeModalDeepFetchHook?.(ev);
-    if (ev?.action === "done" && updatedPost) {
-      toast(`✓ 单条全量深抓完成：${job?.message || updatedPost.title}`);
-    } else if (ev?.action === "error" && job?.error) {
-      toast(`单条深抓未完成：${job.error}`);
-    }
-  });
-  const unsubViral = onEvent("viral", () => {
-    if (!root.isConnected) return;
-    void loadVault().then(() => {
-      updateHeader();
-      if (state.tab === "vault") renderBody();
-    });
   });
   ctx.onCleanup?.(() => {
     clearTimeout(liveRefreshTimer);
     activeModalDeepFetchHook = null;
     document.querySelector(".vr-drawer-backdrop")?.remove();
     disconnectObservers();
-    unsubRadar?.();
-    unsubDeepFetch?.();
-    unsubViral?.();
+    unsubEvents?.();
   });
 
   async function loadRadarOverview() {

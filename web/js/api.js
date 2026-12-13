@@ -1244,6 +1244,7 @@ export function showStackedModal(title, bodyNode, footerNodes = [], opts = {}) {
 
 const listeners = new Set();
 export function onEvent(fn) {
+  if (typeof fn !== "function") return () => {};
   listeners.add(fn);
   return () => listeners.delete(fn);
 }
@@ -1265,10 +1266,15 @@ export function connectEvents() {
       }
     };
     es.onmessage = (e) => {
+      let msg;
       try {
-        const msg = JSON.parse(e.data);
-        for (const fn of listeners) fn(msg);
-      } catch {}
+        msg = JSON.parse(e.data);
+      } catch {
+        return;
+      }
+      for (const fn of listeners) {
+        try { fn(msg); } catch {}
+      }
     };
   };
   if (document.readyState === "complete") openES();
