@@ -440,7 +440,11 @@ export async function renderViral(root, ctx) {
       const idx = state.deepFetchJobs.findIndex((j) => j.id === job.id);
       if (idx >= 0) state.deepFetchJobs[idx] = job;
       else state.deepFetchJobs.unshift(job);
-      state.dismissedDeepFetchIds.delete(job.id);
+      if (job.status === "canceled" || ev?.action === "canceled") {
+        state.dismissedDeepFetchIds.add(job.id);
+      } else {
+        state.dismissedDeepFetchIds.delete(job.id);
+      }
     }
     const updatedPost = ev?.post;
     if (updatedPost && updatedPost.id) {
@@ -565,12 +569,44 @@ export async function renderViral(root, ctx) {
     }
   }
 
+  async function cancelDeepFetchJob(jobId) {
+    if (!jobId) return;
+    // Optimistically dismiss & mark canceled locally so the progress bar disappears immediately.
+    state.dismissedDeepFetchIds.add(jobId);
+    const localIdx = state.deepFetchJobs.findIndex((j) => j.id === jobId);
+    if (localIdx >= 0) {
+      state.deepFetchJobs[localIdx] = {
+        ...state.deepFetchJobs[localIdx],
+        status: "canceled",
+        message: "已取消深抓",
+      };
+    }
+    renderDeepFetchStrip();
+    syncDeepFetchButtons();
+    try {
+      const res = await api("DELETE", `/api/viral/deepfetch/jobs/${encodeURIComponent(jobId)}`);
+      if (res?.job?.id) {
+        const idx = state.deepFetchJobs.findIndex((j) => j.id === res.job.id);
+        if (idx >= 0) state.deepFetchJobs[idx] = res.job;
+        state.dismissedDeepFetchIds.add(res.job.id);
+      }
+      renderDeepFetchStrip();
+      syncDeepFetchButtons();
+      toast("已取消深抓");
+    } catch (err) {
+      renderDeepFetchStrip();
+      syncDeepFetchButtons();
+      toast(err?.message || "已移除深抓进度条");
+    }
+  }
+
   function renderDeepFetchStrip() {
     if (!deepFetchStripHost || !deepFetchStripHost.isConnected) return;
     clear(deepFetchStripHost);
     const nowMs = Date.now();
     const visibleJobs = state.deepFetchJobs.filter((j) => {
       if (state.dismissedDeepFetchIds.has(j.id)) return false;
+      if (j.status === "canceled") return false;
       if (j.status === "queued" || j.status === "running") return true;
       const fin = Date.parse(j.finishedAt || j.updatedAt || "");
       return Number.isFinite(fin) && nowMs - fin < 120000;
@@ -617,14 +653,7 @@ export async function renderViral(root, ctx) {
                     type: "button",
                     class: "btn-link",
                     style: { fontSize: "12px" },
-                    onClick: async () => {
-                      try {
-                        await api("DELETE", `/api/viral/deepfetch/jobs/${encodeURIComponent(job.id)}`);
-                        toast("已取消深抓");
-                      } catch (err) {
-                        toast(err?.message || "取消失败");
-                      }
-                    },
+                    onClick: () => cancelDeepFetchJob(job.id),
                   }, "取消")
                 : el("button", {
                     type: "button",
@@ -1604,7 +1633,7 @@ export async function renderViral(root, ctx) {
                     class: "btn-link",
                     style: { fontSize: "12px", flexShrink: 0 },
                     onClick: async () => {
-                      await api("DELETE", `/api/viral/deepfetch/jobs/${encodeURIComponent(liveDeep.id)}`).catch(() => {});
+                      await cancelDeepFetchJob(liveDeep.id);
                       renderModalContent();
                     },
                   }, "取消")
