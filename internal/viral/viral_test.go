@@ -64,6 +64,15 @@ func TestParseProfileURLAndBatchExtraction(t *testing.T) {
 	if err != nil || p3.Platform != PlatformYouTube || p3.Engine != RadarEngineDirect || p3.ProfileURL != "https://www.youtube.com/@OpenAI" {
 		t.Fatalf("bad yt parse: %+v err=%v", p3, err)
 	}
+	// Single-video share links (e.g. iesdouyin.com/share/video/... from v.douyin.com) must also be accepted.
+	p4, err := ParseProfileURL("https://www.iesdouyin.com/share/video/7709401228987354419/?region=CN")
+	if err != nil || p4.Platform != PlatformDouyin || !p4.PendingAuthor || p4.ProfileURL != "https://www.douyin.com/video/7709401228987354419" {
+		t.Fatalf("bad douyin share video parse: %+v err=%v", p4, err)
+	}
+	p5, err := ParseProfileURL("https://v.douyin.com/s8xHJrKEdZo/")
+	if err != nil || p5.Platform != PlatformDouyin || !p5.NeedsResolve {
+		t.Fatalf("bad v.douyin.com parse: %+v err=%v", p5, err)
+	}
 }
 
 func TestComputeOutlierRatiosAndHistoryRetention(t *testing.T) {

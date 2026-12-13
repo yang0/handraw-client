@@ -289,7 +289,7 @@ func (s *Server) viralRadarWorkerNext(_ http.ResponseWriter, req *http.Request) 
 	if ver == "" {
 		ver = strings.TrimSpace(req.URL.Query().Get("v"))
 	}
-	task := r.NextWorkerTask(ver)
+	task := r.NextWorkerTask(ver, strings.TrimSpace(req.URL.Query().Get("skip")))
 	return map[string]any{
 		"ok":   true,
 		"task": task,

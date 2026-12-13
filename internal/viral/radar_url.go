@@ -2,21 +2,25 @@ package viral
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
-// ParsedProfile describes a recognized benchmark creator profile URL.
+// ParsedProfile describes a recognized benchmark creator profile (or single-post) URL.
 type ParsedProfile struct {
 	Platform       string
 	Engine         string
 	ProfileURL     string
 	PlatformUserID string
 	HintName       string
-	NeedsResolve   bool // true for short links (v.douyin.com / xhslink.com / b23.tv)
+	NeedsResolve   bool // true for short links (v.douyin.com / xhslink.com / b23.tv) or Bilibili video URLs
+	PendingAuthor  bool // true when a Douyin/XHS single-post link will be resolved to author profile in Chrome
 }
 
 var (
@@ -45,7 +49,8 @@ func ExtractProfileURLs(raw string) []string {
 	return out
 }
 
-// ParseProfileURL recognizes a Douyin, Xiaohongshu, Bilibili, or YouTube creator profile URL.
+// ParseProfileURL recognizes Douyin, Xiaohongshu, Bilibili, and YouTube creator profile URLs
+// as well as single video/note share links (which automatically resolve to the creator's profile).
 func ParseProfileURL(rawURL string) (ParsedProfile, error) {
 	s := strings.TrimSpace(rawURL)
 	if s == "" {
@@ -76,15 +81,27 @@ func ParseProfileURL(rawURL string) (ParsedProfile, error) {
 			HintName:       "UP主 " + mid,
 		}, nil
 
-	case host == "b23.tv":
-		return ParsedProfile{
-			Platform:     PlatformBilibili,
-			Engine:       RadarEngineDirect,
-			ProfileURL:   s,
-			NeedsResolve: true,
-		}, nil
+	case host == "b23.tv" || host == "bilibili.com" || strings.HasSuffix(host, ".bilibili.com"):
+		if m := biliBVIDRe.FindStringSubmatch(path); len(m) == 2 {
+			return ParsedProfile{
+				Platform:     PlatformBilibili,
+				Engine:       RadarEngineDirect,
+				ProfileURL:   "https://www.bilibili.com/video/" + m[1],
+				HintName:     "B站 UP 主",
+				NeedsResolve: true,
+			}, nil
+		}
+		if host == "b23.tv" {
+			return ParsedProfile{
+				Platform:     PlatformBilibili,
+				Engine:       RadarEngineDirect,
+				ProfileURL:   s,
+				NeedsResolve: true,
+			}, nil
+		}
+		return ParsedProfile{}, fmt.Errorf("请粘贴 B 站 UP 主空间链接或视频链接")
 
-	case host == "youtube.com" || strings.HasSuffix(host, ".youtube.com"):
+	case host == "youtube.com" || strings.HasSuffix(host, ".youtube.com") || host == "youtu.be":
 		if m := ytChannelIDRe.FindStringSubmatch(path); len(m) == 2 {
 			cid := m[1]
 			return ParsedProfile{
@@ -115,9 +132,18 @@ func ParseProfileURL(rawURL string) (ParsedProfile, error) {
 				}, nil
 			}
 		}
-		return ParsedProfile{}, fmt.Errorf("请粘贴 YouTube 频道主页（如 https://www.youtube.com/@handle 或 /channel/UC...）")
+		// Single YouTube video / short link -> FetchYouTubeDirect automatically extracts channelId from HTML.
+		if host == "youtu.be" || strings.TrimSpace(u.Query().Get("v")) != "" || ytShortIDRe.MatchString(path) {
+			return ParsedProfile{
+				Platform:   PlatformYouTube,
+				Engine:     RadarEngineDirect,
+				ProfileURL: s,
+				HintName:   "YouTube 频道",
+			}, nil
+		}
+		return ParsedProfile{}, fmt.Errorf("请粘贴 YouTube 频道主页或视频链接（如 https://www.youtube.com/@handle）")
 
-	case host == "douyin.com" || strings.HasSuffix(host, ".douyin.com") || host == "iesdouyin.com":
+	case host == "douyin.com" || strings.HasSuffix(host, ".douyin.com") || host == "iesdouyin.com" || strings.HasSuffix(host, ".iesdouyin.com"):
 		if host == "v.douyin.com" {
 			return ParsedProfile{
 				Platform:     PlatformDouyin,
@@ -145,7 +171,32 @@ func ParseProfileURL(rawURL string) (ParsedProfile, error) {
 				HintName:       "抖音号 " + shortTail(secUID, 8),
 			}, nil
 		}
-		return ParsedProfile{}, fmt.Errorf("请粘贴抖音博主主页链接（如 https://www.douyin.com/user/MS4wLjAB... 或 v.douyin.com 分享短链）")
+		// Support single Douyin video/note share links (e.g. iesdouyin.com/share/video/<id> or douyin.com/video/<id>).
+		// Chrome extension worker will open the video page, locate the author's /user/<sec_uid> profile, and upgrade this account.
+		if m := dyVideoIDRe.FindStringSubmatch(path); len(m) == 2 {
+			vid := m[1]
+			kind := "video"
+			if strings.Contains(path, "/note/") {
+				kind = "note"
+			}
+			return ParsedProfile{
+				Platform:      PlatformDouyin,
+				Engine:        RadarEngineExtension,
+				ProfileURL:    "https://www.douyin.com/" + kind + "/" + vid,
+				HintName:      "抖音作者（解析中…" + shortTail(vid, 5) + "）",
+				PendingAuthor: true,
+			}, nil
+		}
+		if modalID := strings.TrimSpace(u.Query().Get("modal_id")); modalID != "" {
+			return ParsedProfile{
+				Platform:      PlatformDouyin,
+				Engine:        RadarEngineExtension,
+				ProfileURL:    "https://www.douyin.com/video/" + modalID,
+				HintName:      "抖音作者（解析中…" + shortTail(modalID, 5) + "）",
+				PendingAuthor: true,
+			}, nil
+		}
+		return ParsedProfile{}, fmt.Errorf("请粘贴抖音博主主页链接或作品分享链接（如 v.douyin.com/... 或 douyin.com/user/...）")
 
 	case host == "xiaohongshu.com" || strings.HasSuffix(host, ".xiaohongshu.com") || host == "xhslink.com":
 		if host == "xhslink.com" {
@@ -166,37 +217,116 @@ func ParseProfileURL(rawURL string) (ParsedProfile, error) {
 				HintName:       "小红书号 " + shortTail(uid, 8),
 			}, nil
 		}
-		return ParsedProfile{}, fmt.Errorf("请粘贴小红书博主主页链接（如 https://www.xiaohongshu.com/user/profile/... 或 xhslink.com 短链）")
+		if m := xhsNoteIDRe.FindStringSubmatch(path); len(m) == 2 {
+			nid := m[1]
+			return ParsedProfile{
+				Platform:      PlatformXiaohongshu,
+				Engine:        RadarEngineExtension,
+				ProfileURL:    s,
+				HintName:      "小红书作者（解析中…" + shortTail(nid, 5) + "）",
+				PendingAuthor: true,
+			}, nil
+		}
+		return ParsedProfile{}, fmt.Errorf("请粘贴小红书博主主页链接或笔记分享链接（如 xiaohongshu.com/user/profile/... 或 xhslink.com/...）")
 	}
 
-	return ParsedProfile{}, fmt.Errorf("暂不支持该链接平台（当前支持：抖音、小红书、B站、YouTube 主页）")
+	return ParsedProfile{}, fmt.Errorf("暂不支持该链接平台（当前支持：抖音、小红书、B站、YouTube 主页或作品分享链接）")
 }
 
 // ResolveShortProfileURL follows redirects for short share links (v.douyin.com / xhslink.com / b23.tv)
-// and re-parses the canonical profile URL.
+// and resolves Bilibili single-video links into the UP master's space profile.
 func ResolveShortProfileURL(ctx context.Context, hc *http.Client, p ParsedProfile) (ParsedProfile, error) {
 	if !p.NeedsResolve || hc == nil {
 		return p, nil
+	}
+
+	// Fast path: Bilibili video URL -> query keyless view API to get UP master's mid directly.
+	if p.Platform == PlatformBilibili {
+		if m := biliBVIDRe.FindStringSubmatch(p.ProfileURL); len(m) == 2 {
+			if resolved, ok := resolveBiliVideoAuthor(ctx, hc, m[1]); ok {
+				return resolved, nil
+			}
+		}
+	}
+
+	// Follow only the first redirect hop cleanly (avoid downloading heavy SSR pages or redirect loops).
+	noFollow := *hc
+	noFollow.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.ProfileURL, nil)
 	if err != nil {
 		return p, err
 	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
-	resp, err := hc.Do(req)
+	req.Header.Set("User-Agent", "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1")
+	resp, err := noFollow.Do(req)
 	if err != nil {
 		return p, fmt.Errorf("短链解析失败：%w", err)
 	}
 	defer resp.Body.Close()
-	finalURL := resp.Request.URL.String()
-	if finalURL == "" || finalURL == p.ProfileURL {
-		return p, fmt.Errorf("短链未跳转到有效博主主页")
+
+	target := strings.TrimSpace(resp.Header.Get("Location"))
+	if target == "" {
+		target = resp.Request.URL.String()
+	} else if baseU, bErr := url.Parse(p.ProfileURL); bErr == nil {
+		if locU, lErr := url.Parse(target); lErr == nil {
+			target = baseU.ResolveReference(locU).String()
+		}
 	}
-	parsed, err := ParseProfileURL(finalURL)
+	if target == "" || target == p.ProfileURL {
+		return p, fmt.Errorf("短链未跳转到有效页面")
+	}
+	parsed, err := ParseProfileURL(target)
 	if err != nil {
 		return p, err
 	}
+	// If a b23.tv short link redirected to a Bilibili BV video, resolve its UP master mid now.
+	if parsed.Platform == PlatformBilibili && parsed.NeedsResolve {
+		if m := biliBVIDRe.FindStringSubmatch(parsed.ProfileURL); len(m) == 2 {
+			if resolved, ok := resolveBiliVideoAuthor(ctx, hc, m[1]); ok {
+				return resolved, nil
+			}
+		}
+	}
 	return parsed, nil
+}
+
+func resolveBiliVideoAuthor(ctx context.Context, hc *http.Client, bvid string) (ParsedProfile, bool) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.bilibili.com/x/web-interface/view?bvid="+bvid, nil)
+	if err != nil {
+		return ParsedProfile{}, false
+	}
+	req.Header.Set("User-Agent", radarBrowserUA)
+	req.Header.Set("Referer", "https://www.bilibili.com/")
+	resp, err := hc.Do(req)
+	if err != nil {
+		return ParsedProfile{}, false
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return ParsedProfile{}, false
+	}
+	var body struct {
+		Code int `json:"code"`
+		Data struct {
+			Owner struct {
+				Mid  int64  `json:"mid"`
+				Name string `json:"name"`
+			} `json:"owner"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(raw, &body) != nil || body.Code != 0 || body.Data.Owner.Mid <= 0 {
+		return ParsedProfile{}, false
+	}
+	mid := strconv.FormatInt(body.Data.Owner.Mid, 10)
+	return ParsedProfile{
+		Platform:       PlatformBilibili,
+		Engine:         RadarEngineDirect,
+		ProfileURL:     "https://space.bilibili.com/" + mid,
+		PlatformUserID: mid,
+		HintName:       firstNonEmptyStr(body.Data.Owner.Name, "UP主 "+mid),
+	}, true
 }
 
 func shortTail(s string, n int) string {

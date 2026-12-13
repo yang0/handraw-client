@@ -75,6 +75,9 @@ func FetchYouTubeDirect(ctx context.Context, hc *http.Client, acc *RadarAccount)
 		}
 	}
 	res.Profile.PlatformUserID = channelID
+	if !strings.Contains(acc.ProfileURL, "/@") && !strings.Contains(acc.ProfileURL, "/channel/") {
+		res.Profile.ProfileURL = "https://www.youtube.com/channel/" + channelID
+	}
 
 	rssURL := "https://www.youtube.com/feeds/videos.xml?channel_id=" + channelID
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rssURL, nil)

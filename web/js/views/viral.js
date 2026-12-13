@@ -1018,7 +1018,7 @@ export async function renderViral(root, ctx) {
     const urlsIn = el("textarea", {
       class: "input",
       rows: 6,
-      placeholder: "粘贴 1 个或多个博主主页链接（每行一个，也支持直接粘贴抖音/小红书 App 分享文案）：\nhttps://www.douyin.com/user/MS4wLjABAAAA...\nhttps://www.xiaohongshu.com/user/profile/5f...\nhttps://space.bilibili.com/946974\nhttps://www.youtube.com/@OpenAI",
+      placeholder: "粘贴 1 个或多个博主主页链接，或任意作品/笔记分享链接（每行一个，支持直接贴 App 分享文案）：\nhttps://www.douyin.com/user/MS4wLjABAAAA... 或 https://v.douyin.com/...\nhttps://www.xiaohongshu.com/user/profile/5f... 或 https://xhslink.com/...\nhttps://space.bilibili.com/946974 或 B站视频链接\nhttps://www.youtube.com/@OpenAI 或 YouTube 视频链接",
     });
     const groupIn = el("input", { class: "input", placeholder: "可选：赛道分组（如 AI 工具、手绘视觉、独立开发）" });
     const statusLine = el("div", { class: "muted", style: { fontSize: "12.5px", lineHeight: "1.6" } });

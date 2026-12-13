@@ -4,10 +4,15 @@
 
 const RADAR_ALARM_NAME = "handraw-radar-poll";
 const WORKER_VERSION = "1.1.0";
-const MIN_COOLDOWN_MS = 22000;
+const DOUYIN_COOLDOWN_MS = 28000;
+const XHS_MIN_COOLDOWN_MS = 65000;
+const XHS_MAX_COOLDOWN_MS = 135000;
+const XHS_MAX_PER_HOUR = 6;
 
 let radarBusy = false;
-let lastTaskFinishedAt = 0;
+let lastDouyinAt = 0;
+let nextXhsAllowedAt = 0;
+let xhsRunTimestamps = [];
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -270,17 +275,77 @@ function extractXiaohongshuProfileInPage(maxItems) {
   };
 }
 
+// Resolve a single Douyin video/note page or Xiaohongshu note page into the author's profile URL.
+function extractAuthorProfileUrlInPage(platform) {
+  if (platform === "douyin") {
+    const a = document.querySelector('a[href*="/user/MS4wLjAB"]')
+      || Array.from(document.querySelectorAll('a[href*="/user/"]')).find((el) => /\/user\/[A-Za-z0-9_-]{12,}/.test(el.href || ""));
+    if (a?.href) {
+      const m = a.href.match(/\/user\/([A-Za-z0-9_-]{10,128})/);
+      if (m) return { profileUrl: `https://www.douyin.com/user/${m[1]}`, platformUserId: m[1] };
+    }
+    const html = document.documentElement?.innerHTML || "";
+    const m = html.match(/\/user\/(MS4wLjAB[A-Za-z0-9_-]{10,120})/);
+    if (m) return { profileUrl: `https://www.douyin.com/user/${m[1]}`, platformUserId: m[1] };
+    return null;
+  }
+  if (platform === "xiaohongshu") {
+    const a = document.querySelector('a[href*="/user/profile/"]');
+    if (a?.href) {
+      const m = a.href.match(/\/user\/profile\/([A-Za-z0-9]{16,40})/);
+      if (m) return { profileUrl: `https://www.xiaohongshu.com/user/profile/${m[1]}`, platformUserId: m[1] };
+    }
+    try {
+      const st = window.__INITIAL_STATE__;
+      const noteMap = st?.note?.noteDetailMap?._rawValue || st?.note?.noteDetailMap || {};
+      for (const v of Object.values(noteMap)) {
+        const uid = v?.note?.user?.userId;
+        if (uid) return { profileUrl: `https://www.xiaohongshu.com/user/profile/${uid}`, platformUserId: String(uid) };
+      }
+    } catch {}
+    return null;
+  }
+  return null;
+}
+
 async function runSingleRadarTask(cfg, task) {
   let tabId = null;
   try {
-    const tab = await chrome.tabs.create({ url: task.profileUrl, active: false });
+    let targetUrl = task.profileUrl;
+    const isSinglePostUrl =
+      (task.platform === "douyin" && /\/(?:video|note)\/\d+/.test(targetUrl)) ||
+      (task.platform === "xiaohongshu" && /\/(?:explore|discovery\/item)\//.test(targetUrl));
+
+    const tab = await chrome.tabs.create({ url: targetUrl, active: false });
     tabId = tab.id;
     const loaded = await waitForTabComplete(tabId, 20000);
     if (!loaded) {
       return { status: "error", error: "后台巡检标签页提前关闭" };
     }
-    // Polite human-like settle + slight scroll so lazy-loaded cards render.
-    await sleep(3200 + Math.floor(Math.random() * 1400));
+    await sleep(3000 + Math.floor(Math.random() * 1400));
+
+    let resolvedProfile = null;
+    if (isSinglePostUrl) {
+      const r1 = await chrome.scripting.executeScript({
+        target: { tabId },
+        world: "MAIN",
+        func: extractAuthorProfileUrlInPage,
+        args: [task.platform],
+      });
+      resolvedProfile = r1?.[0]?.result || null;
+      if (!resolvedProfile?.profileUrl) {
+        return {
+          status: "needs_login",
+          error: "未能从该作品页识别出博主主页（请先在 Chrome 登录该平台，或直接粘贴博主主页链接）",
+        };
+      }
+      // Navigate the same background tab to the author's real profile page.
+      await chrome.tabs.update(tabId, { url: resolvedProfile.profileUrl });
+      await waitForTabComplete(tabId, 20000);
+      await sleep(3200 + Math.floor(Math.random() * 1400));
+    }
+
+    // Polite human-like slight scroll so lazy-loaded cards render.
     await chrome.scripting.executeScript({
       target: { tabId },
       func: () => { try { window.scrollBy(0, 680); } catch {} },
@@ -299,6 +364,13 @@ async function runSingleRadarTask(cfg, task) {
     if (!out || typeof out !== "object") {
       return { status: "error", error: "页面数据提取返回空结果" };
     }
+    if (resolvedProfile) {
+      out.profile = {
+        ...(out.profile || {}),
+        profileUrl: resolvedProfile.profileUrl,
+        platformUserId: resolvedProfile.platformUserId || out.profile?.platformUserId || "",
+      };
+    }
     return out;
   } catch (err) {
     return { status: "error", error: err?.message || String(err) };
@@ -311,7 +383,9 @@ async function runSingleRadarTask(cfg, task) {
 
 export async function pollRadarOnce(loadConfig, { force = false } = {}) {
   if (radarBusy) return { ok: true, busy: true };
-  if (!force && Date.now() - lastTaskFinishedAt < MIN_COOLDOWN_MS) {
+  const now = Date.now();
+  xhsRunTimestamps = xhsRunTimestamps.filter((ts) => now - ts < 3600 * 1000);
+  if (!force && now - lastDouyinAt < DOUYIN_COOLDOWN_MS && now < nextXhsAllowedAt) {
     return { ok: true, cooldown: true };
   }
   const cfg = await loadConfig();
@@ -331,7 +405,20 @@ export async function pollRadarOnce(loadConfig, { force = false } = {}) {
 
   radarBusy = true;
   try {
-    const nextResp = await fetch(`${parsedBase.origin}/api/viral/radar/worker/next?v=${encodeURIComponent(WORKER_VERSION)}`, {
+    // Check local cooldown before pulling a task so we don't lease and drop it.
+    const nowCheck = Date.now();
+    const xhsCooling = !force && (nowCheck < nextXhsAllowedAt || xhsRunTimestamps.length >= XHS_MAX_PER_HOUR);
+    const dyCooling = !force && (nowCheck - lastDouyinAt < DOUYIN_COOLDOWN_MS);
+    const skipList = [];
+    if (xhsCooling) skipList.push("xiaohongshu");
+    if (dyCooling) skipList.push("douyin");
+    if (skipList.length >= 2) {
+      return { ok: true, cooldown: true };
+    }
+    const qs = new URLSearchParams({ v: WORKER_VERSION });
+    if (skipList.length) qs.set("skip", skipList.join(","));
+
+    const nextResp = await fetch(`${parsedBase.origin}/api/viral/radar/worker/next?${qs.toString()}`, {
       method: "GET",
       credentials: "omit",
       signal: AbortSignal.timeout(8000),
@@ -369,7 +456,13 @@ export async function pollRadarOnce(loadConfig, { force = false } = {}) {
       }),
     }).catch(() => {});
 
-    lastTaskFinishedAt = Date.now();
+    const finNow = Date.now();
+    if (task.platform === "xiaohongshu") {
+      xhsRunTimestamps.push(finNow);
+      nextXhsAllowedAt = finNow + XHS_MIN_COOLDOWN_MS + Math.floor(Math.random() * (XHS_MAX_COOLDOWN_MS - XHS_MIN_COOLDOWN_MS));
+    } else {
+      lastDouyinAt = finNow;
+    }
     return { ok: true, ran: task.accountId, status: extracted.status || "ok", count: (extracted.posts || []).length };
   } finally {
     radarBusy = false;

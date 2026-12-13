@@ -157,6 +157,7 @@ type RadarWorkerProfile struct {
 	Bio            string `json:"bio,omitempty"`
 	Followers      int64  `json:"followers,omitempty"`
 	PlatformUserID string `json:"platformUserId,omitempty"`
+	ProfileURL     string `json:"profileUrl,omitempty"`
 }
 
 // RadarWorkerPost is one item reported back by the Chrome extension worker.

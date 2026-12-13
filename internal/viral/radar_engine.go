@@ -63,6 +63,7 @@ type RadarService struct {
 	leases            map[string]time.Time // accountID -> lease expiry for Chrome extension worker
 	priorityQueue     []string             // accountIDs explicitly requested for immediate extension sync
 	directBusy        map[string]bool      // accountID currently syncing directly in Go
+	platformPaused    map[string]time.Time // platform -> circuit-breaker pause expiry (e.g. XHS/Douyin captcha)
 	workerLastSeen    time.Time
 	workerVersion     string
 	lastPruneAt       time.Time
@@ -81,8 +82,9 @@ func NewRadarService(
 		directHTTP:    directHTTP,
 		coverCacheDir: coverCacheDir,
 		onChange:      onChange,
-		leases:        map[string]time.Time{},
-		directBusy:    map[string]bool{},
+		leases:         map[string]time.Time{},
+		directBusy:     map[string]bool{},
+		platformPaused: map[string]time.Time{},
 	}
 }
 
@@ -511,6 +513,9 @@ func (s *RadarService) TriggerSync(ctx context.Context, accountID, platform stri
 			acc.Status = RadarStatusQueued
 			acc.LastError = ""
 			_ = s.saveAccount(&acc)
+			s.mu.Lock()
+			delete(s.platformPaused, acc.Platform)
+			s.mu.Unlock()
 			s.QueueExtensionSync(acc.ID)
 		}
 	}
@@ -572,7 +577,15 @@ func (s *RadarService) SyncAccountDirect(ctx context.Context, accountID string) 
 
 // NextWorkerTask leases at most ONE due extension-engine account (Douyin / Xiaohongshu)
 // to the connected Chrome extension silent worker. Also records worker heartbeat.
-func (s *RadarService) NextWorkerTask(workerVersion string) *RadarWorkerTask {
+func (s *RadarService) NextWorkerTask(workerVersion string, skipPlatforms ...string) *RadarWorkerTask {
+	skip := map[string]bool{}
+	for _, sp := range skipPlatforms {
+		for _, tok := range strings.Split(sp, ",") {
+			if t := strings.TrimSpace(tok); t != "" {
+				skip[NormalizePlatform(t)] = true
+			}
+		}
+	}
 	now := time.Now().UTC()
 	cfg := s.GetSettings()
 
@@ -604,17 +617,29 @@ func (s *RadarService) NextWorkerTask(workerVersion string) *RadarWorkerTask {
 	var chosen *RadarAccount
 	// 1. Honor explicit priority queue first ("立即巡检" / newly added account).
 	for _, pid := range prioCopy {
-		if a, ok := byID[pid]; ok && a.Engine == RadarEngineExtension {
+		if a, ok := byID[pid]; ok && a.Engine == RadarEngineExtension && !skip[a.Platform] {
 			copyA := a
 			chosen = &copyA
 			break
 		}
 	}
-	// 2. Otherwise pick oldest due enabled extension account when auto polling is on.
+	// 2. Otherwise pick oldest due enabled extension account when auto polling is on
+	//    (respecting platform-level captcha circuit breaker & worker cooldown skips).
 	if chosen == nil && cfg.AutoEnabled && cfg.IntervalMinutes > 0 {
+		s.mu.Lock()
+		pausedCopy := map[string]time.Time{}
+		for p, exp := range s.platformPaused {
+			if now.Before(exp) {
+				pausedCopy[p] = exp
+			} else {
+				delete(s.platformPaused, p)
+			}
+		}
+		s.mu.Unlock()
+
 		var due []RadarAccount
 		for _, a := range accounts {
-			if a.Engine == RadarEngineExtension && isAccountDue(&a, cfg, now) {
+			if a.Engine == RadarEngineExtension && !skip[a.Platform] && pausedCopy[a.Platform].IsZero() && isAccountDue(&a, cfg, now) {
 				due = append(due, a)
 			}
 		}
@@ -692,8 +717,11 @@ func (s *RadarService) IngestWorkerReport(rep RadarWorkerReport) (int, error) {
 		if rep.Profile.Followers > 0 {
 			acc.Followers = rep.Profile.Followers
 		}
-		if strings.TrimSpace(rep.Profile.PlatformUserID) != "" && acc.PlatformUserID == "" {
+		if strings.TrimSpace(rep.Profile.PlatformUserID) != "" {
 			acc.PlatformUserID = strings.TrimSpace(rep.Profile.PlatformUserID)
+		}
+		if strings.TrimSpace(rep.Profile.ProfileURL) != "" {
+			acc.ProfileURL = strings.TrimSpace(rep.Profile.ProfileURL)
 		}
 	}
 
@@ -707,9 +735,21 @@ func (s *RadarService) IngestWorkerReport(rep RadarWorkerReport) (int, error) {
 	if status == RadarStatusNeedsLogin || status == RadarStatusError {
 		acc.Status = status
 		acc.LastError = trimRuneLen(strings.TrimSpace(rep.Error), 240)
+		if status == RadarStatusNeedsLogin && acc.Engine == RadarEngineExtension {
+			// Platform-level circuit breaker: pause all automatic polling for this platform
+			// for 4 hours so we never hammer captcha / risk-control walls.
+			s.mu.Lock()
+			s.platformPaused[acc.Platform] = now.Add(4 * time.Hour)
+			s.mu.Unlock()
+		}
 		_ = s.saveAccount(acc)
 		s.emit("viral_radar", map[string]any{"action": "sync_error", "accountId": acc.ID, "status": status})
 		return 0, nil
+	}
+	if acc.Engine == RadarEngineExtension {
+		s.mu.Lock()
+		delete(s.platformPaused, acc.Platform)
+		s.mu.Unlock()
 	}
 
 	// Upsert discovered posts while preserving existing IsRead & SavedViralID state.
