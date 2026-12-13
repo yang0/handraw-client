@@ -6178,9 +6178,140 @@ dialog.modal-asset-detail {
 .works-dir-explain strong {
   color: var(--ink);
 }
+/* Storage card, status pills, clickable data-dir pill & migration arrow (#506) */
+.settings-datadir-pill {
+  appearance: none;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink-muted);
+  font-size: 12px;
+  line-height: 1.4;
+  padding: 5px 11px;
+  border-radius: 999px;
+  cursor: pointer;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: border-color 0.16s ease, color 0.16s ease, background 0.16s ease;
+}
+.settings-datadir-pill:hover {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  color: var(--ink);
+  background: var(--surface);
+}
+.settings-storage-card {
+  align-items: flex-start;
+  transition: box-shadow 0.25s ease, border-color 0.25s ease;
+}
+.settings-storage-card.is-highlighted {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+.storage-card-meta {
+  gap: 5px;
+  overflow-wrap: anywhere;
+}
+.storage-card-actions {
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+  padding-top: 2px;
+}
+.storage-title-row {
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.storage-status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.storage-status-pill.is-ok {
+  color: #1f6b43;
+  background: color-mix(in srgb, #16a34a 11%, var(--surface));
+  border: 1px solid color-mix(in srgb, #16a34a 26%, var(--line));
+}
+.storage-status-pill.is-pending {
+  color: #9a4a0c;
+  background: color-mix(in srgb, #d97706 12%, var(--surface));
+  border: 1px solid color-mix(in srgb, #d97706 32%, var(--line));
+}
+.storage-status-pill.is-error {
+  color: #991b1b;
+  background: color-mix(in srgb, #dc2626 11%, var(--surface));
+  border: 1px solid color-mix(in srgb, #dc2626 30%, var(--line));
+}
+.storage-path-readout {
+  display: inline-block;
+  align-self: flex-start;
+  max-width: 100%;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ink);
+  word-break: break-all;
+  padding: 4px 9px;
+  border-radius: 6px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+.storage-pending-banner {
+  margin-top: 2px;
+  padding: 8px 11px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: #8a3d10;
+  background: color-mix(in srgb, #d97706 10%, var(--surface));
+  border: 1px solid color-mix(in srgb, #d97706 32%, var(--line));
+}
+.storage-pending-banner code {
+  margin: 0 3px;
+  font-size: 12px;
+}
+.storage-diag-details {
+  margin-top: 2px;
+  font-size: 12px;
+}
+.storage-diag-details > summary {
+  cursor: pointer;
+  color: var(--ink-muted);
+  user-select: none;
+}
+.storage-diag-details > summary:hover {
+  color: var(--ink);
+}
+.storage-diag-list {
+  gap: 4px;
+  margin-top: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+.storage-diag-item {
+  font-size: 11.5px;
+  line-height: 1.5;
+  word-break: break-all;
+}
+.storage-transfer-arrow {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--accent);
+  padding-left: 4px;
+  letter-spacing: 0.01em;
+}
 @media (prefers-reduced-motion: reduce) {
   .pose-angle-chip,
-  .pose-film-item {
+  .pose-film-item,
+  .settings-datadir-pill,
+  .settings-storage-card {
     transition: none;
   }
 }

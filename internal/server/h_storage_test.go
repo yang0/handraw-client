@@ -34,4 +34,8 @@ func TestStorageInspectNestedDenial(t *testing.T) {
 	if rr.Code == 200 {
 		t.Fatal("HANDRAW_HOME must remain fixed")
 	}
+	rr = doReq(t, h, s.Token, "POST", "/api/settings/storage/queue", map[string]any{"parent": t.TempDir()})
+	if rr.Code == 200 {
+		t.Fatal("HANDRAW_HOME must remain fixed for queue as well")
+	}
 }

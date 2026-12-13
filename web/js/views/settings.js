@@ -93,36 +93,179 @@ export async function renderSettings(root, ctx, params = {}) {
   clear(root);
 
   const settings = settRes.settings || {};
-  const storageInfo = el("div", { class: "settings-row-meta", style: { overflowWrap: "anywhere" } });
-  const storageActions = el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } });
-  const storageRow = el("div", { class: "settings-row", style: { flexWrap: "wrap" } }, storageInfo, storageActions);
+  const dataDirPath = settRes.dataDir || "";
+  const storageInfo = el("div", { class: "settings-row-meta storage-card-meta" });
+  const storageActions = el("div", { class: "row storage-card-actions" });
+  const storageRow = el("div", {
+    id: "settings-storage-card",
+    class: "settings-row settings-storage-card",
+  }, storageInfo, storageActions);
   let checkingStorage = false;
-  async function refreshStorage(action = "inspect") {
+
+  async function promptMigrateDataDir() {
+    let picked;
+    try {
+      picked = await api("POST", "/api/host/pick-directory", {});
+    } catch (err) {
+      toast(err?.message || "无法打开目录选择器");
+      return;
+    }
+    const parent = String(picked?.path || "").trim();
+    if (!parent) return;
+
+    const statusLine = el("p", { class: "muted hidden", style: { margin: 0, fontSize: "12.5px" } });
+    const body = el("div", { class: "col works-dir-migrate-modal", style: { gap: "12px" } },
+      el("p", { style: { margin: 0, lineHeight: "1.65" } },
+        "应用数据目录存放数据库、账号配置与自建画风。系统将在你选择的新位置下创建独立文件夹，并在下次启动时完成数据迁移。"
+      ),
+      el("div", { class: "works-dir-summary-box col", style: { gap: "10px" } },
+        el("div", { class: "col", style: { gap: "4px" } },
+          el("span", { class: "muted", style: { fontSize: "12px", fontWeight: "600" } }, "当前应用数据目录"),
+          el("code", { class: "mono works-dir-path-code" }, dataDirPath || "（默认位置）")
+        ),
+        el("div", { class: "storage-transfer-arrow", "aria-hidden": "true" }, "↓ 复制并切换至新位置"),
+        el("div", { class: "col", style: { gap: "4px" } },
+          el("span", { class: "muted", style: { fontSize: "12px", fontWeight: "600" } }, "目标上级目录"),
+          el("code", { class: "mono works-dir-path-code" }, parent)
+        )
+      ),
+      el("ul", { class: "works-dir-explain muted" },
+        el("li", null, el("strong", null, "迁移内容："), "本地数据库、账号与偏好设置、自建画风与图库，以及当前数据目录内的作品文件。"),
+        el("li", null, el("strong", null, "安全承诺："), "采用「先复制、再切换」机制，原目录文件完整保留不删除；若已单独设置本地作品目录，该目录不受影响。"),
+        el("li", null, el("strong", null, "生效方式："), "确认后请从系统托盘完全退出并重新启动客户端，启动时将自动完成迁移并生效。")
+      ),
+      statusLine
+    );
+
+    let busy = false;
+    const cancelBtn = el("button", {
+      type: "button",
+      class: "btn",
+      onClick: () => { if (!busy) closeModal(); },
+    }, "取消");
+    const confirmBtn = el("button", {
+      type: "button",
+      class: "btn btn-primary",
+      onClick: async () => {
+        if (busy) return;
+        busy = true;
+        cancelBtn.disabled = true;
+        confirmBtn.disabled = true;
+        confirmBtn.textContent = "正在安排迁移…";
+        try {
+          await refreshStorage("queue", { parent });
+          closeModal();
+          toast("已安排应用数据目录迁移，请从系统托盘完全退出并重启客户端生效");
+        } catch (err) {
+          busy = false;
+          cancelBtn.disabled = false;
+          confirmBtn.disabled = false;
+          confirmBtn.textContent = "确认迁移（重启生效）";
+          statusLine.textContent = err?.message || "安排迁移失败";
+          statusLine.classList.remove("hidden");
+        }
+      },
+    }, "确认迁移（重启生效）");
+
+    showModal("迁移应用数据目录", body, [cancelBtn, confirmBtn], {
+      className: "modal-works-dir-migrate",
+    });
+  }
+
+  async function refreshStorage(action = "inspect", payload = {}) {
     if (checkingStorage) return;
     checkingStorage = true;
     try {
-      const { report, enabled, pending } = await api("POST", "/api/settings/storage/" + action, {});
+      const { report, enabled, pending } = await api("POST", "/api/settings/storage/" + action, payload);
       clear(storageInfo);
       clear(storageActions);
+
+      const badgeText = pending
+        ? "● 待重启迁移"
+        : (report.Failed ? "⚠ 存在不可写项" : "✓ 状态正常");
+      const badgeClass = pending
+        ? "storage-status-pill is-pending"
+        : (report.Failed ? "storage-status-pill is-error" : "storage-status-pill is-ok");
+
       storageInfo.append(
-        el("strong", { class: "settings-row-label" }, report.Failed ? "存储管理 · 有位置无法写入" : "存储管理 · 自检正常"),
-        el("span", { class: "muted" }, settRes.dataDir || "")
+        el("div", { class: "row storage-title-row" },
+          el("strong", { class: "settings-row-label" }, "应用数据目录"),
+          el("span", { class: badgeClass }, badgeText)
+        ),
+        el("span", { class: "muted", style: { fontSize: "12.5px" } },
+          "存放数据库、账号配置、自建画风与图库（即右上角显示目录）；若位于移动硬盘，建议迁移至本机固定硬盘"
+        ),
+        el("code", { class: "mono storage-path-readout" }, dataDirPath || "—")
       );
-      const details = el("details", {}, el("summary", { style: { cursor: "pointer" } }, "查看检查结果"));
-      details.open = report.Failed;
-      for (const item of report.Checks) {
-        details.append(el("div", { class: "muted" }, item.Label + " · " + item.Status + "  " + item.Path));
+
+      if (enabled && pending) {
+        storageInfo.append(
+          el("div", { class: "storage-pending-banner" },
+            el("strong", null, "已安排迁移至："),
+            el("code", { class: "mono" }, pending),
+            el("span", null, "（将在其下新建文件夹）。请从系统托盘完全退出并重新启动客户端以完成复制与切换。")
+          )
+        );
       }
+
+      const details = el("details", { class: "storage-diag-details" },
+        el("summary", null, report.Failed ? "查看存储自检异常详情" : "查看存储自检详情")
+      );
+      details.open = Boolean(report.Failed);
+      const checkList = el("div", { class: "col storage-diag-list" });
+      for (const item of report.Checks || []) {
+        checkList.append(
+          el("div", { class: "muted storage-diag-item" }, `${item.Label} · ${item.Status}  ${item.Path}`)
+        );
+      }
+      checkList.append(
+        el("div", { class: "row", style: { gap: "6px", marginTop: "4px", flexWrap: "wrap" } },
+          el("button", { type: "button", class: "btn btn-sm", onClick: () => refreshStorage("inspect") }, "重新检查"),
+          el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            onClick: async () => toast(await copyText(report.Text) ? "诊断已复制，不含完整路径和账号信息" : "复制失败"),
+          }, "复制脱敏诊断")
+        )
+      );
+      details.append(checkList);
       storageInfo.append(details);
-      if (enabled) storageInfo.append(el("span", { class: "muted" }, pending
-        ? "待迁移至 " + pending + " 下的新文件夹。请从托盘完全退出，再启动并确认。"
-        : "选择私人文件夹，下次启动时确认复制数据库、设置、图库和目录内作品。保留原数据，外部作品目录不变。"));
-      const button = (name, onClick) => storageActions.append(el("button", { type: "button", class: "btn btn-sm", onClick }, name));
-      button("重新检查", () => refreshStorage());
-      button("复制脱敏诊断", async () => toast(await copyText(report.Text) ? "诊断已复制，不含完整路径和账号信息" : "复制失败"));
-      if (enabled) button(pending ? "取消迁移" : "迁移数据目录", () => refreshStorage(pending ? "cancel" : "choose"));
+
+      if (enabled) {
+        storageActions.append(
+          pending
+            ? el("button", {
+                type: "button",
+                class: "btn btn-sm",
+                onClick: async () => {
+                  await refreshStorage("cancel");
+                  toast("已取消待执行的迁移计划");
+                },
+              }, "取消迁移")
+            : el("button", {
+                type: "button",
+                class: "btn btn-sm",
+                onClick: () => promptMigrateDataDir(),
+              }, "📦 迁移数据目录")
+        );
+      }
+      if (dataDirPath) {
+        storageActions.append(
+          el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            onClick: () => api("POST", "/api/open", { path: dataDirPath }).catch((err) => toast(err.message)),
+          }, "打开目录")
+        );
+      }
     } catch (err) {
-      if (!storageInfo.childNodes.length) storageInfo.append(el("span", {}, "无法获取存储状态"), el("button", { type: "button", class: "btn btn-sm", onClick: () => refreshStorage() }, "重试"));
+      if (!storageInfo.childNodes.length) {
+        storageInfo.append(
+          el("span", {}, "无法获取存储状态"),
+          el("button", { type: "button", class: "btn btn-sm", onClick: () => refreshStorage() }, "重试")
+        );
+      }
+      if (action === "queue") throw err;
       toast(err.message);
     } finally {
       checkingStorage = false;
@@ -143,7 +286,22 @@ export async function renderSettings(root, ctx, params = {}) {
       el("h1", { class: "page-title" }, "设置与管理"),
       el("span", { class: "muted" }, "按功能分类管理账号资产、第三方接口、本地偏好与客户端更新")
     ),
-    el("span", { class: "muted mono" }, `数据目录：${settRes.dataDir || ""}`)
+    dataDirPath
+      ? el("button", {
+          type: "button",
+          class: "settings-datadir-pill mono",
+          title: "应用数据目录（存放数据库、配置与图库）；点击定位并迁移",
+          onClick: () => {
+            activateTab("settings-preferences", { resetScroll: false });
+            requestAnimationFrame(() => {
+              storageRow.scrollIntoView({ behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "center" });
+              storageRow.classList.remove("is-highlighted");
+              void storageRow.offsetWidth;
+              storageRow.classList.add("is-highlighted");
+            });
+          },
+        }, `应用数据目录：${dataDirPath}`)
+      : null
   ));
 
   const loginStatusArea = el("div", { class: "col hidden" });
@@ -964,6 +1122,57 @@ export async function renderSettings(root, ctx, params = {}) {
     value: savedWorksDir,
   });
 
+  const worksDirStatePill = el("span", { class: "storage-status-pill is-ok" }, "✓ 已生效");
+  const applyWorksDirBtn = el("button", {
+    type: "button",
+    class: "btn btn-primary btn-sm hidden",
+    dataset: { role: "apply-works-dir" },
+    onClick: async () => {
+      const nextDir = worksIn.value.trim();
+      if (!nextDir) {
+        toast("请输入有效的本地作品保存目录");
+        return;
+      }
+      applyWorksDirBtn.disabled = true;
+      const orig = applyWorksDirBtn.textContent;
+      applyWorksDirBtn.textContent = "检查中…";
+      try {
+        await promptSwitchWorksDir(nextDir);
+      } catch (err) {
+        toast(err?.message || "切换目录失败");
+      } finally {
+        applyWorksDirBtn.disabled = false;
+        applyWorksDirBtn.textContent = orig;
+        syncWorksDirState();
+      }
+    },
+  }, "应用更改");
+
+  function syncWorksDirState() {
+    const val = worksIn.value.trim();
+    if (!val) {
+      worksDirStatePill.textContent = "未填写";
+      worksDirStatePill.className = "storage-status-pill is-pending";
+      applyWorksDirBtn.classList.add("hidden");
+    } else if (val !== savedWorksDir) {
+      worksDirStatePill.textContent = "● 待应用";
+      worksDirStatePill.className = "storage-status-pill is-pending";
+      applyWorksDirBtn.classList.remove("hidden");
+    } else {
+      worksDirStatePill.textContent = "✓ 已生效";
+      worksDirStatePill.className = "storage-status-pill is-ok";
+      applyWorksDirBtn.classList.add("hidden");
+    }
+  }
+  worksIn.addEventListener("input", syncWorksDirState);
+  worksIn.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && worksIn.value.trim() && worksIn.value.trim() !== savedWorksDir) {
+      e.preventDefault();
+      applyWorksDirBtn.click();
+    }
+  });
+  syncWorksDirState();
+
   function formatDirBytes(bytes) {
     const n = Number(bytes || 0);
     if (n < 1024) return `${n} B`;
@@ -976,6 +1185,7 @@ export async function renderSettings(root, ctx, params = {}) {
     const nextDir = res?.settings?.worksDir || fallbackDir;
     savedWorksDir = nextDir;
     worksIn.value = nextDir;
+    syncWorksDirState();
     if (res?.migrated) {
       const skippedPart = res.skippedFiles > 0 ? `（跳过 ${res.skippedFiles} 个同名已存在文件）` : "";
       toast(`已迁移 ${res.movedFiles || 0} 个文件（${formatDirBytes(res.movedBytes)}）并切换作品目录${skippedPart}`);
@@ -996,6 +1206,7 @@ export async function renderSettings(root, ctx, params = {}) {
     if (info.sameDir) {
       savedWorksDir = info.currentDir;
       worksIn.value = info.currentDir;
+      syncWorksDirState();
       return { switched: false, canceled: false };
     }
     // Empty old directory: switch immediately without unnecessary prompt.
@@ -1003,8 +1214,9 @@ export async function renderSettings(root, ctx, params = {}) {
       const res = await api("POST", "/api/settings/works-dir/switch", { targetDir: info.targetDir, migrate: false });
       savedWorksDir = res?.settings?.worksDir || info.targetDir;
       worksIn.value = savedWorksDir;
+      syncWorksDirState();
       prefStatus.textContent = "目录已切换";
-      toast("本地作品保存目录已切换");
+      toast("本地作品保存目录已切换并生效");
       return { switched: true, canceled: false };
     }
 
@@ -1019,25 +1231,26 @@ export async function renderSettings(root, ctx, params = {}) {
       };
 
       const contentSummary = info.fileCount > 0
-        ? `共 ${info.fileCount} 个文件，约 ${formatDirBytes(info.totalBytes)}`
+        ? `共 ${info.fileCount} 个文件 · 约 ${formatDirBytes(info.totalBytes)}`
         : `共 ${info.dirCount} 个子文件夹`;
 
       const statusLine = el("p", { class: "muted hidden", style: { margin: 0, fontSize: "12.5px" } });
 
       const body = el("div", { class: "col works-dir-migrate-modal", style: { gap: "12px" } },
-        el("p", { style: { margin: 0, lineHeight: "1.6" } },
-          "检测到原作品存储目录中已有内容。是否将原目录中的作品文件一起迁移到新目录？"
+        el("p", { style: { margin: 0, lineHeight: "1.65" } },
+          "检测到原作品目录中已有作品文件，请选择切换方式："
         ),
-        el("div", { class: "works-dir-summary-box col", style: { gap: "8px" } },
-          el("div", { class: "col", style: { gap: "3px" } },
+        el("div", { class: "works-dir-summary-box col", style: { gap: "10px" } },
+          el("div", { class: "col", style: { gap: "4px" } },
             el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
-              el("span", { class: "muted", style: { fontSize: "12px", fontWeight: "600" } }, "原存储目录"),
+              el("span", { class: "muted", style: { fontSize: "12px", fontWeight: "600" } }, "原作品目录"),
               el("span", { class: "badge badge-accent" }, contentSummary)
             ),
             el("code", { class: "mono works-dir-path-code" }, info.currentDir)
           ),
-          el("div", { class: "col", style: { gap: "3px" } },
-            el("span", { class: "muted", style: { fontSize: "12px", fontWeight: "600" } }, "目标存储目录"),
+          el("div", { class: "storage-transfer-arrow", "aria-hidden": "true" }, "↓ 切换至新目录"),
+          el("div", { class: "col", style: { gap: "4px" } },
+            el("span", { class: "muted", style: { fontSize: "12px", fontWeight: "600" } }, "目标作品目录"),
             el("code", { class: "mono works-dir-path-code" }, info.targetDir)
           )
         ),
@@ -1051,8 +1264,8 @@ export async function renderSettings(root, ctx, params = {}) {
           ? el("div", { class: "works-dir-hint muted" }, `提示：目标目录中已有 ${info.targetFileCount} 个文件，迁移时遇到同名文件将自动跳过，不会覆盖目标目录已有文件。`)
           : null,
         el("ul", { class: "works-dir-explain muted" },
-          el("li", null, el("strong", null, "迁移并切换："), "将原目录内容移动到新目录，并自动更新历史作品的路径索引。"),
-          el("li", null, el("strong", null, "仅切换（保留原文件）："), "原目录文件保留不动且历史作品仍可正常查看，后续新作品保存到新目录。")
+          el("li", null, el("strong", null, "迁移文件并切换（推荐）："), "将原目录作品移动到新目录，并自动更新历史作品的路径索引。"),
+          el("li", null, el("strong", null, "仅切换目录（保留原文件）："), "原目录文件保持不动，历史作品仍可正常浏览；之后新生成的作品会保存到新目录。")
         ),
         statusLine
       );
@@ -1064,6 +1277,7 @@ export async function renderSettings(root, ctx, params = {}) {
         onClick: () => {
           if (busy) return;
           worksIn.value = savedWorksDir;
+          syncWorksDirState();
           closeModal();
           finish({ switched: false, canceled: true });
         },
@@ -1093,13 +1307,13 @@ export async function renderSettings(root, ctx, params = {}) {
             cancelBtn.disabled = false;
             switchOnlyBtn.disabled = false;
             migrateBtn.disabled = Boolean(info.nested || info.activeJobs > 0);
-            switchOnlyBtn.textContent = "仅切换（保留原文件）";
+            switchOnlyBtn.textContent = "仅切换目录";
             statusLine.textContent = err?.message || "切换目录失败";
             statusLine.classList.remove("hidden");
             toast(err?.message || "切换目录失败");
           }
         },
-      }, "仅切换（保留原文件）");
+      }, "仅切换目录");
 
       const migrateDisabled = Boolean(info.nested || info.activeJobs > 0);
       const migrateBtn = el("button", {
@@ -1129,18 +1343,19 @@ export async function renderSettings(root, ctx, params = {}) {
             cancelBtn.disabled = false;
             switchOnlyBtn.disabled = false;
             migrateBtn.disabled = false;
-            migrateBtn.textContent = "迁移原目录内容并切换";
+            migrateBtn.textContent = "迁移文件并切换（推荐）";
             statusLine.textContent = err?.message || "迁移失败";
             toast(err?.message || "迁移失败");
           }
         },
-      }, "迁移原目录内容并切换");
+      }, "迁移文件并切换（推荐）");
 
       showModal("切换本地作品保存目录", body, [cancelBtn, switchOnlyBtn, migrateBtn], {
         className: "modal-works-dir-migrate",
         onClose: () => {
           if (!settled) {
             worksIn.value = savedWorksDir;
+            syncWorksDirState();
             finish({ switched: false, canceled: true });
           }
         },
@@ -1302,11 +1517,15 @@ export async function renderSettings(root, ctx, params = {}) {
       storageRow,
       el("div", { class: "settings-row" },
         el("div", { class: "settings-row-meta" },
-          el("label", { for: "pref-works-dir", class: "settings-row-label" }, "本地作品保存目录"),
-          el("span", { class: "muted" }, "所有本地生图原图与缩略图均保存在此目录；切换时若原目录有内容会询问是否迁移")
+          el("div", { class: "row storage-title-row" },
+            el("label", { for: "pref-works-dir", class: "settings-row-label" }, "本地作品保存目录"),
+            worksDirStatePill
+          ),
+          el("span", { class: "muted", style: { fontSize: "12.5px" } }, "仅控制新生成作品（原图与缩略图）的存放位置，不影响上方「应用数据目录」；更改后将询问是否迁移已有作品")
         ),
-        el("div", { class: "row works-dir-input-row", style: { flex: "1", maxWidth: "520px", gap: "6px" } },
+        el("div", { class: "row works-dir-input-row", style: { flex: "1", maxWidth: "560px", gap: "6px" } },
           worksIn,
+          applyWorksDirBtn,
           pickWorksDirBtn,
           el("button", { type: "button", class: "btn btn-sm", onClick: () => api("POST", "/api/open", { path: worksIn.value.trim() }).catch((err) => toast(err.message)) }, "打开目录")
         )

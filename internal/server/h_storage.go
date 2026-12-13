@@ -1,7 +1,9 @@
 package server
 
 import (
+	"encoding/json"
 	"net/http"
+	"strings"
 
 	"github.com/yang0/handraw-client/internal/appdir"
 	"github.com/yang0/handraw-client/internal/settings"
@@ -30,6 +32,20 @@ func (s *Server) storageAction(_ http.ResponseWriter, r *http.Request) (any, err
 			if e = storagehealth.Queue(storagehealth.Plan{Source: root, Parent: parent}); e != nil {
 				return nil, bad(e.Error())
 			}
+		}
+	case "queue":
+		var req struct {
+			Parent string `json:"parent"`
+		}
+		if e := json.NewDecoder(r.Body).Decode(&req); e != nil {
+			return nil, bad("请求参数格式无效")
+		}
+		parent := strings.TrimSpace(req.Parent)
+		if parent == "" {
+			return nil, bad("请选择目标目录")
+		}
+		if e := storagehealth.Queue(storagehealth.Plan{Source: root, Parent: parent}); e != nil {
+			return nil, bad(e.Error())
 		}
 	case "cancel":
 		if e := storagehealth.Cancel(); e != nil {
