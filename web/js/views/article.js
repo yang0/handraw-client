@@ -6605,7 +6605,16 @@ export async function renderArticle(root, ctx, params = {}) {
     batchSummaryBox.append(
       el("div", { class: "hw-article-summary-head" },
         el("strong", null, summaryTitle),
-        el("span", null, statusParts.join(" · "))
+        el("div", { class: "row", style: { gap: "8px", alignItems: "center" } },
+          el("span", null, statusParts.join(" · ")),
+          active > 0 ? el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            style: { padding: "2px 8px", fontSize: "11px" },
+            title: "立即同步最新生图状态",
+            onClick: () => void refreshRun(),
+          }, "↻ 刷新状态") : null
+        )
       ),
       el("div", { class: "hw-article-summary-meter", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": String(total), "aria-valuenow": String(done + failed) },
         el("span", { style: { width: `${pct}%` } })
@@ -8042,6 +8051,13 @@ export async function renderArticle(root, ctx, params = {}) {
         ? `已并发提交 ${slots.length} 张配图（当前共 ${totalActive} 张生成中），完成后自动插入正文。`
         : `已提交 ${slots.length} 张配图，完成后自动插入正文。`;
       session.persist();
+      syncActiveRunsPoller();
+      // Catch any fast SSE "running"/"done" event that fired before POST /api/generate resolved (#515).
+      setTimeout(() => {
+        if (!articleDisposed && root.isConnected && hasAnyActiveRuns()) {
+          void refreshRun(newEntry.run.id);
+        }
+      }, 450);
     } catch (e) {
       if (!maybeHandleInsufficientCashError(e, {
         resolution: state.resolution,
@@ -8219,24 +8235,95 @@ export async function renderArticle(root, ctx, params = {}) {
     return persistCurrentArticle({ silent: false, embedImages: false });
   }
 
+  let activeRunsPollTimer = null;
+  let activeRunsRefreshBusy = false;
+  let activeRunsRefreshQueued = false;
+
+  function hasAnyActiveRuns() {
+    return (state.activeRuns || []).some((entry) => isRunActive(entry?.run));
+  }
+
+  function stopActiveRunsPoller() {
+    if (activeRunsPollTimer) {
+      clearInterval(activeRunsPollTimer);
+      activeRunsPollTimer = null;
+    }
+  }
+
+  function syncActiveRunsPoller() {
+    if (articleDisposed || !root.isConnected || !hasAnyActiveRuns()) {
+      stopActiveRunsPoller();
+      return;
+    }
+    if (activeRunsPollTimer) return;
+    // Fallback polling watchdog so WebView2 SSE drops/throttling never leave cards stuck in "排队中" (#515).
+    activeRunsPollTimer = setInterval(() => {
+      if (articleDisposed || !root.isConnected || !hasAnyActiveRuns()) {
+        stopActiveRunsPoller();
+        return;
+      }
+      if (!document.hidden) {
+        void refreshRun();
+      }
+    }, 2500);
+  }
+
+  function isSlotSupersededByNewerActiveRun(runId, slotId) {
+    const entries = Array.isArray(state.activeRuns) ? state.activeRuns : [];
+    const curIdx = entries.findIndex((e) => e?.run?.id === runId);
+    if (curIdx < 0) return false;
+    for (let j = curIdx + 1; j < entries.length; j++) {
+      const newer = entries[j];
+      if (!isRunActive(newer?.run)) continue;
+      if ((newer.slotMap || []).some((m) => m?.id === slotId)) return true;
+    }
+    return false;
+  }
+
   async function refreshRun(targetRunId = "") {
     const entries = Array.isArray(state.activeRuns) ? state.activeRuns : [];
     const targets = targetRunId
       ? entries.filter((e) => e?.run?.id === targetRunId)
       : entries.filter((e) => e?.run?.id);
-    if (!targets.length) return;
+    if (!targets.length) {
+      stopActiveRunsPoller();
+      return;
+    }
+    if (activeRunsRefreshBusy) {
+      activeRunsRefreshQueued = true;
+      return;
+    }
+    activeRunsRefreshBusy = true;
 
     let changed = false;
-    await Promise.allSettled(targets.map(async (entry) => {
-      const runId = entry.run.id;
-      const detail = await api("GET", `/api/works/${encodeURIComponent(runId)}`);
-      const liveEntry = (state.activeRuns || []).find((e) => e?.run?.id === runId);
-      if (!liveEntry || !detail?.run) return;
-      liveEntry.run = detail.run;
-      (detail.run.images || []).forEach((im, i) => {
-        const mapped = liveEntry.slotMap?.[i];
-        const slot = state.slots.find((sl) => sl.id === mapped?.id);
-        if (slot && slotSignature(slot) === mapped.signature) {
+    try {
+      await Promise.allSettled(targets.map(async (entry) => {
+        const runId = entry.run.id;
+        let detail = null;
+        try {
+          detail = await api("GET", `/api/works/${encodeURIComponent(runId)}`);
+        } catch (err) {
+          // If the run was deleted from works, settle its local queued state so UI never spins forever.
+          if (err?.status === 404) {
+            const stale = (state.activeRuns || []).find((e) => e?.run?.id === runId);
+            if (stale?.run?.images) {
+              stale.run.images = stale.run.images.map((im) => (
+                im.status === "queued" || im.status === "running"
+                  ? { ...im, status: "canceled" }
+                  : im
+              ));
+              changed = true;
+            }
+          }
+          return;
+        }
+        const liveEntry = (state.activeRuns || []).find((e) => e?.run?.id === runId);
+        if (!liveEntry || !detail?.run) return;
+        liveEntry.run = detail.run;
+        (detail.run.images || []).forEach((im, i) => {
+          const mapped = liveEntry.slotMap?.[i];
+          const slot = state.slots.find((sl) => sl.id === mapped?.id);
+          if (!slot || isSlotSupersededByNewerActiveRun(runId, slot.id)) return;
           if (im.status === "queued" || im.status === "running") {
             slot.error = "";
           }
@@ -8247,29 +8334,47 @@ export async function renderArticle(root, ctx, params = {}) {
             slot.error = "";
           }
           if (im.status === "failed") slot.error = im.error || "生成失败，可重试；已有图片已保留";
-        }
-      });
-      changed = true;
-    }));
-    if (!changed) return;
-    renderBatchSummary();
-    renderFlow();
-    syncBottomBar();
-    if (state.viewMode === "preview") renderPreviewStage();
-    session.persist();
-    persistArticleMeta();
+        });
+        changed = true;
+      }));
+    } finally {
+      activeRunsRefreshBusy = false;
+    }
+    if (changed && !articleDisposed && root.isConnected) {
+      renderBatchSummary();
+      renderFlow();
+      syncBottomBar();
+      if (state.viewMode === "preview") renderPreviewStage();
+      session.persist();
+      persistArticleMeta();
+    }
+    syncActiveRunsPoller();
+    if (activeRunsRefreshQueued && !articleDisposed && root.isConnected) {
+      activeRunsRefreshQueued = false;
+      void refreshRun();
+    }
   }
 
   const onWindowBlurFlush = () => {
     if (canAutoSaveCurrent()) void flushAutoSave();
   };
+  const onWindowFocusSync = () => {
+    if (!articleDisposed && root.isConnected && hasAnyActiveRuns()) {
+      void refreshRun();
+    }
+  };
   const onVisibilityFlush = () => {
-    if (document.hidden && canAutoSaveCurrent()) void flushAutoSave();
+    if (document.hidden) {
+      if (canAutoSaveCurrent()) void flushAutoSave();
+    } else if (!articleDisposed && root.isConnected && hasAnyActiveRuns()) {
+      void refreshRun();
+    }
   };
   const onBeforeUnloadFlush = () => {
     flushAutoSaveKeepalive();
   };
   window.addEventListener("blur", onWindowBlurFlush);
+  window.addEventListener("focus", onWindowFocusSync);
   document.addEventListener("visibilitychange", onVisibilityFlush);
   window.addEventListener("beforeunload", onBeforeUnloadFlush);
 
@@ -8279,12 +8384,14 @@ export async function renderArticle(root, ctx, params = {}) {
     if (articleDisposed) return;
     articleDisposed = true;
     clearAutoSaveTimer();
+    stopActiveRunsPoller();
     if (autoSaveBadgeTimer) {
       clearTimeout(autoSaveBadgeTimer);
       autoSaveBadgeTimer = null;
     }
     document.removeEventListener("keydown", onArticleGlobalKeydown);
     window.removeEventListener("blur", onWindowBlurFlush);
+    window.removeEventListener("focus", onWindowFocusSync);
     document.removeEventListener("visibilitychange", onVisibilityFlush);
     window.removeEventListener("beforeunload", onBeforeUnloadFlush);
     stopVaultPointerDrag(false);
@@ -8308,6 +8415,11 @@ export async function renderArticle(root, ctx, params = {}) {
     if (!root.isConnected) {
       disposeArticle();
       return;
+    }
+    if (msg.type === "sse_reconnected" && hasAnyActiveRuns()) {
+      try {
+        await refreshRun();
+      } catch {}
     }
     const rid = msg.data?.runId || msg.data?.id;
     if ((msg.type === "job" || msg.type === "run") && rid && (state.activeRuns || []).some((e) => e?.run?.id === rid)) {
@@ -8357,6 +8469,7 @@ export async function renderArticle(root, ctx, params = {}) {
   refreshWorkspaceRules();
   refreshMcpStatusPill();
   refreshRun().catch(() => {});
+  syncActiveRunsPoller();
   if (params.docId) await loadDraft(params.docId);
   else if (state.viewMode === "asset" && state.activeAsset) {
     await openVaultAsset(state.activeAsset, { fromHistory: true }).catch(() => {

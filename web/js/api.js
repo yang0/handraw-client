@@ -1249,11 +1249,21 @@ export function onEvent(fn) {
 }
 
 let es = null;
+let esHasOpenedOnce = false;
 export function connectEvents() {
   if (es) return;
   const openES = () => {
     if (es) return;
     es = new EventSource("/api/events?t=" + encodeURIComponent(getToken()));
+    es.onopen = () => {
+      if (esHasOpenedOnce) {
+        for (const fn of listeners) {
+          try { fn({ type: "sse_reconnected", data: {} }); } catch {}
+        }
+      } else {
+        esHasOpenedOnce = true;
+      }
+    };
     es.onmessage = (e) => {
       try {
         const msg = JSON.parse(e.data);

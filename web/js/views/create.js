@@ -4762,6 +4762,13 @@ export async function renderCreate(root, ctx, params = {}) {
       unsub();
       return;
     }
+    if (msg.type === "sse_reconnected") {
+      for (const t of state.turns || []) {
+        if (!turnHasRunning(t)) continue;
+        for (const rid of t.runIds || []) syncRunFromServer(rid);
+      }
+      return;
+    }
     if (msg.type === "account" || msg.type === "balance") {
       void refreshEconomyBalance();
       return;
