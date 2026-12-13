@@ -18,11 +18,14 @@ const PLATFORM_META = {
 
 const RADAR_PLATFORMS = [
   { id: "all", label: "全部平台" },
+  { id: "wechat_article", label: "公众号" },
+  { id: "wechat_channels", label: "视频号" },
   { id: "douyin", label: "抖音" },
   { id: "xiaohongshu", label: "小红书" },
   { id: "x_article", label: "X" },
   { id: "bilibili", label: "B站" },
   { id: "youtube", label: "YouTube" },
+  { id: "rss", label: "RSS" },
 ];
 
 const VAULT_PLATFORM_FILTERS = [
@@ -114,10 +117,10 @@ function fmtDateShort(iso) {
 }
 
 function defaultAspectRatio(platform, contentType) {
-  if (platform === "douyin" || platform === "xiaohongshu" || contentType === "note") {
+  if (platform === "douyin" || platform === "xiaohongshu" || platform === "wechat_channels" || contentType === "note") {
     return "3 / 4";
   }
-  if (platform === "bilibili" || platform === "youtube") {
+  if (platform === "bilibili" || platform === "youtube" || platform === "wechat_article") {
     return "16 / 9";
   }
   return "4 / 3";
@@ -1082,8 +1085,8 @@ export async function renderViral(root, ctx) {
   function openAddAccountsModal() {
     const urlsIn = el("textarea", {
       class: "input",
-      rows: 6,
-      placeholder: "粘贴 1 个或多个博主主页链接，或任意作品/推文分享链接（每行一个，支持直接贴 App 分享文案）：\nhttps://www.douyin.com/user/MS4wLjABAAAA... 或 https://v.douyin.com/...\nhttps://www.xiaohongshu.com/user/profile/5f... 或 https://xhslink.com/...\nhttps://x.com/karpathy 或任意 X 推文链接\nhttps://space.bilibili.com/946974 或 B站视频链接\nhttps://www.youtube.com/@OpenAI 或 YouTube 视频链接",
+      rows: 7,
+      placeholder: "粘贴 1 个或多个对标号（每行一个，支持直接贴 App 分享文案）：\n公众号:少数派 或任意公众号文章/合集链接 (mp.weixin.qq.com/s/... 或 appmsgalbum)\nhttps://weixin.qq.com/sph/... 或视频号主页预览链接 (channels.weixin.qq.com/.../profile?eid=...)\nhttps://www.douyin.com/user/MS4wLjABAAAA... 或 https://v.douyin.com/...\nhttps://www.xiaohongshu.com/user/profile/5f... 或 https://xhslink.com/...\nhttps://x.com/karpathy / https://space.bilibili.com/946974 / https://www.youtube.com/@OpenAI\n任意 RSS / Atom 订阅链接（兼容自建 WeWe-RSS）",
     });
     const groupIn = el("input", { class: "input", placeholder: "可选：赛道分组（如 AI 工具、手绘视觉、独立开发）" });
     const statusLine = el("div", { class: "muted", style: { fontSize: "12.5px", lineHeight: "1.6" } });
@@ -1132,8 +1135,8 @@ export async function renderViral(root, ctx) {
 
     showModal("添加对标号（支持批量粘贴）", el("div", { class: "col", style: { gap: "10px" } },
       el("div", { class: "vr-info-banner" },
-        el("strong", null, "双引擎静默拉取机制："),
-        el("span", null, "B站 / YouTube 由客户端后台免登直连；抖音 / 小红书 / X 通过你已登录的 Chrome「手绘风灵感捕手 v1.1」扩展按慢节奏后台巡检（自动跳过纯转推、零逆向、低风控）。")
+        el("strong", null, "零费用双引擎静默拉取："),
+        el("span", null, "B站 / YouTube / 公众号合集 / 视频号预览与分享链 / RSS 由客户端免登直连；公众号全量（输入「公众号:名称」或文章链接）、抖音 / 小红书 / X 通过你已登录的 Chrome「手绘风灵感捕手 v1.2」扩展按慢节奏后台巡检（公众号只需在 Chrome 扫一次自己的免费个人订阅号后台 mp.weixin.qq.com 即可）。")
       ),
       urlsIn,
       el("div", { class: "col", style: { gap: "6px" } },
@@ -2114,7 +2117,7 @@ export async function renderViral(root, ctx) {
       ...Object.entries(PLATFORM_META).map(([k, v]) => el("option", { value: k }, v.label))
     );
     const titleIn = el("input", { class: "input", placeholder: "标题（必填）" });
-    const urlIn = el("input", { class: "input", placeholder: "原帖链接（可选，自动识别平台并去重）" });
+    const urlIn = el("input", { class: "input", style: { flex: "1" }, placeholder: "原帖链接（支持视频号 weixin.qq.com/sph/... 或公众号文章链接一键解析）" });
     const authorIn = el("input", { class: "input", placeholder: "作者 / 博主名（可选）" });
     const summaryIn = el("textarea", { class: "input", rows: 3, placeholder: "简介 / 爆点摘要 / 核心文案" });
     const viewsIn = el("input", { class: "input", placeholder: "浏览/播放（支持 1.2万）" });
@@ -2122,6 +2125,42 @@ export async function renderViral(root, ctx) {
     const collectsIn = el("input", { class: "input", placeholder: "收藏/在看" });
     const commentsIn = el("input", { class: "input", placeholder: "评论数" });
     const tagsIn = el("input", { class: "input", placeholder: "标签（空格或逗号分隔）" });
+    let resolvedCoverUrl = "";
+    let resolvedPublishedAt = "";
+    let resolvedShares = 0;
+
+    const resolveBtn = el("button", {
+      type: "button",
+      class: "btn btn-sm",
+      onClick: async () => {
+        const rawUrl = urlIn.value.trim();
+        if (!rawUrl) return toast("请先粘贴视频号或公众号链接");
+        resolveBtn.disabled = true;
+        resolveBtn.textContent = "解析中…";
+        try {
+          const res = await api("POST", "/api/viral/resolve-url", { url: rawUrl });
+          if (res?.platform) platSel.value = res.platform;
+          if (res?.title) titleIn.value = res.title;
+          if (res?.authorName) authorIn.value = res.authorName;
+          if (res?.summary) summaryIn.value = res.summary;
+          if (res?.sourceUrl) urlIn.value = res.sourceUrl;
+          resolvedCoverUrl = res?.coverUrl || "";
+          resolvedPublishedAt = res?.publishedAt || "";
+          const m = res?.metrics || {};
+          if (m.views > 0) viewsIn.value = String(m.views);
+          if (m.likes > 0) likesIn.value = String(m.likes);
+          if (m.collects > 0) collectsIn.value = String(m.collects);
+          if (m.comments > 0) commentsIn.value = String(m.comments);
+          if (m.shares > 0) resolvedShares = m.shares;
+          toast("✓ 已自动解析链接元信息" + (m.likes || m.collects || m.comments ? "与互动数据" : ""));
+        } catch (err) {
+          toast(err?.message || "链接解析失败");
+        } finally {
+          resolveBtn.disabled = false;
+          resolveBtn.textContent = "⚡ 解析链接";
+        }
+      },
+    }, "⚡ 解析链接");
 
     const saveBtn = el("button", {
       type: "button",
@@ -2136,10 +2175,13 @@ export async function renderViral(root, ctx) {
             sourceUrl: urlIn.value.trim(),
             authorName: authorIn.value.trim(),
             summary: summaryIn.value.trim(),
+            coverUrl: resolvedCoverUrl,
+            publishedAt: resolvedPublishedAt,
             views: viewsIn.value.trim(),
             likes: likesIn.value.trim(),
             collects: collectsIn.value.trim(),
             comments: commentsIn.value.trim(),
+            shares: resolvedShares > 0 ? String(resolvedShares) : "",
             tags: tagsIn.value.split(/[\s,，#]+/).filter(Boolean),
             ingestMode: "manual",
           });
@@ -2156,10 +2198,10 @@ export async function renderViral(root, ctx) {
       },
     }, "收入爆款库");
 
-    showModal("手动收录爆款", el("div", { class: "col", style: { gap: "10px" } },
+    showModal("手动 / 链接收录爆款", el("div", { class: "col", style: { gap: "10px" } },
+      el("div", { class: "row", style: { gap: "8px" } }, urlIn, resolveBtn),
       el("div", { class: "row", style: { gap: "8px" } }, platSel, authorIn),
       titleIn,
-      urlIn,
       summaryIn,
       el("div", { class: "vr-manual-metrics" }, viewsIn, likesIn, collectsIn, commentsIn),
       tagsIn

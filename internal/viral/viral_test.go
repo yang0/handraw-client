@@ -248,3 +248,256 @@ func TestXhsPersistedAntiRiskGuardrails(t *testing.T) {
 		t.Fatalf("expected circuit breaker cleared after ResumePlatformGuard, got %+v", st3.XhsGuard)
 	}
 }
+
+func TestWechatAndChannelsURLParsing(t *testing.T) {
+	blob := `
+公众号:少数派
+微信公众号：数字生命卡兹克
+https://mp.weixin.qq.com/mp/appmsgalbum?__biz=MzU0OTkwODU2MA==&action=getalbum&album_id=4402588672441188356
+https://mp.weixin.qq.com/s/NyLFMiko0ShDLW9QARv7Pg
+https://weixin.qq.com/sph/AxieVeRf5Q
+https://channels.weixin.qq.com/finder-preview/pages/profile?eid=export_user_abc123
+https://example.com/feeds/MP_WXS_123.atom
+rss:https://blog.example.com/custom-endpoint
+`
+	entries := ExtractProfileInputs(blob)
+	if len(entries) != 8 {
+		t.Fatalf("expected 8 extracted inputs, got %d: %v", len(entries), entries)
+	}
+
+	p0, err := ParseProfileURL(entries[0])
+	if err != nil || p0.Platform != PlatformWechatArticle || p0.Engine != RadarEngineExtension || p0.PlatformUserID != "name:少数派" || p0.HintName != "少数派" {
+		t.Fatalf("bad wechat name parse: %+v err=%v", p0, err)
+	}
+	p2, err := ParseProfileURL(entries[2])
+	if err != nil || p2.Platform != PlatformWechatArticle || p2.Engine != RadarEngineDirect || p2.PlatformUserID != "album:MzU0OTkwODU2MA==:4402588672441188356" {
+		t.Fatalf("bad wechat album parse: %+v err=%v", p2, err)
+	}
+	p3, err := ParseProfileURL(entries[3])
+	if err != nil || p3.Platform != PlatformWechatArticle || p3.Engine != RadarEngineExtension || !p3.NeedsResolve {
+		t.Fatalf("bad wechat article parse: %+v err=%v", p3, err)
+	}
+	p4, err := ParseProfileURL(entries[4])
+	if err != nil || p4.Platform != PlatformWechatChannels || p4.Engine != RadarEngineDirect || !p4.NeedsResolve || p4.PlatformUserID != "sph:AxieVeRf5Q" {
+		t.Fatalf("bad wechat channels sph parse: %+v err=%v", p4, err)
+	}
+	p5, err := ParseProfileURL(entries[5])
+	if err != nil || p5.Platform != PlatformWechatChannels || p5.Engine != RadarEngineDirect || p5.PlatformUserID != "eid:export_user_abc123" {
+		t.Fatalf("bad wechat channels profile parse: %+v err=%v", p5, err)
+	}
+	p6, err := ParseProfileURL(entries[6])
+	if err != nil || p6.Platform != PlatformRSS || p6.Engine != RadarEngineDirect {
+		t.Fatalf("bad atom auto-detect parse: %+v err=%v", p6, err)
+	}
+	p7, err := ParseProfileURL(entries[7])
+	if err != nil || p7.Platform != PlatformRSS || p7.Engine != RadarEngineDirect || p7.ProfileURL != "https://blog.example.com/custom-endpoint" {
+		t.Fatalf("bad rss: shorthand parse: %+v err=%v", p7, err)
+	}
+
+	// Ensure Channels profile URL + distinct item fallback IDs do NOT collide on canonical key.
+	ckA := CanonicalKeyFor(PlatformWechatChannels, "https://channels.weixin.qq.com/finder-preview/pages/profile?eid=export_user_abc123", "sph_item_a")
+	ckB := CanonicalKeyFor(PlatformWechatChannels, "https://channels.weixin.qq.com/finder-preview/pages/profile?eid=export_user_abc123", "sph_item_b")
+	if ckA == ckB || ckA != "sph:sph_item_a" || ckB != "sph:sph_item_b" {
+		t.Fatalf("expected distinct channels profile item keys, got %q vs %q", ckA, ckB)
+	}
+	if ckS := CanonicalKeyFor(PlatformWechatChannels, "https://weixin.qq.com/sph/AxieVeRf5Q", ""); ckS != "sph:AxieVeRf5Q" {
+		t.Fatalf("expected sph:AxieVeRf5Q, got %q", ckS)
+	}
+}
+
+func TestWechatAlbumAndRSSAndChannelsParsers(t *testing.T) {
+	// 1. WeChat appmsgalbum JSON (single-object article_list edge case + item_show_type=8 gallery)
+	albumJSON := `{
+		"base_resp": {"ret": 0},
+		"getalbum_resp": {
+			"base_info": {"title": "AI 工具精选", "nickname": "测试公众号", "headimg": "http://wx.qlogo.cn/head.jpg"},
+			"article_list": {
+				"title": "手绘风自动化实战",
+				"url": "http://mp.weixin.qq.com/s?__biz=MzA1&amp;mid=100&amp;idx=1&amp;sn=abc",
+				"cover_img_16_9": "http://mmbiz.qpic.cn/cover.jpg",
+				"create_time": "1735689600",
+				"msgid": "100",
+				"itemidx": "1",
+				"item_show_type": "8"
+			}
+		}
+	}`
+	aRes, err := ParseWechatAlbumJSON([]byte(albumJSON), "MzA1", "999")
+	if err != nil {
+		t.Fatalf("ParseWechatAlbumJSON failed: %v", err)
+	}
+	if aRes.Profile.Name != "测试公众号 · AI 工具精选" || len(aRes.Posts) != 1 || aRes.Posts[0].ContentType != ContentGallery {
+		t.Fatalf("unexpected album result: %+v", aRes)
+	}
+
+	// 2. RSS 2.0 & Atom 1.0 feeds
+	rssXML := `<?xml version="1.0" encoding="UTF-8"?>
+	<rss version="2.0"><channel>
+		<title>WeWe-RSS 少数派</title>
+		<item>
+			<title>效率工具年终盘点</title>
+			<link>https://mp.weixin.qq.com/s/abcdef12345678</link>
+			<description><![CDATA[<p>正文摘要</p><img src="https://mmbiz.qpic.cn/p1.jpg" />]]></description>
+			<pubDate>Sun, 13 Dec 2026 08:00:00 +0800</pubDate>
+		</item>
+	</channel></rss>`
+	rRes, err := ParseRSSOrAtomFeed([]byte(rssXML), "http://127.0.0.1:4000/feeds/sspai.xml")
+	if err != nil || rRes.Profile.Name != "WeWe-RSS 少数派" || len(rRes.Posts) != 1 || rRes.Posts[0].CoverURL != "https://mmbiz.qpic.cn/p1.jpg" {
+		t.Fatalf("unexpected RSS parse result: %+v err=%v", rRes, err)
+	}
+
+	// 3. WeChat Channels single feed preview JSON
+	feedJSON := `{
+		"errCode": 0,
+		"data": {
+			"authorInfo": {"nickname": "园区景点", "headImgUrl": "https://wx.qlogo.cn/finderhead/a.jpg"},
+			"feedInfo": {
+				"description": "夏浪狂欢节现场实拍 #上海滩",
+				"coverUrl": "https://finder.video.qq.com/cover.jpg",
+				"createtime": 1765584000,
+				"likeCountFmt": "4153",
+				"favCountFmt": "1.3万",
+				"forwardCountFmt": "1139",
+				"commentCountFmt": "584"
+			},
+			"sceneInfo": {"dynamicExportId": "export/UzFfBgAA123"}
+		}
+	}`
+	fRes, err := ParseWechatChannelsFeedJSON([]byte(feedJSON), "AxieVeRf5Q", "", "https://weixin.qq.com/sph/AxieVeRf5Q")
+	if err != nil {
+		t.Fatalf("ParseWechatChannelsFeedJSON failed: %v", err)
+	}
+	if fRes.AuthorName != "园区景点" || fRes.Metrics.Likes != 4153 || fRes.Metrics.Collects != 13000 || fRes.Metrics.Shares != 1139 || fRes.Metrics.Comments != 584 {
+		t.Fatalf("unexpected channels feed result: %+v", fRes)
+	}
+
+	// 4. WeChat Channels creator profile preview JSON
+	userPageJSON := `{
+		"errCode": 0,
+		"data": {
+			"authorInfo": {"nickname": "知识博主A", "headImgUrl": "https://wx.qlogo.cn/finderhead/b.jpg", "signature": "每天分享AI干货"},
+			"feedInfo": [
+				{"desc": "视频一：提示词技巧", "coverUrl": "https://finder.video.qq.com/v1.jpg", "createtime": 1765584000, "likeCountFmt": "2.1万"},
+				{"desc": "视频二：工作流拆解", "coverUrl": "https://finder.video.qq.com/v2.jpg", "createtime": 1765497600, "likeCountFmt": "850"}
+			]
+		}
+	}`
+	uRes, err := ParseWechatChannelsUserPageJSON([]byte(userPageJSON), "export_u_1", "https://channels.weixin.qq.com/finder-preview/pages/profile?eid=export_u_1")
+	if err != nil || uRes.Profile.Name != "知识博主A" || len(uRes.Posts) != 2 || uRes.Posts[0].Metrics.Likes != 21000 || uRes.Posts[0].ItemID == uRes.Posts[1].ItemID {
+		t.Fatalf("unexpected channels userpage result: %+v err=%v", uRes, err)
+	}
+}
+
+func TestWechatMpGuardAndChannelsAuthorMerge(t *testing.T) {
+	tmp := t.TempDir()
+	db, err := store.Open(filepath.Join(tmp, "wx_guard.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	svc := NewRadarService(db, nil, nil, nil, nil)
+	_, _ = svc.SaveSettings(RadarSettings{
+		AutoEnabled:        true,
+		IntervalMinutes:    120,
+		QuietHoursEnabled:  false,
+		RetentionDays:      30,
+		MaxPostsPerAccount: 60,
+		CoverCacheMaxMB:    250,
+	})
+
+	// 1. WeChat MP account cooldown & circuit breaker
+	w1 := &RadarAccount{ID: "ra_wx1", Platform: PlatformWechatArticle, Engine: RadarEngineExtension, ProfileURL: "https://mp.weixin.qq.com/#handraw_wx=A", PlatformUserID: "name:A", Name: "A", Enabled: true, Status: RadarStatusQueued}
+	w2 := &RadarAccount{ID: "ra_wx2", Platform: PlatformWechatArticle, Engine: RadarEngineExtension, ProfileURL: "https://mp.weixin.qq.com/#handraw_wx=B", PlatformUserID: "name:B", Name: "B", Enabled: true, Status: RadarStatusQueued}
+	_ = svc.saveAccount(w1)
+	_ = svc.saveAccount(w2)
+
+	t1 := svc.NextWorkerTask("1.2.0")
+	if t1 == nil || t1.Platform != PlatformWechatArticle {
+		t.Fatalf("expected wechat_article task leased, got %+v", t1)
+	}
+	if _, err := svc.IngestWorkerReport(RadarWorkerReport{
+		AccountID: t1.AccountID,
+		Status:    RadarStatusOK,
+		Profile:   &RadarWorkerProfile{Name: "公众号A", PlatformUserID: "MzA1FakeID=="},
+		Posts:     []RadarWorkerPost{{ItemID: "aid1", Title: "文章1", SourceURL: "https://mp.weixin.qq.com/s/article11111111"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Cooldown should block 2nd wechat_article immediately.
+	if t2 := svc.NextWorkerTask("1.2.0"); t2 != nil {
+		t.Fatalf("expected WeChat MP cooldown to block 2nd account, got %+v", t2)
+	}
+	svc.ResumePlatformGuard(PlatformWechatArticle)
+	if t3 := svc.NextWorkerTask("1.2.0"); t3 == nil || t3.AccountID == t1.AccountID {
+		t.Fatalf("expected 2nd WeChat MP account leased after ResumePlatformGuard, got %+v", t3)
+	}
+
+	// 2. Two WeChat Channels single-share accounts resolving to same author merge into 1 account with 2 posts
+	c1 := &RadarAccount{ID: "ra_ch1", Platform: PlatformWechatChannels, Engine: RadarEngineDirect, ProfileURL: "https://weixin.qq.com/sph/code1", PlatformUserID: "sph:code1", Name: "视频号（解析中…）", Enabled: true, Status: RadarStatusQueued}
+	c2 := &RadarAccount{ID: "ra_ch2", Platform: PlatformWechatChannels, Engine: RadarEngineDirect, ProfileURL: "https://weixin.qq.com/sph/code2", PlatformUserID: "sph:code2", Name: "视频号（解析中…）", Enabled: true, Status: RadarStatusQueued}
+	_ = svc.saveAccount(c1)
+	_ = svc.saveAccount(c2)
+
+	if _, err := svc.IngestWorkerReport(RadarWorkerReport{
+		AccountID: c1.ID,
+		Status:    RadarStatusOK,
+		Profile:   &RadarWorkerProfile{Name: "园区景点", PlatformUserID: "author:园区景点"},
+		Posts:     []RadarWorkerPost{{ItemID: "code1", Title: "视频1", SourceURL: "https://weixin.qq.com/sph/code1", Metrics: Metrics{Likes: 100}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.IngestWorkerReport(RadarWorkerReport{
+		AccountID: c2.ID,
+		Status:    RadarStatusOK,
+		Profile:   &RadarWorkerProfile{Name: "园区景点", PlatformUserID: "author:园区景点"},
+		Posts:     []RadarWorkerPost{{ItemID: "code2", Title: "视频2", SourceURL: "https://weixin.qq.com/sph/code2", Metrics: Metrics{Likes: 500}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var chAccs []RadarAccount
+	for _, a := range svc.ListAccounts() {
+		if a.Platform == PlatformWechatChannels {
+			chAccs = append(chAccs, a)
+		}
+	}
+	if len(chAccs) != 1 || chAccs[0].Name != "园区景点" || chAccs[0].PostCount != 2 || chAccs[0].NextCheckAt != "" {
+		t.Fatalf("expected 1 merged archive-only channels account with 2 posts and empty NextCheckAt, got %+v", chAccs)
+	}
+}
+
+func TestLiveWechatSmoke(t *testing.T) {
+	if os.Getenv("HANDRAW_LIVE_TEST") != "1" {
+		t.Skip("set HANDRAW_LIVE_TEST=1 to run live WeChat endpoints smoke test")
+	}
+	feed, err := ResolveWechatChannelsURL(t.Context(), nil, "https://weixin.qq.com/sph/AxieVeRf5Q")
+	if err != nil {
+		t.Fatalf("live ResolveWechatChannelsURL failed: %v", err)
+	}
+	t.Logf("Live Channels feed: author=%q title=%q likes=%d collects=%d shares=%d comments=%d cover=%v",
+		feed.AuthorName, feed.Title, feed.Metrics.Likes, feed.Metrics.Collects, feed.Metrics.Shares, feed.Metrics.Comments, feed.CoverURL != "")
+	if feed.AuthorName == "" || feed.Title == "" {
+		t.Fatalf("expected non-empty author and title from live Channels feed: %+v", feed)
+	}
+
+	albumAcc := &RadarAccount{
+		ID:             "ra_live_album",
+		Platform:       PlatformWechatArticle,
+		Engine:         RadarEngineDirect,
+		ProfileURL:     "https://mp.weixin.qq.com/mp/appmsgalbum?__biz=MzU0OTkwODU2MA==&action=getalbum&album_id=4402588672441188356",
+		PlatformUserID: "album:MzU0OTkwODU2MA==:4402588672441188356",
+	}
+	albumRes, err := FetchWechatAlbumDirect(t.Context(), nil, albumAcc)
+	if err != nil {
+		t.Fatalf("live FetchWechatAlbumDirect failed: %v", err)
+	}
+	t.Logf("Live WeChat album: name=%q posts=%d first=%q", albumRes.Profile.Name, len(albumRes.Posts), func() string {
+		if len(albumRes.Posts) > 0 {
+			return albumRes.Posts[0].Title
+		}
+		return ""
+	}())
+	if len(albumRes.Posts) == 0 {
+		t.Fatalf("expected at least 1 article from live WeChat album")
+	}
+}

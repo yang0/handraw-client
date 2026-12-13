@@ -306,3 +306,82 @@ func TestViralTranslateAndMostlyChinese(t *testing.T) {
 		t.Fatalf("expected original Chinese title echoed back, got %+v", resp.Translations["k1"])
 	}
 }
+
+func TestViralWechatRadarAndCoverReferer(t *testing.T) {
+	if ref, direct := refererForViralCover("finder.video.qq.com"); ref != "https://channels.weixin.qq.com/" || !direct {
+		t.Fatalf("expected Channels cover referer and direct mode, got ref=%q direct=%v", ref, direct)
+	}
+	if ref, direct := refererForViralCover("wx.qlogo.cn"); ref != "https://channels.weixin.qq.com/" || !direct {
+		t.Fatalf("expected wx.qlogo.cn referer and direct mode, got ref=%q direct=%v", ref, direct)
+	}
+
+	s, cancel := setupTestServer(t, "")
+	defer cancel()
+	h := s.Handler()
+
+	// Add a WeChat Official Account by name shorthand ("公众号:少数派").
+	addRR := doReq(t, h, s.Token, "POST", "/api/viral/radar/accounts", map[string]any{
+		"text":  "公众号:少数派",
+		"group": "效率工具",
+	})
+	if addRR.Code != 200 {
+		t.Fatalf("add wechat radar account failed: %d %s", addRR.Code, addRR.Body.String())
+	}
+	var addResp struct {
+		Added []struct {
+			ID       string `json:"id"`
+			Platform string `json:"platform"`
+			Engine   string `json:"engine"`
+			Name     string `json:"name"`
+		} `json:"added"`
+	}
+	if err := json.Unmarshal(addRR.Body.Bytes(), &addResp); err != nil || len(addResp.Added) != 1 {
+		t.Fatalf("unexpected add wechat response: %s", addRR.Body.String())
+	}
+	if addResp.Added[0].Platform != "wechat_article" || addResp.Added[0].Engine != "extension" || addResp.Added[0].Name != "少数派" {
+		t.Fatalf("unexpected wechat account fields: %+v", addResp.Added[0])
+	}
+
+	// Lease task via Chrome extension worker endpoint & ingest articles.
+	clipTok := settings.EnsureClipToken()
+	nextReq := httptest.NewRequest("GET", "http://127.0.0.1/api/viral/radar/worker/next?v=1.2.0", nil)
+	nextReq.Header.Set("X-Handraw-Clip-Token", clipTok)
+	nextRR := httptest.NewRecorder()
+	h.ServeHTTP(nextRR, nextReq)
+	if nextRR.Code != 200 || !strings.Contains(nextRR.Body.String(), addResp.Added[0].ID) {
+		t.Fatalf("expected leased wechat task, got %d %s", nextRR.Code, nextRR.Body.String())
+	}
+
+	repBody, _ := json.Marshal(map[string]any{
+		"accountId":     addResp.Added[0].ID,
+		"status":        "ok",
+		"workerVersion": "1.2.0",
+		"profile": map[string]any{
+			"name":           "少数派",
+			"platformUserId": "MzA5MDU1OTk4MQ==",
+			"avatarUrl":      "https://mmbiz.qpic.cn/avatar.jpg",
+		},
+		"posts": []map[string]any{
+			{
+				"itemId":    "2247510001_1",
+				"title":     "公众号爆款结构拆解",
+				"summary":   "深度拆解一篇 10w+ 公众号长文",
+				"sourceUrl": "https://mp.weixin.qq.com/s/testArticleSlug1234",
+				"coverUrl":  "https://mmbiz.qpic.cn/cover1.jpg",
+			},
+		},
+	})
+	repReq := httptest.NewRequest("POST", "http://127.0.0.1/api/viral/radar/worker/report", bytes.NewReader(repBody))
+	repReq.Header.Set("Content-Type", "application/json")
+	repReq.Header.Set("X-Handraw-Clip-Token", clipTok)
+	repRR := httptest.NewRecorder()
+	h.ServeHTTP(repRR, repReq)
+	if repRR.Code != 200 {
+		t.Fatalf("wechat worker report failed: %d %s", repRR.Code, repRR.Body.String())
+	}
+
+	postsRR := doReq(t, h, s.Token, "GET", "/api/viral/radar/posts?platform=wechat_article", nil)
+	if postsRR.Code != 200 || !strings.Contains(postsRR.Body.String(), "公众号爆款结构拆解") {
+		t.Fatalf("expected wechat radar post returned, got %d %s", postsRR.Code, postsRR.Body.String())
+	}
+}

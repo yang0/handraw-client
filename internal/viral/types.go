@@ -150,7 +150,7 @@ func InferPlatformFromURL(rawURL string) string {
 		return PlatformXArticle
 	case host == "douyin.com" || strings.HasSuffix(host, ".douyin.com") || host == "iesdouyin.com":
 		return PlatformDouyin
-	case host == "channels.weixin.qq.com":
+	case host == "channels.weixin.qq.com" || (host == "weixin.qq.com" && strings.HasPrefix(strings.ToLower(u.Path), "/sph/")):
 		return PlatformWechatChannels
 	case host == "bilibili.com" || strings.HasSuffix(host, ".bilibili.com") || host == "b23.tv":
 		return PlatformBilibili
@@ -221,7 +221,8 @@ var (
 	dyVideoIDRe = regexp.MustCompile(`/(?:video|note)/(\d{10,25})`)
 	biliBVIDRe  = regexp.MustCompile(`/video/(BV[0-9A-Za-z]{8,14})`)
 	ytShortIDRe = regexp.MustCompile(`/(?:shorts|embed|live)/([A-Za-z0-9_-]{8,16})`)
-	wxSlugRe    = regexp.MustCompile(`/s/([A-Za-z0-9_-]{12,64})`)
+	wxSlugRe     = regexp.MustCompile(`/s/([A-Za-z0-9_-]{12,64})`)
+	wxSphShortRe = regexp.MustCompile(`/sph/([A-Za-z0-9_-]{4,64})`)
 )
 
 // CanonicalKeyFor computes a stable cross-session deduplication key for a viral item.
@@ -273,6 +274,25 @@ func CanonicalKeyFor(platform, rawURL, fallbackID string) string {
 				idx := u.Query().Get("idx")
 				if biz != "" && mid != "" {
 					return "wx:" + biz + "_" + mid + "_" + idx
+				}
+			case p == PlatformWechatChannels || host == "channels.weixin.qq.com" || (host == "weixin.qq.com" && strings.HasPrefix(strings.ToLower(u.Path), "/sph/")):
+				if m := wxSphShortRe.FindStringSubmatch(u.Path); len(m) == 2 {
+					return "sph:" + m[1]
+				}
+				if id := strings.TrimSpace(u.Query().Get("id")); id != "" {
+					return "sph:" + id
+				}
+				lowPath := strings.ToLower(u.Path)
+				if !strings.Contains(lowPath, "/pages/profile") {
+					if eid := strings.TrimSpace(u.Query().Get("eid")); eid != "" {
+						return "sph:" + eid
+					}
+					if oid := strings.TrimSpace(u.Query().Get("oid")); oid != "" {
+						return "sph:" + oid
+					}
+				}
+				if fb := strings.TrimSpace(fallbackID); fb != "" {
+					return "sph:" + fb
 				}
 			}
 			sum := sha256.Sum256([]byte(cleanURL))

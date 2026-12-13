@@ -28,6 +28,7 @@ const (
 type radarGuardRecord struct {
 	XhsChecks          []int64           `json:"xhsChecks,omitempty"`
 	XhsNextAllowedUnix int64             `json:"xhsNextAllowedUnix,omitempty"`
+	WxNextAllowedUnix  int64             `json:"wxNextAllowedUnix,omitempty"`
 	PausedUntil        map[string]int64  `json:"pausedUntil,omitempty"`
 	PauseReason        map[string]string `json:"pauseReason,omitempty"`
 }
@@ -282,6 +283,9 @@ func (s *RadarService) ResumePlatformGuard(platform string) {
 	if p == PlatformXiaohongshu {
 		rec.XhsNextAllowedUnix = 0
 	}
+	if p == PlatformWechatArticle {
+		rec.WxNextAllowedUnix = 0
+	}
 	s.saveGuard(rec)
 	s.mu.Unlock()
 	s.emit("viral_radar", map[string]any{"action": "guard_resumed", "platform": p})
@@ -293,6 +297,11 @@ func isAccountDue(acc *RadarAccount, cfg RadarSettings, now time.Time) bool {
 	}
 	// Never auto-hammer accounts that explicitly need user login/captcha intervention.
 	if acc.Status == RadarStatusNeedsLogin {
+		return false
+	}
+	// Archive-only WeChat Channels accounts (merged from single sph share links without an eid profile)
+	// do not have a remote feed list to poll periodically after initial resolution.
+	if acc.Platform == PlatformWechatChannels && strings.HasPrefix(acc.PlatformUserID, "author:") && acc.LastCheckedAt != "" {
 		return false
 	}
 	ivMin := effectiveIntervalMinutes(acc, cfg)
@@ -438,7 +447,7 @@ func (s *RadarService) saveAccount(a *RadarAccount) error {
 // resolves short links, deduplicates existing tracked creators, and immediately triggers
 // initial sync (direct in Go, or queued for Chrome extension worker).
 func (s *RadarService) AddAccountsFromText(ctx context.Context, rawText, group string) ([]RadarAccount, []string, error) {
-	urls := ExtractProfileURLs(rawText)
+	urls := ExtractProfileInputs(rawText)
 	if len(urls) == 0 {
 		// Also tolerate bare domain input without scheme on a single line.
 		trimmed := strings.TrimSpace(rawText)
@@ -447,7 +456,7 @@ func (s *RadarService) AddAccountsFromText(ctx context.Context, rawText, group s
 		}
 	}
 	if len(urls) == 0 {
-		return nil, nil, fmt.Errorf("请粘贴至少一个抖音、小红书、B站、YouTube 或 X 博主主页链接")
+		return nil, nil, fmt.Errorf("请粘贴至少一个抖音、小红书、B站、YouTube、X、公众号（如 公众号:名称 或文章/合集链接）、视频号或 RSS 链接")
 	}
 
 	group = strings.TrimSpace(group)
@@ -692,6 +701,12 @@ func (s *RadarService) SyncAccountDirect(ctx context.Context, accountID string) 
 		res, err = FetchYouTubeDirect(ctx, s.httpClient, acc)
 	case PlatformBilibili:
 		res, err = FetchBilibiliDirect(ctx, s.directHTTP, acc)
+	case PlatformWechatArticle:
+		res, err = FetchWechatAlbumDirect(ctx, s.directHTTP, acc)
+	case PlatformRSS:
+		res, err = FetchRSSDirect(ctx, s.httpClient, s.directHTTP, acc)
+	case PlatformWechatChannels:
+		res, err = FetchWechatChannelsDirect(ctx, s.directHTTP, acc)
 	default:
 		err = fmt.Errorf("平台 %s 需通过 Chrome 灵感捕手扩展巡检", acc.Platform)
 	}
@@ -764,6 +779,9 @@ func (s *RadarService) NextWorkerTask(workerVersion string, skipPlatforms ...str
 		}
 		if a.Platform == PlatformXiaohongshu {
 			return s.xhsGuardAllows(rec, cfg, now, isManualBatch)
+		}
+		if a.Platform == PlatformWechatArticle && rec.WxNextAllowedUnix > now.Unix() {
+			return false
 		}
 		if exp := rec.PausedUntil[a.Platform]; exp > now.Unix() {
 			return false
@@ -922,6 +940,10 @@ func (s *RadarService) IngestWorkerReport(rep RadarWorkerReport) (int, error) {
 				prefix = "抖音号 "
 			} else if acc.Platform == PlatformXiaohongshu {
 				prefix = "小红书号 "
+			} else if acc.Platform == PlatformWechatArticle {
+				prefix = "公众号 "
+			} else if acc.Platform == PlatformWechatChannels {
+				prefix = "视频号 "
 			}
 			acc.Name = prefix + shortTail(acc.PlatformUserID, 8)
 		} else {
@@ -929,7 +951,11 @@ func (s *RadarService) IngestWorkerReport(rep RadarWorkerReport) (int, error) {
 		}
 	}
 	acc.LastCheckedAt = nowStr
-	acc.NextCheckAt = computeNextCheck(acc, cfg, now)
+	if acc.Platform == PlatformWechatChannels && strings.HasPrefix(acc.PlatformUserID, "author:") {
+		acc.NextCheckAt = ""
+	} else {
+		acc.NextCheckAt = computeNextCheck(acc, cfg, now)
+	}
 
 	if status == RadarStatusNeedsLogin || status == RadarStatusError {
 		acc.Status = status
@@ -940,6 +966,9 @@ func (s *RadarService) IngestWorkerReport(rep RadarWorkerReport) (int, error) {
 			if acc.Platform == PlatformXiaohongshu {
 				rec.XhsChecks = append(rec.XhsChecks, now.Unix())
 				rec.XhsNextAllowedUnix = now.Add(time.Duration(90+rand.Intn(91)) * time.Second).Unix()
+			}
+			if acc.Platform == PlatformWechatArticle {
+				rec.WxNextAllowedUnix = now.Add(time.Duration(60+rand.Intn(61)) * time.Second).Unix()
 			}
 			if status == RadarStatusNeedsLogin && acc.Platform == PlatformXiaohongshu {
 				// Persisted platform-level circuit breaker for Xiaohongshu: pause for 4 hours.
@@ -963,6 +992,10 @@ func (s *RadarService) IngestWorkerReport(rep RadarWorkerReport) (int, error) {
 			// Record completed XHS check and enforce 90~180s randomized cooldown before next XHS profile.
 			rec.XhsChecks = append(rec.XhsChecks, now.Unix())
 			rec.XhsNextAllowedUnix = now.Add(time.Duration(90+rand.Intn(91)) * time.Second).Unix()
+		}
+		if acc.Platform == PlatformWechatArticle {
+			// Enforce 60~120s randomized cooldown between WeChat MP backend checks to avoid freq control.
+			rec.WxNextAllowedUnix = now.Add(time.Duration(60+rand.Intn(61)) * time.Second).Unix()
 		}
 		s.saveGuard(rec)
 		s.mu.Unlock()

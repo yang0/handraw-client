@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/url"
@@ -31,6 +32,12 @@ var (
 	ytChannelIDRe   = regexp.MustCompile(`/channel/(UC[A-Za-z0-9_-]{16,40})`)
 	ytHandleRe      = regexp.MustCompile(`^/(@[A-Za-z0-9._-]{2,64})`)
 	xHandleRe       = regexp.MustCompile(`^/([A-Za-z0-9_]{1,30})(?:/|$)`)
+	wxNamePrefixRe  = regexp.MustCompile(`(?i)^(?:微信公众号|公众号|微信|wx|mp)\s*[:：]\s*(.+)$`)
+	rssPrefixRe     = regexp.MustCompile(`(?i)^(?:rss|atom|feed)\s*[:：]\s*(https?://\S+)$`)
+	wxHTMLBizRe     = regexp.MustCompile(`(?is)(?:var\s+biz\s*=\s*|__biz=)["']?([A-Za-z0-9+/=%_-]{10,48})["']?`)
+	wxHTMLNickRe    = regexp.MustCompile(`(?is)(?:var\s+nickname\s*=\s*(?:htmlDecode\()?|nickname\s*:\s*)["']([^"'\n]{1,80})["']`)
+	wxHTMLJsNameRe  = regexp.MustCompile(`(?is)<a[^>]*id=["']js_name["'][^>]*>(.*?)</a>`)
+	wxHTMLTagStrip  = regexp.MustCompile(`<[^>]+>`)
 )
 
 var xReservedPaths = map[string]bool{
@@ -56,12 +63,102 @@ func ExtractProfileURLs(raw string) []string {
 	return out
 }
 
-// ParseProfileURL recognizes Douyin, Xiaohongshu, Bilibili, and YouTube creator profile URLs
-// as well as single video/note share links (which automatically resolve to the creator's profile).
+// ExtractProfileInputs extracts both profile/share URLs and line-based shorthand entries
+// such as "公众号:少数派" or "rss:https://example.com/feed.xml".
+func ExtractProfileInputs(raw string) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(s string) {
+		s = strings.TrimSpace(s)
+		if s == "" || seen[s] {
+			return
+		}
+		seen[s] = true
+		out = append(out, s)
+	}
+
+	for _, line := range strings.Split(raw, "\n") {
+		ln := strings.TrimSpace(line)
+		if ln == "" {
+			continue
+		}
+		if m := rssPrefixRe.FindStringSubmatch(ln); len(m) == 2 {
+			u := strings.TrimRight(strings.TrimSpace(m[1]), ".,;:!?，。；：！？")
+			if u != "" {
+				seen[u] = true
+				add("rss:" + u)
+				continue
+			}
+		}
+		if m := wxNamePrefixRe.FindStringSubmatch(ln); len(m) == 2 {
+			name := strings.TrimSpace(m[1])
+			if name != "" && !strings.HasPrefix(strings.ToLower(name), "http://") && !strings.HasPrefix(strings.ToLower(name), "https://") {
+				add("公众号:" + name)
+				continue
+			}
+		}
+		for _, u := range ExtractProfileURLs(ln) {
+			add(u)
+		}
+	}
+	return out
+}
+
+func looksLikeRSSFeedURL(u *url.URL) bool {
+	if u == nil {
+		return false
+	}
+	lowPath := strings.ToLower(strings.TrimSpace(u.Path))
+	lowQuery := strings.ToLower(strings.TrimSpace(u.RawQuery))
+	for _, suf := range []string{".xml", ".rss", ".atom"} {
+		if strings.HasSuffix(lowPath, suf) {
+			return true
+		}
+	}
+	for _, seg := range []string{"/rss", "/feed", "/feeds/", "/atom"} {
+		if strings.Contains(lowPath, seg) {
+			return true
+		}
+	}
+	if strings.Contains(lowQuery, "format=rss") || strings.Contains(lowQuery, "format=atom") || strings.Contains(lowQuery, "feed=rss") {
+		return true
+	}
+	return false
+}
+
+// ParseProfileURL recognizes Douyin, Xiaohongshu, Bilibili, YouTube, X, WeChat Official Accounts
+// (name shorthand, article links, appmsgalbum collections), WeChat Channels (preview profile & share links),
+// and RSS/Atom feed URLs.
 func ParseProfileURL(rawURL string) (ParsedProfile, error) {
 	s := strings.TrimSpace(rawURL)
 	if s == "" {
 		return ParsedProfile{}, fmt.Errorf("主页链接不能为空")
+	}
+	if m := wxNamePrefixRe.FindStringSubmatch(s); len(m) == 2 {
+		name := strings.TrimSpace(m[1])
+		if name != "" && !strings.HasPrefix(strings.ToLower(name), "http://") && !strings.HasPrefix(strings.ToLower(name), "https://") {
+			return ParsedProfile{
+				Platform:       PlatformWechatArticle,
+				Engine:         RadarEngineExtension,
+				ProfileURL:     "https://mp.weixin.qq.com/#handraw_wx=" + url.QueryEscape(name),
+				PlatformUserID: "name:" + name,
+				HintName:       name,
+			}, nil
+		}
+	}
+	if m := rssPrefixRe.FindStringSubmatch(s); len(m) == 2 {
+		feedURL := strings.TrimSpace(m[1])
+		fu, err := url.Parse(feedURL)
+		if err != nil || fu.Host == "" {
+			return ParsedProfile{}, fmt.Errorf("无法解析 RSS 链接：%s", rawURL)
+		}
+		return ParsedProfile{
+			Platform:       PlatformRSS,
+			Engine:         RadarEngineDirect,
+			ProfileURL:     feedURL,
+			PlatformUserID: feedURL,
+			HintName:       fu.Hostname(),
+		}, nil
 	}
 	if !strings.HasPrefix(strings.ToLower(s), "http://") && !strings.HasPrefix(strings.ToLower(s), "https://") {
 		s = "https://" + s
@@ -253,9 +350,117 @@ func ParseProfileURL(rawURL string) (ParsedProfile, error) {
 			PlatformUserID: low,
 			HintName:       "@" + handle,
 		}, nil
+
+	case host == "mp.weixin.qq.com":
+		lowPath := strings.ToLower(path)
+		q := u.Query()
+		if strings.HasPrefix(lowPath, "/mp/appmsgalbum") {
+			biz := strings.TrimSpace(q.Get("__biz"))
+			albumID := strings.TrimSpace(q.Get("album_id"))
+			if biz == "" || albumID == "" {
+				return ParsedProfile{}, fmt.Errorf("公众号合集链接缺少 __biz 或 album_id 参数")
+			}
+			canon := fmt.Sprintf("https://mp.weixin.qq.com/mp/appmsgalbum?__biz=%s&action=getalbum&album_id=%s", url.QueryEscape(biz), url.QueryEscape(albumID))
+			return ParsedProfile{
+				Platform:       PlatformWechatArticle,
+				Engine:         RadarEngineDirect,
+				ProfileURL:     canon,
+				PlatformUserID: "album:" + biz + ":" + albumID,
+				HintName:       "公众号合集 " + shortTail(albumID, 6),
+			}, nil
+		}
+		if strings.HasPrefix(lowPath, "/mp/profile_ext") {
+			biz := strings.TrimSpace(q.Get("__biz"))
+			if biz == "" {
+				return ParsedProfile{}, fmt.Errorf("公众号主页链接缺少 __biz 参数")
+			}
+			return ParsedProfile{
+				Platform:       PlatformWechatArticle,
+				Engine:         RadarEngineExtension,
+				ProfileURL:     "https://mp.weixin.qq.com/mp/profile_ext?action=home&__biz=" + url.QueryEscape(biz),
+				PlatformUserID: biz,
+				HintName:       "公众号 " + shortTail(biz, 8),
+			}, nil
+		}
+		if strings.HasPrefix(lowPath, "/s") || strings.HasPrefix(lowPath, "/mp/appmsg/show") {
+			biz := strings.TrimSpace(q.Get("__biz"))
+			return ParsedProfile{
+				Platform:       PlatformWechatArticle,
+				Engine:         RadarEngineExtension,
+				ProfileURL:     CanonicalizeURL(s),
+				PlatformUserID: biz,
+				HintName:       "公众号（解析中…）",
+				NeedsResolve:   true,
+				PendingAuthor:  biz == "",
+			}, nil
+		}
+		return ParsedProfile{}, fmt.Errorf("请粘贴公众号文章链接、合集链接，或直接输入「公众号:名称」")
+
+	case host == "weixin.qq.com" && strings.HasPrefix(strings.ToLower(path), "/sph/"):
+		m := wxSphShortRe.FindStringSubmatch(path)
+		if len(m) != 2 {
+			return ParsedProfile{}, fmt.Errorf("视频号分享链接格式无效（示例：https://weixin.qq.com/sph/xxxxx）")
+		}
+		code := m[1]
+		return ParsedProfile{
+			Platform:       PlatformWechatChannels,
+			Engine:         RadarEngineDirect,
+			ProfileURL:     "https://weixin.qq.com/sph/" + code,
+			PlatformUserID: "sph:" + code,
+			HintName:       "视频号（解析中…" + shortTail(code, 5) + "）",
+			NeedsResolve:   true,
+		}, nil
+
+	case host == "channels.weixin.qq.com":
+		lowPath := strings.ToLower(path)
+		q := u.Query()
+		if strings.Contains(lowPath, "/pages/profile") {
+			eid := strings.TrimSpace(q.Get("eid"))
+			if eid == "" {
+				return ParsedProfile{}, fmt.Errorf("视频号主页预览链接缺少 eid 参数")
+			}
+			return ParsedProfile{
+				Platform:       PlatformWechatChannels,
+				Engine:         RadarEngineDirect,
+				ProfileURL:     "https://channels.weixin.qq.com/finder-preview/pages/profile?eid=" + url.QueryEscape(eid),
+				PlatformUserID: "eid:" + eid,
+				HintName:       "视频号 " + shortTail(eid, 8),
+			}, nil
+		}
+		if strings.Contains(lowPath, "/pages/sph") {
+			id := strings.TrimSpace(q.Get("id"))
+			if id != "" {
+				return ParsedProfile{
+					Platform:       PlatformWechatChannels,
+					Engine:         RadarEngineDirect,
+					ProfileURL:     "https://weixin.qq.com/sph/" + id,
+					PlatformUserID: "sph:" + id,
+					HintName:       "视频号（解析中…" + shortTail(id, 5) + "）",
+				}, nil
+			}
+		}
+		if eid := strings.TrimSpace(q.Get("eid")); eid != "" {
+			return ParsedProfile{
+				Platform:       PlatformWechatChannels,
+				Engine:         RadarEngineDirect,
+				ProfileURL:     "https://channels.weixin.qq.com/finder-preview/pages/feed?eid=" + url.QueryEscape(eid),
+				PlatformUserID: "feed:" + eid,
+				HintName:       "视频号（解析中…" + shortTail(eid, 5) + "）",
+			}, nil
+		}
+		return ParsedProfile{}, fmt.Errorf("请粘贴视频号主页预览链接或 weixin.qq.com/sph/... 分享链接")
+
+	case looksLikeRSSFeedURL(u):
+		return ParsedProfile{
+			Platform:       PlatformRSS,
+			Engine:         RadarEngineDirect,
+			ProfileURL:     s,
+			PlatformUserID: s,
+			HintName:       host,
+		}, nil
 	}
 
-	return ParsedProfile{}, fmt.Errorf("暂不支持该链接平台（当前支持：抖音、小红书、B站、YouTube、X 主页或作品链接）")
+	return ParsedProfile{}, fmt.Errorf("暂不支持该链接平台（支持：抖音、小红书、B站、YouTube、X、公众号:名称 / 公众号文章或合集、视频号链接、RSS 订阅源）")
 }
 
 // ResolveShortProfileURL follows redirects for short share links (v.douyin.com / xhslink.com / b23.tv)
@@ -272,6 +477,45 @@ func ResolveShortProfileURL(ctx context.Context, hc *http.Client, p ParsedProfil
 				return resolved, nil
 			}
 		}
+	}
+
+	// Fast path: WeChat Official Account article URL -> extract __biz and nickname directly from HTML.
+	if p.Platform == PlatformWechatArticle {
+		if resolved, ok := resolveWechatArticleAuthor(ctx, hc, p); ok {
+			return resolved, nil
+		}
+		// Graceful fallback: let Chrome extension resolve or query if direct HTML fetch was rate-limited.
+		p.NeedsResolve = false
+		return p, nil
+	}
+
+	// Fast path: WeChat Channels short share link (weixin.qq.com/sph/<id>) -> inspect 1st redirect hop
+	// to distinguish creator profile links (/pages/profile?eid=...) from single video share links (/pages/sph?id=...).
+	if p.Platform == PlatformWechatChannels {
+		noFollow := *hc
+		noFollow.CheckRedirect = func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}
+		if req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.ProfileURL, nil); err == nil {
+			req.Header.Set("User-Agent", radarBrowserUA)
+			if resp, err := noFollow.Do(req); err == nil {
+				loc := strings.TrimSpace(resp.Header.Get("Location"))
+				resp.Body.Close()
+				if loc != "" {
+					if baseU, bErr := url.Parse(p.ProfileURL); bErr == nil {
+						if locU, lErr := url.Parse(loc); lErr == nil {
+							target := baseU.ResolveReference(locU).String()
+							if parsed, pErr := ParseProfileURL(target); pErr == nil && parsed.Platform == PlatformWechatChannels {
+								parsed.NeedsResolve = false
+								return parsed, nil
+							}
+						}
+					}
+				}
+			}
+		}
+		p.NeedsResolve = false
+		return p, nil
 	}
 
 	// Follow only the first redirect hop cleanly (avoid downloading heavy SSR pages or redirect loops).
@@ -352,6 +596,65 @@ func resolveBiliVideoAuthor(ctx context.Context, hc *http.Client, bvid string) (
 		PlatformUserID: mid,
 		HintName:       firstNonEmptyStr(body.Data.Owner.Name, "UP主 "+mid),
 	}, true
+}
+
+func resolveWechatArticleAuthor(ctx context.Context, hc *http.Client, orig ParsedProfile) (ParsedProfile, bool) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, orig.ProfileURL, nil)
+	if err != nil {
+		return ParsedProfile{}, false
+	}
+	req.Header.Set("User-Agent", radarBrowserUA)
+	req.Header.Set("Referer", "https://mp.weixin.qq.com/")
+	req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9")
+	resp, err := hc.Do(req)
+	if err != nil {
+		return ParsedProfile{}, false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		return ParsedProfile{}, false
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if err != nil {
+		return ParsedProfile{}, false
+	}
+	doc := string(raw)
+	biz := strings.TrimSpace(orig.PlatformUserID)
+	if biz == "" {
+		if m := wxHTMLBizRe.FindStringSubmatch(doc); len(m) == 2 {
+			cand := strings.TrimSpace(m[1])
+			if dec, dErr := url.QueryUnescape(cand); dErr == nil && dec != "" {
+				cand = dec
+			}
+			if len(cand) >= 10 {
+				biz = cand
+			}
+		}
+	}
+	nick := ""
+	if m := wxHTMLJsNameRe.FindStringSubmatch(doc); len(m) == 2 {
+		nick = strings.TrimSpace(html.UnescapeString(wxHTMLTagStrip.ReplaceAllString(m[1], "")))
+	}
+	if nick == "" {
+		if m := wxHTMLNickRe.FindStringSubmatch(doc); len(m) == 2 {
+			nick = strings.TrimSpace(html.UnescapeString(m[1]))
+		}
+	}
+	if biz == "" && nick == "" {
+		return ParsedProfile{}, false
+	}
+	out := orig
+	out.NeedsResolve = false
+	out.PendingAuthor = false
+	if biz != "" {
+		out.PlatformUserID = biz
+		out.ProfileURL = "https://mp.weixin.qq.com/mp/profile_ext?action=home&__biz=" + url.QueryEscape(biz)
+	} else {
+		out.PlatformUserID = "name:" + nick
+		out.ProfileURL = "https://mp.weixin.qq.com/#handraw_wx=" + url.QueryEscape(nick)
+	}
+	out.HintName = firstNonEmptyStr(nick, "公众号 "+shortTail(biz, 8))
+	return out, true
 }
 
 func shortTail(s string, n int) string {

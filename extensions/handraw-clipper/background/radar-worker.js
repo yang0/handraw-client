@@ -3,12 +3,15 @@
 // serial 1-account-at-a-time with human-like pacing) for Douyin & Xiaohongshu profiles.
 
 const RADAR_ALARM_NAME = "handraw-radar-poll";
-const WORKER_VERSION = "1.1.1";
+const WORKER_VERSION = "1.2.0";
 const DOUYIN_COOLDOWN_MS = 28000;
 const X_COOLDOWN_MS = 35000;
 const XHS_MIN_COOLDOWN_MS = 65000;
 const XHS_MAX_COOLDOWN_MS = 135000;
 const XHS_MAX_PER_HOUR = 6;
+const WX_MIN_COOLDOWN_MS = 65000;
+const WX_MAX_COOLDOWN_MS = 115000;
+const WX_MAX_PER_HOUR = 8;
 const X_OPS_CACHE_KEY = "handraw_x_gql_ops_v1";
 const X_OPS_TTL_MS = 6 * 3600 * 1000;
 const X_PLACEHOLDER_URL = "https://raw.githubusercontent.com/fa0311/twitter-openapi/refs/heads/main/src/config/placeholder.json";
@@ -18,6 +21,8 @@ let lastDouyinAt = 0;
 let lastXAt = 0;
 let nextXhsAllowedAt = 0;
 let xhsRunTimestamps = [];
+let nextWxAllowedAt = 0;
+let wxRunTimestamps = [];
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -1143,7 +1148,237 @@ function extractAuthorProfileUrlInPage(platform) {
   return null;
 }
 
+// Executed in page MAIN world on a logged-in mp.weixin.qq.com tab to fetch an Official Account's
+// latest published articles using the official editor searchbiz + appmsg endpoints (zero third-party APIs).
+async function fetchWechatMpAccountInPage(token, queryName, knownFakeId, maxItems) {
+  const sleepIn = (ms) => new Promise((r) => setTimeout(r, ms));
+  const cleanStr = (v) => String(v || "").trim();
+  const normUrl = (u) => {
+    const s = cleanStr(u);
+    if (!s) return "";
+    if (s.startsWith("//")) return "https:" + s;
+    return s.replace(/^http:\/\//i, "https://");
+  };
+
+  let fakeid = cleanStr(knownFakeId);
+  let name = cleanStr(queryName);
+  let handle = "";
+  let avatarUrl = "";
+  let bio = "";
+
+  const checkRet = (ret, errmsg) => {
+    const code = Number(ret || 0);
+    if (code === 0) return null;
+    if (code === 200003) {
+      return {
+        status: "needs_login",
+        error: "微信公众号后台登录态已过期，请在 Chrome 重新扫码登录 mp.weixin.qq.com",
+      };
+    }
+    if (code === 200013) {
+      return {
+        status: "needs_login",
+        error: "微信公众号后台触发频率限制（200013），已自动熔断暂停 4 小时，请稍后再试",
+      };
+    }
+    return {
+      status: "error",
+      error: `公众号后台接口返回错误(${code})：${cleanStr(errmsg) || "请稍后重试"}`,
+    };
+  };
+
+  // Resolve fakeid (and profile metadata) via searchbiz when missing or only a name was supplied.
+  if (!fakeid || fakeid.startsWith("name:")) {
+    const q = fakeid.startsWith("name:") ? cleanStr(fakeid.slice(5)) : name;
+    if (!q) {
+      return { status: "error", error: "缺少公众号名称或 __biz，无法在公众号后台检索" };
+    }
+    const sUrl = `/cgi-bin/searchbiz?action=search_biz&begin=0&count=5&query=${encodeURIComponent(q)}&token=${encodeURIComponent(token)}&lang=zh_CN&f=json&ajax=1`;
+    const sResp = await fetch(sUrl, { credentials: "include" }).then((r) => r.json()).catch(() => null);
+    if (!sResp || typeof sResp !== "object") {
+      return { status: "needs_login", error: "无法访问公众号后台检索接口，请确认 Chrome 已登录 mp.weixin.qq.com" };
+    }
+    const errObj = checkRet(sResp?.base_resp?.ret, sResp?.base_resp?.err_msg);
+    if (errObj) return errObj;
+
+    const list = Array.isArray(sResp.list) ? sResp.list : [];
+    if (!list.length) {
+      return { status: "error", error: `未在公众号后台搜到名为「${q}」的公众号，请核对名称或改贴文章链接` };
+    }
+    const qLow = q.toLowerCase();
+    const matched = list.find((it) => cleanStr(it.nickname).toLowerCase() === qLow) || list[0];
+    fakeid = cleanStr(matched.fakeid);
+    name = cleanStr(matched.nickname) || q;
+    handle = cleanStr(matched.alias);
+    avatarUrl = normUrl(matched.round_head_img);
+    bio = cleanStr(matched.signature);
+    if (!fakeid) {
+      return { status: "error", error: `未获取到公众号「${q}」的有效 fakeid` };
+    }
+    await sleepIn(1200 + Math.floor(Math.random() * 900));
+  }
+
+  const count = Math.max(5, Math.min(Number(maxItems) || 10, 10));
+  const aUrl = `/cgi-bin/appmsg?action=list_ex&begin=0&count=${count}&fakeid=${encodeURIComponent(fakeid)}&type=9&query=&token=${encodeURIComponent(token)}&lang=zh_CN&f=json&ajax=1`;
+  const aResp = await fetch(aUrl, { credentials: "include" }).then((r) => r.json()).catch(() => null);
+  if (!aResp || typeof aResp !== "object") {
+    return { status: "needs_login", error: "无法读取公众号文章列表，请确认 Chrome 已登录 mp.weixin.qq.com" };
+  }
+  const errObj = checkRet(aResp?.base_resp?.ret, aResp?.base_resp?.err_msg);
+  if (errObj) return errObj;
+
+  const rawList = Array.isArray(aResp.app_msg_list) ? aResp.app_msg_list : [];
+  const posts = [];
+  const seen = new Set();
+  for (const it of rawList) {
+    const link = normUrl(it.link);
+    const title = cleanStr(it.title);
+    const itemId = cleanStr(it.aid || it.appmsgid || "");
+    const key = itemId || link || title;
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    const ts = Number(it.update_time || it.create_time || 0);
+    const pubAt = ts > 0 ? new Date(ts * 1000).toISOString() : "";
+    posts.push({
+      itemId,
+      title: title.slice(0, 180),
+      summary: cleanStr(it.digest).slice(0, 320),
+      sourceUrl: link,
+      coverUrl: normUrl(it.cover),
+      coverWidth: 900,
+      coverHeight: 383,
+      contentType: Number(it.item_show_type) === 8 ? "gallery" : "article",
+      publishedAt: pubAt,
+      metrics: { metricSource: "clipper" },
+    });
+  }
+
+  return {
+    status: "ok",
+    profile: {
+      name,
+      handle,
+      avatarUrl,
+      bio,
+      platformUserId: fakeid,
+      profileUrl: `https://mp.weixin.qq.com/mp/profile_ext?action=home&__biz=${encodeURIComponent(fakeid)}`,
+    },
+    posts,
+  };
+}
+
+function extractWechatArticleIdentityInPage() {
+  const biz = String(window.biz || "").trim();
+  const nick = String(
+    document.querySelector("#js_name")?.textContent ||
+    window.nickname ||
+    ""
+  ).trim();
+  return { biz, nickname: nick };
+}
+
+async function runWechatMpRadarTask(task) {
+  let tempArticleTabId = null;
+  let tempMpTabId = null;
+  try {
+    let knownFakeId = String(task.platformUserId || "").trim();
+    let queryName = String(task.name || "").trim();
+    if (knownFakeId.startsWith("name:")) {
+      queryName = knownFakeId.slice(5).trim() || queryName;
+    }
+
+    // If the user pasted a single mp.weixin.qq.com/s/... article URL and Go couldn't extract __biz,
+    // read window.biz / #js_name inside a brief background tab first.
+    if (!knownFakeId && /mp\.weixin\.qq\.com\/(?:s|mp\/appmsg\/show)/i.test(String(task.profileUrl || ""))) {
+      const aTab = await chrome.tabs.create({ url: task.profileUrl, active: false });
+      tempArticleTabId = aTab.id;
+      await waitForTabComplete(tempArticleTabId, 18000);
+      await sleep(1600);
+      const idRes = await chrome.scripting.executeScript({
+        target: { tabId: tempArticleTabId },
+        world: "MAIN",
+        func: extractWechatArticleIdentityInPage,
+      }).catch(() => null);
+      const got = idRes?.[0]?.result || {};
+      if (got.biz) knownFakeId = got.biz;
+      if (got.nickname) queryName = got.nickname;
+      await chrome.tabs.remove(tempArticleTabId).catch(() => {});
+      tempArticleTabId = null;
+      if (!knownFakeId && !queryName) {
+        return {
+          status: "error",
+          error: "未能从该公众号文章页识别出公众号名称或 __biz，请改用「公众号:名称」添加",
+        };
+      }
+    }
+
+    // Reuse an already-logged-in mp.weixin.qq.com tab if present; otherwise probe mp.weixin.qq.com in background.
+    let targetTabId = null;
+    let mpToken = "";
+    const openTabs = await chrome.tabs.query({ url: "https://mp.weixin.qq.com/*" }).catch(() => []);
+    for (const tb of openTabs) {
+      try {
+        const u = new URL(tb.url || "");
+        const tk = u.searchParams.get("token");
+        if (tk && u.pathname.startsWith("/cgi-bin/")) {
+          targetTabId = tb.id;
+          mpToken = tk;
+          break;
+        }
+      } catch {}
+    }
+
+    if (!targetTabId || !mpToken) {
+      const mpTab = await chrome.tabs.create({ url: "https://mp.weixin.qq.com/", active: false });
+      tempMpTabId = mpTab.id;
+      await waitForTabComplete(tempMpTabId, 18000);
+      await sleep(2200);
+      const refreshed = await chrome.tabs.get(tempMpTabId).catch(() => null);
+      try {
+        const u = new URL(refreshed?.url || "");
+        const tk = u.searchParams.get("token");
+        if (tk && u.pathname.startsWith("/cgi-bin/")) {
+          targetTabId = tempMpTabId;
+          mpToken = tk;
+        }
+      } catch {}
+    }
+
+    if (!targetTabId || !mpToken) {
+      return {
+        status: "needs_login",
+        error: "请先在 Chrome 登录一次个人微信公众号后台（mp.weixin.qq.com，免费订阅号即可），再刷新对标雷达",
+      };
+    }
+
+    const maxItems = Number(task.maxItems) > 0 ? Number(task.maxItems) : 10;
+    const execRes = await chrome.scripting.executeScript({
+      target: { tabId: targetTabId },
+      world: "MAIN",
+      func: fetchWechatMpAccountInPage,
+      args: [mpToken, queryName, knownFakeId, maxItems],
+    });
+    const out = execRes?.[0]?.result;
+    if (!out || typeof out !== "object") {
+      return { status: "error", error: "微信公众号后台数据读取返回空结果" };
+    }
+    return out;
+  } catch (err) {
+    return { status: "error", error: err?.message || String(err) };
+  } finally {
+    if (tempArticleTabId !== null) {
+      await chrome.tabs.remove(tempArticleTabId).catch(() => {});
+    }
+    if (tempMpTabId !== null) {
+      await chrome.tabs.remove(tempMpTabId).catch(() => {});
+    }
+  }
+}
+
 async function runSingleRadarTask(cfg, task) {
+  if (task.platform === "wechat_article") {
+    return runWechatMpRadarTask(task);
+  }
   let tabId = null;
   try {
     let targetUrl = task.profileUrl;
@@ -1250,7 +1485,8 @@ export async function pollRadarOnce(loadConfig, { force = false } = {}) {
   if (radarBusy) return { ok: true, busy: true };
   const now = Date.now();
   xhsRunTimestamps = xhsRunTimestamps.filter((ts) => now - ts < 3600 * 1000);
-  if (!force && now - lastDouyinAt < DOUYIN_COOLDOWN_MS && now < nextXhsAllowedAt && now - lastXAt < X_COOLDOWN_MS) {
+  wxRunTimestamps = wxRunTimestamps.filter((ts) => now - ts < 3600 * 1000);
+  if (!force && now - lastDouyinAt < DOUYIN_COOLDOWN_MS && now < nextXhsAllowedAt && now - lastXAt < X_COOLDOWN_MS && now < nextWxAllowedAt) {
     return { ok: true, cooldown: true };
   }
   const cfg = await loadConfig();
@@ -1273,13 +1509,15 @@ export async function pollRadarOnce(loadConfig, { force = false } = {}) {
     // Check local cooldown before pulling a task so we don't lease and drop it.
     const nowCheck = Date.now();
     const xhsCooling = !force && (nowCheck < nextXhsAllowedAt || xhsRunTimestamps.length >= XHS_MAX_PER_HOUR);
+    const wxCooling = !force && (nowCheck < nextWxAllowedAt || wxRunTimestamps.length >= WX_MAX_PER_HOUR);
     const dyCooling = !force && (nowCheck - lastDouyinAt < DOUYIN_COOLDOWN_MS);
     const xCooling = !force && (nowCheck - lastXAt < X_COOLDOWN_MS);
     const skipList = [];
     if (xhsCooling) skipList.push("xiaohongshu");
+    if (wxCooling) skipList.push("wechat_article");
     if (dyCooling) skipList.push("douyin");
     if (xCooling) skipList.push("x_article");
-    if (skipList.length >= 3) {
+    if (skipList.length >= 4) {
       return { ok: true, cooldown: true };
     }
     const qs = new URLSearchParams({ v: WORKER_VERSION });
@@ -1327,6 +1565,9 @@ export async function pollRadarOnce(loadConfig, { force = false } = {}) {
     if (task.platform === "xiaohongshu") {
       xhsRunTimestamps.push(finNow);
       nextXhsAllowedAt = finNow + XHS_MIN_COOLDOWN_MS + Math.floor(Math.random() * (XHS_MAX_COOLDOWN_MS - XHS_MIN_COOLDOWN_MS));
+    } else if (task.platform === "wechat_article") {
+      wxRunTimestamps.push(finNow);
+      nextWxAllowedAt = finNow + WX_MIN_COOLDOWN_MS + Math.floor(Math.random() * (WX_MAX_COOLDOWN_MS - WX_MIN_COOLDOWN_MS));
     } else if (task.platform === "x_article") {
       lastXAt = finNow;
       if ((extracted.status || "ok") === "ok") {

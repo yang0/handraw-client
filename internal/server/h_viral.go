@@ -264,6 +264,8 @@ func refererForViralCover(host string) (referer string, preferDirect bool) {
 		return "https://www.zhihu.com/", true
 	case h == "qpic.cn" || strings.HasSuffix(h, ".qpic.cn") || strings.HasSuffix(h, ".weixin.qq.com"):
 		return "https://mp.weixin.qq.com/", true
+	case h == "finder.video.qq.com" || strings.HasSuffix(h, ".finder.video.qq.com") || h == "qlogo.cn" || strings.HasSuffix(h, ".qlogo.cn"):
+		return "https://channels.weixin.qq.com/", true
 	case strings.HasSuffix(h, ".douyinpic.com") || strings.HasSuffix(h, ".byteimg.com") || strings.HasSuffix(h, ".snssdk.com") || strings.HasSuffix(h, ".bytedance.com"):
 		return "https://www.douyin.com/", true
 	case h == "xhscdn.com" || strings.HasSuffix(h, ".xhscdn.com") || strings.HasSuffix(h, ".xiaohongshu.com"):
@@ -1260,6 +1262,77 @@ func (s *Server) viralAnalyze(_ http.ResponseWriter, r *http.Request) (any, erro
 	}
 	s.trackViralFeature("viral_ai_analyze", map[string]any{"platform": saved.Platform})
 	return map[string]any{"ok": true, "item": saved}, nil
+}
+
+// ---------- Direct URL Resolve (WeChat Channels share link / WeChat Official Account article) ----------
+
+func (s *Server) viralResolveURL(_ http.ResponseWriter, r *http.Request) (any, error) {
+	var req struct {
+		URL string `json:"url"`
+	}
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	raw := strings.TrimSpace(req.URL)
+	if urls := viral.ExtractProfileURLs(raw); len(urls) > 0 {
+		raw = urls[0]
+	}
+	if raw == "" {
+		return nil, bad("请先粘贴有效的视频号或公众号链接")
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return nil, bad("无法解析链接格式")
+	}
+	host := strings.ToLower(u.Hostname())
+	directTr := netutil.NewTransport()
+	directTr.Proxy = nil
+	directHC := &http.Client{Timeout: 18 * time.Second, Transport: directTr}
+
+	if host == "channels.weixin.qq.com" || (host == "weixin.qq.com" && strings.HasPrefix(strings.ToLower(u.Path), "/sph/")) {
+		feed, err := viral.ResolveWechatChannelsURL(r.Context(), directHC, raw)
+		if err != nil {
+			return nil, bad(err.Error())
+		}
+		return map[string]any{
+			"ok":           true,
+			"platform":     viral.PlatformWechatChannels,
+			"contentType":  viral.ContentVideo,
+			"title":        feed.Title,
+			"summary":      feed.Summary,
+			"authorName":   feed.AuthorName,
+			"authorAvatar": feed.AuthorAvatar,
+			"coverUrl":     feed.CoverURL,
+			"sourceUrl":    feed.SourceURL,
+			"publishedAt":  feed.PublishedAt,
+			"metrics":      feed.Metrics,
+		}, nil
+	}
+
+	if host == "mp.weixin.qq.com" {
+		ext, err := (wechatMPAdapter{}).Extract(r.Context(), raw, u)
+		if err != nil {
+			return nil, err
+		}
+		cover := ""
+		if len(ext.Images) > 0 {
+			cover = ext.Images[0]
+		}
+		return map[string]any{
+			"ok":          true,
+			"platform":    viral.PlatformWechatArticle,
+			"contentType": viral.ContentArticle,
+			"title":       ext.Title,
+			"summary":     firstNRunes(strings.TrimSpace(ext.Text), 320),
+			"rawText":     ext.Text,
+			"authorName":  ext.Author,
+			"coverUrl":    cover,
+			"sourceUrl":   viral.CanonicalizeURL(firstStr(ext.SourceURL, raw)),
+			"metrics":     viral.Metrics{MetricSource: "api"},
+		}, nil
+	}
+
+	return nil, bad("当前快速解析仅支持微信视频号（weixin.qq.com/sph/...）和微信公众号文章（mp.weixin.qq.com/s/...）链接")
 }
 
 func unmarshalLooseJSON(raw string, dst any) error {

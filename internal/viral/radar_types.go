@@ -1,8 +1,8 @@
 package viral
 
 // Radar engine modes:
-//   - "direct": fetched silently in pure Go (YouTube official RSS, Bilibili space API)
-//   - "extension": fetched silently via the user's logged-in Chrome handraw-clipper worker (Douyin, Xiaohongshu)
+//   - "direct": fetched silently in pure Go (YouTube official RSS, Bilibili space API, WeChat album, RSS/Atom, WeChat Channels preview)
+//   - "extension": fetched silently via the user's logged-in Chrome handraw-clipper worker (Douyin, Xiaohongshu, X, WeChat MP backend)
 const (
 	RadarEngineDirect    = "direct"
 	RadarEngineExtension = "extension"
@@ -18,12 +18,13 @@ const (
 	RadarStatusError      = "error"
 )
 
-// RadarPlatformEngine returns which fetch engine handles a radar platform.
+// RadarPlatformEngine returns the default fetch engine for a radar platform.
+// Note: some platforms (e.g. wechat_article appmsgalbum vs MP backend) set Engine per account.
 func RadarPlatformEngine(platform string) string {
 	switch NormalizePlatform(platform) {
-	case PlatformYouTube, PlatformBilibili:
+	case PlatformYouTube, PlatformBilibili, PlatformRSS, PlatformWechatChannels:
 		return RadarEngineDirect
-	case PlatformDouyin, PlatformXiaohongshu, PlatformXArticle:
+	case PlatformDouyin, PlatformXiaohongshu, PlatformXArticle, PlatformWechatArticle:
 		return RadarEngineExtension
 	default:
 		return ""
