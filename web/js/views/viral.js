@@ -1,4 +1,4 @@
-import { api, clear, closeModal, copyText, el, localImg, onEvent, openURL, showModal, showStackedModal, toast, viralCoverImg, viralVideoSrc } from "../api.js";
+import { api, clear, closeModal, copyText, el, localImg, onEvent, openURL, showModal, toast, viralCoverImg, viralVideoSrc } from "../api.js";
 import { createCardSizeSwitcher, masonry } from "../masonry.js";
 import { createTextModelPicker } from "../skills-ui.js";
 
@@ -760,58 +760,6 @@ export async function renderViral(root, ctx) {
     return null;
   }
 
-  function openGalleryLightbox(slides, startIdx = 0) {
-    if (!slides.length) return;
-    let idx = Math.max(0, Math.min(slides.length - 1, startIdx));
-    const stage = el("div", { class: "vr-lb-stage" });
-    const imgEl = el("img", { class: "vr-lb-img", alt: "" });
-    const counterEl = el("span", { class: "vr-xhs-counter" });
-    const prevBtn = el("button", {
-      type: "button",
-      class: "vr-xhs-nav is-prev",
-      "aria-label": "上一张",
-      onClick: () => go(idx - 1),
-    }, "‹");
-    const nextBtn = el("button", {
-      type: "button",
-      class: "vr-xhs-nav is-next",
-      "aria-label": "下一张",
-      onClick: () => go(idx + 1),
-    }, "›");
-
-    function go(nextIdx) {
-      if (nextIdx < 0 || nextIdx >= slides.length) return;
-      idx = nextIdx;
-      const cur = slides[idx];
-      imgEl.src = cur.fullSrc || cur.src;
-      imgEl.alt = `配图 ${idx + 1}`;
-      counterEl.textContent = `${idx + 1} / ${slides.length}`;
-      prevBtn.hidden = idx === 0;
-      nextBtn.hidden = idx === slides.length - 1;
-    }
-
-    stage.append(imgEl);
-    if (slides.length > 1) {
-      stage.append(counterEl, prevBtn, nextBtn);
-    }
-    const onKey = (e) => {
-      if (e.key === "ArrowLeft") { e.preventDefault(); go(idx - 1); }
-      else if (e.key === "ArrowRight") { e.preventDefault(); go(idx + 1); }
-    };
-    window.addEventListener("keydown", onKey);
-    go(idx);
-
-    const dlg = showStackedModal(
-      slides.length > 1 ? `图片预览（${slides.length} 张 · 支持 ←/→ 翻页）` : "高清预览",
-      stage,
-      [el("button", { type: "button", class: "btn", onClick: () => dlg?._closeSelf?.() }, "关闭")],
-      {
-        className: "modal-viral-lightbox",
-        onClose: () => window.removeEventListener("keydown", onKey),
-      }
-    );
-  }
-
   function createMediaStage({
     slides = [],
     posterSrc = "",
@@ -950,8 +898,6 @@ export async function renderViral(root, ctx) {
       const mainImg = el("img", {
         class: "vr-xhs-img",
         alt: `配图 ${curIdx + 1}`,
-        title: "点击查看大图",
-        onClick: () => openGalleryLightbox(slides, curIdx),
       });
       frame.append(mainImg);
 
@@ -1047,8 +993,6 @@ export async function renderViral(root, ctx) {
       if (!host.isConnected || mode !== "gallery" || slides.length <= 1) return;
       const tag = (document.activeElement?.tagName || "").toLowerCase();
       if (tag === "input" || tag === "textarea" || tag === "select" || document.activeElement?.isContentEditable) return;
-      // Ignore if a stacked lightbox dialog is open above us.
-      if (document.querySelector("dialog.modal-viral-lightbox[open]")) return;
       if (e.key === "ArrowLeft") {
         e.preventDefault();
         inner._stepSlide?.(-1);
