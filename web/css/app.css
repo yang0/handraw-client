@@ -6683,6 +6683,11 @@ dialog.modal-asset-detail {
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
+.vr-translate-bar {
+  margin-top: 8px;
+  padding: 8px 10px 2px;
+  border-top: 1px dashed var(--line);
+}
 .vr-brief-pre {
   margin: 0;
   font-family: inherit;
@@ -13468,10 +13473,11 @@ dialog.modal.modal-wide {
   border: 1px solid var(--line);
 }
 
-/* ── Sticky Top Navigation Bar for Asset Views (#383) ── */
+/* ── Sticky Top Navigation Bar for Asset Views (#383, #507) ── */
 .view-pane[data-view="atlas"] > .page-head,
 .view-pane[data-view="works"] > .page-head,
-.view-pane[data-view="inspirations"] > .page-head {
+.view-pane[data-view="inspirations"] > .page-head,
+.view-pane[data-view="viral"] > .page-head {
   position: sticky;
   top: 0;
   z-index: 32;
@@ -13483,7 +13489,8 @@ dialog.modal.modal-wide {
 }
 .view-pane[data-view="atlas"] > .page-head.is-stuck,
 .view-pane[data-view="works"] > .page-head.is-stuck,
-.view-pane[data-view="inspirations"] > .page-head.is-stuck {
+.view-pane[data-view="inspirations"] > .page-head.is-stuck,
+.view-pane[data-view="viral"] > .page-head.is-stuck {
   background: color-mix(in srgb, var(--paper) 90%, var(--surface));
   backdrop-filter: blur(10px);
   border-bottom-color: var(--line);
@@ -13513,7 +13520,8 @@ dialog.modal.modal-wide {
 @media (prefers-reduced-motion: reduce) {
   .view-pane[data-view="atlas"] > .page-head,
   .view-pane[data-view="works"] > .page-head,
-  .view-pane[data-view="inspirations"] > .page-head {
+  .view-pane[data-view="inspirations"] > .page-head,
+  .view-pane[data-view="viral"] > .page-head {
     transition: none;
   }
 }

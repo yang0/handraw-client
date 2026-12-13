@@ -337,7 +337,8 @@ func parseXMLFeed(body []byte, feed RSSFeedEntry) ([]FeedItem, error) {
 
 var (
 	htmlTagRe = regexp.MustCompile(`<[^>]+>`)
-	imgSrcRe  = regexp.MustCompile(`(?i)<img[^>]+src=["']([^"']+)["']`)
+	imgTagRe  = regexp.MustCompile(`(?i)<img\b[^>]*>`)
+	imgSrcRe  = regexp.MustCompile(`(?i)src=["']([^"']+)["']`)
 	spaceRe   = regexp.MustCompile(`\s+`)
 )
 
@@ -351,9 +352,24 @@ func stripHTMLText(raw string) string {
 }
 
 func extractFirstImgSrc(raw string) string {
-	m := imgSrcRe.FindStringSubmatch(raw)
-	if len(m) == 2 && (strings.HasPrefix(m[1], "http://") || strings.HasPrefix(m[1], "https://")) {
-		return m[1]
+	for _, tag := range imgTagRe.FindAllString(raw, 8) {
+		lowTag := strings.ToLower(tag)
+		if strings.Contains(lowTag, `width="16"`) || strings.Contains(lowTag, `width="20"`) || strings.Contains(lowTag, `width="24"`) {
+			continue
+		}
+		m := imgSrcRe.FindStringSubmatch(tag)
+		if len(m) != 2 {
+			continue
+		}
+		u := m[1]
+		lowU := strings.ToLower(u)
+		if !strings.HasPrefix(lowU, "http://") && !strings.HasPrefix(lowU, "https://") {
+			continue
+		}
+		if strings.Contains(lowU, "/icons/") || strings.Contains(lowU, "favicon") || strings.Contains(lowU, "emoji") || strings.Contains(lowU, "shields.io") {
+			continue
+		}
+		return u
 	}
 	return ""
 }

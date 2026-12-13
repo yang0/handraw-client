@@ -290,6 +290,7 @@ func (s *Server) routes() {
 	m.HandleFunc("DELETE /api/viral/{id}", s.h(s.viralDelete))
 	m.HandleFunc("POST /api/viral/{id}/analyze", s.h(s.viralAnalyze))
 	m.HandleFunc("POST /api/viral/{id}/open-remix", s.h(s.viralOpenRemix))
+	m.HandleFunc("POST /api/viral/translate", s.h(s.viralTranslate))
 	m.HandleFunc("POST /api/viral/track-convert", s.h(s.viralTrackConvert))
 	m.HandleFunc("GET /api/viral/sources", s.h(s.viralSourcesList))
 	m.HandleFunc("POST /api/viral/sources", s.h(s.viralSourcesSave))

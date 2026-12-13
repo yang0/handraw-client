@@ -21,6 +21,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -991,6 +992,165 @@ func (s *Server) viralTrackConvert(_ http.ResponseWriter, r *http.Request) (any,
 		"platform": viral.NormalizePlatform(req.Platform),
 	})
 	return map[string]any{"ok": true}, nil
+}
+
+// ---------- Batch One-Click Translation to Chinese (with in-memory cache) ----------
+
+type viralTranslationEntry struct {
+	TitleZh   string `json:"titleZh"`
+	SummaryZh string `json:"summaryZh"`
+}
+
+var (
+	viralTransMu    sync.RWMutex
+	viralTransCache = map[string]viralTranslationEntry{}
+)
+
+func viralTransCacheKey(title, summary string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(title) + "\n---\n" + strings.TrimSpace(summary)))
+	return hex.EncodeToString(sum[:16])
+}
+
+func mostlyChinese(s string) bool {
+	var han, latin int
+	for _, r := range s {
+		switch {
+		case r >= 0x4E00 && r <= 0x9FFF:
+			han++
+		case (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z'):
+			latin++
+		}
+	}
+	if latin == 0 {
+		return true
+	}
+	return han > 0 && han*2 >= latin
+}
+
+func (s *Server) viralTranslate(_ http.ResponseWriter, r *http.Request) (any, error) {
+	var req struct {
+		ModelRef string `json:"modelRef"`
+		Brief    string `json:"brief"`
+		Items    []struct {
+			Key     string `json:"key"`
+			Title   string `json:"title"`
+			Summary string `json:"summary"`
+		} `json:"items"`
+	}
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	if len(req.Items) == 0 && strings.TrimSpace(req.Brief) == "" {
+		return nil, bad("没有需要翻译的内容")
+	}
+
+	out := map[string]viralTranslationEntry{}
+	type pendingItem struct {
+		Key      string `json:"key"`
+		CacheKey string `json:"-"`
+		Title    string `json:"title"`
+		Summary  string `json:"summary,omitempty"`
+	}
+	var todo []pendingItem
+	for _, it := range req.Items {
+		if len(todo) >= 40 {
+			break
+		}
+		k := strings.TrimSpace(it.Key)
+		t := strings.TrimSpace(it.Title)
+		sm := firstNRunes(strings.TrimSpace(it.Summary), 260)
+		if k == "" || (t == "" && sm == "") {
+			continue
+		}
+		if mostlyChinese(t + " " + sm) {
+			out[k] = viralTranslationEntry{TitleZh: t, SummaryZh: sm}
+			continue
+		}
+		ck := viralTransCacheKey(t, sm)
+		viralTransMu.RLock()
+		cached, hit := viralTransCache[ck]
+		viralTransMu.RUnlock()
+		if hit {
+			out[k] = cached
+			continue
+		}
+		todo = append(todo, pendingItem{Key: k, CacheKey: ck, Title: t, Summary: sm})
+	}
+
+	// Translate items in batches of 15 to keep latency fast and JSON rock-solid.
+	const batchSize = 15
+	for start := 0; start < len(todo); start += batchSize {
+		end := min(start+batchSize, len(todo))
+		chunk := todo[start:end]
+		inJSON, _ := json.Marshal(chunk)
+		promptText := fmt.Sprintf(`你是一位精通科技、AI 与自媒体选题的专业翻译编辑。请将以下 JSON 数组中每条内容的 title 和 summary 翻译为自然、地道、信息密度高的简体中文（专有名词、项目名如 GitHub 仓库 owner/repo、模型名如 Claude / GPT 可保留英文并在括号或后文自然衔接）。
+严格输出一个 JSON 对象（不要输出 Markdown 代码块）：
+{"items": [{"key": "原key", "titleZh": "中文标题", "summaryZh": "中文摘要"}]}
+
+待翻译列表：
+%s`, string(inJSON))
+
+		rawOut, _, err := s.runRemixLLM(r.Context(), "text", req.ModelRef, promptText, nil, nil, 2400, "viral_translate")
+		if err != nil {
+			return nil, bad("翻译失败：" + err.Error())
+		}
+		var parsed struct {
+			Items []struct {
+				Key       string `json:"key"`
+				TitleZh   string `json:"titleZh"`
+				SummaryZh string `json:"summaryZh"`
+			} `json:"items"`
+		}
+		if err := unmarshalLooseJSON(rawOut, &parsed); err != nil {
+			return nil, bad("解析翻译结果失败，请切换模型重试")
+		}
+		byKey := map[string]pendingItem{}
+		for _, p := range chunk {
+			byKey[p.Key] = p
+		}
+		viralTransMu.Lock()
+		if len(viralTransCache) > 2000 {
+			viralTransCache = map[string]viralTranslationEntry{}
+		}
+		for _, tr := range parsed.Items {
+			orig, ok := byKey[tr.Key]
+			if !ok {
+				continue
+			}
+			entry := viralTranslationEntry{
+				TitleZh:   firstStr(strings.TrimSpace(tr.TitleZh), orig.Title),
+				SummaryZh: firstStr(strings.TrimSpace(tr.SummaryZh), orig.Summary),
+			}
+			out[tr.Key] = entry
+			viralTransCache[orig.CacheKey] = entry
+		}
+		viralTransMu.Unlock()
+	}
+
+	briefZh := ""
+	if b := strings.TrimSpace(req.Brief); b != "" {
+		if mostlyChinese(b) {
+			briefZh = b
+		} else {
+			promptText := fmt.Sprintf(`请将以下 Markdown 简报翻译为自然流畅的简体中文，保留原有 Markdown 标题和列表格式，严格输出 JSON：{"briefZh": "中文Markdown"}\n\n%s`, firstNRunes(b, 4000))
+			if rawOut, _, err := s.runRemixLLM(r.Context(), "text", req.ModelRef, promptText, nil, nil, 2200, "viral_translate"); err == nil {
+				var pb struct {
+					BriefZh string `json:"briefZh"`
+				}
+				if unmarshalLooseJSON(rawOut, &pb) == nil && strings.TrimSpace(pb.BriefZh) != "" {
+					briefZh = strings.TrimSpace(pb.BriefZh)
+				}
+			}
+		}
+	}
+
+	s.trackViralFeature("viral_translate", map[string]any{"count": len(todo)})
+	return map[string]any{
+		"ok":           true,
+		"translations": out,
+		"briefZh":      briefZh,
+		"translated":   len(todo),
+	}, nil
 }
 
 // ---------- Screenshot Vision Import (WeChat Channels / WeChat Article Metrics) ----------

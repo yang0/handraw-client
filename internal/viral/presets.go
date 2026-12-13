@@ -278,47 +278,23 @@ func BuiltinPresetManifests() map[string]SourceManifest {
 				}
 			}`),
 		},
-		"github-search": {
+		"github-trending": {
 			Schema:       SchemaSource,
-			ID:           "github-search",
-			Name:         "GitHub 热门开源检索",
-			Description:  "按关键词与 Star 数实时检索爆款开源项目，快速发掘 AI 工具与技术选题",
+			ID:           "github-trending",
+			Name:         "GitHub 每日趋势榜",
+			Description:  "GitHub 官方每日 Trending 开源项目榜单，实时追踪全球爆火 AI 与开源仓库",
 			Author:       "handraw",
 			License:      "MIT",
 			Homepage:     OfficialMarketRepoURL,
-			Driver:       DriverHTTPJSON,
-			Mode:         ModeSearch,
+			Driver:       DriverRSS,
+			Mode:         ModeFeed,
 			Enabled:      true,
-			CacheMinutes: 15,
-			Inputs: []InputField{
-				{
-					Key:         "query",
-					Label:       "关键词",
-					Type:        "text",
-					Placeholder: "输入英文词，如 AI Agent、MCP、RAG、ComfyUI",
-					Default:     "AI Agent",
-					Required:    true,
-				},
-			},
+			CacheMinutes: 30,
 			Config: json.RawMessage(`{
-				"url": "https://api.github.com/search/repositories?q={{input.query}}&sort=stars&order=desc&per_page=25",
-				"method": "GET",
-				"headers": {"Accept": "application/vnd.github+json"},
-				"itemsPath": "items",
-				"defaults": {"platform": "web", "contentType": "article", "category": "GitHub 开源", "tags": ["GitHub", "开源"]},
-				"mapping": {
-					"id": "id",
-					"title": "full_name",
-					"summary": "description",
-					"sourceUrl": "html_url",
-					"coverUrl": "owner.avatar_url",
-					"authorName": "owner.login",
-					"category": "language",
-					"publishedAt": "pushed_at",
-					"metrics.likes": "stargazers_count",
-					"metrics.shares": "forks_count",
-					"metrics.comments": "open_issues_count"
-				}
+				"limit": 30,
+				"feeds": [
+					{"name": "GitHub Trending", "url": "https://mshibanami.github.io/GitHubTrendingRSS/daily/all.xml", "category": "GitHub 趋势", "tags": ["GitHub", "Trending"]}
+				]
 			}`),
 		},
 		"devto-top": {
@@ -410,7 +386,7 @@ func BuiltinOfficialCatalog() []MarketEntry {
 		"juejin-hot",
 		"cn-tech-rss",
 		"hn-search",
-		"github-search",
+		"github-trending",
 		"devto-top",
 		"ai-official-rss",
 		"ai-media-rss",

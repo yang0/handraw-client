@@ -229,3 +229,40 @@ func TestViralSourcesHTTPAndPushAPI(t *testing.T) {
 		t.Fatalf("expected Bilibili CDN referer and direct mode, got ref=%q direct=%v", ref, direct)
 	}
 }
+
+func TestViralTranslateAndMostlyChinese(t *testing.T) {
+	if mostlyChinese("OpenAI releases new coding agent benchmark") {
+		t.Fatalf("expected English sentence not to be detected as mostlyChinese")
+	}
+	if !mostlyChinese("GitHub 每日热门开源项目榜单更新") {
+		t.Fatalf("expected Chinese sentence to be detected as mostlyChinese")
+	}
+
+	s, cancel := setupTestServer(t, "")
+	defer cancel()
+	h := s.Handler()
+
+	// Chinese-only input should short-circuit immediately without needing an upstream LLM.
+	rr := doReq(t, h, s.Token, "POST", "/api/viral/translate", map[string]any{
+		"modelRef": "site:text",
+		"items": []map[string]any{
+			{"key": "k1", "title": "手绘风客户端更新说明", "summary": "支持一键翻译外文爆款信源"},
+		},
+	})
+	if rr.Code != 200 {
+		t.Fatalf("expected 200 for Chinese-only viral translate, got %d: %s", rr.Code, rr.Body.String())
+	}
+	var resp struct {
+		OK           bool `json:"ok"`
+		Translations map[string]struct {
+			TitleZh   string `json:"titleZh"`
+			SummaryZh string `json:"summaryZh"`
+		} `json:"translations"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil || !resp.OK {
+		t.Fatalf("unexpected translate response: %s", rr.Body.String())
+	}
+	if resp.Translations["k1"].TitleZh != "手绘风客户端更新说明" {
+		t.Fatalf("expected original Chinese title echoed back, got %+v", resp.Translations["k1"])
+	}
+}

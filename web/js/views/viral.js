@@ -36,9 +36,27 @@ const DRIVER_LABELS = {
 
 const SEARCH_PRESET_CHIPS = {
   "hn-search": ["AI Agent", "Claude", "Cursor", "MCP", "Local-first", "Open Source"],
-  "github-search": ["AI Agent", "MCP", "RAG", "ComfyUI", "Electron", "Wails"],
   default: ["AI Agent", "自媒体", "效率工具", "提示词"],
 };
+
+const VIRAL_TRANS_MODEL_KEY = "handraw_viral_translate_model";
+function loadSavedTransModel() {
+  try { return localStorage.getItem(VIRAL_TRANS_MODEL_KEY) || ""; } catch { return ""; }
+}
+function saveTransModel(ref) {
+  try { localStorage.setItem(VIRAL_TRANS_MODEL_KEY, ref || ""); } catch {}
+}
+function needsChineseTranslate(text) {
+  const s = String(text || "");
+  let han = 0;
+  let latin = 0;
+  for (const ch of s) {
+    const code = ch.codePointAt(0);
+    if (code >= 0x4E00 && code <= 0x9FFF) han++;
+    else if ((code >= 65 && code <= 90) || (code >= 97 && code <= 122)) latin++;
+  }
+  return latin >= 6 && han * 2 < latin;
+}
 
 const RSS_EXAMPLES = [
   {
@@ -204,6 +222,11 @@ export async function renderViral(root, ctx, params = {}) {
     feedError: "",
     searchInputs: {},
     models: null,
+    translateModelRef: loadSavedTransModel(),
+    showTranslated: false,
+    translatingFeed: false,
+    translations: {}, // key -> { titleZh, summaryZh }
+    briefZh: "",
   };
 
   const tabBar = el("div", { class: "tabs" });
@@ -235,21 +258,16 @@ export async function renderViral(root, ctx, params = {}) {
         el("button", { type: "button", class: "btn btn-sm", onClick: () => openScreenshotImportModal() }, "截图导入"),
         el("button", { type: "button", class: "btn btn-primary btn-sm", onClick: () => openManualAddModal() }, "＋ 收录爆款")
       );
-    } else {
-      headActions.append(
-        el("button", { type: "button", class: "btn btn-primary btn-sm", onClick: () => openSourceMarketModal() }, "＋ 扩展信源")
-      );
     }
   }
 
-  const header = el("div", { class: "asset-sticky-head" },
-    el("div", { class: "page-head vr-head" },
-      el("div", { class: "row", style: { gap: "14px", alignItems: "center", flexWrap: "wrap" } },
-        el("h1", { class: "page-title" }, "爆款"),
-        tabBar
-      ),
-      headActions
-    )
+  // Direct child .page-head of .view-pane so app.js sticky header (#383) locks properly on scroll.
+  const header = el("div", { class: "page-head vr-head" },
+    el("div", { class: "row", style: { gap: "14px", alignItems: "center", flexWrap: "wrap" } },
+      el("h1", { class: "page-title" }, "爆款"),
+      tabBar
+    ),
+    headActions
   );
 
   const bodyEl = el("div", { class: "vr-body" });
@@ -765,6 +783,8 @@ export async function renderViral(root, ctx, params = {}) {
     }
     state.feedLoading = true;
     state.feedError = "";
+    state.showTranslated = false;
+    state.briefZh = "";
     state.feedProgress = src.driver === "command" ? "正在启动本地扩展脚本…" : `正在拉取「${src.name}」…`;
     renderBody();
     try {
@@ -774,12 +794,15 @@ export async function renderViral(root, ctx, params = {}) {
         if (cur !== undefined) inputs[f.key] = cur;
         else if (f.default !== undefined) inputs[f.key] = f.default;
       }
-      const res = await api("POST", `/api/viral/sources/${encodeURIComponent(src.id)}/run`, {
-        inputs,
-        query: String(inputs.query || state.searchInputs[`${src.id}:__q`] || "").trim(),
-        forceFresh,
-        limit: 80,
-      });
+      const [res] = await Promise.all([
+        api("POST", `/api/viral/sources/${encodeURIComponent(src.id)}/run`, {
+          inputs,
+          query: String(inputs.query || state.searchInputs[`${src.id}:__q`] || "").trim(),
+          forceFresh,
+          limit: 80,
+        }),
+        ensureModels(),
+      ]);
       state.feedResult = res;
       state.activeFeedCategory = "";
     } catch (err) {
@@ -787,6 +810,62 @@ export async function renderViral(root, ctx, params = {}) {
     } finally {
       state.feedLoading = false;
       state.feedProgress = "";
+      if (state.tab === "sources") renderBody();
+    }
+  }
+
+  function feedItemKey(fi, idx) {
+    return String(fi.canonicalKey || fi.id || fi.sourceUrl || `${state.activeSourceId}:${fi.title || idx}`);
+  }
+
+  async function translateCurrentFeed() {
+    if (state.translatingFeed || !state.feedResult) return;
+    if (state.showTranslated) {
+      state.showTranslated = false;
+      renderBody();
+      return;
+    }
+    let items = state.feedResult.items || [];
+    if (state.activeFeedCategory) {
+      items = items.filter((x) => x.category === state.activeFeedCategory);
+    }
+    const payloadItems = [];
+    items.slice(0, 40).forEach((fi, idx) => {
+      const k = feedItemKey(fi, idx);
+      if (state.translations[k]) return;
+      if (!needsChineseTranslate(`${fi.title || ""} ${fi.summary || ""}`)) return;
+      payloadItems.push({ key: k, title: fi.title || "", summary: (fi.summary || "").slice(0, 260) });
+    });
+    const briefNeeds = Boolean(state.feedResult.brief && !state.briefZh && needsChineseTranslate(state.feedResult.brief));
+    if (!payloadItems.length && !briefNeeds) {
+      const anyTranslated = items.some((fi, idx) => Boolean(state.translations[feedItemKey(fi, idx)])) || Boolean(state.briefZh);
+      if (anyTranslated) {
+        state.showTranslated = true;
+        renderBody();
+      } else {
+        toast("当前内容已经是中文，无需翻译");
+      }
+      return;
+    }
+    state.translatingFeed = true;
+    renderBody();
+    try {
+      const ref = state.translateModelRef || state.models?.defaultTextModel || "site:auto";
+      const res = await api("POST", "/api/viral/translate", {
+        modelRef: ref === "site:auto" ? "site:text" : ref,
+        brief: briefNeeds ? state.feedResult.brief : "",
+        items: payloadItems,
+      });
+      if (res?.translations && typeof res.translations === "object") {
+        Object.assign(state.translations, res.translations);
+      }
+      if (res?.briefZh) state.briefZh = res.briefZh;
+      state.showTranslated = true;
+      toast(`✓ 已翻译 ${Object.keys(res?.translations || {}).length} 条内容`);
+    } catch (err) {
+      toast(err?.message || "翻译失败，可切换模型重试");
+    } finally {
+      state.translatingFeed = false;
       if (state.tab === "sources") renderBody();
     }
   }
@@ -828,6 +907,8 @@ export async function renderViral(root, ctx, params = {}) {
             state.activeFeedCategory = "";
             state.feedResult = null;
             state.feedError = "";
+            state.showTranslated = false;
+            state.briefZh = "";
             const hasDefaultSearch = s.mode === "search" && (s.inputs || []).some((f) => f.default);
             if (s.mode !== "search" || hasDefaultSearch) void runActiveSource(false);
             else renderBody();
@@ -863,6 +944,27 @@ export async function renderViral(root, ctx, params = {}) {
       onClick: () => openSourceMarketModal(),
     }, "＋ 扩展信源");
 
+    const hasForeignItems = (state.feedResult?.items || []).some((fi) => needsChineseTranslate(`${fi.title || ""} ${fi.summary || ""}`))
+      || Boolean(state.feedResult?.brief && needsChineseTranslate(state.feedResult.brief));
+
+    const transPicker = createTextModelPicker(
+      state.models || {},
+      state.translateModelRef || state.models?.defaultTextModel || "site:auto",
+      "text",
+      (ref) => {
+        state.translateModelRef = ref;
+        saveTransModel(ref);
+      },
+      { ariaLabel: "翻译模型", className: "hm-trigger-sm" }
+    );
+    const transBtn = el("button", {
+      type: "button",
+      class: "btn btn-sm" + (state.showTranslated ? " btn-primary" : ""),
+      disabled: state.translatingFeed || state.feedLoading || !state.feedResult,
+      title: "使用所选文本模型一键将外文标题与摘要翻译为简体中文",
+      onClick: () => translateCurrentFeed(),
+    }, state.translatingFeed ? "翻译中…" : (state.showTranslated ? "查看原文" : "一键译中文"));
+
     const topShell = el("div", { class: "pp-toolbar-shell col", style: { marginBottom: "14px" } },
       el("div", { class: "pp-toolbar-row1" },
         sourcePills,
@@ -871,7 +973,19 @@ export async function renderViral(root, ctx, params = {}) {
           refreshBtn,
           marketBtn
         )
-      )
+      ),
+      state.feedResult && (hasForeignItems || state.showTranslated)
+        ? el("div", { class: "row vr-translate-bar", style: { justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" } },
+            el("span", { class: "muted", style: { fontSize: "12px" } },
+              state.showTranslated ? "已切换为中文译文视图（点击「查看原文」可随时切回）" : "检测到外文条目，可一键批量翻译为简体中文"
+            ),
+            el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
+              el("span", { class: "muted", style: { fontSize: "12px" } }, "翻译模型"),
+              transPicker.el,
+              transBtn
+            )
+          )
+        : null
     );
 
     // Row 2: Search presets / extra declared inputs / category filter chips
@@ -951,17 +1065,18 @@ export async function renderViral(root, ctx, params = {}) {
     }
 
     if (state.feedResult.brief) {
+      const briefText = (state.showTranslated && state.briefZh) ? state.briefZh : state.feedResult.brief;
       bodyEl.append(
         el("div", { class: "card vr-brief-card col", style: { gap: "8px", marginBottom: "14px" } },
           el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" } },
-            el("strong", null, "综合研报简报"),
+            el("strong", null, state.showTranslated && state.briefZh ? "综合研报简报（中文译文）" : "综合研报简报"),
             el("div", { class: "row", style: { gap: "6px" } },
-              el("button", { type: "button", class: "btn btn-sm", onClick: async () => toast(await copyText(state.feedResult.brief) ? "已复制简报" : "复制失败") }, "复制简报"),
+              el("button", { type: "button", class: "btn btn-sm", onClick: async () => toast(await copyText(briefText) ? "已复制简报" : "复制失败") }, "复制简报"),
               el("button", {
                 type: "button",
                 class: "btn btn-primary btn-sm",
                 onClick: async () => {
-                  await copyText(state.feedResult.brief);
+                  await copyText(briefText);
                   void api("POST", "/api/viral/track-convert", { target: "article", platform: activeSrc.driver }).catch(() => {});
                   ctx.go("article");
                   toast("已复制研报简报并进入「文章」工作台");
@@ -969,7 +1084,7 @@ export async function renderViral(root, ctx, params = {}) {
               }, "转文章初稿")
             )
           ),
-          el("pre", { class: "vr-brief-pre" }, state.feedResult.brief)
+          el("pre", { class: "vr-brief-pre" }, briefText)
         )
       );
     }
@@ -986,6 +1101,9 @@ export async function renderViral(root, ctx, params = {}) {
     const list = el("div", { class: "vr-feed-list" });
     items.forEach((fi, idx) => {
       const pInfo = platformInfo(fi.platform);
+      const tr = state.showTranslated ? state.translations[feedItemKey(fi, idx)] : null;
+      const dispTitle = tr?.titleZh || fi.title || "未命名条目";
+      const dispSummary = tr?.summaryZh || fi.summary || "";
       const collectBtn = el("button", {
         type: "button",
         class: "btn btn-sm",
@@ -997,8 +1115,9 @@ export async function renderViral(root, ctx, params = {}) {
               platform: fi.platform,
               contentType: fi.contentType,
               canonicalKey: fi.canonicalKey,
-              title: fi.title,
-              summary: fi.summary,
+              title: dispTitle,
+              summary: dispSummary,
+              rawText: tr ? `${fi.title || ""}\n\n${fi.summary || ""}`.trim() : (fi.summary || ""),
               sourceUrl: fi.sourceUrl,
               authorName: fi.authorName,
               authorHandle: fi.authorHandle,
@@ -1011,7 +1130,7 @@ export async function renderViral(root, ctx, params = {}) {
               sourceExtId: activeSrc.id,
             });
             collectBtn.textContent = "✓ 已收录";
-            toast(`✓ 已收入我的爆款库：${fi.title}`);
+            toast(`✓ 已收入我的爆款库：${dispTitle}`);
             await loadVault();
           } catch (err) {
             toast(err?.message || "收录失败");
@@ -1035,16 +1154,18 @@ export async function renderViral(root, ctx, params = {}) {
           el("div", { class: "vr-feed-main col", style: { gap: "5px", flex: "1", minWidth: 0 } },
             el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
               fi.category ? el("span", { class: "vr-metric-chip" }, fi.category) : el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static" } }, pInfo.short),
+              tr ? el("span", { class: "storage-status-pill is-ok" }, "已译") : null,
               fi.authorName ? el("span", { class: "muted", style: { fontSize: "12px" } }, `@${fi.authorName}`) : null,
               fi.metrics?.durationSec ? el("span", { class: "muted", style: { fontSize: "11.5px" } }, fmtDuration(fi.metrics.durationSec)) : null,
               fi.publishedAt ? el("span", { class: "muted", style: { fontSize: "11.5px" } }, fmtDateShort(fi.publishedAt)) : null
             ),
             el("strong", {
               class: "vr-feed-title",
+              title: tr && fi.title ? `原文：${fi.title}` : undefined,
               style: { cursor: fi.sourceUrl ? "pointer" : "default" },
               onClick: () => { if (fi.sourceUrl) openURL(fi.sourceUrl); },
-            }, fi.title || "未命名条目"),
-            fi.summary ? el("p", { class: "muted vr-feed-summary" }, fi.summary) : null,
+            }, dispTitle),
+            dispSummary ? el("p", { class: "muted vr-feed-summary" }, dispSummary) : null,
             el("div", { class: "vr-metrics-row" }, ...renderMetricChips(fi.metrics))
           ),
           el("div", { class: "col", style: { gap: "6px", alignItems: "flex-end", flexShrink: 0 } },
