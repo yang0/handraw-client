@@ -25,14 +25,17 @@ type packFetchResult struct {
 }
 
 type packFetchCall struct {
-	done chan struct{}
-	res  packFetchResult
+	done       chan struct{}
+	res        packFetchResult
+	waiters    int
+	started    bool
+	cancelWait context.CancelFunc
 }
 
 const (
 	defaultPackImgConcurrency = 10
 	packFetchQueueTimeout     = 60 * time.Second
-	packFetchUpstreamTimeout  = 22 * time.Second
+	packFetchUpstreamTimeout  = 30 * time.Second
 )
 
 // packImageFetcher bounds concurrent upstream lazy fetches for embedded pack
@@ -71,18 +74,21 @@ func (f *packImageFetcher) fetch(ctx context.Context, key string, fn func(contex
 
 	f.mu.Lock()
 	if call, ok := f.inflight[key]; ok {
+		call.waiters++
 		f.mu.Unlock()
 		select {
 		case <-call.done:
 			return call.res.data, call.res.ct, call.res.err
 		case <-ctx.Done():
+			f.mu.Lock()
+			call.waiters--
+			if call.waiters <= 0 && !call.started && call.cancelWait != nil {
+				call.cancelWait()
+			}
+			f.mu.Unlock()
 			return nil, "", ctx.Err()
 		}
 	}
-	call := &packFetchCall{done: make(chan struct{})}
-	f.inflight[key] = call
-	f.mu.Unlock()
-
 	qTimeout := f.queueTimeout
 	if qTimeout <= 0 {
 		qTimeout = packFetchQueueTimeout
@@ -91,18 +97,29 @@ func (f *packImageFetcher) fetch(ctx context.Context, key string, fn func(contex
 	if uTimeout <= 0 {
 		uTimeout = packFetchUpstreamTimeout
 	}
+	waitCtx, waitCancel := context.WithTimeout(context.Background(), qTimeout)
+	call := &packFetchCall{
+		done:       make(chan struct{}),
+		waiters:    1,
+		cancelWait: waitCancel,
+	}
+	f.inflight[key] = call
+	f.mu.Unlock()
 
 	go func() {
 		defer func() {
+			waitCancel()
 			f.mu.Lock()
+			call.cancelWait = nil
 			delete(f.inflight, key)
 			f.mu.Unlock()
 			close(call.done)
 		}()
 		// Wait for a bounded concurrency slot first, then start the per-image
 		// upstream fetch timeout so queued gallery/home cards never time out
-		// prematurely while waiting in line (#321).
-		waitCtx, waitCancel := context.WithTimeout(context.Background(), qTimeout)
+		// prematurely while waiting in line (#321). If all waiting callers cancel
+		// before a slot is acquired, abort the queued fetch immediately so stale
+		// tabs/scrolls never starve newly visible images (#520).
 		select {
 		case f.sem <- struct{}{}:
 			waitCancel()
@@ -112,6 +129,16 @@ func (f *packImageFetcher) fetch(ctx context.Context, key string, fn func(contex
 			call.res = packFetchResult{err: waitCtx.Err()}
 			return
 		}
+		f.mu.Lock()
+		if call.waiters <= 0 {
+			f.mu.Unlock()
+			call.res = packFetchResult{err: context.Canceled}
+			return
+		}
+		call.started = true
+		call.cancelWait = nil
+		f.mu.Unlock()
+
 		fctx, cancel := context.WithTimeout(context.Background(), uTimeout)
 		defer cancel()
 		var data []byte
@@ -141,6 +168,12 @@ func (f *packImageFetcher) fetch(ctx context.Context, key string, fn func(contex
 	case <-call.done:
 		return call.res.data, call.res.ct, call.res.err
 	case <-ctx.Done():
+		f.mu.Lock()
+		call.waiters--
+		if call.waiters <= 0 && !call.started && call.cancelWait != nil {
+			call.cancelWait()
+		}
+		f.mu.Unlock()
 		return nil, "", ctx.Err()
 	}
 }

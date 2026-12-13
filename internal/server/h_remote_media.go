@@ -110,10 +110,20 @@ func (s *Server) fetchRemoteWithRetry(ctx context.Context, targetURL string) ([]
 	if err == nil {
 		return data, ct, nil
 	}
-	// Do not retry 4xx responses or canceled client contexts.
+	// Do not amplify retries on 4xx, context cancellation/timeout, or 502/503/504
+	// (site.Client.Fetch already performs two bounded retries for 502/503/504 and
+	// transient resets) (#520).
 	var upstream *site.APIError
-	if ctx.Err() != nil || (errors.As(err, &upstream) && upstream.Status >= 400 && upstream.Status < 500) {
+	if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 		return nil, "", err
+	}
+	if errors.As(err, &upstream) {
+		if upstream.Status >= 400 && upstream.Status < 500 {
+			return nil, "", err
+		}
+		if upstream.Status == http.StatusBadGateway || upstream.Status == http.StatusServiceUnavailable || upstream.Status == http.StatusGatewayTimeout {
+			return nil, "", err
+		}
 	}
 	select {
 	case <-ctx.Done():

@@ -280,3 +280,62 @@ func TestRemoteMediaRejectsNonMediaSitePath(t *testing.T) {
 		t.Fatalf("non-media site paths must never be proxied upstream, got %d hits", hits.Load())
 	}
 }
+
+func TestPackImageFetcherCancelsQueuedZombieWaiters(t *testing.T) {
+	f := newPackImageFetcher(1)
+	f.queueTimeout = 5 * time.Second
+	f.upstreamTimeout = 2 * time.Second
+
+	blockerRelease := make(chan struct{})
+	blockerEntered := make(chan struct{})
+
+	// 1. Occupy the single concurrency slot with an active request.
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		_, _, _ = f.fetch(context.Background(), "blocker", func(fctx context.Context) ([]byte, string, error) {
+			close(blockerEntered)
+			<-blockerRelease
+			return []byte("blocker"), "image/webp", nil
+		})
+	}()
+	<-blockerEntered
+
+	// 2. Queue 4 callers that all cancel before acquiring a slot (#520).
+	var zombieHits atomic.Int32
+	var zWG sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		zWG.Add(1)
+		key := fmt.Sprintf("zombie-%d", i)
+		go func(k string) {
+			defer zWG.Done()
+			ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+			defer cancel()
+			_, _, err := f.fetch(ctx, k, func(fctx context.Context) ([]byte, string, error) {
+				zombieHits.Add(1)
+				return []byte("zombie"), "image/webp", nil
+			})
+			if !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
+				t.Errorf("%s expected canceled error, got %v", k, err)
+			}
+		}(key)
+	}
+	zWG.Wait()
+	// Give queued goroutines a brief moment to drop out of waitCtx.Done().
+	time.Sleep(30 * time.Millisecond)
+
+	// 3. Release blocker and run a fresh live request — zombies must not run or starve it.
+	close(blockerRelease)
+	wg.Wait()
+
+	data, _, err := f.fetch(context.Background(), "live", func(fctx context.Context) ([]byte, string, error) {
+		return []byte("live-ok"), "image/webp", nil
+	})
+	if err != nil || string(data) != "live-ok" {
+		t.Fatalf("expected live request to succeed cleanly, got data=%q err=%v", string(data), err)
+	}
+	if got := zombieHits.Load(); got != 0 {
+		t.Fatalf("canceled queued requests must not invoke upstream fetch, got %d hits", got)
+	}
+}
