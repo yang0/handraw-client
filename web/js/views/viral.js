@@ -36,6 +36,7 @@ const DRIVER_LABELS = {
 
 const SEARCH_PRESET_CHIPS = {
   "hn-search": ["AI Agent", "Claude", "Cursor", "MCP", "Local-first", "Open Source"],
+  "github-search": ["AI Agent", "MCP", "RAG", "ComfyUI", "Electron", "Wails"],
   default: ["AI Agent", "自媒体", "效率工具", "提示词"],
 };
 
