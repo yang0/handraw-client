@@ -192,7 +192,7 @@ export async function renderRemix(root,ctx,params={}) {
       onInput: (e) => { d.styleName = e.target.value; },
     });
     const styleSaveMeta = el("div", { class: "rm-style-save-meta" + (d.saveAsStyle ? "" : " is-off") },
-      leadImg ? el("img", { class: "rm-style-save-thumb", src: localImg(leadImg, 96), alt: "首图封面", title: "将以首图作为画风封面" }) : null,
+      leadImg ? el("img", { class: "rm-style-save-thumb", src: localImg(leadImg, 96), alt: "临时封面", title: "先以参考图作临时封面，生成首图后自动替换为你的成图" }) : null,
       styleNameIn,
       d.savedStyleNumber ? el("span", { class: "rm-style-saved-tag" }, `✓ ${d.savedStyleNumber}`) : null
     );
@@ -251,8 +251,9 @@ export async function renderRemix(root,ctx,params={}) {
         if(cast.some((v,i)=>!v.trim()||!plan.pages.some(p=>p.cast.includes(i+1))))return toast("请补全角色特征，并至少勾选一个出镜页");
         confirmBtn.disabled = true;
         try {
+          let savedStyleMeta = null;
           if (d.saveAsStyle) {
-            await saveRemixStyleToMine(plan, leadImg);
+            savedStyleMeta = await saveRemixStyleToMine(plan, leadImg);
           }
           if (getAutoSaveViralPref()) {
             await saveCurrentToViral({ silent: true });
@@ -260,7 +261,8 @@ export async function renderRemix(root,ctx,params={}) {
           const pages=plan.pages.map(p=>({title:p.title,subject:p.subject,copy:p.copy,
             characterGuide:p.cast.map(n=>"角色 "+n+"："+cast[n-1]).join("\n")}));
           ctx.go("create",{preparedRemix:{pages,style:plan.style,title:plan.title,content:plan.content,
-            tags:plan.tagLine.split(/[\s,，#＃]+/).filter(Boolean)}});
+            tags:plan.tagLine.split(/[\s,，#＃]+/).filter(Boolean),
+            savedStyle:savedStyleMeta}});
         } finally {
           confirmBtn.disabled = false;
         }
@@ -288,11 +290,17 @@ export async function renderRemix(root,ctx,params={}) {
       if (res?.docId) d.savedStyleDocId = res.docId;
       if (st.number) d.savedStyleNumber = st.number;
       window.dispatchEvent(new CustomEvent("handraw:custom-resource-saved", { detail: { kind: "style", item: st } }));
-      toast(`✓ 已将视觉设定与首图存入自建画风「${name}」${st.number ? `（${st.number}）` : ""}`);
-      return true;
+      toast(`✓ 已存入自建画风「${name}」${st.number ? `（${st.number}）` : ""}，首图生成后将自动替换封面`);
+      return {
+        docId: res?.docId || d.savedStyleDocId || "",
+        number: st.number || d.savedStyleNumber || "",
+        name,
+        traits,
+        coverReplaced: false,
+      };
     } catch (e) {
       toast("自建画风保存未成功：" + (e?.message || "可稍后在我的画风中手动添加"));
-      return false;
+      return null;
     }
   }
   let savingViral = false;

@@ -631,7 +631,8 @@ export async function renderCreate(root, ctx, params = {}) {
         characterGuide:page.characterGuide ? "本页固定出镜角色，保持身份、五官、发型、服装及配色不变，不互换特征。"+page.characterGuide : "",
         layout:"",ratio:"3:4",status:"idle",runId:"",imageId:"",path:"",thumb:""
       }));
-      const turn = {id:uid("turn"),privateRemix:true,visualGuide:"统一视觉设定："+plan.style,
+      const turn = {id:uid("turn"),privateRemix:true,visualGuide:"全局视觉风格："+plan.style,
+        savedStyle:plan.savedStyle && plan.savedStyle.docId ? { ...plan.savedStyle, coverReplaced: false } : null,
         userMessage:plan.title,reply:"已载入确认的图文方案",source:"remix",kind:items.length>1?"multi":"single",
         runIds:[],items,common:{},xhsCopy:{titles:[plan.title],activeTitle:plan.title,content:plan.content,tags:plan.tags}};
       state.turns=[...state.turns,turn];
@@ -4727,6 +4728,42 @@ export async function renderCreate(root, ctx, params = {}) {
         renderXhsCopyDock();
         syncComposerState();
         session.persist();
+      }
+
+      // Replace temporary reference cover of remix-saved custom style with user's own generated P1 image (#526)
+      for (const turn of state.turns || []) {
+        const ss = turn.savedStyle;
+        if (!ss || !ss.docId || ss.coverReplaced || ss._replacing || !turn.runIds?.includes(runId)) continue;
+        const p1 = turn.items?.[0];
+        let coverItem = null;
+        if (p1 && p1.status === "done" && p1.path) {
+          coverItem = p1;
+        } else if (!p1 || p1.status === "failed" || p1.status === "canceled" || p1.status === "idle") {
+          coverItem = (turn.items || []).find((it) => it.status === "done" && it.path) || null;
+        }
+        if (!coverItem || !coverItem.path) continue;
+        ss._replacing = true;
+        const coverPath = coverItem.path;
+        api("POST", "/api/mine/styles", {
+          docId: ss.docId,
+          number: ss.number || "",
+          name: ss.name || "灵感复刻画风",
+          description: ss.traits || "",
+          traits: ss.traits || "",
+          traitsEn: ss.traits || "",
+          image: coverPath,
+          images: [coverPath],
+          reference: "灵感复刻提取",
+        }).then((res) => {
+          ss.coverReplaced = true;
+          ss._replacing = false;
+          if (res?.style?.number) ss.number = res.style.number;
+          session.persist();
+          window.dispatchEvent(new CustomEvent("handraw:custom-resource-saved", { detail: { kind: "style", item: res?.style || {} } }));
+          toast(`✓ 已用本次生成的首图更新自建画风「${ss.name || "自建画风"}」封面`);
+        }).catch(() => {
+          ss._replacing = false;
+        });
       }
 
       // Auto-chain Phase 2 once P1 cover image finishes rendering (#388, #389)
