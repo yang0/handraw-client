@@ -89,9 +89,10 @@ func (s *Server) viralRadarAddAccounts(_ http.ResponseWriter, req *http.Request)
 		s.trackViralFeature("viral_radar_add", map[string]any{"count": len(added)})
 	}
 	return map[string]any{
-		"ok":       true,
-		"added":    added,
-		"warnings": warnings,
+		"ok":           true,
+		"added":        added,
+		"warnings":     warnings,
+		"workerOnline": r.Stats().WorkerOnline,
 	}, nil
 }
 

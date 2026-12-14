@@ -91,6 +91,10 @@ type RadarAccount struct {
 	Enabled            bool   `json:"enabled"`                   // included in auto silent polling
 	IntervalMinutes    int    `json:"intervalMinutes,omitempty"` // 0 = use global RadarSettings.IntervalMinutes
 	Status             string `json:"status"`                    // idle | queued | syncing | ok | needs_login | error
+	Stage              string `json:"stage,omitempty"`           // queued | connecting | ingesting | done | error (#529)
+	StageLabel         string `json:"stageLabel,omitempty"`      // human-readable live step label (#529)
+	Progress           int    `json:"progress,omitempty"`        // 0..100 live progress (#529)
+	LastAdded          int    `json:"lastAdded,omitempty"`       // posts added in latest completed sync (#529)
 	LastError          string `json:"lastError,omitempty"`
 	LastCheckedAt      string `json:"lastCheckedAt,omitempty"`
 	NextCheckAt        string `json:"nextCheckAt,omitempty"`

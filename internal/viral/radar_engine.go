@@ -73,10 +73,11 @@ type RadarService struct {
 	onChange      func(event string, payload any)
 
 	mu               sync.Mutex
-	leases           map[string]time.Time // accountID -> lease expiry for Chrome extension radar worker
-	priorityQueue    []string             // accountIDs explicitly requested for immediate extension radar sync
-	manualOverrideID string               // single account explicitly retried by user (bypasses cooldown once)
-	directBusy       map[string]bool      // accountID currently syncing directly in Go (radar lane)
+	leases           map[string]time.Time    // accountID -> lease expiry for Chrome extension radar worker
+	priorityQueue    []string                // accountIDs explicitly requested for immediate extension radar sync
+	manualOverrideID string                  // single account explicitly retried by user (bypasses cooldown once)
+	directBusy       map[string]bool         // accountID currently syncing directly in Go (radar lane)
+	syncStates       map[string]radarSyncState // live in-memory stage progress per account (#529)
 	workerLastSeen   time.Time
 	workerVersion    string
 	lastPruneAt      time.Time
@@ -89,6 +90,14 @@ type RadarService struct {
 	deepFetchCancels        map[string]context.CancelFunc // jobID -> cancel func for direct deep-fetch goroutines
 	deepFetchWorkerLastSeen time.Time
 	onDeepFetchDone         func(post *RadarPost) string // optional hook to auto-archive deep-fetched post into Viral Vault (#518)
+}
+
+type radarSyncState struct {
+	Stage      string
+	StageLabel string
+	Progress   int
+	Added      int
+	UpdatedAt  time.Time
 }
 
 // NewRadarService constructs a Benchmark Account Radar service backed by store.DB.
@@ -106,8 +115,80 @@ func NewRadarService(
 		onChange:         onChange,
 		leases:           map[string]time.Time{},
 		directBusy:       map[string]bool{},
+		syncStates:       map[string]radarSyncState{},
 		deepFetchLeases:  map[string]time.Time{},
 		deepFetchCancels: map[string]context.CancelFunc{},
+	}
+}
+
+func (s *RadarService) setSyncStage(accountID, stage, label string, progress, added int) {
+	if strings.TrimSpace(accountID) == "" {
+		return
+	}
+	now := time.Now().UTC()
+	s.mu.Lock()
+	if s.syncStates == nil {
+		s.syncStates = map[string]radarSyncState{}
+	}
+	s.syncStates[accountID] = radarSyncState{
+		Stage:      stage,
+		StageLabel: label,
+		Progress:   progress,
+		Added:      added,
+		UpdatedAt:  now,
+	}
+	s.mu.Unlock()
+	s.emit("viral_radar", map[string]any{
+		"action":     "sync_stage",
+		"accountId":  accountID,
+		"stage":      stage,
+		"stageLabel": label,
+		"progress":   progress,
+		"added":      added,
+	})
+}
+
+func (s *RadarService) enrichAccountSyncState(a *RadarAccount, workerOnline bool) {
+	if a == nil {
+		return
+	}
+	s.mu.Lock()
+	st, ok := s.syncStates[a.ID]
+	if ok && st.Stage == "done" && time.Since(st.UpdatedAt) > 2*time.Minute {
+		delete(s.syncStates, a.ID)
+		ok = false
+	}
+	s.mu.Unlock()
+	if ok && st.Stage != "" {
+		a.Stage = st.Stage
+		a.StageLabel = st.StageLabel
+		a.Progress = st.Progress
+		a.LastAdded = st.Added
+		return
+	}
+	switch a.Status {
+	case RadarStatusQueued:
+		a.Stage = "queued"
+		a.Progress = 18
+		if a.Engine == RadarEngineExtension && !workerOnline {
+			a.StageLabel = "已入队，等待 Chrome「手绘风灵感捕手」扩展接单…"
+		} else if a.Engine == RadarEngineExtension {
+			a.StageLabel = "已入队，等待 Chrome 扩展下一轮巡检…"
+		} else {
+			a.StageLabel = "已入队，准备直连拉取主页…"
+		}
+	case RadarStatusSyncing:
+		a.Stage = "connecting"
+		a.Progress = 45
+		if a.Engine == RadarEngineExtension {
+			a.StageLabel = "Chrome 扩展正在打开主页读取作品…"
+		} else {
+			a.StageLabel = "正在直连抓取主页与最新作品列表…"
+		}
+	case RadarStatusNeedsLogin, RadarStatusError:
+		a.Stage = "error"
+		a.Progress = 100
+		a.StageLabel = firstNonEmptyStr(a.LastError, "巡检遇到异常")
 	}
 }
 
@@ -552,6 +633,10 @@ func (s *RadarService) ListAccounts() []RadarAccount {
 		}
 	}
 
+	s.mu.Lock()
+	workerOnline := !s.workerLastSeen.IsZero() && time.Since(s.workerLastSeen) <= 3*time.Minute
+	s.mu.Unlock()
+
 	out := make([]RadarAccount, 0, len(docs))
 	for _, d := range docs {
 		var a RadarAccount
@@ -560,6 +645,7 @@ func (s *RadarService) ListAccounts() []RadarAccount {
 		}
 		a.PostCount = postCounts[a.ID]
 		a.UnreadCount = unreadCounts[a.ID]
+		s.enrichAccountSyncState(&a, workerOnline)
 		out = append(out, a)
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -713,6 +799,8 @@ func (s *RadarService) AddAccountsFromText(ctx context.Context, rawText, group s
 						byKey[dupKey1] = *upgrade
 					}
 					byKey[dupKey2] = *upgrade
+					s.setSyncStage(upgrade.ID, "queued", "已升级为免登录直连，准备抓取合集…", 18, 0)
+					s.enrichAccountSyncState(upgrade, true)
 					added = append(added, *upgrade)
 					go func(id string) {
 						runCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -746,18 +834,29 @@ func (s *RadarService) AddAccountsFromText(ctx context.Context, rawText, group s
 			byKey[dupKey1] = acc
 		}
 		byKey[dupKey2] = acc
-		added = append(added, acc)
 
 		// Kick off immediate sync asynchronously.
+		s.mu.Lock()
+		wOnline := !s.workerLastSeen.IsZero() && time.Since(s.workerLastSeen) <= 3*time.Minute
+		s.mu.Unlock()
 		if acc.Engine == RadarEngineDirect {
+			s.setSyncStage(acc.ID, "queued", "已入队，准备直连拉取主页…", 18, 0)
+			s.enrichAccountSyncState(&acc, wOnline)
 			go func(id string) {
 				runCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 				defer cancel()
 				_, _ = s.SyncAccountDirect(runCtx, id)
 			}(acc.ID)
 		} else {
+			lbl := "已入队，等待 Chrome 捕手接单（约 1 分钟内）…"
+			if !wOnline {
+				lbl = "已入队，请确认 Chrome 已打开并启用「手绘风灵感捕手」"
+			}
+			s.setSyncStage(acc.ID, "queued", lbl, 18, 0)
+			s.enrichAccountSyncState(&acc, wOnline)
 			s.QueueExtensionSync(acc.ID)
 		}
+		added = append(added, acc)
 	}
 
 	if len(added) > 0 {
@@ -904,6 +1003,14 @@ func (s *RadarService) TriggerSync(ctx context.Context, accountID, platform stri
 				s.mu.Unlock()
 			}
 			s.QueueExtensionSync(acc.ID)
+			s.mu.Lock()
+			wOnline := !s.workerLastSeen.IsZero() && time.Since(s.workerLastSeen) <= 3*time.Minute
+			s.mu.Unlock()
+			lbl := "已入队，等待 Chrome 捕手接单…"
+			if !wOnline {
+				lbl = "已入队，等待 Chrome「手绘风灵感捕手」上线"
+			}
+			s.setSyncStage(acc.ID, "queued", lbl, 18, 0)
 		}
 	}
 	s.emit("viral_radar", map[string]any{"action": "sync_triggered", "directStarted": directStarted, "extQueued": extQueued})
@@ -932,6 +1039,7 @@ func (s *RadarService) SyncAccountDirect(ctx context.Context, accountID string) 
 	acc.Status = RadarStatusSyncing
 	acc.LastError = ""
 	_ = s.saveAccount(acc)
+	s.setSyncStage(acc.ID, "connecting", "正在连接平台并抓取主页作品列表…", 45, 0)
 	s.emit("viral_radar", map[string]any{"action": "syncing", "accountId": acc.ID})
 
 	var res DirectFetchResult
@@ -960,6 +1068,7 @@ func (s *RadarService) SyncAccountDirect(ctx context.Context, accountID string) 
 		report.Status = RadarStatusError
 		report.Error = err.Error()
 	} else {
+		s.setSyncStage(acc.ID, "ingesting", fmt.Sprintf("已拉取 %d 条作品，正在解析与去重入库…", len(res.Posts)), 78, 0)
 		// Incremental filtering on the direct radar lane (#518): avoid repeatedly
 		// rewriting already-ingested items while still accepting fresh posts.
 		knownIDs, knownURLs := s.recentAccountKnownWatermark(acc.ID, 60)
@@ -1174,6 +1283,7 @@ func (s *RadarService) NextWorkerTask(workerVersion string, skipPlatforms ...str
 	chosen.Status = RadarStatusSyncing
 	chosen.LastError = ""
 	_ = s.saveAccount(chosen)
+	s.setSyncStage(chosen.ID, "connecting", "Chrome 灵感捕手已接单，正在静默浏览主页抓取作品…", 48, 0)
 	s.emit("viral_radar", map[string]any{"action": "syncing", "accountId": chosen.ID})
 
 	knownIDs, knownURLs := s.recentAccountKnownWatermark(chosen.ID, 24)
@@ -1309,7 +1419,8 @@ func (s *RadarService) IngestWorkerReport(rep RadarWorkerReport) (int, error) {
 		s.saveGuard(rec)
 		s.mu.Unlock()
 		_ = s.saveAccount(acc)
-		s.emit("viral_radar", map[string]any{"action": "sync_error", "accountId": acc.ID, "status": status})
+		s.setSyncStage(acc.ID, "error", firstNonEmptyStr(acc.LastError, "巡检失败"), 100, 0)
+		s.emit("viral_radar", map[string]any{"action": "sync_error", "accountId": acc.ID, "status": status, "error": acc.LastError})
 		return 0, nil
 	}
 	// Record completed check & per-platform randomized cooldown (skip no-op archive-only channels).
@@ -1329,6 +1440,7 @@ func (s *RadarService) IngestWorkerReport(rep RadarWorkerReport) (int, error) {
 		acc.Status = RadarStatusOK
 		acc.LastError = ""
 		_ = s.saveAccount(acc)
+		s.setSyncStage(acc.ID, "done", "已是最新，暂无新增作品", 100, 0)
 		s.emit("viral_radar", map[string]any{
 			"action":    "synced",
 			"accountId": acc.ID,
@@ -1336,6 +1448,10 @@ func (s *RadarService) IngestWorkerReport(rep RadarWorkerReport) (int, error) {
 			"unchanged": true,
 		})
 		return 0, nil
+	}
+
+	if acc.Engine == RadarEngineExtension && len(rep.Posts) > 0 {
+		s.setSyncStage(acc.ID, "ingesting", fmt.Sprintf("已抓回 %d 条作品，正在解析数据与入库…", len(rep.Posts)), 80, 0)
 	}
 
 	// Upsert discovered posts while preserving existing IsRead & SavedViralID state.
@@ -1457,6 +1573,11 @@ func (s *RadarService) IngestWorkerReport(rep RadarWorkerReport) (int, error) {
 	// Automatically enforce rolling retention window & per-account cap.
 	_, _ = s.PruneHistory()
 
+	doneLbl := fmt.Sprintf("已完成 · 共 %d 条作品", len(accPosts))
+	if added > 0 {
+		doneLbl = fmt.Sprintf("✓ 完成 · 新增 %d 条（共 %d 条）", added, len(accPosts))
+	}
+	s.setSyncStage(acc.ID, "done", doneLbl, 100, added)
 	s.emit("viral_radar", map[string]any{
 		"action":    "synced",
 		"accountId": acc.ID,

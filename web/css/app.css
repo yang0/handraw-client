@@ -7745,6 +7745,430 @@ dialog.modal.modal-viral-detail .modal-body {
   font-size: 12.5px;
   color: var(--ink-muted);
 }
+
+/* ==================== LIVE RADAR SYNC DOCK & ADD STEPPER (#529) ==================== */
+.vr-sync-strip {
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.vr-sync-card {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 11px 14px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 24%, var(--line));
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--accent) 3.5%, var(--paper)) 0%,
+    var(--surface) 100%
+  );
+  box-shadow: 0 2px 10px color-mix(in srgb, var(--ink) 4%, transparent);
+  animation: vrStepEnter 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.vr-sync-card.is-done {
+  border-color: color-mix(in srgb, #286e49 28%, var(--line));
+  background: color-mix(in srgb, #286e49 4%, var(--surface));
+}
+.vr-sync-card.is-warn {
+  border-color: color-mix(in srgb, var(--accent) 44%, var(--line));
+  background: color-mix(in srgb, var(--accent) 6.5%, var(--surface));
+}
+.vr-sync-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.vr-sync-head-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+.vr-sync-headline {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.vr-sync-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.vr-sync-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px 3px 5px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  font-size: 12px;
+  color: var(--ink);
+  cursor: pointer;
+  transition: border-color 0.16s ease, transform 0.16s ease, background 0.16s ease;
+}
+.vr-sync-pill:hover {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  transform: translateY(-1px);
+}
+.vr-sync-pill.is-live {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+  background: color-mix(in srgb, var(--accent) 5%, var(--paper));
+}
+.vr-sync-pill.is-done {
+  border-color: color-mix(in srgb, #286e49 36%, var(--line));
+}
+.vr-sync-pill.is-err {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+  color: var(--accent);
+}
+.vr-sync-pill-name {
+  font-weight: 600;
+  max-width: 112px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.vr-sync-pill-state {
+  font-size: 11px;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+.vr-sync-pill.is-live .vr-sync-pill-state {
+  color: var(--accent);
+  font-weight: 600;
+}
+.vr-sync-pill.is-done .vr-sync-pill-state {
+  color: #286e49;
+  font-weight: 600;
+}
+.vr-sync-progress-track,
+.vr-track-bar-track {
+  position: relative;
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
+  overflow: hidden;
+}
+.vr-sync-progress-fill,
+.vr-track-bar-fill {
+  position: relative;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 420ms cubic-bezier(0.22, 1, 0.36, 1);
+  overflow: hidden;
+}
+.vr-track-bar-fill.is-done {
+  background: #286e49;
+}
+.vr-track-bar-fill.is-err {
+  background: var(--accent);
+}
+.vr-sync-progress-fill.is-flowing::after,
+.vr-track-bar-fill.is-flowing::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 250, 242, 0.55) 50%,
+    transparent 100%
+  );
+  transform: translateX(-100%);
+  animation: vrInkFlow 1.6s ease-in-out infinite;
+}
+
+/* Hand-drawn Ink Radar Concentric Wave */
+.vr-radar-wave {
+  position: relative;
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  display: inline-grid;
+  place-items: center;
+}
+.vr-radar-core {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  z-index: 2;
+}
+.vr-radar-wave.is-done .vr-radar-core {
+  background: #286e49;
+}
+.vr-radar-ring {
+  position: absolute;
+  inset: 2px;
+  border-radius: 50%;
+  border: 1.5px solid var(--accent);
+  opacity: 0;
+  pointer-events: none;
+}
+.vr-radar-wave.is-done .vr-radar-ring {
+  border-color: #286e49;
+  inset: 4px;
+  opacity: 0.25;
+}
+.vr-radar-wave.is-live .vr-radar-ring-1 {
+  animation: vrRadarRing 2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+.vr-radar-wave.is-live .vr-radar-ring-2 {
+  animation: vrRadarRing 2s cubic-bezier(0.22, 1, 0.36, 1) 0.9s infinite;
+}
+
+/* Add Benchmark Creators 2-Step Modal */
+dialog.modal-vr-add:modal {
+  width: min(620px, calc(100vw - 28px));
+}
+.vr-add-shell {
+  gap: 11px;
+}
+.vr-add-engines {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.vr-engine-pill {
+  font-size: 11.5px;
+  line-height: 1.4;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  color: var(--ink-muted);
+}
+.vr-add-textarea {
+  font-size: 13px;
+  line-height: 1.65;
+  resize: vertical;
+  min-height: 116px;
+}
+.vr-add-preview-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-height: 0;
+}
+.vr-add-preview-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #286e49;
+}
+.vr-add-preview-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px 2px 4px;
+  border-radius: 999px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  font-size: 11.5px;
+  color: var(--ink);
+  animation: vrStepEnter 160ms ease both;
+}
+.vr-add-ext-hint {
+  font-size: 11.5px;
+  color: var(--accent);
+}
+.vr-add-error {
+  font-size: 12.5px;
+  color: var(--accent);
+  line-height: 1.5;
+  min-height: 0;
+}
+.vr-add-foot {
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+.vr-step-enter {
+  animation: vrStepEnter 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.vr-track-wrap {
+  gap: 10px;
+}
+.vr-track-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent) 4%, var(--paper));
+  border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--line));
+}
+.vr-track-card {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 11px 13px;
+  border-radius: 11px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  transition: border-color 0.2s ease, background 0.2s ease;
+}
+.vr-track-card.is-live {
+  border-color: color-mix(in srgb, var(--accent) 34%, var(--line));
+}
+.vr-track-card.is-done {
+  border-color: color-mix(in srgb, #286e49 32%, var(--line));
+  background: color-mix(in srgb, #286e49 2.5%, var(--paper));
+}
+.vr-track-card.is-error {
+  border-color: color-mix(in srgb, var(--accent) 48%, var(--line));
+  background: color-mix(in srgb, var(--accent) 4%, var(--paper));
+}
+.vr-track-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.vr-track-ident {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+.vr-track-name {
+  font-size: 13px;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.vr-track-sub {
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+.vr-track-done-pill {
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  color: #286e49;
+  background: color-mix(in srgb, #286e49 11%, transparent);
+}
+.vr-stepper {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+.vr-step {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  opacity: 0.65;
+  transition: opacity 0.2s ease, color 0.2s ease;
+}
+.vr-step.is-done {
+  opacity: 1;
+  color: #286e49;
+}
+.vr-step.is-active {
+  opacity: 1;
+  color: var(--accent);
+  font-weight: 600;
+}
+.vr-step.is-error {
+  opacity: 1;
+  color: var(--accent);
+  font-weight: 600;
+}
+.vr-step-dot {
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  display: inline-grid;
+  place-items: center;
+  font-size: 10px;
+  font-weight: 700;
+  flex-shrink: 0;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink-muted);
+}
+.vr-step.is-done .vr-step-dot {
+  background: #286e49;
+  border-color: #286e49;
+  color: #fff;
+}
+.vr-step.is-active .vr-step-dot {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+  animation: vrNodePulse 1.3s ease-in-out infinite;
+}
+.vr-step.is-error .vr-step-dot {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+.vr-step-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.vr-track-msg {
+  font-size: 12px;
+  color: var(--ink-muted);
+  line-height: 1.5;
+}
+.vr-track-msg.is-err {
+  color: var(--accent);
+}
+
+@keyframes vrStepEnter {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes vrRadarRing {
+  0% { transform: scale(0.45); opacity: 0.85; }
+  100% { transform: scale(1.25); opacity: 0; }
+}
+@keyframes vrInkFlow {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(180%); }
+}
+@keyframes vrNodePulse {
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 40%, transparent); }
+  50% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--accent) 0%, transparent); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .vr-sync-card,
+  .vr-add-preview-chip,
+  .vr-step-enter,
+  .vr-radar-wave.is-live .vr-radar-ring-1,
+  .vr-radar-wave.is-live .vr-radar-ring-2,
+  .vr-sync-progress-fill.is-flowing::after,
+  .vr-track-bar-fill.is-flowing::after,
+  .vr-step.is-active .vr-step-dot {
+    animation: none;
+  }
+  .vr-sync-progress-fill,
+  .vr-track-bar-fill,
+  .vr-sync-pill,
+  .vr-track-card {
+    transition: none;
+  }
+}
 .vr-full-pill {
   padding: 2px 6px;
   border-radius: 999px;

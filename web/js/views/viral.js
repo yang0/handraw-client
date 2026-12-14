@@ -294,8 +294,8 @@ function renderMetricChips(m = {}) {
 function accountStatusText(acc) {
   if (!acc) return "";
   switch (acc.status) {
-    case "syncing": return "巡检中…";
-    case "queued": return "排队中";
+    case "syncing": return acc.stageLabel || "正在抓取主页…";
+    case "queued": return acc.stageLabel || "排队待拉取";
     case "needs_login": return "⚠ 需登录";
     case "error": return "⚠ 异常";
     case "ok": return acc.lastCheckedAt ? fmtRelativeTime(acc.lastCheckedAt) : "已同步";
@@ -303,11 +303,93 @@ function accountStatusText(acc) {
   }
 }
 
+const SYNC_STEP_DEFS = [
+  { key: "queued", label: "识别入队" },
+  { key: "connecting", label: "抓取主页" },
+  { key: "ingesting", label: "解析入库" },
+  { key: "done", label: "完成" },
+];
+
+function resolveAccountSyncStage(acc, act, workerOnline) {
+  const stageRaw = act?.stage || acc?.stage || "";
+  const st = acc?.status || "";
+  let stage = stageRaw;
+  if (!stage) {
+    if (st === "needs_login" || st === "error") stage = "error";
+    else if (st === "syncing") stage = "connecting";
+    else if (st === "queued") stage = "queued";
+    else if (st === "ok") stage = "done";
+    else stage = "queued";
+  }
+  const pct = Number(act?.progress || acc?.progress || (
+    stage === "done" || stage === "error" ? 100 :
+    stage === "ingesting" ? 80 :
+    stage === "connecting" ? 48 : 18
+  ));
+  let label = act?.stageLabel || acc?.stageLabel || "";
+  if (!label) {
+    if (stage === "error") label = acc?.lastError || "抓取遇到异常";
+    else if (stage === "done") label = (act?.added ?? acc?.lastAdded ?? 0) > 0 ? `✓ 完成 · 新增 ${act?.added ?? acc?.lastAdded} 条` : "已完成 · 库内已是最新";
+    else if (stage === "ingesting") label = "正在解析作品与去重入库…";
+    else if (stage === "connecting") label = acc?.engine === "extension" ? "Chrome 捕手已接单，正在静默抓取…" : "正在直连抓取主页与最新作品…";
+    else if (acc?.engine === "extension" && !workerOnline) label = "已入队，等待 Chrome「手绘风灵感捕手」扩展接单…";
+    else label = "已入队，准备开始抓取…";
+  }
+  return {
+    stage,
+    pct: Math.max(8, Math.min(100, pct)),
+    label,
+    added: Number(act?.added ?? acc?.lastAdded ?? 0) || 0,
+    isLive: stage === "queued" || stage === "connecting" || stage === "ingesting",
+    isError: stage === "error" || st === "needs_login" || st === "error",
+  };
+}
+
+function makeRadarWaveEl(tone = "live") {
+  const wrap = el("span", { class: `vr-radar-wave is-${tone}`, "aria-hidden": "true" },
+    el("span", { class: "vr-radar-ring vr-radar-ring-1" }),
+    el("span", { class: "vr-radar-ring vr-radar-ring-2" }),
+    el("span", { class: "vr-radar-core" })
+  );
+  return wrap;
+}
+
+function parseLinkPreviewChips(rawText) {
+  const lines = String(rawText || "").split(/[\n\r]+/).map((s) => s.trim()).filter(Boolean);
+  const items = [];
+  const seen = new Set();
+  for (const line of lines) {
+    const urlMatch = line.match(/https?:\/\/[^\s，。！）>"'【】]+/i);
+    const tok = urlMatch ? urlMatch[0] : line;
+    const low = tok.toLowerCase();
+    let plat = "";
+    if (/douyin\.com|iesdouyin\.com/.test(low)) plat = "douyin";
+    else if (/xiaohongshu\.com|xhslink\.(?:com|cn)/.test(low)) plat = "xiaohongshu";
+    else if (/bilibili\.com|b23\.tv/.test(low)) plat = "bilibili";
+    else if (/youtube\.com|youtu\.be/.test(low)) plat = "youtube";
+    else if (/x\.com\/|twitter\.com\//.test(low)) plat = "x_article";
+    else if (/mp\.weixin\.qq\.com/.test(low)) plat = "wechat_article";
+    else if (/weixin\.qq\.com\/sph\/|channels\.weixin\.qq\.com/.test(low)) plat = "wechat_channels";
+    else if (/^https?:\/\/.+/i.test(low)) plat = "rss";
+    else if (/^(?:公众号|wx|mp)[:：]\s*\S+/.test(line)) plat = "wechat_article";
+    if (!plat) continue;
+    const key = `${plat}:${tok}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const isDirect = plat === "bilibili" || plat === "youtube" || plat === "rss" || plat === "wechat_channels" ||
+      (plat === "wechat_article" && (/mp\.weixin\.qq\.com\/s|appmsgalbum|__biz=/.test(low)));
+    items.push({ platform: plat, engine: isDirect ? "direct" : "extension", raw: tok });
+    if (items.length >= 20) break;
+  }
+  return items;
+}
+
 export async function renderViral(root, ctx) {
   const state = {
     tab: ctx.params?.tab === "vault" ? "vault" : "radar", // radar | vault
     // Radar state
     accounts: [],
+    syncActivity: new Map(), // accountId -> { stage, stageLabel, progress, added, finishedAt, dismissed }
     deepFetchJobs: [],
     dismissedDeepFetchIds: new Set(),
     settings: {
@@ -447,24 +529,125 @@ export async function renderViral(root, ctx) {
   }
 
   let liveRefreshTimer = null;
+  let syncStripRetireTimer = null;
   let activeDrawerRefresh = null;
+  let activeAddTrackerRefresh = null;
   let activeModalDeepFetchHook = null;
+  let radarSyncStripHost = null;
   let deepFetchStripHost = null;
   const unsubEvents = onEvent((msg) => {
     if (!root.isConnected) return;
     const kind = msg?.type;
     const ev = msg?.data || {};
     if (kind === "viral_radar") {
+      const action = String(ev?.action || "");
+      const aid = String(ev?.accountId || "");
+      if (aid) {
+        const acc = state.accounts.find((a) => a.id === aid);
+        const now = Date.now();
+        const prev = state.syncActivity.get(aid) || {};
+        if (action === "sync_stage") {
+          const next = {
+            stage: ev.stage || prev.stage || "connecting",
+            stageLabel: ev.stageLabel || prev.stageLabel || "",
+            progress: Number(ev.progress || prev.progress || 40),
+            added: Number(ev.added ?? prev.added ?? 0),
+            finishedAt: (ev.stage === "done" || ev.stage === "error") ? now : 0,
+            dismissed: false,
+          };
+          state.syncActivity.set(aid, next);
+          if (acc) {
+            acc.stage = next.stage;
+            acc.stageLabel = next.stageLabel;
+            acc.progress = next.progress;
+            if (next.stage === "connecting" || next.stage === "ingesting") acc.status = "syncing";
+            else if (next.stage === "queued") acc.status = "queued";
+            else if (next.stage === "done") acc.status = "ok";
+            else if (next.stage === "error") acc.status = "error";
+          }
+          renderRadarSyncStrip();
+          activeAddTrackerRefresh?.();
+          activeDrawerRefresh?.();
+          return;
+        }
+        if (action === "syncing") {
+          const prevSt = state.syncActivity.get(aid);
+          if (!prevSt || prevSt.stage === "queued" || prevSt.stage === "done") {
+            state.syncActivity.set(aid, {
+              stage: "connecting",
+              stageLabel: acc?.engine === "extension" ? "Chrome 捕手已接单，正在抓取主页…" : "正在直连抓取主页与最新作品…",
+              progress: 45,
+              added: 0,
+              finishedAt: 0,
+              dismissed: false,
+            });
+          }
+          if (acc) acc.status = "syncing";
+          renderRadarSyncStrip();
+          activeAddTrackerRefresh?.();
+          activeDrawerRefresh?.();
+          return;
+        }
+        if (action === "synced") {
+          const addedCnt = Number(ev.added || 0);
+          state.syncActivity.set(aid, {
+            stage: "done",
+            stageLabel: addedCnt > 0 ? `✓ 完成 · 新增 ${addedCnt} 条` : "✓ 已完成 · 暂无新增",
+            progress: 100,
+            added: addedCnt,
+            finishedAt: now,
+            dismissed: false,
+          });
+          if (acc) {
+            acc.status = "ok";
+            acc.stage = "done";
+            acc.progress = 100;
+            acc.lastAdded = addedCnt;
+          }
+          renderRadarSyncStrip();
+          activeAddTrackerRefresh?.();
+          activeDrawerRefresh?.();
+          if (addedCnt === 0) {
+            // Silently refresh overview counts without disturbing the masonry grid.
+            void loadRadarOverview().then(() => {
+              renderRadarSyncStrip();
+              activeAddTrackerRefresh?.();
+              activeDrawerRefresh?.();
+            });
+            return;
+          }
+        }
+        if (action === "sync_error") {
+          state.syncActivity.set(aid, {
+            stage: "error",
+            stageLabel: ev.error || acc?.lastError || "抓取失败",
+            progress: 100,
+            added: 0,
+            finishedAt: now,
+            dismissed: false,
+          });
+          if (acc) {
+            acc.status = ev.status || "error";
+            acc.stage = "error";
+            if (ev.error) acc.lastError = ev.error;
+          }
+          renderRadarSyncStrip();
+          activeAddTrackerRefresh?.();
+          activeDrawerRefresh?.();
+        }
+      }
       clearTimeout(liveRefreshTimer);
       liveRefreshTimer = setTimeout(async () => {
         await loadRadarOverview();
         activeDrawerRefresh?.();
+        activeAddTrackerRefresh?.();
+        renderRadarSyncStrip();
         if (state.tab === "radar") {
           await resetAndLoadRadarPosts();
         } else {
           updateHeader();
         }
-      }, 350);
+      }, 280);
       return;
     }
     if (kind === "viral_deepfetch") {
@@ -513,7 +696,9 @@ export async function renderViral(root, ctx) {
   });
   ctx.onCleanup?.(() => {
     clearTimeout(liveRefreshTimer);
+    clearTimeout(syncStripRetireTimer);
     activeModalDeepFetchHook = null;
+    activeAddTrackerRefresh = null;
     document.querySelector(".vr-drawer-backdrop")?.remove();
     disconnectObservers();
     unsubEvents?.();
@@ -530,7 +715,128 @@ export async function renderViral(root, ctx) {
       state.radarAccountId = "";
     }
     updateHeader();
+    renderRadarSyncStrip();
     renderDeepFetchStrip();
+  }
+
+  function renderRadarSyncStrip() {
+    clearTimeout(syncStripRetireTimer);
+    if (!radarSyncStripHost || !radarSyncStripHost.isConnected) return;
+    clear(radarSyncStripHost);
+    const nowMs = Date.now();
+    const visible = [];
+    for (const acc of state.accounts) {
+      const act = state.syncActivity.get(acc.id);
+      if (act?.dismissed) continue;
+      const isActiveStatus = acc.status === "queued" || acc.status === "syncing";
+      const info = resolveAccountSyncStage(acc, act, state.stats.workerOnline);
+      if (isActiveStatus || info.isLive) {
+        visible.push({ acc, info });
+        continue;
+      }
+      if (act?.finishedAt && nowMs - act.finishedAt < 18000) {
+        visible.push({ acc, info });
+      }
+    }
+    if (!visible.length) {
+      radarSyncStripHost.style.display = "none";
+      return;
+    }
+    radarSyncStripHost.style.display = "";
+
+    const liveItems = visible.filter((v) => v.info.isLive);
+    const errItems = visible.filter((v) => !v.info.isLive && v.info.isError);
+    const doneItems = visible.filter((v) => !v.info.isLive && !v.info.isError);
+    const allFinished = liveItems.length === 0;
+    const avgPct = Math.round(visible.reduce((sum, v) => sum + v.info.pct, 0) / visible.length);
+    const totalAdded = visible.reduce((sum, v) => sum + (v.info.added || 0), 0);
+    const extQueuedWithoutWorker = liveItems.some((v) => v.acc.engine === "extension" && v.info.stage === "queued" && !state.stats.workerOnline);
+
+    let headline = "";
+    if (!allFinished) {
+      const lead = liveItems[0];
+      headline = liveItems.length === 1
+        ? `${lead.acc.name || "对标号"} · ${lead.info.label}`
+        : `正在抓取 ${liveItems.length} 个对标号（已完成 ${doneItems.length}/${visible.length}）· ${lead.info.label}`;
+    } else if (errItems.length && !doneItems.length) {
+      headline = `${errItems.length} 个对标号巡检未完成，点击可查看原因或重试`;
+    } else {
+      headline = totalAdded > 0
+        ? `对标号抓取完成 · 共新增 ${totalAdded} 条动态`
+        : "对标号巡检完成 · 暂未发现更早之后的新作品";
+    }
+
+    const pills = el("div", { class: "vr-sync-pills" },
+      ...visible.slice(0, 6).map(({ acc, info }) => {
+        const pInfo = platformInfo(acc.platform);
+        const stateCls = info.isLive ? (info.stage === "queued" ? "is-queued" : "is-live") : (info.isError ? "is-err" : "is-done");
+        const suffix = info.isLive
+          ? (info.stage === "queued" ? "入队" : info.stage === "ingesting" ? "入库" : "抓取中")
+          : (info.isError ? "需处理" : (info.added > 0 ? `+${info.added}` : "已最新"));
+        return el("button", {
+          type: "button",
+          class: `vr-sync-pill ${stateCls}`,
+          title: `${acc.name || acc.profileUrl}\n${info.label}`,
+          onClick: () => {
+            if (info.isError) {
+              openCreatorsDrawer("problem");
+            } else {
+              state.radarAccountId = acc.id;
+              void resetAndLoadRadarPosts();
+            }
+          },
+        },
+          el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static" } }, pInfo.short),
+          el("span", { class: "vr-sync-pill-name" }, (acc.name || acc.platformUserID || "解析中").slice(0, 12)),
+          el("span", { class: "vr-sync-pill-state" }, suffix)
+        );
+      }),
+      visible.length > 6 ? el("span", { class: "muted", style: { fontSize: "11.5px" } }, `等 ${visible.length} 个`) : null
+    );
+
+    radarSyncStripHost.append(
+      el("div", { class: "vr-sync-card" + (allFinished ? (errItems.length ? " is-warn" : " is-done") : "") },
+        el("div", { class: "vr-sync-top" },
+          el("div", { class: "vr-sync-head-left" },
+            makeRadarWaveEl(allFinished ? (errItems.length ? "warn" : "done") : "live"),
+            el("div", { class: "col", style: { gap: "2px", minWidth: 0 } },
+              el("div", { class: "vr-sync-headline" }, headline),
+              extQueuedWithoutWorker
+                ? el("span", { class: "muted", style: { fontSize: "11.5px" } }, "提示：请保持 Chrome 打开且「手绘风灵感捕手」已启用，扩展将在 1 分钟内自动接单")
+                : null
+            )
+          ),
+          el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexShrink: 0 } },
+            !allFinished ? el("span", { class: "vr-deep-pct" }, `${avgPct}%`) : null,
+            allFinished
+              ? el("button", {
+                  type: "button",
+                  class: "vr-deep-dismiss",
+                  title: "收起",
+                  onClick: () => {
+                    for (const { acc } of visible) {
+                      const prev = state.syncActivity.get(acc.id) || {};
+                      state.syncActivity.set(acc.id, { ...prev, dismissed: true });
+                    }
+                    renderRadarSyncStrip();
+                  },
+                }, "×")
+              : null
+          )
+        ),
+        pills,
+        !allFinished
+          ? el("div", { class: "vr-sync-progress-track", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(avgPct) },
+              el("div", { class: "vr-sync-progress-fill is-flowing", style: { width: `${avgPct}%` } })
+            )
+          : null
+      )
+    );
+    if (allFinished) {
+      syncStripRetireTimer = setTimeout(() => {
+        if (root.isConnected) renderRadarSyncStrip();
+      }, 18200);
+    }
   }
 
   function activeDeepFetchForPost(postId) {
@@ -1221,13 +1527,29 @@ export async function renderViral(root, ctx) {
           : "当前筛选下还没有已启用的对标号");
         return;
       }
+      for (const a of state.accounts) {
+        if ((accountId ? a.id === accountId : a.enabled) && (platform === "all" || a.platform === platform)) {
+          const prev = state.syncActivity.get(a.id);
+          if (!prev || prev.stage === "done" || prev.stage === "error") {
+            state.syncActivity.set(a.id, {
+              stage: "queued",
+              stageLabel: a.engine === "direct" ? "已触发直连抓取…" : "已入队，等待 Chrome 捕手接单…",
+              progress: 18,
+              added: 0,
+              finishedAt: 0,
+              dismissed: false,
+            });
+          }
+        }
+      }
+      renderRadarSyncStrip();
       const parts = [];
       if (d > 0) parts.push(`${d} 个直连号（B站/YouTube/公众号合集/视频号/RSS）已在后台拉取`);
       if (e > 0) {
         parts.push(
           res?.workerOnline
             ? `${e} 个扩展巡检号（抖音/小红书/X）已派发给 Chrome 灵感捕手静默巡检`
-            : `${e} 个扩展巡检号（抖音/小红书/X）已入队，请打开已安装「手绘风灵感捕手 v1.1」的 Chrome`
+            : `${e} 个扩展巡检号（抖音/小红书/X）已入队，请打开已安装「手绘风灵感捕手」的 Chrome`
         );
       }
       toast(parts.join("；"));
@@ -1416,7 +1738,11 @@ export async function renderViral(root, ctx) {
     );
     bodyEl.appendChild(topShell);
 
-    // Independent Single-Post Deep-Fetch Strip (updates live without re-rendering masonry)
+    // Live Account Sync Dock + Independent Single-Post Deep-Fetch Strip
+    radarSyncStripHost = el("div", { class: "vr-sync-strip col" });
+    bodyEl.appendChild(radarSyncStripHost);
+    renderRadarSyncStrip();
+
     deepFetchStripHost = el("div", { class: "vr-backfill-strip col" });
     bodyEl.appendChild(deepFetchStripHost);
     renderDeepFetchStrip();
@@ -1524,10 +1850,11 @@ export async function renderViral(root, ctx) {
       const anySyncing = visibleAccounts.some((a) => a.status === "syncing" || a.status === "queued");
       bodyEl.append(
         el("div", { class: "vr-empty card" },
-          el("strong", null, anySyncing ? "正在静默拉取对标号最新作品…" : "当前筛选条件下暂无动态"),
+          anySyncing ? makeRadarWaveEl("live") : null,
+          el("strong", null, anySyncing ? "正在拉取对标号最新作品…" : "当前筛选条件下暂无动态"),
           el("p", { class: "muted", style: { fontSize: "13px", maxWidth: "480px", textAlign: "center", lineHeight: "1.6" } },
             anySyncing
-              ? "B站与 YouTube 正在后台直连拉取；抖音与小红书会在 Chrome 灵感捕手扩展就绪后静默回传。"
+              ? "上方进度条正在实时显示每个账号的抓取阶段，完成后将自动呈现作品卡片。"
               : "可以切换平台/时间筛选，或点击右上角「↻ 立即巡检」拉取最新作品。"
           ),
           el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => triggerRadarSync(state.radarAccountId, state.radarPlatform) }, "↻ 立即巡检")
@@ -2334,13 +2661,24 @@ export async function renderViral(root, ctx) {
   // ==================== ADD & MANAGE BENCHMARK ACCOUNTS MODALS ====================
 
   function openAddAccountsModal() {
+    let step = "compose"; // compose | tracking
+    let trackedIds = [];
+    let trackedSnapshot = [];
+    let modalWarnings = [];
+    let modalWorkerOnline = Boolean(state.stats.workerOnline);
+    let modalPollTimer = null;
+
+    const modalBody = el("div", { class: "vr-add-shell col" });
+    const modalFoot = el("div", { class: "vr-add-foot row" });
+
     const urlsIn = el("textarea", {
-      class: "input",
-      rows: 7,
-      placeholder: "粘贴 1 个或多个对标号（每行一个，支持直接贴 App 分享文案）：\n公众号带合集的文章链接或合集链接（免登录直连，如 mp.weixin.qq.com/s/... 或 appmsgalbum）\nhttps://weixin.qq.com/sph/... 或视频号主页预览链接 (channels.weixin.qq.com/.../profile?eid=...)\nhttps://www.douyin.com/user/MS4wLjABAAAA... 或 https://v.douyin.com/...\nhttps://www.xiaohongshu.com/user/profile/5f... 或 https://xhslink.com/...\nhttps://x.com/karpathy / https://space.bilibili.com/946974 / https://www.youtube.com/@OpenAI\n任意 RSS / Atom 订阅链接（兼容自建 RSS 源）",
+      class: "input vr-add-textarea",
+      rows: 5,
+      placeholder: "粘贴 1 个或多个主页/合集链接（每行一条，支持直接贴 App 分享文案）：\n• B站：space.bilibili.com/946974 · YouTube：youtube.com/@OpenAI\n• 公众号：带合集的文章链接或合集链接 · 视频号：分享/预览链接\n• 小红书 / 抖音 / X 主页或分享短链 · 任意 RSS / Atom 源",
     });
+    const previewRow = el("div", { class: "vr-add-preview-row" });
     const groupIn = el("input", { class: "input", placeholder: "可选：赛道分组（如 AI 工具、手绘视觉、独立开发）" });
-    const statusLine = el("div", { class: "muted", style: { fontSize: "12.5px", lineHeight: "1.6" } });
+    const statusLine = el("div", { class: "vr-add-error" });
 
     const quickGroups = ["AI 工具", "手绘视觉", "内容运营", "独立开发", "知识干货"];
     const groupChips = el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
@@ -2354,51 +2692,289 @@ export async function renderViral(root, ctx) {
     const submitBtn = el("button", {
       type: "button",
       class: "btn btn-primary",
-      onClick: async () => {
-        const raw = urlsIn.value.trim();
-        if (!raw) return toast("请至少粘贴一个对标号主页链接");
-        submitBtn.disabled = true;
-        submitBtn.textContent = "解析并加入雷达…";
-        try {
-          const res = await api("POST", "/api/viral/radar/accounts", {
-            text: raw,
-            group: groupIn.value.trim(),
-          });
-          const added = res?.added || [];
-          const warns = res?.warnings || [];
-          if (added.length) {
-            toast(`✓ 已添加 ${added.length} 个对标号并开始静默巡检`);
-            closeModal();
-            await loadRadarOverview();
-            await resetAndLoadRadarPosts();
-          } else {
-            statusLine.textContent = warns.join("；") || "未能识别有效主页链接";
-            submitBtn.disabled = false;
-            submitBtn.textContent = "加入对标雷达";
-          }
-        } catch (err) {
-          statusLine.textContent = err?.message || "添加失败";
+      onClick: submitAdd,
+    }, "加入并开始抓取");
+
+    function updateLinkPreview() {
+      clear(previewRow);
+      const parsed = parseLinkPreviewChips(urlsIn.value);
+      if (!parsed.length) return;
+      const needsExt = parsed.some((x) => x.engine === "extension");
+      previewRow.append(
+        el("span", { class: "vr-add-preview-label" }, `已识别 ${parsed.length} 条`),
+        ...parsed.slice(0, 6).map((item) => {
+          const pInfo = platformInfo(item.platform);
+          return el("span", { class: "vr-add-preview-chip" },
+            el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static" } }, pInfo.short),
+            el("span", null, item.engine === "direct" ? "直连" : "Chrome 捕手")
+          );
+        }),
+        parsed.length > 6 ? el("span", { class: "muted", style: { fontSize: "11.5px" } }, `等 ${parsed.length} 条`) : null,
+        needsExt && !state.stats.workerOnline
+          ? el("span", { class: "vr-add-ext-hint" }, "提示：小红书/抖音/X 需保持 Chrome 灵感捕手开启")
+          : null
+      );
+    }
+    urlsIn.addEventListener("input", updateLinkPreview);
+
+    function renderComposeStep() {
+      clear(modalBody);
+      clear(modalFoot);
+      submitBtn.disabled = false;
+      submitBtn.textContent = "加入并开始抓取";
+
+      modalBody.append(
+        el("div", { class: "vr-add-engines" },
+          el("span", { class: "vr-engine-pill is-direct" }, "⚡ 客户端直连：B站 / YouTube / 公众号合集 / 视频号 / RSS"),
+          el("span", { class: "vr-engine-pill is-ext" },
+            state.stats.workerOnline ? "🟢 Chrome 捕手在线：小红书 / 抖音 / X" : "🔌 Chrome 捕手：小红书 / 抖音 / X"
+          )
+        ),
+        urlsIn,
+        previewRow,
+        el("div", { class: "col", style: { gap: "6px" } }, groupIn, groupChips),
+        statusLine
+      );
+
+      modalFoot.append(
+        el("button", { type: "button", class: "btn", onClick: () => closeModal() }, "取消"),
+        submitBtn
+      );
+    }
+
+    function renderAccountProgressCard(acc) {
+      const pInfo = platformInfo(acc.platform);
+      const act = state.syncActivity.get(acc.id);
+      const info = resolveAccountSyncStage(acc, act, modalWorkerOnline);
+      const stageOrder = { queued: 0, connecting: 1, ingesting: 2, done: 3, error: 3 };
+      const curIdx = stageOrder[info.stage] ?? 0;
+
+      const stepper = el("div", { class: "vr-stepper", role: "list", "aria-label": "抓取步骤" },
+        ...SYNC_STEP_DEFS.map((st, idx) => {
+          const isFailedStep = info.isError && idx === SYNC_STEP_DEFS.length - 1;
+          const isDoneStep = !isFailedStep && (idx < curIdx || (!info.isLive && !info.isError && idx === SYNC_STEP_DEFS.length - 1));
+          const isActiveStep = !isFailedStep && info.isLive && idx === curIdx;
+          const cls = "vr-step" +
+            (isDoneStep ? " is-done" : "") +
+            (isActiveStep ? " is-active" : "") +
+            (isFailedStep ? " is-error" : "");
+          const lbl = isFailedStep ? "需处理" : st.label;
+          return el("div", { class: cls, role: "listitem" },
+            el("span", { class: "vr-step-dot" }, isDoneStep ? "✓" : (isFailedStep ? "!" : String(idx + 1))),
+            el("span", { class: "vr-step-label" }, lbl)
+          );
+        })
+      );
+
+      return el("div", {
+        class: "vr-track-card" + (info.isError ? " is-error" : (!info.isLive ? " is-done" : " is-live")),
+      },
+        el("div", { class: "vr-track-head" },
+          el("div", { class: "vr-track-ident" },
+            acc.avatarUrl
+              ? el("img", { class: "vr-creator-ava", style: { width: "30px", height: "30px" }, src: viralCoverImg(acc.avatarUrl), alt: "" })
+              : makeRadarWaveEl(info.isLive ? "live" : (info.isError ? "warn" : "done")),
+            el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static" } }, pInfo.short),
+            el("div", { class: "col", style: { gap: "1px", minWidth: 0 } },
+              el("strong", { class: "vr-track-name" }, acc.name || acc.platformUserID || "解析中…"),
+              el("span", { class: "vr-track-sub" }, acc.engine === "direct" ? "客户端直连引擎" : "Chrome 灵感捕手静默引擎")
+            )
+          ),
+          el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexShrink: 0 } },
+            info.isLive
+              ? el("span", { class: "vr-deep-pct" }, `${info.pct}%`)
+              : (info.isError && acc.profileUrl
+                  ? el("button", { type: "button", class: "btn btn-sm", onClick: () => openURL(acc.profileUrl) }, "打开主页 ↗")
+                  : el("span", { class: "vr-track-done-pill" }, info.added > 0 ? `+${info.added} 条` : "已就绪"))
+          )
+        ),
+        stepper,
+        el("div", { class: "vr-track-bar-track" },
+          el("div", {
+            class: "vr-track-bar-fill" + (info.isLive ? " is-flowing" : (info.isError ? " is-err" : " is-done")),
+            style: { width: `${info.pct}%` },
+          })
+        ),
+        el("div", { class: "vr-track-msg" + (info.isError ? " is-err" : "") }, info.label)
+      );
+    }
+
+    function renderTrackingStep(animate = false) {
+      clear(modalBody);
+      clear(modalFoot);
+      const list = trackedIds
+        .map((id) => state.accounts.find((a) => a.id === id) || trackedSnapshot.find((a) => a.id === id))
+        .filter(Boolean);
+      const liveCnt = list.filter((a) => {
+        const st = resolveAccountSyncStage(a, state.syncActivity.get(a.id), modalWorkerOnline);
+        return st.isLive;
+      }).length;
+      const doneAdded = list.reduce((sum, a) => {
+        const st = resolveAccountSyncStage(a, state.syncActivity.get(a.id), modalWorkerOnline);
+        return sum + (st.added || 0);
+      }, 0);
+      const extQueued = list.some((a) => {
+        const st = resolveAccountSyncStage(a, state.syncActivity.get(a.id), modalWorkerOnline);
+        return a.engine === "extension" && st.stage === "queued";
+      });
+
+      const summaryTitle = liveCnt > 0
+        ? `正在抓取 ${list.length} 个对标号（${list.length - liveCnt}/${list.length} 已完成）`
+        : (doneAdded > 0 ? `✓ 抓取完成，共新增 ${doneAdded} 条爆款动态` : "✓ 巡检完成");
+
+      const wrap = el("div", { class: "vr-track-wrap col" + (animate ? " vr-step-enter" : "") },
+        el("div", { class: "vr-track-banner" },
+          makeRadarWaveEl(liveCnt > 0 ? "live" : "done"),
+          el("div", { class: "col", style: { gap: "2px", minWidth: 0, flex: 1 } },
+            el("strong", { style: { fontSize: "13.5px", color: "var(--ink)" } }, summaryTitle),
+            extQueued && !modalWorkerOnline
+              ? el("span", { style: { fontSize: "12px", color: "var(--accent)" } }, "Chrome「手绘风灵感捕手」当前未心跳在线：请打开 Chrome 并保持扩展启用，扩展上线后会自动接单。")
+              : el("span", { class: "muted", style: { fontSize: "12px" } },
+                  liveCnt > 0
+                    ? "各账号正在按步骤拉取与解析，你也可以随时收起到后台浏览其他内容。"
+                    : "已自动存入雷达瀑布流，可直接按该博主筛选查看。"
+                )
+          )
+        ),
+        ...list.map(renderAccountProgressCard),
+        modalWarnings.length
+          ? el("div", { class: "vr-info-banner", style: { fontSize: "12px" } }, `已跳过或提示：${modalWarnings.join("；")}`)
+          : null
+      );
+      modalBody.append(wrap);
+
+      if (liveCnt > 0) {
+        modalFoot.append(
+          el("button", {
+            type: "button",
+            class: "btn btn-primary",
+            onClick: () => {
+              closeModal();
+              void resetAndLoadRadarPosts();
+            },
+          }, "后台继续，先看雷达")
+        );
+      } else {
+        modalFoot.append(
+          el("button", {
+            type: "button",
+            class: "btn",
+            onClick: () => {
+              step = "compose";
+              trackedIds = [];
+              trackedSnapshot = [];
+              modalWarnings = [];
+              urlsIn.value = "";
+              statusLine.textContent = "";
+              activeAddTrackerRefresh = null;
+              clearInterval(modalPollTimer);
+              modalPollTimer = null;
+              updateLinkPreview();
+              renderComposeStep();
+            },
+          }, "继续添加"),
+          el("button", {
+            type: "button",
+            class: "btn btn-primary",
+            onClick: () => {
+              if (list.length === 1) state.radarAccountId = list[0].id;
+              closeModal();
+              void resetAndLoadRadarPosts();
+            },
+          }, list.length === 1 ? "查看该博主动态 →" : "查看新增动态 →")
+        );
+      }
+    }
+
+    async function submitAdd() {
+      const raw = urlsIn.value.trim();
+      if (!raw) return toast("请至少粘贴一个对标号主页链接");
+      submitBtn.disabled = true;
+      submitBtn.textContent = "正在解析链接…";
+      statusLine.textContent = "";
+      try {
+        const res = await api("POST", "/api/viral/radar/accounts", {
+          text: raw,
+          group: groupIn.value.trim(),
+        });
+        const added = res?.added || [];
+        const warns = res?.warnings || [];
+        if (typeof res?.workerOnline === "boolean") {
+          modalWorkerOnline = res.workerOnline;
+          state.stats.workerOnline = res.workerOnline;
+        }
+        if (!added.length) {
+          statusLine.textContent = warns.join("；") || "未能识别有效主页链接，请检查格式后重试";
           submitBtn.disabled = false;
-          submitBtn.textContent = "加入对标雷达";
+          submitBtn.textContent = "加入并开始抓取";
+          return;
+        }
+        trackedSnapshot = added;
+        trackedIds = added.map((a) => a.id);
+        modalWarnings = warns;
+        for (const a of added) {
+          state.syncActivity.set(a.id, {
+            stage: a.stage || "queued",
+            stageLabel: a.stageLabel || "已入队，准备开始抓取…",
+            progress: Number(a.progress || 18),
+            added: 0,
+            finishedAt: 0,
+            dismissed: false,
+          });
+        }
+        step = "tracking";
+        activeAddTrackerRefresh = () => {
+          if (step === "tracking" && modalBody.isConnected) {
+            modalWorkerOnline = Boolean(state.stats.workerOnline);
+            renderTrackingStep(false);
+          }
+        };
+        // Safety fallback poll every 2.5s while modal is open so extension heartbeat updates too.
+        modalPollTimer = setInterval(() => {
+          if (!modalBody.isConnected || step !== "tracking") {
+            clearInterval(modalPollTimer);
+            modalPollTimer = null;
+            return;
+          }
+          const anyStillLive = trackedIds.some((id) => {
+            const a = state.accounts.find((x) => x.id === id) || trackedSnapshot.find((x) => x.id === id);
+            return a && resolveAccountSyncStage(a, state.syncActivity.get(id), modalWorkerOnline).isLive;
+          });
+          if (!anyStillLive) {
+            clearInterval(modalPollTimer);
+            modalPollTimer = null;
+            return;
+          }
+          void loadRadarOverview().then(() => {
+            modalWorkerOnline = Boolean(state.stats.workerOnline);
+            activeAddTrackerRefresh?.();
+          });
+        }, 2500);
+
+        renderTrackingStep(true);
+        await loadRadarOverview();
+        renderTrackingStep(false);
+        void resetAndLoadRadarPosts();
+      } catch (err) {
+        statusLine.textContent = err?.message || "添加失败";
+        submitBtn.disabled = false;
+        submitBtn.textContent = "加入并开始抓取";
+      }
+    }
+
+    renderComposeStep();
+    showModal("添加对标号", el("div", { class: "col", style: { gap: "12px" } }, modalBody, modalFoot), [], {
+      hideFooter: true,
+      className: "modal-works-dir-migrate modal-vr-add",
+      onClose: () => {
+        activeAddTrackerRefresh = null;
+        if (modalPollTimer) {
+          clearInterval(modalPollTimer);
+          modalPollTimer = null;
         }
       },
-    }, "加入对标雷达");
-
-    showModal("添加对标号（支持批量粘贴）", el("div", { class: "col", style: { gap: "10px" } },
-      el("div", { class: "vr-info-banner" },
-        el("strong", null, "零费用双引擎静默拉取："),
-        el("span", null, "B站 / YouTube / 公众号带合集文章与合集链接 / 视频号预览与分享链 / RSS 全部由客户端免登录直连（无需第三方付费接口）；抖音 / 小红书 / X 通过已登录的 Chrome「手绘风灵感捕手」扩展按独立平台护栏慢节奏巡检。注：微信公众号后台跨号拉取全量列表已受微信 200013 封控，推荐直接粘贴该号任意带合集的文章链接或合集链接。")
-      ),
-      urlsIn,
-      el("div", { class: "col", style: { gap: "6px" } },
-        groupIn,
-        groupChips
-      ),
-      statusLine
-    ), [
-      el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
-      submitBtn,
-    ], { className: "modal-works-dir-migrate" });
+    });
+    setTimeout(() => urlsIn.focus(), 40);
   }
 
   function openCreatorsDrawer(initialFilter = "all") {
