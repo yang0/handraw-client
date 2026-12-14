@@ -1,9 +1,12 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
 	"strings"
 	"testing"
 )
@@ -328,4 +331,64 @@ func TestInspirationsClip_EnrichesTruncatedXNoteTweet(t *testing.T) {
 	if !strings.Contains(resp2.Item.Prompt, "Full cinematic portrait prompt") || strings.Contains(resp2.Item.Prompt, "Prompt in the reply below") {
 		t.Fatalf("expected clean author reply prompt without teaser wrapper, got %q", resp2.Item.Prompt)
 	}
+}
+
+func TestStripHTMLNonContentBlocksAndWechatJsContent(t *testing.T) {
+	// Regression for #531: WeChat inline <script> containing literal "</style>" and "</svg>"
+	// previously caused multi-tag RE2 regex to terminate <script> early and leak minified JS.
+	rawHTML := `<!doctype html><html><head><title>测试公众号文章</title>
+<style>.foo{color:red}</style>
+<script>
+var tpl = "<style>.ue-table{color:#fcfcfc}</style><svg><path/></svg>";
+var $u={"ue-table-interlace-color-single":"#fcfcfc","ue-table-interlace-color-double":"#f7faff"};
+({key:"watch",value:function(t,e){this._watcher[t]=e}});
+</script></head><body>
+<div id="js_content">
+  <div class="card"><section><p>第一段真正的公众号正文内容。</p></section></div>
+  <div class="card"><div><section>第二段嵌套在多层 div 与 section 中的核心观点。</section></div></div>
+  <script>var leaked = "</style>SECRET_JS_MUST_NOT_APPEAR";</script>
+  <p>第三段收尾总结。</p>
+</div>
+<script>var unclosedAtEOF = "TRUNCATED_JS_MUST_NOT_LEAK`
+
+	_, stripped := stripHTMLArticle(rawHTML)
+	for _, forbidden := range []string{"ue-table-interlace-color-single", "_watcher", "SECRET_JS_MUST_NOT_APPEAR", "TRUNCATED_JS_MUST_NOT_LEAK"} {
+		if strings.Contains(stripped, forbidden) {
+			t.Fatalf("stripHTMLArticle leaked JS %q in output:\n%s", forbidden, stripped)
+		}
+	}
+	if !strings.Contains(stripped, "第一段真正的公众号正文内容") || !strings.Contains(stripped, "第三段收尾总结") {
+		t.Fatalf("stripHTMLArticle missed article body:\n%s", stripped)
+	}
+
+	jsContent := extractBalancedDivByID(rawHTML, "js_content")
+	body := extractReadableBlockText(jsContent)
+	for _, want := range []string{"第一段真正的公众号正文内容。", "第二段嵌套在多层 div 与 section 中的核心观点。", "第三段收尾总结。"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("expected balanced #js_content extraction to include %q, got:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "SECRET_JS_MUST_NOT_APPEAR") || strings.Contains(body, "_watcher") {
+		t.Fatalf("extractReadableBlockText leaked script content:\n%s", body)
+	}
+}
+
+func TestLiveWechatArticleImportSmoke(t *testing.T) {
+	if os.Getenv("HANDRAW_LIVE_TEST") != "1" {
+		t.Skip("set HANDRAW_LIVE_TEST=1 to run live WeChat article extraction smoke test")
+	}
+	u, _ := url.Parse("https://mp.weixin.qq.com/s/EJQ_fiXm7hovCkaIvK9fXg")
+	ext, err := (wechatMPAdapter{}).Extract(context.Background(), u.String(), u)
+	if err != nil {
+		t.Fatalf("live WeChat extract failed: %v", err)
+	}
+	if strings.TrimSpace(ext.Title) == "" || len([]rune(ext.Text)) < 100 {
+		t.Fatalf("expected non-empty WeChat title and body, got title=%q len=%d", ext.Title, len([]rune(ext.Text)))
+	}
+	for _, badTok := range []string{"_watcher", "ue-table-interlace-color", "value:function("} {
+		if strings.Contains(ext.Text, badTok) {
+			t.Fatalf("live WeChat extract leaked JS token %q", badTok)
+		}
+	}
+	t.Logf("Live OK: title=%q author=%q runes=%d images=%d preview=%q", ext.Title, ext.Author, len([]rune(ext.Text)), len(ext.Images), firstNRunes(ext.Text, 120))
 }

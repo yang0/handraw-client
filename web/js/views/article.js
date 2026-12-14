@@ -7933,32 +7933,45 @@ export async function renderArticle(root, ctx, params = {}) {
   }
 
   function openURLImportDialog() {
-    const urlIn = el("input", { class: "input", type: "url", placeholder: "https://example.com/article" });
+    const urlIn = el("input", { class: "input", type: "url", placeholder: "https://mp.weixin.qq.com/s/... 或任意文章链接" });
+    const fetchBtn = el("button", {
+      type: "button",
+      class: "btn btn-primary",
+      onClick: async () => {
+        const rawUrl = urlIn.value.trim();
+        if (!rawUrl) return toast("请输入文章链接");
+        fetchBtn.disabled = true;
+        fetchBtn.textContent = "抓取中…";
+        try {
+          if (state.dirty && !(await flushAutoSave())) {
+            fetchBtn.disabled = false;
+            fetchBtn.textContent = "抓取";
+            return;
+          }
+          const res = await api("POST", "/api/article/import", { url: rawUrl });
+          state.activeFile = "";
+          state.docId = "";
+          state.editorActive = true;
+          state.viewMode = lastEditorViewMode || "live";
+          if (res.title) state.title = res.title;
+          state.content = res.content || "";
+          state.slots = [];
+          markDirty();
+          liveEditor.resetEditing();
+          closeModal();
+          renderAll();
+          session.persist();
+          toast("已抓取网页正文，将自动保存到本地 Markdown");
+        } catch (e) {
+          toast(e.message);
+          fetchBtn.disabled = false;
+          fetchBtn.textContent = "抓取";
+        }
+      },
+    }, "抓取");
     showModal("抓取网页文章正文", el("div", { class: "field" }, el("label", null, "文章 URL（仅支持 http/https）"), urlIn), [
       el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
-      el("button", {
-        type: "button",
-        class: "btn btn-primary",
-        onClick: async () => {
-          try {
-            if (state.dirty && !(await flushAutoSave())) return;
-            const res = await api("POST", "/api/article/import", { url: urlIn.value.trim() });
-            state.activeFile = "";
-            state.docId = "";
-            state.editorActive = true;
-            state.viewMode = lastEditorViewMode || "live";
-            if (res.title) state.title = res.title;
-            state.content = res.content || "";
-            state.slots = [];
-            markDirty();
-            liveEditor.resetEditing();
-            closeModal();
-            renderAll();
-            session.persist();
-            toast("已抓取网页正文，将自动保存到本地 Markdown");
-          } catch (e) { toast(e.message); }
-        },
-      }, "抓取"),
+      fetchBtn,
     ]);
   }
 

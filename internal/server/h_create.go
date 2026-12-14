@@ -2429,19 +2429,24 @@ func (s *Server) articleImport(w http.ResponseWriter, r *http.Request) (any, err
 		return nil, err
 	}
 	if body.URL != "" {
-		if !strings.HasPrefix(body.URL, "https://") && !strings.HasPrefix(body.URL, "http://") {
+		rawURL := strings.TrimSpace(body.URL)
+		if !strings.HasPrefix(rawURL, "https://") && !strings.HasPrefix(rawURL, "http://") {
 			return nil, bad("文章链接必须以 http:// 或 https:// 开头")
 		}
-		req, _ := http.NewRequestWithContext(r.Context(), "GET", body.URL, nil)
-		req.Header.Set("User-Agent", "Mozilla/5.0 HandrawClient")
-		resp, err := s.Site.HTTP.Do(req)
+		ext, err := s.extractInspirationFromURL(r.Context(), rawURL)
 		if err != nil {
 			return nil, err
 		}
-		defer resp.Body.Close()
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-		title, text := stripHTMLArticle(string(raw))
-		return map[string]any{"title": title, "content": text}, nil
+		text := strings.TrimSpace(ext.Text)
+		if text == "" {
+			return nil, bad(firstStr(ext.Warning, "未能从该网页提取到正文内容，请改用「Chrome 灵感捕手」剪藏或手动粘贴"))
+		}
+		return map[string]any{
+			"title":    strings.TrimSpace(ext.Title),
+			"content":  text,
+			"author":   strings.TrimSpace(ext.Author),
+			"platform": ext.Platform,
+		}, nil
 	}
 	return map[string]any{"content": body.Content}, nil
 }
@@ -3010,9 +3015,8 @@ func extractDocxText(raw []byte) (string, error) {
 }
 
 var (
-	reScript = regexp.MustCompile(`(?is)<(script|style)[^>]*>.*?</(script|style)>`)
-	reTitle  = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
-	reTags   = regexp.MustCompile(`<[^>]+>`)
+	reTitle = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
+	reTags  = regexp.MustCompile(`<[^>]+>`)
 )
 
 func stripHTMLArticle(s string) (string, string) {
@@ -3020,11 +3024,8 @@ func stripHTMLArticle(s string) (string, string) {
 	if m := reTitle.FindStringSubmatch(s); len(m) > 1 {
 		title = strings.TrimSpace(html.UnescapeString(reTags.ReplaceAllString(m[1], "")))
 	}
-	s = reScript.ReplaceAllString(s, "\n")
-	s = strings.NewReplacer("</p>", "\n\n", "<br>", "\n", "<br/>", "\n", "</h1>", "\n\n", "</h2>", "\n\n", "</h3>", "\n\n").Replace(s)
-	txt := html.UnescapeString(reTags.ReplaceAllString(s, ""))
-	lines := splitParagraphs(txt)
-	return title, strings.Join(lines, "\n\n")
+	s = stripHTMLNonContentBlocks(s)
+	return title, extractReadableBlockText(s)
 }
 
 func splitParagraphs(s string) []string {

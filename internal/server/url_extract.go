@@ -543,7 +543,7 @@ func (wechatMPAdapter) Extract(ctx context.Context, rawURL string, u *url.URL) (
 	if resp.Request != nil && resp.Request.URL != nil {
 		finalURL = resp.Request.URL.String()
 	}
-	rawBytes, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	rawBytes, err := io.ReadAll(io.LimitReader(resp.Body, 12<<20))
 	if err != nil {
 		return nil, bad("读取公众号文章失败：" + err.Error())
 	}
@@ -582,22 +582,16 @@ func (wechatMPAdapter) Extract(ctx context.Context, rawURL string, u *url.URL) (
 		author = strings.TrimSpace(meta.Author)
 	}
 
-	contentScope := doc
-	if m := reWechatJsContent.FindStringSubmatch(doc); len(m) > 1 && strings.TrimSpace(m[1]) != "" {
-		contentScope = m[1]
-	}
-
-	var paras []string
-	seenP := map[string]bool{}
-	strippedScope := reHTMLStripBlk.ReplaceAllString(contentScope, "\n")
-	for _, pm := range reHTMLPara.FindAllStringSubmatch(strippedScope, 120) {
-		txt := cleanTagText(pm[1])
-		if len([]rune(txt)) >= 6 && !seenP[txt] {
-			seenP[txt] = true
-			paras = append(paras, txt)
+	contentScope := extractBalancedDivByID(doc, "js_content")
+	if strings.TrimSpace(contentScope) == "" {
+		if m := reWechatJsContent.FindStringSubmatch(doc); len(m) > 1 && strings.TrimSpace(m[1]) != "" {
+			contentScope = m[1]
+		} else {
+			contentScope = doc
 		}
 	}
-	bodyText := strings.TrimSpace(strings.Join(paras, "\n\n"))
+
+	bodyText := extractReadableBlockText(contentScope)
 	if bodyText == "" {
 		bodyText = strings.TrimSpace(meta.BodyText)
 	}
@@ -782,14 +776,231 @@ type htmlMetaResult struct {
 }
 
 var (
-	reHTMLTitle    = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
-	reHTMLMetaTag  = regexp.MustCompile(`(?is)<meta\b[^>]*>`)
-	reHTMLAttr     = regexp.MustCompile(`(?is)([a-zA-Z0-9:_-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>` + "`" + `]+))`)
-	reHTMLStripBlk = regexp.MustCompile(`(?is)<(?:script|style|noscript|svg|nav|header|footer)[^>]*>.*?</(?:script|style|noscript|svg|nav|header|footer)>`)
-	reHTMLPara     = regexp.MustCompile(`(?is)<(?:p|h1|h2|h3|blockquote|pre|code|li)[^>]*>(.*?)</(?:p|h1|h2|h3|blockquote|pre|code|li)>`)
-	reHTMLTags     = regexp.MustCompile(`(?is)<[^>]+>`)
-	reMultiSpaces  = regexp.MustCompile(`[ \t\f\r]+`)
+	reHTMLTitle   = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
+	reHTMLMetaTag = regexp.MustCompile(`(?is)<meta\b[^>]*>`)
+	reHTMLAttr    = regexp.MustCompile(`(?is)([a-zA-Z0-9:_-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>` + "`" + `]+))`)
+	reHTMLPara    = regexp.MustCompile(`(?is)<(?:p|h1|h2|h3|blockquote|pre|code|li)[^>]*>(.*?)</(?:p|h1|h2|h3|blockquote|pre|code|li)>`)
+	reHTMLTags    = regexp.MustCompile(`(?is)<[^>]+>`)
+	reMultiSpaces = regexp.MustCompile(`[ \t\f\r]+`)
 )
+
+func isHTMLTagNameBoundary(b byte) bool {
+	return b == '>' || b == '/' || b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\f'
+}
+
+// stripHTMLNonContentBlocks removes HTML comments, rawtext blocks (script, style,
+// noscript, template, textarea), and non-article structural blocks (svg, nav, header,
+// footer) using tag-matched linear scanning. Unlike multi-tag RE2 regexes, a <script>
+// containing literal "</style>" or "</svg>" strings can never terminate prematurely
+// and leak raw minified JavaScript into extracted article text (#531).
+func stripHTMLNonContentBlocks(s string) string {
+	if s == "" {
+		return ""
+	}
+	low := strings.ToLower(s)
+	n := len(s)
+	var out strings.Builder
+	out.Grow(min(n, 64*1024))
+
+	rawTextTags := []string{"script", "style", "noscript", "template", "textarea"}
+	nestedTags := []string{"svg", "nav", "header", "footer"}
+
+	i := 0
+	for i < n {
+		lt := strings.IndexByte(s[i:], '<')
+		if lt < 0 {
+			out.WriteString(s[i:])
+			break
+		}
+		out.WriteString(s[i : i+lt])
+		pos := i + lt
+
+		// HTML comment <!-- ... -->
+		if pos+4 <= n && low[pos:pos+4] == "<!--" {
+			end := strings.Index(s[pos+4:], "-->")
+			if end < 0 {
+				break
+			}
+			i = pos + 4 + end + 3
+			continue
+		}
+
+		matched := false
+		// Rawtext tags: end ONLY at their own closing </tag> (or EOF if truncated).
+		for _, tag := range rawTextTags {
+			tLen := len(tag)
+			if pos+1+tLen < n && low[pos+1:pos+1+tLen] == tag && isHTMLTagNameBoundary(low[pos+1+tLen]) {
+				gt := strings.IndexByte(s[pos+1+tLen:], '>')
+				if gt < 0 {
+					return out.String()
+				}
+				searchFrom := pos + 1 + tLen + gt + 1
+				closeNeedle := "</" + tag
+				for searchFrom < n {
+					cIdx := strings.Index(low[searchFrom:], closeNeedle)
+					if cIdx < 0 {
+						// Truncated unclosed <script>/<style>: drop to EOF so JS never leaks.
+						return out.String()
+					}
+					cPos := searchFrom + cIdx
+					after := cPos + len(closeNeedle)
+					if after < n && isHTMLTagNameBoundary(low[after]) {
+						cGt := strings.IndexByte(s[after:], '>')
+						if cGt < 0 {
+							return out.String()
+						}
+						i = after + cGt + 1
+						out.WriteByte('\n')
+						matched = true
+						break
+					}
+					searchFrom = after
+				}
+				if !matched {
+					return out.String()
+				}
+				break
+			}
+		}
+		if matched {
+			continue
+		}
+
+		// Nestable non-content blocks: track open/close depth for the same tag.
+		for _, tag := range nestedTags {
+			tLen := len(tag)
+			if pos+1+tLen < n && low[pos+1:pos+1+tLen] == tag && isHTMLTagNameBoundary(low[pos+1+tLen]) {
+				gt := strings.IndexByte(s[pos+1+tLen:], '>')
+				if gt < 0 {
+					return out.String()
+				}
+				// Self-closing tag like <svg ... />
+				if pos+1+tLen+gt > 0 && s[pos+1+tLen+gt-1] == '/' {
+					i = pos + 1 + tLen + gt + 1
+					out.WriteByte(' ')
+					matched = true
+					break
+				}
+				depth := 1
+				scan := pos + 1 + tLen + gt + 1
+				for scan < n && depth > 0 {
+					nextLt := strings.IndexByte(s[scan:], '<')
+					if nextLt < 0 {
+						return out.String()
+					}
+					p := scan + nextLt
+					if p+2+tLen <= n && low[p+1] == '/' && low[p+2:p+2+tLen] == tag && (p+2+tLen == n || isHTMLTagNameBoundary(low[p+2+tLen])) {
+						cGt := strings.IndexByte(s[p+2+tLen:], '>')
+						if cGt < 0 {
+							return out.String()
+						}
+						depth--
+						scan = p + 2 + tLen + cGt + 1
+						continue
+					}
+					if p+1+tLen < n && low[p+1:p+1+tLen] == tag && isHTMLTagNameBoundary(low[p+1+tLen]) {
+						oGt := strings.IndexByte(s[p+1+tLen:], '>')
+						if oGt < 0 {
+							return out.String()
+						}
+						if s[p+1+tLen+oGt-1] != '/' {
+							depth++
+						}
+						scan = p + 1 + tLen + oGt + 1
+						continue
+					}
+					scan = p + 1
+				}
+				i = scan
+				out.WriteByte('\n')
+				matched = true
+				break
+			}
+		}
+		if matched {
+			continue
+		}
+
+		out.WriteByte('<')
+		i = pos + 1
+	}
+	return out.String()
+}
+
+// extractBalancedDivByID locates <div ... id="<targetID>" ...> and returns its full
+// inner HTML using balanced <div> nesting depth so nested <div> cards never truncate
+// WeChat #js_content early (#531).
+func extractBalancedDivByID(doc, targetID string) string {
+	cleaned := stripHTMLNonContentBlocks(doc)
+	reOpen := regexp.MustCompile(`(?is)<div\b[^>]*\bid\s*=\s*["']` + regexp.QuoteMeta(targetID) + `["'][^>]*>`)
+	loc := reOpen.FindStringIndex(cleaned)
+	if loc == nil {
+		return ""
+	}
+	start := loc[1]
+	low := strings.ToLower(cleaned)
+	n := len(cleaned)
+	depth := 1
+	scan := start
+	for scan < n && depth > 0 {
+		lt := strings.IndexByte(cleaned[scan:], '<')
+		if lt < 0 {
+			return cleaned[start:]
+		}
+		p := scan + lt
+		if p+5 <= n && low[p:p+5] == "</div" && (p+5 == n || isHTMLTagNameBoundary(low[p+5])) {
+			gt := strings.IndexByte(cleaned[p+5:], '>')
+			if gt < 0 {
+				return cleaned[start:p]
+			}
+			depth--
+			if depth == 0 {
+				return cleaned[start:p]
+			}
+			scan = p + 5 + gt + 1
+			continue
+		}
+		if p+4 < n && low[p:p+4] == "<div" && isHTMLTagNameBoundary(low[p+4]) {
+			gt := strings.IndexByte(cleaned[p+4:], '>')
+			if gt < 0 {
+				return cleaned[start:]
+			}
+			if cleaned[p+4+gt-1] != '/' {
+				depth++
+			}
+			scan = p + 4 + gt + 1
+			continue
+		}
+		scan = p + 1
+	}
+	return cleaned[start:]
+}
+
+var reHTMLBlockBreaks = regexp.MustCompile(`(?is)<\s*(?:/\s*(?:p|div|section|article|h[1-6]|li|blockquote|tr|pre)|br\s*/?)\s*>`)
+
+// extractReadableBlockText converts cleaned article HTML into readable paragraph-separated text.
+func extractReadableBlockText(scopeHTML string) string {
+	stripped := stripHTMLNonContentBlocks(scopeHTML)
+	withBreaks := reHTMLBlockBreaks.ReplaceAllString(stripped, "\n")
+	plain := html.UnescapeString(reHTMLTags.ReplaceAllString(withBreaks, " "))
+	plain = strings.ReplaceAll(plain, "\u00a0", " ")
+	plain = strings.ReplaceAll(plain, "\r\n", "\n")
+
+	var out []string
+	prev := ""
+	for _, rawLine := range strings.Split(plain, "\n") {
+		line := strings.TrimSpace(reMultiSpaces.ReplaceAllString(rawLine, " "))
+		if line == "" {
+			continue
+		}
+		if line == prev {
+			continue
+		}
+		prev = line
+		out = append(out, line)
+	}
+	return strings.TrimSpace(strings.Join(out, "\n\n"))
+}
 
 func fetchHTMLMetadata(ctx context.Context, rawURL string) (*htmlMetaResult, string, error) {
 	hc := newSafeExtractHTTPClient(12 * time.Second)
@@ -876,7 +1087,7 @@ func parseHTMLMetadata(doc, baseURL string) *htmlMetaResult {
 		}
 	}
 
-	cleaned := reHTMLStripBlk.ReplaceAllString(doc, " ")
+	cleaned := stripHTMLNonContentBlocks(doc)
 	var paras []string
 	totalRunes := 0
 	for _, pm := range reHTMLPara.FindAllStringSubmatch(cleaned, 40) {
