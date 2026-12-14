@@ -660,6 +660,37 @@
         const viewsLink = article.querySelector('a[href$="/analytics"]');
         const viewsText = viewsLink?.getAttribute("aria-label")?.match(/([0-9][0-9.,]*\s*[KMBkmb万亿]?)/)?.[1]
           || viewsLink?.innerText?.trim() || "";
+        const parseMetricNum = (s) => {
+          const clean = String(s || "").replace(/,/g, "").trim();
+          const m = clean.match(/([0-9]+(?:\.[0-9]+)?)\s*([KMBkmb万亿]?)/);
+          if (!m) return 0;
+          let n = parseFloat(m[1]) || 0;
+          const u = (m[2] || "").toLowerCase();
+          if (u === "k") n *= 1000;
+          else if (u === "m") n *= 1000000;
+          else if (u === "b") n *= 1000000000;
+          else if (u === "万") n *= 10000;
+          else if (u === "亿") n *= 100000000;
+          return Math.max(0, Math.round(n));
+        };
+        const topComments = [];
+        if (location.pathname.includes("/status/")) {
+          const allTweets = [...document.querySelectorAll('article[data-testid="tweet"]')];
+          const focalIdx = allTweets.indexOf(article);
+          const seenC = new Set();
+          for (const rep of allTweets.slice(focalIdx >= 0 ? focalIdx + 1 : 0)) {
+            if (rep === article) continue;
+            const repText = (rep.querySelector('[data-testid="tweetText"]')?.innerText || "").trim();
+            if (!repText || seenC.has(repText)) continue;
+            seenC.add(repText);
+            const nameNode = rep.querySelector('[data-testid="User-Name"]');
+            const repAuthor = (nameNode?.querySelector("span")?.innerText || "").trim().slice(0, 48);
+            const repLikeNode = rep.querySelector('[data-testid="like"], [data-testid="unlike"]');
+            const repLikes = parseMetricNum(repLikeNode?.getAttribute("aria-label") || repLikeNode?.innerText || "");
+            topComments.push({ author: repAuthor, content: repText.slice(0, 500), likes: repLikes });
+            if (topComments.length >= 20) break;
+          }
+        }
         const res = await chrome.runtime.sendMessage({
           type: "viralClip",
           payload: {
@@ -676,6 +707,7 @@
             shares: readBtnMetric("retweet") || readBtnMetric("unretweet"),
             comments: readBtnMetric("reply"),
             collects: readBtnMetric("bookmark") || readBtnMetric("removeBookmark"),
+            topComments,
             ingestMode: "clipper",
           },
         });

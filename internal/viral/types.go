@@ -89,6 +89,7 @@ type Item struct {
 	VideoURL      string         `json:"videoUrl,omitempty"`
 	VideoPath     string         `json:"videoPath,omitempty"`
 	ImagePaths    []string       `json:"imagePaths,omitempty"`
+	TopComments   []RadarComment `json:"topComments,omitempty"`
 	EvidencePath  string         `json:"evidencePath,omitempty"`
 	PublishedAt   string         `json:"publishedAt,omitempty"`
 	CapturedAt    string         `json:"capturedAt"`

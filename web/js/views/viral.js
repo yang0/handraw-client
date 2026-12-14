@@ -1925,6 +1925,34 @@ export async function renderViral(root, ctx) {
     return card;
   }
 
+  function renderTopCommentsSection(topComments) {
+    if (!Array.isArray(topComments) || topComments.length === 0) return null;
+    const copyCommentsText = () =>
+      topComments.map((c, idx) => `${idx + 1}. ${c.author || "网友"}${c.likes > 0 ? ` (♥ ${fmtCount(c.likes)})` : ""}：${c.content}`).join("\n");
+    return el("section", { class: "vr-radar-comments" },
+      el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", marginBottom: "8px" } },
+        el("strong", { style: { fontSize: "13px", color: "var(--ink)" } }, `热门评论 (${topComments.length})`),
+        el("button", {
+          type: "button",
+          class: "btn-link",
+          style: { fontSize: "12px" },
+          onClick: async () => toast(await copyText(copyCommentsText()) ? "✓ 已复制热评" : "复制失败"),
+        }, "复制热评")
+      ),
+      el("div", { class: "vr-radar-comments-list" },
+        ...topComments.map((cm) =>
+          el("div", { class: "vr-radar-comment-item" },
+            el("div", { class: "row", style: { justifyContent: "space-between", gap: "8px", fontSize: "12px" } },
+              el("strong", { style: { color: "var(--ink-muted)", fontWeight: 600 } }, cm.author || "网友"),
+              cm.likes > 0 ? el("span", { class: "muted", style: { fontSize: "11.5px" } }, `♥ ${fmtCount(cm.likes)}`) : null
+            ),
+            el("div", { class: "vr-comment-text" }, cm.content)
+          )
+        )
+      )
+    );
+  }
+
   async function openRadarPostModal(post, cardEl) {
     if (!post.isRead) {
       post.isRead = true;
@@ -2180,34 +2208,8 @@ export async function renderViral(root, ctx) {
         rightScroll.append(el("div", { class: "vr-radar-meta-line muted" }, metaParts.join(" · ")));
       }
 
-      if (Array.isArray(post.topComments) && post.topComments.length > 0) {
-        const copyCommentsText = () =>
-          post.topComments.map((c, idx) => `${idx + 1}. ${c.author || "网友"}：${c.content}`).join("\n");
-        rightScroll.append(
-          el("section", { class: "vr-radar-comments" },
-            el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", marginBottom: "8px" } },
-              el("strong", { style: { fontSize: "13px", color: "var(--ink)" } }, `热门评论 (${post.topComments.length})`),
-              el("button", {
-                type: "button",
-                class: "btn-link",
-                style: { fontSize: "12px" },
-                onClick: async () => toast(await copyText(copyCommentsText()) ? "✓ 已复制热评" : "复制失败"),
-              }, "复制热评")
-            ),
-            el("div", { class: "vr-radar-comments-list" },
-              ...post.topComments.map((cm) =>
-                el("div", { class: "vr-radar-comment-item" },
-                  el("div", { class: "row", style: { justifyContent: "space-between", gap: "8px", fontSize: "12px" } },
-                    el("strong", { style: { color: "var(--ink-muted)", fontWeight: 600 } }, cm.author || "网友"),
-                    cm.likes > 0 ? el("span", { class: "muted", style: { fontSize: "11.5px" } }, `♥ ${fmtCount(cm.likes)}`) : null
-                  ),
-                  el("div", { class: "vr-comment-text" }, cm.content)
-                )
-              )
-            )
-          )
-        );
-      }
+      const commentsSection = renderTopCommentsSection(post.topComments);
+      if (commentsSection) rightScroll.append(commentsSection);
 
       // ---------- Sticky Bottom Metrics & Action Dock ----------
       const hasTranslatedToSave = Boolean(showZh && translatedBody);
@@ -3543,7 +3545,8 @@ export async function renderViral(root, ctx) {
         bodySection,
         tagsRow,
         wsTabs,
-        wsPanel
+        wsPanel,
+        renderTopCommentsSection(it.topComments)
       );
 
       const rightPane = el("div", { class: "vr-studio-side" },
@@ -3580,6 +3583,12 @@ export async function renderViral(root, ctx) {
       it.analysis.structure.forEach((s, i) => lines.push(`${i + 1}. ${s}`));
     }
     if (it.summary) lines.push(`\n## 原文摘要参考\n${it.summary}`);
+    if (Array.isArray(it.topComments) && it.topComments.length > 0) {
+      lines.push("\n## 热门评论参考");
+      it.topComments.slice(0, 10).forEach((cm, i) => {
+        lines.push(`${i + 1}. ${cm.author || "网友"}：${cm.content}`);
+      });
+    }
     lines.push("\n请借鉴上述爆款结构和节奏（严禁抄袭原文），帮我围绕【我的新主题】写一篇原创文章。");
     return lines.join("\n");
   }

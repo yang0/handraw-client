@@ -200,24 +200,6 @@ func (s *Server) saveRadarPostToVault(ctx context.Context, post *viral.RadarPost
 		if rawText == "" {
 			rawText = post.Summary
 		}
-		if len(post.TopComments) > 0 {
-			var cb strings.Builder
-			if rawText != "" {
-				cb.WriteString(rawText)
-				cb.WriteString("\n\n---\n【热门评论精选】\n")
-			}
-			for i, cm := range post.TopComments {
-				if i >= 10 {
-					break
-				}
-				author := strings.TrimSpace(cm.Author)
-				if author == "" {
-					author = "网友"
-				}
-				cb.WriteString("- " + author + "：" + strings.TrimSpace(cm.Content) + "\n")
-			}
-			rawText = strings.TrimSpace(cb.String())
-		}
 	}
 	tags := []string{}
 	seenTag := map[string]bool{}
@@ -254,6 +236,7 @@ func (s *Server) saveRadarPostToVault(ctx context.Context, post *viral.RadarPost
 		PublishedAt:     post.PublishedAt,
 		Category:        post.Group,
 		Tags:            tags,
+		TopComments:     post.TopComments,
 		IngestMode:      "radar",
 		Metrics:         &post.Metrics,
 	}, "radar")

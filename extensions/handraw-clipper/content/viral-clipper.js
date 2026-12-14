@@ -5,6 +5,40 @@
   const isWechat = hostName === "mp.weixin.qq.com";
   if (!isYouTube && !isDouyin && !isWechat) return;
 
+  function parseCount(raw) {
+    const s = String(raw || "").replace(/,/g, "").trim();
+    if (!s) return 0;
+    const m = s.match(/([0-9]+(?:\.[0-9]+)?)\s*([万亿kKwWmM]?)/);
+    if (!m) return 0;
+    let n = parseFloat(m[1]) || 0;
+    const u = m[2];
+    if (u === "万" || u === "w" || u === "W") n *= 10000;
+    else if (u === "亿") n *= 100000000;
+    else if (u === "k" || u === "K") n *= 1000;
+    else if (u === "m" || u === "M") n *= 1000000;
+    return Math.max(0, Math.round(n));
+  }
+
+  function extractDomComments(items, extractOne) {
+    const out = [];
+    const seen = new Set();
+    for (const item of items) {
+      const c = extractOne(item);
+      if (!c || !c.content) continue;
+      const key = c.content.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({
+        author: String(c.author || "").trim().slice(0, 48),
+        content: String(c.content || "").trim().slice(0, 500),
+        likes: Math.max(0, Number(c.likes || 0) || 0),
+        time: String(c.time || "").trim().slice(0, 64),
+      });
+      if (out.length >= 25) break;
+    }
+    return out;
+  }
+
   function pickText(selectors, root = document) {
     for (const sel of selectors) {
       const node = root.querySelector(sel);
@@ -55,6 +89,12 @@
     const video = document.querySelector("video.html5-main-video");
     const durationSec = video && Number.isFinite(video.duration) ? Math.round(video.duration) : 0;
     const coverDataUrl = captureVideoFrame(video);
+    const topComments = extractDomComments(document.querySelectorAll("ytd-comment-thread-renderer"), (row) => ({
+      author: pickText(["#author-text span", "#author-text"], row),
+      content: pickText(["#content-text"], row),
+      likes: parseCount(pickText(["#vote-count-middle"], row)),
+      time: pickText(["#published-time-text a"], row),
+    }));
     return {
       platform: "youtube",
       contentType: "video",
@@ -68,6 +108,7 @@
       views,
       likes,
       comments,
+      topComments,
       durationSec,
       ingestMode: "clipper",
     };
@@ -87,6 +128,11 @@
     const shares = pickText(["[data-e2e='video-player-share'] span", "[data-e2e='detail-video-share'] span"], container);
     const coverDataUrl = captureVideoFrame(activeVideo);
     const durationSec = activeVideo && Number.isFinite(activeVideo.duration) ? Math.round(activeVideo.duration) : 0;
+    const topComments = extractDomComments(document.querySelectorAll('[data-e2e="comment-item"], .comment-itemContainer'), (item) => ({
+      author: pickText(['[data-e2e="comment-username"]', ".comment-item-author-name", "a"], item),
+      content: pickText(['[data-e2e="comment-content"]', ".comment-item-content"], item),
+      likes: parseCount(pickText(['[data-e2e="comment-like-count"]', ".comment-item-like-count"], item)),
+    }));
     return {
       platform: "douyin",
       contentType: "video",
@@ -101,6 +147,7 @@
       comments,
       collects,
       shares,
+      topComments,
       durationSec,
       ingestMode: "clipper",
     };
@@ -113,6 +160,11 @@
     const isGallery = Boolean(document.querySelector(".swiper_item_img, .image_content_wrapper, #js_image_content"));
     const imgs = [...document.querySelectorAll("#js_content img, .swiper_item_img img, #js_image_content img")];
     const coverUrl = pickMeta("og:image") || imgs[0]?.getAttribute("data-src") || imgs[0]?.currentSrc || "";
+    const topComments = extractDomComments(document.querySelectorAll("#js_cmt_list .discuss_item, .comment_item"), (item) => ({
+      author: pickText([".discuss_nick_name", ".nick_name"], item),
+      content: pickText([".discuss_message_content", ".comment_content"], item),
+      likes: parseCount(pickText([".like_num", ".praise_num"], item)),
+    }));
     return {
       platform: isGallery ? "wechat_gallery" : "wechat_article",
       contentType: isGallery ? "gallery" : "article",
@@ -123,6 +175,7 @@
       authorName,
       coverUrl,
       imageCount: imgs.length,
+      topComments,
       ingestMode: "clipper",
     };
   }

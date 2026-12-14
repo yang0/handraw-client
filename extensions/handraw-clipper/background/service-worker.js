@@ -713,8 +713,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         delete payload.hasLocalVideoUpload;
         delete payload.videoUrls;
         // Enrich Xiaohongshu / Douyin live tab clips from MAIN world (__INITIAL_STATE__ + Performance resource entries)
-        // so playing a video in Chrome and clicking "收入爆款库" captures the playable MP4 videoUrl too (#521).
-        if (!hasLocalVideoUpload && !payload.videoUrl && (payload.platform === "xiaohongshu" || payload.platform === "douyin") && sender.tab.id) {
+        // so playing a video in Chrome and clicking "收入爆款库" captures the playable MP4 videoUrl & comments too (#521, #528).
+        const needsMainVideo = !hasLocalVideoUpload && !payload.videoUrl;
+        const needsMainComments = payload.platform === "xiaohongshu" && (!Array.isArray(payload.topComments) || payload.topComments.length === 0);
+        if ((needsMainVideo || needsMainComments) && (payload.platform === "xiaohongshu" || payload.platform === "douyin") && sender.tab.id) {
           try {
             const vidRes = await chrome.scripting.executeScript({
               target: { tabId: sender.tab.id },
@@ -728,6 +730,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
                 let videoUrl = "";
                 let isVideo = false;
                 let durationSec = 0;
+                const topComments = [];
                 if (plat === "xiaohongshu") {
                   try {
                     const st = window.__INITIAL_STATE__;
@@ -766,6 +769,22 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
                       }
                       const dur = Number(unwrap(mediaObj.video)?.duration || unwrap(vidObj.capa)?.duration || 0);
                       if (dur > 0) durationSec = dur > 36000 ? Math.round(dur / 1000) : Math.round(dur);
+                    }
+                    const cList = unwrap(chosen?.comments?.list);
+                    if (Array.isArray(cList)) {
+                      for (const cm of cList) {
+                        const c = unwrap(cm);
+                        const txt = String(c?.content || "").trim();
+                        if (!txt) continue;
+                        const uInfo = unwrap(c?.userInfo || c?.user_info) || {};
+                        topComments.push({
+                          author: String(uInfo.nickname || uInfo.name || "").trim().slice(0, 48),
+                          content: txt.slice(0, 500),
+                          likes: Number(c?.likeCount ?? c?.like_count ?? 0) || 0,
+                          time: c?.createTime ? new Date(Number(c.createTime)).toISOString() : "",
+                        });
+                        if (topComments.length >= 25) break;
+                      }
                     }
                   } catch {}
                   if (!videoUrl) {
@@ -808,14 +827,17 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
                 if (document.querySelector("#noteContainer video, .note-detail-mask video, .media-container video")) {
                   isVideo = true;
                 }
-                return { videoUrl, isVideo, durationSec };
+                return { videoUrl, isVideo, durationSec, topComments };
               },
               args: [payload.platform],
             }).catch(() => null);
             const got = vidRes?.[0]?.result;
-            if (got?.videoUrl) payload.videoUrl = got.videoUrl;
+            if (needsMainVideo && got?.videoUrl) payload.videoUrl = got.videoUrl;
             if (got?.isVideo) payload.contentType = "video";
             if (got?.durationSec > 0 && !payload.durationSec) payload.durationSec = got.durationSec;
+            if (needsMainComments && Array.isArray(got?.topComments) && got.topComments.length > 0) {
+              payload.topComments = got.topComments;
+            }
           } catch {}
         }
         const res = await fetch(base.origin + "/api/viral/clip", {

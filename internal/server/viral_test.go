@@ -460,13 +460,18 @@ func TestViralClipLocalVideoUploadAndRangeServe(t *testing.T) {
 	h := s.Handler()
 	clipTok := settings.EnsureClipToken()
 
-	// 1. Clip a Xiaohongshu video note via clip token.
+	// 1. Clip a Xiaohongshu video note with topComments via clip token.
 	clipBody, _ := json.Marshal(map[string]any{
 		"platform":    "xiaohongshu",
 		"contentType": "video",
 		"title":       "缓存视频直存测试",
 		"sourceUrl":   "https://www.xiaohongshu.com/explore/6af6fbba000000002a029a40?xsec_token=TOK999",
 		"images":      []string{makeTinyJPEGDataURL(t)},
+		"topComments": []map[string]any{
+			{"author": "路人甲", "content": "这个教程太实用了！", "likes": 128},
+			{"author": "路人甲", "content": "这个教程太实用了！", "likes": 128}, // duplicate filtered
+			{"author": "", "content": "求参数模板", "likes": 45},
+		},
 	})
 	reqClip := httptest.NewRequest("POST", "http://127.0.0.1/api/viral/clip", bytes.NewReader(clipBody))
 	reqClip.Header.Set("Content-Type", "application/json")
@@ -479,11 +484,19 @@ func TestViralClipLocalVideoUploadAndRangeServe(t *testing.T) {
 	var clipResp struct {
 		OK   bool `json:"ok"`
 		Item struct {
-			ID string `json:"id"`
+			ID          string `json:"id"`
+			TopComments []struct {
+				Author  string `json:"author"`
+				Content string `json:"content"`
+				Likes   int64  `json:"likes"`
+			} `json:"topComments"`
 		} `json:"item"`
 	}
 	if err := json.Unmarshal(rrClip.Body.Bytes(), &clipResp); err != nil || clipResp.Item.ID == "" {
 		t.Fatalf("decode clip resp: %v %s", err, rrClip.Body.String())
+	}
+	if len(clipResp.Item.TopComments) != 2 || clipResp.Item.TopComments[0].Author != "路人甲" || clipResp.Item.TopComments[0].Likes != 128 {
+		t.Fatalf("expected 2 deduplicated topComments preserved, got %+v", clipResp.Item.TopComments)
 	}
 
 	// 2. Reject HTML error payload disguised as video upload.

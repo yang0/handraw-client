@@ -591,12 +591,13 @@ type viralUpsertReq struct {
 	AuthorHandle    string          `json:"authorHandle"`
 	CoverURL        string          `json:"coverUrl"`
 	VideoURL        string          `json:"videoUrl"`
-	VideoPath       string          `json:"videoPath"`
-	CoverDataURL    string          `json:"coverDataUrl"`
-	Images          []string        `json:"images"`          // data:image/... strings
-	RemoteImageURLs []string        `json:"remoteImageUrls"` // remote image URLs downloaded into vault (#518)
-	LocalImagePaths []string        `json:"localImagePaths"` // paths under appdir (e.g. from remix.js)
-	EvidenceDataURL string          `json:"evidenceDataUrl"`
+	VideoPath       string               `json:"videoPath"`
+	CoverDataURL    string               `json:"coverDataUrl"`
+	Images          []string             `json:"images"`          // data:image/... strings
+	RemoteImageURLs []string             `json:"remoteImageUrls"` // remote image URLs downloaded into vault (#518)
+	LocalImagePaths []string             `json:"localImagePaths"` // paths under appdir (e.g. from remix.js)
+	TopComments     []viral.RadarComment `json:"topComments"`     // captured top/hot comments (#528)
+	EvidenceDataURL string               `json:"evidenceDataUrl"`
 	PublishedAt     string          `json:"publishedAt"`
 	Category        string          `json:"category"`
 	Folder          string          `json:"folder"`
@@ -615,6 +616,61 @@ type viralUpsertReq struct {
 	ImageCount      int             `json:"imageCount"`
 	Analysis        *viral.Analysis `json:"analysis"`
 	Extra           map[string]any  `json:"extra"`
+}
+
+func sanitizeViralComments(in []viral.RadarComment) []viral.RadarComment {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]viral.RadarComment, 0, min(len(in), 30))
+	seen := make(map[string]int, len(in))
+	for _, cm := range in {
+		content := strings.TrimSpace(cm.Content)
+		if content == "" {
+			continue
+		}
+		content = firstNRunes(content, 500)
+		key := strings.ToLower(content)
+		author := firstNRunes(strings.TrimSpace(cm.Author), 48)
+		likes := cm.Likes
+		if likes < 0 {
+			likes = 0
+		}
+		t := firstNRunes(strings.TrimSpace(cm.Time), 64)
+		if idx, exists := seen[key]; exists {
+			if out[idx].Author == "" && author != "" {
+				out[idx].Author = author
+			}
+			if likes > out[idx].Likes {
+				out[idx].Likes = likes
+			}
+			if out[idx].Time == "" && t != "" {
+				out[idx].Time = t
+			}
+			continue
+		}
+		seen[key] = len(out)
+		out = append(out, viral.RadarComment{
+			Author:  author,
+			Content: content,
+			Likes:   likes,
+			Time:    t,
+		})
+		if len(out) >= 30 {
+			break
+		}
+	}
+	return out
+}
+
+func mergeViralComments(existing, incoming []viral.RadarComment) []viral.RadarComment {
+	if len(incoming) == 0 {
+		return existing
+	}
+	combined := make([]viral.RadarComment, 0, len(incoming)+len(existing))
+	combined = append(combined, incoming...)
+	combined = append(combined, existing...)
+	return sanitizeViralComments(combined)
 }
 
 func (s *Server) upsertViralFromRequest(ctx context.Context, req viralUpsertReq, defaultIngest string) (viral.Item, bool, error) {
@@ -721,6 +777,8 @@ func (s *Server) upsertViralFromRequest(ctx context.Context, req viralUpsertReq,
 		m.MetricSource = ingest
 	}
 
+	topComments := sanitizeViralComments(req.TopComments)
+
 	merged := false
 	var item viral.Item
 	if existing != nil {
@@ -763,6 +821,9 @@ func (s *Server) upsertViralFromRequest(ctx context.Context, req viralUpsertReq,
 		}
 		if len(imgPaths) > 0 {
 			item.ImagePaths = imgPaths
+		}
+		if len(topComments) > 0 {
+			item.TopComments = mergeViralComments(item.TopComments, topComments)
 		}
 		if evidencePath != "" {
 			item.EvidencePath = evidencePath
@@ -822,6 +883,7 @@ func (s *Server) upsertViralFromRequest(ctx context.Context, req viralUpsertReq,
 			VideoURL:     strings.TrimSpace(req.VideoURL),
 			VideoPath:    strings.TrimSpace(req.VideoPath),
 			ImagePaths:   imgPaths,
+			TopComments:  topComments,
 			EvidencePath: evidencePath,
 			PublishedAt:  strings.TrimSpace(req.PublishedAt),
 			Category:     strings.TrimSpace(req.Category),
@@ -1026,8 +1088,9 @@ func (s *Server) viralPatch(_ http.ResponseWriter, r *http.Request) (any, error)
 		Tags         *[]string       `json:"tags"`
 		Notes        *string         `json:"notes"`
 		Favorite     *bool           `json:"favorite"`
-		Metrics      *viral.Metrics  `json:"metrics"`
-		Analysis     *viral.Analysis `json:"analysis"`
+		Metrics      *viral.Metrics        `json:"metrics"`
+		Analysis     *viral.Analysis       `json:"analysis"`
+		TopComments  *[]viral.RadarComment `json:"topComments"`
 	}
 	if err := decode(r, &req); err != nil {
 		return nil, err
@@ -1073,6 +1136,9 @@ func (s *Server) viralPatch(_ http.ResponseWriter, r *http.Request) (any, error)
 	}
 	if req.Analysis != nil {
 		it.Analysis = req.Analysis
+	}
+	if req.TopComments != nil {
+		it.TopComments = sanitizeViralComments(*req.TopComments)
 	}
 	saved, err := s.saveViralItem(it)
 	if err != nil {
@@ -1438,10 +1504,26 @@ func (s *Server) viralAnalyze(_ http.ResponseWriter, r *http.Request) (any, erro
 	}
 	_ = decode(r, &req)
 
+	var commentsContext strings.Builder
+	if len(it.TopComments) > 0 {
+		commentsContext.WriteString("\n- 读者热门评论参考：")
+		for i, cm := range it.TopComments {
+			if i >= 12 {
+				break
+			}
+			author := firstStr(strings.TrimSpace(cm.Author), "网友")
+			commentsContext.WriteString(fmt.Sprintf("\n  %d) %s", i+1, author))
+			if cm.Likes > 0 {
+				commentsContext.WriteString(fmt.Sprintf("（♥%d）", cm.Likes))
+			}
+			commentsContext.WriteString("：" + firstNRunes(cm.Content, 180))
+		}
+	}
+
 	promptText := fmt.Sprintf(`你是一位资深的跨平台爆款内容拆解编辑。请拆解以下爆款素材的传播基因，并严格输出一个 JSON 对象（不要输出 Markdown 代码块）：
 {
   "hookFormula": "一句话提炼标题/前3秒钩子公式（可套用模板）",
-  "whyItWorked": "100-180字讲透它为什么能引发高互动/收藏/转发（切中什么痛点、反差或情绪价值）",
+  "whyItWorked": "100-180字讲透它为什么能引发高互动/收藏/转发（切中什么痛点、反差或情绪价值，可结合评论区读者反馈）",
   "structure": ["第1步：开头钩子...", "第2步：核心干货/反转...", "第3步：收尾互动..."],
   "visualStyleNotes": "封面/配图的构图、配色、大字排版与视觉抓手建议",
   "recommendedStyles": ["推荐适合手绘风复刻的视觉风格关键词或画风编号，2-3个"],
@@ -1453,10 +1535,11 @@ func (s *Server) viralAnalyze(_ http.ResponseWriter, r *http.Request) (any, erro
 - 标题：%s
 - 作者：%s
 - 互动数据：浏览 %d / 点赞 %d / 收藏 %d / 评论 %d / 转发 %d
-- 简介与正文：%s`,
+- 简介与正文：%s%s`,
 		it.Platform, it.ContentType, it.Title, it.AuthorName,
 		it.Metrics.Views, it.Metrics.Likes, it.Metrics.Collects, it.Metrics.Comments, it.Metrics.Shares,
 		firstNRunes(firstStr(it.RawText, it.Summary), 2500),
+		commentsContext.String(),
 	)
 
 	var imageURLs, imagePaths []string

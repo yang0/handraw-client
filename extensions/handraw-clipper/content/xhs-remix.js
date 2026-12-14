@@ -209,7 +209,71 @@ button.onclick = async e => {
   }
 };
 
-function extractPageCachedVideo(noteId) {
+function parseLikeCountText(raw) {
+  const s = String(raw || "").replace(/,/g, "").trim();
+  if (!s) return 0;
+  const m = s.match(/([0-9]+(?:\.[0-9]+)?)\s*([万亿kKwWmM]?)/);
+  if (!m) return 0;
+  let n = parseFloat(m[1]) || 0;
+  const u = m[2];
+  if (u === "万" || u === "w" || u === "W") n *= 10000;
+  else if (u === "亿") n *= 100000000;
+  else if (u === "k" || u === "K") n *= 1000;
+  else if (u === "m" || u === "M") n *= 1000000;
+  return Math.max(0, Math.round(n));
+}
+function readDomComments(root) {
+  const scopes = [root, document.querySelector(".comments-container")].filter(Boolean);
+  const out = [];
+  const seen = new Set();
+  for (const scope of scopes) {
+    for (const item of scope.querySelectorAll(".comment-item, .parent-comment")) {
+      const target = item.classList.contains("parent-comment")
+        ? (item.querySelector(":scope > .comment-item") || item)
+        : item;
+      const contentEl = target.querySelector(":scope > .right > .content, .content .note-text, .note-text, .content");
+      const content = (contentEl?.innerText || contentEl?.textContent || "").trim().slice(0, 500);
+      if (!content) continue;
+      const key = content.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const author = (target.querySelector(".author-wrapper .name, .author .name, .name")?.innerText || "").trim().slice(0, 48);
+      const likes = parseLikeCountText(target.querySelector(".like .count, .like-wrapper .count")?.textContent || "");
+      const time = (target.querySelector(".info .date span")?.innerText || "").trim().slice(0, 64);
+      out.push({ author, content, likes, time });
+      if (out.length >= 30) return out;
+    }
+  }
+  return out;
+}
+function mergeTopComments(primary, secondary) {
+  const out = [];
+  const byKey = new Map();
+  for (const list of [primary, secondary]) {
+    if (!Array.isArray(list)) continue;
+    for (const cm of list) {
+      const content = String(cm?.content || "").trim().slice(0, 500);
+      if (!content) continue;
+      const key = content.toLowerCase();
+      const author = String(cm?.author || "").trim().slice(0, 48);
+      const likes = Math.max(0, Number(cm?.likes || 0) || 0);
+      const time = String(cm?.time || "").trim().slice(0, 64);
+      const ex = byKey.get(key);
+      if (ex) {
+        if (!ex.author && author) ex.author = author;
+        if (likes > ex.likes) ex.likes = likes;
+        if (!ex.time && time) ex.time = time;
+        continue;
+      }
+      if (out.length >= 30) continue;
+      const item = { author, content, likes, time };
+      byKey.set(key, item);
+      out.push(item);
+    }
+  }
+  return out;
+}
+function extractPageCachedVideo(noteId, includeVideo = true) {
   if (document.documentElement.dataset.handrawXhsHook !== "1") {
     return Promise.resolve(null);
   }
@@ -227,10 +291,10 @@ function extractPageCachedVideo(noteId) {
       if (ev.source !== window || ev.data?.__handrawXhsMediaRes !== reqId) return;
       finish(ev.data);
     };
-    const timer = setTimeout(() => finish(null), 18000);
+    const timer = setTimeout(() => finish(null), includeVideo ? 18000 : 1200);
     window.addEventListener("message", onMsg);
     try {
-      window.postMessage({ __handrawXhsMediaReq: reqId, noteId: noteId || "" }, "*");
+      window.postMessage({ __handrawXhsMediaReq: reqId, noteId: noteId || "", includeVideo: Boolean(includeVideo) }, "*");
     } catch {
       finish(null);
     }
@@ -305,11 +369,10 @@ saveBtn.onclick = async e => {
     const note = readLoadedNote(root);
     if (!note) return;
     const hasVideo = Boolean(root.querySelector("video, .xgplayer, .player-container"));
-    let extracted = null;
-    if (hasVideo) {
-      saveBtn.textContent = "读取缓存视频…";
-      extracted = await extractPageCachedVideo(note.noteId);
-    }
+    if (hasVideo) saveBtn.textContent = "读取缓存视频…";
+    const extracted = await extractPageCachedVideo(note.noteId, hasVideo);
+    const domComments = readDomComments(root);
+    const topComments = mergeTopComments(extracted?.topComments, domComments);
     const hasLocalBuf = Boolean(extracted?.ok && extracted?.buffer && extracted.buffer.byteLength >= 1024);
     const coverUrl = note.images.length === 0 ? (extracted?.posterUrl || note.posterUrl || "") : "";
     const res = await chrome.runtime.sendMessage({
@@ -327,6 +390,7 @@ saveBtn.onclick = async e => {
         comments: note.comments,
         imageCount: note.total,
         images: note.images.slice(0, 24),
+        topComments,
         coverUrl,
         videoUrl: extracted?.videoUrl || "",
         videoUrls: Array.isArray(extracted?.videoUrls) ? extracted.videoUrls : [],

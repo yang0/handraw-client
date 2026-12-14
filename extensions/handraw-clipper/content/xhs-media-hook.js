@@ -18,7 +18,82 @@
   const sbToOwner = new WeakMap();
   const blobToRecord = new Map();
   const notesById = new Map();
+  const commentsByNoteId = new Map();
   const recentMediaUrls = [];
+
+  const parseCommentLikes = (v) => {
+    if (typeof v === "number" && Number.isFinite(v)) return Math.max(0, Math.round(v));
+    const s = String(v || "").replace(/,/g, "").trim();
+    if (!s) return 0;
+    const m = s.match(/([0-9]+(?:\.[0-9]+)?)\s*([万亿kKwWmM]?)/);
+    if (!m) return 0;
+    let n = parseFloat(m[1]) || 0;
+    const u = m[2];
+    if (u === "万" || u === "w" || u === "W") n *= 10000;
+    else if (u === "亿") n *= 100000000;
+    else if (u === "k" || u === "K") n *= 1000;
+    else if (u === "m" || u === "M") n *= 1000000;
+    return Math.max(0, Math.round(n));
+  };
+
+  const formatCommentTime = (rawTime) => {
+    if (!rawTime) return "";
+    if (typeof rawTime === "number" || /^\d{10,13}$/.test(String(rawTime))) {
+      const ms = Number(rawTime) < 1e12 ? Number(rawTime) * 1000 : Number(rawTime);
+      const d = new Date(ms);
+      return Number.isNaN(d.getTime()) ? "" : d.toISOString();
+    }
+    return String(rawTime).trim().slice(0, 64);
+  };
+
+  const normalizeCommentObj = (raw) => {
+    const c = unwrap(raw);
+    if (!c || typeof c !== "object") return null;
+    const content = String(c.content || c.text || "").trim().slice(0, 500);
+    if (!content) return null;
+    const userObj = unwrap(c.user_info || c.userInfo || c.user) || {};
+    const author = String(userObj.nickname || userObj.nickName || userObj.name || c.author || "").trim().slice(0, 48);
+    const likes = parseCommentLikes(c.like_count ?? c.likeCount ?? c.likes ?? 0);
+    const time = formatCommentTime(c.create_time ?? c.createTime ?? c.time);
+    return { author, content, likes, time };
+  };
+
+  const mergeCommentsIntoMap = (noteId, list) => {
+    if (!noteId || !Array.isArray(list) || !list.length) return;
+    let bucket = commentsByNoteId.get(noteId);
+    if (!bucket) {
+      bucket = [];
+      commentsByNoteId.delete(noteId);
+      commentsByNoteId.set(noteId, bucket);
+      while (commentsByNoteId.size > MAX_NOTES_CACHE) {
+        const firstKey = commentsByNoteId.keys().next().value;
+        commentsByNoteId.delete(firstKey);
+      }
+    }
+    const pushItem = (norm) => {
+      if (!norm || !norm.content) return;
+      const key = norm.content.toLowerCase();
+      const existing = bucket.find((x) => x.content.toLowerCase() === key);
+      if (existing) {
+        if (!existing.author && norm.author) existing.author = norm.author;
+        if (norm.likes > existing.likes) existing.likes = norm.likes;
+        if (!existing.time && norm.time) existing.time = norm.time;
+        return;
+      }
+      if (bucket.length < 30) bucket.push(norm);
+    };
+    for (const raw of list) {
+      const c = unwrap(raw);
+      if (!c) continue;
+      pushItem(normalizeCommentObj(c));
+      const sub = unwrap(c.sub_comments || c.subComments);
+      if (Array.isArray(sub)) {
+        for (const sc of sub.slice(0, 3)) {
+          pushItem(normalizeCommentObj(sc));
+        }
+      }
+    }
+  };
 
   const pickHttp = (raw) => {
     const s = String(raw || "").trim().replace(/^http:\/\//i, "https://");
@@ -222,7 +297,7 @@
     }
   };
 
-  const ingestFeedPayload = (json) => {
+  const ingestFeedPayload = (json, reqUrl = "") => {
     if (!json || typeof json !== "object") return;
     const items = json?.data?.items || json?.data?.notes || (Array.isArray(json?.items) ? json.items : []);
     if (Array.isArray(items)) {
@@ -234,12 +309,32 @@
           if (!info.noteId && item.id) info.noteId = String(item.id);
           cacheNoteVideoInfo(info);
         }
+        const nid = String(card?.note_id || card?.noteId || item.id || "").trim();
+        const cList = item?.comments?.list || card?.comments?.list;
+        if (nid && Array.isArray(cList) && cList.length) {
+          mergeCommentsIntoMap(nid, cList);
+        }
       }
+    }
+    const commentList = json?.data?.comments || json?.comments || json?.data?.list;
+    if (Array.isArray(commentList) && commentList.length) {
+      let nid = String(json?.data?.note_id || json?.data?.noteId || "").trim();
+      if (!nid && reqUrl) {
+        try {
+          const uObj = new URL(reqUrl, location.origin);
+          nid = String(uObj.searchParams.get("note_id") || uObj.searchParams.get("noteId") || "").trim();
+        } catch {}
+      }
+      if (!nid) {
+        nid = String(commentList[0]?.note_id || commentList[0]?.noteId || "").trim() ||
+          (String(location.pathname || "").match(/\/(?:explore|discovery\/item|notes)\/([A-Za-z0-9]{16,32})/)?.[1] || "");
+      }
+      if (nid) mergeCommentsIntoMap(nid, commentList);
     }
   };
 
-  const isFeedEndpoint = (url) =>
-    /\/api\/sns\/web\/v\d+\/(?:feed|homefeed|user_posted|note)/i.test(String(url || ""));
+  const isFeedOrCommentEndpoint = (url) =>
+    /\/api\/sns\/web\/v\d+\/(?:feed|homefeed|user_posted|note|comment\/)/i.test(String(url || ""));
 
   try {
     const origFetch = window.fetch.bind(window);
@@ -251,8 +346,8 @@
           p.then((resp) => {
             if (!resp || !resp.ok) return;
             const ct = String(resp.headers?.get?.("content-type") || "").toLowerCase();
-            if (isFeedEndpoint(reqUrl) && ct.includes("json")) {
-              resp.clone().json().then(ingestFeedPayload).catch(() => {});
+            if (isFeedOrCommentEndpoint(reqUrl) && ct.includes("json")) {
+              resp.clone().json().then((j) => ingestFeedPayload(j, reqUrl)).catch(() => {});
             } else if (isLikelyVideoUrl(reqUrl) || ct.startsWith("video/")) {
               recordRecentMediaUrl(reqUrl, ct);
             }
@@ -273,15 +368,15 @@
     XMLHttpRequest.prototype.send = function (...args) {
       try {
         const u = this.__handrawUrl || "";
-        if (u && (isFeedEndpoint(u) || isLikelyVideoUrl(u))) {
+        if (u && (isFeedOrCommentEndpoint(u) || isLikelyVideoUrl(u))) {
           this.addEventListener("load", () => {
             try {
               const ct = String(this.getResponseHeader("content-type") || "").toLowerCase();
-              if (isFeedEndpoint(u) && ct.includes("json")) {
+              if (isFeedOrCommentEndpoint(u) && ct.includes("json")) {
                 const parsed = this.responseType === "json"
                   ? this.response
                   : (typeof this.responseText === "string" && this.responseText ? JSON.parse(this.responseText) : null);
-                if (parsed) ingestFeedPayload(parsed);
+                if (parsed) ingestFeedPayload(parsed, u);
               } else if (isLikelyVideoUrl(u) || ct.startsWith("video/")) {
                 recordRecentMediaUrl(this.responseURL || u, ct);
               }
@@ -333,6 +428,11 @@
       const detailMap = unwrap(st?.note?.noteDetailMap) || {};
       const entries = Object.values(detailMap).filter((v) => v && v.note);
       const chosen = (noteId && entries.find((e) => e?.note?.noteId === noteId)) || entries[entries.length - 1] || entries[0];
+      const cList = unwrap(chosen?.comments?.list);
+      const resolvedId = String(chosen?.note?.noteId || noteId || "").trim();
+      if (resolvedId && Array.isArray(cList) && cList.length) {
+        mergeCommentsIntoMap(resolvedId, cList);
+      }
       if (!chosen?.note) return null;
       return extractVideoInfoFromNoteObj(chosen.note);
     } catch {
@@ -397,6 +497,7 @@
   window.addEventListener("message", async (ev) => {
     if (ev.source !== window || !ev.data || !ev.data.__handrawXhsMediaReq) return;
     const reqId = ev.data.__handrawXhsMediaReq;
+    const includeVideo = ev.data.includeVideo !== false;
     const noteId = String(ev.data.noteId || "").trim() ||
       (String(location.pathname || "").match(/\/(?:explore|discovery\/item|notes)\/([A-Za-z0-9]{16,32})/)?.[1] || "");
 
@@ -407,6 +508,18 @@
     };
 
     try {
+      const fromInit = collectInitialStateVideoInfo(noteId);
+      const topComments = (noteId && commentsByNoteId.get(noteId)) ? [...commentsByNoteId.get(noteId)] : [];
+
+      if (!includeVideo) {
+        reply({
+          ok: false,
+          source: "comments-only",
+          topComments,
+        });
+        return;
+      }
+
       const videoEl = findActiveVideoEl();
       const activeSrc = String(videoEl?.currentSrc || videoEl?.getAttribute?.("src") || videoEl?.src || "").trim();
       let durationSec = videoEl && Number.isFinite(videoEl.duration) && videoEl.duration > 0
@@ -428,7 +541,6 @@
         if (!durationSec && fromFeed.durationSec) durationSec = fromFeed.durationSec;
       }
 
-      const fromInit = collectInitialStateVideoInfo(noteId);
       if (fromInit) {
         for (const u of fromInit.videoUrls) addCand(u);
         if (!posterUrl && fromInit.posterUrl) posterUrl = fromInit.posterUrl;
@@ -463,6 +575,7 @@
             videoUrls: candidates.slice(0, 4),
             posterUrl,
             durationSec,
+            topComments,
             buffer: u8.buffer,
           }, [u8.buffer]);
           return;
@@ -481,6 +594,7 @@
             videoUrls: candidates.slice(0, 4),
             posterUrl,
             durationSec,
+            topComments,
             buffer: cached.buffer,
           }, [cached.buffer]);
           return;
@@ -500,6 +614,7 @@
             videoUrls: candidates.slice(0, 4),
             posterUrl,
             durationSec,
+            topComments,
             buffer: u8.buffer,
           }, [u8.buffer]);
           return;
@@ -514,6 +629,7 @@
         videoUrls: candidates.slice(0, 4),
         posterUrl,
         durationSec,
+        topComments,
       });
     } catch (err) {
       reply({ ok: false, error: String(err?.message || err || "extract failed") });
