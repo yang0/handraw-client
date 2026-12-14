@@ -272,11 +272,36 @@ func (s *Server) minePut(w http.ResponseWriter, r *http.Request) (any, error) {
 	}
 }
 
+// promoteCachedResourceImage copies a temporary image residing under appdir.Cache()
+// (e.g. cache/note-remix or cache/tmp) into durable appdir.Library()/uploads storage
+// so custom style/layout covers survive cache cleanup (#523).
+func promoteCachedResourceImage(raw string) string {
+	p := strings.TrimSpace(raw)
+	if p == "" || strings.HasPrefix(p, "http://") || strings.HasPrefix(p, "https://") || strings.HasPrefix(p, "data:") {
+		return p
+	}
+	cacheRoot := filepath.Clean(appdir.Cache())
+	cleanP := filepath.Clean(p)
+	rel, err := filepath.Rel(cacheRoot, cleanP)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return p
+	}
+	data, err := os.ReadFile(cleanP)
+	if err != nil || len(data) == 0 {
+		return p
+	}
+	saved, err := saveUploadedBytes(data, filepath.Base(cleanP))
+	if err != nil || saved.Path == "" {
+		return p
+	}
+	return saved.Path
+}
+
 func cleanLocalImageList(cover string, list []string) (string, []string) {
 	seen := map[string]bool{}
 	out := make([]string, 0, len(list)+1)
 	add := func(raw string) {
-		p := strings.TrimSpace(raw)
+		p := promoteCachedResourceImage(strings.TrimSpace(raw))
 		if p == "" || seen[p] {
 			return
 		}

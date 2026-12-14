@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/yang0/handraw-client/internal/appdir"
 	"github.com/yang0/handraw-client/internal/harnesses"
 	"github.com/yang0/handraw-client/internal/jobs"
 	"github.com/yang0/handraw-client/internal/resources"
@@ -302,5 +303,76 @@ func TestCustomStyleSiteGenerateSetsPromptFromSkillAndRawUserPrompt(t *testing.T
 	gotPrompt, _ := spec.SiteBody["prompt"].(string)
 	if !strings.Contains(gotPrompt, "宋韵摄影风格") || !strings.Contains(gotPrompt, "孙郡古风摄影作品") {
 		t.Fatalf("expected SiteBody.prompt to include custom style name and traits, got %q", gotPrompt)
+	}
+}
+
+func TestPutCustomStylePromotesCachedRemixCoverAndIsIdempotent(t *testing.T) {
+	srv, cancel := setupTestServer(t, "")
+	defer cancel()
+	_, _ = settings.Update(func(s *settings.Settings) error {
+		s.AutoSyncResources = false
+		return nil
+	})
+	h := srv.Handler()
+
+	// Create a fake cached remix cover inside appdir.Cache()/note-remix/
+	cacheDir := filepath.Join(appdir.Cache(), "note-remix")
+	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Minimal valid PNG header bytes so sniffImageExt recognizes .png
+	pngBytes := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 13, 'I', 'H', 'D', 'R'}
+	cachedCover := filepath.Join(cacheDir, "lead_cover.png")
+	if err := os.WriteFile(cachedCover, pngBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	rr1 := doReq(t, h, srv.Token, http.MethodPost, "/api/mine/styles", map[string]any{
+		"name":        "暖纸水彩复刻风",
+		"description": "米白水彩纸纹理，柔和水彩晕染，极简留白，无文字",
+		"image":       cachedCover,
+		"images":      []string{cachedCover},
+		"reference":   "灵感复刻提取",
+	})
+	if rr1.Code != 200 {
+		t.Fatalf("put custom style with cached cover failed: %d %s", rr1.Code, rr1.Body.String())
+	}
+	var out1 struct {
+		DocID string          `json:"docId"`
+		Style resources.Style `json:"style"`
+	}
+	if err := json.Unmarshal(rr1.Body.Bytes(), &out1); err != nil {
+		t.Fatalf("decode put style response: %v", err)
+	}
+	if out1.Style.Image == "" || out1.Style.Image == cachedCover {
+		t.Fatalf("expected cached cover to be promoted into durable library/uploads, got %q", out1.Style.Image)
+	}
+	if !strings.Contains(filepath.ToSlash(out1.Style.Image), "/library/uploads/") {
+		t.Fatalf("expected promoted image under library/uploads, got %q", out1.Style.Image)
+	}
+	if _, err := os.Stat(out1.Style.Image); err != nil {
+		t.Fatalf("promoted cover file missing on disk: %v", err)
+	}
+
+	// Re-submitting with the same docId updates in-place instead of creating a duplicate style.
+	rr2 := doReq(t, h, srv.Token, http.MethodPost, "/api/mine/styles", map[string]any{
+		"docId":       out1.DocID,
+		"number":      out1.Style.Number,
+		"name":        "暖纸水彩复刻风 v2",
+		"description": "米白水彩纸纹理，柔和晕染与克制朱红点缀",
+		"image":       cachedCover,
+		"images":      []string{cachedCover},
+	})
+	if rr2.Code != 200 {
+		t.Fatalf("idempotent update failed: %d %s", rr2.Code, rr2.Body.String())
+	}
+	rrList := doReq(t, h, srv.Token, http.MethodGet, "/api/mine/styles", nil)
+	var listOut struct {
+		Items []struct {
+			ID string `json:"id"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(rrList.Body.Bytes(), &listOut); err != nil || len(listOut.Items) != 1 {
+		t.Fatalf("expected exactly 1 custom style after idempotent update, got %s", rrList.Body.String())
 	}
 }

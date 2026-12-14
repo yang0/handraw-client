@@ -17,12 +17,30 @@ function fmtRemixMetric(n) {
   return String(v);
 }
 
+function suggestRemixStyleName(plan, d) {
+  const raw = String(plan?.title || d?.title || "").trim();
+  const cleaned = raw
+    .replace(/#[^\s#]+/g, "")
+    .replace(/^[\s【\[「『（(《]+/, "")
+    .replace(/[\s】\]」』）)》!！?？。.,，:：-]+$/, "")
+    .trim();
+  if (cleaned) {
+    const chars = Array.from(cleaned);
+    return chars.length > 18 ? chars.slice(0, 18).join("") : cleaned;
+  }
+  const now = new Date();
+  const mm = String(now.getMonth() + 1).padStart(2, "0");
+  const dd = String(now.getDate()).padStart(2, "0");
+  return `复刻画风 ${mm}-${dd}`;
+}
+
 let draft;
 function newDraft(note = {}) {
   const images = [...new Set(note.refs || [])];
   return { ...note, images, selected: new Set(images.slice(0,20)), strength:note.strength || 65,
     count:Math.min(20,images.length || 1), characters:"auto", request:"", plan:null,
     prevPlan:null, refineText:"", refineStatus:"", refineError:false, refineModelRef:"",
+    saveAsStyle:true, styleName:"", savedStyleDocId:"", savedStyleNumber:"",
     savedViralId: note.viralId || "" };
 }
 const REFINE_PRESETS = [
@@ -162,12 +180,46 @@ export async function renderRemix(root,ctx,params={}) {
       d.refineStatus?el("div",{class:"rm-refine-note"+(d.refineError?" is-error":""),role:"status"},d.refineStatus):null
     );
 
+    const leadImg = d.images.find(p => d.selected.has(p)) || d.images[0] || "";
+    if (!d.styleName) d.styleName = suggestRemixStyleName(plan, d);
+    const styleNameIn = el("input", {
+      type: "text",
+      class: "input rm-style-name-in",
+      placeholder: "输入自建画风名称",
+      "aria-label": "自建画风名称",
+      value: d.styleName,
+      disabled: !d.saveAsStyle,
+      onInput: (e) => { d.styleName = e.target.value; },
+    });
+    const styleSaveMeta = el("div", { class: "rm-style-save-meta" + (d.saveAsStyle ? "" : " is-off") },
+      leadImg ? el("img", { class: "rm-style-save-thumb", src: localImg(leadImg, 96), alt: "首图封面", title: "将以首图作为画风封面" }) : null,
+      styleNameIn,
+      d.savedStyleNumber ? el("span", { class: "rm-style-saved-tag" }, `✓ ${d.savedStyleNumber}`) : null
+    );
+    const saveStyleChk = el("input", {
+      type: "checkbox",
+      checked: Boolean(d.saveAsStyle),
+      onChange: (e) => {
+        d.saveAsStyle = Boolean(e.target.checked);
+        styleNameIn.disabled = !d.saveAsStyle;
+        styleSaveMeta.classList.toggle("is-off", !d.saveAsStyle);
+      },
+    });
+    const styleSaveBar = el("div", { class: "rm-style-save" },
+      el("label", { class: "rm-style-save-toggle" },
+        saveStyleChk,
+        el("span", null, "确认时存入「自建画风」")
+      ),
+      styleSaveMeta
+    );
+
     right.append(
       el("div",{class:"rm-head-bar"},el("h2",null,"出图方案 · "+plan.pages.length+" 页"),undoBtn),
       refineBox,
       ...(plan.warnings||[]).map(text=>el("p",{class:"rm-summary",role:"alert",style:{color:"var(--accent)"}},text)),
       ...(plan.summary?[el("p",{class:"rm-summary"},plan.summary)]:[]),
-      edit(plan,"style","全套视觉设定",3));
+      edit(plan,"style","全套视觉设定",3),
+      styleSaveBar);
     function renderCast(){
       const box=el("section",{class:"rm-cast"});
       box.append(el("strong",null,cast.length?"固定角色 · "+cast.length+" 位":"不固定角色"),
@@ -193,19 +245,55 @@ export async function renderRemix(root,ctx,params={}) {
       right.append(row);
     });
     plan.tagLine ??= (plan.tags||[]).join(" ");
-    right.append(el("h2",null,"笔记文案"),edit(plan,"title","新标题"),edit(plan,"content","改写正文",6),
-      edit(plan,"tagLine","话题 · 空格分隔"),button("确认方案，进入生图工作台 →",async ()=>{
+    const confirmBtn = button("确认方案，进入生图工作台 →",async ()=>{
         if(!plan.style.trim()||plan.pages.some(p=>!p.subject.trim())||!plan.title.trim()||!plan.content.trim())return toast("请补全画面、视觉设定和笔记文案");
         if(d.characters==="fixed"&&!cast.length)return toast("请添加固定角色，或切换为不固定");
         if(cast.some((v,i)=>!v.trim()||!plan.pages.some(p=>p.cast.includes(i+1))))return toast("请补全角色特征，并至少勾选一个出镜页");
-        if (getAutoSaveViralPref()) {
-          await saveCurrentToViral({ silent: true });
+        confirmBtn.disabled = true;
+        try {
+          if (d.saveAsStyle) {
+            await saveRemixStyleToMine(plan, leadImg);
+          }
+          if (getAutoSaveViralPref()) {
+            await saveCurrentToViral({ silent: true });
+          }
+          const pages=plan.pages.map(p=>({title:p.title,subject:p.subject,copy:p.copy,
+            characterGuide:p.cast.map(n=>"角色 "+n+"："+cast[n-1]).join("\n")}));
+          ctx.go("create",{preparedRemix:{pages,style:plan.style,title:plan.title,content:plan.content,
+            tags:plan.tagLine.split(/[\s,，#＃]+/).filter(Boolean)}});
+        } finally {
+          confirmBtn.disabled = false;
         }
-        const pages=plan.pages.map(p=>({title:p.title,subject:p.subject,copy:p.copy,
-          characterGuide:p.cast.map(n=>"角色 "+n+"："+cast[n-1]).join("\n")}));
-        ctx.go("create",{preparedRemix:{pages,style:plan.style,title:plan.title,content:plan.content,
-          tags:plan.tagLine.split(/[\s,，#＃]+/).filter(Boolean)}});
-      },true));
+      },true);
+    right.append(el("h2",null,"笔记文案"),edit(plan,"title","新标题"),edit(plan,"content","改写正文",6),
+      edit(plan,"tagLine","话题 · 空格分隔"),confirmBtn);
+  }
+  async function saveRemixStyleToMine(plan, leadImg) {
+    const traits = String(plan?.style || "").trim();
+    if (!traits) return false;
+    const name = String(d.styleName || "").trim() || suggestRemixStyleName(plan, d);
+    try {
+      const res = await api("POST", "/api/mine/styles", {
+        docId: d.savedStyleDocId || "",
+        number: d.savedStyleNumber || "",
+        name,
+        description: traits,
+        traits,
+        traitsEn: traits,
+        image: leadImg || "",
+        images: leadImg ? [leadImg] : [],
+        reference: "灵感复刻提取",
+      });
+      const st = res?.style || {};
+      if (res?.docId) d.savedStyleDocId = res.docId;
+      if (st.number) d.savedStyleNumber = st.number;
+      window.dispatchEvent(new CustomEvent("handraw:custom-resource-saved", { detail: { kind: "style", item: st } }));
+      toast(`✓ 已将视觉设定与首图存入自建画风「${name}」${st.number ? `（${st.number}）` : ""}`);
+      return true;
+    } catch (e) {
+      toast("自建画风保存未成功：" + (e?.message || "可稍后在我的画风中手动添加"));
+      return false;
+    }
   }
   let savingViral = false;
   let saveViralBtn = null;
