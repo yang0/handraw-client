@@ -708,9 +708,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           return;
         }
         const payload = { ...(msg.payload || {}) };
+        const hasLocalVideoUpload = Boolean(payload.hasLocalVideoUpload);
+        const extraVideoUrls = Array.isArray(payload.videoUrls) ? payload.videoUrls.filter(Boolean) : [];
+        delete payload.hasLocalVideoUpload;
+        delete payload.videoUrls;
         // Enrich Xiaohongshu / Douyin live tab clips from MAIN world (__INITIAL_STATE__ + Performance resource entries)
         // so playing a video in Chrome and clicking "收入爆款库" captures the playable MP4 videoUrl too (#521).
-        if (!payload.videoUrl && (payload.platform === "xiaohongshu" || payload.platform === "douyin") && sender.tab.id) {
+        if (!hasLocalVideoUpload && !payload.videoUrl && (payload.platform === "xiaohongshu" || payload.platform === "douyin") && sender.tab.id) {
           try {
             const vidRes = await chrome.scripting.executeScript({
               target: { tabId: sender.tab.id },
@@ -834,7 +838,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           sendResponse({ ok: false, error: data?.error || (res.status === 403 ? "配对 Token 无效，请重新配对灵感捕手" : `HTTP ${res.status}`) });
           return;
         }
-        sendResponse({ ok: true, merged: Boolean(data.merged), item: data.item || null });
+        // Fallback: if page-context cache fetch hit CORS, try fetching from Chrome's cache/CDN in background
+        // (using host_permissions) and upload directly to local /api/viral/clip/video (#527).
+        let localVideoSaved = false;
+        const candUrls = [payload.videoUrl, ...extraVideoUrls].filter((u, idx, arr) => u && arr.indexOf(u) === idx);
+        if (!hasLocalVideoUpload && data?.item?.id && candUrls.length > 0 && payload.contentType === "video") {
+          localVideoSaved = await fetchAndUploadViralVideo(base.origin, cfg.clipToken, data.item.id, candUrls, payload.durationSec);
+        }
+        sendResponse({ ok: true, merged: Boolean(data.merged), item: data.item || null, localVideoSaved });
         return;
       }
       if (msg?.type === "clip") {
@@ -882,6 +893,110 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     }
   })();
   return true;
+});
+
+function base64ToUint8(b64) {
+  const bin = atob(String(b64 || ""));
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+async function uploadViralVideoBlobToClient(origin, clipToken, itemId, blob, mimeType, durationSec = 0) {
+  const qs = new URLSearchParams({ itemId: String(itemId || "") });
+  if (Number(durationSec) > 0) qs.set("durationSec", String(Math.round(Number(durationSec))));
+  const resp = await fetch(`${origin}/api/viral/clip/video?${qs.toString()}`, {
+    method: "POST",
+    redirect: "error",
+    credentials: "omit",
+    signal: AbortSignal.timeout(45000),
+    headers: {
+      "Content-Type": mimeType || "video/mp4",
+      "X-Handraw-Clip-Token": clipToken,
+    },
+    body: blob,
+  }).catch(() => null);
+  if (!resp) return { ok: false, error: "本机客户端未响应" };
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) return { ok: false, error: data?.error || `HTTP ${resp.status}` };
+  return { ok: true, videoPath: data.videoPath || "", size: data.size || 0, item: data.item || null };
+}
+
+async function fetchAndUploadViralVideo(origin, clipToken, itemId, urls, durationSec = 0) {
+  const MAX_BYTES = 100 * 1024 * 1024;
+  for (const url of (urls || []).slice(0, 4)) {
+    try {
+      const resp = await fetch(url, {
+        method: "GET",
+        cache: "force-cache",
+        credentials: "omit",
+        signal: AbortSignal.timeout(30000),
+      });
+      if (!resp.ok) continue;
+      const ct = String(resp.headers.get("content-type") || "").toLowerCase();
+      if (ct.includes("text/html") || ct.includes("application/json")) continue;
+      const cl = Number(resp.headers.get("content-length") || 0);
+      if (cl > MAX_BYTES) continue;
+      const blob = await resp.blob();
+      if (blob.size < 16 * 1024 || blob.size > MAX_BYTES) continue;
+      const mimeType = ct.startsWith("video/") ? ct.split(";")[0].trim() : "video/mp4";
+      const up = await uploadViralVideoBlobToClient(origin, clipToken, itemId, blob, mimeType, durationSec);
+      if (up.ok) return true;
+    } catch {}
+  }
+  return false;
+}
+
+// Stream chunked browser-cached video buffers from content script to local Handraw Client (#527)
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name !== "viralVideoUpload") return;
+  let meta = null;
+  const chunks = [];
+  let totalBytes = 0;
+  const MAX_BYTES = 120 * 1024 * 1024;
+
+  port.onMessage.addListener(async (msg) => {
+    try {
+      if (msg?.type === "start") {
+        meta = {
+          itemId: String(msg.itemId || ""),
+          mimeType: String(msg.mimeType || "video/mp4"),
+          durationSec: Number(msg.durationSec || 0),
+        };
+        chunks.length = 0;
+        totalBytes = 0;
+        return;
+      }
+      if (msg?.type === "chunk" && msg.b64) {
+        const u8 = base64ToUint8(msg.b64);
+        if (totalBytes + u8.byteLength > MAX_BYTES) {
+          port.postMessage({ done: true, ok: false, error: "视频超过 120MB 上限" });
+          return;
+        }
+        chunks.push(u8);
+        totalBytes += u8.byteLength;
+        return;
+      }
+      if (msg?.type === "finish") {
+        if (!meta?.itemId || !chunks.length) {
+          port.postMessage({ done: true, ok: false, error: "视频数据为空" });
+          return;
+        }
+        const cfg = await loadConfig();
+        const base = new URL(cfg.clientUrl);
+        if (base.protocol !== "http:" || !["127.0.0.1", "localhost"].includes(base.hostname) || !cfg.clipToken) {
+          port.postMessage({ done: true, ok: false, error: "请先配对本机手绘风客户端" });
+          return;
+        }
+        const blob = new Blob(chunks, { type: meta.mimeType });
+        chunks.length = 0;
+        const up = await uploadViralVideoBlobToClient(base.origin, cfg.clipToken, meta.itemId, blob, meta.mimeType, meta.durationSec);
+        port.postMessage({ done: true, ...up });
+      }
+    } catch (err) {
+      try { port.postMessage({ done: true, ok: false, error: String(err?.message || err) }); } catch {}
+    }
+  });
 });
 
 initRadarWorker(loadConfig);

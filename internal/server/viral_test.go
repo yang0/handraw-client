@@ -8,6 +8,7 @@ import (
 	"image/color"
 	"image/jpeg"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -450,5 +451,99 @@ func TestViralVideoProxyAndVaultVideoPersistence(t *testing.T) {
 	body := rr.Body.String()
 	if !strings.Contains(body, `"videoUrl":"https://sns-video-bd.xhscdn.com/stream/demo.mp4"`) || !strings.Contains(body, "xsec_token=TOK123") {
 		t.Fatalf("expected videoUrl and xsec_token preserved in vault item, got %s", body)
+	}
+}
+
+func TestViralClipLocalVideoUploadAndRangeServe(t *testing.T) {
+	s, cancel := setupTestServer(t, "")
+	defer cancel()
+	h := s.Handler()
+	clipTok := settings.EnsureClipToken()
+
+	// 1. Clip a Xiaohongshu video note via clip token.
+	clipBody, _ := json.Marshal(map[string]any{
+		"platform":    "xiaohongshu",
+		"contentType": "video",
+		"title":       "缓存视频直存测试",
+		"sourceUrl":   "https://www.xiaohongshu.com/explore/6af6fbba000000002a029a40?xsec_token=TOK999",
+		"images":      []string{makeTinyJPEGDataURL(t)},
+	})
+	reqClip := httptest.NewRequest("POST", "http://127.0.0.1/api/viral/clip", bytes.NewReader(clipBody))
+	reqClip.Header.Set("Content-Type", "application/json")
+	reqClip.Header.Set("X-Handraw-Clip-Token", clipTok)
+	rrClip := httptest.NewRecorder()
+	h.ServeHTTP(rrClip, reqClip)
+	if rrClip.Code != 200 {
+		t.Fatalf("viral clip failed: %d %s", rrClip.Code, rrClip.Body.String())
+	}
+	var clipResp struct {
+		OK   bool `json:"ok"`
+		Item struct {
+			ID string `json:"id"`
+		} `json:"item"`
+	}
+	if err := json.Unmarshal(rrClip.Body.Bytes(), &clipResp); err != nil || clipResp.Item.ID == "" {
+		t.Fatalf("decode clip resp: %v %s", err, rrClip.Body.String())
+	}
+
+	// 2. Reject HTML error payload disguised as video upload.
+	badReq := httptest.NewRequest("POST", "http://127.0.0.1/api/viral/clip/video?itemId="+url.QueryEscape(clipResp.Item.ID), strings.NewReader("<!DOCTYPE html><html>forbidden</html>"+strings.Repeat(" ", 2048)))
+	badReq.Header.Set("Content-Type", "video/mp4")
+	badReq.Header.Set("X-Handraw-Clip-Token", clipTok)
+	rrBad := httptest.NewRecorder()
+	h.ServeHTTP(rrBad, badReq)
+	if rrBad.Code != 400 {
+		t.Fatalf("expected HTML payload to be rejected with 400, got %d %s", rrBad.Code, rrBad.Body.String())
+	}
+
+	// 3. Upload valid MP4 header + bytes via clip token and attach to clipped item.
+	mp4Bytes := make([]byte, 4096)
+	copy(mp4Bytes[0:12], []byte{0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm'})
+	upReq := httptest.NewRequest("POST", "http://127.0.0.1/api/viral/clip/video?durationSec=15&itemId="+url.QueryEscape(clipResp.Item.ID), bytes.NewReader(mp4Bytes))
+	upReq.Header.Set("Content-Type", "video/mp4")
+	upReq.Header.Set("X-Handraw-Clip-Token", clipTok)
+	rrUp := httptest.NewRecorder()
+	h.ServeHTTP(rrUp, upReq)
+	if rrUp.Code != 200 {
+		t.Fatalf("viral video upload failed: %d %s", rrUp.Code, rrUp.Body.String())
+	}
+	var upResp struct {
+		OK        bool   `json:"ok"`
+		VideoPath string `json:"videoPath"`
+		Size      int64  `json:"size"`
+		Item      struct {
+			VideoPath   string `json:"videoPath"`
+			ContentType string `json:"contentType"`
+			Metrics     struct {
+				DurationSec int `json:"durationSec"`
+			} `json:"metrics"`
+		} `json:"item"`
+	}
+	if err := json.Unmarshal(rrUp.Body.Bytes(), &upResp); err != nil {
+		t.Fatalf("decode upload resp: %v", err)
+	}
+	if upResp.VideoPath == "" || upResp.Item.VideoPath != upResp.VideoPath || upResp.Size != 4096 || upResp.Item.Metrics.DurationSec != 15 {
+		t.Fatalf("unexpected upload response: %+v", upResp)
+	}
+	if !strings.HasSuffix(upResp.VideoPath, ".mp4") || !isSubPathOf(appdir.ViralMedia(), upResp.VideoPath) {
+		t.Fatalf("videoPath not persisted under ViralMedia: %s", upResp.VideoPath)
+	}
+
+	// 4. Local video must stream with 206 Partial Content via /files/local.
+	rangeReq := httptest.NewRequest("GET", "http://127.0.0.1/files/local?p="+url.QueryEscape(upResp.VideoPath)+"&t="+url.QueryEscape(s.Token), nil)
+	rangeReq.Header.Set("Range", "bytes=0-1023")
+	rrRange := httptest.NewRecorder()
+	h.ServeHTTP(rrRange, rangeReq)
+	if rrRange.Code != 206 || rrRange.Body.Len() != 1024 {
+		t.Fatalf("expected 206 Partial Content with 1024 bytes, got %d len=%d", rrRange.Code, rrRange.Body.Len())
+	}
+
+	// 5. Deleting the viral item removes the persisted local video file.
+	rrDel := doReq(t, h, s.Token, "DELETE", "/api/viral/"+url.PathEscape(clipResp.Item.ID), nil)
+	if rrDel.Code != 200 {
+		t.Fatalf("delete viral item failed: %d %s", rrDel.Code, rrDel.Body.String())
+	}
+	if _, err := os.Stat(upResp.VideoPath); !os.IsNotExist(err) {
+		t.Fatalf("expected deleted item's local video to be cleaned up, stat err=%v", err)
 	}
 }

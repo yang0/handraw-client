@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -863,6 +864,133 @@ func (s *Server) viralCreate(_ http.ResponseWriter, r *http.Request) (any, error
 	return map[string]any{"ok": true, "item": item, "merged": merged}, nil
 }
 
+const maxViralVideoBytes = 120 << 20 // 120 MiB cap for local browser-cached video clips (#527)
+
+func detectViralVideoExt(head []byte, contentType string) (string, bool) {
+	trimmed := bytes.TrimSpace(head)
+	if len(trimmed) > 0 {
+		lowHead := strings.ToLower(string(trimmed[:min(len(trimmed), 32)]))
+		if strings.HasPrefix(lowHead, "<html") || strings.HasPrefix(lowHead, "<!doctype") ||
+			strings.HasPrefix(lowHead, "<?xml") || strings.HasPrefix(lowHead, "{") || strings.HasPrefix(lowHead, "[") {
+			return "", false
+		}
+	}
+	// WebM / Matroska EBML header: 1A 45 DF A3
+	if len(head) >= 4 && head[0] == 0x1A && head[1] == 0x45 && head[2] == 0xDF && head[3] == 0xA3 {
+		return ".webm", true
+	}
+	// ISO BMFF / MP4 / fMP4 boxes (ftyp, moov, moof, mdat, styp, free, wide, sidx)
+	if len(head) >= 8 {
+		box := string(head[4:8])
+		switch box {
+		case "ftyp", "moov", "moof", "mdat", "styp", "free", "wide", "sidx":
+			return ".mp4", true
+		}
+	}
+	// Ogg container
+	if len(head) >= 4 && string(head[:4]) == "OggS" {
+		return ".ogv", true
+	}
+	lowCT := strings.ToLower(strings.TrimSpace(contentType))
+	if strings.Contains(lowCT, "video/webm") {
+		return ".webm", true
+	}
+	if strings.Contains(lowCT, "video/mp4") || strings.Contains(lowCT, "video/quicktime") {
+		return ".mp4", true
+	}
+	return "", false
+}
+
+func (s *Server) viralClipVideo(w http.ResponseWriter, r *http.Request) (any, error) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxViralVideoBytes)
+	defer r.Body.Close()
+
+	head := make([]byte, 64)
+	nHead, readErr := io.ReadFull(r.Body, head)
+	if readErr != nil && readErr != io.ErrUnexpectedEOF && readErr != io.EOF {
+		return nil, bad("读取视频数据失败：" + readErr.Error())
+	}
+	head = head[:nHead]
+	if len(head) < 16 {
+		return nil, bad("视频数据过小或为空")
+	}
+	ext, ok := detectViralVideoExt(head, r.Header.Get("Content-Type"))
+	if !ok {
+		return nil, bad("不支持的视频格式或非有效视频流")
+	}
+
+	dir := appdir.ViralMedia()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	tmpFile, err := os.CreateTemp(dir, "vid_upload_*.tmp")
+	if err != nil {
+		return nil, err
+	}
+	tmpPath := tmpFile.Name()
+	cleanupTmp := true
+	defer func() {
+		_ = tmpFile.Close()
+		if cleanupTmp {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	writtenHead, err := tmpFile.Write(head)
+	if err != nil {
+		return nil, err
+	}
+	writtenRest, err := io.Copy(tmpFile, r.Body)
+	if err != nil {
+		return nil, bad("保存视频失败（可能超过 120MB 上限）：" + err.Error())
+	}
+	totalBytes := int64(writtenHead) + writtenRest
+	if totalBytes < 1024 {
+		return nil, bad("视频文件不完整，已忽略")
+	}
+	if err := tmpFile.Close(); err != nil {
+		return nil, err
+	}
+
+	name := fmt.Sprintf("vid_%s%s", strings.ReplaceAll(uuid.NewString(), "-", "")[:12], ext)
+	dst := filepath.Join(dir, name)
+	if err := os.Rename(tmpPath, dst); err != nil {
+		return nil, err
+	}
+	cleanupTmp = false
+
+	itemID := strings.TrimSpace(r.URL.Query().Get("itemId"))
+	if itemID != "" {
+		doc, err := s.DB.GetDoc(viralDocKind, itemID)
+		if err != nil {
+			_ = os.Remove(dst)
+			return nil, notFound("爆款条目不存在")
+		}
+		it, ok := decodeViralItem(doc)
+		if !ok {
+			_ = os.Remove(dst)
+			return nil, bad("爆款数据损坏")
+		}
+		oldVideo := strings.TrimSpace(it.VideoPath)
+		it.VideoPath = dst
+		it.ContentType = viral.ContentVideo
+		if dur, dErr := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("durationSec"))); dErr == nil && dur > 0 {
+			it.Metrics.DurationSec = dur
+		}
+		saved, err := s.saveViralItem(it)
+		if err != nil {
+			_ = os.Remove(dst)
+			return nil, err
+		}
+		if oldVideo != "" && oldVideo != dst && isSubPathOf(dir, oldVideo) {
+			_ = os.Remove(oldVideo)
+		}
+		s.Emit("viral", map[string]any{"action": "saved", "id": saved.ID, "merged": true})
+		return map[string]any{"ok": true, "videoPath": dst, "size": totalBytes, "item": saved}, nil
+	}
+	return map[string]any{"ok": true, "videoPath": dst, "size": totalBytes}, nil
+}
+
 func (s *Server) viralClip(_ http.ResponseWriter, r *http.Request) (any, error) {
 	var req viralUpsertReq
 	if err := decode(r, &req); err != nil {
@@ -958,8 +1086,17 @@ func (s *Server) viralDelete(_ http.ResponseWriter, r *http.Request) (any, error
 	if id == "" {
 		return nil, bad("缺少条目 ID")
 	}
+	var oldVideoPath string
+	if doc, err := s.DB.GetDoc(viralDocKind, id); err == nil {
+		if it, ok := decodeViralItem(doc); ok {
+			oldVideoPath = strings.TrimSpace(it.VideoPath)
+		}
+	}
 	if err := s.DB.DeleteDocHard(viralDocKind, id); err != nil {
 		return nil, err
+	}
+	if oldVideoPath != "" && isSubPathOf(appdir.ViralMedia(), oldVideoPath) {
+		_ = os.Remove(oldVideoPath)
 	}
 	return map[string]any{"ok": true, "id": id}, nil
 }

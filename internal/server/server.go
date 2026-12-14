@@ -528,6 +528,7 @@ func isClipBridgePath(p string) bool {
 		p == "/api/inspirations/clip" ||
 		p == "/api/inspirations/clip/ping" ||
 		p == "/api/viral/clip" ||
+		p == "/api/viral/clip/video" ||
 		p == "/api/viral/radar/worker/next" ||
 		p == "/api/viral/radar/worker/report" ||
 		p == "/api/viral/deepfetch/worker/next" ||
@@ -857,7 +858,7 @@ func (s *Server) serveLocal(w http.ResponseWriter, r *http.Request, path string)
 			return
 		}
 	}
-	if checkLocalETagNotModified(w, r, localFileETag(st)) {
+	if r.Header.Get("Range") == "" && checkLocalETagNotModified(w, r, localFileETag(st)) {
 		return
 	}
 	http.ServeFile(w, r, clean)

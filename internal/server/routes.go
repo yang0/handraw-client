@@ -285,6 +285,7 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/viral/video", s.observeMedia("GET /api/viral/video", s.viralVideoProxy))
 	m.HandleFunc("POST /api/viral", s.h(s.viralCreate))
 	m.HandleFunc("POST /api/viral/clip", s.h(s.viralClip))
+	m.HandleFunc("POST /api/viral/clip/video", s.h(s.viralClipVideo))
 	m.HandleFunc("POST /api/viral/resolve-url", s.h(s.viralResolveURL))
 	m.HandleFunc("POST /api/viral/import-screenshot", s.h(s.viralImportScreenshot))
 	m.HandleFunc("PATCH /api/viral/{id}", s.h(s.viralPatch))

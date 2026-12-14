@@ -54,14 +54,48 @@ function readMetricText(root, selectors) {
   }
   return "";
 }
+function captureVideoFrame(root) {
+  const video = root.querySelector("video");
+  if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return "";
+  const canvas = document.createElement("canvas");
+  const scale = Math.min(1, 1440 / Math.max(video.videoWidth, video.videoHeight));
+  canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
+  canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
+  try {
+    canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
+    const data = canvas.toDataURL("image/jpeg", 0.88);
+    return data.startsWith("data:image/jpeg;") ? data : "";
+  } catch {
+    return "";
+  } finally {
+    canvas.width = canvas.height = 0;
+  }
+}
+function readVideoPosterUrl(root) {
+  const v = root.querySelector("video");
+  const p = String(v?.poster || v?.getAttribute?.("poster") || "").trim();
+  if (/^https?:\/\//i.test(p)) return p.replace(/^http:\/\//i, "https://");
+  const posterEl = root.querySelector(".xgplayer-poster, [class*='poster']");
+  if (posterEl) {
+    const bg = getComputedStyle(posterEl).backgroundImage || "";
+    const m = bg.match(/url\(["']?(https?:\/\/[^"')]+)["']?\)/i);
+    if (m?.[1]) return m[1].replace(/^http:\/\//i, "https://");
+  }
+  return "";
+}
 function readLoadedNote(root) {
   const note = remember(root);
   const images = [...new Set([...note.bySrc.values()].sort((a,b)=>a.order-b.order).map(i=>i.data))];
+  if (images.length === 0) {
+    const frame = captureVideoFrame(root);
+    if (frame) images.push(frame);
+  }
+  const posterUrl = readVideoPosterUrl(root);
   const authorName = root.querySelector(".author-wrapper .username, .author .name, .user-name, .nickname")?.innerText?.trim() || "";
   const likes = readMetricText(root, [".like-wrapper .count", ".engage-bar .like-wrapper span.count", "[class*='like'] .count"]);
   const collects = readMetricText(root, [".collect-wrapper .count", ".engage-bar .collect-wrapper span.count", "[class*='collect'] .count"]);
   const comments = readMetricText(root, [".chat-wrapper .count", ".engage-bar .chat-wrapper span.count", "[class*='comment'] .count"]);
-  const noteId = root.dataset.noteId || (location.pathname.match(/\/(?:explore|discovery\/item)\/([A-Za-z0-9]+)/)?.[1] || "");
+  const noteId = root.dataset.noteId || (location.pathname.match(/\/(?:explore|discovery\/item|notes)\/([A-Za-z0-9]+)/)?.[1] || "");
   return {
     title: note.title || document.title,
     text: root.querySelector("#detail-desc,.desc")?.innerText?.slice(0,3000) || "",
@@ -72,6 +106,7 @@ function readLoadedNote(root) {
     collects,
     comments,
     images,
+    posterUrl,
     total: Math.max(note.total, images.length),
     blocked: note.failed.size > 0,
     truncated: !!note.truncated,
@@ -101,13 +136,18 @@ bar.append(button, divider, saveBtn);
 shadow.append(bar);
 function activeNote() {
   return [...document.querySelectorAll("#noteContainer, .note-container, .note-detail-mask")]
-    .find(n=>n.getClientRects().length && n.querySelector("#detail-title,#detail-desc,.swiper-slide img,.note-slider-img"));
+    .find(n=>n.getClientRects().length && n.querySelector("#detail-title,#detail-desc,.swiper-slide img,.note-slider-img,video"));
 }
 function sync() {
   const root = activeNote();
   if (root) {
     const note = remember(root);
-    if (!button.disabled) button.textContent = label+" · "+note.bySrc.size+(note.total>note.bySrc.size?"/"+note.total:"")+" 张";
+    const hasVideo = Boolean(root.querySelector("video"));
+    if (!button.disabled) {
+      button.textContent = (hasVideo && note.bySrc.size === 0)
+        ? label + " · 视频"
+        : label + " · " + note.bySrc.size + (note.total > note.bySrc.size ? "/" + note.total : "") + " 张";
+    }
     if (!host.isConnected) document.documentElement.append(host);
   } else { current=null; host.remove(); }
 }
@@ -169,6 +209,90 @@ button.onclick = async e => {
   }
 };
 
+function extractPageCachedVideo(noteId) {
+  if (document.documentElement.dataset.handrawXhsHook !== "1") {
+    return Promise.resolve(null);
+  }
+  return new Promise((resolve) => {
+    const reqId = `hdv_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    let done = false;
+    const finish = (val) => {
+      if (done) return;
+      done = true;
+      window.removeEventListener("message", onMsg);
+      clearTimeout(timer);
+      resolve(val);
+    };
+    const onMsg = (ev) => {
+      if (ev.source !== window || ev.data?.__handrawXhsMediaRes !== reqId) return;
+      finish(ev.data);
+    };
+    const timer = setTimeout(() => finish(null), 18000);
+    window.addEventListener("message", onMsg);
+    try {
+      window.postMessage({ __handrawXhsMediaReq: reqId, noteId: noteId || "" }, "*");
+    } catch {
+      finish(null);
+    }
+  });
+}
+
+function uint8ToBase64(u8) {
+  let bin = "";
+  const step = 0x8000;
+  for (let i = 0; i < u8.length; i += step) {
+    bin += String.fromCharCode.apply(null, u8.subarray(i, i + step));
+  }
+  return btoa(bin);
+}
+
+function uploadCachedVideoBuffer(itemId, buffer, mimeType, durationSec) {
+  return new Promise((resolve) => {
+    if (!itemId || !buffer || buffer.byteLength < 1024) {
+      resolve({ ok: false, error: "无有效缓存视频" });
+      return;
+    }
+    let port;
+    let settled = false;
+    const done = (val) => {
+      if (settled) return;
+      settled = true;
+      try { port?.disconnect(); } catch {}
+      resolve(val);
+    };
+    try {
+      port = chrome.runtime.connect({ name: "viralVideoUpload" });
+    } catch (e) {
+      done({ ok: false, error: String(e?.message || e) });
+      return;
+    }
+    port.onMessage.addListener((msg) => {
+      if (msg?.done) done(msg);
+    });
+    port.onDisconnect.addListener(() => {
+      done({ ok: false, error: "连接已断开" });
+    });
+    try {
+      const u8 = new Uint8Array(buffer);
+      port.postMessage({
+        type: "start",
+        itemId,
+        mimeType: mimeType || "video/mp4",
+        durationSec: Number(durationSec || 0),
+        totalBytes: u8.byteLength,
+      });
+      const CHUNK_SIZE = 1536 * 1024; // 1.5 MiB slices
+      for (let off = 0; off < u8.byteLength; off += CHUNK_SIZE) {
+        const slice = u8.subarray(off, Math.min(u8.byteLength, off + CHUNK_SIZE));
+        port.postMessage({ type: "chunk", b64: uint8ToBase64(slice) });
+      }
+      port.postMessage({ type: "finish" });
+    } catch (e) {
+      done({ ok: false, error: String(e?.message || e) });
+    }
+  });
+}
+
 saveBtn.onclick = async e => {
   if (!e.isTrusted || saveBtn.disabled) return;
   const root = activeNote();
@@ -180,12 +304,19 @@ saveBtn.onclick = async e => {
     if (activeNote() !== root) return;
     const note = readLoadedNote(root);
     if (!note) return;
-    const hasVideo = Boolean(root.querySelector("video"));
+    const hasVideo = Boolean(root.querySelector("video, .xgplayer, .player-container"));
+    let extracted = null;
+    if (hasVideo) {
+      saveBtn.textContent = "读取缓存视频…";
+      extracted = await extractPageCachedVideo(note.noteId);
+    }
+    const hasLocalBuf = Boolean(extracted?.ok && extracted?.buffer && extracted.buffer.byteLength >= 1024);
+    const coverUrl = note.images.length === 0 ? (extracted?.posterUrl || note.posterUrl || "") : "";
     const res = await chrome.runtime.sendMessage({
       type: "viralClip",
       payload: {
         platform: "xiaohongshu",
-        contentType: hasVideo ? "video" : "note",
+        contentType: (hasVideo || hasLocalBuf || extracted?.videoUrl) ? "video" : "note",
         title: note.title,
         summary: note.text.slice(0, 240),
         rawText: note.text,
@@ -196,14 +327,35 @@ saveBtn.onclick = async e => {
         comments: note.comments,
         imageCount: note.total,
         images: note.images.slice(0, 24),
+        coverUrl,
+        videoUrl: extracted?.videoUrl || "",
+        videoUrls: Array.isArray(extracted?.videoUrls) ? extracted.videoUrls : [],
+        durationSec: Number(extracted?.durationSec || 0),
+        hasLocalVideoUpload: hasLocalBuf,
         ingestMode: "clipper",
       },
     });
-    saveBtn.textContent = res?.ok ? (res.merged ? "✓ 已更新" : "✓ 已收藏") : (res?.offline ? "客户端未开" : (res?.error || "收藏失败"));
+    if (!res?.ok) {
+      saveBtn.textContent = res?.offline ? "客户端未开" : (res?.error || "收藏失败");
+      return;
+    }
+    let localVideoSaved = Boolean(res.localVideoSaved);
+    if (hasLocalBuf && res.item?.id) {
+      saveBtn.textContent = "保存本地视频…";
+      const up = await uploadCachedVideoBuffer(res.item.id, extracted.buffer, extracted.mimeType, extracted.durationSec);
+      if (up?.ok) localVideoSaved = true;
+    }
+    if (localVideoSaved) {
+      saveBtn.textContent = "✓ 已存本地视频";
+    } else if (hasVideo && (extracted?.videoUrl || res.item?.videoUrl)) {
+      saveBtn.textContent = "✓ 已收藏(视频)";
+    } else {
+      saveBtn.textContent = res.merged ? "✓ 已更新" : "✓ 已收藏";
+    }
   } catch {
     saveBtn.textContent = "收藏失败";
   } finally {
-    setTimeout(()=>{saveBtn.textContent=saveLabel;saveBtn.disabled=false;}, 2200);
+    setTimeout(()=>{saveBtn.textContent=saveLabel;saveBtn.disabled=false;}, 2600);
   }
 };
 })();
