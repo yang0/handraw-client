@@ -1122,6 +1122,53 @@ export async function renderArticle(root, ctx, params = {}) {
     vaultFooter
   );
 
+  // Draggable resizer between left document sidebar and center editor (#524)
+  const SIDEBAR_W_KEY = "article-left-sidebar-w";
+  const DEFAULT_SIDEBAR_W = 264;
+  const MIN_SIDEBAR_W = 190;
+  const MAX_SIDEBAR_W = 520;
+  function applySidebarWidth(px) {
+    const clamped = Math.max(MIN_SIDEBAR_W, Math.min(MAX_SIDEBAR_W, Math.round(px || DEFAULT_SIDEBAR_W)));
+    sidebar.style.flexBasis = `${clamped}px`;
+    sidebar.style.width = `${clamped}px`;
+    try { localStorage.setItem(SIDEBAR_W_KEY, String(clamped)); } catch {}
+  }
+  try {
+    const savedSidebarW = parseInt(localStorage.getItem(SIDEBAR_W_KEY) || "", 10);
+    if (savedSidebarW >= MIN_SIDEBAR_W && savedSidebarW <= MAX_SIDEBAR_W) applySidebarWidth(savedSidebarW);
+    else applySidebarWidth(DEFAULT_SIDEBAR_W);
+  } catch { applySidebarWidth(DEFAULT_SIDEBAR_W); }
+
+  const sidebarResizer = el("div", {
+    class: "ic-cop-resizer ic-sidebar-resizer",
+    role: "separator",
+    "aria-orientation": "vertical",
+    "aria-label": "拖动调整左侧文档目录宽度",
+    title: "拖动调整左侧宽度，双击恢复默认",
+  });
+  sidebarResizer.addEventListener("dblclick", () => applySidebarWidth(DEFAULT_SIDEBAR_W));
+  sidebarResizer.addEventListener("mousedown", (ev) => {
+    if (ev.button !== 0) return;
+    ev.preventDefault();
+    const startX = ev.clientX;
+    const startW = sidebar.getBoundingClientRect().width || DEFAULT_SIDEBAR_W;
+    sidebarResizer.classList.add("is-dragging");
+    document.body.style.userSelect = "none";
+    document.body.style.cursor = "col-resize";
+    const onMove = (mEv) => {
+      applySidebarWidth(startW + (mEv.clientX - startX));
+    };
+    const onUp = () => {
+      sidebarResizer.classList.remove("is-dragging");
+      document.body.style.userSelect = "";
+      document.body.style.cursor = "";
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  });
+
   // 3. Center Scroll Area (Vault Empty Welcome / Paper Editor / Preview Sheet)
   const welcomeBox = el("div", { class: "ic-vault-welcome" });
   const titleInput = el("input", {
@@ -4928,7 +4975,7 @@ export async function renderArticle(root, ctx, params = {}) {
 
   root.appendChild(el("div", { class: "ic-wechat-editor-root" },
     topbar,
-    el("div", { class: "ic-wechat-body" }, sidebar, centerCol, copilotBackdrop, drawerResizer, aiDrawer),
+    el("div", { class: "ic-wechat-body" }, sidebar, sidebarResizer, centerCol, copilotBackdrop, drawerResizer, aiDrawer),
     bottombar
   ));
 
@@ -6338,6 +6385,7 @@ export async function renderArticle(root, ctx, params = {}) {
   }
 
   function renderSidebar() {
+    const prevTreeScrollTop = treeBox.scrollTop;
     clear(treeBox);
 
     const visible = filterTreeNodes(vault.tree || [], treeQuery);
@@ -6412,6 +6460,12 @@ export async function renderArticle(root, ctx, params = {}) {
     } else {
       treeBox.appendChild(renderTreeBranch(visible, 0));
     }
+
+    // Preserve left document tree scroll position across clicks/re-renders (#524)
+    treeBox.scrollTop = prevTreeScrollTop;
+    requestAnimationFrame(() => {
+      if (treeBox.isConnected) treeBox.scrollTop = prevTreeScrollTop;
+    });
 
     // Preserve access to any legacy SQLite drafts in a compact collapsible footer
     clear(legacyDraftsWrap);
@@ -7461,7 +7515,9 @@ export async function renderArticle(root, ctx, params = {}) {
     const isSpatialStage = isGraph || isPreview || isAsset;
     const isFocusFs = isGraph && Boolean(state.graphFullscreen);
 
-    sidebar.classList.toggle("hidden", Boolean(state.sidebarCollapsed) || isFocusFs);
+    const hideSidebar = Boolean(state.sidebarCollapsed) || isFocusFs;
+    sidebar.classList.toggle("hidden", hideSidebar);
+    sidebarResizer.classList.toggle("hidden", hideSidebar);
     sidebarToggleBtn.classList.toggle("hidden", false);
     graphSwitchBtn.classList.toggle("hidden", false);
     drawerTabLinksBtn.classList.toggle("hidden", false);

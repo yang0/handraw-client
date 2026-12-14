@@ -2836,9 +2836,51 @@ dialog.modal-picker .modal-body {
   .ic-cop-preset-btn,
   .ic-cop-composer,
   .ic-diff-hunk,
-  .ic-sel-bubble-btn {
+  .ic-sel-bubble-btn,
+  .ic-cop-resizer,
+  .ic-cop-resizer::after {
     transition: none;
   }
+}
+/* Article Workspace: Left Sidebar Resizer & Warm-Paper Scrollbars (#524) */
+.ic-sidebar-resizer {
+  flex: 0 0 6px;
+  width: 6px;
+  margin-left: -3px;
+  margin-right: -3px;
+  z-index: 6;
+}
+.ic-sidebar-resizer::after {
+  left: 1.5px;
+}
+.ic-wechat-editor-root,
+.ic-wechat-editor-root * {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--ink) 20%, transparent) transparent;
+}
+.ic-wechat-editor-root ::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+.ic-wechat-editor-root ::-webkit-scrollbar-track {
+  background: transparent;
+}
+.ic-wechat-editor-root ::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--ink) 18%, transparent);
+  border-radius: 999px;
+  border: 1.5px solid transparent;
+  background-clip: content-box;
+}
+.ic-wechat-editor-root ::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--accent) 55%, var(--ink));
+  background-clip: content-box;
+}
+.ic-wechat-editor-root ::-webkit-scrollbar-thumb:active {
+  background: var(--accent);
+  background-clip: content-box;
+}
+.ic-wechat-editor-root ::-webkit-scrollbar-corner {
+  background: transparent;
 }
 .ic-pv-outline {
   flex: 0 0 264px;
@@ -7351,10 +7393,13 @@ body.is-vault-dragging * {
   .batch-series-stage { grid-template-columns: minmax(0, 1fr) 82px; min-height: 300px; }
   .ic-wechat-body { flex-direction: column; overflow: visible; }
   .ic-pv-outline {
-    width: 100%;
-    flex: 0 0 auto;
+    width: 100% !important;
+    flex: 0 0 auto !important;
     border-right: 0;
     border-bottom: 1px solid var(--line);
+  }
+  .ic-sidebar-resizer {
+    display: none;
   }
   .ic-hist-art-list {
     flex-direction: row;
