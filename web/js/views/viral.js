@@ -907,6 +907,20 @@ export async function renderViral(root, ctx) {
       if (b.classList.contains("vr-x-act-btn")) {
         b.classList.toggle("is-saved", Boolean(post?.fullFetchedAt && !live));
       }
+      if (post?.fullFetchedAt && !live) {
+        const cardNode = b.closest(".vr-wf-card");
+        if (cardNode && !cardNode.querySelector(`[data-full-badge-post="${CSS.escape(pid)}"]`)) {
+          const badgeEl = el("span", {
+            class: "vr-full-pill",
+            "data-full-badge-post": pid,
+            title: `已完成单条全量深抓并落盘（${fmtDateShort(post.fullFetchedAt)}）`,
+          }, "✓ 已抓全文");
+          const tlHost = cardNode.querySelector(".vr-wf-badges-tl");
+          const xRight = cardNode.querySelector(".vr-x-head-right");
+          if (tlHost) tlHost.appendChild(badgeEl);
+          else if (xRight) xRight.insertBefore(badgeEl, xRight.firstChild);
+        }
+      }
       if (live) {
         b.title = live.message || "独立深抓中…";
       } else if (post?.fullFetchedAt) {
@@ -1875,6 +1889,36 @@ export async function renderViral(root, ctx) {
     updateSentinelText();
   }
 
+  function resolveMediaTypeBadge(item) {
+    if (!item) return null;
+    const dur = Number(item.metrics?.durationSec || 0);
+    const isVideo = item.contentType === "video" || Boolean(item.videoUrl) || Boolean(item.videoPath) || dur > 0;
+    if (isVideo) {
+      return {
+        kind: "video",
+        label: dur > 0 ? `▶ ${fmtDuration(dur)}` : "▶ 视频",
+        title: "视频笔记",
+      };
+    }
+    const isNote = item.contentType === "note" || item.contentType === "gallery" || item.platform === "xiaohongshu";
+    if (isNote) {
+      const imgCount = Math.max(
+        Array.isArray(item.imagePaths) ? item.imagePaths.length : 0,
+        Array.isArray(item.mediaUrls) ? item.mediaUrls.length : 0,
+        Number(item.metrics?.imageCount || 0)
+      );
+      return {
+        kind: "note",
+        label: imgCount > 1 ? `🖼 图文 · ${imgCount}图` : "🖼 图文",
+        title: imgCount > 1 ? `图文笔记（共 ${imgCount} 张图）` : "图文笔记",
+      };
+    }
+    if (item.contentType === "article") {
+      return { kind: "article", label: "📄 文章", title: "长文章" };
+    }
+    return null;
+  }
+
   function renderXRadarCard(post) {
     const { headline, bodyText, fullText, mediaUrls } = extractPostReadingContent(post);
     const isOutlier = Number(post.outlierRatio || 0) >= 2.0;
@@ -1916,6 +1960,13 @@ export async function renderViral(root, ctx) {
         )
       ),
       el("div", { class: "vr-x-head-right" },
+        post.fullFetchedAt
+          ? el("span", {
+              class: "vr-full-pill",
+              "data-full-badge-post": post.id,
+              title: `已完成单条全量深抓并落盘（${fmtDateShort(post.fullFetchedAt)}）`,
+            }, "✓ 已抓全文")
+          : null,
         !post.isRead ? el("span", { class: "vr-new-pill" }, "NEW") : null,
         isOutlier
           ? el("span", { class: "vr-outlier-pill", style: { position: "static" }, title: `互动达到博主常态中位数 ${post.outlierRatio} 倍` }, `🔥 ${post.outlierRatio}×`)
@@ -2148,6 +2199,8 @@ export async function renderViral(root, ctx) {
 
     const isOutlier = Number(post.outlierRatio || 0) >= 2.0;
     const isTextOnlyX = !imgEl && post.platform === "x_article";
+    const typeBadge = resolveMediaTypeBadge(post);
+    const hasRightBadges = Boolean(isOutlier || typeBadge);
     const media = el("div", {
       class: "vr-wf-media" + (isTextOnlyX ? " is-text-quote" : ""),
       style: isTextOnlyX ? {} : aspectStyle,
@@ -2155,15 +2208,32 @@ export async function renderViral(root, ctx) {
       imgEl || el("div", { class: "vr-text-cover" + (isTextOnlyX ? " is-x-quote" : "") }, post.summary ? `${post.title}\n${post.summary}` : (post.title || "未命名作品")),
       el("div", { class: "vr-wf-badges-tl" },
         el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static" } }, pInfo.short),
-        post.fullFetchedAt ? el("span", { class: "vr-full-pill", title: "已完成单条全量深抓（正文+全图+热评）" }, "全量") : null,
+        post.fullFetchedAt
+          ? el("span", {
+              class: "vr-full-pill",
+              "data-full-badge-post": post.id,
+              title: `已完成单条全量深抓并落盘（${fmtDateShort(post.fullFetchedAt)}）`,
+            }, "✓ 已抓全文")
+          : null,
         !post.isRead ? el("span", { class: "vr-new-pill" }, "NEW") : null
       ),
-      isOutlier
-        ? el("span", {
-            class: "vr-outlier-pill",
-            title: `互动表现达到该博主近期中位数的 ${post.outlierRatio} 倍`,
-          }, `🔥 ${post.outlierRatio}×`)
-        : (post.metrics?.durationSec > 0 ? el("span", { class: "vr-dur-pill" }, fmtDuration(post.metrics.durationSec)) : null),
+      hasRightBadges
+        ? el("div", { class: "vr-wf-badges-tr" },
+            isOutlier
+              ? el("span", {
+                  class: "vr-outlier-pill",
+                  style: { position: "static" },
+                  title: `互动表现达到该博主近期中位数的 ${post.outlierRatio} 倍`,
+                }, `🔥 ${post.outlierRatio}×`)
+              : null,
+            typeBadge
+              ? el("span", {
+                  class: `vr-type-pill is-${typeBadge.kind}`,
+                  title: typeBadge.title,
+                }, typeBadge.label)
+              : null
+          )
+        : null,
       el("div", { class: "pp-card-hover-bar" },
         saveBtn,
         (() => {
@@ -3724,6 +3794,8 @@ export async function renderViral(root, ctx) {
       },
     }, it.favorite ? "★" : "☆");
 
+    const vaultTypeBadge = resolveMediaTypeBadge(it);
+    const hasLocalPersisted = Boolean(it.coverPath || it.videoPath || (Array.isArray(it.imagePaths) && it.imagePaths.length > 0) || String(it.fullText || "").trim().length > 40);
     const mediaEl = el("div", {
       class: "vr-wf-media",
       style: { aspectRatio: defaultAspectRatio(it.platform, it.contentType) },
@@ -3731,13 +3803,21 @@ export async function renderViral(root, ctx) {
       imgEl || el("div", { class: "vr-text-cover" }, it.title || "未命名爆款"),
       el("div", { class: "vr-wf-badges-tl" },
         el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static" } }, pInfo.short),
+        hasLocalPersisted
+          ? el("span", { class: "vr-full-pill", title: "图文/正文资源已持久化保存到本机爆款库" }, "✓ 已落盘")
+          : null,
         it.analysis?.hookFormula || it.analysis?.whyItWorked
           ? el("span", { class: "vr-analyzed-pill" }, "已拆解")
           : null
       ),
-      isVideo
-        ? el("span", { class: "vr-dur-pill" }, it.metrics?.durationSec > 0 ? `▶ ${fmtDuration(it.metrics.durationSec)}` : "▶ 视频")
-        : (imgCount > 1 ? el("span", { class: "vr-dur-pill" }, `🖼 ${imgCount} 图`) : null),
+      vaultTypeBadge
+        ? el("div", { class: "vr-wf-badges-tr" },
+            el("span", {
+              class: `vr-type-pill is-${vaultTypeBadge.kind}`,
+              title: vaultTypeBadge.title,
+            }, vaultTypeBadge.label)
+          )
+        : null,
       el("div", { class: "pp-card-hover-bar" },
         it.sourceUrl
           ? el("button", {
