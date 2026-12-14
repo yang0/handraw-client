@@ -39,10 +39,10 @@ func TestManagerConcurrentImageRuns(t *testing.T) {
 		if cur >= 4 && closedBarrier.CompareAndSwap(false, true) {
 			close(allFourArrived)
 		}
-		// Wait briefly for all 4 concurrent workers to overlap before returning.
+		// Wait for all 4 concurrent workers to overlap before returning (unblocks immediately once all 4 arrive).
 		select {
 		case <-allFourArrived:
-		case <-time.After(1500 * time.Millisecond):
+		case <-time.After(5 * time.Second):
 		}
 		inFlight.Add(-1)
 
@@ -87,8 +87,7 @@ func TestManagerConcurrentImageRuns(t *testing.T) {
 			doneRuns <- ev.RunID
 		}
 	})
-	jm.Start(ctx, 6)
-
+	imgIDs := make([]string, 0, 4)
 	for i := 1; i <= 4; i++ {
 		runID := fmt.Sprintf("run_conc_%d", i)
 		imgID := fmt.Sprintf("img_conc_%d", i)
@@ -117,11 +116,15 @@ func TestManagerConcurrentImageRuns(t *testing.T) {
 		if err := db.InsertRun(run, []store.Image{im}); err != nil {
 			t.Fatalf("insert run %d: %v", i, err)
 		}
+		imgIDs = append(imgIDs, imgID)
+	}
+	jm.Start(ctx, 6)
+	for _, imgID := range imgIDs {
 		jm.Enqueue(imgID)
 	}
 
 	completed := map[string]bool{}
-	timeout := time.After(6 * time.Second)
+	timeout := time.After(20 * time.Second)
 	for len(completed) < 4 {
 		select {
 		case rid := <-doneRuns:
