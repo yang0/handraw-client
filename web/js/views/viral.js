@@ -4179,18 +4179,19 @@ export async function renderViral(root, ctx) {
             ctx.go("create", { theme: it.title || it.summary || "" });
           },
         }, "同款封面"),
-        galleryPaths.length
+        (galleryPaths.length || Boolean(rawVideo))
           ? el("button", {
               type: "button",
               class: "btn btn-primary btn-sm",
+              title: rawVideo ? "载入灵感复刻工作台，支持视频截帧与读图复刻" : "载入灵感复刻工作台进行读图改写",
               onClick: async () => {
                 try {
-                  await api("POST", `/api/viral/${encodeURIComponent(it.id)}/open-remix`, {});
+                  const res = await api("POST", `/api/viral/${encodeURIComponent(it.id)}/open-remix`, {});
                   closeModal();
-                  ctx.go("remix", { fromViral: it.id });
+                  ctx.go("remix", { fromViral: it.id, note: res?.note || undefined });
                 } catch (err) { toast(err?.message || "载入复刻工作台失败"); }
               },
-            }, "✦ 去灵感复刻")
+            }, rawVideo ? "🎬 视频截帧复刻" : "✦ 去灵感复刻")
           : null
       );
 

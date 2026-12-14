@@ -1188,8 +1188,13 @@ func (s *Server) viralOpenRemix(_ http.ResponseWriter, r *http.Request) (any, er
 			refs = append(refs, it.CoverPath)
 		}
 	}
-	s.remix.Lock()
-	s.remix.note = map[string]any{
+	var videoPath string
+	if vp := strings.TrimSpace(it.VideoPath); vp != "" {
+		if _, err := os.Stat(vp); err == nil {
+			videoPath = vp
+		}
+	}
+	note := map[string]any{
 		"refs":         refs,
 		"strength":     65,
 		"title":        it.Title,
@@ -1199,11 +1204,17 @@ func (s *Server) viralOpenRemix(_ http.ResponseWriter, r *http.Request) (any, er
 		"authorHandle": it.AuthorHandle,
 		"metrics":      it.Metrics,
 		"viralId":      it.ID,
+		"platform":     it.Platform,
+		"contentType":  it.ContentType,
+		"videoPath":    videoPath,
+		"videoUrl":     strings.TrimSpace(it.VideoURL),
 		"total":        len(refs),
 	}
+	s.remix.Lock()
+	s.remix.note = note
 	s.remix.Unlock()
 	s.trackViralFeature("viral_convert", map[string]any{"target": "remix", "platform": it.Platform})
-	return map[string]any{"ok": true, "count": len(refs)}, nil
+	return map[string]any{"ok": true, "count": len(refs), "note": note}, nil
 }
 
 func (s *Server) viralTrackConvert(_ http.ResponseWriter, r *http.Request) (any, error) {
