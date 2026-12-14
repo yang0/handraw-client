@@ -1,3 +1,4 @@
+import { openBackgroundTab } from "./bg-tab.js";
 import { initRadarWorker, pollRadarOnce } from "./radar-worker.js";
 import { initDeepFetchWorker, pollDeepFetchOnce } from "./deepfetch-worker.js";
 
@@ -291,8 +292,11 @@ async function _fetchTweetAndAuthorRepliesViaBgTabImpl(sourceUrl, expectedAuthor
   const statusIdMatch = String(sourceUrl).match(/\/status\/(\d+)/i);
   const statusId = statusIdMatch ? statusIdMatch[1] : "";
   let bgTab = null;
+  let cleanupBgTab = null;
   try {
-    bgTab = await chrome.tabs.create({ url: sourceUrl, active: false });
+    const handle = await openBackgroundTab(sourceUrl);
+    cleanupBgTab = handle.cleanup;
+    bgTab = handle.tab;
     if (!bgTab?.id) return null;
 
     const deadline = Date.now() + 14000;
@@ -516,7 +520,9 @@ async function _fetchTweetAndAuthorRepliesViaBgTabImpl(sourceUrl, expectedAuthor
   } catch {
     return null;
   } finally {
-    if (bgTab?.id) {
+    if (cleanupBgTab) {
+      await cleanupBgTab();
+    } else if (bgTab?.id) {
       await chrome.tabs.remove(bgTab.id).catch(() => {});
     }
   }

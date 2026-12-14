@@ -2,8 +2,10 @@
 // Runs politely inside the user's real logged-in Chrome browser (zero reverse-engineering,
 // serial 1-account-at-a-time with human-like pacing) for Douyin & Xiaohongshu profiles.
 
+import { openBackgroundTab } from "./bg-tab.js";
+
 const RADAR_ALARM_NAME = "handraw-radar-poll";
-export const WORKER_VERSION = "1.3.7";
+export const WORKER_VERSION = "1.3.10";
 const DOUYIN_COOLDOWN_MS = 15000;
 const X_COOLDOWN_MS = 15000;
 const XHS_MIN_COOLDOWN_MS = 45000;
@@ -1565,6 +1567,8 @@ function extractWechatArticleIdentityInPage() {
 }
 
 async function runWechatMpRadarTask(task) {
+  let cleanupArticleTab = null;
+  let cleanupMpTab = null;
   let tempArticleTabId = null;
   let tempMpTabId = null;
   try {
@@ -1577,8 +1581,9 @@ async function runWechatMpRadarTask(task) {
     // If the user pasted a single mp.weixin.qq.com/s/... article URL and Go couldn't extract __biz,
     // read window.biz / #js_name inside a brief background tab first.
     if (!knownFakeId && /mp\.weixin\.qq\.com\/(?:s|mp\/appmsg\/show)/i.test(String(task.profileUrl || ""))) {
-      const aTab = await chrome.tabs.create({ url: task.profileUrl, active: false });
-      tempArticleTabId = aTab.id;
+      const aHandle = await openBackgroundTab(task.profileUrl);
+      cleanupArticleTab = aHandle.cleanup;
+      tempArticleTabId = aHandle.tab.id;
       await waitForTabComplete(tempArticleTabId, 18000);
       await sleep(1600);
       const idRes = await chrome.scripting.executeScript({
@@ -1589,7 +1594,8 @@ async function runWechatMpRadarTask(task) {
       const got = idRes?.[0]?.result || {};
       if (got.biz) knownFakeId = got.biz;
       if (got.nickname) queryName = got.nickname;
-      await chrome.tabs.remove(tempArticleTabId).catch(() => {});
+      await cleanupArticleTab();
+      cleanupArticleTab = null;
       tempArticleTabId = null;
       if (!knownFakeId && !queryName) {
         return {
@@ -1616,8 +1622,9 @@ async function runWechatMpRadarTask(task) {
     }
 
     if (!targetTabId || !mpToken) {
-      const mpTab = await chrome.tabs.create({ url: "https://mp.weixin.qq.com/", active: false });
-      tempMpTabId = mpTab.id;
+      const mpHandle = await openBackgroundTab("https://mp.weixin.qq.com/");
+      cleanupMpTab = mpHandle.cleanup;
+      tempMpTabId = mpHandle.tab.id;
       await waitForTabComplete(tempMpTabId, 18000);
       await sleep(2200);
       const refreshed = await chrome.tabs.get(tempMpTabId).catch(() => null);
@@ -1655,10 +1662,14 @@ async function runWechatMpRadarTask(task) {
   } catch (err) {
     return { status: "error", error: err?.message || String(err) };
   } finally {
-    if (tempArticleTabId !== null) {
+    if (cleanupArticleTab) {
+      await cleanupArticleTab();
+    } else if (tempArticleTabId !== null) {
       await chrome.tabs.remove(tempArticleTabId).catch(() => {});
     }
-    if (tempMpTabId !== null) {
+    if (cleanupMpTab) {
+      await cleanupMpTab();
+    } else if (tempMpTabId !== null) {
       await chrome.tabs.remove(tempMpTabId).catch(() => {});
     }
   }
@@ -1669,14 +1680,16 @@ async function runSingleRadarTask(cfg, task) {
     return runWechatMpRadarTask(task);
   }
   let tabId = null;
+  let cleanupBgTab = null;
   try {
     let targetUrl = task.profileUrl;
     const isSinglePostUrl =
       (task.platform === "douyin" && /\/(?:video|note)\/\d+/.test(targetUrl)) ||
       (task.platform === "xiaohongshu" && /\/(?:explore|discovery\/item)\//.test(targetUrl));
 
-    const tab = await chrome.tabs.create({ url: targetUrl, active: false });
-    tabId = tab.id;
+    const handle = await openBackgroundTab(targetUrl);
+    cleanupBgTab = handle.cleanup;
+    tabId = handle.tab.id;
     const isX = task.platform === "x_article";
     const remoteXOpsPromise = isX ? fetchTwitterOpenApiOps() : Promise.resolve(null);
     const loaded = await waitForTabComplete(tabId, isX ? 16000 : 20000);
@@ -1786,7 +1799,9 @@ async function runSingleRadarTask(cfg, task) {
   } catch (err) {
     return { status: "error", error: err?.message || String(err) };
   } finally {
-    if (tabId !== null) {
+    if (cleanupBgTab) {
+      await cleanupBgTab();
+    } else if (tabId !== null) {
       await chrome.tabs.remove(tabId).catch(() => {});
     }
   }

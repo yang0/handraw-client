@@ -3,6 +3,7 @@
 // its own alarm, its own busy flag, and its own tab — NEVER blocking or slowing
 // down the fast incremental radar worker (radar-worker.js).
 
+import { openBackgroundTab } from "./bg-tab.js";
 import {
   WORKER_VERSION,
   getActiveRadarPlatform,
@@ -691,6 +692,7 @@ async function runSingleDeepFetchTask(task, reportProgress) {
   let tabId = null;
   let tabWindowId = null;
   let keepTabOpen = false;
+  let cleanupBgTab = null;
   try {
     let targetUrl = String(task.sourceUrl || "").trim();
     const xhsMatch = task.platform === "xiaohongshu"
@@ -703,7 +705,9 @@ async function runSingleDeepFetchTask(task, reportProgress) {
       return { status: "canceled" };
     }
     const initialUrl = needsPreResolveXhs ? task.accountProfileUrl : targetUrl;
-    const tab = await chrome.tabs.create({ url: initialUrl, active: false });
+    const handle = await openBackgroundTab(initialUrl);
+    cleanupBgTab = handle.cleanup;
+    const tab = handle.tab;
     tabId = tab.id;
     tabWindowId = tab.windowId ?? null;
     let resolvedViaProfile = false;
@@ -795,8 +799,12 @@ async function runSingleDeepFetchTask(task, reportProgress) {
   } catch (err) {
     return { status: "error", error: err?.message || String(err) };
   } finally {
-    if (tabId !== null && !keepTabOpen) {
-      await chrome.tabs.remove(tabId).catch(() => {});
+    if (!keepTabOpen) {
+      if (cleanupBgTab) {
+        await cleanupBgTab();
+      } else if (tabId !== null) {
+        await chrome.tabs.remove(tabId).catch(() => {});
+      }
     }
   }
 }
