@@ -1,6 +1,7 @@
 import { api, clear, closeModal, copyText, el, localImg, onEvent, openURL, showModal, showStackedModal, toast, viralCoverImg, viralVideoSrc } from "../api.js";
 import { createCardSizeSwitcher, masonry } from "../masonry.js";
 import { createTextModelPicker } from "../skills-ui.js";
+import { openClipperSetupModal } from "./inspirations.js";
 
 const PLATFORM_META = {
   douyin: { label: "抖音", short: "抖音", tone: "dy" },
@@ -18,8 +19,6 @@ const PLATFORM_META = {
 
 const RADAR_PLATFORMS = [
   { id: "all", label: "全部平台" },
-  { id: "wechat_article", label: "公众号" },
-  { id: "wechat_channels", label: "视频号" },
   { id: "douyin", label: "抖音" },
   { id: "xiaohongshu", label: "小红书" },
   { id: "x_article", label: "X" },
@@ -34,18 +33,13 @@ const VAULT_PLATFORM_FILTERS = [
   { id: "douyin", label: "抖音" },
   { id: "bilibili", label: "B站" },
   { id: "youtube", label: "YouTube" },
-  { id: "wechat_article", label: "公众号文章" },
-  { id: "wechat_gallery", label: "公众号贴图" },
   { id: "x_article", label: "X 文章" },
-  { id: "wechat_channels", label: "视频号" },
 ];
 
 const GUARD_PLATFORM_META = [
   { id: "xiaohongshu", label: "小红书", risk: "high", openUrl: "https://www.xiaohongshu.com/explore", hint: "建议保持低频巡检与随机长冷却，触发验证自动熔断保护账号" },
-  { id: "wechat_article", label: "公众号", risk: "high", openUrl: "https://mp.weixin.qq.com/", hint: "推荐贴带合集的公众号文章/合集链接（免登直连）；微信后台跨号列表已受 200013 封控" },
   { id: "douyin", label: "抖音", risk: "medium", openUrl: "https://www.douyin.com/", hint: "通过 Chrome 扩展静默巡检，建议保留夜间静默模拟真人作息" },
   { id: "x_article", label: "X", risk: "medium", openUrl: "https://x.com/home", hint: "优先走同源 GraphQL 拉取全文与多图，遇到 429 自动进入熔断冷却" },
-  { id: "wechat_channels", label: "视频号", risk: "medium", openUrl: "https://channels.weixin.qq.com/", hint: "客户端免登直连官方公开预览接口，建议保持适度冷却" },
   { id: "bilibili", label: "B站", risk: "low", openUrl: "https://www.bilibili.com/", hint: "客户端免登直连公开接口，低风险，可保持较高巡检频率" },
   { id: "youtube", label: "YouTube", risk: "low", openUrl: "https://www.youtube.com/", hint: "官方 Atom RSS 直连，极低风险" },
   { id: "rss", label: "RSS", risk: "low", openUrl: "", hint: "标准 RSS/Atom 订阅源直连，极低风险" },
@@ -1499,6 +1493,12 @@ export async function renderViral(root, ctx) {
     );
 
     clear(headActions);
+    const clipperBtn = el("button", {
+      type: "button",
+      class: "btn btn-sm",
+      title: "配置或安装 Chrome / Edge 灵感捕手扩展（用于一键剪藏爆款与静默巡检）",
+      onClick: () => openClipperSetupModal({}),
+    }, "🧩 Chrome 灵感捕手");
     if (state.tab === "radar") {
       headActions.append(
         el("button", {
@@ -1513,6 +1513,7 @@ export async function renderViral(root, ctx) {
           title: "定时频率、历史保留窗口与封面缓存预算",
           onClick: () => openRadarSettingsModal(),
         }, "⚙ 雷达设置"),
+        clipperBtn,
         el("button", {
           type: "button",
           class: "btn btn-primary btn-sm",
@@ -1522,6 +1523,7 @@ export async function renderViral(root, ctx) {
       );
     } else {
       headActions.append(
+        clipperBtn,
         el("button", { type: "button", class: "btn btn-sm", onClick: () => openScreenshotImportModal() }, "📷 截图导入"),
         el("button", { type: "button", class: "btn btn-primary btn-sm", onClick: () => openManualAddModal() }, "＋ 手动收录"),
         sizeSwitcher.el
@@ -1558,7 +1560,7 @@ export async function renderViral(root, ctx) {
       }
       renderRadarSyncStrip();
       const parts = [];
-      if (d > 0) parts.push(`${d} 个直连号（B站/YouTube/公众号合集/视频号/RSS）已在后台拉取`);
+      if (d > 0) parts.push(`${d} 个直连号（B站/YouTube/RSS）已在后台拉取`);
       if (e > 0) {
         parts.push(
           res?.workerOnline
@@ -2744,7 +2746,7 @@ export async function renderViral(root, ctx) {
     const urlsIn = el("textarea", {
       class: "input vr-add-textarea",
       rows: 5,
-      placeholder: "粘贴 1 个或多个主页/合集链接（每行一条，支持直接贴 App 分享文案）：\n• B站：space.bilibili.com/946974 · YouTube：youtube.com/@OpenAI\n• 公众号：带合集的文章链接或合集链接 · 视频号：分享/预览链接\n• 小红书 / 抖音 / X 主页或分享短链 · 任意 RSS / Atom 源",
+      placeholder: "粘贴 1 个或多个主页链接（每行一条，支持直接贴 App 分享文案）：\n• B站：space.bilibili.com/946974 · YouTube：youtube.com/@OpenAI\n• 小红书 / 抖音 / X 主页或分享短链 · 任意 RSS / Atom 源",
     });
     const previewRow = el("div", { class: "vr-add-preview-row" });
     const groupIn = el("input", { class: "input", placeholder: "可选：赛道分组（如 AI 工具、手绘视觉、独立开发）" });
@@ -2795,7 +2797,7 @@ export async function renderViral(root, ctx) {
 
       modalBody.append(
         el("div", { class: "vr-add-engines" },
-          el("span", { class: "vr-engine-pill is-direct" }, "⚡ 客户端直连：B站 / YouTube / 公众号合集 / 视频号 / RSS"),
+          el("span", { class: "vr-engine-pill is-direct" }, "⚡ 客户端直连：B站 / YouTube / RSS"),
           el("span", { class: "vr-engine-pill is-ext" },
             state.stats.workerOnline ? "🟢 Chrome 捕手在线：小红书 / 抖音 / X" : "🔌 Chrome 捕手：小红书 / 抖音 / X"
           )
@@ -3732,7 +3734,7 @@ export async function renderViral(root, ctx) {
           el("div", { style: { fontSize: "28px", lineHeight: 1 } }, "🔥"),
           el("strong", { style: { fontSize: "15.5px" } }, state.vaultTotal === 0 ? "还没有收藏的爆款素材" : "当前筛选条件下没有匹配记录"),
           el("p", { class: "muted", style: { maxWidth: "480px", textAlign: "center", lineHeight: "1.65", margin: "4px 0 10px" } },
-            "可以从「对标雷达」一键收藏高倍率黑马作品，或在浏览小红书/抖音/公众号/X/YouTube 时点击「手绘风灵感捕手」永久沉淀到本地爆款库。"
+            "可以从「对标雷达」一键收藏高倍率黑马作品，或在浏览小红书/抖音/B站/X/YouTube 时点击「手绘风灵感捕手」永久沉淀到本地爆款库。"
           ),
           el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap", justifyContent: "center" } },
             el("button", { type: "button", class: "btn btn-primary btn-sm", onClick: () => { state.tab = "radar"; updateHeader(); renderBody(); } }, "去对标雷达逛逛"),
@@ -4258,14 +4260,11 @@ export async function renderViral(root, ctx) {
 
     const previewBox = el("div", { class: "vr-shot-drop" },
       el("strong", null, "粘贴截图（Ctrl+V）、拖入图片或点击选择"),
-      el("span", { class: "muted", style: { fontSize: "12px" } }, "适配微信视频号、公众号阅读/点赞/在看截图，AI 视觉自动识别标题、博主与全部互动数据")
+      el("span", { class: "muted", style: { fontSize: "12px" } }, "适配各平台爆款数据截图，AI 视觉自动识别标题、博主与全部互动数据")
     );
     const fileIn = el("input", { type: "file", accept: "image/*", hidden: true });
     const platSel = el("select", { class: "input" },
       el("option", { value: "" }, "自动识别平台"),
-      el("option", { value: "wechat_channels" }, "微信视频号"),
-      el("option", { value: "wechat_article" }, "公众号文章"),
-      el("option", { value: "wechat_gallery" }, "公众号贴图"),
       el("option", { value: "xiaohongshu" }, "小红书"),
       el("option", { value: "douyin" }, "抖音"),
       el("option", { value: "bilibili" }, "B站"),
@@ -4347,7 +4346,7 @@ export async function renderViral(root, ctx) {
       },
     }, "识别并收录");
 
-    showModal("截图导入爆款（视频号 / 公众号数据）", el("div", { class: "col", style: { gap: "10px" } },
+    showModal("截图导入爆款", el("div", { class: "col", style: { gap: "10px" } },
       fileIn,
       previewBox,
       el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap", alignItems: "center" } },
@@ -4370,10 +4369,12 @@ export async function renderViral(root, ctx) {
 
   function openManualAddModal() {
     const platSel = el("select", { class: "input" },
-      ...Object.entries(PLATFORM_META).map(([k, v]) => el("option", { value: k }, v.label))
+      ...Object.entries(PLATFORM_META)
+        .filter(([k]) => k !== "wechat_article" && k !== "wechat_gallery" && k !== "wechat_channels")
+        .map(([k, v]) => el("option", { value: k }, v.label))
     );
     const titleIn = el("input", { class: "input", placeholder: "标题（必填）" });
-    const urlIn = el("input", { class: "input", style: { flex: "1" }, placeholder: "原帖链接（支持视频号 weixin.qq.com/sph/... 或公众号文章链接一键解析）" });
+    const urlIn = el("input", { class: "input", style: { flex: "1" }, placeholder: "原帖链接（支持粘贴链接一键解析）" });
     const authorIn = el("input", { class: "input", placeholder: "作者 / 博主名（可选）" });
     const summaryIn = el("textarea", { class: "input", rows: 3, placeholder: "简介 / 爆点摘要 / 核心文案" });
     const viewsIn = el("input", { class: "input", placeholder: "浏览/播放（支持 1.2万）" });
@@ -4390,7 +4391,7 @@ export async function renderViral(root, ctx) {
       class: "btn btn-sm",
       onClick: async () => {
         const rawUrl = urlIn.value.trim();
-        if (!rawUrl) return toast("请先粘贴视频号或公众号链接");
+        if (!rawUrl) return toast("请先粘贴原帖链接");
         resolveBtn.disabled = true;
         resolveBtn.textContent = "解析中…";
         try {
