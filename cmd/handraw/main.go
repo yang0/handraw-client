@@ -96,12 +96,12 @@ func main() {
 	}
 
 	st := settings.Get()
-	if st.HasPrivacyConsent() {
-		go func(enabled bool) {
-			if err := desktop.SetAutoStart(enabled); err != nil {
+	if st.HasPrivacyConsent() && st.LaunchAtLogin {
+		go func() {
+			if err := desktop.SetAutoStart(true); err != nil {
 				log.Printf("同步开机自启设置失败：%v", err)
 			}
-		}(st.LaunchAtLogin)
+		}()
 	}
 	go func(curVer, lastChecked string) {
 		created, err := desktop.EnsureDesktopShortcutForVersion(curVer, lastChecked, func(ver string) error {

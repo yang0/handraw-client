@@ -23,25 +23,7 @@ func OpenBrowser(rawURL string) error {
 	if !strings.HasPrefix(rawURL, "https://") && !strings.HasPrefix(rawURL, "http://") {
 		return fmt.Errorf("不支持的链接协议")
 	}
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
-	case "windows":
-		// rundll32 avoids cmd.exe metacharacter parsing while launching default browser.
-		sysRoot := os.Getenv("SystemRoot")
-		if sysRoot == "" {
-			sysRoot = `C:\Windows`
-		}
-		cmd = exec.Command(filepath.Join(sysRoot, "System32", "rundll32.exe"), "url.dll,FileProtocolHandler", rawURL)
-	case "darwin":
-		cmd = exec.Command("open", rawURL)
-	default:
-		cmd = exec.Command("xdg-open", rawURL)
-	}
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	go func() { _ = cmd.Wait() }()
-	return nil
+	return openBrowserOS(rawURL)
 }
 
 // OpenFolder opens a folder (or highlights a file on Windows/macOS) without blocking the UI thread.

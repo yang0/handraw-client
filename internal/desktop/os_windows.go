@@ -8,7 +8,23 @@ import (
 	"os/exec"
 	"path/filepath"
 	"syscall"
+
+	"golang.org/x/sys/windows"
 )
+
+// openBrowserOS launches rawURL via native ShellExecuteW instead of spawning
+// rundll32.exe (which triggers AV/HIPS LOLBin heuristics, #530).
+func openBrowserOS(rawURL string) error {
+	verb, err := windows.UTF16PtrFromString("open")
+	if err != nil {
+		return err
+	}
+	target, err := windows.UTF16PtrFromString(rawURL)
+	if err != nil {
+		return err
+	}
+	return windows.ShellExecute(0, verb, target, nil, nil, windows.SW_SHOWNORMAL)
+}
 
 func windowsExplorer() string {
 	for _, k := range []string{"SystemRoot", "windir"} {
