@@ -1974,9 +1974,11 @@ export async function renderArticle(root, ctx, params = {}) {
     }
   }
 
-  async function restoreAiChatForContext({ activeFile = "", allowGlobalFallback = false } = {}) {
+  async function restoreAiChatForContext({ activeFile = "", allowGlobalFallback = false, signal = undefined } = {}) {
     try {
-      const res = await api("GET", "/api/article/ai-sessions?limit=50");
+      const res = await api("GET", "/api/article/ai-sessions?limit=50", undefined, signal ? { signal } : {});
+      if (signal?.aborted || articleDisposed) return false;
+      if (activeFile && state.activeFile !== activeFile) return false;
       const items = Array.isArray(res?.items) ? res.items : [];
       aiHistoryItems = items;
       if (!items.length) return false;
@@ -2119,16 +2121,24 @@ export async function renderArticle(root, ctx, params = {}) {
     }
   }
 
-  async function refreshWorkspaceRules() {
+  async function refreshWorkspaceRules({ signal = undefined, expectedPath = "" } = {}) {
     try {
-      const q = state.activeFile ? `?path=${encodeURIComponent(state.activeFile)}` : "";
-      const res = await api("GET", `/api/article/vault/rules${q}`);
+      const targetPath = expectedPath || state.activeFile || "";
+      const q = targetPath ? `?path=${encodeURIComponent(targetPath)}` : "";
+      const res = await api("GET", `/api/article/vault/rules${q}`, undefined, signal ? { signal } : {});
+      if (signal?.aborted || articleDisposed) return;
+      if (expectedPath && state.activeFile !== expectedPath) return;
       if (res && typeof res === "object") {
         workspaceRules = res;
       }
-    } catch {}
-    renderWorkspaceRulesBadge();
-    renderAiSkillsBar();
+    } catch {
+      if (signal?.aborted) return;
+    }
+    if (articleDisposed) return;
+    if (state.aiDrawerOpen) {
+      renderWorkspaceRulesBadge();
+      renderAiSkillsBar();
+    }
   }
 
   const aiModeAutoBtn = el("button", {
@@ -6064,11 +6074,59 @@ export async function renderArticle(root, ctx, params = {}) {
     });
   }
 
+  // Request cancellation, staleness guard & debounced post-switch sync for rapid article clicks (#525)
+  let fileOpenSeq = 0;
+  let fileOpenAbort = null;
+  let postOpenSyncTimer = null;
+  let postOpenSyncAbort = null;
+
+  function cancelPendingPostOpenSync() {
+    if (postOpenSyncTimer) {
+      clearTimeout(postOpenSyncTimer);
+      postOpenSyncTimer = null;
+    }
+    if (postOpenSyncAbort) {
+      try { postOpenSyncAbort.abort(); } catch {}
+      postOpenSyncAbort = null;
+    }
+  }
+
+  function beginFileOpen() {
+    const seq = ++fileOpenSeq;
+    if (fileOpenAbort) {
+      try { fileOpenAbort.abort(); } catch {}
+      fileOpenAbort = null;
+    }
+    cancelPendingPostOpenSync();
+    const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+    fileOpenAbort = ctrl;
+    return { seq, signal: ctrl ? ctrl.signal : undefined };
+  }
+
+  function schedulePostFileOpenSync(activePath, { switchedFile = false, seq = 0 } = {}) {
+    cancelPendingPostOpenSync();
+    postOpenSyncTimer = setTimeout(() => {
+      postOpenSyncTimer = null;
+      if (articleDisposed || seq !== fileOpenSeq) return;
+      const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+      postOpenSyncAbort = ctrl;
+      const signal = ctrl ? ctrl.signal : undefined;
+      linksCtrl.refresh(activePath || "");
+      refreshWorkspaceRules({ signal, expectedPath: activePath || "" });
+      if (switchedFile) {
+        restoreAiChatForContext({ activeFile: activePath || "", allowGlobalFallback: false, signal });
+      }
+    }, 160);
+  }
+
   async function openVaultAsset(relPath, openOpts = {}) {
     if (!relPath) return;
+    const { seq, signal } = beginFileOpen();
     if (state.dirty && !(await flushAutoSave())) return;
+    if (seq !== fileOpenSeq || articleDisposed) return;
     try {
-      const res = await api("GET", `/api/article/vault/preview?path=${encodeURIComponent(relPath)}`);
+      const res = await api("GET", `/api/article/vault/preview?path=${encodeURIComponent(relPath)}`, undefined, signal ? { signal } : {});
+      if (seq !== fileOpenSeq || articleDisposed) return;
       if (!openOpts.fromHistory) pushNavHistory(res.path || relPath);
       closeSelectionBubble();
       closeArticleContextMenu();
@@ -6081,10 +6139,11 @@ export async function renderArticle(root, ctx, params = {}) {
       state.editorActive = true;
       state.viewMode = "asset";
       state.graphFullscreen = false;
-      renderSidebar();
+      syncSidebarActiveState();
       renderStageMode();
       session.persist();
     } catch (e) {
+      if (e?.name === "AbortError" || seq !== fileOpenSeq) return;
       toast(e.message || "打开文件预览失败");
     }
   }
@@ -6096,25 +6155,30 @@ export async function renderArticle(root, ctx, params = {}) {
       await openVaultAsset(relPath, openOpts);
       return;
     }
-    // Auto-save any dirty edits to the current document before switching away (#291).
-    if (state.dirty && state.activeFile !== relPath) {
-      if (!(await flushAutoSave())) return;
-    } else if (state.activeFile === relPath && state.dirty) {
+    if (state.activeFile === relPath && state.dirty) {
       // Clicking the currently active dirty note in the tree should not discard local edits.
       state.viewMode = lastEditorViewMode || "live";
       state.graphFullscreen = false;
       state.treeFocus = "file";
       renderStageMode();
-      renderSidebar();
+      syncSidebarActiveState();
       session.persist();
       return;
+    }
+    const { seq, signal } = beginFileOpen();
+    // Auto-save any dirty edits to the current document before switching away (#291).
+    if (state.dirty && state.activeFile !== relPath) {
+      if (!(await flushAutoSave())) return;
+      if (seq !== fileOpenSeq || articleDisposed) return;
     }
     // Flush current file's cover/slot metadata before switching away (#281).
     if (state.activeFile && state.activeFile !== relPath && Array.isArray(state.slots) && state.slots.length > 0) {
       await persistArticleMeta();
+      if (seq !== fileOpenSeq || articleDisposed) return;
     }
     try {
-      const res = await api("GET", `/api/article/vault/file?path=${encodeURIComponent(relPath)}`);
+      const res = await api("GET", `/api/article/vault/file?path=${encodeURIComponent(relPath)}`, undefined, signal ? { signal } : {});
+      if (seq !== fileOpenSeq || articleDisposed) return;
       if (!openOpts.fromHistory) pushNavHistory(res.path || relPath);
       let meta = {};
       try {
@@ -6175,27 +6239,28 @@ export async function renderArticle(root, ctx, params = {}) {
       }
       submittingSlotIds.clear();
       planNotice.textContent = "";
-      renderAll();
-      linksCtrl.refresh(state.activeFile || "");
-      refreshWorkspaceRules();
+      renderAll({ skipSidebarRebuild: true });
       session.persist();
-      if (switchedFile) {
-        restoreAiChatForContext({ activeFile: res.path, allowGlobalFallback: false });
-      }
+      schedulePostFileOpenSync(state.activeFile || "", { switchedFile, seq });
     } catch (e) {
+      if (e?.name === "AbortError" || seq !== fileOpenSeq) return;
       toast(e.message || "打开 Markdown 文件失败");
     }
   }
 
   async function loadDraft(id) {
     if (!id) return;
-    if (state.dirty && (state.activeFile || state.docId !== id)) {
-      if (!(await flushAutoSave())) return;
-    } else if (!state.activeFile && state.docId === id && state.dirty) {
+    if (!state.activeFile && state.docId === id && state.dirty) {
       return;
     }
+    const { seq, signal } = beginFileOpen();
+    if (state.dirty && (state.activeFile || state.docId !== id)) {
+      if (!(await flushAutoSave())) return;
+      if (seq !== fileOpenSeq || articleDisposed) return;
+    }
     try {
-      const r = await api("GET", `/api/docs/article/${encodeURIComponent(id)}`);
+      const r = await api("GET", `/api/docs/article/${encodeURIComponent(id)}`, undefined, signal ? { signal } : {});
+      if (seq !== fileOpenSeq || articleDisposed) return;
       const data = typeof r.doc?.data === "string" ? JSON.parse(r.doc.data) : (r.doc?.data || {});
       Object.assign(state, data, {
         docId: r.doc.id,
@@ -6219,10 +6284,11 @@ export async function renderArticle(root, ctx, params = {}) {
       state.recommendedStyles = Array.isArray(data.recommendedStyles) ? data.recommendedStyles : [];
       state.recommendedStyleDetails = Array.isArray(data.recommendedStyleDetails) ? data.recommendedStyleDetails : [];
       state.slots = Array.isArray(data.slots) ? data.slots : [];
-      renderAll();
+      renderAll({ skipSidebarRebuild: true });
       session.persist();
       toast("已加载文章草稿");
     } catch (e) {
+      if (e?.name === "AbortError" || seq !== fileOpenSeq) return;
       toast(e.message);
     }
   }
@@ -6382,6 +6448,55 @@ export async function renderArticle(root, ctx, params = {}) {
       frag.appendChild(row);
     });
     return frag;
+  }
+
+  // Fast O(1) in-place highlight update for file selection so rapid clicks never rebuild the entire vault tree DOM (#525)
+  function syncSidebarActiveState() {
+    if (!treeBox.childElementCount) {
+      renderSidebar();
+      return;
+    }
+    const activeTargetLabel = state.selectedDir ? `「${state.selectedDir}」` : "根目录";
+    newNoteBtn.title = `在${activeTargetLabel}新建 Markdown 文件`;
+    newFolderBtn.title = `在${activeTargetLabel}新建文件夹`;
+    if (state.treeFocus !== "dir") {
+      selectedDirBar.classList.add("hidden");
+      treeBox.querySelectorAll(".ic-vault-dir-wrap.is-selected, .ic-vault-dir.is-selected").forEach((n) => {
+        n.classList.remove("is-selected");
+        if (n.hasAttribute("aria-selected")) n.setAttribute("aria-selected", "false");
+      });
+    }
+    treeBox.querySelectorAll(".ic-vault-file-wrap.is-active").forEach((row) => {
+      row.classList.remove("is-active");
+      const btn = row.querySelector(".ic-vault-file");
+      if (btn) btn.setAttribute("aria-selected", "false");
+    });
+    if (state.treeFocus === "file") {
+      const targetPath = state.viewMode === "asset" ? state.activeAsset : state.activeFile;
+      if (targetPath) {
+        const wantAsset = state.viewMode === "asset";
+        const rows = treeBox.querySelectorAll(".ic-vault-file-wrap");
+        for (const row of rows) {
+          if (row.getAttribute("data-file-path") === targetPath) {
+            const rowIsAsset = row.classList.contains("is-asset");
+            if (rowIsAsset === wantAsset) {
+              row.classList.add("is-active");
+              const btn = row.querySelector(".ic-vault-file");
+              if (btn) btn.setAttribute("aria-selected", "true");
+              break;
+            }
+          }
+        }
+      }
+    }
+    if (drafts.length > 0) {
+      const draftBtns = legacyDraftsWrap.querySelectorAll(".ic-vault-file");
+      draftBtns.forEach((btn, idx) => {
+        const d = drafts[idx];
+        const active = Boolean(d && state.treeFocus === "file" && !state.activeFile && state.docId === d.id);
+        btn.classList.toggle("is-active", active);
+      });
+    }
   }
 
   function renderSidebar() {
@@ -7607,13 +7722,16 @@ export async function renderArticle(root, ctx, params = {}) {
     aiPaneBody.classList.toggle("hidden", tab !== "ai" || isPreview);
     typesetAiPaneBody.classList.toggle("hidden", tab !== "ai" || !isPreview);
     linksPaneBody.classList.toggle("hidden", tab !== "links");
-    renderCopilotPanel();
+    if (drawerOpen && tab === "ai" && !isPreview) {
+      renderCopilotPanel();
+    }
     if (isReviewing) renderInlineDiffReview();
     else if (isPreview) renderPreviewStage();
   }
 
-  function renderAll() {
-    renderSidebar();
+  function renderAll({ skipSidebarRebuild = false } = {}) {
+    if (skipSidebarRebuild) syncSidebarActiveState();
+    else renderSidebar();
     syncBottomBar();
     renderRecommendedStyles();
     renderBatchSummary();
@@ -8440,6 +8558,11 @@ export async function renderArticle(root, ctx, params = {}) {
     if (articleDisposed) return;
     articleDisposed = true;
     clearAutoSaveTimer();
+    cancelPendingPostOpenSync();
+    if (fileOpenAbort) {
+      try { fileOpenAbort.abort(); } catch {}
+      fileOpenAbort = null;
+    }
     stopActiveRunsPoller();
     if (autoSaveBadgeTimer) {
       clearTimeout(autoSaveBadgeTimer);

@@ -133,11 +133,29 @@ export function studioSession(host, kind, defaults) {
   }
   const state = Object.assign({}, defaults, saved || {});
   sessions.set(kind, state);
-  const persist = () => {
+  let persistTimer = null;
+  const flushPersist = () => {
+    if (persistTimer) {
+      clearTimeout(persistTimer);
+      persistTimer = null;
+    }
     try { sessionStorage.setItem(`studio-draft:${kind}`, JSON.stringify(state)); } catch {}
   };
-  if (!migrated && saved) persist();
-  for (const name of ["input", "change", "click"]) root.addEventListener(name, () => queueMicrotask(persist));
+  const persist = (opts) => {
+    if (opts && opts.immediate) {
+      flushPersist();
+      return;
+    }
+    if (persistTimer) clearTimeout(persistTimer);
+    persistTimer = setTimeout(flushPersist, 240);
+  };
+  if (!migrated && saved) flushPersist();
+  for (const name of ["input", "change", "click"]) root.addEventListener(name, () => persist());
+  if (typeof window !== "undefined") {
+    const onHide = () => { if (persistTimer) flushPersist(); };
+    window.addEventListener("pagehide", onHide, { passive: true });
+    window.addEventListener("beforeunload", onHide, { passive: true });
+  }
   return { root, state, persist };
 }
 

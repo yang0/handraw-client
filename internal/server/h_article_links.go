@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
+	"time"
 	"unicode/utf8"
 )
 
@@ -85,12 +87,146 @@ type vaultGraphEdge struct {
 }
 
 type vaultLinkIndex struct {
-	RootDir     string
-	Notes       []vaultNoteInfo
-	NoteByPath  map[string]vaultNoteInfo
-	NoteContent map[string]string
-	Attachments []vaultAttachmentInfo
-	AttachByPath map[string]vaultAttachmentInfo
+	RootDir           string
+	Notes             []vaultNoteInfo
+	NoteByPath        map[string]vaultNoteInfo
+	NoteContent       map[string]string
+	NoteLower         map[string]string
+	BodyStart         map[string]int
+	Attachments       []vaultAttachmentInfo
+	AttachByPath      map[string]vaultAttachmentInfo
+	ParsedLinks       map[string][]parsedVaultLink
+	BaseNodes         []vaultGraphNode
+	BaseEdges         []vaultGraphEdge
+	BacklinksByTarget map[string][]vaultBacklink
+}
+
+const vaultLinkIndexCacheTTL = 20 * time.Second
+
+type cachedVaultLinkEntry struct {
+	idx     *vaultLinkIndex
+	builtAt time.Time
+}
+
+var (
+	vaultLinkCacheMu sync.Mutex
+	vaultLinkCache   = map[string]*cachedVaultLinkEntry{}
+)
+
+func invalidateVaultLinkIndex(rootAbs string) {
+	vaultLinkCacheMu.Lock()
+	defer vaultLinkCacheMu.Unlock()
+	if strings.TrimSpace(rootAbs) == "" {
+		vaultLinkCache = map[string]*cachedVaultLinkEntry{}
+		return
+	}
+	delete(vaultLinkCache, filepath.Clean(rootAbs))
+}
+
+func getCachedVaultLinkIndex(rootAbs string) *vaultLinkIndex {
+	key := filepath.Clean(rootAbs)
+	vaultLinkCacheMu.Lock()
+	defer vaultLinkCacheMu.Unlock()
+	if ent, ok := vaultLinkCache[key]; ok && ent != nil && ent.idx != nil && time.Since(ent.builtAt) < vaultLinkIndexCacheTTL {
+		return ent.idx
+	}
+	idx := buildVaultLinkIndex(rootAbs)
+	idx.ensureGraphSnapshot()
+	vaultLinkCache[key] = &cachedVaultLinkEntry{idx: idx, builtAt: time.Now()}
+	return idx
+}
+
+func (idx *vaultLinkIndex) ensureGraphSnapshot() {
+	if idx.ParsedLinks != nil {
+		return
+	}
+	idx.ParsedLinks = make(map[string][]parsedVaultLink, len(idx.Notes))
+	idx.BacklinksByTarget = map[string][]vaultBacklink{}
+	nodeMap := make(map[string]*vaultGraphNode, len(idx.Notes))
+	for _, n := range idx.Notes {
+		nodeMap[n.Path] = &vaultGraphNode{
+			ID:     n.Path,
+			Label:  n.Basename,
+			Path:   n.Path,
+			Exists: true,
+		}
+	}
+	edgeSeen := map[string]bool{}
+	var edges []vaultGraphEdge
+	for _, n := range idx.Notes {
+		links := idx.parseNoteLinks(n.Path, idx.NoteContent[n.Path])
+		idx.ParsedLinks[n.Path] = links
+		for _, lk := range links {
+			if lk.IsImage {
+				continue
+			}
+			var targetID string
+			if lk.Exists && lk.ResolvedPath != "" {
+				if _, isNote := idx.NoteByPath[lk.ResolvedPath]; !isNote {
+					continue
+				}
+				targetID = lk.ResolvedPath
+			} else if !lk.IsMarkdown {
+				cleanTarget := strings.TrimSpace(stripMarkdownExt(lk.Target))
+				if cleanTarget == "" {
+					continue
+				}
+				targetID = "unresolved:" + strings.ToLower(cleanTarget)
+				if _, ok := nodeMap[targetID]; !ok {
+					nodeMap[targetID] = &vaultGraphNode{
+						ID:     targetID,
+						Label:  path.Base(cleanTarget),
+						Path:   cleanTarget + ".md",
+						Exists: false,
+					}
+				}
+			} else {
+				continue
+			}
+			if targetID == n.Path {
+				continue
+			}
+			eKey := n.Path + "->" + targetID
+			if !edgeSeen[eKey] {
+				edgeSeen[eKey] = true
+				edges = append(edges, vaultGraphEdge{
+					Source:  n.Path,
+					Target:  targetID,
+					IsEmbed: lk.IsEmbed,
+				})
+				if srcNode := nodeMap[n.Path]; srcNode != nil {
+					srcNode.Degree++
+				}
+				if dstNode := nodeMap[targetID]; dstNode != nil {
+					dstNode.Degree++
+				}
+			}
+			if !strings.EqualFold(n.Path, targetID) {
+				tKey := strings.ToLower(targetID)
+				idx.BacklinksByTarget[tKey] = append(idx.BacklinksByTarget[tKey], vaultBacklink{
+					SourcePath:  n.Path,
+					SourceName:  n.Basename,
+					SourceTitle: n.Title,
+					Line:        lk.Line,
+					Snippet:     lk.Snippet,
+					Raw:         lk.Raw,
+					IsEmbed:     lk.IsEmbed,
+				})
+			}
+		}
+	}
+	nodes := make([]vaultGraphNode, 0, len(nodeMap))
+	for _, nd := range nodeMap {
+		nodes = append(nodes, *nd)
+	}
+	sort.Slice(nodes, func(i, j int) bool {
+		if nodes[i].Degree != nodes[j].Degree {
+			return nodes[i].Degree > nodes[j].Degree
+		}
+		return strings.ToLower(nodes[i].Label) < strings.ToLower(nodes[j].Label)
+	})
+	idx.BaseNodes = nodes
+	idx.BaseEdges = edges
 }
 
 func isImageExt(ext string) bool {
@@ -202,6 +338,8 @@ func buildVaultLinkIndexWithLimits(rootAbs string, maxDepth, maxNotes, maxAttach
 		RootDir:      rootAbs,
 		NoteByPath:   map[string]vaultNoteInfo{},
 		NoteContent:  map[string]string{},
+		NoteLower:    map[string]string{},
+		BodyStart:    map[string]int{},
 		AttachByPath: map[string]vaultAttachmentInfo{},
 	}
 	if !statIsDir(rootAbs) {
@@ -252,7 +390,7 @@ func buildVaultLinkIndexWithLimits(rootAbs string, maxDepth, maxNotes, maxAttach
 					continue
 				}
 				content := strings.ReplaceAll(string(raw), "\r\n", "\n")
-				aliases, headings, _ := parseFrontmatterAliasesAndHeadings(content)
+				aliases, headings, bodyStart := parseFrontmatterAliasesAndHeadings(content)
 				ext := filepath.Ext(name)
 				base := strings.TrimSuffix(name, ext)
 				info := vaultNoteInfo{
@@ -266,6 +404,8 @@ func buildVaultLinkIndexWithLimits(rootAbs string, maxDepth, maxNotes, maxAttach
 				idx.Notes = append(idx.Notes, info)
 				idx.NoteByPath[rel] = info
 				idx.NoteContent[rel] = content
+				idx.NoteLower[rel] = strings.ToLower(content)
+				idx.BodyStart[rel] = bodyStart
 			} else {
 				if attachCount >= maxAttachments {
 					continue
@@ -520,11 +660,17 @@ func findMentionIndex(maskedLine, term string) int {
 }
 
 func (s *Server) articleVaultLinks(w http.ResponseWriter, r *http.Request) (any, error) {
+	if err := r.Context().Err(); err != nil {
+		return nil, err
+	}
 	rootAbs, err := s.activeArticleVaultDir()
 	if err != nil {
 		return nil, err
 	}
-	idx := buildVaultLinkIndex(rootAbs)
+	idx := getCachedVaultLinkIndex(rootAbs)
+	if err := r.Context().Err(); err != nil {
+		return nil, err
+	}
 
 	activePath := strings.TrimSpace(strings.ReplaceAll(r.URL.Query().Get("path"), "\\", "/"))
 	activePath = strings.TrimLeft(activePath, "/")
@@ -536,105 +682,41 @@ func (s *Server) articleVaultLinks(w http.ResponseWriter, r *http.Request) (any,
 		}
 	}
 
-	// Build graph + outgoing + backlinks across all notes
-	nodeMap := map[string]*vaultGraphNode{}
-	for _, n := range idx.Notes {
-		nodeMap[n.Path] = &vaultGraphNode{
-			ID:        n.Path,
-			Label:     n.Basename,
-			Path:      n.Path,
-			Exists:    true,
-			IsCurrent: activePath != "" && strings.EqualFold(n.Path, activePath),
-		}
-	}
-	edgeSeen := map[string]bool{}
-	var edges []vaultGraphEdge
 	var outgoing []parsedVaultLink
 	var backlinks []vaultBacklink
-
-	for _, n := range idx.Notes {
-		links := idx.parseNoteLinks(n.Path, idx.NoteContent[n.Path])
-		if activePath != "" && strings.EqualFold(n.Path, activePath) {
+	if activePath != "" {
+		if links, ok := idx.ParsedLinks[activePath]; ok {
 			outgoing = links
-		}
-		for _, lk := range links {
-			// Skip image attachments from note relationship graph (keep note-to-note graph clean)
-			if lk.IsImage {
-				continue
-			}
-			var targetID string
-			if lk.Exists && lk.ResolvedPath != "" {
-				if _, isNote := idx.NoteByPath[lk.ResolvedPath]; !isNote {
-					continue
+		} else {
+			for p, links := range idx.ParsedLinks {
+				if strings.EqualFold(p, activePath) {
+					outgoing = links
+					break
 				}
-				targetID = lk.ResolvedPath
-			} else if !lk.IsMarkdown {
-				// Dangling wikilink target -> show as unresolved node in graph (classic Obsidian!)
-				cleanTarget := strings.TrimSpace(stripMarkdownExt(lk.Target))
-				if cleanTarget == "" {
-					continue
-				}
-				targetID = "unresolved:" + strings.ToLower(cleanTarget)
-				if _, ok := nodeMap[targetID]; !ok {
-					nodeMap[targetID] = &vaultGraphNode{
-						ID:     targetID,
-						Label:  path.Base(cleanTarget),
-						Path:   cleanTarget + ".md",
-						Exists: false,
-					}
-				}
-			} else {
-				continue
-			}
-
-			if targetID == n.Path {
-				continue
-			}
-			eKey := n.Path + "->" + targetID
-			if !edgeSeen[eKey] {
-				edgeSeen[eKey] = true
-				edges = append(edges, vaultGraphEdge{
-					Source:  n.Path,
-					Target:  targetID,
-					IsEmbed: lk.IsEmbed,
-				})
-				if srcNode := nodeMap[n.Path]; srcNode != nil {
-					srcNode.Degree++
-				}
-				if dstNode := nodeMap[targetID]; dstNode != nil {
-					dstNode.Degree++
-				}
-			}
-
-			if activePath != "" && strings.EqualFold(targetID, activePath) && !strings.EqualFold(n.Path, activePath) {
-				backlinks = append(backlinks, vaultBacklink{
-					SourcePath:  n.Path,
-					SourceName:  n.Basename,
-					SourceTitle: n.Title,
-					Line:        lk.Line,
-					Snippet:     lk.Snippet,
-					Raw:         lk.Raw,
-					IsEmbed:     lk.IsEmbed,
-				})
 			}
 		}
+		backlinks = idx.BacklinksByTarget[strings.ToLower(activePath)]
 	}
+	edges := idx.BaseEdges
 
-	// Unlinked mentions for active note
+	// Unlinked mentions for active note (fast lowercased substring pre-filter avoids splitting/regex on non-matching notes)
 	var unlinked []vaultUnlinkedMention
 	if activeNote, ok := idx.NoteByPath[activePath]; ok {
 		terms := []string{}
+		lowTerms := []string{}
 		addTerm := func(t string) {
 			t = strings.TrimSpace(t)
 			if utf8.RuneCountInString(t) < 2 {
 				return
 			}
-			for _, ex := range terms {
-				if strings.EqualFold(ex, t) {
+			low := strings.ToLower(t)
+			for _, ex := range lowTerms {
+				if ex == low {
 					return
 				}
 			}
 			terms = append(terms, t)
+			lowTerms = append(lowTerms, low)
 		}
 		addTerm(activeNote.Basename)
 		for _, al := range activeNote.Aliases {
@@ -642,11 +724,28 @@ func (s *Server) articleVaultLinks(w http.ResponseWriter, r *http.Request) (any,
 		}
 
 		for _, other := range idx.Notes {
-			if strings.EqualFold(other.Path, activePath) || len(unlinked) >= 40 {
+			if len(unlinked) >= 40 {
+				break
+			}
+			if r.Context().Err() != nil {
+				return nil, r.Context().Err()
+			}
+			if strings.EqualFold(other.Path, activePath) {
+				continue
+			}
+			lowBody := idx.NoteLower[other.Path]
+			hasCandidate := false
+			for _, lt := range lowTerms {
+				if strings.Contains(lowBody, lt) {
+					hasCandidate = true
+					break
+				}
+			}
+			if !hasCandidate {
 				continue
 			}
 			lines := strings.Split(idx.NoteContent[other.Path], "\n")
-			_, _, bodyStart := parseFrontmatterAliasesAndHeadings(idx.NoteContent[other.Path])
+			bodyStart := idx.BodyStart[other.Path]
 			inFence := false
 			for i := bodyStart; i < len(lines) && len(unlinked) < 40; i++ {
 				trimmed := strings.TrimSpace(lines[i])
@@ -655,6 +754,17 @@ func (s *Server) articleVaultLinks(w http.ResponseWriter, r *http.Request) (any,
 					continue
 				}
 				if inFence {
+					continue
+				}
+				lowLine := strings.ToLower(lines[i])
+				lineHasCandidate := false
+				for _, lt := range lowTerms {
+					if strings.Contains(lowLine, lt) {
+						lineHasCandidate = true
+						break
+					}
+				}
+				if !lineHasCandidate {
 					continue
 				}
 				masked := maskAllLinks(lines[i])
@@ -680,19 +790,23 @@ func (s *Server) articleVaultLinks(w http.ResponseWriter, r *http.Request) (any,
 		}
 	}
 
-	nodes := make([]vaultGraphNode, 0, len(nodeMap))
-	for _, nd := range nodeMap {
-		nodes = append(nodes, *nd)
+	nodes := make([]vaultGraphNode, len(idx.BaseNodes))
+	copy(nodes, idx.BaseNodes)
+	if activePath != "" {
+		curIdx := -1
+		for i := range nodes {
+			if nodes[i].Exists && strings.EqualFold(nodes[i].Path, activePath) {
+				nodes[i].IsCurrent = true
+				curIdx = i
+				break
+			}
+		}
+		if curIdx > 0 {
+			cur := nodes[curIdx]
+			copy(nodes[1:curIdx+1], nodes[0:curIdx])
+			nodes[0] = cur
+		}
 	}
-	sort.Slice(nodes, func(i, j int) bool {
-		if nodes[i].IsCurrent != nodes[j].IsCurrent {
-			return nodes[i].IsCurrent
-		}
-		if nodes[i].Degree != nodes[j].Degree {
-			return nodes[i].Degree > nodes[j].Degree
-		}
-		return strings.ToLower(nodes[i].Label) < strings.ToLower(nodes[j].Label)
-	})
 
 	if outgoing == nil {
 		outgoing = []parsedVaultLink{}
@@ -769,6 +883,7 @@ func (s *Server) articleVaultLinkify(w http.ResponseWriter, r *http.Request) (an
 	if err := os.WriteFile(absPath, []byte(strings.Join(lines, "\n")), 0o644); err != nil {
 		return nil, err
 	}
+	invalidateVaultLinkIndex(rootAbs)
 	return map[string]any{
 		"ok":          true,
 		"sourcePath":  normRel,

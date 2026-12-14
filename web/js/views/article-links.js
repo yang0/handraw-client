@@ -2359,12 +2359,23 @@ export function createArticleLinksController(opts) {
     });
   }
 
+  let refreshSeq = 0;
+  let refreshAbort = null;
+
   async function refresh(activePath = "") {
     notePreviewCache.clear();
+    const seq = ++refreshSeq;
+    if (refreshAbort) {
+      try { refreshAbort.abort(); } catch {}
+      refreshAbort = null;
+    }
+    const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+    refreshAbort = ctrl;
     const p = activePath || opts.getActivePath?.() || "";
     try {
       const q = p ? `?path=${encodeURIComponent(p)}` : "";
-      const res = await api("GET", `/api/article/vault/links${q}`);
+      const res = await api("GET", `/api/article/vault/links${q}`, undefined, ctrl ? { signal: ctrl.signal } : {});
+      if (seq !== refreshSeq || ctrl?.signal?.aborted) return;
       data.activePath = res.activePath || p;
       data.notes = res.notes || [];
       data.attachments = res.attachments || [];
@@ -2378,6 +2389,11 @@ export function createArticleLinksController(opts) {
   }
 
   function dispose() {
+    refreshSeq++;
+    if (refreshAbort) {
+      try { refreshAbort.abort(); } catch {}
+      refreshAbort = null;
+    }
     closeAutocomplete();
     hideHoverPreview(true);
     closeArticleContextMenu();

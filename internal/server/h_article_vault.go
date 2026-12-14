@@ -860,6 +860,7 @@ func (s *Server) articleVaultWriteFile(w http.ResponseWriter, r *http.Request) (
 	if err := os.WriteFile(absPath, []byte(content), 0o644); err != nil {
 		return nil, err
 	}
+	invalidateVaultLinkIndex(dir)
 	if s.DB != nil && len(body.Meta) > 0 {
 		doc := store.Doc{
 			Kind: "article_meta",
@@ -1089,6 +1090,7 @@ func (s *Server) articleVaultDeleteFile(w http.ResponseWriter, r *http.Request) 
 	if err := os.Remove(absPath); err != nil {
 		return nil, bad("删除文件失败：" + err.Error())
 	}
+	invalidateVaultLinkIndex(dir)
 	if s.DB != nil && kind == "file" {
 		_ = s.DB.DeleteDocHard("article_meta", vaultMetaKey(absPath))
 	}
@@ -1281,6 +1283,7 @@ func (s *Server) articleVaultRename(w http.ResponseWriter, r *http.Request) (any
 	if err := os.Rename(fromAbs, toAbs); err != nil {
 		return nil, bad("重命名失败：" + err.Error())
 	}
+	invalidateVaultLinkIndex(dir)
 	var renamedPairs []renamedNotePair
 	var movedAssetPairs []renamedNotePair
 	if info.IsDir() {
