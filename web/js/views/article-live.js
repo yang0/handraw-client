@@ -433,11 +433,14 @@ class EmbedWidget extends WidgetType {
       const trimmed = this.rawLine.trim();
       const isMdImg = /^!\[[^\]]*\]\([^)]+\)$/.test(trimmed);
       imgEl.style.cursor = "pointer";
-      imgEl.title = "单击选中（按 Enter 在下方打字），双击查看大图";
+      imgEl.title = "单击选中（支持 Ctrl+C/X 复制剪切、Enter 下方打字），双击查看大图";
       imgEl.addEventListener("mousedown", (ev) => {
         if (ev.button !== 0) return;
         ev.preventDefault();
         ev.stopPropagation();
+      });
+      imgEl.addEventListener("contextmenu", () => {
+        this.imageActions.onContextSelect?.(this.lineFrom, this.lineTo);
       });
       imgEl.addEventListener("click", (ev) => {
         ev.preventDefault();
@@ -1177,13 +1180,26 @@ export function createArticleLiveEditor(opts) {
     return true;
   }
 
+  const STANDALONE_IMAGE_LINE_RE = /^\s*!(?:\[\[[^\[\]]+\]\]|\[[^\]]*\]\([^)]+\))\s*$/;
+
+  function getActiveStandaloneImageLine(state) {
+    if (!state) return null;
+    const sel = state.selection.main;
+    const startLine = state.doc.lineAt(sel.from);
+    const endLine = state.doc.lineAt(sel.to);
+    if (startLine.number !== endLine.number) return null;
+    if (!STANDALONE_IMAGE_LINE_RE.test(startLine.text)) return null;
+    return startLine;
+  }
+
   function selectImageLine(fromPos, toPos) {
     if (!cmView) return;
     const doc = cmView.state.doc;
     const clamped = Math.max(0, Math.min(typeof toPos === "number" ? toPos : fromPos, doc.length));
     const line = doc.lineAt(clamped);
+    closeSelectionBar();
     cmView.dispatch({
-      selection: { anchor: line.to },
+      selection: { anchor: line.from, head: line.to },
       scrollIntoView: true,
     });
     cmView.focus();
@@ -1258,6 +1274,7 @@ export function createArticleLiveEditor(opts) {
     ...opts,
     imageActions: {
       onSelect: (fromPos, toPos, src, alt) => handleImageSelect(fromPos, toPos, src, alt),
+      onContextSelect: (fromPos, toPos) => selectImageLine(fromPos, toPos),
       onInsertBefore: (fromPos, toPos) => insertParagraphAroundImage(fromPos, toPos, "before"),
       onInsertAfter: (fromPos, toPos) => insertParagraphAroundImage(fromPos, toPos, "after"),
       onLightbox: (src, alt) => openImageLightbox(src, alt),
@@ -1648,28 +1665,43 @@ export function createArticleLiveEditor(opts) {
       { sep: true },
 
       // Standard Clipboard Section (matches Obsidian screenshot!)
-      {
-        icon: "✂",
-        label: "剪切",
-        shortcut: "Ctrl+X",
-        disabled: !hasSel,
-        onClick: () => {
-          navigator.clipboard?.writeText(selText).catch(() => {});
-          cmView.dispatch({ changes: { from, to, insert: "" }, selection: { anchor: from } });
-          cmView.focus();
-        },
-      },
-      {
-        icon: "📋",
-        label: "复制",
-        shortcut: "Ctrl+C",
-        disabled: !hasSel,
-        onClick: () => {
-          navigator.clipboard?.writeText(selText).catch(() => {});
-          toast("已复制选中文本");
-          cmView.focus();
-        },
-      },
+      ...(() => {
+        const activeImgLine = getActiveStandaloneImageLine(cmView.state);
+        const canClip = hasSel || Boolean(activeImgLine);
+        const isStandaloneImgClip = Boolean(
+          activeImgLine && (!hasSel || (from === activeImgLine.from && to === activeImgLine.to))
+        );
+        const clipText = isStandaloneImgClip ? activeImgLine.text : selText;
+        return [
+          {
+            icon: "✂",
+            label: isStandaloneImgClip ? "剪切图片" : "剪切",
+            shortcut: "Ctrl+X",
+            disabled: !canClip,
+            onClick: () => {
+              navigator.clipboard?.writeText(clipText).catch(() => {});
+              if (isStandaloneImgClip) {
+                deleteLineRange(activeImgLine.from, activeImgLine.to);
+                toast("已剪切图片，按 Ctrl+V 粘贴到目标位置");
+              } else {
+                cmView.dispatch({ changes: { from, to, insert: "" }, selection: { anchor: from } });
+                cmView.focus();
+              }
+            },
+          },
+          {
+            icon: "📋",
+            label: isStandaloneImgClip ? "复制图片" : "复制",
+            shortcut: "Ctrl+C",
+            disabled: !canClip,
+            onClick: () => {
+              navigator.clipboard?.writeText(clipText).catch(() => {});
+              toast(isStandaloneImgClip ? "已复制图片，按 Ctrl+V 粘贴" : "已复制选中文本");
+              cmView.focus();
+            },
+          },
+        ];
+      })(),
       {
         icon: "📥",
         label: "粘贴",
@@ -1897,6 +1929,7 @@ export function createArticleLiveEditor(opts) {
     const rawSelText = cmView.state.sliceDoc(from, to);
     const selText = rawSelText.trim();
     if (selText.length < 2) { closeSelectionBar(); return; }
+    if (STANDALONE_IMAGE_LINE_RE.test(selText)) { closeSelectionBar(); return; }
     const selPayload = { text: selText, rawText: rawSelText, from, to };
     if (document.querySelector(".ic-ctx-menu")) { closeSelectionBar(); return; }
 
@@ -2079,6 +2112,12 @@ export function createArticleLiveEditor(opts) {
                 applySlashItem(slashState.items[slashState.selected]);
                 return true;
               }
+              const imgLine = getActiveStandaloneImageLine(view.state);
+              const sel = view.state.selection.main;
+              if (imgLine && sel.from === imgLine.from && sel.to === imgLine.to) {
+                insertParagraphAroundImage(imgLine.from, imgLine.to, "after");
+                return true;
+              }
               return linksCtrl.handleCMKeydown(view, { key: "Enter", preventDefault() {} });
             },
           },
@@ -2131,6 +2170,29 @@ export function createArticleLiveEditor(opts) {
             closeSelectionBar();
             closeSlashMenu();
             openEditorContextMenu(ev);
+            return true;
+          },
+          copy: (ev, view) => {
+            const imgLine = getActiveStandaloneImageLine(view.state);
+            if (!imgLine) return false;
+            const sel = view.state.selection.main;
+            if (!sel.empty && !(sel.from === imgLine.from && sel.to === imgLine.to)) return false;
+            ev.preventDefault();
+            ev.clipboardData?.setData("text/plain", imgLine.text);
+            navigator.clipboard?.writeText(imgLine.text).catch(() => {});
+            toast("已复制图片，按 Ctrl+V 粘贴");
+            return true;
+          },
+          cut: (ev, view) => {
+            const imgLine = getActiveStandaloneImageLine(view.state);
+            if (!imgLine) return false;
+            const sel = view.state.selection.main;
+            if (!sel.empty && !(sel.from === imgLine.from && sel.to === imgLine.to)) return false;
+            ev.preventDefault();
+            ev.clipboardData?.setData("text/plain", imgLine.text);
+            navigator.clipboard?.writeText(imgLine.text).catch(() => {});
+            deleteLineRange(imgLine.from, imgLine.to);
+            toast("已剪切图片，按 Ctrl+V 粘贴到目标位置");
             return true;
           },
           paste: (ev, view) => {
