@@ -580,8 +580,16 @@ func (u *Updater) Download(ctx context.Context) error {
 		u.finishStaged(st.Latest, name, staged, want)
 		return nil
 	}
-	tmpPath := staged + ".part"
-	_ = os.Remove(tmpPath)
+	// Stage downloads into a unique temp file per attempt so concurrent checks,
+	// manual retries, or secondary instances cannot delete each other's .part file
+	// mid-flight and cause os.Rename "no such file" failures (#539).
+	tmpFile, err := os.CreateTemp(u.Dir, name+".part.*")
+	if err != nil {
+		return fail(err)
+	}
+	tmpPath := tmpFile.Name()
+	_ = tmpFile.Close()
+	defer os.Remove(tmpPath)
 	lastPct := -1
 	var lastNotify time.Time
 	gotHash, err := u.downloadToFileAny(ctx, assetURLs(a), tmpPath, maxBinaryBytes, func(n int64) {
@@ -606,17 +614,19 @@ func (u *Updater) Download(ctx context.Context) error {
 		}
 	})
 	if err != nil {
-		_ = os.Remove(tmpPath)
 		return fail(err)
 	}
 	if gotHash != want {
-		_ = os.Remove(tmpPath)
 		return fail(errors.New("安装包校验失败，已丢弃"))
 	}
 	_ = os.Chmod(tmpPath, 0o755)
 	_ = os.Remove(staged)
 	if err := os.Rename(tmpPath, staged); err != nil {
-		_ = os.Remove(tmpPath)
+		// Another instance may have concurrently finished staging the identical verified file.
+		if fileSHA256Matches(staged, want) {
+			u.finishStaged(st.Latest, name, staged, want)
+			return nil
+		}
 		return fail(err)
 	}
 	u.finishStaged(st.Latest, name, staged, want)

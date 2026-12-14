@@ -3395,7 +3395,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     if (targetNode && !canConnect(id, targetNode.id)) {
       state.graph.edges.push({ id: uid("edge"), from: id, to: targetNode.id });
     }
-    if (type.startsWith("novel_")) {
+    if (state.graph.nodes.some((n) => String(n?.type || "").startsWith("novel_"))) {
       novelPromo?.syncBookPipelineDownstream?.();
     }
     state.selectedId = id;
@@ -3938,7 +3938,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       y,
     };
     state.graph.nodes.push(newNode);
-    if (type.startsWith("novel_")) {
+    if (state.graph.nodes.some((n) => String(n?.type || "").startsWith("novel_"))) {
       novelPromo?.syncBookPipelineDownstream?.();
     }
     state.selectedId = id;
@@ -6053,7 +6053,7 @@ export async function renderCanvas(host, ctx, params = {}) {
         state.graph.edges.push({ id: uid("edge"), from: src.id, to: id });
       }
     }
-    if (type.startsWith("novel_")) {
+    if (state.graph.nodes.some((n) => String(n?.type || "").startsWith("novel_"))) {
       novelPromo?.syncBookPipelineDownstream?.();
     }
     state.selectedId = id;

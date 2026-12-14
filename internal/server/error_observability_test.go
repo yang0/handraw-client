@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -98,5 +99,42 @@ func TestFullPipelineErrorObservability(t *testing.T) {
 	}
 	if seen["media_broken"]["domain"] != "pbs.twimg.com" || seen["media_broken"]["severity"] != "warn" {
 		t.Fatalf("unexpected media_broken props: %+v", seen["media_broken"])
+	}
+}
+
+func TestContextCanceledDoesNotEmitHttp5xxTelemetry(t *testing.T) {
+	srv, _ := setupTestServer(t, "https://handraw-style.com")
+	tel := telemetry.New("0.6.53")
+	tel.Enabled = func() bool { return true }
+	srv.Telemetry = tel
+
+	var received []map[string]any
+	collector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var batch struct {
+			Events []map[string]any `json:"events"`
+		}
+		_ = decode(r, &batch)
+		received = append(received, batch.Events...)
+		w.WriteHeader(200)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer collector.Close()
+	tel.SiteBase = func() string { return collector.URL }
+	tel.AnonID = func() string { return "dc_test_cancel" }
+
+	h := srv.h(func(_ http.ResponseWriter, r *http.Request) (any, error) {
+		return nil, context.Canceled
+	})
+	req := httptest.NewRequest(http.MethodGet, "/api/article/vault/links", nil)
+	ctx, cancel := context.WithCancel(req.Context())
+	cancel()
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req.WithContext(ctx))
+
+	tel.Flush(t.Context())
+	for _, ev := range received {
+		if ev["event"] == "client_error" {
+			t.Fatalf("context.Canceled must not emit client_error telemetry, got %+v", ev)
+		}
 	}
 }

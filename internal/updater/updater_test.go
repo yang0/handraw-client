@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -532,5 +533,83 @@ func TestSelectReleaseAssetPrefersMacOSUpdateZip(t *testing.T) {
 	}
 	if got := selectReleaseAsset(relLegacy, "darwin", "arm64"); got != "handraw-darwin-arm64.zip" {
 		t.Fatalf("expected fallback to legacy macOS zip when -update.zip absent, got %q", got)
+	}
+}
+
+func TestDownloadConcurrentSameDirNoPartRace(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origPub := PublicKey
+	origFeeds := Feeds
+	PublicKey = base64.StdEncoding.EncodeToString(pub)
+	t.Cleanup(func() {
+		PublicKey = origPub
+		Feeds = origFeeds
+	})
+
+	curAsset := assetName()
+	if curAsset == "" {
+		t.Skip("self-update binary assets are only published for windows/darwin")
+	}
+	binPayload := bytes.Repeat([]byte("handraw-concurrent-update-"), 256)
+	binSum := sha256.Sum256(binPayload)
+	sumsText := fmt.Sprintf("%s  %s\n", hex.EncodeToString(binSum[:]), curAsset)
+	sig := ed25519.Sign(priv, append([]byte("handraw release 0.6.54\n"), []byte(sumsText)...))
+	sigB64 := base64.StdEncoding.EncodeToString(sig)
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/latest.json":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(Release{
+				Tag: "v0.6.54",
+				Assets: []Asset{
+					{Name: curAsset, URL: srv.URL + "/" + curAsset, Size: int64(len(binPayload))},
+					{Name: "SHA256SUMS", URL: srv.URL + "/SHA256SUMS", Size: int64(len(sumsText))},
+					{Name: "SHA256SUMS.sig", URL: srv.URL + "/SHA256SUMS.sig", Size: int64(len(sigB64))},
+				},
+			})
+		case "/SHA256SUMS":
+			_, _ = w.Write([]byte(sumsText))
+		case "/SHA256SUMS.sig":
+			_, _ = w.Write([]byte(sigB64))
+		case "/" + curAsset:
+			_, _ = w.Write(binPayload)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	Feeds = []string{srv.URL + "/latest.json"}
+	sharedDir := t.TempDir()
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 2)
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			u := New("v0.6.53", sharedDir)
+			if _, cerr := u.Check(context.Background()); cerr != nil {
+				errs <- cerr
+				return
+			}
+			errs <- u.Download(context.Background())
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for dlErr := range errs {
+		if dlErr != nil {
+			t.Fatalf("concurrent Download into shared dir failed: %v", dlErr)
+		}
+	}
+	leftovers, _ := filepath.Glob(filepath.Join(sharedDir, "*.part*"))
+	if len(leftovers) > 0 {
+		t.Fatalf("expected all temp .part files to be cleaned up, got %v", leftovers)
 	}
 }
