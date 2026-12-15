@@ -919,7 +919,7 @@ export async function renderViral(root, ctx) {
       return `深抓 ${deepFetchPercent(liveJob)}%`;
     }
     if (post?.platform === "wechat_article") {
-      return post?.fullFetchedAt ? "✓ 已抓全文" : "抓全文 · 免费";
+      return post?.fullFetchedAt ? "✓ 已抓全文" : "免费抓全文";
     }
     return post?.fullFetchedAt ? "已全量" : "抓全文";
   }
@@ -2227,31 +2227,7 @@ export async function renderViral(root, ctx) {
     const rawTitle = String(post.title || "").trim() || "未命名公众号文章";
     const summaryText = String(post.summary || "").trim();
     const coverURL = post.coverUrl ? viralCoverImg(post.coverUrl) : "";
-    const hasRatio = Boolean(post.coverWidth > 0 && post.coverHeight > 0);
     const liveDeep = activeDeepFetchForPost(post.id);
-
-    const headRow = el("div", { class: "vr-wx-head" + (coverURL ? " hidden" : "") },
-      el("div", { class: "vr-wx-head-left" },
-        el("span", { class: "vr-plat-badge is-wx", style: { position: "static" } }, "公众号"),
-        post.fullFetchedAt
-          ? el("span", {
-              class: "vr-full-pill",
-              "data-full-badge-post": post.id,
-              title: `已通过内置免费抓取落盘正文（${fmtDateShort(post.fullFetchedAt)}）`,
-            }, "✓ 已抓全文")
-          : null,
-        !post.isRead ? el("span", { class: "vr-new-pill" }, "NEW") : null
-      ),
-      el("div", { class: "vr-wx-head-right" },
-        isOutlier
-          ? el("span", {
-              class: "vr-outlier-pill",
-              style: { position: "static" },
-              title: `互动达到该公众号近期中位数的 ${post.outlierRatio} 倍`,
-            }, `🔥 ${post.outlierRatio}×`)
-          : null
-      )
-    );
 
     let coverEl = null;
     if (coverURL) {
@@ -2260,40 +2236,30 @@ export async function renderViral(root, ctx) {
         alt: rawTitle,
         loading: "lazy",
         decoding: "async",
-        dataset: { src: coverURL, sized: hasRatio ? "1" : "0" },
+        dataset: { src: coverURL, sized: "1" },
         onLoad: (ev) => {
-          const img = ev.currentTarget;
-          img.dataset.sized = "1";
-          if (!hasRatio && img.naturalWidth > 0 && img.naturalHeight > 0 && coverEl) {
-            const clampedH = Math.min(img.naturalHeight, Math.round(img.naturalWidth * 1.1));
-            const nextRatio = `${img.naturalWidth} / ${clampedH}`;
-            if (coverEl.style.aspectRatio !== nextRatio) {
-              coverEl.style.aspectRatio = nextRatio;
-              currentMasonryGrid?.relayout?.();
-            }
-          }
+          ev.currentTarget.dataset.sized = "1";
         },
         onError: () => {
           coverEl?.remove();
-          headRow.classList.remove("hidden");
+          if (isOutlier && !headRight.querySelector(".vr-outlier-pill")) {
+            headRight.insertBefore(
+              el("span", {
+                class: "vr-outlier-pill",
+                style: { position: "static" },
+                title: `互动达到该公众号近期中位数的 ${post.outlierRatio} 倍`,
+              }, `🔥 ${post.outlierRatio}×`),
+              headRight.firstChild
+            );
+          }
           currentMasonryGrid?.relayout?.();
         },
       });
       ensureImgRecycleObserver()?.observe(coverImg);
-      coverEl = el("div", {
-        class: "vr-wx-cover",
-        style: hasRatio ? { aspectRatio: `${post.coverWidth} / ${post.coverHeight}` } : {},
-      },
+      coverEl = el("div", { class: "vr-wx-cover" },
         coverImg,
-        el("div", { class: "vr-wf-badges-tl" },
-          el("span", { class: "vr-plat-badge is-wx", style: { position: "static" } }, "公众号"),
-          post.fullFetchedAt
-            ? el("span", { class: "vr-full-pill", "data-full-badge-post": post.id }, "✓ 已抓全文")
-            : null,
-          !post.isRead ? el("span", { class: "vr-new-pill" }, "NEW") : null
-        ),
         isOutlier
-          ? el("div", { class: "vr-wf-badges-tr" },
+          ? el("div", { class: "vr-wx-cover-badges" },
               el("span", {
                 class: "vr-outlier-pill",
                 style: { position: "static" },
@@ -2303,6 +2269,54 @@ export async function renderViral(root, ctx) {
           : null
       );
     }
+
+    const headRight = el("div", { class: "vr-wx-head-right" },
+      (!coverURL && isOutlier)
+        ? el("span", {
+            class: "vr-outlier-pill",
+            style: { position: "static" },
+            title: `互动达到该公众号近期中位数的 ${post.outlierRatio} 倍`,
+          }, `🔥 ${post.outlierRatio}×`)
+        : null,
+      el("span", { class: "muted", style: { fontSize: "11px" } }, fmtRelativeTime(post.publishedAt || post.fetchedAt))
+    );
+
+    const headRow = el("div", { class: "vr-wx-head" },
+      el("div", { class: "vr-wx-head-left" },
+        !post.isRead ? el("span", { class: "vr-wx-unread-dot", title: "未读", "data-unread-dot": post.id }) : null,
+        el("button", {
+          type: "button",
+          class: "vr-author-btn",
+          title: `只看「${post.authorName || "该公众号"}」的文章`,
+          onClick: (e) => {
+            e.stopPropagation();
+            if (!post.accountId) return;
+            state.radarAccountId = state.radarAccountId === post.accountId ? "" : post.accountId;
+            void resetAndLoadRadarPosts();
+          },
+        },
+          post.authorAvatar
+            ? el("img", {
+                class: "vr-mini-ava",
+                src: viralCoverImg(post.authorAvatar),
+                alt: "",
+                loading: "lazy",
+                onError: (ev) => { ev.currentTarget.style.display = "none"; },
+              })
+            : null,
+          el("span", { class: "vr-author" }, post.authorName || "公众号")
+        ),
+        el("span", { class: "vr-wx-source-tag" }, "公众号"),
+        post.fullFetchedAt
+          ? el("span", {
+              class: "vr-full-pill",
+              "data-full-badge-post": post.id,
+              title: `已通过内置免费抓取落盘正文（${fmtDateShort(post.fullFetchedAt)}）`,
+            }, "✓")
+          : null
+      ),
+      headRight
+    );
 
     const m = post.metrics || {};
     const statItems = [];
@@ -2326,9 +2340,9 @@ export async function renderViral(root, ctx) {
           post.savedViralId = res?.item?.id || "saved";
           post.isRead = true;
           card.classList.remove("is-unread");
-          card.querySelector(".vr-new-pill")?.remove();
+          card.querySelector(".vr-wx-unread-dot")?.remove();
           quickSaveBtn.classList.add("is-saved");
-          quickSaveBtn.textContent = "★ 已收";
+          quickSaveBtn.textContent = "★";
           toast(`✓ 已收入「我的爆款库」：${rawTitle}`);
           await loadVault();
         } catch (err) {
@@ -2336,7 +2350,7 @@ export async function renderViral(root, ctx) {
           quickSaveBtn.disabled = false;
         }
       },
-    }, post.savedViralId ? "★ 已收" : "☆ 收藏");
+    }, post.savedViralId ? "★" : "☆");
 
     const freeDeepBtn = el("button", {
       type: "button",
@@ -2363,67 +2377,41 @@ export async function renderViral(root, ctx) {
       headRow,
       el("h3", { class: "vr-wx-title" }, rawTitle),
       summaryText && summaryText !== rawTitle ? el("p", { class: "vr-wx-excerpt" }, summaryText) : null,
-      el("div", { class: "vr-wx-meta" },
-        el("button", {
-          type: "button",
-          class: "vr-author-btn",
-          title: `只看「${post.authorName || "该公众号"}」的文章`,
-          onClick: (e) => {
-            e.stopPropagation();
-            if (!post.accountId) return;
-            state.radarAccountId = state.radarAccountId === post.accountId ? "" : post.accountId;
-            void resetAndLoadRadarPosts();
-          },
-        },
-          post.authorAvatar
-            ? el("img", {
-                class: "vr-mini-ava",
-                src: viralCoverImg(post.authorAvatar),
-                alt: "",
-                loading: "lazy",
-                onError: (ev) => { ev.currentTarget.style.display = "none"; },
-              })
-            : null,
-          el("span", { class: "vr-author" }, post.authorName || "公众号")
-        ),
-        el("span", { class: "muted", style: { fontSize: "11px", flexShrink: 0 } }, fmtRelativeTime(post.publishedAt || post.fetchedAt))
-      ),
-      statItems.length ? el("div", { class: "vr-wx-stats" }, ...statItems) : null,
-      el("div", { class: "vr-wx-foot" },
-        freeDeepBtn,
-        el("div", { class: "vr-x-acts-group" },
-          quickSaveBtn,
-          post.sourceUrl
-            ? el("button", {
-                type: "button",
-                class: "vr-x-act-btn",
-                title: `复制原文链接：${post.sourceUrl}`,
-                onClick: async (e) => {
-                  e.stopPropagation();
-                  toast(await copyText(post.sourceUrl) ? "✓ 已复制原文链接" : "复制失败");
-                },
-              }, "🔗")
-            : null,
-          post.sourceUrl
-            ? el("button", {
-                type: "button",
-                class: "vr-x-act-btn",
-                title: "在浏览器打开原文",
-                onClick: (e) => {
-                  e.stopPropagation();
-                  openURL(post.sourceUrl);
-                },
-              }, "↗")
-            : null
-        )
-      )
+      statItems.length ? el("div", { class: "vr-wx-stats" }, ...statItems) : null
+    );
+
+    const hoverBar = el("div", { class: "vr-wx-hover-bar" },
+      freeDeepBtn,
+      quickSaveBtn,
+      post.sourceUrl
+        ? el("button", {
+            type: "button",
+            class: "vr-x-act-btn",
+            title: `复制原文链接：${post.sourceUrl}`,
+            onClick: async (e) => {
+              e.stopPropagation();
+              toast(await copyText(post.sourceUrl) ? "✓ 已复制原文链接" : "复制失败");
+            },
+          }, "🔗")
+        : null,
+      post.sourceUrl
+        ? el("button", {
+            type: "button",
+            class: "vr-x-act-btn",
+            title: "在浏览器打开原文",
+            onClick: (e) => {
+              e.stopPropagation();
+              openURL(post.sourceUrl);
+            },
+          }, "↗")
+        : null
     );
 
     const card = el("article", {
       class: "vr-card vr-wf-card vr-wx-card" + (!post.isRead ? " is-unread" : ""),
       dataset: { radarPostId: post.id },
       onClick: () => openRadarPostModal(post, card),
-    }, coverEl, bodyBox);
+    }, coverEl, bodyBox, hoverBar);
     return card;
   }
 
