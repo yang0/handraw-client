@@ -1791,6 +1791,7 @@ export async function renderViral(root, ctx) {
     platform = "",
     contentType = "",
     durationSec = 0,
+    videoUnavailableHint = "",
     onRequestVideoFetch = null,
     onRegisterCleanup = null,
   }) {
@@ -1832,9 +1833,18 @@ export async function renderViral(root, ctx) {
     function renderVideoFallback(reasonText = "") {
       clear(inner);
       const posterUrl = posterSrc || slides[0]?.src || "";
-      const box = el("div", { class: "vr-video-poster-box" });
+      const box = el("div", { class: "vr-video-poster-box" + (videoUnavailableHint ? " is-unavail" : "") });
       if (posterUrl) {
         box.append(el("img", { class: "vr-video-poster-img", src: posterUrl, alt: "视频封面" }));
+      }
+      if (videoUnavailableHint) {
+        box.append(
+          el("div", { class: "vr-video-unavail-scrim" },
+            el("div", { class: "vr-video-unavail-pill" }, videoUnavailableHint)
+          )
+        );
+        inner.append(box);
+        return;
       }
       const playActs = el("div", { class: "vr-video-overlay" },
         el("button", {
@@ -3340,6 +3350,16 @@ export async function renderViral(root, ctx) {
         dlgEl.classList.toggle("is-text-only-modal", !hasMedia && !isEditorialArticle);
       }
 
+      const validSourceUrl = /^https?:\/\//i.test(String(post.sourceUrl || "").trim()) ? String(post.sourceUrl).trim() : "";
+      const hasFreeChannelsShareURL = post.platform === "wechat_channels"
+        && /^https?:\/\/(?:weixin\.qq\.com\/sph\/|channels\.weixin\.qq\.com\/finder-preview\/)/i.test(validSourceUrl);
+      const isSphVideoDownloadable = post.platform === "wechat_channels" && /^https?:\/\/weixin\.qq\.com\/sph\//i.test(validSourceUrl);
+      const isUnfetchableChannels = post.platform === "wechat_channels" && !post.videoUrl && !isSphVideoDownloadable;
+      const isCloudWechatPost = post.platform === "wechat_channels" && !hasFreeChannelsShareURL;
+      const isFreeWechatArticle = post.platform === "wechat_article";
+      const isFreeDirectChannels = hasFreeChannelsShareURL;
+      const channelsAuthorHint = post.authorName ? `「${post.authorName}」` : "该作者";
+
       const leftPane = hasMedia
         ? el("div", { class: "vr-studio-media" },
             createMediaStage({
@@ -3350,12 +3370,14 @@ export async function renderViral(root, ctx) {
               platform: post.platform,
               contentType: post.contentType,
               durationSec: post.metrics?.durationSec || 0,
-              onRequestVideoFetch: (!post.videoUrl && (!resolveEmbedVideo(post.platform, post.sourceUrl) || post.platform === "youtube"))
+              videoUnavailableHint: isUnfetchableChannels
+                ? `受微信视频号限制，无法获取视频流 · 请通过微信客户端搜索${channelsAuthorHint}浏览完整视频`
+                : "",
+              onRequestVideoFetch: (!isUnfetchableChannels && !post.videoUrl && (!resolveEmbedVideo(post.platform, post.sourceUrl) || post.platform === "youtube"))
                 ? () => {
-                    if (post.platform === "wechat_channels") {
-                      const isSphShare = /^https?:\/\/weixin\.qq\.com\/sph\//i.test(String(post.sourceUrl || "").trim());
+                    if (isSphVideoDownloadable) {
                       void triggerCloudPostDetailWithConfirm(post, {
-                        isVideoDownload: isSphShare,
+                        isVideoDownload: true,
                         onUpdated: () => renderModalContent(),
                       });
                       return;
@@ -3369,16 +3391,6 @@ export async function renderViral(root, ctx) {
           )
         : null;
 
-      const validSourceUrl = /^https?:\/\//i.test(String(post.sourceUrl || "").trim()) ? String(post.sourceUrl).trim() : "";
-      const hasFreeChannelsShareURL = post.platform === "wechat_channels"
-        && /^https?:\/\/(?:weixin\.qq\.com\/sph\/|channels\.weixin\.qq\.com\/finder-preview\/)/i.test(validSourceUrl);
-      // WeChat Official Account articles always use the FREE built-in article extractor;
-      // WeChat Channels with public weixin.qq.com/sph/ links also use FREE Go direct resolve;
-      // cloud objectId-only WeChat Channels posts use on-demand paid cloud detail (#548, #562).
-      const isCloudWechatPost = post.platform === "wechat_channels" && !hasFreeChannelsShareURL;
-      const isFreeWechatArticle = post.platform === "wechat_article";
-      const isFreeDirectChannels = hasFreeChannelsShareURL;
-      const isSphVideoDownloadable = post.platform === "wechat_channels" && /^https?:\/\/weixin\.qq\.com\/sph\//i.test(validSourceUrl);
       const cloudVideoBtn = (isSphVideoDownloadable && !post.videoUrl)
         ? el("button", {
             type: "button",
@@ -3395,18 +3407,7 @@ export async function renderViral(root, ctx) {
           }, "☁ 解析无水印视频")
         : null;
       const deepBtn = isCloudWechatPost
-        ? el("button", {
-            type: "button",
-            class: "btn btn-sm" + (!post.fullFetchedAt ? " btn-primary" : ""),
-            title: "通过云端接口获取视频直链与最新互动数据（先看 24h 缓存报价再确认）",
-            onClick: async () => {
-              deepBtn.disabled = true;
-              await triggerCloudPostDetailWithConfirm(post, {
-                onUpdated: () => renderModalContent(),
-              });
-              deepBtn.disabled = false;
-            },
-          }, post.fullFetchedAt ? "☁ 刷新云端详情" : "☁ 云端获取详情")
+        ? null
         : el("button", {
             type: "button",
             class: "btn btn-sm" + (!post.fullFetchedAt && !liveDeep ? " btn-primary" : ""),
@@ -3550,7 +3551,17 @@ export async function renderViral(root, ctx) {
 
       contentHost.append(el(isEditorialArticle ? "h2" : "h3", { class: isEditorialArticle ? "vr-ed-title" : "vr-studio-title" }, dispTitle));
 
-      if (!post.fullFetchedAt || liveDeep || errDeep) {
+      if (isUnfetchableChannels && !liveDeep && !errDeep) {
+        contentHost.append(
+          el("div", { class: "vr-deep-cta is-info" },
+            el("div", { class: "vr-deep-cta-top" },
+              el("div", { class: "vr-deep-cta-copy" },
+                el("span", null, `受微信视频号官方限制，对标雷达仅展示封面、已同步文案与互动数据，无法获取进一步信息（无视频流与外链）· 请通过微信客户端搜索${channelsAuthorHint}或标题浏览完整内容。`)
+              )
+            )
+          )
+        );
+      } else if (!post.fullFetchedAt || liveDeep || errDeep) {
         const livePct = liveDeep ? deepFetchPercent(liveDeep) : 0;
         contentHost.append(
           el("div", { class: "vr-deep-cta" + (errDeep ? " is-warn" : "") },
@@ -3567,13 +3578,11 @@ export async function renderViral(root, ctx) {
                     ? (liveDeep.message || "独立深抓线正在提取完整正文、全套配图与视频，完成后自动收入爆款库…")
                     : (errDeep
                         ? `上次深抓未完成：${errDeep.error || errDeep.message || "请重试"}`
-                        : (isCloudWechatPost
-                            ? "列表已含完整视频文案 · 如需视频直链或最新互动数据，可按需点击右侧「☁ 云端获取详情」"
-                            : (isFreeWechatArticle
-                                ? "当前为雷达轻量摘要 · 点击右侧「抓全文 · 免费」直接复用本地抓取，不走收费接口"
-                                : (isFreeDirectChannels
-                                    ? "当前为视频号分享链预览 · 点击右侧「抓全文 · 免费」刷新完整文案与互动数据"
-                                    : "当前为雷达轻量摘要 · 抓全文后将自动收入「我的爆款库」"))))
+                        : (isFreeWechatArticle
+                            ? "当前为雷达轻量摘要 · 点击右侧「抓全文 · 免费」直接复用本地抓取，不走收费接口"
+                            : (isFreeDirectChannels
+                                ? "当前为视频号分享链预览 · 点击右侧「抓全文 · 免费」刷新完整文案与互动数据"
+                                : "当前为雷达轻量摘要 · 抓全文后将自动收入「我的爆款库」")))
                 )
               ),
               liveDeep
@@ -3870,7 +3879,7 @@ export async function renderViral(root, ctx) {
               }, "复制正文")
             : null,
           cloudVideoBtn,
-          (post.fullFetchedAt && !liveDeep) ? deepBtn : null,
+          (post.fullFetchedAt && !liveDeep && deepBtn) ? deepBtn : null,
           post.accountId === "rank_feed"
             ? null
             : el("button", {
@@ -3879,8 +3888,8 @@ export async function renderViral(root, ctx) {
                 title: "删除此卡片",
                 onClick: () => void deleteRadarPost(post, cardEl, { fromModal: true }),
               }, "🗑 删除"),
-          remixBtn,
-          primaryActionBtn
+          isUnfetchableChannels ? null : remixBtn,
+          isUnfetchableChannels ? null : primaryActionBtn
         )
       );
 
@@ -5178,6 +5187,7 @@ export async function renderViral(root, ctx) {
       const isVaultSphDownloadable = it.platform === "wechat_channels"
         && /^https?:\/\/weixin\.qq\.com\/sph\//i.test(String(it.sourceUrl || "").trim())
         && !rawVideo;
+      const isVaultUnfetchableChannels = it.platform === "wechat_channels" && !rawVideo && !isVaultSphDownloadable;
 
       const leftPane = hasMedia
         ? el("div", { class: "vr-studio-media" },
@@ -5189,6 +5199,9 @@ export async function renderViral(root, ctx) {
               platform: it.platform,
               contentType: it.contentType,
               durationSec: it.metrics?.durationSec || 0,
+              videoUnavailableHint: isVaultUnfetchableChannels
+                ? `受微信视频号限制，无法获取视频流 · 请通过微信客户端搜索${it.authorName ? `「${it.authorName}」` : "作者"}浏览`
+                : "",
               onRequestVideoFetch: isVaultSphDownloadable
                 ? () => void triggerCloudPostDetailWithConfirm(it, {
                     isVideoDownload: true,

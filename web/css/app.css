@@ -8373,6 +8373,10 @@ dialog.modal.modal-radar-settings .modal-body {
   border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--line));
   background: color-mix(in srgb, var(--accent) 3.5%, var(--paper));
 }
+.vr-deep-cta.is-info {
+  border-color: var(--line);
+  background: var(--paper);
+}
 .vr-deep-cta-top {
   display: flex;
   align-items: center;
@@ -9483,6 +9487,29 @@ dialog.modal.modal-viral-studio .modal-body {
   opacity: 0.65;
   display: block;
 }
+.vr-video-poster-box.is-unavail .vr-video-poster-img {
+  opacity: 1;
+}
+.vr-video-unavail-scrim {
+  position: absolute;
+  inset: auto 0 0 0;
+  padding: 36px 16px 14px;
+  background: linear-gradient(180deg, transparent 0%, rgba(20, 17, 15, 0.72) 100%);
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+.vr-video-unavail-pill {
+  padding: 7px 13px;
+  border-radius: 999px;
+  background: rgba(24, 21, 18, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: rgba(255, 255, 255, 0.94);
+  font-size: 12px;
+  line-height: 1.45;
+  text-align: center;
+  backdrop-filter: blur(6px);
+}
 .vr-video-overlay {
   position: absolute;
   inset: 0;
@@ -9577,6 +9604,13 @@ dialog.modal.modal-viral-lightbox .modal-inner {
   flex-direction: column;
   gap: 2px;
   min-width: 0;
+  flex: 1;
+  overflow: hidden;
+}
+.vr-radar-author-meta > .muted {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .vr-radar-author-name {
   font-size: 13.5px;
