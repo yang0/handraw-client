@@ -1,4 +1,4 @@
-import { api, bindIntentPrefetch, clear, closeModal, configureAuthGateHooks, connectEvents, el, getCachedApi, getToken, installDialogLightDismiss, invalidateApiCache, isAuthCanceledError, isLoggedIn, money, onEvent, openAuthPromptModal, openURL, prefetchApi, remoteThumb, reportClientError, setColorScheme, setToken, showModal, toast } from "./api.js";
+import { api, bindIntentPrefetch, clear, closeModal, configureAuthGateHooks, connectEvents, el, getCachedApi, getToken, installDialogLightDismiss, invalidateApiCache, isAuthCanceledError, isLoggedIn, money, onEvent, openAuthPromptModal, openURL, prefetchApi, remoteThumb, reportClientError, setColorScheme, setToken, showLogsModal, showModal, toast } from "./api.js";
 import { openWallet, economySyncHint, formatEconomyPillText, formatYuanMicros, parseEconomy } from "./economy.js";
 import { openAutoPublishOnboardingDialog, startAutoShareTopbarSync } from "./autoshare.js";
 import { initPalette } from "./palette.js";
@@ -413,6 +413,10 @@ async function start() {
       applySavedSidebarWidth();
     }
   } catch {}
+
+  document.getElementById("btn-app-version")?.addEventListener("click", () => {
+    showLogsModal();
+  });
 
   document.getElementById("btn-nav-toggle")?.addEventListener("click", () => {
     const expanded = sidebar.classList.toggle("expanded");
@@ -976,6 +980,16 @@ async function start() {
   // so download progress repaints this button alone instead of the topbar (#249).
   function renderTopbarUpdate(upd) {
     upd = upd || {};
+    const verBtn = document.getElementById("btn-app-version");
+    if (verBtn && upd.current) {
+      const vClean = String(upd.current).replace(/^v/i, "").trim();
+      const vTag = vClean ? `v${vClean}` : "";
+      if (vTag) {
+        if (verBtn.textContent !== vTag) verBtn.textContent = vTag;
+        verBtn.classList.remove("hidden");
+        document.title = `手绘风生图工作台 ${vTag}`;
+      }
+    }
     const updBtn = document.getElementById("btn-update");
     latestUpdateStatus = upd;
     if (updBtn && !updatingNow && !updateFeedbackHold) {

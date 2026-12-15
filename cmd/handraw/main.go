@@ -8,11 +8,13 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/yang0/handraw-client/internal/appdir"
+	"github.com/yang0/handraw-client/internal/applog"
 	"github.com/yang0/handraw-client/internal/desktop"
 	"github.com/yang0/handraw-client/internal/jobs"
 	"github.com/yang0/handraw-client/internal/netutil"
@@ -40,6 +42,11 @@ func main() {
 
 	netutil.InstallDefaultTransport()
 	updater.CleanupOld()
+
+	logStore := applog.Install(appdir.Root())
+	defer func() { _ = logStore.Close() }()
+	exePath, _ := os.Executable()
+	log.Printf("[boot] handraw %s (%s/%s) exe=%s data=%s", Version, runtime.GOOS, runtime.GOARCH, exePath, appdir.Root())
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()

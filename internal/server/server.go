@@ -663,6 +663,9 @@ func (s *Server) h(fn handler) http.HandlerFunc {
 				}
 			}
 			isClientCanceled := errors.Is(err, context.Canceled) || errors.Is(r.Context().Err(), context.Canceled)
+			if status >= 400 && status != http.StatusUnauthorized && !isClientCanceled && !strings.HasPrefix(r.URL.Path, "/api/telemetry") && s.Log != nil {
+				s.Log.Warn("api_error", "method", r.Method, "path", r.URL.Path, "status", status, "code", code, "err", err.Error())
+			}
 			if status >= 500 && !isClientCanceled && code != "harness_timeout" && code != "site_timeout" && code != "site_unreachable" && s.Telemetry != nil && !strings.HasPrefix(r.URL.Path, "/api/telemetry") {
 				s.Telemetry.ReportError(telemetry.ErrorReport{
 					Category: "http_5xx",

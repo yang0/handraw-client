@@ -323,6 +323,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/viral/cloud/accounts", s.h(s.viralCloudAddAccount))
 	m.HandleFunc("POST /api/viral/cloud/sync", s.h(s.viralCloudSync))
 	m.HandleFunc("POST /api/viral/cloud/save-item", s.h(s.viralCloudSaveItem))
+	m.HandleFunc("POST /api/viral/cloud/post-detail", s.h(s.viralCloudPostDetail))
 
 	// extensible prompt packs (local-only open-source & community prompt libraries) (#480)
 	m.HandleFunc("GET /api/prompt-packs", s.h(s.promptPacksList))
@@ -443,6 +444,9 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/update/download", s.h(s.updateDownload))
 	m.HandleFunc("POST /api/update/apply", s.h(s.updateApply))
 	m.HandleFunc("POST /api/update/resources", s.h(s.updateResources))
+	m.HandleFunc("GET /api/logs", s.h(s.logsGet))
+	m.HandleFunc("POST /api/logs/clear", s.h(s.logsClear))
+	m.HandleFunc("POST /api/logs/open-dir", s.h(s.logsOpenDir))
 	m.HandleFunc("GET /api/telemetry/inspect", s.h(s.telemetryInspect))
 	m.HandleFunc("POST /api/telemetry/event", s.h(s.telemetryEvent))
 	m.HandleFunc("POST /api/app/quit", s.h(s.appQuit))

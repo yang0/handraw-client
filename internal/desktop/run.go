@@ -387,9 +387,17 @@ func Run(version string, srv *server.Server, addr string, showMain bool, deepLin
 		h.pendingMaximize.Store(true)
 	}
 
+	winTitle := "手绘风生图工作台"
+	if v := strings.TrimSpace(version); v != "" {
+		if !strings.HasPrefix(strings.ToLower(v), "v") {
+			v = "v" + v
+		}
+		winTitle = winTitle + " " + v
+	}
+
 	mainOpts := application.WebviewWindowOptions{
 		Name:             "main",
-		Title:            "手绘风生图工作台",
+		Title:            winTitle,
 		URL:              addr + "/",
 		Width:            mainLayout.Width,
 		Height:           mainLayout.Height,

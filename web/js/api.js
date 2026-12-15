@@ -293,7 +293,24 @@ export function canSoftRefreshView() {
 
 let feErrorSentCount = 0;
 
+const _clientLogRing = [];
+const CLIENT_LOG_MAX = 200;
+
+export function recordClientLog(level, message) {
+  const txt = String(message || "").trim();
+  if (!txt) return;
+  const ts = new Date().toISOString().replace("T", " ").slice(0, 19);
+  const lvl = String(level || "INFO").toUpperCase();
+  _clientLogRing.push(`${ts} [web/${lvl}] ${txt}`);
+  if (_clientLogRing.length > CLIENT_LOG_MAX) {
+    _clientLogRing.splice(0, _clientLogRing.length - CLIENT_LOG_MAX);
+  }
+}
+
 export function reportClientError(payload = {}) {
+  if (payload?.message) {
+    recordClientLog(payload.severity || "ERROR", `${payload.category || "js_error"} ${payload.route || ""} ${payload.message}`.trim());
+  }
   if (feErrorSentCount >= 60) return;
   feErrorSentCount++;
   try {
@@ -616,6 +633,7 @@ export function toast(msg, opts = {}) {
   const persistent = Boolean(opts.persistent === true || (isErr && opts.persistent !== false));
 
   if (isErr) {
+    recordClientLog("ERROR", text);
     // Deduplicate identical open error toast so retries don't spam the corner.
     const existing = Array.from(reg.querySelectorAll(".toast-error")).find((n) => n.dataset?.toastText === text);
     if (existing) {
@@ -1434,6 +1452,201 @@ export function showSupportModal(opts = {}) {
   };
 
   loadQR(false);
+  return dlg;
+}
+
+/**
+ * Open a stacked modal displaying backend + frontend runtime logs with
+ * filtering, one-click diagnostic copy, open-log-dir, and support QR shortcut (#542).
+ */
+export function showLogsModal() {
+  let state = {
+    meta: null,
+    lines: [],
+    loading: true,
+    error: "",
+    filter: "",
+    onlyErrors: false,
+  };
+
+  const metaBar = el("div", {
+    class: "row",
+    style: {
+      gap: "8px 14px",
+      flexWrap: "wrap",
+      fontSize: "12px",
+      color: "var(--ink-muted)",
+      padding: "8px 10px",
+      borderRadius: "8px",
+      background: "var(--surface)",
+      border: "1px solid var(--line)",
+    },
+  });
+
+  const filterInput = el("input", {
+    type: "search",
+    class: "input",
+    placeholder: "按关键字筛选日志（如 updater / error / mac）…",
+    style: { flex: "1 1 200px", minWidth: "160px", height: "32px", fontSize: "12.5px" },
+    onInput: (e) => {
+      state.filter = String(e.target.value || "").trim().toLowerCase();
+      renderLines();
+    },
+  });
+
+  const errOnlyChk = el("input", {
+    type: "checkbox",
+    onChange: (e) => {
+      state.onlyErrors = Boolean(e.target.checked);
+      renderLines();
+    },
+  });
+
+  const refreshBtn = el("button", { type: "button", class: "btn btn-sm", onClick: () => loadLogs() }, "🔄 刷新");
+  const openDirBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm",
+    onClick: async () => {
+      try {
+        await api("POST", "/api/logs/open-dir", null, { skipAuthGate: true, silentAuth: true });
+      } catch (e) {
+        toast(e?.message || "打开日志目录失败", { type: "error" });
+      }
+    },
+  }, "📂 打开目录");
+  const clearBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm",
+    onClick: async () => {
+      try {
+        await api("POST", "/api/logs/clear", null, { skipAuthGate: true, silentAuth: true });
+        _clientLogRing.length = 0;
+        await loadLogs();
+        toast("已清空运行日志");
+      } catch (e) {
+        toast(e?.message || "清空日志失败", { type: "error" });
+      }
+    },
+  }, "清空");
+
+  const preEl = el("pre", { class: "log-viewer-pre" }, "正在加载运行日志…");
+
+  const buildCombinedLines = () => {
+    const out = [];
+    if (Array.isArray(state.lines)) out.push(...state.lines);
+    if (_clientLogRing.length > 0) {
+      out.push("────────── 前端近期记录 ──────────");
+      out.push(..._clientLogRing);
+    }
+    return out;
+  };
+
+  const buildDiagnosticBundle = () => {
+    const m = state.meta || {};
+    const header = [
+      "=== 手绘风客户端诊断日志 ===",
+      `版本：${m.version || "?"}`,
+      `系统：${m.os || "?"}/${m.arch || "?"} (${m.goVersion || ""})`,
+      `程序路径：${m.exePath || "?"}`,
+      `日志文件：${m.logFile || "?"}`,
+      `UA：${navigator.userAgent || "?"}`,
+      `导出时间：${new Date().toISOString()}`,
+      "============================",
+    ];
+    const all = buildCombinedLines();
+    const tail = all.slice(-400);
+    return [...header, ...(tail.length ? tail : ["（暂无日志记录）"])].join("\n");
+  };
+
+  const renderLines = () => {
+    const m = state.meta || {};
+    clear(metaBar);
+    metaBar.append(
+      el("span", null, "版本：", el("strong", { class: "mono" }, m.version || "—")),
+      el("span", null, "系统：", el("strong", { class: "mono" }, m.os ? `${m.os}/${m.arch || ""}` : "—")),
+      m.logFile ? el("span", { style: { wordBreak: "break-all" } }, "日志：", el("span", { class: "mono" }, m.logFile)) : null
+    );
+    openDirBtn.disabled = !m.logDir;
+
+    if (state.loading) {
+      preEl.textContent = "正在加载运行日志…";
+      return;
+    }
+    if (state.error) {
+      preEl.textContent = `加载日志失败：${state.error}`;
+      return;
+    }
+    let lines = buildCombinedLines();
+    if (state.onlyErrors) {
+      const errRe = /(error|warn|fail|panic|denied|timeout|失败|报错|异常|拒绝)/i;
+      lines = lines.filter((ln) => errRe.test(ln));
+    }
+    if (state.filter) {
+      lines = lines.filter((ln) => ln.toLowerCase().includes(state.filter));
+    }
+    preEl.textContent = lines.length ? lines.join("\n") : "（当前筛选条件下暂无日志）";
+    requestAnimationFrame(() => {
+      preEl.scrollTop = preEl.scrollHeight;
+    });
+  };
+
+  const loadLogs = async () => {
+    state.loading = true;
+    state.error = "";
+    renderLines();
+    try {
+      const res = await api("GET", "/api/logs?limit=500", null, { skipAuthGate: true, silentAuth: true, skipCache: true });
+      state.meta = res || {};
+      state.lines = Array.isArray(res?.lines) ? res.lines : [];
+    } catch (e) {
+      state.error = e?.message || "读取失败";
+    } finally {
+      state.loading = false;
+      renderLines();
+    }
+  };
+
+  const body = el("div", { class: "col", style: { gap: "10px" } },
+    metaBar,
+    el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap", alignItems: "center" } },
+      filterInput,
+      el("label", { class: "row", style: { gap: "4px", fontSize: "12.5px", cursor: "pointer", userSelect: "none" } }, errOnlyChk, "仅看报错"),
+      refreshBtn,
+      openDirBtn,
+      clearBtn
+    ),
+    preEl
+  );
+
+  let dlg = null;
+  const copyBtn = el("button", {
+    type: "button",
+    class: "btn btn-primary",
+    onClick: async () => {
+      const ok = await copyText(buildDiagnosticBundle()).catch(() => false);
+      copyBtn.textContent = ok ? "✓ 已复制诊断日志" : "复制失败";
+      toast(ok ? "已复制完整运行日志（已自动脱敏），可直接发给群主或在论坛粘贴" : "复制失败");
+      setTimeout(() => {
+        if (copyBtn.isConnected) copyBtn.textContent = "📋 一键复制日志";
+      }, 2000);
+    },
+  }, "📋 一键复制日志");
+
+  const supportBtn = el("button", {
+    type: "button",
+    class: "btn",
+    onClick: () => {
+      const tail = buildCombinedLines().slice(-12).join("\n");
+      showSupportModal({
+        title: "扫码加群联系群主或前往论坛反馈",
+        errorText: tail || `版本：${state.meta?.version || "?"}`,
+      });
+    },
+  }, "💬 加群 / 论坛反馈");
+
+  const closeBtn = el("button", { type: "button", class: "btn", onClick: () => dlg?._closeSelf?.() }, "关闭");
+  dlg = showStackedModal("客户端运行日志（自动脱敏）", body, [supportBtn, copyBtn, closeBtn], { className: "modal-lg" });
+  loadLogs();
   return dlg;
 }
 

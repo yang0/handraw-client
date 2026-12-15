@@ -1049,8 +1049,17 @@ func (s *Server) updateDownload(w http.ResponseWriter, r *http.Request) (any, er
 
 func (s *Server) updateApply(w http.ResponseWriter, r *http.Request) (any, error) {
 	st := s.Updater.Status()
+	if s.Log != nil {
+		s.Log.Info("updater_apply_start", "current", st.Current, "target", st.Latest, "staged", st.StagedVersion)
+	}
 	if _, err := s.Updater.Apply(); err != nil {
+		if s.Log != nil {
+			s.Log.Error("updater_apply_failed", "current", st.Current, "target", st.Latest, "err", err.Error())
+		}
 		return nil, bad(err.Error())
+	}
+	if s.Log != nil {
+		s.Log.Info("updater_apply_ok", "target", st.Latest)
 	}
 	if s.Telemetry != nil {
 		s.Telemetry.Track("client_update_applied", map[string]any{"targetVersion": st.Latest})
