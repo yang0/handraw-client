@@ -29,28 +29,11 @@ export async function openBackgroundTab(url) {
         },
       };
     } catch {
-      // Target window may have just closed; fall through to creating a minimized window.
+      // Fall through to explicit user-actionable error below.
     }
   }
 
-  // No normal window exists: open a minimized temporary window so silent
-  // scraping still succeeds instead of throwing "No current window".
-  const win = await chrome.windows.create({ url, focused: false, state: "minimized" });
-  const tab = Array.isArray(win?.tabs) ? win.tabs[0] : null;
-  if (!tab?.id) {
-    if (win?.id != null) await chrome.windows.remove(win.id).catch(() => {});
-    throw new Error("无法在 Chrome 中创建后台巡检标签页，请打开一个 Chrome 窗口后重试");
-  }
-  return {
-    tab,
-    cleanup: async () => {
-      if (win?.id != null) {
-        await chrome.windows.remove(win.id).catch(async () => {
-          if (tab?.id != null) await chrome.tabs.remove(tab.id).catch(() => {});
-        });
-      } else if (tab?.id != null) {
-        await chrome.tabs.remove(tab.id).catch(() => {});
-      }
-    },
-  };
+  // Never spawn a fresh blank/unlogged-in Chrome window that traps the user on a
+  // login wall (#557). Surface a clear prompt so the user reuses their logged-in Chrome.
+  throw new Error("未检测到已打开的 Chrome 窗口，请先打开你已登录目标平台的 Chrome 浏览器后重试");
 }
