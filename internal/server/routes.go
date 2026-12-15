@@ -316,6 +316,14 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/viral/deepfetch/worker/progress", s.h(s.viralDeepFetchWorkerProgress))
 	m.HandleFunc("POST /api/viral/deepfetch/worker/report", s.h(s.viralDeepFetchWorkerReport))
 
+	// Paid cloud viral data relay proxy (#540)
+	m.HandleFunc("GET /api/viral/cloud/catalog", s.h(s.viralCloudCatalog))
+	m.HandleFunc("POST /api/viral/cloud/quote", s.h(s.viralCloudQuote))
+	m.HandleFunc("POST /api/viral/cloud/query", s.h(s.viralCloudQuery))
+	m.HandleFunc("POST /api/viral/cloud/accounts", s.h(s.viralCloudAddAccount))
+	m.HandleFunc("POST /api/viral/cloud/sync", s.h(s.viralCloudSync))
+	m.HandleFunc("POST /api/viral/cloud/save-item", s.h(s.viralCloudSaveItem))
+
 	// extensible prompt packs (local-only open-source & community prompt libraries) (#480)
 	m.HandleFunc("GET /api/prompt-packs", s.h(s.promptPacksList))
 	m.HandleFunc("GET /api/prompt-packs/market", s.h(s.promptPacksMarketList))

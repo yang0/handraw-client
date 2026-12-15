@@ -2,6 +2,7 @@ import { api, clear, closeModal, copyText, el, localImg, onEvent, openURL, showM
 import { createCardSizeSwitcher, masonry } from "../masonry.js";
 import { createTextModelPicker } from "../skills-ui.js";
 import { openClipperSetupModal } from "./inspirations.js";
+import { createHotRanksController, openCloudSyncConfirmModal, renderCloudAccountSearchPane } from "./viral_cloud.js";
 
 const PLATFORM_META = {
   douyin: { label: "抖音", short: "抖音", tone: "dy" },
@@ -21,6 +22,8 @@ const RADAR_PLATFORMS = [
   { id: "all", label: "全部平台" },
   { id: "douyin", label: "抖音" },
   { id: "xiaohongshu", label: "小红书" },
+  { id: "wechat_article", label: "公众号 ☁" },
+  { id: "wechat_channels", label: "视频号 ☁" },
   { id: "x_article", label: "X" },
   { id: "bilibili", label: "B站" },
   { id: "youtube", label: "YouTube" },
@@ -31,6 +34,8 @@ const VAULT_PLATFORM_FILTERS = [
   { id: "all", label: "全部" },
   { id: "xiaohongshu", label: "小红书" },
   { id: "douyin", label: "抖音" },
+  { id: "wechat_article", label: "公众号" },
+  { id: "wechat_channels", label: "视频号" },
   { id: "bilibili", label: "B站" },
   { id: "youtube", label: "YouTube" },
   { id: "x_article", label: "X 文章" },
@@ -523,6 +528,16 @@ export async function renderViral(root, ctx) {
   }
 
   let liveRefreshTimer = null;
+  const hotRanksCtrl = createHotRanksController({
+    onSavedToVault: async () => {
+      await loadVault();
+      updateHeader();
+    },
+    onTrackedAccount: async () => {
+      await loadRadarOverview();
+      updateHeader();
+    },
+  });
   let syncStripRetireTimer = null;
   let activeDrawerRefresh = null;
   let activeAddTrackerRefresh = null;
@@ -1489,6 +1504,7 @@ export async function renderViral(root, ctx) {
     const unreadCount = state.radarUnreadTotal || state.stats.unreadPosts || 0;
     tabBar.append(
       mkTab("radar", "对标雷达", unreadCount, unreadCount > 0),
+      mkTab("ranks", "🏆 热门榜单", 0),
       mkTab("vault", "我的爆款库", state.vaultTotal)
     );
 
@@ -1504,7 +1520,7 @@ export async function renderViral(root, ctx) {
         el("button", {
           type: "button",
           class: "btn btn-sm",
-          title: "按当前平台立即触发一次静默巡检",
+          title: "按当前平台立即触发一次巡检（云端账号会先展示费用确认）",
           onClick: () => triggerRadarSync("", state.radarPlatform),
         }, "↻ 立即巡检"),
         el("button", {
@@ -1521,6 +1537,15 @@ export async function renderViral(root, ctx) {
         }, "＋ 添加对标号"),
         sizeSwitcher.el
       );
+    } else if (state.tab === "ranks") {
+      headActions.append(
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          title: "重新拉取最新榜单目录与状态",
+          onClick: () => hotRanksCtrl.refresh(bodyEl),
+        }, "↻ 刷新目录")
+      );
     } else {
       headActions.append(
         clipperBtn,
@@ -1532,45 +1557,67 @@ export async function renderViral(root, ctx) {
   }
 
   async function triggerRadarSync(accountId = "", platform = "all") {
+    const matchedAccounts = state.accounts.filter((a) =>
+      (accountId ? a.id === accountId : a.enabled) && (platform === "all" || a.platform === platform)
+    );
+    const cloudMatches = matchedAccounts.filter((a) => a.engine === "cloud");
+    const freeMatches = matchedAccounts.filter((a) => a.engine !== "cloud");
+
     try {
-      const res = await api("POST", "/api/viral/radar/sync", { accountId, platform });
-      const d = Number(res?.directStarted || 0);
-      const e = Number(res?.extQueued || 0);
-      if (d === 0 && e === 0) {
-        const hasEnabled = state.accounts.some((a) => a.enabled && (platform === "all" || a.platform === platform));
-        toast(hasEnabled
-          ? "该平台当前处于风控冷却或配额保护期（点击单个账号的 ↻ 可强制单次重试）"
-          : "当前筛选下还没有已启用的对标号");
-        return;
-      }
-      for (const a of state.accounts) {
-        if ((accountId ? a.id === accountId : a.enabled) && (platform === "all" || a.platform === platform)) {
-          const prev = state.syncActivity.get(a.id);
-          if (!prev || prev.stage === "done" || prev.stage === "error") {
-            state.syncActivity.set(a.id, {
-              stage: "queued",
-              stageLabel: a.engine === "direct" ? "已触发直连抓取…" : "已入队，等待 Chrome 捕手接单…",
-              progress: 18,
-              added: 0,
-              finishedAt: 0,
-              dismissed: false,
-            });
+      let ranFree = false;
+      if (freeMatches.length > 0 || cloudMatches.length === 0) {
+        const res = await api("POST", "/api/viral/radar/sync", { accountId, platform });
+        const d = Number(res?.directStarted || 0);
+        const e = Number(res?.extQueued || 0);
+        if (d === 0 && e === 0 && cloudMatches.length === 0) {
+          const hasEnabled = state.accounts.some((a) => a.enabled && (platform === "all" || a.platform === platform));
+          toast(hasEnabled
+            ? "该平台当前处于风控冷却或配额保护期（点击单个账号的 ↻ 可强制单次重试）"
+            : "当前筛选下还没有已启用的对标号");
+          return;
+        }
+        if (d > 0 || e > 0) {
+          ranFree = true;
+          for (const a of freeMatches) {
+            const prev = state.syncActivity.get(a.id);
+            if (!prev || prev.stage === "done" || prev.stage === "error") {
+              state.syncActivity.set(a.id, {
+                stage: "queued",
+                stageLabel: a.engine === "direct" ? "已触发直连抓取…" : "已入队，等待 Chrome 捕手接单…",
+                progress: 18,
+                added: 0,
+                finishedAt: 0,
+                dismissed: false,
+              });
+            }
           }
+          renderRadarSyncStrip();
+          const parts = [];
+          if (d > 0) parts.push(`${d} 个直连号（B站/YouTube/RSS）已在后台拉取`);
+          if (e > 0) {
+            parts.push(
+              res?.workerOnline
+                ? `${e} 个扩展巡检号（抖音/小红书/X）已派发给 Chrome 灵感捕手静默巡检`
+                : `${e} 个扩展巡检号（抖音/小红书/X）已入队，请打开已安装「手绘风灵感捕手」的 Chrome`
+            );
+          }
+          if (parts.length) toast(parts.join("；"));
         }
       }
-      renderRadarSyncStrip();
-      const parts = [];
-      if (d > 0) parts.push(`${d} 个直连号（B站/YouTube/RSS）已在后台拉取`);
-      if (e > 0) {
-        parts.push(
-          res?.workerOnline
-            ? `${e} 个扩展巡检号（抖音/小红书/X）已派发给 Chrome 灵感捕手静默巡检`
-            : `${e} 个扩展巡检号（抖音/小红书/X）已入队，请打开已安装「手绘风灵感捕手」的 Chrome`
-        );
+
+      if (cloudMatches.length > 0) {
+        await openCloudSyncConfirmModal(cloudMatches, {
+          onSynced: async () => {
+            await loadRadarOverview();
+            if (state.tab === "radar") {
+              await resetAndLoadRadarPosts();
+            }
+          },
+        });
+      } else if (ranFree) {
+        await loadRadarOverview();
+        if (state.tab === "radar") renderBody();
       }
-      toast(parts.join("；"));
-      await loadRadarOverview();
-      if (state.tab === "radar") renderBody();
     } catch (err) {
       toast(err?.message || "触发巡检失败");
     }
@@ -1582,6 +1629,8 @@ export async function renderViral(root, ctx) {
     clear(bodyEl);
     if (state.tab === "radar") {
       renderRadarTab();
+    } else if (state.tab === "ranks") {
+      hotRanksCtrl.mount(bodyEl);
     } else {
       renderVaultTab();
     }
@@ -2734,6 +2783,7 @@ export async function renderViral(root, ctx) {
 
   function openAddAccountsModal() {
     let step = "compose"; // compose | tracking
+    let composeMode = "links"; // links | cloud_search
     let trackedIds = [];
     let trackedSnapshot = [];
     let modalWarnings = [];
@@ -2795,7 +2845,42 @@ export async function renderViral(root, ctx) {
       submitBtn.disabled = false;
       submitBtn.textContent = "加入并开始抓取";
 
+      const modeToggle = el("div", { class: "vr-seg-tabs", role: "tablist", style: { alignSelf: "flex-start" } },
+        el("button", {
+          type: "button",
+          class: "vr-seg-tab" + (composeMode === "links" ? " is-active" : ""),
+          onClick: () => {
+            if (composeMode === "links") return;
+            composeMode = "links";
+            renderComposeStep();
+          },
+        }, "粘贴主页链接"),
+        el("button", {
+          type: "button",
+          class: "vr-seg-tab" + (composeMode === "cloud_search" ? " is-active" : ""),
+          onClick: () => {
+            if (composeMode === "cloud_search") return;
+            composeMode = "cloud_search";
+            renderComposeStep();
+          },
+        }, "☁ 搜索公众号 / 视频号")
+      );
+
+      if (composeMode === "cloud_search") {
+        const cloudHost = el("div", { class: "col", style: { gap: "10px" } });
+        modalBody.append(modeToggle, cloudHost);
+        renderCloudAccountSearchPane(cloudHost, modalFoot, {
+          groupInput: groupIn,
+          onAccountAdded: async () => {
+            await loadRadarOverview();
+            if (state.tab === "radar") renderBody();
+          },
+        });
+        return;
+      }
+
       modalBody.append(
+        modeToggle,
         el("div", { class: "vr-add-engines" },
           el("span", { class: "vr-engine-pill is-direct" }, "⚡ 客户端直连：B站 / YouTube / RSS"),
           el("span", { class: "vr-engine-pill is-ext" },

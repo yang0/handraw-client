@@ -1,0 +1,466 @@
+package server
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/yang0/handraw-client/internal/site"
+	"github.com/yang0/handraw-client/internal/viral"
+)
+
+func wrapSiteErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	var he *site.APIError
+	if errors.As(err, &he) {
+		msg := strings.TrimSpace(he.Message)
+		if msg == "" {
+			msg = he.Error()
+		}
+		return &apiError{Status: he.Status, Msg: msg}
+	}
+	var ne *site.NetworkError
+	if errors.As(err, &ne) {
+		st := http.StatusBadGateway
+		if ne.Timeout {
+			st = http.StatusGatewayTimeout
+		}
+		return &apiError{Status: st, Msg: ne.Error()}
+	}
+	return &apiError{Status: http.StatusBadGateway, Msg: err.Error()}
+}
+
+func (s *Server) viralCloudCatalog(_ http.ResponseWriter, req *http.Request) (any, error) {
+	if s.Site == nil {
+		return nil, bad("站点客户端未初始化")
+	}
+	raw, err := s.Site.GetPublic(req.Context(), "/api/v1/viral-data/catalog")
+	if err != nil {
+		return nil, wrapSiteErr(err)
+	}
+	var out any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *Server) viralCloudQuote(_ http.ResponseWriter, req *http.Request) (any, error) {
+	if s.Site == nil || !s.Site.LoggedIn() {
+		return nil, &apiError{Status: http.StatusUnauthorized, Msg: "请先登录手绘风账号后再使用云端爆款数据"}
+	}
+	var body struct {
+		Items        []map[string]any `json:"items"`
+		Action       string           `json:"action"`
+		Params       map[string]any   `json:"params"`
+		ForceRefresh bool             `json:"forceRefresh"`
+		AccountIDs   []string         `json:"accountIds"`
+		Platform     string           `json:"platform"`
+	}
+	if err := decode(req, &body); err != nil {
+		return nil, err
+	}
+
+	items := body.Items
+	var accountMeta []map[string]any
+	if len(items) == 0 && strings.TrimSpace(body.Action) != "" {
+		items = []map[string]any{{
+			"action":       strings.TrimSpace(body.Action),
+			"params":       body.Params,
+			"forceRefresh": body.ForceRefresh,
+		}}
+	} else if len(items) == 0 && (len(body.AccountIDs) > 0 || strings.TrimSpace(body.Platform) != "") {
+		r := s.viralRadar()
+		if r == nil {
+			return nil, bad("对标雷达服务尚未初始化")
+		}
+		idSet := map[string]bool{}
+		for _, id := range body.AccountIDs {
+			if t := strings.TrimSpace(id); t != "" {
+				idSet[t] = true
+			}
+		}
+		platNorm := ""
+		if p := strings.TrimSpace(body.Platform); p != "" && p != "all" {
+			platNorm = viral.NormalizePlatform(p)
+		}
+		for _, acc := range r.ListAccounts() {
+			if acc.Engine != viral.RadarEngineCloud {
+				continue
+			}
+			if len(idSet) > 0 && !idSet[acc.ID] {
+				continue
+			}
+			if len(idSet) == 0 && !acc.Enabled {
+				continue
+			}
+			if platNorm != "" && acc.Platform != platNorm {
+				continue
+			}
+			act, params, ok := viral.CloudQueryParamsForAccount(acc)
+			if !ok {
+				continue
+			}
+			items = append(items, map[string]any{
+				"action":       act,
+				"params":       params,
+				"forceRefresh": body.ForceRefresh,
+			})
+			accountMeta = append(accountMeta, map[string]any{
+				"accountId": acc.ID,
+				"name":      acc.Name,
+				"platform":  acc.Platform,
+			})
+		}
+		if len(items) == 0 {
+			return map[string]any{
+				"enabled":      true,
+				"balanceCents": 0,
+				"totalCents":   0,
+				"sufficient":   true,
+				"items":        []any{},
+				"accounts":     []any{},
+			}, nil
+		}
+	}
+
+	raw, err := s.Site.Send(req.Context(), "POST", "/api/v1/viral-data/quote", map[string]any{
+		"items": items,
+	})
+	if err != nil {
+		return nil, wrapSiteErr(err)
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, err
+	}
+	if len(accountMeta) > 0 {
+		out["accounts"] = accountMeta
+	}
+	return out, nil
+}
+
+func (s *Server) viralCloudQuery(_ http.ResponseWriter, req *http.Request) (any, error) {
+	if s.Site == nil || !s.Site.LoggedIn() {
+		return nil, &apiError{Status: http.StatusUnauthorized, Msg: "请先登录手绘风账号后再使用云端爆款数据"}
+	}
+	var body struct {
+		Action         string         `json:"action"`
+		Params         map[string]any `json:"params"`
+		ForceRefresh   bool           `json:"forceRefresh"`
+		IdempotencyKey string         `json:"idempotencyKey"`
+	}
+	if err := decode(req, &body); err != nil {
+		return nil, err
+	}
+	act := strings.TrimSpace(body.Action)
+	if act == "" {
+		return nil, bad("缺少 action 参数")
+	}
+	idem := strings.TrimSpace(req.Header.Get("Idempotency-Key"))
+	if idem == "" {
+		idem = strings.TrimSpace(body.IdempotencyKey)
+	}
+	if idem == "" {
+		idem = "cli-" + uuid.New().String()
+	}
+	payload := map[string]any{
+		"action":         act,
+		"params":         body.Params,
+		"forceRefresh":   body.ForceRefresh,
+		"idempotencyKey": idem,
+	}
+	raw, err := s.Site.Send(req.Context(), "POST", "/api/v1/viral-data/query", payload)
+	if err != nil {
+		return nil, wrapSiteErr(err)
+	}
+	var out any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, err
+	}
+	s.trackViralFeature("viral_cloud_query", map[string]any{"action": act})
+	return out, nil
+}
+
+func (s *Server) viralCloudAddAccount(_ http.ResponseWriter, req *http.Request) (any, error) {
+	r := s.viralRadar()
+	if r == nil {
+		return nil, bad("对标雷达服务尚未初始化")
+	}
+	var in viral.CloudAccountInput
+	if err := decode(req, &in); err != nil {
+		return nil, err
+	}
+	acc, created, err := r.AddCloudAccount(in)
+	if err != nil {
+		return nil, bad(err.Error())
+	}
+	s.trackViralFeature("viral_cloud_add_account", map[string]any{"platform": acc.Platform, "created": created})
+	return map[string]any{
+		"ok":      true,
+		"created": created,
+		"account": acc,
+	}, nil
+}
+
+type cloudQueryResp struct {
+	OK         bool   `json:"ok"`
+	SnapshotID string `json:"snapshotId"`
+	FetchedAt  string `json:"fetchedAt"`
+	Items      []struct {
+		ID          string `json:"id"`
+		Title       string `json:"title"`
+		Summary     string `json:"summary"`
+		AuthorName  string `json:"authorName"`
+		CoverURL    string `json:"coverUrl"`
+		SourceURL   string `json:"sourceUrl"`
+		PublishedAt string `json:"publishedAt"`
+		ContentType string `json:"contentType"`
+		Metrics     struct {
+			Views    int64 `json:"views"`
+			Likes    int64 `json:"likes"`
+			Collects int64 `json:"collects"`
+			Comments int64 `json:"comments"`
+			Shares   int64 `json:"shares"`
+		} `json:"metrics"`
+	} `json:"items"`
+	Billing struct {
+		Status       string `json:"status"`
+		CacheHit     bool   `json:"cacheHit"`
+		ChargedCents int64  `json:"chargedCents"`
+		BalanceCents int64  `json:"balanceCents"`
+	} `json:"billing"`
+}
+
+func (s *Server) viralCloudSync(_ http.ResponseWriter, req *http.Request) (any, error) {
+	if s.Site == nil || !s.Site.LoggedIn() {
+		return nil, &apiError{Status: http.StatusUnauthorized, Msg: "请先登录手绘风账号后再同步云端对标账号"}
+	}
+	r := s.viralRadar()
+	if r == nil {
+		return nil, bad("对标雷达服务尚未初始化")
+	}
+	var body struct {
+		AccountIDs   []string `json:"accountIds"`
+		Platform     string   `json:"platform"`
+		ForceRefresh bool     `json:"forceRefresh"`
+	}
+	if err := decode(req, &body); err != nil {
+		return nil, err
+	}
+
+	idSet := map[string]bool{}
+	for _, id := range body.AccountIDs {
+		if t := strings.TrimSpace(id); t != "" {
+			idSet[t] = true
+		}
+	}
+	platNorm := ""
+	if p := strings.TrimSpace(body.Platform); p != "" && p != "all" {
+		platNorm = viral.NormalizePlatform(p)
+	}
+
+	var targets []viral.RadarAccount
+	for _, acc := range r.ListAccounts() {
+		if acc.Engine != viral.RadarEngineCloud {
+			continue
+		}
+		if len(idSet) > 0 && !idSet[acc.ID] {
+			continue
+		}
+		if len(idSet) == 0 && !acc.Enabled {
+			continue
+		}
+		if platNorm != "" && acc.Platform != platNorm {
+			continue
+		}
+		targets = append(targets, acc)
+	}
+	if len(targets) == 0 {
+		return map[string]any{
+			"ok":                true,
+			"synced":            0,
+			"failed":            0,
+			"totalChargedCents": 0,
+			"results":           []any{},
+		}, nil
+	}
+
+	synced := 0
+	failed := 0
+	var totalCharged int64
+	var lastBalance int64
+	hasBalance := false
+	results := make([]map[string]any, 0, len(targets))
+
+	for _, acc := range targets {
+		act, params, ok := viral.CloudQueryParamsForAccount(acc)
+		if !ok {
+			failed++
+			results = append(results, map[string]any{
+				"accountId": acc.ID,
+				"name":      acc.Name,
+				"ok":        false,
+				"error":     "账号缺少云端查询标识，请重新搜索添加",
+			})
+			continue
+		}
+		payload := map[string]any{
+			"action":         act,
+			"params":         params,
+			"forceRefresh":   body.ForceRefresh,
+			"idempotencyKey": "sync-" + acc.ID + "-" + uuid.New().String()[:8],
+		}
+		var resp cloudQueryResp
+		err := s.Site.Do(req.Context(), "POST", "/api/v1/viral-data/query", payload, &resp)
+		if err != nil {
+			failed++
+			msg := wrapSiteErr(err).Error()
+			_, _ = r.IngestWorkerReport(viral.RadarWorkerReport{
+				AccountID: acc.ID,
+				Status:    viral.RadarStatusError,
+				Error:     msg,
+			})
+			results = append(results, map[string]any{
+				"accountId": acc.ID,
+				"name":      acc.Name,
+				"ok":        false,
+				"error":     msg,
+			})
+			continue
+		}
+
+		totalCharged += resp.Billing.ChargedCents
+		lastBalance = resp.Billing.BalanceCents
+		hasBalance = true
+
+		posts := make([]viral.RadarWorkerPost, 0, len(resp.Items))
+		for _, it := range resp.Items {
+			posts = append(posts, viral.RadarWorkerPost{
+				ItemID:      it.ID,
+				Title:       it.Title,
+				Summary:     it.Summary,
+				SourceURL:   it.SourceURL,
+				CoverURL:    it.CoverURL,
+				ContentType: it.ContentType,
+				PublishedAt: it.PublishedAt,
+				Metrics: viral.Metrics{
+					Views:    it.Metrics.Views,
+					Likes:    it.Metrics.Likes,
+					Collects: it.Metrics.Collects,
+					Comments: it.Metrics.Comments,
+					Shares:   it.Metrics.Shares,
+				},
+			})
+		}
+		added, ingestErr := r.IngestWorkerReport(viral.RadarWorkerReport{
+			AccountID: acc.ID,
+			Status:    viral.RadarStatusOK,
+			Mode:      viral.FetchModeIncremental,
+			Posts:     posts,
+		})
+		if ingestErr != nil {
+			failed++
+			results = append(results, map[string]any{
+				"accountId": acc.ID,
+				"name":      acc.Name,
+				"ok":        false,
+				"error":     ingestErr.Error(),
+			})
+			continue
+		}
+		synced++
+		results = append(results, map[string]any{
+			"accountId":    acc.ID,
+			"name":         acc.Name,
+			"ok":           true,
+			"added":        added,
+			"itemCount":    len(posts),
+			"chargedCents": resp.Billing.ChargedCents,
+			"cacheHit":     resp.Billing.CacheHit,
+			"snapshotId":   resp.SnapshotID,
+		})
+	}
+
+	out := map[string]any{
+		"ok":                true,
+		"synced":            synced,
+		"failed":            failed,
+		"totalChargedCents": totalCharged,
+		"results":           results,
+	}
+	if hasBalance {
+		out["balanceCents"] = lastBalance
+	}
+	return out, nil
+}
+
+func (s *Server) viralCloudSaveItem(_ http.ResponseWriter, req *http.Request) (any, error) {
+	var body struct {
+		ID          string `json:"id"`
+		Platform    string `json:"platform"`
+		ContentType string `json:"contentType"`
+		Title       string `json:"title"`
+		Summary     string `json:"summary"`
+		AuthorName  string `json:"authorName"`
+		AuthorAvatar string `json:"authorAvatar"`
+		CoverURL    string `json:"coverUrl"`
+		SourceURL   string `json:"sourceUrl"`
+		PublishedAt string `json:"publishedAt"`
+		Category    string `json:"category"`
+		Metrics     struct {
+			Views    int64 `json:"views"`
+			Likes    int64 `json:"likes"`
+			Collects int64 `json:"collects"`
+			Comments int64 `json:"comments"`
+			Shares   int64 `json:"shares"`
+		} `json:"metrics"`
+	}
+	if err := decode(req, &body); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(body.Title) == "" && strings.TrimSpace(body.SourceURL) == "" {
+		return nil, bad("缺少标题或链接")
+	}
+	plat := viral.NormalizePlatform(body.Platform)
+	if plat == "" {
+		plat = viral.PlatformOther
+	}
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+	post := &viral.RadarPost{
+		ID:           "cloud_" + strings.TrimSpace(body.ID),
+		CanonicalKey: viral.CanonicalKeyFor(plat, body.SourceURL, body.ID),
+		Platform:     plat,
+		AuthorName:   strings.TrimSpace(body.AuthorName),
+		AuthorAvatar: strings.TrimSpace(body.AuthorAvatar),
+		Group:        strings.TrimSpace(body.Category),
+		ContentType:  strings.TrimSpace(body.ContentType),
+		Title:        strings.TrimSpace(body.Title),
+		Summary:      strings.TrimSpace(body.Summary),
+		SourceURL:    strings.TrimSpace(body.SourceURL),
+		CoverURL:     strings.TrimSpace(body.CoverURL),
+		PublishedAt:  strings.TrimSpace(body.PublishedAt),
+		FetchedAt:    nowStr,
+		Metrics: viral.Metrics{
+			Views:    body.Metrics.Views,
+			Likes:    body.Metrics.Likes,
+			Collects: body.Metrics.Collects,
+			Comments: body.Metrics.Comments,
+			Shares:   body.Metrics.Shares,
+		},
+	}
+	if post.CanonicalKey == "" {
+		post.CanonicalKey = fmt.Sprintf("%s:cloud:%s", plat, uuid.New().String()[:12])
+	}
+	item, merged, err := s.saveRadarPostToVault(req.Context(), post, body.Title, body.Summary, "")
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"ok": true, "item": item, "merged": merged}, nil
+}

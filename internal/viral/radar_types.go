@@ -3,9 +3,11 @@ package viral
 // Radar engine modes:
 //   - "direct": fetched silently in pure Go (YouTube official RSS, Bilibili space API, WeChat album, RSS/Atom, WeChat Channels preview)
 //   - "extension": fetched silently via the user's logged-in Chrome handraw-clipper worker (Douyin, Xiaohongshu, X, WeChat MP backend)
+//   - "cloud": fetched strictly on-demand via Handraw cloud relay (WeChat Official Account / WeChat Channels paid data API, #540)
 const (
 	RadarEngineDirect    = "direct"
 	RadarEngineExtension = "extension"
+	RadarEngineCloud     = "cloud"
 )
 
 // Fetch modes for benchmark radar vs on-demand single-post deep fetch (#518).
@@ -80,9 +82,10 @@ type RadarAccount struct {
 	ID                 string `json:"id"`
 	Platform           string `json:"platform"`           // douyin | xiaohongshu | bilibili | youtube
 	Engine             string `json:"engine"`             // direct | extension
-	ProfileURL         string `json:"profileUrl"`         // normalized profile URL
-	PlatformUserID     string `json:"platformUserId"`     // UC... | mid | sec_uid | xhs_uid
-	Name               string `json:"name"`               // creator display name
+	ProfileURL         string            `json:"profileUrl"`         // normalized profile URL
+	PlatformUserID     string            `json:"platformUserId"`     // UC... | mid | sec_uid | xhs_uid
+	CloudParams        map[string]string `json:"cloudParams,omitempty"` // cloud relay lookup params (account/wxId/bizInfo/keyword) (#540)
+	Name               string            `json:"name"`               // creator display name
 	Handle             string `json:"handle,omitempty"`   // @handle or short id
 	AvatarURL          string `json:"avatarUrl,omitempty"`
 	Bio                string `json:"bio,omitempty"`

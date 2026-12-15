@@ -167,6 +167,12 @@ func (s *RadarService) enrichAccountSyncState(a *RadarAccount, workerOnline bool
 		return
 	}
 	switch a.Status {
+	case RadarStatusIdle:
+		if a.Engine == RadarEngineCloud {
+			a.Stage = "idle"
+			a.Progress = 0
+			a.StageLabel = "☁ 云端按需同步（手动触发，不自动扣费）"
+		}
 	case RadarStatusQueued:
 		a.Stage = "queued"
 		a.Progress = 18
@@ -839,6 +845,10 @@ func (s *RadarService) AddAccountsFromText(ctx context.Context, rawText, group s
 		s.mu.Lock()
 		wOnline := !s.workerLastSeen.IsZero() && time.Since(s.workerLastSeen) <= 3*time.Minute
 		s.mu.Unlock()
+		if acc.Engine == RadarEngineCloud {
+			// Paid cloud relay accounts are strictly manual/on-demand via /api/viral/cloud/sync (#540).
+			continue
+		}
 		if acc.Engine == RadarEngineDirect {
 			s.setSyncStage(acc.ID, "queued", "已入队，准备直连拉取主页…", 18, 0)
 			s.enrichAccountSyncState(&acc, wOnline)
@@ -956,6 +966,10 @@ func (s *RadarService) TriggerSync(ctx context.Context, accountID, platform stri
 			continue
 		}
 		if pNorm != "" && acc.Platform != pNorm {
+			continue
+		}
+		if acc.Engine == RadarEngineCloud {
+			// Paid cloud relay accounts are strictly manual/on-demand via /api/viral/cloud/sync (#540).
 			continue
 		}
 		if acc.Engine == RadarEngineDirect {

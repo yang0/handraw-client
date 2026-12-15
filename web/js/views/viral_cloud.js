@@ -1,0 +1,868 @@
+import { api, clear, closeModal, el, openURL, showModal, toast, viralCoverImg } from "../api.js";
+
+const CLOUD_PLATFORM_LABELS = {
+  wechat_article: "公众号",
+  wechat_channels: "视频号",
+  xiaohongshu: "小红书",
+  douyin: "抖音",
+  weibo: "微博",
+  bilibili: "B站",
+  zhihu: "知乎",
+  toutiao: "头条",
+  baidu: "百度",
+  kuaishou: "快手",
+  multi: "全网热点",
+};
+
+export function fmtYuanCents(cents) {
+  return `¥${(Number(cents || 0) / 100).toFixed(2)}`;
+}
+
+function fmtShortNum(n) {
+  const v = Number(n || 0);
+  if (!v) return "";
+  if (v >= 100000000) return `${(v / 100000000).toFixed(1)}亿`;
+  if (v >= 10000) return `${(v / 10000).toFixed(1)}万`;
+  return String(v);
+}
+
+function fmtCooldown(sec) {
+  const s = Number(sec || 0);
+  if (s <= 0) return "";
+  const m = Math.ceil(s / 60);
+  if (m >= 60) return `${Math.floor(m / 60)}h ${m % 60}m`;
+  return `${m} 分钟`;
+}
+
+function fmtTimeShort(iso) {
+  if (!iso) return "";
+  try {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return String(iso).slice(0, 16).replace("T", " ");
+    return d.toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+  } catch {
+    return String(iso).slice(0, 16);
+  }
+}
+
+function makeIdemKey(prefix = "cli") {
+  try {
+    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+      return `${prefix}-${crypto.randomUUID()}`;
+    }
+  } catch {
+    // fallback
+  }
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+/**
+ * Open a transparent pre-flight quote confirmation modal before syncing cloud accounts.
+ */
+export async function openCloudSyncConfirmModal(cloudAccounts, { onSynced, openWallet } = {}) {
+  if (!Array.isArray(cloudAccounts) || !cloudAccounts.length) return;
+  const accountIds = cloudAccounts.map((a) => a.id);
+
+  const shell = el("div", { class: "vr-cloud-confirm col", style: { gap: "12px" } },
+    el("div", { class: "muted", style: { fontSize: "13px" } }, "正在向云端核对 24h 缓存与精确报价…")
+  );
+  const foot = el("div", { class: "vr-add-foot row" },
+    el("button", { type: "button", class: "btn", onClick: () => closeModal() }, "取消")
+  );
+
+  showModal("☁ 云端对标同步确认", el("div", { class: "col", style: { gap: "12px" } }, shell, foot), [], {
+    hideFooter: true,
+    className: "modal-works-dir-migrate",
+  });
+
+  let quoteResp;
+  try {
+    quoteResp = await api("POST", "/api/viral/cloud/quote", { accountIds });
+  } catch (err) {
+    clear(shell);
+    const msg = err?.message || "获取云端报价失败";
+    const needLogin = /登录|401/.test(msg);
+    shell.append(
+      el("div", { class: "vr-cloud-err" }, msg),
+      needLogin
+        ? el("div", { class: "muted", style: { fontSize: "12.5px" } }, "请先点击左下角账号区域登录手绘风账号后再使用云端同步。")
+        : null
+    );
+    return;
+  }
+
+  const items = Array.isArray(quoteResp?.items) ? quoteResp.items : [];
+  const totalCents = Number(quoteResp?.totalCents || 0);
+  const balanceCents = Number(quoteResp?.balanceCents || 0);
+  const sufficient = Boolean(quoteResp?.sufficient ?? (balanceCents >= totalCents));
+  const enabled = Boolean(quoteResp?.enabled);
+
+  let freeCnt = 0;
+  let cacheCnt = 0;
+  let missCnt = 0;
+  for (const it of items) {
+    if (it.entitled) freeCnt++;
+    else if (it.cacheHit) cacheCnt++;
+    else missCnt++;
+  }
+
+  clear(shell);
+  clear(foot);
+
+  if (!enabled) {
+    shell.append(el("div", { class: "vr-cloud-err" }, "云端爆款数据服务暂未开启，请稍后再试。"));
+    foot.append(el("button", { type: "button", class: "btn", onClick: () => closeModal() }, "关闭"));
+    return;
+  }
+
+  shell.append(
+    el("div", { class: "vr-cloud-quote-summary" },
+      el("div", { class: "vr-cloud-quote-row" },
+        el("span", null, `待同步云端账号（${cloudAccounts.length} 个）`),
+        el("strong", { style: { fontSize: "16px", color: totalCents === 0 ? "#176037" : "var(--accent)" } },
+          totalCents === 0 ? "¥0.00（免费复看）" : fmtYuanCents(totalCents)
+        )
+      ),
+      el("div", { class: "vr-cloud-quote-pills" },
+        freeCnt > 0 ? el("span", { class: "vr-cloud-pill is-free" }, `✓ 已解锁免费 ×${freeCnt}`) : null,
+        cacheCnt > 0 ? el("span", { class: "vr-cloud-pill is-cache" }, `⚡ 24h 共享缓存半价 ×${cacheCnt}`) : null,
+        missCnt > 0 ? el("span", { class: "vr-cloud-pill is-miss" }, `☁ 实时原价拉取 ×${missCnt}`) : null
+      ),
+      el("div", { class: "muted", style: { fontSize: "12px", marginTop: "4px" } },
+        `当前账户现金余额：${fmtYuanCents(balanceCents)} · 同快照 24h 内免重复付费，失败自动 100% 退回`
+      )
+    ),
+    el("div", { class: "vr-cloud-acc-list" },
+      ...cloudAccounts.map((acc, idx) => {
+        const q = items[idx] || {};
+        const tagText = q.entitled
+          ? "免费复看"
+          : (q.cacheHit ? `半价 ${fmtYuanCents(q.priceCents)}` : `原价 ${fmtYuanCents(q.priceCents)}`);
+        const tagCls = q.entitled ? "is-free" : (q.cacheHit ? "is-cache" : "is-miss");
+        return el("div", { class: "vr-cloud-acc-row" },
+          el("span", { class: "vr-cloud-acc-name" }, `${acc.platform === "wechat_channels" ? "视频号" : "公众号"} · ${acc.name}`),
+          el("span", { class: `vr-cloud-pill ${tagCls}` }, tagText)
+        );
+      })
+    )
+  );
+
+  if (!sufficient) {
+    shell.append(
+      el("div", { class: "vr-cloud-err" }, `余额不足（需要 ${fmtYuanCents(totalCents)}，当前 ${fmtYuanCents(balanceCents)}），请先充值。`)
+    );
+    foot.append(
+      el("button", { type: "button", class: "btn", onClick: () => closeModal() }, "取消"),
+      el("button", {
+        type: "button",
+        class: "btn btn-primary",
+        onClick: () => {
+          closeModal();
+          if (openWallet) openWallet();
+          else openURL("https://www.handraw-style.com/?view=wallet");
+        },
+      }, "去网页端充值 ↗")
+    );
+    return;
+  }
+
+  const runBtn = el("button", {
+    type: "button",
+    class: "btn btn-primary",
+    onClick: async () => {
+      runBtn.disabled = true;
+      runBtn.textContent = "正在同步云端数据…";
+      try {
+        const res = await api("POST", "/api/viral/cloud/sync", { accountIds });
+        const synced = Number(res?.synced || 0);
+        const failed = Number(res?.failed || 0);
+        const charged = Number(res?.totalChargedCents || 0);
+        const added = (res?.results || []).reduce((sum, r) => sum + Number(r.added || 0), 0);
+        closeModal();
+        const parts = [`已同步 ${synced} 个云端账号`];
+        if (added > 0) parts.push(`新增 ${added} 条动态`);
+        if (charged > 0) parts.push(`扣费 ${fmtYuanCents(charged)}`);
+        else parts.push("本次免费复看");
+        if (failed > 0) parts.push(`${failed} 个失败（未扣费）`);
+        toast(parts.join(" · "));
+        if (onSynced) await onSynced(res);
+      } catch (err) {
+        runBtn.disabled = false;
+        runBtn.textContent = totalCents === 0 ? "免费同步当前快照" : `确认云端同步 (${fmtYuanCents(totalCents)})`;
+        toast(err?.message || "云端同步失败");
+      }
+    },
+  }, totalCents === 0 ? "免费同步当前快照" : `确认云端同步 (${fmtYuanCents(totalCents)})`);
+
+  foot.append(
+    el("button", { type: "button", class: "btn", onClick: () => closeModal() }, "取消"),
+    runBtn
+  );
+}
+
+/**
+ * Renders the "☁ 搜索公众号 / 视频号" pane inside the "添加对标号" modal.
+ */
+export function renderCloudAccountSearchPane(container, footContainer, { groupInput, onAccountAdded } = {}) {
+  clear(container);
+  clear(footContainer);
+
+  let platform = "wechat_article"; // wechat_article | wechat_channels
+  let lastQuote = null;
+  let lastResults = [];
+  let searching = false;
+
+  const kwInput = el("input", {
+    type: "search",
+    class: "input",
+    placeholder: "输入公众号名称或微信号（如：少数派、量子位）",
+    style: { flex: "1" },
+  });
+  const quoteLine = el("div", { class: "vr-cloud-search-quote muted" }, "输入关键词后自动核对 24h 缓存与报价（命中半价 ¥0.03，实时原价 ¥0.06）");
+  const resultWrap = el("div", { class: "vr-cloud-search-results" });
+  const errLine = el("div", { class: "vr-add-error" });
+
+  const searchBtn = el("button", {
+    type: "button",
+    class: "btn btn-primary btn-sm",
+    onClick: () => void runSearch(),
+  }, "搜索");
+
+  function currentAction() {
+    return platform === "wechat_channels" ? "channels.search_users" : "wechat.search_users";
+  }
+
+  let quoteTimer = null;
+  async function refreshQuote() {
+    const kw = kwInput.value.trim();
+    if (!kw) {
+      lastQuote = null;
+      quoteLine.textContent = "输入关键词后自动核对 24h 缓存与报价（命中半价 ¥0.03，实时原价 ¥0.06）";
+      searchBtn.textContent = "搜索";
+      return;
+    }
+    quoteLine.textContent = "正在核对 24h 缓存报价…";
+    try {
+      const res = await api("POST", "/api/viral/cloud/quote", {
+        action: currentAction(),
+        params: { keyword: kw, page: 1 },
+      });
+      const q = res?.items?.[0] || null;
+      lastQuote = q;
+      if (!res?.enabled || !q?.enabled) {
+        quoteLine.textContent = "云端搜索服务暂未开启";
+        searchBtn.textContent = "搜索";
+        return;
+      }
+      const bal = fmtYuanCents(res?.balanceCents || 0);
+      if (q.entitled) {
+        quoteLine.textContent = `✓ 当前关键词 24h 内已解锁，本次免费搜索 · 余额 ${bal}`;
+        searchBtn.textContent = "免费搜索";
+      } else if (q.cacheHit) {
+        quoteLine.textContent = `⚡ 命中 24h 共享缓存 · 半价 ${fmtYuanCents(q.priceCents)} · 余额 ${bal}`;
+        searchBtn.textContent = `${fmtYuanCents(q.priceCents)} 搜索`;
+      } else {
+        quoteLine.textContent = `☁ 实时搜索 · 原价 ${fmtYuanCents(q.priceCents)} · 余额 ${bal}`;
+        searchBtn.textContent = `${fmtYuanCents(q.priceCents)} 搜索`;
+      }
+    } catch (err) {
+      lastQuote = null;
+      quoteLine.textContent = err?.message || "需登录手绘风账号后才可使用云端搜索";
+      searchBtn.textContent = "搜索";
+    }
+  }
+
+  kwInput.addEventListener("input", () => {
+    clearTimeout(quoteTimer);
+    quoteTimer = setTimeout(() => void refreshQuote(), 380);
+  });
+  kwInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      void runSearch();
+    }
+  });
+
+  function paintResults() {
+    clear(resultWrap);
+    if (!lastResults.length) return;
+    for (const acc of lastResults) {
+      const m = acc.metrics || {};
+      const addBtn = el("button", {
+        type: "button",
+        class: "btn btn-primary btn-sm",
+        onClick: async () => {
+          addBtn.disabled = true;
+          addBtn.textContent = "加入中…";
+          try {
+            const res = await api("POST", "/api/viral/cloud/accounts", {
+              platform: acc.platform || platform,
+              name: acc.name,
+              account: acc.account || "",
+              wxId: acc.wxId || "",
+              bizInfo: acc.bizInfo || "",
+              avatarUrl: acc.avatarUrl || "",
+              bio: acc.bio || "",
+              followers: Number(m.followers || 0),
+              group: groupInput ? groupInput.value.trim() : "",
+            });
+            addBtn.textContent = res?.created ? "✓ 已加入" : "✓ 已更新";
+            toast(`已加入云端对标：${acc.name}（点击「↻ 立即巡检」按需同步作品）`);
+            if (onAccountAdded) await onAccountAdded(res?.account);
+          } catch (err) {
+            addBtn.disabled = false;
+            addBtn.textContent = "＋ 追踪";
+            toast(err?.message || "加入失败");
+          }
+        },
+      }, "＋ 追踪");
+
+      resultWrap.append(
+        el("div", { class: "vr-cloud-search-card" },
+          acc.avatarUrl
+            ? el("img", { class: "vr-creator-ava", style: { width: "36px", height: "36px" }, src: viralCoverImg(acc.avatarUrl), alt: "" })
+            : el("span", { class: "vr-plat-badge is-wx", style: { position: "static" } }, platform === "wechat_channels" ? "视频号" : "公众号"),
+          el("div", { class: "col", style: { gap: "2px", minWidth: 0, flex: "1" } },
+            el("strong", { style: { fontSize: "13.5px" } }, acc.name || acc.account || "未命名账号"),
+            el("span", { class: "muted", style: { fontSize: "11.5px" } },
+              [
+                acc.account ? `ID: ${acc.account}` : "",
+                m.followers ? `${fmtShortNum(m.followers)} 粉` : "",
+                m.works ? `${m.works} 作品` : "",
+                acc.verifyInfo || "",
+              ].filter(Boolean).join(" · ") || "云端标准库认证账号"
+            ),
+            acc.bio ? el("span", { class: "muted", style: { fontSize: "11.5px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, acc.bio) : null
+          ),
+          addBtn
+        )
+      );
+    }
+  }
+
+  async function runSearch() {
+    const kw = kwInput.value.trim();
+    if (!kw || searching) return;
+    searching = true;
+    errLine.textContent = "";
+    searchBtn.disabled = true;
+    searchBtn.textContent = "搜索中…";
+    try {
+      const res = await api("POST", "/api/viral/cloud/query", {
+        action: currentAction(),
+        params: { keyword: kw, page: 1 },
+        idempotencyKey: makeIdemKey("search"),
+      });
+      lastResults = Array.isArray(res?.items) ? res.items : [];
+      if (!lastResults.length) {
+        errLine.textContent = "未找到匹配账号，可以换个简称再试。";
+      } else {
+        const charged = Number(res?.billing?.chargedCents || 0);
+        toast(charged > 0 ? `找到 ${lastResults.length} 个账号（已扣费 ${fmtYuanCents(charged)}）` : `找到 ${lastResults.length} 个账号（已解锁免费）`);
+      }
+      paintResults();
+      void refreshQuote();
+    } catch (err) {
+      errLine.textContent = err?.message || "云端搜索失败";
+    } finally {
+      searching = false;
+      searchBtn.disabled = false;
+      if (!lastQuote) searchBtn.textContent = "搜索";
+    }
+  }
+
+  const platBtns = [
+    { id: "wechat_article", label: "公众号 ☁", ph: "输入公众号名称或微信号（如：少数派、量子位）" },
+    { id: "wechat_channels", label: "视频号 ☁", ph: "输入视频号博主名称关键词" },
+  ];
+  const platBar = el("div", { class: "row", style: { gap: "6px" } });
+  function paintPlatBar() {
+    clear(platBar);
+    for (const p of platBtns) {
+      platBar.append(el("button", {
+        type: "button",
+        class: "pp-pack-pill" + (platform === p.id ? " is-active" : ""),
+        onClick: () => {
+          if (platform === p.id) return;
+          platform = p.id;
+          kwInput.placeholder = p.ph;
+          lastResults = [];
+          errLine.textContent = "";
+          paintPlatBar();
+          paintResults();
+          void refreshQuote();
+        },
+      }, p.label));
+    }
+  }
+  paintPlatBar();
+
+  container.append(
+    el("div", { class: "vr-add-engines" },
+      el("span", { class: "vr-engine-pill is-direct" }, "☁ 手绘风云端中转 · 仅按需手动扣费 · 绝不后台自动扣费")
+    ),
+    platBar,
+    el("div", { class: "row", style: { gap: "8px", alignItems: "center" } }, kwInput, searchBtn),
+    quoteLine,
+    groupInput ? el("div", { class: "col", style: { gap: "4px" } }, groupInput) : null,
+    errLine,
+    resultWrap
+  );
+
+  footContainer.append(
+    el("button", { type: "button", class: "btn", onClick: () => closeModal() }, "完成关闭")
+  );
+  setTimeout(() => kwInput.focus(), 40);
+}
+
+/**
+ * Renders TAB 2: 🏆 热门榜单 inside the desktop client Viral view.
+ */
+export function createHotRanksController({ onSavedToVault, onTrackedAccount, openWallet } = {}) {
+  const rankState = {
+    catalog: null,
+    catalogLoaded: false,
+    catalogError: "",
+    action: "",
+    category: "",
+    platformId: 2,
+    date: "",
+    quote: null,
+    balanceCents: null,
+    quoteLoading: false,
+    quoteError: "",
+    result: null,
+    querying: false,
+    error: "",
+    notice: "",
+    autoLoadedKey: "",
+    savedKeys: new Set(),
+  };
+
+  function currentRankMeta() {
+    return (rankState.catalog?.ranks || []).find((r) => r.action === rankState.action) || null;
+  }
+
+  function currentParams() {
+    const meta = currentRankMeta();
+    if (!meta) return {};
+    const p = {};
+    if (rankState.date) p.date = rankState.date;
+    if (Array.isArray(meta.categories) && meta.categories.length && rankState.category) {
+      p.category = rankState.category;
+    }
+    if (Array.isArray(meta.platforms) && meta.platforms.length) {
+      p.platform = rankState.platformId;
+    }
+    return p;
+  }
+
+  async function loadCatalog(hostEl, force = false) {
+    if (rankState.catalogLoaded && !force) {
+      render(hostEl);
+      if (rankState.action && !rankState.quote && !rankState.quoteLoading) {
+        void fetchQuote(hostEl);
+      }
+      return;
+    }
+    rankState.catalogError = "";
+    render(hostEl);
+    try {
+      const res = await api("GET", "/api/viral/cloud/catalog");
+      rankState.catalog = res;
+      rankState.catalogLoaded = true;
+      if (!rankState.action) {
+        const first = (res?.ranks || []).find((r) => r.enabled) || (res?.ranks || [])[0];
+        if (first) applyRankDefaults(first, res);
+      }
+      render(hostEl);
+      if (rankState.action) void fetchQuote(hostEl);
+    } catch (err) {
+      rankState.catalogLoaded = true;
+      rankState.catalogError = err?.message || "读取热门榜单目录失败";
+      render(hostEl);
+    }
+  }
+
+  function applyRankDefaults(rank, cat) {
+    rankState.action = rank.action;
+    rankState.category = rank.defaultCategory || rank.categories?.[0] || "";
+    rankState.platformId = rank.defaultPlatform || rank.platforms?.[0]?.id || 2;
+    rankState.date = rank.action === "rank.wechat_dark_horse"
+      ? (cat?.defaultMondayDate || cat?.defaultRankDate || "")
+      : (rank.action === "rank.hotspot"
+          ? (cat?.todayDate || cat?.defaultRankDate || "")
+          : (cat?.defaultRankDate || ""));
+    rankState.result = null;
+    rankState.quote = null;
+    rankState.error = "";
+    rankState.notice = "";
+    rankState.autoLoadedKey = "";
+  }
+
+  async function fetchQuote(hostEl) {
+    if (!rankState.action) return;
+    rankState.quoteLoading = true;
+    rankState.quoteError = "";
+    render(hostEl);
+    try {
+      const res = await api("POST", "/api/viral/cloud/quote", {
+        action: rankState.action,
+        params: currentParams(),
+      });
+      const q = res?.items?.[0] || null;
+      rankState.quote = q;
+      rankState.balanceCents = typeof res?.balanceCents === "number" ? res.balanceCents : null;
+      rankState.quoteLoading = false;
+      render(hostEl);
+      // Auto-load ONLY when already entitled (¥0). Never auto-charge!
+      if (q && q.entitled && q.enabled) {
+        const loadKey = `${q.cacheKey}:${q.snapshotId}`;
+        if (rankState.autoLoadedKey !== loadKey) {
+          rankState.autoLoadedKey = loadKey;
+          void runQuery(hostEl, false, true);
+        }
+      }
+    } catch (err) {
+      rankState.quoteLoading = false;
+      rankState.quote = null;
+      rankState.quoteError = err?.message || "获取报价失败";
+      render(hostEl);
+    }
+  }
+
+  async function runQuery(hostEl, forceRefresh = false, silentNotice = false) {
+    if (!rankState.action || rankState.querying) return;
+    rankState.querying = true;
+    rankState.error = "";
+    if (!silentNotice) rankState.notice = "";
+    render(hostEl);
+    try {
+      const res = await api("POST", "/api/viral/cloud/query", {
+        action: rankState.action,
+        params: currentParams(),
+        forceRefresh,
+        idempotencyKey: makeIdemKey("rank"),
+      });
+      rankState.result = res;
+      if (typeof res?.billing?.balanceCents === "number") {
+        rankState.balanceCents = res.billing.balanceCents;
+      }
+      const charged = Number(res?.billing?.chargedCents || 0);
+      if (!silentNotice) {
+        if (charged === 0) rankState.notice = "当前快照已解锁，本次免费复看。";
+        else if (res?.billing?.cacheHit) rankState.notice = `命中 24h 共享缓存，已半价扣费 ${fmtYuanCents(charged)}。`;
+        else rankState.notice = `已实时拉取最新榜单并扣费 ${fmtYuanCents(charged)}，24h 内同快照免重复付费。`;
+      }
+      rankState.querying = false;
+      render(hostEl);
+      // Update quote silently so cooldown + entitled_free badge refresh immediately
+      void fetchQuote(hostEl);
+    } catch (err) {
+      rankState.querying = false;
+      rankState.error = err?.message || "榜单拉取失败";
+      render(hostEl);
+    }
+  }
+
+  function render(hostEl) {
+    if (!hostEl || !hostEl.isConnected) return;
+    clear(hostEl);
+
+    if (!rankState.catalogLoaded) {
+      hostEl.append(el("div", { class: "vr-rank-empty muted" }, "正在读取全网爆款榜单目录…"));
+      return;
+    }
+    if (rankState.catalogError) {
+      hostEl.append(
+        el("div", { class: "vr-cloud-err" }, rankState.catalogError),
+        el("button", { type: "button", class: "btn btn-sm", style: { marginTop: "8px" }, onClick: () => void loadCatalog(hostEl, true) }, "重试")
+      );
+      return;
+    }
+
+    const ranks = rankState.catalog?.ranks || [];
+    if (!ranks.length) {
+      hostEl.append(el("div", { class: "vr-rank-empty muted" }, "暂无可用热门榜单"));
+      return;
+    }
+
+    const meta = currentRankMeta();
+    const q = rankState.quote;
+    const serviceReady = Boolean(rankState.catalog?.enabled && meta?.enabled);
+    const needLogin = /登录|401/.test(rankState.quoteError);
+    const insufficient = Boolean(q && !q.entitled && rankState.balanceCents !== null && rankState.balanceCents < q.priceCents);
+
+    // 1. Top Rank Switcher + Date Picker
+    const dateInput = el("input", {
+      type: "date",
+      class: "input vr-rank-date",
+      value: rankState.date,
+      max: rankState.catalog?.todayDate || "",
+      onChange: (e) => {
+        rankState.date = e.currentTarget.value;
+        rankState.result = null;
+        rankState.autoLoadedKey = "";
+        void fetchQuote(hostEl);
+      },
+    });
+
+    const topBar = el("div", { class: "vr-rank-toolbar" },
+      el("div", { class: "pp-pack-pills", role: "tablist", "aria-label": "热门榜单选择" },
+        ...ranks.map((r) => el("button", {
+          type: "button",
+          role: "tab",
+          class: "pp-pack-pill" + (r.action === rankState.action ? " is-active" : ""),
+          onClick: () => {
+            if (r.action === rankState.action) return;
+            applyRankDefaults(r, rankState.catalog);
+            void fetchQuote(hostEl);
+          },
+        }, r.label))
+      ),
+      el("label", { class: "vr-rank-date-wrap" }, el("span", { class: "muted" }, "日期"), dateInput)
+    );
+
+    // 2. Category / Platform sub-chips
+    let subBar = null;
+    if (meta && ((meta.categories && meta.categories.length) || (meta.platforms && meta.platforms.length))) {
+      subBar = el("div", { class: "vr-rank-subchips" },
+        ...(meta.categories || []).map((cat) => el("button", {
+          type: "button",
+          class: "vr-sample-chip" + (cat === rankState.category ? " is-active" : ""),
+          onClick: () => {
+            if (cat === rankState.category) return;
+            rankState.category = cat;
+            rankState.result = null;
+            rankState.autoLoadedKey = "";
+            void fetchQuote(hostEl);
+          },
+        }, cat)),
+        ...(meta.platforms || []).map((pl) => el("button", {
+          type: "button",
+          class: "vr-sample-chip" + (pl.id === rankState.platformId ? " is-active" : ""),
+          onClick: () => {
+            if (pl.id === rankState.platformId) return;
+            rankState.platformId = pl.id;
+            rankState.result = null;
+            rankState.autoLoadedKey = "";
+            void fetchQuote(hostEl);
+          },
+        }, pl.label))
+      );
+    }
+
+    // 3. Quote & Unlock Bar
+    let statusPill = null;
+    if (!serviceReady) {
+      statusPill = el("span", { class: "vr-cloud-pill" }, "服务暂未开启");
+    } else if (needLogin) {
+      statusPill = el("span", { class: "vr-cloud-pill is-cache" },
+        `24h 共享缓存半价 ${fmtYuanCents(meta?.cachePriceCents ?? 3)} · 原价 ${fmtYuanCents(meta?.basePriceCents ?? 6)}`
+      );
+    } else if (rankState.quoteLoading) {
+      statusPill = el("span", { class: "vr-cloud-pill" }, "核对缓存报价中…");
+    } else if (q?.entitled) {
+      statusPill = el("span", { class: "vr-cloud-pill is-free" }, "✓ 已解锁 · 当前快照免费看");
+    } else if (q?.cacheHit) {
+      statusPill = el("span", { class: "vr-cloud-pill is-cache" }, `⚡ 24h 共享缓存半价 ${fmtYuanCents(q.priceCents)}`);
+    } else if (q) {
+      statusPill = el("span", { class: "vr-cloud-pill is-miss" }, `☁ 实时原价 ${fmtYuanCents(q.priceCents)}`);
+    }
+
+    let actionBtn = null;
+    if (!serviceReady) {
+      actionBtn = el("span", { class: "muted", style: { fontSize: "12px" } }, "等待服务端开启");
+    } else if (needLogin) {
+      actionBtn = el("span", { class: "muted", style: { fontSize: "12px" } }, "请先在左下角登录手绘风账号");
+    } else if (insufficient) {
+      actionBtn = el("button", {
+        type: "button",
+        class: "btn btn-primary btn-sm",
+        onClick: () => {
+          if (openWallet) openWallet();
+          else openURL("https://www.handraw-style.com/?view=wallet");
+        },
+      }, "余额不足 · 去充值 ↗");
+    } else if (q?.entitled && rankState.result) {
+      actionBtn = el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        disabled: rankState.querying || !q.canRefresh,
+        onClick: () => {
+          if (!q.canRefresh) return toast(`冷却中，约 ${fmtCooldown(q.refreshCooldownLeftSec)} 后可刷新`);
+          if (!confirm(`强制刷新将拉取最新快照，需按原价支付 ${fmtYuanCents(q.basePriceCents)}。确定继续吗？`)) return;
+          void runQuery(hostEl, true, false);
+        },
+      }, rankState.querying
+        ? "刷新中…"
+        : (q.canRefresh ? `↻ 刷新最新 (${fmtYuanCents(q.basePriceCents)})` : `↻ ${fmtCooldown(q.refreshCooldownLeftSec)} 后可刷新`));
+    } else {
+      actionBtn = el("button", {
+        type: "button",
+        class: "btn btn-primary btn-sm",
+        disabled: rankState.querying || rankState.quoteLoading || !q,
+        onClick: () => void runQuery(hostEl, false, false),
+      }, rankState.querying
+        ? "拉取中…"
+        : (q?.entitled ? "免费查看榜单" : (q ? `${fmtYuanCents(q.priceCents)} 解锁榜单` : "解锁榜单")));
+    }
+
+    const quoteBar = el("div", { class: "vr-rank-quotebar" },
+      el("div", { class: "col", style: { gap: "3px", minWidth: 0 } },
+        el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
+          el("strong", { style: { fontSize: "14.5px" } }, meta?.label || "热门榜单"),
+          statusPill
+        ),
+        el("span", { class: "muted", style: { fontSize: "12px" } },
+          [
+            meta?.updateHint || "",
+            "解锁后当前快照 24h 内免费复看，未刷新不重复扣费",
+            rankState.balanceCents !== null ? `余额 ${fmtYuanCents(rankState.balanceCents)}` : "",
+            rankState.result?.fetchedAt ? `更新于 ${fmtTimeShort(rankState.result.fetchedAt)}` : "",
+          ].filter(Boolean).join(" · ")
+        )
+      ),
+      el("div", { class: "row", style: { gap: "8px", flexShrink: 0 } }, actionBtn)
+    );
+
+    const wrap = el("div", { class: "vr-rank-view col", style: { gap: "12px" } },
+      topBar,
+      subBar,
+      quoteBar,
+      rankState.notice ? el("div", { class: "vr-cloud-ok" }, rankState.notice) : null,
+      rankState.error ? el("div", { class: "vr-cloud-err" }, rankState.error) : null
+    );
+
+    // 4. Result Cards
+    if (rankState.result) {
+      const items = Array.isArray(rankState.result.items) ? rankState.result.items : [];
+      if (!items.length) {
+        wrap.append(el("div", { class: "vr-rank-empty muted" }, "该日期 / 分类下暂无上榜数据，可尝试切换日期或分类。"));
+      } else {
+        const listEl = el("div", { class: "vr-rank-list" });
+        for (let i = 0; i < items.length; i++) {
+          const it = items[i];
+          const rankNo = it.rank || (i + 1);
+          const m = it.metrics || {};
+          const saveKey = it.id || `${rankState.action}:${i}`;
+          const isSaved = rankState.savedKeys.has(saveKey);
+          const canTrackAuthor = Boolean(
+            it.authorName && (it.platform === "wechat_article" || it.platform === "wechat_channels")
+          );
+
+          const saveBtn = el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            disabled: isSaved,
+            onClick: async () => {
+              saveBtn.disabled = true;
+              saveBtn.textContent = "收藏中…";
+              try {
+                const res = await api("POST", "/api/viral/cloud/save-item", it);
+                rankState.savedKeys.add(saveKey);
+                saveBtn.textContent = "✓ 已入爆款库";
+                toast(`✓ 已收藏到「我的爆款库」：${it.title}`);
+                if (onSavedToVault) await onSavedToVault(res?.item);
+              } catch (err) {
+                saveBtn.disabled = false;
+                saveBtn.textContent = "★ 收藏";
+                toast(err?.message || "收藏失败");
+              }
+            },
+          }, isSaved ? "✓ 已入爆款库" : "★ 收藏");
+
+          const trackBtn = canTrackAuthor
+            ? el("button", {
+                type: "button",
+                class: "btn btn-sm",
+                title: "加入对标雷达（云端按需追踪）",
+                onClick: async () => {
+                  trackBtn.disabled = true;
+                  try {
+                    await api("POST", "/api/viral/cloud/accounts", {
+                      platform: it.platform,
+                      name: it.authorName,
+                      account: it.authorId || "",
+                      avatarUrl: it.authorAvatar || "",
+                      group: it.category || "",
+                    });
+                    trackBtn.textContent = "✓ 已追踪";
+                    toast(`已加入对标雷达：${it.authorName}`);
+                    if (onTrackedAccount) await onTrackedAccount();
+                  } catch (err) {
+                    trackBtn.disabled = false;
+                    toast(err?.message || "追踪失败");
+                  }
+                },
+              }, "＋ 追踪博主")
+            : null;
+
+          listEl.append(
+            el("article", { class: "vr-rank-item" },
+              el("span", { class: "vr-rank-no" + (rankNo <= 3 ? " is-top" : "") }, `#${rankNo}`),
+              it.coverUrl
+                ? el("img", {
+                    class: "vr-rank-thumb",
+                    src: viralCoverImg(it.coverUrl),
+                    alt: "",
+                    loading: "lazy",
+                    onError: (e) => { e.currentTarget.style.display = "none"; },
+                  })
+                : null,
+              el("div", { class: "vr-rank-main col" },
+                el("strong", {
+                  class: "vr-rank-title",
+                  onClick: () => { if (it.sourceUrl) openURL(it.sourceUrl); },
+                  style: { cursor: it.sourceUrl ? "pointer" : "default" },
+                }, it.title || `榜单 #${rankNo}`),
+                it.summary ? el("p", { class: "vr-rank-summary" }, it.summary) : null,
+                el("div", { class: "vr-rank-meta" },
+                  it.platform ? el("span", null, CLOUD_PLATFORM_LABELS[it.platform] || it.platform) : null,
+                  it.authorName ? el("span", null, `@${it.authorName}`) : null,
+                  it.category ? el("span", null, `#${it.category}`) : null,
+                  m.views ? el("span", null, `阅读/热度 ${fmtShortNum(m.views)}`) : null,
+                  m.likes ? el("span", null, `👍 ${fmtShortNum(m.likes)}`) : null,
+                  m.collects ? el("span", null, `★ ${fmtShortNum(m.collects)}`) : null,
+                  m.comments ? el("span", null, `💬 ${fmtShortNum(m.comments)}`) : null,
+                  m.growthPct ? el("span", { style: { color: "var(--accent)", fontWeight: 700 } }, `飙升 ${m.growthPct}`) : null,
+                  it.publishedAt ? el("span", null, String(it.publishedAt).slice(0, 16)) : null
+                )
+              ),
+              el("div", { class: "vr-rank-acts" },
+                saveBtn,
+                trackBtn,
+                it.sourceUrl
+                  ? el("button", { type: "button", class: "btn btn-sm", onClick: () => openURL(it.sourceUrl) }, "原文 ↗")
+                  : null
+              )
+            )
+          );
+        }
+        wrap.append(listEl);
+      }
+    } else {
+      wrap.append(
+        el("div", { class: "vr-rank-empty" },
+          el("strong", { style: { fontSize: "14.5px", color: "var(--ink)" } },
+            needLogin ? "登录手绘风账号后即可解锁全网热门榜单" : "点击上方解锁按钮查看完整榜单"
+          ),
+          el("p", { class: "muted", style: { fontSize: "12.5px", margin: "6px 0 0", maxWidth: "520px", lineHeight: "1.6" } },
+            "官方每日 19:05 自动预热公众号 10万+、小红书爆文与抖音飙升榜；命中 24h 共享缓存立享半价，解锁后的快照 24 小时内免费复看，支持一键收藏进爆款库与追踪公众号/视频号博主。"
+          )
+        )
+      );
+    }
+
+    hostEl.append(wrap);
+  }
+
+  return {
+    mount(hostEl) {
+      void loadCatalog(hostEl, false);
+    },
+    refresh(hostEl) {
+      void loadCatalog(hostEl, true);
+    },
+  };
+}
