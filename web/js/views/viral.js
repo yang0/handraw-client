@@ -3720,7 +3720,7 @@ export async function renderViral(root, ctx) {
         metricsChips.length
           ? el("div", { class: "vr-metrics-row vr-radar-foot-metrics" }, ...metricsChips)
           : el("span", { class: "muted", style: { fontSize: "12px" } }, dt || ""),
-        el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap", justifyContent: "flex-end" } },
+        el("div", { class: "vr-radar-foot-actions" },
           copyBody
             ? el("button", {
                 type: "button",

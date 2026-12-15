@@ -6718,9 +6718,13 @@ dialog.modal-asset-detail {
 .vr-metric-chip {
   display: inline-flex;
   align-items: center;
-  padding: 1px 7px;
+  gap: 3px;
+  padding: 2px 8px;
   border-radius: 999px;
   font-size: 11.5px;
+  line-height: 1.35;
+  white-space: nowrap;
+  flex-shrink: 0;
   color: var(--ink-muted);
   background: var(--paper);
   border: 1px solid var(--line);
@@ -9610,12 +9614,37 @@ dialog.modal.modal-viral-lightbox .modal-inner {
 .vr-radar-foot {
   justify-content: space-between;
   align-items: center;
-  gap: 10px;
-  padding: 12px 18px;
+  gap: 8px 12px;
+  padding: 10px 16px;
 }
 .vr-radar-foot-metrics {
-  flex: 1;
+  flex: 1 1 220px;
   min-width: 0;
+  align-items: center;
+}
+.vr-radar-foot-actions {
+  flex: 0 1 auto;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-left: auto;
+}
+/* In 2-column split studio modal, right pane is narrow — stack metrics neatly above action buttons (#556). */
+.vr-studio-grid:not(.is-editorial):not(.is-text-only) .vr-radar-foot {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+.vr-studio-grid:not(.is-editorial):not(.is-text-only) .vr-radar-foot-metrics {
+  flex: 0 0 auto;
+  width: 100%;
+}
+.vr-studio-grid:not(.is-editorial):not(.is-text-only) .vr-radar-foot-actions {
+  width: 100%;
+  margin-left: 0;
+  justify-content: flex-end;
 }
 
 @media (max-width: 860px) {
