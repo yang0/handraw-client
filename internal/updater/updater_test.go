@@ -636,4 +636,10 @@ func TestApplyMissingStagedAutoClearsAndMacTranslocationGuard(t *testing.T) {
 	if macErr == nil || !strings.Contains(macErr.Error(), "App Translocation") {
 		t.Fatalf("expected App Translocation guidance error, got %v", macErr)
 	}
+
+	// macOS mounted DMG (/Volumes/...) read-only path must return a clear guidance message.
+	_, dmgErr := applyMac("/Volumes/手绘风/手绘风.app/Contents/MacOS/handraw", "/tmp/update.zip")
+	if dmgErr == nil || !strings.Contains(dmgErr.Error(), "只读磁盘映像") {
+		t.Fatalf("expected mounted DMG guidance error, got %v", dmgErr)
+	}
 }

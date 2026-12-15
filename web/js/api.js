@@ -638,6 +638,16 @@ export function toast(msg, opts = {}) {
       onClick: () => t.remove(),
     }, "✕");
 
+    const helpBtn = el("button", {
+      type: "button",
+      class: "btn btn-sm toast-copy-btn",
+      title: "扫码加群联系群主或前往官网论坛留言",
+      onClick: () => showSupportModal({
+        title: "遇到问题？扫码加群或去论坛留言",
+        errorText: text,
+      }),
+    }, "💬 求助");
+
     const copyBtn = el("button", {
       type: "button",
       class: "btn btn-sm toast-copy-btn",
@@ -673,7 +683,7 @@ export function toast(msg, opts = {}) {
     },
       el("div", { class: "toast-error-head" },
         el("span", { class: "toast-error-title" }, `⚠ ${headTitle}`),
-        el("div", { class: "toast-error-controls" }, copyBtn, closeBtn)
+        el("div", { class: "toast-error-controls" }, helpBtn, copyBtn, closeBtn)
       ),
       el("div", { class: "toast-error-msg" }, text),
       actionBtn ? el("div", { class: "toast-error-foot" }, actionBtn) : null
@@ -1249,6 +1259,181 @@ export function showStackedModal(title, bodyNode, footerNodes = [], opts = {}) {
   document.body.appendChild(dlg);
   openDialogModal(dlg);
   dlg._closeSelf = closeSelf;
+  return dlg;
+}
+
+let _cachedGroupQR = null;
+let _cachedGroupQRAt = 0;
+
+/**
+ * Open a stacked modal displaying the live WeChat support group QR code fetched
+ * from the website (/api/site/group-qr -> /api/community/group-qr), plus a
+ * direct link to leave a message on the official forum and one-click error copy (#541).
+ */
+export function showSupportModal(opts = {}) {
+  const errText = String(opts.errorText || "").trim();
+  const modalTitle = String(opts.title || "联系群主或前往论坛反馈");
+  const fallbackForum = "https://handraw-style.com/forum/";
+
+  const qrSlot = el("div", {
+    style: {
+      display: "flex",
+      flexDirection: "column",
+      alignItems: "center",
+      gap: "8px",
+      padding: "14px 12px",
+      borderRadius: "12px",
+      border: "1px solid var(--line)",
+      background: "var(--surface)",
+      textAlign: "center",
+    },
+  });
+
+  const forumBtn = el("button", {
+    type: "button",
+    class: "btn btn-primary",
+    onClick: () => openURL(forumBtn.dataset.href || fallbackForum),
+  }, "前往官网论坛留言 ↗");
+  forumBtn.dataset.href = fallbackForum;
+
+  const xBtn = el("button", {
+    type: "button",
+    class: "btn",
+    style: { display: "none" },
+    onClick: () => {
+      if (xBtn.dataset.href) openURL(xBtn.dataset.href);
+    },
+  }, "X 联系群主 ↗");
+
+  const body = el("div", { class: "col", style: { gap: "12px" } });
+
+  if (errText) {
+    const copyErrBtn = el("button", {
+      type: "button",
+      class: "btn btn-sm",
+      onClick: async () => {
+        const ok = await copyText(errText).catch(() => false);
+        copyErrBtn.textContent = ok ? "✓ 已复制报错信息" : "复制失败";
+        setTimeout(() => {
+          if (copyErrBtn.isConnected) copyErrBtn.textContent = "📋 复制报错信息";
+        }, 1800);
+      },
+    }, "📋 复制报错信息");
+
+    body.appendChild(
+      el("div", {
+        style: {
+          padding: "10px 12px",
+          borderRadius: "10px",
+          border: "1px solid color-mix(in srgb, var(--accent) 35%, var(--line))",
+          background: "color-mix(in srgb, var(--accent) 5%, var(--surface))",
+          display: "flex",
+          flexDirection: "column",
+          gap: "8px",
+        },
+      },
+        el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px" } },
+          el("span", { style: { fontSize: "12.5px", fontWeight: 600, color: "var(--accent)" } }, "当前报错信息（发给群主或附在论坛帖子中可更快定位）"),
+          copyErrBtn
+        ),
+        el("div", {
+          style: {
+            fontSize: "12px",
+            lineHeight: "1.5",
+            wordBreak: "break-word",
+            whiteSpace: "pre-wrap",
+            maxHeight: "120px",
+            overflowY: "auto",
+            color: "var(--ink)",
+            userSelect: "text",
+          },
+        }, errText)
+      )
+    );
+  }
+
+  body.appendChild(qrSlot);
+
+  const renderQR = (data, loading = false) => {
+    clear(qrSlot);
+    if (data?.forumUrl) forumBtn.dataset.href = data.forumUrl;
+    if (data?.xUrl) {
+      xBtn.dataset.href = data.xUrl;
+      xBtn.textContent = `${data.xLabel || "X 联系群主"} ↗`;
+      xBtn.style.display = "";
+    }
+    if (loading) {
+      qrSlot.appendChild(el("p", { class: "muted", style: { margin: "24px 0", fontSize: "13px" } }, "正在获取官网微信群二维码…"));
+      return;
+    }
+    const titleText = data?.title || "加入手绘风微信交流群";
+    const subText = data?.subtitle || "微信扫码加群联系群主排查问题，也可以直接前往官网论坛留言。";
+    qrSlot.appendChild(el("strong", { style: { fontSize: "14.5px" } }, titleText));
+    qrSlot.appendChild(el("p", { class: "muted", style: { margin: 0, fontSize: "12.5px", maxWidth: "360px" } }, subText));
+
+    if (data?.groupImage) {
+      const img = el("img", {
+        src: data.groupImage,
+        alt: data.groupLabel || "微信群二维码",
+        width: "200",
+        height: "200",
+        style: {
+          width: "200px",
+          height: "200px",
+          objectFit: "contain",
+          borderRadius: "10px",
+          border: "1px solid var(--line)",
+          background: "#fff",
+          padding: "6px",
+        },
+      });
+      img.addEventListener("error", () => {
+        img.replaceWith(el("p", { class: "muted", style: { margin: "12px 0", fontSize: "12.5px" } }, "二维码图片加载失败，请点击下方「刷新二维码」或前往官网论坛留言。"));
+      });
+      qrSlot.appendChild(img);
+    } else {
+      qrSlot.appendChild(
+        el("p", { style: { margin: "12px 0", fontSize: "12.5px", color: "var(--accent)" } },
+          `暂时无法获取微信群二维码${data?.error ? `（${data.error}）` : ""}，请直接点击下方前往官网论坛留言。`
+        )
+      );
+      qrSlot.appendChild(el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        onClick: () => loadQR(true),
+      }, "刷新二维码"));
+    }
+
+    if (data?.note) {
+      qrSlot.appendChild(el("p", { class: "muted", style: { margin: 0, fontSize: "12px", maxWidth: "360px" } }, data.note));
+    }
+  };
+
+  let dlg = null;
+  const closeBtn = el("button", { type: "button", class: "btn", onClick: () => dlg?._closeSelf?.() }, "关闭");
+  dlg = showStackedModal(modalTitle, body, [xBtn, forumBtn, closeBtn], { className: "modal-sm" });
+
+  const loadQR = async (forceRefresh = false) => {
+    const now = Date.now();
+    if (!forceRefresh && _cachedGroupQR && _cachedGroupQR.ok && now - _cachedGroupQRAt < 5 * 60 * 1000) {
+      renderQR(_cachedGroupQR, false);
+      return;
+    }
+    renderQR(_cachedGroupQR, true);
+    try {
+      const q = forceRefresh ? "?refresh=1" : "";
+      const res = await api("GET", `/api/site/group-qr${q}`, null, { skipAuthGate: true, silentAuth: true, skipCache: forceRefresh });
+      if (res?.ok && res?.groupImage) {
+        _cachedGroupQR = res;
+        _cachedGroupQRAt = Date.now();
+      }
+      renderQR(res || {}, false);
+    } catch (e) {
+      renderQR({ error: e?.message || "网络异常", forumUrl: fallbackForum }, false);
+    }
+  };
+
+  loadQR(false);
   return dlg;
 }
 

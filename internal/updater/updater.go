@@ -995,13 +995,17 @@ func applyMac(exe, staged string) (string, error) {
 	if strings.Contains(filepath.ToSlash(app), "/AppTranslocation/") {
 		return "", errors.New("当前应用运行在 macOS 临时只读沙箱（App Translocation）中，无法自动替换；请先将「手绘风.app」拖入「应用程序」文件夹后重新打开再升级")
 	}
+	if strings.HasPrefix(filepath.ToSlash(app), "/Volumes/") {
+		return "", fmt.Errorf("当前应用正从只读磁盘映像运行（%s），无法自动替换；请先将「手绘风.app」拖入「应用程序」文件夹后重新打开再升级", redactHomePath(app))
+	}
+	appDisplay := redactHomePath(app)
 	tmp := app + ".new"
 	_ = os.RemoveAll(tmp)
 	if err := unzipBundle(staged, tmp); err != nil {
 		if isPermissionOrReadOnlyErr(err) {
-			return "", fmt.Errorf("无法写入「应用程序」目录（macOS 权限限制）：请在系统设置 → 隐私与安全性 → App 管理中允许「手绘风」，或点击手动下载覆盖安装（%v）", err)
+			return "", fmt.Errorf("无法写入目录（%s，macOS 权限限制）：请在「系统设置 → 隐私与安全性 → App 管理」中允许「手绘风」，或点击手动下载覆盖安装（%v）", appDisplay, err)
 		}
-		return "", err
+		return "", fmt.Errorf("解压更新包失败（%s）：%w", appDisplay, err)
 	}
 	entries, _ := os.ReadDir(tmp)
 	var inner string
@@ -1021,14 +1025,14 @@ func applyMac(exe, staged string) (string, error) {
 	if err := os.Rename(app, old); err != nil {
 		_ = os.RemoveAll(tmp)
 		if isPermissionOrReadOnlyErr(err) {
-			return "", fmt.Errorf("替换「手绘风.app」被系统拒绝（macOS 权限限制）：请在系统设置 → 隐私与安全性 → App 管理中允许「手绘风」，或前往官网下载新版覆盖安装（%v）", err)
+			return "", fmt.Errorf("替换「%s」被系统拒绝（macOS 权限限制）：请在「系统设置 → 隐私与安全性 → App 管理」中允许「手绘风」，或前往官网下载新版覆盖安装（%v）", appDisplay, err)
 		}
-		return "", err
+		return "", fmt.Errorf("替换「%s」失败：%w", appDisplay, err)
 	}
 	if err := os.Rename(inner, app); err != nil {
 		_ = os.Rename(old, app)
 		_ = os.RemoveAll(tmp)
-		return "", err
+		return "", fmt.Errorf("写入新版本到「%s」失败：%w", appDisplay, err)
 	}
 	_ = os.RemoveAll(tmp)
 	_ = os.RemoveAll(old)
@@ -1037,6 +1041,19 @@ func applyMac(exe, staged string) (string, error) {
 		_ = exec.Command("xattr", "-dr", "com.apple.quarantine", app).Run()
 	}
 	return targetExe, nil
+}
+
+func redactHomePath(p string) string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return p
+	}
+	slashP := filepath.ToSlash(p)
+	slashHome := strings.TrimRight(filepath.ToSlash(home), "/")
+	if slashHome != "" && strings.HasPrefix(slashP, slashHome+"/") {
+		return "~" + slashP[len(slashHome):]
+	}
+	return p
 }
 
 func isPermissionOrReadOnlyErr(err error) bool {

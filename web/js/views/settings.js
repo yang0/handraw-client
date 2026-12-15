@@ -1,4 +1,4 @@
-import { api, clear, cloneData, closeModal, copyText, el, money, onEvent, openURL, setColorScheme, showModal, toast } from "../api.js";
+import { api, clear, cloneData, closeModal, copyText, el, money, onEvent, openURL, setColorScheme, showModal, showSupportModal, toast } from "../api.js";
 import { openWallet, economySyncHint, formatQuotaSummary, formatYuanMicros, parseEconomy } from "../economy.js";
 import { openPrivacyConsentDialog } from "../consent.js";
 import { createTextModelPicker } from "../skills-ui.js";
@@ -1785,7 +1785,7 @@ export async function renderSettings(root, ctx, params = {}) {
     btn.style.setProperty("--upd-pct", `${clampedPct}%`);
     btn.disabled = state === "busy";
     btn.setAttribute("aria-busy", String(state === "busy"));
-    if (titleText) btn.title = titleText;
+    btn.title = titleText || "";
     const existingLabel = prevState === state ? btn.querySelector(".upd-label") : null;
     if (existingLabel) {
       if (existingLabel.textContent !== label) existingLabel.textContent = label;
@@ -1926,6 +1926,13 @@ export async function renderSettings(root, ctx, params = {}) {
     updActionsRow.append(resUpdBtn, skillUpdBtn);
 
     clear(updBannerSlot);
+    const activeUpdError = lastApplyError || (!isDownloading && !isReady && curUpdState.error ? String(curUpdState.error) : "");
+    const buildUpdDiagnostic = (errMsg) => [
+      `当前版本：v${curUpdState.current || "?"}`,
+      `目标版本：${latestTag}`,
+      `系统环境：${navigator.platform || navigator.userAgent || "unknown"}`,
+      `失败原因：${errMsg}`,
+    ].join("\n");
     if (isDownloading) {
       lastApplyError = "";
       updBannerSlot.appendChild(
@@ -1933,10 +1940,14 @@ export async function renderSettings(root, ctx, params = {}) {
           el("span", null, `正在后台下载并校验新版 ${latestTag}（${pct}%），完成后可一键重启或在关闭软件时自动升级。`)
         )
       );
-    } else if (lastApplyError) {
+    } else if (activeUpdError) {
+      const diagText = buildUpdDiagnostic(activeUpdError);
+      const forumUrl = `${String(accRes?.siteBase || "https://handraw-style.com").replace(/\/+$/, "")}/forum/`;
+      const downloadUrl = `${String(accRes?.siteBase || "https://handraw-style.com").replace(/\/+$/, "")}/download`;
       updBannerSlot.appendChild(
         el("div", { class: "update-auto-banner", style: { borderColor: "color-mix(in srgb, var(--accent) 45%, var(--line))", background: "color-mix(in srgb, var(--accent) 6%, var(--surface))", flexDirection: "column", alignItems: "flex-start", gap: "8px" } },
-          el("span", { style: { color: "var(--accent)", fontWeight: 600 } }, `升级失败原因：${lastApplyError}`),
+          el("span", { style: { color: "var(--accent)", fontWeight: 600, wordBreak: "break-word" } }, `升级失败原因：${activeUpdError}`),
+          el("span", { class: "muted", style: { fontSize: "12px" } }, "可先重试或前往官网手动覆盖安装；如仍无法解决，请扫码加微信群联系群主或在官网论坛留言。"),
           el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap" } },
             el("button", {
               type: "button",
@@ -1954,8 +1965,29 @@ export async function renderSettings(root, ctx, params = {}) {
             el("button", {
               type: "button",
               class: "btn btn-sm",
-              onClick: () => openURL("https://handraw-style.com/download"),
-            }, "前往官网手动下载 ↗")
+              onClick: () => openURL(downloadUrl),
+            }, "前往官网手动下载 ↗"),
+            el("button", {
+              type: "button",
+              class: "btn btn-sm btn-primary",
+              onClick: () => showSupportModal({
+                title: "升级遇到问题 · 扫码加群联系群主",
+                errorText: diagText,
+              }),
+            }, "💬 扫码加群联系群主"),
+            el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              onClick: () => openURL(forumUrl),
+            }, "前往官网论坛留言 ↗"),
+            el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              onClick: async () => {
+                const ok = await copyText(diagText).catch(() => false);
+                toast(ok ? "已复制升级报错与环境信息，可直接发给群主或贴到论坛" : "复制失败");
+              },
+            }, "📋 复制报错信息")
           )
         )
       );

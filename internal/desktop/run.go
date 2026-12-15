@@ -259,10 +259,32 @@ func (h *desktopHost) SetAutoStart(enabled bool) error {
 func (h *desktopHost) Restart() {
 	exe, err := os.Executable()
 	if err == nil {
+		if runtime.GOOS == "darwin" {
+			if appBundle := macAppBundlePath(exe); appBundle != "" {
+				// Relaunch via LaunchServices after the current process exits so
+				// macOS loads the newly replaced .app bundle cleanly and avoids
+				// storage.lock collisions (#541).
+				cmd := exec.Command("/bin/sh", "-c", `sleep 1; open -n "$1"`, "_", appBundle)
+				_ = cmd.Start()
+				h.Quit()
+				return
+			}
+		}
 		cmd := exec.Command(exe)
 		_ = cmd.Start()
 	}
 	h.Quit()
+}
+
+func macAppBundlePath(exe string) string {
+	app := exe
+	for i := 0; i < 3; i++ {
+		app = filepath.Dir(app)
+	}
+	if strings.HasSuffix(app, ".app") {
+		return app
+	}
+	return ""
 }
 
 func (h *desktopHost) Quit() {
