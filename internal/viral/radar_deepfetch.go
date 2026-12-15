@@ -1031,12 +1031,13 @@ func (s *RadarService) HydrateWechatPostCovers(postIDs []string) {
 
 var (
 	dfWxMPVideoURLRe = regexp.MustCompile(`https?:\\/\\/mpvideo\.qpic\.cn[^"'\s<>]+|https?://mpvideo\.qpic\.cn[^"'\s<>]+`)
+	dfWxVideoIDRe    = regexp.MustCompile(`video_id\s*[:=]\s*["'](wxv_[A-Za-z0-9_-]+)["']`)
 	dfWxVideoTagRe   = regexp.MustCompile(`(?is)<(?:video|source)\b[^>]+src=["'](https?://[^"']+|//[^"']+)["'][^>]*>`)
 	dfWxIframeTagRe  = regexp.MustCompile(`(?is)<iframe\b[^>]*>`)
 	dfWxVideoSnapRe  = regexp.MustCompile(`(?is)<(?:mp-common-videosnap|mpvideosnap)\b[^>]*>(?:.*?</(?:mp-common-videosnap|mpvideosnap)>)?`)
 	dfWxImgTagFullRe = regexp.MustCompile(`(?is)<img\b[^>]*>`)
 	dfWxHeadingRe    = regexp.MustCompile(`(?is)<h([1-3])\b[^>]*>(.*?)</h[1-3]>`)
-	dfWxVidParamRe   = regexp.MustCompile(`(?i)[?&]vid=([A-Za-z0-9_-]{8,32})`)
+	dfWxVidParamRe   = regexp.MustCompile(`(?i)[?&]vid=([A-Za-z0-9_-]{8,40})`)
 	dfWxAttrPairRe   = regexp.MustCompile(`(?is)([a-z0-9_-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')`)
 )
 
@@ -1047,6 +1048,20 @@ func unescapeWechatJSURL(raw string) string {
 	s = strings.ReplaceAll(s, `\x26`, `&`)
 	s = strings.ReplaceAll(s, `\u0026`, `&`)
 	s = html.UnescapeString(s)
+	return normalizeHTTPURL(s)
+}
+
+func decodeWechatCoverAttr(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if unesc, err := url.QueryUnescape(s); err == nil && unesc != "" {
+		s = unesc
+	}
+	if strings.HasPrefix(s, "http://mmbiz.") {
+		s = "https://" + strings.TrimPrefix(s, "http://")
+	}
 	return normalizeHTTPURL(s)
 }
 
@@ -1063,9 +1078,76 @@ func parseHTMLTagAttrs(tag string) map[string]string {
 	return out
 }
 
-// extractWechatPageVideos extracts direct MP4 streams (mpvideo.qpic.cn, <video>)
-// and Tencent Video iframe players (v.qq.com vid=...) embedded inside a WeChat article (#549).
+// extractWechatMPVideoMap maps each WeChat native video_id (wxv_...) in page scripts
+// to a single best playable MP4 URL (preferring .f10002.mp4 HD), avoiding duplicate
+// quality variants (.f10004/.f10102/.f10104) (#549).
+func extractWechatMPVideoMap(page string) (map[string]string, []string) {
+	byID := map[string]string{}
+	var ordered []string
+	seenBase := map[string]bool{}
+	addOrdered := func(u string) {
+		if u == "" {
+			return
+		}
+		// Deduplicate mpvideo quality variants sharing the same asset stem before ".f10".
+		key := u
+		if i := strings.Index(u, ".f10"); i > 0 {
+			key = u[:i]
+		} else if i := strings.IndexByte(u, '?'); i > 0 {
+			key = u[:i]
+		}
+		if seenBase[key] {
+			return
+		}
+		seenBase[key] = true
+		ordered = append(ordered, u)
+	}
+
+	// Match each video_id: 'wxv_...' block and pick its preferred mpvideo URL.
+	locs := dfWxVideoIDRe.FindAllStringSubmatchIndex(page, 20)
+	for i, loc := range locs {
+		wxvID := page[loc[2]:loc[3]]
+		segStart := loc[1]
+		segEnd := len(page)
+		if i+1 < len(locs) {
+			segEnd = locs[i+1][0]
+		}
+		if segEnd-segStart > 16384 {
+			segEnd = segStart + 16384
+		}
+		seg := page[segStart:segEnd]
+		urls := dfWxMPVideoURLRe.FindAllString(seg, 12)
+		best := ""
+		for _, raw := range urls {
+			u := unescapeWechatJSURL(raw)
+			if u == "" {
+				continue
+			}
+			if best == "" || strings.Contains(u, ".f10002.mp4") {
+				best = u
+				if strings.Contains(u, ".f10002.mp4") {
+					break
+				}
+			}
+		}
+		if best != "" {
+			byID[wxvID] = best
+			addOrdered(best)
+		}
+	}
+	// Fallback scan if page had mpvideo.qpic.cn without an explicit video_id wrapper.
+	for _, raw := range dfWxMPVideoURLRe.FindAllString(page, 24) {
+		if u := unescapeWechatJSURL(raw); u != "" {
+			addOrdered(u)
+		}
+	}
+	return byID, ordered
+}
+
+// extractWechatPageVideos extracts deduplicated playable MP4 streams (mpvideo.qpic.cn,
+// <video>) and genuine Tencent Video iframe players (v.qq.com non-wxv vid) (#549).
 func extractWechatPageVideos(page, contentHTML string) []string {
+	_, ordered := extractWechatMPVideoMap(page)
 	seen := map[string]bool{}
 	var out []string
 	add := func(u string) {
@@ -1076,13 +1158,9 @@ func extractWechatPageVideos(page, contentHTML string) []string {
 		seen[u] = true
 		out = append(out, u)
 	}
-	// 1. Direct WeChat mpvideo.qpic.cn streams embedded in page script (mp_video_trans_info).
-	for _, raw := range dfWxMPVideoURLRe.FindAllString(page, 20) {
-		if u := unescapeWechatJSURL(raw); u != "" {
-			add(u)
-		}
+	for _, u := range ordered {
+		add(u)
 	}
-	// 2. Native <video> / <source> tags inside content.
 	for _, m := range dfWxVideoTagRe.FindAllStringSubmatch(contentHTML, 10) {
 		if len(m) >= 2 {
 			if u := normalizeHTTPURL(html.UnescapeString(m[1])); u != "" {
@@ -1090,18 +1168,17 @@ func extractWechatPageVideos(page, contentHTML string) []string {
 			}
 		}
 	}
-	// 3. Tencent Video iframes (<iframe class="video_iframe" data-src="https://v.qq.com/...vid=...">).
 	for _, tag := range dfWxIframeTagRe.FindAllString(contentHTML, 10) {
 		attrs := parseHTMLTagAttrs(tag)
 		src := firstNonEmptyStr(attrs["data-src"], attrs["src"])
 		if src == "" {
 			continue
 		}
-		if vm := dfWxVidParamRe.FindStringSubmatch(src); len(vm) == 2 {
-			add("https://v.qq.com/txp/iframe/player.html?vid=" + vm[1] + "&tiny=0&auto=0")
-		} else if strings.Contains(strings.ToLower(src), "video") || strings.Contains(strings.ToLower(src), "v.qq.com") {
-			if u := normalizeHTTPURL(src); u != "" {
-				add(u)
+		lowSrc := strings.ToLower(src)
+		// Never pass WeChat native wxv_ IDs to Tencent Video (v.qq.com rejects wxv_ as "vid参数非法").
+		if strings.Contains(lowSrc, "v.qq.com") {
+			if vm := dfWxVidParamRe.FindStringSubmatch(src); len(vm) == 2 && !strings.HasPrefix(strings.ToLower(vm[1]), "wxv_") {
+				add("https://v.qq.com/txp/iframe/player.html?vid=" + vm[1] + "&tiny=0&auto=0")
 			}
 		}
 	}
@@ -1109,15 +1186,16 @@ func extractWechatPageVideos(page, contentHTML string) []string {
 }
 
 // htmlFragmentToArticleMarkdown preserves headings, inline images, and embedded
-// video markers in exact reading order for the editorial article reader (#549).
-func htmlFragmentToArticleMarkdown(frag string, pageVideos []string) string {
+// video markers (with real video cover posters) in exact reading order (#549).
+func htmlFragmentToArticleMarkdown(frag string, mpVidMap map[string]string, pageVideos []string) string {
 	s := dfScriptStyleRe.ReplaceAllString(frag, "")
-	vidIdx := 0
-	nextVideoURL := func() string {
-		if vidIdx < len(pageVideos) {
-			u := pageVideos[vidIdx]
-			vidIdx++
-			return u
+	usedVideos := map[string]bool{}
+	takeNextUnusedVideo := func() string {
+		for _, u := range pageVideos {
+			if !usedVideos[u] {
+				usedVideos[u] = true
+				return u
+			}
 		}
 		return ""
 	}
@@ -1125,20 +1203,49 @@ func htmlFragmentToArticleMarkdown(frag string, pageVideos []string) string {
 	s = dfWxVideoSnapRe.ReplaceAllStringFunc(s, func(tag string) string {
 		attrs := parseHTMLTagAttrs(tag)
 		title := firstNonEmptyStr(attrs["data-title"], attrs["data-desc"], attrs["data-nickname"], "嵌入视频号视频")
-		if vu := nextVideoURL(); vu != "" {
-			return "\n\n[VIDEO:" + title + "](" + vu + ")\n\n"
-		}
 		return "\n\n[VIDEOSNAP:" + title + "]\n\n"
 	})
-	// Replace video iframes in place.
+	// Replace video iframes in place using real mpvideo MP4 + data-cover poster for wxv_ videos.
 	s = dfWxIframeTagRe.ReplaceAllStringFunc(s, func(tag string) string {
 		attrs := parseHTMLTagAttrs(tag)
 		src := firstNonEmptyStr(attrs["data-src"], attrs["src"])
-		if vm := dfWxVidParamRe.FindStringSubmatch(src); len(vm) == 2 {
-			return "\n\n[VIDEO:腾讯视频](https://v.qq.com/txp/iframe/player.html?vid=" + vm[1] + "&tiny=0&auto=0)\n\n"
+		cover := decodeWechatCoverAttr(attrs["data-cover"])
+		mpvid := strings.TrimSpace(attrs["data-mpvid"])
+		if mpvid == "" {
+			if vm := dfWxVidParamRe.FindStringSubmatch(src); len(vm) == 2 && strings.HasPrefix(strings.ToLower(vm[1]), "wxv_") {
+				mpvid = vm[1]
+			}
 		}
-		if vu := nextVideoURL(); vu != "" {
-			return "\n\n[VIDEO:文章内嵌视频](" + vu + ")\n\n"
+		if mpvid != "" {
+			vu := mpVidMap[mpvid]
+			if vu == "" {
+				vu = takeNextUnusedVideo()
+			} else {
+				usedVideos[vu] = true
+			}
+			if vu != "" {
+				meta := cover
+				if meta == "" {
+					meta = "公众号视频"
+				}
+				return "\n\n[VIDEO:" + meta + "](" + vu + ")\n\n"
+			}
+			return "\n\n[VIDEOSNAP:公众号内嵌视频]\n\n"
+		}
+		lowSrc := strings.ToLower(src)
+		if strings.Contains(lowSrc, "v.qq.com") {
+			if vm := dfWxVidParamRe.FindStringSubmatch(src); len(vm) == 2 && !strings.HasPrefix(strings.ToLower(vm[1]), "wxv_") {
+				tu := "https://v.qq.com/txp/iframe/player.html?vid=" + vm[1] + "&tiny=0&auto=0"
+				usedVideos[tu] = true
+				return "\n\n[VIDEO:腾讯视频](" + tu + ")\n\n"
+			}
+		}
+		if vu := takeNextUnusedVideo(); vu != "" {
+			meta := cover
+			if meta == "" {
+				meta = "文章内嵌视频"
+			}
+			return "\n\n[VIDEO:" + meta + "](" + vu + ")\n\n"
 		}
 		return ""
 	})
@@ -1184,10 +1291,11 @@ func htmlFragmentToArticleMarkdown(frag string, pageVideos []string) string {
 		prev = t
 		clean = append(clean, t)
 	}
-	// If page-level MP4 videos were discovered in scripts but not yet placed inline, append them cleanly.
-	for vidIdx < len(pageVideos) {
-		clean = append(clean, "[VIDEO:文章内嵌视频]("+pageVideos[vidIdx]+")")
-		vidIdx++
+	for _, u := range pageVideos {
+		if !usedVideos[u] {
+			usedVideos[u] = true
+			clean = append(clean, "[VIDEO:文章内嵌视频]("+u+")")
+		}
 	}
 	return dfMultiNLRe.ReplaceAllString(strings.Join(clean, "\n\n"), "\n\n")
 }
@@ -1232,11 +1340,12 @@ func fetchWechatPostDeepDirect(ctx context.Context, hc *http.Client, targetURL s
 		contentHTML = m[1]
 	}
 
+	mpVidMap, _ := extractWechatMPVideoMap(page)
 	pageVideos := extractWechatPageVideos(page, contentHTML)
 	if len(pageVideos) > 0 {
 		out.VideoURL = pageVideos[0]
 	}
-	out.FullText = htmlFragmentToArticleMarkdown(contentHTML, pageVideos)
+	out.FullText = htmlFragmentToArticleMarkdown(contentHTML, mpVidMap, pageVideos)
 	out.MediaURLs = extractImagesFromHTML(contentHTML, 40)
 	if out.FullText == "" && len(out.MediaURLs) == 0 && out.VideoURL == "" {
 		return fmt.Errorf("未能从公众号文章页提取正文、插图或视频")

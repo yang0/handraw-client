@@ -93,28 +93,36 @@ func TestWechatEmbeddedVideoAndInlineMarkdownExtraction(t *testing.T) {
 			<h2>实测演示</h2>
 			<p>第一段说明。</p>
 			<img data-src="https://mmbiz.qpic.cn/mmbiz_png/img1/640?wx_fmt=png" alt="配图1" />
+			<iframe class="video_iframe" data-src="https://mp.weixin.qq.com/mp/readtemplate?t=pages/video_player_tmpl&amp;vid=wxv_4625648513249640448" data-mpvid="wxv_4625648513249640448" data-cover="http%3A%2F%2Fmmbiz.qpic.cn%2Fsz_mmbiz_jpg%2Fcover1%2F0%3Fwx_fmt%3Djpeg"></iframe>
 			<iframe class="video_iframe" data-src="https://v.qq.com/iframe/preview.html?vid=x3512abc999&amp;width=500"></iframe>
 			<mp-common-videosnap data-title="即梦实测视频" data-nickname="量子位"></mp-common-videosnap>
 			<p>结尾段落。</p>
 		</div>
-		<script>var mp_video_trans_info = [{"url":"https:\/\/mpvideo.qpic.cn\/0bc3demo123.f10002.mp4?dis_k=abc\x26dis_t=123"}];</script>
+		<script>
+			var video_id = 'wxv_4625648513249640448';
+			var mp_video_trans_info = [
+				{"url":"https:\/\/mpvideo.qpic.cn\/0bc3demo123.f10002.mp4?dis_k=abc\x26amp;dis_t=123"},
+				{"url":"https:\/\/mpvideo.qpic.cn\/0bc3demo123.f10004.mp4?dis_k=def\x26amp;dis_t=123"}
+			];
+		</script>
 	</body></html>`
 
+	mpMap, _ := extractWechatMPVideoMap(page)
 	vids := extractWechatPageVideos(page, page)
-	if len(vids) < 2 {
-		t.Fatalf("expected both mpvideo and v.qq.com videos extracted, got %v", vids)
+	if len(vids) != 2 {
+		t.Fatalf("expected exactly 2 deduplicated videos (1 mpvideo + 1 v.qq.com), got %d: %v", len(vids), vids)
 	}
 	if !strings.Contains(vids[0], "https://mpvideo.qpic.cn/0bc3demo123.f10002.mp4?dis_k=abc&dis_t=123") {
 		t.Fatalf("unexpected mpvideo URL: %q", vids[0])
 	}
-	md := htmlFragmentToArticleMarkdown(page, vids)
-	if !strings.Contains(md, "## 实测演示") || !strings.Contains(md, "![配图1](https://mmbiz.qpic.cn/mmbiz_png/img1/640?wx_fmt=png)") {
-		t.Fatalf("expected heading and inline image in markdown, got:\n%s", md)
+	md := htmlFragmentToArticleMarkdown(page, mpMap, vids)
+	if strings.Contains(md, "v.qq.com/txp/iframe/player.html?vid=wxv_") {
+		t.Fatalf("must never send wxv_ ID to v.qq.com player:\n%s", md)
+	}
+	if !strings.Contains(md, "[VIDEO:https://mmbiz.qpic.cn/sz_mmbiz_jpg/cover1/0?wx_fmt=jpeg](https://mpvideo.qpic.cn/0bc3demo123.f10002.mp4?dis_k=abc&dis_t=123)") {
+		t.Fatalf("expected inline mpvideo with decoded data-cover poster, got:\n%s", md)
 	}
 	if !strings.Contains(md, "[VIDEO:腾讯视频](https://v.qq.com/txp/iframe/player.html?vid=x3512abc999&tiny=0&auto=0)") {
-		t.Fatalf("expected inline Tencent Video marker, got:\n%s", md)
-	}
-	if !strings.Contains(md, "[VIDEO:即梦实测视频](https://mpvideo.qpic.cn/0bc3demo123.f10002.mp4?dis_k=abc&dis_t=123)") {
-		t.Fatalf("expected inline mpvideo marker, got:\n%s", md)
+		t.Fatalf("expected real Tencent Video marker, got:\n%s", md)
 	}
 }

@@ -2810,27 +2810,45 @@ export async function renderViral(root, ctx) {
         )
       );
 
-      const renderEditorialVideoBlock = (title, rawUrl) => {
+      const renderEditorialVideoBlock = (metaOrPoster, rawUrl) => {
         const u = String(rawUrl || "").trim();
         if (!u) return null;
         if (u.includes("v.qq.com/txp/iframe/player.html") || u.includes("player.bilibili.com") || u.includes("youtube.com/embed")) {
+          // Guard against legacy cached wxv_ links that v.qq.com rejects as "vid参数非法".
+          if (u.includes("vid=wxv_")) {
+            return el("div", { class: "vr-ed-videosnap" },
+              el("span", null, "🎬 公众号视频需重新抓取以获取高清直链与封面"),
+              el("button", {
+                type: "button",
+                class: "btn btn-sm btn-primary",
+                onClick: async () => {
+                  await triggerPostDeepFetch(post, true);
+                  renderModalContent();
+                },
+              }, "↻ 免费重抓")
+            );
+          }
           return el("div", { class: "vr-ed-video" },
             el("iframe", {
               src: u,
-              title: title || "嵌入视频",
+              title: metaOrPoster || "嵌入视频",
               allow: "fullscreen; autoplay",
               allowfullscreen: "true",
               referrerpolicy: "no-referrer",
             })
           );
         }
+        const posterRaw = /^https?:\/\//i.test(String(metaOrPoster || "").trim())
+          ? String(metaOrPoster).trim()
+          : (post.coverUrl || "");
+        const srcUrl = viralVideoSrc(u);
         return el("div", { class: "vr-ed-video" },
           el("video", {
-            src: viralVideoSrc(u),
+            src: posterRaw ? srcUrl : `${srcUrl}#t=0.1`,
             controls: true,
             playsinline: true,
             preload: "metadata",
-            poster: post.coverUrl ? viralCoverImg(post.coverUrl) : "",
+            poster: posterRaw ? viralCoverImg(posterRaw) : "",
           })
         );
       };
