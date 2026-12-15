@@ -855,15 +855,37 @@ export function renderCloudAccountSearchPane(container, footContainer, { groupIn
  * Renders TAB 2: 🏆 热门榜单 inside the desktop client Viral view.
  */
 const HOT_RANKS_STATE_KEY = "handraw_viral_hot_ranks_state";
+const HOT_RANKS_CATALOG_KEY = "handraw_viral_hot_ranks_catalog_v1";
 const sharedRankMemCache = new Map();
 const sharedCachedKeySet = new Set();
 let sharedHotRankSelection = null;
-let sharedHotRankCatalog = null;
+let sharedHotRankCatalog = loadSavedHotRankCatalog();
+let sharedHotRankCatalogSynced = false;
+
+function loadSavedHotRankCatalog() {
+  try {
+    const raw = window.localStorage.getItem(HOT_RANKS_CATALOG_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object" && Array.isArray(parsed.ranks) && parsed.ranks.length > 0) {
+        return parsed;
+      }
+    }
+  } catch {}
+  return null;
+}
+
+function saveHotRankCatalog(cat) {
+  if (!cat || typeof cat !== "object" || !Array.isArray(cat.ranks) || !cat.ranks.length) return;
+  try {
+    window.localStorage.setItem(HOT_RANKS_CATALOG_KEY, JSON.stringify(cat));
+  } catch {}
+}
 
 function loadSavedHotRankState() {
   if (sharedHotRankSelection) return { ...sharedHotRankSelection };
   try {
-    const raw = window.sessionStorage.getItem(HOT_RANKS_STATE_KEY);
+    const raw = window.localStorage.getItem(HOT_RANKS_STATE_KEY) || window.sessionStorage.getItem(HOT_RANKS_STATE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === "object") {
@@ -885,7 +907,7 @@ function saveHotRankState(rs) {
   };
   sharedHotRankSelection = snap;
   try {
-    window.sessionStorage.setItem(HOT_RANKS_STATE_KEY, JSON.stringify(snap));
+    window.localStorage.setItem(HOT_RANKS_STATE_KEY, JSON.stringify(snap));
   } catch {}
 }
 
@@ -1050,12 +1072,72 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
     return p;
   }
 
-  async function loadCatalog(hostEl, force = false) {
-    if (rankState.catalogLoaded && !force) {
-      render(hostEl);
-      if (rankState.action && !rankState.result && !rankState.quote && !rankState.quoteLoading) {
-        void activateCurrentSelection(hostEl);
+  function normalizeSelectionWithCatalog(res) {
+    const ranks = Array.isArray(res?.ranks) ? res.ranks : [];
+    const savedRank = rankState.action ? ranks.find((r) => r.action === rankState.action) : null;
+    if (savedRank) {
+      if (Array.isArray(savedRank.categories) && savedRank.categories.length) {
+        if (!rankState.category || !savedRank.categories.includes(rankState.category)) {
+          rankState.category = savedRank.defaultCategory || savedRank.categories[0] || "";
+        }
       }
+      if (Array.isArray(savedRank.platforms) && savedRank.platforms.length) {
+        if (!savedRank.platforms.some((p) => p.id === rankState.platformId)) {
+          rankState.platformId = savedRank.defaultPlatform || savedRank.platforms[0]?.id || 2;
+        }
+      }
+      if (!rankState.date) {
+        rankState.date = savedRank.action === "rank.wechat_dark_horse"
+          ? (res?.defaultMondayDate || res?.defaultRankDate || "")
+          : (savedRank.action === "rank.hotspot"
+              ? (res?.todayDate || res?.defaultRankDate || "")
+              : (res?.defaultRankDate || ""));
+      }
+    } else {
+      const first = ranks.find((r) => r.enabled) || ranks[0];
+      if (first) applyRankDefaults(first, res);
+    }
+  }
+
+  async function refreshCatalogInBackground(hostEl) {
+    if (sharedHotRankCatalogSynced) return;
+    sharedHotRankCatalogSynced = true;
+    try {
+      const fresh = await api("GET", "/api/viral/cloud/catalog");
+      if (!fresh || !Array.isArray(fresh.ranks) || !fresh.ranks.length) {
+        sharedHotRankCatalogSynced = false;
+        return;
+      }
+      const prevSig = JSON.stringify(rankState.catalog || null);
+      const nextSig = JSON.stringify(fresh);
+      sharedHotRankCatalog = fresh;
+      saveHotRankCatalog(fresh);
+      rankState.catalog = fresh;
+      if (prevSig !== nextSig && hostEl?.isConnected) {
+        render(hostEl);
+      }
+    } catch {
+      sharedHotRankCatalogSynced = false;
+    }
+  }
+
+  async function loadCatalog(hostEl, force = false) {
+    if (rankState.catalogLoaded && rankState.catalog && !force) {
+      normalizeSelectionWithCatalog(rankState.catalog);
+      render(hostEl);
+      const tasks = [];
+      if (cachedKeySet.size === 0) {
+        tasks.push(
+          refreshLocalCacheIndex().then(() => {
+            if (cachedKeySet.size > 0 && hostEl?.isConnected) render(hostEl);
+          })
+        );
+      }
+      if (rankState.action && !rankState.result && !rankState.quote && !rankState.quoteLoading) {
+        tasks.push(activateCurrentSelection(hostEl));
+      }
+      void refreshCatalogInBackground(hostEl);
+      if (tasks.length) await Promise.all(tasks);
       return;
     }
     rankState.catalogError = "";
@@ -1066,32 +1148,11 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
         refreshLocalCacheIndex(),
       ]);
       sharedHotRankCatalog = res;
+      sharedHotRankCatalogSynced = true;
+      saveHotRankCatalog(res);
       rankState.catalog = res;
       rankState.catalogLoaded = true;
-      const ranks = Array.isArray(res?.ranks) ? res.ranks : [];
-      const savedRank = rankState.action ? ranks.find((r) => r.action === rankState.action) : null;
-      if (savedRank) {
-        if (Array.isArray(savedRank.categories) && savedRank.categories.length) {
-          if (!rankState.category || !savedRank.categories.includes(rankState.category)) {
-            rankState.category = savedRank.defaultCategory || savedRank.categories[0] || "";
-          }
-        }
-        if (Array.isArray(savedRank.platforms) && savedRank.platforms.length) {
-          if (!savedRank.platforms.some((p) => p.id === rankState.platformId)) {
-            rankState.platformId = savedRank.defaultPlatform || savedRank.platforms[0]?.id || 2;
-          }
-        }
-        if (!rankState.date) {
-          rankState.date = savedRank.action === "rank.wechat_dark_horse"
-            ? (res?.defaultMondayDate || res?.defaultRankDate || "")
-            : (savedRank.action === "rank.hotspot"
-                ? (res?.todayDate || res?.defaultRankDate || "")
-                : (res?.defaultRankDate || ""));
-        }
-      } else {
-        const first = ranks.find((r) => r.enabled) || ranks[0];
-        if (first) applyRankDefaults(first, res);
-      }
+      normalizeSelectionWithCatalog(res);
       render(hostEl);
       if (rankState.action) await activateCurrentSelection(hostEl);
     } catch (err) {
