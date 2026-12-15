@@ -1063,6 +1063,7 @@ export async function renderViral(root, ctx) {
     });
 
     const paintDirs = () => {
+      const prevScrollTop = dirListEl.scrollTop;
       clear(dirListEl);
       if (loadingTree) {
         dirListEl.append(el("div", { class: "muted", style: { fontSize: "13px", padding: "24px", textAlign: "center" } }, "正在读取目录…"));
@@ -1130,6 +1131,7 @@ export async function renderViral(root, ctx) {
       if (!dirListEl.childElementCount) {
         dirListEl.append(el("div", { class: "muted", style: { fontSize: "12.5px", padding: "24px", textAlign: "center" } }, "未找到匹配的目录，可点击右上角「+ 新建目录」"));
       }
+      dirListEl.scrollTop = prevScrollTop;
     };
 
     const applyTreeData = (res) => {
