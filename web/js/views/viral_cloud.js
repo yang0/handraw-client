@@ -691,19 +691,30 @@ export function renderCloudAccountSearchPane(container, footContainer, { groupIn
     }
   }
 
+  let lastSearchRetryKey = "";
+  let lastSearchRetrySig = "";
   async function runSearch() {
     const kw = kwInput.value.trim();
     if (!kw || searching) return;
+    const act = currentAction();
+    const sig = `${act}::${kw}`;
+    if (!lastSearchRetryKey || lastSearchRetrySig !== sig) {
+      lastSearchRetryKey = makeIdemKey("search");
+      lastSearchRetrySig = sig;
+    }
     searching = true;
     errLine.textContent = "";
     searchBtn.disabled = true;
     searchBtn.textContent = "搜索中…";
     try {
       const res = await api("POST", "/api/viral/cloud/query", {
-        action: currentAction(),
+        action: act,
         params: { keyword: kw, page: 1 },
-        idempotencyKey: makeIdemKey("search"),
+        idempotencyKey: lastSearchRetryKey,
       });
+      // Rotate key after a successful response so future fresh searches get a new key.
+      lastSearchRetryKey = "";
+      lastSearchRetrySig = "";
       lastResults = Array.isArray(res?.items) ? res.items : [];
       if (!lastResults.length) {
         errLine.textContent = "未找到匹配账号，可以换个简称再试。";

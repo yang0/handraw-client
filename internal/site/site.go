@@ -292,6 +292,12 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any, aut
 				ae.Message = "请求过于频繁，请稍后再试"
 			}
 		}
+		if cfCode, cfMsg := friendlyCloudflareError(resp.StatusCode, ae.Message, data); cfMsg != "" {
+			if ae.Code == "" {
+				ae.Code = cfCode
+			}
+			ae.Message = cfMsg
+		}
 		if ae.Message == "" {
 			ae.Message = fmt.Sprintf("网站返回 %d", resp.StatusCode)
 		}
@@ -307,6 +313,23 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any, aut
 		}
 	}
 	return nil
+}
+
+func friendlyCloudflareError(status int, msg string, body []byte) (string, string) {
+	combined := strings.ToLower(msg + "\n" + string(body[:min(len(body), 4096)]))
+	isTimeoutText := strings.Contains(combined, "origin web server did not respond to cloudflare") ||
+		strings.Contains(combined, "error 524") ||
+		strings.Contains(combined, "a timeout occurred")
+	if status == 524 || isTimeoutText {
+		return "upstream_timeout", "上游数据源响应超时（Cloudflare 524）：服务端或第三方接口当前负载较高、处理时间过长，请稍后重试（相同关键词重试不会重复扣费）"
+	}
+	if status == 522 || strings.Contains(combined, "connection timed out") && strings.Contains(combined, "cloudflare") {
+		return "upstream_timeout", "连接官网上游节点超时（Cloudflare 522），请稍后重试"
+	}
+	if status >= 520 && status <= 526 {
+		return "upstream_unavailable", fmt.Sprintf("官网网关暂时异常（Cloudflare %d），请稍后重试", status)
+	}
+	return "", ""
 }
 
 func firstNonEmpty(v ...string) string {
