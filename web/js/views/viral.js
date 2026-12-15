@@ -2899,7 +2899,7 @@ export async function renderViral(root, ctx) {
             composeMode = "cloud_search";
             renderComposeStep();
           },
-        }, "☁ 云端雷达（30天包 / 按次）")
+        }, "☁ 云端雷达（按次计费）")
       );
 
       if (composeMode === "cloud_search") {

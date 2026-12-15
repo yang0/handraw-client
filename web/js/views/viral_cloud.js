@@ -251,32 +251,46 @@ function cloudPlatformLabel(plat) {
   }
 }
 
+const VIRAL_AUTO_UNLOCK_KEY = "hw_viral_auto_unlock";
+
+function readViralAutoUnlock() {
+  try {
+    return window.localStorage.getItem(VIRAL_AUTO_UNLOCK_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function writeViralAutoUnlock(on) {
+  try {
+    if (on) window.localStorage.setItem(VIRAL_AUTO_UNLOCK_KEY, "1");
+    else window.localStorage.removeItem(VIRAL_AUTO_UNLOCK_KEY);
+  } catch {
+    // ignore
+  }
+}
+
 function cloudLibraryBadge(acc) {
   const tier = acc?.cloudParams?.libraryTier || (acc?.platform === "xiaohongshu" || acc?.platform === "douyin" ? "premium" : "broad");
-  return tier === "premium" ? "优质库·T+1" : "广域库·T+1";
+  return tier === "premium" ? "精选库·次日更新" : "全量库·次日更新";
 }
 
 /**
  * Open a transparent pre-flight quote confirmation modal before syncing cloud accounts.
- * Supports 30-day Viral Data Pass slot coverage, per-account library badges, and smooth cash overflow (#546).
+ * Supports optional user-controlled auto-unlock pay-as-you-go mode (#877).
  */
 export async function openCloudSyncConfirmModal(cloudAccounts, { onSynced, openWallet } = {}) {
   if (!Array.isArray(cloudAccounts) || !cloudAccounts.length) return;
   const selectedIds = new Set(cloudAccounts.map((a) => a.id));
   let forceRefresh = false;
   let quoteResp = null;
-  let passResp = null;
   let quoteErr = "";
   let loadingQuote = true;
   let syncing = false;
+  let autoUnlock = readViralAutoUnlock();
 
   const shell = el("div", { class: "vr-cloud-confirm col", style: { gap: "12px" } });
   const foot = el("div", { class: "vr-add-foot row" });
-
-  api("GET", "/api/viral/cloud/pass").then((res) => {
-    passResp = res;
-    paint();
-  }).catch(() => {});
 
   async function refreshQuote() {
     const ids = cloudAccounts.filter((a) => selectedIds.has(a.id)).map((a) => a.id);
@@ -332,13 +346,11 @@ export async function openCloudSyncConfirmModal(cloudAccounts, { onSynced, openW
     const sufficient = Boolean(quoteResp?.sufficient ?? (balanceCents >= totalCents));
     const enabled = quoteResp ? Boolean(quoteResp.enabled) : true;
 
-    let passCnt = 0;
     let freeCnt = 0;
     let cacheCnt = 0;
     let missCnt = 0;
     for (const it of items) {
-      if (it.passCovered) passCnt++;
-      else if (it.entitled) freeCnt++;
+      if (it.entitled) freeCnt++;
       else if (it.cacheHit) cacheCnt++;
       else missCnt++;
     }
@@ -349,39 +361,33 @@ export async function openCloudSyncConfirmModal(cloudAccounts, { onSynced, openW
       return;
     }
 
-    const activePass = passResp?.active || passResp?.activePass || null;
-    if (activePass) {
-      const usedSlots = Array.isArray(passResp?.slots) ? passResp.slots.length : Number(passResp?.slotsUsed || 0);
-      shell.append(
-        el("div", { class: "vr-cloud-radar-strip", style: { margin: 0, padding: "8px 12px", background: "#edf8f1", borderColor: "#b8e1c8" } },
-          el("span", { style: { fontSize: "12px", color: "#15532e", fontWeight: 600 } },
-            `✓ ${activePass.planName || activePass.name}生效中（剩 ${activePass.daysLeft || activePass.daysRemaining || 0} 天）· 已盯对标博主 ${usedSlots}/${activePass.maxSlots} 个 · 搜号/查爆文剩 ${activePass.discoveryQuotaRemaining}/${activePass.discoveryQuotaTotal} 次`
-          ),
-          el("button", {
-            type: "button",
-            class: "btn btn-sm",
-            onClick: () => openURL("https://handraw-style.com/?view=wallet#viral-pass"),
-          }, "管理产品包 ↗")
-        )
-      );
-    }
-
     shell.append(
       el("div", { class: "vr-cloud-quote-summary" },
         el("div", { class: "vr-cloud-quote-row" },
           el("span", null, `已选云端对标号（${activeAccounts.length} / ${cloudAccounts.length} 个）`),
           el("strong", { style: { fontSize: "16px", color: loadingQuote ? "var(--ink-muted)" : (totalCents === 0 ? "#176037" : "var(--accent)") } },
-            loadingQuote ? "核价中…" : (totalCents === 0 ? (passCnt > 0 ? "¥0.00（包内免费）" : "¥0.00（免费复看）") : fmtYuanCents(totalCents))
+            loadingQuote ? "核价中…" : (totalCents === 0 ? "¥0.00（免费复看）" : fmtYuanCents(totalCents))
           )
         ),
         !loadingQuote && activeAccounts.length > 0
           ? el("div", { class: "vr-cloud-quote-pills" },
-              passCnt > 0 ? el("span", { class: "vr-cloud-pill is-free" }, `✓ 30天包内免费 ×${passCnt}`) : null,
               freeCnt > 0 ? el("span", { class: "vr-cloud-pill is-free" }, `✓ 24h已解锁免费 ×${freeCnt}`) : null,
-              cacheCnt > 0 ? el("span", { class: "vr-cloud-pill is-cache" }, `⚡ 超额缓存半价 ×${cacheCnt}`) : null,
-              missCnt > 0 ? el("span", { class: "vr-cloud-pill is-miss" }, `☁ 超额原价拉取 ×${missCnt}`) : null
+              cacheCnt > 0 ? el("span", { class: "vr-cloud-pill is-cache" }, `⚡ 24h缓存5折 ×${cacheCnt}`) : null,
+              missCnt > 0 ? el("span", { class: "vr-cloud-pill is-miss" }, `☁ 官网同价拉取 ×${missCnt}`) : null
             )
           : null,
+        el("label", { class: "row", style: { gap: "6px", alignItems: "center", fontSize: "12px", cursor: "pointer", marginTop: "2px" } },
+          el("input", {
+            type: "checkbox",
+            checked: autoUnlock,
+            disabled: syncing,
+            onChange: (e) => {
+              autoUnlock = Boolean(e.currentTarget.checked);
+              writeViralAutoUnlock(autoUnlock);
+            },
+          }),
+          el("span", null, "下次自动解锁扣费，不再每次提示（可在热门榜单顶部随时关闭）")
+        ),
         el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap", marginTop: "2px" } },
           el("span", { class: "muted", style: { fontSize: "12px" } },
             quoteResp
@@ -518,71 +524,34 @@ export function renderCloudAccountSearchPane(container, footContainer, { groupIn
   clear(footContainer);
 
   const SEARCH_PROFILES = [
-    { id: "wechat_premium", platform: "wechat_article", libraryTier: "premium", action: "wechat.search_users_premium", label: "公众号 · 优质库", badge: "优质库·T+1", ph: "输入公众号名称或微信号（如：少数派、量子位）" },
-    { id: "wechat_broad", platform: "wechat_article", libraryTier: "broad", action: "wechat.search_users", label: "公众号 · 广域库", badge: "广域库·T+1", ph: "输入任意长尾公众号名称或微信号" },
-    { id: "xhs_premium", platform: "xiaohongshu", libraryTier: "premium", action: "xhs.search_users", label: "小红书 · 优质库", badge: "优质库·T+1", ph: "输入小红书博主昵称或小红书号" },
-    { id: "douyin_premium", platform: "douyin", libraryTier: "premium", action: "douyin.search_users", label: "抖音 · 优质库", badge: "优质库·T+1", ph: "输入抖音达人昵称或抖音号" },
-    { id: "douyin_broad", platform: "douyin", libraryTier: "broad", action: "douyin.search_users_broad", label: "抖音 · 广域库", badge: "广域库·T+1", ph: "输入任意抖音博主昵称（大盘全量库）" },
-    { id: "channels_broad", platform: "wechat_channels", libraryTier: "broad", action: "channels.search_users", label: "视频号 · 广域库", badge: "广域库·T+1", ph: "输入视频号博主名称关键词" },
+    { id: "wechat_premium", platform: "wechat_article", libraryTier: "premium", action: "wechat.search_users_premium", label: "公众号 · 精选库", badge: "精选库·次日更新", ph: "输入公众号名称或微信号（如：少数派、量子位）" },
+    { id: "wechat_broad", platform: "wechat_article", libraryTier: "broad", action: "wechat.search_users", label: "公众号 · 全量库", badge: "全量库·次日更新", ph: "输入任意长尾公众号名称或微信号" },
+    { id: "xhs_premium", platform: "xiaohongshu", libraryTier: "premium", action: "xhs.search_users", label: "小红书 · 精选库", badge: "精选库·次日更新", ph: "输入小红书博主昵称或小红书号" },
+    { id: "douyin_premium", platform: "douyin", libraryTier: "premium", action: "douyin.search_users", label: "抖音 · 精选库", badge: "精选库·次日更新", ph: "输入抖音达人昵称或抖音号" },
+    { id: "douyin_broad", platform: "douyin", libraryTier: "broad", action: "douyin.search_users_broad", label: "抖音 · 全量库", badge: "全量库·次日更新", ph: "输入任意抖音博主昵称（大盘全量库）" },
+    { id: "channels_broad", platform: "wechat_channels", libraryTier: "broad", action: "channels.search_users", label: "视频号 · 全量库", badge: "全量库·次日更新", ph: "输入视频号博主名称关键词" },
   ];
   let profile = SEARCH_PROFILES.find((p) => p.platform === initialPlatform) || SEARCH_PROFILES[0];
   let lastQuote = null;
   let lastResults = [];
   let searching = false;
-  let passBannerEl = el("div", { class: "vr-cloud-radar-strip", style: { margin: 0, padding: "10px 12px" } });
-
-  function paintPassBanner(passData) {
-    clear(passBannerEl);
-    const active = passData?.active || passData?.activePass || null;
-    if (active) {
-      const usedSlots = Array.isArray(passData?.slots) ? passData.slots.length : Number(passData?.slotsUsed || 0);
-      passBannerEl.style.background = "#edf8f1";
-      passBannerEl.style.borderColor = "#b8e1c8";
-      passBannerEl.append(
-        el("div", { class: "col", style: { gap: "3px", minWidth: 0, flex: 1 } },
-          el("strong", { style: { fontSize: "12.5px", color: "#15532e" } },
-            `✓ ${active.planName || active.name}生效中（剩 ${active.daysLeft || active.daysRemaining || 0} 天）· 已盯对标博主 ${usedSlots}/${active.maxSlots} 个 · 搜号/查爆文剩 ${active.discoveryQuotaRemaining}/${active.discoveryQuotaTotal} 次`
-          ),
-          el("span", { style: { fontSize: "11.5px", color: "#3d6b4f" } },
-            "点击「＋ 追踪」会自动加入套餐对标名单（每天同步最新爆款 ¥0）；超出套餐个数自动走余额按次计费。"
-          )
-        ),
-        el("button", {
-          type: "button",
-          class: "btn btn-sm",
-          onClick: () => openURL("https://handraw-style.com/?view=wallet#viral-pass"),
-        }, "管理产品包 ↗")
-      );
-    } else {
-      passBannerEl.style.background = "";
-      passBannerEl.style.borderColor = "";
-      passBannerEl.append(
-        el("div", { class: "col", style: { gap: "4px", minWidth: 0, flex: 1 } },
-          el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
-            el("span", { class: "vr-cloud-pill is-free" }, "推荐：30天畅看包 ¥19.9 起（可盯 10~80 个对标博主）"),
-            el("span", { class: "vr-cloud-pill is-cache" }, "或单次按需：缓存半价 ¥0.02 起 / 官网同价 ¥0.04 起")
-          ),
-          el("span", { class: "muted", style: { fontSize: "12px" } },
-            "明确区分红狐优质库与广域库（均为 T+1 更新），24h 内已解锁快照网页/客户端/API 三端免费复读。"
-          )
-        ),
-        el("div", { class: "row", style: { gap: "6px", flexShrink: 0 } },
-          el("button", {
-            type: "button",
-            class: "btn btn-primary btn-sm",
-            onClick: () => openURL("https://handraw-style.com/?view=wallet#viral-pass"),
-          }, "开通 30 天包 ↗"),
-          el("button", {
-            type: "button",
-            class: "btn btn-sm",
-            onClick: () => (openBillingHistory || openCloudBillingHistoryModal)(),
-          }, "🧾 明细")
-        )
-      );
-    }
-  }
-  paintPassBanner(null);
-  api("GET", "/api/viral/cloud/pass").then((res) => paintPassBanner(res)).catch(() => {});
+  const passBannerEl = el("div", { class: "vr-cloud-radar-strip", style: { margin: 0, padding: "10px 12px" } },
+    el("div", { class: "col", style: { gap: "4px", minWidth: 0, flex: 1 } },
+      el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
+        el("span", { class: "vr-cloud-pill is-cache" }, "24h 共享缓存 5 折 ¥0.02 起 · 官网同价 ¥0.04 起"),
+        el("span", { class: "vr-cloud-pill is-free" }, "24h 同快照免费复看 · 失败 100% 退费")
+      ),
+      el("span", { class: "muted", style: { fontSize: "12px" } },
+        "纯按次透明计费、绝不加价；加入追踪后仅在手动点击「立即巡检」时触发同步，绝不后台偷扣。"
+      )
+    ),
+    el("button", {
+      type: "button",
+      class: "btn btn-sm",
+      style: { flexShrink: 0 },
+      onClick: () => (openBillingHistory || openCloudBillingHistoryModal)(),
+    }, "🧾 计费明细")
+  );
 
   const kwInput = el("input", {
     type: "search",
@@ -590,7 +559,7 @@ export function renderCloudAccountSearchPane(container, footContainer, { groupIn
     placeholder: profile.ph,
     style: { flex: "1" },
   });
-  const quoteLine = el("div", { class: "vr-cloud-search-quote muted" }, "输入关键词后自动核对 30 天产品包额度 / 24h 缓存报价");
+  const quoteLine = el("div", { class: "vr-cloud-search-quote muted" }, "输入关键词后自动核对 24h 缓存与报价（缓存 5 折 ¥0.02，官网同价 ¥0.04）");
   const resultWrap = el("div", { class: "vr-cloud-search-results" });
   const errLine = el("div", { class: "vr-add-error" });
 
@@ -609,11 +578,11 @@ export function renderCloudAccountSearchPane(container, footContainer, { groupIn
     const kw = kwInput.value.trim();
     if (!kw) {
       lastQuote = null;
-      quoteLine.textContent = "输入关键词后自动核对 30 天产品包额度 / 24h 缓存报价";
+      quoteLine.textContent = "输入关键词后自动核对 24h 缓存与报价（缓存 5 折 ¥0.02，官网同价 ¥0.04）";
       searchBtn.textContent = "搜索";
       return;
     }
-    quoteLine.textContent = "正在核对产品包额度与 24h 缓存报价…";
+    quoteLine.textContent = "正在核对 24h 缓存报价…";
     try {
       const res = await api("POST", "/api/viral/cloud/quote", {
         action: currentAction(),
@@ -683,14 +652,10 @@ export function renderCloudAccountSearchPane(container, footContainer, { groupIn
               bio: acc.bio || acc.summary || "",
               followers: Number(m.followers || 0),
               group: groupInput ? groupInput.value.trim() : "",
-              bindPassSlot: true,
+              bindPassSlot: false,
             });
-            addBtn.textContent = res?.passSlotBound ? "✓ 已加入套餐盯防" : (res?.created ? "✓ 已加入" : "✓ 已更新");
-            const slotMsg = res?.passSlotBound
-              ? "已加入 30 天畅看包对标名单（每天同步 ¥0）"
-              : (res?.passSlotNote ? `已加入（超出套餐个数，将按余额单次计费）` : "点击「↻ 立即巡检」按需同步");
-            toast(`已加入云端对标：${acc.name || acc.title || ""}（${profile.badge} · ${slotMsg}）`);
-            api("GET", "/api/viral/cloud/pass").then((p) => paintPassBanner(p)).catch(() => {});
+            addBtn.textContent = res?.created ? "✓ 已加入" : "✓ 已更新";
+            toast(`已加入云端对标：${acc.name || acc.title || ""}（${profile.badge} · 点击「↻ 立即巡检」按次同步）`);
             if (onAccountAdded) await onAccountAdded(res?.account);
           } catch (err) {
             addBtn.disabled = false;
@@ -895,12 +860,14 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, ope
       rankState.balanceCents = typeof res?.balanceCents === "number" ? res.balanceCents : null;
       rankState.quoteLoading = false;
       render(hostEl);
-      // Auto-load ONLY when already entitled or covered by active 30-day Pass (¥0). Never auto-charge!
-      if (q && (q.entitled || q.passCovered) && q.enabled) {
-        const loadKey = `${q.cacheKey}:${q.snapshotId || "live"}:${q.passCovered ? "pass" : "ent"}`;
+      // Auto-load when already entitled (¥0) OR user explicitly enabled auto-unlock and balance is sufficient (#877)
+      const autoOn = readViralAutoUnlock();
+      const canAutoCharge = Boolean(autoOn && q && q.enabled && rankState.balanceCents !== null && rankState.balanceCents >= q.priceCents);
+      if (q && q.enabled && (q.entitled || canAutoCharge)) {
+        const loadKey = `${q.cacheKey}:${q.snapshotId || "live"}:${q.entitled ? "ent" : "auto"}`;
         if (rankState.autoLoadedKey !== loadKey) {
           rankState.autoLoadedKey = loadKey;
-          void runQuery(hostEl, false, true);
+          void runQuery(hostEl, false, Boolean(q.entitled));
         }
       }
     } catch (err) {
@@ -1000,7 +967,20 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, ope
           },
         }, r.label))
       ),
-      el("label", { class: "vr-rank-date-wrap" }, el("span", { class: "muted" }, "日期"), dateInput)
+      el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          onClick: () => {
+            const next = !readViralAutoUnlock();
+            writeViralAutoUnlock(next);
+            toast(next ? "已开启自动解锁扣费，切换榜单将自动拉取" : "已关闭自动解锁扣费，恢复每次手动确认");
+            render(hostEl);
+            if (next && q && !q.entitled) void fetchQuote(hostEl);
+          },
+        }, readViralAutoUnlock() ? "⚡ 自动扣费：已开启（点此关闭）" : "🔒 自动扣费：已关闭"),
+        el("label", { class: "vr-rank-date-wrap" }, el("span", { class: "muted" }, "日期"), dateInput)
+      )
     );
 
     // 2. Category / Platform sub-chips
