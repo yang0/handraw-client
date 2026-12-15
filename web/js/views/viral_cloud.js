@@ -33,8 +33,8 @@ export function openCloudBillingHistoryModal({ siteBase = "https://handraw-style
   const cleanBase = String(siteBase || "https://handraw-style.com").replace(/\/+$/, "");
   const webBillingUrl = `${cleanBase}/?view=wallet&tab=viral-usage`;
 
-  const shell = el("div", { class: "col", style: { gap: "12px" } });
-  const foot = el("div", { class: "vr-add-foot row", style: { justifyContent: "space-between", width: "100%" } },
+  const shell = el("div", { class: "vr-billing-shell" });
+  const foot = el("div", { class: "vr-add-foot row vr-billing-foot", style: { justifyContent: "space-between", width: "100%" } },
     el("button", { type: "button", class: "btn btn-sm", onClick: () => openURL(webBillingUrl) }, "在网页端查看完整账单与 AI 明细 ↗"),
     el("button", { type: "button", class: "btn btn-sm", onClick: () => closeModal() }, "关闭")
   );
@@ -46,7 +46,7 @@ export function openCloudBillingHistoryModal({ siteBase = "https://handraw-style
     try {
       const sp = new URLSearchParams({
         page: String(page),
-        pageSize: "15",
+        pageSize: "30",
         status: statusFilter,
         category: categoryFilter,
       });
@@ -65,7 +65,7 @@ export function openCloudBillingHistoryModal({ siteBase = "https://handraw-style
     const s = data?.summary;
     if (s) {
       shell.append(
-        el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap" } },
+        el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap", flexShrink: 0 } },
           el("span", { class: "vr-cloud-pill" }, `累计查询 ${s.totalCalls} 次`),
           el("span", { class: "vr-cloud-pill is-cache" }, `⚡ 缓存半价 ${s.cacheHitCalls} 次`),
           el("span", { class: "vr-cloud-pill is-free" }, `✓ 免费复看 ${s.freeReplayCalls} 次`),
@@ -78,7 +78,6 @@ export function openCloudBillingHistoryModal({ siteBase = "https://handraw-style
     const stTabs = [
       ["all", "全部"],
       ["billed", "已扣费"],
-      ["free", "免费复看"],
       ["refunded", "已退回"],
     ];
     const catTabs = [
@@ -88,7 +87,7 @@ export function openCloudBillingHistoryModal({ siteBase = "https://handraw-style
     ];
 
     shell.append(
-      el("div", { class: "row", style: { justifyContent: "space-between", gap: "8px", flexWrap: "wrap", alignItems: "center" } },
+      el("div", { class: "row", style: { justifyContent: "space-between", gap: "8px", flexWrap: "wrap", alignItems: "center", flexShrink: 0 } },
         el("div", { class: "vr-seg-tabs" },
           ...stTabs.map(([k, lbl]) => el("button", {
             type: "button",
@@ -107,21 +106,21 @@ export function openCloudBillingHistoryModal({ siteBase = "https://handraw-style
     );
 
     if (error) {
-      shell.append(el("div", { class: "vr-cloud-err" }, error));
+      shell.append(el("div", { class: "vr-billing-state" }, el("div", { class: "vr-cloud-err" }, error)));
       return;
     }
     if (loading) {
-      shell.append(el("div", { class: "muted", style: { padding: "24px 0", textAlign: "center", fontSize: "13px" } }, "正在读取计费明细…"));
+      shell.append(el("div", { class: "vr-billing-state muted" }, "正在读取计费明细…"));
       return;
     }
 
     const items = Array.isArray(data?.items) ? data.items : [];
     if (!items.length) {
-      shell.append(el("div", { class: "vr-rank-empty muted", style: { padding: "24px 16px" } }, "暂无符合条件的爆款数据查询与计费记录"));
+      shell.append(el("div", { class: "vr-billing-state muted" }, "暂无符合条件的爆款数据查询与计费记录"));
       return;
     }
 
-    const listEl = el("div", { class: "vr-cloud-acc-list", style: { maxHeight: "340px" } });
+    const listEl = el("div", { class: "vr-cloud-acc-list vr-billing-list" });
     for (const it of items) {
       const cls = it.billingMode === "free_replay"
         ? "is-free"
@@ -154,7 +153,7 @@ export function openCloudBillingHistoryModal({ siteBase = "https://handraw-style
 
     if (data && data.totalPages > 1) {
       shell.append(
-        el("div", { class: "row", style: { justifyContent: "center", alignItems: "center", gap: "10px" } },
+        el("div", { class: "row", style: { justifyContent: "center", alignItems: "center", gap: "10px", flexShrink: 0 } },
           el("button", { type: "button", class: "btn btn-sm", disabled: page <= 1, onClick: () => { page = Math.max(1, page - 1); void load(); } }, "上一页"),
           el("span", { class: "muted", style: { fontSize: "12px" } }, `第 ${data.page} / ${data.totalPages} 页（共 ${data.total} 条）`),
           el("button", { type: "button", class: "btn btn-sm", disabled: page >= data.totalPages, onClick: () => { page = Math.min(data.totalPages, page + 1); void load(); } }, "下一页")
@@ -163,9 +162,9 @@ export function openCloudBillingHistoryModal({ siteBase = "https://handraw-style
     }
   }
 
-  showModal("🧾 爆款数据计费明细", el("div", { class: "col", style: { gap: "12px" } }, shell, foot), [], {
+  showModal("🧾 爆款数据计费明细", el("div", { class: "vr-billing-wrap" }, shell, foot), [], {
     hideFooter: true,
-    className: "modal-works-dir-migrate",
+    className: "modal-cloud-billing",
   });
   void load();
 }
@@ -789,6 +788,10 @@ export function renderCloudAccountSearchPane(container, footContainer, { groupIn
  * Renders TAB 2: 🏆 热门榜单 inside the desktop client Viral view.
  */
 export function createHotRanksController({ onSavedToVault, onTrackedAccount, onOpenRankItem, openWallet } = {}) {
+  const localMemCache = new Map();
+  const cachedKeySet = new Set();
+  let selectionSeq = 0;
+
   const rankState = {
     catalog: null,
     catalogLoaded: false,
@@ -802,6 +805,7 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
     quoteLoading: false,
     quoteError: "",
     result: null,
+    localCache: null, // { hit, fresh, fetchedAt, expiresAt }
     querying: false,
     error: "",
     notice: "",
@@ -811,6 +815,121 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
 
   function currentRankMeta() {
     return (rankState.catalog?.ranks || []).find((r) => r.action === rankState.action) || null;
+  }
+
+  function currentScope() {
+    const meta = currentRankMeta();
+    if (!meta) return "";
+    if (Array.isArray(meta.categories) && meta.categories.length && rankState.category) {
+      return String(rankState.category);
+    }
+    if (Array.isArray(meta.platforms) && meta.platforms.length) {
+      return String(rankState.platformId ?? "");
+    }
+    return "";
+  }
+
+  function buildRankCacheKey(action, scope, date) {
+    return `${String(action || "").trim()}|${String(scope || "").trim()}|${String(date || "").trim()}`;
+  }
+
+  function isLocalCacheFresh(expiresAt) {
+    if (!expiresAt) return false;
+    const ms = Date.parse(expiresAt);
+    return Number.isFinite(ms) && Date.now() < ms;
+  }
+
+  function fmtRelativeAgo(iso) {
+    if (!iso) return "";
+    const ms = Date.parse(iso);
+    if (!Number.isFinite(ms)) return "";
+    const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+    if (diffSec < 60) return "刚刚";
+    const mins = Math.floor(diffSec / 60);
+    if (mins < 60) return `${mins} 分钟前`;
+    const hrs = Math.floor(mins / 60);
+    if (hrs < 24) return `${hrs} 小时前`;
+    const days = Math.floor(hrs / 24);
+    return `${days} 天前`;
+  }
+
+  function estimateLocalTTLMs(action, rankDate) {
+    const today = rankState.catalog?.todayDate || "";
+    if (rankDate && today && rankDate < today) return 30 * 24 * 3600 * 1000;
+    const low = String(action || "").toLowerCase();
+    if (low.includes("surge") || low.includes("hot_search") || low.includes("realtime")) {
+      return 30 * 60 * 1000;
+    }
+    return 12 * 3600 * 1000;
+  }
+
+  async function refreshLocalCacheIndex() {
+    try {
+      const res = await api("GET", "/api/viral/cloud/rank-cache?list=1");
+      cachedKeySet.clear();
+      for (const it of (res?.items || [])) {
+        if (it?.cacheKey) cachedKeySet.add(it.cacheKey);
+      }
+    } catch {}
+  }
+
+  async function activateCurrentSelection(hostEl) {
+    if (!rankState.action) return;
+    const seq = ++selectionSeq;
+    const scope = currentScope();
+    const key = buildRankCacheKey(rankState.action, scope, rankState.date);
+
+    // L1: instant in-memory cache hit (0ms)
+    const mem = localMemCache.get(key);
+    if (mem?.result) {
+      rankState.result = mem.result;
+      rankState.localCache = {
+        hit: true,
+        fresh: isLocalCacheFresh(mem.expiresAt),
+        fetchedAt: mem.fetchedAt,
+        expiresAt: mem.expiresAt,
+      };
+      rankState.quote = null;
+      rankState.quoteLoading = false;
+      rankState.quoteError = "";
+      rankState.error = "";
+      rankState.notice = "";
+      render(hostEl);
+      return;
+    }
+
+    // L2: local SQLite cache lookup (<2ms, survives app restarts & offline)
+    try {
+      const res = await api("GET", `/api/viral/cloud/rank-cache?key=${encodeURIComponent(key)}`);
+      if (seq !== selectionSeq) return;
+      if (res?.hit && res?.result) {
+        const entry = {
+          result: res.result,
+          fetchedAt: res.fetchedAt || "",
+          expiresAt: res.expiresAt || "",
+        };
+        localMemCache.set(key, entry);
+        cachedKeySet.add(key);
+        rankState.result = entry.result;
+        rankState.localCache = {
+          hit: true,
+          fresh: Boolean(res.fresh) && isLocalCacheFresh(entry.expiresAt),
+          fetchedAt: entry.fetchedAt,
+          expiresAt: entry.expiresAt,
+        };
+        rankState.quote = null;
+        rankState.quoteLoading = false;
+        rankState.quoteError = "";
+        rankState.error = "";
+        rankState.notice = "";
+        render(hostEl);
+        return;
+      }
+    } catch {}
+
+    if (seq !== selectionSeq) return;
+    rankState.localCache = null;
+    void fetchQuote(hostEl);
   }
 
   function currentParams() {
@@ -830,15 +949,18 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
   async function loadCatalog(hostEl, force = false) {
     if (rankState.catalogLoaded && !force) {
       render(hostEl);
-      if (rankState.action && !rankState.quote && !rankState.quoteLoading) {
-        void fetchQuote(hostEl);
+      if (rankState.action && !rankState.result && !rankState.quote && !rankState.quoteLoading) {
+        void activateCurrentSelection(hostEl);
       }
       return;
     }
     rankState.catalogError = "";
     render(hostEl);
     try {
-      const res = await api("GET", "/api/viral/cloud/catalog");
+      const [res] = await Promise.all([
+        api("GET", "/api/viral/cloud/catalog"),
+        refreshLocalCacheIndex(),
+      ]);
       rankState.catalog = res;
       rankState.catalogLoaded = true;
       if (!rankState.action) {
@@ -846,7 +968,7 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
         if (first) applyRankDefaults(first, res);
       }
       render(hostEl);
-      if (rankState.action) void fetchQuote(hostEl);
+      if (rankState.action) void activateCurrentSelection(hostEl);
     } catch (err) {
       rankState.catalogLoaded = true;
       rankState.catalogError = err?.message || "读取热门榜单目录失败";
@@ -864,13 +986,14 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
           ? (cat?.todayDate || cat?.defaultRankDate || "")
           : (cat?.defaultRankDate || ""));
     rankState.result = null;
+    rankState.localCache = null;
     rankState.quote = null;
     rankState.error = "";
     rankState.notice = "";
     rankState.autoLoadedKey = "";
   }
 
-  async function fetchQuote(hostEl) {
+  async function fetchQuote(hostEl, { allowAutoLoad = true } = {}) {
     if (!rankState.action) return;
     rankState.quoteLoading = true;
     rankState.quoteError = "";
@@ -886,6 +1009,7 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
       rankState.quoteLoading = false;
       render(hostEl);
       // Auto-load when already entitled (¥0) OR user explicitly enabled auto-unlock and balance is sufficient (#877)
+      if (!allowAutoLoad) return;
       const autoOn = readViralAutoUnlock();
       const canAutoCharge = Boolean(autoOn && q && q.enabled && rankState.balanceCents !== null && rankState.balanceCents >= q.priceCents);
       if (q && q.enabled && (q.entitled || canAutoCharge)) {
@@ -917,19 +1041,25 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
         idempotencyKey: makeIdemKey("rank"),
       });
       rankState.result = res;
+      const nowIso = new Date().toISOString();
+      const expIso = new Date(Date.now() + estimateLocalTTLMs(rankState.action, rankState.date)).toISOString();
+      const cacheKey = buildRankCacheKey(rankState.action, currentScope(), rankState.date);
+      localMemCache.set(cacheKey, { result: res, fetchedAt: nowIso, expiresAt: expIso });
+      cachedKeySet.add(cacheKey);
+      rankState.localCache = { hit: true, fresh: true, fetchedAt: nowIso, expiresAt: expIso };
       if (typeof res?.billing?.balanceCents === "number") {
         rankState.balanceCents = res.billing.balanceCents;
       }
       const charged = Number(res?.billing?.chargedCents || 0);
       if (!silentNotice) {
-        if (charged === 0) rankState.notice = "当前快照已解锁，本次免费复看。";
-        else if (res?.billing?.cacheHit) rankState.notice = `命中 24h 共享缓存，已半价扣费 ${fmtYuanCents(charged)}。`;
-        else rankState.notice = `已实时拉取最新榜单并扣费 ${fmtYuanCents(charged)}，24h 内同快照免重复付费。`;
+        if (charged === 0) rankState.notice = "当前快照已解锁，本次免费复看（已存入本地缓存）。";
+        else if (res?.billing?.cacheHit) rankState.notice = `命中 24h 共享缓存，已半价扣费 ${fmtYuanCents(charged)}（已存入本地缓存）。`;
+        else rankState.notice = `已实时拉取最新榜单并扣费 ${fmtYuanCents(charged)}（已存入本地缓存，下次秒开）。`;
       }
       rankState.querying = false;
       render(hostEl);
-      // Update quote silently so cooldown + entitled_free badge refresh immediately
-      void fetchQuote(hostEl);
+      // Update quote silently without triggering a redundant auto-load
+      void fetchQuote(hostEl, { allowAutoLoad: false });
     } catch (err) {
       rankState.querying = false;
       rankState.error = err?.message || "榜单拉取失败";
@@ -974,8 +1104,9 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
       onChange: (e) => {
         rankState.date = e.currentTarget.value;
         rankState.result = null;
+        rankState.localCache = null;
         rankState.autoLoadedKey = "";
-        void fetchQuote(hostEl);
+        void activateCurrentSelection(hostEl);
       },
     });
 
@@ -989,7 +1120,7 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
           onClick: () => {
             if (r.action === rankState.action) return;
             applyRankDefaults(r, rankState.catalog);
-            void fetchQuote(hostEl);
+            void activateCurrentSelection(hostEl);
           },
         }, r.label))
       ),
@@ -1017,41 +1148,57 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
     let subBar = null;
     if (meta && ((meta.categories && meta.categories.length) || (meta.platforms && meta.platforms.length))) {
       subBar = el("div", { class: "vr-rank-subchips" },
-        ...(meta.categories || []).map((cat) => el("button", {
-          type: "button",
-          class: "vr-sample-chip" + (cat === rankState.category ? " is-active" : ""),
-          onClick: () => {
-            if (cat === rankState.category) return;
-            rankState.category = cat;
-            rankState.result = null;
-            rankState.autoLoadedKey = "";
-            void fetchQuote(hostEl);
-          },
-        }, cat)),
-        ...(meta.platforms || []).map((pl) => el("button", {
-          type: "button",
-          class: "vr-sample-chip" + (pl.id === rankState.platformId ? " is-active" : ""),
-          onClick: () => {
-            if (pl.id === rankState.platformId) return;
-            rankState.platformId = pl.id;
-            rankState.result = null;
-            rankState.autoLoadedKey = "";
-            void fetchQuote(hostEl);
-          },
-        }, pl.label))
+        ...(meta.categories || []).map((cat) => {
+          const isCached = cachedKeySet.has(buildRankCacheKey(rankState.action, cat, rankState.date));
+          return el("button", {
+            type: "button",
+            class: "vr-sample-chip" + (cat === rankState.category ? " is-active" : "") + (isCached ? " is-cached" : ""),
+            title: isCached ? "本地已缓存，点击免费秒开" : "",
+            onClick: () => {
+              if (cat === rankState.category) return;
+              rankState.category = cat;
+              rankState.result = null;
+              rankState.localCache = null;
+              rankState.autoLoadedKey = "";
+              void activateCurrentSelection(hostEl);
+            },
+          }, cat);
+        }),
+        ...(meta.platforms || []).map((pl) => {
+          const isCached = cachedKeySet.has(buildRankCacheKey(rankState.action, pl.id, rankState.date));
+          return el("button", {
+            type: "button",
+            class: "vr-sample-chip" + (pl.id === rankState.platformId ? " is-active" : "") + (isCached ? " is-cached" : ""),
+            title: isCached ? "本地已缓存，点击免费秒开" : "",
+            onClick: () => {
+              if (pl.id === rankState.platformId) return;
+              rankState.platformId = pl.id;
+              rankState.result = null;
+              rankState.localCache = null;
+              rankState.autoLoadedKey = "";
+              void activateCurrentSelection(hostEl);
+            },
+          }, pl.label);
+        })
       );
     }
 
     // 3. Status pill & primary action button builder
+    const lc = rankState.localCache;
     let statusPill = null;
     if (!serviceReady) {
       statusPill = el("span", { class: "vr-cloud-pill" }, "服务暂未开启");
-    } else if (needLogin) {
+    } else if (needLogin && !rankState.result) {
       statusPill = el("span", { class: "vr-cloud-pill is-cache" },
         `24h 共享缓存半价 ${fmtYuanCents(meta?.cachePriceCents ?? 2)} · 红狐官网同价 ${fmtYuanCents(meta?.basePriceCents ?? 4)}`
       );
     } else if (rankState.quoteLoading) {
-      statusPill = el("span", { class: "vr-cloud-pill" }, "核对缓存报价中…");
+      statusPill = el("span", { class: "vr-cloud-pill" }, "核对云端报价中…");
+    } else if (lc?.hit && !q) {
+      const ago = fmtRelativeAgo(lc.fetchedAt);
+      statusPill = lc.fresh
+        ? el("span", { class: "vr-cloud-pill is-free" }, `✓ 本地缓存${ago ? ` · ${ago}` : ""}`)
+        : el("span", { class: "vr-cloud-pill is-cache" }, `⏱ 本地缓存已过期${ago ? ` · ${ago}` : ""}`);
     } else if (q?.entitled) {
       statusPill = el("span", { class: "vr-cloud-pill is-free" }, "✓ 已解锁 · 当前快照免费看");
     } else if (q?.cacheHit) {
@@ -1077,6 +1224,15 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
             else openURL("https://www.handraw-style.com/?view=wallet");
           },
         }, "余额不足 · 去充值 ↗");
+      }
+      if (lc?.hit && rankState.result && !q) {
+        return el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          disabled: rankState.quoteLoading || rankState.querying,
+          title: "先免费核对云端是否有更新快照与报价，不会直接扣费",
+          onClick: () => void fetchQuote(hostEl, { allowAutoLoad: false }),
+        }, rankState.quoteLoading ? "核对中…" : (lc.fresh ? "↻ 检查更新" : "↻ 获取最新"));
       }
       if (q?.entitled && rankState.result) {
         return el("button", {

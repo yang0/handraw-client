@@ -356,3 +356,65 @@ func TestViralCloudQueryRetriesTransientCloudflare502WithSameIdempotencyKey(t *t
 		}
 	}
 }
+
+func TestViralCloudRankLocalCacheAutoSaveAndLookup(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/v1/viral-data/query" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":    true,
+				"items": []map[string]any{{"rank": 1, "title": "缓存测试爆款", "platform": "wechat_article"}},
+			})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer upstream.Close()
+
+	s, cancel := setupTestServer(t, upstream.URL)
+	defer cancel()
+	h := s.Handler()
+
+	origToken, origErr := secrets.Get(secrets.SiteToken)
+	_ = secrets.Set(secrets.SiteToken, "hwt_test_rank_cache_555")
+	t.Cleanup(func() {
+		if origErr == nil && origToken != "" {
+			_ = secrets.Set(secrets.SiteToken, origToken)
+		} else {
+			_ = secrets.Delete(secrets.SiteToken)
+		}
+	})
+
+	// 1. Before query -> cache miss
+	missRR := doReq(t, h, s.Token, "GET", "/api/viral/cloud/rank-cache?action=rank.wechat_10w&scope=%E6%80%BB%E6%8E%92%E5%90%8D&date=2026-12-10", nil)
+	if missRR.Code != 200 || !strings.Contains(missRR.Body.String(), `"hit":false`) {
+		t.Fatalf("expected cache miss, got %d %s", missRR.Code, missRR.Body.String())
+	}
+
+	// 2. Query rank.wechat_10w -> automatically persists into local SQLite cache
+	qRR := doReq(t, h, s.Token, "POST", "/api/viral/cloud/query", map[string]any{
+		"action": "rank.wechat_10w",
+		"params": map[string]any{"category": "总排名", "date": "2026-12-10"},
+	})
+	if qRR.Code != 200 {
+		t.Fatalf("rank query failed: %d %s", qRR.Code, qRR.Body.String())
+	}
+
+	// 3. Subsequent local cache lookup hits and is fresh
+	hitRR := doReq(t, h, s.Token, "GET", "/api/viral/cloud/rank-cache?action=rank.wechat_10w&scope=%E6%80%BB%E6%8E%92%E5%90%8D&date=2026-12-10", nil)
+	if hitRR.Code != 200 || !strings.Contains(hitRR.Body.String(), `"hit":true`) || !strings.Contains(hitRR.Body.String(), `"fresh":true`) || !strings.Contains(hitRR.Body.String(), "缓存测试爆款") {
+		t.Fatalf("expected fresh local cache hit, got %d %s", hitRR.Code, hitRR.Body.String())
+	}
+
+	// 4. List metadata index includes the cached key
+	listRR := doReq(t, h, s.Token, "GET", "/api/viral/cloud/rank-cache?list=1", nil)
+	if listRR.Code != 200 || !strings.Contains(listRR.Body.String(), "rank.wechat_10w|总排名|2026-12-10") {
+		t.Fatalf("expected cache key in list, got %d %s", listRR.Code, listRR.Body.String())
+	}
+
+	// 5. Clear removes it
+	delRR := doReq(t, h, s.Token, "DELETE", "/api/viral/cloud/rank-cache?action=rank.wechat_10w", nil)
+	if delRR.Code != 200 || !strings.Contains(delRR.Body.String(), `"deleted":1`) {
+		t.Fatalf("clear rank cache failed: %d %s", delRR.Code, delRR.Body.String())
+	}
+}

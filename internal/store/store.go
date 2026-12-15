@@ -90,6 +90,18 @@ CREATE TABLE IF NOT EXISTS docs (
   PRIMARY KEY(kind, id)
 );
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS viral_rank_cache (
+  cache_key TEXT PRIMARY KEY,
+  action TEXT NOT NULL,
+  scope TEXT NOT NULL DEFAULT '',
+  rank_date TEXT NOT NULL DEFAULT '',
+  payload TEXT NOT NULL,
+  item_count INTEGER NOT NULL DEFAULT 0,
+  fetched_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_viral_rank_cache_action_date ON viral_rank_cache(action, rank_date);
+CREATE INDEX IF NOT EXISTS idx_viral_rank_cache_fetched ON viral_rank_cache(fetched_at DESC);
 CREATE VIRTUAL TABLE IF NOT EXISTS runs_fts USING fts5(run_id UNINDEXED, text, tokenize='trigram');
 `
 

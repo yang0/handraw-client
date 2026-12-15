@@ -7912,9 +7912,20 @@ dialog.modal.modal-import-article .modal-body {
   max-height: 420px;
 }
 
-/* Unified Per-Platform Anti-Risk Guardrails Settings Modal */
+/* Unified Per-Platform Anti-Risk Guardrails Settings Modal (#554 fixed height across tabs) */
 .modal-radar-settings {
   width: min(680px, 94vw);
+  height: min(76vh, 660px);
+  max-height: calc(100vh - 48px);
+}
+dialog.modal.modal-radar-settings .modal-inner {
+  height: 100%;
+  max-height: 100%;
+}
+dialog.modal.modal-radar-settings .modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
 }
 .vr-seg-tabs {
   display: inline-flex;
@@ -8533,9 +8544,109 @@ dialog.modal.modal-import-article .modal-body {
   animation: vrRadarRing 2s cubic-bezier(0.22, 1, 0.36, 1) 0.9s infinite;
 }
 
-/* Add Benchmark Creators 2-Step Modal */
+/* Add Benchmark Creators 2-Step Modal (#554 fixed height across mode tabs) */
 dialog.modal-vr-add:modal {
   width: min(620px, calc(100vw - 28px));
+  height: min(78vh, 680px);
+  max-height: calc(100vh - 48px);
+}
+dialog.modal.modal-vr-add .modal-inner {
+  height: 100%;
+  max-height: 100%;
+}
+dialog.modal.modal-vr-add .modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+dialog.modal.modal-vr-add .modal-body > .col {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+dialog.modal.modal-vr-add .vr-add-shell {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* Cloud Viral Data Billing History Modal — full-height like parent window (#554) */
+dialog.modal.modal-cloud-billing {
+  width: min(880px, calc(100vw - 40px));
+  max-width: min(880px, calc(100vw - 40px));
+  height: calc(100vh - 48px);
+  max-height: calc(100vh - 48px);
+}
+dialog.modal.modal-cloud-billing .modal-inner {
+  height: 100%;
+  max-height: 100%;
+}
+dialog.modal.modal-cloud-billing .modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.vr-billing-wrap,
+.vr-billing-shell {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.vr-billing-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+  overflow-y: auto;
+}
+.vr-billing-state {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  font-size: 13px;
+  padding: 24px 16px;
+}
+.vr-billing-foot {
+  flex-shrink: 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+/* Style / Recipe / Gallery Picker Modal — fixed height across category switches (#554) */
+dialog.modal.modal-picker {
+  height: min(82vh, 760px);
+  max-height: calc(100vh - 48px);
+}
+dialog.modal.modal-picker .modal-inner {
+  height: 100%;
+  max-height: 100%;
+}
+dialog.modal.modal-picker .modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+dialog.modal.modal-picker .studio-picker-dialog-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+dialog.modal.modal-picker .studio-resource-grid {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+  overflow-y: auto;
 }
 .vr-add-shell {
   gap: 11px;
@@ -13520,6 +13631,17 @@ details.ic-links-sec:not([open]) .ic-links-chev {
 dialog.modal.modal-ext-submit {
   width: min(600px, 94vw);
   max-width: min(600px, 94vw);
+  height: min(74vh, 620px);
+  max-height: calc(100vh - 48px);
+}
+dialog.modal.modal-ext-submit .modal-inner {
+  height: 100%;
+  max-height: 100%;
+}
+dialog.modal.modal-ext-submit .modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
 }
 .ext-sub-headbar {
   justify-content: space-between;
@@ -16023,6 +16145,19 @@ dialog.modal.modal-wide {
   max-width: min(1080px, 94vw);
   width: min(1080px, 94vw);
 }
+dialog.modal.modal-prompt-market {
+  height: calc(100vh - 64px);
+  max-height: calc(100vh - 48px);
+}
+dialog.modal.modal-prompt-market .modal-inner {
+  height: 100%;
+  max-height: 100%;
+}
+dialog.modal.modal-prompt-market .modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
 .atlas-compare-testbar {
   display: flex;
   align-items: center;
@@ -17095,16 +17230,30 @@ dialog.modal.modal-wide {
 .modal-hmark-import {
   width: min(880px, 94vw);
   max-width: 94vw;
+  height: min(82vh, 740px);
+  max-height: calc(100vh - 48px);
+}
+dialog.modal.modal-hmark-import .modal-inner {
+  height: 100%;
+  max-height: 100%;
+}
+dialog.modal.modal-hmark-import .modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 .modal-hmark-zoom {
   width: min(820px, 92vw);
   max-width: 92vw;
 }
 .ic-hmark-modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 10px;
-  max-height: 70vh;
 }
 .ic-hmark-path-row {
   display: flex;
@@ -17601,6 +17750,19 @@ dialog.modal.modal-wide {
   background: var(--ink);
   color: var(--paper);
   border-color: var(--ink);
+}
+.vr-rank-subchips .vr-sample-chip.is-cached::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #2f855a;
+  margin-right: 5px;
+  vertical-align: 1px;
+}
+.vr-rank-subchips .vr-sample-chip.is-active.is-cached::before {
+  background: #68d391;
 }
 .vr-rank-quotebar {
   display: flex;

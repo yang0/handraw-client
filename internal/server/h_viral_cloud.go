@@ -11,8 +11,128 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/yang0/handraw-client/internal/site"
+	"github.com/yang0/handraw-client/internal/store"
 	"github.com/yang0/handraw-client/internal/viral"
 )
+
+func extractRankCacheScopeAndDate(params map[string]any) (string, string) {
+	str := func(keys ...string) string {
+		for _, k := range keys {
+			if v, ok := params[k]; ok && v != nil {
+				if s := strings.TrimSpace(fmt.Sprint(v)); s != "" && s != "<nil>" {
+					return s
+				}
+			}
+		}
+		return ""
+	}
+	scope := str("category", "type", "authorType", "platformId", "platform")
+	rankDate := str("date", "rankDate", "startDate")
+	return scope, rankDate
+}
+
+func buildLocalRankCacheKey(action, scope, rankDate string) string {
+	return strings.TrimSpace(action) + "|" + strings.TrimSpace(scope) + "|" + strings.TrimSpace(rankDate)
+}
+
+func localRankCacheTTL(action, rankDate string, now time.Time) time.Duration {
+	cst := time.FixedZone("CST", 8*3600)
+	today := now.In(cst).Format("2006-01-02")
+	if len(rankDate) == 10 && rankDate < today {
+		return 30 * 24 * time.Hour
+	}
+	low := strings.ToLower(strings.TrimSpace(action))
+	if strings.Contains(low, "surge") || strings.Contains(low, "hot_search") || strings.Contains(low, "realtime") {
+		return 30 * time.Minute
+	}
+	return 12 * time.Hour
+}
+
+func (s *Server) saveLocalRankCacheIfApplicable(action string, params map[string]any, raw json.RawMessage) {
+	if s.DB == nil || !strings.HasPrefix(action, "rank.") || len(raw) == 0 {
+		return
+	}
+	var parsed struct {
+		Items []any `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return
+	}
+	scope, rankDate := extractRankCacheScopeAndDate(params)
+	key := buildLocalRankCacheKey(action, scope, rankDate)
+	now := time.Now().UTC()
+	ttl := localRankCacheTTL(action, rankDate, now)
+	_ = s.DB.PutViralRankCache(store.ViralRankCacheEntry{
+		CacheKey:  key,
+		Action:    action,
+		Scope:     scope,
+		RankDate:  rankDate,
+		Payload:   raw,
+		ItemCount: len(parsed.Items),
+		FetchedAt: now.Format(time.RFC3339),
+		ExpiresAt: now.Add(ttl).Format(time.RFC3339),
+	})
+}
+
+func (s *Server) viralCloudRankCacheGet(_ http.ResponseWriter, req *http.Request) (any, error) {
+	if s.DB == nil {
+		return map[string]any{"hit": false, "items": []any{}}, nil
+	}
+	q := req.URL.Query()
+	if q.Get("list") == "1" {
+		items, err := s.DB.ListViralRankCacheMeta(q.Get("action"), q.Get("date"))
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"items": items}, nil
+	}
+	key := strings.TrimSpace(q.Get("key"))
+	if key == "" {
+		action := strings.TrimSpace(q.Get("action"))
+		if action == "" {
+			return nil, bad("缺少 key 或 action 参数")
+		}
+		key = buildLocalRankCacheKey(action, q.Get("scope"), q.Get("date"))
+	}
+	entry, err := s.DB.GetViralRankCache(key)
+	if err != nil {
+		return nil, err
+	}
+	if entry == nil {
+		return map[string]any{"hit": false, "cacheKey": key}, nil
+	}
+	var payload any
+	if err := json.Unmarshal(entry.Payload, &payload); err != nil {
+		return map[string]any{"hit": false, "cacheKey": key}, nil
+	}
+	fresh := false
+	if t, err := time.Parse(time.RFC3339, entry.ExpiresAt); err == nil {
+		fresh = time.Now().UTC().Before(t)
+	}
+	return map[string]any{
+		"hit":       true,
+		"fresh":     fresh,
+		"cacheKey":  entry.CacheKey,
+		"action":    entry.Action,
+		"scope":     entry.Scope,
+		"rankDate":  entry.RankDate,
+		"itemCount": entry.ItemCount,
+		"fetchedAt": entry.FetchedAt,
+		"expiresAt": entry.ExpiresAt,
+		"result":    payload,
+	}, nil
+}
+
+func (s *Server) viralCloudRankCacheClear(_ http.ResponseWriter, req *http.Request) (any, error) {
+	if s.DB == nil {
+		return map[string]any{"ok": true, "deleted": 0}, nil
+	}
+	n, err := s.DB.ClearViralRankCache(req.URL.Query().Get("action"))
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"ok": true, "deleted": n}, nil
+}
 
 func wrapSiteErr(err error) error {
 	if err == nil {
@@ -312,6 +432,7 @@ func (s *Server) viralCloudQuery(_ http.ResponseWriter, req *http.Request) (any,
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return nil, err
 	}
+	s.saveLocalRankCacheIfApplicable(act, body.Params, raw)
 	s.trackViralFeature("viral_cloud_query", map[string]any{"action": act})
 	return out, nil
 }

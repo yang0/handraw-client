@@ -324,6 +324,8 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/viral/cloud/pass/slots", s.h(s.viralCloudPassBindSlot))
 	m.HandleFunc("DELETE /api/viral/cloud/pass/slots/{slotId}", s.h(s.viralCloudPassUnbindSlot))
 	m.HandleFunc("POST /api/viral/cloud/rank-preview", s.h(s.viralCloudRankPreview))
+	m.HandleFunc("GET /api/viral/cloud/rank-cache", s.h(s.viralCloudRankCacheGet))
+	m.HandleFunc("DELETE /api/viral/cloud/rank-cache", s.h(s.viralCloudRankCacheClear))
 	m.HandleFunc("GET /api/viral/cloud/history", s.h(s.viralCloudHistory))
 	m.HandleFunc("POST /api/viral/cloud/quote", s.h(s.viralCloudQuote))
 	m.HandleFunc("POST /api/viral/cloud/query", s.h(s.viralCloudQuery))
