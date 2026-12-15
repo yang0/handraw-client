@@ -2438,6 +2438,49 @@ export async function renderArticle(root, ctx, params = {}) {
 
   // Breadth-first collection so every root-level folder & note in the vault
   // appears first before deeper descendants (#545).
+  function listVaultRefItemsInDir(nodes, dirPath = "") {
+    const target = String(dirPath || "").replace(/^\/+|\/+$/g, "");
+    let children = Array.isArray(nodes) ? nodes : [];
+    if (target) {
+      const findChildren = (list) => {
+        for (const n of (Array.isArray(list) ? list : [])) {
+          if (!n) continue;
+          if (n.kind === "dir" && n.path === target) return Array.isArray(n.children) ? n.children : [];
+          if (n.kind === "dir" && Array.isArray(n.children)) {
+            const hit = findChildren(n.children);
+            if (hit) return hit;
+          }
+        }
+        return null;
+      };
+      children = findChildren(nodes) || [];
+    }
+    const dirs = [];
+    const files = [];
+    for (const n of children) {
+      if (!n || !n.path) continue;
+      if (n.kind === "dir") {
+        if (/^(assets|node_modules|vendor)$/i.test(n.name || "")) continue;
+        const cnt = Array.isArray(n.children) ? n.children.filter((c) => c && (c.kind === "dir" || c.kind === "file" || c.kind === "text")).length : 0;
+        dirs.push({
+          kind: "dir",
+          path: n.path,
+          label: n.name || n.path,
+          desc: cnt > 0 ? `${cnt} 项` : "空目录",
+        });
+      } else if (n.kind === "file" || n.kind === "text") {
+        const display = String(n.name || n.path).replace(/\.(md|markdown)$/i, "");
+        files.push({
+          kind: "file",
+          path: n.path,
+          label: display,
+          desc: target ? "" : "根目录笔记",
+        });
+      }
+    }
+    return [...dirs, ...files];
+  }
+
   function collectVaultRefCandidates(nodes) {
     const out = [];
     const queue = [];
@@ -2616,25 +2659,81 @@ export async function renderArticle(root, ctx, params = {}) {
         ? "📎 选择要引用的笔记或文件夹（也可直接从左侧拖入输入框）"
         : "⚡ 快捷命令与技能（↑↓ 选择，Enter 执行）"
     ));
+    let searchIn = null;
+    const navWrap = el("div", { class: "ic-cop-mention-nav hidden" });
+    const listWrap = el("div", { class: "col", style: { gap: "2px" } });
+
+    const refreshPickerView = () => {
+      const q = String(st.query || "").trim().toLowerCase();
+      if (q) {
+        const all = st.allItems || [];
+        st.items = all.filter((c) => c.path.toLowerCase().includes(q) || c.label.toLowerCase().includes(q)).slice(0, 120);
+      } else {
+        st.items = listVaultRefItemsInDir(vault?.tree || [], st.browseDir || "");
+      }
+      st.activeIdx = 0;
+      renderCopilotMenuNav();
+      renderCopilotMenuItemsOnly();
+      aiMentionMenu.scrollTop = 0;
+    };
+
+    const enterPickerDir = (dirPath) => {
+      st.browseDir = String(dirPath || "");
+      st.query = "";
+      if (searchIn) searchIn.value = "";
+      refreshPickerView();
+    };
+
+    const renderCopilotMenuNav = () => {
+      clear(navWrap);
+      if (!(st.kind === "at" && st.pickerMode) || st.query || !st.browseDir) {
+        navWrap.classList.add("hidden");
+        return;
+      }
+      navWrap.classList.remove("hidden");
+      const parts = st.browseDir.split("/").filter(Boolean);
+      const parentDir = parts.slice(0, -1).join("/");
+      navWrap.append(
+        el("button", {
+          type: "button",
+          class: "ic-cop-mention-back",
+          onMouseDown: (ev) => {
+            ev.preventDefault();
+            enterPickerDir(parentDir);
+          },
+        }, "← 上一级"),
+        el("span", { class: "ic-cop-mention-crumb", title: st.browseDir }, st.browseDir),
+        el("button", {
+          type: "button",
+          class: "ic-cop-mention-pin-dir",
+          title: "引用整个当前文件夹",
+          onMouseDown: (ev) => {
+            ev.preventDefault();
+            applyCopilotMenuItem({ kind: "dir", path: st.browseDir, label: parts[parts.length - 1] || st.browseDir });
+          },
+        }, "+ 引用此目录")
+      );
+    };
+
     if (st.kind === "at" && st.pickerMode) {
-      const searchIn = el("input", {
+      searchIn = el("input", {
         type: "search",
         class: "ic-cop-mention-search",
         placeholder: "搜索笔记或文件夹名称…",
         value: st.query || "",
         onInput: (ev) => {
-          const q = String(ev.target.value || "").trim().toLowerCase();
-          st.query = q;
-          const all = st.allItems || [];
-          st.items = (q ? all.filter((c) => c.path.toLowerCase().includes(q) || c.label.toLowerCase().includes(q)) : all).slice(0, 120);
-          st.activeIdx = 0;
-          renderCopilotMenuItemsOnly();
+          st.query = String(ev.target.value || "").trim().toLowerCase();
+          refreshPickerView();
         },
         onKeyDown: (ev) => {
           if (ev.key === "Escape") {
             ev.preventDefault();
             closeCopilotMenu();
             aiInput.focus();
+          } else if (ev.key === "Backspace" && !searchIn.value && st.browseDir) {
+            ev.preventDefault();
+            const parts = st.browseDir.split("/").filter(Boolean);
+            enterPickerDir(parts.slice(0, -1).join("/"));
           } else if (ev.key === "ArrowDown" && st.items.length) {
             ev.preventDefault();
             st.activeIdx = (st.activeIdx + 1) % st.items.length;
@@ -2645,23 +2744,29 @@ export async function renderArticle(root, ctx, params = {}) {
             renderCopilotMenuItemsOnly();
           } else if (ev.key === "Enter" && st.items.length) {
             ev.preventDefault();
-            applyCopilotMenuItem(st.items[st.activeIdx] || st.items[0]);
+            const picked = st.items[st.activeIdx] || st.items[0];
+            if (picked?.kind === "dir") enterPickerDir(picked.path);
+            else applyCopilotMenuItem(picked);
           }
         },
       });
       aiMentionMenu.appendChild(searchIn);
+      aiMentionMenu.appendChild(navWrap);
       requestAnimationFrame(() => {
         if (searchIn.isConnected && document.activeElement !== searchIn) searchIn.focus();
       });
     }
-    const listWrap = el("div", { class: "col", style: { gap: "2px" } });
+
     const renderCopilotMenuItemsOnly = () => {
       clear(listWrap);
       if (!st.items.length) {
-        listWrap.appendChild(el("div", { class: "muted", style: { fontSize: "12px", padding: "8px", textAlign: "center" } }, "未找到匹配的笔记或文件夹"));
+        listWrap.appendChild(el("div", { class: "muted", style: { fontSize: "12px", padding: "10px 8px", textAlign: "center" } },
+          st.query ? "未找到匹配的笔记或文件夹" : "该目录下暂无笔记"
+        ));
         return;
       }
       st.items.forEach((it, idx) => {
+        const isPickerDir = Boolean(st.kind === "at" && st.pickerMode && it.kind === "dir");
         const row = el("button", {
           type: "button",
           class: "ic-cop-mention-item" + (idx === st.activeIdx ? " is-active" : ""),
@@ -2669,16 +2774,28 @@ export async function renderArticle(root, ctx, params = {}) {
           "aria-selected": String(idx === st.activeIdx),
           onMouseDown: (ev) => {
             ev.preventDefault();
-            applyCopilotMenuItem(it);
+            if (isPickerDir) enterPickerDir(it.path);
+            else applyCopilotMenuItem(it);
           },
         },
           el("span", { class: "ic-cop-mention-ico", "aria-hidden": "true" }, it.icon || (it.kind === "dir" ? "📁" : "📄")),
           el("span", { class: "ic-cop-mention-lbl" }, it.label),
-          el("span", { class: "ic-cop-mention-desc" }, it.desc || "")
+          el("span", { class: "ic-cop-mention-desc" }, it.desc || ""),
+          isPickerDir ? el("span", {
+            class: "ic-cop-mention-pin-dir",
+            title: "直接引用整个文件夹",
+            onMouseDown: (ev) => {
+              ev.preventDefault();
+              ev.stopPropagation();
+              applyCopilotMenuItem(it);
+            },
+          }, "引用目录") : null,
+          isPickerDir ? el("span", { class: "ic-cop-mention-arrow", "aria-hidden": "true" }, "›") : null
         );
         listWrap.appendChild(row);
       });
     };
+    renderCopilotMenuNav();
     renderCopilotMenuItemsOnly();
     aiMentionMenu.appendChild(listWrap);
   }
@@ -2712,12 +2829,12 @@ export async function renderArticle(root, ctx, params = {}) {
         return;
       }
       const cands = collectVaultRefCandidates(vault?.tree || []);
-      const items = cands.slice(0, 120);
-      if (!items.length) {
+      const rootItems = listVaultRefItemsInDir(vault?.tree || [], "");
+      if (!cands.length && !rootItems.length) {
         toast("当前文章库暂无可引用的文件");
         return;
       }
-      copilotMenuState = { kind: "at", pickerMode: true, query: "", tokenStart: pos, tokenEnd: pos, allItems: cands, items, activeIdx: 0 };
+      copilotMenuState = { kind: "at", pickerMode: true, browseDir: "", query: "", tokenStart: pos, tokenEnd: pos, allItems: cands, items: rootItems, activeIdx: 0 };
       renderCopilotMenu();
       return;
     }
