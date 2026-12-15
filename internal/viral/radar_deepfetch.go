@@ -124,7 +124,16 @@ func (s *RadarService) StartDeepFetch(postID string, force bool) (*DeepFetchJob,
 	// while still ensuring it is archived into "我的爆款库" if not saved yet.
 	// Auto-heal older cached WeChat posts poisoned by UI chrome fallback (#559).
 	if !force && post.FullFetchedAt != "" && !isWechatShellChromeNoise(post.FullText) && (strings.TrimSpace(post.FullText) != "" || len(post.MediaURLs) > 1 || len(post.TopComments) > 0) {
-		if post.SavedViralID == "" {
+		healedVideo := false
+		if post.Platform == PlatformXArticle && strings.TrimSpace(post.VideoURL) == "" {
+			eCtx, eCancel := context.WithTimeout(context.Background(), 10*time.Second)
+			healedVideo = enrichXPostVideoViaFxTwitter(eCtx, s.httpClient, post)
+			eCancel()
+			if healedVideo {
+				_ = s.savePost(post)
+			}
+		}
+		if post.SavedViralID == "" || healedVideo {
 			s.deepFetchMu.Lock()
 			hook := s.onDeepFetchDone
 			s.deepFetchMu.Unlock()
@@ -137,6 +146,10 @@ func (s *RadarService) StartDeepFetch(postID string, force bool) (*DeepFetchJob,
 			}
 		}
 		nowStr := time.Now().UTC().Format(time.RFC3339)
+		cachedMsg := "该条爆款已完成全量深抓并收入「我的爆款库」"
+		if healedVideo {
+			cachedMsg = "已补充抓回 X 视频直链并同步更新「我的爆款库」"
+		}
 		return &DeepFetchJob{
 			ID:         "df_cached_" + post.ID,
 			PostID:     post.ID,
@@ -148,7 +161,7 @@ func (s *RadarService) StartDeepFetch(postID string, force bool) (*DeepFetchJob,
 			Status:     DeepFetchStatusDone,
 			Progress:   100,
 			Stage:      "done",
-			Message:    "该条爆款已完成全量深抓并收入「我的爆款库」",
+			Message:    cachedMsg,
 			FinishedAt: post.FullFetchedAt,
 			CreatedAt:  nowStr,
 			UpdatedAt:  nowStr,
@@ -627,6 +640,14 @@ func (s *RadarService) ReportDeepFetchWorkerResult(rep DeepFetchWorkerReport) (*
 	if rep.Metrics != nil {
 		post.Metrics = mergeRadarMetrics(post.Metrics, *rep.Metrics)
 	}
+	// X web player uses MSE blob: URLs so DOM scraping cannot read MP4 streams directly;
+	// enrich missing X videoUrl/duration/thumbnail via FxTwitter (with VxTwitter fallback) (#578).
+	if post.Platform == PlatformXArticle && strings.TrimSpace(post.VideoURL) == "" {
+		eCtx, eCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		enrichXPostVideoViaFxTwitter(eCtx, s.httpClient, post)
+		eCancel()
+	}
+
 	post.FullFetchedAt = nowStr
 	if err := s.savePost(post); err != nil {
 		return nil, err
@@ -1829,4 +1850,201 @@ func extractBalancedJSONObject(s string) string {
 		}
 	}
 	return ""
+}
+
+// ==================== X / TWITTER VIDEO ENRICHMENT (#578) ====================
+
+var (
+	xDeepFetchFxAPIBase = "https://api.fxtwitter.com"
+	xDeepFetchVxAPIBase = "https://api.vxtwitter.com"
+	xDeepFetchStatusRe  = regexp.MustCompile(`(?i)https?://(?:www\.|mobile\.)?(?:x|twitter)\.com/(?:i/web|([^/\s?#]+))/status/(\d+)`)
+)
+
+func parseXStatusForDeepFetch(rawURL string) (userSeg, statusID string, ok bool) {
+	m := xDeepFetchStatusRe.FindStringSubmatch(strings.TrimSpace(rawURL))
+	if len(m) != 3 || strings.TrimSpace(m[2]) == "" {
+		return "", "", false
+	}
+	u := strings.TrimSpace(m[1])
+	if u == "" {
+		u = "i"
+	}
+	return u, strings.TrimSpace(m[2]), true
+}
+
+func applyXVideoToPost(post *RadarPost, videoURL, thumbURL string, durSec int) bool {
+	vu := normalizeHTTPURL(videoURL)
+	if vu == "" {
+		return false
+	}
+	post.VideoURL = vu
+	if post.ContentType == "" || post.ContentType == ContentNote || (post.ContentType == ContentArticle && len([]rune(post.FullText)) < 1200) {
+		post.ContentType = ContentVideo
+	}
+	if durSec > 0 && post.Metrics.DurationSec <= 0 {
+		post.Metrics.DurationSec = durSec
+	}
+	if th := normalizeHTTPURL(thumbURL); th != "" {
+		if post.CoverURL == "" {
+			post.CoverURL = th
+		}
+		if len(post.MediaURLs) == 0 {
+			post.MediaURLs = []string{th}
+		}
+	}
+	return true
+}
+
+// enrichXPostVideoViaFxTwitter fills post.VideoURL (and duration/thumbnail) for X/Twitter
+// posts whose DOM deep-fetch cannot read MSE blob: video streams (#578).
+func enrichXPostVideoViaFxTwitter(ctx context.Context, hc *http.Client, post *RadarPost) bool {
+	if post == nil || strings.TrimSpace(post.VideoURL) != "" {
+		return false
+	}
+	userSeg, statusID, ok := parseXStatusForDeepFetch(post.SourceURL)
+	if !ok {
+		return false
+	}
+	if hc == nil {
+		hc = &http.Client{Timeout: 10 * time.Second}
+	}
+
+	// 1. Primary: FxTwitter JSON API (returns direct MP4 URLs for videos, GIFs, and quoted tweets).
+	if base := strings.TrimRight(strings.TrimSpace(xDeepFetchFxAPIBase), "/"); base != "" {
+		ep := fmt.Sprintf("%s/%s/status/%s", base, url.PathEscape(userSeg), url.PathEscape(statusID))
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, ep, nil)
+		if err == nil {
+			req.Header.Set("User-Agent", "HandrawClient/1.0 (+https://handraw-style.com)")
+			req.Header.Set("Accept", "application/json")
+			if resp, rerr := hc.Do(req); rerr == nil {
+				func() {
+					defer resp.Body.Close()
+					if resp.StatusCode != http.StatusOK {
+						return
+					}
+					type fxVariant struct {
+						URL         string `json:"url"`
+						ContentType string `json:"content_type"`
+						Bitrate     int64  `json:"bitrate"`
+					}
+					type fxVideo struct {
+						Type         string      `json:"type"`
+						URL          string      `json:"url"`
+						ThumbnailURL string      `json:"thumbnail_url"`
+						Duration     float64     `json:"duration"`
+						Variants     []fxVariant `json:"variants"`
+					}
+					type fxMedia struct {
+						Videos []fxVideo `json:"videos"`
+						All    []fxVideo `json:"all"`
+					}
+					var payload struct {
+						Tweet *struct {
+							Media *fxMedia `json:"media"`
+							Quote *struct {
+								Media *fxMedia `json:"media"`
+							} `json:"quote"`
+						} `json:"tweet"`
+					}
+					if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&payload); err != nil || payload.Tweet == nil {
+						return
+					}
+					pickBest := func(v fxVideo) (string, string, int) {
+						bestURL := strings.TrimSpace(v.URL)
+						var bestBitrate int64 = -1
+						for _, vr := range v.Variants {
+							u := strings.TrimSpace(vr.URL)
+							if u == "" {
+								continue
+							}
+							ct := strings.ToLower(strings.TrimSpace(vr.ContentType))
+							if ct != "" && !strings.Contains(ct, "mp4") {
+								continue
+							}
+							if bestURL == "" || vr.Bitrate > bestBitrate {
+								bestURL = u
+								bestBitrate = vr.Bitrate
+							}
+						}
+						return bestURL, strings.TrimSpace(v.ThumbnailURL), int(v.Duration + 0.5)
+					}
+					pickFromMedia := func(m *fxMedia) (string, string, int) {
+						if m == nil {
+							return "", "", 0
+						}
+						for _, v := range m.Videos {
+							if u, th, dur := pickBest(v); u != "" {
+								return u, th, dur
+							}
+						}
+						for _, v := range m.All {
+							t := strings.ToLower(strings.TrimSpace(v.Type))
+							if t == "video" || t == "gif" {
+								if u, th, dur := pickBest(v); u != "" {
+									return u, th, dur
+								}
+							}
+						}
+						return "", "", 0
+					}
+					if u, th, dur := pickFromMedia(payload.Tweet.Media); u != "" {
+						applyXVideoToPost(post, u, th, dur)
+						return
+					}
+					if payload.Tweet.Quote != nil {
+						if u, th, dur := pickFromMedia(payload.Tweet.Quote.Media); u != "" {
+							applyXVideoToPost(post, u, th, dur)
+							return
+						}
+					}
+				}()
+				if strings.TrimSpace(post.VideoURL) != "" {
+					return true
+				}
+			}
+		}
+	}
+
+	// 2. Fallback: VxTwitter JSON API.
+	if base := strings.TrimRight(strings.TrimSpace(xDeepFetchVxAPIBase), "/"); base != "" {
+		ep := fmt.Sprintf("%s/%s/status/%s", base, url.PathEscape(userSeg), url.PathEscape(statusID))
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, ep, nil)
+		if err == nil {
+			req.Header.Set("User-Agent", "HandrawClient/1.0 (+https://handraw-style.com)")
+			req.Header.Set("Accept", "application/json")
+			if resp, rerr := hc.Do(req); rerr == nil {
+				func() {
+					defer resp.Body.Close()
+					if resp.StatusCode != http.StatusOK {
+						return
+					}
+					var payload struct {
+						MediaExtended []struct {
+							Type           string `json:"type"`
+							URL            string `json:"url"`
+							ThumbnailURL   string `json:"thumbnail_url"`
+							DurationMillis int64  `json:"duration_millis"`
+						} `json:"media_extended"`
+					}
+					if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&payload); err != nil {
+						return
+					}
+					for _, me := range payload.MediaExtended {
+						t := strings.ToLower(strings.TrimSpace(me.Type))
+						if (t == "video" || t == "gif") && strings.TrimSpace(me.URL) != "" {
+							dur := int((me.DurationMillis + 500) / 1000)
+							if applyXVideoToPost(post, me.URL, me.ThumbnailURL, dur) {
+								return
+							}
+						}
+					}
+				}()
+				if strings.TrimSpace(post.VideoURL) != "" {
+					return true
+				}
+			}
+		}
+	}
+
+	return false
 }

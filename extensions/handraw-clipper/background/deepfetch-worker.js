@@ -517,24 +517,40 @@ async function extractXPostDeepInPage(targetUrl) {
 
   const mediaUrls = [];
   const seenImg = new Set();
-  const collectImgsFrom = (root) => {
-    for (const im of root.querySelectorAll('img[src*="pbs.twimg.com/media"], img[src*="pbs.twimg.com/ext_tw_video_thumb"], img[src*="pbs.twimg.com/card_img"]')) {
-      let u = im.currentSrc || im.src || "";
-      if (!u) continue;
-      try {
-        const parsed = new URL(u);
-        if (parsed.hostname.includes("pbs.twimg.com") && parsed.pathname.includes("/media/")) {
-          parsed.searchParams.set("name", "large");
-          u = parsed.toString();
-        }
-      } catch {}
-      if (!seenImg.has(u) && mediaUrls.length < 24) {
-        seenImg.add(u);
-        mediaUrls.push(u);
+  const pushImg = (raw) => {
+    let u = String(raw || "").trim();
+    if (!u || !u.startsWith("http")) return;
+    try {
+      const parsed = new URL(u);
+      if (parsed.hostname.includes("pbs.twimg.com") && parsed.pathname.includes("/media/")) {
+        parsed.searchParams.set("name", "large");
+        u = parsed.toString();
       }
+    } catch {}
+    if (!seenImg.has(u) && mediaUrls.length < 24) {
+      seenImg.add(u);
+      mediaUrls.push(u);
+    }
+  };
+  const collectImgsFrom = (root) => {
+    for (const im of root.querySelectorAll('img[src*="pbs.twimg.com/media"], img[src*="pbs.twimg.com/ext_tw_video_thumb"], img[src*="pbs.twimg.com/amplify_video_thumb"], img[src*="pbs.twimg.com/tweet_video_thumb"], img[src*="pbs.twimg.com/card_img"]')) {
+      pushImg(im.currentSrc || im.src || "");
+    }
+    for (const vd of root.querySelectorAll("video")) {
+      if (vd.poster) pushImg(vd.poster);
     }
   };
   collectImgsFrom(articleView || mainArt);
+
+  let videoUrl = "";
+  let hasVideoPlayer = Boolean(mainArt.querySelector('[data-testid="videoPlayer"], [data-testid="videoComponent"], video'));
+  for (const vd of mainArt.querySelectorAll("video")) {
+    const cand = vd.currentSrc || vd.src || vd.querySelector("source")?.src || "";
+    if (cand && /^https?:\/\//i.test(cand) && !cand.startsWith("blob:")) {
+      videoUrl = cand;
+      break;
+    }
+  }
 
   const topComments = [];
   const seenC = new Set();
@@ -603,6 +619,8 @@ async function extractXPostDeepInPage(targetUrl) {
 
   return {
     status: "ok",
+    contentType: (videoUrl || hasVideoPlayer) ? "video" : (articleView ? "article" : "note"),
+    videoUrl,
     title: (articleTitle || fullText.split("\n")[0] || "").slice(0, 180),
     authorName: xAuthorName,
     authorAvatar: xAuthorAvatar,
@@ -619,6 +637,256 @@ async function extractXPostDeepInPage(targetUrl) {
       comments: metricOf('[data-testid="reply"]'),
       shares: metricOf('[data-testid="retweet"]'),
       imageCount: mediaUrls.length,
+      metricSource: "clipper",
+    },
+  };
+}
+
+async function extractYouTubePostDeepInPage(targetUrl) {
+  const sleepInPage = (ms) => new Promise((r) => setTimeout(r, ms));
+  const parseCount = (raw) => {
+    const s = String(raw || "").replace(/[,+\s]/g, "").trim();
+    if (!s) return 0;
+    const m = s.match(/([0-9]+(?:\.[0-9]+)?)\s*([亿万wWkKmMbB])?/);
+    if (!m) {
+      const digits = s.replace(/[^0-9]/g, "");
+      return digits ? (parseInt(digits, 10) || 0) : 0;
+    }
+    let n = parseFloat(m[1]);
+    if (!Number.isFinite(n)) return 0;
+    const u = (m[2] || "").toLowerCase();
+    if (u === "亿") n *= 1e8;
+    else if (u === "万" || u === "w") n *= 1e4;
+    else if (u === "k") n *= 1e3;
+    else if (u === "m") n *= 1e6;
+    else if (u === "b") n *= 1e9;
+    return Math.round(n);
+  };
+  const pickText = (selectors, root = document) => {
+    for (const sel of selectors) {
+      const node = root.querySelector(sel);
+      const t = node?.innerText?.trim() || node?.textContent?.trim() || "";
+      if (t) return t;
+    }
+    return "";
+  };
+  const pickMeta = (name) => {
+    const el = document.querySelector(`meta[property="${name}"], meta[name="${name}"], meta[itemprop="${name}"]`);
+    return el?.getAttribute("content")?.trim() || "";
+  };
+
+  let vid = "";
+  try {
+    const curU = new URL(location.href);
+    vid = curU.searchParams.get("v") || "";
+    if (!vid) {
+      const pm = curU.pathname.match(/\/(?:shorts|live|embed)\/([A-Za-z0-9_-]{8,16})/);
+      if (pm) vid = pm[1];
+    }
+    if (!vid && targetUrl) {
+      const tu = new URL(targetUrl);
+      vid = tu.searchParams.get("v") || "";
+      if (!vid && tu.hostname.toLowerCase().includes("youtu.be")) {
+        vid = tu.pathname.replace(/^\/+/, "").split("/")[0];
+      }
+      if (!vid) {
+        const pm2 = tu.pathname.match(/\/(?:shorts|live|embed)\/([A-Za-z0-9_-]{8,16})/);
+        if (pm2) vid = pm2[1];
+      }
+    }
+  } catch {}
+
+  let pr = null;
+  for (let i = 0; i < 8; i++) {
+    const candidates = [
+      document.querySelector("#movie_player")?.getPlayerResponse?.(),
+      document.querySelector("ytd-watch-flexy")?.playerData,
+      window.ytInitialPlayerResponse,
+    ];
+    for (const c of candidates) {
+      if (c && c.videoDetails && (!vid || c.videoDetails.videoId === vid)) {
+        pr = c;
+        break;
+      }
+    }
+    if (pr) break;
+    await sleepInPage(350);
+  }
+  if (!pr) {
+    pr = document.querySelector("#movie_player")?.getPlayerResponse?.() || window.ytInitialPlayerResponse || null;
+  }
+
+  const playabilityStatus = String(pr?.playabilityStatus?.status || "").toUpperCase();
+  const playabilityReason = String(pr?.playabilityStatus?.reason || "").trim();
+  const bodySnippet = (document.body?.innerText || "").slice(0, 1800);
+  if (
+    playabilityStatus === "LOGIN_REQUIRED" ||
+    /Sign in to confirm you.?re not a bot|登录即可确认您不是自动程序|请登录并完成验证/i.test(playabilityReason + " " + bodySnippet)
+  ) {
+    return {
+      status: "needs_login",
+      error: "YouTube 视频触发登录/人机验证，请在已打开的标签页完成验证后重试",
+    };
+  }
+
+  const vd = pr?.videoDetails || {};
+  const mf = pr?.microformat?.playerMicroformatRenderer || {};
+  if (!vid && vd.videoId) vid = String(vd.videoId);
+
+  // Trigger lazy-loading for description & comments section.
+  try {
+    const expBtn = document.querySelector("#description-inline-expander #expand, ytd-text-inline-expander #expand");
+    if (expBtn && typeof expBtn.click === "function") expBtn.click();
+    const cmtSec = document.querySelector("#comments");
+    if (cmtSec) {
+      cmtSec.scrollIntoView({ behavior: "instant", block: "start" });
+    } else {
+      window.scrollTo(0, 760);
+    }
+  } catch {}
+
+  for (let i = 0; i < 8; i++) {
+    if (document.querySelectorAll("ytd-comment-thread-renderer").length > 0) break;
+    await sleepInPage(300);
+  }
+
+  const title = (
+    String(vd.title || "").trim() ||
+    pickText(["h1.ytd-watch-metadata yt-formatted-string", "h1.ytd-video-primary-info-renderer", "yt-shorts-video-title-view-model h2"]) ||
+    pickMeta("og:title") ||
+    document.title.replace(/^\(\d+\)\s*/, "").replace(/\s*-\s*YouTube$/i, "").trim()
+  ).slice(0, 200);
+
+  const authorName = (
+    String(vd.author || "").trim() ||
+    String(mf.ownerChannelName || "").trim() ||
+    pickText(["#channel-name a", "ytd-channel-name a", "#owner #text a"])
+  ).trim();
+
+  const avaEl = document.querySelector("#owner #img, ytd-video-owner-renderer #img, #channel-header #img");
+  const authorAvatar = (avaEl?.src && /^https?:\/\//i.test(avaEl.src)) ? avaEl.src : "";
+
+  const desc = (
+    String(vd.shortDescription || "").trim() ||
+    String(mf.description?.simpleText || "").trim() ||
+    pickText(["#description-inline-expander", "#snippet-text", "ytd-text-inline-expander"]) ||
+    pickMeta("og:description")
+  ).trim();
+
+  let transcript = "";
+  const tracks = pr?.captions?.playerCaptionsTracklistRenderer?.captionTracks;
+  if (Array.isArray(tracks) && tracks.length > 0) {
+    const pickTrack = () => {
+      const prefs = ["zh-hans", "zh-cn", "zh", "zh-hant", "en"];
+      for (const p of prefs) {
+        const hit = tracks.find((t) => String(t?.languageCode || "").toLowerCase().startsWith(p));
+        if (hit?.baseUrl) return hit;
+      }
+      return tracks.find((t) => !t?.kind && t?.baseUrl) || tracks.find((t) => t?.baseUrl) || null;
+    };
+    const trk = pickTrack();
+    if (trk?.baseUrl) {
+      try {
+        const u = trk.baseUrl.includes("fmt=") ? trk.baseUrl : `${trk.baseUrl}&fmt=json3`;
+        const resp = await fetch(u, { credentials: "include", signal: AbortSignal.timeout(8000) });
+        if (resp.ok) {
+          const textBody = await resp.text();
+          if (textBody.trim().startsWith("{")) {
+            const j = JSON.parse(textBody);
+            const lines = [];
+            let prev = "";
+            for (const ev of (j?.events || [])) {
+              const seg = (ev?.segs || []).map((s) => String(s?.utf8 || "")).join("").replace(/\s+/g, " ").trim();
+              if (!seg || seg === prev) continue;
+              prev = seg;
+              lines.push(seg);
+              if (lines.length >= 600) break;
+            }
+            transcript = lines.join("\n").slice(0, 18000);
+          } else if (textBody.includes("<text")) {
+            const doc = new DOMParser().parseFromString(textBody, "text/xml");
+            const lines = [];
+            let prev = "";
+            for (const node of doc.querySelectorAll("text")) {
+              const seg = String(node.textContent || "").replace(/\s+/g, " ").trim();
+              if (!seg || seg === prev) continue;
+              prev = seg;
+              lines.push(seg);
+              if (lines.length >= 600) break;
+            }
+            transcript = lines.join("\n").slice(0, 18000);
+          }
+        }
+      } catch {}
+    }
+  }
+
+  let fullText = "";
+  if (desc && transcript) fullText = `${desc}\n\n【视频字幕】\n${transcript}`;
+  else if (desc) fullText = desc;
+  else if (transcript) fullText = `【视频字幕】\n${transcript}`;
+
+  const thumbs = Array.isArray(vd.thumbnail?.thumbnails) ? vd.thumbnail.thumbnails : [];
+  let coverUrl = thumbs.length ? String(thumbs[thumbs.length - 1]?.url || "").trim() : "";
+  if (!coverUrl) coverUrl = pickMeta("og:image") || (vid ? `https://i.ytimg.com/vi/${vid}/hqdefault.jpg` : "");
+  const mediaUrls = coverUrl ? [coverUrl] : [];
+
+  const videoEl = document.querySelector("video.html5-main-video");
+  const durationSec = Number(vd.lengthSeconds || 0) || (videoEl && Number.isFinite(videoEl.duration) ? Math.round(videoEl.duration) : 0);
+  const views = Number(vd.viewCount || 0) || parseCount(pickText(["#info span.bold", "ytd-video-view-count-renderer span.view-count", "#view-count"]));
+  const likeBtn = document.querySelector("like-button-view-model button, ytd-segmented-like-dislike-button-renderer button");
+  const likesRaw = likeBtn?.getAttribute("aria-label") || likeBtn?.innerText || "";
+  const likes = parseCount(likesRaw);
+  const commentsCount = parseCount(pickText(["#comments #count yt-formatted-string span", "ytd-comments-header-renderer #count"]));
+
+  const topComments = [];
+  const seenC = new Set();
+  for (const row of document.querySelectorAll("ytd-comment-thread-renderer")) {
+    const content = pickText(["#content-text"], row).slice(0, 500);
+    if (!content || seenC.has(content)) continue;
+    seenC.add(content);
+    topComments.push({
+      author: pickText(["#author-text span", "#author-text"], row).slice(0, 48),
+      content,
+      likes: parseCount(pickText(["#vote-count-middle"], row)),
+      time: pickText(["#published-time-text a"], row).slice(0, 64),
+    });
+    if (topComments.length >= 20) break;
+  }
+
+  const tags = Array.isArray(vd.keywords)
+    ? vd.keywords.map((k) => String(k || "").trim()).filter(Boolean).slice(0, 20)
+    : [];
+
+  const publishedAt = String(
+    mf.publishDate || mf.uploadDate || pickMeta("publishDate") || pickMeta("datePublished") || ""
+  ).trim();
+
+  const canonicalUrl = (vid && !String(location.pathname || "").startsWith("/shorts/"))
+    ? `https://www.youtube.com/watch?v=${vid}`
+    : (String(location.href || targetUrl || "").split("&t=")[0]);
+
+  const ok = Boolean(title || fullText || topComments.length);
+  return {
+    status: ok ? "ok" : "error",
+    error: ok ? "" : "未能从 YouTube 页面提取到标题或简介信息",
+    sourceUrl: canonicalUrl,
+    contentType: "video",
+    title,
+    authorName,
+    authorAvatar,
+    summary: (desc || transcript || title).slice(0, 360),
+    fullText: fullText.slice(0, 32000),
+    coverUrl,
+    mediaUrls,
+    tags,
+    publishedAt,
+    topComments,
+    metrics: {
+      views,
+      likes,
+      comments: commentsCount,
+      durationSec,
       metricSource: "clipper",
     },
   };
@@ -781,6 +1049,9 @@ async function runSingleDeepFetchTask(task, reportProgress) {
     } else if (task.platform === "x_article") {
       func = extractXPostDeepInPage;
       args = [targetUrl];
+    } else if (task.platform === "youtube") {
+      func = extractYouTubePostDeepInPage;
+      args = [targetUrl];
     }
 
     const runExtract = async () => {
@@ -830,7 +1101,7 @@ async function runSingleDeepFetchTask(task, reportProgress) {
       }
     }
     if ((out.status || "ok") === "ok") {
-      out.sourceUrl = targetUrl;
+      out.sourceUrl = out.sourceUrl || targetUrl;
       await reportProgress(92, "saving", "提取完成，正在回传并写入本地…");
     }
     return out;
