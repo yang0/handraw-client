@@ -355,7 +355,7 @@ export async function openCloudSyncConfirmModal(cloudAccounts, { onSynced, openW
       shell.append(
         el("div", { class: "vr-cloud-radar-strip", style: { margin: 0, padding: "8px 12px", background: "#edf8f1", borderColor: "#b8e1c8" } },
           el("span", { style: { fontSize: "12px", color: "#15532e", fontWeight: 600 } },
-            `✓ ${activePass.planName || activePass.name}生效中（剩 ${activePass.daysLeft || activePass.daysRemaining || 0} 天）· 云端槽位 ${usedSlots}/${activePass.maxSlots} · 发现额度 ${activePass.discoveryQuotaRemaining}/${activePass.discoveryQuotaTotal}`
+            `✓ ${activePass.planName || activePass.name}生效中（剩 ${activePass.daysLeft || activePass.daysRemaining || 0} 天）· 已盯对标博主 ${usedSlots}/${activePass.maxSlots} 个 · 搜号/查爆文剩 ${activePass.discoveryQuotaRemaining}/${activePass.discoveryQuotaTotal} 次`
           ),
           el("button", {
             type: "button",
@@ -541,10 +541,10 @@ export function renderCloudAccountSearchPane(container, footContainer, { groupIn
       passBannerEl.append(
         el("div", { class: "col", style: { gap: "3px", minWidth: 0, flex: 1 } },
           el("strong", { style: { fontSize: "12.5px", color: "#15532e" } },
-            `✓ ${active.planName || active.name}生效中（剩 ${active.daysLeft || active.daysRemaining || 0} 天）· 云端槽位 ${usedSlots}/${active.maxSlots} · 搜号/详情额度 ${active.discoveryQuotaRemaining}/${active.discoveryQuotaTotal}`
+            `✓ ${active.planName || active.name}生效中（剩 ${active.daysLeft || active.daysRemaining || 0} 天）· 已盯对标博主 ${usedSlots}/${active.maxSlots} 个 · 搜号/查爆文剩 ${active.discoveryQuotaRemaining}/${active.discoveryQuotaTotal} 次`
           ),
           el("span", { style: { fontSize: "11.5px", color: "#3d6b4f" } },
-            "点击「＋ 追踪」将自动绑定包内云端槽位（T+1 同步 ¥0）；超出槽位或额度自动平滑走现金按次计费。"
+            "点击「＋ 追踪」会自动加入套餐对标名单（每天同步最新爆款 ¥0）；超出套餐个数自动走余额按次计费。"
           )
         ),
         el("button", {
@@ -559,7 +559,7 @@ export function renderCloudAccountSearchPane(container, footContainer, { groupIn
       passBannerEl.append(
         el("div", { class: "col", style: { gap: "4px", minWidth: 0, flex: 1 } },
           el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
-            el("span", { class: "vr-cloud-pill is-free" }, "推荐：30天产品包 ¥19.9 起（10~80个云端槽位）"),
+            el("span", { class: "vr-cloud-pill is-free" }, "推荐：30天畅看包 ¥19.9 起（可盯 10~80 个对标博主）"),
             el("span", { class: "vr-cloud-pill is-cache" }, "或单次按需：缓存半价 ¥0.02 起 / 官网同价 ¥0.04 起")
           ),
           el("span", { class: "muted", style: { fontSize: "12px" } },
@@ -628,7 +628,7 @@ export function renderCloudAccountSearchPane(container, footContainer, { groupIn
       }
       const bal = fmtYuanCents(res?.balanceCents || 0);
       if (q.passCovered) {
-        quoteLine.textContent = `✓ 命中 30 天产品包发现额度，本次 ¥0.00（${profile.badge}）`;
+        quoteLine.textContent = `✓ 使用 30 天畅看包搜号额度，本次 ¥0.00（${profile.badge}）`;
         searchBtn.textContent = "包内免费搜索";
       } else if (q.entitled) {
         quoteLine.textContent = `✓ 当前关键词 24h 内已解锁，本次免费搜索 · 余额 ${bal}`;
@@ -685,10 +685,10 @@ export function renderCloudAccountSearchPane(container, footContainer, { groupIn
               group: groupInput ? groupInput.value.trim() : "",
               bindPassSlot: true,
             });
-            addBtn.textContent = res?.passSlotBound ? "✓ 已绑包内槽位" : (res?.created ? "✓ 已加入" : "✓ 已更新");
+            addBtn.textContent = res?.passSlotBound ? "✓ 已加入套餐盯防" : (res?.created ? "✓ 已加入" : "✓ 已更新");
             const slotMsg = res?.passSlotBound
-              ? "已绑定到 30 天产品包槽位（同步 ¥0）"
-              : (res?.passSlotNote ? `已加入（未占槽位，将按次计费）` : "点击「↻ 立即巡检」按需同步");
+              ? "已加入 30 天畅看包对标名单（每天同步 ¥0）"
+              : (res?.passSlotNote ? `已加入（超出套餐个数，将按余额单次计费）` : "点击「↻ 立即巡检」按需同步");
             toast(`已加入云端对标：${acc.name || acc.title || ""}（${profile.badge} · ${slotMsg}）`);
             api("GET", "/api/viral/cloud/pass").then((p) => paintPassBanner(p)).catch(() => {});
             if (onAccountAdded) await onAccountAdded(res?.account);
