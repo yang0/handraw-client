@@ -70,7 +70,7 @@ func (s *Server) viralIngestURL(_ http.ResponseWriter, r *http.Request) (any, er
 	directTr := netutil.NewTransport()
 	directTr.Proxy = nil
 	directHC := &http.Client{Timeout: 20 * time.Second, Transport: directTr}
-	proxyHC := netutil.NewClient(22 * time.Second)
+	proxyHC := netutil.NewClient(35 * time.Second)
 
 	// Expand short links (xhslink.com, v.douyin.com, b23.tv, t.co, etc.) before routing.
 	initialPlat := detectViralPlatformFromURL(parsed)

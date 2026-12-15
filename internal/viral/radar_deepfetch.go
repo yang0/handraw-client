@@ -698,7 +698,11 @@ func (s *RadarService) runDirectDeepFetchJob(jobID string) {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	directTimeout := 40 * time.Second
+	if post.Platform == PlatformYouTube {
+		directTimeout = 140 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), directTimeout)
 	s.deepFetchMu.Lock()
 	s.deepFetchCancels[job.ID] = cancel
 	s.deepFetchMu.Unlock()

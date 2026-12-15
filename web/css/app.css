@@ -9168,14 +9168,18 @@ dialog.modal.modal-viral-studio .modal-body {
   grid-template-columns: minmax(0, 1fr);
 }
 .vr-studio-media {
+  position: relative;
+  z-index: 1;
   background: color-mix(in srgb, var(--ink) 3.5%, var(--paper));
   border-right: 1px solid var(--line);
   padding: 16px;
   display: flex;
   flex-direction: column;
   justify-content: center;
+  min-width: 0;
   min-height: 0;
   overflow: hidden;
+  contain: layout paint;
 }
 .vr-studio-side {
   display: flex;
@@ -9492,6 +9496,7 @@ dialog.modal.modal-viral-studio .modal-body {
 
 /* Inline Video Player Stage */
 .vr-stage-frame.is-video {
+  position: relative;
   width: 100%;
   flex: 1;
   min-height: 380px;
@@ -9503,6 +9508,7 @@ dialog.modal.modal-viral-studio .modal-body {
   display: flex;
   align-items: center;
   justify-content: center;
+  contain: layout paint;
 }
 .vr-studio-media .vr-stage-frame.is-video {
   max-height: none;

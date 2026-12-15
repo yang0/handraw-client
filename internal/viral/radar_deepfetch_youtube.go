@@ -9,15 +9,10 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/yang0/handraw-client/internal/appdir"
 )
 
 var (
@@ -387,122 +382,6 @@ func fetchYouTubeCaptionTranscript(ctx context.Context, hc *http.Client, tracks 
 	return txt
 }
 
-// downloadYouTubeLocalMP4 uses local yt-dlp (when installed) to cache a <=720p MP4
-// into appdir.ViralMedia() so YouTube videos play natively without Error 153 and
-// support frame extraction in "做同款图文" (#557).
-// Returns (localPath, needsLoginHint).
-func downloadYouTubeLocalMP4(ctx context.Context, watchURL, vid string, hc *http.Client) (string, bool) {
-	ytdlp, err := exec.LookPath("yt-dlp")
-	if err != nil || strings.TrimSpace(ytdlp) == "" || vid == "" {
-		return "", false
-	}
-	mediaDir := appdir.ViralMedia()
-	if err := os.MkdirAll(mediaDir, 0o755); err != nil {
-		return "", false
-	}
-	dstPath := filepath.Join(mediaDir, "yt_"+vid+".mp4")
-	if st, err := os.Stat(dstPath); err == nil && !st.IsDir() && st.Size() > 16*1024 {
-		return dstPath, false
-	}
-
-	proxyArg := ""
-	if hc != nil {
-		if tr, ok := hc.Transport.(*http.Transport); ok && tr.Proxy != nil {
-			if req, rErr := http.NewRequest(http.MethodGet, watchURL, nil); rErr == nil {
-				if pu, pErr := tr.Proxy(req); pErr == nil && pu != nil && pu.String() != "" {
-					proxyArg = pu.String()
-				}
-			}
-		}
-	}
-
-	cleanupParts := func() {
-		if matches, _ := filepath.Glob(filepath.Join(mediaDir, "yt_"+vid+".part.*")); len(matches) > 0 {
-			for _, m := range matches {
-				_ = os.Remove(m)
-			}
-		}
-	}
-
-	runOnce := func(cookieBrowser string) (string, string) {
-		dlCtx, cancel := context.WithTimeout(ctx, 75*time.Second)
-		defer cancel()
-		tmpTpl := filepath.Join(mediaDir, "yt_"+vid+".part.%(ext)s")
-		args := []string{
-			"--no-playlist",
-			"--no-warnings",
-			"--no-progress",
-			"--max-filesize", "150M",
-			"-f", "best[ext=mp4][height<=720]/bestvideo[ext=mp4][height<=720]+bestaudio[ext=m4a]/best[height<=720]/best",
-			"--merge-output-format", "mp4",
-			"-o", tmpTpl,
-		}
-		if proxyArg != "" {
-			args = append(args, "--proxy", proxyArg)
-		}
-		if cookieBrowser != "" {
-			args = append(args, "--cookies-from-browser", cookieBrowser)
-		}
-		args = append(args, watchURL)
-
-		cmd := exec.CommandContext(dlCtx, ytdlp, args...)
-		hideCmdWindow(cmd)
-		var stderr bytes.Buffer
-		cmd.Stderr = &stderr
-		if err := cmd.Run(); err != nil {
-			cleanupParts()
-			return "", stderr.String()
-		}
-		cand := filepath.Join(mediaDir, "yt_"+vid+".part.mp4")
-		if st, err := os.Stat(cand); err == nil && st.Size() > 16*1024 {
-			_ = os.Remove(dstPath)
-			if os.Rename(cand, dstPath) == nil {
-				return dstPath, ""
-			}
-			return cand, ""
-		}
-		if matches, _ := filepath.Glob(filepath.Join(mediaDir, "yt_"+vid+".part.*")); len(matches) > 0 {
-			for _, m := range matches {
-				if st, err := os.Stat(m); err == nil && st.Size() > 16*1024 {
-					finalPath := filepath.Join(mediaDir, "yt_"+vid+filepath.Ext(m))
-					_ = os.Remove(finalPath)
-					if os.Rename(m, finalPath) == nil {
-						return finalPath, ""
-					}
-					return m, ""
-				}
-			}
-		}
-		return "", stderr.String()
-	}
-
-	// 1. Try anonymous keyless download first (zero browser dependency).
-	localPath, errOut := runOnce("")
-	if localPath != "" {
-		return localPath, false
-	}
-
-	// 2. If YouTube gated the video behind bot-check or age/login verification,
-	// silently reuse local Chrome/Edge cookies without opening any browser window (#557).
-	lowErr := strings.ToLower(errOut)
-	isAuthGate := strings.Contains(lowErr, "sign in") ||
-		strings.Contains(lowErr, "not a bot") ||
-		strings.Contains(lowErr, "confirm your age") ||
-		strings.Contains(lowErr, "cookies")
-	if isAuthGate {
-		for _, browser := range []string{"chrome", "edge"} {
-			if ctx.Err() != nil {
-				break
-			}
-			if p, _ := runOnce(browser); p != "" {
-				return p, false
-			}
-		}
-		return "", true
-	}
-	return "", false
-}
-
 func fetchYouTubePostDeepDirect(ctx context.Context, hc *http.Client, post *RadarPost, out *DeepFetchWorkerReport, onProgress func(int, string, string)) error {
 	if hc == nil {
 		hc = &http.Client{Timeout: 25 * time.Second}
@@ -656,27 +535,37 @@ func fetchYouTubePostDeepDirect(ctx context.Context, hc *http.Client, post *Rada
 		}
 	}
 
-	// Download local playable MP4 via yt-dlp when installed (eliminates iframe Error 153 & enables frame remix).
+	// Cache <=720p playable MP4 purely inside Go via Innertube + fMP4 muxer (no external binaries, #574).
+	visitorData := extractYouTubeVisitorData(page)
 	videoNeedsLogin := false
+	mp4Attempted := false
 	if vid != "" {
-		if _, lpErr := exec.LookPath("yt-dlp"); lpErr == nil {
-			if onProgress != nil {
-				onProgress(68, "extracting", "正在静默缓存本地可播 MP4 视频（≤720p）…")
-			}
-			localMP4, needsLogin := downloadYouTubeLocalMP4(ctx, watchURL, vid, hc)
-			videoNeedsLogin = needsLogin
-			if localMP4 != "" {
-				out.VideoURL = localMP4
-				out.ContentType = "video"
-			}
+		mp4Attempted = true
+		if onProgress != nil {
+			onProgress(68, "extracting", "正在静默内置缓存本地可播 MP4 视频（≤720p）…")
+		}
+		mp4Ctx, mp4Cancel := context.WithTimeout(ctx, 110*time.Second)
+		localMP4, needsLogin := downloadYouTubeLocalMP4(mp4Ctx, watchURL, vid, visitorData, hc, onProgress)
+		mp4Cancel()
+		if ctx.Err() == context.Canceled {
+			return ctx.Err()
+		}
+		videoNeedsLogin = needsLogin
+		if localMP4 != "" {
+			out.VideoURL = localMP4
+			out.ContentType = "video"
 		}
 	}
 
 	if out.Title == "" && out.FullText == "" && out.VideoURL == "" && len(out.TopComments) == 0 {
 		return fmt.Errorf("未能从 YouTube 页面提取视频详情（请检查网络代理是否可正常访问 YouTube）")
 	}
-	if videoNeedsLogin && out.VideoURL == "" {
-		out.Message = "已抓回简介与热评（视频触发 YouTube 风控验证，可直接点击内嵌播放器观看或在已登录 Chrome 中用灵感捕手收录）"
+	if out.VideoURL == "" {
+		if videoNeedsLogin {
+			out.Message = "已抓回简介与热评（视频触发 YouTube 风控验证，可直接点击内嵌播放器观看）"
+		} else if mp4Attempted {
+			out.Message = "已抓回简介、字幕与热评（本地 MP4 缓存未成功或超时，可先使用内嵌播放器观看）"
+		}
 	}
 	if onProgress != nil {
 		onProgress(92, "extracting", "YouTube 视频元数据、评论与媒体整理完成…")
