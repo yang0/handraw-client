@@ -910,19 +910,29 @@ export async function renderViral(root, ctx) {
     let curVaultDir = "";
     let curVaultName = "默认文章库";
     let vaults = [];
-    let dirs = [];
+    let dirTree = [];
+    let flatDirs = [];
+    const expandedImpDirs = new Set();
     let selectedDir = "";
     let dirFilter = "";
     let loadingTree = true;
     let creatingDir = false;
     let importing = false;
 
-    const collectDirs = (nodes, depth = 0, out = []) => {
+    const buildDirTree = (nodes, depth = 0) => {
+      const out = [];
       for (const n of (Array.isArray(nodes) ? nodes : [])) {
         if (!n || n.kind !== "dir" || !n.path) continue;
         if (/^(assets|node_modules|vendor|\.obsidian|\.git)$/i.test(n.name || "")) continue;
-        out.push({ path: n.path, name: n.name || n.path, depth });
-        if (Array.isArray(n.children)) collectDirs(n.children, depth + 1, out);
+        const children = Array.isArray(n.children) ? buildDirTree(n.children, depth + 1) : [];
+        out.push({ path: n.path, name: n.name || n.path, depth, children });
+      }
+      return out;
+    };
+    const flattenDirTree = (nodes, out = []) => {
+      for (const d of (Array.isArray(nodes) ? nodes : [])) {
+        out.push(d);
+        if (d.children?.length) flattenDirTree(d.children, out);
       }
       return out;
     };
@@ -967,6 +977,10 @@ export async function renderViral(root, ctx) {
           newDirIn.value = "";
           creatingDir = false;
           newDirWrap.classList.add("hidden");
+          if (selectedDir) {
+            const parts = selectedDir.split("/");
+            for (let i = 1; i <= parts.length; i++) expandedImpDirs.add(parts.slice(0, i).join("/"));
+          }
           await loadVaultTree();
           selectedDir = fullRel;
           paintDirs();
@@ -1018,6 +1032,7 @@ export async function renderViral(root, ctx) {
               if (isAct || importing) return;
               loadingTree = true;
               selectedDir = "";
+              expandedImpDirs.clear();
               paintDirs();
               try {
                 const res = await api("POST", "/api/article/vault/root", { dir: v.dir });
@@ -1053,33 +1068,65 @@ export async function renderViral(root, ctx) {
         dirListEl.append(el("div", { class: "muted", style: { fontSize: "13px", padding: "24px", textAlign: "center" } }, "正在读取目录…"));
         return;
       }
-      const mkDirBtn = (pathVal, labelText, depth, subPath = "") => {
+      const mkDirBtn = (pathVal, labelText, depth, { hasChildren = false, isOpen = false, subPath = "" } = {}) => {
         const isAct = selectedDir === pathVal;
+        const chev = el("span", {
+          class: "vr-imp-dir-chevron" + (hasChildren ? (isOpen ? " is-open" : "") : " is-leaf"),
+          "aria-hidden": "true",
+          title: hasChildren ? (isOpen ? "收起子目录" : "展开子目录") : "",
+          onClick: (ev) => {
+            if (!hasChildren) return;
+            ev.stopPropagation();
+            if (expandedImpDirs.has(pathVal)) expandedImpDirs.delete(pathVal);
+            else expandedImpDirs.add(pathVal);
+            paintDirs();
+          },
+        }, "▸");
         return el("button", {
           type: "button",
           class: "vr-imp-dir-item" + (isAct ? " is-active" : ""),
-          style: { paddingLeft: `${12 + depth * 22}px` },
+          style: { paddingLeft: `${8 + depth * 20}px` },
           onClick: () => {
             selectedDir = pathVal;
             paintDirs();
             updatePreview();
           },
+          onDblClick: () => {
+            if (!hasChildren) return;
+            if (expandedImpDirs.has(pathVal)) expandedImpDirs.delete(pathVal);
+            else expandedImpDirs.add(pathVal);
+            paintDirs();
+          },
         },
+          chev,
           mkFolderSvg(pathVal === ""),
           el("span", null, labelText),
           subPath ? el("span", { class: "vr-imp-dir-path" }, subPath) : null,
           isAct ? el("span", { class: "vr-imp-dir-check", "aria-hidden": "true" }, "✓") : null
         );
       };
-      if (!dirFilter || "项目根目录".includes(dirFilter)) {
-        dirListEl.append(mkDirBtn("", "项目根目录（/）", 0, ""));
+
+      if (dirFilter) {
+        if ("项目根目录".includes(dirFilter)) {
+          dirListEl.append(mkDirBtn("", "项目根目录（/）", 0));
+        }
+        const matched = flatDirs.filter((d) => d.path.toLowerCase().includes(dirFilter) || d.name.toLowerCase().includes(dirFilter));
+        for (const d of matched) {
+          dirListEl.append(mkDirBtn(d.path, d.name, 0, { subPath: d.depth > 0 ? d.path : "" }));
+        }
+      } else {
+        dirListEl.append(mkDirBtn("", "项目根目录（/）", 0));
+        const renderBranch = (nodes) => {
+          for (const d of nodes) {
+            const hasCh = Boolean(d.children?.length);
+            const isOpen = hasCh && expandedImpDirs.has(d.path);
+            dirListEl.append(mkDirBtn(d.path, d.name, d.depth, { hasChildren: hasCh, isOpen }));
+            if (isOpen) renderBranch(d.children);
+          }
+        };
+        renderBranch(dirTree);
       }
-      const visibleDirs = dirFilter
-        ? dirs.filter((d) => d.path.toLowerCase().includes(dirFilter) || d.name.toLowerCase().includes(dirFilter))
-        : dirs;
-      for (const d of visibleDirs) {
-        dirListEl.append(mkDirBtn(d.path, d.name, dirFilter ? 0 : d.depth + 1, d.depth > 0 ? d.path : ""));
-      }
+
       if (!dirListEl.childElementCount) {
         dirListEl.append(el("div", { class: "muted", style: { fontSize: "12.5px", padding: "24px", textAlign: "center" } }, "未找到匹配的目录，可点击右上角「+ 新建目录」"));
       }
@@ -1090,8 +1137,9 @@ export async function renderViral(root, ctx) {
       curVaultDir = res?.dir || "";
       curVaultName = res?.name || "默认文章库";
       vaults = Array.isArray(res?.vaults) ? res.vaults : [];
-      dirs = collectDirs(res?.tree || []);
-      if (selectedDir && !dirs.some((d) => d.path === selectedDir)) {
+      dirTree = buildDirTree(res?.tree || []);
+      flatDirs = flattenDirTree(dirTree);
+      if (selectedDir && !flatDirs.some((d) => d.path === selectedDir)) {
         selectedDir = "";
       }
       paintProjects();

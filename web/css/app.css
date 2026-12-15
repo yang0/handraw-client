@@ -7559,6 +7559,29 @@ dialog.modal.modal-import-article .modal-body {
   flex-shrink: 0;
   color: var(--ink-muted);
 }
+.vr-imp-dir-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  font-size: 11px;
+  color: var(--ink-muted);
+  flex-shrink: 0;
+  transition: transform 120ms ease, background 120ms ease, color 120ms ease;
+}
+.vr-imp-dir-chevron:hover {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+.vr-imp-dir-chevron.is-open {
+  transform: rotate(90deg);
+}
+.vr-imp-dir-chevron.is-leaf {
+  visibility: hidden;
+  pointer-events: none;
+}
 .vr-imp-dir-item.is-active .vr-imp-dir-ico {
   color: var(--accent);
 }
