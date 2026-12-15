@@ -19,6 +19,158 @@ export function fmtYuanCents(cents) {
 }
 
 /**
+ * Open unified native desktop billing history modal for Viral Data Relay (#540 / #867),
+ * linked directly to the Web Wallet's unified `/?view=wallet&tab=viral-usage` view.
+ */
+export function openCloudBillingHistoryModal({ siteBase = "https://handraw-style.com" } = {}) {
+  let page = 1;
+  let statusFilter = "all";
+  let categoryFilter = "all";
+  let loading = true;
+  let error = "";
+  let data = null;
+
+  const cleanBase = String(siteBase || "https://handraw-style.com").replace(/\/+$/, "");
+  const webBillingUrl = `${cleanBase}/?view=wallet&tab=viral-usage`;
+
+  const shell = el("div", { class: "col", style: { gap: "12px" } });
+  const foot = el("div", { class: "vr-add-foot row", style: { justifyContent: "space-between", width: "100%" } },
+    el("button", { type: "button", class: "btn btn-sm", onClick: () => openURL(webBillingUrl) }, "在网页端查看完整账单与 AI 明细 ↗"),
+    el("button", { type: "button", class: "btn btn-sm", onClick: () => closeModal() }, "关闭")
+  );
+
+  async function load() {
+    loading = true;
+    error = "";
+    paint();
+    try {
+      const sp = new URLSearchParams({
+        page: String(page),
+        pageSize: "15",
+        status: statusFilter,
+        category: categoryFilter,
+      });
+      data = await api("GET", `/api/viral/cloud/history?${sp.toString()}`);
+    } catch (err) {
+      data = null;
+      error = err?.message || "读取爆款数据计费明细失败";
+    } finally {
+      loading = false;
+      paint();
+    }
+  }
+
+  function paint() {
+    clear(shell);
+    const s = data?.summary;
+    if (s) {
+      shell.append(
+        el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap" } },
+          el("span", { class: "vr-cloud-pill" }, `累计查询 ${s.totalCalls} 次`),
+          el("span", { class: "vr-cloud-pill is-cache" }, `⚡ 缓存半价 ${s.cacheHitCalls} 次`),
+          el("span", { class: "vr-cloud-pill is-free" }, `✓ 免费复看 ${s.freeReplayCalls} 次`),
+          el("span", { class: "vr-cloud-pill" }, `实付 ${fmtYuanCents(s.totalChargedCents)}`),
+          s.savedCents > 0 ? el("span", { class: "vr-cloud-pill is-free" }, `累计省 ${fmtYuanCents(s.savedCents)}`) : null
+        )
+      );
+    }
+
+    const stTabs = [
+      ["all", "全部"],
+      ["billed", "已扣费"],
+      ["free", "免费复看"],
+      ["refunded", "已退回"],
+    ];
+    const catTabs = [
+      ["all", "全部分类"],
+      ["rank", "热门榜单"],
+      ["monitor", "公众号/视频号"],
+    ];
+
+    shell.append(
+      el("div", { class: "row", style: { justifyContent: "space-between", gap: "8px", flexWrap: "wrap", alignItems: "center" } },
+        el("div", { class: "vr-seg-tabs" },
+          ...stTabs.map(([k, lbl]) => el("button", {
+            type: "button",
+            class: "vr-seg-tab" + (statusFilter === k ? " is-active" : ""),
+            onClick: () => { if (statusFilter !== k) { statusFilter = k; page = 1; void load(); } },
+          }, lbl))
+        ),
+        el("div", { class: "row", style: { gap: "4px" } },
+          ...catTabs.map(([k, lbl]) => el("button", {
+            type: "button",
+            class: "vr-sample-chip" + (categoryFilter === k ? " is-active" : ""),
+            onClick: () => { if (categoryFilter !== k) { categoryFilter = k; page = 1; void load(); } },
+          }, lbl))
+        )
+      )
+    );
+
+    if (error) {
+      shell.append(el("div", { class: "vr-cloud-err" }, error));
+      return;
+    }
+    if (loading) {
+      shell.append(el("div", { class: "muted", style: { padding: "24px 0", textAlign: "center", fontSize: "13px" } }, "正在读取计费明细…"));
+      return;
+    }
+
+    const items = Array.isArray(data?.items) ? data.items : [];
+    if (!items.length) {
+      shell.append(el("div", { class: "vr-rank-empty muted", style: { padding: "24px 16px" } }, "暂无符合条件的爆款数据查询与计费记录"));
+      return;
+    }
+
+    const listEl = el("div", { class: "vr-cloud-acc-list", style: { maxHeight: "340px" } });
+    for (const it of items) {
+      const cls = it.billingMode === "free_replay"
+        ? "is-free"
+        : (it.billingMode === "cache_hit" ? "is-cache" : "is-miss");
+      const amtText = it.billingMode === "refunded"
+        ? "¥0.00（已退回）"
+        : (Number(it.chargedCents || 0) === 0 ? "¥0.00（免费）" : `-${fmtYuanCents(it.chargedCents)}`);
+      listEl.append(
+        el("div", { class: "vr-cloud-acc-row", style: { alignItems: "flex-start", padding: "9px 12px" } },
+          el("div", { class: "col", style: { gap: "3px", minWidth: 0, flex: 1 } },
+            el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
+              el("strong", { style: { fontSize: "13px" } }, it.label || it.action),
+              el("span", { class: `vr-cloud-pill ${cls}`, style: { fontSize: "10.5px", padding: "1px 7px" } }, it.modeLabel || it.status)
+            ),
+            el("span", { class: "muted", style: { fontSize: "11.5px" } },
+              [it.paramsSummary, fmtTimeShort(it.createdAt)].filter(Boolean).join(" · ")
+            )
+          ),
+          el("strong", {
+            style: {
+              fontSize: "13px",
+              whiteSpace: "nowrap",
+              color: Number(it.chargedCents || 0) === 0 ? "#176037" : "var(--ink)",
+            },
+          }, amtText)
+        )
+      );
+    }
+    shell.append(listEl);
+
+    if (data && data.totalPages > 1) {
+      shell.append(
+        el("div", { class: "row", style: { justifyContent: "center", alignItems: "center", gap: "10px" } },
+          el("button", { type: "button", class: "btn btn-sm", disabled: page <= 1, onClick: () => { page = Math.max(1, page - 1); void load(); } }, "上一页"),
+          el("span", { class: "muted", style: { fontSize: "12px" } }, `第 ${data.page} / ${data.totalPages} 页（共 ${data.total} 条）`),
+          el("button", { type: "button", class: "btn btn-sm", disabled: page >= data.totalPages, onClick: () => { page = Math.min(data.totalPages, page + 1); void load(); } }, "下一页")
+        )
+      );
+    }
+  }
+
+  showModal("🧾 爆款数据计费明细", el("div", { class: "col", style: { gap: "12px" } }, shell, foot), [], {
+    hideFooter: true,
+    className: "modal-works-dir-migrate",
+  });
+  void load();
+}
+
+/**
  * On-demand cloud detail fetch (wechat.work_detail / channels.work_detail) with transparent pre-flight quote.
  */
 export async function triggerCloudPostDetailWithConfirm(post, { onUpdated } = {}) {

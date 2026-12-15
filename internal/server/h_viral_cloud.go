@@ -51,6 +51,26 @@ func (s *Server) viralCloudCatalog(_ http.ResponseWriter, req *http.Request) (an
 	return out, nil
 }
 
+func (s *Server) viralCloudHistory(_ http.ResponseWriter, req *http.Request) (any, error) {
+	if s.Site == nil || !s.Site.LoggedIn() {
+		return nil, &apiError{Status: http.StatusUnauthorized, Msg: "请先登录手绘风账号后查看爆款数据计费明细"}
+	}
+	qs := req.URL.RawQuery
+	path := "/api/v1/viral-data/history"
+	if qs != "" {
+		path += "?" + qs
+	}
+	raw, err := s.Site.Get(req.Context(), path)
+	if err != nil {
+		return nil, wrapSiteErr(err)
+	}
+	var out any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (s *Server) viralCloudQuote(_ http.ResponseWriter, req *http.Request) (any, error) {
 	if s.Site == nil || !s.Site.LoggedIn() {
 		return nil, &apiError{Status: http.StatusUnauthorized, Msg: "请先登录手绘风账号后再使用云端爆款数据"}

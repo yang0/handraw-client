@@ -318,6 +318,7 @@ func (s *Server) routes() {
 
 	// Paid cloud viral data relay proxy (#540)
 	m.HandleFunc("GET /api/viral/cloud/catalog", s.h(s.viralCloudCatalog))
+	m.HandleFunc("GET /api/viral/cloud/history", s.h(s.viralCloudHistory))
 	m.HandleFunc("POST /api/viral/cloud/quote", s.h(s.viralCloudQuote))
 	m.HandleFunc("POST /api/viral/cloud/query", s.h(s.viralCloudQuery))
 	m.HandleFunc("POST /api/viral/cloud/accounts", s.h(s.viralCloudAddAccount))

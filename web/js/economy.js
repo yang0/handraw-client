@@ -663,7 +663,7 @@ export async function openWallet(walletUrl, initialPurpose = "cash") {
   const body = el("div", { style: { display: "grid", gap: "14px" } });
   const note = el("div", { role: "status", class: "muted" }, "正在确认充值账号…");
   const submit = el("button", { type: "button", class: "btn btn-primary", disabled: true }, "生成支付码");
-  const fallback = el("button", { type: "button", class: "btn", onClick: () => openURL(walletUrl) }, "网页钱包 ↗");
+  const fallback = el("button", { type: "button", class: "btn", onClick: () => openURL(walletUrl) }, "网页钱包与账单 ↗");
   let stopped = false;
   let timer;
   body.append(note);

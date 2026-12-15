@@ -2,7 +2,7 @@ import { api, clear, closeModal, copyText, el, localImg, onEvent, openURL, showM
 import { createCardSizeSwitcher, masonry } from "../masonry.js";
 import { createTextModelPicker } from "../skills-ui.js";
 import { openClipperSetupModal } from "./inspirations.js";
-import { createHotRanksController, openCloudSyncConfirmModal, renderCloudAccountSearchPane, triggerCloudPostDetailWithConfirm } from "./viral_cloud.js";
+import { createHotRanksController, openCloudBillingHistoryModal, openCloudSyncConfirmModal, renderCloudAccountSearchPane, triggerCloudPostDetailWithConfirm } from "./viral_cloud.js";
 
 const PLATFORM_META = {
   douyin: { label: "抖音", short: "抖音", tone: "dy" },
@@ -1542,6 +1542,12 @@ export async function renderViral(root, ctx) {
         el("button", {
           type: "button",
           class: "btn btn-sm",
+          title: "查看爆款榜单与公众号/视频号云端查询计费明细",
+          onClick: () => openCloudBillingHistoryModal(),
+        }, "🧾 计费明细"),
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
           title: "重新拉取最新榜单目录与状态",
           onClick: () => hotRanksCtrl.refresh(bodyEl),
         }, "↻ 刷新目录")
@@ -1885,6 +1891,12 @@ export async function renderViral(root, ctx) {
             )
           ),
           el("div", { class: "row", style: { gap: "8px", flexShrink: 0, flexWrap: "wrap" } },
+            el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              title: "查看公众号/视频号云端查询与榜单计费明细",
+              onClick: () => openCloudBillingHistoryModal(),
+            }, "🧾 计费明细"),
             cloudAccs.length > 0
               ? el("button", {
                   type: "button",
