@@ -2250,7 +2250,7 @@ export async function renderViral(root, ctx) {
       headActions.append(
         clipperBtn,
         el("button", { type: "button", class: "btn btn-sm", onClick: () => openScreenshotImportModal() }, "📷 截图导入"),
-        el("button", { type: "button", class: "btn btn-primary btn-sm", onClick: () => openManualAddModal() }, "＋ 手动收录"),
+        el("button", { type: "button", class: "btn btn-primary btn-sm", onClick: () => openManualAddModal() }, "＋ 链接收录"),
         sizeSwitcher.el
       );
     }
@@ -5014,7 +5014,7 @@ export async function renderViral(root, ctx) {
           el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap", justifyContent: "center" } },
             el("button", { type: "button", class: "btn btn-primary btn-sm", onClick: () => { state.tab = "radar"; updateHeader(); renderBody(); } }, "去对标雷达逛逛"),
             el("button", { type: "button", class: "btn btn-sm", onClick: () => openScreenshotImportModal() }, "📷 截图导入"),
-            el("button", { type: "button", class: "btn btn-sm", onClick: () => openManualAddModal() }, "＋ 手动收录")
+            el("button", { type: "button", class: "btn btn-sm", onClick: () => openManualAddModal() }, "＋ 链接收录")
           )
         )
       );
@@ -5692,106 +5692,290 @@ export async function renderViral(root, ctx) {
     });
   }
 
-  // ==================== MANUAL ADD MODAL ====================
+  // ==================== SINGLE-LINK AUTO-INGEST MODAL (#567) ====================
 
   function openManualAddModal() {
-    const platSel = el("select", { class: "input" },
-      ...Object.entries(PLATFORM_META)
-        .filter(([k]) => k !== "wechat_article" && k !== "wechat_gallery" && k !== "wechat_channels")
-        .map(([k, v]) => el("option", { value: k }, v.label))
-    );
-    const titleIn = el("input", { class: "input", placeholder: "标题（必填）" });
-    const urlIn = el("input", { class: "input", style: { flex: "1" }, placeholder: "原帖链接（支持粘贴链接一键解析）" });
-    const authorIn = el("input", { class: "input", placeholder: "作者 / 博主名（可选）" });
-    const summaryIn = el("textarea", { class: "input", rows: 3, placeholder: "简介 / 爆点摘要 / 核心文案" });
-    const viewsIn = el("input", { class: "input", placeholder: "浏览/播放（支持 1.2万）" });
-    const likesIn = el("input", { class: "input", placeholder: "点赞（支持 1.2万）" });
-    const collectsIn = el("input", { class: "input", placeholder: "收藏/在看" });
-    const commentsIn = el("input", { class: "input", placeholder: "评论数" });
-    const tagsIn = el("input", { class: "input", placeholder: "标签（空格或逗号分隔）" });
-    let resolvedCoverUrl = "";
-    let resolvedPublishedAt = "";
-    let resolvedShares = 0;
+    const SUPPORTED_PLATS = [
+      { id: "wechat_article", label: "公众号", hint: "免登直连抓取全文、插图与小绿书图集" },
+      { id: "wechat_channels", label: "视频号", hint: "免登直连抓取文案、封面与互动数据" },
+      { id: "xiaohongshu", label: "小红书", hint: "优先免登直连，受限时自动接力 Chrome 灵感捕手" },
+      { id: "douyin", label: "抖音", hint: "优先免登直连，受限时自动接力 Chrome 灵感捕手" },
+      { id: "bilibili", label: "B站", hint: "自动展开 b23.tv 短链，免登直连拉取数据与热评" },
+      { id: "youtube", label: "YouTube", hint: "免登直连拉取简介、字幕、数据与热评" },
+      { id: "x_article", label: "X / 推文", hint: "优先免登直连，受限时自动接力 Chrome 灵感捕手" },
+      { id: "web", label: "通用网页", hint: "免登直连提取标题、正文与配图" },
+    ];
 
-    const resolveBtn = el("button", {
-      type: "button",
-      class: "btn btn-sm",
-      onClick: async () => {
-        const rawUrl = urlIn.value.trim();
-        if (!rawUrl) return toast("请先粘贴原帖链接");
-        resolveBtn.disabled = true;
-        resolveBtn.textContent = "解析中…";
-        try {
-          const res = await api("POST", "/api/viral/resolve-url", { url: rawUrl });
-          if (res?.platform) platSel.value = res.platform;
-          if (res?.title) titleIn.value = res.title;
-          if (res?.authorName) authorIn.value = res.authorName;
-          if (res?.summary) summaryIn.value = res.summary;
-          if (res?.sourceUrl) urlIn.value = res.sourceUrl;
-          resolvedCoverUrl = res?.coverUrl || "";
-          resolvedPublishedAt = res?.publishedAt || "";
-          const m = res?.metrics || {};
-          if (m.views > 0) viewsIn.value = String(m.views);
-          if (m.likes > 0) likesIn.value = String(m.likes);
-          if (m.collects > 0) collectsIn.value = String(m.collects);
-          if (m.comments > 0) commentsIn.value = String(m.comments);
-          if (m.shares > 0) resolvedShares = m.shares;
-          toast("✓ 已自动解析链接元信息" + (m.likes || m.collects || m.comments ? "与互动数据" : ""));
-        } catch (err) {
-          toast(err?.message || "链接解析失败");
-        } finally {
-          resolveBtn.disabled = false;
-          resolveBtn.textContent = "⚡ 解析链接";
-        }
-      },
-    }, "⚡ 解析链接");
+    function detectPlatformFromInput(raw) {
+      const m = String(raw || "").match(/https?:\/\/[^\s<>"'，。！？；：、（）【】《》「」『』]+/i);
+      if (!m) return null;
+      const cleanUrl = m[0].replace(/[.,;:!?)'"\]}]+$/, "");
+      let u;
+      try { u = new URL(cleanUrl); } catch { return null; }
+      const h = u.hostname.toLowerCase();
+      const p = u.pathname.toLowerCase();
+      if (h === "mp.weixin.qq.com") return "wechat_article";
+      if (h === "channels.weixin.qq.com" || (h === "weixin.qq.com" && p.startsWith("/sph/"))) return "wechat_channels";
+      if (h === "xiaohongshu.com" || h.endsWith(".xiaohongshu.com") || h === "xhslink.com" || h.endsWith(".xhslink.com")) return "xiaohongshu";
+      if (h === "douyin.com" || h.endsWith(".douyin.com") || h === "iesdouyin.com" || h.endsWith(".iesdouyin.com")) return "douyin";
+      if (h === "bilibili.com" || h.endsWith(".bilibili.com") || h === "b23.tv") return "bilibili";
+      if (h === "youtube.com" || h.endsWith(".youtube.com") || h === "youtu.be") return "youtube";
+      if (h === "x.com" || h.endsWith(".x.com") || h === "twitter.com" || h.endsWith(".twitter.com") || h === "t.co" || h.includes("fxtwitter.com") || h.includes("vxtwitter.com")) return "x_article";
+      return "web";
+    }
 
-    const saveBtn = el("button", {
+    let busy = false;
+    let activeJobId = "";
+    let activePostId = "";
+
+    const urlIn = el("textarea", {
+      class: "input vr-ingest-input",
+      rows: 3,
+      placeholder: "粘贴任意平台链接或 App 分享文案，按 Enter 或点击下方按钮自动抓取并收入爆款库…",
+    });
+
+    const platStrip = el("div", { class: "vr-ingest-plats" });
+    const detectHint = el("div", { class: "vr-ingest-hint muted" }, "支持直接贴 App 分享文案（自动提取链接并展开短链）");
+    const feedbackSlot = el("div", { class: "vr-ingest-feedback" });
+
+    function paintPlatformPills() {
+      const detected = detectPlatformFromInput(urlIn.value);
+      clear(platStrip);
+      for (const p of SUPPORTED_PLATS) {
+        platStrip.append(
+          el("span", { class: "vr-ingest-plat-chip" + (detected === p.id ? " is-detected" : "") }, p.label)
+        );
+      }
+      if (detected) {
+        const meta = SUPPORTED_PLATS.find((x) => x.id === detected);
+        detectHint.textContent = `✓ 已识别：${meta?.label || "网页"} · ${meta?.hint || ""}`;
+        detectHint.classList.add("is-ready");
+      } else {
+        detectHint.textContent = "支持直接贴 App 分享文案（自动提取链接并展开短链）";
+        detectHint.classList.remove("is-ready");
+      }
+    }
+    paintPlatformPills();
+
+    const submitBtn = el("button", {
       type: "button",
       class: "btn btn-primary",
-      onClick: async () => {
-        if (!titleIn.value.trim() && !urlIn.value.trim()) return toast("请填写标题或链接");
-        saveBtn.disabled = true;
-        try {
-          await api("POST", "/api/viral", {
-            platform: platSel.value,
-            title: titleIn.value.trim(),
-            sourceUrl: urlIn.value.trim(),
-            authorName: authorIn.value.trim(),
-            summary: summaryIn.value.trim(),
-            coverUrl: resolvedCoverUrl,
-            publishedAt: resolvedPublishedAt,
-            views: viewsIn.value.trim(),
-            likes: likesIn.value.trim(),
-            collects: collectsIn.value.trim(),
-            comments: commentsIn.value.trim(),
-            shares: resolvedShares > 0 ? String(resolvedShares) : "",
-            tags: tagsIn.value.split(/[\s,，#]+/).filter(Boolean),
-            ingestMode: "manual",
-          });
-          closeModal();
-          toast("✓ 已收入本地爆款库");
-          await loadVault();
-          state.tab = "vault";
-          updateHeader();
-          renderBody();
-        } catch (err) {
-          toast(err?.message || "保存失败");
-          saveBtn.disabled = false;
-        }
-      },
-    }, "收入爆款库");
+      onClick: () => void runIngest(),
+    }, "⚡ 抓取并收录");
 
-    showModal("手动 / 链接收录爆款", el("div", { class: "col", style: { gap: "10px" } },
-      el("div", { class: "row", style: { gap: "8px" } }, urlIn, resolveBtn),
-      el("div", { class: "row", style: { gap: "8px" } }, platSel, authorIn),
-      titleIn,
-      summaryIn,
-      el("div", { class: "vr-manual-metrics" }, viewsIn, likesIn, collectsIn, commentsIn),
-      tagsIn
-    ), [el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"), saveBtn], {
-      className: "modal-works-dir-migrate",
+    const cancelFooterBtn = el("button", {
+      type: "button",
+      class: "btn",
+      onClick: () => {
+        activeModalDeepFetchHook = null;
+        closeModal();
+      },
+    }, "关闭");
+
+    function renderSavedCard(item, created) {
+      clear(feedbackSlot);
+      if (!item) return;
+      const pInfo = platformInfo(item.platform);
+      const coverSrc = item.coverPath ? localImg(item.coverPath, 240) : (item.coverUrl ? viralCoverImg(item.coverUrl) : "");
+      const mChips = renderMetricChips(item.metrics);
+      feedbackSlot.append(
+        el("div", { class: "vr-ingest-result" },
+          el("div", { class: "row", style: { gap: "12px", alignItems: "flex-start" } },
+            coverSrc
+              ? el("img", {
+                  class: "vr-ingest-thumb",
+                  src: coverSrc,
+                  alt: "",
+                  onError: (ev) => { ev.currentTarget.style.display = "none"; },
+                })
+              : null,
+            el("div", { class: "col", style: { gap: "5px", minWidth: 0, flex: "1" } },
+              el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
+                el("span", { class: "vr-saved-pill" }, created === false ? "✓ 已更新到爆款库" : "✓ 已自动收入爆款库"),
+                el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static" } }, pInfo.short),
+                item.authorName ? el("span", { class: "muted", style: { fontSize: "12px" } }, `@${item.authorName}`) : null
+              ),
+              el("strong", { class: "vr-ingest-res-title" }, item.title || "未命名爆款"),
+              mChips.length ? el("div", { class: "vr-metrics-row" }, ...mChips) : null
+            )
+          ),
+          el("div", { class: "row", style: { justifyContent: "flex-end", gap: "8px", marginTop: "10px" } },
+            el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              onClick: () => {
+                urlIn.value = "";
+                clear(feedbackSlot);
+                paintPlatformPills();
+                urlIn.focus();
+              },
+            }, "继续收录下一条"),
+            el("button", {
+              type: "button",
+              class: "btn btn-primary btn-sm",
+              onClick: () => {
+                activeModalDeepFetchHook = null;
+                closeModal();
+                void openVaultDetailModal(item);
+              },
+            }, "查看详情 / AI 拆解 →")
+          )
+        )
+      );
+    }
+
+    function renderProgressBox(pct, text, canCancel) {
+      clear(feedbackSlot);
+      feedbackSlot.append(
+        el("div", { class: "vr-deep-cta" },
+          el("div", { class: "vr-deep-cta-top" },
+            el("div", { class: "vr-deep-cta-copy" },
+              el("span", { class: "vr-deep-dot is-live" }),
+              pct > 0 ? el("span", { class: "vr-deep-pct" }, `${pct}%`) : null,
+              el("span", null, text || "正在抓取内容并写入本地爆款库…")
+            ),
+            canCancel && activeJobId
+              ? el("button", {
+                  type: "button",
+                  class: "btn-link",
+                  style: { fontSize: "12px", flexShrink: 0 },
+                  onClick: async () => {
+                    const jid = activeJobId;
+                    activeJobId = "";
+                    activePostId = "";
+                    busy = false;
+                    submitBtn.disabled = false;
+                    submitBtn.textContent = "⚡ 抓取并收录";
+                    clear(feedbackSlot);
+                    await cancelDeepFetchJob(jid);
+                  },
+                }, "取消")
+              : null
+          ),
+          el("div", { class: "vr-deep-progress-track", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(Math.max(8, pct)) },
+            el("div", { class: "vr-deep-progress-fill", style: { width: `${Math.max(8, pct)}%` } })
+          )
+        )
+      );
+    }
+
+    function renderErrorBox(msg) {
+      clear(feedbackSlot);
+      feedbackSlot.append(
+        el("div", { class: "vr-deep-cta is-warn" },
+          el("div", { class: "vr-deep-cta-top" },
+            el("div", { class: "vr-deep-cta-copy" },
+              el("span", { class: "vr-deep-dot is-err" }),
+              el("span", { style: { color: "var(--accent)" } }, msg || "抓取失败，请检查链接后重试")
+            )
+          )
+        )
+      );
+    }
+
+    async function runIngest() {
+      const raw = urlIn.value.trim();
+      if (!raw) return toast("请先粘贴一条内容链接");
+      if (busy) return;
+      busy = true;
+      activeJobId = "";
+      activePostId = "";
+      submitBtn.disabled = true;
+      submitBtn.textContent = "抓取中…";
+      renderProgressBox(18, "正在识别链接并自动抓取正文、配图与互动数据…", false);
+      try {
+        const res = await api("POST", "/api/viral/ingest-url", { url: raw });
+        if (res?.mode === "async_deepfetch" && res?.job?.id) {
+          activeJobId = res.job.id;
+          activePostId = res.post?.id || res.job.postId || "";
+          const pct = deepFetchPercent(res.job);
+          renderProgressBox(pct, res.job.message || res.message || "已派发至 Chrome 灵感捕手自动抓取…", true);
+          activeModalDeepFetchHook = async (ev) => {
+            if (!feedbackSlot.isConnected) {
+              activeModalDeepFetchHook = null;
+              return;
+            }
+            const job = ev?.job;
+            if (!job || (job.id !== activeJobId && job.postId !== activePostId)) return;
+            if (ev?.action === "done" || job.status === "done") {
+              activeModalDeepFetchHook = null;
+              activeJobId = "";
+              activePostId = "";
+              busy = false;
+              submitBtn.disabled = false;
+              submitBtn.textContent = "⚡ 抓取并收录";
+              await loadVault();
+              state.tab = "vault";
+              updateHeader();
+              renderBody();
+              const savedId = ev?.post?.savedViralId || "";
+              const found = (savedId && state.vaultItems.find((v) => v.id === savedId)) || state.vaultItems[0] || null;
+              toast("✓ 已自动抓取并收入「我的爆款库」");
+              if (found) renderSavedCard(found, true);
+              else clear(feedbackSlot);
+            } else if (ev?.action === "error" || job.status === "error") {
+              activeModalDeepFetchHook = null;
+              activeJobId = "";
+              activePostId = "";
+              busy = false;
+              submitBtn.disabled = false;
+              submitBtn.textContent = "⚡ 重新抓取";
+              renderErrorBox(job.error || job.message || "抓取未完成，请重试");
+            } else if (ev?.action === "canceled" || job.status === "canceled") {
+              activeModalDeepFetchHook = null;
+              activeJobId = "";
+              activePostId = "";
+              busy = false;
+              submitBtn.disabled = false;
+              submitBtn.textContent = "⚡ 抓取并收录";
+              clear(feedbackSlot);
+            } else {
+              renderProgressBox(deepFetchPercent(job), job.message || "Chrome 灵感捕手正在抓取完整图文与数据…", true);
+            }
+          };
+          return;
+        }
+
+        // Direct synchronous save succeeded!
+        busy = false;
+        submitBtn.disabled = false;
+        submitBtn.textContent = "⚡ 抓取并收录";
+        await loadVault();
+        state.tab = "vault";
+        updateHeader();
+        renderBody();
+        toast(`✓ 已自动抓取并收入爆款库：${res?.item?.title || ""}`);
+        renderSavedCard(res?.item, res?.created);
+      } catch (err) {
+        busy = false;
+        submitBtn.disabled = false;
+        submitBtn.textContent = "⚡ 重新抓取";
+        renderErrorBox(err?.message || "抓取失败，请检查链接是否有效");
+      }
+    }
+
+    urlIn.addEventListener("input", paintPlatformPills);
+    urlIn.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        void runIngest();
+      }
     });
+
+    const body = el("div", { class: "col vr-ingest-modal-body" },
+      urlIn,
+      platStrip,
+      detectHint,
+      feedbackSlot
+    );
+
+    showModal("链接收录爆款", body, [cancelFooterBtn, submitBtn], {
+      className: "modal-works-dir-migrate modal-vr-ingest",
+      onClose: () => {
+        activeModalDeepFetchHook = null;
+      },
+    });
+    setTimeout(() => urlIn.focus(), 40);
   }
 
   // Initial load

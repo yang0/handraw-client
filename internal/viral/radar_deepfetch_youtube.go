@@ -564,6 +564,7 @@ func fetchYouTubePostDeepDirect(ctx context.Context, hc *http.Client, post *Rada
 		var pr struct {
 			VideoDetails struct {
 				Title            string   `json:"title"`
+				Author           string   `json:"author"`
 				ShortDescription string   `json:"shortDescription"`
 				LengthSeconds    string   `json:"lengthSeconds"`
 				ViewCount        string   `json:"viewCount"`
@@ -593,6 +594,7 @@ func fetchYouTubePostDeepDirect(ctx context.Context, hc *http.Client, post *Rada
 		}
 		if err := json.Unmarshal([]byte(playerBlob), &pr); err == nil {
 			out.Title = strings.TrimSpace(pr.VideoDetails.Title)
+			out.AuthorName = strings.TrimSpace(pr.VideoDetails.Author)
 			desc = firstNonEmptyStr(
 				strings.TrimSpace(pr.VideoDetails.ShortDescription),
 				strings.TrimSpace(pr.Microformat.PlayerMicroformatRenderer.Description.SimpleText),

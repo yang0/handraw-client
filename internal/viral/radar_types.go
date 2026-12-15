@@ -604,6 +604,8 @@ type DeepFetchWorkerReport struct {
 	WorkerVersion string         `json:"workerVersion,omitempty"`
 	SourceURL     string         `json:"sourceUrl,omitempty"`
 	Title         string         `json:"title,omitempty"`
+	AuthorName    string         `json:"authorName,omitempty"`
+	AuthorAvatar  string         `json:"authorAvatar,omitempty"`
 	Summary       string         `json:"summary,omitempty"`
 	FullText      string         `json:"fullText,omitempty"`
 	CoverURL      string         `json:"coverUrl,omitempty"`

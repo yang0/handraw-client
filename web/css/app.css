@@ -17938,6 +17938,73 @@ dialog.modal.modal-hmark-import .modal-body {
   overflow: hidden;
   word-break: break-word;
 }
+
+/* Single-Link Auto-Ingest Modal (#567) */
+dialog.modal.modal-vr-ingest {
+  width: min(580px, calc(100vw - 36px));
+  max-width: min(580px, calc(100vw - 36px));
+}
+.vr-ingest-modal-body {
+  gap: 10px;
+}
+.vr-ingest-input {
+  resize: vertical;
+  min-height: 76px;
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+.vr-ingest-plats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.vr-ingest-plat-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  background: var(--paper);
+  border: 1px solid var(--line);
+  transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+.vr-ingest-plat-chip.is-detected {
+  color: #fff;
+  background: var(--accent);
+  border-color: var(--accent);
+  font-weight: 600;
+}
+.vr-ingest-hint {
+  font-size: 12px;
+  line-height: 1.5;
+}
+.vr-ingest-hint.is-ready {
+  color: var(--ink);
+}
+.vr-ingest-result {
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--paper);
+  border: 1px solid color-mix(in srgb, #286e49 28%, var(--line));
+}
+.vr-ingest-thumb {
+  width: 72px;
+  height: 72px;
+  border-radius: 8px;
+  object-fit: cover;
+  border: 1px solid var(--line);
+  flex-shrink: 0;
+}
+.vr-ingest-res-title {
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--ink);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
 .vr-rank-view {
   padding-bottom: 24px;
 }

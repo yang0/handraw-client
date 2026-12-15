@@ -50,6 +50,8 @@ function extractXhsPostDeepInPage() {
   let title = "";
   let fullText = "";
   let publishedAt = "";
+  let authorName = "";
+  let authorAvatar = "";
   const mediaUrls = [];
   const seenImg = new Set();
   const pushImg = (u) => {
@@ -86,6 +88,10 @@ function extractXhsPostDeepInPage() {
       const n = chosen.note;
       title = String(n.title || "").trim();
       fullText = String(n.desc || "").trim();
+      if (n.user) {
+        authorName = String(n.user.nickname || n.user.nickName || "").trim();
+        authorAvatar = String(n.user.avatar || n.user.image || "").trim().replace(/^http:\/\//i, "https://");
+      }
       if (n.type === "video") contentType = "video";
       const ts = Number(n.time || n.lastUpdateTime || 0);
       if (ts > 0) {
@@ -243,11 +249,16 @@ function extractXhsPostDeepInPage() {
       error: needLogin ? "请先在 Chrome 登录小红书网页版后再执行单条深抓" : "未在小红书笔记页读取到完整正文或图片",
     };
   }
+  if (!authorName) {
+    authorName = String(document.querySelector(".author-wrapper .username, .user-info .name, a.name")?.textContent || "").trim();
+  }
   return {
     status: "ok",
     contentType: contentType || (videoUrl ? "video" : "note"),
     videoUrl,
     title,
+    authorName,
+    authorAvatar,
     fullText: (title && fullText && !fullText.startsWith(title) ? `${title}\n\n${fullText}` : (fullText || title)).slice(0, 32000),
     coverUrl: mediaUrls[0] || "",
     mediaUrls,
@@ -376,11 +387,19 @@ async function extractDouyinPostDeepInPage() {
   if (!title && !mediaUrls.length && !topComments.length && !videoUrl) {
     return { status: "error", error: "未在抖音作品页读取到完整文案或评论（请确认 Chrome 已登录抖音）" };
   }
+  let authorName = "";
+  let authorAvatar = "";
+  const authorNode = document.querySelector('[data-e2e="video-author-name"], [data-e2e="detail-video-info"] a[href*="/user/"], .account-name');
+  if (authorNode) authorName = String(authorNode.textContent || "").replace(/^@/, "").trim();
+  const avaNode = document.querySelector('[data-e2e="video-author-avatar"] img, .author-avatar img');
+  if (avaNode?.src && avaNode.src.startsWith("http")) authorAvatar = avaNode.src.replace(/^http:\/\//i, "https://");
   return {
     status: "ok",
     contentType: videoUrl ? "video" : (mediaUrls.length > 1 ? "note" : "video"),
     videoUrl,
     title: title.slice(0, 180),
+    authorName,
+    authorAvatar,
     fullText: title.slice(0, 32000),
     coverUrl: mediaUrls[0] || "",
     mediaUrls,
@@ -565,9 +584,20 @@ async function extractXPostDeepInPage(targetUrl) {
   const fullText = threadBlocks.join("\n\n").trim();
   const tags = Array.from(fullText.matchAll(/#([^\s#]{1,30})/g)).map((m) => m[1]).slice(0, 16);
 
+  const xUserNameEl = mainArt.querySelector('[data-testid="User-Name"]');
+  let xAuthorName = "";
+  if (xUserNameEl) {
+    const firstSpan = xUserNameEl.querySelector("span");
+    xAuthorName = String(firstSpan?.textContent || "").trim();
+  }
+  const xAvaImg = mainArt.querySelector('[data-testid="Tweet-User-Avatar"] img');
+  const xAuthorAvatar = (xAvaImg?.src && xAvaImg.src.startsWith("http")) ? xAvaImg.src : "";
+
   return {
     status: "ok",
     title: (articleTitle || fullText.split("\n")[0] || "").slice(0, 180),
+    authorName: xAuthorName,
+    authorAvatar: xAuthorAvatar,
     fullText: fullText.slice(0, 32000),
     coverUrl: mediaUrls[0] || "",
     mediaUrls,
@@ -871,6 +901,8 @@ export async function pollDeepFetchOnce(loadConfig) {
         error: res.error || "",
         message: res.message || "",
         title: res.title || "",
+        authorName: res.authorName || "",
+        authorAvatar: res.authorAvatar || "",
         summary: res.summary || "",
         fullText: res.fullText || "",
         coverUrl: res.coverUrl || "",

@@ -1813,7 +1813,7 @@ func (s *RadarService) ListPosts(q RadarListQuery) RadarListResult {
 	rawAll := s.loadAllPosts()
 	all := make([]RadarPost, 0, len(rawAll))
 	for _, p := range rawAll {
-		if p.AccountID == RankFeedAccountID {
+		if isHiddenInternalAccountID(p.AccountID) {
 			continue
 		}
 		p.SourceURL = SanitizeHTTPURL(p.SourceURL)
@@ -2014,7 +2014,7 @@ func (s *RadarService) Stats() RadarStorageStats {
 	rawAll := s.loadAllPosts()
 	all := make([]RadarPost, 0, len(rawAll))
 	for _, p := range rawAll {
-		if p.AccountID == RankFeedAccountID {
+		if isHiddenInternalAccountID(p.AccountID) {
 			continue
 		}
 		p.SourceURL = SanitizeHTTPURL(p.SourceURL)

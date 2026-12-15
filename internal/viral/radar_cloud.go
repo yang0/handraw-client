@@ -12,9 +12,27 @@ import (
 // free single-post deep-fetch, and 1-click remix without polluting the Radar waterfall (#540).
 const RankFeedAccountID = "rank_feed"
 
+// ManualIngestAccountID tags standalone single-URL ingest posts dispatched to the isolated
+// Chrome deep-fetch lane without polluting the Radar account waterfall (#567).
+const ManualIngestAccountID = "manual_ingest"
+
+func isHiddenInternalAccountID(id string) bool {
+	return id == RankFeedAccountID || id == ManualIngestAccountID
+}
+
+// UpsertManualIngestPost persists or updates a standalone URL-ingest post for async deep-fetch (#567).
+func (s *RadarService) UpsertManualIngestPost(in RadarPost) (*RadarPost, error) {
+	in.AccountID = ManualIngestAccountID
+	return s.upsertEphemeralPost(in, ManualIngestAccountID)
+}
+
 // UpsertRankPost persists or returns an existing RadarPost for a Hot Ranking card so the user
 // can run free deep-fetch (direct Go / Chrome extension) and 1-click remix inside the Radar modal.
 func (s *RadarService) UpsertRankPost(in RadarPost) (*RadarPost, error) {
+	return s.upsertEphemeralPost(in, RankFeedAccountID)
+}
+
+func (s *RadarService) upsertEphemeralPost(in RadarPost, accountID string) (*RadarPost, error) {
 	plat := NormalizePlatform(in.Platform)
 	if plat == "" {
 		plat = PlatformOther
@@ -37,7 +55,7 @@ func (s *RadarService) UpsertRankPost(in RadarPost) (*RadarPost, error) {
 			prev.Summary = trimRuneLen(strings.TrimSpace(in.Summary), 500)
 			changed = true
 		}
-		if srcURL != "" && prev.SourceURL == "" {
+		if srcURL != "" && (prev.SourceURL == "" || strings.Contains(srcURL, "xsec_token=")) {
 			prev.SourceURL = srcURL
 			changed = true
 		}
@@ -79,7 +97,7 @@ func (s *RadarService) UpsertRankPost(in RadarPost) (*RadarPost, error) {
 	post := &RadarPost{
 		ID:           postID,
 		CanonicalKey: ck,
-		AccountID:    RankFeedAccountID,
+		AccountID:    accountID,
 		Platform:     plat,
 		AuthorName:   strings.TrimSpace(in.AuthorName),
 		AuthorAvatar: normalizeHTTPURL(in.AuthorAvatar),

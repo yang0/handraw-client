@@ -516,8 +516,14 @@ func (s *RadarService) ReportDeepFetchWorkerResult(rep DeepFetchWorkerReport) (*
 			post.SourceURL = preserved
 		}
 	}
-	if t := strings.TrimSpace(rep.Title); t != "" && (post.Title == "" || strings.HasPrefix(post.Title, "未命名") || strings.Contains(post.Title, "作品 ")) {
+	if t := strings.TrimSpace(rep.Title); t != "" && (post.Title == "" || strings.HasPrefix(post.Title, "未命名") || strings.HasPrefix(post.Title, "正在抓取") || strings.Contains(post.Title, "作品 ")) {
 		post.Title = trimRuneLen(t, 180)
+	}
+	if an := strings.TrimSpace(rep.AuthorName); an != "" && (post.AuthorName == "" || post.AccountID == ManualIngestAccountID) {
+		post.AuthorName = trimRuneLen(an, 80)
+	}
+	if aa := normalizeHTTPURL(rep.AuthorAvatar); aa != "" && post.AuthorAvatar == "" {
+		post.AuthorAvatar = aa
 	}
 	if ft := strings.TrimSpace(rep.FullText); ft != "" {
 		post.FullText = trimRuneLen(ft, 32000)
@@ -1480,6 +1486,9 @@ func fetchWechatPostDeepDirect(ctx context.Context, hc *http.Client, targetURL s
 	} else if t := extractHTMLMetaContent(page, "og:title"); t != "" {
 		out.Title = t
 	}
+	if a := extractWechatAuthorName(page); a != "" {
+		out.AuthorName = a
+	}
 	if cov := normalizeHTTPURL(extractHTMLMetaContent(page, "og:image")); cov != "" {
 		out.CoverURL = cov
 	} else if m := dfOGImageRe.FindStringSubmatch(page); len(m) == 2 {
@@ -1584,6 +1593,13 @@ func fetchBilibiliPostDeepDirect(ctx context.Context, hc *http.Client, post *Rad
 	bvid := ""
 	if m := biliBVIDRe.FindStringSubmatch(post.SourceURL); len(m) == 2 {
 		bvid = m[1]
+	} else if strings.Contains(strings.ToLower(post.SourceURL), "b23.tv") {
+		if expanded := ExpandShortURL(ctx, hc, post.SourceURL); expanded != "" {
+			if m := biliBVIDRe.FindStringSubmatch(expanded); len(m) == 2 {
+				bvid = m[1]
+				out.SourceURL = "https://www.bilibili.com/video/" + bvid
+			}
+		}
 	} else if idx := strings.LastIndex(post.CanonicalKey, ":"); idx >= 0 {
 		cand := post.CanonicalKey[idx+1:]
 		if strings.HasPrefix(cand, "BV") {
@@ -1608,6 +1624,10 @@ func fetchBilibiliPostDeepDirect(ctx context.Context, hc *http.Client, post *Rad
 			Dynamic  string `json:"dynamic"`
 			PubDate  int64  `json:"pubdate"`
 			Duration int    `json:"duration"`
+			Owner    struct {
+				Name string `json:"name"`
+				Face string `json:"face"`
+			} `json:"owner"`
 			Stat     struct {
 				View     int64 `json:"view"`
 				Like     int64 `json:"like"`
@@ -1622,6 +1642,12 @@ func fetchBilibiliPostDeepDirect(ctx context.Context, hc *http.Client, post *Rad
 	}
 	d := viewResp.Data
 	out.Title = strings.TrimSpace(d.Title)
+	if name := strings.TrimSpace(d.Owner.Name); name != "" {
+		out.AuthorName = name
+	}
+	if face := normalizeHTTPURL(d.Owner.Face); face != "" {
+		out.AuthorAvatar = face
+	}
 	out.CoverURL = normalizeHTTPURL(d.Pic)
 	if out.CoverURL != "" {
 		out.MediaURLs = []string{out.CoverURL}
