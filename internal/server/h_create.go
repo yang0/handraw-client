@@ -2478,7 +2478,7 @@ var reMDImportImage = regexp.MustCompile(`!\[([^\]]*)\]\((https?://[^)\s]+)\)`)
 // active article vault's assets/downloads/ folder so WeChat anti-hotlink images
 // render reliably in the local editor and offline (#543).
 func (s *Server) localizeArticleImportImages(ctx context.Context, md string) (string, int, int) {
-	matches := reMDImportImage.FindAllStringSubmatch(md, 40)
+	matches := reMDImportImage.FindAllStringSubmatch(md, -1)
 	if len(matches) == 0 {
 		return md, 0, 0
 	}
@@ -2491,7 +2491,7 @@ func (s *Server) localizeArticleImportImages(ctx context.Context, md string) (st
 		}
 		seen[u] = true
 		uniqueURLs = append(uniqueURLs, u)
-		if len(uniqueURLs) >= 24 {
+		if len(uniqueURLs) >= 200 {
 			break
 		}
 	}
@@ -2500,28 +2500,51 @@ func (s *Server) localizeArticleImportImages(ctx context.Context, md string) (st
 		return md, len(uniqueURLs), 0
 	}
 
-	dlCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	dlCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 
 	var (
 		mu       sync.Mutex
 		replaced = map[string]string{}
 		wg       sync.WaitGroup
-		sem      = make(chan struct{}, 4)
+		sem      = make(chan struct{}, 8)
 	)
 	for _, u := range uniqueURLs {
 		wg.Add(1)
 		go func(rawURL string) {
 			defer wg.Done()
+			sum := sha256.Sum256([]byte(rawURL))
+			stem := "import-" + hex.EncodeToString(sum[:6])
+			// Reuse already-downloaded image in assets/downloads/ if present.
+			if existing, _ := filepath.Glob(filepath.Join(vaultDir, "assets", "downloads", stem+".*")); len(existing) > 0 {
+				rel := "assets/downloads/" + filepath.Base(existing[0])
+				mu.Lock()
+				replaced[rawURL] = rel
+				mu.Unlock()
+				return
+			}
 			select {
 			case sem <- struct{}{}:
 				defer func() { <-sem }()
 			case <-dlCtx.Done():
 				return
 			}
-			sum := sha256.Sum256([]byte(rawURL))
-			saveAs := "assets/downloads/import-" + hex.EncodeToString(sum[:6])
-			dl, dlErr := s.downloadExternalFileToVault(dlCtx, vaultDir, rawURL, saveAs)
+			saveAs := "assets/downloads/" + stem
+			var dl harnessDownloadedFile
+			var dlErr error
+			for attempt := 0; attempt < 2; attempt++ {
+				if attempt > 0 {
+					select {
+					case <-time.After(300 * time.Millisecond):
+					case <-dlCtx.Done():
+						return
+					}
+				}
+				dl, dlErr = s.downloadExternalFileToVault(dlCtx, vaultDir, rawURL, saveAs)
+				if dlErr == nil && strings.TrimSpace(dl.Path) != "" {
+					break
+				}
+			}
 			if dlErr != nil || strings.TrimSpace(dl.Path) == "" {
 				return
 			}
