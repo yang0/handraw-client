@@ -2,7 +2,7 @@ import { api, clear, closeModal, copyText, el, localImg, onEvent, openURL, showM
 import { createCardSizeSwitcher, masonry } from "../masonry.js";
 import { createTextModelPicker } from "../skills-ui.js";
 import { openClipperSetupModal } from "./inspirations.js";
-import { createHotRanksController, openCloudSyncConfirmModal, renderCloudAccountSearchPane } from "./viral_cloud.js";
+import { createHotRanksController, openCloudSyncConfirmModal, renderCloudAccountSearchPane, triggerCloudPostDetailWithConfirm } from "./viral_cloud.js";
 
 const PLATFORM_META = {
   douyin: { label: "抖音", short: "抖音", tone: "dy" },
@@ -1866,6 +1866,42 @@ export async function renderViral(root, ctx) {
     }
 
     // Focused single-creator context bar (only shown when user drills into one creator)
+    if (!state.radarAccountId && (state.radarPlatform === "wechat_article" || state.radarPlatform === "wechat_channels")) {
+      const isChannels = state.radarPlatform === "wechat_channels";
+      const platTitle = isChannels ? "视频号" : "公众号";
+      const cloudAccs = state.accounts.filter((a) => a.platform === state.radarPlatform && a.engine === "cloud");
+      bodyEl.appendChild(
+        el("div", { class: "vr-cloud-radar-strip" },
+          el("div", { class: "col", style: { gap: "3px", minWidth: 0, flex: 1 } },
+            el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
+              el("strong", { style: { fontSize: "13.5px" } }, `☁ ${platTitle}云端爆款雷达`),
+              el("span", { class: "vr-cloud-pill is-cache" }, "24h 缓存半价 ¥0.03 · 原价 ¥0.06"),
+              el("span", { class: "vr-cloud-pill is-free" }, "同快照免费 · 绝不后台自动扣费")
+            ),
+            el("span", { class: "muted", style: { fontSize: "12px" } },
+              cloudAccs.length > 0
+                ? `已追踪 ${cloudAccs.length} 个云端${platTitle}账号 · 点击同步前先展示精确报价，支持勾选单个账号与余额核对`
+                : `通过红狐云端接口稳定监控${platTitle}对标账号最新作品与爆款倍率，搜索添加后按需手动同步`
+            )
+          ),
+          el("div", { class: "row", style: { gap: "8px", flexShrink: 0, flexWrap: "wrap" } },
+            cloudAccs.length > 0
+              ? el("button", {
+                  type: "button",
+                  class: "btn btn-primary btn-sm",
+                  onClick: () => void triggerRadarSync("", state.radarPlatform),
+                }, `☁ 同步 ${cloudAccs.length} 个云端号（先看报价）`)
+              : null,
+            el("button", {
+              type: "button",
+              class: cloudAccs.length > 0 ? "btn btn-sm" : "btn btn-primary btn-sm",
+              onClick: () => openAddAccountsModal({ initialMode: "cloud_search", initialPlatform: state.radarPlatform }),
+            }, `＋ 搜索追踪${platTitle}`)
+          )
+        )
+      );
+    }
+
     if (state.radarAccountId) {
       const selAcc = state.accounts.find((a) => a.id === state.radarAccountId);
       if (selAcc) {
@@ -1894,9 +1930,11 @@ export async function renderViral(root, ctx) {
               el("button", {
                 type: "button",
                 class: "btn btn-sm",
-                title: "日常雷达增量更新（仅抓取最新未收录作品）",
+                title: selAcc.engine === "cloud"
+                  ? "先核对 24h 缓存报价再按需云端同步（绝不自动扣费）"
+                  : "日常雷达增量更新（仅抓取最新未收录作品）",
                 onClick: () => triggerRadarSync(selAcc.id, selAcc.platform),
-              }, "增量巡检"),
+              }, selAcc.engine === "cloud" ? "☁ 云端同步（先看报价）" : "增量巡检"),
               el("button", {
                 type: "button",
                 class: "btn btn-sm",
@@ -2471,21 +2509,36 @@ export async function renderViral(root, ctx) {
           )
         : null;
 
-      const deepBtn = el("button", {
-        type: "button",
-        class: "btn btn-sm" + (!post.fullFetchedAt && !liveDeep ? " btn-primary" : ""),
-        disabled: Boolean(liveDeep),
-        title: "独立轨道深抓完整正文、全套配图、标签与热门评论，完成后自动收入「我的爆款库」",
-        onClick: async () => {
-          deepBtn.disabled = true;
-          deepBtn.textContent = "深抓 8%";
-          await triggerPostDeepFetch(post, Boolean(post.fullFetchedAt));
-          syncDeepFetchButtons();
-          renderModalContent();
-        },
-      }, liveDeep
-        ? `深抓 ${deepFetchPercent(liveDeep)}%`
-        : (post.fullFetchedAt ? "刷新全量" : (errDeep ? "重试深抓" : "抓取全文")));
+      const postAcc = state.accounts.find((a) => a.id === post.accountId);
+      const isCloudWechatPost = postAcc?.engine === "cloud" && (post.platform === "wechat_article" || post.platform === "wechat_channels");
+      const deepBtn = isCloudWechatPost
+        ? el("button", {
+            type: "button",
+            class: "btn btn-sm" + (!post.fullFetchedAt ? " btn-primary" : ""),
+            title: "通过云端接口获取完整详情与最新互动数据（先看 24h 缓存报价再确认）",
+            onClick: async () => {
+              deepBtn.disabled = true;
+              await triggerCloudPostDetailWithConfirm(post, {
+                onUpdated: () => renderModalContent(),
+              });
+              deepBtn.disabled = false;
+            },
+          }, post.fullFetchedAt ? "☁ 刷新云端详情" : "☁ 云端获取详情")
+        : el("button", {
+            type: "button",
+            class: "btn btn-sm" + (!post.fullFetchedAt && !liveDeep ? " btn-primary" : ""),
+            disabled: Boolean(liveDeep),
+            title: "独立轨道深抓完整正文、全套配图、标签与热门评论，完成后自动收入「我的爆款库」",
+            onClick: async () => {
+              deepBtn.disabled = true;
+              deepBtn.textContent = "深抓 8%";
+              await triggerPostDeepFetch(post, Boolean(post.fullFetchedAt));
+              syncDeepFetchButtons();
+              renderModalContent();
+            },
+          }, liveDeep
+            ? `深抓 ${deepFetchPercent(liveDeep)}%`
+            : (post.fullFetchedAt ? "刷新全量" : (errDeep ? "重试深抓" : "抓取全文")));
 
       // ---------- Right Top Sticky Author Bar (XHS-style) ----------
       const authorLabel = post.authorName || "对标博主";
@@ -2781,9 +2834,9 @@ export async function renderViral(root, ctx) {
 
   // ==================== ADD & MANAGE BENCHMARK ACCOUNTS MODALS ====================
 
-  function openAddAccountsModal() {
+  function openAddAccountsModal({ initialMode = "links", initialPlatform = "wechat_article" } = {}) {
     let step = "compose"; // compose | tracking
-    let composeMode = "links"; // links | cloud_search
+    let composeMode = initialMode === "cloud_search" ? "cloud_search" : "links"; // links | cloud_search
     let trackedIds = [];
     let trackedSnapshot = [];
     let modalWarnings = [];
@@ -2871,6 +2924,7 @@ export async function renderViral(root, ctx) {
         modalBody.append(modeToggle, cloudHost);
         renderCloudAccountSearchPane(cloudHost, modalFoot, {
           groupInput: groupIn,
+          initialPlatform,
           onAccountAdded: async () => {
             await loadRadarOverview();
             if (state.tab === "radar") renderBody();
@@ -3266,6 +3320,7 @@ export async function renderViral(root, ctx) {
               el("div", { class: "col", style: { gap: "3px", minWidth: 0, flex: "1" } },
                 el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
                   el("strong", { class: "vr-drawer-name" }, acc.name || acc.platformUserID),
+                  acc.engine === "cloud" ? el("span", { class: "vr-cloud-pill is-cache", style: { padding: "0 6px", fontSize: "10.5px" } }, "☁ 云端按需") : null,
                   acc.unreadCount > 0 ? el("span", { class: "vr-creator-unread" }, String(acc.unreadCount)) : null
                 ),
                 el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap", fontSize: "11.5px" } },
@@ -3281,27 +3336,31 @@ export async function renderViral(root, ctx) {
             ),
             el("div", { class: "vr-drawer-acts row", onClick: (e) => e.stopPropagation() },
               groupBtn,
+              acc.engine === "cloud"
+                ? null
+                : el("button", {
+                    type: "button",
+                    class: "vr-drawer-act",
+                    title: acc.enabled ? "暂停自动定时巡检" : "恢复自动定时巡检",
+                    onClick: async () => {
+                      const nextEn = !acc.enabled;
+                      await api("PATCH", `/api/viral/radar/accounts/${encodeURIComponent(acc.id)}`, { enabled: nextEn });
+                      acc.enabled = nextEn;
+                      toast(nextEn ? "已恢复自动巡检" : "已暂停自动巡检");
+                      paintList();
+                    },
+                  }, acc.enabled ? "暂停" : "恢复"),
               el("button", {
                 type: "button",
                 class: "vr-drawer-act",
-                title: acc.enabled ? "暂停自动定时巡检" : "恢复自动定时巡检",
-                onClick: async () => {
-                  const nextEn = !acc.enabled;
-                  await api("PATCH", `/api/viral/radar/accounts/${encodeURIComponent(acc.id)}`, { enabled: nextEn });
-                  acc.enabled = nextEn;
-                  toast(nextEn ? "已恢复自动巡检" : "已暂停自动巡检");
-                  paintList();
-                },
-              }, acc.enabled ? "暂停" : "恢复"),
-              el("button", {
-                type: "button",
-                class: "vr-drawer-act",
-                title: "立即增量巡检该账号（仅拉取新增内容）",
+                title: acc.engine === "cloud"
+                  ? "先核对 24h 缓存报价再按需云端同步（绝不自动扣费）"
+                  : "立即增量巡检该账号（仅拉取新增内容）",
                 onClick: async () => {
                   await triggerRadarSync(acc.id, acc.platform);
                   paintList();
                 },
-              }, "↻"),
+              }, acc.engine === "cloud" ? "☁ 同步" : "↻"),
               el("button", {
                 type: "button",
                 class: "vr-drawer-act",

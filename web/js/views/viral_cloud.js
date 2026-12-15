@@ -18,6 +18,47 @@ export function fmtYuanCents(cents) {
   return `¥${(Number(cents || 0) / 100).toFixed(2)}`;
 }
 
+/**
+ * On-demand cloud detail fetch (wechat.work_detail / channels.work_detail) with transparent pre-flight quote.
+ */
+export async function triggerCloudPostDetailWithConfirm(post, { onUpdated } = {}) {
+  if (!post?.id) return;
+  let qRes;
+  try {
+    qRes = await api("POST", "/api/viral/cloud/post-detail", { postId: post.id, quoteOnly: true });
+  } catch (err) {
+    toast(err?.message || "获取云端详情报价失败");
+    return;
+  }
+  const q = qRes?.items?.[0];
+  const bal = Number(qRes?.balanceCents || 0);
+  if (!qRes?.enabled || !q?.enabled) {
+    toast("云端详情服务暂未开启");
+    return;
+  }
+  if (!q.entitled) {
+    if (bal < Number(q.priceCents || 0)) {
+      toast(`现金余额不足（需 ${fmtYuanCents(q.priceCents)}，当前 ${fmtYuanCents(bal)}），请先充值`);
+      return;
+    }
+    const modeLabel = q.cacheHit ? "24h 共享缓存半价" : "实时拉取原价";
+    if (!confirm(`云端获取该作品完整详情与最新互动数据\n\n本次费用：${fmtYuanCents(q.priceCents)}（${modeLabel}）\n当前余额：${fmtYuanCents(bal)}\n同快照 24h 内免费复看，失败 100% 退回。确定继续？`)) {
+      return;
+    }
+  }
+  try {
+    const res = await api("POST", "/api/viral/cloud/post-detail", { postId: post.id });
+    if (res?.post) {
+      Object.assign(post, res.post);
+      if (onUpdated) onUpdated(res.post);
+    }
+    const charged = Number(res?.billing?.chargedCents || 0);
+    toast(charged > 0 ? `✓ 已获取云端详情（扣费 ${fmtYuanCents(charged)}）` : "✓ 已免费复看云端详情快照");
+  } catch (err) {
+    toast(err?.message || "获取云端详情失败");
+  }
+}
+
 function fmtShortNum(n) {
   const v = Number(n || 0);
   if (!v) return "";
@@ -58,156 +99,237 @@ function makeIdemKey(prefix = "cli") {
 
 /**
  * Open a transparent pre-flight quote confirmation modal before syncing cloud accounts.
+ * Supports per-account checkbox selection and optional force-refresh toggle with live re-quoting.
  */
 export async function openCloudSyncConfirmModal(cloudAccounts, { onSynced, openWallet } = {}) {
   if (!Array.isArray(cloudAccounts) || !cloudAccounts.length) return;
-  const accountIds = cloudAccounts.map((a) => a.id);
+  const selectedIds = new Set(cloudAccounts.map((a) => a.id));
+  let forceRefresh = false;
+  let quoteResp = null;
+  let quoteErr = "";
+  let loadingQuote = true;
+  let syncing = false;
 
-  const shell = el("div", { class: "vr-cloud-confirm col", style: { gap: "12px" } },
-    el("div", { class: "muted", style: { fontSize: "13px" } }, "正在向云端核对 24h 缓存与精确报价…")
-  );
-  const foot = el("div", { class: "vr-add-foot row" },
-    el("button", { type: "button", class: "btn", onClick: () => closeModal() }, "取消")
-  );
+  const shell = el("div", { class: "vr-cloud-confirm col", style: { gap: "12px" } });
+  const foot = el("div", { class: "vr-add-foot row" });
 
+  async function refreshQuote() {
+    const ids = cloudAccounts.filter((a) => selectedIds.has(a.id)).map((a) => a.id);
+    if (!ids.length) {
+      quoteResp = { enabled: true, balanceCents: quoteResp?.balanceCents ?? 0, totalCents: 0, sufficient: true, items: [] };
+      quoteErr = "";
+      loadingQuote = false;
+      paint();
+      return;
+    }
+    loadingQuote = true;
+    quoteErr = "";
+    paint();
+    try {
+      quoteResp = await api("POST", "/api/viral/cloud/quote", {
+        accountIds: ids,
+        forceRefresh,
+      });
+    } catch (err) {
+      quoteResp = null;
+      quoteErr = err?.message || "获取云端报价失败";
+    } finally {
+      loadingQuote = false;
+      paint();
+    }
+  }
+
+  function paint() {
+    clear(shell);
+    clear(foot);
+
+    if (quoteErr) {
+      const needLogin = /登录|401/.test(quoteErr);
+      shell.append(
+        el("div", { class: "vr-cloud-err" }, quoteErr),
+        needLogin
+          ? el("div", { class: "muted", style: { fontSize: "12.5px" } }, "请先点击左下角账号区域登录手绘风账号后再使用云端同步。")
+          : null
+      );
+      foot.append(el("button", { type: "button", class: "btn", onClick: () => closeModal() }, "关闭"));
+      return;
+    }
+
+    const activeAccounts = cloudAccounts.filter((a) => selectedIds.has(a.id));
+    const items = Array.isArray(quoteResp?.items) ? quoteResp.items : [];
+    const quoteByAccId = new Map();
+    activeAccounts.forEach((acc, idx) => {
+      if (items[idx]) quoteByAccId.set(acc.id, items[idx]);
+    });
+
+    const totalCents = Number(quoteResp?.totalCents || 0);
+    const balanceCents = Number(quoteResp?.balanceCents || 0);
+    const sufficient = Boolean(quoteResp?.sufficient ?? (balanceCents >= totalCents));
+    const enabled = quoteResp ? Boolean(quoteResp.enabled) : true;
+
+    let freeCnt = 0;
+    let cacheCnt = 0;
+    let missCnt = 0;
+    for (const it of items) {
+      if (it.entitled) freeCnt++;
+      else if (it.cacheHit) cacheCnt++;
+      else missCnt++;
+    }
+
+    if (!loadingQuote && quoteResp && !enabled) {
+      shell.append(el("div", { class: "vr-cloud-err" }, "云端爆款数据服务暂未开启，请稍后再试。"));
+      foot.append(el("button", { type: "button", class: "btn", onClick: () => closeModal() }, "关闭"));
+      return;
+    }
+
+    shell.append(
+      el("div", { class: "vr-cloud-quote-summary" },
+        el("div", { class: "vr-cloud-quote-row" },
+          el("span", null, `已选云端对标号（${activeAccounts.length} / ${cloudAccounts.length} 个）`),
+          el("strong", { style: { fontSize: "16px", color: loadingQuote ? "var(--ink-muted)" : (totalCents === 0 ? "#176037" : "var(--accent)") } },
+            loadingQuote ? "核价中…" : (totalCents === 0 ? "¥0.00（免费复看）" : fmtYuanCents(totalCents))
+          )
+        ),
+        !loadingQuote && activeAccounts.length > 0
+          ? el("div", { class: "vr-cloud-quote-pills" },
+              freeCnt > 0 ? el("span", { class: "vr-cloud-pill is-free" }, `✓ 已解锁免费 ×${freeCnt}`) : null,
+              cacheCnt > 0 ? el("span", { class: "vr-cloud-pill is-cache" }, `⚡ 24h 共享缓存半价 ×${cacheCnt}`) : null,
+              missCnt > 0 ? el("span", { class: "vr-cloud-pill is-miss" }, `☁ 实时原价拉取 ×${missCnt}`) : null
+            )
+          : null,
+        el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap", marginTop: "2px" } },
+          el("span", { class: "muted", style: { fontSize: "12px" } },
+            quoteResp
+              ? `现金余额 ${fmtYuanCents(balanceCents)} · 同快照 24h 内免费复看，失败 100% 退回`
+              : "正在核对 24h 缓存与精确报价…"
+          ),
+          el("label", { class: "row", style: { gap: "5px", alignItems: "center", fontSize: "12px", cursor: "pointer" } },
+            el("input", {
+              type: "checkbox",
+              checked: forceRefresh,
+              disabled: loadingQuote || syncing,
+              onChange: (e) => {
+                forceRefresh = Boolean(e.currentTarget.checked);
+                void refreshQuote();
+              },
+            }),
+            el("span", null, "强制刷新最新（按原价）")
+          )
+        )
+      ),
+      el("div", { class: "vr-cloud-acc-list" },
+        ...cloudAccounts.map((acc) => {
+          const checked = selectedIds.has(acc.id);
+          const q = quoteByAccId.get(acc.id);
+          const tagText = !checked
+            ? "未选中"
+            : (loadingQuote || !q
+                ? "核价中…"
+                : (q.entitled
+                    ? "免费复看"
+                    : (q.cacheHit ? `半价 ${fmtYuanCents(q.priceCents)}` : `原价 ${fmtYuanCents(q.priceCents)}`)));
+          const tagCls = !checked ? "" : (q?.entitled ? "is-free" : (q?.cacheHit ? "is-cache" : "is-miss"));
+          return el("label", { class: "vr-cloud-acc-row", style: { cursor: cloudAccounts.length > 1 ? "pointer" : "default", opacity: checked ? 1 : 0.55 } },
+            el("div", { class: "row", style: { gap: "8px", alignItems: "center", minWidth: 0, flex: 1 } },
+              cloudAccounts.length > 1
+                ? el("input", {
+                    type: "checkbox",
+                    checked,
+                    disabled: syncing,
+                    onChange: (e) => {
+                      if (e.currentTarget.checked) selectedIds.add(acc.id);
+                      else selectedIds.delete(acc.id);
+                      void refreshQuote();
+                    },
+                  })
+                : null,
+              el("span", { class: "vr-cloud-acc-name" }, `${acc.platform === "wechat_channels" ? "视频号" : "公众号"} · ${acc.name}`)
+            ),
+            el("span", { class: `vr-cloud-pill ${tagCls}` }, tagText)
+          );
+        })
+      )
+    );
+
+    if (!loadingQuote && quoteResp && activeAccounts.length > 0 && !sufficient) {
+      shell.append(
+        el("div", { class: "vr-cloud-err" }, `现金余额不足（本次需 ${fmtYuanCents(totalCents)}，当前可用 ${fmtYuanCents(balanceCents)}），请先充值或减少勾选账号。`)
+      );
+      foot.append(
+        el("button", { type: "button", class: "btn", onClick: () => closeModal() }, "取消"),
+        el("button", {
+          type: "button",
+          class: "btn btn-primary",
+          onClick: () => {
+            closeModal();
+            if (openWallet) openWallet();
+            else openURL("https://www.handraw-style.com/?view=wallet");
+          },
+        }, "去网页端充值 ↗")
+      );
+      return;
+    }
+
+    const runBtn = el("button", {
+      type: "button",
+      class: "btn btn-primary",
+      disabled: loadingQuote || syncing || !activeAccounts.length || !quoteResp,
+      onClick: async () => {
+        if (!activeAccounts.length || syncing) return;
+        syncing = true;
+        runBtn.disabled = true;
+        runBtn.textContent = "正在同步云端数据…";
+        try {
+          const res = await api("POST", "/api/viral/cloud/sync", {
+            accountIds: activeAccounts.map((a) => a.id),
+            forceRefresh,
+          });
+          const synced = Number(res?.synced || 0);
+          const failed = Number(res?.failed || 0);
+          const charged = Number(res?.totalChargedCents || 0);
+          const added = (res?.results || []).reduce((sum, r) => sum + Number(r.added || 0), 0);
+          closeModal();
+          const parts = [`已同步 ${synced} 个云端账号`];
+          if (added > 0) parts.push(`新增 ${added} 条动态`);
+          if (charged > 0) parts.push(`扣费 ${fmtYuanCents(charged)}`);
+          else parts.push("本次免费复看");
+          if (failed > 0) parts.push(`${failed} 个失败（未扣费）`);
+          toast(parts.join(" · "));
+          if (onSynced) await onSynced(res);
+        } catch (err) {
+          syncing = false;
+          toast(err?.message || "云端同步失败");
+          paint();
+        }
+      },
+    }, loadingQuote
+      ? "核对报价中…"
+      : (!activeAccounts.length
+          ? "请至少勾选 1 个账号"
+          : (totalCents === 0 ? "免费同步当前快照" : `确认云端同步 (${fmtYuanCents(totalCents)})`)));
+
+    foot.append(
+      el("button", { type: "button", class: "btn", disabled: syncing, onClick: () => closeModal() }, "取消"),
+      runBtn
+    );
+  }
+
+  paint();
   showModal("☁ 云端对标同步确认", el("div", { class: "col", style: { gap: "12px" } }, shell, foot), [], {
     hideFooter: true,
     className: "modal-works-dir-migrate",
   });
-
-  let quoteResp;
-  try {
-    quoteResp = await api("POST", "/api/viral/cloud/quote", { accountIds });
-  } catch (err) {
-    clear(shell);
-    const msg = err?.message || "获取云端报价失败";
-    const needLogin = /登录|401/.test(msg);
-    shell.append(
-      el("div", { class: "vr-cloud-err" }, msg),
-      needLogin
-        ? el("div", { class: "muted", style: { fontSize: "12.5px" } }, "请先点击左下角账号区域登录手绘风账号后再使用云端同步。")
-        : null
-    );
-    return;
-  }
-
-  const items = Array.isArray(quoteResp?.items) ? quoteResp.items : [];
-  const totalCents = Number(quoteResp?.totalCents || 0);
-  const balanceCents = Number(quoteResp?.balanceCents || 0);
-  const sufficient = Boolean(quoteResp?.sufficient ?? (balanceCents >= totalCents));
-  const enabled = Boolean(quoteResp?.enabled);
-
-  let freeCnt = 0;
-  let cacheCnt = 0;
-  let missCnt = 0;
-  for (const it of items) {
-    if (it.entitled) freeCnt++;
-    else if (it.cacheHit) cacheCnt++;
-    else missCnt++;
-  }
-
-  clear(shell);
-  clear(foot);
-
-  if (!enabled) {
-    shell.append(el("div", { class: "vr-cloud-err" }, "云端爆款数据服务暂未开启，请稍后再试。"));
-    foot.append(el("button", { type: "button", class: "btn", onClick: () => closeModal() }, "关闭"));
-    return;
-  }
-
-  shell.append(
-    el("div", { class: "vr-cloud-quote-summary" },
-      el("div", { class: "vr-cloud-quote-row" },
-        el("span", null, `待同步云端账号（${cloudAccounts.length} 个）`),
-        el("strong", { style: { fontSize: "16px", color: totalCents === 0 ? "#176037" : "var(--accent)" } },
-          totalCents === 0 ? "¥0.00（免费复看）" : fmtYuanCents(totalCents)
-        )
-      ),
-      el("div", { class: "vr-cloud-quote-pills" },
-        freeCnt > 0 ? el("span", { class: "vr-cloud-pill is-free" }, `✓ 已解锁免费 ×${freeCnt}`) : null,
-        cacheCnt > 0 ? el("span", { class: "vr-cloud-pill is-cache" }, `⚡ 24h 共享缓存半价 ×${cacheCnt}`) : null,
-        missCnt > 0 ? el("span", { class: "vr-cloud-pill is-miss" }, `☁ 实时原价拉取 ×${missCnt}`) : null
-      ),
-      el("div", { class: "muted", style: { fontSize: "12px", marginTop: "4px" } },
-        `当前账户现金余额：${fmtYuanCents(balanceCents)} · 同快照 24h 内免重复付费，失败自动 100% 退回`
-      )
-    ),
-    el("div", { class: "vr-cloud-acc-list" },
-      ...cloudAccounts.map((acc, idx) => {
-        const q = items[idx] || {};
-        const tagText = q.entitled
-          ? "免费复看"
-          : (q.cacheHit ? `半价 ${fmtYuanCents(q.priceCents)}` : `原价 ${fmtYuanCents(q.priceCents)}`);
-        const tagCls = q.entitled ? "is-free" : (q.cacheHit ? "is-cache" : "is-miss");
-        return el("div", { class: "vr-cloud-acc-row" },
-          el("span", { class: "vr-cloud-acc-name" }, `${acc.platform === "wechat_channels" ? "视频号" : "公众号"} · ${acc.name}`),
-          el("span", { class: `vr-cloud-pill ${tagCls}` }, tagText)
-        );
-      })
-    )
-  );
-
-  if (!sufficient) {
-    shell.append(
-      el("div", { class: "vr-cloud-err" }, `余额不足（需要 ${fmtYuanCents(totalCents)}，当前 ${fmtYuanCents(balanceCents)}），请先充值。`)
-    );
-    foot.append(
-      el("button", { type: "button", class: "btn", onClick: () => closeModal() }, "取消"),
-      el("button", {
-        type: "button",
-        class: "btn btn-primary",
-        onClick: () => {
-          closeModal();
-          if (openWallet) openWallet();
-          else openURL("https://www.handraw-style.com/?view=wallet");
-        },
-      }, "去网页端充值 ↗")
-    );
-    return;
-  }
-
-  const runBtn = el("button", {
-    type: "button",
-    class: "btn btn-primary",
-    onClick: async () => {
-      runBtn.disabled = true;
-      runBtn.textContent = "正在同步云端数据…";
-      try {
-        const res = await api("POST", "/api/viral/cloud/sync", { accountIds });
-        const synced = Number(res?.synced || 0);
-        const failed = Number(res?.failed || 0);
-        const charged = Number(res?.totalChargedCents || 0);
-        const added = (res?.results || []).reduce((sum, r) => sum + Number(r.added || 0), 0);
-        closeModal();
-        const parts = [`已同步 ${synced} 个云端账号`];
-        if (added > 0) parts.push(`新增 ${added} 条动态`);
-        if (charged > 0) parts.push(`扣费 ${fmtYuanCents(charged)}`);
-        else parts.push("本次免费复看");
-        if (failed > 0) parts.push(`${failed} 个失败（未扣费）`);
-        toast(parts.join(" · "));
-        if (onSynced) await onSynced(res);
-      } catch (err) {
-        runBtn.disabled = false;
-        runBtn.textContent = totalCents === 0 ? "免费同步当前快照" : `确认云端同步 (${fmtYuanCents(totalCents)})`;
-        toast(err?.message || "云端同步失败");
-      }
-    },
-  }, totalCents === 0 ? "免费同步当前快照" : `确认云端同步 (${fmtYuanCents(totalCents)})`);
-
-  foot.append(
-    el("button", { type: "button", class: "btn", onClick: () => closeModal() }, "取消"),
-    runBtn
-  );
+  void refreshQuote();
 }
 
 /**
  * Renders the "☁ 搜索公众号 / 视频号" pane inside the "添加对标号" modal.
  */
-export function renderCloudAccountSearchPane(container, footContainer, { groupInput, onAccountAdded } = {}) {
+export function renderCloudAccountSearchPane(container, footContainer, { groupInput, initialPlatform, onAccountAdded } = {}) {
   clear(container);
   clear(footContainer);
 
-  let platform = "wechat_article"; // wechat_article | wechat_channels
+  let platform = initialPlatform === "wechat_channels" ? "wechat_channels" : "wechat_article";
   let lastQuote = null;
   let lastResults = [];
   let searching = false;
@@ -215,7 +337,9 @@ export function renderCloudAccountSearchPane(container, footContainer, { groupIn
   const kwInput = el("input", {
     type: "search",
     class: "input",
-    placeholder: "输入公众号名称或微信号（如：少数派、量子位）",
+    placeholder: platform === "wechat_channels"
+      ? "输入视频号博主名称关键词"
+      : "输入公众号名称或微信号（如：少数派、量子位）",
     style: { flex: "1" },
   });
   const quoteLine = el("div", { class: "vr-cloud-search-quote muted" }, "输入关键词后自动核对 24h 缓存与报价（命中半价 ¥0.03，实时原价 ¥0.06）");

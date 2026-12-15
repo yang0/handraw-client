@@ -178,3 +178,73 @@ func CloudQueryParamsForAccount(acc RadarAccount) (action string, params map[str
 		return "", nil, false
 	}
 }
+
+// CloudDetailQueryForPost returns the RedFoxHub detail action & params for a WeChat article or Channels post.
+func CloudDetailQueryForPost(post *RadarPost) (action string, params map[string]any, ok bool) {
+	if post == nil {
+		return "", nil, false
+	}
+	// Extract the raw upstream item ID from canonicalKey (format "<prefix>:<id>") or post.ID.
+	rawID := ""
+	if idx := strings.LastIndex(post.CanonicalKey, ":"); idx >= 0 && idx+1 < len(post.CanonicalKey) {
+		rawID = strings.TrimSpace(post.CanonicalKey[idx+1:])
+	}
+	if rawID == "" {
+		rawID = strings.TrimSpace(post.ID)
+	}
+	if rawID == "" || strings.HasPrefix(rawID, "http") {
+		return "", nil, false
+	}
+	switch post.Platform {
+	case PlatformWechatArticle:
+		return "wechat.work_detail", map[string]any{"workUuid": rawID}, true
+	case PlatformWechatChannels:
+		return "channels.work_detail", map[string]any{"videoId": rawID}, true
+	default:
+		return "", nil, false
+	}
+}
+
+// ApplyCloudPostDetail persists fetched cloud detail fields onto an existing RadarPost.
+func (s *RadarService) ApplyCloudPostDetail(postID, title, summary, fullText, videoURL, coverURL string, m Metrics) (*RadarPost, error) {
+	post, err := s.GetPost(postID)
+	if err != nil {
+		return nil, err
+	}
+	if t := strings.TrimSpace(title); t != "" && post.Title == "" {
+		post.Title = t
+	}
+	if sm := strings.TrimSpace(summary); sm != "" {
+		post.Summary = trimRuneLen(sm, 500)
+	}
+	if ft := strings.TrimSpace(fullText); ft != "" {
+		post.FullText = trimRuneLen(ft, 16000)
+	}
+	if vu := normalizeHTTPURL(videoURL); vu != "" {
+		post.VideoURL = vu
+	}
+	if cu := normalizeHTTPURL(coverURL); cu != "" && post.CoverURL == "" {
+		post.CoverURL = cu
+	}
+	if m.Views > post.Metrics.Views {
+		post.Metrics.Views = m.Views
+	}
+	if m.Likes > post.Metrics.Likes {
+		post.Metrics.Likes = m.Likes
+	}
+	if m.Collects > post.Metrics.Collects {
+		post.Metrics.Collects = m.Collects
+	}
+	if m.Comments > post.Metrics.Comments {
+		post.Metrics.Comments = m.Comments
+	}
+	if m.Shares > post.Metrics.Shares {
+		post.Metrics.Shares = m.Shares
+	}
+	post.FullFetchedAt = time.Now().UTC().Format(time.RFC3339)
+	if err := s.savePost(post); err != nil {
+		return nil, err
+	}
+	s.emit("viral_radar", map[string]any{"action": "post_updated", "postId": post.ID})
+	return post, nil
+}

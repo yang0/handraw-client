@@ -464,3 +464,83 @@ func (s *Server) viralCloudSaveItem(_ http.ResponseWriter, req *http.Request) (a
 	}
 	return map[string]any{"ok": true, "item": item, "merged": merged}, nil
 }
+
+func (s *Server) viralCloudPostDetail(_ http.ResponseWriter, req *http.Request) (any, error) {
+	if s.Site == nil || !s.Site.LoggedIn() {
+		return nil, &apiError{Status: http.StatusUnauthorized, Msg: "请先登录手绘风账号后再获取云端正文详情"}
+	}
+	r := s.viralRadar()
+	if r == nil {
+		return nil, bad("对标雷达服务尚未初始化")
+	}
+	var body struct {
+		PostID       string `json:"postId"`
+		QuoteOnly    bool   `json:"quoteOnly"`
+		ForceRefresh bool   `json:"forceRefresh"`
+	}
+	if err := decode(req, &body); err != nil {
+		return nil, err
+	}
+	post, err := r.GetPost(strings.TrimSpace(body.PostID))
+	if err != nil {
+		return nil, notFound(err.Error())
+	}
+	act, params, ok := viral.CloudDetailQueryForPost(post)
+	if !ok {
+		return nil, bad("该动态不支持云端详情查询")
+	}
+	if body.QuoteOnly {
+		raw, err := s.Site.Send(req.Context(), "POST", "/api/v1/viral-data/quote", map[string]any{
+			"items": []map[string]any{{
+				"action":       act,
+				"params":       params,
+				"forceRefresh": body.ForceRefresh,
+			}},
+		})
+		if err != nil {
+			return nil, wrapSiteErr(err)
+		}
+		var out any
+		if err := json.Unmarshal(raw, &out); err != nil {
+			return nil, err
+		}
+		return out, nil
+	}
+
+	payload := map[string]any{
+		"action":         act,
+		"params":         params,
+		"forceRefresh":   body.ForceRefresh,
+		"idempotencyKey": "detail-" + post.ID + "-" + uuid.New().String()[:8],
+	}
+	var resp cloudQueryResp
+	if err := s.Site.Do(req.Context(), "POST", "/api/v1/viral-data/query", payload, &resp); err != nil {
+		return nil, wrapSiteErr(err)
+	}
+	if len(resp.Items) > 0 {
+		it := resp.Items[0]
+		updated, err := r.ApplyCloudPostDetail(
+			post.ID,
+			it.Title,
+			it.Summary,
+			it.Summary,
+			"",
+			it.CoverURL,
+			viral.Metrics{
+				Views:    it.Metrics.Views,
+				Likes:    it.Metrics.Likes,
+				Collects: it.Metrics.Collects,
+				Comments: it.Metrics.Comments,
+				Shares:   it.Metrics.Shares,
+			},
+		)
+		if err == nil && updated != nil {
+			post = updated
+		}
+	}
+	return map[string]any{
+		"ok":      true,
+		"post":    post,
+		"billing": resp.Billing,
+	}, nil
+}
