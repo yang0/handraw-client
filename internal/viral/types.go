@@ -199,11 +199,33 @@ func CanonicalizeURL(raw string) string {
 	return cleanURLParams(raw, false)
 }
 
+// SanitizeHTTPURL returns raw trimmed only if it is a valid http:// or https:// URL with a host;
+// otherwise returns "" so non-URL placeholder text (e.g. cloud API notices) never pollutes SourceURL (#562).
+func SanitizeHTTPURL(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return ""
+	}
+	return s
+}
+
 // PreserveAccessURL strips tracking params while preserving platform access tokens
 // required to actually open the URL in a browser (e.g. Xiaohongshu xsec_token/xsec_source) (#519).
 func PreserveAccessURL(platform, raw string) string {
+	clean := SanitizeHTTPURL(raw)
+	if clean == "" {
+		return ""
+	}
 	keepXsec := NormalizePlatform(platform) == PlatformXiaohongshu
-	return cleanURLParams(raw, keepXsec)
+	return cleanURLParams(clean, keepXsec)
 }
 
 func cleanURLParams(raw string, keepXsec bool) string {

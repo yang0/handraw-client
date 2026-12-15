@@ -3185,6 +3185,9 @@ export async function renderViral(root, ctx) {
       el("div", { class: "pp-card-hover-bar" },
         saveBtn,
         (() => {
+          const isCloudOnlyChannels = post.platform === "wechat_channels"
+            && !/^https?:\/\/(?:weixin\.qq\.com\/sph\/|channels\.weixin\.qq\.com\/finder-preview\/)/i.test(String(post.sourceUrl || "").trim());
+          if (isCloudOnlyChannels) return null;
           const liveDeepCard = activeDeepFetchForPost(post.id);
           return el("button", {
             type: "button",
@@ -3355,16 +3358,20 @@ export async function renderViral(root, ctx) {
           )
         : null;
 
-      const postAcc = state.accounts.find((a) => a.id === post.accountId);
+      const validSourceUrl = /^https?:\/\//i.test(String(post.sourceUrl || "").trim()) ? String(post.sourceUrl).trim() : "";
+      const hasFreeChannelsShareURL = post.platform === "wechat_channels"
+        && /^https?:\/\/(?:weixin\.qq\.com\/sph\/|channels\.weixin\.qq\.com\/finder-preview\/)/i.test(validSourceUrl);
       // WeChat Official Account articles always use the FREE built-in article extractor;
-      // only WeChat Channels (视频号) needs paid cloud detail (#548).
-      const isCloudWechatPost = postAcc?.engine === "cloud" && post.platform === "wechat_channels";
+      // WeChat Channels with public weixin.qq.com/sph/ links also use FREE Go direct resolve;
+      // cloud objectId-only WeChat Channels posts use on-demand paid cloud detail (#548, #562).
+      const isCloudWechatPost = post.platform === "wechat_channels" && !hasFreeChannelsShareURL;
       const isFreeWechatArticle = post.platform === "wechat_article";
+      const isFreeDirectChannels = hasFreeChannelsShareURL;
       const deepBtn = isCloudWechatPost
         ? el("button", {
             type: "button",
             class: "btn btn-sm" + (!post.fullFetchedAt ? " btn-primary" : ""),
-            title: "通过云端接口获取完整详情与最新互动数据（先看 24h 缓存报价再确认）",
+            title: "通过云端接口获取视频直链与最新互动数据（先看 24h 缓存报价再确认）",
             onClick: async () => {
               deepBtn.disabled = true;
               await triggerCloudPostDetailWithConfirm(post, {
@@ -3379,7 +3386,9 @@ export async function renderViral(root, ctx) {
             disabled: Boolean(liveDeep),
             title: isFreeWechatArticle
               ? "免费直连抓取公众号原文、封面图与全部配图（复用客户端内置能力，不走收费接口），抓完自动收入「我的爆款库」"
-              : "独立轨道深抓完整正文、全套配图、标签与热门评论，完成后自动收入「我的爆款库」",
+              : (isFreeDirectChannels
+                  ? "免费直连视频号公开分享接口刷新完整文案与互动数据（不走收费接口）"
+                  : "独立轨道深抓完整正文、全套配图、标签与热门评论，完成后自动收入「我的爆款库」"),
             onClick: async () => {
               deepBtn.disabled = true;
               deepBtn.textContent = "深抓 8%";
@@ -3389,7 +3398,7 @@ export async function renderViral(root, ctx) {
             },
           }, liveDeep
             ? `深抓 ${deepFetchPercent(liveDeep)}%`
-            : (isFreeWechatArticle
+            : ((isFreeWechatArticle || isFreeDirectChannels)
                 ? (post.fullFetchedAt ? "刷新全文 · 免费" : "抓全文 · 免费")
                 : (post.fullFetchedAt ? "刷新全量" : (errDeep ? "重试深抓" : "抓取全文"))));
 
@@ -3433,12 +3442,12 @@ export async function renderViral(root, ctx) {
           )
         ),
         el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexShrink: 0 } },
-          post.sourceUrl
+          validSourceUrl
             ? el("button", {
                 type: "button",
                 class: "btn btn-sm",
-                title: post.sourceUrl,
-                onClick: () => openURL(post.sourceUrl),
+                title: validSourceUrl,
+                onClick: () => openURL(validSourceUrl),
               }, "原帖 ↗")
             : null,
           el("button", {
@@ -3531,9 +3540,13 @@ export async function renderViral(root, ctx) {
                     ? (liveDeep.message || "独立深抓线正在提取完整正文、全套配图与视频，完成后自动收入爆款库…")
                     : (errDeep
                         ? `上次深抓未完成：${errDeep.error || errDeep.message || "请重试"}`
-                        : (isFreeWechatArticle
-                            ? "当前为雷达轻量摘要 · 点击右侧「抓全文 · 免费」直接复用本地抓取，不走收费接口"
-                            : "当前为雷达轻量摘要 · 抓全文后将自动收入「我的爆款库」"))
+                        : (isCloudWechatPost
+                            ? "列表已含完整视频文案 · 如需视频直链或最新互动数据，可按需点击右侧「☁ 云端获取详情」"
+                            : (isFreeWechatArticle
+                                ? "当前为雷达轻量摘要 · 点击右侧「抓全文 · 免费」直接复用本地抓取，不走收费接口"
+                                : (isFreeDirectChannels
+                                    ? "当前为视频号分享链预览 · 点击右侧「抓全文 · 免费」刷新完整文案与互动数据"
+                                    : "当前为雷达轻量摘要 · 抓全文后将自动收入「我的爆款库」"))))
                 )
               ),
               liveDeep

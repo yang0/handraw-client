@@ -210,3 +210,50 @@ func TestFetchWechatPostDeepDirectPicturePostItemShowType8(t *testing.T) {
 		t.Fatalf("expected markdown image 1 in FullText:\n%s", out.FullText)
 	}
 }
+
+func TestSanitizeHTTPURLAndChannelsDeepFetchGuard(t *testing.T) {
+	dirty := "广域库的video URL 返回请前往可以提供eid /object ID 去下载视频链接的接口"
+	if got := SanitizeHTTPURL(dirty); got != "" {
+		t.Fatalf("expected dirty non-URL placeholder to be stripped, got %q", got)
+	}
+	if got := PreserveAccessURL(PlatformWechatChannels, dirty); got != "" {
+		t.Fatalf("expected PreserveAccessURL to strip dirty placeholder, got %q", got)
+	}
+	if got := SanitizeHTTPURL("https://weixin.qq.com/sph/AxieVeRf5Q"); got != "https://weixin.qq.com/sph/AxieVeRf5Q" {
+		t.Fatalf("expected valid sph URL preserved, got %q", got)
+	}
+	if !isFreeWechatChannelsShareURL("https://weixin.qq.com/sph/AxieVeRf5Q") {
+		t.Fatalf("expected weixin.qq.com/sph/ to be recognized as free share URL")
+	}
+	if DeepFetchEngineForPlatform(PlatformWechatChannels) != RadarEngineDirect {
+		t.Fatalf("expected PlatformWechatChannels deep-fetch engine to be direct")
+	}
+
+	db, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer db.Close()
+	svc := NewRadarService(db, nil, nil, nil, nil)
+	p := &RadarPost{
+		ID:           "rp_sph_dirty_1",
+		CanonicalKey: "sph:1300597704321766984",
+		Platform:     PlatformWechatChannels,
+		Title:        "测试视频号作品",
+		SourceURL:    dirty,
+		FetchedAt:    time.Now().UTC().Format(time.RFC3339),
+	}
+	if err := svc.savePost(p); err != nil {
+		t.Fatalf("savePost: %v", err)
+	}
+	loaded, err := svc.GetPost(p.ID)
+	if err != nil {
+		t.Fatalf("GetPost: %v", err)
+	}
+	if loaded.SourceURL != "" {
+		t.Fatalf("expected GetPost to auto-clean dirty SourceURL, got %q", loaded.SourceURL)
+	}
+	if _, _, err := svc.StartDeepFetch(p.ID, false); err == nil || !strings.Contains(err.Error(), "云端获取详情") {
+		t.Fatalf("expected StartDeepFetch on objectId-only channels post to guide to cloud detail, got err=%v", err)
+	}
+}

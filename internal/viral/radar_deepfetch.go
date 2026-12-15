@@ -29,10 +29,10 @@ const (
 // runs directly in Go or on the Chrome extension's isolated deep-fetch worker (#518).
 func DeepFetchEngineForPlatform(platform string) string {
 	switch NormalizePlatform(platform) {
-	case PlatformWechatArticle, PlatformBilibili, PlatformYouTube, PlatformRSS, PlatformWeb:
+	case PlatformWechatArticle, PlatformWechatChannels, PlatformBilibili, PlatformYouTube, PlatformRSS, PlatformWeb:
 		return RadarEngineDirect
 	default:
-		// Xiaohongshu, Douyin, X, WeChat Channels need logged-in browser context for full text/images/comments.
+		// Xiaohongshu, Douyin, X need logged-in browser context for full text/images/comments.
 		return RadarEngineExtension
 	}
 }
@@ -109,8 +109,15 @@ func (s *RadarService) StartDeepFetch(postID string, force bool) (*DeepFetchJob,
 	if err != nil {
 		return nil, nil, err
 	}
-	if strings.TrimSpace(post.SourceURL) == "" {
-		return nil, nil, fmt.Errorf("该条动态缺少原文链接，无法深抓")
+	post.SourceURL = SanitizeHTTPURL(post.SourceURL)
+	if post.SourceURL == "" {
+		if post.Platform == PlatformWechatChannels {
+			return nil, nil, fmt.Errorf("该视频号作品暂无公开分享链接，请点击「☁ 云端获取详情」获取视频与最新数据")
+		}
+		return nil, nil, fmt.Errorf("该条动态缺少有效原文链接，无法深抓")
+	}
+	if post.Platform == PlatformWechatChannels && !isFreeWechatChannelsShareURL(post.SourceURL) {
+		return nil, nil, fmt.Errorf("该视频号链接不支持免登录直连，请点击「☁ 云端获取详情」获取视频与最新数据")
 	}
 
 	// Already deep-fetched and user did not ask to force-refresh -> avoid redundant scraping,
@@ -725,6 +732,8 @@ func (s *RadarService) runDirectDeepFetchJob(jobID string) {
 	switch post.Platform {
 	case PlatformWechatArticle:
 		fetchErr = fetchWechatPostDeepDirect(ctx, s.directHTTP, post.SourceURL, &rep, onProgress)
+	case PlatformWechatChannels:
+		fetchErr = fetchWechatChannelsPostDeepDirect(ctx, s.directHTTP, post.SourceURL, &rep, onProgress)
 	case PlatformBilibili:
 		fetchErr = fetchBilibiliPostDeepDirect(ctx, s.directHTTP, post, &rep, onProgress)
 	case PlatformYouTube:
@@ -1529,6 +1538,39 @@ func fetchWechatPostDeepDirect(ctx context.Context, hc *http.Client, targetURL s
 		}
 		onProgress(82, "extracting", fmt.Sprintf("已免费提取正文 %d 字 · %d 张插图%s…", len([]rune(out.FullText)), len(out.MediaURLs), vidHint))
 	}
+	return nil
+}
+
+func isFreeWechatChannelsShareURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return false
+	}
+	h := strings.ToLower(u.Hostname())
+	p := strings.ToLower(u.Path)
+	return (h == "weixin.qq.com" && strings.HasPrefix(p, "/sph/")) ||
+		(h == "channels.weixin.qq.com" && strings.HasPrefix(p, "/finder-preview/"))
+}
+
+func fetchWechatChannelsPostDeepDirect(ctx context.Context, hc *http.Client, targetURL string, out *DeepFetchWorkerReport, onProgress func(int, string, string)) error {
+	if onProgress != nil {
+		onProgress(24, "fetching", "正在通过视频号公开分享接口免费获取文案与互动数据…")
+	}
+	feed, err := ResolveWechatChannelsURL(ctx, hc, targetURL)
+	if err != nil {
+		return err
+	}
+	if onProgress != nil {
+		onProgress(82, "extracting", "已获取视频号完整文案与互动数据…")
+	}
+	out.Title = strings.TrimSpace(feed.Title)
+	out.Summary = strings.TrimSpace(feed.Summary)
+	out.FullText = strings.TrimSpace(firstNonEmptyStr(feed.Summary, feed.Title))
+	out.CoverURL = normalizeHTTPURL(feed.CoverURL)
+	out.ContentType = ContentVideo
+	out.PublishedAt = feed.PublishedAt
+	m := feed.Metrics
+	out.Metrics = &m
 	return nil
 }
 

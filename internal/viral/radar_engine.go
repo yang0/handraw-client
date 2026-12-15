@@ -1741,6 +1741,7 @@ func (s *RadarService) GetPost(id string) (*RadarPost, error) {
 	if err := json.Unmarshal(doc.Data, &p); err != nil {
 		return nil, err
 	}
+	p.SourceURL = SanitizeHTTPURL(p.SourceURL)
 	return &p, nil
 }
 
@@ -1815,6 +1816,7 @@ func (s *RadarService) ListPosts(q RadarListQuery) RadarListResult {
 		if p.AccountID == RankFeedAccountID {
 			continue
 		}
+		p.SourceURL = SanitizeHTTPURL(p.SourceURL)
 		all = append(all, p)
 	}
 	sort.Slice(all, func(i, j int) bool {
@@ -2015,6 +2017,7 @@ func (s *RadarService) Stats() RadarStorageStats {
 		if p.AccountID == RankFeedAccountID {
 			continue
 		}
+		p.SourceURL = SanitizeHTTPURL(p.SourceURL)
 		all = append(all, p)
 	}
 	accounts := s.ListAccounts()

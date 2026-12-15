@@ -625,7 +625,7 @@ func (s *Server) viralCloudSync(_ http.ResponseWriter, req *http.Request) (any, 
 				ItemID:      it.ID,
 				Title:       it.Title,
 				Summary:     it.Summary,
-				SourceURL:   it.SourceURL,
+				SourceURL:   viral.SanitizeHTTPURL(it.SourceURL),
 				CoverURL:    it.CoverURL,
 				ContentType: it.ContentType,
 				PublishedAt: it.PublishedAt,
@@ -714,9 +714,10 @@ func (s *Server) viralCloudSaveItem(_ http.ResponseWriter, req *http.Request) (a
 		plat = viral.PlatformOther
 	}
 	nowStr := time.Now().UTC().Format(time.RFC3339)
+	cleanSrcURL := viral.SanitizeHTTPURL(body.SourceURL)
 	post := &viral.RadarPost{
 		ID:           "cloud_" + strings.TrimSpace(body.ID),
-		CanonicalKey: viral.CanonicalKeyFor(plat, body.SourceURL, body.ID),
+		CanonicalKey: viral.CanonicalKeyFor(plat, cleanSrcURL, body.ID),
 		Platform:     plat,
 		AuthorName:   strings.TrimSpace(body.AuthorName),
 		AuthorAvatar: strings.TrimSpace(body.AuthorAvatar),
@@ -724,7 +725,7 @@ func (s *Server) viralCloudSaveItem(_ http.ResponseWriter, req *http.Request) (a
 		ContentType:  strings.TrimSpace(body.ContentType),
 		Title:        strings.TrimSpace(body.Title),
 		Summary:      strings.TrimSpace(body.Summary),
-		SourceURL:    strings.TrimSpace(body.SourceURL),
+		SourceURL:    cleanSrcURL,
 		CoverURL:     strings.TrimSpace(body.CoverURL),
 		PublishedAt:  strings.TrimSpace(body.PublishedAt),
 		FetchedAt:    nowStr,
@@ -787,7 +788,7 @@ func (s *Server) viralCloudOpenItem(_ http.ResponseWriter, req *http.Request) (a
 		AuthorAvatar: strings.TrimSpace(body.AuthorAvatar),
 		Group:        strings.TrimSpace(body.Category),
 		CoverURL:     strings.TrimSpace(body.CoverURL),
-		SourceURL:    strings.TrimSpace(body.SourceURL),
+		SourceURL:    viral.SanitizeHTTPURL(body.SourceURL),
 		PublishedAt:  strings.TrimSpace(body.PublishedAt),
 		Metrics: viral.Metrics{
 			Views:    body.Metrics.Views,
