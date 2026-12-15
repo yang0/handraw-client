@@ -1,4 +1,4 @@
-import { api, bindIntentPrefetch, bindRemoteImgRetry, clear, closeModal, copyText, el, galleryImg, localImg, onEvent, openURL, packImg, prefetchApi, showModal, toast, toWebp } from "../api.js";
+import { api, bindIntentPrefetch, bindRemoteImgRetry, clear, closeModal, confirmModal, copyText, el, galleryImg, localImg, onEvent, openURL, packImg, prefetchApi, showModal, toast, toWebp } from "../api.js";
 import { categoryDefaultPrice, createSectionAutoShareToggle, getAutoShareSnapshot } from "../autoshare.js";
 import { openLayoutEditorModal, openStyleEditorModal } from "./resource-editor.js";
 import { createTextModelPicker } from "../skills-ui.js";
@@ -2027,7 +2027,13 @@ async function deleteMine(kindPath, item, name, reload) {
   const msg = published
     ? `删除「${name}」？只会删除本机和你账号里的私有副本，已发布到社区的版本需要在网站上下架。`
     : `删除「${name}」？删除后会同步删除你网站账号里的私有副本。`;
-  if (!window.confirm(msg)) return;
+  const ok = await confirmModal({
+    title: "确认删除",
+    message: msg,
+    tone: "danger",
+    confirmText: "确认删除",
+  });
+  if (!ok) return;
   try {
     await api("DELETE", `/api/mine/${kindPath}/${encodeURIComponent(item.docId)}`);
     toast("已删除");
@@ -2714,7 +2720,13 @@ export async function openExternalPacksModal(onChanged, onOpenPack) {
             class: "btn btn-sm btn-danger",
             disabled: Boolean(busyId),
             onClick: async () => {
-              if (!window.confirm(`卸载「${p.name}」并清理本地图片缓存（${formatCacheSize(p.cachedBytes)}）？`)) return;
+              const ok = await confirmModal({
+                title: "卸载图库插件",
+                message: `确定卸载「${p.name}」并清理本地图片缓存（${formatCacheSize(p.cachedBytes)}）？`,
+                tone: "danger",
+                confirmText: "确认卸载",
+              });
+              if (!ok) return;
               busyId = p.id;
               renderModalBody();
               try {

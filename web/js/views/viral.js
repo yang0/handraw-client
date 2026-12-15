@@ -1,4 +1,4 @@
-import { api, clear, closeModal, copyText, el, localImg, onEvent, openURL, showModal, showStackedModal, toast, viralCoverImg, viralVideoSrc } from "../api.js";
+import { api, clear, closeModal, confirmModal, copyText, el, localImg, onEvent, openURL, promptModal, showModal, showStackedModal, toast, viralCoverImg, viralVideoSrc } from "../api.js";
 import { createCardSizeSwitcher, masonry } from "../masonry.js";
 import { createTextModelPicker } from "../skills-ui.js";
 import { openClipperSetupModal } from "./inspirations.js";
@@ -4360,7 +4360,13 @@ export async function renderViral(root, ctx) {
           title: "设置赛道分组",
           onClick: async (e) => {
             e.stopPropagation();
-            const nextG = prompt(`为「${acc.name}」设置赛道分组（留空清除）：`, acc.group || "");
+            const nextG = await promptModal({
+              title: "设置赛道分组",
+              message: `为「${acc.name}」设置赛道分组（留空可清除分组）：`,
+              placeholder: "例如：AI资讯、效率工具、科技商业",
+              defaultValue: acc.group || "",
+              confirmText: "保存分组",
+            });
             if (nextG === null) return;
             try {
               await api("PATCH", `/api/viral/radar/accounts/${encodeURIComponent(acc.id)}`, { group: nextG.trim() });
@@ -4449,7 +4455,14 @@ export async function renderViral(root, ctx) {
                 class: "vr-drawer-act is-danger",
                 title: "移除对标号",
                 onClick: async () => {
-                  if (!confirm(`确定移除对标号「${acc.name}」及其雷达缓存动态吗？（已收入「我的爆款库」的内容不受影响）`)) return;
+                  const ok = await confirmModal({
+                    title: "移除对标号",
+                    message: `确定移除对标号「${acc.name}」及其雷达缓存动态吗？`,
+                    detail: "已收入「我的爆款库」的内容不受影响。",
+                    tone: "danger",
+                    confirmText: "确认移除",
+                  });
+                  if (!ok) return;
                   await api("DELETE", `/api/viral/radar/accounts/${encodeURIComponent(acc.id)}`);
                   toast("已移除");
                   await loadRadarOverview();
@@ -5192,7 +5205,13 @@ export async function renderViral(root, ctx) {
             class: "vr-studio-icon-btn is-danger",
             title: "从爆款库删除",
             onClick: async () => {
-              if (!confirm("确定从本地爆款库删除这条记录吗？")) return;
+              const ok = await confirmModal({
+                title: "删除爆款记录",
+                message: "确定从本地爆款库删除这条记录吗？删除后无法恢复。",
+                tone: "danger",
+                confirmText: "确认删除",
+              });
+              if (!ok) return;
               await api("DELETE", `/api/viral/${encodeURIComponent(it.id)}`);
               closeModal();
               toast("已删除");

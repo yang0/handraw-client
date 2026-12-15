@@ -1,4 +1,4 @@
-import { api, canSoftRefreshView, clear, closeModal, el, getCachedApi, onEvent, openURL, showModal, toast } from "../api.js";
+import { api, canSoftRefreshView, clear, closeModal, confirmModal, el, getCachedApi, onEvent, openURL, showModal, toast } from "../api.js";
 import { formatSkillSourceLabel, openHarnessSkillImportModal } from "../skills-ui.js";
 
 export function mirrorTag(m) {
@@ -1000,7 +1000,13 @@ export function renderGalleriesMarketTab(stage, ctx, helpers) {
             el("button", {
               type: "button", class: "btn btn-sm btn-danger", disabled: Boolean(busyId),
               onClick: async () => {
-                if (!window.confirm(`卸载「${p.name}」并清理本地缓存（${formatBytes(p.cachedBytes)}）？`)) return;
+                const ok = await confirmModal({
+                  title: "卸载图库插件",
+                  message: `确定卸载「${p.name}」并清理本地缓存（${formatBytes(p.cachedBytes)}）？`,
+                  tone: "danger",
+                  confirmText: "确认卸载",
+                });
+                if (!ok) return;
                 busyId = p.id; paint();
                 try {
                   data = await api("POST", `/api/galleries/market/${encodeURIComponent(p.id)}/uninstall`, { purgeCache: true });
@@ -1066,7 +1072,13 @@ export function renderGalleriesMarketTab(stage, ctx, helpers) {
             el("button", {
               type: "button", class: "btn btn-sm btn-danger", disabled: Boolean(busyId),
               onClick: async () => {
-                if (!window.confirm(`卸载「${p.name}」并清理本地缓存（${formatBytes(p.cachedBytes)}）？`)) return;
+                const ok = await confirmModal({
+                  title: "卸载图库插件",
+                  message: `确定卸载「${p.name}」并清理本地缓存（${formatBytes(p.cachedBytes)}）？`,
+                  tone: "danger",
+                  confirmText: "确认卸载",
+                });
+                if (!ok) return;
                 busyId = p.id; paint();
                 try {
                   data = await api("POST", `/api/galleries/market/${encodeURIComponent(p.id)}/uninstall`, { purgeCache: true });
@@ -1669,7 +1681,13 @@ export function renderPromptPacksMarketTab(stage, ctx, { getMirror, refreshHub, 
             el("button", {
               type: "button", class: "btn btn-sm btn-danger", disabled: Boolean(busyId),
               onClick: async () => {
-                if (!window.confirm(`卸载「${p.name}」并清理本地缓存（${formatBytes(p.cachedBytes)}）？`)) return;
+                const ok = await confirmModal({
+                  title: "卸载图库插件",
+                  message: `确定卸载「${p.name}」并清理本地缓存（${formatBytes(p.cachedBytes)}）？`,
+                  tone: "danger",
+                  confirmText: "确认卸载",
+                });
+                if (!ok) return;
                 busyId = p.id; paint();
                 try {
                   const res = await api("POST", `/api/prompt-packs/market/${encodeURIComponent(p.id)}/uninstall`, { purgeCache: true });

@@ -1,4 +1,4 @@
-import { api, clear, closeModal, el, localImg, packImg, showModal, toast } from "../api.js";
+import { api, clear, closeModal, confirmModal, el, localImg, packImg, showModal, toast } from "../api.js";
 
 function exportRecipeFile(rec) {
   const clean = { ...rec };
@@ -288,7 +288,13 @@ export async function openRecipeManagerModal({ activeRecipeId = "", catalog = nu
             type: "button",
             class: "btn btn-sm btn-danger",
             onClick: async () => {
-              if (!window.confirm(`确定删除配方「${rec.name}」？删除也会同步到网页端。`)) return;
+              const ok = await confirmModal({
+                title: "删除配方",
+                message: `确定删除配方「${rec.name}」？删除也会同步到网页端。`,
+                tone: "danger",
+                confirmText: "确认删除",
+              });
+              if (!ok) return;
               try {
                 await api("DELETE", `/api/mine/recipes/${encodeURIComponent(rec.id)}`);
                 toast("已删除配方");

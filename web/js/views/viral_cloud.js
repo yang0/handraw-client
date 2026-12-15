@@ -1,4 +1,4 @@
-import { api, clear, closeModal, el, openURL, randomId, showModal, toast, viralCoverImg } from "../api.js";
+import { api, clear, closeModal, confirmModal, el, openURL, randomId, showModal, toast, viralCoverImg } from "../api.js";
 
 const CLOUD_PLATFORM_LABELS = {
   wechat_article: "公众号",
@@ -193,7 +193,18 @@ export async function triggerCloudPostDetailWithConfirm(post, { onUpdated } = {}
       return;
     }
     const modeLabel = q.cacheHit ? "24h 共享缓存半价" : "实时拉取原价";
-    if (!confirm(`云端获取该作品完整详情与最新互动数据\n\n本次费用：${fmtYuanCents(q.priceCents)}（${modeLabel}）\n当前余额：${fmtYuanCents(bal)}\n同快照 24h 内免费复看，失败 100% 退回。确定继续？`)) {
+    const ok = await confirmModal({
+      title: "云端获取作品详情",
+      message: "获取该作品的完整详情与最新互动数据。",
+      tone: "billing",
+      rows: [
+        { label: "本次费用", value: `${fmtYuanCents(q.priceCents)}（${modeLabel}）`, accent: true },
+        { label: "当前余额", value: fmtYuanCents(bal) },
+        { label: "费用保障", value: "同快照 24h 免费复看 · 失败 100% 退回" },
+      ],
+      confirmText: `确认支付 ${fmtYuanCents(q.priceCents)}`,
+    });
+    if (!ok) {
       return;
     }
   }
@@ -1309,9 +1320,19 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
           type: "button",
           class: "btn btn-sm",
           disabled: rankState.querying || !q.canRefresh,
-          onClick: () => {
+          onClick: async () => {
             if (!q.canRefresh) return toast(`冷却中，约 ${fmtCooldown(q.refreshCooldownLeftSec)} 后可刷新`);
-            if (!confirm(`强制刷新将拉取最新快照，需按原价支付 ${fmtYuanCents(q.basePriceCents)}。确定继续吗？`)) return;
+            const ok = await confirmModal({
+              title: "强制刷新最新榜单",
+              message: "强制刷新将跳过缓存实时拉取最新快照，需按原价计费。",
+              tone: "billing",
+              rows: [
+                { label: "本次费用", value: `${fmtYuanCents(q.basePriceCents)}（实时拉取原价）`, accent: true },
+                { label: "费用保障", value: "失败 100% 自动退回" },
+              ],
+              confirmText: `确认支付 ${fmtYuanCents(q.basePriceCents)}`,
+            });
+            if (!ok) return;
             void runQuery(hostEl, true, false);
           },
         }, rankState.querying

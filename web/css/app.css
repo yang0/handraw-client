@@ -16225,6 +16225,119 @@ dialog.modal.modal-prompt-market .modal-body {
   min-height: 0;
   overflow-y: auto;
 }
+
+/* Handraw Warm-Paper Custom Confirm & Prompt Dialogs (#563) */
+dialog.modal.modal-hw-confirm {
+  width: min(440px, calc(100vw - 32px));
+  max-width: min(440px, calc(100vw - 32px));
+  border-radius: 16px;
+}
+dialog.modal.modal-hw-confirm .modal-body {
+  padding: 22px 22px 16px;
+}
+dialog.modal.modal-hw-confirm .modal-foot {
+  padding: 12px 22px 16px;
+  gap: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
+  background: color-mix(in srgb, var(--paper) 65%, var(--surface));
+}
+.hw-confirm-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.hw-confirm-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 13px;
+}
+.hw-confirm-ico {
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+  font-weight: 800;
+  flex-shrink: 0;
+  background: color-mix(in srgb, var(--accent) 11%, var(--paper));
+  color: var(--accent);
+  border: 1px solid color-mix(in srgb, var(--accent) 24%, transparent);
+}
+.hw-confirm-ico.is-danger {
+  background: color-mix(in srgb, #b91c1c 11%, var(--paper));
+  color: #b91c1c;
+  border-color: color-mix(in srgb, #b91c1c 26%, transparent);
+}
+.hw-confirm-ico.is-warn {
+  background: color-mix(in srgb, #b45309 11%, var(--paper));
+  color: #b45309;
+  border-color: color-mix(in srgb, #b45309 26%, transparent);
+}
+.hw-confirm-ico.is-billing {
+  background: color-mix(in srgb, var(--accent) 10%, var(--paper));
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 26%, transparent);
+}
+.hw-confirm-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+.hw-confirm-title {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 750;
+  line-height: 1.4;
+  color: var(--ink);
+}
+.hw-confirm-msg {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: var(--ink-muted);
+  word-break: break-word;
+}
+.hw-confirm-detail {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--ink-muted);
+  opacity: 0.88;
+}
+.hw-confirm-kv {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 11px 14px;
+  border-radius: 11px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+}
+.hw-confirm-kv-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12.5px;
+}
+.hw-confirm-kv-lbl {
+  color: var(--ink-muted);
+}
+.hw-confirm-kv-val {
+  color: var(--ink);
+  font-weight: 700;
+}
+.hw-confirm-kv-val.is-accent {
+  color: var(--accent);
+}
+.hw-prompt-input {
+  width: 100%;
+  font-size: 13.5px;
+}
 .atlas-compare-testbar {
   display: flex;
   align-items: center;

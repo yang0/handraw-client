@@ -1,4 +1,4 @@
-import { api, clear, closeModal, copyText, el, invalidateApiCache, openURL, showModal, toast } from "../api.js";
+import { api, clear, closeModal, confirmModal, copyText, el, invalidateApiCache, openURL, showModal, toast } from "../api.js";
 import { masonry } from "../masonry.js";
 import { openLayoutEditorModal, openStyleEditorModal } from "./resource-editor.js";
 
@@ -720,7 +720,13 @@ export async function openPromptPackMarketModal(ctx, { onChanged, onSelectPack }
               class: "btn btn-sm btn-danger",
               disabled: Boolean(busyId),
               onClick: async () => {
-                if (!window.confirm(`确定卸载「${p.name}」并清理本地缓存（${formatBytes(p.cachedBytes)}）？`)) return;
+                const ok = await confirmModal({
+                  title: "卸载扩展提示词库",
+                  message: `确定卸载「${p.name}」并清理本地缓存（${formatBytes(p.cachedBytes)}）？`,
+                  tone: "danger",
+                  confirmText: "确认卸载",
+                });
+                if (!ok) return;
                 busyId = p.id;
                 paint();
                 try {

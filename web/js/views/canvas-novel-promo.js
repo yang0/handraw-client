@@ -1,4 +1,4 @@
-import { api, clear, closeModal, copyText, el, getToken, localImg, remoteThumb, showModal, showStackedModal, toast } from "../api.js";
+import { api, clear, closeModal, confirmModal, copyText, el, getToken, localImg, remoteThumb, showModal, showStackedModal, toast } from "../api.js";
 import { preflightGeneratePermissions } from "../economy.js";
 import { openMediaLightbox, revealWorkPath } from "../lightbox.js";
 import { createTextModelPicker } from "../skills-ui.js";
@@ -1662,8 +1662,15 @@ export function createNovelPromoController({
   async function clearChapterBibleAssets(bibleNode, { confirmUser = true } = {}) {
     if (!bibleNode) return;
     const totalNow = (bibleNode.characters?.length || 0) + (bibleNode.props?.length || 0) + (bibleNode.scenes?.length || 0);
-    if (confirmUser && totalNow > 0 && !window.confirm("确定清空当前章节全部角色、道具和场景设定？（清空后可在工作台重新 AI 规划）")) {
-      return;
+    if (confirmUser && totalNow > 0) {
+      const ok = await confirmModal({
+        title: "清空本章设定",
+        message: "确定清空当前章节全部角色、道具和场景设定？",
+        detail: "清空后可在工作台重新 AI 规划。",
+        tone: "danger",
+        confirmText: "确认清空",
+      });
+      if (!ok) return;
     }
     bibleNode.characters = [];
     bibleNode.props = [];
@@ -2013,7 +2020,13 @@ export function createNovelPromoController({
     }
     const { dNode } = getGraphNovelNodes();
     const curStyle = resolveCanonicalNovelStyle(bibleNode, dNode);
-    if (!window.confirm(`确定清空本章 ${entries.length} 项现有定妆图，并按当前统一画风（${curStyle || "当前画风"}）全部重新绘制吗？`)) {
+    const okRedraw = await confirmModal({
+      title: "清空并重绘全部定妆图",
+      message: `确定清空本章 ${entries.length} 项现有定妆图，并按当前统一画风（${curStyle || "当前画风"}）全部重新绘制吗？`,
+      tone: "warn",
+      confirmText: "确认重绘",
+    });
+    if (!okRedraw) {
       return;
     }
     clearAllRefsOnBibleObj(bibleNode);
@@ -8177,8 +8190,15 @@ export function createNovelPromoController({
         if (!silentNoop) toast("当前展示的角色均已设定声线");
         return;
       }
-      if (forceOverwrite && !window.confirm("当前角色均已设定声线，确定要让 AI 重新覆盖设计吗？（如只想重设单个角色，请点该角色卡片上的「↻ AI 重设」）")) {
-        return;
+      if (forceOverwrite) {
+        const okVoice = await confirmModal({
+          title: "重新设计全部声线",
+          message: "当前角色均已设定声线，确定要让 AI 重新覆盖设计吗？",
+          detail: "如只想重设单个角色，请点该角色卡片上的「↻ AI 重设」。",
+          tone: "warn",
+          confirmText: "确认覆盖设计",
+        });
+        if (!okVoice) return;
       }
       if (voiceDesignBusy) return;
       voiceDesignBusy = true;
@@ -9671,8 +9691,15 @@ export function createNovelPromoController({
               : "全部角色均已设定声线；点击可选择是否全部重设",
             onClick: async () => {
               const forceOverwrite = unvoicedChars.length === 0;
-              if (forceOverwrite && !window.confirm("当前全部角色均已设定声线，确定要让 AI 重新覆盖设计吗？（若只想改单个角色，请进「全屏定妆台」点该角色的「↻ AI 重设」）")) {
-                return;
+              if (forceOverwrite) {
+                const okVoiceAll = await confirmModal({
+                  title: "重新设计全部声线",
+                  message: "当前全部角色均已设定声线，确定要让 AI 重新覆盖设计吗？",
+                  detail: "若只想改单个角色，请进「全屏定妆台」点该角色的「↻ AI 重设」。",
+                  tone: "warn",
+                  confirmText: "确认覆盖设计",
+                });
+                if (!okVoiceAll) return;
               }
               const orig = aiVoiceNodeBtn.textContent;
               aiVoiceNodeBtn.disabled = true;

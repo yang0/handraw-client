@@ -1,4 +1,4 @@
-import { api, clear, closeModal, el, showModal, toast } from "./api.js";
+import { api, clear, closeModal, el, promptModal, showModal, toast } from "./api.js";
 
 const CLIENT_LABELS = {
   antigravity: "Antigravity",
@@ -640,7 +640,13 @@ export function openHarnessSkillImportModal({ onImported, onClose } = {}) {
                 await scan();
               }
             } catch {
-              const p = window.prompt("请输入存放 Skill 文件夹的本地路径：", extraDir || "");
+              const p = await promptModal({
+                title: "扫描指定目录",
+                message: "请输入存放 Skill 文件夹的本地路径：",
+                placeholder: "例如：C:\\Users\\...\\.agents\\skills",
+                defaultValue: extraDir || "",
+                confirmText: "开始扫描",
+              });
               if (p && p.trim()) {
                 extraDir = p.trim();
                 await scan();

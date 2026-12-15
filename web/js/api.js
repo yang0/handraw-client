@@ -1280,6 +1280,143 @@ export function showStackedModal(title, bodyNode, footerNodes = [], opts = {}) {
   return dlg;
 }
 
+/**
+ * Handraw warm-paper custom confirmation dialog replacing native window.confirm() (#563).
+ * Uses showStackedModal so it safely stacks over any already-open modal.
+ * @param {string|{title?:string,message?:string,detail?:string,rows?:Array<{label:string,value:string,accent?:boolean}>,tone?:"default"|"danger"|"billing"|"warn",confirmText?:string,cancelText?:string,icon?:string}} input
+ * @returns {Promise<boolean>}
+ */
+export function confirmModal(input, extra = {}) {
+  const opts = typeof input === "string" ? { message: input, ...extra } : { ...(input || {}), ...extra };
+  const tone = opts.tone || "default";
+  const iconText = opts.icon || (tone === "danger" ? "!" : (tone === "billing" ? "☁" : (tone === "warn" ? "!" : "✦")));
+  const titleText = String(opts.title || (tone === "danger" ? "确认删除" : (tone === "billing" ? "费用确认" : "请确认")));
+  const confirmText = String(opts.confirmText || (tone === "danger" ? "确认删除" : "确认继续"));
+  const cancelText = String(opts.cancelText || "取消");
+  const lines = String(opts.message || "").split(/\n+/).map((s) => s.trim()).filter(Boolean);
+  const rows = Array.isArray(opts.rows) ? opts.rows.filter((r) => r && (r.label || r.value)) : [];
+
+  return new Promise((resolve) => {
+    let settled = false;
+    let dlg = null;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      dlg?._closeSelf?.();
+      resolve(val);
+    };
+
+    const body = el("div", { class: "hw-confirm-body" },
+      el("div", { class: "hw-confirm-head" },
+        el("span", { class: `hw-confirm-ico is-${tone}`, "aria-hidden": "true" }, iconText),
+        el("div", { class: "hw-confirm-copy" },
+          el("h3", { class: "hw-confirm-title" }, titleText),
+          ...lines.map((ln) => el("p", { class: "hw-confirm-msg" }, ln)),
+          opts.detail ? el("p", { class: "hw-confirm-detail" }, String(opts.detail)) : null
+        )
+      ),
+      rows.length
+        ? el("div", { class: "hw-confirm-kv" },
+            ...rows.map((r) =>
+              el("div", { class: "hw-confirm-kv-row" },
+                el("span", { class: "hw-confirm-kv-lbl" }, String(r.label || "")),
+                el("strong", { class: "hw-confirm-kv-val" + (r.accent ? " is-accent" : "") }, String(r.value || ""))
+              )
+            )
+          )
+        : null
+    );
+
+    const cancelBtn = el("button", { type: "button", class: "btn", onClick: () => finish(false) }, cancelText);
+    const okBtn = el("button", {
+      type: "button",
+      class: "btn " + (tone === "danger" ? "btn-danger" : "btn-primary"),
+      onClick: () => finish(true),
+    }, confirmText);
+
+    dlg = showStackedModal(titleText, body, [cancelBtn, okBtn], {
+      className: `modal-hw-confirm is-${tone}`,
+      hideHeader: true,
+      onClose: () => {
+        if (!settled) {
+          settled = true;
+          resolve(false);
+        }
+      },
+    });
+    requestAnimationFrame(() => okBtn.focus({ preventScroll: true }));
+  });
+}
+
+/**
+ * Handraw warm-paper custom prompt dialog replacing native window.prompt() (#563).
+ * @param {string|{title?:string,message?:string,placeholder?:string,defaultValue?:string,confirmText?:string,cancelText?:string}} input
+ * @param {string} [defaultValue]
+ * @returns {Promise<string|null>}
+ */
+export function promptModal(input, defaultValue = "", extra = {}) {
+  const opts = typeof input === "string"
+    ? { message: input, defaultValue, ...extra }
+    : { ...(input || {}), ...extra };
+  const titleText = String(opts.title || "输入内容");
+  const confirmText = String(opts.confirmText || "确定");
+  const cancelText = String(opts.cancelText || "取消");
+  const initVal = String(opts.defaultValue ?? defaultValue ?? "");
+
+  return new Promise((resolve) => {
+    let settled = false;
+    let dlg = null;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      dlg?._closeSelf?.();
+      resolve(val);
+    };
+
+    const inp = el("input", {
+      type: "text",
+      class: "input hw-prompt-input",
+      value: initVal,
+      placeholder: String(opts.placeholder || ""),
+      onKeydown: (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          finish(inp.value);
+        }
+      },
+    });
+
+    const body = el("div", { class: "hw-confirm-body" },
+      el("div", { class: "hw-confirm-head" },
+        el("span", { class: "hw-confirm-ico is-default", "aria-hidden": "true" }, "✎"),
+        el("div", { class: "hw-confirm-copy" },
+          el("h3", { class: "hw-confirm-title" }, titleText),
+          opts.message ? el("p", { class: "hw-confirm-msg" }, String(opts.message)) : null
+        )
+      ),
+      inp
+    );
+
+    const cancelBtn = el("button", { type: "button", class: "btn", onClick: () => finish(null) }, cancelText);
+    const okBtn = el("button", { type: "button", class: "btn btn-primary", onClick: () => finish(inp.value) }, confirmText);
+
+    dlg = showStackedModal(titleText, body, [cancelBtn, okBtn], {
+      className: "modal-hw-confirm is-prompt",
+      hideHeader: true,
+      onClose: () => {
+        if (!settled) {
+          settled = true;
+          resolve(null);
+        }
+      },
+    });
+    requestAnimationFrame(() => {
+      inp.focus({ preventScroll: true });
+      inp.select();
+    });
+  });
+}
+
 let _cachedGroupQR = null;
 let _cachedGroupQRAt = 0;
 

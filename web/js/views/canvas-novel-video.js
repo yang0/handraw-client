@@ -1,4 +1,4 @@
-import { api, clear, closeModal, el, localImg, onEvent, showModal, toast } from "../api.js";
+import { api, clear, closeModal, el, localImg, onEvent, promptModal, showModal, toast } from "../api.js";
 import { revealWorkPath } from "../lightbox.js";
 
 function appendSafe(parent, ...items) {
@@ -639,10 +639,16 @@ export function buildCharacterVoicePickerRow(charItem, onChange, ctxOpts = {}) {
     }
   };
 
-  sel.addEventListener("change", () => {
+  sel.addEventListener("change", async () => {
     const store = getTargetStore();
     if (sel.value === "__custom__") {
-      const entered = window.prompt("请输入火山引擎 Seed-TTS 2.0 音色 Speaker ID（如 zh_male_dayi_saturn_bigtts）：", curVoice() || "");
+      const entered = await promptModal({
+        title: "自定义语音音色",
+        message: "请输入火山引擎 Seed-TTS 2.0 音色 Speaker ID：",
+        placeholder: "如 zh_male_dayi_saturn_bigtts",
+        defaultValue: curVoice() || "",
+        confirmText: "应用音色",
+      });
       if (entered && entered.trim()) {
         store.voiceId = entered.trim();
       }
