@@ -2516,7 +2516,29 @@ export async function renderArticle(root, ctx, params = {}) {
     });
   }
 
+  let copilotMenuOutsideHandler = null;
+  function detachCopilotMenuOutsideHandler() {
+    if (copilotMenuOutsideHandler) {
+      document.removeEventListener("pointerdown", copilotMenuOutsideHandler, true);
+      copilotMenuOutsideHandler = null;
+    }
+  }
+  function attachCopilotMenuOutsideHandler() {
+    if (copilotMenuOutsideHandler) return;
+    copilotMenuOutsideHandler = (ev) => {
+      if (!copilotMenuState) {
+        detachCopilotMenuOutsideHandler();
+        return;
+      }
+      const t = ev.target;
+      if (t && (aiMentionMenu.contains(t) || t === aiInput || aiAtBtn.contains(t))) return;
+      closeCopilotMenu();
+    };
+    document.addEventListener("pointerdown", copilotMenuOutsideHandler, true);
+  }
+
   function closeCopilotMenu() {
+    detachCopilotMenuOutsideHandler();
     copilotMenuState = null;
     aiMentionMenu.classList.add("hidden");
     clear(aiMentionMenu);
@@ -2588,6 +2610,7 @@ export async function renderArticle(root, ctx, params = {}) {
     }
     const st = copilotMenuState;
     aiMentionMenu.classList.remove("hidden");
+    attachCopilotMenuOutsideHandler();
     aiMentionMenu.appendChild(el("div", { class: "ic-cop-mention-head" },
       st.kind === "at"
         ? "📎 选择要引用的笔记或文件夹（也可直接从左侧拖入输入框）"
@@ -2780,7 +2803,13 @@ export async function renderArticle(root, ctx, params = {}) {
     refreshAiHmarkHint();
   });
   aiInput.addEventListener("blur", () => {
-    setTimeout(closeCopilotMenu, 120);
+    setTimeout(() => {
+      if (!copilotMenuState) return;
+      if (copilotMenuState.pickerMode) return;
+      const active = document.activeElement;
+      if (active && (aiMentionMenu.contains(active) || active === aiInput || active === aiAtBtn)) return;
+      closeCopilotMenu();
+    }, 120);
   });
   aiInput.addEventListener("keydown", (e) => {
     if (copilotMenuState && copilotMenuState.items.length) {
@@ -2818,8 +2847,8 @@ export async function renderArticle(root, ctx, params = {}) {
     type: "button",
     class: "btn btn-sm ic-art-ai-skill-btn",
     title: "选择文章库里的旧笔记作为参考资料（也可直接输入 @）",
+    onMouseDown: (ev) => ev.preventDefault(),
     onClick: () => {
-      aiInput.focus();
       syncCopilotInputTriggers("at");
     },
   }, "📎 引用笔记");
