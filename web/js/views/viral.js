@@ -1089,6 +1089,7 @@ export async function renderViral(root, ctx) {
           style: { paddingLeft: `${8 + depth * 20}px` },
           onClick: () => {
             selectedDir = pathVal;
+            if (hasChildren) expandedImpDirs.add(pathVal);
             paintDirs();
             updatePreview();
           },
@@ -1238,7 +1239,12 @@ export async function renderViral(root, ctx) {
           if (res?.localizedVideos > 0) mediaParts.push(`${res.localizedVideos} 个本地视频`);
           const mediaTip = mediaParts.length ? `（含 ${mediaParts.join(" · ")}）` : "";
           toast(`✓ 已导入文章工作台${mediaTip}`);
-          ctx.go("article", { openVaultFile: res?.path || "" });
+          ctx.go("article", {
+            openVaultFile: res?.path || "",
+            openAiAssistant: true,
+            aiNewSession: true,
+            aiMode: "edit",
+          });
         } catch (err) {
           toast(err?.message || "导入文章失败");
           importing = false;

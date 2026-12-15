@@ -2001,9 +2001,9 @@ export async function renderArticle(root, ctx, params = {}) {
     }
   }
 
-  function startNewAiChatSession() {
+  function startNewAiChatSession({ silent = false } = {}) {
     if (aiEditing) {
-      toast("请先等待或停止当前 AI 执行");
+      if (!silent) toast("请先等待或停止当前 AI 执行");
       return;
     }
     if (Array.isArray(state.aiChat) && state.aiChat.length > 0) {
@@ -2019,7 +2019,7 @@ export async function renderArticle(root, ctx, params = {}) {
     renderStageMode();
     renderCopilotPanel();
     session.persist();
-    toast("已新建对话（先前记录保存在「历史」中）");
+    if (!silent) toast("已新建对话（先前记录保存在「历史」中）");
     setTimeout(() => aiInput.focus(), 40);
   }
 
@@ -8891,7 +8891,27 @@ export async function renderArticle(root, ctx, params = {}) {
       renderAll();
     });
   }
-  if (!Array.isArray(state.aiChat) || state.aiChat.length === 0) {
+  if (params.openAiAssistant || params.aiNewSession || params.aiMode) {
+    if (params.aiMode && ["auto", "write", "edit", "advise"].includes(params.aiMode)) {
+      state.aiMode = params.aiMode;
+    }
+    if (params.openAiAssistant) {
+      state.rightDrawerTab = "ai";
+      state.aiDrawerOpen = true;
+    }
+    if (params.aiNewSession) {
+      cancelPendingPostOpenSync();
+      startNewAiChatSession({ silent: true });
+      linksCtrl.refresh(state.activeFile || "");
+      refreshWorkspaceRules({ expectedPath: state.activeFile || "" });
+    }
+    if (params.openAiAssistant) {
+      toggleAiDrawer(true);
+    } else {
+      renderCopilotPanel();
+      session.persist();
+    }
+  } else if (!Array.isArray(state.aiChat) || state.aiChat.length === 0) {
     restoreAiChatForContext({ activeFile: state.activeFile || "", allowGlobalFallback: true });
   }
 }
