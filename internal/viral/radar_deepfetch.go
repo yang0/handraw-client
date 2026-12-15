@@ -26,13 +26,14 @@ const (
 )
 
 // DeepFetchEngineForPlatform decides whether single-post full-content deep fetch
-// runs directly in Go or on the Chrome extension's isolated deep-fetch worker (#518).
+// runs directly in Go or on the Chrome extension's isolated deep-fetch worker (#518, #577).
 func DeepFetchEngineForPlatform(platform string) string {
 	switch NormalizePlatform(platform) {
-	case PlatformWechatArticle, PlatformWechatChannels, PlatformBilibili, PlatformYouTube, PlatformRSS, PlatformWeb:
+	case PlatformWechatArticle, PlatformWechatChannels, PlatformBilibili, PlatformRSS, PlatformWeb:
 		return RadarEngineDirect
 	default:
-		// Xiaohongshu, Douyin, X need logged-in browser context for full text/images/comments.
+		// Xiaohongshu, Douyin, X, and YouTube watch-pages run in Chrome extension
+		// to use logged-in browser context and avoid HTTP 429 / anti-bot gates.
 		return RadarEngineExtension
 	}
 }
@@ -186,7 +187,7 @@ func (s *RadarService) StartDeepFetch(postID string, force bool) (*DeepFetchJob,
 		if dfOnline {
 			queueMsg = "已派发至 Chrome 独立深抓队列，等待接单…"
 		} else {
-			queueMsg = "等待 Chrome 灵感捕手扩展接单（请确认 Chrome 已打开且扩展已刷新至 v1.3.3）"
+			queueMsg = "等待 Chrome 灵感捕手扩展接单（请确认 Chrome 已打开且「手绘风灵感捕手」已启用）"
 		}
 	}
 	job := &DeepFetchJob{
@@ -720,9 +721,6 @@ func (s *RadarService) runDirectDeepFetchJob(jobID string) {
 	}
 
 	directTimeout := 40 * time.Second
-	if post.Platform == PlatformYouTube {
-		directTimeout = 140 * time.Second
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), directTimeout)
 	s.deepFetchMu.Lock()
 	s.deepFetchCancels[job.ID] = cancel

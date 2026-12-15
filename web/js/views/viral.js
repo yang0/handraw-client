@@ -1993,7 +1993,7 @@ export async function renderViral(root, ctx) {
           onRequestVideoFetch && (!embedInfo || embedInfo.provider === "youtube")
             ? el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => onRequestVideoFetch() },
                 embedInfo?.provider === "youtube"
-                  ? "⬇ 下载本地视频与评论"
+                  ? "⚡ 灵感捕手深抓简介、字幕与热评"
                   : (platform === "wechat_channels" ? "☁ 视频解析（付费）" : "获取视频直链"))
             : null,
           sourceUrl
@@ -6070,7 +6070,7 @@ export async function renderViral(root, ctx) {
       { id: "xiaohongshu", label: "小红书", hint: "优先免登直连，受限时自动接力 Chrome 灵感捕手" },
       { id: "douyin", label: "抖音", hint: "优先免登直连，受限时自动接力 Chrome 灵感捕手" },
       { id: "bilibili", label: "B站", hint: "自动展开 b23.tv 短链，免登直连拉取数据与热评" },
-      { id: "youtube", label: "YouTube", hint: "免登直连拉取简介、字幕、数据与热评" },
+      { id: "youtube", label: "YouTube", hint: "由 Chrome 灵感捕手在已登录浏览器中抓取简介、字幕与热评（避免 429）" },
       { id: "x_article", label: "X / 推文", hint: "优先免登直连，受限时自动接力 Chrome 灵感捕手" },
       { id: "web", label: "通用网页", hint: "免登直连提取标题、正文与配图" },
     ];

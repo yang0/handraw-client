@@ -414,6 +414,9 @@ func fetchYouTubePostDeepDirect(ctx context.Context, hc *http.Client, post *Rada
 		return readErr
 	}
 	if resp.StatusCode >= 400 {
+		if resp.StatusCode == http.StatusTooManyRequests {
+			return fmt.Errorf("YouTube 视频页返回 HTTP 429（请由 Chrome 灵感捕手扩展在已登录浏览器中抓取）")
+		}
 		return fmt.Errorf("YouTube 视频页返回 HTTP %d", resp.StatusCode)
 	}
 	if onProgress != nil {
@@ -535,40 +538,11 @@ func fetchYouTubePostDeepDirect(ctx context.Context, hc *http.Client, post *Rada
 		}
 	}
 
-	// Cache <=720p playable MP4 purely inside Go via Innertube + fMP4 muxer (no external binaries, #574).
-	visitorData := extractYouTubeVisitorData(page)
-	videoNeedsLogin := false
-	mp4Attempted := false
-	if vid != "" {
-		mp4Attempted = true
-		if onProgress != nil {
-			onProgress(68, "extracting", "正在静默内置缓存本地可播 MP4 视频（≤720p）…")
-		}
-		mp4Ctx, mp4Cancel := context.WithTimeout(ctx, 110*time.Second)
-		localMP4, needsLogin := downloadYouTubeLocalMP4(mp4Ctx, watchURL, vid, visitorData, hc, onProgress)
-		mp4Cancel()
-		if ctx.Err() == context.Canceled {
-			return ctx.Err()
-		}
-		videoNeedsLogin = needsLogin
-		if localMP4 != "" {
-			out.VideoURL = localMP4
-			out.ContentType = "video"
-		}
-	}
-
-	if out.Title == "" && out.FullText == "" && out.VideoURL == "" && len(out.TopComments) == 0 {
-		return fmt.Errorf("未能从 YouTube 页面提取视频详情（请检查网络代理是否可正常访问 YouTube）")
-	}
-	if out.VideoURL == "" {
-		if videoNeedsLogin {
-			out.Message = "已抓回简介与热评（视频触发 YouTube 风控验证，可直接点击内嵌播放器观看）"
-		} else if mp4Attempted {
-			out.Message = "已抓回简介、字幕与热评（本地 MP4 缓存未成功或超时，可先使用内嵌播放器观看）"
-		}
+	if out.Title == "" && out.FullText == "" && len(out.TopComments) == 0 {
+		return fmt.Errorf("未能从 YouTube 页面提取视频详情（建议改用 Chrome 灵感捕手在浏览器中抓取）")
 	}
 	if onProgress != nil {
-		onProgress(92, "extracting", "YouTube 视频元数据、评论与媒体整理完成…")
+		onProgress(92, "extracting", "YouTube 视频元数据、字幕与热评整理完成…")
 	}
 	return nil
 }

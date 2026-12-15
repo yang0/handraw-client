@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "手绘风灵感捕手",
-  "version": "1.3.11",
+  "version": "1.3.12",
   "description": "支持小红书、抖音、B站、微信公众号、视频号、知乎、X 及全网网页的无损剪藏、复刻与对标号静默雷达巡检。",
   "icons": {
     "16": "icons/icon-16.png",
@@ -45,7 +45,10 @@
     "https://*.zhihu.com/*",
     "https://*.zhimg.com/*",
     "https://web.okjike.com/*",
-    "https://cdnv2.ruguoapp.com/*"
+    "https://cdnv2.ruguoapp.com/*",
+    "https://*.youtube.com/*",
+    "https://youtu.be/*",
+    "https://i.ytimg.com/*"
   ],
   "background": {
     "service_worker": "background/service-worker.js",
@@ -107,6 +110,16 @@
       ],
       "js": [
         "content/zhihu-jike-clipper.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://*.youtube.com/*",
+        "https://*.douyin.com/*"
+      ],
+      "js": [
+        "content/viral-clipper.js"
       ],
       "run_at": "document_idle"
     }

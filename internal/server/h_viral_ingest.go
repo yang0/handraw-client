@@ -187,11 +187,16 @@ func (s *Server) viralIngestURL(_ http.ResponseWriter, r *http.Request) (any, er
 		return saveDirect(reportToViralUpsert(viral.PlatformBilibili, firstStr(rep.SourceURL, raw), rep))
 
 	case viral.PlatformYouTube:
-		rep, err := viral.FetchYouTubePostDirect(r.Context(), proxyHC, raw)
-		if err != nil {
-			return nil, bad("抓取 YouTube 视频失败：" + err.Error())
+		// Prefer Chrome 灵感捕手 when online (logged-in browser, zero HTTP 429);
+		// otherwise try lightweight Go fallback and hand off to Chrome on 429/error (#577).
+		if radar := s.viralRadar(); radar != nil && radar.Stats().WorkerOnline {
+			return handoffToChrome(viral.PlatformYouTube, raw, "")
 		}
-		return saveDirect(reportToViralUpsert(viral.PlatformYouTube, firstStr(rep.SourceURL, raw), rep))
+		rep, err := viral.FetchYouTubePostDirect(r.Context(), proxyHC, raw)
+		if err == nil && rep != nil {
+			return saveDirect(reportToViralUpsert(viral.PlatformYouTube, firstStr(rep.SourceURL, raw), rep))
+		}
+		return handoffToChrome(viral.PlatformYouTube, raw, "YouTube 直连受限（"+err.Error()+"）")
 
 	case viral.PlatformXArticle:
 		up, err := fetchXTweetForViral(r.Context(), raw, parsed)
