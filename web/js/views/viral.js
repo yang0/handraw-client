@@ -5175,6 +5175,9 @@ export async function renderViral(root, ctx) {
       const rawVideo = it.videoPath || it.videoUrl || "";
       const videoSrc = rawVideo ? viralVideoSrc(rawVideo) : "";
       const hasMedia = slides.length > 0 || Boolean(videoSrc) || it.contentType === "video" || Boolean(resolveEmbedVideo(it.platform, it.sourceUrl));
+      const isVaultSphDownloadable = it.platform === "wechat_channels"
+        && /^https?:\/\/weixin\.qq\.com\/sph\//i.test(String(it.sourceUrl || "").trim())
+        && !rawVideo;
 
       const leftPane = hasMedia
         ? el("div", { class: "vr-studio-media" },
@@ -5186,6 +5189,16 @@ export async function renderViral(root, ctx) {
               platform: it.platform,
               contentType: it.contentType,
               durationSec: it.metrics?.durationSec || 0,
+              onRequestVideoFetch: isVaultSphDownloadable
+                ? () => void triggerCloudPostDetailWithConfirm(it, {
+                    isVideoDownload: true,
+                    isVaultItem: true,
+                    onUpdated: () => {
+                      void loadVault();
+                      renderDetail();
+                    },
+                  })
+                : null,
               onRegisterCleanup: (fn) => stageCleanups.push(fn),
             })
           )
@@ -5431,8 +5444,29 @@ export async function renderViral(root, ctx) {
         );
       }
 
+      const vaultSphBtn = isVaultSphDownloadable
+        ? el("button", {
+            type: "button",
+            class: "btn btn-sm btn-primary",
+            title: "云端解析无水印 MP4 视频直链（先看 24h 缓存报价再确认），解析后可直接播放并截帧复刻",
+            onClick: async () => {
+              vaultSphBtn.disabled = true;
+              await triggerCloudPostDetailWithConfirm(it, {
+                isVideoDownload: true,
+                isVaultItem: true,
+                onUpdated: () => {
+                  void loadVault();
+                  renderDetail();
+                },
+              });
+              vaultSphBtn.disabled = false;
+            },
+          }, "☁ 解析无水印视频")
+        : null;
+
       const isLongFormVaultItem = isLongFormArticleForWorkbench(it);
       const convertBar = el("div", { class: "vr-studio-foot" },
+        vaultSphBtn,
         isLongFormVaultItem
           ? el("button", {
               type: "button",

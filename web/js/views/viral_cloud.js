@@ -172,11 +172,12 @@ export function openCloudBillingHistoryModal({ siteBase = "https://handraw-style
 /**
  * On-demand cloud detail fetch (wechat.work_detail / channels.work_detail) with transparent pre-flight quote.
  */
-export async function triggerCloudPostDetailWithConfirm(post, { onUpdated, isVideoDownload = false } = {}) {
-  if (!post?.id) return;
+export async function triggerCloudPostDetailWithConfirm(target, { onUpdated, isVideoDownload = false, isVaultItem = false } = {}) {
+  if (!target?.id) return;
+  const reqKey = isVaultItem ? { itemId: target.id } : { postId: target.id };
   let qRes;
   try {
-    qRes = await api("POST", "/api/viral/cloud/post-detail", { postId: post.id, quoteOnly: true });
+    qRes = await api("POST", "/api/viral/cloud/post-detail", { ...reqKey, quoteOnly: true });
   } catch (err) {
     toast(err?.message || "获取云端详情报价失败");
     return;
@@ -211,13 +212,14 @@ export async function triggerCloudPostDetailWithConfirm(post, { onUpdated, isVid
     }
   }
   try {
-    const res = await api("POST", "/api/viral/cloud/post-detail", { postId: post.id });
-    if (res?.post) {
-      Object.assign(post, res.post);
-      if (onUpdated) onUpdated(res.post);
+    const res = await api("POST", "/api/viral/cloud/post-detail", reqKey);
+    const updatedObj = res?.item || res?.post;
+    if (updatedObj) {
+      Object.assign(target, updatedObj);
+      if (onUpdated) onUpdated(updatedObj);
     }
     const charged = Number(res?.billing?.chargedCents || 0);
-    if (isVideoDownload && res?.post?.videoUrl) {
+    if (isVideoDownload && updatedObj?.videoUrl) {
       toast(charged > 0 ? `✓ 已解析无水印视频（扣费 ${fmtYuanCents(charged)}），可直接播放或截帧复刻` : "✓ 已免费复看无水印视频快照");
     } else {
       toast(charged > 0 ? `✓ 已获取云端详情（扣费 ${fmtYuanCents(charged)}）` : "✓ 已免费复看云端详情快照");

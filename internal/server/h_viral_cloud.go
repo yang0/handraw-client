@@ -816,19 +816,51 @@ func (s *Server) viralCloudPostDetail(_ http.ResponseWriter, req *http.Request) 
 	}
 	var body struct {
 		PostID       string `json:"postId"`
+		ItemID       string `json:"itemId"`
 		QuoteOnly    bool   `json:"quoteOnly"`
 		ForceRefresh bool   `json:"forceRefresh"`
 	}
 	if err := decode(req, &body); err != nil {
 		return nil, err
 	}
-	post, err := r.GetPost(strings.TrimSpace(body.PostID))
-	if err != nil {
-		return nil, notFound(err.Error())
+	postID := strings.TrimSpace(body.PostID)
+	itemID := strings.TrimSpace(body.ItemID)
+
+	var post *viral.RadarPost
+	var vaultItem *viral.Item
+	if itemID == "" && postID != "" {
+		if p, err := r.GetPost(postID); err == nil && p != nil {
+			post = p
+		}
 	}
-	act, params, ok := viral.CloudDetailQueryForPost(post)
+	if post == nil {
+		vid := itemID
+		if vid == "" {
+			vid = postID
+		}
+		if vid != "" && s.DB != nil {
+			if doc, err := s.DB.GetDoc(viralDocKind, vid); err == nil {
+				if it, ok := decodeViralItem(doc); ok {
+					vaultItem = &it
+				}
+			}
+		}
+	}
+	if post == nil && vaultItem == nil {
+		return nil, notFound("未找到对应的爆款或雷达记录")
+	}
+
+	targetForQuery := post
+	if targetForQuery == nil {
+		targetForQuery = &viral.RadarPost{
+			ID:        vaultItem.ID,
+			Platform:  vaultItem.Platform,
+			SourceURL: vaultItem.SourceURL,
+		}
+	}
+	act, params, ok := viral.CloudDetailQueryForPost(targetForQuery)
 	if !ok {
-		return nil, bad("该动态不支持云端详情查询")
+		return nil, bad("该条内容不支持云端详情或无水印视频解析")
 	}
 	if body.QuoteOnly {
 		raw, err := s.Site.Send(req.Context(), "POST", "/api/v1/viral-data/quote", map[string]any{
@@ -852,7 +884,7 @@ func (s *Server) viralCloudPostDetail(_ http.ResponseWriter, req *http.Request) 
 		"action":         act,
 		"params":         params,
 		"forceRefresh":   body.ForceRefresh,
-		"idempotencyKey": "detail-" + post.ID + "-" + uuid.New().String()[:8],
+		"idempotencyKey": "detail-" + targetForQuery.ID + "-" + uuid.New().String()[:8],
 	}
 	var resp cloudQueryResp
 	if err := s.doViralCloudWithRetry(req.Context(), "POST", "/api/v1/viral-data/query", payload, &resp, 2); err != nil {
@@ -860,29 +892,72 @@ func (s *Server) viralCloudPostDetail(_ http.ResponseWriter, req *http.Request) 
 	}
 	if len(resp.Items) > 0 {
 		it := resp.Items[0]
-		updated, err := r.ApplyCloudPostDetail(
-			post.ID,
-			it.Title,
-			it.Summary,
-			it.Summary,
-			viral.SanitizeHTTPURL(it.VideoURL),
-			it.CoverURL,
-			viral.Metrics{
-				Views:       it.Metrics.Views,
-				Likes:       it.Metrics.Likes,
-				Collects:    it.Metrics.Collects,
-				Comments:    it.Metrics.Comments,
-				Shares:      it.Metrics.Shares,
-				DurationSec: it.Metrics.DurationSec,
-			},
-		)
-		if err == nil && updated != nil {
-			post = updated
+		cleanVideo := viral.SanitizeHTTPURL(it.VideoURL)
+		if post != nil {
+			updated, err := r.ApplyCloudPostDetail(
+				post.ID,
+				it.Title,
+				it.Summary,
+				it.Summary,
+				cleanVideo,
+				it.CoverURL,
+				viral.Metrics{
+					Views:       it.Metrics.Views,
+					Likes:       it.Metrics.Likes,
+					Collects:    it.Metrics.Collects,
+					Comments:    it.Metrics.Comments,
+					Shares:      it.Metrics.Shares,
+					DurationSec: it.Metrics.DurationSec,
+				},
+			)
+			if err == nil && updated != nil {
+				post = updated
+			}
+		} else if vaultItem != nil {
+			if cleanVideo != "" {
+				vaultItem.VideoURL = cleanVideo
+			}
+			if cu := viral.SanitizeHTTPURL(it.CoverURL); cu != "" && vaultItem.CoverURL == "" {
+				vaultItem.CoverURL = cu
+			}
+			if t := strings.TrimSpace(it.Title); t != "" && vaultItem.Title == "" {
+				vaultItem.Title = t
+			}
+			if sm := strings.TrimSpace(it.Summary); sm != "" && vaultItem.RawText == "" {
+				vaultItem.RawText = sm
+			}
+			if it.Metrics.DurationSec > 0 && vaultItem.Metrics.DurationSec == 0 {
+				vaultItem.Metrics.DurationSec = it.Metrics.DurationSec
+			}
+			if it.Metrics.Views > vaultItem.Metrics.Views {
+				vaultItem.Metrics.Views = it.Metrics.Views
+			}
+			if it.Metrics.Likes > vaultItem.Metrics.Likes {
+				vaultItem.Metrics.Likes = it.Metrics.Likes
+			}
+			if it.Metrics.Collects > vaultItem.Metrics.Collects {
+				vaultItem.Metrics.Collects = it.Metrics.Collects
+			}
+			if it.Metrics.Comments > vaultItem.Metrics.Comments {
+				vaultItem.Metrics.Comments = it.Metrics.Comments
+			}
+			if it.Metrics.Shares > vaultItem.Metrics.Shares {
+				vaultItem.Metrics.Shares = it.Metrics.Shares
+			}
+			if saved, err := s.saveViralItem(*vaultItem); err == nil {
+				vaultItem = &saved
+			}
 		}
 	}
-	return map[string]any{
+	out := map[string]any{
 		"ok":      true,
-		"post":    post,
 		"billing": resp.Billing,
-	}, nil
+	}
+	if post != nil {
+		out["post"] = post
+	}
+	if vaultItem != nil {
+		out["item"] = vaultItem
+	}
+	return out, nil
 }

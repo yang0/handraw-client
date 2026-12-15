@@ -418,3 +418,80 @@ func TestViralCloudRankLocalCacheAutoSaveAndLookup(t *testing.T) {
 		t.Fatalf("clear rank cache failed: %d %s", delRR.Code, delRR.Body.String())
 	}
 }
+
+func TestViralCloudVaultItemSphVideoDownload(t *testing.T) {
+	var seenAction string
+	var seenURL string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/v1/viral-data/query" {
+			var body struct {
+				Action string         `json:"action"`
+				Params map[string]any `json:"params"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			seenAction = body.Action
+			seenURL, _ = body.Params["url"].(string)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":         true,
+				"snapshotId": "snap_sph_1",
+				"items": []map[string]any{{
+					"id":       "sph_demo_1",
+					"title":    "实测视频号分享链",
+					"summary":  "完整视频号文案",
+					"coverUrl": "https://mmbiz.qpic.cn/demo_cover.jpg",
+					"videoUrl": "https://finder.video.qq.com/251/demo_mp4_url.mp4",
+					"metrics":  map[string]any{"likes": 88, "durationSec": 36},
+				}},
+				"billing": map[string]any{"status": "billed", "chargedCents": 6, "balanceCents": 100},
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer upstream.Close()
+
+	s, cancel := setupTestServer(t, upstream.URL)
+	defer cancel()
+	h := s.Handler()
+
+	origToken, origErr := secrets.Get(secrets.SiteToken)
+	_ = secrets.Set(secrets.SiteToken, "hwt_test_token_vault_sph")
+	t.Cleanup(func() {
+		if origErr == nil && origToken != "" {
+			_ = secrets.Set(secrets.SiteToken, origToken)
+		} else {
+			_ = secrets.Delete(secrets.SiteToken)
+		}
+	})
+
+	saved, err := s.saveViralItem(viral.Item{
+		ID:        "v_sph_test_1",
+		Platform:  viral.PlatformWechatChannels,
+		Title:     "实测视频号分享链",
+		SourceURL: "https://weixin.qq.com/sph/AxieVeRf5Q",
+	})
+	if err != nil {
+		t.Fatalf("saveViralItem: %v", err)
+	}
+
+	rr := doReq(t, h, s.Token, "POST", "/api/viral/cloud/post-detail", map[string]any{
+		"itemId": saved.ID,
+	})
+	if rr.Code != 200 {
+		t.Fatalf("post-detail for vault item failed: %d %s", rr.Code, rr.Body.String())
+	}
+	if seenAction != "channels.video_download" || seenURL != "https://weixin.qq.com/sph/AxieVeRf5Q" {
+		t.Fatalf("expected channels.video_download for sph URL, got action=%q url=%q", seenAction, seenURL)
+	}
+	var resp struct {
+		OK   bool       `json:"ok"`
+		Item viral.Item `json:"item"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil || !resp.OK {
+		t.Fatalf("unexpected resp: %s", rr.Body.String())
+	}
+	if resp.Item.VideoURL != "https://finder.video.qq.com/251/demo_mp4_url.mp4" || resp.Item.Metrics.DurationSec != 36 {
+		t.Fatalf("expected videoUrl & durationSec persisted, got %+v", resp.Item)
+	}
+}
