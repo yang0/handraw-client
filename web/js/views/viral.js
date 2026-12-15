@@ -387,9 +387,57 @@ function parseLinkPreviewChips(rawText) {
   return items;
 }
 
+const VIRAL_VIEW_STATE_KEY = "handraw_viral_view_state";
+let savedViralViewState = null;
+
+function loadSavedViralViewState() {
+  if (savedViralViewState) return { ...savedViralViewState };
+  try {
+    const raw = window.sessionStorage.getItem(VIRAL_VIEW_STATE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object") {
+        savedViralViewState = parsed;
+        return { ...parsed };
+      }
+    }
+  } catch {}
+  return {};
+}
+
+function persistViralViewState(st, scrollTop = null) {
+  const prev = savedViralViewState || {};
+  const snap = {
+    tab: st.tab || "radar",
+    radarPlatform: st.radarPlatform || "all",
+    radarAccountId: st.radarAccountId || "",
+    radarGroup: st.radarGroup || "",
+    radarTimeRange: st.radarTimeRange || "",
+    radarOnlyUnread: Boolean(st.radarOnlyUnread),
+    radarOnlyOutliers: Boolean(st.radarOnlyOutliers),
+    radarQ: st.radarQ || "",
+    vaultPlatform: st.vaultPlatform || "all",
+    vaultSort: st.vaultSort || "latest",
+    vaultFavoriteOnly: Boolean(st.vaultFavoriteOnly),
+    vaultQ: st.vaultQ || "",
+    scrollTop: typeof scrollTop === "number" && Number.isFinite(scrollTop) ? Math.max(0, Math.round(scrollTop)) : (prev.scrollTop || 0),
+  };
+  savedViralViewState = snap;
+  try {
+    window.sessionStorage.setItem(VIRAL_VIEW_STATE_KEY, JSON.stringify(snap));
+  } catch {}
+}
+
 export async function renderViral(root, ctx) {
+  const prevState = loadSavedViralViewState();
+  const explicitTab = ctx.params?.tab;
+  const initialTab = (explicitTab === "vault" || explicitTab === "ranks" || explicitTab === "radar")
+    ? explicitTab
+    : ((prevState.tab === "vault" || prevState.tab === "ranks" || prevState.tab === "radar") ? prevState.tab : "radar");
+  const initialScrollTop = explicitTab ? 0 : Number(prevState.scrollTop || 0);
+
   const state = {
-    tab: ctx.params?.tab === "vault" ? "vault" : "radar", // radar | vault
+    tab: initialTab, // radar | ranks | vault
     // Radar state
     accounts: [],
     syncActivity: new Map(), // accountId -> { stage, stageLabel, progress, added, finishedAt, dismissed }
@@ -407,13 +455,13 @@ export async function renderViral(root, ctx) {
       coverCacheMaxMB: 250,
     },
     stats: { totalPosts: 0, unreadPosts: 0, outlierPosts: 0, accountCount: 0, cacheFiles: 0, cacheBytes: 0, workerOnline: false, xhsGuard: null },
-    radarPlatform: "all",
-    radarAccountId: "",
-    radarGroup: "",
-    radarTimeRange: "", // "" | "24h" | "7d" | "30d"
-    radarOnlyUnread: false,
-    radarOnlyOutliers: false,
-    radarQ: "",
+    radarPlatform: prevState.radarPlatform || "all",
+    radarAccountId: prevState.radarAccountId || "",
+    radarGroup: prevState.radarGroup || "",
+    radarTimeRange: prevState.radarTimeRange || "", // "" | "24h" | "7d" | "30d"
+    radarOnlyUnread: Boolean(prevState.radarOnlyUnread),
+    radarOnlyOutliers: Boolean(prevState.radarOnlyOutliers),
+    radarQ: prevState.radarQ || "",
     radarPosts: [],
     radarTotal: 0,
     radarHasMore: false,
@@ -427,13 +475,19 @@ export async function renderViral(root, ctx) {
     vaultItems: [],
     vaultTotal: 0,
     vaultPlatformCounts: {},
-    vaultPlatform: "all",
-    vaultSort: "latest", // latest | likes | heat
-    vaultFavoriteOnly: false,
-    vaultQ: "",
+    vaultPlatform: prevState.vaultPlatform || "all",
+    vaultSort: prevState.vaultSort || "latest", // latest | likes | heat
+    vaultFavoriteOnly: Boolean(prevState.vaultFavoriteOnly),
+    vaultQ: prevState.vaultQ || "",
     // Shared
     models: null,
     translateModelRef: loadSavedTransModel(),
+  };
+
+  const getScrollHost = () => root.closest("main") || document.querySelector("main") || document.scrollingElement;
+  const saveCurrentViewState = (withScroll = false) => {
+    const sh = withScroll ? getScrollHost() : null;
+    persistViralViewState(state, sh ? sh.scrollTop : null);
   };
 
   const viewWrap = root;
@@ -747,7 +801,17 @@ export async function renderViral(root, ctx) {
       });
     }
   });
-  ctx.onCleanup?.(() => {
+  const scrollHostEl = getScrollHost();
+  const onMainScroll = () => {
+    if (!root.isConnected || root.classList.contains("is-staging")) return;
+    const sh = getScrollHost();
+    if (sh) persistViralViewState(state, sh.scrollTop);
+  };
+  scrollHostEl?.addEventListener("scroll", onMainScroll, { passive: true });
+
+  const handleUnmount = () => {
+    saveCurrentViewState(true);
+    scrollHostEl?.removeEventListener("scroll", onMainScroll);
     clearTimeout(liveRefreshTimer);
     clearTimeout(syncStripRetireTimer);
     activeModalDeepFetchHook = null;
@@ -756,7 +820,9 @@ export async function renderViral(root, ctx) {
     document.querySelector(".vr-drawer-backdrop")?.remove();
     disconnectObservers();
     unsubEvents?.();
-  });
+  };
+  ctx.setViewLifecycle?.(root, { onUnmount: handleUnmount });
+  ctx.onCleanup?.(handleUnmount);
 
   async function loadRadarOverview() {
     const res = await api("GET", "/api/viral/radar/overview").catch(() => null);
@@ -2248,6 +2314,7 @@ export async function renderViral(root, ctx) {
   }
 
   function renderBody() {
+    saveCurrentViewState(false);
     disconnectObservers();
     currentMasonryGrid = null;
     clear(bodyEl);
@@ -5627,5 +5694,26 @@ export async function renderViral(root, ctx) {
     await resetAndLoadRadarPosts();
   } else {
     renderBody();
+  }
+  saveCurrentViewState(false);
+
+  // Restore previous scroll position AFTER app.js commitPane() removes .is-staging & resets scrollTop (#561).
+  if (initialScrollTop > 0) {
+    let tries = 0;
+    const restoreScroll = () => {
+      if (!root.isConnected) return;
+      if (root.classList.contains("is-staging")) {
+        if (++tries < 40) requestAnimationFrame(restoreScroll);
+        return;
+      }
+      const sh = getScrollHost();
+      if (sh) sh.scrollTop = initialScrollTop;
+      setTimeout(() => {
+        if (!root.isConnected || root.classList.contains("is-staging")) return;
+        const s2 = getScrollHost();
+        if (s2 && Math.abs(s2.scrollTop - initialScrollTop) > 4) s2.scrollTop = initialScrollTop;
+      }, 160);
+    };
+    requestAnimationFrame(restoreScroll);
   }
 }

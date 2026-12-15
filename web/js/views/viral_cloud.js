@@ -798,19 +798,55 @@ export function renderCloudAccountSearchPane(container, footContainer, { groupIn
 /**
  * Renders TAB 2: 🏆 热门榜单 inside the desktop client Viral view.
  */
+const HOT_RANKS_STATE_KEY = "handraw_viral_hot_ranks_state";
+const sharedRankMemCache = new Map();
+const sharedCachedKeySet = new Set();
+let sharedHotRankSelection = null;
+let sharedHotRankCatalog = null;
+
+function loadSavedHotRankState() {
+  if (sharedHotRankSelection) return { ...sharedHotRankSelection };
+  try {
+    const raw = window.sessionStorage.getItem(HOT_RANKS_STATE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object") {
+        sharedHotRankSelection = parsed;
+        return { ...parsed };
+      }
+    }
+  } catch {}
+  return {};
+}
+
+function saveHotRankState(rs) {
+  if (!rs?.action) return;
+  const snap = {
+    action: String(rs.action || ""),
+    category: String(rs.category || ""),
+    platformId: rs.platformId ?? 2,
+    date: String(rs.date || ""),
+  };
+  sharedHotRankSelection = snap;
+  try {
+    window.sessionStorage.setItem(HOT_RANKS_STATE_KEY, JSON.stringify(snap));
+  } catch {}
+}
+
 export function createHotRanksController({ onSavedToVault, onTrackedAccount, onOpenRankItem, openWallet } = {}) {
-  const localMemCache = new Map();
-  const cachedKeySet = new Set();
+  const localMemCache = sharedRankMemCache;
+  const cachedKeySet = sharedCachedKeySet;
+  const restored = loadSavedHotRankState();
   let selectionSeq = 0;
 
   const rankState = {
-    catalog: null,
-    catalogLoaded: false,
+    catalog: sharedHotRankCatalog,
+    catalogLoaded: Boolean(sharedHotRankCatalog),
     catalogError: "",
-    action: "",
-    category: "",
-    platformId: 2,
-    date: "",
+    action: restored.action || "",
+    category: restored.category || "",
+    platformId: restored.platformId ?? 2,
+    date: restored.date || "",
     quote: null,
     balanceCents: null,
     quoteLoading: false,
@@ -886,6 +922,7 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
 
   async function activateCurrentSelection(hostEl) {
     if (!rankState.action) return;
+    saveHotRankState(rankState);
     const seq = ++selectionSeq;
     const scope = currentScope();
     const key = buildRankCacheKey(rankState.action, scope, rankState.date);
@@ -972,14 +1009,35 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
         api("GET", "/api/viral/cloud/catalog"),
         refreshLocalCacheIndex(),
       ]);
+      sharedHotRankCatalog = res;
       rankState.catalog = res;
       rankState.catalogLoaded = true;
-      if (!rankState.action) {
-        const first = (res?.ranks || []).find((r) => r.enabled) || (res?.ranks || [])[0];
+      const ranks = Array.isArray(res?.ranks) ? res.ranks : [];
+      const savedRank = rankState.action ? ranks.find((r) => r.action === rankState.action) : null;
+      if (savedRank) {
+        if (Array.isArray(savedRank.categories) && savedRank.categories.length) {
+          if (!rankState.category || !savedRank.categories.includes(rankState.category)) {
+            rankState.category = savedRank.defaultCategory || savedRank.categories[0] || "";
+          }
+        }
+        if (Array.isArray(savedRank.platforms) && savedRank.platforms.length) {
+          if (!savedRank.platforms.some((p) => p.id === rankState.platformId)) {
+            rankState.platformId = savedRank.defaultPlatform || savedRank.platforms[0]?.id || 2;
+          }
+        }
+        if (!rankState.date) {
+          rankState.date = savedRank.action === "rank.wechat_dark_horse"
+            ? (res?.defaultMondayDate || res?.defaultRankDate || "")
+            : (savedRank.action === "rank.hotspot"
+                ? (res?.todayDate || res?.defaultRankDate || "")
+                : (res?.defaultRankDate || ""));
+        }
+      } else {
+        const first = ranks.find((r) => r.enabled) || ranks[0];
         if (first) applyRankDefaults(first, res);
       }
       render(hostEl);
-      if (rankState.action) void activateCurrentSelection(hostEl);
+      if (rankState.action) await activateCurrentSelection(hostEl);
     } catch (err) {
       rankState.catalogLoaded = true;
       rankState.catalogError = err?.message || "读取热门榜单目录失败";
@@ -1002,6 +1060,7 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
     rankState.error = "";
     rankState.notice = "";
     rankState.autoLoadedKey = "";
+    saveHotRankState(rankState);
   }
 
   async function fetchQuote(hostEl, { allowAutoLoad = true } = {}) {
