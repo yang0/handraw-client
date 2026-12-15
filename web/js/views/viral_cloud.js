@@ -703,7 +703,7 @@ export function renderCloudAccountSearchPane(container, footContainer, { groupIn
       lastSearchRetrySig = sig;
     }
     searching = true;
-    errLine.textContent = "";
+    clear(errLine);
     searchBtn.disabled = true;
     searchBtn.textContent = "搜索中…";
     try {
@@ -725,7 +725,21 @@ export function renderCloudAccountSearchPane(container, footContainer, { groupIn
       paintResults();
       void refreshQuote();
     } catch (err) {
-      errLine.textContent = err?.message || "云端搜索失败";
+      clear(errLine);
+      const rawMsg = String(err?.message || "云端搜索失败");
+      const friendlyMsg = /origin web server|cloudflare/i.test(rawMsg)
+        ? "云端数据服务暂时波动，本次未扣费，请点击右侧重试"
+        : rawMsg;
+      errLine.append(
+        el("span", null, friendlyMsg),
+        " ",
+        el("button", {
+          type: "button",
+          class: "btn-link",
+          style: { fontSize: "12px", marginLeft: "6px" },
+          onClick: () => void runSearch(),
+        }, "↻ 立即重试（不重复扣费）")
+      );
     } finally {
       searching = false;
       searchBtn.disabled = false;

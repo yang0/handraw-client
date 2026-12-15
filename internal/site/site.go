@@ -321,15 +321,67 @@ func friendlyCloudflareError(status int, msg string, body []byte) (string, strin
 		strings.Contains(combined, "error 524") ||
 		strings.Contains(combined, "a timeout occurred")
 	if status == 524 || isTimeoutText {
-		return "upstream_timeout", "上游数据源响应超时（Cloudflare 524）：服务端或第三方接口当前负载较高、处理时间过长，请稍后重试（相同关键词重试不会重复扣费）"
+		return "upstream_timeout", "上游数据源响应超时（Cloudflare 524）：接口当前负载较高、处理时间过长，本次未扣费，请稍后重试（相同关键词重试不会重复扣费）"
 	}
-	if status == 522 || strings.Contains(combined, "connection timed out") && strings.Contains(combined, "cloudflare") {
-		return "upstream_timeout", "连接官网上游节点超时（Cloudflare 522），请稍后重试"
+	isInvalidOriginText := strings.Contains(combined, "origin web server returned an invalid or incomplete response to cloudflare") ||
+		strings.Contains(combined, "web server returned an unknown error") ||
+		strings.Contains(combined, "error 520")
+	if status == 520 || isInvalidOriginText {
+		return "upstream_unavailable", "云端数据服务暂时波动（Cloudflare 502/520）：上游连接意外中断，本次未扣费，请稍后重试"
+	}
+	if status == 522 || (strings.Contains(combined, "connection timed out") && strings.Contains(combined, "cloudflare")) {
+		return "upstream_timeout", "连接官网上游节点超时（Cloudflare 522），本次未扣费，请稍后重试"
 	}
 	if status >= 520 && status <= 526 {
-		return "upstream_unavailable", fmt.Sprintf("官网网关暂时异常（Cloudflare %d），请稍后重试", status)
+		return "upstream_unavailable", fmt.Sprintf("官网网关暂时异常（Cloudflare %d），本次未扣费，请稍后重试", status)
+	}
+	if status == http.StatusBadGateway || status == http.StatusServiceUnavailable || status == http.StatusGatewayTimeout {
+		isRawGatewayNoise := strings.Contains(combined, "cloudflare") ||
+			strings.Contains(combined, "<html") ||
+			strings.Contains(combined, "<!doctype") ||
+			strings.Contains(combined, "bad gateway") ||
+			strings.Contains(combined, "service unavailable") ||
+			strings.Contains(combined, "gateway timeout") ||
+			strings.TrimSpace(msg) == ""
+		if isRawGatewayNoise {
+			return "upstream_unavailable", fmt.Sprintf("云端数据服务暂时繁忙（HTTP %d），本次未扣费，请稍后重试", status)
+		}
 	}
 	return "", ""
+}
+
+// CloseIdleConnections drops pooled keep-alive sockets before an idempotent retry.
+func (c *Client) CloseIdleConnections() {
+	if c == nil {
+		return
+	}
+	if tr, ok := c.transport().(*http.Transport); ok {
+		tr.CloseIdleConnections()
+	}
+}
+
+// IsTransientGatewayError reports whether err is a transient network or gateway
+// failure (502/503/504/520-526) safe to retry when an Idempotency-Key is supplied.
+func IsTransientGatewayError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var ne *NetworkError
+	if errors.As(err, &ne) {
+		return true
+	}
+	var ae *APIError
+	if errors.As(err, &ae) {
+		if ae.Code == "upstream_timeout" || ae.Code == "upstream_unavailable" {
+			return true
+		}
+		switch ae.Status {
+		case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout,
+			520, 521, 522, 523, 524, 525, 526:
+			return true
+		}
+	}
+	return false
 }
 
 func firstNonEmpty(v ...string) string {

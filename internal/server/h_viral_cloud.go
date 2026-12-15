@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,6 +35,33 @@ func wrapSiteErr(err error) error {
 		return &apiError{Status: st, Msg: ne.Error()}
 	}
 	return &apiError{Status: http.StatusBadGateway, Msg: err.Error()}
+}
+
+// doViralCloudWithRetry retries transient Cloudflare/gateway errors (502/503/504/52x)
+// using the exact same payload (and idempotencyKey) while resetting idle keep-alive
+// connections between attempts so transient upstream blips recover cleanly (#547).
+func (s *Server) doViralCloudWithRetry(ctx context.Context, method, path string, payload any, out any, maxRetries int) error {
+	var lastErr error
+	for attempt := 0; attempt <= maxRetries; attempt++ {
+		if attempt > 0 {
+			s.Site.CloseIdleConnections()
+			delay := time.Duration(attempt) * 900 * time.Millisecond
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(delay):
+			}
+		}
+		err := s.Site.Do(ctx, method, path, payload, out)
+		if err == nil {
+			return nil
+		}
+		lastErr = err
+		if !site.IsTransientGatewayError(err) || ctx.Err() != nil {
+			return err
+		}
+	}
+	return lastErr
 }
 
 func (s *Server) viralCloudCatalog(_ http.ResponseWriter, req *http.Request) (any, error) {
@@ -228,9 +256,10 @@ func (s *Server) viralCloudQuote(_ http.ResponseWriter, req *http.Request) (any,
 		}
 	}
 
-	raw, err := s.Site.Send(req.Context(), "POST", "/api/v1/viral-data/quote", map[string]any{
+	var raw json.RawMessage
+	err := s.doViralCloudWithRetry(req.Context(), "POST", "/api/v1/viral-data/quote", map[string]any{
 		"items": items,
-	})
+	}, &raw, 1)
 	if err != nil {
 		return nil, wrapSiteErr(err)
 	}
@@ -274,7 +303,8 @@ func (s *Server) viralCloudQuery(_ http.ResponseWriter, req *http.Request) (any,
 		"forceRefresh":   body.ForceRefresh,
 		"idempotencyKey": idem,
 	}
-	raw, err := s.Site.Send(req.Context(), "POST", "/api/v1/viral-data/query", payload)
+	var raw json.RawMessage
+	err := s.doViralCloudWithRetry(req.Context(), "POST", "/api/v1/viral-data/query", payload, &raw, 2)
 	if err != nil {
 		return nil, wrapSiteErr(err)
 	}
@@ -446,7 +476,7 @@ func (s *Server) viralCloudSync(_ http.ResponseWriter, req *http.Request) (any, 
 			"idempotencyKey": "sync-" + acc.ID + "-" + uuid.New().String()[:8],
 		}
 		var resp cloudQueryResp
-		err := s.Site.Do(req.Context(), "POST", "/api/v1/viral-data/query", payload, &resp)
+		err := s.doViralCloudWithRetry(req.Context(), "POST", "/api/v1/viral-data/query", payload, &resp, 2)
 		if err != nil {
 			failed++
 			msg := wrapSiteErr(err).Error()
@@ -701,7 +731,7 @@ func (s *Server) viralCloudPostDetail(_ http.ResponseWriter, req *http.Request) 
 		"idempotencyKey": "detail-" + post.ID + "-" + uuid.New().String()[:8],
 	}
 	var resp cloudQueryResp
-	if err := s.Site.Do(req.Context(), "POST", "/api/v1/viral-data/query", payload, &resp); err != nil {
+	if err := s.doViralCloudWithRetry(req.Context(), "POST", "/api/v1/viral-data/query", payload, &resp, 2); err != nil {
 		return nil, wrapSiteErr(err)
 	}
 	if len(resp.Items) > 0 {

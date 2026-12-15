@@ -297,3 +297,62 @@ func TestViralCloudPassProxyAndMultiPlatformLibraryRouting(t *testing.T) {
 		t.Fatalf("rank preview proxy failed: %d %s", prevRR.Code, prevRR.Body.String())
 	}
 }
+
+func TestViralCloudQueryRetriesTransientCloudflare502WithSameIdempotencyKey(t *testing.T) {
+	attempts := 0
+	var seenKeys []string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path != "/api/v1/viral-data/query" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		attempts++
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if k, ok := body["idempotencyKey"].(string); ok {
+			seenKeys = append(seenKeys, k)
+		}
+		if attempts <= 2 {
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(`{"error":"The origin web server returned an invalid or incomplete response to Cloudflare. This typically indicates the origin is overloaded or misconfigured."}`))
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":    true,
+			"items": []map[string]any{{"name": "示例视频号", "account": "sph_demo"}},
+		})
+	}))
+	defer upstream.Close()
+
+	s, cancel := setupTestServer(t, upstream.URL)
+	defer cancel()
+	h := s.Handler()
+
+	origToken, origErr := secrets.Get(secrets.SiteToken)
+	_ = secrets.Set(secrets.SiteToken, "hwt_test_retry_547")
+	t.Cleanup(func() {
+		if origErr == nil && origToken != "" {
+			_ = secrets.Set(secrets.SiteToken, origToken)
+		} else {
+			_ = secrets.Delete(secrets.SiteToken)
+		}
+	})
+
+	rr := doReq(t, h, s.Token, "POST", "/api/viral/cloud/query", map[string]any{
+		"action":         "channels.search_users",
+		"params":         map[string]any{"keyword": "示例", "page": 1},
+		"idempotencyKey": "search-fixed-key-1",
+	})
+	if rr.Code != 200 || !strings.Contains(rr.Body.String(), "示例视频号") {
+		t.Fatalf("expected retry recovery to 200, got %d %s", rr.Code, rr.Body.String())
+	}
+	if attempts != 3 {
+		t.Fatalf("expected 3 attempts (2 transient 502 + 1 success), got %d", attempts)
+	}
+	for i, k := range seenKeys {
+		if k != "search-fixed-key-1" {
+			t.Fatalf("attempt %d changed idempotencyKey: got %q", i+1, k)
+		}
+	}
+}
