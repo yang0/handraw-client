@@ -2086,7 +2086,7 @@ export async function renderArticle(root, ctx, params = {}) {
         tipLines.push(`• 本库内置 Skill：${localSkills.map((s) => s.name || s.id).join("、")}`);
       }
       tipLines.push("点击打开规则文件编辑");
-      const label = rules.length > 1 ? `📜 AGENTS.md · ${rules.length}层` : `📜 ${rules[0].path}`;
+      const label = rules.length > 1 ? `📜 文风规范 · ${rules.length}份` : "📜 文风规范";
       const openTarget = rules[rules.length - 1]?.path || "AGENTS.md";
       aiRulesPillWrap.append(
         el("button", {
@@ -2100,24 +2100,24 @@ export async function renderArticle(root, ctx, params = {}) {
         el("button", {
           type: "button",
           class: "ic-cop-rules-mute",
-          title: muted ? "当前已临时静音 AGENTS.md 规则，点击恢复自动加载" : "点击临时静音本轮 AGENTS.md 规则",
+          title: muted ? "当前已暂停使用个人文风规范，点击恢复" : "点击临时暂停使用个人文风规范",
           "aria-pressed": String(muted),
           onClick: () => {
             state.aiIgnoreRules = !state.aiIgnoreRules;
             renderWorkspaceRulesBadge();
             session.persist();
-            toast(state.aiIgnoreRules ? "已临时静音 AGENTS.md 规则" : "已恢复自动加载 AGENTS.md 规则");
+            toast(state.aiIgnoreRules ? "已暂停使用个人文风规范" : "已恢复自动应用个人文风规范");
           },
-        }, muted ? "已静音" : "生效")
+        }, muted ? "已暂停" : "生效中")
       );
     } else {
       aiRulesPillWrap.appendChild(el("button", {
         type: "button",
         class: "ic-cop-rules-pill is-init",
-        title: "扫描当前文章库代表作，自动生成专属 AGENTS.md 写作规则 (/init)",
+        title: "扫描当前文章库里的代表作，自动总结你的个人写作风格与规范（保存为 AGENTS.md）",
         disabled: aiEditing,
         onClick: () => runInitAgents(""),
-      }, "＋ 生成 AGENTS.md"));
+      }, "✨ 学习文风"));
     }
   }
 
@@ -2144,13 +2144,13 @@ export async function renderArticle(root, ctx, params = {}) {
   const aiModeAutoBtn = el("button", {
     type: "button",
     class: "ic-cop-mode-btn",
-    title: "Harness 智能路由：一句话自动判断改稿、新建文章或问答（遵循 AGENTS.md）",
+    title: "自动判断你要写新稿、改当前文章还是聊思路",
     onClick: () => {
       state.aiMode = "auto";
       renderCopilotPanel();
       session.persist();
     },
-  }, "智能");
+  }, "自动");
   const aiModeWriteBtn = el("button", {
     type: "button",
     class: "ic-cop-mode-btn",
@@ -2172,17 +2172,17 @@ export async function renderArticle(root, ctx, params = {}) {
       renderCopilotPanel();
       session.persist();
     },
-  }, "改稿");
+  }, "改当前稿");
   const aiModeAdviseBtn = el("button", {
     type: "button",
     class: "ic-cop-mode-btn",
-    title: "通用对话、调用本地工具 / MCP、查概念、诊断结构或起标题",
+    title: "聊选题思路、查资料、诊断文章结构或起标题",
     onClick: () => {
       state.aiMode = "advise";
       renderCopilotPanel();
       session.persist();
     },
-  }, "通用");
+  }, "聊思路");
 
   const aiWriteGenreSel = el("select", {
     class: "ic-cop-mini-sel",
@@ -2425,7 +2425,7 @@ export async function renderArticle(root, ctx, params = {}) {
   const aiInput = el("textarea", {
     class: "ic-cop-input",
     rows: "2",
-    placeholder: "输入指令，敲 @ 引用库内笔记，敲 / 呼出命令…（Ctrl+Enter）",
+    placeholder: "说说你想写什么、或怎么修改当前文章…（Ctrl+Enter 发送）",
     "aria-label": "AI 写作助手指令输入框",
   });
   const resizeAiInput = () => {
@@ -2737,12 +2737,12 @@ export async function renderArticle(root, ctx, params = {}) {
   const aiAtBtn = el("button", {
     type: "button",
     class: "btn btn-sm ic-art-ai-skill-btn",
-    title: "引用当前文章库内的其他笔记或文件夹作为参考上下文（也可直接输入 @）",
+    title: "选择文章库里的旧笔记作为参考资料（也可直接输入 @）",
     onClick: () => {
       aiInput.focus();
       syncCopilotInputTriggers("at");
     },
-  }, "@ 引用");
+  }, "📎 引用笔记");
 
   const aiPlanFootBtn = el("button", {
     type: "button",
@@ -2780,7 +2780,7 @@ export async function renderArticle(root, ctx, params = {}) {
         },
       });
     },
-  }, "⚡ 选择 Skill");
+  }, "⚡ 写作技能");
 
   const formatTokenCount = (n) => {
     const v = Math.max(0, Math.round(Number(n) || 0));
@@ -3468,15 +3468,45 @@ export async function renderArticle(root, ctx, params = {}) {
     );
   })();
 
+  let aiAdvOpen = false;
+  const aiAdvPanel = el("div", {
+    class: "col hidden",
+    style: {
+      gap: "6px",
+      padding: "6px 8px",
+      borderRadius: "8px",
+      background: "var(--paper)",
+      border: "1px solid var(--line)",
+    },
+  },
+    el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
+      el("span", { class: "ic-cop-perm-label" }, "外部工具"),
+      aiMcpPillWrap
+    ),
+    aiToolModeRow
+  );
+  const aiAdvToggleBtn = el("button", {
+    type: "button",
+    class: "icon-btn",
+    title: "高级设置（MCP 工具、文件写入权限、本地命令）",
+    "aria-expanded": "false",
+    onClick: () => {
+      aiAdvOpen = !aiAdvOpen;
+      aiAdvPanel.classList.toggle("hidden", !aiAdvOpen);
+      aiAdvToggleBtn.setAttribute("aria-expanded", String(aiAdvOpen));
+      aiAdvToggleBtn.classList.toggle("is-active", aiAdvOpen);
+    },
+  }, "⚙");
+
   const aiPaneHead = el("div", { class: "ic-cop-head" },
     el("div", { class: "ic-cop-head-top" },
       el("div", { class: "row", style: { gap: "6px", minWidth: "0", flex: "1", flexWrap: "wrap" } },
         el("span", { class: "ic-cop-spark", "aria-hidden": "true" }, "✨"),
         el("strong", { class: "ic-cop-title" }, "AI 写作助手"),
-        aiRulesPillWrap,
-        aiMcpPillWrap
+        aiRulesPillWrap
       ),
       el("div", { class: "row", style: { gap: "2px", flexShrink: "0" } },
+        aiAdvToggleBtn,
         aiNewChatBtn,
         aiHistoryBtn,
         aiClearChatBtn,
@@ -3492,7 +3522,7 @@ export async function renderArticle(root, ctx, params = {}) {
       ),
       textModelPicker.el
     ),
-    aiToolModeRow,
+    aiAdvPanel,
     aiWriteBar
   );
   const aiPaneComposer = el("div", { class: "ic-cop-composer-wrap" },
@@ -3843,8 +3873,8 @@ export async function renderArticle(root, ctx, params = {}) {
         }
         if (!(workspaceRules?.rules?.length > 0)) {
           starters.push({
-            tag: "规则",
-            label: "📜 /init 扫描代表作，生成 AGENTS.md 写作规范",
+            tag: "文风",
+            label: "📜 扫描我的旧文章，记住我的写作风格",
             runInit: true,
           });
         }
@@ -3852,7 +3882,7 @@ export async function renderArticle(root, ctx, params = {}) {
           el("div", { class: "ic-cop-empty-title" }, "从 0 到 1 写一篇新文章"),
           el("p", { class: "muted ic-cop-empty-desc" },
             blankDoc
-              ? "直接说主题，或敲 @ 引用库内笔记、敲 / 呼出命令；若根目录有 AGENTS.md 会自动按你的规范写作。"
+              ? "直接说出想写的主题，或点击下方模板快速开始；也可以点击下方「引用笔记」参考旧文章。"
               : "放心构思新文章——成稿不会覆盖当前文档，满意后可自定义路径一键「存为新文章并打开」。"
           ),
           el("div", { class: "ic-cop-presets" },
@@ -7961,7 +7991,10 @@ export async function renderArticle(root, ctx, params = {}) {
           closeModal();
           renderAll();
           session.persist();
-          toast("已抓取网页正文，将自动保存到本地 Markdown");
+          const imgSaved = Number(res.localizedImages || 0);
+          toast(imgSaved > 0
+            ? `已抓取网页正文与 ${imgSaved} 张配图，将自动保存到本地 Markdown`
+            : "已抓取网页正文，将自动保存到本地 Markdown");
         } catch (e) {
           toast(e.message);
           fetchBtn.disabled = false;
