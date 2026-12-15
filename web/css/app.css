@@ -7279,6 +7279,126 @@ dialog.modal.modal-viral-detail .modal-body {
   padding: 2px 5px;
   font-size: 11px;
 }
+.vr-x-act-btn.is-danger:hover {
+  color: #b91c1c;
+  border-color: color-mix(in srgb, #b91c1c 35%, var(--line));
+  background: color-mix(in srgb, #b91c1c 8%, var(--paper));
+}
+
+/* Single-column Editorial Article Reader for WeChat / RSS / Web (#549) */
+.vr-studio-grid.is-editorial {
+  grid-template-columns: minmax(0, 1fr);
+}
+.vr-ed-scroll {
+  padding: 20px 28px 28px;
+}
+.vr-ed-article {
+  max-width: 740px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.vr-ed-cover {
+  width: 100%;
+  max-height: 360px;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+}
+.vr-ed-cover img {
+  width: 100%;
+  height: 100%;
+  max-height: 360px;
+  object-fit: cover;
+  display: block;
+}
+.vr-ed-title {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 800;
+  line-height: 1.4;
+  color: var(--ink);
+  letter-spacing: -0.01em;
+}
+.vr-ed-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  font-size: 15px;
+  line-height: 1.85;
+  color: var(--ink);
+}
+.vr-ed-body p {
+  margin: 0;
+  word-break: break-word;
+}
+.vr-ed-body h3 {
+  margin: 10px 0 2px;
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 1.45;
+  color: var(--ink);
+}
+.vr-ed-body h4 {
+  margin: 8px 0 0;
+  font-size: 15.5px;
+  font-weight: 700;
+  line-height: 1.45;
+  color: var(--ink);
+}
+.vr-ed-figure {
+  margin: 4px 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+.vr-ed-figure img {
+  max-width: 100%;
+  max-height: 540px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  object-fit: contain;
+  display: block;
+}
+.vr-ed-figure figcaption {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+.vr-ed-video {
+  margin: 4px 0;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  background: #141210;
+}
+.vr-ed-video video {
+  width: 100%;
+  max-height: 460px;
+  display: block;
+  background: #000;
+}
+.vr-ed-video iframe {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border: 0;
+  display: block;
+}
+.vr-ed-videosnap {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px dashed var(--line);
+  background: var(--paper);
+  font-size: 13px;
+  color: var(--ink);
+}
 
 /* Native X-style rich text + multi-image card */
 .vr-x-card {

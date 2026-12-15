@@ -180,6 +180,21 @@ func (s *Server) viralRadarListPosts(_ http.ResponseWriter, req *http.Request) (
 	return res, nil
 }
 
+func (s *Server) viralRadarDeletePost(_ http.ResponseWriter, req *http.Request) (any, error) {
+	r := s.viralRadar()
+	if r == nil {
+		return nil, bad("对标雷达服务尚未初始化")
+	}
+	id := strings.TrimSpace(req.PathValue("id"))
+	if id == "" {
+		return nil, bad("缺少动态 ID")
+	}
+	if err := r.DeletePost(id); err != nil {
+		return nil, bad(err.Error())
+	}
+	return map[string]any{"ok": true, "id": id}, nil
+}
+
 func (s *Server) viralRadarMarkRead(_ http.ResponseWriter, req *http.Request) (any, error) {
 	r := s.viralRadar()
 	if r == nil {

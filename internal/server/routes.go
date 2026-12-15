@@ -300,6 +300,7 @@ func (s *Server) routes() {
 	m.HandleFunc("DELETE /api/viral/radar/accounts/{id}", s.h(s.viralRadarDeleteAccount))
 	m.HandleFunc("POST /api/viral/radar/sync", s.h(s.viralRadarSync))
 	m.HandleFunc("GET /api/viral/radar/posts", s.h(s.viralRadarListPosts))
+	m.HandleFunc("DELETE /api/viral/radar/posts/{id}", s.h(s.viralRadarDeletePost))
 	m.HandleFunc("POST /api/viral/radar/posts/read", s.h(s.viralRadarMarkRead))
 	m.HandleFunc("POST /api/viral/radar/posts/{id}/save", s.h(s.viralRadarSavePostToVault))
 	m.HandleFunc("GET /api/viral/radar/settings", s.h(s.viralRadarGetSettings))

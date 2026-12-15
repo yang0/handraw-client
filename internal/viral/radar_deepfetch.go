@@ -516,13 +516,13 @@ func (s *RadarService) ReportDeepFetchWorkerResult(rep DeepFetchWorkerReport) (*
 			post.Summary = trimRuneLen(ft, 360)
 		}
 	}
-	if sum := strings.TrimSpace(rep.Summary); sum != "" && post.Summary == "" {
+	if sum := strings.TrimSpace(rep.Summary); sum != "" && (post.Summary == "" || job.Progress >= 50) {
 		post.Summary = trimRuneLen(sum, 360)
 	}
 	if pub := strings.TrimSpace(rep.PublishedAt); pub != "" && post.PublishedAt == "" {
 		post.PublishedAt = pub
 	}
-	if cov := normalizeHTTPURL(rep.CoverURL); cov != "" && post.CoverURL == "" {
+	if cov := normalizeHTTPURL(rep.CoverURL); cov != "" {
 		post.CoverURL = cov
 	}
 	if vu := normalizeHTTPURL(rep.VideoURL); vu != "" {
@@ -1029,6 +1029,169 @@ func (s *RadarService) HydrateWechatPostCovers(postIDs []string) {
 	wg.Wait()
 }
 
+var (
+	dfWxMPVideoURLRe = regexp.MustCompile(`https?:\\/\\/mpvideo\.qpic\.cn[^"'\s<>]+|https?://mpvideo\.qpic\.cn[^"'\s<>]+`)
+	dfWxVideoTagRe   = regexp.MustCompile(`(?is)<(?:video|source)\b[^>]+src=["'](https?://[^"']+|//[^"']+)["'][^>]*>`)
+	dfWxIframeTagRe  = regexp.MustCompile(`(?is)<iframe\b[^>]*>`)
+	dfWxVideoSnapRe  = regexp.MustCompile(`(?is)<(?:mp-common-videosnap|mpvideosnap)\b[^>]*>(?:.*?</(?:mp-common-videosnap|mpvideosnap)>)?`)
+	dfWxImgTagFullRe = regexp.MustCompile(`(?is)<img\b[^>]*>`)
+	dfWxHeadingRe    = regexp.MustCompile(`(?is)<h([1-3])\b[^>]*>(.*?)</h[1-3]>`)
+	dfWxVidParamRe   = regexp.MustCompile(`(?i)[?&]vid=([A-Za-z0-9_-]{8,32})`)
+	dfWxAttrPairRe   = regexp.MustCompile(`(?is)([a-z0-9_-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')`)
+)
+
+func unescapeWechatJSURL(raw string) string {
+	s := strings.TrimSpace(raw)
+	s = strings.ReplaceAll(s, `\/`, `/`)
+	s = strings.ReplaceAll(s, `\x26amp;`, `&`)
+	s = strings.ReplaceAll(s, `\x26`, `&`)
+	s = strings.ReplaceAll(s, `\u0026`, `&`)
+	s = html.UnescapeString(s)
+	return normalizeHTTPURL(s)
+}
+
+func parseHTMLTagAttrs(tag string) map[string]string {
+	out := map[string]string{}
+	for _, m := range dfWxAttrPairRe.FindAllStringSubmatch(tag, -1) {
+		k := strings.ToLower(strings.TrimSpace(m[1]))
+		v := m[2]
+		if v == "" {
+			v = m[3]
+		}
+		out[k] = strings.TrimSpace(html.UnescapeString(v))
+	}
+	return out
+}
+
+// extractWechatPageVideos extracts direct MP4 streams (mpvideo.qpic.cn, <video>)
+// and Tencent Video iframe players (v.qq.com vid=...) embedded inside a WeChat article (#549).
+func extractWechatPageVideos(page, contentHTML string) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(u string) {
+		u = strings.TrimSpace(u)
+		if u == "" || seen[u] {
+			return
+		}
+		seen[u] = true
+		out = append(out, u)
+	}
+	// 1. Direct WeChat mpvideo.qpic.cn streams embedded in page script (mp_video_trans_info).
+	for _, raw := range dfWxMPVideoURLRe.FindAllString(page, 20) {
+		if u := unescapeWechatJSURL(raw); u != "" {
+			add(u)
+		}
+	}
+	// 2. Native <video> / <source> tags inside content.
+	for _, m := range dfWxVideoTagRe.FindAllStringSubmatch(contentHTML, 10) {
+		if len(m) >= 2 {
+			if u := normalizeHTTPURL(html.UnescapeString(m[1])); u != "" {
+				add(u)
+			}
+		}
+	}
+	// 3. Tencent Video iframes (<iframe class="video_iframe" data-src="https://v.qq.com/...vid=...">).
+	for _, tag := range dfWxIframeTagRe.FindAllString(contentHTML, 10) {
+		attrs := parseHTMLTagAttrs(tag)
+		src := firstNonEmptyStr(attrs["data-src"], attrs["src"])
+		if src == "" {
+			continue
+		}
+		if vm := dfWxVidParamRe.FindStringSubmatch(src); len(vm) == 2 {
+			add("https://v.qq.com/txp/iframe/player.html?vid=" + vm[1] + "&tiny=0&auto=0")
+		} else if strings.Contains(strings.ToLower(src), "video") || strings.Contains(strings.ToLower(src), "v.qq.com") {
+			if u := normalizeHTTPURL(src); u != "" {
+				add(u)
+			}
+		}
+	}
+	return out
+}
+
+// htmlFragmentToArticleMarkdown preserves headings, inline images, and embedded
+// video markers in exact reading order for the editorial article reader (#549).
+func htmlFragmentToArticleMarkdown(frag string, pageVideos []string) string {
+	s := dfScriptStyleRe.ReplaceAllString(frag, "")
+	vidIdx := 0
+	nextVideoURL := func() string {
+		if vidIdx < len(pageVideos) {
+			u := pageVideos[vidIdx]
+			vidIdx++
+			return u
+		}
+		return ""
+	}
+	// Replace embedded WeChat Channels video cards (<mp-common-videosnap>).
+	s = dfWxVideoSnapRe.ReplaceAllStringFunc(s, func(tag string) string {
+		attrs := parseHTMLTagAttrs(tag)
+		title := firstNonEmptyStr(attrs["data-title"], attrs["data-desc"], attrs["data-nickname"], "嵌入视频号视频")
+		if vu := nextVideoURL(); vu != "" {
+			return "\n\n[VIDEO:" + title + "](" + vu + ")\n\n"
+		}
+		return "\n\n[VIDEOSNAP:" + title + "]\n\n"
+	})
+	// Replace video iframes in place.
+	s = dfWxIframeTagRe.ReplaceAllStringFunc(s, func(tag string) string {
+		attrs := parseHTMLTagAttrs(tag)
+		src := firstNonEmptyStr(attrs["data-src"], attrs["src"])
+		if vm := dfWxVidParamRe.FindStringSubmatch(src); len(vm) == 2 {
+			return "\n\n[VIDEO:腾讯视频](https://v.qq.com/txp/iframe/player.html?vid=" + vm[1] + "&tiny=0&auto=0)\n\n"
+		}
+		if vu := nextVideoURL(); vu != "" {
+			return "\n\n[VIDEO:文章内嵌视频](" + vu + ")\n\n"
+		}
+		return ""
+	})
+	// Replace inline <img> tags in place.
+	s = dfWxImgTagFullRe.ReplaceAllStringFunc(s, func(tag string) string {
+		attrs := parseHTMLTagAttrs(tag)
+		raw := firstNonEmptyStr(attrs["data-src"], attrs["data-original"], attrs["src"])
+		u := normalizeHTTPURL(raw)
+		low := strings.ToLower(u)
+		if u == "" || strings.Contains(low, "emoji") || strings.Contains(low, "spacer.gif") || strings.Contains(low, "1x1") || strings.Contains(low, "res.wx.qq.com/mmbizwap/") {
+			return ""
+		}
+		alt := strings.NewReplacer("[", "", "]", "", "\n", " ", "\r", " ").Replace(attrs["alt"])
+		return "\n\n![" + alt + "](" + u + ")\n\n"
+	})
+	// Preserve headings.
+	s = dfWxHeadingRe.ReplaceAllStringFunc(s, func(hTag string) string {
+		m := dfWxHeadingRe.FindStringSubmatch(hTag)
+		if len(m) < 3 {
+			return hTag
+		}
+		inner := strings.TrimSpace(htmlFragmentToCleanText(m[2]))
+		if inner == "" {
+			return ""
+		}
+		if m[1] == "3" {
+			return "\n\n### " + inner + "\n\n"
+		}
+		return "\n\n## " + inner + "\n\n"
+	})
+	s = dfBlockTagRe.ReplaceAllString(s, "\n")
+	s = dfAnyTagRe.ReplaceAllString(s, "")
+	s = html.UnescapeString(s)
+
+	lines := strings.Split(s, "\n")
+	clean := make([]string, 0, len(lines))
+	prev := ""
+	for _, ln := range lines {
+		t := strings.TrimSpace(strings.ReplaceAll(ln, "\u00a0", " "))
+		if t == "" || t == prev {
+			continue
+		}
+		prev = t
+		clean = append(clean, t)
+	}
+	// If page-level MP4 videos were discovered in scripts but not yet placed inline, append them cleanly.
+	for vidIdx < len(pageVideos) {
+		clean = append(clean, "[VIDEO:文章内嵌视频]("+pageVideos[vidIdx]+")")
+		vidIdx++
+	}
+	return dfMultiNLRe.ReplaceAllString(strings.Join(clean, "\n\n"), "\n\n")
+}
+
 func fetchWechatPostDeepDirect(ctx context.Context, hc *http.Client, targetURL string, out *DeepFetchWorkerReport, onProgress func(int, string, string)) error {
 	if onProgress != nil {
 		onProgress(22, "fetching", "正在免费直连获取公众号全文…")
@@ -1038,7 +1201,7 @@ func fetchWechatPostDeepDirect(ctx context.Context, hc *http.Client, targetURL s
 		return err
 	}
 	if onProgress != nil {
-		onProgress(54, "extracting", fmt.Sprintf("页面已下载（%.1f KB），正在提取正文与高清插图…", float64(len(page))/1024.0))
+		onProgress(54, "extracting", fmt.Sprintf("页面已下载（%.1f KB），正在提取正文、插图与视频…", float64(len(page))/1024.0))
 	}
 
 	if m := dfWxTitleRe.FindStringSubmatch(page); len(m) == 2 {
@@ -1069,13 +1232,21 @@ func fetchWechatPostDeepDirect(ctx context.Context, hc *http.Client, targetURL s
 		contentHTML = m[1]
 	}
 
-	out.FullText = htmlFragmentToCleanText(contentHTML)
-	out.MediaURLs = extractImagesFromHTML(contentHTML, 24)
-	if out.FullText == "" && len(out.MediaURLs) == 0 {
-		return fmt.Errorf("未能从公众号文章页提取正文或插图")
+	pageVideos := extractWechatPageVideos(page, contentHTML)
+	if len(pageVideos) > 0 {
+		out.VideoURL = pageVideos[0]
+	}
+	out.FullText = htmlFragmentToArticleMarkdown(contentHTML, pageVideos)
+	out.MediaURLs = extractImagesFromHTML(contentHTML, 40)
+	if out.FullText == "" && len(out.MediaURLs) == 0 && out.VideoURL == "" {
+		return fmt.Errorf("未能从公众号文章页提取正文、插图或视频")
 	}
 	if onProgress != nil {
-		onProgress(82, "extracting", fmt.Sprintf("已免费提取正文 %d 字 · %d 张插图…", len([]rune(out.FullText)), len(out.MediaURLs)))
+		vidHint := ""
+		if len(pageVideos) > 0 {
+			vidHint = fmt.Sprintf(" · %d 个视频", len(pageVideos))
+		}
+		onProgress(82, "extracting", fmt.Sprintf("已免费提取正文 %d 字 · %d 张插图%s…", len([]rune(out.FullText)), len(out.MediaURLs), vidHint))
 	}
 	return nil
 }

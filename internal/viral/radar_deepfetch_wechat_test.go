@@ -77,4 +77,44 @@ func TestHydrateWechatPostCoversPopulatesCoverAndSummary(t *testing.T) {
 	if desc := extractHTMLMetaContent(chunk, "og:description"); desc != "免费抓回公众号封面与摘要" {
 		t.Fatalf("og:description mismatch: %q", desc)
 	}
+
+	// Verify DeletePost removes the radar card cleanly.
+	if err := svc.DeletePost(post.ID); err != nil {
+		t.Fatalf("DeletePost: %v", err)
+	}
+	if _, err := svc.GetPost(post.ID); err == nil {
+		t.Fatalf("expected GetPost to fail after DeletePost")
+	}
+}
+
+func TestWechatEmbeddedVideoAndInlineMarkdownExtraction(t *testing.T) {
+	page := `<html><head></head><body>
+		<div id="js_content">
+			<h2>实测演示</h2>
+			<p>第一段说明。</p>
+			<img data-src="https://mmbiz.qpic.cn/mmbiz_png/img1/640?wx_fmt=png" alt="配图1" />
+			<iframe class="video_iframe" data-src="https://v.qq.com/iframe/preview.html?vid=x3512abc999&amp;width=500"></iframe>
+			<mp-common-videosnap data-title="即梦实测视频" data-nickname="量子位"></mp-common-videosnap>
+			<p>结尾段落。</p>
+		</div>
+		<script>var mp_video_trans_info = [{"url":"https:\/\/mpvideo.qpic.cn\/0bc3demo123.f10002.mp4?dis_k=abc\x26dis_t=123"}];</script>
+	</body></html>`
+
+	vids := extractWechatPageVideos(page, page)
+	if len(vids) < 2 {
+		t.Fatalf("expected both mpvideo and v.qq.com videos extracted, got %v", vids)
+	}
+	if !strings.Contains(vids[0], "https://mpvideo.qpic.cn/0bc3demo123.f10002.mp4?dis_k=abc&dis_t=123") {
+		t.Fatalf("unexpected mpvideo URL: %q", vids[0])
+	}
+	md := htmlFragmentToArticleMarkdown(page, vids)
+	if !strings.Contains(md, "## 实测演示") || !strings.Contains(md, "![配图1](https://mmbiz.qpic.cn/mmbiz_png/img1/640?wx_fmt=png)") {
+		t.Fatalf("expected heading and inline image in markdown, got:\n%s", md)
+	}
+	if !strings.Contains(md, "[VIDEO:腾讯视频](https://v.qq.com/txp/iframe/player.html?vid=x3512abc999&tiny=0&auto=0)") {
+		t.Fatalf("expected inline Tencent Video marker, got:\n%s", md)
+	}
+	if !strings.Contains(md, "[VIDEO:即梦实测视频](https://mpvideo.qpic.cn/0bc3demo123.f10002.mp4?dis_k=abc&dis_t=123)") {
+		t.Fatalf("expected inline mpvideo marker, got:\n%s", md)
+	}
 }

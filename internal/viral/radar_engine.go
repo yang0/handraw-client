@@ -1744,6 +1744,25 @@ func (s *RadarService) GetPost(id string) (*RadarPost, error) {
 	return &p, nil
 }
 
+// DeletePost permanently removes a single radar post card from local storage (#549).
+func (s *RadarService) DeletePost(id string) error {
+	if s.db == nil {
+		return fmt.Errorf("数据库未初始化")
+	}
+	clean := strings.TrimSpace(id)
+	if clean == "" {
+		return fmt.Errorf("缺少动态 ID")
+	}
+	if err := s.db.DeleteDocHard(docKindRadarPost, clean); err != nil {
+		return err
+	}
+	s.emit("viral_radar", map[string]any{
+		"action": "post_deleted",
+		"postId": clean,
+	})
+	return nil
+}
+
 // MarkRead marks a single radar post, a single account's posts, a platform's posts, or all posts as read.
 func (s *RadarService) MarkRead(postID, accountID, platform string) int {
 	posts := s.loadAllPosts()
