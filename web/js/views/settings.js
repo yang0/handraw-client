@@ -1837,6 +1837,7 @@ export async function renderSettings(root, ctx, params = {}) {
   }, "检查版本与资源更新");
 
   let curUpdState = { ...(updRes || {}) };
+  let lastApplyError = "";
   let dlUpdBtn = null;
   let applyUpdBtn = null;
   const updActionsRow = el("div", { class: "row" });
@@ -1865,11 +1866,21 @@ export async function renderSettings(root, ctx, params = {}) {
       type: "button",
       class: "btn btn-sm btn-primary btn-update-inline",
       onClick: async () => {
+        lastApplyError = "";
         setInlineActionBtn(btn, "busy", "正在重启升级…", 100);
         try {
           await api("POST", "/api/update/apply");
         } catch (e) {
-          setInlineActionBtn(btn, "error", "升级失败，重试", 0, e?.message || "升级失败");
+          const msg = e?.message || "升级失败";
+          lastApplyError = msg;
+          setInlineActionBtn(btn, "error", "升级失败，重试", 0, msg);
+          toast(`升级失败：${msg}`);
+          try {
+            const fresh = await api("GET", "/api/update");
+            renderUpdateDynamic(fresh);
+          } catch {
+            renderUpdateDynamic(curUpdState);
+          }
         }
       },
     }, "重启完成升级");
@@ -1916,9 +1927,36 @@ export async function renderSettings(root, ctx, params = {}) {
 
     clear(updBannerSlot);
     if (isDownloading) {
+      lastApplyError = "";
       updBannerSlot.appendChild(
         el("div", { class: "update-auto-banner" },
           el("span", null, `正在后台下载并校验新版 ${latestTag}（${pct}%），完成后可一键重启或在关闭软件时自动升级。`)
+        )
+      );
+    } else if (lastApplyError) {
+      updBannerSlot.appendChild(
+        el("div", { class: "update-auto-banner", style: { borderColor: "color-mix(in srgb, var(--accent) 45%, var(--line))", background: "color-mix(in srgb, var(--accent) 6%, var(--surface))", flexDirection: "column", alignItems: "flex-start", gap: "8px" } },
+          el("span", { style: { color: "var(--accent)", fontWeight: 600 } }, `升级失败原因：${lastApplyError}`),
+          el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap" } },
+            el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              onClick: async () => {
+                lastApplyError = "";
+                try {
+                  await api("POST", "/api/update/download");
+                  startDownloadPoll();
+                } catch (err) {
+                  toast(err?.message || "重新下载失败");
+                }
+              },
+            }, "重新下载更新"),
+            el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              onClick: () => openURL("https://handraw-style.com/download"),
+            }, "前往官网手动下载 ↗")
+          )
         )
       );
     } else if (isReady) {

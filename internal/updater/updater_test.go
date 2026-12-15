@@ -613,3 +613,27 @@ func TestDownloadConcurrentSameDirNoPartRace(t *testing.T) {
 		t.Fatalf("expected all temp .part files to be cleaned up, got %v", leftovers)
 	}
 }
+
+func TestApplyMissingStagedAutoClearsAndMacTranslocationGuard(t *testing.T) {
+	u := New("v0.6.51", t.TempDir())
+	u.mu.Lock()
+	u.staged = filepath.Join(u.Dir, "vanished-update.exe")
+	u.stagedVersion = "0.6.53"
+	u.status.Ready = true
+	u.status.StagedVersion = "0.6.53"
+	u.mu.Unlock()
+
+	if _, err := u.Apply(); err == nil || !strings.Contains(err.Error(), "重新下载") {
+		t.Fatalf("expected actionable missing-staged error, got %v", err)
+	}
+	st := u.Status()
+	if st.Ready || st.StagedVersion != "" {
+		t.Fatalf("expected stale Ready state to be cleared after missing staged file, got %+v", st)
+	}
+
+	// macOS App Translocation read-only path must return a clear guidance message.
+	_, macErr := applyMac("/private/var/folders/xx/yy/T/AppTranslocation/1234/d/手绘风.app/Contents/MacOS/handraw", "/tmp/update.zip")
+	if macErr == nil || !strings.Contains(macErr.Error(), "App Translocation") {
+		t.Fatalf("expected App Translocation guidance error, got %v", macErr)
+	}
+}

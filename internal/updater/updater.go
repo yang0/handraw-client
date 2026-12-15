@@ -827,6 +827,30 @@ func (u *Updater) Apply() (string, error) {
 	if staged == "" {
 		return "", errors.New("没有已下载的更新")
 	}
+	// If the staged binary was purged by AV/cache cleanup after download, clear
+	// stale Ready state so the UI immediately lets the user re-download (#541).
+	if stInfo, sErr := os.Stat(staged); sErr != nil || stInfo.IsDir() || stInfo.Size() == 0 {
+		u.mu.Lock()
+		u.staged = ""
+		u.stagedVersion = ""
+		u.stagedSHA256 = ""
+		u.status.Ready = false
+		u.status.AutoApplyOnQuit = false
+		u.status.StagedVersion = ""
+		st := u.status
+		onChange := u.OnChange
+		u.mu.Unlock()
+		u.updateState(func(s *persistedState) {
+			s.StagedVersion = ""
+			s.StagedAsset = ""
+			s.StagedPath = ""
+			s.StagedSHA256 = ""
+		})
+		if onChange != nil {
+			onChange(st)
+		}
+		return "", errors.New("已下载的更新文件已被系统或安全软件清理，请点击「重新下载更新」")
+	}
 	if execFn == nil {
 		execFn = os.Executable
 	}
@@ -931,11 +955,28 @@ func applyWindowsOrDirect(exe, staged string) (string, error) {
 		}
 	}
 	if !renamed {
+		if os.IsPermission(lastErr) {
+			return "", fmt.Errorf("替换程序失败：当前安装目录没有写入权限（如在 Program Files 下或被安全软件拦截），请移至用户目录或暂时放行杀软后重试（%v）", lastErr)
+		}
 		return "", fmt.Errorf("替换程序失败：%w", lastErr)
 	}
-	if err := copyFile(staged, exe, 0o755); err != nil {
+	var copyErr error
+	copyBackoffs := []time.Duration{0, 250 * time.Millisecond, 600 * time.Millisecond, 1200 * time.Millisecond}
+	for _, wait := range copyBackoffs {
+		if wait > 0 {
+			time.Sleep(wait)
+		}
+		copyErr = copyFile(staged, exe, 0o755)
+		if copyErr == nil {
+			break
+		}
+	}
+	if copyErr != nil {
 		_ = os.Rename(old, exe)
-		return "", fmt.Errorf("替换程序失败：%w", err)
+		if os.IsPermission(copyErr) {
+			return "", fmt.Errorf("替换程序失败：写入新程序被拒绝（可能被安全软件拦截或目录只读），请放行杀软或前往官网直接覆盖安装（%v）", copyErr)
+		}
+		return "", fmt.Errorf("替换程序失败：%w", copyErr)
 	}
 	return exe, nil
 }
@@ -951,9 +992,15 @@ func applyMac(exe, staged string) (string, error) {
 		// Not a bundle (dev run): replace the binary from the zip's binary.
 		return exe, errors.New("开发运行方式不支持自动更新")
 	}
+	if strings.Contains(filepath.ToSlash(app), "/AppTranslocation/") {
+		return "", errors.New("当前应用运行在 macOS 临时只读沙箱（App Translocation）中，无法自动替换；请先将「手绘风.app」拖入「应用程序」文件夹后重新打开再升级")
+	}
 	tmp := app + ".new"
 	_ = os.RemoveAll(tmp)
 	if err := unzipBundle(staged, tmp); err != nil {
+		if isPermissionOrReadOnlyErr(err) {
+			return "", fmt.Errorf("无法写入「应用程序」目录（macOS 权限限制）：请在系统设置 → 隐私与安全性 → App 管理中允许「手绘风」，或点击手动下载覆盖安装（%v）", err)
+		}
 		return "", err
 	}
 	entries, _ := os.ReadDir(tmp)
@@ -972,10 +1019,15 @@ func applyMac(exe, staged string) (string, error) {
 	old := app + ".old"
 	_ = os.RemoveAll(old)
 	if err := os.Rename(app, old); err != nil {
+		_ = os.RemoveAll(tmp)
+		if isPermissionOrReadOnlyErr(err) {
+			return "", fmt.Errorf("替换「手绘风.app」被系统拒绝（macOS 权限限制）：请在系统设置 → 隐私与安全性 → App 管理中允许「手绘风」，或前往官网下载新版覆盖安装（%v）", err)
+		}
 		return "", err
 	}
 	if err := os.Rename(inner, app); err != nil {
 		_ = os.Rename(old, app)
+		_ = os.RemoveAll(tmp)
 		return "", err
 	}
 	_ = os.RemoveAll(tmp)
@@ -985,6 +1037,19 @@ func applyMac(exe, staged string) (string, error) {
 		_ = exec.Command("xattr", "-dr", "com.apple.quarantine", app).Run()
 	}
 	return targetExe, nil
+}
+
+func isPermissionOrReadOnlyErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if os.IsPermission(err) {
+		return true
+	}
+	low := strings.ToLower(err.Error())
+	return strings.Contains(low, "permission denied") ||
+		strings.Contains(low, "operation not permitted") ||
+		strings.Contains(low, "read-only file system")
 }
 
 func unzipBundle(zipPath, dst string) error {
