@@ -160,28 +160,20 @@ func CloudQueryParamsForAccount(acc RadarAccount) (action string, params map[str
 		}
 		return "wechat.user_works", p, true
 	case PlatformWechatChannels:
-		p := map[string]any{"page": 1}
-		if acc.CloudParams != nil {
-			if v := strings.TrimSpace(acc.CloudParams["bizInfo"]); v != "" {
-				p["bizInfo"] = v
-			}
-			if v := strings.TrimSpace(acc.CloudParams["account"]); v != "" {
-				p["account"] = v
-			}
-			if v := strings.TrimSpace(acc.CloudParams["wxId"]); v != "" {
-				p["wxId"] = v
-			}
+		nick := strings.TrimSpace(acc.Name)
+		if nick == "" && acc.CloudParams != nil {
+			nick = firstNonEmptyStr(acc.CloudParams["name"], acc.CloudParams["account"])
 		}
-		if len(p) == 1 {
-			if h := strings.TrimSpace(acc.Handle); h != "" {
-				p["account"] = h
-			} else if uid := strings.TrimPrefix(strings.TrimSpace(acc.PlatformUserID), "name:"); uid != "" {
-				p["bizInfo"] = uid
-			} else {
-				return "", nil, false
-			}
+		if nick == "" {
+			nick = firstNonEmptyStr(acc.Handle, strings.TrimPrefix(strings.TrimSpace(acc.PlatformUserID), "name:"))
 		}
-		return "channels.user_works", p, true
+		if nick == "" {
+			return "", nil, false
+		}
+		return "channels.user_works", map[string]any{
+			"nickname": nick,
+			"page":     1,
+		}, true
 	default:
 		return "", nil, false
 	}
