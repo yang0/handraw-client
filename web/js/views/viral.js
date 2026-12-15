@@ -479,6 +479,8 @@ export async function renderViral(root, ctx) {
     vaultSort: prevState.vaultSort || "latest", // latest | likes | heat
     vaultFavoriteOnly: Boolean(prevState.vaultFavoriteOnly),
     vaultQ: prevState.vaultQ || "",
+    vaultBatchMode: false,
+    vaultSelectedIds: new Set(),
     // Shared
     models: null,
     translateModelRef: loadSavedTransModel(),
@@ -4975,6 +4977,69 @@ export async function renderViral(root, ctx) {
 
   // ==================== TAB 2: 我的爆款库 (Masonry Waterfall + XHS Studio) ====================
 
+  async function deleteVaultItem(it, { cardEl = null, fromModal = false } = {}) {
+    if (!it?.id) return false;
+    const titleLabel = String(it.title || "这条爆款记录").trim().slice(0, 48);
+    const ok = await confirmModal({
+      title: "删除爆款记录",
+      message: `确定从本地爆款库删除「${titleLabel}」吗？`,
+      detail: "删除后将无法恢复，本地关联媒体缓存也会一并清理。",
+      tone: "danger",
+      confirmText: "确认删除",
+    });
+    if (!ok) return false;
+    try {
+      await api("DELETE", `/api/viral/${encodeURIComponent(it.id)}`);
+      state.vaultItems = state.vaultItems.filter((x) => x.id !== it.id);
+      state.vaultSelectedIds.delete(it.id);
+      if (fromModal) {
+        closeModal();
+      } else if (cardEl) {
+        cardEl.remove();
+        currentMasonryGrid?.relayout?.();
+      }
+      toast("✓ 已从爆款库删除");
+      await loadVault();
+      updateHeader();
+      renderBody();
+      return true;
+    } catch (err) {
+      toast(err?.message || "删除失败");
+      return false;
+    }
+  }
+
+  async function batchDeleteVaultItems(ids) {
+    const cleanIds = [...new Set((ids || []).filter(Boolean))];
+    if (!cleanIds.length) return false;
+    const ok = await confirmModal({
+      title: "批量删除爆款记录",
+      message: `确定从本地爆款库永久删除选中的 ${cleanIds.length} 条记录吗？`,
+      detail: "删除后将无法恢复，本地关联媒体缓存也会一并清理。",
+      tone: "danger",
+      confirmText: `确认删除 (${cleanIds.length})`,
+    });
+    if (!ok) return false;
+    let deleted = 0;
+    let failed = 0;
+    for (const id of cleanIds) {
+      try {
+        await api("DELETE", `/api/viral/${encodeURIComponent(id)}`);
+        state.vaultSelectedIds.delete(id);
+        deleted++;
+      } catch {
+        failed++;
+      }
+    }
+    state.vaultBatchMode = false;
+    state.vaultSelectedIds.clear();
+    await loadVault();
+    updateHeader();
+    renderBody();
+    toast(failed > 0 ? `已删除 ${deleted} 条，${failed} 条删除失败` : `✓ 已批量删除 ${deleted} 条爆款记录`);
+    return deleted > 0;
+  }
+
   function renderVaultTab() {
     const visiblePlats = VAULT_PLATFORM_FILTERS.filter((pf) => {
       if (pf.id === "all" || state.vaultPlatform === pf.id) return true;
@@ -5039,10 +5104,74 @@ export async function renderViral(root, ctx) {
               renderBody();
             }, 220);
           },
-        })
+        }),
+        (state.vaultItems.length > 0 || state.vaultBatchMode)
+          ? el("button", {
+              type: "button",
+              class: "btn btn-sm vr-vault-batch-btn" + (state.vaultBatchMode ? " is-active" : ""),
+              onClick: () => {
+                state.vaultBatchMode = !state.vaultBatchMode;
+                if (!state.vaultBatchMode) state.vaultSelectedIds.clear();
+                renderBody();
+              },
+            }, state.vaultBatchMode ? "退出批量" : "批量管理")
+          : null
       )
     );
     bodyEl.append(toolbar);
+
+    if (state.vaultBatchMode) {
+      const visibleIds = state.vaultItems.map((x) => x.id);
+      const selectedCount = visibleIds.filter((id) => state.vaultSelectedIds.has(id)).length;
+      const allSelected = visibleIds.length > 0 && selectedCount === visibleIds.length;
+      bodyEl.append(
+        el("div", { class: "vr-vault-batch-bar" },
+          el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
+            el("span", { class: "vr-vault-batch-count" }, `已选 ${selectedCount} / ${visibleIds.length} 条`),
+            el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              disabled: visibleIds.length === 0,
+              onClick: () => {
+                if (allSelected) {
+                  for (const id of visibleIds) state.vaultSelectedIds.delete(id);
+                } else {
+                  for (const id of visibleIds) state.vaultSelectedIds.add(id);
+                }
+                renderBody();
+              },
+            }, allSelected ? "取消全选" : "全选当前"),
+            selectedCount > 0 && !allSelected
+              ? el("button", {
+                  type: "button",
+                  class: "btn btn-sm",
+                  onClick: () => {
+                    state.vaultSelectedIds.clear();
+                    renderBody();
+                  },
+                }, "清空选择")
+              : null
+          ),
+          el("div", { class: "row", style: { gap: "8px", alignItems: "center" } },
+            el("button", {
+              type: "button",
+              class: "btn btn-sm btn-danger",
+              disabled: selectedCount === 0,
+              onClick: () => void batchDeleteVaultItems(visibleIds.filter((id) => state.vaultSelectedIds.has(id))),
+            }, selectedCount > 0 ? `🗑 删除选中 (${selectedCount})` : "🗑 删除选中"),
+            el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              onClick: () => {
+                state.vaultBatchMode = false;
+                state.vaultSelectedIds.clear();
+                renderBody();
+              },
+            }, "完成")
+          )
+        )
+      );
+    }
 
     if (!state.vaultItems.length) {
       bodyEl.append(
@@ -5112,6 +5241,9 @@ export async function renderViral(root, ctx) {
       },
     }, it.favorite ? "★" : "☆");
 
+    const inBatch = Boolean(state.vaultBatchMode);
+    const isBatchSelected = inBatch && state.vaultSelectedIds.has(it.id);
+
     const vaultTypeBadge = resolveMediaTypeBadge(it);
     const hasLocalPersisted = Boolean(it.coverPath || it.videoPath || (Array.isArray(it.imagePaths) && it.imagePaths.length > 0) || String(it.fullText || "").trim().length > 40);
     const mediaEl = el("div", {
@@ -5128,44 +5260,69 @@ export async function renderViral(root, ctx) {
           ? el("span", { class: "vr-analyzed-pill" }, "已拆解")
           : null
       ),
-      vaultTypeBadge
-        ? el("div", { class: "vr-wf-badges-tr" },
-            el("span", {
-              class: `vr-type-pill is-${vaultTypeBadge.kind}`,
-              title: vaultTypeBadge.title,
-            }, vaultTypeBadge.label)
-          )
-        : null,
-      el("div", { class: "pp-card-hover-bar" },
-        it.sourceUrl
-          ? el("button", {
+      inBatch
+        ? el("span", {
+            class: "vr-batch-check" + (isBatchSelected ? " is-checked" : ""),
+            "aria-hidden": "true",
+          }, isBatchSelected ? "✓" : "")
+        : (vaultTypeBadge
+            ? el("div", { class: "vr-wf-badges-tr" },
+                el("span", {
+                  class: `vr-type-pill is-${vaultTypeBadge.kind}`,
+                  title: vaultTypeBadge.title,
+                }, vaultTypeBadge.label)
+              )
+            : null),
+      inBatch
+        ? null
+        : el("div", { class: "pp-card-hover-bar" },
+            it.sourceUrl
+              ? el("button", {
+                  type: "button",
+                  class: "pp-hover-btn",
+                  title: `复制原帖链接：${it.sourceUrl}`,
+                  onClick: async (e) => {
+                    e.stopPropagation();
+                    toast(await copyText(it.sourceUrl) ? "✓ 已复制原帖链接" : "复制失败");
+                  },
+                }, "🔗")
+              : null,
+            it.sourceUrl
+              ? el("button", {
+                  type: "button",
+                  class: "pp-hover-btn",
+                  title: "在浏览器打开原帖",
+                  onClick: (e) => {
+                    e.stopPropagation();
+                    openURL(it.sourceUrl);
+                  },
+                }, "↗")
+              : null,
+            el("button", {
               type: "button",
-              class: "pp-hover-btn",
-              title: `复制原帖链接：${it.sourceUrl}`,
-              onClick: async (e) => {
-                e.stopPropagation();
-                toast(await copyText(it.sourceUrl) ? "✓ 已复制原帖链接" : "复制失败");
-              },
-            }, "🔗")
-          : null,
-        it.sourceUrl
-          ? el("button", {
-              type: "button",
-              class: "pp-hover-btn",
-              title: "在浏览器打开原帖",
+              class: "pp-hover-btn is-danger",
+              title: "从爆款库删除",
               onClick: (e) => {
                 e.stopPropagation();
-                openURL(it.sourceUrl);
+                void deleteVaultItem(it, { cardEl: card });
               },
-            }, "↗")
-          : null
-      )
+            }, "🗑")
+          )
     );
 
     const metrics = renderMetricChips(it.metrics);
-    return el("article", {
-      class: "vr-card vr-wf-card",
-      onClick: () => openVaultDetailModal(it),
+    const card = el("article", {
+      class: "vr-card vr-wf-card" + (inBatch ? " is-batch-mode" : "") + (isBatchSelected ? " is-batch-selected" : ""),
+      dataset: { vaultItemId: it.id },
+      onClick: () => {
+        if (state.vaultBatchMode) {
+          if (state.vaultSelectedIds.has(it.id)) state.vaultSelectedIds.delete(it.id);
+          else state.vaultSelectedIds.add(it.id);
+          renderBody();
+          return;
+        }
+        void openVaultDetailModal(it);
+      },
     },
       mediaEl,
       el("div", { class: "vr-card-body" },
@@ -5180,6 +5337,7 @@ export async function renderViral(root, ctx) {
         metrics.length ? el("div", { class: "vr-metrics-row" }, ...metrics) : null
       )
     );
+    return card;
   }
 
   async function openVaultDetailModal(initialItem) {
@@ -5299,20 +5457,7 @@ export async function renderViral(root, ctx) {
             type: "button",
             class: "vr-studio-icon-btn is-danger",
             title: "从爆款库删除",
-            onClick: async () => {
-              const ok = await confirmModal({
-                title: "删除爆款记录",
-                message: "确定从本地爆款库删除这条记录吗？删除后无法恢复。",
-                tone: "danger",
-                confirmText: "确认删除",
-              });
-              if (!ok) return;
-              await api("DELETE", `/api/viral/${encodeURIComponent(it.id)}`);
-              closeModal();
-              toast("已删除");
-              await loadVault();
-              renderBody();
-            },
+            onClick: () => void deleteVaultItem(it, { fromModal: true }),
           }, "🗑")
         )
       );
