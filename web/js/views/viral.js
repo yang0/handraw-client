@@ -3914,8 +3914,9 @@ export async function renderViral(root, ctx) {
         }, "☁ 云端雷达（按次计费）")
       );
 
+      modalBody.classList.toggle("is-cloud", composeMode === "cloud_search");
       if (composeMode === "cloud_search") {
-        const cloudHost = el("div", { class: "col", style: { gap: "10px" } });
+        const cloudHost = el("div", { class: "vr-add-cloud-host col", style: { gap: "10px" } });
         modalBody.append(modeToggle, cloudHost);
         renderCloudAccountSearchPane(cloudHost, modalFoot, {
           groupInput: groupIn,

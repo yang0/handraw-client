@@ -667,25 +667,33 @@ export function renderCloudAccountSearchPane(container, footContainer, { groupIn
         },
       }, "＋ 追踪");
 
+      const isChannels = (acc.platform || profile.platform) === "wechat_channels";
+      const rawId = String(acc.account || acc.userId || acc.id || "").trim();
+      const showId = !isChannels && Boolean(rawId) && !/^v2_[0-9a-f]{16,}/i.test(rawId) && !/@finder$/i.test(rawId);
+      const metaLineText = [
+        showId ? `ID: ${rawId}` : "",
+        m.followers ? `${fmtShortNum(m.followers)} 粉` : "",
+        m.works ? `${m.works} 作品` : "",
+        acc.verifyInfo || "",
+      ].filter(Boolean).join(" · ");
+      const bioText = String(acc.bio || acc.summary || "").trim();
+
       resultWrap.append(
         el("div", { class: "vr-cloud-search-card" },
           (acc.avatarUrl || acc.authorAvatar)
             ? el("img", { class: "vr-creator-ava", style: { width: "36px", height: "36px" }, src: viralCoverImg(acc.avatarUrl || acc.authorAvatar), alt: "" })
             : el("span", { class: "vr-plat-badge is-wx", style: { position: "static" } }, cloudPlatformLabel(profile.platform)),
-          el("div", { class: "col", style: { gap: "2px", minWidth: 0, flex: "1" } },
+          el("div", { class: "col", style: { gap: "3px", minWidth: 0, flex: "1" } },
             el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
-              el("strong", { style: { fontSize: "13.5px" } }, acc.name || acc.title || acc.account || "未命名账号"),
+              el("strong", { style: { fontSize: "13.5px" } }, acc.name || acc.title || (!isChannels ? acc.account : "") || "未命名账号"),
               el("span", { class: "vr-cloud-pill", style: { fontSize: "10.5px", padding: "1px 6px" } }, profile.badge)
             ),
-            el("span", { class: "muted", style: { fontSize: "11.5px" } },
-              [
-                (acc.account || acc.userId || acc.id) ? `ID: ${acc.account || acc.userId || acc.id}` : "",
-                m.followers ? `${fmtShortNum(m.followers)} 粉` : "",
-                m.works ? `${m.works} 作品` : "",
-                acc.verifyInfo || "",
-              ].filter(Boolean).join(" · ") || `红狐 ${profile.badge}`
-            ),
-            (acc.bio || acc.summary) ? el("span", { class: "muted", style: { fontSize: "11.5px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, acc.bio || acc.summary) : null
+            metaLineText
+              ? el("span", { class: "muted", style: { fontSize: "11.5px" } }, metaLineText)
+              : null,
+            bioText
+              ? el("span", { class: "muted vr-cloud-search-bio" }, bioText)
+              : (!metaLineText ? el("span", { class: "muted", style: { fontSize: "11.5px" } }, "暂无简介") : null)
           ),
           addBtn
         )

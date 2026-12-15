@@ -8570,11 +8570,13 @@ dialog.modal.modal-radar-settings .modal-body {
   animation: vrRadarRing 2s cubic-bezier(0.22, 1, 0.36, 1) 0.9s infinite;
 }
 
-/* Add Benchmark Creators 2-Step Modal (#554 fixed height across mode tabs) */
+/* Add Benchmark Creators 2-Step Modal — near full parent window height (#554, #560) */
+dialog.modal.modal-vr-add,
 dialog.modal-vr-add:modal {
-  width: min(620px, calc(100vw - 28px));
-  height: min(78vh, 680px);
-  max-height: calc(100vh - 48px);
+  width: min(720px, calc(100vw - 40px));
+  max-width: min(720px, calc(100vw - 40px));
+  height: calc(100vh - 40px);
+  max-height: calc(100vh - 40px);
 }
 dialog.modal.modal-vr-add .modal-inner {
   height: 100%;
@@ -8595,6 +8597,20 @@ dialog.modal.modal-vr-add .vr-add-shell {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
+}
+dialog.modal.modal-vr-add .vr-add-shell.is-cloud {
+  overflow: hidden;
+}
+dialog.modal.modal-vr-add .vr-add-cloud-host {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+dialog.modal.modal-vr-add .vr-cloud-search-results {
+  flex: 1 1 auto;
+  min-height: 160px;
+  max-height: none;
+  overflow-y: auto;
+  padding-right: 2px;
 }
 
 /* Cloud Viral Data Billing History Modal — full-height like parent window (#554) */
@@ -17765,6 +17781,15 @@ dialog.modal.modal-hmark-import .modal-body {
   border-radius: 10px;
   border: 1px solid var(--line);
   background: var(--surface);
+}
+.vr-cloud-search-bio {
+  font-size: 11.5px;
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
 }
 .vr-rank-view {
   padding-bottom: 24px;
