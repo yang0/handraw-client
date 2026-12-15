@@ -88,3 +88,37 @@ func TestLocalizeArticleImportImagesDownloadsToVault(t *testing.T) {
 		t.Fatalf("downloaded file mismatch: err=%v len=%d", err, len(b))
 	}
 }
+
+func TestArticleVaultImportViralWritesToSelectedProjectAndDir(t *testing.T) {
+	vault := t.TempDir()
+	origDir := settings.Get().ArticleVaultDir
+	origDirs := append([]string(nil), settings.Get().ArticleVaultDirs...)
+	defer func() {
+		_, _ = settings.Update(func(st *settings.Settings) error {
+			st.ArticleVaultDir = origDir
+			st.ArticleVaultDirs = origDirs
+			return nil
+		})
+	}()
+
+	srv := &Server{}
+	body := `{"vaultDir":` + `"` + strings.ReplaceAll(vault, `\`, `\\`) + `"` + `,"targetDir":"公众号拆解","fileName":"测试复刻文章","title":"测试复刻文章","author":"量子位","platform":"wechat_article","sourceUrl":"https://mp.weixin.qq.com/s/demo","content":"第一段正文。\n\n[VIDEO:封面](https://mpvideo.qpic.cn/demo.mp4)","localizeImages":false}`
+	req := httptest.NewRequest(http.MethodPost, "/api/article/vault/import-viral", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	raw, err := srv.articleVaultImportViral(httptest.NewRecorder(), req)
+	if err != nil {
+		t.Fatalf("articleVaultImportViral error: %v", err)
+	}
+	resMap, ok := raw.(map[string]any)
+	if !ok || resMap["path"] != "公众号拆解/测试复刻文章.md" {
+		t.Fatalf("unexpected response: %+v", raw)
+	}
+	diskBytes, err := os.ReadFile(filepath.Join(vault, "公众号拆解", "测试复刻文章.md"))
+	if err != nil {
+		t.Fatalf("read imported md: %v", err)
+	}
+	text := string(diskBytes)
+	if !strings.Contains(text, "# 测试复刻文章") || !strings.Contains(text, "来源：公众号 · 作者：量子位") || !strings.Contains(text, "[🎬 查看原文视频](https://mpvideo.qpic.cn/demo.mp4)") {
+		t.Fatalf("unexpected markdown content:\n%s", text)
+	}
+}

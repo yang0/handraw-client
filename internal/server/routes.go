@@ -137,6 +137,7 @@ func (s *Server) routes() {
 	m.HandleFunc("PUT /api/article/vault/file", s.h(s.articleVaultWriteFile))
 	m.HandleFunc("PUT /api/article/vault/meta", s.h(s.articleVaultWriteMeta))
 	m.HandleFunc("POST /api/article/vault/import-image", s.h(s.articleVaultImportImage))
+	m.HandleFunc("POST /api/article/vault/import-viral", s.h(s.articleVaultImportViral))
 	m.HandleFunc("GET /api/article/vault/hmark-recent", s.h(s.articleVaultHmarkRecent))
 	m.HandleFunc("POST /api/article/vault/inspect-hmark", s.h(s.articleVaultInspectHmark))
 	m.HandleFunc("POST /api/article/vault/import-hmark", s.h(s.articleVaultImportHmark))

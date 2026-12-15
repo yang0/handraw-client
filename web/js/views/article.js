@@ -8859,7 +8859,8 @@ export async function renderArticle(root, ctx, params = {}) {
   refreshMcpStatusPill();
   refreshRun().catch(() => {});
   syncActiveRunsPoller();
-  if (params.docId) await loadDraft(params.docId);
+  if (params.openVaultFile) await openVaultFile(params.openVaultFile);
+  else if (params.docId) await loadDraft(params.docId);
   else if (state.viewMode === "asset" && state.activeAsset) {
     await openVaultAsset(state.activeAsset, { fromHistory: true }).catch(() => {
       state.activeAsset = "";

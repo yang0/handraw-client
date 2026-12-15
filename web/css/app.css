@@ -7400,6 +7400,109 @@ dialog.modal.modal-viral-detail .modal-body {
   color: var(--ink);
 }
 
+/* Warm-paper Project & Directory Picker for Importing Articles (#550) */
+.vr-imp-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.vr-imp-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.vr-imp-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.vr-imp-label {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink-muted);
+  letter-spacing: 0.02em;
+}
+.vr-imp-proj-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.vr-imp-proj-pill {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease, color 140ms ease;
+}
+.vr-imp-proj-pill:hover {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+}
+.vr-imp-proj-pill.is-active {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 9%, var(--paper));
+  color: var(--accent);
+}
+.vr-imp-proj-cnt {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-muted);
+}
+.vr-imp-dir-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 176px;
+  overflow-y: auto;
+  padding: 5px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+}
+.vr-imp-dir-item {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 6px 9px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+.vr-imp-dir-item:hover {
+  background: var(--surface-2);
+}
+.vr-imp-dir-item.is-active {
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
+  background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+  color: var(--accent);
+  font-weight: 600;
+}
+.vr-imp-preview {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  word-break: break-all;
+}
+
 /* Native X-style rich text + multi-image card */
 .vr-x-card {
   display: flex;

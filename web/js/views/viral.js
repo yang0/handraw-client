@@ -882,6 +882,276 @@ export async function renderViral(root, ctx) {
     ) || null;
   }
 
+  function isLongFormArticleForWorkbench(item) {
+    if (!item) return false;
+    const plat = String(item.platform || "").toLowerCase();
+    if (plat === "wechat_article" || plat === "rss" || plat === "web") return true;
+    if (plat === "x_article") {
+      const txt = String(item.fullText || item.rawText || item.summary || "").trim();
+      return item.contentType === "article" || txt.length >= 280;
+    }
+    return false;
+  }
+
+  /**
+   * Warm-paper Handraw modal to choose target Article Project (Vault),
+   * target subdirectory, and file name before importing a WeChat or X long-form
+   * article into the Article Workbench (#550).
+   */
+  function openImportToArticleModal(srcItem, opts = {}) {
+    const rawTitle = String(srcItem?.title || "未命名复刻文章").trim();
+    const rawBody = String(srcItem?.fullText || srcItem?.rawText || srcItem?.summary || "").trim();
+    const defaultStem = rawTitle
+      .replace(/[<>:"/\\|?*]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 48) || "未命名复刻文章";
+
+    let curVaultDir = "";
+    let curVaultName = "默认文章库";
+    let vaults = [];
+    let dirs = [];
+    let selectedDir = "";
+    let loadingTree = true;
+    let creatingDir = false;
+    let importing = false;
+
+    const collectDirs = (nodes, depth = 0, out = []) => {
+      for (const n of (Array.isArray(nodes) ? nodes : [])) {
+        if (!n || n.kind !== "dir" || !n.path) continue;
+        if (/^(assets|node_modules|vendor|\.obsidian|\.git)$/i.test(n.name || "")) continue;
+        out.push({ path: n.path, name: n.name || n.path, depth });
+        if (Array.isArray(n.children)) collectDirs(n.children, depth + 1, out);
+      }
+      return out;
+    };
+
+    const projGrid = el("div", { class: "vr-imp-proj-grid" });
+    const dirListEl = el("div", { class: "vr-imp-dir-list" });
+    const newDirWrap = el("div", { class: "row hidden", style: { gap: "6px", alignItems: "center" } });
+    const newDirIn = el("input", {
+      type: "text",
+      class: "input",
+      placeholder: "输入新目录名称（如：公众号拆解）",
+      style: { flex: "1", height: "30px", fontSize: "12.5px" },
+    });
+    const newDirConfirmBtn = el("button", {
+      type: "button",
+      class: "btn btn-sm btn-primary",
+      onClick: async () => {
+        const name = newDirIn.value.trim().replace(/^\/+|\/+$/g, "");
+        if (!name) return;
+        const fullRel = selectedDir ? `${selectedDir}/${name}` : name;
+        newDirConfirmBtn.disabled = true;
+        try {
+          await api("POST", "/api/article/vault/mkdir", { path: fullRel });
+          newDirIn.value = "";
+          creatingDir = false;
+          newDirWrap.classList.add("hidden");
+          await loadVaultTree();
+          selectedDir = fullRel;
+          paintDirs();
+          updatePreview();
+        } catch (e) {
+          toast(e?.message || "新建目录失败");
+        } finally {
+          newDirConfirmBtn.disabled = false;
+        }
+      },
+    }, "创建");
+    newDirWrap.append(newDirIn, newDirConfirmBtn);
+
+    const fileNameIn = el("input", {
+      type: "text",
+      class: "input",
+      value: defaultStem,
+      placeholder: "文章文件名（无需 .md 后缀）",
+      style: { fontSize: "13px" },
+      onInput: () => updatePreview(),
+    });
+    const previewEl = el("div", { class: "vr-imp-preview" });
+    const localizeChk = el("input", { type: "checkbox", checked: true });
+
+    const updatePreview = () => {
+      const fn = (fileNameIn.value.trim() || defaultStem).replace(/\.md$/i, "");
+      const rel = selectedDir ? `${selectedDir}/${fn}.md` : `${fn}.md`;
+      previewEl.textContent = `将保存至：${curVaultName} / ${rel}`;
+    };
+
+    const paintProjects = () => {
+      clear(projGrid);
+      if (loadingTree && !vaults.length) {
+        projGrid.append(el("span", { class: "muted", style: { fontSize: "12px" } }, "正在加载文章项目…"));
+        return;
+      }
+      if (!vaults.length) {
+        projGrid.append(el("span", { class: "vr-imp-proj-pill is-active" }, curVaultName));
+        return;
+      }
+      for (const v of vaults) {
+        const isAct = Boolean(v.active || (curVaultDir && v.dir === curVaultDir));
+        projGrid.append(
+          el("button", {
+            type: "button",
+            class: "vr-imp-proj-pill" + (isAct ? " is-active" : ""),
+            title: v.dir || "",
+            onClick: async () => {
+              if (isAct || importing) return;
+              loadingTree = true;
+              selectedDir = "";
+              paintDirs();
+              try {
+                const res = await api("POST", "/api/article/vault/root", { dir: v.dir });
+                applyTreeData(res);
+              } catch (e) {
+                toast(e?.message || "切换项目失败");
+                loadingTree = false;
+                paintDirs();
+              }
+            },
+          },
+            el("span", null, "📚"),
+            el("span", null, v.name || v.dir),
+            Number.isFinite(Number(v.noteCount)) ? el("span", { class: "vr-imp-proj-cnt" }, `${v.noteCount}篇`) : null
+          )
+        );
+      }
+    };
+
+    const paintDirs = () => {
+      clear(dirListEl);
+      if (loadingTree) {
+        dirListEl.append(el("div", { class: "muted", style: { fontSize: "12px", padding: "10px", textAlign: "center" } }, "正在读取目录…"));
+        return;
+      }
+      const mkDirBtn = (pathVal, labelText, depth) => el("button", {
+        type: "button",
+        class: "vr-imp-dir-item" + (selectedDir === pathVal ? " is-active" : ""),
+        style: { paddingLeft: `${9 + depth * 16}px` },
+        onClick: () => {
+          selectedDir = pathVal;
+          paintDirs();
+          updatePreview();
+        },
+      },
+        el("span", { "aria-hidden": "true" }, pathVal === "" ? "📂" : "📁"),
+        el("span", null, labelText)
+      );
+      dirListEl.append(mkDirBtn("", "项目根目录（/）", 0));
+      for (const d of dirs) {
+        dirListEl.append(mkDirBtn(d.path, d.name, d.depth + 1));
+      }
+    };
+
+    const applyTreeData = (res) => {
+      loadingTree = false;
+      curVaultDir = res?.dir || "";
+      curVaultName = res?.name || "默认文章库";
+      vaults = Array.isArray(res?.vaults) ? res.vaults : [];
+      dirs = collectDirs(res?.tree || []);
+      if (selectedDir && !dirs.some((d) => d.path === selectedDir)) {
+        selectedDir = "";
+      }
+      paintProjects();
+      paintDirs();
+      updatePreview();
+    };
+
+    const loadVaultTree = async () => {
+      loadingTree = true;
+      paintProjects();
+      paintDirs();
+      try {
+        const res = await api("GET", "/api/article/vault/tree");
+        applyTreeData(res);
+      } catch (e) {
+        loadingTree = false;
+        paintProjects();
+        paintDirs();
+        toast(e?.message || "读取文章库目录失败");
+      }
+    };
+
+    const body = el("div", { class: "vr-imp-body" },
+      el("div", { class: "vr-imp-sec" },
+        el("div", { class: "vr-imp-label-row" },
+          el("span", { class: "vr-imp-label" }, "1. 选择文章项目")
+        ),
+        projGrid
+      ),
+      el("div", { class: "vr-imp-sec" },
+        el("div", { class: "vr-imp-label-row" },
+          el("span", { class: "vr-imp-label" }, "2. 选择存放目录"),
+          el("button", {
+            type: "button",
+            class: "btn-link",
+            style: { fontSize: "12px" },
+            onClick: () => {
+              creatingDir = !creatingDir;
+              newDirWrap.classList.toggle("hidden", !creatingDir);
+              if (creatingDir) newDirIn.focus();
+            },
+          }, "+ 新建目录")
+        ),
+        newDirWrap,
+        dirListEl
+      ),
+      el("div", { class: "vr-imp-sec" },
+        el("span", { class: "vr-imp-label" }, "3. 文章文件名"),
+        fileNameIn,
+        previewEl,
+        el("label", { class: "row", style: { gap: "6px", alignItems: "center", fontSize: "12px", color: "var(--ink-muted)", cursor: "pointer" } },
+          localizeChk,
+          "自动下载正文配图到本地文章库（防外链失效）"
+        )
+      )
+    );
+
+    let dlg = null;
+    const cancelBtn = el("button", { type: "button", class: "btn", onClick: () => dlg?._closeSelf?.() }, "取消");
+    const confirmBtn = el("button", {
+      type: "button",
+      class: "btn btn-primary",
+      onClick: async () => {
+        if (importing) return;
+        importing = true;
+        confirmBtn.disabled = true;
+        confirmBtn.textContent = localizeChk.checked ? "正在导入并本地化配图…" : "正在导入…";
+        try {
+          const res = await api("POST", "/api/article/vault/import-viral", {
+            vaultDir: curVaultDir,
+            targetDir: selectedDir,
+            fileName: fileNameIn.value.trim() || defaultStem,
+            title: rawTitle,
+            author: srcItem?.authorName || "",
+            platform: srcItem?.platform || "",
+            sourceUrl: srcItem?.sourceUrl || "",
+            coverUrl: srcItem?.coverUrl || "",
+            content: rawBody,
+            localizeImages: Boolean(localizeChk.checked),
+          });
+          void api("POST", "/api/viral/track-convert", { target: "article", platform: srcItem?.platform || "" }).catch(() => {});
+          dlg?._closeSelf?.();
+          if (opts.closeParentModal) {
+            activeModalDeepFetchHook = null;
+            closeModal();
+          }
+          const imgTip = res?.localizedImages > 0 ? `（含 ${res.localizedImages} 张本地配图）` : "";
+          toast(`✓ 已导入文章工作台${imgTip}`);
+          ctx.go("article", { openVaultFile: res?.path || "" });
+        } catch (err) {
+          toast(err?.message || "导入文章失败");
+          importing = false;
+          confirmBtn.disabled = false;
+          confirmBtn.textContent = "✦ 确认导入并打开";
+        }
+      },
+    }, "✦ 确认导入并打开");
+
+    dlg = showStackedModal("✦ 一键复刻到文章工作台", body, [cancelBtn, confirmBtn], { className: "modal-sm" });
+    void loadVaultTree();
+  }
+
   async function deleteRadarPost(post, cardEl = null, { fromModal = false } = {}) {
     if (!post?.id) return false;
     try {
@@ -3122,6 +3392,18 @@ export async function renderViral(root, ctx) {
               }, "复制正文")
             : null,
           (post.fullFetchedAt && !liveDeep) ? deepBtn : null,
+          isLongFormArticleForWorkbench(post)
+            ? el("button", {
+                type: "button",
+                class: "btn btn-sm",
+                title: "选择文章项目与目录，将全文与配图导入到「文章」工作台复刻",
+                onClick: () => openImportToArticleModal({
+                  ...post,
+                  title: dispTitle,
+                  fullText: dispBody || post.fullText || post.summary || "",
+                }, { closeParentModal: true }),
+              }, "✦ 复刻到文章")
+            : null,
           el("button", {
             type: "button",
             class: "btn btn-sm",
@@ -4647,19 +4929,27 @@ export async function renderViral(root, ctx) {
         );
       }
 
+      const isLongFormVaultItem = isLongFormArticleForWorkbench(it);
       const convertBar = el("div", { class: "vr-studio-foot" },
-        el("button", {
-          type: "button",
-          class: "btn btn-sm",
-          onClick: async () => {
-            const brief = buildArticleBrief(it);
-            await copyText(brief);
-            void api("POST", "/api/viral/track-convert", { target: "article", platform: it.platform }).catch(() => {});
-            closeModal();
-            ctx.go("article");
-            toast("已复制拆解骨架并跳转到「文章」工作台");
-          },
-        }, "转文章大纲"),
+        isLongFormVaultItem
+          ? el("button", {
+              type: "button",
+              class: "btn btn-primary btn-sm",
+              title: "选择项目与目录，将正文与配图一键导入「文章」工作台进行复刻改写",
+              onClick: () => openImportToArticleModal(it, { closeParentModal: true }),
+            }, "✦ 一键复刻到文章")
+          : el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              onClick: async () => {
+                const brief = buildArticleBrief(it);
+                await copyText(brief);
+                void api("POST", "/api/viral/track-convert", { target: "article", platform: it.platform }).catch(() => {});
+                closeModal();
+                ctx.go("article");
+                toast("已复制拆解骨架并跳转到「文章」工作台");
+              },
+            }, "转文章大纲"),
         el("button", {
           type: "button",
           class: "btn btn-sm",
@@ -4669,7 +4959,7 @@ export async function renderViral(root, ctx) {
             ctx.go("create", { theme: it.title || it.summary || "" });
           },
         }, "同款封面"),
-        (galleryPaths.length || Boolean(rawVideo))
+        (!isLongFormVaultItem && (galleryPaths.length || Boolean(rawVideo)))
           ? el("button", {
               type: "button",
               class: "btn btn-primary btn-sm",

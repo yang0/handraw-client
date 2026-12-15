@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -1449,4 +1450,174 @@ func (s *Server) articleVaultReveal(w http.ResponseWriter, r *http.Request) (any
 		return nil, bad("当前环境不支持打开系统文件管理器")
 	}
 	return okv, s.Host.OpenPath(target)
+}
+
+var (
+	reImportVideoToken = regexp.MustCompile(`\[VIDEO:([^\]]*)\]\((https?://[^)\s]+)\)`)
+	reImportSnapToken  = regexp.MustCompile(`\[VIDEOSNAP:([^\]]*)\]`)
+)
+
+func sanitizeArticleImportFileName(raw string) string {
+	s := strings.TrimSpace(raw)
+	s = strings.TrimSuffix(s, ".md")
+	s = strings.TrimSuffix(s, ".markdown")
+	s = strings.Map(func(r rune) rune {
+		if r < 32 || strings.ContainsRune(`<>:"/\|?*`, r) {
+			return ' '
+		}
+		return r
+	}, s)
+	s = strings.Join(strings.Fields(s), " ")
+	runes := []rune(s)
+	if len(runes) > 48 {
+		s = strings.TrimSpace(string(runes[:48]))
+	}
+	if s == "" || s == "." || s == ".." {
+		s = "未命名复刻文章"
+	}
+	return s
+}
+
+// articleVaultImportViral imports a WeChat Official Account article or X long-form
+// article into a user-selected vault project and directory, localizing inline images
+// into assets/downloads/ so it opens cleanly in the Article workbench (#550).
+func (s *Server) articleVaultImportViral(_ http.ResponseWriter, r *http.Request) (any, error) {
+	var body struct {
+		VaultDir       string `json:"vaultDir"`
+		TargetDir      string `json:"targetDir"`
+		FileName       string `json:"fileName"`
+		Title          string `json:"title"`
+		Author         string `json:"author"`
+		Platform       string `json:"platform"`
+		SourceURL      string `json:"sourceUrl"`
+		CoverURL       string `json:"coverUrl"`
+		Content        string `json:"content"`
+		LocalizeImages *bool  `json:"localizeImages"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+
+	// Activate chosen vault project if provided.
+	if vd := strings.TrimSpace(body.VaultDir); vd != "" {
+		abs, err := filepath.Abs(vd)
+		if err != nil {
+			return nil, bad("项目目录路径无效：" + err.Error())
+		}
+		if err := os.MkdirAll(abs, 0o755); err != nil {
+			return nil, bad("无法创建或访问项目目录：" + err.Error())
+		}
+		if _, err := settings.Update(func(st *settings.Settings) error {
+			dirs := dedupeVaultDirs(append(st.ArticleVaultDirs, abs))
+			st.ArticleVaultDirs = dirs
+			st.ArticleVaultDir = abs
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+	}
+
+	dir, err := s.activeArticleVaultDir()
+	if err != nil {
+		return nil, err
+	}
+
+	title := strings.TrimSpace(body.Title)
+	if title == "" {
+		title = "未命名复刻文章"
+	}
+	stem := sanitizeArticleImportFileName(firstStr(strings.TrimSpace(body.FileName), title))
+	targetDir := strings.Trim(strings.ReplaceAll(strings.TrimSpace(body.TargetDir), "\\", "/"), "/")
+
+	// Build collision-safe Markdown relative path.
+	buildRel := func(name string) string {
+		if targetDir != "" {
+			return targetDir + "/" + name + ".md"
+		}
+		return name + ".md"
+	}
+	absPath, normRel, err := resolveVaultMarkdownPath(dir, buildRel(stem), true)
+	if err != nil {
+		return nil, err
+	}
+	if _, stErr := os.Stat(absPath); stErr == nil {
+		for i := 2; i <= 99; i++ {
+			candAbs, candRel, cErr := resolveVaultMarkdownPath(dir, buildRel(fmt.Sprintf("%s-%d", stem, i)), true)
+			if cErr == nil {
+				if _, e2 := os.Stat(candAbs); os.IsNotExist(e2) {
+					absPath, normRel = candAbs, candRel
+					break
+				}
+			}
+		}
+	}
+
+	// Convert internal reader video tokens into standard Markdown links.
+	cleanBody := strings.TrimSpace(body.Content)
+	cleanBody = reImportVideoToken.ReplaceAllString(cleanBody, "[🎬 查看原文视频]($2)")
+	cleanBody = reImportSnapToken.ReplaceAllString(cleanBody, "> 🎬 文内视频号：$1")
+
+	var sb strings.Builder
+	if !strings.HasPrefix(cleanBody, "# ") {
+		sb.WriteString("# ")
+		sb.WriteString(title)
+		sb.WriteString("\n\n")
+	}
+	var metaParts []string
+	switch strings.ToLower(strings.TrimSpace(body.Platform)) {
+	case "wechat_article":
+		metaParts = append(metaParts, "公众号")
+	case "x_article":
+		metaParts = append(metaParts, "X 长文")
+	case "rss":
+		metaParts = append(metaParts, "RSS")
+	default:
+		if p := strings.TrimSpace(body.Platform); p != "" {
+			metaParts = append(metaParts, p)
+		}
+	}
+	if a := strings.TrimSpace(body.Author); a != "" {
+		metaParts = append(metaParts, "作者："+a)
+	}
+	if su := strings.TrimSpace(body.SourceURL); su != "" {
+		metaParts = append(metaParts, fmt.Sprintf("[查看原文](%s)", su))
+	}
+	if len(metaParts) > 0 {
+		sb.WriteString("> 来源：")
+		sb.WriteString(strings.Join(metaParts, " · "))
+		sb.WriteString("\n\n")
+	}
+	if cov := strings.TrimSpace(body.CoverURL); cov != "" && !strings.Contains(cleanBody, cov) {
+		sb.WriteString("![封面](")
+		sb.WriteString(cov)
+		sb.WriteString(")\n\n")
+	}
+	if cleanBody != "" {
+		sb.WriteString(cleanBody)
+		sb.WriteString("\n")
+	}
+
+	finalMD := sb.String()
+	wantLocalize := body.LocalizeImages == nil || *body.LocalizeImages
+	imgTotal, imgSaved := 0, 0
+	if wantLocalize {
+		finalMD, imgTotal, imgSaved = s.localizeArticleImportImages(r.Context(), finalMD)
+	}
+
+	if err := os.MkdirAll(filepath.Dir(absPath), 0o755); err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(absPath, []byte(finalMD), 0o644); err != nil {
+		return nil, err
+	}
+	invalidateVaultLinkIndex(dir)
+
+	return map[string]any{
+		"ok":              true,
+		"path":            normRel,
+		"vaultDir":        dir,
+		"title":           title,
+		"imageCount":      imgTotal,
+		"localizedImages": imgSaved,
+	}, nil
 }
