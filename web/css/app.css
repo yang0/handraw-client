@@ -7400,106 +7400,194 @@ dialog.modal.modal-viral-detail .modal-body {
   color: var(--ink);
 }
 
-/* Warm-paper Project & Directory Picker for Importing Articles (#550) */
-.vr-imp-body {
+/* Warm-paper 2-Column Project & Directory Picker for Importing Articles (#550) */
+dialog.modal.modal-import-article {
+  width: min(920px, 90vw);
+  max-width: 90vw;
+  height: min(86vh, 840px);
+  max-height: 90vh;
+}
+dialog.modal.modal-import-article .modal-inner {
+  height: 100%;
   display: flex;
   flex-direction: column;
-  gap: 14px;
 }
-.vr-imp-sec {
+dialog.modal.modal-import-article .modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  overflow: hidden;
+  padding: 0;
 }
-.vr-imp-label-row {
+.vr-imp-studio {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 236px minmax(0, 1fr);
+  background: var(--surface);
+}
+.vr-imp-rail {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 18px 14px;
+  background: var(--paper);
+  border-right: 1px solid var(--line);
+  overflow-y: auto;
+  min-height: 0;
+}
+.vr-imp-rail-title {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink-muted);
+  letter-spacing: 0.04em;
+  padding: 0 6px;
+}
+.vr-imp-proj-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.vr-imp-proj-card {
+  appearance: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-}
-.vr-imp-label {
-  font-size: 12px;
-  font-weight: 700;
-  color: var(--ink-muted);
-  letter-spacing: 0.02em;
-}
-.vr-imp-proj-grid {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 7px;
-}
-.vr-imp-proj-pill {
-  appearance: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 11px;
-  border-radius: 9px;
-  border: 1px solid var(--line);
-  background: var(--paper);
+  width: 100%;
+  padding: 10px 11px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: transparent;
   color: var(--ink);
-  font-size: 12.5px;
-  font-weight: 600;
+  font: inherit;
+  text-align: left;
   cursor: pointer;
-  transition: border-color 140ms ease, background 140ms ease, color 140ms ease;
+  transition: background 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
 }
-.vr-imp-proj-pill:hover {
+.vr-imp-proj-card:hover {
+  background: color-mix(in srgb, var(--surface) 75%, var(--paper));
+  border-color: var(--line);
+}
+.vr-imp-proj-card.is-active {
+  background: var(--surface);
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  box-shadow: 0 2px 8px rgba(28, 25, 23, 0.05), inset 3px 0 0 var(--accent);
 }
-.vr-imp-proj-pill.is-active {
-  border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 9%, var(--paper));
+.vr-imp-proj-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.vr-imp-proj-card.is-active .vr-imp-proj-name {
   color: var(--accent);
 }
 .vr-imp-proj-cnt {
   font-size: 11px;
-  font-weight: 500;
   color: var(--ink-muted);
+  background: var(--surface-2);
+  padding: 1px 6px;
+  border-radius: 999px;
+  flex-shrink: 0;
 }
-.vr-imp-dir-list {
+.vr-imp-main {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  max-height: 176px;
+  min-width: 0;
+  min-height: 0;
+  padding: 18px 22px 16px;
+  gap: 12px;
+}
+.vr-imp-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.vr-imp-toolbar-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.vr-imp-dir-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
   overflow-y: auto;
-  padding: 5px;
-  border-radius: 10px;
+  padding: 8px;
+  border-radius: 12px;
   border: 1px solid var(--line);
-  background: var(--paper);
+  background: color-mix(in srgb, var(--paper) 65%, var(--surface));
 }
 .vr-imp-dir-item {
   appearance: none;
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 9px;
   width: 100%;
-  padding: 6px 9px;
+  padding: 9px 12px;
   border: 1px solid transparent;
-  border-radius: 7px;
+  border-radius: 9px;
   background: transparent;
   color: var(--ink);
   font: inherit;
-  font-size: 12.5px;
+  font-size: 13.5px;
   text-align: left;
   cursor: pointer;
   transition: background 120ms ease, border-color 120ms ease;
 }
 .vr-imp-dir-item:hover {
-  background: var(--surface-2);
+  background: var(--surface);
+  border-color: color-mix(in srgb, var(--line) 80%, transparent);
 }
 .vr-imp-dir-item.is-active {
-  border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
-  background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+  background: color-mix(in srgb, var(--accent) 7%, var(--surface));
   color: var(--accent);
   font-weight: 600;
+}
+.vr-imp-dir-ico {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  color: var(--ink-muted);
+}
+.vr-imp-dir-item.is-active .vr-imp-dir-ico {
+  color: var(--accent);
+}
+.vr-imp-dir-path {
+  margin-left: auto;
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  font-weight: 400;
+}
+.vr-imp-dir-check {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--accent);
+  flex-shrink: 0;
+}
+.vr-imp-meta-card {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  flex-shrink: 0;
 }
 .vr-imp-preview {
   font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
   font-size: 11.5px;
   color: var(--ink-muted);
-  padding: 6px 10px;
-  border-radius: 8px;
-  background: var(--surface-2);
   word-break: break-all;
 }
 

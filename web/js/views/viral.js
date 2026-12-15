@@ -912,6 +912,7 @@ export async function renderViral(root, ctx) {
     let vaults = [];
     let dirs = [];
     let selectedDir = "";
+    let dirFilter = "";
     let loadingTree = true;
     let creatingDir = false;
     let importing = false;
@@ -926,14 +927,32 @@ export async function renderViral(root, ctx) {
       return out;
     };
 
-    const projGrid = el("div", { class: "vr-imp-proj-grid" });
+    const mkFolderSvg = (isRoot = false) => {
+      const ns = "http://www.w3.org/2000/svg";
+      const svg = document.createElementNS(ns, "svg");
+      svg.setAttribute("viewBox", "0 0 16 16");
+      svg.setAttribute("class", "vr-imp-dir-ico");
+      svg.setAttribute("fill", "none");
+      svg.setAttribute("stroke", "currentColor");
+      svg.setAttribute("stroke-width", "1.4");
+      svg.setAttribute("stroke-linecap", "round");
+      svg.setAttribute("stroke-linejoin", "round");
+      const p = document.createElementNS(ns, "path");
+      p.setAttribute("d", isRoot
+        ? "M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.4 1.5h4.6A1.5 1.5 0 0 1 14 6v6a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 12V4.5Z"
+        : "M2.2 4.8A1.3 1.3 0 0 1 3.5 3.5h2.8l1.2 1.3h5A1.3 1.3 0 0 1 13.8 6.1v5.6A1.3 1.3 0 0 1 12.5 13h-9a1.3 1.3 0 0 1-1.3-1.3V4.8Z");
+      svg.appendChild(p);
+      return svg;
+    };
+
+    const projGrid = el("div", { class: "vr-imp-proj-list" });
     const dirListEl = el("div", { class: "vr-imp-dir-list" });
     const newDirWrap = el("div", { class: "row hidden", style: { gap: "6px", alignItems: "center" } });
     const newDirIn = el("input", {
       type: "text",
       class: "input",
       placeholder: "输入新目录名称（如：公众号拆解）",
-      style: { flex: "1", height: "30px", fontSize: "12.5px" },
+      style: { flex: "1", height: "32px", fontSize: "12.5px" },
     });
     const newDirConfirmBtn = el("button", {
       type: "button",
@@ -975,17 +994,17 @@ export async function renderViral(root, ctx) {
     const updatePreview = () => {
       const fn = (fileNameIn.value.trim() || defaultStem).replace(/\.md$/i, "");
       const rel = selectedDir ? `${selectedDir}/${fn}.md` : `${fn}.md`;
-      previewEl.textContent = `将保存至：${curVaultName} / ${rel}`;
+      previewEl.textContent = `保存路径：${curVaultName} / ${rel}`;
     };
 
     const paintProjects = () => {
       clear(projGrid);
       if (loadingTree && !vaults.length) {
-        projGrid.append(el("span", { class: "muted", style: { fontSize: "12px" } }, "正在加载文章项目…"));
+        projGrid.append(el("span", { class: "muted", style: { fontSize: "12px", padding: "6px" } }, "正在加载文章项目…"));
         return;
       }
       if (!vaults.length) {
-        projGrid.append(el("span", { class: "vr-imp-proj-pill is-active" }, curVaultName));
+        projGrid.append(el("div", { class: "vr-imp-proj-card is-active" }, el("span", { class: "vr-imp-proj-name" }, curVaultName)));
         return;
       }
       for (const v of vaults) {
@@ -993,7 +1012,7 @@ export async function renderViral(root, ctx) {
         projGrid.append(
           el("button", {
             type: "button",
-            class: "vr-imp-proj-pill" + (isAct ? " is-active" : ""),
+            class: "vr-imp-proj-card" + (isAct ? " is-active" : ""),
             title: v.dir || "",
             onClick: async () => {
               if (isAct || importing) return;
@@ -1010,36 +1029,59 @@ export async function renderViral(root, ctx) {
               }
             },
           },
-            el("span", null, "📚"),
-            el("span", null, v.name || v.dir),
-            Number.isFinite(Number(v.noteCount)) ? el("span", { class: "vr-imp-proj-cnt" }, `${v.noteCount}篇`) : null
+            el("span", { class: "vr-imp-proj-name" }, v.name || v.dir),
+            Number.isFinite(Number(v.noteCount)) ? el("span", { class: "vr-imp-proj-cnt" }, `${v.noteCount}`) : null
           )
         );
       }
     };
 
+    const dirFilterIn = el("input", {
+      type: "search",
+      class: "input",
+      placeholder: "筛选目录…",
+      style: { width: "200px", height: "30px", fontSize: "12.5px" },
+      onInput: (ev) => {
+        dirFilter = String(ev.target.value || "").trim().toLowerCase();
+        paintDirs();
+      },
+    });
+
     const paintDirs = () => {
       clear(dirListEl);
       if (loadingTree) {
-        dirListEl.append(el("div", { class: "muted", style: { fontSize: "12px", padding: "10px", textAlign: "center" } }, "正在读取目录…"));
+        dirListEl.append(el("div", { class: "muted", style: { fontSize: "13px", padding: "24px", textAlign: "center" } }, "正在读取目录…"));
         return;
       }
-      const mkDirBtn = (pathVal, labelText, depth) => el("button", {
-        type: "button",
-        class: "vr-imp-dir-item" + (selectedDir === pathVal ? " is-active" : ""),
-        style: { paddingLeft: `${9 + depth * 16}px` },
-        onClick: () => {
-          selectedDir = pathVal;
-          paintDirs();
-          updatePreview();
+      const mkDirBtn = (pathVal, labelText, depth, subPath = "") => {
+        const isAct = selectedDir === pathVal;
+        return el("button", {
+          type: "button",
+          class: "vr-imp-dir-item" + (isAct ? " is-active" : ""),
+          style: { paddingLeft: `${12 + depth * 22}px` },
+          onClick: () => {
+            selectedDir = pathVal;
+            paintDirs();
+            updatePreview();
+          },
         },
-      },
-        el("span", { "aria-hidden": "true" }, pathVal === "" ? "📂" : "📁"),
-        el("span", null, labelText)
-      );
-      dirListEl.append(mkDirBtn("", "项目根目录（/）", 0));
-      for (const d of dirs) {
-        dirListEl.append(mkDirBtn(d.path, d.name, d.depth + 1));
+          mkFolderSvg(pathVal === ""),
+          el("span", null, labelText),
+          subPath ? el("span", { class: "vr-imp-dir-path" }, subPath) : null,
+          isAct ? el("span", { class: "vr-imp-dir-check", "aria-hidden": "true" }, "✓") : null
+        );
+      };
+      if (!dirFilter || "项目根目录".includes(dirFilter)) {
+        dirListEl.append(mkDirBtn("", "项目根目录（/）", 0, ""));
+      }
+      const visibleDirs = dirFilter
+        ? dirs.filter((d) => d.path.toLowerCase().includes(dirFilter) || d.name.toLowerCase().includes(dirFilter))
+        : dirs;
+      for (const d of visibleDirs) {
+        dirListEl.append(mkDirBtn(d.path, d.name, dirFilter ? 0 : d.depth + 1, d.depth > 0 ? d.path : ""));
+      }
+      if (!dirListEl.childElementCount) {
+        dirListEl.append(el("div", { class: "muted", style: { fontSize: "12.5px", padding: "24px", textAlign: "center" } }, "未找到匹配的目录，可点击右上角「+ 新建目录」"));
       }
     };
 
@@ -1072,37 +1114,41 @@ export async function renderViral(root, ctx) {
       }
     };
 
-    const body = el("div", { class: "vr-imp-body" },
-      el("div", { class: "vr-imp-sec" },
-        el("div", { class: "vr-imp-label-row" },
-          el("span", { class: "vr-imp-label" }, "1. 选择文章项目")
-        ),
+    const body = el("div", { class: "vr-imp-studio" },
+      el("aside", { class: "vr-imp-rail" },
+        el("div", { class: "vr-imp-rail-title" }, "文章项目"),
         projGrid
       ),
-      el("div", { class: "vr-imp-sec" },
-        el("div", { class: "vr-imp-label-row" },
-          el("span", { class: "vr-imp-label" }, "2. 选择存放目录"),
-          el("button", {
-            type: "button",
-            class: "btn-link",
-            style: { fontSize: "12px" },
-            onClick: () => {
-              creatingDir = !creatingDir;
-              newDirWrap.classList.toggle("hidden", !creatingDir);
-              if (creatingDir) newDirIn.focus();
-            },
-          }, "+ 新建目录")
+      el("div", { class: "vr-imp-main" },
+        el("div", { class: "vr-imp-toolbar" },
+          el("span", { class: "vr-imp-toolbar-title" }, "选择存放目录"),
+          el("div", { class: "row", style: { gap: "8px", alignItems: "center" } },
+            dirFilterIn,
+            el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              onClick: () => {
+                creatingDir = !creatingDir;
+                newDirWrap.classList.toggle("hidden", !creatingDir);
+                if (creatingDir) newDirIn.focus();
+              },
+            }, "+ 新建目录")
+          )
         ),
         newDirWrap,
-        dirListEl
-      ),
-      el("div", { class: "vr-imp-sec" },
-        el("span", { class: "vr-imp-label" }, "3. 文章文件名"),
-        fileNameIn,
-        previewEl,
-        el("label", { class: "row", style: { gap: "6px", alignItems: "center", fontSize: "12px", color: "var(--ink-muted)", cursor: "pointer" } },
-          localizeChk,
-          "自动下载正文配图到本地文章库（防外链失效）"
+        dirListEl,
+        el("div", { class: "vr-imp-meta-card" },
+          el("div", { class: "row", style: { gap: "10px", alignItems: "center" } },
+            el("span", { class: "vr-imp-rail-title", style: { padding: 0, flexShrink: 0 } }, "文件名"),
+            fileNameIn
+          ),
+          el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "10px", flexWrap: "wrap" } },
+            previewEl,
+            el("label", { class: "row", style: { gap: "6px", alignItems: "center", fontSize: "12px", color: "var(--ink-muted)", cursor: "pointer", flexShrink: 0 } },
+              localizeChk,
+              "自动本地化配图"
+            )
+          )
         )
       )
     );
@@ -1148,7 +1194,7 @@ export async function renderViral(root, ctx) {
       },
     }, "确认导入并打开");
 
-    dlg = showStackedModal("导入到文章工作台", body, [cancelBtn, confirmBtn], { className: "modal-sm" });
+    dlg = showStackedModal("导入到文章工作台", body, [cancelBtn, confirmBtn], { className: "modal-import-article" });
     void loadVaultTree();
   }
 
