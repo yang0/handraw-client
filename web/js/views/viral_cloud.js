@@ -1246,6 +1246,8 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
           onClick: () => {
             if (r.action === rankState.action) return;
             applyRankDefaults(r, rankState.catalog);
+            const mainEl = hostEl.closest("main") || document.getElementById("main");
+            if (mainEl) mainEl.scrollTop = 0;
             void activateCurrentSelection(hostEl);
           },
         }, r.label))
@@ -1286,6 +1288,8 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
               rankState.result = null;
               rankState.localCache = null;
               rankState.autoLoadedKey = "";
+              const mainEl = hostEl.closest("main") || document.getElementById("main");
+              if (mainEl) mainEl.scrollTop = 0;
               void activateCurrentSelection(hostEl);
             },
           }, cat);
@@ -1302,6 +1306,8 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
               rankState.result = null;
               rankState.localCache = null;
               rankState.autoLoadedKey = "";
+              const mainEl = hostEl.closest("main") || document.getElementById("main");
+              if (mainEl) mainEl.scrollTop = 0;
               void activateCurrentSelection(hostEl);
             },
           }, pl.label);
@@ -1416,9 +1422,13 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
         )
       : null;
 
-    const wrap = el("div", { class: "vr-rank-view col", style: { gap: "12px" } },
+    const stickyNav = el("div", { class: "vr-sticky-subnav vr-sticky-subnav-rank" },
       topBar,
-      subBar,
+      subBar
+    );
+
+    const wrap = el("div", { class: "vr-rank-view col", style: { gap: "12px" } },
+      stickyNav,
       unlockedBar,
       rankState.notice ? el("div", { class: "vr-cloud-ok" }, rankState.notice) : null,
       rankState.error ? el("div", { class: "vr-cloud-err" }, rankState.error) : null

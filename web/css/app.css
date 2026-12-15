@@ -16777,11 +16777,48 @@ dialog.modal.modal-hw-confirm .modal-foot {
     top: calc(var(--asset-sticky-head-h, 58px) + 12px);
   }
 }
+.view-pane[data-view="viral"] > .page-head {
+  margin-bottom: 0;
+}
+.view-pane[data-view="viral"] > .page-head.is-stuck {
+  border-bottom-color: color-mix(in srgb, var(--line) 55%, transparent);
+  box-shadow: none;
+}
+.view-pane[data-view="viral"] > .vr-body {
+  padding-top: 6px;
+}
+.view-pane[data-view="viral"] .vr-sticky-subnav {
+  position: sticky;
+  top: var(--asset-sticky-head-h, 58px);
+  z-index: 28;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 -16px 12px;
+  padding: 4px 16px 10px;
+  background: var(--paper);
+  border-bottom: 1px solid transparent;
+  transition: background-color 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+}
+.view-pane[data-view="viral"] > .page-head.is-stuck ~ .vr-body .vr-sticky-subnav {
+  background: color-mix(in srgb, var(--paper) 92%, var(--surface));
+  backdrop-filter: blur(10px);
+  border-bottom-color: var(--line);
+  box-shadow: 0 6px 16px rgba(30, 27, 24, 0.06);
+}
+.view-pane[data-view="viral"] .vr-sticky-subnav-rank {
+  margin-bottom: 0;
+}
+.view-pane[data-view="viral"] .vr-sticky-subnav .vr-vault-toolbar,
+.view-pane[data-view="viral"] .vr-sticky-subnav .vr-vault-batch-bar {
+  margin-bottom: 0;
+}
 @media (prefers-reduced-motion: reduce) {
   .view-pane[data-view="atlas"] > .page-head,
   .view-pane[data-view="works"] > .page-head,
   .view-pane[data-view="inspirations"] > .page-head,
-  .view-pane[data-view="viral"] > .page-head {
+  .view-pane[data-view="viral"] > .page-head,
+  .view-pane[data-view="viral"] .vr-sticky-subnav {
     transition: none;
   }
 }

@@ -2585,7 +2585,7 @@ export async function renderViral(root, ctx) {
       }, `保留 ${state.settings.retentionDays} 天 · 缓存 ${fmtBytes(state.stats.cacheBytes)}`)
     );
 
-    const topShell = el("div", { class: "pp-toolbar-shell col", style: { marginBottom: "14px" } },
+    const topShell = el("div", { class: "pp-toolbar-shell col" },
       el("div", { class: "pp-toolbar-row1" },
         platPills,
         el("div", { class: "pp-toolbar-right" },
@@ -2597,7 +2597,7 @@ export async function renderViral(root, ctx) {
       ),
       el("div", { class: "pp-toolbar-row2" }, filterRow, row2Right)
     );
-    bodyEl.appendChild(topShell);
+    bodyEl.appendChild(el("div", { class: "vr-sticky-subnav vr-sticky-subnav-radar" }, topShell));
 
     // Live Account Sync Dock + Independent Single-Post Deep-Fetch Strip
     radarSyncStripHost = el("div", { class: "vr-sync-strip col" });
@@ -5164,6 +5164,8 @@ export async function renderViral(root, ctx) {
             "aria-selected": String(isAct),
             onClick: async () => {
               state.vaultPlatform = pf.id;
+              const sh = getScrollHost();
+              if (sh) sh.scrollTop = 0;
               await loadVault();
               renderBody();
             },
@@ -5176,6 +5178,8 @@ export async function renderViral(root, ctx) {
           "aria-pressed": String(Boolean(state.vaultFavoriteOnly)),
           onClick: async () => {
             state.vaultFavoriteOnly = !state.vaultFavoriteOnly;
+            const sh = getScrollHost();
+            if (sh) sh.scrollTop = 0;
             await loadVault();
             renderBody();
           },
@@ -5210,14 +5214,12 @@ export async function renderViral(root, ctx) {
           : null
       )
     );
-    bodyEl.append(toolbar);
-
+    let batchBar = null;
     if (state.vaultBatchMode) {
       const visibleIds = state.vaultItems.map((x) => x.id);
       const selectedCount = visibleIds.filter((id) => state.vaultSelectedIds.has(id)).length;
       const allSelected = visibleIds.length > 0 && selectedCount === visibleIds.length;
-      bodyEl.append(
-        el("div", { class: "vr-vault-batch-bar" },
+      batchBar = el("div", { class: "vr-vault-batch-bar" },
           el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
             el("span", { class: "vr-vault-batch-count" }, `已选 ${selectedCount} / ${visibleIds.length} 条`),
             el("button", {
@@ -5261,9 +5263,9 @@ export async function renderViral(root, ctx) {
               },
             }, "完成")
           )
-        )
-      );
+        );
     }
+    bodyEl.append(el("div", { class: "vr-sticky-subnav vr-sticky-subnav-vault" }, toolbar, batchBar));
 
     if (!state.vaultItems.length) {
       bodyEl.append(
