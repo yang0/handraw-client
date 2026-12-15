@@ -391,7 +391,7 @@ export async function openCloudSyncConfirmModal(cloudAccounts, { onSynced, openW
         el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap", marginTop: "2px" } },
           el("span", { class: "muted", style: { fontSize: "12px" } },
             quoteResp
-              ? `现金余额 ${fmtYuanCents(balanceCents)} · 同快照 24h 内免费复看，失败 100% 退回`
+              ? `现金余额 ${fmtYuanCents(balanceCents)} · 网页 / 客户端 / API 三端互通，24h 内缓存未刷新再次请求免费，失败 100% 退回`
               : "正在核对 24h 缓存与精确报价…"
           ),
           el("label", { class: "row", style: { gap: "5px", alignItems: "center", fontSize: "12px", cursor: "pointer" } },
@@ -1077,7 +1077,7 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, ope
         el("span", { class: "muted", style: { fontSize: "12px" } },
           [
             meta?.updateHint || "",
-            "解锁后当前快照 24h 内免费复看，未刷新不重复扣费",
+            "网页 / 客户端 / API 三端互通：24h 内请求过的内容，只要缓存未刷新，任意一端再次请求均免费",
             rankState.balanceCents !== null ? `余额 ${fmtYuanCents(rankState.balanceCents)}` : "",
             rankState.result?.fetchedAt ? `更新于 ${fmtTimeShort(rankState.result.fetchedAt)}` : "",
           ].filter(Boolean).join(" · ")
@@ -1208,7 +1208,7 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, ope
             needLogin ? "登录手绘风账号后即可解锁全网热门榜单" : "点击上方解锁按钮查看完整榜单"
           ),
           el("p", { class: "muted", style: { fontSize: "12.5px", margin: "6px 0 0", maxWidth: "520px", lineHeight: "1.6" } },
-            "官方每日 19:05 自动预热公众号 10万+、小红书爆文与抖音飙升榜；命中 24h 共享缓存立享半价，解锁后的快照 24 小时内免费复看，支持一键收藏进爆款库与追踪公众号/视频号博主。"
+            "官方每日 19:05 自动预热公众号 10万+、小红书爆文与抖音飙升榜；命中 24h 共享缓存立享半价。网页端、桌面客户端与开发者 API 三端互通，同一账号 24 小时内请求过的内容只要缓存未刷新，任意一端再次查看或调用均免费。"
           )
         )
       );
