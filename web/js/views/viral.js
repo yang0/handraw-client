@@ -558,6 +558,7 @@ export async function renderViral(root, ctx) {
   let activeDrawerRefresh = null;
   let activeAddTrackerRefresh = null;
   let activeModalDeepFetchHook = null;
+  const deepFetchWaiters = new Set();
   let radarSyncStripHost = null;
   let deepFetchStripHost = null;
   const unsubEvents = onEvent((msg) => {
@@ -721,6 +722,9 @@ export async function renderViral(root, ctx) {
       renderDeepFetchStrip();
       syncDeepFetchButtons();
       activeModalDeepFetchHook?.(ev);
+      for (const fn of [...deepFetchWaiters]) {
+        try { fn(ev); } catch {}
+      }
       if (ev?.action === "done" && updatedPost) {
         toast(`✓ 单条全量深抓完成：${job?.message || updatedPost.title}`);
       } else if (ev?.action === "error" && job?.error) {
@@ -747,6 +751,7 @@ export async function renderViral(root, ctx) {
     clearTimeout(liveRefreshTimer);
     clearTimeout(syncStripRetireTimer);
     activeModalDeepFetchHook = null;
+    deepFetchWaiters.clear();
     activeAddTrackerRefresh = null;
     document.querySelector(".vr-drawer-backdrop")?.remove();
     disconnectObservers();
@@ -1177,6 +1182,58 @@ export async function renderViral(root, ctx) {
       }
     };
 
+    const radarPost = opts.radarPost || null;
+    const hadFullAtOpen = Boolean(radarPost?.fullFetchedAt);
+    let dlgClosed = false;
+    let autoFetchPromise = null;
+    const fetchStatusEl = el("div", { class: "vr-imp-fetch-bar hidden" });
+
+    const setFetchStatus = (tone, text) => {
+      if (dlgClosed) return;
+      fetchStatusEl.className = `vr-imp-fetch-bar ${tone}`;
+      fetchStatusEl.textContent = text;
+    };
+
+    const startAutoFetch = () => {
+      if (!radarPost?.id) return Promise.resolve(null);
+      if (radarPost.fullFetchedAt && !activeDeepFetchForPost(radarPost.id)) {
+        setFetchStatus("is-done", "✓ 全文已就绪，确认后将导入完整正文与配图");
+        return Promise.resolve(radarPost);
+      }
+      if (autoFetchPromise) return autoFetchPromise;
+      setFetchStatus("is-loading", "⏳ 尚未抓取全文，正在后台自动抓取完整正文与配图…");
+      autoFetchPromise = ensureRadarPostFullFetched(radarPost, {
+        silent: true,
+        onProgress: (job) => {
+          const pct = deepFetchPercent(job);
+          setFetchStatus("is-loading", `⏳ 正在后台自动抓取全文（${pct}%）…`);
+          if (importing && !dlgClosed) {
+            confirmBtn.textContent = `正在自动抓取全文 (${pct}%)…`;
+          }
+        },
+      }).then((updated) => {
+        autoFetchPromise = null;
+        if (updated?.title && fileNameIn.value.trim() === "未命名复刻文章") {
+          const cleanStem = String(updated.title)
+            .replace(/[<>:"/\\|?*]+/g, " ")
+            .replace(/\s+/g, " ")
+            .trim()
+            .slice(0, 48);
+          if (cleanStem) {
+            fileNameIn.value = cleanStem;
+            updatePreview();
+          }
+        }
+        setFetchStatus("is-done", "✓ 已自动抓完全文，确认后将导入完整正文与配图");
+        return updated;
+      }).catch((err) => {
+        autoFetchPromise = null;
+        setFetchStatus("is-error", `⚠ 自动抓全文未完成（${err?.message || "请重试"}），点击确认将重新尝试`);
+        throw err;
+      });
+      return autoFetchPromise;
+    };
+
     const body = el("div", { class: "vr-imp-studio" },
       el("aside", { class: "vr-imp-rail" },
         el("div", { class: "vr-imp-rail-title" }, "文章项目"),
@@ -1201,6 +1258,7 @@ export async function renderViral(root, ctx) {
         newDirWrap,
         dirListEl,
         el("div", { class: "vr-imp-meta-card" },
+          fetchStatusEl,
           el("div", { class: "row", style: { gap: "10px", alignItems: "center" } },
             el("span", { class: "vr-imp-rail-title", style: { padding: 0, flexShrink: 0 } }, "文件名"),
             fileNameIn
@@ -1225,19 +1283,37 @@ export async function renderViral(root, ctx) {
         if (importing) return;
         importing = true;
         confirmBtn.disabled = true;
-        confirmBtn.textContent = localizeChk.checked ? "正在导入并本地化媒体…" : "正在导入…";
         try {
+          if (radarPost?.id && (!radarPost.fullFetchedAt || activeDeepFetchForPost(radarPost.id))) {
+            confirmBtn.textContent = "正在自动抓取全文…";
+            await startAutoFetch();
+          }
+          if (dlgClosed) return;
+          confirmBtn.textContent = localizeChk.checked ? "正在导入并本地化媒体…" : "正在导入…";
+          let importTitle = rawTitle;
+          let importBody = rawBody;
+          let importCover = srcItem?.coverUrl || "";
+          let importVideo = srcItem?.videoUrl || "";
+          if (radarPost && radarPost.fullFetchedAt) {
+            const latestReading = extractPostReadingContent(radarPost);
+            if (!(opts.preferProvidedText && hadFullAtOpen)) {
+              importTitle = String(latestReading.headline || radarPost.title || importTitle).trim();
+              importBody = String(latestReading.bodyText || latestReading.fullText || radarPost.fullText || radarPost.summary || importBody).trim();
+            }
+            importCover = radarPost.coverUrl || importCover;
+            importVideo = radarPost.videoUrl || importVideo;
+          }
           const res = await api("POST", "/api/article/vault/import-viral", {
             vaultDir: curVaultDir,
             targetDir: selectedDir,
             fileName: fileNameIn.value.trim() || defaultStem,
-            title: rawTitle,
-            author: srcItem?.authorName || "",
-            platform: srcItem?.platform || "",
-            sourceUrl: srcItem?.sourceUrl || "",
-            coverUrl: srcItem?.coverUrl || "",
-            videoUrl: srcItem?.videoUrl || "",
-            content: rawBody,
+            title: importTitle,
+            author: radarPost?.authorName || srcItem?.authorName || "",
+            platform: radarPost?.platform || srcItem?.platform || "",
+            sourceUrl: radarPost?.sourceUrl || srcItem?.sourceUrl || "",
+            coverUrl: importCover,
+            videoUrl: importVideo,
+            content: importBody,
             localizeImages: Boolean(localizeChk.checked),
           });
           void api("POST", "/api/viral/track-convert", { target: "article", platform: srcItem?.platform || "" }).catch(() => {});
@@ -1260,14 +1336,24 @@ export async function renderViral(root, ctx) {
         } catch (err) {
           toast(err?.message || "导入文章失败");
           importing = false;
-          confirmBtn.disabled = false;
-          confirmBtn.textContent = "确认导入并开始改写";
+          if (!dlgClosed) {
+            confirmBtn.disabled = false;
+            confirmBtn.textContent = "确认导入并开始改写";
+          }
         }
       },
     }, "确认导入并开始改写");
 
-    dlg = showStackedModal("导入文章改写", body, [cancelBtn, confirmBtn], { className: "modal-import-article" });
+    dlg = showStackedModal("导入文章改写", body, [cancelBtn, confirmBtn], {
+      className: "modal-import-article",
+      onClose: () => {
+        dlgClosed = true;
+      },
+    });
     void loadVaultTree();
+    if (radarPost?.id && (!radarPost.fullFetchedAt || activeDeepFetchForPost(radarPost.id))) {
+      void startAutoFetch().catch(() => {});
+    }
   }
 
   async function deleteRadarPost(post, cardEl = null, { fromModal = false } = {}) {
@@ -1293,7 +1379,7 @@ export async function renderViral(root, ctx) {
     }
   }
 
-  async function triggerPostDeepFetch(post, force = false) {
+  async function triggerPostDeepFetch(post, force = false, { silent = false } = {}) {
     if (!post?.id) return null;
     try {
       const res = await api("POST", `/api/viral/radar/posts/${encodeURIComponent(post.id)}/deep-fetch`, { force });
@@ -1308,22 +1394,90 @@ export async function renderViral(root, ctx) {
         state.dismissedDeepFetchIds.delete(job.id);
         renderDeepFetchStrip();
       }
-      if (job?.status === "done") {
-        toast(job.message || "该条爆款已具备完整内容");
-      } else {
-        toast(
-          job?.engine === "direct"
-            ? "已进入独立深抓线，不占雷达通道"
-            : (res?.workerOnline
-                ? "已派发至 Chrome 独立深抓线，不占雷达通道"
-                : "已入独立深抓队列，请确认 Chrome 已启用「灵感捕手 v1.3.1」")
-        );
+      if (!silent) {
+        if (job?.status === "done") {
+          toast(job.message || "该条爆款已具备完整内容");
+        } else {
+          toast(
+            job?.engine === "direct"
+              ? "已进入独立深抓线，不占雷达通道"
+              : (res?.workerOnline
+                  ? "已派发至 Chrome 独立深抓线，不占雷达通道"
+                  : "已入独立深抓队列，请确认 Chrome 已启用「灵感捕手 v1.3.1」")
+          );
+        }
       }
       return res;
     } catch (err) {
-      toast(err?.message || "启动单条深抓失败");
+      if (!silent) toast(err?.message || "启动单条深抓失败");
       return null;
     }
+  }
+
+  async function ensureRadarPostFullFetched(post, { onProgress = null, silent = false, timeoutMs = 90000 } = {}) {
+    if (!post?.id) return post;
+    if (post.fullFetchedAt && !activeDeepFetchForPost(post.id)) return post;
+
+    let job = activeDeepFetchForPost(post.id);
+    if (!job) {
+      const res = await triggerPostDeepFetch(post, false, { silent });
+      if (!res) {
+        throw new Error("启动自动抓取全文失败");
+      }
+      if (res.post) Object.assign(post, res.post);
+      job = res.job || activeDeepFetchForPost(post.id);
+      if (job?.status === "done" || post.fullFetchedAt) {
+        return post;
+      }
+      if (job?.status === "error") {
+        throw new Error(job.error || "自动抓取全文失败");
+      }
+    }
+
+    if (job) onProgress?.(job);
+
+    return await new Promise((resolve, reject) => {
+      let settled = false;
+      const finish = (ok, val) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        deepFetchWaiters.delete(onEv);
+        if (ok) resolve(val);
+        else reject(val);
+      };
+      const onEv = (ev) => {
+        const evPostId = ev?.post?.id || ev?.job?.postId;
+        if (evPostId !== post.id) return;
+        if (ev?.post) Object.assign(post, ev.post);
+        if (ev?.job) onProgress?.(ev.job);
+        if (ev?.action === "done" || ev?.job?.status === "done") {
+          finish(true, post);
+        } else if (ev?.action === "error" || ev?.job?.status === "error") {
+          finish(false, new Error(ev?.job?.error || "自动抓取全文失败"));
+        } else if (ev?.action === "canceled" || ev?.job?.status === "canceled") {
+          finish(false, new Error("已取消全文抓取"));
+        }
+      };
+      const timer = setTimeout(() => {
+        finish(false, new Error("自动抓取全文超时，请重试或先手动点击「抓全文」"));
+      }, timeoutMs);
+
+      deepFetchWaiters.add(onEv);
+
+      const latest = state.deepFetchJobs.find((j) => j.postId === post.id && (!job?.id || j.id === job.id));
+      if (post.fullFetchedAt && (!latest || latest.status === "done")) {
+        finish(true, post);
+      } else if (latest?.status === "done") {
+        const cached = state.radarPosts.find((p) => p.id === post.id);
+        if (cached) Object.assign(post, cached);
+        finish(true, post);
+      } else if (latest?.status === "error") {
+        finish(false, new Error(latest.error || "自动抓取全文失败"));
+      } else if (latest?.status === "canceled") {
+        finish(false, new Error("已取消全文抓取"));
+      }
+    });
   }
 
   function deepFetchPercent(job) {
@@ -3458,7 +3612,11 @@ export async function renderViral(root, ctx) {
               ...post,
               title: dispTitle,
               fullText: dispBody || post.fullText || post.summary || "",
-            }, { closeParentModal: true }),
+            }, {
+              closeParentModal: true,
+              radarPost: post,
+              preferProvidedText: hasTranslatedToSave && Boolean(post.fullFetchedAt),
+            }),
           }, "📝 导入文章改写")
         : ((post.savedViralId && !hasTranslatedToSave)
             ? el("button", {
