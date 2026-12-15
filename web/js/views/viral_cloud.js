@@ -373,7 +373,7 @@ export async function openCloudSyncConfirmModal(cloudAccounts, { onSynced, openW
           ? el("div", { class: "vr-cloud-quote-pills" },
               freeCnt > 0 ? el("span", { class: "vr-cloud-pill is-free" }, `✓ 24h已解锁免费 ×${freeCnt}`) : null,
               cacheCnt > 0 ? el("span", { class: "vr-cloud-pill is-cache" }, `⚡ 24h缓存5折 ×${cacheCnt}`) : null,
-              missCnt > 0 ? el("span", { class: "vr-cloud-pill is-miss" }, `☁ 官网同价拉取 ×${missCnt}`) : null
+              missCnt > 0 ? el("span", { class: "vr-cloud-pill is-miss" }, `☁ 红狐官网同价拉取 ×${missCnt}`) : null
             )
           : null,
         el("label", { class: "row", style: { gap: "6px", alignItems: "center", fontSize: "12px", cursor: "pointer", marginTop: "2px" } },
@@ -538,7 +538,7 @@ export function renderCloudAccountSearchPane(container, footContainer, { groupIn
   const passBannerEl = el("div", { class: "vr-cloud-radar-strip", style: { margin: 0, padding: "10px 12px" } },
     el("div", { class: "col", style: { gap: "4px", minWidth: 0, flex: 1 } },
       el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
-        el("span", { class: "vr-cloud-pill is-cache" }, "24h 共享缓存 5 折 ¥0.02 起 · 官网同价 ¥0.04 起"),
+        el("span", { class: "vr-cloud-pill is-cache" }, "24h 共享缓存 5 折 ¥0.02 起 · 红狐官网同价 ¥0.04 起"),
         el("span", { class: "vr-cloud-pill is-free" }, "24h 同快照免费复看 · 失败 100% 退费")
       ),
       el("span", { class: "muted", style: { fontSize: "12px" } },
@@ -559,7 +559,7 @@ export function renderCloudAccountSearchPane(container, footContainer, { groupIn
     placeholder: profile.ph,
     style: { flex: "1" },
   });
-  const quoteLine = el("div", { class: "vr-cloud-search-quote muted" }, "输入关键词后自动核对 24h 缓存与报价（缓存 5 折 ¥0.02，官网同价 ¥0.04）");
+  const quoteLine = el("div", { class: "vr-cloud-search-quote muted" }, "输入关键词后自动核对 24h 缓存与报价（缓存 5 折 ¥0.02，红狐官网同价 ¥0.04）");
   const resultWrap = el("div", { class: "vr-cloud-search-results" });
   const errLine = el("div", { class: "vr-add-error" });
 
@@ -578,7 +578,7 @@ export function renderCloudAccountSearchPane(container, footContainer, { groupIn
     const kw = kwInput.value.trim();
     if (!kw) {
       lastQuote = null;
-      quoteLine.textContent = "输入关键词后自动核对 24h 缓存与报价（缓存 5 折 ¥0.02，官网同价 ¥0.04）";
+      quoteLine.textContent = "输入关键词后自动核对 24h 缓存与报价（缓存 5 折 ¥0.02，红狐官网同价 ¥0.04）";
       searchBtn.textContent = "搜索";
       return;
     }
@@ -1018,7 +1018,7 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, ope
       statusPill = el("span", { class: "vr-cloud-pill" }, "服务暂未开启");
     } else if (needLogin) {
       statusPill = el("span", { class: "vr-cloud-pill is-cache" },
-        `24h 共享缓存半价 ${fmtYuanCents(meta?.cachePriceCents ?? 2)} · 官网同价 ${fmtYuanCents(meta?.basePriceCents ?? 4)}`
+        `24h 共享缓存半价 ${fmtYuanCents(meta?.cachePriceCents ?? 2)} · 红狐官网同价 ${fmtYuanCents(meta?.basePriceCents ?? 4)}`
       );
     } else if (rankState.quoteLoading) {
       statusPill = el("span", { class: "vr-cloud-pill" }, "核对缓存报价中…");
