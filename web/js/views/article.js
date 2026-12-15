@@ -2436,22 +2436,48 @@ export async function renderArticle(root, ctx, params = {}) {
   // @ Vault Context Mentions & / Slash Commands palette (#420)
   let copilotMenuState = null; // { kind: "at" | "slash", query: string, tokenStart: number, tokenEnd: number, items: [], activeIdx: number }
 
-  function collectVaultRefCandidates(nodes, out = []) {
-    if (!Array.isArray(nodes)) return out;
-    for (const n of nodes) {
-      if (!n || !n.path) continue;
+  // Breadth-first collection so every root-level folder & note in the vault
+  // appears first before deeper descendants (#545).
+  function collectVaultRefCandidates(nodes) {
+    const out = [];
+    const queue = [];
+    for (const n of (Array.isArray(nodes) ? nodes : [])) {
+      if (n && n.path) queue.push({ node: n, depth: 0 });
+    }
+    while (queue.length > 0 && out.length < 600) {
+      const { node: n, depth } = queue.shift();
       if (n.kind === "dir") {
         if (!/^(assets|node_modules|vendor)$/i.test(n.name || "")) {
-          out.push({ kind: "dir", path: n.path, label: `${n.path}/`, desc: "文件夹（近期笔记）" });
+          out.push({
+            kind: "dir",
+            path: n.path,
+            depth,
+            label: `${n.name || n.path}/`,
+            desc: depth === 0 ? "根目录文件夹" : n.path,
+          });
+          if (Array.isArray(n.children)) {
+            for (const ch of n.children) {
+              if (ch && ch.path) queue.push({ node: ch, depth: depth + 1 });
+            }
+          }
         }
-        collectVaultRefCandidates(n.children, out);
       } else if (n.kind === "file" || n.kind === "text") {
-        out.push({ kind: "file", path: n.path, label: n.name || n.path, desc: n.path });
+        const display = String(n.name || n.path).replace(/\.(md|markdown)$/i, "");
+        out.push({
+          kind: "file",
+          path: n.path,
+          depth,
+          label: display,
+          desc: depth === 0 ? "根目录笔记" : n.path,
+        });
       }
-      if (out.length >= 200) break;
     }
     return out;
   }
+
+  // Active drag payload when dragging a note/folder from the left vault sidebar
+  // into the AI 写作助手 composer (#545).
+  let draggingVaultRef = null;
 
   function addContextPath(p) {
     const clean = String(p || "").trim().replace(/\/+$/, "");
@@ -2556,32 +2582,82 @@ export async function renderArticle(root, ctx, params = {}) {
 
   function renderCopilotMenu() {
     clear(aiMentionMenu);
-    if (!copilotMenuState || !copilotMenuState.items.length) {
+    if (!copilotMenuState || (!copilotMenuState.items.length && !copilotMenuState.pickerMode)) {
       aiMentionMenu.classList.add("hidden");
       return;
     }
     const st = copilotMenuState;
     aiMentionMenu.classList.remove("hidden");
     aiMentionMenu.appendChild(el("div", { class: "ic-cop-mention-head" },
-      st.kind === "at" ? "📎 引用文章库文件或目录（↑↓ 选择，Enter 挂载）" : "⚡ 快捷命令与 Skill（↑↓ 选择，Enter 执行）"
+      st.kind === "at"
+        ? "📎 选择要引用的笔记或文件夹（也可直接从左侧拖入输入框）"
+        : "⚡ 快捷命令与技能（↑↓ 选择，Enter 执行）"
     ));
-    st.items.forEach((it, idx) => {
-      const row = el("button", {
-        type: "button",
-        class: "ic-cop-mention-item" + (idx === st.activeIdx ? " is-active" : ""),
-        role: "option",
-        "aria-selected": String(idx === st.activeIdx),
-        onMouseDown: (ev) => {
-          ev.preventDefault();
-          applyCopilotMenuItem(it);
+    if (st.kind === "at" && st.pickerMode) {
+      const searchIn = el("input", {
+        type: "search",
+        class: "ic-cop-mention-search",
+        placeholder: "搜索笔记或文件夹名称…",
+        value: st.query || "",
+        onInput: (ev) => {
+          const q = String(ev.target.value || "").trim().toLowerCase();
+          st.query = q;
+          const all = st.allItems || [];
+          st.items = (q ? all.filter((c) => c.path.toLowerCase().includes(q) || c.label.toLowerCase().includes(q)) : all).slice(0, 120);
+          st.activeIdx = 0;
+          renderCopilotMenuItemsOnly();
         },
-      },
-        el("span", { class: "ic-cop-mention-ico", "aria-hidden": "true" }, it.icon || (it.kind === "dir" ? "📁" : "📄")),
-        el("span", { class: "ic-cop-mention-lbl" }, it.label),
-        el("span", { class: "ic-cop-mention-desc" }, it.desc || "")
-      );
-      aiMentionMenu.appendChild(row);
-    });
+        onKeyDown: (ev) => {
+          if (ev.key === "Escape") {
+            ev.preventDefault();
+            closeCopilotMenu();
+            aiInput.focus();
+          } else if (ev.key === "ArrowDown" && st.items.length) {
+            ev.preventDefault();
+            st.activeIdx = (st.activeIdx + 1) % st.items.length;
+            renderCopilotMenuItemsOnly();
+          } else if (ev.key === "ArrowUp" && st.items.length) {
+            ev.preventDefault();
+            st.activeIdx = (st.activeIdx - 1 + st.items.length) % st.items.length;
+            renderCopilotMenuItemsOnly();
+          } else if (ev.key === "Enter" && st.items.length) {
+            ev.preventDefault();
+            applyCopilotMenuItem(st.items[st.activeIdx] || st.items[0]);
+          }
+        },
+      });
+      aiMentionMenu.appendChild(searchIn);
+      requestAnimationFrame(() => {
+        if (searchIn.isConnected && document.activeElement !== searchIn) searchIn.focus();
+      });
+    }
+    const listWrap = el("div", { class: "col", style: { gap: "2px" } });
+    const renderCopilotMenuItemsOnly = () => {
+      clear(listWrap);
+      if (!st.items.length) {
+        listWrap.appendChild(el("div", { class: "muted", style: { fontSize: "12px", padding: "8px", textAlign: "center" } }, "未找到匹配的笔记或文件夹"));
+        return;
+      }
+      st.items.forEach((it, idx) => {
+        const row = el("button", {
+          type: "button",
+          class: "ic-cop-mention-item" + (idx === st.activeIdx ? " is-active" : ""),
+          role: "option",
+          "aria-selected": String(idx === st.activeIdx),
+          onMouseDown: (ev) => {
+            ev.preventDefault();
+            applyCopilotMenuItem(it);
+          },
+        },
+          el("span", { class: "ic-cop-mention-ico", "aria-hidden": "true" }, it.icon || (it.kind === "dir" ? "📁" : "📄")),
+          el("span", { class: "ic-cop-mention-lbl" }, it.label),
+          el("span", { class: "ic-cop-mention-desc" }, it.desc || "")
+        );
+        listWrap.appendChild(row);
+      });
+    };
+    renderCopilotMenuItemsOnly();
+    aiMentionMenu.appendChild(listWrap);
   }
 
   function applyCopilotMenuItem(item) {
@@ -2608,13 +2684,17 @@ export async function renderArticle(root, ctx, params = {}) {
     const pos = aiInput.selectionStart ?? val.length;
     const before = val.slice(0, pos);
     if (forceKind === "at") {
+      if (copilotMenuState?.kind === "at" && copilotMenuState?.pickerMode) {
+        closeCopilotMenu();
+        return;
+      }
       const cands = collectVaultRefCandidates(vault?.tree || []);
-      const items = cands.slice(0, 10);
+      const items = cands.slice(0, 120);
       if (!items.length) {
         toast("当前文章库暂无可引用的文件");
         return;
       }
-      copilotMenuState = { kind: "at", query: "", tokenStart: pos, tokenEnd: pos, items, activeIdx: 0 };
+      copilotMenuState = { kind: "at", pickerMode: true, query: "", tokenStart: pos, tokenEnd: pos, allItems: cands, items, activeIdx: 0 };
       renderCopilotMenu();
       return;
     }
@@ -2637,7 +2717,7 @@ export async function renderArticle(root, ctx, params = {}) {
       const filtered = q
         ? cands.filter((c) => c.path.toLowerCase().includes(q) || c.label.toLowerCase().includes(q))
         : cands;
-      const items = filtered.slice(0, 10);
+      const items = filtered.slice(0, 40);
       if (items.length) {
         copilotMenuState = { kind: "at", query: q, tokenStart, tokenEnd: pos, items, activeIdx: 0 };
         renderCopilotMenu();
@@ -3525,7 +3605,9 @@ export async function renderArticle(root, ctx, params = {}) {
     aiAdvPanel,
     aiWriteBar
   );
+  const aiDropHint = el("div", { class: "ic-cop-drop-hint hidden" }, "松开即可将笔记/文件夹添加为 AI 参考上下文");
   const aiPaneComposer = el("div", { class: "ic-cop-composer-wrap" },
+    aiDropHint,
     aiMentionMenu,
     aiHmarkBanner,
     aiWriteCtxBar,
@@ -3547,6 +3629,53 @@ export async function renderArticle(root, ctx, params = {}) {
       )
     )
   );
+  // Accept dragged notes or folders from the left vault sidebar (#545).
+  const hasVaultRefDrag = (ev) => {
+    if (draggingVaultRef?.path) return true;
+    const types = Array.from(ev.dataTransfer?.types || []);
+    return types.includes("application/x-handraw-vault-ref");
+  };
+  let composerDragDepth = 0;
+  aiPaneComposer.addEventListener("dragenter", (ev) => {
+    if (!hasVaultRefDrag(ev)) return;
+    ev.preventDefault();
+    composerDragDepth++;
+    aiPaneComposer.classList.add("is-drop-target");
+    aiDropHint.classList.remove("hidden");
+  });
+  aiPaneComposer.addEventListener("dragover", (ev) => {
+    if (!hasVaultRefDrag(ev)) return;
+    ev.preventDefault();
+    if (ev.dataTransfer) ev.dataTransfer.dropEffect = "copy";
+    aiPaneComposer.classList.add("is-drop-target");
+    aiDropHint.classList.remove("hidden");
+  });
+  aiPaneComposer.addEventListener("dragleave", (ev) => {
+    if (!hasVaultRefDrag(ev)) return;
+    composerDragDepth = Math.max(0, composerDragDepth - 1);
+    if (composerDragDepth === 0) {
+      aiPaneComposer.classList.remove("is-drop-target");
+      aiDropHint.classList.add("hidden");
+    }
+  });
+  aiPaneComposer.addEventListener("drop", (ev) => {
+    if (!hasVaultRefDrag(ev)) return;
+    ev.preventDefault();
+    composerDragDepth = 0;
+    aiPaneComposer.classList.remove("is-drop-target");
+    aiDropHint.classList.add("hidden");
+    let ref = draggingVaultRef;
+    try {
+      const raw = ev.dataTransfer?.getData("application/x-handraw-vault-ref");
+      if (raw) ref = JSON.parse(raw);
+    } catch {}
+    draggingVaultRef = null;
+    if (ref?.path) {
+      addContextPath(ref.path);
+      aiInput.focus();
+      toast(`已添加参考：${ref.name || ref.path}`);
+    }
+  });
   const aiPaneBody = el("div", { class: "ic-obs-drawer-pane" }, aiPaneHead, aiHistoryPanel, copilotFeed, aiPaneComposer);
 
   const linksPaneBody = el("div", { class: "ic-obs-drawer-pane hidden" }, linksCtrl.panelEl);
@@ -6366,6 +6495,22 @@ export async function renderArticle(root, ctx, params = {}) {
         const dirWrap = el("div", {
           class: "ic-vault-dir-wrap" + (isSelected ? " is-selected" : "") + (isDotNode ? " is-hidden-dot" : ""),
           "data-dir-path": node.path,
+          draggable: "true",
+        });
+        dirWrap.addEventListener("dragstart", (ev) => {
+          const payload = { kind: "dir", path: node.path, name: node.name };
+          draggingVaultRef = payload;
+          try {
+            ev.dataTransfer?.setData("application/x-handraw-vault-ref", JSON.stringify(payload));
+            ev.dataTransfer?.setData("text/plain", `@${node.path}`);
+            if (ev.dataTransfer) ev.dataTransfer.effectAllowed = "copy";
+          } catch {}
+        });
+        dirWrap.addEventListener("dragend", () => {
+          draggingVaultRef = null;
+          composerDragDepth = 0;
+          aiPaneComposer.classList.remove("is-drop-target");
+          aiDropHint.classList.add("hidden");
         });
         const dirBtn = el("button", {
           type: "button",
@@ -6434,6 +6579,7 @@ export async function renderArticle(root, ctx, params = {}) {
         class: "ic-vault-file-wrap" + (isActive ? " is-active" : "") + (isAsset ? ` is-asset is-asset-${nodeKind}` : "") + (isDotFile ? " is-hidden-dot" : ""),
         "data-file-path": node.path,
         "data-file-kind": nodeKind,
+        draggable: isAsset ? "false" : "true",
       },
         el("button", {
           type: "button",
@@ -6472,6 +6618,24 @@ export async function renderArticle(root, ctx, params = {}) {
           },
         }, "×")
       );
+      if (!isAsset || nodeKind === "text") {
+        row.setAttribute("draggable", "true");
+        row.addEventListener("dragstart", (ev) => {
+          const payload = { kind: nodeKind, path: node.path, name: displayName || node.name };
+          draggingVaultRef = payload;
+          try {
+            ev.dataTransfer?.setData("application/x-handraw-vault-ref", JSON.stringify(payload));
+            ev.dataTransfer?.setData("text/plain", `@${node.path}`);
+            if (ev.dataTransfer) ev.dataTransfer.effectAllowed = "copy";
+          } catch {}
+        });
+        row.addEventListener("dragend", () => {
+          draggingVaultRef = null;
+          composerDragDepth = 0;
+          aiPaneComposer.classList.remove("is-drop-target");
+          aiDropHint.classList.add("hidden");
+        });
+      }
       row.addEventListener("contextmenu", (e) => {
         openTreeContextMenu(e, { kind: nodeKind, path: node.path, name: node.name }, row);
       });
