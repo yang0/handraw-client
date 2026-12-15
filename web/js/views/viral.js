@@ -554,6 +554,20 @@ export async function renderViral(root, ctx) {
     const ev = msg?.data || {};
     if (kind === "viral_radar") {
       const action = String(ev?.action || "");
+      if (action === "post_updated" && ev?.post?.id) {
+        const up = ev.post;
+        const idx = state.radarPosts.findIndex((p) => p.id === up.id);
+        if (idx >= 0) {
+          Object.assign(state.radarPosts[idx], up);
+          const oldCard = bodyEl?.querySelector?.(`[data-radar-post-id="${CSS.escape(up.id)}"]`);
+          if (oldCard && oldCard.parentElement) {
+            const freshCard = renderRadarCard(state.radarPosts[idx]);
+            oldCard.replaceWith(freshCard);
+            currentMasonryGrid?.relayout?.();
+          }
+        }
+        return;
+      }
       const aid = String(ev?.accountId || "");
       if (aid) {
         const acc = state.accounts.find((a) => a.id === aid);
@@ -904,6 +918,9 @@ export async function renderViral(root, ctx) {
       if (liveJob.status === "queued") return `排队 ${deepFetchPercent(liveJob)}%`;
       return `深抓 ${deepFetchPercent(liveJob)}%`;
     }
+    if (post?.platform === "wechat_article") {
+      return post?.fullFetchedAt ? "✓ 已抓全文" : "抓全文 · 免费";
+    }
     return post?.fullFetchedAt ? "已全量" : "抓全文";
   }
 
@@ -917,7 +934,7 @@ export async function renderViral(root, ctx) {
       const live = activeDeepFetchForPost(pid);
       b.textContent = deepFetchBtnText(post, live);
       b.disabled = Boolean(live);
-      if (b.classList.contains("vr-x-act-btn")) {
+      if (b.classList.contains("vr-x-act-btn") || b.classList.contains("vr-wx-free-btn")) {
         b.classList.toggle("is-saved", Boolean(post?.fullFetchedAt && !live));
       }
       if (post?.fullFetchedAt && !live) {
@@ -929,8 +946,10 @@ export async function renderViral(root, ctx) {
             title: `已完成单条全量深抓并落盘（${fmtDateShort(post.fullFetchedAt)}）`,
           }, "✓ 已抓全文");
           const tlHost = cardNode.querySelector(".vr-wf-badges-tl");
+          const wxLeft = cardNode.querySelector(".vr-wx-head-left");
           const xRight = cardNode.querySelector(".vr-x-head-right");
           if (tlHost) tlHost.appendChild(badgeEl);
+          else if (wxLeft) wxLeft.appendChild(badgeEl);
           else if (xRight) xRight.insertBefore(badgeEl, xRight.firstChild);
         }
       }
@@ -2203,9 +2222,217 @@ export async function renderViral(root, ctx) {
     return card;
   }
 
+  function renderWechatRadarCard(post) {
+    const isOutlier = Number(post.outlierRatio || 0) >= 2.0;
+    const rawTitle = String(post.title || "").trim() || "未命名公众号文章";
+    const summaryText = String(post.summary || "").trim();
+    const coverURL = post.coverUrl ? viralCoverImg(post.coverUrl) : "";
+    const hasRatio = Boolean(post.coverWidth > 0 && post.coverHeight > 0);
+    const liveDeep = activeDeepFetchForPost(post.id);
+
+    const headRow = el("div", { class: "vr-wx-head" + (coverURL ? " hidden" : "") },
+      el("div", { class: "vr-wx-head-left" },
+        el("span", { class: "vr-plat-badge is-wx", style: { position: "static" } }, "公众号"),
+        post.fullFetchedAt
+          ? el("span", {
+              class: "vr-full-pill",
+              "data-full-badge-post": post.id,
+              title: `已通过内置免费抓取落盘正文（${fmtDateShort(post.fullFetchedAt)}）`,
+            }, "✓ 已抓全文")
+          : null,
+        !post.isRead ? el("span", { class: "vr-new-pill" }, "NEW") : null
+      ),
+      el("div", { class: "vr-wx-head-right" },
+        isOutlier
+          ? el("span", {
+              class: "vr-outlier-pill",
+              style: { position: "static" },
+              title: `互动达到该公众号近期中位数的 ${post.outlierRatio} 倍`,
+            }, `🔥 ${post.outlierRatio}×`)
+          : null
+      )
+    );
+
+    let coverEl = null;
+    if (coverURL) {
+      const coverImg = el("img", {
+        src: coverURL,
+        alt: rawTitle,
+        loading: "lazy",
+        decoding: "async",
+        dataset: { src: coverURL, sized: hasRatio ? "1" : "0" },
+        onLoad: (ev) => {
+          const img = ev.currentTarget;
+          img.dataset.sized = "1";
+          if (!hasRatio && img.naturalWidth > 0 && img.naturalHeight > 0 && coverEl) {
+            const clampedH = Math.min(img.naturalHeight, Math.round(img.naturalWidth * 1.1));
+            const nextRatio = `${img.naturalWidth} / ${clampedH}`;
+            if (coverEl.style.aspectRatio !== nextRatio) {
+              coverEl.style.aspectRatio = nextRatio;
+              currentMasonryGrid?.relayout?.();
+            }
+          }
+        },
+        onError: () => {
+          coverEl?.remove();
+          headRow.classList.remove("hidden");
+          currentMasonryGrid?.relayout?.();
+        },
+      });
+      ensureImgRecycleObserver()?.observe(coverImg);
+      coverEl = el("div", {
+        class: "vr-wx-cover",
+        style: hasRatio ? { aspectRatio: `${post.coverWidth} / ${post.coverHeight}` } : {},
+      },
+        coverImg,
+        el("div", { class: "vr-wf-badges-tl" },
+          el("span", { class: "vr-plat-badge is-wx", style: { position: "static" } }, "公众号"),
+          post.fullFetchedAt
+            ? el("span", { class: "vr-full-pill", "data-full-badge-post": post.id }, "✓ 已抓全文")
+            : null,
+          !post.isRead ? el("span", { class: "vr-new-pill" }, "NEW") : null
+        ),
+        isOutlier
+          ? el("div", { class: "vr-wf-badges-tr" },
+              el("span", {
+                class: "vr-outlier-pill",
+                style: { position: "static" },
+                title: `互动达到该公众号近期中位数的 ${post.outlierRatio} 倍`,
+              }, `🔥 ${post.outlierRatio}×`)
+            )
+          : null
+      );
+    }
+
+    const m = post.metrics || {};
+    const statItems = [];
+    if (m.views > 0) statItems.push(el("span", { title: "阅读量" }, `👁 ${fmtCount(m.views)}`));
+    if (m.likes > 0) statItems.push(el("span", { title: "点赞" }, `👍 ${fmtCount(m.likes)}`));
+    if (m.collects > 0) statItems.push(el("span", { title: "在看 / 收藏" }, `★ ${fmtCount(m.collects)}`));
+    if (m.comments > 0) statItems.push(el("span", { title: "评论" }, `💬 ${fmtCount(m.comments)}`));
+    if (m.shares > 0) statItems.push(el("span", { title: "转发" }, `↗ ${fmtCount(m.shares)}`));
+
+    const quickSaveBtn = el("button", {
+      type: "button",
+      class: "vr-x-act-btn" + (post.savedViralId ? " is-saved" : ""),
+      "data-save-btn-post": post.id,
+      title: post.savedViralId ? "已收入爆款库" : "收入我的爆款库",
+      onClick: async (e) => {
+        e.stopPropagation();
+        if (quickSaveBtn.disabled) return;
+        quickSaveBtn.disabled = true;
+        try {
+          const res = await api("POST", `/api/viral/radar/posts/${encodeURIComponent(post.id)}/save`, {});
+          post.savedViralId = res?.item?.id || "saved";
+          post.isRead = true;
+          card.classList.remove("is-unread");
+          card.querySelector(".vr-new-pill")?.remove();
+          quickSaveBtn.classList.add("is-saved");
+          quickSaveBtn.textContent = "★ 已收";
+          toast(`✓ 已收入「我的爆款库」：${rawTitle}`);
+          await loadVault();
+        } catch (err) {
+          toast(err?.message || "收藏失败");
+          quickSaveBtn.disabled = false;
+        }
+      },
+    }, post.savedViralId ? "★ 已收" : "☆ 收藏");
+
+    const freeDeepBtn = el("button", {
+      type: "button",
+      class: "vr-wx-free-btn" + (post.fullFetchedAt ? " is-saved" : ""),
+      "data-deep-btn-post": post.id,
+      disabled: Boolean(liveDeep),
+      title: post.fullFetchedAt
+        ? "已完成免费抓全文，点击打开阅读"
+        : "复用客户端内置抓取能力免费提取正文、封面与配图（不消耗积分或余额）",
+      onClick: async (e) => {
+        e.stopPropagation();
+        if (post.fullFetchedAt) {
+          openRadarPostModal(post, card);
+          return;
+        }
+        freeDeepBtn.disabled = true;
+        freeDeepBtn.textContent = "抓取 22%";
+        await triggerPostDeepFetch(post, false);
+        syncDeepFetchButtons();
+      },
+    }, deepFetchBtnText(post, liveDeep));
+
+    const bodyBox = el("div", { class: "vr-wx-body" },
+      headRow,
+      el("h3", { class: "vr-wx-title" }, rawTitle),
+      summaryText && summaryText !== rawTitle ? el("p", { class: "vr-wx-excerpt" }, summaryText) : null,
+      el("div", { class: "vr-wx-meta" },
+        el("button", {
+          type: "button",
+          class: "vr-author-btn",
+          title: `只看「${post.authorName || "该公众号"}」的文章`,
+          onClick: (e) => {
+            e.stopPropagation();
+            if (!post.accountId) return;
+            state.radarAccountId = state.radarAccountId === post.accountId ? "" : post.accountId;
+            void resetAndLoadRadarPosts();
+          },
+        },
+          post.authorAvatar
+            ? el("img", {
+                class: "vr-mini-ava",
+                src: viralCoverImg(post.authorAvatar),
+                alt: "",
+                loading: "lazy",
+                onError: (ev) => { ev.currentTarget.style.display = "none"; },
+              })
+            : null,
+          el("span", { class: "vr-author" }, post.authorName || "公众号")
+        ),
+        el("span", { class: "muted", style: { fontSize: "11px", flexShrink: 0 } }, fmtRelativeTime(post.publishedAt || post.fetchedAt))
+      ),
+      statItems.length ? el("div", { class: "vr-wx-stats" }, ...statItems) : null,
+      el("div", { class: "vr-wx-foot" },
+        freeDeepBtn,
+        el("div", { class: "vr-x-acts-group" },
+          quickSaveBtn,
+          post.sourceUrl
+            ? el("button", {
+                type: "button",
+                class: "vr-x-act-btn",
+                title: `复制原文链接：${post.sourceUrl}`,
+                onClick: async (e) => {
+                  e.stopPropagation();
+                  toast(await copyText(post.sourceUrl) ? "✓ 已复制原文链接" : "复制失败");
+                },
+              }, "🔗")
+            : null,
+          post.sourceUrl
+            ? el("button", {
+                type: "button",
+                class: "vr-x-act-btn",
+                title: "在浏览器打开原文",
+                onClick: (e) => {
+                  e.stopPropagation();
+                  openURL(post.sourceUrl);
+                },
+              }, "↗")
+            : null
+        )
+      )
+    );
+
+    const card = el("article", {
+      class: "vr-card vr-wf-card vr-wx-card" + (!post.isRead ? " is-unread" : ""),
+      dataset: { radarPostId: post.id },
+      onClick: () => openRadarPostModal(post, card),
+    }, coverEl, bodyBox);
+    return card;
+  }
+
   function renderRadarCard(post) {
     if (post.platform === "x_article") {
       return renderXRadarCard(post);
+    }
+    if (post.platform === "wechat_article") {
+      return renderWechatRadarCard(post);
     }
     const pInfo = platformInfo(post.platform);
     const hasRatio = Boolean(post.coverWidth > 0 && post.coverHeight > 0);
@@ -2493,7 +2720,10 @@ export async function renderViral(root, ctx) {
         : null;
 
       const postAcc = state.accounts.find((a) => a.id === post.accountId);
-      const isCloudWechatPost = postAcc?.engine === "cloud" && (post.platform === "wechat_article" || post.platform === "wechat_channels");
+      // WeChat Official Account articles always use the FREE built-in article extractor;
+      // only WeChat Channels (视频号) needs paid cloud detail (#548).
+      const isCloudWechatPost = postAcc?.engine === "cloud" && post.platform === "wechat_channels";
+      const isFreeWechatArticle = post.platform === "wechat_article";
       const deepBtn = isCloudWechatPost
         ? el("button", {
             type: "button",
@@ -2511,7 +2741,9 @@ export async function renderViral(root, ctx) {
             type: "button",
             class: "btn btn-sm" + (!post.fullFetchedAt && !liveDeep ? " btn-primary" : ""),
             disabled: Boolean(liveDeep),
-            title: "独立轨道深抓完整正文、全套配图、标签与热门评论，完成后自动收入「我的爆款库」",
+            title: isFreeWechatArticle
+              ? "免费直连抓取公众号原文、封面图与全部配图（复用客户端内置能力，不走收费接口），抓完自动收入「我的爆款库」"
+              : "独立轨道深抓完整正文、全套配图、标签与热门评论，完成后自动收入「我的爆款库」",
             onClick: async () => {
               deepBtn.disabled = true;
               deepBtn.textContent = "深抓 8%";
@@ -2521,7 +2753,9 @@ export async function renderViral(root, ctx) {
             },
           }, liveDeep
             ? `深抓 ${deepFetchPercent(liveDeep)}%`
-            : (post.fullFetchedAt ? "刷新全量" : (errDeep ? "重试深抓" : "抓取全文")));
+            : (isFreeWechatArticle
+                ? (post.fullFetchedAt ? "刷新全文 · 免费" : "抓全文 · 免费")
+                : (post.fullFetchedAt ? "刷新全量" : (errDeep ? "重试深抓" : "抓取全文"))));
 
       // ---------- Right Top Sticky Author Bar (XHS-style) ----------
       const authorLabel = post.authorName || "对标博主";
@@ -2595,7 +2829,9 @@ export async function renderViral(root, ctx) {
                     ? (liveDeep.message || "独立深抓线正在提取完整正文、全套配图与热评，完成后自动收入爆款库…")
                     : (errDeep
                         ? `上次深抓未完成：${errDeep.error || errDeep.message || "请重试"}`
-                        : "当前为雷达轻量摘要 · 抓全文后将自动收入「我的爆款库」")
+                        : (isFreeWechatArticle
+                            ? "当前为雷达轻量摘要 · 点击右侧「抓全文 · 免费」直接复用本地抓取，不走收费接口"
+                            : "当前为雷达轻量摘要 · 抓全文后将自动收入「我的爆款库」"))
                 )
               ),
               liveDeep

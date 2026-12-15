@@ -6600,8 +6600,9 @@ dialog.modal-asset-detail {
 }
 .vr-text-cover {
   font-weight: 700;
-  font-size: 14.5px;
+  font-size: 14px;
   line-height: 1.5;
+  padding: 36px 14px 16px;
   color: var(--ink);
   display: -webkit-box;
   -webkit-line-clamp: 3;
@@ -7105,6 +7106,130 @@ dialog.modal.modal-viral-detail .modal-body {
   -webkit-line-clamp: 6;
   -webkit-box-orient: vertical;
   overflow: hidden;
+}
+
+/* Editorial WeChat Official Account card (#548) */
+.vr-wx-card {
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  cursor: pointer;
+}
+.vr-wx-cover {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: color-mix(in srgb, #16914c 6%, var(--surface-2));
+  overflow: hidden;
+  border-bottom: 1px solid var(--line);
+}
+.vr-wx-cover img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
+  transition: transform 220ms ease;
+}
+.vr-wx-card:hover .vr-wx-cover img {
+  transform: scale(1.02);
+}
+.vr-wx-cover .pp-card-hover-bar {
+  opacity: 0;
+  transform: translateY(4px);
+  transition: opacity 150ms ease, transform 150ms ease;
+}
+.vr-wx-card:hover .vr-wx-cover .pp-card-hover-bar {
+  opacity: 1;
+  transform: translateY(0);
+}
+.vr-wx-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 13px 11px;
+}
+.vr-wx-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.vr-wx-head-left,
+.vr-wx-head-right {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.vr-wx-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.48;
+  color: var(--ink);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+.vr-wx-excerpt {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--ink-muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+.vr-wx-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 2px;
+}
+.vr-wx-stats {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+.vr-wx-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--line);
+}
+.vr-wx-free-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, #16914c 30%, var(--line));
+  background: color-mix(in srgb, #16914c 8%, var(--paper));
+  color: #15733e;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.vr-wx-free-btn:hover:not(:disabled) {
+  border-color: color-mix(in srgb, #16914c 55%, var(--line));
+  background: color-mix(in srgb, #16914c 14%, var(--paper));
+}
+.vr-wx-free-btn.is-saved {
+  border-color: var(--line);
+  background: var(--surface-2);
+  color: var(--ink-muted);
 }
 
 /* Native X-style rich text + multi-image card */

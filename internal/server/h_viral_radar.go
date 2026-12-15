@@ -168,6 +168,15 @@ func (s *Server) viralRadarListPosts(_ http.ResponseWriter, req *http.Request) (
 		Offset:       offset,
 		Limit:        limit,
 	})
+	var hydrateIDs []string
+	for _, p := range res.Posts {
+		if p.Platform == viral.PlatformWechatArticle && strings.TrimSpace(p.CoverURL) == "" && strings.Contains(strings.ToLower(p.SourceURL), "mp.weixin.qq.com") {
+			hydrateIDs = append(hydrateIDs, p.ID)
+		}
+	}
+	if len(hydrateIDs) > 0 {
+		go r.HydrateWechatPostCovers(hydrateIDs)
+	}
 	return res, nil
 }
 

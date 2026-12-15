@@ -90,6 +90,9 @@ type RadarService struct {
 	deepFetchCancels        map[string]context.CancelFunc // jobID -> cancel func for direct deep-fetch goroutines
 	deepFetchWorkerLastSeen time.Time
 	onDeepFetchDone         func(post *RadarPost) string // optional hook to auto-archive deep-fetched post into Viral Vault (#518)
+
+	wxHydrateMu        sync.Mutex
+	wxHydrateAttempted map[string]time.Time // postID -> last free cover hydration attempt (#548)
 }
 
 type radarSyncState struct {

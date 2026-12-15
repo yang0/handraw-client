@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -823,46 +824,235 @@ func extractImagesFromHTML(frag string, maxCount int) []string {
 	return out
 }
 
-func fetchWechatPostDeepDirect(ctx context.Context, hc *http.Client, targetURL string, out *DeepFetchWorkerReport, onProgress func(int, string, string)) error {
+var wechatMobileUA = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 MicroMessenger/8.0.48 NetType/WIFI Language/zh_CN"
+
+// canonicalizeWechatArticleFetchURL normalizes mp.weixin.qq.com/s?__biz=... URLs so
+// WeChat returns the full HTML instead of a 17KB "环境异常" anti-bot stub (#548).
+func canonicalizeWechatArticleFetchURL(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	u, err := url.Parse(s)
+	if err != nil {
+		return s
+	}
+	host := strings.ToLower(u.Hostname())
+	if !strings.HasSuffix(host, "mp.weixin.qq.com") {
+		return s
+	}
+	q := u.Query()
+	if q.Get("__biz") != "" && q.Get("mid") != "" && q.Get("sn") != "" {
+		if q.Get("chksm") == "" {
+			q.Set("chksm", "c")
+		}
+		if q.Get("scene") == "" {
+			q.Set("scene", "27")
+		}
+		// Keep __biz= unescaped trailing '==' matching WeChat's native canonical URL.
+		u.RawQuery = strings.ReplaceAll(q.Encode(), "%3D", "=")
+		if u.Fragment == "" {
+			u.Fragment = "wechat_redirect"
+		}
+		return u.String()
+	}
+	return s
+}
+
+func extractHTMLMetaContent(chunk, propName string) string {
+	reTag := regexp.MustCompile(`(?is)<meta\b[^>]+>`)
+	reProp := regexp.MustCompile(`(?is)(?:property|name)\s*=\s*["']([^"']+)["']`)
+	reCont := regexp.MustCompile(`(?is)content\s*=\s*["']([^"']*)["']`)
+	for _, tag := range reTag.FindAllString(chunk, 120) {
+		pm := reProp.FindStringSubmatch(tag)
+		if len(pm) < 2 || !strings.EqualFold(strings.TrimSpace(pm[1]), propName) {
+			continue
+		}
+		if cm := reCont.FindStringSubmatch(tag); len(cm) >= 2 {
+			val := strings.TrimSpace(html.UnescapeString(cm[1]))
+			if val != "" {
+				return val
+			}
+		}
+	}
+	return ""
+}
+
+func fetchWechatHTMLWithFallback(ctx context.Context, hc *http.Client, targetURL string, maxReadBytes int64) (string, error) {
 	if hc == nil {
 		hc = &http.Client{Timeout: 20 * time.Second}
 	}
-	if onProgress != nil {
-		onProgress(22, "fetching", "正在请求公众号文章页面…")
+	fetchURL := canonicalizeWechatArticleFetchURL(targetURL)
+	uas := []string{radarBrowserUA, wechatMobileUA}
+	var lastErr error
+	for _, ua := range uas {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, fetchURL, nil)
+		if err != nil {
+			return "", err
+		}
+		req.Header.Set("User-Agent", ua)
+		req.Header.Set("Referer", "https://mp.weixin.qq.com/")
+		req.Header.Set("Accept", "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8")
+		req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9")
+
+		resp, err := hc.Do(req)
+		if err != nil {
+			lastErr = fmt.Errorf("访问公众号文章失败：%w", err)
+			continue
+		}
+		raw, readErr := io.ReadAll(io.LimitReader(resp.Body, maxReadBytes))
+		resp.Body.Close()
+		if readErr != nil {
+			lastErr = readErr
+			continue
+		}
+		if resp.StatusCode >= 400 {
+			return "", fmt.Errorf("公众号文章返回 HTTP %d", resp.StatusCode)
+		}
+		page := string(raw)
+		if strings.Contains(page, "环境异常") && strings.Contains(page, "去验证") {
+			lastErr = fmt.Errorf("微信文章页触发临时环境验证，请稍后重试或在浏览器打开")
+			continue
+		}
+		return page, nil
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+	if lastErr != nil {
+		return "", lastErr
+	}
+	return "", fmt.Errorf("未能获取公众号文章页面")
+}
+
+// HydrateWechatPostCovers fetches free og:image cover URLs and og:description
+// summaries from mp.weixin.qq.com article <head> (capped to 192 KB per article)
+// for cloud-synced or feed posts missing cover images (#548).
+func (s *RadarService) HydrateWechatPostCovers(postIDs []string) {
+	if len(postIDs) == 0 {
+		return
+	}
+	now := time.Now()
+	s.wxHydrateMu.Lock()
+	if s.wxHydrateAttempted == nil {
+		s.wxHydrateAttempted = map[string]time.Time{}
+	}
+	var todo []string
+	for _, id := range postIDs {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if prev, ok := s.wxHydrateAttempted[id]; ok && now.Sub(prev) < 6*time.Hour {
+			continue
+		}
+		s.wxHydrateAttempted[id] = now
+		todo = append(todo, id)
+		if len(todo) >= 24 {
+			break
+		}
+	}
+	s.wxHydrateMu.Unlock()
+	if len(todo) == 0 {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+	defer cancel()
+
+	hc := s.directHTTP
+	if hc == nil {
+		hc = s.httpClient
+	}
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 2)
+	for i, id := range todo {
+		post, err := s.GetPost(id)
+		if err != nil || post == nil || NormalizePlatform(post.Platform) != PlatformWechatArticle {
+			continue
+		}
+		if strings.TrimSpace(post.CoverURL) != "" || !strings.Contains(strings.ToLower(post.SourceURL), "mp.weixin.qq.com") {
+			continue
+		}
+		wg.Add(1)
+		go func(idx int, p *RadarPost) {
+			defer wg.Done()
+			if idx > 0 {
+				select {
+				case <-time.After(220 * time.Millisecond):
+				case <-ctx.Done():
+					return
+				}
+			}
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				return
+			}
+			headChunk, err := fetchWechatHTMLWithFallback(ctx, hc, p.SourceURL, 192*1024)
+			if err != nil || headChunk == "" {
+				return
+			}
+			cov := normalizeHTTPURL(extractHTMLMetaContent(headChunk, "og:image"))
+			if cov == "" {
+				cov = normalizeHTTPURL(extractHTMLMetaContent(headChunk, "twitter:image"))
+			}
+			desc := trimRuneLen(strings.TrimSpace(extractHTMLMetaContent(headChunk, "og:description")), 360)
+			if desc == "" {
+				desc = trimRuneLen(strings.TrimSpace(extractHTMLMetaContent(headChunk, "description")), 360)
+			}
+			if cov == "" && desc == "" {
+				return
+			}
+			latest, gErr := s.GetPost(p.ID)
+			if gErr != nil || latest == nil {
+				return
+			}
+			changed := false
+			if cov != "" && latest.CoverURL == "" {
+				latest.CoverURL = cov
+				changed = true
+			}
+			if desc != "" && latest.Summary == "" {
+				latest.Summary = desc
+				changed = true
+			}
+			if !changed {
+				return
+			}
+			if err := s.savePost(latest); err == nil {
+				s.emit("viral_radar", map[string]any{
+					"action": "post_updated",
+					"post":   latest,
+				})
+			}
+		}(i, post)
+	}
+	wg.Wait()
+}
+
+func fetchWechatPostDeepDirect(ctx context.Context, hc *http.Client, targetURL string, out *DeepFetchWorkerReport, onProgress func(int, string, string)) error {
+	if onProgress != nil {
+		onProgress(22, "fetching", "正在免费直连获取公众号全文…")
+	}
+	page, err := fetchWechatHTMLWithFallback(ctx, hc, targetURL, 8<<20)
 	if err != nil {
 		return err
 	}
-	req.Header.Set("User-Agent", radarBrowserUA)
-	req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9")
-	resp, err := hc.Do(req)
-	if err != nil {
-		return fmt.Errorf("访问公众号文章失败：%w", err)
-	}
-	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-	resp.Body.Close()
-	if readErr != nil {
-		return readErr
-	}
-	if resp.StatusCode >= 400 {
-		return fmt.Errorf("公众号文章返回 HTTP %d", resp.StatusCode)
-	}
 	if onProgress != nil {
-		onProgress(54, "extracting", fmt.Sprintf("页面已下载（%.1f KB），正在提取正文与高清插图…", float64(len(raw))/1024.0))
-	}
-	page := string(raw)
-	if strings.Contains(page, "环境异常") && strings.Contains(page, "去验证") {
-		return fmt.Errorf("微信文章页触发临时环境验证，请稍后重试或在浏览器打开")
+		onProgress(54, "extracting", fmt.Sprintf("页面已下载（%.1f KB），正在提取正文与高清插图…", float64(len(page))/1024.0))
 	}
 
 	if m := dfWxTitleRe.FindStringSubmatch(page); len(m) == 2 {
 		out.Title = strings.TrimSpace(htmlFragmentToCleanText(m[1]))
-	} else if m := dfOGTitleRe.FindStringSubmatch(page); len(m) == 2 {
-		out.Title = strings.TrimSpace(html.UnescapeString(m[1]))
+	} else if t := extractHTMLMetaContent(page, "og:title"); t != "" {
+		out.Title = t
 	}
-	if m := dfOGImageRe.FindStringSubmatch(page); len(m) == 2 {
+	if cov := normalizeHTTPURL(extractHTMLMetaContent(page, "og:image")); cov != "" {
+		out.CoverURL = cov
+	} else if m := dfOGImageRe.FindStringSubmatch(page); len(m) == 2 {
 		out.CoverURL = normalizeHTTPURL(html.UnescapeString(m[1]))
+	}
+	if desc := extractHTMLMetaContent(page, "og:description"); desc != "" {
+		out.Summary = desc
 	}
 
 	contentHTML := ""
@@ -885,7 +1075,7 @@ func fetchWechatPostDeepDirect(ctx context.Context, hc *http.Client, targetURL s
 		return fmt.Errorf("未能从公众号文章页提取正文或插图")
 	}
 	if onProgress != nil {
-		onProgress(82, "extracting", fmt.Sprintf("已提取正文 %d 字 · %d 张插图…", len([]rune(out.FullText)), len(out.MediaURLs)))
+		onProgress(82, "extracting", fmt.Sprintf("已免费提取正文 %d 字 · %d 张插图…", len([]rune(out.FullText)), len(out.MediaURLs)))
 	}
 	return nil
 }
