@@ -65,6 +65,10 @@ func (s *RadarService) upsertEphemeralPost(in RadarPost, accountID string) (*Rad
 			prev.CoverURL = cu
 			changed = true
 		}
+		if pub := strings.TrimSpace(in.PublishedAt); pub != "" && (prev.PublishedAt == "" || prev.PublishedAt == prev.FetchedAt) {
+			prev.PublishedAt = pub
+			changed = true
+		}
 		if in.Metrics.Views > prev.Metrics.Views {
 			prev.Metrics.Views = in.Metrics.Views
 			changed = true
@@ -110,7 +114,7 @@ func (s *RadarService) upsertEphemeralPost(in RadarPost, accountID string) (*Rad
 		SourceURL:    srcURL,
 		CoverURL:     coverURL,
 		MediaURLs:    mediaURLs,
-		PublishedAt:  firstNonEmptyStr(strings.TrimSpace(in.PublishedAt), nowStr),
+		PublishedAt:  strings.TrimSpace(in.PublishedAt),
 		FetchedAt:    nowStr,
 		Metrics:      in.Metrics,
 		IsRead:       true,

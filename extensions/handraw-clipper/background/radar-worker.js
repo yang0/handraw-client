@@ -341,6 +341,12 @@ function extractXiaohongshuProfileInPage(maxItems, knownItemIds = []) {
         } catch {}
       }
       const xsec = tok ? `?xsec_token=${encodeURIComponent(tok)}&xsec_source=pc_user` : "";
+      let notePubAt = "";
+      const rawNoteTs = Number(card?.time || card?.createTime || card?.lastUpdateTime || entry?.time || entry?.createTime || 0);
+      if (rawNoteTs > 0) {
+        const d = new Date(rawNoteTs > 1e12 ? rawNoteTs : rawNoteTs * 1000);
+        if (!Number.isNaN(d.getTime())) notePubAt = d.toISOString();
+      }
       posts.push({
         itemId: nid,
         title: title.slice(0, 160),
@@ -349,6 +355,7 @@ function extractXiaohongshuProfileInPage(maxItems, knownItemIds = []) {
         coverWidth: Number(cover.width || 0),
         coverHeight: Number(cover.height || 0),
         contentType: card?.type === "video" ? "video" : "note",
+        publishedAt: notePubAt,
         metrics: { likes, metricSource: "clipper" },
       });
       if (posts.length >= maxItems) break;

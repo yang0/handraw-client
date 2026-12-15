@@ -534,7 +534,7 @@ func (s *RadarService) ReportDeepFetchWorkerResult(rep DeepFetchWorkerReport) (*
 	if sum := strings.TrimSpace(rep.Summary); sum != "" && (post.Summary == "" || job.Progress >= 50) {
 		post.Summary = trimRuneLen(sum, 360)
 	}
-	if pub := strings.TrimSpace(rep.PublishedAt); pub != "" && post.PublishedAt == "" {
+	if pub := strings.TrimSpace(rep.PublishedAt); pub != "" && (post.PublishedAt == "" || post.PublishedAt == post.FetchedAt) {
 		post.PublishedAt = pub
 	}
 	if cov := normalizeHTTPURL(rep.CoverURL); cov != "" {

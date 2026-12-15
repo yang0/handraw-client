@@ -393,6 +393,13 @@ async function extractDouyinPostDeepInPage() {
   if (authorNode) authorName = String(authorNode.textContent || "").replace(/^@/, "").trim();
   const avaNode = document.querySelector('[data-e2e="video-author-avatar"] img, .author-avatar img');
   if (avaNode?.src && avaNode.src.startsWith("http")) authorAvatar = avaNode.src.replace(/^http:\/\//i, "https://");
+  let publishedAt = "";
+  const pubRaw = (document.querySelector('[data-e2e="detail-video-publish-time"], .video-info-detail .time')?.textContent || "").trim();
+  const pm = pubRaw.match(/(\d{4}-\d{1,2}-\d{1,2}(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?)/);
+  if (pm) {
+    const parsedPub = new Date(pm[1].replace(" ", "T"));
+    if (!Number.isNaN(parsedPub.getTime())) publishedAt = parsedPub.toISOString();
+  }
   return {
     status: "ok",
     contentType: videoUrl ? "video" : (mediaUrls.length > 1 ? "note" : "video"),
@@ -404,6 +411,7 @@ async function extractDouyinPostDeepInPage() {
     coverUrl: mediaUrls[0] || "",
     mediaUrls,
     tags,
+    publishedAt,
     topComments,
     metrics: { likes, comments, collects, shares, imageCount: mediaUrls.length, metricSource: "clipper" },
   };

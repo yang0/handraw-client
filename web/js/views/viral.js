@@ -264,6 +264,34 @@ function fmtDateShort(iso) {
   }
 }
 
+// Distinguish genuine source publish time vs crawler fetch time across radar cards and detail modals (#576).
+function resolveRadarTimeMeta(post) {
+  const pub = String(post?.publishedAt || "").trim();
+  const fetched = String(post?.fetchedAt || "").trim();
+  if (pub && pub !== fetched) {
+    const rel = fmtRelativeTime(pub);
+    const full = fmtDateShort(pub);
+    return {
+      kind: "published",
+      iso: pub,
+      cardText: rel || full,
+      cardTitle: full ? `发布时间：${full}` : "",
+      detailText: full ? `发布于 ${full}` : "",
+    };
+  }
+  const fIso = fetched || pub;
+  if (!fIso) return { kind: "", iso: "", cardText: "", cardTitle: "", detailText: "" };
+  const rel = fmtRelativeTime(fIso);
+  const full = fmtDateShort(fIso);
+  return {
+    kind: "fetched",
+    iso: fIso,
+    cardText: rel ? `抓取 ${rel}` : (full ? `抓取 ${full}` : ""),
+    cardTitle: full ? `抓取时间：${full}（原帖列表未提供发布时间）` : "",
+    detailText: full ? `抓取于 ${full}` : "",
+  };
+}
+
 function defaultAspectRatio(platform, contentType) {
   if (platform === "douyin" || platform === "xiaohongshu" || platform === "wechat_channels" || contentType === "note") {
     return "3 / 4";
@@ -2774,7 +2802,7 @@ export async function renderViral(root, ctx) {
     const handleText = post.authorHandle
       ? `@${post.authorHandle.replace(/^@/, "")}`
       : "";
-    const timeText = fmtRelativeTime(post.publishedAt || post.fetchedAt);
+    const timeText = resolveRadarTimeMeta(post).cardText;
     const subLine = [handleText, timeText].filter(Boolean).join(" · ");
 
     const authorInitial = (post.authorName || "X").trim().slice(0, 1).toUpperCase();
@@ -3035,7 +3063,10 @@ export async function renderViral(root, ctx) {
             title: `互动达到该公众号近期中位数的 ${post.outlierRatio} 倍`,
           }, `🔥 ${post.outlierRatio}×`)
         : null,
-      el("span", { class: "muted", style: { fontSize: "11px" } }, fmtRelativeTime(post.publishedAt || post.fetchedAt))
+      (() => {
+        const tm = resolveRadarTimeMeta(post);
+        return el("span", { class: "muted", style: { fontSize: "11px" }, title: tm.cardTitle || undefined }, tm.cardText);
+      })()
     );
 
     const headRow = el("div", { class: "vr-wx-head" },
@@ -3354,7 +3385,10 @@ export async function renderViral(root, ctx) {
               : null,
             el("span", { class: "vr-author" }, post.authorName || "对标博主")
           ),
-          el("span", { class: "muted", style: { fontSize: "11px", flexShrink: 0 } }, fmtRelativeTime(post.publishedAt || post.fetchedAt))
+          (() => {
+            const tm = resolveRadarTimeMeta(post);
+            return el("span", { class: "muted", style: { fontSize: "11px", flexShrink: 0 }, title: tm.cardTitle || undefined }, tm.cardText);
+          })()
         ),
         metrics.length ? el("div", { class: "vr-metrics-row" }, ...metrics) : null
       )
@@ -3873,8 +3907,8 @@ export async function renderViral(root, ctx) {
       }
 
       const metaParts = [];
-      const dt = fmtDateShort(post.publishedAt || post.fetchedAt);
-      if (dt) metaParts.push(`发布于 ${dt}`);
+      const tm = resolveRadarTimeMeta(post);
+      if (tm.detailText) metaParts.push(tm.detailText);
       if (post.group) metaParts.push(`赛道 · ${post.group}`);
       if (radarSlides.length > 1) metaParts.push(`共 ${radarSlides.length} 张配图`);
       if (metaParts.length) {
@@ -5426,7 +5460,16 @@ export async function renderViral(root, ctx) {
         ),
         el("div", { class: "vr-card-meta" },
           it.authorName ? el("span", { class: "vr-author" }, `@${it.authorName}`) : el("span", null, ""),
-          el("span", { class: "muted", style: { fontSize: "11px" } }, fmtDateShort(it.capturedAt))
+          (() => {
+            const pub = String(it.publishedAt || "").trim();
+            const cap = String(it.capturedAt || "").trim();
+            if (pub && pub !== cap) {
+              const s = fmtDateShort(pub);
+              return el("span", { class: "muted", style: { fontSize: "11px" }, title: `发布时间：${s}` }, s);
+            }
+            const s = fmtDateShort(cap);
+            return el("span", { class: "muted", style: { fontSize: "11px" }, title: s ? `收录时间：${s}` : undefined }, s ? `收录 ${s}` : "");
+          })()
         ),
         metrics.length ? el("div", { class: "vr-metrics-row" }, ...metrics) : null
       )
@@ -5574,7 +5617,15 @@ export async function renderViral(root, ctx) {
           el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static" } }, pInfo.short),
           cacheBadgeHost,
           it.authorName ? el("strong", { style: { fontSize: "13px", color: "var(--ink)" } }, `@${it.authorName}`) : null,
-          el("span", { class: "muted", style: { fontSize: "11.5px" } }, fmtDateShort(it.capturedAt))
+          (() => {
+            const pub = String(it.publishedAt || "").trim();
+            const cap = String(it.capturedAt || "").trim();
+            if (pub && pub !== cap) {
+              return el("span", { class: "muted", style: { fontSize: "11.5px" } }, `发布于 ${fmtDateShort(pub)}`);
+            }
+            const s = fmtDateShort(cap);
+            return s ? el("span", { class: "muted", style: { fontSize: "11.5px" } }, `收录于 ${s}`) : null;
+          })()
         ),
         el("div", { class: "row", style: { gap: "4px", alignItems: "center", flexShrink: 0 } },
           starBtn,

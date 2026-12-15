@@ -1495,12 +1495,9 @@ func (s *RadarService) IngestWorkerReport(rep RadarWorkerReport) (int, error) {
 		prev, existed := existingByID[postID]
 
 		pubAt := strings.TrimSpace(wp.PublishedAt)
-		if pubAt == "" {
-			if existed && prev.PublishedAt != "" {
-				pubAt = prev.PublishedAt
-			} else {
-				pubAt = nowStr
-			}
+		if pubAt == "" && existed {
+			sanitizeRadarPostTimestamps(&prev)
+			pubAt = strings.TrimSpace(prev.PublishedAt)
 		}
 		var mediaURLs []string
 		seenMedia := map[string]bool{}
@@ -1694,6 +1691,18 @@ func ComputeOutlierRatios(posts []RadarPost) int64 {
 	return median
 }
 
+func sanitizeRadarPostTimestamps(p *RadarPost) {
+	if p == nil {
+		return
+	}
+	pub := strings.TrimSpace(p.PublishedAt)
+	fetched := strings.TrimSpace(p.FetchedAt)
+	// Earlier builds backfilled missing PublishedAt with nowStr (= FetchedAt).
+	if pub != "" && fetched != "" && pub == fetched {
+		p.PublishedAt = ""
+	}
+}
+
 func (s *RadarService) loadAllPosts() []RadarPost {
 	if s.db == nil {
 		return nil
@@ -1706,6 +1715,7 @@ func (s *RadarService) loadAllPosts() []RadarPost {
 	for _, d := range docs {
 		var p RadarPost
 		if json.Unmarshal(d.Data, &p) == nil && p.ID != "" {
+			sanitizeRadarPostTimestamps(&p)
 			out = append(out, p)
 		}
 	}
@@ -1742,6 +1752,7 @@ func (s *RadarService) GetPost(id string) (*RadarPost, error) {
 		return nil, err
 	}
 	p.SourceURL = SanitizeHTTPURL(p.SourceURL)
+	sanitizeRadarPostTimestamps(&p)
 	return &p, nil
 }
 

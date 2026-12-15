@@ -1067,3 +1067,102 @@ func TestDeepFetchAutoSavesToVaultHook(t *testing.T) {
 		t.Fatalf("expected cached fast-path to auto-save, calls=%d savedId=%q status=%q", hookCalls, cachedPost.SavedViralID, cachedJob.Status)
 	}
 }
+
+func TestRadarPublishedAtNotPollutedByFetchedAt(t *testing.T) {
+	db, err := store.Open(filepath.Join(t.TempDir(), "pubtime.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	svc := NewRadarService(db, nil, nil, nil, nil)
+	acc := &RadarAccount{
+		ID:             "ra_xhs_pubtime",
+		Platform:       PlatformXiaohongshu,
+		Engine:         RadarEngineExtension,
+		ProfileURL:     "https://www.xiaohongshu.com/user/profile/5f1234560000000001001234",
+		PlatformUserID: "5f1234560000000001001234",
+		Name:           "小红书测试号",
+		Enabled:        true,
+	}
+	if err := svc.saveAccount(acc); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Worker ingest with empty PublishedAt must keep PublishedAt empty (not backfill nowStr).
+	added, err := svc.IngestWorkerReport(RadarWorkerReport{
+		AccountID: acc.ID,
+		Status:    RadarStatusOK,
+		Posts: []RadarWorkerPost{
+			{
+				ItemID:    "670000000000000001000001",
+				Title:     "无发布时间笔记",
+				SourceURL: "https://www.xiaohongshu.com/explore/670000000000000001000001",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if added != 1 {
+		t.Fatalf("expected added=1, got %d", added)
+	}
+	list := svc.ListPosts(RadarListQuery{AccountID: acc.ID})
+	if len(list.Posts) != 1 || list.Posts[0].PublishedAt != "" || list.Posts[0].FetchedAt == "" {
+		t.Fatalf("expected empty PublishedAt and non-empty FetchedAt, got %+v", list.Posts)
+	}
+
+	// 2. Cloud rank item with empty PublishedAt must keep PublishedAt empty.
+	cloudPost, err := svc.UpsertRankPost(RadarPost{
+		Platform:  PlatformXiaohongshu,
+		Title:     "榜单无发布时间条",
+		SourceURL: "https://www.xiaohongshu.com/explore/670000000000000001000002",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cloudPost.PublishedAt != "" || cloudPost.FetchedAt == "" {
+		t.Fatalf("expected cloud post empty PublishedAt, got pub=%q fetched=%q", cloudPost.PublishedAt, cloudPost.FetchedAt)
+	}
+
+	// 3. Legacy polluted post (PublishedAt == FetchedAt) heals on read & can be overwritten by deep-fetch.
+	nowTS := time.Now().UTC().Format(time.RFC3339)
+	polluted := &RadarPost{
+		ID:           "rp_xhs_670000000000000001000003",
+		CanonicalKey: "xhs:670000000000000001000003",
+		AccountID:    acc.ID,
+		Platform:     PlatformXiaohongshu,
+		Title:        "旧版污染时间笔记",
+		SourceURL:    "https://www.xiaohongshu.com/explore/670000000000000001000003",
+		PublishedAt:  nowTS,
+		FetchedAt:    nowTS,
+	}
+	if err := svc.savePost(polluted); err != nil {
+		t.Fatal(err)
+	}
+	got, err := svc.GetPost(polluted.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.PublishedAt != "" {
+		t.Fatalf("expected legacy PublishedAt==FetchedAt to sanitize to empty, got %q", got.PublishedAt)
+	}
+
+	job, _, err := svc.StartDeepFetch(polluted.ID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	realPub := "2026-12-01T08:30:00Z"
+	updated, err := svc.ReportDeepFetchWorkerResult(DeepFetchWorkerReport{
+		JobID:       job.ID,
+		PostID:      polluted.ID,
+		Status:      RadarStatusOK,
+		FullText:    "深抓回真实正文与真实发布时间",
+		PublishedAt: realPub,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.PublishedAt != realPub {
+		t.Fatalf("expected deep-fetch to heal PublishedAt=%q, got %q", realPub, updated.PublishedAt)
+	}
+}
