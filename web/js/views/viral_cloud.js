@@ -595,7 +595,10 @@ export function renderCloudAccountSearchPane(container, footContainer, { groupIn
         return;
       }
       const bal = fmtYuanCents(res?.balanceCents || 0);
-      if (q.passCovered) {
+      if (q.status === "empty_cache_free") {
+        quoteLine.textContent = `⚡ 近期查无该账号（7 天免费缓存，本次 ¥0.00，建议换简称或贴视频号分享链接） · 余额 ${bal}`;
+        searchBtn.textContent = "免费复查";
+      } else if (q.passCovered) {
         quoteLine.textContent = `✓ 使用 30 天畅看包搜号额度，本次 ¥0.00（${profile.badge}）`;
         searchBtn.textContent = "包内免费搜索";
       } else if (q.entitled) {
@@ -716,7 +719,7 @@ export function renderCloudAccountSearchPane(container, footContainer, { groupIn
       lastSearchRetrySig = "";
       lastResults = Array.isArray(res?.items) ? res.items : [];
       if (!lastResults.length) {
-        errLine.textContent = "未找到匹配账号，可以换个简称再试。";
+        errLine.textContent = res?.emptyMessage || "未找到匹配账号，可以换个简称再试。";
       } else {
         const charged = Number(res?.billing?.chargedCents || 0);
         toast(charged > 0 ? `找到 ${lastResults.length} 个账号（已扣费 ${fmtYuanCents(charged)}）` : `找到 ${lastResults.length} 个账号（已解锁免费）`);
