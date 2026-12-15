@@ -1143,12 +1143,12 @@ export async function renderViral(root, ctx) {
           toast(err?.message || "导入文章失败");
           importing = false;
           confirmBtn.disabled = false;
-          confirmBtn.textContent = "✦ 确认导入并打开";
+          confirmBtn.textContent = "确认导入并打开";
         }
       },
-    }, "✦ 确认导入并打开");
+    }, "确认导入并打开");
 
-    dlg = showStackedModal("✦ 一键复刻到文章工作台", body, [cancelBtn, confirmBtn], { className: "modal-sm" });
+    dlg = showStackedModal("导入到文章工作台", body, [cancelBtn, confirmBtn], { className: "modal-sm" });
     void loadVaultTree();
   }
 
@@ -3329,54 +3329,66 @@ export async function renderViral(root, ctx) {
 
       // ---------- Sticky Bottom Metrics & Action Dock ----------
       const hasTranslatedToSave = Boolean(showZh && translatedBody);
-      const primaryActionBtn = (post.savedViralId && !hasTranslatedToSave)
+      const isLongFormRadar = isLongFormArticleForWorkbench(post);
+      const primaryActionBtn = isLongFormRadar
         ? el("button", {
             type: "button",
             class: "btn btn-primary btn-sm",
-            title: "打开「我的爆款库」进行 AI 拆解或灵感复刻",
-            onClick: async () => {
-              let found = state.vaultItems.find((v) => v.id === post.savedViralId);
-              if (!found) {
-                await loadVault();
-                found = state.vaultItems.find((v) => v.id === post.savedViralId);
-              }
-              activeModalDeepFetchHook = null;
-              closeModal();
-              if (found) {
-                void openVaultDetailModal(found);
-              } else {
-                state.tab = "vault";
-                updateHeader();
-                renderBody();
-              }
-            },
-          }, "去爆款库拆解 →")
-        : el("button", {
-            type: "button",
-            class: "btn btn-primary btn-sm",
-            onClick: async () => {
-              primaryActionBtn.disabled = true;
-              primaryActionBtn.textContent = "保存中…";
-              try {
-                const res = await api("POST", `/api/viral/radar/posts/${encodeURIComponent(post.id)}/save`, {
-                  title: dispTitle,
-                  summary: hasTranslatedToSave ? translatedBody.slice(0, 360) : (bodyText || post.summary || ""),
-                  rawText: hasTranslatedToSave
-                    ? `${translatedTitle}\n\n${translatedBody}\n\n---\n原文：\n${fullText || post.title}`.trim()
-                    : "",
-                });
-                post.savedViralId = res?.item?.id || "saved";
-                toast(hasTranslatedToSave ? "✓ 已连同中文译文更新到「我的爆款库」" : "✓ 已连同完整正文、全图与热评收入「我的爆款库」");
-                syncDeepFetchButtons();
-                await loadVault();
-                renderModalContent();
-              } catch (err) {
-                toast(err?.message || "收藏失败");
-                primaryActionBtn.disabled = false;
-                primaryActionBtn.textContent = hasTranslatedToSave ? "★ 保存译文到爆款库" : "★ 收入爆款库";
-              }
-            },
-          }, hasTranslatedToSave ? "★ 保存译文到爆款库" : "★ 收入爆款库");
+            title: "选择文章项目与目录，将正文与配图导入到「文章」工作台",
+            onClick: () => openImportToArticleModal({
+              ...post,
+              title: dispTitle,
+              fullText: dispBody || post.fullText || post.summary || "",
+            }, { closeParentModal: true }),
+          }, "导入到文章工作台")
+        : ((post.savedViralId && !hasTranslatedToSave)
+            ? el("button", {
+                type: "button",
+                class: "btn btn-primary btn-sm",
+                title: "打开「我的爆款库」进行 AI 拆解或灵感复刻",
+                onClick: async () => {
+                  let found = state.vaultItems.find((v) => v.id === post.savedViralId);
+                  if (!found) {
+                    await loadVault();
+                    found = state.vaultItems.find((v) => v.id === post.savedViralId);
+                  }
+                  activeModalDeepFetchHook = null;
+                  closeModal();
+                  if (found) {
+                    void openVaultDetailModal(found);
+                  } else {
+                    state.tab = "vault";
+                    updateHeader();
+                    renderBody();
+                  }
+                },
+              }, "去爆款库拆解 →")
+            : el("button", {
+                type: "button",
+                class: "btn btn-primary btn-sm",
+                onClick: async () => {
+                  primaryActionBtn.disabled = true;
+                  primaryActionBtn.textContent = "保存中…";
+                  try {
+                    const res = await api("POST", `/api/viral/radar/posts/${encodeURIComponent(post.id)}/save`, {
+                      title: dispTitle,
+                      summary: hasTranslatedToSave ? translatedBody.slice(0, 360) : (bodyText || post.summary || ""),
+                      rawText: hasTranslatedToSave
+                        ? `${translatedTitle}\n\n${translatedBody}\n\n---\n原文：\n${fullText || post.title}`.trim()
+                        : "",
+                    });
+                    post.savedViralId = res?.item?.id || "saved";
+                    toast(hasTranslatedToSave ? "✓ 已连同中文译文更新到「我的爆款库」" : "✓ 已连同完整正文、全图与热评收入「我的爆款库」");
+                    syncDeepFetchButtons();
+                    await loadVault();
+                    renderModalContent();
+                  } catch (err) {
+                    toast(err?.message || "收藏失败");
+                    primaryActionBtn.disabled = false;
+                    primaryActionBtn.textContent = hasTranslatedToSave ? "★ 保存译文到爆款库" : "★ 收入爆款库";
+                  }
+                },
+              }, hasTranslatedToSave ? "★ 保存译文到爆款库" : "★ 收入爆款库"));
 
       const metricsChips = renderMetricChips(post.metrics);
       const footBar = el("div", { class: "vr-studio-foot vr-radar-foot" },
@@ -3392,18 +3404,6 @@ export async function renderViral(root, ctx) {
               }, "复制正文")
             : null,
           (post.fullFetchedAt && !liveDeep) ? deepBtn : null,
-          isLongFormArticleForWorkbench(post)
-            ? el("button", {
-                type: "button",
-                class: "btn btn-sm",
-                title: "选择文章项目与目录，将全文与配图导入到「文章」工作台复刻",
-                onClick: () => openImportToArticleModal({
-                  ...post,
-                  title: dispTitle,
-                  fullText: dispBody || post.fullText || post.summary || "",
-                }, { closeParentModal: true }),
-              }, "✦ 复刻到文章")
-            : null,
           el("button", {
             type: "button",
             class: "btn btn-sm",
@@ -4935,9 +4935,9 @@ export async function renderViral(root, ctx) {
           ? el("button", {
               type: "button",
               class: "btn btn-primary btn-sm",
-              title: "选择项目与目录，将正文与配图一键导入「文章」工作台进行复刻改写",
+              title: "选择项目与目录，将正文与配图导入到「文章」工作台",
               onClick: () => openImportToArticleModal(it, { closeParentModal: true }),
-            }, "✦ 一键复刻到文章")
+            }, "导入到文章工作台")
           : el("button", {
               type: "button",
               class: "btn btn-sm",

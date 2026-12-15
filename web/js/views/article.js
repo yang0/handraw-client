@@ -3826,6 +3826,11 @@ export async function renderArticle(root, ctx, params = {}) {
   }
 
   const COPILOT_PRESETS = [
+    {
+      label: "🔍 文章拆解",
+      mode: "advise",
+      prompt: "请像资深内容主编一样对当前文章做系统「文章拆解」（先拆解分析，不修改原文）：\n1. 核心选题与爆点钩子（为什么吸引目标读者）\n2. 全文结构骨架与起承转合节奏（逐节提炼）\n3. 论据、案例、数据与金句的组织手法\n4. 可直接复用的同款结构模板，以及 3 个可延伸的新选题方向。",
+    },
     { label: "去 AI 味", mode: "edit", prompt: "去掉文章里的 AI 味、机器套话和书面腔，改得更像真人自然表达，保留全部事实与配图链接。" },
     { label: "优化开头", mode: "edit", prompt: "重写文章开头两段，用更有画面感或反常识的切入点留住读者，正文其余部分保持不变。" },
     { label: "起 5 个标题", mode: "advise", prompt: "结合文章核心亮点，给出 5 个不同切入角度的公众号/小红书标题，每个附一句话说明适合人群。" },
@@ -3992,6 +3997,13 @@ export async function renderArticle(root, ctx, params = {}) {
       if (isWrite || (isAuto && blankDoc)) {
         const starters = [...WRITE_PRESETS];
         if (!blankDoc) {
+          starters.unshift({
+            tag: "拆解",
+            label: "🔍 文章拆解：提取爆款结构、钩子与可复用模板",
+            mode: "advise",
+            autoRun: true,
+            template: "请像资深内容主编一样对当前文章做系统「文章拆解」（先拆解分析，不修改原文）：\n1. 核心选题与爆点钩子（为什么吸引目标读者）\n2. 全文结构骨架与起承转合节奏（逐节提炼）\n3. 论据、案例、数据与金句的组织手法\n4. 可直接复用的同款结构模板，以及 3 个可延伸的新选题方向。",
+          });
           starters.push({
             tag: "衍生",
             label: "🔄 基于当前文章写衍生 / 跨平台新篇",
@@ -4018,7 +4030,17 @@ export async function renderArticle(root, ctx, params = {}) {
             ...starters.map((p) => el("button", {
               type: "button",
               class: "ic-cop-preset-btn",
-              onClick: () => (p.runInit ? runInitAgents("") : applyWriteTemplate(p.template, { outline: p.outline, useRef: p.useRef })),
+              onClick: () => {
+                if (p.runInit) {
+                  runInitAgents("");
+                } else if (p.autoRun) {
+                  state.aiMode = p.mode || "advise";
+                  renderCopilotPanel();
+                  runAiCopilot(p.template, p.mode || "advise");
+                } else {
+                  applyWriteTemplate(p.template, { outline: p.outline, useRef: p.useRef });
+                }
+              },
             },
               el("span", { class: "ic-cop-preset-tag" }, p.tag),
               el("span", null, p.label)
