@@ -1214,7 +1214,7 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
             class: "vr-rank-card-media" + (it.coverUrl ? "" : " is-textcover"),
             onClick: handleOpenDetail,
             style: { cursor: "pointer" },
-            title: "点击查看详情、免费抓全文与一键复刻",
+            title: "点击查看详情、免费抓全文与做同款/导入改写",
           },
             el("span", { class: `vr-rank-seal${rankTier}` }, `#${rankNo}`),
             el("div", { class: "vr-rank-card-tags" },

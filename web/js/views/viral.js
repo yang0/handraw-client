@@ -1250,7 +1250,7 @@ export async function renderViral(root, ctx) {
           if (res?.localizedImages > 0) mediaParts.push(`${res.localizedImages} 张本地配图`);
           if (res?.localizedVideos > 0) mediaParts.push(`${res.localizedVideos} 个本地视频`);
           const mediaTip = mediaParts.length ? `（含 ${mediaParts.join(" · ")}）` : "";
-          toast(`✓ 已导入文章工作台${mediaTip}`);
+          toast(`✓ 已导入文章工作台，可开始 AI 改写${mediaTip}`);
           ctx.go("article", {
             openVaultFile: res?.path || "",
             openAiAssistant: true,
@@ -1261,12 +1261,12 @@ export async function renderViral(root, ctx) {
           toast(err?.message || "导入文章失败");
           importing = false;
           confirmBtn.disabled = false;
-          confirmBtn.textContent = "确认导入并打开";
+          confirmBtn.textContent = "确认导入并开始改写";
         }
       },
-    }, "确认导入并打开");
+    }, "确认导入并开始改写");
 
-    dlg = showStackedModal("导入到文章工作台", body, [cancelBtn, confirmBtn], { className: "modal-import-article" });
+    dlg = showStackedModal("导入文章改写", body, [cancelBtn, confirmBtn], { className: "modal-import-article" });
     void loadVaultTree();
   }
 
@@ -3453,18 +3453,18 @@ export async function renderViral(root, ctx) {
         ? el("button", {
             type: "button",
             class: "btn btn-primary btn-sm",
-            title: "选择文章项目与目录，将正文与配图导入到「文章」工作台",
+            title: "选择文章项目与目录，将正文、配图与视频导入文章工作台并打开 AI 改稿",
             onClick: () => openImportToArticleModal({
               ...post,
               title: dispTitle,
               fullText: dispBody || post.fullText || post.summary || "",
             }, { closeParentModal: true }),
-          }, "导入到文章工作台")
+          }, "📝 导入文章改写")
         : ((post.savedViralId && !hasTranslatedToSave)
             ? el("button", {
                 type: "button",
                 class: "btn btn-primary btn-sm",
-                title: "打开「我的爆款库」进行 AI 拆解或灵感复刻",
+                title: "打开「我的爆款库」进行 AI 拆解或做同款图文",
                 onClick: async () => {
                   let found = state.vaultItems.find((v) => v.id === post.savedViralId);
                   if (!found) {
@@ -3512,10 +3512,10 @@ export async function renderViral(root, ctx) {
       const remixBtn = el("button", {
         type: "button",
         class: "btn btn-sm",
-        title: "收入爆款库并一键载入「灵感复刻」工作台（纯文自动带入创作台）",
+        title: "收入爆款库并前往生图工作台做同款图文（纯文自动带入生图台）",
         onClick: async () => {
           remixBtn.disabled = true;
-          remixBtn.textContent = "载入复刻…";
+          remixBtn.textContent = "载入中…";
           try {
             let viralId = post.savedViralId && post.savedViralId !== "saved" ? post.savedViralId : "";
             if (!viralId) {
@@ -3550,12 +3550,12 @@ export async function renderViral(root, ctx) {
             closeModal();
             ctx.go("create", { theme: dispTitle || post.summary || "" });
           } catch (err) {
-            toast(err?.message || "载入复刻工作台失败");
+            toast(err?.message || "载入生图工作台失败");
             remixBtn.disabled = false;
-            remixBtn.textContent = "✦ 灵感复刻";
+            remixBtn.textContent = "✦ 做同款图文";
           }
         },
-      }, "✦ 灵感复刻");
+      }, "✦ 做同款图文");
 
       const metricsChips = renderMetricChips(post.metrics);
       const footBar = el("div", { class: "vr-studio-foot vr-radar-foot" },
@@ -5116,9 +5116,9 @@ export async function renderViral(root, ctx) {
           ? el("button", {
               type: "button",
               class: "btn btn-primary btn-sm",
-              title: "选择项目与目录，将正文与配图导入到「文章」工作台",
+              title: "选择项目与目录，将正文、配图与视频导入文章工作台并打开 AI 改稿",
               onClick: () => openImportToArticleModal(it, { closeParentModal: true }),
-            }, "导入到文章工作台")
+            }, "📝 导入文章改写")
           : el("button", {
               type: "button",
               class: "btn btn-sm",
@@ -5144,15 +5144,15 @@ export async function renderViral(root, ctx) {
           ? el("button", {
               type: "button",
               class: "btn btn-primary btn-sm",
-              title: rawVideo ? "载入灵感复刻工作台，支持视频截帧与读图复刻" : "载入灵感复刻工作台进行读图改写",
+              title: rawVideo ? "前往生图工作台，支持视频截帧与读图做同款" : "前往生图工作台读图做同款图文",
               onClick: async () => {
                 try {
                   const res = await api("POST", `/api/viral/${encodeURIComponent(it.id)}/open-remix`, {});
                   closeModal();
                   ctx.go("remix", { fromViral: it.id, note: res?.note || undefined });
-                } catch (err) { toast(err?.message || "载入复刻工作台失败"); }
+                } catch (err) { toast(err?.message || "载入生图工作台失败"); }
               },
-            }, rawVideo ? "🎬 视频截帧复刻" : "✦ 去灵感复刻")
+            }, rawVideo ? "🎬 视频截帧做同款" : "✦ 做同款图文")
           : null
       );
 
