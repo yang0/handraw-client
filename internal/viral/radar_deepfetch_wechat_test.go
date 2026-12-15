@@ -150,7 +150,63 @@ func TestFetchWechatPostDeepDirectStripsJsContentOpeningTag(t *testing.T) {
 	if strings.Contains(out.FullText, "js_content") || strings.Contains(out.FullText, "visibility: hidden") {
 		t.Fatalf("leaked js_content opening tag attributes into FullText:\n%s", out.FullText)
 	}
+	if out.ContentType != ContentArticle {
+		t.Fatalf("expected ContentArticle for js_content post, got %q", out.ContentType)
+	}
 	if !strings.Contains(out.FullText, "第一段真正正文") || !strings.Contains(out.FullText, "第二段真正正文") {
 		t.Fatalf("missing article paragraphs in FullText:\n%s", out.FullText)
+	}
+}
+
+func TestFetchWechatPostDeepDirectPicturePostItemShowType8(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`<!doctype html><html><head>
+			<meta property="og:title" content="一只手，看懂人体14种器官" />
+			<meta name="description" content="一张图认识人体器官。\x0a大脑：负责思考。\x0a心脏：日夜跳动。" />
+		</head><body>
+			<div>知道了 微信扫一扫 使用小程序 取消 允许 赞 ，轻点两下取消赞 推荐 分享 留言 收藏 听过</div>
+			<script>
+				window.cgiDataNew = {
+					item_show_type: '8',
+					picture_page_info_list: [
+						{
+							cdn_url: 'https://mmbiz.qpic.cn/sz_mmbiz_jpg/pic1/0?wx_fmt=jpeg\x26amp;from=appmsg',
+							poi_info: [],
+							wxa_info: []
+						},
+						{
+							cdn_url: 'https://mmbiz.qpic.cn/sz_mmbiz_jpg/pic2/0?wx_fmt=jpeg',
+							poi_info: [],
+							bind_ad_info: []
+						}
+					]
+				};
+			</script>
+		</body></html>`))
+	}))
+	defer ts.Close()
+
+	var out DeepFetchWorkerReport
+	if err := fetchWechatPostDeepDirect(context.Background(), ts.Client(), ts.URL, &out, nil); err != nil {
+		t.Fatalf("fetchWechatPostDeepDirect error: %v", err)
+	}
+	if out.ContentType != ContentGallery {
+		t.Fatalf("expected ContentGallery for item_show_type=8 picture post, got %q", out.ContentType)
+	}
+	if strings.Contains(out.FullText, "微信扫一扫") || strings.Contains(out.FullText, "轻点两下取消赞") {
+		t.Fatalf("must never scrape WeChat UI chrome into FullText:\n%s", out.FullText)
+	}
+	if !strings.Contains(out.FullText, "一张图认识人体器官。") || !strings.Contains(out.FullText, "大脑：负责思考。") {
+		t.Fatalf("missing decoded caption paragraphs in FullText:\n%s", out.FullText)
+	}
+	if len(out.MediaURLs) != 2 {
+		t.Fatalf("expected 2 picture_page_info_list images, got %d: %v", len(out.MediaURLs), out.MediaURLs)
+	}
+	if out.MediaURLs[0] != "https://mmbiz.qpic.cn/sz_mmbiz_jpg/pic1/0?wx_fmt=jpeg&from=appmsg" {
+		t.Fatalf("unexpected decoded pic1 URL: %q", out.MediaURLs[0])
+	}
+	if !strings.Contains(out.FullText, "![图1](https://mmbiz.qpic.cn/sz_mmbiz_jpg/pic1/0?wx_fmt=jpeg&from=appmsg)") {
+		t.Fatalf("expected markdown image 1 in FullText:\n%s", out.FullText)
 	}
 }

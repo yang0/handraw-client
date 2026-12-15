@@ -1183,7 +1183,12 @@ export async function renderViral(root, ctx) {
     };
 
     const radarPost = opts.radarPost || null;
-    const hadFullAtOpen = Boolean(radarPost?.fullFetchedAt);
+    const isPoisonedWechatShell = (p) => {
+      const txt = String(p?.fullText || "");
+      return txt.includes("微信扫一扫可打开此内容") && (txt.includes("轻点两下取消赞") || txt.includes("使用小程序"));
+    };
+    const needsFreshFullFetch = (p) => Boolean(p?.id && (!p.fullFetchedAt || isPoisonedWechatShell(p) || activeDeepFetchForPost(p.id)));
+    const hadFullAtOpen = Boolean(radarPost?.fullFetchedAt && !isPoisonedWechatShell(radarPost));
     let dlgClosed = false;
     let autoFetchPromise = null;
     const fetchStatusEl = el("div", { class: "vr-imp-fetch-bar hidden" });
@@ -1196,7 +1201,7 @@ export async function renderViral(root, ctx) {
 
     const startAutoFetch = () => {
       if (!radarPost?.id) return Promise.resolve(null);
-      if (radarPost.fullFetchedAt && !activeDeepFetchForPost(radarPost.id)) {
+      if (!needsFreshFullFetch(radarPost)) {
         setFetchStatus("is-done", "✓ 全文已就绪，确认后将导入完整正文与配图");
         return Promise.resolve(radarPost);
       }
@@ -1284,7 +1289,7 @@ export async function renderViral(root, ctx) {
         importing = true;
         confirmBtn.disabled = true;
         try {
-          if (radarPost?.id && (!radarPost.fullFetchedAt || activeDeepFetchForPost(radarPost.id))) {
+          if (needsFreshFullFetch(radarPost)) {
             confirmBtn.textContent = "正在自动抓取全文…";
             await startAutoFetch();
           }
@@ -1351,7 +1356,7 @@ export async function renderViral(root, ctx) {
       },
     });
     void loadVaultTree();
-    if (radarPost?.id && (!radarPost.fullFetchedAt || activeDeepFetchForPost(radarPost.id))) {
+    if (needsFreshFullFetch(radarPost)) {
       void startAutoFetch().catch(() => {});
     }
   }
@@ -1416,11 +1421,13 @@ export async function renderViral(root, ctx) {
 
   async function ensureRadarPostFullFetched(post, { onProgress = null, silent = false, timeoutMs = 90000 } = {}) {
     if (!post?.id) return post;
-    if (post.fullFetchedAt && !activeDeepFetchForPost(post.id)) return post;
+    const poisonedShell = String(post.fullText || "").includes("微信扫一扫可打开此内容")
+      && (String(post.fullText || "").includes("轻点两下取消赞") || String(post.fullText || "").includes("使用小程序"));
+    if (post.fullFetchedAt && !poisonedShell && !activeDeepFetchForPost(post.id)) return post;
 
     let job = activeDeepFetchForPost(post.id);
     if (!job) {
-      const res = await triggerPostDeepFetch(post, false, { silent });
+      const res = await triggerPostDeepFetch(post, poisonedShell, { silent });
       if (!res) {
         throw new Error("启动自动抓取全文失败");
       }
@@ -2885,6 +2892,17 @@ export async function renderViral(root, ctx) {
           el("span", { class: "vr-author" }, post.authorName || "公众号")
         ),
         el("span", { class: "vr-wx-source-tag" }, "公众号"),
+        post.contentType === "gallery"
+          ? el("span", {
+              class: "vr-wx-kind-tag is-gallery",
+              title: "公众号小绿书图文，适合点击「✦ 做同款图文」到生图工作台复刻",
+            }, "🖼 图文")
+          : (post.fullFetchedAt
+              ? el("span", {
+                  class: "vr-wx-kind-tag is-article",
+                  title: "公众号普通长文，适合导入文章工作台改写",
+                }, "📄 长文")
+              : null),
         post.fullFetchedAt
           ? el("span", {
               class: "vr-full-pill",
@@ -3240,7 +3258,8 @@ export async function renderViral(root, ctx) {
         thumbSrc: viralCoverImg(u),
         fullSrc: viralCoverImg(u),
       }));
-      const isEditorialArticle = post.platform === "wechat_article" || post.platform === "rss" || post.platform === "web";
+      const isWechatGallery = post.platform === "wechat_article" && post.contentType === "gallery";
+      const isEditorialArticle = !isWechatGallery && (post.platform === "wechat_article" || post.platform === "rss" || post.platform === "web");
       const radarHasVideo = post.contentType === "video" || Boolean(post.videoUrl) || Boolean(resolveEmbedVideo(post.platform, post.sourceUrl));
       const hasMedia = !isEditorialArticle && (radarSlides.length > 0 || radarHasVideo);
 
@@ -3324,6 +3343,17 @@ export async function renderViral(root, ctx) {
             el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
               el("strong", { class: "vr-radar-author-name" }, authorLabel),
               el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static" } }, pInfo.short),
+              post.platform === "wechat_article"
+                ? (isWechatGallery
+                    ? el("span", {
+                        class: "vr-wx-kind-tag is-gallery",
+                        title: "微信小绿书/多图图文，适合点击「✦ 做同款图文」到生图工作台复刻",
+                      }, "🖼 图文 · 适合生图")
+                    : el("span", {
+                        class: "vr-wx-kind-tag is-article",
+                        title: "公众号普通长文，适合导入文章工作台改写",
+                      }, "📄 长文"))
+                : null,
               post.fullFetchedAt ? el("span", { class: "vr-full-tag", title: `已完成单条全量深抓：${fmtDateShort(post.fullFetchedAt)}` }, "已全量") : null,
               post.savedViralId ? el("span", { class: "vr-saved-pill", title: "已保存在「我的爆款库」" }, "✓ 已入爆款库") : null,
               Number(post.outlierRatio || 0) >= 2.0
@@ -3610,7 +3640,7 @@ export async function renderViral(root, ctx) {
       const primaryActionBtn = isLongFormRadar
         ? el("button", {
             type: "button",
-            class: "btn btn-primary btn-sm",
+            class: isWechatGallery ? "btn btn-sm" : "btn btn-primary btn-sm",
             title: "选择文章项目与目录，将正文、配图与视频导入文章工作台并打开 AI 改稿",
             onClick: () => openImportToArticleModal({
               ...post,
@@ -3673,7 +3703,7 @@ export async function renderViral(root, ctx) {
 
       const remixBtn = el("button", {
         type: "button",
-        class: "btn btn-sm",
+        class: isWechatGallery ? "btn btn-primary btn-sm" : "btn btn-sm",
         title: "收入爆款库并前往生图工作台做同款图文（纯文自动带入生图台）",
         onClick: async () => {
           remixBtn.disabled = true;
@@ -3771,7 +3801,8 @@ export async function renderViral(root, ctx) {
       }
     };
 
-    const initialIsEditorial = post.platform === "wechat_article" || post.platform === "rss" || post.platform === "web";
+    const initialIsWechatGallery = post.platform === "wechat_article" && post.contentType === "gallery";
+    const initialIsEditorial = !initialIsWechatGallery && (post.platform === "wechat_article" || post.platform === "rss" || post.platform === "web");
     const initialReading = extractPostReadingContent(post);
     const initialHasMedia = !initialIsEditorial && (
       initialReading.mediaUrls.length > 0

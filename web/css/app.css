@@ -7193,6 +7193,28 @@ dialog.modal.modal-viral-detail .modal-body {
   white-space: nowrap;
   flex-shrink: 0;
 }
+.vr-wx-kind-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 4px;
+  line-height: 1.35;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.vr-wx-kind-tag.is-gallery {
+  background: color-mix(in srgb, var(--accent) 11%, var(--paper));
+  color: var(--accent);
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, transparent);
+}
+.vr-wx-kind-tag.is-article {
+  background: var(--surface-2);
+  color: var(--ink-muted);
+  border: 1px solid var(--line);
+}
 .vr-wx-title {
   margin: 0;
   font-size: 13.5px;

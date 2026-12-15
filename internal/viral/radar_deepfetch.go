@@ -115,7 +115,8 @@ func (s *RadarService) StartDeepFetch(postID string, force bool) (*DeepFetchJob,
 
 	// Already deep-fetched and user did not ask to force-refresh -> avoid redundant scraping,
 	// while still ensuring it is archived into "我的爆款库" if not saved yet.
-	if !force && post.FullFetchedAt != "" && (strings.TrimSpace(post.FullText) != "" || len(post.MediaURLs) > 1 || len(post.TopComments) > 0) {
+	// Auto-heal older cached WeChat posts poisoned by UI chrome fallback (#559).
+	if !force && post.FullFetchedAt != "" && !isWechatShellChromeNoise(post.FullText) && (strings.TrimSpace(post.FullText) != "" || len(post.MediaURLs) > 1 || len(post.TopComments) > 0) {
 		if post.SavedViralID == "" {
 			s.deepFetchMu.Lock()
 			hook := s.onDeepFetchDone
@@ -1305,6 +1306,154 @@ func htmlFragmentToArticleMarkdown(frag string, mpVidMap map[string]string, page
 	return dfMultiNLRe.ReplaceAllString(strings.Join(clean, "\n\n"), "\n\n")
 }
 
+var (
+	dfWxPicCDNRe        = regexp.MustCompile(`(?is)cdn_url\s*:\s*(?:JsDecode\(\s*)?['"](https?://[^'"]+)['"]`)
+	dfWxContentNoEncRe  = regexp.MustCompile(`(?is)\bcontent_noencode\s*:\s*(?:JsDecode\(\s*)?['"]([^'"]{4,})['"]`)
+)
+
+func isWechatShellChromeNoise(text string) bool {
+	return strings.Contains(text, "微信扫一扫可打开此内容") &&
+		(strings.Contains(text, "轻点两下取消赞") || strings.Contains(text, "使用小程序"))
+}
+
+func decodeWechatJSString(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	repl := strings.NewReplacer(
+		`\x0a`, "\n",
+		`\x0A`, "\n",
+		`\x0d`, "",
+		`\x0D`, "",
+		`\x26amp;`, "&",
+		`\x26`, "&",
+		`\x27`, "'",
+		`\x22`, `"`,
+		`\x3c`, "<",
+		`\x3C`, "<",
+		`\x3e`, ">",
+		`\x3E`, ">",
+		`\/`, "/",
+		`\n`, "\n",
+		`\r`, "",
+		`\t`, "\t",
+	)
+	s = repl.Replace(s)
+	s = html.UnescapeString(s)
+	return strings.TrimSpace(s)
+}
+
+func extractBalancedJSArray(page, key string) string {
+	idx := strings.Index(page, key)
+	if idx < 0 {
+		return ""
+	}
+	sub := page[idx+len(key):]
+	start := strings.IndexByte(sub, '[')
+	if start < 0 || start > 64 {
+		return ""
+	}
+	depth := 0
+	var quote byte
+	escaped := false
+	for i := start; i < len(sub); i++ {
+		c := sub[i]
+		if quote != 0 {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if c == '\\' {
+				escaped = true
+				continue
+			}
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		if c == '\'' || c == '"' {
+			quote = c
+			continue
+		}
+		if c == '[' {
+			depth++
+		} else if c == ']' {
+			depth--
+			if depth == 0 {
+				return sub[start : i+1]
+			}
+		}
+	}
+	return ""
+}
+
+// extractWechatPicturePost extracts text + multi-image galleries from WeChat Official Account
+// "小绿书 / 图片消息" posts (item_show_type=8) which do not have #js_content (#559).
+func extractWechatPicturePost(page string) (string, []string) {
+	var images []string
+	seen := map[string]struct{}{}
+	if arr := extractBalancedJSArray(page, "picture_page_info_list"); arr != "" {
+		for _, m := range dfWxPicCDNRe.FindAllStringSubmatch(arr, 40) {
+			if len(m) < 2 {
+				continue
+			}
+			u := normalizeHTTPURL(decodeWechatJSString(m[1]))
+			if u == "" {
+				continue
+			}
+			if _, ok := seen[u]; ok {
+				continue
+			}
+			seen[u] = struct{}{}
+			images = append(images, u)
+		}
+	}
+
+	caption := ""
+	if m := dfWxContentNoEncRe.FindStringSubmatch(page); len(m) == 2 {
+		cand := decodeWechatJSString(m[1])
+		if strings.Contains(cand, "<p") || strings.Contains(cand, "<div") || strings.Contains(cand, "<section") {
+			cand = htmlFragmentToCleanText(cand)
+		}
+		caption = strings.TrimSpace(cand)
+	}
+	if caption == "" {
+		if d := decodeWechatJSString(extractHTMLMetaContent(page, "description")); d != "" {
+			caption = d
+		}
+	}
+	if caption == "" {
+		if d := decodeWechatJSString(extractHTMLMetaContent(page, "og:description")); d != "" {
+			caption = d
+		}
+	}
+	if caption != "" {
+		if strings.Contains(caption, "<a ") || strings.Contains(caption, "</a>") || strings.Contains(caption, "<br") {
+			caption = htmlFragmentToCleanText(caption)
+		}
+		lines := strings.Split(strings.ReplaceAll(caption, "\r\n", "\n"), "\n")
+		clean := make([]string, 0, len(lines))
+		for _, ln := range lines {
+			t := strings.TrimSpace(ln)
+			if t != "" {
+				clean = append(clean, t)
+			}
+		}
+		caption = dfMultiNLRe.ReplaceAllString(strings.Join(clean, "\n\n"), "\n\n")
+	}
+
+	var parts []string
+	if caption != "" {
+		parts = append(parts, caption)
+	}
+	for i, imgURL := range images {
+		parts = append(parts, fmt.Sprintf("![图%d](%s)", i+1, imgURL))
+	}
+	return strings.Join(parts, "\n\n"), images
+}
+
 func fetchWechatPostDeepDirect(ctx context.Context, hc *http.Client, targetURL string, out *DeepFetchWorkerReport, onProgress func(int, string, string)) error {
 	if onProgress != nil {
 		onProgress(22, "fetching", "正在免费直连获取公众号全文…")
@@ -1327,7 +1476,7 @@ func fetchWechatPostDeepDirect(ctx context.Context, hc *http.Client, targetURL s
 	} else if m := dfOGImageRe.FindStringSubmatch(page); len(m) == 2 {
 		out.CoverURL = normalizeHTTPURL(html.UnescapeString(m[1]))
 	}
-	if desc := extractHTMLMetaContent(page, "og:description"); desc != "" {
+	if desc := decodeWechatJSString(extractHTMLMetaContent(page, "og:description")); desc != "" {
 		out.Summary = desc
 	}
 
@@ -1348,24 +1497,35 @@ func fetchWechatPostDeepDirect(ctx context.Context, hc *http.Client, targetURL s
 		}
 	} else if m := dfWxContentRe.FindStringSubmatch(page); len(m) == 2 {
 		contentHTML = m[1]
-	} else if m := dfBodyRe.FindStringSubmatch(page); len(m) == 2 {
-		contentHTML = m[1]
 	}
 
-	mpVidMap, _ := extractWechatMPVideoMap(page)
-	pageVideos := extractWechatPageVideos(page, contentHTML)
-	if len(pageVideos) > 0 {
-		out.VideoURL = pageVideos[0]
+	if contentHTML != "" {
+		mpVidMap, _ := extractWechatMPVideoMap(page)
+		pageVideos := extractWechatPageVideos(page, contentHTML)
+		if len(pageVideos) > 0 {
+			out.VideoURL = pageVideos[0]
+		}
+		out.ContentType = ContentArticle
+		out.FullText = htmlFragmentToArticleMarkdown(contentHTML, mpVidMap, pageVideos)
+		out.MediaURLs = extractImagesFromHTML(contentHTML, 40)
+	} else {
+		// WeChat "小绿书 / 图片消息" (item_show_type=8) has no #js_content; extract picture_page_info_list + caption (#559).
+		picMD, picImgs := extractWechatPicturePost(page)
+		out.ContentType = ContentGallery
+		out.FullText = picMD
+		out.MediaURLs = picImgs
+		if out.CoverURL == "" && len(picImgs) > 0 {
+			out.CoverURL = picImgs[0]
+		}
 	}
-	out.FullText = htmlFragmentToArticleMarkdown(contentHTML, mpVidMap, pageVideos)
-	out.MediaURLs = extractImagesFromHTML(contentHTML, 40)
+
 	if out.FullText == "" && len(out.MediaURLs) == 0 && out.VideoURL == "" {
 		return fmt.Errorf("未能从公众号文章页提取正文、插图或视频")
 	}
 	if onProgress != nil {
 		vidHint := ""
-		if len(pageVideos) > 0 {
-			vidHint = fmt.Sprintf(" · %d 个视频", len(pageVideos))
+		if out.VideoURL != "" {
+			vidHint = " · 含视频"
 		}
 		onProgress(82, "extracting", fmt.Sprintf("已免费提取正文 %d 字 · %d 张插图%s…", len([]rune(out.FullText)), len(out.MediaURLs), vidHint))
 	}
