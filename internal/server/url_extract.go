@@ -26,6 +26,7 @@ type ExtractedInspiration struct {
 	Title       string   `json:"title"`
 	Author      string   `json:"author"`
 	Text        string   `json:"text"`
+	Markdown    string   `json:"markdown,omitempty"`
 	Images      []string `json:"images"`
 	SourceURL   string   `json:"sourceUrl"`
 	Warning     string   `json:"warning,omitempty"`
@@ -592,11 +593,15 @@ func (wechatMPAdapter) Extract(ctx context.Context, rawURL string, u *url.URL) (
 	}
 
 	bodyText := extractReadableBlockText(contentScope)
+	bodyMD := extractReadableMarkdown(contentScope, finalURL)
 	if bodyText == "" {
 		bodyText = strings.TrimSpace(meta.BodyText)
 	}
 	if bodyText == "" {
 		bodyText = strings.TrimSpace(meta.Description)
+	}
+	if bodyMD == "" {
+		bodyMD = bodyText
 	}
 
 	var imgs []string
@@ -646,6 +651,7 @@ func (wechatMPAdapter) Extract(ctx context.Context, rawURL string, u *url.URL) (
 		Title:     firstNRunes(firstStr(title, "公众号文章"), 48),
 		Author:    author,
 		Text:      bodyText,
+		Markdown:  bodyMD,
 		Images:    imgs,
 		SourceURL: finalURL,
 	}, nil
@@ -762,17 +768,19 @@ func (genericWebAdapter) Extract(ctx context.Context, rawURL string, u *url.URL)
 		Title:     firstNRunes(firstStr(meta.Title, strings.Split(text, "\n")[0]), 28),
 		Author:    meta.Author,
 		Text:      text,
+		Markdown:  firstStr(strings.TrimSpace(meta.BodyMarkdown), text),
 		Images:    meta.Images,
 		SourceURL: finalURL,
 	}, nil
 }
 
 type htmlMetaResult struct {
-	Title       string
-	Description string
-	Author      string
-	Images      []string
-	BodyText    string
+	Title        string
+	Description  string
+	Author       string
+	Images       []string
+	BodyText     string
+	BodyMarkdown string
 }
 
 var (
@@ -976,7 +984,92 @@ func extractBalancedDivByID(doc, targetID string) string {
 	return cleaned[start:]
 }
 
-var reHTMLBlockBreaks = regexp.MustCompile(`(?is)<\s*(?:/\s*(?:p|div|section|article|h[1-6]|li|blockquote|tr|pre)|br\s*/?)\s*>`)
+var (
+	reHTMLBlockBreaks = regexp.MustCompile(`(?is)<\s*(?:/\s*(?:p|div|section|article|h[1-6]|li|blockquote|tr|pre)|br\s*/?)\s*>`)
+	reHTMLImgTag      = regexp.MustCompile(`(?is)<img\b[^>]*>`)
+	reHTMLHeadingTag  = regexp.MustCompile(`(?is)<h([1-3])\b[^>]*>(.*?)</h[1-3]>`)
+	reHTMLArticleTag  = regexp.MustCompile(`(?is)<article\b[^>]*>(.*?)</article>`)
+	reHTMLMainTag     = regexp.MustCompile(`(?is)<main\b[^>]*>(.*?)</main>`)
+)
+
+func extractImgURLFromTag(imgTag, baseURL string) (imgURL, altText string) {
+	attrs := map[string]string{}
+	for _, am := range reHTMLAttr.FindAllStringSubmatch(imgTag, -1) {
+		k := strings.ToLower(am[1])
+		v := firstStr(am[2], am[3], am[4])
+		attrs[k] = strings.TrimSpace(html.UnescapeString(v))
+	}
+	raw := firstStr(attrs["data-src"], attrs["data-original"], attrs["data-actualsrc"], attrs["data-lazy-src"], attrs["src"])
+	if raw == "" || strings.HasPrefix(strings.ToLower(raw), "data:") || strings.HasPrefix(strings.ToLower(raw), "javascript:") {
+		return "", ""
+	}
+	if strings.HasPrefix(raw, "http://mmbiz.") {
+		raw = "https://" + strings.TrimPrefix(raw, "http://")
+	}
+	abs := resolveAbsURL(baseURL, raw)
+	if abs == "" {
+		return "", ""
+	}
+	low := strings.ToLower(abs)
+	// Skip WeChat UI spacer/icon chrome and tiny 1x1 tracking pixels.
+	if strings.Contains(low, "res.wx.qq.com/mmbizwap/") || strings.Contains(low, "res.wx.qq.com/t/wx_fed/") {
+		return "", ""
+	}
+	if attrs["width"] == "1" && attrs["height"] == "1" {
+		return "", ""
+	}
+	alt := strings.TrimSpace(attrs["alt"])
+	alt = strings.NewReplacer("[", "", "]", "", "\r", " ", "\n", " ").Replace(alt)
+	return abs, alt
+}
+
+// extractReadableMarkdown converts cleaned article HTML into readable Markdown,
+// preserving headings and inline images in their original positions (#543).
+func extractReadableMarkdown(scopeHTML, baseURL string) string {
+	stripped := stripHTMLNonContentBlocks(scopeHTML)
+	withImgs := reHTMLImgTag.ReplaceAllStringFunc(stripped, func(tag string) string {
+		uStr, alt := extractImgURLFromTag(tag, baseURL)
+		if uStr == "" {
+			return ""
+		}
+		return "\n\n![" + alt + "](" + uStr + ")\n\n"
+	})
+	withHeadings := reHTMLHeadingTag.ReplaceAllStringFunc(withImgs, func(hTag string) string {
+		m := reHTMLHeadingTag.FindStringSubmatch(hTag)
+		if len(m) < 3 {
+			return hTag
+		}
+		inner := html.UnescapeString(reHTMLTags.ReplaceAllString(m[2], " "))
+		inner = strings.TrimSpace(reMultiSpaces.ReplaceAllString(inner, " "))
+		if inner == "" {
+			return ""
+		}
+		prefix := "## "
+		if m[1] == "3" {
+			prefix = "### "
+		}
+		return "\n\n" + prefix + inner + "\n\n"
+	})
+	withBreaks := reHTMLBlockBreaks.ReplaceAllString(withHeadings, "\n")
+	plain := html.UnescapeString(reHTMLTags.ReplaceAllString(withBreaks, " "))
+	plain = strings.ReplaceAll(plain, "\u00a0", " ")
+	plain = strings.ReplaceAll(plain, "\r\n", "\n")
+
+	var out []string
+	prev := ""
+	for _, rawLine := range strings.Split(plain, "\n") {
+		line := strings.TrimSpace(reMultiSpaces.ReplaceAllString(rawLine, " "))
+		if line == "" {
+			continue
+		}
+		if line == prev {
+			continue
+		}
+		prev = line
+		out = append(out, line)
+	}
+	return strings.TrimSpace(strings.Join(out, "\n\n"))
+}
 
 // extractReadableBlockText converts cleaned article HTML into readable paragraph-separated text.
 func extractReadableBlockText(scopeHTML string) string {
@@ -1104,6 +1197,15 @@ func parseHTMLMetadata(doc, baseURL string) *htmlMetaResult {
 	}
 	if len(paras) > 0 {
 		res.BodyText = strings.Join(paras, "\n\n")
+	}
+	mdScope := cleaned
+	if m := reHTMLArticleTag.FindStringSubmatch(cleaned); len(m) > 1 && len(strings.TrimSpace(m[1])) > 120 {
+		mdScope = m[1]
+	} else if m := reHTMLMainTag.FindStringSubmatch(cleaned); len(m) > 1 && len(strings.TrimSpace(m[1])) > 120 {
+		mdScope = m[1]
+	}
+	if md := extractReadableMarkdown(mdScope, baseURL); md != "" {
+		res.BodyMarkdown = md
 	}
 	return res
 }

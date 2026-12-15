@@ -4,8 +4,10 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/csv"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
@@ -18,6 +20,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/yang0/handraw-client/internal/appdir"
@@ -2437,18 +2440,112 @@ func (s *Server) articleImport(w http.ResponseWriter, r *http.Request) (any, err
 		if err != nil {
 			return nil, err
 		}
-		text := strings.TrimSpace(ext.Text)
-		if text == "" {
+		content := strings.TrimSpace(ext.Markdown)
+		if content == "" {
+			content = strings.TrimSpace(ext.Text)
+			if content != "" && len(ext.Images) > 0 {
+				var sb strings.Builder
+				sb.WriteString(content)
+				for _, img := range ext.Images {
+					if strings.TrimSpace(img) != "" {
+						sb.WriteString("\n\n![](")
+						sb.WriteString(strings.TrimSpace(img))
+						sb.WriteString(")")
+					}
+				}
+				content = sb.String()
+			}
+		}
+		if content == "" {
 			return nil, bad(firstStr(ext.Warning, "未能从该网页提取到正文内容，请改用「Chrome 灵感捕手」剪藏或手动粘贴"))
 		}
+		localizedMD, imgTotal, imgSaved := s.localizeArticleImportImages(r.Context(), content)
 		return map[string]any{
-			"title":    strings.TrimSpace(ext.Title),
-			"content":  text,
-			"author":   strings.TrimSpace(ext.Author),
-			"platform": ext.Platform,
+			"title":           strings.TrimSpace(ext.Title),
+			"content":         localizedMD,
+			"author":          strings.TrimSpace(ext.Author),
+			"platform":        ext.Platform,
+			"imageCount":      imgTotal,
+			"localizedImages": imgSaved,
 		}, nil
 	}
 	return map[string]any{"content": body.Content}, nil
+}
+
+var reMDImportImage = regexp.MustCompile(`!\[([^\]]*)\]\((https?://[^)\s]+)\)`)
+
+// localizeArticleImportImages downloads remote inline Markdown images into the
+// active article vault's assets/downloads/ folder so WeChat anti-hotlink images
+// render reliably in the local editor and offline (#543).
+func (s *Server) localizeArticleImportImages(ctx context.Context, md string) (string, int, int) {
+	matches := reMDImportImage.FindAllStringSubmatch(md, 40)
+	if len(matches) == 0 {
+		return md, 0, 0
+	}
+	var uniqueURLs []string
+	seen := map[string]bool{}
+	for _, m := range matches {
+		u := strings.TrimSpace(m[2])
+		if u == "" || seen[u] {
+			continue
+		}
+		seen[u] = true
+		uniqueURLs = append(uniqueURLs, u)
+		if len(uniqueURLs) >= 24 {
+			break
+		}
+	}
+	vaultDir, err := s.activeArticleVaultDir()
+	if err != nil || strings.TrimSpace(vaultDir) == "" {
+		return md, len(uniqueURLs), 0
+	}
+
+	dlCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+
+	var (
+		mu       sync.Mutex
+		replaced = map[string]string{}
+		wg       sync.WaitGroup
+		sem      = make(chan struct{}, 4)
+	)
+	for _, u := range uniqueURLs {
+		wg.Add(1)
+		go func(rawURL string) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-dlCtx.Done():
+				return
+			}
+			sum := sha256.Sum256([]byte(rawURL))
+			saveAs := "assets/downloads/import-" + hex.EncodeToString(sum[:6])
+			dl, dlErr := s.downloadExternalFileToVault(dlCtx, vaultDir, rawURL, saveAs)
+			if dlErr != nil || strings.TrimSpace(dl.Path) == "" {
+				return
+			}
+			mu.Lock()
+			replaced[rawURL] = dl.Path
+			mu.Unlock()
+		}(u)
+	}
+	wg.Wait()
+
+	if len(replaced) == 0 {
+		return md, len(uniqueURLs), 0
+	}
+	out := reMDImportImage.ReplaceAllStringFunc(md, func(full string) string {
+		m := reMDImportImage.FindStringSubmatch(full)
+		if len(m) < 3 {
+			return full
+		}
+		if localRel, ok := replaced[strings.TrimSpace(m[2])]; ok && localRel != "" {
+			return "![" + m[1] + "](" + localRel + ")"
+		}
+		return full
+	})
+	return out, len(uniqueURLs), len(replaced)
 }
 
 func (s *Server) articleExport(w http.ResponseWriter, r *http.Request) (any, error) {
