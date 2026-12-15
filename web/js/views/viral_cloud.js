@@ -965,6 +965,7 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, ope
       },
     });
 
+    const autoOn = readViralAutoUnlock();
     const topBar = el("div", { class: "vr-rank-toolbar" },
       el("div", { class: "pp-pack-pills", role: "tablist", "aria-label": "热门榜单选择" },
         ...ranks.map((r) => el("button", {
@@ -981,7 +982,11 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, ope
       el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
         el("button", {
           type: "button",
-          class: "btn btn-sm",
+          class: "vr-auto-pill" + (autoOn ? " is-on" : ""),
+          "aria-pressed": String(autoOn),
+          title: autoOn
+            ? "点击关闭自动扣费，恢复每次手动确认"
+            : "点击开启后，切换榜单/分类/日期将直接按次自动解锁扣费，不再每次提示",
           onClick: () => {
             const next = !readViralAutoUnlock();
             writeViralAutoUnlock(next);
@@ -989,7 +994,7 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, ope
             render(hostEl);
             if (next && q && !q.entitled) void fetchQuote(hostEl);
           },
-        }, readViralAutoUnlock() ? "⚡ 自动扣费：已开启（点此关闭）" : "🔒 自动扣费：已关闭"),
+        }, autoOn ? "⚡ 自动解锁扣费：已开启（点此关闭）" : "🔒 自动解锁扣费：已关闭"),
         el("label", { class: "vr-rank-date-wrap" }, el("span", { class: "muted" }, "日期"), dateInput)
       )
     );
@@ -1023,7 +1028,7 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, ope
       );
     }
 
-    // 3. Quote & Unlock Bar
+    // 3. Status pill & primary action button builder
     let statusPill = null;
     if (!serviceReady) {
       statusPill = el("span", { class: "vr-cloud-pill" }, "服务暂未开启");
@@ -1041,37 +1046,41 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, ope
       statusPill = el("span", { class: "vr-cloud-pill is-miss" }, `☁ 实时原价 ${fmtYuanCents(q.priceCents)}`);
     }
 
-    let actionBtn = null;
-    if (!serviceReady) {
-      actionBtn = el("span", { class: "muted", style: { fontSize: "12px" } }, "等待服务端开启");
-    } else if (needLogin) {
-      actionBtn = el("span", { class: "muted", style: { fontSize: "12px" } }, "请先在左下角登录手绘风账号");
-    } else if (insufficient) {
-      actionBtn = el("button", {
+    function buildPrimaryBtn(large = false) {
+      const sz = large ? "" : " btn-sm";
+      if (!serviceReady) {
+        return el("span", { class: "muted", style: { fontSize: "12.5px" } }, "等待服务端开启");
+      }
+      if (needLogin) {
+        return el("span", { class: "muted", style: { fontSize: "12.5px" } }, "请先在左下角登录手绘风账号");
+      }
+      if (insufficient) {
+        return el("button", {
+          type: "button",
+          class: `btn btn-primary${sz}`,
+          onClick: () => {
+            if (openWallet) openWallet();
+            else openURL("https://www.handraw-style.com/?view=wallet");
+          },
+        }, "余额不足 · 去充值 ↗");
+      }
+      if (q?.entitled && rankState.result) {
+        return el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          disabled: rankState.querying || !q.canRefresh,
+          onClick: () => {
+            if (!q.canRefresh) return toast(`冷却中，约 ${fmtCooldown(q.refreshCooldownLeftSec)} 后可刷新`);
+            if (!confirm(`强制刷新将拉取最新快照，需按原价支付 ${fmtYuanCents(q.basePriceCents)}。确定继续吗？`)) return;
+            void runQuery(hostEl, true, false);
+          },
+        }, rankState.querying
+          ? "刷新中…"
+          : (q.canRefresh ? `↻ 刷新最新 (${fmtYuanCents(q.basePriceCents)})` : `↻ ${fmtCooldown(q.refreshCooldownLeftSec)} 后可刷新`));
+      }
+      return el("button", {
         type: "button",
-        class: "btn btn-primary btn-sm",
-        onClick: () => {
-          if (openWallet) openWallet();
-          else openURL("https://www.handraw-style.com/?view=wallet");
-        },
-      }, "余额不足 · 去充值 ↗");
-    } else if (q?.entitled && rankState.result) {
-      actionBtn = el("button", {
-        type: "button",
-        class: "btn btn-sm",
-        disabled: rankState.querying || !q.canRefresh,
-        onClick: () => {
-          if (!q.canRefresh) return toast(`冷却中，约 ${fmtCooldown(q.refreshCooldownLeftSec)} 后可刷新`);
-          if (!confirm(`强制刷新将拉取最新快照，需按原价支付 ${fmtYuanCents(q.basePriceCents)}。确定继续吗？`)) return;
-          void runQuery(hostEl, true, false);
-        },
-      }, rankState.querying
-        ? "刷新中…"
-        : (q.canRefresh ? `↻ 刷新最新 (${fmtYuanCents(q.basePriceCents)})` : `↻ ${fmtCooldown(q.refreshCooldownLeftSec)} 后可刷新`));
-    } else {
-      actionBtn = el("button", {
-        type: "button",
-        class: "btn btn-primary btn-sm",
+        class: `btn btn-primary${sz}`,
         disabled: rankState.querying || rankState.quoteLoading || !q,
         onClick: () => void runQuery(hostEl, false, false),
       }, rankState.querying
@@ -1079,39 +1088,43 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, ope
         : (q?.entitled ? "免费查看榜单" : (q ? `${fmtYuanCents(q.priceCents)} 解锁榜单` : "解锁榜单")));
     }
 
-    const quoteBar = el("div", { class: "vr-rank-quotebar" },
-      el("div", { class: "col", style: { gap: "3px", minWidth: 0 } },
-        el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
-          el("strong", { style: { fontSize: "14.5px" } }, meta?.label || "热门榜单"),
-          statusPill
-        ),
-        el("span", { class: "muted", style: { fontSize: "12px" } },
-          [
-            meta?.updateHint || "",
-            "网页 / 客户端 / API 三端互通：24h 内请求过的内容，只要缓存未刷新，任意一端再次请求均免费",
-            rankState.balanceCents !== null ? `余额 ${fmtYuanCents(rankState.balanceCents)}` : "",
-            rankState.result?.fetchedAt ? `更新于 ${fmtTimeShort(rankState.result.fetchedAt)}` : "",
-          ].filter(Boolean).join(" · ")
+    // Only show top info bar when unlocked; when locked, everything lives cleanly in the centered gate card!
+    const unlockedBar = rankState.result
+      ? el("div", { class: "vr-rank-quotebar" },
+          el("div", { class: "col", style: { gap: "3px", minWidth: 0 } },
+            el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
+              el("strong", { style: { fontSize: "14.5px" } }, meta?.label || "热门榜单"),
+              statusPill,
+              el("span", { class: "muted", style: { fontSize: "12px" } }, `共 ${(rankState.result.items || []).length} 条`)
+            ),
+            el("span", { class: "muted", style: { fontSize: "12px" } },
+              [
+                meta?.updateHint || "",
+                "网页 / 客户端 / API 三端互通：24h 内未刷新免费复看",
+                rankState.balanceCents !== null ? `现金余额 ${fmtYuanCents(rankState.balanceCents)}` : "",
+                rankState.result?.fetchedAt ? `更新于 ${fmtTimeShort(rankState.result.fetchedAt)}` : "",
+              ].filter(Boolean).join(" · ")
+            )
+          ),
+          el("div", { class: "row", style: { gap: "8px", flexShrink: 0 } }, buildPrimaryBtn(false))
         )
-      ),
-      el("div", { class: "row", style: { gap: "8px", flexShrink: 0 } }, actionBtn)
-    );
+      : null;
 
     const wrap = el("div", { class: "vr-rank-view col", style: { gap: "12px" } },
       topBar,
       subBar,
-      quoteBar,
+      unlockedBar,
       rankState.notice ? el("div", { class: "vr-cloud-ok" }, rankState.notice) : null,
       rankState.error ? el("div", { class: "vr-cloud-err" }, rankState.error) : null
     );
 
-    // 4. Result Cards
+    // 4. Result Cards Grid OR Centered Unlock Gate
     if (rankState.result) {
       const items = Array.isArray(rankState.result.items) ? rankState.result.items : [];
       if (!items.length) {
         wrap.append(el("div", { class: "vr-rank-empty muted" }, "该日期 / 分类下暂无上榜数据，可尝试切换日期或分类。"));
       } else {
-        const listEl = el("div", { class: "vr-rank-list" });
+        const gridEl = el("div", { class: "vr-rank-grid" });
         for (let i = 0; i < items.length; i++) {
           const it = items[i];
           const rankNo = it.rank || (i + 1);
@@ -1121,10 +1134,11 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, ope
           const canTrackAuthor = Boolean(
             it.authorName && (it.platform === "wechat_article" || it.platform === "wechat_channels")
           );
+          const rankTier = rankNo === 1 ? " is-gold" : (rankNo === 2 ? " is-silver" : (rankNo === 3 ? " is-bronze" : ""));
 
           const saveBtn = el("button", {
             type: "button",
-            class: "btn btn-sm",
+            class: "btn btn-sm" + (isSaved ? "" : " btn-ghost"),
             disabled: isSaved,
             onClick: async () => {
               saveBtn.disabled = true;
@@ -1132,7 +1146,7 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, ope
               try {
                 const res = await api("POST", "/api/viral/cloud/save-item", it);
                 rankState.savedKeys.add(saveKey);
-                saveBtn.textContent = "✓ 已入爆款库";
+                saveBtn.textContent = "✓ 已收藏";
                 toast(`✓ 已收藏到「我的爆款库」：${it.title}`);
                 if (onSavedToVault) await onSavedToVault(res?.item);
               } catch (err) {
@@ -1141,12 +1155,12 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, ope
                 toast(err?.message || "收藏失败");
               }
             },
-          }, isSaved ? "✓ 已入爆款库" : "★ 收藏");
+          }, isSaved ? "✓ 已收藏" : "★ 收藏");
 
           const trackBtn = canTrackAuthor
             ? el("button", {
                 type: "button",
-                class: "btn btn-sm",
+                class: "btn btn-sm btn-ghost",
                 title: "加入对标雷达（云端按需追踪）",
                 onClick: async () => {
                   trackBtn.disabled = true;
@@ -1166,60 +1180,109 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, ope
                     toast(err?.message || "追踪失败");
                   }
                 },
-              }, "＋ 追踪博主")
+              }, "＋ 追踪")
             : null;
 
-          listEl.append(
-            el("article", { class: "vr-rank-item" },
-              el("span", { class: "vr-rank-no" + (rankNo <= 3 ? " is-top" : "") }, `#${rankNo}`),
-              it.coverUrl
-                ? el("img", {
-                    class: "vr-rank-thumb",
-                    src: viralCoverImg(it.coverUrl),
-                    alt: "",
-                    loading: "lazy",
-                    onError: (e) => { e.currentTarget.style.display = "none"; },
-                  })
-                : null,
-              el("div", { class: "vr-rank-main col" },
+          // Media cover or typographic warm-paper fallback cover
+          const fallbackCover = el("div", { class: "vr-rank-card-textcover" },
+            el("span", { class: "vr-rank-card-textcover-q" }, (it.title || `榜单 #${rankNo}`).slice(0, 68))
+          );
+          const mediaBox = el("div", {
+            class: "vr-rank-card-media",
+            onClick: () => { if (it.sourceUrl) openURL(it.sourceUrl); },
+            style: { cursor: it.sourceUrl ? "pointer" : "default" },
+          },
+            el("span", { class: `vr-rank-seal${rankTier}` }, `#${rankNo}`),
+            el("div", { class: "vr-rank-card-tags" },
+              it.platform ? el("span", { class: "vr-rank-tag" }, CLOUD_PLATFORM_LABELS[it.platform] || it.platform) : null,
+              m.growthPct ? el("span", { class: "vr-rank-tag is-surge" }, `飙升 ${m.growthPct}`) : null
+            ),
+            it.coverUrl
+              ? el("img", {
+                  class: "vr-rank-card-img",
+                  src: viralCoverImg(it.coverUrl),
+                  alt: "",
+                  loading: "lazy",
+                  onError: (e) => {
+                    e.currentTarget.replaceWith(fallbackCover);
+                  },
+                })
+              : fallbackCover
+          );
+
+          const metricChips = [
+            m.views ? el("span", { class: "vr-rank-metric" }, `阅读/热度 ${fmtShortNum(m.views)}`) : null,
+            m.likes ? el("span", { class: "vr-rank-metric" }, `👍 ${fmtShortNum(m.likes)}`) : null,
+            m.collects ? el("span", { class: "vr-rank-metric" }, `★ ${fmtShortNum(m.collects)}`) : null,
+            m.comments ? el("span", { class: "vr-rank-metric" }, `💬 ${fmtShortNum(m.comments)}`) : null,
+          ].filter(Boolean);
+
+          gridEl.append(
+            el("article", { class: "vr-rank-card" + (rankNo <= 3 ? " is-top3" : "") },
+              mediaBox,
+              el("div", { class: "vr-rank-card-body col" },
                 el("strong", {
-                  class: "vr-rank-title",
+                  class: "vr-rank-card-title",
+                  title: it.title || "",
                   onClick: () => { if (it.sourceUrl) openURL(it.sourceUrl); },
                   style: { cursor: it.sourceUrl ? "pointer" : "default" },
                 }, it.title || `榜单 #${rankNo}`),
-                it.summary ? el("p", { class: "vr-rank-summary" }, it.summary) : null,
-                el("div", { class: "vr-rank-meta" },
-                  it.platform ? el("span", null, CLOUD_PLATFORM_LABELS[it.platform] || it.platform) : null,
-                  it.authorName ? el("span", null, `@${it.authorName}`) : null,
-                  it.category ? el("span", null, `#${it.category}`) : null,
-                  m.views ? el("span", null, `阅读/热度 ${fmtShortNum(m.views)}`) : null,
-                  m.likes ? el("span", null, `👍 ${fmtShortNum(m.likes)}`) : null,
-                  m.collects ? el("span", null, `★ ${fmtShortNum(m.collects)}`) : null,
-                  m.comments ? el("span", null, `💬 ${fmtShortNum(m.comments)}`) : null,
-                  m.growthPct ? el("span", { style: { color: "var(--accent)", fontWeight: 700 } }, `飙升 ${m.growthPct}`) : null,
-                  it.publishedAt ? el("span", null, String(it.publishedAt).slice(0, 16)) : null
+                it.summary ? el("p", { class: "vr-rank-card-summary" }, it.summary) : null,
+                metricChips.length ? el("div", { class: "vr-rank-card-metrics" }, ...metricChips) : null,
+                el("div", { class: "vr-rank-card-foot" },
+                  el("div", { class: "vr-rank-card-author" },
+                    it.authorName ? el("span", { title: it.authorName }, `@${it.authorName}`) : el("span", null, it.category ? `#${it.category}` : "上榜内容"),
+                    it.publishedAt ? el("span", { class: "vr-rank-card-time" }, String(it.publishedAt).slice(5, 16)) : null
+                  ),
+                  el("div", { class: "vr-rank-card-acts" },
+                    saveBtn,
+                    trackBtn,
+                    it.sourceUrl
+                      ? el("button", { type: "button", class: "btn btn-sm btn-ghost", onClick: () => openURL(it.sourceUrl) }, "原文 ↗")
+                      : null
+                  )
                 )
-              ),
-              el("div", { class: "vr-rank-acts" },
-                saveBtn,
-                trackBtn,
-                it.sourceUrl
-                  ? el("button", { type: "button", class: "btn btn-sm", onClick: () => openURL(it.sourceUrl) }, "原文 ↗")
-                  : null
               )
             )
           );
         }
-        wrap.append(listEl);
+        wrap.append(gridEl);
       }
     } else {
+      const catSuffix = (meta?.categories?.length && rankState.category) ? ` · ${rankState.category}` : "";
       wrap.append(
-        el("div", { class: "vr-rank-empty" },
-          el("strong", { style: { fontSize: "14.5px", color: "var(--ink)" } },
-            needLogin ? "登录手绘风账号后即可解锁全网热门榜单" : "点击上方解锁按钮查看完整榜单"
+        el("div", { class: "vr-rank-gate" },
+          statusPill,
+          el("strong", { class: "vr-rank-gate-title" },
+            needLogin
+              ? "登录手绘风账号后即可解锁全网热门榜单"
+              : `${meta?.label || "热门榜单"}${catSuffix}`
           ),
-          el("p", { class: "muted", style: { fontSize: "12.5px", margin: "6px 0 0", maxWidth: "520px", lineHeight: "1.6" } },
-            "官方每日 19:05 自动预热公众号 10万+、小红书爆文与抖音飙升榜；命中 24h 共享缓存立享半价。网页端、桌面客户端与开发者 API 三端互通，同一账号 24 小时内请求过的内容只要缓存未刷新，任意一端再次查看或调用均免费。"
+          el("p", { class: "vr-rank-gate-desc muted" },
+            [
+              meta?.updateHint || "每日 19:05 自动预热热门榜单",
+              "网页 / 客户端 / API 三端互通，24h 内未刷新免费复看",
+              rankState.balanceCents !== null ? `当前现金余额 ${fmtYuanCents(rankState.balanceCents)}` : "",
+            ].filter(Boolean).join(" · ")
+          ),
+          el("div", { class: "vr-rank-gate-actions" },
+            buildPrimaryBtn(true),
+            !needLogin && serviceReady
+              ? el("label", { class: "vr-rank-auto-check" },
+                  el("input", {
+                    type: "checkbox",
+                    checked: autoOn,
+                    onChange: (e) => {
+                      const next = Boolean(e.currentTarget.checked);
+                      writeViralAutoUnlock(next);
+                      toast(next ? "已开启自动解锁扣费，可随时在上方关闭" : "已关闭自动解锁扣费，恢复每次手动确认");
+                      render(hostEl);
+                      if (next && q && !q.entitled) void fetchQuote(hostEl);
+                    },
+                  }),
+                  el("span", null, "下次直接自动解锁扣费，不再每次提示")
+                )
+              : null
           )
         )
       );
