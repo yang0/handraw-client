@@ -560,7 +560,7 @@ export function renderCloudAccountSearchPane(container, footContainer, { groupIn
         el("div", { class: "col", style: { gap: "4px", minWidth: 0, flex: 1 } },
           el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
             el("span", { class: "vr-cloud-pill is-free" }, "推荐：30天产品包 ¥19.9 起（10~80个云端槽位）"),
-            el("span", { class: "vr-cloud-pill is-cache" }, "或单次按需：缓存 ¥0.03 / 直连 ¥0.06")
+            el("span", { class: "vr-cloud-pill is-cache" }, "或单次按需：缓存半价 ¥0.02 起 / 官网同价 ¥0.04 起")
           ),
           el("span", { class: "muted", style: { fontSize: "12px" } },
             "明确区分红狐优质库与广域库（均为 T+1 更新），24h 内已解锁快照网页/客户端/API 三端免费复读。"
@@ -1038,7 +1038,7 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, ope
       statusPill = el("span", { class: "vr-cloud-pill" }, "服务暂未开启");
     } else if (needLogin) {
       statusPill = el("span", { class: "vr-cloud-pill is-cache" },
-        `24h 共享缓存半价 ${fmtYuanCents(meta?.cachePriceCents ?? 3)} · 原价 ${fmtYuanCents(meta?.basePriceCents ?? 6)}`
+        `24h 共享缓存半价 ${fmtYuanCents(meta?.cachePriceCents ?? 2)} · 官网同价 ${fmtYuanCents(meta?.basePriceCents ?? 4)}`
       );
     } else if (rankState.quoteLoading) {
       statusPill = el("span", { class: "vr-cloud-pill" }, "核对缓存报价中…");
