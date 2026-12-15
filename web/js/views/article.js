@@ -3769,7 +3769,6 @@ export async function renderArticle(root, ctx, params = {}) {
           aiPlanFootBtn
         ),
         el("div", { class: "row", style: { gap: "6px", flexShrink: "0", alignItems: "center" } },
-          aiCtxMeterBtn,
           aiRunBtn
         )
       )
