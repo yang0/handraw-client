@@ -423,7 +423,7 @@ export async function openPromptPackMarketModal(ctx, { onChanged, onSelectPack }
   );
   showModal("提示词扩展市场", host, [
     el("button", { type: "button", class: "btn", onClick: closeModal }, "关闭"),
-  ], { className: "modal-wide" });
+  ], { className: "modal-wide modal-prompt-market" });
 
   let data = null;
   let activeCat = "";
