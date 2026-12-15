@@ -8,9 +8,10 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -527,6 +528,10 @@ func (s *RadarService) ReportDeepFetchWorkerResult(rep DeepFetchWorkerReport) (*
 	}
 	if vu := normalizeHTTPURL(rep.VideoURL); vu != "" {
 		post.VideoURL = vu
+	} else if lp := strings.TrimSpace(rep.VideoURL); lp != "" && filepath.IsAbs(lp) {
+		if st, err := os.Stat(lp); err == nil && !st.IsDir() && st.Size() > 0 {
+			post.VideoURL = lp
+		}
 	}
 	if ct := strings.TrimSpace(rep.ContentType); ct != "" {
 		post.ContentType = InferContentType(post.Platform, ct)
@@ -1501,99 +1506,6 @@ func fetchBilibiliPostDeepDirect(ctx context.Context, hc *http.Client, post *Rad
 				}
 			}
 		}
-	}
-	return nil
-}
-
-func fetchYouTubePostDeepDirect(ctx context.Context, hc *http.Client, post *RadarPost, out *DeepFetchWorkerReport, onProgress func(int, string, string)) error {
-	if hc == nil {
-		hc = &http.Client{Timeout: 22 * time.Second}
-	}
-	if onProgress != nil {
-		onProgress(24, "fetching", "正在请求 YouTube 视频页面…")
-	}
-	vid := ""
-	if m := dfYTWatchIDRe.FindStringSubmatch(post.SourceURL); len(m) == 2 {
-		vid = m[1]
-	}
-	watchURL := post.SourceURL
-	if vid != "" {
-		watchURL = "https://www.youtube.com/watch?v=" + vid
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, watchURL, nil)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("User-Agent", radarBrowserUA)
-	req.Header.Set("Accept-Language", "en-US,en;q=0.9,zh-CN;q=0.8")
-	resp, err := hc.Do(req)
-	if err != nil {
-		return fmt.Errorf("访问 YouTube 视频页失败：%w", err)
-	}
-	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 5<<20))
-	resp.Body.Close()
-	if readErr != nil {
-		return readErr
-	}
-	if resp.StatusCode >= 400 {
-		return fmt.Errorf("YouTube 视频页返回 HTTP %d", resp.StatusCode)
-	}
-	if onProgress != nil {
-		onProgress(62, "extracting", "页面已加载，正在解析完整简介、标签与统计数据…")
-	}
-	page := string(raw)
-
-	// Extract ytInitialPlayerResponse JSON object cleanly by brace balancing.
-	marker := "ytInitialPlayerResponse = "
-	idx := strings.Index(page, marker)
-	if idx < 0 {
-		return fmt.Errorf("未能从 YouTube 页面提取视频详情元数据")
-	}
-	start := idx + len(marker)
-	jsonBlob := extractBalancedJSONObject(page[start:])
-	if jsonBlob == "" {
-		return fmt.Errorf("解析 YouTube 视频详情 JSON 失败")
-	}
-
-	var pr struct {
-		VideoDetails struct {
-			Title            string   `json:"title"`
-			ShortDescription string   `json:"shortDescription"`
-			LengthSeconds    string   `json:"lengthSeconds"`
-			ViewCount        string   `json:"viewCount"`
-			Keywords         []string `json:"keywords"`
-			Thumbnail        struct {
-				Thumbnails []struct {
-					URL string `json:"url"`
-				} `json:"thumbnails"`
-			} `json:"thumbnail"`
-		} `json:"videoDetails"`
-		Microformat struct {
-			PlayerMicroformatRenderer struct {
-				PublishDate string `json:"publishDate"`
-			} `json:"playerMicroformatRenderer"`
-		} `json:"microformat"`
-	}
-	if err := json.Unmarshal([]byte(jsonBlob), &pr); err != nil {
-		return fmt.Errorf("解码 YouTube 视频详情失败：%w", err)
-	}
-	out.Title = strings.TrimSpace(pr.VideoDetails.Title)
-	out.FullText = strings.TrimSpace(pr.VideoDetails.ShortDescription)
-	out.Tags = pr.VideoDetails.Keywords
-	if thumbs := pr.VideoDetails.Thumbnail.Thumbnails; len(thumbs) > 0 {
-		best := normalizeHTTPURL(thumbs[len(thumbs)-1].URL)
-		out.CoverURL = best
-		out.MediaURLs = []string{best}
-	}
-	views, _ := strconv.ParseInt(strings.TrimSpace(pr.VideoDetails.ViewCount), 10, 64)
-	dur, _ := strconv.Atoi(strings.TrimSpace(pr.VideoDetails.LengthSeconds))
-	out.Metrics = &Metrics{
-		Views:        views,
-		DurationSec:  dur,
-		MetricSource: "api",
-	}
-	if pub := strings.TrimSpace(pr.Microformat.PlayerMicroformatRenderer.PublishDate); pub != "" {
-		out.PublishedAt = pub
 	}
 	return nil
 }

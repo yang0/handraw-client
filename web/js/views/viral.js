@@ -1688,6 +1688,7 @@ export async function renderViral(root, ctx) {
       if (bvid) {
         return {
           kind: "iframe",
+          provider: "bilibili",
           label: "B站高清播放器",
           src: `https://player.bilibili.com/player.html?bvid=${encodeURIComponent(bvid)}&high_quality=1&autoplay=1&danmaku=0`,
         };
@@ -1697,10 +1698,12 @@ export async function renderViral(root, ctx) {
     if (p === "youtube" || ytMatch) {
       const vid = ytMatch ? ytMatch[1] : "";
       if (vid) {
+        const originParam = window?.location?.origin ? `&origin=${encodeURIComponent(window.location.origin)}` : "";
         return {
           kind: "iframe",
+          provider: "youtube",
           label: "YouTube 播放器",
-          src: `https://www.youtube.com/embed/${encodeURIComponent(vid)}?autoplay=1&rel=0`,
+          src: `https://www.youtube-nocookie.com/embed/${encodeURIComponent(vid)}?autoplay=1&rel=0&playsinline=1${originParam}`,
         };
       }
     }
@@ -1784,8 +1787,8 @@ export async function renderViral(root, ctx) {
                 : "点击前往原帖播放完整视频"))
         ),
         el("div", { class: "row", style: { gap: "8px", justifyContent: "center", flexWrap: "wrap" } },
-          onRequestVideoFetch && !embedInfo
-            ? el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => onRequestVideoFetch() }, "获取视频直链")
+          onRequestVideoFetch && (!embedInfo || embedInfo.provider === "youtube")
+            ? el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => onRequestVideoFetch() }, embedInfo?.provider === "youtube" ? "⬇ 下载本地视频与评论" : "获取视频直链")
             : null,
           sourceUrl
             ? el("button", { type: "button", class: "btn btn-sm", onClick: () => openURL(sourceUrl) }, "原帖播放 ↗")
@@ -1803,7 +1806,8 @@ export async function renderViral(root, ctx) {
         src: embed.src,
         allow: "autoplay; fullscreen; picture-in-picture; encrypted-media",
         allowfullscreen: "true",
-        referrerpolicy: "no-referrer",
+        // YouTube embed rejects no-referrer with Error 153; send origin for YouTube while keeping no-referrer for Bilibili (#557).
+        referrerpolicy: embed.provider === "youtube" ? "strict-origin-when-cross-origin" : "no-referrer",
         frameborder: "0",
       });
       inner.append(el("div", { class: "vr-stage-frame is-video" }, iframe));
@@ -3257,7 +3261,7 @@ export async function renderViral(root, ctx) {
               platform: post.platform,
               contentType: post.contentType,
               durationSec: post.metrics?.durationSec || 0,
-              onRequestVideoFetch: (!post.videoUrl && !resolveEmbedVideo(post.platform, post.sourceUrl))
+              onRequestVideoFetch: (!post.videoUrl && (!resolveEmbedVideo(post.platform, post.sourceUrl) || post.platform === "youtube"))
                 ? () => { void triggerPostDeepFetch(post, true); renderModalContent(); }
                 : null,
               onRegisterCleanup: (fn) => modalStageCleanups.push(fn),
