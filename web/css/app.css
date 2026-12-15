@@ -17758,8 +17758,15 @@ dialog.modal.modal-wide {
   color: var(--ink);
 }
 .vr-rank-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(276px, 1fr));
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+}
+.vr-rank-col {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
   gap: 14px;
 }
 .vr-rank-card {
@@ -17782,13 +17789,16 @@ dialog.modal.modal-wide {
 .vr-rank-card-media {
   position: relative;
   width: 100%;
-  aspect-ratio: 16 / 10;
   background: var(--surface-2);
   overflow: hidden;
 }
+.vr-rank-card-media.is-textcover {
+  aspect-ratio: 16 / 10;
+}
 .vr-rank-card-img {
   width: 100%;
-  height: 100%;
+  height: auto;
+  max-height: 460px;
   object-fit: cover;
   display: block;
   transition: transform 0.24s ease;

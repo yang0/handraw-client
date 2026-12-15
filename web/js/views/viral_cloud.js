@@ -1125,6 +1125,7 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
         wrap.append(el("div", { class: "vr-rank-empty muted" }, "该日期 / 分类下暂无上榜数据，可尝试切换日期或分类。"));
       } else {
         const gridEl = el("div", { class: "vr-rank-grid" });
+        const cardEls = [];
         for (let i = 0; i < items.length; i++) {
           const it = items[i];
           const rankNo = it.rank || (i + 1);
@@ -1196,7 +1197,7 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
             el("span", { class: "vr-rank-card-textcover-q" }, (it.title || `榜单 #${rankNo}`).slice(0, 68))
           );
           const mediaBox = el("div", {
-            class: "vr-rank-card-media",
+            class: "vr-rank-card-media" + (it.coverUrl ? "" : " is-textcover"),
             onClick: handleOpenDetail,
             style: { cursor: "pointer" },
             title: "点击查看详情、免费抓全文与一键复刻",
@@ -1213,6 +1214,7 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
                   alt: "",
                   loading: "lazy",
                   onError: (e) => {
+                    mediaBox.classList.add("is-textcover");
                     e.currentTarget.replaceWith(fallbackCover);
                   },
                 })
@@ -1226,7 +1228,7 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
             m.comments ? el("span", { class: "vr-rank-metric" }, `💬 ${fmtShortNum(m.comments)}`) : null,
           ].filter(Boolean);
 
-          gridEl.append(
+          cardEls.push(
             el("article", { class: "vr-rank-card" + (rankNo <= 3 ? " is-top3" : "") },
               mediaBox,
               el("div", { class: "vr-rank-card-body col" },
@@ -1255,7 +1257,29 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
             )
           );
         }
+        let lastColCount = 0;
+        const layoutRankCols = () => {
+          const w = gridEl.clientWidth || wrap.clientWidth || window.innerWidth || 1080;
+          const colCount = Math.max(1, Math.min(6, Math.floor((w + 14) / 280)));
+          if (colCount === lastColCount && gridEl.childElementCount === colCount) return;
+          lastColCount = colCount;
+          clear(gridEl);
+          const cols = Array.from({ length: colCount }, () => el("div", { class: "vr-rank-col" }));
+          cardEls.forEach((card, idx) => cols[idx % colCount].append(card));
+          gridEl.append(...cols);
+        };
         wrap.append(gridEl);
+        layoutRankCols();
+        if (typeof ResizeObserver === "function") {
+          const ro = new ResizeObserver(() => {
+            if (!gridEl.isConnected) {
+              ro.disconnect();
+              return;
+            }
+            layoutRankCols();
+          });
+          ro.observe(gridEl);
+        }
       }
     } else {
       const catSuffix = (meta?.categories?.length && rankState.category) ? ` · ${rankState.category}` : "";
