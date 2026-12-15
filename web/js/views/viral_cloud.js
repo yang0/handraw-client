@@ -172,7 +172,7 @@ export function openCloudBillingHistoryModal({ siteBase = "https://handraw-style
 /**
  * On-demand cloud detail fetch (wechat.work_detail / channels.work_detail) with transparent pre-flight quote.
  */
-export async function triggerCloudPostDetailWithConfirm(post, { onUpdated } = {}) {
+export async function triggerCloudPostDetailWithConfirm(post, { onUpdated, isVideoDownload = false } = {}) {
   if (!post?.id) return;
   let qRes;
   try {
@@ -194,8 +194,10 @@ export async function triggerCloudPostDetailWithConfirm(post, { onUpdated } = {}
     }
     const modeLabel = q.cacheHit ? "24h 共享缓存半价" : "实时拉取原价";
     const ok = await confirmModal({
-      title: "云端获取作品详情",
-      message: "获取该作品的完整详情与最新互动数据。",
+      title: isVideoDownload ? "云端解析无水印视频" : "云端获取作品详情",
+      message: isVideoDownload
+        ? "解析该视频号分享链接的高清无水印 MP4，解析后可直接播放并支持视频截帧复刻。"
+        : "获取该作品的完整详情与最新互动数据。",
       tone: "billing",
       rows: [
         { label: "本次费用", value: `${fmtYuanCents(q.priceCents)}（${modeLabel}）`, accent: true },
@@ -215,7 +217,11 @@ export async function triggerCloudPostDetailWithConfirm(post, { onUpdated } = {}
       if (onUpdated) onUpdated(res.post);
     }
     const charged = Number(res?.billing?.chargedCents || 0);
-    toast(charged > 0 ? `✓ 已获取云端详情（扣费 ${fmtYuanCents(charged)}）` : "✓ 已免费复看云端详情快照");
+    if (isVideoDownload && res?.post?.videoUrl) {
+      toast(charged > 0 ? `✓ 已解析无水印视频（扣费 ${fmtYuanCents(charged)}），可直接播放或截帧复刻` : "✓ 已免费复看无水印视频快照");
+    } else {
+      toast(charged > 0 ? `✓ 已获取云端详情（扣费 ${fmtYuanCents(charged)}）` : "✓ 已免费复看云端详情快照");
+    }
   } catch (err) {
     toast(err?.message || "获取云端详情失败");
   }

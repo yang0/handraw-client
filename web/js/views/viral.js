@@ -3351,7 +3351,18 @@ export async function renderViral(root, ctx) {
               contentType: post.contentType,
               durationSec: post.metrics?.durationSec || 0,
               onRequestVideoFetch: (!post.videoUrl && (!resolveEmbedVideo(post.platform, post.sourceUrl) || post.platform === "youtube"))
-                ? () => { void triggerPostDeepFetch(post, true); renderModalContent(); }
+                ? () => {
+                    if (post.platform === "wechat_channels") {
+                      const isSphShare = /^https?:\/\/weixin\.qq\.com\/sph\//i.test(String(post.sourceUrl || "").trim());
+                      void triggerCloudPostDetailWithConfirm(post, {
+                        isVideoDownload: isSphShare,
+                        onUpdated: () => renderModalContent(),
+                      });
+                      return;
+                    }
+                    void triggerPostDeepFetch(post, true);
+                    renderModalContent();
+                  }
                 : null,
               onRegisterCleanup: (fn) => modalStageCleanups.push(fn),
             })
@@ -3367,6 +3378,22 @@ export async function renderViral(root, ctx) {
       const isCloudWechatPost = post.platform === "wechat_channels" && !hasFreeChannelsShareURL;
       const isFreeWechatArticle = post.platform === "wechat_article";
       const isFreeDirectChannels = hasFreeChannelsShareURL;
+      const isSphVideoDownloadable = post.platform === "wechat_channels" && /^https?:\/\/weixin\.qq\.com\/sph\//i.test(validSourceUrl);
+      const cloudVideoBtn = (isSphVideoDownloadable && !post.videoUrl)
+        ? el("button", {
+            type: "button",
+            class: "btn btn-sm btn-primary",
+            title: "云端解析无水印 MP4 视频直链（先看 24h 缓存报价再确认），解析后可直接播放并截帧复刻",
+            onClick: async () => {
+              cloudVideoBtn.disabled = true;
+              await triggerCloudPostDetailWithConfirm(post, {
+                isVideoDownload: true,
+                onUpdated: () => renderModalContent(),
+              });
+              cloudVideoBtn.disabled = false;
+            },
+          }, "☁ 解析无水印视频")
+        : null;
       const deepBtn = isCloudWechatPost
         ? el("button", {
             type: "button",
@@ -3842,6 +3869,7 @@ export async function renderViral(root, ctx) {
                 onClick: async () => toast(await copyText(copyBody) ? "✓ 已复制正文" : "复制失败"),
               }, "复制正文")
             : null,
+          cloudVideoBtn,
           (post.fullFetchedAt && !liveDeep) ? deepBtn : null,
           post.accountId === "rank_feed"
             ? null

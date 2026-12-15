@@ -498,14 +498,16 @@ type cloudQueryResp struct {
 		AuthorName  string `json:"authorName"`
 		CoverURL    string `json:"coverUrl"`
 		SourceURL   string `json:"sourceUrl"`
+		VideoURL    string `json:"videoUrl"`
 		PublishedAt string `json:"publishedAt"`
 		ContentType string `json:"contentType"`
 		Metrics     struct {
-			Views    int64 `json:"views"`
-			Likes    int64 `json:"likes"`
-			Collects int64 `json:"collects"`
-			Comments int64 `json:"comments"`
-			Shares   int64 `json:"shares"`
+			Views       int64 `json:"views"`
+			Likes       int64 `json:"likes"`
+			Collects    int64 `json:"collects"`
+			Comments    int64 `json:"comments"`
+			Shares      int64 `json:"shares"`
+			DurationSec int   `json:"durationSec"`
 		} `json:"metrics"`
 	} `json:"items"`
 	Billing struct {
@@ -863,14 +865,15 @@ func (s *Server) viralCloudPostDetail(_ http.ResponseWriter, req *http.Request) 
 			it.Title,
 			it.Summary,
 			it.Summary,
-			"",
+			viral.SanitizeHTTPURL(it.VideoURL),
 			it.CoverURL,
 			viral.Metrics{
-				Views:    it.Metrics.Views,
-				Likes:    it.Metrics.Likes,
-				Collects: it.Metrics.Collects,
-				Comments: it.Metrics.Comments,
-				Shares:   it.Metrics.Shares,
+				Views:       it.Metrics.Views,
+				Likes:       it.Metrics.Likes,
+				Collects:    it.Metrics.Collects,
+				Comments:    it.Metrics.Comments,
+				Shares:      it.Metrics.Shares,
+				DurationSec: it.Metrics.DurationSec,
 			},
 		)
 		if err == nil && updated != nil {

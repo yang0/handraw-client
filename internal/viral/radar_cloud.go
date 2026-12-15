@@ -402,6 +402,9 @@ func CloudDetailQueryForPost(post *RadarPost) (action string, params map[string]
 	case PlatformWechatArticle:
 		return "wechat.work_detail", map[string]any{"workUuid": rawID}, true
 	case PlatformWechatChannels:
+		if src := SanitizeHTTPURL(post.SourceURL); src != "" && strings.Contains(strings.ToLower(src), "weixin.qq.com/sph/") {
+			return "channels.video_download", map[string]any{"url": src}, true
+		}
 		return "channels.work_detail", map[string]any{"videoId": rawID}, true
 	case PlatformXiaohongshu:
 		return "xhs.work_detail", map[string]any{"noteId": rawID}, true
@@ -447,6 +450,9 @@ func (s *RadarService) ApplyCloudPostDetail(postID, title, summary, fullText, vi
 	}
 	if m.Shares > post.Metrics.Shares {
 		post.Metrics.Shares = m.Shares
+	}
+	if m.DurationSec > 0 && post.Metrics.DurationSec == 0 {
+		post.Metrics.DurationSec = m.DurationSec
 	}
 	post.FullFetchedAt = time.Now().UTC().Format(time.RFC3339)
 	if err := s.savePost(post); err != nil {

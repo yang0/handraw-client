@@ -256,4 +256,16 @@ func TestSanitizeHTTPURLAndChannelsDeepFetchGuard(t *testing.T) {
 	if _, _, err := svc.StartDeepFetch(p.ID, false); err == nil || !strings.Contains(err.Error(), "云端获取详情") {
 		t.Fatalf("expected StartDeepFetch on objectId-only channels post to guide to cloud detail, got err=%v", err)
 	}
+
+	// Verify CloudDetailQueryForPost routes weixin.qq.com/sph/ links to channels.video_download (#564).
+	sphPost := &RadarPost{
+		ID:           "rp_sph_share_1",
+		CanonicalKey: "sph:AxieVeRf5Q",
+		Platform:     PlatformWechatChannels,
+		SourceURL:    "https://weixin.qq.com/sph/AxieVeRf5Q",
+	}
+	act, params, ok := CloudDetailQueryForPost(sphPost)
+	if !ok || act != "channels.video_download" || params["url"] != "https://weixin.qq.com/sph/AxieVeRf5Q" {
+		t.Fatalf("expected channels.video_download for sph share URL, got ok=%v act=%q params=%+v", ok, act, params)
+	}
 }
