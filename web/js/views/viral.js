@@ -41,9 +41,13 @@ const VAULT_PLATFORM_FILTERS = [
   { id: "x_article", label: "X 文章" },
 ];
 
+const CLOUD_RADAR_PLATFORM_IDS = new Set(["wechat_article", "wechat_channels"]);
+
 const GUARD_PLATFORM_META = [
-  { id: "xiaohongshu", label: "小红书", risk: "high", openUrl: "https://www.xiaohongshu.com/explore", hint: "建议保持低频巡检与随机长冷却，触发验证自动熔断保护账号" },
+  { id: "xiaohongshu", label: "小红书", risk: "high", openUrl: "https://www.xiaohongshu.com/explore", hint: "免费本地/扩展账号可按需开启静默巡检，建议保持低频与随机长冷却；云端付费账号始终仅手动触发、绝不自动扣费" },
   { id: "douyin", label: "抖音", risk: "medium", openUrl: "https://www.douyin.com/", hint: "通过 Chrome 扩展静默巡检，建议保留夜间静默模拟真人作息" },
+  { id: "wechat_article", label: "公众号", risk: "medium", openUrl: "https://mp.weixin.qq.com/", hint: "本地直连/扩展账号可独立开关静默定时巡检；云端付费账号仅按需手动同步、绝不后台自动扣费" },
+  { id: "wechat_channels", label: "视频号", risk: "low", openUrl: "https://channels.weixin.qq.com/", hint: "本地直连账号可独立开关静默定时巡检；云端付费账号仅按需手动同步、绝不后台自动扣费" },
   { id: "x_article", label: "X", risk: "medium", openUrl: "https://x.com/home", hint: "优先走同源 GraphQL 拉取全文与多图，遇到 429 自动进入熔断冷却" },
   { id: "bilibili", label: "B站", risk: "low", openUrl: "https://www.bilibili.com/", hint: "客户端免登直连公开接口，低风险，可保持较高巡检频率" },
   { id: "youtube", label: "YouTube", risk: "low", openUrl: "https://www.youtube.com/", hint: "官方 Atom RSS 直连，极低风险" },
@@ -1526,14 +1530,23 @@ export async function renderViral(root, ctx) {
         el("button", {
           type: "button",
           class: "btn btn-sm",
-          title: "定时频率、历史保留窗口与封面缓存预算",
+          title: "查看云端雷达与爆款榜单计费明细",
+          onClick: () => openCloudBillingHistoryModal(),
+        }, "🧾 计费明细"),
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          title: "按平台分别设置静默定时巡检、风控护栏与历史保留窗口",
           onClick: () => openRadarSettingsModal(),
         }, "⚙ 雷达设置"),
         clipperBtn,
         el("button", {
           type: "button",
           class: "btn btn-primary btn-sm",
-          onClick: () => openAddAccountsModal(),
+          onClick: () => openAddAccountsModal({
+            initialMode: CLOUD_RADAR_PLATFORM_IDS.has(state.radarPlatform) ? "cloud_search" : "links",
+            initialPlatform: CLOUD_RADAR_PLATFORM_IDS.has(state.radarPlatform) ? state.radarPlatform : "wechat_article",
+          }),
         }, "＋ 添加对标号"),
         sizeSwitcher.el
       );
@@ -1872,48 +1885,6 @@ export async function renderViral(root, ctx) {
     }
 
     // Focused single-creator context bar (only shown when user drills into one creator)
-    if (!state.radarAccountId && (state.radarPlatform === "wechat_article" || state.radarPlatform === "wechat_channels")) {
-      const isChannels = state.radarPlatform === "wechat_channels";
-      const platTitle = isChannels ? "视频号" : "公众号";
-      const cloudAccs = state.accounts.filter((a) => a.platform === state.radarPlatform && a.engine === "cloud");
-      bodyEl.appendChild(
-        el("div", { class: "vr-cloud-radar-strip" },
-          el("div", { class: "col", style: { gap: "3px", minWidth: 0, flex: 1 } },
-            el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
-              el("strong", { style: { fontSize: "13.5px" } }, `☁ ${platTitle}云端爆款雷达`),
-              el("span", { class: "vr-cloud-pill is-cache" }, "24h 缓存半价 ¥0.03 · 原价 ¥0.06"),
-              el("span", { class: "vr-cloud-pill is-free" }, "同快照免费 · 绝不后台自动扣费")
-            ),
-            el("span", { class: "muted", style: { fontSize: "12px" } },
-              cloudAccs.length > 0
-                ? `已追踪 ${cloudAccs.length} 个云端${platTitle}账号 · 点击同步前先展示精确报价，支持勾选单个账号与余额核对`
-                : `通过红狐云端接口稳定监控${platTitle}对标账号最新作品与爆款倍率，搜索添加后按需手动同步`
-            )
-          ),
-          el("div", { class: "row", style: { gap: "8px", flexShrink: 0, flexWrap: "wrap" } },
-            el("button", {
-              type: "button",
-              class: "btn btn-sm",
-              title: "查看公众号/视频号云端查询与榜单计费明细",
-              onClick: () => openCloudBillingHistoryModal(),
-            }, "🧾 计费明细"),
-            cloudAccs.length > 0
-              ? el("button", {
-                  type: "button",
-                  class: "btn btn-primary btn-sm",
-                  onClick: () => void triggerRadarSync("", state.radarPlatform),
-                }, `☁ 同步 ${cloudAccs.length} 个云端号（先看报价）`)
-              : null,
-            el("button", {
-              type: "button",
-              class: cloudAccs.length > 0 ? "btn btn-sm" : "btn btn-primary btn-sm",
-              onClick: () => openAddAccountsModal({ initialMode: "cloud_search", initialPlatform: state.radarPlatform }),
-            }, `＋ 搜索追踪${platTitle}`)
-          )
-        )
-      );
-    }
-
     if (state.radarAccountId) {
       const selAcc = state.accounts.find((a) => a.id === state.radarAccountId);
       if (selAcc) {
@@ -2919,7 +2890,7 @@ export async function renderViral(root, ctx) {
             composeMode = "links";
             renderComposeStep();
           },
-        }, "粘贴主页链接"),
+        }, "免费雷达（粘贴链接）"),
         el("button", {
           type: "button",
           class: "vr-seg-tab" + (composeMode === "cloud_search" ? " is-active" : ""),
@@ -2928,7 +2899,7 @@ export async function renderViral(root, ctx) {
             composeMode = "cloud_search";
             renderComposeStep();
           },
-        }, "☁ 搜索公众号 / 视频号")
+        }, "☁ 云端雷达（30天包 / 按次）")
       );
 
       if (composeMode === "cloud_search") {
@@ -2937,6 +2908,7 @@ export async function renderViral(root, ctx) {
         renderCloudAccountSearchPane(cloudHost, modalFoot, {
           groupInput: groupIn,
           initialPlatform,
+          openBillingHistory: openCloudBillingHistoryModal,
           onAccountAdded: async () => {
             await loadRadarOverview();
             if (state.tab === "radar") renderBody();
@@ -3451,15 +3423,17 @@ export async function renderViral(root, ctx) {
   function openRadarSettingsModal() {
     const s = { ...state.settings };
     const defPols = defaultPlatformPolicies();
+    const legacyGlobalAutoOff = s.autoEnabled === false;
     const draft = {
-      autoEnabled: s.autoEnabled !== false,
       retentionDays: s.retentionDays || 30,
       maxPostsPerAccount: s.maxPostsPerAccount || 60,
       coverCacheMaxMB: s.coverCacheMaxMB || 250,
       platforms: {},
     };
     for (const meta of GUARD_PLATFORM_META) {
-      draft.platforms[meta.id] = { ...defPols[meta.id], ...(s.platforms?.[meta.id] || {}) };
+      const merged = { ...defPols[meta.id], ...(s.platforms?.[meta.id] || {}) };
+      if (legacyGlobalAutoOff) merged.enabled = false;
+      draft.platforms[meta.id] = merged;
     }
 
     let activeTab = "guards"; // guards | storage
@@ -3494,19 +3468,15 @@ export async function renderViral(root, ctx) {
         }, "💾 存储与保留")
       );
 
-      const autoToggle = el("label", { class: "row", style: { gap: "6px", alignItems: "center", fontSize: "12.5px", cursor: "pointer" } },
-        el("input", {
-          type: "checkbox",
-          checked: draft.autoEnabled,
-          onChange: (e) => { draft.autoEnabled = e.target.checked; },
-        }),
-        el("span", null, "开启静默定时巡检")
+      const enabledPlatCount = GUARD_PLATFORM_META.filter((m) => Boolean(draft.platforms[m.id]?.enabled)).length;
+      const autoSummary = el("span", { class: "muted", style: { fontSize: "12px" } },
+        `静默定时巡检：已开启 ${enabledPlatCount}/${GUARD_PLATFORM_META.length} 个平台（可按平台分别开关）`
       );
 
       modalBody.append(
         el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "10px", flexWrap: "wrap" } },
           segTabs,
-          autoToggle
+          autoSummary
         )
       );
 
@@ -3623,13 +3593,13 @@ export async function renderViral(root, ctx) {
             el("div", { class: "row", style: { gap: "8px", alignItems: "center" } },
               el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static" } }, meta.label),
               el("span", { class: `vr-risk-badge is-${meta.risk}` }, GUARD_RISK_LABEL[meta.risk] || "中风控"),
-              el("label", { class: "row", style: { gap: "5px", alignItems: "center", fontSize: "12px", cursor: "pointer", marginLeft: "4px" } },
+              el("label", { class: "row", style: { gap: "5px", alignItems: "center", fontSize: "12.5px", fontWeight: 600, cursor: "pointer", marginLeft: "4px" } },
                 el("input", {
                   type: "checkbox",
                   checked: pol.enabled,
                   onChange: (e) => { pol.enabled = e.target.checked; renderSettingsBody(); },
                 }),
-                el("span", null, pol.enabled ? "已启用" : "已停用")
+                el("span", null, "开启静默定时巡检")
               )
             ),
             el("div", { class: "vr-preset-bar" },
@@ -3788,8 +3758,9 @@ export async function renderViral(root, ctx) {
         saveBtn.disabled = true;
         try {
           const xp = draft.platforms.xiaohongshu || defPols.xiaohongshu;
+          const anyAutoEnabled = Object.values(draft.platforms).some((p) => Boolean(p && p.enabled));
           await api("PUT", "/api/viral/radar/settings", {
-            autoEnabled: draft.autoEnabled,
+            autoEnabled: anyAutoEnabled,
             intervalMinutes: draft.platforms.bilibili?.intervalMinutes ?? 120,
             xhsIntervalMinutes: xp.intervalMinutes,
             xhsMaxPerHour: xp.maxPerHour,

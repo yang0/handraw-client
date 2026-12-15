@@ -316,8 +316,12 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/viral/deepfetch/worker/progress", s.h(s.viralDeepFetchWorkerProgress))
 	m.HandleFunc("POST /api/viral/deepfetch/worker/report", s.h(s.viralDeepFetchWorkerReport))
 
-	// Paid cloud viral data relay proxy (#540)
+	// Paid cloud viral data relay proxy (#540) & 30-day Viral Data Pass (#546)
 	m.HandleFunc("GET /api/viral/cloud/catalog", s.h(s.viralCloudCatalog))
+	m.HandleFunc("GET /api/viral/cloud/pass", s.h(s.viralCloudPass))
+	m.HandleFunc("POST /api/viral/cloud/pass/slots", s.h(s.viralCloudPassBindSlot))
+	m.HandleFunc("DELETE /api/viral/cloud/pass/slots/{slotId}", s.h(s.viralCloudPassUnbindSlot))
+	m.HandleFunc("POST /api/viral/cloud/rank-preview", s.h(s.viralCloudRankPreview))
 	m.HandleFunc("GET /api/viral/cloud/history", s.h(s.viralCloudHistory))
 	m.HandleFunc("POST /api/viral/cloud/quote", s.h(s.viralCloudQuote))
 	m.HandleFunc("POST /api/viral/cloud/query", s.h(s.viralCloudQuery))

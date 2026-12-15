@@ -8,41 +8,99 @@ import (
 	"github.com/google/uuid"
 )
 
-// CloudAccountInput carries account identity discovered via Handraw Cloud Relay (#540).
+// CloudAccountInput carries account identity discovered via Handraw Cloud Relay (#540, #546).
 type CloudAccountInput struct {
-	Platform   string            `json:"platform"` // wechat_article | wechat_channels
-	Name       string            `json:"name"`
-	Account    string            `json:"account"`    // WeChat alias / account id
-	WxID       string            `json:"wxId"`       // WeChat origin id (gh_...)
-	BizInfo    string            `json:"bizInfo"`    // WeChat biz / Channels finderId
-	AvatarURL  string            `json:"avatarUrl"`
-	Bio        string            `json:"bio"`
-	Followers  int64             `json:"followers"`
-	Group      string            `json:"group"`
-	ProfileURL string            `json:"profileUrl"`
-	Extra      map[string]string `json:"extra"`
+	Platform     string            `json:"platform"`    // wechat_article | wechat_channels | xiaohongshu | douyin
+	LibraryTier  string            `json:"libraryTier"` // premium | broad
+	Name         string            `json:"name"`
+	Account      string            `json:"account"`    // WeChat alias / account id
+	WxID         string            `json:"wxId"`       // WeChat origin id (gh_...)
+	BizInfo      string            `json:"bizInfo"`    // WeChat biz / Channels finderId
+	UserID       string            `json:"userId"`     // XHS userId / Douyin uid
+	SecUID       string            `json:"secUid"`     // Douyin secUid
+	AvatarURL    string            `json:"avatarUrl"`
+	Bio          string            `json:"bio"`
+	Followers    int64             `json:"followers"`
+	Group        string            `json:"group"`
+	ProfileURL   string            `json:"profileUrl"`
+	BindPassSlot *bool             `json:"bindPassSlot,omitempty"`
+	Extra        map[string]string `json:"extra"`
 }
 
-// AddCloudAccount registers or updates a cloud-monitored account (WeChat Official Account or Channels).
+// CloudAccountLibraryTier returns the canonical RedFoxHub library tier ("premium" or "broad") for a cloud account.
+func CloudAccountLibraryTier(acc RadarAccount) string {
+	if acc.CloudParams != nil {
+		if t := strings.ToLower(strings.TrimSpace(acc.CloudParams["libraryTier"])); t == "premium" || t == "broad" {
+			return t
+		}
+	}
+	switch acc.Platform {
+	case PlatformWechatChannels:
+		return "broad"
+	case PlatformXiaohongshu:
+		return "premium"
+	case PlatformDouyin:
+		return "premium"
+	default:
+		// Legacy WeChat cloud accounts added prior to #546 used wechat.user_works (broad)
+		return "broad"
+	}
+}
+
+// CloudSlotKeyForAccount returns the canonical account_key used when binding/matching a 30-day Viral Data Pass slot.
+func CloudSlotKeyForAccount(acc RadarAccount) string {
+	if acc.CloudParams != nil {
+		for _, k := range []string{"bizInfo", "wxId", "account", "userId", "secUid", "uid", "name"} {
+			if v := strings.TrimSpace(acc.CloudParams[k]); v != "" {
+				return strings.ToLower(v)
+			}
+		}
+	}
+	return strings.ToLower(firstNonEmptyStr(acc.Handle, strings.TrimPrefix(strings.TrimSpace(acc.PlatformUserID), "name:"), acc.Name))
+}
+
+// AddCloudAccount registers or updates a cloud-monitored account (WeChat Official Account, Channels, Xiaohongshu, Douyin).
 // Cloud accounts are strictly manual/on-demand and are never auto-polled in the background.
 func (s *RadarService) AddCloudAccount(in CloudAccountInput) (*RadarAccount, bool, error) {
 	plat := NormalizePlatform(in.Platform)
-	if plat != PlatformWechatArticle && plat != PlatformWechatChannels {
-		return nil, false, fmt.Errorf("云端对标追踪目前仅支持公众号与视频号")
+	if plat != PlatformWechatArticle && plat != PlatformWechatChannels && plat != PlatformXiaohongshu && plat != PlatformDouyin {
+		return nil, false, fmt.Errorf("云端对标追踪支持公众号、小红书、抖音与视频号")
 	}
+	libTier := strings.ToLower(strings.TrimSpace(in.LibraryTier))
+	if libTier != "premium" && libTier != "broad" {
+		switch plat {
+		case PlatformWechatChannels:
+			libTier = "broad"
+		case PlatformXiaohongshu, PlatformDouyin:
+			libTier = "premium"
+		default:
+			libTier = "broad"
+		}
+	}
+	if plat == PlatformWechatChannels {
+		libTier = "broad"
+	}
+	if plat == PlatformXiaohongshu {
+		libTier = "premium"
+	}
+
 	name := strings.TrimSpace(in.Name)
 	account := strings.TrimSpace(in.Account)
 	wxID := strings.TrimSpace(in.WxID)
 	bizInfo := strings.TrimSpace(in.BizInfo)
+	userID := strings.TrimSpace(in.UserID)
+	secUID := strings.TrimSpace(in.SecUID)
 	if name == "" {
-		name = firstNonEmptyStr(account, wxID, bizInfo)
+		name = firstNonEmptyStr(account, wxID, bizInfo, userID, secUID)
 	}
 	if name == "" {
 		return nil, false, fmt.Errorf("缺少账号名称或标识")
 	}
 
-	userKey := firstNonEmptyStr(bizInfo, wxID, account, "name:"+name)
-	params := map[string]string{}
+	userKey := firstNonEmptyStr(userID, secUID, bizInfo, wxID, account, "name:"+name)
+	params := map[string]string{
+		"libraryTier": libTier,
+	}
 	if account != "" {
 		params["account"] = account
 	}
@@ -51,6 +109,12 @@ func (s *RadarService) AddCloudAccount(in CloudAccountInput) (*RadarAccount, boo
 	}
 	if bizInfo != "" {
 		params["bizInfo"] = bizInfo
+	}
+	if userID != "" {
+		params["userId"] = userID
+	}
+	if secUID != "" {
+		params["secUid"] = secUID
 	}
 	if name != "" {
 		params["name"] = name
@@ -63,10 +127,15 @@ func (s *RadarService) AddCloudAccount(in CloudAccountInput) (*RadarAccount, boo
 
 	profileURL := strings.TrimSpace(in.ProfileURL)
 	if profileURL == "" {
-		if plat == PlatformWechatArticle {
+		switch plat {
+		case PlatformWechatArticle:
 			profileURL = "https://mp.weixin.qq.com/#handraw_cloud=" + userKey
-		} else {
+		case PlatformWechatChannels:
 			profileURL = "https://channels.weixin.qq.com/#handraw_cloud=" + userKey
+		case PlatformXiaohongshu:
+			profileURL = "https://www.xiaohongshu.com/user/profile/" + userKey
+		case PlatformDouyin:
+			profileURL = "https://www.douyin.com/user/" + firstNonEmptyStr(secUID, userKey)
 		}
 	}
 
@@ -134,6 +203,7 @@ func (s *RadarService) AddCloudAccount(in CloudAccountInput) (*RadarAccount, boo
 
 // CloudQueryParamsForAccount builds the canonical action & params for querying a cloud account's works.
 func CloudQueryParamsForAccount(acc RadarAccount) (action string, params map[string]any, ok bool) {
+	libTier := CloudAccountLibraryTier(acc)
 	switch acc.Platform {
 	case PlatformWechatArticle:
 		p := map[string]any{"page": 1}
@@ -149,7 +219,6 @@ func CloudQueryParamsForAccount(acc RadarAccount) (action string, params map[str
 			}
 		}
 		if len(p) == 1 {
-			// Fallback to handle or platformUserId
 			if h := strings.TrimSpace(acc.Handle); h != "" {
 				p["account"] = h
 			} else if uid := strings.TrimPrefix(strings.TrimSpace(acc.PlatformUserID), "name:"); uid != "" {
@@ -158,7 +227,49 @@ func CloudQueryParamsForAccount(acc RadarAccount) (action string, params map[str
 				return "", nil, false
 			}
 		}
+		if libTier == "premium" {
+			return "wechat.user_works_premium", p, true
+		}
 		return "wechat.user_works", p, true
+	case PlatformXiaohongshu:
+		uid := ""
+		if acc.CloudParams != nil {
+			uid = firstNonEmptyStr(acc.CloudParams["userId"], acc.CloudParams["account"])
+		}
+		if uid == "" {
+			uid = firstNonEmptyStr(acc.Handle, strings.TrimPrefix(strings.TrimSpace(acc.PlatformUserID), "name:"))
+		}
+		if uid == "" {
+			return "", nil, false
+		}
+		return "xhs.user_works", map[string]any{
+			"userId": uid,
+			"page":   1,
+		}, true
+	case PlatformDouyin:
+		uid := ""
+		secUID := ""
+		if acc.CloudParams != nil {
+			uid = firstNonEmptyStr(acc.CloudParams["userId"], acc.CloudParams["uid"], acc.CloudParams["account"])
+			secUID = strings.TrimSpace(acc.CloudParams["secUid"])
+		}
+		if uid == "" && secUID == "" {
+			uid = firstNonEmptyStr(acc.Handle, strings.TrimPrefix(strings.TrimSpace(acc.PlatformUserID), "name:"))
+		}
+		if uid == "" && secUID == "" {
+			return "", nil, false
+		}
+		p := map[string]any{"page": 1}
+		if uid != "" {
+			p["userId"] = uid
+		}
+		if secUID != "" {
+			p["secUid"] = secUID
+		}
+		if libTier == "broad" {
+			return "douyin.user_works_broad", p, true
+		}
+		return "douyin.user_works", p, true
 	case PlatformWechatChannels:
 		nick := strings.TrimSpace(acc.Name)
 		if nick == "" && acc.CloudParams != nil {
@@ -179,12 +290,11 @@ func CloudQueryParamsForAccount(acc RadarAccount) (action string, params map[str
 	}
 }
 
-// CloudDetailQueryForPost returns the RedFoxHub detail action & params for a WeChat article or Channels post.
+// CloudDetailQueryForPost returns the RedFoxHub detail action & params for a cloud post.
 func CloudDetailQueryForPost(post *RadarPost) (action string, params map[string]any, ok bool) {
 	if post == nil {
 		return "", nil, false
 	}
-	// Extract the raw upstream item ID from canonicalKey (format "<prefix>:<id>") or post.ID.
 	rawID := ""
 	if idx := strings.LastIndex(post.CanonicalKey, ":"); idx >= 0 && idx+1 < len(post.CanonicalKey) {
 		rawID = strings.TrimSpace(post.CanonicalKey[idx+1:])
@@ -200,6 +310,10 @@ func CloudDetailQueryForPost(post *RadarPost) (action string, params map[string]
 		return "wechat.work_detail", map[string]any{"workUuid": rawID}, true
 	case PlatformWechatChannels:
 		return "channels.work_detail", map[string]any{"videoId": rawID}, true
+	case PlatformXiaohongshu:
+		return "xhs.work_detail", map[string]any{"noteId": rawID}, true
+	case PlatformDouyin:
+		return "douyin.work_detail", map[string]any{"workId": rawID}, true
 	default:
 		return "", nil, false
 	}

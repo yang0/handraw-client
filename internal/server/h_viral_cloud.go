@@ -51,6 +51,84 @@ func (s *Server) viralCloudCatalog(_ http.ResponseWriter, req *http.Request) (an
 	return out, nil
 }
 
+func (s *Server) viralCloudPass(_ http.ResponseWriter, req *http.Request) (any, error) {
+	if s.Site == nil {
+		return nil, bad("站点客户端未初始化")
+	}
+	var raw []byte
+	var err error
+	if s.Site.LoggedIn() {
+		raw, err = s.Site.Get(req.Context(), "/api/v1/viral-data/pass")
+	} else {
+		raw, err = s.Site.GetPublic(req.Context(), "/api/v1/viral-data/pass")
+	}
+	if err != nil {
+		return nil, wrapSiteErr(err)
+	}
+	var out any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *Server) viralCloudPassBindSlot(_ http.ResponseWriter, req *http.Request) (any, error) {
+	if s.Site == nil || !s.Site.LoggedIn() {
+		return nil, &apiError{Status: http.StatusUnauthorized, Msg: "请先登录手绘风账号后再管理产品包槽位"}
+	}
+	var body map[string]any
+	if err := decode(req, &body); err != nil {
+		return nil, err
+	}
+	raw, err := s.Site.Send(req.Context(), "POST", "/api/v1/viral-data/pass/slots", body)
+	if err != nil {
+		return nil, wrapSiteErr(err)
+	}
+	var out any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *Server) viralCloudPassUnbindSlot(_ http.ResponseWriter, req *http.Request) (any, error) {
+	if s.Site == nil || !s.Site.LoggedIn() {
+		return nil, &apiError{Status: http.StatusUnauthorized, Msg: "请先登录手绘风账号后再管理产品包槽位"}
+	}
+	slotID := strings.TrimSpace(req.PathValue("slotId"))
+	if slotID == "" {
+		return nil, bad("缺少槽位 ID")
+	}
+	raw, err := s.Site.Send(req.Context(), "DELETE", "/api/v1/viral-data/pass/slots/"+slotID, nil)
+	if err != nil {
+		return nil, wrapSiteErr(err)
+	}
+	var out any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *Server) viralCloudRankPreview(_ http.ResponseWriter, req *http.Request) (any, error) {
+	if s.Site == nil {
+		return nil, bad("站点客户端未初始化")
+	}
+	var body map[string]any
+	if err := decode(req, &body); err != nil {
+		return nil, err
+	}
+	raw, err := s.Site.Send(req.Context(), "POST", "/api/v1/viral-data/rank-preview", body)
+	if err != nil {
+		return nil, wrapSiteErr(err)
+	}
+	var out any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (s *Server) viralCloudHistory(_ http.ResponseWriter, req *http.Request) (any, error) {
 	if s.Site == nil || !s.Site.LoggedIn() {
 		return nil, &apiError{Status: http.StatusUnauthorized, Msg: "请先登录手绘风账号后查看爆款数据计费明细"}
@@ -221,11 +299,40 @@ func (s *Server) viralCloudAddAccount(_ http.ResponseWriter, req *http.Request) 
 	if err != nil {
 		return nil, bad(err.Error())
 	}
-	s.trackViralFeature("viral_cloud_add_account", map[string]any{"platform": acc.Platform, "created": created})
+	libTier := viral.CloudAccountLibraryTier(*acc)
+	passSlotBound := false
+	passSlotNote := ""
+	shouldBind := in.BindPassSlot == nil || *in.BindPassSlot
+	if shouldBind && s.Site != nil && s.Site.LoggedIn() {
+		slotKey := viral.CloudSlotKeyForAccount(*acc)
+		if slotKey != "" {
+			_, bindErr := s.Site.Send(req.Context(), "POST", "/api/v1/viral-data/pass/slots", map[string]any{
+				"platform":    acc.Platform,
+				"libraryTier": libTier,
+				"accountKey":  slotKey,
+				"displayName": acc.Name,
+				"params":      acc.CloudParams,
+			})
+			if bindErr == nil {
+				passSlotBound = true
+			} else {
+				passSlotNote = wrapSiteErr(bindErr).Error()
+			}
+		}
+	}
+	s.trackViralFeature("viral_cloud_add_account", map[string]any{
+		"platform":      acc.Platform,
+		"libraryTier":   libTier,
+		"created":       created,
+		"passSlotBound": passSlotBound,
+	})
 	return map[string]any{
-		"ok":      true,
-		"created": created,
-		"account": acc,
+		"ok":            true,
+		"created":       created,
+		"account":       acc,
+		"libraryTier":   libTier,
+		"passSlotBound": passSlotBound,
+		"passSlotNote":  passSlotNote,
 	}, nil
 }
 
@@ -252,6 +359,7 @@ type cloudQueryResp struct {
 	} `json:"items"`
 	Billing struct {
 		Status       string `json:"status"`
+		Mode         string `json:"mode"`
 		CacheHit     bool   `json:"cacheHit"`
 		ChargedCents int64  `json:"chargedCents"`
 		BalanceCents int64  `json:"balanceCents"`
@@ -399,10 +507,12 @@ func (s *Server) viralCloudSync(_ http.ResponseWriter, req *http.Request) (any, 
 		results = append(results, map[string]any{
 			"accountId":    acc.ID,
 			"name":         acc.Name,
+			"libraryTier":  viral.CloudAccountLibraryTier(acc),
 			"ok":           true,
 			"added":        added,
 			"itemCount":    len(posts),
 			"chargedCents": resp.Billing.ChargedCents,
+			"billingMode":  resp.Billing.Mode,
 			"cacheHit":     resp.Billing.CacheHit,
 			"snapshotId":   resp.SnapshotID,
 		})

@@ -93,6 +93,17 @@ func TestViralCloudRelayProxyAndOnDemandSync(t *testing.T) {
 	defer cancel()
 	h := s.Handler()
 
+	// Save and isolate local SiteToken so tests never collide with user's desktop login
+	origToken, origErr := secrets.Get(secrets.SiteToken)
+	_ = secrets.Delete(secrets.SiteToken)
+	t.Cleanup(func() {
+		if origErr == nil && origToken != "" {
+			_ = secrets.Set(secrets.SiteToken, origToken)
+		} else {
+			_ = secrets.Delete(secrets.SiteToken)
+		}
+	})
+
 	// 1. Catalog is public (works even before login).
 	catRR := doReq(t, h, s.Token, "GET", "/api/viral/cloud/catalog", nil)
 	if catRR.Code != 200 || !strings.Contains(catRR.Body.String(), "rank.wechat_10w") {
@@ -105,9 +116,8 @@ func TestViralCloudRelayProxyAndOnDemandSync(t *testing.T) {
 		t.Fatalf("expected 401 when not logged in, got %d", unauthRR.Code)
 	}
 
-	// Simulate logged-in site token (cleaned up on test exit).
+	// Simulate logged-in site token (restored on test exit).
 	_ = secrets.Set(secrets.SiteToken, "hwt_test_token_123")
-	t.Cleanup(func() { _ = secrets.Delete(secrets.SiteToken) })
 
 	// 3. Add cloud WeChat account.
 	addRR := doReq(t, h, s.Token, "POST", "/api/viral/cloud/accounts", map[string]any{
@@ -181,5 +191,109 @@ func TestViralCloudRelayProxyAndOnDemandSync(t *testing.T) {
 	})
 	if saveRR.Code != 200 || !strings.Contains(saveRR.Body.String(), `"ok":true`) {
 		t.Fatalf("cloud save-item failed: %d %s", saveRR.Code, saveRR.Body.String())
+	}
+}
+
+func TestViralCloudPassProxyAndMultiPlatformLibraryRouting(t *testing.T) {
+	boundSlots := 0
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == "GET" && r.URL.Path == "/api/v1/viral-data/pass":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":            true,
+				"hasActivePass": true,
+				"active": map[string]any{
+					"id":       "vp_test_1",
+					"tier":     "pro",
+					"planName": "专业雷达包",
+					"maxSlots": 30,
+					"daysLeft": 30,
+				},
+				"slots": []any{},
+			})
+		case r.Method == "POST" && r.URL.Path == "/api/v1/viral-data/pass/slots":
+			boundSlots++
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "slotId": "vps_test_1"})
+		case r.Method == "DELETE" && strings.HasPrefix(r.URL.Path, "/api/v1/viral-data/pass/slots/"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "removed": "vps_test_1"})
+		case r.Method == "POST" && r.URL.Path == "/api/v1/viral-data/rank-preview":
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "cached": true, "previewCount": 10, "totalCount": 20, "hasMore": true, "items": []any{}})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer upstream.Close()
+
+	s, cancel := setupTestServer(t, upstream.URL)
+	defer cancel()
+	h := s.Handler()
+
+	origToken, origErr := secrets.Get(secrets.SiteToken)
+	_ = secrets.Set(secrets.SiteToken, "hwt_test_token_546")
+	t.Cleanup(func() {
+		if origErr == nil && origToken != "" {
+			_ = secrets.Set(secrets.SiteToken, origToken)
+		} else {
+			_ = secrets.Delete(secrets.SiteToken)
+		}
+	})
+
+	// 1. Pass status proxy works
+	passRR := doReq(t, h, s.Token, "GET", "/api/viral/cloud/pass", nil)
+	if passRR.Code != 200 || !strings.Contains(passRR.Body.String(), "专业雷达包") {
+		t.Fatalf("pass proxy failed: %d %s", passRR.Code, passRR.Body.String())
+	}
+
+	// 2. Add Xiaohongshu Premium cloud account -> binds pass slot & routes to xhs.user_works
+	xhsRR := doReq(t, h, s.Token, "POST", "/api/viral/cloud/accounts", map[string]any{
+		"platform":    "xiaohongshu",
+		"libraryTier": "premium",
+		"name":        "手绘小红书达人",
+		"userId":      "xhs_uid_999",
+	})
+	if xhsRR.Code != 200 || !strings.Contains(xhsRR.Body.String(), `"passSlotBound":true`) {
+		t.Fatalf("xhs add failed: %d %s", xhsRR.Code, xhsRR.Body.String())
+	}
+	var xhsResp struct {
+		Account viral.RadarAccount `json:"account"`
+	}
+	_ = json.Unmarshal(xhsRR.Body.Bytes(), &xhsResp)
+	act, params, ok := viral.CloudQueryParamsForAccount(xhsResp.Account)
+	if !ok || act != "xhs.user_works" || params["userId"] != "xhs_uid_999" {
+		t.Fatalf("unexpected xhs query routing: ok=%v act=%s params=%v", ok, act, params)
+	}
+
+	// 3. Add Douyin Broad cloud account -> routes to douyin.user_works_broad
+	dyRR := doReq(t, h, s.Token, "POST", "/api/viral/cloud/accounts", map[string]any{
+		"platform":    "douyin",
+		"libraryTier": "broad",
+		"name":        "手绘抖音长尾号",
+		"userId":      "dy_uid_777",
+	})
+	if dyRR.Code != 200 {
+		t.Fatalf("douyin add failed: %d %s", dyRR.Code, dyRR.Body.String())
+	}
+	var dyResp struct {
+		Account viral.RadarAccount `json:"account"`
+	}
+	_ = json.Unmarshal(dyRR.Body.Bytes(), &dyResp)
+	act2, _, ok2 := viral.CloudQueryParamsForAccount(dyResp.Account)
+	if !ok2 || act2 != "douyin.user_works_broad" || viral.CloudAccountLibraryTier(dyResp.Account) != "broad" {
+		t.Fatalf("unexpected douyin broad routing: ok=%v act=%s tier=%s", ok2, act2, viral.CloudAccountLibraryTier(dyResp.Account))
+	}
+
+	if boundSlots != 2 {
+		t.Fatalf("expected 2 pass slot binds, got %d", boundSlots)
+	}
+
+	// 4. Unbind slot & rank-preview proxy work
+	delRR := doReq(t, h, s.Token, "DELETE", "/api/viral/cloud/pass/slots/vps_test_1", nil)
+	if delRR.Code != 200 {
+		t.Fatalf("unbind slot failed: %d %s", delRR.Code, delRR.Body.String())
+	}
+	prevRR := doReq(t, h, s.Token, "POST", "/api/viral/cloud/rank-preview", map[string]any{"action": "rank.wechat_10w"})
+	if prevRR.Code != 200 || !strings.Contains(prevRR.Body.String(), `"previewCount":10`) {
+		t.Fatalf("rank preview proxy failed: %d %s", prevRR.Code, prevRR.Body.String())
 	}
 }
