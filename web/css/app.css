@@ -7290,10 +7290,10 @@ dialog.modal.modal-viral-detail .modal-body {
   grid-template-columns: minmax(0, 1fr);
 }
 .vr-ed-scroll {
-  padding: 20px 28px 28px;
+  padding: 24px 36px 36px;
 }
 .vr-ed-article {
-  max-width: 740px;
+  max-width: 860px;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
@@ -8882,6 +8882,12 @@ dialog.modal.modal-viral-studio {
   max-height: calc(100vh - 32px);
   border-radius: 16px;
   overflow: hidden;
+}
+dialog.modal.modal-viral-studio.is-editorial-modal {
+  width: min(1160px, calc(100vw - 40px));
+  max-width: min(1160px, calc(100vw - 40px));
+  height: calc(100vh - 32px);
+  max-height: calc(100vh - 32px);
 }
 dialog.modal.modal-viral-studio.is-text-only-modal {
   width: min(860px, calc(100vw - 40px));

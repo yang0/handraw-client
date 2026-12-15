@@ -3086,10 +3086,11 @@ export async function renderViral(root, ctx) {
       const radarHasVideo = post.contentType === "video" || Boolean(post.videoUrl) || Boolean(resolveEmbedVideo(post.platform, post.sourceUrl));
       const hasMedia = !isEditorialArticle && (radarSlides.length > 0 || radarHasVideo);
 
-      // Sync dialog width class: editorial articles use clean single-column reader; media posts use 2-col split (#549).
+      // Sync dialog size class: editorial articles use full-height wide reader; short text-only posts use compact modal (#549, #552).
       const dlgEl = document.getElementById("app-dialog");
       if (dlgEl && dlgEl.classList.contains("modal-viral-studio")) {
-        dlgEl.classList.toggle("is-text-only-modal", !hasMedia);
+        dlgEl.classList.toggle("is-editorial-modal", isEditorialArticle);
+        dlgEl.classList.toggle("is-text-only-modal", !hasMedia && !isEditorialArticle);
       }
 
       const leftPane = hasMedia
@@ -3608,15 +3609,21 @@ export async function renderViral(root, ctx) {
       }
     };
 
+    const initialIsEditorial = post.platform === "wechat_article" || post.platform === "rss" || post.platform === "web";
     const initialReading = extractPostReadingContent(post);
-    const initialHasMedia = initialReading.mediaUrls.length > 0
+    const initialHasMedia = !initialIsEditorial && (
+      initialReading.mediaUrls.length > 0
       || post.contentType === "video"
       || Boolean(post.videoUrl)
-      || Boolean(resolveEmbedVideo(post.platform, post.sourceUrl));
+      || Boolean(resolveEmbedVideo(post.platform, post.sourceUrl))
+    );
+    const initialModalSizeCls = initialIsEditorial
+      ? " is-editorial-modal"
+      : (initialHasMedia ? "" : " is-text-only-modal");
 
     renderModalContent();
     showModal(post.accountId === "rank_feed" ? "热门榜单详情" : (post.platform === "x_article" ? "X 图文阅读" : "对标动态详情"), shell, [], {
-      className: "modal-viral-studio" + (initialHasMedia ? "" : " is-text-only-modal"),
+      className: "modal-viral-studio" + initialModalSizeCls,
       hideHeader: true,
       hideFooter: true,
       flush: true,
