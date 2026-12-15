@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -14,6 +15,8 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/yang0/handraw-client/internal/settings"
 	"github.com/yang0/handraw-client/internal/store"
@@ -1453,9 +1456,160 @@ func (s *Server) articleVaultReveal(w http.ResponseWriter, r *http.Request) (any
 }
 
 var (
-	reImportVideoToken = regexp.MustCompile(`\[VIDEO:([^\]]*)\]\((https?://[^)\s]+)\)`)
-	reImportSnapToken  = regexp.MustCompile(`\[VIDEOSNAP:([^\]]*)\]`)
+	reImportVideoToken     = regexp.MustCompile(`\[VIDEO:([^\]]*)\]\((https?://[^)\s]+)\)`)
+	reImportSnapToken      = regexp.MustCompile(`\[VIDEOSNAP:([^\]]*)\]`)
+	reLeakedWechatJSHeader = regexp.MustCompile(`(?im)^\s*id=["']js_content["'][^>]*>\s*`)
 )
+
+const maxImportVideoBytes = 120 << 20 // 120 MiB per localized embedded article video
+
+func isDirectImportVideoURL(rawURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	pathLow := strings.ToLower(u.Path)
+	for _, ext := range []string{".mp4", ".webm", ".mov", ".m4v", ".ogv", ".mkv"} {
+		if strings.HasSuffix(pathLow, ext) {
+			return true
+		}
+	}
+	if strings.Contains(host, "mpvideo.qpic.cn") ||
+		strings.Contains(host, "video.twimg.com") ||
+		strings.Contains(host, "sns-video") ||
+		strings.Contains(host, "douyinvod.com") {
+		return true
+	}
+	return false
+}
+
+func formatImportedVideoTag(src, poster string) string {
+	esc := func(v string) string {
+		return strings.ReplaceAll(strings.TrimSpace(v), `"`, "&quot;")
+	}
+	if p := strings.TrimSpace(poster); p != "" {
+		return fmt.Sprintf(`<video src="%s" poster="%s" controls></video>`, esc(src), esc(p))
+	}
+	return fmt.Sprintf(`<video src="%s" controls></video>`, esc(src))
+}
+
+// localizeArticleImportVideos converts [VIDEO:posterOrLabel](url) tokens into
+// playable HTML5 <video> blocks, optionally downloading direct video streams and
+// poster images into assets/downloads/ so they play reliably offline (#550).
+func (s *Server) localizeArticleImportVideos(ctx context.Context, vaultDir, md string, wantLocalize bool) (string, int, int) {
+	matches := reImportVideoToken.FindAllStringSubmatch(md, -1)
+	if len(matches) == 0 {
+		return md, 0, 0
+	}
+	type videoItem struct {
+		url    string
+		poster string
+	}
+	var unique []videoItem
+	seen := map[string]bool{}
+	for _, m := range matches {
+		vURL := strings.TrimSpace(m[2])
+		if vURL == "" || seen[vURL] {
+			continue
+		}
+		seen[vURL] = true
+		p := strings.TrimSpace(m[1])
+		if !strings.HasPrefix(p, "http://") && !strings.HasPrefix(p, "https://") {
+			p = ""
+		}
+		unique = append(unique, videoItem{url: vURL, poster: p})
+	}
+
+	localVideo := map[string]string{}
+	localPoster := map[string]string{}
+
+	if wantLocalize && strings.TrimSpace(vaultDir) != "" {
+		dlCtx, cancel := context.WithTimeout(ctx, 180*time.Second)
+		defer cancel()
+		var (
+			mu  sync.Mutex
+			wg  sync.WaitGroup
+			sem = make(chan struct{}, 3)
+		)
+		downloadCached := func(rawURL, prefix string, maxBytes int64, timeout time.Duration) string {
+			sum := sha256.Sum256([]byte(rawURL))
+			stem := prefix + hex.EncodeToString(sum[:6])
+			if existing, _ := filepath.Glob(filepath.Join(vaultDir, "assets", "downloads", stem+".*")); len(existing) > 0 {
+				return "assets/downloads/" + filepath.Base(existing[0])
+			}
+			saveAs := "assets/downloads/" + stem
+			for attempt := 0; attempt < 2; attempt++ {
+				if attempt > 0 {
+					select {
+					case <-time.After(400 * time.Millisecond):
+					case <-dlCtx.Done():
+						return ""
+					}
+				}
+				dl, err := s.downloadExternalFileToVaultWithLimit(dlCtx, vaultDir, rawURL, saveAs, maxBytes, timeout)
+				if err == nil && strings.TrimSpace(dl.Path) != "" {
+					return dl.Path
+				}
+			}
+			return ""
+		}
+
+		for _, it := range unique {
+			if !isDirectImportVideoURL(it.url) {
+				continue
+			}
+			wg.Add(1)
+			go func(item videoItem) {
+				defer wg.Done()
+				select {
+				case sem <- struct{}{}:
+					defer func() { <-sem }()
+				case <-dlCtx.Done():
+					return
+				}
+				if p := downloadCached(item.url, "import-vid-", maxImportVideoBytes, 90*time.Second); p != "" {
+					mu.Lock()
+					localVideo[item.url] = p
+					mu.Unlock()
+				}
+				if item.poster != "" {
+					if lp := downloadCached(item.poster, "import-", maxHarnessDownloadBytes, 25*time.Second); lp != "" {
+						mu.Lock()
+						localPoster[item.poster] = lp
+						mu.Unlock()
+					}
+				}
+			}(it)
+		}
+		wg.Wait()
+	}
+
+	out := reImportVideoToken.ReplaceAllStringFunc(md, func(full string) string {
+		m := reImportVideoToken.FindStringSubmatch(full)
+		if len(m) < 3 {
+			return full
+		}
+		rawPoster := strings.TrimSpace(m[1])
+		rawURL := strings.TrimSpace(m[2])
+		poster := ""
+		if strings.HasPrefix(rawPoster, "http://") || strings.HasPrefix(rawPoster, "https://") {
+			if lp, ok := localPoster[rawPoster]; ok && lp != "" {
+				poster = lp
+			} else {
+				poster = rawPoster
+			}
+		}
+		if lv, ok := localVideo[rawURL]; ok && lv != "" {
+			return formatImportedVideoTag(lv, poster)
+		}
+		if isDirectImportVideoURL(rawURL) {
+			return formatImportedVideoTag(rawURL, poster)
+		}
+		return fmt.Sprintf("[🎬 查看原文视频](%s)", rawURL)
+	})
+	return out, len(unique), len(localVideo)
+}
 
 func sanitizeArticleImportFileName(raw string) string {
 	s := strings.TrimSpace(raw)
@@ -1491,6 +1645,7 @@ func (s *Server) articleVaultImportViral(_ http.ResponseWriter, r *http.Request)
 		Platform       string `json:"platform"`
 		SourceURL      string `json:"sourceUrl"`
 		CoverURL       string `json:"coverUrl"`
+		VideoURL       string `json:"videoUrl"`
 		Content        string `json:"content"`
 		LocalizeImages *bool  `json:"localizeImages"`
 	}
@@ -1552,9 +1707,16 @@ func (s *Server) articleVaultImportViral(_ http.ResponseWriter, r *http.Request)
 		}
 	}
 
-	// Convert internal reader video tokens into standard Markdown links.
-	cleanBody := strings.TrimSpace(body.Content)
-	cleanBody = reImportVideoToken.ReplaceAllString(cleanBody, "[🎬 查看原文视频]($2)")
+	// Defensively strip any leaked WeChat js_content opening tag fragment from older cached posts (#550).
+	cleanBody := strings.TrimSpace(reLeakedWechatJSHeader.ReplaceAllString(body.Content, ""))
+	if vu := strings.TrimSpace(body.VideoURL); vu != "" && !strings.Contains(cleanBody, vu) {
+		if cleanBody != "" {
+			cleanBody += "\n\n"
+		}
+		cleanBody += "[VIDEO:文章内嵌视频](" + vu + ")"
+	}
+	wantLocalize := body.LocalizeImages == nil || *body.LocalizeImages
+	cleanBody, vidTotal, vidSaved := s.localizeArticleImportVideos(r.Context(), dir, cleanBody, wantLocalize)
 	cleanBody = reImportSnapToken.ReplaceAllString(cleanBody, "> 🎬 文内视频号：$1")
 
 	var sb strings.Builder
@@ -1598,7 +1760,6 @@ func (s *Server) articleVaultImportViral(_ http.ResponseWriter, r *http.Request)
 	}
 
 	finalMD := sb.String()
-	wantLocalize := body.LocalizeImages == nil || *body.LocalizeImages
 	imgTotal, imgSaved := 0, 0
 	if wantLocalize {
 		finalMD, imgTotal, imgSaved = s.localizeArticleImportImages(r.Context(), finalMD)
@@ -1619,5 +1780,7 @@ func (s *Server) articleVaultImportViral(_ http.ResponseWriter, r *http.Request)
 		"title":           title,
 		"imageCount":      imgTotal,
 		"localizedImages": imgSaved,
+		"videoCount":      vidTotal,
+		"localizedVideos": vidSaved,
 	}, nil
 }

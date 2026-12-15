@@ -277,6 +277,14 @@ func inferExternalDownloadExt(rawURL, ct string) string {
 		return ".gif"
 	case "image/svg+xml":
 		return ".svg"
+	case "video/mp4":
+		return ".mp4"
+	case "video/webm":
+		return ".webm"
+	case "video/quicktime":
+		return ".mov"
+	case "video/x-m4v":
+		return ".m4v"
 	case "application/pdf":
 		return ".pdf"
 	case "text/markdown":
@@ -315,6 +323,16 @@ func inferExternalDownloadExt(rawURL, ct string) string {
 }
 
 func (s *Server) downloadExternalFileToVault(ctx context.Context, vaultDir, rawURL, saveAs string) (harnessDownloadedFile, error) {
+	return s.downloadExternalFileToVaultWithLimit(ctx, vaultDir, rawURL, saveAs, maxHarnessDownloadBytes, 25*time.Second)
+}
+
+func (s *Server) downloadExternalFileToVaultWithLimit(ctx context.Context, vaultDir, rawURL, saveAs string, maxBytes int64, timeout time.Duration) (harnessDownloadedFile, error) {
+	if maxBytes <= 0 {
+		maxBytes = maxHarnessDownloadBytes
+	}
+	if timeout <= 0 {
+		timeout = 25 * time.Second
+	}
 	if strings.TrimSpace(vaultDir) == "" {
 		return harnessDownloadedFile{}, bad("当前未配置文章库根目录，无法保存外部文件")
 	}
@@ -330,7 +348,7 @@ func (s *Server) downloadExternalFileToVault(ctx context.Context, vaultDir, rawU
 		return harnessDownloadedFile{}, bad(err.Error())
 	}
 
-	hc := newSafeExtractHTTPClient(25 * time.Second)
+	hc := newSafeExtractHTTPClient(timeout)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, cleaned, nil)
 	if err != nil {
 		return harnessDownloadedFile{}, err
@@ -338,7 +356,7 @@ func (s *Server) downloadExternalFileToVault(ctx context.Context, vaultDir, rawU
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36")
 	hostLow := strings.ToLower(u.Hostname())
 	switch {
-	case strings.Contains(hostLow, "mmbiz.") || strings.Contains(hostLow, "weixin.qq.com"):
+	case strings.Contains(hostLow, "mmbiz.") || strings.Contains(hostLow, "weixin.qq.com") || strings.Contains(hostLow, "qpic.cn"):
 		req.Header.Set("Referer", "https://mp.weixin.qq.com/")
 	case strings.Contains(hostLow, "twimg.com") || strings.Contains(hostLow, "x.com") || strings.Contains(hostLow, "twitter.com"):
 		req.Header.Set("Referer", "https://x.com/")
@@ -352,15 +370,15 @@ func (s *Server) downloadExternalFileToVault(ctx context.Context, vaultDir, rawU
 	if resp.StatusCode >= 400 {
 		return harnessDownloadedFile{}, bad(fmt.Sprintf("下载外部文件返回 HTTP %d", resp.StatusCode))
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxHarnessDownloadBytes+1))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 	if err != nil {
 		return harnessDownloadedFile{}, bad("读取下载流失败：" + err.Error())
 	}
 	if len(data) == 0 {
 		return harnessDownloadedFile{}, bad("下载的文件为空")
 	}
-	if len(data) > maxHarnessDownloadBytes {
-		return harnessDownloadedFile{}, bad("外部文件超过 20MB 限制，已中止下载")
+	if int64(len(data)) > maxBytes {
+		return harnessDownloadedFile{}, bad(fmt.Sprintf("外部文件超过 %dMB 限制，已中止下载", maxBytes>>20))
 	}
 
 	ct := strings.TrimSpace(resp.Header.Get("Content-Type"))

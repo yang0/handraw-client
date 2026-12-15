@@ -1327,8 +1327,15 @@ func fetchWechatPostDeepDirect(ctx context.Context, hc *http.Client, targetURL s
 	}
 
 	contentHTML := ""
-	if idx := strings.Index(page, `id="js_content"`); idx >= 0 {
-		sub := page[idx:]
+	jsContentIdx := strings.Index(page, `id="js_content"`)
+	if jsContentIdx < 0 {
+		jsContentIdx = strings.Index(page, `id='js_content'`)
+	}
+	if jsContentIdx >= 0 {
+		sub := page[jsContentIdx:]
+		if gt := strings.IndexByte(sub, '>'); gt >= 0 {
+			sub = sub[gt+1:]
+		}
 		if end := strings.Index(sub, `<script`); end > 0 {
 			contentHTML = sub[:end]
 		} else {

@@ -1,6 +1,7 @@
 package viral
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -124,5 +125,32 @@ func TestWechatEmbeddedVideoAndInlineMarkdownExtraction(t *testing.T) {
 	}
 	if !strings.Contains(md, "[VIDEO:腾讯视频](https://v.qq.com/txp/iframe/player.html?vid=x3512abc999&tiny=0&auto=0)") {
 		t.Fatalf("expected real Tencent Video marker, got:\n%s", md)
+	}
+}
+
+func TestFetchWechatPostDeepDirectStripsJsContentOpeningTag(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`<!doctype html><html><head>
+			<meta property="og:title" content="测试标题" />
+		</head><body>
+		<div class="rich_media_content js_underline_content" id="js_content" style="visibility: hidden; opacity: 0; ">
+			<p>第一段真正正文</p>
+			<p>第二段真正正文</p>
+		</div>
+		<script>var a = 1;</script>
+		</body></html>`))
+	}))
+	defer ts.Close()
+
+	var out DeepFetchWorkerReport
+	if err := fetchWechatPostDeepDirect(context.Background(), ts.Client(), ts.URL, &out, nil); err != nil {
+		t.Fatalf("fetchWechatPostDeepDirect error: %v", err)
+	}
+	if strings.Contains(out.FullText, "js_content") || strings.Contains(out.FullText, "visibility: hidden") {
+		t.Fatalf("leaked js_content opening tag attributes into FullText:\n%s", out.FullText)
+	}
+	if !strings.Contains(out.FullText, "第一段真正正文") || !strings.Contains(out.FullText, "第二段真正正文") {
+		t.Fatalf("missing article paragraphs in FullText:\n%s", out.FullText)
 	}
 }

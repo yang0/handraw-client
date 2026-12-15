@@ -102,7 +102,7 @@ func TestArticleVaultImportViralWritesToSelectedProjectAndDir(t *testing.T) {
 	}()
 
 	srv := &Server{}
-	body := `{"vaultDir":` + `"` + strings.ReplaceAll(vault, `\`, `\\`) + `"` + `,"targetDir":"公众号拆解","fileName":"测试复刻文章","title":"测试复刻文章","author":"量子位","platform":"wechat_article","sourceUrl":"https://mp.weixin.qq.com/s/demo","content":"第一段正文。\n\n[VIDEO:封面](https://mpvideo.qpic.cn/demo.mp4)","localizeImages":false}`
+	body := `{"vaultDir":` + `"` + strings.ReplaceAll(vault, `\`, `\\`) + `"` + `,"targetDir":"公众号拆解","fileName":"测试复刻文章","title":"测试复刻文章","author":"量子位","platform":"wechat_article","sourceUrl":"https://mp.weixin.qq.com/s/demo","content":"id=\"js_content\" style=\"visibility: hidden; opacity: 0; \">\n\n第一段正文。\n\n[VIDEO:https://mmbiz.qpic.cn/cover.jpg](https://mpvideo.qpic.cn/demo.mp4)\n\n[VIDEO:外链视频](https://v.qq.com/txp/iframe/player.html?vid=x12345)","localizeImages":false}`
 	req := httptest.NewRequest(http.MethodPost, "/api/article/vault/import-viral", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	raw, err := srv.articleVaultImportViral(httptest.NewRecorder(), req)
@@ -118,7 +118,16 @@ func TestArticleVaultImportViralWritesToSelectedProjectAndDir(t *testing.T) {
 		t.Fatalf("read imported md: %v", err)
 	}
 	text := string(diskBytes)
-	if !strings.Contains(text, "# 测试复刻文章") || !strings.Contains(text, "来源：公众号 · 作者：量子位") || !strings.Contains(text, "[🎬 查看原文视频](https://mpvideo.qpic.cn/demo.mp4)") {
-		t.Fatalf("unexpected markdown content:\n%s", text)
+	if strings.Contains(text, "js_content") || strings.Contains(text, "visibility: hidden") {
+		t.Fatalf("leaked js_content attribute fragment in imported markdown:\n%s", text)
+	}
+	if !strings.Contains(text, "# 测试复刻文章") || !strings.Contains(text, "来源：公众号 · 作者：量子位") {
+		t.Fatalf("missing header/meta in markdown content:\n%s", text)
+	}
+	if !strings.Contains(text, `<video src="https://mpvideo.qpic.cn/demo.mp4" poster="https://mmbiz.qpic.cn/cover.jpg" controls></video>`) {
+		t.Fatalf("expected inline HTML5 <video> with poster for direct mpvideo stream, got:\n%s", text)
+	}
+	if !strings.Contains(text, "[🎬 查看原文视频](https://v.qq.com/txp/iframe/player.html?vid=x12345)") {
+		t.Fatalf("expected fallback link for non-direct iframe video, got:\n%s", text)
 	}
 }

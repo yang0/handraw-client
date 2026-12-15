@@ -640,10 +640,11 @@ export function compileWeChatInlineHTML({
       const ti = s.search(/\s+["']/);
       return ti > 0 ? s.slice(0, ti).trim() : s;
     };
-    const videoFigureHTML = (src, caption, widthPx = 0) => {
+    const videoFigureHTML = (src, caption, widthPx = 0, poster = "") => {
       const capHtml = caption ? `<figcaption style="margin-top:6px;font-size:12px;color:${theme.muted};text-align:center;">${escHtml(caption)}</figcaption>` : "";
       const wStyle = widthPx ? `max-width:${widthPx}px;` : "max-width:100%;";
-      return `<figure style="margin:18px 0;text-align:center;"><video controls playsinline preload="metadata" src="${escHtml(src)}" style="${wStyle}width:100%;border-radius:10px;background:#141210;display:block;margin:0 auto;"></video>${capHtml}</figure>`;
+      const posterAttr = poster ? ` poster="${escHtml(poster)}"` : "";
+      return `<figure style="margin:18px 0;text-align:center;"><video controls playsinline preload="metadata" src="${escHtml(src)}"${posterAttr} style="${wStyle}width:100%;border-radius:10px;background:#141210;display:block;margin:0 auto;"></video>${capHtml}</figure>`;
     };
     const audioFigureHTML = (src, caption) => {
       const capHtml = caption ? `<figcaption style="margin-top:6px;font-size:12px;color:${theme.muted};text-align:center;">${escHtml(caption)}</figcaption>` : "";
@@ -704,8 +705,11 @@ export function compileWeChatInlineHTML({
       if (rawSrc) {
         const wM = block.match(/\bwidth\s*=\s*(?:"(\d+)"|'(\d+)'|(\d+))/i);
         const wPx = wM ? parseInt(wM[1] || wM[2] || wM[3], 10) : 0;
+        const pM = block.match(/\bposter\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+        const rawPoster = pM ? (pM[1] || pM[2] || pM[3] || "").trim() : "";
         const resolvedSrc = resolveImgSrc(rawSrc, activeFile, forPublish);
-        out.push(tagName === "video" ? videoFigureHTML(resolvedSrc, "", wPx) : audioFigureHTML(resolvedSrc, ""));
+        const resolvedPoster = rawPoster ? resolveImgSrc(rawPoster, activeFile, forPublish) : "";
+        out.push(tagName === "video" ? videoFigureHTML(resolvedSrc, "", wPx, resolvedPoster) : audioFigureHTML(resolvedSrc, ""));
         i = j + 1;
         continue;
       }

@@ -1196,7 +1196,7 @@ export async function renderViral(root, ctx) {
             previewEl,
             el("label", { class: "row", style: { gap: "6px", alignItems: "center", fontSize: "12px", color: "var(--ink-muted)", cursor: "pointer", flexShrink: 0 } },
               localizeChk,
-              "自动本地化配图"
+              "自动本地化配图与视频"
             )
           )
         )
@@ -1212,7 +1212,7 @@ export async function renderViral(root, ctx) {
         if (importing) return;
         importing = true;
         confirmBtn.disabled = true;
-        confirmBtn.textContent = localizeChk.checked ? "正在导入并本地化配图…" : "正在导入…";
+        confirmBtn.textContent = localizeChk.checked ? "正在导入并本地化媒体…" : "正在导入…";
         try {
           const res = await api("POST", "/api/article/vault/import-viral", {
             vaultDir: curVaultDir,
@@ -1223,6 +1223,7 @@ export async function renderViral(root, ctx) {
             platform: srcItem?.platform || "",
             sourceUrl: srcItem?.sourceUrl || "",
             coverUrl: srcItem?.coverUrl || "",
+            videoUrl: srcItem?.videoUrl || "",
             content: rawBody,
             localizeImages: Boolean(localizeChk.checked),
           });
@@ -1232,8 +1233,11 @@ export async function renderViral(root, ctx) {
             activeModalDeepFetchHook = null;
             closeModal();
           }
-          const imgTip = res?.localizedImages > 0 ? `（含 ${res.localizedImages} 张本地配图）` : "";
-          toast(`✓ 已导入文章工作台${imgTip}`);
+          const mediaParts = [];
+          if (res?.localizedImages > 0) mediaParts.push(`${res.localizedImages} 张本地配图`);
+          if (res?.localizedVideos > 0) mediaParts.push(`${res.localizedVideos} 个本地视频`);
+          const mediaTip = mediaParts.length ? `（含 ${mediaParts.join(" · ")}）` : "";
+          toast(`✓ 已导入文章工作台${mediaTip}`);
           ctx.go("article", { openVaultFile: res?.path || "" });
         } catch (err) {
           toast(err?.message || "导入文章失败");
@@ -3335,7 +3339,7 @@ export async function renderViral(root, ctx) {
         const bodyNodes = [];
         let inlineImgCount = 0;
         let inlineVidCount = 0;
-        const blocks = String(dispBody || "").split(/\n{2,}/);
+        const blocks = String(dispBody || "").replace(/^\s*id=["']js_content["'][^>]*>\s*/gim, "").split(/\n{2,}/);
         for (const rawBlk of blocks) {
           const blk = rawBlk.trim();
           if (!blk || blk === dispTitle) continue;
