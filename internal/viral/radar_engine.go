@@ -1809,7 +1809,14 @@ func (s *RadarService) MarkSavedViral(postID, viralID string) {
 
 // ListPosts filters and paginates radar posts for the infinite-scroll masonry waterfall.
 func (s *RadarService) ListPosts(q RadarListQuery) RadarListResult {
-	all := s.loadAllPosts()
+	rawAll := s.loadAllPosts()
+	all := make([]RadarPost, 0, len(rawAll))
+	for _, p := range rawAll {
+		if p.AccountID == RankFeedAccountID {
+			continue
+		}
+		all = append(all, p)
+	}
 	sort.Slice(all, func(i, j int) bool {
 		ti := firstNonEmptyStr(all[i].PublishedAt, all[i].FetchedAt)
 		tj := firstNonEmptyStr(all[j].PublishedAt, all[j].FetchedAt)
@@ -2002,7 +2009,14 @@ func (s *RadarService) PruneHistory() (RadarPruneReport, error) {
 
 // Stats returns live counts, cover cache footprint, and Chrome extension worker status.
 func (s *RadarService) Stats() RadarStorageStats {
-	all := s.loadAllPosts()
+	rawAll := s.loadAllPosts()
+	all := make([]RadarPost, 0, len(rawAll))
+	for _, p := range rawAll {
+		if p.AccountID == RankFeedAccountID {
+			continue
+		}
+		all = append(all, p)
+	}
 	accounts := s.ListAccounts()
 	st := RadarStorageStats{
 		TotalPosts:   len(all),

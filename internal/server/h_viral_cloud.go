@@ -595,6 +595,63 @@ func (s *Server) viralCloudSaveItem(_ http.ResponseWriter, req *http.Request) (a
 	return map[string]any{"ok": true, "item": item, "merged": merged}, nil
 }
 
+func (s *Server) viralCloudOpenItem(_ http.ResponseWriter, req *http.Request) (any, error) {
+	r := s.viralRadar()
+	if r == nil {
+		return nil, bad("对标雷达服务尚未初始化")
+	}
+	var body struct {
+		ID           string `json:"id"`
+		Platform     string `json:"platform"`
+		ContentType  string `json:"contentType"`
+		Title        string `json:"title"`
+		Summary      string `json:"summary"`
+		AuthorName   string `json:"authorName"`
+		AuthorAvatar string `json:"authorAvatar"`
+		CoverURL     string `json:"coverUrl"`
+		SourceURL    string `json:"sourceUrl"`
+		PublishedAt  string `json:"publishedAt"`
+		Category     string `json:"category"`
+		Metrics      struct {
+			Views    int64 `json:"views"`
+			Likes    int64 `json:"likes"`
+			Collects int64 `json:"collects"`
+			Comments int64 `json:"comments"`
+			Shares   int64 `json:"shares"`
+		} `json:"metrics"`
+	}
+	if err := decode(req, &body); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(body.Title) == "" && strings.TrimSpace(body.SourceURL) == "" {
+		return nil, bad("缺少标题或链接")
+	}
+	post, err := r.UpsertRankPost(viral.RadarPost{
+		ID:           strings.TrimSpace(body.ID),
+		Platform:     strings.TrimSpace(body.Platform),
+		ContentType:  strings.TrimSpace(body.ContentType),
+		Title:        strings.TrimSpace(body.Title),
+		Summary:      strings.TrimSpace(body.Summary),
+		AuthorName:   strings.TrimSpace(body.AuthorName),
+		AuthorAvatar: strings.TrimSpace(body.AuthorAvatar),
+		Group:        strings.TrimSpace(body.Category),
+		CoverURL:     strings.TrimSpace(body.CoverURL),
+		SourceURL:    strings.TrimSpace(body.SourceURL),
+		PublishedAt:  strings.TrimSpace(body.PublishedAt),
+		Metrics: viral.Metrics{
+			Views:    body.Metrics.Views,
+			Likes:    body.Metrics.Likes,
+			Collects: body.Metrics.Collects,
+			Comments: body.Metrics.Comments,
+			Shares:   body.Metrics.Shares,
+		},
+	})
+	if err != nil {
+		return nil, bad(err.Error())
+	}
+	return map[string]any{"ok": true, "post": post}, nil
+}
+
 func (s *Server) viralCloudPostDetail(_ http.ResponseWriter, req *http.Request) (any, error) {
 	if s.Site == nil || !s.Site.LoggedIn() {
 		return nil, &apiError{Status: http.StatusUnauthorized, Msg: "请先登录手绘风账号后再获取云端正文详情"}

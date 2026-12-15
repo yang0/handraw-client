@@ -330,6 +330,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/viral/cloud/accounts", s.h(s.viralCloudAddAccount))
 	m.HandleFunc("POST /api/viral/cloud/sync", s.h(s.viralCloudSync))
 	m.HandleFunc("POST /api/viral/cloud/save-item", s.h(s.viralCloudSaveItem))
+	m.HandleFunc("POST /api/viral/cloud/open-item", s.h(s.viralCloudOpenItem))
 	m.HandleFunc("POST /api/viral/cloud/post-detail", s.h(s.viralCloudPostDetail))
 
 	// extensible prompt packs (local-only open-source & community prompt libraries) (#480)

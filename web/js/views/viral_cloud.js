@@ -774,7 +774,7 @@ export function renderCloudAccountSearchPane(container, footContainer, { groupIn
 /**
  * Renders TAB 2: 🏆 热门榜单 inside the desktop client Viral view.
  */
-export function createHotRanksController({ onSavedToVault, onTrackedAccount, openWallet } = {}) {
+export function createHotRanksController({ onSavedToVault, onTrackedAccount, onOpenRankItem, openWallet } = {}) {
   const rankState = {
     catalog: null,
     catalogLoaded: false,
@@ -1183,14 +1183,23 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, ope
               }, "＋ 追踪")
             : null;
 
+          const handleOpenDetail = () => {
+            if (onOpenRankItem) {
+              void onOpenRankItem(it);
+            } else if (it.sourceUrl) {
+              openURL(it.sourceUrl);
+            }
+          };
+
           // Media cover or typographic warm-paper fallback cover
           const fallbackCover = el("div", { class: "vr-rank-card-textcover" },
             el("span", { class: "vr-rank-card-textcover-q" }, (it.title || `榜单 #${rankNo}`).slice(0, 68))
           );
           const mediaBox = el("div", {
             class: "vr-rank-card-media",
-            onClick: () => { if (it.sourceUrl) openURL(it.sourceUrl); },
-            style: { cursor: it.sourceUrl ? "pointer" : "default" },
+            onClick: handleOpenDetail,
+            style: { cursor: "pointer" },
+            title: "点击查看详情、免费抓全文与一键复刻",
           },
             el("span", { class: `vr-rank-seal${rankTier}` }, `#${rankNo}`),
             el("div", { class: "vr-rank-card-tags" },
@@ -1224,10 +1233,10 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, ope
                 el("strong", {
                   class: "vr-rank-card-title",
                   title: it.title || "",
-                  onClick: () => { if (it.sourceUrl) openURL(it.sourceUrl); },
-                  style: { cursor: it.sourceUrl ? "pointer" : "default" },
+                  onClick: handleOpenDetail,
+                  style: { cursor: "pointer" },
                 }, it.title || `榜单 #${rankNo}`),
-                it.summary ? el("p", { class: "vr-rank-card-summary" }, it.summary) : null,
+                it.summary ? el("p", { class: "vr-rank-card-summary", onClick: handleOpenDetail, style: { cursor: "pointer" } }, it.summary) : null,
                 metricChips.length ? el("div", { class: "vr-rank-card-metrics" }, ...metricChips) : null,
                 el("div", { class: "vr-rank-card-foot" },
                   el("div", { class: "vr-rank-card-author" },

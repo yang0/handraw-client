@@ -541,6 +541,18 @@ export async function renderViral(root, ctx) {
       await loadRadarOverview();
       updateHeader();
     },
+    onOpenRankItem: async (item) => {
+      try {
+        const res = await api("POST", "/api/viral/cloud/open-item", item);
+        if (res?.post) {
+          void openRadarPostModal(res.post, null);
+        } else if (item?.sourceUrl) {
+          openURL(item.sourceUrl);
+        }
+      } catch (err) {
+        toast(err?.message || "打开榜单详情失败");
+      }
+    },
   });
   let syncStripRetireTimer = null;
   let activeDrawerRefresh = null;
@@ -3496,6 +3508,54 @@ export async function renderViral(root, ctx) {
                 },
               }, hasTranslatedToSave ? "★ 保存译文到爆款库" : "★ 收入爆款库"));
 
+      const remixBtn = el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        title: "收入爆款库并一键载入「灵感复刻」工作台（纯文自动带入创作台）",
+        onClick: async () => {
+          remixBtn.disabled = true;
+          remixBtn.textContent = "载入复刻…";
+          try {
+            let viralId = post.savedViralId && post.savedViralId !== "saved" ? post.savedViralId : "";
+            if (!viralId) {
+              const saved = await api("POST", `/api/viral/radar/posts/${encodeURIComponent(post.id)}/save`, {
+                title: dispTitle,
+                summary: hasTranslatedToSave ? translatedBody.slice(0, 360) : (bodyText || post.summary || ""),
+                rawText: hasTranslatedToSave
+                  ? `${translatedTitle}\n\n${translatedBody}\n\n---\n原文：\n${fullText || post.title}`.trim()
+                  : "",
+              });
+              viralId = saved?.item?.id || "";
+              if (viralId) post.savedViralId = viralId;
+              void loadVault();
+            }
+            if (viralId) {
+              try {
+                const rm = await api("POST", `/api/viral/${encodeURIComponent(viralId)}/open-remix`, {});
+                activeModalDeepFetchHook = null;
+                closeModal();
+                ctx.go("remix", { fromViral: viralId, note: rm?.note || undefined });
+                return;
+              } catch {
+                // Fallback for text-only items without local images/video -> open Studio with title
+                activeModalDeepFetchHook = null;
+                closeModal();
+                ctx.go("create", { theme: dispTitle || post.summary || "" });
+                toast("已带入主题到「生图创作台」做同款");
+                return;
+              }
+            }
+            activeModalDeepFetchHook = null;
+            closeModal();
+            ctx.go("create", { theme: dispTitle || post.summary || "" });
+          } catch (err) {
+            toast(err?.message || "载入复刻工作台失败");
+            remixBtn.disabled = false;
+            remixBtn.textContent = "✦ 灵感复刻";
+          }
+        },
+      }, "✦ 灵感复刻");
+
       const metricsChips = renderMetricChips(post.metrics);
       const footBar = el("div", { class: "vr-studio-foot vr-radar-foot" },
         metricsChips.length
@@ -3510,12 +3570,15 @@ export async function renderViral(root, ctx) {
               }, "复制正文")
             : null,
           (post.fullFetchedAt && !liveDeep) ? deepBtn : null,
-          el("button", {
-            type: "button",
-            class: "btn btn-sm",
-            title: "删除此卡片",
-            onClick: () => void deleteRadarPost(post, cardEl, { fromModal: true }),
-          }, "🗑 删除"),
+          post.accountId === "rank_feed"
+            ? null
+            : el("button", {
+                type: "button",
+                class: "btn btn-sm",
+                title: "删除此卡片",
+                onClick: () => void deleteRadarPost(post, cardEl, { fromModal: true }),
+              }, "🗑 删除"),
+          remixBtn,
           primaryActionBtn
         )
       );
@@ -3552,7 +3615,7 @@ export async function renderViral(root, ctx) {
       || Boolean(resolveEmbedVideo(post.platform, post.sourceUrl));
 
     renderModalContent();
-    showModal(post.platform === "x_article" ? "X 图文阅读" : "对标动态详情", shell, [], {
+    showModal(post.accountId === "rank_feed" ? "热门榜单详情" : (post.platform === "x_article" ? "X 图文阅读" : "对标动态详情"), shell, [], {
       className: "modal-viral-studio" + (initialHasMedia ? "" : " is-text-only-modal"),
       hideHeader: true,
       hideFooter: true,
@@ -4561,22 +4624,27 @@ export async function renderViral(root, ctx) {
     );
 
     const toolbar = el("div", { class: "vr-vault-toolbar" },
-      el("div", { class: "vr-vault-filters" },
+      el("div", { class: "vr-vault-filters", role: "tablist", "aria-label": "按平台筛选我的爆款库" },
         ...visiblePlats.map((pf) => {
           const cnt = pf.id === "all" ? state.vaultTotal : (state.vaultPlatformCounts[pf.id] || 0);
+          const isAct = state.vaultPlatform === pf.id;
           return el("button", {
             type: "button",
-            class: "chip" + (state.vaultPlatform === pf.id ? " active" : ""),
+            role: "tab",
+            class: "pp-pack-pill" + (isAct ? " is-active" : ""),
+            "aria-selected": String(isAct),
             onClick: async () => {
               state.vaultPlatform = pf.id;
               await loadVault();
               renderBody();
             },
-          }, pf.label, cnt > 0 ? el("span", { class: "muted", style: { marginLeft: "4px", fontSize: "11px" } }, String(cnt)) : null);
+          }, pf.label, cnt > 0 ? el("span", { class: "pp-pill-cnt" }, String(cnt)) : null);
         }),
+        el("span", { class: "pp-filter-sep", "aria-hidden": "true" }),
         el("button", {
           type: "button",
-          class: "chip" + (state.vaultFavoriteOnly ? " active" : ""),
+          class: "pp-filter-pill is-fav" + (state.vaultFavoriteOnly ? " is-active" : ""),
+          "aria-pressed": String(Boolean(state.vaultFavoriteOnly)),
           onClick: async () => {
             state.vaultFavoriteOnly = !state.vaultFavoriteOnly;
             await loadVault();
@@ -4588,7 +4656,7 @@ export async function renderViral(root, ctx) {
         sortSel,
         el("input", {
           type: "search",
-          class: "input vr-search-in",
+          class: "input vr-vault-search",
           placeholder: "搜索标题、博主、钩子或笔记…",
           value: state.vaultQ,
           onInput: (e) => {

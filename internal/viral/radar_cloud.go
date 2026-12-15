@@ -8,6 +8,99 @@ import (
 	"github.com/google/uuid"
 )
 
+// RankFeedAccountID tags materialized Hot Ranking posts stored for local reading,
+// free single-post deep-fetch, and 1-click remix without polluting the Radar waterfall (#540).
+const RankFeedAccountID = "rank_feed"
+
+// UpsertRankPost persists or returns an existing RadarPost for a Hot Ranking card so the user
+// can run free deep-fetch (direct Go / Chrome extension) and 1-click remix inside the Radar modal.
+func (s *RadarService) UpsertRankPost(in RadarPost) (*RadarPost, error) {
+	plat := NormalizePlatform(in.Platform)
+	if plat == "" {
+		plat = PlatformOther
+	}
+	srcURL := PreserveAccessURL(plat, strings.TrimSpace(in.SourceURL))
+	ck := CanonicalKeyFor(plat, srcURL, strings.TrimSpace(in.ID))
+	if ck == "" {
+		ck = fmt.Sprintf("%s:rank:%s", plat, strings.ReplaceAll(uuid.New().String(), "-", "")[:12])
+	}
+	postID := "rp_" + strings.ReplaceAll(ck, ":", "_")
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+
+	if prev, err := s.GetPost(postID); err == nil && prev != nil {
+		changed := false
+		if strings.TrimSpace(in.Title) != "" && prev.Title == "" {
+			prev.Title = strings.TrimSpace(in.Title)
+			changed = true
+		}
+		if strings.TrimSpace(in.Summary) != "" && prev.Summary == "" {
+			prev.Summary = trimRuneLen(strings.TrimSpace(in.Summary), 500)
+			changed = true
+		}
+		if srcURL != "" && prev.SourceURL == "" {
+			prev.SourceURL = srcURL
+			changed = true
+		}
+		if cu := normalizeHTTPURL(in.CoverURL); cu != "" && prev.CoverURL == "" {
+			prev.CoverURL = cu
+			changed = true
+		}
+		if in.Metrics.Views > prev.Metrics.Views {
+			prev.Metrics.Views = in.Metrics.Views
+			changed = true
+		}
+		if in.Metrics.Likes > prev.Metrics.Likes {
+			prev.Metrics.Likes = in.Metrics.Likes
+			changed = true
+		}
+		if in.Metrics.Collects > prev.Metrics.Collects {
+			prev.Metrics.Collects = in.Metrics.Collects
+			changed = true
+		}
+		if in.Metrics.Comments > prev.Metrics.Comments {
+			prev.Metrics.Comments = in.Metrics.Comments
+			changed = true
+		}
+		if in.Metrics.Shares > prev.Metrics.Shares {
+			prev.Metrics.Shares = in.Metrics.Shares
+			changed = true
+		}
+		if changed {
+			_ = s.savePost(prev)
+		}
+		return prev, nil
+	}
+
+	coverURL := normalizeHTTPURL(in.CoverURL)
+	var mediaURLs []string
+	if coverURL != "" {
+		mediaURLs = []string{coverURL}
+	}
+	post := &RadarPost{
+		ID:           postID,
+		CanonicalKey: ck,
+		AccountID:    RankFeedAccountID,
+		Platform:     plat,
+		AuthorName:   strings.TrimSpace(in.AuthorName),
+		AuthorAvatar: normalizeHTTPURL(in.AuthorAvatar),
+		Group:        strings.TrimSpace(in.Group),
+		ContentType:  strings.TrimSpace(in.ContentType),
+		Title:        strings.TrimSpace(in.Title),
+		Summary:      trimRuneLen(strings.TrimSpace(in.Summary), 500),
+		SourceURL:    srcURL,
+		CoverURL:     coverURL,
+		MediaURLs:    mediaURLs,
+		PublishedAt:  firstNonEmptyStr(strings.TrimSpace(in.PublishedAt), nowStr),
+		FetchedAt:    nowStr,
+		Metrics:      in.Metrics,
+		IsRead:       true,
+	}
+	if err := s.savePost(post); err != nil {
+		return nil, err
+	}
+	return post, nil
+}
+
 // CloudAccountInput carries account identity discovered via Handraw Cloud Relay (#540, #546).
 type CloudAccountInput struct {
 	Platform     string            `json:"platform"`    // wechat_article | wechat_channels | xiaohongshu | douyin
