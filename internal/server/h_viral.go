@@ -926,7 +926,170 @@ func (s *Server) viralCreate(_ http.ResponseWriter, r *http.Request) (any, error
 	return map[string]any{"ok": true, "item": item, "merged": merged}, nil
 }
 
-const maxViralVideoBytes = 120 << 20 // 120 MiB cap for local browser-cached video clips (#527)
+const maxViralVideoBytes = 200 << 20 // 200 MiB cap for locally cached video files (#527, #571)
+
+var viralVideoCacheInFlight sync.Map
+
+// downloadRemoteVideoToViral fetches a public remote MP4/WebM URL directly onto the user's
+// local disk under appdir.ViralMedia(), validating video magic bytes and writing atomically (#571).
+func downloadRemoteVideoToViral(ctx context.Context, rawURL string) (string, int64, error) {
+	u, ok := isSafePublicCoverURL(rawURL)
+	if !ok {
+		return "", 0, bad("不允许缓存该视频地址")
+	}
+	host := strings.ToLower(u.Hostname())
+	referer, preferDirect := refererForViralCover(host)
+	var hc *http.Client
+	if preferDirect {
+		tr := netutil.NewTransport()
+		tr.Proxy = nil
+		hc = &http.Client{Timeout: 0, Transport: tr}
+	} else {
+		hc = netutil.NewClient(0)
+	}
+	return downloadRemoteVideoWithClient(ctx, hc, u.String(), referer)
+}
+
+func downloadRemoteVideoWithClient(ctx context.Context, hc *http.Client, targetURL, referer string) (string, int64, error) {
+	if hc == nil {
+		hc = &http.Client{Timeout: 0}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+	if err != nil {
+		return "", 0, err
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36")
+	req.Header.Set("Accept", "*/*")
+	if referer != "" {
+		req.Header.Set("Referer", referer)
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return "", 0, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", 0, fmt.Errorf("视频下载返回 HTTP %d", resp.StatusCode)
+	}
+	if resp.ContentLength > maxViralVideoBytes {
+		return "", 0, fmt.Errorf("视频超过本地缓存上限（200MB）")
+	}
+
+	limited := io.LimitReader(resp.Body, maxViralVideoBytes+1)
+	head := make([]byte, 64)
+	nHead, readErr := io.ReadFull(limited, head)
+	if readErr != nil && readErr != io.ErrUnexpectedEOF && readErr != io.EOF {
+		return "", 0, readErr
+	}
+	head = head[:nHead]
+	if len(head) < 16 {
+		return "", 0, fmt.Errorf("视频流过短或为空")
+	}
+	ext, ok := detectViralVideoExt(head, resp.Header.Get("Content-Type"))
+	if !ok {
+		return "", 0, fmt.Errorf("返回的不是有效视频流")
+	}
+
+	dir := appdir.ViralMedia()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", 0, err
+	}
+	tmpFile, err := os.CreateTemp(dir, "vid_dl_*.tmp")
+	if err != nil {
+		return "", 0, err
+	}
+	tmpPath := tmpFile.Name()
+	cleanupTmp := true
+	defer func() {
+		_ = tmpFile.Close()
+		if cleanupTmp {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	writtenHead, err := tmpFile.Write(head)
+	if err != nil {
+		return "", 0, err
+	}
+	writtenRest, err := io.Copy(tmpFile, limited)
+	if err != nil {
+		return "", 0, err
+	}
+	totalBytes := int64(writtenHead) + writtenRest
+	if totalBytes > maxViralVideoBytes {
+		return "", 0, fmt.Errorf("视频超过本地缓存上限（200MB）")
+	}
+	if totalBytes < 1024 {
+		return "", 0, fmt.Errorf("视频文件不完整，已忽略")
+	}
+	if err := tmpFile.Close(); err != nil {
+		return "", 0, err
+	}
+
+	name := fmt.Sprintf("vid_%s%s", strings.ReplaceAll(uuid.NewString(), "-", "")[:12], ext)
+	dst := filepath.Join(dir, name)
+	if err := os.Rename(tmpPath, dst); err != nil {
+		return "", 0, err
+	}
+	cleanupTmp = false
+	return dst, totalBytes, nil
+}
+
+// cacheRemoteViralVideoAsync downloads a parsed remote video (e.g. WeChat Channels signed CDN MP4)
+// to the user's local disk in the background so it remains permanently playable offline (#571).
+func (s *Server) cacheRemoteViralVideoAsync(rawURL, vaultItemID, radarPostID string) bool {
+	u := strings.TrimSpace(rawURL)
+	if u == "" || (vaultItemID == "" && radarPostID == "") {
+		return false
+	}
+	dedupKey := vaultItemID + "|" + radarPostID
+	if _, loaded := viralVideoCacheInFlight.LoadOrStore(dedupKey, true); loaded {
+		return false
+	}
+	go func() {
+		defer viralVideoCacheInFlight.Delete(dedupKey)
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		defer cancel()
+		dst, sizeBytes, err := downloadRemoteVideoToViral(ctx, u)
+		if err != nil || dst == "" {
+			return
+		}
+		used := false
+		dir := appdir.ViralMedia()
+		if vaultItemID != "" && s.DB != nil {
+			if doc, gErr := s.DB.GetDoc(viralDocKind, vaultItemID); gErr == nil {
+				if it, ok := decodeViralItem(doc); ok {
+					oldVideo := strings.TrimSpace(it.VideoPath)
+					it.VideoPath = dst
+					it.ContentType = viral.ContentVideo
+					if saved, sErr := s.saveViralItem(it); sErr == nil {
+						used = true
+						if oldVideo != "" && oldVideo != dst && isSubPathOf(dir, oldVideo) {
+							_ = os.Remove(oldVideo)
+						}
+						s.Emit("viral", map[string]any{
+							"action":    "video_cached",
+							"id":        saved.ID,
+							"videoPath": dst,
+							"size":      sizeBytes,
+						})
+					}
+				}
+			}
+		}
+		if radarPostID != "" {
+			if r := s.viralRadar(); r != nil {
+				if _, rErr := r.SetPostLocalVideoPath(radarPostID, dst); rErr == nil {
+					used = true
+				}
+			}
+		}
+		if !used {
+			_ = os.Remove(dst)
+		}
+	}()
+	return true
+}
 
 func detectViralVideoExt(head []byte, contentType string) (string, bool) {
 	trimmed := bytes.TrimSpace(head)

@@ -197,7 +197,7 @@ export async function triggerCloudPostDetailWithConfirm(target, { onUpdated, isV
     const ok = await confirmModal({
       title: isVideoDownload ? "云端解析无水印视频" : "云端获取作品详情",
       message: isVideoDownload
-        ? "解析该视频号分享链接的高清无水印 MP4，解析后可直接播放并支持视频截帧复刻。"
+        ? "解析该视频号分享链接的高清无水印 MP4；解析成功后将自动缓存到本机爆款目录，支持永久离线播放与截帧复刻。"
         : "获取该作品的完整详情与最新互动数据。",
       tone: "billing",
       rows: [
@@ -219,8 +219,9 @@ export async function triggerCloudPostDetailWithConfirm(target, { onUpdated, isV
       if (onUpdated) onUpdated(updatedObj);
     }
     const charged = Number(res?.billing?.chargedCents || 0);
-    if (isVideoDownload && updatedObj?.videoUrl) {
-      toast(charged > 0 ? `✓ 已解析无水印视频（扣费 ${fmtYuanCents(charged)}），可直接播放或截帧复刻` : "✓ 已免费复看无水印视频快照");
+    if (isVideoDownload && (updatedObj?.videoUrl || updatedObj?.videoPath)) {
+      const cacheNote = res?.videoCaching ? "，正在后台保存到本机（永久离线可看）" : (updatedObj?.videoPath ? "（本机已缓存）" : "");
+      toast(charged > 0 ? `✓ 已解析无水印视频（扣费 ${fmtYuanCents(charged)}）${cacheNote}` : `✓ 已免费复看无水印视频快照${cacheNote}`);
     } else {
       toast(charged > 0 ? `✓ 已获取云端详情（扣费 ${fmtYuanCents(charged)}）` : "✓ 已免费复看云端详情快照");
     }

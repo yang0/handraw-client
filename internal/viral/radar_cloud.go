@@ -2,6 +2,8 @@ package viral
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -473,6 +475,29 @@ func (s *RadarService) ApplyCloudPostDetail(postID, title, summary, fullText, vi
 		post.Metrics.DurationSec = m.DurationSec
 	}
 	post.FullFetchedAt = time.Now().UTC().Format(time.RFC3339)
+	if err := s.savePost(post); err != nil {
+		return nil, err
+	}
+	s.emit("viral_radar", map[string]any{"action": "post_updated", "postId": post.ID})
+	return post, nil
+}
+
+// SetPostLocalVideoPath updates a RadarPost's VideoURL to a verified local cached MP4 path (#571).
+func (s *RadarService) SetPostLocalVideoPath(postID, localPath string) (*RadarPost, error) {
+	lp := strings.TrimSpace(localPath)
+	if lp == "" || !filepath.IsAbs(lp) {
+		return nil, fmt.Errorf("invalid local video path")
+	}
+	st, err := os.Stat(lp)
+	if err != nil || st.IsDir() || st.Size() == 0 {
+		return nil, fmt.Errorf("local video file missing")
+	}
+	post, err := s.GetPost(postID)
+	if err != nil {
+		return nil, err
+	}
+	post.VideoURL = lp
+	post.ContentType = ContentVideo
 	if err := s.savePost(post); err != nil {
 		return nil, err
 	}

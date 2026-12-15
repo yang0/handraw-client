@@ -2,12 +2,17 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/yang0/handraw-client/internal/appdir"
 	"github.com/yang0/handraw-client/internal/viral"
 )
 
@@ -108,5 +113,63 @@ func TestViralIngestURLDirectXAndSSRFGuard(t *testing.T) {
 	}
 	if resp.Item.AuthorName != "Karpathy" || resp.Item.Metrics.Likes != 420 || resp.Item.Metrics.Collects != 140 || resp.Item.Metrics.Views != 19500 {
 		t.Fatalf("unexpected saved item fields: %+v", resp.Item)
+	}
+}
+
+func TestDownloadRemoteVideoToViralAndLocalPathPersistence(t *testing.T) {
+	srv, cancel := setupTestServer(t, "")
+	defer cancel()
+
+	// Build a minimal valid MP4 header ("ftypisom") padded to 2048 bytes.
+	fakeMP4 := make([]byte, 2048)
+	copy(fakeMP4[4:12], []byte("ftypisom"))
+
+	mediaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ok.mp4":
+			w.Header().Set("Content-Type", "video/mp4")
+			_, _ = w.Write(fakeMP4)
+		case "/html-wall":
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte("<!doctype html><html><body>403 expired</body></html>"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mediaSrv.Close()
+
+	// 1. Valid MP4 downloads atomically into appdir.ViralMedia().
+	dst, size, err := downloadRemoteVideoWithClient(context.Background(), mediaSrv.Client(), mediaSrv.URL+"/ok.mp4", "https://channels.weixin.qq.com/")
+	if err != nil {
+		t.Fatalf("downloadRemoteVideoWithClient failed: %v", err)
+	}
+	if size != int64(len(fakeMP4)) || !strings.HasSuffix(dst, ".mp4") || !isSubPathOf(appdir.ViralMedia(), dst) {
+		t.Fatalf("unexpected cached video result: dst=%q size=%d", dst, size)
+	}
+	if st, err := os.Stat(dst); err != nil || st.Size() != int64(len(fakeMP4)) {
+		t.Fatalf("expected persisted video on disk: %v", err)
+	}
+
+	// 2. HTML error page masquerading as 200 OK must be rejected.
+	if badDst, _, err := downloadRemoteVideoWithClient(context.Background(), mediaSrv.Client(), mediaSrv.URL+"/html-wall", ""); err == nil || badDst != "" {
+		t.Fatalf("expected HTML response to be rejected, got dst=%q err=%v", badDst, err)
+	}
+
+	// 3. RadarService.SetPostLocalVideoPath updates post.VideoURL to the verified local MP4 path.
+	radar := srv.viralRadar()
+	post, err := radar.UpsertManualIngestPost(viral.RadarPost{
+		Platform:  viral.PlatformWechatChannels,
+		Title:     "视频号测试作品",
+		SourceURL: "https://weixin.qq.com/sph/AxieVeRf5Q",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated, err := radar.SetPostLocalVideoPath(post.ID, dst)
+	if err != nil {
+		t.Fatalf("SetPostLocalVideoPath failed: %v", err)
+	}
+	if updated.VideoURL != dst || !filepath.IsAbs(updated.VideoURL) {
+		t.Fatalf("expected absolute local video path stored on post, got %q", updated.VideoURL)
 	}
 }

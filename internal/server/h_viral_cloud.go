@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -890,6 +892,7 @@ func (s *Server) viralCloudPostDetail(_ http.ResponseWriter, req *http.Request) 
 	if err := s.doViralCloudWithRetry(req.Context(), "POST", "/api/v1/viral-data/query", payload, &resp, 2); err != nil {
 		return nil, wrapSiteErr(err)
 	}
+	videoCaching := false
 	if len(resp.Items) > 0 {
 		it := resp.Items[0]
 		cleanVideo := viral.SanitizeHTTPURL(it.VideoURL)
@@ -948,10 +951,40 @@ func (s *Server) viralCloudPostDetail(_ http.ResponseWriter, req *http.Request) 
 				vaultItem = &saved
 			}
 		}
+
+		// Auto-cache parsed remote video (e.g. expiring WeChat Channels CDN MP4) onto user's local disk (#571).
+		if cleanVideo != "" {
+			targetVaultID := ""
+			targetRadarID := ""
+			alreadyLocal := false
+			if vaultItem != nil {
+				targetVaultID = vaultItem.ID
+				if vp := strings.TrimSpace(vaultItem.VideoPath); vp != "" {
+					if st, err := os.Stat(vp); err == nil && !st.IsDir() && st.Size() > 0 {
+						alreadyLocal = true
+					}
+				}
+			}
+			if post != nil {
+				targetRadarID = post.ID
+				if targetVaultID == "" && strings.TrimSpace(post.SavedViralID) != "" {
+					targetVaultID = strings.TrimSpace(post.SavedViralID)
+				}
+				if vp := strings.TrimSpace(post.VideoURL); filepath.IsAbs(vp) {
+					if st, err := os.Stat(vp); err == nil && !st.IsDir() && st.Size() > 0 {
+						alreadyLocal = true
+					}
+				}
+			}
+			if !alreadyLocal && (targetVaultID != "" || targetRadarID != "") {
+				videoCaching = s.cacheRemoteViralVideoAsync(cleanVideo, targetVaultID, targetRadarID)
+			}
+		}
 	}
 	out := map[string]any{
-		"ok":      true,
-		"billing": resp.Billing,
+		"ok":           true,
+		"billing":      resp.Billing,
+		"videoCaching": videoCaching,
 	}
 	if post != nil {
 		out["post"] = post

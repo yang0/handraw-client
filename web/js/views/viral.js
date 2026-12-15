@@ -5437,6 +5437,9 @@ export async function renderViral(root, ctx) {
       const topBar = el("div", { class: "vr-studio-head" },
         el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap", minWidth: 0 } },
           el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static" } }, pInfo.short),
+          it.videoPath
+            ? el("span", { class: "vr-saved-pill", title: "高清原视频已保存到本机爆款目录，链接过期也可永久离线播放" }, "💾 本机已缓存")
+            : null,
           it.authorName ? el("strong", { style: { fontSize: "13px", color: "var(--ink)" } }, `@${it.authorName}`) : null,
           el("span", { class: "muted", style: { fontSize: "11.5px" } }, fmtDateShort(it.capturedAt))
         ),
