@@ -904,11 +904,18 @@ export async function renderArticle(root, ctx, params = {}) {
     const src = st.src;
     const wasActive = st.active;
     const targetDir = st.targetDir;
+    const dropToAi = Boolean(st.dropToAi);
     draggingVaultNode = null;
     clearVaultDragUI();
+    aiPaneComposer.classList.remove("is-drop-target");
+    aiDropHint.classList.add("hidden");
     if (wasActive) {
       suppressVaultClickUntil = Date.now() + 280;
-      if (commitDrop && targetDir !== null && canDropVaultNode(src, targetDir)) {
+      if (commitDrop && dropToAi && src?.path) {
+        addContextPath(src.path);
+        aiInput.focus();
+        toast(`已添加参考：${src.name || src.path}`);
+      } else if (commitDrop && targetDir !== null && canDropVaultNode(src, targetDir)) {
         moveVaultNodeToDir(src, targetDir);
       }
     }
@@ -953,6 +960,27 @@ export async function renderArticle(root, ctx, params = {}) {
       }
     }
     const hit = document.elementFromPoint(e.clientX, e.clientY);
+    const destSpan = dragGhostEl?.querySelector(".ic-vault-drag-ghost-dest");
+    const overAiComposer = Boolean(
+      hit &&
+      state.aiDrawerOpen &&
+      (state.rightDrawerTab || "ai") === "ai" &&
+      (aiPaneComposer.contains(hit) || aiDrawer.contains(hit))
+    );
+    if (overAiComposer) {
+      st.dropToAi = true;
+      st.targetDir = null;
+      highlightDropDir(null);
+      scheduleAutoExpandDir("");
+      aiPaneComposer.classList.add("is-drop-target");
+      aiDropHint.classList.remove("hidden");
+      if (destSpan) destSpan.textContent = " → 添加为 AI 参考";
+      return;
+    }
+    st.dropToAi = false;
+    aiPaneComposer.classList.remove("is-drop-target");
+    aiDropHint.classList.add("hidden");
+
     let candDir = null;
     let directDirHover = false;
     if (hit) {
@@ -973,7 +1001,6 @@ export async function renderArticle(root, ctx, params = {}) {
         }
       }
     }
-    const destSpan = dragGhostEl?.querySelector(".ic-vault-drag-ghost-dest");
     if (candDir !== null && canDropVaultNode(st.src, candDir)) {
       st.targetDir = candDir;
       highlightDropDir(candDir);
@@ -2457,24 +2484,40 @@ export async function renderArticle(root, ctx, params = {}) {
     }
     const dirs = [];
     const files = [];
+    const refIconForKind = (k) => {
+      if (k === "image") return "🖼";
+      if (k === "pdf") return "📕";
+      if (k === "video") return "🎬";
+      if (k === "audio") return "🎵";
+      return "📄";
+    };
+    const refTypeLabel = (k, inSubdir) => {
+      if (k === "image") return "图片";
+      if (k === "pdf") return "PDF";
+      if (k === "video") return "视频";
+      if (k === "audio") return "音频";
+      return inSubdir ? "" : "根目录笔记";
+    };
+    const isRefFileKind = (k) => k === "file" || k === "text" || k === "image" || k === "pdf" || k === "video" || k === "audio";
     for (const n of children) {
       if (!n || !n.path) continue;
       if (n.kind === "dir") {
-        if (/^(assets|node_modules|vendor)$/i.test(n.name || "")) continue;
-        const cnt = Array.isArray(n.children) ? n.children.filter((c) => c && (c.kind === "dir" || c.kind === "file" || c.kind === "text")).length : 0;
+        if (/^(node_modules|vendor)$/i.test(n.name || "")) continue;
+        const cnt = Array.isArray(n.children) ? n.children.filter((c) => c && (c.kind === "dir" || isRefFileKind(c.kind))).length : 0;
         dirs.push({
           kind: "dir",
           path: n.path,
           label: n.name || n.path,
           desc: cnt > 0 ? `${cnt} 项` : "空目录",
         });
-      } else if (n.kind === "file" || n.kind === "text") {
-        const display = String(n.name || n.path).replace(/\.(md|markdown)$/i, "");
+      } else if (isRefFileKind(n.kind)) {
+        const display = n.kind === "file" ? String(n.name || n.path).replace(/\.(md|markdown)$/i, "") : String(n.name || n.path);
         files.push({
-          kind: "file",
+          kind: n.kind,
+          icon: refIconForKind(n.kind),
           path: n.path,
           label: display,
-          desc: target ? "" : "根目录笔记",
+          desc: refTypeLabel(n.kind, Boolean(target)),
         });
       }
     }
@@ -2484,13 +2527,21 @@ export async function renderArticle(root, ctx, params = {}) {
   function collectVaultRefCandidates(nodes) {
     const out = [];
     const queue = [];
+    const refIconForKind = (k) => {
+      if (k === "image") return "🖼";
+      if (k === "pdf") return "📕";
+      if (k === "video") return "🎬";
+      if (k === "audio") return "🎵";
+      return "📄";
+    };
+    const isRefFileKind = (k) => k === "file" || k === "text" || k === "image" || k === "pdf" || k === "video" || k === "audio";
     for (const n of (Array.isArray(nodes) ? nodes : [])) {
       if (n && n.path) queue.push({ node: n, depth: 0 });
     }
     while (queue.length > 0 && out.length < 600) {
       const { node: n, depth } = queue.shift();
       if (n.kind === "dir") {
-        if (!/^(assets|node_modules|vendor)$/i.test(n.name || "")) {
+        if (!/^(node_modules|vendor)$/i.test(n.name || "")) {
           out.push({
             kind: "dir",
             path: n.path,
@@ -2504,14 +2555,15 @@ export async function renderArticle(root, ctx, params = {}) {
             }
           }
         }
-      } else if (n.kind === "file" || n.kind === "text") {
-        const display = String(n.name || n.path).replace(/\.(md|markdown)$/i, "");
+      } else if (isRefFileKind(n.kind)) {
+        const display = n.kind === "file" ? String(n.name || n.path).replace(/\.(md|markdown)$/i, "") : String(n.name || n.path);
         out.push({
-          kind: "file",
+          kind: n.kind,
+          icon: refIconForKind(n.kind),
           path: n.path,
           depth,
           label: display,
-          desc: depth === 0 ? "根目录笔记" : n.path,
+          desc: depth === 0 ? (n.kind === "file" ? "根目录笔记" : n.path) : n.path,
         });
       }
     }
@@ -3751,7 +3803,7 @@ export async function renderArticle(root, ctx, params = {}) {
     aiAdvPanel,
     aiWriteBar
   );
-  const aiDropHint = el("div", { class: "ic-cop-drop-hint hidden" }, "松开即可将笔记/文件夹添加为 AI 参考上下文");
+  const aiDropHint = el("div", { class: "ic-cop-drop-hint hidden" }, "松开即可将文件/图片/文件夹添加为 AI 参考上下文");
   const aiPaneComposer = el("div", { class: "ic-cop-composer-wrap" },
     aiDropHint,
     aiMentionMenu,
@@ -6746,7 +6798,7 @@ export async function renderArticle(root, ctx, params = {}) {
         class: "ic-vault-file-wrap" + (isActive ? " is-active" : "") + (isAsset ? ` is-asset is-asset-${nodeKind}` : "") + (isDotFile ? " is-hidden-dot" : ""),
         "data-file-path": node.path,
         "data-file-kind": nodeKind,
-        draggable: isAsset ? "false" : "true",
+        draggable: "true",
       },
         el("button", {
           type: "button",
@@ -6785,24 +6837,21 @@ export async function renderArticle(root, ctx, params = {}) {
           },
         }, "×")
       );
-      if (!isAsset || nodeKind === "text") {
-        row.setAttribute("draggable", "true");
-        row.addEventListener("dragstart", (ev) => {
-          const payload = { kind: nodeKind, path: node.path, name: displayName || node.name };
-          draggingVaultRef = payload;
-          try {
-            ev.dataTransfer?.setData("application/x-handraw-vault-ref", JSON.stringify(payload));
-            ev.dataTransfer?.setData("text/plain", `@${node.path}`);
-            if (ev.dataTransfer) ev.dataTransfer.effectAllowed = "copy";
-          } catch {}
-        });
-        row.addEventListener("dragend", () => {
-          draggingVaultRef = null;
-          composerDragDepth = 0;
-          aiPaneComposer.classList.remove("is-drop-target");
-          aiDropHint.classList.add("hidden");
-        });
-      }
+      row.addEventListener("dragstart", (ev) => {
+        const payload = { kind: nodeKind, path: node.path, name: displayName || node.name };
+        draggingVaultRef = payload;
+        try {
+          ev.dataTransfer?.setData("application/x-handraw-vault-ref", JSON.stringify(payload));
+          ev.dataTransfer?.setData("text/plain", `@${node.path}`);
+          if (ev.dataTransfer) ev.dataTransfer.effectAllowed = "copy";
+        } catch {}
+      });
+      row.addEventListener("dragend", () => {
+        draggingVaultRef = null;
+        composerDragDepth = 0;
+        aiPaneComposer.classList.remove("is-drop-target");
+        aiDropHint.classList.add("hidden");
+      });
       row.addEventListener("contextmenu", (e) => {
         openTreeContextMenu(e, { kind: nodeKind, path: node.path, name: node.name }, row);
       });

@@ -1,6 +1,8 @@
 package server
 
 import (
+	"bytes"
+	"fmt"
 	"net/http"
 	"net/url"
 	"os"
@@ -363,8 +365,39 @@ func resolveArticleContextRefs(vaultDir string, rawPaths []string) []workspaceCo
 		seen[key] = true
 
 		if !info.IsDir() {
-			if info.Size() > vaultPreviewMaxBytes {
-				// Cap reading to preview limit
+			fKind, _ := classifyVaultFileKind(normRel)
+			humanSize := func(sz int64) string {
+				switch {
+				case sz >= 1<<20:
+					return fmt.Sprintf("%.1f MB", float64(sz)/(1<<20))
+				case sz >= 1<<10:
+					return fmt.Sprintf("%.1f KB", float64(sz)/(1<<10))
+				default:
+					return fmt.Sprintf("%d B", sz)
+				}
+			}
+			if fKind == "image" || fKind == "video" || fKind == "audio" || fKind == "pdf" {
+				base := path.Base(normRel)
+				var meta string
+				switch fKind {
+				case "image":
+					meta = fmt.Sprintf("[本地图片文件] 路径：%s（大小：%s）。如需在正文中引用或插入此图片，请直接使用 Markdown：![%s](%s)", normRel, humanSize(info.Size()), strings.TrimSuffix(base, path.Ext(base)), normRel)
+				case "video":
+					meta = fmt.Sprintf("[本地视频文件] 路径：%s（大小：%s）。如需在正文中嵌入此视频，请使用：<video src=\"%s\" controls></video>", normRel, humanSize(info.Size()), normRel)
+				case "audio":
+					meta = fmt.Sprintf("[本地音频文件] 路径：%s（大小：%s）。如需在正文中嵌入此音频，请使用：<audio src=\"%s\" controls></audio>", normRel, humanSize(info.Size()), normRel)
+				case "pdf":
+					meta = fmt.Sprintf("[本地 PDF 文档] 路径：%s（大小：%s）。如需在正文中引用，可使用链接：[%s](%s)", normRel, humanSize(info.Size()), base, normRel)
+				}
+				n := len([]rune(meta))
+				remaining -= n
+				out = append(out, workspaceContextRef{
+					Path:    normRel,
+					Kind:    fKind,
+					Chars:   n,
+					Content: meta,
+				})
+				continue
 			}
 			b, rErr := os.ReadFile(absPath)
 			if rErr != nil {
@@ -372,6 +405,22 @@ func resolveArticleContextRefs(vaultDir string, rawPaths []string) []workspaceCo
 			}
 			if len(b) > vaultPreviewMaxBytes {
 				b = b[:vaultPreviewMaxBytes]
+			}
+			sample := b
+			if len(sample) > 512 {
+				sample = sample[:512]
+			}
+			if bytes.IndexByte(sample, 0) >= 0 {
+				meta := fmt.Sprintf("[本地二进制文件] 路径：%s（大小：%s）", normRel, humanSize(info.Size()))
+				n := len([]rune(meta))
+				remaining -= n
+				out = append(out, workspaceContextRef{
+					Path:    normRel,
+					Kind:    "file",
+					Chars:   n,
+					Content: meta,
+				})
+				continue
 			}
 			txt := strings.TrimSpace(strings.ReplaceAll(string(b), "\r\n", "\n"))
 			if txt == "" {
