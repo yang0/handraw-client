@@ -172,27 +172,37 @@ export function openCloudBillingHistoryModal({ siteBase = "https://handraw-style
 /**
  * On-demand cloud detail fetch (wechat.work_detail / channels.work_detail) with transparent pre-flight quote.
  */
-export async function triggerCloudPostDetailWithConfirm(target, { onUpdated, isVideoDownload = false, isVaultItem = false } = {}) {
+export async function triggerCloudPostDetailWithConfirm(target, { onUpdated, onStageChange, isVideoDownload = false, isVaultItem = false } = {}) {
   if (!target?.id) return;
   const reqKey = isVaultItem ? { itemId: target.id } : { postId: target.id };
+  const emitStage = (s) => {
+    try { onStageChange?.(s); } catch {}
+  };
+  if (isVideoDownload) {
+    emitStage({ stage: "quoting", step: 0, pct: 18, label: "正在核对 24h 快照与实时报价…" });
+  }
   let qRes;
   try {
     qRes = await api("POST", "/api/viral/cloud/post-detail", { ...reqKey, quoteOnly: true });
   } catch (err) {
+    emitStage({ stage: "idle" });
     toast(err?.message || "获取云端详情报价失败");
     return;
   }
   const q = qRes?.items?.[0];
   const bal = Number(qRes?.balanceCents || 0);
   if (!qRes?.enabled || !q?.enabled) {
+    emitStage({ stage: "idle" });
     toast("云端详情服务暂未开启");
     return;
   }
   if (!q.entitled) {
     if (bal < Number(q.priceCents || 0)) {
+      emitStage({ stage: "idle" });
       toast(`现金余额不足（需 ${fmtYuanCents(q.priceCents)}，当前 ${fmtYuanCents(bal)}），请先充值`);
       return;
     }
+    emitStage({ stage: "idle" });
     const modeLabel = q.cacheHit ? "24h 共享缓存半价" : "实时拉取原价";
     const ok = await confirmModal({
       title: isVideoDownload ? "云端解析无水印视频" : "云端获取作品详情",
@@ -211,12 +221,35 @@ export async function triggerCloudPostDetailWithConfirm(target, { onUpdated, isV
       return;
     }
   }
+  let stageTimer1 = null;
+  let stageTimer2 = null;
+  if (isVideoDownload) {
+    emitStage({ stage: "parsing", step: 1, pct: 46, label: "正在连接解析通道，提取高清无水印视频流…" });
+    stageTimer1 = setTimeout(() => {
+      emitStage({ stage: "parsing", step: 1, pct: 68, label: "正在去除平台水印并校验高清 MP4 编码…" });
+    }, 1700);
+    stageTimer2 = setTimeout(() => {
+      emitStage({ stage: "parsing", step: 1, pct: 86, label: "即将就绪，准备载入播放器并自动落盘本机…" });
+    }, 3600);
+  }
   try {
     const res = await api("POST", "/api/viral/cloud/post-detail", reqKey);
+    clearTimeout(stageTimer1);
+    clearTimeout(stageTimer2);
     const updatedObj = res?.item || res?.post;
+    if (isVideoDownload && (updatedObj?.videoUrl || updatedObj?.videoPath)) {
+      emitStage({
+        stage: "done",
+        step: 2,
+        pct: 100,
+        label: res?.videoCaching ? "解析完成！正在载入播放器并后台落盘本机…" : "解析完成！正在载入高清播放器…",
+        videoCaching: Boolean(res?.videoCaching),
+      });
+      await new Promise((r) => setTimeout(r, 380));
+    }
     if (updatedObj) {
       Object.assign(target, updatedObj);
-      if (onUpdated) onUpdated(updatedObj);
+      if (onUpdated) onUpdated(updatedObj, res);
     }
     const charged = Number(res?.billing?.chargedCents || 0);
     if (isVideoDownload && (updatedObj?.videoUrl || updatedObj?.videoPath)) {
@@ -226,6 +259,9 @@ export async function triggerCloudPostDetailWithConfirm(target, { onUpdated, isV
       toast(charged > 0 ? `✓ 已获取云端详情（扣费 ${fmtYuanCents(charged)}）` : "✓ 已免费复看云端详情快照");
     }
   } catch (err) {
+    clearTimeout(stageTimer1);
+    clearTimeout(stageTimer2);
+    emitStage({ stage: "idle" });
     toast(err?.message || "获取云端详情失败");
   }
 }

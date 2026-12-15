@@ -614,6 +614,7 @@ export async function renderViral(root, ctx) {
   let activeDrawerRefresh = null;
   let activeAddTrackerRefresh = null;
   let activeModalDeepFetchHook = null;
+  let activeVaultVideoCachedHook = null;
   const deepFetchWaiters = new Set();
   let radarSyncStripHost = null;
   let deepFetchStripHost = null;
@@ -789,6 +790,9 @@ export async function renderViral(root, ctx) {
       return;
     }
     if (kind === "viral") {
+      if (ev?.action === "video_cached" && ev?.id) {
+        activeVaultVideoCachedHook?.(ev);
+      }
       void loadVault().then(() => {
         updateHeader();
         if (state.tab === "vault") renderBody();
@@ -1824,6 +1828,90 @@ export async function renderViral(root, ctx) {
     const inner = el("div", { class: "vr-stage-inner" });
     if (modeTabs) host.append(modeTabs);
     host.append(inner);
+
+    let parseOverlayEl = null;
+    function setParsingState(pState) {
+      if (!pState || pState.stage === "idle") {
+        parseOverlayEl?.remove();
+        parseOverlayEl = null;
+        return;
+      }
+      const boxHost = inner.querySelector(".vr-video-poster-box") || inner.querySelector(".vr-stage-frame") || inner;
+      if (!parseOverlayEl || parseOverlayEl.parentElement !== boxHost) {
+        parseOverlayEl?.remove();
+        const svgWrap = el("div", { class: "vr-sketch-art", "aria-hidden": "true" });
+        svgWrap.innerHTML = `
+          <svg class="vr-sketch-svg" viewBox="0 0 184 126" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <g class="vr-sketch-spark vr-spark-1">
+              <path d="M22 22 L25 14 L28 22 L36 25 L28 28 L25 36 L22 28 L14 25 Z" stroke="var(--accent)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+            </g>
+            <g class="vr-sketch-spark vr-spark-2">
+              <path d="M158 24 L160 18 L162 24 L168 26 L162 28 L160 34 L158 28 L152 26 Z" stroke="var(--ink)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+            </g>
+            <g class="vr-sketch-spark vr-spark-3">
+              <circle cx="162" cy="96" r="3" stroke="var(--accent)" stroke-width="1.6"/>
+              <path d="M26 98 Q31 92 36 98" stroke="var(--ink-muted)" stroke-width="1.6" stroke-linecap="round"/>
+            </g>
+            <path class="vr-sketch-frame" d="M36 26 C62 24 122 24 148 26 C152 27 153 31 153 36 C154 56 154 74 152 94 C151 99 148 101 143 101 C116 103 66 102 39 101 C34 100 32 97 32 91 C31 71 31 53 32 34 C32 29 33 26 36 26 Z" fill="var(--paper)" stroke="var(--ink)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M34 40 C68 39 116 39 151 40" stroke="var(--ink)" stroke-width="1.5" stroke-dasharray="3 2" stroke-linecap="round" opacity="0.45"/>
+            <path d="M34 86 C68 87 116 87 151 86" stroke="var(--ink)" stroke-width="1.5" stroke-dasharray="3 2" stroke-linecap="round" opacity="0.45"/>
+            <g class="vr-sketch-sprockets">
+              <rect x="42" y="30" width="9" height="6" rx="1.5" stroke="var(--ink)" stroke-width="1.4"/>
+              <rect x="62" y="30" width="9" height="6" rx="1.5" stroke="var(--ink)" stroke-width="1.4"/>
+              <rect x="82" y="30" width="9" height="6" rx="1.5" stroke="var(--ink)" stroke-width="1.4"/>
+              <rect x="102" y="30" width="9" height="6" rx="1.5" stroke="var(--ink)" stroke-width="1.4"/>
+              <rect x="122" y="30" width="9" height="6" rx="1.5" stroke="var(--ink)" stroke-width="1.4"/>
+              <rect x="139" y="30" width="8" height="6" rx="1.5" stroke="var(--ink)" stroke-width="1.4"/>
+              <rect x="42" y="90" width="9" height="6" rx="1.5" stroke="var(--ink)" stroke-width="1.4"/>
+              <rect x="62" y="90" width="9" height="6" rx="1.5" stroke="var(--ink)" stroke-width="1.4"/>
+              <rect x="82" y="90" width="9" height="6" rx="1.5" stroke="var(--ink)" stroke-width="1.4"/>
+              <rect x="102" y="90" width="9" height="6" rx="1.5" stroke="var(--ink)" stroke-width="1.4"/>
+              <rect x="122" y="90" width="9" height="6" rx="1.5" stroke="var(--ink)" stroke-width="1.4"/>
+              <rect x="139" y="90" width="8" height="6" rx="1.5" stroke="var(--ink)" stroke-width="1.4"/>
+            </g>
+            <circle class="vr-sketch-ring" cx="92" cy="63" r="17" stroke="var(--accent)" stroke-width="2" stroke-dasharray="4 3" stroke-linecap="round"/>
+            <path class="vr-sketch-play" d="M86 55 C86 54 88 53 89 54 L103 61.5 C104.5 62.4 104.5 63.8 103 64.6 L89 72 C87.8 72.7 86 72 86 70.5 Z" fill="color-mix(in srgb, var(--accent) 16%, transparent)" stroke="var(--accent)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        `;
+        const titleEl = el("div", { class: "vr-sketch-title" }, "手绘胶片解析中…");
+        const labelEl = el("div", { class: "vr-sketch-label" }, pState.label || "");
+        const barFill = el("div", { class: "vr-sketch-bar-fill", style: { width: "18%" } },
+          el("span", { class: "vr-sketch-nib", "aria-hidden": "true" })
+        );
+        const barTrack = el("div", { class: "vr-sketch-bar-track", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": "18" }, barFill);
+        const stepDefs = ["核对报价", "无水印解析", "落盘本机"];
+        const stepsEl = el("div", { class: "vr-sketch-steps" },
+          ...stepDefs.map((lbl, idx) =>
+            el("span", { class: "vr-sketch-step", "data-step-idx": String(idx) }, `${idx + 1}. ${lbl}`)
+          )
+        );
+        const card = el("div", { class: "vr-sketch-card" },
+          svgWrap,
+          titleEl,
+          labelEl,
+          barTrack,
+          stepsEl
+        );
+        parseOverlayEl = el("div", { class: "vr-sketch-overlay" }, card);
+        parseOverlayEl._refs = { titleEl, labelEl, barFill, barTrack, stepsEl };
+        boxHost.append(parseOverlayEl);
+      }
+      const { titleEl, labelEl, barFill, barTrack, stepsEl } = parseOverlayEl._refs;
+      const pct = Math.max(10, Math.min(100, Number(pState.pct || 25)));
+      const stepIdx = Number(pState.step ?? 0);
+      parseOverlayEl.classList.toggle("is-done", pState.stage === "done");
+      titleEl.textContent = pState.stage === "done"
+        ? "✨ 无水印高清视频已就绪"
+        : (pState.stage === "quoting" ? "正在核对云端快照…" : "正在解析无水印高清视频…");
+      labelEl.textContent = pState.label || "";
+      barFill.style.width = `${pct}%`;
+      barTrack.setAttribute("aria-valuenow", String(pct));
+      Array.from(stepsEl.children).forEach((node, idx) => {
+        node.classList.toggle("is-done", idx < stepIdx || pState.stage === "done");
+        node.classList.toggle("is-active", idx === stepIdx && pState.stage !== "done");
+      });
+    }
+    host.setParsingState = setParsingState;
 
     function syncModeButtons() {
       if (!modeTabs) return;
@@ -3367,9 +3455,18 @@ export async function renderViral(root, ctx) {
       const isFreeDirectChannels = hasFreeChannelsShareURL;
       const channelsAuthorHint = post.authorName ? `「${post.authorName}」` : "该作者";
 
+      let radarMediaStage = null;
+      const runRadarSphVideoParse = async () => {
+        await triggerCloudPostDetailWithConfirm(post, {
+          isVideoDownload: true,
+          onStageChange: (st) => radarMediaStage?.setParsingState?.(st),
+          onUpdated: () => renderModalContent(),
+        });
+      };
+
       const leftPane = hasMedia
-        ? el("div", { class: "vr-studio-media" },
-            createMediaStage({
+        ? (() => {
+            radarMediaStage = createMediaStage({
               slides: radarSlides,
               posterSrc: post.coverUrl ? viralCoverImg(post.coverUrl) : (radarSlides[0]?.src || ""),
               videoSrc: post.videoUrl ? viralVideoSrc(post.videoUrl) : "",
@@ -3383,10 +3480,7 @@ export async function renderViral(root, ctx) {
               onRequestVideoFetch: (!isUnfetchableChannels && !post.videoUrl && (!resolveEmbedVideo(post.platform, post.sourceUrl) || post.platform === "youtube"))
                 ? () => {
                     if (isSphVideoDownloadable) {
-                      void triggerCloudPostDetailWithConfirm(post, {
-                        isVideoDownload: true,
-                        onUpdated: () => renderModalContent(),
-                      });
+                      void runRadarSphVideoParse();
                       return;
                     }
                     void triggerPostDeepFetch(post, true);
@@ -3394,8 +3488,9 @@ export async function renderViral(root, ctx) {
                   }
                 : null,
               onRegisterCleanup: (fn) => modalStageCleanups.push(fn),
-            })
-          )
+            });
+            return el("div", { class: "vr-studio-media" }, radarMediaStage);
+          })()
         : null;
 
       const cloudVideoBtn = (isSphVideoDownloadable && !post.videoUrl)
@@ -3405,10 +3500,7 @@ export async function renderViral(root, ctx) {
             title: "云端解析无水印 MP4 视频直链（先看 24h 缓存报价再确认），解析后可直接播放并截帧复刻",
             onClick: async () => {
               cloudVideoBtn.disabled = true;
-              await triggerCloudPostDetailWithConfirm(post, {
-                isVideoDownload: true,
-                onUpdated: () => renderModalContent(),
-              });
+              await runRadarSphVideoParse();
               cloudVideoBtn.disabled = false;
             },
           }, "☁ 解析无水印视频")
@@ -5345,6 +5437,7 @@ export async function renderViral(root, ctx) {
     const models = await ensureModels();
     let activeRightTab = (it.notes && !(it.analysis?.hookFormula || it.analysis?.whyItWorked)) ? "notes" : "analysis";
     let showMetricsEdit = false;
+    let isCachingVideo = false;
     let stageCleanups = [];
     const runStageCleanups = () => {
       for (const fn of stageCleanups) {
@@ -5388,9 +5481,23 @@ export async function renderViral(root, ctx) {
         && !rawVideo;
       const isVaultUnfetchableChannels = it.platform === "wechat_channels" && !rawVideo && !isVaultSphDownloadable;
 
+      let vaultMediaStage = null;
+      const runVaultSphVideoParse = async () => {
+        await triggerCloudPostDetailWithConfirm(it, {
+          isVideoDownload: true,
+          isVaultItem: true,
+          onStageChange: (st) => vaultMediaStage?.setParsingState?.(st),
+          onUpdated: (_updated, res) => {
+            if (res?.videoCaching) isCachingVideo = true;
+            void loadVault();
+            renderDetail();
+          },
+        });
+      };
+
       const leftPane = hasMedia
-        ? el("div", { class: "vr-studio-media" },
-            createMediaStage({
+        ? (() => {
+            vaultMediaStage = createMediaStage({
               slides,
               posterSrc: slides[0]?.src || (it.coverUrl ? viralCoverImg(it.coverUrl) : ""),
               videoSrc,
@@ -5402,18 +5509,12 @@ export async function renderViral(root, ctx) {
                 ? `该条记录缺少视频号分享链接（weixin.qq.com/sph/...）· 请在微信复制该视频的分享链接 → 点「爆款库 → 链接收录」自动获取基础信息 → 再点视频解析（付费）即可下载原视频`
                 : "",
               onRequestVideoFetch: isVaultSphDownloadable
-                ? () => void triggerCloudPostDetailWithConfirm(it, {
-                    isVideoDownload: true,
-                    isVaultItem: true,
-                    onUpdated: () => {
-                      void loadVault();
-                      renderDetail();
-                    },
-                  })
+                ? () => void runVaultSphVideoParse()
                 : null,
               onRegisterCleanup: (fn) => stageCleanups.push(fn),
-            })
-          )
+            });
+            return el("div", { class: "vr-studio-media" }, vaultMediaStage);
+          })()
         : null;
 
       // ---------- Right Editorial & Breakdown Workspace ----------
@@ -5434,12 +5535,42 @@ export async function renderViral(root, ctx) {
         },
       }, it.favorite ? "★" : "☆");
 
+      const cacheBadgeHost = el("span", { class: "vr-cache-badge-slot" });
+      const paintCacheBadge = (justCached = false) => {
+        clear(cacheBadgeHost);
+        if (it.videoPath) {
+          cacheBadgeHost.append(
+            el("span", {
+              class: "vr-saved-pill" + (justCached ? " is-pop" : ""),
+              title: "高清原视频已保存到本机爆款目录，链接过期也可永久离线播放",
+            }, "💾 本机已缓存")
+          );
+        } else if (isCachingVideo) {
+          cacheBadgeHost.append(
+            el("span", {
+              class: "vr-caching-pill",
+              title: "正在后台将无水印 MP4 保存到本机目录，完成后永久离线可看",
+            }, el("span", { class: "vr-caching-dot" }), "本机落盘中…")
+          );
+        }
+      };
+      paintCacheBadge(false);
+      activeVaultVideoCachedHook = (ev) => {
+        if (!cacheBadgeHost.isConnected) {
+          activeVaultVideoCachedHook = null;
+          return;
+        }
+        if (ev?.id === it.id && ev?.videoPath) {
+          it.videoPath = ev.videoPath;
+          isCachingVideo = false;
+          paintCacheBadge(true);
+        }
+      };
+
       const topBar = el("div", { class: "vr-studio-head" },
         el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap", minWidth: 0 } },
           el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static" } }, pInfo.short),
-          it.videoPath
-            ? el("span", { class: "vr-saved-pill", title: "高清原视频已保存到本机爆款目录，链接过期也可永久离线播放" }, "💾 本机已缓存")
-            : null,
+          cacheBadgeHost,
           it.authorName ? el("strong", { style: { fontSize: "13px", color: "var(--ink)" } }, `@${it.authorName}`) : null,
           el("span", { class: "muted", style: { fontSize: "11.5px" } }, fmtDateShort(it.capturedAt))
         ),
@@ -5653,14 +5784,7 @@ export async function renderViral(root, ctx) {
             title: "云端解析无水印 MP4 视频直链（先看 24h 缓存报价再确认），解析后可直接播放并截帧复刻",
             onClick: async () => {
               vaultSphBtn.disabled = true;
-              await triggerCloudPostDetailWithConfirm(it, {
-                isVideoDownload: true,
-                isVaultItem: true,
-                onUpdated: () => {
-                  void loadVault();
-                  renderDetail();
-                },
-              });
+              await runVaultSphVideoParse();
               vaultSphBtn.disabled = false;
             },
           }, "☁ 解析无水印视频")
@@ -5742,7 +5866,10 @@ export async function renderViral(root, ctx) {
       className: "modal-viral-studio",
       hideFooter: true,
       flush: true,
-      onClose: () => runStageCleanups(),
+      onClose: () => {
+        activeVaultVideoCachedHook = null;
+        runStageCleanups();
+      },
     });
   }
 
