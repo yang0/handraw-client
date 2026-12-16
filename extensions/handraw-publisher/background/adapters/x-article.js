@@ -166,9 +166,27 @@ function formatInlineMarkdown(raw) {
   return out;
 }
 
+function isMarkdownTableSeparatorLine(rawLine) {
+  const s = String(rawLine || "").trim();
+  if (!s.includes("|") && !s.includes("-")) return false;
+  const hasEdgePipe = s.startsWith("|") || s.endsWith("|");
+  const stripped = s.replace(/^\|/, "").replace(/\|$/, "");
+  const cells = stripped.split("|").map((c) => c.trim());
+  if (cells.length === 0) return false;
+  if (cells.length === 1 && !hasEdgePipe) return false;
+  return cells.every((c) => /^:?-{2,}:?$/.test(c));
+}
+
+function normalizeMarkdownTableRow(rawLine) {
+  const s = String(rawLine || "").trim();
+  const withStart = s.startsWith("|") ? s : `| ${s}`;
+  return withStart.endsWith("|") ? withStart : `${withStart} |`;
+}
+
 // Convert Markdown into clean HTML for X Articles Draft.js paste, replacing inline image syntax
-// with exact placeholder paragraphs so each uploaded image can be moved to its exact position.
-export function markdownToXArticleHtml(markdown, inlineItems) {
+// and GFM Markdown tables with exact placeholder paragraphs so each uploaded image or native
+// MARKDOWN table block can be placed at its exact position (#298, #589).
+export function markdownToXArticleHtml(markdown, inlineItems, tableItems = null) {
   const byPlaceholder = new Map();
   const byFilename = new Map();
   for (const it of inlineItems || []) {
@@ -183,6 +201,7 @@ export function markdownToXArticleHtml(markdown, inlineItems) {
   let dividerCount = 0;
   let listType = ""; // ul | ol
   let listBuf = [];
+  let inFence = false;
 
   const flushList = () => {
     if (!listType || listBuf.length === 0) return;
@@ -191,10 +210,39 @@ export function markdownToXArticleHtml(markdown, inlineItems) {
     listBuf = [];
   };
 
-  for (const rawLine of lines) {
+  for (let i = 0; i < lines.length; i++) {
+    const rawLine = lines[i];
     const line = rawLine.trim();
+    if (/^```/.test(line)) {
+      inFence = !inFence;
+      flushList();
+      blocks.push(`<p>${escapeHtml(rawLine)}</p>`);
+      continue;
+    }
     if (!line) {
       flushList();
+      continue;
+    }
+    if (!inFence && line.includes("|") && i + 1 < lines.length && isMarkdownTableSeparatorLine(lines[i + 1])) {
+      flushList();
+      const tableRows = [normalizeMarkdownTableRow(lines[i]), normalizeMarkdownTableRow(lines[i + 1])];
+      let j = i + 2;
+      while (j < lines.length) {
+        const bodyLine = lines[j].trim();
+        if (!bodyLine || !bodyLine.includes("|")) break;
+        tableRows.push(normalizeMarkdownTableRow(lines[j]));
+        j += 1;
+      }
+      i = j - 1;
+      if (Array.isArray(tableItems)) {
+        const marker = `HANDRAW_TABLE_${tableItems.length + 1}_SLOT`;
+        tableItems.push({ marker, markdown: tableRows.join("\n") });
+        blocks.push(`<p>${marker}</p>`);
+        continue;
+      }
+      for (const r of tableRows) {
+        blocks.push(`<p>${escapeHtml(r)}</p>`);
+      }
       continue;
     }
     if (line.startsWith("# ")) {
@@ -496,8 +544,9 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
   // 4. Fill article title & paste formatted HTML body (verified against Draft.js editorState, #434).
   reportProgress("running", "正在写入标题与正文内容…", 60);
   const title = String(overrides?.title || article.title || "Untitled Article").trim();
-  const bodyHtml = markdownToXArticleHtml(article.markdown || article.plainText || "", inlineItems);
-  const expectedFirstMarker = inlineItems[0]?.marker || "";
+  const tableItems = [];
+  const bodyHtml = markdownToXArticleHtml(article.markdown || article.plainText || "", inlineItems, tableItems);
+  const expectedFirstMarker = inlineItems[0]?.marker || tableItems[0]?.marker || "";
 
   await chrome.tabs.update(tab.id, { active: true }).catch(() => {});
   const textRes = await execMain(
@@ -1378,7 +1427,7 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
     const res = await execMain(tab.id, () => {
       const found = new Set();
       const collect = (s) => {
-        const m = String(s || "").match(/HANDRAW_(?:IMG|DIVIDER)_\d+_SLOT/g);
+        const m = String(s || "").match(/HANDRAW_(?:IMG|DIVIDER|TABLE)_\d+_SLOT/g);
         if (m) m.forEach((x) => found.add(x));
       };
       const ed =
@@ -1538,17 +1587,128 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
     ).catch(() => {});
   };
 
-  const runLeftoverCleanup = async (maxRounds = 3, { includeDividers = true } = {}) => {
-    let leftover = (await scanLeftoverMarkers()).filter((m) => includeDividers || !m.startsWith("HANDRAW_DIVIDER_"));
+  // Helper: convert HANDRAW_TABLE_*_SLOT marker paragraphs into native X Articles MARKDOWN atomic blocks (#589).
+  const insertNativeTables = async (itemsToPlace) => {
+    if (!Array.isArray(itemsToPlace) || itemsToPlace.length === 0) return { ok: true, replaced: 0 };
+    const res = await execMain(
+      tab.id,
+      async (tables) => {
+        const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+        const findEditor = () => {
+          const sels =
+            "[data-contents='true'] [contenteditable='true'], [contenteditable='true'][role='textbox'], [contenteditable='true'].public-DraftEditor-content, [contenteditable='true']";
+          const all = [...document.querySelectorAll(sels)];
+          return (
+            all.find((n) => {
+              const r = n.getBoundingClientRect();
+              return r.width > 200 && r.height > 80;
+            }) || all.at(-1)
+          );
+        };
+        const findDraftNode = (editor) => {
+          if (!editor) return null;
+          const fk = Object.keys(editor).find((k) => k.startsWith("__reactFiber$") || k.startsWith("__reactInternalInstance$"));
+          if (!fk) return null;
+          let f = editor[fk];
+          for (let d = 0; d < 100 && f; d++) {
+            const sn = f.stateNode;
+            if (sn?.props?.editorState && typeof sn.props.onChange === "function") return sn;
+            f = f.return;
+          }
+          return null;
+        };
+
+        const editor = findEditor();
+        const draftNode = findDraftNode(editor);
+        if (!editor || !draftNode) return { ok: false, replaced: 0, error: "editor_not_found" };
+
+        const tableByMarker = new Map();
+        for (const t of tables || []) {
+          if (t?.marker && t?.markdown) tableByMarker.set(String(t.marker).trim(), String(t.markdown));
+        }
+        if (tableByMarker.size === 0) return { ok: true, replaced: 0 };
+
+        const es = draftNode.props.editorState;
+        const EditorState = es.constructor;
+        const SelectionState = es.getSelection().constructor;
+        let cs = es.getCurrentContent();
+        const bm = cs.getBlockMap();
+
+        const entries = [];
+        let replaced = 0;
+        let anchorKey = "";
+        let sampleUnstyled = null;
+
+        bm.forEach((blk, key) => {
+          const txt = (blk.getText() || "").replace(/\u200b/g, "").trim();
+          if (blk.getType() !== "atomic" && tableByMarker.has(txt)) {
+            const md = tableByMarker.get(txt);
+            cs = cs.createEntity("MARKDOWN", "MUTABLE", { markdown: md });
+            const ek = cs.getLastCreatedEntityKey();
+            const charList = blk.getCharacterList().slice(0, 1).map((cm) => cm.set("entity", ek));
+            const newKey = "tbl" + Math.random().toString(36).slice(2, 7) + replaced;
+            const atomicBlk = blk
+              .set("key", newKey)
+              .set("type", "atomic")
+              .set("text", " ")
+              .set("characterList", charList);
+            entries.push([newKey, atomicBlk]);
+            replaced += 1;
+            if (!sampleUnstyled) sampleUnstyled = blk;
+          } else {
+            entries.push([key, blk]);
+            if (blk.getType() !== "atomic") anchorKey = key;
+          }
+        });
+
+        if (replaced === 0) return { ok: true, replaced: 0 };
+
+        // Ensure at least one non-atomic block exists so Draft.js selection stays valid.
+        if (!anchorKey && sampleUnstyled) {
+          const trailKey = "end" + Math.random().toString(36).slice(2, 7);
+          const trailBlk = sampleUnstyled
+            .set("key", trailKey)
+            .set("type", "unstyled")
+            .set("text", "")
+            .set("characterList", sampleUnstyled.getCharacterList().slice(0, 0));
+          entries.push([trailKey, trailBlk]);
+          anchorKey = trailKey;
+        }
+
+        const nextBM = bm.constructor(entries);
+        const nextCS = cs.set("blockMap", nextBM);
+        let nextES = EditorState.push(es, nextCS, "apply-entity");
+        if (anchorKey) {
+          nextES = EditorState.forceSelection(nextES, SelectionState.createEmpty(anchorKey));
+        }
+        draftNode.props.onChange(nextES);
+        await sleepMs(600);
+        return { ok: true, replaced };
+      },
+      [itemsToPlace]
+    ).catch((err) => ({ ok: false, replaced: 0, error: err?.message || String(err) }));
+    return res || { ok: false, replaced: 0 };
+  };
+
+  const runLeftoverCleanup = async (maxRounds = 3, { includeDividers = true, includeTables = true } = {}) => {
+    const keepMarker = (m) => (includeDividers || !m.startsWith("HANDRAW_DIVIDER_")) && (includeTables || !m.startsWith("HANDRAW_TABLE_"));
+    let leftover = (await scanLeftoverMarkers()).filter(keepMarker);
     for (let round = 1; round <= maxRounds && leftover.length > 0; round++) {
       reportProgress("running", `正在复核清理残留占位符（${leftover.length} 处）…`, 93);
       const directStrip = [];
+      const tablesToRetry = [];
       for (const marker of leftover) {
         if (marker.startsWith("HANDRAW_DIVIDER_")) {
           const divRes = await insertOneNativeDivider(marker);
           if (!divRes?.ok && round === maxRounds) {
             directStrip.push(marker);
           }
+          continue;
+        }
+        if (marker.startsWith("HANDRAW_TABLE_")) {
+          const matchedTbl = tableItems.find((t) => t.marker === marker);
+          if (matchedTbl) tablesToRetry.push(matchedTbl);
+          else directStrip.push(marker);
           continue;
         }
         const matched = inlineItems.find((it) => it.marker === marker);
@@ -1571,22 +1731,26 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
           directStrip.push(marker);
         }
       }
+      if (tablesToRetry.length > 0) {
+        await insertNativeTables(tablesToRetry);
+      }
       if (directStrip.length > 0) {
         await stripMarkerBlocksDirectly(directStrip);
       }
       await sleep(900);
-      leftover = (await scanLeftoverMarkers()).filter((m) => includeDividers || !m.startsWith("HANDRAW_DIVIDER_"));
+      leftover = (await scanLeftoverMarkers()).filter(keepMarker);
       // Last resort on final round for any marker whose image is already placed: direct strip.
       if (leftover.length > 0 && round === maxRounds) {
         const alreadyPlaced = leftover.filter((m) => {
           if (m.startsWith("HANDRAW_DIVIDER_")) return true;
+          if (m.startsWith("HANDRAW_TABLE_")) return false;
           const it = inlineItems.find((x) => x.marker === m);
           return !it || Boolean(it.placedMediaKey);
         });
         if (alreadyPlaced.length > 0) {
           await stripMarkerBlocksDirectly(alreadyPlaced);
           await sleep(600);
-          leftover = (await scanLeftoverMarkers()).filter((m) => includeDividers || !m.startsWith("HANDRAW_DIVIDER_"));
+          leftover = (await scanLeftoverMarkers()).filter(keepMarker);
         }
       }
     }
@@ -1594,9 +1758,9 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
   };
 
   // First let all inline image uploads & X async media callbacks settle completely,
-  // and clean any resurrected HANDRAW_IMG_*_SLOT markers BEFORE inserting native dividers (#434).
+  // and clean any resurrected HANDRAW_IMG_*_SLOT markers BEFORE inserting native dividers & tables (#434, #589).
   await sleep(1500);
-  let imgLeftover = await runLeftoverCleanup(3, { includeDividers: false });
+  let imgLeftover = await runLeftoverCleanup(3, { includeDividers: false, includeTables: false });
   if (imgLeftover.length > 0) {
     throw new Error(`以下配图占位符未能成功替换为图片：${imgLeftover.join(", ")}`);
   }
@@ -1604,13 +1768,21 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
   // 5.5. Now replace all HANDRAW_DIVIDER_*_SLOT markers with native X Articles dividers (Insert -> 分割线 / Divider).
   const dividerMarkers = Array.from(new Set(bodyHtml.match(/HANDRAW_DIVIDER_\d+_SLOT/g) || []));
   if (dividerMarkers.length > 0) {
-    reportProgress("running", `正在插入原生分割线（${dividerMarkers.length} 处）…`, 92);
+    reportProgress("running", `正在插入原生分割线（${dividerMarkers.length} 处）…`, 91);
     for (const marker of dividerMarkers) {
       await insertOneNativeDivider(marker);
       await sleep(250);
     }
     await sleep(600);
-    await runLeftoverCleanup(2, { includeDividers: true });
+    await runLeftoverCleanup(2, { includeDividers: true, includeTables: false });
+  }
+
+  // 5.6. Replace all HANDRAW_TABLE_*_SLOT markers with native X Articles MARKDOWN atomic table blocks (#589).
+  if (tableItems.length > 0) {
+    reportProgress("running", `正在转换原生表格（${tableItems.length} 处）…`, 93);
+    await insertNativeTables(tableItems);
+    await sleep(600);
+    await runLeftoverCleanup(2, { includeDividers: true, includeTables: true });
   }
 
   // 6. Dismiss any stray Insert-Media dialog, blur editor & wait briefly for X Articles auto-save.
@@ -1671,7 +1843,11 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
   const finalTab = await chrome.tabs.get(tab.id).catch(() => ({ url: editorReady }));
   const draftUrl = finalTab.url || editorReady || X_ARTICLES_URL;
 
-  const imgSummary = [coverFile ? "封面 1 张" : "", inlineItems.length ? `正文配图 ${inlineItems.length} 张` : ""]
+  const imgSummary = [
+    coverFile ? "封面 1 张" : "",
+    inlineItems.length ? `正文配图 ${inlineItems.length} 张` : "",
+    tableItems.length ? `原生表格 ${tableItems.length} 个` : "",
+  ]
     .filter(Boolean)
     .join("、");
   return {
