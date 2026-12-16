@@ -1,4 +1,14 @@
 import { api, clear, closeModal, confirmModal, el, openURL, randomId, showModal, toast, viralCoverImg } from "../api.js";
+import { markExternalWalletOpened } from "../economy.js";
+
+function openWalletRecharge(openWalletFn) {
+  if (typeof openWalletFn === "function") {
+    openWalletFn("https://handraw-style.com/?view=wallet");
+    return;
+  }
+  markExternalWalletOpened();
+  openURL("https://www.handraw-style.com/?view=wallet");
+}
 
 const CLOUD_PLATFORM_LABELS = {
   wechat_article: "公众号",
@@ -797,10 +807,9 @@ export async function openCloudSyncConfirmModal(cloudAccounts, { onSynced, openW
           class: "btn btn-primary",
           onClick: () => {
             closeModal();
-            if (openWallet) openWallet();
-            else openURL("https://www.handraw-style.com/?view=wallet");
+            openWalletRecharge(openWallet);
           },
-        }, "去网页端充值 ↗")
+        }, "去充值 ↗")
       );
       return;
     }
@@ -1393,7 +1402,15 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
     }
   }
 
+  let activeHostEl = null;
+
+  function isCurrentlyInsufficient() {
+    const q = rankState.quote;
+    return Boolean(q && !q.entitled && rankState.balanceCents !== null && rankState.balanceCents < q.priceCents);
+  }
+
   async function loadCatalog(hostEl, force = false) {
+    activeHostEl = hostEl;
     if (rankState.catalogLoaded && rankState.catalog && !force) {
       normalizeSelectionWithCatalog(rankState.catalog);
       render(hostEl);
@@ -1405,8 +1422,12 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
           })
         );
       }
-      if (rankState.action && !rankState.result && !rankState.quote && !rankState.quoteLoading) {
-        tasks.push(activateCurrentSelection(hostEl));
+      if (rankState.action && !rankState.result && !rankState.quoteLoading) {
+        if (!rankState.quote) {
+          tasks.push(activateCurrentSelection(hostEl));
+        } else if (isCurrentlyInsufficient()) {
+          tasks.push(fetchQuote(hostEl));
+        }
       }
       void refreshCatalogInBackground(hostEl);
       if (tasks.length) await Promise.all(tasks);
@@ -1684,10 +1705,7 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
         return el("button", {
           type: "button",
           class: `btn btn-primary${sz}`,
-          onClick: () => {
-            if (openWallet) openWallet();
-            else openURL("https://www.handraw-style.com/?view=wallet");
-          },
+          onClick: () => openWalletRecharge(openWallet),
         }, "余额不足 · 去充值 ↗");
       }
       if (lc?.hit && rankState.result && !q) {
@@ -1824,10 +1842,19 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
 
   return {
     mount(hostEl) {
+      activeHostEl = hostEl;
       void loadCatalog(hostEl, false);
     },
     refresh(hostEl) {
+      activeHostEl = hostEl;
       void loadCatalog(hostEl, true);
+    },
+    onBalanceRefresh({ force = false } = {}) {
+      if (!activeHostEl || !activeHostEl.isConnected) return;
+      if (!rankState.action || rankState.quoteLoading) return;
+      if (force || isCurrentlyInsufficient()) {
+        void fetchQuote(activeHostEl, { allowAutoLoad: true });
+      }
     },
   };
 }
@@ -2378,7 +2405,7 @@ export function createTopicSearchController({ onSavedToVault, onTrackedAccount, 
         return el("button", {
           type: "button",
           class: "btn btn-primary btn-sm",
-          onClick: () => (openWallet ? openWallet() : openURL("https://www.handraw-style.com/?view=wallet")),
+          onClick: () => openWalletRecharge(openWallet),
         }, "余额不足 · 充值 ↗");
       }
       if (lc?.hit && st.result && !q) {
@@ -2642,18 +2669,38 @@ export function createTopicSearchController({ onSavedToVault, onTrackedAccount, 
     }
   }
 
+  let activeHostEl = null;
+
+  function isCurrentlyInsufficient() {
+    const q = st.quote;
+    return Boolean(q && !q.entitled && st.balanceCents !== null && st.balanceCents < q.priceCents);
+  }
+
   return {
     mount(hostEl) {
+      activeHostEl = hostEl;
       render(hostEl);
       void refreshHistoryIndex(hostEl);
-      if (String(st.keyword || "").trim() && !st.result) {
-        void activateTopicSelection(hostEl);
+      if (String(st.keyword || "").trim()) {
+        if (!st.result) {
+          void activateTopicSelection(hostEl);
+        } else if (isCurrentlyInsufficient() && !st.quoteLoading) {
+          void fetchQuote(hostEl);
+        }
       }
     },
     refresh(hostEl) {
+      activeHostEl = hostEl;
       void refreshHistoryIndex(hostEl);
       if (String(st.keyword || "").trim()) {
         void fetchQuote(hostEl);
+      }
+    },
+    onBalanceRefresh({ force = false } = {}) {
+      if (!activeHostEl || !activeHostEl.isConnected) return;
+      if (!String(st.keyword || "").trim() || st.quoteLoading) return;
+      if (force || isCurrentlyInsufficient()) {
+        void fetchQuote(activeHostEl);
       }
     },
   };

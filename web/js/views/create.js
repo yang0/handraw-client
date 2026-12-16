@@ -2,6 +2,7 @@ import { api, bindLocalImgFallback, clear, closeModal, copyText, el, ensureLogge
 import { openMediaLightbox, revealWorkPath } from "../lightbox.js";
 import { createAutoShareMicroPill, createAutoShareTargetRibbon } from "../autoshare.js";
 import {
+  BALANCE_UPDATED_EVENT,
   computeResolutionHint,
   maybeHandleAssetLockedError,
   maybeHandleInsufficientCashError,
@@ -4859,6 +4860,14 @@ export async function renderCreate(root, ctx, params = {}) {
     needsBalanceRefreshOnFocus = false;
     void refreshEconomyBalance();
   };
+  const onCreateBalanceUpdated = () => {
+    if (!root.isConnected) {
+      window.removeEventListener(BALANCE_UPDATED_EVENT, onCreateBalanceUpdated);
+      return;
+    }
+    void refreshEconomyBalance();
+  };
+  window.addEventListener(BALANCE_UPDATED_EVENT, onCreateBalanceUpdated);
   window.addEventListener("focus", onWindowFocus);
 
   // Keyboard ← / → navigation for multi-image focused stage

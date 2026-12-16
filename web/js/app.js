@@ -1,5 +1,15 @@
 import { api, bindIntentPrefetch, clear, clearSuspendedModal, closeModal, configureAuthGateHooks, configureModalNavBridge, connectEvents, el, getCachedApi, getToken, installDialogLightDismiss, invalidateApiCache, isAuthCanceledError, isLoggedIn, isMainModalOpen, money, onEvent, openAuthPromptModal, openURL, prefetchApi, remoteThumb, reportClientError, restoreSuspendedModal, setColorScheme, setToken, showLogsModal, showModal, suspendActiveModalToMemory, toast } from "./api.js";
-import { openWallet, economySyncHint, formatEconomyPillText, formatYuanMicros, parseEconomy } from "./economy.js";
+import {
+  BALANCE_UPDATED_EVENT,
+  clearPendingExternalWalletReturn,
+  economySyncHint,
+  formatEconomyPillText,
+  formatYuanMicros,
+  hasPendingExternalWalletReturn,
+  notifyBalanceUpdated,
+  openWallet,
+  parseEconomy,
+} from "./economy.js";
 import { openAutoPublishOnboardingDialog, startAutoShareTopbarSync } from "./autoshare.js";
 import { initPalette } from "./palette.js";
 import { fallbackPluginIcon } from "./plugin-icons.js";
@@ -1369,8 +1379,29 @@ async function start() {
     showModal("后台生图队列", body, [el("button", { type: "button", class: "btn btn-primary", onClick: closeModal }, "关闭")]);
   });
 
-  window.addEventListener("focus", () => {
+  let lastWalletReturnRefreshAt = 0;
+  function handleWindowReturnToForeground() {
+    if (document.visibilityState === "hidden") return;
     const now = Date.now();
+    // #607: When returning from the external website wallet, bypass the 60s
+    // focus throttle and both frontend/backend balance caches immediately.
+    if (hasPendingExternalWalletReturn()) {
+      if (now - lastWalletReturnRefreshAt < 1500) return;
+      lastWalletReturnRefreshAt = now;
+      clearPendingExternalWalletReturn();
+      lastFocusRefresh = now;
+      invalidateApiCache(["/api/account/balance"]);
+      void refreshTopbar({
+        account: false,
+        balance: Boolean(lastKnownAcc?.loggedIn),
+        queue: true,
+        update: false,
+        cached: false,
+      }).finally(() => {
+        notifyBalanceUpdated({ source: "wallet_return" });
+      });
+      return;
+    }
     if (now - lastFocusRefresh < 60000) return;
     lastFocusRefresh = now;
     refreshTopbar({
@@ -1380,6 +1411,16 @@ async function start() {
       update: false,
       cached: true,
     });
+  }
+
+  window.addEventListener("focus", handleWindowReturnToForeground);
+  document.addEventListener("visibilitychange", handleWindowReturnToForeground);
+  window.addEventListener(BALANCE_UPDATED_EVENT, (ev) => {
+    const src = ev?.detail?.source || "";
+    if (src === "wallet_qr") {
+      invalidateApiCache(["/api/account/balance"]);
+      void refreshTopbar({ account: false, balance: true, queue: false, update: false, cached: false });
+    }
   });
 
   async function applyDeepLinkIntent(intent) {
@@ -1443,9 +1484,13 @@ async function start() {
       lastUpdateEventAt = Date.now();
       renderTopbarUpdate(msg.data);
     } else if (msg.type === "account") {
+      invalidateApiCache(["/api/resources/", "/api/models", "/api/mine/", "/api/account/balance", "/api/site/"]);
       refreshTopbar({ account: true, balance: true, queue: false, update: false, cached: false });
     } else if (msg.type === "balance") {
-      refreshTopbar({ account: false, balance: true, queue: false, update: false, cached: false });
+      invalidateApiCache(["/api/resources/", "/api/models", "/api/mine/", "/api/account/balance", "/api/site/"]);
+      void refreshTopbar({ account: false, balance: true, queue: false, update: false, cached: false }).finally(() => {
+        notifyBalanceUpdated({ source: "sse_balance" });
+      });
     } else if (msg.type === "job") {
       refreshTopbar({ account: false, balance: false, queue: true, update: false });
     } else if (msg.type === "run") {

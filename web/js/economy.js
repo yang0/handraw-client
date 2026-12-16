@@ -1,4 +1,32 @@
-import { api, closeModal, el, isLoggedIn, openAuthPromptModal, openURL, showModal, toast } from "./api.js";
+import { api, closeModal, el, invalidateApiCache, isLoggedIn, openAuthPromptModal, openURL, showModal, toast } from "./api.js";
+
+export const BALANCE_UPDATED_EVENT = "handraw:balance-updated";
+let pendingExternalWalletAt = 0;
+
+/**
+ * Records that the user opened the external website wallet to recharge (#607).
+ * When the desktop window regains focus, app.js bypasses balance caches and
+ * broadcasts BALANCE_UPDATED_EVENT so active views (hot ranks, topic search,
+ * create, etc.) immediately re-quote with the fresh balance.
+ */
+export function markExternalWalletOpened() {
+  pendingExternalWalletAt = Date.now();
+}
+
+export function hasPendingExternalWalletReturn(maxAgeMs = 15 * 60 * 1000) {
+  return pendingExternalWalletAt > 0 && (Date.now() - pendingExternalWalletAt) <= maxAgeMs;
+}
+
+export function clearPendingExternalWalletReturn() {
+  pendingExternalWalletAt = 0;
+}
+
+export function notifyBalanceUpdated(detail = {}) {
+  invalidateApiCache(["/api/account/balance"]);
+  try {
+    window.dispatchEvent(new CustomEvent(BALANCE_UPDATED_EVENT, { detail }));
+  } catch {}
+}
 
 /**
  * Formats micro-yuan (1 CNY = 1,000,000 micros) consistently with handraw-web.
@@ -658,12 +686,20 @@ export function maybeHandleAssetLockedError(err, { styles = [], layouts = [], ac
 }
 
 // A scoped device token can request a QR code, never a browser login.
-export async function openWallet(walletUrl, initialPurpose = "cash") {
+export async function openWallet(walletUrl = "https://handraw-style.com/?view=wallet", initialPurpose = "cash") {
+  const targetUrl = String(walletUrl || "https://handraw-style.com/?view=wallet");
   const request = (action, fields = {}) => api("POST", "/api/account/wallet", { action, ...fields });
   const body = el("div", { style: { display: "grid", gap: "14px" } });
   const note = el("div", { role: "status", class: "muted" }, "正在确认充值账号…");
   const submit = el("button", { type: "button", class: "btn btn-primary", disabled: true }, "生成支付码");
-  const fallback = el("button", { type: "button", class: "btn", onClick: () => openURL(walletUrl) }, "网页钱包与账单 ↗");
+  const fallback = el("button", {
+    type: "button",
+    class: "btn",
+    onClick: () => {
+      markExternalWalletOpened();
+      openURL(targetUrl);
+    },
+  }, "网页钱包与账单 ↗");
   let stopped = false;
   let timer;
   body.append(note);
@@ -720,6 +756,7 @@ export async function openWallet(walletUrl, initialPurpose = "cash") {
               submit.textContent = "完成";
               submit.onclick = closeModal;
               submit.disabled = false;
+              notifyBalanceUpdated({ source: "wallet_qr", yuan, purpose: purpose.value });
               return;
             }
             if (result.status !== "pending") {

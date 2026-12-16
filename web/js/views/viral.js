@@ -3,6 +3,7 @@ import { ensureYouTubeLocalVideo } from "../yt-ejs-solver.js";
 import { createCardSizeSwitcher, masonry } from "../masonry.js";
 import { createTextModelPicker } from "../skills-ui.js";
 import { openClipperSetupModal } from "./inspirations.js";
+import { BALANCE_UPDATED_EVENT, openWallet } from "../economy.js";
 import { createHotRanksController, createTopicSearchController, openCloudBillingHistoryModal, openCloudSyncConfirmModal, renderCloudAccountSearchPane, resolveExternalPostLink, triggerCloudPostDetailWithConfirm } from "./viral_cloud.js";
 
 const PLATFORM_META = {
@@ -694,6 +695,7 @@ export async function renderViral(root, ctx) {
       await loadRadarOverview();
       updateHeader();
     },
+    openWallet: (url) => openWallet(url || "https://handraw-style.com/?view=wallet"),
     onOpenRankItem: async (item) => {
       try {
         const res = await api("POST", "/api/viral/cloud/open-item", item);
@@ -710,6 +712,33 @@ export async function renderViral(root, ctx) {
   };
   const hotRanksCtrl = createHotRanksController(cloudCardCallbacks);
   const topicSearchCtrl = createTopicSearchController(cloudCardCallbacks);
+
+  // #607: Refresh hot-rank & topic-search quotes when balance updates or when
+  // returning to the desktop window after recharging on the website.
+  let lastViralFocusQuoteAt = 0;
+  const onViralBalanceUpdated = () => {
+    if (!root.isConnected) {
+      window.removeEventListener(BALANCE_UPDATED_EVENT, onViralBalanceUpdated);
+      window.removeEventListener("focus", onViralWindowFocus);
+      return;
+    }
+    hotRanksCtrl.onBalanceRefresh({ force: true });
+    topicSearchCtrl.onBalanceRefresh({ force: true });
+  };
+  const onViralWindowFocus = () => {
+    if (!root.isConnected) {
+      window.removeEventListener(BALANCE_UPDATED_EVENT, onViralBalanceUpdated);
+      window.removeEventListener("focus", onViralWindowFocus);
+      return;
+    }
+    const now = Date.now();
+    if (now - lastViralFocusQuoteAt < 1500) return;
+    lastViralFocusQuoteAt = now;
+    hotRanksCtrl.onBalanceRefresh({ force: false });
+    topicSearchCtrl.onBalanceRefresh({ force: false });
+  };
+  window.addEventListener(BALANCE_UPDATED_EVENT, onViralBalanceUpdated);
+  window.addEventListener("focus", onViralWindowFocus);
   let syncStripRetireTimer = null;
   let activeDrawerRefresh = null;
   let activeAddTrackerRefresh = null;
@@ -2768,6 +2797,7 @@ export async function renderViral(root, ctx) {
 
       if (cloudMatches.length > 0) {
         await openCloudSyncConfirmModal(cloudMatches, {
+          openWallet: cloudCardCallbacks.openWallet,
           onSynced: async () => {
             await loadRadarOverview();
             if (state.tab === "radar") {
