@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yang0/handraw-client/internal/appdir"
 	"github.com/yang0/handraw-client/internal/netutil"
 	"github.com/yang0/handraw-client/internal/viral"
 )
@@ -162,20 +163,39 @@ func (s *Server) viralIngestURL(_ http.ResponseWriter, r *http.Request) (any, er
 		return saveDirect(reportToViralUpsert(platOut, raw, rep))
 
 	case viral.PlatformWechatChannels:
-		feed, err := viral.ResolveWechatChannelsURL(r.Context(), directHC, raw)
-		if err != nil {
-			return nil, bad("抓取微信视频号失败：" + err.Error())
+		feed, feedErr := viral.ResolveWechatChannelsURL(r.Context(), directHC, raw)
+		// Also opportunistically cache the unencrypted MP4 via free pure-Go sph parser (#603),
+		// with a bounded timeout so link ingest stays snappy and never fails if free parsers rate-limit.
+		var localVideoPath string
+		var sphMeta viral.WechatChannelsVideoMeta
+		if shareURL, shortID := viral.NormalizeWechatChannelsSphURL(firstStr(feed.SourceURL, raw)); shareURL != "" && shortID != "" {
+			dlCtx, dlCancel := context.WithTimeout(r.Context(), 40*time.Second)
+			dlHC := &http.Client{Timeout: 35 * time.Second, Transport: directTr}
+			if dst, _, meta, dlErr := viral.DownloadWechatChannelsMP4ToLocal(dlCtx, dlHC, shareURL, appdir.ViralMedia(), effectiveWechatChannelsDownloadOpts(false, 1)); dlErr == nil && dst != "" {
+				localVideoPath = dst
+				sphMeta = meta
+			}
+			dlCancel()
+		}
+		if feedErr != nil && localVideoPath == "" {
+			return nil, bad("抓取微信视频号失败：" + feedErr.Error())
 		}
 		m := feed.Metrics
+		if m.DurationSec <= 0 && sphMeta.DurationSec > 0 {
+			m.DurationSec = sphMeta.DurationSec
+		}
+		title := firstStr(feed.Title, sphMeta.Title, "微信视频号视频")
+		summary := firstStr(feed.Summary, sphMeta.Title)
 		return saveDirect(viralUpsertReq{
 			Platform:    viral.PlatformWechatChannels,
 			ContentType: viral.ContentVideo,
-			Title:       feed.Title,
-			Summary:     feed.Summary,
-			RawText:     firstStr(feed.Summary, feed.Title),
-			AuthorName:  feed.AuthorName,
-			CoverURL:    feed.CoverURL,
-			SourceURL:   firstStr(feed.SourceURL, raw),
+			Title:       title,
+			Summary:     summary,
+			RawText:     firstStr(summary, title),
+			AuthorName:  firstStr(feed.AuthorName, sphMeta.Author),
+			CoverURL:    firstStr(feed.CoverURL, sphMeta.CoverURL),
+			VideoPath:   localVideoPath,
+			SourceURL:   firstStr(feed.SourceURL, sphMeta.ShareURL, raw),
 			PublishedAt: feed.PublishedAt,
 			Metrics:     &m,
 		})

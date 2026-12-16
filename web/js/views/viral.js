@@ -2289,7 +2289,7 @@ export async function renderViral(root, ctx) {
               ? `点击播放${embedInfo.label}${durationSec > 0 ? ` · ${fmtDuration(durationSec)}` : ""}${(embedInfo.provider === "youtube" || embedInfo.provider === "bilibili") && videoSrc ? " · 已缓存本地视频（可截帧复刻）" : ""}`
               : (onRequestVideoFetch
                 ? (platform === "wechat_channels"
-                    ? "已收录基础信息 · 点击下方按钮按次付费解析高清原视频（先核报价再确认）"
+                    ? "已收录基础信息 · 点击下方按钮免费下载本地 MP4（支持离线播放与截帧，限流时可切云端兜底）"
                     : "暂未缓存视频流 · 点击尝试深抓直链")
                 : "点击前往原帖播放完整视频"))
         ),
@@ -2298,7 +2298,7 @@ export async function renderViral(root, ctx) {
             ? el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => onRequestVideoFetch() },
                 (embedInfo?.provider === "youtube" || embedInfo?.provider === "bilibili")
                   ? "⬇ 缓存本地视频（离线播放/截帧）"
-                  : (platform === "wechat_channels" ? "☁ 视频解析（付费）" : "获取视频直链"))
+                  : (platform === "wechat_channels" ? "⬇ 免费下载本地视频（离线播放/截帧）" : "获取视频直链"))
             : null,
           sourceUrl
             ? el("button", { type: "button", class: "btn btn-sm", onClick: () => openURL(sourceUrl) }, "原帖播放 ↗")
@@ -3839,7 +3839,8 @@ export async function renderViral(root, ctx) {
       const validSourceUrl = /^https?:\/\//i.test(String(post.sourceUrl || "").trim()) ? String(post.sourceUrl).trim() : "";
       const hasFreeChannelsShareURL = post.platform === "wechat_channels"
         && /^https?:\/\/(?:weixin\.qq\.com\/sph\/|channels\.weixin\.qq\.com\/finder-preview\/)/i.test(validSourceUrl);
-      const isSphVideoDownloadable = post.platform === "wechat_channels" && /^https?:\/\/weixin\.qq\.com\/sph\//i.test(validSourceUrl);
+      const isSphVideoDownloadable = post.platform === "wechat_channels"
+        && /^https?:\/\/(?:weixin\.qq\.com\/sph\/|channels\.weixin\.qq\.com\/finder-preview\/pages\/sph\b)/i.test(validSourceUrl);
       const isUnfetchableChannels = post.platform === "wechat_channels" && !post.videoUrl && !isSphVideoDownloadable;
       const isCloudWechatPost = post.platform === "wechat_channels" && !hasFreeChannelsShareURL;
       const isFreeWechatArticle = post.platform === "wechat_article";
@@ -3922,12 +3923,59 @@ export async function renderViral(root, ctx) {
         }
       };
 
+      let radarSphCaching = false;
       const runRadarSphVideoParse = async () => {
-        await triggerCloudPostDetailWithConfirm(post, {
-          isVideoDownload: true,
-          onStageChange: (st) => radarMediaStage?.setParsingState?.(st),
-          onUpdated: () => renderModalContent(),
-        });
+        if (radarSphCaching) return;
+        radarSphCaching = true;
+        const steps = ["免费解析直链", "下载 MP4", "落盘本机"];
+        radarMediaStage?.setParsingState?.({ active: true, stage: "parsing", step: 0, pct: 18, steps, label: "正在通过内置免费通道解析视频号 MP4…" });
+        const timer = window.setTimeout(() => {
+          if (radarSphCaching) {
+            radarMediaStage?.setParsingState?.({ active: true, stage: "parsing", step: 1, pct: 56, steps, label: "正在下载视频号原视频到本机，完成后支持离线播放与手动截帧…" });
+          }
+        }, 1200);
+        try {
+          const res = await api("POST", "/api/viral/wechat-channels/cache-mp4", {
+            sourceUrl: post.sourceUrl,
+            itemId: post.savedViralId && post.savedViralId !== "saved" ? post.savedViralId : "",
+            postId: post.id,
+          });
+          window.clearTimeout(timer);
+          radarSphCaching = false;
+          if (res?.videoPath) {
+            post.videoUrl = res.videoPath;
+            for (const rp of state.radarPosts) {
+              if (rp.id === post.id) rp.videoUrl = res.videoPath;
+            }
+            for (const x of (state.vaultItems || [])) {
+              if (post.savedViralId && x.id === post.savedViralId) x.videoPath = res.videoPath;
+            }
+            const mb = res.size > 0 ? `（${(res.size / (1024 * 1024)).toFixed(1)} MB）` : "";
+            toast(`✓ 已免费下载视频号本地 MP4${mb}：支持离线播放与手动截帧`);
+            renderModalContent();
+            return;
+          }
+          radarMediaStage?.setParsingState?.({ active: false });
+        } catch (err) {
+          window.clearTimeout(timer);
+          radarSphCaching = false;
+          radarMediaStage?.setParsingState?.({ active: false });
+          const useCloud = await confirmModal({
+            title: "免费解析通道暂不可用",
+            tone: "warn",
+            message: `${err?.message || "公开解析接口当前限流或维护中"}。\n是否切换为「云端付费视频解析」兜底下载？`,
+            detail: "云端解析前会先向你展示 24h 缓存报价，确认后才会扣费。",
+            confirmText: "改用云端解析（先看报价）",
+            cancelText: "稍后再试",
+          });
+          if (useCloud) {
+            await triggerCloudPostDetailWithConfirm(post, {
+              isVideoDownload: true,
+              onStageChange: (st) => radarMediaStage?.setParsingState?.(st),
+              onUpdated: () => renderModalContent(),
+            });
+          }
+        }
       };
 
       const leftPane = hasMedia
@@ -3985,13 +4033,13 @@ export async function renderViral(root, ctx) {
         ? el("button", {
             type: "button",
             class: "btn btn-sm btn-primary",
-            title: "云端解析无水印 MP4 视频直链（先看 24h 缓存报价再确认），解析后可直接播放并截帧复刻",
+            title: "免费下载视频号无水印 MP4 到本机（支持离线播放与手动截帧）；若免费接口限流可一键切换云端付费兜底",
             onClick: async () => {
               cloudVideoBtn.disabled = true;
               await runRadarSphVideoParse();
               cloudVideoBtn.disabled = false;
             },
-          }, "☁ 解析无水印视频")
+          }, "⬇ 免费下载本地视频")
         : null;
       const hasLocalPost = hasRadarPostLocalContent(post);
       const deepBtn = isCloudWechatPost
@@ -4470,7 +4518,7 @@ export async function renderViral(root, ctx) {
               || (!isUnfetchableChannels && post.sourceUrl)
             );
             const dlLabel = isSphVideoDownloadable
-              ? "解析并下载视频（付费）"
+              ? "立即免费下载视频到本地"
               : ((post.platform === "bilibili" || post.platform === "youtube") ? "立即缓存视频到本地（免费）" : "立即深抓并下载视频");
             await promptDownloadVideoFirst({
               platform: post.platform,
@@ -6079,7 +6127,7 @@ export async function renderViral(root, ctx) {
       const videoSrc = rawVideo ? viralVideoSrc(rawVideo) : "";
       const hasMedia = slides.length > 0 || Boolean(videoSrc) || it.contentType === "video" || Boolean(resolveEmbedVideo(it.platform, it.sourceUrl));
       const isVaultSphDownloadable = it.platform === "wechat_channels"
-        && /^https?:\/\/weixin\.qq\.com\/sph\//i.test(String(it.sourceUrl || "").trim())
+        && /^https?:\/\/(?:weixin\.qq\.com\/sph\/|channels\.weixin\.qq\.com\/finder-preview\/pages\/sph\b)/i.test(String(it.sourceUrl || "").trim())
         && !rawVideo;
       const isVaultUnfetchableChannels = it.platform === "wechat_channels" && !rawVideo && !isVaultSphDownloadable;
       const isVaultYouTubeFetchable = it.platform === "youtube"
@@ -6227,16 +6275,57 @@ export async function renderViral(root, ctx) {
       };
 
       const runVaultSphVideoParse = async () => {
-        await triggerCloudPostDetailWithConfirm(it, {
-          isVideoDownload: true,
-          isVaultItem: true,
-          onStageChange: (st) => vaultMediaStage?.setParsingState?.(st),
-          onUpdated: (_updated, res) => {
-            if (res?.videoCaching) isCachingVideo = true;
-            void loadVault();
-            renderDetail();
-          },
-        });
+        if (isCachingVideo) return;
+        isCachingVideo = true;
+        const steps = ["免费解析直链", "下载 MP4", "落盘本机"];
+        vaultMediaStage?.setParsingState?.({ active: true, stage: "parsing", step: 0, pct: 18, steps, label: "正在通过内置免费通道解析视频号 MP4…" });
+        const timer = window.setTimeout(() => {
+          if (isCachingVideo) {
+            vaultMediaStage?.setParsingState?.({ active: true, stage: "parsing", step: 1, pct: 56, steps, label: "正在下载视频号原视频到本机，完成后支持离线播放与手动截帧…" });
+          }
+        }, 1200);
+        try {
+          const cached = await api("POST", "/api/viral/wechat-channels/cache-mp4", {
+            sourceUrl: it.sourceUrl,
+            itemId: it.id,
+          });
+          window.clearTimeout(timer);
+          isCachingVideo = false;
+          if (cached?.item) {
+            it = cached.item;
+          } else if (cached?.videoPath) {
+            it.videoPath = cached.videoPath;
+          }
+          await loadVault();
+          renderBody();
+          renderDetail();
+          const mb = cached?.size > 0 ? `（${(cached.size / (1024 * 1024)).toFixed(1)} MB）` : "";
+          toast(`✓ 视频号原视频已免费缓存到本机${mb}，可离线播放或点「🎬 视频截帧做同款」`);
+        } catch (err) {
+          window.clearTimeout(timer);
+          isCachingVideo = false;
+          vaultMediaStage?.setParsingState?.({ active: false });
+          const useCloud = await confirmModal({
+            title: "免费解析通道暂不可用",
+            tone: "warn",
+            message: `${err?.message || "公开解析接口当前限流或维护中"}。\n是否切换为「云端付费视频解析」兜底下载？`,
+            detail: "云端解析前会先向你展示 24h 缓存报价，确认后才会扣费。",
+            confirmText: "改用云端解析（先看报价）",
+            cancelText: "稍后再试",
+          });
+          if (useCloud) {
+            await triggerCloudPostDetailWithConfirm(it, {
+              isVideoDownload: true,
+              isVaultItem: true,
+              onStageChange: (st) => vaultMediaStage?.setParsingState?.(st),
+              onUpdated: (_updated, res) => {
+                if (res?.videoCaching) isCachingVideo = true;
+                void loadVault();
+                renderDetail();
+              },
+            });
+          }
+        }
       };
 
       const leftPane = hasMedia
@@ -6250,7 +6339,7 @@ export async function renderViral(root, ctx) {
               contentType: it.contentType,
               durationSec: it.metrics?.durationSec || 0,
               videoUnavailableHint: isVaultUnfetchableChannels
-                ? `该条记录缺少视频号分享链接（weixin.qq.com/sph/...）· 请在微信复制该视频的分享链接 → 点「爆款库 → 链接收录」自动获取基础信息 → 再点视频解析（付费）即可下载原视频`
+                ? `该条记录缺少视频号分享链接（weixin.qq.com/sph/...）· 请在微信复制该视频的分享链接 → 点「爆款库 → 链接收录」即可自动免费下载原视频（若免费接口限流也可切云端兜底）`
                 : "",
               onRequestVideoFetch: isVaultSphDownloadable
                 ? () => void runVaultSphVideoParse()
@@ -6575,13 +6664,13 @@ export async function renderViral(root, ctx) {
         ? el("button", {
             type: "button",
             class: "btn btn-sm btn-primary",
-            title: "云端解析无水印 MP4 视频直链（先看 24h 缓存报价再确认），解析后可直接播放并截帧复刻",
+            title: "免费下载视频号无水印 MP4 到本机（支持离线播放与手动截帧）；若免费接口限流可一键切换云端付费兜底",
             onClick: async () => {
               vaultSphBtn.disabled = true;
               await runVaultSphVideoParse();
               vaultSphBtn.disabled = false;
             },
-          }, "☁ 解析无水印视频")
+          }, "⬇ 免费下载本地视频")
         : null;
 
       const vaultYtBtn = isVaultYouTubeFetchable
@@ -6645,7 +6734,7 @@ export async function renderViral(root, ctx) {
                   }
                   const canDl = Boolean(isVaultSphDownloadable || isVaultYouTubeFetchable || isVaultBilibiliFetchable);
                   const dlLabel = isVaultSphDownloadable
-                    ? "解析并下载视频（付费）"
+                    ? "立即免费下载视频到本地"
                     : "立即缓存视频到本地（免费）";
                   await promptDownloadVideoFirst({
                     platform: it.platform,
