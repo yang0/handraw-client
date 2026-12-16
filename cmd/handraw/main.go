@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -38,6 +39,14 @@ func main() {
 	if len(args) > 0 && args[0] == "version" {
 		fmt.Println("handraw", Version)
 		return
+	}
+
+	waitPID, args := desktop.ParseWaitPIDArgs(args)
+	if waitPID > 0 {
+		desktop.WaitForPIDExit(waitPID, 15*time.Second)
+		// Allow the OS to finish releasing Wails' Windows single-instance
+		// kernel mutex, storage.lock, and the old executable image handle (#591).
+		time.Sleep(250 * time.Millisecond)
 	}
 
 	netutil.InstallDefaultTransport()
@@ -81,6 +90,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("手绘风初始化失败：%v", err)
 	}
+	desktop.SetBeforeForceExit(closeBackend)
 	defer closeBackend()
 
 	if mode == "web" {
@@ -282,25 +292,28 @@ func bootBackend(ctx context.Context, gui bool) (*server.Server, func(), error) 
 	_ = telemetry.SetupCrashOutput(crashPath)
 	go tel.Start(ctx)
 
+	var closeOnce sync.Once
 	return srv, func() {
-		if applied, aErr := upd.ApplyIfReady(); aErr != nil {
-			log.Printf("退出自动应用更新失败：%v", aErr)
-			tel.ReportError(telemetry.ErrorReport{
-				Category: "updater_apply",
-				Source:   "backend",
-				Message:  aErr.Error(),
-			})
-		} else if applied {
-			log.Printf("已在退出时自动应用新版本，下次启动将生效")
-		}
-		fctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		tel.Flush(fctx)
-		cancel()
-		if srv.DSH != nil {
-			srv.DSH.Stop()
-		}
-		_ = db.Close()
-		release()
+		closeOnce.Do(func() {
+			if applied, aErr := upd.ApplyIfReady(); aErr != nil {
+				log.Printf("退出自动应用更新失败：%v", aErr)
+				tel.ReportError(telemetry.ErrorReport{
+					Category: "updater_apply",
+					Source:   "backend",
+					Message:  aErr.Error(),
+				})
+			} else if applied {
+				log.Printf("已在退出时自动应用新版本，下次启动将生效")
+			}
+			fctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			tel.Flush(fctx)
+			cancel()
+			if srv.DSH != nil {
+				srv.DSH.Stop()
+			}
+			_ = db.Close()
+			release()
+		})
 	}, nil
 }
 

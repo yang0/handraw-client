@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"log"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -36,8 +35,10 @@ type desktopHost struct {
 	main      *application.WebviewWindow
 	quick     *application.WebviewWindow
 	tray      *application.SystemTray
-	hotkeys   *hotkeyManager
-	quitting  atomic.Bool
+	hotkeys          *hotkeyManager
+	quitting         atomic.Bool
+	quitOnce         sync.Once
+	quitGuard        *quitWatchdog
 	ready            chan struct{}
 	readyOnce        sync.Once
 	mainMinW         int
@@ -257,42 +258,29 @@ func (h *desktopHost) SetAutoStart(enabled bool) error {
 }
 
 func (h *desktopHost) Restart() {
+	h.flushSavedMainBounds()
 	exe, err := os.Executable()
 	if err == nil {
-		if runtime.GOOS == "darwin" {
-			if appBundle := macAppBundlePath(exe); appBundle != "" {
-				// Relaunch via LaunchServices after the current process exits so
-				// macOS loads the newly replaced .app bundle cleanly and avoids
-				// storage.lock collisions (#541).
-				cmd := exec.Command("/bin/sh", "-c", `sleep 1; open -n "$1"`, "_", appBundle)
-				_ = cmd.Start()
-				h.Quit()
-				return
-			}
+		if rErr := startDetachedRelaunch(exe, os.Getpid()); rErr != nil {
+			log.Printf("[restart] relaunch failed: %v", rErr)
 		}
-		cmd := exec.Command(exe)
-		_ = cmd.Start()
 	}
 	h.Quit()
 }
 
-func macAppBundlePath(exe string) string {
-	app := exe
-	for i := 0; i < 3; i++ {
-		app = filepath.Dir(app)
-	}
-	if strings.HasSuffix(app, ".app") {
-		return app
-	}
-	return ""
-}
-
 func (h *desktopHost) Quit() {
-	h.quitting.Store(true)
-	h.flushSavedMainBounds()
-	if h.app != nil {
-		h.app.Quit()
-	}
+	h.quitOnce.Do(func() {
+		h.quitting.Store(true)
+		h.flushSavedMainBounds()
+		if h.quitGuard != nil {
+			h.quitGuard.Arm()
+		}
+		if h.app != nil {
+			// Run Wails Quit asynchronously so callers (including tray/UI hooks)
+			// never deadlock if Wails v3 cleanup stalls on Windows (#591).
+			go h.app.Quit()
+		}
+	})
 }
 
 // Run starts the Wails v3 desktop application backed by the local API server.
@@ -307,6 +295,11 @@ func Run(version string, srv *server.Server, addr string, showMain bool, deepLin
 		srv:   srv,
 		ready: make(chan struct{}),
 	}
+	h.quitGuard = newQuitWatchdog(quitForceTimeout, func() {
+		log.Printf("[shutdown] desktop quit did not finish within %s; forcing clean exit", quitForceTimeout)
+		runBeforeForceExit()
+		os.Exit(0)
+	})
 	h.hotkeys = newHotkeyManager(h.ToggleQuick)
 	srv.Host = h
 
@@ -426,9 +419,12 @@ func Run(version string, srv *server.Server, addr string, showMain bool, deepLin
 	h.main.OnWindowEvent(events.Common.WindowRestore, onBoundsChange)
 
 	h.main.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
+		if h.quitting.Load() {
+			return
+		}
 		h.captureMainBounds()
 		h.flushSavedMainBounds()
-		if h.quitting.Load() || !settings.Get().MinimizeToTray {
+		if !settings.Get().MinimizeToTray {
 			return
 		}
 		h.main.Hide()
@@ -469,8 +465,7 @@ func Run(version string, srv *server.Server, addr string, showMain bool, deepLin
 	menu.Add("唤起快门窗").OnClick(func(*application.Context) { h.ToggleQuick() })
 	menu.AddSeparator()
 	menu.Add("退出").OnClick(func(*application.Context) {
-		h.quitting.Store(true)
-		h.app.Quit()
+		h.Quit()
 	})
 
 	h.tray = h.app.SystemTray.New()
@@ -508,5 +503,7 @@ func Run(version string, srv *server.Server, addr string, showMain bool, deepLin
 		}
 	})
 
-	return h.app.Run()
+	err := h.app.Run()
+	h.quitGuard.Cancel()
+	return err
 }
