@@ -15,40 +15,7 @@ var (
 	reSlidePrefix  = regexp.MustCompile(`^(?:封面|封底|尾页|结尾|总结|痛点|干货|亮点|步骤|场景|分镜|画面|图|页|第\s*\d+\s*[张页幅幕步]|p\s*\d+|slide\s*\d+|scene\s*\d+|\d+\s*[.、:：)\]])`)
 	reExactCountCN = regexp.MustCompile(`([1-9]\d?|[两二三四五六七八九十])\s*(?:张|幅|页|图|张图|幅图|页图文|张配图|张海报|张卡片)`)
 	reExactCountEN = regexp.MustCompile(`(?i)\b([1-9]\d?|two|three|four|five|six|seven|eight|nine|ten)\s+(?:images?|pics?|pictures?|posters?|cards?|slides?|pages?)\b`)
-	// Strips accidental LLM meta-role/cover/visual-slot prefixes while keeping narrative text intact (#599).
-	reCanvasNarrativeMetaLead = regexp.MustCompile(`^(?:主题|开头吸引画面|吸引画面|开场画面|首图画面|封面主视觉|小红书封面图|小红书封面|封面图|封面|尾页总结卡|结尾总结卡|收尾总结卡|总结卡)\s*[：:]\s*`)
 )
-
-// stripCanvasNarrativeMetaPrefix removes redundant meta-role labels such as
-// "主题：" / "开头吸引画面：" / "小红书封面图：" / "封面：" so each Canvas/XHS
-// slide prompt stays focused on pure narrative content (#599).
-func stripCanvasNarrativeMetaPrefix(raw string) string {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return ""
-	}
-	for i := 0; i < 3; i++ {
-		next := strings.TrimSpace(reCanvasNarrativeMetaLead.ReplaceAllString(s, ""))
-		if next == "" || next == s {
-			break
-		}
-		s = next
-	}
-	return s
-}
-
-func cleanNarrativePromptSlice(vals []string) []string {
-	out := make([]string, len(vals))
-	for i, v := range vals {
-		cleaned := stripCanvasNarrativeMetaPrefix(v)
-		if cleaned != "" {
-			out[i] = cleaned
-		} else {
-			out[i] = strings.TrimSpace(v)
-		}
-	}
-	return out
-}
 
 func parseCanvasCountToken(tok string) int {
 	t := strings.ToLower(strings.TrimSpace(tok))
@@ -692,27 +659,11 @@ func normalizeCanvasNodesAndEdgesForIntent(userPrompt string, nodes []any, edges
 		switch ntype {
 		case "parameters":
 			normalizeParametersNodeForMultiSeries(node, isMatrix)
-			if fields, ok := node["fields"].(map[string]any); ok {
-				if prompts, ok := toNonEmptyStringSlice(fields["prompt"]); ok && len(prompts) > 0 {
-					fields["prompt"] = cleanNarrativePromptSlice(prompts)
-				}
-			}
 		case "parameter":
 			if vals, ok := toNonEmptyStringSlice(node["values"]); ok && len(vals) > 1 {
 				collapsed := collapseConstantSlice(vals)
 				if len(collapsed) != len(vals) {
 					node["values"] = collapsed
-				}
-			}
-			if paramKey, _ := node["parameter"].(string); paramKey == "prompt" {
-				if prompts, ok := toNonEmptyStringSlice(node["values"]); ok && len(prompts) > 0 {
-					node["values"] = cleanNarrativePromptSlice(prompts)
-				}
-			}
-		case "themes":
-			if data, ok := node["data"].(map[string]any); ok {
-				if prompts, ok := toNonEmptyStringSlice(data["items"]); ok && len(prompts) > 0 {
-					data["items"] = cleanNarrativePromptSlice(prompts)
 				}
 			}
 		}

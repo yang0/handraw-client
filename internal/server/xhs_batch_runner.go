@@ -2241,13 +2241,11 @@ func (r *XHSBatchRunner) planTopicSlides(ctx context.Context, b *XHSBatchDoc, id
 	useIPPlanning := hasIPRefs && ipMode != IPRefModeNone
 
 	var sys strings.Builder
-	sys.WriteString("你是资深小红书图文内容策划主编。请根据博主身份、单篇选题和目标图片张数，规划一套连贯的多页叙事分镜。\n")
+	sys.WriteString("你是资深小红书图文内容策划主编。请根据博主身份、单篇选题和目标图片张数，规划一套结构清晰的多页内容分镜。\n")
 	sys.WriteString("硬性要求：\n")
-	sys.WriteString(fmt.Sprintf("1. 必须严格规划 %d 页内容：第 1 页用最抓人的开篇故事或核心观点切入（role=cover），中间页层层推进展开叙事、体验或干货要点（role=body），最后一页（张数>=3时）自然收束观点或引发互动共鸣（role=summary）。\n", count))
-	sys.WriteString("2. **叙事优先铁律（严禁指挥画面）**：多模态/文字模型只负责把每张图要讲的**故事、叙事内容、情绪或核心要点**讲清楚，**画面的排兵布阵（构图、镜头视角、手部/人物特写、暖黄灯光等光影色调、背景招牌/桌椅等道具摆设、画面留白放标题等）全部交给生图模型自主发挥**！不要拆分为「图中文案」和「视觉描述」，每页只输出：title（简短页签，<=10字）和 theme（单一统一的本页叙事与核心内容要点）。\n")
-	sys.WriteString("3. **严禁标注封面或位置标签**：不要在 theme 中写这张图是否是封面、开场或结尾（严禁写「封面：」「小红书封面图：」「开头吸引画面：」「P1：」「小红书第X张卡片」「结尾总结卡：」等标签）。\n")
-	sys.WriteString("   - 反面教材（严禁这样写）：`开头吸引画面：成都老巷清晨，热气腾腾的小面馆门口，老板挑面的手部特写，暖黄灯光，背景有手写招牌和竹椅，画面留白可放标题。`\n")
-	sys.WriteString("   - 正确示范（只写叙事）：`清晨六点的成都老巷，小面馆刚升起第一缕热气，老板一筷挑起挂满红油的小面，整条街的烟火气从这一碗开始醒来。`\n")
+	sys.WriteString(fmt.Sprintf("1. 必须严格规划 %d 页分镜：第 1 页为小红书封面图（role=cover），中间页为核心干货/步骤/对比（role=body），最后一页（张数>=3时）为总结清单或互动引导（role=summary）。\n", count))
+	sys.WriteString("2. 视觉构图、笔触、色调、光影与版式完全交由生图模型结合画风和图型自行发挥，请勿编写具体画面描述（严禁写特写、镜头视角、暖黄灯光、背景招牌桌椅摆设、画面留白放标题等），也不要拆分为「图中文案」和「视觉描述」两个字段。每页只输出：title（简短页签，<=10字）和 theme（单一统一的本页叙事与核心内容要点，直接讲故事/讲内容本身，不用写「开头吸引画面：」「封面：」等角色标签）。\n")
+	sys.WriteString("3. 特别注意：第 1 页（role=cover）是小红书封面图，请在 theme 中直接给出有点击欲的封面主题/主标题（可注明这是小红书封面图）；后续内容页与结尾页紧扣博主身份与本篇选题、语义自洽具体，不要在 theme 中写「小红书第X张卡片」「总主题」等元标注（系统会在生图时自动作为不显示在图上的隐藏背景附带给生图模型）。\n")
 	nextRule := 4
 	if useIPPlanning {
 		switch ipMode {
@@ -2265,9 +2263,9 @@ func (r *XHSBatchRunner) planTopicSlides(ctx context.Context, b *XHSBatchDoc, id
 	}
 	sys.WriteString("严格只输出一个 JSON 对象，不要包含 Markdown 代码块或任何额外解释：\n")
 	if useIPPlanning {
-		sys.WriteString(`{"style":"画风编号(如有候选)","styleReason":"选择理由","slides":[{"role":"cover","title":"开篇","theme":"直接写本页要讲述的核心故事或观点（不写封面标签，不写镜头与画面编排）","useRef":true,"refReason":"开篇IP出镜拉近距离"}]}`)
+		sys.WriteString(`{"style":"画风编号(如有候选)","styleReason":"选择理由","slides":[{"role":"cover","title":"封面","theme":"小红书封面图：本页核心主题与主标题","useRef":true,"refReason":"封面IP出镜吸睛"}]}`)
 	} else {
-		sys.WriteString(`{"style":"画风编号(如有候选)","styleReason":"选择理由","slides":[{"role":"cover","title":"开篇","theme":"直接写本页要讲述的核心故事或观点（不写封面标签，不写镜头与画面编排）"}]}`)
+		sys.WriteString(`{"style":"画风编号(如有候选)","styleReason":"选择理由","slides":[{"role":"cover","title":"封面","theme":"小红书封面图：本页核心主题与主标题"}]}`)
 	}
 
 	var user strings.Builder
@@ -2342,7 +2340,7 @@ func (r *XHSBatchRunner) planTopicSlides(ctx context.Context, b *XHSBatchDoc, id
 	// Unify into a single Theme field (no separate Text vs visual description, #307).
 	var slides []BatchSlidePlan
 	for i, sl := range parsed.Slides {
-		theme := stripCanvasNarrativeMetaPrefix(slideUnifiedTheme(sl))
+		theme := slideUnifiedTheme(sl)
 		if theme == "" {
 			theme = strings.TrimSpace(sl.Title)
 		}
@@ -2380,12 +2378,12 @@ func (r *XHSBatchRunner) planTopicSlides(ctx context.Context, b *XHSBatchDoc, id
 		theme := fmt.Sprintf("围绕「%s」展开第 %d 个核心要点", it.Topic, i)
 		if i == 0 {
 			role = "cover"
-			title = "开篇"
-			theme = strings.TrimSpace(it.Topic)
+			title = "封面"
+			theme = fmt.Sprintf("小红书封面图：%s", it.Topic)
 		} else if count >= 3 && i == count-1 {
 			role = "summary"
-			title = "总结"
-			theme = fmt.Sprintf("「%s」核心心得收束与互动共鸣", it.Topic)
+			title = "总结清单"
+			theme = fmt.Sprintf("「%s」总结清单与收藏互动提醒", it.Topic)
 		}
 		slides = append(slides, BatchSlidePlan{
 			Index: i,
@@ -2444,8 +2442,12 @@ func (r *XHSBatchRunner) planSingleXHSSlide(ctx context.Context, b *XHSBatchDoc,
 	sys.WriteString("你是资深小红书图文内容策划主编。当前一篇多图笔记的分镜框架已基本就绪，请你**只针对指定的单独一页分镜**进行重新规划，其余各页已锁定不变。\n")
 	sys.WriteString("硬性要求：\n")
 	sys.WriteString(fmt.Sprintf("1. 当前目标页是第 %d/%d 页（P%d，页面角色 role=%s）。你只需输出这一页的新分镜，必须与紧邻上一页和下一页自然承接，严禁与前后页内容重复或撞车。\n", slideIdx+1, total, slideIdx+1, targetRole))
-	sys.WriteString("2. **叙事优先铁律（严禁指挥画面）**：只把本页要讲的故事、叙事内容或核心要点写清楚，画面的排兵布阵（构图、镜头视角、特写、光影色调、背景摆设、画面留白放标题等）全部交由生图模型自行发挥，不要拆成「图中文案」与「视觉描述」。只输出：title（简短页签，<=10字）和 theme（单一统一的本页叙事与核心内容要点）。\n")
-	sys.WriteString("3. **严禁标注封面或位置标签**：无论本页是第 1 页还是内页/结尾页，都严禁在 theme 中写「封面：」「小红书封面图：」「开头吸引画面：」「小红书第X张卡片」「结尾总结卡：」等元标注，直接讲本页故事与观点本身。\n")
+	sys.WriteString("2. 视觉构图、笔触、色调与版式交由生图模型结合画风和图型自行发挥，请勿写具体画面描述（严禁写特写、镜头视角、暖黄灯光、背景道具摆设、画面留白放标题等），也不要拆成「图中文案」与「视觉描述」。只输出：title（简短页签，<=10字）和 theme（单一统一的本页叙事与核心内容要点，不用写「开头吸引画面：」「封面：」等标签）。\n")
+	if targetRole == "cover" || slideIdx == 0 {
+		sys.WriteString("3. 本页是小红书封面图（role=cover）：theme 中请直接给出更有点击欲、差异化的封面主题与主标题（可注明「小红书封面图：…」）。\n")
+	} else {
+		sys.WriteString("3. 本页为内容页/总结页：theme 需语义自洽、干货具体，严禁写「小红书第X张卡片」「总主题」等元标注。\n")
+	}
 	if opts.Instruction != "" {
 		sys.WriteString("4. **最高优先级**：必须严格落实下方【用户重规划要求】中的修改方向。\n")
 	} else {
@@ -2517,7 +2519,7 @@ func (r *XHSBatchRunner) planSingleXHSSlide(ctx context.Context, b *XHSBatchDoc,
 		_ = json.Unmarshal([]byte(cand), &picked)
 	}
 
-	theme := stripCanvasNarrativeMetaPrefix(slideUnifiedTheme(picked))
+	theme := slideUnifiedTheme(picked)
 	if theme == "" {
 		theme = strings.TrimSpace(picked.Title)
 	}

@@ -2785,15 +2785,15 @@ func (s *Server) canvasAssistant(w http.ResponseWriter, r *http.Request) (any, e
 				wantN = 9
 			}
 			templates := []string{
-				body.Prompt + "：故事开场与核心引子",
-				body.Prompt + "：最常见的困扰与真实痛点",
-				body.Prompt + "：第一步关键做法与思路",
-				body.Prompt + "：进一步展开的实用对比与心得",
-				body.Prompt + "：容易忽略的关键细节提醒",
-				body.Prompt + "：新手避坑的真实经验",
-				body.Prompt + "：进阶延伸与日常搭配建议",
-				body.Prompt + "：贴近生活的真实体验片段",
-				body.Prompt + "：回顾全文的要点收束与互动",
+				"封面：" + body.Prompt + "（视觉冲击主图）",
+				"痛点场景：" + body.Prompt + "常见问题拆解",
+				"核心干货 1：" + body.Prompt + "关键步骤演示",
+				"核心干货 2：" + body.Prompt + "实用技巧对比",
+				"核心干货 3：" + body.Prompt + "细节实操要点",
+				"避坑提醒：" + body.Prompt + "新手易错点总结",
+				"进阶延伸：" + body.Prompt + "高阶搭配建议",
+				"案例参考：" + body.Prompt + "真实场景示例",
+				"收尾总结：" + body.Prompt + "一图速记清单",
 			}
 			if wantN == 2 {
 				prompts = []string{templates[0], templates[len(templates)-1]}

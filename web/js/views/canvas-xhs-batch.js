@@ -77,7 +77,7 @@ function effectiveSlideThemeForPreview(sl, sIdx, totalSlides = 0, topic = "", wo
     if (isNovel) {
       return base.includes("封面") ? base : `小说推文悬念封面：${base}`;
     }
-    return base;
+    return base.includes("小红书封面") ? base : `小红书封面图：${base}`;
   }
   if (isNovel || base.includes(XHS_HIDDEN_CARD_CONTEXT_MARKER)) {
     return base;
@@ -89,7 +89,7 @@ function effectiveSlideThemeForPreview(sl, sIdx, totalSlides = 0, topic = "", wo
     : `小红书图文笔记的第 ${pageNum} 张${roleLabel}`;
   const cleanTopic = String(topic || "").trim();
   const topicClause = cleanTopic ? `，所属整篇主题是：${cleanTopic}` : "";
-  return `${base}\n（${XHS_HIDDEN_CARD_CONTEXT_MARKER}，严禁将括号内任何文字绘制或显示在图片上：本图是${cardPos}${topicClause}。请结合该总主题的叙事语境自主发挥画面构图，图上文字仅呈现上方本页内容，切勿将平台名、页码卡片身份、总主题标注或本段说明画进图片。）`;
+  return `${base}\n（${XHS_HIDDEN_CARD_CONTEXT_MARKER}，严禁将括号内任何文字绘制或显示在图片上：本图是${cardPos}${topicClause}。请结合该总主题的领域场景与小红书卡片视觉节奏构图，图上文字仅呈现上方本页内容，切勿将平台名、页码卡片身份、总主题标注或本段说明画进图片。）`;
 }
 
 function resolveSlideImageFromDetail(item, sl, sIdx, runs = {}, imagesMap = {}) {
@@ -3721,7 +3721,7 @@ export function createXhsBatchController({
         mainGridEl.appendChild(el("div", { class: "xhs-studio-empty" },
           el("strong", { style: { fontSize: "15px" } }, isPlanningThis ? "✨ 正在为本篇规划分镜主题…" : "本篇尚未生成分镜"),
           el("p", { class: "muted", style: { margin: "6px 0 14px", maxWidth: "480px", lineHeight: "1.6" } },
-            "点击下方按钮即可只为本篇规划多页内容叙事（每页只需讲清楚故事与观点，不写封面标签与镜头指挥，画面的排兵布阵交由生图模型自主发挥），或者直接手动添加页面。"
+            "点击下方按钮即可只为本篇规划多页内容分镜（每页只保留统一主题，视觉构图交由生图模型自动设计，封面自动标注小红书封面图），或者直接手动添加分镜页。"
           ),
           el("div", { class: "row", style: { gap: "8px", justifyContent: "center" } },
             !isRunning ? el("button", {
@@ -3959,8 +3959,8 @@ export function createXhsBatchController({
             rows: studioLayout === "list" ? "5" : "6",
             disabled: isRunning,
             placeholder: isCover
-              ? "直接写第 1 页要讲的开篇故事、情绪钩子或核心观点（不用写「封面」标签，也不要写镜头、灯光或留白指令，画面排兵布阵交由生图模型发挥）…"
-              : "直接写本页要讲的故事进展或核心要点（不写镜头构图与光影摆设，视觉呈现交由生图模型自主发挥）…",
+              ? "输入小红书封面图主题（例如：手冲咖啡新手 5 大避坑指南｜照着做不再又苦又涩）。生图时会自动标注为「小红书封面图」，画面设计由生图模型结合画风/图型自动发挥…"
+              : "输入本页主题与核心内容要点（支持多行与长文案）。视觉构图与排版将由生图模型结合画风与图型自动设计…",
           });
           themeTa.value = sl.theme || "";
           themeTa.addEventListener("input", () => {
@@ -4088,7 +4088,7 @@ export function createXhsBatchController({
             isCover
               ? el("div", { class: "xhs-studio-cover-hint" }, isNovelPromo()
                   ? "📌 悬念封面页：自动注入本镜出场人物/场景一致性锚点与选定图型提示词"
-                  : "📌 第 1 页：只写故事与核心内容即可，不强加「封面」前缀，画面排兵布阵交由生图模型自主发挥")
+                  : "📌 封面页：生图时将自动按「小红书封面图」+ 选定画风/图型拼接提示词")
               : (!isNovelPromo()
                   ? el("div", {
                       class: "xhs-studio-cover-hint",
@@ -4099,7 +4099,7 @@ export function createXhsBatchController({
             slideComicBar,
             previewHost,
             el("label", { class: "pc-xhs-field xhs-studio-theme-field" },
-              el("span", null, "本页叙事内容（画面的构图、光影与排兵布阵交由生图模型自主发挥）"),
+              el("span", null, isCover ? "封面主题（视觉与版式由生图模型自动设计）" : "本页主题（视觉与版式由生图模型自动设计）"),
               themeTa
             ),
             el("div", { class: "xhs-studio-card-foot" },

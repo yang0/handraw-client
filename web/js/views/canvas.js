@@ -4352,7 +4352,7 @@ export async function renderCanvas(host, ctx, params = {}) {
           emptyText: "添加本组参考图并设定作用",
         }));
       } else if (fieldName === "prompt") {
-        const ta = el("textarea", { class: "textarea", rows: "2", style: { minHeight: "56px", fontSize: "12.5px" }, placeholder: "直接写这一张要讲的故事或核心内容（无需写封面标签或镜头构图，交给生图模型发挥）…" });
+        const ta = el("textarea", { class: "textarea", rows: "2", style: { minHeight: "56px", fontSize: "12.5px" }, placeholder: "描述想要画的主题内容，如：雨夜书店窗边的猫…" });
         ta.value = String(val || "");
         ta.addEventListener("input", () => { values[idx] = ta.value; recordEdit(false); });
         card.appendChild(ta);

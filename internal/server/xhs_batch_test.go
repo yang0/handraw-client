@@ -1169,8 +1169,7 @@ func TestXHSBatchUnifiedThemeCoverMarkerAndSingleSlideOrTopicRun(t *testing.T) {
 		t.Fatalf("patch unified slides failed: %d %s", rrPatch.Code, rrPatch.Body.String())
 	}
 
-	// 3. Single-slide generate on P1 cover ONLY -> 1 image generated, prompt stays pure narrative
-	// without injecting "小红书封面图" prefix or duplicate "文字要求：" (#599).
+	// 3. Single-slide generate on P1 cover ONLY -> 1 image generated, prompt includes "小红书封面图" and NO "文字要求：".
 	rrSlide0 := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/batch/"+batchID+"/items/u1/slides/0/generate", map[string]any{})
 	if rrSlide0.Code != 200 {
 		t.Fatalf("single slide generate failed: %d %s", rrSlide0.Code, rrSlide0.Body.String())
@@ -1186,8 +1185,8 @@ func TestXHSBatchUnifiedThemeCoverMarkerAndSingleSlideOrTopicRun(t *testing.T) {
 	for time.Now().Before(deadline) {
 		im, err := srv.DB.GetImage(slide0Resp.Image.ID)
 		if err == nil && im.Status == "done" {
-			if strings.Contains(im.Prompt, "小红书封面图") {
-				t.Fatalf("cover slide prompt must stay pure narrative without 小红书封面图 prefix (#599), got %q", im.Prompt)
+			if !strings.Contains(im.Prompt, "小红书封面图") {
+				t.Fatalf("cover slide prompt must state 小红书封面图, got %q", im.Prompt)
 			}
 			if strings.Contains(im.Prompt, "文字要求：") {
 				t.Fatalf("unified theme prompt must not append duplicate 文字要求, got %q", im.Prompt)
@@ -1295,15 +1294,10 @@ func TestXHSBatchUnifiedThemeCoverMarkerAndSingleSlideOrTopicRun(t *testing.T) {
 func TestEffectiveSlideThemeForGeneration(t *testing.T) {
 	topic := "手冲咖啡新手 5 大避坑指南"
 
-	// 1. Cover slide stays pure narrative without injecting 小红书封面图 prefix or inner-card context (#599).
+	// 1. Cover slide keeps 小红书封面图 prefix and does not inject inner-card context.
 	cover := effectiveSlideThemeForGeneration(BatchSlidePlan{Role: "cover", Theme: "新手手冲不再又苦又涩"}, 0, 6, topic, WorkflowKindXHSBatch)
-	if cover != "新手手冲不再又苦又涩" {
+	if cover != "小红书封面图：新手手冲不再又苦又涩" {
 		t.Fatalf("unexpected cover theme: %q", cover)
-	}
-	// Strips accidental LLM cover prefix too (#599).
-	coverStripped := effectiveSlideThemeForGeneration(BatchSlidePlan{Role: "cover", Theme: "小红书封面图：新手手冲不再又苦又涩"}, 0, 6, topic, WorkflowKindXHSBatch)
-	if coverStripped != "新手手冲不再又苦又涩" {
-		t.Fatalf("expected cover prefix stripped, got %q", coverStripped)
 	}
 
 	// 2. Body slide puts own content first, then fenced non-displayed Xiaohongshu card + topic context.
