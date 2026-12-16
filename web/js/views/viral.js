@@ -1074,6 +1074,14 @@ export async function renderViral(root, ctx) {
       visible.length > 6 ? el("span", { class: "muted", style: { fontSize: "11.5px" } }, `等 ${visible.length} 个`) : null
     );
 
+    let activeClipperAttention = false;
+    const setClipperAttention = (flag) => {
+      activeClipperAttention = Boolean(flag);
+      const btn = headActions.querySelector(".vr-clipper-head-btn");
+      if (btn) btn.classList.toggle("is-attention", activeClipperAttention);
+    };
+    setClipperAttention(Boolean(extQueuedWithoutWorker));
+
     radarSyncStripHost.append(
       el("div", { class: "vr-sync-card" + (allFinished ? (errItems.length ? " is-warn" : " is-done") : "") },
         el("div", { class: "vr-sync-top" },
@@ -1082,7 +1090,7 @@ export async function renderViral(root, ctx) {
             el("div", { class: "col", style: { gap: "2px", minWidth: 0 } },
               el("div", { class: "vr-sync-headline" }, headline),
               extQueuedWithoutWorker
-                ? el("span", { class: "muted", style: { fontSize: "11.5px" } }, "提示：请保持 Chrome 打开且「手绘风灵感捕手」已启用，扩展将在 1 分钟内自动接单")
+                ? el("span", { class: "muted", style: { fontSize: "11.5px" } }, "小红书 / 抖音 / X 需通过 Chrome 浏览器插件采集，当前未检测到插件上线")
                 : null
             )
           ),
@@ -1104,6 +1112,18 @@ export async function renderViral(root, ctx) {
               : null
           )
         ),
+        extQueuedWithoutWorker
+          ? el("div", { class: "vr-clipper-guide-bar" },
+              el("span", { class: "vr-clipper-guide-text" },
+                "☝ 还没装插件或未连接？点击右侧按钮（或右上角高亮的「🧩 Chrome 灵感捕手」）按 2 步引导安装/刷新，并在 Chrome 登录对应平台后自动接单。"
+              ),
+              el("button", {
+                type: "button",
+                class: "btn btn-sm btn-primary vr-clipper-guide-cta",
+                onClick: () => openClipperSetupModal({}),
+              }, "🧩 安装 / 配置 Chrome 灵感捕手 →")
+            )
+          : null,
         pills,
         !allFinished
           ? el("div", { class: "vr-sync-progress-track", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(avgPct) },
@@ -1948,6 +1968,7 @@ export async function renderViral(root, ctx) {
       return;
     }
     deepFetchStripHost.style.display = "";
+    let anyDeepNeedsClipper = false;
     for (const job of visibleJobs.slice(0, 2)) {
       const pInfo = platformInfo(job.platform);
       const targetPost = state.radarPosts.find((p) => p.id === job.postId);
@@ -1958,6 +1979,11 @@ export async function renderViral(root, ctx) {
       const pct = ytCache ? Math.max(12, Math.min(99, Number(ytCache.pct || 45))) : deepFetchPercent(job);
       const railLabel = ytCache ? "缓存视频" : (isLive ? "独立深抓" : (isErr ? "深抓失败" : "已抓全量"));
       const railMsg = ytCache ? ytCache.msg : (job.error || job.message || "正在提取正文、全图与热评…");
+      const needsClipper = job.engine === "extension" && (
+        (isLive && !state.stats.workerOnline) ||
+        (isErr && /扩展|捕手|插件|Chrome|离线|超时|未接单/i.test(railMsg))
+      );
+      if (needsClipper) anyDeepNeedsClipper = true;
       deepFetchStripHost.append(
         el("div", { class: "vr-deep-rail" + (isErr ? " is-warn" : "") + (!isLive && !isErr ? " is-done" : "") },
           el("div", { class: "vr-deep-rail-top" },
@@ -2002,6 +2028,18 @@ export async function renderViral(root, ctx) {
                   }, "×")
             )
           ),
+          needsClipper
+            ? el("div", { class: "vr-clipper-guide-bar", style: { marginTop: "8px" } },
+                el("span", { class: "vr-clipper-guide-text" },
+                  "☝ 该平台深抓需通过 Chrome 浏览器插件完成，当前未检测到插件上线（也可点击右上角高亮的「🧩 Chrome 灵感捕手」）。"
+                ),
+                el("button", {
+                  type: "button",
+                  class: "btn btn-sm btn-primary vr-clipper-guide-cta",
+                  onClick: () => openClipperSetupModal({}),
+                }, "🧩 安装 / 配置 Chrome 灵感捕手 →")
+              )
+            : null,
           isLive
             ? el("div", { class: "vr-deep-progress-track", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(pct) },
                 el("div", { class: "vr-deep-progress-fill", style: { width: `${pct}%` } })
@@ -2009,6 +2047,10 @@ export async function renderViral(root, ctx) {
             : null
         )
       );
+    }
+    if (anyDeepNeedsClipper) {
+      const btn = headActions.querySelector(".vr-clipper-head-btn");
+      if (btn) btn.classList.add("is-attention");
     }
   }
 
@@ -2583,7 +2625,7 @@ export async function renderViral(root, ctx) {
     clear(headActions);
     const clipperBtn = el("button", {
       type: "button",
-      class: "btn btn-sm",
+      class: "btn btn-sm vr-clipper-head-btn",
       title: "配置或安装 Chrome / Edge 灵感捕手扩展（用于一键剪藏爆款与静默巡检）",
       onClick: () => openClipperSetupModal({}),
     }, "🧩 Chrome 灵感捕手");
@@ -2807,14 +2849,17 @@ export async function renderViral(root, ctx) {
         }, `⚠ ${problemAccounts.length} 个需处理`)
       : null;
 
-    const workerPill = el("span", {
-      class: "vr-worker-pill" + (state.stats.workerOnline ? " is-online" : ""),
+    const workerNeedsSetup = !state.stats.workerOnline && hasExtAccounts;
+    const workerPill = el("button", {
+      type: "button",
+      class: "vr-worker-pill" + (state.stats.workerOnline ? " is-online" : (workerNeedsSetup ? " is-needs-setup" : "")),
       title: state.stats.workerOnline
-        ? `Chrome 灵感捕手扩展已在线（v${state.stats.workerVersion || "1.1"}），抖音、小红书与 X 对标号会自动后台静默巡检`
-        : "B站与 YouTube 由客户端后台直连；若需追踪抖音/小红书/X 对标号，请在 Chrome 加载或更新「手绘风灵感捕手」扩展",
+        ? `Chrome 灵感捕手扩展已在线（v${state.stats.workerVersion || "1.1"}），点击查看插件配置`
+        : "点击打开「Chrome 灵感捕手」安装与连接引导（追踪小红书 / 抖音 / X 对标号必需）",
+      onClick: () => openClipperSetupModal({}),
     },
       el("span", { class: "vr-worker-dot" }),
-      state.stats.workerOnline ? "捕手在线" : (hasExtAccounts ? "等待捕手" : "直连就绪")
+      state.stats.workerOnline ? "捕手在线" : (workerNeedsSetup ? "等待捕手 · 点击安装" : "直连就绪")
     );
 
     const filterRow = el("div", { class: "pp-filter-pills" });
@@ -4807,7 +4852,14 @@ export async function renderViral(root, ctx) {
           el("div", { class: "col", style: { gap: "2px", minWidth: 0, flex: 1 } },
             el("strong", { style: { fontSize: "13.5px", color: "var(--ink)" } }, summaryTitle),
             extQueued && !modalWorkerOnline
-              ? el("span", { style: { fontSize: "12px", color: "var(--accent)" } }, "Chrome「手绘风灵感捕手」当前未心跳在线：请打开 Chrome 并保持扩展启用，扩展上线后会自动接单。")
+              ? el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
+                  el("span", { style: { fontSize: "12px", color: "var(--accent)" } }, "Chrome「手绘风灵感捕手」当前未上线：安装并开启扩展后会自动接单。"),
+                  el("button", {
+                    type: "button",
+                    class: "btn btn-sm btn-primary",
+                    onClick: () => openClipperSetupModal({}),
+                  }, "🧩 去安装 / 配置 →")
+                )
               : el("span", { class: "muted", style: { fontSize: "12px" } },
                   liveCnt > 0
                     ? "各账号正在按步骤拉取与解析，你也可以随时收起到后台浏览其他内容。"
@@ -6975,20 +7027,40 @@ export async function renderViral(root, ctx) {
           ),
           el("div", { class: "vr-deep-progress-track", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(Math.max(8, pct)) },
             el("div", { class: "vr-deep-progress-fill", style: { width: `${Math.max(8, pct)}%` } })
-          )
+          ),
+          canCancel && !state.stats.workerOnline
+            ? el("div", { class: "vr-clipper-guide-bar", style: { marginTop: "8px" } },
+                el("span", { class: "vr-clipper-guide-text" },
+                  "☝ 当前未检测到「Chrome 灵感捕手」插件上线，安装并开启后会自动完成抓取。"
+                ),
+                el("button", {
+                  type: "button",
+                  class: "btn btn-sm btn-primary vr-clipper-guide-cta",
+                  onClick: () => openClipperSetupModal({}),
+                }, "🧩 安装 / 配置插件 →")
+              )
+            : null
         )
       );
     }
 
     function renderErrorBox(msg) {
       clear(feedbackSlot);
+      const isClipperErr = /扩展|捕手|插件|Chrome|离线|超时|未接单/i.test(String(msg || ""));
       feedbackSlot.append(
         el("div", { class: "vr-deep-cta is-warn" },
           el("div", { class: "vr-deep-cta-top" },
             el("div", { class: "vr-deep-cta-copy" },
               el("span", { class: "vr-deep-dot is-err" }),
               el("span", { style: { color: "var(--accent)" } }, msg || "抓取失败，请检查链接后重试")
-            )
+            ),
+            isClipperErr
+              ? el("button", {
+                  type: "button",
+                  class: "btn btn-sm btn-primary",
+                  onClick: () => openClipperSetupModal({}),
+                }, "🧩 安装 / 配置 Chrome 灵感捕手 →")
+              : null
           )
         )
       );
