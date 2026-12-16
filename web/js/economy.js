@@ -717,6 +717,44 @@ function paymentMethodTone(method) {
   return "default";
 }
 
+function paymentMethodIcon(tone, size = 20) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("aria-hidden", "true");
+  svg.classList.add("wl-method-icon", `is-${tone}`);
+  const add = (tag, attrs) => {
+    const n = document.createElementNS(ns, tag);
+    for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+    svg.appendChild(n);
+  };
+  if (tone === "wechat") {
+    add("rect", { width: "24", height: "24", rx: "6", fill: "currentColor", "fill-opacity": "0.14" });
+    add("path", {
+      d: "M9.6 6.2C6.4 6.2 3.8 8.38 3.8 11.08c0 1.54.85 2.9 2.18 3.8l-.55 1.98 2.08-1.08c.66.19 1.36.3 2.09.3.22 0 .44-.01.65-.03a4.36 4.36 0 0 1-.23-1.4c0-2.55 2.4-4.62 5.36-4.62.27 0 .54.02.8.06C15.65 7.82 12.92 6.2 9.6 6.2Zm-2.02 3.8a.86.86 0 1 1 0-1.72.86.86 0 0 1 0 1.72Zm4.04 0a.86.86 0 1 1 0-1.72.86.86 0 0 1 0 1.72Z",
+      fill: "currentColor",
+    });
+    add("path", {
+      d: "M15.46 11.1c-2.58 0-4.68 1.74-4.68 3.9 0 2.15 2.1 3.9 4.68 3.9.58 0 1.13-.09 1.65-.25l1.68.88-.44-1.6c1.09-.74 1.79-1.88 1.79-3.18 0-2.01-2.1-3.65-4.68-3.65Zm-1.56 3.18a.72.72 0 1 1 0-1.44.72.72 0 0 1 0 1.44Zm3.12 0a.72.72 0 1 1 0-1.44.72.72 0 0 1 0 1.44Z",
+      fill: "currentColor",
+    });
+  } else if (tone === "alipay") {
+    add("rect", { width: "24", height: "24", rx: "6", fill: "currentColor" });
+    add("path", {
+      d: "M18.92 15.17c-1.56-.56-3.42-1.28-4.53-1.74.59-1.17 1.04-2.46 1.32-3.79h-3.04V8.36h3.74V7.3h-3.74V5.35h-1.63c-.28 0-.31.26-.31.26v1.7H7.06v1.05h3.67v1.28H7.78v1h5.87c-.21.84-.53 1.66-.93 2.41-1.3-.47-2.66-.86-3.95-.86-1.85 0-3.18.94-3.18 2.42 0 1.44 1.18 2.4 3.03 2.4 1.62 0 3.09-.82 4.24-2.14 1.38.68 3.63 1.72 5.38 2.46.37-.66.62-1.39.68-2.06Zm-9.97.86c-1.15 0-1.92-.49-1.92-1.28 0-.77.79-1.33 1.98-1.33 1.07 0 2.13.34 3.12.78-.93 1.16-2.06 1.83-3.18 1.83Z",
+      fill: "#FFFFFF",
+    });
+  } else {
+    add("rect", { width: "24", height: "24", rx: "6", fill: "currentColor", "fill-opacity": "0.14" });
+    add("rect", { x: "5", y: "7.5", width: "14", height: "9", rx: "2", stroke: "currentColor", "stroke-width": "1.6" });
+    add("path", { d: "M5 10.5h14", stroke: "currentColor", "stroke-width": "1.6" });
+  }
+  return svg;
+}
+
 // A scoped device token can request a QR code, never a browser login.
 export async function openWallet(walletUrl = "https://handraw-style.com/?view=wallet", initialPurpose = "cash") {
   const targetUrl = String(walletUrl || "https://handraw-style.com/?view=wallet");
@@ -891,7 +929,7 @@ export async function openWallet(walletUrl = "https://handraw-style.com/?view=wa
             });
           },
         },
-          el("span", { class: `wl-method-dot is-${tone}`, "aria-hidden": "true" }),
+          paymentMethodIcon(tone, 20),
           el("span", { class: "wl-method-label" }, m.label)
         );
         methodBtns.push({ id: m.id, node: btn });
@@ -997,7 +1035,7 @@ export async function openWallet(walletUrl = "https://handraw-style.com/?view=wa
             el("strong", { class: "wl-ticket-amt" }, `¥${yuan}`)
           ),
           el("div", { class: "wl-ticket-sub" },
-            el("span", { class: `wl-method-dot is-${tone}`, "aria-hidden": "true" }),
+            paymentMethodIcon(tone, 16),
             el("span", null, methodLabel),
             backBtn
           )

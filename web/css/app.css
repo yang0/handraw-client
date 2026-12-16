@@ -19620,18 +19620,15 @@ dialog.modal.modal-wallet-recharge .modal-foot {
   opacity: 0.6;
   cursor: default;
 }
-.wl-method-dot {
-  width: 9px;
-  height: 9px;
-  border-radius: 999px;
-  background: var(--accent);
+.wl-method-icon {
   flex-shrink: 0;
+  color: var(--accent);
 }
-.wl-method-dot.is-wechat {
-  background: #07C160;
+.wl-method-icon.is-wechat {
+  color: #07C160;
 }
-.wl-method-dot.is-alipay {
-  background: #1677FF;
+.wl-method-icon.is-alipay {
+  color: #1677FF;
 }
 
 .wl-status-note {
