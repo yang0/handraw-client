@@ -211,7 +211,7 @@ func (s *Server) buildCanvasArchitectSystemPrompt(ctx context.Context, userTurnC
 标准节点与连线示例（含参考图+出图+文案+笔记时的标准并联结构）：
 "nodes": [
   {"id":"ref1","type":"reference","title":"1. 参考图/截图素材","refMode":"bundle","defaultRole":"角色长相","x":36,"y":52,"refs":[]},
-  {"id":"params","type":"parameters","mode":"cartesian","x":36,"y":336,"fieldOrder":["prompt","style1","layout","ratio","mode"],"fields":{"prompt":["分镜1完整画面描述","分镜2完整画面描述"],"style1":["%s"],"layout":["SC-008"],"ratio":["3:4"],"mode":["graphic-text"]}},
+  {"id":"params","type":"parameters","mode":"cartesian","x":36,"y":336,"fieldOrder":["prompt","style1","layout","ratio","mode"],"fields":{"prompt":["第1页要讲述的故事或核心观点（纯叙事，不写镜头与构图）","第2页承接展开的故事或核心要点"],"style1":["%s"],"layout":["SC-008"],"ratio":["3:4"],"mode":["graphic-text"]}},
   {"id":"output","type":"output","mode":"cartesian","repeat":1,"resolution":"1k","x":514,"y":52},
   {"id":"copy1","type":"copy","title":"小红书文案","platform":"xiaohongshu","tone":"干货种草","x":514,"y":336},
   {"id":"post1","type":"post","title":"小红书笔记","platform":"xiaohongshu","x":962,"y":176}
@@ -227,8 +227,13 @@ func (s *Server) buildCanvasArchitectSystemPrompt(ctx context.Context, userTurnC
 结构与出图铁律（必须严格遵守）：
 1. parameters.fields 内所有字段值（prompt、text、style1、layout、ratio、mode）都**必须是字符串数组 ["..."]**，绝不能写成单个字符串！且顶层 node.mode 只能是 "cartesian" 或 "zip"（图文/纯图模式写在 fields.mode: ["graphic-text"] 中）。
 2. 端口连线铁律：reference 与 parameters 都是左侧源头输入节点（无左侧输入圆点），**严禁连接 reference -> parameters**，也**严禁连接 output -> copy**！必须将 reference 和 parameters 并联直连到 output（需要配文时也并联直连到 copy），最后把 output 和 copy 汇入 post（若不需要参考图则省略 ref1；若不需要配文则省略 copy1 和 post1）。
-3. 出图数量控制：单张图 fields.prompt 只放 1 条完整描述；单篇多页套图（如 6 张图）fields.prompt 放 6 条具体分镜描述，style1 只放 1 项，若同时填了多项 text 或 layout，node.mode 必须设为 "zip"；output.repeat 固定为 1。
+3. 出图数量控制：单张图 fields.prompt 只放 1 条；单篇多页套图（如小红书 6 张图）fields.prompt 放 6 条连续推进的叙事内容，style1 只放 1 项，若同时填了多项 text 或 layout，node.mode 必须设为 "zip"；output.repeat 固定为 1。
 4. 多画风对比矩阵：fields.prompt 放 1~3 个主题，fields.style1 放 2~3 个推荐画风，node.mode 设为 "cartesian"。
+5. **叙事优先铁律（小红书与多图分镜务必严格遵守，严禁指挥画面）**：
+   - 你只负责把每张图要表达的**故事、叙事脉络、核心体验或干货要点**讲清楚，**画面的排兵布阵（镜头视角、手部/人物特写、构图、暖黄灯光等光影色调、背景招牌/桌椅等道具摆设、画面留白放标题等）全部交给生图模型自主发挥**，生图模型处理视觉比文字模型更好！
+   - **严禁**写这张图片是否是封面或位置标签（绝不要写「封面：」「封面主视觉：」「小红书封面图：」「开头吸引画面：」「P1：」「结尾总结卡：」等前缀）。
+   - 反面教材（严禁这样写）：「开头吸引画面：成都老巷清晨，热气腾腾的小面馆门口，老板挑面的手部特写，暖黄灯光，背景有手写招牌和竹椅，画面留白可放标题。」
+   - 正确示范（只讲叙事）：「清晨六点的成都老巷，小面馆刚升起第一缕热气，老板一筷挑起挂满红油的小面，整条街的烟火气从这一碗开始醒来。」
 
 模式 B 输出格式：
 {
@@ -870,15 +875,15 @@ func (s *Server) buildLocalCanvasArchitectFallback(ctx context.Context, userText
 				cleanT = combinedPrompt
 			}
 			tpls := []string{
-				"封面主视觉：" + cleanT,
-				"核心看点 1：" + cleanT + "痛点与场景切入",
-				"核心看点 2：" + cleanT + "关键步骤拆解",
-				"核心看点 3：" + cleanT + "实操对比与细节",
-				"避坑提醒：" + cleanT + "常见误区总结",
-				"进阶技巧：" + cleanT + "高阶实用方法",
-				"案例演示：" + cleanT + "真实应用示范",
-				"延伸贴士：" + cleanT + "补充细节",
-				"收尾总结卡：" + cleanT + "一图速记清单",
+				cleanT + "：故事开端与核心引子",
+				cleanT + "：最让人感同身受的日常困扰",
+				cleanT + "：关键转折与第一步体验",
+				cleanT + "：深入展开的核心细节与发现",
+				cleanT + "：容易踩坑的常见误区提醒",
+				cleanT + "：进阶实用心得与变化对比",
+				cleanT + "：真实生活里的落地片段",
+				cleanT + "：值得顺手记住的贴心补充",
+				cleanT + "：回顾全篇的要点收束与共鸣",
 			}
 			for i := 0; i < wantN-1 && i < len(tpls)-1; i++ {
 				prompts = append(prompts, tpls[i])

@@ -630,7 +630,7 @@ func (s *Server) buildCanvasAssistantPrompt(ctx context.Context, userPrompt stri
     {"id":"%s","reason":"简短中文推荐理由（10-22字）"}
   ],
   "nodes": [
-    {"id":"params","type":"parameters","mode":"cartesian","x":36,"y":36,"fieldOrder":["prompt","style1","layout","ratio","mode"],"fields":{"prompt":["完整的单张画面主题描述（画面主体、氛围与构图细节写在同一条里）"],"style1":["%s"],"layout":["SC-008"],"ratio":["3:4"],"mode":["graphic-text"]}},
+    {"id":"params","type":"parameters","mode":"cartesian","x":36,"y":36,"fieldOrder":["prompt","style1","layout","ratio","mode"],"fields":{"prompt":["这张图要讲述的故事、叙事内容或核心要点（只写内容本身，不写镜头构图与留白）"],"style1":["%s"],"layout":["SC-008"],"ratio":["3:4"],"mode":["graphic-text"]}},
     {"id":"output","type":"output","mode":"cartesian","repeat":1,"resolution":"1k","x":500,"y":36}
   ],
   "edges": [
@@ -639,7 +639,12 @@ func (s *Server) buildCanvasAssistantPrompt(ctx context.Context, userPrompt stri
 }
 重要出图数量与配对规则（必须严格遵守，严禁产生多余重复图）：
 1. fields.prompt 是「图片清单数组」：数组里每 1 条元素都会生成 1 张独立图片（例如 6 张图 = prompt 放 6 条）。
-2. 严禁把同一张图的「画面主体 / 构图留白 / 配色光影」拆分成多条 prompt，且写 prompt（主题）时绝对不要把画风考虑进去（绝不为迎合画风而改变主题题材）！同一张图的全部主题描述必须保留在 1 条完整的 prompt 中。
+2. **叙事优先铁律（严禁指挥画面、严禁标封面、严禁拆碎单张主题）**：
+   - 你只负责把每张图要讲的**故事、叙事内容或核心观点**写出来，**画面的排兵布阵（构图、镜头、特写、光影色调、背景招牌道具摆设、画面留白放标题等）全部交给生图模型自主发挥**，绝不要教生图模型怎么搭画面，也不要迎合画风去改写主题！
+   - **严禁**写这张图片是否是封面或位置标签（不要写「封面：」「小红书封面图：」「开头吸引画面：」「P1：」「结尾总结卡：」等）。
+   - 反面教材（严禁输出）：「开头吸引画面：成都老巷清晨，热气腾腾的小面馆门口，老板挑面的手部特写，暖黄灯光，背景有手写招牌和竹椅，画面留白可放标题。」
+   - 正确示范（纯叙事）：「清晨六点的成都老巷，小面馆刚升起第一缕热气，老板一筷挑起挂满红油的小面，整条街的烟火气从这一碗开始醒来。」
+   - 严禁把同一张图的内容拆分成多条 prompt；同一张图的全部叙事保留在 1 条 prompt 中。
 3. 单图优先：当用户说「做一张图 / 画1张 / 单张 / 一张海报」或只描述了一张完整画面、没有要求「多张 / 系列 / 套图 / 组图 / 多页图文 / 分段输出图片 / 多个版本 / 对比不同画风」时，fields.prompt 必须严格只有 1 条完整提示词，style1/layout/ratio/mode 也各只放 1 项，且 output.repeat = 1（总预计输出 = 1 张）。
 4. 多图/系列/分段拆图场景（如小红书 4-6 张图）：
    - 若只变化 prompt，保持 style1/layout/ratio/mode 各只放 1 项（不要把相同的 style1 重复放 6 份！），此时 6 条 prompt × 1 项画风 = 6 张图。

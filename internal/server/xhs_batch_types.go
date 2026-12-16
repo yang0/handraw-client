@@ -288,8 +288,9 @@ func slideUnifiedTheme(sl BatchSlidePlan) string {
 	return theme + "\n" + text
 }
 
-// effectiveSlideTheme produces the clean display/copywriting Theme field so
-// cover slides explicitly identify themselves as 小红书封面图 (#307).
+// effectiveSlideTheme produces the clean display/copywriting Theme field.
+// For Xiaohongshu workflows (#599), slides stay pure narrative without
+// injecting cover/card labels so the image model composes freely.
 func effectiveSlideTheme(sl BatchSlidePlan, idx int) string {
 	return effectiveSlideThemeForWorkflow(sl, idx, WorkflowKindXHSBatch)
 }
@@ -299,18 +300,13 @@ func effectiveSlideThemeForWorkflow(sl BatchSlidePlan, idx int, workflowKind str
 	if base == "" {
 		return ""
 	}
-	if isCoverSlide(sl, idx) {
-		if NormalizeWorkflowKind(workflowKind) == WorkflowKindNovelPromo {
-			if !strings.Contains(base, "封面") {
-				return "小说推文悬念封面：" + base
-			}
-			return base
+	if NormalizeWorkflowKind(workflowKind) == WorkflowKindNovelPromo {
+		if isCoverSlide(sl, idx) && !strings.Contains(base, "封面") {
+			return "小说推文悬念封面：" + base
 		}
-		if !strings.Contains(base, "小红书封面") {
-			return "小红书封面图：" + base
-		}
+		return base
 	}
-	return base
+	return stripCanvasNarrativeMetaPrefix(base)
 }
 
 const xhsHiddenCardContextMarker = "背景上下文，仅供生图理解"
@@ -350,7 +346,7 @@ func effectiveSlideThemeForGeneration(sl BatchSlidePlan, idx, totalSlides int, t
 		topicClause = "，所属整篇主题是：" + cleanTopic
 	}
 	return fmt.Sprintf(
-		"%s\n（%s，严禁将括号内任何文字绘制或显示在图片上：本图是%s%s。请结合该总主题的领域场景与小红书卡片视觉节奏构图，图上文字仅呈现上方本页内容，切勿将平台名、页码卡片身份、总主题标注或本段说明画进图片。）",
+		"%s\n（%s，严禁将括号内任何文字绘制或显示在图片上：本图是%s%s。请结合该总主题的叙事语境自主发挥画面构图，图上文字仅呈现上方本页内容，切勿将平台名、页码卡片身份、总主题标注或本段说明画进图片。）",
 		base, xhsHiddenCardContextMarker, cardPos, topicClause,
 	)
 }
