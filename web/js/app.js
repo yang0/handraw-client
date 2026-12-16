@@ -237,12 +237,21 @@ function installGlobalErrorHandlers() {
   };
   window.addEventListener("error", (ev) => {
     if (!ev || ev.target !== window) return;
+    const msg = String(ev.message || ev.error?.message || "Uncaught error");
+    // Browser-spec benign layout notifications fired when a ResizeObserver
+    // callback cannot deliver all observations within a single animation frame (#592).
+    if (
+      msg.includes("ResizeObserver loop completed with undelivered notifications") ||
+      msg.includes("ResizeObserver loop limit exceeded")
+    ) {
+      return;
+    }
     reportClientError({
       category: "js_error",
       severity: "error",
       route: `#${currentView || "home"}`,
       location: shortLoc(ev.filename, ev.lineno, ev.colno),
-      message: ev.message || ev.error?.message || "Uncaught error",
+      message: msg,
       stack: ev.error?.stack || "",
     });
   });
@@ -259,7 +268,15 @@ function installGlobalErrorHandlers() {
     // or local user files that handle missing-file fallback gracefully (#262).
     if (tag === "IMG" && (!tgt.isConnected || tgt.dataset.localFallback === "1")) return;
     const rawSrc = String(tgt.currentSrc || tgt.getAttribute("src") || tgt.getAttribute("href") || "").trim();
-    if (!rawSrc || rawSrc.startsWith("data:") || rawSrc.startsWith("blob:") || rawSrc.endsWith("/img/logo.svg")) return;
+    if (
+      !rawSrc ||
+      rawSrc.startsWith("data:") ||
+      rawSrc.startsWith("blob:") ||
+      rawSrc.endsWith("/img/logo.svg") ||
+      rawSrc.endsWith("/img/logo-sm.svg")
+    ) {
+      return;
+    }
 
     let route = "external_media";
     let domain = "";
@@ -622,9 +639,15 @@ async function start() {
     if (!head) return;
     if (observedStickyHead !== head && typeof ResizeObserver === "function") {
       stickyResizeObs?.disconnect();
+      let stickyRaf = 0;
       stickyResizeObs = new ResizeObserver(() => {
-        const h = Math.round(head.getBoundingClientRect().height || head.offsetHeight || 56);
-        if (h > 0) main.style.setProperty("--asset-sticky-head-h", `${h}px`);
+        if (stickyRaf) return;
+        stickyRaf = requestAnimationFrame(() => {
+          stickyRaf = 0;
+          if (!head.isConnected) return;
+          const h = Math.round(head.getBoundingClientRect().height || head.offsetHeight || 56);
+          if (h > 0) main.style.setProperty("--asset-sticky-head-h", `${h}px`);
+        });
       });
       stickyResizeObs.observe(head);
       observedStickyHead = head;
