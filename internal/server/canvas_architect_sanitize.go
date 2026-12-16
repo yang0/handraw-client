@@ -70,16 +70,35 @@ func extractPromptCandidateText(v any) string {
 	case string:
 		return strings.TrimSpace(val)
 	case map[string]any:
-		for _, k := range []string{"prompt", "theme", "desc", "description", "scene", "visual", "content"} {
+		copyTxt := ""
+		for _, ck := range []string{"copy", "caption", "text", "文案"} {
+			if cs := strings.TrimSpace(asString(val[ck])); cs != "" {
+				copyTxt = cs
+				break
+			}
+		}
+		for _, k := range []string{"prompt", "theme", "desc", "description", "scene", "visual", "content", "主题"} {
 			if s := strings.TrimSpace(asString(val[k])); s != "" {
-				if title := strings.TrimSpace(asString(val["title"])); title != "" && !strings.Contains(s, title) {
-					return title + "：" + s
+				if title := strings.TrimSpace(asString(val["title"])); title != "" && !strings.Contains(s, title) && copyTxt == "" {
+					s = title + "：" + s
+				}
+				if copyTxt != "" && !strings.Contains(s, copyTxt) {
+					if !strings.HasPrefix(s, "主题：") && !strings.HasPrefix(s, "主题:") {
+						s = "主题：" + s
+					}
+					return s + "\n文案：" + copyTxt
 				}
 				return s
 			}
 		}
 		if title := strings.TrimSpace(asString(val["title"])); title != "" {
+			if copyTxt != "" && !strings.Contains(title, copyTxt) {
+				return "主题：" + title + "\n文案：" + copyTxt
+			}
 			return title
+		}
+		if copyTxt != "" {
+			return copyTxt
 		}
 	}
 	return ""
