@@ -1,76 +1,62 @@
-// Lightweight YouTube TVHTML5 stream resolver powered by the client's own WebView V8 engine (#580).
+// Lightweight YouTube TVHTML5 stream resolver powered by a sandboxed Web Worker (#580, #581).
 // Eliminates heavy Go JS engines (goja) and muxers (mp4ff) while loading playable muxed MP4
-// directly into the manual frame-capture workbench (remix.js).
+// directly into the manual frame-capture workbench (remix.js) without ever touching window.location.
 
 import { api } from "./api.js";
 
-let solverFnPromise = null;
-const preprocessedCache = new Map(); // playerKey -> preprocessed_player string
+let workerInstance = null;
+let reqSeq = 1;
+const pending = new Map();
+const knownCachedKeys = new Set();
 
-async function loadEJSSolver() {
-  if (solverFnPromise) return solverFnPromise;
-  solverFnPromise = (async () => {
-    const [libRes, coreRes] = await Promise.all([
-      fetch("/vendor/yt-ejs/lib.min.js"),
-      fetch("/vendor/yt-ejs/core.min.js"),
-    ]);
-    if (!libRes.ok || !coreRes.ok) {
-      throw new Error("加载 YouTube 流解析脚本失败");
+function getEJSWorker() {
+  if (workerInstance) return workerInstance;
+  const w = new Worker("/js/yt-ejs-worker.js");
+  w.onmessage = (ev) => {
+    const { id, ok, sig, n, cachedKey, error } = ev.data || {};
+    if (cachedKey) {
+      if (knownCachedKeys.size > 4) knownCachedKeys.clear();
+      knownCachedKeys.add(cachedKey);
     }
-    const [libJS, coreJS] = await Promise.all([libRes.text(), coreRes.text()]);
-    const factory = new Function(
-      `${libJS}\n` +
-      `const _root = (typeof lib !== "undefined" && lib && lib.lib) ? lib.lib : lib;\n` +
-      `const require = (name) => { const r = _root ? _root[name] : undefined; if (!r) throw new Error("Missing EJS lib: " + name); return r; };\n` +
-      `${coreJS}\n` +
-      `return jsc.default || jsc;`
-    );
-    const jsc = factory();
-    if (typeof jsc !== "function") {
-      throw new Error("YouTube 流解析器初始化失败");
-    }
-    return jsc;
-  })().catch((err) => {
-    solverFnPromise = null;
-    throw err;
-  });
-  return solverFnPromise;
+    const entry = pending.get(id);
+    if (!entry) return;
+    pending.delete(id);
+    if (ok) entry.resolve({ sig: sig || "", n: n || "" });
+    else entry.reject(new Error(error || "YouTube 播放签名求解失败"));
+  };
+  w.onerror = (ev) => {
+    const err = new Error(ev?.message || "YouTube 流解析 Worker 异常");
+    for (const entry of pending.values()) entry.reject(err);
+    pending.clear();
+    try { w.terminate(); } catch {}
+    workerInstance = null;
+  };
+  workerInstance = w;
+  return w;
 }
 
 export async function solveYouTubeChallengesInWebView({ playerKey, playerJS, encSig, nVal }) {
-  const reqs = [];
-  if (encSig) reqs.push({ type: "sig", challenges: [encSig] });
-  if (nVal) reqs.push({ type: "n", challenges: [nVal] });
-  if (reqs.length === 0) return { sig: "", n: "" };
-
-  const jsc = await loadEJSSolver();
-  const cachedPre = playerKey ? preprocessedCache.get(playerKey) : "";
-  const input = cachedPre
-    ? { type: "preprocessed", preprocessed_player: cachedPre, requests: reqs }
-    : { type: "player", player: playerJS, requests: reqs, output_preprocessed: true };
-
-  const out = jsc(input);
-  if (!out || out.type === "error") {
-    throw new Error(out?.error || "YouTube 播放签名求解失败");
-  }
-  if (playerKey && out.preprocessed_player) {
-    if (preprocessedCache.size > 4) preprocessedCache.clear();
-    preprocessedCache.set(playerKey, out.preprocessed_player);
-  }
-
-  let solvedSig = "";
-  let solvedN = "";
-  for (const r of (out.responses || [])) {
-    if (r?.type !== "result" || !r.data) continue;
-    if (encSig && r.data[encSig]) solvedSig = String(r.data[encSig]);
-    if (nVal && r.data[nVal]) solvedN = String(r.data[nVal]);
-  }
-  return { sig: solvedSig, n: solvedN };
+  if (!encSig && !nVal) return { sig: "", n: "" };
+  const w = getEJSWorker();
+  const id = reqSeq++;
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      if (pending.has(id)) {
+        pending.delete(id);
+        reject(new Error("YouTube 播放签名计算超时"));
+      }
+    }, 25000);
+    pending.set(id, {
+      resolve: (v) => { clearTimeout(timer); resolve(v); },
+      reject: (e) => { clearTimeout(timer); reject(e); },
+    });
+    w.postMessage({ id, playerKey: playerKey || "", playerJS: playerJS || "", encSig: encSig || "", nVal: nVal || "" });
+  });
 }
 
 /**
- * Prepares, solves in WebView V8, and downloads a playable YouTube MP4 to local disk
- * so remix.js can mount <video> for manual timeline scrubbing & frame capture (#580).
+ * Prepares, solves in a sandboxed Web Worker, and downloads a playable YouTube MP4 to local disk
+ * so remix.js can mount <video> for manual timeline scrubbing & frame capture (#580, #581).
  */
 export async function ensureYouTubeLocalVideo({ sourceUrl, itemId = "", postId = "", onStage = null }) {
   const report = (msg, pct = 0) => {
@@ -79,7 +65,7 @@ export async function ensureYouTubeLocalVideo({ sourceUrl, itemId = "", postId =
   report("正在解析 YouTube 视频流…", 12);
   const prep = await api("POST", "/api/viral/youtube/prepare-stream", {
     url: sourceUrl,
-    cachedPlayerKeys: [...preprocessedCache.keys()],
+    cachedPlayerKeys: [...knownCachedKeys],
   });
   if (!prep?.rawUrl) {
     throw new Error(prep?.error || "未能获取到可缓存的 YouTube 视频流");

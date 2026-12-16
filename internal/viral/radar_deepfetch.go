@@ -248,6 +248,22 @@ func (s *RadarService) StartDeepFetch(postID string, force bool) (*DeepFetchJob,
 	return job, post, nil
 }
 
+// SetPostVideoURL attaches a locally cached video file path to a radar post (#581).
+func (s *RadarService) SetPostVideoURL(postID, videoURL string) (*RadarPost, error) {
+	post, err := s.GetPost(strings.TrimSpace(postID))
+	if err != nil {
+		return nil, err
+	}
+	post.VideoURL = strings.TrimSpace(videoURL)
+	if post.VideoURL != "" {
+		post.ContentType = ContentVideo
+	}
+	if err := s.savePost(post); err != nil {
+		return nil, err
+	}
+	return post, nil
+}
+
 // CancelDeepFetchJob cancels a queued or running single-post deep-fetch job.
 func (s *RadarService) CancelDeepFetchJob(jobID string) (*DeepFetchJob, error) {
 	job, err := s.GetDeepFetchJob(jobID)

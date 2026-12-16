@@ -813,13 +813,26 @@ export async function renderViral(root, ctx) {
       }
       if (ev?.action === "done" && updatedPost) {
         toast(`✓ 单条全量深抓完成：${job?.message || updatedPost.title}`);
+        // Automatically cache playable YouTube MP4 right after deep-fetch so 1 click on「抓取全文」
+        // delivers subtitles + comments + local offline MP4 for manual frame capture without a 2nd button (#581).
+        if (updatedPost.platform === "youtube" && !updatedPost.videoUrl && updatedPost.sourceUrl) {
+          void autoCacheYouTubeVideoAfterFetch({
+            sourceUrl: updatedPost.sourceUrl,
+            itemId: updatedPost.savedViralId && updatedPost.savedViralId !== "saved" ? updatedPost.savedViralId : "",
+            postId: updatedPost.id,
+          });
+        }
       } else if (ev?.action === "error" && job?.error) {
         toast(`单条深抓未完成：${job.error}`);
       }
       return;
     }
     if (kind === "viral") {
-      if (ev?.action === "video_cached" && ev?.id) {
+      if (ev?.action === "video_cached") {
+        if (ev?.postId && ev?.videoPath) {
+          const pIdx = state.radarPosts.findIndex((p) => p.id === ev.postId);
+          if (pIdx >= 0) state.radarPosts[pIdx].videoUrl = ev.videoPath;
+        }
         activeVaultVideoCachedHook?.(ev);
       }
       void loadVault().then(() => {
@@ -1482,6 +1495,27 @@ export async function renderViral(root, ctx) {
     } catch (err) {
       toast(err?.message || "删除卡片失败");
       return false;
+    }
+  }
+
+  const ytAutoCachingKeys = new Set();
+  async function autoCacheYouTubeVideoAfterFetch({ sourceUrl, itemId = "", postId = "" }) {
+    const key = String(postId || itemId || sourceUrl || "").trim();
+    if (!key || !sourceUrl || ytAutoCachingKeys.has(key)) return;
+    ytAutoCachingKeys.add(key);
+    try {
+      const cached = await ensureYouTubeLocalVideo({ sourceUrl, itemId, postId });
+      if (cached?.videoPath) {
+        if (postId) {
+          const pIdx = state.radarPosts.findIndex((p) => p.id === postId);
+          if (pIdx >= 0) state.radarPosts[pIdx].videoUrl = cached.videoPath;
+        }
+        toast("✓ YouTube 视频已自动缓存到本机（支持离线播放与手动截帧）");
+      }
+    } catch {
+      // Non-fatal: user can still play via YouTube iframe or load in remix workbench.
+    } finally {
+      ytAutoCachingKeys.delete(key);
     }
   }
 
@@ -3523,10 +3557,29 @@ export async function renderViral(root, ctx) {
               videoUnavailableHint: isUnfetchableChannels
                 ? `受微信视频号限制，对标雷达暂不提供视频流 · 按右侧 3 步复制分享链接即可解析高清原视频`
                 : "",
-              onRequestVideoFetch: (!isUnfetchableChannels && !post.videoUrl && (!resolveEmbedVideo(post.platform, post.sourceUrl) || post.platform === "youtube"))
+              onRequestVideoFetch: (!isUnfetchableChannels && !post.videoUrl && (!resolveEmbedVideo(post.platform, post.sourceUrl) || (post.platform === "youtube" && !ytAutoCachingKeys.has(post.id))))
                 ? () => {
                     if (isSphVideoDownloadable) {
                       void runRadarSphVideoParse();
+                      return;
+                    }
+                    if (post.platform === "youtube" && post.fullFetchedAt && post.sourceUrl) {
+                      radarMediaStage?.setParsingState?.({ active: true, stage: "parsing", label: "正在解析并缓存 YouTube 本地 MP4…" });
+                      void ensureYouTubeLocalVideo({
+                        sourceUrl: post.sourceUrl,
+                        itemId: post.savedViralId && post.savedViralId !== "saved" ? post.savedViralId : "",
+                        postId: post.id,
+                        onStage: (msg) => radarMediaStage?.setParsingState?.({ active: true, stage: "parsing", label: msg }),
+                      }).then((cached) => {
+                        if (cached?.videoPath) {
+                          post.videoUrl = cached.videoPath;
+                          renderModalContent();
+                          toast("✓ YouTube 视频已缓存到本机，支持离线播放与手动截帧");
+                        }
+                      }).catch((err) => {
+                        radarMediaStage?.setParsingState?.({ active: false });
+                        toast(err?.message || "缓存 YouTube 本地视频失败");
+                      });
                       return;
                     }
                     void triggerPostDeepFetch(post, true);
@@ -5542,7 +5595,7 @@ export async function renderViral(root, ctx) {
       const isVaultYouTubeFetchable = it.platform === "youtube"
         && /^https?:\/\//i.test(String(it.sourceUrl || "").trim());
       const vaultYouTubeNeedsEnrich = isVaultYouTubeFetchable
-        && (!Array.isArray(it.topComments) || it.topComments.length === 0 || !extractSubtitleText(it.rawText));
+        && (!Array.isArray(it.topComments) || it.topComments.length === 0);
 
       let vaultMediaStage = null;
       const runVaultYouTubeDeepFetch = async () => {
@@ -5704,6 +5757,7 @@ export async function renderViral(root, ctx) {
           it.videoPath = ev.videoPath;
           isCachingVideo = false;
           paintCacheBadge(true);
+          renderDetail();
         }
       };
 

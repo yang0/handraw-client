@@ -572,6 +572,18 @@ func (s *Server) viralYouTubeCacheMP4(_ http.ResponseWriter, r *http.Request) (a
 	cleanupTmp = false
 
 	itemID := strings.TrimSpace(req.ItemID)
+	postID := strings.TrimSpace(req.PostID)
+	var updatedPost *viral.RadarPost
+	if postID != "" {
+		if radar := s.viralRadar(); radar != nil {
+			if p, pErr := radar.SetPostVideoURL(postID, dst); pErr == nil && p != nil {
+				updatedPost = p
+				if itemID == "" && strings.TrimSpace(p.SavedViralID) != "" && p.SavedViralID != "saved" {
+					itemID = strings.TrimSpace(p.SavedViralID)
+				}
+			}
+		}
+	}
 	if itemID != "" {
 		doc, err := s.DB.GetDoc(viralDocKind, itemID)
 		if err == nil {
@@ -586,11 +598,14 @@ func (s *Server) viralYouTubeCacheMP4(_ http.ResponseWriter, r *http.Request) (a
 					if oldVideo != "" && oldVideo != dst && isSubPathOf(dir, oldVideo) {
 						_ = os.Remove(oldVideo)
 					}
-					s.Emit("viral", map[string]any{"action": "video_cached", "id": saved.ID, "videoPath": dst})
-					return map[string]any{"ok": true, "videoPath": dst, "size": totalBytes, "item": saved}, nil
+					s.Emit("viral", map[string]any{"action": "video_cached", "id": saved.ID, "postId": postID, "videoPath": dst})
+					return map[string]any{"ok": true, "videoPath": dst, "size": totalBytes, "item": saved, "post": updatedPost}, nil
 				}
 			}
 		}
 	}
-	return map[string]any{"ok": true, "videoPath": dst, "size": totalBytes}, nil
+	if postID != "" {
+		s.Emit("viral", map[string]any{"action": "video_cached", "postId": postID, "videoPath": dst})
+	}
+	return map[string]any{"ok": true, "videoPath": dst, "size": totalBytes, "post": updatedPost}, nil
 }
