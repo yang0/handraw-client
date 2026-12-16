@@ -385,15 +385,20 @@ export async function publishWeixinDraft(jobId, article, overrides, reportProgre
     let coverUrl = "";
     let coverFileId = "";
 
-    for (let i = 0; i < mediaList.length; i++) {
-      const m = mediaList[i];
-      const pct = 10 + Math.round(((i + 0.3) / Math.max(1, mediaList.length)) * 65);
-      reportProgress("running", `正在上传公众号配图 ${i + 1}/${mediaList.length}…`, pct);
+    const targetCoverIdx = typeof overrides?.coverMediaIdx === "number" ? overrides.coverMediaIdx : article.coverMediaIdx;
+    const effectiveMedia = articleType === "newspic"
+      ? mediaList
+      : mediaList.filter((m) => !(m.role === "cover" && typeof targetCoverIdx === "number" && targetCoverIdx >= 0 && m.idx !== targetCoverIdx));
+
+    for (let i = 0; i < effectiveMedia.length; i++) {
+      const m = effectiveMedia[i];
+      const pct = 10 + Math.round(((i + 0.3) / Math.max(1, effectiveMedia.length)) * 65);
+      reportProgress("running", `正在上传公众号配图 ${i + 1}/${effectiveMedia.length}…`, pct);
       const { blob, filename } = await fetchJobMedia(jobId, m.idx, m.filename, m.mime);
       const res = await uploadBlobToWeixin(meta, blob, filename);
       uploaded.set(m.idx, res);
       uploadedOrdered.push(res);
-      if (m.idx === article.coverMediaIdx || (!coverUrl && m.role === "cover")) {
+      if (m.idx === targetCoverIdx || (!coverUrl && m.role === "cover")) {
         coverUrl = res.url;
         coverFileId = res.fileId;
       }

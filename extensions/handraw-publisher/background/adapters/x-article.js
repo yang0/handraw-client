@@ -409,13 +409,14 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
     return { m, norm, dataUrl };
   });
 
+  const targetCoverIdx = typeof overrides?.coverMediaIdx === "number" ? overrides.coverMediaIdx : article.coverMediaIdx;
   let coverFile = null;
   const inlineItems = [];
   for (const { m, norm, dataUrl } of preparedMedia) {
-    const isCover = m.idx === article.coverMediaIdx || (!coverFile && m.role === "cover");
+    const isCover = m.idx === targetCoverIdx || (!coverFile && m.role === "cover" && !(typeof targetCoverIdx === "number" && targetCoverIdx >= 0));
     if (isCover) {
       coverFile = { dataUrl, filename: norm.filename, mime: norm.mime };
-    } else {
+    } else if (m.role !== "cover") {
       inlineItems.push({
         marker: `HANDRAW_IMG_${inlineItems.length + 1}_SLOT`,
         origPlaceholder: m.placeholder || "",

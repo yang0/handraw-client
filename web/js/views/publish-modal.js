@@ -1,4 +1,4 @@
-import { api, el, clear, toast, showModal, showStackedModal, closeModal, onEvent, copyText } from "../api.js";
+import { api, el, clear, localImg, toast, showModal, showStackedModal, closeModal, onEvent, copyText } from "../api.js";
 import { getAllTypesetThemes, loadTypesetConfig, saveTypesetConfig } from "./article-typeset.js";
 
 const PLATFORM_DEFS = [
@@ -482,6 +482,81 @@ export async function openPublishModal(opts = {}) {
         ? ["xiaohongshu"]
         : ["handraw_web", "weixin", "x_article"]);
   const selected = new Set(loadSavedPublishTargets(opts.source, visibleIds, fallbackTargets));
+
+  // Multi-platform cover auto-matching (#598):
+  // 1. Exact platform binding -> 2. Closest preferred aspect ratio -> 3. Primary cover fallback.
+  const PLATFORM_PREF_RATIO = {
+    weixin: 2.35,
+    x_article: 2.35,
+    toutiao: 1.5,
+    baijiahao: 1.5,
+    zhihu: 16 / 9,
+    handraw_web: 16 / 9,
+    xiaohongshu: 0.75,
+    x_post: 16 / 9,
+  };
+  const parseRatioVal = (r) => {
+    const parts = String(r || "").split(":").map(Number);
+    return (parts.length === 2 && parts[0] > 0 && parts[1] > 0) ? (parts[0] / parts[1]) : 0;
+  };
+  const coverItems = media
+    .map((m, idx) => ({ ...m, idx }))
+    .filter((m) => m.role === "cover" && Boolean(m.path));
+  const autoMatchCoverIdx = (platformId) => {
+    if (!coverItems.length) return -1;
+    const exact = coverItems.find((c) => Array.isArray(c.platforms) && c.platforms.includes(platformId));
+    if (exact) return exact.idx;
+    const pref = PLATFORM_PREF_RATIO[platformId];
+    if (pref) {
+      let best = coverItems[0];
+      let bestDiff = Infinity;
+      for (const c of coverItems) {
+        const rv = parseRatioVal(c.ratio);
+        if (!rv) continue;
+        const diff = Math.abs(Math.log(rv / pref));
+        if (diff < bestDiff) {
+          bestDiff = diff;
+          best = c;
+        }
+      }
+      if (best) return best.idx;
+    }
+    return coverItems[0].idx;
+  };
+  const platformCoverChoice = {};
+  for (const d of PLATFORM_DEFS) {
+    const matched = autoMatchCoverIdx(d.id);
+    if (matched >= 0) platformCoverChoice[d.id] = matched;
+  }
+  const openCoverPickerForPlatform = (def) => {
+    if (coverItems.length <= 1) return;
+    const curIdx = platformCoverChoice[def.id];
+    const grid = el("div", { class: "pub-cover-pick-grid" },
+      ...coverItems.map((c) => {
+        const isCur = c.idx === curIdx;
+        return el("button", {
+          type: "button",
+          class: "pub-cover-pick-card" + (isCur ? " is-active" : ""),
+          onClick: () => {
+            platformCoverChoice[def.id] = c.idx;
+            closeModal();
+            renderPlatforms();
+          },
+        },
+          el("div", { class: "pub-cover-pick-thumb" },
+            el("img", { src: localImg(c.path), alt: c.ratio || "封面" })
+          ),
+          el("div", { class: "pub-cover-pick-meta" },
+            el("strong", null, c.ratio || "封面"),
+            el("span", { class: "muted" }, isCur ? "当前使用" : "点击选用")
+          )
+        );
+      })
+    );
+    showStackedModal(`选择「${def.name}」封面`, grid, [
+      el("button", { type: "button", class: "btn", onClick: closeModal }, "关闭"),
+    ]);
+  };
 
   let statusData = { connected: false, platforms: {} };
   let statusLoaded = false;
@@ -1111,6 +1186,25 @@ export async function openPublishModal(opts = {}) {
       const displayName = (isNotePublish && def.id === "weixin") ? "微信公众号（贴图/小绿书）" : def.name;
       const displayBadge = (isNotePublish && def.id === "weixin") ? "小绿书贴图草稿" : def.badge;
 
+      const matchedCover = (coverItems.length > 1 && isChecked)
+        ? (coverItems.find((c) => c.idx === platformCoverChoice[def.id]) || coverItems[0])
+        : null;
+      const coverChipEl = matchedCover
+        ? el("button", {
+            type: "button",
+            class: "pub-plat-cover-chip",
+            title: `已自动匹配 ${matchedCover.ratio || "封面"}（点击可切换此平台封面）`,
+            onClick: (e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              openCoverPickerForPlatform(def);
+            },
+          },
+            el("img", { src: localImg(matchedCover.path), alt: matchedCover.ratio || "封面" }),
+            el("span", null, matchedCover.ratio || "封面")
+          )
+        : null;
+
       const card = el("label", {
         class: "pub-plat-card" + (isChecked ? " is-selected" : "") + (disabled ? " is-dim" : ""),
       },
@@ -1121,7 +1215,8 @@ export async function openPublishModal(opts = {}) {
             el("span", { class: "pub-plat-badge" }, displayBadge)
           ),
           el("div", { class: "pub-plat-sub" }, authEl)
-        )
+        ),
+        coverChipEl
       );
       platformGrid.appendChild(card);
     }
@@ -1274,7 +1369,11 @@ export async function openPublishModal(opts = {}) {
           placeholder: m.placeholder || `local://${idx}`,
         })),
         overrides: {
-          handraw_web: { category: handrawBoard, price: handrawPrice },
+          handraw_web: {
+            category: handrawBoard,
+            price: handrawPrice,
+            ...(typeof platformCoverChoice.handraw_web === "number" ? { coverMediaIdx: platformCoverChoice.handraw_web } : {}),
+          },
           weixin: {
             author: weixinAuthor.trim(),
             layout: weixinLayoutChoice,
@@ -1285,9 +1384,27 @@ export async function openPublishModal(opts = {}) {
             onlyFansCanComment: weixinAdv.onlyFansCanComment,
             showCoverPic: weixinAdv.showCoverPic,
             sourceUrl: String(weixinAdv.sourceUrl || "").trim(),
+            ...(typeof platformCoverChoice.weixin === "number" ? { coverMediaIdx: platformCoverChoice.weixin } : {}),
           },
-          xiaohongshu: { title: xhsTitle, content: xhsBody, tags: cleanTags },
+          xiaohongshu: {
+            title: xhsTitle,
+            content: xhsBody,
+            tags: cleanTags,
+            ...(typeof platformCoverChoice.xiaohongshu === "number" ? { coverMediaIdx: platformCoverChoice.xiaohongshu } : {}),
+          },
+          x_article: {
+            ...(typeof platformCoverChoice.x_article === "number" ? { coverMediaIdx: platformCoverChoice.x_article } : {}),
+          },
           x_post: { text: xPostText },
+          toutiao: {
+            ...(typeof platformCoverChoice.toutiao === "number" ? { coverMediaIdx: platformCoverChoice.toutiao } : {}),
+          },
+          zhihu: {
+            ...(typeof platformCoverChoice.zhihu === "number" ? { coverMediaIdx: platformCoverChoice.zhihu } : {}),
+          },
+          baijiahao: {
+            ...(typeof platformCoverChoice.baijiahao === "number" ? { coverMediaIdx: platformCoverChoice.baijiahao } : {}),
+          },
         },
       });
       const initialJob = res.job;

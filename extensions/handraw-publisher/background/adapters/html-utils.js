@@ -218,6 +218,7 @@ export async function processArticleImages({
   html,
   jobId,
   mediaList = [],
+  coverMediaIdx = null,
   uploadBlob,
   uploadRemoteUrl = null,
   skipPatterns = [],
@@ -238,8 +239,10 @@ export async function processArticleImages({
     uniqueSrcs.push(src);
   }
 
-  // Ensure cover media is uploaded even if not referenced inline in HTML.
-  const coverMedia = mediaList.find((x) => x?.role === "cover") || mediaList[0] || null;
+  // Ensure the matched cover media is uploaded even if not referenced inline in HTML (#598).
+  const coverMedia = (typeof coverMediaIdx === "number" && coverMediaIdx >= 0
+    ? mediaList.find((x) => x?.idx === coverMediaIdx)
+    : null) || mediaList.find((x) => x?.role === "cover") || mediaList[0] || null;
   const coverPlaceholder = coverMedia ? (coverMedia.placeholder || `local://${coverMedia.idx}`) : "";
   if (coverPlaceholder && !seen.has(coverPlaceholder)) {
     seen.add(coverPlaceholder);

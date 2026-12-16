@@ -315,10 +315,12 @@ export async function publishToutiaoDraft(jobId, article, override = {}, report 
     const title = truncateToutiaoTitle(override.title || article.title || "未命名文章", 30);
     const baseHtml = cleanHtmlForToutiao(prepareArticleHtml(article));
 
+    const targetCoverIdx = typeof override.coverMediaIdx === "number" ? override.coverMediaIdx : article.coverMediaIdx;
     const { html: content, coverUploaded } = await processArticleImages({
       html: baseHtml,
       jobId,
       mediaList: article.media || [],
+      coverMediaIdx: targetCoverIdx,
       uploadBlob: (blob, filename) => uploadBlobToToutiao(blob, filename),
       skipPatterns: ["pstatp.com", "toutiaoimg.com", "byteimg.com", "toutiaostatic.com"],
       formatImgTag: (_origTag, up) => {

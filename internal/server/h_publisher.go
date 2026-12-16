@@ -1201,10 +1201,22 @@ func (s *Server) runDirectHandrawPublish(jobID string, req publishJobRequest, me
 	defer cancel()
 
 	// 1. Upload local media to handraw-style.com (/api/studio/uploads, category="forum").
-	uploadedURLs := make([]string, len(mediaSpecs))
+	targetCoverIdx := -1
+	if ov := req.Overrides["handraw_web"]; ov != nil {
+		if f, ok := ov["coverMediaIdx"].(float64); ok && int(f) >= 0 {
+			targetCoverIdx = int(f)
+		}
+	}
+	uploadedURLs := make([]string, 0, len(mediaSpecs))
 	placeholderToURL := map[string]string{}
 	coverURL := ""
 	for i, m := range mediaSpecs {
+		// Skip secondary covers intended for other platforms when a specific coverMediaIdx is selected (#598).
+		if targetCoverIdx >= 0 && strings.EqualFold(strings.TrimSpace(m.Role), "cover") && m.Idx != targetCoverIdx {
+			if m.Placeholder == "" || !strings.Contains(req.Markdown, m.Placeholder) {
+				continue
+			}
+		}
 		update("running", fmt.Sprintf("正在上传图片 %d/%d…", i+1, len(mediaSpecs)), 10+int(float64(i)/float64(max(1, len(mediaSpecs)))*60), "", "")
 		raw, err := os.ReadFile(m.AbsPath)
 		if err != nil {
@@ -1229,8 +1241,8 @@ func (s *Server) runDirectHandrawPublish(jobID string, req publishJobRequest, me
 			update("error", "", 0, "", "手绘风图床未返回图片 URL")
 			return
 		}
-		uploadedURLs[i] = hosted
-		if coverURL == "" && strings.EqualFold(strings.TrimSpace(m.Role), "cover") {
+		uploadedURLs = append(uploadedURLs, hosted)
+		if (targetCoverIdx >= 0 && m.Idx == targetCoverIdx) || (coverURL == "" && strings.EqualFold(strings.TrimSpace(m.Role), "cover")) {
 			coverURL = hosted
 		}
 		if m.Placeholder != "" {

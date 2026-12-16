@@ -1259,6 +1259,7 @@ export function createArticleLiveEditor(opts) {
     getActivePath,
     getSlots,
     renderSlotCard,
+    renderCoverDeck,
     insertSlotAt,
     insertImageAt,
     insertLocalImageAt,
@@ -2444,14 +2445,19 @@ export function createArticleLiveEditor(opts) {
 
   function renderAuxiliaryRegions() {
     const slots = getSlots() || [];
-    const coverSlot = slots.find((s) => s.role === "cover");
+    const coverSlots = slots.filter((s) => s.role === "cover");
     const inlineSlots = slots.filter((s) => s.role !== "cover");
     const content = getContent() || "";
 
     if (coverSlotBox) {
       clear(coverSlotBox);
-      if (coverSlot) {
-        coverSlotBox.appendChild(renderSlotCard(coverSlot, 0, "固定在文章开头"));
+      if (coverSlots.length > 0) {
+        if (typeof renderCoverDeck === "function") {
+          const deckNode = renderCoverDeck(coverSlots);
+          if (deckNode) coverSlotBox.appendChild(deckNode);
+        } else {
+          coverSlotBox.appendChild(renderSlotCard(coverSlots[0], 0, "固定在文章开头"));
+        }
       }
     }
 

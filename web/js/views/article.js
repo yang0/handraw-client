@@ -3325,6 +3325,7 @@ export async function renderArticle(root, ctx, params = {}) {
     getActivePath: () => state.activeFile || "",
     getSlots: () => state.slots || [],
     renderSlotCard: (sl, no, desc, orphan) => renderSlotCard(sl, no, desc, orphan),
+    renderCoverDeck: (coverSlots) => renderCoverDeck(coverSlots),
     insertSlotAt: (anchor, role) => insertSlotAt(anchor, role),
     insertImageAt: (cursorPos, role) => openInsertImagePicker(cursorPos, role || "inline", "works"),
     insertLocalImageAt: (cursorPos, role) => openInsertLocalImagePicker(cursorPos, role || "inline"),
@@ -7847,6 +7848,330 @@ export async function renderArticle(root, ctx, params = {}) {
     ]);
   }
 
+  // ==================== MULTI-PLATFORM COVER DECK (#598) ====================
+  const COVER_PLATFORM_META = [
+    { id: "weixin", label: "公众号", icon: "💬" },
+    { id: "x_article", label: "X 长文", icon: "✍️" },
+    { id: "toutiao", label: "头条", icon: "📰" },
+    { id: "baijiahao", label: "百家号", icon: "🐾" },
+    { id: "zhihu", label: "知乎", icon: "💡" },
+    { id: "handraw_web", label: "社区", icon: "🎨" },
+    { id: "xiaohongshu", label: "小红书", icon: "📕" },
+  ];
+  const COVER_PRESETS = [
+    { id: "wide_wx", ratio: "2.35:1", glyph: "▬▬", label: "超宽横幅", platforms: ["weixin", "x_article"] },
+    { id: "news_32", ratio: "3:2", glyph: "▭", label: "资讯横图", platforms: ["toutiao", "baijiahao"] },
+    { id: "hd_169", ratio: "16:9", glyph: "▬", label: "标准宽屏", platforms: ["zhihu", "handraw_web"] },
+    { id: "vert_34", ratio: "3:4", glyph: "▯", label: "竖版封面", platforms: ["xiaohongshu"] },
+  ];
+  let activeCoverSlotId = "";
+  let coverAddMenuOpen = false;
+
+  function ratioGlyphFor(ratio) {
+    const r = String(ratio || "").trim();
+    const hit = COVER_PRESETS.find((p) => p.ratio === r);
+    if (hit) return hit.glyph;
+    const parts = r.split(":").map(Number);
+    if (parts.length === 2 && parts[0] > 0 && parts[1] > 0) {
+      const v = parts[0] / parts[1];
+      if (v >= 2.0) return "▬▬";
+      if (v > 1.15) return "▭";
+      if (v < 0.85) return "▯";
+      return "◻";
+    }
+    return "▭";
+  }
+
+  function inferDefaultPlatformsForCover(sl) {
+    if (Array.isArray(sl?.platforms)) return sl.platforms;
+    const r = String(sl?.ratio || state.coverRatio || "2.35:1").trim();
+    const preset = COVER_PRESETS.find((p) => p.ratio === r);
+    return preset ? [...preset.platforms] : ["weixin", "x_article"];
+  }
+
+  function formatCoverPlatformSummary(plats) {
+    const list = Array.isArray(plats) ? plats : [];
+    if (!list.length) return "通用";
+    return list
+      .map((id) => COVER_PLATFORM_META.find((m) => m.id === id)?.label || id)
+      .slice(0, 3)
+      .join("·") + (list.length > 3 ? ` +${list.length - 3}` : "");
+  }
+
+  function openCoverPlatformsModal(sl) {
+    const current = new Set(inferDefaultPlatformsForCover(sl));
+    const listEl = el("div", { class: "ic-cover-plat-grid" },
+      ...COVER_PLATFORM_META.map((pm) => {
+        const chk = el("input", {
+          type: "checkbox",
+          checked: current.has(pm.id),
+          onChange: () => {
+            if (chk.checked) current.add(pm.id);
+            else current.delete(pm.id);
+          },
+        });
+        return el("label", { class: "ic-cover-plat-opt" }, chk, el("span", null, `${pm.icon} ${pm.label}`));
+      })
+    );
+    const body = el("div", { class: "col", style: { gap: "10px" } },
+      el("p", { class: "muted", style: { margin: 0, fontSize: "12.5px", lineHeight: "1.6" } },
+        `选择使用这张 ${sl.ratio || state.coverRatio} 封面的平台。发布时系统会自动为对应平台匹配此封面（同一平台仅绑定到一张封面）。`
+      ),
+      listEl
+    );
+    showModal(`关联发布平台 · ${sl.ratio || state.coverRatio}`, body, [
+      el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
+      el("button", {
+        type: "button",
+        class: "btn btn-primary",
+        onClick: () => {
+          const picked = Array.from(current);
+          sl.platforms = picked;
+          const pickedSet = new Set(picked);
+          for (const other of state.slots) {
+            if (other.role === "cover" && other.id !== sl.id && Array.isArray(other.platforms)) {
+              other.platforms = other.platforms.filter((p) => !pickedSet.has(p));
+            }
+          }
+          closeModal();
+          renderFlow();
+          session.persist();
+          persistArticleMeta();
+          toast("已更新封面关联平台");
+        },
+      }, "保存关联"),
+    ]);
+  }
+
+  function addCoverPresetSlot(preset) {
+    const coverSlots = (state.slots || []).filter((s) => s.role === "cover");
+    const existing = coverSlots.find((s) => (s.ratio || state.coverRatio) === preset.ratio);
+    if (existing) {
+      activeCoverSlotId = existing.id;
+      coverAddMenuOpen = false;
+      renderFlow();
+      return;
+    }
+    const primary = coverSlots.find((s) => s.imagePath) || coverSlots[0] || null;
+    const presetSet = new Set(preset.platforms || []);
+    for (const other of coverSlots) {
+      if (!Array.isArray(other.platforms)) other.platforms = inferDefaultPlatformsForCover(other);
+      other.platforms = other.platforms.filter((p) => !presetSet.has(p));
+    }
+    const newSlot = {
+      id: randomId(),
+      role: "cover",
+      selected: true,
+      title: `文章封面 (${preset.ratio})`,
+      theme: (primary?.theme || state.title || "文章封面").trim(),
+      layout: primary?.layout || "",
+      ratio: preset.ratio,
+      platforms: [...(preset.platforms || [])],
+      anchor: "",
+      imagePath: "",
+      variants: [],
+      error: "",
+    };
+    const firstInlineIdx = state.slots.findIndex((s) => s.role !== "cover");
+    if (firstInlineIdx >= 0) state.slots.splice(firstInlineIdx, 0, newSlot);
+    else state.slots.push(newSlot);
+    activeCoverSlotId = newSlot.id;
+    coverAddMenuOpen = false;
+    renderFlow();
+    renderPreviewStage();
+    syncBottomBar();
+    session.persist();
+    persistArticleMeta();
+  }
+
+  function renderCoverDeck(coverSlots) {
+    if (!coverSlots || !coverSlots.length) return null;
+    coverSlots.forEach((sl) => {
+      if (!sl.id) sl.id = randomId();
+      if (!Array.isArray(sl.platforms)) sl.platforms = inferDefaultPlatformsForCover(sl);
+    });
+    let activeSlot = coverSlots.find((s) => s.id === activeCoverSlotId) || coverSlots[0];
+    activeCoverSlotId = activeSlot.id;
+
+    const existingRatios = new Set(coverSlots.map((s) => String(s.ratio || state.coverRatio).trim()));
+    const availablePresets = COVER_PRESETS.filter((p) => !existingRatios.has(p.ratio));
+
+    const deckBar = el("div", { class: "ic-cover-deck-bar" },
+      ...coverSlots.map((sl) => {
+        const rText = sl.ratio || state.coverRatio;
+        const isAct = sl.id === activeSlot.id;
+        const isBusy = Boolean(slotActiveStatus(sl.id));
+        const hasImg = Boolean(sl.imagePath);
+        const platLabel = formatCoverPlatformSummary(sl.platforms);
+        return el("button", {
+          type: "button",
+          class: "ic-cover-tab" + (isAct ? " is-active" : "") + (hasImg ? " is-done" : ""),
+          title: `${rText} · 关联：${platLabel}`,
+          onClick: () => {
+            if (activeCoverSlotId === sl.id) return;
+            activeCoverSlotId = sl.id;
+            coverAddMenuOpen = false;
+            renderFlow();
+          },
+        },
+          el("span", { class: "ic-cover-tab-glyph", "aria-hidden": "true" }, ratioGlyphFor(rText)),
+          el("span", { class: "ic-cover-tab-ratio" }, rText),
+          el("span", { class: "ic-cover-tab-plats" }, platLabel),
+          isBusy
+            ? el("span", { class: "ic-cover-tab-dot is-busy", title: "生成中" }, "⏳")
+            : (hasImg ? el("span", { class: "ic-cover-tab-dot is-done", "aria-label": "已生成" }) : null)
+        );
+      })
+    );
+
+    if (availablePresets.length > 0) {
+      const addWrap = el("div", { class: "ic-cover-add-wrap" },
+        el("button", {
+          type: "button",
+          class: "ic-cover-tab is-add",
+          title: "为其他平台添加专属尺寸封面（如头条/百家号 3:2、知乎 16:9、小红书 3:4）",
+          onClick: (ev) => {
+            ev.stopPropagation();
+            coverAddMenuOpen = !coverAddMenuOpen;
+            renderFlow();
+          },
+        }, "＋ 添加尺寸")
+      );
+      if (coverAddMenuOpen) {
+        addWrap.appendChild(
+          el("div", { class: "ic-cover-add-menu", onClick: (ev) => ev.stopPropagation() },
+            ...availablePresets.map((p) =>
+              el("button", {
+                type: "button",
+                class: "ic-cover-add-item",
+                onClick: () => addCoverPresetSlot(p),
+              },
+                el("span", { class: "ic-cover-tab-glyph" }, p.glyph),
+                el("span", { class: "ic-cover-add-ratio" }, p.ratio),
+                el("span", { class: "ic-cover-add-desc" }, `${p.label} · ${formatCoverPlatformSummary(p.platforms)}`)
+              )
+            )
+          )
+        );
+      }
+      deckBar.appendChild(addWrap);
+    }
+
+    const activeStatus = slotActiveStatus(activeSlot.id);
+    const isGenerating = Boolean(activeStatus);
+    const ratioText = activeSlot.ratio || state.coverRatio;
+    const primaryDoneCover = coverSlots.find((s) => s.id !== activeSlot.id && Boolean(s.imagePath)) || null;
+
+    let stageNode;
+    if (activeSlot.imagePath && !isGenerating) {
+      stageNode = el("div", {
+        class: "ic-art-cover-banner-stage",
+        style: { aspectRatio: ratioToCss(ratioText) },
+        title: "点击查看大图",
+        onClick: () => openLightbox(activeSlot.imagePath, activeSlot.title || state.title || "文章封面"),
+      },
+        (() => {
+          const cImg = el("img", { src: localImg(activeSlot.imagePath), alt: activeSlot.title || state.title || "文章封面", "data-local-fallback": "1" });
+          cImg.addEventListener("error", () => {
+            cImg.replaceWith(el("div", { class: "muted", style: { display: "grid", placeItems: "center", width: "100%", height: "100%", fontSize: "12px" } }, "本地封面图已移动或删除"));
+          });
+          return cImg;
+        })(),
+        el("span", { class: "ic-art-cover-pill" }, `${ratioText} · ${formatCoverPlatformSummary(activeSlot.platforms)}`),
+        el("div", { class: "ic-art-cover-actions", onClick: (ev) => ev.stopPropagation() },
+          el("button", {
+            type: "button",
+            class: "ic-art-cover-act",
+            title: "设置该尺寸封面关联的发布平台",
+            onClick: () => openCoverPlatformsModal(activeSlot),
+          }, "🏷 关联平台"),
+          el("button", {
+            type: "button",
+            class: "ic-art-cover-act",
+            title: "从作品库、图库或本地换一张封面",
+            onClick: () => pickImageForSlot(activeSlot, { initialTab: "works" }),
+          }, "🖼 换封面"),
+          el("button", {
+            type: "button",
+            class: "ic-art-cover-act",
+            title: primaryDoneCover ? "沿用主封面画风重新绘制此尺寸" : "按当前参数用 AI 重新绘制封面",
+            onClick: () => runGenerate(activeSlot.id, false, primaryDoneCover ? { deriveFromCover: primaryDoneCover } : null),
+          }, "✨ AI 重绘"),
+          el("button", {
+            type: "button",
+            class: "ic-art-cover-act",
+            title: "调整封面提示词、比例或切换历史版本",
+            onClick: () => openSlotPromptDialog(activeSlot),
+          }, (activeSlot.variants || []).length > 1 ? `调参数 (${activeSlot.variants.length})` : "调参数"),
+          el("button", {
+            type: "button",
+            class: "ic-art-cover-act is-danger",
+            title: "移除这张封面",
+            onClick: () => {
+              state.slots = state.slots.filter((s) => s.id !== activeSlot.id);
+              activeCoverSlotId = "";
+              renderFlow();
+              renderPreviewStage();
+              syncBottomBar();
+              session.persist();
+              persistArticleMeta();
+            },
+          }, "× 移除")
+        )
+      );
+    } else if (!isGenerating && primaryDoneCover) {
+      stageNode = el("div", { class: "ic-cover-derive-stage" },
+        el("div", { class: "ic-cover-derive-preview", style: { aspectRatio: ratioToCss(ratioText) } },
+          el("span", { class: "ic-cover-derive-badge" }, `${ratioGlyphFor(ratioText)} ${ratioText} · ${formatCoverPlatformSummary(activeSlot.platforms)}`),
+          el("span", { class: "muted", style: { fontSize: "12px" } }, "将沿用主封面画风与构图重绘为此比例")
+        ),
+        el("div", { class: "ic-cover-derive-actions" },
+          el("button", {
+            type: "button",
+            class: "btn btn-sm btn-primary",
+            onClick: () => runGenerate(activeSlot.id, false, { deriveFromCover: primaryDoneCover }),
+          }, `✨ 沿用主封面画风生成 ${ratioText}`),
+          el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            onClick: () => pickImageForSlot(activeSlot, { initialTab: "works" }),
+          }, "🖼 选图"),
+          el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            onClick: () => openCoverPlatformsModal(activeSlot),
+          }, "🏷 关联平台"),
+          el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            onClick: () => openSlotPromptDialog(activeSlot),
+          }, "调提示词"),
+          el("button", {
+            type: "button",
+            class: "btn btn-sm btn-ghost",
+            title: "移除此尺寸封面槽",
+            onClick: () => {
+              state.slots = state.slots.filter((s) => s.id !== activeSlot.id);
+              activeCoverSlotId = "";
+              renderFlow();
+              syncBottomBar();
+              session.persist();
+              persistArticleMeta();
+            },
+          }, "× 移除")
+        ),
+        activeSlot.error ? el("div", { class: "badge badge-err" }, activeSlot.error) : null
+      );
+    } else {
+      stageNode = renderSlotCard(activeSlot, 0, "固定在文章开头");
+    }
+
+    return el("section", { class: "ic-cover-deck", dataset: { role: "cover-deck" } },
+      deckBar,
+      stageNode
+    );
+  }
+
   function renderSlotCard(sl, inlineNo, anchorDesc, isOrphan = false) {
     if (!sl.id) sl.id = randomId();
     if (!Array.isArray(sl.variants)) sl.variants = sl.imagePath ? [sl.imagePath] : [];
@@ -8207,6 +8532,10 @@ export async function renderArticle(root, ctx, params = {}) {
         role: sl.role === "cover" ? "cover" : "inline",
         filename: String(sl.imagePath).split(/[\\/]/).pop() || `slot_${idx}.png`,
         placeholder,
+        ...(sl.role === "cover" ? {
+          ratio: sl.ratio || state.coverRatio || "2.35:1",
+          platforms: inferDefaultPlatformsForCover(sl),
+        } : {}),
       });
       if (sl.role !== "cover" && sl.anchor && mdWithSlots.includes(sl.anchor)) {
         const pos = mdWithSlots.indexOf(sl.anchor) + sl.anchor.length;
@@ -8500,7 +8829,7 @@ export async function renderArticle(root, ctx, params = {}) {
     }
   }
 
-  async function runGenerate(target, confirmed) {
+  async function runGenerate(target, confirmed, genOpts = null) {
     if (state.fusion && (!state.style || !state.style2)) {
       toast("双画风融合请先在「⚙ 配图参数」中选择角色与场景画风");
       return;
@@ -8591,6 +8920,15 @@ export async function renderArticle(root, ctx, params = {}) {
       }
       const effLayout = sl.layout || state.layout;
       const isComic = state.mode !== "pure-image" && isComicStoryboardLayout(effLayout, layouts);
+      const deriveRefPath = (sl.role === "cover" && genOpts?.deriveFromCover?.imagePath)
+        ? String(genOpts.deriveFromCover.imagePath).trim()
+        : "";
+      if (deriveRefPath) {
+        itemExtra = [
+          itemExtra,
+          `请严格沿用参考封面的整体画风、色彩基调、角色造型与视觉气质，仅按 ${sl.ratio || state.coverRatio} 目标画幅比例重新优雅构图与排版，保持全平台封面风格高度一致。`,
+        ].filter(Boolean).join(" ");
+      }
       return {
         theme: themeText,
         style: state.style,
@@ -8604,6 +8942,7 @@ export async function renderArticle(root, ctx, params = {}) {
         ratio: sl.ratio || (sl.role === "cover" ? state.coverRatio : state.inlineRatio),
         mode: state.mode,
         extra: itemExtra,
+        ...(deriveRefPath ? { refs: [deriveRefPath] } : {}),
       };
     });
     if (preflightGeneratePermissions({

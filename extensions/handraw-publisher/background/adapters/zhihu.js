@@ -336,10 +336,12 @@ export async function publishZhihuDraft(jobId, article, override = {}, report = 
     }
 
     const baseHtml = prepareArticleHtml(article);
+    const targetCoverIdx = typeof override.coverMediaIdx === "number" ? override.coverMediaIdx : article.coverMediaIdx;
     const { html: uploadedHtml, coverUploaded } = await processArticleImages({
       html: baseHtml,
       jobId,
       mediaList: article.media || [],
+      coverMediaIdx: targetCoverIdx,
       uploadBlob: (blob) => uploadBlobToZhihu(blob),
       uploadRemoteUrl: (src) => uploadRemoteUrlToZhihu(src),
       skipPatterns: ["zhimg.com", ZHIHU_EQUATION_URL],

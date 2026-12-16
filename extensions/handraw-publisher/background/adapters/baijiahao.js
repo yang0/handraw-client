@@ -125,10 +125,12 @@ export async function publishBaijiahaoDraft(jobId, article, override = {}, repor
     const title = String(override.title || article.title || "未命名文章").trim().slice(0, 64);
     const baseHtml = prepareArticleHtml(article);
 
+    const targetCoverIdx = typeof override.coverMediaIdx === "number" ? override.coverMediaIdx : article.coverMediaIdx;
     const { html: content, coverUploaded } = await processArticleImages({
       html: baseHtml,
       jobId,
       mediaList: article.media || [],
+      coverMediaIdx: targetCoverIdx,
       uploadBlob: (blob, filename) => uploadBlobToBaijiahao(blob, filename),
       skipPatterns: ["baijiahao.baidu.com", "bdstatic.com", "bcebos.com"],
       onProgress: (idx, total) => {
