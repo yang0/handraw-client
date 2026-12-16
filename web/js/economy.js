@@ -685,16 +685,47 @@ export function maybeHandleAssetLockedError(err, { styles = [], layouts = [], ac
   });
 }
 
+function walletSvgIcon(kind) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 20 20");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("aria-hidden", "true");
+  svg.classList.add("wl-ico");
+  const add = (tag, attrs) => {
+    const n = document.createElementNS(ns, tag);
+    for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+    svg.appendChild(n);
+  };
+  if (kind === "shield") {
+    add("path", { d: "M10 2.2 16.5 4.8v4.7c0 4.1-2.8 7.1-6.5 8.3-3.7-1.2-6.5-4.2-6.5-8.3V4.8L10 2.2Z", stroke: "currentColor", "stroke-width": "1.6", "stroke-linejoin": "round" });
+    add("path", { d: "M7.2 10.1 9.1 12l3.8-4", stroke: "currentColor", "stroke-width": "1.6", "stroke-linecap": "round", "stroke-linejoin": "round" });
+  } else if (kind === "check") {
+    add("circle", { cx: "10", cy: "10", r: "8", stroke: "currentColor", "stroke-width": "1.6" });
+    add("path", { d: "M6.5 10.2 8.9 12.6 13.7 7.6", stroke: "currentColor", "stroke-width": "1.8", "stroke-linecap": "round", "stroke-linejoin": "round" });
+  } else if (kind === "lock") {
+    add("rect", { x: "4.2", y: "8.8", width: "11.6", height: "8.2", rx: "2.2", stroke: "currentColor", "stroke-width": "1.5" });
+    add("path", { d: "M6.8 8.8V6.4a3.2 3.2 0 0 1 6.4 0v2.4", stroke: "currentColor", "stroke-width": "1.5", "stroke-linecap": "round" });
+  }
+  return svg;
+}
+
+function paymentMethodTone(method) {
+  const s = `${method?.id || ""} ${method?.label || ""}`.toLowerCase();
+  if (s.includes("wechat") || s.includes("wx") || s.includes("微信")) return "wechat";
+  if (s.includes("alipay") || s.includes("ali") || s.includes("支付宝")) return "alipay";
+  return "default";
+}
+
 // A scoped device token can request a QR code, never a browser login.
 export async function openWallet(walletUrl = "https://handraw-style.com/?view=wallet", initialPurpose = "cash") {
   const targetUrl = String(walletUrl || "https://handraw-style.com/?view=wallet");
   const request = (action, fields = {}) => api("POST", "/api/account/wallet", { action, ...fields });
-  const body = el("div", { style: { display: "grid", gap: "14px" } });
-  const note = el("div", { role: "status", class: "muted" }, "正在确认充值账号…");
-  const submit = el("button", { type: "button", class: "btn btn-primary", disabled: true }, "生成支付码");
+  const root = el("div", { class: "wl-shell" });
+  const submit = el("button", { type: "button", class: "btn btn-primary wl-submit-btn", disabled: true }, "充值");
   const fallback = el("button", {
     type: "button",
-    class: "btn",
+    class: "btn wl-web-btn",
     onClick: () => {
       markExternalWalletOpened();
       openURL(targetUrl);
@@ -702,86 +733,355 @@ export async function openWallet(walletUrl = "https://handraw-style.com/?view=wa
   }, "网页钱包与账单 ↗");
   let stopped = false;
   let timer;
-  body.append(note);
-  showModal("充值钱包", body, [fallback, submit], { onClose() {
-    stopped = true;
-    clearTimeout(timer);
-  } });
+
+  const loadingView = el("div", { class: "wl-loading" },
+    el("span", { class: "wl-pulse-dot", "aria-hidden": "true" }),
+    el("span", { role: "status" }, "正在核对官方充值通道与当前账号…")
+  );
+  root.append(loadingView);
+
+  showModal("钱包充值", root, [fallback, submit], {
+    className: "modal-wallet-recharge",
+    onClose() {
+      stopped = true;
+      clearTimeout(timer);
+    },
+  });
+
   try {
     const { username, userId, methods } = await request("options");
     if (stopped) return;
-    const account = el("strong", {}, "充值账号  @" + username);
-    const purpose = el("select", { class: "select" },
-      el("option", { value: "cash" }, "现金余额"),
-      el("option", { value: "points" }, "积分（1 元 = 10 积分）"));
-    purpose.value = initialPurpose;
-    const amount = el("input", { class: "input", type: "number", min: 1, max: 10000, step: 1, placeholder: "1–10000 的整数" });
-    const method = el("select", { class: "select" },
-      methods.map(m => el("option", { value: m.id }, m.label)));
-    const field = (label, input) => el("label", { style: { display: "grid", gap: "6px" } }, label, input);
-    note.textContent = "请核对账号和用途，扫码支付后自动刷新余额。";
-    body.replaceChildren(account, field("充值用途", purpose), field("金额（元）", amount), field("支付方式", method), note);
-    submit.disabled = false;
-    amount.focus();
-    submit.onclick = async () => {
-      const yuan = amount.valueAsNumber;
-      if (!Number.isInteger(yuan) || yuan < 1 || yuan > 10000) {
-        note.textContent = "请输入 1 至 10000 的整数金额。";
-        amount.focus();
-        return;
-      }
-      const controls = [submit, amount, purpose, method];
-      controls.forEach(c => c.disabled = true);
-      note.textContent = "正在生成支付码…";
-      try {
-        const order = await request("create", { userId, purpose: purpose.value, amountYuan: yuan, paymentMethod: method.value });
-        if (stopped) return;
-        if (order.amountCents !== yuan * 100 || !order.qrImageUrl?.startsWith("data:image/png;base64,")) {
-          throw new Error("请在网页钱包核对订单。");
+    const methodList = Array.isArray(methods) && methods.length ? methods : [{ id: "wechat", label: "微信支付" }];
+    let selectedPurpose = initialPurpose === "points" ? "points" : "cash";
+    let selectedMethodId = methodList[0].id;
+    let currentYuan = 10;
+
+    const buildAccountBanner = () => el("div", { class: "wl-account-card" },
+      el("div", { class: "wl-account-left" },
+        el("span", { class: "wl-seal-badge", "aria-hidden": "true" }, walletSvgIcon("shield")),
+        el("div", { class: "wl-account-meta" },
+          el("span", { class: "wl-account-kicker" }, "手绘风官方直充账户"),
+          el("strong", { class: "wl-account-name" }, "@" + username)
+        )
+      ),
+      el("span", { class: "wl-verified-pill" }, "实时到账")
+    );
+
+    const renderFormStage = (errMsg = "") => {
+      clearTimeout(timer);
+      const formWrap = el("div", { class: "wl-form" });
+
+      // 1. Purpose segmented cards
+      const purposeDefs = [
+        { id: "cash", title: "现金余额", sub: "用于生图、热榜与云端数据" },
+        { id: "points", title: "社区积分", sub: "1 元 = 10 积分 · 解锁画风" },
+      ];
+      const purposeGrid = el("div", { class: "wl-purpose-grid", role: "radiogroup", "aria-label": "充值用途" });
+      const pointsPreview = el("span", { class: "wl-amount-preview" });
+      const syncPreview = () => {
+        const y = Number(amountInput.value);
+        if (selectedPurpose === "points" && Number.isInteger(y) && y >= 1 && y <= 10000) {
+          pointsPreview.textContent = `预计到账 ${y * 10} 积分`;
+          pointsPreview.hidden = false;
+        } else {
+          pointsPreview.textContent = "";
+          pointsPreview.hidden = true;
         }
-        const summary = el("div", {}, purpose.selectedOptions[0].text + " · ¥" + yuan + " · " + method.selectedOptions[0].text + "扫码");
-        body.replaceChildren(account, summary, el("img", { src: order.qrImageUrl, alt: "支付二维码",
-          style: { width: "240px", maxWidth: "100%", margin: "auto", imageRendering: "pixelated" } }), note);
-        note.textContent = "等待支付，到账后自动刷新。";
-        submit.textContent = "查询支付结果";
-        const until = Date.now() + 300000;
-        async function poll() {
-          clearTimeout(timer);
-          submit.disabled = true;
-          try {
-            const result = await request("status", { orderId: order.orderId });
-            if (stopped) return;
-            if (result.status === "paid") {
-              body.replaceChildren(account, el("strong", {}, "已到账 · ¥" + yuan));
-              submit.textContent = "完成";
-              submit.onclick = closeModal;
-              submit.disabled = false;
-              notifyBalanceUpdated({ source: "wallet_qr", yuan, purpose: purpose.value });
-              return;
-            }
-            if (result.status !== "pending") {
-              body.replaceChildren(account, "订单状态已变化，请在网页钱包核对。");
-              return;
-            }
-            note.textContent = "暂未确认到账，请勿重复支付。";
-          } catch {
-            note.textContent = "暂时无法查询，请稍后重试，勿重复支付。";
-          }
+      };
+
+      const purposeBtns = [];
+      for (const def of purposeDefs) {
+        const btn = el("button", {
+          type: "button",
+          class: "wl-purpose-card" + (selectedPurpose === def.id ? " is-active" : ""),
+          role: "radio",
+          "aria-checked": String(selectedPurpose === def.id),
+          onClick: () => {
+            selectedPurpose = def.id;
+            purposeBtns.forEach(({ id, node }) => {
+              const on = id === selectedPurpose;
+              node.classList.toggle("is-active", on);
+              node.setAttribute("aria-checked", String(on));
+            });
+            syncPreview();
+          },
+        },
+          el("div", { class: "wl-purpose-head" },
+            el("strong", { class: "wl-purpose-title" }, def.title),
+            el("span", { class: "wl-radio-dot", "aria-hidden": "true" })
+          ),
+          el("span", { class: "wl-purpose-sub" }, def.sub)
+        );
+        purposeBtns.push({ id: def.id, node: btn });
+        purposeGrid.append(btn);
+      }
+
+      // 2. Quick amount presets + custom input
+      const presets = [10, 30, 50, 100];
+      const presetRow = el("div", { class: "wl-preset-row", role: "group", "aria-label": "常用充值金额" });
+      const amountInput = el("input", {
+        class: "wl-amount-input",
+        type: "number",
+        inputmode: "numeric",
+        min: 1,
+        max: 10000,
+        step: 1,
+        value: String(currentYuan),
+        placeholder: "输入 1–10000 整数金额",
+        "aria-label": "充值金额（元）",
+      });
+
+      const presetBtns = presets.map((val) => {
+        const b = el("button", {
+          type: "button",
+          class: "wl-preset-chip" + (currentYuan === val ? " is-active" : ""),
+          onClick: () => {
+            currentYuan = val;
+            amountInput.value = String(val);
+            syncPresets();
+            syncPreview();
+            statusNote.classList.remove("is-err");
+            statusNote.textContent = "";
+          },
+        }, `¥${val}`);
+        presetRow.append(b);
+        return { val, node: b };
+      });
+
+      const syncPresets = () => {
+        const v = Number(amountInput.value);
+        presetBtns.forEach(({ val, node }) => node.classList.toggle("is-active", v === val));
+      };
+
+      amountInput.addEventListener("input", () => {
+        const v = Number(amountInput.value);
+        if (Number.isFinite(v)) currentYuan = v;
+        syncPresets();
+        syncPreview();
+      });
+      amountInput.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && !submit.disabled) {
+          e.preventDefault();
+          submit.click();
+        }
+      });
+
+      const amountBox = el("div", { class: "wl-amount-box" },
+        el("span", { class: "wl-yen-sign", "aria-hidden": "true" }, "¥"),
+        amountInput,
+        pointsPreview
+      );
+
+      // 3. Payment methods
+      const methodGrid = el("div", { class: "wl-method-grid", role: "radiogroup", "aria-label": "支付方式" });
+      const methodBtns = [];
+      for (const m of methodList) {
+        const tone = paymentMethodTone(m);
+        const btn = el("button", {
+          type: "button",
+          class: `wl-method-card is-${tone}` + (selectedMethodId === m.id ? " is-active" : ""),
+          role: "radio",
+          "aria-checked": String(selectedMethodId === m.id),
+          onClick: () => {
+            selectedMethodId = m.id;
+            methodBtns.forEach(({ id, node }) => {
+              const on = id === selectedMethodId;
+              node.classList.toggle("is-active", on);
+              node.setAttribute("aria-checked", String(on));
+            });
+          },
+        },
+          el("span", { class: `wl-method-dot is-${tone}`, "aria-hidden": "true" }),
+          el("span", { class: "wl-method-label" }, m.label)
+        );
+        methodBtns.push({ id: m.id, node: btn });
+        methodGrid.append(btn);
+      }
+
+      const statusNote = el("div", { role: "status", class: "wl-status-note" + (errMsg ? " is-err" : "") }, errMsg);
+
+      const trustStrip = el("div", { class: "wl-trust-strip" },
+        walletSvgIcon("lock"),
+        el("span", null, "官方加密直连 · 支付成功后自动刷新余额 · 账单可在网页端查询")
+      );
+
+      formWrap.append(
+        buildAccountBanner(),
+        el("div", { class: "wl-section" },
+          el("div", { class: "wl-section-label" }, "充值用途"),
+          purposeGrid
+        ),
+        el("div", { class: "wl-section" },
+          el("div", { class: "wl-section-label" }, "充值金额（元）"),
+          presetRow,
+          amountBox
+        ),
+        el("div", { class: "wl-section" },
+          el("div", { class: "wl-section-label" }, "支付方式"),
+          methodGrid
+        ),
+        statusNote,
+        trustStrip
+      );
+
+      root.replaceChildren(formWrap);
+      syncPreview();
+
+      submit.hidden = false;
+      submit.disabled = false;
+      submit.textContent = "充值";
+      submit.onclick = async () => {
+        const yuan = amountInput.valueAsNumber;
+        if (!Number.isInteger(yuan) || yuan < 1 || yuan > 10000) {
+          statusNote.classList.add("is-err");
+          statusNote.textContent = "请输入 1 至 10000 之间的整数金额。";
+          amountInput.focus();
+          return;
+        }
+        currentYuan = yuan;
+        const disableAll = (flag) => {
+          submit.disabled = flag;
+          amountInput.disabled = flag;
+          purposeBtns.forEach(({ node }) => { node.disabled = flag; });
+          presetBtns.forEach(({ node }) => { node.disabled = flag; });
+          methodBtns.forEach(({ node }) => { node.disabled = flag; });
+        };
+        disableAll(true);
+        submit.textContent = "正在发起充值…";
+        statusNote.classList.remove("is-err");
+        statusNote.textContent = "正在向官方收银台安全创建订单…";
+        try {
+          const order = await request("create", {
+            userId,
+            purpose: selectedPurpose,
+            amountYuan: yuan,
+            paymentMethod: selectedMethodId,
+          });
           if (stopped) return;
-          submit.disabled = false;
-          if (Date.now() < until) timer = setTimeout(poll, 4000);
-          else body.replaceChildren(account, "已停止自动查询，请手动查询支付结果。");
+          if (order.amountCents !== yuan * 100 || !order.qrImageUrl?.startsWith("data:image/png;base64,")) {
+            throw new Error("订单校验未通过，请在网页钱包核对订单。");
+          }
+          const methodObj = methodList.find((m) => m.id === selectedMethodId) || methodList[0];
+          renderQrStage(order, yuan, selectedPurpose, methodObj);
+        } catch (err) {
+          if (stopped) return;
+          disableAll(false);
+          submit.textContent = "充值";
+          statusNote.classList.add("is-err");
+          statusNote.textContent = err.message || "发起充值失败，可前往网页钱包核对。";
         }
-        submit.onclick = poll;
-        submit.disabled = false;
-        timer = setTimeout(poll, 4000);
-      } catch (err) {
-        note.textContent = err.message || "生成失败，请在网页钱包核对订单。";
-        controls.forEach(c => c.disabled = false);
-      }
+      };
     };
+
+    const renderQrStage = (order, yuan, purposeVal, methodObj) => {
+      const purposeText = purposeVal === "points" ? `社区积分（${yuan * 10} 积分）` : "现金余额";
+      const methodLabel = methodObj?.label || "扫码支付";
+      const tone = paymentMethodTone(methodObj);
+      const pollStatusText = el("span", { role: "status" }, `请使用${methodLabel}扫码，到账后自动刷新`);
+      const pollRow = el("div", { class: "wl-poll-row" },
+        el("span", { class: "wl-pulse-dot", "aria-hidden": "true" }),
+        pollStatusText
+      );
+
+      const backBtn = el("button", {
+        type: "button",
+        class: "wl-link-btn",
+        onClick: () => renderFormStage(),
+      }, "← 返回修改金额");
+
+      const qrWrap = el("div", { class: "wl-qr-stage" },
+        buildAccountBanner(),
+        el("div", { class: "wl-order-ticket" },
+          el("div", { class: "wl-ticket-row" },
+            el("span", { class: "wl-ticket-k" }, purposeText),
+            el("strong", { class: "wl-ticket-amt" }, `¥${yuan}`)
+          ),
+          el("div", { class: "wl-ticket-sub" },
+            el("span", { class: `wl-method-dot is-${tone}`, "aria-hidden": "true" }),
+            el("span", null, methodLabel),
+            backBtn
+          )
+        ),
+        el("div", { class: "wl-qr-frame" },
+          el("span", { class: "wl-qr-corner is-tl", "aria-hidden": "true" }),
+          el("span", { class: "wl-qr-corner is-tr", "aria-hidden": "true" }),
+          el("span", { class: "wl-qr-corner is-bl", "aria-hidden": "true" }),
+          el("span", { class: "wl-qr-corner is-br", "aria-hidden": "true" }),
+          el("img", { class: "wl-qr-img", src: order.qrImageUrl, alt: `${methodLabel}扫码支付` })
+        ),
+        pollRow,
+        el("div", { class: "wl-trust-strip" },
+          walletSvgIcon("lock"),
+          el("span", null, "单笔订单安全校验 · 请勿重复支付 · 支付完成后自动入账")
+        )
+      );
+
+      root.replaceChildren(qrWrap);
+      submit.textContent = "已支付，核对结果";
+      submit.disabled = false;
+
+      const until = Date.now() + 300000;
+      async function poll() {
+        clearTimeout(timer);
+        submit.disabled = true;
+        try {
+          const result = await request("status", { orderId: order.orderId });
+          if (stopped) return;
+          if (result.status === "paid") {
+            notifyBalanceUpdated({ source: "wallet_qr", yuan, purpose: purposeVal });
+            renderPaidStage(yuan, purposeVal);
+            return;
+          }
+          if (result.status !== "pending") {
+            pollRow.classList.add("is-warn");
+            pollStatusText.textContent = "订单状态已变化，请在网页钱包核对账单。";
+            submit.textContent = "返回重试";
+            submit.onclick = () => renderFormStage();
+            submit.disabled = false;
+            return;
+          }
+          pollStatusText.textContent = "暂未确认到账，请稍候（请勿重复支付）";
+        } catch {
+          pollStatusText.textContent = "暂时无法查询，请稍后重试（请勿重复支付）";
+        }
+        if (stopped) return;
+        submit.disabled = false;
+        if (Date.now() < until) {
+          timer = setTimeout(poll, 4000);
+        } else {
+          pollStatusText.textContent = "已停止自动查询，支付后可点右下角手动核对。";
+        }
+      }
+      submit.onclick = poll;
+      timer = setTimeout(poll, 4000);
+    };
+
+    const renderPaidStage = (yuan, purposeVal) => {
+      clearTimeout(timer);
+      const detailText = purposeVal === "points"
+        ? `+${yuan * 10} 积分（实付 ¥${yuan}）`
+        : `+¥${yuan}.00 现金余额`;
+      const paidView = el("div", { class: "wl-paid-stage" },
+        el("div", { class: "wl-paid-emblem", "aria-hidden": "true" }, walletSvgIcon("check")),
+        el("strong", { class: "wl-paid-title" }, "充值已到账"),
+        el("div", { class: "wl-paid-amount" }, detailText),
+        el("div", { class: "wl-paid-meta" }, `账户 @${username} · 余额已自动刷新至当前页面`)
+      );
+      root.replaceChildren(paidView);
+      submit.textContent = "完成";
+      submit.onclick = closeModal;
+      submit.disabled = false;
+    };
+
+    renderFormStage();
   } catch (err) {
-    note.textContent = (err.message || "客户端充值暂不可用") + "，可前往网页钱包。";
+    if (stopped) return;
+    root.replaceChildren(
+      el("div", { class: "wl-error-stage" },
+        el("div", { class: "wl-error-title" }, "客户端直充暂不可用"),
+        el("p", { class: "wl-error-desc" }, (err?.message || "暂时无法连接官方收银台") + "，请点击下方「网页钱包与账单 ↗」完成充值，切回客户端后余额会自动同步。")
+      )
+    );
     submit.hidden = true;
   }
 }
