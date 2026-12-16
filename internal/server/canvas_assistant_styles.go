@@ -630,7 +630,7 @@ func (s *Server) buildCanvasAssistantPrompt(ctx context.Context, userPrompt stri
     {"id":"%s","reason":"简短中文推荐理由（10-22字）"}
   ],
   "nodes": [
-    {"id":"params","type":"parameters","mode":"cartesian","x":36,"y":36,"fieldOrder":["prompt","style1","layout","ratio","mode"],"fields":{"prompt":["主题：这张图要讲述的故事、叙事内容或核心要点（不写镜头构图与留白）\n文案：呈现在这张图上的精炼文案"],"style1":["%s"],"layout":["SC-008"],"ratio":["3:4"],"mode":["graphic-text"]}},
+    {"id":"params","type":"parameters","mode":"cartesian","x":36,"y":36,"fieldOrder":["prompt","style1","layout","ratio","mode"],"fields":{"prompt":["主题：这张图要讲述的故事、叙事内容或核心要点（不写镜头构图与留白）\n文案：呈现在这张图上的精炼文案"],"style1":["%s"],"layout":["<从图型目录按内容挑选的编号>"],"ratio":["3:4"],"mode":["graphic-text"]}},
     {"id":"output","type":"output","mode":"cartesian","repeat":1,"resolution":"1k","x":500,"y":36}
   ],
   "edges": [
@@ -648,9 +648,10 @@ func (s *Server) buildCanvasAssistantPrompt(ctx context.Context, userPrompt stri
    - 正确示范：「主题：清晨六点的成都老巷，小面馆刚升起第一缕热气，老板一筷挑起挂满红油的小面，整条街的烟火气从这一碗开始醒来。\n文案：来成都的第一口烟火气，藏在清晨六点的老巷小面里」
    - 严禁把同一张图的内容拆分成多条 prompt；同一张图的「主题 + 文案」必须保留在 1 条 prompt 中。
 3. 单图优先：当用户说「做一张图 / 画1张 / 单张 / 一张海报」或只描述了一张完整画面、没有要求「多张 / 系列 / 套图 / 组图 / 多页图文 / 分段输出图片 / 多个版本 / 对比不同画风」时，fields.prompt 必须严格只有 1 条完整提示词，style1/layout/ratio/mode 也各只放 1 项，且 output.repeat = 1（总预计输出 = 1 张）。
-4. 多图/系列/分段拆图场景（如小红书 4-6 张图）：
-   - 若只变化 prompt，保持 style1/layout/ratio/mode 各只放 1 项（不要把相同的 style1 重复放 6 份！），此时 6 条 prompt × 1 项画风 = 6 张图。
-   - 若同时为每张图分别指定了对应的 text（画面文字）或 layout（图型），必须把 parameters（或 combine/output）的 mode 设为 "zip"（按顺序一一配对），并确保多项数组长度完全一致（例如 6 条 prompt 配 6 条 text + mode:"zip" = 6 张图，绝不能用 "cartesian" 导致 6×6=36 张！）。
+4. 多图/系列/分段拆图场景（如小红书 4-6 张图）与**图型挑选铁律**：
+   - **严禁偷懒一律填 SC-008！** 必须结合每页的内容形态从「可选图型目录」挑选最匹配的编号：封面可选 SC-001 / SC-023 / SC-014 / SC-008 等，干货清单/总结页优先用 IG-007 / IG-003 / SC-010 / SC-020 / IG-032，步骤流程用 IG-008 / IG-004 / IG-009，对比评测用 IG-005 / SC-003，情绪叙事/金句用 SC-005 / SC-007 / SC-024 / SC-025。
+   - 若只变化 prompt，保持 style1/ratio/mode 各只放 1 项（不要把相同的 style1 重复放 6 份！），此时 6 条 prompt × 1 项画风 = 6 张图。
+   - 若同时为每张图分别指定了对应的 layout（推荐：封面+干货+总结各自配不同图型）或 text，必须把 parameters（或 combine/output）的 mode 设为 "zip"（按顺序一一配对），并确保多项数组长度完全一致（例如 6 条 prompt 配 6 条 layout + mode:"zip" = 6 张图，绝不能用 "cartesian" 导致 6×6=36 张！）。
    - 仅当用户明确要求「画风对比 / 比例横评 / 多维组合矩阵」时，才允许在多个维度放多项并使用 mode:"cartesian"。
    - output.repeat 必须设为 1！绝不要把用户要的总张数（例如 6 张）填到 repeat 里（否则会变成 6×6=36 张重复图）。
 5. 节点精简：仅当用户提到小红书、发笔记、配图和文案一起出、写标题/正文/标签时，才添加 copy 节点与 post 节点；普通单图/纯出图只需 parameters + output（需要垫图/参考图时再加 reference）。

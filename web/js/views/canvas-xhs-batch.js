@@ -262,7 +262,7 @@ export function normalizeXhsBatchNode(n, catalog) {
       gateMode: ["canary", "plan_first", "plan_each", "auto"].includes(n.gateMode) ? n.gateMode : "canary",
       styleStrategy: ["single", "pool_round_robin", "pool_ai", "ai_auto"].includes(n.styleStrategy) ? n.styleStrategy : "single",
       style1,
-      layout: String(n.layout ?? "SC-008"),
+      layout: String(n.layout ?? ""),
       ratio: String(n.ratio || "3:4"),
       stylePool,
       onError: n.onError === "skip" ? "skip" : "pause",

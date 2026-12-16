@@ -198,7 +198,7 @@ func (s *Server) buildCanvasArchitectSystemPrompt(ctx context.Context, userTurnC
 "nodes": [
   {"id":"persona1","type":"persona","title":"1. 博主身份","x":40,"y":56,"presetId":"__custom__","name":"博主定位名","niche":"细分领域定位","audience":"目标受众","tone":"干货种草","pillars":"内容支柱","taboos":"避雷禁忌","defaultRatio":"3:4","defaultImageCount":6},
   {"id":"topics1","type":"topics","title":"2. 批量选题","x":420,"y":56,"defaultImageCount":6,"items":[{"id":"tp_1","topic":"具体高吸引选题1","angle":"切入抓手","imageCount":6,"enabled":true},{"id":"tp_2","topic":"具体高吸引选题2","angle":"切入抓手","imageCount":6,"enabled":true},{"id":"tp_3","topic":"具体高吸引选题3","angle":"切入抓手","imageCount":6,"enabled":true},{"id":"tp_4","topic":"具体高吸引选题4","angle":"切入抓手","imageCount":6,"enabled":true}]},
-  {"id":"runner1","type":"batch_runner","title":"3. 轮询出图+文","x":820,"y":56,"styleStrategy":"single","style1":"%s","ratio":"3:4","gateMode":"plan_first","onError":"pause","resolution":"1k"}
+  {"id":"runner1","type":"batch_runner","title":"3. 轮询出图+文","x":820,"y":56,"styleStrategy":"single","style1":"%s","layout":"","ratio":"3:4","gateMode":"plan_first","onError":"pause","resolution":"1k"}
 ],
 "edges": [
   {"id":"e_xb1","from":"persona1","to":"topics1"},
@@ -211,7 +211,7 @@ func (s *Server) buildCanvasArchitectSystemPrompt(ctx context.Context, userTurnC
 标准节点与连线示例（含参考图+出图+文案+笔记时的标准并联结构）：
 "nodes": [
   {"id":"ref1","type":"reference","title":"1. 参考图/截图素材","refMode":"bundle","defaultRole":"角色长相","x":36,"y":52,"refs":[]},
-  {"id":"params","type":"parameters","mode":"cartesian","x":36,"y":336,"fieldOrder":["prompt","style1","layout","ratio","mode"],"fields":{"prompt":["主题：第1页要讲述的故事或叙事内容\n文案：呈现在这张图上的精炼文案","主题：第2页承接展开的故事或核心要点\n文案：这一页图上的精炼文案"],"style1":["%s"],"layout":["SC-008"],"ratio":["3:4"],"mode":["graphic-text"]}},
+  {"id":"params","type":"parameters","mode":"zip","x":36,"y":336,"fieldOrder":["prompt","style1","layout","ratio","mode"],"fields":{"prompt":["主题：第1页要讲述的故事或叙事内容\n文案：呈现在这张图上的精炼文案","主题：第2页承接展开的故事或核心要点\n文案：这一页图上的精炼文案"],"style1":["%s"],"layout":["<从图型目录按第1页定位挑选>","<从图型目录按第2页定位挑选>"],"ratio":["3:4"],"mode":["graphic-text"]}},
   {"id":"output","type":"output","mode":"cartesian","repeat":1,"resolution":"1k","x":514,"y":52},
   {"id":"copy1","type":"copy","title":"小红书文案","platform":"xiaohongshu","tone":"干货种草","x":514,"y":336},
   {"id":"post1","type":"post","title":"小红书笔记","platform":"xiaohongshu","x":962,"y":176}
@@ -227,7 +227,15 @@ func (s *Server) buildCanvasArchitectSystemPrompt(ctx context.Context, userTurnC
 结构与出图铁律（必须严格遵守）：
 1. parameters.fields 内所有字段值（prompt、text、style1、layout、ratio、mode）都**必须是字符串数组 ["..."]**，绝不能写成单个字符串！且顶层 node.mode 只能是 "cartesian" 或 "zip"（图文/纯图模式写在 fields.mode: ["graphic-text"] 中）。
 2. 端口连线铁律：reference 与 parameters 都是左侧源头输入节点（无左侧输入圆点），**严禁连接 reference -> parameters**，也**严禁连接 output -> copy**！必须将 reference 和 parameters 并联直连到 output（需要配文时也并联直连到 copy），最后把 output 和 copy 汇入 post（若不需要参考图则省略 ref1；若不需要配文则省略 copy1 和 post1）。
-3. 出图数量控制：单张图 fields.prompt 只放 1 条；单篇多页套图（如小红书 6 张图）fields.prompt 放 6 条连续推进的叙事内容，style1 只放 1 项，若同时填了多项 text 或 layout，node.mode 必须设为 "zip"；output.repeat 固定为 1。
+3. 出图数量控制与**图型按内容智能挑选铁律**：
+   - 单张图 fields.prompt 只放 1 条；单篇多页套图（如小红书 6 张图）fields.prompt 放 6 条连续推进的叙事内容，style1 只放 1 项，output.repeat 固定为 1。
+   - **严禁偷懒一律填 SC-008！** 必须根据每页实际内容形态从上方「可选图型目录」中挑选最匹配的图型编号：
+     - 封面吸睛主视觉：按氛围选合适的封面卡（如 SC-001 / SC-023 / SC-014 / SC-008 / IG-001 等，不要每次都选同一个）；
+     - 干货要点/清单/避坑/总结页：优先选信息密度高、支持多要点的图型（如 IG-007 粗体标题标签小图卡、IG-003 左文右图信息图、SC-010 上下双格列表卡、SC-020 非对称信息卡、IG-032 编辑式知识信息图等）；
+     - 步骤/流程/方法论页：选流程步骤图型（如 IG-008、IG-004、IG-009）；
+     - 对比/评测/反差页：选对比分栏图型（如 IG-005、SC-003、SC-025）；
+     - 情绪故事/独白/金句页：选叙事或气泡卡（如 SC-005、SC-007、SC-024、SB-002、SB-006）。
+   - 多页套图若为每页搭配了不同图型（推荐！），fields.layout 长度必须与 fields.prompt 一致，且 parameters.mode 设为 "zip"（按顺序一一配对，绝不产生笛卡尔积爆炸）。
 4. 多画风对比矩阵：fields.prompt 放 1~3 个主题，fields.style1 放 2~3 个推荐画风，node.mode 设为 "cartesian"。
 5. **主题与文案叙事规则（严禁指挥画面与标封面）**：
    - 做小红书/图文套图时，**不要拆到单独的 fields.text 字段**，直接把「主题 + 文案」写在每条 fields.prompt 同一个框里（最终直接拼入生图提示词）：
