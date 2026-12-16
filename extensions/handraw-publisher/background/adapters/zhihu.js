@@ -134,15 +134,24 @@ async function uploadBlobToZhihu(blob) {
   }
   const tokenData = await tokenResp.json();
   const uploadFile = tokenData?.upload_file;
-  if (!uploadFile?.object_key) {
+  if (!uploadFile) {
     throw new Error("知乎未返回有效图片上传参数（请确认已登录知乎）");
   }
 
-  // Already exists on Zhihu CDN
+  // Already exists on Zhihu CDN (MD5 deduplication: state === 1 often omits object_key) (#595)
   if (uploadFile.state === 1) {
-    const detail = await waitForZhihuImageReady(uploadFile.image_id);
-    const key = detail.original_hash || uploadFile.object_key;
-    return { url: `https://pic4.zhimg.com/${key}` };
+    if (uploadFile.original_hash) {
+      return { url: `https://pic4.zhimg.com/${uploadFile.original_hash}` };
+    }
+    if (uploadFile.image_id) {
+      const detail = await waitForZhihuImageReady(uploadFile.image_id);
+      const key = detail.original_hash || uploadFile.object_key;
+      if (key) return { url: `https://pic4.zhimg.com/${key}` };
+    }
+  }
+
+  if (!uploadFile.object_key) {
+    throw new Error("知乎未返回有效图片上传参数（请确认已登录知乎）");
   }
 
   const token = tokenData.upload_token;
