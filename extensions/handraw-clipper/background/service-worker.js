@@ -763,13 +763,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         // Enrich Xiaohongshu / Douyin live tab clips from MAIN world (__INITIAL_STATE__ + Performance resource entries)
         // so playing a video in Chrome and clicking "收入爆款库" captures the playable MP4 videoUrl & comments too (#521, #528).
         const needsMainVideo = !hasLocalVideoUpload && !payload.videoUrl;
-        const needsMainComments = payload.platform === "xiaohongshu" && (!Array.isArray(payload.topComments) || payload.topComments.length === 0);
+        const needsMainComments = (payload.platform === "xiaohongshu" || payload.platform === "douyin") && (!Array.isArray(payload.topComments) || payload.topComments.length === 0);
         if ((needsMainVideo || needsMainComments) && (payload.platform === "xiaohongshu" || payload.platform === "douyin") && sender.tab.id) {
           try {
             const vidRes = await chrome.scripting.executeScript({
               target: { tabId: sender.tab.id },
               world: "MAIN",
-              func: (plat) => {
+              func: async (plat) => {
                 const pickHttp = (raw) => {
                   const s = String(raw || "").trim().replace(/^http:\/\//i, "https://");
                   return (s.startsWith("https://") && !s.startsWith("blob:")) ? s : "";
@@ -866,6 +866,33 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
                       }
                     } catch {}
                   }
+                  // Enrich Douyin hot comments from same-origin API in MAIN world (#586).
+                  try {
+                    const m = location.pathname.match(/\/(?:video|note)\/(\d{8,24})/) || location.search.match(/[?&]modal_id=(\d{8,24})/);
+                    if (m) {
+                      const resp = await fetch(`/aweme/v1/web/comment/list/?device_platform=webapp&aid=6383&channel=channel_pc_web&aweme_id=${encodeURIComponent(m[1])}&cursor=0&count=20&item_type=0&pc_client_type=1&version_code=170400&version_name=17.4.0`, { credentials: "include" });
+                      if (resp && resp.ok) {
+                        const data = await resp.json().catch(() => null);
+                        const list = Array.isArray(data?.comments) ? data.comments : [];
+                        const seen = new Set();
+                        for (const c of list) {
+                          const text = String(c?.text || "").replace(/\s+/g, " ").trim();
+                          if (!text || /^[\s.·…•]+$/.test(text) || seen.has(text)) continue;
+                          seen.add(text);
+                          const rec = {
+                            author: String(c?.user?.nickname || "抖音用户").trim().slice(0, 40) || "抖音用户",
+                            content: text.slice(0, 480),
+                            likes: Number(c?.digg_count || 0),
+                          };
+                          if (Number(c?.create_time) > 0) {
+                            try { rec.time = new Date(Number(c.create_time) * 1000).toISOString(); } catch {}
+                          }
+                          topComments.push(rec);
+                          if (topComments.length >= 20) break;
+                        }
+                      }
+                    }
+                  } catch {}
                 }
                 if (!videoUrl) {
                   const v = document.querySelector("video source[src], video");

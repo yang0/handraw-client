@@ -147,11 +147,27 @@
     const shares = pickText(["[data-e2e='video-player-share'] span", "[data-e2e='detail-video-share'] span"], container);
     const coverDataUrl = captureVideoFrame(activeVideo);
     const durationSec = activeVideo && Number.isFinite(activeVideo.duration) ? Math.round(activeVideo.duration) : 0;
-    const topComments = extractDomComments(document.querySelectorAll('[data-e2e="comment-item"], .comment-itemContainer'), (item) => ({
-      author: pickText(['[data-e2e="comment-username"]', ".comment-item-author-name", "a"], item),
-      content: pickText(['[data-e2e="comment-content"]', ".comment-item-content"], item),
-      likes: parseCount(pickText(['[data-e2e="comment-like-count"]', ".comment-item-like-count"], item)),
-    }));
+    const isDyNoise = (s) => {
+      const t = String(s || "").trim();
+      if (!t || /^[\s.·…•\-_~!?！？，。、:：;；/\\|]+$/.test(t)) return true;
+      return /^(作者|置顶|赞|赞过|作者赞过|回复|分享|举报|更多|展开|收起|展开\d+条回复|查看\d+条回复|IP属地.*|刚刚|昨天.*|\d+秒前|\d+分钟前|\d+小时前|\d+天前|\d+周前|\d+月前|\d+年前|\d{2,4}[-/.]\d{1,2}(?:[-/.]\d{1,2})?|\d+(?:\.\d+)?[万wWkK]?)$/.test(t);
+    };
+    const topComments = extractDomComments(document.querySelectorAll('[data-e2e="comment-item"], .comment-itemContainer'), (item) => {
+      const author = pickText(['[data-e2e="comment-username"]', ".comment-item-author-name", 'a[href*="/user/"]'], item);
+      let content = pickText(['[data-e2e="comment-content"]', ".comment-item-content", '[class*="comment-text"]'], item);
+      const lines = (item.innerText || "").split("\n").map((s) => s.trim()).filter(Boolean);
+      if (!content || isDyNoise(content)) {
+        content = lines.find((l) => l !== author && !isDyNoise(l)) || "";
+      }
+      if (isDyNoise(content)) content = "";
+      let cLikes = parseCount(pickText(['[data-e2e="comment-item-like-count"]', ".comment-item-like-count"], item));
+      if (!cLikes) {
+        for (let i = lines.length - 1; i >= 1; i--) {
+          if (/^\d+(?:\.\d+)?[万wWkK]?$/.test(lines[i])) { cLikes = parseCount(lines[i]); break; }
+        }
+      }
+      return { author: author || "抖音用户", content, likes: cLikes };
+    });
     return {
       platform: "douyin",
       contentType: "video",

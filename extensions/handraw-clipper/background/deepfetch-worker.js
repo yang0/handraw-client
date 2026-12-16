@@ -310,8 +310,12 @@ async function extractDouyinPostDeepInPage() {
     return { status: "needs_login", error: "抖音作品页触发安全验证，请在 Chrome 完成验证后点「重试」" };
   }
 
-  // Gently scroll to trigger comment list hydration.
+  // Gently scroll window & comment container to trigger comment list hydration.
   try { window.scrollBy({ top: 520, behavior: "smooth" }); } catch {}
+  try {
+    const cBox = document.querySelector('[data-e2e="comment-list"], [class*="comment-mainContent"]');
+    if (cBox) cBox.scrollTop = 320;
+  } catch {}
   await sleepIn(1400);
 
   let title = "";
@@ -350,16 +354,88 @@ async function extractDouyinPostDeepInPage() {
 
   const topComments = [];
   const seenC = new Set();
-  for (const item of document.querySelectorAll('[data-e2e="comment-item"]')) {
-    const lines = (item.innerText || "").split("\n").map((s) => s.trim()).filter(Boolean);
-    if (lines.length < 2) continue;
-    const author = lines[0];
-    const content = lines.slice(1).find((l) => l.length >= 2 && !/^(作者|赞|回复|展开|\d+小时前|\d+天前|\d+分钟前|IP属地)/.test(l)) || "";
-    if (!content || seenC.has(content)) continue;
-    seenC.add(content);
-    const cLikes = parseCount(item.querySelector('[data-e2e="comment-item-like-count"]')?.textContent || "0");
-    topComments.push({ author: author.slice(0, 40), content: content.slice(0, 480), likes: cLikes });
-    if (topComments.length >= 15) break;
+  const isCommentNoiseLine = (raw) => {
+    const s = String(raw || "").trim();
+    if (!s) return true;
+    // Filter ellipsis / punctuation-only placeholders like "...", "···", "…" (#586).
+    if (/^[\s.·…•\-_~!?！？，。、:：;；/\\|]+$/.test(s)) return true;
+    if (/^(作者|置顶|赞|赞过|作者赞过|回复|分享|举报|更多|展开|收起|展开\d+条回复|查看\d+条回复|展开更多回复|IP属地.*|刚刚|昨天.*|\d+秒前|\d+分钟前|\d+小时前|\d+天前|\d+周前|\d+月前|\d+年前|\d{2,4}[-/.]\d{1,2}(?:[-/.]\d{1,2})?|\d+(?:\.\d+)?[万wWkK]?)$/.test(s)) return true;
+    if (/^\d+(?:\.\d+)?[万wWkK]?\s*赞$/.test(s)) return true;
+    return false;
+  };
+  const pushComment = (author, content, cLikes = 0, ts = "") => {
+    const cleanText = String(content || "").replace(/\s+/g, " ").trim();
+    if (!cleanText || isCommentNoiseLine(cleanText)) return;
+    const dedupKey = cleanText.toLowerCase();
+    if (seenC.has(dedupKey)) return;
+    seenC.add(dedupKey);
+    const rec = {
+      author: String(author || "抖音用户").replace(/^@/, "").trim().slice(0, 40) || "抖音用户",
+      content: cleanText.slice(0, 480),
+      likes: Number(cLikes) || 0,
+    };
+    if (ts) rec.time = ts;
+    topComments.push(rec);
+  };
+
+  // 1. Primary: call Douyin's same-origin authenticated comment API from MAIN world
+  // so in-page bdms automatically attaches a_bogus and returns structured hot comments (#586).
+  try {
+    const awemeMatch = location.pathname.match(/\/(?:video|note)\/(\d{8,24})/) || location.search.match(/[?&]modal_id=(\d{8,24})/);
+    const awemeId = awemeMatch ? awemeMatch[1] : "";
+    if (awemeId) {
+      const apiUrl = `/aweme/v1/web/comment/list/?device_platform=webapp&aid=6383&channel=channel_pc_web&aweme_id=${encodeURIComponent(awemeId)}&cursor=0&count=20&item_type=0&pc_client_type=1&version_code=170400&version_name=17.4.0`;
+      const resp = await fetch(apiUrl, { credentials: "include" });
+      if (resp && resp.ok) {
+        const data = await resp.json().catch(() => null);
+        const list = Array.isArray(data?.comments) ? data.comments : [];
+        for (const c of list) {
+          if (!c || typeof c !== "object") continue;
+          const author = c.user?.nickname || c.user?.unique_id || "";
+          const text = String(c.text || "").trim();
+          const cLikes = Number(c.digg_count || 0);
+          let ts = "";
+          if (Number(c.create_time) > 0) {
+            try { ts = new Date(Number(c.create_time) * 1000).toISOString(); } catch {}
+          }
+          if (text) pushComment(author, text, cLikes, ts);
+          if (topComments.length >= 20) break;
+        }
+      }
+    }
+  } catch {}
+
+  // 2. Fallback: structured DOM extraction with strict noise filtering (skips "..." more button, timestamps, IP) (#586).
+  if (topComments.length < 3) {
+    for (const item of document.querySelectorAll('[data-e2e="comment-item"], .comment-itemContainer')) {
+      const authorEl = item.querySelector('[data-e2e="comment-username"], .comment-item-author-name, a[href*="/user/"]');
+      let author = String(authorEl?.textContent || "").trim();
+      let content = "";
+      const explicitContentEl = item.querySelector('[data-e2e="comment-content"], .comment-item-content, [class*="comment-text"]');
+      if (explicitContentEl) {
+        content = String(explicitContentEl.innerText || explicitContentEl.textContent || "").trim();
+      }
+      const lines = (item.innerText || "").split("\n").map((s) => s.trim()).filter(Boolean);
+      if (!author && lines.length > 0) {
+        author = lines.find((l) => !isCommentNoiseLine(l)) || lines[0];
+      }
+      if (!content || isCommentNoiseLine(content)) {
+        // Pick the first substantive non-noise line that isn't the author name.
+        content = lines.find((l) => l !== author && !isCommentNoiseLine(l)) || "";
+      }
+      let cLikes = parseCount(item.querySelector('[data-e2e="comment-item-like-count"], .comment-item-like-count')?.textContent || "0");
+      if (!cLikes) {
+        // Check pure-numeric line near the bottom action bar (like count next to heart icon).
+        for (let i = lines.length - 1; i >= 1; i--) {
+          if (/^\d+(?:\.\d+)?[万wWkK]?$/.test(lines[i])) {
+            cLikes = parseCount(lines[i]);
+            break;
+          }
+        }
+      }
+      pushComment(author, content, cLikes);
+      if (topComments.length >= 20) break;
+    }
   }
 
   let videoUrl = "";
