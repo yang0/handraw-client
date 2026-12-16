@@ -418,6 +418,13 @@ function parseLinkPreviewChips(rawText) {
 
 const VIRAL_VIEW_STATE_KEY = "handraw_viral_view_state";
 let savedViralViewState = null;
+const activeYouTubeCaches = new Map();     // ytVid -> { vid, sourceUrl, postId, itemId, title, pct, msg, listeners: Set }
+const cachedYouTubeVideoPaths = new Map(); // ytVid -> local videoPath
+
+function extractYouTubeVid(raw) {
+  const m = String(raw || "").match(/(?:[?&]v=|youtu\.be\/|\/shorts\/|\/live\/|\/embed\/)([A-Za-z0-9_-]{8,16})/);
+  return m ? m[1] : "";
+}
 
 function loadSavedViralViewState() {
   if (savedViralViewState) return { ...savedViralViewState };
@@ -813,15 +820,22 @@ export async function renderViral(root, ctx) {
         try { fn(ev); } catch {}
       }
       if (ev?.action === "done" && updatedPost) {
-        toast(`✓ 单条全量深抓完成：${job?.message || updatedPost.title}`);
-        // Automatically cache playable YouTube MP4 right after deep-fetch so 1 click on「抓取全文」
-        // delivers subtitles + comments + local offline MP4 for manual frame capture without a 2nd button (#581).
+        const ytVid = updatedPost.platform === "youtube" ? extractYouTubeVid(updatedPost.sourceUrl) : "";
+        const knownCachedPath = ytVid ? (cachedYouTubeVideoPaths.get(ytVid) || "") : "";
+        if (knownCachedPath && !updatedPost.videoUrl) {
+          updatedPost.videoUrl = knownCachedPath;
+        }
         if (updatedPost.platform === "youtube" && !updatedPost.videoUrl && updatedPost.sourceUrl) {
+          toast("✓ 已抓回简介、字幕与热评，正在继续缓存本地 MP4 视频…");
           void autoCacheYouTubeVideoAfterFetch({
             sourceUrl: updatedPost.sourceUrl,
             itemId: updatedPost.savedViralId && updatedPost.savedViralId !== "saved" ? updatedPost.savedViralId : "",
             postId: updatedPost.id,
+            title: updatedPost.title || "",
+            jobId: job?.id || "",
           });
+        } else {
+          toast(`✓ 单条全量深抓完成：${job?.message || updatedPost.title}`);
         }
       } else if (ev?.action === "error" && job?.error) {
         toast(`单条深抓未完成：${job.error}`);
@@ -830,14 +844,22 @@ export async function renderViral(root, ctx) {
     }
     if (kind === "viral") {
       if (ev?.action === "video_cached" && ev?.videoPath) {
-        if (ev?.id) {
-          const vIdx = state.items.findIndex((x) => x.id === ev.id);
-          if (vIdx >= 0) state.items[vIdx].videoPath = ev.videoPath;
+        const matchedItems = (state.vaultItems || []).filter((x) => ev?.id && x.id === ev.id);
+        let evYtVid = extractYouTubeVid(ev?.sourceUrl || "");
+        for (const x of matchedItems) {
+          x.videoPath = ev.videoPath;
+          if (!evYtVid && x.platform === "youtube") evYtVid = extractYouTubeVid(x.sourceUrl);
         }
         for (const rp of state.radarPosts) {
-          if ((ev?.postId && rp.id === ev.postId) || (ev?.id && rp.savedViralId === ev.id)) {
+          const rpVid = rp.platform === "youtube" ? extractYouTubeVid(rp.sourceUrl) : "";
+          if ((ev?.postId && rp.id === ev.postId) || (ev?.id && rp.savedViralId === ev.id) || (evYtVid && rpVid === evYtVid)) {
             rp.videoUrl = ev.videoPath;
+            if (!evYtVid && rpVid) evYtVid = rpVid;
           }
+        }
+        if (evYtVid) {
+          cachedYouTubeVideoPaths.set(evYtVid, ev.videoPath);
+          ev.ytVid = evYtVid;
         }
         activeVaultVideoCachedHook?.(ev);
         activeRadarVideoCachedHook?.(ev);
@@ -1507,34 +1529,79 @@ export async function renderViral(root, ctx) {
     }
   }
 
-  const ytAutoCachingKeys = new Set();
-  async function autoCacheYouTubeVideoAfterFetch({ sourceUrl, itemId = "", postId = "" }) {
-    const key = String(postId || itemId || sourceUrl || "").trim();
-    if (!key || !sourceUrl || ytAutoCachingKeys.has(key)) return;
-    ytAutoCachingKeys.add(key);
-    try {
-      const cached = await ensureYouTubeLocalVideo({ sourceUrl, itemId, postId });
-      if (cached?.videoPath) {
-        const savedId = cached?.item?.id || itemId || "";
-        if (savedId) {
-          const vIdx = state.items.findIndex((x) => x.id === savedId);
-          if (vIdx >= 0) state.items[vIdx].videoPath = cached.videoPath;
-        }
-        for (const rp of state.radarPosts) {
-          if ((postId && rp.id === postId) || (savedId && rp.savedViralId === savedId)) {
-            rp.videoUrl = cached.videoPath;
-          }
-        }
-        const synthEv = { action: "video_cached", id: savedId, postId, videoPath: cached.videoPath };
-        activeVaultVideoCachedHook?.(synthEv);
-        activeRadarVideoCachedHook?.(synthEv);
-        toast("✓ YouTube 视频已自动缓存到本机（支持离线播放与手动截帧）");
+  async function autoCacheYouTubeVideoAfterFetch({ sourceUrl, itemId = "", postId = "", title = "", jobId = "" }) {
+    const vid = extractYouTubeVid(sourceUrl);
+    const key = vid || String(postId || itemId || sourceUrl || "").trim();
+    if (!key || !sourceUrl) return null;
+    if (activeYouTubeCaches.has(key)) return activeYouTubeCaches.get(key).promise;
+
+    const entry = {
+      vid: key,
+      sourceUrl,
+      itemId,
+      postId,
+      title,
+      jobId,
+      pct: 12,
+      msg: "正在解析 YouTube 视频流…",
+      listeners: new Set(),
+      promise: null,
+    };
+    const notifyEntry = (msg, pct) => {
+      entry.msg = msg || entry.msg;
+      if (Number(pct) > 0) entry.pct = Number(pct);
+      for (const fn of [...entry.listeners]) {
+        try { fn(entry.msg, entry.pct); } catch {}
       }
-    } catch {
-      // Non-fatal: user can still play via YouTube iframe or load in remix workbench.
-    } finally {
-      ytAutoCachingKeys.delete(key);
-    }
+      renderDeepFetchStrip();
+    };
+    activeYouTubeCaches.set(key, entry);
+    renderDeepFetchStrip();
+
+    entry.promise = (async () => {
+      try {
+        const cached = await ensureYouTubeLocalVideo({
+          sourceUrl,
+          itemId,
+          postId,
+          onStage: (msg, pct) => notifyEntry(msg, pct),
+        });
+        if (cached?.videoPath) {
+          if (vid) cachedYouTubeVideoPaths.set(vid, cached.videoPath);
+          const savedId = cached?.item?.id || itemId || "";
+          for (const x of (state.vaultItems || [])) {
+            if ((savedId && x.id === savedId) || (vid && x.platform === "youtube" && extractYouTubeVid(x.sourceUrl) === vid)) {
+              x.videoPath = cached.videoPath;
+            }
+          }
+          for (const rp of state.radarPosts) {
+            if ((postId && rp.id === postId) || (savedId && rp.savedViralId === savedId) || (vid && rp.platform === "youtube" && extractYouTubeVid(rp.sourceUrl) === vid)) {
+              rp.videoUrl = cached.videoPath;
+            }
+          }
+          if (jobId) {
+            const jObj = state.deepFetchJobs.find((j) => j.id === jobId);
+            if (jObj && jObj.message && !jObj.message.includes("可播视频")) {
+              jObj.message = jObj.message.replace(" · 已自动收入", " · 🎬 可播视频 · 已自动收入");
+            }
+          }
+          const synthEv = { action: "video_cached", id: savedId, postId, ytVid: vid, sourceUrl, videoPath: cached.videoPath };
+          activeVaultVideoCachedHook?.(synthEv);
+          activeRadarVideoCachedHook?.(synthEv);
+          const mb = cached.size > 0 ? `（${(cached.size / (1024 * 1024)).toFixed(1)} MB）` : "";
+          toast(`✓ 已缓存 YouTube 本地可播视频${mb}：支持离线播放与手动截帧`);
+          return cached;
+        }
+        return null;
+      } catch (err) {
+        toast(`YouTube 本地视频缓存未完成：${err?.message || "可稍后在详情页或复刻台重试"}`);
+        return null;
+      } finally {
+        activeYouTubeCaches.delete(key);
+        renderDeepFetchStrip();
+      }
+    })();
+    return entry.promise;
   }
 
   async function triggerPostDeepFetch(post, force = false, { silent = false } = {}) {
@@ -1773,20 +1840,24 @@ export async function renderViral(root, ctx) {
     deepFetchStripHost.style.display = "";
     for (const job of visibleJobs.slice(0, 2)) {
       const pInfo = platformInfo(job.platform);
-      const isLive = job.status === "queued" || job.status === "running";
-      const isErr = job.status === "error";
-      const pct = deepFetchPercent(job);
       const targetPost = state.radarPosts.find((p) => p.id === job.postId);
+      const ytVid = job.platform === "youtube" ? extractYouTubeVid(job.sourceUrl || targetPost?.sourceUrl || "") : "";
+      const ytCache = ytVid ? activeYouTubeCaches.get(ytVid) : null;
+      const isLive = job.status === "queued" || job.status === "running" || Boolean(ytCache);
+      const isErr = !ytCache && job.status === "error";
+      const pct = ytCache ? Math.max(12, Math.min(99, Number(ytCache.pct || 45))) : deepFetchPercent(job);
+      const railLabel = ytCache ? "缓存视频" : (isLive ? "独立深抓" : (isErr ? "深抓失败" : "已抓全量"));
+      const railMsg = ytCache ? ytCache.msg : (job.error || job.message || "正在提取正文、全图与热评…");
       deepFetchStripHost.append(
         el("div", { class: "vr-deep-rail" + (isErr ? " is-warn" : "") + (!isLive && !isErr ? " is-done" : "") },
           el("div", { class: "vr-deep-rail-top" },
             el("div", { class: "vr-deep-rail-main" },
               el("span", { class: "vr-deep-dot" + (isLive ? " is-live" : "") + (isErr ? " is-err" : "") }),
-              el("span", { class: "vr-deep-label" }, isLive ? "独立深抓" : (isErr ? "深抓失败" : "已抓全量")),
+              el("span", { class: "vr-deep-label" }, railLabel),
               isLive ? el("span", { class: "vr-deep-pct" }, `${pct}%`) : null,
               el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static" } }, pInfo.short),
               el("span", { class: "vr-deep-title" }, job.title || job.postId),
-              el("span", { class: "vr-deep-msg" }, job.error || job.message || "正在提取正文、全图与热评…")
+              el("span", { class: "vr-deep-msg" }, railMsg)
             ),
             el("div", { class: "vr-deep-rail-acts" },
               isErr && targetPost
@@ -1839,6 +1910,12 @@ export async function renderViral(root, ctx) {
     if (state.vaultQ.trim()) qs.set("q", state.vaultQ.trim());
     const res = await api("GET", `/api/viral?${qs.toString()}`).catch(() => ({ items: [], total: 0, platformCounts: {} }));
     state.vaultItems = res.items || [];
+    for (const it of state.vaultItems) {
+      if (it.platform === "youtube" && it.videoPath) {
+        const vid = extractYouTubeVid(it.sourceUrl);
+        if (vid) cachedYouTubeVideoPaths.set(vid, it.videoPath);
+      }
+    }
     state.vaultTotal = res.total || 0;
     state.vaultPlatformCounts = res.platformCounts || {};
     updateHeader();
@@ -3510,12 +3587,21 @@ export async function renderViral(root, ctx) {
     if (freshRadar && freshRadar !== post) {
       Object.assign(post, freshRadar);
     }
+    const postYtVid = post.platform === "youtube" ? extractYouTubeVid(post.sourceUrl) : "";
     if (!post.videoUrl) {
-      const vMatch = (state.items || []).find((x) =>
-        (post.savedViralId && x.id === post.savedViralId) ||
-        (post.canonicalKey && x.canonicalKey === post.canonicalKey)
-      );
-      if (vMatch?.videoPath) post.videoUrl = vMatch.videoPath;
+      if (postYtVid && cachedYouTubeVideoPaths.get(postYtVid)) {
+        post.videoUrl = cachedYouTubeVideoPaths.get(postYtVid);
+      } else {
+        const vMatch = (state.vaultItems || []).find((x) =>
+          (post.savedViralId && x.id === post.savedViralId) ||
+          (post.canonicalKey && x.canonicalKey === post.canonicalKey) ||
+          (postYtVid && x.platform === "youtube" && extractYouTubeVid(x.sourceUrl) === postYtVid)
+        );
+        if (vMatch?.videoPath) {
+          post.videoUrl = vMatch.videoPath;
+          if (postYtVid) cachedYouTubeVideoPaths.set(postYtVid, vMatch.videoPath);
+        }
+      }
     }
     if (!post.isRead) {
       post.isRead = true;
@@ -3606,7 +3692,7 @@ export async function renderViral(root, ctx) {
               videoUnavailableHint: isUnfetchableChannels
                 ? `受微信视频号限制，对标雷达暂不提供视频流 · 按右侧 3 步复制分享链接即可解析高清原视频`
                 : "",
-              onRequestVideoFetch: (!isUnfetchableChannels && !post.videoUrl && (!resolveEmbedVideo(post.platform, post.sourceUrl) || (post.platform === "youtube" && !ytAutoCachingKeys.has(post.id))))
+              onRequestVideoFetch: (!isUnfetchableChannels && !post.videoUrl && (!resolveEmbedVideo(post.platform, post.sourceUrl) || post.platform === "youtube"))
                 ? () => {
                     if (isSphVideoDownloadable) {
                       void runRadarSphVideoParse();
@@ -3614,27 +3700,31 @@ export async function renderViral(root, ctx) {
                     }
                     if (post.platform === "youtube" && post.fullFetchedAt && post.sourceUrl) {
                       radarMediaStage?.setParsingState?.({ active: true, stage: "parsing", step: 0, pct: 12, label: "正在解析 YouTube 视频流…" });
-                      void ensureYouTubeLocalVideo({
+                      void autoCacheYouTubeVideoAfterFetch({
                         sourceUrl: post.sourceUrl,
                         itemId: post.savedViralId && post.savedViralId !== "saved" ? post.savedViralId : "",
                         postId: post.id,
-                        onStage: (msg, pct) => radarMediaStage?.setParsingState?.({
+                        title: post.title || "",
+                      }).then((cached) => {
+                        if (cached?.videoPath) {
+                          post.videoUrl = cached.videoPath;
+                          renderModalContent();
+                        } else {
+                          radarMediaStage?.setParsingState?.({ active: false });
+                        }
+                      });
+                      const liveEntry = postYtVid ? activeYouTubeCaches.get(postYtVid) : null;
+                      if (liveEntry) {
+                        const onProg = (msg, pct) => radarMediaStage?.setParsingState?.({
                           active: true,
                           stage: pct >= 100 ? "done" : "parsing",
                           step: pct >= 40 ? 2 : (pct >= 25 ? 1 : 0),
                           pct: pct || 25,
                           label: msg,
-                        }),
-                      }).then((cached) => {
-                        if (cached?.videoPath) {
-                          post.videoUrl = cached.videoPath;
-                          renderModalContent();
-                          toast("✓ YouTube 视频已缓存到本机，支持离线播放与手动截帧");
-                        }
-                      }).catch((err) => {
-                        radarMediaStage?.setParsingState?.({ active: false });
-                        toast(err?.message || "缓存 YouTube 本地视频失败");
-                      });
+                        });
+                        liveEntry.listeners.add(onProg);
+                        modalStageCleanups.push(() => liveEntry.listeners.delete(onProg));
+                      }
                       return;
                     }
                     void triggerPostDeepFetch(post, true);
@@ -3643,6 +3733,20 @@ export async function renderViral(root, ctx) {
                 : null,
               onRegisterCleanup: (fn) => modalStageCleanups.push(fn),
             });
+            // If YouTube MP4 is already being cached in the background right now, attach live overlay immediately (#584).
+            const activeYt = (!post.videoUrl && postYtVid) ? activeYouTubeCaches.get(postYtVid) : null;
+            if (activeYt) {
+              const syncYtOverlay = (msg, pct) => radarMediaStage?.setParsingState?.({
+                active: true,
+                stage: pct >= 100 ? "done" : "parsing",
+                step: pct >= 40 ? 2 : (pct >= 25 ? 1 : 0),
+                pct: pct || 45,
+                label: msg,
+              });
+              syncYtOverlay(activeYt.msg, activeYt.pct);
+              activeYt.listeners.add(syncYtOverlay);
+              modalStageCleanups.push(() => activeYt.listeners.delete(syncYtOverlay));
+            }
             return el("div", { class: "vr-studio-media" }, radarMediaStage);
           })()
         : null;
@@ -4215,7 +4319,7 @@ export async function renderViral(root, ctx) {
         activeRadarVideoCachedHook = null;
         return;
       }
-      if (ev?.videoPath && (ev?.postId === post.id || (post.savedViralId && ev?.id === post.savedViralId))) {
+      if (ev?.videoPath && (ev?.postId === post.id || (post.savedViralId && ev?.id === post.savedViralId) || (postYtVid && ev?.ytVid === postYtVid))) {
         post.videoUrl = ev.videoPath;
         renderModalContent();
       }
@@ -5613,9 +5717,13 @@ export async function renderViral(root, ctx) {
   }
 
   async function openVaultDetailModal(initialItem) {
-    // Always pick the latest object from state.items so background video_cached updates take effect without restart (#583).
-    const latestVault = (state.items || []).find((x) => x.id === initialItem?.id);
+    // Always pick the latest object from state.vaultItems & cachedYouTubeVideoPaths so updates take effect without restart (#583, #584).
+    const latestVault = (state.vaultItems || []).find((x) => x.id === initialItem?.id);
     let it = latestVault || initialItem;
+    const vaultYtVid = it?.platform === "youtube" ? extractYouTubeVid(it.sourceUrl) : "";
+    if (vaultYtVid && !it.videoPath && cachedYouTubeVideoPaths.get(vaultYtVid)) {
+      it = { ...it, videoPath: cachedYouTubeVideoPaths.get(vaultYtVid) };
+    }
     const models = await ensureModels();
     let activeRightTab = (it.notes && !(it.analysis?.hookFormula || it.analysis?.whyItWorked)) ? "notes" : "analysis";
     let showMetricsEdit = false;
@@ -5694,7 +5802,7 @@ export async function renderViral(root, ctx) {
                 activeModalDeepFetchHook = null;
                 vaultYouTubeFetching = false;
                 await loadVault();
-                const fresh = (state.items || []).find((x) => x.id === it.id) || (state.items || []).find((x) => x.canonicalKey && x.canonicalKey === it.canonicalKey);
+                const fresh = (state.vaultItems || []).find((x) => x.id === it.id) || (state.vaultItems || []).find((x) => x.canonicalKey && x.canonicalKey === it.canonicalKey);
                 if (fresh) it = fresh;
                 renderBody();
                 renderDetail();
@@ -5741,6 +5849,14 @@ export async function renderViral(root, ctx) {
           } else if (cached?.videoPath) {
             it.videoPath = cached.videoPath;
           }
+          if (cached?.videoPath && vaultYtVid) {
+            cachedYouTubeVideoPaths.set(vaultYtVid, cached.videoPath);
+            for (const rp of state.radarPosts) {
+              if (rp.platform === "youtube" && extractYouTubeVid(rp.sourceUrl) === vaultYtVid) {
+                rp.videoUrl = cached.videoPath;
+              }
+            }
+          }
           await loadVault();
           renderBody();
           renderDetail();
@@ -5783,6 +5899,19 @@ export async function renderViral(root, ctx) {
                 : (isVaultYouTubeFetchable && !rawVideo ? () => void runVaultYouTubeCacheMP4() : null),
               onRegisterCleanup: (fn) => stageCleanups.push(fn),
             });
+            const activeVaultYt = (!rawVideo && vaultYtVid) ? activeYouTubeCaches.get(vaultYtVid) : null;
+            if (activeVaultYt) {
+              const syncVaultYtOverlay = (msg, pct) => vaultMediaStage?.setParsingState?.({
+                active: true,
+                stage: pct >= 100 ? "done" : "parsing",
+                step: pct >= 40 ? 2 : (pct >= 25 ? 1 : 0),
+                pct: pct || 45,
+                label: msg,
+              });
+              syncVaultYtOverlay(activeVaultYt.msg, activeVaultYt.pct);
+              activeVaultYt.listeners.add(syncVaultYtOverlay);
+              stageCleanups.push(() => activeVaultYt.listeners.delete(syncVaultYtOverlay));
+            }
             return el("div", { class: "vr-studio-media" }, vaultMediaStage);
           })()
         : null;
@@ -5830,7 +5959,7 @@ export async function renderViral(root, ctx) {
           activeVaultVideoCachedHook = null;
           return;
         }
-        if (ev?.id === it.id && ev?.videoPath) {
+        if (ev?.videoPath && (ev?.id === it.id || (vaultYtVid && ev?.ytVid === vaultYtVid))) {
           it.videoPath = ev.videoPath;
           isCachingVideo = false;
           paintCacheBadge(true);
