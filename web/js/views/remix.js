@@ -2,6 +2,7 @@ import { api, el, clear, localImg, toast, openURL, viralVideoSrc } from "../api.
 import { openMediaLightbox } from "../lightbox.js";
 import { createTextModelPicker } from "../skills-ui.js";
 import { bindPageImagePaste, importTempReferenceFile } from "./ref-picker.js";
+import { ensureYouTubeLocalVideo } from "../yt-ejs-solver.js";
 
 const REMIX_AUTO_SAVE_VIRAL_KEY = "handraw_remix_auto_save_viral";
 function getAutoSaveViralPref() {
@@ -57,7 +58,11 @@ function newDraft(rawNote) {
     videoBlobUrl: "",
     videoCollapsed: false,
     autoFrameCount: 6,
-    frameMeta: {} };
+    frameMeta: {},
+    ytVideoLoading: false,
+    ytVideoStage: "",
+    ytVideoError: "",
+    ytVideoAutoTried: false };
 }
 const REFINE_PRESETS = [
   { label:"✍ 文案更口语真诚", prompt:"保持分镜画面和视觉设定不变，把新标题与改写正文改得更口语真诚、有生活温度，去掉说教感和 AI 腔" },
@@ -539,15 +544,93 @@ export async function renderRemix(root,ctx,params={}) {
     });
   }
 
+  async function loadYouTubeVideoIntoWorkbench(forceRetry = false) {
+    if (d.videoSrc || d.ytVideoLoading) return;
+    if (d.platform !== "youtube" || !d.sourceUrl) return;
+    if (!forceRetry && d.ytVideoAutoTried) return;
+    d.ytVideoAutoTried = true;
+    d.ytVideoLoading = true;
+    d.ytVideoError = "";
+    d.ytVideoStage = "正在解析 YouTube 视频流…";
+    renderVideoWorkbench();
+    try {
+      const cached = await ensureYouTubeLocalVideo({
+        sourceUrl: d.sourceUrl,
+        itemId: d.savedViralId || d.viralId || "",
+        onStage: (msg) => {
+          d.ytVideoStage = msg;
+          if (root.isConnected) renderVideoWorkbench();
+        },
+      });
+      if (!root.isConnected) return;
+      d.videoPath = cached.videoPath;
+      d.videoSrc = viralVideoSrc(cached.videoPath);
+      d.videoName = d.videoName || d.title || "YouTube 视频";
+      d.contentType = "video";
+      d.videoCollapsed = false;
+      d.ytVideoLoading = false;
+      d.ytVideoError = "";
+      d.ytVideoStage = "";
+      renderVideoWorkbench();
+      toast("🎬 YouTube 视频已载入复刻工作台，可拖动进度条手动选帧");
+    } catch (err) {
+      if (!root.isConnected) return;
+      d.ytVideoLoading = false;
+      d.ytVideoError = err?.message || "加载 YouTube 视频失败";
+      renderVideoWorkbench();
+    }
+  }
+
   function renderVideoWorkbench() {
     clear(videoHost);
     activeVideoEl = null;
+    const isPendingYouTube = !d.videoSrc && d.platform === "youtube" && Boolean(d.sourceUrl);
     const hasVideo = Boolean(d.videoSrc);
-    if (!hasVideo) {
+    if (!hasVideo && !isPendingYouTube) {
       videoHost.hidden = true;
       return;
     }
     videoHost.hidden = false;
+
+    if (isPendingYouTube) {
+      const retryBtn = el("button", {
+        type: "button",
+        class: "btn btn-sm btn-primary",
+        disabled: d.ytVideoLoading,
+        onClick: () => void loadYouTubeVideoIntoWorkbench(true),
+      }, d.ytVideoLoading ? "加载中…" : "↻ 重试载入视频");
+      const localBtn = el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        onClick: () => videoInput.click(),
+      }, "导入本地视频");
+      videoHost.append(
+        el("section", { class: "rm-video-card" },
+          el("div", { class: "rm-video-head" },
+            el("div", { class: "rm-video-title-wrap" },
+              el("span", { class: "rm-video-badge" }, "🎬 视频截帧"),
+              el("span", { class: "rm-video-name muted" }, d.title || "YouTube 视频")
+            ),
+            el("div", { class: "rm-video-head-acts" }, localBtn)
+          ),
+          el("div", { class: "col", style: { gap: "10px", padding: "18px 14px", alignItems: "center", textAlign: "center" } },
+            d.ytVideoLoading
+              ? el("div", { class: "row", style: { gap: "8px", alignItems: "center", justifyContent: "center" } },
+                  el("span", { class: "vr-caching-dot" }),
+                  el("span", { style: { fontSize: "13px", color: "var(--ink)" } }, d.ytVideoStage || "正在准备 YouTube 视频以供手动截帧…")
+                )
+              : el("div", { style: { fontSize: "13px", color: d.ytVideoError ? "var(--danger, #a73521)" : "var(--ink-soft)" } },
+                  d.ytVideoError || "点击下方按钮将 YouTube 视频载入工作台，随后可自由拖动进度条手动截帧"
+                ),
+            el("div", { class: "row", style: { gap: "8px", justifyContent: "center" } }, retryBtn, localBtn)
+          )
+        )
+      );
+      if (!d.ytVideoAutoTried) {
+        void loadYouTubeVideoIntoWorkbench(false);
+      }
+      return;
+    }
 
     const toggleBtn = el("button", {
       type: "button",

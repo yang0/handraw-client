@@ -209,48 +209,12 @@
   const host = document.createElement("div");
   host.style.cssText = "position:fixed;right:24px;bottom:84px;z-index:2147483646";
   const shadow = host.attachShadow({ mode: "closed" });
-  const bar = document.createElement("div");
-  bar.style.cssText = "display:flex;gap:8px;align-items:center";
   const btn = document.createElement("button");
   btn.type = "button";
   btn.textContent = "🔥 收入爆款库";
-  btn.title = "收藏当前内容的封面、关键帧、字幕、简介与热评到本机手绘风「爆款」库";
+  btn.title = "收藏当前内容的封面、简介、字幕与热门评论到本机手绘风「爆款」库";
   btn.style.cssText = "cursor:pointer;background:#a73521;color:#fffaf2;border:1px solid #ffffff60;border-radius:24px;padding:10px 16px;font:600 13.5px system-ui;box-shadow:0 4px 18px #43200d35";
-  bar.append(btn);
-  if (isYouTube) {
-    const frameBtn = document.createElement("button");
-    frameBtn.type = "button";
-    frameBtn.textContent = "📸 截帧入库";
-    frameBtn.title = "将当前暂停/播放的 YouTube 画面高清截取并追加到该视频的爆款库参考图（可直接用于截帧复刻）";
-    frameBtn.style.cssText = "cursor:pointer;background:#2b231d;color:#fffaf2;border:1px solid #ffffff50;border-radius:24px;padding:10px 14px;font:600 13px system-ui;box-shadow:0 4px 18px #43200d35";
-    frameBtn.onclick = async (e) => {
-      if (!e.isTrusted || frameBtn.disabled) return;
-      frameBtn.disabled = true;
-      frameBtn.textContent = "截帧中…";
-      try {
-        const video = document.querySelector("video.html5-main-video");
-        const frameDataUrl = captureVideoFrame(video);
-        const payload = await extractYouTube();
-        if (!payload || !frameDataUrl) {
-          frameBtn.textContent = "请先播放视频出画面";
-        } else {
-          payload.images = [frameDataUrl];
-          payload.frameOnly = true;
-          const res = await chrome.runtime.sendMessage({ type: "viralClip", payload });
-          frameBtn.textContent = res?.ok ? "✓ 已追加当前帧" : (res?.offline ? "请先打开手绘风" : (res?.error || "截帧失败"));
-        }
-      } catch {
-        frameBtn.textContent = "截帧失败";
-      } finally {
-        setTimeout(() => {
-          frameBtn.textContent = "📸 截帧入库";
-          frameBtn.disabled = false;
-        }, 2000);
-      }
-    };
-    bar.append(frameBtn);
-  }
-  shadow.append(bar);
+  shadow.append(btn);
 
   function syncVisible() {
     if (shouldShowButton()) {
