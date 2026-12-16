@@ -1957,22 +1957,110 @@ func (m *Manager) refreshRun(runID string) {
 	m.Emit(Event{Type: "run", RunID: runID, Status: status})
 }
 
+// RetryOptions lets callers optionally override prompt, model, or redraw a
+// completed image on single-image retry (#597).
+type RetryOptions struct {
+	Prompt      string `json:"prompt,omitempty"`
+	ModelRef    string `json:"modelRef,omitempty"`
+	AllowRedraw bool   `json:"allowRedraw,omitempty"`
+	// Internal site pricing spec resolved by server when switching site models.
+	SiteSpecID string `json:"-"`
+	Resolution string `json:"-"`
+	Quality    string `json:"-"`
+}
+
 // Retry requeues a failed or canceled image with a fresh request id.
 func (m *Manager) Retry(imageID string) error {
+	return m.RetryWithOptions(imageID, RetryOptions{})
+}
+
+// RetryWithOptions requeues a single image with optional prompt/model overrides (#597).
+func (m *Manager) RetryWithOptions(imageID string, opts RetryOptions) error {
 	im, err := m.DB.GetImage(imageID)
 	if err != nil {
 		return err
 	}
-	if im.Status != "failed" && im.Status != "canceled" {
+	if im.Status == "queued" || im.Status == "running" {
+		return errors.New("图片正在队列或生成中，请稍候")
+	}
+	if im.Status != "failed" && im.Status != "canceled" && !(opts.AllowRedraw && im.Status == "done") {
 		return errors.New("只能重试失败或已取消的图片")
 	}
 	var spec Spec
 	_ = json.Unmarshal(im.Meta, &spec)
+
+	regenerating := opts.AllowRedraw && im.Status == "done"
+	fields := map[string]any{
+		"status":         "queued",
+		"error":          "",
+		"remote_task_id": "",
+	}
+
+	if newPrompt := strings.TrimSpace(opts.Prompt); newPrompt != "" {
+		prevPrompt := strings.TrimSpace(firstNonEmptyStr(spec.Prompt, im.Prompt))
+		if newPrompt != prevPrompt {
+			regenerating = true
+		}
+		spec.Prompt = newPrompt
+		fields["prompt"] = newPrompt
+		if spec.SiteBody != nil {
+			spec.SiteBody["prompt"] = newPrompt
+			if newPrompt != prevPrompt {
+				// Force direct edited prompt rather than recomposing the rejected template (#597).
+				spec.SiteBody["promptFromSkill"] = true
+			}
+		}
+	}
+
+	if newModel := strings.TrimSpace(opts.ModelRef); newModel != "" {
+		if !strings.Contains(newModel, ":") {
+			return errors.New("模型格式无效，应为 site:<id> 或 <providerId>:<modelId>")
+		}
+		prevModel := strings.TrimSpace(spec.ModelRef)
+		if newModel != prevModel {
+			regenerating = true
+		}
+		spec.ModelRef = newModel
+		if strings.HasPrefix(newModel, "site:") {
+			rawModel := strings.TrimPrefix(newModel, "site:")
+			if spec.SiteBody == nil {
+				spec.SiteBody = map[string]any{
+					"prompt":          firstNonEmptyStr(spec.Prompt, im.Prompt),
+					"promptFromSkill": true,
+					"ratio":           firstNonEmptyStr(spec.Ratio, "3:4"),
+					"resolution":      firstNonEmptyStr(opts.Resolution, spec.Resolution, "1k"),
+					"quality":         firstNonEmptyStr(opts.Quality, spec.Quality, "standard"),
+				}
+			}
+			spec.SiteBody["model"] = rawModel
+			if newModel != prevModel {
+				delete(spec.SiteBody, "specId")
+			}
+			if strings.TrimSpace(opts.SiteSpecID) != "" {
+				spec.SiteBody["specId"] = strings.TrimSpace(opts.SiteSpecID)
+			}
+			if strings.TrimSpace(opts.Resolution) != "" {
+				spec.Resolution = strings.TrimSpace(opts.Resolution)
+				spec.SiteBody["resolution"] = spec.Resolution
+			}
+			if strings.TrimSpace(opts.Quality) != "" {
+				spec.Quality = strings.TrimSpace(opts.Quality)
+				spec.SiteBody["quality"] = spec.Quality
+			}
+		}
+	}
+
+	if regenerating {
+		// Clear previous RemoteURL so runSite regenerates instead of re-downloading old output (#597).
+		spec.RemoteURL = ""
+	}
+
 	spec.RequestID = NewID("req")
 	spec.QuoteID = "" // quotes expire; runSite fetches a fresh quote automatically (#64)
 	spec.QuoteIndex = 0
 	meta, _ := json.Marshal(spec)
-	if err := m.DB.UpdateImage(imageID, map[string]any{"status": "queued", "error": "", "remote_task_id": "", "meta": json.RawMessage(meta)}); err != nil {
+	fields["meta"] = json.RawMessage(meta)
+	if err := m.DB.UpdateImage(imageID, fields); err != nil {
 		return err
 	}
 	m.mu.Lock()

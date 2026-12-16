@@ -8,12 +8,14 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
 	_ "image/gif"
 	"image/jpeg"
 	"image/png"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -1027,10 +1029,33 @@ func (s *Server) workRevealDir(w http.ResponseWriter, r *http.Request) (any, err
 }
 
 func (s *Server) imageRetry(w http.ResponseWriter, r *http.Request) (any, error) {
-	if err := s.Jobs.Retry(r.PathValue("id")); err != nil {
+	var opts jobs.RetryOptions
+	if r.Body != nil && r.ContentLength != 0 {
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&opts); err != nil && !errors.Is(err, io.EOF) {
+			return nil, bad("重试参数格式错误")
+		}
+	}
+	id := r.PathValue("id")
+	if newModel := strings.TrimSpace(opts.ModelRef); strings.HasPrefix(newModel, "site:") {
+		if im, err := s.DB.GetImage(id); err == nil {
+			var prevSpec jobs.Spec
+			_ = json.Unmarshal(im.Meta, &prevSpec)
+			modelID := strings.TrimPrefix(newModel, "site:")
+			specID, effRes, effQual := s.resolveSiteSpec(r.Context(), modelID, prevSpec.Resolution, prevSpec.Quality)
+			opts.SiteSpecID = specID
+			if effRes != "" {
+				opts.Resolution = effRes
+			}
+			if effQual != "" {
+				opts.Quality = effQual
+			}
+		}
+	}
+	if err := s.Jobs.RetryWithOptions(id, opts); err != nil {
 		return nil, bad(err.Error())
 	}
-	return okv, nil
+	im, _ := s.DB.GetImage(id)
+	return map[string]any{"ok": true, "image": im}, nil
 }
 
 func (s *Server) imageCancel(w http.ResponseWriter, r *http.Request) (any, error) {

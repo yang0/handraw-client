@@ -1147,6 +1147,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       outputNodeId: "",
       selectedOrdinals: new Set(),
       activeFieldTabs: new Map(),
+      expandedOutputNodeIds: new Set(),
       graph: freshGraph,
       ownedRunIds: new Set(),
       activeRun: null,
@@ -2666,17 +2667,23 @@ export async function renderCanvas(host, ctx, params = {}) {
     runAllBtn
   );
 
+  const WHEEL_MODE_KEY = "handraw_canvas_wheel_mode";
+  let wheelMode = "pan";
+  try {
+    if (localStorage.getItem(WHEEL_MODE_KEY) === "zoom") wheelMode = "zoom";
+  } catch {}
+
   const zoomOutBtn = el("button", {
     type: "button",
     class: "pc-zoom-btn",
     title: "缩小画布",
     "aria-label": "缩小画布",
-    onClick: () => { state.scale = Math.max(0.45, +(state.scale * 0.88).toFixed(2)); applyTransform(); },
+    onClick: () => zoomAtClientPoint(state.scale * 0.88),
   }, pcIcon("minus", 13));
   const zoomResetBtn = el("button", {
     type: "button",
     class: "pc-zoom-btn pc-zoom-pct",
-    title: "重置为 100%",
+    title: "重置为 100%（Ctrl+0）",
     onClick: () => { state.panX = 0; state.panY = 0; state.scale = 1; applyTransform(); },
   }, "100%");
   const zoomInBtn = el("button", {
@@ -2684,32 +2691,56 @@ export async function renderCanvas(host, ctx, params = {}) {
     class: "pc-zoom-btn",
     title: "放大画布",
     "aria-label": "放大画布",
-    onClick: () => { state.scale = Math.min(1.8, +(state.scale * 1.14).toFixed(2)); applyTransform(); },
+    onClick: () => zoomAtClientPoint(state.scale * 1.14),
   }, pcIcon("plus", 13));
   const fitViewBtn = el("button", {
     type: "button",
     class: "pc-zoom-btn",
-    title: "适配全画布视野",
+    title: "适配全画布视野（Shift+1）",
     "aria-label": "适配全画布视野",
     onClick: fitView,
   }, pcIcon("fit", 14));
+
+  const wheelModeBtn = el("button", {
+    type: "button",
+    class: "pc-zoom-btn pc-zoom-mode-btn",
+    "aria-label": "切换滚轮模式（平移或缩放）",
+    onClick: () => {
+      wheelMode = wheelMode === "pan" ? "zoom" : "pan";
+      try { localStorage.setItem(WHEEL_MODE_KEY, wheelMode); } catch {}
+      syncWheelModeBtn();
+      toast(wheelMode === "pan" ? "滚轮已切换为「平移画布」（Ctrl+滚轮缩放）" : "滚轮已切换为「直接缩放」（以光标为中心）");
+    },
+  });
+  function syncWheelModeBtn() {
+    const isZoom = wheelMode === "zoom";
+    wheelModeBtn.classList.toggle("is-zoom-mode", isZoom);
+    wheelModeBtn.textContent = isZoom ? "🔍 缩放" : "✋ 平移";
+    wheelModeBtn.title = isZoom
+      ? "滚轮模式：直接以光标为中心缩放（点击切换为滚轮平移）"
+      : "滚轮模式：直接平移画布，按住 Ctrl+滚轮 缩放（点击切换为直接滚轮缩放）";
+  }
+  syncWheelModeBtn();
 
   const zoomPill = el("div", { class: "pc-zoom-pill", role: "group", "aria-label": "画布缩放" },
     zoomOutBtn,
     zoomResetBtn,
     zoomInBtn,
     el("span", { class: "pc-dock-sep", "aria-hidden": "true" }),
-    fitViewBtn
+    fitViewBtn,
+    el("span", { class: "pc-dock-sep", "aria-hidden": "true" }),
+    wheelModeBtn
   );
 
   const helpPopover = el("div", { class: "pc-help-popover", role: "dialog", "aria-label": "画布快捷操作说明" },
     el("div", { class: "pc-help-title" }, "画布操作与快捷键"),
     el("ul", { class: "pc-help-list" },
       el("li", null, el("strong", null, "拖线新建 / 连线"), el("span", null, "从节点圆点拖到空白处松手可快速新建并接入，拖到目标圆点直接连线")),
+      el("li", null, el("strong", null, "滚轮平移 / 缩放"), el("span", null, "直接滚轮平移（Shift+滚轮横向），Ctrl/Cmd+滚轮以光标为中心缩放；可在左下角切换滚轮模式")),
+      el("li", null, el("strong", null, "任意位置平移"), el("span", null, "拖曳空白处、按住空格键+左键拖曳，或鼠标中键拖曳均可平移画布")),
       el("li", null, el("strong", null, "右键空白处"), el("span", null, "就地添加当前流程常用节点或整理排布")),
       el("li", null, el("strong", null, "Ctrl+V / 拖入图片"), el("span", null, "直接创建参考图节点")),
-      el("li", null, el("strong", null, "Ctrl+S / Ctrl+Z / Ctrl+Y"), el("span", null, "保存画布、撤销、重做")),
-      el("li", null, el("strong", null, "滚轮 / 拖拽空白"), el("span", null, "平移画布（按住 Ctrl 滚轮缩放）"))
+      el("li", null, el("strong", null, "快捷键"), el("span", null, "Ctrl+S 保存 · Ctrl+Z/Y 撤销重做 · Shift+1 适配视野 · Ctrl+0 重置 100%"))
     )
   );
   const helpBtn = el("button", {
@@ -3209,6 +3240,19 @@ export async function renderCanvas(host, ctx, params = {}) {
     zoomResetBtn.textContent = `${Math.round(state.scale * 100)}%`;
   }
 
+  function zoomAtClientPoint(nextScale, clientX = null, clientY = null) {
+    const clamped = Math.max(0.35, Math.min(2.0, +Number(nextScale).toFixed(3)));
+    const rect = scrollBoard.getBoundingClientRect();
+    const cx = clientX == null ? rect.width * 0.5 : (clientX - rect.left);
+    const cy = clientY == null ? rect.height * 0.5 : (clientY - rect.top);
+    const wx = (cx + scrollBoard.scrollLeft - state.panX) / state.scale;
+    const wy = (cy + scrollBoard.scrollTop - state.panY) / state.scale;
+    state.scale = clamped;
+    state.panX = Math.round(cx + scrollBoard.scrollLeft - wx * state.scale);
+    state.panY = Math.round(cy + scrollBoard.scrollTop - wy * state.scale);
+    applyTransform();
+  }
+
   function defaultNodeWidth(type) {
     if (type === "parameters") return 390;
     if (type === "batch_runner" || type === "novel_director" || type === "novel_video") return 372;
@@ -3345,9 +3389,11 @@ export async function renderCanvas(host, ctx, params = {}) {
         return;
       }
     }
-    if (["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName)) return;
+    if (["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName) || e.target?.isContentEditable) return;
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && !e.shiftKey) { e.preventDefault(); undo(); }
     else if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === "y" || (e.shiftKey && e.key.toLowerCase() === "z"))) { e.preventDefault(); redo(); }
+    else if ((e.ctrlKey || e.metaKey) && e.key === "0") { e.preventDefault(); state.panX = 0; state.panY = 0; state.scale = 1; applyTransform(); }
+    else if (e.shiftKey && (e.key === "!" || e.code === "Digit1")) { e.preventDefault(); fitView(); }
     else if ((e.key === "Delete" || e.key === "Backspace") && state.selectedEdgeId) { e.preventDefault(); deleteSelectedEdge(); }
     else if (e.key === "Escape") { state.connectFrom = ""; state.selectedEdgeId = ""; drawEdges(); updatePortsHighlight(); }
   });
@@ -3437,20 +3483,72 @@ export async function renderCanvas(host, ctx, params = {}) {
     openCtxMenu(e.clientX, e.clientY, wp.x, wp.y);
   });
 
-  // Pan & zoom on scrollBoard
+  // Pan & zoom on scrollBoard (#597: Space/middle-drag pan, inner scroll passthrough, cursor-anchored zoom, no accidental text selection)
   let panning = null;
-  scrollBoard.addEventListener("pointerdown", (e) => {
-    if (e.button !== 0) return;
-    if (e.target !== scrollBoard && e.target !== world && e.target !== edgeSvg) return;
+  let spacePanActive = false;
+
+  const isTypingTarget = (t) => {
+    if (!t || !(t instanceof Element)) return false;
+    return ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName) || Boolean(t.isContentEditable);
+  };
+  const hasBlockingOverlay = () => Boolean(document.querySelector("dialog[open], .modal-backdrop, .lb-backdrop"));
+
+  const setSpacePan = (active) => {
+    const next = Boolean(active);
+    if (spacePanActive === next) return;
+    spacePanActive = next;
+    scrollBoard.classList.toggle("is-space-pan", spacePanActive);
+  };
+  const onWinKeyDown = (e) => {
+    if (!root.isConnected) return;
+    if (e.code === "Space" && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (state.onboardingActive || isTypingTarget(document.activeElement) || isTypingTarget(e.target) || hasBlockingOverlay()) return;
+      e.preventDefault();
+      setSpacePan(true);
+    }
+  };
+  const onWinKeyUp = (e) => {
+    if (e.code === "Space") setSpacePan(false);
+  };
+  const onWinBlur = () => {
+    setSpacePan(false);
+    if (panning) {
+      panning = null;
+      scrollBoard.classList.remove("is-panning");
+    }
+  };
+  window.addEventListener("keydown", onWinKeyDown);
+  window.addEventListener("keyup", onWinKeyUp);
+  window.addEventListener("blur", onWinBlur);
+
+  function startBoardPan(e, clearSelectionState = false) {
+    e.preventDefault();
+    try { window.getSelection?.()?.removeAllRanges?.(); } catch {}
     closeCtxMenu();
-    state.selectedId = "";
-    state.selectedEdgeId = "";
-    state.connectFrom = "";
-    drawEdges();
-    updatePortsHighlight();
-    panning = { sx: e.clientX, sy: e.clientY, px: state.panX, py: state.panY };
+    if (clearSelectionState) {
+      state.selectedId = "";
+      state.selectedEdgeId = "";
+      state.connectFrom = "";
+      drawEdges();
+      updatePortsHighlight();
+    }
+    panning = { sx: e.clientX, sy: e.clientY, px: state.panX, py: state.panY, pointerId: e.pointerId };
     scrollBoard.classList.add("is-panning");
-    scrollBoard.setPointerCapture(e.pointerId);
+    try { scrollBoard.setPointerCapture(e.pointerId); } catch {}
+  }
+
+  // Capture Space+left-drag or middle-mouse-drag anywhere over scrollBoard (including over nodes)
+  scrollBoard.addEventListener("pointerdown", (e) => {
+    if (e.button === 1 || (e.button === 0 && spacePanActive)) {
+      e.stopPropagation();
+      startBoardPan(e, false);
+    }
+  }, true);
+
+  scrollBoard.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || panning) return;
+    if (e.target !== scrollBoard && e.target !== world && e.target !== edgeSvg) return;
+    startBoardPan(e, true);
   });
   scrollBoard.addEventListener("pointermove", (e) => {
     if (!panning) return;
@@ -3458,14 +3556,54 @@ export async function renderCanvas(host, ctx, params = {}) {
     state.panY = panning.py + (e.clientY - panning.sy);
     applyTransform();
   });
-  scrollBoard.addEventListener("pointerup", () => {
+  const endBoardPan = (e) => {
+    if (!panning) return;
+    const pid = panning.pointerId;
     panning = null;
     scrollBoard.classList.remove("is-panning");
-  });
+    try { if (e && pid != null) scrollBoard.releasePointerCapture(pid); } catch {}
+  };
+  scrollBoard.addEventListener("pointerup", endBoardPan);
+  scrollBoard.addEventListener("pointercancel", endBoardPan);
+
+  function hasScrollableNodeInner(target) {
+    let cur = target instanceof Element ? target : target?.parentElement;
+    while (cur && cur !== scrollBoard) {
+      if (cur.classList?.contains("pc-node")) break;
+      const cs = window.getComputedStyle(cur);
+      const canY = (cs.overflowY === "auto" || cs.overflowY === "scroll") && cur.scrollHeight > cur.clientHeight + 2;
+      const canX = (cs.overflowX === "auto" || cs.overflowX === "scroll") && cur.scrollWidth > cur.clientWidth + 2;
+      if (canY || canX) return true;
+      cur = cur.parentElement;
+    }
+    return false;
+  }
+
   scrollBoard.addEventListener("wheel", (e) => {
+    // Ctrl/Cmd + wheel (and trackpad pinch) always zooms anchored to cursor
+    if (e.ctrlKey || e.metaKey) {
+      e.preventDefault();
+      const clampedDelta = Math.max(-120, Math.min(120, e.deltaY));
+      const factor = Math.exp(-clampedDelta * 0.0022);
+      zoomAtClientPoint(state.scale * factor, e.clientX, e.clientY);
+      return;
+    }
+    // Allow scrollable textareas/lists inside nodes to scroll naturally
+    if (!spacePanActive && hasScrollableNodeInner(e.target)) {
+      return;
+    }
     e.preventDefault();
-    const factor = e.deltaY < 0 ? 1.07 : 0.93;
-    state.scale = Math.max(0.45, Math.min(1.8, state.scale * factor));
+    if (wheelMode === "zoom") {
+      const clampedDelta = Math.max(-120, Math.min(120, e.deltaY));
+      const factor = Math.exp(-clampedDelta * 0.0018);
+      zoomAtClientPoint(state.scale * factor, e.clientX, e.clientY);
+      return;
+    }
+    // Default wheel mode: smooth pan (Shift + wheel pans horizontally)
+    const dx = e.shiftKey && Math.abs(e.deltaX) < 1 ? e.deltaY : e.deltaX;
+    const dy = e.shiftKey && Math.abs(e.deltaX) < 1 ? 0 : e.deltaY;
+    state.panX = Math.round(state.panX - dx);
+    state.panY = Math.round(state.panY - dy);
     applyTransform();
   }, { passive: false });
 
@@ -3708,6 +3846,229 @@ export async function renderCanvas(host, ctx, params = {}) {
     });
   }
 
+  function classifyImageFailure(rawErr) {
+    const s = String(rawErr || "").trim();
+    const low = s.toLowerCase();
+    if (/safety|policy|moderation|content.?filter|violat|blocked|rejected|安全|违规|规则|敏感|审核|拦截/.test(low)) {
+      return {
+        shortTag: "安全拦截",
+        title: "🛡 提示词触发了模型内容安全审核",
+        tip: "部分生图模型（尤其是 GPT 系列）对特定人物、真实品牌或敏感描述较严格。建议直接在下方微调提示词，或切换其他生图模型单张重试。",
+      };
+    }
+    if (/余额|不足|credit|quota|insufficient|402/.test(low)) {
+      return {
+        shortTag: "额度不足",
+        title: "💳 账户余额或模型额度不足",
+        tip: "请先充值或切换至其他可用/自配模型后再重试这张图片。",
+      };
+    }
+    if (/429|rate.?limit|busy|too many|繁忙|限流|并发/.test(low)) {
+      return {
+        shortTag: "上游繁忙",
+        title: "⏳ 生图接口当前并发繁忙",
+        tip: "属于临时限流，直接点「仅重试这张」或切换到其他模型即可。",
+      };
+    }
+    if (/timeout|deadline|eof|connection|502|503|504|network|超时|网络/.test(low)) {
+      return {
+        shortTag: "网络超时",
+        title: "🌐 网络波动或上游响应超时",
+        tip: "通常是短暂网络抖动，直接点「仅重试这张」即可恢复。",
+      };
+    }
+    return {
+      shortTag: "生成失败",
+      title: "⚠ 单张图片生成失败",
+      tip: "可检查下方报错详情与提示词后单张重试，必要时切换其他生图模型。",
+    };
+  }
+
+  function parseImageMetaObj(im) {
+    if (!im || !im.meta) return {};
+    if (typeof im.meta === "object") return im.meta;
+    try {
+      const parsed = JSON.parse(String(im.meta));
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+
+  async function refreshRunInCanvas(runId) {
+    if (!runId) return;
+    try {
+      const detail = await api("GET", `/api/works/${encodeURIComponent(runId)}`);
+      if (detail?.run) {
+        upsertRun(detail.run);
+        renderWorkspace();
+        schedulePostSync();
+      }
+    } catch {}
+  }
+
+  function openCanvasImageInspectModal(runObj, im, sourceNode = null) {
+    if (!im || !im.id) return;
+    const isFailed = im.status === "failed" || im.status === "canceled";
+    const isDone = im.status === "done";
+    const isBusy = im.status === "queued" || im.status === "running";
+    const meta = parseImageMetaObj(im);
+    const origModelRef = String(meta.modelRef || state.modelRef || modRes.defaultModel || "").trim();
+    const origPrompt = String(im.prompt || meta.prompt || meta.siteBody?.prompt || "").trim();
+    const imgIdx = Math.max(0, (runObj?.images || []).findIndex((x) => x.id === im.id));
+    const diag = classifyImageFailure(im.error);
+
+    const promptTa = el("textarea", {
+      class: "textarea pc-img-inspect-prompt",
+      rows: "7",
+      placeholder: "这里展示本次生图使用的完整提示词，可直接修改后单张重试…",
+      "aria-label": "单图生图提示词",
+    });
+    promptTa.value = origPrompt;
+
+    const charHint = el("span", { class: "muted mono", style: { fontSize: "11px" } }, `${[...origPrompt].length} 字`);
+    promptTa.addEventListener("input", () => {
+      const len = [...promptTa.value].length;
+      const edited = promptTa.value.trim() !== origPrompt;
+      charHint.textContent = edited ? `${len} 字 · 已修改` : `${len} 字`;
+    });
+
+    const modelSel = buildGroupedModelSelect(modRes, origModelRef);
+    modelSel.className = "input";
+    modelSel.style.cssText = "flex:1;min-width:180px;font-size:12.5px;";
+    modelSel.setAttribute("aria-label", "单张重试所用生图模型");
+    if (origModelRef && !Array.from(modelSel.options || []).some((o) => o.value === origModelRef)) {
+      modelSel.insertBefore(el("option", { value: origModelRef }, `原模型 (${origModelRef})`), modelSel.firstChild);
+      modelSel.value = origModelRef;
+    }
+
+    const diagBox = isFailed
+      ? el("div", { class: "pc-img-diag-box" },
+          el("div", { class: "pc-img-diag-title" }, diag.title),
+          el("div", { class: "pc-img-diag-tip" }, diag.tip),
+          im.error ? el("div", { class: "pc-img-diag-raw" }, im.error) : null
+        )
+      : el("div", { class: "pc-img-diag-box is-done" },
+          el("div", { class: "row", style: { gap: "10px", alignItems: "center" } },
+            (im.thumb || im.path)
+              ? el("img", {
+                  src: localImg(im.thumb || im.path),
+                  alt: im.theme || "成品预览",
+                  style: { width: "54px", height: "54px", borderRadius: "7px", objectFit: "cover", border: "1px solid var(--line)", flexShrink: "0" },
+                })
+              : null,
+            el("div", { class: "col", style: { gap: "3px", minWidth: "0" } },
+              el("div", { class: "pc-img-diag-title" }, isDone ? `第 ${imgIdx + 1} 张成品 · 提示词检查与改词重绘` : `第 ${imgIdx + 1} 张正在排队/绘制中`),
+              el("div", { class: "pc-img-diag-tip" }, isDone ? "可直接修改下方提示词或切换模型，仅重绘这一张（不影响批次内其他成品图）。" : "当前图片正在队列或绘制中，完成后会自动刷新到画布。")
+            )
+          )
+        );
+
+    const metaRow = el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", alignItems: "center" } },
+      el("span", { class: "badge badge-accent mono" }, `#${imgIdx + 1}`),
+      im.theme ? el("span", { class: "badge" }, `分镜：${im.theme}`) : null,
+      meta.ratio ? el("span", { class: "badge mono" }, `比例 ${meta.ratio}`) : null,
+      meta.resolution ? el("span", { class: "badge mono" }, String(meta.resolution).toUpperCase()) : null,
+      origModelRef ? el("span", { class: "badge mono" }, origModelRef.replace(/^site:/, "")) : null
+    );
+
+    const body = el("div", { class: "col", style: { gap: "10px" } },
+      diagBox,
+      metaRow,
+      el("div", { class: "col", style: { gap: "5px" } },
+        el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center" } },
+          el("strong", { style: { fontSize: "12.5px" } }, "最终生图提示词（可直接修改）"),
+          charHint
+        ),
+        promptTa
+      ),
+      el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
+        el("span", { class: "muted", style: { fontSize: "12px", whiteSpace: "nowrap" } }, "重试模型"),
+        modelSel
+      )
+    );
+
+    const retryBtn = el("button", {
+      type: "button",
+      class: "btn btn-primary",
+      disabled: isBusy,
+      onClick: async () => {
+        const nextPrompt = promptTa.value.trim();
+        const nextModel = String(modelSel.value || "").trim();
+        const payload = {};
+        if (nextPrompt) payload.prompt = nextPrompt;
+        if (nextModel && nextModel !== origModelRef) payload.modelRef = nextModel;
+        if (isDone) payload.allowRedraw = true;
+        retryBtn.disabled = true;
+        retryBtn.textContent = "⏳ 正在入队…";
+        try {
+          await api("POST", `/api/images/${encodeURIComponent(im.id)}/retry`, payload);
+          closeModal();
+          toast(isDone ? `已开始重绘第 ${imgIdx + 1} 张` : `已将第 ${imgIdx + 1} 张重新加入生成队列`);
+          void refreshRunInCanvas(runObj?.id || im.runId || sourceNode?.runId);
+        } catch (err) {
+          retryBtn.disabled = false;
+          retryBtn.textContent = isDone ? "↻ 改词重绘这张" : "↻ 仅重试这张";
+          if (maybeHandleInsufficientCashError(err, ctx)) return;
+          toast(err.message || "重试失败");
+        }
+      },
+    }, isBusy ? "绘制中…" : (isDone ? "↻ 改词重绘这张" : "↻ 仅重试这张"));
+
+    const footerBtns = [
+      runObj?.id ? el("button", {
+        type: "button",
+        class: "btn",
+        style: { marginRight: "auto" },
+        onClick: () => { closeModal(); ctx.go("works", { openRun: runObj.id }); },
+      }, "在「作品」中查看 →") : null,
+      el("button", {
+        type: "button",
+        class: "btn",
+        onClick: async () => {
+          const text = promptTa.value.trim();
+          if (!text) { toast("提示词为空"); return; }
+          await copyText(text);
+          toast("已复制提示词");
+        },
+      }, "📋 复制提示词"),
+      retryBtn,
+      el("button", { type: "button", class: "btn", onClick: closeModal }, "关闭"),
+    ].filter(Boolean);
+
+    showModal(
+      isFailed ? `第 ${imgIdx + 1} 张失败诊断与单图重试` : `第 ${imgIdx + 1} 张提示词与重绘`,
+      body,
+      footerBtns,
+      { className: "modal-wide" }
+    );
+  }
+
+  async function retryAllFailedInRun(nodeRun) {
+    const failed = (nodeRun?.images || []).filter((im) => im.status === "failed" || im.status === "canceled");
+    if (!failed.length) {
+      toast("当前没有失败项");
+      return;
+    }
+    let okCnt = 0;
+    let lastErr = "";
+    for (const im of failed) {
+      try {
+        await api("POST", `/api/images/${encodeURIComponent(im.id)}/retry`, {});
+        okCnt++;
+      } catch (err) {
+        if (maybeHandleInsufficientCashError(err, ctx)) break;
+        lastErr = err.message || "重试失败";
+      }
+    }
+    if (okCnt > 0) {
+      toast(`已将 ${okCnt} 张失败图片重新加入生成队列`);
+      void refreshRunInCanvas(nodeRun.id);
+    } else if (lastErr) {
+      toast(lastErr);
+    }
+  }
+
   function openRunImageLightbox(runObj, clickedIm, sourceNode = null) {
     const doneImgs = (runObj?.images || []).filter((x) => x.status === "done" && (x.path || x.thumb));
     const list = doneImgs.length ? doneImgs : [clickedIm].filter(Boolean);
@@ -3726,6 +4087,11 @@ export async function renderCanvas(host, ctx, params = {}) {
       index: startIdx,
       title: runObj?.title || "成品预览",
       extraActions: (cur, close) => [
+        cur?.raw ? el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          onClick: () => { close(); openCanvasImageInspectModal(runObj, cur.raw, sourceNode); },
+        }, "✎ 查看提示词 / 改词重绘") : null,
         cur?.raw ? el("button", {
           type: "button",
           class: "btn btn-sm",
@@ -4782,21 +5148,27 @@ export async function renderCanvas(host, ctx, params = {}) {
         ),
       ].filter(Boolean));
 
-      // Embedded Live Results & Result-to-Reference Loop inside Output Node (#155, #156)
+      // Embedded Live Results & Result-to-Reference Loop inside Output Node (#155, #156, #597)
       const nodeRun = node.runId ? state.runsById.get(node.runId) : null;
       if (nodeRun && Array.isArray(nodeRun.images) && nodeRun.images.length) {
         const imgs = nodeRun.images;
         const doneCnt = imgs.filter((im) => im.status === "done").length;
-        const failCnt = imgs.filter((im) => im.status === "failed").length;
+        const failCnt = imgs.filter((im) => im.status === "failed" || im.status === "canceled").length;
         const activeCnt = imgs.filter((im) => im.status === "queued" || im.status === "running").length;
+        if (!(state.expandedOutputNodeIds instanceof Set)) state.expandedOutputNodeIds = new Set();
+        const isExpanded = state.expandedOutputNodeIds.has(node.id);
+        const visibleImgs = isExpanded ? imgs : imgs.slice(0, 6);
+        const hiddenImgs = isExpanded ? [] : imgs.slice(6);
+        const hiddenFailCnt = hiddenImgs.filter((im) => im.status === "failed" || im.status === "canceled").length;
         const thumbs = el("div", { class: "pc-out-thumbs" });
-        imgs.slice(0, 6).forEach((im) => {
+        visibleImgs.forEach((im, visIdx) => {
+          const idxLabel = `#${visIdx + 1}`;
           if (im.status === "done" && (im.thumb || im.path)) {
             thumbs.appendChild(el("div", { class: "pc-out-thumb-card" },
               bindLocalImgFallback(el("img", {
                 src: localImg(im.thumb || im.path),
                 alt: im.theme || "成品图",
-                title: "点击放大查看（支持缩放与左右翻页）",
+                title: "点击放大查看（支持查看提示词、改词重绘与左右翻页）",
                 onPointerdown: (e) => e.stopPropagation(),
                 onClick: (e) => { e.stopPropagation(); openRunImageLightbox(nodeRun, im, node); },
               }), { fallbackSrc: im.thumb && im.path && im.thumb !== im.path ? localImg(im.path) : "", compact: true }),
@@ -4809,26 +5181,62 @@ export async function renderCanvas(host, ctx, params = {}) {
                 onClick: (e) => { e.stopPropagation(); promoteImageToReferenceNode(im, node); },
               }, "🔁 设参考")
             ));
-          } else {
-            thumbs.appendChild(el("div", {
-              class: "pc-out-thumb-card",
-              title: im.status === "failed" ? (im.error || "生成失败，点击前往「作品」查看详情") : "",
-              onClick: im.status === "failed" ? () => ctx.go("works", { openRun: nodeRun.id }) : null,
-              style: im.status === "failed" ? { cursor: "pointer", borderColor: "var(--err)" } : {},
-            },
-              el("span", {
-                class: im.status === "failed" ? "" : "muted",
-                style: { fontSize: "10.5px", textAlign: "center", padding: "4px", color: im.status === "failed" ? "var(--err)" : "" },
+          } else if (im.status === "failed" || im.status === "canceled") {
+            const diag = classifyImageFailure(im.error);
+            thumbs.appendChild(el("button", {
+              type: "button",
+              class: "pc-out-thumb-card is-failed",
+              title: `${im.error || "生成失败"}（点击查看完整提示词并单张重试）`,
+              onPointerdown: (e) => e.stopPropagation(),
+              onClick: (e) => {
+                e.stopPropagation();
+                openCanvasImageInspectModal(nodeRun, im, node);
               },
-                im.status === "failed" ? "失败（去作品查看）" : im.status === "running" ? "绘制中…" : "排队中"
+            },
+              el("span", { class: "pc-out-thumb-idx" }, idxLabel),
+              el("span", { class: "pc-out-fail-kind" }, diag.shortTag),
+              el("span", { class: "pc-out-fail-cta" }, "查看/重试")
+            ));
+          } else {
+            thumbs.appendChild(el("div", { class: "pc-out-thumb-card" },
+              el("span", { class: "pc-out-thumb-idx" }, idxLabel),
+              el("span", { class: "muted", style: { fontSize: "10.5px", textAlign: "center", padding: "4px" } },
+                im.status === "running" ? "绘制中…" : "排队中"
               )
             ));
           }
         });
+
+        const expandToggleBtn = imgs.length > 6
+          ? el("button", {
+              type: "button",
+              class: "pc-out-expand-btn" + (hiddenFailCnt > 0 ? " has-fail" : ""),
+              onPointerdown: (e) => e.stopPropagation(),
+              onClick: (e) => {
+                e.stopPropagation();
+                if (isExpanded) state.expandedOutputNodeIds.delete(node.id);
+                else state.expandedOutputNodeIds.add(node.id);
+                renderWorkspace();
+              },
+            }, isExpanded
+              ? `收起至前 6 张（共 ${imgs.length} 张）`
+              : (hiddenFailCnt > 0
+                  ? `展开全部 ${imgs.length} 张（另有 ${hiddenFailCnt} 张失败待重试）`
+                  : `展开全部 ${imgs.length} 张（+${imgs.length - 6}）`))
+          : null;
+
         body.appendChild(el("div", { class: "pc-out-results" },
           el("div", { class: "pc-out-results-head" },
             el("span", null, activeCnt > 0 ? `绘制中 ${doneCnt}/${imgs.length}` : `最近结果 ${doneCnt}/${imgs.length}${failCnt ? ` · 失败 ${failCnt}` : ""}`),
-            el("div", { class: "row", style: { gap: "4px" } },
+            el("div", { class: "row", style: { gap: "4px", flexWrap: "wrap", justifyContent: "flex-end" } },
+              failCnt > 0 ? el("button", {
+                type: "button",
+                class: "btn btn-sm btn-primary",
+                style: { padding: "1px 6px", fontSize: "10.5px" },
+                title: `仅重新生成失败的 ${failCnt} 张，不重跑已成功图片`,
+                onPointerdown: (e) => e.stopPropagation(),
+                onClick: (e) => { e.stopPropagation(); void retryAllFailedInRun(nodeRun); },
+              }, `↻ 重试失败 (${failCnt})`) : null,
               el("button", {
                 type: "button",
                 class: "btn btn-sm",
@@ -4846,7 +5254,8 @@ export async function renderCanvas(host, ctx, params = {}) {
               }, "去作品查看 →")
             )
           ),
-          thumbs
+          thumbs,
+          expandToggleBtn
         ));
       }
     } else if (node.type === "copy") {
@@ -5343,6 +5752,208 @@ export async function renderCanvas(host, ctx, params = {}) {
     }
   }
 
+  function openStyleLibraryPickerForNode(preferredNode = null) {
+    const target = findStyleTargetNode(preferredNode);
+    if (!target) {
+      toast("当前画布没有参数节点，请先添加参数卡");
+      return;
+    }
+    const activeCodes = Array.from(activeStyleCodesOfNode(target));
+    const currentCode = activeCodes[0] || "";
+    openResourceDialog("画风方案", catalog.styles, currentCode, (picked) => {
+      if (!picked) return;
+      const obj = catalog.styles.find((s) => String(resourceId(s) || "").toUpperCase() === String(picked).toUpperCase());
+      applyRecommendedStyleToCanvas({
+        id: picked,
+        name: obj ? resourceName(obj) : picked,
+        image: obj?.image || "",
+      }, "replace", target);
+    });
+  }
+
+  function formatActiveStyleSummary(target) {
+    const codes = Array.from(activeStyleCodesOfNode(target));
+    if (!codes.length) return "未选画风";
+    if (codes.length === 1) {
+      const code = codes[0];
+      const obj = catalog.styles.find((s) => String(s.number || "").toUpperCase() === code);
+      const name = obj ? resourceName(obj) : "";
+      return name && name !== code ? `当前：${code} ${name}` : `当前：${code}`;
+    }
+    return `已选 ${codes.length} 个画风`;
+  }
+
+  function openRecommendedStylePreviewModal(initialRec, allRecs = [], preferredNode = null) {
+    const target = findStyleTargetNode(preferredNode);
+    const list = (Array.isArray(allRecs) && allRecs.length ? allRecs : [initialRec]).filter(Boolean);
+    let currentRec = initialRec || list[0];
+    if (!currentRec) return;
+
+    const detailCache = new Map();
+    const body = el("div", { class: "col", style: { gap: "10px" } });
+    const tabsWrap = el("div", { class: "pc-style-preview-tabs", role: "tablist", "aria-label": "AI 推荐画风切换" });
+    const stageWrap = el("div", { class: "pc-style-preview-stage" });
+    const metaWrap = el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", alignItems: "center" } });
+    const reasonWrap = el("div", { class: "pc-style-preview-reason" });
+    const traitsWrap = el("div", { class: "col", style: { gap: "4px" } });
+
+    const browseBtn = el("button", {
+      type: "button",
+      class: "btn",
+      style: { marginRight: "auto" },
+      onClick: () => {
+        closeModal();
+        openStyleLibraryPickerForNode(target);
+      },
+    }, "浏览全部画风 →");
+    const appendBtn = el("button", {
+      type: "button",
+      class: "btn",
+      onClick: () => {
+        applyRecommendedStyleToCanvas(currentRec, "append", target);
+        renderPreviewBody();
+      },
+    }, "＋ 加入对比");
+    const applyBtn = el("button", {
+      type: "button",
+      class: "btn btn-primary",
+      onClick: () => {
+        applyRecommendedStyleToCanvas(currentRec, "replace", target);
+        closeModal();
+      },
+    }, "✓ 设为当前画风");
+
+    let showGrid = false;
+    let loadSeq = 0;
+
+    function paintStyleContent(rc, detailRes) {
+      const st = detailRes?.style || catalog.styles.find((s) => String(s.number || "").toUpperCase() === String(rc.id || "").toUpperCase()) || {};
+      const code = String(rc.id || st.number || "").trim();
+      const activeCodes = activeStyleCodesOfNode(target);
+      const isActive = activeCodes.has(code.toUpperCase());
+      const isSoleActive = isActive && activeCodes.size === 1;
+
+      const isProtected = Boolean(st.promptHidden || st.siteModelOnly || st.source === "community" || st.source === "exclusive" || rc.locked);
+      const isLocked = isProtected && !st.unlocked && !st.isMine;
+      const imgPath = (showGrid && !isProtected && st.grid) ? st.grid : (st.image || rc.image || "");
+      const nameZh = st.nameZh || rc.name || (st.number ? resourceName(st) : code);
+      const nameEn = st.generation_name && st.generation_name !== nameZh ? st.generation_name : "";
+
+      clear(stageWrap);
+      if (imgPath) {
+        const imgEl = el("img", {
+          src: packImg(imgPath, showGrid ? 960 : 720),
+          alt: `${code} ${nameZh}`,
+        });
+        stageWrap.appendChild(imgEl);
+      } else {
+        stageWrap.appendChild(el("div", { class: "muted", style: { padding: "48px 16px", fontSize: "13px" } }, "暂无该画风样张预览"));
+      }
+      if (!isProtected && st.grid) {
+        stageWrap.appendChild(el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          style: { position: "absolute", right: "10px", bottom: "10px" },
+          onClick: () => {
+            showGrid = !showGrid;
+            paintStyleContent(rc, detailRes);
+          },
+        }, showGrid ? "查看单张主图" : "切换四宫格参考图"));
+      }
+
+      clear(metaWrap);
+      metaWrap.append(...[
+        el("span", { class: "badge badge-accent mono" }, code),
+        el("strong", { style: { fontSize: "14px" } }, nameZh),
+        nameEn ? el("span", { class: "muted", style: { fontSize: "12px" } }, nameEn) : null,
+        isActive ? el("span", { class: "badge badge-accent" }, "✓ 当前画布已选用") : null,
+        (st.groupZh || st.group) ? el("span", { class: "badge" }, st.groupZh || st.group) : null,
+        isProtected ? el("span", { class: "badge badge-warn" }, isLocked ? `🔒 ${Math.max(1, Number(st.unlockCost || 1))} 积分解锁` : "☁ 仅限网站模型生图") : null,
+      ].filter(Boolean));
+
+      reasonWrap.hidden = !rc.reason;
+      if (rc.reason) {
+        clear(reasonWrap);
+        reasonWrap.append(
+          el("strong", { style: { color: "var(--accent)", marginRight: "6px" } }, "✨ AI 推荐理由："),
+          rc.reason
+        );
+      }
+
+      clear(traitsWrap);
+      if (isProtected) {
+        traitsWrap.appendChild(el("div", { class: "muted", style: { fontSize: "12px", lineHeight: "1.6" } },
+          st.description || "该收费/限定画风受云端特征词保护，选择网站生图模型后将自动注入完整视觉特征。"
+        ));
+      } else {
+        if (st.traits) {
+          traitsWrap.appendChild(el("div", { style: { fontSize: "12.5px", lineHeight: "1.6" } }, st.traits));
+        }
+        if (st.traitsEn) {
+          traitsWrap.appendChild(el("div", { class: "muted", style: { fontSize: "11.5px", lineHeight: "1.5" } }, st.traitsEn));
+        }
+      }
+
+      applyBtn.textContent = isSoleActive ? "✓ 已是当前画风（确认关闭）" : "✓ 设为当前画风";
+      appendBtn.textContent = isActive ? "已在画风方案中" : "＋ 加入对比";
+      appendBtn.disabled = isActive;
+    }
+
+    function renderPreviewBody() {
+      const activeCodes = activeStyleCodesOfNode(target);
+      clear(tabsWrap);
+      if (list.length > 1) {
+        tabsWrap.hidden = false;
+        list.forEach((rc) => {
+          const obj = catalog.styles.find((s) => String(s.number || "").toUpperCase() === String(rc.id || "").toUpperCase());
+          const imgPath = rc.image || obj?.image || "";
+          const name = rc.name || (obj ? resourceName(obj) : rc.id);
+          const isViewing = String(rc.id || "").toUpperCase() === String(currentRec?.id || "").toUpperCase();
+          const isActive = activeCodes.has(String(rc.id || "").toUpperCase());
+          tabsWrap.appendChild(el("button", {
+            type: "button",
+            role: "tab",
+            "aria-selected": String(isViewing),
+            class: "pc-style-preview-tab" + (isViewing ? " is-viewing" : ""),
+            onClick: () => {
+              currentRec = rc;
+              showGrid = false;
+              renderPreviewBody();
+            },
+          },
+            imgPath ? el("img", { src: packImg(imgPath), alt: "" }) : null,
+            el("span", { class: "mono" }, rc.id),
+            el("span", null, name),
+            isActive ? el("span", { class: "pc-rec-chip-badge" }, "✓ 已选") : null
+          ));
+        });
+      } else {
+        tabsWrap.hidden = true;
+      }
+
+      const key = String(currentRec.id || "").toUpperCase();
+      paintStyleContent(currentRec, detailCache.get(key) || null);
+      if (!detailCache.has(key)) {
+        const mySeq = ++loadSeq;
+        api("GET", `/api/resources/styles/${encodeURIComponent(currentRec.id)}`).then((res) => {
+          if (res?.style) detailCache.set(key, res);
+          if (mySeq === loadSeq && String(currentRec.id || "").toUpperCase() === key) {
+            paintStyleContent(currentRec, res);
+          }
+        }).catch(() => {});
+      }
+    }
+
+    body.append(tabsWrap, stageWrap, metaWrap, reasonWrap, traitsWrap);
+    renderPreviewBody();
+    showModal("画风预览与选用", body, [
+      browseBtn,
+      appendBtn,
+      applyBtn,
+      el("button", { type: "button", class: "btn", onClick: closeModal }, "关闭"),
+    ], { className: "modal-wide" });
+  }
+
   function renderRecommendedStylesStrip(preferredNode = null, variant = "node") {
     const recs = state.assistantRecommendedStyles || [];
     if (!recs.length) return null;
@@ -5354,7 +5965,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     if (variant === "drawer") {
       return el("div", { class: "pc-ai-rec-panel" },
         el("div", { class: "pc-ai-rec-head" },
-          el("span", { class: "studio-row-label", style: { margin: "0" } }, "✨ AI 推荐画风（点击一键切换）")
+          el("span", { class: "studio-row-label", style: { margin: "0" } }, "✨ AI 推荐画风（点击预览大图或一键应用）")
         ),
         el("div", { class: "pc-ai-rec-list" },
           ...recs.map((rc) => {
@@ -5363,16 +5974,31 @@ export async function renderCanvas(host, ctx, params = {}) {
             const displayName = rc.name || (obj ? resourceName(obj) : rc.id);
             const isActive = activeCodes.has(String(rc.id || "").toUpperCase());
             return el("div", { class: "pc-ai-rec-card" + (isActive ? " is-active" : "") },
-              el("div", { class: "pc-ai-rec-thumb" },
+              el("div", {
+                class: "pc-ai-rec-thumb",
+                style: { cursor: "pointer" },
+                title: "点击查看大图样张与风格详情",
+                onClick: () => openRecommendedStylePreviewModal(rc, recs, target),
+              },
                 imgPath ? el("img", { src: packImg(imgPath), alt: displayName, loading: "lazy" }) : el("span", null, "🎨")
               ),
               el("div", { class: "pc-ai-rec-info" },
                 el("div", { class: "pc-ai-rec-title" },
-                  el("strong", null, `${rc.id} ${displayName}`),
+                  el("strong", {
+                    style: { cursor: "pointer" },
+                    title: "点击查看大图样张与风格详情",
+                    onClick: () => openRecommendedStylePreviewModal(rc, recs, target),
+                  }, `${rc.id} ${displayName}`),
+                  isActive ? el("span", { class: "pc-rec-chip-badge" }, "✓ 已选") : null,
                   rc.locked ? el("span", { class: "badge badge-warn", style: { fontSize: "10px", padding: "0 5px" } }, "需解锁") : null
                 ),
                 rc.reason ? el("p", { class: "pc-ai-rec-reason" }, rc.reason) : null,
                 el("div", { class: "pc-ai-rec-acts" },
+                  el("button", {
+                    type: "button",
+                    class: "btn btn-sm",
+                    onClick: () => openRecommendedStylePreviewModal(rc, recs, target),
+                  }, "🔍 预览"),
                   el("button", {
                     type: "button",
                     class: "btn btn-sm" + (isActive ? " btn-primary" : ""),
@@ -5395,17 +6021,34 @@ export async function renderCanvas(host, ctx, params = {}) {
     const activeRec = recs.find((rc) => activeCodes.has(String(rc.id || "").toUpperCase())) || recs[0];
     return el("div", { class: "pc-rec-strip" },
       el("div", { class: "pc-rec-strip-head" },
-        el("span", null, "✨ AI 推荐画风"),
-        el("button", {
-          type: "button",
-          class: "pc-rec-strip-close",
-          title: "收起节点内画风推荐（右侧 AI 助手中仍可查看）",
-          onClick: (e) => {
-            e.stopPropagation();
-            state.assistantRecBarDismissed = true;
-            renderWorkspace();
-          },
-        }, "×")
+        el("div", { class: "pc-rec-strip-head-left" },
+          el("span", null, "✨ AI 推荐画风"),
+          el("span", {
+            class: "pc-rec-strip-active-tag",
+            title: formatActiveStyleSummary(target),
+          }, formatActiveStyleSummary(target))
+        ),
+        el("div", { class: "pc-rec-strip-head-acts" },
+          el("button", {
+            type: "button",
+            class: "pc-rec-strip-browse",
+            title: "打开完整画风库自由浏览和挑选",
+            onClick: (e) => {
+              e.stopPropagation();
+              openStyleLibraryPickerForNode(target);
+            },
+          }, "全部画风"),
+          el("button", {
+            type: "button",
+            class: "pc-rec-strip-close",
+            title: "收起节点内画风推荐（右侧 AI 助手中仍可查看）",
+            onClick: (e) => {
+              e.stopPropagation();
+              state.assistantRecBarDismissed = true;
+              renderWorkspace();
+            },
+          }, "×")
+        )
       ),
       el("div", { class: "pc-rec-chips" },
         ...recs.slice(0, 3).map((rc) => {
@@ -5415,35 +6058,49 @@ export async function renderCanvas(host, ctx, params = {}) {
           const isActive = activeCodes.has(String(rc.id || "").toUpperCase());
           return el("div", {
             class: "pc-rec-chip" + (isActive ? " is-active" : ""),
-            title: rc.reason ? `${rc.id} ${displayName}：${rc.reason}` : `${rc.id} ${displayName}`,
+            title: `${rc.id} ${displayName}${rc.reason ? `：${rc.reason}` : ""}（点击预览大图样张，右侧按钮快速选用/对比）`,
           },
             el("button", {
               type: "button",
               class: "pc-rec-chip-main",
               onClick: (e) => {
                 e.stopPropagation();
-                applyRecommendedStyleToCanvas(rc, "replace", target);
+                openRecommendedStylePreviewModal(rc, recs, target);
               },
             },
-              imgPath ? el("img", { src: packImg(imgPath), alt: "", loading: "lazy" }) : el("span", { class: "pc-rec-chip-ph" }, "🎨"),
+              el("span", { class: "pc-rec-chip-thumb-wrap" },
+                imgPath ? el("img", { src: packImg(imgPath), alt: "", loading: "lazy" }) : el("span", { class: "pc-rec-chip-ph" }, "🎨"),
+                el("span", { class: "pc-rec-chip-zoom", "aria-hidden": "true" }, "🔍")
+              ),
               el("span", { class: "pc-rec-chip-text" },
                 el("strong", null, rc.id),
                 el("small", null, displayName)
               )
             ),
-            el("button", {
-              type: "button",
-              class: "pc-rec-chip-add",
-              title: "追加到画风方案用于对比",
-              onClick: (e) => {
-                e.stopPropagation();
-                applyRecommendedStyleToCanvas(rc, "append", target);
-              },
-            }, "＋")
+            el("div", { class: "pc-rec-chip-acts" },
+              el("button", {
+                type: "button",
+                class: "pc-rec-chip-act" + (isActive ? " is-selected" : ""),
+                title: isActive ? "当前已选用该画风" : `直接设为当前画风：${rc.id} ${displayName}`,
+                onClick: (e) => {
+                  e.stopPropagation();
+                  applyRecommendedStyleToCanvas(rc, "replace", target);
+                },
+              }, "✓"),
+              el("button", {
+                type: "button",
+                class: "pc-rec-chip-act",
+                title: "追加到画风方案用于多风格对比",
+                onClick: (e) => {
+                  e.stopPropagation();
+                  applyRecommendedStyleToCanvas(rc, "append", target);
+                },
+              }, "＋")
+            )
           );
         })
       ),
-      activeRec?.reason ? el("div", { class: "pc-rec-strip-reason" }, `${activeRec.id}：${activeRec.reason}`) : null
+      activeRec?.reason ? el("div", { class: "pc-rec-strip-reason" }, `${activeRec.id}：${activeRec.reason} · 点击卡片可预览大图`) : null
     );
   }
 
@@ -6738,6 +7395,9 @@ export async function renderCanvas(host, ctx, params = {}) {
         autoSaveTimer = null;
       }
       document.removeEventListener("click", onDocClick);
+      window.removeEventListener("keydown", onWinKeyDown);
+      window.removeEventListener("keyup", onWinKeyUp);
+      window.removeEventListener("blur", onWinBlur);
       unbindPaste();
       canvasArchitect.clearAnimTimers();
       xhsBatch.closeReviewStudio();
