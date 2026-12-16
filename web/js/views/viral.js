@@ -644,6 +644,7 @@ export async function renderViral(root, ctx) {
   let activeAddTrackerRefresh = null;
   let activeModalDeepFetchHook = null;
   let activeVaultVideoCachedHook = null;
+  let activeRadarVideoCachedHook = null;
   const deepFetchWaiters = new Set();
   let radarSyncStripHost = null;
   let deepFetchStripHost = null;
@@ -828,12 +829,18 @@ export async function renderViral(root, ctx) {
       return;
     }
     if (kind === "viral") {
-      if (ev?.action === "video_cached") {
-        if (ev?.postId && ev?.videoPath) {
-          const pIdx = state.radarPosts.findIndex((p) => p.id === ev.postId);
-          if (pIdx >= 0) state.radarPosts[pIdx].videoUrl = ev.videoPath;
+      if (ev?.action === "video_cached" && ev?.videoPath) {
+        if (ev?.id) {
+          const vIdx = state.items.findIndex((x) => x.id === ev.id);
+          if (vIdx >= 0) state.items[vIdx].videoPath = ev.videoPath;
+        }
+        for (const rp of state.radarPosts) {
+          if ((ev?.postId && rp.id === ev.postId) || (ev?.id && rp.savedViralId === ev.id)) {
+            rp.videoUrl = ev.videoPath;
+          }
         }
         activeVaultVideoCachedHook?.(ev);
+        activeRadarVideoCachedHook?.(ev);
       }
       void loadVault().then(() => {
         updateHeader();
@@ -863,6 +870,8 @@ export async function renderViral(root, ctx) {
     clearTimeout(liveRefreshTimer);
     clearTimeout(syncStripRetireTimer);
     activeModalDeepFetchHook = null;
+    activeVaultVideoCachedHook = null;
+    activeRadarVideoCachedHook = null;
     deepFetchWaiters.clear();
     activeAddTrackerRefresh = null;
     document.querySelector(".vr-drawer-backdrop")?.remove();
@@ -1506,10 +1515,19 @@ export async function renderViral(root, ctx) {
     try {
       const cached = await ensureYouTubeLocalVideo({ sourceUrl, itemId, postId });
       if (cached?.videoPath) {
-        if (postId) {
-          const pIdx = state.radarPosts.findIndex((p) => p.id === postId);
-          if (pIdx >= 0) state.radarPosts[pIdx].videoUrl = cached.videoPath;
+        const savedId = cached?.item?.id || itemId || "";
+        if (savedId) {
+          const vIdx = state.items.findIndex((x) => x.id === savedId);
+          if (vIdx >= 0) state.items[vIdx].videoPath = cached.videoPath;
         }
+        for (const rp of state.radarPosts) {
+          if ((postId && rp.id === postId) || (savedId && rp.savedViralId === savedId)) {
+            rp.videoUrl = cached.videoPath;
+          }
+        }
+        const synthEv = { action: "video_cached", id: savedId, postId, videoPath: cached.videoPath };
+        activeVaultVideoCachedHook?.(synthEv);
+        activeRadarVideoCachedHook?.(synthEv);
         toast("✓ YouTube 视频已自动缓存到本机（支持离线播放与手动截帧）");
       }
     } catch {
@@ -1649,7 +1667,13 @@ export async function renderViral(root, ctx) {
       if (!pid) continue;
       const post = state.radarPosts.find((p) => p.id === pid);
       const live = activeDeepFetchForPost(pid);
-      b.textContent = deepFetchBtnText(post, live);
+      if (b.classList.contains("pp-hover-btn")) {
+        b.textContent = live
+          ? `重抓 ${deepFetchPercent(live)}%`
+          : (post?.fullFetchedAt ? "↻ 重抓" : "抓全文");
+      } else {
+        b.textContent = deepFetchBtnText(post, live);
+      }
       b.disabled = Boolean(live);
       if (b.classList.contains("vr-x-act-btn") || b.classList.contains("vr-wx-free-btn")) {
         b.classList.toggle("is-saved", Boolean(post?.fullFetchedAt && !live));
@@ -1673,7 +1697,9 @@ export async function renderViral(root, ctx) {
       if (live) {
         b.title = live.message || "独立深抓中…";
       } else if (post?.fullFetchedAt) {
-        b.title = "已抓取全部内容，点击阅读";
+        b.title = b.classList.contains("pp-hover-btn")
+          ? "重新抓取此卡片（正文、配图、视频、字幕与热评）"
+          : "已抓取全部内容，点击重新抓取或阅读";
       }
     }
     const saveBtns = bodyEl.querySelectorAll("button[data-save-btn-post]");
@@ -3479,6 +3505,18 @@ export async function renderViral(root, ctx) {
   }
 
   async function openRadarPostModal(post, cardEl) {
+    // Always merge latest live state (e.g. background-cached local videoPath) before opening (#583).
+    const freshRadar = state.radarPosts.find((p) => p.id === post.id);
+    if (freshRadar && freshRadar !== post) {
+      Object.assign(post, freshRadar);
+    }
+    if (!post.videoUrl) {
+      const vMatch = (state.items || []).find((x) =>
+        (post.savedViralId && x.id === post.savedViralId) ||
+        (post.canonicalKey && x.canonicalKey === post.canonicalKey)
+      );
+      if (vMatch?.videoPath) post.videoUrl = vMatch.videoPath;
+    }
     if (!post.isRead) {
       post.isRead = true;
       cardEl?.classList.remove("is-unread");
@@ -3674,6 +3712,9 @@ export async function renderViral(root, ctx) {
                       }, "📄 长文"))
                 : null,
               post.fullFetchedAt ? el("span", { class: "vr-full-tag", title: `已完成单条全量深抓：${fmtDateShort(post.fullFetchedAt)}` }, "已全量") : null,
+              (post.videoUrl && !/^https?:\/\//i.test(String(post.videoUrl)))
+                ? el("span", { class: "vr-saved-pill", title: "原视频已缓存到本机，支持离线播放与手动截帧" }, "💾 本机已缓存")
+                : null,
               post.savedViralId ? el("span", { class: "vr-saved-pill", title: "已保存在「我的爆款库」" }, "✓ 已入爆款库") : null,
               Number(post.outlierRatio || 0) >= 2.0
                 ? el("span", { class: "vr-outlier-pill", style: { position: "static" } }, `🔥 ${post.outlierRatio}×`)
@@ -4169,6 +4210,16 @@ export async function renderViral(root, ctx) {
         renderModalContent();
       }
     };
+    activeRadarVideoCachedHook = (ev) => {
+      if (!shell.isConnected) {
+        activeRadarVideoCachedHook = null;
+        return;
+      }
+      if (ev?.videoPath && (ev?.postId === post.id || (post.savedViralId && ev?.id === post.savedViralId))) {
+        post.videoUrl = ev.videoPath;
+        renderModalContent();
+      }
+    };
 
     const initialIsWechatGallery = post.platform === "wechat_article" && post.contentType === "gallery";
     const initialIsEditorial = !initialIsWechatGallery && (post.platform === "wechat_article" || post.platform === "rss" || post.platform === "web");
@@ -4191,6 +4242,7 @@ export async function renderViral(root, ctx) {
       flush: true,
       onClose: () => {
         activeModalDeepFetchHook = null;
+        activeRadarVideoCachedHook = null;
         runModalCleanups();
       },
     });
@@ -5561,7 +5613,9 @@ export async function renderViral(root, ctx) {
   }
 
   async function openVaultDetailModal(initialItem) {
-    let it = initialItem;
+    // Always pick the latest object from state.items so background video_cached updates take effect without restart (#583).
+    const latestVault = (state.items || []).find((x) => x.id === initialItem?.id);
+    let it = latestVault || initialItem;
     const models = await ensureModels();
     let activeRightTab = (it.notes && !(it.analysis?.hookFormula || it.analysis?.whyItWorked)) ? "notes" : "analysis";
     let showMetricsEdit = false;
