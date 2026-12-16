@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/yang0/handraw-client/internal/appdir"
 	"github.com/yang0/handraw-client/internal/store"
 )
 
@@ -1695,12 +1696,16 @@ func fetchBilibiliPostDeepDirect(ctx context.Context, hc *http.Client, post *Rad
 		Code int `json:"code"`
 		Data struct {
 			AID      int64  `json:"aid"`
+			CID      int64  `json:"cid"`
 			Title    string `json:"title"`
 			Pic      string `json:"pic"`
 			Desc     string `json:"desc"`
 			Dynamic  string `json:"dynamic"`
 			PubDate  int64  `json:"pubdate"`
 			Duration int    `json:"duration"`
+			Pages    []struct {
+				CID int64 `json:"cid"`
+			} `json:"pages"`
 			Owner    struct {
 				Name string `json:"name"`
 				Face string `json:"face"`
@@ -1718,6 +1723,7 @@ func fetchBilibiliPostDeepDirect(ctx context.Context, hc *http.Client, post *Rad
 		return fmt.Errorf("B 站视频详情接口返回异常")
 	}
 	d := viewResp.Data
+	out.ContentType = ContentVideo
 	out.Title = strings.TrimSpace(d.Title)
 	if name := strings.TrimSpace(d.Owner.Name); name != "" {
 		out.AuthorName = name
@@ -1812,7 +1818,308 @@ func fetchBilibiliPostDeepDirect(ctx context.Context, hc *http.Client, post *Rad
 			}
 		}
 	}
+
+	// Download playable muxed MP4 locally so Bilibili videos support offline playback and manual frame capture (#585).
+	cid := d.CID
+	if cid == 0 && len(d.Pages) > 0 {
+		cid = d.Pages[0].CID
+	}
+	if cid > 0 {
+		dlCtx, dlCancel := context.WithTimeout(ctx, 2*time.Minute)
+		defer dlCancel()
+		dlHC := &http.Client{Timeout: 2 * time.Minute}
+		if hc != nil && hc.Transport != nil {
+			dlHC.Transport = hc.Transport
+		}
+		if dst, _, dlErr := DownloadBilibiliMP4ToLocal(dlCtx, dlHC, bvid, cid, appdir.ViralMedia(), func(pct int, msg string) {
+			if onProgress != nil {
+				mapped := 82 + (pct*15)/100
+				if mapped > 97 {
+					mapped = 97
+				}
+				onProgress(mapped, "downloading", msg)
+			}
+		}); dlErr == nil && dst != "" {
+			out.VideoURL = dst
+		}
+	}
 	return nil
+}
+
+const biliCacheMaxBytes = 200 << 20 // 200 MB
+
+// ExtractBilibiliBVID extracts a BV ID from a Bilibili video URL or b23.tv short URL (#585).
+func ExtractBilibiliBVID(ctx context.Context, hc *http.Client, rawURL string) string {
+	u := strings.TrimSpace(rawURL)
+	if u == "" {
+		return ""
+	}
+	if m := biliBVIDRe.FindStringSubmatch(u); len(m) == 2 {
+		return m[1]
+	}
+	if strings.Contains(strings.ToLower(u), "b23.tv") {
+		if expanded := ExpandShortURL(ctx, hc, u); expanded != "" {
+			if m := biliBVIDRe.FindStringSubmatch(expanded); len(m) == 2 {
+				return m[1]
+			}
+		}
+	}
+	return ""
+}
+
+// FetchBilibiliMP4URL resolves a playable muxed HTML5 MP4 stream URL for a Bilibili video (#585).
+func FetchBilibiliMP4URL(ctx context.Context, hc *http.Client, bvid string, cid int64) (string, []string, int64, error) {
+	bvid = strings.TrimSpace(bvid)
+	if bvid == "" {
+		return "", nil, 0, fmt.Errorf("缺少 B 站视频 BV 号")
+	}
+	if hc == nil {
+		hc = &http.Client{Timeout: 20 * time.Second}
+	}
+	referer := "https://www.bilibili.com/video/" + bvid
+	if cid <= 0 {
+		raw, err := biliGetJSON(ctx, hc, "https://api.bilibili.com/x/web-interface/view?bvid="+url.QueryEscape(bvid), referer)
+		if err != nil {
+			return "", nil, 0, fmt.Errorf("获取 B 站视频 CID 失败：%w", err)
+		}
+		var vr struct {
+			Code int `json:"code"`
+			Data struct {
+				CID   int64 `json:"cid"`
+				Pages []struct {
+					CID int64 `json:"cid"`
+				} `json:"pages"`
+			} `json:"data"`
+		}
+		if json.Unmarshal(raw, &vr) != nil || vr.Code != 0 {
+			return "", nil, 0, fmt.Errorf("B 站视频详情接口返回异常")
+		}
+		cid = vr.Data.CID
+		if cid == 0 && len(vr.Data.Pages) > 0 {
+			cid = vr.Data.Pages[0].CID
+		}
+		if cid <= 0 {
+			return "", nil, 0, fmt.Errorf("未找到 B 站视频分 P 信息")
+		}
+	}
+
+	// Try 720P -> 480P -> 360P muxed HTML5 MP4; skip streams over 200 MB so longer videos fall back cleanly.
+	var lastErr error
+	for _, qn := range []int{64, 32, 16} {
+		playURL := fmt.Sprintf("https://api.bilibili.com/x/player/playurl?bvid=%s&cid=%d&qn=%d&fnval=1&platform=html5&high_quality=1",
+			url.QueryEscape(bvid), cid, qn)
+		raw, err := biliGetJSON(ctx, hc, playURL, referer)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		var pr struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+			Data    struct {
+				DURL []struct {
+					Size      int64    `json:"size"`
+					URL       string   `json:"url"`
+					BackupURL []string `json:"backup_url"`
+				} `json:"durl"`
+			} `json:"data"`
+		}
+		if json.Unmarshal(raw, &pr) != nil || pr.Code != 0 || len(pr.Data.DURL) == 0 {
+			if pr.Message != "" {
+				lastErr = fmt.Errorf("B 站播放接口：%s", pr.Message)
+			}
+			continue
+		}
+		item := pr.Data.DURL[0]
+		streamURL := strings.TrimSpace(item.URL)
+		if streamURL == "" {
+			continue
+		}
+		if item.Size > biliCacheMaxBytes && qn > 16 {
+			lastErr = fmt.Errorf("视频流超过 200MB 上限，尝试更低清晰度")
+			continue
+		}
+		return streamURL, item.BackupURL, item.Size, nil
+	}
+	if lastErr != nil {
+		return "", nil, 0, lastErr
+	}
+	return "", nil, 0, fmt.Errorf("未获取到 B 站可缓存的 MP4 视频流")
+}
+
+// DownloadBilibiliMP4ToLocal downloads a Bilibili muxed HTML5 MP4 directly to destDir (#585).
+func DownloadBilibiliMP4ToLocal(ctx context.Context, hc *http.Client, bvid string, cid int64, destDir string, onProgress func(pct int, msg string)) (string, int64, error) {
+	if onProgress != nil {
+		onProgress(8, "正在解析 B 站 MP4 视频流…")
+	}
+	primaryURL, backups, expectedSize, err := FetchBilibiliMP4URL(ctx, hc, bvid, cid)
+	if err != nil {
+		return "", 0, err
+	}
+	if hc == nil {
+		hc = &http.Client{Timeout: 2 * time.Minute}
+	}
+	if err := os.MkdirAll(destDir, 0o755); err != nil {
+		return "", 0, err
+	}
+
+	candidates := make([]string, 0, 1+len(backups))
+	candidates = append(candidates, primaryURL)
+	for _, b := range backups {
+		if s := strings.TrimSpace(b); s != "" {
+			candidates = append(candidates, s)
+		}
+	}
+
+	var lastErr error
+	for _, cand := range candidates {
+		req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, cand, nil)
+		if reqErr != nil {
+			lastErr = reqErr
+			continue
+		}
+		req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+		req.Header.Set("Referer", "https://www.bilibili.com/video/"+bvid)
+		req.Header.Set("Accept", "*/*")
+
+		resp, doErr := hc.Do(req)
+		if doErr != nil {
+			lastErr = doErr
+			continue
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			resp.Body.Close()
+			lastErr = fmt.Errorf("B 站视频 CDN 返回 HTTP %d", resp.StatusCode)
+			continue
+		}
+		totalExpected := resp.ContentLength
+		if totalExpected <= 0 {
+			totalExpected = expectedSize
+		}
+		if totalExpected > biliCacheMaxBytes {
+			resp.Body.Close()
+			return "", 0, fmt.Errorf("B 站视频超过 200MB 本地缓存上限")
+		}
+
+		if onProgress != nil {
+			mb := ""
+			if totalExpected > 0 {
+				mb = fmt.Sprintf("（约 %.1f MB）", float64(totalExpected)/(1024*1024))
+			}
+			onProgress(20, "正在下载 B 站本地 MP4 视频"+mb+"…")
+		}
+
+		tmpFile, tmpErr := os.CreateTemp(destDir, "vid_bili_*.tmp")
+		if tmpErr != nil {
+			resp.Body.Close()
+			return "", 0, tmpErr
+		}
+		tmpPath := tmpFile.Name()
+		cleanupTmp := true
+		cleanup := func() {
+			_ = tmpFile.Close()
+			if cleanupTmp {
+				_ = os.Remove(tmpPath)
+			}
+		}
+
+		limited := io.LimitReader(resp.Body, biliCacheMaxBytes+1)
+		head := make([]byte, 64)
+		nHead, headErr := io.ReadFull(limited, head)
+		if headErr != nil && headErr != io.ErrUnexpectedEOF && headErr != io.EOF {
+			resp.Body.Close()
+			cleanup()
+			lastErr = headErr
+			continue
+		}
+		head = head[:nHead]
+		lowHead := strings.ToLower(strings.TrimSpace(string(head)))
+		if len(head) < 16 || strings.HasPrefix(lowHead, "<html") || strings.HasPrefix(lowHead, "<!doctype") || strings.HasPrefix(lowHead, "{") {
+			resp.Body.Close()
+			cleanup()
+			lastErr = fmt.Errorf("B 站视频流返回内容无效")
+			continue
+		}
+		if _, wErr := tmpFile.Write(head); wErr != nil {
+			resp.Body.Close()
+			cleanup()
+			return "", 0, wErr
+		}
+		var written int64 = int64(len(head))
+		buf := make([]byte, 64*1024)
+		lastReportedPct := 20
+		var copyErr error
+		for {
+			n, rErr := limited.Read(buf)
+			if n > 0 {
+				if _, wErr := tmpFile.Write(buf[:n]); wErr != nil {
+					copyErr = wErr
+					break
+				}
+				written += int64(n)
+				if written > biliCacheMaxBytes {
+					copyErr = fmt.Errorf("B 站视频超过 200MB 本地缓存上限")
+					break
+				}
+				if onProgress != nil && totalExpected > 0 {
+					pct := 20 + int((written*76)/totalExpected)
+					if pct > 96 {
+						pct = 96
+					}
+					if pct-lastReportedPct >= 8 {
+						lastReportedPct = pct
+						onProgress(pct, fmt.Sprintf("正在下载 B 站本地 MP4 视频（%.1f / %.1f MB）…",
+							float64(written)/(1024*1024), float64(totalExpected)/(1024*1024)))
+					}
+				}
+			}
+			if rErr == io.EOF {
+				break
+			}
+			if rErr != nil {
+				copyErr = rErr
+				break
+			}
+		}
+		resp.Body.Close()
+		if copyErr != nil {
+			cleanup()
+			lastErr = copyErr
+			continue
+		}
+		if written < 1024 {
+			cleanup()
+			lastErr = fmt.Errorf("B 站视频文件不完整")
+			continue
+		}
+		if err := tmpFile.Close(); err != nil {
+			cleanup()
+			return "", 0, err
+		}
+		safeBV := strings.Map(func(r rune) rune {
+			if (r >= '0' && r <= '9') || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
+				return r
+			}
+			return -1
+		}, bvid)
+		if safeBV == "" {
+			safeBV = "video"
+		}
+		dst := filepath.Join(destDir, fmt.Sprintf("vid_bili_%s_%s.mp4", safeBV, strings.ReplaceAll(uuid.NewString(), "-", "")[:8]))
+		if err := os.Rename(tmpPath, dst); err != nil {
+			cleanup()
+			return "", 0, err
+		}
+		cleanupTmp = false
+		if onProgress != nil {
+			onProgress(100, "B 站本地 MP4 视频缓存完成")
+		}
+		return dst, written, nil
+	}
+	if lastErr != nil {
+		return "", 0, lastErr
+	}
+	return "", 0, fmt.Errorf("下载 B 站本地 MP4 视频失败")
 }
 
 func fetchWebArticleDeepDirect(ctx context.Context, proxyHC, directHC *http.Client, targetURL string, out *DeepFetchWorkerReport, onProgress func(int, string, string)) error {

@@ -271,7 +271,7 @@ func refererForViralCover(host string) (referer string, preferDirect bool) {
 		return "https://www.douyin.com/", true
 	case h == "xhscdn.com" || strings.HasSuffix(h, ".xhscdn.com") || strings.HasSuffix(h, ".xiaohongshu.com"):
 		return "https://www.xiaohongshu.com/", true
-	case strings.HasSuffix(h, ".bilivideo.com") || strings.HasSuffix(h, ".bilivideo.cn"):
+	case strings.HasSuffix(h, ".bilivideo.com") || strings.HasSuffix(h, ".bilivideo.cn") || strings.HasSuffix(h, ".acgvideo.com"):
 		return "https://www.bilibili.com/", true
 	case strings.HasSuffix(h, ".juejin.cn") || strings.HasSuffix(h, ".byteimg.com"):
 		return "https://juejin.cn/", true

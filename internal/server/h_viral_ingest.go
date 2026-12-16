@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -259,6 +260,13 @@ func reportToViralUpsert(platform, fallbackURL string, rep *viral.DeepFetchWorke
 	if title == "" {
 		title = firstNRunes(firstStr(summary, rawText, "未命名爆款"), 60)
 	}
+	rawVideo := strings.TrimSpace(rep.VideoURL)
+	videoURL := rawVideo
+	videoPath := ""
+	if rawVideo != "" && filepath.IsAbs(rawVideo) {
+		videoURL = ""
+		videoPath = rawVideo
+	}
 	return viralUpsertReq{
 		Platform:        platform,
 		ContentType:     rep.ContentType,
@@ -267,7 +275,8 @@ func reportToViralUpsert(platform, fallbackURL string, rep *viral.DeepFetchWorke
 		RawText:         rawText,
 		AuthorName:      strings.TrimSpace(rep.AuthorName),
 		CoverURL:        cover,
-		VideoURL:        strings.TrimSpace(rep.VideoURL),
+		VideoURL:        videoURL,
+		VideoPath:       videoPath,
 		RemoteImageURLs: rep.MediaURLs,
 		TopComments:     rep.TopComments,
 		Tags:            rep.Tags,
