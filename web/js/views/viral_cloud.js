@@ -2166,9 +2166,91 @@ export function createTopicSearchController({ onSavedToVault, onTrackedAccount, 
     return filtered;
   }
 
+  let activeHost = null;
+  let isComposing = false;
+  let shellWrap = null;
+  let platBarEl = null;
+  let kwInputEl = null;
+  let controlsSlotEl = null;
+  let metaRowEl = null;
+  let chipRowSlotEl = null;
+  let bodySlotEl = null;
+
+  function ensureShell(hostEl) {
+    activeHost = hostEl;
+    if (shellWrap && shellWrap.parentElement === hostEl) return;
+    clear(hostEl);
+    platBarEl = el("div", { class: "pp-pack-pills", role: "tablist", "aria-label": "选择关键词选题平台" });
+    kwInputEl = el("input", {
+      type: "search",
+      class: "input vr-topic-kw-input",
+      value: st.keyword,
+      placeholder: currentProfile().ph,
+    });
+    const scheduleInputActivate = (delayMs = 340) => {
+      clearTimeout(quoteTimer);
+      quoteTimer = setTimeout(() => {
+        if (activeHost && activeHost.isConnected && !isComposing) {
+          void activateTopicSelection(activeHost);
+        }
+      }, delayMs);
+    };
+    kwInputEl.addEventListener("compositionstart", () => {
+      isComposing = true;
+      clearTimeout(quoteTimer);
+    });
+    kwInputEl.addEventListener("compositionend", () => {
+      isComposing = false;
+      st.keyword = kwInputEl.value;
+      saveTopicState(st);
+      scheduleInputActivate(280);
+    });
+    kwInputEl.addEventListener("input", (e) => {
+      if (e.isComposing || isComposing) return;
+      st.keyword = kwInputEl.value;
+      saveTopicState(st);
+      scheduleInputActivate(340);
+    });
+    kwInputEl.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        if (e.isComposing || isComposing || e.keyCode === 229) return;
+        e.preventDefault();
+        clearTimeout(quoteTimer);
+        st.keyword = kwInputEl.value;
+        saveTopicState(st);
+        if (activeHost) void runTopicSearch(activeHost, false);
+      }
+    });
+
+    controlsSlotEl = el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } });
+    metaRowEl = el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" } });
+    chipRowSlotEl = el("div", { class: "vr-topic-chips" });
+    bodySlotEl = el("div", { class: "col", style: { gap: "12px" } });
+
+    const searchHeader = el("div", { class: "vr-sticky-subnav vr-sticky-subnav-rank col", style: { gap: "10px" } },
+      platBarEl,
+      el("div", { class: "vr-topic-searchrow" }, kwInputEl, controlsSlotEl),
+      metaRowEl,
+      chipRowSlotEl
+    );
+
+    shellWrap = el("div", { class: "vr-rank-view col", style: { gap: "12px" } },
+      searchHeader,
+      bodySlotEl
+    );
+    hostEl.append(shellWrap);
+  }
+
+  function setKeywordProgrammatically(kw) {
+    st.keyword = String(kw || "");
+    if (kwInputEl && !isComposing) {
+      kwInputEl.value = st.keyword;
+    }
+  }
+
   function render(hostEl) {
     if (!hostEl || !hostEl.isConnected) return;
-    clear(hostEl);
+    ensureShell(hostEl);
 
     const prof = currentProfile();
     const q = st.quote;
@@ -2177,7 +2259,13 @@ export function createTopicSearchController({ onSavedToVault, onTrackedAccount, 
     const insufficient = Boolean(q && !q.entitled && st.balanceCents !== null && st.balanceCents < q.priceCents);
     const hasKw = Boolean(String(st.keyword || "").trim());
 
-    const platBar = el("div", { class: "pp-pack-pills", role: "tablist", "aria-label": "选择关键词选题平台" },
+    if (kwInputEl.placeholder !== prof.ph) kwInputEl.placeholder = prof.ph;
+    if (!isComposing && document.activeElement !== kwInputEl && kwInputEl.value !== st.keyword) {
+      kwInputEl.value = st.keyword;
+    }
+
+    clear(platBarEl);
+    platBarEl.append(
       ...TOPIC_SEARCH_PROFILES.map((p) => el("button", {
         type: "button",
         role: "tab",
@@ -2193,26 +2281,6 @@ export function createTopicSearchController({ onSavedToVault, onTrackedAccount, 
         },
       }, p.label))
     );
-
-    const kwInput = el("input", {
-      type: "search",
-      class: "input vr-topic-kw-input",
-      value: st.keyword,
-      placeholder: prof.ph,
-      onInput: (e) => {
-        st.keyword = e.currentTarget.value;
-        saveTopicState(st);
-        clearTimeout(quoteTimer);
-        quoteTimer = setTimeout(() => void activateTopicSelection(hostEl), 340);
-      },
-      onKeydown: (e) => {
-        if (e.key === "Enter") {
-          e.preventDefault();
-          clearTimeout(quoteTimer);
-          void runTopicSearch(hostEl, false);
-        }
-      },
-    });
 
     const sortSelect = prof.sorts.length
       ? el("select", {
@@ -2299,6 +2367,9 @@ export function createTopicSearchController({ onSavedToVault, onTrackedAccount, 
       onClick: () => togglePinCurrent(hostEl),
     }, isPinnedCurrent() ? "★ 已收藏词" : "☆ 收藏词");
 
+    clear(controlsSlotEl);
+    controlsSlotEl.append(sortSelect, exactToggle, pinBtn, buildActionBtn());
+
     function buildStatusPill() {
       if (st.quoteLoading) {
         return el("span", { class: "vr-cloud-pill" }, "核对 24h 缓存与报价中…");
@@ -2320,6 +2391,31 @@ export function createTopicSearchController({ onSavedToVault, onTrackedAccount, 
       }
       return el("span", { class: "vr-cloud-pill is-cache" }, prof.badge);
     }
+
+    clear(metaRowEl);
+    metaRowEl.append(
+      el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
+        buildStatusPill(),
+        st.balanceCents !== null ? el("span", { class: "muted", style: { fontSize: "12px" } }, `现金余额 ${fmtYuanCents(st.balanceCents)}`) : null
+      ),
+      prof.supportsPages
+        ? el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
+            el("button", {
+              type: "button",
+              class: "btn btn-sm btn-ghost",
+              disabled: st.page <= 1 || st.querying,
+              onClick: () => { st.page = Math.max(1, st.page - 1); void activateTopicSelection(hostEl); },
+            }, "上一页"),
+            el("span", { class: "muted", style: { fontSize: "12px" } }, `第 ${st.page} 页`),
+            el("button", {
+              type: "button",
+              class: "btn btn-sm btn-ghost",
+              disabled: st.page >= 5 || st.querying,
+              onClick: () => { st.page = Math.min(5, st.page + 1); void activateTopicSelection(hostEl); },
+            }, "下一页")
+          )
+        : null
+    );
 
     const pinnedOrCached = [];
     const seenChipKey = new Set();
@@ -2349,63 +2445,34 @@ export function createTopicSearchController({ onSavedToVault, onTrackedAccount, 
       });
     }
 
-    const chipRow = pinnedOrCached.length
-      ? el("div", { class: "vr-topic-chips" },
-          el("span", { class: "muted", style: { fontSize: "11.5px", flexShrink: 0 } }, "常用 / 已缓存："),
-          ...pinnedOrCached.slice(0, 12).map((chip) => {
-            const active = chip.profile.id === st.profileId && chip.keyword.toLowerCase() === String(st.keyword || "").trim().toLowerCase();
-            return el("button", {
-              type: "button",
-              class: "vr-sample-chip" + (active ? " is-active" : "") + (chip.cached ? " is-cached" : ""),
-              title: chip.cached ? "点击 0 元秒开本地缓存" : `切换到 ${chip.profile.shortLabel}「${chip.keyword}」`,
-              onClick: () => {
-                st.profileId = chip.profile.id;
-                st.keyword = chip.keyword;
-                if (chip.sort && chip.profile.sorts.some((s) => s.value === chip.sort)) st.sort = chip.sort;
-                else st.sort = chip.profile.defaultSort || "";
-                st.exactMatch = Boolean(chip.exactMatch);
-                st.page = chip.page || 1;
-                void activateTopicSelection(hostEl);
-              },
-            }, `${chip.pinned ? "★ " : ""}${chip.profile.shortLabel} · ${chip.keyword}`);
-          })
-        )
-      : null;
+    clear(chipRowSlotEl);
+    chipRowSlotEl.style.display = pinnedOrCached.length ? "" : "none";
+    if (pinnedOrCached.length) {
+      chipRowSlotEl.append(
+        el("span", { class: "muted", style: { fontSize: "11.5px", flexShrink: 0 } }, "常用 / 已缓存："),
+        ...pinnedOrCached.slice(0, 12).map((chip) => {
+          const active = chip.profile.id === st.profileId && chip.keyword.toLowerCase() === String(st.keyword || "").trim().toLowerCase();
+          return el("button", {
+            type: "button",
+            class: "vr-sample-chip" + (active ? " is-active" : "") + (chip.cached ? " is-cached" : ""),
+            title: chip.cached ? "点击 0 元秒开本地缓存" : `切换到 ${chip.profile.shortLabel}「${chip.keyword}」`,
+            onClick: () => {
+              st.profileId = chip.profile.id;
+              setKeywordProgrammatically(chip.keyword);
+              if (chip.sort && chip.profile.sorts.some((s) => s.value === chip.sort)) st.sort = chip.sort;
+              else st.sort = chip.profile.defaultSort || "";
+              st.exactMatch = Boolean(chip.exactMatch);
+              st.page = chip.page || 1;
+              void activateTopicSelection(hostEl);
+            },
+          }, `${chip.pinned ? "★ " : ""}${chip.profile.shortLabel} · ${chip.keyword}`);
+        })
+      );
+    }
 
-    const searchHeader = el("div", { class: "vr-sticky-subnav vr-sticky-subnav-rank col", style: { gap: "10px" } },
-      platBar,
-      el("div", { class: "vr-topic-searchrow" }, kwInput, sortSelect, exactToggle, pinBtn, buildActionBtn()),
-      el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
-        el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
-          buildStatusPill(),
-          st.balanceCents !== null ? el("span", { class: "muted", style: { fontSize: "12px" } }, `现金余额 ${fmtYuanCents(st.balanceCents)}`) : null
-        ),
-        prof.supportsPages
-          ? el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
-              el("button", {
-                type: "button",
-                class: "btn btn-sm btn-ghost",
-                disabled: st.page <= 1 || st.querying,
-                onClick: () => { st.page = Math.max(1, st.page - 1); void activateTopicSelection(hostEl); },
-              }, "上一页"),
-              el("span", { class: "muted", style: { fontSize: "12px" } }, `第 ${st.page} 页`),
-              el("button", {
-                type: "button",
-                class: "btn btn-sm btn-ghost",
-                disabled: st.page >= 5 || st.querying,
-                onClick: () => { st.page = Math.min(5, st.page + 1); void activateTopicSelection(hostEl); },
-              }, "下一页")
-            )
-          : null
-      ),
-      chipRow
-    );
-
-    const wrap = el("div", { class: "vr-rank-view col", style: { gap: "12px" } },
-      searchHeader,
-      st.notice ? el("div", { class: "vr-cloud-ok" }, st.notice) : null,
-      st.error ? el("div", { class: "vr-cloud-err" }, st.error) : null
-    );
+    clear(bodySlotEl);
+    if (st.notice) bodySlotEl.append(el("div", { class: "vr-cloud-ok" }, st.notice));
+    if (st.error) bodySlotEl.append(el("div", { class: "vr-cloud-err" }, st.error));
 
     if (st.result) {
       const allItems = Array.isArray(st.result.items) ? st.result.items : [];
@@ -2459,10 +2526,10 @@ export function createTopicSearchController({ onSavedToVault, onTrackedAccount, 
           }, lbl))
         )
       );
-      wrap.append(filterBar);
+      bodySlotEl.append(filterBar);
 
       const visibleItems = filterAndSortItems(allItems);
-      renderCloudCardsGrid(wrap, visibleItems, {
+      renderCloudCardsGrid(bodySlotEl, visibleItems, {
         savedKeys: st.savedKeys,
         keyPrefix: `${prof.action}:${st.keyword}`,
         emptyText: st.lowFanFilter === "all"
@@ -2474,7 +2541,7 @@ export function createTopicSearchController({ onSavedToVault, onTrackedAccount, 
         onOpenRankItem,
       });
     } else {
-      wrap.append(
+      bodySlotEl.append(
         el("div", { class: "vr-rank-gate" },
           buildStatusPill(),
           el("strong", { class: "vr-rank-gate-title" },
@@ -2490,7 +2557,7 @@ export function createTopicSearchController({ onSavedToVault, onTrackedAccount, 
                   type: "button",
                   class: "vr-sample-chip",
                   onClick: () => {
-                    st.keyword = sample;
+                    setKeywordProgrammatically(sample);
                     st.page = 1;
                     void activateTopicSelection(hostEl);
                   },
@@ -2499,8 +2566,6 @@ export function createTopicSearchController({ onSavedToVault, onTrackedAccount, 
         )
       );
     }
-
-    hostEl.append(wrap);
   }
 
   return {
