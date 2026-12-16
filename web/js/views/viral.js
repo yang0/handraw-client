@@ -1792,15 +1792,33 @@ export async function renderViral(root, ctx) {
     return job.status === "running" ? 25 : 8;
   }
 
+  function hasRadarPostLocalContent(post) {
+    if (!post) return false;
+    const vu = String(post.videoUrl || "").trim();
+    const hasLocalVideo = Boolean(vu && !/^https?:\/\//i.test(vu) && !vu.startsWith("//"));
+    if (hasLocalVideo) return true;
+    if (!post.fullFetchedAt) return false;
+    const rawTxt = String(post.fullText || "").trim();
+    const isWechatShellOnly = rawTxt.includes("微信扫一扫可打开此内容")
+      && (rawTxt.includes("轻点两下取消赞") || rawTxt.includes("使用小程序"));
+    const hasText = Boolean(rawTxt) && !isWechatShellOnly;
+    const hasVideo = Boolean(vu);
+    const hasGallery = Array.isArray(post.mediaUrls) && post.mediaUrls.length > 1;
+    const hasComments = Array.isArray(post.topComments)
+      && post.topComments.some((c) => c && /[\p{L}\p{N}]/u.test(String(c.content || "").replace(/[\u200B-\u200D\uFEFF\u2060]/g, "").trim()));
+    return hasText || hasVideo || hasGallery || hasComments || Boolean(post.savedViralId);
+  }
+
   function deepFetchBtnText(post, liveJob) {
     if (liveJob) {
       if (liveJob.status === "queued") return `排队 ${deepFetchPercent(liveJob)}%`;
       return `深抓 ${deepFetchPercent(liveJob)}%`;
     }
+    const hasLocal = hasRadarPostLocalContent(post);
     if (post?.platform === "wechat_article") {
-      return post?.fullFetchedAt ? "✓ 已抓全文" : "免费抓全文";
+      return hasLocal ? "✓ 已抓全文" : "深度抓取";
     }
-    return post?.fullFetchedAt ? "已全量" : "抓全文";
+    return hasLocal ? "✓ 已全量" : "深度抓取";
   }
 
   function syncDeepFetchButtons() {
@@ -1811,18 +1829,25 @@ export async function renderViral(root, ctx) {
       if (!pid) continue;
       const post = state.radarPosts.find((p) => p.id === pid);
       const live = activeDeepFetchForPost(pid);
-      if (b.classList.contains("pp-hover-btn")) {
+      const hasLocal = hasRadarPostLocalContent(post);
+      if (b.classList.contains("pp-hover-btn") || b.classList.contains("vr-wx-hover-deep")) {
         b.textContent = live
-          ? `重抓 ${deepFetchPercent(live)}%`
-          : (post?.fullFetchedAt ? "↻ 重抓" : "抓全文");
+          ? `深抓 ${deepFetchPercent(live)}%`
+          : (hasLocal ? "↻ 重抓" : "深度抓取");
+        b.title = live
+          ? (live.message || "独立深抓中…")
+          : (hasLocal ? "本地已有抓取内容 · 点击重新抓取最新正文、配图、视频、字幕与热评" : "本地暂无完整内容 · 点击深度抓取正文、配图、视频、字幕与热评");
       } else {
         b.textContent = deepFetchBtnText(post, live);
+        b.title = live
+          ? (live.message || "独立深抓中…")
+          : (hasLocal ? "本地已有抓取内容 · 点击阅读或查看详情" : "本地暂无完整内容 · 点击深度抓取完整内容");
       }
       b.disabled = Boolean(live);
       if (b.classList.contains("vr-x-act-btn") || b.classList.contains("vr-wx-free-btn")) {
-        b.classList.toggle("is-saved", Boolean(post?.fullFetchedAt && !live));
+        b.classList.toggle("is-saved", Boolean(hasLocal && !live));
       }
-      if (post?.fullFetchedAt && !live) {
+      if (hasLocal && !live) {
         const cardNode = b.closest(".vr-wf-card");
         if (cardNode && !cardNode.querySelector(`[data-full-badge-post="${CSS.escape(pid)}"]`)) {
           const badgeEl = el("span", {
@@ -1838,13 +1863,17 @@ export async function renderViral(root, ctx) {
           else if (xRight) xRight.insertBefore(badgeEl, xRight.firstChild);
         }
       }
-      if (live) {
-        b.title = live.message || "独立深抓中…";
-      } else if (post?.fullFetchedAt) {
-        b.title = b.classList.contains("pp-hover-btn")
-          ? "重新抓取此卡片（正文、配图、视频、字幕与热评）"
-          : "已抓取全部内容，点击重新抓取或阅读";
-      }
+    }
+    const refetchBtns = bodyEl.querySelectorAll("button[data-deep-refetch-post]");
+    for (const rb of refetchBtns) {
+      const pid = rb.getAttribute("data-deep-refetch-post");
+      if (!pid) continue;
+      const post = state.radarPosts.find((p) => p.id === pid);
+      const live = activeDeepFetchForPost(pid);
+      const hasLocal = hasRadarPostLocalContent(post);
+      rb.hidden = !hasLocal && !live;
+      rb.disabled = Boolean(live);
+      rb.textContent = live ? `${deepFetchPercent(live)}%` : "↻ 重抓";
     }
     const saveBtns = bodyEl.querySelectorAll("button[data-save-btn-post]");
     for (const sb of saveBtns) {
@@ -3067,7 +3096,7 @@ export async function renderViral(root, ctx) {
         )
       ),
       el("div", { class: "vr-x-head-right" },
-        post.fullFetchedAt
+        hasRadarPostLocalContent(post)
           ? el("span", {
               class: "vr-full-pill",
               "data-full-badge-post": post.id,
@@ -3176,13 +3205,13 @@ export async function renderViral(root, ctx) {
         el("div", { class: "vr-x-acts-group" },
           el("button", {
             type: "button",
-            class: "vr-x-act-btn" + (post.fullFetchedAt ? " is-saved" : ""),
+            class: "vr-x-act-btn" + (hasRadarPostLocalContent(post) ? " is-saved" : ""),
             "data-deep-btn-post": post.id,
             disabled: Boolean(liveDeepX),
-            title: post.fullFetchedAt ? "已抓取完整正文、全图与热评，点击阅读" : "独立轨道抓取完整长文、Thread 续帖、全图与热评",
+            title: hasRadarPostLocalContent(post) ? "本地已有完整正文、全图与热评，点击阅读" : "本地暂无完整内容 · 点击深度抓取完整长文、Thread 续帖、全图与热评",
             onClick: async (e) => {
               e.stopPropagation();
-              if (post.fullFetchedAt) {
+              if (hasRadarPostLocalContent(post)) {
                 openRadarPostModal(post, card);
                 return;
               }
@@ -3208,6 +3237,8 @@ export async function renderViral(root, ctx) {
           el("button", {
             type: "button",
             class: "vr-x-act-btn",
+            "data-deep-refetch-post": post.id,
+            hidden: !hasRadarPostLocalContent(post) && !liveDeepX,
             title: "重新抓取此推文",
             disabled: Boolean(liveDeepX),
             onClick: async (e) => {
@@ -3215,7 +3246,7 @@ export async function renderViral(root, ctx) {
               await triggerPostDeepFetch(post, true);
               syncDeepFetchButtons();
             },
-          }, "↻"),
+          }, liveDeepX ? `${deepFetchPercent(liveDeepX)}%` : "↻ 重抓"),
           el("button", {
             type: "button",
             class: "vr-x-act-btn is-danger",
@@ -3336,7 +3367,7 @@ export async function renderViral(root, ctx) {
                   title: "公众号普通长文，适合导入文章工作台改写",
                 }, "📄 长文")
               : null),
-        post.fullFetchedAt
+        hasRadarPostLocalContent(post)
           ? el("span", {
               class: "vr-full-pill",
               "data-full-badge-post": post.id,
@@ -3381,27 +3412,7 @@ export async function renderViral(root, ctx) {
       },
     }, post.savedViralId ? "★" : "☆");
 
-    const freeDeepBtn = el("button", {
-      type: "button",
-      class: "vr-wx-free-btn" + (post.fullFetchedAt ? " is-saved" : ""),
-      "data-deep-btn-post": post.id,
-      disabled: Boolean(liveDeep),
-      title: post.fullFetchedAt
-        ? "已完成免费抓全文，点击打开阅读"
-        : "复用客户端内置抓取能力免费提取正文、封面与配图（不消耗积分或余额）",
-      onClick: async (e) => {
-        e.stopPropagation();
-        if (post.fullFetchedAt) {
-          openRadarPostModal(post, card);
-          return;
-        }
-        freeDeepBtn.disabled = true;
-        freeDeepBtn.textContent = "抓取 22%";
-        await triggerPostDeepFetch(post, false);
-        syncDeepFetchButtons();
-      },
-    }, deepFetchBtnText(post, liveDeep));
-
+    const hasLocalWx = hasRadarPostLocalContent(post);
     const bodyBox = el("div", { class: "vr-wx-body" },
       headRow,
       el("h3", { class: "vr-wx-title" }, rawTitle),
@@ -3412,16 +3423,22 @@ export async function renderViral(root, ctx) {
     const hoverBar = el("div", { class: "vr-wx-hover-bar" },
       el("button", {
         type: "button",
-        class: "vr-x-act-btn",
+        class: "vr-x-act-btn vr-wx-hover-deep" + (hasLocalWx ? " is-saved" : ""),
         "data-deep-btn-post": post.id,
         disabled: Boolean(liveDeep),
-        title: "免费重新抓取正文、封面、插图与视频",
+        title: hasLocalWx
+          ? "本地已有抓取内容 · 点击免费重新抓取正文、封面、插图与视频"
+          : "本地暂无全文 · 点击免费深度抓取正文、封面、插图与视频",
         onClick: async (e) => {
           e.stopPropagation();
-          await triggerPostDeepFetch(post, true);
+          const b = e.currentTarget;
+          const isRefetch = hasRadarPostLocalContent(post);
+          b.textContent = isRefetch ? "重抓中…" : "深抓中…";
+          b.disabled = true;
+          await triggerPostDeepFetch(post, isRefetch);
           syncDeepFetchButtons();
         },
-      }, liveDeep ? `${deepFetchPercent(liveDeep)}%` : "↻"),
+      }, liveDeep ? `深抓 ${deepFetchPercent(liveDeep)}%` : (hasLocalWx ? "↻ 重抓" : "深度抓取")),
       quickSaveBtn,
       el("button", {
         type: "button",
@@ -3522,7 +3539,7 @@ export async function renderViral(root, ctx) {
       imgEl || el("div", { class: "vr-text-cover" + (isTextOnlyX ? " is-x-quote" : "") }, post.summary ? `${post.title}\n${post.summary}` : (post.title || "未命名作品")),
       el("div", { class: "vr-wf-badges-tl" },
         el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static" } }, pInfo.short),
-        post.fullFetchedAt
+        hasRadarPostLocalContent(post)
           ? el("span", {
               class: "vr-full-pill",
               "data-full-badge-post": post.id,
@@ -3555,21 +3572,25 @@ export async function renderViral(root, ctx) {
             && !/^https?:\/\/(?:weixin\.qq\.com\/sph\/|channels\.weixin\.qq\.com\/finder-preview\/)/i.test(String(post.sourceUrl || "").trim());
           if (isCloudOnlyChannels) return null;
           const liveDeepCard = activeDeepFetchForPost(post.id);
+          const hasLocalCard = hasRadarPostLocalContent(post);
           return el("button", {
             type: "button",
             class: "pp-hover-btn",
             "data-deep-btn-post": post.id,
             disabled: Boolean(liveDeepCard),
-            title: "重新抓取此卡片（正文、配图、视频与评论）",
+            title: hasLocalCard
+              ? "本地已有抓取内容 · 点击重新抓取最新正文、配图、视频、字幕与评论"
+              : "本地暂无完整内容 · 点击深度抓取正文、配图、视频、字幕与评论",
             onClick: async (e) => {
               e.stopPropagation();
               const b = e.currentTarget;
-              b.textContent = "重抓中…";
+              const isRefetch = hasRadarPostLocalContent(post);
+              b.textContent = isRefetch ? "重抓中…" : "深抓中…";
               b.disabled = true;
-              await triggerPostDeepFetch(post, true);
+              await triggerPostDeepFetch(post, isRefetch);
               syncDeepFetchButtons();
             },
-          }, liveDeepCard ? `重抓 ${deepFetchPercent(liveDeepCard)}%` : "↻ 重抓");
+          }, liveDeepCard ? `深抓 ${deepFetchPercent(liveDeepCard)}%` : (hasLocalCard ? "↻ 重抓" : "深度抓取"));
         })(),
         el("button", {
           type: "button",
@@ -3905,29 +3926,30 @@ export async function renderViral(root, ctx) {
             },
           }, "☁ 解析无水印视频")
         : null;
+      const hasLocalPost = hasRadarPostLocalContent(post);
       const deepBtn = isCloudWechatPost
         ? null
         : el("button", {
             type: "button",
-            class: "btn btn-sm" + (!post.fullFetchedAt && !liveDeep ? " btn-primary" : ""),
+            class: "btn btn-sm" + (!hasLocalPost && !liveDeep ? " btn-primary" : ""),
             disabled: Boolean(liveDeep),
             title: isFreeWechatArticle
               ? "免费直连抓取公众号原文、封面图与全部配图（复用客户端内置能力，不走收费接口），抓完自动收入「我的爆款库」"
               : (isFreeDirectChannels
                   ? "免费直连视频号公开分享接口刷新完整文案与互动数据（不走收费接口）"
-                  : "独立轨道深抓完整正文、全套配图、标签与热门评论，完成后自动收入「我的爆款库」"),
+                  : "独立轨道深抓完整正文、全套配图、视频、标签与热门评论，完成后自动收入「我的爆款库」"),
             onClick: async () => {
               deepBtn.disabled = true;
               deepBtn.textContent = "深抓 8%";
-              await triggerPostDeepFetch(post, Boolean(post.fullFetchedAt));
+              await triggerPostDeepFetch(post, hasRadarPostLocalContent(post));
               syncDeepFetchButtons();
               renderModalContent();
             },
           }, liveDeep
             ? `深抓 ${deepFetchPercent(liveDeep)}%`
-            : ((isFreeWechatArticle || isFreeDirectChannels)
-                ? (post.fullFetchedAt ? "刷新全文 · 免费" : "抓全文 · 免费")
-                : (post.fullFetchedAt ? "刷新全量" : (errDeep ? "重试深抓" : "抓取全文"))));
+            : (hasLocalPost
+                ? ((isFreeWechatArticle || isFreeDirectChannels) ? "↻ 重抓 · 免费" : "↻ 重抓")
+                : (errDeep ? "重试深抓" : ((isFreeWechatArticle || isFreeDirectChannels) ? "深度抓取 · 免费" : "深度抓取"))));
 
       // ---------- Right Top Sticky Author Bar (XHS-style) ----------
       const authorLabel = post.authorName || "对标博主";
@@ -3957,7 +3979,7 @@ export async function renderViral(root, ctx) {
                         title: "公众号普通长文，适合导入文章工作台改写",
                       }, "📄 长文"))
                 : null,
-              post.fullFetchedAt ? el("span", { class: "vr-full-tag", title: `已完成单条全量深抓：${fmtDateShort(post.fullFetchedAt)}` }, "已全量") : null,
+              hasLocalPost ? el("span", { class: "vr-full-tag", title: `已完成单条全量深抓：${fmtDateShort(post.fullFetchedAt)}` }, "已全量") : null,
               (post.videoUrl && !/^https?:\/\//i.test(String(post.videoUrl)))
                 ? el("span", { class: "vr-saved-pill", title: "原视频已缓存到本机，支持离线播放与手动截帧" }, "💾 本机已缓存")
                 : null,
@@ -4099,7 +4121,7 @@ export async function renderViral(root, ctx) {
             )
           )
         );
-      } else if (!post.fullFetchedAt || liveDeep || errDeep) {
+      } else if (!hasLocalPost || liveDeep || errDeep) {
         const livePct = liveDeep ? deepFetchPercent(liveDeep) : 0;
         contentHost.append(
           el("div", { class: "vr-deep-cta" + (errDeep ? " is-warn" : "") },
@@ -4117,10 +4139,10 @@ export async function renderViral(root, ctx) {
                     : (errDeep
                         ? `上次深抓未完成：${errDeep.error || errDeep.message || "请重试"}`
                         : (isFreeWechatArticle
-                            ? "当前为雷达轻量摘要 · 点击右侧「抓全文 · 免费」直接复用本地抓取，不走收费接口"
+                            ? "当前为雷达轻量摘要 · 点击右侧「深度抓取 · 免费」直接复用本地抓取，不走收费接口"
                             : (isFreeDirectChannels
-                                ? "当前为视频号分享链预览 · 点击右侧「抓全文 · 免费」刷新完整文案与互动数据"
-                                : "当前为雷达轻量摘要 · 抓全文后将自动收入「我的爆款库」")))
+                                ? "当前为视频号分享链预览 · 点击右侧「深度抓取 · 免费」获取完整文案与互动数据"
+                                : "当前为雷达轻量摘要 · 点击右侧「深度抓取」后将自动收入「我的爆款库」")))
                 )
               ),
               liveDeep
@@ -4456,7 +4478,7 @@ export async function renderViral(root, ctx) {
               }, "复制正文")
             : null,
           cloudVideoBtn,
-          (post.fullFetchedAt && !liveDeep && deepBtn) ? deepBtn : null,
+          (hasLocalPost && !liveDeep && deepBtn) ? deepBtn : null,
           post.accountId === "rank_feed"
             ? null
             : el("button", {
