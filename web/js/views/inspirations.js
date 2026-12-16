@@ -4,7 +4,6 @@ import { createCardSizeSwitcher, masonry } from "../masonry.js";
 import { openBatchShareInspirationsModal, openInspirationRemixModal, openShareInspirationModal } from "./work-remix-modal.js";
 import { openLayoutEditorModal, openStyleEditorModal } from "./resource-editor.js";
 import { openPromptPackMarketModal, renderPromptPacksTab } from "./prompt-packs.js";
-import { renderRadarTab } from "./inspiration-radar.js";
 
 const SOURCE_LABELS = {
   x: "X 采集",
@@ -14,7 +13,6 @@ const SOURCE_LABELS = {
   zhihu: "知乎",
   jike: "即刻",
   rss: "RSS 订阅",
-  radar: "热点雷达",
   chrome: "浏览器剪藏",
   web: "网页采集",
   local: "我的生图",
@@ -546,7 +544,6 @@ export async function renderInspirations(root, ctx, params = {}) {
     ["plaza", "社区灵感广场"],
     ["earnings", "收益"],
     ["packs", "提示词扩展库"],
-    ["radar", "热点与订阅"],
   ];
 
   // Fetch installed prompt packs count lightly so the tab badge stays accurate.
@@ -689,7 +686,7 @@ export async function renderInspirations(root, ctx, params = {}) {
   const headerActions = el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap", alignItems: "center" } });
   const syncHeaderActions = () => {
     clear(headerActions);
-    if (viewState.tab === "packs" || viewState.tab === "radar") {
+    if (viewState.tab === "packs") {
       headerActions.append(sizeSwitcher.el);
       return;
     }
@@ -743,8 +740,6 @@ export async function renderInspirations(root, ctx, params = {}) {
           }
         },
       });
-    } else if (viewState.tab === "radar") {
-      await renderRadarTab(stage, ctx);
     } else if (viewState.tab === "plaza") {
       await renderPlazaTab(stage, ctx);
     } else {

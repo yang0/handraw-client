@@ -365,12 +365,6 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/settings/clip-token/rotate", s.h(s.clipTokenRotate))
 	m.HandleFunc("POST /api/settings/clipper/prepare", s.h(s.clipperPrepare))
 
-	// radar trends & custom RSS subscriptions (#509)
-	m.HandleFunc("GET /api/inspirations/radar/trends", s.h(s.radarTrends))
-	m.HandleFunc("GET /api/inspirations/radar/rss", s.h(s.radarRSSList))
-	m.HandleFunc("POST /api/inspirations/radar/rss", s.h(s.radarRSSAdd))
-	m.HandleFunc("DELETE /api/inspirations/radar/rss/{id}", s.h(s.radarRSSDelete))
-
 	// multi-platform browser publisher extension ("手绘风多平台发布助手") + direct site API (#279)
 	m.HandleFunc("POST /api/settings/publisher/prepare", s.h(s.publisherPrepare))
 	m.HandleFunc("POST /api/settings/publish-token/rotate", s.h(s.publishTokenRotate))
