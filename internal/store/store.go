@@ -257,7 +257,7 @@ var runFields = map[string]bool{"title": true, "status": true, "error": true, "c
 	"remote_run_id": true, "published_work_id": true, "published_url": true, "published_inspiration_id": true, "published_inspiration_url": true,
 	"deleted_at": true, "meta": true, "prompt_zh": true, "prompt_en": true, "dir": true}
 var imageFields = map[string]bool{"status": true, "path": true, "thumb": true, "width": true, "height": true, "sha256": true, "error": true,
-	"remote_task_id": true, "cost_cents": true, "meta": true, "prompt": true}
+	"remote_task_id": true, "cost_cents": true, "meta": true, "prompt": true, "theme": true}
 
 func (d *DB) update(table string, allowed map[string]bool, id string, fields map[string]any) error {
 	if len(fields) == 0 {

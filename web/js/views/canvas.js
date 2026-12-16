@@ -3913,16 +3913,45 @@ export async function renderCanvas(host, ctx, params = {}) {
     const isDone = im.status === "done";
     const isBusy = im.status === "queued" || im.status === "running";
     const meta = parseImageMetaObj(im);
+    const siteBody = (meta.siteBody && typeof meta.siteBody === "object") ? meta.siteBody : null;
+    let runRecipe = {};
+    if (runObj?.recipe) {
+      if (typeof runObj.recipe === "object") runRecipe = runObj.recipe;
+      else {
+        try { runRecipe = JSON.parse(String(runObj.recipe)) || {}; } catch {}
+      }
+    }
+    const style1Code = String(siteBody?.style1 || runRecipe?.style || runRecipe?.style1 || runRecipe?.styleIds?.[0] || "").trim();
+    const style2Code = String(siteBody?.style2 || runRecipe?.style2 || runRecipe?.styleIds?.[1] || "").trim();
+    const layoutCode = String(siteBody?.layout || runRecipe?.layout || runRecipe?.layoutId || "").trim();
+    const lookupStyleLabel = (code) => {
+      if (!code) return "";
+      const obj = catalog.styles.find((s) => String(s.number || "").toUpperCase() === code.toUpperCase());
+      const nm = obj ? resourceName(obj) : "";
+      return nm && nm !== code ? `${code} ${nm}` : code;
+    };
+    const lookupLayoutLabel = (code) => {
+      if (!code) return "";
+      const obj = catalog.layouts.find((l) => String(resourceId(l) || "").toUpperCase() === code.toUpperCase());
+      const nm = obj ? resourceName(obj) : "";
+      return nm && nm !== code ? `${code} ${nm}` : code;
+    };
+
+    const isCloudComposed = Boolean(siteBody && !siteBody.promptFromSkill && (style1Code || layoutCode));
     const origModelRef = String(meta.modelRef || state.modelRef || modRes.defaultModel || "").trim();
-    const origPrompt = String(im.prompt || meta.prompt || meta.siteBody?.prompt || "").trim();
+    const origPrompt = isCloudComposed
+      ? String(siteBody?.theme || im.theme || im.prompt || meta.prompt || "").trim()
+      : String(im.prompt || meta.prompt || siteBody?.prompt || "").trim();
     const imgIdx = Math.max(0, (runObj?.images || []).findIndex((x) => x.id === im.id));
     const diag = classifyImageFailure(im.error);
 
     const promptTa = el("textarea", {
       class: "textarea pc-img-inspect-prompt",
-      rows: "7",
-      placeholder: "这里展示本次生图使用的完整提示词，可直接修改后单张重试…",
-      "aria-label": "单图生图提示词",
+      rows: isCloudComposed ? "5" : "8",
+      placeholder: isCloudComposed
+        ? "这里展示本张图片的主题内容；修改后云端仍会自动结合上方画风与图型完整拼接提示词…"
+        : "这里展示本次生图使用的完整拼接提示词，可直接修改后单张重试…",
+      "aria-label": isCloudComposed ? "本张主题内容" : "单图最终生图提示词",
     });
     promptTa.value = origPrompt;
 
@@ -3958,26 +3987,44 @@ export async function renderCanvas(host, ctx, params = {}) {
                 })
               : null,
             el("div", { class: "col", style: { gap: "3px", minWidth: "0" } },
-              el("div", { class: "pc-img-diag-title" }, isDone ? `第 ${imgIdx + 1} 张成品 · 提示词检查与改词重绘` : `第 ${imgIdx + 1} 张正在排队/绘制中`),
-              el("div", { class: "pc-img-diag-tip" }, isDone ? "可直接修改下方提示词或切换模型，仅重绘这一张（不影响批次内其他成品图）。" : "当前图片正在队列或绘制中，完成后会自动刷新到画布。")
+              el("div", { class: "pc-img-diag-title" }, isDone ? `第 ${imgIdx + 1} 张成品 · 配方检查与单张重绘` : `第 ${imgIdx + 1} 张正在排队/绘制中`),
+              el("div", { class: "pc-img-diag-tip" }, isDone
+                ? (isCloudComposed
+                    ? "当前使用云端受保护画风/图型，修改下方主题或切换官网模型即可仅重绘这一张，云端会自动保留画风与图型拼接。"
+                    : "可直接修改下方完整提示词或切换模型，仅重绘这一张（不影响批次内其他成品图）。")
+                : "当前图片正在队列或绘制中，完成后会自动刷新到画布。")
             )
           )
         );
 
     const metaRow = el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", alignItems: "center" } },
       el("span", { class: "badge badge-accent mono" }, `#${imgIdx + 1}`),
-      im.theme ? el("span", { class: "badge" }, `分镜：${im.theme}`) : null,
+      style1Code ? el("span", { class: "badge badge-accent" }, `🎨 画风：${lookupStyleLabel(style1Code)}`) : null,
+      style2Code ? el("span", { class: "badge" }, `＋ 融合：${lookupStyleLabel(style2Code)}`) : null,
+      layoutCode ? el("span", { class: "badge" }, `📐 图型：${lookupLayoutLabel(layoutCode)}`) : null,
       meta.ratio ? el("span", { class: "badge mono" }, `比例 ${meta.ratio}`) : null,
       meta.resolution ? el("span", { class: "badge mono" }, String(meta.resolution).toUpperCase()) : null,
       origModelRef ? el("span", { class: "badge mono" }, origModelRef.replace(/^site:/, "")) : null
     );
 
+    const cloudNotice = isCloudComposed
+      ? el("div", {
+          class: "badge badge-warn",
+          style: { whiteSpace: "normal", lineHeight: "1.5", fontSize: "11.5px", padding: "6px 9px" },
+        }, "☁ 提示词由云端自动拼接：当前选用了受保护画风或图型，本地不展示明文特征词；此处显示并编辑的是「本张主题内容」，重绘时云端会自动结合上方画风与图型完整拼接。")
+      : null;
+
     const body = el("div", { class: "col", style: { gap: "10px" } },
       diagBox,
       metaRow,
+      cloudNotice,
       el("div", { class: "col", style: { gap: "5px" } },
         el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center" } },
-          el("strong", { style: { fontSize: "12.5px" } }, "最终生图提示词（可直接修改）"),
+          el("strong", { style: { fontSize: "12.5px" } },
+            isCloudComposed
+              ? "本张主题内容（云端自动结合画风/图型拼接）"
+              : "最终生图提示词（已含画风/图型拼接，可直接修改）"
+          ),
           charHint
         ),
         promptTa

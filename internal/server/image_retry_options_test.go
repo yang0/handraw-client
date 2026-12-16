@@ -25,18 +25,21 @@ func TestImageRetryOptionsPromptModelAndRedraw(t *testing.T) {
 	srv, _ := setupTestServer(t, webSrv.URL)
 	runID := "run_retry_opts_597"
 
+	// 1. Failed locally-composed image (promptFromSkill=true) with edited prompt + switched site model ->
+	//    updates prompt, keeps promptFromSkill=true, updates model & specId, clears old RemoteURL.
 	spec1 := jobs.Spec{
 		ModelRef:   "site:gpt-image-2.6",
-		Prompt:     "原始触发审核的提示词",
+		Prompt:     "原始触发审核的完整拼接提示词",
 		Ratio:      "3:4",
 		Resolution: "1k",
 		Quality:    "standard",
 		RemoteURL:  "https://example.com/old.png",
 		SiteBody: map[string]any{
-			"model":  "gpt-image-2.6",
-			"specId": "spec-old-gpt",
-			"prompt": "原始触发审核的提示词",
-			"theme":  "水乡早茶",
+			"model":           "gpt-image-2.6",
+			"specId":          "spec-old-gpt",
+			"prompt":          "原始触发审核的完整拼接提示词",
+			"theme":           "水乡早茶",
+			"promptFromSkill": true,
 		},
 	}
 	meta1, _ := json.Marshal(spec1)
@@ -163,5 +166,64 @@ func TestImageRetryOptionsPromptModelAndRedraw(t *testing.T) {
 	_ = json.Unmarshal(got3.Meta, &after3)
 	if got3.Status != "queued" || after3.RemoteURL != "" || got3.Prompt != "微调后的提示词" {
 		t.Fatalf("unexpected redraw state: status=%q remoteURL=%q prompt=%q", got3.Status, after3.RemoteURL, got3.Prompt)
+	}
+
+	// 4. Cloud-composed protected style/layout image (promptFromSkill unset, style1+layout set):
+	//    editing theme keeps promptFromSkill unset so handraw-web still composes style1+layout,
+	//    updates both SiteBody.theme & im.Theme, and blocks switching to a non-site provider.
+	spec4 := jobs.Spec{
+		ModelRef:  "site:gpt-image-2.6",
+		Prompt:    "清晨六点的北京胡同早点铺",
+		RemoteURL: "https://example.com/protected.png",
+		SiteBody: map[string]any{
+			"model":  "gpt-image-2.6",
+			"style1": "EX-012",
+			"layout": "SC-008",
+			"theme":  "清晨六点的北京胡同早点铺",
+			"prompt": "清晨六点的北京胡同早点铺",
+		},
+	}
+	meta4, _ := json.Marshal(spec4)
+	run4 := store.Run{ID: "run_retry_cloud_597", Title: "云端拼装单图重绘", Mode: "canvas", Status: "done"}
+	if err := srv.DB.InsertRun(&run4, []store.Image{{
+		ID:     "im_cloud_prot",
+		RunID:  run4.ID,
+		Idx:    0,
+		Theme:  "清晨六点的北京胡同早点铺",
+		Prompt: "清晨六点的北京胡同早点铺",
+		Status: "done",
+		Meta:   meta4,
+	}}); err != nil {
+		t.Fatalf("InsertRun cloud: %v", err)
+	}
+	rec4BadProv := doReq(t, srv.Handler(), srv.Token, http.MethodPost, "/api/images/im_cloud_prot/retry", map[string]any{
+		"prompt":      "改后的胡同早点主题",
+		"modelRef":    "custom_prov:dall-e-3",
+		"allowRedraw": true,
+	})
+	if rec4BadProv.Code == http.StatusOK {
+		t.Fatalf("expected non-site model override on cloud-composed protected image to be rejected")
+	}
+	rec4Ok := doReq(t, srv.Handler(), srv.Token, http.MethodPost, "/api/images/im_cloud_prot/retry", map[string]any{
+		"prompt":      "改后的胡同早点主题，热气腾腾的豆汁焦圈",
+		"allowRedraw": true,
+	})
+	if rec4Ok.Code != http.StatusOK {
+		t.Fatalf("expected cloud-composed redraw 200, got %d %s", rec4Ok.Code, rec4Ok.Body.String())
+	}
+	got4, _ := srv.DB.GetImage("im_cloud_prot")
+	var after4 jobs.Spec
+	_ = json.Unmarshal(got4.Meta, &after4)
+	if got4.Theme != "改后的胡同早点主题，热气腾腾的豆汁焦圈" || got4.Prompt != "改后的胡同早点主题，热气腾腾的豆汁焦圈" {
+		t.Fatalf("expected updated theme & prompt, got theme=%q prompt=%q", got4.Theme, got4.Prompt)
+	}
+	if pfs, _ := after4.SiteBody["promptFromSkill"].(bool); pfs {
+		t.Fatalf("cloud-composed retry must NOT set promptFromSkill=true (would drop style1/layout), got %#v", after4.SiteBody)
+	}
+	if after4.SiteBody["style1"] != "EX-012" || after4.SiteBody["layout"] != "SC-008" || after4.SiteBody["theme"] != "改后的胡同早点主题，热气腾腾的豆汁焦圈" {
+		t.Fatalf("cloud-composed SiteBody drifted: %#v", after4.SiteBody)
+	}
+	if after4.RemoteURL != "" {
+		t.Fatalf("expected RemoteURL cleared on redraw, got %q", after4.RemoteURL)
 	}
 }

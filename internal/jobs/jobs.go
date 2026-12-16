@@ -936,6 +936,14 @@ func strFromMap(m map[string]any, key string) string {
 	return ""
 }
 
+func boolFromMap(m map[string]any, key string) bool {
+	if m == nil {
+		return false
+	}
+	b, _ := m[key].(bool)
+	return b
+}
+
 func firstNonEmptyStr(vals ...string) string {
 	for _, v := range vals {
 		if t := strings.TrimSpace(v); t != "" {
@@ -1989,6 +1997,11 @@ func (m *Manager) RetryWithOptions(imageID string, opts RetryOptions) error {
 	var spec Spec
 	_ = json.Unmarshal(im.Meta, &spec)
 
+	// Detect cloud-composed protected style/layout runs where handraw-web
+	// assembles style1 + layout + theme server-side (promptFromSkill unset, #212, #597).
+	isCloudComposed := spec.SiteBody != nil && !boolFromMap(spec.SiteBody, "promptFromSkill") &&
+		(strFromMap(spec.SiteBody, "style1") != "" || strFromMap(spec.SiteBody, "layout") != "")
+
 	regenerating := opts.AllowRedraw && im.Status == "done"
 	fields := map[string]any{
 		"status":         "queued",
@@ -1998,12 +2011,20 @@ func (m *Manager) RetryWithOptions(imageID string, opts RetryOptions) error {
 
 	if newPrompt := strings.TrimSpace(opts.Prompt); newPrompt != "" {
 		prevPrompt := strings.TrimSpace(firstNonEmptyStr(spec.Prompt, im.Prompt))
+		if isCloudComposed {
+			prevPrompt = strings.TrimSpace(firstNonEmptyStr(strFromMap(spec.SiteBody, "theme"), im.Theme, spec.Prompt, im.Prompt))
+		}
 		if newPrompt != prevPrompt {
 			regenerating = true
 		}
 		spec.Prompt = newPrompt
 		fields["prompt"] = newPrompt
-		if spec.SiteBody != nil {
+		if isCloudComposed {
+			// Keep promptFromSkill unset so handraw-web still composes protected style1 + layout + edited theme (#597).
+			fields["theme"] = newPrompt
+			spec.SiteBody["theme"] = newPrompt
+			spec.SiteBody["prompt"] = newPrompt
+		} else if spec.SiteBody != nil {
 			spec.SiteBody["prompt"] = newPrompt
 			if newPrompt != prevPrompt {
 				// Force direct edited prompt rather than recomposing the rejected template (#597).
@@ -2015,6 +2036,9 @@ func (m *Manager) RetryWithOptions(imageID string, opts RetryOptions) error {
 	if newModel := strings.TrimSpace(opts.ModelRef); newModel != "" {
 		if !strings.Contains(newModel, ":") {
 			return errors.New("模型格式无效，应为 site:<id> 或 <providerId>:<modelId>")
+		}
+		if isCloudComposed && !strings.HasPrefix(newModel, "site:") {
+			return errors.New("该图片使用了云端受保护画风/图型，仅支持使用官网生图模型重试")
 		}
 		prevModel := strings.TrimSpace(spec.ModelRef)
 		if newModel != prevModel {
