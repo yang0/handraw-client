@@ -88,7 +88,7 @@ func DefaultRules() Rules {
 			"material texture, color tendencies, and overall visual language. Do not use, copy, or carry over any subject, person, animal, " +
 			"clothing, prop, action, pose, setting, background, composition, layout, text, or story from the reference image. " +
 			"The user's written theme is the sole source for the image content.",
-		GraphicTextSuffix:         "【图片必须有文字。 如果主题直白包含画面元素那就按主题出图，文案由你来升华，但是不要直接描述画面。 如果主题比较概念化，那么文案和主题尽量保持一致，如果文案较长由你提炼，由你先设计画面隐喻（人类和非人类都行）再出图   。    文字参与构图，图文一体】",
+		GraphicTextSuffix:         "【图片必须有文字。 如果主题直白包含画面元素那就按主题出图。如果用户提供了文案则直接使用，否则的话文案由你根据主题来升华，但是不要直接描述画面。 如果主题比较概念化，那么文案和主题尽量保持一致，如果主题较长由你提炼，由你先设计画面隐喻（人类和非人类都行）再出图   。    文字参与构图，图文一体】",
 		LogoDesignInstruction:     "【高级logo设计，极具设计感】",
 		ComicNarrationInstruction: "【在图片上方或底部有清晰的旁白陈述】",
 		ComicBubbleInstruction:    "【气泡文字清晰】",
