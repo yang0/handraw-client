@@ -4686,7 +4686,7 @@ export async function renderViral(root, ctx) {
       const parsed = parseLinkPreviewChips(urlsIn.value);
       if (!parsed.length) return;
       const needsExt = parsed.some((x) => x.engine === "extension");
-      previewRow.append(
+      const previewNodes = [
         el("span", { class: "vr-add-preview-label" }, `已识别 ${parsed.length} 条`),
         ...parsed.slice(0, 6).map((item) => {
           const pInfo = platformInfo(item.platform);
@@ -4697,9 +4697,18 @@ export async function renderViral(root, ctx) {
         }),
         parsed.length > 6 ? el("span", { class: "muted", style: { fontSize: "11.5px" } }, `等 ${parsed.length} 条`) : null,
         needsExt && !state.stats.workerOnline
-          ? el("span", { class: "vr-add-ext-hint" }, "提示：小红书/抖音/X 需保持 Chrome 灵感捕手开启")
-          : null
-      );
+          ? el("span", { class: "vr-add-ext-hint" },
+              "提示：小红书/抖音/X 需开启 Chrome 灵感捕手 ",
+              el("button", {
+                type: "button",
+                class: "btn-link",
+                style: { fontSize: "11.5px" },
+                onClick: () => openClipperSetupModal({}),
+              }, "去安装/配置 →")
+            )
+          : null,
+      ].filter(Boolean);
+      previewRow.append(...previewNodes);
     }
     urlsIn.addEventListener("input", updateLinkPreview);
 
