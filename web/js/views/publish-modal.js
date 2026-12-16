@@ -46,6 +46,33 @@ const PLATFORM_DEFS = [
     authKey: "x",
     loginUrl: "https://x.com/compose/post",
   },
+  {
+    id: "toutiao",
+    name: "今日头条",
+    icon: "📰",
+    badge: "存入草稿箱",
+    needsExtension: true,
+    authKey: "toutiao",
+    loginUrl: "https://mp.toutiao.com/auth/page/login",
+  },
+  {
+    id: "zhihu",
+    name: "知乎专栏",
+    icon: "💡",
+    badge: "存入草稿箱",
+    needsExtension: true,
+    authKey: "zhihu",
+    loginUrl: "https://www.zhihu.com/signin",
+  },
+  {
+    id: "baijiahao",
+    name: "百家号",
+    icon: "🐾",
+    badge: "存入草稿箱",
+    needsExtension: true,
+    authKey: "baijiahao",
+    loginUrl: "https://baijiahao.baidu.com/builder/theme/bjh/login",
+  },
 ];
 
 const DEFAULT_HANDRAW_BOARDS = [
@@ -443,7 +470,7 @@ export async function openPublishModal(opts = {}) {
   const visibleDefs = Array.isArray(opts.allowedTargets) && opts.allowedTargets.length
     ? PLATFORM_DEFS.filter((d) => opts.allowedTargets.includes(d.id))
     : (opts.source === "article"
-        ? PLATFORM_DEFS.filter((d) => ["handraw_web", "weixin", "x_article", "x_post"].includes(d.id))
+        ? PLATFORM_DEFS.filter((d) => ["handraw_web", "weixin", "toutiao", "zhihu", "baijiahao", "x_article", "x_post"].includes(d.id))
         : (opts.source === "post" || opts.source === "canvas_xhs"
             ? PLATFORM_DEFS.filter((d) => ["xiaohongshu", "weixin", "x_post", "handraw_web"].includes(d.id))
             : PLATFORM_DEFS));
@@ -565,6 +592,18 @@ export async function openPublishModal(opts = {}) {
     }
     if (targets.includes("x_post") && media.length > 4) {
       list.push({ level: "warn", platform: "x_post", code: "x_post_limit", message: `X 推文最多 4 张图，当前 ${media.length} 张（将取前 4 张）` });
+    }
+    if (targets.includes("toutiao")) {
+      const tLen = Array.from(initTitle).length;
+      if (tLen > 30) list.push({ level: "warn", platform: "toutiao", code: "tt_title_long", message: `今日头条标题 ${tLen} 字，建议 ≤30 字（最长 60 字）` });
+    }
+    if (targets.includes("zhihu")) {
+      const tLen = Array.from(initTitle).length;
+      if (tLen > 100) list.push({ level: "warn", platform: "zhihu", code: "zh_title_long", message: `知乎专栏标题 ${tLen} 字，超过 100 字将被截断` });
+    }
+    if (targets.includes("baijiahao")) {
+      const tLen = Array.from(initTitle).length;
+      if (tLen > 64) list.push({ level: "warn", platform: "baijiahao", code: "bjh_title_long", message: `百家号标题 ${tLen} 字，超过 64 字将被截断` });
     }
     return list;
   };

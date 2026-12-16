@@ -510,7 +510,7 @@ func (s *Server) publisherCheckAuth(w http.ResponseWriter, r *http.Request) (any
 	if err := b.sendWS(r.Context(), map[string]any{
 		"type":      "check_auth",
 		"requestId": reqID,
-		"platforms": []string{"weixin", "xiaohongshu", "x"},
+		"platforms": []string{"weixin", "xiaohongshu", "x", "toutiao", "zhihu", "baijiahao"},
 	}); err != nil {
 		return b.statusPayload(), nil
 	}
@@ -957,6 +957,9 @@ func (s *Server) publisherCreateJob(w http.ResponseWriter, r *http.Request) (any
 		"xiaohongshu": true,
 		"x_article":   true,
 		"x_post":      true,
+		"toutiao":     true,
+		"zhihu":       true,
+		"baijiahao":   true,
 		"handraw_web": true,
 	}
 	var targets []string
@@ -1617,6 +1620,24 @@ func (s *Server) publisherPreflight(w http.ResponseWriter, r *http.Request) (any
 	if targets["x_post"] {
 		if validMediaCount > 4 {
 			addCheck("warn", "x_post", "x_post_img_limit", fmt.Sprintf("X 推文最多附带 4 张图，当前 %d 张，将自动取前 4 张", validMediaCount))
+		}
+	}
+
+	if targets["toutiao"] {
+		if len([]rune(title)) > 30 {
+			addCheck("warn", "toutiao", "tt_title_long", fmt.Sprintf("今日头条标题当前 %d 字，建议不超过 30 字（最长支持 60 字）", len([]rune(title))))
+		}
+	}
+
+	if targets["zhihu"] {
+		if len([]rune(title)) > 100 {
+			addCheck("warn", "zhihu", "zh_title_long", fmt.Sprintf("知乎专栏标题当前 %d 字，超过 100 字上限将被截断", len([]rune(title))))
+		}
+	}
+
+	if targets["baijiahao"] {
+		if len([]rune(title)) > 64 {
+			addCheck("warn", "baijiahao", "bjh_title_long", fmt.Sprintf("百家号标题当前 %d 字，超过 64 字上限将被截断", len([]rune(title))))
 		}
 	}
 

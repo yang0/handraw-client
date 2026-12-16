@@ -462,3 +462,61 @@ func TestPublisherVersionArbitrationPreventsPingPong(t *testing.T) {
 		t.Fatalf("expected force welcome, got err=%v msg=%#v", err, wForce)
 	}
 }
+
+func TestPublisherToutiaoZhihuBaijiahaoTargets(t *testing.T) {
+	srv, _ := setupTestServer(t, "")
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// 1. Preflight accepts toutiao, zhihu, baijiahao and warns when title exceeds toutiao 30-char guidance.
+	longTitle := strings.Repeat("测", 35)
+	preRR := doReq(t, srv.Handler(), srv.Token, http.MethodPost, "/api/publisher/preflight", map[string]any{
+		"source":   "article",
+		"title":    longTitle,
+		"markdown": "## 小标题\n\n正文内容测试。",
+		"targets":  []string{"toutiao", "zhihu", "baijiahao"},
+	})
+	if preRR.Code != http.StatusOK {
+		t.Fatalf("preflight failed: %d %s", preRR.Code, preRR.Body.String())
+	}
+	if !strings.Contains(preRR.Body.String(), `"canSubmit":true`) || !strings.Contains(preRR.Body.String(), `"tt_title_long"`) {
+		t.Fatalf("unexpected preflight response: %s", preRR.Body.String())
+	}
+
+	// 2. Connected extension receives publish_job with all 3 new targets intact.
+	pubToken := settings.EnsurePublishToken()
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/api/publisher/ws?token=" + pubToken
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Origin": []string{"chrome-extension://test3plats"}},
+	})
+	if err != nil {
+		t.Fatalf("dial ws failed: %v", err)
+	}
+	defer conn.Close(websocket.StatusNormalClosure, "done")
+	_ = wsjson.Write(ctx, conn, map[string]any{"type": "hello", "version": "1.0.15"})
+	var welcome map[string]any
+	_ = wsjson.Read(ctx, conn, &welcome)
+
+	jobRR := doReq(t, srv.Handler(), srv.Token, http.MethodPost, "/api/publisher/jobs", map[string]any{
+		"source":   "article",
+		"title":    "三平台草稿同步测试",
+		"markdown": "这是一篇同步到头条、知乎、百家号的测试文章。",
+		"targets":  []string{"toutiao", "zhihu", "baijiahao"},
+	})
+	if jobRR.Code != http.StatusOK {
+		t.Fatalf("create job failed: %d %s", jobRR.Code, jobRR.Body.String())
+	}
+	var jobMsg struct {
+		Type    string   `json:"type"`
+		Targets []string `json:"targets"`
+	}
+	if err := wsjson.Read(ctx, conn, &jobMsg); err != nil {
+		t.Fatalf("read ws publish_job failed: %v", err)
+	}
+	if jobMsg.Type != "publish_job" || len(jobMsg.Targets) != 3 {
+		t.Fatalf("expected publish_job with 3 targets, got %+v", jobMsg)
+	}
+}

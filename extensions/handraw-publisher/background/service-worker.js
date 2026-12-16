@@ -6,6 +6,9 @@ import { checkWeixinAuth, publishWeixinDraft } from "./adapters/weixin.js";
 import { checkXiaohongshuAuth, publishXiaohongshuDraft } from "./adapters/xiaohongshu.js";
 import { checkXAuth, publishXArticleDraft } from "./adapters/x-article.js";
 import { publishXPostDraft } from "./adapters/x-post.js";
+import { checkToutiaoAuth, publishToutiaoDraft } from "./adapters/toutiao.js";
+import { checkZhihuAuth, publishZhihuDraft } from "./adapters/zhihu.js";
+import { checkBaijiahaoAuth, publishBaijiahaoDraft } from "./adapters/baijiahao.js";
 
 const ALARM_KEEPALIVE = "handraw-publisher-keepalive";
 
@@ -18,12 +21,17 @@ async function recordHistory(entry) {
   await chrome.storage.local.set({ recentPublishes: next });
 }
 
-async function runCheckAllAuth(platforms = ["weixin", "xiaohongshu", "x"]) {
-  const list = Array.isArray(platforms) && platforms.length ? platforms : ["weixin", "xiaohongshu", "x"];
+const ALL_AUTH_PLATFORMS = ["weixin", "xiaohongshu", "x", "toutiao", "zhihu", "baijiahao"];
+
+async function runCheckAllAuth(platforms = ALL_AUTH_PLATFORMS) {
+  const list = Array.isArray(platforms) && platforms.length ? platforms : ALL_AUTH_PLATFORMS;
   const tasks = list.map(async (p) => {
     if (p === "weixin") return ["weixin", await checkWeixinAuth()];
     if (p === "xiaohongshu") return ["xiaohongshu", await checkXiaohongshuAuth()];
     if (p === "x") return ["x", await checkXAuth()];
+    if (p === "toutiao") return ["toutiao", await checkToutiaoAuth()];
+    if (p === "zhihu") return ["zhihu", await checkZhihuAuth()];
+    if (p === "baijiahao") return ["baijiahao", await checkBaijiahaoAuth()];
     return [p, { platform: p, isAuthenticated: false }];
   });
   const pairs = await Promise.all(tasks);
@@ -69,6 +77,12 @@ async function handlePublishJob(msg) {
         res = await publishXArticleDraft(jobId, article, overrides.x_article || {}, report);
       } else if (platform === "x_post") {
         res = await publishXPostDraft(jobId, article, overrides.x_post || {}, report);
+      } else if (platform === "toutiao") {
+        res = await publishToutiaoDraft(jobId, article, overrides.toutiao || {}, report);
+      } else if (platform === "zhihu") {
+        res = await publishZhihuDraft(jobId, article, overrides.zhihu || {}, report);
+      } else if (platform === "baijiahao") {
+        res = await publishBaijiahaoDraft(jobId, article, overrides.baijiahao || {}, report);
       } else {
         throw new Error(`未知的发布目标平台：${platform}`);
       }
@@ -110,10 +124,11 @@ async function handlePublishJob(msg) {
     }
   };
 
-  // Pure-HTTP WeChat runs in parallel with tab-based targets (X / Xiaohongshu),
-  // while tab-based targets remain sequential so they never fight for tab focus (#300).
-  const bgTargets = targets.filter((t) => t === "weixin");
-  const tabTargets = targets.filter((t) => t !== "weixin");
+  // Pure-HTTP targets (WeChat / Zhihu / Baijiahao) run in parallel with tab-based targets
+  // (X / Xiaohongshu / Toutiao fallback), while tab-based targets remain sequential (#300, #595).
+  const PURE_HTTP_TARGETS = new Set(["weixin", "zhihu", "baijiahao"]);
+  const bgTargets = targets.filter((t) => PURE_HTTP_TARGETS.has(t));
+  const tabTargets = targets.filter((t) => !PURE_HTTP_TARGETS.has(t));
   await Promise.all([
     ...bgTargets.map((p) => runTarget(p)),
     (async () => {

@@ -4,6 +4,9 @@ const PLATFORM_LABELS = {
   x: { name: "X (Twitter)", loginUrl: "https://x.com/i/flow/login" },
   x_article: { name: "X 长文", loginUrl: "https://x.com/compose/articles" },
   x_post: { name: "X 推文", loginUrl: "https://x.com/compose/post" },
+  toutiao: { name: "今日头条", loginUrl: "https://mp.toutiao.com/auth/page/login" },
+  zhihu: { name: "知乎专栏", loginUrl: "https://www.zhihu.com/signin" },
+  baijiahao: { name: "百家号", loginUrl: "https://baijiahao.baidu.com/builder/theme/bjh/login" },
 };
 
 const connBadge = document.getElementById("connBadge");
@@ -28,7 +31,7 @@ function renderState(res) {
 
   const plats = res.platforms || {};
   platformList.innerHTML = "";
-  for (const key of ["weixin", "xiaohongshu", "x"]) {
+  for (const key of ["weixin", "xiaohongshu", "x", "toutiao", "zhihu", "baijiahao"]) {
     const meta = PLATFORM_LABELS[key];
     const info = plats[key] || {};
     const row = document.createElement("div");
