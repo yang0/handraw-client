@@ -222,6 +222,7 @@ const PC_ICON_PATHS = {
   sparkles: '<path d="M10 3.2 11.4 7.6 15.8 9 11.4 10.4 10 14.8 8.6 10.4 4.2 9 8.6 7.6z"/><path d="M15.5 3.2v2.4M14.3 4.4h2.4"/>',
   panelRight: '<rect x="3" y="4" width="14" height="12" rx="2"/><path d="M12.2 4v12"/>',
   play: '<path d="M7 5.2 15.2 10 7 14.8z" fill="currentColor" stroke="none"/>',
+  stop: '<rect x="5.2" y="5.2" width="9.6" height="9.6" rx="2.1" fill="currentColor" stroke="none"/>',
   undo: '<path d="M6.5 6.8H12a3.8 3.8 0 0 1 0 7.6H8.2"/><path d="m8.8 4.3-2.6 2.5 2.6 2.5"/>',
   redo: '<path d="M13.5 6.8H8a3.8 3.8 0 0 0 0 7.6h3.8"/><path d="m11.2 4.3 2.6 2.5-2.6 2.5"/>',
   fit: '<path d="M3.8 7.2V4.8a1 1 0 0 1 1-1h2.4M16.2 7.2V4.8a1 1 0 0 0-1-1h-2.4M3.8 12.8v2.4a1 1 0 0 0 1 1h2.4M16.2 12.8v2.4a1 1 0 0 1-1 1h-2.4"/>',
@@ -2393,12 +2394,122 @@ export async function renderCanvas(host, ctx, params = {}) {
     },
   }, pcIcon("panelRight", 14), resultsLabelEl, resultsDotEl);
 
-  const runAllLabelEl = el("span", null, "运行生成");
+  const runAllPlayIco = pcIcon("play", 13);
+  const runAllStopIco = pcIcon("stop", 12);
+  runAllStopIco.classList.add("pc-run-stop-ico");
+  const runAllWaveEl = el("span", { class: "pc-run-wave", "aria-hidden": "true" },
+    el("i", null),
+    el("i", null),
+    el("i", null)
+  );
+  const runAllLabelEl = el("span", { class: "pc-run-label" }, "运行生成");
+  const runAllStopLabelEl = el("span", { class: "pc-run-stop-label" }, "终止生成");
   const runAllBtn = el("button", {
     type: "button",
     class: "btn btn-sm btn-primary pc-run-btn pc-dock-run-btn",
-    onClick: () => runAllOutputs(),
-  }, pcIcon("play", 13), runAllLabelEl);
+    onClick: () => {
+      if (state.stoppingAll) return;
+      const summary = getCanvasGlobalRunSummary();
+      if (summary.isRunning) {
+        void stopAllOutputs();
+      } else {
+        void runAllOutputs();
+      }
+    },
+  }, runAllPlayIco, runAllWaveEl, runAllStopIco, runAllLabelEl, runAllStopLabelEl);
+
+  function getCanvasGlobalRunSummary() {
+    const batchNodes = state.graph.nodes.filter((n) => n.type === "batch_runner" || n.type === "novel_director");
+    const boundBatchIds = batchNodes.map((n) => n.batchId).filter(Boolean);
+    const runningBatchIds = boundBatchIds.filter((bid) => {
+      const st = xhsBatch?.getBatchDetail?.(bid)?.batch?.status;
+      return st === "running" || st === "planning" || st === "queued";
+    });
+    const outNodes = state.graph.nodes.filter((n) => n.type === "output");
+    const activeImageIds = [];
+    let totalImages = 0;
+    let doneImages = 0;
+    let hasRunningRun = false;
+    const seenRunIds = new Set();
+    for (const n of outNodes) {
+      if (!n.runId || seenRunIds.has(n.runId)) continue;
+      seenRunIds.add(n.runId);
+      const runObj = state.runsById.get(n.runId);
+      if (!runObj) continue;
+      const imgs = Array.isArray(runObj.images) ? runObj.images : [];
+      const busyImgs = imgs.filter((im) => im && (im.status === "queued" || im.status === "running"));
+      if (busyImgs.length > 0 || runObj.status === "running" || runObj.status === "queued") {
+        hasRunningRun = true;
+        totalImages += imgs.length;
+        doneImages += imgs.filter((im) => im && im.status === "done").length;
+        for (const im of busyImgs) {
+          if (im.id) activeImageIds.push(im.id);
+        }
+      }
+    }
+    const copyCount = state.copyRunningIds instanceof Set ? state.copyRunningIds.size : 0;
+    const isBatchOnly = batchNodes.length > 0 && outNodes.length === 0;
+    const isRunning = Boolean(
+      state.runAllSubmitting ||
+      runningBatchIds.length > 0 ||
+      activeImageIds.length > 0 ||
+      hasRunningRun ||
+      copyCount > 0
+    );
+    return {
+      isRunning,
+      isBatchOnly,
+      runningBatchIds,
+      activeImageIds,
+      totalImages,
+      doneImages,
+      copyCount,
+    };
+  }
+
+  function syncRunAllButton() {
+    const summary = getCanvasGlobalRunSummary();
+    const isStopping = Boolean(state.stoppingAll);
+    const isRunning = !isStopping && summary.isRunning;
+
+    runAllBtn.classList.toggle("is-running", isRunning);
+    runAllBtn.classList.toggle("is-stopping", isStopping);
+    runAllBtn.classList.toggle("btn-primary", !isRunning && !isStopping);
+    runAllBtn.disabled = isStopping;
+    runAllBtn.setAttribute("aria-busy", String(isRunning || isStopping));
+
+    if (isStopping) {
+      runAllLabelEl.textContent = "正在终止…";
+      runAllBtn.title = "正在终止当前画布任务…";
+      return summary;
+    }
+
+    if (isRunning) {
+      if (summary.runningBatchIds.length > 0) {
+        runAllLabelEl.textContent = "批跑中 · 终止";
+        runAllStopLabelEl.textContent = "暂停批跑";
+        runAllBtn.title = "点击暂停当前批跑任务（已生成的作品会自动保留）";
+      } else if (summary.totalImages > 0) {
+        runAllLabelEl.textContent = `生成中 ${summary.doneImages}/${summary.totalImages}`;
+        runAllStopLabelEl.textContent = "终止生成";
+        runAllBtn.title = `正在生成 ${summary.doneImages}/${summary.totalImages}，点击立即终止剩余任务`;
+      } else if (summary.copyCount > 0) {
+        runAllLabelEl.textContent = "文案生成中";
+        runAllStopLabelEl.textContent = "终止生成";
+        runAllBtn.title = "正在生成文案，点击终止";
+      } else {
+        runAllLabelEl.textContent = "运行中…";
+        runAllStopLabelEl.textContent = "终止生成";
+        runAllBtn.title = "正在执行画布任务，点击终止";
+      }
+      return summary;
+    }
+
+    runAllLabelEl.textContent = summary.isBatchOnly ? "启动批跑" : "运行生成";
+    runAllStopLabelEl.textContent = "终止生成";
+    runAllBtn.title = summary.isBatchOnly ? "启动当前画布的批量出图与文案工厂" : "运行当前画布的全部有效出图与文案节点";
+    return summary;
+  }
 
   function applyXhsBatchFactoryTemplate() {
     const tpl = builtins.find((t) => t.id === "tpl_xhs_batch_factory") || builtins[0];
@@ -6483,7 +6594,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     resultsBtn.hidden = onboarding || !hasBatchRunner;
     const batchRunning = hasBatchRunner && boundBatchIds.some((bid) => xhsBatch?.getBatchDetail?.(bid)?.batch?.status === "running");
     resultsDotEl.hidden = !batchRunning;
-    runAllLabelEl.textContent = isBatchOnly ? "启动批跑" : "运行生成";
+    syncRunAllButton();
 
     if (!state.materializing) {
       applyTransform();
@@ -7138,6 +7249,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       toast(exp.error);
       return;
     }
+    const copySeq = (state._copyCancelEpoch || 0);
     state.copyRunningIds.add(copyNode.id);
     renderWorkspace();
     try {
@@ -7155,6 +7267,7 @@ export async function renderCanvas(host, ctx, params = {}) {
         skillIds: Array.isArray(copyNode.skillIds) ? copyNode.skillIds : [],
         items: exp.items,
       });
+      if ((state._copyCancelEpoch || 0) !== copySeq) return;
       const titles = Array.isArray(res.titles) && res.titles.length ? res.titles : [effectiveCopyTitle || "新图文笔记"];
       copyNode.result = {
         platform: res.platform || copyNode.platform || "xiaohongshu",
@@ -7171,9 +7284,68 @@ export async function renderCanvas(host, ctx, params = {}) {
       toast(`「${copyNode.title || "文案生成"}」已生成 ${titles.length} 个备选标题与正文`);
       schedulePostSync();
     } catch (e) {
-      toast(e.message || "文案生成失败");
+      if ((state._copyCancelEpoch || 0) === copySeq) {
+        toast(e.message || "文案生成失败");
+      }
     } finally {
       state.copyRunningIds.delete(copyNode.id);
+      renderWorkspace();
+    }
+  }
+
+  async function stopAllOutputs() {
+    if (state.stoppingAll) return;
+    const summary = getCanvasGlobalRunSummary();
+    if (!summary.isRunning) {
+      syncRunAllButton();
+      return;
+    }
+    state.stoppingAll = true;
+    state.runAllSubmitting = false;
+    syncRunAllButton();
+
+    let canceledImgs = 0;
+    let pausedBatches = 0;
+    let canceledCopies = 0;
+    try {
+      const jobs = [];
+      for (const bid of summary.runningBatchIds) {
+        jobs.push(
+          api("POST", `/api/canvas/batch/${encodeURIComponent(bid)}/pause`, {})
+            .then(() => {
+              pausedBatches++;
+              return xhsBatch?.refreshBatch?.(bid);
+            })
+            .catch(() => {})
+        );
+      }
+      for (const imId of summary.activeImageIds) {
+        jobs.push(
+          api("POST", `/api/images/${encodeURIComponent(imId)}/cancel`, {})
+            .then(() => { canceledImgs++; })
+            .catch(() => {})
+        );
+      }
+      if (state.copyRunningIds instanceof Set && state.copyRunningIds.size > 0) {
+        canceledCopies = state.copyRunningIds.size;
+        state._copyCancelEpoch = (state._copyCancelEpoch || 0) + 1;
+        state.copyRunningIds.clear();
+      }
+      await Promise.allSettled(jobs);
+
+      // Refresh run snapshots for affected output nodes so UI reflects canceled status promptly.
+      const outRunIds = Array.from(new Set(
+        state.graph.nodes.filter((n) => n.type === "output" && n.runId).map((n) => n.runId)
+      ));
+      await Promise.allSettled(outRunIds.map((rid) => refreshRunInCanvas(rid).catch(() => {})));
+
+      const parts = [];
+      if (canceledImgs > 0) parts.push(`已终止 ${canceledImgs} 张出图`);
+      if (pausedBatches > 0) parts.push(`已暂停 ${pausedBatches} 个批跑工厂`);
+      if (canceledCopies > 0) parts.push(`已取消 ${canceledCopies} 项文案生成`);
+      toast(parts.length ? `${parts.join(" · ")}（已完成内容已保留）` : "已终止当前运行任务");
+    } finally {
+      state.stoppingAll = false;
       renderWorkspace();
     }
   }
@@ -7183,7 +7355,14 @@ export async function renderCanvas(host, ctx, params = {}) {
     const outNodes = state.graph.nodes.filter((n) => n.type === "output");
     const copyNodes = state.graph.nodes.filter((n) => n.type === "copy");
     if (batchRunners.length && !outNodes.length) {
-      await xhsBatch.startOrSyncBatch(batchRunners[0]);
+      state.runAllSubmitting = true;
+      syncRunAllButton();
+      try {
+        await xhsBatch.startOrSyncBatch(batchRunners[0]);
+      } finally {
+        state.runAllSubmitting = false;
+        syncRunAllButton();
+      }
       return;
     }
     const validOuts = outNodes.filter((n) => {
@@ -7205,11 +7384,18 @@ export async function renderCanvas(host, ctx, params = {}) {
       }
       return;
     }
-    const tasks = [
-      ...validOuts.map((n) => runOutputNode(n, false)),
-      ...validCopies.map((n) => runCopyNode(n)),
-    ];
-    await Promise.allSettled(tasks);
+    state.runAllSubmitting = true;
+    syncRunAllButton();
+    try {
+      const tasks = [
+        ...validOuts.map((n) => runOutputNode(n, false)),
+        ...validCopies.map((n) => runCopyNode(n)),
+      ];
+      await Promise.allSettled(tasks);
+    } finally {
+      state.runAllSubmitting = false;
+      syncRunAllButton();
+    }
   }
 
   async function runOutputNode(outNode, confirmed) {
@@ -7454,6 +7640,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     }
     if (msg.type === "xhs_batch") {
       xhsBatch.handleBatchSSE(msg.data);
+      syncRunAllButton();
       return;
     }
     if (msg.type === "novel_autopilot_event") {
