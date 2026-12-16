@@ -11921,6 +11921,41 @@ details.ic-links-sec:not([open]) .ic-links-chev {
   border-radius: 4px;
   color: var(--ink);
 }
+.cm-lp-math-block {
+  margin: 12px 0;
+  padding: 14px 18px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--surface) 78%, var(--paper));
+  border: 1px solid var(--line);
+  text-align: center;
+  overflow-x: auto;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+.cm-lp-math-block:hover {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+}
+.cm-lp-math-block.is-live-preview {
+  margin-top: 6px;
+  border-style: dashed;
+  cursor: default;
+}
+.cm-lp-math-block .katex-display {
+  margin: 0;
+}
+.cm-lp-math-inline {
+  display: inline-block;
+  padding: 0 2px;
+  border-radius: 4px;
+  cursor: pointer;
+  vertical-align: baseline;
+}
+.cm-lp-math-inline:hover {
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+.hw-math-block .katex-display {
+  margin: 0;
+}
 .cm-lp-comment {
   color: var(--ink-muted);
   font-size: 0.9em;

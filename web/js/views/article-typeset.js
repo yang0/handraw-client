@@ -1,4 +1,5 @@
 import { api, clear, closeModal, el, getToken, localImg, showModal, toast } from "../api.js";
+import { INLINE_MATH_RE, renderMathHTML } from "../math-render.js";
 import { createTextModelPicker, openSharedSkillPickerModal } from "../skills-ui.js";
 
 const STORAGE_KEY = "handraw-article-typeset-v1";
@@ -409,6 +410,22 @@ function renderInlineHTML(rawText, cfg, accent) {
     return `@@MARK_${idx}@@`;
   });
 
+  // Preserve inline code and LaTeX math before HTML escaping & markdown bold/italic so \times / _ / * stay intact (#596)
+  const codeSlots = [];
+  s = s.replace(/`([^`\r\n]+)`/g, (_, code) => {
+    const idx = codeSlots.length;
+    codeSlots.push(code);
+    return `@@CODE_${idx}@@`;
+  });
+  const mathSlots = [];
+  s = s.replace(new RegExp(INLINE_MATH_RE.source, "g"), (full, blockTex, inlineTex) => {
+    const tex = (blockTex !== undefined ? blockTex : inlineTex || "").trim();
+    if (!tex) return full;
+    const idx = mathSlots.length;
+    mathSlots.push({ tex, displayMode: blockTex !== undefined });
+    return `@@MATH_${idx}@@`;
+  });
+
   s = escHtml(s);
 
   // Wikilinks [[target|alias]] -> clean text or subtle underlined accent (no ugly [[ ]] brackets in WeChat!)
@@ -456,6 +473,20 @@ function renderInlineHTML(rawText, cfg, accent) {
 
   // Strip Obsidian %%comments%% from published output
   s = s.replace(/%%[^%\r\n]+%%/g, "");
+
+  // Restore inline code spans
+  s = s.replace(/@@CODE_(\d+)@@/g, (_, idxStr) => {
+    const code = codeSlots[Number(idxStr)];
+    if (code === undefined) return "";
+    return `<code style="font-family:Menlo,Consolas,monospace;font-size:0.88em;background:${cfg.quoteBg};color:${accent};padding:2px 5px;border-radius:4px;">${escHtml(code)}</code>`;
+  });
+
+  // Restore inline LaTeX math via KaTeX (#596)
+  s = s.replace(/@@MATH_(\d+)@@/g, (_, idxStr) => {
+    const item = mathSlots[Number(idxStr)];
+    if (!item) return "";
+    return `<span class="hw-math-inline" style="display:inline-block;vertical-align:middle;">${renderMathHTML(item.tex, item.displayMode)}</span>`;
+  });
 
   // Restore colored <mark> highlights
   s = s.replace(/@@MARK_(\d+)@@/g, (_, idxStr) => {
@@ -587,6 +618,44 @@ export function compileWeChatInlineHTML({
       );
       appendMatchedSlots(lines.slice(start, i).join("\n"));
       continue;
+    }
+
+    // 1.5. Block Math $$...$$ (single-line or multi-line, #596)
+    const singleMath = trimmed.match(/^\$\$(.+?)\$\$$/);
+    if (singleMath && singleMath[1].trim()) {
+      const tex = singleMath[1].trim();
+      out.push(
+        `<section class="hw-math-block" style="margin:16px 0;padding:12px 16px;overflow-x:auto;text-align:center;background:${theme.quoteBg};border-radius:8px;border:1px solid ${theme.border};">${renderMathHTML(tex, true)}</section>`
+      );
+      appendMatchedSlots(raw);
+      i++;
+      continue;
+    }
+    if (/^\$\$/.test(trimmed)) {
+      const start = i;
+      const openRest = trimmed.slice(2).trim();
+      const bodyParts = openRest ? [openRest] : [];
+      let endIdx = -1;
+      for (let k = i + 1; k < lines.length && k <= i + 60; k++) {
+        if (/\$\$\s*$/.test(lines[k].trim())) {
+          endIdx = k;
+          break;
+        }
+        bodyParts.push(lines[k]);
+      }
+      if (endIdx > i) {
+        const closeRest = lines[endIdx].trim().replace(/\$\$\s*$/, "").trim();
+        if (closeRest) bodyParts.push(closeRest);
+        const tex = bodyParts.join("\n").trim();
+        if (tex) {
+          out.push(
+            `<section class="hw-math-block" style="margin:16px 0;padding:12px 16px;overflow-x:auto;text-align:center;background:${theme.quoteBg};border-radius:8px;border:1px solid ${theme.border};">${renderMathHTML(tex, true)}</section>`
+          );
+        }
+        i = endIdx + 1;
+        appendMatchedSlots(lines.slice(start, i).join("\n"));
+        continue;
+      }
     }
 
     // 2. GFM Markdown Table

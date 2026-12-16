@@ -1,4 +1,5 @@
 import { clear, closeModal, el, showModal, toast } from "../api.js";
+import { INLINE_MATH_RE, renderMathHTML } from "../math-render.js";
 import {
   Decoration,
   EditorSelection,
@@ -596,6 +597,82 @@ class SlotCardWidget extends WidgetType {
   }
 }
 
+class MathBlockWidget extends WidgetType {
+  constructor(tex, from, to, isLivePreview = false) {
+    super();
+    this.tex = String(tex || "").trim();
+    this.from = from;
+    this.to = to;
+    this.isLivePreview = Boolean(isLivePreview);
+  }
+  eq(other) {
+    return (
+      other.tex === this.tex &&
+      other.from === this.from &&
+      other.to === this.to &&
+      other.isLivePreview === this.isLivePreview
+    );
+  }
+  toDOM(view) {
+    const box = document.createElement("div");
+    box.className = "cm-lp-math-block" + (this.isLivePreview ? " is-live-preview" : "");
+    box.title = this.isLivePreview ? "LaTeX 实时预览" : "点击编辑 LaTeX 公式";
+    box.innerHTML = renderMathHTML(this.tex, true);
+    if (!this.isLivePreview) {
+      box.addEventListener("mousedown", (ev) => {
+        if (ev.button !== 0) return;
+        ev.preventDefault();
+        const anchor = Math.min(this.to, this.from + 2);
+        view.dispatch({ selection: { anchor }, scrollIntoView: true });
+        view.focus();
+      });
+    }
+    observeBlockWidgetResize(box, view);
+    return box;
+  }
+  destroy(dom) {
+    unobserveBlockWidgetResize(dom);
+  }
+  ignoreEvent(ev) {
+    return ev?.type !== "contextmenu";
+  }
+}
+
+class MathInlineWidget extends WidgetType {
+  constructor(tex, from, to, displayMode = false) {
+    super();
+    this.tex = String(tex || "").trim();
+    this.from = from;
+    this.to = to;
+    this.displayMode = Boolean(displayMode);
+  }
+  eq(other) {
+    return (
+      other.tex === this.tex &&
+      other.from === this.from &&
+      other.to === this.to &&
+      other.displayMode === this.displayMode
+    );
+  }
+  toDOM(view) {
+    const span = document.createElement("span");
+    span.className = "cm-lp-math-inline";
+    span.title = "点击编辑公式";
+    span.innerHTML = renderMathHTML(this.tex, this.displayMode);
+    span.addEventListener("mousedown", (ev) => {
+      if (ev.button !== 0) return;
+      ev.preventDefault();
+      const anchor = Math.min(this.to, this.from + (this.displayMode ? 2 : 1));
+      view.dispatch({ selection: { anchor }, scrollIntoView: true });
+      view.focus();
+    });
+    return span;
+  }
+  ignoreEvent(ev) {
+    return ev?.type !== "contextmenu";
+  }
+}
+
 // ---------- Obsidian Live Preview Decoration Builder ----------
 
 function overlapsSelection(sel, from, to) {
@@ -746,6 +823,75 @@ function buildLiveDecorations(state, env) {
           addOp(tl.from, tl.from, Decoration.line({ class: "cm-lp-table-src-line" }), -5);
         }
         ln = tblEnd;
+        continue;
+      }
+    }
+
+    // Block Math $$...$$ (single-line or multi-line, #596)
+    const singleMathBlock = trimmed.match(/^\$\$(.+?)\$\$$/);
+    if (singleMathBlock && singleMathBlock[1].trim()) {
+      inCallout = false;
+      const tex = singleMathBlock[1].trim();
+      if (!lineActive) {
+        addOp(line.from, line.to, Decoration.replace({
+          widget: new MathBlockWidget(tex, line.from, line.to, false),
+          block: true,
+        }), 50);
+      } else {
+        addOp(line.from, line.to, Decoration.mark({ class: "cm-lp-math" }), 0);
+        addOp(line.to, line.to, Decoration.widget({
+          widget: new MathBlockWidget(tex, line.from, line.to, true),
+          block: true,
+          side: 1,
+        }), 50);
+      }
+      continue;
+    }
+    if (/^\$\$/.test(trimmed)) {
+      const openRest = trimmed.slice(2);
+      let mathEndLn = -1;
+      const maxScan = Math.min(lineCount, ln + 60);
+      for (let k = ln + 1; k <= maxScan; k++) {
+        if (/\$\$\s*$/.test(doc.line(k).text.trim())) {
+          mathEndLn = k;
+          break;
+        }
+      }
+      if (mathEndLn > ln) {
+        inCallout = false;
+        const mFrom = line.from;
+        const endLine = doc.line(mathEndLn);
+        const mTo = endLine.to;
+        const parts = [];
+        if (openRest.trim()) parts.push(openRest.trim());
+        for (let k = ln + 1; k < mathEndLn; k++) {
+          parts.push(doc.line(k).text);
+        }
+        const closeRest = endLine.text.trim().replace(/\$\$\s*$/, "").trim();
+        if (closeRest) parts.push(closeRest);
+        const tex = parts.join("\n").trim();
+        const blockActive = overlapsSelection(sel, mFrom, mTo);
+        if (!blockActive && tex) {
+          addOp(mFrom, mTo, Decoration.replace({
+            widget: new MathBlockWidget(tex, mFrom, mTo, false),
+            block: true,
+          }), 50);
+        } else {
+          addOp(line.from, line.to, Decoration.mark({ class: "cm-lp-syntax-dim" }), 0);
+          for (let k = ln + 1; k < mathEndLn; k++) {
+            const ml = doc.line(k);
+            addOp(ml.from, ml.to, Decoration.mark({ class: "cm-lp-math" }), 0);
+          }
+          addOp(endLine.from, endLine.to, Decoration.mark({ class: "cm-lp-syntax-dim" }), 0);
+          if (tex) {
+            addOp(mTo, mTo, Decoration.widget({
+              widget: new MathBlockWidget(tex, mFrom, mTo, true),
+              block: true,
+              side: 1,
+            }), 50);
+          }
+        }
+        ln = mathEndLn;
         continue;
       }
     }
@@ -1065,22 +1211,27 @@ function decorateInlineLine(text, lineFrom, sel, sourcePath, linksCtrl, onOpenNo
     }
   }
 
-  // 9. Inline Math $...$
+  // 9. Inline Math $...$ and mid-line $$...$$ (rendered via KaTeX when cursor leaves, #596)
   {
-    const re = /\$([^$\r\n]+)\$(?!\$)/g;
+    const re = new RegExp(INLINE_MATH_RE.source, "g");
     let m;
     while ((m = re.exec(text)) !== null) {
-      if (m.index > 0 && text.charCodeAt(m.index - 1) === 36) continue;
       const f = lineFrom + m.index;
       const t = f + m[0].length;
       if (isClaimed(f, t)) continue;
+      const isDouble = m[1] !== undefined;
+      const tex = (isDouble ? m[1] : m[2] || "").trim();
+      if (!tex) continue;
       claim(f, t);
       const active = overlapsSelection(sel, f, t);
-      if (!active) addOp(f, f + 1, Decoration.replace({}), 1);
-      else addOp(f, f + 1, Decoration.mark({ class: "cm-lp-syntax-dim" }), 1);
-      addOp(f + 1, t - 1, Decoration.mark({ class: "cm-lp-math" }), 2);
-      if (!active) addOp(t - 1, t, Decoration.replace({}), 3);
-      else addOp(t - 1, t, Decoration.mark({ class: "cm-lp-syntax-dim" }), 3);
+      const delimLen = isDouble ? 2 : 1;
+      if (!active) {
+        addOp(f, t, Decoration.replace({ widget: new MathInlineWidget(tex, f, t, isDouble) }), 2);
+      } else {
+        addOp(f, f + delimLen, Decoration.mark({ class: "cm-lp-syntax-dim" }), 1);
+        addOp(f + delimLen, t - delimLen, Decoration.mark({ class: "cm-lp-math" }), 2);
+        addOp(t - delimLen, t, Decoration.mark({ class: "cm-lp-syntax-dim" }), 3);
+      }
     }
   }
 

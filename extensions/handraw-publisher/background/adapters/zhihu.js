@@ -265,6 +265,25 @@ function transformZhihuContent(html) {
   res = res.replace(/\s*data-(?!draft)[a-z-]+="[^"]*"/gi, "");
   res = res.replace(/\s*style="[^"]*"/gi, "");
 
+  // Convert LaTeX $...$ and $$...$$ to Zhihu native equation images (skipping <pre>/<code>) (#596)
+  const codeHolders = [];
+  res = res.replace(/<pre\b[\s\S]*?<\/pre>|<code\b[\s\S]*?<\/code>/gi, (m) => {
+    const idx = codeHolders.length;
+    codeHolders.push(m);
+    return `\u0000ZHCODE${idx}\u0000`;
+  });
+  res = res.replace(
+    /(?<!\\)(?:\$\$(?!\$)([\s\S]+?)\$\$(?!\$)|\$(?!\s|\$)([^\r\n$]+?)(?<!\s|\\)\$(?![\d$]))/g,
+    (full, blockTex, inlineTex) => {
+      const tex = (blockTex !== undefined ? blockTex : inlineTex || "").trim();
+      if (!tex) return full;
+      const eeimg = blockTex !== undefined ? "2" : "1";
+      const safeAlt = tex.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      return `<img eeimg="${eeimg}" src="${ZHIHU_EQUATION_URL}${encodeURIComponent(tex)}" alt="${safeAlt}" />`;
+    }
+  );
+  res = res.replace(/\u0000ZHCODE(\d+)\u0000/g, (_m, i) => codeHolders[Number(i)] || "");
+
   return res;
 }
 
