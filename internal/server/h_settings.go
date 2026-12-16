@@ -33,6 +33,7 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) (any, error
 	}
 	clipEp := strings.TrimRight(s.Addr(), "/")
 	clipExtDir, clipExtExists := s.EnsureClipperExtension()
+	_, _ = s.EnsurePublisherExtension()
 	return map[string]any{
 		"settings":            st,
 		"providers":           provs,
