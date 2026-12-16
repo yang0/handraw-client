@@ -488,10 +488,10 @@ export async function openPublishModal(opts = {}) {
   const PLATFORM_PREF_RATIO = {
     weixin: 2.35,
     x_article: 2.35,
-    toutiao: 1.5,
+    handraw_web: 2.35,
     baijiahao: 1.5,
-    zhihu: 16 / 9,
-    handraw_web: 16 / 9,
+    zhihu: 1.5,
+    toutiao: 1.0,
     xiaohongshu: 0.75,
     x_post: 16 / 9,
   };

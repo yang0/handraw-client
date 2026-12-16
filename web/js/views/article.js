@@ -7859,9 +7859,9 @@ export async function renderArticle(root, ctx, params = {}) {
     { id: "xiaohongshu", label: "小红书", icon: "📕" },
   ];
   const COVER_PRESETS = [
-    { id: "wide_wx", ratio: "2.35:1", glyph: "▬▬", label: "超宽横幅", platforms: ["weixin", "x_article"] },
-    { id: "news_32", ratio: "3:2", glyph: "▭", label: "资讯横图", platforms: ["toutiao", "baijiahao"] },
-    { id: "hd_169", ratio: "16:9", glyph: "▬", label: "标准宽屏", platforms: ["zhihu", "handraw_web"] },
+    { id: "wide_wx", ratio: "2.35:1", glyph: "▬▬", label: "超宽横幅", platforms: ["weixin", "x_article", "handraw_web"] },
+    { id: "news_32", ratio: "3:2", glyph: "▭", label: "资讯横图", platforms: ["baijiahao", "zhihu"] },
+    { id: "sq_11", ratio: "1:1", glyph: "◻", label: "方形封面", platforms: ["toutiao"] },
     { id: "vert_34", ratio: "3:4", glyph: "▯", label: "竖版封面", platforms: ["xiaohongshu"] },
   ];
   let activeCoverSlotId = "";
@@ -7886,7 +7886,7 @@ export async function renderArticle(root, ctx, params = {}) {
     if (Array.isArray(sl?.platforms)) return sl.platforms;
     const r = String(sl?.ratio || state.coverRatio || "2.35:1").trim();
     const preset = COVER_PRESETS.find((p) => p.ratio === r);
-    return preset ? [...preset.platforms] : ["weixin", "x_article"];
+    return preset ? [...preset.platforms] : ["weixin", "x_article", "handraw_web"];
   }
 
   function formatCoverPlatformSummary(plats) {
@@ -8029,7 +8029,7 @@ export async function renderArticle(root, ctx, params = {}) {
         el("button", {
           type: "button",
           class: "ic-cover-tab is-add",
-          title: "为其他平台添加专属尺寸封面（如头条/百家号 3:2、知乎 16:9、小红书 3:4）",
+          title: "为其他平台添加专属尺寸封面（如百家号/知乎 3:2、头条 1:1、小红书 3:4）",
           onClick: (ev) => {
             ev.stopPropagation();
             coverAddMenuOpen = !coverAddMenuOpen;
