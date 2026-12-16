@@ -158,11 +158,24 @@ export async function publishBaijiahaoDraft(jobId, article, override = {}, repor
     let savedWithCover = false;
 
     if (coverUploaded?.url) {
+      const coverSrc = coverUploaded.url;
       const withCoverParams = {
         ...baseParams,
+        "cover_image_source[wide_cover_image_source]": "text",
         cover_layout: "one",
-        cover_images: JSON.stringify([{ src: coverUploaded.url, is_legal: 1 }]),
-        cover_images_map: JSON.stringify([{ src: coverUploaded.url }]),
+        cover_source: "upload",
+        cover_images: JSON.stringify([
+          {
+            src: coverSrc,
+            cropData: {},
+            machine_chooseimg: 0,
+            isLegal: 0,
+            cover_source_tag: "text",
+          },
+        ]),
+        _cover_images_map: JSON.stringify([
+          { src: coverSrc, origin_src: coverSrc },
+        ]),
       };
       res = await postBaijiahaoSave(authToken, withCoverParams);
       if (res?.errmsg === "success" && res?.ret?.article_id) {

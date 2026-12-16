@@ -238,24 +238,66 @@ async function fillToutiaoEditorInTab(tabId, payload) {
         return { ok: false, error: "正文未能写入今日头条编辑器，请在打开的页面中手动粘贴" };
       }
 
-      // 3. Wait briefly for Toutiao's built-in auto-save to persist the draft
+      // 3. Actively trigger Toutiao's "存草稿" button (NEVER click publish) if available, then wait for save
+      const tryClickSaveDraft = () => {
+        const candidates = Array.from(document.querySelectorAll('button, [role="button"], .byte-btn'));
+        for (const btn of candidates) {
+          const txt = String(btn.textContent || "").replace(/\s+/g, "").trim();
+          if (txt === "存草稿" || txt === "保存草稿") {
+            try {
+              btn.click();
+              return true;
+            } catch {}
+          }
+        }
+        return false;
+      };
+
+      await wait(600);
+      tryClickSaveDraft();
+
       let autoSaved = false;
-      const saveDeadline = Date.now() + 6500;
+      const saveDeadline = Date.now() + 7500;
       while (Date.now() < saveDeadline) {
         const pageText = document.body?.innerText || "";
-        if (/草稿已保存|已自动保存|保存成功/.test(pageText) || /[?&]pgc_id=\d+/.test(location.href)) {
+        if (/草稿已保存|已自动保存|保存成功|已存入草稿/.test(pageText) || /[?&]pgc_id=\d+/.test(location.href)) {
           autoSaved = true;
           break;
         }
         await wait(450);
       }
 
-      const pgcMatch = location.href.match(/[?&]pgc_id=(\d+)/);
+      let draftId = (location.href.match(/[?&]pgc_id=(\d+)/) || [])[1] || "";
+
+      // If URL didn't update with pgc_id, query Toutiao's draft list inside MAIN world to get the exact pgc_id
+      if (!draftId) {
+        try {
+          const listResp = await window.fetch(
+            "https://mp.toutiao.com/mp/agw/article/list?status=draft&count=5&page=1",
+            { method: "GET", credentials: "include" }
+          );
+          const listData = await listResp.json().catch(() => null);
+          const items = listData?.data?.data || listData?.data?.articles || listData?.data?.list || [];
+          if (Array.isArray(items) && items.length > 0) {
+            const matched = items.find((it) => String(it?.title || "").trim() === title) || items[0];
+            const foundId = matched?.pgc_id || matched?.id || matched?.item_id || "";
+            if (foundId) {
+              draftId = String(foundId);
+              autoSaved = true;
+            }
+          }
+        } catch {}
+      }
+
+      const draftUrl = draftId
+        ? `https://mp.toutiao.com/profile_v4/graphic/publish?pgc_id=${encodeURIComponent(draftId)}`
+        : "https://mp.toutiao.com/profile_v4/manage/content/all";
+
       return {
         ok: true,
         autoSaved,
-        draftId: pgcMatch ? pgcMatch[1] : "",
-        draftUrl: location.href,
+        draftId,
+        draftUrl,
       };
     },
   });
