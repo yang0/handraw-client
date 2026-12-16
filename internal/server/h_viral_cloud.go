@@ -2,12 +2,15 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -50,8 +53,152 @@ func localRankCacheTTL(action, rankDate string, now time.Time) time.Duration {
 	return 12 * time.Hour
 }
 
+var localTopicCacheActions = map[string]bool{
+	"wechat.search_works":   true,
+	"xhs.search_works":      true,
+	"xhs.viral_insight":     true,
+	"douyin.search_works":   true,
+	"channels.search_works": true,
+}
+
+func buildLocalTopicCacheKey(action string, params map[string]any) (cacheKey, keyword, scopeMeta string, ok bool) {
+	act := strings.TrimSpace(action)
+	if !localTopicCacheActions[act] {
+		return "", "", "", false
+	}
+	strParam := func(keys ...string) string {
+		for _, k := range keys {
+			if v, exists := params[k]; exists && v != nil {
+				s := strings.TrimSpace(fmt.Sprint(v))
+				if s != "" && s != "<nil>" {
+					return s
+				}
+			}
+		}
+		return ""
+	}
+	intParam := func(def int, keys ...string) int {
+		for _, k := range keys {
+			if v, exists := params[k]; exists && v != nil {
+				switch n := v.(type) {
+				case int:
+					return n
+				case int64:
+					return int(n)
+				case float64:
+					return int(n)
+				case string:
+					if parsed, err := strconv.Atoi(strings.TrimSpace(n)); err == nil {
+						return parsed
+					}
+				}
+			}
+		}
+		return def
+	}
+	boolParam := func(keys ...string) bool {
+		for _, k := range keys {
+			if v, exists := params[k]; exists && v != nil {
+				switch b := v.(type) {
+				case bool:
+					return b
+				case string:
+					low := strings.ToLower(strings.TrimSpace(b))
+					return low == "1" || low == "true"
+				}
+			}
+		}
+		return false
+	}
+
+	kw := strings.Join(strings.Fields(strParam("keyword", "q")), " ")
+	if kw == "" {
+		return "", "", "", false
+	}
+	if runes := []rune(kw); len(runes) > 48 {
+		kw = string(runes[:48])
+	}
+	kwLower := strings.ToLower(kw)
+
+	page := intParam(1, "page", "pageNum")
+	offset := intParam(0, "offset")
+	if act == "xhs.viral_insight" || act == "channels.search_works" {
+		if page < 1 {
+			page = 1
+		} else if page > 5 {
+			page = 5
+		}
+		offset = 0
+	} else {
+		if offset <= 0 && page > 1 {
+			offset = (page - 1) * 20
+		}
+		if offset < 0 {
+			offset = 0
+		} else if offset > 80 {
+			offset = 80
+		}
+		offset = (offset / 20) * 20
+		page = (offset / 20) + 1
+	}
+
+	sortVal := strParam("sortType", "sort")
+	switch act {
+	case "wechat.search_works", "xhs.search_works":
+		if sortVal != "_0" && sortVal != "_2" && sortVal != "_4" {
+			sortVal = "_0"
+		}
+	case "douyin.search_works":
+		if sortVal == "" {
+			sortVal = "default"
+		}
+	case "channels.search_works":
+		if sortVal != "最热" {
+			sortVal = "最新"
+		}
+	case "xhs.viral_insight":
+		sortVal = ""
+	}
+	exact := false
+	if act == "wechat.search_works" || act == "xhs.search_works" || act == "channels.search_works" {
+		exact = boolParam("exactMatch")
+	}
+	sDt := strParam("startDate")
+	eDt := strParam("endDate")
+	pSize := 20
+	if act == "xhs.viral_insight" {
+		pSize = intParam(10, "pageSize")
+		if pSize < 1 {
+			pSize = 10
+		} else if pSize > 20 {
+			pSize = 20
+		}
+	}
+
+	canon := map[string]any{
+		"action":     act,
+		"keyword":    kwLower,
+		"sort":       sortVal,
+		"exactMatch": exact,
+		"page":       page,
+		"offset":     offset,
+		"pageSize":   pSize,
+		"startDate":  sDt,
+		"endDate":    eDt,
+	}
+	raw, _ := json.Marshal(canon)
+	sum := sha256.Sum256(raw)
+	cacheKey = "topic:" + act + "|" + hex.EncodeToString(sum[:10])
+	exactBit := 0
+	if exact {
+		exactBit = 1
+	}
+	scopeMeta = fmt.Sprintf("sort=%s;exact=%d;p=%d", sortVal, exactBit, page)
+	return cacheKey, kw, scopeMeta, true
+}
+
 func (s *Server) saveLocalRankCacheIfApplicable(action string, params map[string]any, raw json.RawMessage) {
-	if s.DB == nil || !strings.HasPrefix(action, "rank.") || len(raw) == 0 {
+	if s.DB == nil || len(raw) == 0 {
 		return
 	}
 	var parsed struct {
@@ -60,20 +207,39 @@ func (s *Server) saveLocalRankCacheIfApplicable(action string, params map[string
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return
 	}
-	scope, rankDate := extractRankCacheScopeAndDate(params)
-	key := buildLocalRankCacheKey(action, scope, rankDate)
 	now := time.Now().UTC()
-	ttl := localRankCacheTTL(action, rankDate, now)
-	_ = s.DB.PutViralRankCache(store.ViralRankCacheEntry{
-		CacheKey:  key,
-		Action:    action,
-		Scope:     scope,
-		RankDate:  rankDate,
-		Payload:   raw,
-		ItemCount: len(parsed.Items),
-		FetchedAt: now.Format(time.RFC3339),
-		ExpiresAt: now.Add(ttl).Format(time.RFC3339),
-	})
+	if strings.HasPrefix(action, "rank.") {
+		scope, rankDate := extractRankCacheScopeAndDate(params)
+		key := buildLocalRankCacheKey(action, scope, rankDate)
+		ttl := localRankCacheTTL(action, rankDate, now)
+		_ = s.DB.PutViralRankCache(store.ViralRankCacheEntry{
+			CacheKey:  key,
+			Action:    action,
+			Scope:     scope,
+			RankDate:  rankDate,
+			Payload:   raw,
+			ItemCount: len(parsed.Items),
+			FetchedAt: now.Format(time.RFC3339),
+			ExpiresAt: now.Add(ttl).Format(time.RFC3339),
+		})
+		return
+	}
+	if localTopicCacheActions[strings.TrimSpace(action)] {
+		key, kw, scopeMeta, ok := buildLocalTopicCacheKey(action, params)
+		if !ok {
+			return
+		}
+		_ = s.DB.PutViralRankCache(store.ViralRankCacheEntry{
+			CacheKey:  key,
+			Action:    strings.TrimSpace(action),
+			Scope:     kw,
+			RankDate:  scopeMeta,
+			Payload:   raw,
+			ItemCount: len(parsed.Items),
+			FetchedAt: now.Format(time.RFC3339),
+			ExpiresAt: now.Add(24 * time.Hour).Format(time.RFC3339),
+		})
+	}
 }
 
 func (s *Server) viralCloudRankCacheGet(_ http.ResponseWriter, req *http.Request) (any, error) {
@@ -82,11 +248,20 @@ func (s *Server) viralCloudRankCacheGet(_ http.ResponseWriter, req *http.Request
 	}
 	q := req.URL.Query()
 	if q.Get("list") == "1" {
-		items, err := s.DB.ListViralRankCacheMeta(q.Get("action"), q.Get("date"))
+		rawItems, err := s.DB.ListViralRankCacheMeta(q.Get("action"), q.Get("date"))
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"items": items}, nil
+		if strings.TrimSpace(q.Get("action")) == "" {
+			filtered := make([]store.ViralRankCacheMeta, 0, len(rawItems))
+			for _, it := range rawItems {
+				if strings.HasPrefix(it.Action, "rank.") {
+					filtered = append(filtered, it)
+				}
+			}
+			return map[string]any{"items": filtered}, nil
+		}
+		return map[string]any{"items": rawItems}, nil
 	}
 	key := strings.TrimSpace(q.Get("key"))
 	if key == "" {
@@ -134,6 +309,98 @@ func (s *Server) viralCloudRankCacheClear(_ http.ResponseWriter, req *http.Reque
 		return nil, err
 	}
 	return map[string]any{"ok": true, "deleted": n}, nil
+}
+
+func (s *Server) viralCloudTopicCacheGet(_ http.ResponseWriter, req *http.Request) (any, error) {
+	if s.DB == nil {
+		return map[string]any{"hit": false, "items": []any{}}, nil
+	}
+	q := req.URL.Query()
+	if q.Get("list") == "1" {
+		allMeta, err := s.DB.ListViralRankCacheMeta("", "")
+		if err != nil {
+			return nil, err
+		}
+		out := make([]store.ViralRankCacheMeta, 0)
+		for _, m := range allMeta {
+			if localTopicCacheActions[m.Action] {
+				out = append(out, m)
+			}
+		}
+		return map[string]any{"items": out}, nil
+	}
+	act := strings.TrimSpace(q.Get("action"))
+	if !localTopicCacheActions[act] {
+		return nil, bad("不支持的关键词搜索动作")
+	}
+	params := map[string]any{
+		"keyword":    q.Get("keyword"),
+		"sortType":   q.Get("sortType"),
+		"sort":       q.Get("sort"),
+		"exactMatch": q.Get("exactMatch"),
+		"page":       q.Get("page"),
+		"offset":     q.Get("offset"),
+		"pageSize":   q.Get("pageSize"),
+		"startDate":  q.Get("startDate"),
+		"endDate":    q.Get("endDate"),
+	}
+	key, kw, scopeMeta, ok := buildLocalTopicCacheKey(act, params)
+	if !ok {
+		return nil, bad("缺少关键词")
+	}
+	entry, err := s.DB.GetViralRankCache(key)
+	if err != nil {
+		return nil, err
+	}
+	if entry == nil {
+		return map[string]any{"hit": false, "cacheKey": key, "action": act, "keyword": kw, "scopeMeta": scopeMeta}, nil
+	}
+	var payload any
+	if err := json.Unmarshal(entry.Payload, &payload); err != nil {
+		return map[string]any{"hit": false, "cacheKey": key, "action": act, "keyword": kw, "scopeMeta": scopeMeta}, nil
+	}
+	fresh := false
+	if t, err := time.Parse(time.RFC3339, entry.ExpiresAt); err == nil {
+		fresh = time.Now().UTC().Before(t)
+	}
+	return map[string]any{
+		"hit":       true,
+		"fresh":     fresh,
+		"cacheKey":  entry.CacheKey,
+		"action":    entry.Action,
+		"keyword":   entry.Scope,
+		"scopeMeta": entry.RankDate,
+		"itemCount": entry.ItemCount,
+		"fetchedAt": entry.FetchedAt,
+		"expiresAt": entry.ExpiresAt,
+		"result":    payload,
+	}, nil
+}
+
+func (s *Server) viralCloudTopicCacheClear(_ http.ResponseWriter, req *http.Request) (any, error) {
+	if s.DB == nil {
+		return map[string]any{"ok": true, "deleted": 0}, nil
+	}
+	act := strings.TrimSpace(req.URL.Query().Get("action"))
+	if act != "" {
+		if !localTopicCacheActions[act] {
+			return nil, bad("不支持的关键词搜索动作")
+		}
+		n, err := s.DB.ClearViralRankCache(act)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true, "deleted": n}, nil
+	}
+	var total int64
+	for k := range localTopicCacheActions {
+		n, err := s.DB.ClearViralRankCache(k)
+		if err != nil {
+			return nil, err
+		}
+		total += n
+	}
+	return map[string]any{"ok": true, "deleted": total}, nil
 }
 
 func wrapSiteErr(err error) error {
@@ -700,11 +967,12 @@ func (s *Server) viralCloudSaveItem(_ http.ResponseWriter, req *http.Request) (a
 		PublishedAt string `json:"publishedAt"`
 		Category    string `json:"category"`
 		Metrics     struct {
-			Views    int64 `json:"views"`
-			Likes    int64 `json:"likes"`
-			Collects int64 `json:"collects"`
-			Comments int64 `json:"comments"`
-			Shares   int64 `json:"shares"`
+			Views     int64 `json:"views"`
+			Likes     int64 `json:"likes"`
+			Collects  int64 `json:"collects"`
+			Comments  int64 `json:"comments"`
+			Shares    int64 `json:"shares"`
+			Followers int64 `json:"followers"`
 		} `json:"metrics"`
 	}
 	if err := decode(req, &body); err != nil {
@@ -769,11 +1037,12 @@ func (s *Server) viralCloudOpenItem(_ http.ResponseWriter, req *http.Request) (a
 		PublishedAt  string `json:"publishedAt"`
 		Category     string `json:"category"`
 		Metrics      struct {
-			Views    int64 `json:"views"`
-			Likes    int64 `json:"likes"`
-			Collects int64 `json:"collects"`
-			Comments int64 `json:"comments"`
-			Shares   int64 `json:"shares"`
+			Views     int64 `json:"views"`
+			Likes     int64 `json:"likes"`
+			Collects  int64 `json:"collects"`
+			Comments  int64 `json:"comments"`
+			Shares    int64 `json:"shares"`
+			Followers int64 `json:"followers"`
 		} `json:"metrics"`
 	}
 	if err := decode(req, &body); err != nil {

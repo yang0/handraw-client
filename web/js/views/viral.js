@@ -3,7 +3,7 @@ import { ensureYouTubeLocalVideo } from "../yt-ejs-solver.js";
 import { createCardSizeSwitcher, masonry } from "../masonry.js";
 import { createTextModelPicker } from "../skills-ui.js";
 import { openClipperSetupModal } from "./inspirations.js";
-import { createHotRanksController, openCloudBillingHistoryModal, openCloudSyncConfirmModal, renderCloudAccountSearchPane, triggerCloudPostDetailWithConfirm } from "./viral_cloud.js";
+import { createHotRanksController, createTopicSearchController, openCloudBillingHistoryModal, openCloudSyncConfirmModal, renderCloudAccountSearchPane, triggerCloudPostDetailWithConfirm } from "./viral_cloud.js";
 
 const PLATFORM_META = {
   douyin: { label: "抖音", short: "抖音", tone: "dy" },
@@ -527,13 +527,14 @@ function persistViralViewState(st, scrollTop = null) {
 export async function renderViral(root, ctx) {
   const prevState = loadSavedViralViewState();
   const explicitTab = ctx.params?.tab;
-  const initialTab = (explicitTab === "vault" || explicitTab === "ranks" || explicitTab === "radar")
+  const isKnownViralTab = (t) => t === "vault" || t === "ranks" || t === "topic" || t === "radar";
+  const initialTab = isKnownViralTab(explicitTab)
     ? explicitTab
-    : ((prevState.tab === "vault" || prevState.tab === "ranks" || prevState.tab === "radar") ? prevState.tab : "radar");
+    : (isKnownViralTab(prevState.tab) ? prevState.tab : "radar");
   const initialScrollTop = explicitTab ? 0 : Number(prevState.scrollTop || 0);
 
   const state = {
-    tab: initialTab, // radar | ranks | vault
+    tab: initialTab, // radar | topic | ranks | vault
     // Radar state
     accounts: [],
     syncActivity: new Map(), // accountId -> { stage, stageLabel, progress, added, finishedAt, dismissed }
@@ -684,7 +685,7 @@ export async function renderViral(root, ctx) {
   }
 
   let liveRefreshTimer = null;
-  const hotRanksCtrl = createHotRanksController({
+  const cloudCardCallbacks = {
     onSavedToVault: async () => {
       await loadVault();
       updateHeader();
@@ -702,10 +703,12 @@ export async function renderViral(root, ctx) {
           openURL(item.sourceUrl);
         }
       } catch (err) {
-        toast(err?.message || "打开榜单详情失败");
+        toast(err?.message || "打开详情失败");
       }
     },
-  });
+  };
+  const hotRanksCtrl = createHotRanksController(cloudCardCallbacks);
+  const topicSearchCtrl = createTopicSearchController(cloudCardCallbacks);
   let syncStripRetireTimer = null;
   let activeDrawerRefresh = null;
   let activeAddTrackerRefresh = null;
@@ -2571,6 +2574,7 @@ export async function renderViral(root, ctx) {
     const unreadCount = state.radarUnreadTotal || state.stats.unreadPosts || 0;
     tabBar.append(
       mkTab("radar", "对标雷达", unreadCount, unreadCount > 0),
+      mkTab("topic", "🔍 关键词选题", 0),
       mkTab("ranks", "🏆 热门榜单", 0),
       mkTab("vault", "我的爆款库", state.vaultTotal)
     );
@@ -2612,6 +2616,21 @@ export async function renderViral(root, ctx) {
           }),
         }, "＋ 添加对标号"),
         sizeSwitcher.el
+      );
+    } else if (state.tab === "topic") {
+      headActions.append(
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          title: "查看爆款选题、榜单与云端查询计费明细",
+          onClick: () => openCloudBillingHistoryModal(),
+        }, "🧾 计费明细"),
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          title: "重新核对当前关键词报价与本地缓存索引",
+          onClick: () => topicSearchCtrl.refresh(bodyEl),
+        }, "↻ 刷新报价")
       );
     } else if (state.tab === "ranks") {
       headActions.append(
@@ -2712,6 +2731,8 @@ export async function renderViral(root, ctx) {
     clear(bodyEl);
     if (state.tab === "radar") {
       renderRadarTab();
+    } else if (state.tab === "topic") {
+      topicSearchCtrl.mount(bodyEl);
     } else if (state.tab === "ranks") {
       hotRanksCtrl.mount(bodyEl);
     } else {

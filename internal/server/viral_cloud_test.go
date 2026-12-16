@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/yang0/handraw-client/internal/secrets"
 	"github.com/yang0/handraw-client/internal/viral"
@@ -493,5 +494,87 @@ func TestViralCloudVaultItemSphVideoDownload(t *testing.T) {
 	}
 	if resp.Item.VideoURL != "https://finder.video.qq.com/251/demo_mp4_url.mp4" || resp.Item.Metrics.DurationSec != 36 {
 		t.Fatalf("expected videoUrl & durationSec persisted, got %+v", resp.Item)
+	}
+}
+
+func TestLocalTopicSearchCacheAllowlistLifecycle(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/v1/viral-data/query" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":         true,
+				"action":     "xhs.viral_insight",
+				"snapshotId": "snap_topic_1",
+				"fetchedAt":  time.Now().UTC().Format(time.RFC3339),
+				"items": []map[string]any{{
+					"id":          "xhs_note_lowfan_1",
+					"title":       "亚马逊广告低成本投流笔记",
+					"authorName":  "跨境小黑马",
+					"sourceUrl":   "https://www.xiaohongshu.com/explore/xhs_note_lowfan_1",
+					"contentType": "note",
+					"metrics":     map[string]any{"likes": 860, "collects": 540, "followers": 1950},
+				}},
+			})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer upstream.Close()
+
+	s, cancel := setupTestServer(t, upstream.URL)
+	defer cancel()
+	h := s.Handler()
+
+	origToken, origErr := secrets.Get(secrets.SiteToken)
+	_ = secrets.Set(secrets.SiteToken, "hwt_test_topic_cache_594")
+	t.Cleanup(func() {
+		if origErr == nil && origToken != "" {
+			_ = secrets.Set(secrets.SiteToken, origToken)
+		} else {
+			_ = secrets.Delete(secrets.SiteToken)
+		}
+	})
+
+	// 1. Disallowed action is rejected with HTTP 400 (security allowlist).
+	badRR := doReq(t, h, s.Token, "GET", "/api/viral/cloud/topic-cache?action=tools.sensitive_words&keyword=test", nil)
+	if badRR.Code != 400 {
+		t.Fatalf("expected 400 for non-topic action, got %d %s", badRR.Code, badRR.Body.String())
+	}
+
+	// 2. Before query -> cache miss.
+	missRR := doReq(t, h, s.Token, "GET", "/api/viral/cloud/topic-cache?action=xhs.viral_insight&keyword=%E4%BA%9A%E9%A9%AC%E9%80%8A%E5%B9%BF%E5%91%8A&page=1", nil)
+	if missRR.Code != 200 || !strings.Contains(missRR.Body.String(), `"hit":false`) {
+		t.Fatalf("expected topic cache miss, got %d %s", missRR.Code, missRR.Body.String())
+	}
+
+	// 3. Query xhs.viral_insight -> persists locally in SQLite cache.
+	qRR := doReq(t, h, s.Token, "POST", "/api/viral/cloud/query", map[string]any{
+		"action": "xhs.viral_insight",
+		"params": map[string]any{"keyword": "  亚马逊广告 ", "page": 1},
+	})
+	if qRR.Code != 200 {
+		t.Fatalf("topic query failed: %d %s", qRR.Code, qRR.Body.String())
+	}
+
+	// 4. Lookup hits and is fresh even with extra whitespace normalization; preserves followers metric.
+	hitRR := doReq(t, h, s.Token, "GET", "/api/viral/cloud/topic-cache?action=xhs.viral_insight&keyword=%E4%BA%9A%E9%A9%AC%E9%80%8A%E5%B9%BF%E5%91%8A&page=1", nil)
+	if hitRR.Code != 200 || !strings.Contains(hitRR.Body.String(), `"hit":true`) || !strings.Contains(hitRR.Body.String(), `"followers":1950`) {
+		t.Fatalf("expected fresh topic cache hit with followers, got %d %s", hitRR.Code, hitRR.Body.String())
+	}
+
+	// 5. Topic list contains the cached search, while rank-cache?list=1 stays cleanly isolated!
+	tListRR := doReq(t, h, s.Token, "GET", "/api/viral/cloud/topic-cache?list=1", nil)
+	if tListRR.Code != 200 || !strings.Contains(tListRR.Body.String(), `"scope":"亚马逊广告"`) {
+		t.Fatalf("expected topic entry in topic-cache list, got %d %s", tListRR.Code, tListRR.Body.String())
+	}
+	rListRR := doReq(t, h, s.Token, "GET", "/api/viral/cloud/rank-cache?list=1", nil)
+	if rListRR.Code != 200 || strings.Contains(rListRR.Body.String(), "xhs.viral_insight") {
+		t.Fatalf("rank-cache list should isolate topic cache rows, got %d %s", rListRR.Code, rListRR.Body.String())
+	}
+
+	// 6. Clear removes it cleanly.
+	delRR := doReq(t, h, s.Token, "DELETE", "/api/viral/cloud/topic-cache?action=xhs.viral_insight", nil)
+	if delRR.Code != 200 || !strings.Contains(delRR.Body.String(), `"deleted":1`) {
+		t.Fatalf("clear topic cache failed: %d %s", delRR.Code, delRR.Body.String())
 	}
 }

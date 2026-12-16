@@ -18733,6 +18733,70 @@ dialog.modal.modal-vr-ingest {
 .vr-rank-tag.is-surge {
   background: rgba(183, 66, 39, 0.9);
 }
+.vr-rank-tag.is-lowfan {
+  background: linear-gradient(135deg, #c64726, #a8331a);
+  color: #fffdf9;
+  box-shadow: 0 1px 4px rgba(168, 51, 26, 0.28);
+}
+.vr-rank-metric.is-lowfan {
+  background: rgba(183, 66, 39, 0.11);
+  color: var(--accent);
+  font-weight: 600;
+}
+.vr-rank-card.is-lowfan-hit {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+}
+.vr-topic-searchrow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.vr-topic-kw-input {
+  flex: 1 1 240px;
+  min-width: 200px;
+}
+.vr-topic-sort {
+  width: auto;
+  min-width: 112px;
+}
+.vr-topic-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--ink-muted);
+  cursor: pointer;
+  user-select: none;
+  padding: 0 4px;
+}
+.vr-topic-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.vr-topic-chips .vr-sample-chip.is-cached::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #23834a;
+  margin-right: 5px;
+  vertical-align: middle;
+}
+.vr-topic-filterbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
 .vr-rank-card-body {
   padding: 12px 13px 11px;
   gap: 7px;
