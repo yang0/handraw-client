@@ -1894,11 +1894,12 @@ export async function renderViral(root, ctx) {
 
     let parseOverlayEl = null;
     function setParsingState(pState) {
-      if (!pState || pState.stage === "idle") {
+      if (!pState || pState.stage === "idle" || pState.active === false) {
         parseOverlayEl?.remove();
         parseOverlayEl = null;
         return;
       }
+      const isPaidCloud = platform === "wechat_channels";
       const boxHost = inner.querySelector(".vr-video-poster-box") || inner.querySelector(".vr-stage-frame") || inner;
       if (!parseOverlayEl || parseOverlayEl.parentElement !== boxHost) {
         parseOverlayEl?.remove();
@@ -1936,13 +1937,15 @@ export async function renderViral(root, ctx) {
             <path class="vr-sketch-play" d="M86 55 C86 54 88 53 89 54 L103 61.5 C104.5 62.4 104.5 63.8 103 64.6 L89 72 C87.8 72.7 86 72 86 70.5 Z" fill="color-mix(in srgb, var(--accent) 16%, transparent)" stroke="var(--accent)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
           </svg>
         `;
-        const titleEl = el("div", { class: "vr-sketch-title" }, "手绘胶片解析中…");
+        const titleEl = el("div", { class: "vr-sketch-title" }, isPaidCloud ? "手绘胶片解析中…" : "正在缓存本地视频（免费）…");
         const labelEl = el("div", { class: "vr-sketch-label" }, pState.label || "");
         const barFill = el("div", { class: "vr-sketch-bar-fill", style: { width: "18%" } },
           el("span", { class: "vr-sketch-nib", "aria-hidden": "true" })
         );
         const barTrack = el("div", { class: "vr-sketch-bar-track", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": "18" }, barFill);
-        const stepDefs = ["核对报价", "无水印解析", "落盘本机"];
+        const stepDefs = Array.isArray(pState.steps) && pState.steps.length
+          ? pState.steps
+          : (isPaidCloud ? ["核对报价", "无水印解析", "落盘本机"] : ["解析视频流", "计算播放签名", "下载落盘本机"]);
         const stepsEl = el("div", { class: "vr-sketch-steps" },
           ...stepDefs.map((lbl, idx) =>
             el("span", { class: "vr-sketch-step", "data-step-idx": String(idx) }, `${idx + 1}. ${lbl}`)
@@ -1963,9 +1966,17 @@ export async function renderViral(root, ctx) {
       const pct = Math.max(10, Math.min(100, Number(pState.pct || 25)));
       const stepIdx = Number(pState.step ?? 0);
       parseOverlayEl.classList.toggle("is-done", pState.stage === "done");
-      titleEl.textContent = pState.stage === "done"
-        ? "✨ 无水印高清视频已就绪"
-        : (pState.stage === "quoting" ? "正在核对云端快照…" : "正在解析无水印高清视频…");
+      if (pState.title) {
+        titleEl.textContent = pState.title;
+      } else if (isPaidCloud) {
+        titleEl.textContent = pState.stage === "done"
+          ? "✨ 无水印高清视频已就绪"
+          : (pState.stage === "quoting" ? "正在核对云端快照…" : "正在解析无水印高清视频…");
+      } else {
+        titleEl.textContent = pState.stage === "done"
+          ? "✨ 本地视频已就绪"
+          : "正在缓存本地视频（免费）…";
+      }
       labelEl.textContent = pState.label || "";
       barFill.style.width = `${pct}%`;
       barTrack.setAttribute("aria-valuenow", String(pct));
@@ -3564,12 +3575,18 @@ export async function renderViral(root, ctx) {
                       return;
                     }
                     if (post.platform === "youtube" && post.fullFetchedAt && post.sourceUrl) {
-                      radarMediaStage?.setParsingState?.({ active: true, stage: "parsing", label: "正在解析并缓存 YouTube 本地 MP4…" });
+                      radarMediaStage?.setParsingState?.({ active: true, stage: "parsing", step: 0, pct: 12, label: "正在解析 YouTube 视频流…" });
                       void ensureYouTubeLocalVideo({
                         sourceUrl: post.sourceUrl,
                         itemId: post.savedViralId && post.savedViralId !== "saved" ? post.savedViralId : "",
                         postId: post.id,
-                        onStage: (msg) => radarMediaStage?.setParsingState?.({ active: true, stage: "parsing", label: msg }),
+                        onStage: (msg, pct) => radarMediaStage?.setParsingState?.({
+                          active: true,
+                          stage: pct >= 100 ? "done" : "parsing",
+                          step: pct >= 40 ? 2 : (pct >= 25 ? 1 : 0),
+                          pct: pct || 25,
+                          label: msg,
+                        }),
                       }).then((cached) => {
                         if (cached?.videoPath) {
                           post.videoUrl = cached.videoPath;
@@ -5649,13 +5666,19 @@ export async function renderViral(root, ctx) {
       const runVaultYouTubeCacheMP4 = async () => {
         if (isCachingVideo || !it.sourceUrl) return;
         isCachingVideo = true;
-        vaultMediaStage?.setParsingState?.({ active: true, stage: "parsing", label: "正在解析并缓存 YouTube 本地 MP4…" });
+        vaultMediaStage?.setParsingState?.({ active: true, stage: "parsing", step: 0, pct: 12, label: "正在解析 YouTube 视频流…" });
         try {
           const cached = await ensureYouTubeLocalVideo({
             sourceUrl: it.sourceUrl,
             itemId: it.id,
-            onStage: (msg) => {
-              vaultMediaStage?.setParsingState?.({ active: true, stage: "parsing", label: msg });
+            onStage: (msg, pct) => {
+              vaultMediaStage?.setParsingState?.({
+                active: true,
+                stage: pct >= 100 ? "done" : "parsing",
+                step: pct >= 40 ? 2 : (pct >= 25 ? 1 : 0),
+                pct: pct || 25,
+                label: msg,
+              });
             },
           });
           isCachingVideo = false;
