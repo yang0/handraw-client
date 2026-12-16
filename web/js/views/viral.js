@@ -6663,19 +6663,29 @@ export async function renderViral(root, ctx) {
               )
             );
             let done = false;
+            let stackedDlg = null;
             const finish = (ok) => {
               if (done) return;
               done = true;
+              stackedDlg?._closeSelf?.();
               resolve({ ok, auto: autoChk });
             };
-            const cancelBtn = el("button", { type: "button", class: "btn btn-sm", onClick: () => { finish(false); closeModal(); } }, "取消");
-            const okBtn = el("button", {
-              type: "button",
-              class: "btn btn-sm btn-primary",
-              disabled: q.sufficientBalance === false,
-              onClick: () => { finish(true); closeModal(); },
-            }, q.sufficientBalance === false ? "现金余额不足" : "确认提取口播稿");
-            showStackedModal("🎙 语音转写费用确认", body, [cancelBtn, okBtn], {
+            const cancelBtn = el("button", { type: "button", class: "btn btn-sm", onClick: () => finish(false) }, "取消");
+            const actionBtn = q.sufficientBalance === false
+              ? el("button", {
+                  type: "button",
+                  class: "btn btn-sm btn-primary",
+                  onClick: () => {
+                    finish(false);
+                    openURL("https://handraw-style.com/?view=wallet");
+                  },
+                }, "现金余额不足 · 去充值 ↗")
+              : el("button", {
+                  type: "button",
+                  class: "btn btn-sm btn-primary",
+                  onClick: () => finish(true),
+                }, "确认提取口播稿");
+            stackedDlg = showStackedModal("🎙 语音转写费用确认", body, [cancelBtn, actionBtn], {
               onClose: () => finish(false),
             });
           });
