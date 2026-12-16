@@ -421,6 +421,10 @@ let savedViralViewState = null;
 const activeYouTubeCaches = new Map();     // ytVid -> { vid, sourceUrl, postId, itemId, title, pct, msg, listeners: Set }
 const cachedYouTubeVideoPaths = new Map(); // ytVid -> local videoPath
 const cachedBilibiliVideoPaths = new Map(); // bvid -> local videoPath
+let activeModalDeepFetchHook = null;
+let activeVaultVideoCachedHook = null;
+let activeRadarVideoCachedHook = null;
+let activeViralViewOps = null;
 
 function extractYouTubeVid(raw) {
   const m = String(raw || "").match(/(?:[?&]v=|youtu\.be\/|\/shorts\/|\/live\/|\/embed\/)([A-Za-z0-9_-]{8,16})/);
@@ -705,9 +709,6 @@ export async function renderViral(root, ctx) {
   let syncStripRetireTimer = null;
   let activeDrawerRefresh = null;
   let activeAddTrackerRefresh = null;
-  let activeModalDeepFetchHook = null;
-  let activeVaultVideoCachedHook = null;
-  let activeRadarVideoCachedHook = null;
   const deepFetchWaiters = new Set();
   let radarSyncStripHost = null;
   let deepFetchStripHost = null;
@@ -961,11 +962,20 @@ export async function renderViral(root, ctx) {
     activeModalDeepFetchHook = null;
     activeVaultVideoCachedHook = null;
     activeRadarVideoCachedHook = null;
+    if (activeViralViewOps?.pane === root) activeViralViewOps = null;
     deepFetchWaiters.clear();
     activeAddTrackerRefresh = null;
     document.querySelector(".vr-drawer-backdrop")?.remove();
     disconnectObservers();
     unsubEvents?.();
+  };
+  activeViralViewOps = {
+    pane: root,
+    getState: () => state,
+    loadVault: () => loadVault(),
+    renderBody: () => renderBody(),
+    loadRadarOverview: () => loadRadarOverview(),
+    updateHeader: () => updateHeader(),
   };
   ctx.setViewLifecycle?.(root, { onUnmount: handleUnmount });
   ctx.onCleanup?.(handleUnmount);
@@ -3624,12 +3634,15 @@ export async function renderViral(root, ctx) {
   }
 
   function renderTopCommentsSection(topComments) {
-    if (!Array.isArray(topComments) || topComments.length === 0) return null;
+    const cleanComments = Array.isArray(topComments)
+      ? topComments.filter((c) => c && /[\p{L}\p{N}]/u.test(String(c.content || "").replace(/[\u200B-\u200D\uFEFF\u2060]/g, "").trim()))
+      : [];
+    if (!cleanComments.length) return null;
     const copyCommentsText = () =>
-      topComments.map((c, idx) => `${idx + 1}. ${c.author || "网友"}${c.likes > 0 ? ` (♥ ${fmtCount(c.likes)})` : ""}：${c.content}`).join("\n");
+      cleanComments.map((c, idx) => `${idx + 1}. ${c.author || "网友"}${c.likes > 0 ? ` (♥ ${fmtCount(c.likes)})` : ""}：${c.content}`).join("\n");
     return el("section", { class: "vr-radar-comments" },
       el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", marginBottom: "8px" } },
-        el("strong", { style: { fontSize: "13px", color: "var(--ink)" } }, `热门评论 (${topComments.length})`),
+        el("strong", { style: { fontSize: "13px", color: "var(--ink)" } }, `热门评论 (${cleanComments.length})`),
         el("button", {
           type: "button",
           class: "btn-link",
@@ -3638,7 +3651,7 @@ export async function renderViral(root, ctx) {
         }, "复制热评")
       ),
       el("div", { class: "vr-radar-comments-list" },
-        ...topComments.map((cm) =>
+        ...cleanComments.map((cm) =>
           el("div", { class: "vr-radar-comment-item" },
             el("div", { class: "row", style: { justifyContent: "space-between", gap: "8px", fontSize: "12px" } },
               el("strong", { style: { color: "var(--ink-muted)", fontWeight: 600 } }, cm.author || "网友"),
@@ -4471,26 +4484,29 @@ export async function renderViral(root, ctx) {
       shell.append(grid);
     }
 
-    activeModalDeepFetchHook = (ev) => {
-      if (!shell.isConnected) {
-        activeModalDeepFetchHook = null;
-        return;
-      }
-      if (ev?.job?.postId === post.id || ev?.post?.id === post.id) {
-        if (ev?.post) Object.assign(post, ev.post);
-        renderModalContent();
-      }
+    const attachRadarModalHooks = () => {
+      activeModalDeepFetchHook = (ev) => {
+        if (!shell.isConnected) {
+          activeModalDeepFetchHook = null;
+          return;
+        }
+        if (ev?.job?.postId === post.id || ev?.post?.id === post.id) {
+          if (ev?.post) Object.assign(post, ev.post);
+          renderModalContent();
+        }
+      };
+      activeRadarVideoCachedHook = (ev) => {
+        if (!shell.isConnected) {
+          activeRadarVideoCachedHook = null;
+          return;
+        }
+        if (ev?.videoPath && (ev?.postId === post.id || (post.savedViralId && ev?.id === post.savedViralId) || (postYtVid && ev?.ytVid === postYtVid) || (postBiliBvid && ev?.bvid === postBiliBvid))) {
+          post.videoUrl = ev.videoPath;
+          renderModalContent();
+        }
+      };
     };
-    activeRadarVideoCachedHook = (ev) => {
-      if (!shell.isConnected) {
-        activeRadarVideoCachedHook = null;
-        return;
-      }
-      if (ev?.videoPath && (ev?.postId === post.id || (post.savedViralId && ev?.id === post.savedViralId) || (postYtVid && ev?.ytVid === postYtVid) || (postBiliBvid && ev?.bvid === postBiliBvid))) {
-        post.videoUrl = ev.videoPath;
-        renderModalContent();
-      }
-    };
+    attachRadarModalHooks();
 
     const initialIsWechatGallery = post.platform === "wechat_article" && post.contentType === "gallery";
     const initialIsEditorial = !initialIsWechatGallery && (post.platform === "wechat_article" || post.platform === "rss" || post.platform === "web");
@@ -4511,6 +4527,22 @@ export async function renderViral(root, ctx) {
       hideHeader: true,
       hideFooter: true,
       flush: true,
+      onSuspend: () => {
+        activeModalDeepFetchHook = null;
+        activeRadarVideoCachedHook = null;
+      },
+      onResume: () => {
+        attachRadarModalHooks();
+        const prevVid = post.videoUrl;
+        const prevFull = post.fullFetchedAt;
+        const latestLive = activeViralViewOps?.getState?.().radarPosts?.find((p) => p.id === post.id);
+        if (latestLive) Object.assign(post, latestLive);
+        if (!post.videoUrl && postYtVid && cachedYouTubeVideoPaths.get(postYtVid)) post.videoUrl = cachedYouTubeVideoPaths.get(postYtVid);
+        if (!post.videoUrl && postBiliBvid && cachedBilibiliVideoPaths.get(postBiliBvid)) post.videoUrl = cachedBilibiliVideoPaths.get(postBiliBvid);
+        if (post.videoUrl !== prevVid || post.fullFetchedAt !== prevFull) {
+          renderModalContent();
+        }
+      },
       onClose: () => {
         activeModalDeepFetchHook = null;
         activeRadarVideoCachedHook = null;
@@ -5909,6 +5941,7 @@ export async function renderViral(root, ctx) {
 
     const shell = el("div", { class: "vr-studio-shell" });
 
+    let attachVaultHook = () => {};
     function renderDetail() {
       runStageCleanups();
       clear(shell);
@@ -6173,18 +6206,21 @@ export async function renderViral(root, ctx) {
         }
       };
       paintCacheBadge(false);
-      activeVaultVideoCachedHook = (ev) => {
-        if (!cacheBadgeHost.isConnected) {
-          activeVaultVideoCachedHook = null;
-          return;
-        }
-        if (ev?.videoPath && (ev?.id === it.id || (vaultYtVid && ev?.ytVid === vaultYtVid) || (vaultBiliBvid && ev?.bvid === vaultBiliBvid))) {
-          it.videoPath = ev.videoPath;
-          isCachingVideo = false;
-          paintCacheBadge(true);
-          renderDetail();
-        }
+      attachVaultHook = () => {
+        activeVaultVideoCachedHook = (ev) => {
+          if (!cacheBadgeHost.isConnected) {
+            activeVaultVideoCachedHook = null;
+            return;
+          }
+          if (ev?.videoPath && (ev?.id === it.id || (vaultYtVid && ev?.ytVid === vaultYtVid) || (vaultBiliBvid && ev?.bvid === vaultBiliBvid))) {
+            it.videoPath = ev.videoPath;
+            isCachingVideo = false;
+            paintCacheBadge(true);
+            renderDetail();
+          }
+        };
       };
+      attachVaultHook();
 
       const topBar = el("div", { class: "vr-studio-head" },
         el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap", minWidth: 0 } },
@@ -6551,6 +6587,20 @@ export async function renderViral(root, ctx) {
       className: "modal-viral-studio",
       hideFooter: true,
       flush: true,
+      onSuspend: () => {
+        activeVaultVideoCachedHook = null;
+      },
+      onResume: () => {
+        attachVaultHook();
+        const prevVp = it.videoPath;
+        const latestItem = activeViralViewOps?.getState?.().vaultItems?.find((x) => x.id === it.id);
+        if (latestItem) it = latestItem;
+        if (!it.videoPath && vaultYtVid && cachedYouTubeVideoPaths.get(vaultYtVid)) it.videoPath = cachedYouTubeVideoPaths.get(vaultYtVid);
+        if (!it.videoPath && vaultBiliBvid && cachedBilibiliVideoPaths.get(vaultBiliBvid)) it.videoPath = cachedBilibiliVideoPaths.get(vaultBiliBvid);
+        if (it.videoPath !== prevVp) {
+          renderDetail();
+        }
+      },
       onClose: () => {
         activeVaultVideoCachedHook = null;
         runStageCleanups();

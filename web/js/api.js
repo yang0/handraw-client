@@ -1184,7 +1184,170 @@ export function closeDialogModal(dlg, returnValue = "") {
   dlg.dispatchEvent(new Event("close"));
 }
 
+const _parkedModalsByView = new Map(); // in-memory only; naturally cleared when app exits (#587)
+let _activeModalMeta = null;
+let _activeModalCleanup = null;
+let _detachActiveModalClose = null;
+let _onModalBackdropSidebarNav = null;
+
+export function configureModalNavBridge({ onBackdropSidebarNav } = {}) {
+  if (typeof onBackdropSidebarNav === "function") {
+    _onModalBackdropSidebarNav = onBackdropSidebarNav;
+  }
+}
+
+export function isMainModalOpen() {
+  const dlg = document.getElementById("app-dialog");
+  return Boolean(dlg && (dlg.open || dlg.hasAttribute("open")) && _activeModalMeta);
+}
+
+export function hasStackedModalOpen() {
+  return Boolean(document.querySelector("dialog.modal[open]:not(#app-dialog):not(#cmd-dialog), html.no-dialog dialog.modal[open]:not(#app-dialog):not(#cmd-dialog)"));
+}
+
+export function hasSuspendedModal(viewKey) {
+  return Boolean(viewKey && _parkedModalsByView.has(viewKey));
+}
+
+export function clearSuspendedModal(viewKey) {
+  if (!viewKey || !_parkedModalsByView.has(viewKey)) return;
+  const snap = _parkedModalsByView.get(viewKey);
+  _parkedModalsByView.delete(viewKey);
+  try { snap?.onClose?.(); } catch {}
+}
+
+export function suspendActiveModalToMemory(viewKey) {
+  const key = String(viewKey || "").trim();
+  const dlg = document.getElementById("app-dialog");
+  const bodyEl = document.getElementById("app-dialog-body");
+  const footEl = document.getElementById("app-dialog-foot");
+  if (!key || !dlg || !bodyEl || !footEl || !isMainModalOpen() || hasStackedModalOpen()) return false;
+
+  const meta = _activeModalMeta;
+  for (const media of bodyEl.querySelectorAll("video, audio")) {
+    try { media.pause(); } catch {}
+  }
+
+  const scrollSnapshots = [];
+  if (bodyEl.scrollTop > 0 || bodyEl.scrollLeft > 0) {
+    scrollSnapshots.push({ idx: -1, top: bodyEl.scrollTop, left: bodyEl.scrollLeft });
+  }
+  const allNodes = bodyEl.querySelectorAll("*");
+  for (let i = 0; i < allNodes.length; i++) {
+    const node = allNodes[i];
+    if (node.scrollTop > 0 || node.scrollLeft > 0) {
+      scrollSnapshots.push({ idx: i, top: node.scrollTop, left: node.scrollLeft });
+    }
+  }
+
+  try { meta?.onSuspend?.(); } catch {}
+
+  const bodyFrag = document.createDocumentFragment();
+  while (bodyEl.firstChild) bodyFrag.appendChild(bodyEl.firstChild);
+  const footFrag = document.createDocumentFragment();
+  while (footEl.firstChild) footFrag.appendChild(footEl.firstChild);
+
+  if (_detachActiveModalClose) {
+    try { _detachActiveModalClose(); } catch {}
+    _detachActiveModalClose = null;
+  }
+  _activeModalCleanup = null;
+  _activeModalMeta = null;
+
+  _parkedModalsByView.set(key, {
+    ...meta,
+    bodyFrag,
+    footFrag,
+    scrollSnapshots,
+  });
+
+  closeDialogModal(dlg, "__suspended__");
+  return true;
+}
+
+export function restoreSuspendedModal(viewKey) {
+  const key = String(viewKey || "").trim();
+  if (!key || !_parkedModalsByView.has(key) || isMainModalOpen() || hasStackedModalOpen()) return false;
+  const snap = _parkedModalsByView.get(key);
+  _parkedModalsByView.delete(key);
+
+  const footNodes = Array.from(snap.footFrag?.childNodes || []);
+  showModal(snap.title, snap.bodyFrag, footNodes, {
+    className: snap.className,
+    hideHeader: snap.hideHeader,
+    hideFooter: snap.hideFooter,
+    flush: snap.flush,
+    onClose: snap.onClose,
+    onSuspend: snap.onSuspend,
+    onResume: snap.onResume,
+  });
+
+  try { snap.onResume?.(); } catch {}
+
+  if (Array.isArray(snap.scrollSnapshots) && snap.scrollSnapshots.length > 0) {
+    requestAnimationFrame(() => {
+      const bodyEl = document.getElementById("app-dialog-body");
+      if (!bodyEl) return;
+      const allNodes = bodyEl.querySelectorAll("*");
+      for (const s of snap.scrollSnapshots) {
+        const target = s.idx === -1 ? bodyEl : allNodes[s.idx];
+        if (!target) continue;
+        try {
+          target.scrollTop = s.top;
+          target.scrollLeft = s.left;
+        } catch {}
+      }
+    });
+  }
+  return true;
+}
+
 export function installDialogLightDismiss() {
+  const appDlg = document.getElementById("app-dialog");
+  if (appDlg && !appDlg._sidebarNavBridgeInstalled) {
+    appDlg._sidebarNavBridgeInstalled = true;
+    const isOutsideModalBox = (e) => {
+      const inner = appDlg.querySelector(".modal-inner") || appDlg;
+      const r = inner.getBoundingClientRect();
+      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+    };
+    const findSidebarNavAt = (x, y) => {
+      for (const btn of document.querySelectorAll(".sidebar .nav-item[data-view]")) {
+        if (!btn.offsetParent && btn.getClientRects().length === 0) continue;
+        const r = btn.getBoundingClientRect();
+        if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
+          return btn;
+        }
+      }
+      return null;
+    };
+    let pendingNavView = null;
+    appDlg.addEventListener("pointerdown", (e) => {
+      pendingNavView = null;
+      if (e.button !== 0 || !isMainModalOpen() || hasStackedModalOpen()) return;
+      if (!isOutsideModalBox(e)) return;
+      const navBtn = findSidebarNavAt(e.clientX, e.clientY);
+      if (navBtn?.dataset?.view) {
+        pendingNavView = navBtn.dataset.view;
+      }
+    }, true);
+    appDlg.addEventListener("pointerup", (e) => {
+      const targetView = pendingNavView;
+      pendingNavView = null;
+      if (!targetView || !isMainModalOpen() || hasStackedModalOpen()) return;
+      if (!isOutsideModalBox(e)) return;
+      const upBtn = findSidebarNavAt(e.clientX, e.clientY);
+      if (upBtn?.dataset?.view === targetView) {
+        e.preventDefault();
+        e.stopPropagation();
+        _onModalBackdropSidebarNav?.(targetView);
+      }
+    }, true);
+    appDlg.addEventListener("cancel", (e) => {
+      if (pendingNavView) e.preventDefault();
+    });
+  }
+
   if (typeof HTMLDialogElement !== "undefined" && "closedBy" in HTMLDialogElement.prototype) return;
   const outside = (e, dialog) => {
     const r = dialog.getBoundingClientRect();
@@ -1208,8 +1371,6 @@ export function installDialogLightDismiss() {
   }
 }
 
-let _activeModalCleanup = null;
-
 export function showModal(title, bodyNode, footerNodes = [], opts = {}) {
   const dlg = document.getElementById("app-dialog");
   const headEl = dlg.querySelector(".modal-head");
@@ -1220,6 +1381,17 @@ export function showModal(title, bodyNode, footerNodes = [], opts = {}) {
     try { _activeModalCleanup(); } catch {}
     _activeModalCleanup = null;
   }
+  _detachActiveModalClose = null;
+  _activeModalMeta = {
+    title: title || "",
+    className: opts.className || "",
+    hideHeader: Boolean(opts.hideHeader),
+    hideFooter: Boolean(opts.hideFooter),
+    flush: Boolean(opts.flush),
+    onClose: typeof opts.onClose === "function" ? opts.onClose : null,
+    onSuspend: typeof opts.onSuspend === "function" ? opts.onSuspend : null,
+    onResume: typeof opts.onResume === "function" ? opts.onResume : null,
+  };
   dlg.className = "modal" + (opts.className ? " " + opts.className : "");
   if (headEl) headEl.hidden = Boolean(opts.hideHeader);
   footEl.hidden = Boolean(opts.hideFooter);
@@ -1229,19 +1401,26 @@ export function showModal(title, bodyNode, footerNodes = [], opts = {}) {
   clear(footEl);
   if (bodyNode) bodyEl.appendChild(bodyNode);
   for (const fn of footerNodes) footEl.appendChild(fn);
-  if (typeof opts.onClose === "function") {
-    const fn = opts.onClose;
-    const handler = () => {
-      if (_activeModalCleanup === cleanup) _activeModalCleanup = null;
-      fn();
-    };
-    const cleanup = () => {
-      dlg.removeEventListener("close", handler);
-      fn();
-    };
-    _activeModalCleanup = cleanup;
-    dlg.addEventListener("close", handler, { once: true });
-  }
+
+  const onCloseFn = typeof opts.onClose === "function" ? opts.onClose : null;
+  const handler = () => {
+    if (_activeModalCleanup === cleanup) _activeModalCleanup = null;
+    if (_detachActiveModalClose === detachOnly) _detachActiveModalClose = null;
+    _activeModalMeta = null;
+    try { onCloseFn?.(); } catch {}
+  };
+  const detachOnly = () => {
+    dlg.removeEventListener("close", handler);
+  };
+  const cleanup = () => {
+    dlg.removeEventListener("close", handler);
+    _activeModalMeta = null;
+    try { onCloseFn?.(); } catch {}
+  };
+  _detachActiveModalClose = detachOnly;
+  _activeModalCleanup = cleanup;
+  dlg.addEventListener("close", handler, { once: true });
+
   dlg.returnValue = "";
   openDialogModal(dlg);
   return dlg;

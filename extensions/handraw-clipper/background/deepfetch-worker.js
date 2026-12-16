@@ -354,23 +354,25 @@ async function extractDouyinPostDeepInPage() {
 
   const topComments = [];
   const seenC = new Set();
+  const stripZeroWidth = (raw) => String(raw || "").replace(/[\u200B-\u200D\uFEFF\u2060]/g, "");
   const isCommentNoiseLine = (raw) => {
-    const s = String(raw || "").trim();
+    const s = stripZeroWidth(raw).trim();
     if (!s) return true;
-    // Filter ellipsis / punctuation-only placeholders like "...", "···", "…" (#586).
-    if (/^[\s.·…•\-_~!?！？，。、:：;；/\\|]+$/.test(s)) return true;
+    // Filter ellipsis / punctuation-only placeholders like "...", "···", "⋯", "…" (#586).
+    if (/^[\s.·…•\u22EE\u22EF\-_~!?！？，。、:：;；/\\|]+$/.test(s)) return true;
+    if (!/[\p{L}\p{N}]/u.test(s)) return true;
     if (/^(作者|置顶|赞|赞过|作者赞过|回复|分享|举报|更多|展开|收起|展开\d+条回复|查看\d+条回复|展开更多回复|IP属地.*|刚刚|昨天.*|\d+秒前|\d+分钟前|\d+小时前|\d+天前|\d+周前|\d+月前|\d+年前|\d{2,4}[-/.]\d{1,2}(?:[-/.]\d{1,2})?|\d+(?:\.\d+)?[万wWkK]?)$/.test(s)) return true;
     if (/^\d+(?:\.\d+)?[万wWkK]?\s*赞$/.test(s)) return true;
     return false;
   };
   const pushComment = (author, content, cLikes = 0, ts = "") => {
-    const cleanText = String(content || "").replace(/\s+/g, " ").trim();
+    const cleanText = stripZeroWidth(content).replace(/\s+/g, " ").trim();
     if (!cleanText || isCommentNoiseLine(cleanText)) return;
     const dedupKey = cleanText.toLowerCase();
     if (seenC.has(dedupKey)) return;
     seenC.add(dedupKey);
     const rec = {
-      author: String(author || "抖音用户").replace(/^@/, "").trim().slice(0, 40) || "抖音用户",
+      author: stripZeroWidth(author || "抖音用户").replace(/^@/, "").trim().slice(0, 40) || "抖音用户",
       content: cleanText.slice(0, 480),
       likes: Number(cLikes) || 0,
     };
@@ -407,6 +409,12 @@ async function extractDouyinPostDeepInPage() {
 
   // 2. Fallback: structured DOM extraction with strict noise filtering (skips "..." more button, timestamps, IP) (#586).
   if (topComments.length < 3) {
+    if (!document.querySelector('[data-e2e="comment-item"], .comment-itemContainer')) {
+      try {
+        const cBtn = document.querySelector('[data-e2e="feed-comment-icon"], [data-e2e="video-player-comment"]');
+        if (cBtn) { cBtn.click(); await sleepIn(900); }
+      } catch {}
+    }
     for (const item of document.querySelectorAll('[data-e2e="comment-item"], .comment-itemContainer')) {
       const authorEl = item.querySelector('[data-e2e="comment-username"], .comment-item-author-name, a[href*="/user/"]');
       let author = String(authorEl?.textContent || "").trim();

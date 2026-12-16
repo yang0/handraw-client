@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
 	"github.com/yang0/handraw-client/internal/appdir"
@@ -44,6 +45,58 @@ func isWorkerVersionOlder(cur, min string) bool {
 		}
 	}
 	return false
+}
+
+// IsJunkViralComment reports whether a scraped comment body is empty or UI placeholder noise
+// such as "...", "···", "⋯", or standalone punctuation (#586).
+func IsJunkViralComment(raw string) bool {
+	cleaned := strings.Map(func(r rune) rune {
+		switch r {
+		case '\u200B', '\u200C', '\u200D', '\uFEFF', '\u2060':
+			return -1
+		}
+		return r
+	}, raw)
+	cleaned = strings.TrimSpace(cleaned)
+	if cleaned == "" {
+		return true
+	}
+	for _, r := range cleaned {
+		if unicode.IsLetter(r) || unicode.IsNumber(r) {
+			return false
+		}
+	}
+	return true
+}
+
+// SanitizeRadarComments removes empty/placeholder-only comments while preserving order and deduping (#586).
+func SanitizeRadarComments(in []RadarComment) []RadarComment {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]RadarComment, 0, len(in))
+	seen := make(map[string]bool, len(in))
+	for _, cm := range in {
+		body := trimRuneLen(strings.TrimSpace(cm.Content), 500)
+		if IsJunkViralComment(body) {
+			continue
+		}
+		key := strings.ToLower(body)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, RadarComment{
+			Author:  trimRuneLen(strings.TrimSpace(cm.Author), 40),
+			Content: body,
+			Likes:   max(0, cm.Likes),
+			Time:    strings.TrimSpace(cm.Time),
+		})
+		if len(out) >= 30 {
+			break
+		}
+	}
+	return out
 }
 
 // DeepFetchEngineForPlatform decides whether single-post full-content deep fetch
@@ -210,6 +263,8 @@ func (s *RadarService) StartDeepFetch(postID string, force bool) (*DeepFetchJob,
 			queueMsg = "已派发至 Chrome 独立深抓队列，等待接单…"
 			if post.Platform == PlatformYouTube && curWorkerVer != "" && isWorkerVersionOlder(curWorkerVer, "1.3.14") {
 				queueMsg = "检测到 Chrome 灵感捕手版本较旧（" + curWorkerVer + "），请在 chrome://extensions 点刷新升级至 v1.3.14 以完整抓取油管视频帧、字幕与热评"
+			} else if post.Platform == PlatformDouyin && curWorkerVer != "" && isWorkerVersionOlder(curWorkerVer, "1.3.16") {
+				queueMsg = "检测到 Chrome 灵感捕手版本较旧（" + curWorkerVer + "），请在 chrome://extensions 点刷新升级至 v1.3.16+ 以完整抓取抖音热门评论"
 			}
 		} else {
 			queueMsg = "等待 Chrome 灵感捕手扩展接单（请确认 Chrome 已打开且「手绘风灵感捕手」已升级至 v1.3.14）"
@@ -671,13 +726,13 @@ func (s *RadarService) ReportDeepFetchWorkerResult(rep DeepFetchWorkerReport) (*
 		}
 	}
 
-	// Merge top comments (deduped, max 20).
+	// Merge top comments (deduped, max 20), purging legacy ellipsis/placeholder noise (#586).
 	if len(rep.TopComments) > 0 {
 		seenC := map[string]bool{}
 		comments := make([]RadarComment, 0, len(rep.TopComments))
 		for _, cm := range rep.TopComments {
 			body := trimRuneLen(strings.TrimSpace(cm.Content), 500)
-			if body == "" || seenC[body] || len(comments) >= 20 {
+			if IsJunkViralComment(body) || seenC[body] || len(comments) >= 20 {
 				continue
 			}
 			seenC[body] = true
@@ -690,7 +745,11 @@ func (s *RadarService) ReportDeepFetchWorkerResult(rep DeepFetchWorkerReport) (*
 		}
 		if len(comments) > 0 {
 			post.TopComments = comments
+		} else {
+			post.TopComments = SanitizeRadarComments(post.TopComments)
 		}
+	} else {
+		post.TopComments = SanitizeRadarComments(post.TopComments)
 	}
 
 	if rep.Metrics != nil {

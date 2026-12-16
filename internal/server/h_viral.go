@@ -96,6 +96,9 @@ func decodeViralItem(doc store.Doc) (viral.Item, bool) {
 	}
 	it.Platform = viral.NormalizePlatform(it.Platform)
 	it.ContentType = viral.InferContentType(it.Platform, it.ContentType)
+	if len(it.TopComments) > 0 {
+		it.TopComments = viral.SanitizeRadarComments(it.TopComments)
+	}
 	return it, true
 }
 
@@ -626,7 +629,7 @@ func sanitizeViralComments(in []viral.RadarComment) []viral.RadarComment {
 	seen := make(map[string]int, len(in))
 	for _, cm := range in {
 		content := strings.TrimSpace(cm.Content)
-		if content == "" {
+		if viral.IsJunkViralComment(content) {
 			continue
 		}
 		content = firstNRunes(content, 500)

@@ -1,4 +1,4 @@
-import { api, bindIntentPrefetch, clear, closeModal, configureAuthGateHooks, connectEvents, el, getCachedApi, getToken, installDialogLightDismiss, invalidateApiCache, isAuthCanceledError, isLoggedIn, money, onEvent, openAuthPromptModal, openURL, prefetchApi, remoteThumb, reportClientError, setColorScheme, setToken, showLogsModal, showModal, toast } from "./api.js";
+import { api, bindIntentPrefetch, clear, clearSuspendedModal, closeModal, configureAuthGateHooks, configureModalNavBridge, connectEvents, el, getCachedApi, getToken, installDialogLightDismiss, invalidateApiCache, isAuthCanceledError, isLoggedIn, isMainModalOpen, money, onEvent, openAuthPromptModal, openURL, prefetchApi, remoteThumb, reportClientError, restoreSuspendedModal, setColorScheme, setToken, showLogsModal, showModal, suspendActiveModalToMemory, toast } from "./api.js";
 import { openWallet, economySyncHint, formatEconomyPillText, formatYuanMicros, parseEconomy } from "./economy.js";
 import { openAutoPublishOnboardingDialog, startAutoShareTopbarSync } from "./autoshare.js";
 import { initPalette } from "./palette.js";
@@ -636,6 +636,14 @@ async function start() {
 
   main.addEventListener("scroll", syncStickyAssetHeader, { passive: true });
 
+  configureModalNavBridge({
+    onBackdropSidebarNav: (targetView) => {
+      if (targetView && targetView !== currentView) {
+        void go(targetView);
+      }
+    },
+  });
+
   async function go(view, params = {}) {
     const myNavSeq = ++navSeq;
     main._navSeq = myNavSeq;
@@ -657,6 +665,9 @@ async function start() {
     const prevView = currentView;
     currentView = view && view !== "community" ? view : "home";
     currentParams = params || {};
+    if (prevView && prevView !== currentView && isMainModalOpen()) {
+      suspendActiveModalToMemory(prevView);
+    }
     if (window.__handrawBooted && prevView && prevView !== currentView) {
       recordNavTransition(prevView, currentView);
     }
@@ -732,6 +743,15 @@ async function start() {
         main.style.removeProperty("--asset-sticky-head-h");
       }
       schedulePredictedNextPrefetch(viewKind);
+      const hasExplicitSubIntent = Boolean(
+        currentParams?.openRun || currentParams?.prepareRemix || currentParams?.openRecipes
+        || currentParams?.anchor || currentParams?.theme || currentParams?.tab || currentParams?.openVaultFile
+      );
+      if (hasExplicitSubIntent) {
+        clearSuspendedModal(currentView);
+      } else {
+        restoreSuspendedModal(currentView);
+      }
       return true;
     };
 

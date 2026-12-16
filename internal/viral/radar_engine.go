@@ -1701,6 +1701,9 @@ func sanitizeRadarPostTimestamps(p *RadarPost) {
 	if pub != "" && fetched != "" && pub == fetched {
 		p.PublishedAt = ""
 	}
+	if len(p.TopComments) > 0 {
+		p.TopComments = SanitizeRadarComments(p.TopComments)
+	}
 }
 
 func (s *RadarService) loadAllPosts() []RadarPost {

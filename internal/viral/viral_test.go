@@ -1166,3 +1166,21 @@ func TestRadarPublishedAtNotPollutedByFetchedAt(t *testing.T) {
 		t.Fatalf("expected deep-fetch to heal PublishedAt=%q, got %q", realPub, updated.PublishedAt)
 	}
 }
+
+func TestSanitizeRadarCommentsPurgesPlaceholderNoise(t *testing.T) {
+	in := []RadarComment{
+		{Author: "星辰小院", Content: "..."},
+		{Author: "路人甲", Content: "\u200b ··· \u200b"},
+		{Author: "路人乙", Content: "⋯"},
+		{Author: "星际老贼", Content: "为什么女职工是男职工的1/3，女职工就占一份？", Likes: 12},
+		{Author: "感悟人生", Content: "[玫瑰][玫瑰][玫瑰]"},
+		{Author: "重复", Content: "  [玫瑰][玫瑰][玫瑰] "},
+	}
+	got := SanitizeRadarComments(in)
+	if len(got) != 2 {
+		t.Fatalf("expected 2 real comments after purging noise & dupes, got %d: %+v", len(got), got)
+	}
+	if got[0].Author != "星际老贼" || got[1].Content != "[玫瑰][玫瑰][玫瑰]" {
+		t.Fatalf("unexpected sanitized comments: %+v", got)
+	}
+}
