@@ -1,6 +1,6 @@
 import { openBackgroundTab } from "./bg-tab.js";
 import { initRadarWorker, pollRadarOnce } from "./radar-worker.js";
-import { initDeepFetchWorker, pollDeepFetchOnce } from "./deepfetch-worker.js";
+import { initDeepFetchWorker, pollDeepFetchOnce, extractYouTubePostDeepInPage } from "./deepfetch-worker.js";
 
 const MENU_ID = "handraw-clip-inspiration";
 const DEFAULT_CONFIG = {
@@ -718,6 +718,48 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const extraVideoUrls = Array.isArray(payload.videoUrls) ? payload.videoUrls.filter(Boolean) : [];
         delete payload.hasLocalVideoUpload;
         delete payload.videoUrls;
+        // Enrich YouTube live tab clips from MAIN world (get_transcript subtitles + youtubei/v1/next top comments + HD keyframes, #579).
+        if (payload.platform === "youtube" && !payload.frameOnly && sender.tab.id) {
+          try {
+            const ytRes = await chrome.scripting.executeScript({
+              target: { tabId: sender.tab.id },
+              world: "MAIN",
+              func: extractYouTubePostDeepInPage,
+              args: [payload.sourceUrl || sender.tab.url || ""],
+            });
+            const yt = ytRes?.[0]?.result;
+            if (yt && yt.status === "ok") {
+              if (yt.videoId) payload.videoId = yt.videoId;
+              if (yt.title) payload.title = yt.title;
+              if (yt.authorName) payload.authorName = yt.authorName;
+              if (yt.authorAvatar) payload.authorAvatar = yt.authorAvatar;
+              if (yt.summary) payload.summary = yt.summary;
+              if (yt.fullText) payload.rawText = yt.fullText;
+              if (yt.coverUrl) payload.coverUrl = yt.coverUrl;
+              if (yt.sourceUrl) payload.sourceUrl = yt.sourceUrl;
+              if (yt.publishedAt) payload.publishedAt = yt.publishedAt;
+              if (Array.isArray(yt.tags) && yt.tags.length > 0) payload.tags = yt.tags;
+              if (Array.isArray(yt.topComments) && yt.topComments.length > 0) payload.topComments = yt.topComments;
+              if (Array.isArray(yt.mediaUrls) && yt.mediaUrls.length > 0) {
+                const inlineImgs = [];
+                const remoteImgs = [];
+                for (const u of yt.mediaUrls) {
+                  if (String(u || "").startsWith("data:image/")) inlineImgs.push(u);
+                  else if (/^https?:\/\//i.test(String(u || ""))) remoteImgs.push(u);
+                }
+                if (inlineImgs.length > 0) payload.images = [...(Array.isArray(payload.images) ? payload.images : []), ...inlineImgs];
+                if (remoteImgs.length > 0) payload.remoteImageUrls = [...(Array.isArray(payload.remoteImageUrls) ? payload.remoteImageUrls : []), ...remoteImgs];
+              }
+              if (yt.metrics) {
+                if (yt.metrics.views) payload.views = yt.metrics.views;
+                if (yt.metrics.likes) payload.likes = yt.metrics.likes;
+                if (yt.metrics.comments) payload.comments = yt.metrics.comments;
+                if (yt.metrics.durationSec) payload.durationSec = yt.metrics.durationSec;
+              }
+            }
+          } catch {}
+        }
+        delete payload.frameOnly;
         // Enrich Xiaohongshu / Douyin live tab clips from MAIN world (__INITIAL_STATE__ + Performance resource entries)
         // so playing a video in Chrome and clicking "收入爆款库" captures the playable MP4 videoUrl & comments too (#521, #528).
         const needsMainVideo = !hasLocalVideoUpload && !payload.videoUrl;

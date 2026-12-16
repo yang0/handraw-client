@@ -245,6 +245,18 @@ func (s *Server) saveRadarPostToVault(ctx context.Context, post *viral.RadarPost
 	for _, tg := range post.Tags {
 		addTag(tg)
 	}
+	var localImgs, remoteImgs []string
+	for _, rawImg := range post.MediaURLs {
+		sImg := strings.TrimSpace(rawImg)
+		if sImg == "" {
+			continue
+		}
+		if filepath.IsAbs(sImg) {
+			localImgs = append(localImgs, sImg)
+		} else {
+			remoteImgs = append(remoteImgs, sImg)
+		}
+	}
 	return s.upsertViralFromRequest(ctx, viralUpsertReq{
 		Platform:        post.Platform,
 		ContentType:     post.ContentType,
@@ -258,7 +270,8 @@ func (s *Server) saveRadarPostToVault(ctx context.Context, post *viral.RadarPost
 		CoverURL:        post.CoverURL,
 		VideoURL:        func() string { if filepath.IsAbs(strings.TrimSpace(post.VideoURL)) { return "" }; return post.VideoURL }(),
 		VideoPath:       func() string { if filepath.IsAbs(strings.TrimSpace(post.VideoURL)) { return strings.TrimSpace(post.VideoURL) }; return "" }(),
-		RemoteImageURLs: post.MediaURLs,
+		LocalImagePaths: localImgs,
+		RemoteImageURLs: remoteImgs,
 		PublishedAt:     post.PublishedAt,
 		Category:        post.Group,
 		Tags:            tags,
@@ -495,6 +508,23 @@ func (s *Server) viralDeepFetchWorkerReport(_ http.ResponseWriter, req *http.Req
 	}
 	if rep.WorkerVersion == "" {
 		rep.WorkerVersion = strings.TrimSpace(req.Header.Get("X-Handraw-Worker-Version"))
+	}
+	// Persist any captured inline video keyframe data URLs (e.g. YouTube <video> frames) to local disk (#579).
+	if len(rep.MediaURLs) > 0 {
+		resolved := make([]string, 0, len(rep.MediaURLs))
+		for _, m := range rep.MediaURLs {
+			trimmed := strings.TrimSpace(m)
+			if strings.HasPrefix(trimmed, "data:image/") {
+				if saved, pErr := persistViralDataURL(trimmed, "frame"); pErr == nil && saved != "" {
+					resolved = append(resolved, saved)
+				}
+				continue
+			}
+			if trimmed != "" {
+				resolved = append(resolved, trimmed)
+			}
+		}
+		rep.MediaURLs = resolved
 	}
 	post, err := r.ReportDeepFetchWorkerResult(rep)
 	if err != nil {

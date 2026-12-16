@@ -81,6 +81,9 @@ func TestDeepFetchEngineForPlatformYouTubeUsesExtension(t *testing.T) {
 	if got := DeepFetchEngineForPlatform(PlatformYouTube); got != RadarEngineExtension {
 		t.Fatalf("DeepFetchEngineForPlatform(youtube) = %q, want %q", got, RadarEngineExtension)
 	}
+	if !isWorkerVersionOlder("1.3.12", "1.3.13") || !isWorkerVersionOlder("1.3.9", "1.3.13") || isWorkerVersionOlder("1.3.13", "1.3.13") || isWorkerVersionOlder("1.4.0", "1.3.13") {
+		t.Fatalf("unexpected isWorkerVersionOlder results")
+	}
 }
 
 func TestFetchYouTubePostDeepDirect429SuggestsExtension(t *testing.T) {

@@ -1982,7 +1982,7 @@ export async function renderViral(root, ctx) {
         el("div", { class: "vr-video-overlay-caption" },
           reasonText
             || (embedInfo
-              ? `点击播放${embedInfo.label}${durationSec > 0 ? ` · ${fmtDuration(durationSec)}` : ""}`
+              ? `点击播放${embedInfo.label}${durationSec > 0 ? ` · ${fmtDuration(durationSec)}` : ""}${embedInfo.provider === "youtube" && videoSrc ? " · 已缓存本地视频（可截帧复刻）" : ""}`
               : (onRequestVideoFetch
                 ? (platform === "wechat_channels"
                     ? "已收录基础信息 · 点击下方按钮按次付费解析高清原视频（先核报价再确认）"
@@ -1990,10 +1990,10 @@ export async function renderViral(root, ctx) {
                 : "点击前往原帖播放完整视频"))
         ),
         el("div", { class: "row", style: { gap: "8px", justifyContent: "center", flexWrap: "wrap" } },
-          onRequestVideoFetch && (!embedInfo || embedInfo.provider === "youtube")
+          onRequestVideoFetch && (!embedInfo || (embedInfo.provider === "youtube" && !videoSrc))
             ? el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => onRequestVideoFetch() },
                 embedInfo?.provider === "youtube"
-                  ? "⚡ 灵感捕手深抓简介、字幕与热评"
+                  ? "⚡ 灵感捕手深抓视频、字幕与热评"
                   : (platform === "wechat_channels" ? "☁ 视频解析（付费）" : "获取视频直链"))
             : null,
           sourceUrl
@@ -2021,7 +2021,9 @@ export async function renderViral(root, ctx) {
 
     function renderVideoPane() {
       clear(inner);
-      if (videoSrc) {
+      // For YouTube, keep the embedded YouTube player as primary playback (full audio + HD),
+      // while the locally cached H.264 MP4 powers instant frame-capture remixing (#579).
+      if (videoSrc && !(platform === "youtube" && embedInfo)) {
         const posterUrl = posterSrc || slides[0]?.src || "";
         const videoEl = el("video", {
           class: "vr-stage-video",
@@ -3396,6 +3398,13 @@ export async function renderViral(root, ctx) {
     return card;
   }
 
+  function extractSubtitleText(raw) {
+    const s = String(raw || "");
+    const idx = s.indexOf("【视频字幕】");
+    if (idx < 0) return "";
+    return s.slice(idx + "【视频字幕】".length).trim();
+  }
+
   function renderTopCommentsSection(topComments) {
     if (!Array.isArray(topComments) || topComments.length === 0) return null;
     const copyCommentsText = () =>
@@ -3462,11 +3471,14 @@ export async function renderViral(root, ctx) {
       const latestPostJob = state.deepFetchJobs.find((j) => j.postId === post.id);
       const errDeep = !liveDeep && latestPostJob && latestPostJob.status === "error" ? latestPostJob : null;
 
-      const radarSlides = mediaUrls.map((u) => ({
-        src: viralCoverImg(u),
-        thumbSrc: viralCoverImg(u),
-        fullSrc: viralCoverImg(u),
-      }));
+      const radarSlides = mediaUrls.map((u) => {
+        const isHttp = /^https?:\/\//i.test(String(u || ""));
+        return {
+          src: isHttp ? viralCoverImg(u) : localImg(u, 1080),
+          thumbSrc: isHttp ? viralCoverImg(u) : localImg(u, 200),
+          fullSrc: isHttp ? viralCoverImg(u) : localImg(u, 2400),
+        };
+      });
       const isWechatGallery = post.platform === "wechat_article" && post.contentType === "gallery";
       const isEditorialArticle = !isWechatGallery && (post.platform === "wechat_article" || post.platform === "rss" || post.platform === "web");
       const radarHasVideo = post.contentType === "video" || Boolean(post.videoUrl) || Boolean(resolveEmbedVideo(post.platform, post.sourceUrl));
@@ -3986,10 +3998,11 @@ export async function renderViral(root, ctx) {
                 },
               }, hasTranslatedToSave ? "★ 保存译文到爆款库" : "★ 收入爆款库"));
 
+      const hasVideoRemixFrames = Boolean(post.videoUrl) || (post.platform === "youtube" && mediaUrls.length > 1);
       const remixBtn = el("button", {
         type: "button",
-        class: isWechatGallery ? "btn btn-primary btn-sm" : "btn btn-sm",
-        title: "收入爆款库并前往生图工作台做同款图文（纯文自动带入生图台）",
+        class: (isWechatGallery || hasVideoRemixFrames) ? "btn btn-primary btn-sm" : "btn btn-sm",
+        title: hasVideoRemixFrames ? "收入爆款库并前往生图工作台，支持视频截帧与读图做同款" : "收入爆款库并前往生图工作台做同款图文（纯文自动带入生图台）",
         onClick: async () => {
           remixBtn.disabled = true;
           remixBtn.textContent = "载入中…";
@@ -4029,10 +4042,10 @@ export async function renderViral(root, ctx) {
           } catch (err) {
             toast(err?.message || "载入生图工作台失败");
             remixBtn.disabled = false;
-            remixBtn.textContent = "✦ 做同款图文";
+            remixBtn.textContent = hasVideoRemixFrames ? "🎬 视频截帧做同款" : "✦ 做同款图文";
           }
         },
-      }, "✦ 做同款图文");
+      }, hasVideoRemixFrames ? "🎬 视频截帧做同款" : "✦ 做同款图文");
 
       const metricsChips = renderMetricChips(post.metrics);
       const footBar = el("div", { class: "vr-studio-foot vr-radar-foot" },
@@ -5483,6 +5496,7 @@ export async function renderViral(root, ctx) {
     let activeRightTab = (it.notes && !(it.analysis?.hookFormula || it.analysis?.whyItWorked)) ? "notes" : "analysis";
     let showMetricsEdit = false;
     let isCachingVideo = false;
+    let vaultYouTubeFetching = false;
     let stageCleanups = [];
     const runStageCleanups = () => {
       for (const fn of stageCleanups) {
@@ -5525,8 +5539,60 @@ export async function renderViral(root, ctx) {
         && /^https?:\/\/weixin\.qq\.com\/sph\//i.test(String(it.sourceUrl || "").trim())
         && !rawVideo;
       const isVaultUnfetchableChannels = it.platform === "wechat_channels" && !rawVideo && !isVaultSphDownloadable;
+      const isVaultYouTubeFetchable = it.platform === "youtube"
+        && /^https?:\/\//i.test(String(it.sourceUrl || "").trim());
+      const vaultYouTubeNeedsEnrich = isVaultYouTubeFetchable
+        && ((!rawVideo && galleryPaths.length <= 1) || !Array.isArray(it.topComments) || it.topComments.length === 0 || !extractSubtitleText(it.rawText));
 
       let vaultMediaStage = null;
+      const runVaultYouTubeDeepFetch = async () => {
+        if (vaultYouTubeFetching || !it.sourceUrl) return;
+        vaultYouTubeFetching = true;
+        try {
+          toast("⚡ 正在派发至 Chrome 灵感捕手补抓视频、字幕与热评…");
+          const res = await api("POST", "/api/viral/ingest-url", { url: it.sourceUrl });
+          if (res?.mode === "saved" && res.item) {
+            it = res.item;
+            vaultYouTubeFetching = false;
+            await loadVault();
+            renderBody();
+            renderDetail();
+            toast("✓ 已补抓最新数据并更新到本地爆款库");
+            return;
+          }
+          if (res?.mode === "async_deepfetch" && res.job?.id) {
+            const targetJobId = res.job.id;
+            const targetPostId = res.post?.id || "";
+            activeModalDeepFetchHook = async (ev) => {
+              const j = ev?.job;
+              if (!j || (j.id !== targetJobId && (!targetPostId || j.postId !== targetPostId))) return;
+              if (ev.action === "done") {
+                activeModalDeepFetchHook = null;
+                vaultYouTubeFetching = false;
+                await loadVault();
+                const fresh = (state.items || []).find((x) => x.id === it.id) || (state.items || []).find((x) => x.canonicalKey && x.canonicalKey === it.canonicalKey);
+                if (fresh) it = fresh;
+                renderBody();
+                renderDetail();
+                toast("✓ 灵感捕手已完成补抓（视频/字幕/热评已更新）");
+              } else if (ev.action === "error" || ev.action === "canceled") {
+                activeModalDeepFetchHook = null;
+                vaultYouTubeFetching = false;
+                renderDetail();
+                if (ev.action === "error") toast(j.error || "补抓失败，请确认 Chrome 灵感捕手已刷新至最新版");
+              }
+            };
+            renderDetail();
+            return;
+          }
+          vaultYouTubeFetching = false;
+        } catch (err) {
+          vaultYouTubeFetching = false;
+          toast(err?.message || "触发补抓失败，请确认 Chrome 灵感捕手扩展已开启");
+          renderDetail();
+        }
+      };
+
       const runVaultSphVideoParse = async () => {
         await triggerCloudPostDetailWithConfirm(it, {
           isVideoDownload: true,
@@ -5555,7 +5621,7 @@ export async function renderViral(root, ctx) {
                 : "",
               onRequestVideoFetch: isVaultSphDownloadable
                 ? () => void runVaultSphVideoParse()
-                : null,
+                : (isVaultYouTubeFetchable && !rawVideo ? () => void runVaultYouTubeDeepFetch() : null),
               onRegisterCleanup: (fn) => stageCleanups.push(fn),
             });
             return el("div", { class: "vr-studio-media" }, vaultMediaStage);
@@ -5589,6 +5655,13 @@ export async function renderViral(root, ctx) {
               class: "vr-saved-pill" + (justCached ? " is-pop" : ""),
               title: "高清原视频已保存到本机爆款目录，链接过期也可永久离线播放",
             }, "💾 本机已缓存")
+          );
+        } else if (it.platform === "youtube" && galleryPaths.length > 1) {
+          cacheBadgeHost.append(
+            el("span", {
+              class: "vr-saved-pill",
+              title: "已抓取多张高清关键帧，可直接在图集预览或进入「视频截帧做同款」",
+            }, `📸 已截 ${galleryPaths.length} 帧可复刻`)
           );
         } else if (isCachingVideo) {
           cacheBadgeHost.append(
@@ -5650,10 +5723,30 @@ export async function renderViral(root, ctx) {
       );
 
       const descText = (it.rawText || it.summary || "").trim();
+      const subtitleText = extractSubtitleText(descText);
       const bodySection = descText
         ? el("div", { class: "vr-studio-body-box" },
+            subtitleText
+              ? el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", marginBottom: "6px" } },
+                  el("span", { class: "vr-saved-pill" }, "📝 含视频字幕"),
+                  el("button", {
+                    type: "button",
+                    class: "btn-link",
+                    style: { fontSize: "11.5px" },
+                    onClick: async () => toast(await copyText(subtitleText) ? "✓ 已复制视频字幕" : "复制失败"),
+                  }, "复制字幕")
+                )
+              : null,
             el("div", { class: "vr-studio-body-text" }, descText),
-            el("div", { class: "row", style: { justifyContent: "flex-end", marginTop: "6px" } },
+            el("div", { class: "row", style: { justifyContent: "flex-end", gap: "10px", marginTop: "6px" } },
+              subtitleText
+                ? el("button", {
+                    type: "button",
+                    class: "btn-link",
+                    style: { fontSize: "11.5px" },
+                    onClick: async () => toast(await copyText(subtitleText) ? "✓ 已复制视频字幕" : "复制失败"),
+                  }, "复制字幕")
+                : null,
               el("button", {
                 type: "button",
                 class: "btn-link",
@@ -5843,9 +5936,20 @@ export async function renderViral(root, ctx) {
           }, "☁ 解析无水印视频")
         : null;
 
+      const vaultYtBtn = isVaultYouTubeFetchable
+        ? el("button", {
+            type: "button",
+            class: vaultYouTubeNeedsEnrich ? "btn btn-sm btn-primary" : "btn btn-sm",
+            disabled: vaultYouTubeFetching,
+            title: "通过 Chrome 灵感捕手抓取本地可截帧 MP4 视频、完整字幕与热门评论",
+            onClick: () => void runVaultYouTubeDeepFetch(),
+          }, vaultYouTubeFetching ? "灵感捕手抓取中…" : (vaultYouTubeNeedsEnrich ? "⚡ 补抓视频/字幕/热评" : "刷新视频与热评"))
+        : null;
+
       const isLongFormVaultItem = isLongFormArticleForWorkbench(it);
       const convertBar = el("div", { class: "vr-studio-foot" },
         vaultSphBtn,
+        vaultYtBtn,
         isLongFormVaultItem
           ? el("button", {
               type: "button",
@@ -5878,7 +5982,9 @@ export async function renderViral(root, ctx) {
           ? el("button", {
               type: "button",
               class: "btn btn-primary btn-sm",
-              title: rawVideo ? "前往生图工作台，支持视频截帧与读图做同款" : "前往生图工作台读图做同款图文",
+              title: (rawVideo || (it.platform === "youtube" && galleryPaths.length > 1))
+                ? "前往生图工作台，支持视频关键帧截帧与读图做同款"
+                : "前往生图工作台读图做同款图文",
               onClick: async () => {
                 try {
                   const res = await api("POST", `/api/viral/${encodeURIComponent(it.id)}/open-remix`, {});
@@ -5886,7 +5992,9 @@ export async function renderViral(root, ctx) {
                   ctx.go("remix", { fromViral: it.id, note: res?.note || undefined });
                 } catch (err) { toast(err?.message || "载入生图工作台失败"); }
               },
-            }, rawVideo ? "🎬 视频截帧做同款" : "✦ 做同款图文")
+            }, rawVideo
+              ? "🎬 视频截帧做同款"
+              : (it.platform === "youtube" && galleryPaths.length > 1 ? `🎬 视频截帧做同款 (${galleryPaths.length}帧)` : "✦ 做同款图文"))
           : null
       );
 
