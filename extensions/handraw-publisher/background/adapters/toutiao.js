@@ -285,14 +285,26 @@ async function fillToutiaoEditorInTab(tabId, payload) {
               cancelable: true,
               clipboardData: dt,
             }));
-            const waitEnd = Date.now() + 5000;
+            const waitEnd = Date.now() + 14000;
             while (Date.now() < waitEnd) {
-              if (editor.querySelectorAll("img").length > prevImgCount) {
-                inserted = true;
-                await wait(600);
-                break;
+              const imgs = Array.from(editor.querySelectorAll("img"));
+              if (imgs.length > prevImgCount) {
+                const firstImg = imgs[0];
+                const src = String(firstImg?.getAttribute("src") || firstImg?.src || "");
+                // Wait until Syllepsis finishes uploading the pasted File (blob:/data: -> real https:// CDN URL) (#598)
+                const isUploaded = /^https?:\/\//i.test(src) && !/^blob:|^data:/i.test(src);
+                if (isUploaded) {
+                  inserted = true;
+                  await wait(1200);
+                  break;
+                }
               }
-              await wait(250);
+              await wait(300);
+            }
+            if (!inserted && editor.querySelectorAll("img").length > prevImgCount) {
+              // Image node exists (e.g. still settling); give it a moment before saving
+              inserted = true;
+              await wait(1500);
             }
           }
 
@@ -326,15 +338,16 @@ async function fillToutiaoEditorInTab(tabId, payload) {
         return false;
       };
 
-      await wait(600);
+      await wait(900);
       tryClickSaveDraft();
 
       let autoSaved = false;
-      const saveDeadline = Date.now() + 7500;
+      const saveDeadline = Date.now() + 8500;
       while (Date.now() < saveDeadline) {
         const pageText = document.body?.innerText || "";
         if (/草稿已保存|已自动保存|保存成功|已存入草稿/.test(pageText) || /[?&]pgc_id=\d+/.test(location.href)) {
           autoSaved = true;
+          await wait(900);
           break;
         }
         await wait(450);
