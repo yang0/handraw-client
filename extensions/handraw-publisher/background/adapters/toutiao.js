@@ -3,7 +3,6 @@
 // 自动填充标题与富文本正文并等待头条原生自动保存草稿，绝不自动公开发布 (#595)
 
 import { withHeaderRules, fetchWithTimeout } from "../dnr.js";
-import { fetchJobMedia } from "../bridge.js";
 import { escapeHtml, prepareArticleHtml, processArticleImages } from "./html-utils.js";
 
 const TOUTIAO_LOGIN_URL = "https://mp.toutiao.com/auth/page/login";
@@ -126,23 +125,12 @@ function cleanHtmlForToutiao(html) {
  * the title textarea and Syllepsis (ProseMirror) rich-text editor, then waits for
  * Toutiao's built-in auto-save to persist the draft.
  */
-async function blobToDataUrl(blob) {
-  const buf = await blob.arrayBuffer();
-  const bytes = new Uint8Array(buf);
-  let bin = "";
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
-  }
-  return `data:${blob.type || "image/png"};base64,${btoa(bin)}`;
-}
-
 async function fillToutiaoEditorInTab(tabId, payload) {
   const results = await chrome.scripting.executeScript({
     target: { tabId },
     world: "MAIN",
     args: [payload],
-    func: async ({ title, html, plainText, coverDataUrl, coverFilename, coverMime }) => {
+    func: async ({ title, html, plainText }) => {
       const wait = (ms) => new Promise((r) => setTimeout(r, ms));
       const waitForAny = async (selectors, timeoutMs = 15000) => {
         const deadline = Date.now() + timeoutMs;
@@ -250,91 +238,6 @@ async function fillToutiaoEditorInTab(tabId, payload) {
         return { ok: false, error: "正文未能写入今日头条编辑器，请在打开的页面中手动粘贴" };
       }
 
-      // 2.5. Actively set Toutiao's "展示封面 -> 单图" cover box with the matched cover file (#598)
-      let coverSet = false;
-      if (coverDataUrl) {
-        try {
-          const dataUrlToFile = (dataUrl, name, mime) => {
-            const parts = String(dataUrl).split(",");
-            const raw = atob(parts[1] || "");
-            const arr = new Uint8Array(raw.length);
-            for (let i = 0; i < raw.length; i++) arr[i] = raw.charCodeAt(i);
-            return new File([arr], name || "cover.png", { type: mime || "image/png" });
-          };
-          const coverFile = dataUrlToFile(coverDataUrl, coverFilename, coverMime);
-
-          // Step A: Select "单图" radio option in the cover section
-          const radioLabels = Array.from(document.querySelectorAll('label, .byte-radio, [role="radio"]'));
-          for (const lbl of radioLabels) {
-            const txt = String(lbl.textContent || "").replace(/\s+/g, "").trim();
-            if (txt === "单图") {
-              try { lbl.click(); } catch {}
-              await wait(400);
-              break;
-            }
-          }
-
-          // Step B: Find cover "+" upload trigger and click it to open Toutiao's cover upload modal
-          const coverAddSelectors = [
-            ".article-cover-add",
-            ".pgc-cover-add",
-            ".article-cover-images .cover-add",
-            '[class*="cover-add"]',
-            '[class*="article-cover"] [class*="add"]',
-          ];
-          let addTrigger = null;
-          for (const sel of coverAddSelectors) {
-            const elNode = document.querySelector(sel);
-            if (elNode) {
-              addTrigger = elNode;
-              break;
-            }
-          }
-          if (addTrigger) {
-            try { addTrigger.click(); } catch {}
-            await wait(700);
-          }
-
-          // Step C: If Toutiao opened the "选择封面" modal with tabs ("正文图" / "本地上传"), switch to "本地上传"
-          const modalTabs = Array.from(document.querySelectorAll('.byte-modal [role="tab"], .byte-tabs-header-title, .byte-modal button, .byte-modal span'));
-          for (const t of modalTabs) {
-            const txt = String(t.textContent || "").replace(/\s+/g, "").trim();
-            if (txt === "本地上传" || txt === "上传图片") {
-              try { t.click(); } catch {}
-              await wait(450);
-              break;
-            }
-          }
-
-          // Step D: Locate the image <input type="file"> inside the modal (or cover area) and upload the 1:1 cover file
-          const fileInputs = Array.from(document.querySelectorAll('.byte-modal input[type="file"], [class*="cover"] input[type="file"], input[type="file"]'))
-            .filter((inp) => !inp.disabled && (!inp.accept || /image|\*/i.test(inp.accept)));
-          const fileInput = fileInputs[fileInputs.length - 1] || null;
-          if (fileInput) {
-            const dt = new DataTransfer();
-            dt.items.add(coverFile);
-            fileInput.files = dt.files;
-            fileInput.dispatchEvent(new Event("input", { bubbles: true }));
-            fileInput.dispatchEvent(new Event("change", { bubbles: true }));
-            await wait(2200);
-
-            // Step E: Click "确定" in the crop/upload dialog if present
-            const confirmBtns = Array.from(document.querySelectorAll('.byte-modal button, .byte-drawer button, button.byte-btn-primary'));
-            for (const btn of confirmBtns) {
-              const txt = String(btn.textContent || "").replace(/\s+/g, "").trim();
-              if ((txt === "确定" || txt === "确认" || txt === "完成") && !btn.disabled) {
-                try {
-                  btn.click();
-                  coverSet = true;
-                  await wait(900);
-                } catch {}
-                break;
-              }
-            }
-          }
-        } catch {}
-      }
-
       // 3. Actively trigger Toutiao's "存草稿" button (NEVER click publish) if available, then wait for save
       const tryClickSaveDraft = () => {
         const candidates = Array.from(document.querySelectorAll('button, [role="button"], .byte-btn'));
@@ -393,7 +296,6 @@ async function fillToutiaoEditorInTab(tabId, payload) {
       return {
         ok: true,
         autoSaved,
-        coverSet,
         draftId,
         draftUrl,
       };
@@ -434,38 +336,28 @@ export async function publishToutiaoDraft(jobId, article, override = {}, report 
       },
     });
 
-    // Fetch the matched cover blob (e.g. 1:1 square cover for Toutiao) as a DataURL so
-    // fillToutiaoEditorInTab can upload it directly into Toutiao's "展示封面 -> 单图" box (#598).
-    let coverDataUrl = "";
-    let coverFilename = "cover.png";
-    let coverMime = "image/png";
-    const mediaList = Array.isArray(article.media) ? article.media : [];
-    const matchedCoverMedia = (typeof targetCoverIdx === "number" && targetCoverIdx >= 0
-      ? mediaList.find((x) => x?.idx === targetCoverIdx)
-      : null) || mediaList.find((x) => x?.role === "cover") || null;
-    if (matchedCoverMedia) {
-      try {
-        const fetched = await fetchJobMedia(jobId, matchedCoverMedia.idx, matchedCoverMedia.filename, matchedCoverMedia.mime);
-        if (fetched?.blob) {
-          coverDataUrl = await blobToDataUrl(fetched.blob);
-          coverFilename = fetched.filename || matchedCoverMedia.filename || "cover.png";
-          coverMime = fetched.blob.type || matchedCoverMedia.mime || "image/png";
-        }
-      } catch {}
+    // Always place the matched Toutiao cover (e.g. 1:1) as the very first image at the top of the article (#598).
+    let finalHtml = content;
+    if (coverUploaded?.url) {
+      const attrs = [`src="${escapeHtml(coverUploaded.url)}"`, 'image_type="1"'];
+      if (coverUploaded.webUri) attrs.push(`web_uri="${escapeHtml(coverUploaded.webUri)}"`);
+      if (coverUploaded.width > 0) attrs.push(`img_width="${coverUploaded.width}"`);
+      if (coverUploaded.height > 0) attrs.push(`img_height="${coverUploaded.height}"`);
+      const coverTag = `<p><img ${attrs.join(" ")} /></p>`;
+      if (!finalHtml.trimStart().startsWith(coverTag)) {
+        finalHtml = `${coverTag}\n${finalHtml}`;
+      }
     }
 
     report("running", "正在打开今日头条创作页面并填充内容…", 72);
     const tab = await chrome.tabs.create({ url: TOUTIAO_EDIT_URL, active: true });
     await waitForTabComplete(tab.id);
 
-    report("running", "正在写入标题、正文与 1:1 封面并保存草稿…", 84);
+    report("running", "正在写入标题与图文正文并等待自动保存草稿…", 84);
     const res = await fillToutiaoEditorInTab(tab.id, {
       title,
-      html: content,
+      html: finalHtml,
       plainText: String(article.plainText || article.markdown || "").trim(),
-      coverDataUrl,
-      coverFilename,
-      coverMime,
     });
     if (!res?.ok) {
       throw new Error(res?.error || "填充今日头条编辑页失败");
@@ -476,7 +368,7 @@ export async function publishToutiaoDraft(jobId, article, override = {}, report 
       draftUrl: res.draftUrl || TOUTIAO_EDIT_URL,
       accountKey: auth.username || "",
       message: res.autoSaved
-        ? (res.coverSet ? "已填入今日头条编辑器（含专属封面）并保存草稿" : "已填入今日头条编辑器并自动保存草稿")
+        ? "已填入今日头条编辑器并自动保存草稿"
         : "已填入今日头条编辑器（请在页面中确认保存草稿）",
     };
   });
