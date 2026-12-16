@@ -2050,23 +2050,25 @@ export function createTopicSearchController({ onSavedToVault, onTrackedAccount, 
     const kw = String(st.keyword || "").trim();
     if (!kw) return;
     const prof = currentProfile();
+    const seq = selectionSeq;
     st.quoteLoading = true;
     st.quoteError = "";
-    render(hostEl);
     try {
       const res = await api("POST", "/api/viral/cloud/quote", {
         action: prof.action,
         params: buildTopicParams(),
       });
+      if (seq !== selectionSeq) return;
       st.quote = res?.items?.[0] || null;
       st.balanceCents = typeof res?.balanceCents === "number" ? res.balanceCents : null;
       st.quoteLoading = false;
-      render(hostEl);
+      render(hostEl, { quoteOnly: true });
     } catch (err) {
+      if (seq !== selectionSeq) return;
       st.quoteLoading = false;
       st.quote = null;
       st.quoteError = err?.message || "获取报价失败";
-      render(hostEl);
+      render(hostEl, { quoteOnly: true });
     }
   }
 
@@ -2248,7 +2250,7 @@ export function createTopicSearchController({ onSavedToVault, onTrackedAccount, 
     }
   }
 
-  function render(hostEl) {
+  function render(hostEl, { quoteOnly = false } = {}) {
     if (!hostEl || !hostEl.isConnected) return;
     ensureShell(hostEl);
 
@@ -2368,7 +2370,7 @@ export function createTopicSearchController({ onSavedToVault, onTrackedAccount, 
     }, isPinnedCurrent() ? "★ 已收藏词" : "☆ 收藏词");
 
     clear(controlsSlotEl);
-    controlsSlotEl.append(sortSelect, exactToggle, pinBtn, buildActionBtn());
+    controlsSlotEl.append(...[sortSelect, exactToggle, pinBtn, buildActionBtn()].filter(Boolean));
 
     function buildStatusPill() {
       if (st.quoteLoading) {
@@ -2393,7 +2395,7 @@ export function createTopicSearchController({ onSavedToVault, onTrackedAccount, 
     }
 
     clear(metaRowEl);
-    metaRowEl.append(
+    metaRowEl.append(...[
       el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
         buildStatusPill(),
         st.balanceCents !== null ? el("span", { class: "muted", style: { fontSize: "12px" } }, `现金余额 ${fmtYuanCents(st.balanceCents)}`) : null
@@ -2414,8 +2416,8 @@ export function createTopicSearchController({ onSavedToVault, onTrackedAccount, 
               onClick: () => { st.page = Math.min(5, st.page + 1); void activateTopicSelection(hostEl); },
             }, "下一页")
           )
-        : null
-    );
+        : null,
+    ].filter(Boolean));
 
     const pinnedOrCached = [];
     const seenChipKey = new Set();
@@ -2468,6 +2470,19 @@ export function createTopicSearchController({ onSavedToVault, onTrackedAccount, 
           }, `${chip.pinned ? "★ " : ""}${chip.profile.shortLabel} · ${chip.keyword}`);
         })
       );
+    }
+
+    if (quoteOnly && bodySlotEl.childElementCount > 0 && (st.result || (Boolean(bodySlotEl.querySelector(".vr-rank-gate-actions")) === hasKw))) {
+      const gateTitle = bodySlotEl.querySelector(".vr-rank-gate-title");
+      const gateActs = bodySlotEl.querySelector(".vr-rank-gate-actions");
+      if (gateTitle) {
+        gateTitle.textContent = hasKw ? `${prof.label} ·「${st.keyword.trim()}」` : "按平台 + 关键词直击全网爆款选题";
+      }
+      if (gateActs && hasKw) {
+        clear(gateActs);
+        gateActs.append(buildActionBtn());
+      }
+      return;
     }
 
     clear(bodySlotEl);
@@ -2543,7 +2558,6 @@ export function createTopicSearchController({ onSavedToVault, onTrackedAccount, 
     } else {
       bodySlotEl.append(
         el("div", { class: "vr-rank-gate" },
-          buildStatusPill(),
           el("strong", { class: "vr-rank-gate-title" },
             hasKw ? `${prof.label} ·「${st.keyword.trim()}」` : "按平台 + 关键词直击全网爆款选题"
           ),
