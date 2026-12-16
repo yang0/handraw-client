@@ -3,6 +3,7 @@
 // 自动填充标题与富文本正文并等待头条原生自动保存草稿，绝不自动公开发布 (#595)
 
 import { withHeaderRules, fetchWithTimeout } from "../dnr.js";
+import { fetchJobMedia } from "../bridge.js";
 import { escapeHtml, prepareArticleHtml, processArticleImages } from "./html-utils.js";
 
 const TOUTIAO_LOGIN_URL = "https://mp.toutiao.com/auth/page/login";
@@ -99,7 +100,7 @@ async function uploadBlobToToutiao(blob, filename) {
     45000
   );
   const data = await resp.json().catch(() => ({}));
-  const imgUrl = String(data?.url || data?.web_url || "").trim();
+  const imgUrl = String(data?.url || data?.web_url || "").trim().replace(/^http:\/\//i, "https://");
   if (!imgUrl || (data?.state && data.state !== "SUCCESS" && data?.code !== 0)) {
     throw new Error(data?.message || data?.state || "上传图片到今日头条失败");
   }
@@ -125,12 +126,23 @@ function cleanHtmlForToutiao(html) {
  * the title textarea and Syllepsis (ProseMirror) rich-text editor, then waits for
  * Toutiao's built-in auto-save to persist the draft.
  */
+async function blobToDataUrl(blob) {
+  const buf = await blob.arrayBuffer();
+  const bytes = new Uint8Array(buf);
+  let bin = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return `data:${blob.type || "image/png"};base64,${btoa(bin)}`;
+}
+
 async function fillToutiaoEditorInTab(tabId, payload) {
   const results = await chrome.scripting.executeScript({
     target: { tabId },
     world: "MAIN",
     args: [payload],
-    func: async ({ title, html, plainText }) => {
+    func: async ({ title, html, plainText, coverUrl, coverDataUrl, coverFilename, coverMime }) => {
       const wait = (ms) => new Promise((r) => setTimeout(r, ms));
       const waitForAny = async (selectors, timeoutMs = 15000) => {
         const deadline = Date.now() + timeoutMs;
@@ -238,6 +250,67 @@ async function fillToutiaoEditorInTab(tabId, payload) {
         return { ok: false, error: "正文未能写入今日头条编辑器，请在打开的页面中手动粘贴" };
       }
 
+      // 2.5. Insert the matched cover (e.g. 1:1) as the very first photo at the top of the article (#598).
+      // Pasting the real image File at caret position 0 triggers Syllepsis's native image block uploader.
+      if (coverDataUrl || coverUrl) {
+        try {
+          const prevImgCount = editor.querySelectorAll("img").length;
+          const placeCaretAtStart = () => {
+            editor.focus();
+            const sel = window.getSelection();
+            const range = document.createRange();
+            if (editor.firstChild) {
+              range.setStart(editor.firstChild, 0);
+            } else {
+              range.setStart(editor, 0);
+            }
+            range.collapse(true);
+            sel.removeAllRanges();
+            sel.addRange(range);
+          };
+
+          let inserted = false;
+          if (coverDataUrl) {
+            placeCaretAtStart();
+            await wait(150);
+            const parts = String(coverDataUrl).split(",");
+            const raw = atob(parts[1] || "");
+            const arr = new Uint8Array(raw.length);
+            for (let i = 0; i < raw.length; i++) arr[i] = raw.charCodeAt(i);
+            const coverFile = new File([arr], coverFilename || "cover.png", { type: coverMime || "image/png" });
+            const dt = new DataTransfer();
+            dt.items.add(coverFile);
+            editor.dispatchEvent(new ClipboardEvent("paste", {
+              bubbles: true,
+              cancelable: true,
+              clipboardData: dt,
+            }));
+            const waitEnd = Date.now() + 5000;
+            while (Date.now() < waitEnd) {
+              if (editor.querySelectorAll("img").length > prevImgCount) {
+                inserted = true;
+                await wait(600);
+                break;
+              }
+              await wait(250);
+            }
+          }
+
+          if (!inserted && coverUrl) {
+            placeCaretAtStart();
+            await wait(150);
+            const dt = new DataTransfer();
+            dt.setData("text/html", `<p><img src="${coverUrl}" /></p>`);
+            editor.dispatchEvent(new ClipboardEvent("paste", {
+              bubbles: true,
+              cancelable: true,
+              clipboardData: dt,
+            }));
+            await wait(600);
+          }
+        } catch {}
+      }
+
       // 3. Actively trigger Toutiao's "存草稿" button (NEVER click publish) if available, then wait for save
       const tryClickSaveDraft = () => {
         const candidates = Array.from(document.querySelectorAll('button, [role="button"], .byte-btn'));
@@ -336,28 +409,39 @@ export async function publishToutiaoDraft(jobId, article, override = {}, report 
       },
     });
 
-    // Always place the matched Toutiao cover (e.g. 1:1) as the very first image at the top of the article (#598).
-    let finalHtml = content;
-    if (coverUploaded?.url) {
-      const attrs = [`src="${escapeHtml(coverUploaded.url)}"`, 'image_type="1"'];
-      if (coverUploaded.webUri) attrs.push(`web_uri="${escapeHtml(coverUploaded.webUri)}"`);
-      if (coverUploaded.width > 0) attrs.push(`img_width="${coverUploaded.width}"`);
-      if (coverUploaded.height > 0) attrs.push(`img_height="${coverUploaded.height}"`);
-      const coverTag = `<p><img ${attrs.join(" ")} /></p>`;
-      if (!finalHtml.trimStart().startsWith(coverTag)) {
-        finalHtml = `${coverTag}\n${finalHtml}`;
-      }
+    // Load the matched Toutiao cover (e.g. 1:1) blob as DataURL so fillToutiaoEditorInTab
+    // can paste it natively at the very top of the article as the first photo (#598).
+    let coverDataUrl = "";
+    let coverFilename = "cover.png";
+    let coverMime = "image/png";
+    const mediaList = Array.isArray(article.media) ? article.media : [];
+    const matchedCoverMedia = (typeof targetCoverIdx === "number" && targetCoverIdx >= 0
+      ? mediaList.find((x) => x?.idx === targetCoverIdx)
+      : null) || mediaList.find((x) => x?.role === "cover") || null;
+    if (matchedCoverMedia) {
+      try {
+        const fetched = await fetchJobMedia(jobId, matchedCoverMedia.idx, matchedCoverMedia.filename, matchedCoverMedia.mime);
+        if (fetched?.blob) {
+          coverDataUrl = await blobToDataUrl(fetched.blob);
+          coverFilename = fetched.filename || matchedCoverMedia.filename || "cover.png";
+          coverMime = fetched.blob.type || matchedCoverMedia.mime || "image/png";
+        }
+      } catch {}
     }
 
     report("running", "正在打开今日头条创作页面并填充内容…", 72);
     const tab = await chrome.tabs.create({ url: TOUTIAO_EDIT_URL, active: true });
     await waitForTabComplete(tab.id);
 
-    report("running", "正在写入标题与图文正文并等待自动保存草稿…", 84);
+    report("running", "正在写入标题、正文并将 1:1 封面插入文章开头…", 84);
     const res = await fillToutiaoEditorInTab(tab.id, {
       title,
-      html: finalHtml,
+      html: content,
       plainText: String(article.plainText || article.markdown || "").trim(),
+      coverUrl: coverUploaded?.url || "",
+      coverDataUrl,
+      coverFilename,
+      coverMime,
     });
     if (!res?.ok) {
       throw new Error(res?.error || "填充今日头条编辑页失败");
