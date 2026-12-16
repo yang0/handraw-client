@@ -260,6 +260,17 @@ type Settings struct {
 	// MainWindow remembers the desktop main window's last size, position, and
 	// maximized state across restarts (#301).
 	MainWindow *WindowBounds `json:"mainWindow,omitempty"`
+	// ASR configures speech-to-text transcription channel (site Volcengine relay
+	// or optional BYOK OpenAI-compatible /v1/audio/transcriptions, #606).
+	ASR ASRConfig `json:"asr,omitempty"`
+}
+
+// ASRConfig stores non-secret speech-to-text preferences (custom API key lives in OS keyring, #606).
+type ASRConfig struct {
+	Mode    string `json:"mode,omitempty"`    // "site" (default) | "custom"
+	BaseURL string `json:"baseUrl,omitempty"` // OpenAI-compatible base URL (e.g. https://api.siliconflow.cn/v1)
+	Model   string `json:"model,omitempty"`   // e.g. FunAudioLLM/SenseVoiceSmall or doubao-asr-2.0
+	AutoPay bool   `json:"autoPay,omitempty"` // Skip confirmation dialog for site official-price ASR
 }
 
 // WindowBounds stores the main desktop window's last DIP position, size, and

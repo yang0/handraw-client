@@ -70,6 +70,29 @@ type Analysis struct {
 	Model             string   `json:"model,omitempty"`
 }
 
+// TranscriptSegment is one timestamped sentence/utterance in a video transcript (#606).
+type TranscriptSegment struct {
+	StartMs int    `json:"startMs"`
+	EndMs   int    `json:"endMs"`
+	Text    string `json:"text"`
+	Speaker string `json:"speaker,omitempty"`
+}
+
+// Transcript stores extracted spoken script (native subtitle or cloud/BYOK ASR)
+// plus optional AI-cleaned version for 1-click Canvas & Article handoff (#606).
+type Transcript struct {
+	Source      string              `json:"source,omitempty"` // native_subtitle | cloud_asr | byok_asr
+	Model       string              `json:"model,omitempty"`
+	DurationSec int                 `json:"durationSec,omitempty"`
+	AudioSHA256 string              `json:"audioSha256,omitempty"`
+	RawText     string              `json:"rawText,omitempty"`
+	Segments    []TranscriptSegment `json:"segments,omitempty"`
+	CleanScript string              `json:"cleanScript,omitempty"`
+	Hook        string              `json:"hook,omitempty"`
+	KeyPoints   []string            `json:"keyPoints,omitempty"`
+	UpdatedAt   string              `json:"updatedAt,omitempty"`
+}
+
 // Item is one persisted viral hit inside the user's local vault.
 // Fields are designed to remain schema-compatible with future optional sharing.
 type Item struct {
@@ -103,6 +126,7 @@ type Item struct {
 	SourceExtID   string         `json:"sourceExtId,omitempty"`
 	Metrics       Metrics        `json:"metrics"`
 	Analysis      *Analysis      `json:"analysis,omitempty"`
+	Transcript    *Transcript    `json:"transcript,omitempty"`
 	Extra         map[string]any `json:"extra,omitempty"`
 }
 

@@ -2521,6 +2521,23 @@ export async function renderViral(root, ctx) {
     onRegisterCleanup?.(() => window.removeEventListener("keydown", onKeyDown));
 
     paint();
+    host.seekTo = (seconds) => {
+      const targetSec = Math.max(0, Number(seconds || 0));
+      if (mode !== "video" && hasVideoSurface) {
+        mode = "video";
+        paint();
+      }
+      const vEl = inner.querySelector("video.vr-stage-video");
+      if (vEl) {
+        try {
+          vEl.currentTime = targetSec;
+          const p = vEl.play();
+          if (p && typeof p.catch === "function") p.catch(() => {});
+          return true;
+        } catch {}
+      }
+      return false;
+    };
     return host;
   }
 
@@ -6083,10 +6100,19 @@ export async function renderViral(root, ctx) {
       it = { ...it, videoPath: cachedBilibiliVideoPaths.get(vaultBiliBvid) };
     }
     const models = await ensureModels();
+    const isVideoVaultInitial = isVideoContentItem(it);
     let activeRightTab = (it.notes && !(it.analysis?.hookFormula || it.analysis?.whyItWorked)) ? "notes" : "analysis";
     let showMetricsEdit = false;
     let isCachingVideo = false;
     let vaultYouTubeFetching = false;
+    let trSubTab = it.transcript?.cleanScript ? "clean" : "raw";
+    let trQuote = null;
+    let trQuoteLoading = false;
+    let trQuoteErr = "";
+    let trQuoteVideoKey = "";
+    let trExtracting = false;
+    let trExtractStep = 0;
+    let trPolishing = false;
     let stageCleanups = [];
     const runStageCleanups = () => {
       for (const fn of stageCleanups) {
@@ -6550,15 +6576,180 @@ export async function renderViral(root, ctx) {
         );
       }
 
-      // Workspace Tabs: AI Breakdown | Personal Notes
+      // Workspace Tabs: AI Breakdown | Video Transcript | Personal Notes
       const hasAnalysis = Boolean(it.analysis && (it.analysis.hookFormula || it.analysis.whyItWorked));
       const hasNotes = Boolean((it.notes || "").trim());
+      const showTranscriptTab = isVideoContentItem(it) || Boolean(it.transcript?.rawText);
+      const hasTranscript = Boolean((it.transcript?.rawText || "").trim() || subtitleText);
+      const fmtTsShort = (ms) => {
+        const s = Math.max(0, Math.floor(Number(ms || 0) / 1000));
+        const mm = String(Math.floor(s / 60)).padStart(2, "0");
+        const ss = String(s % 60).padStart(2, "0");
+        return `${mm}:${ss}`;
+      };
+      const fmtMicrosYuan = (micros) => {
+        const v = Number(micros || 0) / 1_000_000;
+        if (v <= 0) return "¥0.00";
+        const s = v.toFixed(4).replace(/0+$/, "");
+        const [i, f = ""] = s.split(".");
+        return `¥${i}.${f.padEnd(2, "0")}`;
+      };
+
+      const loadTranscriptQuote = async (force = false) => {
+        const vKey = `${it.id}|${it.videoPath || ""}|${it.transcript?.updatedAt || ""}`;
+        if (!force && (trQuoteLoading || (trQuote && trQuoteVideoKey === vKey))) return;
+        trQuoteLoading = true;
+        trQuoteErr = "";
+        trQuoteVideoKey = vKey;
+        renderDetail();
+        try {
+          trQuote = await api("POST", `/api/viral/${encodeURIComponent(it.id)}/transcript/quote`, { forceAsr: Boolean(force) });
+        } catch (err) {
+          trQuote = null;
+          trQuoteErr = err?.message || "预估口播稿费用失败";
+        } finally {
+          trQuoteLoading = false;
+          renderDetail();
+        }
+      };
+
+      const runTranscriptExtract = async ({ forceAsr = false, skipConfirm = false } = {}) => {
+        if (trExtracting) return;
+        let q = trQuote;
+        if (!q || forceAsr) {
+          try {
+            q = await api("POST", `/api/viral/${encodeURIComponent(it.id)}/transcript/quote`, { forceAsr });
+            trQuote = q;
+          } catch (err) {
+            toast(err?.message || "无法获取语音转写报价");
+            return;
+          }
+        }
+        if (q?.needsVideo) {
+          toast("请先将视频下载到本地后再提取口播稿");
+          return;
+        }
+        let enableAutoPay = false;
+        const needConfirm = !skipConfirm && q?.mode === "site" && !q?.free && !q?.freeReplay && Number(q?.estimatedMicros || 0) > 0 && !q?.autoPay;
+        if (needConfirm) {
+          const confirmed = await new Promise((resolve) => {
+            let autoChk = false;
+            const chkEl = el("input", {
+              type: "checkbox",
+              onChange: (e) => { autoChk = Boolean(e.target.checked); },
+            });
+            const durText = fmtTsShort((q.durationSec || 0) * 1000);
+            const mbText = q.audioBytes > 0 ? `${(q.audioBytes / (1024 * 1024)).toFixed(2)} MB` : "";
+            const modeDesc = q.billingMode === "cache_hit"
+              ? "命中同音频全站共享缓存 · 5 折（¥0.40/小时）"
+              : "火山引擎豆包 ASR 2.0 官网原价（¥0.80/小时，精确按秒实扣）";
+            const body = el("div", { class: "col", style: { gap: "10px" } },
+              el("p", { style: { margin: 0, lineHeight: "1.65", fontSize: "13px" } },
+                `已纯本地剥离轻量音轨${mbText ? `（${mbText}）` : ""}，时长约 ${durText}。`
+              ),
+              el("div", { class: "vr-tr-quote-box" },
+                el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center" } },
+                  el("span", { class: "muted", style: { fontSize: "12px" } }, "预计实扣（仅扣现金余额）"),
+                  el("strong", { style: { fontSize: "18px", color: "var(--accent)" } }, fmtMicrosYuan(q.estimatedMicros))
+                ),
+                el("div", { class: "muted", style: { fontSize: "11.5px", marginTop: "4px" } }, modeDesc),
+                el("div", { class: "muted", style: { fontSize: "11.5px", marginTop: "2px" } },
+                  `当前可用现金余额：${fmtMicrosYuan(q.availableCashMicros)} · 识别失败自动 100% 退费`
+                )
+              ),
+              el("label", { class: "row", style: { gap: "6px", alignItems: "center", fontSize: "12px", cursor: "pointer" } },
+                chkEl,
+                el("span", null, "后续直接提取，不再每次提示（可在设置中随时关闭）")
+              )
+            );
+            let done = false;
+            const finish = (ok) => {
+              if (done) return;
+              done = true;
+              resolve({ ok, auto: autoChk });
+            };
+            const cancelBtn = el("button", { type: "button", class: "btn btn-sm", onClick: () => { finish(false); closeModal(); } }, "取消");
+            const okBtn = el("button", {
+              type: "button",
+              class: "btn btn-sm btn-primary",
+              disabled: q.sufficientBalance === false,
+              onClick: () => { finish(true); closeModal(); },
+            }, q.sufficientBalance === false ? "现金余额不足" : "确认提取口播稿");
+            showStackedModal("🎙 语音转写费用确认", body, [cancelBtn, okBtn], {
+              onClose: () => finish(false),
+            });
+          });
+          if (!confirmed.ok) return;
+          enableAutoPay = confirmed.auto;
+        }
+
+        trExtracting = true;
+        trExtractStep = 0;
+        renderDetail();
+        const t1 = window.setTimeout(() => { if (trExtracting) { trExtractStep = 1; renderDetail(); } }, 650);
+        const t2 = window.setTimeout(() => { if (trExtracting) { trExtractStep = 2; renderDetail(); } }, 4200);
+        try {
+          const res = await api("POST", `/api/viral/${encodeURIComponent(it.id)}/transcript/extract`, {
+            forceAsr,
+            enableAutoPay,
+          });
+          window.clearTimeout(t1);
+          window.clearTimeout(t2);
+          trExtracting = false;
+          if (res?.item) it = res.item;
+          trQuote = null;
+          trSubTab = "raw";
+          const bill = res?.billing;
+          const costHint = bill && Number(bill.chargedMicros || 0) > 0
+            ? `（${bill.modeLabel || "已结算"} ${fmtMicrosYuan(bill.chargedMicros)}）`
+            : (bill?.modeLabel ? `（${bill.modeLabel}）` : "");
+          toast(`✓ 口播稿提取完成${costHint}`);
+          await loadVault();
+          renderBody();
+          renderDetail();
+        } catch (err) {
+          window.clearTimeout(t1);
+          window.clearTimeout(t2);
+          trExtracting = false;
+          toast(err?.message || "口播稿提取失败");
+          renderDetail();
+        }
+      };
+
+      const runDownloadThenExtract = async () => {
+        if (isVaultSphDownloadable) {
+          await runVaultSphVideoParse();
+        } else if (isVaultBilibiliFetchable) {
+          await runVaultBilibiliCacheMP4();
+        } else if (isVaultYouTubeFetchable) {
+          await runVaultYouTubeCacheMP4();
+        }
+        if (it.videoPath) {
+          trQuote = null;
+          await loadTranscriptQuote(true);
+          if (trQuote && !trQuote.needsVideo) {
+            await runTranscriptExtract({ forceAsr: false });
+          }
+        }
+      };
+
       const wsTabs = el("div", { class: "vr-studio-tabs" },
         el("button", {
           type: "button",
           class: "vr-studio-tab" + (activeRightTab === "analysis" ? " is-active" : ""),
           onClick: () => { activeRightTab = "analysis"; renderDetail(); },
         }, "✨ AI 爆款拆解", hasAnalysis ? el("span", { class: "vr-studio-tab-dot" }) : null),
+        showTranscriptTab
+          ? el("button", {
+              type: "button",
+              class: "vr-studio-tab" + (activeRightTab === "transcript" ? " is-active" : ""),
+              onClick: () => {
+                activeRightTab = "transcript";
+                renderDetail();
+                if (!hasTranscript && hasDownloadedVideoForRemix(it)) void loadTranscriptQuote(false);
+              },
+            }, "🎙 口播稿", hasTranscript ? el("span", { class: "vr-studio-tab-dot" }) : null)
+          : null,
         el("button", {
           type: "button",
           class: "vr-studio-tab" + (activeRightTab === "notes" ? " is-active" : ""),
@@ -6631,6 +6822,259 @@ export async function renderViral(root, ctx) {
           if (a.visualStyleNotes) wsPanel.append(el("div", { class: "vr-ana-row" }, el("strong", null, "视觉特点："), el("span", null, a.visualStyleNotes)));
         } else {
           wsPanel.append(el("p", { class: "muted", style: { margin: "4px 0 0", fontSize: "12.5px", lineHeight: "1.6" } }, "点击「✨ 开始拆解」，一键提炼这条爆款的开头钩子、骨架和 3 个可直接仿写的标题模板。"));
+        }
+      } else if (activeRightTab === "transcript") {
+        const tr = it.transcript;
+        const effectiveRaw = (tr?.rawText || subtitleText || "").trim();
+        const effectiveClean = (tr?.cleanScript || "").trim();
+        const bestScript = effectiveClean || effectiveRaw;
+        const hasReadyVideo = hasDownloadedVideoForRemix(it);
+
+        if (trExtracting) {
+          const steps = ["1. 纯 Go 提取音轨", "2. 豆包 ASR 2.0 识别", "3. 写入本地爆款库"];
+          wsPanel = el("div", { class: "vr-studio-panel vr-tr-progress-card col", style: { gap: "10px" } },
+            el("div", { class: "row", style: { alignItems: "center", gap: "8px" } },
+              el("span", { class: "vr-caching-dot" }),
+              el("strong", { style: { fontSize: "13px" } }, "正在提取视频口播稿…")
+            ),
+            el("div", { class: "vr-tr-steps" },
+              ...steps.map((lbl, idx) => el("span", {
+                class: "vr-tr-step" + (idx < trExtractStep ? " is-done" : (idx === trExtractStep ? " is-active" : "")),
+              }, lbl))
+            ),
+            el("p", { class: "muted", style: { margin: 0, fontSize: "12px", lineHeight: "1.55" } },
+              "音轨已无损剥离上传，识别完成后云端临时音频会立即销毁，口播稿将永久保存在本机爆款库。"
+            )
+          );
+        } else if (!effectiveRaw) {
+          const canAutoDl = Boolean(isVaultSphDownloadable || isVaultBilibiliFetchable || isVaultYouTubeFetchable);
+          let quoteInfoEl = null;
+          if (!hasReadyVideo) {
+            quoteInfoEl = el("p", { class: "muted", style: { margin: 0, fontSize: "12.5px", lineHeight: "1.6" } },
+              canAutoDl
+                ? "本地还没有缓存原视频。点击下方按钮，将先免费下载本地 MP4，再自动剥离音轨提取带时间戳口播稿。"
+                : "请先缓存本地视频（或在爆款库粘贴视频分享链收录），即可一键提取带时间戳口播稿。"
+            );
+          } else if (trQuoteLoading) {
+            quoteInfoEl = el("p", { class: "muted", style: { margin: 0, fontSize: "12.5px" } }, "正在纯本地分析音轨时长并核对原价费用…");
+          } else if (trQuoteErr) {
+            quoteInfoEl = el("p", { style: { margin: 0, fontSize: "12.5px", color: "#a32d1c" } }, trQuoteErr);
+          } else if (trQuote) {
+            const durStr = fmtTsShort((trQuote.durationSec || it.metrics?.durationSec || 0) * 1000);
+            const sizeStr = trQuote.audioBytes > 0 ? `${(trQuote.audioBytes / (1024 * 1024)).toFixed(2)} MB` : "";
+            const priceLine = trQuote.mode === "custom"
+              ? `自定义接口 ${trQuote.model || ""}（不扣站内余额）`
+              : (trQuote.free || trQuote.freeReplay)
+                ? "本人已解锁或原生字幕 · 免费（¥0.00）"
+                : trQuote.billingMode === "cache_hit"
+                  ? `命中共享缓存 5 折 · 预计 ${fmtMicrosYuan(trQuote.estimatedMicros)}`
+                  : `火山豆包 ASR 2.0 官网原价 · 预计 ${fmtMicrosYuan(trQuote.estimatedMicros)}（¥0.80/小时按秒实扣）`;
+            quoteInfoEl = el("div", { class: "vr-tr-quote-box" },
+              el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "6px" } },
+                el("span", { style: { fontSize: "12.5px", fontWeight: "600" } }, `时长 ${durStr}${sizeStr ? ` · 音轨 ${sizeStr}` : ""}`),
+                el("span", { class: "vr-saved-pill" }, trQuote.extracted ? "纯本地无损剥离" : "直传音轨")
+              ),
+              el("div", { class: "muted", style: { fontSize: "12px", marginTop: "4px" } }, priceLine)
+            );
+          } else {
+            void loadTranscriptQuote(false);
+            quoteInfoEl = el("p", { class: "muted", style: { margin: 0, fontSize: "12.5px" } }, "准备核对音轨时长与原价费用…");
+          }
+
+          wsPanel = el("div", { class: "vr-studio-panel vr-tr-empty col", style: { gap: "10px" } },
+            quoteInfoEl,
+            el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap", alignItems: "center" } },
+              !hasReadyVideo && canAutoDl
+                ? el("button", {
+                    type: "button",
+                    class: "btn btn-primary btn-sm",
+                    onClick: () => void runDownloadThenExtract(),
+                  }, "⬇ 下载视频并提取口播稿")
+                : el("button", {
+                    type: "button",
+                    class: "btn btn-primary btn-sm",
+                    disabled: !hasReadyVideo || trQuoteLoading,
+                    onClick: () => void runTranscriptExtract({ forceAsr: false }),
+                  }, "🎙 提取口播稿"),
+              el("button", {
+                type: "button",
+                class: "btn-link",
+                style: { fontSize: "12px" },
+                onClick: () => openCloudBillingHistoryModal({ initialCategory: "audio" }),
+              }, "🧾 语音计费明细")
+            )
+          );
+        } else {
+          const sourceLabel = tr?.source === "cloud_asr"
+            ? `✓ ${tr.model || "豆包 ASR 2.0"}`
+            : tr?.source === "byok_asr"
+              ? `✓ 自定义 ${tr.model || "ASR"}`
+              : "✓ 原生字幕（免费）";
+          const polishPicker = createTextModelPicker(models, models?.defaultTextModel || "site:auto", "text", () => {}, {
+            ariaLabel: "整理模型",
+            className: "hm-trigger-sm",
+          });
+          const runPolish = async () => {
+            if (trPolishing) return;
+            trPolishing = true;
+            renderDetail();
+            try {
+              const res = await api("POST", `/api/viral/${encodeURIComponent(it.id)}/transcript/polish`, { modelRef: polishPicker.value });
+              if (res?.item) it = res.item;
+              trSubTab = "clean";
+              toast("✓ AI 口播稿整理完成");
+              await loadVault();
+              renderBody();
+            } catch (err) {
+              toast(err?.message || "AI 整理口播稿失败");
+            } finally {
+              trPolishing = false;
+              renderDetail();
+            }
+          };
+
+          const headerRow = el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
+            el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
+              el("div", { class: "vr-seg-tabs" },
+                el("button", {
+                  type: "button",
+                  class: "vr-seg-tab" + (trSubTab === "raw" ? " is-active" : ""),
+                  onClick: () => { trSubTab = "raw"; renderDetail(); },
+                }, "原声逐字稿"),
+                el("button", {
+                  type: "button",
+                  class: "vr-seg-tab" + (trSubTab === "clean" ? " is-active" : ""),
+                  onClick: () => { trSubTab = "clean"; renderDetail(); },
+                }, "✨ AI 整理稿")
+              ),
+              el("span", { class: "vr-saved-pill" }, sourceLabel)
+            ),
+            el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
+              polishPicker.el,
+              el("button", {
+                type: "button",
+                class: "btn btn-sm btn-primary",
+                disabled: trPolishing,
+                onClick: () => void runPolish(),
+              }, trPolishing ? "整理中…" : (effectiveClean ? "↻ 重整" : "✨ AI 整理")),
+              hasReadyVideo
+                ? el("button", {
+                    type: "button",
+                    class: "btn-link",
+                    style: { fontSize: "11.5px" },
+                    title: "重新调用语音识别提取口播稿",
+                    onClick: () => void runTranscriptExtract({ forceAsr: true }),
+                  }, "重提")
+                : null
+            )
+          );
+
+          let bodyContent = null;
+          if (trSubTab === "clean") {
+            if (effectiveClean) {
+              bodyContent = el("div", { class: "col", style: { gap: "8px" } },
+                tr?.hook
+                  ? el("div", { class: "vr-tr-hook-card" },
+                      el("strong", null, "🎯 开场钩子："),
+                      el("span", null, tr.hook)
+                    )
+                  : null,
+                Array.isArray(tr?.keyPoints) && tr.keyPoints.length > 0
+                  ? el("div", { class: "vr-ana-row col", style: { gap: "3px" } },
+                      el("strong", null, "📌 核心要点："),
+                      el("ul", { style: { margin: "2px 0 0 18px", padding: 0, lineHeight: "1.6" } },
+                        ...tr.keyPoints.map((kp) => el("li", null, kp))
+                      )
+                    )
+                  : null,
+                el("div", { class: "vr-tr-clean-body" }, effectiveClean)
+              );
+            } else {
+              bodyContent = el("div", { class: "vr-tr-empty col", style: { gap: "8px", padding: "12px" } },
+                el("p", { class: "muted", style: { margin: 0, fontSize: "12.5px", lineHeight: "1.6" } },
+                  "点击「✨ AI 整理」，自动去除口癖与碎句、梳理段落节奏，并提炼开场钩子与核心论点。"
+                ),
+                el("div", null,
+                  el("button", {
+                    type: "button",
+                    class: "btn btn-primary btn-sm",
+                    disabled: trPolishing,
+                    onClick: () => void runPolish(),
+                  }, trPolishing ? "整理中…" : "✨ 一键 AI 整理口播稿")
+                )
+              );
+            }
+          } else {
+            const segs = Array.isArray(tr?.segments) ? tr.segments : [];
+            if (segs.length > 0) {
+              bodyContent = el("div", { class: "vr-tr-seg-list" },
+                ...segs.map((seg) =>
+                  el("div", { class: "vr-tr-seg-row" },
+                    el("button", {
+                      type: "button",
+                      class: "vr-tr-ts-btn",
+                      title: "点击跳转到视频对应时间播放",
+                      onClick: () => {
+                        const ok = vaultMediaStage?.seekTo?.((seg.startMs || 0) / 1000);
+                        if (!ok) toast(`时间点 ${fmtTsShort(seg.startMs)}（请先确保左侧本地视频已就绪）`);
+                      },
+                    }, fmtTsShort(seg.startMs)),
+                    el("span", { class: "vr-tr-seg-text" }, seg.text)
+                  )
+                )
+              );
+            } else {
+              bodyContent = el("div", { class: "vr-tr-clean-body" }, effectiveRaw);
+            }
+          }
+
+          const handoffBar = el("div", { class: "vr-tr-handoff row" },
+            el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              onClick: async () => {
+                const txt = trSubTab === "clean" && effectiveClean ? effectiveClean : effectiveRaw;
+                toast(await copyText(txt) ? "✓ 已复制口播稿" : "复制失败");
+              },
+            }, "📋 复制"),
+            el("button", {
+              type: "button",
+              class: "btn btn-sm btn-primary",
+              title: "带着这份口播稿前往画布，直接策划小红书叙事图文与文案",
+              onClick: () => {
+                void api("POST", "/api/viral/track-convert", { target: "canvas_transcript", platform: it.platform }).catch(() => {});
+                closeModal();
+                ctx.go("canvas", {
+                  fromTranscript: {
+                    title: it.title || "爆款视频口播稿",
+                    script: bestScript,
+                    hook: tr?.hook || "",
+                    platform: it.platform || "",
+                    sourceUrl: it.sourceUrl || "",
+                  },
+                });
+              },
+            }, "🎨 送入画布做图文"),
+            el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              title: "将口播稿导入文章工作台，一键 AI 改写成公众号或长文",
+              onClick: () => {
+                const bodyMd = (tr?.hook ? `> 开场钩子：${tr.hook}\n\n` : "") + bestScript;
+                openImportToArticleModal({
+                  ...it,
+                  fullText: bodyMd,
+                  rawText: bodyMd,
+                }, { closeParentModal: true });
+              },
+            }, "📝 导入文章改写")
+          );
+
+          wsPanel = el("div", { class: "vr-studio-panel col", style: { gap: "10px" } },
+            headerRow,
+            bodyContent,
+            handoffBar
+          );
         }
       } else {
         const notesIn = el("textarea", {

@@ -22,16 +22,24 @@ export function fmtYuanCents(cents) {
  * Open unified native desktop billing history modal for Viral Data Relay (#540 / #867),
  * linked directly to the Web Wallet's unified `/?view=wallet&tab=viral-usage` view.
  */
-export function openCloudBillingHistoryModal({ siteBase = "https://handraw-style.com" } = {}) {
+export function openCloudBillingHistoryModal({ siteBase = "https://handraw-style.com", initialCategory = "all" } = {}) {
   let page = 1;
   let statusFilter = "all";
-  let categoryFilter = "all";
+  let categoryFilter = initialCategory || "all";
   let loading = true;
   let error = "";
   let data = null;
 
   const cleanBase = String(siteBase || "https://handraw-style.com").replace(/\/+$/, "");
   const webBillingUrl = `${cleanBase}/?view=wallet&tab=viral-usage`;
+
+  const fmtMicrosYuan = (micros) => {
+    const v = Number(micros || 0) / 1_000_000;
+    if (v <= 0) return "¥0.00";
+    const s = v.toFixed(4).replace(/0+$/, "");
+    const [i, f = ""] = s.split(".");
+    return `¥${i}.${f.padEnd(2, "0")}`;
+  };
 
   const shell = el("div", { class: "vr-billing-shell" });
   const foot = el("div", { class: "vr-add-foot row vr-billing-foot", style: { justifyContent: "space-between", width: "100%" } },
@@ -44,16 +52,25 @@ export function openCloudBillingHistoryModal({ siteBase = "https://handraw-style
     error = "";
     paint();
     try {
-      const sp = new URLSearchParams({
-        page: String(page),
-        pageSize: "30",
-        status: statusFilter,
-        category: categoryFilter,
-      });
-      data = await api("GET", `/api/viral/cloud/history?${sp.toString()}`);
+      if (categoryFilter === "audio") {
+        const sp = new URLSearchParams({
+          page: String(page),
+          pageSize: "30",
+          status: statusFilter,
+        });
+        data = await api("GET", `/api/viral/audio/history?${sp.toString()}`);
+      } else {
+        const sp = new URLSearchParams({
+          page: String(page),
+          pageSize: "30",
+          status: statusFilter,
+          category: categoryFilter,
+        });
+        data = await api("GET", `/api/viral/cloud/history?${sp.toString()}`);
+      }
     } catch (err) {
       data = null;
-      error = err?.message || "读取爆款数据计费明细失败";
+      error = err?.message || (categoryFilter === "audio" ? "读取语音转写计费明细失败" : "读取爆款数据计费明细失败");
     } finally {
       loading = false;
       paint();
@@ -62,17 +79,30 @@ export function openCloudBillingHistoryModal({ siteBase = "https://handraw-style
 
   function paint() {
     clear(shell);
+    const isAudio = categoryFilter === "audio";
     const s = data?.summary;
     if (s) {
-      shell.append(
-        el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap", flexShrink: 0 } },
-          el("span", { class: "vr-cloud-pill" }, `累计查询 ${s.totalCalls} 次`),
-          el("span", { class: "vr-cloud-pill is-cache" }, `⚡ 缓存半价 ${s.cacheHitCalls} 次`),
-          el("span", { class: "vr-cloud-pill is-free" }, `✓ 免费复看 ${s.freeReplayCalls} 次`),
-          el("span", { class: "vr-cloud-pill" }, `实付 ${fmtYuanCents(s.totalChargedCents)}`),
-          s.savedCents > 0 ? el("span", { class: "vr-cloud-pill is-free" }, `累计省 ${fmtYuanCents(s.savedCents)}`) : null
-        )
-      );
+      if (isAudio) {
+        shell.append(
+          el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap", flexShrink: 0 } },
+            el("span", { class: "vr-cloud-pill" }, `累计转写 ${s.totalCalls || 0} 次`),
+            el("span", { class: "vr-cloud-pill" }, `总时长 ${Math.round(s.totalDurationSec || 0)} 秒`),
+            el("span", { class: "vr-cloud-pill is-cache" }, `⚡ 缓存半价 ${s.cacheHitCalls || 0} 次`),
+            el("span", { class: "vr-cloud-pill is-free" }, `✓ 免费复看 ${s.freeReplayCalls || 0} 次`),
+            el("span", { class: "vr-cloud-pill" }, `实付 ${fmtMicrosYuan(s.totalChargedMicros)}`)
+          )
+        );
+      } else {
+        shell.append(
+          el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap", flexShrink: 0 } },
+            el("span", { class: "vr-cloud-pill" }, `累计查询 ${s.totalCalls} 次`),
+            el("span", { class: "vr-cloud-pill is-cache" }, `⚡ 缓存半价 ${s.cacheHitCalls} 次`),
+            el("span", { class: "vr-cloud-pill is-free" }, `✓ 免费复看 ${s.freeReplayCalls} 次`),
+            el("span", { class: "vr-cloud-pill" }, `实付 ${fmtYuanCents(s.totalChargedCents)}`),
+            s.savedCents > 0 ? el("span", { class: "vr-cloud-pill is-free" }, `累计省 ${fmtYuanCents(s.savedCents)}`) : null
+          )
+        );
+      }
     }
 
     const stTabs = [
@@ -84,6 +114,7 @@ export function openCloudBillingHistoryModal({ siteBase = "https://handraw-style
       ["all", "全部分类"],
       ["rank", "热门榜单"],
       ["monitor", "公众号/视频号"],
+      ["audio", "🎙 语音转写"],
     ];
 
     shell.append(
@@ -125,25 +156,30 @@ export function openCloudBillingHistoryModal({ siteBase = "https://handraw-style
       const cls = it.billingMode === "free_replay"
         ? "is-free"
         : (it.billingMode === "cache_hit" ? "is-cache" : "is-miss");
+      const isZero = isAudio ? Number(it.chargedMicros || 0) === 0 : Number(it.chargedCents || 0) === 0;
       const amtText = it.billingMode === "refunded"
         ? "¥0.00（已退回）"
-        : (Number(it.chargedCents || 0) === 0 ? "¥0.00（免费）" : `-${fmtYuanCents(it.chargedCents)}`);
+        : (isZero ? "¥0.00（免费）" : (isAudio ? `-${fmtMicrosYuan(it.chargedMicros)}` : `-${fmtYuanCents(it.chargedCents)}`));
+      const titleText = isAudio
+        ? `${it.modelName || it.model || "豆包 ASR 2.0"} · ${Math.max(1, Math.round(it.durationSec || 0))} 秒`
+        : (it.label || it.action);
+      const subText = isAudio
+        ? [it.model, it.audioFormat ? it.audioFormat.toUpperCase() : "", fmtTimeShort(it.createdAt)].filter(Boolean).join(" · ")
+        : [it.paramsSummary, fmtTimeShort(it.createdAt)].filter(Boolean).join(" · ");
       listEl.append(
         el("div", { class: "vr-cloud-acc-row", style: { alignItems: "flex-start", padding: "9px 12px" } },
           el("div", { class: "col", style: { gap: "3px", minWidth: 0, flex: 1 } },
             el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
-              el("strong", { style: { fontSize: "13px" } }, it.label || it.action),
+              el("strong", { style: { fontSize: "13px" } }, titleText),
               el("span", { class: `vr-cloud-pill ${cls}`, style: { fontSize: "10.5px", padding: "1px 7px" } }, it.modeLabel || it.status)
             ),
-            el("span", { class: "muted", style: { fontSize: "11.5px" } },
-              [it.paramsSummary, fmtTimeShort(it.createdAt)].filter(Boolean).join(" · ")
-            )
+            el("span", { class: "muted", style: { fontSize: "11.5px" } }, subText)
           ),
           el("strong", {
             style: {
               fontSize: "13px",
               whiteSpace: "nowrap",
-              color: Number(it.chargedCents || 0) === 0 ? "#176037" : "var(--ink)",
+              color: isZero ? "#176037" : "var(--ink)",
             },
           }, amtText)
         )

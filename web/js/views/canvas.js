@@ -7668,6 +7668,18 @@ export async function renderCanvas(host, ctx, params = {}) {
     }
   });
 
+  if (params?.fromTranscript && params.fromTranscript.script) {
+    const tr = params.fromTranscript;
+    const snippet = String(tr.script || "").trim().slice(0, 2600);
+    const titleLine = tr.title ? `原视频标题：${tr.title}\n` : "";
+    const hookLine = tr.hook ? `开场钩子：${tr.hook}\n` : "";
+    state.onboardingActive = false;
+    state.assistantPrompt = `请基于以下爆款视频口播稿，为我策划一组 4-6 页小红书叙事图文（每页给出故事叙事与文案）：\n${titleLine}${hookLine}口播内容：\n${snippet}`;
+    state.name = (tr.title || "口播图文复刻").slice(0, 32);
+    state.nameManual = false;
+    toast("✓ 已将视频口播稿载入画布助手，点击「生成/策划」即可拆解成小红书图文");
+  }
+
   renderWorkspace();
   if (state.onboardingActive) canvasArchitect.paint({ focusInput: true });
   if (state.docId) hydrateLoadedCanvasRuntime();

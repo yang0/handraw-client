@@ -834,6 +834,113 @@ export async function renderSettings(root, ctx, params = {}) {
   }
   provSection.appendChild(provList);
 
+  // 2.2 Speech-to-Text (ASR) Channel Settings (#606)
+  const asrCard = el("div", { class: "card col", style: { gap: "10px", marginTop: "14px", padding: "14px 16px" } });
+  const asrBody = el("div", { class: "col", style: { gap: "10px" } },
+    el("span", { class: "muted", style: { fontSize: "12.5px" } }, "正在读取语音转写配置…")
+  );
+  asrCard.append(
+    el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
+      el("div", { class: "col", style: { gap: "2px" } },
+        el("strong", { style: { fontSize: "14px" } }, "🎙 语音转写（ASR）通道"),
+        el("span", { class: "muted", style: { fontSize: "12px" } }, "爆款库视频提取口播稿时使用；默认官方原价中转，也支持自备 OpenAI 兼容语音接口")
+      )
+    ),
+    asrBody
+  );
+  provSection.appendChild(asrCard);
+
+  const renderAsrSettingsCard = (cfg) => {
+    clear(asrBody);
+    let mode = cfg?.mode === "custom" ? "custom" : "site";
+    let autoPay = Boolean(cfg?.autoPay);
+
+    const modeSeg = el("div", { class: "vr-seg-tabs" });
+    const siteBtn = el("button", { type: "button", class: "vr-seg-tab" + (mode === "site" ? " is-active" : "") }, "手绘风官方原价（火山豆包 ASR 2.0 · ¥0.80/小时）");
+    const customBtn = el("button", { type: "button", class: "vr-seg-tab" + (mode === "custom" ? " is-active" : "") }, "自定义 OpenAI 兼容接口（BYOK）");
+    modeSeg.append(siteBtn, customBtn);
+
+    const autoPayChk = el("input", { type: "checkbox", checked: autoPay });
+    const autoPayRow = el("label", { class: "row", style: { gap: "6px", alignItems: "center", fontSize: "12.5px", cursor: "pointer" } },
+      autoPayChk,
+      el("span", null, "语音转写直接按秒原价扣费，不再每次弹出确认窗（可随时关闭）")
+    );
+
+    const baseIn = el("input", {
+      type: "text",
+      class: "input",
+      placeholder: "Base URL（如 https://api.siliconflow.cn/v1）",
+      value: cfg?.baseUrl || "",
+    });
+    const modelIn = el("input", {
+      type: "text",
+      class: "input",
+      placeholder: "Model ID（如 FunAudioLLM/SenseVoiceSmall 或 whisper-1）",
+      value: mode === "custom" ? (cfg?.model || "") : "",
+    });
+    const keyIn = el("input", {
+      type: "password",
+      class: "input",
+      placeholder: cfg?.hasCustomKey ? "已保存密钥（留空保持不变，输入新值则覆盖）" : "API Key（加密保存在系统密钥链）",
+      value: "",
+    });
+    const customFields = el("div", { class: "col" + (mode === "custom" ? "" : " hidden"), style: { gap: "8px" } },
+      baseIn,
+      modelIn,
+      keyIn
+    );
+    const siteHint = el("p", { class: "muted" + (mode === "site" ? "" : " hidden"), style: { margin: 0, fontSize: "12px", lineHeight: "1.6" } },
+      "精确按秒从实充现金余额扣除（1 分钟视频约 ¥0.013），本人复看免费，跨用户命中同音频缓存享 5 折，识别失败 100% 退费。"
+    );
+
+    const syncMode = (next) => {
+      mode = next;
+      siteBtn.classList.toggle("is-active", mode === "site");
+      customBtn.classList.toggle("is-active", mode === "custom");
+      siteHint.classList.toggle("hidden", mode !== "site");
+      autoPayRow.classList.toggle("hidden", mode !== "site");
+      customFields.classList.toggle("hidden", mode !== "custom");
+    };
+    siteBtn.onclick = () => syncMode("site");
+    customBtn.onclick = () => syncMode("custom");
+    autoPayRow.classList.toggle("hidden", mode !== "site");
+
+    const saveBtn = el("button", {
+      type: "button",
+      class: "btn btn-sm btn-primary",
+      onClick: async () => {
+        saveBtn.disabled = true;
+        saveBtn.textContent = "保存中…";
+        try {
+          const payload = {
+            mode,
+            autoPay: Boolean(autoPayChk.checked),
+          };
+          if (mode === "custom") {
+            payload.baseUrl = baseIn.value.trim();
+            payload.model = modelIn.value.trim();
+            if (keyIn.value.trim()) payload.apiKey = keyIn.value.trim();
+          } else {
+            payload.model = "doubao-asr-2.0";
+          }
+          const updated = await api("PUT", "/api/settings/asr", payload);
+          toast("✓ 语音转写配置已保存");
+          renderAsrSettingsCard(updated);
+        } catch (err) {
+          toast(err?.message || "保存语音转写配置失败");
+          saveBtn.disabled = false;
+          saveBtn.textContent = "保存语音配置";
+        }
+      },
+    }, "保存语音配置");
+
+    asrBody.append(modeSeg, siteHint, autoPayRow, customFields, el("div", { class: "row", style: { justifyContent: "flex-end" } }, saveBtn));
+  };
+
+  api("GET", "/api/settings/asr")
+    .then((cfg) => renderAsrSettingsCard(cfg))
+    .catch(() => renderAsrSettingsCard({ mode: "site", model: "doubao-asr-2.0", autoPay: false }));
+
   // 2.5 Local AI Harnesses & Per-Scene Routing (#119)
   const harnesses = Array.isArray(harnessRes?.items) ? harnessRes.items : [];
   const harnessScenes = Array.isArray(harnessRes?.scenes) ? harnessRes.scenes : [];

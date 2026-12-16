@@ -9276,6 +9276,110 @@ dialog.modal.modal-viral-studio .modal-body {
   background: var(--paper);
   border: 1px solid var(--line);
 }
+/* Video Transcript Studio (#606) */
+.vr-tr-quote-box {
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--surface) 75%, var(--paper));
+  border: 1px solid var(--line);
+}
+.vr-tr-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.vr-tr-step {
+  font-size: 11.5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink-muted);
+}
+.vr-tr-step.is-active {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  background: color-mix(in srgb, var(--accent) 10%, var(--paper));
+  color: var(--accent);
+  font-weight: 600;
+}
+.vr-tr-step.is-done {
+  border-color: rgba(23, 96, 55, 0.28);
+  background: #edf8f1;
+  color: #176037;
+}
+.vr-tr-seg-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 290px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+.vr-tr-seg-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 5px 7px;
+  border-radius: 8px;
+  transition: background 120ms ease;
+}
+.vr-tr-seg-row:hover {
+  background: color-mix(in srgb, var(--surface) 78%, var(--paper));
+}
+.vr-tr-ts-btn {
+  appearance: none;
+  flex-shrink: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.4;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line));
+  background: color-mix(in srgb, var(--accent) 8%, var(--paper));
+  color: var(--accent);
+  cursor: pointer;
+}
+.vr-tr-ts-btn:hover {
+  background: var(--accent);
+  color: #fff;
+  border-color: var(--accent);
+}
+.vr-tr-seg-text {
+  font-size: 12.8px;
+  line-height: 1.6;
+  color: var(--ink);
+  word-break: break-word;
+}
+.vr-tr-hook-card {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--accent) 7%, var(--paper));
+  border: 1px solid color-mix(in srgb, var(--accent) 24%, var(--line));
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+.vr-tr-clean-body {
+  font-size: 12.8px;
+  line-height: 1.75;
+  color: var(--ink);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 270px;
+  overflow-y: auto;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+.vr-tr-handoff {
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 8px;
+  border-top: 1px dashed var(--line);
+}
+@media (prefers-reduced-motion: reduce) {
+  .vr-tr-seg-row { transition: none; }
+}
 .vr-studio-foot {
   display: flex;
   align-items: center;
