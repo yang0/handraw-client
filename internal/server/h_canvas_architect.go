@@ -211,7 +211,7 @@ func (s *Server) buildCanvasArchitectSystemPrompt(ctx context.Context, userTurnC
 标准节点与连线示例（含参考图+出图+文案+笔记时的标准并联结构）：
 "nodes": [
   {"id":"ref1","type":"reference","title":"1. 参考图/截图素材","refMode":"bundle","defaultRole":"角色长相","x":36,"y":52,"refs":[]},
-  {"id":"params","type":"parameters","mode":"cartesian","x":36,"y":336,"fieldOrder":["prompt","style1","layout","ratio","mode"],"fields":{"prompt":["第1页要讲述的故事或核心观点（纯叙事，不写镜头与构图）","第2页承接展开的故事或核心要点"],"style1":["%s"],"layout":["SC-008"],"ratio":["3:4"],"mode":["graphic-text"]}},
+  {"id":"params","type":"parameters","mode":"cartesian","x":36,"y":336,"fieldOrder":["prompt","style1","layout","ratio","mode"],"fields":{"prompt":["主题：第1页要讲述的故事或叙事内容\n文案：呈现在这张图上的精炼文案","主题：第2页承接展开的故事或核心要点\n文案：这一页图上的精炼文案"],"style1":["%s"],"layout":["SC-008"],"ratio":["3:4"],"mode":["graphic-text"]}},
   {"id":"output","type":"output","mode":"cartesian","repeat":1,"resolution":"1k","x":514,"y":52},
   {"id":"copy1","type":"copy","title":"小红书文案","platform":"xiaohongshu","tone":"干货种草","x":514,"y":336},
   {"id":"post1","type":"post","title":"小红书笔记","platform":"xiaohongshu","x":962,"y":176}
@@ -229,11 +229,13 @@ func (s *Server) buildCanvasArchitectSystemPrompt(ctx context.Context, userTurnC
 2. 端口连线铁律：reference 与 parameters 都是左侧源头输入节点（无左侧输入圆点），**严禁连接 reference -> parameters**，也**严禁连接 output -> copy**！必须将 reference 和 parameters 并联直连到 output（需要配文时也并联直连到 copy），最后把 output 和 copy 汇入 post（若不需要参考图则省略 ref1；若不需要配文则省略 copy1 和 post1）。
 3. 出图数量控制：单张图 fields.prompt 只放 1 条；单篇多页套图（如小红书 6 张图）fields.prompt 放 6 条连续推进的叙事内容，style1 只放 1 项，若同时填了多项 text 或 layout，node.mode 必须设为 "zip"；output.repeat 固定为 1。
 4. 多画风对比矩阵：fields.prompt 放 1~3 个主题，fields.style1 放 2~3 个推荐画风，node.mode 设为 "cartesian"。
-5. **主题叙事规则（严禁指挥画面与标封面）**：
-   - 每条 fields.prompt（主题）只需讲清楚这一张要表达的**故事、叙事内容或核心要点**，**不要描写具体画面排兵布阵**（严禁写镜头视角、手部/人物特写、暖黄灯光等光影色调、背景招牌/桌椅等道具摆设、画面留白放标题等，画面构图与视觉呈现完全交由生图模型结合所选画风和图型自主发挥）。
+5. **主题与文案叙事规则（严禁指挥画面与标封面）**：
+   - 做小红书/图文套图时，每条 fields.prompt 采用统一的「主题 + 文案」两行结构写入同一个字段：
+     - 主题：只讲清楚这一张要表达的**故事、叙事内容或核心要点**，**不要描写具体画面排兵布阵**（严禁写镜头视角、手部/人物特写、暖黄灯光等光影色调、背景招牌/桌椅等道具摆设、画面留白放标题等，画面构图与视觉呈现完全交由生图模型结合所选画风和图型自主发挥）。
+     - 文案：给出要呈现在这张图上的精炼小红书文案（标题、金句或核心要点，简洁有感染力）。
    - **不用写这张图片是否是封面或位置标签**（不要写「封面：」「封面主视觉：」「开头吸引画面：」「结尾总结卡：」等）。
    - 反面教材：「开头吸引画面：成都老巷清晨，热气腾腾的小面馆门口，老板挑面的手部特写，暖黄灯光，背景有手写招牌和竹椅，画面留白可放标题。」
-   - 正确示范：「清晨六点的成都老巷，小面馆刚升起第一缕热气，老板一筷挑起挂满红油的小面，整条街的烟火气从这一碗开始醒来。」
+   - 正确示范：「主题：清晨六点的成都老巷，小面馆刚升起第一缕热气，老板一筷挑起挂满红油的小面，整条街的烟火气从这一碗开始醒来。\n文案：来成都的第一口烟火气，藏在清晨六点的老巷小面里」
 
 模式 B 输出格式：
 {
