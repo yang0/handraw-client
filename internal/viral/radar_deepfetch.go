@@ -207,11 +207,11 @@ func (s *RadarService) StartDeepFetch(postID string, force bool) (*DeepFetchJob,
 		s.deepFetchMu.Unlock()
 		if dfOnline {
 			queueMsg = "已派发至 Chrome 独立深抓队列，等待接单…"
-			if post.Platform == PlatformYouTube && curWorkerVer != "" && isWorkerVersionOlder(curWorkerVer, "1.3.13") {
-				queueMsg = "检测到 Chrome 灵感捕手版本较旧（" + curWorkerVer + "），请在 chrome://extensions 点刷新升级至 v1.3.13 以完整抓取油管视频、字幕与热评"
+			if post.Platform == PlatformYouTube && curWorkerVer != "" && isWorkerVersionOlder(curWorkerVer, "1.3.14") {
+				queueMsg = "检测到 Chrome 灵感捕手版本较旧（" + curWorkerVer + "），请在 chrome://extensions 点刷新升级至 v1.3.14 以完整抓取油管视频帧、字幕与热评"
 			}
 		} else {
-			queueMsg = "等待 Chrome 灵感捕手扩展接单（请确认 Chrome 已打开且「手绘风灵感捕手」已升级至 v1.3.13）"
+			queueMsg = "等待 Chrome 灵感捕手扩展接单（请确认 Chrome 已打开且「手绘风灵感捕手」已升级至 v1.3.14）"
 		}
 	}
 	job := &DeepFetchJob{
@@ -421,7 +421,7 @@ func (s *RadarService) RecoverStaleDeepFetchJobs(forceRunning bool) {
 
 		errMsg := ""
 		if job.Status == DeepFetchStatusQueued && job.Engine == RadarEngineExtension && age >= deepFetchQueueTimeout {
-			errMsg = "等待 Chrome 扩展接单超时（45秒无响应）：请确认 Chrome 已打开、且「手绘风灵感捕手」扩展已刷新至 v1.3.13 并完成配对"
+			errMsg = "等待 Chrome 扩展接单超时（45秒无响应）：请确认 Chrome 已打开、且「手绘风灵感捕手」扩展已刷新至 v1.3.14 并完成配对"
 		} else if job.Status == DeepFetchStatusRunning && !activeLeases[job.ID] && (forceRunning || age >= deepFetchLeaseTTL) {
 			errMsg = "深抓执行超时（超过 90 秒无进展）：可能页面卡死、扩展被休眠或触发平台限制，请重试或在浏览器打开原帖"
 		}

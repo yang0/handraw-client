@@ -797,44 +797,52 @@ export async function extractYouTubePostDeepInPage(targetUrl) {
     pickMeta("og:description")
   ).trim();
 
-  // ---- 1. Subtitles / Transcript (Stage 1: Innertube get_transcript; Stage 2: captionTracks; Stage 3: DOM) ----
+  // ---- 1. Subtitles / Transcript (Stage 1: Native YouTube Show-Transcript button -> DOM; Stage 2: captionTracks) ----
   let transcript = "";
-  if (apiKey && innertubeCtx && initialData) {
+  const parseDomTranscript = () => {
+    const domSegs = [...document.querySelectorAll("transcript-segment-view-model, ytd-transcript-segment-renderer")];
+    if (domSegs.length === 0) return "";
+    const lines = [];
+    let prev = "";
+    for (const node of domSegs) {
+      let ts = "";
+      let txt = "";
+      if (node.tagName.toLowerCase() === "transcript-segment-view-model") {
+        ts = pickText([".ytwTranscriptSegmentViewModelTimestamp"], node);
+        txt = pickText(["span[role='text']", ".yt-core-attributed-string"], node);
+        if (!txt) {
+          const rawLines = String(node.innerText || "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+          txt = rawLines.length > 0 ? rawLines[rawLines.length - 1] : "";
+          if (!ts && rawLines.length > 1) ts = rawLines[0];
+        }
+      } else {
+        ts = pickText([".segment-timestamp"], node);
+        txt = pickText([".segment-text", "yt-formatted-string.segment-text"], node);
+      }
+      txt = txt.replace(/\s+/g, " ").trim();
+      if (!txt || txt === prev) continue;
+      prev = txt;
+      lines.push(ts ? `[${ts}] ${txt}` : txt);
+      if (lines.length >= 800) break;
+    }
+    return lines.join("\n").slice(0, 22000);
+  };
+
+  transcript = parseDomTranscript();
+  if (!transcript) {
     try {
-      const tpParams = findNestedProp(initialData.engagementPanels || initialData, (obj) => {
-        const p = obj?.getTranscriptEndpoint?.params;
-        return typeof p === "string" && p.length > 8 ? p : null;
-      });
-      if (tpParams) {
-        const trResp = await fetch(`/youtubei/v1/get_transcript?key=${encodeURIComponent(apiKey)}&prettyPrint=false`, {
-          method: "POST",
-          credentials: "include",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ context: innertubeCtx, params: tpParams }),
-          signal: AbortSignal.timeout(10000),
-        });
-        if (trResp.ok) {
-          const trJson = await trResp.json().catch(() => null);
-          const segList = findNestedProp(trJson, (obj) =>
-            Array.isArray(obj?.initialSegments) && obj.initialSegments.length > 0 ? obj.initialSegments : null
-          );
-          if (Array.isArray(segList) && segList.length > 0) {
-            const lines = [];
-            let prev = "";
-            for (const item of segList) {
-              const seg = item?.transcriptSegmentRenderer;
-              if (!seg) continue;
-              const txt = readYtText(seg.snippet).replace(/\s+/g, " ").trim();
-              if (!txt || txt === prev) continue;
-              prev = txt;
-              const ts = readYtText(seg.startTimeText);
-              lines.push(ts ? `[${ts}] ${txt}` : txt);
-              if (lines.length >= 800) break;
-            }
-            if (lines.length > 0) {
-              transcript = lines.join("\n").slice(0, 22000);
-            }
-          }
+      const expBtn = document.querySelector("#description-inline-expander #expand, ytd-text-inline-expander #expand");
+      if (expBtn && typeof expBtn.click === "function") {
+        expBtn.click();
+        await sleepInPage(450);
+      }
+      const tBtn = document.querySelector("ytd-video-description-transcript-section-renderer button");
+      if (tBtn && typeof tBtn.click === "function") {
+        tBtn.click();
+        for (let i = 0; i < 14; i++) {
+          await sleepInPage(350);
+          transcript = parseDomTranscript();
+          if (transcript) break;
         }
       }
     } catch {}
@@ -889,23 +897,6 @@ export async function extractYouTubePostDeepInPage(targetUrl) {
     }
   }
 
-  if (!transcript) {
-    const domSegs = [...document.querySelectorAll("ytd-transcript-segment-renderer")];
-    if (domSegs.length > 0) {
-      const lines = [];
-      let prev = "";
-      for (const node of domSegs) {
-        const txt = pickText([".segment-text", "yt-formatted-string.segment-text"], node).replace(/\s+/g, " ").trim();
-        if (!txt || txt === prev) continue;
-        prev = txt;
-        const ts = pickText([".segment-timestamp"], node);
-        lines.push(ts ? `[${ts}] ${txt}` : txt);
-        if (lines.length >= 800) break;
-      }
-      transcript = lines.join("\n").slice(0, 22000);
-    }
-  }
-
   let fullText = "";
   if (desc && transcript) fullText = `${desc}\n\n【视频字幕】\n${transcript}`;
   else if (desc) fullText = desc;
@@ -923,40 +914,69 @@ export async function extractYouTubePostDeepInPage(targetUrl) {
   // so the client has real full-video frames ready for frame-capture remixing without MP4 CDN 403 (#579).
   let capturedFrames = 0;
   try {
-    if (videoEl && Number.isFinite(videoEl.duration) && videoEl.duration > 3 && videoEl.videoWidth > 0) {
+    if (videoEl) {
       const prevMuted = videoEl.muted;
       const prevTime = videoEl.currentTime;
       const wasPaused = videoEl.paused;
       videoEl.muted = true;
-      videoEl.pause();
-      const canvas = document.createElement("canvas");
-      const scale = Math.min(1, 960 / Math.max(videoEl.videoWidth, videoEl.videoHeight));
-      canvas.width = Math.max(1, Math.round(videoEl.videoWidth * scale));
-      canvas.height = Math.max(1, Math.round(videoEl.videoHeight * scale));
-      const ctx2d = canvas.getContext("2d");
-      const ratios = [0.1, 0.26, 0.42, 0.58, 0.74, 0.9];
-      const deadline = Date.now() + 6500;
-      for (const r of ratios) {
-        if (Date.now() > deadline) break;
-        const t = Math.max(0.5, Math.min(videoEl.duration - 0.5, videoEl.duration * r));
-        await new Promise((resolve) => {
-          let done = false;
-          const finish = () => { if (!done) { done = true; resolve(); } };
-          const timer = setTimeout(finish, 1100);
-          videoEl.addEventListener("seeked", () => { clearTimeout(timer); setTimeout(finish, 80); }, { once: true });
-          try { videoEl.currentTime = t; } catch { clearTimeout(timer); finish(); }
-        });
-        if (ctx2d && videoEl.videoWidth > 0) {
-          ctx2d.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
-          const dataUrl = canvas.toDataURL("image/jpeg", 0.84);
-          if (dataUrl && dataUrl.startsWith("data:image/jpeg;") && dataUrl.length > 4000) {
-            mediaUrls.push(dataUrl);
-            capturedFrames++;
-          }
+      // In background tabs Chrome pauses autoplay until play() is called muted; warm up decoder first.
+      if (videoEl.videoWidth === 0 || videoEl.readyState < 2) {
+        try { await videoEl.play(); } catch {}
+        for (let w = 0; w < 14; w++) {
+          if (videoEl.videoWidth > 0 && videoEl.readyState >= 2 && Number.isFinite(videoEl.duration) && videoEl.duration > 3) break;
+          await sleepInPage(250);
         }
       }
-      canvas.width = 0;
-      canvas.height = 0;
+      if (Number.isFinite(videoEl.duration) && videoEl.duration > 3 && videoEl.videoWidth > 0) {
+        const moviePlayer = document.querySelector("#movie_player");
+        const canvas = document.createElement("canvas");
+        const scale = Math.min(1, 960 / Math.max(videoEl.videoWidth, videoEl.videoHeight));
+        canvas.width = Math.max(1, Math.round(videoEl.videoWidth * scale));
+        canvas.height = Math.max(1, Math.round(videoEl.videoHeight * scale));
+        const ctx2d = canvas.getContext("2d");
+        const ratios = [0.12, 0.32, 0.55, 0.78];
+        const deadline = Date.now() + 10000;
+        const seenFrames = new Set();
+        for (const r of ratios) {
+          if (Date.now() > deadline) break;
+          const t = Math.max(1, Math.min(videoEl.duration - 1, videoEl.duration * r));
+          await new Promise((resolve) => {
+            let done = false;
+            const finish = () => { if (!done) { done = true; resolve(); } };
+            const timer = setTimeout(finish, 2200);
+            const onSeeked = () => {
+              // Wait briefly so YouTube MSE decodes the keyframe at target timestamp.
+              setTimeout(() => { clearTimeout(timer); finish(); }, 220);
+            };
+            videoEl.addEventListener("seeked", onSeeked, { once: true });
+            try {
+              if (moviePlayer && typeof moviePlayer.seekTo === "function") {
+                moviePlayer.seekTo(t, true);
+              } else {
+                videoEl.currentTime = t;
+              }
+            } catch {
+              clearTimeout(timer);
+              finish();
+            }
+          });
+          if (ctx2d && videoEl.videoWidth > 0) {
+            ctx2d.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
+            const dataUrl = canvas.toDataURL("image/jpeg", 0.84);
+            const fp = `${dataUrl.length}:${dataUrl.slice(0, 120)}:${dataUrl.slice(-60)}`;
+            if (dataUrl && dataUrl.startsWith("data:image/jpeg;") && dataUrl.length > 5000 && !seenFrames.has(fp)) {
+              seenFrames.add(fp);
+              mediaUrls.push(dataUrl);
+              capturedFrames++;
+            }
+          }
+        }
+        canvas.width = 0;
+        canvas.height = 0;
+        if (moviePlayer && typeof moviePlayer.seekTo === "function") {
+          try { moviePlayer.seekTo(prevTime, true); } catch {}
+        }
+      }
       try { videoEl.currentTime = prevTime; } catch {}
       videoEl.muted = prevMuted;
       if (!wasPaused) videoEl.play().catch(() => {});
@@ -991,15 +1011,34 @@ export async function extractYouTubePostDeepInPage(targetUrl) {
 
   if (apiKey && innertubeCtx && initialData) {
     try {
-      const cmtToken = findNestedProp(initialData, (obj) => {
-        if (obj?.sectionIdentifier === "comments-section") {
-          return findNestedProp(obj, (sub) => {
+      // YouTube watch pages use sectionIdentifier "comment-item-section" (or legacy "comments-section").
+      const isCommentSec = (obj) => {
+        const sid = String(obj?.sectionIdentifier || obj?.targetId || "");
+        return sid === "comment-item-section" || sid === "comments-section";
+      };
+      let cmtToken = "";
+      const primaryContents = initialData?.contents?.twoColumnWatchNextResults?.results?.results?.contents || [];
+      for (const c of primaryContents) {
+        const isr = c?.itemSectionRenderer;
+        if (isr && isCommentSec(isr)) {
+          cmtToken = findNestedProp(isr, (sub) => {
             const t = sub?.continuationCommand?.token;
             return typeof t === "string" && t.length >= 20 ? t : null;
-          }, 800);
+          }, 1200) || "";
+          if (cmtToken) break;
         }
-        return null;
-      });
+      }
+      if (!cmtToken) {
+        cmtToken = findNestedProp(initialData, (obj) => {
+          if (isCommentSec(obj)) {
+            return findNestedProp(obj, (sub) => {
+              const t = sub?.continuationCommand?.token;
+              return typeof t === "string" && t.length >= 20 ? t : null;
+            }, 1200);
+          }
+          return null;
+        }, 15000) || "";
+      }
       if (cmtToken) {
         const nxtResp = await fetch(`/youtubei/v1/next?key=${encodeURIComponent(apiKey)}&prettyPrint=false`, {
           method: "POST",
@@ -1022,25 +1061,26 @@ export async function extractYouTubePostDeepInPage(targetUrl) {
               pushComment(auth, txt, parseCount(likeS), pubT);
             }
           }
-          if (topComments.length === 0) {
-            const endpoints = nxt?.onResponseReceivedEndpoints || [];
-            for (const ep of endpoints) {
-              const items =
-                ep?.reloadContinuationItemsCommand?.continuationItems ||
-                ep?.appendContinuationItemsAction?.continuationItems ||
-                [];
-              for (const it of items) {
-                if (!commentsCount && it?.commentsHeaderRenderer?.countText) {
-                  commentsCount = parseCount(readYtText(it.commentsHeaderRenderer.countText));
-                }
+          const endpoints = nxt?.onResponseReceivedEndpoints || [];
+          for (const ep of endpoints) {
+            const items =
+              ep?.reloadContinuationItemsCommand?.continuationItems ||
+              ep?.appendContinuationItemsAction?.continuationItems ||
+              [];
+            for (const it of items) {
+              if (!commentsCount && it?.commentsHeaderRenderer?.countText) {
+                commentsCount = parseCount(readYtText(it.commentsHeaderRenderer.countText));
+              }
+              if (topComments.length < 20) {
                 const cr = it?.commentThreadRenderer?.comment?.commentRenderer;
-                if (!cr) continue;
-                pushComment(
-                  readYtText(cr.authorText),
-                  readYtText(cr.contentText),
-                  parseCount(readYtText(cr.voteCount)),
-                  readYtText(cr.publishedTimeText)
-                );
+                if (cr) {
+                  pushComment(
+                    readYtText(cr.authorText),
+                    readYtText(cr.contentText),
+                    parseCount(readYtText(cr.voteCount)),
+                    readYtText(cr.publishedTimeText)
+                  );
+                }
               }
             }
           }

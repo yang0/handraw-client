@@ -5,7 +5,7 @@
 import { openBackgroundTab } from "./bg-tab.js";
 
 const RADAR_ALARM_NAME = "handraw-radar-poll";
-export const WORKER_VERSION = "1.3.13";
+export const WORKER_VERSION = "1.3.14";
 const DOUYIN_COOLDOWN_MS = 15000;
 const X_COOLDOWN_MS = 15000;
 const XHS_MIN_COOLDOWN_MS = 45000;
