@@ -3,7 +3,7 @@ import { ensureYouTubeLocalVideo } from "../yt-ejs-solver.js";
 import { createCardSizeSwitcher, masonry } from "../masonry.js";
 import { createTextModelPicker } from "../skills-ui.js";
 import { openClipperSetupModal } from "./inspirations.js";
-import { createHotRanksController, createTopicSearchController, openCloudBillingHistoryModal, openCloudSyncConfirmModal, renderCloudAccountSearchPane, triggerCloudPostDetailWithConfirm } from "./viral_cloud.js";
+import { createHotRanksController, createTopicSearchController, openCloudBillingHistoryModal, openCloudSyncConfirmModal, renderCloudAccountSearchPane, resolveExternalPostLink, triggerCloudPostDetailWithConfirm } from "./viral_cloud.js";
 
 const PLATFORM_META = {
   douyin: { label: "抖音", short: "抖音", tone: "dy" },
@@ -699,8 +699,9 @@ export async function renderViral(root, ctx) {
         const res = await api("POST", "/api/viral/cloud/open-item", item);
         if (res?.post) {
           void openRadarPostModal(res.post, null);
-        } else if (item?.sourceUrl) {
-          openURL(item.sourceUrl);
+        } else {
+          const ext = resolveExternalPostLink(item);
+          if (ext?.url) openURL(ext.url);
         }
       } catch (err) {
         toast(err?.message || "打开详情失败");
@@ -4015,14 +4016,17 @@ export async function renderViral(root, ctx) {
           )
         ),
         el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexShrink: 0 } },
-          validSourceUrl
-            ? el("button", {
-                type: "button",
-                class: "btn btn-sm",
-                title: validSourceUrl,
-                onClick: () => openURL(validSourceUrl),
-              }, "原帖 ↗")
-            : null,
+          (() => {
+            const ext = resolveExternalPostLink(post);
+            return ext
+              ? el("button", {
+                  type: "button",
+                  class: "btn btn-sm",
+                  title: ext.title,
+                  onClick: () => openURL(ext.url),
+                }, ext.isSearchFallback ? ext.label : "原帖 ↗")
+              : null;
+          })(),
           el("button", {
             type: "button",
             class: "vr-studio-icon-btn",
@@ -6290,9 +6294,12 @@ export async function renderViral(root, ctx) {
                 onClick: async () => toast(await copyText(it.sourceUrl) ? "✓ 已复制链接" : "复制失败"),
               }, "复制链接")
             : null,
-          it.sourceUrl
-            ? el("button", { type: "button", class: "btn btn-sm", title: it.sourceUrl, onClick: () => openURL(it.sourceUrl) }, "原帖 ↗")
-            : null,
+          (() => {
+            const ext = resolveExternalPostLink(it);
+            return ext
+              ? el("button", { type: "button", class: "btn btn-sm", title: ext.title, onClick: () => openURL(ext.url) }, ext.isSearchFallback ? ext.label : "原帖 ↗")
+              : null;
+          })(),
           el("button", {
             type: "button",
             class: "vr-studio-icon-btn is-danger",

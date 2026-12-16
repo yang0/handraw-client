@@ -317,6 +317,30 @@ function safeExternalHttpURL(raw) {
   return "";
 }
 
+export function resolveExternalPostLink(item) {
+  const safeUrl = safeExternalHttpURL(item?.sourceUrl);
+  const plat = String(item?.platform || "").toLowerCase();
+  const isXhs = plat === "xiaohongshu" || (safeUrl && /xiaohongshu\.com/i.test(safeUrl));
+  if (isXhs) {
+    const hasToken = Boolean(safeUrl && /[?&]xsec_token=[^&]+/i.test(safeUrl));
+    if (!hasToken) {
+      const title = String(item?.title || "").replace(/\s+/g, " ").trim().slice(0, 36);
+      const author = String(item?.authorName || "").replace(/\s+/g, " ").trim().slice(0, 20);
+      const q = [title, author].filter(Boolean).join(" ").trim();
+      if (q) {
+        return {
+          url: `https://www.xiaohongshu.com/search_result?keyword=${encodeURIComponent(q)}&source=web_search_result_notes`,
+          label: "搜原贴 ↗",
+          title: "小红书裸链缺少 xsec_token 会提示无法浏览；点击前往小红书站内按标题+作者直达原贴",
+          isSearchFallback: true,
+        };
+      }
+    }
+  }
+  if (!safeUrl) return null;
+  return { url: safeUrl, label: "原文 ↗", title: safeUrl, isSearchFallback: false };
+}
+
 function computeLowFanSignal(item) {
   const m = item?.metrics || {};
   const followers = Number(m.followers || 0);
@@ -361,7 +385,7 @@ function renderCloudCardsGrid(wrap, items, {
     const lf = computeLowFanSignal(it);
     const saveKey = it.id || `${keyPrefix}:${i}`;
     const isSaved = savedKeys?.has(saveKey);
-    const safeUrl = safeExternalHttpURL(it.sourceUrl);
+    const extLink = resolveExternalPostLink(it);
     const canTrackAuthor = Boolean(
       it.authorName && (it.platform === "wechat_article" || it.platform === "wechat_channels")
     );
@@ -417,8 +441,8 @@ function renderCloudCardsGrid(wrap, items, {
     const handleOpenDetail = () => {
       if (onOpenRankItem) {
         void onOpenRankItem(it);
-      } else if (safeUrl) {
-        openURL(safeUrl);
+      } else if (extLink?.url) {
+        openURL(extLink.url);
       }
     };
 
@@ -480,8 +504,8 @@ function renderCloudCardsGrid(wrap, items, {
             el("div", { class: "vr-rank-card-acts" },
               saveBtn,
               trackBtn,
-              safeUrl
-                ? el("button", { type: "button", class: "btn btn-sm btn-ghost", onClick: () => openURL(safeUrl) }, "原文 ↗")
+              extLink
+                ? el("button", { type: "button", class: "btn btn-sm btn-ghost", title: extLink.title, onClick: () => openURL(extLink.url) }, extLink.label)
                 : null
             )
           )
