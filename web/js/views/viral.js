@@ -7271,7 +7271,7 @@ export async function renderViral(root, ctx) {
             class: "btn btn-sm" + (trDownloadOpen ? " is-active" : ""),
             disabled: trDownloading,
             "aria-expanded": String(trDownloadOpen),
-            title: "下载逐字稿（逐字时间戳 / 分句时间轴 / 纯文本 / JSON / SRT / Markdown）",
+            title: "下载逐字稿（逐字时间戳 .txt / 火山原始 .json / .srt 字幕）",
             onClick: (e) => {
               e.stopPropagation();
               trDownloadOpen = !trDownloadOpen;
@@ -7295,63 +7295,38 @@ export async function renderViral(root, ctx) {
 
             const menuNodes = [
               el("div", { class: "vr-tr-dl-head" },
-                activeVariant === "clean" ? "导出 ✨ AI 整理稿 / 火山原始逐字稿" : "选择要下载的逐字稿格式"
+                activeVariant === "clean" ? "选择要下载的内容" : "选择要下载的逐字稿格式"
               ),
             ];
             if (activeVariant === "clean") {
               menuNodes.push(
-                makeDlItem("✨ AI 整理稿 (.txt)", "含钩子/要点/正文", { format: "txt", variant: "clean" }),
-                makeDlItem("📝 AI 整理稿 (.md)", "Markdown 结构稿", { format: "md", variant: "clean" }),
-                el("div", { class: "vr-tr-dl-sep" }, "下载火山原始逐字稿")
+                makeDlItem("✨ AI 整理口播稿 (.md)", "含钩子、要点与整理正文", { format: "md", variant: "clean" }),
+                el("div", { class: "vr-tr-dl-sep" }, "火山原始逐字稿")
               );
             }
             menuNodes.push(
-              makeDlItem("⏱ 逐字时间戳逐字稿 (.txt)", wordCount > 0 ? `共 ${wordCount} 个单字/词毫秒级时间戳` : "旧版识别仅含句级，重提可获取", {
+              makeDlItem("⏱ 逐字时间戳 (.txt)", wordCount > 0 ? `共 ${wordCount} 个单字/词毫秒级时间戳` : "旧版识别仅含句级，重提可获取", {
                 format: "txt",
                 variant: "raw",
                 granularity: "word",
               }, {
                 disabled: wordCount === 0,
                 tooltip: wordCount === 0
-                  ? "当前条目提取于旧版接口，仅保留了分句时间戳；点击上方「重提」（且服务端升级后）即可获得每个字的毫秒级时间戳"
+                  ? "当前条目提取于旧版接口，仅保留了分句时间戳；点击上方「重提」即可获得每个字的毫秒级时间戳"
                   : "导出火山引擎返回的每个字/词精确起止时间",
               }),
-              makeDlItem("📄 最原始纯文本 (.txt)", "无标题/无时间戳纯文本", {
-                format: "txt",
-                variant: "raw",
-                includeTimestamps: false,
-                rawOnly: true,
-              }),
-              makeDlItem("🕒 分句时间轴 (.txt)", segCount > 0 ? `共 ${segCount} 句 · 含 [00:12] 时间点` : "无时间轴分段", {
-                format: "txt",
-                variant: "raw",
-                includeTimestamps: true,
-                rawOnly: false,
-              }, {
-                disabled: segCount === 0,
-                tooltip: segCount === 0 ? "当前逐字稿暂无时间轴分段" : "导出带 [00:12] 分句时间轴的逐字稿",
-              }),
-              makeDlItem("🧾 火山原始数据 (.json)", wordCount > 0 ? "含 segments 与 words[] 逐字数据" : "含 rawText 与分句 segments", {
+              makeDlItem("🧾 火山原始数据 (.json)", wordCount > 0 ? "含 rawText 与 words[] 逐字数据" : "含 rawText 与分句 segments", {
                 format: "json",
                 variant: "raw",
               }),
-              makeDlItem("🎬 SRT 字幕 (.srt)", segCount > 0 ? "剪映 / PR 时间轴" : "无时间轴分段", {
+              makeDlItem("🎬 SRT 字幕 (.srt)", segCount > 0 ? "剪映 / PR 标准时间轴字幕" : "无时间轴分段", {
                 format: "srt",
                 variant: "raw",
               }, {
                 disabled: segCount === 0,
-                tooltip: segCount === 0 ? "当前逐字稿暂无时间轴分段，请选择 TXT / JSON" : "导出标准 SRT 字幕文件",
+                tooltip: segCount === 0 ? "当前逐字稿暂无时间轴分段" : "导出标准 SRT 字幕文件",
               })
             );
-            if (activeVariant !== "clean") {
-              menuNodes.push(
-                makeDlItem("📝 Markdown 文稿 (.md)", "含视频标题与来源", {
-                  format: "md",
-                  variant: "raw",
-                  includeTimestamps: true,
-                })
-              );
-            }
 
             const dlPop = el("div", {
               class: "vr-tr-dl-popover",
