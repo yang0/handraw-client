@@ -619,6 +619,21 @@ function normalizeParametersNode(n, catalog) {
   }
   out.fields = cleanFields;
   out.fieldOrder = order;
+  const pLen = cleanFields.prompt.length;
+  const rawThemeRefs = Array.isArray(out.themeRefs) ? out.themeRefs : [];
+  const rawThemeHints = Array.isArray(out.themeRefHints) ? out.themeRefHints : [];
+  const cleanThemeRefs = [];
+  const cleanThemeHints = [];
+  for (let i = 0; i < pLen; i++) {
+    const hint = String(rawThemeHints[i] || "").trim();
+    cleanThemeHints.push(hint);
+    cleanThemeRefs.push(normalizeRefList(Array.isArray(rawThemeRefs[i]) ? rawThemeRefs[i] : [], "角色长相", hint));
+  }
+  out.themeRefs = cleanThemeRefs;
+  out.themeRefHints = cleanThemeHints;
+  if (!rawNodeMode && pLen > 1 && Array.isArray(cleanFields.layout) && cleanFields.layout.length === pLen && (cleanFields.style1?.length || 1) <= 1) {
+    out.mode = "zip";
+  }
   return out;
 }
 
@@ -1351,13 +1366,56 @@ export async function renderCanvas(host, ctx, params = {}) {
     renderWorkspace();
   }
 
+  function buildParametersFieldSources(node) {
+    const order = (node.fieldOrder || Object.keys(node.fields || {})).filter((f) => hasOwn(node.fields || {}, f));
+    const tRefs = Array.isArray(node.themeRefs) ? node.themeRefs : [];
+    const hasAnyThemeRef = tRefs.some((g) => Array.isArray(g) && normalizeRefList(g).length > 0);
+    const fieldSources = order.map((f) => {
+      const rawField = node.fields[f];
+      const rawVals = Array.isArray(rawField) ? rawField : coerceCanvasParamFieldArray(f, rawField, catalog);
+      if (f === "prompt" && hasAnyThemeRef) {
+        return {
+          field: "prompt",
+          name: PARAM_LABELS.prompt || "主题",
+          values: rawVals,
+          combinedRows: rawVals.map((pVal, idx) => {
+            const pageRefs = normalizeRefList(Array.isArray(tRefs[idx]) ? tRefs[idx] : []);
+            return pageRefs.length ? { prompt: pVal, refs: pageRefs } : { prompt: pVal };
+          }),
+        };
+      }
+      return {
+        field: f,
+        name: PARAM_LABELS[f] || f,
+        values: f === "refs"
+          ? (rawVals.length ? rawVals.map((g) => normalizeRefList(Array.isArray(g) ? g : [g])) : [[]])
+          : rawVals,
+      };
+    });
+    if (hasOwn(node.fields || {}, "layout")) {
+      fieldSources.push(
+        { field: "comicNarration", name: "旁白", values: [node.comicNarration !== false] },
+        { field: "comicBubble", name: "气泡文字", values: [node.comicBubble !== false] }
+      );
+    }
+    return fieldSources;
+  }
+
   // ==================== Graph Matching & Cartesian / Zip Engine ====================
   function upstreamSources(nodeId, visited = new Set()) {
     if (visited.has(nodeId)) return [];
     visited.add(nodeId);
     const inEdges = dedupeGraphEdges(state.graph.edges.filter((e) => e.to === nodeId));
+    // Process global reference nodes before parameter nodes so shared characters are always 图1 and per-page characters follow as 图2+.
+    const orderedEdges = [...inEdges].sort((a, b) => {
+      const na = state.graph.nodes.find((n) => n.id === a.from);
+      const nb = state.graph.nodes.find((n) => n.id === b.from);
+      const wa = na?.type === "reference" ? 0 : 1;
+      const wb = nb?.type === "reference" ? 0 : 1;
+      return wa - wb;
+    });
     const list = [];
-    for (const edge of inEdges) {
+    for (const edge of orderedEdges) {
       const src = state.graph.nodes.find((n) => n.id === edge.from);
       if (!src) continue;
       if (src.type === "reference") {
@@ -1395,26 +1453,7 @@ export async function renderCanvas(host, ctx, params = {}) {
             : null,
         });
       } else if (src.type === "parameters") {
-        const order = src.fieldOrder || Object.keys(src.fields || {});
-        const fieldSources = order
-          .filter((f) => hasOwn(src.fields || {}, f))
-          .map((f) => {
-            const rawField = src.fields[f];
-            const rawVals = Array.isArray(rawField) ? rawField : (rawField != null && rawField !== "" ? [rawField] : []);
-            return {
-              field: f,
-              name: PARAM_LABELS[f] || f,
-              values: f === "refs"
-                ? (rawVals.length ? rawVals.map((g) => normalizeRefList(Array.isArray(g) ? g : [g])) : [[]])
-                : rawVals,
-            };
-          });
-        if (hasOwn(src.fields || {}, "layout")) {
-          fieldSources.push(
-            { field: "comicNarration", name: "旁白", values: [src.comicNarration !== false] },
-            { field: "comicBubble", name: "气泡文字", values: [src.comicBubble !== false] }
-          );
-        }
+        const fieldSources = buildParametersFieldSources(src);
         const combined = expandSourceList(fieldSources, src.mode || "cartesian");
         list.push({
           combinedRows: combined.rows,
@@ -4493,8 +4532,21 @@ export async function renderCanvas(host, ctx, params = {}) {
           class: "btn btn-sm",
           style: { padding: "1px 6px", fontSize: "10.5px" },
           onClick: () => {
-            if (values.length === 1) values[0] = initialCandidate(fieldName, catalog, [val]);
-            else values.splice(idx, 1);
+            if (values.length === 1) {
+              values[0] = initialCandidate(fieldName, catalog, [val]);
+              if (fieldName === "prompt" && node?.type === "parameters") {
+                if (!Array.isArray(node.themeRefs)) node.themeRefs = [[]];
+                else node.themeRefs[0] = [];
+                if (!Array.isArray(node.themeRefHints)) node.themeRefHints = [""];
+                else node.themeRefHints[0] = "";
+              }
+            } else {
+              values.splice(idx, 1);
+              if (fieldName === "prompt" && node?.type === "parameters") {
+                if (Array.isArray(node.themeRefs)) node.themeRefs.splice(idx, 1);
+                if (Array.isArray(node.themeRefHints)) node.themeRefHints.splice(idx, 1);
+              }
+            }
             recordEdit(true);
           },
         }, "移除")
@@ -4514,6 +4566,87 @@ export async function renderCanvas(host, ctx, params = {}) {
         ta.value = String(val || "");
         ta.addEventListener("input", () => { values[idx] = ta.value; recordEdit(false); });
         card.appendChild(ta);
+
+        if (node?.type === "parameters") {
+          if (!Array.isArray(node.themeRefs)) node.themeRefs = [];
+          if (!Array.isArray(node.themeRefHints)) node.themeRefHints = [];
+          while (node.themeRefs.length < values.length) node.themeRefs.push([]);
+          while (node.themeRefHints.length < values.length) node.themeRefHints.push("");
+          const hint = String(node.themeRefHints[idx] || "").trim();
+          const pageRefs = normalizeRefList(Array.isArray(node.themeRefs[idx]) ? node.themeRefs[idx] : [], "角色长相", hint);
+          const openThemeRefPicker = () => {
+            openRefPickerForList(pageRefs, {
+              defaultRole: "角色长相",
+              defaultNote: hint,
+              title: hint ? `选择「${hint}」参考图（仅主题 ${idx + 1} 生效）` : `选择主题 ${idx + 1} 专属参考图`,
+              onPicked: (next) => {
+                node.themeRefs[idx] = next;
+                recordEdit(true);
+              },
+            });
+          };
+
+          const slotWrap = el("div", { class: "pc-theme-ref-slot" + (pageRefs.length ? " has-refs" : (hint ? " has-hint" : "")) });
+          if (!pageRefs.length) {
+            slotWrap.appendChild(el("button", {
+              type: "button",
+              class: "pc-theme-ref-add-btn" + (hint ? " is-hinted" : ""),
+              title: "只对当前这 1 页生效的角色或场景参考图（会自动与外部固定角色合并，不会串到其他页）",
+              onClick: openThemeRefPicker,
+            }, hint ? `📎 本页专属 · 待选图：${hint}` : "＋ 本页专属角色 / 参考图（仅本页生效）"));
+          } else {
+            slotWrap.appendChild(el("div", { class: "pc-theme-ref-head" },
+              el("span", { class: "pc-theme-ref-label" },
+                `📎 本页专属（${pageRefs.length} 张 · 仅主题 ${idx + 1} 生效）`
+              ),
+              el("button", {
+                type: "button",
+                class: "pc-theme-ref-mini-btn",
+                onClick: openThemeRefPicker,
+              }, "＋ 选图 / 更换")
+            ));
+            const chipsRow = el("div", { class: "pc-theme-ref-chips" });
+            pageRefs.forEach((refItem, rIdx) => {
+              const nameInput = el("input", {
+                type: "text",
+                class: "pc-theme-ref-note",
+                value: refItem.note || "",
+                placeholder: hint || "角色名/作用（如：反派老板）",
+                "aria-label": `主题 ${idx + 1} 专属参考图 ${rIdx + 1} 说明`,
+              });
+              nameInput.addEventListener("input", () => {
+                pageRefs[rIdx].note = nameInput.value;
+                node.themeRefs[idx] = pageRefs;
+                recordEdit(false);
+              });
+              chipsRow.appendChild(el("div", { class: "pc-theme-ref-chip" },
+                el("div", {
+                  class: "pc-theme-ref-thumb",
+                  title: "点击查看大图",
+                  onClick: () => openImageLightbox(refItem.path, refItem.note || refItem.label || `主题 ${idx + 1} 专属参考`),
+                }, bindLocalImgFallback(el("img", { src: localImg(refItem.path), alt: refItem.label || "" }), { compact: true })),
+                el("div", { class: "pc-theme-ref-chip-body" },
+                  el("div", { class: "row", style: { alignItems: "center", justifyContent: "space-between", gap: "4px" } },
+                    el("span", { class: "pc-theme-ref-chip-name", title: refItem.label || "" }, refItem.label || `专属图 ${rIdx + 1}`),
+                    el("button", {
+                      type: "button",
+                      class: "pc-theme-ref-del",
+                      "aria-label": "移除本页参考图",
+                      title: "移除",
+                      onClick: () => {
+                        node.themeRefs[idx] = pageRefs.filter((_, j) => j !== rIdx);
+                        recordEdit(true);
+                      },
+                    }, "✕")
+                  ),
+                  nameInput
+                )
+              ));
+            });
+            slotWrap.appendChild(chipsRow);
+          }
+          card.appendChild(slotWrap);
+        }
       } else if (fieldName === "text") {
         const formatTextStats = (s) => {
           const str = String(s || "");
@@ -4748,6 +4881,12 @@ export async function renderCanvas(host, ctx, params = {}) {
       class: "pc-add-candidate",
       onClick: () => {
         values.push(initialCandidate(fieldName, catalog, values));
+        if (fieldName === "prompt" && node?.type === "parameters") {
+          if (!Array.isArray(node.themeRefs)) node.themeRefs = [];
+          if (!Array.isArray(node.themeRefHints)) node.themeRefHints = [];
+          while (node.themeRefs.length < values.length) node.themeRefs.push([]);
+          while (node.themeRefHints.length < values.length) node.themeRefHints.push("");
+        }
         recordEdit(true);
       },
     }, fieldName === "refs" ? "＋ 添加下一组参考图方案" : `＋ 添加${PARAM_LABELS[fieldName] || fieldName}候选`));
@@ -4758,17 +4897,7 @@ export async function renderCanvas(host, ctx, params = {}) {
   function buildMatchingBlock(node, isGuided = false) {
     const outInfo = node.type === "output" ? expandOutputNode(node) : null;
     const sources = node.type === "parameters"
-      ? (node.fieldOrder || Object.keys(node.fields || {})).filter((f) => hasOwn(node.fields || {}, f)).map((f) => {
-          const rawField = node.fields[f];
-          const arr = Array.isArray(rawField) ? rawField : coerceCanvasParamFieldArray(f, rawField, catalog);
-          return {
-            field: f,
-            name: PARAM_LABELS[f] || f,
-            values: f === "refs"
-              ? (arr.length ? arr.map((g) => normalizeRefList(Array.isArray(g) ? g : [g])) : [[]])
-              : arr,
-          };
-        })
+      ? buildParametersFieldSources(node)
       : upstreamSources(node.id);
     const expanded = expandRowsFromSources(sources, node.mode || "cartesian");
     const box = el("div", { class: "pc-matching-preview" });
@@ -4806,6 +4935,17 @@ export async function renderCanvas(host, ctx, params = {}) {
         const valsWrap = el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", minWidth: "0" } });
         Object.keys(PARAM_LABELS).forEach((fk) => {
           if (!hasOwn(row, fk)) return;
+          if (fk === "refs") {
+            const refItems = normalizeRefList(row[fk]);
+            refItems.slice(0, 4).forEach((r, ri) => {
+              const shortTag = (r.note || r.label || r.role || `图${ri + 1}`).slice(0, 12);
+              valsWrap.appendChild(el("span", { class: "pc-match-ref-pill", title: r.note || r.label || `参考图 ${ri + 1}` },
+                bindLocalImgFallback(el("img", { src: localImg(r.path), alt: "" }), { compact: true }),
+                shortTag
+              ));
+            });
+            return;
+          }
           const info = formatValueSummary(fk, row[fk]);
           if (!info.text) return;
           valsWrap.appendChild(el("span", { style: { display: "inline-flex", alignItems: "center", gap: "3px" } },
@@ -5177,13 +5317,13 @@ export async function renderCanvas(host, ctx, params = {}) {
           class: "pc-ref-mode-btn",
           "aria-pressed": String(curMode === "bundle"),
           onClick: () => { node.refMode = "bundle"; recordEdit(true); },
-        }, el("strong", null, "固定组合"), el("span", null, "全部参考图同用于每张")),
+        }, el("strong", null, "每张都带上"), el("span", null, "全篇每页都会出现")),
         el("button", {
           type: "button",
           class: "pc-ref-mode-btn",
           "aria-pressed": String(curMode === "variants"),
           onClick: () => { node.refMode = "variants"; recordEdit(true); },
-        }, el("strong", null, "候选轮换"), el("span", null, "每张图参与批量交叉"))
+        }, el("strong", null, "轮流换着画"), el("span", null, "多张图轮流对比测试"))
       ));
       body.appendChild(renderReferenceItemsEditor(node.refs || [], {
         defaultRole: node.defaultRole || "角色长相",
@@ -5195,7 +5335,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       }));
       if (!(node.refs || []).length) {
         body.appendChild(el("span", { class: "muted", style: { fontSize: "11px" } },
-          "💡 多个参考图节点连到同一出图/组合节点时，会自动合并为图 1、图 2 并按作用注入提示词。"
+          "💡 放这里的角色/参考图会自动出现在每一页；如果某个角色只出现在单独一页，直接在「出图参数」对应主题下方点「＋ 本页专属角色」即可。"
         ));
       }
     } else if (node.type === "parameters") {
@@ -5299,6 +5439,19 @@ export async function renderCanvas(host, ctx, params = {}) {
           el("div", { class: "row", style: { gap: "5px" } }, el("span", { class: "muted" }, "张数"), repIn)
         ),
         el("div", { class: "badge" + (exp.error ? " badge-warn" : " badge-accent"), dataset: { outputSummary: node.id } }, exp.error || `预计输出 ${exp.count} 张 · ${curRes.toUpperCase()}`),
+        (!exp.error && hasRefs && exp.items.length > 0)
+          ? el("div", { class: "pc-output-ref-map" },
+              ...exp.items.slice(0, 4).map((it, ii) => el("div", { class: "pc-output-ref-row" },
+                el("span", { class: "muted mono", style: { fontSize: "10.5px", flexShrink: 0 } }, `#${ii + 1}`),
+                ...(it.refSpecs || []).slice(0, 3).map((r, ri) => el("span", { class: "pc-match-ref-pill", title: r.note || r.label || `参考图 ${ri + 1}` },
+                  bindLocalImgFallback(el("img", { src: localImg(r.path), alt: "" }), { compact: true }),
+                  (r.note || r.label || r.role || `图${ri + 1}`).slice(0, 10)
+                )),
+                !(it.refSpecs || []).length ? el("span", { class: "muted", style: { fontSize: "10.5px" } }, "无参考图") : null
+              )),
+              exp.items.length > 4 ? el("span", { class: "muted", style: { fontSize: "10.5px" } }, `…其余 ${exp.items.length - 4} 张见「预览清单」`) : null
+            )
+          : null,
         refWarn,
         el("div", { class: "row", style: { flexWrap: "wrap", gap: "6px" } },
           el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => runOutputNode(node, false) }, "▶ 运行生成"),

@@ -3,7 +3,9 @@ package server
 import (
 	"fmt"
 	"math"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -400,6 +402,207 @@ func sanitizeArchitectParametersNode(nm map[string]any, defaultStyle string) {
 
 	nm["fields"] = cleanFields
 	nm["fieldOrder"] = order
+
+	// Sanitize per-theme exclusive reference hints & slots aligned to fields.prompt length.
+	promptCount := 1
+	if prompts, ok := cleanFields["prompt"].([]string); ok && len(prompts) > 0 {
+		promptCount = len(prompts)
+	}
+	rawHints := nm["themeRefHints"]
+	if rawHints == nil {
+		for _, alias := range []string{"theme_ref_hints", "pageRefHints", "page_ref_hints"} {
+			if v, ok := nm[alias]; ok {
+				rawHints = v
+				delete(nm, alias)
+				break
+			}
+		}
+	}
+	hasNonEmptyHint := false
+	if rawHints != nil {
+		hints := make([]string, promptCount)
+		switch hv := rawHints.(type) {
+		case []string:
+			for i := 0; i < promptCount && i < len(hv); i++ {
+				hints[i] = strings.TrimSpace(hv[i])
+				if hints[i] != "" {
+					hasNonEmptyHint = true
+				}
+			}
+		case []any:
+			for i := 0; i < promptCount && i < len(hv); i++ {
+				hints[i] = strings.TrimSpace(asString(hv[i]))
+				if hints[i] != "" {
+					hasNonEmptyHint = true
+				}
+			}
+		}
+		if hasNonEmptyHint {
+			nm["themeRefHints"] = hints
+		} else {
+			delete(nm, "themeRefHints")
+		}
+	}
+	if rawThemeRefs, exists := nm["themeRefs"]; exists {
+		if arr, ok := rawThemeRefs.([]any); ok {
+			cleanSlots := make([][]any, promptCount)
+			hasAnyRef := false
+			for i := 0; i < promptCount; i++ {
+				if i < len(arr) {
+					if slot, okSlot := arr[i].([]any); okSlot && len(slot) > 0 {
+						cleanSlots[i] = slot
+						hasAnyRef = true
+						continue
+					}
+				}
+				cleanSlots[i] = []any{}
+			}
+			if hasAnyRef {
+				nm["themeRefs"] = cleanSlots
+			} else {
+				delete(nm, "themeRefs")
+			}
+		} else {
+			delete(nm, "themeRefs")
+		}
+	}
+
+	// Smart default mode: multi-page storyboard with 1-to-1 per-page layouts or per-page role hints
+	// (and at most 1 style & 1 ratio) should pair sequentially ("zip") rather than exploding into N*N Cartesian pairs.
+	styleLen := candidateSliceLen(cleanFields["style1"])
+	layoutLen := candidateSliceLen(cleanFields["layout"])
+	ratioLen := candidateSliceLen(cleanFields["ratio"])
+	if promptCount > 1 && styleLen <= 1 && ratioLen <= 1 {
+		if hasNonEmptyHint || layoutLen == promptCount {
+			nm["mode"] = "zip"
+		}
+	}
+}
+
+func candidateSliceLen(v any) int {
+	switch s := v.(type) {
+	case []string:
+		return len(s)
+	case []any:
+		return len(s)
+	default:
+		return 0
+	}
+}
+
+var (
+	reThemeRefIndexArabic  = regexp.MustCompile(`(?:主题|分镜|场景|第)\s*([1-9]\d?)(?:\s*[页张幕组])?`)
+	reThemeRefIndexOrdinal = regexp.MustCompile(`([1-9]\d?)\s*号(?:主题|分镜|场景|页)`)
+	reThemeRefIndexChinese = regexp.MustCompile(`(?:主题|分镜|场景|第)\s*([一二三四五六七八九十])(?:\s*[页张幕组])?`)
+)
+
+func parsePerThemeRefIndex(title string) int {
+	t := strings.TrimSpace(title)
+	if t == "" {
+		return 0
+	}
+	if m := reThemeRefIndexArabic.FindStringSubmatch(t); len(m) == 2 {
+		if n, err := strconv.Atoi(m[1]); err == nil && n > 0 {
+			return n
+		}
+	}
+	if m := reThemeRefIndexOrdinal.FindStringSubmatch(t); len(m) == 2 {
+		if n, err := strconv.Atoi(m[1]); err == nil && n > 0 {
+			return n
+		}
+	}
+	if m := reThemeRefIndexChinese.FindStringSubmatch(t); len(m) == 2 {
+		cn := map[string]int{"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
+		if n := cn[m[1]]; n > 0 {
+			return n
+		}
+	}
+	return 0
+}
+
+// foldPerThemeReferenceNodes folds redundant empty per-theme reference nodes (e.g. "主题1专属角色参考图",
+// "主题2专属角色参考图", "主题3专属角色参考图") into parameters.themeRefHints so shared global characters stay
+// on one reference node while per-page characters live inside each theme card without cross-page leakage.
+func foldPerThemeReferenceNodes(
+	nodes []map[string]any,
+	nodeByID map[string]map[string]any,
+) ([]map[string]any, map[string]map[string]any) {
+	var paramNode map[string]any
+	promptCount := 0
+	for _, n := range nodes {
+		if asString(n["type"]) != "parameters" {
+			continue
+		}
+		fields, _ := n["fields"].(map[string]any)
+		if fields == nil {
+			continue
+		}
+		if cnt := candidateSliceLen(fields["prompt"]); cnt >= 2 {
+			paramNode = n
+			promptCount = cnt
+			break
+		}
+	}
+	if paramNode == nil || promptCount < 2 {
+		return nodes, nodeByID
+	}
+
+	hints := make([]string, promptCount)
+	switch existing := paramNode["themeRefHints"].(type) {
+	case []string:
+		for i := 0; i < promptCount && i < len(existing); i++ {
+			hints[i] = strings.TrimSpace(existing[i])
+		}
+	case []any:
+		for i := 0; i < promptCount && i < len(existing); i++ {
+			hints[i] = strings.TrimSpace(asString(existing[i]))
+		}
+	}
+
+	foldedIDs := map[string]bool{}
+	for _, n := range nodes {
+		if asString(n["type"]) != "reference" {
+			continue
+		}
+		// Never drop a reference node that already holds real uploaded/selected images.
+		if refs, ok := n["refs"].([]any); ok && len(refs) > 0 {
+			continue
+		}
+		title := strings.TrimSpace(asString(n["title"]))
+		idx := parsePerThemeRefIndex(title)
+		if idx < 1 || idx > promptCount {
+			continue
+		}
+		slot := idx - 1
+		if hints[slot] == "" {
+			hints[slot] = title
+		} else if !strings.Contains(hints[slot], title) {
+			hints[slot] = hints[slot] + " / " + title
+		}
+		foldedIDs[asString(n["id"])] = true
+	}
+
+	if len(foldedIDs) == 0 {
+		return nodes, nodeByID
+	}
+
+	paramNode["themeRefHints"] = hints
+	fields, _ := paramNode["fields"].(map[string]any)
+	if fields != nil && candidateSliceLen(fields["style1"]) <= 1 && candidateSliceLen(fields["ratio"]) <= 1 {
+		paramNode["mode"] = "zip"
+	}
+
+	kept := make([]map[string]any, 0, len(nodes)-len(foldedIDs))
+	keptByID := make(map[string]map[string]any, len(nodes)-len(foldedIDs))
+	for _, n := range nodes {
+		id := asString(n["id"])
+		if foldedIDs[id] {
+			continue
+		}
+		kept = append(kept, n)
+		keptByID[id] = n
+	}
+	return kept, keptByID
 }
 
 func sanitizeArchitectParameterNode(nm map[string]any, forcedParam, defaultStyle string) {
@@ -654,6 +857,8 @@ func sanitizeArchitectProposalGraph(rawNodes []any, rawEdges []any, wfType strin
 	if len(cleanNodes) == 0 {
 		return nil, nil
 	}
+
+	cleanNodes, nodeByID = foldPerThemeReferenceNodes(cleanNodes, nodeByID)
 
 	cleanEdges := rewireAndValidateArchitectEdges(cleanNodes, nodeByID, rawEdges, wfType)
 	ensureNonOverlappingArchitectLayout(cleanNodes, nodeByID, cleanEdges)

@@ -211,7 +211,7 @@ func (s *Server) buildCanvasArchitectSystemPrompt(ctx context.Context, userTurnC
 标准节点与连线示例（含参考图+出图+文案+笔记时的标准并联结构）：
 "nodes": [
   {"id":"ref1","type":"reference","title":"1. 参考图/截图素材","refMode":"bundle","defaultRole":"角色长相","x":36,"y":52,"refs":[]},
-  {"id":"params","type":"parameters","mode":"zip","x":36,"y":336,"fieldOrder":["prompt","style1","layout","ratio","mode"],"fields":{"prompt":["主题：第1页要讲述的故事或叙事内容\n文案：呈现在这张图上的精炼文案","主题：第2页承接展开的故事或核心要点\n文案：这一页图上的精炼文案"],"style1":["%s"],"layout":["<从图型目录按第1页定位挑选>","<从图型目录按第2页定位挑选>"],"ratio":["3:4"],"mode":["graphic-text"]}},
+  {"id":"params","type":"parameters","mode":"zip","x":36,"y":336,"fieldOrder":["prompt","style1","layout","ratio","mode"],"fields":{"prompt":["主题：第1页要讲述的故事或叙事内容\n文案：呈现在这张图上的精炼文案","主题：第2页承接展开的故事或核心要点\n文案：这一页图上的精炼文案"],"style1":["%s"],"layout":["<从图型目录按第1页定位挑选>","<从图型目录按第2页定位挑选>"],"ratio":["3:4"],"mode":["graphic-text"]},"themeRefHints":["",""]},
   {"id":"output","type":"output","mode":"cartesian","repeat":1,"resolution":"1k","x":514,"y":52},
   {"id":"copy1","type":"copy","title":"小红书文案","platform":"xiaohongshu","tone":"干货种草","x":514,"y":336},
   {"id":"post1","type":"post","title":"小红书笔记","platform":"xiaohongshu","x":962,"y":176}
@@ -244,6 +244,11 @@ func (s *Server) buildCanvasArchitectSystemPrompt(ctx context.Context, userTurnC
    - **不用写这张图片是否是封面或位置标签**（不要写「封面：」「封面主视觉：」「开头吸引画面：」「结尾总结卡：」等）。
    - 反面教材：「开头吸引画面：成都老巷清晨，热气腾腾的小面馆门口，老板挑面的手部特写，暖黄灯光，背景有手写招牌和竹椅，画面留白可放标题。」
    - 正确示范：「主题：清晨六点的成都老巷，小面馆刚升起第一缕热气，老板一筷挑起挂满红油的小面，整条街的烟火气从这一碗开始醒来。\n文案：来成都的第一口烟火气，藏在清晨六点的老巷小面里」
+6. **固定主角 + 每页专属角色/道具搭配铁律（严禁堆砌多个专属参考图节点）**：
+   - 当多个主题既有「所有主题都参与的固定角色/全局素材」，又有「各主题各自独有的专属角色/配角/道具」时：
+     - **全局固定角色**只放 1 个 reference 节点（refMode: "bundle"，如 title: "蓝梦角色参考图"）连到 output（每张都会带上作为图 1）；
+     - **各主题专属角色**绝不要新建「主题1专属角色参考图」「主题2专属角色参考图」等多个 reference 节点并都连到 output（那样会把所有角色混画到同一张图里）！必须统一写在 parameters 节点的 themeRefHints 字符串数组中（长度与 fields.prompt 一致，对应页写清要传的角色名/提示如 ["主题1专属角色参考图", "主题2专属角色参考图", "主题3专属角色参考图"]，某页无专属角色则填空字符串 ""），并将 parameters.mode 设为 "zip"。
+     - 画布会在对应主题卡片下方自动呈现「本页专属角色参考图」槽位，用户直接选图即可做到「全局主角每张都在 + 专属配角只出现在本页」。
 
 模式 B 输出格式：
 {
@@ -630,6 +635,24 @@ func describeCanvasNodeForPreview(ntype string, nm map[string]any) (string, stri
 			} else if promptsAny, ok := fields["prompt"].([]any); ok && len(promptsAny) > 0 {
 				cnt = len(promptsAny)
 			}
+		}
+		hintCnt := 0
+		switch hs := nm["themeRefHints"].(type) {
+		case []string:
+			for _, h := range hs {
+				if strings.TrimSpace(h) != "" {
+					hintCnt++
+				}
+			}
+		case []any:
+			for _, h := range hs {
+				if strings.TrimSpace(asString(h)) != "" {
+					hintCnt++
+				}
+			}
+		}
+		if cnt > 1 && hintCnt > 0 {
+			return "🎛️ 出图参数", fmt.Sprintf("已预填 %d 页分镜与画风图型 · 含 %d 页专属角色槽", cnt, hintCnt)
 		}
 		if cnt > 1 {
 			return "🎛️ 出图参数", fmt.Sprintf("已预填 %d 页画面分镜与画风图型参数", cnt)

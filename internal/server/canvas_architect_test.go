@@ -576,3 +576,118 @@ func TestCanvasArchitectAmbiguousSavedCanvasesPromptsSelection(t *testing.T) {
 		t.Fatalf("expected select_canvas with 2 candidateDocs, got status=%q cands=%+v", out.Status, out.CandidateDocs)
 	}
 }
+
+func TestCanvasArchitectFoldsPerThemeReferenceNodesAndAutoZips(t *testing.T) {
+	rawNodes := []any{
+		map[string]any{
+			"id": "ref_main", "type": "reference", "title": "蓝梦角色参考图", "refMode": "bundle", "refs": []any{},
+		},
+		map[string]any{
+			"id": "ref_t1", "type": "reference", "title": "主题1专属角色参考图", "refMode": "bundle", "refs": []any{},
+		},
+		map[string]any{
+			"id": "ref_t2", "type": "reference", "title": "主题2专属角色参考图", "refMode": "bundle", "refs": []any{},
+		},
+		map[string]any{
+			"id": "ref_t3", "type": "reference", "title": "主题3专属角色参考图", "refMode": "bundle", "refs": []any{},
+		},
+		map[string]any{
+			"id": "params", "type": "parameters", "mode": "cartesian",
+			"fields": map[string]any{
+				"prompt": []any{"主题1内容", "主题2内容", "主题3内容"},
+				"style1": []any{"FA-019"},
+				"layout": []any{"SC-025", "SC-020", "SC-007"},
+				"ratio":  []any{"3:4"},
+			},
+		},
+		map[string]any{
+			"id": "output", "type": "output", "mode": "cartesian", "repeat": 1, "resolution": "1k",
+		},
+	}
+	rawEdges := []any{
+		map[string]any{"from": "ref_main", "to": "output"},
+		map[string]any{"from": "ref_t1", "to": "output"},
+		map[string]any{"from": "ref_t2", "to": "output"},
+		map[string]any{"from": "ref_t3", "to": "output"},
+		map[string]any{"from": "params", "to": "output"},
+	}
+
+	outNodes, outEdges := sanitizeArchitectProposalGraph(rawNodes, rawEdges, "custom_graph", "FA-019")
+
+	if len(outNodes) != 3 {
+		t.Fatalf("expected 3 nodes after folding 3 per-theme ref nodes (ref_main + params + output), got %d: %+v", len(outNodes), outNodes)
+	}
+
+	byID := map[string]map[string]any{}
+	for _, nr := range outNodes {
+		nm, _ := nr.(map[string]any)
+		byID[asString(nm["id"])] = nm
+	}
+	if byID["ref_main"] == nil {
+		t.Fatalf("expected shared global reference node ref_main to be preserved")
+	}
+	for _, folded := range []string{"ref_t1", "ref_t2", "ref_t3"} {
+		if byID[folded] != nil {
+			t.Fatalf("expected per-theme reference node %s to be folded into parameters.themeRefHints", folded)
+		}
+	}
+
+	params := byID["params"]
+	if params == nil {
+		t.Fatalf("expected params node")
+	}
+	if asString(params["mode"]) != "zip" {
+		t.Fatalf("expected params.mode auto-switched to zip, got %q", asString(params["mode"]))
+	}
+	hints, ok := params["themeRefHints"].([]string)
+	if !ok || len(hints) != 3 {
+		t.Fatalf("expected 3 themeRefHints, got %#v", params["themeRefHints"])
+	}
+	if hints[0] != "主题1专属角色参考图" || hints[1] != "主题2专属角色参考图" || hints[2] != "主题3专属角色参考图" {
+		t.Fatalf("unexpected themeRefHints: %#v", hints)
+	}
+
+	// Only ref_main -> output and params -> output should remain.
+	if len(outEdges) != 2 {
+		t.Fatalf("expected 2 clean edges after folding, got %d: %+v", len(outEdges), outEdges)
+	}
+}
+
+func TestCanvasArchitectPreservesExplicitThemeRefHintsAndPreviewDetail(t *testing.T) {
+	rawNodes := []any{
+		map[string]any{
+			"id": "ref1", "type": "reference", "title": "1. 主角蓝梦", "refMode": "bundle", "refs": []any{},
+		},
+		map[string]any{
+			"id": "params", "type": "parameters",
+			"fields": map[string]any{
+				"prompt": []any{"主题A", "主题B", "主题C"},
+				"style1": []any{"FA-002"},
+				"ratio":  []any{"3:4"},
+			},
+			"themeRefHints": []any{"反派上司", "", "搞笑搭档"},
+		},
+		map[string]any{"id": "output", "type": "output"},
+	}
+	rawEdges := []any{
+		map[string]any{"from": "ref1", "to": "output"},
+		map[string]any{"from": "params", "to": "output"},
+	}
+
+	outNodes, _ := sanitizeArchitectProposalGraph(rawNodes, rawEdges, "custom_graph", "FA-002")
+	if len(outNodes) != 3 {
+		t.Fatalf("expected 3 nodes (1. 主角蓝梦 must NOT be mistakenly folded), got %d", len(outNodes))
+	}
+	params := outNodes[1].(map[string]any)
+	if asString(params["mode"]) != "zip" {
+		t.Fatalf("expected mode=zip when themeRefHints is non-empty, got %q", asString(params["mode"]))
+	}
+	hints, _ := params["themeRefHints"].([]string)
+	if len(hints) != 3 || hints[0] != "反派上司" || hints[1] != "" || hints[2] != "搞笑搭档" {
+		t.Fatalf("unexpected explicit themeRefHints: %#v", hints)
+	}
+	preview := buildArchitectNodePreview(outNodes)
+	if len(preview) != 3 || !strings.Contains(preview[1].Detail, "含 2 页专属角色槽") {
+		t.Fatalf("expected preview detail to mention 2 exclusive slots, got %+v", preview)
+	}
+}
