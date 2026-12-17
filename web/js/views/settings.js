@@ -2040,11 +2040,20 @@ export async function renderSettings(root, ctx, params = {}) {
       `系统环境：${navigator.platform || navigator.userAgent || "unknown"}`,
       `失败原因：${errMsg}`,
     ].join("\n");
+    const fmtBytes = (n) => {
+      const v = Number(n || 0);
+      if (v >= 1024 * 1024) return `${(v / (1024 * 1024)).toFixed(1)} MB`;
+      if (v >= 1024) return `${Math.round(v / 1024)} KB`;
+      return `${v} B`;
+    };
     if (isDownloading) {
       lastApplyError = "";
+      const dlBytes = Number(curUpdState.downloadedBytes || 0);
+      const totBytes = Number(curUpdState.totalBytes || 0);
+      const byteDetail = totBytes > 0 ? ` · ${fmtBytes(dlBytes)} / ${fmtBytes(totBytes)}` : "";
       updBannerSlot.appendChild(
         el("div", { class: "update-auto-banner" },
-          el("span", null, `正在后台下载并校验新版 ${latestTag}（${pct}%），完成后可一键重启或在关闭软件时自动升级。`)
+          el("span", null, `正在后台下载并校验新版 ${latestTag}（${pct}%${byteDetail}），完成后可一键重启或在关闭软件时自动升级。`)
         )
       );
     } else if (activeUpdError) {

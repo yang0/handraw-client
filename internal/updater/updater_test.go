@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestNewer(t *testing.T) {
@@ -641,5 +642,47 @@ func TestApplyMissingStagedAutoClearsAndMacTranslocationGuard(t *testing.T) {
 	_, dmgErr := applyMac("/Volumes/手绘风/手绘风.app/Contents/MacOS/handraw", "/tmp/update.zip")
 	if dmgErr == nil || !strings.Contains(dmgErr.Error(), "只读磁盘映像") {
 		t.Fatalf("expected mounted DMG guidance error, got %v", dmgErr)
+	}
+}
+
+func TestDownloadStallTimeoutFailsOverToNextMirror(t *testing.T) {
+	payload := []byte("healthy-installer-bytes")
+	sum := sha256.Sum256(payload)
+	wantHex := hex.EncodeToString(sum[:])
+
+	stalledSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", len(payload)))
+		w.WriteHeader(http.StatusOK)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		select {
+		case <-r.Context().Done():
+		case <-time.After(5 * time.Second):
+		}
+	}))
+	defer stalledSrv.Close()
+
+	healthySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(payload)
+	}))
+	defer healthySrv.Close()
+
+	u := New("v0.6.55", t.TempDir())
+	u.HTTP = &http.Client{Timeout: 30 * time.Second}
+	u.DownloadStallTimeout = 150 * time.Millisecond
+
+	dst := filepath.Join(u.Dir, "test.bin")
+	start := time.Now()
+	gotHex, err := u.downloadToFileAny(context.Background(), []string{stalledSrv.URL + "/bin", healthySrv.URL + "/bin"}, dst, maxBinaryBytes, nil)
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("expected failover to healthy mirror, got err: %v", err)
+	}
+	if gotHex != wantHex {
+		t.Fatalf("hash mismatch: got %s want %s", gotHex, wantHex)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("expected prompt stall failover, took %v", elapsed)
 	}
 }

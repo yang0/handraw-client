@@ -81,6 +81,8 @@ type Status struct {
 	Checking          bool   `json:"checking"`
 	Downloading       bool   `json:"downloading"`
 	Progress          int    `json:"progress"`
+	DownloadedBytes   int64  `json:"downloadedBytes,omitempty"`
+	TotalBytes        int64  `json:"totalBytes,omitempty"`
 	Ready             bool   `json:"ready"` // downloaded and verified; restart or quit to apply
 	Error             string `json:"error,omitempty"`
 	CheckedAt         string `json:"checkedAt,omitempty"`
@@ -99,8 +101,9 @@ type Status struct {
 type Updater struct {
 	Version         string
 	Dir             string // where downloads are staged
-	HTTP            *http.Client
-	CheckCooldown   time.Duration
+	HTTP                 *http.Client
+	DownloadStallTimeout time.Duration
+	CheckCooldown        time.Duration
 	StartupDelayMin time.Duration
 	StartupDelayMax time.Duration
 	Mode            func() string    // returns auto | notify | off
@@ -531,6 +534,8 @@ func (u *Updater) Download(ctx context.Context) error {
 	}
 	u.status.Downloading = true
 	u.status.Progress = 0
+	u.status.DownloadedBytes = 0
+	u.status.TotalBytes = 0
 	u.status.Error = ""
 	u.status.Ready = false
 	u.status.AutoApplyOnQuit = false
@@ -549,6 +554,9 @@ func (u *Updater) Download(ctx context.Context) error {
 	a, ok := u.asset(name)
 	if !ok {
 		return fail(fmt.Errorf("新版本没有 %s 安装包", name))
+	}
+	if a.Size > 0 {
+		u.set(func(s *Status) { s.TotalBytes = a.Size })
 	}
 	sumsA, ok1 := u.asset("SHA256SUMS")
 	sigA, ok2 := u.asset("SHA256SUMS.sig")
@@ -593,25 +601,34 @@ func (u *Updater) Download(ctx context.Context) error {
 	lastPct := -1
 	var lastNotify time.Time
 	gotHash, err := u.downloadToFileAny(ctx, assetURLs(a), tmpPath, maxBinaryBytes, func(n int64) {
+		pct := 0
 		if a.Size > 0 {
-			pct := int(n * 100 / a.Size)
+			pct = int(n * 100 / a.Size)
 			if pct > 100 {
 				pct = 100
 			}
-			// #249, #255: the callback runs per chunk; notify only when the visible
-			// percentage changes AND throttle intermediate ticks to >=120ms so fast
-			// CDN downloads never flood the UI with rapid SSE bursts.
-			if pct == lastPct {
-				return
-			}
-			now := time.Now()
-			if pct > 0 && pct < 100 && !lastNotify.IsZero() && now.Sub(lastNotify) < 120*time.Millisecond {
-				return
-			}
-			lastPct = pct
-			lastNotify = now
-			u.set(func(s *Status) { s.Progress = pct })
 		}
+		// #249, #255, #634: notify when percentage changes OR every 500ms so
+		// slow downloads below 1% still report live byte progress instead of
+		// looking frozen at 0%, while throttling fast downloads to >=120ms.
+		now := time.Now()
+		pctChanged := pct != lastPct
+		if !pctChanged {
+			if lastNotify.IsZero() || now.Sub(lastNotify) < 500*time.Millisecond {
+				return
+			}
+		} else if pct > 0 && pct < 100 && !lastNotify.IsZero() && now.Sub(lastNotify) < 120*time.Millisecond {
+			return
+		}
+		lastPct = pct
+		lastNotify = now
+		u.set(func(s *Status) {
+			s.Progress = pct
+			s.DownloadedBytes = n
+			if a.Size > 0 {
+				s.TotalBytes = a.Size
+			}
+		})
 	})
 	if err != nil {
 		return fail(err)
@@ -655,6 +672,9 @@ func (u *Updater) finishStaged(ver, name, staged, sha string) {
 	u.set(func(s *Status) {
 		s.Downloading = false
 		s.Progress = 100
+		if s.TotalBytes > 0 {
+			s.DownloadedBytes = s.TotalBytes
+		}
 		s.Ready = true
 		s.Error = ""
 		s.StagedVersion = ver
@@ -746,11 +766,37 @@ func (u *Updater) getLimit(ctx context.Context, url string, maxBytes int64, prog
 	return buf.Bytes(), nil
 }
 
+const defaultDownloadStallTimeout = 45 * time.Second
+
+func (u *Updater) stallTimeout() time.Duration {
+	if u.DownloadStallTimeout > 0 {
+		return u.DownloadStallTimeout
+	}
+	return defaultDownloadStallTimeout
+}
+
 // downloadToFile streams url directly to dstPath while computing SHA-256 and
 // enforcing maxBytes, avoiding holding large installers in memory (#176).
+// Aborts and returns an error if no bytes arrive within stallTimeout so the
+// caller can promptly fail over to the next mirror (#634).
 func (u *Updater) downloadToFile(ctx context.Context, url, dstPath string, maxBytes int64, progress func(int64)) (string, error) {
-	resp, err := netutil.DoWithRetry(ctx, u.HTTP, func() (*http.Request, error) {
-		req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+	stall := u.stallTimeout()
+	reqCtx, cancelReq := context.WithCancel(ctx)
+	defer cancelReq()
+
+	// Guard against both hung response headers and stalled response bodies.
+	var stalled sync.Mutex
+	isStalled := false
+	timer := time.AfterFunc(stall, func() {
+		stalled.Lock()
+		isStalled = true
+		stalled.Unlock()
+		cancelReq()
+	})
+	defer timer.Stop()
+
+	resp, err := netutil.DoWithRetry(reqCtx, u.HTTP, func() (*http.Request, error) {
+		req, err := http.NewRequestWithContext(reqCtx, "GET", url, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -758,6 +804,12 @@ func (u *Updater) downloadToFile(ctx context.Context, url, dstPath string, maxBy
 		return req, nil
 	})
 	if err != nil {
+		stalled.Lock()
+		s := isStalled
+		stalled.Unlock()
+		if s {
+			return "", fmt.Errorf("连接或响应超时（>%s）", stall)
+		}
 		return "", err
 	}
 	defer resp.Body.Close()
@@ -771,10 +823,22 @@ func (u *Updater) downloadToFile(ctx context.Context, url, dstPath string, maxBy
 	if err != nil {
 		return "", err
 	}
+	// Close resp.Body when stall timer fires so a blocked Read unblocks immediately.
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		select {
+		case <-reqCtx.Done():
+			_ = resp.Body.Close()
+		case <-done:
+		}
+	}()
+
 	h := sha256.New()
 	var n int64
 	chunk := make([]byte, 64<<10)
 	for {
+		timer.Reset(stall)
 		k, rerr := resp.Body.Read(chunk)
 		if k > 0 {
 			n += int64(k)
@@ -796,6 +860,12 @@ func (u *Updater) downloadToFile(ctx context.Context, url, dstPath string, maxBy
 		}
 		if rerr != nil {
 			out.Close()
+			stalled.Lock()
+			s := isStalled
+			stalled.Unlock()
+			if s {
+				return "", fmt.Errorf("下载停滞超过 %s，已切换镜像", stall)
+			}
 			return "", rerr
 		}
 	}
