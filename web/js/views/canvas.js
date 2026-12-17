@@ -11,6 +11,7 @@ import { createTextModelPicker, openSharedSkillPickerModal } from "../skills-ui.
 import { XHS_BATCH_NODE_ENTRIES, createXhsBatchController, normalizeXhsBatchNode } from "./canvas-xhs-batch.js";
 import { NOVEL_PROMO_NODE_ENTRIES, createNovelPromoController, normalizeNovelPromoNode } from "./canvas-novel-promo.js";
 import { createCanvasArchitectController } from "./canvas-architect.js";
+import { ADVANCED_TEMPLATE_IDS } from "./canvas-presets.js";
 import { buildGroupedModelSelect } from "./create.js";
 import {
   MAX_REF_IMAGES,
@@ -153,29 +154,6 @@ const COPY_PLATFORMS = [
 
 const COPY_TONES = ["干货种草", "真实体验", "痛点反常识", "温暖治愈"];
 
-const AI_STARTER_CHIPS = [
-  {
-    title: "📕 小红书图文（配图 + 文案同步出）",
-    desc: "自动拆解 6 页分镜主题，并同时连好批量出图与小红书文案节点",
-    prompt: "帮我做一个小红书干货图文工作流：主题是「手冲咖啡新手 5 大避坑指南」，拆成 6 页 3:4 竖版手绘配图，同时连一个小红书文案生成节点，配图和爆款文案一起出。",
-  },
-  {
-    title: "🧑‍🎨 固定角色多场景连载",
-    desc: "挂载角色参考图锁定五官发型，批量铺开 4 个连续日常场景",
-    prompt: "帮我搭建一个角色连载工作流：放一个「主角参考图」节点保持角色长相一致，连接 4 个春夏秋冬不同场景主题，使用同一手绘画风批量出图。",
-  },
-  {
-    title: "🎨 多画风横评对比矩阵",
-    desc: "用同一组主题交叉测试 3 种手绘画风，快速挑出最出片的视觉方案",
-    prompt: "帮我搭建一个画风横评工作流：2 个核心视觉主题交叉对比 3 种不同风格的手绘画风，1:1 构图，方便挑出最合适的系列画风。",
-  },
-  {
-    title: "🧩 多参考图元素融合",
-    desc: "分别挂载人物参考图 + 构图参考图，再与参数节点汇入统一出图",
-    prompt: "帮我搭建一个多参考图融合工作流：放 2 个参考图节点（一个定角色长相，一个定构图姿势），和主题画风参数一起连入批量出图节点。",
-  },
-];
-
 const PARAM_LABELS = {
   prompt: "主题",
   text: "画面文字",
@@ -193,7 +171,8 @@ const PARAM_LABELS = {
 const NODE_MENU_ENTRIES = [
   ...NOVEL_PROMO_NODE_ENTRIES,
   ...XHS_BATCH_NODE_ENTRIES,
-  { type: "reference", name: "🖼️ 参考图", group: "生成流程", detail: "添加 1~6 张参考图并说明每张图的作用（角色/姿势/画风等）", out: true },
+  { type: "reference", refKind: "cast", name: "👤 角色定妆", group: "生成流程", detail: "新增独立 16:9 三/四视图角色定妆卡（多角色请各自建 1 个）并自动连向下游", out: true },
+  { type: "reference", refKind: "upload", name: "🖼️ 参考图素材", group: "生成流程", detail: "上传 1~6 张姿势、背景、商品或画风参考图", out: true },
   { type: "parameters", name: "🎛️ 出图参数", group: "生成流程", detail: "在一张卡里编辑主题、画面文字、参考图、画风、图型和比例", out: true },
   { type: "output", name: "🚀 批量出图", group: "生成流程", detail: "接收参数与参考图，设置模型、分辨率与每组张数", in: true },
   { type: "copy", name: "📝 文案生成", group: "生成流程", detail: "读取上游分镜主题与参考元素，同步生成小红书/公众号/抖音/朋友圈标题、正文与标签", in: true },
@@ -2529,7 +2508,220 @@ export async function renderCanvas(host, ctx, params = {}) {
     };
   }
 
+  const healthPillBtn = el("button", {
+    type: "button",
+    class: "pc-health-pill",
+    hidden: true,
+    title: "点击查看当前工作流健康检查与一键修复建议",
+    onClick: () => openCanvasHealthModal(),
+  });
+
+  function diagnoseCanvasGraph() {
+    const issues = [];
+    const nodes = state.graph?.nodes || [];
+    const edges = state.graph?.edges || [];
+    if (!nodes.length) return issues;
+    const outNodes = nodes.filter((n) => n.type === "output");
+    const batchNodes = nodes.filter((n) => n.type === "batch_runner");
+    const copyNodes = nodes.filter((n) => n.type === "copy");
+    const hasEdgeFrom = (id) => edges.some((e) => e.from === id);
+    const hasEdgePair = (a, b) => edges.some((e) => e.from === a && e.to === b);
+
+    for (const rn of nodes) {
+      if (rn.type !== "reference") continue;
+      if (!hasEdgeFrom(rn.id) && (outNodes.length || batchNodes.length)) {
+        issues.push({
+          severity: "error",
+          nodeId: rn.id,
+          title: `「${rn.title || "参考图"}」尚未连向下游`,
+          detail: "未连线的参考图/角色定妆不会参与出图。",
+          fixLabel: "一键自动连线",
+          fix: () => {
+            for (const o of outNodes) {
+              if (!hasEdgePair(rn.id, o.id)) state.graph.edges.push({ id: uid("edge"), from: rn.id, to: o.id });
+            }
+            for (const c of copyNodes) {
+              if (!hasEdgePair(rn.id, c.id)) state.graph.edges.push({ id: uid("edge"), from: rn.id, to: c.id });
+            }
+            for (const b of batchNodes) {
+              if (!hasEdgePair(rn.id, b.id)) state.graph.edges.push({ id: uid("edge"), from: rn.id, to: b.id });
+            }
+            recordEdit(true);
+            updateStatusAndSummaries();
+            toast(`已将「${rn.title || "参考图"}」连向下游节点`);
+          },
+        });
+      }
+      if (rn.sourceMode === "generate" && !(rn.refs || []).length) {
+        const anchor = String(rn.defaultNote || "").trim();
+        if (!anchor || /可补充外貌|可补充特征描述|可补充具体特征|具体外貌与穿搭锚点|角色五官发型与标志服饰锚点/.test(anchor)) {
+          issues.push({
+            severity: "error",
+            nodeId: rn.id,
+            title: `「${rn.title || "角色定妆"}」缺少外貌与穿搭描述`,
+            detail: "请填写这 1 位角色的发型、五官与服饰配色，以便生成准确的三/四视图。",
+            fixLabel: "去填写",
+            fix: () => {
+              focusCanvasNode(rn.id);
+              setTimeout(() => findMountedCardEl(rn.id)?.querySelector?.(".pc-ref-anchor-input")?.focus?.(), 60);
+            },
+          });
+        } else {
+          const multi = parseMultiCharacterCastingNote(anchor);
+          if (multi.length >= 2) {
+            issues.push({
+              severity: "warn",
+              nodeId: rn.id,
+              title: `「${rn.title || "角色定妆"}」混写了 ${multi.length} 位角色`,
+              detail: `检测到 ${multi.map((c) => c.name).join("、")}。不同角色应各自使用独立三/四视图节点防串脸。`,
+              fixLabel: `拆分为 ${multi.length} 个独立节点`,
+              fix: () => splitMultiCharacterRefNodeInCanvas(rn),
+            });
+          }
+        }
+      }
+    }
+
+    for (const pn of nodes) {
+      if (pn.type !== "parameters" || !pn.fields) continue;
+      if (!hasEdgeFrom(pn.id) && outNodes.length) {
+        issues.push({
+          severity: "error",
+          nodeId: pn.id,
+          title: `「${pn.title || "出图参数"}」尚未连向批量出图`,
+          detail: "没有连线的参数节点不会被执行。",
+          fixLabel: "一键自动连线",
+          fix: () => {
+            for (const o of outNodes) {
+              if (!hasEdgePair(pn.id, o.id)) state.graph.edges.push({ id: uid("edge"), from: pn.id, to: o.id });
+            }
+            for (const c of copyNodes) {
+              if (!hasEdgePair(pn.id, c.id)) state.graph.edges.push({ id: uid("edge"), from: pn.id, to: c.id });
+            }
+            recordEdit(true);
+            updateStatusAndSummaries();
+            toast(`已将「${pn.title || "出图参数"}」连向下游`);
+          },
+        });
+      }
+      const pLen = Array.isArray(pn.fields.prompt) ? pn.fields.prompt.length : 0;
+      const lLen = Array.isArray(pn.fields.layout) ? pn.fields.layout.length : 0;
+      const curMode = pn.mode || "cartesian";
+      if (curMode === "cartesian" && pLen >= 2 && lLen >= 2) {
+        issues.push({
+          severity: "warn",
+          nodeId: pn.id,
+          title: `「${pn.title || "出图参数"}」可能产生 ${pLen}×${lLen}=${pLen * lLen} 张图`,
+          detail: "多条主题与多个图型处于「逐个交叉搭配」模式；连载套图通常应按顺序一一配对。",
+          fixLabel: "切换为一一配对",
+          fix: () => {
+            pn.mode = "zip";
+            recordEdit(true);
+            updateStatusAndSummaries();
+            toast("已切换为「按顺序一一配对」");
+          },
+        });
+      }
+      if (curMode === "zip" && pLen >= 2 && lLen >= 2 && pLen !== lLen) {
+        issues.push({
+          severity: "error",
+          nodeId: pn.id,
+          title: `「${pn.title || "出图参数"}」主题数 (${pLen}) 与图型数 (${lLen}) 不一致`,
+          detail: "按顺序一一配对时，多项数组长度需保持一致。",
+          fixLabel: "定位调整",
+          fix: () => focusCanvasNode(pn.id),
+        });
+      }
+    }
+
+    for (const on of outNodes) {
+      const rep = Math.max(1, Number(on.repeat || 1));
+      const exp = expandOutputNode(on);
+      if (!exp.error && rep > 1 && exp.items.length > 1) {
+        const uniq = dedupeCanvasGenerateItems(exp.items);
+        if (uniq.length === 1) {
+          issues.push({
+            severity: "warn",
+            nodeId: on.id,
+            title: `单主题设置了「每题重复 ${rep}」`,
+            detail: `会生成 ${exp.items.length} 张完全相同的图；如需 ${rep} 张不同场景请先拆分分镜。`,
+            fixLabel: "将每题重复改回 1",
+            fix: () => {
+              on.repeat = 1;
+              recordEdit(true);
+              updateStatusAndSummaries();
+              toast("已将「每题重复」重置为 1");
+            },
+          });
+        }
+      }
+      if (!exp.error && exp.items.length > 0) {
+        const maxRefs = exp.items.reduce((mx, it) => Math.max(mx, (it.refSpecs || []).length), 0);
+        if (maxRefs > 4) {
+          issues.push({
+            severity: "warn",
+            nodeId: on.id,
+            title: `单张出图挂了 ${maxRefs} 张参考图（超过 4 张）`,
+            detail: "部分模型对超过 4 张参考图的一致性会下降，建议精简或拆分到各页专属参考。",
+            fixLabel: "定位查看",
+            fix: () => focusCanvasNode(on.id),
+          });
+        }
+      }
+    }
+    return issues;
+  }
+
+  function openCanvasHealthModal() {
+    const issues = diagnoseCanvasGraph();
+    if (!issues.length) {
+      toast("✓ 当前工作流结构健康，可直接运行生成");
+      return;
+    }
+    const list = el("div", { class: "col", style: { gap: "8px", maxHeight: "52vh", overflowY: "auto" } });
+    issues.forEach((iss) => {
+      list.appendChild(el("div", { class: "card row pc-health-item is-" + iss.severity },
+        el("div", { class: "col", style: { gap: "2px", minWidth: "0", flex: "1" } },
+          el("strong", { style: { fontSize: "13px" } }, (iss.severity === "error" ? "⛔ " : "⚠ ") + iss.title),
+          el("span", { class: "muted", style: { fontSize: "12px" } }, iss.detail)
+        ),
+        iss.fix
+          ? el("button", {
+              type: "button",
+              class: "btn btn-sm " + (iss.severity === "error" ? "btn-primary" : ""),
+              style: { flexShrink: "0" },
+              onClick: () => {
+                closeModal();
+                iss.fix();
+                syncHealthPill();
+              },
+            }, iss.fixLabel || "修复")
+          : null
+      ));
+    });
+    showModal(`工作流健康检查（${issues.length} 项待优化）`, list, [
+      el("button", { type: "button", class: "btn", onClick: closeModal }, "关闭"),
+    ]);
+  }
+
+  function syncHealthPill() {
+    if (!state.graph?.nodes?.length || state.onboardingActive) {
+      healthPillBtn.hidden = true;
+      return;
+    }
+    const issues = diagnoseCanvasGraph();
+    healthPillBtn.hidden = false;
+    const errCnt = issues.filter((i) => i.severity === "error").length;
+    healthPillBtn.classList.toggle("is-ok", issues.length === 0);
+    healthPillBtn.classList.toggle("is-warn", issues.length > 0 && errCnt === 0);
+    healthPillBtn.classList.toggle("is-error", errCnt > 0);
+    healthPillBtn.textContent = issues.length === 0
+      ? "✓ 就绪"
+      : (errCnt > 0 ? `⛔ ${issues.length} 项待修` : `⚠ ${issues.length} 项提示`);
+  }
+
   function syncRunAllButton() {
+    syncHealthPill();
     const summary = getCanvasGlobalRunSummary();
     const isStopping = Boolean(state.stoppingAll);
     const isRunning = !isStopping && summary.isRunning;
@@ -2678,16 +2870,18 @@ export async function renderCanvas(host, ctx, params = {}) {
     if (flavor === "xhs") {
       return [
         { type: "persona", label: "🪪 博主身份", hint: "设定账号人设、受众与口吻" },
+        { type: "reference", refKind: "cast", label: "👤 角色定妆", hint: "独立 16:9 三/四视图（多角色各建 1 个）" },
         { type: "topics", label: "📋 批量选题", hint: "AI 出题或导入 .txt 选题清单" },
         { type: "batch_runner", label: "🔁 轮询出图 + 文案", hint: "小红书批量生产与断点续跑" },
-        { type: "reference", label: "🖼️ 参考图", hint: "挂载统一角色或构图参考图" },
+        { type: "reference", refKind: "upload", label: "🖼️ 参考图素材", hint: "上传构图、背景或风格参考图" },
         { type: "copy", label: "📝 文案生成", hint: "同步配置标题、正文与标签" },
       ];
     }
     return [
+      { type: "reference", refKind: "cast", label: "👤 角色定妆", hint: "独立 16:9 三/四视图（多角色各建 1 个）" },
       { type: "parameters", label: "🎛️ 出图参数卡", hint: "编辑主题、画风、图型与比例" },
-      { type: "reference", label: "🖼️ 参考图", hint: "多图挂载（也支持 Ctrl+V 粘贴）" },
-      { type: "output", label: "🚀 批量出图", hint: "设置模型、分辨率与每组张数" },
+      { type: "reference", refKind: "upload", label: "🖼️ 参考图素材", hint: "上传姿势/背景图（支持 Ctrl+V 粘贴）" },
+      { type: "output", label: "🚀 批量出图", hint: "设置模型、分辨率与每题重复" },
       { type: "copy", label: "📝 文案生成", hint: "同步生成小红书/公众号/抖音配文" },
       { type: "post", label: "📕 笔记节点", hint: "汇聚图与文案，手机预览导出" },
       { type: "combine", label: "🔀 参数组合", hint: "汇聚多条上游参数与参考图" },
@@ -2705,7 +2899,7 @@ export async function renderCanvas(host, ctx, params = {}) {
         onClick: (ev) => {
           ev.stopPropagation();
           closeAllPopovers();
-          addNodeOfType(it.type);
+          addNodeOfType(it.type, "", null, it.refKind ? { refKind: it.refKind } : {});
         },
       },
         el("span", null, it.label),
@@ -2837,6 +3031,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     el("span", { class: "pc-dock-sep", "aria-hidden": "true" }),
     el("div", { class: "pc-dock-models" }, dockTextModelWrap, dockImgModelWrap),
     el("span", { class: "pc-dock-sep", "aria-hidden": "true" }),
+    healthPillBtn,
     runAllBtn
   );
 
@@ -5926,17 +6121,19 @@ export async function renderCanvas(host, ctx, params = {}) {
       const cart = expandRowsFromSources(sources, "cartesian");
       const zip = expandRowsFromSources(sources, "zip");
       const curMode = node.mode || "cartesian";
+      const cartHint = varying.length >= 2 ? `${varying.map((s) => `${(s.values || []).length}`).join("×")}=${cart.count} 组` : `共 ${cart.count} 组`;
+      const zipHint = zip.error ? "数量不同需对齐" : (varying.length >= 2 ? `按序配对 · 共 ${zip.count} 组` : `共 ${zip.count} 组`);
       box.appendChild(el("div", { class: "pc-match-choices", role: "group", "aria-label": "搭配方式" },
         el("button", {
           type: "button",
           "aria-pressed": String(curMode === "cartesian"),
           onClick: () => { node.mode = "cartesian"; recordEdit(true); },
-        }, el("strong", null, "逐个交叉搭配"), el("span", null, `共 ${cart.count} 组`)),
+        }, el("strong", null, "逐个交叉搭配"), el("span", null, cartHint)),
         el("button", {
           type: "button",
           "aria-pressed": String(curMode === "zip"),
           onClick: () => { node.mode = "zip"; recordEdit(true); },
-        }, el("strong", null, "按顺序一一配对"), el("span", null, zip.error ? "数量不同需对齐" : `共 ${zip.count} 组`))
+        }, el("strong", null, "按顺序一一配对"), el("span", null, zipHint))
       ));
     }
 
@@ -7825,133 +8022,10 @@ export async function renderCanvas(host, ctx, params = {}) {
     }
 
     if (state.activePanel === "assistant") {
-      drawerTitle.textContent = "✨ AI 画布助手";
-      const promptIn = el("textarea", {
-        class: "textarea",
-        rows: "4",
-        style: { minHeight: "92px", fontSize: "12.5px", lineHeight: "1.5" },
-        placeholder: "描述你想做的图文或批量创作流程，例如：做一个小红书手冲咖啡避坑 6 图工作流，同时配好小红书文案节点…",
-      });
-      promptIn.value = state.assistantPrompt || "";
-      promptIn.addEventListener("input", () => { state.assistantPrompt = promptIn.value; });
-
-      const textPicker = createTextModelPicker(
-        modRes,
-        state.assistantModelRef || readModelPref("canvas", "text") || modRes.sceneModels?.canvas || modRes.defaultTextModel || "",
-        "canvas",
-        (val) => {
-          state.assistantModelRef = val;
-          writeModelPref("canvas", "text", val);
-        }
-      );
-      textPicker.el.style.maxWidth = "220px";
-
-      const chipsBox = el("div", { class: "pc-ai-chips" },
-        el("button", {
-          type: "button",
-          class: "pc-ai-chip",
-          style: { borderColor: "var(--accent)", background: "var(--accent-soft)" },
-          onClick: applyXhsBatchFactoryTemplate,
-        },
-          el("strong", null, "📕 小红书批量内容工厂（一键进入）"),
-          el("span", null, "设定博主身份 → AI 批量出选题（支持 .txt 导入保存）→ 风格单选/风格池/AI 决定 → 轮询出图+文 & 断点续跑")
-        ),
-        ...AI_STARTER_CHIPS.map((ch) => el("button", {
-          type: "button",
-          class: "pc-ai-chip",
-          onClick: () => {
-            state.assistantPrompt = ch.prompt;
-            promptIn.value = ch.prompt;
-            promptIn.focus();
-          },
-        }, el("strong", null, ch.title), el("span", null, ch.desc)))
-      );
-
-      const buildBtn = el("button", {
-        type: "button",
-        class: "btn btn-primary",
-        disabled: state.assistantBusy,
-        onClick: async () => {
-          const text = promptIn.value.trim();
-          if (!text) {
-            toast("请先输入想法，或点击上方场景快速填入");
-            promptIn.focus();
-            return;
-          }
-          state.assistantPrompt = text;
-          state.assistantBusy = true;
-          renderDrawer();
-          try {
-            const res = await api("POST", "/api/canvas/assistant", {
-              prompt: text,
-              modelRef: state.assistantModelRef || textPicker.value,
-            });
-            const nodes = res.nodes || res.raw?.nodes;
-            const edges = res.edges || res.raw?.edges;
-            if (!Array.isArray(nodes) || !nodes.length) {
-              toast("助手未能解析出节点图，请换个描述重试");
-              return;
-            }
-            state.docId = "";
-            resetCanvasRuntimeScope();
-            state.outputRelDir = "";
-            state.outputDir = "";
-            state.executed = false;
-            state.graph = ensurePostNode(normalizeGraphData({ nodes, edges }, catalog, recipes));
-            state.assistantRecommendedStyles = normalizeRecommendedStyles(
-              res.recommendedStyles || res.raw?.recommendedStyles,
-              catalog
-            );
-            state.assistantRecBarDismissed = false;
-            const firstOutAfterBuild = state.graph.nodes.find((n) => n.type === "output");
-            const builtExp = firstOutAfterBuild ? expandOutputNode(firstOutAfterBuild) : { items: [], count: 0 };
-            // AI Assistant replaces the entire workflow graph, so always refresh the
-            // canvas/series title to match the new workflow (#252).
-            const autoTitle = cleanCanvasTitleCandidate(res.title || res.raw?.title || "", 24)
-              || deriveCanvasRunTitle("", builtExp.items || [], [], text);
-            if (autoTitle) {
-              state.name = autoTitle;
-              state.nameManual = false;
-              state.autoTitlePromptSig = canvasItemsPromptSig(builtExp.items || []);
-            }
-            state.activePanel = "";
-            recordEdit(true);
-            setTimeout(fitView, 25);
-            const topRec = state.assistantRecommendedStyles[0];
-            const styleNote = topRec
-              ? `，推荐画风：${topRec.id}${topRec.name && topRec.name !== topRec.id ? ` ${topRec.name}` : ""}`
-              : "";
-            toast(builtExp.count > 0
-              ? `已自动搭建画布流程（预计输出 ${builtExp.count} 张）${styleNote}`
-              : `已自动搭建画布流程${styleNote}`);
-          } catch (e) {
-            toast(e.message || "AI 搭建失败");
-          } finally {
-            state.assistantBusy = false;
-            if (state.activePanel === "assistant") renderDrawer();
-          }
-        },
-      }, state.assistantBusy ? "⏳ AI 正在搭建节点…" : "✨ AI 自动搭建画布");
-
-      const drawerRecs = renderRecommendedStylesStrip(null, "drawer");
-      drawerBody.append(
-        el("p", { class: "pc-ai-drawer-intro" }, "说说你要做的单图海报、系列套图或小红书图文，AI 会自动帮你搭建节点、推荐匹配画风与文案；你也可以直接操作左侧画布手动连线。"),
-        el("span", { class: "studio-row-label" }, "常用场景一键填入"),
-        chipsBox,
-        el("span", { class: "studio-row-label" }, "你的需求描述"),
-        promptIn,
-        el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px" } },
-          el("span", { class: "muted", style: { fontSize: "12px", flexShrink: "0" } }, "文字模型"),
-          textPicker.el
-        ),
-        buildBtn,
-        ...(drawerRecs ? [drawerRecs] : []),
-        el("div", { class: "row", style: { justifyContent: "space-between", gap: "6px", marginTop: "2px", flexWrap: "wrap" } },
-          el("button", { type: "button", class: "btn btn-sm", onClick: () => canvasArchitect.openOnboardingDialog() }, "💬 多轮共创向导"),
-          el("button", { type: "button", class: "btn btn-sm", onClick: openTemplatesModal }, "📐 浏览内置模板"),
-          el("button", { type: "button", class: "btn btn-sm", onClick: () => { state.activePanel = ""; renderDrawer(); } }, "手动搭建 →")
-        )
-      );
+      // Unified into non-destructive canvas-architect (#645); never wipe existing graph via legacy /api/canvas/assistant.
+      state.activePanel = "";
+      renderDrawer();
+      canvasArchitect.openOnboardingDialog({ fresh: !(state.graph?.nodes?.length > 0) });
       return;
     }
 
@@ -8235,16 +8309,24 @@ export async function renderCanvas(host, ctx, params = {}) {
     let node;
     if (type === "reference") {
       const refCount = existing.filter((n) => n.type === "reference").length;
+      const isCast = opts.refKind === "cast";
+      const castCount = existing.filter((n) => n.type === "reference" && n.sourceMode === "generate").length;
+      const refX = customPos ? customPos.x : (isCast ? 36 : x);
+      const refY = customPos ? customPos.y : (isCast ? Math.round(36 + castCount * 390) : y);
       node = {
         id,
         type: "reference",
-        title: refCount ? `参考图 ${refCount + 1}` : "参考图",
+        title: isCast ? `第1步 · 「角色 ${castCount + 1}」角色定妆` : (refCount ? `参考图 ${refCount + 1}` : "参考图"),
         refMode: "bundle",
-        defaultRole: "角色长相",
+        sourceMode: isCast ? "generate" : "upload",
+        portraitRatio: "16:9",
+        portraitView: "three_view",
+        portraitCount: 1,
+        defaultRole: isCast ? "角色长相" : "",
         defaultNote: "",
         refs: [],
-        x,
-        y,
+        x: refX,
+        y: refY,
       };
     } else if (type === "parameters") {
       node = {
@@ -8338,6 +8420,15 @@ export async function renderCanvas(host, ctx, params = {}) {
       node = { id, type: "output", mode: "cartesian", repeat: 1, resolution: "1k", x, y };
     }
     state.graph.nodes.push(node);
+    if (type === "reference" && opts.refKind === "cast" && !customPos) {
+      for (const dst of existing) {
+        if (dst.type === "output" || dst.type === "copy" || dst.type === "batch_runner") {
+          if (!state.graph.edges.some((e) => e.from === id && e.to === dst.id)) {
+            state.graph.edges.push({ id: uid("edge"), from: id, to: dst.id });
+          }
+        }
+      }
+    }
     if (type === "post" && !customPos) wirePostNode(node);
     if (type === "novel_book" && !customPos) {
       const sDst = existing.find((n) => n.type === "novel_source");
@@ -8454,7 +8545,7 @@ export async function renderCanvas(host, ctx, params = {}) {
             style: { justifyContent: "space-between", padding: "9px 12px", textAlign: "left", cursor: "pointer" },
             onClick: () => {
               closeModal();
-              addNodeOfType(it.type, it.parameter || "");
+              addNodeOfType(it.type, it.parameter || "", null, it.refKind ? { refKind: it.refKind } : {});
             },
           },
           el("div", { class: "col", style: { gap: "2px" } },
@@ -9237,12 +9328,8 @@ export async function renderCanvas(host, ctx, params = {}) {
   }
 
   function openTemplatesModal() {
-    const body = el("div", { class: "col", style: { gap: "8px", maxHeight: "56vh", overflowY: "auto" } });
-    const entries = [
-      ...builtins.map((tpl) => ({ tpl, isBuiltin: true })),
-      ...userTpls.map((tpl) => ({ tpl, isBuiltin: false })),
-    ];
-    entries.forEach(({ tpl, isBuiltin }) => {
+    const body = el("div", { class: "col", style: { gap: "10px", maxHeight: "58vh", overflowY: "auto" } });
+    const renderEntryCard = ({ tpl, isBuiltin }) => {
       const data = typeof tpl.data === "string" ? JSON.parse(tpl.data) : (tpl.data || tpl);
       const tplNodes = data.nodes || [];
       const hasRef = tplNodes.some((n) => n.type === "reference");
@@ -9250,17 +9337,17 @@ export async function renderCanvas(host, ctx, params = {}) {
       const hasCopy = tplNodes.some((n) => n.type === "copy");
       const hasBatch = tplNodes.some((n) => n.type === "batch_runner");
       const hasNovel = tplNodes.some((n) => n.type === "novel_director");
-      body.appendChild(el("div", { class: "card row", style: { justifyContent: "space-between", padding: "10px 12px", gap: "10px" } },
+      return el("div", { class: "card row", style: { justifyContent: "space-between", padding: "10px 12px", gap: "10px" } },
         el("div", { class: "col", style: { gap: "3px", minWidth: "0" } },
           el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
             el("strong", null, tpl.name),
             hasNovel ? el("span", { class: "badge badge-accent" }, "📖 小说推文") : null,
-            hasBatch ? el("span", { class: "badge badge-accent" }, "📕 批量小红书") : null,
+            hasBatch ? el("span", { class: "badge badge-accent" }, "📕 批量矩阵") : null,
             hasCharConsistency ? el("span", { class: "badge badge-ok" }, "👤 人物一致性") : null,
             hasCopy ? el("span", { class: "badge badge-ok" }, "配图 + 文案") : null,
             hasRef && !hasCharConsistency ? el("span", { class: "badge badge-accent" }, "含参考图") : null
           ),
-          el("span", { class: "muted", style: { fontSize: "12px" } }, data.desc || `包含 ${(data.nodes || []).length} 个节点`)
+          el("span", { class: "muted", style: { fontSize: "12px" } }, data.desc || tpl.desc || `包含 ${(data.nodes || []).length} 个节点`)
         ),
         el("button", {
           type: "button",
@@ -9288,8 +9375,27 @@ export async function renderCanvas(host, ctx, params = {}) {
             toast("已套用模板：" + tpl.name);
           },
         }, "套用模板")
-      ));
-    });
+      );
+    };
+
+    const coreBuiltins = builtins.filter((t) => t.tier !== "advanced" && !ADVANCED_TEMPLATE_IDS.has(t.id));
+    const advBuiltins = builtins.filter((t) => t.tier === "advanced" || ADVANCED_TEMPLATE_IDS.has(t.id));
+
+    if (coreBuiltins.length) {
+      body.appendChild(el("span", { class: "studio-row-label" }, "常用工作流"));
+      coreBuiltins.forEach((tpl) => body.appendChild(renderEntryCard({ tpl, isBuiltin: true })));
+    }
+    if (advBuiltins.length) {
+      const det = el("details", { class: "pc-tpl-adv-details" },
+        el("summary", { class: "studio-row-label", style: { cursor: "pointer", userSelect: "none" } }, `进阶自定义模板 (${advBuiltins.length}) ▾`),
+        el("div", { class: "col", style: { gap: "8px", marginTop: "6px" } }, ...advBuiltins.map((tpl) => renderEntryCard({ tpl, isBuiltin: true })))
+      );
+      body.appendChild(det);
+    }
+    if (userTpls.length) {
+      body.appendChild(el("span", { class: "studio-row-label" }, "我的自定义模板"));
+      userTpls.forEach((tpl) => body.appendChild(renderEntryCard({ tpl, isBuiltin: false })));
+    }
     showModal("工作流模板库", body, [el("button", { type: "button", class: "btn", onClick: closeModal }, "关闭")]);
   }
 
