@@ -15,7 +15,7 @@ import (
 
 const (
 	discoveryLimit    = 50
-	discoveryCacheKey = "site_discovery_v3"
+	discoveryCacheKey = "site_discovery_v4"
 	discoveryCacheTTL = 5 * time.Minute
 	discoveryTimeout  = 12 * time.Second
 )
@@ -63,14 +63,16 @@ type discoveryResourceRanking struct {
 }
 
 type discoveryBoot struct {
-	Works              []discoverySourceItem
-	Topics             []discoverySourceItem
-	Inspirations       []discoverySourceItem
-	OfficialOverrides  []discoverySourceItem
-	OfficialResources  []discoverySourceItem
-	CommunityResources []discoverySourceItem
-	ExclusiveResources []discoverySourceItem
-	ResourceRanking    discoveryResourceRanking
+	CatalogOverlaySplit bool
+	HiddenCatalogIDs    []string
+	Works               []discoverySourceItem
+	Topics              []discoverySourceItem
+	Inspirations        []discoverySourceItem
+	OfficialOverrides   []discoverySourceItem
+	OfficialResources   []discoverySourceItem
+	CommunityResources  []discoverySourceItem
+	ExclusiveResources  []discoverySourceItem
+	ResourceRanking     discoveryResourceRanking
 }
 
 type discoveryCard struct {
@@ -100,9 +102,81 @@ type discoveryFeed struct {
 	Items    []discoveryCard `json:"items"`
 }
 
+type discoveryStaticFeedResponse struct {
+	OK    bool            `json:"ok"`
+	Rev   string          `json:"rev"`
+	Items []discoveryCard `json:"items"`
+}
+
+func normalizeDiscoveryHref(base, raw string) string {
+	h := strings.TrimSpace(raw)
+	if h == "" {
+		return ""
+	}
+	if strings.HasPrefix(h, "/") && !strings.HasPrefix(h, "//") {
+		return strings.TrimRight(base, "/") + h
+	}
+	return h
+}
+
+func mergeDiscoveryCatalogOverlay(boot *discoveryBoot, overlay discoveryBoot) {
+	if boot == nil {
+		return
+	}
+	if len(overlay.ResourceRanking.Style) > 0 {
+		boot.ResourceRanking.Style = overlay.ResourceRanking.Style
+	}
+	if len(overlay.ResourceRanking.Layout) > 0 {
+		boot.ResourceRanking.Layout = overlay.ResourceRanking.Layout
+	}
+	if len(overlay.OfficialOverrides) > 0 && len(boot.OfficialOverrides) == 0 {
+		boot.OfficialOverrides = overlay.OfficialOverrides
+	}
+	if len(overlay.OfficialResources) > 0 && len(boot.OfficialResources) == 0 {
+		boot.OfficialResources = overlay.OfficialResources
+	}
+	if len(overlay.CommunityResources) > 0 && len(boot.CommunityResources) == 0 {
+		boot.CommunityResources = overlay.CommunityResources
+	}
+	if len(overlay.ExclusiveResources) > 0 && len(boot.ExclusiveResources) == 0 {
+		boot.ExclusiveResources = overlay.ExclusiveResources
+	}
+	if len(overlay.HiddenCatalogIDs) > 0 && len(boot.HiddenCatalogIDs) == 0 {
+		boot.HiddenCatalogIDs = overlay.HiddenCatalogIDs
+	}
+}
+
 func (s *Server) fetchDiscoveryFeed(ctx context.Context, base string) (discoveryFeed, bool, bool) {
 	ctx, cancel := context.WithTimeout(ctx, discoveryTimeout)
 	defer cancel()
+
+	// Primary path (#628): reuse the server's pre-ranked Discover JSON snapshot so
+	// client card order, curation exclusions, titles, and ?v= cover cache-busters
+	// stay 1:1 with the Web Discover page.
+	var staticFeed discoveryStaticFeedResponse
+	if err := s.Site.Public(ctx, http.MethodGet, "/api/discover/feed?tab=recommended&page=1", nil, &staticFeed); err == nil && staticFeed.OK && len(staticFeed.Items) > 0 {
+		cards := make([]discoveryCard, 0, min(len(staticFeed.Items), discoveryLimit))
+		for _, item := range staticFeed.Items {
+			if strings.TrimSpace(item.ID) == "" || strings.TrimSpace(item.Kind) == "" {
+				continue
+			}
+			item.Href = normalizeDiscoveryHref(base, item.Href)
+			if item.Href == "" {
+				item.Href = discoveryLink(base, item.Kind, item.ID)
+			}
+			item.MoreHref = normalizeDiscoveryHref(base, item.MoreHref)
+			cards = append(cards, item)
+			if len(cards) >= discoveryLimit {
+				break
+			}
+		}
+		if len(cards) > 0 {
+			feed := discoveryFeed{SiteBase: base, CachedAt: time.Now(), Items: cards}
+			_ = s.DB.SetKV(discoveryCacheKey, feed)
+			return feed, true, true
+		}
+	}
+
 	var works struct{ Items []discoverySourceItem }
 	var boot discoveryBoot
 	var catalog struct{ Resources []discoverySourceItem }
@@ -149,6 +223,13 @@ func (s *Server) fetchDiscoveryFeed(ctx context.Context, base string) (discovery
 	catItems := catalog.Resources
 	if errs["catalog"] != nil && len(catItems) == 0 {
 		catItems = localPackDiscoveryResources()
+	}
+
+	if errs["boot"] == nil && boot.CatalogOverlaySplit {
+		var overlay discoveryBoot
+		if ovErr := s.Site.Public(ctx, http.MethodGet, "/api/catalog/overlay", nil, &overlay); ovErr == nil {
+			mergeDiscoveryCatalogOverlay(&boot, overlay)
+		}
 	}
 
 	cards := buildDiscoveryCards(base, worksItems, boot, catItems)
@@ -314,6 +395,12 @@ func buildDiscoveryCards(base string, works []discoverySourceItem, boot discover
 		}
 		add("topic", item)
 	}
+	hiddenIDs := make(map[string]bool, len(boot.HiddenCatalogIDs))
+	for _, hid := range boot.HiddenCatalogIDs {
+		if norm := strings.ToUpper(strings.TrimSpace(hid)); norm != "" {
+			hiddenIDs[norm] = true
+		}
+	}
 	overrides := make(map[string]discoverySourceItem, len(boot.OfficialOverrides))
 	for _, item := range boot.OfficialOverrides {
 		overrides[item.ID] = item
@@ -321,6 +408,9 @@ func buildDiscoveryCards(base string, works []discoverySourceItem, boot discover
 	for _, items := range [][]discoverySourceItem{boot.ExclusiveResources, boot.CommunityResources, boot.OfficialResources, catalog} {
 		for _, item := range items {
 			if item.Kind != "style" && item.Kind != "layout" {
+				continue
+			}
+			if hiddenIDs[strings.ToUpper(strings.TrimSpace(item.ID))] {
 				continue
 			}
 			if override, ok := overrides[item.ID]; ok {

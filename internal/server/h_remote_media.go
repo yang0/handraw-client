@@ -495,32 +495,56 @@ func (s *Server) prewarmGalleryThumbnails(ctx context.Context, urls []string, wo
 	return s.prewarmGalleryThumbnailsForce(ctx, urls, workers, false)
 }
 
+type thumbWarmJob struct {
+	fetchURL string
+	cacheURL string
+}
+
 func (s *Server) prewarmGalleryThumbnailsForce(ctx context.Context, urls []string, workers int, forceOverwrite bool) int {
-	if s == nil || s.Site == nil || len(urls) == 0 {
+	jobs := make([]thumbWarmJob, 0, len(urls))
+	for _, u := range urls {
+		jobs = append(jobs, thumbWarmJob{fetchURL: u, cacheURL: u})
+	}
+	return s.prewarmGalleryThumbnailsJobs(ctx, jobs, workers, forceOverwrite)
+}
+
+func (s *Server) prewarmGalleryThumbnailsJobs(ctx context.Context, jobs []thumbWarmJob, workers int, forceOverwrite bool) int {
+	if s == nil || s.Site == nil || len(jobs) == 0 {
 		return 0
 	}
 	if workers < 1 {
 		workers = 2
 	}
-	queue := make([]string, 0, len(urls))
-	for _, u := range urls {
+	queue := make([]thumbWarmJob, 0, len(jobs))
+	for _, job := range jobs {
+		cacheURL := job.cacheURL
+		if cacheURL == "" {
+			cacheURL = job.fetchURL
+		}
+		fetchURL := job.fetchURL
+		if fetchURL == "" {
+			fetchURL = cacheURL
+		}
+		if fetchURL == "" {
+			continue
+		}
 		if !forceOverwrite {
-			cachePath := remoteImgCachePath(u)
+			cachePath := remoteImgCachePath(cacheURL)
 			if st, err := os.Stat(cachePath); err == nil && st.Size() > 0 && time.Since(st.ModTime()) < remoteImgTTL {
 				continue
 			}
 			if s.galleryThumbs != nil {
-				if rel, ok := baselinePackRelPath(u); ok && s.galleryThumbs.Has(rel) {
+				if rel, ok := baselinePackRelPath(cacheURL); ok && s.galleryThumbs.Has(rel) {
 					continue
 				}
 			}
 		}
-		queue = append(queue, u)
+		queue = append(queue, thumbWarmJob{fetchURL: fetchURL, cacheURL: cacheURL})
 	}
 	if len(queue) == 0 {
 		return 0
 	}
-	jobsCh := make(chan string)
+	jobsCh := make(chan thumbWarmJob)
 	var warmed atomic.Int32
 	var consecFail atomic.Int32
 	var stopOnce sync.Once
@@ -532,7 +556,9 @@ func (s *Server) prewarmGalleryThumbnailsForce(ctx context.Context, urls []strin
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for targetURL := range jobsCh {
+			for job := range jobsCh {
+				fetchURL := job.fetchURL
+				cacheURL := job.cacheURL
 				if preCtx.Err() != nil {
 					return
 				}
@@ -544,23 +570,23 @@ func (s *Server) prewarmGalleryThumbnailsForce(ctx context.Context, urls []strin
 					case <-time.After(300 * time.Millisecond):
 					}
 				}
-				if s.remoteBreakerIsOpen(remoteHostKey(targetURL)) {
+				if s.remoteBreakerIsOpen(remoteHostKey(fetchURL)) {
 					stopOnce.Do(cancel)
 					return
 				}
-				cachePath := remoteImgCachePath(targetURL)
+				cachePath := remoteImgCachePath(cacheURL)
 				if !forceOverwrite {
 					if st, err := os.Stat(cachePath); err == nil && st.Size() > 0 && time.Since(st.ModTime()) < remoteImgTTL {
 						continue
 					}
 					if s.galleryThumbs != nil {
-						if rel, ok := baselinePackRelPath(targetURL); ok && s.galleryThumbs.Has(rel) {
+						if rel, ok := baselinePackRelPath(cacheURL); ok && s.galleryThumbs.Has(rel) {
 							continue
 						}
 					}
 				}
 				fctx, fcancel := context.WithTimeout(preCtx, 15*time.Second)
-				data, ct, err := s.Site.Fetch(fctx, targetURL)
+				data, ct, err := s.Site.Fetch(fctx, fetchURL)
 				fcancel()
 				if err != nil {
 					if preCtx.Err() != nil {

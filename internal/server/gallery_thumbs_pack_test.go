@@ -207,6 +207,9 @@ func TestGalleryThumbsBootstrapOnceThenDeltaOnlyIncrementalSync(t *testing.T) {
 			w.Header().Set("Content-Type", "application/zip")
 			_, _ = w.Write(zipV1)
 		case "/images/individual/FA/FA-002.webp":
+			if gotV, wantV := r.URL.Query().Get("v"), hex.EncodeToString(sum2v2[:])[:16]; gotV != wantV {
+				t.Errorf("delta fetch FA-002 missing cache-bust v=%q, got %q", wantV, gotV)
+			}
 			imgDownloads.Add(1)
 			w.Header().Set("Content-Type", "image/png")
 			_, _ = w.Write(img2v2)

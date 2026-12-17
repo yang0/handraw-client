@@ -463,7 +463,7 @@ func (s *Server) syncGalleryThumbsPack(ctx context.Context) (bootstrapped bool, 
 		return false, 0
 	}
 
-	var deltaURLs []string
+	var deltaJobs []thumbWarmJob
 	for rel, remoteHash := range meta.Files {
 		norm := normalizeThumbRelPath(rel)
 		if !strings.HasPrefix(norm, "images/") || !allowedPackImageExt(norm) {
@@ -472,18 +472,27 @@ func (s *Server) syncGalleryThumbsPack(ctx context.Context) (bootstrapped bool, 
 		if localHash := s.galleryThumbs.FileHash(norm); localHash != "" && strings.EqualFold(localHash, remoteHash) {
 			continue
 		}
-		targetURL, rErr := resolveRemoteMediaURL(s, "/"+norm, 480)
+		cacheURL, rErr := resolveRemoteMediaURL(s, "/"+norm, 480)
 		if rErr != nil {
 			continue
 		}
-		deltaURLs = append(deltaURLs, targetURL)
+		fetchURL := cacheURL
+		if h := strings.TrimSpace(remoteHash); h != "" {
+			if u, uErr := url.Parse(cacheURL); uErr == nil {
+				q := u.Query()
+				q.Set("v", h)
+				u.RawQuery = q.Encode()
+				fetchURL = u.String()
+			}
+		}
+		deltaJobs = append(deltaJobs, thumbWarmJob{fetchURL: fetchURL, cacheURL: cacheURL})
 	}
-	if len(deltaURLs) == 0 {
+	if len(deltaJobs) == 0 {
 		s.saveGalleryThumbsSyncState(meta.Version)
 		return false, 0
 	}
-	warmed := s.prewarmGalleryThumbnailsForce(ctx, deltaURLs, 2, true)
-	if warmed == len(deltaURLs) {
+	warmed := s.prewarmGalleryThumbnailsJobs(ctx, deltaJobs, 2, true)
+	if warmed == len(deltaJobs) {
 		s.saveGalleryThumbsSyncState(meta.Version)
 	}
 	return false, warmed
