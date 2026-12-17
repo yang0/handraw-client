@@ -418,7 +418,6 @@ function renderCloudCardsGrid(wrap, items, {
   onTrackedAccount,
   onOpenRankItem,
   onSearchTopic,
-  onSendToCanvas,
 } = {}) {
   if (!Array.isArray(items) || !items.length) {
     wrap.append(el("div", { class: "vr-rank-empty muted" }, emptyText));
@@ -484,8 +483,7 @@ function renderCloudCardsGrid(wrap, items, {
   const coverCount = items.filter((x) => Boolean(x?.coverUrl)).length;
   const accountCount = items.filter((x) => x?.kind === "account_rank" || x?.kind === "account").length;
   const topicCount = items.filter((x) => x?.contentType === "topic").length;
-  const hasRealWorkCover = items.some((x) => x?.coverUrl && x.coverUrl !== x.authorAvatar);
-  const isAccountBoard = accountCount >= Math.ceil(items.length * 0.6) && !hasRealWorkCover;
+  const isAccountBoard = accountCount >= Math.ceil(items.length * 0.6);
   const isTopicBoard = !isAccountBoard && coverCount === 0 && (topicCount > 0 || items.every((x) => !x?.coverUrl && !x?.authorAvatar));
 
   if (isTopicBoard) {
@@ -539,14 +537,6 @@ function renderCloudCardsGrid(wrap, items, {
                   title: "携带该热点词跳转到「关键词选题」，直接检索小红书/抖音低粉爆款",
                   onClick: () => onSearchTopic(it),
                 }, "🔍 搜同款")
-              : null,
-            onSendToCanvas
-              ? el("button", {
-                  type: "button",
-                  class: "btn btn-sm btn-ghost",
-                  title: "带着该热点词直接进入画布策划小红书叙事图文",
-                  onClick: () => onSendToCanvas(it),
-                }, "🎨 进画布")
               : null,
             buildCloudSaveBtn(it, saveKey),
             extLink
@@ -661,11 +651,18 @@ function renderCloudCardsGrid(wrap, items, {
       : el("div", { class: "vr-rank-card-textcover" },
           el("span", { class: "vr-rank-card-textcover-q" }, (it.title || `#${rankNo}`).slice(0, 68))
         );
+    const isXhsNoToken = String(it.platform || "").toLowerCase() === "xiaohongshu"
+      && !/[?&]xsec_token=[^&]+/i.test(String(it.sourceUrl || ""));
+    const cardHoverHint = isXhsNoToken
+      ? "点击查看封面大图与做同款图文（或站内搜原贴后用灵感捕手剪藏）"
+      : (it.platform === "wechat_article"
+          ? "点击查看详情、免费抓全文与导入文章改写"
+          : (it.contentType === "video" ? "点击查看视频详情与截帧做同款" : "点击查看详情与做同款"));
     const mediaBox = el("div", {
       class: "vr-rank-card-media" + (it.coverUrl ? "" : " is-textcover"),
       onClick: handleOpenDetail,
       style: { cursor: "pointer" },
-      title: "点击查看详情、免费抓全文与做同款/导入改写",
+      title: cardHoverHint,
     },
       showRankSeal ? el("span", { class: `vr-rank-seal${rankTier}` }, `#${rankNo}`) : null,
       el("div", { class: "vr-rank-card-tags" },
@@ -1372,7 +1369,7 @@ function saveHotRankState(rs) {
   } catch {}
 }
 
-export function createHotRanksController({ onSavedToVault, onTrackedAccount, onOpenRankItem, openWallet, onSearchTopic, onSendToCanvas } = {}) {
+export function createHotRanksController({ onSavedToVault, onTrackedAccount, onOpenRankItem, openWallet, onSearchTopic } = {}) {
   const localMemCache = sharedRankMemCache;
   const cachedKeySet = sharedCachedKeySet;
   const restored = loadSavedHotRankState();
@@ -1963,7 +1960,6 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
         onTrackedAccount,
         onOpenRankItem,
         onSearchTopic,
-        onSendToCanvas,
       });
     } else {
       const catSuffix = (meta?.categories?.length && rankState.category) ? ` · ${rankState.category}` : "";
@@ -2179,7 +2175,7 @@ function parseTopicScopeMeta(scopeMeta) {
   return out;
 }
 
-export function createTopicSearchController({ onSavedToVault, onTrackedAccount, onOpenRankItem, openWallet, onSearchTopic, onSendToCanvas } = {}) {
+export function createTopicSearchController({ onSavedToVault, onTrackedAccount, onOpenRankItem, openWallet, onSearchTopic } = {}) {
   const saved = loadSavedTopicState();
   const initialProfile = TOPIC_SEARCH_PROFILES.find((p) => p.id === saved.profileId) || TOPIC_SEARCH_PROFILES[0];
 
@@ -2810,7 +2806,6 @@ export function createTopicSearchController({ onSavedToVault, onTrackedAccount, 
         onTrackedAccount,
         onOpenRankItem,
         onSearchTopic,
-        onSendToCanvas,
       });
     } else {
       bodySlotEl.append(

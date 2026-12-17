@@ -7678,14 +7678,6 @@ export async function renderCanvas(host, ctx, params = {}) {
     state.name = (tr.title || "口播图文复刻").slice(0, 32);
     state.nameManual = false;
     toast("✓ 已将视频口播稿载入画布助手，点击「生成/策划」即可拆解成小红书图文");
-  } else if (params?.fromTopic && params.fromTopic.title) {
-    const tp = params.fromTopic;
-    const sumLine = tp.summary ? `\n补充背景：${String(tp.summary).trim().slice(0, 400)}` : "";
-    state.onboardingActive = false;
-    state.assistantPrompt = `请围绕近期全网热点选题「${tp.title}」，为我策划一组 4-6 页高传播小红书叙事图文（每页给出故事叙事与文案）：${sumLine}`;
-    state.name = String(tp.title).slice(0, 32);
-    state.nameManual = false;
-    toast("✓ 已将热点选题载入画布助手，点击「生成/策划」即可展开策划");
   }
 
   renderWorkspace();

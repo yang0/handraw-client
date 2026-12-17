@@ -709,26 +709,6 @@ export async function renderViral(root, ctx) {
         toast(err?.message || "打开详情失败");
       }
     },
-    onSearchTopic: (item) => {
-      const kw = String(item?.title || item?.authorName || "").trim();
-      if (!kw) return toast("当前条目暂无可用于检索的标题或关键词");
-      topicSearchCtrl.openWithKeyword(null, kw, { preferredPlatform: item?.platform });
-      state.tab = "topic";
-      updateHeader();
-      renderBody();
-    },
-    onSendToCanvas: (item) => {
-      const title = String(item?.title || "").trim();
-      if (!title) return;
-      ctx.go("canvas", {
-        fromTopic: {
-          title,
-          summary: item?.summary || "",
-          platform: item?.platform || "",
-          views: item?.metrics?.views || 0,
-        },
-      });
-    },
   };
   const hotRanksCtrl = createHotRanksController(cloudCardCallbacks);
   const topicSearchCtrl = createTopicSearchController(cloudCardCallbacks);
@@ -3903,6 +3883,7 @@ export async function renderViral(root, ctx) {
         dlgEl.classList.toggle("is-text-only-modal", !hasMedia && !isEditorialArticle);
       }
 
+      const hasLocalPost = hasRadarPostLocalContent(post);
       const validSourceUrl = /^https?:\/\//i.test(String(post.sourceUrl || "").trim()) ? String(post.sourceUrl).trim() : "";
       const hasFreeChannelsShareURL = post.platform === "wechat_channels"
         && /^https?:\/\/(?:weixin\.qq\.com\/sph\/|channels\.weixin\.qq\.com\/finder-preview\/)/i.test(validSourceUrl);
@@ -3910,6 +3891,10 @@ export async function renderViral(root, ctx) {
         && /^https?:\/\/(?:weixin\.qq\.com\/sph\/|channels\.weixin\.qq\.com\/finder-preview\/pages\/sph\b)/i.test(validSourceUrl);
       const isUnfetchableChannels = post.platform === "wechat_channels" && !post.videoUrl && !isSphVideoDownloadable;
       const isCloudWechatPost = post.platform === "wechat_channels" && !hasFreeChannelsShareURL;
+      const isXhsTokenless = post.platform === "xiaohongshu"
+        && !hasLocalPost
+        && (!validSourceUrl || !/[?&]xsec_token=[^&]+/i.test(validSourceUrl));
+      const canDeepFetch = Boolean(validSourceUrl && !isCloudWechatPost && !isXhsTokenless);
       const isFreeWechatArticle = post.platform === "wechat_article";
       const isFreeDirectChannels = hasFreeChannelsShareURL;
       const channelsAuthorHint = post.authorName ? `「${post.authorName}」` : "该作者";
@@ -4108,8 +4093,7 @@ export async function renderViral(root, ctx) {
             },
           }, "⬇ 免费下载本地视频")
         : null;
-      const hasLocalPost = hasRadarPostLocalContent(post);
-      const deepBtn = isCloudWechatPost
+      const deepBtn = !canDeepFetch
         ? null
         : el("button", {
             type: "button",
@@ -4306,7 +4290,65 @@ export async function renderViral(root, ctx) {
             )
           )
         );
-      } else if (!hasLocalPost || liveDeep || errDeep) {
+      } else if (isXhsTokenless && !liveDeep && !errDeep) {
+        const xhsSearchLink = resolveExternalPostLink(post);
+        contentHost.append(
+          el("div", { class: "vr-sph-guide" },
+            el("div", { class: "vr-sph-guide-head" },
+              el("strong", null, "📕 小红书榜单链接暂不支持直接抓全文"),
+              el("span", { class: "muted", style: { fontSize: "12px" } }, "第三方榜单与检索接口未附带小红书时效参数 xsec_token，小红书官方会拦截后台直接打开原笔记。你可以按以下方式继续创作：")
+            ),
+            el("ol", { class: "vr-sph-guide-steps" },
+              el("li", null,
+                el("strong", null, "用当前封面直接做同款（推荐）："),
+                "点击右下角「✦ 做同款图文」或「★ 收入爆款库」，即可直接带入标题与高清封面进入生图/拆解流程。"
+              ),
+              el("li", null,
+                el("strong", null, "Chrome 打开原帖一键剪藏全部多图与热评："),
+                "点击下方「去小红书搜原贴 ↗」进入详情页后，点浏览器右上角「🧩 手绘风灵感捕手」即可完整抓取多图、正文与热评。"
+              ),
+              el("li", null,
+                el("strong", null, "或粘贴分享链入库："),
+                "在手机端/网页端复制完整小红书分享链（含 ",
+                el("code", null, "xsec_token"),
+                " 或 ",
+                el("code", null, "xhslink.com"),
+                "），前往「我的爆款库 → 链接收录」粘贴即可。"
+              )
+            ),
+            el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap", justifyContent: "flex-end", marginTop: "6px" } },
+              xhsSearchLink?.url
+                ? el("button", {
+                    type: "button",
+                    class: "btn btn-sm",
+                    title: xhsSearchLink.title,
+                    onClick: () => openURL(xhsSearchLink.url),
+                  }, "🔍 去小红书搜原贴 ↗")
+                : null,
+              el("button", {
+                type: "button",
+                class: "btn btn-primary btn-sm",
+                onClick: () => {
+                  activeModalDeepFetchHook = null;
+                  closeModal();
+                  state.tab = "vault";
+                  updateHeader();
+                  renderBody();
+                  openManualAddModal();
+                },
+              }, "去「链接收录」粘贴 →")
+            )
+          )
+        );
+      } else if (!canDeepFetch && !hasLocalPost && !liveDeep && !errDeep) {
+        contentHost.append(
+          el("div", { class: "vr-deep-cta" },
+            el("div", { class: "vr-deep-cta-copy" },
+              el("span", { class: "muted", style: { fontSize: "12.5px" } }, "当前条目来源仅提供标题、封面或摘要（未附带可深抓原文直链），可直接点击下方「★ 收入爆款库」或创作按钮继续使用。")
+            )
+          )
+        );
+      } else if (deepBtn && (!hasLocalPost || liveDeep || errDeep)) {
         const livePct = liveDeep ? deepFetchPercent(liveDeep) : 0;
         contentHost.append(
           el("div", { class: "vr-deep-cta" + (errDeep ? " is-warn" : "") },
@@ -4582,7 +4624,7 @@ export async function renderViral(root, ctx) {
               isSphVideoDownloadable
               || (post.platform === "bilibili" && post.sourceUrl)
               || (post.platform === "youtube" && post.sourceUrl)
-              || (!isUnfetchableChannels && post.sourceUrl)
+              || (canDeepFetch && !isUnfetchableChannels && post.sourceUrl)
             );
             const dlLabel = isSphVideoDownloadable
               ? "立即免费下载视频到本地"

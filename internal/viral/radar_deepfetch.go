@@ -194,6 +194,9 @@ func (s *RadarService) StartDeepFetch(postID string, force bool) (*DeepFetchJob,
 	if post.Platform == PlatformWechatChannels && !isFreeWechatChannelsShareURL(post.SourceURL) {
 		return nil, nil, fmt.Errorf("该视频号链接不支持免登录直连，请点击「☁ 云端获取详情」获取视频与最新数据")
 	}
+	if post.Platform == PlatformXiaohongshu && post.AccountID == RankFeedAccountID && !strings.Contains(strings.ToLower(post.SourceURL), "xsec_token=") {
+		return nil, nil, fmt.Errorf("该小红书榜单/搜索链接缺少 xsec_token 授权参数，无法后台直接抓取；请点击「搜原贴 ↗」在浏览器打开后使用 Chrome 灵感捕手一键剪藏")
+	}
 
 	// Already deep-fetched and user did not ask to force-refresh -> avoid redundant scraping,
 	// while still ensuring it is archived into "我的爆款库" if not saved yet.

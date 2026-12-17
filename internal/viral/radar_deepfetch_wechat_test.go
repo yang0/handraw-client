@@ -268,4 +268,21 @@ func TestSanitizeHTTPURLAndChannelsDeepFetchGuard(t *testing.T) {
 	if !ok || act != "channels.video_download" || params["url"] != "https://weixin.qq.com/sph/AxieVeRf5Q" {
 		t.Fatalf("expected channels.video_download for sph share URL, got ok=%v act=%q params=%+v", ok, act, params)
 	}
+
+	// Verify tokenless Xiaohongshu ranking URLs fail fast instead of queueing broken scrapes (#610).
+	xhsNoTok := &RadarPost{
+		ID:           "rp_xhs_notok_1",
+		CanonicalKey: "xhs:6b1d402b0000000014023574",
+		AccountID:    RankFeedAccountID,
+		Platform:     PlatformXiaohongshu,
+		Title:        "小红书榜单笔记",
+		SourceURL:    "https://www.xiaohongshu.com/explore/6b1d402b0000000014023574",
+		FetchedAt:    time.Now().UTC().Format(time.RFC3339),
+	}
+	if err := svc.savePost(xhsNoTok); err != nil {
+		t.Fatalf("savePost xhsNoTok: %v", err)
+	}
+	if _, _, err := svc.StartDeepFetch(xhsNoTok.ID, false); err == nil || !strings.Contains(err.Error(), "xsec_token") {
+		t.Fatalf("expected StartDeepFetch on tokenless XHS post to reject with xsec_token guidance, got err=%v", err)
+	}
 }
