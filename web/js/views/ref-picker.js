@@ -319,6 +319,7 @@ export function openReferencePickerModal({
   let loading = true;
   let activeTab = initialTab || "mine"; // "mine" | "works" | "inspirations" | "official" | "ext:<kind>" | "upload"
   let activeCategory = "ALL";
+  const expandedTabs = new Set([activeTab]);
   let extSeries = "";
   let extAngle = "front";
   let extPageLimit = 48;
@@ -732,8 +733,18 @@ export function openReferencePickerModal({
     );
   }
 
-  function switchTab(nextTab) {
-    if (activeTab === nextTab) return;
+  function switchTab(nextTab, { collapsible = false } = {}) {
+    if (activeTab === nextTab) {
+      if (collapsible) {
+        if (expandedTabs.has(nextTab)) {
+          expandedTabs.delete(nextTab);
+        } else {
+          expandedTabs.add(nextTab);
+        }
+        renderRail();
+      }
+      return;
+    }
     batch.reset();
     // Always reset archive category when leaving upload tab to prevent accidental cross-tab saves (#627).
     if (activeTab === "upload" && nextTab !== "upload") {
@@ -741,6 +752,8 @@ export function openReferencePickerModal({
       showUploadNewCatForm = false;
     }
     activeTab = nextTab;
+    expandedTabs.clear();
+    expandedTabs.add(nextTab);
     activeCategory = "ALL";
     extSeries = "";
     extPageLimit = 48;
@@ -766,31 +779,36 @@ export function openReferencePickerModal({
     const prevScroll = leftRail.scrollTop;
     clear(leftRail);
 
-    const makeSourceBtn = (id, ico, label, countText, extraBadge = "") => {
+    const makeSourceBtn = (id, ico, label, countText, extraBadge = "", opts = {}) => {
       const active = activeTab === id;
-      return el("button", {
+      const collapsible = Boolean(opts.collapsible);
+      const expanded = collapsible && active && expandedTabs.has(id);
+      const attrs = {
         type: "button",
         role: "tab",
-        class: "rp-rail-item" + (active ? " is-active" : ""),
+        class: "rp-rail-item" + (active ? " is-active" : "") + (expanded ? " is-expanded" : ""),
         "aria-selected": String(active),
         "data-ref-tab": id,
-        onClick: () => switchTab(id),
-      },
+        onClick: () => switchTab(id, { collapsible }),
+      };
+      if (collapsible) attrs["aria-expanded"] = String(expanded);
+      return el("button", attrs,
         el("span", { class: "rp-rail-ico", "aria-hidden": "true" }, ico),
         el("span", { class: "rp-rail-label" }, label),
         extraBadge ? el("span", { class: "rp-rail-tag" }, extraBadge) : null,
-        countText !== "" ? el("span", { class: "rp-rail-count" }, String(countText)) : null
+        countText !== "" ? el("span", { class: "rp-rail-count" }, String(countText)) : null,
+        collapsible ? el("span", { class: "rp-rail-caret", "aria-hidden": "true" }, "▸") : null
       );
     };
 
     // Group 1: 我的素材
     const myGroup = el("div", { class: "rp-rail-group" },
       el("div", { class: "rp-rail-heading" }, "我的素材"),
-      makeSourceBtn("mine", "🖼️", "自建图库", mineItems.length)
+      makeSourceBtn("mine", "🖼️", "自建图库", mineItems.length, "", { collapsible: true })
     );
 
-    // Nested categories when 自建图库 is active
-    if (activeTab === "mine") {
+    // Nested categories when 自建图库 is active and expanded
+    if (activeTab === "mine" && expandedTabs.has("mine")) {
       const subList = el("div", { class: "rp-rail-sublist", role: "group", "aria-label": "自建图库分类" });
       const known = new Set(categories.map((c) => c.key));
       const catEntries = [
@@ -862,22 +880,38 @@ export function openReferencePickerModal({
       extGalleries.forEach((g) => {
         const tabId = `ext:${g.id}`;
         const countDisplay = g.installed ? (g.count || "") : "未装";
-        extGroup.appendChild(makeSourceBtn(tabId, galleryIcon(g), g.name || g.id, countDisplay, g.multiVariant ? "5视角" : ""));
-
-        // Nested series or categories right underneath the active extension library!
-        if (activeTab === tabId && g.installed && extItemsCache.has(g.id)) {
-          const items = extItemsCache.get(g.id) || [];
-          const seriesMap = new Map();
-          items.forEach((it) => {
+        const cachedItems = g.installed && extItemsCache.has(g.id) ? (extItemsCache.get(g.id) || []) : null;
+        let extSeriesMap = null;
+        let extCatMap = null;
+        let hasExtSub = false;
+        if (cachedItems) {
+          extSeriesMap = new Map();
+          cachedItems.forEach((it) => {
             const sk = it.meta?.series;
             if (!sk) return;
-            if (!seriesMap.has(sk)) seriesMap.set(sk, { key: sk, label: it.meta?.seriesShort || sk, count: 0 });
-            seriesMap.get(sk).count++;
+            if (!extSeriesMap.has(sk)) extSeriesMap.set(sk, { key: sk, label: it.meta?.seriesShort || sk, count: 0 });
+            extSeriesMap.get(sk).count++;
           });
+          if (extSeriesMap.size > 1) {
+            hasExtSub = true;
+          } else {
+            extCatMap = new Map();
+            cachedItems.forEach((it) => {
+              const ck = it.category || "other";
+              if (!extCatMap.has(ck)) extCatMap.set(ck, { key: ck, label: it.categoryName || ck, count: 0 });
+              extCatMap.get(ck).count++;
+            });
+            hasExtSub = extCatMap.size > 1 && extCatMap.size <= 12;
+          }
+        }
+        extGroup.appendChild(makeSourceBtn(tabId, galleryIcon(g), g.name || g.id, countDisplay, g.multiVariant ? "5视角" : "", { collapsible: hasExtSub }));
 
+        // Nested series or categories right underneath the active and expanded extension library
+        if (activeTab === tabId && hasExtSub && expandedTabs.has(tabId)) {
+          const items = cachedItems;
           const subList = el("div", { class: "rp-rail-sublist", role: "group", "aria-label": `${g.name} 筛选` });
-          if (seriesMap.size > 1) {
-            [{ key: "", label: "全部系列", count: items.length }, ...seriesMap.values()].forEach((s) => {
+          if (extSeriesMap && extSeriesMap.size > 1) {
+            [{ key: "", label: "全部系列", count: items.length }, ...extSeriesMap.values()].forEach((s) => {
               subList.appendChild(el("button", {
                 type: "button",
                 class: "rp-rail-sub" + (extSeries === s.key ? " is-active" : ""),
@@ -895,31 +929,23 @@ export function openReferencePickerModal({
               }, el("span", null, s.label), el("span", { class: "rp-rail-count" }, String(s.count))));
             });
             extGroup.appendChild(subList);
-          } else {
-            const cMap = new Map();
-            items.forEach((it) => {
-              const ck = it.category || "other";
-              if (!cMap.has(ck)) cMap.set(ck, { key: ck, label: it.categoryName || ck, count: 0 });
-              cMap.get(ck).count++;
+          } else if (extCatMap) {
+            [{ key: "ALL", label: "全部", count: items.length }, ...extCatMap.values()].forEach((c) => {
+              subList.appendChild(el("button", {
+                type: "button",
+                class: "rp-rail-sub" + (activeCategory === c.key ? " is-active" : ""),
+                dataset: { subKey: c.key },
+                onClick: () => {
+                  activeCategory = c.key;
+                  extPageLimit = 48;
+                  subList.querySelectorAll(".rp-rail-sub[data-sub-key]").forEach((b) => {
+                    b.classList.toggle("is-active", b.dataset.subKey === c.key);
+                  });
+                  renderExtGrid();
+                },
+              }, el("span", null, c.label), el("span", { class: "rp-rail-count" }, String(c.count))));
             });
-            if (cMap.size > 1 && cMap.size <= 12) {
-              [{ key: "ALL", label: "全部", count: items.length }, ...cMap.values()].forEach((c) => {
-                subList.appendChild(el("button", {
-                  type: "button",
-                  class: "rp-rail-sub" + (activeCategory === c.key ? " is-active" : ""),
-                  dataset: { subKey: c.key },
-                  onClick: () => {
-                    activeCategory = c.key;
-                    extPageLimit = 48;
-                    subList.querySelectorAll(".rp-rail-sub[data-sub-key]").forEach((b) => {
-                      b.classList.toggle("is-active", b.dataset.subKey === c.key);
-                    });
-                    renderExtGrid();
-                  },
-                }, el("span", null, c.label), el("span", { class: "rp-rail-count" }, String(c.count))));
-              });
-              extGroup.appendChild(subList);
-            }
+            extGroup.appendChild(subList);
           }
         }
       });
