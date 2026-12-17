@@ -2419,8 +2419,29 @@ export async function renderViral(root, ctx) {
       inner.append(el("div", { class: "vr-stage-frame is-video" }, iframe));
     }
 
+    const playbackSubs = new Set();
+    let playbackRafId = 0;
+    const stopPlaybackRaf = () => {
+      if (playbackRafId) {
+        window.cancelAnimationFrame(playbackRafId);
+        playbackRafId = 0;
+      }
+    };
+    const emitPlaybackTime = (vEl, playing) => {
+      if (!vEl) return;
+      const ms = Math.max(0, Math.round(Number(vEl.currentTime || 0) * 1000));
+      for (const cb of playbackSubs) {
+        try { cb(ms, Boolean(playing), vEl); } catch {}
+      }
+    };
+    onRegisterCleanup?.(() => {
+      stopPlaybackRaf();
+      playbackSubs.clear();
+    });
+
     function renderVideoPane() {
       clear(inner);
+      stopPlaybackRaf();
       // Cached local MP4 (including YouTube muxed itag=18 audio+video MP4) plays natively offline (#580).
       if (videoSrc) {
         const posterUrl = posterSrc || slides[0]?.src || "";
@@ -2432,7 +2453,32 @@ export async function renderViral(root, ctx) {
           playsinline: true,
           preload: "metadata",
         });
+        const tickRaf = () => {
+          if (!videoEl.isConnected || videoEl.paused || videoEl.ended) {
+            playbackRafId = 0;
+            return;
+          }
+          emitPlaybackTime(videoEl, true);
+          playbackRafId = window.requestAnimationFrame(tickRaf);
+        };
+        videoEl.addEventListener("play", () => {
+          emitPlaybackTime(videoEl, true);
+          if (!playbackRafId) playbackRafId = window.requestAnimationFrame(tickRaf);
+        });
+        videoEl.addEventListener("pause", () => {
+          stopPlaybackRaf();
+          emitPlaybackTime(videoEl, false);
+        });
+        videoEl.addEventListener("ended", () => {
+          stopPlaybackRaf();
+          emitPlaybackTime(videoEl, false);
+        });
+        videoEl.addEventListener("seeked", () => emitPlaybackTime(videoEl, !videoEl.paused && !videoEl.ended));
+        videoEl.addEventListener("timeupdate", () => {
+          if (!playbackRafId) emitPlaybackTime(videoEl, !videoEl.paused && !videoEl.ended);
+        });
         videoEl.addEventListener("error", () => {
+          stopPlaybackRaf();
           if (embedInfo) {
             renderVideoFallback("直链已过期，可点击内嵌播放器观看");
           } else {
@@ -2677,10 +2723,20 @@ export async function renderViral(root, ctx) {
           vEl.currentTime = targetSec;
           const p = vEl.play();
           if (p && typeof p.catch === "function") p.catch(() => {});
+          emitPlaybackTime(vEl, true);
           return true;
         } catch {}
       }
       return false;
+    };
+    host.subscribePlaybackTime = (cb) => {
+      if (typeof cb !== "function") return () => {};
+      playbackSubs.add(cb);
+      const vEl = inner.querySelector("video.vr-stage-video");
+      if (vEl) {
+        try { cb(Math.max(0, Math.round(Number(vEl.currentTime || 0) * 1000)), !vEl.paused && !vEl.ended, vEl); } catch {}
+      }
+      return () => playbackSubs.delete(cb);
     };
     return host;
   }
@@ -6330,7 +6386,21 @@ export async function renderViral(root, ctx) {
     };
     let trProgressEls = null;
     let trStatusPollTimer = 0;
+    let trPlaybackUnsub = null;
     let modalClosed = false;
+    const stopTrPlaybackSync = () => {
+      if (typeof trPlaybackUnsub === "function") {
+        try { trPlaybackUnsub(); } catch {}
+        trPlaybackUnsub = null;
+      }
+    };
+    const fmtTsMilli = (ms) => {
+      const v = Math.max(0, Math.floor(Number(ms || 0)));
+      const mm = String(Math.floor(v / 60000)).padStart(2, "0");
+      const ss = String(Math.floor((v % 60000) / 1000)).padStart(2, "0");
+      const rem = String(v % 1000).padStart(3, "0");
+      return `${mm}:${ss}.${rem}`;
+    };
     const stopTrStatusPolling = () => {
       if (trStatusPollTimer) {
         window.clearInterval(trStatusPollTimer);
@@ -6389,6 +6459,7 @@ export async function renderViral(root, ctx) {
 
     let attachVaultHook = () => {};
     function renderDetail() {
+      stopTrPlaybackSync();
       runStageCleanups();
       clear(shell);
       const pInfo = platformInfo(it.platform);
@@ -7435,9 +7506,99 @@ export async function renderViral(root, ctx) {
           } else {
             const segs = Array.isArray(tr?.segments) ? tr.segments : [];
             if (segs.length > 0) {
-              bodyContent = el("div", { class: "vr-tr-seg-list" },
-                ...segs.map((seg) =>
-                  el("div", { class: "vr-tr-seg-row" },
+              const karaokeWords = [];
+              const segRowBindings = [];
+              let lastScrollWordEl = null;
+              let lastHoverPauseAt = 0;
+
+              const segListEl = el("div", {
+                class: "vr-tr-seg-list",
+                onWheel: () => { lastHoverPauseAt = Date.now(); },
+                onMouseDown: () => { lastHoverPauseAt = Date.now(); },
+              },
+                ...segs.map((seg) => {
+                  const words = Array.isArray(seg?.words) ? seg.words.filter((w) => String(w?.text || "").trim()) : [];
+                  let textNode = null;
+                  if (words.length > 0) {
+                    const segText = String(seg.text || "");
+                    const wordFlowNodes = [];
+                    const buildWordSpan = (w, idxInSeg) => {
+                      const stMs = Math.max(0, Number(w.startMs || 0));
+                      const nextWord = words[idxInSeg + 1];
+                      let edMs = Math.max(stMs, Number(w.endMs || stMs));
+                      if (edMs === stMs && nextWord && Number(nextWord.startMs || 0) > stMs) {
+                        edMs = Number(nextWord.startMs);
+                      }
+                      const wText = String(w.text || "");
+                      const wEl = el("span", {
+                        class: "vr-tr-w",
+                        role: "button",
+                        tabindex: "0",
+                        title: `点击从 ${fmtTsMilli(stMs)} 播放`,
+                        onClick: (e) => {
+                          e.stopPropagation();
+                          const ok = vaultMediaStage?.seekTo?.(stMs / 1000);
+                          if (!ok) toast(`时间点 ${fmtTsMilli(stMs)}（请先确保左侧本地视频已就绪）`);
+                        },
+                        onKeyDown: (e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            const ok = vaultMediaStage?.seekTo?.(stMs / 1000);
+                            if (!ok) toast(`时间点 ${fmtTsMilli(stMs)}（请先确保左侧本地视频已就绪）`);
+                          }
+                        },
+                      }, wText);
+                      karaokeWords.push({ el: wEl, st: stMs, ed: edMs, state: "pending" });
+                      return wEl;
+                    };
+
+                    // Align timed words onto seg.text so inline punctuation stays natural;
+                    // fallback cleanly if ITN tokens diverge from raw words.
+                    let aligned = true;
+                    let cursor = 0;
+                    const tempChunks = [];
+                    for (let i = 0; i < words.length; i++) {
+                      const wt = String(words[i].text || "").trim();
+                      const matchIdx = segText ? segText.indexOf(wt, cursor) : -1;
+                      if (matchIdx >= 0 && matchIdx - cursor <= 8) {
+                        if (matchIdx > cursor) {
+                          tempChunks.push({ type: "punct", text: segText.slice(cursor, matchIdx) });
+                        }
+                        tempChunks.push({ type: "word", word: words[i], idx: i });
+                        cursor = matchIdx + wt.length;
+                      } else {
+                        aligned = false;
+                        break;
+                      }
+                    }
+                    if (aligned && segText) {
+                      if (cursor < segText.length) {
+                        tempChunks.push({ type: "punct", text: segText.slice(cursor) });
+                      }
+                      for (const ch of tempChunks) {
+                        if (ch.type === "punct") {
+                          wordFlowNodes.push(el("span", { class: "vr-tr-punct" }, ch.text));
+                        } else {
+                          wordFlowNodes.push(buildWordSpan(ch.word, ch.idx));
+                        }
+                      }
+                    } else {
+                      karaokeWords.length -= 0; // build sequentially preserving ASCII spacing
+                      for (let i = 0; i < words.length; i++) {
+                        const prevT = i > 0 ? String(words[i - 1].text || "") : "";
+                        const curT = String(words[i].text || "");
+                        if (i > 0 && /[A-Za-z0-9]$/.test(prevT) && /^[A-Za-z0-9]/.test(curT)) {
+                          wordFlowNodes.push(el("span", { class: "vr-tr-punct" }, " "));
+                        }
+                        wordFlowNodes.push(buildWordSpan(words[i], i));
+                      }
+                    }
+                    textNode = el("span", { class: "vr-tr-seg-text vr-tr-word-flow" }, ...wordFlowNodes);
+                  } else {
+                    textNode = el("span", { class: "vr-tr-seg-text" }, seg.text);
+                  }
+
+                  const rowEl = el("div", { class: "vr-tr-seg-row" },
                     el("button", {
                       type: "button",
                       class: "vr-tr-ts-btn",
@@ -7447,10 +7608,61 @@ export async function renderViral(root, ctx) {
                         if (!ok) toast(`时间点 ${fmtTsShort(seg.startMs)}（请先确保左侧本地视频已就绪）`);
                       },
                     }, fmtTsShort(seg.startMs)),
-                    el("span", { class: "vr-tr-seg-text" }, seg.text)
-                  )
-                )
+                    textNode
+                  );
+                  segRowBindings.push({
+                    el: rowEl,
+                    st: Math.max(0, Number(seg.startMs || 0)),
+                    ed: Math.max(0, Number(seg.endMs || seg.startMs || 0)),
+                    active: false,
+                  });
+                  return rowEl;
+                })
               );
+
+              if (vaultMediaStage?.subscribePlaybackTime && (karaokeWords.length > 0 || segRowBindings.length > 0)) {
+                const syncKaraokeAt = (ms, isPlaying) => {
+                  const hasStarted = ms > 0 || isPlaying;
+                  let speakingWord = null;
+                  for (let i = 0; i < karaokeWords.length; i++) {
+                    const kw = karaokeWords[i];
+                    let nextState = "pending";
+                    if (hasStarted) {
+                      if (ms >= kw.st && ms <= kw.ed) {
+                        nextState = "speaking";
+                        speakingWord = kw;
+                      } else if (ms > kw.ed) {
+                        nextState = "spoken";
+                      }
+                    }
+                    if (kw.state !== nextState) {
+                      kw.state = nextState;
+                      kw.el.classList.toggle("is-speaking", nextState === "speaking");
+                      kw.el.classList.toggle("is-spoken", nextState === "spoken");
+                    }
+                  }
+                  for (let i = 0; i < segRowBindings.length; i++) {
+                    const sr = segRowBindings[i];
+                    const isAct = hasStarted && ms >= sr.st && ms <= sr.ed;
+                    if (sr.active !== isAct) {
+                      sr.active = isAct;
+                      sr.el.classList.toggle("is-active-seg", isAct);
+                    }
+                  }
+                  if (isPlaying && speakingWord && speakingWord.el !== lastScrollWordEl && Date.now() - lastHoverPauseAt > 2500) {
+                    lastScrollWordEl = speakingWord.el;
+                    try {
+                      const listRect = segListEl.getBoundingClientRect();
+                      const wRect = speakingWord.el.getBoundingClientRect();
+                      if (wRect.top < listRect.top + 18 || wRect.bottom > listRect.bottom - 18) {
+                        speakingWord.el.scrollIntoView({ block: "nearest", behavior: "smooth" });
+                      }
+                    } catch {}
+                  }
+                };
+                trPlaybackUnsub = vaultMediaStage.subscribePlaybackTime(syncKaraokeAt);
+              }
+              bodyContent = segListEl;
             } else {
               bodyContent = el("div", { class: "vr-tr-clean-body" }, effectiveRaw);
             }
@@ -7460,7 +7672,11 @@ export async function renderViral(root, ctx) {
           const segCount = segsForMeta.length;
           const wordCount = segsForMeta.reduce((acc, s) => acc + (Array.isArray(s?.words) ? s.words.length : 0), 0);
           const summaryBanner = el("div", { class: "vr-tr-result-meta" },
-            el("span", null, `✓ 已提取 · 共 ${effectiveRaw.length} 字${segCount > 0 ? ` · ${segCount} 句${wordCount > 0 ? ` / ${wordCount} 个逐字` : ""}时间戳（点击时间点可跳转左侧视频）` : ""}`)
+            el("span", null,
+              wordCount > 0
+                ? `✓ 已提取 · 共 ${effectiveRaw.length} 字 · ${wordCount} 个卡拉OK逐字时间戳（播放视频实时高亮，点击任意字跳转）`
+                : `✓ 已提取 · 共 ${effectiveRaw.length} 字${segCount > 0 ? ` · ${segCount} 句时间戳（点击时间点可跳转左侧视频；点上方「重提」可升级卡拉OK逐字高亮）` : ""}`
+            )
           );
 
           const activeVariant = (trSubTab === "clean" && effectiveClean) ? "clean" : "raw";
@@ -7807,6 +8023,7 @@ export async function renderViral(root, ctx) {
       onClose: () => {
         modalClosed = true;
         stopTrStatusPolling();
+        stopTrPlaybackSync();
         trProgressEls = null;
         activeVaultVideoCachedHook = null;
         runStageCleanups();

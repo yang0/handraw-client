@@ -252,9 +252,10 @@ func (s *Server) viralTranscriptQuote(_ http.ResponseWriter, r *http.Request) (a
 	model := firstStr(strings.TrimSpace(req.Model), strings.TrimSpace(asrCfg.Model), "doubao-asr-2.0")
 	var quoteResp map[string]any
 	if err := s.Site.Do(r.Context(), http.MethodPost, "/api/v1/audio/quote", map[string]any{
-		"model":       model,
-		"durationSec": audio.DurationSec,
-		"audioSha256": audio.SHA256,
+		"model":        model,
+		"durationSec":  audio.DurationSec,
+		"audioSha256":  audio.SHA256,
+		"requireWords": true,
 	}, &quoteResp); err != nil {
 		return nil, wrapSiteErr(err)
 	}
@@ -563,6 +564,7 @@ func (s *Server) viralTranscriptExtract(_ http.ResponseWriter, r *http.Request) 
 				"model":          model,
 				"language":       strings.TrimSpace(req.Language),
 				"idempotencyKey": idem,
+				"requireWords":   "1",
 			},
 			"file",
 			audio.Path,
