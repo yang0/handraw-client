@@ -142,7 +142,7 @@ function inferFailureTroubleshootingHint(rawErr, isByok) {
   }
   if (s.includes("429") || s.includes("请求过多") || s.includes("额度") || s.includes("rate")) {
     return isByok
-      ? "触发中转站并发/RPM 限流或账户余额不足。若余额充足仍报 429，建议在「设置 → 第三方接口 → 编辑」将并发策略改为「稳妥顺序防限流（1 张逐页顺序生图）」。"
+      ? "当前自定义接口请求太频繁或账户余额不足。如果余额充足仍失败，建议在「设置 → 自定义接口 → 编辑」里改为「逐张顺序生成」。"
       : "当前请求较密集或免费额度已用完，可稍候重试或调整分辨率。";
   }
   if (s.includes("没有返回图片")) {
@@ -164,7 +164,7 @@ function buildStageFailureDiagnostic(item, modelRef, resolution) {
   const hint = inferFailureTroubleshootingHint(safeErr, isByok);
   const reportText = [
     `[手绘风生图排障诊断]`,
-    `模型通道: ${isByok ? "第三方接口 (BYOK)" : "网站官方模型"} · ${safeModel}`,
+    `模型通道: ${isByok ? "自定义接口" : "网站官方模型"} · ${safeModel}`,
     `规格比例: ${item.ratio || "3:4"} · ${String(resolution || "1k").toUpperCase()}`,
     `错误信息: ${safeErr}`,
     `排查建议: ${hint}`,

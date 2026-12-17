@@ -2643,7 +2643,7 @@ export async function renderArticle(root, ctx, params = {}) {
     const q = String(query || "").toLowerCase();
     const builtins = [
       { id: "init", icon: "📜", label: "/init", desc: "扫描代表作，自动生成文章库 AGENTS.md 规则", run: () => { aiInput.value = ""; resizeAiInput(); runInitAgents(""); } },
-      { id: "compact", icon: "🗜️", label: "/compact", desc: "将较早对话压缩为结构化上下文摘要，节省 Token", run: () => { aiInput.value = ""; resizeAiInput(); runAiCompactContext(); } },
+      { id: "compact", icon: "🗜️", label: "/compact", desc: "将较早对话精简为摘要，让后续回复更聚焦", run: () => { aiInput.value = ""; resizeAiInput(); runAiCompactContext(); } },
       { id: "write", icon: "✍️", label: "/write", desc: "从 0 写一篇新文章（不覆盖当前文档）", run: () => { state.aiMode = "write"; state.aiWriteOutlineOnly = false; aiInput.value = ""; resizeAiInput(); renderCopilotPanel(); aiInput.focus(); } },
       { id: "outline", icon: "🧭", label: "/outline", desc: "先拟选题角度与文章结构大纲 (Plan)", run: () => { state.aiMode = "write"; state.aiWriteOutlineOnly = true; aiInput.value = ""; resizeAiInput(); renderCopilotPanel(); aiInput.focus(); } },
       { id: "polish", icon: "✨", label: "/polish", desc: "按 AGENTS.md 规则去 AI 味通篇润色", run: () => { aiInput.value = ""; resizeAiInput(); runAiArticleEdit({ instructionOverride: "请结合 AGENTS.md 规则去掉文章的 AI 味和套话，保持事实与配图链接不变。", modeOverride: "edit" }); } },
@@ -7552,7 +7552,7 @@ export async function renderArticle(root, ctx, params = {}) {
       session.persist();
       persistArticleMeta();
       if (state.activeFile) refreshVaultTree().catch(() => {});
-      toast("已将 AI 配图落盘并嵌入正文（Ctrl+Z 可撤销）");
+      toast("已保存 AI 配图并插入正文（Ctrl+Z 可撤销）");
     } catch (err) {
       toast(err?.message || "嵌入正文失败");
     }

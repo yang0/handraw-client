@@ -177,7 +177,7 @@ export function openCloudBillingHistoryModal({ siteBase = "https://handraw-style
         ? "¥0.00（已退回）"
         : (isZero ? "¥0.00（免费）" : (isAudio ? `-${fmtMicrosYuan(it.chargedMicros)}` : `-${fmtYuanCents(it.chargedCents)}`));
       const titleText = isAudio
-        ? `${it.modelName || it.model || "豆包 ASR 2.0"} · ${Math.max(1, Math.round(it.durationSec || 0))} 秒`
+        ? `${it.modelName || it.model || "豆包语音转文字"} · ${Math.max(1, Math.round(it.durationSec || 0))} 秒`
         : (it.label || it.action);
       const subText = isAudio
         ? [it.model, it.audioFormat ? it.audioFormat.toUpperCase() : "", fmtTimeShort(it.createdAt)].filter(Boolean).join(" · ")
@@ -238,7 +238,7 @@ export async function triggerCloudPostDetailWithConfirm(target, { onUpdated, onS
     try { onStageChange?.(s); } catch {}
   };
   if (isVideoDownload) {
-    emitStage({ stage: "quoting", step: 0, pct: 18, label: "正在核对 24h 快照与实时报价…" });
+    emitStage({ stage: "quoting", step: 0, pct: 18, label: "正在核对费用与已有记录…" });
   }
   let qRes;
   try {
@@ -266,13 +266,13 @@ export async function triggerCloudPostDetailWithConfirm(target, { onUpdated, onS
     const ok = await confirmModal({
       title: isVideoDownload ? "云端解析无水印视频" : "云端获取作品详情",
       message: isVideoDownload
-        ? "解析该视频号分享链接的高清无水印 MP4；解析成功后将自动缓存到本机爆款目录，支持永久离线播放与截帧复刻。"
+        ? "提取该视频号的高清无水印原视频，保存后可在电脑离线播放并手动截帧做同款。"
         : "获取该作品的完整详情与最新互动数据。",
       tone: "billing",
       rows: [
         { label: "本次费用", value: `${fmtYuanCents(q.priceCents)}（${modeLabel}）`, accent: true },
         { label: "当前余额", value: fmtYuanCents(bal) },
-        { label: "费用保障", value: "同快照 24h 免费复看 · 失败 100% 退回" },
+        { label: "费用保障", value: "24 小时内重复查看免费 · 失败自动全额退回" },
       ],
       confirmText: `确认支付 ${fmtYuanCents(q.priceCents)}`,
     });
@@ -285,10 +285,10 @@ export async function triggerCloudPostDetailWithConfirm(target, { onUpdated, onS
   if (isVideoDownload) {
     emitStage({ stage: "parsing", step: 1, pct: 46, label: "正在连接解析通道，提取高清无水印视频流…" });
     stageTimer1 = setTimeout(() => {
-      emitStage({ stage: "parsing", step: 1, pct: 68, label: "正在去除平台水印并校验高清 MP4 编码…" });
+      emitStage({ stage: "parsing", step: 1, pct: 68, label: "正在去除平台水印并准备高清视频…" });
     }, 1700);
     stageTimer2 = setTimeout(() => {
-      emitStage({ stage: "parsing", step: 1, pct: 86, label: "即将就绪，准备载入播放器并自动落盘本机…" });
+      emitStage({ stage: "parsing", step: 1, pct: 86, label: "即将就绪，正在保存到电脑并载入播放器…" });
     }, 3600);
   }
   try {
@@ -301,7 +301,7 @@ export async function triggerCloudPostDetailWithConfirm(target, { onUpdated, onS
         stage: "done",
         step: 2,
         pct: 100,
-        label: res?.videoCaching ? "解析完成！正在载入播放器并后台落盘本机…" : "解析完成！正在载入高清播放器…",
+        label: res?.videoCaching ? "提取完成！正在载入播放器并保存到电脑…" : "提取完成！正在载入高清播放器…",
         videoCaching: Boolean(res?.videoCaching),
       });
       await new Promise((r) => setTimeout(r, 380));
@@ -313,9 +313,9 @@ export async function triggerCloudPostDetailWithConfirm(target, { onUpdated, onS
     const charged = Number(res?.billing?.chargedCents || 0);
     if (isVideoDownload && (updatedObj?.videoUrl || updatedObj?.videoPath)) {
       const cacheNote = res?.videoCaching ? "，正在后台保存到本机（永久离线可看）" : (updatedObj?.videoPath ? "（本机已缓存）" : "");
-      toast(charged > 0 ? `✓ 已解析无水印视频（扣费 ${fmtYuanCents(charged)}）${cacheNote}` : `✓ 已免费复看无水印视频快照${cacheNote}`);
+      toast(charged > 0 ? `✓ 已提取无水印视频（扣费 ${fmtYuanCents(charged)}）${cacheNote}` : `✓ 已免费打开无水印视频${cacheNote}`);
     } else {
-      toast(charged > 0 ? `✓ 已获取云端详情（扣费 ${fmtYuanCents(charged)}）` : "✓ 已免费复看云端详情快照");
+      toast(charged > 0 ? `✓ 已获取云端详情（扣费 ${fmtYuanCents(charged)}）` : "✓ 已免费打开视频详情");
     }
   } catch (err) {
     clearTimeout(stageTimer1);
@@ -390,7 +390,7 @@ export function resolveExternalPostLink(item) {
         return {
           url: `https://www.xiaohongshu.com/search_result?keyword=${encodeURIComponent(q)}&source=web_search_result_notes`,
           label: "搜原贴 ↗",
-          title: "小红书裸链缺少 xsec_token 会提示无法浏览；点击前往小红书站内按标题+作者直达原贴",
+          title: "小红书官方限制直接跳转原帖，点击前往小红书站内按标题与作者搜索直达",
           isSearchFallback: true,
         };
       }
@@ -918,8 +918,8 @@ export async function openCloudSyncConfirmModal(cloudAccounts, { onSynced, openW
         el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap", marginTop: "2px" } },
           el("span", { class: "muted", style: { fontSize: "12px" } },
             quoteResp
-              ? `现金余额 ${fmtYuanCents(balanceCents)} · 网页 / 客户端 / API 三端互通，24h 内缓存未刷新再次请求免费，失败 100% 退回`
-              : "正在核对 24h 缓存与精确报价…"
+              ? `现金余额 ${fmtYuanCents(balanceCents)} · 网页端与桌面端记录互通，24 小时内重复查看免费，失败全额退回`
+              : "正在核对 24 小时内记录与费用…"
           ),
           el("label", { class: "row", style: { gap: "5px", alignItems: "center", fontSize: "12px", cursor: "pointer" } },
             el("input", {
@@ -1026,7 +1026,7 @@ export async function openCloudSyncConfirmModal(cloudAccounts, { onSynced, openW
       ? "核对报价中…"
       : (!activeAccounts.length
           ? "请至少勾选 1 个账号"
-          : (totalCents === 0 ? "免费同步当前快照" : `确认云端同步 (${fmtYuanCents(totalCents)})`)));
+          : (totalCents === 0 ? "免费同步最新内容" : `确认云端同步 (${fmtYuanCents(totalCents)})`)));
 
     foot.append(
       el("button", { type: "button", class: "btn", disabled: syncing, onClick: () => closeModal() }, "取消"),
@@ -1065,7 +1065,7 @@ export function renderCloudAccountSearchPane(container, footContainer, { groupIn
     el("div", { class: "col", style: { gap: "4px", minWidth: 0, flex: 1 } },
       el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
         el("span", { class: "vr-cloud-pill is-cache" }, "24h 共享缓存 5 折 ¥0.02 起 · 红狐官网同价 ¥0.04 起"),
-        el("span", { class: "vr-cloud-pill is-free" }, "24h 同快照免费复看 · 失败 100% 退费")
+        el("span", { class: "vr-cloud-pill is-free" }, "24 小时内免费复看 · 失败全额退费")
       ),
       el("span", { class: "muted", style: { fontSize: "12px" } },
         "纯按次透明计费、绝不加价；加入追踪后仅在手动点击「立即巡检」时触发同步，绝不后台偷扣。"
@@ -1862,7 +1862,7 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
         ? el("span", { class: "vr-cloud-pill is-free" }, `✓ 本地缓存${ago ? ` · ${ago}` : ""}`)
         : el("span", { class: "vr-cloud-pill is-cache" }, `⏱ 本地缓存已过期${ago ? ` · ${ago}` : ""}`);
     } else if (q?.entitled) {
-      statusPill = el("span", { class: "vr-cloud-pill is-free" }, "✓ 已解锁 · 当前快照免费看");
+      statusPill = el("span", { class: "vr-cloud-pill is-free" }, "✓ 已解锁 · 24h 内免费查看");
     } else if (q?.cacheHit) {
       statusPill = el("span", { class: "vr-cloud-pill is-cache" }, `⚡ 24h 共享缓存半价 ${fmtYuanCents(q.priceCents)}`);
     } else if (q) {
@@ -1889,7 +1889,7 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
           type: "button",
           class: "btn btn-sm",
           disabled: rankState.quoteLoading || rankState.querying,
-          title: "先免费核对云端是否有更新快照与报价，不会直接扣费",
+          title: "先免费查看云端是否有更新与价格，不会直接扣费",
           onClick: () => void fetchQuote(hostEl, { allowAutoLoad: false }),
         }, rankState.quoteLoading ? "核对中…" : (lc.fresh ? "↻ 检查更新" : "↻ 获取最新"));
       }
@@ -1902,7 +1902,7 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
             if (!q.canRefresh) return toast(`冷却中，约 ${fmtCooldown(q.refreshCooldownLeftSec)} 后可刷新`);
             const ok = await confirmModal({
               title: "强制刷新最新榜单",
-              message: "强制刷新将跳过缓存实时拉取最新快照，需按原价计费。",
+              message: "强制刷新将跳过已有记录重新获取最新榜单，需按原价计费。",
               tone: "billing",
               rows: [
                 { label: "本次费用", value: `${fmtYuanCents(q.basePriceCents)}（实时拉取原价）`, accent: true },
@@ -1939,7 +1939,7 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
             el("span", { class: "muted", style: { fontSize: "12px" } },
               [
                 meta?.updateHint || "",
-                "网页 / 客户端 / API 三端互通：24h 内未刷新免费复看",
+                "网页端与桌面端记录互通 · 24 小时内重复查看免费",
                 rankState.balanceCents !== null ? `现金余额 ${fmtYuanCents(rankState.balanceCents)}` : "",
                 rankState.result?.fetchedAt ? `更新于 ${fmtTimeShort(rankState.result.fetchedAt)}` : "",
               ].filter(Boolean).join(" · ")
@@ -1986,8 +1986,8 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
           ),
           el("p", { class: "vr-rank-gate-desc muted" },
             [
-              meta?.updateHint || "每日 19:05 自动预热热门榜单",
-              "网页 / 客户端 / API 三端互通，24h 内未刷新免费复看",
+              meta?.updateHint || "每日 19:05 自动更新热门榜单",
+              "网页端与桌面端记录互通，24 小时内重复查看免费",
               rankState.balanceCents !== null ? `当前现金余额 ${fmtYuanCents(rankState.balanceCents)}` : "",
             ].filter(Boolean).join(" · ")
           ),
@@ -2827,7 +2827,7 @@ export function createTopicSearchController({ onSavedToVault, onTrackedAccount, 
             hasKw ? `${prof.label} ·「${st.keyword.trim()}」` : "按平台 + 关键词直击全网爆款选题"
           ),
           el("p", { class: "vr-rank-gate-desc muted" },
-            "输入如「亚马逊广告」，一键拉取相关高赞笔记/视频/文章；本地 SQLite 缓存 24h 秒开（¥0），「小红书 · 爆款洞察」与「抖音」支持自动标出低粉黑马并免费二次筛选。"
+            "输入如「亚马逊广告」，一键找到全网高赞笔记/视频/文章；24 小时内重复查看免费秒开（¥0），「小红书 · 爆款洞察」与「抖音」支持自动标出低粉黑马并免费筛选。"
           ),
           hasKw
             ? el("div", { class: "vr-rank-gate-actions" }, buildActionBtn())

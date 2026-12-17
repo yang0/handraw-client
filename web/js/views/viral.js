@@ -50,10 +50,10 @@ const GUARD_PLATFORM_META = [
   { id: "douyin", label: "抖音", risk: "medium", openUrl: "https://www.douyin.com/", hint: "通过 Chrome 扩展静默巡检，建议保留夜间静默模拟真人作息" },
   { id: "wechat_article", label: "公众号", risk: "medium", openUrl: "https://mp.weixin.qq.com/", hint: "本地直连/扩展账号可独立开关静默定时巡检；云端付费账号仅按需手动同步、绝不后台自动扣费" },
   { id: "wechat_channels", label: "视频号", risk: "low", openUrl: "https://channels.weixin.qq.com/", hint: "本地直连账号可独立开关静默定时巡检；云端付费账号仅按需手动同步、绝不后台自动扣费" },
-  { id: "x_article", label: "X", risk: "medium", openUrl: "https://x.com/home", hint: "优先走同源 GraphQL 拉取全文与多图，遇到 429 自动进入熔断冷却" },
-  { id: "bilibili", label: "B站", risk: "low", openUrl: "https://www.bilibili.com/", hint: "客户端免登直连公开接口，低风险，可保持较高巡检频率" },
-  { id: "youtube", label: "YouTube", risk: "low", openUrl: "https://www.youtube.com/", hint: "官方 Atom RSS 直连，极低风险" },
-  { id: "rss", label: "RSS", risk: "low", openUrl: "", hint: "标准 RSS/Atom 订阅源直连，极低风险" },
+  { id: "x_article", label: "X", risk: "medium", openUrl: "https://x.com/home", hint: "自动获取全文与配图，访问过频时会自动暂停休息" },
+  { id: "bilibili", label: "B站", risk: "low", openUrl: "https://www.bilibili.com/", hint: "直接获取公开内容，稳定不易受限，可保持较高更新频率" },
+  { id: "youtube", label: "YouTube", risk: "low", openUrl: "https://www.youtube.com/", hint: "官方订阅通道，极低风险" },
+  { id: "rss", label: "RSS", risk: "low", openUrl: "", hint: "标准订阅源，极低风险" },
 ];
 
 const GUARD_RISK_LABEL = { high: "高风控", medium: "中风控", low: "低风控" };
@@ -3027,7 +3027,7 @@ export async function renderViral(root, ctx) {
         el("div", { class: "vr-active-creator-bar is-warn" },
           el("div", { class: "col", style: { gap: "2px", minWidth: 0 } },
             el("strong", { style: { fontSize: "13px", color: "var(--accent)" } },
-              `🛡️ ${meta.label}防风控熔断保护中（自动暂停至 ${fmtDateShort(g.pausedUntil)}）`
+              `🛡️ ${meta.label}访问过频，已自动暂停休息（预计 ${fmtDateShort(g.pausedUntil)} 恢复）`
             ),
             el("span", { class: "muted", style: { fontSize: "12px" } },
               g.pauseReason || `检测到 ${meta.label} 登录态、验证码或频率限制，已自动停止后台巡检以保护账号安全。`
@@ -3042,7 +3042,7 @@ export async function renderViral(root, ctx) {
               class: "btn btn-sm btn-primary",
               onClick: async () => {
                 await api("POST", "/api/viral/radar/guard/resume", { platform: meta.id });
-                toast(`已解除 ${meta.label} 熔断保护`);
+                toast(`已恢复 ${meta.label} 自动更新`);
                 await loadRadarOverview();
                 renderBody();
               },
@@ -3912,12 +3912,12 @@ export async function renderViral(root, ctx) {
       const runRadarBilibiliCacheMP4 = async () => {
         if (radarBiliCaching || !post.sourceUrl) return;
         radarBiliCaching = true;
-        const steps = ["解析 B 站直链", "下载 MP4", "落盘本机"];
-        radarMediaStage?.setParsingState?.({ active: true, stage: "parsing", step: 0, pct: 18, steps, label: "正在解析 B 站本地 MP4 视频流…" });
+        const steps = ["解析 B 站视频", "下载原视频", "保存到电脑"];
+        radarMediaStage?.setParsingState?.({ active: true, stage: "parsing", step: 0, pct: 18, steps, label: "正在解析 B 站高清视频…" });
         try {
           const timer = window.setTimeout(() => {
             if (radarBiliCaching) {
-              radarMediaStage?.setParsingState?.({ active: true, stage: "parsing", step: 1, pct: 55, steps, label: "正在下载 B 站 MP4 到本机，完成后支持离线播放与手动截帧…" });
+              radarMediaStage?.setParsingState?.({ active: true, stage: "parsing", step: 1, pct: 55, steps, label: "正在下载 B 站原视频到电脑，完成后支持离线播放与手动截帧…" });
             }
           }, 1200);
           const res = await api("POST", "/api/viral/bilibili/cache-mp4", {
@@ -3942,7 +3942,7 @@ export async function renderViral(root, ctx) {
               }
             }
             const mb = res.size > 0 ? `（${(res.size / (1024 * 1024)).toFixed(1)} MB）` : "";
-            toast(`✓ 已缓存 B 站本地 MP4 视频${mb}：支持离线播放与手动截帧`);
+            toast(`✓ 已下载 B 站原视频到电脑${mb}：支持离线播放与手动截帧`);
             renderModalContent();
             return;
           }
@@ -3987,8 +3987,8 @@ export async function renderViral(root, ctx) {
       const runRadarSphVideoParse = async () => {
         if (radarSphCaching) return;
         radarSphCaching = true;
-        const steps = ["免费解析直链", "下载 MP4", "落盘本机"];
-        radarMediaStage?.setParsingState?.({ active: true, stage: "parsing", step: 0, pct: 18, steps, label: "正在通过内置免费通道解析视频号 MP4…" });
+        const steps = ["免费解析视频", "下载原视频", "保存到电脑"];
+        radarMediaStage?.setParsingState?.({ active: true, stage: "parsing", step: 0, pct: 18, steps, label: "正在通过内置免费通道获取视频号原视频…" });
         const timer = window.setTimeout(() => {
           if (radarSphCaching) {
             radarMediaStage?.setParsingState?.({ active: true, stage: "parsing", step: 1, pct: 56, steps, label: "正在下载视频号原视频到本机，完成后支持离线播放与手动截帧…" });
@@ -4011,7 +4011,7 @@ export async function renderViral(root, ctx) {
               if (post.savedViralId && x.id === post.savedViralId) x.videoPath = res.videoPath;
             }
             const mb = res.size > 0 ? `（${(res.size / (1024 * 1024)).toFixed(1)} MB）` : "";
-            toast(`✓ 已免费下载视频号本地 MP4${mb}：支持离线播放与手动截帧`);
+            toast(`✓ 已免费下载视频号原视频${mb}：支持离线播放与手动截帧`);
             renderModalContent();
             return;
           }
@@ -4023,7 +4023,7 @@ export async function renderViral(root, ctx) {
           const useCloud = await confirmModal({
             title: "免费解析通道暂不可用",
             tone: "warn",
-            message: `${err?.message || "公开解析接口当前限流或维护中"}。\n是否切换为「云端付费视频解析」兜底下载？`,
+            message: `${err?.message || "免费通道当前繁忙或维护中"}。\n是否切换为「云端付费解析」下载原视频？`,
             detail: "云端解析前会先向你展示 24h 缓存报价，确认后才会扣费。",
             confirmText: "改用云端解析（先看报价）",
             cancelText: "稍后再试",
@@ -4093,7 +4093,7 @@ export async function renderViral(root, ctx) {
         ? el("button", {
             type: "button",
             class: "btn btn-sm btn-primary",
-            title: "免费下载视频号无水印 MP4 到本机（支持离线播放与手动截帧）；若免费接口限流可一键切换云端付费兜底",
+            title: "免费下载视频号无水印原视频到电脑（支持离线播放与手动截帧）；若免费通道繁忙可一键切换云端付费获取",
             onClick: async () => {
               cloudVideoBtn.disabled = true;
               await runRadarSphVideoParse();
@@ -4304,7 +4304,7 @@ export async function renderViral(root, ctx) {
           el("div", { class: "vr-sph-guide" },
             el("div", { class: "vr-sph-guide-head" },
               el("strong", null, "📕 小红书榜单链接暂不支持直接抓全文"),
-              el("span", { class: "muted", style: { fontSize: "12px" } }, "第三方榜单与检索接口未附带小红书时效参数 xsec_token，小红书官方会拦截后台直接打开原笔记。你可以按以下方式继续创作：")
+              el("span", { class: "muted", style: { fontSize: "12px" } }, "受小红书平台限制，榜单与搜索结果无法在后台直接抓取原文。你可以按以下方式继续创作：")
             ),
             el("ol", { class: "vr-sph-guide-steps" },
               el("li", null,
@@ -4317,11 +4317,7 @@ export async function renderViral(root, ctx) {
               ),
               el("li", null,
                 el("strong", null, "或粘贴分享链入库："),
-                "在手机端/网页端复制完整小红书分享链（含 ",
-                el("code", null, "xsec_token"),
-                " 或 ",
-                el("code", null, "xhslink.com"),
-                "），前往「我的爆款库 → 链接收录」粘贴即可。"
+                "在手机端/网页端点击「分享 → 复制链接」，前往「我的爆款库 → 链接收录」粘贴即可。"
               )
             ),
             el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap", justifyContent: "flex-end", marginTop: "6px" } },
@@ -5602,7 +5598,7 @@ export async function renderViral(root, ctx) {
                 class: "btn btn-sm btn-primary",
                 onClick: async () => {
                   await api("POST", "/api/viral/radar/guard/resume", { platform: meta.id });
-                  toast(`已解除 ${meta.label} 熔断保护`);
+                  toast(`已恢复 ${meta.label} 自动更新`);
                   await loadRadarOverview();
                   renderSettingsBody();
                   if (state.tab === "radar") renderBody();
@@ -6434,7 +6430,7 @@ export async function renderViral(root, ctx) {
           const useCloud = await confirmModal({
             title: "免费解析通道暂不可用",
             tone: "warn",
-            message: `${err?.message || "公开解析接口当前限流或维护中"}。\n是否切换为「云端付费视频解析」兜底下载？`,
+            message: `${err?.message || "免费通道当前繁忙或维护中"}。\n是否切换为「云端付费解析」下载原视频？`,
             detail: "云端解析前会先向你展示 24h 缓存报价，确认后才会扣费。",
             confirmText: "改用云端解析（先看报价）",
             cancelText: "稍后再试",
@@ -6742,10 +6738,10 @@ export async function renderViral(root, ctx) {
             const mbText = q.audioBytes > 0 ? `${(q.audioBytes / (1024 * 1024)).toFixed(2)} MB` : "";
             const modeDesc = q.billingMode === "cache_hit"
               ? "命中同音频全站共享缓存 · 5 折（¥0.40/小时）"
-              : "火山引擎豆包 ASR 2.0 官网原价（¥0.80/小时，精确按秒实扣）";
+              : "火山豆包语音转文字 · 官网原价（¥0.80/小时，按实际秒数计费）";
             const body = el("div", { class: "col", style: { gap: "10px" } },
               el("p", { style: { margin: 0, lineHeight: "1.65", fontSize: "13px" } },
-                `已纯本地剥离轻量音轨${mbText ? `（${mbText}）` : ""}，时长约 ${durText}。`
+                `已从本地视频提取声音${mbText ? `（${mbText}）` : ""}，时长约 ${durText}。`
               ),
               el("div", { class: "vr-tr-quote-box" },
                 el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center" } },
@@ -6824,7 +6820,7 @@ export async function renderViral(root, ctx) {
           if (gotRaw) {
             toast(`✓ 口播稿提取完成（共 ${gotRaw.length} 字）${costHint}`);
           } else {
-            toast(`✓ 语音识别已完成，但未检测到清晰人声对白（可能为纯 BGM 或无声视频）`);
+            toast(`✓ 语音识别已完成，但未检测到清晰人声对白（可能为纯背景音乐或无声视频）`);
           }
           await loadVault();
           renderBody();
@@ -6953,7 +6949,7 @@ export async function renderViral(root, ctx) {
         const hasReadyVideo = hasDownloadedVideoForRemix(it);
 
         if (trExtracting) {
-          const steps = ["1. 纯 Go 提取音轨", "2. 豆包 ASR 2.0 识别", "3. 写入本地爆款库"];
+          const steps = ["1. 提取视频声音", "2. 智能语音转文字", "3. 保存到爆款库"];
           const pctMap = [24, 62, 92];
           const curPct = pctMap[Math.min(pctMap.length - 1, Math.max(0, trExtractStep))] || 24;
           wsPanel = el("div", { class: "vr-studio-panel vr-tr-progress-card col", style: { gap: "10px" } },
@@ -6979,7 +6975,7 @@ export async function renderViral(root, ctx) {
               }, lbl))
             ),
             el("p", { class: "muted", style: { margin: 0, fontSize: "12px", lineHeight: "1.55" } },
-              "音轨已无损剥离上传，识别完成后云端临时音频会立即销毁，口播稿将永久保存在本机爆款库。"
+              "已提取视频声音并开始识别，完成后云端临时音频会立即销毁，口播稿将永久保存在本机爆款库。"
             )
           );
         } else if (!effectiveRaw && tr?.updatedAt) {
@@ -6990,7 +6986,7 @@ export async function renderViral(root, ctx) {
               el("span", { class: "vr-tr-nospeech-badge" }, "未检测到人声口播")
             ),
             el("p", { class: "muted", style: { margin: 0, fontSize: "12.5px", lineHeight: "1.65" } },
-              "已完成完整音轨扫描，但未检测到清晰人声对白（常见于纯 BGM 音乐卡点、纯画面演示或无声视频）。无需重复点击提取，你可以直接按以下方式继续创作："
+              "已完成完整音频扫描，但未检测到清晰人声对白（常见于纯背景音乐卡点、纯画面演示或无声视频）。无需重复点击提取，你可以直接按以下方式继续创作："
             ),
             el("div", { class: "vr-tr-handoff row" },
               hasReadyVideo
@@ -7026,7 +7022,7 @@ export async function renderViral(root, ctx) {
                     style: { fontSize: "12px" },
                     title: "重新调用语音识别（若命中本人已解锁缓存不重复收费）",
                     onClick: () => void runTranscriptExtract({ forceAsr: true }),
-                  }, "↻ 重新识别音轨")
+                  }, "↻ 重新识别声音")
                 : null,
               el("button", {
                 type: "button",
@@ -7042,11 +7038,11 @@ export async function renderViral(root, ctx) {
           if (!hasReadyVideo) {
             quoteInfoEl = el("p", { class: "muted", style: { margin: 0, fontSize: "12.5px", lineHeight: "1.6" } },
               canAutoDl
-                ? "本地还没有缓存原视频。点击下方按钮，将先免费下载本地 MP4，再自动剥离音轨提取带时间戳口播稿。"
+                ? "电脑里还没有保存原视频。点击下方按钮，将先免费下载视频，再自动提取带时间戳的口播稿。"
                 : "请先缓存本地视频（或在爆款库粘贴视频分享链收录），即可一键提取带时间戳口播稿。"
             );
           } else if (trQuoteLoading) {
-            quoteInfoEl = el("p", { class: "muted", style: { margin: 0, fontSize: "12.5px" } }, "正在纯本地分析音轨时长并核对原价费用…");
+            quoteInfoEl = el("p", { class: "muted", style: { margin: 0, fontSize: "12.5px" } }, "正在计算视频时长与语音转文字费用…");
           } else if (trQuoteErr) {
             quoteInfoEl = el("p", { style: { margin: 0, fontSize: "12.5px", color: "#a32d1c" } }, trQuoteErr);
           } else if (trQuote) {
@@ -7058,17 +7054,17 @@ export async function renderViral(root, ctx) {
                 ? "本人已解锁或原生字幕 · 免费（¥0.00）"
                 : trQuote.billingMode === "cache_hit"
                   ? `命中共享缓存 5 折 · 预计 ${fmtMicrosYuan(trQuote.estimatedMicros)}`
-                  : `火山豆包 ASR 2.0 官网原价 · 预计 ${fmtMicrosYuan(trQuote.estimatedMicros)}（¥0.80/小时按秒实扣）`;
+                  : `火山豆包语音转文字 · 官网原价预计 ${fmtMicrosYuan(trQuote.estimatedMicros)}（¥0.80/小时按秒计费）`;
             quoteInfoEl = el("div", { class: "vr-tr-quote-box" },
               el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "6px" } },
-                el("span", { style: { fontSize: "12.5px", fontWeight: "600" } }, `时长 ${durStr}${sizeStr ? ` · 音轨 ${sizeStr}` : ""}`),
-                el("span", { class: "vr-saved-pill" }, trQuote.extracted ? "纯本地无损剥离" : "直传音轨")
+                el("span", { style: { fontSize: "12.5px", fontWeight: "600" } }, `时长 ${durStr}${sizeStr ? ` · 音频 ${sizeStr}` : ""}`),
+                el("span", { class: "vr-saved-pill" }, trQuote.extracted ? "本地提取声音" : "音频已就绪")
               ),
               el("div", { class: "muted", style: { fontSize: "12px", marginTop: "4px" } }, priceLine)
             );
           } else {
             void loadTranscriptQuote(false);
-            quoteInfoEl = el("p", { class: "muted", style: { margin: 0, fontSize: "12.5px" } }, "准备核对音轨时长与原价费用…");
+            quoteInfoEl = el("p", { class: "muted", style: { margin: 0, fontSize: "12.5px" } }, "准备计算视频时长与费用…");
           }
 
           wsPanel = el("div", { class: "vr-studio-panel vr-tr-empty col", style: { gap: "10px" } },
@@ -7096,9 +7092,9 @@ export async function renderViral(root, ctx) {
           );
         } else {
           const sourceLabel = tr?.source === "cloud_asr"
-            ? `✓ ${tr.model || "豆包 ASR 2.0"}`
+            ? `✓ ${tr.model || "豆包语音转文字"}`
             : tr?.source === "byok_asr"
-              ? `✓ 自定义 ${tr.model || "ASR"}`
+              ? `✓ 自定义语音识别`
               : "✓ 原生字幕（免费）";
           const polishPicker = createTextModelPicker(models, models?.defaultTextModel || "site:auto", "text", () => {}, {
             ariaLabel: "整理模型",
@@ -7305,7 +7301,7 @@ export async function renderViral(root, ctx) {
         ? el("button", {
             type: "button",
             class: "btn btn-sm btn-primary",
-            title: "免费下载视频号无水印 MP4 到本机（支持离线播放与手动截帧）；若免费接口限流可一键切换云端付费兜底",
+            title: "免费下载视频号无水印原视频到电脑（支持离线播放与手动截帧）；若免费通道繁忙可一键切换云端付费获取",
             onClick: async () => {
               vaultSphBtn.disabled = true;
               await runVaultSphVideoParse();

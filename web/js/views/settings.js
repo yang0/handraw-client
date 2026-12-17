@@ -842,8 +842,8 @@ export async function renderSettings(root, ctx, params = {}) {
   asrCard.append(
     el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
       el("div", { class: "col", style: { gap: "2px" } },
-        el("strong", { style: { fontSize: "14px" } }, "🎙 语音转写（ASR）通道"),
-        el("span", { class: "muted", style: { fontSize: "12px" } }, "爆款库视频提取口播稿时使用；默认官方原价中转，也支持自备 OpenAI 兼容语音接口")
+        el("strong", { style: { fontSize: "14px" } }, "🎙 语音转文字通道"),
+        el("span", { class: "muted", style: { fontSize: "12px" } }, "爆款库视频提取口播稿时使用；默认使用官方原价通道，也支持配置自己的语音接口")
       )
     ),
     asrBody
@@ -856,8 +856,8 @@ export async function renderSettings(root, ctx, params = {}) {
     let autoPay = Boolean(cfg?.autoPay);
 
     const modeSeg = el("div", { class: "vr-seg-tabs" });
-    const siteBtn = el("button", { type: "button", class: "vr-seg-tab" + (mode === "site" ? " is-active" : "") }, "手绘风官方原价（火山豆包 ASR 2.0 · ¥0.80/小时）");
-    const customBtn = el("button", { type: "button", class: "vr-seg-tab" + (mode === "custom" ? " is-active" : "") }, "自定义 OpenAI 兼容接口（BYOK）");
+    const siteBtn = el("button", { type: "button", class: "vr-seg-tab" + (mode === "site" ? " is-active" : "") }, "手绘风官方原价（火山豆包语音 · ¥0.80/小时）");
+    const customBtn = el("button", { type: "button", class: "vr-seg-tab" + (mode === "custom" ? " is-active" : "") }, "自定义语音接口（高级）");
     modeSeg.append(siteBtn, customBtn);
 
     const autoPayChk = el("input", { type: "checkbox", checked: autoPay });
@@ -1718,7 +1718,7 @@ export async function renderSettings(root, ctx, params = {}) {
   const clipperCard = el("div", { class: "card col", style: { gap: "8px", marginTop: "6px", background: "var(--paper)" } },
     el("div", { class: "row", style: { justifyContent: "space-between", flexWrap: "wrap", gap: "8px" } },
       el("div", { class: "col", style: { gap: "2px" } },
-        el("strong", null, "🧩 Chrome / Edge 灵感捕手扩展（已内置免填 Token）"),
+        el("strong", null, "🧩 Chrome / Edge 灵感捕手扩展（免手动配对）"),
         el("span", { class: "muted" }, "单文件版已内置扩展并自动预配对，打开目录拖进浏览器扩展页即可一键收藏 X 与网页灵感")
       ),
       el("div", { class: "row", style: { gap: "6px" } },
@@ -1799,7 +1799,7 @@ export async function renderSettings(root, ctx, params = {}) {
     el("div", { class: "row", style: { justifyContent: "space-between", flexWrap: "wrap", gap: "8px" } },
       el("div", { class: "col", style: { gap: "2px" } },
         el("div", { class: "row", style: { gap: "8px", alignItems: "center" } },
-          el("strong", null, "🚀 Chrome / Edge 多平台发布助手扩展（已内置免填 Token）"),
+          el("strong", null, "🚀 Chrome / Edge 多平台发布助手扩展（免手动配对）"),
           pubStatusPill
         ),
         el("span", { class: "muted" }, "将文章与套图一键存入微信公众号、小红书、X（推文与长文）草稿箱；手绘风社区直接走客户端官方 API，无需插件")
