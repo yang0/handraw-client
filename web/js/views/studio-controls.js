@@ -482,10 +482,30 @@ export function openResourceDialog(title, items, selected, onSelect, opts = {}) 
   // syncing newly created items back into sourceItems (#168).
   const sourceItems = items;
   items = waterfall ? rankResourceItems(items, ranking) : items;
+  const selectedKey = String(selected || "").trim().toUpperCase();
+  const isSelectedItem = (item) => {
+    if (!selectedKey || !item) return false;
+    const rid = String(resourceId(item) || "").trim().toUpperCase();
+    const ccode = String(item.communityCode || "").trim().toUpperCase();
+    return rid === selectedKey || (ccode !== "" && ccode === selectedKey);
+  };
+  const selectedItemObj = selectedKey ? (items.find((x) => isSelectedItem(x)) || null) : null;
   const count = el("p", { class: "muted", role: "status", style: { margin: "0" } });
 
   let activeCat = "";
   let currentVisible = items.slice();
+  let userManuallyScrolled = false;
+  let pinSelectedUntil = 0;
+  let locateTimer = null;
+  const markManualScroll = () => {
+    userManuallyScrolled = true;
+    pinSelectedUntil = 0;
+  };
+  scroller.addEventListener("wheel", markManualScroll, { passive: true });
+  scroller.addEventListener("pointerdown", markManualScroll, { passive: true });
+  scroller.addEventListener("touchstart", markManualScroll, { passive: true });
+  scroller.addEventListener("keydown", markManualScroll, { passive: true });
+
   const catCounts = new Map();
   const itemCatList = items.map((item) => {
     const cats = itemCategories(item);
@@ -506,11 +526,50 @@ export function openResourceDialog(title, items, selected, onSelect, opts = {}) 
       batchObserver.disconnect();
       batchObserver = null;
     }
+    if (locateTimer) {
+      clearTimeout(locateTimer);
+      locateTimer = null;
+    }
+    pinSelectedUntil = 0;
+    if (waterfall) grid.onLayout = null;
   };
   const choose = (id) => {
     cleanupGrid();
     onSelect(id);
     closeCurrent();
+  };
+
+  const prefersReducedMotion = () =>
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  const scrollToSelectedCard = ({ smooth = false, pulse = true, skipRelayout = false, pinMs = 0 } = {}) => {
+    const target = grid.querySelector('.studio-resource-option[aria-pressed="true"]');
+    if (!target || !scroller.isConnected) return false;
+    if (!skipRelayout) grid.layoutNow?.();
+    const scRect = scroller.getBoundingClientRect();
+    const elRect = target.getBoundingClientRect();
+    if (scRect.height <= 0 || elRect.height <= 0) return false;
+    const desiredOffset = Math.max(18, (scRect.height - elRect.height) / 2);
+    const nextTop = Math.max(0, scroller.scrollTop + (elRect.top - scRect.top) - desiredOffset);
+    if (typeof scroller.scrollTo === "function") {
+      scroller.scrollTo({
+        top: nextTop,
+        behavior: smooth && !prefersReducedMotion() ? "smooth" : "auto",
+      });
+    } else {
+      scroller.scrollTop = nextTop;
+    }
+    if (pinMs > 0) {
+      pinSelectedUntil = performance.now() + pinMs;
+    }
+    if (pulse && !prefersReducedMotion()) {
+      target.classList.remove("is-locate-pulse");
+      void target.offsetWidth;
+      target.classList.add("is-locate-pulse");
+    }
+    return true;
   };
 
   const renderCats = () => {
@@ -536,6 +595,7 @@ export function openResourceDialog(title, items, selected, onSelect, opts = {}) 
 
   const buildOptionCard = (item, idx) => {
     const id = resourceId(item);
+    const isCur = isSelectedItem(item);
     let mediaNode;
     if (item.image) {
       const wrap = el("div", { class: "studio-resource-thumb-wrap", dataset: { fallback: id || "+" } });
@@ -545,9 +605,9 @@ export function openResourceDialog(title, items, selected, onSelect, opts = {}) 
         src: thumbUrl,
         alt: "",
         decoding: "async",
-        loading: idx < 18 ? "eager" : "lazy",
+        loading: (idx < 18 || isCur) ? "eager" : "lazy",
         ...(thumbUrl.startsWith("/files/local") ? { "data-local-fallback": "1" } : {}),
-        ...(idx < 10 ? { fetchpriority: "high" } : {}),
+        ...((idx < 10 || isCur) ? { fetchpriority: "high" } : {}),
       });
       const adoptRatio = () => {
         // Waterfall: the card takes the image's natural shape (#168).
@@ -582,17 +642,19 @@ export function openResourceDialog(title, items, selected, onSelect, opts = {}) 
       : displayId;
     return el("button", {
       type: "button",
-      class: "studio-resource-option",
-      "aria-pressed": String(id === selected),
+      class: "studio-resource-option" + (isCur ? " is-current-selected" : ""),
+      "aria-pressed": String(isCur),
+      dataset: { resourceId: id },
       onClick: () => choose(id),
     },
+    isCur ? el("span", { class: "studio-resource-current-badge", "aria-hidden": "true" }, "✓ 当前已选") : null,
     mediaNode,
     el("small", { class: "mono" }, subTag),
     el("strong", null, resourceName(item)),
     waterfall ? qualityChip(ranking, id) : null);
   };
 
-  const renderGrid = () => {
+  const renderGrid = ({ locateSelected = false, smooth = false } = {}) => {
     cleanupGrid();
     clear(grid);
     scroller.querySelectorAll(":scope > .studio-resource-sentinel").forEach((n) => n.remove());
@@ -615,6 +677,10 @@ export function openResourceDialog(title, items, selected, onSelect, opts = {}) 
 
     const INITIAL_BATCH = 36;
     const NEXT_BATCH = 40;
+    const selectedIdx = locateSelected && selectedKey ? visible.findIndex((x) => isSelectedItem(x)) : -1;
+    const firstBatchSize = selectedIdx >= 0
+      ? Math.max(INITIAL_BATCH, Math.min(visible.length, selectedIdx + 24))
+      : INITIAL_BATCH;
     let cursor = 0;
     let sentinel = null;
 
@@ -644,7 +710,7 @@ export function openResourceDialog(title, items, selected, onSelect, opts = {}) 
       }
     };
 
-    appendBatch(INITIAL_BATCH);
+    appendBatch(firstBatchSize);
 
     if (cursor < visible.length) {
       sentinel = el("div", { class: "studio-resource-sentinel", "aria-hidden": "true" });
@@ -661,6 +727,21 @@ export function openResourceDialog(title, items, selected, onSelect, opts = {}) 
       } else {
         appendBatch(visible.length - cursor);
       }
+    }
+
+    if (selectedIdx >= 0) {
+      if (waterfall) {
+        grid.onLayout = () => {
+          if (!scroller.isConnected || userManuallyScrolled) return;
+          if (performance.now() <= pinSelectedUntil) {
+            scrollToSelectedCard({ smooth: false, pulse: false, skipRelayout: true });
+          }
+        };
+      }
+      requestAnimationFrame(() => {
+        if (!scroller.isConnected || userManuallyScrolled) return;
+        scrollToSelectedCard({ smooth, pulse: true, pinMs: waterfall ? 1200 : 0 });
+      });
     }
   };
 
@@ -713,9 +794,37 @@ export function openResourceDialog(title, items, selected, onSelect, opts = {}) 
       }, createKind === "layout" ? "＋ 新建图型" : "＋ 新建画风")
     : null;
 
+  const locateCurrentBtn = selectedItemObj
+    ? el("button", {
+        type: "button",
+        class: "studio-picker-locate-btn",
+        title: `定位到当前已选：${resourceDisplayCode(selectedItemObj)} ${resourceName(selectedItemObj)}`,
+        onClick: () => {
+          userManuallyScrolled = false;
+          const needResetFilter = Boolean(search.value.trim()) || Boolean(activeCat && !itemCategories(selectedItemObj).includes(activeCat));
+          if (needResetFilter) {
+            search.value = "";
+            activeCat = "";
+            renderCats();
+            renderGrid({ locateSelected: true, smooth: true });
+          } else if (!scrollToSelectedCard({ smooth: true, pulse: true, pinMs: waterfall ? 1000 : 0 })) {
+            renderGrid({ locateSelected: true, smooth: true });
+          }
+        },
+      },
+        selectedItemObj.image
+          ? el("img", { class: "studio-picker-locate-thumb", src: resourceThumbUrl(selectedItemObj), alt: "" })
+          : el("span", { "aria-hidden": "true" }, "📍"),
+        el("span", { class: "studio-picker-locate-text" }, `当前：${resourceDisplayCode(selectedItemObj)} ${resourceName(selectedItemObj)}`),
+        el("span", { class: "studio-picker-locate-action" }, "定位")
+      )
+    : null;
+
+  const metaRow = el("div", { class: "studio-picker-meta-row" }, count, locateCurrentBtn);
+
   search.addEventListener("input", () => {
     clearTimeout(searchTimer);
-    searchTimer = setTimeout(renderGrid, 60);
+    searchTimer = setTimeout(() => renderGrid({ locateSelected: false }), 60);
   });
   const body = el("div", { class: "studio-picker-dialog-body" },
     el("search", { class: "studio-picker-search-row" },
@@ -724,7 +833,7 @@ export function openResourceDialog(title, items, selected, onSelect, opts = {}) 
       createBtn
     ),
     catBar,
-    count,
+    metaRow,
     scroller
   );
   const footer = [
@@ -764,12 +873,11 @@ export function openResourceDialog(title, items, selected, onSelect, opts = {}) 
     }, { once: true });
   }
   renderCats();
-  renderGrid();
+  renderGrid({ locateSelected: Boolean(selectedItemObj), smooth: false });
   requestAnimationFrame(() => search.focus({ preventScroll: true }));
   if (waterfall) {
     loadResourceRanking(rankKind).then((fresh) => {
       if (!fresh || !fresh.order.length || fresh === ranking || !scroller.isConnected) return;
-      const userScrolled = scroller.scrollTop > 40;
       ranking = fresh;
       const reordered = rankResourceItems(items, ranking);
       items.splice(0, items.length, ...reordered);
@@ -777,7 +885,9 @@ export function openResourceDialog(title, items, selected, onSelect, opts = {}) 
       searchIndex.splice(0, searchIndex.length, ...items.map((item, idx) =>
         `${resourceId(item)} ${item.communityCode || ""} ${resourceName(item)} ${item.traits || ""} ${item.prompt_zh || ""} ${itemCatList[idx].join(" ")}`.toLowerCase()
       ));
-      if (!userScrolled) renderGrid();
+      if (!userManuallyScrolled) {
+        renderGrid({ locateSelected: Boolean(selectedItemObj) && !search.value.trim(), smooth: false });
+      }
     });
   }
 }

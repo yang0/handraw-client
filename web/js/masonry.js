@@ -136,6 +136,14 @@ export function masonry(attrs = {}, ...children) {
     if (!stopped && !frame) frame = requestAnimationFrame(layout);
   };
   grid.relayout = schedule;
+  grid.layoutNow = () => {
+    if (stopped) return;
+    if (frame) {
+      cancelAnimationFrame(frame);
+      frame = 0;
+    }
+    layout();
+  };
 
   const cardObserver = new ResizeObserver((entries) => {
     for (const entry of entries) {
@@ -242,6 +250,7 @@ export function masonry(attrs = {}, ...children) {
       grid.style.height = `${nextHeight}px`;
     }
     grid.dataset.columns = String(columns);
+    if (typeof grid.onLayout === "function") grid.onLayout();
   }
 
   gridObserver.observe(grid);

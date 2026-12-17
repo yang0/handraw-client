@@ -480,8 +480,58 @@ dialog.modal-picker .modal-body {
 }
 .studio-picker-dialog-body > .studio-cat-tabs,
 .studio-picker-dialog-body > search,
+.studio-picker-dialog-body > .studio-picker-meta-row,
 .studio-picker-dialog-body > p {
   flex: 0 0 auto;
+}
+.studio-picker-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.studio-picker-locate-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: min(100%, 340px);
+  padding: 3px 10px 3px 5px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent) 36%, var(--line));
+  background: color-mix(in srgb, var(--accent) 7%, var(--paper));
+  color: var(--ink);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
+}
+.studio-picker-locate-btn:hover {
+  background: color-mix(in srgb, var(--accent) 13%, var(--paper));
+  border-color: var(--accent);
+}
+.studio-picker-locate-thumb {
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  object-fit: cover;
+  flex-shrink: 0;
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+}
+.studio-picker-locate-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.studio-picker-locate-action {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 10.5px;
+  font-weight: 600;
 }
 .studio-cat-tabs {
   display: flex;
@@ -504,6 +554,7 @@ dialog.modal-picker .modal-body {
   contain: layout style;
 }
 .studio-resource-option {
+  position: relative;
   display: flex;
   flex-direction: column;
   text-align: left;
@@ -516,7 +567,7 @@ dialog.modal-picker .modal-body {
   cursor: pointer;
   min-width: 0;
   contain: layout style paint;
-  transition: border-color 0.14s ease;
+  transition: border-color 0.14s ease, box-shadow 0.2s ease;
 }
 .studio-resource-option:hover { border-color: var(--accent); }
 .studio-resource-thumb-wrap {
@@ -630,7 +681,35 @@ dialog.modal-picker .modal-body {
 }
 .studio-resource-option[aria-pressed="true"] {
   border: 2px solid var(--accent);
-  background: var(--surface);
+  background: color-mix(in srgb, var(--accent) 5%, var(--paper));
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--accent) 16%, transparent);
+}
+.studio-resource-current-badge {
+  position: absolute;
+  top: 11px;
+  left: 11px;
+  z-index: 2;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  box-shadow: 0 2px 6px rgba(26, 22, 18, 0.22);
+  pointer-events: none;
+}
+@keyframes studioPickerLocatePulse {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 55%, transparent); }
+  55% { box-shadow: 0 0 0 8px color-mix(in srgb, var(--accent) 18%, transparent); }
+  100% { box-shadow: 0 4px 14px color-mix(in srgb, var(--accent) 16%, transparent); }
+}
+.studio-resource-option.is-locate-pulse {
+  animation: studioPickerLocatePulse 0.85s ease-out 1;
+}
+@media (prefers-reduced-motion: reduce) {
+  .studio-picker-locate-btn { transition: none; }
+  .studio-resource-option.is-locate-pulse { animation: none; }
 }
 
 /* ================= SINGLE IMAGE CHAT WORKSPACE (#create) ================= */
