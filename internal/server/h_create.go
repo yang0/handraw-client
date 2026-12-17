@@ -2837,7 +2837,7 @@ func (s *Server) canvasAssistant(w http.ResponseWriter, r *http.Request) (any, e
 			}
 			xhsNodes = append(xhsNodes, map[string]any{
 				"id": "ref_char", "type": "reference", "title": refTitle,
-				"sourceMode": "generate", "portraitRatio": "3:4", "portraitCount": 1,
+				"sourceMode": "generate", "portraitRatio": "16:9", "portraitView": "three_view", "portraitCount": 1,
 				"refMode": "bundle", "refs": []any{},
 				"defaultRole": "角色长相",
 				"defaultNote": buildDetailedFallbackCharacterNote(ipName, body.Prompt),

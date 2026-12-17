@@ -1065,3 +1065,127 @@ func TestCanvasArchitectFallbackSurfacesDegradedReason(t *testing.T) {
 		t.Fatalf("expected degraded parse_error response, got %+v", out2)
 	}
 }
+
+func TestCanvasArchitectSplitsMultiCharacterReferenceNode(t *testing.T) {
+	// 1. Exact couple casting note packed into a single reference node must split into 2 independent turnaround nodes (#639).
+	coupleNote := "女生：齐肩黑色短发、圆润鹅蛋脸、笑成月牙的眼睛，奶油白针织开衫配卡其长裙；男生：微卷黑短发、清瘦方脸、细框眼镜，驼色宽松卫衣配深蓝牛仔裤；两人手绘淡彩质感、身形松弛自然。"
+	rawNodes := []any{
+		map[string]any{
+			"id":            "ref_couple",
+			"type":          "reference",
+			"title":         "第1步 · 双人情侣角色定妆",
+			"sourceMode":    "generate",
+			"portraitRatio": "16:9",
+			"portraitCount": 1,
+			"refMode":       "bundle",
+			"defaultRole":   "角色长相",
+			"defaultNote":   coupleNote,
+			"refs":          []any{},
+			"x":             36,
+			"y":             52,
+		},
+		map[string]any{
+			"id":   "params",
+			"type": "parameters",
+			"mode": "zip",
+			"fields": map[string]any{
+				"prompt": []any{"主题：清晨一起吃早餐", "主题：晚饭后散步"},
+				"style1": []any{"FD-020"},
+			},
+			"x": 36,
+			"y": 480,
+		},
+		map[string]any{"id": "output", "type": "output", "repeat": 1, "x": 500, "y": 52},
+		map[string]any{"id": "copy1", "type": "copy", "platform": "xiaohongshu", "x": 500, "y": 360},
+	}
+	rawEdges := []any{
+		map[string]any{"id": "e1", "from": "ref_couple", "to": "output"},
+		map[string]any{"id": "e2", "from": "ref_couple", "to": "copy1"},
+		map[string]any{"id": "e3", "from": "params", "to": "output"},
+		map[string]any{"id": "e4", "from": "params", "to": "copy1"},
+	}
+
+	outNodes, outEdges := sanitizeArchitectProposalGraph(rawNodes, rawEdges, "custom_graph", "FD-020")
+	var refs []map[string]any
+	for _, rn := range outNodes {
+		nm, _ := rn.(map[string]any)
+		if asString(nm["type"]) == "reference" {
+			refs = append(refs, nm)
+		}
+	}
+	if len(refs) != 2 {
+		t.Fatalf("expected 2 split reference nodes, got %d: %+v", len(refs), refs)
+	}
+	if asString(refs[0]["title"]) != "第1步 · 「女生」角色定妆" || asString(refs[1]["title"]) != "第1步 · 「男生」角色定妆" {
+		t.Fatalf("unexpected split titles: %q, %q", asString(refs[0]["title"]), asString(refs[1]["title"]))
+	}
+	for _, rn := range refs {
+		if asString(rn["portraitRatio"]) != "16:9" || asString(rn["portraitView"]) != "three_view" {
+			t.Fatalf("expected 16:9 three_view on %s, got ratio=%q view=%q", asString(rn["id"]), asString(rn["portraitRatio"]), asString(rn["portraitView"]))
+		}
+		if !strings.Contains(asString(rn["defaultNote"]), "手绘淡彩质感、身形松弛自然") {
+			t.Fatalf("expected shared style suffix preserved in %s, got %q", asString(rn["id"]), asString(rn["defaultNote"]))
+		}
+	}
+	edgeCount := map[string]int{}
+	for _, re := range outEdges {
+		em, _ := re.(map[string]any)
+		edgeCount[asString(em["from"])+"->"+asString(em["to"])]++
+	}
+	for _, rn := range refs {
+		id := asString(rn["id"])
+		if edgeCount[id+"->output"] != 1 || edgeCount[id+"->copy1"] != 1 {
+			t.Fatalf("expected %s wired to both output and copy1, got edges=%+v", id, edgeCount)
+		}
+	}
+	if y0, _ := asCoordFloat(refs[0]["y"]); y0 >= 0 {
+		y1, _ := asCoordFloat(refs[1]["y"])
+		if y1-y0 < 180 {
+			t.Fatalf("expected split nodes spaced vertically, got y0=%v y1=%v", y0, y1)
+		}
+	}
+
+	// 2. When user explicitly asks for 四视图, ensureIPConsistencyInProposal upgrades split nodes to four_view.
+	outNodes4, _ := ensureIPConsistencyInProposal(outNodes, outEdges, "custom_graph", "画情侣日常连载，每个角色先出四视图定妆")
+	for _, rn := range outNodes4 {
+		nm, _ := rn.(map[string]any)
+		if asString(nm["type"]) == "reference" && asString(nm["portraitView"]) != "four_view" {
+			t.Fatalf("expected four_view upgrade, got %+v", nm)
+		}
+	}
+
+	// 3. Single-character attribute list must NOT be split.
+	singleAttrs := "发型：齐肩黑色短发、圆润鹅蛋脸；穿搭：奶油白针织开衫配卡其长裙；配饰：细框眼镜"
+	if got := parseMultiCharacterCastingNote(singleAttrs); len(got) != 0 {
+		t.Fatalf("expected single-character attribute list not to split, got %+v", got)
+	}
+
+	// 4. Quoted character names are extracted cleanly.
+	quoted := parseMultiCharacterCastingNote("女主「林晚」：25岁温柔长发，身穿米白风衣\n男主「顾沉」：28岁短发金丝眼镜，身穿深灰大衣")
+	if len(quoted) != 2 || quoted[0].Name != "林晚" || quoted[1].Name != "顾沉" {
+		t.Fatalf("unexpected quoted split: %+v", quoted)
+	}
+
+	// 5. Existing reference node that already holds locked refs must NOT be split.
+	lockedNodes := []any{
+		map[string]any{
+			"id":          "ref_locked",
+			"type":        "reference",
+			"title":       "第1步 · 双人角色定妆",
+			"sourceMode":  "generate",
+			"defaultNote": coupleNote,
+			"refs":        []any{map[string]any{"path": "works/a.png"}},
+		},
+		map[string]any{"id": "output", "type": "output"},
+	}
+	lockedOut, _ := sanitizeArchitectProposalGraph(lockedNodes, []any{map[string]any{"from": "ref_locked", "to": "output"}}, "custom_graph", "FD-020")
+	refCnt := 0
+	for _, rn := range lockedOut {
+		if nm, _ := rn.(map[string]any); asString(nm["type"]) == "reference" {
+			refCnt++
+		}
+	}
+	if refCnt != 1 {
+		t.Fatalf("expected locked reference node not to split, got %d", refCnt)
+	}
+}

@@ -663,7 +663,7 @@ func (s *Server) buildCanvasAssistantPrompt(ctx context.Context, userPrompt stri
 
 节点类型支持：
 - parameters(多参数卡，fields 支持 prompt|text|style1|layout|ratio|colors|tones|moods|mode|refs)
-- reference(参考图节点，仅当用户提到参考图/角色一致性/换装/垫图时添加)
+- reference(参考图节点，仅当用户提到参考图/角色一致性/换装/垫图时添加；若为角色定妆，严禁把 2 个及以上角色塞进同一个节点，必须一角一个独立 reference 节点并各自设 sourceMode:"generate"、portraitRatio:"16:9"、portraitView:"three_view" 或 "four_view")
 - parameter(单项参数)
 - combine(参数组合)
 - output(批量出图)

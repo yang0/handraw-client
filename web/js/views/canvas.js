@@ -907,7 +907,10 @@ function normalizeGraphData(raw, catalog, recipes) {
           title: baseNode.title || (baseNode.sourceMode === "generate" ? "第1步 · 角色定妆" : "参考图"),
           refMode: baseNode.refMode === "variants" ? "variants" : "bundle",
           sourceMode: baseNode.sourceMode === "generate" ? "generate" : "upload",
-          portraitRatio: ["3:4", "1:1", "16:9"].includes(baseNode.portraitRatio) ? baseNode.portraitRatio : "3:4",
+          portraitRatio: ["3:4", "1:1", "16:9"].includes(baseNode.portraitRatio) ? baseNode.portraitRatio : "16:9",
+          portraitView: ["three_view", "four_view", "full_body", "headshot"].includes(baseNode.portraitView)
+            ? baseNode.portraitView
+            : (baseNode.portraitRatio === "1:1" ? "headshot" : (baseNode.portraitRatio === "3:4" ? "full_body" : "three_view")),
           portraitCount: Math.max(1, Math.min(2, Number(baseNode.portraitCount || 1) || 1)),
           genRunId: String(baseNode.genRunId || ""),
           genCandidates: Array.isArray(baseNode.genCandidates) ? baseNode.genCandidates.filter((c) => c && c.path) : [],
@@ -4519,6 +4522,170 @@ export async function renderCanvas(host, ctx, params = {}) {
     return (quotedMatch ? quotedMatch[1] : cleanedTitle.replace(/^IP\s*/i, "").replace(/角色$/, "")).trim() || "固定角色";
   }
 
+  function resolveRefPortraitView(refNode) {
+    const pv = String(refNode?.portraitView || "").trim();
+    if (["three_view", "four_view", "full_body", "headshot"].includes(pv)) return pv;
+    const pr = String(refNode?.portraitRatio || "").trim();
+    if (pr === "1:1") return "headshot";
+    if (pr === "3:4") return "full_body";
+    return "three_view";
+  }
+
+  const CASTING_ATTR_KEYS = new Set([
+    "外貌", "外观", "发型", "发色", "头发", "五官", "脸型", "眼睛", "眼神", "神态",
+    "表情", "气质", "风格", "画风", "穿搭", "服装", "服饰", "衣着", "衣服", "上衣",
+    "下装", "鞋帽", "配色", "颜色", "色彩", "配饰", "饰品", "道具", "物品", "年龄",
+    "性别", "身高", "体型", "身材", "体态", "职业", "身份", "性格", "特点", "特征",
+    "背景", "场景", "环境", "动作", "姿势", "姿态", "视角", "镜头", "构图", "光影",
+    "色调", "氛围", "质感", "材质", "细节", "备注", "要求", "注意", "说明", "补充",
+    "提示", "禁止", "避免", "正面", "侧面", "背面", "左侧", "右侧", "头像", "全身",
+    "半身", "三视图", "四视图", "主题", "文案", "标题", "正文", "标签", "作用", "用途",
+    "角色长相", "核心特征", "标志穿搭", "标志服饰", "外貌特征", "核心穿搭", "整体风格", "角色设定",
+  ]);
+  const CASTING_SHARED_PREFIXES = [
+    "两人均", "两人都", "两人", "二人均", "二人都", "二人",
+    "双方均", "双方", "两者", "三人均", "三人都", "三人",
+    "他们均", "他们都", "他们", "她们均", "她们都", "她们",
+    "全员均", "全员都", "全员", "整体均", "整体上", "整体", "共同",
+  ];
+
+  // Mirrors backend parseMultiCharacterCastingNote (#639) to catch 2-6 labeled
+  // characters packed into a single casting node without false positives on attribute lists.
+  function parseMultiCharacterCastingNote(note) {
+    const trimmed = String(note || "").trim();
+    if (!trimmed || (!trimmed.includes("：") && !trimmed.includes(":"))) return [];
+    const lines = trimmed
+      .replace(/\r\n?/g, "\n")
+      .replace(/[；;]/g, "\n")
+      .replace(/([。！!？?])\s*/g, "$1\n")
+      .split("\n");
+    const entries = [];
+    const shared = [];
+    const seen = new Set();
+    for (const line of lines) {
+      const seg = line.replace(/^\s*(?:\d+\s*[.、)）]|[-•·*])\s*/, "").trim();
+      if (!seg) continue;
+      const m = seg.match(/^([^：:]{1,16}?)[：:]\s*(.+)$/);
+      if (m) {
+        const rawLabel = m[1].replace(/^\s*(?:\d+\s*[.、)）]|[-•·*])\s*/, "").trim();
+        const qm = rawLabel.match(/[「『《“"（(]([^」』》”"）)]{1,10})[」』》”"）)]/);
+        let label = (qm && qm[1].trim() && !CASTING_ATTR_KEYS.has(qm[1].trim()))
+          ? qm[1].trim()
+          : rawLabel.replace(/^[「」『』《》“”"'()（）[\]【】\s]+|[「」『』《》“”"'()（）[\]【】\s]+$/g, "");
+        if (label && !CASTING_ATTR_KEYS.has(label)) {
+          const runes = [...label];
+          const looksClause = /[，,。；;！？!?的了是在有和与]/.test(label) && runes.length > 4;
+          const desc = m[2].trim().replace(/[。.;；]+$/, "");
+          if (runes.length >= 1 && runes.length <= 10 && !looksClause && [...desc].length >= 4 && !seen.has(label)) {
+            seen.add(label);
+            entries.push({ name: label, desc });
+            continue;
+          }
+        }
+      }
+      if (entries.length >= 2) {
+        const cleanSeg = seg.replace(/[。.;；!！?？\s]+$/, "");
+        const pref = CASTING_SHARED_PREFIXES.find((p) => cleanSeg.startsWith(p));
+        if (pref) {
+          const rest = cleanSeg.slice(pref.length).replace(/^[：:，,、\s]+/, "");
+          if ([...rest].length >= 3) {
+            shared.push(rest);
+            continue;
+          }
+        }
+      }
+      if (entries.length > 0) {
+        const clean = seg.replace(/[。.;；]+$/, "").trim();
+        if (clean) entries[entries.length - 1].desc += `；${clean}`;
+      }
+    }
+    if (entries.length < 2 || entries.length > 6) return [];
+    if (shared.length > 0) {
+      const suffix = shared.join("；");
+      for (const e of entries) {
+        if (!e.desc.includes(suffix)) e.desc += `；${suffix}`;
+      }
+    }
+    return entries;
+  }
+
+  function splitMultiCharacterRefNodeInCanvas(refNode) {
+    if (!refNode || !state.graph) return false;
+    const chars = parseMultiCharacterCastingNote(refNode.defaultNote || "");
+    if (chars.length < 2) {
+      toast("未检测到可拆分的多角色描述（请用「女生：...；男生：...」格式）");
+      return false;
+    }
+    const nodes = state.graph.nodes || [];
+    const edges = state.graph.edges || [];
+    const idx = nodes.findIndex((n) => n.id === refNode.id);
+    if (idx < 0) return false;
+
+    const usedIds = new Set(nodes.map((n) => n.id));
+    const baseX = Number.isFinite(Number(refNode.x)) ? Number(refNode.x) : 36;
+    const baseY = Number.isFinite(Number(refNode.y)) ? Number(refNode.y) : 52;
+    const curView = resolveRefPortraitView(refNode);
+    const nextView = curView === "four_view" ? "four_view" : "three_view";
+    const stepY = 400;
+    const extraHeight = (chars.length - 1) * stepY;
+
+    // Shift nodes directly below this casting node downward so cards don't overlap.
+    for (const n of nodes) {
+      if (n.id === refNode.id) continue;
+      if (Math.abs((Number(n.x) || 0) - baseX) < 280 && (Number(n.y) || 0) > baseY) {
+        n.y = (Number(n.y) || 0) + extraHeight;
+      }
+    }
+
+    const created = chars.map((ch, i) => {
+      let cid = `${refNode.id}_${i + 1}`;
+      for (let seq = 2; usedIds.has(cid); seq++) cid = `${refNode.id}_${i + 1}_${seq}`;
+      usedIds.add(cid);
+      return {
+        id: cid,
+        type: "reference",
+        title: `第1步 · 「${ch.name}」角色定妆`,
+        refMode: refNode.refMode === "variants" ? "variants" : "bundle",
+        sourceMode: "generate",
+        portraitRatio: "16:9",
+        portraitView: nextView,
+        portraitCount: Math.max(1, Math.min(2, Number(refNode.portraitCount || 1) || 1)),
+        genRunId: "",
+        genCandidates: [],
+        defaultRole: "角色长相",
+        defaultNote: ch.desc,
+        refs: [],
+        x: baseX,
+        y: baseY + i * stepY,
+      };
+    });
+
+    nodes.splice(idx, 1, ...created);
+
+    const nextEdges = [];
+    let eSeq = 1;
+    for (const e of edges) {
+      if (e.from !== refNode.id && e.to !== refNode.id) {
+        nextEdges.push(e);
+        continue;
+      }
+      const froms = e.from === refNode.id ? created.map((c) => c.id) : [e.from];
+      const tos = e.to === refNode.id ? created.map((c) => c.id) : [e.to];
+      for (const nf of froms) {
+        for (const nt of tos) {
+          nextEdges.push({ ...e, id: `${e.id || "e_split"}_${Date.now()}_${eSeq++}`, from: nf, to: nt });
+        }
+      }
+    }
+    state.graph.edges = nextEdges;
+    recordEdit(true);
+    updateStatusAndSummaries();
+    focusCanvasNode(created[0].id);
+    const viewLabel = nextView === "four_view" ? "四视图" : "三视图";
+    toast(`✓ 已拆分为 ${created.length} 个独立角色${viewLabel}定妆节点（${chars.map((c) => c.name).join("、")}），已保留全部下游连线`);
+    return true;
+  }
+
   function focusCanvasNode(nodeId) {
     const target = (state.graph?.nodes || []).find((n) => n.id === nodeId);
     if (!target) return;
@@ -4602,16 +4769,51 @@ export async function renderCanvas(host, ctx, params = {}) {
       if (ta && typeof ta.focus === "function") ta.focus();
       return { ok: false, status: "invalid" };
     }
-    const ratio = ["3:4", "1:1", "16:9"].includes(refNode.portraitRatio) ? refNode.portraitRatio : "3:4";
+    const view = resolveRefPortraitView(refNode);
+    const ratio = (view === "three_view" || view === "four_view") ? "16:9" : (view === "headshot" ? "1:1" : "3:4");
+    if (!confirmed && !opts.skipMultiCharCheck) {
+      const multi = parseMultiCharacterCastingNote(anchor);
+      if (multi.length >= 2) {
+        showModal(
+          "检测到多个角色写在同一张定妆卡中",
+          el("div", { class: "col", style: { gap: "8px" } },
+            el("p", { style: { margin: 0 } }, `当前定妆描述包含 ${multi.length} 位角色（${multi.map((c) => c.name).join("、")}）。把多人画在同一张定妆照上容易串脸或导致三/四视图构图混乱。`),
+            el("p", { class: "muted", style: { margin: 0, fontSize: "12.5px" } }, "建议拆分为各自独立的 16:9 三视图/四视图角色定妆节点，下游出图会自动同时带上每位角色的参考图。")
+          ),
+          [
+            el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
+            el("button", {
+              type: "button",
+              class: "btn",
+              onClick: () => {
+                closeModal();
+                void runInlineRefPortrait(refNode, false, { ...opts, skipMultiCharCheck: true });
+              },
+            }, "仍合并生成 1 张"),
+            el("button", {
+              type: "button",
+              class: "btn btn-primary",
+              onClick: () => {
+                closeModal();
+                splitMultiCharacterRefNodeInCanvas(refNode);
+              },
+            }, `✂ 拆分为 ${multi.length} 个独立角色节点（推荐）`),
+          ]
+        );
+        return { ok: false, status: "needs_split" };
+      }
+    }
     const count = Math.max(1, Math.min(2, Number(refNode.portraitCount || 1) || 1));
-    const ratioHint = ratio === "16:9"
-      ? "正面、侧面、背面三视图角色设定图，纯净浅色背景"
-      : ratio === "1:1"
-      ? "正面半身与脸部特写清晰定妆照，纯净浅色背景"
-      : "正面清晰全身角色定妆照，纯净浅色背景";
+    const ratioHint = view === "four_view"
+      ? "单人角色设定四视图（正面、左侧面、右侧面、背面），标准中立站姿整齐排列，身高比例一致，纯净浅色背景"
+      : view === "three_view"
+      ? "单人角色设定三视图（正面、侧面、背面），标准中立站姿水平整齐排列，身高比例一致，纯净浅色背景"
+      : view === "headshot"
+      ? "单人正面半身与脸部特写清晰定妆照，纯净浅色背景"
+      : "单人正面清晰全身角色定妆照，纯净浅色背景";
     const promptText = anchor
-      ? `${rawTitle} 角色定妆参考图：${anchor}。${ratioHint}，保持五官、发型与核心服饰细节清晰可辨，画面不含任何文字与水印。`
-      : `${rawTitle} 角色定妆参考图：${ratioHint}，五官表情自然有记忆点，穿搭风格鲜明，画面不含任何文字与水印。`;
+      ? `${rawTitle} 角色定妆参考图：${anchor}。${ratioHint}，保持五官、发型与核心服饰细节清晰可辨。画面仅限这 1 位角色，严禁出现其他人物或双人同框，不含任何文字与水印。`
+      : `${rawTitle} 角色定妆参考图：${ratioHint}，五官表情自然有记忆点，穿搭风格鲜明。画面仅限这 1 位角色，严禁出现其他人物或双人同框，不含任何文字与水印。`;
     const styleCode = inferCanvasPrimaryStyleCode();
     const effModel = state.modelRef || primaryOutputNode()?.modelRef || "";
     const effRes = "1k";
@@ -4789,12 +4991,13 @@ export async function renderCanvas(host, ctx, params = {}) {
         }
         const isBusy = refPortraitBusyIds.has(liveNode.id);
         const grid = el("div", { class: "row", style: { gap: "10px", flexWrap: "wrap", alignItems: "flex-start" } });
+        const isWide = ["three_view", "four_view"].includes(resolveRefPortraitView(liveNode)) || liveNode.portraitRatio === "16:9";
         for (const cand of cands.slice(0, 4)) {
           const isLocked = cand.path === lockedPath;
           const card = el("div", {
             style: {
               position: "relative",
-              width: "136px",
+              width: isWide ? "216px" : "136px",
               borderRadius: "10px",
               overflow: "hidden",
               cursor: "pointer",
@@ -4822,7 +5025,7 @@ export async function renderCanvas(host, ctx, params = {}) {
             bindLocalImgFallback(el("img", {
               src: localImg(cand.thumb || cand.path),
               alt: cand.label || "角色定妆",
-              style: { width: "100%", height: "160px", objectFit: "cover", display: "block" },
+              style: { width: "100%", height: isWide ? "122px" : "160px", objectFit: "cover", display: "block" },
             }), { compact: true }),
             el("span", {
               style: {
@@ -4986,9 +5189,10 @@ export async function renderCanvas(host, ctx, params = {}) {
     promptTa.value = defaultPrompt;
 
     const ratioSel = el("select", { class: "select" },
-      el("option", { value: "3:4", selected: true }, "3:4 竖版全身定妆照（推荐）"),
-      el("option", { value: "1:1" }, "1:1 方图头像 / 半身定妆"),
-      el("option", { value: "16:9" }, "16:9 角色三视图设定卡")
+      el("option", { value: "16:9:three_view", selected: true }, "16:9 单人角色三视图设定卡（推荐）"),
+      el("option", { value: "16:9:four_view" }, "16:9 单人角色四视图设定卡（正/左/右/背）"),
+      el("option", { value: "3:4:full_body" }, "3:4 竖版全身定妆照"),
+      el("option", { value: "1:1:headshot" }, "1:1 方图头像 / 半身定妆")
     );
 
     const statusLine = el("div", { class: "muted", style: { fontSize: "12px", minHeight: "18px" } },
@@ -5015,13 +5219,19 @@ export async function renderCanvas(host, ctx, params = {}) {
       }
       const effModel = state.modelRef || primaryOutputNode()?.modelRef || "";
       const effRes = "1k";
+      const [selRatio, selView] = String(ratioSel.value || "16:9:three_view").split(":");
+      const viewSuffix = selView === "four_view"
+        ? "。单人角色设定四视图（正面、左侧面、右侧面、背面），仅限这 1 位角色，严禁多人同框。"
+        : selView === "three_view"
+        ? "。单人角色设定三视图（正面、侧面、背面），仅限这 1 位角色，严禁多人同框。"
+        : "";
       const genItem = {
-        theme: promptText,
+        theme: viewSuffix && !promptText.includes("视图") ? (promptText + viewSuffix) : promptText,
         text: "",
         style1: styleCode,
         style2: "",
         layout: "",
-        ratio: ratioSel.value || "3:4",
+        ratio: selRatio || "16:9",
         mode: "pure-image",
         colors: [],
         tones: [],
@@ -6087,25 +6297,55 @@ export async function renderCanvas(host, ctx, params = {}) {
           "aria-label": "角色外貌与穿搭描述",
         });
         anchorTa.value = node.defaultNote || "";
+        const initialMulti = parseMultiCharacterCastingNote(node.defaultNote || "");
+        let lastMultiCount = initialMulti.length;
         anchorTa.addEventListener("input", () => {
           node.defaultNote = anchorTa.value;
           recordEdit(false);
         });
+        anchorTa.addEventListener("blur", () => {
+          const curMultiCount = parseMultiCharacterCastingNote(node.defaultNote || "").length;
+          if (curMultiCount !== lastMultiCount) {
+            lastMultiCount = curMultiCount;
+            recordEdit(true);
+          }
+        });
         body.appendChild(el("div", { class: "pc-ref-anchor-box" },
-          el("span", { class: "pc-ref-anchor-label" }, `🪪 第 1 步 · 设定「${rawTitle}」外貌与穿搭`),
+          el("span", { class: "pc-ref-anchor-label" }, `🪪 第 1 步 · 设定「${rawTitle}」外貌与穿搭（单人）`),
           anchorTa
         ));
 
-        const curRatio = ["3:4", "1:1", "16:9"].includes(node.portraitRatio) ? node.portraitRatio : "3:4";
+        if (initialMulti.length >= 2) {
+          body.appendChild(el("div", {
+            class: "pc-stage-gate-banner",
+            style: { background: "color-mix(in srgb, #d97706 10%, var(--paper))", borderColor: "color-mix(in srgb, #d97706 38%, var(--line))" },
+          },
+            el("div", { class: "pc-stage-gate-text" },
+              `⚠ 检测到 ${initialMulti.length} 位角色（${initialMulti.map((c) => c.name).join("、")}）写在同一张卡中，请一角一卡各自生成三/四视图防串脸：`
+            ),
+            el("button", {
+              type: "button",
+              class: "pc-stage-gate-btn",
+              onClick: () => splitMultiCharacterRefNodeInCanvas(node),
+            }, `✂ 拆分为 ${initialMulti.length} 个独立角色节点`)
+          ));
+        }
+
+        const curView = resolveRefPortraitView(node);
         const curCount = Math.max(1, Math.min(2, Number(node.portraitCount || 1) || 1));
         const styleCode = inferCanvasPrimaryStyleCode();
         body.appendChild(el("div", { class: "pc-ref-inline-opts" },
-          el("div", { class: "pc-ref-pill-group", role: "group", "aria-label": "定妆构图比例" },
-            ...[["3:4", "全身 3:4"], ["1:1", "头像 1:1"], ["16:9", "三视图 16:9"]].map(([rv, rl]) => el("button", {
+          el("div", { class: "pc-ref-pill-group", role: "group", "aria-label": "定妆视图与比例" },
+            ...[
+              ["three_view", "三视图 16:9", "16:9"],
+              ["four_view", "四视图 16:9", "16:9"],
+              ["full_body", "全身 3:4", "3:4"],
+              ["headshot", "头像 1:1", "1:1"],
+            ].map(([vk, vl, vr]) => el("button", {
               type: "button",
-              class: "pc-ref-opt-pill" + (curRatio === rv ? " is-active" : ""),
-              onClick: () => { node.portraitRatio = rv; recordEdit(true); },
-            }, rl))
+              class: "pc-ref-opt-pill" + (curView === vk ? " is-active" : ""),
+              onClick: () => { node.portraitView = vk; node.portraitRatio = vr; recordEdit(true); },
+            }, vl))
           ),
           el("div", { class: "pc-ref-pill-group", role: "group", "aria-label": "候选张数" },
             ...[1, 2].map((cnt) => el("button", {

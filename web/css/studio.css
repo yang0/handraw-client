@@ -7355,6 +7355,7 @@ body.is-vault-dragging * {
 .pc-ref-pill-group {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 3px;
 }
 .pc-ref-opt-pill {

@@ -608,6 +608,291 @@ func foldPerThemeReferenceNodes(
 	return kept, keptByID
 }
 
+type parsedCastingCharacter struct {
+	Name string
+	Desc string
+}
+
+var (
+	reCastingLeadingBullet = regexp.MustCompile(`^\s*(?:\d+\s*[.、)）]|[-•·*])\s*`)
+	reCastingLabelSplit    = regexp.MustCompile(`^([^：:]{1,16}?)[：:]\s*(.+)$`)
+	reCastingQuotedName    = regexp.MustCompile(`[「『《“"（(]([^」』》”"）)]{1,10})[」』》”"）)]`)
+	reCastingSentenceBreak = regexp.MustCompile(`([。！!？?])\s*`)
+	castingAttrKeySet      = map[string]bool{
+		"外貌": true, "外观": true, "发型": true, "发色": true, "头发": true,
+		"五官": true, "脸型": true, "眼睛": true, "眼神": true, "神态": true,
+		"表情": true, "气质": true, "风格": true, "画风": true, "穿搭": true,
+		"服装": true, "服饰": true, "衣着": true, "衣服": true, "上衣": true,
+		"下装": true, "鞋帽": true, "配色": true, "颜色": true, "色彩": true,
+		"配饰": true, "饰品": true, "道具": true, "物品": true, "年龄": true,
+		"性别": true, "身高": true, "体型": true, "身材": true, "体态": true,
+		"职业": true, "身份": true, "性格": true, "特点": true, "特征": true,
+		"背景": true, "场景": true, "环境": true, "动作": true, "姿势": true,
+		"姿态": true, "视角": true, "镜头": true, "构图": true, "光影": true,
+		"色调": true, "氛围": true, "质感": true, "材质": true, "细节": true,
+		"备注": true, "要求": true, "注意": true, "说明": true, "补充": true,
+		"提示": true, "禁止": true, "避免": true, "正面": true, "侧面": true,
+		"背面": true, "左侧": true, "右侧": true, "头像": true, "全身": true,
+		"半身": true, "三视图": true, "四视图": true, "主题": true, "文案": true,
+		"标题": true, "正文": true, "标签": true, "作用": true, "用途": true,
+		"角色长相": true, "核心特征": true, "标志穿搭": true, "标志服饰": true,
+		"外貌特征": true, "核心穿搭": true, "整体风格": true, "角色设定": true,
+	}
+	castingSharedPrefixes = []string{
+		"两人均", "两人都", "两人", "二人均", "二人都", "二人",
+		"双方均", "双方", "两者", "三人均", "三人都", "三人",
+		"他们均", "他们都", "他们", "她们均", "她们都", "她们",
+		"全员均", "全员都", "全员", "整体均", "整体上", "整体", "共同",
+	}
+)
+
+func normalizeCastingCharacterLabel(raw string) string {
+	s := strings.TrimSpace(reCastingLeadingBullet.ReplaceAllString(raw, ""))
+	if m := reCastingQuotedName.FindStringSubmatch(s); len(m) == 2 {
+		if q := strings.TrimSpace(m[1]); q != "" && !castingAttrKeySet[q] {
+			return q
+		}
+	}
+	s = strings.Trim(s, "「」『』《》“”\"'()（）[]【】 ")
+	if s == "" || castingAttrKeySet[s] {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) == 0 || len(runes) > 10 {
+		return ""
+	}
+	// Reject labels that look like full clauses rather than a character name/role.
+	if strings.ContainsAny(s, "，,。；;！？!?的了是在有和与") && len(runes) > 4 {
+		return ""
+	}
+	return s
+}
+
+func extractSharedCastingSuffix(seg string) (string, bool) {
+	s := strings.TrimSpace(seg)
+	s = strings.TrimRight(s, "。.;；!！?？ ")
+	if s == "" {
+		return "", false
+	}
+	for _, p := range castingSharedPrefixes {
+		if strings.HasPrefix(s, p) {
+			rest := strings.TrimLeft(strings.TrimPrefix(s, p), "：:，,、 ")
+			if len([]rune(rest)) >= 3 {
+				return rest, true
+			}
+		}
+	}
+	return "", false
+}
+
+// parseMultiCharacterCastingNote detects when a single character casting note
+// packs 2-6 labeled characters together (e.g. "女生：...；男生：...；两人手绘淡彩质感")
+// and returns one entry per character while avoiding false positives on single-character
+// attribute lists (e.g. "发型：...；穿搭：..."). (#639)
+func parseMultiCharacterCastingNote(note string) []parsedCastingCharacter {
+	trimmed := strings.TrimSpace(note)
+	if trimmed == "" || (!strings.Contains(trimmed, "：") && !strings.Contains(trimmed, ":")) {
+		return nil
+	}
+	normalized := strings.NewReplacer("\r\n", "\n", "\r", "\n", "；", "\n", ";", "\n").Replace(trimmed)
+	normalized = reCastingSentenceBreak.ReplaceAllString(normalized, "$1\n")
+	rawLines := strings.Split(normalized, "\n")
+
+	var entries []parsedCastingCharacter
+	var shared []string
+	seenNames := map[string]bool{}
+
+	for _, line := range rawLines {
+		seg := strings.TrimSpace(reCastingLeadingBullet.ReplaceAllString(line, ""))
+		if seg == "" {
+			continue
+		}
+		if m := reCastingLabelSplit.FindStringSubmatch(seg); len(m) == 3 {
+			label := normalizeCastingCharacterLabel(m[1])
+			desc := strings.TrimSpace(strings.TrimRight(m[2], "。.;；"))
+			if label != "" && len([]rune(desc)) >= 4 {
+				if !seenNames[label] {
+					seenNames[label] = true
+					entries = append(entries, parsedCastingCharacter{Name: label, Desc: desc})
+					continue
+				}
+			}
+		}
+		if len(entries) >= 2 {
+			if suf, ok := extractSharedCastingSuffix(seg); ok {
+				shared = append(shared, suf)
+				continue
+			}
+		}
+		if len(entries) > 0 {
+			clean := strings.TrimSpace(strings.TrimRight(seg, "。.;；"))
+			if clean != "" {
+				entries[len(entries)-1].Desc += "；" + clean
+			}
+		}
+	}
+
+	if len(entries) < 2 || len(entries) > 6 {
+		return nil
+	}
+	if len(shared) > 0 {
+		suffix := strings.Join(shared, "；")
+		for i := range entries {
+			if !strings.Contains(entries[i].Desc, suffix) {
+				entries[i].Desc += "；" + suffix
+			}
+		}
+	}
+	return entries
+}
+
+// splitMultiCharacterReferenceNodes enforces the "one character per casting node"
+// rule (#639): if the LLM packs 2-6 labeled characters into a single empty character
+// reference node, split it into independent reference nodes wired in parallel to the
+// same downstream consumers, each defaulting to a 16:9 turnaround sheet.
+func splitMultiCharacterReferenceNodes(
+	nodes []map[string]any,
+	nodeByID map[string]map[string]any,
+	rawEdges []any,
+) ([]map[string]any, map[string]map[string]any, []any) {
+	splitMap := map[string][]string{}
+	outNodes := make([]map[string]any, 0, len(nodes)+4)
+	outByID := make(map[string]map[string]any, len(nodeByID)+4)
+
+	usedIDs := map[string]bool{}
+	for _, n := range nodes {
+		if id := asString(n["id"]); id != "" {
+			usedIDs[id] = true
+		}
+	}
+
+	for _, n := range nodes {
+		id := asString(n["id"])
+		if asString(n["type"]) != "reference" || !isCharacterReferenceNode(n) {
+			outNodes = append(outNodes, n)
+			outByID[id] = n
+			continue
+		}
+		if refs, ok := n["refs"].([]any); ok && len(refs) > 0 {
+			outNodes = append(outNodes, n)
+			outByID[id] = n
+			continue
+		}
+		note := strings.TrimSpace(asString(n["defaultNote"]))
+		chars := parseMultiCharacterCastingNote(note)
+		if len(chars) < 2 {
+			outNodes = append(outNodes, n)
+			outByID[id] = n
+			continue
+		}
+
+		baseX, okX := asCoordFloat(n["x"])
+		if !okX {
+			baseX = 36
+		}
+		baseY, okY := asCoordFloat(n["y"])
+		if !okY {
+			baseY = 52
+		}
+		view := strings.TrimSpace(asString(n["portraitView"]))
+		if view != "four_view" && view != "three_view" {
+			if strings.Contains(note, "四视图") || strings.Contains(asString(n["title"]), "四视图") {
+				view = "four_view"
+			} else {
+				view = "three_view"
+			}
+		}
+		pCount := asIntCount(n["portraitCount"], 1)
+		if pCount < 1 {
+			pCount = 1
+		} else if pCount > 2 {
+			pCount = 2
+		}
+		refMode := asString(n["refMode"])
+		if refMode != "variants" {
+			refMode = "bundle"
+		}
+
+		newIDs := make([]string, 0, len(chars))
+		for i, ch := range chars {
+			base := id
+			if base == "" {
+				base = "ref_char"
+			}
+			cid := fmt.Sprintf("%s_%d", base, i+1)
+			for seq := 2; usedIDs[cid]; seq++ {
+				cid = fmt.Sprintf("%s_%d_%d", base, i+1, seq)
+			}
+			usedIDs[cid] = true
+			child := map[string]any{
+				"id":            cid,
+				"type":          "reference",
+				"title":         fmt.Sprintf("第1步 · 「%s」角色定妆", ch.Name),
+				"sourceMode":    "generate",
+				"portraitRatio": "16:9",
+				"portraitView":  view,
+				"portraitCount": pCount,
+				"refMode":       refMode,
+				"defaultRole":   "角色长相",
+				"defaultNote":   ch.Desc,
+				"refs":          []any{},
+				"x":             baseX,
+				"y":             baseY + float64(i)*380,
+			}
+			outNodes = append(outNodes, child)
+			outByID[cid] = child
+			newIDs = append(newIDs, cid)
+		}
+		splitMap[id] = newIDs
+	}
+
+	if len(splitMap) == 0 {
+		return nodes, nodeByID, rawEdges
+	}
+
+	outEdges := make([]any, 0, len(rawEdges)+len(splitMap)*2)
+	edgeIdx := 1
+	for _, item := range rawEdges {
+		em, ok := item.(map[string]any)
+		if !ok || em == nil {
+			continue
+		}
+		from := asString(em["from"])
+		to := asString(em["to"])
+		fromList := splitMap[from]
+		toList := splitMap[to]
+		if len(fromList) == 0 && len(toList) == 0 {
+			outEdges = append(outEdges, em)
+			continue
+		}
+		if len(fromList) == 0 {
+			fromList = []string{from}
+		}
+		if len(toList) == 0 {
+			toList = []string{to}
+		}
+		baseEID := asString(em["id"])
+		if baseEID == "" {
+			baseEID = fmt.Sprintf("e_split_%d", edgeIdx)
+		}
+		for _, nf := range fromList {
+			for _, nt := range toList {
+				cp := make(map[string]any, len(em)+1)
+				for k, v := range em {
+					cp[k] = v
+				}
+				cp["id"] = fmt.Sprintf("%s_%d", baseEID, edgeIdx)
+				cp["from"] = nf
+				cp["to"] = nt
+				outEdges = append(outEdges, cp)
+				edgeIdx++
+			}
+		}
+	}
+
+	return outNodes, outByID, outEdges
+}
+
 func sanitizeArchitectParameterNode(nm map[string]any, forcedParam, defaultStyle string) {
 	param := strings.TrimSpace(asString(nm["parameter"]))
 	if forcedParam != "" && param == "" {
@@ -812,7 +1097,26 @@ func sanitizeArchitectProposalGraph(rawNodes []any, rawEdges []any, wfType strin
 				nm["sourceMode"] = "upload"
 			}
 			if pr := strings.TrimSpace(asString(nm["portraitRatio"])); pr != "" && pr != "3:4" && pr != "1:1" && pr != "16:9" {
-				nm["portraitRatio"] = "3:4"
+				nm["portraitRatio"] = "16:9"
+			}
+			if pv := strings.ToLower(strings.TrimSpace(asString(nm["portraitView"]))); pv != "" {
+				switch pv {
+				case "three_view", "four_view":
+					nm["portraitView"] = pv
+					nm["portraitRatio"] = "16:9"
+				case "headshot":
+					nm["portraitView"] = pv
+					if strings.TrimSpace(asString(nm["portraitRatio"])) == "" {
+						nm["portraitRatio"] = "1:1"
+					}
+				case "full_body":
+					nm["portraitView"] = pv
+					if strings.TrimSpace(asString(nm["portraitRatio"])) == "" {
+						nm["portraitRatio"] = "3:4"
+					}
+				default:
+					delete(nm, "portraitView")
+				}
 			}
 			if pc := asIntCount(nm["portraitCount"], 0); pc > 0 {
 				if pc > 2 {
@@ -882,6 +1186,7 @@ func sanitizeArchitectProposalGraph(rawNodes []any, rawEdges []any, wfType strin
 	}
 
 	cleanNodes, nodeByID = foldPerThemeReferenceNodes(cleanNodes, nodeByID)
+	cleanNodes, nodeByID, rawEdges = splitMultiCharacterReferenceNodes(cleanNodes, nodeByID, rawEdges)
 
 	cleanEdges := rewireAndValidateArchitectEdges(cleanNodes, nodeByID, rawEdges, wfType)
 	ensureNonOverlappingArchitectLayout(cleanNodes, nodeByID, cleanEdges)
@@ -971,7 +1276,7 @@ func detectRequestedIPCharacter(prompt string) (bool, string) {
 	consistencyKeywords := []string{
 		"角色一致", "人物一致", "形象一致", "保持一致", "保持角色", "锁脸",
 		"固定角色", "固定人物", "固定形象", "固定主角", "吉祥物", "角色设定",
-		"定妆", "三视图", "人设", "主角", "同一角色", "同一个人", "角色参考图",
+		"定妆", "三视图", "四视图", "人设", "主角", "同一角色", "同一个人", "角色参考图",
 		"先出角色", "先画角色", "角色图", "先生成角色",
 	}
 	for _, kw := range consistencyKeywords {
@@ -987,7 +1292,7 @@ func wantsGenerateCharacterFirst(prompt string) bool {
 	if s == "" {
 		return false
 	}
-	explicitGenerate := []string{"先出角色", "先画角色", "先生成角色", "先定妆", "角色定妆", "三视图", "没有参考图", "还没有参考图", "还没角色图", "没有角色图"}
+	explicitGenerate := []string{"先出角色", "先画角色", "先生成角色", "先定妆", "角色定妆", "三视图", "四视图", "没有参考图", "还没有参考图", "还没角色图", "没有角色图"}
 	for _, kw := range explicitGenerate {
 		if strings.Contains(s, kw) {
 			return true
@@ -1162,11 +1467,20 @@ func ensureIPConsistencyInProposal(
 		return rawNodes, rawEdges
 	}
 	genFirst := wantsGenerateCharacterFirst(combinedPrompt)
-	portraitRatio := "3:4"
-	if strings.Contains(combinedPrompt, "三视图") {
+	portraitRatio := "16:9"
+	portraitView := "three_view"
+	if strings.Contains(combinedPrompt, "四视图") {
 		portraitRatio = "16:9"
+		portraitView = "four_view"
+	} else if strings.Contains(combinedPrompt, "三视图") {
+		portraitRatio = "16:9"
+		portraitView = "three_view"
 	} else if strings.Contains(combinedPrompt, "头像") {
 		portraitRatio = "1:1"
+		portraitView = "headshot"
+	} else if strings.Contains(combinedPrompt, "全身") {
+		portraitRatio = "3:4"
+		portraitView = "full_body"
 	}
 
 	nodes := make([]map[string]any, 0, len(rawNodes)+1)
@@ -1192,9 +1506,19 @@ func ensureIPConsistencyInProposal(
 					if strings.TrimSpace(asString(nm["portraitRatio"])) == "" {
 						nm["portraitRatio"] = portraitRatio
 					}
+					if strings.TrimSpace(asString(nm["portraitView"])) == "" {
+						nm["portraitView"] = portraitView
+					}
 					if asIntCount(nm["portraitCount"], 0) == 0 {
 						nm["portraitCount"] = 1
 					}
+				}
+			}
+			if asString(nm["sourceMode"]) == "generate" {
+				pv := strings.TrimSpace(asString(nm["portraitView"]))
+				if strings.Contains(combinedPrompt, "四视图") && !strings.Contains(combinedPrompt, "三视图") && (pv == "" || pv == "three_view") {
+					nm["portraitRatio"] = "16:9"
+					nm["portraitView"] = "four_view"
 				}
 			}
 		}
@@ -1227,6 +1551,7 @@ func ensureIPConsistencyInProposal(
 		if genFirst {
 			rn["sourceMode"] = "generate"
 			rn["portraitRatio"] = portraitRatio
+			rn["portraitView"] = portraitView
 			rn["portraitCount"] = 1
 		}
 		return rn

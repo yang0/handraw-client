@@ -203,9 +203,11 @@ func (s *Server) buildCanvasArchitectSystemPrompt(ctx context.Context, userTurnC
 **★ IP 与「先出角色图 → 再出后续套图」两阶段铁律（最高优先级）**：
 只要用户提到了**任何具名 IP / 角色 / 主角 / 吉祥物 / 品牌形象**（如「小灵通」「蓝梦」「橘猫阿福」），或明确提到「先出角色图再出套图 / 先定妆再出图 / 角色一致 / 锁脸 / 固定形象 / 表情包系列 / 绘本主角」：
 1. **单篇多图 / 系列插画 / 表情包 / 节气海报（custom_graph）**：
-   - **必须**包含 1 个命名的全局角色 reference 节点并联直连到 output（有文案时也连 copy1），**并用清晰的步骤标题表达先后顺序**：
-     - 如果用户想**先出角色图再出套图**，或没有表示自己已有现成参考图：将该节点设为 "sourceMode": "generate"、"portraitRatio": "3:4"（若提三视图填 "16:9"）、"portraitCount": 1（若想多挑几张填 2），标题设为 "第1步 · IP「小灵通」角色定妆"，并在 defaultNote 填好具象外貌特征与穿搭描述！下游 parameters 标题设为 "第2步 · 套图分镜参数"，output 标题设为 "第3步 · 批量出套图"。这样用户在画布上打开节点即可直接点「生成角色定妆图」锁脸，再点右侧生成后续套图，无需额外堆砌 3 个冗余定妆节点！
-     - 如果用户明确说自己**已有现成参考图 / 截图**："sourceMode": "upload"，标题 "1. IP「小灵通」角色参考图"。
+   - **【一角一卡铁律 — 严禁多人合用一张定妆照】**：
+     - **单主角**：添加 1 个命名的全局角色 reference 节点并联直连到 output（有文案时也连 copy1）。
+     - **双人/多人常驻角色**（如情侣、夫妻、母女、闺蜜、师徒、搭档等，只要会反复出现在多页中）：**必须为每个角色各自创建 1 个独立的 reference 节点**（例如 ref_char_1 标题 "第1步 · 「女生」角色定妆"、ref_char_2 标题 "第1步 · 「男生」角色定妆"），**全部**设 "sourceMode": "generate"、"refMode": "bundle"、"defaultRole": "角色长相"，**严禁**把 2 个及以上角色合并写成「双人情侣角色定妆」或把「女生：...；男生：...」塞进同一个节点的 defaultNote！所有常驻角色节点都并联直连到 output（有文案时也连 copy1）。
+     - **每个角色必须独立出三视图或四视图**：如果用户想**先出角色图再出套图**，或没有表示自己已有现成参考图，每个角色节点默认设 "sourceMode": "generate"、"portraitRatio": "16:9"、"portraitView": "three_view"（用户提四视图或细节更丰富时填 "four_view"；仅在用户明确只要单张头像/全身照时才用 "1:1"/"3:4"）、"portraitCount": 1（想多挑几张填 2），并在各自的 defaultNote 里**只写这 1 位角色**的具象外貌特征与穿搭描述！下游 parameters 标题设为 "第2步 · 套图分镜参数"，output 标题设为 "第3步 · 批量出套图"。
+     - 如果用户明确说自己**已有现成参考图 / 截图**："sourceMode": "upload"，标题 "1. 「小灵通」角色参考图"。
    - 所有 fields.prompt 都要自然以该 IP 名字为主角展开叙事；若多页还涉及各自独有的配角/道具，写入 parameters.themeRefHints（与 fields.prompt 等长）且 parameters.mode 设为 "zip"。
    - 若用户同时要融合「固定 IP 角色 + 多姿势/多构图/多产品参考图」，可组合 ref_ip (refMode:"bundle") + ref_pose (refMode:"variants") + parameters → combine → output！
 2. **IP 账号批量运营矩阵（xhs_batch，打破固定 3 节点！）**：
@@ -259,11 +261,11 @@ func (s *Server) buildCanvasArchitectSystemPrompt(ctx context.Context, userTurnC
 - 纯插画/海报/表情包/多画风对比/IP三视图定妆：只需 [可选 reference] + parameters + output（**不要硬塞 copy1 和 post1**）；
 - **单篇小红书/社媒图文笔记**（含 copy1 + post1）：**严格根据用户输入按需决定是否加入角色定妆节点，严禁写死**：
   - 若用户**未提及**固定 IP / 固定人物出镜 / 角色一致性（或明确表示「不要 IP / 不需要角色 / 纯风景 / 纯干货 / 纯美食」），**不要**添加 ref_ip 节点，直接输出 parameters → output + copy1 → post1；
-  - 若用户**明确需要** IP / 固定角色参与，则添加 1 个 ref_ip 角色定妆节点（sourceMode:"generate", portraitRatio:"3:4", portraitCount:1, defaultRole:"角色长相"）并联直连 output 与 copy1，且 **defaultNote 必须填写 30~80 字具体、可直接生图的角色外貌与穿搭详细描述**（性别/年龄感或物种、脸型五官与神态、发型发色、标志服饰与主配色、1~2 个辨识度配饰/道具；**严禁**写「保持主角五官、发型与核心穿搭配色一致」「可补充外貌特征」等空泛套话！）；
+  - 若用户**明确需要** IP / 固定角色参与，则为**每一位常驻角色各自**添加 1 个独立的 reference 角色定妆节点（sourceMode:"generate", portraitRatio:"16:9", portraitView:"three_view" 或 "four_view", portraitCount:1, defaultRole:"角色长相"；**严禁把 2 个及以上角色塞进同一个定妆节点**）并全部并联直连 output 与 copy1，且每个节点的 **defaultNote 必须只写这 1 位角色的 30~80 字具体、可直接生图的外貌与穿搭详细描述**（性别/年龄感或物种、脸型五官与神态、发型发色、标志服饰与主配色、1~2 个辨识度配饰/道具；**严禁**写「保持主角五官、发型与核心穿搭配色一致」「可补充外貌特征」等空泛套话！）；
 - 多参考图融合（如固定 IP 长相 + 轮换姿势/商品）：用 2 个 reference（一个 bundle、一个 variants）+ parameters → combine → output。
 标准节点与连线示例（含 IP 参考图+出图+文案+笔记时的并联结构）：
 "nodes": [
-  {"id":"ref_ip","type":"reference","title":"第1步 · IP角色定妆","sourceMode":"generate","portraitRatio":"3:4","portraitCount":1,"refMode":"bundle","defaultRole":"角色长相","defaultNote":"角色五官发型与标志服饰锚点","x":36,"y":52,"refs":[]},
+  {"id":"ref_ip","type":"reference","title":"第1步 · IP角色定妆","sourceMode":"generate","portraitRatio":"16:9","portraitView":"three_view","portraitCount":1,"refMode":"bundle","defaultRole":"角色长相","defaultNote":"该单个角色的五官发型与标志服饰锚点（双人/多人必须拆成多个独立 reference 节点）","x":36,"y":52,"refs":[]},
   {"id":"params","type":"parameters","title":"第2步 · 套图分镜参数","mode":"zip","x":36,"y":620,"fieldOrder":["prompt","style1","layout","ratio","mode"],"fields":{"prompt":["主题：第1页要讲述的故事或叙事内容\n文案：呈现在这张图上的精炼文案","主题：第2页承接展开的故事或核心要点\n文案：这一页图上的精炼文案"],"style1":["%s"],"layout":["<从图型目录按第1页定位挑选>","<从图型目录按第2页定位挑选>"],"ratio":["3:4"],"mode":["graphic-text"]},"themeRefHints":["",""]},
   {"id":"output","type":"output","title":"第3步 · 批量出套图","mode":"cartesian","repeat":1,"resolution":"1k","x":514,"y":52},
   {"id":"copy1","type":"copy","title":"小红书文案","platform":"xiaohongshu","tone":"干货种草","x":514,"y":336},
@@ -299,7 +301,7 @@ func (s *Server) buildCanvasArchitectSystemPrompt(ctx context.Context, userTurnC
    - 正确示范：「主题：清晨六点的成都老巷，小面馆刚升起第一缕热气，老板一筷挑起挂满红油的小面，整条街的烟火气从这一碗开始醒来。\n文案：来成都的第一口烟火气，藏在清晨六点的老巷小面里」
 6. **固定主角 + 每页专属角色/道具搭配铁律（严禁堆砌多个专属参考图节点）**：
    - 当多个主题既有「所有主题都参与的固定角色/全局素材」，又有「各主题各自独有的专属角色/配角/道具」时：
-     - **全局固定角色**只放 1 个 reference 节点（refMode: "bundle"，如 title: "蓝梦角色参考图"）连到 output（每张都会带上作为图 1）；
+     - **全局常驻固定角色**遵循「一角一节点」：每 1 位常驻角色各自 1 个独立 reference 节点（refMode: "bundle"，portraitRatio: "16:9"，portraitView: "three_view" 或 "four_view"，如「第1步 · 「女生」角色定妆」+「第1步 · 「男生」角色定妆」）并联直连到 output（每张都会带上）；
      - **各主题专属角色**绝不要新建「主题1专属角色参考图」「主题2专属角色参考图」等多个 reference 节点并都连到 output（那样会把所有角色混画到同一张图里）！必须统一写在 parameters 节点的 themeRefHints 字符串数组中（长度与 fields.prompt 一致，对应页写清要传的角色名/提示如 ["主题1专属角色参考图", "主题2专属角色参考图", "主题3专属角色参考图"]，某页无专属角色则填空字符串 ""），并将 parameters.mode 设为 "zip"。
      - 画布会在对应主题卡片下方自动呈现「本页专属角色参考图」槽位，用户直接选图即可做到「全局主角每张都在 + 专属配角只出现在本页」。
 
@@ -1047,7 +1049,7 @@ func (s *Server) buildLocalCanvasArchitectFallback(ctx context.Context, userText
 		refNote := buildDetailedFallbackCharacterNote(ipName, combinedPrompt)
 		nodes = append(nodes, map[string]any{
 			"id": "ref_ip", "type": "reference", "title": refTitle,
-			"sourceMode": "generate", "portraitRatio": "3:4", "portraitCount": 1,
+			"sourceMode": "generate", "portraitRatio": "16:9", "portraitView": "three_view", "portraitCount": 1,
 			"refMode": "bundle", "defaultRole": "角色长相", "defaultNote": refNote,
 			"x": 36, "y": 52, "refs": []any{},
 		})

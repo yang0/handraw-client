@@ -726,6 +726,29 @@ func normalizeCanvasNodesAndEdgesForIntent(userPrompt string, nodes []any, edges
 	return edges
 }
 
+func normalizeCanvasNodesAndEdgesForIntentAndSplit(userPrompt string, nodes []any, edges []any) ([]any, []any) {
+	nodeMaps := make([]map[string]any, 0, len(nodes))
+	nodeByID := make(map[string]map[string]any, len(nodes))
+	for _, raw := range nodes {
+		if nm, ok := raw.(map[string]any); ok && nm != nil {
+			nodeMaps = append(nodeMaps, nm)
+			if id := asString(nm["id"]); id != "" {
+				nodeByID[id] = nm
+			}
+		}
+	}
+	splitMaps, _, splitEdges := splitMultiCharacterReferenceNodes(nodeMaps, nodeByID, edges)
+	outNodes := nodes
+	if len(splitMaps) != len(nodeMaps) {
+		outNodes = make([]any, 0, len(splitMaps))
+		for _, nm := range splitMaps {
+			outNodes = append(outNodes, nm)
+		}
+	}
+	cleanEdges := normalizeCanvasNodesAndEdgesForIntent(userPrompt, outNodes, splitEdges)
+	return outNodes, cleanEdges
+}
+
 // normalizeCanvasAssistantResponse ensures single-image user requests (#232)
 // and multi-image series requests (#251) produce the intended image count
 // without accidental clause splitting, cartesian N×N explosions, or repeat duplication.
@@ -735,7 +758,8 @@ func normalizeCanvasAssistantResponse(userPrompt string, resp map[string]any) ma
 	}
 	if nodes, ok := resp["nodes"].([]any); ok {
 		edges, _ := resp["edges"].([]any)
-		cleanEdges := normalizeCanvasNodesAndEdgesForIntent(userPrompt, nodes, edges)
+		outNodes, cleanEdges := normalizeCanvasNodesAndEdgesForIntentAndSplit(userPrompt, nodes, edges)
+		resp["nodes"] = outNodes
 		if edges != nil {
 			resp["edges"] = cleanEdges
 		}
@@ -745,7 +769,8 @@ func normalizeCanvasAssistantResponse(userPrompt string, resp map[string]any) ma
 		case map[string]any:
 			if nodes, ok := rv["nodes"].([]any); ok {
 				edges, _ := rv["edges"].([]any)
-				cleanEdges := normalizeCanvasNodesAndEdgesForIntent(userPrompt, nodes, edges)
+				outNodes, cleanEdges := normalizeCanvasNodesAndEdgesForIntentAndSplit(userPrompt, nodes, edges)
+				rv["nodes"] = outNodes
 				if edges != nil {
 					rv["edges"] = cleanEdges
 				}
@@ -755,7 +780,8 @@ func normalizeCanvasAssistantResponse(userPrompt string, resp map[string]any) ma
 			if json.Unmarshal(rv, &parsed) == nil {
 				if nodes, ok := parsed["nodes"].([]any); ok {
 					edges, _ := parsed["edges"].([]any)
-					cleanEdges := normalizeCanvasNodesAndEdgesForIntent(userPrompt, nodes, edges)
+					outNodes, cleanEdges := normalizeCanvasNodesAndEdgesForIntentAndSplit(userPrompt, nodes, edges)
+					parsed["nodes"] = outNodes
 					if edges != nil {
 						parsed["edges"] = cleanEdges
 					}
