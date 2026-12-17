@@ -621,3 +621,294 @@ func callCustomOpenAIASR(
 	}
 	return strings.TrimSpace(parsed.Text), segs, int(math.Round(parsed.Duration)), nil
 }
+
+func formatTranscriptMMSS(ms int) string {
+	if ms < 0 {
+		ms = 0
+	}
+	totalSec := ms / 1000
+	h := totalSec / 3600
+	m := (totalSec % 3600) / 60
+	s := totalSec % 60
+	if h > 0 {
+		return fmt.Sprintf("%02d:%02d:%02d", h, m, s)
+	}
+	return fmt.Sprintf("%02d:%02d", m, s)
+}
+
+func formatTranscriptSRTTime(ms int) string {
+	if ms < 0 {
+		ms = 0
+	}
+	h := ms / 3600000
+	rem := ms % 3600000
+	m := rem / 60000
+	rem %= 60000
+	s := rem / 1000
+	msec := rem % 1000
+	return fmt.Sprintf("%02d:%02d:%02d,%03d", h, m, s, msec)
+}
+
+func buildTranscriptExportContent(it viral.Item, format, variant string, includeTimestamps bool) (content, ext, suffix, resolvedVariant string, err error) {
+	tr := it.Transcript
+	nativeSub := extractNativeSubtitleFromRawText(it.RawText)
+	rawText := ""
+	cleanScript := ""
+	hook := ""
+	var keyPoints []string
+	var segs []viral.TranscriptSegment
+	if tr != nil {
+		rawText = strings.TrimSpace(tr.RawText)
+		cleanScript = strings.TrimSpace(tr.CleanScript)
+		hook = strings.TrimSpace(tr.Hook)
+		keyPoints = tr.KeyPoints
+		segs = tr.Segments
+	}
+	if rawText == "" {
+		rawText = nativeSub
+	}
+	if rawText == "" && cleanScript == "" {
+		return "", "", "", "", bad("该视频还没有可用的逐字稿或口播稿，请先提取口播稿")
+	}
+
+	switch format {
+	case "", "txt":
+		format = "txt"
+		ext = "txt"
+	case "md", "markdown":
+		format = "md"
+		ext = "md"
+	case "srt":
+		format = "srt"
+		ext = "srt"
+	default:
+		return "", "", "", "", bad("不支持的导出格式（仅支持 txt / md / srt）")
+	}
+
+	if format == "srt" {
+		if len(segs) == 0 {
+			return "", "", "", "", bad("当前逐字稿暂无时间轴分段，无法导出 SRT 字幕；请选择 TXT / Markdown 格式")
+		}
+		var sb strings.Builder
+		idx := 0
+		for i, seg := range segs {
+			txt := strings.TrimSpace(seg.Text)
+			if txt == "" {
+				continue
+			}
+			idx++
+			stMs := seg.StartMs
+			if stMs < 0 {
+				stMs = 0
+			}
+			edMs := seg.EndMs
+			if edMs <= stMs {
+				if i+1 < len(segs) && segs[i+1].StartMs > stMs {
+					edMs = segs[i+1].StartMs
+				} else {
+					edMs = stMs + 2500
+				}
+			}
+			sb.WriteString(fmt.Sprintf("%d\n%s --> %s\n%s\n\n",
+				idx,
+				formatTranscriptSRTTime(stMs),
+				formatTranscriptSRTTime(edMs),
+				txt,
+			))
+		}
+		if idx == 0 {
+			return "", "", "", "", bad("当前逐字稿暂无有效字幕句段，无法导出 SRT 字幕")
+		}
+		return sb.String(), "srt", "字幕", "raw", nil
+	}
+
+	switch variant {
+	case "", "auto":
+		if cleanScript != "" {
+			resolvedVariant = "clean"
+		} else {
+			resolvedVariant = "raw"
+		}
+	case "raw":
+		if rawText == "" {
+			resolvedVariant = "clean"
+		} else {
+			resolvedVariant = "raw"
+		}
+	case "clean":
+		if cleanScript == "" {
+			return "", "", "", "", bad("还没有生成 AI 整理稿，请先点击「AI 整理」或选择导出原声逐字稿")
+		}
+		resolvedVariant = "clean"
+	default:
+		return "", "", "", "", bad("不支持的口播稿版本")
+	}
+
+	title := strings.TrimSpace(firstStr(it.Title, "视频口播稿"))
+	var metaParts []string
+	if author := strings.TrimSpace(it.AuthorName); author != "" {
+		metaParts = append(metaParts, "@"+strings.TrimPrefix(author, "@"))
+	}
+	if plat := strings.TrimSpace(it.Platform); plat != "" {
+		metaParts = append(metaParts, plat)
+	}
+	if srcURL := strings.TrimSpace(it.SourceURL); srcURL != "" {
+		metaParts = append(metaParts, srcURL)
+	}
+
+	if resolvedVariant == "clean" {
+		suffix = "AI整理口播稿"
+		var sb strings.Builder
+		if format == "md" {
+			sb.WriteString("# " + title + "\n\n")
+			if len(metaParts) > 0 {
+				sb.WriteString("> 来源：" + strings.Join(metaParts, " · ") + "\n\n")
+			}
+			if hook != "" {
+				sb.WriteString("## 开场钩子\n\n" + hook + "\n\n")
+			}
+			if len(keyPoints) > 0 {
+				sb.WriteString("## 核心要点\n\n")
+				for _, kp := range keyPoints {
+					if t := strings.TrimSpace(kp); t != "" {
+						sb.WriteString("- " + t + "\n")
+					}
+				}
+				sb.WriteString("\n")
+			}
+			sb.WriteString("## AI 整理口播稿\n\n" + cleanScript + "\n")
+		} else {
+			sb.WriteString(title + "\n")
+			if len(metaParts) > 0 {
+				sb.WriteString(strings.Join(metaParts, " · ") + "\n")
+			}
+			sb.WriteString("\n")
+			if hook != "" {
+				sb.WriteString("【开场钩子】\n" + hook + "\n\n")
+			}
+			if len(keyPoints) > 0 {
+				sb.WriteString("【核心要点】\n")
+				for i, kp := range keyPoints {
+					if t := strings.TrimSpace(kp); t != "" {
+						sb.WriteString(fmt.Sprintf("%d. %s\n", i+1, t))
+					}
+				}
+				sb.WriteString("\n")
+			}
+			sb.WriteString("【AI 整理口播稿】\n" + cleanScript + "\n")
+		}
+		return sb.String(), ext, suffix, resolvedVariant, nil
+	}
+
+	suffix = "原声逐字稿"
+	var bodyLines []string
+	if includeTimestamps && len(segs) > 0 {
+		for _, seg := range segs {
+			txt := strings.TrimSpace(seg.Text)
+			if txt == "" {
+				continue
+			}
+			ts := formatTranscriptMMSS(seg.StartMs)
+			if format == "md" {
+				bodyLines = append(bodyLines, fmt.Sprintf("- **%s** %s", ts, txt))
+			} else {
+				bodyLines = append(bodyLines, fmt.Sprintf("[%s] %s", ts, txt))
+			}
+		}
+	}
+	var rawBody string
+	if len(bodyLines) > 0 {
+		rawBody = strings.Join(bodyLines, "\n")
+	} else {
+		rawBody = rawText
+	}
+
+	var sb strings.Builder
+	if format == "md" {
+		sb.WriteString("# " + title + "\n\n")
+		if len(metaParts) > 0 {
+			sb.WriteString("> 来源：" + strings.Join(metaParts, " · ") + "\n\n")
+		}
+		sb.WriteString("## 原声逐字稿\n\n" + rawBody + "\n")
+	} else {
+		sb.WriteString(title + "\n")
+		if len(metaParts) > 0 {
+			sb.WriteString(strings.Join(metaParts, " · ") + "\n")
+		}
+		sb.WriteString("\n" + rawBody + "\n")
+	}
+	return sb.String(), ext, suffix, resolvedVariant, nil
+}
+
+func (s *Server) viralTranscriptExport(_ http.ResponseWriter, r *http.Request) (any, error) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		return nil, bad("缺少爆款条目 ID")
+	}
+	doc, err := s.DB.GetDoc(viralDocKind, id)
+	if err != nil {
+		return nil, notFound("爆款条目不存在")
+	}
+	it, ok := decodeViralItem(doc)
+	if !ok {
+		return nil, bad("爆款数据损坏")
+	}
+	var req struct {
+		Format            string `json:"format"`
+		Variant           string `json:"variant"`
+		IncludeTimestamps *bool  `json:"includeTimestamps"`
+		Reveal            *bool  `json:"reveal"`
+	}
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+
+	includeTS := true
+	if req.IncludeTimestamps != nil {
+		includeTS = *req.IncludeTimestamps
+	}
+	reveal := true
+	if req.Reveal != nil {
+		reveal = *req.Reveal
+	}
+
+	content, ext, suffix, resolvedVariant, err := buildTranscriptExportContent(it, strings.ToLower(strings.TrimSpace(req.Format)), strings.ToLower(strings.TrimSpace(req.Variant)), includeTS)
+	if err != nil {
+		return nil, err
+	}
+
+	outDir := filepath.Join(settings.Get().WorksDir, "transcripts")
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		return nil, err
+	}
+	baseTitle := sanitizeName(firstNRunes(firstStr(it.Title, "视频口播稿"), 36))
+	if baseTitle == "" || baseTitle == "untitled" {
+		baseTitle = "视频口播稿"
+	}
+	filename := fmt.Sprintf("%s_%s.%s", baseTitle, suffix, ext)
+	target := filepath.Join(outDir, filename)
+	if err := os.WriteFile(target, []byte(content), 0o644); err != nil {
+		return nil, err
+	}
+	revealed := false
+	if reveal && s.Host != nil {
+		if err := s.Host.OpenPath(target); err == nil {
+			revealed = true
+		}
+	}
+	s.trackViralFeature("viral_transcript_export", map[string]any{
+		"platform": it.Platform,
+		"format":   ext,
+		"variant":  resolvedVariant,
+	})
+	return map[string]any{
+		"ok":       true,
+		"path":     target,
+		"dir":      outDir,
+		"filename": filename,
+		"format":   ext,
+		"variant":  resolvedVariant,
+		"content":  content,
+		"revealed": revealed,
+	}, nil
+}

@@ -128,3 +128,116 @@ func TestViralTranscriptSettingsNativeAndBYOK(t *testing.T) {
 		t.Fatalf("unexpected segment startMs: %+v", ex2.Transcript.Segments[1])
 	}
 }
+
+func TestViralTranscriptExportFormats(t *testing.T) {
+	s, cancel := setupTestServer(t, "")
+	defer cancel()
+	h := s.Handler()
+
+	it, err := s.saveViralItem(viral.Item{
+		Platform:    viral.PlatformYouTube,
+		ContentType: viral.ContentVideo,
+		Title:       "AI Agent 实战拆解",
+		AuthorName:  "Alice",
+		SourceURL:   "https://www.youtube.com/watch?v=demo123",
+		Transcript: &viral.Transcript{
+			Source:  "cloud_asr",
+			RawText: "大家好，今天聊聊 Agent 工作流。第二步非常关键。",
+			Segments: []viral.TranscriptSegment{
+				{StartMs: 0, EndMs: 4250, Text: "大家好，今天聊聊 Agent 工作流。"},
+				{StartMs: 4250, EndMs: 9100, Text: "第二步非常关键。"},
+			},
+			CleanScript: "大家好，今天直接讲重点：\n\n1. 先跑通工作流闭环。",
+			Hook:        "80% 的人卡在了第一步。",
+			KeyPoints:   []string{"明确输入边界", "先跑通闭环"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. TXT with timestamps (raw)
+	rrTxt := doReq(t, h, s.Token, "POST", "/api/viral/"+it.ID+"/transcript/export", map[string]any{
+		"format":            "txt",
+		"variant":           "raw",
+		"includeTimestamps": true,
+		"reveal":            false,
+	})
+	if rrTxt.Code != 200 {
+		t.Fatalf("export txt failed: %d %s", rrTxt.Code, rrTxt.Body.String())
+	}
+	var resTxt struct {
+		OK       bool   `json:"ok"`
+		Path     string `json:"path"`
+		Filename string `json:"filename"`
+		Content  string `json:"content"`
+	}
+	_ = json.Unmarshal(rrTxt.Body.Bytes(), &resTxt)
+	if !resTxt.OK || !strings.HasSuffix(resTxt.Filename, ".txt") || !strings.Contains(resTxt.Content, "[00:00] 大家好") {
+		t.Fatalf("unexpected txt export response: %+v", resTxt)
+	}
+	if data, err := os.ReadFile(resTxt.Path); err != nil || !strings.Contains(string(data), "[00:04] 第二步非常关键。") {
+		t.Fatalf("exported txt file mismatch: err=%v data=%q", err, string(data))
+	}
+
+	// 2. Markdown (clean AI polish)
+	rrMd := doReq(t, h, s.Token, "POST", "/api/viral/"+it.ID+"/transcript/export", map[string]any{
+		"format":  "md",
+		"variant": "clean",
+		"reveal":  false,
+	})
+	if rrMd.Code != 200 {
+		t.Fatalf("export md failed: %d %s", rrMd.Code, rrMd.Body.String())
+	}
+	var resMd struct {
+		Filename string `json:"filename"`
+		Content  string `json:"content"`
+	}
+	_ = json.Unmarshal(rrMd.Body.Bytes(), &resMd)
+	if !strings.HasSuffix(resMd.Filename, ".md") || !strings.Contains(resMd.Content, "## 开场钩子") || !strings.Contains(resMd.Content, "- 明确输入边界") {
+		t.Fatalf("unexpected md export: %+v", resMd)
+	}
+
+	// 3. SRT subtitles
+	rrSrt := doReq(t, h, s.Token, "POST", "/api/viral/"+it.ID+"/transcript/export", map[string]any{
+		"format": "srt",
+		"reveal": false,
+	})
+	if rrSrt.Code != 200 {
+		t.Fatalf("export srt failed: %d %s", rrSrt.Code, rrSrt.Body.String())
+	}
+	var resSrt struct {
+		Filename string `json:"filename"`
+		Content  string `json:"content"`
+	}
+	_ = json.Unmarshal(rrSrt.Body.Bytes(), &resSrt)
+	if !strings.HasSuffix(resSrt.Filename, ".srt") || !strings.Contains(resSrt.Content, "00:00:00,000 --> 00:00:04,250") || !strings.Contains(resSrt.Content, "2\n00:00:04,250 --> 00:00:09,100") {
+		t.Fatalf("unexpected srt export: %+v", resSrt)
+	}
+
+	// 4. Native subtitle fallback without Transcript struct, and SRT rejected cleanly when no segments exist
+	itNative, err := s.saveViralItem(viral.Item{
+		Platform:    viral.PlatformYouTube,
+		ContentType: viral.ContentVideo,
+		Title:       "仅含原生字幕",
+		RawText:     "简介\n\n【视频字幕】\n这是直接从视频字幕段落读取的完整逐字稿内容。",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rrFallback := doReq(t, h, s.Token, "POST", "/api/viral/"+itNative.ID+"/transcript/export", map[string]any{
+		"format":  "txt",
+		"variant": "raw",
+		"reveal":  false,
+	})
+	if rrFallback.Code != 200 || !strings.Contains(rrFallback.Body.String(), "完整逐字稿内容") {
+		t.Fatalf("expected native subtitle export fallback, got %d %s", rrFallback.Code, rrFallback.Body.String())
+	}
+	rrNoSrt := doReq(t, h, s.Token, "POST", "/api/viral/"+itNative.ID+"/transcript/export", map[string]any{
+		"format": "srt",
+		"reveal": false,
+	})
+	if rrNoSrt.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for SRT without segments, got %d %s", rrNoSrt.Code, rrNoSrt.Body.String())
+	}
+}

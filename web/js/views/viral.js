@@ -6209,6 +6209,9 @@ export async function renderViral(root, ctx) {
     let trExtracting = false;
     let trExtractStep = 0;
     let trPolishing = false;
+    let trDownloadOpen = false;
+    let trDownloading = false;
+    let trDownloadIncludeTs = true;
     let stageCleanups = [];
     const runStageCleanups = () => {
       for (const fn of stageCleanups) {
@@ -7219,6 +7222,121 @@ export async function renderViral(root, ctx) {
             el("span", null, `✓ 已提取 · 共 ${effectiveRaw.length} 字${segCount > 0 ? ` · ${segCount} 句时间戳（点击时间点可跳转左侧视频）` : ""}`)
           );
 
+          const activeVariant = (trSubTab === "clean" && effectiveClean) ? "clean" : "raw";
+          const runTranscriptDownload = async (format) => {
+            if (trDownloading) return;
+            trDownloading = true;
+            trDownloadOpen = false;
+            renderDetail();
+            try {
+              const res = await api("POST", `/api/viral/${encodeURIComponent(it.id)}/transcript/export`, {
+                format,
+                variant: activeVariant,
+                includeTimestamps: trDownloadIncludeTs,
+                reveal: true,
+              });
+              if (!res?.revealed && typeof res?.content === "string") {
+                const mime = format === "md"
+                  ? "text/markdown;charset=utf-8"
+                  : "text/plain;charset=utf-8";
+                const blob = new Blob([res.content], { type: mime });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement("a");
+                a.href = url;
+                a.download = res.filename || `transcript.${format}`;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                setTimeout(() => URL.revokeObjectURL(url), 1000);
+              }
+              toast(res?.revealed
+                ? `✓ 已保存逐字稿：${res.filename}（已定位所在目录）`
+                : `✓ 已下载逐字稿：${res?.filename || `transcript.${format}`}`);
+            } catch (err) {
+              toast(err?.message || "下载逐字稿失败");
+            } finally {
+              trDownloading = false;
+              renderDetail();
+            }
+          };
+
+          const dlWrap = el("div", { class: "vr-tr-dl-wrap" });
+          const dlBtn = el("button", {
+            type: "button",
+            class: "btn btn-sm" + (trDownloadOpen ? " is-active" : ""),
+            disabled: trDownloading,
+            "aria-expanded": String(trDownloadOpen),
+            title: "将当前逐字稿或整理稿下载保存到本地（支持 TXT / Markdown / SRT）",
+            onClick: (e) => {
+              e.stopPropagation();
+              trDownloadOpen = !trDownloadOpen;
+              renderDetail();
+            },
+          }, trDownloading ? "保存中…" : "⬇ 下载逐字稿 ▾");
+          dlWrap.append(dlBtn);
+
+          if (trDownloadOpen) {
+            const dlPop = el("div", {
+              class: "vr-tr-dl-popover",
+              role: "menu",
+              onClick: (e) => e.stopPropagation(),
+            },
+              el("div", { class: "vr-tr-dl-head" },
+                `导出格式（当前：${activeVariant === "clean" ? "✨ AI 整理稿" : "原声逐字稿"}）`
+              ),
+              (activeVariant === "raw" && segCount > 0)
+                ? el("label", { class: "vr-tr-dl-opt-ts" },
+                    el("input", {
+                      type: "checkbox",
+                      checked: trDownloadIncludeTs,
+                      onChange: (e) => {
+                        trDownloadIncludeTs = Boolean(e.currentTarget.checked);
+                      },
+                    }),
+                    el("span", null, "附带时间轴 [00:12]")
+                  )
+                : null,
+              el("button", {
+                type: "button",
+                class: "vr-tr-dl-item",
+                role: "menuitem",
+                onClick: () => void runTranscriptDownload("txt"),
+              },
+                el("span", { class: "vr-tr-dl-item-title" }, "📄 下载 TXT 纯文本"),
+                el("span", { class: "vr-tr-dl-item-sub" }, ".txt · 通用纯文字")
+              ),
+              el("button", {
+                type: "button",
+                class: "vr-tr-dl-item",
+                role: "menuitem",
+                onClick: () => void runTranscriptDownload("md"),
+              },
+                el("span", { class: "vr-tr-dl-item-title" }, "📝 下载 Markdown"),
+                el("span", { class: "vr-tr-dl-item-sub" }, ".md · 含标题与结构")
+              ),
+              el("button", {
+                type: "button",
+                class: "vr-tr-dl-item",
+                role: "menuitem",
+                disabled: segCount === 0,
+                title: segCount === 0 ? "当前逐字稿暂无时间轴分段，请使用 TXT 或 Markdown" : "导出标准 SRT 字幕文件",
+                onClick: () => void runTranscriptDownload("srt"),
+              },
+                el("span", { class: "vr-tr-dl-item-title" }, "🎬 下载 SRT 字幕"),
+                el("span", { class: "vr-tr-dl-item-sub" }, segCount > 0 ? ".srt · 剪映 / PR 时间轴" : "无时间轴分段")
+              )
+            );
+            dlWrap.append(dlPop);
+            const onDocClose = (ev) => {
+              if (!dlWrap.contains(ev.target)) {
+                trDownloadOpen = false;
+                renderDetail();
+              }
+            };
+            document.addEventListener("click", onDocClose);
+            stageCleanups.push(() => document.removeEventListener("click", onDocClose));
+          }
+
           const handoffBar = el("div", { class: "vr-tr-handoff row" },
             el("span", { class: "muted", style: { fontSize: "11.5px", alignSelf: "center" } }, "下一步："),
             el("button", {
@@ -7229,6 +7347,7 @@ export async function renderViral(root, ctx) {
                 toast(await copyText(txt) ? "✓ 已复制口播稿" : "复制失败");
               },
             }, "📋 复制全文"),
+            dlWrap,
             el("button", {
               type: "button",
               class: "btn btn-sm btn-primary",

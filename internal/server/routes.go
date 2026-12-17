@@ -301,6 +301,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/viral/{id}/transcript/quote", s.h(s.viralTranscriptQuote))
 	m.HandleFunc("POST /api/viral/{id}/transcript/extract", s.h(s.viralTranscriptExtract))
 	m.HandleFunc("POST /api/viral/{id}/transcript/polish", s.h(s.viralTranscriptPolish))
+	m.HandleFunc("POST /api/viral/{id}/transcript/export", s.h(s.viralTranscriptExport))
 	m.HandleFunc("GET /api/viral/audio/history", s.h(s.viralAudioHistory))
 	m.HandleFunc("GET /api/settings/asr", s.h(s.settingsGetASR))
 	m.HandleFunc("PUT /api/settings/asr", s.h(s.settingsSaveASR))
