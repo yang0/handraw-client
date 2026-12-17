@@ -89,8 +89,10 @@ type Server struct {
 	Skills      *skills.Manager
 	Galleries    *galleries.Registry
 	PromptPacks  *promptpacks.Registry
-	viralRadarMu sync.Mutex
-	ViralRadar   *viral.RadarService
+	viralRadarMu      sync.Mutex
+	ViralRadar        *viral.RadarService
+	viralTranscriptMu sync.Mutex
+	viralTranscripts  map[string]*viralTranscriptJobState
 	DSH          *dshbridge.Manager
 	Host      Host
 	Web      fs.FS // embedded UI

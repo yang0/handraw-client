@@ -274,6 +274,95 @@ func (s *Server) viralTranscriptQuote(_ http.ResponseWriter, r *http.Request) (a
 	return quoteResp, nil
 }
 
+type viralTranscriptJobState struct {
+	ItemID     string    `json:"itemId"`
+	Active     bool      `json:"active"`
+	Stage      string    `json:"stage"`
+	StepIndex  int       `json:"stepIndex"`
+	Percent    int       `json:"percent"`
+	Label      string    `json:"label"`
+	Detail     string    `json:"detail"`
+	ElapsedSec float64   `json:"elapsedSec"`
+	Error      string    `json:"error,omitempty"`
+	StartedAt  time.Time `json:"-"`
+	UpdatedAt  time.Time `json:"-"`
+}
+
+func (s *Server) setViralTranscriptState(id string, mutator func(*viralTranscriptJobState)) {
+	s.viralTranscriptMu.Lock()
+	defer s.viralTranscriptMu.Unlock()
+	if s.viralTranscripts == nil {
+		s.viralTranscripts = make(map[string]*viralTranscriptJobState)
+	}
+	st := s.viralTranscripts[id]
+	if st == nil {
+		st = &viralTranscriptJobState{ItemID: id, StartedAt: time.Now()}
+		s.viralTranscripts[id] = st
+	}
+	mutator(st)
+	now := time.Now()
+	st.UpdatedAt = now
+	if st.StartedAt.IsZero() {
+		st.StartedAt = now
+	}
+}
+
+func (s *Server) getViralTranscriptState(id string) *viralTranscriptJobState {
+	s.viralTranscriptMu.Lock()
+	defer s.viralTranscriptMu.Unlock()
+	if s.viralTranscripts == nil {
+		return nil
+	}
+	st := s.viralTranscripts[id]
+	if st == nil {
+		return nil
+	}
+	cp := *st
+	if cp.Active && !cp.StartedAt.IsZero() {
+		elapsed := time.Since(cp.StartedAt).Seconds()
+		if elapsed > cp.ElapsedSec {
+			cp.ElapsedSec = math.Round(elapsed*10) / 10
+		}
+	}
+	return &cp
+}
+
+func (s *Server) viralTranscriptStatus(_ http.ResponseWriter, r *http.Request) (any, error) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	doc, err := s.DB.GetDoc(viralDocKind, id)
+	if err != nil {
+		return nil, notFound("爆款条目不存在")
+	}
+	it, ok := decodeViralItem(doc)
+	if !ok {
+		return nil, bad("爆款数据损坏")
+	}
+	hasTr := (it.Transcript != nil && strings.TrimSpace(it.Transcript.RawText) != "") || extractNativeSubtitleFromRawText(it.RawText) != ""
+	st := s.getViralTranscriptState(id)
+	if st == nil {
+		return map[string]any{
+			"ok":            true,
+			"itemId":        id,
+			"active":        false,
+			"stage":         "idle",
+			"hasTranscript": hasTr,
+		}, nil
+	}
+	return map[string]any{
+		"ok":            true,
+		"itemId":        id,
+		"active":        st.Active,
+		"stage":         st.Stage,
+		"stepIndex":     st.StepIndex,
+		"percent":       st.Percent,
+		"label":         st.Label,
+		"detail":        st.Detail,
+		"elapsedSec":    st.ElapsedSec,
+		"error":         st.Error,
+		"hasTranscript": hasTr,
+	}, nil
+}
+
 func (s *Server) viralTranscriptExtract(_ http.ResponseWriter, r *http.Request) (any, error) {
 	id := strings.TrimSpace(r.PathValue("id"))
 	doc, err := s.DB.GetDoc(viralDocKind, id)
@@ -330,6 +419,29 @@ func (s *Server) viralTranscriptExtract(_ http.ResponseWriter, r *http.Request) 
 	}
 
 	// 2) Pure-Go MP4 -> AAC extraction
+	s.setViralTranscriptState(id, func(st *viralTranscriptJobState) {
+		st.Active = true
+		st.Stage = "extracting_audio"
+		st.StepIndex = 0
+		st.Percent = 18
+		st.Label = "正在提取视频声音…"
+		st.Detail = "正在从本地视频抽取并压缩音频轨，请稍候…"
+		st.Error = ""
+		st.ElapsedSec = 0
+		st.StartedAt = time.Now()
+	})
+	extractSucceeded := false
+	defer func() {
+		if !extractSucceeded {
+			s.setViralTranscriptState(id, func(st *viralTranscriptJobState) {
+				st.Active = false
+				if st.Stage != "completed" {
+					st.Stage = "failed"
+				}
+			})
+		}
+	}()
+
 	videoPath, dlErr := s.ensureLocalVideoForTranscript(r.Context(), &it)
 	if videoPath == "" {
 		if dlErr != "" {
@@ -354,6 +466,13 @@ func (s *Server) viralTranscriptExtract(_ http.ResponseWriter, r *http.Request) 
 		}
 		apiKey, _ := secrets.Get(secrets.CustomASRKey)
 		model := firstStr(strings.TrimSpace(req.Model), strings.TrimSpace(asrCfg.Model), "whisper-1")
+		s.setViralTranscriptState(id, func(st *viralTranscriptJobState) {
+			st.StepIndex = 1
+			st.Stage = "transcribing"
+			st.Percent = 52
+			st.Label = "正在智能语音转文字…"
+			st.Detail = "正在调用自定义语音识别接口转写中…"
+		})
 		text, segs, durSec, err := callCustomOpenAIASR(r.Context(), baseURL, apiKey, model, req.Language, audio.Path)
 		if err != nil {
 			return nil, bad("自定义语音转写失败：" + err.Error())
@@ -374,10 +493,25 @@ func (s *Server) viralTranscriptExtract(_ http.ResponseWriter, r *http.Request) 
 		if it.Metrics.DurationSec <= 0 && durSec > 0 {
 			it.Metrics.DurationSec = durSec
 		}
+		s.setViralTranscriptState(id, func(st *viralTranscriptJobState) {
+			st.StepIndex = 2
+			st.Stage = "saving"
+			st.Percent = 95
+			st.Label = "正在保存到爆款库…"
+			st.Detail = "语音转写已完成，正在写入本机爆款库…"
+		})
 		saved, err := s.saveViralItem(it)
 		if err != nil {
 			return nil, err
 		}
+		s.setViralTranscriptState(id, func(st *viralTranscriptJobState) {
+			st.Active = false
+			st.StepIndex = 3
+			st.Stage = "completed"
+			st.Percent = 100
+			st.Label = "口播稿提取完成"
+		})
+		extractSucceeded = true
 		s.trackViralFeature("viral_transcript_extract", map[string]any{"platform": saved.Platform, "source": "byok_asr"})
 		return map[string]any{
 			"ok":         true,
@@ -393,7 +527,7 @@ func (s *Server) viralTranscriptExtract(_ http.ResponseWriter, r *http.Request) 
 		}, nil
 	}
 
-	// 3B) Official handraw-web Volcengine Doubao ASR relay
+	// 3B) Official handraw-web Volcengine Doubao ASR relay (async job polling prevents Cloudflare 524)
 	if s.Site == nil || !s.Site.LoggedIn() {
 		return nil, &apiError{Status: http.StatusUnauthorized, Msg: "请先登录手绘风账号后提取口播稿"}
 	}
@@ -423,9 +557,8 @@ func (s *Server) viralTranscriptExtract(_ http.ResponseWriter, r *http.Request) 
 			case <-time.After(500 * time.Millisecond):
 			}
 		}
-		siteErr = s.Site.PostMultipartFile(
+		siteErr = s.Site.TranscribeAudioAsync(
 			r.Context(),
-			"/api/v1/audio/transcribe",
 			map[string]string{
 				"model":          model,
 				"language":       strings.TrimSpace(req.Language),
@@ -435,12 +568,43 @@ func (s *Server) viralTranscriptExtract(_ http.ResponseWriter, r *http.Request) 
 			audio.Path,
 			map[string]string{"Idempotency-Key": idem},
 			&resp,
+			func(p site.ASRProgress) {
+				s.setViralTranscriptState(id, func(st *viralTranscriptJobState) {
+					switch p.Stage {
+					case "submitting":
+						st.StepIndex = 1
+						st.Stage = "submitting"
+						st.Percent = 35
+						st.Label = "正在上传音频至云端识别…"
+						st.Detail = "音轨已提取，正在提交到语音识别队列…"
+					case "transcribing":
+						st.StepIndex = 1
+						st.Stage = "transcribing"
+						pct := 42 + int(math.Min(44, math.Max(0, p.ElapsedSec)*0.45))
+						if pct > 86 {
+							pct = 86
+						}
+						st.Percent = pct
+						st.ElapsedSec = math.Round(p.ElapsedSec*10) / 10
+						st.Label = "正在智能语音转文字…"
+						secInt := int(math.Round(p.ElapsedSec))
+						if secInt > 0 {
+							st.Detail = fmt.Sprintf("云端语音转文字处理中（已耗时 %d 秒），完成后临时音频会立即销毁，口播稿将保存至本机爆款库。", secInt)
+						} else {
+							st.Detail = "已提取视频声音并提交云端识别，完成后临时音频会立即销毁，口播稿将永久保存在本机爆款库。"
+						}
+					}
+				})
+			},
 		)
 		if siteErr == nil || !shouldRetryCloudASRTimeout(r.Context(), siteErr) {
 			break
 		}
 	}
 	if siteErr != nil {
+		s.setViralTranscriptState(id, func(st *viralTranscriptJobState) {
+			st.Error = siteErr.Error()
+		})
 		return nil, wrapSiteErr(siteErr)
 	}
 
@@ -461,10 +625,25 @@ func (s *Server) viralTranscriptExtract(_ http.ResponseWriter, r *http.Request) 
 	if it.Metrics.DurationSec <= 0 && durSec > 0 {
 		it.Metrics.DurationSec = durSec
 	}
+	s.setViralTranscriptState(id, func(st *viralTranscriptJobState) {
+		st.StepIndex = 2
+		st.Stage = "saving"
+		st.Percent = 95
+		st.Label = "正在保存到本机爆款库…"
+		st.Detail = "云端语音转文字已完成，正在写入逐字稿与时间轴到本机爆款库…"
+	})
 	saved, err := s.saveViralItem(it)
 	if err != nil {
 		return nil, err
 	}
+	s.setViralTranscriptState(id, func(st *viralTranscriptJobState) {
+		st.Active = false
+		st.StepIndex = 3
+		st.Stage = "completed"
+		st.Percent = 100
+		st.Label = "口播稿提取完成"
+	})
+	extractSucceeded = true
 	s.trackViralFeature("viral_transcript_extract", map[string]any{"platform": saved.Platform, "source": "cloud_asr", "model": tr.Model})
 	return map[string]any{
 		"ok":         true,

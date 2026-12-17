@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/yang0/handraw-client/internal/secrets"
 	"github.com/yang0/handraw-client/internal/viral"
@@ -439,5 +440,115 @@ func TestCloudASRRetryOn524PreservesIdempotencyKey(t *testing.T) {
 	}
 	if badAttempts.Load() != 1 {
 		t.Fatalf("402 must not retry, got %d attempts", badAttempts.Load())
+	}
+}
+
+func TestViralTranscriptAsyncJobAndStatus(t *testing.T) {
+	var pollCount atomic.Int32
+	inFlightObserved := make(chan struct{})
+	var sawStatusDuringPoll atomic.Bool
+
+	mockSite := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/audio/transcribe/jobs":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true,"jobId":"asr_async_job_1","status":"processing","stage":"transcribing","elapsedSec":0.1}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/audio/transcribe/jobs/asr_async_job_1":
+			n := pollCount.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			if n == 1 {
+				select {
+				case <-inFlightObserved:
+				default:
+					close(inFlightObserved)
+				}
+				_, _ = w.Write([]byte(`{"ok":true,"jobId":"asr_async_job_1","status":"processing","stage":"transcribing","elapsedSec":1.6}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{
+				"ok":true,
+				"jobId":"asr_async_job_1",
+				"status":"completed",
+				"stage":"completed",
+				"elapsedSec":3.2,
+				"result":{
+					"ok":true,
+					"requestId":"asr_async_job_1",
+					"model":"doubao-asr-2.0",
+					"durationSec":9.5,
+					"text":"异步转写链路成功避开网关超时。",
+					"segments":[{"startMs":0,"endMs":9500,"text":"异步转写链路成功避开网关超时。"}],
+					"billing":{"mode":"full","modeLabel":"原价直连","chargedMicros":2111}
+				}
+			}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mockSite.Close()
+
+	s, cancel := setupTestServer(t, mockSite.URL)
+	defer cancel()
+	_ = secrets.Set(secrets.SiteToken, "hwt_test_async_token")
+	h := s.Handler()
+
+	wavPath := filepath.Join(t.TempDir(), "async.wav")
+	wavHeader := []byte("RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x80\x3e\x00\x00\x00\x7d\x00\x00\x02\x00\x10\x00data\x00\x00\x00\x00")
+	if err := os.WriteFile(wavPath, wavHeader, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	it, err := s.saveViralItem(viral.Item{
+		Platform:    viral.PlatformWechatChannels,
+		ContentType: viral.ContentVideo,
+		Title:       "异步轮询实测",
+		VideoPath:   wavPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Poll local transcript status while extract is waiting on the first remote poll
+	go func() {
+		select {
+		case <-inFlightObserved:
+		case <-time.After(4 * time.Second):
+			return
+		}
+		stRR := doReq(t, h, s.Token, "GET", "/api/viral/"+it.ID+"/transcript/status", nil)
+		if stRR.Code == 200 {
+			var st map[string]any
+			if json.Unmarshal(stRR.Body.Bytes(), &st) == nil {
+				if st["active"] == true && st["stage"] == "transcribing" {
+					if idx, ok := st["stepIndex"].(float64); ok && idx == 1 {
+						sawStatusDuringPoll.Store(true)
+					}
+				}
+			}
+		}
+	}()
+
+	rr := doReq(t, h, s.Token, "POST", "/api/viral/"+it.ID+"/transcript/extract", map[string]any{})
+	if rr.Code != 200 {
+		t.Fatalf("async extract failed: %d %s", rr.Code, rr.Body.String())
+	}
+	if !sawStatusDuringPoll.Load() {
+		t.Fatalf("expected GET /transcript/status to report active stepIndex=1 transcribing during poll")
+	}
+	if !strings.Contains(rr.Body.String(), "异步转写链路成功避开网关超时") {
+		t.Fatalf("unexpected async extract body: %s", rr.Body.String())
+	}
+	if pollCount.Load() < 2 {
+		t.Fatalf("expected >= 2 job status polls, got %d", pollCount.Load())
+	}
+
+	// After completion, status must report active=false & hasTranscript=true
+	stDoneRR := doReq(t, h, s.Token, "GET", "/api/viral/"+it.ID+"/transcript/status", nil)
+	if stDoneRR.Code != 200 {
+		t.Fatalf("GET final status failed: %d %s", stDoneRR.Code, stDoneRR.Body.String())
+	}
+	var stDone map[string]any
+	_ = json.Unmarshal(stDoneRR.Body.Bytes(), &stDone)
+	if stDone["active"] != false || stDone["hasTranscript"] != true || stDone["stage"] != "completed" {
+		t.Fatalf("unexpected final status: %+v", stDone)
 	}
 }

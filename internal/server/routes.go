@@ -303,6 +303,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/viral/{id}/analyze", s.h(s.viralAnalyze))
 	m.HandleFunc("POST /api/viral/{id}/open-remix", s.h(s.viralOpenRemix))
 	m.HandleFunc("POST /api/viral/{id}/transcript/quote", s.h(s.viralTranscriptQuote))
+	m.HandleFunc("GET /api/viral/{id}/transcript/status", s.h(s.viralTranscriptStatus))
 	m.HandleFunc("POST /api/viral/{id}/transcript/extract", s.h(s.viralTranscriptExtract))
 	m.HandleFunc("POST /api/viral/{id}/transcript/polish", s.h(s.viralTranscriptPolish))
 	m.HandleFunc("POST /api/viral/{id}/transcript/export", s.h(s.viralTranscriptExport))

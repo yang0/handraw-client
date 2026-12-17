@@ -6321,6 +6321,57 @@ export async function renderViral(root, ctx) {
     let trQuoteVideoKey = "";
     let trExtracting = false;
     let trExtractStep = 0;
+    let trExtractStatus = {
+      stepIndex: 0,
+      percent: 15,
+      label: "正在提取视频声音…",
+      detail: "正在从本地视频抽取并压缩音频轨，请稍候…",
+      elapsedSec: 0,
+    };
+    let trProgressEls = null;
+    let trStatusPollTimer = 0;
+    let modalClosed = false;
+    const stopTrStatusPolling = () => {
+      if (trStatusPollTimer) {
+        window.clearInterval(trStatusPollTimer);
+        trStatusPollTimer = 0;
+      }
+    };
+    const applyTrStatusToDom = () => {
+      if (!trProgressEls) return;
+      const curPct = Math.max(8, Math.min(99, Number(trExtractStatus.percent || 15)));
+      const curStep = Math.max(0, Math.min(2, Number(trExtractStatus.stepIndex || 0)));
+      if (trProgressEls.titleEl) trProgressEls.titleEl.textContent = trExtractStatus.label || "正在提取视频口播稿…";
+      if (trProgressEls.pctEl) trProgressEls.pctEl.textContent = `${curPct}%`;
+      if (trProgressEls.barTrackEl) trProgressEls.barTrackEl.setAttribute("aria-valuenow", String(curPct));
+      if (trProgressEls.fillEl) trProgressEls.fillEl.style.width = `${curPct}%`;
+      if (trProgressEls.detailEl) trProgressEls.detailEl.textContent = trExtractStatus.detail || "";
+      if (Array.isArray(trProgressEls.stepEls)) {
+        trProgressEls.stepEls.forEach((stepEl, idx) => {
+          stepEl.className = "vr-tr-step" + (idx < curStep ? " is-done" : (idx === curStep ? " is-active" : ""));
+        });
+      }
+    };
+    const pollTranscriptStatusOnce = async () => {
+      if (modalClosed || !it?.id) return;
+      try {
+        const st = await api("GET", `/api/viral/${encodeURIComponent(it.id)}/transcript/status`, null, { noCache: true });
+        if (modalClosed || !trExtracting || !st) return;
+        if (st.active || st.stage === "saving" || st.stage === "completed") {
+          trExtractStep = Math.max(0, Math.min(2, Number(st.stepIndex ?? trExtractStep)));
+          trExtractStatus = {
+            stepIndex: trExtractStep,
+            percent: Number(st.percent || trExtractStatus.percent || 15),
+            label: st.label || trExtractStatus.label || "正在提取视频口播稿…",
+            detail: st.detail || trExtractStatus.detail || "",
+            elapsedSec: Number(st.elapsedSec || 0),
+          };
+          applyTrStatusToDom();
+        }
+      } catch {
+        // ignore transient status poll errors while extract request is in flight
+      }
+    };
     let trExtractErr = "";
     let trDownloadingVideo = false;
     let trPolishing = false;
@@ -6942,24 +6993,30 @@ export async function renderViral(root, ctx) {
 
         trExtracting = true;
         trExtractStep = 0;
-        const extractStartedAt = Date.now();
+        trExtractStatus = {
+          stepIndex: 0,
+          percent: 15,
+          label: "正在提取视频声音…",
+          detail: "正在从本地视频抽取并压缩音频轨，请稍候…",
+          elapsedSec: 0,
+        };
         renderDetail();
-        const t1 = window.setTimeout(() => { if (trExtracting) { trExtractStep = 1; renderDetail(); } }, 650);
-        const t2 = window.setTimeout(() => { if (trExtracting) { trExtractStep = 2; renderDetail(); } }, 4200);
+        stopTrStatusPolling();
+        trStatusPollTimer = window.setInterval(() => {
+          if (!trExtracting || modalClosed) {
+            stopTrStatusPolling();
+            return;
+          }
+          void pollTranscriptStatusOnce();
+        }, 800);
         try {
           const res = await api("POST", `/api/viral/${encodeURIComponent(it.id)}/transcript/extract`, {
             forceAsr,
             enableAutoPay,
           });
-          window.clearTimeout(t1);
-          window.clearTimeout(t2);
-          const elapsed = Date.now() - extractStartedAt;
-          if (elapsed < 480) {
-            trExtractStep = 2;
-            renderDetail();
-            await new Promise((r) => window.setTimeout(r, 480 - elapsed));
-          }
+          stopTrStatusPolling();
           trExtracting = false;
+          trProgressEls = null;
           if (res?.item) it = res.item;
           trQuote = null;
           trSubTab = "raw";
@@ -6977,9 +7034,9 @@ export async function renderViral(root, ctx) {
           renderBody();
           renderDetail();
         } catch (err) {
-          window.clearTimeout(t1);
-          window.clearTimeout(t2);
+          stopTrStatusPolling();
           trExtracting = false;
+          trProgressEls = null;
           const msg = err?.message || "口播稿提取失败";
           trExtractErr = msg;
           toast(msg);
@@ -7116,35 +7173,39 @@ export async function renderViral(root, ctx) {
 
         if (trExtracting) {
           const steps = ["1. 提取视频声音", "2. 智能语音转文字", "3. 保存到爆款库"];
-          const pctMap = [24, 62, 92];
-          const curPct = pctMap[Math.min(pctMap.length - 1, Math.max(0, trExtractStep))] || 24;
+          const curStep = Math.max(0, Math.min(steps.length - 1, Number(trExtractStatus.stepIndex ?? trExtractStep)));
+          const curPct = Math.max(8, Math.min(99, Number(trExtractStatus.percent || 15)));
+          const titleEl = el("strong", { style: { fontSize: "13px" } }, trExtractStatus.label || "正在提取视频口播稿…");
+          const pctEl = el("span", { class: "vr-tr-pct-num" }, `${curPct}%`);
+          const fillEl = el("div", { class: "vr-tr-bar-fill", style: { width: `${curPct}%` } });
+          const barTrackEl = el("div", {
+            class: "vr-tr-bar-track",
+            role: "progressbar",
+            "aria-valuemin": "0",
+            "aria-valuemax": "100",
+            "aria-valuenow": String(curPct),
+          }, fillEl);
+          const stepEls = steps.map((lbl, idx) => el("span", {
+            class: "vr-tr-step" + (idx < curStep ? " is-done" : (idx === curStep ? " is-active" : "")),
+          }, lbl));
+          const detailEl = el("p", { class: "muted", style: { margin: 0, fontSize: "12px", lineHeight: "1.55" } },
+            trExtractStatus.detail || "已提取视频声音并开始识别，完成后云端临时音频会立即销毁，口播稿将永久保存在本机爆款库。"
+          );
+          trProgressEls = { titleEl, pctEl, barTrackEl, fillEl, stepEls, detailEl };
           wsPanel = el("div", { class: "vr-studio-panel vr-tr-progress-card col", style: { gap: "10px" } },
             el("div", { class: "row", style: { alignItems: "center", justifyContent: "space-between", gap: "8px" } },
               el("div", { class: "row", style: { alignItems: "center", gap: "8px" } },
                 el("span", { class: "vr-caching-dot" }),
-                el("strong", { style: { fontSize: "13px" } }, "正在提取视频口播稿…")
+                titleEl
               ),
-              el("span", { class: "vr-tr-pct-num" }, `${curPct}%`)
+              pctEl
             ),
-            el("div", {
-              class: "vr-tr-bar-track",
-              role: "progressbar",
-              "aria-valuemin": "0",
-              "aria-valuemax": "100",
-              "aria-valuenow": String(curPct),
-            },
-              el("div", { class: "vr-tr-bar-fill", style: { width: `${curPct}%` } })
-            ),
-            el("div", { class: "vr-tr-steps" },
-              ...steps.map((lbl, idx) => el("span", {
-                class: "vr-tr-step" + (idx < trExtractStep ? " is-done" : (idx === trExtractStep ? " is-active" : "")),
-              }, lbl))
-            ),
-            el("p", { class: "muted", style: { margin: 0, fontSize: "12px", lineHeight: "1.55" } },
-              "已提取视频声音并开始识别，完成后云端临时音频会立即销毁，口播稿将永久保存在本机爆款库。"
-            )
+            barTrackEl,
+            el("div", { class: "vr-tr-steps" }, ...stepEls),
+            detailEl
           );
         } else if (!effectiveRaw && tr?.updatedAt) {
+          trProgressEls = null;
           const durStr = fmtTsShort((tr.durationSec || it.metrics?.durationSec || 0) * 1000);
           wsPanel = el("div", { class: "vr-studio-panel vr-tr-nospeech-card col", style: { gap: "10px" } },
             el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "6px" } },
@@ -7744,6 +7805,9 @@ export async function renderViral(root, ctx) {
         }
       },
       onClose: () => {
+        modalClosed = true;
+        stopTrStatusPolling();
+        trProgressEls = null;
         activeVaultVideoCachedHook = null;
         runStageCleanups();
       },
