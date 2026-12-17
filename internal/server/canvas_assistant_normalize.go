@@ -563,7 +563,6 @@ func normalizeCanvasNodesAndEdgesForIntent(userPrompt string, nodes []any, edges
 	multiIntent := hasMultiCanvasImageIntent(userPrompt)
 	isMatrix := hasMatrixComparisonIntent(userPrompt)
 	wantsRepeat := hasPerItemRepeatIntent(userPrompt)
-	reqCount := requestedCanvasImageCount(userPrompt)
 
 	if !multiIntent {
 		for _, rawNode := range nodes {
@@ -717,10 +716,9 @@ func normalizeCanvasNodesAndEdgesForIntent(userPrompt string, nodes []any, edges
 		if ntype == "output" {
 			rep := asIntCount(node["repeat"], 1)
 			if rep > 1 && !wantsRepeat {
-				upCount := estimateNodeOutputCount(id, nodeMap, edges, map[string]bool{})
-				if upCount > 1 || (reqCount > 0 && upCount*rep > reqCount && upCount >= reqCount) {
-					node["repeat"] = 1
-				}
+				// Never leave output.repeat > 1 unless the user explicitly requested repeated draws ("抽卡/每张N份"),
+				// even when upstream has only 1 prompt (e.g. LLM mistakenly put total scene count 8 into repeat, #638).
+				node["repeat"] = 1
 			}
 		}
 	}

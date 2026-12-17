@@ -284,3 +284,30 @@ func TestCanvasAssistantLocalFallbackHonorsExplicit6Images(t *testing.T) {
 		t.Fatalf("expected 6 prompts in local fallback for 6-image request, got %d (%#v)", len(prompts), prompts)
 	}
 }
+
+func TestNormalizeCanvasAssistantResetsSinglePromptRepeat8(t *testing.T) {
+	// Repro #638: LLM outputs 1 prompt + output.repeat=8 for "做8张连载插画" (no repeat intent).
+	raw := map[string]any{
+		"nodes": []any{
+			map[string]any{
+				"id":   "params",
+				"type": "parameters",
+				"mode": "cartesian",
+				"fields": map[string]any{
+					"prompt": []any{"结婚第7天，我还是没喊出「老公」"},
+					"style1": []any{"FA-013"},
+				},
+			},
+			map[string]any{"id": "out", "type": "output", "mode": "cartesian", "repeat": 8},
+		},
+		"edges": []any{
+			map[string]any{"id": "e1", "from": "params", "to": "out"},
+		},
+	}
+
+	got := normalizeCanvasAssistantResponse("结婚第7天，我还是没喊出「老公」，帮我做8张固定角色多场景插画", raw)
+	out := got["nodes"].([]any)[1].(map[string]any)
+	if asIntCount(out["repeat"], 0) != 1 {
+		t.Fatalf("expected single-prompt output.repeat=8 reset to 1, got %#v", out["repeat"])
+	}
+}

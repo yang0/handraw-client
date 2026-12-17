@@ -1536,7 +1536,8 @@ export async function renderCanvas(host, ctx, params = {}) {
   function rowToGenerateItem(row) {
     const fallbackStyle = state.fallbackStyle || (state.fallbackStyle = randomFreeStyleCode(catalog?.styles));
     const s1 = typeof row.style1 === "object" && row.style1 ? (row.style1.style1 || "") : (row.style1 || fallbackStyle);
-    const s2 = typeof row.style1 === "object" && row.style1 ? (row.style1.style2 || "") : "";
+    const rawS2 = typeof row.style1 === "object" && row.style1 ? (row.style1.style2 || "") : "";
+    const s2 = rawS2 && rawS2 !== s1 ? rawS2 : "";
     const color = Array.isArray(row.colors) ? (row.colors[0] || "") : (row.colors || "");
     const tone = Array.isArray(row.tones) ? (row.tones[0] || "") : (row.tones || "");
     const mood = Array.isArray(row.moods) ? row.moods.join("，") : (row.moods || "");
@@ -1679,8 +1680,9 @@ export async function renderCanvas(host, ctx, params = {}) {
     if (fieldName === "style1") {
       if (typeof val === "object" && val) {
         const n1 = resourceName(catalog.styles.find((s) => s.number === val.style1)) || val.style1;
-        const n2 = val.style2 ? resourceName(catalog.styles.find((s) => s.number === val.style2)) || val.style2 : "";
-        return { text: n2 ? `${val.style1} + ${val.style2}` : `${val.style1} ${n1}`, img: catalog.styles.find((s) => s.number === val.style1)?.image || "" };
+        const effS2 = val.style2 && val.style2 !== val.style1 ? val.style2 : "";
+        const n2 = effS2 ? resourceName(catalog.styles.find((s) => s.number === effS2)) || effS2 : "";
+        return { text: n2 ? `${val.style1} + ${effS2}` : `${val.style1} ${n1}`, img: catalog.styles.find((s) => s.number === val.style1)?.image || "" };
       }
       const st = catalog.styles.find((s) => s.number === val);
       return { text: val ? `${val} ${st ? resourceName(st) : ""}`.trim() : "", img: st?.image || "" };
@@ -5532,9 +5534,10 @@ export async function renderCanvas(host, ctx, params = {}) {
       wrap.appendChild(card);
     });
 
-    wrap.appendChild(el("button", {
+    const addBtn = el("button", {
       type: "button",
       class: "pc-add-candidate",
+      style: { flex: "1 1 auto" },
       onClick: () => {
         values.push(initialCandidate(fieldName, catalog, values));
         if (fieldName === "prompt" && node?.type === "parameters") {
@@ -5545,7 +5548,31 @@ export async function renderCanvas(host, ctx, params = {}) {
         }
         recordEdit(true);
       },
-    }, fieldName === "refs" ? "＋ 添加下一组参考图方案" : `＋ 添加${PARAM_LABELS[fieldName] || fieldName}候选`));
+    }, fieldName === "refs" ? "＋ 添加下一组参考图方案" : `＋ 添加${PARAM_LABELS[fieldName] || fieldName}候选`);
+
+    if (fieldName === "prompt" && node?.type === "parameters") {
+      const splitBtn = el("button", {
+        type: "button",
+        class: "pc-add-candidate",
+        style: { flexShrink: "0", color: "var(--accent)", borderColor: "color-mix(in srgb, var(--accent) 42%, var(--line))" },
+        title: "用 AI 把当前主题自动拆分为多页不同场景的连载分镜（自动保留你的画风与参考图）",
+        onClick: () => {
+          const seed = String(values.find((v) => String(v || "").trim()) || "").trim();
+          if (!seed) {
+            toast("请先在上方「主题 1」填入一个故事主题，再用 AI 拆分多页分镜");
+            return;
+          }
+          const linkedOut = (state.graph?.nodes || []).find((n) =>
+            n.type === "output" && (state.graph?.edges || []).some((e) => e.from === node.id && e.to === n.id)
+          ) || primaryOutputNode();
+          const defCnt = linkedOut && Number(linkedOut.repeat || 1) > 1 ? Math.min(12, Math.max(2, Number(linkedOut.repeat))) : 6;
+          openSplitScenesModal(node, linkedOut, defCnt);
+        },
+      }, "✨ AI 拆为多页");
+      wrap.appendChild(el("div", { class: "row", style: { gap: "6px", alignItems: "stretch" } }, addBtn, splitBtn));
+    } else {
+      wrap.appendChild(addBtn);
+    }
 
     return wrap;
   }
@@ -6290,8 +6317,17 @@ export async function renderCanvas(host, ctx, params = {}) {
       body.appendChild(buildMatchingBlock(node));
     } else if (node.type === "output") {
       const effModel = state.modelRef || node.modelRef || readModelPref("canvas", "image");
-      const repIn = el("input", { class: "input", type: "number", min: "1", max: "200", value: String(node.repeat ?? 1), style: { width: "70px" } });
+      const repIn = el("input", {
+        class: "input",
+        type: "number",
+        min: "1",
+        max: "200",
+        value: String(node.repeat ?? 1),
+        style: { width: "64px" },
+        title: "每条主题重复抽卡生成几张；如果要生成多张不同场景的连载套图，请在左侧「出图参数」点击「✨ AI 拆为多页」",
+      });
       repIn.addEventListener("input", () => { node.repeat = Math.max(1, Math.min(200, Number(repIn.value) || 1)); updateStatusAndSummaries(); recordEdit(false); });
+      repIn.addEventListener("change", () => { recordEdit(true); });
       const curRes = RESOLUTIONS.includes(node.resolution) ? node.resolution : "1k";
       const resPills = el("div", { class: "pc-res-pills", role: "group", "aria-label": "分辨率" },
         ...RESOLUTIONS.map((rv) => el("button", {
@@ -6334,12 +6370,36 @@ export async function renderCanvas(host, ctx, params = {}) {
           )
         : null;
 
+      const curRep = Math.max(1, Number(node.repeat || 1));
+      const uniqueOutItems = (!exp.error && exp.items.length > 1) ? dedupeCanvasGenerateItems(exp.items) : exp.items;
+      const outDupCount = Math.max(0, exp.items.length - uniqueOutItems.length);
+      const upParamsForSplit = (outDupCount > 0 && curRep > 1 && uniqueOutItems.length === 1)
+        ? findUpstreamParamsNodeForOutput(node.id)
+        : null;
+      const dupRepeatBanner = (outDupCount > 0 && curRep > 1)
+        ? el("div", { class: "pc-stage-gate-banner", style: { background: "color-mix(in srgb, #d97706 10%, var(--paper))", borderColor: "color-mix(in srgb, #d97706 38%, var(--line))" } },
+            el("div", { class: "pc-stage-gate-text" },
+              `⚠ 当前为 ${uniqueOutItems.length} 个主题 × 每题重复 ${curRep} 张（会画 ${outDupCount} 张一样的图）。${upParamsForSplit ? "想要不同场景请点右侧一键拆分：" : "若只需 1 张，请将「每题重复」改回 1。"}`
+            ),
+            upParamsForSplit
+              ? el("button", {
+                  type: "button",
+                  class: "pc-stage-gate-btn",
+                  onClick: () => void splitSingleThemeIntoScenes(upParamsForSplit, node, Math.min(12, Math.max(2, curRep))),
+                }, `✨ AI 拆为 ${Math.min(12, Math.max(2, curRep))} 页不同场景`)
+              : null
+          )
+        : null;
+
       body.append(...[
         el("div", { class: "row", style: { gap: "10px", justifyContent: "space-between", flexWrap: "wrap" } },
           el("div", { class: "row", style: { gap: "6px" } }, el("span", { class: "muted" }, "分辨率"), resPills),
-          el("div", { class: "row", style: { gap: "5px" } }, el("span", { class: "muted" }, "张数"), repIn)
+          el("div", { class: "row", style: { gap: "5px" }, title: "每条主题重复抽卡几张；做连载多图请保持为 1 并在左侧添加多条主题" }, el("span", { class: "muted" }, "每题重复"), repIn)
         ),
-        el("div", { class: "badge" + (exp.error ? " badge-warn" : " badge-accent"), dataset: { outputSummary: node.id } }, exp.error || `预计输出 ${exp.count} 张 · ${curRes.toUpperCase()}`),
+        el("div", { class: "badge" + (exp.error ? " badge-warn" : (outDupCount > 0 && curRep > 1 ? " badge-warn" : " badge-accent")), dataset: { outputSummary: node.id } },
+          exp.error || (outDupCount > 0 && curRep > 1 ? `预计输出 ${exp.count} 张（含 ${outDupCount} 张重复）· ${curRes.toUpperCase()}` : `预计输出 ${exp.count} 张 · ${curRes.toUpperCase()}`)
+        ),
+        dupRepeatBanner,
         stageGateBanner,
         (!exp.error && hasRefs && exp.items.length > 0)
           ? el("div", { class: "pc-output-ref-map" },
@@ -8502,6 +8562,131 @@ export async function renderCanvas(host, ctx, params = {}) {
     return unique;
   }
 
+  function findUpstreamParamsNodeForOutput(outNodeId) {
+    const visited = new Set();
+    const walk = (nid) => {
+      if (visited.has(nid)) return null;
+      visited.add(nid);
+      for (const edge of (state.graph?.edges || [])) {
+        if (edge.to !== nid) continue;
+        const src = (state.graph?.nodes || []).find((n) => n.id === edge.from);
+        if (!src) continue;
+        if (src.type === "parameters") return src;
+        if (src.type === "combine") {
+          const hit = walk(src.id);
+          if (hit) return hit;
+        }
+      }
+      return null;
+    };
+    return walk(outNodeId);
+  }
+
+  let splittingScenesBusy = false;
+  async function splitSingleThemeIntoScenes(paramsNode, outNode, targetCount = 6) {
+    if (!paramsNode || splittingScenesBusy) return false;
+    const prompts = Array.isArray(paramsNode.fields?.prompt) ? paramsNode.fields.prompt : [];
+    const seed = String(prompts.find((v) => String(v || "").trim()) || "").trim();
+    if (!seed) {
+      toast("请先在「出图参数」填写主题内容");
+      return false;
+    }
+    const count = Math.max(2, Math.min(12, Number(targetCount) || 6));
+    splittingScenesBusy = true;
+    toast(`✨ 正在用 AI 将主题拆分为 ${count} 页连续不同场景分镜…`);
+    try {
+      const refNodes = (state.graph?.nodes || []).filter((n) => n.type === "reference" && (n.refs?.length || n.defaultNote));
+      const refHint = refNodes.length ? "保持同一固定主角形象连贯出场。" : "";
+      const ask = `请将这个主题拆分为 ${count} 张连续推进、各不相同的故事场景图文分镜（严格输出 ${count} 条 fields.prompt，output.repeat 固定为 1，并为每页搭配最匹配的图型 layout）：「${seed}」。${refHint}`;
+      const res = await api("POST", "/api/canvas/assistant", {
+        prompt: ask,
+        modelRef: state.assistantModelRef || readModelPref("canvas", "text") || "",
+      });
+      const nodes = res?.nodes || res?.raw?.nodes || [];
+      const genParams = nodes.find((n) => n && n.type === "parameters" && n.fields && Array.isArray(n.fields.prompt) && n.fields.prompt.length >= 2);
+      const newPrompts = (genParams?.fields?.prompt || []).map((s) => String(s || "").trim()).filter(Boolean);
+      if (newPrompts.length < 2) {
+        toast("AI 未能拆出多页分镜，请手动点「＋ 添加主题候选」或换个描述重试", "error");
+        return false;
+      }
+      if (!paramsNode.fields || typeof paramsNode.fields !== "object") paramsNode.fields = {};
+      paramsNode.fields.prompt = newPrompts;
+      paramsNode.mode = "zip";
+      const newLayouts = Array.isArray(genParams?.fields?.layout)
+        ? genParams.fields.layout.map((s) => String(s || "").trim())
+        : [];
+      if (newLayouts.length === newPrompts.length && newLayouts.some(Boolean)) {
+        paramsNode.fields.layout = newLayouts;
+        if (!Array.isArray(paramsNode.fieldOrder)) paramsNode.fieldOrder = ["prompt", "style1", "layout", "ratio"];
+        if (!paramsNode.fieldOrder.includes("layout")) paramsNode.fieldOrder.push("layout");
+      }
+      paramsNode.themeRefs = newPrompts.map(() => []);
+      paramsNode.themeRefHints = newPrompts.map(() => "");
+      if (outNode && outNode.type === "output") {
+        outNode.repeat = 1;
+      }
+      recordEdit(true);
+      updateStatusAndSummaries();
+      toast(`✓ 已拆分为 ${newPrompts.length} 页不同场景分镜（已保留你的画风与参考图，每题重复已重置为 1）`);
+      focusCanvasNode(paramsNode.id);
+      return true;
+    } catch (err) {
+      toast(err?.message || "AI 拆分分镜失败，请稍后重试", "error");
+      return false;
+    } finally {
+      splittingScenesBusy = false;
+    }
+  }
+
+  function openSplitScenesModal(paramsNode, outNode, defaultCount = 6) {
+    let chosen = Math.max(2, Math.min(12, Number(defaultCount) || 6));
+    const seed = String((paramsNode.fields?.prompt || []).find((v) => String(v || "").trim()) || "").trim();
+    const numIn = el("input", {
+      type: "number",
+      class: "input",
+      min: "2",
+      max: "12",
+      value: String(chosen),
+      style: { width: "78px" },
+      onInput: (e) => { chosen = Math.max(2, Math.min(12, Number(e.currentTarget.value) || 6)); },
+    });
+    const pillsWrap = el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } });
+    const paintPills = () => {
+      clear(pillsWrap);
+      for (const n of [4, 6, 8, 10]) {
+        pillsWrap.append(el("button", {
+          type: "button",
+          class: "btn btn-sm" + (chosen === n ? " btn-primary" : ""),
+          onClick: () => {
+            chosen = n;
+            numIn.value = String(n);
+            paintPills();
+          },
+        }, `${n} 页`));
+      }
+    };
+    paintPills();
+    showModal("✨ AI 拆分为多页连续分镜", el("div", { class: "col", style: { gap: "10px" } },
+      el("p", { style: { margin: 0, fontSize: "13px" } }, `当前主题：「${seed.slice(0, 60)}${seed.length > 60 ? "…" : ""}」`),
+      el("p", { class: "muted", style: { margin: 0, fontSize: "12px" } }, "将自动生成多条连续推进的不同场景并匹配图型，同时保留你已选的画风、比例与全部角色参考图。"),
+      el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
+        el("span", { class: "muted", style: { fontSize: "12.5px" } }, "拆分页数"),
+        pillsWrap,
+        numIn
+      )
+    ), [
+      el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
+      el("button", {
+        type: "button",
+        class: "btn btn-primary",
+        onClick: () => {
+          closeModal();
+          void splitSingleThemeIntoScenes(paramsNode, outNode, chosen);
+        },
+      }, "✨ 开始拆分"),
+    ]);
+  }
+
   async function runItems(items, confirmed, outNode = null, batchConfirmed = false) {
     if (!items.length) return;
     const targetOut = outNode || primaryOutputNode();
@@ -8511,17 +8696,39 @@ export async function renderCanvas(host, ctx, params = {}) {
       const uniqueItems = dedupeCanvasGenerateItems(items);
       const dupCount = items.length - uniqueItems.length;
       if (dupCount > 0 && (items.length >= 8 || dupCount >= 4)) {
+        const upParams = (uniqueItems.length === 1 && targetOut && Number(targetOut.repeat || 1) > 1)
+          ? findUpstreamParamsNodeForOutput(targetOut.id)
+          : null;
+        const targetSplitCnt = Math.min(12, Math.max(2, Number(targetOut?.repeat || items.length)));
         showModal(
           "检测到重复出图组合",
           el("div", { class: "col", style: { gap: "8px" } },
-            el("p", { style: { margin: 0 } }, `本次预计生成 ${items.length} 张图片，但其中有 ${dupCount} 张与其它组合完全重复（去重后仅 ${uniqueItems.length} 张）。`),
-            el("p", { class: "muted", style: { margin: 0, fontSize: "12.5px" } }, "常见原因是多组参数处于「笛卡尔乘积」模式，或出图节点的「每组重复」大于 1。建议先去重再生成。")
+            el("p", { style: { margin: 0 } },
+              upParams
+                ? `当前只有 1 个主题，但「每题重复」设为 ${targetOut.repeat}（会画出 ${items.length} 张一样的图）。`
+                : `本次预计生成 ${items.length} 张图片，但其中有 ${dupCount} 张与其它组合完全重复（去重后仅 ${uniqueItems.length} 张）。`
+            ),
+            el("p", { class: "muted", style: { margin: 0, fontSize: "12.5px" } },
+              upParams
+                ? `如果你想要 ${targetSplitCnt} 张不同场景的连载套图，建议先点下方「✨ AI 拆为 ${targetSplitCnt} 页不同场景」，再运行生成。`
+                : "常见原因是多组参数处于「逐个交叉搭配」模式，或出图节点的「每题重复」大于 1。建议先去重再生成。"
+            )
           ),
           [
             el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
             el("button", { type: "button", class: "btn", onClick: () => { closeModal(); runItems(items, false, targetOut, true); } }, `仍生成全部 ${items.length} 张`),
-            el("button", { type: "button", class: "btn btn-primary", onClick: () => { closeModal(); runItems(uniqueItems, false, targetOut, true); } }, `去重后生成 ${uniqueItems.length} 张`),
-          ]
+            el("button", { type: "button", class: "btn" + (upParams ? "" : " btn-primary"), onClick: () => { closeModal(); runItems(uniqueItems, false, targetOut, true); } }, `去重后生成 ${uniqueItems.length} 张`),
+            upParams
+              ? el("button", {
+                  type: "button",
+                  class: "btn btn-primary",
+                  onClick: () => {
+                    closeModal();
+                    void splitSingleThemeIntoScenes(upParams, targetOut, targetSplitCnt);
+                  },
+                }, `✨ AI 拆为 ${targetSplitCnt} 页不同场景（推荐）`)
+              : null,
+          ].filter(Boolean)
         );
         return;
       }
