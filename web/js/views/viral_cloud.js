@@ -1,4 +1,4 @@
-import { api, clear, closeModal, confirmModal, el, openURL, randomId, showModal, toast, viralCoverImg } from "../api.js";
+import { api, clear, closeModal, confirmModal, el, openURL, randomId, showModal, showStackedModal, toast, viralCoverImg } from "../api.js";
 import { markExternalWalletOpened } from "../economy.js";
 
 function openWalletRecharge(openWalletFn) {
@@ -51,10 +51,16 @@ export function openCloudBillingHistoryModal({ siteBase = "https://handraw-style
     return `¥${i}.${f.padEnd(2, "0")}`;
   };
 
+  let stackedDlg = null;
+  const closeBillingModal = () => {
+    if (stackedDlg) stackedDlg._closeSelf?.();
+    else closeModal();
+  };
+
   const shell = el("div", { class: "vr-billing-shell" });
   const foot = el("div", { class: "vr-add-foot row vr-billing-foot", style: { justifyContent: "space-between", width: "100%" } },
     el("button", { type: "button", class: "btn btn-sm", onClick: () => openURL(webBillingUrl) }, "在网页端查看完整账单与 AI 明细 ↗"),
-    el("button", { type: "button", class: "btn btn-sm", onClick: () => closeModal() }, "关闭")
+    el("button", { type: "button", class: "btn btn-sm", onClick: () => closeBillingModal() }, "关闭")
   );
 
   async function load() {
@@ -208,10 +214,17 @@ export function openCloudBillingHistoryModal({ siteBase = "https://handraw-style
     }
   }
 
-  showModal("🧾 爆款数据计费明细", el("div", { class: "vr-billing-wrap" }, shell, foot), [], {
+  const hasOpenModal = Boolean(document.querySelector("#app-dialog[open], dialog.modal[open]"));
+  const billingWrap = el("div", { class: "vr-billing-wrap" }, shell, foot);
+  const billingOpts = {
     hideFooter: true,
     className: "modal-cloud-billing",
-  });
+  };
+  if (hasOpenModal) {
+    stackedDlg = showStackedModal("🧾 爆款数据计费明细", billingWrap, [], billingOpts);
+  } else {
+    showModal("🧾 爆款数据计费明细", billingWrap, [], billingOpts);
+  }
   void load();
 }
 
