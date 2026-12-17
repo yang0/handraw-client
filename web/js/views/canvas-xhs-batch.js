@@ -2290,13 +2290,16 @@ export function createXhsBatchController({
 
     const curIpMode = visualConfig.ipRefMode || "auto";
     // 1. Input status pills (never shows misleading "主画风" when in pool/ai_auto mode!)
+    const pendingIpRefs = upstreamNodesOf(node.id, "reference").filter((rn) => rn.sourceMode === "generate" && !(rn.refs || []).length);
     const statusRow = el("div", { class: "row", style: { gap: "5px", flexWrap: "wrap" } });
     appendNodes(statusRow,
       el("span", { class: "badge" + (pNode ? " badge-ok" : " badge-warn") }, pNode ? "身份 ✓" : "待连身份"),
       el("span", { class: "badge" + (tNode && enabledTopics.length ? " badge-ok" : " badge-warn") }, tNode ? `选题 ${enabledTopics.length}/${payload.items.length} 篇 · ${estImages} 图` : "待连选题"),
       visualConfig.refCount > 0
         ? el("span", { class: "badge badge-accent" }, `🪪 IP 参考图 ×${visualConfig.refCount} · ${IP_REF_MODE_SHORT[curIpMode] || "智能出镜"}`)
-        : null
+        : (pendingIpRefs.length
+            ? el("span", { class: "badge badge-warn" }, `⏳ 待完成第 1 步「${pendingIpRefs[0].title || "角色定妆"}」`)
+            : null)
     );
 
     // 2. Unified Style Strategy (3-tab segmented switch: 单风格 | 风格池 | AI 决定)

@@ -752,6 +752,9 @@ func TestCanvasArchitectInjectsIPConsistencyAcrossWorkflowTypes(t *testing.T) {
 	if !strings.Contains(asString(refNode["title"]), "小灵通") || !strings.Contains(asString(refNode["defaultNote"]), "小灵通") {
 		t.Fatalf("expected injected reference node to carry IP name 小灵通, got %+v", refNode)
 	}
+	if asString(refNode["sourceMode"]) != "generate" {
+		t.Fatalf("expected injected IP reference node to default to 2-stage sourceMode=generate, got %+v", refNode)
+	}
 	refID := asString(refNode["id"])
 	hasOutEdge, hasCopyEdge := false, false
 	for _, er := range outE {
@@ -834,5 +837,34 @@ func TestCanvasArchitectInjectsIPConsistencyAcrossWorkflowTypes(t *testing.T) {
 	}
 	if seededName != "小灵通" {
 		t.Fatalf("expected novel_bible.characters to pre-seed 小灵通, got %q", seededName)
+	}
+
+	// 4. Stage-titled global reference node ("第1步 · IP「小灵通」角色定妆") must NEVER be mistakenly folded into themeRefHints!
+	stageNodes := []any{
+		map[string]any{"id": "ref_ip", "type": "reference", "title": "第1步 · IP「小灵通」角色定妆", "sourceMode": "generate", "refs": []any{}},
+		map[string]any{
+			"id": "params", "type": "parameters", "mode": "zip",
+			"fields": map[string]any{
+				"prompt": []any{"主题1", "主题2", "主题3"},
+				"style1": []any{"FA-002"},
+				"layout": []any{"SC-001", "IG-007", "SC-007"},
+				"ratio":  []any{"3:4"},
+			},
+		},
+		map[string]any{"id": "output", "type": "output", "title": "第3步 · 批量出套图"},
+	}
+	stageEdges := []any{
+		map[string]any{"from": "ref_ip", "to": "output"},
+		map[string]any{"from": "params", "to": "output"},
+	}
+	sanSN, _ := sanitizeArchitectProposalGraph(stageNodes, stageEdges, "custom_graph", "FA-002")
+	if len(sanSN) != 3 {
+		t.Fatalf("expected 第1步 global reference node NOT to be folded into themeRefHints, got %d nodes: %+v", len(sanSN), sanSN)
+	}
+	if parsePerThemeRefIndex("第1步 · IP「小灵通」角色定妆") != 0 {
+		t.Fatalf("parsePerThemeRefIndex must ignore 第1步 stage prefix")
+	}
+	if parsePerThemeRefIndex("第2页专属角色参考图") != 2 {
+		t.Fatalf("parsePerThemeRefIndex must still match 第2页")
 	}
 }

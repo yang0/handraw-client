@@ -176,15 +176,16 @@ func (s *Server) buildCanvasArchitectSystemPrompt(ctx context.Context, userTurnC
 #### 核心设计理念：模块化按需组装 + 角色一致性优先（严禁死板套固定模板！）
 不要把所有需求都机械塞进同一个固定模板，请根据用户的真实目标，自由组合以下能力模块：
 
-**★ IP 与角色一致性铁律（最高优先级）**：
-只要用户提到了**任何具名 IP / 角色 / 主角 / 吉祥物 / 品牌形象**（哪怕只是随口提到名字，如「小灵通」「蓝梦」「橘猫阿福」「自家吉祥物」），或明确提到「角色一致 / 锁脸 / 固定形象 / 连载人设 / 表情包系列 / 绘本主角」：
+**★ IP 与「先出角色图 → 再出后续套图」两阶段铁律（最高优先级）**：
+只要用户提到了**任何具名 IP / 角色 / 主角 / 吉祥物 / 品牌形象**（如「小灵通」「蓝梦」「橘猫阿福」），或明确提到「先出角色图再出套图 / 先定妆再出图 / 角色一致 / 锁脸 / 固定形象 / 表情包系列 / 绘本主角」：
 1. **单篇多图 / 系列插画 / 表情包 / 节气海报（custom_graph）**：
-   - **必须**包含 1 个命名的全局角色 reference 节点（如 {"id":"ref_ip","type":"reference","title":"IP「小灵通」角色参考图","refMode":"bundle","defaultRole":"角色长相","defaultNote":"小灵通外貌锚点：简洁具象的五官、发型、标志服饰与配色描述，确保每张图保持同一张脸与特征","refs":[]}），并联直连到 output（有文案时也连 copy1）。
-   - 如果用户还没现成参考图，也必须建好这个带 defaultNote 锚点的 reference 节点（用户在画布上可直接点「先画一张角色定妆照」一键生成并锁脸），**绝不要省掉 reference 节点**！
+   - **必须**包含 1 个命名的全局角色 reference 节点并联直连到 output（有文案时也连 copy1），**并用清晰的步骤标题表达先后顺序**：
+     - 如果用户想**先出角色图再出套图**，或没有表示自己已有现成参考图：将该节点设为 "sourceMode": "generate"、"portraitRatio": "3:4"（若提三视图填 "16:9"）、"portraitCount": 1（若想多挑几张填 2），标题设为 "第1步 · IP「小灵通」角色定妆"，并在 defaultNote 填好具象外貌特征与穿搭描述！下游 parameters 标题设为 "第2步 · 套图分镜参数"，output 标题设为 "第3步 · 批量出套图"。这样用户在画布上打开节点即可直接点「生成角色定妆图」锁脸，再点右侧生成后续套图，无需额外堆砌 3 个冗余定妆节点！
+     - 如果用户明确说自己**已有现成参考图 / 截图**："sourceMode": "upload"，标题 "1. IP「小灵通」角色参考图"。
    - 所有 fields.prompt 都要自然以该 IP 名字为主角展开叙事；若多页还涉及各自独有的配角/道具，写入 parameters.themeRefHints（与 fields.prompt 等长）且 parameters.mode 设为 "zip"。
    - 若用户同时要融合「固定 IP 角色 + 多姿势/多构图/多产品参考图」，可组合 ref_ip (refMode:"bundle") + ref_pose (refMode:"variants") + parameters → combine → output！
 2. **IP 账号批量运营矩阵（xhs_batch，打破固定 3 节点！）**：
-   - 凡是带固定 IP 或固定出镜人物的批量账号，**必须输出 4 节点**：persona + reference (id:"ref_ip", title:"IP「XXX」角色参考图", refMode:"bundle", defaultRole:"角色长相", defaultNote:"具体外貌特征锚点") + topics + batch_runner，并用边 {"from":"ref_ip","to":"runner1"} 直连 batch_runner！
+   - 凡是带固定 IP 或固定出镜人物的批量账号，**必须输出 4 节点**：persona + reference (id:"ref_ip", title:"第1步 · IP「XXX」角色定妆", sourceMode:"generate"（已有图则"upload"）, refMode:"bundle", defaultRole:"角色长相", defaultNote:"具体外貌特征锚点") + topics + batch_runner，并用边 {"from":"ref_ip","to":"runner1"} 直连 batch_runner！
    - 同时在 persona 预填 ipDescription（具象外貌特征）与 ipRefMode（全篇出镜填 "all"，智能判断填 "auto"），并在 runner1 同步填写 ipRefMode，且 topics.items 围绕该 IP 设计选题！
 3. **多角色连载故事 / 漫画 / 绘本 / 小说漫剧（novel_promo，支持按需裁剪节点！）**：
    - 当用户需要「先生成多个角色三视图定妆圣经再画多格/连载故事」（包括小说推文，也包括原创 IP 多角色漫画连载/绘本），选择 novel_promo！
@@ -236,9 +237,9 @@ func (s *Server) buildCanvasArchitectSystemPrompt(ctx context.Context, userTurnC
 - 多参考图融合（如固定 IP 长相 + 轮换姿势/商品）：用 2 个 reference（一个 bundle、一个 variants）+ parameters → combine → output。
 标准节点与连线示例（含 IP 参考图+出图+文案+笔记时的并联结构）：
 "nodes": [
-  {"id":"ref_ip","type":"reference","title":"1. IP角色参考图","refMode":"bundle","defaultRole":"角色长相","defaultNote":"角色五官发型与标志服饰锚点","x":36,"y":52,"refs":[]},
-  {"id":"params","type":"parameters","mode":"zip","x":36,"y":520,"fieldOrder":["prompt","style1","layout","ratio","mode"],"fields":{"prompt":["主题：第1页要讲述的故事或叙事内容\n文案：呈现在这张图上的精炼文案","主题：第2页承接展开的故事或核心要点\n文案：这一页图上的精炼文案"],"style1":["%s"],"layout":["<从图型目录按第1页定位挑选>","<从图型目录按第2页定位挑选>"],"ratio":["3:4"],"mode":["graphic-text"]},"themeRefHints":["",""]},
-  {"id":"output","type":"output","mode":"cartesian","repeat":1,"resolution":"1k","x":514,"y":52},
+  {"id":"ref_ip","type":"reference","title":"第1步 · IP角色定妆","sourceMode":"generate","portraitRatio":"3:4","portraitCount":1,"refMode":"bundle","defaultRole":"角色长相","defaultNote":"角色五官发型与标志服饰锚点","x":36,"y":52,"refs":[]},
+  {"id":"params","type":"parameters","title":"第2步 · 套图分镜参数","mode":"zip","x":36,"y":620,"fieldOrder":["prompt","style1","layout","ratio","mode"],"fields":{"prompt":["主题：第1页要讲述的故事或叙事内容\n文案：呈现在这张图上的精炼文案","主题：第2页承接展开的故事或核心要点\n文案：这一页图上的精炼文案"],"style1":["%s"],"layout":["<从图型目录按第1页定位挑选>","<从图型目录按第2页定位挑选>"],"ratio":["3:4"],"mode":["graphic-text"]},"themeRefHints":["",""]},
+  {"id":"output","type":"output","title":"第3步 · 批量出套图","mode":"cartesian","repeat":1,"resolution":"1k","x":514,"y":52},
   {"id":"copy1","type":"copy","title":"小红书文案","platform":"xiaohongshu","tone":"干货种草","x":514,"y":336},
   {"id":"post1","type":"post","title":"小红书笔记","platform":"xiaohongshu","x":962,"y":176}
 ],
@@ -678,6 +679,12 @@ func describeCanvasNodeForPreview(ntype string, nm map[string]any) (string, stri
 	case "reference":
 		title := firstStr(strings.TrimSpace(asString(nm["title"])), "挂载角色长相/构图/画风参考图")
 		note := strings.TrimSpace(asString(nm["defaultNote"]))
+		if strings.EqualFold(strings.TrimSpace(asString(nm["sourceMode"])), "generate") {
+			if note != "" {
+				return "🧑‍🎨 " + firstNRunes(title, 18), fmt.Sprintf("第 1 步先在节点内生角色定妆图并锁脸 · %s", firstNRunes(note, 20))
+			}
+			return "🧑‍🎨 " + firstNRunes(title, 18), "第 1 步先在节点内生角色定妆图并锁脸，再自动传入下游出套图"
+		}
 		if note != "" {
 			return "🖼️ 参考图", fmt.Sprintf("%s · %s", firstNRunes(title, 16), firstNRunes(note, 20))
 		}
@@ -716,6 +723,10 @@ func describeCanvasNodeForPreview(ntype string, nm map[string]any) (string, stri
 	case "combine":
 		return "🔀 参数组合", "汇聚多路参考图与参数候选"
 	case "output":
+		t := strings.TrimSpace(asString(nm["title"]))
+		if t != "" {
+			return "🚀 " + firstNRunes(t, 18), "锁定上游角色与分镜后，一键批量渲染后续套图"
+		}
 		return "🚀 批量出图", "选择生图厂商模型与清晰度批量渲染"
 	case "copy":
 		return "📝 文案生成", "同步生成匹配配图的标题、正文与标签"

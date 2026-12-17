@@ -491,9 +491,9 @@ func candidateSliceLen(v any) int {
 }
 
 var (
-	reThemeRefIndexArabic  = regexp.MustCompile(`(?:主题|分镜|场景|第)\s*([1-9]\d?)(?:\s*[页张幕组])?`)
+	reThemeRefIndexArabic  = regexp.MustCompile(`(?:(?:主题|分镜|场景)\s*([1-9]\d?)(?:\s*[页张幕组])?|第\s*([1-9]\d?)\s*[页张幕组])`)
 	reThemeRefIndexOrdinal = regexp.MustCompile(`([1-9]\d?)\s*号(?:主题|分镜|场景|页)`)
-	reThemeRefIndexChinese = regexp.MustCompile(`(?:主题|分镜|场景|第)\s*([一二三四五六七八九十])(?:\s*[页张幕组])?`)
+	reThemeRefIndexChinese = regexp.MustCompile(`(?:(?:主题|分镜|场景)\s*([一二三四五六七八九十])(?:\s*[页张幕组])?|第\s*([一二三四五六七八九十])\s*[页张幕组])`)
 )
 
 func parsePerThemeRefIndex(title string) int {
@@ -501,8 +501,9 @@ func parsePerThemeRefIndex(title string) int {
 	if t == "" {
 		return 0
 	}
-	if m := reThemeRefIndexArabic.FindStringSubmatch(t); len(m) == 2 {
-		if n, err := strconv.Atoi(m[1]); err == nil && n > 0 {
+	if m := reThemeRefIndexArabic.FindStringSubmatch(t); len(m) >= 3 {
+		tok := firstStr(m[1], m[2])
+		if n, err := strconv.Atoi(tok); err == nil && n > 0 {
 			return n
 		}
 	}
@@ -511,9 +512,10 @@ func parsePerThemeRefIndex(title string) int {
 			return n
 		}
 	}
-	if m := reThemeRefIndexChinese.FindStringSubmatch(t); len(m) == 2 {
+	if m := reThemeRefIndexChinese.FindStringSubmatch(t); len(m) >= 3 {
+		tok := firstStr(m[1], m[2])
 		cn := map[string]int{"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
-		if n := cn[m[1]]; n > 0 {
+		if n := cn[tok]; n > 0 {
 			return n
 		}
 	}
@@ -692,6 +694,8 @@ func isValidCanvasV2Edge(fromType, toType string) bool {
 		return fromType == "novel_director"
 	case "post":
 		return fromType == "output" || fromType == "copy"
+	case "reference":
+		return fromType == "output"
 	case "combine", "output", "copy":
 		switch fromType {
 		case "reference", "parameters", "parameter", "combine":
@@ -715,7 +719,7 @@ func architectNodeDefaultSize(ntype string) (int, int) {
 	case "topics", "copy", "novel_source", "novel_book":
 		return 360, 290
 	case "reference":
-		return 340, 440
+		return 340, 560
 	case "persona":
 		return 320, 280
 	default:
@@ -801,8 +805,26 @@ func sanitizeArchitectProposalGraph(rawNodes []any, rawEdges []any, wfType strin
 			if asString(nm["refMode"]) != "variants" {
 				nm["refMode"] = "bundle"
 			}
+			if strings.EqualFold(strings.TrimSpace(asString(nm["sourceMode"])), "generate") {
+				nm["sourceMode"] = "generate"
+			} else if strings.TrimSpace(asString(nm["sourceMode"])) != "" {
+				nm["sourceMode"] = "upload"
+			}
+			if pr := strings.TrimSpace(asString(nm["portraitRatio"])); pr != "" && pr != "3:4" && pr != "1:1" && pr != "16:9" {
+				nm["portraitRatio"] = "3:4"
+			}
+			if pc := asIntCount(nm["portraitCount"], 0); pc > 0 {
+				if pc > 2 {
+					pc = 2
+				}
+				nm["portraitCount"] = pc
+			}
 			if strings.TrimSpace(asString(nm["title"])) == "" {
-				nm["title"] = "参考图"
+				if asString(nm["sourceMode"]) == "generate" {
+					nm["title"] = "第1步 · 角色定妆"
+				} else {
+					nm["title"] = "参考图"
+				}
 			}
 			if _, ok := nm["refs"].([]any); !ok {
 				nm["refs"] = []any{}
@@ -949,6 +971,7 @@ func detectRequestedIPCharacter(prompt string) (bool, string) {
 		"角色一致", "人物一致", "形象一致", "保持一致", "保持角色", "锁脸",
 		"固定角色", "固定人物", "固定形象", "固定主角", "吉祥物", "角色设定",
 		"定妆", "三视图", "人设", "主角", "同一角色", "同一个人", "角色参考图",
+		"先出角色", "先画角色", "角色图", "先生成角色",
 	}
 	for _, kw := range consistencyKeywords {
 		if strings.Contains(s, kw) {
@@ -956,6 +979,26 @@ func detectRequestedIPCharacter(prompt string) (bool, string) {
 		}
 	}
 	return false, ""
+}
+
+func wantsGenerateCharacterFirst(prompt string) bool {
+	s := strings.TrimSpace(prompt)
+	if s == "" {
+		return false
+	}
+	explicitGenerate := []string{"先出角色", "先画角色", "先生成角色", "先定妆", "角色定妆", "三视图", "没有参考图", "还没有参考图", "还没角色图", "没有角色图"}
+	for _, kw := range explicitGenerate {
+		if strings.Contains(s, kw) {
+			return true
+		}
+	}
+	explicitUpload := []string{"已有参考图", "我有参考图", "上传", "截图", "用这张图", "用我的图", "现有参考图", "现成参考图", "已有角色图"}
+	for _, kw := range explicitUpload {
+		if strings.Contains(s, kw) {
+			return false
+		}
+	}
+	return true
 }
 
 // ensureIPConsistencyInProposal guarantees that when a user explicitly names an IP
@@ -971,6 +1014,13 @@ func ensureIPConsistencyInProposal(
 	wantsIP, ipName := detectRequestedIPCharacter(combinedPrompt)
 	if !wantsIP || len(rawNodes) == 0 {
 		return rawNodes, rawEdges
+	}
+	genFirst := wantsGenerateCharacterFirst(combinedPrompt)
+	portraitRatio := "3:4"
+	if strings.Contains(combinedPrompt, "三视图") {
+		portraitRatio = "16:9"
+	} else if strings.Contains(combinedPrompt, "头像") {
+		portraitRatio = "1:1"
 	}
 
 	nodes := make([]map[string]any, 0, len(rawNodes)+1)
@@ -994,16 +1044,51 @@ func ensureIPConsistencyInProposal(
 					nm["defaultNote"] = "保持主角五官、发型与核心穿搭配色一致"
 				}
 			}
+			if genFirst && strings.TrimSpace(asString(nm["sourceMode"])) == "" {
+				if refs, _ := nm["refs"].([]any); len(refs) == 0 {
+					nm["sourceMode"] = "generate"
+					if strings.TrimSpace(asString(nm["portraitRatio"])) == "" {
+						nm["portraitRatio"] = portraitRatio
+					}
+					if asIntCount(nm["portraitCount"], 0) == 0 {
+						nm["portraitCount"] = 1
+					}
+				}
+			}
 		}
 		nodes = append(nodes, nm)
 		nodeByID[id] = nm
 	}
 
 	refTitle := "固定角色参考图"
-	refNote := "保持主角五官、发型与核心穿搭配色一致（可补充具体特征，上传参考图或点击一键先画定妆照）"
+	if genFirst {
+		refTitle = "第1步 · 角色定妆"
+	}
+	refNote := "保持主角五官、发型与核心穿搭配色一致（可补充外貌发型与穿搭特征）"
 	if ipName != "" {
-		refTitle = fmt.Sprintf("IP「%s」角色参考图", ipName)
-		refNote = fmt.Sprintf("锁定 IP「%s」的五官、发型与标志穿搭配色（可补充特征描述，上传参考图或点击一键先画定妆照）", ipName)
+		if genFirst {
+			refTitle = fmt.Sprintf("第1步 · IP「%s」角色定妆", ipName)
+		} else {
+			refTitle = fmt.Sprintf("IP「%s」角色参考图", ipName)
+		}
+		refNote = fmt.Sprintf("IP「%s」外貌锚点：保持五官、发型与标志穿搭配色一致（可补充具体特征）", ipName)
+	}
+	buildRefIPNode := func(refID string) map[string]any {
+		rn := map[string]any{
+			"id":          refID,
+			"type":        "reference",
+			"title":       refTitle,
+			"refMode":     "bundle",
+			"defaultRole": "角色长相",
+			"defaultNote": refNote,
+			"refs":        []any{},
+		}
+		if genFirst {
+			rn["sourceMode"] = "generate"
+			rn["portraitRatio"] = portraitRatio
+			rn["portraitCount"] = 1
+		}
+		return rn
 	}
 
 	modifiedGraph := false
@@ -1042,15 +1127,7 @@ func ensureIPConsistencyInProposal(
 			for nodeByID[refID] != nil {
 				refID += "_1"
 			}
-			refNode := map[string]any{
-				"id":          refID,
-				"type":        "reference",
-				"title":       refTitle,
-				"refMode":     "bundle",
-				"defaultRole": "角色长相",
-				"defaultNote": refNote,
-				"refs":        []any{},
-			}
+			refNode := buildRefIPNode(refID)
 			nodes = append([]map[string]any{refNode}, nodes...)
 			nodeByID[refID] = refNode
 			rawEdges = append(rawEdges, map[string]any{
@@ -1107,14 +1184,14 @@ func ensureIPConsistencyInProposal(
 				for nodeByID[refID] != nil {
 					refID += "_1"
 				}
-				refNode := map[string]any{
-					"id":          refID,
-					"type":        "reference",
-					"title":       refTitle,
-					"refMode":     "bundle",
-					"defaultRole": "角色长相",
-					"defaultNote": refNote,
-					"refs":        []any{},
+				refNode := buildRefIPNode(refID)
+				if genFirst {
+					if pn := nodeByID["params"]; pn != nil && strings.TrimSpace(asString(pn["title"])) == "" {
+						pn["title"] = "第2步 · 套图分镜参数"
+					}
+					if on := nodeByID[outputID]; on != nil && strings.TrimSpace(asString(on["title"])) == "" {
+						on["title"] = "第3步 · 批量出套图"
+					}
 				}
 				nodes = append([]map[string]any{refNode}, nodes...)
 				nodeByID[refID] = refNode
