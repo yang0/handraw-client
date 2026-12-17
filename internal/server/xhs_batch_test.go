@@ -1997,7 +1997,7 @@ func TestStoryboardDefaultComicNarrationAndBubbleEnabled(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetImage slide 0 failed: %v", err)
 	}
-	if strings.Contains(im0.Prompt, narrTag) || strings.Contains(im0.Prompt, bubTag) || !strings.Contains(im0.Prompt, "图片必须有文字") {
+	if strings.Contains(im0.Prompt, narrTag) || strings.Contains(im0.Prompt, bubTag) || !strings.Contains(im0.Prompt, "文字参与构图，图文一体】") {
 		t.Fatalf("SC-001 social card must keep full graphic-text suffix and omit comic tags, got: %s", im0.Prompt)
 	}
 
@@ -2005,7 +2005,7 @@ func TestStoryboardDefaultComicNarrationAndBubbleEnabled(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetImage slide 1 failed: %v", err)
 	}
-	if strings.Contains(im1.Prompt, narrTag) || strings.Contains(im1.Prompt, "图片必须有文字") || !strings.Contains(im1.Prompt, "漫画分镜禁写讲解旁白框") {
+	if strings.Contains(im1.Prompt, narrTag) || strings.Contains(im1.Prompt, "文字参与构图，图文一体】") || !strings.Contains(im1.Prompt, "漫画分镜禁写讲解旁白框") {
 		t.Fatalf("SB-002 in novel_promo must default to no explanatory narration boxes while keeping bubbles/SFX/keywords, got: %s", im1.Prompt)
 	}
 

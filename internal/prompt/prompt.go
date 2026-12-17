@@ -88,7 +88,7 @@ func DefaultRules() Rules {
 			"material texture, color tendencies, and overall visual language. Do not use, copy, or carry over any subject, person, animal, " +
 			"clothing, prop, action, pose, setting, background, composition, layout, text, or story from the reference image. " +
 			"The user's written theme is the sole source for the image content.",
-		GraphicTextSuffix:         "【图片必须有文字。 如果主题直白包含画面元素那就按主题出图。如果用户提供了文案则直接使用，否则的话文案由你根据主题来升华，但是不要直接描述画面。 如果主题比较概念化，那么文案和主题尽量保持一致，如果主题较长由你提炼，由你先设计画面隐喻（人类和非人类都行）再出图   。    文字参与构图，图文一体】",
+		GraphicTextSuffix:         "【图文模式：画面必须包含清晰可读的文字。请按以下优先级决定“写什么字”与“画什么图”：\n1. 哲理金句/知识要点/明确文案（如观点句、格言、分条干货、引号或“文案：”标注）：必须忠实保留原话与核心要点，不擅自删改或稀释原意；字数较多时按图型拆分为主标题、副标题或编号要点排版，并用恰当的视觉隐喻或示意插画呼应。\n2. 简单概念/短词（如“圣诞快乐”“早安”“自律”）：以该词作为主标题，再根据所选图型的文字区域与风格，自主补充贴切精炼的副标题、祝福语或短句要点（留白型只配1句点睛，信息/多格型补齐各栏短文案），并围绕主题设计有记忆点的画面或隐喻（人物、动物、器物、场景皆可）。\n3. 纯画面描述（如“橘猫在雨夜窗边喝咖啡”）：按描述忠实绘图，禁止把画面描述直白印成文字，而应提炼画面情绪升华出高级短文案。\n4. 混合长输入：把观点、标语、金句与要点渲染为文字；把动作、构图、光影与风格词仅用于绘图，绝不把指令词印入画面。\n通用要求：文字语言与用户主题保持一致（无无关外文与乱码），字体笔触融入画风、层级清晰、无错别字、不遮挡主体。文字参与构图，图文一体】",
 		LogoDesignInstruction:     "【高级logo设计，极具设计感】",
 		ComicNarrationInstruction: "【在图片上方或底部有清晰的旁白陈述】",
 		ComicBubbleInstruction:    "【气泡文字清晰】",
