@@ -20,23 +20,23 @@ const ARCHITECT_PRESETS = [
   {
     id: "xhs_batch",
     icon: "📕",
-    badge: "3 节点矩阵",
+    badge: "4 节点锁脸矩阵",
     title: "小红书批量内容工厂",
-    desc: "设定博主赛道身份 → AI 批量出选题(.txt) → 分镜打样后一键定量连做多篇",
+    desc: "设定博主身份 + IP 角色定妆锁脸 → AI 批量出选题(.txt) → 跨篇保持人物一致，一键定量连做多篇",
     mode: "blueprint",
   },
   {
     id: "single_post",
     icon: "📝",
-    badge: "配图+文案",
+    badge: "锁脸+配图+文案",
     title: "单篇爆款图文笔记",
-    desc: "自动拆解多页视觉分镜主题，同步连好批量出图、平台文案与图文笔记组装",
+    desc: "先定妆锁定出镜角色形象，再自动拆解多页视觉分镜、批量出图、平台文案与图文笔记组装",
     mode: "clarify",
-    starterReply: "你想围绕什么具体主题做这篇图文笔记？预计出几张图、发在哪个平台？可以直接点选示例，或输入你的主题：",
+    starterReply: "你想围绕什么具体主题做这篇图文笔记？是否需要固定出镜主角/IP 形象来保持每页人物一致？可以直接点选示例，或输入你的主题：",
     quickOptions: [
-      "手冲咖啡新手 5 大避坑指南（小红书 6 图 + 文案）",
-      "梨形身材秋冬通勤穿搭公式（小红书 6 图 + 文案）",
-      "一人公司 AI 提效工具实测清单（公众号配图 + 文案）",
+      "手冲咖啡新手 5 大避坑指南（含咖啡师主角锁脸 · 小红书 6 图 + 文案）",
+      "梨形身材秋冬通勤穿搭公式（含穿搭博主 IP 锁脸 · 小红书 6 图 + 文案）",
+      "一人公司 AI 提效工具实测清单（含极客主角形象 · 公众号配图 + 文案）",
     ],
   },
   {
@@ -44,7 +44,7 @@ const ARCHITECT_PRESETS = [
     icon: "🧑‍🎨",
     badge: "锁脸连载",
     title: "固定角色多场景插画",
-    desc: "挂载角色参考图锁定五官发型与穿搭，串联多个连续故事场景统一画风出图",
+    desc: "先生成或上传角色参考图锁定五官发型与穿搭，串联多个连续故事场景统一画风出图",
     mode: "clarify",
     starterReply: "太棒了！请告诉我主角的大致形象，以及你想让 TA 出现在哪几个场景里？（例如春夏秋冬日常、旅行打卡或绘本分镜）",
     quickOptions: [
@@ -56,15 +56,15 @@ const ARCHITECT_PRESETS = [
   {
     id: "style_matrix",
     icon: "🎨",
-    badge: "A/B 选风格",
+    badge: "锁脸选风格",
     title: "多画风横评对比矩阵",
-    desc: "用同一组画面主题交叉测试 3 款不同手绘画风，一屏直观挑出最出片的视觉风格",
+    desc: "用同一固定主角定妆图 × 同一组画面主题交叉测试 3 款不同手绘画风，一屏直观挑出最出片的风格",
     mode: "clarify",
-    starterReply: "想用什么画面主题来测试不同手绘画风的效果？告诉我 1~2 个核心画面描述即可：",
+    starterReply: "想用什么主角和画面主题来横评不同手绘画风的效果？告诉我主角形象与 1~2 个核心画面描述即可：",
     quickOptions: [
-      "街角独立书店与热拿铁午后场景 × 3 种手绘画风对比",
-      "国风茶室节气插画 × 3 种东方水墨/彩铅画风横评",
-      "极简咖啡馆品牌 Logo 图形 × 多画风纯图测试",
+      "短发女孩与橘猫在街角独立书店午后 × 3 种手绘画风锁脸对比",
+      "古风茶艺师在国风茶室节气插画 × 3 种东方水墨/彩铅画风横评",
+      "品牌 IP 小熊咖啡师形象 × 3 种治愈系手绘画风横评测试",
     ],
   },
 ];
@@ -658,9 +658,19 @@ export function createCanvasArchitectController({
     const nodes = tplData?.nodes
       ? JSON.parse(JSON.stringify(tplData.nodes))
       : [
-          { id: "persona1", type: "persona", title: "1. 博主身份", x: 40, y: 56, presetId: "preset_fashion", defaultRatio: "3:4", defaultImageCount: 6 },
-          { id: "topics1", type: "topics", title: "2. 批量选题", x: 420, y: 56, defaultImageCount: 6, items: [] },
-          { id: "runner1", type: "batch_runner", title: "3. 轮询出图+文", x: 820, y: 56, styleStrategy: "single", style1: pickedStyle, ratio: "3:4", gateMode: "plan_first" },
+          {
+            id: "persona1", type: "persona", title: "1. 博主身份", x: 40, y: 56, presetId: "preset_fashion", defaultRatio: "3:4", defaultImageCount: 6,
+            ipDescription: "26岁知性温柔通勤女生，齐肩深棕微卷发、淡妆鹅蛋脸，常穿米白针织打底配燕麦色长风衣或西装外套，简约珍珠耳钉",
+            ipRefMode: "auto",
+          },
+          {
+            id: "ref_ip", type: "reference", title: "2. IP 角色定妆（人物一致）", x: 40, y: 460,
+            sourceMode: "generate", portraitRatio: "3:4", portraitCount: 1, refMode: "bundle", refs: [],
+            defaultRole: "角色长相",
+            defaultNote: "26岁知性温柔通勤女生，齐肩深棕微卷发、淡妆鹅蛋脸，身穿米白针织打底配燕麦色长风衣，跨篇保持五官、发型与出镜形象一致",
+          },
+          { id: "topics1", type: "topics", title: "3. 批量选题", x: 420, y: 56, defaultImageCount: 6, items: [] },
+          { id: "runner1", type: "batch_runner", title: "4. 轮询出图+文", x: 820, y: 56, styleStrategy: "single", style1: pickedStyle, ratio: "3:4", ipRefMode: "auto", gateMode: "plan_first" },
         ];
     nodes.forEach((n) => {
       if (n.type === "batch_runner" && pickedStyle) n.style1 = pickedStyle;
@@ -671,15 +681,17 @@ export function createCanvasArchitectController({
           { id: "e_xb1", from: "persona1", to: "topics1" },
           { id: "e_xb2", from: "persona1", to: "runner1" },
           { id: "e_xb3", from: "topics1", to: "runner1" },
+          { id: "e_xb4", from: "ref_ip", to: "runner1" },
         ];
     return {
       title: "小红书批量内容工厂",
-      summary: "3 节点批量图文流水线：博主身份与 IP → AI 批量出选题(.txt) → 分镜审校与定额连跑 10 篇",
+      summary: "4 节点锁脸批量流水线：博主身份 + IP 角色定妆锁脸 → AI 批量出选题(.txt) → 跨篇保持人物一致并定额连跑多篇",
       workflowType: "xhs_batch",
       nodePreview: [
-        { id: "persona1", type: "persona", label: "🪪 博主身份", detail: "定义垂直赛道、目标受众与固定 IP 出镜形象" },
+        { id: "persona1", type: "persona", label: "🪪 博主身份", detail: "定义垂直赛道、目标受众与固定 IP 形象描述" },
+        { id: "ref_ip", type: "reference", label: "🖼️ IP 角色定妆", detail: "一键生成或上传博主参考图，跨篇锁定五官与穿搭一致性" },
         { id: "topics1", type: "topics", label: "📋 批量选题", detail: "AI 批量生成高收藏选题，支持 .txt 导入导出" },
-        { id: "runner1", type: "batch_runner", label: "🔁 轮询出图+文", detail: `画风 ${pickedStyle} · 支持前两篇打样后一键连做 10 篇` },
+        { id: "runner1", type: "batch_runner", label: "🔁 轮询出图+文", detail: `画风 ${pickedStyle} · 自动注入角色参考图，前两篇打样后连做 10 篇` },
       ],
       recommendedStyles: recStyles,
       nodes,

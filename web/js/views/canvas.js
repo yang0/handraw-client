@@ -2580,7 +2580,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     if (state.activePanel === "assistant") state.activePanel = "";
     recordEdit(true);
     setTimeout(fitView, 20);
-    toast("已载入「小红书批量内容工厂」：先在左侧填写/选择博主身份，再点击 AI 批量出题");
+    toast("已载入「小红书批量内容工厂」：先定妆锁定 IP 角色形象，再批量出题连跑");
   }
 
   function applyNovelPromoTemplate() {
@@ -8375,18 +8375,21 @@ export async function renderCanvas(host, ctx, params = {}) {
     ];
     entries.forEach(({ tpl, isBuiltin }) => {
       const data = typeof tpl.data === "string" ? JSON.parse(tpl.data) : (tpl.data || tpl);
-      const hasRef = (data.nodes || []).some((n) => n.type === "reference");
-      const hasCopy = (data.nodes || []).some((n) => n.type === "copy");
-      const hasBatch = (data.nodes || []).some((n) => n.type === "batch_runner");
-      const hasNovel = (data.nodes || []).some((n) => n.type === "novel_director");
+      const tplNodes = data.nodes || [];
+      const hasRef = tplNodes.some((n) => n.type === "reference");
+      const hasCharConsistency = tplNodes.some((n) => n.type === "novel_bible" || (n.type === "reference" && n.defaultRole === "角色长相"));
+      const hasCopy = tplNodes.some((n) => n.type === "copy");
+      const hasBatch = tplNodes.some((n) => n.type === "batch_runner");
+      const hasNovel = tplNodes.some((n) => n.type === "novel_director");
       body.appendChild(el("div", { class: "card row", style: { justifyContent: "space-between", padding: "10px 12px", gap: "10px" } },
         el("div", { class: "col", style: { gap: "3px", minWidth: "0" } },
           el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
             el("strong", null, tpl.name),
             hasNovel ? el("span", { class: "badge badge-accent" }, "📖 小说推文") : null,
             hasBatch ? el("span", { class: "badge badge-accent" }, "📕 批量小红书") : null,
+            hasCharConsistency ? el("span", { class: "badge badge-ok" }, "👤 人物一致性") : null,
             hasCopy ? el("span", { class: "badge badge-ok" }, "配图 + 文案") : null,
-            hasRef ? el("span", { class: "badge badge-accent" }, "含参考图") : null
+            hasRef && !hasCharConsistency ? el("span", { class: "badge badge-accent" }, "含参考图") : null
           ),
           el("span", { class: "muted", style: { fontSize: "12px" } }, data.desc || `包含 ${(data.nodes || []).length} 个节点`)
         ),

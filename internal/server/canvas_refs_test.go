@@ -324,3 +324,75 @@ func TestCanvasCopyGenerationAndXhsTemplate(t *testing.T) {
 		t.Fatalf("expected tpl_xhs_full with copy node in templates, got %d %s", rrTpl.Code, rrTpl.Body.String())
 	}
 }
+
+func TestBuiltinCanvasTemplatesIncludeCharacterConsistency(t *testing.T) {
+	srv, _ := setupTestServer(t, "")
+	h := srv.Handler()
+
+	rr := doReq(t, h, srv.Token, http.MethodGet, "/api/docs/template", nil)
+	if rr.Code != 200 {
+		t.Fatalf("GET /api/docs/template failed: %d %s", rr.Code, rr.Body.String())
+	}
+	var payload struct {
+		Builtin []struct {
+			ID    string           `json:"id"`
+			Name  string           `json:"name"`
+			Nodes []map[string]any `json:"nodes"`
+			Edges []map[string]any `json:"edges"`
+		} `json:"builtin"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("unmarshal templates: %v", err)
+	}
+	if len(payload.Builtin) == 0 {
+		t.Fatalf("expected non-empty builtin templates")
+	}
+
+	validTargets := map[string]bool{
+		"novel_director": true,
+		"batch_runner":   true,
+		"combine":        true,
+		"output":         true,
+	}
+	for _, tpl := range payload.Builtin {
+		nodeTypes := make(map[string]string, len(tpl.Nodes))
+		consistencyIDs := make(map[string]bool)
+		for _, n := range tpl.Nodes {
+			nid, _ := n["id"].(string)
+			ntype, _ := n["type"].(string)
+			nodeTypes[nid] = ntype
+			if ntype == "novel_bible" {
+				consistencyIDs[nid] = true
+			} else if ntype == "reference" {
+				role, _ := n["defaultRole"].(string)
+				srcMode, _ := n["sourceMode"].(string)
+				note, _ := n["defaultNote"].(string)
+				if role == "角色长相" {
+					if srcMode != "generate" {
+						t.Errorf("template %s character reference node %s should default to sourceMode=generate, got %q", tpl.ID, nid, srcMode)
+					}
+					if strings.TrimSpace(note) == "" {
+						t.Errorf("template %s character reference node %s should provide a non-empty defaultNote anchor", tpl.ID, nid)
+					}
+					consistencyIDs[nid] = true
+				}
+			}
+		}
+		if len(consistencyIDs) == 0 {
+			t.Errorf("template %s (%s) is missing a character consistency node (novel_bible or role=角色长相 reference)", tpl.ID, tpl.Name)
+			continue
+		}
+		wired := false
+		for _, e := range tpl.Edges {
+			from, _ := e["from"].(string)
+			to, _ := e["to"].(string)
+			if consistencyIDs[from] && validTargets[nodeTypes[to]] {
+				wired = true
+				break
+			}
+		}
+		if !wired {
+			t.Errorf("template %s (%s) character consistency node is not wired to a downstream generator node", tpl.ID, tpl.Name)
+		}
+	}
+}
