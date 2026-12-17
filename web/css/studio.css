@@ -7384,6 +7384,9 @@ body.is-vault-dragging * {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px;
 }
+.pc-ref-cand-grid.is-single {
+  grid-template-columns: 1fr;
+}
 .pc-ref-cand-item {
   position: relative;
   border-radius: 8px;
@@ -7395,6 +7398,18 @@ body.is-vault-dragging * {
   padding: 0;
   cursor: pointer;
 }
+.pc-ref-cand-item.is-wide {
+  aspect-ratio: 16 / 9;
+  max-height: 176px;
+}
+.pc-ref-cand-item.is-tall {
+  aspect-ratio: 3 / 4;
+  max-height: 224px;
+}
+.pc-ref-cand-item.is-square {
+  aspect-ratio: 1 / 1;
+  max-height: 184px;
+}
 .pc-ref-cand-item.is-locked {
   border-color: var(--accent);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 18%, transparent);
@@ -7404,6 +7419,27 @@ body.is-vault-dragging * {
   height: 100%;
   object-fit: cover;
   display: block;
+}
+.pc-ref-cand-grid.is-single .pc-ref-cand-item img {
+  object-fit: contain;
+  background: var(--surface-2);
+}
+.pc-ref-cand-toggle {
+  appearance: none;
+  border: 1px dashed var(--line);
+  background: transparent;
+  color: var(--muted);
+  border-radius: 6px;
+  padding: 3px 8px;
+  font-size: 11px;
+  cursor: pointer;
+  align-self: flex-start;
+  transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+}
+.pc-ref-cand-toggle:hover {
+  color: var(--ink);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  background: var(--surface-2);
 }
 .pc-ref-cand-badge {
   position: absolute;

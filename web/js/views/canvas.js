@@ -272,14 +272,26 @@ function normalizeRefItem(raw, fallbackRole = "", fallbackNote = "") {
   };
 }
 
+function normalizeRefPathKey(rawPath) {
+  let s = String(rawPath || "").trim();
+  if (!s) return "";
+  if (s.startsWith("/files/local")) {
+    const m = s.match(/[?&]p=([^&]+)/);
+    if (m) {
+      try { s = decodeURIComponent(m[1]); } catch { s = m[1]; }
+    }
+  }
+  return s.replace(/\\/g, "/").replace(/\/+/g, "/").replace(/^\.\//, "").toLowerCase();
+}
+
 function normalizeRefList(list, fallbackRole = "", fallbackNote = "") {
   const out = [];
   const seen = new Set();
   for (const raw of Array.isArray(list) ? list : []) {
     const item = normalizeRefItem(raw, fallbackRole, fallbackNote);
     if (!item) continue;
-    const key = item.path.toLowerCase();
-    if (seen.has(key)) continue;
+    const key = normalizeRefPathKey(item.path);
+    if (!key || seen.has(key)) continue;
     seen.add(key);
     out.push(item);
     if (out.length >= MAX_REF_IMAGES) break;
@@ -4494,6 +4506,7 @@ export async function renderCanvas(host, ctx, params = {}) {
   }
 
   const refPortraitBusyIds = new Set();
+  const expandedRefCandIds = new Set();
 
   function inferCanvasPrimaryStyleCode() {
     const nodes = state.graph?.nodes || [];
@@ -4832,7 +4845,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       refs: [],
       refSpecs: [],
     }));
-    if (preflightGeneratePermissions({
+    if (!opts.skipPreflight && preflightGeneratePermissions({
       modelRef: effModel,
       items,
       styles: catalog.styles,
@@ -4860,6 +4873,9 @@ export async function renderCanvas(host, ctx, params = {}) {
         items,
       });
       if (res.needConfirm) {
+        if (opts.deferConfirm) {
+          return { ok: false, status: "need_confirm", refNode, rawTitle, count, totalCents: Number(res.totalCents || 0), styleCode };
+        }
         showModal(`确认生成「${rawTitle}」角色定妆图`, el("p", null, `将生成 ${count} 张角色定妆参考图（1K，画风 ${styleCode}），预计 ${money(res.totalCents)}。生成后将自动锁定用于后续套图，确认继续？`), [
           el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
           el("button", {
@@ -4883,6 +4899,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       upsertRun(runObj);
       refNode.genRunId = runObj.id;
       refPortraitBusyIds.add(refNode.id);
+      if (typeof opts.onStarted === "function") opts.onStarted(refNode);
       renderWorkspace();
       if (!opts.silent) {
         toast(opts.fromAutoChain
@@ -4910,13 +4927,23 @@ export async function renderCanvas(host, ctx, params = {}) {
         const targetNode = (state.graph?.nodes || []).find((n) => n.id === refNode.id);
         if (targetNode && doneImgs.length) {
           const prevCands = Array.isArray(targetNode.genCandidates) ? targetNode.genCandidates : [];
-          const merged = [...doneImgs.map((im, i) => ({
-            path: im.path,
-            thumb: im.thumb || im.path,
-            label: `${rawTitle}定妆 #${i + 1}`,
-          })), ...prevCands.filter((c) => !doneImgs.some((d) => d.path === c.path))].slice(0, 6);
-          targetNode.genCandidates = merged;
-          finalCands = merged;
+          const doneKeys = new Set(doneImgs.map((d) => normalizeRefPathKey(d.path)).filter(Boolean));
+          const merged = [];
+          const seenMerged = new Set();
+          doneImgs.forEach((im, i) => {
+            const k = normalizeRefPathKey(im.path);
+            if (!k || seenMerged.has(k)) return;
+            seenMerged.add(k);
+            merged.push({ path: im.path, thumb: im.thumb || im.path, label: `${rawTitle}定妆 #${i + 1}` });
+          });
+          for (const c of prevCands) {
+            const k = normalizeRefPathKey(c?.path);
+            if (!k || doneKeys.has(k) || seenMerged.has(k)) continue;
+            seenMerged.add(k);
+            merged.push(c);
+          }
+          targetNode.genCandidates = merged.slice(0, 6);
+          finalCands = targetNode.genCandidates;
           if (!autoLocked) {
             const first = doneImgs[0];
             lockedPath = first.path;
@@ -4980,20 +5007,22 @@ export async function renderCanvas(host, ctx, params = {}) {
       for (const rn of refNodes) {
         const liveNode = (state.graph?.nodes || []).find((n) => n.id === rn.id) || rn;
         const shortName = extractCharacterShortName(liveNode);
-        const lockedPath = liveNode.refs?.[0]?.path || "";
+        const lockedKey = normalizeRefPathKey(liveNode.refs?.[0]?.path || "");
         const cands = [];
         const seen = new Set();
         for (const c of (liveNode.genCandidates || [])) {
-          if (c?.path && !seen.has(c.path)) { seen.add(c.path); cands.push(c); }
+          const k = normalizeRefPathKey(c?.path);
+          if (k && !seen.has(k)) { seen.add(k); cands.push(c); }
         }
         for (const r of (liveNode.refs || [])) {
-          if (r?.path && !seen.has(r.path)) { seen.add(r.path); cands.push({ path: r.path, thumb: r.path, label: r.label || `${shortName}定妆` }); }
+          const k = normalizeRefPathKey(r?.path);
+          if (k && !seen.has(k)) { seen.add(k); cands.push({ path: r.path, thumb: r.path, label: r.label || `${shortName}定妆` }); }
         }
         const isBusy = refPortraitBusyIds.has(liveNode.id);
         const grid = el("div", { class: "row", style: { gap: "10px", flexWrap: "wrap", alignItems: "flex-start" } });
         const isWide = ["three_view", "four_view"].includes(resolveRefPortraitView(liveNode)) || liveNode.portraitRatio === "16:9";
         for (const cand of cands.slice(0, 4)) {
-          const isLocked = cand.path === lockedPath;
+          const isLocked = lockedKey && normalizeRefPathKey(cand.path) === lockedKey;
           const card = el("div", {
             style: {
               position: "relative",
@@ -5108,7 +5137,7 @@ export async function renderCanvas(host, ctx, params = {}) {
    *   1) "confirm" (default): auto-generate casting -> show picker modal -> 1-click continue downstream.
    *   2) "auto": auto-generate casting -> auto-lock first image -> continue downstream immediately.
    */
-  async function ensureUpstreamStage1RefsReady(targetNodeId, { downstreamLabel = "后续节点", continueFn = null, skipFn = null } = {}) {
+  async function ensureUpstreamStage1RefsReady(targetNodeId, { downstreamLabel = "后续节点", continueFn = null, skipFn = null, allConfirmed = false, skipMultiCharCheck = false } = {}) {
     const pending = pendingStage1RefNodesFor(targetNodeId);
     if (!pending.length) return { ready: true };
 
@@ -5135,18 +5164,110 @@ export async function renderCanvas(host, ctx, params = {}) {
     }
 
     const mode = readStage1GateMode();
-    for (const rn of genRefs) {
-      const r = await runInlineRefPortrait(rn, false, {
+    if (genRefs.length === 1) {
+      const r = await runInlineRefPortrait(genRefs[0], allConfirmed, {
         fromAutoChain: true,
+        skipMultiCharCheck,
         onConfirmedContinue: () => {
           void (async () => {
-            const next = await ensureUpstreamStage1RefsReady(targetNodeId, { downstreamLabel, continueFn, skipFn });
+            const next = await ensureUpstreamStage1RefsReady(targetNodeId, { downstreamLabel, continueFn, skipFn, skipMultiCharCheck: true });
             if (next?.ready && typeof continueFn === "function") continueFn();
           })();
         },
       });
       if (!r?.ok) {
         return { ready: false, status: r?.status || "failed" };
+      }
+    } else {
+      // Pre-validate all character nodes before firing parallel requests (#640).
+      for (const rn of genRefs) {
+        const anchor = String(rn.defaultNote || "").trim();
+        const shortName = extractCharacterShortName(rn);
+        if (!anchor || /可补充外貌|可补充特征描述|可补充具体特征|具体外貌与穿搭锚点|角色五官发型与标志服饰锚点/.test(anchor)) {
+          toast(`请先在「${rn.title || shortName}」填写具体的角色外貌与穿搭描述（如发型、五官、服饰配色）`, "error");
+          focusCanvasNode(rn.id);
+          return { ready: false, status: "invalid" };
+        }
+        if (!skipMultiCharCheck && parseMultiCharacterCastingNote(anchor).length >= 2) {
+          await runInlineRefPortrait(rn, false, { fromAutoChain: true });
+          return { ready: false, status: "needs_split" };
+        }
+      }
+      const styleCode = inferCanvasPrimaryStyleCode();
+      const effModel = state.modelRef || primaryOutputNode()?.modelRef || "";
+      if (preflightGeneratePermissions({
+        modelRef: effModel,
+        items: [{ style1: styleCode, style2: "", layout: "", mode: "pure-image" }],
+        styles: catalog.styles,
+        layouts: catalog.layouts,
+        actionLabel: "继续并行生成角色定妆图",
+        onUnlocked: () => {
+          void (async () => {
+            const next = await ensureUpstreamStage1RefsReady(targetNodeId, { downstreamLabel, continueFn, skipFn, allConfirmed, skipMultiCharCheck: true });
+            if (next?.ready && typeof continueFn === "function") continueFn();
+          })();
+        },
+      })) {
+        return { ready: false, status: "need_unlock" };
+      }
+
+      const names = genRefs.map((rn) => extractCharacterShortName(rn)).join("、");
+      let startedToastShown = false;
+      const emitParallelToast = () => {
+        if (startedToastShown) return;
+        startedToastShown = true;
+        toast(`阶段 1/2：正在并行生成 ${genRefs.length} 位角色的定妆图（${names}）…`);
+      };
+      if (allConfirmed) emitParallelToast();
+
+      const results = await Promise.all(genRefs.map((rn) => runInlineRefPortrait(rn, allConfirmed, {
+        fromAutoChain: true,
+        silent: true,
+        deferConfirm: true,
+        skipPreflight: true,
+        skipMultiCharCheck: true,
+        onStarted: emitParallelToast,
+      })));
+
+      const needConfirms = results.filter((r) => r?.status === "need_confirm");
+      if (needConfirms.length) {
+        const sumCount = needConfirms.reduce((acc, r) => acc + (Number(r.count) || 1), 0);
+        const sumCents = needConfirms.reduce((acc, r) => acc + (Number(r.totalCents) || 0), 0);
+        const cNames = needConfirms.map((r) => r.rawTitle || "角色").join("、");
+        showModal(
+          `确认并行生成 ${needConfirms.length} 位角色定妆图`,
+          el("p", null, `将并行生成「${cNames}」共 ${sumCount} 张角色定妆参考图（1K，画风 ${styleCode}），预计共 ${money(sumCents)}。生成后将自动锁定用于后续套图，确认继续？`),
+          [
+            el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
+            el("button", {
+              type: "button",
+              class: "btn btn-primary",
+              onClick: () => {
+                closeModal();
+                void (async () => {
+                  const next = await ensureUpstreamStage1RefsReady(targetNodeId, {
+                    downstreamLabel,
+                    continueFn,
+                    skipFn,
+                    allConfirmed: true,
+                    skipMultiCharCheck: true,
+                  });
+                  if (next?.ready && typeof continueFn === "function") continueFn();
+                })();
+              },
+            }, "确认并行生成"),
+          ]
+        );
+        return { ready: false, status: "need_confirm" };
+      }
+
+      const failed = results.filter((r) => !r?.ok);
+      if (failed.length) {
+        if (failed.some((r) => r?.status === "need_unlock")) {
+          return { ready: false, status: "need_unlock" };
+        }
+        toast("部分角色定妆生成未完成，已成功锁定的角色已保留，请检查后重试", "error");
+        return { ready: false, status: failed[0]?.status || "failed" };
       }
     }
 
@@ -6212,7 +6333,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       const srcMode = node.sourceMode === "generate" ? "generate" : "upload";
       const curMode = node.refMode === "variants" ? "variants" : "bundle";
       const rawTitle = extractCharacterShortName(node);
-      const lockedPaths = new Set((node.refs || []).map((r) => r.path));
+      const lockedPaths = new Set((node.refs || []).map((r) => normalizeRefPathKey(r.path)).filter(Boolean));
       const lockCandidatePath = (cand) => {
         if (!cand?.path) return;
         const nextRef = {
@@ -6223,6 +6344,7 @@ export async function renderCanvas(host, ctx, params = {}) {
           source: "work",
         };
         node.refs = [nextRef];
+        expandedRefCandIds.delete(node.id);
         recordEdit(true);
       };
 
@@ -6357,14 +6479,17 @@ export async function renderCanvas(host, ctx, params = {}) {
           el("span", { class: "muted", style: { fontSize: "10.5px" } }, `画风 ${styleCode}`)
         ));
 
-        // Merge candidates from persisted genCandidates + active genRunId + locked refs
+        // Merge candidates from locked refs + active genRunId + persisted genCandidates
+        // using normalized path keys so the same image never appears twice (#640).
         const candList = [];
         const seenCand = new Set();
         const pushCand = (c) => {
-          if (!c?.path || seenCand.has(c.path)) return;
-          seenCand.add(c.path);
-          candList.push(c);
+          const key = normalizeRefPathKey(c?.path);
+          if (!key || seenCand.has(key)) return;
+          seenCand.add(key);
+          candList.push({ ...c, _key: key });
         };
+        for (const r of (node.refs || [])) pushCand({ path: r.path, thumb: r.path, label: r.label || `${rawTitle}定妆` });
         const liveRun = node.genRunId ? state.runsById.get(node.genRunId) : null;
         for (const im of (liveRun?.images || [])) {
           if (im && im.status === "done" && im.path) {
@@ -6372,7 +6497,6 @@ export async function renderCanvas(host, ctx, params = {}) {
           }
         }
         for (const c of (node.genCandidates || [])) pushCand(c);
-        for (const r of (node.refs || [])) pushCand({ path: r.path, thumb: r.path, label: r.label || `${rawTitle}定妆` });
 
         const isBusy = refPortraitBusyIds.has(node.id);
         body.appendChild(el("button", {
@@ -6386,37 +6510,65 @@ export async function renderCanvas(host, ctx, params = {}) {
         ));
 
         if (candList.length) {
-          const grid = el("div", { class: "pc-ref-cand-grid" });
-          candList.slice(0, 4).forEach((cand) => {
-            const isLocked = lockedPaths.has(cand.path);
-            const itemWrap = el("div", { class: "pc-ref-cand-item" + (isLocked ? " is-locked" : "") },
-              bindLocalImgFallback(el("img", {
-                src: localImg(cand.thumb || cand.path),
-                alt: cand.label || "角色定妆候选",
-                title: isLocked ? "当前已锁定用于后续套图（点击放大预览）" : "点击锁定这张定妆图用于后续套图",
+          const aspectClass = (curView === "three_view" || curView === "four_view")
+            ? "is-wide"
+            : (curView === "headshot" ? "is-square" : "is-tall");
+          const buildCandCard = (cand, isLocked, extraCls = "") => el("div", {
+            class: `pc-ref-cand-item${isLocked ? " is-locked" : ""}${extraCls ? " " + extraCls : ""}`,
+          },
+            bindLocalImgFallback(el("img", {
+              src: localImg(cand.thumb || cand.path),
+              alt: cand.label || "角色定妆候选",
+              title: isLocked ? "当前已锁定用于后续套图（点击放大预览）" : "点击锁定这张定妆图用于后续套图",
+              onClick: () => {
+                if (isLocked) openImageLightbox(cand.path, cand.label || `${rawTitle}定妆照`);
+                else lockCandidatePath(cand);
+              },
+            }), { compact: true }),
+            el("button", {
+              type: "button",
+              class: "pc-ref-cand-badge",
+              onClick: (e) => { e.stopPropagation(); lockCandidatePath(cand); },
+            }, isLocked ? "✓ 已锁定" : "设为锁定"),
+            el("button", {
+              type: "button",
+              class: "pc-ref-cand-zoom",
+              title: "放大查看大图",
+              onClick: (e) => { e.stopPropagation(); openImageLightbox(cand.path, cand.label || `${rawTitle}定妆照`); },
+            }, "🔍")
+          );
+
+          const lockedCand = candList.find((c) => lockedPaths.has(c._key));
+          const otherCands = lockedCand
+            ? candList.filter((c) => c._key !== lockedCand._key)
+            : [];
+
+          if (lockedCand) {
+            body.appendChild(el("div", { class: "pc-ref-cand-grid is-single" }, buildCandCard(lockedCand, true, aspectClass)));
+            if (otherCands.length > 0) {
+              const isExpanded = expandedRefCandIds.has(node.id);
+              body.appendChild(el("button", {
+                type: "button",
+                class: "pc-ref-cand-toggle",
                 onClick: () => {
-                  if (isLocked) openImageLightbox(cand.path, cand.label || `${rawTitle}定妆照`);
-                  else lockCandidatePath(cand);
+                  if (isExpanded) expandedRefCandIds.delete(node.id);
+                  else expandedRefCandIds.add(node.id);
+                  renderWorkspace();
                 },
-              }), { compact: true }),
-              el("button", {
-                type: "button",
-                class: "pc-ref-cand-badge",
-                onClick: (e) => { e.stopPropagation(); lockCandidatePath(cand); },
-              }, isLocked ? "✓ 已锁定" : "设为锁定"),
-              el("button", {
-                type: "button",
-                class: "pc-ref-cand-zoom",
-                title: "放大查看大图",
-                onClick: (e) => { e.stopPropagation(); openImageLightbox(cand.path, cand.label || `${rawTitle}定妆照`); },
-              }, "🔍")
-            );
-            grid.appendChild(itemWrap);
-          });
-          body.appendChild(grid);
+              }, isExpanded ? `收起其他 ${otherCands.length} 张候选 ▴` : `切换其他 ${otherCands.length} 张候选 ▾`));
+              if (isExpanded) {
+                body.appendChild(el("div", { class: "pc-ref-cand-grid" }, ...otherCands.slice(0, 4).map((c) => buildCandCard(c, false, ""))));
+              }
+            }
+          } else {
+            const isSingle = candList.length === 1;
+            body.appendChild(el("div", { class: "pc-ref-cand-grid" + (isSingle ? " is-single" : "") },
+              ...candList.slice(0, 4).map((c) => buildCandCard(c, false, isSingle ? aspectClass : ""))
+            ));
+          }
           body.appendChild(el("span", { class: "muted", style: { fontSize: "11px" } },
-            (node.refs || []).length
-              ? `✅ 已锁定「${rawTitle}」定妆图，将自动带入右侧后续所有套图（点击候选可切换）。`
+            lockedCand
+              ? `✅ 已锁定「${rawTitle}」定妆图，将自动带入右侧后续所有套图。`
               : "👆 点击上方任意定妆图即可锁定并传给右侧套图。"
           ));
         } else {
@@ -6590,7 +6742,9 @@ export async function renderCanvas(host, ctx, params = {}) {
       const stageGateBanner = pendingStage1.length
         ? el("div", { class: "pc-stage-gate-banner" },
             el("div", { class: "pc-stage-gate-text" },
-              `✨ 运行时将自动先完成「${pendingStage1[0].title || "角色定妆"}」${curStage1Mode === "auto" ? "并直跑本批套图" : "，确认选图后自动续跑"}`
+              pendingStage1.length > 1
+                ? `✨ 运行时将自动先并行完成 ${pendingStage1.length} 位角色定妆（${pendingStage1.map((rn) => extractCharacterShortName(rn)).join("、")}）${curStage1Mode === "auto" ? "并直跑本批套图" : "，确认选图后自动续跑"}`
+                : `✨ 运行时将自动先完成「${pendingStage1[0].title || "角色定妆"}」${curStage1Mode === "auto" ? "并直跑本批套图" : "，确认选图后自动续跑"}`
             ),
             el("div", { class: "row", style: { gap: "6px", flexShrink: 0, alignItems: "center" } },
               el("button", {
