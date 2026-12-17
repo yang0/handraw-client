@@ -1109,3 +1109,203 @@ func TestInspirationsSkipRedundantClassifyOnSite402AndRetryOnParseErr(t *testing
 	}
 }
 
+
+
+func TestInspirationHideAndNsfwFilter(t *testing.T) {
+	var mu sync.Mutex
+	var upstreamFeeds []string
+	var upstreamHidden []string
+	var upstreamPrefCalls []bool
+	var failUpstream atomic.Bool
+
+	mockSite := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if failUpstream.Load() {
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(`{"error":"upstream down"}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/inspirations/feed":
+			mu.Lock()
+			upstreamFeeds = append(upstreamFeeds, r.URL.RawQuery)
+			mu.Unlock()
+			hideNsfw := r.URL.Query().Get("hideNsfw") != "0"
+			items := []map[string]any{
+				{"id": "insp_1", "title": "Safe 1", "isNsfw": false},
+				{"id": "insp_2", "title": "Safe 2", "isNsfw": false},
+			}
+			if !hideNsfw {
+				items = append(items, map[string]any{"id": "insp_3", "title": "NSFW 3", "isNsfw": true})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":         true,
+				"items":      items,
+				"total":      len(items),
+				"offset":     0,
+				"nextOffset": len(items),
+				"hasMore":    false,
+				"hideNsfw":   hideNsfw,
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/me/hidden-inspirations":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			if id, ok := body["id"].(string); ok && id != "" {
+				upstreamHidden = append(upstreamHidden, id)
+			}
+			if ids, ok := body["ids"].([]any); ok {
+				for _, x := range ids {
+					if s, ok := x.(string); ok && s != "" {
+						upstreamHidden = append(upstreamHidden, s)
+					}
+				}
+			}
+			outIDs := append([]string(nil), upstreamHidden...)
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "ids": outIDs, "total": len(outIDs)})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/me/hidden-inspirations":
+			mu.Lock()
+			outIDs := append([]string(nil), upstreamHidden...)
+			mu.Unlock()
+			items := make([]map[string]any, 0, len(outIDs))
+			for _, id := range outIDs {
+				items = append(items, map[string]any{"id": id, "title": "Title " + id})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "ids": outIDs, "items": items, "total": len(outIDs)})
+		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/me/hidden-inspirations/") && strings.HasSuffix(r.URL.Path, "/unhide"):
+			id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/me/hidden-inspirations/"), "/unhide")
+			mu.Lock()
+			next := upstreamHidden[:0]
+			for _, x := range upstreamHidden {
+				if x != id {
+					next = append(next, x)
+				}
+			}
+			upstreamHidden = next
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "id": id, "hidden": false})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/me/preferences":
+			var body struct {
+				HideNsfw bool `json:"hideNsfw"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			upstreamPrefCalls = append(upstreamPrefCalls, body.HideNsfw)
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "hideNsfw": body.HideNsfw})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":"not found"}`))
+		}
+	}))
+	defer mockSite.Close()
+
+	srv, cancel := setupTestServer(t, mockSite.URL)
+	defer cancel()
+	h := srv.Handler()
+
+	// Default HideNsfw is true
+	if !settings.Get().HideNsfwEnabled() {
+		t.Fatalf("expected HideNsfwEnabled default true")
+	}
+
+	// Anonymous user cannot turn OFF hideNsfw
+	rrAnonPref := doReq(t, h, srv.Token, http.MethodPost, "/api/site/preferences/nsfw", map[string]any{"hideNsfw": false})
+	if rrAnonPref.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 when anon disables hideNsfw, got %d %s", rrAnonPref.Code, rrAnonPref.Body.String())
+	}
+
+	// Anonymous user CAN hide locally
+	rrAnonHide := doReq(t, h, srv.Token, http.MethodPost, "/api/site/inspirations/insp_1/hide", map[string]any{"reason": "skip"})
+	if rrAnonHide.Code != http.StatusOK {
+		t.Fatalf("anon hide failed: %d %s", rrAnonHide.Code, rrAnonHide.Body.String())
+	}
+
+	// Anonymous feed defaults to hideNsfw=1 and filters insp_1 while preserving nextOffset=2
+	rrFeed1 := doReq(t, h, srv.Token, http.MethodGet, "/api/site/inspirations?sort=latest&limit=24&hideNsfw=0", nil)
+	if rrFeed1.Code != http.StatusOK {
+		t.Fatalf("anon feed failed: %d %s", rrFeed1.Code, rrFeed1.Body.String())
+	}
+	var feed1 struct {
+		Items      []map[string]any `json:"items"`
+		NextOffset int              `json:"nextOffset"`
+		HideNsfw   bool             `json:"hideNsfw"`
+	}
+	_ = json.Unmarshal(rrFeed1.Body.Bytes(), &feed1)
+	if !feed1.HideNsfw {
+		t.Fatalf("expected anon feed forced hideNsfw=true")
+	}
+	if len(feed1.Items) != 1 || feed1.Items[0]["id"] != "insp_2" || feed1.NextOffset != 2 {
+		t.Fatalf("unexpected anon filtered feed: %+v", feed1)
+	}
+
+	// Unhide insp_1 and verify cached plaza payload still contains insp_1 (cache not mutated!)
+	rrUnhide := doReq(t, h, srv.Token, http.MethodPost, "/api/site/inspirations/insp_1/unhide", map[string]any{})
+	if rrUnhide.Code != http.StatusOK {
+		t.Fatalf("anon unhide failed: %d %s", rrUnhide.Code, rrUnhide.Body.String())
+	}
+	mu.Lock()
+	feedsBefore := len(upstreamFeeds)
+	mu.Unlock()
+	rrFeed2 := doReq(t, h, srv.Token, http.MethodGet, "/api/site/inspirations?sort=latest&limit=24", nil)
+	var feed2 struct {
+		Items  []map[string]any `json:"items"`
+		Cached bool             `json:"cached"`
+	}
+	_ = json.Unmarshal(rrFeed2.Body.Bytes(), &feed2)
+	if !feed2.Cached || len(feed2.Items) != 2 {
+		t.Fatalf("expected cached payload with 2 unmutated items, got cached=%v len=%d", feed2.Cached, len(feed2.Items))
+	}
+	mu.Lock()
+	if len(upstreamFeeds) != feedsBefore {
+		t.Fatalf("expected cache hit without upstream call, got %d -> %d", feedsBefore, len(upstreamFeeds))
+	}
+	mu.Unlock()
+
+	// Log in and test NSFW toggle + separate safe/all cache bucket + offline fallback
+	_ = secrets.Set(secrets.SiteToken, "hwt_test_token")
+	t.Cleanup(func() { _ = secrets.Delete(secrets.SiteToken) })
+	_, _ = settings.Update(func(st *settings.Settings) error {
+		st.HideNsfw = nil
+		return nil
+	})
+	if !srv.Site.LoggedIn() {
+		t.Skip("site client requires active token reload in this harness")
+	}
+
+	rrPrefOff := doReq(t, h, srv.Token, http.MethodPost, "/api/site/preferences/nsfw", map[string]any{"hideNsfw": false})
+	if rrPrefOff.Code != http.StatusOK {
+		t.Fatalf("auth disable hideNsfw failed: %d %s", rrPrefOff.Code, rrPrefOff.Body.String())
+	}
+	if settings.Get().HideNsfwEnabled() {
+		t.Fatalf("expected HideNsfwEnabled false after toggle")
+	}
+	mu.Lock()
+	if len(upstreamPrefCalls) != 1 || upstreamPrefCalls[0] {
+		t.Fatalf("expected upstream preference call [false], got %v", upstreamPrefCalls)
+	}
+	mu.Unlock()
+
+	rrAll := doReq(t, h, srv.Token, http.MethodGet, "/api/site/inspirations?sort=latest&limit=24", nil)
+	var feedAll struct {
+		Items    []map[string]any `json:"items"`
+		HideNsfw bool             `json:"hideNsfw"`
+	}
+	_ = json.Unmarshal(rrAll.Body.Bytes(), &feedAll)
+	if feedAll.HideNsfw || len(feedAll.Items) != 3 {
+		t.Fatalf("expected 3 items in all bucket, got hideNsfw=%v len=%d", feedAll.HideNsfw, len(feedAll.Items))
+	}
+
+	// Hide while upstream is offline still persists locally and returns syncError
+	failUpstream.Store(true)
+	rrOffHide := doReq(t, h, srv.Token, http.MethodPost, "/api/site/inspirations/insp_2/hide", map[string]any{})
+	if rrOffHide.Code != http.StatusOK {
+		t.Fatalf("offline hide failed: %d %s", rrOffHide.Code, rrOffHide.Body.String())
+	}
+	var offRes map[string]any
+	_ = json.Unmarshal(rrOffHide.Body.Bytes(), &offRes)
+	if offRes["synced"] != false || offRes["syncError"] == "" {
+		t.Fatalf("expected synced=false with syncError, got %+v", offRes)
+	}
+}

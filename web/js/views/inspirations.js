@@ -29,11 +29,12 @@ const INSP_BATCH_SIZE = 24;
 function buildInfiniteFeedFooter({
   loadedCount,
   total,
+  hasMore,
   loadingMore,
   lastError,
   onLoadMore,
 }) {
-  const hasMoreGlobal = loadedCount < total;
+  const hasMoreGlobal = typeof hasMore === "boolean" ? hasMore : loadedCount < total;
 
   if (loadingMore) {
     return el("div", { class: "pp-feed-status" },
@@ -126,6 +127,8 @@ function writePlazaCacheEntry(cacheKey, res) {
   const entry = {
     items: res.items,
     total: Number(res.total ?? res.items.length),
+    nextOffset: Number.isFinite(Number(res.nextOffset)) ? Number(res.nextOffset) : res.items.length,
+    hasMore: typeof res.hasMore === "boolean" ? res.hasMore : (res.items.length < Number(res.total ?? res.items.length)),
     siteBase: res.siteBase || "https://handraw-style.com",
     cachedAt: Date.now(),
   };
@@ -3642,8 +3645,57 @@ async function renderPlazaTab(stage, ctx) {
     placeholder: "搜索社区灵感、提示词、标签…",
     style: { maxWidth: "280px" },
   });
-  const pricePills = el("div", { class: "row", style: { gap: "6px" } });
+  const pricePills = el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } });
+  const filterTools = el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } });
   const gridWrap = el("div");
+
+  const isPersonalScope = (sc) => sc === "mine" || sc === "unlocked" || sc === "favorited" || sc === "favorites" || sc === "collected";
+  const plazaHiddenSet = new Set();
+  let plazaHideNsfw = true;
+  let plazaPrefBusy = false;
+  let undoToastEl = null;
+  let undoToastTimer = null;
+
+  const dismissUndoToast = () => {
+    if (undoToastTimer) {
+      clearTimeout(undoToastTimer);
+      undoToastTimer = null;
+    }
+    if (undoToastEl && undoToastEl.parentNode) {
+      undoToastEl.parentNode.removeChild(undoToastEl);
+    }
+    undoToastEl = null;
+  };
+
+  const nsfwToggleBtn = el("button", {
+    type: "button",
+    class: "pill-btn insp-nsfw-btn is-safe",
+    "aria-pressed": "true",
+    title: "当前已一键屏蔽 18+/擦边内容，点击切换显示",
+    onClick: () => handleTogglePlazaNsfw(),
+  }, "🔞 已屏蔽擦边");
+
+  const hiddenManageBtn = el("button", {
+    type: "button",
+    class: "pill-btn",
+    title: "查看并管理已屏蔽的灵感",
+    onClick: () => openHiddenInspirationsModal(),
+  }, "已屏蔽");
+
+  const syncFilterToolLabels = () => {
+    nsfwToggleBtn.classList.toggle("is-safe", plazaHideNsfw);
+    nsfwToggleBtn.classList.toggle("is-all", !plazaHideNsfw);
+    nsfwToggleBtn.setAttribute("aria-pressed", plazaHideNsfw ? "true" : "false");
+    nsfwToggleBtn.disabled = plazaPrefBusy;
+    nsfwToggleBtn.textContent = plazaHideNsfw ? "🔞 已屏蔽擦边" : "🔞 显示全部";
+    nsfwToggleBtn.title = plazaHideNsfw
+      ? "当前已一键屏蔽 18+/擦边内容，点击切换显示"
+      : "当前显示全部内容（含 18+/擦边），点击一键屏蔽";
+    const cnt = plazaHiddenSet.size;
+    hiddenManageBtn.textContent = cnt > 0 ? `已屏蔽 (${cnt})` : "已屏蔽";
+  };
+
+  filterTools.append(nsfwToggleBtn, hiddenManageBtn);
 
   const drawPricePills = () => {
     clear(pricePills);
@@ -3689,7 +3741,10 @@ async function renderPlazaTab(stage, ctx) {
       onClick: () => ctx.go("inspirations", { tab: "vault" }),
     }, "去分享我的提示词赚积分 →")
   ));
-  stage.appendChild(el("div", { class: "row", style: { justifyContent: "space-between", flexWrap: "wrap", gap: "10px" } }, searchIn, pricePills));
+  stage.appendChild(el("div", { class: "row", style: { justifyContent: "space-between", flexWrap: "wrap", gap: "10px" } },
+    el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap", flex: "1", minWidth: "240px" } }, searchIn, pricePills),
+    filterTools
+  ));
   stage.appendChild(gridWrap);
 
   let plazaLoadSeq = 0;
@@ -3698,9 +3753,178 @@ async function renderPlazaTab(stage, ctx) {
   let plazaFooterEl = null;
   let plazaSentinelEl = null;
   let plazaLoadedInWindow = 0;
+  let plazaNextOffset = 0;
+  let plazaHasMore = false;
+  let plazaBackfillCount = 0;
   let plazaTotal = 0;
   let plazaLoadingMore = false;
   let plazaLastError = "";
+
+  const showUndoHideToast = (id, title, onUndo) => {
+    dismissUndoToast();
+    const label = String(title || "该灵感").slice(0, 18);
+    undoToastEl = el("div", { class: "insp-undo-toast", role: "status", "aria-live": "polite" },
+      el("span", { class: "insp-undo-toast-text" }, `已屏蔽「${label}」`),
+      el("button", {
+        type: "button",
+        class: "btn btn-sm btn-primary",
+        onClick: async () => {
+          dismissUndoToast();
+          await onUndo?.(id);
+        },
+      }, "撤销"),
+      el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        onClick: () => {
+          dismissUndoToast();
+          openHiddenInspirationsModal();
+        },
+      }, "已屏蔽列表")
+    );
+    document.body.appendChild(undoToastEl);
+    undoToastTimer = setTimeout(dismissUndoToast, 5000);
+  };
+
+  const handleUnhidePlazaItem = async (id, { reload = true } = {}) => {
+    const clean = String(id || "").trim();
+    if (!clean) return;
+    plazaHiddenSet.delete(clean);
+    syncFilterToolLabels();
+    try {
+      const resp = await api("POST", `/api/site/inspirations/${encodeURIComponent(clean)}/unhide`, {});
+      if (resp && resp.syncError) {
+        toast("已在本地取消屏蔽，云端同步稍后重试");
+      } else {
+        toast("已取消屏蔽");
+      }
+      if (reload) loadPlaza();
+    } catch (err) {
+      plazaHiddenSet.add(clean);
+      syncFilterToolLabels();
+      toast(err?.message || "取消屏蔽失败");
+    }
+  };
+
+  const openHiddenInspirationsModal = async () => {
+    const wrap = el("div", { class: "col", style: { gap: "8px", maxHeight: "60vh", overflowY: "auto" } },
+      el("p", { class: "muted" }, "正在加载已屏蔽列表…")
+    );
+    showModal("已屏蔽的灵感", wrap, [
+      el("button", { type: "button", class: "btn", onClick: closeModal }, "关闭"),
+    ]);
+    try {
+      const res = await api("GET", "/api/site/inspirations/hidden?limit=60&offset=0");
+      if (Array.isArray(res?.ids)) {
+        plazaHiddenSet.clear();
+        res.ids.forEach((x) => { if (x) plazaHiddenSet.add(String(x)); });
+        syncFilterToolLabels();
+      }
+      const list = Array.isArray(res?.items) ? res.items : [];
+      const siteBase = String(res?.siteBase || "https://handraw-style.com").replace(/\/+$/, "");
+      clear(wrap);
+      if (res?.localOnly && list.length > 0) {
+        wrap.appendChild(el("p", { class: "muted", style: { fontSize: "12px", margin: "0 0 4px" } },
+          isLoggedIn() ? "当前离线，仅展示本机已屏蔽记录。" : "当前未登录，屏蔽记录保存在本机，登录后将自动同步。"
+        ));
+      }
+      if (!list.length) {
+        wrap.appendChild(el("p", { class: "muted" }, "暂无已屏蔽的灵感。"));
+        return;
+      }
+      list.forEach((entry) => {
+        const eid = String(entry.id || entry.targetId || "").trim();
+        const rawImg = String(entry.imageUrl || "");
+        const thumbUrl = rawImg ? (/^https?:\/\//i.test(rawImg) ? rawImg : `${siteBase}/${rawImg.replace(/^\/+/, "")}`) : "";
+        let rowEl = null;
+        rowEl = el("div", { class: "insp-hidden-row" },
+          thumbUrl
+            ? el("img", { class: "insp-hidden-row-thumb", src: remoteThumb(thumbUrl, 160), alt: entry.title || "已屏蔽灵感", loading: "lazy" })
+            : el("div", { class: "insp-hidden-row-thumb insp-hidden-row-thumb-empty" }, "图"),
+          el("div", { class: "insp-hidden-row-meta" },
+            el("div", { class: "insp-hidden-row-title" }, entry.title || `灵感 #${eid.slice(0, 12)}`),
+            el("div", { class: "insp-hidden-row-sub muted" },
+              [entry.authorName ? `@${entry.authorName}` : "", entry.hiddenAt ? String(entry.hiddenAt).slice(0, 10) : ""].filter(Boolean).join(" · ")
+            )
+          ),
+          el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            onClick: async (e) => {
+              e.currentTarget.disabled = true;
+              await handleUnhidePlazaItem(eid, { reload: true });
+              if (rowEl && rowEl.parentNode) rowEl.parentNode.removeChild(rowEl);
+              if (!wrap.querySelector(".insp-hidden-row")) {
+                clear(wrap);
+                wrap.appendChild(el("p", { class: "muted" }, "暂无已屏蔽的灵感。"));
+              }
+            },
+          }, "取消屏蔽")
+        );
+        wrap.appendChild(rowEl);
+      });
+    } catch (err) {
+      clear(wrap);
+      wrap.appendChild(el("p", { class: "muted" }, `读取失败：${err?.message || "网络异常"}`));
+    }
+  };
+
+  const applyNsfwPreference = async (nextVal) => {
+    const prev = plazaHideNsfw;
+    plazaHideNsfw = Boolean(nextVal);
+    plazaPrefBusy = true;
+    syncFilterToolLabels();
+    if (plazaHideNsfw && plazaGridEl) {
+      plazaGridEl.querySelectorAll('[data-plaza-nsfw="1"]').forEach((node) => {
+        if (node.parentNode) node.parentNode.removeChild(node);
+      });
+    }
+    try {
+      const resp = await api("POST", "/api/site/preferences/nsfw", { hideNsfw: plazaHideNsfw });
+      if (resp && typeof resp.hideNsfw === "boolean") plazaHideNsfw = resp.hideNsfw;
+      if (resp && resp.syncError) {
+        toast("已在本地更新安全过滤，云端同步稍后重试");
+      } else {
+        toast(plazaHideNsfw ? "已开启 18+/擦边内容屏蔽" : "已关闭安全过滤，显示全部灵感");
+      }
+      plazaMemoryCache.clear();
+      loadPlaza();
+    } catch (err) {
+      plazaHideNsfw = prev;
+      const msg = err?.message || "更新安全过滤失败";
+      toast(/登录|401|未登录/i.test(msg) ? "请先登录手绘风账号后再关闭 18+ 屏蔽" : msg);
+    } finally {
+      plazaPrefBusy = false;
+      syncFilterToolLabels();
+    }
+  };
+
+  const handleTogglePlazaNsfw = () => {
+    if (plazaPrefBusy) return;
+    if (!plazaHideNsfw) {
+      void applyNsfwPreference(true);
+      return;
+    }
+    if (!isLoggedIn()) {
+      toast("请先在「设置 → 账号」登录手绘风账号后再显示 18+ 内容");
+      ctx.go("settings", { anchor: "settings-account" });
+      return;
+    }
+    const body = el("p", { class: "muted", style: { lineHeight: "1.6", margin: "4px 0 8px" } },
+      "关闭安全过滤后，社区灵感广场将展示已标记为 18+ 或擦边风格的作品。请确认你已满 18 周岁；你随时可以再次点击顶部按钮一键屏蔽。"
+    );
+    showModal("确认显示 18+ / 擦边内容", body, [
+      el("button", { type: "button", class: "btn", onClick: closeModal }, "保持屏蔽"),
+      el("button", {
+        type: "button",
+        class: "btn btn-primary",
+        onClick: () => {
+          closeModal();
+          void applyNsfwPreference(false);
+        },
+      }, "我已满 18 周岁，确认显示"),
+    ]);
+  };
 
   async function loadPlaza() {
     const reqSeq = ++plazaLoadSeq;
@@ -3710,15 +3934,20 @@ async function renderPlazaTab(stage, ctx) {
     plazaFooterEl = null;
     plazaSentinelEl = null;
     plazaLoadedInWindow = 0;
+    plazaNextOffset = 0;
+    plazaHasMore = false;
+    plazaBackfillCount = 0;
     plazaLoadingMore = false;
     plazaLastError = "";
 
     const [scope, sort] = String(viewState.plazaFilter || "all:latest").split(":");
+    const personal = isPersonalScope(scope);
     const limit = INSP_BATCH_SIZE;
     const offset = 0;
     const qs = new URLSearchParams({ limit: String(limit), offset: String(offset), sort: sort || "latest" });
     if (viewState.plazaQ) qs.set("q", viewState.plazaQ);
     if (scope && scope !== "all") qs.set("pricing", scope);
+    if (!personal) qs.set("hideNsfw", plazaHideNsfw ? "1" : "0");
     const cacheKey = qs.toString();
 
     const buildPlazaCardEl = (it, siteBase, onCacheMutated) => {
@@ -3846,14 +4075,67 @@ async function renderPlazaTab(stage, ctx) {
           }
         });
 
-        return el("article", {
+        let cardEl = null;
+        const hideBtn = !personal ? el("button", {
+          type: "button",
+          class: "insp-hide-btn",
+          "aria-label": `不感兴趣，屏蔽 ${it.title || "此灵感"}`,
+          title: "不感兴趣 / 屏蔽此图",
+          onClick: async (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            const iid = String(it.id || "").trim();
+            if (!iid) return;
+            plazaHiddenSet.add(iid);
+            syncFilterToolLabels();
+            if (cardEl && cardEl.parentNode) cardEl.parentNode.removeChild(cardEl);
+            plazaLoadedInWindow = Math.max(0, plazaLoadedInWindow - 1);
+            const curPayload = onCacheMutated?.();
+            if (curPayload && Array.isArray(curPayload.items)) {
+              curPayload.items = curPayload.items.filter((x) => String(x?.id || "") !== iid);
+              writePlazaCacheEntry(cacheKey, curPayload);
+            }
+            renderPlazaFooter();
+            showUndoHideToast(iid, it.title, (uid) => handleUnhidePlazaItem(uid, { reload: true }));
+            try {
+              const resp = await api("POST", `/api/site/inspirations/${encodeURIComponent(iid)}/hide`, {});
+              if (resp && resp.syncError) {
+                toast("已在本地屏蔽，云端同步稍后重试");
+              }
+            } catch (err) {
+              plazaHiddenSet.delete(iid);
+              syncFilterToolLabels();
+              toast(err?.message || "屏蔽失败，请稍后重试");
+              loadPlaza();
+            }
+          },
+        }, "✕") : null;
+
+        cardEl = el("article", {
           class: "style-card insp-card",
-          onClick: () => openInspirationRemixModal(it.id, ctx, { title: it.title, siteBase, onUnlocked: loadPlaza }),
+          dataset: { plazaId: it.id, plazaNsfw: it.isNsfw ? "1" : "0" },
+          onClick: () => openInspirationRemixModal(it.id, ctx, {
+            title: it.title,
+            siteBase,
+            onUnlocked: loadPlaza,
+            onHiddenChanged: (hid, isHidden) => {
+              if (isHidden) plazaHiddenSet.add(String(hid));
+              else plazaHiddenSet.delete(String(hid));
+              syncFilterToolLabels();
+              plazaMemoryCache.clear();
+              loadPlaza();
+            },
+          }),
         },
+          hideBtn,
           imgUrl ? el("img", { class: "style-thumb", src: remoteThumb(imgUrl, 480), alt: it.title || "", loading: "lazy" }) : null,
           el("div", { class: "style-body" },
             el("div", { class: "row", style: { justifyContent: "space-between", gap: "4px", flexWrap: "wrap" } },
-              el("span", { class: "badge " + (locked ? "badge-accent" : "badge-ok") }, locked ? `🔒 ${price} 积分解锁` : `🔓 已解锁 (${price} 积分)`),
+              el("div", { class: "row", style: { gap: "4px", flexWrap: "wrap" } },
+                el("span", { class: "badge " + (locked ? "badge-accent" : "badge-ok") }, locked ? `🔒 ${price} 积分解锁` : `🔓 已解锁 (${price} 积分)`),
+                it.isNsfw ? el("span", { class: "badge badge-nsfw" }, "18+") : null,
+                (personal && (it.hidden || plazaHiddenSet.has(String(it.id)))) ? el("span", { class: "badge" }, "已屏蔽") : null
+              ),
               el("span", { class: "muted", style: { fontSize: "11.5px" } }, `${it.unlockCount || 0} 解锁 · 💬 ${it.commentCount || 0}`)
             ),
             el("div", { class: "style-name", title: it.title }, it.title || "社区灵感"),
@@ -3864,14 +4146,16 @@ async function renderPlazaTab(stage, ctx) {
             el("div", { class: "insp-social-actions" }, likeBtn, favBtn)
           )
         );
+        return cardEl;
     };
 
     const renderPlazaFooter = () => {
       if (!plazaFooterEl) return;
       clear(plazaFooterEl);
       plazaFooterEl.appendChild(buildInfiniteFeedFooter({
-        loadedCount: plazaLoadedInWindow,
+        loadedCount: Math.max(plazaLoadedInWindow, plazaNextOffset),
         total: plazaTotal,
+        hasMore: plazaHasMore,
         loadingMore: plazaLoadingMore,
         lastError: plazaLastError,
         onLoadMore: loadNextPlazaBatch,
@@ -3881,7 +4165,7 @@ async function renderPlazaTab(stage, ctx) {
     let activePlazaPayload = null;
     const loadNextPlazaBatch = async () => {
       if (plazaLoadingMore || !plazaGridEl || !gridWrap.isConnected) return;
-      if (plazaLoadedInWindow >= plazaTotal) {
+      if (!plazaHasMore) {
         renderPlazaFooter();
         return;
       }
@@ -3889,21 +4173,30 @@ async function renderPlazaTab(stage, ctx) {
       plazaLastError = "";
       renderPlazaFooter();
 
-      const nextQs = new URLSearchParams({ limit: String(INSP_BATCH_SIZE), offset: String(plazaLoadedInWindow), sort: sort || "latest" });
+      const reqOffset = plazaNextOffset;
+      const nextQs = new URLSearchParams({ limit: String(INSP_BATCH_SIZE), offset: String(reqOffset), sort: sort || "latest" });
       if (viewState.plazaQ) nextQs.set("q", viewState.plazaQ);
       if (scope && scope !== "all") nextQs.set("pricing", scope);
+      if (!personal) nextQs.set("hideNsfw", plazaHideNsfw ? "1" : "0");
 
       try {
         const nextRes = await api("GET", `/api/site/inspirations?${nextQs.toString()}`);
         if (reqSeq !== plazaLoadSeq || !gridWrap.isConnected || !plazaGridEl) return;
-        const nextItems = nextRes?.items || [];
+        const rawBatch = nextRes?.items || [];
+        const nextItems = personal
+          ? rawBatch
+          : rawBatch.filter((it) => it && !plazaHiddenSet.has(String(it.id)) && (!plazaHideNsfw || !it.isNsfw));
         const nextSiteBase = (nextRes?.siteBase || activePlazaPayload?.siteBase || "https://handraw-style.com").replace(/\/+$/, "");
         plazaTotal = Number(nextRes?.total ?? plazaTotal);
+        const respNextOff = Number(nextRes?.nextOffset);
+        plazaNextOffset = Number.isFinite(respNextOff) && respNextOff >= reqOffset
+          ? respNextOff
+          : (reqOffset + rawBatch.length);
+        const progressed = plazaNextOffset > reqOffset;
+        plazaHasMore = progressed && (typeof nextRes?.hasMore === "boolean" ? nextRes.hasMore : plazaNextOffset < plazaTotal);
         if (nextItems.length > 0) {
           plazaGridEl.append(...nextItems.map((it) => buildPlazaCardEl(it, nextSiteBase, () => activePlazaPayload)));
           plazaLoadedInWindow += nextItems.length;
-        } else {
-          plazaTotal = plazaLoadedInWindow;
         }
       } catch (e) {
         if (reqSeq !== plazaLoadSeq || !gridWrap.isConnected) return;
@@ -3912,6 +4205,10 @@ async function renderPlazaTab(stage, ctx) {
         if (reqSeq === plazaLoadSeq && gridWrap.isConnected) {
           plazaLoadingMore = false;
           renderPlazaFooter();
+          if (plazaLoadedInWindow < 8 && plazaHasMore && plazaBackfillCount < 2 && !plazaLastError) {
+            plazaBackfillCount += 1;
+            void loadNextPlazaBatch();
+          }
         }
       }
     };
@@ -3919,13 +4216,18 @@ async function renderPlazaTab(stage, ctx) {
     const renderPlazaPayload = (res) => {
       activePlazaPayload = res;
       const siteBase = (res.siteBase || "https://handraw-style.com").replace(/\/+$/, "");
-      const items = res.items || [];
-      plazaTotal = Number(res.total ?? items.length);
+      const rawItems = res.items || [];
+      const items = personal
+        ? rawItems
+        : rawItems.filter((it) => it && !plazaHiddenSet.has(String(it.id)) && (!plazaHideNsfw || !it.isNsfw));
+      plazaTotal = Number(res.total ?? rawItems.length);
+      plazaNextOffset = Number.isFinite(Number(res.nextOffset)) ? Number(res.nextOffset) : rawItems.length;
+      plazaHasMore = typeof res.hasMore === "boolean" ? res.hasMore : plazaNextOffset < plazaTotal;
       plazaObserver?.disconnect();
       plazaObserver = null;
       clear(gridWrap);
 
-      if (!items.length) {
+      if (!items.length && !plazaHasMore) {
         gridWrap.appendChild(el("div", { class: "card col insp-empty" },
           el("h3", { style: { margin: 0 } }, "广场正在等待第一批灵感分享者！"),
           el("p", { class: "muted", style: { margin: "4px 0 8px" } }, "成为首批分享者：在「我的灵感库」分享 1 张好图和提示词，设置 1~20 积分解锁即可赚取 80% 创作者分成。"),
@@ -3945,6 +4247,10 @@ async function renderPlazaTab(stage, ctx) {
       gridWrap.append(plazaGridEl, plazaSentinelEl, plazaFooterEl);
       renderPlazaFooter();
       plazaObserver = bindFeedSentinelObserver(plazaSentinelEl, gridWrap, loadNextPlazaBatch);
+      if (plazaLoadedInWindow < 8 && plazaHasMore && plazaBackfillCount < 2) {
+        plazaBackfillCount += 1;
+        void loadNextPlazaBatch();
+      }
     };
 
     const silentRefreshPlaza = async (baselinePayload) => {
@@ -3999,6 +4305,22 @@ async function renderPlazaTab(stage, ctx) {
         el("button", { type: "button", class: "btn btn-sm", onClick: loadPlaza }, "重试")
       ));
     }
+  }
+
+  try {
+    const syncRes = await api("GET", "/api/site/inspirations/hidden?limit=1&merge=1");
+    if (stage.isConnected && syncRes) {
+      if (Array.isArray(syncRes.ids)) {
+        plazaHiddenSet.clear();
+        syncRes.ids.forEach((x) => { if (x) plazaHiddenSet.add(String(x)); });
+      }
+      if (typeof syncRes.hideNsfw === "boolean") {
+        plazaHideNsfw = syncRes.hideNsfw;
+      }
+      syncFilterToolLabels();
+    }
+  } catch {
+    // non-fatal: proceed with default safe filter & backend-side SQLite filtering
   }
 
   await loadPlaza();

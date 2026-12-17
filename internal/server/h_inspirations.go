@@ -2433,6 +2433,9 @@ func (s *Server) siteWorkUnlock(w http.ResponseWriter, r *http.Request) (any, er
 const (
 	inspPlazaCacheKind      = "insp_plaza_cache"
 	inspPlazaStaleThreshold = 30 * time.Second
+	inspHiddenSetKind       = "insp_hidden_set"
+	inspHiddenSetDocID      = "default"
+	maxHiddenInspirations   = 2000
 )
 
 type plazaFeedCacheEntry struct {
@@ -2578,21 +2581,202 @@ func (s *Server) refreshPlazaCacheAsync(docID, upstreamEP, qs string) {
 	}()
 }
 
+type hiddenInspirationDoc struct {
+	IDs       []string `json:"ids"`
+	UpdatedAt int64    `json:"updatedAt"`
+}
+
+func normalizeHiddenIDs(raw []string) []string {
+	if len(raw) == 0 {
+		return []string{}
+	}
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, r := range raw {
+		id := strings.TrimSpace(r)
+		if id == "" || id == "__EMPTY__" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+		if len(out) >= maxHiddenInspirations {
+			break
+		}
+	}
+	return out
+}
+
+func (s *Server) loadHiddenInspirationIDs() []string {
+	if s.DB == nil {
+		return []string{}
+	}
+	doc, err := s.DB.GetDoc(inspHiddenSetKind, inspHiddenSetDocID)
+	if err != nil || len(doc.Data) < 2 {
+		return []string{}
+	}
+	var payload hiddenInspirationDoc
+	if err := json.Unmarshal(doc.Data, &payload); err != nil {
+		return []string{}
+	}
+	return normalizeHiddenIDs(payload.IDs)
+}
+
+func (s *Server) saveHiddenInspirationIDs(ids []string) error {
+	if s.DB == nil {
+		return nil
+	}
+	clean := normalizeHiddenIDs(ids)
+	raw, err := json.Marshal(hiddenInspirationDoc{
+		IDs:       clean,
+		UpdatedAt: time.Now().UnixMilli(),
+	})
+	if err != nil {
+		return err
+	}
+	return s.DB.PutDoc(&store.Doc{
+		Kind: inspHiddenSetKind,
+		ID:   inspHiddenSetDocID,
+		Name: inspHiddenSetDocID,
+		Data: raw,
+	})
+}
+
+func isPersonalPlazaPricing(pricing string) bool {
+	switch strings.ToLower(strings.TrimSpace(pricing)) {
+	case "mine", "unlocked", "favorited", "favorites", "collected":
+		return true
+	default:
+		return false
+	}
+}
+
+func jsonIntField(m map[string]any, key string) (int, bool) {
+	if m == nil {
+		return 0, false
+	}
+	v, ok := m[key]
+	if !ok || v == nil {
+		return 0, false
+	}
+	switch n := v.(type) {
+	case float64:
+		return int(n), true
+	case int:
+		return n, true
+	case int64:
+		return int(n), true
+	default:
+		return 0, false
+	}
+}
+
+func applyHiddenFilterToPlazaPayload(payload map[string]any, hiddenIDs []string, includeHidden, hideNsfw bool) map[string]any {
+	if payload == nil {
+		payload = map[string]any{}
+	}
+	hiddenSet := make(map[string]struct{}, len(hiddenIDs))
+	for _, id := range hiddenIDs {
+		hiddenSet[id] = struct{}{}
+	}
+	rawItems, _ := payload["items"].([]any)
+	rawCount := len(rawItems)
+	offset, _ := jsonIntField(payload, "offset")
+	total, hasTotal := jsonIntField(payload, "total")
+	nextOffset, hasNextOffset := jsonIntField(payload, "nextOffset")
+	if !hasNextOffset {
+		nextOffset = offset + rawCount
+	}
+	filtered := make([]any, 0, rawCount)
+	hiddenFiltered := 0
+	if prev, ok := jsonIntField(payload, "hiddenFilteredCount"); ok && prev > 0 {
+		hiddenFiltered = prev
+	}
+	for _, raw := range rawItems {
+		item, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		id := strings.TrimSpace(fmt.Sprint(item["id"]))
+		_, isLocalHidden := hiddenSet[id]
+		isHidden := isLocalHidden
+		if b, ok := item["hidden"].(bool); ok && b {
+			isHidden = true
+		}
+		if isHidden && !includeHidden {
+			if !isLocalHidden {
+				// already counted or flagged upstream
+			} else {
+				hiddenFiltered++
+			}
+			continue
+		}
+		if hideNsfw && !includeHidden {
+			if nsfw, ok := item["isNsfw"].(bool); ok && nsfw {
+				continue
+			}
+		}
+		item["hidden"] = isHidden
+		filtered = append(filtered, item)
+	}
+	payload["items"] = filtered
+	payload["nextOffset"] = nextOffset
+	if _, ok := payload["hasMore"].(bool); !ok {
+		if hasTotal {
+			payload["hasMore"] = nextOffset < total
+		} else {
+			payload["hasMore"] = false
+		}
+	}
+	payload["hiddenFilteredCount"] = hiddenFiltered
+	payload["hideNsfw"] = hideNsfw
+	return payload
+}
+
 func (s *Server) siteInspirationsFeed(w http.ResponseWriter, r *http.Request) (any, error) {
 	vals := r.URL.Query()
 	forceRefresh := vals.Get("refresh") == "1"
 	vals.Del("refresh")
+	loggedIn := s.Site != nil && s.Site.LoggedIn()
+	pricing := vals.Get("pricing")
+	isPersonal := isPersonalPlazaPricing(pricing)
+	includeHidden := isPersonal
+	if rawInc := strings.ToLower(strings.TrimSpace(vals.Get("includeHidden"))); rawInc == "1" || rawInc == "true" {
+		includeHidden = true
+	}
+
+	hideNsfw := settings.Get().HideNsfwEnabled()
+	if rawHide := strings.ToLower(strings.TrimSpace(vals.Get("hideNsfw"))); rawHide != "" {
+		hideNsfw = rawHide != "0" && rawHide != "false" && rawHide != "off"
+	}
+	if !loggedIn || isPersonal {
+		if isPersonal {
+			hideNsfw = false
+		} else {
+			hideNsfw = true
+		}
+	}
+	if !isPersonal {
+		if hideNsfw {
+			vals.Set("hideNsfw", "1")
+		} else {
+			vals.Set("hideNsfw", "0")
+		}
+	}
+
 	qs := vals.Encode()
 	ep := "/api/inspirations/feed"
 	if qs != "" {
 		ep += "?" + qs
 	}
-	loggedIn := s.Site != nil && s.Site.LoggedIn()
 	siteBase := ""
 	if s.Site != nil {
 		siteBase = s.Site.Base()
 	}
 	docID := plazaCacheDocID(loggedIn, vals)
+	hiddenIDs := s.loadHiddenInspirationIDs()
 
 	if !forceRefresh {
 		if entry, ok := s.getPlazaCache(docID); ok && entry.SiteBase == siteBase {
@@ -2601,7 +2785,7 @@ func (s *Server) siteInspirationsFeed(w http.ResponseWriter, r *http.Request) (a
 			if time.Since(time.UnixMilli(entry.FetchedAt)) > inspPlazaStaleThreshold {
 				s.refreshPlazaCacheAsync(docID, ep, qs)
 			}
-			return out, nil
+			return applyHiddenFilterToPlazaPayload(out, hiddenIDs, includeHidden, hideNsfw), nil
 		}
 	}
 
@@ -2611,12 +2795,12 @@ func (s *Server) siteInspirationsFeed(w http.ResponseWriter, r *http.Request) (a
 			staleOut := cloneMapPayload(entry.Payload)
 			staleOut["cached"] = true
 			staleOut["stale"] = true
-			return staleOut, nil
+			return applyHiddenFilterToPlazaPayload(staleOut, hiddenIDs, includeHidden, hideNsfw), nil
 		}
 		return nil, err
 	}
 	s.setPlazaCache(docID, out, siteBase)
-	return out, nil
+	return applyHiddenFilterToPlazaPayload(cloneMapPayload(out), hiddenIDs, includeHidden, hideNsfw), nil
 }
 
 func (s *Server) siteInspirationDetail(w http.ResponseWriter, r *http.Request) (any, error) {
@@ -2630,8 +2814,237 @@ func (s *Server) siteInspirationDetail(w http.ResponseWriter, r *http.Request) (
 	if out == nil {
 		out = map[string]any{}
 	}
+	if insp, ok := out["inspiration"].(map[string]any); ok {
+		for _, hid := range s.loadHiddenInspirationIDs() {
+			if hid == id {
+				insp["hidden"] = true
+				break
+			}
+		}
+	}
 	out["siteBase"] = s.Site.Base()
 	return out, nil
+}
+
+func (s *Server) siteInspirationsHiddenList(w http.ResponseWriter, r *http.Request) (any, error) {
+	localIDs := s.loadHiddenInspirationIDs()
+	loggedIn := s.Site != nil && s.Site.LoggedIn()
+	hideNsfw := true
+	if loggedIn {
+		hideNsfw = settings.Get().HideNsfwEnabled()
+	}
+	if !loggedIn {
+		items := make([]map[string]any, 0, len(localIDs))
+		for _, id := range localIDs {
+			items = append(items, map[string]any{"id": id, "targetId": id})
+		}
+		return map[string]any{
+			"ok":        true,
+			"ids":       localIDs,
+			"items":     items,
+			"total":     len(localIDs),
+			"hideNsfw":  true,
+			"loggedIn":  false,
+			"localOnly": true,
+		}, nil
+	}
+
+	qs := r.URL.Query().Encode()
+	ep := "/api/me/hidden-inspirations"
+	if qs != "" {
+		ep += "?" + qs
+	}
+	raw, err := s.Site.Get(r.Context(), ep)
+	if err != nil {
+		items := make([]map[string]any, 0, len(localIDs))
+		for _, id := range localIDs {
+			items = append(items, map[string]any{"id": id, "targetId": id})
+		}
+		return map[string]any{
+			"ok":        true,
+			"ids":       localIDs,
+			"items":     items,
+			"total":     len(localIDs),
+			"hideNsfw":  hideNsfw,
+			"loggedIn":  true,
+			"localOnly": true,
+			"syncError": err.Error(),
+		}, nil
+	}
+	var out map[string]any
+	_ = json.Unmarshal(raw, &out)
+	if out == nil {
+		out = map[string]any{}
+	}
+	serverIDs := []string{}
+	if arr, ok := out["ids"].([]any); ok {
+		for _, v := range arr {
+			if id := strings.TrimSpace(fmt.Sprint(v)); id != "" {
+				serverIDs = append(serverIDs, id)
+			}
+		}
+	}
+	serverIDs = normalizeHiddenIDs(serverIDs)
+	serverSet := make(map[string]struct{}, len(serverIDs))
+	for _, id := range serverIDs {
+		serverSet[id] = struct{}{}
+	}
+	pending := []string{}
+	for _, id := range localIDs {
+		if _, ok := serverSet[id]; !ok {
+			pending = append(pending, id)
+			if len(pending) >= 200 {
+				break
+			}
+		}
+	}
+	if len(pending) > 0 && r.URL.Query().Get("merge") == "1" {
+		if mraw, merr := s.Site.Send(r.Context(), http.MethodPost, "/api/me/hidden-inspirations", map[string]any{"ids": pending}); merr == nil {
+			var mout map[string]any
+			if json.Unmarshal(mraw, &mout) == nil {
+				if arr, ok := mout["ids"].([]any); ok {
+					merged := make([]string, 0, len(arr))
+					for _, v := range arr {
+						if id := strings.TrimSpace(fmt.Sprint(v)); id != "" {
+							merged = append(merged, id)
+						}
+					}
+					serverIDs = normalizeHiddenIDs(merged)
+					out["ids"] = serverIDs
+					out["total"] = len(serverIDs)
+				}
+			}
+		}
+	}
+	_ = s.saveHiddenInspirationIDs(serverIDs)
+	out["ids"] = serverIDs
+	out["hideNsfw"] = hideNsfw
+	out["loggedIn"] = true
+	out["siteBase"] = s.Site.Base()
+	return out, nil
+}
+
+func (s *Server) siteInspirationHide(w http.ResponseWriter, r *http.Request) (any, error) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		return nil, bad("缺少灵感 ID")
+	}
+	var body struct {
+		Reason string `json:"reason"`
+	}
+	_ = decode(r, &body)
+	cur := s.loadHiddenInspirationIDs()
+	next := normalizeHiddenIDs(append([]string{id}, cur...))
+	if err := s.saveHiddenInspirationIDs(next); err != nil {
+		return nil, err
+	}
+	s.Emit("inspirations_hidden_updated", map[string]any{"id": id, "hidden": true, "total": len(next)})
+
+	synced := false
+	syncErr := ""
+	if s.Site != nil && s.Site.LoggedIn() {
+		if _, err := s.Site.Send(r.Context(), http.MethodPost, "/api/me/hidden-inspirations", map[string]any{
+			"id":     id,
+			"reason": strings.TrimSpace(body.Reason),
+		}); err != nil {
+			syncErr = err.Error()
+		} else {
+			synced = true
+		}
+	}
+	res := map[string]any{
+		"ok":     true,
+		"id":     id,
+		"hidden": true,
+		"total":  len(next),
+		"synced": synced,
+	}
+	if syncErr != "" {
+		res["syncError"] = syncErr
+	}
+	return res, nil
+}
+
+func (s *Server) siteInspirationUnhide(w http.ResponseWriter, r *http.Request) (any, error) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		return nil, bad("缺少灵感 ID")
+	}
+	cur := s.loadHiddenInspirationIDs()
+	next := make([]string, 0, len(cur))
+	for _, x := range cur {
+		if x != id {
+			next = append(next, x)
+		}
+	}
+	if err := s.saveHiddenInspirationIDs(next); err != nil {
+		return nil, err
+	}
+	s.Emit("inspirations_hidden_updated", map[string]any{"id": id, "hidden": false, "total": len(next)})
+
+	synced := false
+	syncErr := ""
+	if s.Site != nil && s.Site.LoggedIn() {
+		if _, err := s.Site.Send(r.Context(), http.MethodPost, "/api/me/hidden-inspirations/"+url.PathEscape(id)+"/unhide", map[string]any{}); err != nil {
+			syncErr = err.Error()
+		} else {
+			synced = true
+		}
+	}
+	res := map[string]any{
+		"ok":     true,
+		"id":     id,
+		"hidden": false,
+		"total":  len(next),
+		"synced": synced,
+	}
+	if syncErr != "" {
+		res["syncError"] = syncErr
+	}
+	return res, nil
+}
+
+func (s *Server) sitePreferencesNsfw(w http.ResponseWriter, r *http.Request) (any, error) {
+	var body struct {
+		HideNsfw *bool `json:"hideNsfw"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	if body.HideNsfw == nil {
+		return nil, bad("缺少 hideNsfw 参数")
+	}
+	val := *body.HideNsfw
+	loggedIn := s.Site != nil && s.Site.LoggedIn()
+	if !val && !loggedIn {
+		return nil, site.ErrNotLoggedIn
+	}
+	if _, err := settings.Update(func(st *settings.Settings) error {
+		v := val
+		st.HideNsfw = &v
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	synced := false
+	syncErr := ""
+	if loggedIn {
+		if _, err := s.Site.Send(r.Context(), http.MethodPost, "/api/me/preferences", map[string]any{"hideNsfw": val}); err != nil {
+			syncErr = err.Error()
+		} else {
+			synced = true
+		}
+	}
+	s.Emit("inspirations_nsfw_updated", map[string]any{"hideNsfw": val})
+	res := map[string]any{
+		"ok":       true,
+		"hideNsfw": val,
+		"synced":   synced,
+	}
+	if syncErr != "" {
+		res["syncError"] = syncErr
+	}
+	return res, nil
 }
 
 func (s *Server) siteInspirationUnlock(w http.ResponseWriter, r *http.Request) (any, error) {

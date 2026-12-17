@@ -1384,14 +1384,42 @@ export async function openInspirationRemixModal(inspId, ctx, opts = {}) {
       el("div", { class: "row", style: { gap: "8px", alignItems: "flex-end" } }, commentIn, commentSubmitBtn)
     );
 
+    const isHidden = Boolean(item.hidden);
+    const hiddenBanner = isHidden
+      ? el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", padding: "8px 10px", borderRadius: "8px", background: "var(--paper-soft, rgba(0,0,0,0.04))", border: "1px solid var(--line, rgba(0,0,0,0.08))" } },
+          el("span", { class: "muted", style: { fontSize: "12.5px" } }, "你已屏蔽此灵感，它不会出现在灵感广场中。"),
+          el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            onClick: async (e) => {
+              e.currentTarget.disabled = true;
+              try {
+                await api("POST", `/api/site/inspirations/${encodeURIComponent(inspId)}/unhide`, {});
+                item.hidden = false;
+                toast("已取消屏蔽");
+                renderDetail(d);
+                opts.onHiddenChanged?.(inspId, false);
+              } catch (err) {
+                e.currentTarget.disabled = false;
+                toast(err?.message || "取消屏蔽失败");
+              }
+            },
+          }, "取消屏蔽")
+        )
+      : null;
+
     const body = el("div", { class: "col", style: { gap: "10px" } },
+      hiddenBanner,
       el("div", { class: "insp-modal-layout" },
         el("div", { class: "insp-modal-media" },
           imgUrl ? bindRemoteImgRetry(el("img", { src: remoteThumb(imgUrl, 760), alt: title, class: "insp-modal-img" })) : el("div", { class: "muted" }, "暂无预览图")
         ),
         el("div", { class: "insp-modal-info col" },
           el("div", { class: "col", style: { gap: "4px" } },
-            el("h3", { style: { margin: 0, fontSize: "17px" } }, title),
+            el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
+              el("h3", { style: { margin: 0, fontSize: "17px" } }, title),
+              item.isNsfw ? el("span", { class: "badge badge-nsfw" }, "18+") : null
+            ),
             el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap" } },
               el("span", { class: "muted" }, `分享者：${author}`),
               item.sourceChannel === "x" ? el("span", { class: "badge" }, "来自 X") : null,
@@ -1424,7 +1452,27 @@ export async function openInspirationRemixModal(inspId, ctx, opts = {}) {
       commentsSection
     );
 
+    const hideActionBtn = el("button", {
+      type: "button",
+      class: "btn",
+      onClick: async () => {
+        hideActionBtn.disabled = true;
+        try {
+          const nextHidden = !Boolean(item.hidden);
+          await api("POST", `/api/site/inspirations/${encodeURIComponent(inspId)}/${nextHidden ? "hide" : "unhide"}`, {});
+          item.hidden = nextHidden;
+          toast(nextHidden ? "已屏蔽此灵感" : "已取消屏蔽");
+          renderDetail(d);
+          opts.onHiddenChanged?.(inspId, nextHidden);
+        } catch (err) {
+          hideActionBtn.disabled = false;
+          toast(err?.message || "操作失败");
+        }
+      },
+    }, isHidden ? "取消屏蔽" : "屏蔽此图");
+
     showModal("社区灵感与做同款", body, [
+      hideActionBtn,
       el("button", { type: "button", class: "btn", onClick: closeModal }, "关闭"),
     ], { className: "modal-remix" });
   };

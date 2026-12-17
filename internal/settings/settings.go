@@ -263,6 +263,17 @@ type Settings struct {
 	// ASR configures speech-to-text transcription channel (site Volcengine relay
 	// or optional BYOK OpenAI-compatible /v1/audio/transcriptions, #606).
 	ASR ASRConfig `json:"asr,omitempty"`
+	// HideNsfw controls the community inspiration plaza 18+/borderline safe filter (#641).
+	// Nil defaults to true (safe mode ON).
+	HideNsfw *bool `json:"hideNsfw,omitempty"`
+}
+
+// HideNsfwEnabled returns whether 18+/borderline inspiration filtering is enabled (defaults to true, #641).
+func (s Settings) HideNsfwEnabled() bool {
+	if s.HideNsfw == nil {
+		return true
+	}
+	return *s.HideNsfw
 }
 
 // ASRConfig stores non-secret speech-to-text preferences (custom API key lives in OS keyring, #606).
