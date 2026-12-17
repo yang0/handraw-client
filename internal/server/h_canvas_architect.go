@@ -39,10 +39,11 @@ type canvasArchitectProposal struct {
 
 func (s *Server) canvasArchitect(w http.ResponseWriter, r *http.Request) (any, error) {
 	var body struct {
-		Messages      []providers.ChatMessage       `json:"messages"`
-		ModelRef      string                        `json:"modelRef"`
-		ExistingGraph *canvasArchitectExistingGraph `json:"existingGraph,omitempty"`
-		ForceFresh    bool                          `json:"forceFresh,omitempty"`
+		Messages        []providers.ChatMessage       `json:"messages"`
+		ModelRef        string                        `json:"modelRef"`
+		ExistingGraph   *canvasArchitectExistingGraph `json:"existingGraph,omitempty"`
+		ForceFresh      bool                          `json:"forceFresh,omitempty"`
+		UsePresetRouter bool                          `json:"usePresetRouter,omitempty"`
 	}
 	if err := decode(r, &body); err != nil {
 		return nil, err
@@ -93,6 +94,57 @@ func (s *Server) canvasArchitect(w http.ResponseWriter, r *http.Request) (any, e
 				"name":      matched.Name,
 				"nodeCount": len(matched.Nodes),
 			}
+		}
+	}
+
+	// Two-stage weak-model-safe preset router (#644): when opted in on a fresh canvas,
+	// classify into one of the 7 deterministic presets first and run lightweight slot-fill.
+	if body.UsePresetRouter && !activeExisting.hasNodes() {
+		if route, ok := s.classifyCanvasArchitectIntent(r.Context(), combinedUserPrompt, body.ModelRef); ok {
+			fillReq := canvasSlotFillRequest{
+				PresetID:       route.PresetID,
+				Topic:          route.Topic,
+				CharacterCount: route.CharacterCount,
+				PageCount:      route.PageCount,
+				Ratio:          route.Ratio,
+				Platform:       route.Platform,
+				ModelRef:       body.ModelRef,
+			}
+			clampCanvasSlotFillReq(&fillReq)
+			var fillRes *canvasSlotFillResult
+			degraded := false
+			aiErr := ""
+			if route.PresetID != "novel_promo" {
+				filled, deg, fe := s.fillCanvasPresetSlots(r.Context(), fillReq)
+				fillRes = &filled
+				degraded = deg
+				aiErr = fe
+			}
+			reply := fmt.Sprintf("已为你匹配确定性工作流蓝图，并填好了基础方案！可在下方微调角色数、页数、比例或画风后直接创建。")
+			if route.PresetID == "novel_promo" {
+				reply = "已为你匹配「小说漫画推文工坊」蓝图！可在下方选择/导入小说，或切换精简 3 节点模式后直接创建。"
+			}
+			return map[string]any{
+				"status": "ready",
+				"reply":  reply,
+				"routedPreset": map[string]any{
+					"presetId": route.PresetID,
+					"config": map[string]any{
+						"topic":          fillReq.Topic,
+						"characterCount": fillReq.CharacterCount,
+						"pageCount":      fillReq.PageCount,
+						"portraitView":   route.PortraitView,
+						"ratio":          fillReq.Ratio,
+						"includeCopy":    route.IncludeCopy,
+						"platform":       fillReq.Platform,
+						"styleCount":     route.StyleCount,
+					},
+					"fill": fillRes,
+				},
+				"degraded": degraded,
+				"aiError":  aiErr,
+				"source":   "preset_router",
+			}, nil
 		}
 	}
 
