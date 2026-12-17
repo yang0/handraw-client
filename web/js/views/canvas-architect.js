@@ -1251,6 +1251,11 @@ export function createCanvasArchitectController({
         } catch {}
       }
 
+      const isDegraded = Boolean(res?.degraded);
+      const aiError = String(res?.aiError || "").trim();
+      if (isDegraded) {
+        toast(`⚠️ AI 接口调用失败，已暂用本地基础方案：${(aiError || "请检查模型配置或稍后重试").slice(0, 80)}`);
+      }
       state.architectMessages.push({
         id: "m_" + Math.random().toString(36).slice(2, 8),
         role: "assistant",
@@ -1260,6 +1265,10 @@ export function createCanvasArchitectController({
         candidateDocs: Array.isArray(res?.candidateDocs) ? res.candidateDocs : [],
         pendingUserPrompt: text,
         proposal: res?.proposal || null,
+        degraded: isDegraded,
+        aiError,
+        fallbackReason: String(res?.fallbackReason || "").trim(),
+        retryText: isDegraded ? text : "",
       });
     } catch (e) {
       state.architectMessages.push({
@@ -2085,10 +2094,33 @@ export function createCanvasArchitectController({
             )
           : null;
 
-        threadEl.appendChild(el("div", { class: "pc-architect-msg is-assistant" },
-          el("div", { class: "pc-architect-avatar", "aria-hidden": "true" }, mode === "new" ? "✦" : "🛠"),
+        const degradedBanner = msg.degraded
+          ? el("div", { class: "pc-architect-degraded-banner", role: "alert" },
+              el("span", { class: "pc-architect-degraded-icon", "aria-hidden": "true" }, "⚠️"),
+              el("div", { class: "pc-architect-degraded-copy" },
+                el("strong", null, "AI 接口调用失败 · 以下为本地基础兜底方案"),
+                el("div", { class: "pc-architect-degraded-reason" }, msg.aiError || "未能连接到可用的文字模型"),
+                el("div", { class: "pc-architect-degraded-hint" }, "可点击重试、切换下方文字模型，或在「设置」中检查模型配置。")
+              ),
+              (!state.architectBusy && isLast && msg.retryText)
+                ? el("button", {
+                    type: "button",
+                    class: "btn btn-sm pc-architect-degraded-retry",
+                    onClick: () => {
+                      state.architectMessages.pop();
+                      state.architectMessages.pop();
+                      void submitUserTurn(msg.retryText);
+                    },
+                  }, "↻ 重试 AI")
+                : null
+            )
+          : null;
+
+        threadEl.appendChild(el("div", { class: "pc-architect-msg is-assistant" + (msg.degraded ? " is-degraded" : "") },
+          el("div", { class: "pc-architect-avatar", "aria-hidden": "true" }, msg.degraded ? "!" : (mode === "new" ? "✦" : "🛠")),
           el("div", { class: "col", style: { gap: "8px", flex: "1", minWidth: "0" } },
-            el("div", { class: "pc-architect-bubble is-assistant" }, msg.content),
+            degradedBanner,
+            el("div", { class: "pc-architect-bubble is-assistant" + (msg.degraded ? " is-degraded" : "") }, msg.content),
             candListEl,
             msg.proposal ? renderProposalBlueprintCard(msg.proposal) : null,
             quickRow

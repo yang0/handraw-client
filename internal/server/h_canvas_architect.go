@@ -105,7 +105,15 @@ func (s *Server) canvasArchitect(w http.ResponseWriter, r *http.Request) (any, e
 		Messages:   cleanMsgs,
 		JSONMode:   true,
 	})
-	if err == nil {
+	fallbackReason := ""
+	aiErrMsg := ""
+	if err != nil {
+		fallbackReason = "ai_error"
+		aiErrMsg = strings.TrimSpace(err.Error())
+		if aiErrMsg == "" {
+			aiErrMsg = "AI 接口调用失败"
+		}
+	} else {
 		rawText := strings.TrimSpace(asString(chatRes["text"]))
 		cand := extractJSON(rawText)
 		var parsed map[string]any
@@ -121,7 +129,17 @@ func (s *Server) canvasArchitect(w http.ResponseWriter, r *http.Request) (any, e
 				}
 				return out, nil
 			}
+			fallbackReason = "normalize_error"
+			aiErrMsg = "AI 返回的工作流方案为空或不完整"
+		} else {
+			fallbackReason = "parse_error"
+			aiErrMsg = "AI 返回内容格式异常，未能解析为工作流方案"
 		}
+	}
+
+	aiErrMsg = firstNRunes(aiErrMsg, 240)
+	if s.Log != nil {
+		s.Log.Warn("canvas_architect_fallback", "reason", fallbackReason, "modelRef", strings.TrimSpace(body.ModelRef), "err", aiErrMsg)
 	}
 
 	// Deterministic local multi-turn fallback when offline or no text model is available.
@@ -130,6 +148,12 @@ func (s *Server) canvasArchitect(w http.ResponseWriter, r *http.Request) (any, e
 		fallbackOut = s.buildLocalCanvasRefactorFallback(r.Context(), activeExisting, userTexts, combinedUserPrompt)
 	} else {
 		fallbackOut = s.buildLocalCanvasArchitectFallback(r.Context(), userTexts, combinedUserPrompt)
+	}
+	fallbackOut["degraded"] = true
+	fallbackOut["fallbackReason"] = fallbackReason
+	fallbackOut["aiError"] = aiErrMsg
+	if strings.TrimSpace(asString(fallbackOut["source"])) == "" {
+		fallbackOut["source"] = "local"
 	}
 	if autoMatchedDoc != nil {
 		fallbackOut["matchedSavedDoc"] = autoMatchedDoc

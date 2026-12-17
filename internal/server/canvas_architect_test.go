@@ -957,3 +957,74 @@ func TestCanvasArchitectDefaultSinglePostXhsIncludesCharacterConsistency(t *test
 		t.Fatalf("expected assistant fallback single-post XHS note to include character consistency node, got: %s", rrAsst.Body.String())
 	}
 }
+
+func TestCanvasArchitectFallbackSurfacesDegradedReason(t *testing.T) {
+	srv, _ := setupTestServer(t, "http://127.0.0.1:1")
+	var mode atomic.Int32 // 1=502, 2=non-json
+	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch mode.Load() {
+		case 1:
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(`{"error":{"message":"upstream gateway 502"}}`))
+		case 2:
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"sorry I cannot produce json"}}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(mockLLM.Close)
+
+	_, err := settings.Update(func(st *settings.Settings) error {
+		st.Providers = append(st.Providers, settings.Provider{
+			ID:      "mockfail",
+			Name:    "MockFail",
+			Kind:    "openai",
+			Purpose: "text",
+			BaseURL: mockLLM.URL + "/v1",
+			Enabled: true,
+			Models:  []settings.Model{{ID: "fail-txt", Label: "Fail Txt", Kind: "text"}},
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("update settings failed: %v", err)
+	}
+	_ = secrets.Set("provider:mockfail", "sk-fail")
+
+	h := srv.Handler()
+
+	// 1. Upstream HTTP 502 -> degraded=true, fallbackReason=ai_error, readable aiError
+	mode.Store(1)
+	rr1 := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/architect", map[string]any{
+		"modelRef": "mockfail:fail-txt",
+		"messages": []map[string]any{{"role": "user", "content": "帮我做手冲咖啡小红书笔记"}},
+	})
+	if rr1.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rr1.Code, rr1.Body.String())
+	}
+	var out1 map[string]any
+	if err := json.Unmarshal(rr1.Body.Bytes(), &out1); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if out1["degraded"] != true || out1["fallbackReason"] != "ai_error" || strings.TrimSpace(asString(out1["aiError"])) == "" {
+		t.Fatalf("expected degraded ai_error response, got %+v", out1)
+	}
+
+	// 2. Upstream non-JSON -> degraded=true, fallbackReason=parse_error
+	mode.Store(2)
+	rr2 := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/architect", map[string]any{
+		"modelRef": "mockfail:fail-txt",
+		"messages": []map[string]any{{"role": "user", "content": "帮我做手冲咖啡小红书笔记"}},
+	})
+	if rr2.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rr2.Code, rr2.Body.String())
+	}
+	var out2 map[string]any
+	if err := json.Unmarshal(rr2.Body.Bytes(), &out2); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if out2["degraded"] != true || out2["fallbackReason"] != "parse_error" || strings.TrimSpace(asString(out2["aiError"])) == "" {
+		t.Fatalf("expected degraded parse_error response, got %+v", out2)
+	}
+}
