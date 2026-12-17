@@ -7216,13 +7216,15 @@ export async function renderViral(root, ctx) {
             }
           }
 
-          const segCount = Array.isArray(tr?.segments) ? tr.segments.length : 0;
+          const segsForMeta = Array.isArray(tr?.segments) ? tr.segments : [];
+          const segCount = segsForMeta.length;
+          const wordCount = segsForMeta.reduce((acc, s) => acc + (Array.isArray(s?.words) ? s.words.length : 0), 0);
           const summaryBanner = el("div", { class: "vr-tr-result-meta" },
-            el("span", null, `✓ 已提取 · 共 ${effectiveRaw.length} 字${segCount > 0 ? ` · ${segCount} 句时间戳（点击时间点可跳转左侧视频）` : ""}`)
+            el("span", null, `✓ 已提取 · 共 ${effectiveRaw.length} 字${segCount > 0 ? ` · ${segCount} 句${wordCount > 0 ? ` / ${wordCount} 个逐字` : ""}时间戳（点击时间点可跳转左侧视频）` : ""}`)
           );
 
           const activeVariant = (trSubTab === "clean" && effectiveClean) ? "clean" : "raw";
-          const runTranscriptDownload = async ({ format, variant = activeVariant, includeTimestamps = false, rawOnly = false }) => {
+          const runTranscriptDownload = async ({ format, variant = activeVariant, granularity = "", includeTimestamps = false, rawOnly = false }) => {
             if (trDownloading) return;
             trDownloading = true;
             trDownloadOpen = false;
@@ -7231,6 +7233,7 @@ export async function renderViral(root, ctx) {
               const res = await api("POST", `/api/viral/${encodeURIComponent(it.id)}/transcript/export`, {
                 format,
                 variant,
+                granularity,
                 includeTimestamps,
                 rawOnly,
                 reveal: true,
@@ -7268,7 +7271,7 @@ export async function renderViral(root, ctx) {
             class: "btn btn-sm" + (trDownloadOpen ? " is-active" : ""),
             disabled: trDownloading,
             "aria-expanded": String(trDownloadOpen),
-            title: "下载最原始逐字稿（无修饰纯文本 / 带时间戳 / JSON / SRT / Markdown）",
+            title: "下载逐字稿（逐字时间戳 / 分句时间轴 / 纯文本 / JSON / SRT / Markdown）",
             onClick: (e) => {
               e.stopPropagation();
               trDownloadOpen = !trDownloadOpen;
@@ -7292,7 +7295,7 @@ export async function renderViral(root, ctx) {
 
             const menuNodes = [
               el("div", { class: "vr-tr-dl-head" },
-                activeVariant === "clean" ? "导出 ✨ AI 整理稿 / 原始逐字稿" : "选择要下载的逐字稿格式"
+                activeVariant === "clean" ? "导出 ✨ AI 整理稿 / 火山原始逐字稿" : "选择要下载的逐字稿格式"
               ),
             ];
             if (activeVariant === "clean") {
@@ -7303,22 +7306,32 @@ export async function renderViral(root, ctx) {
               );
             }
             menuNodes.push(
-              makeDlItem("📄 最原始逐字稿 (.txt)", "无标题/无时间戳纯文本", {
+              makeDlItem("⏱ 逐字时间戳逐字稿 (.txt)", wordCount > 0 ? `共 ${wordCount} 个单字/词毫秒级时间戳` : "旧版识别仅含句级，重提可获取", {
+                format: "txt",
+                variant: "raw",
+                granularity: "word",
+              }, {
+                disabled: wordCount === 0,
+                tooltip: wordCount === 0
+                  ? "当前条目提取于旧版接口，仅保留了分句时间戳；点击上方「重提」（且服务端升级后）即可获得每个字的毫秒级时间戳"
+                  : "导出火山引擎返回的每个字/词精确起止时间",
+              }),
+              makeDlItem("📄 最原始纯文本 (.txt)", "无标题/无时间戳纯文本", {
                 format: "txt",
                 variant: "raw",
                 includeTimestamps: false,
                 rawOnly: true,
               }),
-              makeDlItem("🕒 带时间轴逐字稿 (.txt)", segCount > 0 ? "含 [00:12] 原始时间点" : "无时间轴分段", {
+              makeDlItem("🕒 分句时间轴 (.txt)", segCount > 0 ? `共 ${segCount} 句 · 含 [00:12] 时间点` : "无时间轴分段", {
                 format: "txt",
                 variant: "raw",
                 includeTimestamps: true,
                 rawOnly: false,
               }, {
                 disabled: segCount === 0,
-                tooltip: segCount === 0 ? "当前逐字稿暂无时间轴分段" : "导出带 [00:12] 时间轴的纯文本逐字稿",
+                tooltip: segCount === 0 ? "当前逐字稿暂无时间轴分段" : "导出带 [00:12] 分句时间轴的逐字稿",
               }),
-              makeDlItem("🧾 原始分段数据 (.json)", "rawText + 毫秒时间轴", {
+              makeDlItem("🧾 火山原始数据 (.json)", wordCount > 0 ? "含 segments 与 words[] 逐字数据" : "含 rawText 与分句 segments", {
                 format: "json",
                 variant: "raw",
               }),

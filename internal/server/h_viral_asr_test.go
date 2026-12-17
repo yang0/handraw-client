@@ -144,7 +144,16 @@ func TestViralTranscriptExportFormats(t *testing.T) {
 			Source:  "cloud_asr",
 			RawText: "大家好，今天聊聊 Agent 工作流。第二步非常关键。",
 			Segments: []viral.TranscriptSegment{
-				{StartMs: 0, EndMs: 4250, Text: "大家好，今天聊聊 Agent 工作流。"},
+				{
+					StartMs: 0,
+					EndMs:   4250,
+					Text:    "大家好，今天聊聊 Agent 工作流。",
+					Words: []viral.TranscriptWord{
+						{StartMs: 0, EndMs: 280, Text: "大"},
+						{StartMs: 280, EndMs: 560, Text: "家"},
+						{StartMs: 560, EndMs: 880, Text: "好"},
+					},
+				},
 				{StartMs: 4250, EndMs: 9100, Text: "第二步非常关键。"},
 			},
 			CleanScript: "大家好，今天直接讲重点：\n\n1. 先跑通工作流闭环。",
@@ -272,7 +281,50 @@ func TestViralTranscriptExportFormats(t *testing.T) {
 		Content  string `json:"content"`
 	}
 	_ = json.Unmarshal(rrJSON.Body.Bytes(), &resJSON)
-	if !strings.HasSuffix(resJSON.Filename, ".json") || !strings.Contains(resJSON.Content, `"rawText": "大家好，今天聊聊 Agent 工作流。第二步非常关键。"`) || !strings.Contains(resJSON.Content, `"startMs": 4250`) {
+	if !strings.HasSuffix(resJSON.Filename, ".json") || !strings.Contains(resJSON.Content, `"rawText": "大家好，今天聊聊 Agent 工作流。第二步非常关键。"`) || !strings.Contains(resJSON.Content, `"startMs": 4250`) || !strings.Contains(resJSON.Content, `"words"`) {
 		t.Fatalf("unexpected json export: %+v", resJSON)
+	}
+
+	// 6. Word-level timestamp TXT export
+	rrWord := doReq(t, h, s.Token, "POST", "/api/viral/"+it.ID+"/transcript/export", map[string]any{
+		"format":      "txt",
+		"variant":     "raw",
+		"granularity": "word",
+		"reveal":      false,
+	})
+	if rrWord.Code != 200 {
+		t.Fatalf("word-level txt export failed: %d %s", rrWord.Code, rrWord.Body.String())
+	}
+	var resWord struct {
+		Filename string `json:"filename"`
+		Content  string `json:"content"`
+	}
+	_ = json.Unmarshal(rrWord.Body.Bytes(), &resWord)
+	if !strings.Contains(resWord.Content, "[00:00.000 --> 00:00.280] 大") || !strings.Contains(resWord.Content, "[00:00.560 --> 00:00.880] 好") {
+		t.Fatalf("unexpected word-level txt export: %+v", resWord)
+	}
+
+	// Reject word-level export cleanly when only sentence-level timestamps exist
+	itSentenceOnly, err := s.saveViralItem(viral.Item{
+		Platform:    viral.PlatformYouTube,
+		ContentType: viral.ContentVideo,
+		Title:       "仅句级时间戳",
+		Transcript: &viral.Transcript{
+			Source:   "cloud_asr",
+			RawText:  "仅句级文本。",
+			Segments: []viral.TranscriptSegment{{StartMs: 0, EndMs: 1200, Text: "仅句级文本。"}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rrNoWord := doReq(t, h, s.Token, "POST", "/api/viral/"+itSentenceOnly.ID+"/transcript/export", map[string]any{
+		"format":      "txt",
+		"variant":     "raw",
+		"granularity": "word",
+		"reveal":      false,
+	})
+	if rrNoWord.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when words missing, got %d %s", rrNoWord.Code, rrNoWord.Body.String())
 	}
 }

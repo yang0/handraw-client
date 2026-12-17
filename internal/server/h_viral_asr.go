@@ -636,6 +636,22 @@ func formatTranscriptMMSS(ms int) string {
 	return fmt.Sprintf("%02d:%02d", m, s)
 }
 
+func formatTranscriptMillis(ms int) string {
+	if ms < 0 {
+		ms = 0
+	}
+	h := ms / 3600000
+	rem := ms % 3600000
+	m := rem / 60000
+	rem %= 60000
+	s := rem / 1000
+	msec := rem % 1000
+	if h > 0 {
+		return fmt.Sprintf("%02d:%02d:%02d.%03d", h, m, s, msec)
+	}
+	return fmt.Sprintf("%02d:%02d.%03d", m, s, msec)
+}
+
 func formatTranscriptSRTTime(ms int) string {
 	if ms < 0 {
 		ms = 0
@@ -649,7 +665,7 @@ func formatTranscriptSRTTime(ms int) string {
 	return fmt.Sprintf("%02d:%02d:%02d,%03d", h, m, s, msec)
 }
 
-func buildTranscriptExportContent(it viral.Item, format, variant string, includeTimestamps, rawOnly bool) (content, ext, suffix, resolvedVariant string, err error) {
+func buildTranscriptExportContent(it viral.Item, format, variant, granularity string, includeTimestamps, rawOnly bool) (content, ext, suffix, resolvedVariant string, err error) {
 	tr := it.Transcript
 	nativeSub := extractNativeSubtitleFromRawText(it.RawText)
 	rawText := ""
@@ -837,6 +853,31 @@ func buildTranscriptExportContent(it viral.Item, format, variant string, include
 	}
 
 	suffix = "原声逐字稿"
+	// Word-by-word timestamped verbatim export from Volcengine utterances[].words[] (#618).
+	if format == "txt" && granularity == "word" {
+		var wlines []string
+		for _, seg := range segs {
+			for _, w := range seg.Words {
+				wt := strings.TrimSpace(w.Text)
+				if wt == "" {
+					continue
+				}
+				st := w.StartMs
+				if st < 0 {
+					st = 0
+				}
+				ed := w.EndMs
+				if ed < st {
+					ed = st
+				}
+				wlines = append(wlines, fmt.Sprintf("[%s --> %s] %s", formatTranscriptMillis(st), formatTranscriptMillis(ed), wt))
+			}
+		}
+		if len(wlines) == 0 {
+			return "", "", "", "", bad("当前逐字稿仅含分句时间轴，暂无逐字级时间戳；可先点击「重提」使用新版识别，或下载分句时间轴 / 纯文本")
+		}
+		return strings.Join(wlines, "\n") + "\n", ext, "逐字时间戳", resolvedVariant, nil
+	}
 	// Pure verbatim Volcengine/ASR text without added title, metadata, or timestamps.
 	if format == "txt" && (rawOnly || !includeTimestamps) {
 		textOut := rawText
@@ -907,6 +948,7 @@ func (s *Server) viralTranscriptExport(_ http.ResponseWriter, r *http.Request) (
 	var req struct {
 		Format            string `json:"format"`
 		Variant           string `json:"variant"`
+		Granularity       string `json:"granularity"`
 		IncludeTimestamps *bool  `json:"includeTimestamps"`
 		RawOnly           bool   `json:"rawOnly"`
 		Reveal            *bool  `json:"reveal"`
@@ -928,6 +970,7 @@ func (s *Server) viralTranscriptExport(_ http.ResponseWriter, r *http.Request) (
 		it,
 		strings.ToLower(strings.TrimSpace(req.Format)),
 		strings.ToLower(strings.TrimSpace(req.Variant)),
+		strings.ToLower(strings.TrimSpace(req.Granularity)),
 		includeTS,
 		req.RawOnly,
 	)

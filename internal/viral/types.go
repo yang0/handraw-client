@@ -70,12 +70,21 @@ type Analysis struct {
 	Model             string   `json:"model,omitempty"`
 }
 
+// TranscriptWord is one word/character-level timestamp entry returned by Volcengine ASR (#618).
+type TranscriptWord struct {
+	StartMs         int    `json:"startMs"`
+	EndMs           int    `json:"endMs"`
+	Text            string `json:"text"`
+	BlankDurationMs int    `json:"blankDurationMs,omitempty"`
+}
+
 // TranscriptSegment is one timestamped sentence/utterance in a video transcript (#606).
 type TranscriptSegment struct {
-	StartMs int    `json:"startMs"`
-	EndMs   int    `json:"endMs"`
-	Text    string `json:"text"`
-	Speaker string `json:"speaker,omitempty"`
+	StartMs int              `json:"startMs"`
+	EndMs   int              `json:"endMs"`
+	Text    string           `json:"text"`
+	Speaker string           `json:"speaker,omitempty"`
+	Words   []TranscriptWord `json:"words,omitempty"`
 }
 
 // Transcript stores extracted spoken script (native subtitle or cloud/BYOK ASR)
