@@ -618,6 +618,24 @@ export function isErrorToastMessage(msg, opts = {}) {
   return ERROR_TOAST_HINT_RE.test(text);
 }
 
+function promoteToastRegion() {
+  const reg = document.getElementById("toast-region");
+  if (!reg) return;
+  if (typeof reg.showPopover === "function" && reg.hasAttribute("popover")) {
+    try {
+      if (reg.children.length > 0) {
+        if (typeof reg.hidePopover === "function" && reg.matches(":popover-open")) {
+          reg.hidePopover();
+        }
+        reg.showPopover();
+      } else if (typeof reg.hidePopover === "function" && reg.matches(":popover-open")) {
+        reg.hidePopover();
+      }
+      return;
+    } catch {}
+  }
+}
+
 export function toastError(errOrMsg, opts = {}) {
   return toast(errOrMsg, { ...opts, type: "error" });
 }
@@ -707,8 +725,9 @@ export function toast(msg, opts = {}) {
       actionBtn ? el("div", { class: "toast-error-foot" }, actionBtn) : null
     );
     reg.appendChild(t);
+    promoteToastRegion();
     if (!persistent && Number(opts.duration) > 0) {
-      setTimeout(() => t.remove(), Math.max(4000, Number(opts.duration)));
+      setTimeout(() => { t.remove(); promoteToastRegion(); }, Math.max(4000, Number(opts.duration)));
     }
     return t;
   }
@@ -735,10 +754,11 @@ export function toast(msg, opts = {}) {
       : null
   );
   reg.appendChild(t);
+  promoteToastRegion();
   if (!persistent) {
     let remaining = duration;
     let startedAt = Date.now();
-    let timer = setTimeout(() => t.remove(), remaining);
+    let timer = setTimeout(() => { t.remove(); promoteToastRegion(); }, remaining);
     t.addEventListener("mouseenter", () => {
       if (timer) {
         clearTimeout(timer);
@@ -1137,6 +1157,7 @@ export function openDialogModal(dlg) {
   if (!dlg) return;
   if (typeof dlg.showModal === "function") {
     if (!dlg.open) dlg.showModal();
+    promoteToastRegion();
     return;
   }
   dlg.setAttribute("open", "");

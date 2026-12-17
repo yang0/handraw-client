@@ -6208,6 +6208,8 @@ export async function renderViral(root, ctx) {
     let trQuoteVideoKey = "";
     let trExtracting = false;
     let trExtractStep = 0;
+    let trExtractErr = "";
+    let trDownloadingVideo = false;
     let trPolishing = false;
     let trDownloadOpen = false;
     let trDownloading = false;
@@ -6698,10 +6700,13 @@ export async function renderViral(root, ctx) {
         if (!force && (trQuoteLoading || (trQuote && trQuoteVideoKey === vKey))) return;
         trQuoteLoading = true;
         trQuoteErr = "";
+        trExtractErr = "";
         trQuoteVideoKey = vKey;
         renderDetail();
         try {
-          trQuote = await api("POST", `/api/viral/${encodeURIComponent(it.id)}/transcript/quote`, { forceAsr: Boolean(force) });
+          const q = await api("POST", `/api/viral/${encodeURIComponent(it.id)}/transcript/quote`, { forceAsr: Boolean(force) });
+          trQuote = q;
+          if (q?.item) it = q.item;
         } catch (err) {
           trQuote = null;
           trQuoteErr = err?.message || "预估口播稿费用失败";
@@ -6712,19 +6717,45 @@ export async function renderViral(root, ctx) {
       };
 
       const runTranscriptExtract = async ({ forceAsr = false, skipConfirm = false } = {}) => {
-        if (trExtracting) return;
+        if (trExtracting || trDownloadingVideo) return;
+        trExtractErr = "";
         let q = trQuote;
         if (!q || forceAsr) {
+          trQuoteLoading = true;
+          trQuoteErr = "";
+          renderDetail();
           try {
             q = await api("POST", `/api/viral/${encodeURIComponent(it.id)}/transcript/quote`, { forceAsr });
             trQuote = q;
+            if (q?.item) it = q.item;
           } catch (err) {
-            toast(err?.message || "无法获取语音转写报价");
+            const msg = err?.message || "无法获取语音转写报价";
+            trQuoteErr = msg;
+            trExtractErr = msg;
+            trQuoteLoading = false;
+            renderDetail();
+            toast(msg);
             return;
           }
+          trQuoteLoading = false;
+          renderDetail();
         }
         if (q?.needsVideo) {
-          toast("请先将视频下载到本地后再提取口播稿");
+          const canAutoDlNow = Boolean(
+            (it.platform === "wechat_channels" && /^https?:\/\/(?:weixin\.qq\.com\/sph\/|channels\.weixin\.qq\.com\/finder-preview\/pages\/sph\b)/i.test(String(it.sourceUrl || "").trim()))
+            || (it.platform === "bilibili" && Boolean(vaultBiliBvid || /^https?:\/\//i.test(String(it.sourceUrl || "").trim())))
+            || (it.platform === "youtube" && /^https?:\/\//i.test(String(it.sourceUrl || "").trim()))
+          );
+          if (canAutoDlNow && !it.videoPath) {
+            await runDownloadThenExtract();
+            return;
+          }
+          const dlHint = q.downloadError
+            ? `自动下载视频失败（${q.downloadError}），请先手动将视频下载到本地后再提取口播稿`
+            : "当前尚未缓存本地 MP4 视频，请先将视频下载到本地后再提取口播稿";
+          trExtractErr = dlHint;
+          renderDetail();
+          toast(dlHint);
           return;
         }
         let enableAutoPay = false;
@@ -6775,7 +6806,7 @@ export async function renderViral(root, ctx) {
                   class: "btn btn-sm btn-primary",
                   onClick: () => {
                     finish(false);
-                    openURL("https://handraw-style.com/?view=wallet");
+                    openWallet("https://handraw-style.com/?view=wallet");
                   },
                 }, "现金余额不足 · 去充值 ↗")
               : el("button", {
@@ -6831,18 +6862,28 @@ export async function renderViral(root, ctx) {
           window.clearTimeout(t1);
           window.clearTimeout(t2);
           trExtracting = false;
-          toast(err?.message || "口播稿提取失败");
+          const msg = err?.message || "口播稿提取失败";
+          trExtractErr = msg;
+          toast(msg);
           renderDetail();
         }
       };
 
       const runDownloadThenExtract = async () => {
-        if (isVaultSphDownloadable) {
-          await runVaultSphVideoParse();
-        } else if (isVaultBilibiliFetchable) {
-          await runVaultBilibiliCacheMP4();
-        } else if (isVaultYouTubeFetchable) {
-          await runVaultYouTubeCacheMP4();
+        if (trDownloadingVideo || trExtracting) return;
+        trDownloadingVideo = true;
+        trExtractErr = "";
+        renderDetail();
+        try {
+          if (isVaultSphDownloadable) {
+            await runVaultSphVideoParse();
+          } else if (isVaultBilibiliFetchable) {
+            await runVaultBilibiliCacheMP4();
+          } else if (isVaultYouTubeFetchable) {
+            await runVaultYouTubeCacheMP4();
+          }
+        } finally {
+          trDownloadingVideo = false;
         }
         if (it.videoPath) {
           trQuote = null;
@@ -6850,6 +6891,11 @@ export async function renderViral(root, ctx) {
           if (trQuote && !trQuote.needsVideo) {
             await runTranscriptExtract({ forceAsr: false });
           }
+        } else {
+          if (!trExtractErr) {
+            trExtractErr = "视频尚未成功缓存到本地，请先确认左侧视频下载完成后再试";
+          }
+          renderDetail();
         }
       };
 
@@ -7036,12 +7082,22 @@ export async function renderViral(root, ctx) {
           );
         } else if (!effectiveRaw) {
           const canAutoDl = Boolean(isVaultSphDownloadable || isVaultBilibiliFetchable || isVaultYouTubeFetchable);
+          const needsVideoCache = Boolean(trQuote?.needsVideo);
           let quoteInfoEl = null;
-          if (!hasReadyVideo) {
+          if (trDownloadingVideo) {
+            quoteInfoEl = el("div", { class: "vr-tr-quote-box" },
+              el("div", { class: "row", style: { alignItems: "center", gap: "8px" } },
+                el("span", { class: "vr-caching-dot" }),
+                el("strong", { style: { fontSize: "12.5px" } }, "正在将原视频下载到本地，完成后将自动提取口播稿…")
+              )
+            );
+          } else if (!hasReadyVideo || needsVideoCache) {
             quoteInfoEl = el("p", { class: "muted", style: { margin: 0, fontSize: "12.5px", lineHeight: "1.6" } },
-              canAutoDl
-                ? "电脑里还没有保存原视频。点击下方按钮，将先免费下载视频，再自动提取带时间戳的口播稿。"
-                : "请先缓存本地视频（或在爆款库粘贴视频分享链收录），即可一键提取带时间戳口播稿。"
+              trQuote?.downloadError
+                ? `自动缓存远端视频失败（${trQuote.downloadError}）。${canAutoDl ? "点击下方按钮重试下载，或先在爆款库重新收录该视频链接。" : "请先将视频缓存到本地后再提取口播稿。"}`
+                : (canAutoDl
+                    ? "电脑里还没有保存原视频。点击下方按钮，将先免费下载视频，再自动提取带时间戳的口播稿。"
+                    : "请先缓存本地视频（或在爆款库粘贴视频分享链收录），即可一键提取带时间戳口播稿。")
             );
           } else if (trQuoteLoading) {
             quoteInfoEl = el("p", { class: "muted", style: { margin: 0, fontSize: "12.5px" } }, "正在计算视频时长与语音转文字费用…");
@@ -7069,21 +7125,26 @@ export async function renderViral(root, ctx) {
             quoteInfoEl = el("p", { class: "muted", style: { margin: 0, fontSize: "12.5px" } }, "准备计算视频时长与费用…");
           }
 
+          const showDownloadBtn = (!hasReadyVideo || needsVideoCache) && canAutoDl;
           wsPanel = el("div", { class: "vr-studio-panel vr-tr-empty col", style: { gap: "10px" } },
             quoteInfoEl,
+            (trExtractErr && trExtractErr !== trQuoteErr)
+              ? el("div", { style: { fontSize: "12px", color: "#a32d1c", lineHeight: "1.55" } }, trExtractErr)
+              : null,
             el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap", alignItems: "center" } },
-              !hasReadyVideo && canAutoDl
+              showDownloadBtn
                 ? el("button", {
                     type: "button",
                     class: "btn btn-primary btn-sm",
+                    disabled: trDownloadingVideo || trQuoteLoading,
                     onClick: () => void runDownloadThenExtract(),
-                  }, "⬇ 下载视频并提取口播稿")
+                  }, trDownloadingVideo ? "正在下载视频…" : "⬇ 下载视频并提取口播稿")
                 : el("button", {
                     type: "button",
                     class: "btn btn-primary btn-sm",
-                    disabled: !hasReadyVideo || trQuoteLoading,
+                    disabled: (!hasReadyVideo && !trQuoteErr) || trQuoteLoading || trDownloadingVideo,
                     onClick: () => void runTranscriptExtract({ forceAsr: false }),
-                  }, "🎙 提取口播稿"),
+                  }, trQuoteLoading ? "计算中…" : "🎙 提取口播稿"),
               el("button", {
                 type: "button",
                 class: "btn-link",

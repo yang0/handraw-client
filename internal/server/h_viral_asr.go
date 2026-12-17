@@ -133,6 +133,33 @@ func (s *Server) viralAudioHistory(_ http.ResponseWriter, req *http.Request) (an
 
 // ---------- Transcript Quote / Extract / Polish ----------
 
+func (s *Server) ensureLocalVideoForTranscript(ctx context.Context, it *viral.Item) (string, string) {
+	vp := strings.TrimSpace(it.VideoPath)
+	if vp != "" {
+		if _, err := os.Stat(vp); err == nil {
+			return vp, ""
+		}
+	}
+	vURL := strings.TrimSpace(it.VideoURL)
+	if vURL == "" {
+		return "", ""
+	}
+	if _, ok := isSafePublicCoverURL(vURL); !ok {
+		return "", ""
+	}
+	dlCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	dst, _, err := downloadRemoteVideoToViral(dlCtx, vURL)
+	if err != nil {
+		return "", err.Error()
+	}
+	it.VideoPath = dst
+	if saved, sErr := s.saveViralItem(*it); sErr == nil {
+		*it = saved
+	}
+	return dst, ""
+}
+
 func (s *Server) viralTranscriptQuote(_ http.ResponseWriter, r *http.Request) (any, error) {
 	id := strings.TrimSpace(r.PathValue("id"))
 	doc, err := s.DB.GetDoc(viralDocKind, id)
@@ -175,23 +202,15 @@ func (s *Server) viralTranscriptQuote(_ http.ResponseWriter, r *http.Request) (a
 	}
 
 	// 3) Need local video file for pure-Go audio extraction
-	videoPath := strings.TrimSpace(it.VideoPath)
+	videoPath, dlErr := s.ensureLocalVideoForTranscript(r.Context(), &it)
 	if videoPath == "" {
 		return map[string]any{
-			"ok":             true,
-			"needsVideo":     true,
-			"hasVideoUrl":    strings.TrimSpace(it.VideoURL) != "" || strings.TrimSpace(it.SourceURL) != "",
-			"platform":       it.Platform,
-			"estimatedYuan":  0,
-			"sufficientBalance": true,
-		}, nil
-	}
-	if _, err := os.Stat(videoPath); err != nil {
-		return map[string]any{
-			"ok":             true,
-			"needsVideo":     true,
-			"platform":       it.Platform,
-			"estimatedYuan":  0,
+			"ok":                true,
+			"needsVideo":        true,
+			"hasVideoUrl":       strings.TrimSpace(it.VideoURL) != "" || strings.TrimSpace(it.SourceURL) != "",
+			"platform":          it.Platform,
+			"downloadError":     dlErr,
+			"estimatedYuan":     0,
 			"sufficientBalance": true,
 		}, nil
 	}
@@ -220,6 +239,7 @@ func (s *Server) viralTranscriptQuote(_ http.ResponseWriter, r *http.Request) (a
 			"extracted":         audio.Extracted,
 			"audioSha256":       audio.SHA256,
 			"sufficientBalance": true,
+			"item":              it,
 		}, nil
 	}
 
@@ -243,6 +263,9 @@ func (s *Server) viralTranscriptQuote(_ http.ResponseWriter, r *http.Request) (a
 	quoteResp["audioFormat"] = audio.Format
 	quoteResp["extracted"] = audio.Extracted
 	quoteResp["audioSha256"] = audio.SHA256
+	if it.VideoPath != "" {
+		quoteResp["item"] = it
+	}
 	if quoteResp["durationSec"] == nil || quoteResp["durationSec"] == float64(0) {
 		quoteResp["durationSec"] = math.Round(audio.DurationSec*10) / 10
 	}
@@ -305,12 +328,12 @@ func (s *Server) viralTranscriptExtract(_ http.ResponseWriter, r *http.Request) 
 	}
 
 	// 2) Pure-Go MP4 -> AAC extraction
-	videoPath := strings.TrimSpace(it.VideoPath)
+	videoPath, dlErr := s.ensureLocalVideoForTranscript(r.Context(), &it)
 	if videoPath == "" {
+		if dlErr != "" {
+			return nil, bad("自动缓存视频失败：" + dlErr + "，请先手动下载视频到本地后再提取口播稿")
+		}
 		return nil, bad("请先将视频下载到本地后，再提取口播稿")
-	}
-	if _, err := os.Stat(videoPath); err != nil {
-		return nil, bad("本地视频文件不存在，请先重新下载视频")
 	}
 	audio, err := viral.PrepareAudioForASR(videoPath, asrAudioCacheDir(), it.Metrics.DurationSec)
 	if err != nil {
