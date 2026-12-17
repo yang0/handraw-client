@@ -6795,6 +6795,7 @@ export async function renderViral(root, ctx) {
 
         trExtracting = true;
         trExtractStep = 0;
+        const extractStartedAt = Date.now();
         renderDetail();
         const t1 = window.setTimeout(() => { if (trExtracting) { trExtractStep = 1; renderDetail(); } }, 650);
         const t2 = window.setTimeout(() => { if (trExtracting) { trExtractStep = 2; renderDetail(); } }, 4200);
@@ -6805,6 +6806,12 @@ export async function renderViral(root, ctx) {
           });
           window.clearTimeout(t1);
           window.clearTimeout(t2);
+          const elapsed = Date.now() - extractStartedAt;
+          if (elapsed < 480) {
+            trExtractStep = 2;
+            renderDetail();
+            await new Promise((r) => window.setTimeout(r, 480 - elapsed));
+          }
           trExtracting = false;
           if (res?.item) it = res.item;
           trQuote = null;
@@ -6813,7 +6820,12 @@ export async function renderViral(root, ctx) {
           const costHint = bill && Number(bill.chargedMicros || 0) > 0
             ? `（${bill.modeLabel || "已结算"} ${fmtMicrosYuan(bill.chargedMicros)}）`
             : (bill?.modeLabel ? `（${bill.modeLabel}）` : "");
-          toast(`✓ 口播稿提取完成${costHint}`);
+          const gotRaw = String(it?.transcript?.rawText || "").trim();
+          if (gotRaw) {
+            toast(`✓ 口播稿提取完成（共 ${gotRaw.length} 字）${costHint}`);
+          } else {
+            toast(`✓ 语音识别已完成，但未检测到清晰人声对白（可能为纯 BGM 或无声视频）`);
+          }
           await loadVault();
           renderBody();
           renderDetail();
@@ -6942,10 +6954,24 @@ export async function renderViral(root, ctx) {
 
         if (trExtracting) {
           const steps = ["1. 纯 Go 提取音轨", "2. 豆包 ASR 2.0 识别", "3. 写入本地爆款库"];
+          const pctMap = [24, 62, 92];
+          const curPct = pctMap[Math.min(pctMap.length - 1, Math.max(0, trExtractStep))] || 24;
           wsPanel = el("div", { class: "vr-studio-panel vr-tr-progress-card col", style: { gap: "10px" } },
-            el("div", { class: "row", style: { alignItems: "center", gap: "8px" } },
-              el("span", { class: "vr-caching-dot" }),
-              el("strong", { style: { fontSize: "13px" } }, "正在提取视频口播稿…")
+            el("div", { class: "row", style: { alignItems: "center", justifyContent: "space-between", gap: "8px" } },
+              el("div", { class: "row", style: { alignItems: "center", gap: "8px" } },
+                el("span", { class: "vr-caching-dot" }),
+                el("strong", { style: { fontSize: "13px" } }, "正在提取视频口播稿…")
+              ),
+              el("span", { class: "vr-tr-pct-num" }, `${curPct}%`)
+            ),
+            el("div", {
+              class: "vr-tr-bar-track",
+              role: "progressbar",
+              "aria-valuemin": "0",
+              "aria-valuemax": "100",
+              "aria-valuenow": String(curPct),
+            },
+              el("div", { class: "vr-tr-bar-fill", style: { width: `${curPct}%` } })
             ),
             el("div", { class: "vr-tr-steps" },
               ...steps.map((lbl, idx) => el("span", {
@@ -6954,6 +6980,60 @@ export async function renderViral(root, ctx) {
             ),
             el("p", { class: "muted", style: { margin: 0, fontSize: "12px", lineHeight: "1.55" } },
               "音轨已无损剥离上传，识别完成后云端临时音频会立即销毁，口播稿将永久保存在本机爆款库。"
+            )
+          );
+        } else if (!effectiveRaw && tr?.updatedAt) {
+          const durStr = fmtTsShort((tr.durationSec || it.metrics?.durationSec || 0) * 1000);
+          wsPanel = el("div", { class: "vr-studio-panel vr-tr-nospeech-card col", style: { gap: "10px" } },
+            el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "6px" } },
+              el("strong", { style: { fontSize: "13.5px" } }, `✓ 语音识别已完成${durStr !== "00:00" ? `（时长 ${durStr}）` : ""}`),
+              el("span", { class: "vr-tr-nospeech-badge" }, "未检测到人声口播")
+            ),
+            el("p", { class: "muted", style: { margin: 0, fontSize: "12.5px", lineHeight: "1.65" } },
+              "已完成完整音轨扫描，但未检测到清晰人声对白（常见于纯 BGM 音乐卡点、纯画面演示或无声视频）。无需重复点击提取，你可以直接按以下方式继续创作："
+            ),
+            el("div", { class: "vr-tr-handoff row" },
+              hasReadyVideo
+                ? el("button", {
+                    type: "button",
+                    class: "btn btn-sm btn-primary",
+                    title: "直接进入复刻工作台手动截取视频精彩画面做同款",
+                    onClick: async () => {
+                      try {
+                        const res = await api("POST", `/api/viral/${encodeURIComponent(it.id)}/open-remix`, {});
+                        closeModal();
+                        ctx.go("remix", { fromViral: it.id, note: res?.note || undefined });
+                      } catch (err) { toast(err?.message || "载入复刻工作台失败"); }
+                    },
+                  }, "🎬 视频截帧做同款")
+                : null,
+              el("button", {
+                type: "button",
+                class: "btn btn-sm",
+                onClick: () => { activeRightTab = "analysis"; renderDetail(); },
+              }, "✨ 用标题/文案做 AI 拆解"),
+              el("button", {
+                type: "button",
+                class: "btn btn-sm",
+                onClick: () => { activeRightTab = "notes"; renderDetail(); },
+              }, "📝 切到个人笔记手记")
+            ),
+            el("div", { class: "row", style: { gap: "12px", alignItems: "center", flexWrap: "wrap" } },
+              hasReadyVideo
+                ? el("button", {
+                    type: "button",
+                    class: "btn-link",
+                    style: { fontSize: "12px" },
+                    title: "重新调用语音识别（若命中本人已解锁缓存不重复收费）",
+                    onClick: () => void runTranscriptExtract({ forceAsr: true }),
+                  }, "↻ 重新识别音轨")
+                : null,
+              el("button", {
+                type: "button",
+                class: "btn-link",
+                style: { fontSize: "12px" },
+                onClick: () => openCloudBillingHistoryModal({ initialCategory: "audio" }),
+              }, "🧾 语音计费明细")
             )
           );
         } else if (!effectiveRaw) {
@@ -7138,7 +7218,13 @@ export async function renderViral(root, ctx) {
             }
           }
 
+          const segCount = Array.isArray(tr?.segments) ? tr.segments.length : 0;
+          const summaryBanner = el("div", { class: "vr-tr-result-meta" },
+            el("span", null, `✓ 已提取 · 共 ${effectiveRaw.length} 字${segCount > 0 ? ` · ${segCount} 句时间戳（点击时间点可跳转左侧视频）` : ""}`)
+          );
+
           const handoffBar = el("div", { class: "vr-tr-handoff row" },
+            el("span", { class: "muted", style: { fontSize: "11.5px", alignSelf: "center" } }, "下一步："),
             el("button", {
               type: "button",
               class: "btn btn-sm",
@@ -7146,7 +7232,7 @@ export async function renderViral(root, ctx) {
                 const txt = trSubTab === "clean" && effectiveClean ? effectiveClean : effectiveRaw;
                 toast(await copyText(txt) ? "✓ 已复制口播稿" : "复制失败");
               },
-            }, "📋 复制"),
+            }, "📋 复制全文"),
             el("button", {
               type: "button",
               class: "btn btn-sm btn-primary",
@@ -7182,6 +7268,7 @@ export async function renderViral(root, ctx) {
 
           wsPanel = el("div", { class: "vr-studio-panel col", style: { gap: "10px" } },
             headerRow,
+            summaryBanner,
             bodyContent,
             handoffBar
           );
