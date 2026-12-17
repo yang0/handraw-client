@@ -153,6 +153,42 @@ func CopyImageFile(path string) error {
 	}
 }
 
+// CopyFileOS puts any local file (e.g. MP4 video or original image) onto the OS
+// clipboard as a file drop entry so the user can Ctrl+V / Cmd+V directly into WeChat.
+func CopyFileOS(path string) error {
+	abs, err := filepath.Abs(strings.TrimSpace(path))
+	if err != nil {
+		return err
+	}
+	st, err := os.Stat(abs)
+	if err != nil {
+		return err
+	}
+	if st.IsDir() {
+		return fmt.Errorf("不能将文件夹作为单个文件复制")
+	}
+	switch runtime.GOOS {
+	case "windows":
+		cmd := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-STA", "-Command",
+			`[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $OutputEncoding=[System.Text.Encoding]::UTF8; Add-Type -AssemblyName System.Windows.Forms; $col = New-Object System.Collections.Specialized.StringCollection; [void]$col.Add($env:HANDRAW_CLIP_FILE); [System.Windows.Forms.Clipboard]::SetFileDropList($col)`)
+		hideDesktopSubprocessWindow(cmd)
+		cmd.Env = append(os.Environ(), "HANDRAW_CLIP_FILE="+abs)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("复制文件失败：%w (%s)", err, strings.TrimSpace(string(out)))
+		}
+		return nil
+	case "darwin":
+		cmd := exec.Command("osascript", "-e", `on run argv`, "-e", `set the clipboard to POSIX file (item 1 of argv)`, "-e", `end run`, abs)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("复制文件失败：%w (%s)", err, strings.TrimSpace(string(out)))
+		}
+		return nil
+	default:
+		return fmt.Errorf("当前系统不支持命令行复制文件")
+	}
+}
+
 // CopyTextOS writes plain UTF-8 text to the OS clipboard.
 func CopyTextOS(text string) error {
 	switch runtime.GOOS {
@@ -204,9 +240,11 @@ type webHost struct{}
 func WebHost() server.Host { return webHost{} }
 
 func (webHost) OpenURL(url string) error     { return OpenBrowser(url) }
-func (webHost) OpenPath(path string) error   { return OpenFolder(path) }
-func (webHost) CopyImage(path string) error  { return CopyImageFile(path) }
-func (webHost) CopyText(text string) error   { return CopyTextOS(text) }
+func (webHost) OpenPath(path string) error              { return OpenFolder(path) }
+func (webHost) CopyImage(path string) error             { return CopyImageFile(path) }
+func (webHost) CopyFile(path string) error              { return CopyFileOS(path) }
+func (webHost) CopyText(text string) error              { return CopyTextOS(text) }
+func (webHost) StartFileDrag(path string) (bool, error) { return StartFileDragOS(path) }
 func (webHost) PickDirectory() (string, error) { return PickDirectoryOS() }
 func (webHost) ShowMain()                    {}
 func (webHost) HideQuick()                   {}

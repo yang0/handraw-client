@@ -1113,6 +1113,182 @@ export async function copyText(text) {
   }
 }
 
+const _preparedShareMediaCache = new Map();
+const _preparedShareMediaInflight = new Map();
+let _nativeOleDragSupported = /Windows/i.test(navigator.userAgent || navigator.platform || "");
+
+export async function prepareShareMedia({ path = "", url = "", kind = "image", title = "" } = {}) {
+  const key = `${kind}|${path}|${url}`;
+  if (!path && !url) return null;
+  if (_preparedShareMediaCache.has(key)) return _preparedShareMediaCache.get(key);
+  if (_preparedShareMediaInflight.has(key)) return _preparedShareMediaInflight.get(key);
+  const p = api("POST", "/api/viral/prepare-media", { path, url, kind, title })
+    .then((res) => {
+      if (res?.path) _preparedShareMediaCache.set(key, res);
+      return res;
+    })
+    .catch(() => null)
+    .finally(() => {
+      _preparedShareMediaInflight.delete(key);
+    });
+  _preparedShareMediaInflight.set(key, p);
+  return p;
+}
+
+export async function copyMediaToWeChat({ path = "", url = "", kind = "image", title = "", buttonEl = null } = {}) {
+  const isMac = /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || "");
+  const pasteKey = isMac ? "Cmd+V" : "Ctrl+V";
+  const origText = buttonEl ? buttonEl.textContent : "";
+  if (buttonEl) {
+    buttonEl.disabled = true;
+    buttonEl.textContent = "复制中…";
+  }
+  try {
+    const res = await api("POST", "/api/viral/copy-media", { path, url, kind, title });
+    toast(
+      (res?.kind || kind) === "video"
+        ? `✓ 视频已复制到剪贴板，切到微信按 ${pasteKey} 即可发送`
+        : `✓ 图片已复制到剪贴板，切到微信按 ${pasteKey} 即可发送`
+    );
+    return res;
+  } catch (err) {
+    toast(err?.message || (kind === "video" ? "复制视频失败" : "复制图片失败"));
+    return null;
+  } finally {
+    if (buttonEl && buttonEl.isConnected) {
+      buttonEl.disabled = false;
+      buttonEl.textContent = origText;
+    }
+  }
+}
+
+/**
+ * Enables dragging an image or video directly out of Handraw into WeChat / Desktop / Explorer (#621).
+ * On Windows desktop, invokes native OLE CF_HDROP drag (DoDragDrop); elsewhere falls back to DownloadURL.
+ */
+export function bindNativeMediaDrag(targetEl, getInfo, { onRegisterCleanup = null } = {}) {
+  if (!targetEl || typeof getInfo !== "function") return targetEl;
+  targetEl._lastMediaDragAt = 0;
+
+  const buildDownloadURLValue = (info, prepared) => {
+    const kind = info.kind === "video" ? "video" : "image";
+    const localPath = prepared?.path || info.path || "";
+    const qs = new URLSearchParams();
+    if (localPath) qs.set("path", localPath);
+    else if (info.url) qs.set("u", info.url);
+    qs.set("kind", kind);
+    if (info.title) qs.set("name", info.title);
+    const abs = `${location.origin}/api/viral/media-download?${qs.toString()}${mediaTokenQuery()}`;
+    const mime = prepared?.mime || (kind === "video" ? "video/mp4" : "image/jpeg");
+    const filename = prepared?.filename || (kind === "video" ? "handraw-video.mp4" : "handraw-image.jpg");
+    return `${mime}:${filename}:${abs}`;
+  };
+
+  const syncHtmlDraggable = () => {
+    targetEl.draggable = !_nativeOleDragSupported;
+  };
+  syncHtmlDraggable();
+
+  targetEl.addEventListener("dragstart", (e) => {
+    if (_nativeOleDragSupported) {
+      e.preventDefault();
+      return;
+    }
+    const info = getInfo() || {};
+    if (!info.path && !info.url) {
+      e.preventDefault();
+      return;
+    }
+    const key = `${info.kind || "image"}|${info.path || ""}|${info.url || ""}`;
+    const prepared = _preparedShareMediaCache.get(key) || null;
+    try {
+      if (e.dataTransfer) {
+        e.dataTransfer.effectAllowed = "copy";
+        e.dataTransfer.setData("DownloadURL", buildDownloadURLValue(info, prepared));
+      }
+      targetEl._lastMediaDragAt = Date.now();
+    } catch {}
+  });
+
+  let track = null;
+  let winMove = null;
+  let winUp = null;
+  const stopTracking = () => {
+    track = null;
+    if (winMove) { window.removeEventListener("pointermove", winMove, true); winMove = null; }
+    if (winUp) {
+      window.removeEventListener("pointerup", winUp, true);
+      window.removeEventListener("pointercancel", winUp, true);
+      winUp = null;
+    }
+  };
+  onRegisterCleanup?.(stopTracking);
+
+  targetEl.addEventListener("pointerenter", () => {
+    const info = getInfo() || {};
+    if (info.path || info.url) void prepareShareMedia(info);
+  });
+
+  targetEl.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || !_nativeOleDragSupported) return;
+    const info = getInfo() || {};
+    if (!info.path && !info.url) return;
+    stopTracking();
+    const prepPromise = prepareShareMedia(info);
+    track = { startX: e.clientX, startY: e.clientY, info, prepPromise, fired: false };
+
+    winMove = async (mv) => {
+      if (!track || track.fired) return;
+      if ((mv.buttons & 1) === 0) {
+        stopTracking();
+        return;
+      }
+      if (Math.hypot(mv.clientX - track.startX, mv.clientY - track.startY) < 6) return;
+      const curTrack = track;
+      curTrack.fired = true;
+      stopTracking();
+      targetEl._lastMediaDragAt = Date.now();
+
+      const key = `${curTrack.info.kind || "image"}|${curTrack.info.path || ""}|${curTrack.info.url || ""}`;
+      let prepared = _preparedShareMediaCache.get(key) || null;
+      let path = prepared?.path || curTrack.info.path || "";
+      if (!path && curTrack.prepPromise) {
+        prepared = await Promise.race([
+          curTrack.prepPromise,
+          new Promise((r) => setTimeout(() => r(null), 500)),
+        ]);
+        path = prepared?.path || "";
+      }
+      if (!path) {
+        toast("正在缓存媒体文件到本地，请稍候再拖或直接点「复制」");
+        return;
+      }
+      try {
+        const res = await api("POST", "/api/viral/drag-media", {
+          path,
+          kind: curTrack.info.kind || "image",
+          title: curTrack.info.title || "",
+        });
+        if (res?.unsupported) {
+          _nativeOleDragSupported = false;
+          syncHtmlDraggable();
+          toast("当前环境不支持系统文件直拖，已切回浏览器拖拽或使用「复制」");
+        } else if (res?.dropped) {
+          toast(`✓ 已将${(curTrack.info.kind || "image") === "video" ? "视频" : "图片"}拖入目标应用`);
+        }
+      } catch (err) {
+        toast(err?.message || "拖拽文件失败，可使用「复制」直接粘贴到微信");
+      }
+    };
+    winUp = () => stopTracking();
+    window.addEventListener("pointermove", winMove, true);
+    window.addEventListener("pointerup", winUp, true);
+    window.addEventListener("pointercancel", winUp, true);
+  });
+
+  return targetEl;
+}
+
 export function money(cents) {
   return "¥" + (Number(cents || 0) / 100).toFixed(2);
 }

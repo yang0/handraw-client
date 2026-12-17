@@ -13,6 +13,7 @@ import (
 	_ "image/jpeg"
 	_ "image/png"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -27,6 +28,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/yang0/handraw-client/internal/appdir"
 	"github.com/yang0/handraw-client/internal/netutil"
+	"github.com/yang0/handraw-client/internal/settings"
 	"github.com/yang0/handraw-client/internal/store"
 	"github.com/yang0/handraw-client/internal/viral"
 	_ "golang.org/x/image/webp"
@@ -1849,4 +1851,278 @@ func unmarshalLooseJSON(raw string, dst any) error {
 		return json.Unmarshal([]byte(s[start:end+1]), dst)
 	}
 	return fmt.Errorf("未找到有效 JSON 对象")
+}
+
+// isAllowedShareMediaPath verifies p is an existing regular file inside the user's
+// configured Handraw data, works, canvas, or library directories.
+func isAllowedShareMediaPath(p string) (string, bool) {
+	clean := filepath.Clean(strings.TrimSpace(p))
+	if clean == "" || !filepath.IsAbs(clean) {
+		return "", false
+	}
+	st := settings.Get()
+	roots := []string{appdir.Root(), st.WorksDir, st.CanvasProjectDir}
+	roots = append(roots, st.CanvasProjectDirs...)
+	roots = append(roots, st.LegacyWorksDirs...)
+	within := false
+	for _, r := range roots {
+		r = strings.TrimSpace(r)
+		if r == "" {
+			continue
+		}
+		if _, ok := pathWithinRoot(filepath.Clean(r), clean); ok {
+			within = true
+			break
+		}
+	}
+	if !within {
+		return "", false
+	}
+	info, err := os.Stat(clean)
+	if err != nil || info.IsDir() {
+		return "", false
+	}
+	return clean, true
+}
+
+func unwrapShareMediaRef(rawPath, rawURL string) (localPath, remoteURL string) {
+	localPath = strings.TrimSpace(rawPath)
+	s := strings.TrimSpace(rawURL)
+	if s == "" {
+		return localPath, ""
+	}
+	if strings.HasPrefix(s, "/files/local?") || strings.Contains(s, "/files/local?") {
+		if u, err := url.Parse(s); err == nil {
+			if p := strings.TrimSpace(u.Query().Get("p")); p != "" && localPath == "" {
+				localPath = p
+			}
+		}
+		return localPath, ""
+	}
+	if strings.HasPrefix(s, "/api/viral/cover?") || strings.Contains(s, "/api/viral/cover?") ||
+		strings.HasPrefix(s, "/api/viral/video?") || strings.Contains(s, "/api/viral/video?") {
+		if u, err := url.Parse(s); err == nil {
+			if target := strings.TrimSpace(u.Query().Get("u")); target != "" {
+				s = target
+			}
+		}
+	}
+	if strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://") {
+		return localPath, s
+	}
+	if filepath.IsAbs(s) && localPath == "" {
+		localPath = s
+	}
+	return localPath, ""
+}
+
+func ensureCachedShareImage(ctx context.Context, rawURL, titleHint string) (string, error) {
+	sum := sha256.Sum256([]byte(rawURL))
+	key := hex.EncodeToString(sum[:12])
+	shareDir := filepath.Join(appdir.Cache(), "share-media")
+	if err := os.MkdirAll(shareDir, 0o755); err != nil {
+		return "", err
+	}
+
+	// Fast hit in viral-covers proxy cache first.
+	coverKey := hex.EncodeToString(sum[:16])
+	coverCacheFile := filepath.Join(appdir.Cache(), "viral-covers", coverKey+".img")
+	var raw []byte
+	if b, err := os.ReadFile(coverCacheFile); err == nil && len(b) > 0 {
+		raw = b
+	} else {
+		fetched, _, fErr := fetchViralCoverBytes(ctx, rawURL)
+		if fErr != nil {
+			return "", bad("下载图片失败：" + fErr.Error())
+		}
+		raw = fetched
+	}
+	ext := sniffImageExt(raw)
+	if ext == "" {
+		ext = ".jpg"
+	}
+	prefix := sanitizeName(firstNRunes(strings.TrimSpace(titleHint), 28))
+	if prefix == "" || prefix == "untitled" {
+		prefix = "handraw"
+	}
+	dst := filepath.Join(shareDir, fmt.Sprintf("%s_%s%s", prefix, key[:8], ext))
+	if info, err := os.Stat(dst); err == nil && !info.IsDir() && info.Size() == int64(len(raw)) {
+		return dst, nil
+	}
+	if err := os.WriteFile(dst, raw, 0o644); err != nil {
+		return "", err
+	}
+	return dst, nil
+}
+
+func resolveShareableMediaLocalPath(ctx context.Context, rawPath, rawURL, kind, titleHint string) (localPath, resolvedKind string, err error) {
+	resolvedKind = strings.ToLower(strings.TrimSpace(kind))
+	if resolvedKind != "video" {
+		resolvedKind = "image"
+	}
+	candPath, remoteURL := unwrapShareMediaRef(rawPath, rawURL)
+	if candPath != "" {
+		if safe, ok := isAllowedShareMediaPath(candPath); ok {
+			ext := strings.ToLower(filepath.Ext(safe))
+			if ext == ".mp4" || ext == ".mov" || ext == ".webm" || ext == ".m4v" {
+				resolvedKind = "video"
+			}
+			return safe, resolvedKind, nil
+		}
+		if remoteURL == "" {
+			return "", resolvedKind, bad("媒体文件不存在或不在允许访问的目录内")
+		}
+	}
+	if remoteURL == "" {
+		return "", resolvedKind, bad("当前条目的媒体尚未下载到本地")
+	}
+	if resolvedKind == "video" {
+		dst, _, dlErr := downloadRemoteVideoToViral(ctx, remoteURL)
+		if dlErr != nil {
+			return "", resolvedKind, bad("下载视频失败：" + dlErr.Error())
+		}
+		return dst, "video", nil
+	}
+	dst, imgErr := ensureCachedShareImage(ctx, remoteURL, titleHint)
+	if imgErr != nil {
+		return "", resolvedKind, imgErr
+	}
+	return dst, "image", nil
+}
+
+type viralShareMediaReq struct {
+	Path  string `json:"path"`
+	URL   string `json:"url"`
+	Kind  string `json:"kind"` // image | video
+	Title string `json:"title"`
+}
+
+func (s *Server) viralPrepareMedia(_ http.ResponseWriter, r *http.Request) (any, error) {
+	var req viralShareMediaReq
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+	defer cancel()
+	localPath, kind, err := resolveShareableMediaLocalPath(ctx, req.Path, req.URL, req.Kind, req.Title)
+	if err != nil {
+		return nil, err
+	}
+	info, _ := os.Stat(localPath)
+	size := int64(0)
+	if info != nil {
+		size = info.Size()
+	}
+	ct := mime.TypeByExtension(strings.ToLower(filepath.Ext(localPath)))
+	if ct == "" {
+		if kind == "video" {
+			ct = "video/mp4"
+		} else {
+			ct = "image/jpeg"
+		}
+	}
+	return map[string]any{
+		"ok":       true,
+		"path":     localPath,
+		"filename": filepath.Base(localPath),
+		"kind":     kind,
+		"mime":     ct,
+		"size":     size,
+	}, nil
+}
+
+func (s *Server) viralCopyMedia(_ http.ResponseWriter, r *http.Request) (any, error) {
+	var req viralShareMediaReq
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+	defer cancel()
+	localPath, kind, err := resolveShareableMediaLocalPath(ctx, req.Path, req.URL, req.Kind, req.Title)
+	if err != nil {
+		return nil, err
+	}
+	if s.Host == nil {
+		return nil, bad("当前未连接到桌面窗口，无法写入系统剪贴板")
+	}
+	if kind == "video" {
+		if err := s.Host.CopyFile(localPath); err != nil {
+			return nil, err
+		}
+	} else {
+		if err := s.Host.CopyImage(localPath); err != nil {
+			return nil, err
+		}
+	}
+	return map[string]any{
+		"ok":       true,
+		"path":     localPath,
+		"filename": filepath.Base(localPath),
+		"kind":     kind,
+	}, nil
+}
+
+func (s *Server) viralDragMedia(_ http.ResponseWriter, r *http.Request) (any, error) {
+	var req viralShareMediaReq
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	localPath, kind, err := resolveShareableMediaLocalPath(ctx, req.Path, req.URL, req.Kind, req.Title)
+	if err != nil {
+		return nil, err
+	}
+	if s.Host == nil {
+		return map[string]any{"ok": false, "unsupported": true, "path": localPath, "kind": kind}, nil
+	}
+	dropped, err := s.Host.StartFileDrag(localPath)
+	if err != nil {
+		return map[string]any{
+			"ok":          false,
+			"unsupported": true,
+			"error":       err.Error(),
+			"path":        localPath,
+			"kind":        kind,
+		}, nil
+	}
+	return map[string]any{
+		"ok":       true,
+		"dropped":  dropped,
+		"path":     localPath,
+		"filename": filepath.Base(localPath),
+		"kind":     kind,
+	}, nil
+}
+
+func (s *Server) viralMediaDownload(w http.ResponseWriter, r *http.Request) {
+	rawPath := strings.TrimSpace(r.URL.Query().Get("path"))
+	rawURL := strings.TrimSpace(r.URL.Query().Get("u"))
+	kind := strings.TrimSpace(r.URL.Query().Get("kind"))
+	nameHint := strings.TrimSpace(r.URL.Query().Get("name"))
+	localPath, resolvedKind, err := resolveShareableMediaLocalPath(r.Context(), rawPath, rawURL, kind, nameHint)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	dlName := filepath.Base(localPath)
+	if clean := sanitizeName(firstNRunes(nameHint, 36)); clean != "" && clean != "untitled" {
+		ext := filepath.Ext(localPath)
+		if ext != "" && !strings.HasSuffix(strings.ToLower(clean), strings.ToLower(ext)) {
+			dlName = clean + ext
+		} else {
+			dlName = clean
+		}
+	}
+	ct := mime.TypeByExtension(strings.ToLower(filepath.Ext(localPath)))
+	if ct == "" {
+		if resolvedKind == "video" {
+			ct = "video/mp4"
+		} else {
+			ct = "application/octet-stream"
+		}
+	}
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": dlName}))
+	http.ServeFile(w, r, localPath)
 }

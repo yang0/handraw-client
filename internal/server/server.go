@@ -51,7 +51,9 @@ type Host interface {
 	OpenURL(url string) error
 	OpenPath(path string) error
 	CopyImage(path string) error
+	CopyFile(path string) error
 	CopyText(text string) error
+	StartFileDrag(path string) (bool, error)
 	ShowMain()
 	HideQuick()
 	Restart()
@@ -62,10 +64,12 @@ type Host interface {
 
 type nopHost struct{}
 
-func (nopHost) OpenURL(string) error      { return errors.New("no desktop host") }
-func (nopHost) OpenPath(string) error     { return errors.New("no desktop host") }
-func (nopHost) CopyImage(string) error    { return errors.New("no desktop host") }
-func (nopHost) CopyText(string) error     { return errors.New("no desktop host") }
+func (nopHost) OpenURL(string) error                { return errors.New("no desktop host") }
+func (nopHost) OpenPath(string) error               { return errors.New("no desktop host") }
+func (nopHost) CopyImage(string) error              { return errors.New("no desktop host") }
+func (nopHost) CopyFile(string) error               { return errors.New("no desktop host") }
+func (nopHost) CopyText(string) error               { return errors.New("no desktop host") }
+func (nopHost) StartFileDrag(string) (bool, error)  { return false, errors.New("no desktop host") }
 func (nopHost) ShowMain()                 {}
 func (nopHost) HideQuick()                {}
 func (nopHost) Restart()                  {}

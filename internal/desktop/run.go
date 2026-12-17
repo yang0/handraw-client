@@ -67,6 +67,21 @@ func (h *desktopHost) OpenURL(url string) error {
 
 func (h *desktopHost) OpenPath(path string) error  { return OpenFolder(path) }
 func (h *desktopHost) CopyImage(path string) error { return CopyImageFile(path) }
+func (h *desktopHost) CopyFile(path string) error  { return CopyFileOS(path) }
+func (h *desktopHost) StartFileDrag(path string) (bool, error) {
+	if runtime.GOOS == "windows" && h.app != nil {
+		type dragRes struct {
+			ok  bool
+			err error
+		}
+		res := application.InvokeSyncWithResult(func() dragRes {
+			ok, err := StartFileDragOS(path)
+			return dragRes{ok: ok, err: err}
+		})
+		return res.ok, res.err
+	}
+	return StartFileDragOS(path)
+}
 func (h *desktopHost) PickDirectory() (string, error) {
 	if h.app != nil {
 		res, err := h.app.Dialog.OpenFile().

@@ -9884,6 +9884,63 @@ dialog.modal.modal-viral-lightbox .modal-inner {
   display: block;
 }
 
+/* Media Stage & Lightbox WeChat Copy / Drag Share Bar (#621) */
+.vr-stage-share-bar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 10px;
+  margin-top: 8px;
+  border-radius: 10px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+}
+.vr-stage-share-bar[hidden] {
+  display: none;
+}
+.vr-stage-drag-pill,
+.lb-drag-pill {
+  cursor: grab;
+  user-select: none;
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+  background: color-mix(in srgb, var(--accent) 7%, var(--surface));
+  color: var(--ink);
+  font-weight: 600;
+}
+.vr-stage-drag-pill:hover,
+.lb-drag-pill:hover {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, var(--surface));
+}
+.vr-stage-drag-pill:active,
+.lb-drag-pill:active {
+  cursor: grabbing;
+}
+.vr-stage-share-tip {
+  font-size: 11.5px;
+  margin-left: auto;
+  white-space: nowrap;
+}
+.vr-lb-share-bar {
+  position: absolute;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  backdrop-filter: blur(8px);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+}
+
 /* Radar XHS-style Split Detail Extensions (#518) */
 .vr-radar-head {
   padding: 14px 18px;

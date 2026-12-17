@@ -1,4 +1,4 @@
-import { api, clear, closeModal, confirmModal, copyText, el, localImg, onEvent, openURL, promptModal, showModal, showStackedModal, toast, viralCoverImg, viralVideoSrc } from "../api.js";
+import { api, bindNativeMediaDrag, clear, closeModal, confirmModal, copyMediaToWeChat, copyText, el, localImg, onEvent, openURL, promptModal, showModal, showStackedModal, toast, viralCoverImg, viralVideoSrc } from "../api.js";
 import { ensureYouTubeLocalVideo } from "../yt-ejs-solver.js";
 import { createCardSizeSwitcher, masonry } from "../masonry.js";
 import { createTextModelPicker } from "../skills-ui.js";
@@ -2151,6 +2151,9 @@ export async function renderViral(root, ctx) {
     slides = [],
     posterSrc = "",
     videoSrc = "",
+    videoPath = "",
+    videoUrl = "",
+    title = "",
     sourceUrl = "",
     platform = "",
     contentType = "",
@@ -2184,8 +2187,64 @@ export async function renderViral(root, ctx) {
       : null;
 
     const inner = el("div", { class: "vr-stage-inner" });
+    const shareBar = el("div", { class: "vr-stage-share-bar" });
     if (modeTabs) host.append(modeTabs);
-    host.append(inner);
+    host.append(inner, shareBar);
+
+    function getActiveShareTarget() {
+      if (mode === "video" && (videoPath || videoUrl || videoSrc)) {
+        return {
+          kind: "video",
+          path: videoPath || "",
+          url: videoUrl || videoSrc || "",
+          title: title || "爆款视频",
+        };
+      }
+      const s = slides[curIdx] || slides[0];
+      if (s && (s.localPath || s.remoteUrl || s.fullSrc || s.src)) {
+        return {
+          kind: "image",
+          path: s.localPath || "",
+          url: s.remoteUrl || s.fullSrc || s.src || "",
+          title: title || "爆款图片",
+          isFallbackCover: mode === "video",
+        };
+      }
+      return null;
+    }
+
+    function syncShareBar() {
+      clear(shareBar);
+      const t = getActiveShareTarget();
+      if (!t) {
+        shareBar.hidden = true;
+        return;
+      }
+      shareBar.hidden = false;
+      const isVid = t.kind === "video";
+      const copyLabel = isVid ? "📋 复制视频" : (t.isFallbackCover ? "📋 复制封面" : "📋 复制图片");
+      const dragLabel = isVid ? "⋮⋮ 拖到微信" : (t.isFallbackCover ? "⋮⋮ 拖出封面" : "⋮⋮ 拖到微信");
+
+      const cpBtn = el("button", {
+        type: "button",
+        class: "btn btn-sm vr-stage-share-btn",
+        title: isVid ? "复制视频文件到剪贴板，去微信按 Ctrl+V / Cmd+V 发送" : "复制高清图片到剪贴板，去微信按 Ctrl+V / Cmd+V 发送",
+        onClick: () => void copyMediaToWeChat({ ...getActiveShareTarget(), buttonEl: cpBtn }),
+      }, copyLabel);
+
+      const dragBtn = el("button", {
+        type: "button",
+        class: "btn btn-sm vr-stage-drag-pill",
+        title: isVid ? "按住拖出即可把视频直接拖入微信聊天窗或桌面" : "按住拖出即可把图片直接拖入微信聊天窗或桌面",
+      }, dragLabel);
+      bindNativeMediaDrag(dragBtn, () => getActiveShareTarget(), { onRegisterCleanup });
+
+      shareBar.append(
+        cpBtn,
+        dragBtn,
+        el("span", { class: "vr-stage-share-tip muted" }, isVid ? "可复制粘贴或直接拖入微信发送" : "可按住拖入微信，或点击复制粘贴")
+      );
+    }
 
     let parseOverlayEl = null;
     function setParsingState(pState) {
@@ -2407,7 +2466,42 @@ export async function renderViral(root, ctx) {
             onClick: (e) => { e.stopPropagation(); setLbSlide(lbIdx + 1); },
           }, "›")
         : null;
-      const stage = el("div", { class: "vr-lb-stage" }, lbImg, lbCounter, lbPrev, lbNext);
+      const lbCpBtn = el("button", {
+        type: "button",
+        class: "btn btn-sm vr-stage-share-btn",
+        title: "复制当前大图到剪贴板，去微信按 Ctrl+V / Cmd+V 发送",
+        onClick: () => {
+          const s = slides[lbIdx];
+          if (!s) return;
+          void copyMediaToWeChat({
+            kind: "image",
+            path: s.localPath || "",
+            url: s.remoteUrl || s.fullSrc || s.src || "",
+            title: title || "爆款图片",
+            buttonEl: lbCpBtn,
+          });
+        },
+      }, "📋 复制图片");
+      const lbDragBtn = el("button", {
+        type: "button",
+        class: "btn btn-sm vr-stage-drag-pill",
+        title: "按住拖出即可把大图直接拖入微信聊天窗或桌面",
+      }, "⋮⋮ 拖到微信");
+      const getLbTarget = () => {
+        const s = slides[lbIdx];
+        if (!s) return {};
+        return {
+          kind: "image",
+          path: s.localPath || "",
+          url: s.remoteUrl || s.fullSrc || s.src || "",
+          title: title || "爆款图片",
+        };
+      };
+      bindNativeMediaDrag(lbDragBtn, getLbTarget, { onRegisterCleanup });
+      bindNativeMediaDrag(lbImg, getLbTarget, { onRegisterCleanup });
+
+      const lbShareBar = el("div", { class: "vr-lb-share-bar" }, lbCpBtn, lbDragBtn);
+      const stage = el("div", { class: "vr-lb-stage" }, lbImg, lbCounter, lbPrev, lbNext, lbShareBar);
 
       function setLbSlide(nextIdx) {
         if (nextIdx < 0 || nextIdx >= slides.length) return;
@@ -2446,12 +2540,23 @@ export async function renderViral(root, ctx) {
       const mainImg = el("img", {
         class: "vr-xhs-img",
         alt: `配图 ${curIdx + 1}`,
-        title: "点击查看大图",
+        title: "点击查看大图 · 按住可直接拖入微信",
         onClick: (e) => {
           e.stopPropagation();
+          if (Date.now() - (mainImg._lastMediaDragAt || 0) < 400) return;
           openGalleryLightbox(curIdx);
         },
       });
+      bindNativeMediaDrag(mainImg, () => {
+        const cur = slides[curIdx];
+        if (!cur) return {};
+        return {
+          kind: "image",
+          path: cur.localPath || "",
+          url: cur.remoteUrl || cur.fullSrc || cur.src || "",
+          title: title || "爆款图片",
+        };
+      }, { onRegisterCleanup });
       frame.append(mainImg);
 
       let counterPill = null;
@@ -2529,6 +2634,7 @@ export async function renderViral(root, ctx) {
           items.forEach((t, i) => t.classList.toggle("is-active", i === curIdx));
           items[curIdx]?.scrollIntoView?.({ behavior: "smooth", block: "nearest", inline: "center" });
         }
+        syncShareBar();
       }
       setSlide(curIdx);
 
@@ -2540,6 +2646,7 @@ export async function renderViral(root, ctx) {
       syncModeButtons();
       if (mode === "video") renderVideoPane();
       else renderGalleryPane();
+      syncShareBar();
     }
 
     const onKeyDown = (e) => {
@@ -3872,11 +3979,14 @@ export async function renderViral(root, ctx) {
       const errDeep = !liveDeep && latestPostJob && latestPostJob.status === "error" ? latestPostJob : null;
 
       const radarSlides = mediaUrls.map((u) => {
-        const isHttp = /^https?:\/\//i.test(String(u || ""));
+        const raw = String(u || "").trim();
+        const isHttp = /^https?:\/\//i.test(raw);
         return {
-          src: isHttp ? viralCoverImg(u) : localImg(u, 1080),
-          thumbSrc: isHttp ? viralCoverImg(u) : localImg(u, 200),
-          fullSrc: isHttp ? viralCoverImg(u) : localImg(u, 2400),
+          src: isHttp ? viralCoverImg(raw) : localImg(raw, 1080),
+          thumbSrc: isHttp ? viralCoverImg(raw) : localImg(raw, 200),
+          fullSrc: isHttp ? viralCoverImg(raw) : localImg(raw, 2400),
+          localPath: (!isHttp && !raw.startsWith("/")) ? raw : "",
+          remoteUrl: isHttp ? raw : "",
         };
       });
       const isWechatGallery = post.platform === "wechat_article" && post.contentType === "gallery";
@@ -4044,6 +4154,9 @@ export async function renderViral(root, ctx) {
               slides: radarSlides,
               posterSrc: post.coverUrl ? viralCoverImg(post.coverUrl) : (radarSlides[0]?.src || ""),
               videoSrc: post.videoUrl ? viralVideoSrc(post.videoUrl) : "",
+              videoPath: (post.videoUrl && !/^https?:\/\//i.test(post.videoUrl) && !post.videoUrl.startsWith("/")) ? post.videoUrl : "",
+              videoUrl: post.videoUrl || "",
+              title: dispTitle,
               sourceUrl: post.sourceUrl || "",
               platform: post.platform,
               contentType: post.contentType,
@@ -6242,11 +6355,13 @@ export async function renderViral(root, ctx) {
           src: localImg(p, 1080),
           thumbSrc: localImg(p, 200),
           fullSrc: localImg(p, 2400),
+          localPath: (!/^https?:\/\//i.test(String(p || "")) && !String(p || "").startsWith("/")) ? p : "",
+          remoteUrl: /^https?:\/\//i.test(String(p || "")) ? p : "",
         });
       }
       if (!slides.length && it.coverUrl) {
         const u = viralCoverImg(it.coverUrl);
-        slides.push({ src: u, thumbSrc: u, fullSrc: u });
+        slides.push({ src: u, thumbSrc: u, fullSrc: u, localPath: "", remoteUrl: it.coverUrl });
       }
 
       const rawVideo = it.videoPath || it.videoUrl || "";
@@ -6460,6 +6575,9 @@ export async function renderViral(root, ctx) {
               slides,
               posterSrc: slides[0]?.src || (it.coverUrl ? viralCoverImg(it.coverUrl) : ""),
               videoSrc,
+              videoPath: it.videoPath || "",
+              videoUrl: it.videoUrl || "",
+              title: it.title || "",
               sourceUrl: it.sourceUrl || "",
               platform: it.platform,
               contentType: it.contentType,

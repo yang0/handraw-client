@@ -1,4 +1,4 @@
-import { api, clear, copyText, el, imgCacheKey, localImg, localRawImg, showStackedModal, toast } from "./api.js";
+import { api, bindNativeMediaDrag, clear, copyMediaToWeChat, copyText, el, imgCacheKey, localImg, localRawImg, showStackedModal, toast } from "./api.js";
 
 /**
  * Open a directory or highlight a specific image file inside WorksDir (#263).
@@ -285,20 +285,43 @@ export function openMediaLightbox({ items = [], index = 0, title = "大图预览
     }
 
     clear(actionsWrap);
-    if (cur.imageId) {
-      actionsWrap.appendChild(el("button", {
+    if (cur.imageId || cur.path) {
+      const cpBtn = el("button", {
         type: "button",
         class: "lb-dock-btn",
-        title: "复制高清原图到系统剪贴板",
+        title: "复制高清原图到剪贴板，去微信直接粘贴发送",
         onClick: async () => {
-          try {
-            await api("POST", `/api/images/${encodeURIComponent(cur.imageId)}/copy`);
-            toast("图片已复制到剪贴板");
-          } catch (err) {
-            toast(err?.message || "复制图片失败");
+          if (cur.imageId) {
+            try {
+              await api("POST", `/api/images/${encodeURIComponent(cur.imageId)}/copy`);
+              toast("图片已复制到剪贴板，切到微信按 Ctrl+V / Cmd+V 即可发送");
+            } catch (err) {
+              toast(err?.message || "复制图片失败");
+            }
+            return;
           }
+          await copyMediaToWeChat({
+            path: cur.path || "",
+            kind: "image",
+            title: cur.title || title || "",
+            buttonEl: cpBtn,
+          });
         },
-      }, "📋 复制图片"));
+      }, "📋 复制图片");
+      actionsWrap.appendChild(cpBtn);
+    }
+    if (cur.path) {
+      const dragPill = el("button", {
+        type: "button",
+        class: "lb-dock-btn lb-drag-pill",
+        title: "按住拖动可直接把原图拖进微信、桌面或文件夹",
+      }, "⋮⋮ 拖到微信");
+      bindNativeMediaDrag(dragPill, () => ({
+        path: cur.path || "",
+        kind: "image",
+        title: cur.title || title || "",
+      }));
+      actionsWrap.appendChild(dragPill);
     }
     if (cur.runId || cur.path) {
       actionsWrap.appendChild(el("button", {
