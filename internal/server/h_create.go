@@ -2803,7 +2803,8 @@ func (s *Server) canvasAssistant(w http.ResponseWriter, r *http.Request) (any, e
 			}
 		}
 		paramY := 36
-		includeCharRef := !wantsNoCharacterConsistency(body.Prompt)
+		wantsIP, ipName := detectRequestedIPCharacter(body.Prompt)
+		includeCharRef := wantsIP && !wantsNoCharacterConsistency(body.Prompt)
 		if includeCharRef {
 			paramY = 460
 		}
@@ -2830,12 +2831,16 @@ func (s *Server) canvasAssistant(w http.ResponseWriter, r *http.Request) (any, e
 			map[string]any{"id": "e4", "from": "copy1", "to": "post1"},
 		}
 		if includeCharRef {
+			refTitle := "第1步 · 主角角色定妆"
+			if ipName != "" {
+				refTitle = fmt.Sprintf("第1步 · IP「%s」角色定妆", ipName)
+			}
 			xhsNodes = append(xhsNodes, map[string]any{
-				"id": "ref_char", "type": "reference", "title": "第1步 · 主角角色定妆",
+				"id": "ref_char", "type": "reference", "title": refTitle,
 				"sourceMode": "generate", "portraitRatio": "3:4", "portraitCount": 1,
 				"refMode": "bundle", "refs": []any{},
 				"defaultRole": "角色长相",
-				"defaultNote": "保持主角五官、发型与核心穿搭配色在全篇分镜中一致（可一键生成定妆照或切换上传参考图）",
+				"defaultNote": buildDetailedFallbackCharacterNote(ipName, body.Prompt),
 				"x": 36, "y": 36,
 			})
 			xhsEdges = append(xhsEdges,

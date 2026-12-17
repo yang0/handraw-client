@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 var validCanvasParamFieldsOrder = []string{
@@ -954,7 +955,7 @@ func cleanExtractedIPName(raw string) string {
 // or recurring character-consistency workflow, and extracts the IP/character name when present.
 func detectRequestedIPCharacter(prompt string) (bool, string) {
 	s := strings.TrimSpace(prompt)
-	if s == "" {
+	if s == "" || wantsNoCharacterConsistency(s) {
 		return false, ""
 	}
 	for _, re := range []*regexp.Regexp{reIPNameQuoted, reIPNameBeforeRole, reIPNameAfterClause, reIPNameBeforeToken} {
@@ -1001,15 +1002,19 @@ func wantsGenerateCharacterFirst(prompt string) bool {
 	return true
 }
 
-// ensureIPConsistencyInProposal guarantees that when a user explicitly names an IP
+// wantsNoCharacterConsistency reports whether the user explicitly excludes
+// characters / IP / recurring figures from the workflow.
 func wantsNoCharacterConsistency(prompt string) bool {
-	p := strings.TrimSpace(prompt)
+	p := strings.ToLower(strings.TrimSpace(prompt))
 	if p == "" {
 		return false
 	}
 	for _, kw := range []string{
-		"不要人物", "不需要人物", "无需人物", "无人物", "不出现人物", "不画人物",
-		"不要角色", "不需要角色", "无角色", "纯文字", "纯风景", "纯静物", "纯物品", "纯商品图", "只要文字",
+		"不要人物", "不需要人物", "无需人物", "无人物", "不出现人物", "不画人物", "没有人物",
+		"不要角色", "不需要角色", "无需角色", "无角色", "没有角色",
+		"不要ip", "不需要ip", "无需ip", "无ip", "没有ip", "不带ip", "不用ip",
+		"不要固定", "不需要固定", "无需固定", "无固定",
+		"纯文字", "纯风景", "纯静物", "纯物品", "纯商品图", "只要文字",
 	} {
 		if strings.Contains(p, kw) {
 			return true
@@ -1018,46 +1023,145 @@ func wantsNoCharacterConsistency(prompt string) bool {
 	return false
 }
 
-func isDefaultXhsSinglePostGraph(rawNodes []any, wfType string, combinedPrompt string) bool {
-	if wfType != "custom_graph" || len(rawNodes) == 0 || wantsNoCharacterConsistency(combinedPrompt) {
+func isGenericCharacterPlaceholder(note string) bool {
+	n := strings.TrimSpace(note)
+	if n == "" || utf8.RuneCountInString(n) < 10 {
+		return true
+	}
+	for _, pat := range []string{
+		"可补充外貌", "可补充特征描述", "可补充具体特征",
+		"具体外貌与穿搭锚点", "具体外貌特征锚点", "角色五官发型与标志服饰锚点",
+		"可一键生成定妆照", "可补充外貌穿搭并一键生成三视图",
+	} {
+		if strings.Contains(n, pat) {
+			return true
+		}
+	}
+	if strings.Contains(n, "保持") && strings.Contains(n, "五官") && strings.Contains(n, "一致") && utf8.RuneCountInString(n) <= 32 {
+		return true
+	}
+	return false
+}
+
+// buildDetailedFallbackCharacterNote returns a concrete, drawable character
+// description when the user requested an IP/character workflow but the model
+// omitted details or returned a generic placeholder (#631).
+func buildDetailedFallbackCharacterNote(ipName, combinedPrompt string) string {
+	low := strings.ToLower(combinedPrompt + " " + ipName)
+	var base string
+	switch {
+	case strings.Contains(low, "猫") || strings.Contains(low, "cat"):
+		base = "拟人化圆润橘白短毛猫，圆溜溜琥珀大眼、粉嫩小鼻头、神态慵懒机灵，戴一条姜黄色针织小围巾，背着帆布小斜挎包，站姿自然生动"
+	case strings.Contains(low, "狗") || strings.Contains(low, "柴犬") || strings.Contains(low, "犬") || strings.Contains(low, "dog"):
+		base = "拟人化元气赤柴犬，立耳豆豆眉、弯眼咧嘴微笑、神态呆萌热情，身穿浅蓝色格子短袖衬衫配深棕小背带，脖间系红色波点方巾"
+	case strings.Contains(low, "兔") || strings.Contains(low, "rabbit"):
+		base = "拟人化软萌垂耳白兔，长而蓬松的微粉内耳、清澈圆眼、脸颊带淡淡腮红，身穿奶油黄针织背心与米白衬衫，手提藤编小提篮"
+	case strings.Contains(low, "熊") || strings.Contains(low, "bear"):
+		base = "拟人化憨厚暖棕小熊，圆耳短尾、温和笑眼、气质治愈可靠，身穿墨绿色工装背带裤内搭条纹长袖T恤，头戴米色报童帽"
+	case strings.Contains(low, "咖啡") || strings.Contains(low, "烘") || strings.Contains(low, "甜品") || strings.Contains(low, "茶"):
+		base = "25岁清爽文艺青年咖啡师，自然深棕齐肩微卷发、眉眼柔和、带亲切浅笑，身穿浅卡其亚麻围裙内搭米白宽松棉麻衬衫，挽起袖口，佩戴细框复古圆眼镜"
+	case strings.Contains(low, "美食") || strings.Contains(low, "吃") || strings.Contains(low, "做饭") || strings.Contains(low, "探店") || strings.Contains(low, "厨"):
+		base = "24岁元气热爱生活的年轻女生，高扎丸子头配轻盈碎刘海、圆润杏眼、表情明快有感染力，身穿暖杏色短款针织开衫配牛仔背带裤，胸前别一枚小小荷包蛋胸针"
+	case strings.Contains(low, "穿搭") || strings.Contains(low, "时尚") || strings.Contains(low, "通勤") || strings.Contains(low, "美妆"):
+		base = "26岁知性干练的都市女生，齐锁骨柔顺黑茶色直发、鹅蛋脸淡妆、神态从容自信，身穿燕麦色修身长风衣内搭米白高领针织与直筒浅蓝牛仔裤，佩戴小巧金色耳圈"
+	case strings.Contains(low, "职场") || strings.Contains(low, "办公") || strings.Contains(low, "程序") || strings.Contains(low, "ai") || strings.Contains(low, "效率") || strings.Contains(low, "学习"):
+		base = "26岁清爽耐看的年轻职场人，利落短黑发略带蓬松感、戴细金属框眼镜、眼神专注且带着轻松笑意，身穿雾霾蓝牛津纺衬衫配深灰休闲西裤，斜挎深棕皮质公文包"
+	case strings.Contains(low, "古风") || strings.Contains(low, "国风") || strings.Contains(low, "汉服") || strings.Contains(low, "仙侠"):
+		base = "20岁清雅温润的古风青年，乌黑长发半束于玉簪、眉目清朗、气质沉静洒脱，身穿天青色交领广袖长衫配月白暗纹中衣，腰系素白玉佩与青丝流苏"
+	case strings.Contains(low, "旅行") || strings.Contains(low, "露营") || strings.Contains(low, "户外") || strings.Contains(low, "风景"):
+		base = "25岁阳光爱旅行的年轻人，微乱自然深褐短发、笑容开朗、肤色健康，身穿卡其色防风冲锋衣内搭白色T恤与军绿工装裤，头戴藏青渔夫帽，颈挂一台复古胶片相机"
+	case strings.Contains(low, "健身") || strings.Contains(low, "运动") || strings.Contains(low, "减脂") || strings.Contains(low, "瑜伽"):
+		base = "25岁活力健康的年轻女性，利落高马尾自然黑发、五官明朗、神态自信有朝气，身穿低饱和豆沙绿修身运动背心与浅灰高腰瑜伽裤，手腕戴白色运动发圈"
+	default:
+		base = "25岁亲切有记忆点的年轻主角，蓬松深棕齐耳短发、圆润鹅蛋脸、眼神灵动带微笑、戴一副细框琥珀色圆眼镜，身穿暖米色针织开衫内搭白T恤与浅卡其休闲裤，胸前别一枚朱红色小徽章"
+	}
+	if name := strings.TrimSpace(ipName); name != "" {
+		return fmt.Sprintf("IP「%s」：%s", name, base)
+	}
+	return base
+}
+
+func isCharacterReferenceNode(nm map[string]any) bool {
+	if asString(nm["type"]) != "reference" {
 		return false
 	}
-	hasCopyOrPost := false
-	isXhs := strings.Contains(combinedPrompt, "小红书") || strings.Contains(strings.ToLower(combinedPrompt), "xhs")
+	if refs, _ := nm["refs"].([]any); len(refs) > 0 {
+		return false
+	}
+	role := strings.TrimSpace(asString(nm["defaultRole"]))
+	title := strings.TrimSpace(asString(nm["title"]))
+	mode := strings.ToLower(strings.TrimSpace(asString(nm["sourceMode"])))
+	return role == "角色长相" || mode == "generate" || strings.Contains(title, "角色定妆") || strings.Contains(title, "角色参考")
+}
+
+func stripCharacterReferenceNodes(rawNodes []any, rawEdges []any) ([]any, []any) {
+	removed := map[string]bool{}
+	keptNodes := make([]any, 0, len(rawNodes))
 	for _, item := range rawNodes {
 		nm, ok := item.(map[string]any)
 		if !ok || nm == nil {
+			keptNodes = append(keptNodes, item)
 			continue
 		}
-		t := asString(nm["type"])
-		if t == "copy" || t == "post" {
-			hasCopyOrPost = true
-			plat := strings.ToLower(strings.TrimSpace(asString(nm["platform"])))
-			if plat == "" || plat == "xiaohongshu" {
-				isXhs = true
+		if isCharacterReferenceNode(nm) {
+			if id := strings.TrimSpace(asString(nm["id"])); id != "" {
+				removed[id] = true
 			}
+			continue
 		}
+		keptNodes = append(keptNodes, item)
 	}
-	return hasCopyOrPost && isXhs
+	if len(removed) == 0 {
+		return rawNodes, rawEdges
+	}
+	keptEdges := make([]any, 0, len(rawEdges))
+	for _, item := range rawEdges {
+		em, ok := item.(map[string]any)
+		if !ok || em == nil {
+			keptEdges = append(keptEdges, item)
+			continue
+		}
+		if removed[strings.TrimSpace(asString(em["from"]))] || removed[strings.TrimSpace(asString(em["to"]))] {
+			continue
+		}
+		keptEdges = append(keptEdges, item)
+	}
+	return keptNodes, keptEdges
 }
 
-// ensureIPConsistencyInProposal enforces character consistency so that when the user
-// mentions a named IP (e.g. "小灵通"), requests character consistency, OR builds a
-// default single-post Xiaohongshu note (unless explicitly excluding characters),
-// the workflow includes the right lock-face reference node / persona IP anchor /
-// novel_bible character entry even if the LLM forgot to include it.
+// ensureIPConsistencyInProposal adds a character-consistency reference node ONLY
+// when the user explicitly requests an IP/character workflow (never hardcoded for
+// plain Xiaohongshu notes), and removes accidental character-portrait nodes when
+// the user explicitly excludes IP/characters (#631).
 func ensureIPConsistencyInProposal(
 	rawNodes []any,
 	rawEdges []any,
 	wfType string,
 	combinedPrompt string,
 ) ([]any, []any) {
-	wantsIP, ipName := detectRequestedIPCharacter(combinedPrompt)
-	defaultXhsNote := isDefaultXhsSinglePostGraph(rawNodes, wfType, combinedPrompt)
-	if (!wantsIP && !defaultXhsNote) || len(rawNodes) == 0 {
+	if len(rawNodes) == 0 {
 		return rawNodes, rawEdges
 	}
-	genFirst := wantsGenerateCharacterFirst(combinedPrompt) || defaultXhsNote
+	if wantsNoCharacterConsistency(combinedPrompt) {
+		return stripCharacterReferenceNodes(rawNodes, rawEdges)
+	}
+	wantsIP, ipName := detectRequestedIPCharacter(combinedPrompt)
+	// Even when the user did not trigger keyword detection, if the LLM itself
+	// included a character reference node with a generic placeholder, upgrade its
+	// description so it is never blank/boilerplate.
+	for _, item := range rawNodes {
+		nm, ok := item.(map[string]any)
+		if !ok || nm == nil || !isCharacterReferenceNode(nm) {
+			continue
+		}
+		if isGenericCharacterPlaceholder(asString(nm["defaultNote"])) {
+			nm["defaultNote"] = buildDetailedFallbackCharacterNote(ipName, combinedPrompt)
+		}
+	}
+	if !wantsIP {
+		return rawNodes, rawEdges
+	}
+	genFirst := wantsGenerateCharacterFirst(combinedPrompt)
 	portraitRatio := "3:4"
 	if strings.Contains(combinedPrompt, "三视图") {
 		portraitRatio = "16:9"
@@ -1079,12 +1183,8 @@ func ensureIPConsistencyInProposal(
 			if strings.TrimSpace(asString(nm["defaultRole"])) == "" {
 				nm["defaultRole"] = "角色长相"
 			}
-			if strings.TrimSpace(asString(nm["defaultNote"])) == "" {
-				if ipName != "" {
-					nm["defaultNote"] = fmt.Sprintf("锁定 IP「%s」的五官、发型与核心穿搭配色，确保全篇角色一致", ipName)
-				} else {
-					nm["defaultNote"] = "保持主角五官、发型与核心穿搭配色一致"
-				}
+			if isGenericCharacterPlaceholder(asString(nm["defaultNote"])) {
+				nm["defaultNote"] = buildDetailedFallbackCharacterNote(ipName, combinedPrompt)
 			}
 			if genFirst && strings.TrimSpace(asString(nm["sourceMode"])) == "" {
 				if refs, _ := nm["refs"].([]any); len(refs) == 0 {
@@ -1106,15 +1206,14 @@ func ensureIPConsistencyInProposal(
 	if genFirst {
 		refTitle = "第1步 · 角色定妆"
 	}
-	refNote := "保持主角五官、发型与核心穿搭配色一致（可补充外貌发型与穿搭特征）"
 	if ipName != "" {
 		if genFirst {
 			refTitle = fmt.Sprintf("第1步 · IP「%s」角色定妆", ipName)
 		} else {
 			refTitle = fmt.Sprintf("IP「%s」角色参考图", ipName)
 		}
-		refNote = fmt.Sprintf("IP「%s」外貌锚点：保持五官、发型与标志穿搭配色一致（可补充具体特征）", ipName)
 	}
+	refNote := buildDetailedFallbackCharacterNote(ipName, combinedPrompt)
 	buildRefIPNode := func(refID string) map[string]any {
 		rn := map[string]any{
 			"id":          refID,
@@ -1150,12 +1249,8 @@ func ensureIPConsistencyInProposal(
 			}
 		}
 		if personaNode != nil {
-			if strings.TrimSpace(asString(personaNode["ipDescription"])) == "" {
-				if ipName != "" {
-					personaNode["ipDescription"] = fmt.Sprintf("固定 IP「%s」：请保持五官、发型与标志穿搭配色在每篇笔记中一致", ipName)
-				} else {
-					personaNode["ipDescription"] = "固定主角 IP：保持五官、发型与核心穿搭配色在每篇笔记中一致"
-				}
+			if isGenericCharacterPlaceholder(asString(personaNode["ipDescription"])) {
+				personaNode["ipDescription"] = buildDetailedFallbackCharacterNote(ipName, combinedPrompt)
 			}
 			if strings.TrimSpace(asString(personaNode["ipRefMode"])) == "" {
 				personaNode["ipRefMode"] = "all"
@@ -1194,7 +1289,7 @@ func ensureIPConsistencyInProposal(
 							"name":       ipName,
 							"role":       "主角",
 							"scope":      "core",
-							"appearance": fmt.Sprintf("主角「%s」核心形象锚点（可补充外貌穿搭并一键生成三视图锁脸）", ipName),
+							"appearance": buildDetailedFallbackCharacterNote(ipName, combinedPrompt),
 						},
 					}
 				}

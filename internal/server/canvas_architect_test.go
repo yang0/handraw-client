@@ -869,8 +869,7 @@ func TestCanvasArchitectInjectsIPConsistencyAcrossWorkflowTypes(t *testing.T) {
 	}
 }
 
-func TestCanvasArchitectDefaultSinglePostXhsIncludesCharacterConsistency(t *testing.T) {
-	// 1. Even when user doesn't mention a named IP, default single-post Xiaohongshu note injects character consistency.
+func TestCanvasArchitectSinglePostXhsCharacterNodeIsUserDriven(t *testing.T) {
 	customNodes := []any{
 		map[string]any{
 			"id": "params", "type": "parameters", "mode": "zip",
@@ -891,25 +890,64 @@ func TestCanvasArchitectDefaultSinglePostXhsIncludesCharacterConsistency(t *test
 		map[string]any{"from": "output", "to": "post1"},
 		map[string]any{"from": "copy1", "to": "post1"},
 	}
-	sanN, sanE := sanitizeArchitectProposalGraph(customNodes, customEdges, "custom_graph", "FA-002")
-	outN, outE := ensureIPConsistencyInProposal(sanN, sanE, "custom_graph", "帮我做一篇手冲咖啡新手避坑小红书笔记")
 
-	var refNode map[string]any
+	// 1. Plain Xiaohongshu note without IP mention must NOT force-inject a character reference node (#631).
+	sanN, sanE := sanitizeArchitectProposalGraph(customNodes, customEdges, "custom_graph", "FA-002")
+	outN, _ := ensureIPConsistencyInProposal(sanN, sanE, "custom_graph", "帮我做一篇手冲咖啡新手避坑小红书笔记")
 	for _, nr := range outN {
+		nm, _ := nr.(map[string]any)
+		if asString(nm["type"]) == "reference" {
+			t.Fatalf("expected NO character reference node when user didn't request IP, got %+v", nm)
+		}
+	}
+
+	// 2. Explicit IP opt-out ("不要IP参与") must NOT match IP token AND strips any accidental character ref node.
+	if wants, _ := detectRequestedIPCharacter("做一篇不要IP参与的小红书美食笔记"); wants {
+		t.Fatalf("expected detectRequestedIPCharacter=false for '不要IP参与'")
+	}
+	withAccidentalRef := append([]any{
+		map[string]any{"id": "ref_ip", "type": "reference", "title": "第1步 · 角色定妆", "sourceMode": "generate", "defaultRole": "角色长相", "refs": []any{}},
+	}, customNodes...)
+	withAccidentalEdges := append([]any{
+		map[string]any{"id": "e_r", "from": "ref_ip", "to": "output"},
+	}, customEdges...)
+	outN2, outE2 := ensureIPConsistencyInProposal(withAccidentalRef, withAccidentalEdges, "custom_graph", "做一篇不要IP参与的小红书笔记")
+	for _, nr := range outN2 {
+		nm, _ := nr.(map[string]any)
+		if asString(nm["type"]) == "reference" {
+			t.Fatalf("expected accidental character reference node stripped on opt-out, got %+v", nm)
+		}
+	}
+	for _, er := range outE2 {
+		em, _ := er.(map[string]any)
+		if asString(em["from"]) == "ref_ip" || asString(em["to"]) == "ref_ip" {
+			t.Fatalf("expected edge connected to stripped ref_ip removed, got %+v", em)
+		}
+	}
+
+	// 3. Explicit IP request ("用IP「小灵通」做一篇手冲咖啡小红书笔记") includes reference node with detailed description.
+	sanN3, sanE3 := sanitizeArchitectProposalGraph(customNodes, customEdges, "custom_graph", "FA-002")
+	outN3, outE3 := ensureIPConsistencyInProposal(sanN3, sanE3, "custom_graph", "用IP「小灵通」做一篇手冲咖啡小红书笔记")
+	var refNode map[string]any
+	for _, nr := range outN3 {
 		nm, _ := nr.(map[string]any)
 		if asString(nm["type"]) == "reference" {
 			refNode = nm
 		}
 	}
 	if refNode == nil {
-		t.Fatalf("expected default single-post Xiaohongshu note to include character consistency reference node")
+		t.Fatalf("expected character reference node when user explicitly requests IP")
+	}
+	note := strings.TrimSpace(asString(refNode["defaultNote"]))
+	if !strings.Contains(note, "小灵通") || isGenericCharacterPlaceholder(note) {
+		t.Fatalf("expected detailed non-placeholder defaultNote mentioning 小灵通, got %q", note)
 	}
 	if asString(refNode["sourceMode"]) != "generate" || asString(refNode["defaultRole"]) != "角色长相" {
 		t.Fatalf("expected sourceMode=generate and defaultRole=角色长相, got %+v", refNode)
 	}
 	refID := asString(refNode["id"])
 	hasOut, hasCopy := false, false
-	for _, er := range outE {
+	for _, er := range outE3 {
 		em, _ := er.(map[string]any)
 		if asString(em["from"]) == refID && asString(em["to"]) == "output" {
 			hasOut = true
@@ -919,20 +957,10 @@ func TestCanvasArchitectDefaultSinglePostXhsIncludesCharacterConsistency(t *test
 		}
 	}
 	if !hasOut || !hasCopy {
-		t.Fatalf("expected default reference node wired to output and copy1, edges=%+v", outE)
+		t.Fatalf("expected IP reference node wired to output and copy1, edges=%+v", outE3)
 	}
 
-	// 2. Explicit opt-out ("纯文字不要人物") must NOT inject character reference node.
-	sanN2, sanE2 := sanitizeArchitectProposalGraph(customNodes, customEdges, "custom_graph", "FA-002")
-	outN2, _ := ensureIPConsistencyInProposal(sanN2, sanE2, "custom_graph", "做一篇纯文字不要人物的小红书笔记")
-	for _, nr := range outN2 {
-		nm, _ := nr.(map[string]any)
-		if asString(nm["type"]) == "reference" {
-			t.Fatalf("expected no character reference node when user opts out, got %+v", nm)
-		}
-	}
-
-	// 3. Local fallback /api/canvas/architect & /api/canvas/assistant for single-post XHS note include character reference node.
+	// 4. Local fallback /api/canvas/architect & /api/canvas/assistant omit character node unless user asks for IP.
 	srv, _ := setupTestServer(t, "")
 	h := srv.Handler()
 	rrArch := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/architect", map[string]any{
@@ -943,8 +971,8 @@ func TestCanvasArchitectDefaultSinglePostXhsIncludesCharacterConsistency(t *test
 	if rrArch.Code != 200 {
 		t.Fatalf("architect fallback failed: %d %s", rrArch.Code, rrArch.Body.String())
 	}
-	if !strings.Contains(rrArch.Body.String(), `"type":"reference"`) || !strings.Contains(rrArch.Body.String(), `"defaultRole":"角色长相"`) {
-		t.Fatalf("expected architect fallback single-post XHS note to include character consistency node, got: %s", rrArch.Body.String())
+	if strings.Contains(rrArch.Body.String(), `"type":"reference"`) {
+		t.Fatalf("expected architect fallback without IP to omit reference node, got: %s", rrArch.Body.String())
 	}
 
 	rrAsst := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/assistant", map[string]any{
@@ -953,8 +981,17 @@ func TestCanvasArchitectDefaultSinglePostXhsIncludesCharacterConsistency(t *test
 	if rrAsst.Code != 200 {
 		t.Fatalf("assistant fallback failed: %d %s", rrAsst.Code, rrAsst.Body.String())
 	}
-	if !strings.Contains(rrAsst.Body.String(), `"type":"reference"`) || !strings.Contains(rrAsst.Body.String(), `"defaultRole":"角色长相"`) {
-		t.Fatalf("expected assistant fallback single-post XHS note to include character consistency node, got: %s", rrAsst.Body.String())
+	if strings.Contains(rrAsst.Body.String(), `"type":"reference"`) {
+		t.Fatalf("expected assistant fallback without IP to omit reference node, got: %s", rrAsst.Body.String())
+	}
+
+	rrArchIP := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/architect", map[string]any{
+		"messages": []map[string]any{
+			{"role": "user", "content": "用固定角色橘猫阿福做一篇 6 张手冲咖啡小红书笔记"},
+		},
+	})
+	if rrArchIP.Code != 200 || !strings.Contains(rrArchIP.Body.String(), `"type":"reference"`) || strings.Contains(rrArchIP.Body.String(), "可补充外貌") {
+		t.Fatalf("expected architect fallback with IP to include detailed reference node, got: %d %s", rrArchIP.Code, rrArchIP.Body.String())
 	}
 }
 

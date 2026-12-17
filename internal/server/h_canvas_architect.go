@@ -257,7 +257,9 @@ func (s *Server) buildCanvasArchitectSystemPrompt(ctx context.Context, userTurnC
 适合：单张海报/插画/Logo/IP定妆照、单篇多页图文（如 1 篇 6 图小红书笔记）、固定 IP 多场景系列/表情包/节气海报、多参考图融合（如角色+构图姿势经 combine 汇合）、多画风横评对比矩阵。
 **按需组合，绝不千篇一律**：
 - 纯插画/海报/表情包/多画风对比/IP三视图定妆：只需 [可选 reference] + parameters + output（**不要硬塞 copy1 和 post1**）；
-- **单篇小红书/社媒图文笔记**（含 copy1 + post1）：**默认必须包含**第 1 步角色定妆 ref_ip 节点（sourceMode:"generate", portraitRatio:"3:4", portraitCount:1, defaultRole:"角色长相"）并联直连 output 与 copy1 以保障全篇人物一致性（仅当用户明确说明「不要人物 / 纯文字 / 纯风景 / 纯物品」时才省略 ref_ip）；
+- **单篇小红书/社媒图文笔记**（含 copy1 + post1）：**严格根据用户输入按需决定是否加入角色定妆节点，严禁写死**：
+  - 若用户**未提及**固定 IP / 固定人物出镜 / 角色一致性（或明确表示「不要 IP / 不需要角色 / 纯风景 / 纯干货 / 纯美食」），**不要**添加 ref_ip 节点，直接输出 parameters → output + copy1 → post1；
+  - 若用户**明确需要** IP / 固定角色参与，则添加 1 个 ref_ip 角色定妆节点（sourceMode:"generate", portraitRatio:"3:4", portraitCount:1, defaultRole:"角色长相"）并联直连 output 与 copy1，且 **defaultNote 必须填写 30~80 字具体、可直接生图的角色外貌与穿搭详细描述**（性别/年龄感或物种、脸型五官与神态、发型发色、标志服饰与主配色、1~2 个辨识度配饰/道具；**严禁**写「保持主角五官、发型与核心穿搭配色一致」「可补充外貌特征」等空泛套话！）；
 - 多参考图融合（如固定 IP 长相 + 轮换姿势/商品）：用 2 个 reference（一个 bundle、一个 variants）+ parameters → combine → output。
 标准节点与连线示例（含 IP 参考图+出图+文案+笔记时的并联结构）：
 "nodes": [
@@ -911,8 +913,7 @@ func (s *Server) buildLocalCanvasArchitectFallback(ctx context.Context, userText
 
 	wantsIP, ipName := detectRequestedIPCharacter(combinedPrompt)
 	wantsCopy := strings.Contains(combinedPrompt, "小红书") || strings.Contains(combinedPrompt, "文案") || strings.Contains(combinedPrompt, "笔记") || strings.Contains(combinedPrompt, "公众号")
-	isXhsSingleNote := wantsCopy && (strings.Contains(combinedPrompt, "小红书") || strings.Contains(low, "xhs") || strings.Contains(combinedPrompt, "笔记")) && !wantsNoCharacterConsistency(combinedPrompt)
-	wantsRef := wantsIP || isXhsSingleNote || strings.Contains(combinedPrompt, "参考图") || strings.Contains(combinedPrompt, "角色") || strings.Contains(combinedPrompt, "锁脸")
+	wantsRef := !wantsNoCharacterConsistency(combinedPrompt) && (wantsIP || strings.Contains(combinedPrompt, "参考图") || strings.Contains(combinedPrompt, "锁脸"))
 
 	if isBatch {
 		niche := extractCleanTitle(combinedPrompt, 20)
@@ -922,11 +923,7 @@ func (s *Server) buildLocalCanvasArchitectFallback(ctx context.Context, userText
 		ipDesc := ""
 		ipMode := "auto"
 		if wantsIP {
-			if ipName != "" {
-				ipDesc = fmt.Sprintf("固定 IP「%s」：请保持五官、发型与核心穿搭配色在每篇笔记中一致", ipName)
-			} else {
-				ipDesc = "固定主角 IP：保持五官、发型与标志服饰在每篇笔记中一致"
-			}
+			ipDesc = buildDetailedFallbackCharacterNote(ipName, combinedPrompt)
 			ipMode = "all"
 		}
 		batchNodes := []any{
@@ -1044,11 +1041,10 @@ func (s *Server) buildLocalCanvasArchitectFallback(ctx context.Context, userText
 	paramX := 36
 	if wantsRef {
 		refTitle := "第1步 · 主角角色定妆"
-		refNote := "保持主角五官、发型与核心穿搭配色在全篇分镜中一致（可一键生成定妆照或切换上传参考图）"
 		if ipName != "" {
 			refTitle = fmt.Sprintf("第1步 · IP「%s」角色定妆", ipName)
-			refNote = fmt.Sprintf("锁定 IP「%s」的五官、发型与标志穿搭配色（可补充特征描述，上传参考图或直接一键生成定妆照）", ipName)
 		}
+		refNote := buildDetailedFallbackCharacterNote(ipName, combinedPrompt)
 		nodes = append(nodes, map[string]any{
 			"id": "ref_ip", "type": "reference", "title": refTitle,
 			"sourceMode": "generate", "portraitRatio": "3:4", "portraitCount": 1,

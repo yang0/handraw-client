@@ -4560,6 +4560,12 @@ export async function renderCanvas(host, ctx, params = {}) {
     }
     const rawTitle = extractCharacterShortName(refNode);
     const anchor = String(refNode.defaultNote || "").trim();
+    if (!anchor || /可补充外貌|可补充特征描述|可补充具体特征|具体外貌与穿搭锚点|角色五官发型与标志服饰锚点/.test(anchor)) {
+      toast("请先填写具体的角色外貌与穿搭描述（如发型、五官、服饰配色），再生成定妆图", "error");
+      const ta = findMountedCardEl(refNode.id)?.querySelector?.(".pc-ref-anchor-input");
+      if (ta && typeof ta.focus === "function") ta.focus();
+      return;
+    }
     const ratio = ["3:4", "1:1", "16:9"].includes(refNode.portraitRatio) ? refNode.portraitRatio : "3:4";
     const count = Math.max(1, Math.min(2, Number(refNode.portraitCount || 1) || 1));
     const ratioHint = ratio === "16:9"
