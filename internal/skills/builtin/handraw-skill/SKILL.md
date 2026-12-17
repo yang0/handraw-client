@@ -5,7 +5,7 @@ display_name_en: Handraw Style Skill
 description: 内置手绘风官方画风库、图型库与主题色库（与官网一体同步）。支持纯图模式、图文模式，可做文章封面、批量插图、海报、漫画、小红书组图、信息图、IP 设计稿、电商图与写实摄影。
 description_zh: 内置手绘风官方画风库、图型库与主题色库（与官网一体同步）。支持纯图模式、图文模式，可做文章封面、批量插图、海报、漫画、小红书组图、信息图、IP 设计稿、电商图与写实摄影。
 description_en: Official Handraw styles, layouts, and theme colors synchronized with handraw-style.com. Supports pure-image and graphic-text modes for article covers, illustrations, posters, comics, card sets, infographics, IP designs, e-commerce visuals, and photography.
-version: 2.0.0
+version: 2.1.1
 author: "手绘风官方"
 examples_zh:
   - "风格：FA-002 主题：猫咪在咖啡馆喝咖啡"

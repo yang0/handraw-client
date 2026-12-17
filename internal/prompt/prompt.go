@@ -139,6 +139,15 @@ func RulesFrom(raw json.RawMessage) Rules {
 	return merge(r, over)
 }
 
+// isLegacyGraphicTextSuffix reports whether s is a deprecated graphic-text
+// suffix carried over from older resource packs (e.g. a leftover
+// prompt_rules.json from before the embedded builtin pack migration).
+// Ignoring it prevents stale local packs from silently downgrading the
+// structured DefaultRules().GraphicTextSuffix (#630).
+func isLegacyGraphicTextSuffix(s string) bool {
+	return strings.Contains(s, "如果主题直白包含画面元素那就按主题出图")
+}
+
 func merge(r, over Rules) Rules {
 	set := func(dst *string, v string) {
 		if v != "" {
@@ -147,7 +156,9 @@ func merge(r, over Rules) Rules {
 	}
 	set(&r.ReferenceIsolationZh, over.ReferenceIsolationZh)
 	set(&r.ReferenceIsolationEn, over.ReferenceIsolationEn)
-	set(&r.GraphicTextSuffix, over.GraphicTextSuffix)
+	if !isLegacyGraphicTextSuffix(over.GraphicTextSuffix) {
+		set(&r.GraphicTextSuffix, over.GraphicTextSuffix)
+	}
 	set(&r.LogoDesignInstruction, over.LogoDesignInstruction)
 	set(&r.ComicNarrationInstruction, over.ComicNarrationInstruction)
 	set(&r.ComicBubbleInstruction, over.ComicBubbleInstruction)

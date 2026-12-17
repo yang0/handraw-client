@@ -292,3 +292,47 @@ func TestComicStoryboardNarrationAndBubbleParams(t *testing.T) {
 	}
 }
 
+func TestRulesFromIgnoresLegacyGraphicTextSuffix(t *testing.T) {
+	want := DefaultRules().GraphicTextSuffix
+	for _, tc := range []struct {
+		name   string
+		suffix string
+	}{
+		{
+			name:   "v1_without_must_have_text",
+			suffix: "【如果主题直白包含画面元素那就按主题出图，文案由你来升华，但是不要直接描述画面。 如果主题比较概念化，那么文案和主题尽量保持一致，如果文案较长由你提炼，由你先设计画面隐喻（人类和非人类都行）再出图   。    文字参与构图，图文一体】",
+		},
+		{
+			name:   "v2_with_must_have_text",
+			suffix: "【图片必须有文字。 如果主题直白包含画面元素那就按主题出图。如果用户提供了文案则直接使用，否则的话文案由你根据主题来升华，但是不要直接描述画面。 如果主题比较概念化，那么文案和主题尽量保持一致，如果文案较长由你提炼，由你先设计画面隐喻（人类和非人类都行）再出图   。    文字参与构图，图文一体】",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, _ := json.Marshal(map[string]any{
+				"schema_version":      1,
+				"reference_isolation": map[string]string{"zh": "iso-zh", "en": "iso-en"},
+				"graphic_text_suffix": tc.suffix,
+			})
+			got := RulesFrom(raw)
+			if got.GraphicTextSuffix != want {
+				t.Fatalf("legacy suffix leaked through RulesFrom:\n got  %q\n want %q", got.GraphicTextSuffix, want)
+			}
+			if got.ReferenceIsolationZh != "iso-zh" {
+				t.Fatalf("non-legacy field should still merge, got %q", got.ReferenceIsolationZh)
+			}
+		})
+	}
+
+	t.Run("custom_suffix_still_overrides", func(t *testing.T) {
+		custom := "【自定义图文后缀】"
+		raw, _ := json.Marshal(map[string]any{
+			"graphic_text_suffix": custom,
+		})
+		got := RulesFrom(raw)
+		if got.GraphicTextSuffix != custom {
+			t.Fatalf("custom suffix should override, got %q", got.GraphicTextSuffix)
+		}
+	})
+}
+
+
