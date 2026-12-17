@@ -7,8 +7,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
+	"github.com/yang0/handraw-client/internal/secrets"
 	"github.com/yang0/handraw-client/internal/viral"
 )
 
@@ -326,5 +328,116 @@ func TestViralTranscriptExportFormats(t *testing.T) {
 	})
 	if rrNoWord.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 when words missing, got %d %s", rrNoWord.Code, rrNoWord.Body.String())
+	}
+}
+
+func TestCloudASRRetryOn524PreservesIdempotencyKey(t *testing.T) {
+	var attempts atomic.Int32
+	var firstKey, secondKey string
+
+	mockSite := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/audio/transcribe" {
+			http.NotFound(w, r)
+			return
+		}
+		n := attempts.Add(1)
+		k := r.Header.Get("Idempotency-Key")
+		if n == 1 {
+			firstKey = k
+			w.WriteHeader(524)
+			_, _ = w.Write([]byte("error code: 524"))
+			return
+		}
+		secondKey = k
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"ok": true,
+			"requestId": "asr_retry_ok",
+			"model": "doubao-asr-2.0",
+			"audioSha256": "abc123",
+			"durationMs": 12000,
+			"durationSec": 12.0,
+			"text": "超长视频重连后成功获取完整逐字稿。",
+			"segments": [{"startMs": 0, "endMs": 4000, "text": "超长视频重连后成功获取完整逐字稿。"}],
+			"billing": {"mode": "free_replay", "chargedMicros": 0}
+		}`))
+	}))
+	defer mockSite.Close()
+
+	origToken, origErr := secrets.Get(secrets.SiteToken)
+	t.Cleanup(func() {
+		if origErr == nil && origToken != "" {
+			_ = secrets.Set(secrets.SiteToken, origToken)
+		} else {
+			_ = secrets.Delete(secrets.SiteToken)
+		}
+	})
+	_ = secrets.Set(secrets.SiteToken, "hwt_test_token")
+
+	s, cancel := setupTestServer(t, mockSite.URL)
+	defer cancel()
+	h := s.Handler()
+
+	wavPath := filepath.Join(t.TempDir(), "long.wav")
+	wavHeader := []byte("RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x80\x3e\x00\x00\x00\x7d\x00\x00\x02\x00\x10\x00data\x00\x00\x00\x00")
+	if err := os.WriteFile(wavPath, wavHeader, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	it, err := s.saveViralItem(viral.Item{
+		Platform:    viral.PlatformYouTube,
+		ContentType: viral.ContentVideo,
+		Title:       "长视频测试",
+		VideoPath:   wavPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rr := doReq(t, h, s.Token, "POST", "/api/viral/"+it.ID+"/transcript/extract", map[string]any{
+		"idempotencyKey": "fixed-idem-524",
+	})
+	if rr.Code != 200 {
+		t.Fatalf("expected 524 retry to succeed, got %d %s", rr.Code, rr.Body.String())
+	}
+	if attempts.Load() != 2 {
+		t.Fatalf("expected 2 attempts, got %d", attempts.Load())
+	}
+	if firstKey != "fixed-idem-524" || secondKey != "fixed-idem-524" {
+		t.Fatalf("expected identical Idempotency-Key across retry, got %q and %q", firstKey, secondKey)
+	}
+	if !strings.Contains(rr.Body.String(), "超长视频重连后成功获取完整逐字稿") {
+		t.Fatalf("unexpected body: %s", rr.Body.String())
+	}
+
+	// 4xx error must NOT retry
+	var badAttempts atomic.Int32
+	mock402 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/audio/transcribe" {
+			http.NotFound(w, r)
+			return
+		}
+		badAttempts.Add(1)
+		w.WriteHeader(http.StatusPaymentRequired)
+		_, _ = w.Write([]byte(`{"error":{"code":"insufficient_balance","message":"余额不足"}}`))
+	}))
+	defer mock402.Close()
+
+	s2, cancel2 := setupTestServer(t, mock402.URL)
+	defer cancel2()
+	it2, err := s2.saveViralItem(viral.Item{
+		Platform:    viral.PlatformYouTube,
+		ContentType: viral.ContentVideo,
+		Title:       "402不重试",
+		VideoPath:   wavPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rr2 := doReq(t, s2.Handler(), s2.Token, "POST", "/api/viral/"+it2.ID+"/transcript/extract", map[string]any{})
+	if rr2.Code != http.StatusPaymentRequired {
+		t.Fatalf("expected 402, got %d %s", rr2.Code, rr2.Body.String())
+	}
+	if badAttempts.Load() != 1 {
+		t.Fatalf("402 must not retry, got %d attempts", badAttempts.Load())
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -20,6 +21,7 @@ import (
 	"github.com/yang0/handraw-client/internal/netutil"
 	"github.com/yang0/handraw-client/internal/secrets"
 	"github.com/yang0/handraw-client/internal/settings"
+	"github.com/yang0/handraw-client/internal/site"
 	"github.com/yang0/handraw-client/internal/viral"
 )
 
@@ -412,20 +414,34 @@ func (s *Server) viralTranscriptExtract(_ http.ResponseWriter, r *http.Request) 
 		Segments    []viral.TranscriptSegment `json:"segments"`
 		Billing     map[string]any            `json:"billing"`
 	}
-	if err := s.Site.PostMultipartFile(
-		r.Context(),
-		"/api/v1/audio/transcribe",
-		map[string]string{
-			"model":          model,
-			"language":       strings.TrimSpace(req.Language),
-			"idempotencyKey": idem,
-		},
-		"file",
-		audio.Path,
-		map[string]string{"Idempotency-Key": idem},
-		&resp,
-	); err != nil {
-		return nil, wrapSiteErr(err)
+	var siteErr error
+	for attempt := 0; attempt < 2; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-r.Context().Done():
+				return nil, wrapSiteErr(r.Context().Err())
+			case <-time.After(500 * time.Millisecond):
+			}
+		}
+		siteErr = s.Site.PostMultipartFile(
+			r.Context(),
+			"/api/v1/audio/transcribe",
+			map[string]string{
+				"model":          model,
+				"language":       strings.TrimSpace(req.Language),
+				"idempotencyKey": idem,
+			},
+			"file",
+			audio.Path,
+			map[string]string{"Idempotency-Key": idem},
+			&resp,
+		)
+		if siteErr == nil || !shouldRetryCloudASRTimeout(r.Context(), siteErr) {
+			break
+		}
+	}
+	if siteErr != nil {
+		return nil, wrapSiteErr(siteErr)
 	}
 
 	durSec := int(math.Round(resp.DurationSec))
@@ -457,6 +473,21 @@ func (s *Server) viralTranscriptExtract(_ http.ResponseWriter, r *http.Request) 
 		"audioMeta":  audio,
 		"billing":    resp.Billing,
 	}, nil
+}
+
+func shouldRetryCloudASRTimeout(ctx context.Context, err error) bool {
+	if err == nil || ctx.Err() != nil {
+		return false
+	}
+	var ae *site.APIError
+	if errors.As(err, &ae) {
+		return ae.Status == 524 || ae.Status == http.StatusGatewayTimeout
+	}
+	var ne *site.NetworkError
+	if errors.As(err, &ne) {
+		return ne.Timeout
+	}
+	return false
 }
 
 func (s *Server) viralTranscriptPolish(_ http.ResponseWriter, r *http.Request) (any, error) {
