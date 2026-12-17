@@ -1,4 +1,4 @@
-import { api, clear, el, packImg, toast } from "../api.js";
+import { api, clear, el, packImg, showStackedModal, toast } from "../api.js";
 import { createTextModelPicker } from "../skills-ui.js";
 import {
   applyBookBibleHydration,
@@ -1172,22 +1172,36 @@ export function createCanvasArchitectController({
 
   async function submitUserTurn(rawText, { skipPushUserBubble = false, forceFresh = false } = {}) {
     ensureArchitectState();
+    const att = state.architectAttachment && state.architectAttachment.script ? state.architectAttachment : null;
     const text = String(rawText || "").trim();
-    if (!text || state.architectBusy) return;
+    if ((!text && !att) || state.architectBusy) return;
 
     if (text === "不改旧画布，直接新建一套全新工作流") {
       targetSavedDoc = null;
       forceFreshNextTurn = true;
     }
 
+    const displayText = text || "请基于附件中的口播稿，为我策划一套小红书图文流程";
+    let apiContent = displayText;
+    if (att) {
+      const snippet = String(att.script || "").trim().slice(0, 3000);
+      const titleLine = att.title ? `原视频标题：${att.title}\n` : "";
+      const hookLine = att.hook ? `开场钩子：${att.hook}\n` : "";
+      apiContent = `${displayText}\n\n【附件：视频口播稿】\n${titleLine}${hookLine}口播内容：\n${snippet}`;
+      state.architectAttachment = null;
+      forceFresh = true;
+    }
+
     showSavedDocsView = false;
     state.architectDraft = "";
-    state.assistantPrompt = text;
+    state.assistantPrompt = displayText;
     if (!skipPushUserBubble) {
       state.architectMessages.push({
         id: "m_" + Math.random().toString(36).slice(2, 8),
         role: "user",
-        content: text,
+        content: displayText,
+        apiContent,
+        attachment: att ? { title: att.title || "视频口播稿", charCount: String(att.script || "").trim().length } : null,
       });
     }
     state.architectBusy = true;
@@ -1196,7 +1210,7 @@ export function createCanvasArchitectController({
     try {
       const apiMsgs = state.architectMessages.map((m) => ({
         role: m.role,
-        content: m.content,
+        content: m.apiContent || m.content,
       }));
       const existingGraph = (forceFresh || forceFreshNextTurn) ? null : getActiveExistingGraphPayload();
       const res = await api("POST", "/api/canvas/architect", {
@@ -2006,7 +2020,14 @@ export function createCanvasArchitectController({
         const isLast = mIdx === state.architectMessages.length - 1;
         if (msg.role === "user") {
           threadEl.appendChild(el("div", { class: "pc-architect-msg is-user" },
-            el("div", { class: "pc-architect-bubble is-user" }, msg.content)
+            el("div", { class: "pc-architect-bubble is-user" },
+              msg.attachment
+                ? el("div", { class: "pc-architect-msg-attach" },
+                    `🎙 附件：口播稿《${msg.attachment.title}》（${msg.attachment.charCount} 字）`
+                  )
+                : null,
+              el("span", null, msg.content)
+            )
           ));
           return;
         }
@@ -2077,11 +2098,14 @@ export function createCanvasArchitectController({
     }
 
     // Composer
+    const activeAttachment = state.architectAttachment && state.architectAttachment.script ? state.architectAttachment : null;
     const placeholderText = hasTurns
       ? "继续补充你的回答或调整要求（回车发送，Shift+回车换行）…"
-      : (mode === "new"
-          ? "说说你想创建什么，或直接提整改需求（例如：之前我做了小说推文没接视频生成节点，现在想接上 / 做一套小红书图文）…"
-          : "告诉 AI 你想怎么改（例如：在后面接上漫剧视频合成节点 / 加一个角色参考图节点 / 把画幅改成 9:16）…");
+      : (activeAttachment
+          ? "口播稿已作为附件载入，直接说说你的想法（例如：做成 6 页小红书干货图文、温暖手绘风，回车发送）…"
+          : (mode === "new"
+              ? "说说你想创建什么，或直接提整改需求（例如：之前我做了小说推文没接视频生成节点，现在想接上 / 做一套小红书图文）…"
+              : "告诉 AI 你想怎么改（例如：在后面接上漫剧视频合成节点 / 加一个角色参考图节点 / 把画幅改成 9:16）…"));
 
     const inputTa = el("textarea", {
       class: "textarea pc-architect-input",
@@ -2118,7 +2142,57 @@ export function createCanvasArchitectController({
       onClick: () => { void submitUserTurn(inputTa.value); },
     }, state.architectBusy ? "思考中…" : (hasTurns ? "发送回复 ↵" : (mode === "new" ? "开始共创 ↵" : "生成整改方案 ↵")));
 
+    const attachmentBar = activeAttachment
+      ? el("div", { class: "pc-architect-attach-bar" },
+          el("div", { class: "pc-architect-attach-chip" },
+            el("span", { class: "pc-architect-attach-ico", "aria-hidden": "true" }, "🎙"),
+            el("div", { class: "pc-architect-attach-info" },
+              el("strong", { class: "pc-architect-attach-title", title: activeAttachment.title || "视频口播稿" },
+                `口播稿 · ${activeAttachment.title || "爆款视频口播稿"}`
+              ),
+              el("span", { class: "pc-architect-attach-meta" },
+                `已作为附件载入 · 共 ${String(activeAttachment.script || "").trim().length} 字`
+              )
+            ),
+            el("button", {
+              type: "button",
+              class: "pc-architect-attach-btn",
+              title: "预览已附加的口播稿全文",
+              onClick: () => {
+                const previewBody = el("div", { class: "col", style: { gap: "10px", maxHeight: "62vh", overflowY: "auto" } },
+                  activeAttachment.title
+                    ? el("strong", { style: { fontSize: "14px" } }, activeAttachment.title)
+                    : null,
+                  activeAttachment.hook
+                    ? el("div", { class: "vr-tr-hook-card" },
+                        el("strong", null, "开场钩子："),
+                        el("span", null, activeAttachment.hook)
+                      )
+                    : null,
+                  el("div", { class: "vr-tr-clean-body", style: { maxHeight: "none" } }, String(activeAttachment.script || "").trim())
+                );
+                let previewDlg = null;
+                previewDlg = showStackedModal("🎙 已附加的视频口播稿", previewBody, [
+                  el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => previewDlg?._closeSelf?.() }, "知道了"),
+                ]);
+              },
+            }, "查看"),
+            el("button", {
+              type: "button",
+              class: "pc-architect-attach-btn is-remove",
+              "aria-label": "移除口播稿附件",
+              title: "移除此附件",
+              onClick: () => {
+                state.architectAttachment = null;
+                paint({ focusInput: true });
+              },
+            }, "✕")
+          )
+        )
+      : null;
+
     const composerBox = el("div", { class: "pc-architect-composer" },
+      attachmentBar,
       inputTa,
       el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
         el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
@@ -2191,6 +2265,7 @@ export function createCanvasArchitectController({
     state.materializing = false;
     state.architectMessages = [];
     state.architectDraft = "";
+    state.architectAttachment = null;
     state.architectBusy = false;
   }
 
@@ -2217,6 +2292,30 @@ export function createCanvasArchitectController({
       state.activePanel = "";
       renderWorkspace();
       void bindSavedDocById(docId);
+    },
+    attachTranscript: (tr) => {
+      const script = String(tr?.script || "").trim();
+      if (!script) return;
+      resetNovelPickerSelection();
+      novelBooksList = null;
+      targetSavedDoc = null;
+      showSavedDocsView = false;
+      hasAnimatedOpen = false;
+      forceFreshOnOpenCanvas = Boolean(state.graph?.nodes?.length);
+      state.architectMessages = [];
+      state.architectDraft = "";
+      state.architectAttachment = {
+        kind: "transcript",
+        title: String(tr?.title || "爆款视频口播稿").trim(),
+        script,
+        hook: String(tr?.hook || "").trim(),
+        platform: String(tr?.platform || "").trim(),
+        sourceUrl: String(tr?.sourceUrl || "").trim(),
+      };
+      state.onboardingActive = true;
+      state.activePanel = "";
+      renderWorkspace();
+      paint({ focusInput: true });
     },
   };
 }
