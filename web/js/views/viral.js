@@ -709,6 +709,14 @@ export async function renderViral(root, ctx) {
         toast(err?.message || "打开详情失败");
       }
     },
+    onSearchTopic: (item) => {
+      const kw = String(item?.title || item?.authorName || "").trim();
+      if (!kw) return toast("当前条目暂无可用于检索的标题或关键词");
+      topicSearchCtrl.openWithKeyword(null, kw, { preferredPlatform: item?.platform });
+      state.tab = "topic";
+      updateHeader();
+      renderBody();
+    },
   };
   const hotRanksCtrl = createHotRanksController(cloudCardCallbacks);
   const topicSearchCtrl = createTopicSearchController(cloudCardCallbacks);
@@ -4290,7 +4298,7 @@ export async function renderViral(root, ctx) {
             )
           )
         );
-      } else if (isXhsTokenless && !liveDeep && !errDeep) {
+      } else if (isXhsTokenless && !liveDeep) {
         const xhsSearchLink = resolveExternalPostLink(post);
         contentHost.append(
           el("div", { class: "vr-sph-guide" },
@@ -4340,7 +4348,7 @@ export async function renderViral(root, ctx) {
             )
           )
         );
-      } else if (!canDeepFetch && !hasLocalPost && !liveDeep && !errDeep) {
+      } else if (!canDeepFetch && !hasLocalPost && !liveDeep) {
         contentHost.append(
           el("div", { class: "vr-deep-cta" },
             el("div", { class: "vr-deep-cta-copy" },
