@@ -7,67 +7,17 @@ import {
   resolveRealBibleForBook,
 } from "./canvas-novel-promo.js";
 import { openResourceDialog, randomFreeStyleCode, readModelPref, resourceName, writeModelPref } from "./studio-controls.js";
+import {
+  CANVAS_PRESETS,
+  PLATFORM_OPTIONS,
+  applySlotFillToProposal,
+  buildPresetProposal,
+  defaultPresetConfig,
+  getPresetDef,
+} from "./canvas-presets.js";
 
-const ARCHITECT_PRESETS = [
-  {
-    id: "novel_promo",
-    icon: "📖",
-    badge: "5 节点漫剧",
-    title: "小说漫画推文与视频工坊",
-    desc: "导入全本小说选段 → AI 拆解分集与设定圣经锁脸锁声 → 漫剧混排出图 → 火山多角色 TTS 与 9:16 分格视频合成",
-    mode: "blueprint",
-  },
-  {
-    id: "xhs_batch",
-    icon: "📕",
-    badge: "4 节点锁脸矩阵",
-    title: "小红书批量内容工厂",
-    desc: "设定博主身份 + IP 角色定妆锁脸 → AI 批量出选题(.txt) → 跨篇保持人物一致，一键定量连做多篇",
-    mode: "blueprint",
-  },
-  {
-    id: "single_post",
-    icon: "📝",
-    badge: "锁脸+配图+文案",
-    title: "单篇爆款图文笔记",
-    desc: "先定妆锁定出镜角色形象，再自动拆解多页视觉分镜、批量出图、平台文案与图文笔记组装",
-    mode: "clarify",
-    starterReply: "你想围绕什么具体主题做这篇图文笔记？是否需要固定出镜主角/IP 形象来保持每页人物一致？可以直接点选示例，或输入你的主题：",
-    quickOptions: [
-      "手冲咖啡新手 5 大避坑指南（含咖啡师主角锁脸 · 小红书 6 图 + 文案）",
-      "梨形身材秋冬通勤穿搭公式（含穿搭博主 IP 锁脸 · 小红书 6 图 + 文案）",
-      "一人公司 AI 提效工具实测清单（含极客主角形象 · 公众号配图 + 文案）",
-    ],
-  },
-  {
-    id: "role_series",
-    icon: "🧑‍🎨",
-    badge: "锁脸连载",
-    title: "固定角色多场景插画",
-    desc: "先生成或上传角色参考图锁定五官发型与穿搭，串联多个连续故事场景统一画风出图",
-    mode: "clarify",
-    starterReply: "太棒了！请告诉我主角的大致形象，以及你想让 TA 出现在哪几个场景里？（例如春夏秋冬日常、旅行打卡或绘本分镜）",
-    quickOptions: [
-      "治愈系短发女生与橘猫的春夏秋冬 4 张居家日常",
-      "品牌吉祥物小熊的 6 张节气海报系列（带角色参考图）",
-      "绘本主角在森林、溪边、木屋、星夜的 4 幕故事插画",
-    ],
-  },
-  {
-    id: "style_matrix",
-    icon: "🎨",
-    badge: "锁脸选风格",
-    title: "多画风横评对比矩阵",
-    desc: "用同一固定主角定妆图 × 同一组画面主题交叉测试 3 款不同手绘画风，一屏直观挑出最出片的风格",
-    mode: "clarify",
-    starterReply: "想用什么主角和画面主题来横评不同手绘画风的效果？告诉我主角形象与 1~2 个核心画面描述即可：",
-    quickOptions: [
-      "短发女孩与橘猫在街角独立书店午后 × 3 种手绘画风锁脸对比",
-      "古风茶艺师在国风茶室节气插画 × 3 种东方水墨/彩铅画风横评",
-      "品牌 IP 小熊咖啡师形象 × 3 种治愈系手绘画风横评测试",
-    ],
-  },
-];
+// Legacy alias kept internally for reference; unified 7 core presets live in canvas-presets.js (#643).
+const ARCHITECT_PRESETS = CANVAS_PRESETS;
 
 const PROTECTED_CLIENT_NODE_KEYS = [
   "bookId",
@@ -600,103 +550,8 @@ export function createCanvasArchitectController({
     });
   }
 
-  function buildInstantPresetProposal(presetId) {
-    const pickedStyle = randomFreeStyleCode(catalog?.styles);
-    const styleObj = (catalog?.styles || []).find((s) => String(s.number || "").toUpperCase() === String(pickedStyle || "").toUpperCase());
-    const recStyles = pickedStyle
-      ? [{ id: pickedStyle, name: styleObj ? resourceName(styleObj) : pickedStyle, reason: "契合当前工作流基调的推荐手绘画风" }]
-      : [];
-
-    if (presetId === "novel_promo") {
-      const tpl = (builtins || []).find((t) => t.id === "tpl_novel_promo_studio");
-      const tplData = tpl ? (typeof tpl.data === "string" ? JSON.parse(tpl.data) : (tpl.data || tpl)) : null;
-      const nodes = tplData?.nodes
-        ? JSON.parse(JSON.stringify(tplData.nodes))
-        : [
-            { id: "novel_book1", type: "novel_book", title: "1. 小说导入与管理", x: 24, y: 52 },
-            { id: "novel_src1", type: "novel_source", title: "2. 本章原文与分集", x: 412, y: 52, narrativePov: "first_person", adaptStyle: "viral_hook", defaultImageCount: 7 },
-            { id: "novel_bible1", type: "novel_bible", title: "3. 设定圣经（人物·道具·场景）", x: 800, y: 52, style: pickedStyle, narrativePov: "first_person" },
-            { id: "novel_dir1", type: "novel_director", title: "4. 漫画推文导演台", x: 1196, y: 52, formatStrategy: "hybrid_promo", styleStrategy: "single", style1: pickedStyle, layout: "SB-002", comicNarration: false, comicBubble: true, ratio: "3:4", gateMode: "plan_first" },
-            { id: "novel_video1", type: "novel_video", title: "5. 漫剧视频合成", x: 1592, y: 52, narratorVoiceId: "zh_male_dayi_saturn_bigtts", dialogueEnabled: true, bgmMood: "auto", sfxEnabled: true, atmosphereMode: "auto", subtitleStyle: "none" },
-          ];
-      nodes.forEach((n) => {
-        if (n.type === "novel_bible" && pickedStyle) n.style = pickedStyle;
-        if (n.type === "novel_director" && pickedStyle) {
-          n.style1 = pickedStyle;
-          n.comicNarration = false;
-          n.comicBubble = true;
-        }
-      });
-      const edges = tplData?.edges
-        ? JSON.parse(JSON.stringify(tplData.edges))
-        : [
-            { id: "e_np0", from: "novel_book1", to: "novel_src1" },
-            { id: "e_np1", from: "novel_src1", to: "novel_bible1" },
-            { id: "e_np2", from: "novel_src1", to: "novel_dir1" },
-            { id: "e_np3", from: "novel_bible1", to: "novel_dir1" },
-            { id: "e_np4", from: "novel_dir1", to: "novel_video1" },
-          ];
-      return {
-        title: "小说漫画推文与视频工坊",
-        summary: "5 节点连载漫剧流水线：全本导入选段 → 本章分集拆解 → 设定圣经锁脸锁声 → 漫剧导演台 → 火山多角色 TTS + 9:16 分格导览视频合成",
-        workflowType: "novel_promo",
-        nodePreview: [
-          { id: "novel_book1", type: "novel_book", label: "📚 小说导入与管理", detail: "导入 .txt/.md 全本书源、检索名场面与章节管理" },
-          { id: "novel_src1", type: "novel_source", label: "📖 本章原文与分集", detail: "AI 拆解高完读分集大纲与开场钩子" },
-          { id: "novel_bible1", type: "novel_bible", label: "🎭 设定圣经", detail: `统一锁定人物三视图与专属配音音色 · 画风 ${pickedStyle}` },
-          { id: "novel_dir1", type: "novel_director", label: "🎬 漫画推文导演台", detail: "沉浸漫剧混排（旁白✓ 气泡✓）与打样后连做 10 篇" },
-          { id: "novel_video1", type: "novel_video", label: "🎞️ 漫剧视频合成", detail: "火山多角色有声演播 + 分格导览 9:16 动态漫成片" },
-        ],
-        recommendedStyles: recStyles,
-        nodes,
-        edges,
-      };
-    }
-
-    const tpl = (builtins || []).find((t) => t.id === "tpl_xhs_batch_factory");
-    const tplData = tpl ? (typeof tpl.data === "string" ? JSON.parse(tpl.data) : (tpl.data || tpl)) : null;
-    const nodes = tplData?.nodes
-      ? JSON.parse(JSON.stringify(tplData.nodes))
-      : [
-          {
-            id: "persona1", type: "persona", title: "1. 博主身份", x: 40, y: 56, presetId: "preset_fashion", defaultRatio: "3:4", defaultImageCount: 6,
-            ipDescription: "26岁知性温柔通勤女生，齐肩深棕微卷发、淡妆鹅蛋脸，常穿米白针织打底配燕麦色长风衣或西装外套，简约珍珠耳钉",
-            ipRefMode: "auto",
-          },
-          {
-            id: "ref_ip", type: "reference", title: "2. IP 角色定妆（人物一致）", x: 40, y: 460,
-            sourceMode: "generate", portraitRatio: "3:4", portraitCount: 1, refMode: "bundle", refs: [],
-            defaultRole: "角色长相",
-            defaultNote: "26岁知性温柔通勤女生，齐肩深棕微卷发、淡妆鹅蛋脸，身穿米白针织打底配燕麦色长风衣，跨篇保持五官、发型与出镜形象一致",
-          },
-          { id: "topics1", type: "topics", title: "3. 批量选题", x: 420, y: 56, defaultImageCount: 6, items: [] },
-          { id: "runner1", type: "batch_runner", title: "4. 轮询出图+文", x: 820, y: 56, styleStrategy: "single", style1: pickedStyle, ratio: "3:4", ipRefMode: "auto", gateMode: "plan_first" },
-        ];
-    nodes.forEach((n) => {
-      if (n.type === "batch_runner" && pickedStyle) n.style1 = pickedStyle;
-    });
-    const edges = tplData?.edges
-      ? JSON.parse(JSON.stringify(tplData.edges))
-      : [
-          { id: "e_xb1", from: "persona1", to: "topics1" },
-          { id: "e_xb2", from: "persona1", to: "runner1" },
-          { id: "e_xb3", from: "topics1", to: "runner1" },
-          { id: "e_xb4", from: "ref_ip", to: "runner1" },
-        ];
-    return {
-      title: "小红书批量内容工厂",
-      summary: "4 节点锁脸批量流水线：博主身份 + IP 角色定妆锁脸 → AI 批量出选题(.txt) → 跨篇保持人物一致并定额连跑多篇",
-      workflowType: "xhs_batch",
-      nodePreview: [
-        { id: "persona1", type: "persona", label: "🪪 博主身份", detail: "定义垂直赛道、目标受众与固定 IP 形象描述" },
-        { id: "ref_ip", type: "reference", label: "🖼️ IP 角色定妆", detail: "一键生成或上传博主参考图，跨篇锁定五官与穿搭一致性" },
-        { id: "topics1", type: "topics", label: "📋 批量选题", detail: "AI 批量生成高收藏选题，支持 .txt 导入导出" },
-        { id: "runner1", type: "batch_runner", label: "🔁 轮询出图+文", detail: `画风 ${pickedStyle} · 自动注入角色参考图，前两篇打样后连做 10 篇` },
-      ],
-      recommendedStyles: recStyles,
-      nodes,
-      edges,
-    };
+  function buildInstantPresetProposal(presetId, config = null) {
+    return buildPresetProposal(presetId, config || defaultPresetConfig(presetId, catalog), { catalog, builtins });
   }
 
   function frameViewportForNodes(nodes) {
@@ -1225,11 +1080,13 @@ export function createCanvasArchitectController({
         content: m.apiContent || m.content,
       }));
       const existingGraph = (forceFresh || forceFreshNextTurn) ? null : getActiveExistingGraphPayload();
+      const isFreshNew = !existingGraph || !existingGraph.nodes?.length;
       const res = await api("POST", "/api/canvas/architect", {
         messages: apiMsgs,
         modelRef: state.assistantModelRef || modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "",
         existingGraph,
         forceFresh: Boolean(forceFresh || forceFreshNextTurn || forceFreshOnOpenCanvas),
+        usePresetRouter: isFreshNew && !att,
       });
       forceFreshNextTurn = false;
 
@@ -1256,15 +1113,23 @@ export function createCanvasArchitectController({
       if (isDegraded) {
         toast(`⚠️ AI 接口调用失败，已暂用本地基础方案：${(aiError || "请检查模型配置或稍后重试").slice(0, 80)}`);
       }
+      let finalProposal = res?.proposal || null;
+      if (!finalProposal && res?.routedPreset?.presetId) {
+        finalProposal = buildInstantPresetProposal(res.routedPreset.presetId, res.routedPreset.config || {});
+        if (res.routedPreset.fill) {
+          applySlotFillToProposal(finalProposal, res.routedPreset.fill);
+          finalProposal._slotFilled = true;
+        }
+      }
       state.architectMessages.push({
         id: "m_" + Math.random().toString(36).slice(2, 8),
         role: "assistant",
-        status: res?.status || (res?.proposal ? "ready" : "clarify"),
+        status: res?.status || (finalProposal ? "ready" : "clarify"),
         content: String(res?.reply || "").trim() || "我已整理好思路，请查看下方方案：",
         quickOptions: Array.isArray(res?.quickOptions) ? res.quickOptions : [],
         candidateDocs: Array.isArray(res?.candidateDocs) ? res.candidateDocs : [],
         pendingUserPrompt: text,
-        proposal: res?.proposal || null,
+        proposal: finalProposal,
         degraded: isDegraded,
         aiError,
         fallbackReason: String(res?.fallbackReason || "").trim(),
@@ -1285,6 +1150,48 @@ export function createCanvasArchitectController({
     }
   }
 
+  let presetFillBusy = false;
+
+  async function fillAndMaterializePreset(proposal, topicInputEl = null) {
+    if (!proposal || presetFillBusy || state.architectBusy) return;
+    const cfg = proposal.presetConfig || {};
+    const topic = String(cfg.topic || "").trim();
+    if (!topic) {
+      toast("请先在上方填入一个主题，再点「AI 填充」；或直接点「铺设空白框架」自己填写");
+      if (topicInputEl && typeof topicInputEl.focus === "function") topicInputEl.focus();
+      return;
+    }
+    const fresh = buildInstantPresetProposal(proposal.presetId, { ...cfg, topic });
+    Object.assign(proposal, fresh);
+    presetFillBusy = true;
+    paint();
+    try {
+      const res = await api("POST", "/api/canvas/architect/fill", {
+        presetId: proposal.presetId,
+        topic,
+        characterCount: Number(cfg.characterCount || 0),
+        pageCount: Number(cfg.pageCount || 1),
+        ratio: String(cfg.ratio || "3:4"),
+        platform: String(cfg.platform || "xiaohongshu"),
+        modelRef: state.assistantModelRef || modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "",
+      });
+      if (res?.fill) {
+        applySlotFillToProposal(proposal, res.fill);
+      }
+      if (res?.degraded) {
+        toast("AI 填词暂不可用，已为你铺设完整空白骨架，可直接手动填写");
+      } else {
+        toast("✓ AI 已填好人设与分镜，正在铺设工作流…");
+      }
+    } catch (err) {
+      toast(`AI 填词未完成（${(err?.message || "连接异常").slice(0, 50)}），已为你铺设空白骨架`);
+    } finally {
+      presetFillBusy = false;
+      paint();
+    }
+    await materializeProposal(proposal);
+  }
+
   function handlePresetClick(preset) {
     ensureArchitectState();
     showSavedDocsView = false;
@@ -1292,47 +1199,26 @@ export function createCanvasArchitectController({
     if (state.graph?.nodes?.length > 0) {
       forceFreshOnOpenCanvas = true;
     }
-    if (preset.mode === "blueprint") {
-      const proposal = buildInstantPresetProposal(preset.id);
-      state.architectMessages = [
-        {
-          id: "m_" + Math.random().toString(36).slice(2, 8),
-          role: "user",
-          content: `我想创建「${preset.title}」`,
-        },
-        {
-          id: "m_" + Math.random().toString(36).slice(2, 8),
-          role: "assistant",
-          status: "ready",
-          content: preset.id === "novel_promo"
-            ? "已为你准备好 5 节点「小说漫画推文与视频工坊」蓝图！请先在下方选择书库中的小说（或直接导入本地 .txt/.md 文件）并指定起步章节，确认后自动载入该单章原文并搭建完整工作流。"
-            : "已为你准备好 3 节点「小红书批量内容工厂」蓝图！你可以直接点击下方「✨ 确认创建节点与工作流」，或者先告诉我你的博主赛道定位（如手冲咖啡 / 梨形穿搭 / 宠物喂养），我帮你把身份和初始选题一起填好。",
-          quickOptions: preset.id === "novel_promo"
-            ? ["改为 9:16 竖屏漫剧比例", "改为第三人称电影感叙事", "题材设为悬疑推理解密"]
-            : ["帮我定制「手冲咖啡新手避坑」博主身份与选题", "帮我定制「梨形身材通勤穿搭」博主身份与选题"],
-          proposal,
-        },
-      ];
-      paint({ scrollToBottom: true });
-      return;
-    }
-
+    const proposal = buildInstantPresetProposal(preset.id);
+    const intro = preset.id === "novel_promo"
+      ? "已为你准备好「小说漫画推文工坊」蓝图！可切换精简 3 节点或完整 5 节点，并在下方选择/导入小说后一键创建。"
+      : `已为你准备好「${preset.title}」确定性蓝图（当前 ${proposal.nodes.length} 节点）。在下方填好主题并微调角色数/页数/比例，点「✨ AI 填充人设与分镜并创建」或直接铺设空白框架即可。`;
     state.architectMessages = [
       {
         id: "m_" + Math.random().toString(36).slice(2, 8),
         role: "user",
-        content: `我想做：${preset.title}`,
+        content: `我想创建「${preset.title}」`,
       },
       {
         id: "m_" + Math.random().toString(36).slice(2, 8),
         role: "assistant",
-        status: "clarify",
-        content: preset.starterReply,
-        quickOptions: preset.quickOptions || [],
-        proposal: null,
+        status: "ready",
+        content: intro,
+        quickOptions: [],
+        proposal,
       },
     ];
-    paint({ scrollToBottom: true, focusInput: true });
+    paint({ scrollToBottom: true });
   }
 
   function renderProposalBlueprintCard(proposal) {
@@ -1391,7 +1277,7 @@ export function createCanvasArchitectController({
       : recs;
 
     const catalogStyles = Array.isArray(catalog?.styles) ? catalog.styles : [];
-    const applyProposalStylePick = (pickedId) => {
+    const applyProposalStylePick = (pickedId, slotIdx = 0) => {
       const code = String(pickedId || "").trim();
       if (!code) return;
       const stObj = findStyleObjById(code);
@@ -1401,9 +1287,24 @@ export function createCanvasArchitectController({
         image: stObj?.image || "",
         reason: "用户创建前手动指定画风",
       };
+      if (proposal.presetConfig && Array.isArray(proposal.presetConfig.styleIds)) {
+        const nextIds = [...proposal.presetConfig.styleIds];
+        if (proposal.presetId === "style_matrix") {
+          nextIds[slotIdx] = code;
+        } else {
+          nextIds[0] = code;
+        }
+        proposal.presetConfig.styleIds = nextIds;
+      }
       const prevRecs = Array.isArray(proposal.recommendedStyles) ? proposal.recommendedStyles : [];
-      const restRecs = prevRecs.filter((r) => String(r?.id || r || "").trim().toUpperCase() !== code.toUpperCase());
-      proposal.recommendedStyles = [nextRec, ...restRecs];
+      if (proposal.presetId === "style_matrix" && prevRecs.length > slotIdx) {
+        const cp = [...prevRecs];
+        cp[slotIdx] = nextRec;
+        proposal.recommendedStyles = cp;
+      } else {
+        const restRecs = prevRecs.filter((r) => String(r?.id || r || "").trim().toUpperCase() !== code.toUpperCase());
+        proposal.recommendedStyles = [nextRec, ...restRecs];
+      }
       nodes.forEach((n) => {
         if (n.type === "batch_runner" || n.type === "generate" || n.type === "novel_director") {
           n.style1 = code;
@@ -1411,6 +1312,14 @@ export function createCanvasArchitectController({
         } else if (n.type === "novel_bible") {
           n.style = code;
           n.styleUserPicked = true;
+        } else if (n.type === "parameters" && n.fields) {
+          const arr = Array.isArray(n.fields.style1) ? [...n.fields.style1] : [code];
+          if (proposal.presetId === "style_matrix") {
+            arr[slotIdx] = code;
+          } else {
+            arr[0] = code;
+          }
+          n.fields.style1 = arr;
         } else if (n.type === "parameter" && n.parameter === "style1") {
           if (Array.isArray(n.values) && n.values.length) {
             const first = n.values[0];
@@ -1427,7 +1336,7 @@ export function createCanvasArchitectController({
     const stylesRow = (!isRefactor && !showNovelPicker && displayRecs.length)
       ? el("div", { class: "pc-architect-styles-row" },
           el("span", { class: "muted", style: { fontSize: "11.5px", flexShrink: "0" } }, "🎨 预配画风："),
-          ...displayRecs.slice(0, 3).map((rc, i) => el("button", {
+          ...displayRecs.slice(0, proposal.presetId === "style_matrix" ? 4 : 3).map((rc, i) => el("button", {
             type: "button",
             class: "pc-architect-style-chip" + (i === 0 ? " is-primary" : ""),
             style: { cursor: "pointer" },
@@ -1440,7 +1349,7 @@ export function createCanvasArchitectController({
                 allowRandom: true,
                 createKind: "style",
                 empty: "",
-                onPick: applyProposalStylePick,
+                onPick: (picked) => applyProposalStylePick(picked, i),
               });
             },
           },
@@ -1691,6 +1600,151 @@ export function createCanvasArchitectController({
               ? `✨ 确认创建并载入《${selectedBookForBtn.title}》（共 ${nodes.length} 个节点）`
               : `✨ 确认创建节点与工作流（共 ${nodes.length} 个节点）`));
 
+    const presetDef = (!isRefactor && proposal.presetId) ? getPresetDef(proposal.presetId) : null;
+    let quickCfgEl = null;
+    let quickTopicInput = null;
+    if (presetDef) {
+      if (!proposal.presetConfig) {
+        proposal.presetConfig = defaultPresetConfig(presetDef.id, catalog);
+      }
+      const cfg = proposal.presetConfig;
+      const ctl = presetDef.controls || {};
+      const rebuildWith = (patch) => {
+        const nextCfg = { ...cfg, ...patch };
+        const rebuilt = buildInstantPresetProposal(presetDef.id, nextCfg);
+        Object.assign(proposal, rebuilt);
+        proposal._slotFilled = false;
+        proposal._slotDirty = true;
+        paint();
+      };
+      const makePillRow = (label, options, activeVal, onSelect) => el("div", { class: "pc-architect-qcfg-row" },
+        el("span", { class: "pc-architect-qcfg-label" }, label),
+        el("div", { class: "pc-architect-qcfg-pills" },
+          ...options.map((opt) => {
+            const val = typeof opt === "object" ? opt.value : opt;
+            const text = typeof opt === "object" ? opt.label : String(opt);
+            return el("button", {
+              type: "button",
+              class: "pc-architect-qcfg-pill" + (activeVal === val ? " is-active" : ""),
+              onClick: () => onSelect(val),
+            }, text);
+          })
+        )
+      );
+
+      const qRows = [];
+      if (ctl.novelCompact) {
+        qRows.push(makePillRow("流程规模", [
+          { value: false, label: "完整 5 节点（含书库与视频）" },
+          { value: true, label: "精简 3 节点（仅图文漫剧）" },
+        ], Boolean(cfg.novelCompact), (v) => rebuildWith({ novelCompact: v })));
+      }
+      if (ctl.topic) {
+        quickTopicInput = el("input", {
+          type: "text",
+          class: "input pc-architect-qcfg-topic",
+          value: cfg.topic || "",
+          placeholder: presetDef.topicPlaceholder || "输入你想创作的主题…",
+          "aria-label": "创作主题",
+        });
+        quickTopicInput.value = cfg.topic || "";
+        quickTopicInput.addEventListener("input", () => {
+          cfg.topic = quickTopicInput.value;
+          proposal._slotDirty = true;
+        });
+        quickTopicInput.addEventListener("keydown", (ev) => {
+          if (ev.key === "Enter" && !ev.isComposing) {
+            ev.preventDefault();
+            void fillAndMaterializePreset(proposal, quickTopicInput);
+          }
+        });
+        qRows.push(el("div", { class: "pc-architect-qcfg-row is-full" },
+          el("span", { class: "pc-architect-qcfg-label" }, "创作主题"),
+          quickTopicInput
+        ));
+      }
+      if (Array.isArray(ctl.characterCount)) {
+        const curChar = Number(cfg.characterCount ?? presetDef.defaults.characterCount ?? 0);
+        qRows.push(makePillRow("固定角色", ctl.characterCount.map((n) => ({
+          value: n,
+          label: n === 0 ? "无角色" : (n === 2 ? "2 位（双人独立卡）" : `${n} 位`),
+        })), curChar, (v) => rebuildWith({ characterCount: v })));
+        if (ctl.portraitView && curChar >= 1) {
+          qRows.push(makePillRow("定妆视图", [
+            { value: "three_view", label: "三视图 16:9" },
+            { value: "four_view", label: "四视图 16:9" },
+          ], cfg.portraitView === "four_view" ? "four_view" : "three_view", (v) => rebuildWith({ portraitView: v })));
+        }
+      }
+      if (Array.isArray(ctl.styleCount)) {
+        qRows.push(makePillRow("对比画风", ctl.styleCount.map((n) => ({ value: n, label: `${n} 款` })), Number(cfg.styleCount || 3), (v) => rebuildWith({ styleCount: v })));
+      }
+      if (Array.isArray(ctl.pageCount)) {
+        const unit = presetDef.id === "sticker_pack" ? "个" : (presetDef.id === "style_matrix" ? "题" : "页");
+        const lbl = presetDef.id === "xhs_batch" ? "每篇页数" : (presetDef.id === "style_matrix" ? "测试主题" : (presetDef.id === "sticker_pack" ? "表情数量" : "分镜页数"));
+        qRows.push(makePillRow(lbl, ctl.pageCount.map((n) => ({ value: n, label: `${n} ${unit}` })), Number(cfg.pageCount || presetDef.defaults.pageCount), (v) => rebuildWith({ pageCount: v })));
+      }
+      if (Array.isArray(ctl.ratio) && ctl.ratio.length > 1) {
+        qRows.push(makePillRow("画面比例", ctl.ratio, String(cfg.ratio || presetDef.defaults.ratio), (v) => rebuildWith({ ratio: v })));
+      }
+      if (ctl.includeCopy) {
+        qRows.push(makePillRow("同步配文", [
+          { value: true, label: "需要文案 + 笔记" },
+          { value: false, label: "只要图片" },
+        ], Boolean(cfg.includeCopy), (v) => rebuildWith({ includeCopy: v })));
+        if (ctl.platform && cfg.includeCopy) {
+          qRows.push(makePillRow("目标平台", PLATFORM_OPTIONS.map((p) => ({ value: p.id, label: p.label })), String(cfg.platform || "xiaohongshu"), (v) => rebuildWith({ platform: v })));
+        }
+      }
+      if (qRows.length) {
+        quickCfgEl = el("div", { class: "pc-architect-quick-cfg" }, ...qRows);
+      }
+    }
+
+    const isSlotFillPreset = Boolean(presetDef && !showNovelPicker);
+    const footEl = isSlotFillPreset
+      ? el("div", { class: "pc-architect-blueprint-foot" },
+          el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap", alignItems: "center" } },
+            el("button", {
+              type: "button",
+              class: "btn btn-primary pc-architect-confirm-btn",
+              disabled: state.architectBusy || presetFillBusy,
+              onClick: () => {
+                if (proposal._slotFilled && !proposal._slotDirty) {
+                  void materializeProposal(proposal);
+                  return;
+                }
+                void fillAndMaterializePreset(proposal, quickTopicInput);
+              },
+            }, presetFillBusy ? "⏳ AI 正在填充人设与分镜…" : (proposal._slotFilled && !proposal._slotDirty ? "✨ 确认创建节点与工作流" : "✨ AI 填充人设与分镜并创建")),
+            el("button", {
+              type: "button",
+              class: "btn",
+              disabled: state.architectBusy || presetFillBusy,
+              title: "不调用 AI，直接把当前确定性节点骨架铺设到画布，随后可自行填写",
+              onClick: () => {
+                const fresh = buildInstantPresetProposal(presetDef.id, proposal.presetConfig);
+                Object.assign(proposal, fresh);
+                void materializeProposal(proposal);
+              },
+            }, "直接铺设空白框架")
+          ),
+          el("span", { class: "muted", style: { fontSize: "11.5px" } }, "拓扑由系统锁定，AI 仅填充内容，不改节点与连线")
+        )
+      : el("div", { class: "pc-architect-blueprint-foot" },
+          el("button", {
+            type: "button",
+            class: "btn btn-primary pc-architect-confirm-btn",
+            disabled: state.architectBusy || novelBookImporting,
+            onClick: () => { void materializeProposal(proposal); },
+          }, confirmLabel),
+          el("span", { class: "muted", style: { fontSize: "11.5px" } },
+            isRefactor
+              ? "应用后随时可按 Ctrl+Z 一键撤回；也可继续在下方对话微调"
+              : "还可直接在下方继续对话微调比例、画风或增删节点"
+          )
+        );
+
     return el("div", { class: "pc-architect-blueprint" },
       el("div", { class: "pc-architect-blueprint-head" },
         el("div", { class: "row", style: { gap: "7px", alignItems: "center", flexWrap: "wrap" } },
@@ -1702,20 +1756,9 @@ export function createCanvasArchitectController({
       proposal.summary ? el("div", { class: "pc-architect-blueprint-desc" }, proposal.summary) : null,
       chainEl,
       stylesRow,
+      quickCfgEl,
       novelPickerEl,
-      el("div", { class: "pc-architect-blueprint-foot" },
-        el("button", {
-          type: "button",
-          class: "btn btn-primary pc-architect-confirm-btn",
-          disabled: state.architectBusy || novelBookImporting,
-          onClick: () => { void materializeProposal(proposal); },
-        }, confirmLabel),
-        el("span", { class: "muted", style: { fontSize: "11.5px" } },
-          isRefactor
-            ? "应用后随时可按 Ctrl+Z 一键撤回；也可继续在下方对话微调"
-            : "还可直接在下方继续对话微调比例、画风或增删节点"
-        )
-      )
+      footEl
     );
   }
 

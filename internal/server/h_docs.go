@@ -18,6 +18,7 @@ type workflowTemplate struct {
 	ID    string `json:"id"`
 	Name  string `json:"name"`
 	Desc  string `json:"desc"`
+	Tier  string `json:"tier,omitempty"`
 	Nodes []any  `json:"nodes"`
 	Edges []any  `json:"edges"`
 }
@@ -28,6 +29,7 @@ func builtinTemplates() []workflowTemplate {
 			ID:   "tpl_novel_promo_studio",
 			Name: "小说推文工坊（小说导入 → 本章拆解 → 角色与场景设定 → 漫剧导演台 → 视频合成）",
 			Desc: "5 节点小说漫剧流水线：管理 .txt/.md 书源 → 拆解本章分集大纲 → 角色与场景定妆锁音色 → 沉浸漫剧分镜出图 → 火山多角色 TTS + 分格导览 9:16 视频合成",
+			Tier: "core",
 			Nodes: []any{
 				map[string]any{
 					"id": "novel_book1", "type": "novel_book", "title": "1. 小说导入与管理", "x": 28, "y": 52,
@@ -112,8 +114,9 @@ func builtinTemplates() []workflowTemplate {
 		},
 		{
 			ID:   "tpl_xhs_batch_factory",
-			Name: "小红书批量内容工厂（身份 → 角色定妆 → 选题 → 轮询图文）",
+			Name: "批量内容工厂（身份 → 角色定妆 → 选题 → 轮询图文）",
 			Desc: "4 节点批量锁脸流水线：设定博主身份 → IP 角色定妆锁脸保持跨篇人物一致 → AI 批量出选题(.txt) → 统一画风/风格池逐篇出图+配文+组装独立笔记",
+			Tier: "core",
 			Nodes: []any{
 				map[string]any{
 					"id": "persona1", "type": "persona", "title": "1. 博主身份", "x": 40, "y": 56,
@@ -130,7 +133,8 @@ func builtinTemplates() []workflowTemplate {
 				map[string]any{
 					"id": "ref_ip", "type": "reference", "title": "2. IP 角色定妆（人物一致）", "x": 40, "y": 460,
 					"sourceMode":    "generate",
-					"portraitRatio": "3:4",
+					"portraitRatio": "16:9",
+					"portraitView":  "three_view",
 					"portraitCount": 1,
 					"refMode":       "bundle",
 					"refs":          []any{},
@@ -171,14 +175,39 @@ func builtinTemplates() []workflowTemplate {
 			},
 		},
 		{
+			ID:   "tpl_single_poster",
+			Name: "单张精绘 / 封面海报",
+			Desc: "2 节点极简出图：快速生成 1 张公众号封面、活动海报或单张插画，按需再加参考图或角色定妆",
+			Tier: "core",
+			Nodes: []any{
+				map[string]any{
+					"id": "params", "type": "parameters", "title": "第1步 · 画面参数", "mode": "cartesian", "x": 36, "y": 52,
+					"fieldOrder": []string{"prompt", "style1", "layout", "ratio", "mode"},
+					"fields": map[string]any{
+						"prompt": []string{"主题：秋日独立书店午后，温暖阳光洒在木桌与手冲咖啡上\n文案：给忙碌周末留一杯慢慢手冲的时间"},
+						"style1": []string{"FA-002"},
+						"layout": []string{"SC-001"},
+						"ratio":  []string{"16:9"},
+						"mode":   []string{"graphic-text"},
+					},
+				},
+				map[string]any{"id": "output", "type": "output", "title": "第2步 · 输出成图", "mode": "cartesian", "repeat": 1, "resolution": "1k", "x": 500, "y": 52},
+			},
+			Edges: []any{
+				map[string]any{"id": "e1", "from": "params", "to": "output"},
+			},
+		},
+		{
 			ID:   "tpl_xhs_full",
-			Name: "小红书图文爆款（角色锁脸 + 配图 + 文案同步出）",
-			Desc: "角色定妆锁脸保持 6 页人物一致 × 6 页分镜主题同步输出 3:4 小红书配图、爆款标题与分段正文",
+			Name: "单篇图文笔记（配图 + 文案同步出）",
+			Desc: "角色独立三视图定妆 × 6 页差异化图型分镜，同步输出 3:4 配图、爆款标题与分段正文",
+			Tier: "core",
 			Nodes: []any{
 				map[string]any{
 					"id": "ref_char", "type": "reference", "title": "第1步 · 主角角色定妆", "x": 36, "y": 36,
 					"sourceMode":    "generate",
-					"portraitRatio": "3:4",
+					"portraitRatio": "16:9",
+					"portraitView":  "three_view",
 					"portraitCount": 1,
 					"refMode":       "bundle",
 					"refs":          []any{},
@@ -186,19 +215,19 @@ func builtinTemplates() []workflowTemplate {
 					"defaultNote":   "25岁清爽文艺咖啡师女生，高马尾微卷碎发、自然微笑，身穿浅卡其亚麻围裙配白T恤，6页干货分镜保持同一出镜人物",
 				},
 				map[string]any{
-					"id": "params", "type": "parameters", "title": "第2步 · 6页分镜参数", "mode": "cartesian", "x": 36, "y": 460,
+					"id": "params", "type": "parameters", "title": "第2步 · 6页分镜参数", "mode": "zip", "x": 36, "y": 460,
 					"fieldOrder": []string{"prompt", "style1", "layout", "ratio", "mode"},
 					"fields": map[string]any{
 						"prompt": []string{
-							"封面：主角微笑手冲咖啡，新手手冲咖啡 5 大翻车避坑指南",
-							"1. 主角对比深烘与浅中烘咖啡豆：别买深烘油豆，浅中烘更不容易苦涩",
-							"2. 主角展示手摇磨豆机与粉径：磨豆粗细对照，白砂糖颗粒最稳妥",
-							"3. 主角手持温控壶测水温：90~92℃ 水温控制，开水直冲必发苦",
-							"4. 主角演示画圈注水：三段式注水节奏，闷蒸 30 秒看鼓包",
-							"5. 主角端起清澈手冲咖啡：懒人万能比例 1:15，一杯清甜不翻车",
+							"主题：主角微笑手冲咖啡，分享新手手冲咖啡 5 大翻车避坑指南\n文案：新手手冲咖啡 5 大翻车避坑指南",
+							"主题：主角对比深烘与浅中烘咖啡豆，说明浅中烘更不容易苦涩\n文案：1. 别买深烘油豆，浅中烘更清爽",
+							"主题：主角展示手摇磨豆机与粉径，对比白砂糖颗粒粗细\n文案：2. 磨豆粗细对照：白砂糖颗粒最稳",
+							"主题：主角手持温控壶测水温，强调 90~92℃ 控制\n文案：3. 90~92℃ 水温，开水直冲必发苦",
+							"主题：主角演示画圈注水与三段式注水节奏，闷蒸 30 秒看鼓包\n文案：4. 三段式注水，闷蒸 30 秒看鼓包",
+							"主题：主角端起清澈手冲咖啡，总结懒人万能 1:15 比例\n文案：5. 懒人万能比例 1:15，一杯清甜不翻车",
 						},
 						"style1": []string{"FA-002"},
-						"layout": []string{"SC-008"},
+						"layout": []string{"SC-001", "IG-007", "SC-010", "IG-003", "SC-020", "SC-007"},
 						"ratio":  []string{"3:4"},
 						"mode":   []string{"graphic-text"},
 					},
@@ -219,12 +248,14 @@ func builtinTemplates() []workflowTemplate {
 		{
 			ID:   "tpl_char_scenes",
 			Name: "固定角色多场景连载",
-			Desc: "1 张角色定妆/参考图（锁定五官发型与穿搭）× 4 个连载场景，批量保持 IP 角色一致性",
+			Desc: "独立 16:9 角色三视图定妆 × 4 个连载场景，批量保持 IP 角色一致性（多人可再添加角色定妆节点）",
+			Tier: "core",
 			Nodes: []any{
 				map[string]any{
 					"id": "ref_char", "type": "reference", "title": "第1步 · 主角角色定妆", "x": 36, "y": 36,
 					"sourceMode":    "generate",
-					"portraitRatio": "3:4",
+					"portraitRatio": "16:9",
+					"portraitView":  "three_view",
 					"portraitCount": 1,
 					"refMode":       "bundle",
 					"refs":          []any{},
@@ -255,13 +286,15 @@ func builtinTemplates() []workflowTemplate {
 		},
 		{
 			ID:   "tpl_multi_ref_fusion",
-			Name: "多图元素融合创作",
+			Name: "多图元素融合创作（进阶）",
 			Desc: "参考图 A（角色定妆锁脸）+ 参考图 B（构图姿势/服装）自动按图序合并注入，实现多参考图精准融合与人物一致",
+			Tier: "advanced",
 			Nodes: []any{
 				map[string]any{
 					"id": "ref_a", "type": "reference", "title": "参考图 A · 主角定妆", "x": 36, "y": 36,
 					"sourceMode":    "generate",
-					"portraitRatio": "3:4",
+					"portraitRatio": "16:9",
+					"portraitView":  "three_view",
 					"portraitCount": 1,
 					"refMode":       "bundle",
 					"refs":          []any{},
@@ -295,11 +328,13 @@ func builtinTemplates() []workflowTemplate {
 			ID:   "tpl_style_matrix",
 			Name: "多画风横评对比矩阵（同一角色锁脸）",
 			Desc: "1 个主角定妆参考图 × 2 个场景 × 3 种画风笛卡尔积横评，保持人物一致的同时快速筛选最佳风格",
+			Tier: "core",
 			Nodes: []any{
 				map[string]any{
 					"id": "ref_char", "type": "reference", "title": "第1步 · 主角角色定妆", "x": 36, "y": 36,
 					"sourceMode":    "generate",
-					"portraitRatio": "3:4",
+					"portraitRatio": "16:9",
+					"portraitView":  "three_view",
 					"portraitCount": 1,
 					"refMode":       "bundle",
 					"refs":          []any{},
@@ -326,39 +361,42 @@ func builtinTemplates() []workflowTemplate {
 			},
 		},
 		{
-			ID:   "tpl_xhs_6",
-			Name: "小红书 6 图干货套图（含主角一致性）",
-			Desc: "主角定妆锁脸 + 统一画风与 3:4 图型 × 6 节分镜主题，一键批量生成人物统一的小红书图文卡",
+			ID:   "tpl_sticker_pack",
+			Name: "角色表情包一套（1:1）",
+			Desc: "先锁定 1 位角色的三视图形象，再批量生成 8 个统一画风的 1:1 日常表情包",
+			Tier: "core",
 			Nodes: []any{
 				map[string]any{
 					"id": "ref_char", "type": "reference", "title": "第1步 · 主角角色定妆", "x": 36, "y": 36,
 					"sourceMode":    "generate",
-					"portraitRatio": "3:4",
+					"portraitRatio": "16:9",
+					"portraitView":  "three_view",
 					"portraitCount": 1,
 					"refMode":       "bundle",
 					"refs":          []any{},
 					"defaultRole":   "角色长相",
-					"defaultNote":   "清新治愈系咖啡博主女生，齐肩自然黑发、浅米色围裙配白衬衫，6页手冲干货套图保持同一出镜人物",
+					"defaultNote":   "软萌 Q 版圆脸胖橘猫，戴着绿色小工牌与迷你黑框眼镜，圆溜溜大眼睛，呆萌治愈",
 				},
 				map[string]any{
-					"id": "params", "type": "parameters", "title": "第2步 · 6页干货分镜", "mode": "cartesian", "x": 36, "y": 460,
-					"fieldOrder": []string{"prompt", "style1", "layout", "ratio", "mode"},
+					"id": "params", "type": "parameters", "title": "第2步 · 8 个表情词", "mode": "zip", "x": 36, "y": 460,
+					"fieldOrder": []string{"prompt", "style1", "ratio", "mode"},
 					"fields": map[string]any{
 						"prompt": []string{
-							"封面：主角手冲咖啡微笑出镜，晨间手冲咖啡指南",
-							"1. 主角手捧咖啡豆讲解：挑选新鲜浅烘豆",
-							"2. 主角演示磨豆粗细度对比",
-							"3. 主角手握温控壶讲解 92度水温控制",
-							"4. 主角演示三段式注水节奏",
-							"5. 主角总结常见萃取翻车避坑",
+							"主题：主角表情包「开心比心」，纯净浅色背景\n文案：开心比心",
+							"主题：主角表情包「加油打气」，纯净浅色背景\n文案：加油打气",
+							"主题：主角表情包「谢谢老板」，纯净浅色背景\n文案：谢谢老板",
+							"主题：主角表情包「收到没问题」，纯净浅色背景\n文案：收到",
+							"主题：主角表情包「害羞捂脸」，纯净浅色背景\n文案：害羞",
+							"主题：主角表情包「委屈巴巴」，纯净浅色背景\n文案：委屈",
+							"主题：主角表情包「无语扶额」，纯净浅色背景\n文案：无语",
+							"主题：主角表情包「摸鱼喝茶」，纯净浅色背景\n文案：摸鱼",
 						},
-						"style1": []string{"FA-002"},
-						"layout": []string{"SC-008"},
-						"ratio":  []string{"3:4"},
-						"mode":   []string{"graphic-text"},
+						"style1": []string{"FA-013"},
+						"ratio":  []string{"1:1"},
+						"mode":   []string{"pure-image"},
 					},
 				},
-				map[string]any{"id": "output", "type": "output", "title": "第3步 · 批量出套图", "mode": "cartesian", "repeat": 1, "resolution": "1k", "x": 492, "y": 170},
+				map[string]any{"id": "output", "type": "output", "title": "第3步 · 批量出表情包", "mode": "cartesian", "repeat": 1, "resolution": "1k", "x": 492, "y": 170},
 			},
 			Edges: []any{
 				map[string]any{"id": "e0", "from": "ref_char", "to": "output"},

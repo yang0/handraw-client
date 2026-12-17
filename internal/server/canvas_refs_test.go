@@ -355,6 +355,10 @@ func TestBuiltinCanvasTemplatesIncludeCharacterConsistency(t *testing.T) {
 		"output":         true,
 	}
 	for _, tpl := range payload.Builtin {
+		if tpl.ID == "tpl_single_poster" {
+			// Single poster/cover preset intentionally defaults to 0 character nodes (#643).
+			continue
+		}
 		nodeTypes := make(map[string]string, len(tpl.Nodes))
 		consistencyIDs := make(map[string]bool)
 		for _, n := range tpl.Nodes {
