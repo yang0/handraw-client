@@ -3274,6 +3274,9 @@ export async function renderCanvas(host, ctx, params = {}) {
     openRefPickerForList,
     openCanvasById: (...args) => openCanvasDocById(...args),
     ensureNovelBibleReady: (dirNode, opts) => novelPromo?.ensureUpstreamBibleAssetsReady?.(dirNode, opts),
+    ensureUpstreamRefsReady: (targetNode, opts) => ensureUpstreamStage1RefsReady(targetNode?.id, opts),
+    getStage1GateMode: () => readStage1GateMode(),
+    setStage1GateMode: (mode) => { writeStage1GateMode(mode); renderWorkspace(); },
   });
 
   const novelStepperBar = el("div", {
@@ -4528,6 +4531,20 @@ export async function renderCanvas(host, ctx, params = {}) {
     renderWorkspace();
   }
 
+  const STAGE1_GATE_PREF_KEY = "handraw_canvas_stage1_auto_mode";
+  function readStage1GateMode() {
+    try {
+      return localStorage.getItem(STAGE1_GATE_PREF_KEY) === "auto" ? "auto" : "confirm";
+    } catch {
+      return "confirm";
+    }
+  }
+  function writeStage1GateMode(mode) {
+    try {
+      localStorage.setItem(STAGE1_GATE_PREF_KEY, mode === "auto" ? "auto" : "confirm");
+    } catch {}
+  }
+
   function pendingStage1RefNodesFor(targetNodeId) {
     const visited = new Set();
     const pending = [];
@@ -4552,19 +4569,36 @@ export async function renderCanvas(host, ctx, params = {}) {
     return pending;
   }
 
-  async function runInlineRefPortrait(refNode, confirmed = false) {
-    if (!refNode) return;
+  async function waitForInFlightRefPortrait(refNode) {
+    const startedAt = Date.now();
+    while (refPortraitBusyIds.has(refNode.id) && Date.now() - startedAt < 185000) {
+      if (!host.isConnected) return { ok: false, status: "aborted" };
+      await new Promise((r) => setTimeout(r, 800));
+    }
+    const latest = (state.graph?.nodes || []).find((n) => n.id === refNode.id);
+    if (latest && Array.isArray(latest.refs) && latest.refs.length > 0) {
+      return { ok: true, status: "done", lockedPath: latest.refs[0].path, candidates: latest.genCandidates || [] };
+    }
+    return { ok: false, status: "failed" };
+  }
+
+  async function runInlineRefPortrait(refNode, confirmed = false, opts = {}) {
+    if (!refNode) return { ok: false, status: "invalid" };
     if (refPortraitBusyIds.has(refNode.id)) {
+      if (opts.fromAutoChain) {
+        return await waitForInFlightRefPortrait(refNode);
+      }
       toast("该角色的定妆照正在生成中，请稍候…");
-      return;
+      return { ok: false, status: "busy" };
     }
     const rawTitle = extractCharacterShortName(refNode);
     const anchor = String(refNode.defaultNote || "").trim();
     if (!anchor || /可补充外貌|可补充特征描述|可补充具体特征|具体外貌与穿搭锚点|角色五官发型与标志服饰锚点/.test(anchor)) {
-      toast("请先填写具体的角色外貌与穿搭描述（如发型、五官、服饰配色），再生成定妆图", "error");
+      toast(`请先在「${refNode.title || rawTitle}」填写具体的角色外貌与穿搭描述（如发型、五官、服饰配色）`, "error");
+      focusCanvasNode(refNode.id);
       const ta = findMountedCardEl(refNode.id)?.querySelector?.(".pc-ref-anchor-input");
       if (ta && typeof ta.focus === "function") ta.focus();
-      return;
+      return { ok: false, status: "invalid" };
     }
     const ratio = ["3:4", "1:1", "16:9"].includes(refNode.portraitRatio) ? refNode.portraitRatio : "3:4";
     const count = Math.max(1, Math.min(2, Number(refNode.portraitCount || 1) || 1));
@@ -4600,9 +4634,14 @@ export async function renderCanvas(host, ctx, params = {}) {
       styles: catalog.styles,
       layouts: catalog.layouts,
       actionLabel: "继续生成角色定妆图",
-      onUnlocked: () => { void runInlineRefPortrait(refNode, confirmed); },
+      onUnlocked: () => {
+        void (async () => {
+          const r = await runInlineRefPortrait(refNode, confirmed, opts);
+          if (r?.ok && opts.onConfirmedContinue) opts.onConfirmedContinue();
+        })();
+      },
     })) {
-      return;
+      return { ok: false, status: "need_unlock" };
     }
     try {
       const res = await api("POST", "/api/generate", {
@@ -4619,9 +4658,19 @@ export async function renderCanvas(host, ctx, params = {}) {
       if (res.needConfirm) {
         showModal(`确认生成「${rawTitle}」角色定妆图`, el("p", null, `将生成 ${count} 张角色定妆参考图（1K，画风 ${styleCode}），预计 ${money(res.totalCents)}。生成后将自动锁定用于后续套图，确认继续？`), [
           el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
-          el("button", { type: "button", class: "btn btn-primary", onClick: () => { closeModal(); void runInlineRefPortrait(refNode, true); } }, "确认生成"),
+          el("button", {
+            type: "button",
+            class: "btn btn-primary",
+            onClick: () => {
+              closeModal();
+              void (async () => {
+                const r = await runInlineRefPortrait(refNode, true, opts);
+                if (r?.ok && opts.onConfirmedContinue) opts.onConfirmedContinue();
+              })();
+            },
+          }, "确认生成"),
         ]);
-        return;
+        return { ok: false, status: "need_confirm" };
       }
       const runObj = { ...res.run, images: res.images || [] };
       if (res.outputRelDir && !state.outputRelDir) state.outputRelDir = res.outputRelDir;
@@ -4631,10 +4680,16 @@ export async function renderCanvas(host, ctx, params = {}) {
       refNode.genRunId = runObj.id;
       refPortraitBusyIds.add(refNode.id);
       renderWorkspace();
-      toast(`正在生成「${rawTitle}」定妆图（${count} 张），完成后自动锁定`);
+      if (!opts.silent) {
+        toast(opts.fromAutoChain
+          ? `阶段 1/2：正在自动生成前置「${rawTitle}」定妆图（${count} 张）…`
+          : `正在生成「${rawTitle}」定妆图（${count} 张），完成后自动锁定`);
+      }
 
       const startedAt = Date.now();
       let autoLocked = false;
+      let lockedPath = "";
+      let finalCands = [];
       while (Date.now() - startedAt < 180000) {
         await new Promise((r) => setTimeout(r, 2200));
         if (!host.isConnected) break;
@@ -4657,8 +4712,10 @@ export async function renderCanvas(host, ctx, params = {}) {
             label: `${rawTitle}定妆 #${i + 1}`,
           })), ...prevCands.filter((c) => !doneImgs.some((d) => d.path === c.path))].slice(0, 6);
           targetNode.genCandidates = merged;
+          finalCands = merged;
           if (!autoLocked) {
             const first = doneImgs[0];
+            lockedPath = first.path;
             targetNode.refs = [{
               path: first.path,
               label: `${rawTitle}定妆照`,
@@ -4668,7 +4725,9 @@ export async function renderCanvas(host, ctx, params = {}) {
             }];
             autoLocked = true;
             recordEdit(true);
-            toast(`「${rawTitle}」角色定妆图已锁定！现在可以直接运行右侧后续套图`);
+            if (!opts.fromAutoChain) {
+              toast(`「${rawTitle}」角色定妆图已锁定！现在可以直接运行右侧后续套图`);
+            }
           } else {
             renderWorkspace();
           }
@@ -4684,19 +4743,215 @@ export async function renderCanvas(host, ctx, params = {}) {
       }
       refPortraitBusyIds.delete(refNode.id);
       if (host.isConnected) renderWorkspace();
+      return autoLocked
+        ? { ok: true, status: "done", lockedPath, candidates: finalCands }
+        : { ok: false, status: "failed" };
     } catch (e) {
       if (maybeHandleAssetLockedError(e, {
         styles: catalog.styles,
         layouts: catalog.layouts,
         actionLabel: "继续生成定妆图",
-        onUnlocked: () => { void runInlineRefPortrait(refNode, confirmed); },
+        onUnlocked: () => {
+          void (async () => {
+            const r = await runInlineRefPortrait(refNode, confirmed, opts);
+            if (r?.ok && opts.onConfirmedContinue) opts.onConfirmedContinue();
+          })();
+        },
       })) {
-        return;
+        return { ok: false, status: "need_unlock" };
       }
       if (!maybeHandleInsufficientCashError(e, { resolution: effRes })) {
         toast(e?.message || "提交角色定妆图失败", "error");
       }
+      return { ok: false, status: "failed" };
     }
+  }
+
+  function openStage1ConfirmAndContinueModal(refNodes, { downstreamLabel = "后续节点", continueFn } = {}) {
+    const body = el("div", { class: "col", style: { gap: "14px" } });
+    const listWrap = el("div", { class: "col", style: { gap: "12px" } });
+
+    const paintList = () => {
+      clear(listWrap);
+      for (const rn of refNodes) {
+        const liveNode = (state.graph?.nodes || []).find((n) => n.id === rn.id) || rn;
+        const shortName = extractCharacterShortName(liveNode);
+        const lockedPath = liveNode.refs?.[0]?.path || "";
+        const cands = [];
+        const seen = new Set();
+        for (const c of (liveNode.genCandidates || [])) {
+          if (c?.path && !seen.has(c.path)) { seen.add(c.path); cands.push(c); }
+        }
+        for (const r of (liveNode.refs || [])) {
+          if (r?.path && !seen.has(r.path)) { seen.add(r.path); cands.push({ path: r.path, thumb: r.path, label: r.label || `${shortName}定妆` }); }
+        }
+        const isBusy = refPortraitBusyIds.has(liveNode.id);
+        const grid = el("div", { class: "row", style: { gap: "10px", flexWrap: "wrap", alignItems: "flex-start" } });
+        for (const cand of cands.slice(0, 4)) {
+          const isLocked = cand.path === lockedPath;
+          const card = el("div", {
+            style: {
+              position: "relative",
+              width: "136px",
+              borderRadius: "10px",
+              overflow: "hidden",
+              cursor: "pointer",
+              border: isLocked ? "2px solid var(--accent)" : "1px solid var(--line)",
+              boxShadow: isLocked ? "0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent)" : "none",
+              background: "var(--surface)",
+            },
+            title: isLocked ? "当前已锁定用于下游（点击查看大图）" : "点击切换锁定此定妆图",
+            onClick: () => {
+              if (isLocked) {
+                openImageLightbox(cand.path, cand.label || `${shortName}定妆照`);
+                return;
+              }
+              liveNode.refs = [{
+                path: cand.path,
+                label: cand.label || `${shortName}定妆照`,
+                role: liveNode.defaultRole || "角色长相",
+                note: String(liveNode.defaultNote || "").trim() || `保持${shortName}五官、发型与核心服饰特征一致`,
+                source: "work",
+              }];
+              recordEdit(true);
+              paintList();
+            },
+          },
+            bindLocalImgFallback(el("img", {
+              src: localImg(cand.thumb || cand.path),
+              alt: cand.label || "角色定妆",
+              style: { width: "100%", height: "160px", objectFit: "cover", display: "block" },
+            }), { compact: true }),
+            el("span", {
+              style: {
+                position: "absolute",
+                top: "6px",
+                left: "6px",
+                fontSize: "11px",
+                fontWeight: 600,
+                padding: "2px 7px",
+                borderRadius: "999px",
+                background: isLocked ? "var(--accent)" : "rgba(28,25,23,0.68)",
+                color: "#fff",
+              },
+            }, isLocked ? "✓ 已锁定" : "点击锁定")
+          );
+          grid.append(card);
+        }
+        listWrap.append(
+          el("div", { class: "col", style: { gap: "8px", padding: "10px 12px", borderRadius: "10px", background: "var(--surface-2)", border: "1px solid var(--line)" } },
+            el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px" } },
+              el("strong", { style: { fontSize: "13px" } }, `🎭 ${liveNode.title || shortName}`),
+              el("button", {
+                type: "button",
+                class: "btn btn-sm",
+                disabled: isBusy,
+                onClick: async () => {
+                  liveNode.refs = [];
+                  paintList();
+                  const r = await runInlineRefPortrait(liveNode, true, { fromAutoChain: true, silent: true });
+                  if (r?.ok) toast(`「${shortName}」已重新生成定妆图`);
+                  paintList();
+                },
+              }, isBusy ? "⏳ 重画中…" : "🔄 不满意，重画定妆")
+            ),
+            grid
+          )
+        );
+      }
+    };
+    paintList();
+
+    const autoChk = el("input", {
+      type: "checkbox",
+      checked: readStage1GateMode() === "auto",
+      onChange: (e) => {
+        writeStage1GateMode(e.currentTarget.checked ? "auto" : "confirm");
+        renderWorkspace();
+      },
+    });
+
+    body.append(
+      el("p", { class: "muted", style: { margin: 0, fontSize: "12.5px", lineHeight: "1.55" } },
+        `已自动完成前置角色定妆并默认锁定首张。确认长相与穿搭满意后，点击下方按钮将立即携带锁定定妆图继续运行「${downstreamLabel}」。`
+      ),
+      listWrap,
+      el("label", { class: "row", style: { gap: "6px", alignItems: "center", fontSize: "12px", color: "var(--ink-muted)", cursor: "pointer" } },
+        autoChk,
+        "下次定妆完成后自动锁定并直跑下游（不再弹窗确认）"
+      )
+    );
+
+    showModal("第 1 步角色定妆已完成 · 确认后继续下游", body, [
+      el("button", { type: "button", class: "btn", onClick: closeModal }, "先停在这里"),
+      el("button", {
+        type: "button",
+        class: "btn btn-primary",
+        onClick: () => {
+          closeModal();
+          if (typeof continueFn === "function") continueFn();
+        },
+      }, `✓ 确认锁定并继续「${downstreamLabel}」`),
+    ]);
+  }
+
+  /**
+   * Unified upstream Stage-1 character casting driver (#632):
+   * - Already-locked upstream reference nodes are reused directly (zero extra cost).
+   * - Unlocked upstream reference(generate) nodes are executed automatically before downstream runs.
+   * - Respects two user-selectable gate modes:
+   *   1) "confirm" (default): auto-generate casting -> show picker modal -> 1-click continue downstream.
+   *   2) "auto": auto-generate casting -> auto-lock first image -> continue downstream immediately.
+   */
+  async function ensureUpstreamStage1RefsReady(targetNodeId, { downstreamLabel = "后续节点", continueFn = null, skipFn = null } = {}) {
+    const pending = pendingStage1RefNodesFor(targetNodeId);
+    if (!pending.length) return { ready: true };
+
+    const genRefs = pending.filter((rn) => rn.sourceMode === "generate");
+    const nonGenRefs = pending.filter((rn) => rn.sourceMode !== "generate");
+
+    if (!genRefs.length && nonGenRefs.length) {
+      // Upstream reference node is fed by an upstream output node that hasn't run yet.
+      const firstRef = nonGenRefs[0];
+      showModal(
+        "前置参考图节点尚未就绪",
+        el("div", { class: "col", style: { gap: "8px" } },
+          el("p", { style: { margin: 0 } }, `上游节点「${firstRef.title || "参考图"}」还没有锁定图片。`),
+          el("p", { class: "muted", style: { margin: 0, fontSize: "12.5px" } }, "建议先运行上游出图或上传参考图，也可以暂不锁参考图直接继续。")
+        ),
+        [
+          typeof skipFn === "function"
+            ? el("button", { type: "button", class: "btn", onClick: () => { closeModal(); skipFn(); } }, "暂不锁参考，直接运行")
+            : el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
+          el("button", { type: "button", class: "btn btn-primary", onClick: () => { closeModal(); focusCanvasNode(firstRef.id); } }, "定位到上游节点"),
+        ]
+      );
+      return { ready: false, waitingManual: true };
+    }
+
+    const mode = readStage1GateMode();
+    for (const rn of genRefs) {
+      const r = await runInlineRefPortrait(rn, false, {
+        fromAutoChain: true,
+        onConfirmedContinue: () => {
+          void (async () => {
+            const next = await ensureUpstreamStage1RefsReady(targetNodeId, { downstreamLabel, continueFn, skipFn });
+            if (next?.ready && typeof continueFn === "function") continueFn();
+          })();
+        },
+      });
+      if (!r?.ok) {
+        return { ready: false, status: r?.status || "failed" };
+      }
+    }
+
+    if (mode === "auto") {
+      toast(`✓ 前置角色定妆已自动锁定，正在继续运行「${downstreamLabel}」…`);
+      return { ready: true };
+    }
+
+    openStage1ConfirmAndContinueModal(genRefs, { downstreamLabel, continueFn });
+    return { ready: false, waitingConfirm: true };
   }
 
   function openGenerateRefPortraitModal(refNode) {
@@ -6055,16 +6310,27 @@ export async function renderCanvas(host, ctx, params = {}) {
         : null;
 
       const pendingStage1 = pendingStage1RefNodesFor(node.id);
+      const curStage1Mode = readStage1GateMode();
       const stageGateBanner = pendingStage1.length
         ? el("div", { class: "pc-stage-gate-banner" },
             el("div", { class: "pc-stage-gate-text" },
-              `📌 先做第 1 步：请先在「${pendingStage1[0].title || "角色定妆"}」生成并锁定角色图，再运行后续套图`
+              `✨ 运行时将自动先完成「${pendingStage1[0].title || "角色定妆"}」${curStage1Mode === "auto" ? "并直跑本批套图" : "，确认选图后自动续跑"}`
             ),
-            el("button", {
-              type: "button",
-              class: "pc-stage-gate-btn",
-              onClick: () => focusCanvasNode(pendingStage1[0].id),
-            }, "定位到第 1 步 →")
+            el("div", { class: "row", style: { gap: "6px", flexShrink: 0, alignItems: "center" } },
+              el("button", {
+                type: "button",
+                class: "pc-stage-gate-btn",
+                title: curStage1Mode === "auto"
+                  ? "当前：全自动直跑（点击切换为「定妆后确认再续跑」）"
+                  : "当前：定妆后确认再续跑（点击切换为「全自动直跑」）",
+                onClick: () => {
+                  const next = curStage1Mode === "auto" ? "confirm" : "auto";
+                  writeStage1GateMode(next);
+                  toast(next === "auto" ? "已切换：角色定妆完成后自动锁定并直跑下游" : "已切换：角色定妆完成后先弹窗确认选图，再自动续跑下游");
+                  renderWorkspace();
+                },
+              }, curStage1Mode === "auto" ? "⚡ 全自动直跑" : "⏸ 定妆后确认")
+            )
           )
         : null;
 
@@ -8188,26 +8454,22 @@ export async function renderCanvas(host, ctx, params = {}) {
   }
 
   async function runOutputNode(outNode, confirmed, skipStageGate = false) {
-    const exp = expandOutputNode(outNode);
+    let exp = expandOutputNode(outNode);
     if (exp.error || !exp.items.length) {
       toast(exp.error || "请先连接包含有效主题、画风或参考图的节点");
       return;
     }
     if (!skipStageGate && !confirmed) {
-      const pending = pendingStage1RefNodesFor(outNode.id);
-      if (pending.length) {
-        const firstRef = pending[0];
-        showModal(
-          "建议先完成第 1 步角色定妆",
-          el("div", { class: "col", style: { gap: "8px" } },
-            el("p", { style: { margin: 0 } }, `上游节点「${firstRef.title || "角色定妆"}」还没有锁定角色定妆图。`),
-            el("p", { class: "muted", style: { margin: 0, fontSize: "12.5px" } }, "如果现在直接生成后续套图，每张图的人物长相可能会不一致。建议先在左侧生成并锁定 1 张定妆图，再运行本批套图。")
-          ),
-          [
-            el("button", { type: "button", class: "btn", onClick: () => { closeModal(); void runOutputNode(outNode, confirmed, true); } }, "暂不锁角色，直接出图"),
-            el("button", { type: "button", class: "btn btn-primary", onClick: () => { closeModal(); focusCanvasNode(firstRef.id); } }, "先去生成角色定妆图（推荐）"),
-          ]
-        );
+      const gateRes = await ensureUpstreamStage1RefsReady(outNode.id, {
+        downstreamLabel: outNode.title || "批量出图",
+        continueFn: () => { void runOutputNode(outNode, confirmed, true); },
+        skipFn: () => { void runOutputNode(outNode, confirmed, true); },
+      });
+      if (!gateRes?.ready) return;
+      // Re-expand so newly locked upstream character reference image(s) flow into every output item (#632).
+      exp = expandOutputNode(outNode);
+      if (exp.error || !exp.items.length) {
+        toast(exp.error || "请先连接包含有效主题、画风或参考图的节点");
         return;
       }
     }

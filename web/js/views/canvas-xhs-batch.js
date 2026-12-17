@@ -294,6 +294,9 @@ export function createXhsBatchController({
   openRefPickerForList,
   openCanvasById = null,
   ensureNovelBibleReady = null,
+  ensureUpstreamRefsReady = null,
+  getStage1GateMode = null,
+  setStage1GateMode = null,
 }) {
   let personasCache = [];
   let personasLoaded = false;
@@ -1753,7 +1756,7 @@ export function createXhsBatchController({
   }
 
   // ==================== Node 3: Batch Runner (Single Source of Truth for Style) ====================
-  async function startOrSyncBatch(node) {
+  async function startOrSyncBatch(node, opts = {}) {
     // Coordinate upstream Node 3 (Novel Bible) casting sheets BEFORE/IN PARALLEL with Node 4 (#368):
     // - In plan_first mode, run missing Bible casting sheets IN PARALLEL with LLM storyboard text planning.
     // - In auto/direct-draw modes, finish locking missing Bible casting sheets FIRST so every comic panel
@@ -1765,6 +1768,16 @@ export function createXhsBatchController({
       } else {
         await ensureNovelBibleReady(node, { mode: "await" });
       }
+    }
+    // Coordinate upstream IP character casting reference node(s) before XHS batch starts (#632):
+    // automatically generates unlocked upstream reference(generate) nodes instead of running without locked refs.
+    if (node?.type === "batch_runner" && !opts.skipRefGate && typeof ensureUpstreamRefsReady === "function") {
+      const gateRes = await ensureUpstreamRefsReady(node, {
+        downstreamLabel: node.title || "轮询出图+文",
+        continueFn: () => { void startOrSyncBatch(node, { ...opts, skipRefGate: true }); },
+        skipFn: () => { void startOrSyncBatch(node, { ...opts, skipRefGate: true }); },
+      });
+      if (!gateRes?.ready) return;
     }
     const { payload } = buildBatchPayloadFromNode(node);
     if (!payload.items.some((it) => it.enabled)) {
@@ -2291,14 +2304,28 @@ export function createXhsBatchController({
     const curIpMode = visualConfig.ipRefMode || "auto";
     // 1. Input status pills (never shows misleading "主画风" when in pool/ai_auto mode!)
     const pendingIpRefs = upstreamNodesOf(node.id, "reference").filter((rn) => rn.sourceMode === "generate" && !(rn.refs || []).length);
-    const statusRow = el("div", { class: "row", style: { gap: "5px", flexWrap: "wrap" } });
+    const curStage1Mode = typeof getStage1GateMode === "function" ? getStage1GateMode() : "confirm";
+    const statusRow = el("div", { class: "row", style: { gap: "5px", flexWrap: "wrap", alignItems: "center" } });
     appendNodes(statusRow,
       el("span", { class: "badge" + (pNode ? " badge-ok" : " badge-warn") }, pNode ? "身份 ✓" : "待连身份"),
       el("span", { class: "badge" + (tNode && enabledTopics.length ? " badge-ok" : " badge-warn") }, tNode ? `选题 ${enabledTopics.length}/${payload.items.length} 篇 · ${estImages} 图` : "待连选题"),
       visualConfig.refCount > 0
         ? el("span", { class: "badge badge-accent" }, `🪪 IP 参考图 ×${visualConfig.refCount} · ${IP_REF_MODE_SHORT[curIpMode] || "智能出镜"}`)
         : (pendingIpRefs.length
-            ? el("span", { class: "badge badge-warn" }, `⏳ 待完成第 1 步「${pendingIpRefs[0].title || "角色定妆"}」`)
+            ? el("button", {
+                type: "button",
+                class: "badge badge-warn",
+                style: { cursor: "pointer", border: "1px solid currentColor" },
+                title: curStage1Mode === "auto"
+                  ? "启动批跑时将自动先生成角色定妆并直跑下游（点击切换为「定妆后确认」）"
+                  : "启动批跑时将自动先生成角色定妆，确认选图后自动续跑（点击切换为「全自动直跑」）",
+                onClick: () => {
+                  if (typeof setStage1GateMode !== "function") return;
+                  const next = curStage1Mode === "auto" ? "confirm" : "auto";
+                  setStage1GateMode(next);
+                  toast(next === "auto" ? "已切换：前置定妆完成后自动锁定并直跑批跑" : "已切换：前置定妆完成后先确认选图，再自动续跑");
+                },
+              }, curStage1Mode === "auto" ? `⚡ 自动先定妆再直跑` : `✨ 自动先定妆（确认后续跑）`)
             : null)
     );
 
