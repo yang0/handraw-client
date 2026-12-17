@@ -691,3 +691,148 @@ func TestCanvasArchitectPreservesExplicitThemeRefHintsAndPreviewDetail(t *testin
 		t.Fatalf("expected preview detail to mention 2 exclusive slots, got %+v", preview)
 	}
 }
+
+func TestDetectRequestedIPCharacter(t *testing.T) {
+	cases := []struct {
+		prompt   string
+		wantIP   bool
+		wantName string
+	}{
+		{"用IP小灵通做一套职场吐槽小红书图文", true, "小灵通"},
+		{"我想做一个叫「小灵通」的IP形象，做 6 张科普图", true, "小灵通"},
+		{"用小灵通这个IP批量做 10 篇小红书账号矩阵", true, "小灵通"},
+		{"以蓝梦为主角画一套 4 张情绪漫画", true, "蓝梦"},
+		{"帮我做一套固定角色四季日常插画，保持角色一致", true, ""},
+		{"帮我做一套 6 张猫咪冬季护理小红书图文，同时配好文案节点", false, ""},
+		{"手冲咖啡新手避坑 · 批量内容工厂", false, ""},
+	}
+	for _, tc := range cases {
+		gotIP, gotName := detectRequestedIPCharacter(tc.prompt)
+		if gotIP != tc.wantIP || gotName != tc.wantName {
+			t.Errorf("detectRequestedIPCharacter(%q) = (%v, %q), want (%v, %q)", tc.prompt, gotIP, gotName, tc.wantIP, tc.wantName)
+		}
+	}
+}
+
+func TestCanvasArchitectInjectsIPConsistencyAcrossWorkflowTypes(t *testing.T) {
+	// 1. custom_graph where LLM forgot reference node for named IP "小灵通"
+	customNodes := []any{
+		map[string]any{
+			"id": "params", "type": "parameters", "mode": "zip",
+			"fields": map[string]any{
+				"prompt": []any{"主题：小灵通第一天上班", "主题：小灵通下班吃火锅"},
+				"style1": []any{"FA-002"},
+				"layout": []any{"SC-001", "SC-007"},
+				"ratio":  []any{"3:4"},
+			},
+		},
+		map[string]any{"id": "output", "type": "output"},
+		map[string]any{"id": "copy1", "type": "copy", "platform": "xiaohongshu"},
+		map[string]any{"id": "post1", "type": "post", "platform": "xiaohongshu"},
+	}
+	customEdges := []any{
+		map[string]any{"from": "params", "to": "output"},
+		map[string]any{"from": "params", "to": "copy1"},
+		map[string]any{"from": "output", "to": "post1"},
+		map[string]any{"from": "copy1", "to": "post1"},
+	}
+	sanN, sanE := sanitizeArchitectProposalGraph(customNodes, customEdges, "custom_graph", "FA-002")
+	outN, outE := ensureIPConsistencyInProposal(sanN, sanE, "custom_graph", "我想用叫小灵通的IP做一套小红书图文")
+
+	var refNode map[string]any
+	for _, nr := range outN {
+		nm, _ := nr.(map[string]any)
+		if asString(nm["type"]) == "reference" {
+			refNode = nm
+		}
+	}
+	if refNode == nil {
+		t.Fatalf("expected IP reference node to be injected for custom_graph")
+	}
+	if !strings.Contains(asString(refNode["title"]), "小灵通") || !strings.Contains(asString(refNode["defaultNote"]), "小灵通") {
+		t.Fatalf("expected injected reference node to carry IP name 小灵通, got %+v", refNode)
+	}
+	refID := asString(refNode["id"])
+	hasOutEdge, hasCopyEdge := false, false
+	for _, er := range outE {
+		em, _ := er.(map[string]any)
+		if asString(em["from"]) == refID && asString(em["to"]) == "output" {
+			hasOutEdge = true
+		}
+		if asString(em["from"]) == refID && asString(em["to"]) == "copy1" {
+			hasCopyEdge = true
+		}
+	}
+	if !hasOutEdge || !hasCopyEdge {
+		t.Fatalf("expected ref_ip wired to both output and copy1, edges=%+v", outE)
+	}
+
+	// 2. xhs_batch where LLM output fixed 3 nodes for named IP "小灵通" -> upgraded to 4 nodes with ref_ip -> runner1
+	batchNodes := []any{
+		map[string]any{"id": "persona1", "type": "persona", "name": "小灵通科普", "niche": "AI 工具科普"},
+		map[string]any{"id": "topics1", "type": "topics", "items": []any{map[string]any{"id": "tp_1", "topic": "小灵通教你用AI", "imageCount": 6, "enabled": true}}},
+		map[string]any{"id": "runner1", "type": "batch_runner", "style1": "FA-002"},
+	}
+	batchEdges := []any{
+		map[string]any{"from": "persona1", "to": "topics1"},
+		map[string]any{"from": "persona1", "to": "runner1"},
+		map[string]any{"from": "topics1", "to": "runner1"},
+	}
+	sanBN, sanBE := sanitizeArchitectProposalGraph(batchNodes, batchEdges, "xhs_batch", "FA-002")
+	outBN, outBE := ensureIPConsistencyInProposal(sanBN, sanBE, "xhs_batch", "用IP小灵通批量做 10 篇小红书账号矩阵")
+	if len(outBN) != 4 {
+		t.Fatalf("expected 4 nodes for IP xhs_batch (persona + ref_ip + topics + runner), got %d", len(outBN))
+	}
+	var batchRefID string
+	var personaDesc string
+	for _, nr := range outBN {
+		nm, _ := nr.(map[string]any)
+		if asString(nm["type"]) == "reference" {
+			batchRefID = asString(nm["id"])
+		}
+		if asString(nm["type"]) == "persona" {
+			personaDesc = asString(nm["ipDescription"])
+		}
+	}
+	if batchRefID == "" || !strings.Contains(personaDesc, "小灵通") {
+		t.Fatalf("expected ref_ip and persona.ipDescription containing 小灵通, refID=%q desc=%q", batchRefID, personaDesc)
+	}
+	wiredToRunner := false
+	for _, er := range outBE {
+		em, _ := er.(map[string]any)
+		if asString(em["from"]) == batchRefID && asString(em["to"]) == "runner1" {
+			wiredToRunner = true
+		}
+	}
+	if !wiredToRunner {
+		t.Fatalf("expected ref_ip wired to batch_runner in xhs_batch, edges=%+v", outBE)
+	}
+
+	// 3. novel_promo pre-seeds named IP character in novel_bible.characters
+	novelNodes := []any{
+		map[string]any{"id": "novel_src1", "type": "novel_source", "novelTitle": "小灵通历险记"},
+		map[string]any{"id": "novel_bible1", "type": "novel_bible", "novelTitle": "小灵通历险记", "style": "FA-002"},
+		map[string]any{"id": "novel_dir1", "type": "novel_director", "style1": "FA-002"},
+	}
+	novelEdges := []any{
+		map[string]any{"from": "novel_src1", "to": "novel_bible1"},
+		map[string]any{"from": "novel_src1", "to": "novel_dir1"},
+		map[string]any{"from": "novel_bible1", "to": "novel_dir1"},
+	}
+	sanNN, sanNE := sanitizeArchitectProposalGraph(novelNodes, novelEdges, "novel_promo", "FA-002")
+	outNN, _ := ensureIPConsistencyInProposal(sanNN, sanNE, "novel_promo", "用IP小灵通做连载漫画故事")
+	var seededName string
+	for _, nr := range outNN {
+		nm, _ := nr.(map[string]any)
+		if asString(nm["type"]) == "novel_bible" {
+			if chars, ok := nm["characters"].([]any); ok && len(chars) > 0 {
+				if cm, ok2 := chars[0].(map[string]any); ok2 {
+					seededName = asString(cm["name"])
+				}
+			}
+		}
+	}
+	if seededName != "小灵通" {
+		t.Fatalf("expected novel_bible.characters to pre-seed 小灵通, got %q", seededName)
+	}
+}

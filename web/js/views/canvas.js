@@ -4475,6 +4475,203 @@ export async function renderCanvas(host, ctx, params = {}) {
     showModal("套用我的配方", list, [el("button", { type: "button", class: "btn", onClick: closeModal }, "关闭")]);
   }
 
+  const refPortraitBusyIds = new Set();
+
+  function inferCanvasPrimaryStyleCode() {
+    const nodes = state.graph?.nodes || [];
+    for (const n of nodes) {
+      if (n.type === "parameters" && Array.isArray(n.fields?.style1) && n.fields.style1.length) {
+        const first = n.fields.style1[0];
+        const code = typeof first === "string" ? first : (first?.primary || "");
+        if (String(code).trim()) return String(code).trim();
+      }
+      if ((n.type === "batch_runner" || n.type === "novel_director") && String(n.style1 || "").trim()) {
+        return String(n.style1).trim();
+      }
+      if (n.type === "novel_bible" && String(n.style || "").trim()) {
+        return String(n.style).trim();
+      }
+    }
+    return state.fallbackStyle || randomFreeStyleCode(catalog?.styles) || "FA-002";
+  }
+
+  function openGenerateRefPortraitModal(refNode) {
+    if (!refNode) return;
+    if (refPortraitBusyIds.has(refNode.id)) {
+      toast("该角色的定妆照正在生成中，请稍候…");
+      return;
+    }
+    const cleanedTitle = String(refNode.title || "固定角色")
+      .replace(/^\d+\.\s*/, "")
+      .replace(/(?:角色|形象|人物)?参考图$/, "")
+      .trim();
+    const quotedMatch = cleanedTitle.match(/[「『《“"']([^」』》”"']{1,16})[」』》”"']/);
+    const rawTitle = (quotedMatch ? quotedMatch[1] : cleanedTitle.replace(/^IP\s*/i, "").replace(/角色$/, "")).trim() || "固定角色";
+    const anchor = String(refNode.defaultNote || "").trim();
+    const defaultPrompt = anchor
+      ? `${rawTitle} 角色定妆参考图：${anchor}。纯净浅色背景，正面清晰全身与半身展示，保持五官、发型与核心服饰细节清晰可辨，画面不含任何文字与水印。`
+      : `${rawTitle} 角色定妆参考图：纯净浅色背景，人物正面全身清晰展示，五官表情自然有记忆点，穿搭风格鲜明，画面不含任何文字与水印。`;
+    const styleCode = inferCanvasPrimaryStyleCode();
+    const stObj = (catalog?.styles || []).find((s) => s.number === styleCode);
+    const styleLabel = stObj ? `${stObj.number} ${stObj.name || ""}`.trim() : styleCode;
+
+    const promptTa = el("textarea", {
+      class: "input",
+      rows: 4,
+      value: defaultPrompt,
+      placeholder: "描述角色的外貌特征、发型、服装配色与气质…",
+      style: { width: "100%", resize: "vertical", lineHeight: "1.5" },
+    });
+    promptTa.value = defaultPrompt;
+
+    const ratioSel = el("select", { class: "select" },
+      el("option", { value: "3:4", selected: true }, "3:4 竖版全身定妆照（推荐）"),
+      el("option", { value: "1:1" }, "1:1 方图头像 / 半身定妆"),
+      el("option", { value: "16:9" }, "16:9 角色三视图设定卡")
+    );
+
+    const statusLine = el("div", { class: "muted", style: { fontSize: "12px", minHeight: "18px" } },
+      `将自动沿用当前画布画风「${styleLabel}」，以纯图模式（无文字）生成 1 张定妆参考图，完成后自动填入「${refNode.title || "参考图"}」节点。`
+    );
+
+    const body = el("div", { class: "col", style: { gap: "10px" } },
+      el("label", { class: "col", style: { gap: "4px" } },
+        el("span", { style: { fontSize: "12px", fontWeight: "600" } }, "角色定妆画面描述（可直接微调外貌/穿搭）"),
+        promptTa
+      ),
+      el("div", { class: "row", style: { gap: "10px", alignItems: "center" } },
+        el("span", { class: "muted", style: { fontSize: "12px", flexShrink: "0" } }, "定妆构图"),
+        ratioSel
+      ),
+      statusLine
+    );
+
+    const submitPortrait = async (confirmed = false) => {
+      const promptText = String(promptTa.value || "").trim();
+      if (!promptText) {
+        toast("请先填写角色外貌与穿搭描述");
+        return;
+      }
+      const effModel = state.modelRef || primaryOutputNode()?.modelRef || "";
+      const effRes = "1k";
+      const genItem = {
+        theme: promptText,
+        text: "",
+        style1: styleCode,
+        style2: "",
+        layout: "",
+        ratio: ratioSel.value || "3:4",
+        mode: "pure-image",
+        colors: [],
+        tones: [],
+        moods: [],
+        whitespace: "",
+        refs: [],
+        refSpecs: [],
+      };
+      if (preflightGeneratePermissions({
+        modelRef: effModel,
+        items: [genItem],
+        styles: catalog.styles,
+        layouts: catalog.layouts,
+        actionLabel: "继续生成定妆照",
+        onUnlocked: () => {
+          void submitPortrait(confirmed);
+        },
+      })) {
+        return;
+      }
+      try {
+        const res = await api("POST", "/api/generate", {
+          mode: "canvas",
+          title: `${rawTitle} · 角色定妆照`,
+          groupId: state.docId || state.workspaceKey || "",
+          groupTitle: state.name || "画布工作流",
+          outputRelDir: state.outputRelDir || "",
+          modelRef: effModel,
+          resolution: effRes,
+          confirmed,
+          items: [genItem],
+        });
+        if (res.needConfirm) {
+          showModal("确认生成角色定妆照", el("p", null, `将生成 1 张角色定妆参考图（1K），预计 ${money(res.totalCents)}。确认继续？`), [
+            el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
+            el("button", { type: "button", class: "btn btn-primary", onClick: () => { closeModal(); void submitPortrait(true); } }, "确认生成"),
+          ]);
+          return;
+        }
+        const runObj = { ...res.run, images: res.images || [] };
+        if (res.outputRelDir && !state.outputRelDir) state.outputRelDir = res.outputRelDir;
+        if (!(state.ownedRunIds instanceof Set)) state.ownedRunIds = new Set();
+        state.ownedRunIds.add(runObj.id);
+        upsertRun(runObj);
+        refPortraitBusyIds.add(refNode.id);
+        closeModal();
+        renderWorkspace();
+        toast(`正在生成「${rawTitle}」定妆照，完成后将自动锁入参考图节点`);
+
+        const pollUntilDone = async () => {
+          const startedAt = Date.now();
+          while (Date.now() - startedAt < 180000) {
+            await new Promise((r) => setTimeout(r, 2200));
+            if (!host.isConnected) break;
+            let cur = state.runsById.get(runObj.id);
+            try {
+              const detail = await api("GET", `/api/works/${encodeURIComponent(runObj.id)}`);
+              if (detail?.run) {
+                upsertRun(detail.run);
+                cur = detail.run;
+              }
+            } catch { /* ignore transient poll error */ }
+            const doneImg = (cur?.images || []).find((im) => im && im.status === "done" && im.path);
+            if (doneImg) {
+              const targetNode = (state.graph?.nodes || []).find((n) => n.id === refNode.id);
+              if (targetNode) {
+                const nextRef = {
+                  path: doneImg.path,
+                  label: `${rawTitle}定妆照`,
+                  role: targetNode.defaultRole || "角色长相",
+                  note: String(targetNode.defaultNote || "").trim() || `保持${rawTitle}五官、发型与核心服饰特征一致`,
+                  source: "work",
+                };
+                const existingRefs = Array.isArray(targetNode.refs) ? targetNode.refs : [];
+                targetNode.refs = [nextRef, ...existingRefs.filter((r) => r.path !== doneImg.path)].slice(0, MAX_REF_IMAGES);
+                recordEdit(true);
+                toast(`「${rawTitle}」定妆照已生成并自动锁入参考图节点！`);
+              }
+              break;
+            }
+            const failedImg = (cur?.images || []).find((im) => im && im.status === "error");
+            if (failedImg || cur?.status === "error" || cur?.status === "failed") {
+              toast(`角色定妆照生成失败：${failedImg?.error || cur?.error || "请稍后重试"}`, "error");
+              break;
+            }
+          }
+          refPortraitBusyIds.delete(refNode.id);
+          if (host.isConnected) renderWorkspace();
+        };
+        void pollUntilDone();
+      } catch (e) {
+        if (maybeHandleAssetLockedError(e, {
+          styles: catalog.styles,
+          layouts: catalog.layouts,
+          actionLabel: "继续生成定妆照",
+          onUnlocked: () => { void submitPortrait(confirmed); },
+        })) {
+          return;
+        }
+        if (!maybeHandleInsufficientCashError(e, { resolution: effRes })) {
+          toast(e?.message || "提交定妆照生成失败", "error");
+        }
+      }
+    };
+
+    showModal(`✨ 生成「${rawTitle}」角色定妆照`, body, [
+      el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
+      el("button", { type: "button", class: "btn btn-primary", onClick: () => void submitPortrait(false) }, "✨ 生成并自动锁入节点"),
+    ]);
+  }
+
   // ==================== Spawn Reference Node From Generated Image (Visual Loop #155) ====================
   function promoteImageToReferenceNode(im, anchorNode = null) {
     const imgPath = String(im?.path || "").trim();
@@ -5334,6 +5531,32 @@ export async function renderCanvas(host, ctx, params = {}) {
         },
       }));
       if (!(node.refs || []).length) {
+        const showAnchor = Boolean(String(node.defaultNote || "").trim()) || (node.defaultRole || "角色长相") === "角色长相";
+        if (showAnchor) {
+          const anchorTa = el("textarea", {
+            class: "pc-ref-anchor-input",
+            rows: 2,
+            value: node.defaultNote || "",
+            placeholder: "写一句角色外貌锚点（如：小灵通，圆框眼镜短发、薄荷绿连帽卫衣），选图或生定妆照时自动锁定",
+            "aria-label": "角色外貌锚点说明",
+          });
+          anchorTa.value = node.defaultNote || "";
+          anchorTa.addEventListener("input", () => {
+            node.defaultNote = anchorTa.value;
+            recordEdit(false);
+          });
+          body.appendChild(el("div", { class: "pc-ref-anchor-box" },
+            el("span", { class: "pc-ref-anchor-label" }, "🪪 角色外貌锚点（锁定五官发型与穿搭）"),
+            anchorTa
+          ));
+        }
+        const isGeneratingPortrait = refPortraitBusyIds.has(node.id);
+        body.appendChild(el("button", {
+          type: "button",
+          class: "pc-ref-gen-btn",
+          disabled: isGeneratingPortrait,
+          onClick: () => openGenerateRefPortraitModal(node),
+        }, isGeneratingPortrait ? "⏳ 正在绘制角色定妆照，完成后自动锁入…" : "✨ 还没定妆图？先画一张角色定妆照"));
         body.appendChild(el("span", { class: "muted", style: { fontSize: "11px" } },
           "💡 放这里的角色/参考图会自动出现在每一页；如果某个角色只出现在单独一页，直接在「出图参数」对应主题下方点「＋ 本页专属角色」即可。"
         ));

@@ -1228,6 +1228,40 @@ export function createXhsBatchController({
         }, ipRefs.length ? "更换/添加" : "+ 上传/选择")
       )
     );
+    const ipDescIn = el("input", {
+      class: "input",
+      type: "text",
+      value: node.ipDescription || "",
+      placeholder: "固定 IP 外貌锚点（选填）：如 小灵通，圆框眼镜短发、薄荷绿卫衣",
+      "aria-label": "固定 IP 外貌锚点",
+    });
+    ipDescIn.addEventListener("input", () => {
+      node.ipDescription = ipDescIn.value;
+      detachBuiltinOnEdit();
+      recordEdit(false);
+    });
+
+    const ipModeSel = el("select", {
+      class: "select",
+      style: { fontSize: "11px", padding: "3px 6px", flex: "1" },
+      "aria-label": "IP 出镜策略",
+    }, ...IP_REF_MODES.map((m) => el("option", { value: m.id, selected: (node.ipRefMode || "auto") === m.id }, m.label)));
+    ipModeSel.addEventListener("change", () => {
+      node.ipRefMode = ipModeSel.value;
+      detachBuiltinOnEdit();
+      recordEdit(true);
+    });
+
+    const ipModeRow = el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
+      el("span", { class: "muted", style: { fontSize: "11px", flexShrink: "0" } }, "出镜策略"),
+      ipModeSel
+    );
+    const syncIpModeVisibility = () => {
+      ipModeRow.classList.toggle("hidden", !ipRefs.length && !String(node.ipDescription || "").trim());
+    };
+    syncIpModeVisibility();
+    ipDescIn.addEventListener("input", syncIpModeVisibility);
+
     if (ipRefs.length) {
       const thumbRow = el("div", { class: "pc-xhs-ip-thumbs" });
       ipRefs.forEach((rf, rIdx) => {
@@ -1255,28 +1289,22 @@ export function createXhsBatchController({
           }, "×")
         ));
       });
-      const ipDescIn = el("input", {
-        class: "input",
-        type: "text",
-        value: node.ipDescription || "",
-        placeholder: "IP 外貌特征：如 圆框眼镜短发女孩，鹅黄色卫衣（可选）",
-      });
-      ipDescIn.addEventListener("input", () => {
-        node.ipDescription = ipDescIn.value;
-        detachBuiltinOnEdit();
-        recordEdit(false);
-      });
       appendNodes(ipSection,
         thumbRow,
         ipDescIn,
+        ipModeRow,
         el("div", { class: "muted", style: { fontSize: "10.5px", lineHeight: "1.4" } },
-          "规划分镜时 AI 将自动判断哪些页需要 IP 出镜、哪些纯干货页保持纯画面，并随「存为常用」一起保存。"
+          "规划分镜时将按此策略带入固定 IP 形象，并随「存为常用」一起保存。"
         )
       );
     } else {
-      ipSection.appendChild(el("div", { class: "muted", style: { fontSize: "10.5px", lineHeight: "1.4" } },
-        "设置后，AI 分镜会自动决定哪些页带固定 IP 形象出镜，哪些清单/对比页不传参考图。"
-      ));
+      appendNodes(ipSection,
+        ipDescIn,
+        ipModeRow,
+        el("div", { class: "muted", style: { fontSize: "10.5px", lineHeight: "1.4" } },
+          "上传固定 IP 参考图（或在画布旁接「参考图」节点一键生成定妆照）后，每篇笔记都会自动保持角色一致。"
+        )
+      );
     }
 
     appendNodes(wrap,

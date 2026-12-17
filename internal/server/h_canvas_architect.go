@@ -158,8 +158,9 @@ func (s *Server) buildCanvasArchitectSystemPrompt(ctx context.Context, userTurnC
 适用情况（仅限前 1~2 轮且确实缺少决定工作流结构的核心信息）：
 - 用户只说「我想做小红书 / 做图文 / 搞个账号」，但没说**具体主题领域**，也没说明是做「单篇多图精修」还是「账号批量 10~20 篇流水线」；
 - 用户只说「我想做小说推文 / 做漫剧」，但没说**小说书名或题材类型**（如古风仙侠/悬疑推理/现代言情）或偏好的叙事视角；
-- 用户只说「你好 / 帮我画图 / 做海报」，完全没有画面主题。
-注意：追问必须像资深制作人一样温暖精炼（1~2 个核心问题即可，绝不连珠炮盘问）；如果用户已经回答了 2 轮以上，或者说「你帮我定 / 按默认来 / 先搭出来」，必须立即进入模式 B 给出完整方案！
+- 用户只说「你好 / 帮我画图 / 做海报」，完全没有画面主题；
+- 若用户提到了**具名 IP / 角色**（例如「小灵通」）但完全没说要做什么内容形态，追问时除了确认主题方向，可顺带温和确认「是否已有该 IP 的现成参考图，还是先在画布里出定妆照再做多场景」并给出快捷选项。
+注意：追问必须像资深制作人一样温暖精炼（1~2 个核心问题即可，绝不连珠炮盘问）；如果用户已经回答了 2 轮以上，或者已经提供了具体主题/IP名，或者说「你帮我定 / 按默认来 / 先搭出来」，必须立即进入模式 B 给出完整方案！
 
 模式 A 输出格式：
 {
@@ -170,17 +171,35 @@ func (s *Server) buildCanvasArchitectSystemPrompt(ctx context.Context, userTurnC
 }
 
 ### 模式 B：当需求已明确（或用户在修改上一版方案）时，输出工作流蓝图请用户确认（status = "ready"）
-重要原则：此时系统尚未真正创建节点，而是在对话框中展示你的 proposal 蓝图卡片，等用户点击「确认创建」才正式落位节点。因此 reply 请简明介绍你设计的节点链路，并询问用户是否确认创建（或继续提修改意见）。
+重要原则：此时系统尚未真正创建节点，而是在对话框中展示你的 proposal 蓝图卡片，等用户点击「确认创建」才正式落位节点。因此 reply 请简明介绍你**针对本次需求量身定制的节点链路与亮点**（特别说明如何保障角色一致性/按需裁剪），并询问用户是否确认创建（或继续提修改意见）。
 
-你可根据需求从以下 **三大原生工作流架构** 中选择最匹配的一种写入 proposal：
+#### 核心设计理念：模块化按需组装 + 角色一致性优先（严禁死板套固定模板！）
+不要把所有需求都机械塞进同一个固定模板，请根据用户的真实目标，自由组合以下能力模块：
 
-#### 架构 1：小说漫画推文工坊（workflowType = "novel_promo"）
-适合：小说推文、网文改编漫画、长篇连载条漫、故事漫剧分镜与动态漫短视频。
-固定 5 节点与 5 条连线：
+**★ IP 与角色一致性铁律（最高优先级）**：
+只要用户提到了**任何具名 IP / 角色 / 主角 / 吉祥物 / 品牌形象**（哪怕只是随口提到名字，如「小灵通」「蓝梦」「橘猫阿福」「自家吉祥物」），或明确提到「角色一致 / 锁脸 / 固定形象 / 连载人设 / 表情包系列 / 绘本主角」：
+1. **单篇多图 / 系列插画 / 表情包 / 节气海报（custom_graph）**：
+   - **必须**包含 1 个命名的全局角色 reference 节点（如 {"id":"ref_ip","type":"reference","title":"IP「小灵通」角色参考图","refMode":"bundle","defaultRole":"角色长相","defaultNote":"小灵通外貌锚点：简洁具象的五官、发型、标志服饰与配色描述，确保每张图保持同一张脸与特征","refs":[]}），并联直连到 output（有文案时也连 copy1）。
+   - 如果用户还没现成参考图，也必须建好这个带 defaultNote 锚点的 reference 节点（用户在画布上可直接点「先画一张角色定妆照」一键生成并锁脸），**绝不要省掉 reference 节点**！
+   - 所有 fields.prompt 都要自然以该 IP 名字为主角展开叙事；若多页还涉及各自独有的配角/道具，写入 parameters.themeRefHints（与 fields.prompt 等长）且 parameters.mode 设为 "zip"。
+   - 若用户同时要融合「固定 IP 角色 + 多姿势/多构图/多产品参考图」，可组合 ref_ip (refMode:"bundle") + ref_pose (refMode:"variants") + parameters → combine → output！
+2. **IP 账号批量运营矩阵（xhs_batch，打破固定 3 节点！）**：
+   - 凡是带固定 IP 或固定出镜人物的批量账号，**必须输出 4 节点**：persona + reference (id:"ref_ip", title:"IP「XXX」角色参考图", refMode:"bundle", defaultRole:"角色长相", defaultNote:"具体外貌特征锚点") + topics + batch_runner，并用边 {"from":"ref_ip","to":"runner1"} 直连 batch_runner！
+   - 同时在 persona 预填 ipDescription（具象外貌特征）与 ipRefMode（全篇出镜填 "all"，智能判断填 "auto"），并在 runner1 同步填写 ipRefMode，且 topics.items 围绕该 IP 设计选题！
+3. **多角色连载故事 / 漫画 / 绘本 / 小说漫剧（novel_promo，支持按需裁剪节点！）**：
+   - 当用户需要「先生成多个角色三视图定妆圣经再画多格/连载故事」（包括小说推文，也包括原创 IP 多角色漫画连载/绘本），选择 novel_promo！
+   - **按需裁剪**：有整本 .txt/.md 小说选段需求才放 novel_book；需要配音合成 9:16 动态漫视频才放 novel_video；原创短篇 IP 漫画连载可直接精简为 3 节点（novel_source → novel_bible → novel_director）！
+   - 若用户提到了具名 IP/主角（如「小灵通」），必须在 novel_bible.characters 中预填核心主角卡片（含 id/name/role/scope:"core"/appearance），打开画布即可一键生三视图锁脸！
+
+你可根据需求从以下 **三大可裁剪工作流架构** 中选择并灵活增减节点写入 proposal：
+
+#### 架构 1：连载故事与漫剧工坊（workflowType = "novel_promo"）
+适合：小说推文、网文改编漫画、多角色原创 IP 漫画/绘本连载、动态漫短视频。
+完整 5 节点（novel_book 与 novel_video 可按需省略，精简为 3~4 节点）：
 "nodes": [
   {"id":"novel_book1","type":"novel_book","title":"1. 小说导入与管理","x":24,"y":52,"novelTitle":"书名","eraSpec":"具象朝代与服制建筑基准（25~45字，勿写空泛古装）"},
-  {"id":"novel_src1","type":"novel_source","title":"2. 本章原文与分集","x":412,"y":52,"novelTitle":"书名","narrativePov":"first_person 或 third_person 或 dialogue","adaptStyle":"viral_hook 或 faithful_immersive","defaultImageCount":7},
-  {"id":"novel_bible1","type":"novel_bible","title":"3. 角色与场景设定","x":800,"y":52,"novelTitle":"书名","genre":"题材","eraSpec":"同上具象年代基准","worldSummary":"美术光影基调","style":"%s","narrativePov":"同上"},
+  {"id":"novel_src1","type":"novel_source","title":"2. 本章原文与分集","x":412,"y":52,"novelTitle":"书名或系列名","narrativePov":"first_person 或 third_person 或 dialogue","adaptStyle":"viral_hook 或 faithful_immersive","defaultImageCount":7},
+  {"id":"novel_bible1","type":"novel_bible","title":"3. 角色与场景设定","x":800,"y":52,"novelTitle":"书名或系列名","genre":"题材","eraSpec":"同上具象年代基准","worldSummary":"美术光影基调","style":"%s","narrativePov":"同上","characters":[{"id":"char_ip_1","name":"主角名（若有）","role":"主角","scope":"core","appearance":"具象五官发型与标志穿搭描述"}]},
   {"id":"novel_dir1","type":"novel_director","title":"4. 漫画推文导演台","x":1196,"y":52,"formatStrategy":"hybrid_promo 或 comic_storyboard 或 social_story_cards 或 infographic_decode","styleStrategy":"single","style1":"%s","layout":"SB-002","comicNarration":true,"comicBubble":true,"ratio":"3:4 或 9:16","gateMode":"plan_first","resolution":"1k","platform":"xiaohongshu","tone":"悬念沉浸"},
   {"id":"novel_video1","type":"novel_video","title":"5. 漫剧视频合成","x":1592,"y":52,"narratorVoiceId":"zh_male_dayi_saturn_bigtts","dialogueEnabled":true,"bgmMood":"auto","sfxEnabled":true,"atmosphereMode":"auto","subtitleStyle":"none"}
 ],
@@ -193,32 +212,39 @@ func (s *Server) buildCanvasArchitectSystemPrompt(ctx context.Context, userTurnC
 ]
 
 #### 架构 2：小红书批量内容工厂（workflowType = "xhs_batch"）
-适合：运营博主账号、一次批量规划多篇（如 5~20 篇）选题并轮询出图+配文、支持打样后连做 10 篇。
-固定 3 节点与 3 条连线（主动为用户预填贴合赛道的 persona 与 4~6 条高质量差异化初始选题 items）：
+适合：运营博主账号、IP 长期系列连更、一次批量规划多篇（如 5~20 篇）选题并轮询出图+配文、支持打样后连做 10 篇。
+基础 3 节点，**涉及固定 IP/人物出镜时必须加第 4 个 reference 节点直连 runner1**（主动为用户预填贴合赛道的 persona、ipDescription 与 4~6 条差异化初始选题 items）：
 "nodes": [
-  {"id":"persona1","type":"persona","title":"1. 博主身份","x":40,"y":56,"presetId":"__custom__","name":"博主定位名","niche":"细分领域定位","audience":"目标受众","tone":"干货种草","pillars":"内容支柱","taboos":"避雷禁忌","defaultRatio":"3:4","defaultImageCount":6},
-  {"id":"topics1","type":"topics","title":"2. 批量选题","x":420,"y":56,"defaultImageCount":6,"items":[{"id":"tp_1","topic":"具体高吸引选题1","angle":"切入抓手","imageCount":6,"enabled":true},{"id":"tp_2","topic":"具体高吸引选题2","angle":"切入抓手","imageCount":6,"enabled":true},{"id":"tp_3","topic":"具体高吸引选题3","angle":"切入抓手","imageCount":6,"enabled":true},{"id":"tp_4","topic":"具体高吸引选题4","angle":"切入抓手","imageCount":6,"enabled":true}]},
-  {"id":"runner1","type":"batch_runner","title":"3. 轮询出图+文","x":820,"y":56,"styleStrategy":"single","style1":"%s","layout":"","ratio":"3:4","gateMode":"plan_first","onError":"pause","resolution":"1k"}
+  {"id":"persona1","type":"persona","title":"1. 博主身份","x":40,"y":56,"presetId":"__custom__","name":"博主或IP定位名","niche":"细分领域定位","audience":"目标受众","tone":"干货种草","pillars":"内容支柱","taboos":"避雷禁忌","ipDescription":"若带固定IP请写具体外貌服饰特征，无固定IP可留空","ipRefMode":"auto 或 all","defaultRatio":"3:4","defaultImageCount":6},
+  {"id":"ref_ip","type":"reference","title":"IP「XXX」角色参考图","refMode":"bundle","defaultRole":"角色长相","defaultNote":"具体外貌与穿搭锚点","x":40,"y":420,"refs":[]},
+  {"id":"topics1","type":"topics","title":"2. 批量选题","x":440,"y":56,"defaultImageCount":6,"items":[{"id":"tp_1","topic":"具体高吸引选题1","angle":"切入抓手","imageCount":6,"enabled":true},{"id":"tp_2","topic":"具体高吸引选题2","angle":"切入抓手","imageCount":6,"enabled":true},{"id":"tp_3","topic":"具体高吸引选题3","angle":"切入抓手","imageCount":6,"enabled":true},{"id":"tp_4","topic":"具体高吸引选题4","angle":"切入抓手","imageCount":6,"enabled":true}]},
+  {"id":"runner1","type":"batch_runner","title":"3. 轮询出图+文","x":840,"y":56,"styleStrategy":"single","style1":"%s","layout":"","ratio":"3:4","ipRefMode":"auto 或 all","gateMode":"plan_first","onError":"pause","resolution":"1k"}
 ],
 "edges": [
   {"id":"e_xb1","from":"persona1","to":"topics1"},
   {"id":"e_xb2","from":"persona1","to":"runner1"},
-  {"id":"e_xb3","from":"topics1","to":"runner1"}
+  {"id":"e_xb3","from":"topics1","to":"runner1"},
+  {"id":"e_xb4","from":"ref_ip","to":"runner1"}
 ]
+（注：纯知识干货无固定出镜 IP 时，省略 ref_ip 节点及 e_xb4 边即可。）
 
 #### 架构 3：自由参数组合画布（workflowType = "custom_graph"）
-适合：单张海报/插画/Logo、单篇多页图文（如 1 篇 6 图小红书笔记配文案）、上传客户端截图/角色参考图做套图、多画风横评对比矩阵。
-标准节点与连线示例（含参考图+出图+文案+笔记时的标准并联结构）：
+适合：单张海报/插画/Logo/IP定妆照、单篇多页图文（如 1 篇 6 图小红书笔记）、固定 IP 多场景系列/表情包/节气海报、多参考图融合（如角色+构图姿势经 combine 汇合）、多画风横评对比矩阵。
+**按需组合，绝不千篇一律**：
+- 纯插画/海报/表情包/多画风对比/IP三视图定妆：只需 [可选 reference] + parameters + output（**不要硬塞 copy1 和 post1**）；
+- 社媒图文笔记（小红书/公众号/朋友圈）：在 output 旁并联 copy1，并汇入 post1；
+- 多参考图融合（如固定 IP 长相 + 轮换姿势/商品）：用 2 个 reference（一个 bundle、一个 variants）+ parameters → combine → output。
+标准节点与连线示例（含 IP 参考图+出图+文案+笔记时的并联结构）：
 "nodes": [
-  {"id":"ref1","type":"reference","title":"1. 参考图/截图素材","refMode":"bundle","defaultRole":"角色长相","x":36,"y":52,"refs":[]},
-  {"id":"params","type":"parameters","mode":"zip","x":36,"y":336,"fieldOrder":["prompt","style1","layout","ratio","mode"],"fields":{"prompt":["主题：第1页要讲述的故事或叙事内容\n文案：呈现在这张图上的精炼文案","主题：第2页承接展开的故事或核心要点\n文案：这一页图上的精炼文案"],"style1":["%s"],"layout":["<从图型目录按第1页定位挑选>","<从图型目录按第2页定位挑选>"],"ratio":["3:4"],"mode":["graphic-text"]},"themeRefHints":["",""]},
+  {"id":"ref_ip","type":"reference","title":"1. IP角色参考图","refMode":"bundle","defaultRole":"角色长相","defaultNote":"角色五官发型与标志服饰锚点","x":36,"y":52,"refs":[]},
+  {"id":"params","type":"parameters","mode":"zip","x":36,"y":520,"fieldOrder":["prompt","style1","layout","ratio","mode"],"fields":{"prompt":["主题：第1页要讲述的故事或叙事内容\n文案：呈现在这张图上的精炼文案","主题：第2页承接展开的故事或核心要点\n文案：这一页图上的精炼文案"],"style1":["%s"],"layout":["<从图型目录按第1页定位挑选>","<从图型目录按第2页定位挑选>"],"ratio":["3:4"],"mode":["graphic-text"]},"themeRefHints":["",""]},
   {"id":"output","type":"output","mode":"cartesian","repeat":1,"resolution":"1k","x":514,"y":52},
   {"id":"copy1","type":"copy","title":"小红书文案","platform":"xiaohongshu","tone":"干货种草","x":514,"y":336},
   {"id":"post1","type":"post","title":"小红书笔记","platform":"xiaohongshu","x":962,"y":176}
 ],
 "edges": [
-  {"id":"e_ref_out","from":"ref1","to":"output"},
-  {"id":"e_ref_copy","from":"ref1","to":"copy1"},
+  {"id":"e_ref_out","from":"ref_ip","to":"output"},
+  {"id":"e_ref_copy","from":"ref_ip","to":"copy1"},
   {"id":"e_param_out","from":"params","to":"output"},
   {"id":"e_param_copy","from":"params","to":"copy1"},
   {"id":"e_out_post","from":"output","to":"post1"},
@@ -379,6 +405,9 @@ func (s *Server) finalizeArchitectProposalWithExisting(
 	}
 	if wfType == "" || (wfType != "novel_promo" && wfType != "xhs_batch" && wfType != "custom_graph") {
 		wfType = inferArchitectWorkflowType(sanitizedNodes)
+	}
+	if !existing.hasNodes() {
+		sanitizedNodes, sanitizedEdges = ensureIPConsistencyInProposal(sanitizedNodes, sanitizedEdges, wfType, combinedPrompt)
 	}
 
 	var normalized map[string]any
@@ -596,6 +625,23 @@ func describeCanvasNodeForPreview(ntype string, nm map[string]any) (string, stri
 		return "📖 本章原文与分集", povLbl + " · AI 拆解高完读分集大纲"
 	case "novel_bible":
 		st := strings.TrimSpace(asString(nm["style"]))
+		var charNames []string
+		if chars, ok := nm["characters"].([]any); ok {
+			for _, cr := range chars {
+				if cm, ok2 := cr.(map[string]any); ok2 {
+					if cn := strings.TrimSpace(asString(cm["name"])); cn != "" {
+						charNames = append(charNames, cn)
+					}
+				}
+			}
+		}
+		if len(charNames) > 0 {
+			joined := strings.Join(charNames, "、")
+			if st != "" {
+				return "🎭 角色与场景设定", fmt.Sprintf("锁定主角「%s」三视图定妆 · 统一画风 %s", firstNRunes(joined, 16), st)
+			}
+			return "🎭 角色与场景设定", fmt.Sprintf("锁定主角「%s」三视图定妆与场景设定", firstNRunes(joined, 18))
+		}
 		if st != "" {
 			return "🎭 角色与场景设定", fmt.Sprintf("锁定人物/道具/场景定妆 · 统一画风 %s", st)
 		}
@@ -606,6 +652,10 @@ func describeCanvasNodeForPreview(ntype string, nm map[string]any) (string, stri
 		return "🎞️ 漫剧视频合成", "火山多角色有声演播 + 分格导览 9:16 动态漫成片"
 	case "persona":
 		niche := firstStr(strings.TrimSpace(asString(nm["niche"])), strings.TrimSpace(asString(nm["name"])))
+		ipDesc := strings.TrimSpace(asString(nm["ipDescription"]))
+		if niche != "" && ipDesc != "" {
+			return "🪪 博主身份", fmt.Sprintf("%s · IP 锚点：%s", firstNRunes(niche, 14), firstNRunes(ipDesc, 16))
+		}
 		if niche != "" {
 			return "🪪 博主身份", firstNRunes(niche, 26)
 		}
@@ -626,7 +676,12 @@ func describeCanvasNodeForPreview(ntype string, nm map[string]any) (string, stri
 		}
 		return "🔁 轮询出图+文", "逐篇分镜、套图、文案与定量连跑"
 	case "reference":
-		return "🖼️ 参考图", firstStr(strings.TrimSpace(asString(nm["title"])), "挂载角色长相/构图/画风参考图")
+		title := firstStr(strings.TrimSpace(asString(nm["title"])), "挂载角色长相/构图/画风参考图")
+		note := strings.TrimSpace(asString(nm["defaultNote"]))
+		if note != "" {
+			return "🖼️ 参考图", fmt.Sprintf("%s · %s", firstNRunes(title, 16), firstNRunes(note, 20))
+		}
+		return "🖼️ 参考图", title
 	case "parameters":
 		cnt := 1
 		if fields, ok := nm["fields"].(map[string]any); ok {
@@ -679,9 +734,9 @@ func defaultArchitectSummary(wfType string, preview []canvasArchitectNodePreview
 	chain := strings.Join(labels, " → ")
 	switch wfType {
 	case "novel_promo":
-		return "5 节点连载漫剧流水线：" + chain
+		return fmt.Sprintf("%d 节点连载漫剧流水线：", len(preview)) + chain
 	case "xhs_batch":
-		return "3 节点批量图文矩阵工厂：" + chain
+		return fmt.Sprintf("%d 节点批量图文矩阵工厂：", len(preview)) + chain
 	default:
 		return fmt.Sprintf("共 %d 个节点的定制创作流：%s", len(preview), chain)
 	}
@@ -819,45 +874,70 @@ func (s *Server) buildLocalCanvasArchitectFallback(ctx context.Context, userText
 		}
 	}
 
+	wantsIP, ipName := detectRequestedIPCharacter(combinedPrompt)
+	wantsRef := wantsIP || strings.Contains(combinedPrompt, "参考图") || strings.Contains(combinedPrompt, "角色") || strings.Contains(combinedPrompt, "锁脸")
+	wantsCopy := strings.Contains(combinedPrompt, "小红书") || strings.Contains(combinedPrompt, "文案") || strings.Contains(combinedPrompt, "笔记") || strings.Contains(combinedPrompt, "公众号")
+
 	if isBatch {
 		niche := extractCleanTitle(combinedPrompt, 20)
 		if niche == "" {
 			niche = "垂直干货种草博主"
 		}
+		ipDesc := ""
+		ipMode := "auto"
+		if wantsIP {
+			if ipName != "" {
+				ipDesc = fmt.Sprintf("固定 IP「%s」：请保持五官、发型与核心穿搭配色在每篇笔记中一致", ipName)
+			} else {
+				ipDesc = "固定主角 IP：保持五官、发型与标志服饰在每篇笔记中一致"
+			}
+			ipMode = "all"
+		}
+		batchNodes := []any{
+			map[string]any{
+				"id": "persona1", "type": "persona", "title": "1. 博主身份", "x": 40, "y": 56,
+				"presetId": "preset_custom", "name": firstStr(ipName, niche), "niche": niche,
+				"audience": "关注实用干货与高颜值图文的核心受众", "tone": "干货种草",
+				"ipDescription": ipDesc, "ipRefMode": ipMode,
+				"defaultRatio": "3:4", "defaultImageCount": 6,
+			},
+			map[string]any{
+				"id": "topics1", "type": "topics", "title": "2. 批量选题", "x": 420, "y": 56,
+				"defaultImageCount": 6,
+				"items": []any{
+					map[string]any{"id": "tp_1", "topic": niche + "：新手最容易踩的 5 个误区", "angle": "反常识避坑", "imageCount": 6, "enabled": true},
+					map[string]any{"id": "tp_2", "topic": niche + "：低成本高质感实操清单", "angle": "直接照抄清单", "imageCount": 6, "enabled": true},
+					map[string]any{"id": "tp_3", "topic": niche + "：进阶玩家都在用的 3 个技巧", "angle": "效率翻倍", "imageCount": 6, "enabled": true},
+				},
+			},
+			map[string]any{
+				"id": "runner1", "type": "batch_runner", "title": "3. 轮询出图+文", "x": 820, "y": 56,
+				"styleStrategy": "single", "ratio": "3:4", "ipRefMode": ipMode, "gateMode": "plan_first", "onError": "pause", "resolution": "1k",
+			},
+		}
+		batchEdges := []any{
+			map[string]any{"id": "e_xb1", "from": "persona1", "to": "topics1"},
+			map[string]any{"id": "e_xb2", "from": "persona1", "to": "runner1"},
+			map[string]any{"id": "e_xb3", "from": "topics1", "to": "runner1"},
+		}
 		propMap := map[string]any{
 			"title":        niche + " · 批量工厂",
 			"workflowType": "xhs_batch",
-			"nodes": []any{
-				map[string]any{
-					"id": "persona1", "type": "persona", "title": "1. 博主身份", "x": 40, "y": 56,
-					"presetId": "preset_custom", "name": niche, "niche": niche,
-					"audience": "关注实用干货与高颜值图文的核心受众", "tone": "干货种草",
-					"defaultRatio": "3:4", "defaultImageCount": 6,
-				},
-				map[string]any{
-					"id": "topics1", "type": "topics", "title": "2. 批量选题", "x": 420, "y": 56,
-					"defaultImageCount": 6,
-					"items": []any{
-						map[string]any{"id": "tp_1", "topic": niche + "：新手最容易踩的 5 个误区", "angle": "反常识避坑", "imageCount": 6, "enabled": true},
-						map[string]any{"id": "tp_2", "topic": niche + "：低成本高质感实操清单", "angle": "直接照抄清单", "imageCount": 6, "enabled": true},
-						map[string]any{"id": "tp_3", "topic": niche + "：进阶玩家都在用的 3 个技巧", "angle": "效率翻倍", "imageCount": 6, "enabled": true},
-					},
-				},
-				map[string]any{
-					"id": "runner1", "type": "batch_runner", "title": "3. 轮询出图+文", "x": 820, "y": 56,
-					"styleStrategy": "single", "ratio": "3:4", "gateMode": "plan_first", "onError": "pause", "resolution": "1k",
-				},
-			},
-			"edges": []any{
-				map[string]any{"id": "e_xb1", "from": "persona1", "to": "topics1"},
-				map[string]any{"id": "e_xb2", "from": "persona1", "to": "runner1"},
-				map[string]any{"id": "e_xb3", "from": "topics1", "to": "runner1"},
-			},
+			"nodes":        batchNodes,
+			"edges":        batchEdges,
 		}
 		proposal := s.finalizeArchitectProposal(ctx, combinedPrompt, propMap)
+		replyTxt := fmt.Sprintf("已为你规划好「%s」小红书批量内容工厂（博主身份 → AI 批量选题 → 分镜审校与定量连做）。确认后即可铺设节点！", niche)
+		if wantsIP {
+			ipLabel := "固定 IP"
+			if ipName != "" {
+				ipLabel = "IP「" + ipName + "」"
+			}
+			replyTxt = fmt.Sprintf("已为你规划好带 %s 角色锁脸的 4 节点批量内容工厂（博主身份 + %s角色参考图 → 批量选题 → 轮询出图+文），打开画布可直接上传或一键生成定妆照锁死角色形象！", ipLabel, ipLabel)
+		}
 		return map[string]any{
 			"status":       "ready",
-			"reply":        fmt.Sprintf("已为你规划好「%s」小红书批量内容工厂（博主身份 → AI 批量选题 → 分镜审校与定量连做）。确认后即可铺设节点！", niche),
+			"reply":        replyTxt,
 			"quickOptions": []string{"每篇改为 8 张配图", "切换为多画风风格池轮换"},
 			"proposal":     proposal,
 			"source":       "local",
@@ -882,8 +962,6 @@ func (s *Server) buildLocalCanvasArchitectFallback(ctx context.Context, userText
 	} else if strings.Contains(low, "9:16") {
 		ratio = "9:16"
 	}
-	wantsRef := strings.Contains(combinedPrompt, "参考图") || strings.Contains(combinedPrompt, "角色") || strings.Contains(combinedPrompt, "锁脸")
-	wantsCopy := strings.Contains(combinedPrompt, "小红书") || strings.Contains(combinedPrompt, "文案") || strings.Contains(combinedPrompt, "笔记") || strings.Contains(combinedPrompt, "公众号")
 
 	var prompts []string
 	if wantsSingleCanvasImage(combinedPrompt) && !wantsCopy {
@@ -929,18 +1007,34 @@ func (s *Server) buildLocalCanvasArchitectFallback(ctx context.Context, userText
 	var edges []any
 	paramX := 36
 	if wantsRef {
+		refTitle := "主角/视觉参考图"
+		refNote := "保持主角五官、发型与核心穿搭配色一致"
+		if ipName != "" {
+			refTitle = fmt.Sprintf("IP「%s」角色参考图", ipName)
+			refNote = fmt.Sprintf("锁定 IP「%s」的五官、发型与标志穿搭配色（可补充特征描述，上传参考图或直接一键生成定妆照）", ipName)
+		}
 		nodes = append(nodes, map[string]any{
-			"id": "ref1", "type": "reference", "title": "主角/视觉参考图", "refMode": "bundle", "defaultRole": "角色长相", "x": 36, "y": 52, "refs": []any{},
+			"id": "ref_ip", "type": "reference", "title": refTitle, "refMode": "bundle", "defaultRole": "角色长相", "defaultNote": refNote, "x": 36, "y": 52, "refs": []any{},
 		})
 		paramX = 410
 	}
+	fallbackLayouts := []string{"SC-001", "IG-007", "SC-010", "IG-003", "SC-020", "SC-007", "IG-008", "SC-025", "SC-024"}
+	paramLayouts := []string{"SC-001"}
+	paramMode := "cartesian"
+	if len(prompts) > 1 {
+		paramLayouts = make([]string, len(prompts))
+		for i := range prompts {
+			paramLayouts[i] = fallbackLayouts[i%len(fallbackLayouts)]
+		}
+		paramMode = "zip"
+	}
 	nodes = append(nodes, map[string]any{
-		"id": "params", "type": "parameters", "mode": "cartesian", "x": paramX, "y": 52,
+		"id": "params", "type": "parameters", "mode": paramMode, "x": paramX, "y": 52,
 		"fieldOrder": []string{"prompt", "style1", "layout", "ratio", "mode"},
 		"fields": map[string]any{
 			"prompt": prompts,
 			"style1": []string{primaryStyle},
-			"layout": []string{"SC-008"},
+			"layout": paramLayouts,
 			"ratio":  []string{ratio},
 			"mode":   []string{"graphic-text"},
 		},
@@ -950,7 +1044,7 @@ func (s *Server) buildLocalCanvasArchitectFallback(ctx context.Context, userText
 		"id": "output", "type": "output", "mode": "cartesian", "repeat": 1, "resolution": "1k", "x": outX, "y": 52,
 	})
 	if wantsRef {
-		edges = append(edges, map[string]any{"id": "e_ref", "from": "ref1", "to": "output"})
+		edges = append(edges, map[string]any{"id": "e_ref", "from": "ref_ip", "to": "output"})
 	}
 	edges = append(edges, map[string]any{"id": "e1", "from": "params", "to": "output"})
 	if wantsCopy {
@@ -963,7 +1057,7 @@ func (s *Server) buildLocalCanvasArchitectFallback(ctx context.Context, userText
 			map[string]any{"id": "post1", "type": "post", "title": "图文笔记", "platform": plat, "x": outX + 410, "y": 176},
 		)
 		if wantsRef {
-			edges = append(edges, map[string]any{"id": "e_ref_copy", "from": "ref1", "to": "copy1"})
+			edges = append(edges, map[string]any{"id": "e_ref_copy", "from": "ref_ip", "to": "copy1"})
 		}
 		edges = append(edges,
 			map[string]any{"id": "e2", "from": "params", "to": "copy1"},

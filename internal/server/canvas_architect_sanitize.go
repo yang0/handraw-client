@@ -715,7 +715,7 @@ func architectNodeDefaultSize(ntype string) (int, int) {
 	case "topics", "copy", "novel_source", "novel_book":
 		return 360, 290
 	case "reference":
-		return 340, 250
+		return 340, 440
 	case "persona":
 		return 320, 280
 	default:
@@ -868,6 +868,280 @@ func sanitizeArchitectProposalGraph(rawNodes []any, rawEdges []any, wfType strin
 		outNodes = append(outNodes, n)
 	}
 	return outNodes, cleanEdges
+}
+
+var (
+	reIPWordToken       = regexp.MustCompile(`(?i)(?:^|[^a-z])ip(?:$|[^a-z])`)
+	reIPNameQuoted      = regexp.MustCompile(`(?i)[「『《“"']([\p{Han}A-Za-z0-9]{2,8}?)[」』》”"']\s*(?:这个|这款|这位|的)?(?:ip|角色|主角|人物|吉祥物|形象|人设|日常|连载|故事|系列)`)
+	reIPNameBeforeRole  = regexp.MustCompile(`(?i)(?:名叫|叫做|叫作|叫|以|用)\s*[「『《“"']?([\p{Han}A-Za-z0-9]{2,8}?)[」』》”"']?\s*(?:这个|这款|这位|作为|当做|为|的)?(?:ip|主角|角色|人物|吉祥物|形象|卡通|人设)`)
+	reIPNameAfterClause = regexp.MustCompile(`(?i)(?:ip|角色|主角|主人公|吉祥物|人设|虚拟形象|原创角色|卡通形象|萌宠)(?:名字|名称|名叫|叫做|叫作|叫|是|为|[:：\s「『《“"'])*([\p{Han}A-Za-z0-9]{2,10})`)
+	reIPNameBeforeToken = regexp.MustCompile(`(?i)([\p{Han}A-Za-z0-9]{2,6}?)\s*(?:这个|这款|这位|的)?(?:ip|吉祥物|主角形象)`)
+)
+
+func cleanExtractedIPName(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	// Cut at the earliest task/action boundary so "小灵通做一套职场" -> "小灵通".
+	boundaries := []string{
+		"这个", "这款", "这位", "批量", "连载", "系列", "日常", "故事", "图文", "小红书", "公众号",
+		"笔记", "漫画", "漫剧", "表情包", "海报", "插画", "账号", "矩阵", "工作流", "参考图", "定妆",
+		"形象", "角色", "主角", "设定", "视频", "做一", "画一", "写一", "拍一", "的", "做", "来", "去", "画", "和", "与", "在", "帮", "为",
+	}
+	for _, b := range boundaries {
+		if idx := strings.Index(s, b); idx > 0 {
+			head := strings.TrimSpace(s[:idx])
+			if len([]rune(head)) >= 2 {
+				s = head
+			}
+		}
+	}
+	// Strip leading connective words that may get glued in colloquial Chinese.
+	for _, prefix := range []string{"叫", "名为", "叫做", "叫作", "是", "用", "以", "一个", "这个", "一只", "一位"} {
+		if strings.HasPrefix(s, prefix) && len([]rune(s)) > len([]rune(prefix))+1 {
+			s = strings.TrimPrefix(s, prefix)
+		}
+	}
+	s = strings.TrimSpace(s)
+	runes := []rune(s)
+	if len(runes) < 2 || len(runes) > 8 {
+		return ""
+	}
+	stop := map[string]bool{
+		"一致": true, "一致性": true, "设定": true, "参考图": true, "参考": true,
+		"系列": true, "形象": true, "故事": true, "画风": true, "工作流": true,
+		"名字": true, "名称": true, "角色": true, "主角": true, "人物": true,
+		"吉祥物": true, "模板": true, "风格": true, "长相": true, "小红书": true,
+		"公众号": true, "图文": true, "漫画": true, "漫剧": true, "批量": true,
+		"矩阵": true, "账号": true, "内容": true, "视频": true, "表情包": true,
+		"海报": true, "插画": true, "设计": true, "打造": true, "创作": true,
+		"一个": true, "这个": true, "那个": true, "自己": true, "自家": true,
+		"品牌": true, "固定": true, "专属": true, "核心": true, "主要": true,
+		"不同": true, "多个": true, "保持": true, "锁脸": true, "定妆": true,
+		"三视图": true, "博主": true, "猫咪": true, "小猫": true, "小狗": true,
+		"女生": true, "男生": true, "女孩": true, "男孩": true, "四季": true,
+	}
+	if stop[strings.ToLower(s)] || stop[s] {
+		return ""
+	}
+	return s
+}
+
+// detectRequestedIPCharacter reports whether the user prompt asks for a named IP
+// or recurring character-consistency workflow, and extracts the IP/character name when present.
+func detectRequestedIPCharacter(prompt string) (bool, string) {
+	s := strings.TrimSpace(prompt)
+	if s == "" {
+		return false, ""
+	}
+	for _, re := range []*regexp.Regexp{reIPNameQuoted, reIPNameBeforeRole, reIPNameAfterClause, reIPNameBeforeToken} {
+		if m := re.FindStringSubmatch(s); len(m) >= 2 {
+			if name := cleanExtractedIPName(m[1]); name != "" {
+				return true, name
+			}
+		}
+	}
+	if reIPWordToken.MatchString(s) {
+		return true, ""
+	}
+	consistencyKeywords := []string{
+		"角色一致", "人物一致", "形象一致", "保持一致", "保持角色", "锁脸",
+		"固定角色", "固定人物", "固定形象", "固定主角", "吉祥物", "角色设定",
+		"定妆", "三视图", "人设", "主角", "同一角色", "同一个人", "角色参考图",
+	}
+	for _, kw := range consistencyKeywords {
+		if strings.Contains(s, kw) {
+			return true, ""
+		}
+	}
+	return false, ""
+}
+
+// ensureIPConsistencyInProposal guarantees that when a user explicitly names an IP
+// (e.g. "小灵通") or requests character consistency, the workflow includes the right
+// lock-face reference node / persona IP anchor / novel_bible character entry even if
+// the LLM forgot to include it.
+func ensureIPConsistencyInProposal(
+	rawNodes []any,
+	rawEdges []any,
+	wfType string,
+	combinedPrompt string,
+) ([]any, []any) {
+	wantsIP, ipName := detectRequestedIPCharacter(combinedPrompt)
+	if !wantsIP || len(rawNodes) == 0 {
+		return rawNodes, rawEdges
+	}
+
+	nodes := make([]map[string]any, 0, len(rawNodes)+1)
+	nodeByID := make(map[string]map[string]any, len(rawNodes)+1)
+	hasRef := false
+	for _, item := range rawNodes {
+		nm, ok := item.(map[string]any)
+		if !ok || nm == nil {
+			continue
+		}
+		id := asString(nm["id"])
+		if asString(nm["type"]) == "reference" {
+			hasRef = true
+			if strings.TrimSpace(asString(nm["defaultRole"])) == "" {
+				nm["defaultRole"] = "角色长相"
+			}
+			if strings.TrimSpace(asString(nm["defaultNote"])) == "" {
+				if ipName != "" {
+					nm["defaultNote"] = fmt.Sprintf("锁定 IP「%s」的五官、发型与核心穿搭配色，确保全篇角色一致", ipName)
+				} else {
+					nm["defaultNote"] = "保持主角五官、发型与核心穿搭配色一致"
+				}
+			}
+		}
+		nodes = append(nodes, nm)
+		nodeByID[id] = nm
+	}
+
+	refTitle := "固定角色参考图"
+	refNote := "保持主角五官、发型与核心穿搭配色一致（可补充具体特征，上传参考图或点击一键先画定妆照）"
+	if ipName != "" {
+		refTitle = fmt.Sprintf("IP「%s」角色参考图", ipName)
+		refNote = fmt.Sprintf("锁定 IP「%s」的五官、发型与标志穿搭配色（可补充特征描述，上传参考图或点击一键先画定妆照）", ipName)
+	}
+
+	modifiedGraph := false
+	switch wfType {
+	case "xhs_batch":
+		var personaNode, runnerNode map[string]any
+		for _, n := range nodes {
+			switch asString(n["type"]) {
+			case "persona":
+				if personaNode == nil {
+					personaNode = n
+				}
+			case "batch_runner":
+				if runnerNode == nil {
+					runnerNode = n
+				}
+			}
+		}
+		if personaNode != nil {
+			if strings.TrimSpace(asString(personaNode["ipDescription"])) == "" {
+				if ipName != "" {
+					personaNode["ipDescription"] = fmt.Sprintf("固定 IP「%s」：请保持五官、发型与标志穿搭配色在每篇笔记中一致", ipName)
+				} else {
+					personaNode["ipDescription"] = "固定主角 IP：保持五官、发型与核心穿搭配色在每篇笔记中一致"
+				}
+			}
+			if strings.TrimSpace(asString(personaNode["ipRefMode"])) == "" {
+				personaNode["ipRefMode"] = "all"
+			}
+		}
+		if runnerNode != nil && strings.TrimSpace(asString(runnerNode["ipRefMode"])) == "" {
+			runnerNode["ipRefMode"] = "all"
+		}
+		if !hasRef && runnerNode != nil {
+			refID := "ref_ip"
+			for nodeByID[refID] != nil {
+				refID += "_1"
+			}
+			refNode := map[string]any{
+				"id":          refID,
+				"type":        "reference",
+				"title":       refTitle,
+				"refMode":     "bundle",
+				"defaultRole": "角色长相",
+				"defaultNote": refNote,
+				"refs":        []any{},
+			}
+			nodes = append([]map[string]any{refNode}, nodes...)
+			nodeByID[refID] = refNode
+			rawEdges = append(rawEdges, map[string]any{
+				"id":   "e_ref_ip_runner",
+				"from": refID,
+				"to":   asString(runnerNode["id"]),
+			})
+			modifiedGraph = true
+		}
+
+	case "novel_promo":
+		if ipName != "" {
+			for _, n := range nodes {
+				if asString(n["type"]) != "novel_bible" {
+					continue
+				}
+				chars, _ := n["characters"].([]any)
+				if len(chars) == 0 {
+					n["characters"] = []any{
+						map[string]any{
+							"id":         "char_ip_1",
+							"name":       ipName,
+							"role":       "主角",
+							"scope":      "core",
+							"appearance": fmt.Sprintf("主角「%s」核心形象锚点（可补充外貌穿搭并一键生成三视图锁脸）", ipName),
+						},
+					}
+				}
+				break
+			}
+		}
+
+	default: // custom_graph
+		if !hasRef {
+			var combineID, outputID, copyID string
+			for _, n := range nodes {
+				switch asString(n["type"]) {
+				case "combine":
+					if combineID == "" {
+						combineID = asString(n["id"])
+					}
+				case "output":
+					if outputID == "" {
+						outputID = asString(n["id"])
+					}
+				case "copy":
+					if copyID == "" {
+						copyID = asString(n["id"])
+					}
+				}
+			}
+			if combineID != "" || outputID != "" {
+				refID := "ref_ip"
+				for nodeByID[refID] != nil {
+					refID += "_1"
+				}
+				refNode := map[string]any{
+					"id":          refID,
+					"type":        "reference",
+					"title":       refTitle,
+					"refMode":     "bundle",
+					"defaultRole": "角色长相",
+					"defaultNote": refNote,
+					"refs":        []any{},
+				}
+				nodes = append([]map[string]any{refNode}, nodes...)
+				nodeByID[refID] = refNode
+				if combineID != "" {
+					rawEdges = append(rawEdges, map[string]any{"id": "e_ref_ip_comb", "from": refID, "to": combineID})
+				} else if outputID != "" {
+					rawEdges = append(rawEdges, map[string]any{"id": "e_ref_ip_out", "from": refID, "to": outputID})
+				}
+				if copyID != "" {
+					rawEdges = append(rawEdges, map[string]any{"id": "e_ref_ip_copy", "from": refID, "to": copyID})
+				}
+				modifiedGraph = true
+			}
+		}
+	}
+
+	if modifiedGraph {
+		rawEdges = rewireAndValidateArchitectEdges(nodes, nodeByID, rawEdges, wfType)
+		// Clear injected node coords so ensureNonOverlappingArchitectLayout computes crisp columns.
+		ensureNonOverlappingArchitectLayout(nodes, nodeByID, rawEdges)
+	}
+
+	outNodes := make([]any, 0, len(nodes))
+	for _, n := range nodes {
+		outNodes = append(outNodes, n)
+	}
+	return outNodes, rawEdges
 }
 
 func rewireAndValidateArchitectEdges(
@@ -1091,6 +1365,13 @@ func rewireAndValidateArchitectEdges(
 		if dirID != "" && vidID != "" {
 			expanded = append(expanded, rawPair{from: dirID, to: vidID})
 		}
+		if dirID != "" {
+			for _, n := range nodes {
+				if asString(n["type"]) == "reference" {
+					expanded = append(expanded, rawPair{from: asString(n["id"]), to: dirID})
+				}
+			}
+		}
 	} else if wfType == "xhs_batch" {
 		findFirstByType := func(nt string) string {
 			for _, n := range nodes {
@@ -1111,6 +1392,13 @@ func rewireAndValidateArchitectEdges(
 		}
 		if tID != "" && rID != "" {
 			expanded = append(expanded, rawPair{from: tID, to: rID})
+		}
+		if rID != "" {
+			for _, n := range nodes {
+				if asString(n["type"]) == "reference" {
+					expanded = append(expanded, rawPair{from: asString(n["id"]), to: rID})
+				}
+			}
 		}
 	}
 
@@ -1200,8 +1488,17 @@ func ensureNonOverlappingArchitectLayout(
 
 	if !needsRelayout {
 		for i := 0; i < len(nodes) && !needsRelayout; i++ {
+			_, hi := architectNodeDefaultSize(asString(nodes[i]["type"]))
 			for j := i + 1; j < len(nodes); j++ {
-				if math.Abs(coords[i][0]-coords[j][0]) < 260 && math.Abs(coords[i][1]-coords[j][1]) < 180 {
+				_, hj := architectNodeDefaultSize(asString(nodes[j]["type"]))
+				minGapY := float64(hi)
+				if coords[i][1] > coords[j][1] {
+					minGapY = float64(hj)
+				}
+				if minGapY < 180 {
+					minGapY = 180
+				}
+				if math.Abs(coords[i][0]-coords[j][0]) < 260 && math.Abs(coords[i][1]-coords[j][1]) < minGapY {
 					needsRelayout = true
 					break
 				}
