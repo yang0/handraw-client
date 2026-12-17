@@ -709,6 +709,26 @@ export async function renderViral(root, ctx) {
         toast(err?.message || "打开详情失败");
       }
     },
+    onSearchTopic: (item) => {
+      const kw = String(item?.title || item?.authorName || "").trim();
+      if (!kw) return toast("当前条目暂无可用于检索的标题或关键词");
+      topicSearchCtrl.openWithKeyword(null, kw, { preferredPlatform: item?.platform });
+      state.tab = "topic";
+      updateHeader();
+      renderBody();
+    },
+    onSendToCanvas: (item) => {
+      const title = String(item?.title || "").trim();
+      if (!title) return;
+      ctx.go("canvas", {
+        fromTopic: {
+          title,
+          summary: item?.summary || "",
+          platform: item?.platform || "",
+          views: item?.metrics?.views || 0,
+        },
+      });
+    },
   };
   const hotRanksCtrl = createHotRanksController(cloudCardCallbacks);
   const topicSearchCtrl = createTopicSearchController(cloudCardCallbacks);

@@ -18823,6 +18823,273 @@ dialog.modal.modal-vr-ingest {
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
+.vr-rank-card-avatarcover {
+  width: 100%;
+  height: 100%;
+  padding: 24px 12px 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: radial-gradient(circle at 50% 30%, #fffdf9 0%, var(--surface) 75%);
+}
+.vr-rank-card-avatarcover-name {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.vr-rank-seal.is-inline {
+  position: static;
+  flex-shrink: 0;
+  height: 22px;
+  min-width: 28px;
+  font-size: 11px;
+}
+
+/* Handraw Editorial Hotspot Board (coverless keyword/topic ranks) */
+.vr-hotspot-board {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(430px, 1fr));
+  gap: 12px;
+}
+.vr-hotspot-row {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: var(--paper, #fffdf9);
+  border: 1px solid var(--border, #e5dac9);
+  box-shadow: 0 2px 6px rgba(34, 27, 20, 0.03);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.16s ease;
+}
+.vr-hotspot-row:hover {
+  border-color: rgba(183, 66, 39, 0.35);
+  box-shadow: 0 8px 20px rgba(34, 27, 20, 0.06);
+  transform: translateY(-1px);
+}
+.vr-hotspot-row.is-top3 {
+  background: linear-gradient(180deg, #fffaf2 0%, var(--paper, #fffdf9) 100%);
+  border-color: #e4c9a8;
+}
+.vr-hotspot-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.vr-hotspot-head-l {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.vr-hotspot-plat {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  background: #f5ecde;
+  color: #7b4e2b;
+  border: 1px solid #e6d5bd;
+}
+.vr-hotspot-cat {
+  font-size: 11.5px;
+  color: var(--ink-muted, #786e62);
+}
+.vr-hotspot-hotbadge {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #b74227;
+  background: rgba(183, 66, 39, 0.1);
+  border: 1px solid rgba(183, 66, 39, 0.22);
+}
+.vr-hotspot-time {
+  font-size: 11px;
+  color: var(--ink-muted, #786e62);
+  font-variant-numeric: tabular-nums;
+}
+.vr-hotspot-title {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  margin: 0;
+  text-align: left;
+  cursor: pointer;
+  font-size: 15.5px;
+  font-weight: 800;
+  line-height: 1.45;
+  color: var(--ink);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.vr-hotspot-title:hover {
+  color: var(--accent, #b74227);
+}
+.vr-hotspot-heat {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.vr-hotspot-heat-track {
+  flex: 1;
+  height: 6px;
+  border-radius: 999px;
+  background: #f1e8da;
+  overflow: hidden;
+}
+.vr-hotspot-heat-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #df7a42 0%, #b74227 100%);
+  transition: width 0.25s ease;
+}
+.vr-hotspot-heat-val {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #b74227;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.vr-hotspot-summary {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--ink-muted, #6b6156);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.vr-hotspot-acts {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: auto;
+  padding-top: 6px;
+  border-top: 1px dashed rgba(120, 110, 98, 0.16);
+}
+.vr-hotspot-btn-search {
+  background: rgba(183, 66, 39, 0.1);
+  color: #9e321a;
+  border-color: rgba(183, 66, 39, 0.28);
+  font-weight: 700;
+}
+.vr-hotspot-btn-search:hover {
+  background: #b74227;
+  color: #fffdf9;
+  border-color: #b74227;
+}
+
+/* Handraw Account Leaderboard */
+.vr-account-board {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(330px, 1fr));
+  gap: 12px;
+}
+.vr-account-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: var(--paper, #fffdf9);
+  border: 1px solid var(--border, #e5dac9);
+  box-shadow: 0 2px 6px rgba(34, 27, 20, 0.03);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+.vr-account-card:hover {
+  border-color: rgba(183, 66, 39, 0.35);
+  box-shadow: 0 8px 20px rgba(34, 27, 20, 0.06);
+}
+.vr-account-card.is-top3 {
+  background: linear-gradient(180deg, #fffaf2 0%, var(--paper, #fffdf9) 100%);
+  border-color: #e4c9a8;
+}
+.vr-account-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.vr-account-avatar {
+  width: 48px;
+  height: 48px;
+  border-radius: 999px;
+  object-fit: cover;
+  border: 1.5px solid #e2d3bf;
+  background: #f3ece0;
+  flex-shrink: 0;
+}
+.vr-account-avatar.is-lg {
+  width: 60px;
+  height: 60px;
+}
+.vr-account-avatar-fallback {
+  width: 48px;
+  height: 48px;
+  border-radius: 999px;
+  border: 1.5px solid #e2d3bf;
+  background: #f7efe2;
+  color: #8f311b;
+  font-weight: 800;
+  font-size: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.vr-account-ident {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.vr-account-name-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.vr-account-name {
+  font-size: 14.5px;
+  font-weight: 800;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.vr-account-sub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+@media (max-width: 640px) {
+  .vr-hotspot-board,
+  .vr-account-board {
+    grid-template-columns: 1fr;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .vr-hotspot-row,
+  .vr-account-card,
+  .vr-hotspot-heat-fill {
+    transition: none;
+  }
+  .vr-hotspot-row:hover {
+    transform: none;
+  }
+}
 .vr-rank-seal {
   position: absolute;
   top: 8px;
