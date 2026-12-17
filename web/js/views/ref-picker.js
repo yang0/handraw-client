@@ -2039,84 +2039,129 @@ export function openReferencePickerModal({
 
   renderAll();
 
-  // Initial hydration
-  Promise.all([
-    fetchAssetCategories(),
-    api("GET", "/api/mine/assets").catch(() => ({ items: [] })),
-    api("GET", "/api/resources/assets").catch(() => ({ items: [] })),
-    api("GET", "/api/galleries").catch(() => ({ galleries: [] })),
-    api("GET", "/api/galleries/packs").catch(() => ({ packs: [] })),
-    api("GET", "/api/works?hasImages=1&limit=80").catch(() => ({ items: [] })),
-    api("GET", "/api/inspirations?limit=150").catch(() => ({ items: [] })),
-  ]).then(([cats, mineRes, packRes, galRes, packsRes, worksRes, inspRes]) => {
-    if (Array.isArray(cats) && cats.length) categories = cats;
-    const mMap = new Map();
-    for (const a of (mineRes?.items || [])) {
-      if (!a?.image) continue;
-      const key = a.id || a.image;
-      if (!mMap.has(key)) mMap.set(key, a);
-    }
-    mineItems = Array.from(mMap.values());
-    const mineIds = new Set(mineItems.map((x) => x.id).filter(Boolean));
-    const mineImgs = new Set(mineItems.map((x) => x.image).filter(Boolean));
+  // Initial hydration: keep local 自建图库 fast and guarantee loading clears even
+  // if remote gallery packs or secondary feeds are slow or fail (#635).
+  const withTimeout = (promise, ms, fallback) =>
+    Promise.race([
+      promise,
+      new Promise((resolve) => setTimeout(() => resolve(fallback), ms)),
+    ]);
 
-    const wSeen = new Set();
-    workItems = [];
-    for (const run of (worksRes?.items || [])) {
-      const doneImgs = (run.images || []).filter((im) => im && im.status === "done" && im.path);
-      doneImgs.forEach((im, idx) => {
-        if (wSeen.has(im.path)) return;
-        wSeen.add(im.path);
-        const titleStr = run.title || im.subject || "本地作品";
-        workItems.push({
-          id: im.id || `${run.id}_${idx}`,
-          name: doneImgs.length > 1 ? `${titleStr} #${idx + 1}` : titleStr,
-          image: im.path,
-          thumb: im.thumb || im.path,
-          kind: "work",
-          subLabel: run.modelLabel || run.mode || "作品",
-          prompt: String(im.prompt || run.originalRequest || im.subject || "").trim(),
-          promptZh: String(im.subject || run.originalRequest || "").trim(),
-          source: "work",
-        });
-      });
-    }
+  let mineIds = new Set();
+  let mineImgs = new Set();
+  let rawPackItems = [];
+  let rawGalList = [];
+  let rawPackList = [];
 
-    const iSeen = new Set();
-    inspItems = [];
-    for (const it of (inspRes?.items || [])) {
-      const lp = String(it?.imagePath || "").trim();
-      const ru = String(it?.imageUrl || "").trim();
-      if (!lp && !ru) continue;
-      const dedupKey = lp || ru;
-      if (iSeen.has(dedupKey)) continue;
-      iSeen.add(dedupKey);
-      inspItems.push({
-        id: it.id || dedupKey,
-        name: it.title || it.name || "灵感参考",
-        image: lp,
-        remoteUrl: ru,
-        kind: "inspiration",
-        folder: it.folder || it.category || "灵感库",
-        tags: Array.isArray(it.tags) ? it.tags : [],
-        prompt: String(it.prompt || it.promptZh || it.rawText || "").trim(),
-        promptZh: String(it.promptZh || it.prompt || it.rawText || "").trim(),
-        source: "inspiration",
-      });
-    }
-
+  function rebuildOfficialItems() {
     const oMap = new Map();
-    for (const a of (packRes?.items || [])) {
+    for (const a of rawPackItems) {
       if (!a?.image) continue;
       if ((a.id && mineIds.has(a.id)) || mineImgs.has(a.image)) continue;
       const key = a.id || a.image;
       if (!oMap.has(key)) oMap.set(key, a);
     }
     officialItems = Array.from(oMap.values());
-    extGalleries = mergeExtGalleries(galRes?.galleries || [], packsRes?.packs || []);
+  }
 
-    loading = false;
-    indexItems();
-    renderAll();
-  });
+  Promise.allSettled([
+    withTimeout(fetchAssetCategories(), 6000, BUILTIN_ASSET_CATEGORIES.map((c) => ({ ...c }))),
+    withTimeout(api("GET", "/api/mine/assets").catch(() => ({ items: [] })), 8000, { items: [] }),
+    withTimeout(api("GET", "/api/resources/assets").catch(() => ({ items: [] })), 8000, { items: [] }),
+  ])
+    .then(([catsRes, mineSettled, packSettled]) => {
+      const cats = catsRes.status === "fulfilled" ? catsRes.value : null;
+      const mineRes = mineSettled.status === "fulfilled" ? mineSettled.value : { items: [] };
+      const packRes = packSettled.status === "fulfilled" ? packSettled.value : { items: [] };
+      if (Array.isArray(cats) && cats.length) categories = cats;
+      const mMap = new Map();
+      for (const a of (Array.isArray(mineRes?.items) ? mineRes.items : [])) {
+        if (!a?.image) continue;
+        const key = a.id || a.image;
+        if (!mMap.has(key)) mMap.set(key, a);
+      }
+      mineItems = Array.from(mMap.values());
+      mineIds = new Set(mineItems.map((x) => x.id).filter(Boolean));
+      mineImgs = new Set(mineItems.map((x) => x.image).filter(Boolean));
+      rawPackItems = Array.isArray(packRes?.items) ? packRes.items : [];
+      rebuildOfficialItems();
+    })
+    .catch(() => {})
+    .finally(() => {
+      loading = false;
+      indexItems();
+      if (dlg.open) renderAll();
+    });
+
+  // Secondary feeds hydrate progressively without blocking 自建图库.
+  withTimeout(api("GET", "/api/works?hasImages=1&limit=80").catch(() => ({ items: [] })), 8000, { items: [] })
+    .then((worksRes) => {
+      const wSeen = new Set();
+      workItems = [];
+      for (const run of (Array.isArray(worksRes?.items) ? worksRes.items : [])) {
+        const doneImgs = (Array.isArray(run?.images) ? run.images : []).filter((im) => im && im.status === "done" && im.path);
+        doneImgs.forEach((im, idx) => {
+          if (wSeen.has(im.path)) return;
+          wSeen.add(im.path);
+          const titleStr = run.title || im.subject || "本地作品";
+          workItems.push({
+            id: im.id || `${run.id}_${idx}`,
+            name: doneImgs.length > 1 ? `${titleStr} #${idx + 1}` : titleStr,
+            image: im.path,
+            thumb: im.thumb || im.path,
+            kind: "work",
+            subLabel: run.modelLabel || run.mode || "作品",
+            prompt: String(im.prompt || run.originalRequest || im.subject || "").trim(),
+            promptZh: String(im.subject || run.originalRequest || "").trim(),
+            source: "work",
+          });
+        });
+      }
+      indexItems();
+      if (dlg.open) renderAll();
+    });
+
+  withTimeout(api("GET", "/api/inspirations?limit=150").catch(() => ({ items: [] })), 8000, { items: [] })
+    .then((inspRes) => {
+      const iSeen = new Set();
+      inspItems = [];
+      for (const it of (Array.isArray(inspRes?.items) ? inspRes.items : [])) {
+        const lp = String(it?.imagePath || "").trim();
+        const ru = String(it?.imageUrl || "").trim();
+        if (!lp && !ru) continue;
+        const dedupKey = lp || ru;
+        if (iSeen.has(dedupKey)) continue;
+        iSeen.add(dedupKey);
+        inspItems.push({
+          id: it.id || dedupKey,
+          name: it.title || it.name || "灵感参考",
+          image: lp,
+          remoteUrl: ru,
+          kind: "inspiration",
+          folder: it.folder || it.category || "灵感库",
+          tags: Array.isArray(it.tags) ? it.tags : [],
+          prompt: String(it.prompt || it.promptZh || it.rawText || "").trim(),
+          promptZh: String(it.promptZh || it.prompt || it.rawText || "").trim(),
+          source: "inspiration",
+        });
+      }
+      indexItems();
+      if (dlg.open) renderAll();
+    });
+
+  withTimeout(api("GET", "/api/galleries").catch(() => ({ galleries: [] })), 8000, { galleries: [] })
+    .then((galRes) => {
+      rawGalList = Array.isArray(galRes?.galleries) ? galRes.galleries : [];
+      extGalleries = mergeExtGalleries(rawGalList, rawPackList);
+      indexItems();
+      if (dlg.open) renderAll();
+    });
+
+  withTimeout(api("GET", "/api/galleries/packs").catch(() => ({ packs: [] })), 6000, { packs: [] })
+    .then((packsRes) => {
+      rawPackList = Array.isArray(packsRes?.packs) ? packsRes.packs : [];
+      extGalleries = mergeExtGalleries(rawGalList, rawPackList);
+      indexItems();
+      if (dlg.open) renderAll();
+    });
 }
