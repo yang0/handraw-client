@@ -2802,32 +2802,53 @@ func (s *Server) canvasAssistant(w http.ResponseWriter, r *http.Request) (any, e
 				prompts = append(prompts, templates[len(templates)-1])
 			}
 		}
+		paramY := 36
+		includeCharRef := !wantsNoCharacterConsistency(body.Prompt)
+		if includeCharRef {
+			paramY = 460
+		}
+		xhsNodes := []any{
+			map[string]any{
+				"id": "params", "type": "parameters", "mode": "cartesian", "x": 36, "y": paramY,
+				"fieldOrder": []string{"prompt", "style1", "layout", "ratio", "mode"},
+				"fields": map[string]any{
+					"prompt": prompts,
+					"style1": []string{primaryStyle},
+					"layout": []string{"SC-008"},
+					"ratio":  []string{"3:4"},
+					"mode":   []string{"graphic-text"},
+				},
+			},
+			map[string]any{"id": "output", "type": "output", "mode": "cartesian", "repeat": 1, "resolution": "1k", "x": 500, "y": 36},
+			map[string]any{"id": "copy1", "type": "copy", "title": "小红书文案", "platform": "xiaohongshu", "tone": "干货种草", "x": 500, "y": 360},
+			map[string]any{"id": "post1", "type": "post", "title": "小红书笔记", "platform": "xiaohongshu", "x": 920, "y": 180},
+		}
+		xhsEdges := []any{
+			map[string]any{"id": "e1", "from": "params", "to": "output"},
+			map[string]any{"id": "e2", "from": "params", "to": "copy1"},
+			map[string]any{"id": "e3", "from": "output", "to": "post1"},
+			map[string]any{"id": "e4", "from": "copy1", "to": "post1"},
+		}
+		if includeCharRef {
+			xhsNodes = append(xhsNodes, map[string]any{
+				"id": "ref_char", "type": "reference", "title": "第1步 · 主角角色定妆",
+				"sourceMode": "generate", "portraitRatio": "3:4", "portraitCount": 1,
+				"refMode": "bundle", "refs": []any{},
+				"defaultRole": "角色长相",
+				"defaultNote": "保持主角五官、发型与核心穿搭配色在全篇分镜中一致（可一键生成定妆照或切换上传参考图）",
+				"x": 36, "y": 36,
+			})
+			xhsEdges = append(xhsEdges,
+				map[string]any{"id": "e0_out", "from": "ref_char", "to": "output"},
+				map[string]any{"id": "e0_copy", "from": "ref_char", "to": "copy1"},
+			)
+		}
 		return s.enrichCanvasAssistantStyles(r.Context(), body.Prompt, map[string]any{
 			"source":            "local",
 			"title":             extractCleanTitle(body.Prompt, 20),
 			"recommendedStyles": localRecs,
-			"nodes": []any{
-				map[string]any{
-					"id": "params", "type": "parameters", "mode": "cartesian", "x": 36, "y": 36,
-					"fieldOrder": []string{"prompt", "style1", "layout", "ratio", "mode"},
-					"fields": map[string]any{
-						"prompt": prompts,
-						"style1": []string{primaryStyle},
-						"layout": []string{"SC-008"},
-						"ratio":  []string{"3:4"},
-						"mode":   []string{"graphic-text"},
-					},
-				},
-				map[string]any{"id": "output", "type": "output", "mode": "cartesian", "repeat": 1, "resolution": "1k", "x": 500, "y": 36},
-				map[string]any{"id": "copy1", "type": "copy", "title": "小红书文案", "platform": "xiaohongshu", "tone": "干货种草", "x": 500, "y": 330},
-				map[string]any{"id": "post1", "type": "post", "title": "小红书笔记", "platform": "xiaohongshu", "x": 920, "y": 180},
-			},
-			"edges": []any{
-				map[string]any{"id": "e1", "from": "params", "to": "output"},
-				map[string]any{"id": "e2", "from": "params", "to": "copy1"},
-				map[string]any{"id": "e3", "from": "output", "to": "post1"},
-				map[string]any{"id": "e4", "from": "copy1", "to": "post1"},
-			},
+			"nodes":             xhsNodes,
+			"edges":             xhsEdges,
 		}), nil
 	}
 	if !hasMultiCanvasImageIntent(body.Prompt) {

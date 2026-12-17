@@ -233,7 +233,7 @@ func (s *Server) buildCanvasArchitectSystemPrompt(ctx context.Context, userTurnC
 适合：单张海报/插画/Logo/IP定妆照、单篇多页图文（如 1 篇 6 图小红书笔记）、固定 IP 多场景系列/表情包/节气海报、多参考图融合（如角色+构图姿势经 combine 汇合）、多画风横评对比矩阵。
 **按需组合，绝不千篇一律**：
 - 纯插画/海报/表情包/多画风对比/IP三视图定妆：只需 [可选 reference] + parameters + output（**不要硬塞 copy1 和 post1**）；
-- 社媒图文笔记（小红书/公众号/朋友圈）：在 output 旁并联 copy1，并汇入 post1；
+- **单篇小红书/社媒图文笔记**（含 copy1 + post1）：**默认必须包含**第 1 步角色定妆 ref_ip 节点（sourceMode:"generate", portraitRatio:"3:4", portraitCount:1, defaultRole:"角色长相"）并联直连 output 与 copy1 以保障全篇人物一致性（仅当用户明确说明「不要人物 / 纯文字 / 纯风景 / 纯物品」时才省略 ref_ip）；
 - 多参考图融合（如固定 IP 长相 + 轮换姿势/商品）：用 2 个 reference（一个 bundle、一个 variants）+ parameters → combine → output。
 标准节点与连线示例（含 IP 参考图+出图+文案+笔记时的并联结构）：
 "nodes": [
@@ -886,8 +886,9 @@ func (s *Server) buildLocalCanvasArchitectFallback(ctx context.Context, userText
 	}
 
 	wantsIP, ipName := detectRequestedIPCharacter(combinedPrompt)
-	wantsRef := wantsIP || strings.Contains(combinedPrompt, "参考图") || strings.Contains(combinedPrompt, "角色") || strings.Contains(combinedPrompt, "锁脸")
 	wantsCopy := strings.Contains(combinedPrompt, "小红书") || strings.Contains(combinedPrompt, "文案") || strings.Contains(combinedPrompt, "笔记") || strings.Contains(combinedPrompt, "公众号")
+	isXhsSingleNote := wantsCopy && (strings.Contains(combinedPrompt, "小红书") || strings.Contains(low, "xhs") || strings.Contains(combinedPrompt, "笔记")) && !wantsNoCharacterConsistency(combinedPrompt)
+	wantsRef := wantsIP || isXhsSingleNote || strings.Contains(combinedPrompt, "参考图") || strings.Contains(combinedPrompt, "角色") || strings.Contains(combinedPrompt, "锁脸")
 
 	if isBatch {
 		niche := extractCleanTitle(combinedPrompt, 20)
@@ -1018,14 +1019,17 @@ func (s *Server) buildLocalCanvasArchitectFallback(ctx context.Context, userText
 	var edges []any
 	paramX := 36
 	if wantsRef {
-		refTitle := "主角/视觉参考图"
-		refNote := "保持主角五官、发型与核心穿搭配色一致"
+		refTitle := "第1步 · 主角角色定妆"
+		refNote := "保持主角五官、发型与核心穿搭配色在全篇分镜中一致（可一键生成定妆照或切换上传参考图）"
 		if ipName != "" {
-			refTitle = fmt.Sprintf("IP「%s」角色参考图", ipName)
+			refTitle = fmt.Sprintf("第1步 · IP「%s」角色定妆", ipName)
 			refNote = fmt.Sprintf("锁定 IP「%s」的五官、发型与标志穿搭配色（可补充特征描述，上传参考图或直接一键生成定妆照）", ipName)
 		}
 		nodes = append(nodes, map[string]any{
-			"id": "ref_ip", "type": "reference", "title": refTitle, "refMode": "bundle", "defaultRole": "角色长相", "defaultNote": refNote, "x": 36, "y": 52, "refs": []any{},
+			"id": "ref_ip", "type": "reference", "title": refTitle,
+			"sourceMode": "generate", "portraitRatio": "3:4", "portraitCount": 1,
+			"refMode": "bundle", "defaultRole": "角色长相", "defaultNote": refNote,
+			"x": 36, "y": 52, "refs": []any{},
 		})
 		paramX = 410
 	}

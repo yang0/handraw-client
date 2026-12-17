@@ -1002,9 +1002,50 @@ func wantsGenerateCharacterFirst(prompt string) bool {
 }
 
 // ensureIPConsistencyInProposal guarantees that when a user explicitly names an IP
-// (e.g. "小灵通") or requests character consistency, the workflow includes the right
-// lock-face reference node / persona IP anchor / novel_bible character entry even if
-// the LLM forgot to include it.
+func wantsNoCharacterConsistency(prompt string) bool {
+	p := strings.TrimSpace(prompt)
+	if p == "" {
+		return false
+	}
+	for _, kw := range []string{
+		"不要人物", "不需要人物", "无需人物", "无人物", "不出现人物", "不画人物",
+		"不要角色", "不需要角色", "无角色", "纯文字", "纯风景", "纯静物", "纯物品", "纯商品图", "只要文字",
+	} {
+		if strings.Contains(p, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func isDefaultXhsSinglePostGraph(rawNodes []any, wfType string, combinedPrompt string) bool {
+	if wfType != "custom_graph" || len(rawNodes) == 0 || wantsNoCharacterConsistency(combinedPrompt) {
+		return false
+	}
+	hasCopyOrPost := false
+	isXhs := strings.Contains(combinedPrompt, "小红书") || strings.Contains(strings.ToLower(combinedPrompt), "xhs")
+	for _, item := range rawNodes {
+		nm, ok := item.(map[string]any)
+		if !ok || nm == nil {
+			continue
+		}
+		t := asString(nm["type"])
+		if t == "copy" || t == "post" {
+			hasCopyOrPost = true
+			plat := strings.ToLower(strings.TrimSpace(asString(nm["platform"])))
+			if plat == "" || plat == "xiaohongshu" {
+				isXhs = true
+			}
+		}
+	}
+	return hasCopyOrPost && isXhs
+}
+
+// ensureIPConsistencyInProposal enforces character consistency so that when the user
+// mentions a named IP (e.g. "小灵通"), requests character consistency, OR builds a
+// default single-post Xiaohongshu note (unless explicitly excluding characters),
+// the workflow includes the right lock-face reference node / persona IP anchor /
+// novel_bible character entry even if the LLM forgot to include it.
 func ensureIPConsistencyInProposal(
 	rawNodes []any,
 	rawEdges []any,
@@ -1012,10 +1053,11 @@ func ensureIPConsistencyInProposal(
 	combinedPrompt string,
 ) ([]any, []any) {
 	wantsIP, ipName := detectRequestedIPCharacter(combinedPrompt)
-	if !wantsIP || len(rawNodes) == 0 {
+	defaultXhsNote := isDefaultXhsSinglePostGraph(rawNodes, wfType, combinedPrompt)
+	if (!wantsIP && !defaultXhsNote) || len(rawNodes) == 0 {
 		return rawNodes, rawEdges
 	}
-	genFirst := wantsGenerateCharacterFirst(combinedPrompt)
+	genFirst := wantsGenerateCharacterFirst(combinedPrompt) || defaultXhsNote
 	portraitRatio := "3:4"
 	if strings.Contains(combinedPrompt, "三视图") {
 		portraitRatio = "16:9"
