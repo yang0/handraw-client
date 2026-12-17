@@ -747,8 +747,19 @@ func (s *Server) putCustomAsset(r *http.Request) (any, error) {
 		return nil, bad("资产名称不能为空")
 	}
 	body.Kind = strings.TrimSpace(body.Kind)
-	if body.Kind == "" {
-		body.Kind = "other"
+	if body.ID == "" && body.Kind == "" {
+		return nil, bad("请先选择图片所属类目后再存入自建图库")
+	}
+	if body.ID != "" && body.Kind == "" {
+		if existingDoc, err := s.DB.GetDoc("asset", body.ID); err == nil {
+			var prev resources.Asset
+			if json.Unmarshal(existingDoc.Data, &prev) == nil && strings.TrimSpace(prev.Kind) != "" {
+				body.Kind = strings.TrimSpace(prev.Kind)
+			}
+		}
+		if body.Kind == "" {
+			return nil, bad("请先选择图片所属类目")
+		}
 	}
 	if body.DataURL != "" {
 		saved, err := saveUploadedDataURL(body.DataURL, body.Name)

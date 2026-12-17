@@ -141,7 +141,10 @@ func TestRunDirectHandrawPublishWechatModeAnd403Fallback(t *testing.T) {
 		case "/api/studio/uploads":
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
-			fn, _ := body["filename"].(string)
+			fn, _ := body["nameZh"].(string)
+			if cat, _ := body["cat"].(string); cat != "forum" {
+				t.Errorf("expected cat=forum in /api/studio/uploads, got %q", cat)
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"url": "/uploads/" + fn})
 		case "/api/forum/topics":
 			var body map[string]any

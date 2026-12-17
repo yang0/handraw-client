@@ -101,10 +101,15 @@ func TestCustomAssetCategoriesCRUDAndMigration(t *testing.T) {
 		t.Fatalf("rename category failed: %d %s", rrRename.Code, rrRename.Body.String())
 	}
 
-	// 5. Reject new asset with no image
+	// 5. Reject new asset with no image or missing category (#627)
 	rrNoImg := doJSON("POST", "/api/mine/assets", map[string]any{"kind": catKey, "name": "空图"})
 	if rrNoImg.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 when creating asset without image, got %d", rrNoImg.Code)
+	}
+	tinyPNGCheck := "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+	rrNoKind := doJSON("POST", "/api/mine/assets", map[string]any{"name": "无类目图", "dataUrl": tinyPNGCheck})
+	if rrNoKind.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when creating asset without kind, got %d %s", rrNoKind.Code, rrNoKind.Body.String())
 	}
 
 	// 6. Create asset in custom category, then edit name/kind preserving image

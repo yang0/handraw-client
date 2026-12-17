@@ -194,7 +194,10 @@ func TestPublisherDirectHandrawWebAPI(t *testing.T) {
 		case "/api/studio/uploads":
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
-			uploadedCat, _ = body["category"].(string)
+			uploadedCat, _ = body["cat"].(string)
+			if nm, _ := body["nameZh"].(string); strings.TrimSpace(nm) == "" {
+				t.Errorf("expected non-empty nameZh in /api/studio/uploads payload, got %+v", body)
+			}
 			_, _ = w.Write([]byte(`{"ok":true,"url":"https://handraw-style.com/uploads/forum_01.png"}`))
 		case "/api/forum/topics":
 			_ = json.NewDecoder(r.Body).Decode(&topicPayload)

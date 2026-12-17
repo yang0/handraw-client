@@ -1229,9 +1229,9 @@ func (s *Server) runDirectHandrawPublish(jobID string, req publishJobRequest, me
 			Path string `json:"path"`
 		}
 		if err := s.Site.Do(ctx, http.MethodPost, "/api/studio/uploads", map[string]any{
-			"dataUrl":  dataURL,
-			"filename": m.Filename,
-			"category": "forum",
+			"dataUrl": dataURL,
+			"nameZh":  m.Filename,
+			"cat":     "forum",
 		}, &upRes); err != nil {
 			update("error", "", 0, "", "上传图片到手绘风失败："+err.Error())
 			return

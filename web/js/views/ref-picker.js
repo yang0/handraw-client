@@ -256,10 +256,12 @@ export async function importTempReferenceFile(file) {
 /**
  * Upload an image File into the user's self-built asset library via /api/mine/assets.
  */
-export async function saveReferenceToAssetLibrary(file, { kind = "character", name = "" } = {}) {
+export async function saveReferenceToAssetLibrary(file, { kind = "", name = "" } = {}) {
+  const cleanKind = String(kind || "").trim();
+  if (!cleanKind) throw new Error("请先选择图片所属类目后再存入自建图库");
   const dataUrl = await fileToDataUrl(file);
   const res = await api("POST", "/api/mine/assets", {
-    kind: kind || "other",
+    kind: cleanKind,
     name: name || defaultPasteName(),
     dataUrl,
   });
@@ -326,12 +328,13 @@ export function openReferencePickerModal({
   let inspectStageSeq = 0;
 
   let materializingKey = "";
-  let uploadCategory = "character";
+  let uploadCategory = ""; // Empty = temporary reference only; only saved to gallery when user explicitly selects a category (#627)
   let showNewCatForm = false;
-  let saveToLibrary = false;
   let isUploading = false;
   let searchQuery = "";
   let newlyAddedPath = "";
+
+  const willSaveToLibrary = () => activeTab === "upload" && Boolean(String(uploadCategory || "").trim());
 
   // DOM shells
   const localFileInput = el("input", {
@@ -352,13 +355,13 @@ export function openReferencePickerModal({
   const quickUploadBtn = el("button", {
     type: "button",
     class: "btn btn-sm rp-upload-quick-btn",
-    title: "从本机文件夹直接选择图片",
+    title: "从本机文件夹直接选择图片（仅作为本次临时参考图，不存入自建图库）",
     onClick: () => localFileInput.click(),
   }, "📁 本地图片");
   const quickPasteBtn = el("button", {
     type: "button",
     class: "btn btn-sm rp-paste-btn",
-    title: "读取剪贴板图片并直接添加（也可随时按 Ctrl/⌘ + V）",
+    title: "读取剪贴板图片（仅作为本次临时参考图，不存入自建图库；也可按 Ctrl/⌘ + V）",
   }, "📋 粘贴");
   const toolbarExtras = el("div", { class: "rp-toolbar-extras" });
   const statusStrip = el("div", { class: "rp-status-strip muted", role: "status" }, "正在加载图库…");
@@ -377,13 +380,25 @@ export function openReferencePickerModal({
   const selectedDock = el("div", { class: "rp-selected-dock", "aria-label": "当前已选参考图" });
   const rightDock = el("aside", { class: "rp-dock" }, inspectorHost, selectedDock);
 
+  const dropOverlayTitle = el("strong", null, "松开鼠标即可添加为本次临时参考图");
+  const dropOverlaySub = el("span", { class: "muted", style: { fontSize: "12px" } }, "仅用于本次创作，不会存入自建图库");
   const dropOverlay = el("div", { class: "rp-drop-overlay hidden", "aria-hidden": "true" },
     el("div", { class: "rp-drop-overlay-box" },
       el("span", { style: { fontSize: "26px" } }, "📥"),
-      el("strong", null, "松开鼠标即可添加为本次参考图"),
-      el("span", { class: "muted", style: { fontSize: "12px" } }, "支持单张或多张本地图片直接拖入")
+      dropOverlayTitle,
+      dropOverlaySub
     )
   );
+  const syncDropOverlayCopy = () => {
+    if (willSaveToLibrary()) {
+      const catLbl = assetCategoryLabel(uploadCategory, categories);
+      dropOverlayTitle.textContent = `松开即添加，并存入自建图库 ·「${catLbl}」`;
+      dropOverlaySub.textContent = `将自动归类到「${catLbl}」便于后续复用`;
+    } else {
+      dropOverlayTitle.textContent = "松开鼠标即可添加为本次临时参考图";
+      dropOverlaySub.textContent = "仅用于本次创作，不会存入自建图库";
+    }
+  };
 
   const workspace = el("div", { class: "rp-workspace" },
     leftRail,
@@ -478,11 +493,6 @@ export function openReferencePickerModal({
     class: "input",
     placeholder: "图参名称（选填，留空默认使用文件名或时间戳）",
     "aria-label": "图参名称",
-  });
-  const saveToLibChk = el("input", { type: "checkbox", checked: saveToLibrary });
-  saveToLibChk.addEventListener("change", () => {
-    saveToLibrary = Boolean(saveToLibChk.checked);
-    syncUploadMetaVisibility();
   });
 
   function indexItems() {
@@ -725,6 +735,11 @@ export function openReferencePickerModal({
   function switchTab(nextTab) {
     if (activeTab === nextTab) return;
     batch.reset();
+    // Always reset archive category when leaving upload tab to prevent accidental cross-tab saves (#627).
+    if (activeTab === "upload" && nextTab !== "upload") {
+      uploadCategory = "";
+      showUploadNewCatForm = false;
+    }
     activeTab = nextTab;
     activeCategory = "ALL";
     extSeries = "";
@@ -812,7 +827,7 @@ export function openReferencePickerModal({
         subList.appendChild(createInlineCategoryForm({
           onCreated: (created) => {
             showNewCatForm = false;
-            if (created?.key) { activeCategory = created.key; uploadCategory = created.key; }
+            if (created?.key) { activeCategory = created.key; }
             renderRail();
             renderGrid();
           },
@@ -1625,13 +1640,50 @@ export function openReferencePickerModal({
 
   let uploadMetaRow = null;
   let uploadCatFieldset = null;
+  let uploadDestBar = null;
   let uploadDropBtn = null;
   let uploadStatusText = null;
   let showUploadNewCatForm = false;
 
   function syncUploadMetaVisibility() {
-    if (uploadMetaRow) uploadMetaRow.classList.toggle("hidden", !saveToLibrary);
-    if (uploadCatFieldset) uploadCatFieldset.classList.toggle("hidden", !saveToLibrary);
+    const saving = willSaveToLibrary();
+    const catLbl = saving ? assetCategoryLabel(uploadCategory, categories) : "";
+    if (uploadMetaRow) uploadMetaRow.classList.toggle("hidden", !saving);
+    if (uploadDestBar) {
+      uploadDestBar.classList.toggle("is-saving", saving);
+      clear(uploadDestBar);
+      if (saving) {
+        uploadDestBar.append(
+          el("div", { class: "rp-upload-dest-copy" },
+            el("span", { "aria-hidden": "true" }, "📁"),
+            el("strong", null, `将同时存入自建图库 ·「${catLbl}」`),
+            el("span", { class: "muted", style: { fontSize: "11.5px" } }, "后续创作可随时复用")
+          ),
+          el("button", {
+            type: "button",
+            class: "rp-upload-dest-clear",
+            onClick: () => {
+              uploadCategory = "";
+              renderUploadPanel();
+            },
+          }, "取消入库")
+        );
+      } else {
+        uploadDestBar.append(
+          el("div", { class: "rp-upload-dest-copy" },
+            el("span", { "aria-hidden": "true" }, "🍃"),
+            el("strong", null, "仅本次使用 · 不会存入自建图库"),
+            el("span", { class: "muted", style: { fontSize: "11.5px" } }, "临时导入，用完不占图库")
+          )
+        );
+      }
+    }
+    if (!isUploading && uploadStatusText) {
+      uploadStatusText.textContent = saving
+        ? `上传或粘贴后将存入自建图库「${catLbl}」并勾选为本次参考图`
+        : "直接上传或粘贴即可；如需同时收藏到自建图库，请先在上方点选一个类目";
+    }
+    syncDropOverlayCopy();
   }
 
   function setUploadingState(busy, message = "") {
@@ -1643,9 +1695,11 @@ export function openReferencePickerModal({
       uploadDropBtn.textContent = busy ? "正在处理图片…" : "＋ 选择本地图片";
     }
     if (uploadStatusText) {
-      uploadStatusText.textContent = message || (saveToLibrary
-        ? "上传或粘贴后将自动存入自建图库并勾选为本次参考图"
-        : "仅作为本次会话/生图的临时参考图导入，不写入自建图库");
+      const saving = willSaveToLibrary();
+      const catLbl = saving ? assetCategoryLabel(uploadCategory, categories) : "";
+      uploadStatusText.textContent = message || (saving
+        ? `上传或粘贴后将存入自建图库「${catLbl}」并勾选为本次参考图`
+        : "直接上传或粘贴即可；如需同时收藏到自建图库，请先在上方点选一个类目");
     }
   }
 
@@ -1660,7 +1714,9 @@ export function openReferencePickerModal({
       return;
     }
 
-    const shouldSave = Boolean(saveToLibrary);
+    const targetKind = String(uploadCategory || "").trim();
+    const shouldSave = activeTab === "upload" && Boolean(targetKind);
+    const targetKindLabel = shouldSave ? assetCategoryLabel(targetKind, categories) : "";
     if (!shouldSave && limit > 1 && selectedRefs.length >= limit) {
       toast(`最多选用 ${limit} 张参考图，请先移除一张`);
       return;
@@ -1677,7 +1733,7 @@ export function openReferencePickerModal({
         const f = imgFiles[i];
         if (shouldSave) {
           const name = fileDisplayName(f, customName, i, imgFiles.length);
-          const asset = await saveReferenceToAssetLibrary(f, { kind: uploadCategory, name });
+          const asset = await saveReferenceToAssetLibrary(f, { kind: targetKind, name });
           mineItems = [asset, ...mineItems.filter((x) => x.id !== asset.id && x.image !== asset.image)];
           indexItems();
           savedToLibCount++;
@@ -1713,7 +1769,9 @@ export function openReferencePickerModal({
       uploadNameInput.value = "";
       if (savedToLibCount > 0) {
         activeTab = "mine";
-        activeCategory = uploadCategory;
+        activeCategory = targetKind;
+        uploadCategory = "";
+        showUploadNewCatForm = false;
         renderAll();
       } else {
         syncSelectionUI();
@@ -1721,12 +1779,12 @@ export function openReferencePickerModal({
 
       if (savedToLibCount > 0) {
         toast(skippedByLimit > 0
-          ? `已存入自建图库 ${savedToLibCount} 张（已达 ${limit} 张上限，部分未自动勾选）`
-          : `已${sourceLabel} ${savedToLibCount} 张图片并存入自建图库`);
+          ? `已存入自建图库「${targetKindLabel}」${savedToLibCount} 张（已达 ${limit} 张上限，部分未自动勾选）`
+          : `已${sourceLabel} ${savedToLibCount} 张图片并存入自建图库 ·「${targetKindLabel}」`);
       } else if (addedToSelection > 0) {
         toast(skippedByLimit > 0
-          ? `已添加 ${addedToSelection} 张参考图（最多 ${limit} 张，超出已忽略）`
-          : `已${sourceLabel}并添加 ${addedToSelection} 张参考图`);
+          ? `已添加 ${addedToSelection} 张临时参考图（最多 ${limit} 张，超出已忽略）`
+          : `已${sourceLabel} ${addedToSelection} 张临时参考图（未存入自建图库）`);
       }
     } catch (e) {
       toast(e?.message || `${sourceLabel}图片失败`);
@@ -1760,30 +1818,33 @@ export function openReferencePickerModal({
 
   function renderUploadPanel() {
     clear(uploadHost);
-    if (!categories.some((c) => c.key === uploadCategory)) {
-      uploadCategory = categories[0]?.key || "character";
+    if (uploadCategory && !categories.some((c) => c.key === uploadCategory)) {
+      uploadCategory = "";
     }
-    const catPillsWrap = el("div", { class: "ref-picker-cat-pills" });
+    const catPillsWrap = el("div", { class: "ref-picker-cat-pills", role: "group", "aria-label": "可选收藏类目（点选即同时存入自建图库）" });
     categories.forEach((c) => {
       const active = uploadCategory === c.key;
-      const radio = el("input", {
-        type: "radio",
-        name: "ref-picker-upload-cat",
-        value: c.key,
-        checked: active,
-        class: "sr-only",
-      });
-      radio.addEventListener("change", () => {
-        if (!radio.checked) return;
-        uploadCategory = c.key;
-        catPillsWrap.querySelectorAll(".ref-picker-cat-pill").forEach((lbl) => {
-          lbl.classList.toggle("btn-primary", lbl.dataset.catKey === c.key);
-        });
-      });
-      catPillsWrap.appendChild(el("label", {
-        class: "btn btn-sm ref-picker-cat-pill" + (active ? " btn-primary" : ""),
+      const btn = el("button", {
+        type: "button",
+        class: "btn btn-sm ref-picker-cat-pill" + (active ? " btn-primary is-selected" : ""),
         dataset: { catKey: c.key },
-      }, radio, el("span", null, c.label)));
+        "aria-pressed": String(active),
+        onClick: () => {
+          if (isUploading) return;
+          uploadCategory = uploadCategory === c.key ? "" : c.key;
+          catPillsWrap.querySelectorAll(".ref-picker-cat-pill[data-cat-key]").forEach((p) => {
+            const isSel = p.dataset.catKey === uploadCategory;
+            p.classList.toggle("btn-primary", isSel);
+            p.classList.toggle("is-selected", isSel);
+            p.setAttribute("aria-pressed", String(isSel));
+            const lblSpan = p.querySelector(".rp-cat-pill-lbl");
+            if (lblSpan) lblSpan.textContent = isSel ? `✓ ${p.dataset.catLabel}` : p.dataset.catLabel;
+          });
+          syncUploadMetaVisibility();
+        },
+      }, el("span", { class: "rp-cat-pill-lbl" }, active ? `✓ ${c.label}` : c.label));
+      btn.dataset.catLabel = c.label;
+      catPillsWrap.appendChild(btn);
     });
     catPillsWrap.appendChild(el("button", {
       type: "button",
@@ -1791,8 +1852,18 @@ export function openReferencePickerModal({
       onClick: () => { showUploadNewCatForm = !showUploadNewCatForm; renderUploadPanel(); },
     }, "＋ 新建分类"));
 
-    uploadCatFieldset = el("fieldset", { class: "ref-picker-cat-fieldset" },
-      el("legend", null, "归入自建图库分类"),
+    uploadDestBar = el("div", { class: "rp-upload-dest-bar", role: "status", "aria-live": "polite" });
+
+    uploadMetaRow = el("div", { class: "ref-picker-upload-meta" },
+      el("label", { class: "ref-picker-field-label" }, "图参名称"),
+      uploadNameInput
+    );
+
+    uploadCatFieldset = el("div", { class: "rp-upload-archive-box" },
+      el("div", { class: "rp-upload-archive-head" },
+        el("span", { class: "rp-upload-archive-title" }, "收藏到自建图库（可选）"),
+        el("span", { class: "muted", style: { fontSize: "11.5px" } }, "点选一个类目即同时入库，再点可取消")
+      ),
       catPillsWrap,
       showUploadNewCatForm
         ? createInlineCategoryForm({
@@ -1803,12 +1874,8 @@ export function openReferencePickerModal({
             },
             onCancel: () => { showUploadNewCatForm = false; renderUploadPanel(); },
           })
-        : null
-    );
-
-    uploadMetaRow = el("div", { class: "ref-picker-upload-meta" },
-      el("label", { class: "ref-picker-field-label" }, "图参名称"),
-      uploadNameInput
+        : null,
+      uploadMetaRow
     );
 
     uploadDropBtn = el("button", {
@@ -1834,14 +1901,8 @@ export function openReferencePickerModal({
       uploadStatusText
     );
 
-    const saveToggleRow = el("label", { class: "ref-picker-save-toggle" },
-      saveToLibChk,
-      el("span", null, "同时存入自建图库（默认仅作为本次临时参考图，勾选后才存入自建图库）")
-    );
-
     uploadHost.appendChild(el("div", { class: "ref-picker-upload-card" },
-      saveToggleRow,
-      uploadMetaRow,
+      uploadDestBar,
       uploadCatFieldset,
       dropzone
     ));
@@ -1881,6 +1942,7 @@ export function openReferencePickerModal({
     if (!e.dataTransfer?.types?.includes("Files")) return;
     e.preventDefault();
     dragDepth++;
+    syncDropOverlayCopy();
     dropOverlay.classList.remove("hidden");
   });
   workspace.addEventListener("dragover", (e) => {

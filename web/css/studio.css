@@ -8334,6 +8334,80 @@ dialog.modal-ref-picker::backdrop {
   font-weight: 600;
   cursor: pointer;
 }
+.rp-upload-dest-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px dashed var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  transition: background-color 0.16s ease, border-color 0.16s ease;
+}
+.rp-upload-dest-bar.is-saving {
+  border-style: solid;
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  background: color-mix(in srgb, var(--accent) 8%, var(--paper));
+}
+.rp-upload-dest-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+.rp-upload-dest-bar.is-saving .rp-upload-dest-copy strong {
+  color: var(--accent);
+}
+.rp-upload-dest-clear {
+  appearance: none;
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line));
+  background: var(--paper);
+  color: var(--accent);
+  border-radius: 999px;
+  padding: 3px 10px;
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+.rp-upload-dest-clear:hover {
+  background: color-mix(in srgb, var(--accent) 12%, var(--paper));
+  border-color: var(--accent);
+}
+.rp-upload-archive-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+}
+.rp-upload-archive-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.rp-upload-archive-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.ref-picker-cat-pill {
+  border-radius: 999px !important;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+@media (prefers-reduced-motion: reduce) {
+  .rp-upload-dest-bar,
+  .rp-upload-dest-clear,
+  .ref-picker-cat-pill { transition: none; }
+}
 .ref-picker-upload-meta {
   display: flex;
   align-items: center;
