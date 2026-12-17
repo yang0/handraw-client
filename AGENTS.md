@@ -19,3 +19,4 @@ Before changing product code, tests, configuration, or docs for a development ta
 
 - Product: `docs/product.md`. Architecture follows Magpie (Go + Wails v3 + system WebView + plugin runtime); see section 5.
 - Visual: warm paper, ink typography, vermilion actions; images are the focus. Honor reduced motion.
+- **Multi-character casting invariant (all workflows)**: Regardless of workflow type (`custom_graph`, `xhs_batch`, `novel_promo`, or future workflows), whenever a workflow involves multiple persistent characters, **every character must have its own dedicated character-casting node** (or dedicated `novel_bible.characters` entry in `novel_promo`) with its own independent 16:9 three-view or four-view turnaround sheet. Never combine multiple characters into a single casting node or casting sheet.

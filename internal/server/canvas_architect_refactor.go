@@ -182,6 +182,7 @@ func buildCanvasRefactorPromptSection(existing *canvasArchitectExistingGraph) st
    - 若用户想为旧版小说画布「补上小说导入与管理节点」：新增 {"id":"novel_book1","type":"novel_book","title":"1. 小说导入与管理"}，并连接 "novel_book1" -> <现有novel_source的id>。
    - 若用户想在自由画布「增加参考图节点」：新增 {"id":"ref_new","type":"reference","title":"参考图素材","refMode":"bundle"}，并联连接到现有 output（及 copy）。
    - 若用户想在自由画布「增加文案与笔记节点」：新增 copy 与 post 节点，将现有 parameters/reference 连接到 copy，并将现有 output 与 copy 汇入 post。
+4. **一角一节点铁律（适用于所有工作流）**：不管修改哪种工作流，只要涉及多个常驻角色，**每个角色必须拥有自己独立的角色定妆节点**（custom_graph/xhs_batch 中为各自独立的 reference 节点并联直连下游，novel_promo 中为 novel_bible.characters 中各自独立的角色卡片），**绝对不能**多个角色混用一个定妆节点；每个角色定妆节点默认设 sourceMode:"generate"、portraitRatio:"16:9"、portraitView:"three_view" 或 "four_view"。
 `, digest)
 }
 

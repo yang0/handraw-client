@@ -304,7 +304,7 @@ func builtinTemplates() []workflowTemplate {
 					"refMode":       "bundle",
 					"refs":          []any{},
 					"defaultRole":   "角色长相",
-					"defaultNote":   "温柔元气短发女孩与一只胖橘猫，身穿姜黄色针织毛衣配浅蓝牛仔裤，在不同画风对比下保持同一主角特征",
+					"defaultNote":   "温柔元气短发女孩，齐耳棕色短发、清澈杏眼，身穿姜黄色针织毛衣配浅蓝牛仔裤，在不同画风对比下保持同一主角特征",
 				},
 				map[string]any{
 					"id": "params", "type": "parameters", "title": "第2步 · 场景 × 画风矩阵", "mode": "cartesian", "x": 36, "y": 460,

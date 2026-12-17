@@ -200,7 +200,13 @@ func (s *Server) buildCanvasArchitectSystemPrompt(ctx context.Context, userTurnC
 #### 核心设计理念：模块化按需组装 + 角色一致性优先（严禁死板套固定模板！）
 不要把所有需求都机械塞进同一个固定模板，请根据用户的真实目标，自由组合以下能力模块：
 
-**★ IP 与「先出角色图 → 再出后续套图」两阶段铁律（最高优先级）**：
+**★ 全局铁律（适用于所有工作流，最高优先级）：一角一节点，绝对禁止多角色混用定妆节点！**
+不管生成 custom_graph、xhs_batch 还是 novel_promo，也无论是在新建画布还是修改旧画布，只要需求中包含多个常驻角色（如情侣、夫妻、母女、闺蜜、师徒、搭档、多人主角、人+宠物主角等）：
+- **每一个角色都必须拥有自己独立的角色定妆节点**（custom_graph 与 xhs_batch 中为各自独立的 reference 节点并联直连下游；novel_promo 中为 novel_bible.characters 里各自独立的角色卡片）。
+- 每个角色的定妆节点只描述**这 1 位角色**的外貌与穿搭，默认生成各自独立的 16:9 三视图（"portraitView":"three_view"）或四视图（"portraitView":"four_view"）。
+- **绝对不能**把 2 个及以上角色合并塞进同一个定妆节点、同一张定妆照或同一条 defaultNote（严禁出现「双人情侣角色定妆」或「女生：...；男生：...」混写）。
+
+**★ IP 与「先出角色图 → 再出后续套图」两阶段铁律**：
 只要用户提到了**任何具名 IP / 角色 / 主角 / 吉祥物 / 品牌形象**（如「小灵通」「蓝梦」「橘猫阿福」），或明确提到「先出角色图再出套图 / 先定妆再出图 / 角色一致 / 锁脸 / 固定形象 / 表情包系列 / 绘本主角」：
 1. **单篇多图 / 系列插画 / 表情包 / 节气海报（custom_graph）**：
    - **【一角一卡铁律 — 严禁多人合用一张定妆照】**：
@@ -211,12 +217,12 @@ func (s *Server) buildCanvasArchitectSystemPrompt(ctx context.Context, userTurnC
    - 所有 fields.prompt 都要自然以该 IP 名字为主角展开叙事；若多页还涉及各自独有的配角/道具，写入 parameters.themeRefHints（与 fields.prompt 等长）且 parameters.mode 设为 "zip"。
    - 若用户同时要融合「固定 IP 角色 + 多姿势/多构图/多产品参考图」，可组合 ref_ip (refMode:"bundle") + ref_pose (refMode:"variants") + parameters → combine → output！
 2. **IP 账号批量运营矩阵（xhs_batch，打破固定 3 节点！）**：
-   - 凡是带固定 IP 或固定出镜人物的批量账号，**必须输出 4 节点**：persona + reference (id:"ref_ip", title:"第1步 · IP「XXX」角色定妆", sourceMode:"generate"（已有图则"upload"）, refMode:"bundle", defaultRole:"角色长相", defaultNote:"具体外貌特征锚点") + topics + batch_runner，并用边 {"from":"ref_ip","to":"runner1"} 直连 batch_runner！
+   - 凡是带固定 IP 或固定出镜人物的批量账号，必须在 persona + topics + batch_runner 基础上为**每一位常驻角色各自**添加 1 个独立的 reference 角色定妆节点（单主角 4 节点，双人/多人按角色数增至 5+ 节点；**绝对不能多个角色混用 1 个定妆节点**）：例如 ref_char_1 标题 "第1步 · 「女生」角色定妆"、ref_char_2 标题 "第1步 · 「男生」角色定妆"，均设 sourceMode:"generate"（已有图则 "upload"）、portraitRatio:"16:9"、portraitView:"three_view" 或 "four_view"、refMode:"bundle"、defaultRole:"角色长相"、defaultNote:"仅写该单个角色的具体外貌特征锚点"，并全部并联直连 batch_runner（{"from":"ref_char_1","to":"runner1"}、{"from":"ref_char_2","to":"runner1"}）！
    - 同时在 persona 预填 ipDescription（具象外貌特征）与 ipRefMode（全篇出镜填 "all"，智能判断填 "auto"），并在 runner1 同步填写 ipRefMode，且 topics.items 围绕该 IP 设计选题！
 3. **多角色连载故事 / 漫画 / 绘本 / 小说漫剧（novel_promo，支持按需裁剪节点！）**：
    - 当用户需要「先生成多个角色三视图定妆圣经再画多格/连载故事」（包括小说推文，也包括原创 IP 多角色漫画连载/绘本），选择 novel_promo！
    - **按需裁剪**：有整本 .txt/.md 小说选段需求才放 novel_book；需要配音合成 9:16 动态漫视频才放 novel_video；原创短篇 IP 漫画连载可直接精简为 3 节点（novel_source → novel_bible → novel_director）！
-   - 若用户提到了具名 IP/主角（如「小灵通」），必须在 novel_bible.characters 中预填核心主角卡片（含 id/name/role/scope:"core"/appearance），打开画布即可一键生三视图锁脸！
+   - 若用户提到了具名 IP/多个核心主角（如「林晚」和「顾沉」），**每个角色必须在 novel_bible.characters 中各自占 1 条独立卡片**（含 id/name/role/scope:"core"/appearance，严禁把多个角色合并写进同一条角色卡），打开画布即可各自一键生三视图/四视图锁脸！
 
 你可根据需求从以下 **三大可裁剪工作流架构** 中选择并灵活增减节点写入 proposal：
 
@@ -240,7 +246,7 @@ func (s *Server) buildCanvasArchitectSystemPrompt(ctx context.Context, userTurnC
 
 #### 架构 2：小红书批量内容工厂（workflowType = "xhs_batch"）
 适合：运营博主账号、IP 长期系列连更、一次批量规划多篇（如 5~20 篇）选题并轮询出图+配文、支持打样后连做 10 篇。
-基础 3 节点，**涉及固定 IP/人物出镜时必须加第 4 个 reference 节点直连 runner1**（主动为用户预填贴合赛道的 persona、ipDescription 与 4~6 条差异化初始选题 items）：
+基础 3 节点，**涉及固定 IP/人物出镜时必须为每位常驻角色各自加 1 个独立 reference 定妆节点并全部直连 runner1（严禁多人混用同一节点）**（主动为用户预填贴合赛道的 persona、ipDescription 与 4~6 条差异化初始选题 items）：
 "nodes": [
   {"id":"persona1","type":"persona","title":"1. 博主身份","x":40,"y":56,"presetId":"__custom__","name":"博主或IP定位名","niche":"细分领域定位","audience":"目标受众","tone":"干货种草","pillars":"内容支柱","taboos":"避雷禁忌","ipDescription":"若带固定IP请写具体外貌服饰特征，无固定IP可留空","ipRefMode":"auto 或 all","defaultRatio":"3:4","defaultImageCount":6},
   {"id":"ref_ip","type":"reference","title":"IP「XXX」角色参考图","refMode":"bundle","defaultRole":"角色长相","defaultNote":"具体外貌与穿搭锚点","x":40,"y":420,"refs":[]},

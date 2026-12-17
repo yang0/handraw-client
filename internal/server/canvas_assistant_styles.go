@@ -660,6 +660,7 @@ func (s *Server) buildCanvasAssistantPrompt(ctx context.Context, userPrompt stri
    - 用户未指定画风时，优先挑选免费/已解锁/自建画风，绝不要默认挑标有「(需解锁)」的画风；若用户明确点名了某画风名称或编号，必须优先匹配该画风。
    - 将第 1 项首选画风填入参数节点的 fields.style1；仅当用户明确要求「对比不同画风 / 多画风横评」时，才将 2-3 个推荐画风同时填入 fields.style1。
    - 推荐画风只作用于 style1 与 recommendedStyles，严禁为了迎合所选画风而改写 fields.prompt 中的主题内容。
+7. **一角一节点铁律（适用于所有工作流）**：只要需求中有多个常驻角色（如情侣、夫妻、母女、搭档等），**每个角色必须拥有自己独立的 reference 角色定妆节点**（全部并联直连到 output 及 copy，各自设 sourceMode:"generate"、portraitRatio:"16:9"、portraitView:"three_view" 或 "four_view"），**绝对不能**把多个角色混写进同一个定妆节点或同一张定妆照！
 
 节点类型支持：
 - parameters(多参数卡，fields 支持 prompt|text|style1|layout|ratio|colors|tones|moods|mode|refs)
