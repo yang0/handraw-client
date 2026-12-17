@@ -9434,7 +9434,7 @@ dialog.modal.modal-viral-studio .modal-body {
   bottom: calc(100% + 6px);
   left: 0;
   z-index: 40;
-  min-width: 236px;
+  min-width: 286px;
   padding: 8px;
   border-radius: 12px;
   background: var(--surface);
@@ -9450,14 +9450,13 @@ dialog.modal.modal-viral-studio .modal-body {
   padding: 3px 6px 5px;
   border-bottom: 1px dashed var(--line);
 }
-.vr-tr-dl-opt-ts {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 6px;
-  font-size: 12px;
-  color: var(--ink);
-  cursor: pointer;
+.vr-tr-dl-sep {
+  margin-top: 2px;
+  padding: 5px 6px 2px;
+  border-top: 1px dashed var(--line);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-muted);
 }
 .vr-tr-dl-item {
   appearance: none;

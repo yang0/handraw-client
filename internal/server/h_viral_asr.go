@@ -649,7 +649,7 @@ func formatTranscriptSRTTime(ms int) string {
 	return fmt.Sprintf("%02d:%02d:%02d,%03d", h, m, s, msec)
 }
 
-func buildTranscriptExportContent(it viral.Item, format, variant string, includeTimestamps bool) (content, ext, suffix, resolvedVariant string, err error) {
+func buildTranscriptExportContent(it viral.Item, format, variant string, includeTimestamps, rawOnly bool) (content, ext, suffix, resolvedVariant string, err error) {
 	tr := it.Transcript
 	nativeSub := extractNativeSubtitleFromRawText(it.RawText)
 	rawText := ""
@@ -681,8 +681,44 @@ func buildTranscriptExportContent(it viral.Item, format, variant string, include
 	case "srt":
 		format = "srt"
 		ext = "srt"
+	case "json":
+		format = "json"
+		ext = "json"
 	default:
-		return "", "", "", "", bad("不支持的导出格式（仅支持 txt / md / srt）")
+		return "", "", "", "", bad("不支持的导出格式（仅支持 txt / md / srt / json）")
+	}
+
+	if format == "json" {
+		if rawText == "" && len(segs) == 0 {
+			return "", "", "", "", bad("当前条目暂无原始语音识别数据")
+		}
+		payload := map[string]any{
+			"source":      "",
+			"model":       "",
+			"durationSec": it.Metrics.DurationSec,
+			"rawText":     rawText,
+			"segments":    segs,
+		}
+		if tr != nil {
+			payload["source"] = tr.Source
+			payload["model"] = tr.Model
+			if tr.DurationSec > 0 {
+				payload["durationSec"] = tr.DurationSec
+			}
+			if tr.AudioSHA256 != "" {
+				payload["audioSha256"] = tr.AudioSHA256
+			}
+			if tr.UpdatedAt != "" {
+				payload["updatedAt"] = tr.UpdatedAt
+			}
+		} else {
+			payload["source"] = "native_subtitle"
+		}
+		b, mErr := json.MarshalIndent(payload, "", "  ")
+		if mErr != nil {
+			return "", "", "", "", mErr
+		}
+		return string(b) + "\n", "json", "原始逐字稿", "raw", nil
 	}
 
 	if format == "srt" {
@@ -801,6 +837,21 @@ func buildTranscriptExportContent(it viral.Item, format, variant string, include
 	}
 
 	suffix = "原声逐字稿"
+	// Pure verbatim Volcengine/ASR text without added title, metadata, or timestamps.
+	if format == "txt" && (rawOnly || !includeTimestamps) {
+		textOut := rawText
+		if textOut == "" && len(segs) > 0 {
+			lines := make([]string, 0, len(segs))
+			for _, seg := range segs {
+				if t := strings.TrimSpace(seg.Text); t != "" {
+					lines = append(lines, t)
+				}
+			}
+			textOut = strings.Join(lines, "\n")
+		}
+		return textOut + "\n", ext, "原始逐字稿", resolvedVariant, nil
+	}
+
 	var bodyLines []string
 	if includeTimestamps && len(segs) > 0 {
 		for _, seg := range segs {
@@ -857,6 +908,7 @@ func (s *Server) viralTranscriptExport(_ http.ResponseWriter, r *http.Request) (
 		Format            string `json:"format"`
 		Variant           string `json:"variant"`
 		IncludeTimestamps *bool  `json:"includeTimestamps"`
+		RawOnly           bool   `json:"rawOnly"`
 		Reveal            *bool  `json:"reveal"`
 	}
 	if err := decode(r, &req); err != nil {
@@ -872,7 +924,13 @@ func (s *Server) viralTranscriptExport(_ http.ResponseWriter, r *http.Request) (
 		reveal = *req.Reveal
 	}
 
-	content, ext, suffix, resolvedVariant, err := buildTranscriptExportContent(it, strings.ToLower(strings.TrimSpace(req.Format)), strings.ToLower(strings.TrimSpace(req.Variant)), includeTS)
+	content, ext, suffix, resolvedVariant, err := buildTranscriptExportContent(
+		it,
+		strings.ToLower(strings.TrimSpace(req.Format)),
+		strings.ToLower(strings.TrimSpace(req.Variant)),
+		includeTS,
+		req.RawOnly,
+	)
 	if err != nil {
 		return nil, err
 	}

@@ -6211,7 +6211,6 @@ export async function renderViral(root, ctx) {
     let trPolishing = false;
     let trDownloadOpen = false;
     let trDownloading = false;
-    let trDownloadIncludeTs = true;
     let stageCleanups = [];
     const runStageCleanups = () => {
       for (const fn of stageCleanups) {
@@ -7223,7 +7222,7 @@ export async function renderViral(root, ctx) {
           );
 
           const activeVariant = (trSubTab === "clean" && effectiveClean) ? "clean" : "raw";
-          const runTranscriptDownload = async (format) => {
+          const runTranscriptDownload = async ({ format, variant = activeVariant, includeTimestamps = false, rawOnly = false }) => {
             if (trDownloading) return;
             trDownloading = true;
             trDownloadOpen = false;
@@ -7231,14 +7230,17 @@ export async function renderViral(root, ctx) {
             try {
               const res = await api("POST", `/api/viral/${encodeURIComponent(it.id)}/transcript/export`, {
                 format,
-                variant: activeVariant,
-                includeTimestamps: trDownloadIncludeTs,
+                variant,
+                includeTimestamps,
+                rawOnly,
                 reveal: true,
               });
               if (!res?.revealed && typeof res?.content === "string") {
                 const mime = format === "md"
                   ? "text/markdown;charset=utf-8"
-                  : "text/plain;charset=utf-8";
+                  : format === "json"
+                    ? "application/json;charset=utf-8"
+                    : "text/plain;charset=utf-8";
                 const blob = new Blob([res.content], { type: mime });
                 const url = URL.createObjectURL(blob);
                 const a = document.createElement("a");
@@ -7266,7 +7268,7 @@ export async function renderViral(root, ctx) {
             class: "btn btn-sm" + (trDownloadOpen ? " is-active" : ""),
             disabled: trDownloading,
             "aria-expanded": String(trDownloadOpen),
-            title: "将当前逐字稿或整理稿下载保存到本地（支持 TXT / Markdown / SRT）",
+            title: "下载最原始逐字稿（无修饰纯文本 / 带时间戳 / JSON / SRT / Markdown）",
             onClick: (e) => {
               e.stopPropagation();
               trDownloadOpen = !trDownloadOpen;
@@ -7276,56 +7278,73 @@ export async function renderViral(root, ctx) {
           dlWrap.append(dlBtn);
 
           if (trDownloadOpen) {
+            const makeDlItem = (title, sub, opts, { disabled = false, tooltip = "" } = {}) => el("button", {
+              type: "button",
+              class: "vr-tr-dl-item",
+              role: "menuitem",
+              disabled,
+              title: tooltip || undefined,
+              onClick: () => void runTranscriptDownload(opts),
+            },
+              el("span", { class: "vr-tr-dl-item-title" }, title),
+              el("span", { class: "vr-tr-dl-item-sub" }, sub)
+            );
+
+            const menuNodes = [
+              el("div", { class: "vr-tr-dl-head" },
+                activeVariant === "clean" ? "导出 ✨ AI 整理稿 / 原始逐字稿" : "选择要下载的逐字稿格式"
+              ),
+            ];
+            if (activeVariant === "clean") {
+              menuNodes.push(
+                makeDlItem("✨ AI 整理稿 (.txt)", "含钩子/要点/正文", { format: "txt", variant: "clean" }),
+                makeDlItem("📝 AI 整理稿 (.md)", "Markdown 结构稿", { format: "md", variant: "clean" }),
+                el("div", { class: "vr-tr-dl-sep" }, "下载火山原始逐字稿")
+              );
+            }
+            menuNodes.push(
+              makeDlItem("📄 最原始逐字稿 (.txt)", "无标题/无时间戳纯文本", {
+                format: "txt",
+                variant: "raw",
+                includeTimestamps: false,
+                rawOnly: true,
+              }),
+              makeDlItem("🕒 带时间轴逐字稿 (.txt)", segCount > 0 ? "含 [00:12] 原始时间点" : "无时间轴分段", {
+                format: "txt",
+                variant: "raw",
+                includeTimestamps: true,
+                rawOnly: false,
+              }, {
+                disabled: segCount === 0,
+                tooltip: segCount === 0 ? "当前逐字稿暂无时间轴分段" : "导出带 [00:12] 时间轴的纯文本逐字稿",
+              }),
+              makeDlItem("🧾 原始分段数据 (.json)", "rawText + 毫秒时间轴", {
+                format: "json",
+                variant: "raw",
+              }),
+              makeDlItem("🎬 SRT 字幕 (.srt)", segCount > 0 ? "剪映 / PR 时间轴" : "无时间轴分段", {
+                format: "srt",
+                variant: "raw",
+              }, {
+                disabled: segCount === 0,
+                tooltip: segCount === 0 ? "当前逐字稿暂无时间轴分段，请选择 TXT / JSON" : "导出标准 SRT 字幕文件",
+              })
+            );
+            if (activeVariant !== "clean") {
+              menuNodes.push(
+                makeDlItem("📝 Markdown 文稿 (.md)", "含视频标题与来源", {
+                  format: "md",
+                  variant: "raw",
+                  includeTimestamps: true,
+                })
+              );
+            }
+
             const dlPop = el("div", {
               class: "vr-tr-dl-popover",
               role: "menu",
               onClick: (e) => e.stopPropagation(),
-            },
-              el("div", { class: "vr-tr-dl-head" },
-                `导出格式（当前：${activeVariant === "clean" ? "✨ AI 整理稿" : "原声逐字稿"}）`
-              ),
-              (activeVariant === "raw" && segCount > 0)
-                ? el("label", { class: "vr-tr-dl-opt-ts" },
-                    el("input", {
-                      type: "checkbox",
-                      checked: trDownloadIncludeTs,
-                      onChange: (e) => {
-                        trDownloadIncludeTs = Boolean(e.currentTarget.checked);
-                      },
-                    }),
-                    el("span", null, "附带时间轴 [00:12]")
-                  )
-                : null,
-              el("button", {
-                type: "button",
-                class: "vr-tr-dl-item",
-                role: "menuitem",
-                onClick: () => void runTranscriptDownload("txt"),
-              },
-                el("span", { class: "vr-tr-dl-item-title" }, "📄 下载 TXT 纯文本"),
-                el("span", { class: "vr-tr-dl-item-sub" }, ".txt · 通用纯文字")
-              ),
-              el("button", {
-                type: "button",
-                class: "vr-tr-dl-item",
-                role: "menuitem",
-                onClick: () => void runTranscriptDownload("md"),
-              },
-                el("span", { class: "vr-tr-dl-item-title" }, "📝 下载 Markdown"),
-                el("span", { class: "vr-tr-dl-item-sub" }, ".md · 含标题与结构")
-              ),
-              el("button", {
-                type: "button",
-                class: "vr-tr-dl-item",
-                role: "menuitem",
-                disabled: segCount === 0,
-                title: segCount === 0 ? "当前逐字稿暂无时间轴分段，请使用 TXT 或 Markdown" : "导出标准 SRT 字幕文件",
-                onClick: () => void runTranscriptDownload("srt"),
-              },
-                el("span", { class: "vr-tr-dl-item-title" }, "🎬 下载 SRT 字幕"),
-                el("span", { class: "vr-tr-dl-item-sub" }, segCount > 0 ? ".srt · 剪映 / PR 时间轴" : "无时间轴分段")
-              )
-            );
+            }, ...menuNodes);
             dlWrap.append(dlPop);
             const onDocClose = (ev) => {
               if (!dlWrap.contains(ev.target)) {

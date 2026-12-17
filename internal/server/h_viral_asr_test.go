@@ -240,4 +240,39 @@ func TestViralTranscriptExportFormats(t *testing.T) {
 	if rrNoSrt.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for SRT without segments, got %d %s", rrNoSrt.Code, rrNoSrt.Body.String())
 	}
+
+	// 5. Pure verbatim raw TXT (no title/metadata/timestamp prefix) & raw JSON with segments
+	rrPureRaw := doReq(t, h, s.Token, "POST", "/api/viral/"+it.ID+"/transcript/export", map[string]any{
+		"format":            "txt",
+		"variant":           "raw",
+		"includeTimestamps": false,
+		"rawOnly":           true,
+		"reveal":            false,
+	})
+	if rrPureRaw.Code != 200 {
+		t.Fatalf("pure raw txt failed: %d %s", rrPureRaw.Code, rrPureRaw.Body.String())
+	}
+	var resPureRaw struct {
+		Content string `json:"content"`
+	}
+	_ = json.Unmarshal(rrPureRaw.Body.Bytes(), &resPureRaw)
+	if resPureRaw.Content != "大家好，今天聊聊 Agent 工作流。第二步非常关键。\n" {
+		t.Fatalf("expected exact Volcengine rawText without headers, got %q", resPureRaw.Content)
+	}
+
+	rrJSON := doReq(t, h, s.Token, "POST", "/api/viral/"+it.ID+"/transcript/export", map[string]any{
+		"format": "json",
+		"reveal": false,
+	})
+	if rrJSON.Code != 200 {
+		t.Fatalf("export json failed: %d %s", rrJSON.Code, rrJSON.Body.String())
+	}
+	var resJSON struct {
+		Filename string `json:"filename"`
+		Content  string `json:"content"`
+	}
+	_ = json.Unmarshal(rrJSON.Body.Bytes(), &resJSON)
+	if !strings.HasSuffix(resJSON.Filename, ".json") || !strings.Contains(resJSON.Content, `"rawText": "大家好，今天聊聊 Agent 工作流。第二步非常关键。"`) || !strings.Contains(resJSON.Content, `"startMs": 4250`) {
+		t.Fatalf("unexpected json export: %+v", resJSON)
+	}
 }
