@@ -1,5 +1,5 @@
 import { clear, closeModal, el, showModal, toast } from "../api.js";
-import { INLINE_MATH_RE, renderMathHTML } from "../math-render.js";
+import { INLINE_MATH_RE, isEscapedAt, renderMathHTML } from "../math-render.js";
 import {
   Decoration,
   EditorSelection,
@@ -1216,6 +1216,10 @@ function decorateInlineLine(text, lineFrom, sel, sourcePath, linksCtrl, onOpenNo
     const re = new RegExp(INLINE_MATH_RE.source, "g");
     let m;
     while ((m = re.exec(text)) !== null) {
+      if (isEscapedAt(text, m.index)) {
+        re.lastIndex = m.index + 1;
+        continue;
+      }
       const f = lineFrom + m.index;
       const t = f + m[0].length;
       if (isClaimed(f, t)) continue;

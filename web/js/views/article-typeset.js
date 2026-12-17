@@ -1,5 +1,5 @@
 import { api, clear, closeModal, el, getToken, localImg, showModal, toast } from "../api.js";
-import { INLINE_MATH_RE, renderMathHTML } from "../math-render.js";
+import { replaceInlineMath, renderMathHTML } from "../math-render.js";
 import { createTextModelPicker, openSharedSkillPickerModal } from "../skills-ui.js";
 
 const STORAGE_KEY = "handraw-article-typeset-v1";
@@ -418,7 +418,7 @@ function renderInlineHTML(rawText, cfg, accent) {
     return `@@CODE_${idx}@@`;
   });
   const mathSlots = [];
-  s = s.replace(new RegExp(INLINE_MATH_RE.source, "g"), (full, blockTex, inlineTex) => {
+  s = replaceInlineMath(s, (full, blockTex, inlineTex) => {
     const tex = (blockTex !== undefined ? blockTex : inlineTex || "").trim();
     if (!tex) return full;
     const idx = mathSlots.length;

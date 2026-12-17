@@ -53,8 +53,8 @@ func TestBuiltinLogoLayoutsAndPureModeEnforcement(t *testing.T) {
 	if logoCount != 18 {
 		t.Fatalf("expected 18 builtin logo layouts (LG-001..LG-018), got %d", logoCount)
 	}
-	if resources.BuiltinVersion() != "2.1.2" {
-		t.Fatalf("expected builtin version 2.1.2, got %q", resources.BuiltinVersion())
+	if resources.BuiltinVersion() != "2.1.3" {
+		t.Fatalf("expected builtin version 2.1.3, got %q", resources.BuiltinVersion())
 	}
 
 	// 2. POST /api/prompt with LG-001 forces pure mode (no GraphicTextSuffix)

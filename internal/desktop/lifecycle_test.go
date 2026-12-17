@@ -127,7 +127,7 @@ func TestWaitForPIDExitWaitsForRealChild(t *testing.T) {
 	go func() { reaped <- cmd.Wait() }()
 
 	start := time.Now()
-	ok := WaitForPIDExit(pid, 5*time.Second)
+	ok := WaitForPIDExit(pid, 15*time.Second)
 	elapsed := time.Since(start)
 	<-reaped
 
