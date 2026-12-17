@@ -37,6 +37,12 @@ func (s *Server) clipRemix(w http.ResponseWriter, r *http.Request) (any, error) 
 		AuthorName         string `json:"authorName"`
 		AuthorHandle       string `json:"authorHandle"`
 		NoteID             string `json:"noteId"`
+		Platform           string `json:"platform"`
+		ContentType        string `json:"contentType"`
+		VideoURL           string `json:"videoUrl"`
+		VideoPath          string `json:"videoPath"`
+		DurationSec        int    `json:"durationSec"`
+		ViralID            string `json:"viralId"`
 		Likes              any    `json:"likes"`
 		Collects           any    `json:"collects"`
 		Comments           any    `json:"comments"`
@@ -52,8 +58,39 @@ func (s *Server) clipRemix(w http.ResponseWriter, r *http.Request) (any, error) 
 	if b.Strength == 0 {
 		b.Strength = 65
 	}
-	if len(b.Images) > 36 || (len(b.Images) == 0 && strings.TrimSpace(b.Title+b.Text) == "") || b.Strength < 20 || b.Strength > 95 {
-		return nil, bad("需要笔记内容或配图，最多 36 张，相似度 20–95")
+	videoURL := strings.TrimSpace(b.VideoURL)
+	if videoURL != "" && !strings.HasPrefix(videoURL, "http://") && !strings.HasPrefix(videoURL, "https://") {
+		videoURL = ""
+	}
+	var videoPath string
+	if vp := strings.TrimSpace(b.VideoPath); vp != "" {
+		clean := filepath.Clean(vp)
+		if isSubPathOf(appdir.ViralMedia(), clean) {
+			if st, err := os.Stat(clean); err == nil && !st.IsDir() && st.Size() > 0 {
+				videoPath = clean
+			}
+		}
+	}
+	viralID := strings.TrimSpace(b.ViralID)
+	if videoPath == "" && viralID != "" && s.DB != nil {
+		if doc, err := s.DB.GetDoc(viralDocKind, viralID); err == nil {
+			if it, ok := decodeViralItem(doc); ok {
+				if vp := strings.TrimSpace(it.VideoPath); vp != "" {
+					clean := filepath.Clean(vp)
+					if isSubPathOf(appdir.ViralMedia(), clean) {
+						if st, err := os.Stat(clean); err == nil && !st.IsDir() && st.Size() > 0 {
+							videoPath = clean
+						}
+					}
+				}
+				if videoURL == "" {
+					videoURL = strings.TrimSpace(it.VideoURL)
+				}
+			}
+		}
+	}
+	if len(b.Images) > 36 || (len(b.Images) == 0 && strings.TrimSpace(b.Title+b.Text) == "" && videoPath == "" && videoURL == "") || b.Strength < 20 || b.Strength > 95 {
+		return nil, bad("需要笔记内容、配图或视频，最多 36 张，相似度 20–95")
 	}
 	dir := filepath.Join(appdir.Cache(), "note-remix")
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -112,8 +149,14 @@ func (s *Server) clipRemix(w http.ResponseWriter, r *http.Request) (any, error) 
 		Comments:     parseAnyMetricCount(b.Comments),
 		Shares:       parseAnyMetricCount(b.Shares),
 		Views:        parseAnyMetricCount(b.Views),
+		DurationSec:  b.DurationSec,
 		ImageCount:   max(b.Total, len(paths)),
 		MetricSource: "clipper",
+	}
+	platform := firstStr(strings.TrimSpace(b.Platform), "xiaohongshu")
+	contentType := strings.TrimSpace(b.ContentType)
+	if contentType == "" && (videoPath != "" || videoURL != "") {
+		contentType = "video"
 	}
 	committed = true
 	s.remix.Lock()
@@ -126,6 +169,11 @@ func (s *Server) clipRemix(w http.ResponseWriter, r *http.Request) (any, error) 
 		"authorName":   strings.TrimSpace(b.AuthorName),
 		"authorHandle": strings.TrimSpace(b.AuthorHandle),
 		"noteId":       strings.TrimSpace(b.NoteID),
+		"platform":     platform,
+		"contentType":  contentType,
+		"videoPath":    videoPath,
+		"videoUrl":     videoURL,
+		"viralId":      viralID,
 		"metrics":      metrics,
 		"blocked":      b.Blocked,
 		"total":        max(b.Total, len(paths)),
@@ -134,5 +182,8 @@ func (s *Server) clipRemix(w http.ResponseWriter, r *http.Request) (any, error) 
 	s.remix.Unlock()
 	s.Host.ShowMain()
 	s.Emit("xhs_remix", map[string]bool{"ready": true})
-	return map[string]any{"count": len(paths)}, nil
+	return map[string]any{
+		"count":    len(paths),
+		"hasVideo": videoPath != "" || videoURL != "",
+	}, nil
 }

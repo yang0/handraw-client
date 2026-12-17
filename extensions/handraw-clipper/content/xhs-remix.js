@@ -191,7 +191,70 @@ button.onclick = async e => {
     if (activeNote() !== root) return;
     const note = readLoadedNote(root);
     if (!note) return;
-    const send = () => chrome.runtime.sendMessage({type:"xhsRemix",note});
+
+    const hasVideo = Boolean(root.querySelector("video, .xgplayer, .player-container"));
+    let remixNote = { ...note, platform: "xiaohongshu", contentType: hasVideo ? "video" : "note" };
+
+    if (hasVideo) {
+      button.textContent = "读取缓存视频…";
+      const extracted = await extractPageCachedVideo(note.noteId, true);
+      const hasLocalBuf = Boolean(extracted?.ok && extracted?.buffer && extracted.buffer.byteLength >= 1024);
+      const domComments = readDomComments(root);
+      const topComments = mergeTopComments(extracted?.topComments, domComments);
+      const coverUrl = note.images.length === 0 ? (extracted?.posterUrl || note.posterUrl || "") : "";
+
+      // Persist video to local ViralMedia via viralClip + uploadCachedVideoBuffer so Remix Studio
+      // receives a locally playable MP4 (bypassing XHS CDN anti-hotlink 403) (#637).
+      const sendClip = () => chrome.runtime.sendMessage({
+        type: "viralClip",
+        payload: {
+          platform: "xiaohongshu",
+          contentType: "video",
+          title: note.title,
+          summary: note.text.slice(0, 240),
+          rawText: note.text,
+          sourceUrl: note.sourceUrl,
+          authorName: note.authorName,
+          likes: note.likes,
+          collects: note.collects,
+          comments: note.comments,
+          imageCount: note.total,
+          images: note.images.slice(0, 24),
+          topComments,
+          coverUrl,
+          videoUrl: extracted?.videoUrl || "",
+          videoUrls: Array.isArray(extracted?.videoUrls) ? extracted.videoUrls : [],
+          durationSec: Number(extracted?.durationSec || 0),
+          hasLocalVideoUpload: hasLocalBuf,
+          ingestMode: "clipper",
+        },
+      });
+      let clipRes = await sendClip();
+      if (clipRes?.offline) {
+        location.href = "handraw://studio";
+        for (const delay of [2800, 2500, 3500]) {
+          await new Promise(resolve => setTimeout(resolve, delay));
+          clipRes = await sendClip();
+          if (!clipRes?.offline) break;
+        }
+      }
+      let localVideoPath = clipRes?.item?.videoPath || "";
+      if (clipRes?.ok && hasLocalBuf && clipRes.item?.id) {
+        button.textContent = "保存本地视频…";
+        const up = await uploadCachedVideoBuffer(clipRes.item.id, extracted.buffer, extracted.mimeType, extracted.durationSec);
+        if (up?.ok && up.videoPath) localVideoPath = up.videoPath;
+      }
+      remixNote = {
+        ...remixNote,
+        viralId: clipRes?.item?.id || "",
+        videoPath: localVideoPath,
+        videoUrl: extracted?.videoUrl || clipRes?.item?.videoUrl || "",
+        durationSec: Number(extracted?.durationSec || 0),
+      };
+      button.textContent = "正在打开手绘风…";
+    }
+
+    const send = () => chrome.runtime.sendMessage({ type: "xhsRemix", note: remixNote });
     let result = await send();
     if (result?.offline) {
       location.href="handraw://studio";
@@ -201,7 +264,9 @@ button.onclick = async e => {
         if (!result?.offline) break;
       }
     }
-    button.textContent = result?.ok ? "已发送到手绘风" : result?.error || "请先打开手绘风再试";
+    button.textContent = result?.ok
+      ? (hasVideo && (remixNote.videoPath || remixNote.videoUrl) ? "✓ 视频已送入复刻" : "已发送到手绘风")
+      : result?.error || "请先打开手绘风再试";
   } catch {
     button.textContent = "请刷新笔记页面后重试";
   } finally {
