@@ -134,10 +134,10 @@ function getViewPrefetchURLs(viewId) {
       public: ["/api/works?limit=6&hasImages=1", "/api/settings", "/api/site/discover?swr=1", "/api/site/windvane?swr=1"],
     },
     create: {
-      public: ["/api/models", "/api/resources/summary", "/api/resources/styles", "/api/resources/layouts", "/api/resources/colors", "/api/resources/tones", "/api/mine/recipes", "/api/settings"],
+      public: ["/api/models", "/api/resources/summary", "/api/resources/styles", "/api/resources/layouts", "/api/resources/colors", "/api/resources/tones", "/api/mine/recipes", "/api/mine/assets", "/api/mine/asset-categories", "/api/resources/assets", "/api/galleries", "/api/settings"],
     },
     canvas: {
-      public: ["/api/docs/canvas", "/api/docs/template", "/api/models", "/api/mine/recipes", "/api/resources/styles", "/api/resources/layouts", "/api/resources/colors", "/api/resources/tones", "/api/works?mode=canvas&limit=12"],
+      public: ["/api/docs/canvas", "/api/docs/template", "/api/models", "/api/mine/recipes", "/api/mine/assets", "/api/mine/asset-categories", "/api/resources/assets", "/api/galleries", "/api/resources/styles", "/api/resources/layouts", "/api/resources/colors", "/api/resources/tones", "/api/works?mode=canvas&limit=12"],
     },
     article: {
       public: ["/api/docs/article", "/api/models", "/api/skills", "/api/resources/styles", "/api/resources/layouts", "/api/resources/colors", "/api/resources/tones"],

@@ -1,4 +1,4 @@
-import { api, clear, closeModal, el, galleryImg, localImg, onEvent, remoteThumb, showModal, showStackedModal, toast } from "../api.js";
+import { api, clear, closeModal, el, galleryImg, getCachedApi, localImg, onEvent, remoteThumb, showModal, showStackedModal, toast } from "../api.js";
 
 const BUILTIN_EXT_IGNORE = new Set(["styles", "layouts", "colors", "tones", "assets", "characters", "props", "scenes"]);
 
@@ -2039,8 +2039,8 @@ export function openReferencePickerModal({
 
   renderAll();
 
-  // Initial hydration: keep local 自建图库 fast and guarantee loading clears even
-  // if remote gallery packs or secondary feeds are slow or fail (#635).
+  // Initial hydration: seed synchronously from SWR cache (when warm) so the modal
+  // opens instantly without flashing "正在加载图库…", then silently refresh (#635).
   const withTimeout = (promise, ms, fallback) =>
     Promise.race([
       promise,
@@ -2064,6 +2064,95 @@ export function openReferencePickerModal({
     officialItems = Array.from(oMap.values());
   }
 
+  function applyPrimaryHydration(cats, mineRes, packRes) {
+    if (Array.isArray(cats) && cats.length) categories = cats;
+    const mMap = new Map();
+    for (const a of (Array.isArray(mineRes?.items) ? mineRes.items : [])) {
+      if (!a?.image) continue;
+      const key = a.id || a.image;
+      if (!mMap.has(key)) mMap.set(key, a);
+    }
+    mineItems = Array.from(mMap.values());
+    mineIds = new Set(mineItems.map((x) => x.id).filter(Boolean));
+    mineImgs = new Set(mineItems.map((x) => x.image).filter(Boolean));
+    rawPackItems = Array.isArray(packRes?.items) ? packRes.items : [];
+    rebuildOfficialItems();
+  }
+
+  function applyWorksHydration(worksRes) {
+    const wSeen = new Set();
+    workItems = [];
+    for (const run of (Array.isArray(worksRes?.items) ? worksRes.items : [])) {
+      const doneImgs = (Array.isArray(run?.images) ? run.images : []).filter((im) => im && im.status === "done" && im.path);
+      doneImgs.forEach((im, idx) => {
+        if (wSeen.has(im.path)) return;
+        wSeen.add(im.path);
+        const titleStr = run.title || im.subject || "本地作品";
+        workItems.push({
+          id: im.id || `${run.id}_${idx}`,
+          name: doneImgs.length > 1 ? `${titleStr} #${idx + 1}` : titleStr,
+          image: im.path,
+          thumb: im.thumb || im.path,
+          kind: "work",
+          subLabel: run.modelLabel || run.mode || "作品",
+          prompt: String(im.prompt || run.originalRequest || im.subject || "").trim(),
+          promptZh: String(im.subject || run.originalRequest || "").trim(),
+          source: "work",
+        });
+      });
+    }
+  }
+
+  function applyInspirationsHydration(inspRes) {
+    const iSeen = new Set();
+    inspItems = [];
+    for (const it of (Array.isArray(inspRes?.items) ? inspRes.items : [])) {
+      const lp = String(it?.imagePath || "").trim();
+      const ru = String(it?.imageUrl || "").trim();
+      if (!lp && !ru) continue;
+      const dedupKey = lp || ru;
+      if (iSeen.has(dedupKey)) continue;
+      iSeen.add(dedupKey);
+      inspItems.push({
+        id: it.id || dedupKey,
+        name: it.title || it.name || "灵感参考",
+        image: lp,
+        remoteUrl: ru,
+        kind: "inspiration",
+        folder: it.folder || it.category || "灵感库",
+        tags: Array.isArray(it.tags) ? it.tags : [],
+        prompt: String(it.prompt || it.promptZh || it.rawText || "").trim(),
+        promptZh: String(it.promptZh || it.prompt || it.rawText || "").trim(),
+        source: "inspiration",
+      });
+    }
+  }
+
+  const cachedCatsRes = getCachedApi("/api/mine/asset-categories");
+  const cachedMineRes = getCachedApi("/api/mine/assets");
+  const cachedPackRes = getCachedApi("/api/resources/assets");
+  if (cachedMineRes || cachedPackRes) {
+    applyPrimaryHydration(
+      Array.isArray(cachedCatsRes?.items) && cachedCatsRes.items.length ? cachedCatsRes.items : null,
+      cachedMineRes || { items: [] },
+      cachedPackRes || { items: [] }
+    );
+    loading = false;
+  }
+  const cachedWorksRes = getCachedApi("/api/works?hasImages=1&limit=80") || getCachedApi("/api/works?q=&mode=&starred=&published=&hasImages=1&limit=60");
+  if (cachedWorksRes) applyWorksHydration(cachedWorksRes);
+  const cachedInspRes = getCachedApi("/api/inspirations?limit=150") || getCachedApi("/api/inspirations");
+  if (cachedInspRes) applyInspirationsHydration(cachedInspRes);
+  const cachedGalRes = getCachedApi("/api/galleries");
+  if (cachedGalRes) rawGalList = Array.isArray(cachedGalRes.galleries) ? cachedGalRes.galleries : [];
+  const cachedPacksRes = getCachedApi("/api/galleries/packs");
+  if (cachedPacksRes) rawPackList = Array.isArray(cachedPacksRes.packs) ? cachedPacksRes.packs : [];
+  if (cachedGalRes || cachedPacksRes) extGalleries = mergeExtGalleries(rawGalList, rawPackList);
+  if (!loading) {
+    indexItems();
+    renderAll();
+  }
+
   Promise.allSettled([
     withTimeout(fetchAssetCategories(), 6000, BUILTIN_ASSET_CATEGORIES.map((c) => ({ ...c }))),
     withTimeout(api("GET", "/api/mine/assets").catch(() => ({ items: [] })), 8000, { items: [] }),
@@ -2073,18 +2162,7 @@ export function openReferencePickerModal({
       const cats = catsRes.status === "fulfilled" ? catsRes.value : null;
       const mineRes = mineSettled.status === "fulfilled" ? mineSettled.value : { items: [] };
       const packRes = packSettled.status === "fulfilled" ? packSettled.value : { items: [] };
-      if (Array.isArray(cats) && cats.length) categories = cats;
-      const mMap = new Map();
-      for (const a of (Array.isArray(mineRes?.items) ? mineRes.items : [])) {
-        if (!a?.image) continue;
-        const key = a.id || a.image;
-        if (!mMap.has(key)) mMap.set(key, a);
-      }
-      mineItems = Array.from(mMap.values());
-      mineIds = new Set(mineItems.map((x) => x.id).filter(Boolean));
-      mineImgs = new Set(mineItems.map((x) => x.image).filter(Boolean));
-      rawPackItems = Array.isArray(packRes?.items) ? packRes.items : [];
-      rebuildOfficialItems();
+      applyPrimaryHydration(cats, mineRes, packRes);
     })
     .catch(() => {})
     .finally(() => {
@@ -2096,55 +2174,14 @@ export function openReferencePickerModal({
   // Secondary feeds hydrate progressively without blocking 自建图库.
   withTimeout(api("GET", "/api/works?hasImages=1&limit=80").catch(() => ({ items: [] })), 8000, { items: [] })
     .then((worksRes) => {
-      const wSeen = new Set();
-      workItems = [];
-      for (const run of (Array.isArray(worksRes?.items) ? worksRes.items : [])) {
-        const doneImgs = (Array.isArray(run?.images) ? run.images : []).filter((im) => im && im.status === "done" && im.path);
-        doneImgs.forEach((im, idx) => {
-          if (wSeen.has(im.path)) return;
-          wSeen.add(im.path);
-          const titleStr = run.title || im.subject || "本地作品";
-          workItems.push({
-            id: im.id || `${run.id}_${idx}`,
-            name: doneImgs.length > 1 ? `${titleStr} #${idx + 1}` : titleStr,
-            image: im.path,
-            thumb: im.thumb || im.path,
-            kind: "work",
-            subLabel: run.modelLabel || run.mode || "作品",
-            prompt: String(im.prompt || run.originalRequest || im.subject || "").trim(),
-            promptZh: String(im.subject || run.originalRequest || "").trim(),
-            source: "work",
-          });
-        });
-      }
+      applyWorksHydration(worksRes);
       indexItems();
       if (dlg.open) renderAll();
     });
 
   withTimeout(api("GET", "/api/inspirations?limit=150").catch(() => ({ items: [] })), 8000, { items: [] })
     .then((inspRes) => {
-      const iSeen = new Set();
-      inspItems = [];
-      for (const it of (Array.isArray(inspRes?.items) ? inspRes.items : [])) {
-        const lp = String(it?.imagePath || "").trim();
-        const ru = String(it?.imageUrl || "").trim();
-        if (!lp && !ru) continue;
-        const dedupKey = lp || ru;
-        if (iSeen.has(dedupKey)) continue;
-        iSeen.add(dedupKey);
-        inspItems.push({
-          id: it.id || dedupKey,
-          name: it.title || it.name || "灵感参考",
-          image: lp,
-          remoteUrl: ru,
-          kind: "inspiration",
-          folder: it.folder || it.category || "灵感库",
-          tags: Array.isArray(it.tags) ? it.tags : [],
-          prompt: String(it.prompt || it.promptZh || it.rawText || "").trim(),
-          promptZh: String(it.promptZh || it.prompt || it.rawText || "").trim(),
-          source: "inspiration",
-        });
-      }
+      applyInspirationsHydration(inspRes);
       indexItems();
       if (dlg.open) renderAll();
     });
