@@ -1019,6 +1019,7 @@ export async function renderNovelStudio(host, {
         manifest: st.manifest,
         volumes: st.volumes,
         flatChapters: st.flatChapters,
+        currentChapterKey: st.selectedKey,
         modRes,
         ctx,
         returnToNovel: getReturnToNovelPayload("assets"),

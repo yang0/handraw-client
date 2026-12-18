@@ -607,7 +607,36 @@ func (s *Server) runTwoPhaseAssetScan(ctx context.Context, p twoPhaseScanParams)
 	sceneClues := map[string]*[]string{}
 	outline := loadNovelOutline(p.projAbs)
 
-	mergeExtractChars := func(entries []scanExtractEntity, kind, firstChTitle string) {
+	mergeExtractChars := func(entries []scanExtractEntity, kind string, winInputs []scanChapterInput) {
+		firstChTitle := ""
+		if len(winInputs) > 0 {
+			firstChTitle = winInputs[0].Title
+		}
+		matchWinChapters := func(name string, aliases []string) []string {
+			var matched []string
+			for _, in := range winInputs {
+				hit := strings.Contains(in.Text, name) || strings.Contains(in.Title, name)
+				if !hit {
+					for _, al := range aliases {
+						al = strings.TrimSpace(al)
+						if utf8.RuneCountInString(al) >= 2 && strings.Contains(in.Text, al) {
+							hit = true
+							break
+						}
+					}
+				}
+				if hit {
+					matched = append(matched, in.Key)
+				}
+			}
+			if len(matched) == 0 {
+				for _, in := range winInputs {
+					matched = append(matched, in.Key)
+				}
+			}
+			return matched
+		}
+
 		for _, rc := range entries {
 			name := strings.TrimSpace(rc.Name)
 			if name == "" || p.tombChars[normEntityKey(name)] {
@@ -677,6 +706,7 @@ func (s *Server) runTwoPhaseAssetScan(ctx context.Context, p twoPhaseScanParams)
 					rc.Aliases = append(rc.Aliases, name)
 				}
 			}
+			target.ChapterKeys = appendUniqueStrings(target.ChapterKeys, matchWinChapters(target.Name, rc.Aliases)...)
 			appendUniqueClue(charClues[target.ID], rc.Clues, 6)
 			for _, al := range rc.Aliases {
 				al = strings.TrimSpace(al)
@@ -737,8 +767,22 @@ func (s *Server) runTwoPhaseAssetScan(ctx context.Context, p twoPhaseScanParams)
 			if res == nil {
 				continue
 			}
-			mergeExtractChars(res.Characters, "character", firstCh)
-			mergeExtractChars(res.Creatures, "creature", firstCh)
+			mergeExtractChars(res.Characters, "character", oc.inputs)
+			mergeExtractChars(res.Creatures, "creature", oc.inputs)
+			matchSimpleChapters := func(name string) []string {
+				var matched []string
+				for _, in := range oc.inputs {
+					if strings.Contains(in.Text, name) || strings.Contains(in.Title, name) {
+						matched = append(matched, in.Key)
+					}
+				}
+				if len(matched) == 0 {
+					for _, in := range oc.inputs {
+						matched = append(matched, in.Key)
+					}
+				}
+				return matched
+			}
 			for _, rp := range res.Props {
 				name := strings.TrimSpace(rp.Name)
 				nk := normEntityKey(name)
@@ -762,6 +806,7 @@ func (s *Server) runTwoPhaseAssetScan(ctx context.Context, p twoPhaseScanParams)
 					}
 					ex.Selected = ex.Scope == "core" || ex.Scope == "arc"
 				}
+				ex.ChapterKeys = appendUniqueStrings(ex.ChapterKeys, matchSimpleChapters(name)...)
 				appendUniqueClue(propClues[ex.ID], rp.Clues, 5)
 			}
 			for _, rs := range res.Scenes {
@@ -787,6 +832,7 @@ func (s *Server) runTwoPhaseAssetScan(ctx context.Context, p twoPhaseScanParams)
 					}
 					ex.Selected = ex.Scope == "core" || ex.Scope == "arc"
 				}
+				ex.ChapterKeys = appendUniqueStrings(ex.ChapterKeys, matchSimpleChapters(name)...)
 				appendUniqueClue(sceneClues[ex.ID], rs.Clues, 5)
 			}
 			for i, chOut := range res.Chapters {

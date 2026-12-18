@@ -481,6 +481,108 @@ func TestNovelStudioCastRosterPruningAndHandoff(t *testing.T) {
 	}
 }
 
+func TestNovelStudioChaptersMatchAssets(t *testing.T) {
+	srv, cancel := setupTestServer(t, "")
+	defer cancel()
+	h := srv.Handler()
+
+	call := func(method, ep string, payload any) map[string]any {
+		t.Helper()
+		rr := doReq(t, h, srv.Token, method, ep, payload)
+		if rr.Code != 200 {
+			t.Fatalf("%s %s -> %d: %s", method, ep, rr.Code, rr.Body.String())
+		}
+		var out map[string]any
+		if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
+			t.Fatalf("decode %s: %v", ep, err)
+		}
+		return out
+	}
+
+	parentDir := t.TempDir()
+	created := call("POST", "/api/novel-studio/projects/create", map[string]any{
+		"dir":            parentDir,
+		"createSubdir":   true,
+		"title":          "青原风物志",
+		"createAssetKit": true,
+	})
+	projDir := asString(created["dir"])
+
+	// Import 2 chapters into the standalone project.
+	ch1Body := strings.Repeat("林遥背着竹篓踏入青云观山门，门前石阶刻着玄铁古剑纹样。", 10)
+	ch2Body := strings.Repeat("沈掌柜在青石街酒肆摊开青铜铜镜，只见镜面泛起微光。", 10)
+	prev := call("POST", "/api/article/novel/preview-split", map[string]any{
+		"title": "青原风物志",
+		"text":  "第一章 初入山门\n" + ch1Body + "\n\n第二章 夜市奇遇\n" + ch2Body,
+	})
+	_ = call("POST", "/api/novel-studio/import/commit", map[string]any{
+		"dir":       projDir,
+		"previewId": asString(prev["previewId"]),
+		"title":     "青原风物志",
+	})
+	tree := call("GET", "/api/novel-studio/tree?dir="+urlQueryEscape(projDir), nil)
+	vols, _ := tree["volumes"].([]any)
+	chs, _ := vols[0].(map[string]any)["chapters"].([]any)
+	k1 := asString(chs[0].(map[string]any)["key"])
+	k2 := asString(chs[1].(map[string]any)["key"])
+
+	// Save scan report covering both chapters (k1 has 林遥 / 玄铁古剑 / 青云观; k2 has 沈掌柜 / 青铜铜镜 / 青石街酒肆)
+	saveNovelLastScan(projDir, &novelAssetScanReport{
+		ProjectDir: projDir,
+		Characters: []scannedAssetCharacter{
+			{ID: "sc_1", Name: "林遥", Scope: "core", ChapterKeys: []string{k1}, Selected: true},
+			{ID: "sc_2", Name: "沈青", Aliases: []string{"沈掌柜"}, Scope: "arc", Selected: true}, // legacy item without ChapterKeys -> matched via alias in text!
+		},
+		Props: []scannedAssetSimple{
+			{ID: "sp_1", Name: "玄铁古剑", Scope: "arc", ChapterKeys: []string{k1}, Selected: true},
+			{ID: "sp_2", Name: "青铜铜镜", Scope: "arc", Selected: true},
+		},
+		Scenes: []scannedAssetSimple{
+			{ID: "ss_1", Name: "青云观", Scope: "arc", ChapterKeys: []string{k1}, Selected: true},
+			{ID: "ss_2", Name: "青石街酒肆", Scope: "arc", Selected: true},
+		},
+	})
+
+	// Apply all scanned items into linked AssetKit (syncs ChapterKeys as well).
+	rep := loadNovelLastScan(projDir)
+	applyRes := call("POST", "/api/novel-studio/assets/scan/apply", map[string]any{
+		"dir":        projDir,
+		"characters": rep.Characters,
+		"props":      rep.Props,
+		"scenes":     rep.Scenes,
+	})
+	kitID := asString(applyRes["assetKitId"])
+
+	// Filter by Chapter 2 only: should match 沈青 (via alias 沈掌柜 in k2), 青铜铜镜, 青石街酒肆 — NOT 林遥 / 玄铁古剑 / 青云观!
+	m2 := call("POST", "/api/novel-studio/chapters/match-assets", map[string]any{
+		"dir":         projDir,
+		"assetKitId":  kitID,
+		"chapterKeys": []string{k2},
+	})
+	scanM := m2["scan"].(map[string]any)
+	kitM := m2["kit"].(map[string]any)
+	if len(scanM["charIds"].([]any)) != 1 || scanM["charIds"].([]any)[0] != "sc_2" {
+		t.Fatalf("expected only sc_2 for chapter 2, got %v", scanM["charIds"])
+	}
+	if len(scanM["propIds"].([]any)) != 1 || scanM["propIds"].([]any)[0] != "sp_2" {
+		t.Fatalf("expected only sp_2 for chapter 2, got %v", scanM["propIds"])
+	}
+	if len(kitM["charIds"].([]any)) != 1 || len(kitM["sceneIds"].([]any)) != 1 {
+		t.Fatalf("expected 1 char and 1 scene in kit match for chapter 2, got %+v", kitM)
+	}
+
+	// Filter by both chapters: should match everything (2 chars, 2 props, 2 scenes)
+	mBoth := call("POST", "/api/novel-studio/chapters/match-assets", map[string]any{
+		"dir":         projDir,
+		"assetKitId":  kitID,
+		"chapterKeys": []string{k1, k2},
+	})
+	scanBoth := mBoth["scan"].(map[string]any)
+	if len(scanBoth["charIds"].([]any)) != 2 || len(scanBoth["propIds"].([]any)) != 2 || len(scanBoth["sceneIds"].([]any)) != 2 {
+		t.Fatalf("expected all 2+2+2 assets across k1+k2, got %+v", scanBoth)
+	}
+}
+
 func urlQueryEscape(s string) string {
 	r := strings.NewReplacer("%", "%25", " ", "%20", "&", "%26", "+", "%2B", "?", "%3F", "#", "%23", "=", "%3D")
 	return r.Replace(s)

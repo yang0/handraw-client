@@ -90,6 +90,7 @@ type NovelCharacter struct {
 	Looks        []NovelCharacterLook `json:"looks,omitempty"`        // 多时期/多场景造型变体列表 (#331)
 	Appearance   string               `json:"appearance"`             // 兼容层：自动镜像当前激活造型外貌描述
 	Wardrobe     string               `json:"wardrobe,omitempty"`     // 兼容层补充
+	ChapterKeys  []string             `json:"chapterKeys,omitempty"`  // 出场章节 Key 列表（用于按章筛选浏览 #682）
 	RefSpecs     []generateItemRef    `json:"refSpecs,omitempty"`     // 兼容层：自动镜像当前激活造型定妆图
 }
 
@@ -147,6 +148,7 @@ type NovelProp struct {
 	Scope             string            `json:"scope,omitempty"`             // core | arc | ephemeral (#330)
 	Description       string            `json:"description"`                 // 锁定材质/颜色/造型纹样锚点
 	StyleID           string            `json:"styleId,omitempty"`           // 可选：该道具定妆图对应的画风编号 (#649)
+	ChapterKeys       []string          `json:"chapterKeys,omitempty"`       // 出场章节 Key 列表 (#682)
 	RefSpecs          []generateItemRef `json:"refSpecs,omitempty"`          // 道具设定图
 }
 
@@ -165,6 +167,7 @@ type NovelScene struct {
 	ActiveVariantID string              `json:"activeVariantId,omitempty"` // 本章默认激活状态变体 (#331)
 	Variants        []NovelSceneVariant `json:"variants,omitempty"`        // 常驻主场景可选时段/状态子变体 (#331)
 	Description     string              `json:"description"`               // 锁定时代建筑/陈设/光影色调锚点
+	ChapterKeys     []string            `json:"chapterKeys,omitempty"`     // 出场章节 Key 列表 (#682)
 	RefSpecs        []generateItemRef   `json:"refSpecs,omitempty"`        // 无人空镜概念图
 }
 

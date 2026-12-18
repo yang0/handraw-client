@@ -37,6 +37,7 @@ type scannedAssetCharacter struct {
 	BaseFeatures string             `json:"baseFeatures,omitempty"` // 跨造型恒定骨相五官与辨识印记
 	Appearance   string             `json:"appearance"`
 	FirstChapter string             `json:"firstChapter,omitempty"`
+	ChapterKeys  []string           `json:"chapterKeys,omitempty"`
 	AppearCount  int                `json:"appearCount"`
 	Looks        []scannedAssetLook `json:"looks,omitempty"`
 	MatchedKitID string             `json:"matchedKitId,omitempty"`
@@ -44,14 +45,15 @@ type scannedAssetCharacter struct {
 }
 
 type scannedAssetSimple struct {
-	ID           string `json:"id"`
-	Name         string `json:"name"`
-	Scope        string `json:"scope"` // core | arc | ephemeral
-	Description  string `json:"description"`
-	FirstChapter string `json:"firstChapter,omitempty"`
-	AppearCount  int    `json:"appearCount"`
-	MatchedKitID string `json:"matchedKitId,omitempty"`
-	Selected     bool   `json:"selected"`
+	ID           string   `json:"id"`
+	Name         string   `json:"name"`
+	Scope        string   `json:"scope"` // core | arc | ephemeral
+	Description  string   `json:"description"`
+	FirstChapter string   `json:"firstChapter,omitempty"`
+	ChapterKeys  []string `json:"chapterKeys,omitempty"`
+	AppearCount  int      `json:"appearCount"`
+	MatchedKitID string   `json:"matchedKitId,omitempty"`
+	Selected     bool     `json:"selected"`
 }
 
 type novelAssetScanReport struct {
@@ -506,6 +508,7 @@ func (s *Server) novelStudioAssetScanApply(_ http.ResponseWriter, r *http.Reques
 			if len(strings.TrimSpace(sc.BaseFeatures)) > len(existing.BaseFeatures) {
 				existing.BaseFeatures = strings.TrimSpace(sc.BaseFeatures)
 			}
+			existing.ChapterKeys = appendUniqueStrings(existing.ChapterKeys, sc.ChapterKeys...)
 			for _, lk := range sc.Looks {
 				dup := false
 				for _, el := range existing.Looks {
@@ -579,6 +582,7 @@ func (s *Server) novelStudioAssetScanApply(_ http.ResponseWriter, r *http.Reques
 				Scope:        sc.Scope,
 				BaseFeatures: strings.TrimSpace(sc.BaseFeatures),
 				Appearance:   sc.Appearance,
+				ChapterKeys:  appendUniqueStrings(nil, sc.ChapterKeys...),
 				ActiveLookID: defLookID,
 				Looks:        looks,
 			})
@@ -589,20 +593,23 @@ func (s *Server) novelStudioAssetScanApply(_ http.ResponseWriter, r *http.Reques
 		if !sp.Selected || strings.TrimSpace(sp.Name) == "" {
 			continue
 		}
-		dup := false
-		for _, ep := range kit.Props {
-			if normEntityKey(ep.Name) == normEntityKey(sp.Name) {
-				dup = true
+		var existingProp *NovelProp
+		for i := range kit.Props {
+			if (sp.MatchedKitID != "" && kit.Props[i].ID == sp.MatchedKitID) || normEntityKey(kit.Props[i].Name) == normEntityKey(sp.Name) {
+				existingProp = &kit.Props[i]
 				break
 			}
 		}
-		if !dup {
+		if existingProp != nil {
+			existingProp.ChapterKeys = appendUniqueStrings(existingProp.ChapterKeys, sp.ChapterKeys...)
+		} else {
 			addedProps++
 			kit.Props = append(kit.Props, NovelProp{
 				ID:          "prop_" + newShortID(),
 				Name:        strings.TrimSpace(sp.Name),
 				Description: sp.Description,
 				StyleID:     kit.DefaultStyleID,
+				ChapterKeys: appendUniqueStrings(nil, sp.ChapterKeys...),
 			})
 		}
 	}
@@ -611,19 +618,22 @@ func (s *Server) novelStudioAssetScanApply(_ http.ResponseWriter, r *http.Reques
 		if !ss.Selected || strings.TrimSpace(ss.Name) == "" {
 			continue
 		}
-		dup := false
-		for _, es := range kit.Scenes {
-			if normEntityKey(es.Name) == normEntityKey(ss.Name) {
-				dup = true
+		var existingScene *NovelScene
+		for i := range kit.Scenes {
+			if (ss.MatchedKitID != "" && kit.Scenes[i].ID == ss.MatchedKitID) || normEntityKey(kit.Scenes[i].Name) == normEntityKey(ss.Name) {
+				existingScene = &kit.Scenes[i]
 				break
 			}
 		}
-		if !dup {
+		if existingScene != nil {
+			existingScene.ChapterKeys = appendUniqueStrings(existingScene.ChapterKeys, ss.ChapterKeys...)
+		} else {
 			addedScenes++
 			kit.Scenes = append(kit.Scenes, NovelScene{
 				ID:          "scene_" + newShortID(),
 				Name:        strings.TrimSpace(ss.Name),
 				Description: ss.Description,
+				ChapterKeys: appendUniqueStrings(nil, ss.ChapterKeys...),
 			})
 		}
 	}
@@ -848,4 +858,222 @@ func (s *Server) novelStudioAssetScanTombstonesClear(_ http.ResponseWriter, r *h
 		return nil, sErr
 	}
 	return map[string]any{"ok": true, "tombstones": saved.Tombstones}, nil
+}
+
+func appendUniqueStrings(dst []string, vals ...string) []string {
+	seen := make(map[string]bool, len(dst)+len(vals))
+	out := make([]string, 0, len(dst)+len(vals))
+	for _, v := range dst {
+		t := strings.TrimSpace(v)
+		if t != "" && !seen[t] {
+			seen[t] = true
+			out = append(out, t)
+		}
+	}
+	for _, v := range vals {
+		t := strings.TrimSpace(v)
+		if t != "" && !seen[t] {
+			seen[t] = true
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// novelStudioChaptersMatchAssets determines which scan/kit assets appear in a user-selected set of chapters (#682).
+// Works deterministically on both newly scanned assets (chapterKeys) and legacy reports/kits via fast text/outline matching.
+func (s *Server) novelStudioChaptersMatchAssets(_ http.ResponseWriter, r *http.Request) (any, error) {
+	var body struct {
+		Dir         string   `json:"dir"`
+		Adaptation  string   `json:"adaptation"`
+		AssetKitID  string   `json:"assetKitId"`
+		ChapterKeys []string `json:"chapterKeys"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	projAbs, err := s.activeNovelProjectDir(body.Dir)
+	if err != nil {
+		return nil, err
+	}
+	keys := appendUniqueStrings(nil, body.ChapterKeys...)
+	if len(keys) == 0 {
+		return map[string]any{
+			"ok":            true,
+			"chapterKeys":   []string{},
+			"chapterTitles": []string{},
+			"scan":          map[string]any{"charIds": []string{}, "propIds": []string{}, "sceneIds": []string{}},
+			"kit":           map[string]any{"charIds": []string{}, "propIds": []string{}, "sceneIds": []string{}},
+		}, nil
+	}
+
+	m, _ := loadNovelStudioManifest(projAbs)
+	adaptation := firstStr(strings.TrimSpace(body.Adaptation), novelStudioDefaultAdaptation)
+	if m != nil {
+		adaptation = firstStr(strings.TrimSpace(body.Adaptation), m.ActiveAdaptation, novelStudioDefaultAdaptation)
+	}
+	adaptRoot := filepath.Join(projAbs, novelStudioAdaptationsDir, adaptation)
+	adaptMap, _ := scanAdaptationMap(projAbs, adaptation)
+	outline := loadNovelOutline(projAbs)
+
+	selectedKeySet := make(map[string]bool, len(keys))
+	selectedTitleSet := make(map[string]bool, len(keys))
+	outlineNames := map[string]bool{}
+	chapterTitles := make([]string, 0, len(keys))
+	var combinedTexts []string
+
+	for _, k := range keys {
+		selectedKeySet[k] = true
+		t, origBody, _, _, _, rErr := readOriginalChapterText(projAbs, k)
+		var adaptText string
+		if ex, ok := adaptMap[k]; ok && ex.relPath != "" {
+			if abs, _, sErr := safeNovelSubPath(adaptRoot, ex.relPath); sErr == nil {
+				if raw, aErr := os.ReadFile(abs); aErr == nil {
+					_, _, adaptText = parseSimpleYAMLFrontmatter(string(raw))
+				}
+			}
+		}
+		if t == "" {
+			if ex, ok := adaptMap[k]; ok && ex.title != "" {
+				t = ex.title
+			} else if oe, ok := outline[k]; ok && oe.Title != "" {
+				t = oe.Title
+			}
+		}
+		if t != "" {
+			chapterTitles = append(chapterTitles, t)
+			selectedTitleSet[normEntityKey(t)] = true
+		} else {
+			chapterTitles = append(chapterTitles, k)
+		}
+		if oe, ok := outline[k]; ok {
+			for _, cn := range oe.Characters {
+				if nk := normEntityKey(cn); nk != "" {
+					outlineNames[nk] = true
+				}
+			}
+		}
+		var sb strings.Builder
+		if t != "" {
+			sb.WriteString(t)
+			sb.WriteByte('\n')
+		}
+		if oe, ok := outline[k]; ok && oe.Summary != "" {
+			sb.WriteString(oe.Summary)
+			sb.WriteByte('\n')
+		}
+		if adaptText != "" {
+			sb.WriteString(adaptText)
+			sb.WriteByte('\n')
+		}
+		if rErr == nil && origBody != "" {
+			sb.WriteString(origBody)
+		}
+		if sb.Len() > 0 {
+			combinedTexts = append(combinedTexts, sb.String())
+		}
+	}
+
+	containsTerm := func(term string) bool {
+		t := strings.TrimSpace(term)
+		if t == "" {
+			return false
+		}
+		if outlineNames[normEntityKey(t)] {
+			return true
+		}
+		// Require >=2 runes for plain text substring matching to avoid false positives on 1-char names.
+		if len([]rune(t)) < 2 {
+			return false
+		}
+		for _, txt := range combinedTexts {
+			if strings.Contains(txt, t) {
+				return true
+			}
+		}
+		return false
+	}
+
+	matchEntity := func(storedKeys []string, firstChapter, name string, aliases []string) bool {
+		for _, sk := range storedKeys {
+			if selectedKeySet[sk] {
+				return true
+			}
+		}
+		if firstChapter != "" && selectedTitleSet[normEntityKey(firstChapter)] {
+			return true
+		}
+		if containsTerm(name) {
+			return true
+		}
+		for _, al := range aliases {
+			if containsTerm(al) {
+				return true
+			}
+		}
+		return false
+	}
+
+	scanChars, scanProps, scanScenes := []string{}, []string{}, []string{}
+	if rep := loadNovelLastScan(projAbs); rep != nil {
+		for _, c := range rep.Characters {
+			if matchEntity(c.ChapterKeys, c.FirstChapter, c.Name, c.Aliases) {
+				scanChars = append(scanChars, c.ID)
+			}
+		}
+		for _, pr := range rep.Props {
+			if matchEntity(pr.ChapterKeys, pr.FirstChapter, pr.Name, nil) {
+				scanProps = append(scanProps, pr.ID)
+			}
+		}
+		for _, sc := range rep.Scenes {
+			if matchEntity(sc.ChapterKeys, sc.FirstChapter, sc.Name, nil) {
+				scanScenes = append(scanScenes, sc.ID)
+			}
+		}
+	}
+
+	kitChars, kitProps, kitScenes := []string{}, []string{}, []string{}
+	kitID := strings.TrimSpace(body.AssetKitID)
+	if kitID == "" && m != nil {
+		kitID = strings.TrimSpace(m.AssetKitID)
+	}
+	if kitID != "" && s.DB != nil {
+		s.assetKitMu.Lock()
+		kit, kErr := s.loadAssetKitDocUnlocked(kitID)
+		s.assetKitMu.Unlock()
+		if kErr == nil && kit != nil {
+			for _, c := range kit.Characters {
+				if matchEntity(c.ChapterKeys, "", c.Name, c.Aliases) {
+					kitChars = append(kitChars, c.ID)
+				}
+			}
+			for _, pr := range kit.Props {
+				if matchEntity(pr.ChapterKeys, "", pr.Name, pr.Aliases) {
+					kitProps = append(kitProps, pr.ID)
+				}
+			}
+			for _, sc := range kit.Scenes {
+				if matchEntity(sc.ChapterKeys, "", sc.Name, nil) {
+					kitScenes = append(kitScenes, sc.ID)
+				}
+			}
+		}
+	}
+
+	return map[string]any{
+		"ok":            true,
+		"chapterKeys":   keys,
+		"chapterTitles": chapterTitles,
+		"scan": map[string]any{
+			"charIds":  scanChars,
+			"propIds":  scanProps,
+			"sceneIds": scanScenes,
+		},
+		"kit": map[string]any{
+			"charIds":  kitChars,
+			"propIds":  kitProps,
+			"sceneIds": kitScenes,
+		},
+	}, nil
 }

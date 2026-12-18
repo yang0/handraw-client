@@ -1,5 +1,6 @@
 import { api, clear, closeModal, el, showModal, toast } from "../api.js";
 import { createTextModelPicker } from "../skills-ui.js";
+import { openChapterFilterModal } from "./novel-chapter-picker.js";
 
 const SCOPE_LABELS = { core: "核心", arc: "本篇", ephemeral: "龙套" };
 const _notifiedScanJobs = new Set();
@@ -57,6 +58,7 @@ export function renderNovelAssetsScan(host, {
   manifest = {},
   volumes = [],
   flatChapters = [],
+  currentChapterKey = "",
   modRes = {},
   ctx = null,
   returnToNovel = null,
@@ -80,6 +82,10 @@ export function renderNovelAssetsScan(host, {
     job: null,
     report: null,
     tombstones: { characters: [], props: [], scenes: [] },
+    chapterFilterKeys: [],
+    chapterFilterTitles: [],
+    chapterMatch: null, // { charIds: Set, propIds: Set, sceneIds: Set }
+    chapterFiltering: false,
     showEphemeral: false,
     expandedLooks: new Set(),
     designingIds: new Set(),
@@ -548,20 +554,68 @@ export function renderNovelAssetsScan(host, {
     );
   }
 
+  async function applyChapterFilter(keys) {
+    const clean = Array.isArray(keys) ? keys.filter(Boolean) : [];
+    if (!clean.length) {
+      st.chapterFilterKeys = [];
+      st.chapterFilterTitles = [];
+      st.chapterMatch = null;
+      paint();
+      return;
+    }
+    st.chapterFiltering = true;
+    paint();
+    try {
+      const res = await api("POST", "/api/novel-studio/chapters/match-assets", {
+        dir: projectDir,
+        adaptation: manifest?.activeAdaptation || "",
+        assetKitId: manifest?.assetKitId || "",
+        chapterKeys: clean,
+      });
+      if (disposed) return;
+      st.chapterFilterKeys = res?.chapterKeys || clean;
+      st.chapterFilterTitles = res?.chapterTitles || [];
+      st.chapterMatch = {
+        charIds: new Set(res?.scan?.charIds || []),
+        propIds: new Set(res?.scan?.propIds || []),
+        sceneIds: new Set(res?.scan?.sceneIds || []),
+      };
+    } catch (e) {
+      toast(e?.message || "章节资产匹配失败", { type: "error" });
+    } finally {
+      st.chapterFiltering = false;
+      if (!disposed) paint();
+    }
+  }
+
+  function isItemInChapterFilter(kind, item) {
+    if (!st.chapterMatch) return true;
+    if (st.chapterFilterKeys.length > 0 && Array.isArray(item?.chapterKeys)) {
+      if (item.chapterKeys.some((k) => st.chapterFilterKeys.includes(k))) return true;
+    }
+    if (kind === "character" || kind === "creature") return st.chapterMatch.charIds.has(item.id);
+    if (kind === "prop") return st.chapterMatch.propIds.has(item.id);
+    if (kind === "scene") return st.chapterMatch.sceneIds.has(item.id);
+    return true;
+  }
+
   async function applyReport(goToKit = false) {
     if (!st.report || st.applying) return;
     st.applying = true;
     paint();
     try {
+      const charsPayload = (st.report.characters || []).map((c) => st.chapterMatch ? { ...c, selected: Boolean(c.selected && isItemInChapterFilter("character", c)) } : c);
+      const propsPayload = (st.report.props || []).map((p) => st.chapterMatch ? { ...p, selected: Boolean(p.selected && isItemInChapterFilter("prop", p)) } : p);
+      const scenesPayload = (st.report.scenes || []).map((s) => st.chapterMatch ? { ...s, selected: Boolean(s.selected && isItemInChapterFilter("scene", s)) } : s);
       const res = await api("POST", "/api/novel-studio/assets/scan/apply", {
         dir: projectDir,
         assetKitId: manifest.assetKitId || "",
         genre: st.genre.trim(),
         eraSpec: st.eraSpec.trim(),
         worldSetting: st.worldSetting.trim(),
-        characters: st.report.characters || [],
-        props: st.report.props || [],
-        scenes: st.report.scenes || [],
+        characters: charsPayload,
+        props: propsPayload,
+        scenes: scenesPayload,
       });
       toast(`✓ 已写入资产库：新增 ${res.addedChars} / 合并 ${res.mergedChars} 角色与妖兽 · ${res.addedProps} 道具 · ${res.addedScenes} 场景`);
       onApplied?.(res.assetKitId);
@@ -765,15 +819,19 @@ export function renderNovelAssetsScan(host, {
     const allChars = rep.characters || [];
     const allProps = rep.props || [];
     const allScenes = rep.scenes || [];
-    const humans = allChars.map((c, idx) => ({ c, idx })).filter(({ c }) => c.entityKind !== "creature");
-    const creatures = allChars.map((c, idx) => ({ c, idx })).filter(({ c }) => c.entityKind === "creature");
-    const ephCnt = allChars.filter((c) => c.scope === "ephemeral").length
-      + allProps.filter((p) => p.scope === "ephemeral").length
-      + allScenes.filter((s) => s.scope === "ephemeral").length;
+    const inCh = (kind, it) => isItemInChapterFilter(kind, it);
+    const chChars = allChars.filter((c) => inCh("character", c));
+    const chProps = allProps.filter((p) => inCh("prop", p));
+    const chScenes = allScenes.filter((s) => inCh("scene", s));
+    const humans = allChars.map((c, idx) => ({ c, idx })).filter(({ c }) => c.entityKind !== "creature" && inCh("character", c));
+    const creatures = allChars.map((c, idx) => ({ c, idx })).filter(({ c }) => c.entityKind === "creature" && inCh("character", c));
+    const ephCnt = chChars.filter((c) => c.scope === "ephemeral").length
+      + chProps.filter((p) => p.scope === "ephemeral").length
+      + chScenes.filter((s) => s.scope === "ephemeral").length;
     const selHumans = humans.filter(({ c }) => c.selected).length;
     const selCreatures = creatures.filter(({ c }) => c.selected).length;
-    const selProps = allProps.filter((p) => p.selected).length;
-    const selScenes = allScenes.filter((s) => s.selected).length;
+    const selProps = chProps.filter((p) => p.selected).length;
+    const selScenes = chScenes.filter((s) => s.selected).length;
 
     const fmtDur = (ms) => {
       const s = Math.max(0, Math.round((ms || 0) / 1000));
@@ -825,8 +883,8 @@ export function renderNovelAssetsScan(host, {
     const visibleEntries = [
       ...humans.filter(({ c }) => isVisible(c)).map(({ c }) => ({ kind: "character", item: c })),
       ...creatures.filter(({ c }) => isVisible(c)).map(({ c }) => ({ kind: "creature", item: c })),
-      ...(rep.props || []).filter(isVisible).map((p) => ({ kind: "prop", item: p })),
-      ...(rep.scenes || []).filter(isVisible).map((s) => ({ kind: "scene", item: s })),
+      ...chProps.filter(isVisible).map((p) => ({ kind: "prop", item: p })),
+      ...chScenes.filter(isVisible).map((s) => ({ kind: "scene", item: s })),
     ];
     const visibleSelected = visibleEntries.filter((e) => e.item.selected);
     const allVisibleSelected = visibleEntries.length > 0 && visibleSelected.length === visibleEntries.length;
@@ -846,10 +904,46 @@ export function renderNovelAssetsScan(host, {
       }, allSel ? "取消全选" : "全选");
     };
 
+    const chFilterChip = st.chapterFilterKeys.length > 0 ? el("span", {
+      class: "ak-ch-filter-chip",
+      title: st.chapterFilterTitles.join("、"),
+    },
+      el("span", null, `📖 仅看 ${st.chapterFilterKeys.length} 章${st.chapterFilterKeys.length === 1 && st.chapterFilterTitles[0] ? `（${st.chapterFilterTitles[0].slice(0, 12)}）` : ""}`),
+      el("button", {
+        type: "button",
+        class: "pc-link-btn",
+        style: { fontSize: "11px", lineHeight: 1, padding: "0 2px" },
+        title: "清除章节筛选，恢复查看全部扫描资产",
+        onClick: () => void applyChapterFilter([]),
+      }, "✕")
+    ) : null;
+
     const actionBar = el("div", { class: "nsas-action-bar" },
-      el("div", { class: "row", style: { gap: "10px", alignItems: "center", flexWrap: "wrap" } },
+      el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
         el("strong", null, `扫描结果：${rep.scopeLabel || ""}`),
         el("span", { class: "muted", style: { fontSize: "12px" } }, `已选 ${selHumans} 角色 · ${selCreatures} 妖兽 · ${selProps} 道具 · ${selScenes} 场景`),
+        flatChapters.length > 0 ? el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          disabled: st.chapterFiltering,
+          title: "多选章节，仅查看并操作选定章节涉及的资产",
+          onClick: () => openChapterFilterModal({
+            title: "📖 仅看选定章节的资产（可多选）",
+            subtitle: "筛选后只显示所选章节涉及的角色、妖兽、道具与场景，全选/写入/删除均只作用于当前视图。",
+            volumes,
+            flatChapters,
+            selectedKeys: st.chapterFilterKeys,
+            currentChapterKey,
+            onApply: (keys) => void applyChapterFilter(keys),
+          }),
+        }, st.chapterFiltering ? "筛选中…" : (st.chapterFilterKeys.length > 0 ? `📖 改选章节 (${st.chapterFilterKeys.length})` : "📖 按章节筛选")) : null,
+        currentChapterKey && st.chapterFilterKeys.length === 0 ? el("button", {
+          type: "button",
+          class: "pc-link-btn",
+          style: { fontSize: "12px" },
+          onClick: () => void applyChapterFilter([currentChapterKey]),
+        }, "📍 只看当前章") : null,
+        chFilterChip,
         ephCnt > 0 ? el("button", {
           type: "button",
           class: "pc-link-btn",
@@ -1099,18 +1193,20 @@ export function renderNovelAssetsScan(host, {
             creatureGrid
           )
         : null,
-      renderSimpleSection(`🗡️ 道具 / 法宝（${(rep.props || []).length}）`, "prop", rep.props),
-      renderSimpleSection(`🏞️ 场景（${(rep.scenes || []).length}）`, "scene", rep.scenes),
+      renderSimpleSection(`🗡️ 道具 / 法宝（${chProps.length}）`, "prop", chProps),
+      renderSimpleSection(`🏞️ 场景（${chScenes.length}）`, "scene", chScenes),
     ].filter(Boolean);
 
     root.append(statsBar, actionBar, ...sections);
     if (sections.length === 0) {
       const tbTot = tombstoneTotal();
-      const msg = tbTot > 0
-        ? `当前有 ${tbTot} 条处于屏蔽名单中（重扫时已被跳过），可点击上方「🚫 已屏蔽 ${tbTot} 条」清空后重新扫描。`
-        : (!st.showEphemeral && ephCnt > 0
-            ? `当前核心/本篇条目已清空，还有 ${ephCnt} 条已折叠龙套（可点击上方展开查看），或重新扫描。`
-            : "扫描结果为空，可重新运行「开始通盘扫描」。");
+      const msg = st.chapterFilterKeys.length > 0
+        ? `所选 ${st.chapterFilterKeys.length} 个章节在当前扫描结果中暂无匹配的资产（可点击上方「✕」恢复查看全部，或展开已折叠龙套）。`
+        : (tbTot > 0
+            ? `当前有 ${tbTot} 条处于屏蔽名单中（重扫时已被跳过），可点击上方「🚫 已屏蔽 ${tbTot} 条」清空后重新扫描。`
+            : (!st.showEphemeral && ephCnt > 0
+                ? `当前核心/本篇条目已清空，还有 ${ephCnt} 条已折叠龙套（可点击上方展开查看），或重新扫描。`
+                : "扫描结果为空，可重新运行「开始通盘扫描」。"));
       root.append(el("div", { class: "ns-empty-stage", style: { padding: "28px 16px" } },
         el("span", { class: "muted", style: { fontSize: "13px" } }, msg)
       ));

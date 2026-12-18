@@ -3,6 +3,7 @@ import { openMediaLightbox } from "../lightbox.js";
 import { openReferencePickerModal } from "./ref-picker.js";
 import { openResourceDialog, resourceId, resourceName, resourceThumbUrl } from "./studio-controls.js";
 import { ASSET_STARTER_CARDS, openAssetArchitect } from "./asset-architect.js";
+import { openChapterFilterModal } from "./novel-chapter-picker.js";
 
 let sharedStylesCache = [];
 let sharedStylesPromise = null;
@@ -616,17 +617,23 @@ export async function renderAssetKits(root, ctx, params = {}) {
     batchGenPollTimer: null,
     singleGenKeys: new Set(),
     singleGenLookKeys: new Set(),
+    chapterFilterKeys: [],
+    chapterFilterTitles: [],
+    chapterMatch: null, // { charIds: Set, propIds: Set, sceneIds: Set }
+    chapterFiltering: false,
+    novelTreeCache: new Map(), // projectDir -> { volumes, flatChapters, lastReadKey }
     stylesCatalog: [],
   };
 
   let disposed = false;
   let batchGenPolling = false;
+  const retNovelCtx = params?.returnToNovel && params.returnToNovel.projectDir ? params.returnToNovel : null;
 
   // Persistent smooth batch-generate progress banner updated in-place (#680).
   const bgLabelEl = el("span", { style: { fontWeight: "600", fontSize: "12.5px" } });
   const bgTitleEl = el("span", { class: "muted", style: { fontSize: "12px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: "300px" } });
   const bgCountEl = el("span", { class: "mono muted", style: { fontSize: "11.5px", fontVariantNumeric: "tabular-nums", marginLeft: "auto" } });
-  const bgFillEl = el("div", { class: "nsrw-batch-fill" });
+  const bgFillEl = el("div", { class: "nsrw-batch-fill", style: { width: "0%" } });
   const bgStopBtn = el("button", {
     type: "button",
     class: "btn btn-sm btn-danger",
@@ -809,6 +816,23 @@ export async function renderAssetKits(root, ctx, params = {}) {
       allItems.forEach((it) => { if (preselectedKeys.has(it.key)) picked.add(it.key); });
       if (Array.from(picked).every((k) => allItems.find((x) => x.key === k)?.hasImg)) {
         skipExisting = false;
+      }
+    } else if (ui.chapterMatch) {
+      // When browsing a chapter subset in the Asset Kit, pre-select missing assets from those chapters.
+      allItems.forEach((it) => {
+        const hit = (it.kind === "character" && ui.chapterMatch.charIds.has(it.id))
+          || (it.kind === "prop" && ui.chapterMatch.propIds.has(it.id))
+          || (it.kind === "scene" && ui.chapterMatch.sceneIds.has(it.id));
+        if (hit && !it.hasImg) picked.add(it.key);
+      });
+      if (picked.size === 0) {
+        allItems.forEach((it) => {
+          const hit = (it.kind === "character" && ui.chapterMatch.charIds.has(it.id))
+            || (it.kind === "prop" && ui.chapterMatch.propIds.has(it.id))
+            || (it.kind === "scene" && ui.chapterMatch.sceneIds.has(it.id));
+          if (hit) picked.add(it.key);
+        });
+        if (picked.size > 0) skipExisting = false;
       }
     } else {
       allItems.forEach((it) => { if (!it.hasImg) picked.add(it.key); });
@@ -1080,8 +1104,109 @@ export async function renderAssetKits(root, ctx, params = {}) {
     await loadActiveKit();
   }
 
+  function linkedNovelDirOf(kit) {
+    if (!kit) return "";
+    if (kit.linkedNovelStudioDir) return kit.linkedNovelStudioDir;
+    if (retNovelCtx?.projectDir) return retNovelCtx.projectDir;
+    return "";
+  }
+
+  async function ensureNovelTreeForKit(kit) {
+    const dir = linkedNovelDirOf(kit);
+    if (!dir) return null;
+    if (ui.novelTreeCache.has(dir)) return ui.novelTreeCache.get(dir);
+    try {
+      const res = await api("GET", `/api/novel-studio/tree?dir=${encodeURIComponent(dir)}`);
+      const volumes = res?.volumes || [];
+      const flatChapters = [];
+      volumes.forEach((v) => (v.chapters || []).forEach((c) => flatChapters.push({ ...c, volumeDir: v.dir || "" })));
+      const info = {
+        dir,
+        volumes,
+        flatChapters,
+        lastReadKey: res?.manifest?.lastRead?.chapterKey || "",
+        adaptation: res?.adaptation || res?.manifest?.activeAdaptation || "",
+      };
+      ui.novelTreeCache.set(dir, info);
+      return info;
+    } catch {
+      return null;
+    }
+  }
+
+  async function applyKitChapterFilter(kit, keys) {
+    const clean = Array.isArray(keys) ? keys.filter(Boolean) : [];
+    if (!clean.length) {
+      ui.chapterFilterKeys = [];
+      ui.chapterFilterTitles = [];
+      ui.chapterMatch = null;
+      ui.selectedKeys.clear();
+      paint();
+      return;
+    }
+    const dir = linkedNovelDirOf(kit);
+    if (!dir) return;
+    ui.chapterFiltering = true;
+    paint();
+    try {
+      const treeInfo = await ensureNovelTreeForKit(kit);
+      const res = await api("POST", "/api/novel-studio/chapters/match-assets", {
+        dir,
+        adaptation: treeInfo?.adaptation || "",
+        assetKitId: kit.id,
+        chapterKeys: clean,
+      });
+      if (disposed || ui.activeKitId !== kit.id) return;
+      ui.chapterFilterKeys = res?.chapterKeys || clean;
+      ui.chapterFilterTitles = res?.chapterTitles || [];
+      ui.chapterMatch = {
+        charIds: new Set(res?.kit?.charIds || []),
+        propIds: new Set(res?.kit?.propIds || []),
+        sceneIds: new Set(res?.kit?.sceneIds || []),
+      };
+      ui.selectedKeys.clear();
+    } catch (e) {
+      toast(e?.message || "章节资产匹配失败", { type: "error" });
+    } finally {
+      ui.chapterFiltering = false;
+      if (!disposed) paint();
+    }
+  }
+
+  async function openKitChapterPicker(kit) {
+    const info = await ensureNovelTreeForKit(kit);
+    if (!info || !info.flatChapters.length) {
+      toast("未找到关联小说章节目录", { type: "warn" });
+      return;
+    }
+    const curKey = (retNovelCtx && retNovelCtx.projectDir === info.dir && retNovelCtx.chapterKey) || info.lastReadKey || "";
+    openChapterFilterModal({
+      title: `📖 按章节筛选 · ${kit.name}`,
+      subtitle: "筛选后仅浏览选定章节涉及的角色、道具与场景，可直接对当前视图全选或批量生图。",
+      volumes: info.volumes,
+      flatChapters: info.flatChapters,
+      selectedKeys: ui.chapterFilterKeys,
+      currentChapterKey: curKey,
+      onApply: (keys) => void applyKitChapterFilter(kit, keys),
+    });
+  }
+
+  function isKitItemInChapterFilter(kind, item) {
+    if (!ui.chapterMatch) return true;
+    if (ui.chapterFilterKeys.length > 0 && Array.isArray(item?.chapterKeys)) {
+      if (item.chapterKeys.some((k) => ui.chapterFilterKeys.includes(k))) return true;
+    }
+    if (kind === "character") return ui.chapterMatch.charIds.has(item.id);
+    if (kind === "prop") return ui.chapterMatch.propIds.has(item.id);
+    if (kind === "scene") return ui.chapterMatch.sceneIds.has(item.id);
+    return false; // when filtering by novel chapters, hide unrelated refs/prompts unless searching
+  }
+
   async function loadActiveKit() {
     if (!ui.activeKitId) return;
+    ui.chapterFilterKeys = [];
+    ui.chapterFilterTitles = [];
+    ui.chapterMatch = null;
     try {
       const res = await api("GET", `/api/asset-kits/${encodeURIComponent(ui.activeKitId)}`);
       ui.activeKit = res?.kit || null;
@@ -1089,6 +1214,9 @@ export async function renderAssetKits(root, ctx, params = {}) {
       ui.activeKit = null;
     }
     paint();
+    if (ui.activeKit && linkedNovelDirOf(ui.activeKit)) {
+      void ensureNovelTreeForKit(ui.activeKit);
+    }
     void pollBatchGenStatus().then(() => {
       if (ui.batchGenJob?.status === "running" && ui.batchGenJob.kitId === ui.activeKitId && !ui.batchGenPollTimer) {
         ui.batchGenPollTimer = setInterval(() => void pollBatchGenStatus(), 2000);
@@ -2465,13 +2593,19 @@ export async function renderAssetKits(root, ctx, params = {}) {
         )
       );
 
+      const visCharsAll = (kit.characters || []).filter((c) => isKitItemInChapterFilter("character", c));
+      const visPropsAll = (kit.props || []).filter((p) => isKitItemInChapterFilter("prop", p));
+      const visScenesAll = (kit.scenes || []).filter((s) => isKitItemInChapterFilter("scene", s));
+      const visRefsAll = ui.chapterMatch ? [] : (kit.refs || []);
+      const visPromptsAll = ui.chapterMatch ? [] : (kit.prompts || []);
+
       const counts = {
-        all: (kit.characters?.length || 0) + (kit.props?.length || 0) + (kit.scenes?.length || 0) + (kit.refs?.length || 0) + (kit.prompts?.length || 0),
-        character: kit.characters?.length || 0,
-        prop: kit.props?.length || 0,
-        scene: kit.scenes?.length || 0,
-        ref: kit.refs?.length || 0,
-        prompt: kit.prompts?.length || 0,
+        all: visCharsAll.length + visPropsAll.length + visScenesAll.length + visRefsAll.length + visPromptsAll.length,
+        character: visCharsAll.length,
+        prop: visPropsAll.length,
+        scene: visScenesAll.length,
+        ref: visRefsAll.length,
+        prompt: visPromptsAll.length,
       };
       const tabBar = el("div", { class: "tabs ak-tabs" },
         ...KIND_TABS.map((t) => el("button", {
@@ -2622,30 +2756,30 @@ export async function renderAssetKits(root, ctx, params = {}) {
         };
 
         if (ui.tab === "all" || ui.tab === "character") {
-          (kit.characters || []).filter((c) => matchText(c.name, c.roleTag, c.appearance, (c.aliases || []).join(" "))).forEach((ch) => {
+          visCharsAll.filter((c) => matchText(c.name, c.roleTag, c.appearance, (c.aliases || []).join(" "))).forEach((ch) => {
             const lookCnt = Array.isArray(ch.looks) ? ch.looks.length : 1;
             const voice = (ch.voiceId || ch.voicePrompt) ? " 🎙️" : "";
             pushCard("character", ch, getCharacterThumb(ch), `${ch.name}${voice}`, ch.roleTag || "角色", lookCnt > 1 ? `${lookCnt} 套造型` : "角色");
           });
         }
         if (ui.tab === "all" || ui.tab === "prop") {
-          (kit.props || []).filter((p) => matchText(p.name, p.description)).forEach((pr) => {
+          visPropsAll.filter((p) => matchText(p.name, p.description)).forEach((pr) => {
             pushCard("prop", pr, getPropThumb(pr), pr.name, pr.inscription ? `铭文: ${pr.inscription}` : "道具", "道具");
           });
         }
         if (ui.tab === "all" || ui.tab === "scene") {
-          (kit.scenes || []).filter((s) => matchText(s.name, s.description)).forEach((sc) => {
+          visScenesAll.filter((s) => matchText(s.name, s.description)).forEach((sc) => {
             const vc = Array.isArray(sc.variants) ? sc.variants.length : 0;
             pushCard("scene", sc, getSceneThumb(sc), sc.name, "场景", vc > 1 ? `${vc} 变体` : "场景");
           });
         }
         if (ui.tab === "all" || ui.tab === "ref") {
-          (kit.refs || []).filter((r) => matchText(r.name, r.note, r.category, (r.tags || []).join(" "))).forEach((rf) => {
+          visRefsAll.filter((r) => matchText(r.name, r.note, r.category, (r.tags || []).join(" "))).forEach((rf) => {
             pushCard("ref", rf, rf.image, rf.name, rf.category && rf.category !== "other" ? rf.category : "参考图", "参考图");
           });
         }
         if (ui.tab === "all") {
-          (kit.prompts || []).filter((p) => matchText(p.title, p.content)).forEach((pm) => {
+          visPromptsAll.filter((p) => matchText(p.title, p.content)).forEach((pm) => {
             pushCard("prompt", pm, "", pm.title, promptCategoryLabel(pm.category), "提示词");
           });
         }
@@ -2685,14 +2819,36 @@ export async function renderAssetKits(root, ctx, params = {}) {
       const allVisChecked = visibleKeys.length > 0 && visibleKeys.every((k) => ui.selectedKeys.has(k));
       const selCount = ui.selectedKeys.size;
       const selGenKeys = new Set(Array.from(ui.selectedKeys).filter((k) => k.startsWith("character:") || k.startsWith("prop:") || k.startsWith("scene:")));
-      const missingImgCount = (kit.characters || []).filter((c) => !getCharacterThumb(c)).length
-        + (kit.props || []).filter((p) => !getPropThumb(p)).length
-        + (kit.scenes || []).filter((s) => !getSceneThumb(s)).length;
-      const genCapableCount = (kit.characters?.length || 0) + (kit.props?.length || 0) + (kit.scenes?.length || 0);
+      const missingImgCount = visCharsAll.filter((c) => !getCharacterThumb(c)).length
+        + visPropsAll.filter((p) => !getPropThumb(p)).length
+        + visScenesAll.filter((s) => !getSceneThumb(s)).length;
+      const genCapableCount = visCharsAll.length + visPropsAll.length + visScenesAll.length;
       const isBatchGenRunning = ui.batchGenJob?.status === "running" && ui.batchGenJob.kitId === kit.id;
+      const hasLinkedNovel = Boolean(linkedNovelDirOf(kit));
+      const kitChChip = ui.chapterFilterKeys.length > 0 ? el("span", {
+        class: "ak-ch-filter-chip",
+        title: ui.chapterFilterTitles.join("、"),
+      },
+        el("span", null, `📖 仅看 ${ui.chapterFilterKeys.length} 章${ui.chapterFilterKeys.length === 1 && ui.chapterFilterTitles[0] ? `（${ui.chapterFilterTitles[0].slice(0, 12)}）` : ""}`),
+        el("button", {
+          type: "button",
+          class: "pc-link-btn",
+          style: { fontSize: "11px", lineHeight: 1, padding: "0 2px" },
+          title: "清除章节筛选，查看整库全部资产",
+          onClick: () => void applyKitChapterFilter(kit, []),
+        }, "✕")
+      ) : null;
       const toolbar = el("div", { class: "row ak-toolbar", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
         el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
           itemSearch,
+          hasLinkedNovel ? el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            disabled: ui.chapterFiltering,
+            title: "仅浏览所选小说章节（可多选）涉及的角色、道具与场景",
+            onClick: () => void openKitChapterPicker(kit),
+          }, ui.chapterFiltering ? "筛选中…" : (ui.chapterFilterKeys.length > 0 ? `📖 改选章节 (${ui.chapterFilterKeys.length})` : "📖 按章节筛选")) : null,
+          kitChChip,
           ui.tab === "prompt" ? el("select", {
             class: "select select-sm",
             onChange: (e) => { ui.promptCat = e.target.value; paint(); },
