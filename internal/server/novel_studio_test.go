@@ -392,6 +392,9 @@ func TestNovelStudioAssetScanDeleteAndBlock(t *testing.T) {
 		Props: []scannedAssetSimple{
 			{ID: "sp_drop", Name: "破木凳", Scope: "ephemeral"},
 		},
+		Scenes: []scannedAssetSimple{
+			{ID: "ss_drop", Name: "废弃土屋", Scope: "ephemeral"},
+		},
 	})
 
 	// Remove prop without blocking
@@ -402,16 +405,21 @@ func TestNovelStudioAssetScanDeleteAndBlock(t *testing.T) {
 		t.Fatalf("unexpected prop delete result: %+v", r1)
 	}
 
-	// Remove character AND block (including alias)
+	// Batch remove character + scene AND block (including alias)
 	r2 := call("POST", "/api/novel-studio/assets/scan/delete", map[string]any{
-		"dir": projDir, "kind": "character", "id": "sc_drop", "name": "路人甲", "block": true,
+		"dir": projDir,
+		"items": []map[string]any{
+			{"kind": "character", "id": "sc_drop", "name": "路人甲"},
+			{"kind": "scene", "id": "ss_drop", "name": "废弃土屋"},
+		},
+		"block": true,
 	})
-	if r2["removed"] != true || r2["blocked"] != true {
-		t.Fatalf("unexpected char block delete result: %+v", r2)
+	if r2["removed"] != true || r2["blocked"] != true || r2["removedCount"] != float64(2) {
+		t.Fatalf("unexpected batch block delete result: %+v", r2)
 	}
 
 	rep := loadNovelLastScan(projDir)
-	if len(rep.Characters) != 1 || rep.Characters[0].Name != "林遥" || len(rep.Props) != 0 {
+	if len(rep.Characters) != 1 || rep.Characters[0].Name != "林遥" || len(rep.Props) != 0 || len(rep.Scenes) != 0 {
 		t.Fatalf("unexpected remaining report: %+v", rep)
 	}
 
@@ -424,6 +432,9 @@ func TestNovelStudioAssetScanDeleteAndBlock(t *testing.T) {
 	joined := strings.Join(kit.Tombstones.Characters, ",")
 	if !strings.Contains(joined, "路人甲") || !strings.Contains(joined, "灰衣杂役") {
 		t.Fatalf("expected name and alias in tombstones, got %v", kit.Tombstones.Characters)
+	}
+	if !strings.Contains(strings.Join(kit.Tombstones.Scenes, ","), "废弃土屋") {
+		t.Fatalf("expected scene in tombstones, got %v", kit.Tombstones.Scenes)
 	}
 	if len(kit.Tombstones.Props) != 0 {
 		t.Fatalf("expected no prop tombstones for block=false, got %v", kit.Tombstones.Props)

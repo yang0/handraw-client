@@ -359,6 +359,47 @@ export function renderNovelAssetsScan(host, {
     );
   }
 
+  function promptBatchDeleteScanItems(entries) {
+    if (!entries?.length) return;
+    const count = entries.length;
+    const run = async (block, btn) => {
+      if (btn) { btn.disabled = true; btn.textContent = "删除中…"; }
+      try {
+        const res = await api("POST", "/api/novel-studio/assets/scan/delete", {
+          dir: projectDir,
+          items: entries.map(({ kind, item }) => ({ kind, id: item?.id || "", name: item?.name || "" })),
+          block,
+        });
+        if (st.report) {
+          const dropSet = new Set(entries.map(({ item }) => item));
+          st.report.characters = (st.report.characters || []).filter((x) => !dropSet.has(x));
+          st.report.props = (st.report.props || []).filter((x) => !dropSet.has(x));
+          st.report.scenes = (st.report.scenes || []).filter((x) => !dropSet.has(x));
+        }
+        closeModal();
+        paint();
+        if (block) {
+          toast(res?.blocked ? `✓ 已删除 ${count} 项并加入屏蔽名单（下次重扫不再出现）` : `已从列表移除 ${count} 项（尚未关联资产库，暂未写入屏蔽名单）`);
+        } else {
+          toast(`✓ 已从扫描结果移除 ${count} 项`);
+        }
+      } catch (e) {
+        if (btn) { btn.disabled = false; btn.textContent = block ? `删除并屏蔽 (${count})` : `仅从列表移除 (${count})`; }
+        toast(`批量删除失败：${e?.message || "请重试"}`, { type: "error" });
+      }
+    };
+    const cancelBtn = el("button", { type: "button", class: "btn btn-sm", onClick: () => closeModal() }, "取消");
+    const removeBtn = el("button", { type: "button", class: "btn btn-sm", onClick: () => void run(false, removeBtn) }, `仅从列表移除 (${count})`);
+    const blockBtn = el("button", { type: "button", class: "btn btn-sm btn-danger", onClick: () => void run(true, blockBtn) }, `删除并屏蔽 (${count})`);
+    showModal(
+      `批量删除选中的 ${count} 项`,
+      el("p", { class: "muted", style: { margin: 0, fontSize: "13px", lineHeight: "1.6" } },
+        "「仅从列表移除」只从当前扫描结果中删除；「删除并屏蔽」还会写入关联资产库的屏蔽名单，以后重新扫描时自动跳过（不影响已写入资产库的正式条目）。"
+      ),
+      [cancelBtn, removeBtn, blockBtn]
+    );
+  }
+
   async function applyReport(goToKit = false) {
     if (!st.report || st.applying) return;
     st.applying = true;
@@ -570,6 +611,31 @@ export function renderNovelAssetsScan(host, {
     const selProps = (rep.props || []).filter((p) => p.selected).length;
     const selScenes = (rep.scenes || []).filter((s) => s.selected).length;
 
+    const isVisible = (it) => st.showEphemeral || it.scope !== "ephemeral";
+    const visibleEntries = [
+      ...humans.filter(({ c }) => isVisible(c)).map(({ c }) => ({ kind: "character", item: c })),
+      ...creatures.filter(({ c }) => isVisible(c)).map(({ c }) => ({ kind: "creature", item: c })),
+      ...(rep.props || []).filter(isVisible).map((p) => ({ kind: "prop", item: p })),
+      ...(rep.scenes || []).filter(isVisible).map((s) => ({ kind: "scene", item: s })),
+    ];
+    const visibleSelected = visibleEntries.filter((e) => e.item.selected);
+    const allVisibleSelected = visibleEntries.length > 0 && visibleSelected.length === visibleEntries.length;
+
+    const makeSectionSelectBtn = (items) => {
+      const vis = (items || []).filter(isVisible);
+      if (!vis.length) return null;
+      const allSel = vis.every((x) => x.selected);
+      return el("button", {
+        type: "button",
+        class: "pc-link-btn",
+        style: { fontSize: "11.5px" },
+        onClick: () => {
+          vis.forEach((x) => { x.selected = !allSel; });
+          paint();
+        },
+      }, allSel ? "取消全选" : "全选");
+    };
+
     const actionBar = el("div", { class: "nsas-action-bar" },
       el("div", { class: "row", style: { gap: "10px", alignItems: "center", flexWrap: "wrap" } },
         el("strong", null, `扫描结果：${rep.scopeLabel || ""}`),
@@ -579,9 +645,25 @@ export function renderNovelAssetsScan(host, {
           class: "pc-link-btn",
           style: { fontSize: "12px" },
           onClick: () => { st.showEphemeral = !st.showEphemeral; paint(); },
-        }, st.showEphemeral ? `隐藏龙套 (${ephCnt})` : `展开已折叠龙套 (${ephCnt})`) : null
+        }, st.showEphemeral ? `隐藏龙套 (${ephCnt})` : `展开已折叠龙套 (${ephCnt})`) : null,
+        visibleEntries.length > 0 ? el("button", {
+          type: "button",
+          class: "pc-link-btn",
+          style: { fontSize: "12px" },
+          onClick: () => {
+            visibleEntries.forEach((e) => { e.item.selected = !allVisibleSelected; });
+            paint();
+          },
+        }, allVisibleSelected ? "取消全选" : `全选当前 (${visibleEntries.length})`) : null
       ),
-      el("div", { class: "row", style: { gap: "8px" } },
+      el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap" } },
+        el("button", {
+          type: "button",
+          class: "btn btn-sm btn-danger",
+          disabled: visibleSelected.length === 0 || st.applying,
+          title: "删除当前已勾选的可见条目（可选同时加入屏蔽名单）",
+          onClick: () => promptBatchDeleteScanItems(visibleSelected),
+        }, `🗑 删除已选 (${visibleSelected.length})`),
         el("button", { type: "button", class: "btn btn-sm", disabled: st.applying, onClick: () => void applyReport(false) }, st.applying ? "写入中…" : "✓ 写入资产库"),
         el("button", { type: "button", class: "btn btn-sm btn-primary", disabled: st.applying, onClick: () => void applyReport(true) }, "✓ 写入并去资产库定妆 →")
       )
@@ -768,16 +850,29 @@ export function renderNovelAssetsScan(host, {
         ));
       });
       if (!g.childNodes.length) return null;
-      return el("section", { class: "col", style: { gap: "8px" } }, el("h3", { class: "nsas-sec-title" }, title), g);
+      return el("section", { class: "col", style: { gap: "8px" } },
+        el("div", { class: "row", style: { gap: "8px", alignItems: "baseline" } },
+          el("h3", { class: "nsas-sec-title" }, title),
+          makeSectionSelectBtn(items)
+        ),
+        g
+      );
     };
 
     root.append(
       actionBar,
-      el("section", { class: "col", style: { gap: "8px" } }, el("h3", { class: "nsas-sec-title" }, `👤 人物角色（${humans.length}）`), charGrid),
+      el("section", { class: "col", style: { gap: "8px" } },
+        el("div", { class: "row", style: { gap: "8px", alignItems: "baseline" } },
+          el("h3", { class: "nsas-sec-title" }, `👤 人物角色（${humans.length}）`),
+          makeSectionSelectBtn(humans.map(({ c }) => c))
+        ),
+        charGrid
+      ),
       creatures.length > 0 && creatureGrid.childNodes.length > 0
         ? el("section", { class: "col", style: { gap: "8px" } },
-            el("div", { class: "row", style: { gap: "8px", alignItems: "baseline" } },
+            el("div", { class: "row", style: { gap: "8px", alignItems: "baseline", flexWrap: "wrap" } },
               el("h3", { class: "nsas-sec-title" }, `🐾 妖兽 / 灵兽 / 坐骑（${creatures.length}）`),
+              makeSectionSelectBtn(creatures.map(({ c }) => c)),
               el("span", { class: "muted", style: { fontSize: "11.5px" } }, "写入资产库后同样生成独立定妆三视图，方便跨章保持一致")
             ),
             creatureGrid

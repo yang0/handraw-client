@@ -573,13 +573,20 @@ func (s *Server) novelStudioAssetScanApply(_ http.ResponseWriter, r *http.Reques
 	}, nil
 }
 
+type scanDeleteTarget struct {
+	Kind string `json:"kind"` // character | creature | prop | scene
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
 func (s *Server) novelStudioAssetScanDelete(_ http.ResponseWriter, r *http.Request) (any, error) {
 	var body struct {
-		Dir   string `json:"dir"`
-		Kind  string `json:"kind"` // character | creature | prop | scene
-		ID    string `json:"id"`
-		Name  string `json:"name"`
-		Block bool   `json:"block"` // also append to linked AssetKit tombstones
+		Dir   string             `json:"dir"`
+		Kind  string             `json:"kind"` // character | creature | prop | scene (single)
+		ID    string             `json:"id"`
+		Name  string             `json:"name"`
+		Items []scanDeleteTarget `json:"items"` // optional batch targets
+		Block bool               `json:"block"` // also append to linked AssetKit tombstones
 	}
 	if err := decode(r, &body); err != nil {
 		return nil, err
@@ -588,91 +595,121 @@ func (s *Server) novelStudioAssetScanDelete(_ http.ResponseWriter, r *http.Reque
 	if err != nil {
 		return nil, err
 	}
-	kind := strings.ToLower(strings.TrimSpace(body.Kind))
-	id := strings.TrimSpace(body.ID)
-	name := strings.TrimSpace(body.Name)
-	if id == "" && name == "" {
+	targets := body.Items
+	if len(targets) == 0 && (strings.TrimSpace(body.ID) != "" || strings.TrimSpace(body.Name) != "") {
+		targets = []scanDeleteTarget{{Kind: body.Kind, ID: body.ID, Name: body.Name}}
+	}
+	if len(targets) == 0 {
 		return nil, bad("缺少要删除的条目 ID 或名称")
 	}
 
-	matchItem := func(itemID, itemName string) bool {
-		if id != "" && itemID == id {
-			return true
+	charIDs, charNames := map[string]bool{}, map[string]bool{}
+	propIDs, propNames := map[string]bool{}, map[string]bool{}
+	sceneIDs, sceneNames := map[string]bool{}, map[string]bool{}
+	var blockChars, blockProps, blockScenes []string
+
+	for _, t := range targets {
+		k := strings.ToLower(strings.TrimSpace(t.Kind))
+		id := strings.TrimSpace(t.ID)
+		name := strings.TrimSpace(t.Name)
+		if id == "" && name == "" {
+			continue
 		}
-		if name != "" && normEntityKey(itemName) == normEntityKey(name) {
-			return true
+		nk := normEntityKey(name)
+		switch k {
+		case "character", "creature", "":
+			if id != "" {
+				charIDs[id] = true
+			}
+			if nk != "" {
+				charNames[nk] = true
+				blockChars = append(blockChars, name)
+			}
+		case "prop":
+			if id != "" {
+				propIDs[id] = true
+			}
+			if nk != "" {
+				propNames[nk] = true
+				blockProps = append(blockProps, name)
+			}
+		case "scene":
+			if id != "" {
+				sceneIDs[id] = true
+			}
+			if nk != "" {
+				sceneNames[nk] = true
+				blockScenes = append(blockScenes, name)
+			}
+		default:
+			return nil, bad("不支持的资产类型：" + k)
 		}
-		return false
 	}
 
-	removed := false
-	removedName := name
-	var removedAliases []string
+	removedCount := 0
 	if rep := loadNovelLastScan(projAbs); rep != nil {
-		switch kind {
-		case "character", "creature", "":
-			kind = "character"
+		if len(charIDs) > 0 || len(charNames) > 0 {
 			kept := make([]scannedAssetCharacter, 0, len(rep.Characters))
 			for _, c := range rep.Characters {
-				if !removed && matchItem(c.ID, c.Name) {
-					removed = true
+				if (c.ID != "" && charIDs[c.ID]) || (c.Name != "" && charNames[normEntityKey(c.Name)]) {
+					removedCount++
 					if c.Name != "" {
-						removedName = c.Name
+						blockChars = append(blockChars, c.Name)
 					}
-					removedAliases = append([]string(nil), c.Aliases...)
+					blockChars = append(blockChars, c.Aliases...)
 					continue
 				}
 				kept = append(kept, c)
 			}
 			rep.Characters = kept
-		case "prop":
+		}
+		if len(propIDs) > 0 || len(propNames) > 0 {
 			kept := make([]scannedAssetSimple, 0, len(rep.Props))
 			for _, pr := range rep.Props {
-				if !removed && matchItem(pr.ID, pr.Name) {
-					removed = true
+				if (pr.ID != "" && propIDs[pr.ID]) || (pr.Name != "" && propNames[normEntityKey(pr.Name)]) {
+					removedCount++
 					if pr.Name != "" {
-						removedName = pr.Name
+						blockProps = append(blockProps, pr.Name)
 					}
 					continue
 				}
 				kept = append(kept, pr)
 			}
 			rep.Props = kept
-		case "scene":
+		}
+		if len(sceneIDs) > 0 || len(sceneNames) > 0 {
 			kept := make([]scannedAssetSimple, 0, len(rep.Scenes))
 			for _, sc := range rep.Scenes {
-				if !removed && matchItem(sc.ID, sc.Name) {
-					removed = true
+				if (sc.ID != "" && sceneIDs[sc.ID]) || (sc.Name != "" && sceneNames[normEntityKey(sc.Name)]) {
+					removedCount++
 					if sc.Name != "" {
-						removedName = sc.Name
+						blockScenes = append(blockScenes, sc.Name)
 					}
 					continue
 				}
 				kept = append(kept, sc)
 			}
 			rep.Scenes = kept
-		default:
-			return nil, bad("不支持的资产类型：" + kind)
 		}
-		if removed {
+		if removedCount > 0 {
 			saveNovelLastScan(projAbs, rep)
 		}
 	}
 
 	blocked := false
-	if body.Block && removedName != "" && s.DB != nil {
+	if body.Block && (len(blockChars) > 0 || len(blockProps) > 0 || len(blockScenes) > 0) && s.DB != nil {
 		if m, _ := loadNovelStudioManifest(projAbs); m != nil && m.AssetKitID != "" {
 			s.assetKitMu.Lock()
 			kit, kErr := s.loadAssetKitDocUnlocked(m.AssetKitID)
 			if kErr == nil && kit != nil {
-				vals := append([]string{removedName}, removedAliases...)
-				switch kind {
-				case "character", "creature", "":
-					kit.Tombstones.Characters = appendTombstone(kit.Tombstones.Characters, vals...)
-				case "prop":
-					kit.Tombstones.Props = appendTombstone(kit.Tombstones.Props, vals...)
-				case "scene":
-					kit.Tombstones.Scenes = appendTombstone(kit.Tombstones.Scenes, vals...)
+				if len(blockChars) > 0 {
+					kit.Tombstones.Characters = appendTombstone(kit.Tombstones.Characters, blockChars...)
+				}
+				if len(blockProps) > 0 {
+					kit.Tombstones.Props = appendTombstone(kit.Tombstones.Props, blockProps...)
+				}
+				if len(blockScenes) > 0 {
+					kit.Tombstones.Scenes = appendTombstone(kit.Tombstones.Scenes, blockScenes...)
 				}
 				if _, sErr := s.saveAssetKitDocUnlocked(kit); sErr == nil {
 					blocked = true
@@ -682,5 +719,5 @@ func (s *Server) novelStudioAssetScanDelete(_ http.ResponseWriter, r *http.Reque
 		}
 	}
 
-	return map[string]any{"ok": true, "removed": removed, "blocked": blocked}, nil
+	return map[string]any{"ok": true, "removed": removedCount > 0, "removedCount": removedCount, "blocked": blocked}, nil
 }
