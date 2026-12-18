@@ -3,15 +3,56 @@ import { createTextModelPicker } from "../skills-ui.js";
 import { computeParagraphDiff } from "./article-diff.js";
 
 const RECIPE_PRESETS = [
-  ["comic_script", "沉浸漫剧剧本（画面+对白）"],
-  ["first_person_hook", "第一人称爆款推文"],
-  ["faithful_compact", "精简忠实版（去水40%）"],
-  ["suspense_fast", "悬疑快节奏版"],
-  ["custom", "自定义指令"],
+  {
+    id: "comic_script",
+    icon: "🎬",
+    label: "漫剧剧本",
+    desc: "强画面动作 + 精炼对白，直接配分镜",
+    placeholder: "补充改写要求（可选），如：重点突出动作神态、去掉多余心理旁白、每段不超过两句…",
+  },
+  {
+    id: "first_person_hook",
+    icon: "🔥",
+    label: "第一人称推文",
+    desc: "强代入感 + 开篇 3 秒钩子 + 卡点",
+    placeholder: "补充改写要求（可选），如：开头直接从冲突切入、口语化更强、结尾留悬念…",
+  },
+  {
+    id: "faithful_compact",
+    icon: "✂️",
+    label: "精简忠实",
+    desc: "忠于原著视角与文风，去水约 40%",
+    placeholder: "补充改写要求（可选），如：保留核心金句、只删重复铺垫与冗长环境描写…",
+  },
+  {
+    id: "suspense_fast",
+    icon: "⚡",
+    label: "悬疑快节奏",
+    desc: "放大冲突、反差与伏笔反转",
+    placeholder: "补充改写要求（可选），如：突出反派压迫感、加快转场节奏、制造两次小反转…",
+  },
+  {
+    id: "custom",
+    icon: "✏️",
+    label: "自定义",
+    desc: "完全按你的指令自由改写",
+    placeholder: "请输入你的改写要求，如：改成轻松吐槽风格，把反派写得更蠢萌，保留原著核心剧情…",
+  },
 ];
 
+const QUICK_CHIPS = [
+  "加强结尾卡点",
+  "更短更紧凑",
+  "突出画面动作细节",
+  "保留高光对白",
+  "去掉冗余心理描写",
+];
+
+const TARGET_RUNE_OPTIONS = [1200, 1800, 2500, 3500];
+
 /**
- * Adaptation & script rewrite studio with recipes, N:1 bundling, diff view, and batch AI rewrite (#662).
+ * Adaptation & script rewrite studio with visible recipe presets, inline prompt command bar,
+ * clean toolbar hierarchy, N:1 bundling, diff view, and batch AI rewrite (#662, #665).
  */
 export function renderNovelRewrite(host, {
   projectDir,
@@ -39,17 +80,39 @@ export function renderNovelRewrite(host, {
     rewriting: false,
     showOriginal: true,
     showDiff: false,
-    showRecipeBar: false,
+    cmdCollapsed: false,
+    moreMenuOpen: false,
     modelRef: modRes?.sceneModels?.article || modRes?.defaultTextModel || "",
     batchJob: null,
     pollTimer: null,
+    recipeSaveTimer: null,
   };
 
   const root = el("div", { class: "nsrw-shell" });
   host.appendChild(root);
 
+  const onDocClick = () => {
+    if (st.moreMenuOpen) {
+      st.moreMenuOpen = false;
+      paint();
+    }
+  };
+  document.addEventListener("click", onDocClick);
+
   function stopPoll() {
     if (st.pollTimer) { clearInterval(st.pollTimer); st.pollTimer = null; }
+  }
+
+  function scheduleRecipeSave() {
+    if (st.recipeSaveTimer) clearTimeout(st.recipeSaveTimer);
+    st.recipeSaveTimer = setTimeout(() => {
+      st.recipeSaveTimer = null;
+      void api("PUT", "/api/novel-studio/adaptations/recipe", {
+        dir: projectDir,
+        adaptation,
+        recipe: st.curRecipe,
+      }).catch(() => {});
+    }, 500);
   }
 
   async function pollBatchStatus() {
@@ -98,6 +161,7 @@ export function renderNovelRewrite(host, {
       st.dirty = false;
       if (!silent) toast("✓ 改写稿已保存");
       onTreeRefresh?.();
+      paint();
     } catch (e) {
       toast(e?.message || "保存改写稿失败", { type: "error" });
     } finally {
@@ -105,24 +169,16 @@ export function renderNovelRewrite(host, {
     }
   }
 
-  async function saveRecipe() {
-    try {
-      await api("PUT", "/api/novel-studio/adaptations/recipe", {
-        dir: projectDir,
-        adaptation,
-        recipe: st.curRecipe,
-      });
-      toast("✓ 改写配方已保存");
-    } catch (e) {
-      toast(e?.message || "保存配方失败", { type: "error" });
-    }
-  }
-
   async function runRewriteOne() {
     if (!chapterData || st.rewriting) return;
+    if (st.curRecipe.preset === "custom" && !(st.curRecipe.stylePrompt || "").trim()) {
+      toast("已选「自定义」配方，请先在输入框填写你的改写要求", { type: "warn" });
+      return;
+    }
     st.rewriting = true;
     paint();
     try {
+      if (st.recipeSaveTimer) { clearTimeout(st.recipeSaveTimer); st.recipeSaveTimer = null; }
       await api("PUT", "/api/novel-studio/adaptations/recipe", { dir: projectDir, adaptation, recipe: st.curRecipe }).catch(() => {});
       const res = await api("POST", "/api/novel-studio/rewrite/one", {
         dir: projectDir,
@@ -151,7 +207,7 @@ export function renderNovelRewrite(host, {
   function openNewAdaptationModal() {
     const nameIn = el("input", { class: "input", placeholder: "如：第一人称爽文版 / 精简解说版" });
     const presetSel = el("select", { class: "select" },
-      ...RECIPE_PRESETS.map(([id, lbl]) => el("option", { value: id }, lbl))
+      ...RECIPE_PRESETS.map((p) => el("option", { value: p.id }, `${p.icon} ${p.label} — ${p.desc}`))
     );
     let close = () => {};
     const dlg = showModal("新建改编本", el("div", { class: "col", style: { gap: "10px" } },
@@ -252,14 +308,23 @@ export function renderNovelRewrite(host, {
       el("option", { value: "range", selected: true }, "按章节序号区间"),
       el("option", { value: "volume" }, "整卷 / 整篇")
     );
-    scopeSel.addEventListener("change", () => { scope = scopeSel.value; });
+    const rangeRow = el("div", { class: "row", style: { gap: "8px", alignItems: "center" } }, el("span", { style: { minWidth: "56px", fontSize: "12.5px" } }, "区间"), el("span", null, "第"), fromIn, el("span", null, "到第"), toIn, el("span", null, "章"));
+    const volRow = el("div", { class: "row hidden", style: { gap: "8px", alignItems: "center" } }, el("span", { style: { minWidth: "56px", fontSize: "12.5px" } }, "分卷"), volSel);
+    scopeSel.addEventListener("change", () => {
+      scope = scopeSel.value;
+      rangeRow.classList.toggle("hidden", scope !== "range");
+      volRow.classList.toggle("hidden", scope !== "volume");
+    });
 
+    const curPreset = RECIPE_PRESETS.find((p) => p.id === st.curRecipe.preset) || RECIPE_PRESETS[0];
     let close = () => {};
     const dlg = showModal("📚 批量滚动改写", el("div", { class: "col", style: { gap: "12px" } },
-      el("span", { class: "muted", style: { fontSize: "12px" } }, "将使用当前改编本配方顺序改写，自动滚动传递上一章衔接摘要并每章落盘，中途可随时暂停。"),
-      el("label", { class: "row", style: { gap: "8px", alignItems: "center" } }, el("span", { style: { minWidth: "60px", fontSize: "12.5px" } }, "范围"), scopeSel),
-      el("div", { class: "row", style: { gap: "8px", alignItems: "center" } }, el("span", { style: { minWidth: "60px", fontSize: "12.5px" } }, "区间"), el("span", null, "第"), fromIn, el("span", null, "到第"), toIn, el("span", null, "章")),
-      el("div", { class: "row", style: { gap: "8px", alignItems: "center" } }, el("span", { style: { minWidth: "60px", fontSize: "12.5px" } }, "分卷"), volSel),
+      el("div", { class: "pc-art-link-banner" },
+        el("span", null, `将沿用当前配方：${curPreset.icon} ${curPreset.label}（约 ${st.curRecipe.targetRunes || 1800} 字/章），自动传递前情提要并逐章落盘。`)
+      ),
+      el("label", { class: "row", style: { gap: "8px", alignItems: "center" } }, el("span", { style: { minWidth: "56px", fontSize: "12.5px" } }, "范围"), scopeSel),
+      rangeRow,
+      volRow,
       el("label", { class: "row", style: { gap: "6px", alignItems: "center", fontSize: "12.5px" } }, skipChk, el("span", null, "跳过已有改写稿的章节"))
     ), [
       { label: "取消", onClick: () => close() },
@@ -301,12 +366,38 @@ export function renderNovelRewrite(host, {
     close = dlg?._closeSelf || (() => dlg?.close?.());
   }
 
+  function appendQuickChip(text) {
+    const cur = (st.curRecipe.stylePrompt || "").trim();
+    if (cur.includes(text)) return;
+    st.curRecipe.stylePrompt = cur ? `${cur}；${text}` : text;
+    scheduleRecipeSave();
+    paint();
+  }
+
   function paint() {
     clear(root);
-    const adaptSel = el("select", { class: "select select-sm", "aria-label": "切换改编本" },
+    const curPreset = RECIPE_PRESETS.find((p) => p.id === st.curRecipe.preset) || RECIPE_PRESETS[0];
+    const hasDraft = Boolean((st.draft || "").trim());
+
+    // 1. Calm, focused topbar (Adaptation version on left; Save + Turn Comic on right; low-frequency items in "···" menu)
+    const adaptSel = el("select", { class: "select select-sm nsrw-adapt-sel", "aria-label": "切换改编本" },
       ...adaptations.map((a) => el("option", { value: a, selected: a === adaptation }, `📝 ${a}`))
     );
     adaptSel.addEventListener("change", () => onAdaptationSwitch?.(adaptSel.value));
+
+    const moreWrap = el("div", { class: "nsrw-more-wrap" },
+      el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        title: "更多改编操作",
+        onClick: (e) => { e.stopPropagation(); st.moreMenuOpen = !st.moreMenuOpen; paint(); },
+      }, "＋ 管理 ▾"),
+      st.moreMenuOpen ? el("div", { class: "nsrw-more-menu", onClick: (e) => e.stopPropagation() },
+        el("button", { type: "button", class: "nsrw-menu-item", onClick: () => { st.moreMenuOpen = false; openNewAdaptationModal(); } }, "📝 新建改编本（如第一人称版）"),
+        el("button", { type: "button", class: "nsrw-menu-item", onClick: () => { st.moreMenuOpen = false; openBundleModal(); } }, "📦 新建 N:1 合集（多章合 1 集）"),
+        el("button", { type: "button", class: "nsrw-menu-item", onClick: () => { st.moreMenuOpen = false; openBatchRewriteModal(); } }, "📚 批量改写多章 / 整卷")
+      ) : null
+    );
 
     const modelWrap = el("div", { class: "row", style: { alignItems: "center" } });
     try {
@@ -314,44 +405,138 @@ export function renderNovelRewrite(host, {
       if (mp?.el) modelWrap.append(mp.el);
     } catch {}
 
+    const saveStatus = el("button", {
+      type: "button",
+      class: "btn btn-sm",
+      disabled: !chapterData || st.saving || (!st.dirty && hasDraft),
+      onClick: () => void saveDraft(false),
+    }, st.saving ? "保存中…" : (st.dirty ? "💾 保存*" : (hasDraft ? "✓ 已保存" : "💾 保存")));
+
     const topbar = el("div", { class: "nsrw-topbar" },
-      el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
+      el("div", { class: "row", style: { gap: "8px", alignItems: "center" } },
         adaptSel,
-        el("button", { type: "button", class: "btn btn-sm", onClick: openNewAdaptationModal }, "＋ 新改编本"),
-        el("button", { type: "button", class: "btn btn-sm", onClick: openBundleModal }, "＋ N:1 合集"),
-        el("button", { type: "button", class: "btn btn-sm" + (st.showRecipeBar ? " btn-primary" : ""), onClick: () => { st.showRecipeBar = !st.showRecipeBar; paint(); } }, "⚙️ 改写配方"),
+        moreWrap,
         modelWrap
       ),
-      el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
-        el("button", { type: "button", class: "btn btn-sm" + (st.showOriginal ? " is-active" : ""), onClick: () => { st.showOriginal = !st.showOriginal; paint(); } }, st.showOriginal ? "隐藏原作" : "显示原作"),
-        el("button", { type: "button", class: "btn btn-sm" + (st.showDiff ? " btn-primary" : ""), onClick: () => { st.showDiff = !st.showDiff; paint(); } }, "🔍 对比改动"),
-        el("button", { type: "button", class: "btn btn-sm", onClick: openBatchRewriteModal }, "📚 批量改写"),
-        el("button", { type: "button", class: "btn btn-sm btn-primary", disabled: !chapterData || st.rewriting, onClick: () => void runRewriteOne() }, st.rewriting ? "⏳ AI 改写中…" : "✨ AI 改写本章"),
-        el("button", { type: "button", class: "btn btn-sm", disabled: !chapterData || st.saving, onClick: () => void saveDraft(false) }, "💾 保存"),
-        el("button", { type: "button", class: "btn btn-sm btn-primary", disabled: !chapterData, onClick: async () => { if (st.dirty) await saveDraft(true); onTurnComic?.(); } }, "🎨 转漫画")
+      el("div", { class: "row", style: { gap: "8px", alignItems: "center" } },
+        saveStatus,
+        el("button", {
+          type: "button",
+          class: "btn btn-sm btn-primary",
+          disabled: !chapterData,
+          onClick: async () => { if (st.dirty) await saveDraft(true); onTurnComic?.(); },
+        }, "🎨 转漫画 →")
       )
     );
 
-    const recipeBar = st.showRecipeBar ? (() => {
-      const pSel = el("select", { class: "select select-sm" },
-        ...RECIPE_PRESETS.map(([id, lbl]) => el("option", { value: id, selected: st.curRecipe.preset === id }, lbl))
-      );
-      pSel.addEventListener("change", () => { st.curRecipe.preset = pSel.value; });
-      const tIn = el("input", { class: "input", type: "number", min: "500", max: "8000", step: "100", value: String(st.curRecipe.targetRunes || 1800), style: { width: "90px", height: "30px" } });
-      tIn.addEventListener("input", () => { st.curRecipe.targetRunes = Number(tIn.value) || 1800; });
-      const spIn = el("input", { class: "input", style: { flex: "1", minWidth: "240px", height: "30px" }, placeholder: "自定义改写指令（如：去掉多余旁白、每段不超过两句话、增强反差感…）", value: st.curRecipe.stylePrompt || "" });
-      spIn.addEventListener("input", () => { st.curRecipe.stylePrompt = spIn.value; });
-      return el("div", { class: "nsrw-recipe-bar" },
-        el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
-          el("span", { class: "muted", style: { fontSize: "12px" } }, "配方"), pSel,
-          el("span", { class: "muted", style: { fontSize: "12px" } }, "目标字数"), tIn,
-          spIn,
-          el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => void saveRecipe() }, "保存配方")
+    // 2. Always-visible, elegant AI Rewrite Command Card (presets + prompt input + primary CTA together!)
+    const cmdCard = st.cmdCollapsed
+      ? el("div", { class: "nsrw-cmd-mini", onClick: () => { st.cmdCollapsed = false; paint(); } },
+          el("div", { class: "row", style: { gap: "8px", alignItems: "center", minWidth: "0" } },
+            el("span", { class: "nsrw-preset-tag" }, `${curPreset.icon} ${curPreset.label}`),
+            el("span", { class: "muted", style: { fontSize: "12px" } }, `约 ${st.curRecipe.targetRunes || 1800} 字`),
+            st.curRecipe.stylePrompt ? el("span", { class: "muted nsrw-cmd-preview" }, `· ${st.curRecipe.stylePrompt}`) : null
+          ),
+          el("div", { class: "row", style: { gap: "6px" } },
+            el("button", {
+              type: "button",
+              class: "btn btn-sm btn-primary",
+              disabled: !chapterData || st.rewriting,
+              onClick: (e) => { e.stopPropagation(); void runRewriteOne(); },
+            }, st.rewriting ? "⏳ 改写中…" : (hasDraft ? "↻ 重新改写" : "✨ AI 改写")),
+            el("button", { type: "button", class: "pc-link-btn", style: { fontSize: "12px" } }, "展开配方与要求 ▾")
+          )
         )
-      );
-    })() : null;
+      : (() => {
+          const presetRow = el("div", { class: "nsrw-preset-row" },
+            ...RECIPE_PRESETS.map((p) => el("button", {
+              type: "button",
+              class: "nsrw-preset-pill" + (st.curRecipe.preset === p.id ? " is-active" : ""),
+              title: p.desc,
+              onClick: () => {
+                st.curRecipe.preset = p.id;
+                scheduleRecipeSave();
+                paint();
+              },
+            },
+              el("span", null, p.icon),
+              el("span", { class: "nsrw-preset-lbl" }, p.label)
+            ))
+          );
 
-    const batchBanner = st.batchJob?.status === "running" ? el("div", { class: "pc-art-link-banner", style: { margin: "8px 16px 0" } },
+          const lenSel = el("select", { class: "select select-sm nsrw-len-sel", title: "改写目标字数", "aria-label": "目标字数" },
+            ...TARGET_RUNE_OPTIONS.map((n) => el("option", { value: String(n), selected: (st.curRecipe.targetRunes || 1800) === n }, `约 ${n} 字`)),
+            ...(!TARGET_RUNE_OPTIONS.includes(st.curRecipe.targetRunes || 1800) ? [el("option", { value: String(st.curRecipe.targetRunes), selected: true }, `约 ${st.curRecipe.targetRunes} 字`)] : [])
+          );
+          lenSel.addEventListener("change", () => {
+            st.curRecipe.targetRunes = Number(lenSel.value) || 1800;
+            scheduleRecipeSave();
+          });
+
+          const promptTa = el("textarea", {
+            class: "textarea nsrw-prompt-input",
+            rows: "2",
+            placeholder: curPreset.placeholder,
+          }, st.curRecipe.stylePrompt || "");
+          promptTa.addEventListener("input", () => {
+            st.curRecipe.stylePrompt = promptTa.value;
+            scheduleRecipeSave();
+          });
+          promptTa.addEventListener("keydown", (e) => {
+            if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+              e.preventDefault();
+              void runRewriteOne();
+            }
+          });
+
+          return el("div", { class: "nsrw-cmd-card" },
+            el("div", { class: "nsrw-cmd-head" },
+              el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap", flex: "1" } },
+                el("span", { class: "nsrw-cmd-label" }, "改写配方"),
+                presetRow,
+                el("span", { class: "muted", style: { fontSize: "11.5px" } }, curPreset.desc)
+              ),
+              el("div", { class: "row", style: { gap: "8px", alignItems: "center" } },
+                lenSel,
+                el("button", {
+                  type: "button",
+                  class: "pc-link-btn",
+                  style: { fontSize: "11.5px" },
+                  onClick: () => { st.cmdCollapsed = true; paint(); },
+                }, "收起 ▴")
+              )
+            ),
+            el("div", { class: "nsrw-cmd-input-row" },
+              promptTa,
+              el("div", { class: "nsrw-cmd-cta-col" },
+                el("button", {
+                  type: "button",
+                  class: "btn btn-primary nsrw-run-btn",
+                  disabled: !chapterData || st.rewriting,
+                  title: "快捷键 Ctrl+Enter",
+                  onClick: () => void runRewriteOne(),
+                }, st.rewriting ? "⏳ 改写中…" : (hasDraft ? "↻ 重新改写" : "✨ AI 改写本章")),
+                el("button", {
+                  type: "button",
+                  class: "btn btn-sm",
+                  disabled: flatChapters.length === 0,
+                  onClick: openBatchRewriteModal,
+                }, "📚 批量改写")
+              )
+            ),
+            el("div", { class: "nsrw-chips-row" },
+              el("span", { class: "muted", style: { fontSize: "11px" } }, "快捷要求："),
+              ...QUICK_CHIPS.map((txt) => el("button", {
+                type: "button",
+                class: "nsrw-chip" + ((st.curRecipe.stylePrompt || "").includes(txt) ? " is-used" : ""),
+                onClick: () => appendQuickChip(txt),
+              }, `+ ${txt}`)),
+              el("span", { class: "muted", style: { fontSize: "11px", marginLeft: "auto" } }, "Ctrl+Enter 快速改写 · 修改自动保存")
+            )
+          );
+        })();
+
+    const batchBanner = st.batchJob?.status === "running" ? el("div", { class: "pc-art-link-banner", style: { margin: "0 16px 8px" } },
       el("span", null, `⏳ 批量改写进行中：${st.batchJob.completed}/${st.batchJob.total}（当前：${st.batchJob.currentLabel || ""}）`),
       el("button", {
         type: "button",
@@ -365,59 +550,98 @@ export function renderNovelRewrite(host, {
     ) : null;
 
     if (!chapterData) {
-      root.append(topbar, recipeBar, batchBanner, el("div", { class: "ns-empty-stage" },
+      root.append(topbar, cmdCard, batchBanner, el("div", { class: "ns-empty-stage" },
         el("div", { style: { fontSize: "34px" } }, "✍️"),
         el("strong", null, "请从左侧目录选择一章开始改写"),
-        el("span", { class: "muted", style: { fontSize: "12.5px" } }, "原作保持只读，改写稿独立保存在「02-改写稿/」，支持多版本与 N:1 合集。")
+        el("span", { class: "muted", style: { fontSize: "12.5px" } }, "原作保持只读，改写稿独立保存在「02-改写稿/」，支持多改编本与 N:1 合集。")
       ));
       return;
     }
 
+    // 3. Clean dual-pane editor (Original | Adaptation)
     const body = el("div", { class: "nsrw-body" + (st.showOriginal ? "" : " is-single") });
     if (st.showOriginal) {
       body.appendChild(el("div", { class: "nsrw-pane is-orig" },
-        el("div", { class: "nsrw-pane-head" }, `原作参考 · ${chapterData.title}（${chapterData.originalRunes || 0} 字，只读）`),
+        el("div", { class: "nsrw-pane-head" },
+          el("span", { style: { flex: "1", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } },
+            `原作 · ${chapterData.title}（${chapterData.originalRunes || 0} 字 · 只读）`
+          ),
+          el("button", {
+            type: "button",
+            class: "pc-link-btn",
+            style: { fontSize: "11.5px" },
+            onClick: () => { st.showOriginal = false; paint(); },
+          }, "收起 ◂")
+        ),
         el("pre", { class: "nsrw-orig-pre" }, chapterData.original || "（空）")
       ));
     }
 
     const rightPane = el("div", { class: "nsrw-pane is-edit" });
-    const titleIn = el("input", { class: "input", value: st.title, placeholder: "改写稿 / 本集标题", style: { flex: "1", height: "30px", fontWeight: "600" } });
+    const titleIn = el("input", { class: "nsrw-title-flat", value: st.title, placeholder: "输入改写稿 / 本集标题" });
     titleIn.addEventListener("input", () => { st.title = titleIn.value; st.dirty = true; });
+    const countSpan = el("span", { class: "muted mono", style: { fontSize: "11.5px", whiteSpace: "nowrap" } }, `${Array.from(st.draft.trim()).length} 字`);
+
+    const viewSwitch = el("div", { class: "nsrw-view-seg" },
+      el("button", { type: "button", class: !st.showDiff ? "is-active" : "", onClick: () => { st.showDiff = false; paint(); } }, "编辑"),
+      el("button", { type: "button", class: st.showDiff ? "is-active" : "", onClick: () => { st.showDiff = true; paint(); } }, "🔍 对比")
+    );
+
     rightPane.appendChild(el("div", { class: "nsrw-pane-head" },
-      el("span", null, "改写稿"),
+      !st.showOriginal ? el("button", {
+        type: "button",
+        class: "pc-link-btn",
+        style: { fontSize: "11.5px", whiteSpace: "nowrap" },
+        onClick: () => { st.showOriginal = true; paint(); },
+      }, "▸ 原作") : null,
       titleIn,
-      el("span", { class: "muted mono", style: { fontSize: "11.5px" } }, `${Array.from(st.draft.trim()).length} 字`)
+      countSpan,
+      viewSwitch
     ));
 
     if (st.showDiff) {
       const hunks = computeParagraphDiff(chapterData.original || "", st.draft || "");
       const diffBox = el("div", { class: "nsrw-diff-box" });
-      hunks.forEach((hk) => {
-        if (hk.kind === "same") {
-          diffBox.appendChild(el("div", { class: "nsrw-diff-same" }, hk.newText || hk.oldText));
-        } else if (hk.kind === "del") {
-          diffBox.appendChild(el("div", { class: "nsrw-diff-del" }, `− ${hk.oldText}`));
-        } else if (hk.kind === "add") {
-          diffBox.appendChild(el("div", { class: "nsrw-diff-add" }, `+ ${hk.newText}`));
-        } else {
-          diffBox.appendChild(el("div", { class: "nsrw-diff-del" }, `− ${hk.oldText}`));
-          diffBox.appendChild(el("div", { class: "nsrw-diff-add" }, `+ ${hk.newText}`));
-        }
-      });
+      if (!hunks.length) {
+        diffBox.appendChild(el("div", { class: "muted", style: { padding: "40px", textAlign: "center" } }, "暂无可对比的内容"));
+      } else {
+        hunks.forEach((hk) => {
+          if (hk.kind === "same") {
+            diffBox.appendChild(el("div", { class: "nsrw-diff-same" }, hk.newText || hk.oldText));
+          } else if (hk.kind === "del") {
+            diffBox.appendChild(el("div", { class: "nsrw-diff-del" }, `− ${hk.oldText}`));
+          } else if (hk.kind === "add") {
+            diffBox.appendChild(el("div", { class: "nsrw-diff-add" }, `+ ${hk.newText}`));
+          } else {
+            diffBox.appendChild(el("div", { class: "nsrw-diff-del" }, `− ${hk.oldText}`));
+            diffBox.appendChild(el("div", { class: "nsrw-diff-add" }, `+ ${hk.newText}`));
+          }
+        });
+      }
       rightPane.appendChild(diffBox);
+    } else if (st.rewriting) {
+      rightPane.appendChild(el("div", { class: "ns-empty-stage" },
+        el("div", { style: { fontSize: "28px" } }, "✨"),
+        el("strong", null, `正在按「${curPreset.icon} ${curPreset.label}」改写本章…`),
+        el("span", { class: "muted", style: { fontSize: "12px" } }, "已自动带入上一章衔接摘要与关联资产库核心角色表")
+      ));
     } else {
       const ta = el("textarea", {
         class: "textarea nsrw-editor",
-        placeholder: "点击右上角「✨ AI 改写本章」，或直接在这里编写漫剧改编稿…",
+        placeholder: `当前配方「${curPreset.icon} ${curPreset.label}」：在上方补充要求后点「✨ AI 改写本章」，或直接在这里手动编写改写稿…`,
       }, st.draft);
-      ta.addEventListener("input", () => { st.draft = ta.value; st.dirty = true; });
+      ta.addEventListener("input", () => {
+        st.draft = ta.value;
+        st.dirty = true;
+        countSpan.textContent = `${Array.from(st.draft.trim()).length} 字`;
+        saveStatus.disabled = false;
+        saveStatus.textContent = "💾 保存*";
+      });
       rightPane.appendChild(ta);
     }
 
     const hsIn = el("input", {
-      class: "input",
-      style: { height: "28px", fontSize: "11.5px" },
+      class: "nsrw-handoff-in",
       placeholder: "本章衔接摘要（供下一章改写与画布接力参考，AI 改写会自动生成）",
       value: st.handoff,
     });
@@ -428,9 +652,13 @@ export function renderNovelRewrite(host, {
     ));
 
     body.appendChild(rightPane);
-    root.append(topbar, recipeBar, batchBanner, body);
+    root.append(topbar, cmdCard, batchBanner, body);
   }
 
   paint();
-  return () => stopPoll();
+  return () => {
+    stopPoll();
+    if (st.recipeSaveTimer) clearTimeout(st.recipeSaveTimer);
+    document.removeEventListener("click", onDocClick);
+  };
 }
