@@ -781,22 +781,11 @@ func (s *Server) newNovelBookHistoryResolver() *novelBookHistoryResolver {
 	if s == nil || s.DB == nil {
 		return r
 	}
-	if docs, err := s.DB.ListDocs(novelProjectDocKind, false); err == nil {
-		for _, doc := range docs {
-			var p NovelProject
-			if json.Unmarshal(doc.Data, &p) != nil {
-				continue
-			}
-			p.ID = doc.ID
-			norm := NormalizeNovelProject(&p)
-			if norm == nil {
-				continue
-			}
-			r.projects = append(r.projects, struct {
-				proj      *NovelProject
-				updatedAt string
-			}{proj: norm, updatedAt: firstStr(doc.UpdatedAt, norm.UpdatedAt)})
-		}
+	for _, norm := range s.listNovelProjects() {
+		r.projects = append(r.projects, struct {
+			proj      *NovelProject
+			updatedAt string
+		}{proj: norm, updatedAt: norm.UpdatedAt})
 	}
 	if docs, err := s.DB.ListDocs("canvas", false); err == nil {
 		for _, doc := range docs {

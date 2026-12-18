@@ -4,13 +4,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"testing"
 
-	"github.com/google/uuid"
 	"github.com/yang0/handraw-client/internal/secrets"
 	"github.com/yang0/handraw-client/internal/store"
 )
@@ -36,16 +33,23 @@ func TestGalleryBatchDelete(t *testing.T) {
 	if rr.Code != http.StatusOK || json.Unmarshal(rr.Body.Bytes(), &result) != nil || strings.Join(result.Deleted, ",") != "local,cloud" {
 		t.Fatalf("unexpected batch result: %d %s", rr.Code, rr.Body.String())
 	}
-	if _, err := srv.DB.GetDoc("asset", "local"); err != store.ErrNotFound {
-		t.Fatalf("local asset still present: %v", err)
+	// Legacy asset docs are automatically migrated into kit_default; batch-delete soft-deletes into Trash.
+	defKit, err := srv.loadAssetKitDocUnlocked(defaultAssetKitID)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if doc, err := srv.DB.GetDoc("asset", "cloud"); err != nil || !doc.Dirty || !doc.Deleted || doc.RemoteRev != 3 {
-		t.Fatalf("expected pending synced deletion: %+v %v", doc, err)
+	active := map[string]bool{}
+	for _, r := range defKit.Refs {
+		active[r.ID] = true
 	}
-	for _, id := range []string{"locked", "other"} {
-		if doc, err := srv.DB.GetDoc("asset", id); err != nil || doc.Deleted {
-			t.Fatalf("unexpected deletion: %s", id)
-		}
+	if active["local"] || active["cloud"] {
+		t.Fatalf("expected local/cloud removed from active refs: %+v", defKit.Refs)
+	}
+	if !active["locked"] || !active["other"] {
+		t.Fatalf("expected locked/other retained in active refs: %+v", defKit.Refs)
+	}
+	if len(defKit.Trash) != 2 {
+		t.Fatalf("expected 2 soft-deleted items in trash, got %d", len(defKit.Trash))
 	}
 }
 
@@ -210,82 +214,19 @@ func TestCustomAssetCategoriesCRUDAndMigration(t *testing.T) {
 	}
 }
 
-func TestGalleryCategoriesAndAssetsBidirectionalSync(t *testing.T) {
-	pngBytes := tinyPNG(t)
-	tmpImg := filepath.Join(t.TempDir(), "gallery_item.png")
-	if err := os.WriteFile(tmpImg, pngBytes, 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	var mu sync.Mutex
-	webCats := map[string]string{
-		"cat_web999": "网页端分组",
-	}
-	pushedAssetCats := map[string]string{} // localId -> web cat
-	deletedCats := []string{}
-	webAssetUID := uuid.NewString()
-	webSceneUID := uuid.NewString()
-	webAssetImgPath := "/api/library/assets/" + webAssetUID + "/image"
-	webSceneImgPath := "/api/library/assets/" + webSceneUID + "/image"
-
+func TestLegacyGalleryAssetSyncRetired(t *testing.T) {
+	var legacyHits atomic.Int32
 	mockSite := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		defer mu.Unlock()
 		switch {
 		case r.URL.Path == "/api/auth/me":
 			_, _ = w.Write([]byte(`{"user":{"username":"tester"}}`))
-		case r.URL.Path == "/api/v1/me/resources" && r.Method == "GET":
+		case r.URL.Path == "/api/v1/me/resources" || r.URL.Path == "/api/v1/me/recipes":
 			_, _ = w.Write([]byte(`{"ok":true,"items":[],"hasMore":false,"nextCursor":"0"}`))
-		case r.URL.Path == "/api/v1/me/recipes" && r.Method == "GET":
-			_, _ = w.Write([]byte(`{"ok":true,"items":[],"hasMore":false,"nextCursor":"0"}`))
-		case r.URL.Path == "/api/studio/asset-categories" && r.Method == "GET":
-			custom := make([]map[string]any, 0, len(webCats))
-			for k, lbl := range webCats {
-				custom = append(custom, map[string]any{"key": k, "label": lbl, "builtin": false})
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "custom": custom, "items": custom})
-		case r.URL.Path == "/api/studio/asset-categories" && r.Method == "POST":
-			var body struct {
-				Key   string `json:"key"`
-				Label string `json:"label"`
-			}
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			webCats[body.Key] = body.Label
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"ok":       true,
-				"category": map[string]any{"key": body.Key, "label": body.Label, "builtin": false},
-			})
-		case strings.HasPrefix(r.URL.Path, "/api/studio/asset-categories/") && r.Method == "DELETE":
-			k := strings.TrimPrefix(r.URL.Path, "/api/studio/asset-categories/")
-			delete(webCats, k)
-			deletedCats = append(deletedCats, k)
-			_, _ = w.Write([]byte(`{"ok":true,"migrated":0}`))
-		case strings.HasPrefix(r.URL.Path, "/api/library/assets/") && strings.HasSuffix(r.URL.Path, "/image") && r.Method == "GET":
-			w.Header().Set("Content-Type", "image/png")
-			_, _ = w.Write(pngBytes)
-		case strings.HasPrefix(r.URL.Path, "/api/library/assets/") && r.Method == "PUT":
-			uid := strings.TrimPrefix(r.URL.Path, "/api/library/assets/")
-			var body struct {
-				Cat     string `json:"cat"`
-				LocalID string `json:"localId"`
-				Name    string `json:"name"`
-			}
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			pushedAssetCats[body.LocalID] = body.Cat
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"ok":       true,
-				"uid":      uid,
-				"revision": 1,
-				"item":     map[string]any{"uid": uid, "revision": 1, "cat": body.Cat, "name": body.Name},
-			})
-		case r.URL.Path == "/api/library/assets" && r.Method == "GET":
-			items := []map[string]any{
-				{"uid": webAssetUID, "cat": "cat_web999", "name": "网页自定义素材", "revision": 1, "imageUrl": webAssetImgPath},
-				{"uid": webSceneUID, "cat": "scenes", "name": "网页场景素材", "revision": 1, "imageUrl": webSceneImgPath},
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "items": items, "hasMore": false, "nextCursor": "5"})
+		case strings.HasPrefix(r.URL.Path, "/api/studio/asset-categories") || strings.HasPrefix(r.URL.Path, "/api/library/assets"):
+			legacyHits.Add(1)
+			w.WriteHeader(http.StatusGone)
 		default:
-			w.WriteHeader(404)
+			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
 	defer mockSite.Close()
@@ -295,101 +236,18 @@ func TestGalleryCategoriesAndAssetsBidirectionalSync(t *testing.T) {
 	_ = secrets.Set(secrets.SiteToken, "hwt_test_token")
 	h := srv.Handler()
 
-	// 1. Create custom category locally
-	rrCat := doReq(t, h, srv.Token, "POST", "/api/mine/asset-categories", map[string]any{"label": "客户端角色组"})
-	if rrCat.Code != 200 {
-		t.Fatalf("create local category failed: %d %s", rrCat.Code, rrCat.Body.String())
+	_ = doReq(t, h, srv.Token, "POST", "/api/mine/asset-categories", map[string]any{"label": "客户端角色组"})
+	_ = srv.DB.PutDoc(&store.Doc{Kind: "asset", ID: "dirty_legacy", Dirty: true})
+	_ = srv.DB.PutDoc(&store.Doc{Kind: "asset_category", ID: "dirty_cat", Dirty: true})
+	if srv.hasDirtySyncDocs() {
+		t.Fatalf("hasDirtySyncDocs should ignore retired asset/asset_category docs")
 	}
-	var catResp struct {
-		Category AssetCategory `json:"category"`
-	}
-	_ = json.Unmarshal(rrCat.Body.Bytes(), &catResp)
-	localCatKey := catResp.Category.Key
 
-	// 2. Create 2 local gallery assets: one under custom category, one under builtin "character"
-	rrA1 := doReq(t, h, srv.Token, "POST", "/api/mine/assets", map[string]any{
-		"kind":  localCatKey,
-		"name":  "自定义分组图",
-		"image": tmpImg,
-	})
-	rrA2 := doReq(t, h, srv.Token, "POST", "/api/mine/assets", map[string]any{
-		"kind":  "character",
-		"name":  "内置角色图",
-		"image": tmpImg,
-	})
-	if rrA1.Code != 200 || rrA2.Code != 200 {
-		t.Fatalf("create local assets failed: %d / %d", rrA1.Code, rrA2.Code)
-	}
-	var a1Resp, a2Resp struct {
-		Asset struct {
-			ID string `json:"id"`
-		} `json:"asset"`
-	}
-	_ = json.Unmarshal(rrA1.Body.Bytes(), &a1Resp)
-	_ = json.Unmarshal(rrA2.Body.Bytes(), &a2Resp)
-
-	// 3. Run full bidirectional sync via POST /api/mine/sync
 	rrSync := doReq(t, h, srv.Token, "POST", "/api/mine/sync", map[string]any{})
-	if rrSync.Code != 200 {
+	if rrSync.Code != http.StatusOK {
 		t.Fatalf("sync failed: %d %s", rrSync.Code, rrSync.Body.String())
 	}
-
-	// Verify local custom category & mapped builtin category were pushed to Web
-	mu.Lock()
-	if webCats[localCatKey] != "客户端角色组" {
-		t.Fatalf("expected local category %s pushed to Web, got %+v", localCatKey, webCats)
-	}
-	if pushedAssetCats[a1Resp.Asset.ID] != localCatKey {
-		t.Fatalf("expected custom-cat asset pushed with %s, got %q", localCatKey, pushedAssetCats[a1Resp.Asset.ID])
-	}
-	if pushedAssetCats[a2Resp.Asset.ID] != "characters" {
-		t.Fatalf("expected builtin 'character' mapped to 'characters' on Web, got %q", pushedAssetCats[a2Resp.Asset.ID])
-	}
-	mu.Unlock()
-
-	// Verify Web custom category ("cat_web999") was pulled locally
-	rrCats := doReq(t, h, srv.Token, "GET", "/api/mine/asset-categories", nil)
-	if !strings.Contains(rrCats.Body.String(), "cat_web999") || !strings.Contains(rrCats.Body.String(), "网页端分组") {
-		t.Fatalf("expected pulled Web custom category cat_web999, got %s", rrCats.Body.String())
-	}
-
-	// Verify Web gallery assets were pulled with proper category mapping ("scenes" -> "scene", "cat_web999" preserved)
-	rrAssets := doReq(t, h, srv.Token, "GET", "/api/mine/assets", nil)
-	var listAssets struct {
-		Items []map[string]any `json:"items"`
-	}
-	_ = json.Unmarshal(rrAssets.Body.Bytes(), &listAssets)
-	foundWebCustom, foundWebScene := false, false
-	for _, it := range listAssets.Items {
-		if it["name"] == "网页自定义素材" && it["kind"] == "cat_web999" {
-			foundWebCustom = true
-		}
-		if it["name"] == "网页场景素材" && it["kind"] == "scene" {
-			foundWebScene = true
-		}
-	}
-	if !foundWebCustom || !foundWebScene {
-		t.Fatalf("expected pulled Web assets (custom=%v scene=%v), got %+v", foundWebCustom, foundWebScene, listAssets.Items)
-	}
-
-	// 4. Delete synced custom category locally -> sync pushes DELETE to Web
-	rrDel := doReq(t, h, srv.Token, "DELETE", "/api/mine/asset-categories/"+localCatKey, nil)
-	if rrDel.Code != 200 {
-		t.Fatalf("delete local category failed: %d %s", rrDel.Code, rrDel.Body.String())
-	}
-	rrSync2 := doReq(t, h, srv.Token, "POST", "/api/mine/sync", map[string]any{})
-	if rrSync2.Code != 200 {
-		t.Fatalf("second sync failed: %d %s", rrSync2.Code, rrSync2.Body.String())
-	}
-	mu.Lock()
-	foundDel := false
-	for _, dk := range deletedCats {
-		if dk == localCatKey {
-			foundDel = true
-		}
-	}
-	mu.Unlock()
-	if !foundDel {
-		t.Fatalf("expected DELETE /api/studio/asset-categories/%s sent to Web, got %v", localCatKey, deletedCats)
+	if legacyHits.Load() != 0 {
+		t.Fatalf("expected 0 legacy asset/category sync calls, got %d", legacyHits.Load())
 	}
 }

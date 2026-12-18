@@ -284,20 +284,7 @@ func (s *Server) findExistingNovelProjectForBook(projectID, bookID, bookTitle st
 	}
 	cleanBID := strings.TrimSpace(bookID)
 	bookKey := normalizeBookMatchKey(bookTitle)
-	docs, err := s.DB.ListDocs(novelProjectDocKind, false)
-	if err != nil {
-		return nil
-	}
-	for _, d := range docs {
-		var p NovelProject
-		if json.Unmarshal(d.Data, &p) != nil {
-			continue
-		}
-		p.ID = d.ID
-		norm := NormalizeNovelProject(&p)
-		if norm == nil {
-			continue
-		}
+	for _, norm := range s.listNovelProjects() {
 		if (cleanBID != "" && norm.BookID == cleanBID) || (bookKey != "" && bookTitleMatchesCandidate(bookKey, norm.Title)) {
 			return norm
 		}

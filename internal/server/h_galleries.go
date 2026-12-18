@@ -18,7 +18,6 @@ import (
 	"github.com/yang0/handraw-client/internal/appdir"
 	"github.com/yang0/handraw-client/internal/galleries"
 	"github.com/yang0/handraw-client/internal/profile"
-	"github.com/yang0/handraw-client/internal/resources"
 	"github.com/yang0/handraw-client/internal/settings"
 )
 
@@ -110,21 +109,8 @@ func (s *Server) personalAssetsGallery() (galleries.Meta, []galleries.Item) {
 	}
 
 	if s.DB != nil {
-		if docs, err := s.DB.ListDocs("asset", false); err == nil {
-			for _, d := range docs {
-				var a resources.Asset
-				if json.Unmarshal(d.Data, &a) != nil {
-					continue
-				}
-				var raw map[string]any
-				src := "local"
-				if json.Unmarshal(d.Data, &raw) == nil {
-					if v, ok := raw["source"].(string); ok && strings.TrimSpace(v) != "" {
-						src = strings.TrimSpace(v)
-					}
-				}
-				appendAsset(firstStr(a.ID, d.ID), a.Kind, firstStr(a.Name, d.Name), a.NameEn, a.Image, src, a.Tags)
-			}
+		for _, rf := range s.listDefaultKitRefs() {
+			appendAsset(rf.ID, firstStr(rf.Category, "other"), rf.Name, rf.NameEn, rf.Image, firstStr(rf.Source, "local"), rf.Tags)
 		}
 	}
 	for _, tk := range profile.ListTukuAssets() {

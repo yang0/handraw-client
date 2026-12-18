@@ -326,6 +326,7 @@ func newServer(db *store.DB, sc *site.Client, upd *updater.Updater, packDir, bun
 	srv.PackDir = packDir
 	srv.Bundled = bundledDir
 	srv.RegisterBuiltins()
+	srv.EnsureAssetKitsMigrated()
 	return srv
 }
 

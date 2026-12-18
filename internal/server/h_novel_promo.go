@@ -427,17 +427,22 @@ func builtinNovelBibles() []NovelBible {
 func (s *Server) canvasNovelBibleList(w http.ResponseWriter, r *http.Request) (any, error) {
 	items := builtinNovelBibles()
 	if s.DB != nil {
-		if docs, err := s.DB.ListDocs(novelBibleDocKind, false); err == nil {
-			for _, doc := range docs {
-				var nb NovelBible
-				if json.Unmarshal(doc.Data, &nb) != nil {
-					continue
-				}
-				norm := NormalizeNovelBible(&nb)
-				if norm == nil {
-					continue
-				}
-				norm.ID = doc.ID
+		s.EnsureAssetKitsMigrated()
+		s.assetKitMu.Lock()
+		kits := s.listAssetKitsUnlocked()
+		s.assetKitMu.Unlock()
+		links := s.linkedNovelProjectsByKitID()
+		for _, k := range kits {
+			if k.IsDefaultInbox && len(k.Characters) == 0 && len(k.Props) == 0 && len(k.Scenes) == 0 {
+				continue
+			}
+			pid := ""
+			if lk, ok := links[k.ID]; ok {
+				pid = lk.id
+			}
+			nb := k.ToNovelBible(pid)
+			if norm := NormalizeNovelBible(&nb); norm != nil {
+				norm.ID = k.ID
 				norm.Builtin = false
 				items = append(items, *norm)
 			}
@@ -459,27 +464,31 @@ func (s *Server) canvasNovelBibleSave(w http.ResponseWriter, r *http.Request) (a
 		norm.Title = "未命名小说设定集"
 	}
 	norm.Builtin = false
+	s.EnsureAssetKitsMigrated()
+	s.assetKitMu.Lock()
+	defer s.assetKitMu.Unlock()
 	rawID := strings.TrimSpace(norm.ID)
-	if rawID == "" || strings.HasPrefix(rawID, "preset_") || rawID == "__custom__" {
-		norm.ID = "nb_" + newShortID()
-	} else {
-		norm.ID = rawID
+	var kit *AssetKit
+	if rawID != "" && !strings.HasPrefix(rawID, "preset_") && rawID != "__custom__" {
+		if existing, err := s.loadAssetKitDocUnlocked(rawID); err == nil && existing != nil {
+			kit = existing
+		}
 	}
-	raw, err := json.Marshal(norm)
+	if kit == nil {
+		if rawID == "" || strings.HasPrefix(rawID, "preset_") || rawID == "__custom__" {
+			rawID = "kit_" + newShortID()
+		}
+		kit = &AssetKit{ID: rawID, Name: norm.Title}
+	}
+	kit.ApplyNovelBible(norm, kit.Tombstones)
+	saved, err := s.saveAssetKitDocUnlocked(kit)
 	if err != nil {
 		return nil, err
 	}
-	doc := store.Doc{
-		ID:    norm.ID,
-		Kind:  novelBibleDocKind,
-		Name:  norm.Title,
-		Data:  raw,
-		Dirty: false,
-	}
-	if err := s.DB.PutDoc(&doc); err != nil {
-		return nil, err
-	}
-	return map[string]any{"bible": norm}, nil
+	out := saved.ToNovelBible(norm.ProjectID)
+	out.ID = saved.ID
+	out.Builtin = false
+	return map[string]any{"bible": &out, "kit": saved}, nil
 }
 
 func (s *Server) canvasNovelBibleDelete(w http.ResponseWriter, r *http.Request) (any, error) {
@@ -487,7 +496,11 @@ func (s *Server) canvasNovelBibleDelete(w http.ResponseWriter, r *http.Request) 
 	if id == "" || strings.HasPrefix(id, "preset_") {
 		return nil, bad("内置示例设定集不可删除")
 	}
-	if err := s.DB.DeleteDocHard(novelBibleDocKind, id); err != nil {
+	if id == defaultAssetKitID {
+		return nil, bad("默认「通用素材库」不可删除")
+	}
+	s.EnsureAssetKitsMigrated()
+	if err := s.DB.DeleteDocHard(assetKitDocKind, id); err != nil {
 		return nil, err
 	}
 	return map[string]any{"ok": true}, nil

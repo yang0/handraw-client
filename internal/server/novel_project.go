@@ -89,6 +89,28 @@ func isChapterAlreadyProduced(ch *NovelProjectChapter) bool {
 // canvases, book-source progress, cross-chapter handoff summaries, and the shared
 // full-novel Asset Vault (#329, #330, #331).
 type NovelProject struct {
+	ID                string                `json:"id"`
+	Title             string                `json:"title"`
+	Genre             string                `json:"genre,omitempty"`
+	EraSpec           string                `json:"eraSpec,omitempty"`
+	WorldSummary      string                `json:"worldSummary,omitempty"`
+	Style             string                `json:"style,omitempty"`
+	NarrativePOV      string                `json:"narrativePov,omitempty"`
+	AdaptStyle        string                `json:"adaptStyle,omitempty"`
+	BookID            string                `json:"bookId,omitempty"`
+	AssetKitID        string                `json:"assetKitId,omitempty"` // sole persisted asset container (#649)
+	DeletedCharacters []string              `json:"deletedCharacters,omitempty"`
+	DeletedProps      []string              `json:"deletedProps,omitempty"`
+	DeletedScenes     []string              `json:"deletedScenes,omitempty"`
+	Vault             NovelBible            `json:"vault"` // transient hydrated view from linked AssetKit; never persisted in novel_project doc (#649)
+	Chapters          []NovelProjectChapter `json:"chapters"`
+	CreatedAt         string                `json:"createdAt,omitempty"`
+	UpdatedAt         string                `json:"updatedAt,omitempty"`
+}
+
+// novelProjectPersisted is the slim JSON shape stored inside the novel_project SQLite doc.
+// Vault assets and tombstones are persisted solely in the linked AssetKit doc (#649).
+type novelProjectPersisted struct {
 	ID           string                `json:"id"`
 	Title        string                `json:"title"`
 	Genre        string                `json:"genre,omitempty"`
@@ -97,14 +119,32 @@ type NovelProject struct {
 	Style        string                `json:"style,omitempty"`
 	NarrativePOV string                `json:"narrativePov,omitempty"`
 	AdaptStyle   string                `json:"adaptStyle,omitempty"`
-	BookID            string                `json:"bookId,omitempty"`
-	DeletedCharacters []string              `json:"deletedCharacters,omitempty"`
-	DeletedProps      []string              `json:"deletedProps,omitempty"`
-	DeletedScenes     []string              `json:"deletedScenes,omitempty"`
-	Vault             NovelBible            `json:"vault"`
+	BookID       string                `json:"bookId,omitempty"`
+	AssetKitID   string                `json:"assetKitId,omitempty"`
 	Chapters     []NovelProjectChapter `json:"chapters"`
 	CreatedAt    string                `json:"createdAt,omitempty"`
 	UpdatedAt    string                `json:"updatedAt,omitempty"`
+}
+
+func marshalPersistedNovelProject(proj *NovelProject) ([]byte, error) {
+	if proj == nil {
+		return nil, bad("无效的小说项目数据")
+	}
+	return json.Marshal(novelProjectPersisted{
+		ID:           proj.ID,
+		Title:        proj.Title,
+		Genre:        proj.Genre,
+		EraSpec:      proj.EraSpec,
+		WorldSummary: proj.WorldSummary,
+		Style:        proj.Style,
+		NarrativePOV: proj.NarrativePOV,
+		AdaptStyle:   proj.AdaptStyle,
+		BookID:       proj.BookID,
+		AssetKitID:   proj.AssetKitID,
+		Chapters:     proj.Chapters,
+		CreatedAt:    proj.CreatedAt,
+		UpdatedAt:    proj.UpdatedAt,
+	})
 }
 
 func NormalizeNovelProject(in *NovelProject) *NovelProject {
@@ -121,6 +161,7 @@ func NormalizeNovelProject(in *NovelProject) *NovelProject {
 	cp.NarrativePOV = NormalizeNovelPOV(firstStr(cp.NarrativePOV, cp.Vault.NarrativePOV))
 	cp.AdaptStyle = NormalizeNovelAdaptStyle(cp.AdaptStyle)
 	cp.BookID = strings.TrimSpace(cp.BookID)
+	cp.AssetKitID = strings.TrimSpace(cp.AssetKitID)
 	cp.DeletedCharacters = cleanStringList(cp.DeletedCharacters, 120)
 	cp.DeletedProps = cleanStringList(cp.DeletedProps, 120)
 	cp.DeletedScenes = cleanStringList(cp.DeletedScenes, 120)
@@ -1022,6 +1063,34 @@ func filterScopedBibleByChapterCorpus(preVault *NovelBible, scoped *NovelBible, 
 	return NormalizeNovelBible(&out)
 }
 
+func (s *Server) listNovelProjects() []*NovelProject {
+	if s == nil || s.DB == nil {
+		return nil
+	}
+	s.EnsureAssetKitsMigrated()
+	docs, err := s.DB.ListDocs(novelProjectDocKind, false)
+	if err != nil {
+		return nil
+	}
+	out := make([]*NovelProject, 0, len(docs))
+	for _, doc := range docs {
+		var p NovelProject
+		if json.Unmarshal(doc.Data, &p) != nil {
+			continue
+		}
+		p.ID = doc.ID
+		if p.CreatedAt == "" {
+			p.CreatedAt = doc.CreatedAt
+		}
+		p.UpdatedAt = firstStr(p.UpdatedAt, doc.UpdatedAt)
+		s.hydrateNovelProjectFromAssetKit(&p)
+		if norm := NormalizeNovelProject(&p); norm != nil {
+			out = append(out, norm)
+		}
+	}
+	return out
+}
+
 func (s *Server) findNovelProjectByBookOrTitle(bookID, title string) *NovelProject {
 	if s.DB == nil {
 		return nil
@@ -1034,21 +1103,8 @@ func (s *Server) findNovelProjectByBookOrTitle(bookID, title string) *NovelProje
 	if cleanBID == "" && cleanTitle == "" {
 		return nil
 	}
-	docs, err := s.DB.ListDocs(novelProjectDocKind, false)
-	if err != nil {
-		return nil
-	}
 	var titleMatch *NovelProject
-	for _, doc := range docs {
-		var p NovelProject
-		if json.Unmarshal(doc.Data, &p) != nil {
-			continue
-		}
-		p.ID = doc.ID
-		norm := NormalizeNovelProject(&p)
-		if norm == nil {
-			continue
-		}
+	for _, norm := range s.listNovelProjects() {
 		if cleanBID != "" && strings.EqualFold(strings.TrimSpace(norm.BookID), cleanBID) {
 			return norm
 		}
@@ -1067,6 +1123,7 @@ func (s *Server) loadNovelProject(id string) (*NovelProject, error) {
 	if id == "" || s.DB == nil {
 		return nil, store.ErrNotFound
 	}
+	s.EnsureAssetKitsMigrated()
 	doc, err := s.DB.GetDoc(novelProjectDocKind, id)
 	if err != nil {
 		return nil, err
@@ -1080,6 +1137,7 @@ func (s *Server) loadNovelProject(id string) (*NovelProject, error) {
 		proj.CreatedAt = doc.CreatedAt
 	}
 	proj.UpdatedAt = doc.UpdatedAt
+	s.hydrateNovelProjectFromAssetKit(&proj)
 	return NormalizeNovelProject(&proj), nil
 }
 
@@ -1097,7 +1155,10 @@ func (s *Server) saveNovelProjectDoc(proj *NovelProject) (*NovelProject, error) 
 		norm.CreatedAt = now
 	}
 	norm.UpdatedAt = now
-	raw, err := json.Marshal(norm)
+	if err := s.syncNovelProjectToAssetKit(norm); err != nil {
+		return nil, err
+	}
+	raw, err := marshalPersistedNovelProject(norm)
 	if err != nil {
 		return nil, err
 	}
@@ -1118,36 +1179,24 @@ func (s *Server) saveNovelProjectDoc(proj *NovelProject) (*NovelProject, error) 
 
 func (s *Server) canvasNovelProjectList(w http.ResponseWriter, r *http.Request) (any, error) {
 	var items []map[string]any
-	if s.DB != nil {
-		if docs, err := s.DB.ListDocs(novelProjectDocKind, false); err == nil {
-			for _, doc := range docs {
-				var proj NovelProject
-				if json.Unmarshal(doc.Data, &proj) != nil {
-					continue
-				}
-				proj.ID = doc.ID
-				norm := NormalizeNovelProject(&proj)
-				if norm == nil {
-					continue
-				}
-				items = append(items, map[string]any{
-					"id":             norm.ID,
-					"title":          norm.Title,
-					"genre":          norm.Genre,
-					"eraSpec":        norm.EraSpec,
-					"style":          norm.Style,
-					"narrativePov":   norm.NarrativePOV,
-					"adaptStyle":     norm.AdaptStyle,
-					"bookId":         norm.BookID,
-					"chapterCount":   len(norm.Chapters),
-					"characterCount": len(norm.Vault.Characters),
-					"propCount":      len(norm.Vault.Props),
-					"sceneCount":     len(norm.Vault.Scenes),
-					"chapters":       norm.Chapters,
-					"updatedAt":      firstStr(doc.UpdatedAt, norm.UpdatedAt),
-				})
-			}
-		}
+	for _, norm := range s.listNovelProjects() {
+		items = append(items, map[string]any{
+			"id":             norm.ID,
+			"assetKitId":     norm.AssetKitID,
+			"title":          norm.Title,
+			"genre":          norm.Genre,
+			"eraSpec":        norm.EraSpec,
+			"style":          norm.Style,
+			"narrativePov":   norm.NarrativePOV,
+			"adaptStyle":     norm.AdaptStyle,
+			"bookId":         norm.BookID,
+			"chapterCount":   len(norm.Chapters),
+			"characterCount": len(norm.Vault.Characters),
+			"propCount":      len(norm.Vault.Props),
+			"sceneCount":     len(norm.Vault.Scenes),
+			"chapters":       norm.Chapters,
+			"updatedAt":      norm.UpdatedAt,
+		})
 	}
 	if items == nil {
 		items = []map[string]any{}
@@ -1410,6 +1459,9 @@ func (s *Server) canvasNovelProjectSave(w http.ResponseWriter, r *http.Request) 
 	if strings.TrimSpace(in.ID) != "" {
 		if existing, err := s.loadNovelProject(in.ID); err == nil && existing != nil {
 			in.CreatedAt = existing.CreatedAt
+			if strings.TrimSpace(in.AssetKitID) == "" {
+				in.AssetKitID = existing.AssetKitID
+			}
 			if len(in.Vault.Characters) == 0 && len(in.Vault.Props) == 0 && len(in.Vault.Scenes) == 0 {
 				in.Vault = existing.Vault
 			} else {

@@ -11,6 +11,8 @@ const (
 	personaDocKind    = "persona"
 	xhsBatchDocKind   = "xhs_batch"
 	novelBibleDocKind = "novel_bible"
+	assetKitDocKind   = "asset_kit"
+	defaultAssetKitID = "kit_default"
 
 	WorkflowKindXHSBatch   = "xhs_batch"
 	WorkflowKindNovelPromo = "novel_promo"
@@ -62,6 +64,7 @@ type PersonaProfile struct {
 type NovelCharacterLook struct {
 	ID           string            `json:"id"`                     // look_1, look_2...
 	Label        string            `json:"label"`                  // 如 "十岁山村·粗布短褂" / "十四岁七玄门·青衫" / "夜行黑斗篷"
+	StyleID      string            `json:"styleId,omitempty"`      // 可选：该造型生成时对应的画风编号（支持一角多画风，#649）
 	PeriodTag    string            `json:"periodTag,omitempty"`    // 适用时期或场景说明 (#331)
 	Appearance   string            `json:"appearance"`             // 该时期/造型完整静态外貌与服饰描述
 	VoiceID      string            `json:"voiceId,omitempty"`      // 可选：该造型专属配音音色 ID（留空则共用角色主声线，#355）
@@ -141,12 +144,14 @@ type NovelProp struct {
 	RevealedAtSegment *int              `json:"revealedAtSegment,omitempty"` // 首次揭晓真名的 0-based 章节索引（前文分镜文案防剧透 #382）
 	Scope             string            `json:"scope,omitempty"`             // core | arc | ephemeral (#330)
 	Description       string            `json:"description"`                 // 锁定材质/颜色/造型纹样锚点
+	StyleID           string            `json:"styleId,omitempty"`           // 可选：该道具定妆图对应的画风编号 (#649)
 	RefSpecs          []generateItemRef `json:"refSpecs,omitempty"`          // 道具设定图
 }
 
 type NovelSceneVariant struct {
 	ID          string            `json:"id"`                 // var_1, var_2...
 	Label       string            `json:"label"`              // 如 "白昼常态" / "深夜油灯" / "雨夜战损"
+	StyleID     string            `json:"styleId,omitempty"`  // 可选：该场景变体对应的画风编号 (#649)
 	Description string            `json:"description"`        // 该状态下的光照/天气/陈设描述
 	RefSpecs    []generateItemRef `json:"refSpecs,omitempty"` // 该状态专属空镜参考图
 }
@@ -731,6 +736,7 @@ func NormalizeNovelBibleWithCaps(nb *NovelBible, maxChars, maxProps, maxScenes i
 			normLooks = append(normLooks, NovelCharacterLook{
 				ID:           lID,
 				Label:        lLbl,
+				StyleID:      strings.TrimSpace(lk.StyleID),
 				PeriodTag:    strings.TrimSpace(lk.PeriodTag),
 				Appearance:   lApp,
 				VoiceID:      strings.TrimSpace(lk.VoiceID),
@@ -841,6 +847,7 @@ func NormalizeNovelBibleWithCaps(nb *NovelBible, maxChars, maxProps, maxScenes i
 			RevealedAtSegment: revCopy,
 			Scope:             NormalizeNovelAssetScope(pr.Scope, "arc"),
 			Description:       desc,
+			StyleID:           strings.TrimSpace(pr.StyleID),
 			RefSpecs:          cleanAssetRefSpecs(pr.RefSpecs, "服装道具", desc, name),
 		})
 		if maxProps > 0 && len(props) >= maxProps {
@@ -871,6 +878,7 @@ func NormalizeNovelBibleWithCaps(nb *NovelBible, maxChars, maxProps, maxScenes i
 			normVars = append(normVars, NovelSceneVariant{
 				ID:          vID,
 				Label:       vLbl,
+				StyleID:     strings.TrimSpace(sv.StyleID),
 				Description: vDesc,
 				RefSpecs:    vSpecs,
 			})

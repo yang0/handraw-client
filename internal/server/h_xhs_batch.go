@@ -27,16 +27,21 @@ func (s *Server) xhsBatch() *XHSBatchRunner {
 func (s *Server) canvasPersonaList(w http.ResponseWriter, r *http.Request) (any, error) {
 	items := builtinPersonaPresets()
 	if s.DB != nil {
-		if docs, err := s.DB.ListDocs(personaDocKind, false); err == nil {
-			for _, doc := range docs {
-				var p PersonaProfile
-				if json.Unmarshal(doc.Data, &p) != nil {
-					continue
-				}
-				p.ID = doc.ID
-				p.Builtin = false
-				items = append(items, p)
+		s.EnsureAssetKitsMigrated()
+		s.assetKitMu.Lock()
+		kits := s.listAssetKitsUnlocked()
+		s.assetKitMu.Unlock()
+		for _, k := range kits {
+			if k.Persona == nil {
+				continue
 			}
+			p := *k.Persona
+			p.ID = k.ID
+			p.Builtin = false
+			if strings.TrimSpace(p.DefaultStyle) == "" && strings.TrimSpace(k.DefaultStyleID) != "" {
+				p.DefaultStyle = k.DefaultStyleID
+			}
+			items = append(items, p)
 		}
 	}
 	return map[string]any{"items": items}, nil
@@ -73,26 +78,39 @@ func (s *Server) canvasPersonaSave(w http.ResponseWriter, r *http.Request) (any,
 	if strings.TrimSpace(p.DefaultRatio) == "" {
 		p.DefaultRatio = "3:4"
 	}
-	if rawID == "" || strings.HasPrefix(rawID, "preset_") || rawID == "__custom__" {
-		p.ID = "pers_" + newShortID()
-	} else {
-		p.ID = rawID
+	s.EnsureAssetKitsMigrated()
+	s.assetKitMu.Lock()
+	defer s.assetKitMu.Unlock()
+	var kit *AssetKit
+	if rawID != "" && !strings.HasPrefix(rawID, "preset_") && rawID != "__custom__" {
+		if existing, err := s.loadAssetKitDocUnlocked(rawID); err == nil && existing != nil {
+			kit = existing
+		}
 	}
-	raw, err := json.Marshal(p)
+	if kit == nil {
+		if rawID == "" || strings.HasPrefix(rawID, "preset_") || rawID == "__custom__" {
+			rawID = "pers_" + newShortID()
+		}
+		kit = &AssetKit{ID: rawID, Name: p.Name}
+	}
+	p.ID = kit.ID
+	if !kit.IsDefaultInbox && strings.TrimSpace(kit.Name) == "" {
+		kit.Name = p.Name
+	}
+	if strings.TrimSpace(p.DefaultStyle) != "" && strings.TrimSpace(kit.DefaultStyleID) == "" {
+		kit.DefaultStyleID = strings.TrimSpace(p.DefaultStyle)
+	}
+	if strings.TrimSpace(p.Niche) != "" && strings.TrimSpace(kit.Summary) == "" {
+		kit.Summary = strings.TrimSpace(p.Niche)
+	}
+	pCopy := p
+	kit.Persona = &pCopy
+	saved, err := s.saveAssetKitDocUnlocked(kit)
 	if err != nil {
 		return nil, err
 	}
-	doc := store.Doc{
-		ID:    p.ID,
-		Kind:  personaDocKind,
-		Name:  p.Name,
-		Data:  raw,
-		Dirty: false,
-	}
-	if err := s.DB.PutDoc(&doc); err != nil {
-		return nil, err
-	}
-	return map[string]any{"persona": p}, nil
+	p.ID = saved.ID
+	return map[string]any{"persona": p, "kit": saved}, nil
 }
 
 func (s *Server) canvasPersonaDelete(w http.ResponseWriter, r *http.Request) (any, error) {
@@ -100,8 +118,23 @@ func (s *Server) canvasPersonaDelete(w http.ResponseWriter, r *http.Request) (an
 	if id == "" || strings.HasPrefix(id, "preset_") {
 		return nil, bad("内置预设身份不可删除")
 	}
-	if err := s.DB.DeleteDocHard(personaDocKind, id); err != nil {
-		return nil, err
+	s.EnsureAssetKitsMigrated()
+	s.assetKitMu.Lock()
+	defer s.assetKitMu.Unlock()
+	kit, err := s.loadAssetKitDocUnlocked(id)
+	if err != nil {
+		return map[string]any{"ok": true}, nil
+	}
+	kit.Persona = nil
+	isEmpty := !kit.IsDefaultInbox && len(kit.Characters) == 0 && len(kit.Props) == 0 && len(kit.Scenes) == 0 && len(kit.Refs) == 0 && len(kit.Prompts) == 0
+	if isEmpty {
+		if err := s.DB.DeleteDocHard(assetKitDocKind, id); err != nil {
+			return nil, err
+		}
+	} else {
+		if _, err := s.saveAssetKitDocUnlocked(kit); err != nil {
+			return nil, err
+		}
 	}
 	return map[string]any{"ok": true}, nil
 }

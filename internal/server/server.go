@@ -130,6 +130,8 @@ type Server struct {
 	plazaCache         map[string]plazaFeedCacheEntry
 	plazaRefreshing    map[string]bool
 	novelProjMu        sync.Mutex
+	assetKitMu         sync.Mutex
+	assetKitMigrated   atomic.Bool
 	XHSBatch           *XHSBatchRunner
 	Publisher          *PublishBroker
 	approvalMu         sync.Mutex
@@ -229,7 +231,7 @@ func (s *Server) hasDirtySyncDocs() bool {
 	if s.DB == nil {
 		return false
 	}
-	for _, kind := range []string{"style", "layout", "recipe", "asset_category", "asset"} {
+	for _, kind := range []string{"style", "layout", "recipe"} {
 		docs, err := s.DB.ListDocs(kind, true)
 		if err != nil {
 			continue

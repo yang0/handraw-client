@@ -642,11 +642,17 @@ func (s *Server) resAssets(w http.ResponseWriter, r *http.Request) (any, error) 
 			out = append(out, a)
 		}
 	}
-	docs, _ := s.DB.ListDocs("asset", false)
-	for _, d := range docs {
-		var a resources.Asset
-		if jsonUnmarshal(d.Data, &a) == nil && (kind == "" || a.Kind == kind) {
-			out = append(out, a)
+	for _, rf := range s.listDefaultKitRefs() {
+		cat := firstStr(rf.Category, "other")
+		if kind == "" || cat == kind {
+			out = append(out, resources.Asset{
+				ID:     rf.ID,
+				Kind:   cat,
+				Name:   rf.Name,
+				NameEn: rf.NameEn,
+				Image:  rf.Image,
+				Tags:   rf.Tags,
+			})
 		}
 	}
 	return map[string]any{"items": out, "total": len(out)}, nil

@@ -349,6 +349,7 @@ func PromptPacks() string     { return sub("prompt-packs") }
 func ViralMedia() string      { return sub("viral-media") }
 func ViralSources() string    { return sub("viral-sources") }
 func Library() string         { return sub("library") }
+func AssetKits() string       { return sub("asset-kits") }
 func Cache() string           { return sub("cache") }
 func Plugins() string         { return sub("plugins") }
 func Skills() string          { return sub("skills") }

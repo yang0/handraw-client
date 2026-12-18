@@ -13,7 +13,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 
@@ -132,24 +131,22 @@ func (s *Server) mineList(w http.ResponseWriter, r *http.Request) (any, error) {
 		return map[string]any{"items": out, "total": len(out)}, nil
 
 	case "asset":
-		docs, err := s.DB.ListDocs("asset", false)
-		if err != nil {
-			return nil, err
-		}
+		refs := s.listDefaultKitRefs()
 		var out []map[string]any
 		seen := map[string]bool{}
-		for _, d := range docs {
-			var a map[string]any
-			if json.Unmarshal(d.Data, &a) == nil {
-				id, _ := a["id"].(string)
-				if id != "" {
-					seen[id] = true
-				}
-				if _, ok := a["source"]; !ok {
-					a["source"] = "local"
-				}
-				out = append(out, a)
+		for _, rf := range refs {
+			if rf.ID != "" {
+				seen[rf.ID] = true
 			}
+			out = append(out, map[string]any{
+				"id":      rf.ID,
+				"kind":    firstStr(rf.Category, "other"),
+				"name":    rf.Name,
+				"name_en": rf.NameEn,
+				"image":   rf.Image,
+				"tags":    rf.Tags,
+				"source":  firstStr(rf.Source, "local"),
+			})
 		}
 		for _, tk := range profile.ListTukuAssets() {
 			if seen[tk.ID] {
@@ -595,33 +592,27 @@ func (s *Server) listAssetCategories() ([]AssetCategory, []AssetCategory) {
 	all := make([]AssetCategory, 0, len(builtinAssetCategories)+8)
 	all = append(all, builtinAssetCategories...)
 	custom := []AssetCategory{}
-	docs, err := s.DB.ListDocs("asset_category", false)
-	if err == nil {
-		sort.Slice(docs, func(i, j int) bool {
-			if docs[i].UpdatedAt == docs[j].UpdatedAt {
-				return docs[i].ID < docs[j].ID
-			}
-			return docs[i].UpdatedAt < docs[j].UpdatedAt
-		})
-		seen := map[string]bool{}
-		for _, c := range builtinAssetCategories {
-			seen[c.Key] = true
+	if s.DB == nil {
+		return all, custom
+	}
+	s.EnsureAssetKitsMigrated()
+	s.assetKitMu.Lock()
+	defKit := s.ensureDefaultAssetKitUnlocked()
+	s.assetKitMu.Unlock()
+	seen := map[string]bool{}
+	for _, c := range builtinAssetCategories {
+		seen[c.Key] = true
+	}
+	for _, cat := range defKit.RefCategories {
+		cat.Key = strings.TrimSpace(cat.Key)
+		cat.Label = strings.TrimSpace(cat.Label)
+		cat.Builtin = false
+		if cat.Key == "" || cat.Label == "" || seen[cat.Key] {
+			continue
 		}
-		for _, d := range docs {
-			var cat AssetCategory
-			if json.Unmarshal(d.Data, &cat) != nil {
-				cat = AssetCategory{Key: d.ID, Label: d.Name}
-			}
-			cat.Key = strings.TrimSpace(firstStr(cat.Key, d.ID))
-			cat.Label = strings.TrimSpace(firstStr(cat.Label, d.Name))
-			cat.Builtin = false
-			if cat.Key == "" || cat.Label == "" || seen[cat.Key] {
-				continue
-			}
-			seen[cat.Key] = true
-			custom = append(custom, cat)
-			all = append(all, cat)
-		}
+		seen[cat.Key] = true
+		custom = append(custom, cat)
+		all = append(all, cat)
 	}
 	return all, custom
 }
@@ -672,16 +663,24 @@ func (s *Server) mineAssetCategorySave(w http.ResponseWriter, r *http.Request) (
 		}
 	}
 	cat := AssetCategory{Key: key, Label: label, Builtin: false}
-	b, _ := json.Marshal(cat)
-	remoteID := ""
-	if prev, err := s.DB.GetDoc("asset_category", key); err == nil {
-		remoteID = prev.RemoteID
+	s.EnsureAssetKitsMigrated()
+	s.assetKitMu.Lock()
+	defKit := s.ensureDefaultAssetKitUnlocked()
+	replaced := false
+	for i := range defKit.RefCategories {
+		if defKit.RefCategories[i].Key == key {
+			defKit.RefCategories[i] = cat
+			replaced = true
+			break
+		}
 	}
-	if err := s.DB.PutDoc(&store.Doc{Kind: "asset_category", ID: key, Name: label, Data: b, RemoteID: remoteID, Dirty: true}); err != nil {
+	if !replaced {
+		defKit.RefCategories = append(defKit.RefCategories, cat)
+	}
+	_, err := s.saveAssetKitDocUnlocked(defKit)
+	s.assetKitMu.Unlock()
+	if err != nil {
 		return nil, err
-	}
-	if s.Site.LoggedIn() && settings.Get().AutoSyncResources {
-		go func() { _, _ = s.syncAssetCategoriesInternal(context.Background()) }()
 	}
 	updatedAll, custom := s.listAssetCategories()
 	return map[string]any{"category": cat, "items": updatedAll, "custom": custom}, nil
@@ -695,37 +694,25 @@ func (s *Server) mineAssetCategoryDelete(w http.ResponseWriter, r *http.Request)
 	if isBuiltinAssetCategory(key) {
 		return nil, bad("内置分类不可删除")
 	}
-	if prev, err := s.DB.GetDoc("asset_category", key); err == nil && prev.RemoteID != "" {
-		prev.Deleted = true
-		prev.Dirty = true
-		_ = s.DB.PutDoc(&prev)
-	} else {
-		_ = s.DB.DeleteDocHard("asset_category", key)
+	s.EnsureAssetKitsMigrated()
+	s.assetKitMu.Lock()
+	defKit := s.ensureDefaultAssetKitUnlocked()
+	var kept []AssetCategory
+	for _, c := range defKit.RefCategories {
+		if c.Key != key {
+			kept = append(kept, c)
+		}
 	}
-
+	defKit.RefCategories = kept
 	migrated := 0
-	docs, _ := s.DB.ListDocs("asset", false)
-	for _, d := range docs {
-		var a resources.Asset
-		if json.Unmarshal(d.Data, &a) != nil {
-			continue
-		}
-		if a.Kind == key {
-			a.Kind = "other"
-			b, _ := json.Marshal(a)
-			d.Data = b
-			d.Dirty = true
-			if s.DB.PutDoc(&d) == nil {
-				migrated++
-			}
+	for i := range defKit.Refs {
+		if defKit.Refs[i].Category == key {
+			defKit.Refs[i].Category = "other"
+			migrated++
 		}
 	}
-	if s.Site.LoggedIn() && settings.Get().AutoSyncResources {
-		go func() {
-			_, _ = s.syncAssetCategoriesInternal(context.Background())
-			_, _ = s.syncGalleryAssetsInternal(context.Background())
-		}()
-	}
+	_, _ = s.saveAssetKitDocUnlocked(defKit)
+	s.assetKitMu.Unlock()
 	all, custom := s.listAssetCategories()
 	return map[string]any{"ok": true, "migrated": migrated, "items": all, "custom": custom}, nil
 }
@@ -750,64 +737,84 @@ func (s *Server) putCustomAsset(r *http.Request) (any, error) {
 	if body.ID == "" && body.Kind == "" {
 		return nil, bad("请先选择图片所属类目后再存入自建图库")
 	}
+	s.EnsureAssetKitsMigrated()
+	s.assetKitMu.Lock()
+	defer s.assetKitMu.Unlock()
+	defKit := s.ensureDefaultAssetKitUnlocked()
+	var prevRef *AssetRefItem
+	prevIdx := -1
+	if body.ID != "" {
+		for i := range defKit.Refs {
+			if defKit.Refs[i].ID == body.ID {
+				prevRef = &defKit.Refs[i]
+				prevIdx = i
+				break
+			}
+		}
+	}
+	if body.ID != "" && body.Kind == "" && prevRef != nil {
+		body.Kind = strings.TrimSpace(prevRef.Category)
+	}
 	if body.ID != "" && body.Kind == "" {
-		if existingDoc, err := s.DB.GetDoc("asset", body.ID); err == nil {
-			var prev resources.Asset
-			if json.Unmarshal(existingDoc.Data, &prev) == nil && strings.TrimSpace(prev.Kind) != "" {
-				body.Kind = strings.TrimSpace(prev.Kind)
-			}
-		}
-		if body.Kind == "" {
-			return nil, bad("请先选择图片所属类目")
-		}
-	}
-	if body.DataURL != "" {
-		saved, err := saveUploadedDataURL(body.DataURL, body.Name)
-		if err != nil {
-			return nil, err
-		}
-		body.Image = saved.Path
-	}
-	if body.ID != "" && body.Image == "" {
-		if existingDoc, err := s.DB.GetDoc("asset", body.ID); err == nil {
-			var prev resources.Asset
-			if json.Unmarshal(existingDoc.Data, &prev) == nil {
-				body.Image = prev.Image
-				if body.Tags == nil {
-					body.Tags = prev.Tags
-				}
-			}
-		}
-	}
-	if strings.TrimSpace(body.Image) == "" {
-		return nil, bad("请先选择或粘贴参考图片")
+		return nil, bad("请先选择图片所属类目")
 	}
 	if body.ID == "" {
 		prefix := map[string]string{"character": "MY-CH-", "prop": "MY-PR-", "scene": "MY-SCN-"}[body.Kind]
 		if prefix == "" {
 			prefix = "MY-AS-"
 		}
-		body.ID = s.nextCustomCode("asset", prefix)
+		body.ID = prefix + strings.ToUpper(newShortID()[:6])
 	}
-	asset := resources.Asset{
-		ID:     body.ID,
-		Kind:   body.Kind,
-		Name:   strings.TrimSpace(body.Name),
-		NameEn: firstStr(body.NameEn, body.Name),
-		Image:  body.Image,
-		Tags:   body.Tags,
+	if body.DataURL != "" {
+		staged, err := stageAssetKitImage(defKit.ID, body.ID, body.DataURL)
+		if err != nil {
+			return nil, err
+		}
+		body.Image = staged
+	} else if body.Image != "" {
+		if staged, err := stageAssetKitImage(defKit.ID, body.ID, body.Image); err == nil && staged != "" {
+			body.Image = staged
+		}
 	}
-	b, _ := json.Marshal(asset)
-	remoteID, remoteRev := "", 0
-	if prevDoc, err := s.DB.GetDoc("asset", asset.ID); err == nil {
-		remoteID = prevDoc.RemoteID
-		remoteRev = prevDoc.RemoteRev
+	if prevRef != nil {
+		if body.Image == "" {
+			body.Image = prevRef.Image
+		}
+		if body.Tags == nil {
+			body.Tags = prevRef.Tags
+		}
 	}
-	if err := s.DB.PutDoc(&store.Doc{Kind: "asset", ID: asset.ID, Name: asset.Name, Data: b, RemoteID: remoteID, RemoteRev: remoteRev, Dirty: true}); err != nil {
+	if strings.TrimSpace(body.Image) == "" {
+		return nil, bad("请先选择或粘贴参考图片")
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	rf := AssetRefItem{
+		ID:        body.ID,
+		Name:      strings.TrimSpace(body.Name),
+		NameEn:    firstStr(body.NameEn, body.Name),
+		Category:  firstStr(body.Kind, "other"),
+		Image:     body.Image,
+		Tags:      body.Tags,
+		Source:    "local",
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	if prevIdx >= 0 {
+		rf.CreatedAt = firstStr(prevRef.CreatedAt, now)
+		defKit.Refs[prevIdx] = rf
+	} else {
+		defKit.Refs = append(defKit.Refs, rf)
+	}
+	if _, err := s.saveAssetKitDocUnlocked(defKit); err != nil {
 		return nil, err
 	}
-	if s.Site.LoggedIn() && settings.Get().AutoSyncResources {
-		go func() { _, _ = s.syncGalleryAssetsInternal(context.Background()) }()
+	asset := resources.Asset{
+		ID:     rf.ID,
+		Kind:   rf.Category,
+		Name:   rf.Name,
+		NameEn: rf.NameEn,
+		Image:  rf.Image,
+		Tags:   rf.Tags,
 	}
 	return map[string]any{"asset": asset}, nil
 }
@@ -845,14 +852,38 @@ func (s *Server) mineDelete(w http.ResponseWriter, r *http.Request) (any, error)
 }
 
 func (s *Server) deleteMineDoc(kind, id string) (bool, error) {
-	needSync := false
-	if doc, err := s.DB.GetDoc(kind, id); err == nil {
-		if kind == "asset" {
-			var asset struct{ Source string }
-			if json.Unmarshal(doc.Data, &asset) != nil || asset.Source == "skill" || asset.Source == "official" {
+	if kind == "asset" {
+		s.EnsureAssetKitsMigrated()
+		s.assetKitMu.Lock()
+		defer s.assetKitMu.Unlock()
+		defKit := s.ensureDefaultAssetKitUnlocked()
+		for i := range defKit.Refs {
+			if defKit.Refs[i].ID != id {
+				continue
+			}
+			if defKit.Refs[i].Source == "skill" || defKit.Refs[i].Source == "official" {
 				return false, bad("无法删除此参考图")
 			}
+			cp := defKit.Refs[i]
+			defKit.Refs = append(defKit.Refs[:i], defKit.Refs[i+1:]...)
+			defKit.Trash = append(defKit.Trash, AssetTrashItem{
+				ID:        "tr_" + newShortID(),
+				Kind:      "ref",
+				ItemID:    cp.ID,
+				Name:      cp.Name,
+				DeletedAt: time.Now().UTC().Format(time.RFC3339),
+				Ref:       &cp,
+			})
+			if _, err := s.saveAssetKitDocUnlocked(defKit); err != nil {
+				return false, err
+			}
+			s.RemoveAutoShareByTarget(id)
+			return false, nil
 		}
+		return false, store.ErrNotFound
+	}
+	needSync := false
+	if doc, err := s.DB.GetDoc(kind, id); err == nil {
 		if doc.RemoteID != "" {
 			doc.Deleted = true
 			doc.Dirty = true
@@ -864,16 +895,14 @@ func (s *Server) deleteMineDoc(kind, id string) (bool, error) {
 			return false, err
 		}
 		s.RemoveAutoShareByTarget(id)
-	} else if kind == "asset" || !errors.Is(err, store.ErrNotFound) {
+	} else if !errors.Is(err, store.ErrNotFound) {
 		return false, err
 	}
 	return needSync, nil
 }
 
-func (s *Server) syncDeletedAssets(needSync bool) {
-	if needSync && settings.Get().AutoSyncResources && s.Site.LoggedIn() {
-		go func() { _, _ = s.syncGalleryAssetsInternal(context.Background()) }()
-	}
+func (s *Server) syncDeletedAssets(_ bool) {
+	// Legacy asset/asset_category cloud sync is retired in favor of unified AssetKit (#649).
 }
 
 func (s *Server) mineAssetsBatchDelete(w http.ResponseWriter, r *http.Request) (any, error) {
@@ -1234,22 +1263,7 @@ func (s *Server) syncResourcesInternal(ctx context.Context) (map[string]any, err
 			pulled += rpl
 		}
 	}
-	if cRes, cErr := s.syncAssetCategoriesInternal(ctx); cErr == nil {
-		if cp, ok := cRes["pushed"].(int); ok {
-			pushed += cp
-		}
-		if cpl, ok := cRes["pulled"].(int); ok {
-			pulled += cpl
-		}
-	}
-	if aRes, aErr := s.syncGalleryAssetsInternal(ctx); aErr == nil {
-		if ap, ok := aRes["pushed"].(int); ok {
-			pushed += ap
-		}
-		if apl, ok := aRes["pulled"].(int); ok {
-			pulled += apl
-		}
-	}
+	// Legacy asset_category and asset cloud sync are retired in favor of unified AssetKit (#649).
 	return map[string]any{"ok": true, "pushed": pushed, "pulled": pulled, "conflicts": conflicts}, nil
 }
 
