@@ -185,9 +185,11 @@ func (s *Server) executeSingleNovelRewrite(ctx context.Context, projAbs, adaptat
 		targetRunes = 30000
 	}
 	skill := getNovelRewriteSkill(recipe.Preset)
+	effFormat := resolveEffectiveRewriteFormat(recipe.Format, skill)
 	var sys strings.Builder
-	sys.WriteString("你是资深小说改编与漫剧编剧。请严格按照以下内置 Skill 与改写参数，将给定原作改写为高质量中文改编稿。\n\n")
-	sys.WriteString(skill.Prompt + "\n")
+	sys.WriteString("你是资深小说改编与漫剧编剧。请严格按照以下内置 Skill、输出格式与改写参数，将给定原作改写为高质量中文改编稿。\n\n")
+	sys.WriteString(skill.Prompt + "\n\n")
+	sys.WriteString(novelRewriteFormatInstructions(effFormat) + "\n")
 	if recipe.DeAI && skill.ID != "human_fiction" {
 		sys.WriteString(novelRewriteDeAIOverlay + "\n")
 	}
@@ -205,9 +207,8 @@ func (s *Server) executeSingleNovelRewrite(ctx context.Context, projAbs, adaptat
 		sys.WriteString("\n" + roster + "\n")
 	}
 	sys.WriteString(`
-请严格按以下格式输出（不要输出 Markdown 代码块）：
-先直接输出改写后的正文（干净分段，可用中文「」或“”写对话，不要加“改写后：”前缀）；
-在正文最后单独一行写 ` + "`---HANDOFF---`" + `，紧接着用 1–2 句话（≤80字）写出本章结尾的剧情衔接摘要（供下一章改写保持连贯）。`)
+最后注意：不要用 Markdown 代码块包裹整篇输出；不要输出「好的，以下是改写后的内容」之类寒暄。
+在正文/剧本最后单独一行写 ` + "`---HANDOFF---`" + `，紧接着用 1–2 句话（≤80字）写出本章结尾的剧情衔接摘要（供下一章改写保持连贯）。`)
 
 	var user strings.Builder
 	if strings.TrimSpace(prevHandoff) != "" {

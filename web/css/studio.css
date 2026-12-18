@@ -20010,6 +20010,50 @@ dialog.modal-pick-chapter .modal-body {
 .nsr-prose p { margin: 0 0 0.95em; text-indent: 2em; word-break: break-word; }
 .nsr-prose .nsr-h { margin: 1.4em 0 0.7em; font-size: 1.15em; text-indent: 0; }
 .nsr-prose .nsr-hr { border: 0; border-top: 1px dashed rgba(128, 115, 95, 0.35); margin: 1.8em 0; }
+.nsr-prose.is-script { text-indent: 0; }
+.nsr-scene-head {
+  margin: 1.5em 0 0.5em;
+  padding: 6px 12px;
+  border-radius: 7px;
+  background: rgba(186, 62, 39, 0.08);
+  border-left: 3px solid var(--accent, #ba3e27);
+  font-size: 0.95em;
+  font-weight: 700;
+}
+.nsr-cast-line {
+  font-size: 0.84em;
+  color: var(--muted, #7a7064);
+  margin: 0 0 0.9em 4px;
+}
+.nsr-action-line {
+  margin: 0 0 0.85em;
+  color: inherit;
+  opacity: 0.88;
+}
+.nsr-dial-line {
+  margin: 0 0 0.85em;
+  padding-left: 1.2em;
+}
+.nsr-speaker {
+  font-weight: 700;
+  color: var(--accent, #ba3e27);
+}
+.nsr-tag-line {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  margin: 0 0 0.75em;
+  font-size: 0.9em;
+}
+.nsr-tag-pill {
+  font-size: 0.78em;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: rgba(35, 31, 27, 0.08);
+  color: var(--muted, #5c5349);
+  white-space: nowrap;
+}
 .nsr-orig-editor { width: 100%; min-height: 62vh; padding: 18px; font-family: inherit; }
 .nsr-empty-cta { text-align: center; padding: 64px 20px; }
 .nsr-pager {

@@ -8,13 +8,37 @@ function renderProseParagraphs(text, emptyHint = "暂无内容") {
     return wrap;
   }
   const lines = raw.split("\n");
+  const isScript = /(?:^|\n)(?:##\s*(?:场|EP)\d|\d+-\d+\s+(?:日|夜|昼|傍晚|清晨)\s+(?:内|外)|[△▲]\s*)/m.test(raw);
+  if (isScript) wrap.classList.add("is-script");
   for (const ln of lines) {
     const tr = ln.trim();
     if (!tr) continue;
     if (/^---+$/.test(tr)) {
       wrap.appendChild(el("hr", { class: "nsr-hr" }));
     } else if (/^#{1,3}\s+/.test(tr)) {
-      wrap.appendChild(el("h3", { class: "nsr-h" }, tr.replace(/^#{1,3}\s+/, "")));
+      wrap.appendChild(el("h3", { class: isScript ? "nsr-scene-head" : "nsr-h" }, tr.replace(/^#{1,3}\s+/, "")));
+    } else if (isScript && /^\d+-\d+\s+\S+\s+(?:内|外|内外)/.test(tr)) {
+      wrap.appendChild(el("h3", { class: "nsr-scene-head" }, tr));
+    } else if (isScript && /^人物[：:]/.test(tr)) {
+      wrap.appendChild(el("div", { class: "nsr-cast-line" }, tr));
+    } else if (isScript && /^\[(OS|VO|SFX|画面文字|连续性|转场)\]/i.test(tr)) {
+      const m = tr.match(/^(\[[^\]]+\])\s*(.*)$/);
+      wrap.appendChild(el("div", { class: "nsr-tag-line" },
+        el("span", { class: "nsr-tag-pill" }, m[1]),
+        el("span", null, m[2])
+      ));
+    } else if (isScript && /^[△▲【]/.test(tr)) {
+      wrap.appendChild(el("div", { class: "nsr-action-line" }, tr));
+    } else if (isScript) {
+      const dm = tr.match(/^([^\s：:「“（(]{1,12}(?:（[^）]{0,20}）)?(?:\s*OS)?)[：:]\s*(.+)$/);
+      if (dm) {
+        wrap.appendChild(el("div", { class: "nsr-dial-line" },
+          el("span", { class: "nsr-speaker" }, `${dm[1]}：`),
+          el("span", null, dm[2])
+        ));
+      } else {
+        wrap.appendChild(el("div", { class: "nsr-action-line" }, tr));
+      }
     } else {
       wrap.appendChild(el("p", null, tr));
     }

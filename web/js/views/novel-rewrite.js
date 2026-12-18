@@ -3,8 +3,8 @@ import { createTextModelPicker } from "../skills-ui.js";
 import { computeParagraphDiff } from "./article-diff.js";
 
 const FALLBACK_SKILLS = [
-  { id: "comic_drama", icon: "🎬", label: "AI 漫剧剧本", desc: "常见可见动作 + 运动冷开场 + 短台词 + 集尾卡点，专为 AI 出图/漫剧优化", source: "shuohao-skills / drama-skills", license: "Apache-2.0 / MIT", defaultRunes: 1800, placeholder: "补充改写要求（可选），如：重点突出动作神态、强化双方对峙、每段不超过两句…", prompt: "" },
-  { id: "short_drama_adapt", icon: "🎭", label: "短剧冲突改编", desc: "冲突四步咬合 + 晚进早出 + 心理外化为改变处境的实打实行动", source: "zenstory-ai/drama-skills", license: "MIT", defaultRunes: 1800, placeholder: "补充改写要求（可选），如：突出反派施压、把核心物证提前亮出…", prompt: "" },
+  { id: "comic_drama", icon: "🎬", label: "AI 漫剧剧本", desc: "常见可见动作 + 运动冷开场 + 短台词 + 集尾卡点，专为 AI 出图/漫剧优化", source: "shuohao-skills / drama-skills", license: "Apache-2.0 / MIT", defaultRunes: 1800, defaultFormat: "script_md", placeholder: "补充改写要求（可选），如：重点突出动作神态、强化双方对峙、每段不超过两句…", prompt: "" },
+  { id: "short_drama_adapt", icon: "🎭", label: "短剧冲突改编", desc: "冲突四步咬合 + 晚进早出 + 心理外化为改变处境的实打实行动", source: "zenstory-ai/drama-skills", license: "MIT", defaultRunes: 1800, defaultFormat: "script_md", placeholder: "补充改写要求（可选），如：突出反派施压、把核心物证提前亮出…", prompt: "" },
   { id: "first_person_hook", icon: "🔥", label: "第一人称推文", desc: "强代入感第一人称 + 黄金 3 句钩子 + 短句快节奏 + 章尾强卡点", source: "drama-skills + 推文节奏法", license: "MIT", defaultRunes: 1600, placeholder: "补充改写要求（可选），如：口语更犀利、主角偏腹黑爽感…", prompt: "" },
   { id: "human_fiction", icon: "🪶", label: "去 AI 味润色", desc: "消除翻案腔与机器感，让人物靠选择与对白自己把事做出来", source: "KKKKhazix/human-writing", license: "MIT", defaultRunes: 2200, placeholder: "补充改写要求（可选），如：偏克制冷峻文学风 / 偏烟火气生活流…", prompt: "" },
   { id: "faithful_compact", icon: "✂️", label: "精简忠实", desc: "严守原著视角、文风与包袱，精准删水压缩篇幅", source: "drama-skills 压缩法", license: "MIT", defaultRunes: 1800, placeholder: "补充改写要求（可选），如：保留原著某段对话、重点压缩背景说明…", prompt: "" },
@@ -45,7 +45,7 @@ export function renderNovelRewrite(host, {
   const normPreset = (recipe?.preset === "comic_script" || !recipe?.preset) ? "comic_drama" : recipe.preset;
   const st = {
     skills: FALLBACK_SKILLS.slice(),
-    curRecipe: { preset: normPreset, narrativePov: "third_limited", targetRunes: 1800, keepDialogues: true, deAI: false, stylePrompt: "", ...recipe, preset: normPreset },
+    curRecipe: { preset: normPreset, format: "", narrativePov: "third_limited", targetRunes: 1800, keepDialogues: true, deAI: false, stylePrompt: "", ...recipe, preset: normPreset },
     draft: chapterData?.adaptationText || "",
     handoff: chapterData?.adaptationMeta?.handoffSummary || "",
     title: chapterData?.adaptationTitle || chapterData?.title || "",
@@ -480,6 +480,7 @@ export function renderNovelRewrite(host, {
             title: `${p.desc}${p.source ? `（源自 ${p.source}）` : ""}`,
             onClick: () => {
               st.curRecipe.preset = p.id;
+              st.curRecipe.format = p.defaultFormat || "prose";
               scheduleRecipeSave();
               paint();
             },
@@ -500,6 +501,17 @@ export function renderNovelRewrite(host, {
             e.preventDefault();
             void runRewriteOne();
           }
+        });
+
+        const effFormat = st.curRecipe.format || curPreset.defaultFormat || "prose";
+        const fmtSel = el("select", { class: "select select-sm nsrw-len-sel", title: "输出格式：标准 Markdown 短剧剧本 / 片场三角符号 / 纯小说体", "aria-label": "输出格式" },
+          el("option", { value: "script_md", selected: effFormat === "script_md" }, "剧本(MD)"),
+          el("option", { value: "script_triangle", selected: effFormat === "script_triangle" }, "片场(△▲)"),
+          el("option", { value: "prose", selected: effFormat === "prose" }, "小说体")
+        );
+        fmtSel.addEventListener("change", () => {
+          st.curRecipe.format = fmtSel.value;
+          scheduleRecipeSave();
         });
 
         const lenListId = "nsrw-len-datalist";
@@ -584,6 +596,7 @@ export function renderNovelRewrite(host, {
             ),
             el("div", { class: "nsrw-composer-foot" },
               el("div", { class: "row", style: { gap: "6px", alignItems: "center", minWidth: "0", flexWrap: "wrap" } },
+                fmtSel,
                 lenWrap,
                 deAILbl,
                 modelWrap,
