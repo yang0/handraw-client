@@ -1402,6 +1402,14 @@ func (s *Server) executeNovelAssetImage(ctx context.Context, req novelAssetImage
 		theme = fmt.Sprintf("角色形象三视图定妆基准卡：「%s」%s%s。%s%s当前造型外貌与常服设定：%s。%s硬性要求：同一角色的正面、侧面与全身标准定妆设定图，干净浅色背景，面部五官、发型与服饰细节前后高度一致，严禁出现其他无关人物。",
 			firstStr(name, "主角"), roleNote, lookSuffix, worldHint, baseFeatNote, desc, lockFaceNote)
 	}
+	if len(itemRefs) == 0 && req.LockBaseRef && strings.TrimSpace(req.BaseRefPath) != "" {
+		itemRefs = []generateItemRef{{
+			Path:  strings.TrimSpace(req.BaseRefPath),
+			Role:  refRole,
+			Label: firstStr(name, "参考图"),
+			Note:  "参考该图片的主体造型、材质与视觉特征进行绘制，同时严格遵循本次文字描述",
+		}}
+	}
 
 	styleCode := strings.TrimSpace(req.Style)
 	if req.PreviewOnly {

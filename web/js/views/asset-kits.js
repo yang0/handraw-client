@@ -359,7 +359,16 @@ export async function openSaveToAssetKitModal({
   });
 
   const body = el("div", { class: "col", style: { gap: "10px" } },
-    imagePath ? el("div", { class: "ak-modal-preview" }, el("img", { src: localImg(imagePath), alt: "" })) : null,
+    imagePath ? el("div", { class: "ak-modal-preview" }, el("img", {
+      src: localImg(imagePath),
+      alt: "资产预览",
+      title: "点击放大预览",
+      style: { cursor: "zoom-in" },
+      onClick: () => openMediaLightbox({
+        items: [{ path: imagePath, title: nameInput.value.trim() || "资产预览" }],
+        title: nameInput.value.trim() || "资产预览",
+      }),
+    })) : null,
     el("label", { class: "col", style: { gap: "4px" } }, el("span", { class: "muted", style: { fontSize: "12px" } }, "目标资产库"), kitSel, newKitInput),
     (chosenKind !== "prompt" && !isUpdate) ? el("label", { class: "col", style: { gap: "4px" } }, el("span", { class: "muted", style: { fontSize: "12px" } }, "资产类型"), kindSel) : null,
     (isUpdate && chosenKind === "character") ? el("label", { class: "col", style: { gap: "4px" } }, el("span", { class: "muted", style: { fontSize: "12px" } }, "回写方式"), lookModeSel, lookLabelInput) : null,
@@ -614,7 +623,7 @@ export async function renderAssetKits(root, ctx, params = {}) {
     return ui.stylesCatalog;
   }
 
-  async function openNewKitModal() {
+  async function openNewKitModal({ onSwitchAI = null } = {}) {
     const styles = await ensureStylesCatalog();
     const nameIn = el("input", { class: "input", placeholder: "如：情侣日常 IP、咖啡干货博主" });
     const sumIn = el("input", { class: "input", placeholder: "一句话简介（选填）" });
@@ -650,11 +659,22 @@ export async function renderAssetKits(root, ctx, params = {}) {
         }
       },
     }, "创建");
-    showModal("新建资产库", el("div", { class: "col", style: { gap: "10px" } },
+    const switchAIBtn = el("button", {
+      type: "button",
+      class: "btn btn-sm",
+      style: { marginRight: "auto" },
+      onClick: () => {
+        const seed = [nameIn.value.trim(), sumIn.value.trim()].filter(Boolean).join("：");
+        closeModal();
+        if (typeof onSwitchAI === "function") onSwitchAI(seed);
+        else openAssetArchitect({ targetKit: null, styles, ctx, initialPrompt: seed, onCommitted: (id) => void refreshKits(id), onSwitchManual: () => void openNewKitModal() });
+      },
+    }, "✨ 切换到 AI 构建工坊");
+    showModal("新建资产库（手动）", el("div", { class: "col", style: { gap: "10px" } },
       el("label", { class: "col", style: { gap: "4px" } }, el("span", { class: "muted", style: { fontSize: "12px" } }, "名称"), nameIn),
       el("label", { class: "col", style: { gap: "4px" } }, el("span", { class: "muted", style: { fontSize: "12px" } }, "简介"), sumIn),
       el("label", { class: "col", style: { gap: "4px" } }, el("span", { class: "muted", style: { fontSize: "12px" } }, "默认画风"), styleBtn)
-    ), [el("button", { type: "button", class: "btn", onClick: () => closeModal() }, "取消"), btn]);
+    ), [switchAIBtn, el("button", { type: "button", class: "btn", onClick: () => closeModal() }, "取消"), btn]);
     setTimeout(() => nameIn.focus(), 40);
   }
 
@@ -795,7 +815,7 @@ export async function renderAssetKits(root, ctx, params = {}) {
     return res?.path || res?.image?.path || "";
   }
 
-  async function openCreateItemModal(defaultKind) {
+  async function openCreateItemModal(defaultKind, { onSwitchAI = null } = {}) {
     const kit = ui.activeKit;
     if (!kit) return;
     const styles = await ensureStylesCatalog();
@@ -843,7 +863,16 @@ export async function renderAssetKits(root, ctx, params = {}) {
       });
     };
 
-    const previewImg = el("img", { class: "hidden", style: { maxHeight: "150px", width: "100%", borderRadius: "8px", objectFit: "contain", background: "var(--card)" } });
+    const previewImg = el("img", {
+      class: "hidden",
+      alt: "图片预览",
+      title: "点击放大预览",
+      style: { maxHeight: "150px", width: "100%", borderRadius: "8px", objectFit: "contain", background: "var(--card)", cursor: "zoom-in" },
+      onClick: () => {
+        const src = pickedImagePath || uploadedDataUrl;
+        if (src) openMediaLightbox({ items: [{ path: src, title: nameIn.value.trim() || "图片预览" }], title: nameIn.value.trim() || "图片预览" });
+      },
+    });
     const fileIn = el("input", { type: "file", accept: "image/*", class: "hidden" });
     fileIn.addEventListener("change", async () => {
       const f = fileIn.files?.[0];
@@ -1063,9 +1092,28 @@ export async function renderAssetKits(root, ctx, params = {}) {
     kindSel.addEventListener("change", syncFields);
     syncFields();
 
-    showModal("新建资产", el("div", { class: "col", style: { gap: "10px" } },
+    const backToAIBtn = el("button", {
+      type: "button",
+      class: "btn btn-sm",
+      title: "切回对话式 AI 资产构建工坊，保留当前已填文字",
+      onClick: () => {
+        const seed = [nameIn.value.trim(), descIn.value.trim()].filter(Boolean).join("：");
+        closeModal();
+        if (typeof onSwitchAI === "function") onSwitchAI(seed);
+        else openAssetArchitect({
+          targetKit: kit.isDefaultInbox ? null : kit,
+          styles,
+          ctx,
+          initialPrompt: seed,
+          onCommitted: (id) => void refreshKits(id),
+          onSwitchManual: () => void openCreateItemModal(defaultKind),
+        });
+      },
+    }, "✨ 切回 AI 工坊");
+
+    showModal("新建资产（手动）", el("div", { class: "col", style: { gap: "10px" } },
       kindSel, mediaWrap, nameIn, roleWrap, inscWrap, catWrap, descIn
-    ), [canvasBtn, el("button", { type: "button", class: "btn", onClick: () => closeModal() }, "取消"), textOnlyBtn, primaryBtn]);
+    ), [backToAIBtn, canvasBtn, el("button", { type: "button", class: "btn", onClick: () => closeModal() }, "取消"), textOnlyBtn, primaryBtn]);
   }
 
   function openTransferModal(kind, itemId, itemName) {
@@ -1134,8 +1182,26 @@ export async function renderAssetKits(root, ctx, params = {}) {
       activeLookId = activeLook.id;
       const mainImg = activeLook.refSpecs?.[0]?.path || activeLook.refSpecs?.[0]?.localPath || "";
 
+      const openCharLightbox = () => {
+        const lbItems = [];
+        looks.forEach((lk) => {
+          (lk.refSpecs || []).forEach((sp, si) => {
+            const p = sp?.path || sp?.localPath || "";
+            if (p) lbItems.push({ path: p, title: `${item.name} · ${lk.label || "默认"}${(lk.refSpecs?.length || 0) > 1 ? ` #${si + 1}` : ""}` });
+          });
+        });
+        let idx = lbItems.findIndex((it) => it.path === mainImg);
+        if (idx < 0) {
+          lbItems.unshift({ path: mainImg, title: item.name });
+          idx = 0;
+        }
+        openMediaLightbox({ items: lbItems, index: idx, title: item.name });
+      };
       const imgBox = mainImg
-        ? el("div", { class: "ak-drawer-hero", onClick: () => openMediaLightbox(mainImg, item.name) }, el("img", { src: localImg(mainImg), alt: item.name }))
+        ? el("div", { class: "ak-drawer-hero", title: "点击放大预览", onClick: openCharLightbox },
+            el("img", { src: localImg(mainImg), alt: item.name }),
+            el("button", { type: "button", class: "ak-card-zoom is-always", title: "放大预览原图", onClick: (e) => { e.stopPropagation(); openCharLightbox(); } }, "🔍")
+          )
         : el("div", { class: "ak-drawer-hero is-empty" }, "暂无定妆图（点击下方生成或上传）");
 
       const filmstrip = el("div", { class: "ak-filmstrip" },
@@ -1448,8 +1514,33 @@ export async function renderAssetKits(root, ctx, params = {}) {
           }
         },
       }, kind === "scene" ? "✨ AI 生成空镜" : "✨ AI 生成设定图") : null;
+      const openOtherLightbox = () => {
+        const lbItems = [];
+        if (kind === "scene" && Array.isArray(item.variants) && item.variants.length) {
+          item.variants.forEach((vr) => {
+            (vr.refSpecs || []).forEach((sp) => {
+              const p = sp?.path || sp?.localPath || "";
+              if (p) lbItems.push({ path: p, title: `${item.name}${vr.label ? ` · ${vr.label}` : ""}` });
+            });
+          });
+        } else if (kind === "prop" && Array.isArray(item.refSpecs) && item.refSpecs.length) {
+          item.refSpecs.forEach((sp) => {
+            const p = sp?.path || sp?.localPath || "";
+            if (p) lbItems.push({ path: p, title: item.name });
+          });
+        }
+        let idx = lbItems.findIndex((it) => it.path === img);
+        if (idx < 0) {
+          lbItems.unshift({ path: img, title: item.name });
+          idx = 0;
+        }
+        openMediaLightbox({ items: lbItems, index: idx, title: item.name });
+      };
       body.append(
-        img ? el("div", { class: "ak-drawer-hero", onClick: () => openMediaLightbox(img, item.name) }, el("img", { src: localImg(img), alt: item.name })) : el("div", { class: "ak-drawer-hero is-empty" }, "暂无图片"),
+        img ? el("div", { class: "ak-drawer-hero", title: "点击放大预览", onClick: openOtherLightbox },
+          el("img", { src: localImg(img), alt: item.name }),
+          el("button", { type: "button", class: "ak-card-zoom is-always", title: "放大预览原图", onClick: (e) => { e.stopPropagation(); openOtherLightbox(); } }, "🔍")
+        ) : el("div", { class: "ak-drawer-hero is-empty" }, "暂无图片"),
         el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
           otherGenBtn,
           el("button", {
@@ -1677,7 +1768,14 @@ export async function renderAssetKits(root, ctx, params = {}) {
     } else {
       const hero = el("div", { class: "ak-hero" },
         el("div", { class: "row", style: { gap: "14px", alignItems: "center", minWidth: 0 } },
-          kit.coverImage ? el("img", { class: "ak-hero-cover", src: localImg(kit.coverImage), alt: kit.name }) : el("div", { class: "ak-hero-cover is-empty" }, kit.isDefaultInbox ? "📌" : "📦"),
+          kit.coverImage ? el("img", {
+            class: "ak-hero-cover",
+            src: localImg(kit.coverImage),
+            alt: kit.name,
+            title: "点击放大预览",
+            style: { cursor: "zoom-in" },
+            onClick: () => openMediaLightbox({ items: [{ path: kit.coverImage, title: kit.name }], title: kit.name }),
+          }) : el("div", { class: "ak-hero-cover is-empty" }, kit.isDefaultInbox ? "📌" : "📦"),
           el("div", { class: "col", style: { gap: "4px", minWidth: 0 } },
             el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
               el("h2", { style: { margin: 0, fontSize: "18px" } }, kit.name),
@@ -1829,15 +1927,39 @@ export async function renderAssetKits(root, ctx, params = {}) {
         content.appendChild(pGrid);
       } else {
         const grid = el("div", { class: "ak-grid" });
+        const galleryItems = [];
         const pushCard = (kind, item, img, title, sub, pill) => {
           const isSel = ui.drawerItem?.kind === kind && ui.drawerItem?.itemId === item.id;
-          grid.appendChild(el("button", {
-            type: "button",
+          let galleryIdx = -1;
+          if (img) {
+            galleryIdx = galleryItems.length;
+            galleryItems.push({ path: img, title: title || item.name || "" });
+          }
+          const openDrawer = () => { ui.drawerItem = { kind, itemId: item.id }; paint(); };
+          grid.appendChild(el("div", {
+            role: "button",
+            tabindex: "0",
             class: `ak-card is-${kind}${isSel ? " is-active" : ""}`,
-            onClick: () => { ui.drawerItem = { kind, itemId: item.id }; paint(); },
+            onClick: openDrawer,
+            onKeydown: (e) => {
+              if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
+                e.preventDefault();
+                openDrawer();
+              }
+            },
           },
             el("div", { class: "ak-card-media" },
               img ? el("img", { src: localImg(img), alt: title }) : el("div", { class: "ak-card-empty" }, kind === "prompt" ? "📝" : "暂无图片"),
+              img ? el("button", {
+                type: "button",
+                class: "ak-card-zoom",
+                title: "放大预览原图",
+                "aria-label": `放大预览 ${title}`,
+                onClick: (e) => {
+                  e.stopPropagation();
+                  openMediaLightbox({ items: galleryItems, index: galleryIdx, title: kit.name || title });
+                },
+              }, "🔍") : null,
               pill ? el("span", { class: "ak-card-pill" }, pill) : null
             ),
             el("div", { class: "ak-card-meta" },

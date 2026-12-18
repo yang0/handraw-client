@@ -18672,12 +18672,14 @@ dialog.modal-resource-editor .modal-body {
   border-top: 1px solid var(--line, #e6dccd);
 }
 .ak-drawer-hero {
+  position: relative;
   width: 100%;
   aspect-ratio: 16 / 9;
   border-radius: 10px;
   overflow: hidden;
   border: 1px solid var(--line, #e6dccd);
   background: var(--paper, #faf6ef);
+  cursor: zoom-in;
   cursor: zoom-in;
 }
 .ak-drawer-hero img {
@@ -19342,4 +19344,60 @@ dialog.modal-asset-architect .modal-body {
 }
 @media (prefers-reduced-motion: reduce) {
   .aka-starter-card { transition: none; }
+}
+
+.aka-card-ref-row {
+  display: flex;
+  align-items: center;
+  padding-top: 2px;
+}
+.aka-card-ref-thumb {
+  width: 30px;
+  height: 30px;
+  border-radius: 6px;
+  object-fit: cover;
+  border: 1px solid var(--line, #e6dccd);
+  cursor: zoom-in;
+}
+.aka-pending-thumb img,
+.aka-msg-imgs img {
+  cursor: zoom-in;
+}
+.ak-card-zoom {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.45);
+  background: rgba(35, 31, 27, 0.58);
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  line-height: 1;
+  padding: 0;
+  cursor: zoom-in;
+  opacity: 0;
+  transition: opacity 140ms ease, background 140ms ease, transform 140ms ease;
+  backdrop-filter: blur(4px);
+}
+.ak-card:hover .ak-card-zoom,
+.ak-card:focus-within .ak-card-zoom,
+.ak-card-zoom:focus-visible,
+.ak-drawer-hero:hover .ak-card-zoom,
+.ak-card-zoom.is-always {
+  opacity: 0.92;
+}
+.ak-card-zoom.is-always {
+  left: auto;
+  right: 8px;
+  opacity: 0.72;
+}
+.ak-card-zoom:hover {
+  opacity: 1;
+  background: rgba(186, 62, 39, 0.92);
+  transform: scale(1.06);
 }

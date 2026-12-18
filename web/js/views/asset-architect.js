@@ -3,7 +3,7 @@ import { preflightGeneratePermissions } from "../economy.js";
 import { openMediaLightbox } from "../lightbox.js";
 import { createTextModelPicker } from "../skills-ui.js";
 import { openReferencePickerModal } from "./ref-picker.js";
-import { openResourceDialog, resourceId, resourceName, resourceThumbUrl } from "./studio-controls.js";
+import { openResourceDialog, readModelPref, resourceId, resourceName, resourceThumbUrl, writeModelPref } from "./studio-controls.js";
 
 export const ASSET_STARTER_CARDS = [
   { icon: "💑", title: "情侣/双人日常 IP", desc: "2位独立主角 + 1个家居场景 + 文案模板", prompt: "我想做一个新婚情侣日常小红书漫画 IP，女生温柔有点小俏皮，男生微社恐但很宠妻，配一个温暖的出租屋客厅和 2 条吐槽开场文案模板" },
@@ -66,9 +66,11 @@ export async function openAssetArchitect({
   onSwitchManual = null,
 } = {}) {
   const isAppend = Boolean(targetKit && !targetKit.isDefaultInbox);
-  const [modRes] = await Promise.all([
+  const [modRes, createMod] = await Promise.all([
     api("GET", "/api/models").catch(() => ({})),
+    import("./create.js").catch(() => ({})),
   ]);
+  const savedImgModel = readModelPref("asset_architect", "image") || readModelPref("studio", "image") || "";
 
   const st = {
     messages: [], // { role, content, images?, quickOptions? }
@@ -83,12 +85,26 @@ export async function openAssetArchitect({
     committedKit: null,
     editingIds: new Set(),
     modelRef: modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "",
-    // tempId -> { status: "idle"|"queued"|"running"|"done"|"error", runId, path, savedItemId, error }
+    imageModelRef: savedImgModel || modRes?.defaultModel || "",
+    // tempId -> { status: "idle"|"queued"|"running"|"done"|"error", kind, item, runId, path, savedItemId, error }
     genState: new Map(),
     pollTimer: null,
     unsubSSE: null,
+    checkingStatus: false,
     closed: false,
   };
+
+  async function ensureLocalRefPath(src, label = "ref") {
+    const s = String(src || "").trim();
+    if (!s) return "";
+    if (!s.startsWith("data:")) return s;
+    try {
+      const up = await api("POST", "/api/mine/upload", { name: `${label}.png`, dataUrl: s });
+      return up?.path || "";
+    } catch {
+      return "";
+    }
+  }
 
   function stopPolling() {
     if (st.pollTimer) { clearInterval(st.pollTimer); st.pollTimer = null; }
@@ -151,6 +167,26 @@ export async function openAssetArchitect({
         quickOptions: Array.isArray(res?.quickOptions) ? res.quickOptions : [],
       });
       if (res?.draft) {
+        // Preserve any user-attached refImage on existing tempIds, and bind newly attached chat images to new visual items.
+        const prevRefById = new Map();
+        if (st.draft) {
+          for (const arr of [st.draft.characters, st.draft.props, st.draft.scenes]) {
+            (arr || []).forEach((it) => { if (it?.tempId && it?.refImage) prevRefById.set(it.tempId, it.refImage); });
+          }
+        }
+        let imgBindCursor = 0;
+        for (const arr of [res.draft.characters, res.draft.props, res.draft.scenes]) {
+          (arr || []).forEach((it) => {
+            if (!it) return;
+            if (prevRefById.has(it.tempId)) {
+              it.refImage = prevRefById.get(it.tempId);
+            } else if (imgs.length > 0 && !it.refImage && imgBindCursor < imgs.length) {
+              it.refImage = imgs[imgBindCursor++];
+            } else if (imgs.length === 1 && !it.refImage && (res.draft.characters?.length || 0) === 1 && arr === res.draft.characters) {
+              it.refImage = imgs[0];
+            }
+          });
+        }
         st.draft = res.draft;
         if (res.draft.defaultStyleId && (!st.selectedStyleId || !isAppend)) {
           st.selectedStyleId = res.draft.defaultStyleId;
@@ -266,17 +302,21 @@ export async function openAssetArchitect({
     let ratio = kind === "prop" ? (item.ratio || "1:1") : (kind === "scene" ? (item.ratio || "16:9") : "16:9");
     let desc = kind === "character" ? (item.appearance || "") : (item.description || "");
     let baseRefPath = "";
+    if (item.refImage) {
+      baseRefPath = await ensureLocalRefPath(item.refImage, item.name || kind);
+    }
     if (kind === "character") {
       const vOpt = CHAR_VIEW_OPTS.find((v) => v.key === (item.portraitView || "three_view")) || CHAR_VIEW_OPTS[0];
       layout = vOpt.layout;
       ratio = vOpt.ratio;
       if (vOpt.hint && desc && !desc.includes(vOpt.hint)) desc = `${desc}；${vOpt.hint}`;
-      if (item.targetCharId && targetKit?.characters) {
+      if (!baseRefPath && item.targetCharId && targetKit?.characters) {
         const orig = targetKit.characters.find((c) => c.id === item.targetCharId);
         baseRefPath = orig?.looks?.[0]?.refSpecs?.[0]?.path || orig?.refSpecs?.[0]?.path || "";
       }
     }
-    st.genState.set(item.tempId, { ...g, status: "running", error: "" });
+    // Clear stale runId so the watcher never reads an older finished run on redraw (#655).
+    st.genState.set(item.tempId, { ...g, kind, item, status: "running", runId: "", error: "" });
     paint();
     try {
       const res = await api("POST", "/api/canvas/novel/asset-image", {
@@ -294,18 +334,20 @@ export async function openAssetArchitect({
         style: styleId,
         layout,
         ratio,
+        modelRef: st.imageModelRef || "",
         wait: false,
       });
       if (res?.path) {
         await persistFinishedImage(kitId, kind, item, res.path);
       } else if (res?.runId) {
-        st.genState.set(item.tempId, { ...st.genState.get(item.tempId), status: "running", runId: res.runId });
+        st.genState.set(item.tempId, { ...st.genState.get(item.tempId), kind, item, status: "running", runId: res.runId });
+        ensureStatusWatcher(kitId);
         paint();
       } else {
         throw new Error("未返回生成任务 ID");
       }
     } catch (e) {
-      st.genState.set(item.tempId, { ...st.genState.get(item.tempId), status: "error", error: e?.message || "生成失败" });
+      st.genState.set(item.tempId, { ...st.genState.get(item.tempId), kind, item, status: "error", error: e?.message || "生成失败" });
       paint();
     }
   }
@@ -346,48 +388,66 @@ export async function openAssetArchitect({
     paint();
   }
 
-  function startStatusWatcher(kitId, visualItems) {
+  function ensureStatusWatcher(kitId) {
+    if (st.closed || (st.pollTimer && st.unsubSSE)) return;
     stopPolling();
     const check = async () => {
-      if (st.closed) { stopPolling(); return; }
-      const pending = [];
-      const byRun = new Map();
-      for (const entry of visualItems) {
-        const g = st.genState.get(entry.item.tempId);
-        if (g?.status === "running" && g.runId) {
-          pending.push(g.runId);
-          byRun.set(g.runId, entry);
-        }
-      }
-      if (!pending.length) {
-        stopPolling();
-        st.committing = false;
-        paint();
-        if (typeof onCommitted === "function") onCommitted(kitId, { silent: true });
-        return;
-      }
+      if (st.closed || st.checkingStatus) return;
+      st.checkingStatus = true;
       try {
+        const pending = [];
+        const byRun = new Map();
+        let hasQueued = false;
+        for (const [tempId, g] of st.genState.entries()) {
+          if (g?.status === "queued") hasQueued = true;
+          if (g?.status === "running" && g.runId) {
+            pending.push(g.runId);
+            byRun.set(g.runId, { tempId, kind: g.kind, item: g.item });
+          }
+        }
+        if (!pending.length) {
+          if (!hasQueued) {
+            stopPolling();
+            if (st.committing) {
+              st.committing = false;
+              paint();
+            }
+            if (kitId && typeof onCommitted === "function") onCommitted(kitId, { silent: true });
+          }
+          return;
+        }
         const res = await api("POST", "/api/canvas/novel/asset-status", { runIds: pending });
         const runs = res?.runs || {};
         for (const [rid, entry] of byRun.entries()) {
           const run = runs[rid];
           const im = run?.images?.[0];
+          const cur = st.genState.get(entry.tempId);
+          if (!cur || cur.runId !== rid) continue;
           if (im?.status === "done" && im?.path) {
-            await persistFinishedImage(kitId, entry.kind, entry.item, im.path);
+            await persistFinishedImage(kitId || st.committedKitId, entry.kind, entry.item, im.path);
           } else if (im?.status === "failed" || im?.status === "canceled" || run?.status === "failed") {
-            const g = st.genState.get(entry.item.tempId) || {};
-            st.genState.set(entry.item.tempId, { ...g, status: "error", error: im?.error || "生成失败" });
+            st.genState.set(entry.tempId, { ...cur, status: "error", error: im?.error || "生成失败" });
             paint();
           }
         }
-      } catch {}
+        const stillBusy = Array.from(st.genState.values()).some((g) => g?.status === "running" || g?.status === "queued");
+        if (!stillBusy) {
+          stopPolling();
+          if (st.committing) st.committing = false;
+          paint();
+          if ((kitId || st.committedKitId) && typeof onCommitted === "function") onCommitted(kitId || st.committedKitId, { silent: true });
+        }
+      } catch {} finally {
+        st.checkingStatus = false;
+      }
     };
     st.unsubSSE = onEvent((msg) => {
       if (msg?.type === "image" || msg?.type === "job" || msg?.type === "run") {
         void check();
       }
     });
-    st.pollTimer = setInterval(() => { void check(); }, 1800);
+    st.pollTimer = setInterval(() => { void check(); }, 1500);
+    setTimeout(() => { void check(); }, 400);
   }
 
   async function commitDraft({ generateImages = true } = {}) {
@@ -400,7 +460,7 @@ export async function openAssetArchitect({
         layout: kind === "character" && (!item.portraitView || item.portraitView === "three_view" || item.portraitView === "four_view") ? "IP-002" : "",
       }));
       if (preflightGeneratePermissions({
-        modelRef: modRes?.defaultModel || "",
+        modelRef: st.imageModelRef || modRes?.defaultModel || "",
         items: checkItems,
         styles,
         layouts: [],
@@ -424,11 +484,11 @@ export async function openAssetArchitect({
       }
       // Queue with concurrency = 3.
       const todo = visuals.filter(({ item }) => st.genState.get(item.tempId)?.status !== "done");
-      todo.forEach(({ item }) => {
-        st.genState.set(item.tempId, { ...st.genState.get(item.tempId), status: "queued" });
+      todo.forEach(({ kind, item }) => {
+        st.genState.set(item.tempId, { ...st.genState.get(item.tempId), kind, item, status: "queued" });
       });
       paint();
-      startStatusWatcher(kitId, visuals);
+      ensureStatusWatcher(kitId);
       let cursor = 0;
       const worker = async () => {
         while (cursor < todo.length && !st.closed) {
@@ -505,21 +565,57 @@ export async function openAssetArchitect({
       },
     });
   }
+  function openGeneratedLightbox(targetPath, targetTitle, runId = "") {
+    if (!targetPath) return;
+    const allItems = [];
+    for (const entry of st.genState.values()) {
+      if (entry?.status === "done" && entry?.path) {
+        allItems.push({ path: entry.path, title: entry.item?.name || "资产定妆图", runId: entry.runId || "" });
+      }
+    }
+    let idx = allItems.findIndex((it) => it.path === targetPath);
+    if (idx < 0) {
+      allItems.push({ path: targetPath, title: targetTitle || "资产定妆图", runId });
+      idx = allItems.length - 1;
+    }
+    openMediaLightbox({ items: allItems, index: idx, title: targetTitle || "资产定妆图" });
+  }
   function renderPendingStrip() {
     clear(pendingStrip);
     pendingStrip.classList.toggle("hidden", st.pendingImages.length === 0);
     st.pendingImages.forEach((src, idx) => {
       pendingStrip.appendChild(el("div", { class: "aka-pending-thumb" },
-        el("img", { src: src.startsWith("data:") ? src : localImg(src), alt: "" }),
+        el("img", {
+          src: src.startsWith("data:") ? src : localImg(src),
+          alt: "待发送参考图",
+          title: "点击放大预览",
+          onClick: () => openMediaLightbox({
+            items: st.pendingImages.map((s, i) => ({ path: s, title: `待发送参考图 ${i + 1}` })),
+            index: idx,
+            title: "待发送参考图",
+          }),
+        }),
         el("button", { type: "button", class: "aka-pending-rm", onClick: () => { st.pendingImages.splice(idx, 1); renderPendingStrip(); } }, "×")
       ));
     });
   }
   const sendBtn = el("button", { type: "button", class: "btn btn-primary btn-sm", onClick: () => void sendMessage() }, "发送");
-  const modelPickerWrap = el("div", { class: "aka-model-wrap" });
+  const modelPickerWrap = el("div", { class: "aka-model-wrap row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } });
   try {
     const mp = createTextModelPicker(modRes, st.modelRef, "canvas", (v) => { st.modelRef = v; }, { allowEmpty: true });
-    if (mp?.el) modelPickerWrap.appendChild(mp.el);
+    if (mp?.el) {
+      modelPickerWrap.append(el("span", { class: "muted", style: { fontSize: "11px" } }, "文字"), mp.el);
+    }
+  } catch {}
+  try {
+    if (typeof createMod?.buildGroupedModelSelect === "function") {
+      const imgSel = createMod.buildGroupedModelSelect(modRes, st.imageModelRef, { ariaLabel: "生图模型" });
+      imgSel.addEventListener("change", () => {
+        st.imageModelRef = imgSel.value;
+        writeModelPref("asset_architect", "image", st.imageModelRef);
+      });
+      modelPickerWrap.append(el("span", { class: "muted", style: { fontSize: "11px", marginLeft: "4px" } }, "生图"), imgSel);
+    }
   } catch {}
 
   const composer = el("div", { class: "aka-composer" },
@@ -572,7 +668,16 @@ export async function openAssetArchitect({
 
     st.messages.forEach((m, idx) => {
       const bubble = el("div", { class: `aka-msg is-${m.role}` },
-        m.images?.length ? el("div", { class: "aka-msg-imgs" }, ...m.images.map((s) => el("img", { src: s.startsWith("data:") ? s : localImg(s), alt: "" }))) : null,
+        m.images?.length ? el("div", { class: "aka-msg-imgs" }, ...m.images.map((s, imgIdx) => el("img", {
+          src: s.startsWith("data:") ? s : localImg(s),
+          alt: "参考图",
+          title: "点击放大预览",
+          onClick: () => openMediaLightbox({
+            items: m.images.map((p, i) => ({ path: p, title: `参考图 ${i + 1}` })),
+            index: imgIdx,
+            title: "对话参考图",
+          }),
+        }))) : null,
         el("div", { class: "aka-msg-text" }, m.content)
       );
       chatScroll.appendChild(bubble);
@@ -661,8 +766,19 @@ export async function openAssetArchitect({
     if (kind !== "prompt" && (g.status === "queued" || g.status === "running" || g.status === "done" || g.status === "error")) {
       if (g.status === "done" && g.path) {
         mediaEl = el("div", { class: "aka-card-media" },
-          el("img", { src: localImg(g.path), alt: item.name, onClick: () => openMediaLightbox(g.path, item.name) }),
+          el("img", {
+            src: localImg(g.path),
+            alt: item.name,
+            title: "点击放大预览",
+            onClick: () => openGeneratedLightbox(g.path, item.name, g.runId),
+          }),
           el("div", { class: "aka-card-media-actions" },
+            el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              title: "放大预览原图",
+              onClick: () => openGeneratedLightbox(g.path, item.name, g.runId),
+            }, "🔍 放大"),
             el("button", { type: "button", class: "btn btn-sm", onClick: () => void submitOneVisualItem(st.committedKitId, { kind, item }) }, "↻ 重抽"),
             el("button", {
               type: "button",
@@ -688,9 +804,62 @@ export async function openAssetArchitect({
       }
     }
 
+    const refRow = kind !== "prompt" ? el("div", { class: "aka-card-ref-row" },
+      item.refImage
+        ? el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
+            el("img", {
+              class: "aka-card-ref-thumb",
+              src: item.refImage.startsWith("data:") ? item.refImage : localImg(item.refImage),
+              alt: "参考图",
+              title: "点击放大预览",
+              onClick: () => openMediaLightbox({
+                items: [{ path: item.refImage, title: `${item.name || ""}参考图` }],
+                title: `${item.name || ""}参考图`,
+              }),
+            }),
+            el("span", { class: "muted", style: { fontSize: "11px" } }, "已挂参考图（生图将参考此图）"),
+            el("button", {
+              type: "button",
+              class: "pc-link-btn",
+              style: { fontSize: "11px" },
+              onClick: () => openReferencePickerModal({
+                stacked: true,
+                initialTab: "works",
+                maxCount: 1,
+                requireSelection: true,
+                quickConfirmOnDblClick: true,
+                title: `更换「${item.name || ""}」参考图`,
+                onConfirm: (refs) => { if (refs?.[0]) { item.refImage = refs[0]; paintRight(); } },
+              }),
+            }, "更换"),
+            el("button", {
+              type: "button",
+              class: "pc-link-btn",
+              style: { fontSize: "11px", color: "var(--muted)" },
+              onClick: () => { item.refImage = ""; paintRight(); },
+            }, "移除")
+          )
+        : el("button", {
+            type: "button",
+            class: "pc-link-btn",
+            style: { fontSize: "11.5px", color: "var(--muted)" },
+            title: "从本软件作品库或本地电脑为该卡片附带 1 张参考图",
+            onClick: () => openReferencePickerModal({
+              stacked: true,
+              initialTab: "works",
+              maxCount: 1,
+              requireSelection: true,
+              quickConfirmOnDblClick: true,
+              title: `为「${item.name || ""}」添加参考图`,
+              onConfirm: (refs) => { if (refs?.[0]) { item.refImage = refs[0]; paintRight(); } },
+            }),
+          }, "📎 添加参考图（作品 / 本地 / 粘贴）")
+    ) : null;
+
     return el("div", { class: `aka-draft-card${!isSel ? " is-unchecked" : ""}` },
       el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px" } }, headerLeft, headerRight),
       bodyEl,
+      refRow,
       mediaEl
     );
   }
