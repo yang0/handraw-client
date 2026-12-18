@@ -318,6 +318,40 @@ func TestNovelStudioFastScanHelpers(t *testing.T) {
 	}
 }
 
+func TestNovelStudioDesignBatchMatching(t *testing.T) {
+	c1 := &scannedAssetCharacter{ID: "sc_1", Name: "林遥", EntityKind: "character", Appearance: "青衫"}
+	c2 := &scannedAssetCharacter{ID: "sc_2", Name: "沙原巨狼", EntityKind: "creature", Appearance: "青毛独角"}
+	c3 := &scannedAssetCharacter{ID: "sc_3", Name: "铁甲百夫长", EntityKind: "character", Appearance: "铁甲、络腮胡"}
+	batch := []designCharInput{
+		{ID: "sc_1", Name: "林遥", EntityKind: "character"},
+		{ID: "sc_2", Name: "沙原巨狼", EntityKind: "creature"},
+		{ID: "sc_3", Name: "铁甲百夫长", EntityKind: "character"},
+	}
+	charByID := map[string]*scannedAssetCharacter{"sc_1": c1, "sc_2": c2, "sc_3": c3}
+	designed := map[string]bool{}
+
+	out := &designBatchOutput{
+		Characters: []designCharOut{
+			{ID: "sc_1", Name: "林遥", BaseFeatures: "面容清瘦、肤色偏白、眉眼沉静", Appearance: "中国古代玄幻背景的青年旅人，二十余岁，束发配素布发带，身着洗旧青灰粗布长衫与深色布靴，体态挺拔。"},
+		},
+		// Model splits creature into "creatures" and alters the ID; should still match by Name.
+		Creatures: []designCharOut{
+			{ID: "wrong_id", Name: "沙原巨狼", BaseFeatures: "额生乌黑独角、青灰短毛、碧绿竖瞳", Appearance: "中国古代荒原题材的单只巨狼，肩高约半丈，身覆青灰短毛与硬质鬃脊，额心生乌黑独角，四肢粗壮配暗色利爪。"},
+		},
+	}
+	applyDesignBatchResult(out, batch, nil, nil, charByID, nil, nil, designed)
+
+	if !designed["sc_1"] || !designed["sc_2"] {
+		t.Fatalf("expected sc_1 and sc_2 to be marked designed, got %+v", designed)
+	}
+	if designed["sc_3"] {
+		t.Fatalf("expected omitted sc_3 to remain undesigned for recovery pass")
+	}
+	if c2.BaseFeatures == "" || c2.Appearance == "青毛独角" {
+		t.Fatalf("expected creature split-key + name fallback to update c2, got %+v", c2)
+	}
+}
+
 func urlQueryEscape(s string) string {
 	r := strings.NewReplacer("%", "%25", " ", "%20", "&", "%26", "+", "%2B", "?", "%3F", "#", "%23", "=", "%3D")
 	return r.Replace(s)

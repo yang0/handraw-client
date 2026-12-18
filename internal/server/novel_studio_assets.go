@@ -55,24 +55,25 @@ type scannedAssetSimple struct {
 }
 
 type novelAssetScanReport struct {
-	ProjectDir   string                  `json:"projectDir"`
-	ScopeLabel   string                  `json:"scopeLabel"`
-	TextSource   string                  `json:"textSource"`
-	Genre        string                  `json:"genre,omitempty"`
-	EraSpec      string                  `json:"eraSpec,omitempty"`
-	WorldSetting string                  `json:"worldSetting,omitempty"`
-	Scanned      int                     `json:"scanned"`
-	Total        int                     `json:"total"`
-	Characters   []scannedAssetCharacter `json:"characters"`
-	Props        []scannedAssetSimple    `json:"props"`
-	Scenes       []scannedAssetSimple    `json:"scenes"`
-	UpdatedAt    string                  `json:"updatedAt"`
+	ProjectDir      string                  `json:"projectDir"`
+	ScopeLabel      string                  `json:"scopeLabel"`
+	TextSource      string                  `json:"textSource"`
+	Genre           string                  `json:"genre,omitempty"`
+	EraSpec         string                  `json:"eraSpec,omitempty"`
+	WorldSetting    string                  `json:"worldSetting,omitempty"`
+	Scanned         int                     `json:"scanned"`
+	Total           int                     `json:"total"`
+	Characters      []scannedAssetCharacter `json:"characters"`
+	Props           []scannedAssetSimple    `json:"props"`
+	Scenes          []scannedAssetSimple    `json:"scenes"`
+	UndesignedCount int                     `json:"undesignedCount,omitempty"`
+	UpdatedAt       string                  `json:"updatedAt"`
 }
 
 type novelAssetScanJob struct {
 	ID           string                `json:"id"`
 	ProjectDir   string                `json:"projectDir"`
-	Status       string                `json:"status"` // running | done | stopped | error
+	Status       string                `json:"status"`          // running | done | stopped | error
 	Phase        string                `json:"phase,omitempty"` // extract | design
 	Total        int                   `json:"total"`
 	Scanned      int                   `json:"scanned"`

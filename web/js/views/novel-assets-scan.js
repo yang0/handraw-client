@@ -79,6 +79,7 @@ export function renderNovelAssetsScan(host, {
     report: null,
     showEphemeral: false,
     expandedLooks: new Set(),
+    designingIds: new Set(),
     applying: false,
     pollTimer: null,
   };
@@ -186,7 +187,9 @@ export function renderNovelAssetsScan(host, {
           if (st.job.status === "done") {
             _notifiedScanJobs.add(st.job.id);
             const cacheNote = st.job.cacheHits > 0 ? `（命中缓存 ${st.job.cacheHits} 窗）` : "";
-            toast(`✓ 通盘资产盘点完成，共识别 ${st.job.foundChars || 0} 个角色/妖兽${cacheNote}`);
+            const missCnt = st.report?.undesignedCount || 0;
+            const missNote = missCnt > 0 ? `，${missCnt} 项待手动点「补全设计」` : "";
+            toast(`✓ 通盘资产盘点完成，共识别 ${st.job.foundChars || 0} 个角色/妖兽${cacheNote}${missNote}`);
           } else if (st.job.status === "error") {
             _notifiedScanJobs.add(st.job.id);
             toast(`资产盘点失败（${st.job.lastError || "请重试"}）`, { type: "error" });
@@ -259,6 +262,51 @@ export function renderNovelAssetsScan(host, {
       paint();
     } catch (e) {
       toast(e?.message || "启动扫描失败", { type: "error" });
+    }
+  }
+
+  async function designOneItem(kind, item) {
+    const key = `${kind}:${item.id || item.name}`;
+    if (st.designingIds.has(key)) return;
+    st.designingIds.add(key);
+    paint();
+    try {
+      const payload = {
+        dir: projectDir,
+        kind,
+        id: item.id || "",
+        name: item.name || "",
+        roleTag: item.roleTag || "",
+        aliases: item.aliases || [],
+        clues: kind === "character" || kind === "creature" ? (item.appearance || "") : (item.description || ""),
+        looks: (item.looks || []).map((lk) => ({ label: lk.label || "", periodTag: lk.periodTag || "", clues: lk.appearance || "" })),
+        modelRef: st.modelRef,
+        genre: st.genre.trim(),
+        eraSpec: st.eraSpec.trim(),
+        worldSetting: st.worldSetting.trim(),
+        userPrompt: st.userPrompt,
+      };
+      const res = await api("POST", "/api/novel-studio/assets/scan/design-one", payload);
+      const upd = res?.item;
+      if (upd && !disposed) {
+        if (kind === "character" || kind === "creature") {
+          if (upd.baseFeatures) item.baseFeatures = upd.baseFeatures;
+          if (upd.appearance) item.appearance = upd.appearance;
+          if (Array.isArray(upd.looks) && Array.isArray(item.looks)) {
+            upd.looks.forEach((ul, i) => {
+              if (item.looks[i] && ul.appearance) item.looks[i].appearance = ul.appearance;
+            });
+          }
+        } else if (upd.description) {
+          item.description = upd.description;
+        }
+        toast(`✓ 已为「${item.name}」补全概念美术设计`);
+      }
+    } catch (e) {
+      toast(`「${item.name}」补全失败：${e?.message || "请重试"}`, { type: "error" });
+    } finally {
+      st.designingIds.delete(key);
+      if (!disposed) paint();
     }
   }
 
@@ -574,21 +622,35 @@ export function renderNovelAssetsScan(host, {
         );
       }
 
+      const charKind = ch.entityKind === "creature" ? "creature" : "character";
+      const dKey = `${charKind}:${ch.id || ch.name}`;
+      const isDesigning = st.designingIds.has(dKey);
+      const needsDesign = !((ch.baseFeatures || "").trim() && (ch.appearance || "").trim().length >= 50);
+      const designBtn = el("button", {
+        type: "button",
+        class: "pc-link-btn",
+        style: { fontSize: "11px" },
+        disabled: isDesigning,
+        title: "使用右侧「设计」模型为该条目生成完整静态定妆描述（自动剔除动作与剧情）",
+        onClick: () => void designOneItem(charKind, ch),
+      }, isDesigning ? "设计中…" : (needsDesign ? "✨ 补全设计" : "✨ 重写设计"));
+
       return el("div", { class: `nsas-item${ch.selected ? "" : " is-dim"}` },
         el("div", { class: "row", style: { gap: "6px", alignItems: "center", justifyContent: "space-between" } },
           el("div", { class: "row", style: { gap: "6px", alignItems: "center", minWidth: "0", flexWrap: "wrap" } },
             chk,
             el("strong", null, ch.name),
             ch.entityKind === "creature" ? el("span", { class: "nsas-creature-tag" }, `🐾 ${ch.roleTag || "妖兽"}`) : (ch.roleTag ? el("span", { class: "ani-info-chip" }, ch.roleTag) : null),
-            ch.matchedKitId ? el("span", { class: "anb-st is-done" }, "已有·合并") : null
+            ch.matchedKitId ? el("span", { class: "anb-st is-done" }, "已有·合并") : null,
+            needsDesign ? el("span", { class: "ani-info-chip", style: { color: "#9a3412", background: "rgba(194,65,12,0.10)" } }, ch.scope === "ephemeral" ? "龙套·未扩写" : "待补全") : null
           ),
           el("div", { class: "row", style: { gap: "4px", alignItems: "center" } }, scSel, mergeSel)
         ),
         ch.aliases?.length ? el("div", { class: "muted", style: { fontSize: "11px" } }, `别名：${ch.aliases.join("、")}`) : null,
         appTa,
-        el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", fontSize: "11px" } },
+        el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", fontSize: "11px", gap: "6px", flexWrap: "wrap" } },
           el("span", { class: "muted" }, `出场 ${ch.appearCount || 1} 窗 · 首见 ${ch.firstChapter || "—"}`),
-          lookToggleBtn
+          el("div", { class: "row", style: { gap: "8px", alignItems: "center" } }, designBtn, lookToggleBtn)
         ),
         looksPanel
       );
@@ -606,7 +668,7 @@ export function renderNovelAssetsScan(host, {
       creatureGrid.appendChild(buildCharCard(c, idx));
     });
 
-    const renderSimpleSection = (title, items) => {
+    const renderSimpleSection = (title, kind, items) => {
       if (!items?.length) return null;
       const g = el("div", { class: "nsas-grid" });
       items.forEach((it) => {
@@ -615,8 +677,25 @@ export function renderNovelAssetsScan(host, {
         chk.addEventListener("change", () => { it.selected = chk.checked; paint(); });
         const dIn = el("textarea", { class: "textarea", rows: "3", style: { fontSize: "12px", lineHeight: "1.55" } }, it.description || "");
         dIn.addEventListener("input", () => { it.description = dIn.value; });
+        const dKey = `${kind}:${it.id || it.name}`;
+        const isDesigning = st.designingIds.has(dKey);
+        const needsDesign = (it.description || "").trim().length < 35;
         g.appendChild(el("div", { class: `nsas-item${it.selected ? "" : " is-dim"}` },
-          el("div", { class: "row", style: { gap: "6px", alignItems: "center" } }, chk, el("strong", null, it.name), el("span", { class: "ani-info-chip" }, SCOPE_LABELS[it.scope] || "本篇")),
+          el("div", { class: "row", style: { gap: "6px", alignItems: "center", justifyContent: "space-between" } },
+            el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
+              chk,
+              el("strong", null, it.name),
+              el("span", { class: "ani-info-chip" }, SCOPE_LABELS[it.scope] || "本篇"),
+              needsDesign ? el("span", { class: "ani-info-chip", style: { color: "#9a3412", background: "rgba(194,65,12,0.10)" } }, it.scope === "ephemeral" ? "龙套·未扩写" : "待补全") : null
+            ),
+            el("button", {
+              type: "button",
+              class: "pc-link-btn",
+              style: { fontSize: "11px" },
+              disabled: isDesigning,
+              onClick: () => void designOneItem(kind, it),
+            }, isDesigning ? "设计中…" : (needsDesign ? "✨ 补全设计" : "✨ 重写"))
+          ),
           dIn
         ));
       });
@@ -636,8 +715,8 @@ export function renderNovelAssetsScan(host, {
             creatureGrid
           )
         : null,
-      renderSimpleSection(`🗡️ 道具 / 法宝（${(rep.props || []).length}）`, rep.props),
-      renderSimpleSection(`🏞️ 场景（${(rep.scenes || []).length}）`, rep.scenes)
+      renderSimpleSection(`🗡️ 道具 / 法宝（${(rep.props || []).length}）`, "prop", rep.props),
+      renderSimpleSection(`🏞️ 场景（${(rep.scenes || []).length}）`, "scene", rep.scenes)
     );
   }
 

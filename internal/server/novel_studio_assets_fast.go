@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
@@ -24,6 +25,9 @@ const (
 	scanMaxWindowChapters    = 4
 	scanMaxWindowRunes       = 18000
 	scanCacheMaxEntries      = 400
+	scanDesignCharBatchSize  = 4
+	scanDesignSimpleBatchSz  = 4
+	scanDesignRetryBatchSize = 2
 )
 
 type scanExtractLookClue struct {
@@ -96,7 +100,7 @@ func computeScanWindows(chosen []NovelStudioChapterNode) [][]NovelStudioChapterN
 
 func buildScanWindowCacheKey(textSource, userPrompt string, inputs []scanChapterInput) string {
 	h := sha256.New()
-	_, _ = fmt.Fprintf(h, "v2|%s|%s|", strings.TrimSpace(textSource), strings.TrimSpace(userPrompt))
+	_, _ = fmt.Fprintf(h, "v3|%s|%s|", strings.TrimSpace(textSource), strings.TrimSpace(userPrompt))
 	for _, in := range inputs {
 		sum := sha256.Sum256([]byte(in.Text))
 		_, _ = fmt.Fprintf(h, "%s:%x;", in.Key, sum[:8])
@@ -192,7 +196,9 @@ func (s *Server) scanNovelAssetExtractWindow(ctx context.Context, modelRef, book
 要求：
 1. 绝不遗漏非人生物（战斗妖兽、灵兽、坐骑、拉车巨兽、怪物、灵虫、傀儡等，如沙虫兽、狻狼兽、巨龟），全部放入 ` + "`creatures`" + `，不要漏掉或塞进 ` + "`props`" + `。
 2. 同一角色/妖兽有跨时期、明显换装或变身时，放进 ` + "`lookClues`" + `；沾灰、血迹、手持武器、流泪等临时微状态不要建造型。
-3. 每条 ` + "`clues`" + ` 保持极短（≤ 40 字），只摘原文出现的外貌/服饰/体型/颜色/材质关键词，没有就留空。
+3. 每条 ` + "`clues`" + ` 保持极短（≤ 40 字），**只摘原文出现的静态、恒定视觉特征**（年龄、体型、五官、发型/毛发、常穿服饰/甲胄、配色、材质、疤痕/鳞甲/角/纹路、常佩戴物）。
+   - **严禁写入**：瞬时动作与姿势（如「抬手抹脸」「转身」「手按法器」「趴伏」「冲来」「腾跃」「低吼」「挥刀」「御剑」「呼唤」）、剧情事件与来历关系（如「被提及」「被查验」「在客栈等候」「围杀取筋」「百余年起一次兽潮」）、台词/声音/心理、以及群体数量与场景背景（如「数十骑」「成群」「天边黑点」「尘土遮天」）。
+   - 原文没有静态外貌描写就**直接留空 ` + `""` + `**，绝不用动作或剧情凑数。
 4. 分级：` + "`core`" + `（主角/核心）、` + "`arc`" + `（本篇重要人物/主要妖兽/关键坐骑/重要法宝场景）、` + "`ephemeral`" + `（过场龙套/一次性杂物）。
 5. 严格一角一卡、一兽一卡；不要输出 Markdown 代码块，只输出严格 JSON：
 {
@@ -244,25 +250,41 @@ type designSimpleInput struct {
 	Clues string `json:"clues,omitempty"`
 }
 
+type designCharOut struct {
+	ID           string `json:"id"`
+	Name         string `json:"name,omitempty"`
+	BaseFeatures string `json:"baseFeatures"`
+	Appearance   string `json:"appearance"`
+	Looks        []struct {
+		Label      string `json:"label"`
+		PeriodTag  string `json:"periodTag,omitempty"`
+		Appearance string `json:"appearance"`
+	} `json:"looks,omitempty"`
+}
+
+type designSimpleOut struct {
+	ID          string `json:"id"`
+	Name        string `json:"name,omitempty"`
+	Description string `json:"description"`
+}
+
 type designBatchOutput struct {
-	Characters []struct {
-		ID           string `json:"id"`
-		BaseFeatures string `json:"baseFeatures"`
-		Appearance   string `json:"appearance"`
-		Looks        []struct {
-			Label      string `json:"label"`
-			PeriodTag  string `json:"periodTag,omitempty"`
-			Appearance string `json:"appearance"`
-		} `json:"looks,omitempty"`
-	} `json:"characters,omitempty"`
-	Props []struct {
-		ID          string `json:"id"`
-		Description string `json:"description"`
-	} `json:"props,omitempty"`
-	Scenes []struct {
-		ID          string `json:"id"`
-		Description string `json:"description"`
-	} `json:"scenes,omitempty"`
+	Characters []designCharOut   `json:"characters,omitempty"`
+	Creatures  []designCharOut   `json:"creatures,omitempty"` // tolerate models splitting creatures out
+	Items      []designCharOut   `json:"items,omitempty"`     // tolerate generic key
+	Props      []designSimpleOut `json:"props,omitempty"`
+	Scenes     []designSimpleOut `json:"scenes,omitempty"`
+}
+
+func (o *designBatchOutput) allCharacters() []designCharOut {
+	if o == nil {
+		return nil
+	}
+	out := make([]designCharOut, 0, len(o.Characters)+len(o.Creatures)+len(o.Items))
+	out = append(out, o.Characters...)
+	out = append(out, o.Creatures...)
+	out = append(out, o.Items...)
+	return out
 }
 
 // Phase 2 (Reduce/Design): synthesize full concept-art descriptions once per deduplicated core/arc entity.
@@ -282,13 +304,20 @@ func (s *Server) synthesizeAssetCharBatch(ctx context.Context, modelRef, bookTit
 
 	sys := `你是资深漫剧概念美术总监。根据给定【全局时代与服制建筑基准】和每个实体的跨章原文线索，输出可直接交给 AI 绘图模型使用的完整视觉定妆描述。
 原则：
-1. 原著 clues 中写明的特征必须严格保留；线索缺失的部分必须结合时代背景、身份、年龄/阶层与性格**主动补全**，绝不敷衍。
-2. **每条描述必须自带明确时代/题材归属**（如「中国古代修仙界」「现代都市」），确保单看描述绝不会分不清古今；严禁违背时代的现代元素（如古风禁西装/拉链/牛仔/运动鞋）。
-3. 人物（entityKind=character）：` + "`baseFeatures`" + ` 25–45 字（跨造型恒定骨相五官/肤色/疤痕）；` + "`appearance`" + ` 70–130 字（时代归属 + 年龄五官神态 + 发型发饰冠帽 + 完整服饰层次/面料/主辅配色/鞋履 + 体型气质）。
-4. 生物（entityKind=creature）：` + "`baseFeatures`" + ` 20–40 字（恒定核心生物特征）；` + "`appearance`" + ` 70–120 字（时代题材风格 + 与成人对比的体型比例 + 物种轮廓 + 头/口器/眼/角/獠牙 + 表皮甲壳鳞片配色 + 肢节/鞍具/灵纹光效）。
-5. 若输入包含 ` + "`looks`" + `，逐一保留 ` + "`label`" + `/` + "`periodTag`" + ` 并补全 70–130 字完整 ` + "`appearance`" + `。
+1. 原著 clues 中写明的**静态外貌/服饰特征**必须严格保留；线索缺失或为空时，必须结合时代背景、名称、身份定位、年龄/阶层**主动补全**，绝不敷衍。
+2. **静态定妆禁令（极其重要）**：描述用于绘制**单人/单只、纯色背景、自然站立的静态定妆三视图**。输入 clues 中若混入以下内容，**必须彻底剔除，绝不照抄**：
+   - 瞬时动作与战斗姿势（如「抬手抹脸」「手按法器」「冲来」「腾跃」「趴伏」「低吼」「挥刀」「御剑」「呼唤」）；
+   - 剧情事件、来历关系、台词与声音（如「嗓音粗犷」「被提及」「围杀取筋」「曾被查验」「久驯灵兽」）；
+   - 群体数量与场景背景（如「成群」「数十骑」「尘土遮天」「天边黑点」「城头」「沙漠」——即使是群居妖兽，也只设计**单只典型个体**）；
+   - 看不见的抽象修为/心理状态（如「毫无灵气外放」「修为高深」）。
+   常佩武器/饰品只写静态佩戴（如「腰间悬一柄鞘中长剑」），不要写正在挥舞或施法。
+3. **每条描述必须自带明确时代/题材归属**（如「中国古代修仙界」「现代都市」），确保单看描述绝不会分不清古今；严禁违背时代的现代元素（如古风禁西装/拉链/牛仔/运动鞋）。
+4. 人物（entityKind=character）：` + "`baseFeatures`" + ` 25–45 字（跨造型恒定骨相五官/肤色/疤痕）；` + "`appearance`" + ` 70–130 字（时代归属 + 年龄五官与自然平静神态 + 发型发饰冠帽 + 完整服饰层次/面料/主辅配色/鞋履 + 体型气质）。
+5. 生物（entityKind=creature）：` + "`baseFeatures`" + ` 20–40 字（恒定核心生物特征）；` + "`appearance`" + ` 70–120 字（时代题材风格 + 与成人对比的单只体型比例 + 物种轮廓 + 头/口器/眼/角/獠牙 + 表皮甲壳鳞片配色 + 肢节/鞍具/灵纹光效）。
+6. 若输入包含 ` + "`looks`" + `，逐一保留 ` + "`label`" + `/` + "`periodTag`" + ` 并补全 70–130 字完整 ` + "`appearance`" + `。
+7. **所有输入项（无论 entityKind 是 character 还是 creature）必须统一放进 JSON 的 "characters" 数组，严格原样保留每项的 "id" 和 "name"，一项都不能遗漏！**
 只输出严格 JSON（不要 Markdown 代码块）：
-{"characters":[{"id":"...","baseFeatures":"...","appearance":"...","looks":[{"label":"...","periodTag":"...","appearance":"..."}]}]}`
+{"characters":[{"id":"...","name":"...","baseFeatures":"...","appearance":"...","looks":[{"label":"...","periodTag":"...","appearance":"..."}]}]}`
 	if strings.TrimSpace(userPrompt) != "" {
 		sys += "\n【用户额外要求】" + strings.TrimSpace(userPrompt)
 	}
@@ -328,12 +357,14 @@ func (s *Server) synthesizeAssetSimpleBatch(ctx context.Context, modelRef, bookT
 	}
 	fmt.Fprintf(&userBuf, "\n请为以下道具与场景生成完整可绘设计（严格保留原 id）：\n%s", string(payload))
 
-	sys := `你是资深漫剧概念美术总监。根据【全局时代与服制建筑基准】和原文线索，为每个道具和场景补全完整可绘的视觉描述。
-1. 原著线索严格保留，缺失部分按时代背景合理补全；每条描述必须自带明确时代/材质归属，严禁古今串台。
-2. 道具（props）：45–90 字（时代材质归属 + 尺寸形态与结构部件 + 材质肌理光泽/做旧 + 配色与符文雕花细节）。
-3. 场景（scenes）：60–110 字**无人空镜**（时代地域建筑风格 + 前中远景空间格局与标志物 + 材质纹理与陈设细节 + 天气/光线方向/主色调与氛围）。
+	sys := `你是资深漫剧概念美术总监。根据【全局时代与服制建筑基准】和原文线索，为每个道具和场景补全完整可绘的静态视觉描述。
+1. 原著线索中的静态视觉特征严格保留，缺失部分按时代背景合理补全；每条描述必须自带明确时代/材质归属，严禁古今串台。
+2. **静态禁令**：输入 clues 中若混入人物手持/挥舞动作、战斗过程、剧情事件、台词声音或他人评价，**必须彻底剔除，绝不照抄**。
+3. 道具（props）：45–90 字**单件静态陈列**（时代材质归属 + 尺寸形态与结构部件 + 材质肌理光泽/做旧 + 配色与符文雕花细节）。
+4. 场景（scenes）：60–110 字**无人空镜**（时代地域建筑风格 + 前中远景空间格局与标志物 + 材质纹理与陈设细节 + 天气/光线方向/主色调与氛围）。
+5. 严格原样保留每项的 "id" 和 "name"，一项都不能遗漏。
 只输出严格 JSON（不要 Markdown 代码块）：
-{"props":[{"id":"...","description":"..."}],"scenes":[{"id":"...","description":"..."}]}`
+{"props":[{"id":"...","name":"...","description":"..."}],"scenes":[{"id":"...","name":"...","description":"..."}]}`
 	if strings.TrimSpace(userPrompt) != "" {
 		sys += "\n【用户额外要求】" + strings.TrimSpace(userPrompt)
 	}
@@ -360,25 +391,25 @@ func (s *Server) synthesizeAssetSimpleBatch(ctx context.Context, modelRef, bookT
 }
 
 type twoPhaseScanParams struct {
-	projAbs      string
-	adaptation   string
-	scopeLabel   string
-	textSource   string
-	userPrompt   string
-	designModel  string
-	fastModel    string
-	bookTitle    string
-	initGenre    string
-	initEra      string
-	initWorld    string
-	manifest     *NovelStudioManifest
-	existingKit  *AssetKit
-	tombChars    map[string]bool
-	tombProps    map[string]bool
-	tombScenes   map[string]bool
-	windows      [][]NovelStudioChapterNode
-	totalChs     int
-	job          *novelAssetScanJob
+	projAbs     string
+	adaptation  string
+	scopeLabel  string
+	textSource  string
+	userPrompt  string
+	designModel string
+	fastModel   string
+	bookTitle   string
+	initGenre   string
+	initEra     string
+	initWorld   string
+	manifest    *NovelStudioManifest
+	existingKit *AssetKit
+	tombChars   map[string]bool
+	tombProps   map[string]bool
+	tombScenes  map[string]bool
+	windows     [][]NovelStudioChapterNode
+	totalChs    int
+	job         *novelAssetScanJob
 }
 
 func (s *Server) runTwoPhaseAssetScan(ctx context.Context, p twoPhaseScanParams) {
@@ -864,40 +895,107 @@ func (s *Server) runTwoPhaseAssetScan(ctx context.Context, p twoPhaseScanParams)
 	p.job.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 	novelScanMu.Unlock()
 
-	// Phase 2: Concurrent batched concept-art synthesis for deduplicated core/arc entities only.
-	if ctx.Err() == nil && designTotal > 0 {
-		type designTask struct {
-			chars  []designCharInput
-			props  []designSimpleInput
-			scenes []designSimpleInput
+	// Phase 2: Concurrent batched concept-art synthesis with bisect retry and missing-item recovery.
+	designedIDs := map[string]bool{}
+	for _, c := range charList {
+		if (c.Scope == "core" || c.Scope == "arc") && c.MatchedKitID != "" && utf8.RuneCountInString(c.Appearance) >= 60 {
+			designedIDs[c.ID] = true
 		}
-		var tasks []designTask
-		for i := 0; i < len(charToDesign); i += 6 {
-			end := i + 6
-			if end > len(charToDesign) {
-				end = len(charToDesign)
-			}
-			tasks = append(tasks, designTask{chars: charToDesign[i:end]})
-		}
-		for i := 0; i < len(propToDesign) || i < len(sceneToDesign); i += 4 {
-			var pb, sb []designSimpleInput
-			if i < len(propToDesign) {
-				end := i + 4
-				if end > len(propToDesign) {
-					end = len(propToDesign)
-				}
-				pb = propToDesign[i:end]
-			}
-			if i < len(sceneToDesign) {
-				end := i + 4
-				if end > len(sceneToDesign) {
-					end = len(sceneToDesign)
-				}
-				sb = sceneToDesign[i:end]
-			}
-			tasks = append(tasks, designTask{props: pb, scenes: sb})
-		}
+	}
+	for _, in := range charToDesign {
+		delete(designedIDs, in.ID) // still queued (e.g. has new looks)
+	}
 
+	var designCharsWithBisect func(items []designCharInput, depth int) ([]*designBatchOutput, error)
+	designCharsWithBisect = func(items []designCharInput, depth int) ([]*designBatchOutput, error) {
+		if len(items) == 0 {
+			return nil, nil
+		}
+		worldMu.Lock()
+		es, ws := curEra, curWorld
+		worldMu.Unlock()
+		out, dErr := s.synthesizeAssetCharBatch(ctx, p.designModel, p.bookTitle, es, ws, p.userPrompt, items)
+		if dErr == nil && out != nil {
+			return []*designBatchOutput{out}, nil
+		}
+		if ctx.Err() != nil {
+			return nil, dErr
+		}
+		if len(items) == 1 {
+			if depth == 0 {
+				return designCharsWithBisect(items, 1)
+			}
+			return nil, dErr
+		}
+		mid := len(items) / 2
+		r1, e1 := designCharsWithBisect(items[:mid], depth)
+		r2, e2 := designCharsWithBisect(items[mid:], depth)
+		merged := append(r1, r2...)
+		if e1 != nil {
+			return merged, e1
+		}
+		return merged, e2
+	}
+
+	var designSimpleWithBisect func(props, scenes []designSimpleInput, depth int) ([]*designBatchOutput, error)
+	designSimpleWithBisect = func(props, scenes []designSimpleInput, depth int) ([]*designBatchOutput, error) {
+		if len(props) == 0 && len(scenes) == 0 {
+			return nil, nil
+		}
+		worldMu.Lock()
+		es, ws := curEra, curWorld
+		worldMu.Unlock()
+		out, dErr := s.synthesizeAssetSimpleBatch(ctx, p.designModel, p.bookTitle, es, ws, p.userPrompt, props, scenes)
+		if dErr == nil && out != nil {
+			return []*designBatchOutput{out}, nil
+		}
+		if ctx.Err() != nil {
+			return nil, dErr
+		}
+		if len(props)+len(scenes) == 1 {
+			if depth == 0 {
+				return designSimpleWithBisect(props, scenes, 1)
+			}
+			return nil, dErr
+		}
+		if len(props) > 0 && len(scenes) > 0 {
+			r1, e1 := designSimpleWithBisect(props, nil, depth)
+			r2, e2 := designSimpleWithBisect(nil, scenes, depth)
+			merged := append(r1, r2...)
+			if e1 != nil {
+				return merged, e1
+			}
+			return merged, e2
+		}
+		if len(props) > 1 {
+			mid := len(props) / 2
+			r1, e1 := designSimpleWithBisect(props[:mid], nil, depth)
+			r2, e2 := designSimpleWithBisect(props[mid:], nil, depth)
+			merged := append(r1, r2...)
+			if e1 != nil {
+				return merged, e1
+			}
+			return merged, e2
+		}
+		mid := len(scenes) / 2
+		r1, e1 := designSimpleWithBisect(nil, scenes[:mid], depth)
+		r2, e2 := designSimpleWithBisect(nil, scenes[mid:], depth)
+		merged := append(r1, r2...)
+		if e1 != nil {
+			return merged, e1
+		}
+		return merged, e2
+	}
+
+	type designTask struct {
+		chars  []designCharInput
+		props  []designSimpleInput
+		scenes []designSimpleInput
+	}
+	runDesignWave := func(tasks []designTask, countProgress bool) {
+		if ctx.Err() != nil || len(tasks) == 0 {
+			return
+		}
 		sem := make(chan struct{}, scanConcurrency)
 		var wg sync.WaitGroup
 		var applyMu sync.Mutex
@@ -914,55 +1012,23 @@ func (s *Server) runTwoPhaseAssetScan(ctx context.Context, p twoPhaseScanParams)
 				case <-ctx.Done():
 					return
 				}
-				var out *designBatchOutput
+				var outs []*designBatchOutput
 				var dErr error
 				if len(t.chars) > 0 {
-					out, dErr = s.synthesizeAssetCharBatch(ctx, p.designModel, p.bookTitle, curEra, curWorld, p.userPrompt, t.chars)
+					outs, dErr = designCharsWithBisect(t.chars, 0)
 				} else {
-					out, dErr = s.synthesizeAssetSimpleBatch(ctx, p.designModel, p.bookTitle, curEra, curWorld, p.userPrompt, t.props, t.scenes)
+					outs, dErr = designSimpleWithBisect(t.props, t.scenes, 0)
 				}
 				applyMu.Lock()
-				if dErr == nil && out != nil {
-					for _, dc := range out.Characters {
-						if target := charByID[dc.ID]; target != nil {
-							if strings.TrimSpace(dc.BaseFeatures) != "" {
-								target.BaseFeatures = strings.TrimSpace(dc.BaseFeatures)
-							}
-							if strings.TrimSpace(dc.Appearance) != "" {
-								target.Appearance = strings.TrimSpace(dc.Appearance)
-							}
-							for _, dl := range dc.Looks {
-								if strings.TrimSpace(dl.Appearance) == "" {
-									continue
-								}
-								for li := range target.Looks {
-									if normEntityKey(target.Looks[li].Label) == normEntityKey(dl.Label) {
-										target.Looks[li].Appearance = strings.TrimSpace(dl.Appearance)
-										if strings.TrimSpace(dl.PeriodTag) != "" {
-											target.Looks[li].PeriodTag = strings.TrimSpace(dl.PeriodTag)
-										}
-										break
-									}
-								}
-							}
-						}
-					}
-					for _, dp := range out.Props {
-						if target := propByID[dp.ID]; target != nil && strings.TrimSpace(dp.Description) != "" {
-							target.Description = strings.TrimSpace(dp.Description)
-						}
-					}
-					for _, ds := range out.Scenes {
-						if target := sceneByID[ds.ID]; target != nil && strings.TrimSpace(ds.Description) != "" {
-							target.Description = strings.TrimSpace(ds.Description)
-						}
-					}
+				for _, out := range outs {
+					applyDesignBatchResult(out, t.chars, t.props, t.scenes, charByID, propByID, sceneByID, designedIDs)
 				}
 				applyMu.Unlock()
 
-				batchCnt := len(t.chars) + len(t.props) + len(t.scenes)
 				novelScanMu.Lock()
-				p.job.DesignDone += batchCnt
+				if countProgress {
+					p.job.DesignDone += len(t.chars) + len(t.props) + len(t.scenes)
+				}
 				if dErr != nil {
 					p.job.LastError = dErr.Error()
 				}
@@ -971,6 +1037,87 @@ func (s *Server) runTwoPhaseAssetScan(ctx context.Context, p twoPhaseScanParams)
 			}(tk)
 		}
 		wg.Wait()
+	}
+
+	buildTasks := func(cs []designCharInput, ps, ss []designSimpleInput, charSz, simpleSz int) []designTask {
+		var tasks []designTask
+		for i := 0; i < len(cs); i += charSz {
+			end := i + charSz
+			if end > len(cs) {
+				end = len(cs)
+			}
+			tasks = append(tasks, designTask{chars: cs[i:end]})
+		}
+		for i := 0; i < len(ps) || i < len(ss); i += simpleSz {
+			var pb, sb []designSimpleInput
+			if i < len(ps) {
+				end := i + simpleSz
+				if end > len(ps) {
+					end = len(ps)
+				}
+				pb = ps[i:end]
+			}
+			if i < len(ss) {
+				end := i + simpleSz
+				if end > len(ss) {
+					end = len(ss)
+				}
+				sb = ss[i:end]
+			}
+			tasks = append(tasks, designTask{props: pb, scenes: sb})
+		}
+		return tasks
+	}
+
+	if ctx.Err() == nil && designTotal > 0 {
+		runDesignWave(buildTasks(charToDesign, propToDesign, sceneToDesign, scanDesignCharBatchSize, scanDesignSimpleBatchSz), true)
+
+		// Recovery pass for any core/arc items the LLM omitted or failed to match in wave 1.
+		if ctx.Err() == nil {
+			var missChars []designCharInput
+			for _, in := range charToDesign {
+				if !designedIDs[in.ID] {
+					missChars = append(missChars, in)
+				}
+			}
+			var missProps []designSimpleInput
+			for _, in := range propToDesign {
+				if !designedIDs[in.ID] {
+					missProps = append(missProps, in)
+				}
+			}
+			var missScenes []designSimpleInput
+			for _, in := range sceneToDesign {
+				if !designedIDs[in.ID] {
+					missScenes = append(missScenes, in)
+				}
+			}
+			missTotal := len(missChars) + len(missProps) + len(missScenes)
+			if missTotal > 0 {
+				novelScanMu.Lock()
+				p.job.CurrentLabel = fmt.Sprintf("补漏概念美术设计（剩余 %d 项）", missTotal)
+				p.job.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+				novelScanMu.Unlock()
+				runDesignWave(buildTasks(missChars, missProps, missScenes, scanDesignRetryBatchSize, scanDesignRetryBatchSize), false)
+			}
+		}
+	}
+
+	undesigned := 0
+	for _, in := range charToDesign {
+		if !designedIDs[in.ID] {
+			undesigned++
+		}
+	}
+	for _, in := range propToDesign {
+		if !designedIDs[in.ID] {
+			undesigned++
+		}
+	}
+	for _, in := range sceneToDesign {
+		if !designedIDs[in.ID] {
+			undesigned++
+		}
 	}
 
 	chars := make([]scannedAssetCharacter, 0, len(charList))
@@ -998,18 +1145,19 @@ func (s *Server) runTwoPhaseAssetScan(ctx context.Context, p twoPhaseScanParams)
 	scanned := p.job.Scanned
 	novelScanMu.Unlock()
 	finalRep := &novelAssetScanReport{
-		ProjectDir:   p.projAbs,
-		ScopeLabel:   p.scopeLabel,
-		TextSource:   p.textSource,
-		Genre:        curGenre,
-		EraSpec:      curEra,
-		WorldSetting: curWorld,
-		Scanned:      scanned,
-		Total:        p.totalChs,
-		Characters:   chars,
-		Props:        props,
-		Scenes:       scenes,
-		UpdatedAt:    time.Now().UTC().Format(time.RFC3339),
+		ProjectDir:      p.projAbs,
+		ScopeLabel:      p.scopeLabel,
+		TextSource:      p.textSource,
+		Genre:           curGenre,
+		EraSpec:         curEra,
+		WorldSetting:    curWorld,
+		Scanned:         scanned,
+		Total:           p.totalChs,
+		Characters:      chars,
+		Props:           props,
+		Scenes:          scenes,
+		UndesignedCount: undesigned,
+		UpdatedAt:       time.Now().UTC().Format(time.RFC3339),
 	}
 	saveNovelLastScan(p.projAbs, finalRep)
 	_ = saveNovelOutline(p.projAbs, outline)
@@ -1025,4 +1173,260 @@ func (s *Server) runTwoPhaseAssetScan(ctx context.Context, p twoPhaseScanParams)
 	p.job.Report = finalRep
 	p.job.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 	novelScanMu.Unlock()
+}
+
+func applyDesignBatchResult(
+	out *designBatchOutput,
+	batchChars []designCharInput,
+	batchProps []designSimpleInput,
+	batchScenes []designSimpleInput,
+	charByID map[string]*scannedAssetCharacter,
+	propByID map[string]*scannedAssetSimple,
+	sceneByID map[string]*scannedAssetSimple,
+	designedIDs map[string]bool,
+) {
+	if out == nil {
+		return
+	}
+	batchCharByName := make(map[string]string, len(batchChars))
+	for _, in := range batchChars {
+		if nk := normEntityKey(in.Name); nk != "" {
+			batchCharByName[nk] = in.ID
+		}
+	}
+	allChars := out.allCharacters()
+	for _, dc := range allChars {
+		target := charByID[strings.TrimSpace(dc.ID)]
+		if target == nil && strings.TrimSpace(dc.Name) != "" {
+			if mappedID := batchCharByName[normEntityKey(dc.Name)]; mappedID != "" {
+				target = charByID[mappedID]
+			}
+		}
+		if target == nil && len(batchChars) == 1 && len(allChars) == 1 {
+			target = charByID[batchChars[0].ID]
+		}
+		if target == nil {
+			continue
+		}
+		bf := strings.TrimSpace(dc.BaseFeatures)
+		app := strings.TrimSpace(dc.Appearance)
+		if bf != "" {
+			target.BaseFeatures = bf
+		}
+		if app != "" {
+			target.Appearance = app
+		}
+		for _, dl := range dc.Looks {
+			if strings.TrimSpace(dl.Appearance) == "" {
+				continue
+			}
+			for li := range target.Looks {
+				if normEntityKey(target.Looks[li].Label) == normEntityKey(dl.Label) {
+					target.Looks[li].Appearance = strings.TrimSpace(dl.Appearance)
+					if strings.TrimSpace(dl.PeriodTag) != "" {
+						target.Looks[li].PeriodTag = strings.TrimSpace(dl.PeriodTag)
+					}
+					break
+				}
+			}
+		}
+		if designedIDs != nil && utf8.RuneCountInString(app) >= 35 && (bf != "" || target.BaseFeatures != "") {
+			designedIDs[target.ID] = true
+		}
+	}
+
+	batchPropByName := make(map[string]string, len(batchProps))
+	for _, in := range batchProps {
+		if nk := normEntityKey(in.Name); nk != "" {
+			batchPropByName[nk] = in.ID
+		}
+	}
+	for _, dp := range out.Props {
+		target := propByID[strings.TrimSpace(dp.ID)]
+		if target == nil && strings.TrimSpace(dp.Name) != "" {
+			if mappedID := batchPropByName[normEntityKey(dp.Name)]; mappedID != "" {
+				target = propByID[mappedID]
+			}
+		}
+		if target == nil && len(batchProps) == 1 && len(out.Props) == 1 {
+			target = propByID[batchProps[0].ID]
+		}
+		desc := strings.TrimSpace(dp.Description)
+		if target != nil && desc != "" {
+			target.Description = desc
+			if designedIDs != nil && utf8.RuneCountInString(desc) >= 25 {
+				designedIDs[target.ID] = true
+			}
+		}
+	}
+
+	batchSceneByName := make(map[string]string, len(batchScenes))
+	for _, in := range batchScenes {
+		if nk := normEntityKey(in.Name); nk != "" {
+			batchSceneByName[nk] = in.ID
+		}
+	}
+	for _, ds := range out.Scenes {
+		target := sceneByID[strings.TrimSpace(ds.ID)]
+		if target == nil && strings.TrimSpace(ds.Name) != "" {
+			if mappedID := batchSceneByName[normEntityKey(ds.Name)]; mappedID != "" {
+				target = sceneByID[mappedID]
+			}
+		}
+		if target == nil && len(batchScenes) == 1 && len(out.Scenes) == 1 {
+			target = sceneByID[batchScenes[0].ID]
+		}
+		desc := strings.TrimSpace(ds.Description)
+		if target != nil && desc != "" {
+			target.Description = desc
+			if designedIDs != nil && utf8.RuneCountInString(desc) >= 25 {
+				designedIDs[target.ID] = true
+			}
+		}
+	}
+}
+
+func (s *Server) novelStudioAssetScanDesignOne(_ http.ResponseWriter, r *http.Request) (any, error) {
+	var body struct {
+		Dir          string                `json:"dir"`
+		Kind         string                `json:"kind"` // character | creature | prop | scene
+		ID           string                `json:"id"`
+		Name         string                `json:"name"`
+		RoleTag      string                `json:"roleTag"`
+		Aliases      []string              `json:"aliases"`
+		Clues        string                `json:"clues"`
+		Looks        []scanExtractLookClue `json:"looks"`
+		ModelRef     string                `json:"modelRef"`
+		Genre        string                `json:"genre"`
+		EraSpec      string                `json:"eraSpec"`
+		WorldSetting string                `json:"worldSetting"`
+		UserPrompt   string                `json:"userPrompt"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	name := strings.TrimSpace(body.Name)
+	if name == "" {
+		return nil, fmt.Errorf("名称不能为空")
+	}
+	projAbs, err := s.activeNovelProjectDir(body.Dir)
+	if err != nil {
+		return nil, err
+	}
+	m, _ := loadNovelStudioManifest(projAbs)
+	rep := loadNovelLastScan(projAbs)
+
+	bookTitle, eraSpec, worldSetting := "", "", ""
+	if m != nil {
+		bookTitle = m.Title
+		eraSpec = m.EraSpec
+		worldSetting = m.WorldSetting
+	}
+	if rep != nil {
+		eraSpec = firstStr(eraSpec, rep.EraSpec)
+		worldSetting = firstStr(worldSetting, rep.WorldSetting)
+	}
+	eraSpec = firstStr(strings.TrimSpace(body.EraSpec), eraSpec)
+	worldSetting = firstStr(strings.TrimSpace(body.WorldSetting), worldSetting)
+
+	itemID := firstStr(strings.TrimSpace(body.ID), "one_"+newShortID())
+	kind := strings.ToLower(strings.TrimSpace(body.Kind))
+	ctx := r.Context()
+
+	switch kind {
+	case "character", "creature", "":
+		if kind == "" {
+			kind = "character"
+		}
+		in := designCharInput{
+			ID:         itemID,
+			Name:       name,
+			EntityKind: kind,
+			RoleTag:    strings.TrimSpace(body.RoleTag),
+			Aliases:    body.Aliases,
+			Clues:      strings.TrimSpace(body.Clues),
+			Looks:      body.Looks,
+		}
+		out, dErr := s.synthesizeAssetCharBatch(ctx, body.ModelRef, bookTitle, eraSpec, worldSetting, body.UserPrompt, []designCharInput{in})
+		if dErr != nil {
+			out, dErr = s.synthesizeAssetCharBatch(ctx, body.ModelRef, bookTitle, eraSpec, worldSetting, body.UserPrompt, []designCharInput{in})
+		}
+		if dErr != nil {
+			return nil, dErr
+		}
+		tmp := &scannedAssetCharacter{ID: itemID, Name: name, EntityKind: kind, RoleTag: in.RoleTag}
+		for _, lk := range body.Looks {
+			tmp.Looks = append(tmp.Looks, scannedAssetLook{Label: lk.Label, PeriodTag: lk.PeriodTag, Appearance: lk.Clues, LockBaseRef: boolPtr(true)})
+		}
+		applyDesignBatchResult(out, []designCharInput{in}, nil, nil, map[string]*scannedAssetCharacter{itemID: tmp}, nil, nil, nil)
+		if strings.TrimSpace(tmp.Appearance) == "" {
+			return nil, fmt.Errorf("模型未返回有效设定，请重试")
+		}
+		if rep != nil {
+			for i := range rep.Characters {
+				if rep.Characters[i].ID == itemID || normEntityKey(rep.Characters[i].Name) == normEntityKey(name) {
+					rep.Characters[i].BaseFeatures = tmp.BaseFeatures
+					rep.Characters[i].Appearance = tmp.Appearance
+					if len(tmp.Looks) > 0 && len(rep.Characters[i].Looks) == len(tmp.Looks) {
+						for li := range tmp.Looks {
+							if tmp.Looks[li].Appearance != "" {
+								rep.Characters[i].Looks[li].Appearance = tmp.Looks[li].Appearance
+							}
+						}
+					}
+					if rep.UndesignedCount > 0 {
+						rep.UndesignedCount--
+					}
+					saveNovelLastScan(projAbs, rep)
+					break
+				}
+			}
+		}
+		return map[string]any{"item": tmp}, nil
+
+	case "prop", "scene":
+		in := designSimpleInput{ID: itemID, Name: name, Clues: strings.TrimSpace(body.Clues)}
+		var ps, ss []designSimpleInput
+		if kind == "prop" {
+			ps = []designSimpleInput{in}
+		} else {
+			ss = []designSimpleInput{in}
+		}
+		out, dErr := s.synthesizeAssetSimpleBatch(ctx, body.ModelRef, bookTitle, eraSpec, worldSetting, body.UserPrompt, ps, ss)
+		if dErr != nil {
+			out, dErr = s.synthesizeAssetSimpleBatch(ctx, body.ModelRef, bookTitle, eraSpec, worldSetting, body.UserPrompt, ps, ss)
+		}
+		if dErr != nil {
+			return nil, dErr
+		}
+		tmp := &scannedAssetSimple{ID: itemID, Name: name}
+		if kind == "prop" {
+			applyDesignBatchResult(out, nil, ps, nil, nil, map[string]*scannedAssetSimple{itemID: tmp}, nil, nil)
+		} else {
+			applyDesignBatchResult(out, nil, nil, ss, nil, nil, map[string]*scannedAssetSimple{itemID: tmp}, nil)
+		}
+		if strings.TrimSpace(tmp.Description) == "" {
+			return nil, fmt.Errorf("模型未返回有效设定，请重试")
+		}
+		if rep != nil {
+			list := &rep.Props
+			if kind == "scene" {
+				list = &rep.Scenes
+			}
+			for i := range *list {
+				if (*list)[i].ID == itemID || normEntityKey((*list)[i].Name) == normEntityKey(name) {
+					(*list)[i].Description = tmp.Description
+					if rep.UndesignedCount > 0 {
+						rep.UndesignedCount--
+					}
+					saveNovelLastScan(projAbs, rep)
+					break
+				}
+			}
+		}
+		return map[string]any{"item": tmp}, nil
+
+	default:
+		return nil, fmt.Errorf("不支持的资产类型：%s", kind)
+	}
 }
