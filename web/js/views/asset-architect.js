@@ -63,7 +63,10 @@ export async function openAssetArchitect({
   ctx = null,
   initialPrompt = "",
   onCommitted = null,
+  onProceedCanvas = null,
   onSwitchManual = null,
+  onSkip = null,
+  skipLabel = "跳过，直接进画布 →",
 } = {}) {
   const isAppend = Boolean(targetKit && !targetKit.isDefaultInbox);
   const [modRes, createMod] = await Promise.all([
@@ -981,8 +984,14 @@ export async function openAssetArchitect({
         el("button", {
           type: "button",
           class: "btn btn-primary btn-sm",
-          onClick: () => { stopPolling(); st.closed = true; closeModal(); ctx?.go?.("canvas", { openAssetKitId: st.committedKitId }); },
-        }, "✨ 去画布创作")
+          onClick: () => {
+            stopPolling();
+            st.closed = true;
+            closeModal();
+            if (typeof onProceedCanvas === "function") onProceedCanvas(st.committedKitId);
+            else ctx?.go?.("canvas", { openAssetKitId: st.committedKitId });
+          },
+        }, typeof onProceedCanvas === "function" ? "✨ 进入画布转漫画 →" : "✨ 去画布创作")
       ));
     } else {
       rightFoot.appendChild(el("div", { class: "row", style: { gap: "8px" } },
@@ -1012,11 +1021,18 @@ export async function openAssetArchitect({
       el("span", { class: "ak-badge" }, isAppend ? `追加到「${targetKit.name}」` : "新建整套资产库"),
       modelPickerWrap
     ),
-    typeof onSwitchManual === "function" ? el("button", {
-      type: "button",
-      class: "btn btn-sm",
-      onClick: () => { stopPolling(); st.closed = true; closeModal(); onSwitchManual(); },
-    }, "切换到手动表单") : null
+    el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
+      typeof onSkip === "function" ? el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        onClick: () => { stopPolling(); st.closed = true; closeModal(); onSkip(); },
+      }, skipLabel) : null,
+      typeof onSwitchManual === "function" ? el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        onClick: () => { stopPolling(); st.closed = true; closeModal(); onSwitchManual(); },
+      }, "切换到手动表单") : null
+    )
   );
 
   const shell = el("div", { class: "aka-shell" },

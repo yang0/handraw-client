@@ -1,4 +1,4 @@
-import { api, clear, el, packImg, showStackedModal, toast } from "../api.js";
+import { api, clear, closeModal, el, packImg, showStackedModal, toast } from "../api.js";
 import { createTextModelPicker } from "../skills-ui.js";
 import {
   applyBookBibleHydration,
@@ -196,6 +196,7 @@ function buildRefactorDiagnosticSuggestions(graph) {
 
 export function createCanvasArchitectController({
   state,
+  ctx = null,
   catalog,
   recipes,
   modRes,
@@ -1280,7 +1281,7 @@ export function createCanvasArchitectController({
     }
     const proposal = buildInstantPresetProposal(preset.id);
     const intro = preset.id === "novel_promo"
-      ? "已为你准备好「小说漫画推文工坊」蓝图！可切换精简 3 节点或完整 5 节点，并在下方选择/导入小说后一键创建。"
+      ? "小说导入与拆章已统一迁移到「文章」工作台！推荐直接从文章选章进入精简 3 节点画布，或点下方直接导入新小说。"
       : `已为你准备好「${preset.title}」确定性蓝图（当前 ${proposal.nodes.length} 节点）。在下方填好主题并微调角色数/页数/比例，点「✨ AI 填充人设与分镜并创建」或直接铺设空白框架即可。`;
     state.architectMessages = [
       {
@@ -1753,9 +1754,43 @@ export function createCanvasArchitectController({
       const qRows = [];
       if (ctl.novelCompact) {
         qRows.push(makePillRow("流程规模", [
-          { value: false, label: "完整 5 节点（含书库与视频）" },
-          { value: true, label: "精简 3 节点（仅图文漫剧）" },
+          { value: true, label: "精简 3 节点（仅图文 · 推荐）" },
+          { value: false, label: "4 节点（含动态漫视频）" },
         ], Boolean(cfg.novelCompact), (v) => rebuildWith({ novelCompact: v })));
+        qRows.push(el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap", alignItems: "center", paddingTop: "2px" } },
+          el("span", { class: "muted", style: { fontSize: "12px", minWidth: "56px" } }, "小说来源"),
+          el("button", {
+            type: "button",
+            class: "btn btn-sm btn-primary",
+            onClick: async () => {
+              const mod = await import("./article-novel-book.js");
+              void mod.openPickArticleChapterModal({
+                stacked: true,
+                onPick: (picked) => {
+                  state.onboardingActive = false;
+                  closeModal();
+                  void mod.launchChapterToComic({ ctx, ...picked });
+                },
+              });
+            },
+          }, "📖 从文章选择已有章节"),
+          el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            onClick: async () => {
+              const mod = await import("./article-novel-import.js");
+              void mod.openNovelImportModal({
+                stacked: true,
+                onImported: (res) => {
+                  state.onboardingActive = false;
+                  closeModal();
+                  if (res?.indexPath) ctx?.go?.("article", { openVaultFile: res.indexPath });
+                },
+              });
+            },
+          }, "📄 导入新小说并拆章"),
+          el("span", { class: "muted", style: { fontSize: "11px" } }, "或直接铺设空白画布粘贴短篇")
+        ));
       }
       if (ctl.topic) {
         quickTopicInput = el("input", {

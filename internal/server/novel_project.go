@@ -24,6 +24,7 @@ type NovelProjectChapter struct {
 	StartRune          int              `json:"startRune,omitempty"`
 	EndRune            int              `json:"endRune,omitempty"`
 	CanvasID           string           `json:"canvasId,omitempty"`
+	ArticleChapterPath string           `json:"articleChapterPath,omitempty"` // thin link to vault .md (#658)
 	BatchID            string           `json:"batchId,omitempty"`
 	EpisodeCount       int              `json:"episodeCount,omitempty"`
 	DoneImages         int              `json:"doneImages,omitempty"`
@@ -99,6 +100,8 @@ type NovelProject struct {
 	AdaptStyle        string                `json:"adaptStyle,omitempty"`
 	BookID            string                `json:"bookId,omitempty"`
 	AssetKitID        string                `json:"assetKitId,omitempty"` // sole persisted asset container (#649)
+	ArticleVaultDir   string                `json:"articleVaultDir,omitempty"` // thin link to article vault (#658)
+	ArticleBookDir    string                `json:"articleBookDir,omitempty"`  // thin link to book folder (#658)
 	DeletedCharacters []string              `json:"deletedCharacters,omitempty"`
 	DeletedProps      []string              `json:"deletedProps,omitempty"`
 	DeletedScenes     []string              `json:"deletedScenes,omitempty"`

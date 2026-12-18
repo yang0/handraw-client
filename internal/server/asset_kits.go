@@ -110,8 +110,11 @@ type AssetKit struct {
 	UpdatedAt            string             `json:"updatedAt,omitempty"`
 
 	// Transient linked-novel info populated on API list/get responses (never persisted).
-	LinkedNovelProjectID string `json:"linkedNovelProjectId,omitempty"`
-	LinkedNovelTitle     string `json:"linkedNovelTitle,omitempty"`
+	LinkedNovelProjectID   string `json:"linkedNovelProjectId,omitempty"`
+	LinkedNovelTitle       string `json:"linkedNovelTitle,omitempty"`
+	LinkedArticleBookDir   string `json:"linkedArticleBookDir,omitempty"`
+	LinkedArticleBookTitle string `json:"linkedArticleBookTitle,omitempty"`
+	LinkedArticleIndexPath string `json:"linkedArticleIndexPath,omitempty"`
 }
 
 // NormalizeAssetPromptCategory validates and normalizes a prompt snippet category.
@@ -185,6 +188,9 @@ func NormalizeAssetKit(in *AssetKit) *AssetKit {
 	cp.InspirationRefs = cleanStringList(cp.InspirationRefs, 128)
 	cp.LinkedNovelProjectID = ""
 	cp.LinkedNovelTitle = ""
+	cp.LinkedArticleBookDir = ""
+	cp.LinkedArticleBookTitle = ""
+	cp.LinkedArticleIndexPath = ""
 
 	// Reuse the mature NovelVaultBible normalization for characters, props, and scenes.
 	nb := NovelBible{
@@ -1229,6 +1235,16 @@ func (s *Server) assetKitGet(w http.ResponseWriter, r *http.Request) (any, error
 	if v, ok := links[kit.ID]; ok {
 		kit.LinkedNovelProjectID = v.id
 		kit.LinkedNovelTitle = v.title
+	}
+	if vaultRoot, vErr := s.activeArticleVaultDir(); vErr == nil && vaultRoot != "" {
+		for _, bk := range s.listArticleNovelBooksInVault(vaultRoot) {
+			if asString(bk["assetKitId"]) == kit.ID {
+				kit.LinkedArticleBookDir = asString(bk["bookDir"])
+				kit.LinkedArticleBookTitle = asString(bk["title"])
+				kit.LinkedArticleIndexPath = asString(bk["indexPath"])
+				break
+			}
+		}
 	}
 	return map[string]any{"kit": kit}, nil
 }

@@ -218,12 +218,12 @@ export const CANVAS_PRESETS = [
     icon: "📖",
     badge: "漫剧与视频",
     title: "小说漫画推文工坊",
-    desc: "导入全本小说或粘贴短篇 → AI 拆解分集与设定圣经锁脸锁声 → 漫剧出图 → 多角色配音视频合成",
+    desc: "从文章选章或粘贴短篇 → AI 分集与资产库定妆锁脸 → 漫画导演台出图（可选追加动态漫视频）",
     controls: {
       novelCompact: true,
     },
     defaults: {
-      novelCompact: false,
+      novelCompact: true,
     },
   },
 ];
@@ -368,15 +368,19 @@ export function buildPresetProposal(presetId, rawConfig, { catalog, builtins } =
         ];
     if (compact) {
       nodes = nodes.filter((n) => n.type !== "novel_book" && n.type !== "novel_video");
-      const keep = new Set(nodes.map((n) => n.id));
-      edges = edges.filter((e) => keep.has(e.from) && keep.has(e.to));
-      nodes.forEach((n, i) => {
-        n.x = 36 + i * 400;
-        if (n.type === "novel_source") n.title = "1. 故事原文与分集";
-        if (n.type === "novel_bible") n.title = "2. 角色与场景设定";
-        if (n.type === "novel_director") n.title = "3. 漫画推文导演台";
-      });
+    } else {
+      // Novel import & chapter splitting now live in Articles (#658); canvas no longer embeds novel_book.
+      nodes = nodes.filter((n) => n.type !== "novel_book");
     }
+    const keep = new Set(nodes.map((n) => n.id));
+    edges = edges.filter((e) => keep.has(e.from) && keep.has(e.to));
+    nodes.forEach((n, i) => {
+      n.x = 36 + i * 400;
+      if (n.type === "novel_source") n.title = "1. 剧本文稿与分集";
+      if (n.type === "novel_bible") n.title = "2. 资产定妆与设定";
+      if (n.type === "novel_director") n.title = "3. 漫画导演台";
+      if (n.type === "novel_video") n.title = "4. 漫剧视频合成";
+    });
     nodes.forEach((n) => {
       if (n.type === "novel_bible" && primaryStyle) n.style = primaryStyle;
       if (n.type === "novel_director" && primaryStyle) {
@@ -385,26 +389,19 @@ export function buildPresetProposal(presetId, rawConfig, { catalog, builtins } =
         n.comicBubble = true;
       }
     });
-    const nodePreview = compact
-      ? [
-          { id: "novel_src1", type: "novel_source", label: "📖 故事原文与分集", detail: "粘贴短篇或章节，AI 拆解高完读分集大纲" },
-          { id: "novel_bible1", type: "novel_bible", label: "🎭 角色与场景设定", detail: `每位角色独立三视图定妆 · 画风 ${primaryStyle}` },
-          { id: "novel_dir1", type: "novel_director", label: "🎬 漫画推文导演台", detail: "沉浸漫剧混排出图（随时可再接视频节点）" },
-        ]
-      : [
-          { id: "novel_book1", type: "novel_book", label: "📚 小说导入与管理", detail: "导入 .txt/.md 全本书源、检索名场面与章节管理" },
-          { id: "novel_src1", type: "novel_source", label: "📖 本章原文与分集", detail: "AI 拆解高完读分集大纲与开场钩子" },
-          { id: "novel_bible1", type: "novel_bible", label: "🎭 角色与场景设定", detail: `每位角色独立三视图与专属配音音色 · 画风 ${primaryStyle}` },
-          { id: "novel_dir1", type: "novel_director", label: "🎬 漫画推文导演台", detail: "沉浸漫剧混排与打样后连做 10 篇" },
-          { id: "novel_video1", type: "novel_video", label: "🎞️ 漫剧视频合成", detail: "火山多角色有声演播 + 9:16 动态漫成片" },
-        ];
+    const nodePreview = [
+      { id: "novel_src1", type: "novel_source", label: "📖 剧本文稿与分集", detail: "绑定文章章节或粘贴短篇，AI 拆解高完读分集大纲" },
+      { id: "novel_bible1", type: "novel_bible", label: "🎭 资产定妆与设定", detail: "关联资产库复用角色三视图、道具与场景" },
+      { id: "novel_dir1", type: "novel_director", label: "🎬 漫画导演台", detail: "沉浸漫剧出图，完成后自动回写文章进度并接力下一章" },
+      ...(compact ? [] : [{ id: "novel_video1", type: "novel_video", label: "🎞️ 漫剧视频合成", detail: "火山多角色有声演播 + 9:16 动态漫成片" }]),
+    ];
     return {
       presetId: def.id,
       presetConfig: cfg,
-      title: compact ? "漫剧图文工坊（精简版）" : "小说漫画推文与视频工坊",
+      title: compact ? "小说漫剧工坊（3 节点）" : "小说漫剧与视频工坊（4 节点）",
       summary: compact
-        ? "3 节点精简漫剧图文流水线：粘贴原文 → 角色与场景独立三视图 → 漫剧导演台出图"
-        : "5 节点连载漫剧流水线：全本导入选段 → 本章分集拆解 → 角色与场景设定 → 漫剧导演台 → 9:16 动态漫视频合成",
+        ? "3 节点精简单章流水线：剧本文稿 → 资产定妆 → 漫画导演台（小说导入与拆章统一在「文章」完成）"
+        : "4 节点单章漫剧+视频流水线：剧本文稿 → 资产定妆 → 漫画导演台 → 动态漫视频合成",
       workflowType: "novel_promo",
       nodePreview,
       recommendedStyles: recStyles,

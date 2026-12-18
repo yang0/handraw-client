@@ -19,15 +19,8 @@ const LARGE_NOVEL_THRESHOLD_RUNES = 18000;
 
 export const NOVEL_PROMO_NODE_ENTRIES = [
   {
-    type: "novel_book",
-    name: "📚 小说导入与管理",
-    group: "小说推文",
-    detail: "导入 .txt/.md 全本小说并持久化入库，管理书库（切换/改名/删除）、全书选段/搜名场面、连载章节台账与新建下一章",
-    out: true,
-  },
-  {
     type: "novel_source",
-    name: "📖 本章原文与分集",
+    name: "📖 剧本文稿与分集",
     group: "小说推文",
     detail: "承接上游小说当前选段或直接粘贴本章正文，选择拆解模型/段数/张数/视角，AI 一键拆解推文分集大纲",
     in: true,
@@ -1378,6 +1371,24 @@ export function createNovelPromoController({
   async function syncCurrentChapterToProject({ silent = true, forceCreate = false } = {}) {
     const { bkNode, sNode, bNode, dNode } = getGraphNovelNodes();
     if (!bkNode && !sNode && !bNode) return null;
+
+    // Always write progress back to the bound Article chapter .md frontmatter when present (#658).
+    if (sNode?.articleChapterPath) {
+      try {
+        if (!state.docId && typeof saveCanvas === "function") {
+          await saveCanvas({ silent: true, auto: true });
+        }
+        const artSummary = buildCurrentChapterSummary();
+        await api("POST", "/api/article/novel/sync-chapter-status", {
+          chapterPath: sNode.articleChapterPath,
+          status: artSummary.status,
+          canvasId: artSummary.canvasId || String(state.docId || ""),
+          doneImages: artSummary.doneImages || 0,
+          handoffSummary: artSummary.handoffSummary || "",
+        });
+      } catch {}
+    }
+
     let pid = getActiveProjectId();
     if (!pid && !forceCreate) return null;
 
@@ -5368,6 +5379,29 @@ export function createNovelPromoController({
 
   function renderNovelBookNodeBody(node) {
     const wrap = el("div", { class: "col pc-xhs-node-body pc-novel-node-body pc-nb-body", style: { gap: "8px" } });
+    // Legacy retirement notice: novel import & chapter management now live in Articles (#659).
+    wrap.appendChild(el("div", { class: "pc-art-link-banner is-legacy" },
+      el("div", { class: "col", style: { gap: "2px", flex: "1", minWidth: "0" } },
+        el("strong", { style: { fontSize: "12px" } }, "📚 书源与拆章已升级至「文章」工作台"),
+        el("span", { class: "muted", style: { fontSize: "11px" } }, "新建小说漫画流程不再需要此节点；可将历史小说一键迁入文章管理。")
+      ),
+      el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
+        el("button", {
+          type: "button",
+          class: "btn btn-sm btn-primary",
+          onClick: async () => {
+            try {
+              const res = await api("POST", "/api/article/novel/migrate-legacy", { projectId: node.projectId || "" });
+              toast(res?.migratedCount > 0 ? `✓ 已迁移 ${res.migratedCount} 部小说到文章工作台` : "历史小说均已迁移");
+              if (res?.firstIndexPath) ctx?.go?.("article", { openVaultFile: res.firstIndexPath });
+            } catch (e) {
+              toast(e?.message || "迁移失败", { type: "error" });
+            }
+          },
+        }, "✨ 一键迁入文章"),
+        el("button", { type: "button", class: "btn btn-sm", onClick: () => ctx?.go?.("article") }, "打开文章")
+      )
+    ));
     const isImporting = importingBookIds.has(node.id);
     const { sNode, bNode, dNode } = getGraphNovelNodes();
 
@@ -6136,6 +6170,99 @@ export function createNovelPromoController({
     const linkedBookNode = findLinkedUpstreamBookNode(node);
     if (linkedBookNode) {
       syncBookNodeDownstream(linkedBookNode, node);
+    }
+
+    if (node.articleChapterPath) {
+      const shortPath = String(node.articleChapterPath).split("/").pop() || node.articleChapterPath;
+      wrap.appendChild(el("div", { class: "pc-art-link-banner" },
+        el("div", { class: "row", style: { gap: "6px", alignItems: "center", minWidth: "0", flex: "1" } },
+          el("span", null, "📖"),
+          el("span", { class: "pc-art-link-path", title: node.articleChapterPath }, `来自文章：${shortPath}`)
+        ),
+        el("div", { class: "row", style: { gap: "4px", flexWrap: "wrap" } },
+          el("button", {
+            type: "button",
+            class: "pc-link-btn",
+            style: { fontSize: "11px" },
+            title: "跳回文章工作台编辑本章正文",
+            onClick: () => ctx?.go?.("article", { openVaultFile: node.articleChapterPath }),
+          }, "编辑"),
+          el("button", {
+            type: "button",
+            class: "pc-link-btn",
+            style: { fontSize: "11px" },
+            title: "从文章 .md 重新拉取最新正文",
+            onClick: async () => {
+              try {
+                const [{ parseFrontmatterQuick }, fr] = await Promise.all([
+                  import("./article-novel-book.js"),
+                  api("GET", `/api/article/vault/file?path=${encodeURIComponent(node.articleChapterPath)}`),
+                ]);
+                const { body } = parseFrontmatterQuick(fr?.content || "");
+                node.novelText = body.trim();
+                recordEdit(false);
+                renderWorkspace();
+                toast("✓ 已同步文章最新正文");
+              } catch (e) {
+                toast(e?.message || "同步失败", { type: "error" });
+              }
+            },
+          }, "🔄 同步"),
+          node.articleBookDir ? el("button", {
+            type: "button",
+            class: "pc-link-btn",
+            style: { fontSize: "11px" },
+            title: "打开本书目控制台",
+            onClick: () => ctx?.go?.("article", { openVaultFile: `${node.articleBookDir}/00-目录.md` }),
+          }, "书目") : null,
+          node.articleBookDir ? el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            style: { fontSize: "11px", height: "22px", padding: "0 8px" },
+            title: "保存本章进度并一键开启下一章画布",
+            onClick: async () => {
+              try {
+                await syncCurrentChapterToProject({ silent: true });
+                const [mod, br] = await Promise.all([
+                  import("./article-novel-book.js"),
+                  api("GET", `/api/article/novel/book?dir=${encodeURIComponent(node.articleBookDir)}`),
+                ]);
+                const chs = br?.chapters || [];
+                const curIdx = chs.findIndex((c) => c.path === node.articleChapterPath);
+                const nextCh = curIdx >= 0 ? chs[curIdx + 1] : null;
+                if (!nextCh) {
+                  toast("已经是本书最后一章啦！");
+                  return;
+                }
+                let nextPath = nextCh.path;
+                if (!nextCh.materialized || !nextPath) {
+                  const er = await api("POST", "/api/article/novel/extract-chapters", { bookDir: node.articleBookDir, indices: [nextCh.segmentIndex] });
+                  nextPath = er?.extracted?.[0];
+                }
+                if (!nextPath) return;
+                const prevSummary = buildPreviousContextFromEpisodes(node.episodes || []);
+                await mod.launchChapterToComic({
+                  ctx,
+                  chapterPath: nextPath,
+                  chapterTitle: nextCh.title,
+                  bookDir: node.articleBookDir,
+                  bookTitle: br?.meta?.title || node.articleBookDir,
+                  seq: nextCh.seq,
+                  assetKitId: br?.meta?.assetKitId || "",
+                  defaultStyleId: br?.meta?.defaultStyleId || "",
+                  narrativePov: br?.meta?.narrativePov || "",
+                  adaptStyle: br?.meta?.adaptStyle || "",
+                  canvasId: nextCh.canvasId || "",
+                  prevHandoffSummary: prevSummary,
+                  skipAssetPrompt: true,
+                });
+              } catch (e) {
+                toast(e?.message || "跳转下一章失败", { type: "error" });
+              }
+            },
+          }, "➡️ 下一章") : null
+        )
+      ));
     }
 
     const titleIn = el("input", {
@@ -9432,6 +9559,17 @@ export function createNovelPromoController({
 
   function renderNovelBibleNodeBody(node) {
     const wrap = el("div", { class: "col pc-xhs-node-body pc-novel-node-body", style: { gap: "8px" } });
+    if (node.assetKitId && node.assetKitId !== "kit_default") {
+      wrap.appendChild(el("div", { class: "pc-art-link-banner" },
+        el("span", { class: "muted", style: { fontSize: "11px", flex: "1" } }, `📦 已关联资产库（${(node.characters || []).length} 角色 · ${(node.props || []).length} 道具 · ${(node.scenes || []).length} 场景）`),
+        el("button", {
+          type: "button",
+          class: "pc-link-btn",
+          style: { fontSize: "11px" },
+          onClick: () => ctx?.go?.("asset-kits", { kitId: node.assetKitId }),
+        }, "去资产库管理 →")
+      ));
+    }
 
     const presetSel = el("select", { class: "select select-sm", style: { flex: "1", minWidth: "0" }, "aria-label": "选择或加载角色设定集" });
     const fillPresets = () => {

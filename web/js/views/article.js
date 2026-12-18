@@ -9,6 +9,8 @@ import { createArticleTypesetController } from "./article-typeset.js";
 import { openPublishModal } from "./publish-modal.js";
 import { importTempReferenceFile, openReferencePickerModal } from "./ref-picker.js";
 import { openInsertPromptSnippetModal } from "./asset-kits.js";
+import { openNovelImportModal } from "./article-novel-import.js";
+import { isNovelBookMarkdown, launchChapterToComic, parseFrontmatterQuick, renderNovelBookDashboard } from "./article-novel-book.js";
 import {
   getFileExt,
   inferVaultFileKind,
@@ -174,6 +176,7 @@ export async function renderArticle(root, ctx, params = {}) {
   let graphMounted = false;
   let activeAssetPreview = null;
   let assetMountedPath = "";
+  let novelBookMountedDir = "";
   const submittingSlotIds = new Set();
   let planning = false;
   const AUTOSAVE_DELAY_MS = 1200;
@@ -591,6 +594,74 @@ export async function renderArticle(root, ctx, params = {}) {
       }
     },
   }, "✨ AI 助手");
+  const triggerOpenNovelImport = (parentDir = "") => {
+    void openNovelImportModal({
+      defaultParentDir: parentDir || "",
+      onImported: async (res) => {
+        await refreshVaultTree();
+        if (res?.bookDir) {
+          expandedDirs.add(res.bookDir);
+          persistExpanded();
+          renderSidebar();
+        }
+        if (res?.indexPath) {
+          novelBookMountedDir = "";
+          await openVaultFile(res.indexPath);
+        }
+      },
+    });
+  };
+  const triggerTurnArticleToComic = async (targetRelPath = "") => {
+    if (!targetRelPath && state.dirty) {
+      if (!(await flushAutoSave())) return;
+    }
+    const relPath = targetRelPath || state.activeFile || "";
+    if (!relPath) {
+      toast("请先保存或打开一篇文稿", { type: "warn" });
+      return;
+    }
+    let content = (!targetRelPath || targetRelPath === state.activeFile) ? (state.content || "") : "";
+    if (!content) {
+      const fr = await api("GET", `/api/article/vault/file?path=${encodeURIComponent(relPath)}`).catch(() => null);
+      content = fr?.content || "";
+    }
+    const { meta } = parseFrontmatterQuick(content);
+    let bookDir = meta.bookDir || "";
+    let bookTitle = "";
+    let assetKitId = "";
+    let defaultStyleId = state.style || "";
+    let narrativePov = "";
+    let adaptStyle = "";
+    if (bookDir) {
+      const br = await api("GET", `/api/article/novel/book?dir=${encodeURIComponent(bookDir)}`).catch(() => null);
+      if (br?.meta) {
+        bookTitle = br.meta.title || bookDir;
+        assetKitId = br.meta.assetKitId || "";
+        defaultStyleId = br.meta.defaultStyleId || defaultStyleId;
+        narrativePov = br.meta.narrativePov || "";
+        adaptStyle = br.meta.adaptStyle || "";
+      }
+    }
+    await launchChapterToComic({
+      ctx,
+      chapterPath: relPath,
+      chapterTitle: meta.title || (relPath === state.activeFile ? state.title : relPath.split("/").pop().replace(/\.md$/i, "")),
+      bookDir,
+      bookTitle,
+      seq: Number(meta.seq) || 0,
+      assetKitId,
+      defaultStyleId,
+      narrativePov,
+      adaptStyle,
+      canvasId: meta.canvasId || "",
+    });
+  };
+  const turnComicTopBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm",
+    title: "将当前文稿 / 章节一键送到画布转漫画",
+    onClick: () => void triggerTurnArticleToComic(),
+  }, "🎨 转漫画");
   const saveBtn = el("button", { type: "button", class: "btn btn-sm", onClick: saveDraft }, "💾 保存");
 
   const topbar = el("header", { class: "ic-wechat-topbar" },
@@ -600,6 +671,7 @@ export async function renderArticle(root, ctx, params = {}) {
       el("div", { class: "ic-nav-hist-group" }, navBackBtn, navFwdBtn),
       activeBreadcrumb,
       el("button", { type: "button", class: "btn btn-sm", title: "导入本地 MD/TXT/DOCX 文档", onClick: () => fileIn.click() }, "📄 导入"),
+      el("button", { type: "button", class: "btn btn-sm", title: "导入小说并智能拆章（支持 TXT/MD/DOCX/EPUB/粘贴）", onClick: () => triggerOpenNovelImport(state.selectedDir || "") }, "📖 导入小说"),
       el("button", { type: "button", class: "btn btn-sm", title: "抓取网页正文", onClick: openURLImportDialog }, "🔗 抓取")
     ),
     toolsGroup,
@@ -610,6 +682,7 @@ export async function renderArticle(root, ctx, params = {}) {
         previewSwitchBtn,
         graphSwitchBtn
       ),
+      turnComicTopBtn,
       aiDrawerToggleBtn,
       saveBtn
     )
@@ -1275,7 +1348,8 @@ export async function renderArticle(root, ctx, params = {}) {
   const graphStageBox = el("div", { class: "ic-ws-graph-stage hidden", "aria-label": "全工作区知识库关系图谱" });
   const typesetStageBox = el("div", { class: "ic-ws-typeset-stage hidden", "aria-label": "多主题公众号排版发布台" });
   const assetStageBox = el("div", { class: "ic-ws-asset-stage hidden", "aria-label": "多格式文件只读预览" });
-  const centerCol = el("div", { class: "ic-wechat-center-col" }, openTabsBar, scrollArea, graphStageBox, typesetStageBox, assetStageBox);
+  const novelBookStageBox = el("div", { class: "ic-ws-novel-book-stage hidden", "aria-label": "小说书目控制台" });
+  const centerCol = el("div", { class: "ic-wechat-center-col" }, openTabsBar, scrollArea, graphStageBox, typesetStageBox, assetStageBox, novelBookStageBox);
 
   // 3.5. Right Collapsible AI Writing Copilot + Inline Paper Diff Review + Selection Bubble (#70, #74)
   let aiEditing = false;
@@ -6343,6 +6417,44 @@ export async function renderArticle(root, ctx, params = {}) {
       items.push(
         { label: "打开编辑", icon: ICONS.open, run: () => openVaultFile(relPath) },
         { label: "在新标签页打开", icon: ICONS.duplicate, run: () => openVaultFile(relPath, { newTab: true }) },
+        { label: "🎨 转漫画（发送到画布）", icon: ICONS.open, run: () => void triggerTurnArticleToComic(relPath) },
+        ...(!/(?:^|\/)00-目录\.md$/i.test(relPath) ? [
+          {
+            label: "↑ 合并到上一章",
+            icon: ICONS.open,
+            run: async () => {
+              if (!window.confirm(`确定将「${base}」合并到上一章末尾并删除当前文件吗？`)) return;
+              try {
+                const mr = await api("POST", "/api/article/novel/merge-chapter", { chapterPath: relPath });
+                toast("✓ 已合并到上一章");
+                await refreshVaultTree();
+                if (mr?.mergedIntoPath) await openVaultFile(mr.mergedIntoPath);
+              } catch (e) {
+                toast(e?.message || "合并失败", { type: "error" });
+              }
+            },
+          },
+          ...(state.activeFile === relPath ? [{
+            label: "✂️ 在光标处拆分为下一章",
+            icon: ICONS.open,
+            run: async () => {
+              if (state.dirty && !(await flushAutoSave())) return;
+              const info = typeof liveEditor?.getSelectionInfo === "function" ? liveEditor.getSelectionInfo() : null;
+              const { body } = parseFrontmatterQuick(state.content || "");
+              const offset = Number(info?.from) || Math.floor(Array.from(body).length / 2);
+              const newTitle = window.prompt("请输入拆分出的新章名称（留空自动取首句）：", "");
+              if (newTitle === null) return;
+              try {
+                const sr = await api("POST", "/api/article/novel/split-chapter", { chapterPath: relPath, splitOffset: offset, newTitle });
+                toast("✓ 已拆分为新章");
+                await refreshVaultTree();
+                if (sr?.newChapterPath) await openVaultFile(sr.newChapterPath);
+              } catch (e) {
+                toast(e?.message || "拆分失败", { type: "error" });
+              }
+            },
+          }] : []),
+        ] : []),
         { sep: true },
         {
           label: `复制双链 [[${base}]]`,
@@ -6619,7 +6731,7 @@ export async function renderArticle(root, ctx, params = {}) {
         recommendedStyles: Array.isArray(meta.recommendedStyles) ? meta.recommendedStyles : [],
         recommendedStyleDetails: Array.isArray(meta.recommendedStyleDetails) ? meta.recommendedStyleDetails : [],
         slots: Array.isArray(meta.slots) ? meta.slots : [],
-        viewMode: lastEditorViewMode || "live",
+        viewMode: isNovelBookMarkdown(res.path, res.content || "") ? "novel-book" : (lastEditorViewMode || "live"),
         graphFullscreen: false,
         activeRuns: [],
         activeRun: null,
@@ -7092,8 +7204,35 @@ export async function renderArticle(root, ctx, params = {}) {
         el("button", { type: "button", class: "btn", onClick: () => openNewMarkdownModal(state.selectedDir || "") }, "＋ 新建 Markdown"),
         el("button", { type: "button", class: "btn", onClick: openAddVaultDialog }, "＋ 添加本地目录"),
         el("button", { type: "button", class: "btn", onClick: () => linksCtrl.openGraphModal("global") }, "🕸 关系图谱"),
-        el("button", { type: "button", class: "btn", onClick: () => fileIn.click() }, "📄 导入文档")
-      )
+        el("button", { type: "button", class: "btn", onClick: () => fileIn.click() }, "📄 导入文档"),
+        el("button", { type: "button", class: "btn", onClick: () => triggerOpenNovelImport(state.selectedDir || "") }, "📖 导入小说")
+      ),
+      (() => {
+        const slot = el("div", { class: "hidden", style: { marginTop: "6px" } });
+        void api("GET", "/api/article/novel/legacy-status").then((lr) => {
+          if (!slot.isConnected || !(lr?.pendingCount > 0)) return;
+          slot.classList.remove("hidden");
+          slot.appendChild(el("div", { class: "pc-art-link-banner is-legacy" },
+            el("span", null, `检测到 ${lr.pendingCount} 部历史画布小说项目，可一键迁入文章书目管理（保留关联资产库与画布进度）`),
+            el("button", {
+              type: "button",
+              class: "btn btn-sm btn-primary",
+              onClick: async () => {
+                try {
+                  const mr = await api("POST", "/api/article/novel/migrate-legacy", {});
+                  toast(`✓ 已迁移 ${mr?.migratedCount || 0} 部小说`);
+                  await refreshVaultTree();
+                  if (mr?.firstIndexPath) await openVaultFile(mr.firstIndexPath);
+                  else renderWelcome();
+                } catch (e) {
+                  toast(e?.message || "迁移失败", { type: "error" });
+                }
+              },
+            }, "✨ 一键迁移")
+          ));
+        }).catch(() => {});
+        return slot;
+      })()
     ));
   }
 
@@ -8375,7 +8514,8 @@ export async function renderArticle(root, ctx, params = {}) {
     const isGraph = active && state.viewMode === "graph";
     const isPreview = active && state.viewMode === "preview";
     const isAsset = active && state.viewMode === "asset";
-    const isSpatialStage = isGraph || isPreview || isAsset;
+    const isNovelBook = active && state.viewMode === "novel-book";
+    const isSpatialStage = isGraph || isPreview || isAsset || isNovelBook;
     const isFocusFs = isGraph && Boolean(state.graphFullscreen);
 
     const hideSidebar = Boolean(state.sidebarCollapsed) || isFocusFs;
@@ -8395,10 +8535,12 @@ export async function renderArticle(root, ctx, params = {}) {
     if (!active) {
       if (graphMounted) { linksCtrl.destroyWorkspaceGraph(); graphMounted = false; }
       if (assetMountedPath) { clear(assetStageBox); assetMountedPath = ""; }
+      if (novelBookMountedDir) { clear(novelBookStageBox); novelBookMountedDir = ""; }
       openTabsBar.classList.add("hidden");
       graphStageBox.classList.add("hidden");
       typesetStageBox.classList.add("hidden");
       assetStageBox.classList.add("hidden");
+      novelBookStageBox.classList.add("hidden");
       scrollArea.classList.remove("hidden");
       paperSheet.classList.add("hidden");
       diffReviewBox.classList.add("hidden");
@@ -8424,13 +8566,37 @@ export async function renderArticle(root, ctx, params = {}) {
     liveEditor.setTocVisible(isLive && !isReviewing);
 
     toolsGroup.classList.toggle("hidden", !isEditor || isReviewing);
+    turnComicTopBtn.classList.toggle("hidden", !isEditor || isReviewing || isNovelBook);
     scrollArea.classList.toggle("hidden", isSpatialStage);
     graphStageBox.classList.toggle("hidden", !isGraph);
     typesetStageBox.classList.toggle("hidden", !isPreview);
     assetStageBox.classList.toggle("hidden", !isAsset);
+    novelBookStageBox.classList.toggle("hidden", !isNovelBook);
     paperSheet.classList.toggle("hidden", !isEditor || isReviewing);
     diffReviewBox.classList.toggle("hidden", !isReviewing);
     previewStageBox.classList.add("hidden");
+
+    if (isNovelBook && state.activeFile) {
+      const bDir = parentDirOf(state.activeFile);
+      if (bDir && novelBookMountedDir !== bDir) {
+        novelBookMountedDir = bDir;
+        void renderNovelBookDashboard(novelBookStageBox, {
+          bookDir: bDir,
+          ctx,
+          styles,
+          onOpenChapter: (p) => void openVaultFile(p),
+          onViewSource: () => {
+            state.viewMode = "live";
+            novelBookMountedDir = "";
+            renderStageMode();
+          },
+          onTreeChanged: () => void refreshVaultTree(),
+        });
+      }
+    } else if (novelBookMountedDir) {
+      clear(novelBookStageBox);
+      novelBookMountedDir = "";
+    }
 
     if (isAsset) {
       if (activeAssetPreview && assetMountedPath !== activeAssetPreview.path) {
