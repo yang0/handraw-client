@@ -165,6 +165,12 @@ type asyncASRJobResponse struct {
 	Result     json.RawMessage `json:"result"`
 }
 
+var (
+	asrBasePollInterval    = 1500 * time.Millisecond
+	asrMinRateLimitBackoff = 3 * time.Second
+	asrMaxRateLimitBackoff = 10 * time.Second
+)
+
 // TranscribeAudioAsync prefers the async job endpoints (`/api/v1/audio/transcribe/jobs`)
 // so long-running Volcengine jobs never hit Cloudflare's 100s synchronous 524 limit,
 // falling back cleanly to the legacy synchronous `/api/v1/audio/transcribe` endpoint on 404/405.
@@ -232,7 +238,11 @@ func (c *Client) TranscribeAudioAsync(
 	started := time.Now()
 	pollURL := "/api/v1/audio/transcribe/jobs/" + url.PathEscape(strings.TrimSpace(subResp.JobID))
 	consecutiveErrs := 0
+	basePollInterval := asrBasePollInterval
+	minRateLimitBackoff := asrMinRateLimitBackoff
+	maxRateLimitBackoff := asrMaxRateLimitBackoff
 	const maxPollDuration = 5 * time.Minute
+	pollInterval := basePollInterval
 
 	for {
 		if time.Since(started) > maxPollDuration {
@@ -249,14 +259,29 @@ func (c *Client) TranscribeAudioAsync(
 				Message: "已取消口播稿提取",
 				Err:     ctx.Err(),
 			}
-		case <-time.After(1500 * time.Millisecond):
+		case <-time.After(pollInterval):
 		}
 
 		var stResp asyncASRJobResponse
 		pErr := c.Do(ctx, http.MethodGet, pollURL, nil, &stResp)
 		if pErr != nil {
-			if ae, ok := pErr.(*APIError); ok && (ae.Status == http.StatusUnauthorized || ae.Status == http.StatusForbidden || ae.Status == http.StatusNotFound) {
-				return pErr
+			if ae, ok := pErr.(*APIError); ok {
+				if ae.Status == http.StatusUnauthorized || ae.Status == http.StatusForbidden || ae.Status == http.StatusNotFound {
+					return pErr
+				}
+				if ae.Status == http.StatusTooManyRequests {
+					// Back off gently without aborting the in-flight job on transient 429 (#670).
+					next := pollInterval * 2
+					if next < minRateLimitBackoff {
+						next = minRateLimitBackoff
+					}
+					if next > maxRateLimitBackoff {
+						next = maxRateLimitBackoff
+					}
+					pollInterval = next
+					emit("transcribing", time.Since(started).Seconds())
+					continue
+				}
 			}
 			consecutiveErrs++
 			if consecutiveErrs >= 5 {
@@ -266,6 +291,7 @@ func (c *Client) TranscribeAudioAsync(
 			continue
 		}
 		consecutiveErrs = 0
+		pollInterval = basePollInterval
 
 		elapsed := stResp.ElapsedSec
 		if elapsed <= 0 {
