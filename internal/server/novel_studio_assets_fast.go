@@ -1159,7 +1159,9 @@ func (s *Server) runTwoPhaseAssetScan(ctx context.Context, p twoPhaseScanParams)
 		UndesignedCount: undesigned,
 		UpdatedAt:       time.Now().UTC().Format(time.RFC3339),
 	}
-	saveNovelLastScan(p.projAbs, finalRep)
+	if ctx.Err() == nil || len(chars)+len(props)+len(scenes) > 0 {
+		saveNovelLastScan(p.projAbs, finalRep)
+	}
 	_ = saveNovelOutline(p.projAbs, outline)
 
 	novelScanMu.Lock()

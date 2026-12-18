@@ -327,17 +327,39 @@ func (s *Server) novelStudioAssetScanStatus(_ http.ResponseWriter, r *http.Reque
 func (s *Server) novelStudioAssetScanStop(_ http.ResponseWriter, r *http.Request) (any, error) {
 	var body struct {
 		JobID string `json:"jobId"`
+		Dir   string `json:"dir"`
 	}
 	_ = decode(r, &body)
+	jobID := strings.TrimSpace(body.JobID)
+	projAbs := ""
+	if strings.TrimSpace(body.Dir) != "" {
+		if abs, err := s.activeNovelProjectDir(body.Dir); err == nil {
+			projAbs = abs
+		}
+	}
 	novelScanMu.Lock()
 	defer novelScanMu.Unlock()
-	if j, ok := novelScanJobs[strings.TrimSpace(body.JobID)]; ok && j.cancel != nil {
-		j.cancel()
-		j.Status = "stopped"
-		j.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
-		return map[string]any{"ok": true}, nil
+	stopped := false
+	now := time.Now().UTC().Format(time.RFC3339)
+	if jobID != "" {
+		if j, ok := novelScanJobs[jobID]; ok && j.cancel != nil {
+			j.cancel()
+			j.Status = "stopped"
+			j.UpdatedAt = now
+			stopped = true
+		}
 	}
-	return map[string]any{"ok": false}, nil
+	if !stopped && projAbs != "" {
+		for _, j := range novelScanJobs {
+			if j.ProjectDir == projAbs && j.Status == "running" && j.cancel != nil {
+				j.cancel()
+				j.Status = "stopped"
+				j.UpdatedAt = now
+				stopped = true
+			}
+		}
+	}
+	return map[string]any{"ok": stopped}, nil
 }
 
 func (s *Server) loadNovelScanTombstones(projAbs string) AssetKitTombstones {

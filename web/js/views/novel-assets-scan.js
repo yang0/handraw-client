@@ -81,6 +81,7 @@ export function renderNovelAssetsScan(host, {
     showEphemeral: false,
     expandedLooks: new Set(),
     designingIds: new Set(),
+    stopping: false,
     applying: false,
     pollTimer: null,
   };
@@ -91,9 +92,36 @@ export function renderNovelAssetsScan(host, {
   const root = el("div", { class: "nsas-shell" });
   host.appendChild(root);
 
+  async function stopScan() {
+    if (st.stopping) return;
+    st.stopping = true;
+    progStopBtn.disabled = true;
+    progStopBtn.textContent = "终止中…";
+    try {
+      await api("POST", "/api/novel-studio/assets/scan/stop", { jobId: st.job?.id || "", dir: projectDir });
+      if (st.job) st.job.status = "stopped";
+      if (st.job?.id) _notifiedScanJobs.add(st.job.id);
+      stopPoll();
+      toast("已终止扫描（已完成窗口已自动保存）");
+      paint();
+    } catch (e) {
+      toast(`终止失败：${e?.message || "请重试"}`, { type: "error" });
+    } finally {
+      st.stopping = false;
+      progStopBtn.disabled = false;
+      progStopBtn.textContent = "⏹ 终止扫描";
+    }
+  }
+
   // Persistent smooth two-phase progress card updated in-place (#674).
   const progLabelEl = el("span", { style: { fontWeight: "600", fontSize: "12.5px" } });
   const progMetaEl = el("span", { class: "mono muted", style: { fontSize: "11.5px", fontVariantNumeric: "tabular-nums" } });
+  const progStopBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm btn-danger",
+    style: { height: "24px", padding: "0 10px", fontSize: "11.5px" },
+    onClick: () => void stopScan(),
+  }, "⏹ 终止扫描");
   const progFillEl = el("div", { class: "nsrw-batch-fill" });
   const progressBox = el("div", { class: "nsas-card", hidden: true },
     el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap", marginBottom: "7px" } },
@@ -101,7 +129,10 @@ export function renderNovelAssetsScan(host, {
         el("span", { class: "nsrw-batch-dot", "aria-hidden": "true" }),
         progLabelEl
       ),
-      progMetaEl
+      el("div", { class: "row", style: { gap: "8px", alignItems: "center" } },
+        progMetaEl,
+        progStopBtn
+      )
     ),
     el("div", { class: "nsrw-batch-bar" }, progFillEl)
   );
@@ -635,13 +666,10 @@ export function renderNovelAssetsScan(host, {
         isRunning
           ? el("button", {
               type: "button",
-              class: "btn btn-sm",
-              onClick: async () => {
-                await api("POST", "/api/novel-studio/assets/scan/stop", { jobId: st.job.id });
-                toast("已请求停止扫描（已扫窗口已自动保存）");
-                void pollStatus();
-              },
-            }, "⏹ 停止扫描")
+              class: "btn btn-sm btn-danger",
+              disabled: st.stopping,
+              onClick: () => void stopScan(),
+            }, st.stopping ? "终止中…" : "⏹ 终止扫描")
           : el("button", { type: "button", class: "btn btn-primary", disabled: flatChapters.length === 0, onClick: () => void startScan() }, "✨ 开始通盘扫描"),
         tombstoneTotal() > 0 ? el("button", {
           type: "button",
